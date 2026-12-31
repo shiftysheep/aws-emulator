@@ -19,7 +19,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_iotmanagedintegrations_iotmanagedintegrations::state::{
@@ -37,6 +37,29 @@ const REGION: &str = "us-east-1";
 
 /// The account id every generated emulator presents (`engine::EMULATOR_ACCOUNT_ID`).
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
+
+/// How often a loop waiting for the clock to pass an instant looks again, and how long it
+/// keeps looking: the deadline is generous enough for any host, and the loop ends as soon as
+/// the CONDITION holds rather than after a fixed wait.
+const CLOCK_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const CLOCK_TICK_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The value the `CredentialLockerId` row of the update table carries until the loop
+/// substitutes the id of a locker created against that row's own store.
+///
+/// A reference this service RESOLVES can only be an identifier the service itself minted, and
+/// a table written before the store exists can name none; the marker says so where the row
+/// is, rather than leaving a dead literal there.
+const A_LOCKER_THIS_STORE_HOLDS: &str = "<a locker this store holds>";
+
+/// The clock as the responses report it: seconds since the epoch, the units a modelled
+/// timestamp member carries on the wire.
+fn now_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs_f64())
+        .unwrap_or_default()
+}
 
 /// One HTTP answer, reduced to what the assertions read.
 struct Reply {
@@ -133,6 +156,29 @@ async fn call_signed(
     }
 }
 
+/// `CreateCredentialLocker`, returning the `CredentialLockerId` this service minted.
+///
+/// A create's `CredentialLockerId` names a locker this service holds — the reference is
+/// resolved before the managed thing is stored — so a case that carries one takes the id
+/// from a locker created against the same store rather than choosing a value.
+async fn credential_locker(router: &MultiServiceRouter, case: &str) -> String {
+    let reply = call(router, "POST", "/credential-lockers", Some(json!({}))).await;
+    assert_eq!(
+        reply.status, 201,
+        "case {case:?}: expected HTTP 201 from CreateCredentialLocker, got {} with body {:?}",
+        reply.status, reply.body
+    );
+    reply
+        .string("Id")
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a CredentialLockerId, got body {:?}",
+                reply.body
+            )
+        })
+        .to_string()
+}
+
 /// `CreateManagedThing` on `request`, asserting the modelled 201 and returning the id.
 async fn create(router: &MultiServiceRouter, case: &str, request: Value) -> String {
     let reply = call(router, "POST", "/managed-things", Some(request)).await;
@@ -182,13 +228,16 @@ fn minimal_create(role: &str, material_type: &str, material: &str) -> Value {
 
 /// A create request carrying every optional member of the slice, which a read must
 /// return unchanged.
+///
+/// `CredentialLockerId` is NOT among them: it names a credential locker this store holds,
+/// resolved before the record is stored, so a case that carries one adds the id
+/// [`credential_locker`] minted.
 fn full_create(name: &str) -> Value {
     json!({
         "Role": "DEVICE",
         "AuthenticationMaterialType": "ZWAVE_QR_BAR_CODE",
         "AuthenticationMaterial": "zwave:qr:0123456789",
         "Owner": "owner.one@example",
-        "CredentialLockerId": "locker1",
         "SerialNumber": "SN-0001",
         "Brand": "Acme",
         "Model": "L1",
@@ -287,8 +336,11 @@ async fn a_created_managed_thing_is_read_back_from_stored_state() {
     }
 
     // A request carrying every optional member of the slice: each one must survive the
-    // round trip.
-    let id = create(&router, "full", full_create("living-room lamp")).await;
+    // round trip. The credential locker it names is one this store holds.
+    let locker = credential_locker(&router, "full").await;
+    let mut body = full_create("living-room lamp");
+    body["CredentialLockerId"] = json!(locker.clone());
+    let id = create(&router, "full", body).await;
     let read = call(&router, "GET", &format!("/managed-things/{id}"), None).await;
     assert_eq!(
         read.status, 200,
@@ -297,7 +349,7 @@ async fn a_created_managed_thing_is_read_back_from_stored_state() {
     );
     for (member, expected) in [
         ("Owner", "owner.one@example"),
-        ("CredentialLockerId", "locker1"),
+        ("CredentialLockerId", locker.as_str()),
         ("SerialNumber", "SN-0001"),
         ("Brand", "Acme"),
         ("Model", "L1"),
@@ -471,9 +523,9 @@ async fn an_update_replaces_only_the_members_it_carries() {
         ("Owner", json!({"Owner": "owner.two"}), "Owner", json!("owner.two")),
         (
             "CredentialLockerId",
-            json!({"CredentialLockerId": "locker2"}),
+            json!({"CredentialLockerId": A_LOCKER_THIS_STORE_HOLDS}),
             "CredentialLockerId",
-            json!("locker2"),
+            json!(A_LOCKER_THIS_STORE_HOLDS),
         ),
         (
             "SerialNumber",
@@ -515,10 +567,26 @@ async fn an_update_replaces_only_the_members_it_carries() {
     for (case, patch, observed, expected) in rows {
         let router = emulator();
         let id = create(&router, case, full_create("living-room lamp")).await;
+        // A row asking for a reference this store holds takes the id of a locker created
+        // against this router, since this service mints credential-locker ids.
+        let (patch, expected) = if patch.get("CredentialLockerId").and_then(Value::as_str)
+            == Some(A_LOCKER_THIS_STORE_HOLDS)
+        {
+            let locker = credential_locker(&router, case).await;
+            (json!({ "CredentialLockerId": locker }), json!(locker))
+        } else {
+            (patch, expected)
+        };
         let before = call(&router, "GET", &format!("/managed-things/{id}"), None).await;
 
-        // The clock must be able to separate the create from the update.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        // The clock must be able to separate the create from the update, so the test waits
+        // for that CONDITION — the clock reading later than the stamp the create reported —
+        // rather than for a fixed time, and stops at the first tick on any host.
+        let created_at = before.seconds("UpdatedAt").unwrap_or_default();
+        let give_up_at = Instant::now() + CLOCK_TICK_DEADLINE;
+        while now_seconds() <= created_at && Instant::now() < give_up_at {
+            tokio::time::sleep(CLOCK_POLL_INTERVAL).await;
+        }
 
         let update = call(
             &router,
@@ -1136,18 +1204,22 @@ async fn idempotency_records_are_retired_by_their_ttl_and_capped() {
 async fn list_filters_select_on_stored_members() {
     let router = emulator();
 
-    // Three records that differ in every filterable member.
+    // Three records that differ in every filterable member. The two credential lockers are
+    // ones this store holds, since a create's `CredentialLockerId` is resolved.
+    let alpha_locker = credential_locker(&router, "lamp").await;
+    let beta_locker = credential_locker(&router, "hub").await;
+
     let mut lamp = full_create("filter lamp");
     lamp["Owner"] = json!("owner.alpha");
     lamp["SerialNumber"] = json!("SN-AAA");
-    lamp["CredentialLockerId"] = json!("lockeralpha");
+    lamp["CredentialLockerId"] = json!(alpha_locker.clone());
     let lamp_id = create(&router, "lamp", lamp).await;
 
     let mut hub = full_create("filter hub");
     hub["Role"] = json!("CONTROLLER");
     hub["Owner"] = json!("owner.beta");
     hub["SerialNumber"] = json!("SN-BBB");
-    hub["CredentialLockerId"] = json!("lockerbeta");
+    hub["CredentialLockerId"] = json!(beta_locker);
     let hub_id = create(&router, "hub", hub).await;
 
     let bare_id = create(
@@ -1169,7 +1241,7 @@ async fn list_filters_select_on_stored_members() {
         ("SerialNumberFilter=SN-AAA".to_string(), vec![lamp_id.clone()]),
         ("SerialNumberFilter=SN-BBB".to_string(), vec![hub_id.clone()]),
         (
-            "CredentialLockerFilter=lockeralpha".to_string(),
+            format!("CredentialLockerFilter={alpha_locker}"),
             vec![lamp_id.clone()],
         ),
         (

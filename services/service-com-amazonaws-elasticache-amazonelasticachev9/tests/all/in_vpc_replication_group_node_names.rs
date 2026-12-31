@@ -375,10 +375,11 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
                 member.read_endpoint
             );
             assert!(
-                names.insert(member.read_endpoint.clone()),
-                "case {:?}: {what} is {:?}, which another member already publishes",
+                names.insert(format!("{}:{}", member.read_endpoint, member.read_port)),
+                "case {:?}: {what} is {:?}:{}, which another member already publishes",
                 row.case,
-                member.read_endpoint
+                member.read_endpoint,
+                member.read_port
             );
 
             // That name answers, inside the VPC, with exactly ONE address: the one this node's

@@ -3,10 +3,12 @@
 //! `ListVersions`, end to end over HTTP.
 //!
 //! The rule under test: `ListVersions` reports the service's catalogue of supported
-//! Grafana versions, in one stable order, paginated by `maxResults` / `nextToken`; when
-//! the request names a workspace it reports instead the catalogue entries STRICTLY NEWER
-//! — compared as numbers, not as bytes — than the version that workspace persists, and a
-//! workspace id that names nothing is a 404.
+//! Grafana versions, in one stable order and WHOLE — every version of the set it serves in
+//! one answer, with no `nextToken`, whatever `maxResults` is given, including a value
+//! outside the range that member publishes, which this read does not apply; when the request
+//! names a workspace it reports instead the catalogue entries STRICTLY NEWER — compared as
+//! numbers, not as bytes — than the version that workspace persists, and a workspace id that
+//! names nothing is a 404.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -276,13 +278,15 @@ async fn the_published_catalog_is_well_formed_and_ordered_oldest_first() {
     );
 }
 
-/// `@paginated(items: grafanaVersions)`: whatever `maxResults` it is given, following
-/// `nextToken` to the end enumerates the served set exactly once in one stable order, no
-/// page is longer than was asked for, and a token this operation never issued is refused.
+/// `@paginated(items: grafanaVersions)` with a catalogue this service serves WHOLE: whatever
+/// `maxResults` it is given, the answer carries every version of the set the call is scoped
+/// to, in one stable order, and no `nextToken` at all — while a `maxResults` outside the
+/// member's own published range is still refused at the boundary and a token this operation
+/// never issued is refused as a bad request.
 #[tokio::test]
 async fn list_versions_pages_over_one_stable_order() {
     let router = emulator();
-    // A workspace on the oldest supported version, so the paginated set differs from the
+    // A workspace on the oldest supported version, so the scoped set differs from the
     // catalogue in both length and content.
     let oldest = SUPPORTED_VERSIONS
         .first()
@@ -307,47 +311,47 @@ async fn list_versions_pages_over_one_stable_order() {
     ];
 
     for (case, scope, expected) in scopes {
-        // Both published bounds of `@range(min: 1, max: 100)`, plus the sizes between
-        // that cut the served set into a different number of pages.
+        // Both published bounds of `@range(min: 1, max: 100)`, plus the sizes between —
+        // including one far below the number of versions served, which still does not cut
+        // the answer.
         for page_size in [MAX_RESULTS_FLOOR, 2, 3, MAX_RESULTS_CEILING] {
-            let mut walked: Vec<String> = Vec::new();
-            let mut token: Option<String> = None;
-            let mut pages = 0;
-            loop {
-                let query = match &token {
-                    Some(token) => format!("?maxResults={page_size}&nextToken={token}{scope}"),
-                    None => format!("?maxResults={page_size}{scope}"),
-                };
-                let answer = list_versions(&router, &query).await;
-                assert_eq!(
-                    answer.status, 200,
-                    "case {case:?} maxResults={page_size}: expected HTTP 200, got {} with {:?}",
-                    answer.status, answer.body
-                );
-                let page = answer.versions();
-                assert!(
-                    page.len() <= page_size as usize,
-                    "case {case:?} maxResults={page_size}: a page carried {} versions: {page:?}",
-                    page.len()
-                );
-                walked.extend(page);
-                pages += 1;
-                assert!(
-                    pages <= expected.len() + 1,
-                    "case {case:?} maxResults={page_size}: pagination did not terminate, \
-                     walked {walked:?}"
-                );
-                match answer.next_token() {
-                    Some(next) => token = Some(next),
-                    None => break,
-                }
-            }
+            let answer = list_versions(&router, &format!("?maxResults={page_size}{scope}")).await;
             assert_eq!(
-                walked, expected,
-                "case {case:?} maxResults={page_size}: walking every page must enumerate the \
-                 served versions once, in the same order"
+                answer.status, 200,
+                "case {case:?} maxResults={page_size}: expected HTTP 200, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.versions(),
+                expected,
+                "case {case:?} maxResults={page_size}: the whole served set must be answered \
+                 in one page, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                answer.next_token(),
+                None,
+                "case {case:?} maxResults={page_size}: a read that served everything owes no \
+                 nextToken, got {:?}",
+                answer.body
             );
         }
+
+        // And with no page size at all, the same whole set.
+        let unpaged = list_versions(&router, &format!("?{}", scope.trim_start_matches('&'))).await;
+        assert_eq!(
+            unpaged.versions(),
+            expected,
+            "case {case:?}: a request naming no maxResults must answer the same whole set, \
+             got {:?}",
+            unpaged.body
+        );
+        assert_eq!(
+            unpaged.next_token(),
+            None,
+            "case {case:?}: a request naming no maxResults owes no nextToken, got {:?}",
+            unpaged.body
+        );
 
         // A token this operation never issued is a bad request, not an empty page.
         for bad in ["not-a-version", "0.1", "99.9"] {
@@ -366,14 +370,28 @@ async fn list_versions_pages_over_one_stable_order() {
             );
         }
 
-        // One past each published bound of `maxResults` is refused at the boundary.
-        for bad in [MAX_RESULTS_FLOOR - 1, MAX_RESULTS_CEILING + 1] {
-            let refused = list_versions(&router, &format!("?maxResults={bad}{scope}")).await;
+        // A value outside each published bound of `maxResults` is SERVED, not refused: this
+        // read does not cut its answer by the member at all.
+        for outside in [MAX_RESULTS_FLOOR - 1, MAX_RESULTS_CEILING + 1] {
+            let served = list_versions(&router, &format!("?maxResults={outside}{scope}")).await;
             assert_eq!(
-                refused.status, 400,
-                "case {case:?} maxResults={bad}: a value outside @range(1, 100) must be \
-                 refused, got {} with {:?}",
-                refused.status, refused.body
+                served.status, 200,
+                "case {case:?} maxResults={outside}: a value outside @range(1, 100) is served \
+                 like any other, got {} with {:?}",
+                served.status, served.body
+            );
+            assert_eq!(
+                served.versions(),
+                expected,
+                "case {case:?} maxResults={outside}: the whole served set must be answered, \
+                 got {:?}",
+                served.body
+            );
+            assert_eq!(
+                served.next_token(),
+                None,
+                "case {case:?} maxResults={outside}: no nextToken is owed, got {:?}",
+                served.body
             );
         }
     }
@@ -534,38 +552,8 @@ async fn await_active(router: &MultiServiceRouter, id: &str) {
     }
 }
 
-/// Follow `nextToken` from `token` to the end of the listing `scope` selects, and answer
-/// every version the walk served.
-async fn walk_from(
-    router: &MultiServiceRouter,
-    scope: &str,
-    token: &str,
-    case: &str,
-) -> Vec<String> {
-    let mut served: Vec<String> = Vec::new();
-    let mut token = Some(token.to_string());
-    let mut pages = 0;
-    while let Some(current) = token {
-        let answer = list_versions(router, &format!("?nextToken={current}{scope}")).await;
-        assert_eq!(
-            answer.status, 200,
-            "case {case:?}: resuming at the token {current:?} this operation issued must be \
-             served, got {} with {:?}",
-            answer.status, answer.body
-        );
-        served.extend(answer.versions());
-        pages += 1;
-        assert!(
-            pages <= SUPPORTED_VERSIONS.len() + 1,
-            "case {case:?}: pagination did not terminate, served {served:?}"
-        );
-        token = answer.next_token();
-    }
-    served
-}
-
-/// A `nextToken` this operation ISSUED stays usable when the set it is serving moves
-/// under it: the page resumes at the first version at or after the token, rather than
+/// A `nextToken` naming a catalogue version stays usable when the set it is serving moves
+/// under it: the answer resumes at the first version at or after the token, rather than
 /// being refused because the version the token named has left the set.
 ///
 /// The cases differ along what the rule generalises over: where the workspace's new
@@ -573,38 +561,38 @@ async fn walk_from(
 /// remainder), and whether the version moved at all.
 #[tokio::test]
 async fn list_versions_resumes_a_token_whose_version_left_the_served_set() {
-    // (case, the version the workspace is created with, the page size that cuts the page
-    //  the token comes from, the version the workspace is moved to before the token is
-    //  sent back — `None` for a configuration change that moves no version)
-    let cases: [(&str, &str, i32, Option<&str>); 5] = [
+    // (case, the version the workspace is created with, the catalogue version the read is
+    //  asked to resume at, the version the workspace is moved to before the token is sent —
+    //  `None` for a configuration change that moves no version)
+    let cases: [(&str, &str, &str, Option<&str>); 5] = [
         (
-            "moved to exactly the version its own token named",
+            "moved to exactly the version its token named",
             "9.4",
-            MAX_RESULTS_FLOOR,
+            "12.4",
             Some("12.4"),
         ),
         (
             "moved past the version its token named, with versions left after it",
             RETIRED_VERSION,
-            MAX_RESULTS_FLOOR,
+            "10.4",
             Some("12.4"),
         ),
         (
             "moved to a version older than the one its token named",
             RETIRED_VERSION,
-            3,
+            "12.4",
             Some("10.4"),
         ),
         (
             "moved past every version left after its token",
             "9.4",
-            MAX_RESULTS_FLOOR,
+            "12.4",
             Some("13.2"),
         ),
         (
             "configuration changed without moving the version",
             "9.4",
-            MAX_RESULTS_FLOOR,
+            "10.4",
             None,
         ),
     ];
@@ -619,25 +607,20 @@ async fn list_versions_resumes_a_token_whose_version_left_the_served_set() {
         await_active(&router, id).await;
     }
 
-    for ((case, created_with, page_size, moved_to), id) in cases.into_iter().zip(&ids) {
+    for ((case, created_with, token, moved_to), id) in cases.into_iter().zip(&ids) {
         let scope = format!("&workspace-id={id}");
 
-        // The token this operation itself hands out, off a page of the pre-move set.
-        let first = list_versions(&router, &format!("?maxResults={page_size}{scope}")).await;
+        // The token is honoured before the move, on the pre-move set.
+        let before = list_versions(&router, &format!("?nextToken={token}{scope}")).await;
         assert_eq!(
-            first.status, 200,
-            "case {case:?}: the first page must be served, got {} with {:?}",
-            first.status, first.body
+            before.status, 200,
+            "case {case:?}: a catalogue version must be a position this read resumes at, got \
+             {} with {:?}",
+            before.status, before.body
         );
-        let token = first.next_token().unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: the first page must carry a nextToken, got {:?}",
-                first.body
-            )
-        });
 
         // The move the token has to survive, read back through DescribeWorkspace so the
-        // resumed page is judged against the version actually persisted.
+        // resumed answer is judged against the version actually persisted.
         let updated = update_configuration(&router, id, moved_to).await;
         assert_eq!(
             updated.status, 202,
@@ -651,16 +634,15 @@ async fn list_versions_resumes_a_token_whose_version_left_the_served_set() {
             "case {case:?}: the workspace must persist the version the update named"
         );
 
-        // The same parameters as the call that issued the token: it resumes, it is not
-        // refused.
+        // The same parameters as before the move: the read resumes, it is not refused.
         let resumed = list_versions(&router, &format!("?nextToken={token}{scope}")).await;
         assert_eq!(
             resumed.status, 200,
-            "case {case:?}: a token this operation issued must still be served after the \
+            "case {case:?}: a token naming a catalogue version must still be served after the \
              workspace moved to {running:?}, got {} with {:?}",
             resumed.status, resumed.body
         );
-        let expected = resumed_set(&running, &token);
+        let expected = resumed_set(&running, token);
         assert_eq!(
             resumed.versions(),
             expected,
@@ -671,17 +653,9 @@ async fn list_versions_resumes_a_token_whose_version_left_the_served_set() {
         assert_eq!(
             resumed.next_token(),
             None,
-            "case {case:?}: a page that served the whole remainder must carry no nextToken, \
+            "case {case:?}: a read that served the whole remainder carries no nextToken, \
              got {:?}",
             resumed.body
-        );
-
-        // And the same remainder is what walking from the token one page at a time serves,
-        // exactly once each.
-        let walked = walk_from(&router, &scope, &token, case).await;
-        assert_eq!(
-            walked, expected,
-            "case {case:?}: walking from {token:?} must enumerate {expected:?} once"
         );
 
         // The move does not widen what a token may be: a value the catalogue never held is

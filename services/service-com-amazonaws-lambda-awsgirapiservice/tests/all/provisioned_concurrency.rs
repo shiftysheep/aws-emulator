@@ -644,12 +644,14 @@ async fn each_qualifier_holds_its_own_configuration() {
     let router = router_on(&engine);
     let function = "provisioned-scoped";
 
-    // Three qualifiers of one function: two published versions and an alias invoking the
-    // first of them, each allocated a different amount, so no qualifier can report
-    // another's — including the alias and the version it invokes, which are two
-    // resources a configuration is added to separately.
-    create_function_with_versions(&router, &engine, function, 2).await;
-    create_alias(&router, function, "live", "1").await;
+    // Three qualifiers of one function: two published versions and an alias invoking a THIRD
+    // version, each allocated a different amount, so no qualifier can report another's. The
+    // alias names a version of its own because provisioned concurrency belongs to the version a
+    // qualifier resolves to: one version carries one allocation, and a second qualifier onto a
+    // version that already has one is refused
+    // (`provisioned_concurrency_one_allocation_per_version.rs`).
+    create_function_with_versions(&router, &engine, function, 3).await;
+    create_alias(&router, function, "live", "3").await;
     let configured: &[(&str, i64)] = &[("1", 4), ("2", 7), ("live", 11)];
     for (qualifier, amount) in configured {
         let put = put_config(&router, function, qualifier, *amount).await;

@@ -215,6 +215,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Idempotent by documentation: a name the registry does not hold is still a
         // success, so a retried delete does not turn into a 404.
         store.things.remove(&input.thing_name);
+        // A membership is a relation between two records the account holds, so the record
+        // that is gone holds none: the thing leaves every thing group it was added to
+        // ([`crate::state::ComAmazonawsIotAwsiotserviceState::release_thing_group_memberships`]),
+        // which is what keeps a listing of a group's things from reporting a thing the
+        // registry no longer holds and what makes a thing registered again under the same
+        // name start in no group. Its BILLING group is released with the record itself: that
+        // membership is kept on the thing's own configuration, so removing the thing removes
+        // it.
+        store.release_thing_group_memberships(&input.thing_name);
         Ok(DeleteThingOutput {})
     }
 }

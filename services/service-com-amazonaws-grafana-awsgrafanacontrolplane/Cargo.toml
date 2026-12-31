@@ -28,6 +28,9 @@ hex = { workspace = true }
 # The maintained regex engine, so the form the model documents for an identity's `SsoId`
 # is enforced by matching that expression itself rather than a hand-rolled restatement.
 regex = "1.13"
+# Decodes an `@httpLabel` path segment the way the framework decodes one, so the identity
+# gate reads the ARN a tag-plane request carried.
+percent-encoding = "2.3"
 # The STS store, for the identity an access key id speaks for: the principal
 # `sts:GetCallerIdentity` answers for the credentials a request signed with.
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }

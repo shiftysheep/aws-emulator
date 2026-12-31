@@ -91,7 +91,7 @@ fn connector_rows() -> Vec<(&'static str, Value)> {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
             }),
         ),
         (
@@ -101,7 +101,7 @@ fn connector_rows() -> Vec<(&'static str, Value)> {
                 "Url": "sftp://partner.example.com:2222",
                 "SecurityPolicyName": "TransferSFTPConnectorSecurityPolicy-2024-03",
                 "SftpConfig": {
-                    "UserSecretId": "sftp",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp",
                     "MaxConcurrentConnections": 5,
                     "TrustedHostKeys": [
                         "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ==",
@@ -114,7 +114,7 @@ fn connector_rows() -> Vec<(&'static str, Value)> {
             "SFTP over VPC Lattice, which carries no Url",
             json!({
                 "AccessRole": ROLE,
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
                 "EgressConfig": {
                     "VpcLattice": {
                         "ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN,
@@ -345,7 +345,7 @@ async fn deleting_a_connector_the_store_does_not_hold_is_not_found() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
         }),
     )
     .await;
@@ -481,7 +481,7 @@ async fn a_deleted_connector_releases_the_store_capacity_it_held() {
     let create_request = json!({
         "AccessRole": ROLE,
         "Url": "sftp://partner.example.com",
-        "SftpConfig": {"UserSecretId": "sftp"},
+        "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
     });
 
     // At the bound, the create is refused.

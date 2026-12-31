@@ -2,13 +2,18 @@
 
 //! @op CancelDataQualityRuleRecommendationRun
 //!
-//! Cancels the rule recommendation run `StartDataQualityRuleRecommendationRun` recorded
-//! under this `RunId`: a run still in flight is moved into `STOPPING`, and the clock owes
-//! it `STOPPED` one span later
+//! Cancels the data quality run this account holds under this `RunId`: a run still in flight
+//! is moved into `STOPPING`, and the clock owes it `STOPPED` one span later
 //! ([`crate::state::DATA_QUALITY_RULE_RECOMMENDATION_RUN_SETTLES_AFTER`]), so the cancel is
 //! observable while it is draining. A run that has already reached a terminal status is
 //! left exactly as it is: this operation models no state error, and the run the caller
 //! asked to stop has already stopped.
+//!
+//! The `RunId` is resolved against the account's WHOLE registry of data quality runs
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::cancel_data_quality_run`]) rather than the
+//! rule recommendation runs alone: the two kinds of data quality run are addressed by ids of
+//! one namespace, so an id a ruleset evaluation run was minted under names that run here too
+//! and this cancel stops it.
 //!
 //! The answer names the run that was cancelled and the status it is in afterwards — the
 //! `RunId` the request addressed and the `TaskStatusType` the single-run read reports at
@@ -190,45 +195,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        // Everything the clock already owed the stored runs is materialised first, so a run
-        // the clock has already finished is not moved into `STOPPING` afterwards.
-        store.settle_due_data_quality_rule_recommendation_runs(now);
 
         // `RunId` is `@required` with `length 1..255`, so an absent or over-long one is
         // refused at the boundary, and the expression it has to satisfy was applied above:
         // reaching here, the only question is whether this account holds a run under that id.
-        let Some(run) = store.data_quality_rule_recommendation_run_mut(&input.run_id) else {
+        // A data quality run id is drawn from ONE account-wide namespace, so the id is
+        // resolved against the whole registry of data quality runs and the run it names is
+        // stopped whichever kind of run it is
+        // ([`crate::state::ComAmazonawsGlueAwsglueState::cancel_data_quality_run`]); only an
+        // id no run of any kind carries is the missing entity.
+        let Some(cancelled) = store.cancel_data_quality_run(&input.run_id, now) else {
             return Err(
                 CancelDataQualityRuleRecommendationRunErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
-                        message: Some(
-                            crate::state::messages::data_quality_rule_recommendation_run_not_found(
-                                &input.run_id,
-                            ),
-                        ),
+                        message: Some(crate::state::messages::data_quality_run_not_found(
+                            &input.run_id,
+                        )),
                         from_federation_source: None,
                     },
                 )
                 .into(),
             );
         };
-        let stopping = run.cancel(now);
-        // What the cancel left the run in, read off the run itself: `STOPPING` for one it
-        // asked to stop, and the terminal status an already-finished run was in.
-        let status = run.status.clone();
         ::tracing::info!(
             operation = "CancelDataQualityRuleRecommendationRun",
             run = %input.run_id,
-            stopping,
-            "cancelled a Glue data quality rule recommendation run"
+            kind = ?cancelled.kind,
+            stopping = cancelled.stopping,
+            "cancelled a Glue data quality run"
         );
 
         // The cancel answers WHICH run it cancelled and what that run came to, so a caller
         // needs no second read to learn either: the id it addressed, and the status the run
-        // is in now that the cancel has been applied.
+        // is in now that the cancel has been applied. A run of the OTHER kind is stopped just
+        // the same and answered with no member at all (RECORDED): this response reports on a
+        // rule recommendation run, and an evaluation run is read back through its own
+        // endpoint.
+        if cancelled.kind != crate::state::DataQualityRunKind::RuleRecommendation {
+            return Ok(CancelDataQualityRuleRecommendationRunOutput::default());
+        }
         Ok(CancelDataQualityRuleRecommendationRunOutput {
-            run_id: Some(input.run_id.clone()),
-            status: Some(status),
+            run_id: Some(cancelled.id),
+            status: Some(cancelled.status),
         })
     }
 }

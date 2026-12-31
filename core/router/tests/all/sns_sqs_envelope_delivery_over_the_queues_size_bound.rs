@@ -746,7 +746,7 @@ async fn an_endpoint_lifecycle_event_reaches_the_topic_its_own_attribute_names()
         (
             "an attribute write",
             "EventEndpointUpdated",
-            "EndpointUpdate",
+            "EndpointUpdated",
             Lifecycle::Write,
         ),
         (
@@ -836,11 +836,20 @@ async fn an_endpoint_lifecycle_event_reaches_the_topic_its_own_attribute_names()
         .unwrap_or_else(|error| {
             panic!("case {case:?}: the event document must be JSON ({error}): {text}")
         });
+        // The event's name reaches the consumer under BOTH members that carry it, and the
+        // name is the configuring attribute's with its `Event` prefix dropped.
         assert_eq!(
-            document["EventType"].as_str(),
+            attribute.strip_prefix("Event"),
             Some(*event_type),
-            "case {case:?}: expected EventType {event_type:?}, got {document}"
+            "case {case:?}: expected {attribute} to configure the {event_type:?} event"
         );
+        for member in ["EventType", "Type"] {
+            assert_eq!(
+                document[member].as_str(),
+                Some(*event_type),
+                "case {case:?}: expected {member} {event_type:?}, got {document}"
+            );
+        }
         assert_eq!(
             document["EndpointArn"].as_str(),
             Some(endpoint.as_str()),

@@ -15,9 +15,9 @@
 //! the rate the limit includes at no additional cost, so the reported rate is
 //! never below the same answer's `FreeLimitValue` and a reader learns the rate in
 //! force from that member alone. An adjustment is accepted unless it asks for
-//! the rate the ACCOUNT has already provisioned for that limit, so the first
-//! request for the rate a read of an untouched limit published provisions it and
-//! only the request after that provisions nothing. A
+//! the rate the LIMIT ALREADY STANDS AT, so a request for the rate a read of the
+//! limit published provisions nothing — the first such request as much as any
+//! later one. A
 //! REFUSED adjustment stores nothing, so it moves
 //! no member of any limit, and a read moves none either.
 //!
@@ -252,10 +252,10 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
         // provisions more.
         let mut in_force_rates: BTreeMap<&str, i32> =
             categories.iter().map(|c| (c.name, c.free_rate)).collect();
-        // What each limit has PROVISIONED, which is what a repeat of a rate is
-        // measured against: nothing for any limit until a step stores one.
-        let mut provisioned_rates: BTreeMap<&str, Option<i32>> =
-            categories.iter().map(|c| (c.name, None)).collect();
+        // And the rate each limit's account HOLDS as provisioned, which is what a
+        // repeat of a rate is measured against: none for any limit until an
+        // adjustment of it lands.
+        let mut provisioned_rates: BTreeMap<&str, i32> = BTreeMap::new();
 
         // The state every account starts in, before a single adjustment: each
         // limit is enforced at the rate it includes, reported as a whole limit.
@@ -275,12 +275,11 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             let (position, requested) = rate_positions(category)[*position_index];
 
             // What the rule says this adjustment is, decided before it is sent:
-            // a rate the account has already PROVISIONED provisions nothing, and
+            // a rate the account HAS ALREADY PROVISIONED provisions nothing, and
             // otherwise the rate is placed against the bounds of the account's
             // range.
             let in_force = in_force_rates[category.name];
-            let provisioned = provisioned_rates[category.name];
-            let expectation = if provisioned == Some(requested) {
+            let expectation = if provisioned_rates.get(category.name) == Some(&requested) {
                 Expected::NoOp
             } else if requested < category.free_rate {
                 Expected::BelowIncluded
@@ -313,7 +312,7 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
                         requested,
                     );
                     in_force_rates.insert(category.name, requested);
-                    provisioned_rates.insert(category.name, Some(requested));
+                    provisioned_rates.insert(category.name, requested);
                 }
                 Expected::NoOp => assert_eq!(
                     (

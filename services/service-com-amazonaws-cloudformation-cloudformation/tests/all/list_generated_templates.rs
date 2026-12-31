@@ -553,6 +553,7 @@ fn router_with_paginated_templates() -> MultiServiceRouter {
                     resource_type: "AWS::SNS::Topic".to_string(),
                     logical_resource_id: Some(format!("Topic{position}")),
                     resource_identifier: BTreeMap::new(),
+                    properties: serde_json::Map::new(),
                 });
             }
             held.generated_templates.push(record);

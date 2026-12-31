@@ -125,14 +125,16 @@ pub struct DescribeExportTasks<Eng> {
 /// paginated operation is refused rather than misread.
 const CURSOR_KIND: &str = "DescribeExportTasks";
 
-/// Where the next page resumes: the `taskId` of the last task returned, plus the filters of
-/// the enumeration it belongs to. A continuation that changes a filter is refused, because
-/// the token is only a position within one filtered enumeration.
+/// Where the next page resumes: the position in the enumeration's order of the last task
+/// returned — the instant it was created and its `taskId` — plus the filters of the
+/// enumeration it belongs to. A continuation that changes a filter is refused, because the
+/// token is only a position within one filtered enumeration.
 #[derive(Debug, Clone)]
 struct Cursor {
     task_id: Option<String>,
     status_code: Option<String>,
     after: String,
+    after_created_ms: i64,
 }
 
 impl Cursor {
@@ -142,6 +144,7 @@ impl Cursor {
             "taskId": self.task_id,
             "statusCode": self.status_code,
             "after": self.after,
+            "afterCreated": self.after_created_ms,
         }))
     }
 
@@ -160,6 +163,7 @@ impl Cursor {
             task_id: string("taskId"),
             status_code: string("statusCode"),
             after: value.get("after")?.as_str()?.to_string(),
+            after_created_ms: value.get("afterCreated")?.as_i64()?,
         })
     }
 }
@@ -234,13 +238,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // One enumeration, in the order the store holds it (by `taskId`), of the tasks that
-        // satisfy EVERY filter the request named: "Specifying a task ID filters the results to
-        // one or zero export tasks" and "Specifying a status code filters the results to zero
-        // or more export tasks" — so neither filter is a missing resource, each is a narrower
-        // page. `statusCode` targets the modelled `ExportTaskStatusCode` enum, so the boundary
-        // validator has already refused a status outside it.
-        let matching: Vec<&crate::state::ExportTaskRecord> = store
+        // One enumeration of the tasks that satisfy EVERY filter the request named:
+        // "Specifying a task ID filters the results to one or zero export tasks" and
+        // "Specifying a status code filters the results to zero or more export tasks" — so
+        // neither filter is a missing resource, each is a narrower page. `statusCode` targets
+        // the modelled `ExportTaskStatusCode` enum, so the boundary validator has already
+        // refused a status outside it.
+        let mut matching: Vec<&crate::state::ExportTaskRecord> = store
             .export_tasks
             .values()
             .filter(|task| {
@@ -256,9 +260,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|wanted| wanted == task.status_code)
             })
             .collect();
+        // The NEWEST task is reported first, and the task id breaks a tie between two created
+        // in the same millisecond, so one store enumerates one filtered set the same way every
+        // time and a page resumes at a stable position in it.
+        matching.sort_by(|left, right| {
+            right
+                .creation_time_ms
+                .cmp(&left.creation_time_ms)
+                .then_with(|| right.task_id.cmp(&left.task_id))
+        });
 
+        // Where this page starts: past every task at or before the position the token carries,
+        // in that same order — so a continuation resumes correctly even where the task the
+        // previous page ended on is no longer held.
         let first = match &cursor {
-            Some(cursor) => matching.partition_point(|task| task.task_id <= cursor.after),
+            Some(cursor) => matching.partition_point(|task| {
+                (task.creation_time_ms, task.task_id.as_str())
+                    >= (cursor.after_created_ms, cursor.after.as_str())
+            }),
             None => 0,
         };
         // "The maximum number of items returned. If you don't specify a value, the default is
@@ -277,6 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 task_id: input.task_id.clone(),
                 status_code: input.status_code.clone(),
                 after: task.task_id.clone(),
+                after_created_ms: task.creation_time_ms,
             }
             .encode()
         });

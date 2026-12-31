@@ -25,12 +25,20 @@
 //! 4. The documented prerequisites are enforced against the store: the caller holds a
 //!    permission on the domain, the domain is one a resource can be created in, and a
 //!    designation nothing created is not found.
+//! 5. `UpdateDesignation` is a PATCH of the stored record: a member the request carries
+//!    replaces the stored one, a member it omits leaves the stored one as it was, and the
+//!    authoritative read answers the merged record — so an edit survives into every later
+//!    report of the designation. A refused update writes nothing.
+//! 6. `DeleteDesignation` removes the designation from the domain that held it, so every
+//!    report of it answers from a store that no longer has it; a designation whose deletion
+//!    protection is still on is not deleted at all.
 
 use crate::harness::{park_domain_unavailable, Emulator, UNAVAILABLE_DOMAIN_STATUS};
 use serde_json::{json, Value};
 // The service's own constants, so a drift between them and the values on the wire fails here.
 use service_com_amazonaws_datazone_datazone::state::{
-    CALLER_USER_PROFILE_ID, DESIGNATION_DELETION_PROTECTION_DEFAULT, DESIGNATION_TYPE_USER_CREATED,
+    CALLER_USER_PROFILE_ID, DESIGNATION_DELETION_PROTECTED_MESSAGE,
+    DESIGNATION_DELETION_PROTECTION_DEFAULT, DESIGNATION_TYPE_USER_CREATED,
     SERVICE_OPERATION_NAMES,
 };
 
@@ -848,4 +856,551 @@ async fn a_designation_listing_refuses_what_the_model_and_the_store_refuse() {
         "expected the service's own token sentence, got {:?}",
         bad_token.body
     );
+}
+
+/// The members a designation's writes may edit, which are exactly the ones
+/// `UpdateDesignationInput` carries beside the two path labels (smithy_query
+/// query="operation" operation="UpdateDesignation").
+const EDITABLE_MEMBERS: [&str; 4] = ["name", "description", "policy", "deletionProtection"];
+
+/// The members no write of a designation touches: the identity the create minted and the
+/// attribution it recorded.
+const CREATE_ONLY_MEMBERS: [&str; 5] = [
+    "domainId",
+    "id",
+    "designationType",
+    "createdBy",
+    "createdAt",
+];
+
+/// The record every patch case starts from: one designation with every editable member
+/// stated, so a patch that carried a member and a patch that omitted it are told apart.
+fn patch_baseline(name: &str) -> Value {
+    json!({
+        "name": name,
+        "description": "the description the create stored",
+        "deletionProtection": true,
+        "policy": format!("permit(principal, action in [{}], resource);", group("Project")),
+    })
+}
+
+/// One `UpdateDesignation` body, carrying exactly the members its row edits.
+struct PatchCase {
+    label: &'static str,
+    patch: Value,
+}
+
+/// The rows span what a PATCH generalises over: WHICH members it carries — each editable
+/// member on its own, every one of them at once, and none at all — and, for each member that
+/// takes a value, a value at the other end of the member's own range: a name at the modelled
+/// maximum, a description replaced, cleared and at its maximum, a policy of several
+/// statements and one naming a narrower group, and protection flipped off.
+///
+/// SOURCE for every bound and class named below: `smithy_query(query="operation",
+/// operation="UpdateDesignation")` and `smithy_query(query="shape",
+/// shape="DesignationName,Description,CedarDesignationPolicy")`. Every name below is distinct
+/// from every other and from the baselines, because a designation name is unique in a domain.
+fn patch_cases() -> Vec<PatchCase> {
+    vec![
+        PatchCase {
+            label: "a rename only",
+            patch: json!({ "name": "renamed steward" }),
+        },
+        PatchCase {
+            label: "a rename to a name at the modelled maximum length",
+            // `DesignationName` is 1..64 of `^[\w -]+$`; this is the maximum.
+            patch: json!({ "name": format!("{} max", "n".repeat(60)) }),
+        },
+        PatchCase {
+            label: "the description only",
+            patch: json!({ "description": "the description the update stored" }),
+        },
+        PatchCase {
+            label: "the description cleared to the empty string",
+            // `Description` declares a maximum and no minimum, so an empty one is a value
+            // the member admits.
+            patch: json!({ "description": "" }),
+        },
+        PatchCase {
+            label: "the description at the modelled maximum length",
+            patch: json!({ "description": "d".repeat(2048) }),
+        },
+        PatchCase {
+            label: "the policy only, widened to several statements",
+            patch: json!({
+                "policy": format!(
+                    "permit(principal, action in [{}], resource);\npermit(principal, action in [{}], resource);",
+                    group("Project"),
+                    group("DataAgent"),
+                ),
+            }),
+        },
+        PatchCase {
+            label: "the policy only, narrowed to one named group",
+            patch: json!({
+                "policy": format!(
+                    "permit(principal, action in [{}], resource);",
+                    named_group("Project", "ManageMembership"),
+                ),
+            }),
+        },
+        PatchCase {
+            label: "deletion protection only, turned off",
+            patch: json!({ "deletionProtection": false }),
+        },
+        PatchCase {
+            label: "every editable member at once",
+            patch: json!({
+                "name": "every member at once",
+                "description": "edited with the rest",
+                "deletionProtection": false,
+                "policy": format!(
+                    "permit(principal, action in [{}, {}], resource);",
+                    group("Catalog"),
+                    group("Domain"),
+                ),
+            }),
+        },
+        PatchCase {
+            label: "no member at all",
+            patch: json!({}),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn an_update_persists_the_members_it_carries_and_leaves_the_rest() {
+    let dz = Emulator::new();
+    let domain = dz.available_v2_domain("designation-updates").await;
+
+    for (index, case) in patch_cases().into_iter().enumerate() {
+        let created = create_designation(
+            &dz,
+            &domain,
+            case.label,
+            patch_baseline(&format!("baseline {index}")),
+        )
+        .await;
+        let id = created["id"].as_str().unwrap_or_default().to_string();
+
+        let updated = dz
+            .call(
+                "PATCH",
+                &format!("/v2/domains/{domain}/designations/{id}"),
+                Some(case.patch.clone()),
+            )
+            .await;
+        assert_eq!(
+            updated.status, 200,
+            "case {:?}: updating the designation: expected 200, got {} {:?}",
+            case.label, updated.status, updated.body
+        );
+
+        // A member the patch carries REPLACES the stored one; a member it omits leaves the
+        // stored one as it was.
+        for member in EDITABLE_MEMBERS {
+            let expected = case.patch.get(member).or_else(|| created.get(member));
+            assert_eq!(
+                updated.body.get(member),
+                expected,
+                "case {:?}: expected {member} {expected:?}, got {:?}",
+                case.label,
+                updated.body.get(member)
+            );
+        }
+        // Nothing the create settled moves.
+        for member in CREATE_ONLY_MEMBERS {
+            assert_eq!(
+                updated.body.get(member),
+                created.get(member),
+                "case {:?}: expected {member} left at {:?}, got {:?}",
+                case.label,
+                created.get(member),
+                updated.body.get(member)
+            );
+        }
+        // The designation was updated, so its last update is no longer its creation: the
+        // member is reported, and never before the creation it follows.
+        let last_updated = updated.s("lastUpdatedAt");
+        assert!(
+            last_updated.as_str() >= created["createdAt"].as_str().unwrap_or_default(),
+            "case {:?}: expected a lastUpdatedAt at or after the creation {:?}, got {:?}",
+            case.label,
+            created.get("createdAt"),
+            updated.body.get("lastUpdatedAt")
+        );
+
+        // The write REACHED the store: the authoritative read answers the updated record,
+        // member for member, rather than the one the create stored.
+        let read_back = dz
+            .call(
+                "GET",
+                &format!("/v2/domains/{domain}/designations/{id}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            read_back.status, 200,
+            "case {:?}: reading the designation back: expected 200, got {} {:?}",
+            case.label, read_back.status, read_back.body
+        );
+        assert_eq!(
+            read_back.body, updated.body,
+            "case {:?}: GetDesignation must report the updated record {:?}, got {:?}",
+            case.label, updated.body, read_back.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_update_refuses_what_the_model_and_the_store_refuse() {
+    let dz = Emulator::new();
+    let domain = dz.available_v2_domain("designation-update-refusals").await;
+
+    let held = create_designation(&dz, &domain, "the name holder", patch_baseline("held name")).await;
+    let held_by = held["id"].as_str().unwrap_or_default().to_string();
+    let edited = create_designation(&dz, &domain, "the edited one", patch_baseline("the edited one")).await;
+    let id = edited["id"].as_str().unwrap_or_default().to_string();
+
+    // The rows differ along WHAT makes the update refusable: the new name is another
+    // designation's, the new policy is not a designation policy, the designation is not
+    // stored, and the domain is not one this store serves.
+    let cases: Vec<(&str, bool, String, Value, u16, &str, String)> = vec![
+        (
+            "a rename onto a name another designation of the domain holds",
+            true,
+            id.clone(),
+            json!({ "name": "held name" }),
+            409,
+            "ConflictException",
+            format!("Conflict with designation {held_by}"),
+        ),
+        (
+            "a policy naming one operation of the service rather than a group",
+            true,
+            id.clone(),
+            json!({ "policy": format!(
+                "permit(principal, action in [{}], resource);",
+                operation_action("Project", "CreateDesignation"),
+            ) }),
+            400,
+            "ValidationException",
+            NOT_AN_ACTION_GROUP.to_string(),
+        ),
+        (
+            "an update of a designation nothing created",
+            true,
+            "abcdefghij".to_string(),
+            json!({ "name": "nothing to rename" }),
+            404,
+            "ResourceNotFoundException",
+            "Designation not found".to_string(),
+        ),
+        (
+            "an update against a domain this store serves none of",
+            false,
+            id.clone(),
+            json!({ "name": "nowhere" }),
+            403,
+            "AccessDeniedException",
+            String::new(),
+        ),
+    ];
+
+    // An identifier that satisfies `DomainId`'s modelled pattern and names nothing.
+    let unserved = "dzd_unserved0000";
+    for (label, served_domain, identifier, body, status, error, message) in cases {
+        let addressed = if served_domain {
+            domain.as_str()
+        } else {
+            unserved
+        };
+        let answer = dz
+            .call(
+                "PATCH",
+                &format!("/v2/domains/{addressed}/designations/{identifier}"),
+                Some(body),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code.as_str()),
+            (status, error),
+            "case {label:?}: expected {status} {error}, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        if !message.is_empty() {
+            assert_eq!(
+                answer.s("message"),
+                message,
+                "case {label:?}: expected the message {message:?}, got {:?}",
+                answer.body
+            );
+        }
+    }
+
+    // A refused update wrote NOTHING: the designation reads back exactly as it was created.
+    let unchanged = dz
+        .call(
+            "GET",
+            &format!("/v2/domains/{domain}/designations/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        unchanged.body, edited,
+        "a refused update must leave the stored designation {edited:?}, got {:?}",
+        unchanged.body
+    );
+
+    // A designation re-asserting its OWN name collides with nothing: the uniqueness is
+    // against the other designations of the domain.
+    let renamed_to_itself = dz
+        .call(
+            "PATCH",
+            &format!("/v2/domains/{domain}/designations/{id}"),
+            Some(json!({ "name": "the edited one" })),
+        )
+        .await;
+    assert_eq!(
+        renamed_to_itself.status, 200,
+        "a designation keeping its own name must be admitted, got {} {:?}",
+        renamed_to_itself.status, renamed_to_itself.body
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_designation_is_gone_and_protection_blocks_the_delete() {
+    let dz = Emulator::new();
+    let domain = dz.available_v2_domain("designation-deletes").await;
+
+    // A sibling that is never deleted, so the delete is shown to remove ONE designation
+    // rather than to empty the domain's store.
+    let sibling = create_designation(&dz, &domain, "the sibling", patch_baseline("the sibling")).await;
+    // Protected, because the model defaults the member to protection for a create that says
+    // nothing about it.
+    let protected = create_designation(
+        &dz,
+        &domain,
+        "a protected designation",
+        json!({
+            "name": "protected steward",
+            "policy": format!("permit(principal, action in [{}], resource);", group("Project")),
+        }),
+    )
+    .await;
+    let id = protected["id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        protected["deletionProtection"].as_bool(),
+        Some(true),
+        "a create that says nothing about protection must be protected, got {protected:?}"
+    );
+
+    // Protection enabled: the delete conflicts with the state the designation is in, and the
+    // designation stays exactly as it was.
+    let refused = dz
+        .call(
+            "DELETE",
+            &format!("/v2/domains/{domain}/designations/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (refused.status, refused.error_code.as_str()),
+        (409, "ConflictException"),
+        "a protected designation must refuse the delete, got {} {:?}",
+        refused.status,
+        refused.body
+    );
+    assert_eq!(
+        refused.s("message"),
+        DESIGNATION_DELETION_PROTECTED_MESSAGE.to_string(),
+        "expected the service's own protected-delete sentence, got {:?}",
+        refused.body
+    );
+    let still_there = dz
+        .call(
+            "GET",
+            &format!("/v2/domains/{domain}/designations/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        still_there.body, protected,
+        "a refused delete must leave the designation {protected:?}, got {:?}",
+        still_there.body
+    );
+
+    // Protection cleared through the update the member names, which is what makes the
+    // designation deletable.
+    let unprotected = dz
+        .call(
+            "PATCH",
+            &format!("/v2/domains/{domain}/designations/{id}"),
+            Some(json!({ "deletionProtection": false })),
+        )
+        .await;
+    assert_eq!(
+        (unprotected.status, unprotected.body["deletionProtection"].as_bool()),
+        (200, Some(false)),
+        "clearing the protection: expected 200 with protection off, got {} {:?}",
+        unprotected.status,
+        unprotected.body
+    );
+
+    let deleted = dz
+        .call(
+            "DELETE",
+            &format!("/v2/domains/{domain}/designations/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (deleted.status, &deleted.body),
+        (204, &Value::Null),
+        "deleting an unprotected designation: expected an empty 204, got {} {:?}",
+        deleted.status,
+        deleted.body
+    );
+
+    // The removal REACHED the store: the authoritative read is a miss, named by the kind and
+    // carrying the modelled error type on the wire.
+    let gone = dz
+        .call(
+            "GET",
+            &format!("/v2/domains/{domain}/designations/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (gone.status, gone.error_code.as_str()),
+        (404, "ResourceNotFoundException"),
+        "a read of a deleted designation: expected 404, got {} {:?}",
+        gone.status,
+        gone.body
+    );
+    assert_eq!(
+        (gone.s("message"), gone.h("x-amzn-errortype")),
+        (
+            "Designation not found".to_string(),
+            "ResourceNotFoundException".to_string()
+        ),
+        "expected the kind's own not-found sentence and the modelled error type, got {:?} {:?}",
+        gone.body,
+        gone.headers
+    );
+
+    // Every other report of the domain's designations answers from that same store: the
+    // deleted one is listed no more, the sibling is listed still.
+    let (listed, _) = walk_designations(&dz, &domain, LIST_MIN_MAX_RESULTS).await;
+    let listed_ids: Vec<&str> = listed
+        .iter()
+        .map(|item| item["id"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        listed_ids,
+        vec![sibling["id"].as_str().unwrap_or_default()],
+        "expected only the sibling listed, got {listed:?}"
+    );
+
+    // A repeat of the delete addresses a designation the domain no longer holds, which is as
+    // absent as one nothing created.
+    let again = dz
+        .call(
+            "DELETE",
+            &format!("/v2/domains/{domain}/designations/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (again.status, again.error_code.as_str()),
+        (404, "ResourceNotFoundException"),
+        "a repeated delete: expected 404, got {} {:?}",
+        again.status,
+        again.body
+    );
+
+    // The deleted designation held its name, and the delete gave it up: a create under that
+    // very name is admitted rather than refused as a conflict with a record that is gone.
+    let recreated = create_designation(
+        &dz,
+        &domain,
+        "the name the delete freed",
+        json!({
+            "name": "protected steward",
+            "deletionProtection": false,
+            "policy": format!("permit(principal, action in [{}], resource);", group("Project")),
+        }),
+    )
+    .await;
+    assert_ne!(
+        recreated["id"].as_str(),
+        protected["id"].as_str(),
+        "expected a designation of its own, got the deleted one's id {recreated:?}"
+    );
+
+    // A designation created unprotected needs no update first: the delete takes it straight
+    // away.
+    let straight_away = dz
+        .call(
+            "DELETE",
+            &format!(
+                "/v2/domains/{domain}/designations/{}",
+                recreated["id"].as_str().unwrap_or_default()
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        straight_away.status, 204,
+        "an unprotected designation must be deletable as created, got {} {:?}",
+        straight_away.status, straight_away.body
+    );
+}
+
+#[tokio::test]
+async fn a_designation_write_against_a_domain_that_is_not_available_is_a_miss() {
+    let (dz, engine) = Emulator::with_engine();
+    let domain = dz.available_v2_domain("designation-write-unavailable").await;
+    let created = create_designation(
+        &dz,
+        &domain,
+        "a designation whose domain goes away",
+        json!({
+            "name": "while the domain lives",
+            "deletionProtection": false,
+            "policy": format!("permit(principal, action in [{}], resource);", group("Project")),
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    park_domain_unavailable(&engine, &domain);
+
+    // A domain on its way out holds no designation a write still reaches — the very liveness
+    // rule the read resolves one by.
+    for (label, method, body) in [
+        ("the update", "PATCH", Some(json!({ "name": "too late" }))),
+        ("the delete", "DELETE", None),
+    ] {
+        let refused = dz
+            .call(
+                method,
+                &format!("/v2/domains/{domain}/designations/{id}"),
+                body,
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {label:?}: a {UNAVAILABLE_DOMAIN_STATUS} domain must answer a miss, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.s("message"),
+            "Domain not found".to_string(),
+            "case {label:?}: expected the domain's own not-found sentence, got {:?}",
+            refused.body
+        );
+    }
 }

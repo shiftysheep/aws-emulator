@@ -20,9 +20,15 @@
 //! that holds nothing, so a caller can size a rule's impact before activating it and
 //! cross-check the total against the actions the unsummarised preview lists.
 //!
-//! `@readonly`, so this handler writes NOTHING: the inventory it reports over is the
-//! analysis output Compute Optimizer derives from observed resources
+//! `@readonly`, so this handler stores nothing of the request: the inventory it reports
+//! over is the analysis output Compute Optimizer derives from observed resources
 //! (`crate::state::RecommendedActionStore`), and a page token carries its own cursor.
+//! The one write the call makes is the one this service's store already owed — the
+//! stored organization enrollment configurations brought up to date with the
+//! organization and the opt-ins as they stand
+//! ([`crate::state::ObservedOrganization::observe`]), owed from the instant an account
+//! became affected whoever called next, and idempotent — so no total depends on who
+//! summarised before it.
 //!
 //! The refusals below are the EMULATOR's choice rather than modelled constraints, each
 //! reported with the only client-input error this operation declares

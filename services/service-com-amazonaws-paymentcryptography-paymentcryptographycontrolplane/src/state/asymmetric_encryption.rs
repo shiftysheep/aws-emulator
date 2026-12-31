@@ -101,24 +101,7 @@ impl StoredKey {
         scheme: RsaEncryptionScheme,
         ciphertext: &[u8],
     ) -> Result<Vec<u8>, RsaRefusal> {
-        let private_key = self.rsa_private_key()?;
-        // A padded plaintext is shorter than the modulus the ciphertext occupies, so one
-        // modulus of room always holds it.
-        let mut plaintext = vec![0u8; private_key.key_size_bytes()];
-        let len = match oaep_algorithm(scheme) {
-            Some(algorithm) => ::aws_lc_rs::rsa::OaepPrivateDecryptingKey::new(private_key)
-                .map_err(|_| RsaRefusal::Failed)?
-                .decrypt(algorithm, ciphertext, &mut plaintext, None)
-                .map_err(|_| RsaRefusal::NotThisCiphertext)?
-                .len(),
-            None => ::aws_lc_rs::rsa::Pkcs1PrivateDecryptingKey::new(private_key)
-                .map_err(|_| RsaRefusal::Failed)?
-                .decrypt(ciphertext, &mut plaintext)
-                .map_err(|_| RsaRefusal::NotThisCiphertext)?
-                .len(),
-        };
-        plaintext.truncate(len);
-        Ok(plaintext)
+        decrypt_under(self.rsa_private_key()?, scheme, ciphertext)
     }
 
     /// The longest plaintext this key encrypts under `scheme`, in bytes, or the reason
@@ -147,6 +130,48 @@ impl StoredKey {
         ::aws_lc_rs::rsa::PrivateDecryptingKey::from_pkcs8(key_pair.private_key_pkcs8())
             .map_err(|_| RsaRefusal::Failed)
     }
+}
+
+/// The plaintext of `ciphertext` under the RSA private key `private_key_pkcs8` (PKCS#8
+/// DER) with `scheme`.
+///
+/// The same computation [`StoredKey::rsa_decrypt`] runs, for a private half this store
+/// holds somewhere other than on a key record: the key pair of an import token
+/// ([`super::key_exchange_parameters`]), which is what a caller wraps key material under.
+pub(super) fn rsa_decrypt_under_pkcs8(
+    private_key_pkcs8: &[u8],
+    scheme: RsaEncryptionScheme,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, RsaRefusal> {
+    let private_key = ::aws_lc_rs::rsa::PrivateDecryptingKey::from_pkcs8(private_key_pkcs8)
+        .map_err(|_| RsaRefusal::Failed)?;
+    decrypt_under(private_key, scheme, ciphertext)
+}
+
+/// The plaintext of `ciphertext` under `private_key` with `scheme`, the one place either
+/// holder of an RSA private half decrypts.
+fn decrypt_under(
+    private_key: ::aws_lc_rs::rsa::PrivateDecryptingKey,
+    scheme: RsaEncryptionScheme,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, RsaRefusal> {
+    // A padded plaintext is shorter than the modulus the ciphertext occupies, so one
+    // modulus of room always holds it.
+    let mut plaintext = vec![0u8; private_key.key_size_bytes()];
+    let len = match oaep_algorithm(scheme) {
+        Some(algorithm) => ::aws_lc_rs::rsa::OaepPrivateDecryptingKey::new(private_key)
+            .map_err(|_| RsaRefusal::Failed)?
+            .decrypt(algorithm, ciphertext, &mut plaintext, None)
+            .map_err(|_| RsaRefusal::NotThisCiphertext)?
+            .len(),
+        None => ::aws_lc_rs::rsa::Pkcs1PrivateDecryptingKey::new(private_key)
+            .map_err(|_| RsaRefusal::Failed)?
+            .decrypt(ciphertext, &mut plaintext)
+            .map_err(|_| RsaRefusal::NotThisCiphertext)?
+            .len(),
+    };
+    plaintext.truncate(len);
+    Ok(plaintext)
 }
 
 /// The modelled `KeyAlgorithm` values that name an RSA key pair

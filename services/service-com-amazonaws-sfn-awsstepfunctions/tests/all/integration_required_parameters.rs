@@ -26,8 +26,8 @@
 //! The counterpart table pins what is CREATED: a template carrying every required member,
 //! under each spelling its own family writes a member in and written for evaluation as
 //! well as literally, a template that leaves an OPTIONAL member out, a `Task` that
-//! declares no template at all, and an integration this service states no required set
-//! for.
+//! declares no template at all for a call that requires no member of its request, and an
+//! integration this service states no required set for.
 //!
 //! The sibling suites hold the other half of the same rule — a field naming no member of
 //! the invoked operation (`tests/all/integration_request_members.rs`) and a member written
@@ -111,8 +111,8 @@ fn subject(field: &str, location: &str) -> String {
     format!("{SCHEMA_VALIDATION_FAILED}: {} at {location}", detail(field))
 }
 
-/// The whole refusal message for a definition owing exactly `fields`, in the order the
-/// invoked model declares them.
+/// The whole refusal message for a definition owing exactly `fields`, in the order that
+/// integration's refusal lists them.
 fn refusal(fields: &[&str], location: &str) -> String {
     let subjects: Vec<String> = fields
         .iter()
@@ -145,8 +145,9 @@ struct Owed {
     member: &'static str,
     language: Option<&'static str>,
     template: fn() -> Value,
-    /// The fields the refusal names, in the order the invoked model declares the members
-    /// they are — the order the subjects appear in the message.
+    /// The fields the refusal names, in the order it states them — the order the
+    /// required-member table records for that integration, which is neither the invoked
+    /// model's declaration order nor the fields' own name order.
     owed: &'static [&'static str],
 }
 
@@ -165,7 +166,8 @@ fn rows() -> Vec<Owed> {
         },
         Owed {
             // BOTH members of the same operation, so the order the subjects are stated
-            // in is the order the invoked model declares them in.
+            // in is the order the send's own refusal lists them — the queue it addresses
+            // before the body it sends, which is not those fields' name order.
             case: "a queue send that names neither the queue nor the body",
             resource: "arn:aws:states:::sqs:sendMessage",
             member: "Parameters",
@@ -327,18 +329,18 @@ async fn a_template_owing_a_required_member_is_refused_where_it_is_submitted() {
 
         // And so does `UpdateStateMachine`: the same definition is refused the same way
         // when it is submitted as an UPDATE of a state machine that already exists, so the
-        // published definition is left as it was.
+        // published definition is left as it was. The state machine it updates is created
+        // from a definition that asks for no call at all, so nothing about ITS request can
+        // decide the refusal below.
         let standing = emulator
             .call(
                 "CreateStateMachine",
                 &json!({
                     "name": format!("standing-{index}"),
-                    "definition": task_with(
-                        row.resource,
-                        "Comment",
-                        json!("a template-free task"),
-                        row.language,
-                    )
+                    "definition": json!({
+                        "StartAt": STATE,
+                        "States": { STATE: { "Type": "Pass", "End": true } },
+                    })
                     .to_string(),
                     "roleArn": ROLE_ARN,
                 }),
@@ -443,10 +445,11 @@ async fn a_template_that_writes_every_required_member_is_created() {
             template: || json!({ "Message": "hello" }),
         },
         Accepted {
-            // A `Task` that declares no template at all passes its effective input on as
-            // the request, and what that carries is an execution's own data.
+            // A `Task` that declares no template at all for a call that requires no member
+            // of its request: there is nothing the request owes, so what the call carries
+            // is the state's own effective input.
             case: "a task that declares no template",
-            resource: "arn:aws:states:::sqs:sendMessage",
+            resource: "arn:aws:states:::codebuild:startBuild",
             member: "Comment",
             language: None,
             template: || json!("no template at all"),

@@ -467,6 +467,28 @@ pub const ROWS: &[&[&str]] = &[
     &["station", "estación", "gare", "Bahnhof", "estação", "stazione"],
     &["airport", "aeropuerto", "aéroport", "Flughafen", "aeroporto", "aeroporto"],
     &["hotel", "hotel", "hôtel", "Hotel", "hotel", "albergo"],
+    // The TRADES a town names and the premises each of them works in. Everyday prose names
+    // these as readily as it names the street they stand on, and a word of it no entry of the
+    // lexicon accounts for in any form is a word the translation can only write back in the
+    // language it arrived in — which leaves the answer part target language and part source.
+    &["bakery", "panadería", "boulangerie", "Bäckerei", "padaria", "panetteria"],
+    &["baker", "panadero", "boulanger", "Bäcker", "padeiro", "panettiere"],
+    &["butcher", "carnicero", "boucher", "Metzger", "açougueiro", "macellaio"],
+    &["pharmacy", "farmacia", "pharmacie", "Apotheke", "farmácia", "farmacia"],
+    &["dairy", "lechería", "laiterie", "Molkerei", "leitaria", "latteria"],
+    &["brewery", "cervecería", "brasserie", "Brauerei", "cervejaria", "birreria"],
+    &["winery", "bodega", "cave", "Weingut", "vinícola", "cantina"],
+    &["laundry", "lavandería", "blanchisserie", "Wäscherei", "lavanderia", "lavanderia"],
+    &["workshop", "taller", "atelier", "Werkstatt", "oficina", "officina"],
+    &["depot", "depósito", "dépôt", "Depot", "depósito", "deposito"],
+    &["mill", "molino", "moulin", "Mühle", "moinho", "mulino"],
+    &["cinema", "cine", "cinéma", "Kino", "cinema", "cinema"],
+    // What those trades work with, which the same prose names beside them.
+    &["oven", "horno", "four à pain", "Ofen", "forno", "forno"],
+    &["flour", "harina", "farine", "Mehl", "farinha", "farina"],
+    &["dough", "masa", "pâte", "Teig", "massa", "impasto"],
+    &["bake", "hornear", "cuire", "backen", "assar", "cuocere"],
+    &["brew", "elaborar", "brasser", "brauen", "fabricar", "produrre"],
     &["park", "parque", "parc", "Park", "parque", "parco"],
     &["beach", "playa", "plage", "Strand", "praia", "spiaggia"],
     &["harbor", "puerto", "port", "Hafen", "porto", "porto"],

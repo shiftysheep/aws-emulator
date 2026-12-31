@@ -184,7 +184,7 @@ async fn a_listing_reports_every_entry_as_a_read_reports_it() {
     }
 
     // The pinned entry is the row that proves a summary's derived members are computed and
-    // not echoed: its policy selects a release the catalog no longer publishes as latest.
+    // not echoed: its policy names one release, which is the only one it leaves eligible.
     let pinned = listed["items"]
         .as_array()
         .and_then(|items| {
@@ -202,8 +202,38 @@ async fn a_listing_reports_every_entry_as_a_read_reports_it() {
     assert_eq!(
         pinned["latestVersion"],
         json!("2.0.0"),
-        "a summary reports the extension's latest release whether or not the entry selects \
-         it, got {pinned}"
+        "a summary reports the extension's latest released version, whether or not the \
+         entry's exact selector admits it, got {pinned}"
+    );
+
+    // The entry that sets nothing of its own is the row that proves an unconstrained entry
+    // tracks the newest release: the extension publishes a later major
+    // (`aws:parameterstore` releases 1.0.0 and 2.1.0), which is the release such an entry
+    // runs and the latest release it is told about.
+    let defaulted = listed["items"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["extensionId"] == json!(PARAMETERS_EXTENSION))
+        })
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(
+        defaulted["versionPolicy"],
+        Value::Null,
+        "an entry that states no policy holds none, got {defaulted}"
+    );
+    assert_eq!(
+        defaulted["resolvedVersion"],
+        json!("2.1.0"),
+        "an entry that constrains nothing runs the extension's newest release, got \
+         {defaulted}"
+    );
+    assert_eq!(
+        defaulted["latestVersion"],
+        json!("2.1.0"),
+        "a summary reports the extension's latest released version, got {defaulted}"
     );
 }
 

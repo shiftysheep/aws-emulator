@@ -489,10 +489,13 @@ impl<Eng> PutImage<Eng> {
             let mut stored = crate::state::ImageRecord::pushed(
                 digest.clone(),
                 input.image_manifest.clone(),
-                input
-                    .image_manifest_media_type
-                    .clone()
-                    .or_else(|| crate::state::manifest_media_type(&input.image_manifest)),
+                // The manifest's own `mediaType` decides what the stored image IS; the
+                // request's parameter types a document that declares none
+                // (`crate::state::stored_manifest_media_type`).
+                crate::state::stored_manifest_media_type(
+                    &input.image_manifest,
+                    input.image_manifest_media_type.clone(),
+                ),
                 now,
             );
             stored.replications = planned_replications;

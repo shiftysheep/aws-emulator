@@ -229,20 +229,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         let region = crate::state::region_of(ctx.parts());
-        // A map's cardinality is one modelled constraint the boundary does not refuse for
-        // this service's `tags` member.
-        if let Err(violation) = crate::state::check_tag_count(input.tags.as_ref()) {
+        // Two bounds on the tag set this create would leave on the subscription — the
+        // modelled `TagMap` ceiling, which the boundary does not refuse for this service's
+        // `tags` member, and the per-resource user-tag quota — both settled before anything
+        // is asked of another service, so an over-tagged create is refused as the 400 it is
+        // rather than over a resource it never reached.
+        if let Err(exception) = crate::state::check_tag_count(input.tags.as_ref()) {
             return Err(
-                CreateAccessLogSubscriptionErrorModeled::ValidationException(
-                    crate::state::validation_exception(&[violation]),
-                )
-                .into(),
+                CreateAccessLogSubscriptionErrorModeled::ValidationException(exception).into(),
             );
         }
 
         // The MONITORED resource: `resourceIdentifier` names a service network, a service or
         // a resource configuration, in the bare id or the ARN form, and this service has to
-        // hold it.
+        // hold it. Its existence is settled BEFORE anything is asked of the destination's
+        // service: the resource the call is ABOUT is the first thing a create reports
+        // missing, so a request naming neither an existing resource nor an existing
+        // destination is told about the resource it addressed (SOURCE: recorded AWS
+        // behaviour — a create for an absent service network is refused over that service
+        // network however the `destinationArn` resolves).
         let Some((kind, resource_id)) =
             crate::state::subscribed_resource(&input.resource_identifier)
         else {
@@ -251,6 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.resource_identifier,
             ));
         };
+        // Read under the guard and released again before the await below: the destination's
+        // own service is asked over the in-process transport, with NO state guard held.
+        if !state.lock().holds(kind, &resource_id) {
+            return Err(not_found(kind, &input.resource_identifier));
+        }
 
         // The DESTINATION: a resource of another service, which that service has to hold —
         // asked of it over the in-process transport, with NO state guard held.
@@ -301,6 +311,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(output_of(existing));
         }
 
+        // ONE subscription per resource per destination TYPE: a resource already delivering
+        // its access logs to a destination of this type cannot be subscribed to a second one,
+        // whichever resource of that destination service the request names. Refused with the
+        // modelled conflict over the subscription that already delivers, so a caller using
+        // the 409 as its "already subscribed" signal never opens a second delivery pipeline.
+        if let Some(existing) =
+            store.access_log_subscription_to_destination_type(&resource_id, &destination)
+        {
+            return Err(CreateAccessLogSubscriptionErrorModeled::ConflictException(
+                crate::state::conflict(
+                    crate::state::ResourceKind::AccessLogSubscription,
+                    &existing.id,
+                    crate::state::DUPLICATE_SUBSCRIPTION_MESSAGE.to_string(),
+                ),
+            )
+            .into());
+        }
+
         // The emulator's own ceiling on stored subscriptions, so a caller looping on create
         // cannot grow this process without bound.
         if store.access_log_subscriptions.len() >= crate::state::MAX_ACCESS_LOG_SUBSCRIPTIONS {
@@ -334,7 +362,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resource_arn: crate::state::arn_for(&region, kind.arn_kind(), &resource_id),
             resource_id,
             destination_arn: input.destination_arn.clone(),
-            service_network_log_type: input.service_network_log_type.clone(),
+            // The log type the create stated, or the one the monitored resource's kind
+            // indicates where it stated none: the member says WHICH traffic is delivered, and
+            // that is settled by the resource being monitored
+            // ([`crate::state::default_log_type`]).
+            service_network_log_type: Some(input.service_network_log_type.clone().unwrap_or_else(
+                || crate::state::default_log_type(kind).to_string(),
+            )),
             tags: input.tags.clone().unwrap_or_default(),
             created_at: now,
             last_updated_at: now,

@@ -302,6 +302,7 @@ mod data_quality_profiles;
 mod data_quality_result_reads;
 mod data_quality_results;
 mod data_quality_results_v2;
+mod data_quality_run_cancellation;
 mod data_quality_rules;
 mod data_quality_statistic_annotations;
 mod data_quality_statistics;
@@ -332,6 +333,9 @@ mod ml_transforms;
 mod pagination;
 mod partition_column_statistics;
 mod partition_predicate;
+/// Whether the caller may hand Glue the IAM role a write names, which is the action
+/// `iam:PassRole` on that role.
+mod pass_role;
 mod policy_documents;
 mod registered_connection_types;
 mod resource_links;
@@ -399,6 +403,7 @@ pub use data_quality_profiles::*;
 pub use data_quality_result_reads::*;
 pub use data_quality_results::*;
 pub use data_quality_results_v2::*;
+pub use data_quality_run_cancellation::*;
 pub use data_quality_rules::*;
 pub use data_quality_statistic_annotations::*;
 pub use data_quality_statistics::*;
@@ -429,6 +434,7 @@ pub use ml_transforms::*;
 pub use pagination::*;
 pub use partition_column_statistics::*;
 pub use partition_predicate::*;
+pub use pass_role::*;
 pub use policy_documents::*;
 pub use registered_connection_types::*;
 pub use resource_links::*;
@@ -536,6 +542,7 @@ use crate::ops::types::{
     StartJobRunInput, StorageDescriptor, Table, TableIdentifier, TableInput,
     Statement, StatementOutput,
     TableVersion, TargetRedshiftCatalog,
+    ViewDefinition, ViewDefinitionInput, ViewRepresentation,
     TransformEncryption, TransformFilterCriteria, TransformParameters, TransformSortCriteria,
     Blueprint, BlueprintDetails, BlueprintRun, CreateBlueprintInput, StartBlueprintRunInput,
     Trigger, TriggerNodeDetails,

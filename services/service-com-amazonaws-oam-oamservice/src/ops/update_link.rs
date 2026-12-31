@@ -163,8 +163,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `Identifier`'s presence and its `ResourceIdentifier` pattern are modelled
-        // constraints, already refused by the centralized walk before this body runs.
+        // `Identifier`'s presence is a modelled constraint, already refused by the
+        // centralized walk before this body runs; its `ResourceIdentifier` pattern is
+        // NOT, because the decision below comes first (see
+        // `super::types::UpdateLinkRequest`).
         //
         // THE AUTHORIZATION DECISION COMES FIRST, before anything else this request
         // carries is judged: this operation changes what a source account shares with a
@@ -213,31 +215,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with `@length(1..50)` and `@uniqueItems` over elements targeting the
         // `ResourceType` enum, and this operation enforces all of them HERE rather than
         // in the centralized pre-handler walk, because the decision above comes first
-        // (see `super::types::UpdateLinkRequest`). An absent property is worded exactly
-        // as the request front end words one — the rule is the body's SCHEMA — a value
-        // outside the list's own bounds as this operation's modelled parameter error,
-        // and an element outside the enum again as that front end words it — judged by
-        // the MODEL's own constraints, so no update ever stores a type it does not
-        // declare.
+        // (see `super::types::UpdateLinkRequest`). Every one of them is a rule of the
+        // request BODY's schema, so an absent property and a value outside one of those
+        // bounds alike are worded exactly as the layer in front of this service words
+        // them for the same list on every other operation — judged by the MODEL's own
+        // constraints, so no update ever stores a type it does not declare.
         let resource_types = input
             .resource_types
             .ok_or_else(|| crate::state::missing_property_rejection("ResourceTypes"))?;
-        if let Some(why) = crate::state::resource_types_rejection(&resource_types) {
-            return Err(UpdateLinkErrorModeled::InvalidParameterException(
-                InvalidParameterException {
-                    message: Some(why),
-                    ..Default::default()
-                },
-            )
-            .into());
-        }
-        if let Some(refused) =
-            crate::state::unmodelled_enum_rejection(&crate::state::list_member_violations(
-                Self::INPUT_SCHEMA,
-                "ResourceTypes",
-                &resource_types,
-            ))
-        {
+        if let Some(refused) = crate::state::list_member_rejection(
+            Self::INPUT_SCHEMA,
+            "ResourceTypes",
+            &resource_types,
+        ) {
             return Err(refused.into());
         }
 

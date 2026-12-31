@@ -252,20 +252,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // redaction removed would undo it — the rule
         // [`crate::state::ChannelMessageRecord::restores_redacted_payload`] states for every
         // path that stores a message's payload. An edit always carries `Content`, so a
-        // redacted message is never editable.
+        // redacted message is never editable. The refusal is the crate's ONE sentence for
+        // that conflict ([`crate::state::REDACTED_MESSAGE_PAYLOAD_MESSAGE`]), so this path
+        // and the channel flow's callback answer the identical `Message` for the identical
+        // condition and neither names the message nor the members the request carried.
         if message.restores_redacted_payload(
             Some(&input.content),
             input.metadata.as_deref(),
             None,
         ) {
-            return Err(UpdateChannelMessageErrorModeled::ConflictException(ConflictException {
-                code: Some("Conflict".to_string()),
-                message: Some(format!(
-                    "message {} was redacted and cannot be updated",
-                    input.message_id
-                )),
-            })
-            .into());
+            return Err(conflict(crate::state::REDACTED_MESSAGE_PAYLOAD_MESSAGE));
         }
 
         // The edited payload is stored, so it is held to the same per-TYPE limits as the
@@ -370,6 +366,17 @@ fn message_scope_refused(
 fn forbidden(message: &str) -> UpdateChannelMessageError {
     UpdateChannelMessageErrorModeled::ForbiddenException(ForbiddenException {
         code: Some("Forbidden".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// Refuse the edit with the modelled 409 and the sentence the conflict owes: a message whose
+/// payload a redaction destroyed, which no write puts back
+/// ([`crate::state::REDACTED_MESSAGE_PAYLOAD_MESSAGE`]).
+fn conflict(message: &str) -> UpdateChannelMessageError {
+    UpdateChannelMessageErrorModeled::ConflictException(ConflictException {
+        code: Some("Conflict".to_string()),
         message: Some(message.to_string()),
     })
     .into()

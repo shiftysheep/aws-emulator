@@ -5,15 +5,16 @@
 //! `X-Amz-Target: AWSStepFunctions.<Operation>`) through the production
 //! `MultiServiceRouter`.
 //!
-//! The rule under test: the ARN reading that runs AHEAD of a request's modelled
-//! constraints is this service's EXECUTION addressing, and only that. The member an
-//! operation names an execution by is read as an ARN first, and an EMPTY member carries no
-//! ARN at all — so what the service states about it is the ARN it could not read, the
-//! modelled `InvalidArn` (client, HTTP 400) carrying the prefix diagnosis over the value
-//! the request sent (`Invalid Arn: 'Invalid ARN prefix: '`). Every OTHER ARN member of
-//! this service is subject to the constraint walk first, so the same empty value there is
-//! reported by that member's own modelled length MINIMUM, in the standard validation
-//! envelope.
+//! The rule under test: WHICH stage judges the value first is a property of the
+//! OPERATION. An operation that reads its ARN ahead of the request's modelled constraints
+//! — every operation that addresses an EXECUTION, and `DescribeStateMachine` — answers an
+//! EMPTY member with the ARN it could not read, the modelled `InvalidArn` (client, HTTP
+//! 400) carrying the prefix diagnosis over the value the request sent (`Invalid Arn:
+//! 'Invalid ARN prefix: '`). Every OTHER operation is subject to the constraint walk
+//! first, so the same empty value there is reported by that member's own modelled length
+//! MINIMUM, in the standard validation envelope — `DeleteStateMachine` included, which
+//! takes the very same member name as the describe and sits on the other side of the
+//! split.
 //!
 //! The rows span what the rule generalises over: which operation is called, which member
 //! it names its resource in (an execution, a state machine, a Map Run, an activity, an
@@ -38,11 +39,19 @@ fn prefix_diagnosis(submitted: &str) -> String {
     format!("Invalid Arn: 'Invalid ARN prefix: {submitted}'")
 }
 
-/// The member this service names an EXECUTION by, which is the one member read as an ARN
-/// ahead of the request's modelled constraints
+/// The operations that read their ARN member as an ARN ahead of the request's modelled
+/// constraints: every operation that addresses an EXECUTION
 /// (`smithy_query(query="operation",operation="DescribeExecution,GetExecutionHistory,StopExecution")`
-/// declares it on each of those).
-const EXECUTION_MEMBER: &str = "executionArn";
+/// declares `executionArn` on each of those), and the describe of a state machine.
+const ARN_READ_FIRST: &[&str] = &[
+    "DescribeExecution",
+    "DescribeStateMachineForExecution",
+    "GetExecutionHistory",
+    "ListMapRuns",
+    "RedriveExecution",
+    "StopExecution",
+    "DescribeStateMachine",
+];
 
 /// The clause the framework states for a value short of a member's `@length` minimum: the
 /// whole submitted value, the member it sat at, and the bound it broke.
@@ -169,9 +178,9 @@ fn request(row: &Addressed, value: &str) -> Value {
     body
 }
 
-/// An empty EXECUTION member is the modelled `InvalidArn` with the prefix diagnosis, and
-/// an empty value in any other ARN member of this service is the clause about that
-/// member's own modelled minimum — whichever operation carries it.
+/// An empty ARN member is the modelled `InvalidArn` with the prefix diagnosis on an
+/// operation that reads its ARN first, and the clause about the member's own modelled
+/// minimum on one that reports its bounds first.
 #[tokio::test]
 async fn an_empty_arn_member_is_answered_by_whichever_stage_judges_it_first() {
     let emulator = Emulator::new();
@@ -182,7 +191,7 @@ async fn an_empty_arn_member_is_answered_by_whichever_stage_judges_it_first() {
         // Every ARN shape of this model is `@length` 1..max, so the empty value breaks the
         // minimum of whichever member carries it.
         let clause = too_short("", row.member, 1);
-        let (code, message) = match row.member == EXECUTION_MEMBER {
+        let (code, message) = match ARN_READ_FIRST.contains(&row.operation) {
             true => ("InvalidArn", diagnosis.as_str()),
             false => ("ValidationException", clause.as_str()),
         };

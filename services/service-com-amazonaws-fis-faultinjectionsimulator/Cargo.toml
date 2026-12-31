@@ -50,6 +50,12 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # report of an ended experiment.
 aws-sdk-cloudwatchlogs = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The AWS SDK for EventBridge, driven over the in-process callback
+# (`OperationContext::callback`): every state an experiment moves into is published onto the
+# account's default event bus (`state::experiment_events`), which is how a client reacts to a
+# run without polling FIS. Only the generated client is needed — the emulator supplies the
+# transport, so the SDK's own HTTPS stack and runtime are left out.
+aws-sdk-eventbridge = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -72,6 +78,11 @@ percent-encoding = "2.3"
 # emulator does.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The experiment-state-change suite mounts EventBridge and Amazon SQS beside FIS on one
+# engine, because the bus an experiment's state changes are published onto and the queue a
+# rule delivers them to are those services' own resources — what the assembled emulator does.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 
 [lints]
 workspace = true

@@ -43,6 +43,11 @@
 //! bundle catalog it starts empty — a directory exists in WorkSpaces only once
 //! it has been registered.
 //!
+//! It also owns the IAM ROLE a WorkSpace assumes and the DEFAULT role of a
+//! directory, which `ModifyWorkspaceIamProperties` sets and removes through one
+//! kind-agnostic `ResourceId`: the role lives on the record of the resource it was
+//! set on, so a WorkSpace keeps its own role when its directory's default changes.
+//!
 //! The tag set each of those resources carries is reached through the `tags`
 //! submodule: `CreateTags`, `DescribeTags` and `DeleteTags` address a resource by
 //! its `ResourceId` whatever its kind, so resolving an id to ONE tag set — the
@@ -62,7 +67,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::ops::types::{
     AccountLink, ComputeType, ConflictException, ConnectionAlias, ConnectionAliasAssociation,
-    IpRuleItem, ResourceNotFoundException, RootStorage, Tag, UserStorage, Workspace,
+    IamProperties, IpRuleItem, ResourceNotFoundException, RootStorage, Tag, UserStorage, Workspace,
     WorkspaceBundle, WorkspaceProperties, WorkspaceRequest, WorkspacesIpGroup, COMPUTE_VALUES,
 };
 
@@ -571,6 +576,11 @@ pub struct WorkspaceRecord {
     pub user_volume_encryption_enabled: Option<bool>,
     pub root_volume_encryption_enabled: Option<bool>,
     pub workspace_properties: Option<WorkspaceProperties>,
+    /// The IAM role this WorkSpace has of its OWN, from the create that asked for
+    /// one or from a later `ModifyWorkspaceIamProperties`. Absent means the
+    /// WorkSpace has no role of its own and uses the default role of its
+    /// directory ([`WorkspaceDirectoryRecord::iam_role_arn`]).
+    pub iam_role_arn: Option<String>,
     pub tags: Vec<Tag>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
@@ -625,6 +635,15 @@ impl WorkspaceRecord {
             root_volume_encryption_enabled: self.root_volume_encryption_enabled,
             workspace_name: self.workspace_name.clone(),
             workspace_properties: self.workspace_properties.clone(),
+            // "The IAM role that is associated with the WorkSpace. This member is
+            // absent when the WorkSpace has no role of its own, in which case it
+            // uses the default role of its directory" — so what is reported here
+            // is the WorkSpace's OWN role and nothing is substituted for its
+            // absence. The directory's default is reported by the directory
+            // (`WorkspaceDirectory$IamProperties`), not here.
+            iam_properties: self.iam_role_arn.as_ref().map(|role_arn| IamProperties {
+                workspace_iam_role_arn: Some(role_arn.clone()),
+            }),
             modification_states: None,
             related_workspaces: None,
             data_replication_settings: None,
@@ -822,6 +841,12 @@ pub struct WorkspaceDirectoryRecord {
     pub directory_name: Option<String>,
     pub directory_description: Option<String>,
     pub self_service_enabled: Option<bool>,
+    /// The DEFAULT IAM role of the WorkSpaces in this directory, as
+    /// `ModifyWorkspaceIamProperties` set it. A WorkSpace that has a role of its
+    /// own uses that one instead ([`WorkspaceRecord::iam_role_arn`]). Absent
+    /// means the directory has no default role: `RegisterWorkspaceDirectory`
+    /// models no member to register one with, so a directory starts without.
+    pub iam_role_arn: Option<String>,
     pub tags: Vec<Tag>,
     pub registered: SystemTime,
     pending: Option<PendingRegistration>,
@@ -889,6 +914,48 @@ impl DirectoryRefusal {
     pub fn message(&self) -> &str {
         match self {
             Self::AlreadyRegistered(message) | Self::LimitExceeded(message) => message,
+        }
+    }
+}
+
+/// The identifier prefix a WorkSpace carries, from the model's `WorkspaceId`
+/// (`^ws-[0-9a-z]{8,63}$`).
+///
+/// It is what places a kind-agnostic identifier in the WorkSpace class: a
+/// `ModifyWorkspaceIamProperties` `ResourceId` is
+/// `^(d-[0-9a-f]{8,63}|wsd-[0-9a-z]{8,63}|ws-[0-9a-z]{8,63})$`, so an id that does
+/// not carry this prefix names a DIRECTORY.
+pub const WORKSPACE_ID_PREFIX: &str = "ws-";
+
+/// The one value of the model's `DeletableIamProperty` enum
+/// (`DELETABLE_IAM_PROPERTY_VALUES` in `ops::types`), which a
+/// `ModifyWorkspaceIamProperties` request names in `PropertiesToDelete` to remove
+/// the IAM role rather than replace it.
+pub const DELETABLE_IAM_PROPERTY_ROLE_ARN: &str = "WORKSPACE_IAM_ROLE_ARN";
+
+/// Why an IAM-role change could not be applied, as the modelled error the handler
+/// answers with.
+///
+/// `ModifyWorkspaceIamProperties` addresses a WorkSpace or a directory through one
+/// kind-agnostic `ResourceId`, and the service words the refusal for the class the
+/// identifier names, so a caller can tell which resource was not found. Both
+/// sentences are the established WorkSpaces wording for that condition and are
+/// entirely fixed: the identifier the caller sent travels in the error shape's own
+/// `ResourceId` member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IamRoleRefusal {
+    /// The `ResourceId` names a WorkSpace this store does not hold.
+    WorkspaceNotFound,
+    /// The `ResourceId` names a directory that is not registered with WorkSpaces.
+    DirectoryNotFound,
+}
+
+impl IamRoleRefusal {
+    /// The refusal's message, for the modelled error's `Message` member.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::WorkspaceNotFound => MESSAGE_WORKSPACE_NOT_FOUND,
+            Self::DirectoryNotFound => MESSAGE_DIRECTORY_NOT_FOUND,
         }
     }
 }
@@ -1744,6 +1811,10 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
             directory_name: request.directory_name.clone(),
             directory_description: request.directory_description.clone(),
             self_service_enabled: request.self_service_enabled,
+            // `RegisterWorkspaceDirectory` carries no IAM role member, so a
+            // directory is registered without a default role; one is set by
+            // `ModifyWorkspaceIamProperties`.
+            iam_role_arn: None,
             tags: request.tags.clone(),
             registered: SystemTime::now(),
             pending: None,
@@ -1791,6 +1862,42 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
             self.byol.management_cidr_range = Some(range.to_string());
         }
         self.byol.clone()
+    }
+
+    /// Point the WorkSpace or directory `resource_id` names at `role_arn`, or
+    /// remove the role it holds when `role_arn` is `None`.
+    ///
+    /// ONE entry point for both resource classes, because
+    /// `ModifyWorkspaceIamProperties` addresses them through one
+    /// `ResourceId` — "specify the identifier of a WorkSpace to set the role for
+    /// that WorkSpace, or the identifier of a directory to set the default role
+    /// for the WorkSpaces in that directory". The two roles are stored apart and
+    /// neither overwrites the other: a WorkSpace that has a role of its own keeps
+    /// it when its directory's default changes, and loses only its own when the
+    /// WorkSpace itself is named.
+    ///
+    /// Setting is unconditional: the role a resource already holds is REPLACED,
+    /// and removing a role a resource does not hold leaves it without one. Only an
+    /// identifier that names no stored WorkSpace and no registered directory is
+    /// refused, and nothing is written then.
+    pub fn modify_iam_role(
+        &mut self,
+        resource_id: &str,
+        role_arn: Option<&str>,
+    ) -> Result<(), IamRoleRefusal> {
+        if let Some(record) = self.workspaces.get_mut(resource_id) {
+            record.iam_role_arn = role_arn.map(str::to_string);
+            return Ok(());
+        }
+        if let Some(record) = self.directories.get_mut(resource_id) {
+            record.iam_role_arn = role_arn.map(str::to_string);
+            return Ok(());
+        }
+        Err(if resource_id.starts_with(WORKSPACE_ID_PREFIX) {
+            IamRoleRefusal::WorkspaceNotFound
+        } else {
+            IamRoleRefusal::DirectoryNotFound
+        })
     }
 
     /// Store `record` and point both indexes at it.
@@ -1950,6 +2057,15 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
                 request.workspace_properties.as_ref(),
             )),
             tags: request.tags.clone().unwrap_or_default(),
+            // "The IAM role to associate with the WorkSpace. Omit this member to
+            // have the WorkSpace use the default role of its directory": an
+            // omitted member leaves the WorkSpace without a role of its own
+            // rather than copying the directory's default, so a later change to
+            // that default reaches this WorkSpace.
+            iam_role_arn: request
+                .iam_properties
+                .as_ref()
+                .and_then(|properties| properties.workspace_iam_role_arn.clone()),
             error_code: None,
             error_message: None,
             created: SystemTime::now(),

@@ -239,7 +239,12 @@ async fn published(
 /// The dial itself is the one this binary already owns
 /// (`dialled_published_address::dialled_read`), so there is one statement of how a
 /// published value is reached and of which answers are the application's.
-async fn answered(emulator: &Emulator, case: &str, value: &str, path: &str) -> (u16, String) {
+pub(crate) async fn answered(
+    emulator: &Emulator,
+    case: &str,
+    value: &str,
+    path: &str,
+) -> (u16, String) {
     match value.contains(':') {
         true => crate::dialled_published_address::dialled_read(case, value, path).await,
         false => {

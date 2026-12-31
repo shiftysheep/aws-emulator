@@ -187,11 +187,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // IAM reads the ARN ITSELF before anything is said about the resource it names: a
+        // value whose identifier is past the length IAM publishes for the resource it
+        // addresses names no resource that could ever exist
+        // (`crate::state::arn_identifier_past_published_length`), so it never reaches IAM's own
+        // reading of the member — it is the query protocol's service-common validation fault,
+        // stated in the crate's ONE unparseable-ARN sentence, which quotes nothing of the
+        // value. The same reading `GenerateServiceLastAccessedDetails` makes of the ARN it is
+        // addressed by, before the readings below word what the member cannot act on.
+        if crate::state::arn_identifier_past_published_length(&input.arn) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::ARN_UNPARSEABLE,
+            ));
+        }
+
         // An ARN that is not a user's, a group's or a role's names no identity whose
         // policies could be listed, which is an invalid input rather than a missing
         // entity. A value standing for a SET of names is refused as such, the way every
         // member that must name one thing reads one
-        // (`crate::state::names_no_single_entity`); anything else carries this
+        // (`crate::state::names_no_single_entity`); anything else
+        // carries this
         // operation's own fixed text for an `Arn` it cannot act on — `Invalid Entity
         // Arn: ` and ` is not supported.` around the value the request supplied
         // (`crate::state::entity_arn_unsupported_message`) — not the one the simulator's
@@ -199,6 +214,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller sees is part of the wire contract of the operation it called. WHICH
         // values name no identity is the one reading every such member takes, published
         // identifier lengths included (`crate::state::entity_arn_names_no_identity`).
+        // An ARN naming a resource of ANOTHER SERVICE is refused one stage before the
+        // identity readings below, in the fixed sentence IAM states for that stage
+        // (`crate::state::ARN_WRONG_SERVICE`) and under the code every value whose form this
+        // service cannot take carries: IAM reads an ARN field by field, so the service that
+        // owns the named resource is decided before its resource type is. A value standing for
+        // a SET of names is not one — it pins no service to be the wrong one — so that reading
+        // comes first.
+        if !crate::state::names_no_single_entity(&input.arn)
+            && crate::state::arn_names_another_service(&input.arn)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::ARN_WRONG_SERVICE,
+            ));
+        }
+
         let arn_refusal = if crate::state::names_no_single_entity(&input.arn) {
             Some(crate::state::entity_arn_not_one_entity_message(&input.arn))
         } else if crate::state::entity_arn_names_no_identity(&input.arn) {

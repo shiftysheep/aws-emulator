@@ -32,7 +32,7 @@
 
 use std::sync::Arc;
 
-use service_common::audited_operation::{AuditedService, AuditedTable};
+use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
 use service_common::management_events::{
     ManagementEventLog, RecordedSession, ServedApiCall, SessionAuditDirectory,
 };
@@ -218,6 +218,30 @@ macro_rules! audited {
     }};
 }
 
+/// Serve one operation of this service audited exactly as [`audited`] does, with the audited
+/// call itself served behind the decimal renderer
+/// ([`super::decimal_floats::rendering_decimals`]) — the rows whose MODELLED OUTPUT can reach
+/// a floating-point member, which AWS's XML wire writes with a fractional part.
+///
+/// The kind is named as the shared table's own [`CallKind`] here rather than as the method
+/// per kind, because the wrapping goes through one entry point
+/// ([`AuditedTable::serve_behind`]) that takes the kind as a value; what a kind MEANS is still
+/// the shared table's and is not restated.
+macro_rules! audited_rendering_decimals {
+    (
+        $table:expr, $engine:expr,
+        $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
+    ) => {{
+        $(
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                CallKind::$kind,
+                super::decimal_floats::rendering_decimals,
+            );
+        )*
+    }};
+}
+
 /// Every modelled operation of this service, each constructed from the shared engine and
 /// served behind the audit recorder.
 ///
@@ -241,7 +265,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         change_resource_record_sets::ChangeResourceRecordSets => mutates,
         change_tags_for_resource::ChangeTagsForResource => mutates,
         create_cidr_collection::CreateCidrCollection => mutates,
-        create_health_check::CreateHealthCheck => mutates,
         create_health_check_source::CreateHealthCheckSource => mutates,
         create_hosted_zone::CreateHostedZone => mutates,
         create_key_signing_key::CreateKeySigningKey => mutates,
@@ -272,7 +295,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         get_checker_ip_ranges::GetCheckerIpRanges => reports,
         get_dnssec::GetDNSSEC => reports,
         get_geo_location::GetGeoLocation => reports,
-        get_health_check::GetHealthCheck => reports,
         get_health_check_count::GetHealthCheckCount => reports,
         get_health_check_last_failure_reason::GetHealthCheckLastFailureReason => reports,
         get_health_check_source::GetHealthCheckSource => reports,
@@ -292,8 +314,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         list_cidr_locations::ListCidrLocations => reports,
         list_geo_locations::ListGeoLocations => reports,
         list_health_check_sources::ListHealthCheckSources => reports,
-        list_health_checks::ListHealthChecks => reports,
-        list_health_checks_by_source::ListHealthChecksBySource => reports,
         list_hosted_zone_change_batches::ListHostedZoneChangeBatches => reports,
         list_hosted_zones::ListHostedZones => reports,
         list_hosted_zones_by_name::ListHostedZonesByName => reports,
@@ -313,12 +333,23 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         list_traffic_policy_versions::ListTrafficPolicyVersions => reports,
         list_vpc_association_authorizations::ListVPCAssociationAuthorizations => reports,
         test_dns_answer::TestDNSAnswer => reports,
-        update_health_check::UpdateHealthCheck => mutates,
         update_hosted_zone_comment::UpdateHostedZoneComment => mutates,
         update_hosted_zone_features::UpdateHostedZoneFeatures => mutates,
         update_hosted_zone_tier::UpdateHostedZoneTier => mutates,
         update_traffic_policy_comment::UpdateTrafficPolicyComment => mutates,
         update_traffic_policy_instance::UpdateTrafficPolicyInstance => mutates,
+    );
+    // The rows whose output carries a `HealthCheck`, and so can reach this model's one
+    // floating-point member (`CloudWatchAlarmConfiguration$Threshold`): each is served
+    // audited exactly as the rows above are, with that member written as the decimal AWS's
+    // XML wire carries (see [`super::decimal_floats`]).
+    audited_rendering_decimals!(
+        table, engine,
+        create_health_check::CreateHealthCheck => Mutating,
+        get_health_check::GetHealthCheck => Reporting,
+        list_health_checks::ListHealthChecks => Reporting,
+        list_health_checks_by_source::ListHealthChecksBySource => Reporting,
+        update_health_check::UpdateHealthCheck => Mutating,
     );
     table.finish()
 }

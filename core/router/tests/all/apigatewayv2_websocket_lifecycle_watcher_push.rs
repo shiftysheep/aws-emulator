@@ -14,7 +14,9 @@
 //! shares; a two-way route's integration answer is written back on the socket the frame came
 //! from, and nothing else is, so a one-way lifecycle route — whose answer reaches no client at
 //! all — is observable only through what it PUSHES, and a `PostToConnection` it addresses to
-//! another live connection of the stage is delivered on that connection's socket.**
+//! another live connection of the stage is delivered on that connection's socket, while one it
+//! addresses to the connection whose CLOSE it is being told about is refused `GoneException`:
+//! that connection stopped existing when it disconnected, which is before this route runs.**
 //!
 //! `Route$RouteKey` gives `$connect`, `$disconnect` and `$default` as the reserved keys of a
 //! WebSocket api, `Api$RouteSelectionExpression` is "the route selection expression for the
@@ -118,6 +120,11 @@ const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 /// as has to be allowed for its push to be served at all.
 const MANAGE_CONNECTIONS: &str = "execute-api:ManageConnections";
 
+/// The error code a `@connections` call naming a connection that no longer exists is refused
+/// with, which is what a handler pushing to its OWN connection from inside the `$disconnect`
+/// route reads: by the time that route runs the connection has ended.
+const GONE_CODE: &str = "GoneException";
+
 /// The status RFC 6455 §4.2.2 requires of a completed opening handshake.
 const SWITCHING_PROTOCOLS: u16 = 101;
 
@@ -163,24 +170,39 @@ import boto3
 
 def lambda_handler(event, context):
     reported = event.get("requestContext") or {}
-    record = json.dumps(
-        {
-            "fn": context.function_name,
-            "routeKey": reported.get("routeKey"),
-            "eventType": reported.get("eventType"),
-            "connectionId": reported.get("connectionId"),
-            "marker": (event.get("queryStringParameters") or {}).get("marker"),
-        }
-    )
+    record = {
+        "fn": context.function_name,
+        "routeKey": reported.get("routeKey"),
+        "eventType": reported.get("eventType"),
+        "connectionId": reported.get("connectionId"),
+        "marker": (event.get("queryStringParameters") or {}).get("marker"),
+    }
     if reported.get("eventType") in ("CONNECT", "DISCONNECT"):
+        management = boto3.client(
+            "apigatewaymanagementapi",
+            endpoint_url="https://%s/%s" % (reported["domainName"], reported["stage"]),
+        )
+        if reported.get("eventType") == "DISCONNECT":
+            # What a push to THIS connection is answered with from inside its own $disconnect
+            # route: the connection has ended by the time the route runs, so the push is
+            # refused, and the error code of that refusal is reported.
+            try:
+                management.post_to_connection(
+                    ConnectionId=reported["connectionId"], Data=b"a final push"
+                )
+                record["ownPush"] = "OK"
+            except Exception as error:
+                answered = getattr(error, "response", None) or {}
+                record["ownPush"] = (answered.get("Error") or {}).get("Code") or type(
+                    error
+                ).__name__
         watcher = os.environ.get("WATCHER_CONNECTION_ID") or ""
         if watcher:
-            boto3.client(
-                "apigatewaymanagementapi",
-                endpoint_url="https://%s/%s" % (reported["domainName"], reported["stage"]),
-            ).post_to_connection(ConnectionId=watcher, Data=record.encode("utf-8"))
+            management.post_to_connection(
+                ConnectionId=watcher, Data=json.dumps(record).encode("utf-8")
+            )
         return {"statusCode": 200}
-    return {"statusCode": 200, "body": record}
+    return {"statusCode": 200, "body": json.dumps(record)}
 "#;
 
 /// CloudFormation, IAM, AWS Lambda, API Gateway v2 and the API Gateway Management API over ONE
@@ -976,6 +998,16 @@ async fn each_connections_lifecycle_calls_reach_their_own_routes_function() {
             DISCONNECT_ROUTE,
             DISCONNECT_EVENT,
             &id,
+        );
+        // And what that handler read when it pushed to the connection it was being told about:
+        // the connection ended before its `$disconnect` route ran, so the push is refused —
+        // which is what has a backend drop its own row for the connection instead of believing
+        // the payload reached a client that is no longer attached.
+        assert_eq!(
+            disconnected.get("ownPush").and_then(Value::as_str),
+            Some(GONE_CODE),
+            "case {case:?}: a push to the connection from inside its own $disconnect route must \
+             be refused {GONE_CODE}, got {disconnected}"
         );
     }
 

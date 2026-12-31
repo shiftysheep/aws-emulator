@@ -125,10 +125,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. This API states the refusal of an ARN-bearing member
-        // in its own words, carrying nothing of the request; every other refused
-        // member keeps the framework's wording. Both the code and the message
-        // come from there, so a client never sees one without the other.
+        // service reword it. This API states the refusal of an ARN-bearing member,
+        // of a page size outside its range and of a state outside its value set in
+        // its own words, carrying only the one token each sentence names; every
+        // other refused member keeps the framework's wording. Both the code and
+        // the message come from there, so a client never sees one without the other.
         refusal::reworded(refusal)
     }
 

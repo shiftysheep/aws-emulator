@@ -253,6 +253,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "CreateStackInstances",
             ));
         };
+        // "You can specify either FailureToleranceCount or FailureTolerancePercentage, but not
+        // both" (and likewise the two spellings of the maximum concurrency): a request naming
+        // both states no preference this deployment could run under, so it is refused HERE,
+        // before any stack set is resolved — the request is wrong whatever the store holds.
+        crate::state::stack_sets::refuse_conflicting_preferences(
+            input.operation_preferences.as_ref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // "You can specify Accounts or DeploymentTargets, but not both": a request naming
         // its targets wrongly is wrong whatever the store holds, so it is refused HERE,
         // before any stack set is resolved. What the targeting means for the stack set this

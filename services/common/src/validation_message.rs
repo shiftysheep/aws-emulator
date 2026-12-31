@@ -67,7 +67,9 @@
 //! about a member's length. [`property_count_refusal`] states that one, for a service
 //! whose recordings show it, and is asked before the envelope.
 //!
-//! [`too_many_properties`], [`missing_required_properties`], [`instance_type_mismatch`],
+//! [`too_many_properties`], [`too_few_properties`], [`missing_required_properties`],
+//! [`properties_not_allowed`], [`missing_property_dependencies`],
+//! [`instance_matched_excluded_schema`], [`instance_type_mismatch`],
 //! [`array_too_short`], [`array_too_long`], [`array_contains_duplicates`],
 //! [`pattern_mismatch`],
 //! [`string_too_long`], [`string_too_short`], [`numeric_above_maximum`],
@@ -1755,6 +1757,161 @@ pub fn in_float_value_rendering(
         value: Some(float_value_text(value)),
         ..stated
     }
+}
+
+/// The trait entry a `@range` is declared under.
+const RANGE_TRAIT: &str = "smithy.api#range";
+
+/// `violation` with a `@range` bound stated as the MODEL DECLARES IT, and every other
+/// violation — and every bound the model declares exactly as the walk rendered it —
+/// returned unchanged.
+///
+/// THE RULE: a bound is written in the numeric type of the shape the member targets, which
+/// is the decimal the model wrote at it — a bound declared with a fractional part keeps it
+/// (a `double` bounded at `0.0` is stated as `0.0`), and one declared as a whole number
+/// prints without one (an `integer` bounded at `1` is stated as `1`). WHY THERE IS
+/// ANYTHING TO DO: the framework's validating walk carries a bound as an `f64` and renders
+/// a whole one with no fractional part at all, because a compiled member schema keeps no
+/// record of the decimal the model declared — so a `double`'s whole-numbered bound reaches
+/// a clause as an integer literal, which is not what the service states.
+///
+/// The bound is read through the SAME traversal a refusal's member path is read against
+/// ([`crate::member_path::ModelledPaths`]), so one parse of the shape graph answers both
+/// the path a clause names and the `@range` the model declares at the member it names. It
+/// is read under the OPERATION that was refused where the caller knows which one that was
+/// ([`crate::member_path::ModelledPaths::declared_trait_under`]), because two operations of
+/// one service may name the same member path at members declaring different bounds; a caller
+/// with no operation at hand passes `None`, and the path is then read against every input
+/// the model declares.
+///
+/// WHAT IS LEFT ALONE: a bound whose declared decimal is not the NUMBER the walk reported
+/// (so the member a path resolved to is not the member the bound came from), a member the
+/// model graph does not place, and a path the graph reads two ways with different bounds.
+/// Each keeps the framework's own rendering, which is what the clause would state without
+/// this function at all. The CLAUSE stays the caller's: only the bound's text moves, so the
+/// member path, the sentence and the envelope keep coming from the one place that writes
+/// them.
+///
+/// THE HOME for this reading: `services/service-com-amazonaws-bedrockagentcorecontrol-\
+/// amazonbedrockagentcorecontrol`'s `service::validation::range_bounds` carries the same
+/// one, written before this module had it, and is to be migrated onto this function rather
+/// than copied again.
+#[must_use]
+pub fn in_declared_bound_rendering(
+    violation: &Violation,
+    modelled: &crate::member_path::ModelledPaths,
+    operation: Option<&str>,
+) -> Violation {
+    let (bound, rendered) = match &violation.kind {
+        ViolationKind::MinValue(rendered) => ("min", rendered),
+        ViolationKind::MaxValue(rendered) => ("max", rendered),
+        _ => return violation.clone(),
+    };
+    let declared = match operation {
+        Some(operation) => modelled.declared_trait_under(operation, &violation.path, RANGE_TRAIT),
+        None => modelled.declared_trait(&violation.path, RANGE_TRAIT),
+    };
+    let declared = declared
+        .and_then(|range| range.get(bound))
+        .and_then(|declared| match declared {
+            // The JSON number's own rendering, which keeps a fractional part the model
+            // declared and adds none to a bound declared whole.
+            serde_json::Value::Number(declared) => Some(declared.to_string()),
+            _ => None,
+        })
+        // Replaced only where the two are the same NUMBER: a member path the graph
+        // resolves to some other member cannot put a different bound into the clause.
+        .filter(|declared| states_one_number(declared, rendered));
+    let Some(declared) = declared else {
+        return violation.clone();
+    };
+    Violation {
+        kind: match &violation.kind {
+            ViolationKind::MinValue(_) => ViolationKind::MinValue(declared),
+            _ => ViolationKind::MaxValue(declared),
+        },
+        ..violation.clone()
+    }
+}
+
+/// Whether `declared` and `rendered` are two spellings of ONE number.
+fn states_one_number(declared: &str, rendered: &str) -> bool {
+    match (declared.parse::<f64>(), rendered.parse::<f64>()) {
+        (Ok(declared), Ok(rendered)) => declared == rendered,
+        _ => false,
+    }
+}
+
+/// The sentence a JSON-schema layer states for an object carrying FEWER properties than the
+/// schema requires — the count the request submitted and the minimum the schema declares, the
+/// mirror of [`too_many_properties`] and nothing else.
+#[must_use]
+pub fn too_few_properties(found: usize, min: i64) -> String {
+    format!("object has too few properties (found {found} but schema requires at least {min})")
+}
+
+/// The finding that layer states for an instance that satisfies a schema its own schema
+/// EXCLUDES — the `not` rule, whose whole content is that the instance must not match.
+///
+/// The rule is about the match rather than about one value, so the finding states neither the
+/// value the instance held nor the members the excluded schema admits: the instance matched
+/// something it had to miss, which is all there is to report.
+#[must_use]
+pub fn instance_matched_excluded_schema() -> String {
+    "instance matched a schema which it should not have".to_string()
+}
+
+/// The finding that layer states for an OBJECT carrying properties its schema does not admit:
+/// every such property, each double-quoted and separated by a bare comma inside one pair of
+/// brackets.
+///
+/// Each property is named as the INSTANCE carried it — the name that was sent and that the
+/// schema admits no place for — so the caller reads back the members it has to drop. The
+/// caller hands the names over in the order the finding is to list them.
+#[must_use]
+pub fn properties_not_allowed<S: AsRef<str>>(properties: &[S]) -> String {
+    let quoted: Vec<String> = properties
+        .iter()
+        .map(|property| format!("\"{}\"", property.as_ref()))
+        .collect();
+    format!(
+        "object instance has properties which are not allowed by the schema: [{}]",
+        quoted.join(",")
+    )
+}
+
+/// The finding that layer states for an object carrying a property whose schema makes OTHER
+/// properties a requirement, and which leaves one of them out: the property that carries the
+/// requirement, then the properties its schema requires, then the ones the instance is
+/// missing.
+///
+/// `required` is the whole set the schema makes a requirement of that property and `missing`
+/// the subset the instance left out, each double-quoted and separated by a bare comma inside
+/// one pair of brackets, and both in the order the caller hands them over — the schema's own
+/// for the requirement and the instance's for what is missing.
+#[must_use]
+pub fn missing_property_dependencies<S: AsRef<str>, M: AsRef<str>>(
+    property: &str,
+    required: &[S],
+    missing: &[M],
+) -> String {
+    let quoted = |names: Vec<String>| format!("[{}]", names.join(","));
+    let required = quoted(
+        required
+            .iter()
+            .map(|name| format!("\"{}\"", name.as_ref()))
+            .collect(),
+    );
+    let missing = quoted(
+        missing
+            .iter()
+            .map(|name| format!("\"{}\"", name.as_ref()))
+            .collect(),
+    );
+    format!(
+        "property \"{property}\" of object has missing property dependencies (schema requires \
+         {required}; missing: {missing})"
+    )
 }
 
 /// The findings of one refusal as that layer LISTS them: `[<finding>, <finding>]`.

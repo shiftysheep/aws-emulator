@@ -36,7 +36,8 @@ use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use ec2::ops::types::{ANALYSIS_STATUS_VALUES, FINDINGS_FOUND_VALUES};
 use ec2::state::{
-    AccessScopePaths, ANALYSIS_STATUS_RUNNING, ANALYSIS_STATUS_SUCCEEDED,
+    ACCESS_SCOPE_ANALYSIS_SUCCEEDED_MESSAGE, AccessScopePaths, ANALYSIS_STATUS_RUNNING,
+    ANALYSIS_STATUS_SUCCEEDED,
     ComAmazonawsEc2Amazonec2State as Ec2State, FINDINGS_FOUND_FALSE,
     IDEMPOTENT_PARAMETER_MISMATCH, INVALID_FILTER, MAX_NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSES,
     NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSIS_ID_PREFIX, NetworkInsightsAccessScopeAnalysisSpec,
@@ -108,10 +109,15 @@ async fn describe(router: &MultiServiceRouter, params: &[Param]) -> (u16, String
 /// scope, so the scope it resolves carries no content paths of its own; what the create
 /// stores is covered by `network_insights_access_scope_content`.
 fn seed_scope(engine: &engine::InMemoryEngine) -> String {
+    seed_tagged_scope(engine, Vec::new())
+}
+
+/// A Network Access Scope carrying `tags`, through that same one insertion path.
+fn seed_tagged_scope(engine: &engine::InMemoryEngine, tags: Vec<ec2::ops::types::Tag>) -> String {
     engine
         .state::<Ec2State>()
         .lock()
-        .insert_network_insights_access_scope(REGION, Vec::new(), AccessScopePaths::default(), None)
+        .insert_network_insights_access_scope(REGION, tags, AccessScopePaths::default(), None)
         .expect("the store holds room for the suite's scopes")
 }
 
@@ -476,8 +482,9 @@ async fn the_clock_ends_the_analysis_with_what_it_found() {
     );
     assert_eq!(
         ended.status_message.as_deref(),
-        None,
-        "case {case:?}: an analysis that produced a result reports no failure, got {ended:?}"
+        Some(ACCESS_SCOPE_ANALYSIS_SUCCEEDED_MESSAGE),
+        "case {case:?}: an analysis that ran to its end states that outcome in its status \
+         message, got {ended:?}"
     );
     assert_eq!(
         ended.findings_found.as_deref(),
@@ -526,6 +533,98 @@ async fn the_clock_ends_the_analysis_with_what_it_found() {
 // ---------------------------------------------------------------------------
 // RULE 3: one ClientToken names one analysis
 // ---------------------------------------------------------------------------
+
+/// One row of the tag-propagation table: the case, the tags its SCOPE carries, the tags its
+/// START names, and the tags the analysis then has to report — each tag a `(key, value)` pair.
+type TagPropagationRow = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static [(&'static str, &'static str)],
+    &'static [(&'static str, &'static str)],
+);
+
+/// RULE 1, on the tags an analysis carries: an analysis is an analysis OF a scope, so it
+/// reports the tags that scope carries, with a key only the start named added after them.
+///
+/// The rows differ along what the rule generalises over — how many tags the scope carries,
+/// how many the start names, and whether the two name the same key — so no row is the
+/// specification.
+#[tokio::test]
+async fn an_analysis_reports_the_tags_of_the_scope_it_analyzes() {
+    let (router, engine) = super::ec2_query::emulator();
+
+    // (case, the scope's tags, the start's tags, the tags the analysis has to report)
+    let rows: [TagPropagationRow; 5] = [
+        ("neither side tags", &[], &[], &[]),
+        (
+            "the scope's tags alone",
+            &[("Name", "audit-scope"), ("Team", "network")],
+            &[],
+            &[("Name", "audit-scope"), ("Team", "network")],
+        ),
+        (
+            "the start's tags alone",
+            &[],
+            &[("Run", "nightly")],
+            &[("Run", "nightly")],
+        ),
+        (
+            "both sides, disjoint keys",
+            &[("Name", "audit-scope")],
+            &[("Run", "nightly")],
+            &[("Name", "audit-scope"), ("Run", "nightly")],
+        ),
+        (
+            "both sides naming one key, where the scope's value is the analysis's",
+            &[("Name", "audit-scope"), ("Team", "network")],
+            &[("Name", "this-run")],
+            &[("Name", "audit-scope"), ("Team", "network")],
+        ),
+    ];
+
+    for (index, (case, scope_tags, start_tags, expected)) in rows.into_iter().enumerate() {
+        let scope_id = seed_tagged_scope(
+            &engine,
+            scope_tags
+                .iter()
+                .map(|(key, value)| ec2::ops::types::Tag {
+                    key: Some((*key).to_string()),
+                    value: Some((*value).to_string()),
+                })
+                .collect(),
+        );
+        let token = format!("scope-tags-{index}");
+        let started = start_analysis(case, &router, &scope_id, &token, start_tags).await;
+        let expected_tags: Vec<(String, String)> = expected
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        assert_eq!(
+            started.tags, expected_tags,
+            "case {case:?}: expected the scope's tags with the start's own added after them \
+             ({expected_tags:?}), got {:?}",
+            started.tags
+        );
+
+        // The describe reports the same tags: the analysis carries them, nothing recomputes
+        // them per read.
+        let body = ok(
+            case,
+            &router,
+            "DescribeNetworkInsightsAccessScopeAnalyses",
+            &indexed(
+                "NetworkInsightsAccessScopeAnalysisId",
+                &[started.analysis_id.as_str()],
+            ),
+        )
+        .await;
+        assert_eq!(
+            only(case, &body).tags,
+            expected_tags,
+            "case {case:?}: the describe reports the tags the start stored"
+        );
+    }
+}
 
 /// RULE 3: repeating a start with the same `ClientToken` answers the analysis that token
 /// already started and stores no second one; a different token on the same scope starts

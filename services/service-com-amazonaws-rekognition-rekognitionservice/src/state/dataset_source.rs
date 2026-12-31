@@ -21,11 +21,10 @@
 //! * a MANIFEST is an object of this emulator's own Amazon S3, reached the way every other
 //!   object this service reads is ([`super::image_source::s3_client`]), and it is JSON LINES —
 //!   "a single update or addition is an entry (JSON Line) that provides information about a
-//!   single image. To update an existing entry, you match the `source-ref` field of the update
-//!   entry with the `source-ref` field of the entry that you want to update"
-//!   (`smithy_query(query="shape",shape="DatasetChanges")`) — so each line is read as one entry
-//!   and the dataset's counts are the counts of the entries that were really there
-//!   ([`counted_manifest`]);
+//!   single image" (`smithy_query(query="shape",shape="DatasetChanges")`) — so each line is
+//!   read as one entry of the dataset, by the one reading of an entry this service has
+//!   ([`super::dataset_entries`]), and the dataset holds the entries that were really there
+//!   ([`manifest_contents`]);
 //! * a DATASET ARN is another dataset of this account, and a copy of one holds what it holds,
 //!   so the contents are that dataset's.
 //!
@@ -36,10 +35,7 @@
 //! naming nothing is the handler's own lookup to refuse, that source being another dataset of
 //! this store rather than an object of the store this module reads.)
 
-use std::collections::BTreeSet;
-
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
-use ::serde_json::Value;
 
 use crate::ops::types::DatasetSource;
 
@@ -52,23 +48,6 @@ use super::datasets::DatasetContents;
 /// count without growing the process without limit. It is this emulator's own ceiling, not an
 /// AWS-published one.
 pub const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
-
-/// The member of one manifest entry that names the image the entry is about: "you match the
-/// `source-ref` field of the update entry with the `source-ref` field of the entry that you
-/// want to update" (`DatasetChanges$GroundTruth`), so an entry without it is about no image.
-const SOURCE_REF_MEMBER: &str = "source-ref";
-
-/// The suffix of the member that carries the METADATA of a label attribute: a Ground Truth
-/// manifest states a label under an attribute name and its metadata under that name plus this
-/// suffix, which is where the label's own NAME is written.
-const METADATA_SUFFIX: &str = "-metadata";
-
-/// The member a label attribute's metadata names an image-level label in.
-const CLASS_NAME_MEMBER: &str = "class-name";
-
-/// The member a label attribute's metadata names the labels of a localization attribute in: a
-/// map from the class id each annotation carries to that class's own name.
-const CLASS_MAP_MEMBER: &str = "class-map";
 
 /// Why the source a `CreateDataset` named cannot be read. Each variant has exactly one
 /// modelled answer.
@@ -185,92 +164,13 @@ pub async fn locate_manifest(
     }))
 }
 
-/// What the entries of `manifest` add up to: one entry per JSON Line, counted.
-///
-/// * every non-blank line is one entry of the dataset, so `TotalEntries` is how many there
-///   were;
-/// * a line that is not a JSON object, or an object that names no image
-///   ([`SOURCE_REF_MEMBER`]), is an entry that "contains at least one error", which is what
-///   `ErrorEntries` counts;
-/// * an entry is LABELED when it declares a label attribute — any member that is neither the
-///   image reference nor another member's metadata — which is what `LabeledEntries` counts;
-/// * the LABELS are the distinct names those attributes' metadata declares
-///   ([`labels_of_entry`]), which is what `TotalLabels` counts.
+/// What the entries of `manifest` leave the dataset holding: one entry per non-blank JSON
+/// Line, read the one way this service reads an entry
+/// ([`DatasetContents::of_lines`](super::dataset_entries::DatasetContents::of_lines)), so a
+/// manifest and the `Changes` of an update say the same thing about the same line.
 ///
 /// Nothing here reads the IMAGE an entry names: an entry is a statement about an image, and
-/// what this counts is the statements.
-pub fn counted_manifest(manifest: &Manifest) -> DatasetContents {
-    let text = String::from_utf8_lossy(&manifest.body);
-    let mut contents = DatasetContents::default();
-    let mut labels: BTreeSet<String> = BTreeSet::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        contents.total_entries = contents.total_entries.saturating_add(1);
-        let Ok(Value::Object(entry)) = ::serde_json::from_str::<Value>(line) else {
-            contents.error_entries = contents.error_entries.saturating_add(1);
-            continue;
-        };
-        let names_an_image = entry
-            .get(SOURCE_REF_MEMBER)
-            .and_then(Value::as_str)
-            .is_some_and(|reference| !reference.is_empty());
-        if !names_an_image {
-            contents.error_entries = contents.error_entries.saturating_add(1);
-            continue;
-        }
-        let declared = labels_of_entry(&entry);
-        if entry.keys().any(|member| is_label_attribute(member)) {
-            contents.labeled_entries = contents.labeled_entries.saturating_add(1);
-        }
-        labels.extend(declared);
-    }
-    contents.labels = labels;
-    contents
-}
-
-/// The label names ONE manifest entry declares.
-///
-/// A label attribute's own metadata member is where the name is written: an image-level label
-/// states it as [`CLASS_NAME_MEMBER`], and a localization attribute states the names of its
-/// classes as the [`CLASS_MAP_MEMBER`] from class id to name. An entry whose metadata declares
-/// neither contributes no label — not an invented one.
-fn labels_of_entry(entry: &::serde_json::Map<String, Value>) -> BTreeSet<String> {
-    let mut labels = BTreeSet::new();
-    for (member, value) in entry {
-        if member == SOURCE_REF_MEMBER || !member.ends_with(METADATA_SUFFIX) {
-            continue;
-        }
-        let Some(metadata) = value.as_object() else {
-            continue;
-        };
-        if let Some(name) = metadata
-            .get(CLASS_NAME_MEMBER)
-            .and_then(Value::as_str)
-            .filter(|name| !name.is_empty())
-        {
-            labels.insert(name.to_string());
-        }
-        if let Some(classes) = metadata.get(CLASS_MAP_MEMBER).and_then(Value::as_object) {
-            labels.extend(
-                classes
-                    .values()
-                    .filter_map(Value::as_str)
-                    .filter(|name| !name.is_empty())
-                    .map(ToString::to_string),
-            );
-        }
-    }
-    labels
-}
-
-/// Whether an entry declares a LABEL ATTRIBUTE under `member`: a member that is neither the
-/// image reference nor the metadata of another attribute.
-///
-/// Public so the counting rule above and anything that reads an entry later agree on what a
-/// label attribute is.
-pub fn is_label_attribute(member: &str) -> bool {
-    member != SOURCE_REF_MEMBER && !member.ends_with(METADATA_SUFFIX)
+/// what this keeps is the statements.
+pub fn manifest_contents(manifest: &Manifest) -> DatasetContents {
+    DatasetContents::of_lines(&String::from_utf8_lossy(&manifest.body))
 }

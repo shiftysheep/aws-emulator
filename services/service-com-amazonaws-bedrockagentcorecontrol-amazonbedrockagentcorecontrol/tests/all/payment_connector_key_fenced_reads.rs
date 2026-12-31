@@ -4,12 +4,13 @@
 //! managed key fences the manager's execution role out of it, driven end to end over the
 //! wire path with AWS KMS mounted beside the control plane.
 //!
-//! THE RULE UNDER TEST: a connector's name is held under the manager's key, so serving it
-//! back needs `kms:Decrypt` on that key for the manager's execution role, under the
-//! encryption context the payments plane passes the manager's own ARN in
+//! THE RULE UNDER TEST: a connector's name and description are held under the manager's key,
+//! so serving either back needs `kms:Decrypt` on that key for the manager's execution role,
+//! under the encryption context the payments plane passes the manager's own ARN in
 //! (`kms:EncryptionContext:aws:payments-manager:arn`). While the KEY's own policy
 //! explicitly DENIES that use, every read of the connector reports the fixed mask
-//! `[UNAVAILABLE]` in place of the name and keeps every member it needs no decryption for
+//! `[UNAVAILABLE]` in place of each of those members and keeps every member it needs no
+//! decryption for
 //! — the row is still listed, still reports `READY`, and still carries its id, type,
 //! provision mode and last-written instant. A policy that denies something else (another
 //! action, another principal, the same action scoped to another manager's context), and a
@@ -246,7 +247,11 @@ impl Emulator {
             .call(
                 "POST",
                 &format!("/payments/managers/{payment_manager_id}/connectors"),
-                Some(&json!({"name": name, "type": "AwsBilling"})),
+                Some(&json!({
+                    "name": name,
+                    "type": "AwsBilling",
+                    "description": CONNECTOR_DESCRIPTION,
+                })),
             )
             .await;
         assert_eq!(
@@ -535,6 +540,10 @@ struct Fixture {
 /// from a served one by the mask alone.
 const CONNECTOR_NAME: &str = "FencedConnector";
 
+/// The description every fixture's connector is created with: the OTHER member a read of
+/// one connector reports from under the manager's key.
+const CONNECTOR_DESCRIPTION: &str = "the storefront's fenced connector";
+
 /// Stand one row's resources up, with the key still holding the permissive policy: every
 /// row's manager and connector are created BEFORE anything waits, so the one span the
 /// clock owes them is waited out once for the whole table rather than per row.
@@ -556,8 +565,10 @@ async fn fixture(aws: &Emulator, case: &str, index: usize) -> Fixture {
 }
 
 /// RULE: while the manager's key policy denies its execution role the unwrap, every read
-/// of one of its connectors reports the mask in place of the name and keeps every other
-/// member; a policy that denies something else withholds nothing.
+/// of one of its connectors reports the mask in place of each member the key holds — the
+/// name a listing reports, and the name and the description a read of one connector reports
+/// — and keeps every member it needs no decryption for; a policy that denies something else
+/// withholds nothing.
 #[tokio::test]
 async fn a_connectors_name_is_withheld_exactly_while_the_managers_key_denies_the_unwrap() {
     let aws = Emulator::new();
@@ -608,15 +619,31 @@ async fn a_connectors_name_is_withheld_exactly_while_the_managers_key_denies_the
         }
 
         // The read of ONE connector answers from the same record, so it withholds the same
-        // member.
+        // member — and the description it reports beside the name is held under the key in
+        // exactly the same way, so it carries the mask too.
+        let expected_description = if row.withheld {
+            MASK
+        } else {
+            CONNECTOR_DESCRIPTION
+        };
         let read = aws
             .get_connector(&fixture.payment_manager_id, &fixture.payment_connector_id)
             .await;
         assert_eq!(
-            (read.status, read.body["name"].as_str()),
-            (200, Some(expected_name)),
-            "case {case:?}: expected GetPaymentConnector to report name {expected_name:?}, got {} \
-             ({})",
+            (
+                read.status,
+                read.body["name"].as_str(),
+                read.body["description"].as_str(),
+                read.body["status"].as_str(),
+            ),
+            (
+                200,
+                Some(expected_name),
+                Some(expected_description),
+                Some(STATUS_READY),
+            ),
+            "case {case:?}: expected GetPaymentConnector to report name {expected_name:?} and \
+             description {expected_description:?} with status {STATUS_READY}, got {} ({})",
             read.status,
             read.body
         );

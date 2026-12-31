@@ -28,20 +28,28 @@
 //! on the cluster its `ClusterArn` names, and that decision is taken on the ARN as
 //! submitted, before anything is resolved ([`crate::state::authorization`]).
 //!
-//! A `ClusterArn` of the caller's own account that this endpoint's Region holds no
-//! cluster for is the ABSENCE it is, and that is what this call answers: the modelled
-//! `NotFoundException` (HTTP 404) carrying this service's one fixed not-found
-//! sentence, with the member that carried the reference named in `InvalidParameter`
-//! ([`crate::state::resource_not_found`]) — the answer every operation of this
-//! service that resolves a cluster of the caller's own account gives, because the
-//! permission such a call rests on is the caller's own identity-based document, which
-//! is in force whether or not the cluster exists. A client has to be able to tell
-//! "this cluster is gone" from "you may not touch it": the first tells it to
-//! re-resolve or recreate, the second to fix a policy. A cluster of another REGION
-//! resolves to nothing here either, so it draws the same answer, while an ARN of
-//! another ACCOUNT names a resource this endpoint can hold neither record nor policy
-//! of and is refused by the gate below before anything is resolved
+//! This call reconfigures the surface CLIENTS REACH the cluster over, its multi-VPC
+//! private half included (`ConnectivityInfo$VpcConnectivity`) — the surface a
+//! cluster's own resource-based policy is attached for — so the grant for it can rest
+//! on a document that lives ON the target cluster, and a cluster this endpoint holds
+//! no record of carries no document at all. A `ClusterArn` this endpoint's Region
+//! resolves no cluster under therefore reaches no grant, and that is what this call
+//! answers: the authorization refusal, in the sentence AWS words a decision no
+//! resource-based policy allowed, naming the ARN exactly as the request submitted it
+//! ([`crate::state::authorization::no_resource_policy_for_cluster`], the one path
+//! `RejectClientVpcConnection` answers the same condition over the same surface
+//! through). A caller it refuses therefore learns nothing about what this registry
+//! holds, which is the point of deciding over the submitted value rather than over
+//! the record. A cluster of another REGION resolves to nothing here either, so it
+//! draws that same answer, and so does an ARN of another ACCOUNT, which names a
+//! resource this endpoint can hold neither record nor policy of
 //! ([`crate::state::authorization`]).
+//!
+//! A call that configures any OTHER part of a cluster of the caller's own account —
+//! its storage, its brokers, its monitoring, its security, its configuration — rests
+//! on that caller's own identity-based documents, which are in force whether or not
+//! the cluster exists, so those report an absent target as the absence it is
+//! ([`crate::state::resource_not_found`]).
 //!
 //! Which actions a RESOLVED cluster's stored document is evaluated for is the
 //! separate question [`crate::state::authorization::CLUSTER_POLICY_ACTIONS`] answers.
@@ -238,16 +246,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settling lookup every other operation uses, so the transitions the clock
         // already owed this cluster are materialised before its state and version
         // are judged. An ARN this endpoint's Region holds no cluster for — absent,
-        // or belonging to another Region — resolves to nothing, and that is reported
-        // as the absence it is: the modelled `NotFoundException` with this service's
-        // one fixed not-found sentence, naming the member that carried the reference
-        // ([`crate::state::resource_not_found`]), exactly as every other call that
-        // resolves a cluster of the caller's own account answers it.
+        // or belonging to another Region — carries no resource-based policy, and
+        // that document is what can grant a call on the surface this one
+        // reconfigures: the call reaches no grant, so it is refused as unauthorized
+        // rather than told whether the cluster is there.
         let Some(cluster) = state.settled_cluster_in_mut(&region, &input.cluster_arn, now) else {
-            return Err(UpdateConnectivityErrorModeled::NotFoundException(
-                crate::state::resource_not_found(crate::state::CLUSTER_ARN_MEMBER),
-            )
-            .into());
+            return Err(crate::state::authorization::no_resource_policy_for_cluster(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &input.cluster_arn,
+            ));
         };
 
         // Both members the operation can change are optional in the model, so a

@@ -76,6 +76,12 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # identity-based policy documents and the permissions boundary in force on the
 # principal the request's credential speaks for, through IAM's own accessors.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The account's AWS KMS records in that same shared engine: a cluster whose Kubernetes
+# secrets are encrypted holds a GRANT on the key they are encrypted under — the
+# authorization its control plane uses that key by, which `kms:ListGrants` reports — so
+# the grant is written where the keys and their grants live
+# (`src/state/cluster_encryption_grant.rs`).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # `iam_trust_policy`: the one reading of an IAM trust policy — including the
 # decode of the URL-encoded form IAM reports a document in — shared with every
 # other service that resolves a caller-supplied role.

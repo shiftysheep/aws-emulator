@@ -3,7 +3,8 @@
 //! @op CreateManagedThing
 //!
 //! Inserts the managed thing into `crate::state`'s `managed_things` store under a
-//! freshly generated `ManagedThingId`, and answers with that id, its ARN and the
+//! freshly generated `ManagedThingId`, after resolving the credential locker its
+//! `CredentialLockerId` names, and answers with that id, its ARN and the
 //! insert time. A replayed `ClientToken` (`@idempotencyToken`) answers with the
 //! record the first call created instead of creating a second one.
 //!
@@ -251,6 +252,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 arn: Some(created.arn.clone()),
                 created_at: Some(crate::state::timestamp(created.created_at)),
             });
+        }
+
+        // `CredentialLockerId` names the credential locker this thing's credentials live in,
+        // which is a resource of this service (`CreateCredentialLocker`), so the reference is
+        // RESOLVED before the record is stored: an id this region holds no locker under names
+        // nothing to hold credentials, and the create is refused rather than bound to it. The
+        // refusal is the modelled `ResourceNotFoundException` this operation declares, worded
+        // the way this service states an absent credential-locker REFERENCE
+        // (`crate::state::credential_locker_reference_not_found`).
+        if let Some(locker) = input.credential_locker_id.as_deref() {
+            if store.credential_locker_in(&region, locker).is_none() {
+                return Err(CreateManagedThingErrorModeled::ResourceNotFoundException(
+                    crate::state::credential_locker_reference_not_found(locker),
+                )
+                .into());
+            }
         }
 
         // The store is bounded: past its maximum a create is refused rather than

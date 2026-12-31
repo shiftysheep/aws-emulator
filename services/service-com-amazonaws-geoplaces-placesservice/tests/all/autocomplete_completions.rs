@@ -30,8 +30,8 @@ const MAX_RESULTS_MIN: i64 = 1;
 /// See [`MAX_RESULTS_MIN`].
 const MAX_RESULTS_MAX: i64 = 20;
 
-/// The pricing tier every Places response is charged in by default.
-const PRICING_BUCKET_CORE: &str = "Core";
+/// The pricing tier a type-ahead completion is charged in.
+const PRICING_BUCKET_LABEL: &str = "Label";
 
 // ---------------------------------------------------------------------------
 // Reading a response
@@ -700,7 +700,7 @@ async fn max_results_bounds_the_number_of_completions() {
         assert_success(row.case, &call);
         assert_eq!(
             call.header(PRICING_BUCKET_HEADER),
-            PRICING_BUCKET_CORE,
+            PRICING_BUCKET_LABEL,
             "case {}: the pricing tier the call is charged in",
             row.case
         );

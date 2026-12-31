@@ -276,17 +276,37 @@ fn quoting_the_submitted_value(violation: Violation, echo: SubmittedEcho) -> Vio
 /// (256).
 ///
 /// A COLLECTION is quoted in a clause only when every one of its elements was
-/// walked, so the ceiling has to cover the collection whose printed form this
-/// service reproduces one element PAST its bound: `PutEventsRequestEntryList` is
-/// `@length` max 10 over `PutEventsRequestEntry`, whose seven members bottom out
-/// in seven leaf positions plus the elements of its `Resources` list, so 11
-/// entries need a few hundred. This covers that with room for the rest of the
-/// request. Past it the framework's own count summary stands, which is the
-/// fail-safe direction: this model's largest collection of structures,
-/// `TargetList` (max 100) over the deeply nested `Target`, is far beyond it and no
-/// recording shows what AWS echoes for one, so a clause on that list keeps the
-/// framework's summary.
-const MAX_ECHO_POSITIONS: usize = 512;
+/// walked, so the ceiling has to cover the list whose printed form this service
+/// reproduces: `PutEvents$Entries` is the one a client sends PAST its bound
+/// without validating it first (`PutEventsRequestEntryList` is `@length` max 10,
+/// and a batch an order of magnitude longer is what a client that checks nothing
+/// builds), and every entry of such a batch costs one position per member it
+/// carries plus one for the entry itself. A hundred entries over the ten members
+/// an entry is printed with therefore need about eleven hundred, which this
+/// covers with room for the rest of the request. Past it the framework's own
+/// count summary stands, and what bounds the TEXT one clause holds is the
+/// separate byte ceiling below.
+const MAX_ECHO_POSITIONS: usize = 2048;
+
+/// The largest value one clause of this service QUOTES: one leaf's own text, and the whole
+/// printed form of one collection, alike.
+///
+/// A clause about the `Entries` list quotes the list PRINTED — every entry of it
+/// with each of its ten printed members ([`crate::ops::put_events::PRINTED_ENTRY_MEMBERS`])
+/// — and a client that validates nothing of its own sends whatever batch it built, which
+/// recordings show echoed whole. The printed form of one entry carrying the members an
+/// event needs runs to a couple of hundred characters, so a batch of a hundred of them is
+/// tens of kilobytes: past this tree's shared ceiling (16 KiB), which is what the wording
+/// needs lifting. The ceiling is stated with room for SEVERAL such renderings, because the
+/// walk holds each entry's own printed form and each of its members beside the list's — the
+/// list is the last position it records, so a ceiling that only just covered the list would
+/// be spent before it got there.
+///
+/// It is a CONSTANT of this service rather than a function of the request —
+/// past it the framework's own count summary stands — so a caller cannot size a refusal by
+/// what it sends, whatever it puts in one entry's `Detail` (which this model bounds at a
+/// megabyte per request, [`crate::state::MAX_ENTRY_SIZE_BYTES`]).
+const MAX_QUOTED_VALUE_BYTES: usize = 256 * 1024;
 
 /// One modelled operation, served so that a refusal of one of its members states
 /// the value the caller submitted — in full, and for a COLLECTION member the
@@ -349,11 +369,12 @@ where
         // map's own `@length` quotes and what one stated at a map member for a
         // constraint its VALUES broke quotes.
         let (collected, collections) =
-            ::service_common::validation::refusing_violations_with_printed_mapped_echoes_redacting_over::<Op>(
+            ::service_common::validation::refusing_violations_with_printed_mapped_echoes_redacting_quoting_up_to::<Op>(
                 svc.definition().protocol(),
                 req,
                 MAX_ECHO_POSITIONS,
                 crate::ops::put_events::PRINTED_ENTRY_MEMBERS,
+                MAX_QUOTED_VALUE_BYTES,
             );
         // The values whose member's expression this front door accounts for differently from
         // the boundary walk above: a dot repetition admits a value only while it stays on one

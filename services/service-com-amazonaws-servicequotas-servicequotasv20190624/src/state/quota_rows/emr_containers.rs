@@ -80,7 +80,11 @@ fn api_throttle(code: &str, api_name: &str, plane: &str, calls: f64) -> QuotaRow
 /// the data available here.
 ///
 /// That listing also binds `L-153AD8B0` to the BURST plane of the VIRTUAL CLUSTER creation,
-/// at this service's burst figure, so that row is published below under its own code.
+/// at this service's burst figure, so that row is published below under its own code. It
+/// binds four more: the SUSTAINED rate of the job-run read (`L-C321754F`, at the rate it
+/// states for that code) and of the job-template creation (`L-DB01B55A`, likewise), and the
+/// BURST allowance of the managed-endpoint creation (`L-7AA0FF83`) and of the virtual-cluster
+/// read (`L-E68AE712`), each at the figure the burst class carries.
 pub(in crate::state) fn emr_containers_quotas() -> Vec<QuotaRow> {
     vec![
         // The SUSTAINED rate of one control-plane operation, and the BURST allowance of
@@ -110,6 +114,26 @@ pub(in crate::state) fn emr_containers_quotas() -> Vec<QuotaRow> {
         api_throttle(
             "L-153AD8B0",
             "CreateVirtualCluster",
+            BURST_PLANE,
+            BURST_CALLS,
+        ),
+        // Four more planes of the same class, each published under the code that listing
+        // states its operation, its plane and its limit for: the SUSTAINED rate of the job-run
+        // read (the one row of this catalog published above the class's per-second figures)
+        // and of the job-template creation, beside the BURST allowance of the
+        // managed-endpoint creation and of the virtual-cluster read, both at the figure the
+        // burst class carries.
+        api_throttle("L-C321754F", "DescribeJobRun", RATE_PLANE, 20.0),
+        api_throttle("L-DB01B55A", "CreateJobTemplate", RATE_PLANE, 1.0),
+        api_throttle(
+            "L-7AA0FF83",
+            "CreateManagedEndpoint",
+            BURST_PLANE,
+            BURST_CALLS,
+        ),
+        api_throttle(
+            "L-E68AE712",
+            "DescribeVirtualCluster",
             BURST_PLANE,
             BURST_CALLS,
         ),

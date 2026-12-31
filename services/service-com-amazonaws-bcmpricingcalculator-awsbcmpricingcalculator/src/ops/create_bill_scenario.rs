@@ -261,9 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::Replay::Mismatch(created) => {
                 return Err(CreateBillScenarioErrorModeled::ConflictException(
                     ConflictException {
-                        message: "this clientToken was already used for a different \
-                                  CreateBillScenario request"
-                            .to_string(),
+                        message: crate::state::CLIENT_TOKEN_REUSE_MESSAGE.to_string(),
                         // The scenario the token already created, so the caller can
                         // resolve the conflict against it.
                         resource_id: created.first().cloned().unwrap_or_default(),

@@ -69,6 +69,10 @@ mod front_door;
 mod invalid_request;
 /// Resolving the request's `InstanceId` to an Amazon Connect instance.
 mod instance_id;
+/// What a not-found answer of this service carries beside the sentence.
+mod not_found_envelope;
+/// The one modelled requirement this service does not apply on the wire.
+mod unapplied_condition_list_cap;
 
 /// The operation this service serves, as the generated routing table names it.
 type ListRealtimeContactAnalysisSegments<Eng> =
@@ -123,7 +127,10 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// reads come from one store.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            front_door: front_door::FrontDoor::new(Arc::clone(&engine)),
+            front_door: front_door::FrontDoor::new(
+                ListRealtimeContactAnalysisSegments::new(Arc::clone(&engine)),
+                Arc::clone(&engine),
+            ),
             entry: crate::ServiceDefinition::new(engine),
         }
     }

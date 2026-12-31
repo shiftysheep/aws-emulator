@@ -2464,20 +2464,20 @@ fn budget_name_matches_pattern(name: &str) -> bool {
 /// `MaxResults`, which the boundary validator answers with HTTP 400
 /// `ValidationException` and a message naming the failing member path and the
 /// constraint it violated. This pattern reaches a handler only because the framework's
-/// regex engine cannot compile a negative look-ahead, so the refusal states the same
-/// two facts, in the clause shape the framework's own renderer uses
-/// (`N validation error(s) detected: Value … at '<path>' failed to satisfy constraint:
-/// <requirement>` — [`::aws_smithy_schema_server::Violation::message`]).
+/// regex engine cannot compile a negative look-ahead, so the refusal is worded by the
+/// one body that words every other refusal of this service
+/// ([`crate::service::constraint_clauses::stated_message`]) over the violation the walk
+/// would have reported — the envelope, the clause and the requirement therefore cannot
+/// drift from the ones a caller gets for any other constraint.
 ///
-/// It states them WITHOUT the rejected name and without the pattern, which is where it
-/// departs from that renderer. `BudgetName` is a content rule, not a syntax rule: the
-/// model documents that "Budget names are validated for content. Names that contain
-/// phone numbers, URLs, or email addresses combined with certain terms may be
-/// rejected", and the pattern itself refuses `<script>…</script>`. Echoing a name back
+/// That body states the member path and the constraint and neither the rejected name nor
+/// the pattern, which is what this refusal needs: `BudgetName` is a content rule, not a
+/// syntax rule — the model documents that "Budget names are validated for content. Names
+/// that contain phone numbers, URLs, or email addresses combined with certain terms may
+/// be rejected", and the pattern itself refuses `<script>…</script>`. Echoing a name back
 /// because it was refused for its content reflects exactly the content the rule exists
 /// to keep out of this service, and restating the filter tells a caller how to get
-/// around it. The member path and the constraint are what a caller needs to fix the
-/// request, and they are what AWS's recorded refusal states.
+/// around it.
 ///
 /// `member_path` is the trail of Smithy member names from the operation input inwards
 /// (`["Budget", "BudgetName"]` for `CreateBudget`, `["BudgetName"]` for the
@@ -2494,10 +2494,16 @@ pub fn budget_name_violation(member_path: &[&str], name: &str) -> Option<String>
     // Every segment is a Smithy member name chosen by a call site in this crate, so
     // nothing a caller sent reaches the sentence below.
     let path = ::aws_smithy_schema_server::constraints::path::join(&path);
-    Some(format!(
-        "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
-         Member must satisfy regular expression pattern"
-    ))
+    // `sensitive` is the flag the framework's own clause renders `Value at '<member>'`
+    // for, and the name itself is not carried, so nothing of the request can reach the
+    // message however that clause is later reworded.
+    let violation = ::smithy_server_runtime::Violation {
+        path,
+        kind: ::aws_smithy_schema_server::ViolationKind::Pattern(BUDGET_NAME_PATTERN.to_owned()),
+        value: None,
+        sensitive: true,
+    };
+    crate::service::constraint_clauses::stated_message(&[violation])
 }
 
 /// The cross-member rules `CreateBudget` and `UpdateBudget` document for the

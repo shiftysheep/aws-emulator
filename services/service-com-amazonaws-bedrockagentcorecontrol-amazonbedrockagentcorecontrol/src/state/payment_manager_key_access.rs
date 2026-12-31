@@ -5,9 +5,9 @@
 //!
 //! A payment manager carries a `kmsKeyArn` and the execution role the service runs as
 //! for it (`roleArn`), and the connector material it holds is wrapped under that key:
-//! serving a connector's name back therefore needs `kms:Decrypt` on the key, asked for
-//! the manager's execution role and under the encryption context the payments plane
-//! passes the manager's own ARN in
+//! serving a connector's name or description back therefore needs `kms:Decrypt` on the
+//! key, asked for the manager's execution role and under the encryption context the
+//! payments plane passes the manager's own ARN in
 //! ([`PAYMENTS_MANAGER_ENCRYPTION_CONTEXT_KEY`]). The key's own KEY POLICY is what
 //! decides that use — "in a key policy, the value of the Resource element is `*`, which
 //! means this KMS key" (KMS Developer Guide, *Key policies*) — so a policy that
@@ -133,6 +133,11 @@ impl PaymentManagerKeyFence {
 /// Withhold from one listed row the member the service could not decrypt: the row stays
 /// listed, reporting the status and the metadata it needs no decryption for, and the
 /// name it holds under the key is the mask.
+///
+/// A listed row carries no description (`PaymentConnectorSummary` declares
+/// `paymentConnectorId`, `name`, `type`, `provisionMode`, `status` and `lastUpdatedAt`,
+/// `smithy_query(query="shape",shape="PaymentConnectorSummary")`), so the name is the
+/// whole of what a row holds under the key.
 pub fn withhold_summary_members(summary: &mut PaymentConnectorSummary) {
     summary.name = WITHHELD_MEMBER_MASK.to_string();
 }
@@ -140,6 +145,15 @@ pub fn withhold_summary_members(summary: &mut PaymentConnectorSummary) {
 /// The same withholding for a read of ONE connector, off the same mask: a listing and
 /// `GetPaymentConnector` cannot disagree about which member is withheld or what stands
 /// in its place.
+///
+/// That read reports the DESCRIPTION too, which the key holds exactly as it holds the
+/// name — both are free text a caller wrote about the connector — so it carries the mask
+/// as well. A connector that carries no description has nothing to withhold there: the
+/// member stays absent rather than being invented as a masked one.
 pub fn withhold_read_members(output: &mut GetPaymentConnectorOutput) {
     output.name = WITHHELD_MEMBER_MASK.to_string();
+    output.description = output
+        .description
+        .as_ref()
+        .map(|_| WITHHELD_MEMBER_MASK.to_string());
 }

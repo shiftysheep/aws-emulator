@@ -11,7 +11,10 @@
 //!    new instance overwrite the corresponding parameters included in the launch template"
 //!    (`RunInstancesRequest$LaunchTemplate`) — so the instance the launch mints reports the
 //!    template's values where the request named none and the request's where it did, and a
-//!    `DescribeInstances` reads the same instance back.
+//!    `DescribeInstances` reads the same instance back. The overlay is PARAMETER BY PARAMETER,
+//!    as an ec2Query request states its parameters: a launch that names one member of a nested
+//!    settings structure keeps the template's other members, and a launch that names one entry
+//!    of a keyed collection — a tag key, a mapped device — keeps the template's other entries.
 //! 2. WHICH VERSION is the one the request names, resolved the way every reader of a template
 //!    resolves it: a number, `$Latest`, `$Default`, and the DEFAULT version for a request that
 //!    names none at all ("Default: The default version of the launch template",
@@ -56,6 +59,10 @@ type Reading = Box<dyn Fn(&Launched) -> Option<String>>;
 /// One row of the tag table: the case, the request's own tag specification, and the tags the
 /// instance must end up with.
 type TagRow = (&'static str, Params, BTreeMap<String, String>);
+
+/// One row of the metadata-option table: the case, the metadata parameters the launch names
+/// itself, and the `(member, value)` pairs the instance must report.
+type MetadataRow = (&'static str, Params, Vec<(&'static str, &'static str)>);
 
 /// One row of the refusal table: the case, the `LaunchTemplate` fields, and the code and
 /// message the launch must answer.
@@ -407,7 +414,9 @@ async fn a_launch_runs_from_the_template_overlaid_with_the_request() {
 }
 
 /// RULE 1, continued: the tags a template's `instance` tag specification carries reach the
-/// instance the launch mints, and the request's own specification replaces the template's.
+/// instance the launch mints, and the request's own specification overrides the template's
+/// TAG BY TAG — the launch's value for a key it names, the template's for every key it does
+/// not.
 #[tokio::test]
 async fn the_templates_instance_tags_reach_the_launched_instance() {
     let router = emulator();
@@ -422,8 +431,9 @@ async fn the_templates_instance_tags_reach_the_launched_instance() {
     template.extend(template_tags);
     let launch_template_id = create_template(&router, "template tags", "tagged", &template).await;
 
-    // Rows differing along whether the request carries a specification of its own.
-    let rows: [TagRow; 2] = [
+    // Rows differing along whether the request carries a specification of its own, and whether
+    // the keys it names are keys the template already carries.
+    let rows: [TagRow; 3] = [
         (
             "only the template's tags",
             Vec::new(),
@@ -435,15 +445,33 @@ async fn the_templates_instance_tags_reach_the_launched_instance() {
             .collect(),
         ),
         (
-            "the request's tags replace the template's",
+            "the request's tag overrides the template's tag of that key",
             vec![
                 p("TagSpecification.1.ResourceType", "instance"),
                 p("TagSpecification.1.Tag.1.Key", "Name"),
                 p("TagSpecification.1.Tag.1.Value", "from-the-request"),
             ],
-            [("Name".to_string(), "from-the-request".to_string())]
-                .into_iter()
-                .collect(),
+            [
+                ("Name".to_string(), "from-the-request".to_string()),
+                ("Stage".to_string(), "test".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        (
+            "a tag key only the request names is applied beside the template's",
+            vec![
+                p("TagSpecification.1.ResourceType", "instance"),
+                p("TagSpecification.1.Tag.1.Key", "Owner"),
+                p("TagSpecification.1.Tag.1.Value", "TeamA"),
+            ],
+            [
+                ("Name".to_string(), "from-the-template".to_string()),
+                ("Stage".to_string(), "test".to_string()),
+                ("Owner".to_string(), "TeamA".to_string()),
+            ]
+            .into_iter()
+            .collect(),
         ),
     ];
 
@@ -482,6 +510,124 @@ async fn the_templates_instance_tags_reach_the_launched_instance() {
             read_back.tags, expected,
             "case {case:?}: expected the describe to report {expected:?}, got {read_back:?}"
         );
+    }
+}
+
+/// RULE 1, continued: a launch overrides the template's launch parameters PARAMETER BY
+/// PARAMETER, so a launch that names one member of a nested settings structure keeps the
+/// template's values for the members it did not name.
+///
+/// Driven over the instance metadata options, whose members are independent settings the
+/// instance reports back: the rows differ along which member the launch names — none of them,
+/// one the template also names, one the template does not name, and every one of them.
+#[tokio::test]
+async fn a_launch_overriding_one_metadata_option_keeps_the_templates_others() {
+    let router = emulator();
+    // The template's own options: three of the five members, so a row can override one of them
+    // and leave the other two to be inherited.
+    let launch_template_id = create_template(
+        &router,
+        "metadata options",
+        "metadata-options",
+        &[
+            data("ImageId", TEMPLATE_AMI),
+            data("MetadataOptions.HttpTokens", "required"),
+            data("MetadataOptions.HttpPutResponseHopLimit", "3"),
+            data("MetadataOptions.InstanceMetadataTags", "enabled"),
+        ],
+    )
+    .await;
+
+    // (case, the launch's own metadata parameters, the options the instance must report)
+    let rows: Vec<MetadataRow> = vec![
+        (
+            "a launch naming none of them inherits every one",
+            Vec::new(),
+            vec![
+                ("httpTokens", "required"),
+                ("httpPutResponseHopLimit", "3"),
+                ("instanceMetadataTags", "enabled"),
+            ],
+        ),
+        (
+            "a launch naming one of them keeps the other two",
+            vec![p("MetadataOptions.HttpTokens", "optional")],
+            vec![
+                ("httpTokens", "optional"),
+                ("httpPutResponseHopLimit", "3"),
+                ("instanceMetadataTags", "enabled"),
+            ],
+        ),
+        (
+            "a launch naming a member the template does not keeps every one of the template's",
+            vec![p("MetadataOptions.HttpProtocolIpv6", "enabled")],
+            vec![
+                ("httpTokens", "required"),
+                ("httpPutResponseHopLimit", "3"),
+                ("instanceMetadataTags", "enabled"),
+                ("httpProtocolIpv6", "enabled"),
+            ],
+        ),
+        (
+            "a launch naming all three overrides all three",
+            vec![
+                p("MetadataOptions.HttpTokens", "optional"),
+                p("MetadataOptions.HttpPutResponseHopLimit", "2"),
+                p("MetadataOptions.InstanceMetadataTags", "disabled"),
+            ],
+            vec![
+                ("httpTokens", "optional"),
+                ("httpPutResponseHopLimit", "2"),
+                ("instanceMetadataTags", "disabled"),
+            ],
+        ),
+    ];
+
+    for (case, named, expected) in rows {
+        let (status, body) = run(
+            &router,
+            &[p(
+                "LaunchTemplate.LaunchTemplateId",
+                launch_template_id.clone(),
+            )],
+            &named,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from the launch, got {status} with body {body}"
+        );
+        let instance_id = launched(case, &body).instance_id;
+        // Read back through the describe, so what is asserted is the instance the launch
+        // stored rather than the response it wrote.
+        let (status, read_back) = call(
+            &router,
+            REGION,
+            "DescribeInstances",
+            &[p("InstanceId.1", &instance_id)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: reading {instance_id} back must succeed, got {status} with body \
+             {read_back}"
+        );
+        let parsed = document(case, &read_back);
+        let reported = parsed
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == "metadataOptions")
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the instance must report its metadata options: {read_back}")
+            });
+        for (member, value) in expected {
+            let answered = child_text(reported, member);
+            assert_eq!(
+                answered.as_deref(),
+                Some(value),
+                "case {case:?}: expected metadataOptions.{member} {value:?}, got {answered:?} \
+                 in {read_back}"
+            );
+        }
     }
 }
 

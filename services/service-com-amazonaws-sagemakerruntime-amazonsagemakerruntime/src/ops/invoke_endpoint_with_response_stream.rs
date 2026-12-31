@@ -265,7 +265,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResponseStreamInv
         let now = ::std::time::SystemTime::now();
         // Everything the clock already owes this service's own store is materialised
         // before this request extends it, as the other two routes do.
-        log.lock().settle_async_invocations(now);
+        crate::state::async_inference::settle_due_async_invocations(
+            &*self.engine,
+            ctx.callback(),
+            &sagemaker::state::request_region(ctx),
+            now,
+        )
+        .await;
         // "Endpoints are scoped to an individual account" (`InvokeEndpoint`'s model doc),
         // and this emulator serves the one account every emulated resource belongs to.
         let account = ::engine::EMULATOR_ACCOUNT_ID;
@@ -338,6 +344,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResponseStreamInv
                     input.endpoint_name, facts.status
                 ),
             );
+        }
+        // An endpoint configured for ASYNCHRONOUS inference hosts that one invocation type, so
+        // this real-time route serves nothing against it either — the rule both real-time
+        // routes apply, stated once in `crate::state::async_only_endpoint_refusal`.
+        if let Some((outcome, message)) =
+            crate::state::async_only_endpoint_refusal(&facts, &input.endpoint_name)
+        {
+            record(outcome);
+            return self.validation(svc, message);
         }
         // `TargetVariant` has to name one of the variants this endpoint hosts, and a
         // `SessionId` has to name a live stateful session — both asked once, beside

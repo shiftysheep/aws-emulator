@@ -218,8 +218,8 @@ pub use instance_health::*;
 mod vpc_placement;
 pub use vpc_placement::*;
 
-/// The NAME one load balancer publishes as its `DNSName`, and where a client that holds
-/// that name reaches it.
+/// The ADDRESS one load balancer publishes as its `DNSName`, the name kept beside it, and
+/// the socket a client that holds either reaches it at.
 mod load_balancer_endpoint;
 pub use load_balancer_endpoint::*;
 
@@ -873,12 +873,12 @@ impl Default for AttributeConfig {
 pub struct LoadBalancer {
     pub name: String,
     /// The value this load balancer PUBLISHES as its `DNSName`, composed once at create and
-    /// kept for the record's lifetime: the host NAME minted for it, which NAMES this load
-    /// balancer and carries no port at all ([`LoadBalancerEndpoint`]).
+    /// kept for the record's lifetime: the `host:port` of the socket this emulator opened for
+    /// it — the one address the client that is handed it can reach it at — and the NAME minted
+    /// for it where this emulator could open it no socket at all ([`LoadBalancerEndpoint`]).
     pub dns_name: String,
     /// The NAME Elastic Load Balancing's own form gives this load balancer
-    /// ([`published_dns_name`]) — the same value [`LoadBalancer::dns_name`] publishes, held
-    /// under the question it answers rather than the member that reports it: what the resolvers
+    /// ([`published_dns_name`]), kept beside the address it publishes: what the resolvers
     /// of this emulator answer with its nodes ([`published_names`]), what a request carrying it
     /// as its host is served by ([`crate::service::data_plane`]) and what
     /// `CanonicalHostedZoneName` reports ([`LoadBalancer::canonical_hosted_zone_name`]).
@@ -1229,8 +1229,8 @@ impl ComAmazonawsElasticloadbalancingElasticloadbalancingV7State {
         Some(self.regions.entry(region.to_string()).or_default())
     }
 
-    /// Remember one load balancer's published name and own socket, answering the name the load
-    /// balancer then publishes as its `DNSName`.
+    /// Remember one load balancer's published address, the name kept beside it and its own
+    /// socket, answering both values the load balancer then publishes ([`PublishedValues`]).
     ///
     /// A load balancer that already holds a record keeps it: the record already held is
     /// the one every published value comes from, and the one handed here is dropped — with
@@ -1240,12 +1240,11 @@ impl ComAmazonawsElasticloadbalancingElasticloadbalancingV7State {
         region: &str,
         load_balancer_name: &str,
         endpoint: LoadBalancerEndpoint,
-    ) -> String {
+    ) -> PublishedValues {
         self.endpoints
             .entry((region.to_string(), load_balancer_name.to_string()))
             .or_insert(endpoint)
-            .published_name()
-            .to_string()
+            .published_values()
     }
 
     /// Forget one load balancer's published address and socket: dropping the record closes the

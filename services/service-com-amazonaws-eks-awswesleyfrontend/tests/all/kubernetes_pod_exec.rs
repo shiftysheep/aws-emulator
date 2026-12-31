@@ -121,7 +121,11 @@ const EC2_API_VERSION: &str = "2016-11-15";
 ///
 /// Every network resource this suite's node is made of is created through EC2's OWN API,
 /// never written into a store by hand.
-async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
+pub(crate) async fn ec2(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
     let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
     for (name, value) in params {
         body.push('&');
@@ -154,7 +158,7 @@ async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)])
 
 /// The text of the FIRST `<name>` element of an `ec2Query` answer — the minted id a
 /// create reports.
-fn ec2_element(xml: &str, name: &str) -> String {
+pub(crate) fn ec2_element(xml: &str, name: &str) -> String {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = xml

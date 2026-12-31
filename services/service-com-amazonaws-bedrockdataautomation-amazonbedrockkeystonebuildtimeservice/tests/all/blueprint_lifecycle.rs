@@ -1119,8 +1119,10 @@ async fn a_version_client_token_is_scoped_to_the_blueprint_it_names() {
 /// references, and no project can exist while those operations are still 501 —
 /// so every project ARN named here is one that does not exist and the listing
 /// answers the modelled `ResourceNotFoundException` (404) rather than an
-/// unfiltered page. The rows differ in the project ARN's region, account and
-/// resource id, and in whether a stage filter rides along.
+/// unfiltered page. The rows differ in the project ARN's account and resource id, and in
+/// whether a stage filter rides along; each names the Region the requests are signed for,
+/// since an ARN of another Region is refused before the lookup
+/// (`src/state/library_arn.rs`).
 #[tokio::test]
 async fn list_blueprints_refuses_a_project_filter_no_project_can_satisfy() {
     let router = emulator();
@@ -1145,13 +1147,13 @@ async fn list_blueprints_refuses_a_project_filter_no_project_can_satisfy() {
             json!({"projectFilter": {"projectArn": "arn:aws:bedrock:us-east-1:000000000000:data-automation-project/abcdefabcdef"}}),
         ),
         (
-            "other-region-and-account",
-            json!({"projectFilter": {"projectArn": "arn:aws:bedrock:eu-west-2:123456789012:data-automation-project/0123456789ab"}}),
+            "other-account",
+            json!({"projectFilter": {"projectArn": "arn:aws:bedrock:us-east-1:123456789012:data-automation-project/0123456789ab"}}),
         ),
         (
             "with-stage-filter",
             json!({
-                "projectFilter": {"projectArn": "arn:aws:bedrock:ap-south-1:210987654321:data-automation-project/aaaabbbbccccdddd"},
+                "projectFilter": {"projectArn": "arn:aws:bedrock:us-east-1:210987654321:data-automation-project/aaaabbbbccccdddd"},
                 "blueprintStageFilter": "ALL",
             }),
         ),

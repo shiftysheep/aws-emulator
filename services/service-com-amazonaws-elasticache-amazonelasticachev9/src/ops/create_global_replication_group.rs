@@ -308,6 +308,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // The datastore takes its whole configuration from the primary, so the
+        // shape that configuration has to have is judged on the group that would
+        // found it: the node type its nodes run and the engine version they run
+        // (`crate::state::global_datastore_eligibility_refusal`). Judged BEFORE
+        // the datastore's own id is minted, so a refused call lists no datastore
+        // and leaves the primary reporting no membership.
+        if let Some(message) = crate::state::global_datastore_eligibility_refusal(
+            primary.cache_node_type.as_deref(),
+            &primary.engine_version,
+        ) {
+            return Err(
+                CreateGlobalReplicationGroupErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
         // The datastore takes its whole configuration from the primary; read
         // once, so the record stored below and the member row cannot disagree
         // with the group the account runs.

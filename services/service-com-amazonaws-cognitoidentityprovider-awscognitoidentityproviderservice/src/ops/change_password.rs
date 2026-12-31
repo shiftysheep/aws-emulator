@@ -274,6 +274,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ChangePassword<En
             // event logged for this call belongs to that user whether or not the
             // password was replaced.
             *attempted_for = Some((pool.id.clone(), user.username.clone()));
+            // The requests one user may make of this operation in an hour are
+            // BOUNDED, and the request past the cap is refused rather than served
+            // ([`crate::state::CappedOperation::hourly_cap`]). Asked of the user
+            // the token RESOLVED to, so a cap holds for that user alone and
+            // another user of the same pool is served; asked before the request
+            // is judged, so the capped call reads and writes nothing of the user
+            // and its credential is left exactly as it was.
+            let username = user.username.clone();
+            let user_pool_id = pool.id.clone();
+            if guard.record_hourly_attempt(
+                &user_pool_id,
+                &username,
+                crate::state::CappedOperation::ChangePassword,
+                now,
+            ) == crate::state::HourlyAttempt::Capped
+            {
+                return Err(attempt_limit_exceeded());
+            }
+            // The borrow above ended with the counter, so the stored user is read
+            // again for the credentials this request presents.
+            let (pool, user) = guard
+                .signed_in_user(&input.access_token, now)
+                .map_err(token_rejected)?;
             // "The user's previous password. Required if the user has a password. If
             // the user has no password and only signs in with passwordless
             // authentication options, you can omit this parameter"
@@ -303,7 +326,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ChangePassword<En
             }
             // The username as STORED, which a case-insensitive pool may case
             // differently from the one the token's sign-in named.
-            (pool.id.clone(), user.username.clone())
+            (user_pool_id, username)
         };
 
         let user = guard
@@ -443,6 +466,18 @@ fn password_reused() -> ChangePasswordError {
             message: Some(crate::state::PASSWORD_REUSED_MESSAGE.to_string()),
         },
     )
+    .into()
+}
+
+/// This operation's `LimitExceededException` for a user that has already been
+/// served its hourly cap of password changes
+/// ([`crate::state::ATTEMPT_LIMIT_EXCEEDED_MESSAGE`]): "this exception is thrown
+/// when a user exceeds the limit for a requested Amazon Web Services resource"
+/// (this operation's own modelled error).
+fn attempt_limit_exceeded() -> ChangePasswordError {
+    ChangePasswordErrorModeled::LimitExceededException(LimitExceededException {
+        message: Some(crate::state::ATTEMPT_LIMIT_EXCEEDED_MESSAGE.to_string()),
+    })
     .into()
 }
 

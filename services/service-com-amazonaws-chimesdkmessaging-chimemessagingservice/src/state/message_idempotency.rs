@@ -25,8 +25,8 @@ use super::MAX_MESSAGES_PER_CHANNEL;
 /// Every ACCEPTED send records one, whether or not the channel goes on to keep the message,
 /// so the ledger cannot be bounded by the messages alone: past this many records the OLDEST
 /// is dropped, exactly as [`super::MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS`] bounds the
-/// store-wide ledgers and with the same consequence — a replay of a very old send mints a
-/// new message instead of answering with the first one's id. The value is
+/// store-wide `CreateChannel` ledger and with the same consequence — a replay of a very old
+/// send mints a new message instead of answering with the first one's id. The value is
 /// [`MAX_MESSAGES_PER_CHANNEL`], so a channel never holds more send records than it could
 /// hold messages. This emulator's own choice, not a modelled or documented service limit.
 pub const MAX_MESSAGE_IDEMPOTENCY_RECORDS_PER_CHANNEL: usize = MAX_MESSAGES_PER_CHANNEL;

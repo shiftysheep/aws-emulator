@@ -520,53 +520,64 @@ async fn a_history_request_this_service_cannot_serve_is_refused() {
     // and a page token this service did not mint (not hex, hex of something that is no
     // cursor of ours, and a hex cursor that is no position).
     let keys = format!("{FILTER_BY_PRODUCT}, {FILTER_BY_PROVISIONED_PRODUCT}");
-    let refusals: [(Value, String); 8] = [
+    let refusals: [(Value, &str, String); 8] = [
         (
             json!({"SearchFilter": {"Key": "productid", "Value": launched.product_id}}),
+            "InvalidParametersException",
             format!("Invalid SearchFilter key productid: the valid values are {keys}."),
         ),
         (
             json!({"SearchFilter": {"Key": "provisioned_product", "Value": "x"}}),
+            "InvalidParametersException",
             format!("Invalid SearchFilter key provisioned_product: the valid values are {keys}."),
         ),
         (
             json!({"SearchFilter": {"Key": "Product", "Value": launched.product_id}}),
+            "InvalidParametersException",
             format!("Invalid SearchFilter key Product: the valid values are {keys}."),
         ),
         (
             json!({"AccessLevelFilter": {"Key": "User", "Value": "someone-else"}}),
+            "InvalidParametersException",
             format!(
                 "Invalid AccessLevelFilter value someone-else: the only supported value is \
                  {ACCESS_LEVEL_SELF}."
             ),
         ),
+        // A page token this service never issued is a VALIDATION failure of that token,
+        // naming the token and the member the next page is asked for under — the one sentence
+        // every paginated read of this service refuses an unissued token with.
         (
             json!({"PageToken": "not-a-page-token"}),
-            "PageToken is not a valid page token.".to_string(),
+            "ValidationException",
+            "not-a-page-token is not a valid NextToken.".to_string(),
         ),
         (
             json!({"PageToken": "7a"}),
-            "PageToken is not a valid page token.".to_string(),
+            "ValidationException",
+            "7a is not a valid NextToken.".to_string(),
         ),
         (
             // Hex of the record's own id, which is a cursor of this service's shape but
             // no position in a history.
             json!({"PageToken": hex_of(&launched.record_id)}),
-            "PageToken is not a valid page token.".to_string(),
+            "ValidationException",
+            format!("{} is not a valid NextToken.", hex_of(&launched.record_id)),
         ),
         (
             // Hex of a negative number: well-formed hex, no position.
             json!({"PageToken": hex_of("-1")}),
-            "PageToken is not a valid page token.".to_string(),
+            "ValidationException",
+            format!("{} is not a valid NextToken.", hex_of("-1")),
         ),
     ];
-    for (request, expected) in refusals {
+    for (request, code, expected) in refusals {
         let case = request.to_string();
         let (status, refused) = call(&router, "ListRecordHistory", &request).await;
         assert_eq!(
             (status, error_code(&refused).as_str()),
-            (400, "InvalidParametersException"),
-            "case {case:?}: expected the modelled parameter error, got {status} with {refused}"
+            (400, code),
+            "case {case:?}: expected {code}, got {status} with {refused}"
         );
         assert_eq!(
             message(&refused),

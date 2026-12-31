@@ -9,9 +9,10 @@
 //! `1..stored_rows`. A token carrying any other offset — zero, or one at or
 //! past the end of the stored collection — is as unissued as a token of the
 //! other listing or of no listing at all, and is refused with the modelled
-//! `ValidationException` (HTTP 400) in the one wording this service refuses
-//! every unissued token in, rather than answered as "the listing is
-//! exhausted".
+//! `ValidationException` (HTTP 400) in the one wording THAT listing refuses
+//! every unissued token in — which is the listing's own sentence and not the
+//! service's (`activity_plane_refusals.rs` pins that the two differ) — rather
+//! than answered as "the listing is exhausted".
 //!
 //! The FORM half is the same rule read on the token's bytes: the only tokens a
 //! listing hands out are the bytes its encoder renders, so a token that merely
@@ -217,7 +218,7 @@ async fn a_non_canonical_spelling_of_an_issuable_cursor_is_refused() {
              exist, got {total}"
         );
 
-        // The one wording this service refuses an unissued token in, taken from
+        // The one wording THIS listing refuses an unissued token in, taken from
         // a token that is not even hex.
         let (status, payload) = call(&router, operation, &json!({"nextToken": "not-a-token"})).await;
         assert_eq!(
@@ -248,7 +249,7 @@ async fn a_non_canonical_spelling_of_an_issuable_cursor_is_refused() {
                     text(&payload, "message"),
                     wording,
                     "case {operation} offset {offset} with {case}: a token the issuer's encoding \
-                     cannot render must be refused in the one wording, got {payload}"
+                     cannot render must be refused in that listing's one wording, got {payload}"
                 );
             }
         }
@@ -256,8 +257,8 @@ async fn a_non_canonical_spelling_of_an_issuable_cursor_is_refused() {
 }
 
 /// An offset no page of the listing could have issued is refused, in the same
-/// wording every other unissued token is refused in — never served as an empty
-/// page.
+/// wording every other unissued token of THAT listing is refused in — never
+/// served as an empty page.
 ///
 /// The table spans the offsets around the bound exhaustively (zero, the last
 /// issuable offset, the first unissuable one, and past the end) plus offsets far
@@ -277,7 +278,7 @@ async fn an_offset_no_page_could_have_issued_is_refused() {
              observable, got {total}"
         );
 
-        // The wording this service refuses an unissued token in, taken from a
+        // The wording THIS listing refuses an unissued token in, taken from a
         // token that is not even hex, so the rows below are asserted to refuse
         // in the SAME wording rather than against a sentence spelled here.
         let (status, payload) = call(&router, operation, &json!({"nextToken": "not-a-token"})).await;
@@ -310,8 +311,8 @@ async fn an_offset_no_page_could_have_issued_is_refused() {
             assert_eq!(
                 text(&payload, "message"),
                 wording,
-                "case {operation} offset {offset}: an unissued token must be refused in the one \
-                 wording, got {payload}"
+                "case {operation} offset {offset}: an unissued token must be refused in that \
+                 listing's one wording, got {payload}"
             );
         }
     }

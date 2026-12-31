@@ -53,7 +53,10 @@
 //! the network carries no one-way or direction data for a heading to disambiguate and no
 //! time-varying road data for a timestamp or a speed to select, so the snap of a point
 //! depends on its position and the travel mode alone. `TravelModeOptions` is the same —
-//! the model carries no vehicle restriction for a truck's dimensions or cargo to meet.
+//! the model carries no vehicle restriction for a truck's dimensions or cargo to meet —
+//! but a member with nothing to act on is still held to its own bounds: a dimension outside
+//! the range its member declares is refused before anything is snapped
+//! ([`state::member_bounds::check_truck_dimensions`]).
 //!
 //! ## Authorization
 //!
@@ -253,6 +256,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         state::check_travel_mode_options(travel_mode.as_model(), &permitted, &declared)
             .map_err(|(member, message)| invalid(&member, message))?;
+        // A truck's dimensions are bounded by the MEMBERS that carry them rather than by
+        // the wide `DimensionCentimeters` they target, so the service boundary passes a
+        // value outside them and this handler is where that bound is applied. Having
+        // nothing to act on in this network does not exempt a member from its own
+        // constraint: the request is refused before any point is snapped
+        // ([`state::member_bounds::check_truck_dimensions`]).
+        if let Some(truck) = input
+            .travel_mode_options
+            .as_ref()
+            .and_then(|options| options.truck.as_ref())
+        {
+            state::member_bounds::check_truck_dimensions(state::member_bounds::TruckDimensionsCm {
+                height: truck.height,
+                // The member this operation's truck block does not declare.
+                height_above_first_axle: None,
+                length: truck.length,
+                width: truck.width,
+            })
+            .map_err(|(member, message)| invalid(&member, message))?;
+        }
 
         // `SnapRadius` narrows the range of the shape it targets: `DistanceMeters` is
         // `0..4294967295` and the member is `0..10000`, so the boundary validator enforces
@@ -658,7 +681,7 @@ fn snapped_geometry(path: &[Position], format: &str) -> Result<Option<RoadSnapSn
 fn invalid(member: &str, message: String) -> SnapToRoadsError {
     SnapToRoadsErrorModeled::ValidationException(ValidationException {
         message: message.clone(),
-        reason: "FieldValidationFailed".to_string(),
+        reason: crate::state::REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: vec![ValidationExceptionField {
             name: member.to_string(),
             message,

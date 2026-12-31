@@ -8,8 +8,9 @@
 //! is answered by the one that fronts the operation it addressed. Which stack that is
 //! follows from the RESOURCE TREE the operation's `@http` binding addresses:
 //!
-//! * an operation under one of the resource trees the LoRaWAN data-transfer plane owns
-//!   ([`TRANSFER_PLANE_PATHS`]) is fronted by that plane, which answers the GENERIC
+//! * an operation under one of the resource trees the QUOTING front door owns
+//!   ([`QUOTING_PLANE_PATHS`] — the LoRaWAN data-transfer trees and the geolocation solver)
+//!   is fronted by that door, which answers the GENERIC
 //!   constraint refusal: the code this protocol carries for one (`ValidationException`) and
 //!   the text in that envelope's own `message` member, quoting the value it rejected;
 //! * every other operation answers the MODELLED error shape, whose text travels in the
@@ -22,7 +23,8 @@
 //! Both halves of that split — the member the text is in, and whether the value is quoted —
 //! are observable on each stack together, which is what makes it one boundary between two
 //! front doors rather than two coincidences. WHICH side an operation falls on is recorded
-//! for `CreateMulticastGroup` and `CreateFuotaTask` on the transfer-plane side and for
+//! for `CreateMulticastGroup`, `CreateFuotaTask` and `GetPositionEstimate` on the quoting
+//! side and for
 //! `CreateDestination`, `CreateDeviceProfile`, `CreateNetworkAnalyzerConfiguration` and
 //! `CreateWirelessGateway` on the other; every other operation follows the one property
 //! those two sets differ in — the resource tree its `@http` binding addresses — rather than
@@ -59,12 +61,16 @@ use service_common::error_detail_member::{
     with_renamed_detail_member, with_restated_detail_member,
 };
 
-/// The resource trees the LoRaWAN data-transfer plane — multicast distribution and the
-/// firmware-over-the-air tasks that ride it — is addressed under, from those operations' own
+/// The resource trees the QUOTING front door is addressed under, from those operations' own
 /// `@http` bindings (`smithy_query(query="operation",
-/// operation="CreateMulticastGroup,GetMulticastGroup,CreateFuotaTask,GetFuotaTask,…")`: each
-/// collection, its `/{Id}` member and every sub-resource below it.
-const TRANSFER_PLANE_PATHS: [&str; 2] = ["/multicast-groups", "/fuota-tasks"];
+/// operation="CreateMulticastGroup,GetMulticastGroup,CreateFuotaTask,GetFuotaTask,GetPositionEstimate,…")`:
+/// each collection, its `/{Id}` member and every sub-resource below it.
+///
+/// Two planes sit behind it: the LoRaWAN data-transfer trees — multicast distribution and the
+/// firmware-over-the-air tasks that ride it — and the geolocation SOLVER, the one endpoint
+/// that computes a position from the radio measurements a request carries rather than holding
+/// a resource (`/position-estimate`).
+const QUOTING_PLANE_PATHS: [&str; 3] = ["/multicast-groups", "/fuota-tasks", "/position-estimate"];
 
 /// The member the framework's own refusal renderer writes an error's text in: the member of
 /// the synthetic shape it builds a pre-handler refusal from, which the multicast stack's
@@ -92,12 +98,12 @@ const MODELLED_ERROR_SHAPES: [&str; 7] = [
     "ValidationException",
 ];
 
-/// Whether the data-transfer plane fronts the operation `uri` addresses, and so whether a
+/// Whether the quoting front door fronts the operation `uri` addresses, and so whether a
 /// refusal raised before its handler ran is answered in the generic envelope.
 #[must_use]
-pub fn transfer_plane_fronts(uri: &str) -> bool {
+pub fn quoting_plane_fronts(uri: &str) -> bool {
     let path = service_common::request_path(uri);
-    TRANSFER_PLANE_PATHS.iter().any(|tree| {
+    QUOTING_PLANE_PATHS.iter().any(|tree| {
         // The collection itself, or a resource below it — never another path this one is
         // merely a textual prefix of.
         path.strip_prefix(tree)
@@ -108,7 +114,7 @@ pub fn transfer_plane_fronts(uri: &str) -> bool {
 /// `resp` as this service answers it, for a response to `req`, with `withheld` the words
 /// `Service::override_refusal` stated for the stack that withholds the rejected value.
 ///
-/// A request the transfer plane fronts keeps the envelope the framework rendered, value and
+/// A request the quoting front door fronts keeps the envelope the framework rendered, value and
 /// `message` member together. Every other refusal the framework rendered reports its text in
 /// the `Message` member this model declares, in those withheld words — and in the words the
 /// body already carried for a refusal this service did not word (a body the codec could not
@@ -123,7 +129,7 @@ pub fn with_refusal_envelope(
     resp: RtResponse,
     withheld: Option<String>,
 ) -> RtResponse {
-    if transfer_plane_fronts(req.uri()) {
+    if quoting_plane_fronts(req.uri()) {
         return resp;
     }
     match withheld {
@@ -148,11 +154,11 @@ mod tests {
     use super::*;
 
     /// RULE: the stack that fronts a request is the one owning the resource tree it
-    /// addresses — every tree the transfer plane owns on one side, every other path on the
-    /// other.
+    /// addresses — every tree the quoting front door owns on one side, every other path on
+    /// the other.
     #[test]
     fn the_addressed_resource_path_decides_the_stack() {
-        // (case, the request target, whether the transfer plane fronts it)
+        // (case, the request target, whether the quoting front door fronts it)
         let rows: &[(&str, &str, bool)] = &[
             ("the multicast group collection", "/multicast-groups", true),
             ("one group", "/multicast-groups/id-1", true),
@@ -185,6 +191,27 @@ mod tests {
                 "/fuota-tasks?maxResults=1",
                 true,
             ),
+            ("the geolocation solver", "/position-estimate", true),
+            (
+                "the geolocation solver in absolute form",
+                "https://api.iotwireless.us-west-2.amazonaws.com/position-estimate",
+                true,
+            ),
+            (
+                "a path the solver prefix is only textual in",
+                "/position-estimates-elsewhere",
+                false,
+            ),
+            (
+                "the position configurations, a tree of their own",
+                "/position-configurations",
+                false,
+            ),
+            (
+                "a resource's held position, a tree of its own",
+                "/resource-positions/id-1",
+                false,
+            ),
             ("the destinations collection", "/destinations", false),
             ("one destination", "/destinations/dest-1", false),
             ("the device profiles", "/device-profiles", false),
@@ -209,9 +236,9 @@ mod tests {
 
         for (case, uri, fronted) in rows {
             assert_eq!(
-                transfer_plane_fronts(uri),
+                quoting_plane_fronts(uri),
                 *fronted,
-                "case {case:?}: expected the transfer plane to front {uri:?} = {fronted}"
+                "case {case:?}: expected the quoting front door to front {uri:?} = {fronted}"
             );
         }
     }

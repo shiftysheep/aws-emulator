@@ -151,17 +151,6 @@ fn encode_page_token(scope: &str, link_id: &str) -> String {
     hex::encode(format!("{scope}:{link_id}"))
 }
 
-/// How a pagination token this operation cannot resume is refused: HTTP 400, error
-/// code `ValidationException`, message exactly [`INVALID_PAGINATION_TOKEN`].
-///
-/// `NextToken` carries no modelled constraint, so a token the service cannot use is a
-/// request that is wrong in a way the model does not express — the case
-/// [`crate::scaffolded::Scaffolded::validation`] exists for, and the code and status
-/// OAM is recorded answering for it. The message is a FIXED, request-independent
-/// string: it names no token, no id and no member, so nothing of the request leaks
-/// into it.
-const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token";
-
 /// The link id a page token names, or the 400 refusal when the token is not one this
 /// operation issued for `scope`.
 ///
@@ -169,9 +158,12 @@ const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token";
 /// a handle on a live record: a token whose link has since been deleted still resumes
 /// correctly (the enumeration continues from where that id sat). What it may not do
 /// is resume another caller's or another Region's enumeration, so the fingerprint the
-/// token was issued for must be the one being enumerated now.
+/// token was issued for must be the one being enumerated now. Every reject path
+/// answers the one refusal this service gives an unusable pagination token
+/// ([`crate::state::invalid_pagination_token`]): HTTP 400 `ValidationException` with a
+/// FIXED, request-independent message, so nothing of the token leaks back out.
 fn decode_page_token(token: &str, scope: &str) -> Result<String, ListLinksError> {
-    let refused = || crate::scaffolded::Scaffolded::validation(INVALID_PAGINATION_TOKEN);
+    let refused = crate::state::invalid_pagination_token::<ListLinksErrorModeled>;
     // `NextToken` carries no modelled length, so the token is bounded HERE, before
     // anything is decoded from it.
     if token.len() > MAX_PAGE_TOKEN_LEN {

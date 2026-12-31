@@ -54,8 +54,10 @@ const BRIEF_EXECUTION_TIMEOUT: i64 = 1;
 
 /// The `ExecutionTimeout` every other execution here runs under, in seconds: far above what a
 /// run of these handlers takes, so no row's outcome is decided by how fast this host happens to
-/// be running.
-const AMPLE_EXECUTION_TIMEOUT: i64 = 3_600;
+/// be running, and inside the span one invocation of a function may run — a version whose
+/// execution may outlast that span takes asynchronous invocations only, and the rows here are
+/// invoked synchronously.
+const AMPLE_EXECUTION_TIMEOUT: i64 = 900;
 
 /// How long the target of the timed-out row waits, in seconds: longer than the
 /// `ExecutionTimeout` its function bounds it to, so the execution's own timeout is what ends

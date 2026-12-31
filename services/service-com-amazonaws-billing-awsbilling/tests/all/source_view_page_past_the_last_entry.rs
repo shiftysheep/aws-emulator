@@ -34,8 +34,7 @@
 
 use serde_json::json;
 use service_com_amazonaws_billing_awsbilling::state::{
-    MIN_SOURCE_VIEWS_PER_VIEW, PAGE_TOKEN_REFUSAL, VALIDATION_REASON_CANNOT_PARSE,
-    VALIDATION_REASON_FIELD,
+    MIN_SOURCE_VIEWS_PER_VIEW, PAGE_TOKEN_REFUSAL, VALIDATION_REASON_FIELD,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -231,19 +230,13 @@ async fn a_resumed_walk_whose_unreported_entries_are_gone_is_refused_rather_than
             "case {case:?}: expected the fieldList to name nextToken, got {refused:?}"
         );
         // The whole modelled refusal shape, not the message alone: the reason a
-        // refusal naming the offending member carries, which is what tells this
-        // refusal of a token the service DID mint from the one it answers a
-        // value it cannot read back at all with.
+        // refusal naming the offending member carries, which every refusal of a
+        // `nextToken` this service states — the exhausted one here and the one
+        // it answers a token it cannot read back at all with.
         assert_eq!(
             refused["reason"].as_str(),
             Some(VALIDATION_REASON_FIELD),
             "case {case:?}: expected the reason of a refusal naming a member, got {refused:?}"
-        );
-        assert_ne!(
-            refused["reason"].as_str(),
-            Some(VALIDATION_REASON_CANNOT_PARSE),
-            "case {case:?}: a token this service could read back is not refused as unreadable, \
-             got {refused:?}"
         );
 
         // The refusal changed nothing: the view still reports every entry it

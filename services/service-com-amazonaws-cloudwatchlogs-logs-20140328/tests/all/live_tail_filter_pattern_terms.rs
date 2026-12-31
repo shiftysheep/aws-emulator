@@ -37,12 +37,19 @@ use serde_json::json;
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::filter_pattern::MAX_PATTERN_CHARS;
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::ComAmazonawsCloudwatchlogsLogs20140328State;
 
-use crate::harness::{base_ms, batch, Logs};
+use crate::harness::{base_ms, batch, Logs, REGION};
 use crate::live_tail_sessions::{decode_frames, delivered_by};
 
 /// The log group and stream every session below tails.
 const GROUP: &str = "/aws/emulator/live-tail-terms";
 const STREAM: &str = "terms-one";
+
+/// The group as a Live Tail session must name it: "Specify each log group by its ARN"
+/// (`StartLiveTailRequest$logGroupIdentifiers`), in the Region the suite's credential scope
+/// names ([`crate::harness::REGION`]) and the account this emulator mints ARNs for.
+fn group_arn() -> String {
+    format!("arn:aws:logs:{REGION}:000000000000:log-group:{GROUP}")
+}
 
 /// The media type an event-stream body carries.
 const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
@@ -188,7 +195,7 @@ async fn check_pattern(row: &'static Row) {
     .await;
 
     let request = json!({
-        "logGroupIdentifiers": [GROUP],
+        "logGroupIdentifiers": [group_arn()],
         "logEventFilterPattern": pattern,
     });
     let serving = {
@@ -405,7 +412,7 @@ async fn a_pattern_the_term_grammar_rejects_refuses_the_session() {
             .refusal(
                 "StartLiveTail",
                 &json!({
-                    "logGroupIdentifiers": [GROUP],
+                    "logGroupIdentifiers": [group_arn()],
                     "logEventFilterPattern": pattern,
                 }),
             )

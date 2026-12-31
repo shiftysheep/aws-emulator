@@ -40,6 +40,8 @@
 //!   operations cannot disagree about how an indexed resource is reported.
 //! * [`owners`] — the owning services whose resources a Region's index holds, read from
 //!   those services' own records at query time.
+//! * [`reserved_tags`] — the rule every caller-supplied tag key is judged by, and the
+//!   error channel the tagging plane carries its refusal of a reserved one in.
 //! * [`supported_types`] — the service-wide supported-type catalogue
 //!   `ListSupportedResourceTypes` publishes, which is static service metadata rather than
 //!   anything this store holds.
@@ -56,6 +58,8 @@ pub use setup_tasks::*;
 
 pub mod owners;
 
+pub mod reserved_tags;
+
 pub mod supported_types;
 
 /// The ARN namespace, SigV4 signing name and endpoint prefix of this service, and
@@ -71,9 +75,13 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 ///
 /// CHOSEN, not documented: AWS gives no duration for index creation, deletion or a
 /// type change, only that all three are performed by asynchronous background tasks.
-/// The span is deliberately non-zero, so a caller that reads straight after the call
-/// still observes the transient state, and short enough that nothing has to sleep for
-/// long.
+///
+/// It is a CEILING on the transient rather than the only way out of it. A client learns
+/// that the work has finished by POLLING, so the outcome also falls due once the transient
+/// has been REPORTED to a caller ([`IndexEntry::settlement_due`]) — the call that starts the
+/// work answers with the transient itself, and the poll that follows is answered the
+/// outcome, which is what makes the documented sequence terminate for a client whatever
+/// interval it polls at and however small the budget it gives that loop.
 pub const INDEX_SETTLE_DELAY: Duration = Duration::from_millis(500);
 
 /// `Search` returns at most this many resources in total, and `Count` cannot
@@ -222,6 +230,31 @@ pub fn unsupported_property_message(name: &str) -> String {
     )
 }
 
+/// The FIXED text of the refusal a view's `Filters.FilterString` earns when it carries
+/// anything but filter prefixes with their operators.
+///
+/// Both members that write a view's filter document the restriction in the same words —
+/// "This query string in the context of this operation supports only filter prefixes with
+/// optional operators. It doesn't support free-form text."
+/// (`smithy_query(query="doc",shape="CreateViewInput",member="Filters")`, and the same of
+/// `UpdateViewInput`) — so the refusal states that the filter is not valid for the view
+/// and then names the term at fault, which is its only variable part.
+pub const INVALID_VIEW_FILTER_PREFIX: &str =
+    "The provided filter is not valid for the specified view. Invalid filter string: ";
+
+/// How a view write refuses a filter string carrying free-form text: the fixed text of
+/// [`INVALID_VIEW_FILTER_PREFIX`] followed by the offending TERM, written the way the
+/// request wrote it.
+///
+/// Held in one place so `CreateView` and `UpdateView`, which write the same member of the
+/// same stored view from the same text, cannot accept different strings or word the same
+/// refusal differently. Which terms are free-form text is decided by the search grammar
+/// itself ([`free_form_term`]), so the rule enforced here and the one the evaluator
+/// applies cannot drift apart.
+pub fn invalid_view_filter_message(term: &str) -> String {
+    format!("{INVALID_VIEW_FILTER_PREFIX}{term}")
+}
+
 /// The `IndexType` value of the one index that collects the account's other Regions:
 /// "You can have only one aggregator index per Amazon Web Services account"
 /// (`UpdateIndexType` documentation). It is the type that "receive[s] replicated
@@ -290,6 +323,25 @@ pub struct IndexEntry {
     /// non-terminal one. Never slept on: the transition is materialised by
     /// whichever call next looks at the state.
     pub settles_at: Option<SystemTime>,
+    /// Whether the non-terminal state above has already been REPORTED to a caller, which
+    /// is what makes the transition out of it due for the next one.
+    ///
+    /// A client learns that the asynchronous work behind `CREATING` has finished by
+    /// POLLING, so the outcome has to be materialised for the call a client makes AFTER the
+    /// answer that carried the transient, however little wall clock its loop takes between
+    /// two calls: a client that polls faster than [`INDEX_SETTLE_DELAY`] would otherwise be
+    /// answered nothing but the transient, and the sequence AWS documents — create the
+    /// index, then poll `GetIndex` until it is usable — would not terminate inside the
+    /// budget the client gives that loop.
+    ///
+    /// For a freshly created index it is therefore TRUE from the start: `CreateIndex`
+    /// answers `CREATING` itself, so that answer IS the report of the transient and the
+    /// first call a client makes afterwards is answered `ACTIVE`. `DELETING` and `UPDATING`
+    /// are false until their stored instant passes, because this service answers behaviour
+    /// over those windows — the `@idempotent` repeat that reports `DELETING` again, the
+    /// refusal of a type change for an index being torn down, and the type a switch reports
+    /// while it runs — so a caller has to be able to meet an index in them.
+    pub transient_reported: bool,
     pub created_at: SystemTime,
     pub last_updated_at: SystemTime,
     pub tags: HashMap<String, String>,
@@ -308,6 +360,37 @@ impl IndexEntry {
             arn: Some(self.arn.clone()),
             r#type: Some(self.index_type.clone()),
         }
+    }
+
+    /// Put this index's next state change on the clock, as the call that starts the
+    /// asynchronous work behind a non-terminal state does.
+    ///
+    /// The ONE place that instant is armed, so every operation that moves an index into a
+    /// non-terminal state gives the transient the same length. The state is not yet
+    /// reported: the window stays open until the instant passes, which is what the
+    /// behaviours this service answers over `DELETING` and `UPDATING` need.
+    pub fn owe_transition(&mut self, now: SystemTime) {
+        self.settles_at = Some(now + INDEX_SETTLE_DELAY);
+        self.transient_reported = false;
+    }
+
+    /// Whether the transition out of this index's non-terminal state is DUE at `now`.
+    ///
+    /// It is owed from the instant the call that started the work returned, and falls due at
+    /// whichever comes first: the stored instant passing, or the transient having been
+    /// reported to a caller ([`Self::transient_reported`]) — the caller that was answered
+    /// the transient has been told to ask again, so the next one is answered the outcome. An
+    /// index with nothing on the clock is owed nothing.
+    pub fn settlement_due(&self, now: SystemTime) -> bool {
+        self.settles_at
+            .is_some_and(|at| at <= now || self.transient_reported)
+    }
+
+    /// Record that the transition the clock owed has been materialised: nothing is pending
+    /// and no report of a transient is outstanding.
+    pub fn transition_settled(&mut self) {
+        self.settles_at = None;
+        self.transient_reported = false;
     }
 }
 
@@ -564,18 +647,21 @@ impl ComAmazonawsResourceexplorer2ResourceexplorerState {
         )
     }
 
-    /// Materialise every index lifecycle transition the clock already owes at
-    /// `now`, and nothing else.
+    /// Materialise every index lifecycle transition that is DUE at `now`, and nothing
+    /// else.
     ///
-    /// Each transition was due at `now` whether or not anybody called, so running
-    /// it here — rather than on a timer — changes no outcome a caller could
-    /// observe. Every handler, including the `@readonly` ones, calls this first so
-    /// they all answer from the same settled state.
+    /// A transition is owed from the instant the call that started the asynchronous work
+    /// returned, and falls due at whichever comes first: its stored instant passing, or the
+    /// transient state having been reported to a reader ([`IndexEntry::settlement_due`]).
+    /// Running them here — rather than on a timer — changes no outcome a caller could
+    /// observe, because a transition that is due was owed whether or not anybody called.
+    /// Every handler, including the `@readonly` ones, calls this first so they all answer
+    /// from the same settled state.
     pub fn settle(&mut self, now: SystemTime) {
         let due: Vec<(String, IndexLifecycle)> = self
             .indexes
             .iter()
-            .filter(|(_, index)| index.settles_at.is_some_and(|at| at <= now))
+            .filter(|(_, index)| index.settlement_due(now))
             .map(|(region, index)| (region.clone(), index.state))
             .collect();
         for (region, state) in due {
@@ -583,7 +669,7 @@ impl ComAmazonawsResourceexplorer2ResourceexplorerState {
                 IndexLifecycle::Creating => {
                     if let Some(index) = self.indexes.get_mut(&region) {
                         index.state = IndexLifecycle::Active;
-                        index.settles_at = None;
+                        index.transition_settled();
                         index.last_updated_at = now;
                     }
                 }
@@ -598,7 +684,7 @@ impl ComAmazonawsResourceexplorer2ResourceexplorerState {
                     // apart.
                     if let Some(index) = self.indexes.get_mut(&region) {
                         index.state = IndexLifecycle::Deleted;
-                        index.settles_at = None;
+                        index.transition_settled();
                         index.last_updated_at = now;
                         index.tags.clear();
                     }
@@ -608,7 +694,7 @@ impl ComAmazonawsResourceexplorer2ResourceexplorerState {
                     // that operation changes from UPDATING to ACTIVE."
                     if let Some(index) = self.indexes.get_mut(&region) {
                         index.state = IndexLifecycle::Active;
-                        index.settles_at = None;
+                        index.transition_settled();
                         index.last_updated_at = now;
                     }
                 }
@@ -654,6 +740,10 @@ impl ComAmazonawsResourceexplorer2ResourceexplorerState {
             index_type: index_type.to_string(),
             state: IndexLifecycle::Creating,
             settles_at: Some(now + INDEX_SETTLE_DELAY),
+            // `CreateIndex` answers with `CREATING` itself, so that answer is the report of
+            // the transient and the call a client makes next is answered `ACTIVE` — the
+            // documented create-then-poll sequence terminates on its first poll.
+            transient_reported: true,
             created_at: now,
             last_updated_at: now,
             tags,
@@ -745,7 +835,7 @@ impl ComAmazonawsResourceexplorer2ResourceexplorerState {
             self.insert_index(region, INDEX_TYPE_LOCAL, HashMap::new(), None, now);
             if let Some(index) = self.indexes.get_mut(region) {
                 index.state = IndexLifecycle::Active;
-                index.settles_at = None;
+                index.transition_settled();
             }
         }
         self.live_index(region)
@@ -1057,6 +1147,16 @@ pub fn is_well_formed_view_name(name: &str) -> bool {
         .is_match(name)
 }
 
+/// The FIXED text of the refusal `GetIndex` answers when the account holds no index in the
+/// Region the request is signed for.
+///
+/// RECORDED BEHAVIOUR: AWS answers HTTP 404 with code `ResourceNotFoundException` and this
+/// sentence, which carries NO variable part — not the Region the request named, not an ARN. A
+/// client that bootstraps an index matches exactly this (code, message) pair to tell "no index
+/// has ever existed" from a genuine lookup failure, so the wording is the contract rather than
+/// a diagnostic.
+pub const NO_INDEX_MESSAGE: &str = "No index found for the account.";
+
 /// The FIXED text of the refusal that reports no view exists for the ARN a request
 /// named: AWS states the class and then the ARN it was given, which is the only
 /// variable part. Held in one place so every operation that resolves a `ViewArn`
@@ -1130,6 +1230,28 @@ pub fn decode_page_token(kind: &str, token: &str) -> Option<usize> {
 /// — never service-authored prose, and never the token the request submitted.
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The specified value for NextToken isn't valid.";
 
+/// The input member a pagination refusal blames, named the way every paginated operation of
+/// this service declares it.
+pub const NEXT_TOKEN_MEMBER: &str = "NextToken";
+
+/// The clause this refusal class states about that member: the value is not a valid one,
+/// which is the whole of what the service knows about a token it cannot resume from.
+pub const INVALID_NEXT_TOKEN_ISSUE: &str = "Invalid";
+
+/// The `FieldList` a pagination refusal carries: the member at fault and the clause it
+/// failed, which is what a client reads to learn WHICH parameter the sentence is about
+/// without parsing the sentence.
+///
+/// Held in one place so every paginated operation of this service \u2014 they all share the one
+/// cursor ([`paginate`]) \u2014 reports the same member under the same clause. The token itself
+/// is never echoed: the value a caller submitted is not part of what this class states.
+pub fn invalid_next_token_fields() -> Vec<crate::ops::types::ValidationExceptionField> {
+    vec![crate::ops::types::ValidationExceptionField {
+        name: NEXT_TOKEN_MEMBER.to_string(),
+        validation_issue: INVALID_NEXT_TOKEN_ISSUE.to_string(),
+    }]
+}
+
 /// One page of `items`, plus the token that resumes after it.
 ///
 /// `max_results` absent means "no page limit from the caller", so the whole
@@ -1177,6 +1299,12 @@ pub fn paginate<T: Clone>(
 /// * a query is whitespace-separated TERMS;
 /// * `name:value` filters one field, for the filter names [`filter_fields`] lists, and
 ///   every filter term RESTRICTS the match: all of them must hold (logical AND);
+/// * one filter's value is a comma-separated LIST, any one value of which satisfies that
+///   term ([`filter_value_matches`]) — so `OR` is written inside a term and `AND` by
+///   repeating the term;
+/// * a tag filter whose value is [`UNTAGGED_FILTER_VALUE`] or [`TAGGED_FILTER_VALUE`] asks
+///   for the resources that carry no tags at all, and for those that carry any, which no
+///   comparison against a tag could express;
 /// * any other term is free-form text ([`is_free_form`]), matched against every indexed
 ///   field; the free-form KEYWORDS a query asks for are matched DISJUNCTIVELY, so a
 ///   resource carrying any one of them is a result — several words are what a caller
@@ -1354,7 +1482,14 @@ fn filter_fields(name: &str, resource: &IndexedResource) -> Option<Vec<String>> 
     }
     let fields = match name.to_ascii_lowercase().as_str() {
         "arn" => vec![resource.arn.clone()],
-        "id" => vec![resource_id_of_arn(&resource.arn).to_string()],
+        // A resource's IDENTIFIER is matched both as the whole ARN and as the ARN's
+        // resource-id portion: `id` is how a caller names one known resource, and the
+        // value it has for a resource is whichever of the two the caller holds — the ARN
+        // every read of that resource reports, or the trailing identifier inside it.
+        "id" => vec![
+            resource.arn.clone(),
+            resource_id_of_arn(&resource.arn).to_string(),
+        ],
         "region" => vec![resource.region.clone()],
         "service" => vec![resource.service.clone()],
         "resourcetype" => vec![resource.resource_type.clone()],
@@ -1381,7 +1516,9 @@ fn term_matches(term: &str, resource: &IndexedResource) -> bool {
     }
     let hit = match filter {
         Some((name, value)) => match filter_fields(name, resource) {
-            Some(fields) => fields.iter().any(|field| value_matches(value, field)),
+            Some(fields) => {
+                filter_value_matches(value, &fields) || tag_presence_matches(name, value, resource)
+            }
             // An unrecognized prefix is not a filter, so the whole term is text.
             None => free_text_matches(body, resource),
         },
@@ -1390,7 +1527,53 @@ fn term_matches(term: &str, resource: &IndexedResource) -> bool {
     hit != negated
 }
 
-/// Whether a filter value matches one field value: case-insensitive equality, or
+/// The two values a TAG filter takes to select on whether a resource is tagged AT ALL,
+/// rather than on what its tags are: `none` for the resources that carry no tags, `all` for
+/// the resources that carry any.
+///
+/// A resource with an empty tag set has no `key`, no `value` and no `key=value` pair for a
+/// tag filter to compare against, so without a value standing for "not tagged" no query
+/// could ask for one — and asking for one, or for its complement, is what these two values
+/// are for. They are values of the FILTER, not tags: whether a resource is one of them
+/// does not depend on what its tags are called.
+const UNTAGGED_FILTER_VALUE: &str = "none";
+const TAGGED_FILTER_VALUE: &str = "all";
+
+/// Whether this term is a tag filter selecting on tag PRESENCE, and `resource` is on the
+/// side of it the term asks for.
+///
+/// Answered for every filter that selects on tags ([`is_tag_filter_name`]), because each of
+/// the two values means the same thing of each of them. Matched exactly rather than through
+/// [`value_matches`], so a wildcard that merely covers one of these values does not turn a
+/// query for a tag's value into a query about tag presence — and the comparison is
+/// case-insensitive, like every other Resource Explorer comparison.
+fn tag_presence_matches(name: &str, value: &str, resource: &IndexedResource) -> bool {
+    if !is_tag_filter_name(name) {
+        return false;
+    }
+    let wanted = if resource.tags.is_empty() {
+        UNTAGGED_FILTER_VALUE
+    } else {
+        TAGGED_FILTER_VALUE
+    };
+    value.split(',').any(|one| one.eq_ignore_ascii_case(wanted))
+}
+
+/// Whether the VALUE of one filter term holds for the field values that term selects.
+///
+/// A filter's value is a comma-separated LIST of values, and the term holds for a resource
+/// that satisfies ANY of them — the search query syntax's way of writing OR inside one
+/// filter (`region:<one>,<another>`), as against two separate terms of the same filter
+/// name, which both have to hold ([`query_matches`]). An empty value between commas
+/// selects nothing, so it contributes no match of its own.
+fn filter_value_matches(value: &str, fields: &[String]) -> bool {
+    value
+        .split(',')
+        .filter(|one| !one.is_empty())
+        .any(|one| fields.iter().any(|field| value_matches(one, field)))
+}
+
+/// Whether one value of a filter matches one field value: case-insensitive equality, or
 /// a prefix match when the value ends in the `*` wildcard.
 fn value_matches(value: &str, field: &str) -> bool {
     match value.strip_suffix('*') {

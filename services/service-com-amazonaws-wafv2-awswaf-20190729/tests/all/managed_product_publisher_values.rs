@@ -70,18 +70,23 @@ fn published_pairs() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-/// The one-line summary the catalogue publishes for the product this pair names.
-fn published_summary(vendor: &str, name: &str) -> &'static str {
+/// The one-line summary the catalogue publishes for the product this pair names, and
+/// `None` for a published product whose publisher's own summary no source available
+/// to the catalogue states — which the descriptor then carries no summary member for
+/// at all, rather than a text nobody published.
+fn published_summary(vendor: &str, name: &str) -> Option<&'static str> {
     if let Some(listing) = MARKETPLACE_MANAGED_PRODUCT_CATALOGUE.iter().find(|listing| {
         listing.seller.vendor_name == vendor && listing.managed_rule_set_name == name
     }) {
         return listing.product_description;
     }
-    MANAGED_RULE_GROUP_CATALOGUE
-        .iter()
-        .find(|group| group.vendor_name == vendor && group.name == name)
-        .map(|group| group.product_description)
-        .unwrap_or_else(|| panic!("{vendor}/{name} is published by this catalogue"))
+    Some(
+        MANAGED_RULE_GROUP_CATALOGUE
+            .iter()
+            .find(|group| group.vendor_name == vendor && group.name == name)
+            .map(|group| group.product_description)
+            .unwrap_or_else(|| panic!("{vendor}/{name} is published by this catalogue")),
+    )
 }
 
 /// The topic the catalogue publishes for the product this pair names — the topic's
@@ -127,8 +132,10 @@ async fn products_of_vendor(waf: &Waf, scope: &str, vendor: &str) -> Vec<Value> 
 }
 
 /// Every published product carries its publisher's `ProductDescription`, in both
-/// describes and in both scopes: the member is populated on every entry of either
-/// vendor family and carries the text the catalogue publishes for that product.
+/// describes and in both scopes: the member carries the text the catalogue publishes
+/// for that product, on every entry of either vendor family whose publisher's summary
+/// a source available to the catalogue states, and is absent from the descriptors of
+/// the published products it does not — never a text worded on a publisher's behalf.
 ///
 /// One row per published product of either family, crossed with the two scopes and
 /// the two describes: the rows span the Amazon Web Services Managed Rules family and
@@ -153,8 +160,10 @@ async fn every_published_product_reports_its_publishers_summary() {
             let case = format!("{scope}/{vendor}/{name}");
             let published = published_summary(vendor, name);
             assert!(
-                !published.is_empty() && published.chars().any(|c| !c.is_whitespace()),
-                "case {case:?}: the catalogue must publish a non-blank summary, got \
+                published.is_none_or(|published| {
+                    !published.is_empty() && published.chars().any(|c| !c.is_whitespace())
+                }),
+                "case {case:?}: a summary the catalogue publishes is non-blank, got \
                  {published:?}"
             );
 
@@ -171,8 +180,7 @@ async fn every_published_product_reports_its_publishers_summary() {
                 };
                 let reported_summary = product["ProductDescription"].as_str();
                 assert_eq!(
-                    reported_summary,
-                    Some(published),
+                    reported_summary, published,
                     "case {case:?}: expected the publisher's own summary \
                      {published:?}, got {reported_summary:?} in {product}"
                 );
@@ -270,7 +278,9 @@ async fn a_notification_topic_is_reported_in_its_publishing_vendors_account() {
         }
 
         // `DescribeManagedRuleGroupResponse$SnsTopicArn` documents the same topic, so
-        // the two calls agree for every group of the family that answers it.
+        // the two calls agree for every group of the family that answers it — and a group
+        // its vendor offers in no named versions has no version change to announce, so a
+        // describe of it names no topic at all.
         for group in MANAGED_RULE_GROUP_CATALOGUE {
             let case = format!("{scope}/{}/{}", group.vendor_name, group.name);
             let described = waf
@@ -283,16 +293,18 @@ async fn a_notification_topic_is_reported_in_its_publishing_vendors_account() {
                     }),
                 )
                 .await;
-            let expected = topic_of_vendor
-                .get(group.vendor_name)
-                .cloned()
-                .unwrap_or_default();
+            let expected = group.is_versioning_supported.then(|| {
+                topic_of_vendor
+                    .get(group.vendor_name)
+                    .cloned()
+                    .unwrap_or_default()
+            });
             assert_eq!(
                 described["SnsTopicArn"],
                 json!(expected),
-                "case {case:?}: a describe of the group reports the same published \
-                 topic as the product catalogue, expected {expected:?}, got \
-                 {described}"
+                "case {case:?}: a describe of a versioned group reports the same \
+                 published topic as the product catalogue and an unversioned one names \
+                 none, expected {expected:?}, got {described}"
             );
         }
     }

@@ -266,7 +266,7 @@ fn transaction_control_reads_its_secret_before_it_ends_a_transaction() {
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let cluster = provisioned(&router, "ledger-precondition-cluster").await;
                 let owner = secret(
                     &router,

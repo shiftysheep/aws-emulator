@@ -28,8 +28,13 @@
 //!   this parameter documents — and that resource has to BE there: the service
 //!   that owns it is asked for it ([`crate::service::protected_resources`]), and an
 //!   ARN it holds nothing for is refused as a target it could not RETRIEVE —
-//!   `WAFUnavailableEntityException`, the propagation-aware class, whatever kind of
-//!   resource the ARN names. The READS of a
+//!   `WAFUnavailableEntityException`, the propagation-aware class. Where that service
+//!   STATED the absence rather than merely failing to hand the resource over — it holds
+//!   the resource the ARN addresses this one inside, such as the API a REST API stage is
+//!   named under, and no such member of it
+//!   ([`crate::service::protected_resources::Retrieved::AbsentFromItsParent`]) — what is
+//!   reported is the terminal `WAFNonexistentItemException` instead, since there is
+//!   nothing left to wait for. The READS of a
 //!   binding (`DisassociateWebACL`, `GetWebACLForResource`) report the binding's own
 //!   absence as `WAFNonexistentItemException` for every kind.
 //! * `WebACLArn` must name a web ACL this service holds, which it can show, so an
@@ -298,25 +303,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::service::protected_resources`) — a web ACL cannot be put in front
         // of a resource nobody holds. An association TARGET this call could not
         // retrieve is the propagation-aware "couldn't retrieve the resource, retry"
-        // refusal, whatever KIND of resource the ARN names (RECORDED): the terminal
-        // "your resource doesn't exist" class belongs to the `WebACLArn` side, which is
-        // this service's own resource and one it can show the absence of. Asked with no
-        // store guard held, since the hop awaits.
-        if crate::service::protected_resources::retrieved(ctx, &input.resource_arn)
-            .await
-            .is_absent()
-        {
-            crate::state::audit(
-                "AssociateWebACL",
-                "",
-                "",
-                "",
-                "WAFUnavailableEntityException",
-            );
-            return Err(AssociateWebACLErrorModeled::WAFUnavailableEntityException(
-                crate::state::unavailable_entity_exception(),
-            )
-            .into());
+        // refusal (RECORDED); the terminal "your resource doesn't exist" belongs to an
+        // absence that was STATED — the `WebACLArn` side below, which is this service's
+        // own resource, and a target whose owner holds the resource the ARN addresses it
+        // inside and no such member of it (RECORDED for an API Gateway stage of an API
+        // this account holds), for which there is nothing left to propagate. Asked with
+        // no store guard held, since the hop awaits.
+        let retrieved =
+            crate::service::protected_resources::retrieved(ctx, &input.resource_arn).await;
+        if retrieved.is_absent() {
+            let refusal = if retrieved.absence_is_stated() {
+                crate::state::audit(
+                    "AssociateWebACL",
+                    "",
+                    "",
+                    "",
+                    "WAFNonexistentItemException",
+                );
+                AssociateWebACLErrorModeled::WAFNonexistentItemException(
+                    crate::state::nonexistent_item_exception(),
+                )
+            } else {
+                crate::state::audit(
+                    "AssociateWebACL",
+                    "",
+                    "",
+                    "",
+                    "WAFUnavailableEntityException",
+                );
+                AssociateWebACLErrorModeled::WAFUnavailableEntityException(
+                    crate::state::unavailable_entity_exception(),
+                )
+            };
+            return Err(refusal.into());
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

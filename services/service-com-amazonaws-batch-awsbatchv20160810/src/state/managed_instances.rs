@@ -1092,7 +1092,7 @@ async fn launch_template_version_data(
 
 /// An Amazon EC2 client over the in-process callback into this same emulator, configured the
 /// way every callback client in this crate is ([`ecs_client`]).
-fn ec2_client(
+pub(super) fn ec2_client(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
 ) -> ::aws_sdk_ec2::Client {

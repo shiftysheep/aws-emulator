@@ -174,7 +174,7 @@ fn an_s3control_job_is_submitted_and_polled_at_every_address_its_account_prefix_
                 .build()
                 .expect("a multi-thread runtime");
 
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 // The bucket every object of this suite lives in, written through Amazon S3
                 // itself.
                 let created = emulator

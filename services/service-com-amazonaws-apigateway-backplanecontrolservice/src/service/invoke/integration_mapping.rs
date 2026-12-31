@@ -147,11 +147,38 @@ pub(super) enum MappedParameter {
 /// parameter's value is, so this reads a pair the way the rest of the emulator does; it is
 /// the FIRST value under that name, which is the one a single-valued mapping expression
 /// names ([`METHOD_REQUEST_MULTI_QUERY_PREFIX`] is the spelling that names them all).
+///
+/// Beside those three, the sources a parameter mapping may name that are not parameters of the
+/// method at all, and that this api's control plane accepts for the same member: the BODY the
+/// client sent, named whole or by a JSON expression over it
+/// (`method.request.body[.<JSONPath>]`), one value of the call's own context
+/// (`context.<variable>`) and one variable of the invoked stage (`stageVariables.<name>`) —
+/// each resolved off the very values a mapping template of this call renders against
+/// (`inputs`), so one stored expression names one value whether a mapping or a template reads
+/// it. A JSON expression naming no field of the body, a context member the call has no value
+/// for and a variable the stage does not define each carry NOTHING, so the parameter is not
+/// sent: that is the source reaching no value, not a request the api cannot serve.
+///
+/// A PATH parameter is bound from the request line as it was SENT, still carrying the
+/// percent-escapes that keep a delimiter of that line inside one segment
+/// ([`response_cache::matched_path_parameters`]); mapping it onto the integration request
+/// resolves them once, because the value is carried into the address the backend is called at
+/// and a segment's escapes stand for the characters that address names.
+///
+/// `document` is the client's body read as a JSON document ONCE by the caller, or `None` for a
+/// body that is no JSON document and for one nothing asked to read: so the work of a request
+/// whose integration maps several fields of its body is that body's size plus one lookup per
+/// mapping, rather than the PRODUCT of how large the body is and how many mappings a developer
+/// stored.
 pub(super) fn mapped_request_parameter(
     value: &str,
     req: &RtRequest,
     path_parameters: &BTreeMap<String, String>,
+    inputs: &TemplateInputs,
+    document: Option<&::serde_json::Value>,
 ) -> MappedParameter {
+    use crate::ops::put_integration_response::{CONTEXT_MAPPING_PREFIX, STAGE_VARIABLE_MAPPING_PREFIX};
+
     if let Some(literal) = static_mapping_literal(value) {
         return MappedParameter::Value(literal.to_string());
     }
@@ -169,11 +196,73 @@ pub(super) fn mapped_request_parameter(
     }
     if let Some(name) = value.strip_prefix(METHOD_REQUEST_PATH_PREFIX) {
         return match path_parameters.get(name) {
-            Some(bound) => MappedParameter::Value(bound.clone()),
+            Some(bound) => {
+                MappedParameter::Value(super::response_cache::decoded_path_segment(bound))
+            }
+            None => MappedParameter::SourceAbsent,
+        };
+    }
+    if let Some(source) = method_request_body_source(value) {
+        return match body_field(inputs.payload.as_deref(), source, document) {
+            Some(field) => MappedParameter::Value(field),
+            None => MappedParameter::SourceAbsent,
+        };
+    }
+    if let Some(variable) = value.strip_prefix(CONTEXT_MAPPING_PREFIX) {
+        return match inputs.context.get(variable) {
+            Some(held) => MappedParameter::Value(held.clone()),
+            None => MappedParameter::SourceAbsent,
+        };
+    }
+    if let Some(name) = value.strip_prefix(STAGE_VARIABLE_MAPPING_PREFIX) {
+        return match inputs.stage_variables.get(name) {
+            Some(held) => MappedParameter::Value(held.clone()),
             None => MappedParameter::SourceAbsent,
         };
     }
     MappedParameter::NotRead
+}
+
+/// What a `method.request.body` source names INSIDE the client's body, or `None` for a value
+/// that is no body source at all: the empty text for the body taken WHOLE, and the JSON
+/// expression after the member separator for one field of it.
+fn method_request_body_source(value: &str) -> Option<&str> {
+    use crate::ops::put_method::{METHOD_REQUEST_BODY_PREFIX, METHOD_REQUEST_BODY_SOURCE};
+
+    if value == METHOD_REQUEST_BODY_SOURCE {
+        return Some("");
+    }
+    value.strip_prefix(METHOD_REQUEST_BODY_PREFIX)
+}
+
+/// The value a `method.request.body` source names in `payload` — the body the client sent —
+/// or `None` when it names nothing there.
+///
+/// The WHOLE body is its own text; a JSON expression names one field of `document`, the body
+/// read as JSON by the caller, through the shared bounded reader of a JSON reference path — the
+/// same one a mapping template's `$input.json` reference and an integration response's own body
+/// source are read through, so one caller-stored path is read one way. A string field is the
+/// text itself and any other value is its JSON rendering, which is what a header or a query
+/// parameter can carry.
+fn body_field(
+    payload: Option<&[u8]>,
+    expression: &str,
+    document: Option<&::serde_json::Value>,
+) -> Option<String> {
+    if expression.is_empty() {
+        return ::std::str::from_utf8(payload?).ok().map(str::to_string);
+    }
+    // A path naming an element of the root array opens with the index itself, so the root
+    // is written without the member separator for it.
+    let path = if expression.starts_with('[') {
+        format!("${expression}")
+    } else {
+        format!("$.{expression}")
+    };
+    match ::service_common::json_reference_path::select(&path, document?)? {
+        ::serde_json::Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
+    }
 }
 
 /// The payload of a request as the bytes it is passed on with.

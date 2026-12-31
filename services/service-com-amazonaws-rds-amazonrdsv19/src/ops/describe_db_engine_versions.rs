@@ -3476,6 +3476,37 @@ pub(crate) fn published_version_description(engine: &str, engine_version: &str) 
     engine_facts(engine).map(|facts| version_description(facts, engine_version))
 }
 
+/// Where `engine_version` sits among the releases this service publishes for `engine`: the
+/// position of its row among that engine's rows of [`CATALOG`], which lists an engine's rows in
+/// ascending version order.
+///
+/// So two versions of ONE engine are ordered by comparing their ranks, which is how this front
+/// door answers "is this release at or above that one" without parsing a version string — the
+/// two engine families spell a release differently (an Aurora PostgreSQL version IS the
+/// community PostgreSQL version, an Aurora MySQL version carries both releases), and the
+/// published order is the one the engine's own release list states.
+///
+/// `None` for a version this catalogue does not publish for that engine (an account's own
+/// custom engine version, a release this service does not offer), which is a release this order
+/// says nothing about.
+pub(crate) fn published_version_rank(engine: &str, engine_version: &str) -> Option<usize> {
+    CATALOG
+        .iter()
+        .filter(|entry| entry.engine.eq_ignore_ascii_case(engine))
+        .position(|entry| entry.engine_version.eq_ignore_ascii_case(engine_version))
+}
+
+/// The LATEST release this service publishes as available for `engine`: the last of that
+/// engine's rows of [`CATALOG`], which lists them in ascending version order.
+pub(crate) fn newest_published_version(engine: &str) -> Option<&'static str> {
+    CATALOG
+        .iter()
+        .rfind(|entry| {
+            entry.engine.eq_ignore_ascii_case(engine) && entry.status == STATUS_AVAILABLE
+        })
+        .map(|entry| entry.engine_version)
+}
+
 /// The catalogue version this service would PROVISION for `engine` when a create or
 /// modify request names `requested`, or `Err` with the message to refuse the request
 /// with.

@@ -314,13 +314,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is reported as the version answering for nothing
         // ([`crate::state::STATE_MACHINE_VERSION_DOES_NOT_EXIST`]) — whether the state
         // machine it would have belonged to is still there or has itself been deleted.
-        // A qualifier that is not a version names an ALIAS, which this operation does
-        // not resolve yet — reporting the version an alias points at is work this
-        // operation still owes — so no record here answers for one, and the condition
-        // is the state machine's own.
+        // A qualifier that is NOT a version number names an alias, which is no version
+        // reference: the only qualified form this read takes is the version, so such an
+        // ARN is what is wrong with the request — the modelled `InvalidArn`, worded for
+        // the reference the member wanted
+        // (`crate::state::invalid_version_arn_message`) — and never a resource that
+        // could not be found, since nothing was looked up.
         if let Some(qualifier) = parsed.qualifier.as_deref() {
             if crate::state::qualifier_version(qualifier).is_none() {
-                return Err(state_machine_absent().into());
+                return Err(DescribeStateMachineErrorModeled::InvalidArn(InvalidArn {
+                    message: Some(crate::state::invalid_version_arn_message(
+                        &input.state_machine_arn,
+                    )),
+                })
+                .into());
             }
             let Some(version) = store.state_machine_versions.get(&input.state_machine_arn) else {
                 return Err(

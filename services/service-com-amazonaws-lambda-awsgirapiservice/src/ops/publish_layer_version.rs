@@ -199,6 +199,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
 
+        // "`AccountLimit$CodeSizeZipped`: The maximum size of a deployment package when it's
+        // uploaded directly to Lambda" — a layer archive is uploaded the same way and is held
+        // to the same ceiling, so one past it is too big to accept in ONE call and is refused
+        // on its SIZE (`413 RequestEntityTooLargeException`) before the content is read as an
+        // archive at all, with no version minted
+        // ([`crate::state::direct_upload_size_refusal`], the one reading every write that
+        // carries an archive inline shares).
+        if let Some(message) =
+            crate::state::direct_upload_size_refusal(input.content.zip_file.as_deref())
+        {
+            return Err(crate::scaffolded::RequestEntityTooLargeException::new(message).into());
+        }
+
         let mut archive = layer_archive(&input.content)?;
 
         // "A ZIP archive that contains the contents of an Lambda layer" named as "an Amazon

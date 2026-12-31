@@ -705,11 +705,13 @@ async fn a_project_is_read_only_through_the_stage_it_was_created_in() {
 async fn an_unknown_project_arn_is_the_modeled_404_on_every_reader() {
     let router = emulator();
 
-    // Well-formed ARNs no create minted: one per account form the pattern allows and
-    // one in another region, so the rule is about the record and not about the shape.
+    // Well-formed ARNs no create minted, both naming the Region the requests are signed for
+    // — an ARN of another Region is refused before the lookup
+    // (`src/state/library_arn.rs`) — so the rule is about the record and not about the
+    // shape.
     let absent = [
         "arn:aws:bedrock:us-east-1:000000000000:data-automation-project/000000000000",
-        "arn:aws:bedrock:eu-west-1:000000000000:data-automation-project/deadbeefdeadbeef",
+        "arn:aws:bedrock:us-east-1:000000000000:data-automation-project/deadbeefdeadbeef",
     ];
 
     for arn in absent {

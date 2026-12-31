@@ -332,6 +332,33 @@ impl ComAmazonawsKafkaKafkaState {
             .filter(|configuration| configuration.region == region && configuration.is_live(now))
     }
 
+    /// Whether `arn` names a configuration this registry HELD in `region` whose
+    /// NAME a DIFFERENT configuration holds at `now` — an ARN this endpoint has
+    /// retired and since replaced.
+    ///
+    /// What an operation that cannot resolve a configuration `Arn` asks to tell
+    /// the two absences apart: an ARN whose name has been taken over names a
+    /// resource that was replaced, while an ARN this registry never minted, or
+    /// one whose name is still free, is a reference the request got wrong — and
+    /// the family refuses the two differently
+    /// ([`unresolvable_configuration_reference`]). Answered from the removal
+    /// record and the (region, name) index rather than from the submitted value,
+    /// so an ARN that merely spells out the name of a configuration this endpoint
+    /// holds is NOT superseded: only one the registry really minted and retired
+    /// can be.
+    ///
+    /// Scoped to the Region in the request, as every configuration lookup is, so
+    /// one Region's removals say nothing about another's.
+    pub fn configuration_arn_superseded(&self, region: &str, arn: &str, now: SystemTime) -> bool {
+        self.removed_configurations
+            .iter()
+            .find(|removed| removed.arn == arn && removed.region == region)
+            .is_some_and(|removed| {
+                self.configuration_arn_for_name(region, &removed.name, now)
+                    .is_some_and(|current| current.as_str() != arn)
+            })
+    }
+
     /// The same lookup for a call that WRITES, with the removal the clock
     /// already owed THIS configuration materialised: a configuration whose
     /// removal is due leaves the registry here (so this answers `None` and its
@@ -448,7 +475,10 @@ impl ComAmazonawsKafkaKafkaState {
     /// well-formed ARN belonging to another region removes nothing and resolves
     /// to `None`, exactly as an absent one does, so a delete and a read agree on
     /// which configurations this endpoint holds. The name it held is free again,
-    /// which is what lets a later create reuse it.
+    /// which is what lets a later create reuse it — and because it can be reused,
+    /// this is also the one place a removal is REMEMBERED
+    /// ([`Self::remember_removed_configuration`]), so an ARN this registry held
+    /// stays tellable from one it never minted.
     pub fn unregister_configuration(
         &mut self,
         region: &str,
@@ -470,7 +500,34 @@ impl ComAmazonawsKafkaKafkaState {
                 self.configurations_per_region.remove(&configuration.region);
             }
         }
+        self.remember_removed_configuration(&configuration);
         Some(configuration)
+    }
+
+    /// Record that this registry HELD the configuration `configuration` is the
+    /// record of and holds it no longer, so a later reference to its ARN can be
+    /// told from one to an ARN that was never minted
+    /// ([`Self::configuration_arn_superseded`]).
+    ///
+    /// Bounded at [`MAX_REMEMBERED_CONFIGURATION_REMOVALS`] removals by forgetting
+    /// the oldest first — the only thing a bound can do — so the record cannot
+    /// grow with the number of create-and-delete cycles a caller runs.
+    fn remember_removed_configuration(&mut self, configuration: &ConfigurationRecord) {
+        if self
+            .removed_configurations
+            .iter()
+            .any(|removed| removed.arn == configuration.arn)
+        {
+            return;
+        }
+        self.removed_configurations.push_back(RemovedConfiguration {
+            arn: configuration.arn.clone(),
+            region: configuration.region.clone(),
+            name: configuration.name.clone(),
+        });
+        while self.removed_configurations.len() > MAX_REMEMBERED_CONFIGURATION_REMOVALS {
+            self.removed_configurations.pop_front();
+        }
     }
 
     /// The ARNs of the clusters in `region` whose stored `ConfigurationInfo`

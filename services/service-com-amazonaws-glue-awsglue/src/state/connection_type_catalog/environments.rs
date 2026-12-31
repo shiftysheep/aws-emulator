@@ -320,6 +320,47 @@ pub fn federated_query_spill_properties(documentation_url: &str) -> HashMap<Stri
     reported_properties(FEDERATED_QUERY_SPILL_PROPERTIES, documentation_url)
 }
 
+/// What the engine running a federated query over a RELATIONAL ENGINE hands its connector: the
+/// spill every federated query is configured with ([`FEDERATED_QUERY_SPILL_PROPERTIES`], the
+/// same four descriptors at the same four positions) and, after it, the parameters the
+/// connector reading a DATABASE takes — the version of the engine it is reading, the scale a
+/// decimal value with none of its own is read at, and whether the connector reaches the
+/// services it calls on their FIPS endpoints.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): these are
+/// parameters of the connector that queries a relational engine, so they are published for the
+/// engines that connector reads rather than for one product.
+const FEDERATED_DATABASE_QUERY_PROPERTIES: &[PropertySpec] = &[
+    SPILL_KMS_KEY_ID,
+    SPILL_ENCRYPTION_SWITCH,
+    SPILL_BUCKET,
+    SPILL_PREFIX,
+    PropertySpec::new("database_version", "Database version")
+        .documented()
+        .at_position(5),
+    PropertySpec::new("default_scale", "Default scale")
+        .documented()
+        .at_position(6),
+    PropertySpec::new(
+        "is_fips_enabled",
+        "Whether the connector calls the FIPS 140-3 validated endpoints of the services it \
+         reaches",
+    )
+    .documented()
+    .at_position(7)
+    .admitting(FIPS_CHOICES)
+    .defaulting_to("false"),
+];
+
+/// The two values the FIPS switch admits, in the order the catalog publishes them: the switch
+/// is published with the literal it is left at first and the one that turns it on after it,
+/// which is the other order the two literals are published in ([`BOOLEAN_CHOICES`] states the
+/// one every other boolean of this document is published in).
+const FIPS_CHOICES: &[PublishedValue] = &[
+    described_value("false", "False").named("False"),
+    described_value("true", "True").named("True"),
+];
+
 /// The descriptors `specs` record, as an environment's own property map reports them: keyed by
 /// the key that environment's driver takes the value under, each stated when the connection is
 /// created. ONE copy, so what a connector's own row publishes and what a federated query's
@@ -345,12 +386,16 @@ fn reported_properties(
 /// value, as every descriptor of a federated query's spill is: these are the connector
 /// framework's own parameters, so one account of each of them serves every source queried that
 /// way.
+///
+/// RECORDED: the catalog publishes NO form for this value — the bucket a query spills to is
+/// matched against no pattern, unlike the location a warehouse exports a result set to
+/// ([`EXPORT_BUCKET`]), so the descriptor carries no validation a client would check the value
+/// against.
 const SPILL_BUCKET: PropertySpec = PropertySpec::new("spill_bucket", "Spill bucket.")
     .required()
     .labelled("Spill Bucket")
     .documented()
-    .at_position(SPILL_BUCKET_ORDER)
-    .matching(S3_BUCKET_NAME_PATTERN, S3_BUCKET_NAME_VALIDATION);
+    .at_position(SPILL_BUCKET_ORDER);
 
 /// Where within it they are written; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
 const SPILL_PREFIX: PropertySpec = PropertySpec::new("spill_prefix", "Spill prefix.")
@@ -370,9 +415,14 @@ const SPILL_KMS_KEY_ID: PropertySpec = PropertySpec::new("spill_kms_key_id", "KM
     .matching(KMS_KEY_PATTERN, KMS_KEY_VALIDATION);
 
 /// Whether they are written unencrypted; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
+///
+/// The label is the one the connector framework PUBLISHES for the switch, reproduced as it is
+/// published — a label the catalog records is published as recorded, not as the words of the
+/// key would be spelled ([`crate::state::display_label`] composes that other label), so a
+/// client renders what the service serves.
 const SPILL_ENCRYPTION_SWITCH: PropertySpec =
     PropertySpec::new("disable_spill_encryption", "Disable spill encryption.")
-        .labelled("Disable Spill Encryption")
+        .labelled("Disable Spill Encrpyiton")
         .documented()
         .at_position(SPILL_ENCRYPTION_SWITCH_ORDER)
         .admitting(SPILL_ENCRYPTION_CHOICES)
@@ -445,11 +495,14 @@ const HBASE_CONNECTOR_PROPERTIES: &[PropertySpec] = &[
     SPILL_ENCRYPTION_SWITCH,
     SPILL_BUCKET,
     SPILL_PREFIX,
-    PropertySpec::new("kerberos_auth_enabled", "Kerberos auth enabled")
-        .labelled("Kerberos authentication")
-        .admitting(BOOLEAN_CHOICES)
-        .defaulting_to("false")
-        .at_position(5),
+    PropertySpec::new(
+        "kerberos_auth_enabled",
+        "Kerberos authentication enabled or not",
+    )
+    .labelled("Kerberos authentication")
+    .admitting(BOOLEAN_CHOICES)
+    .defaulting_to("false")
+    .at_position(5),
     PropertySpec::new(
         "kerberos_config_files_s3_reference",
         "S3 reference to Kerberos config files",
@@ -559,7 +612,7 @@ pub const FEDERATED_JDBC_ENVIRONMENTS: &[EnvironmentProfile] = &[
         .addressing(JDBC_DRIVER_KEYS)
         .excluding(&[PORT_PROPERTY, DATABASE_PROPERTY]),
     environment(COMPUTE_ENVIRONMENT_PYTHON).addressing(JDBC_DRIVER_KEYS),
-    environment(COMPUTE_ENVIRONMENT_ATHENA).properties(FEDERATED_QUERY_SPILL_PROPERTIES),
+    environment(COMPUTE_ENVIRONMENT_ATHENA).properties(FEDERATED_DATABASE_QUERY_PROPERTIES),
 ];
 
 /// The compute environments of the WAREHOUSE a federated query reaches AS A DATABASE USER of
@@ -576,7 +629,7 @@ pub const FEDERATED_WAREHOUSE_ENVIRONMENTS: &[EnvironmentProfile] = &[
         .excluding(&[PORT_PROPERTY, DATABASE_PROPERTY]),
     environment(COMPUTE_ENVIRONMENT_PYTHON).addressing(JDBC_DRIVER_KEYS),
     environment(COMPUTE_ENVIRONMENT_ATHENA)
-        .properties(FEDERATED_QUERY_SPILL_PROPERTIES)
+        .properties(FEDERATED_DATABASE_QUERY_PROPERTIES)
         .authenticated_by(&[AUTHENTICATION_TYPE_BASIC]),
 ];
 
@@ -776,11 +829,3 @@ const S3_EXPORT_LOCATION_PATTERN: &str =
 /// What that form requires of the value; see [`REGULAR_EXPRESSION_VALIDATION`].
 const S3_EXPORT_LOCATION_VALIDATION: &str = REGULAR_EXPRESSION_VALIDATION;
 
-/// The form the catalog publishes for a bucket name: the labels an Amazon S3 bucket name is
-/// written as, between three and sixty-three characters long. The published form is the
-/// character set and the length alone, so a name S3 itself refuses for a reason beyond those
-/// (consecutive periods, an address-shaped label) still matches it.
-const S3_BUCKET_NAME_PATTERN: &str = r"^[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]$";
-
-/// What that form requires of the value.
-const S3_BUCKET_NAME_VALIDATION: &str = "Entry must be in S3 bucket name format";

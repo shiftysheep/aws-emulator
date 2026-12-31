@@ -36,6 +36,25 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
+/// The BASE URL — `scheme://host[:port]`, with no path — this emulator announces an address
+/// of its OWN at, for this request.
+///
+/// What an operation composes an address a CLIENT IS TO FETCH from: a URL this service
+/// publishes for a later fetch has to lead back to this emulator, so it is built on the
+/// address this request reached this process at rather than on a name in one of AWS's own
+/// zones, which resolves to the real service or to nothing at all for a client of this
+/// emulator. The reading of WHICH address that is belongs to the shared addressing module
+/// (`service_common::data_plane_addressing::announced_emulator_base`) — the address a
+/// forwarding front end states the client dialled, else the one the request states, else the
+/// endpoint this process is served at — so no service writes that composition out a second
+/// time.
+pub fn announced_base(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
+    ::service_common::data_plane_addressing::announced_emulator_base(
+        ctx.parts(),
+        ctx.endpoint().as_str(),
+    )
+}
+
 /// The region whose NAMESPACE a request naming `scope` addresses: the region every
 /// resource of that namespace is stored under and reached through.
 ///

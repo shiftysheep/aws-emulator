@@ -32,9 +32,13 @@
 //! in ([`crate::ops::create_table::DeclaredVectorIndex`]). An
 //! `SSESpecificationOverride` that enables encryption restores the table encrypted with
 //! the KMS key it names, resolved by KMS in this Region exactly as a create's own
-//! `SSESpecification` is ([`crate::state::requested_encryption`]), so the restored table's
-//! `SSEDescription` reports that key's ARN; one that does not enable encryption leaves the
-//! table on the Amazon Web Services owned key. `OnDemandThroughputOverride` is a member no
+//! `SSESpecification` is, so the restored table's `SSEDescription` reports that key's ARN;
+//! one that does not enable encryption leaves the table on the Amazon Web Services owned
+//! key; and a restore that names NO override at all restores the table under the encryption
+//! the backup recorded for its source table — the key that table was encrypted with when
+//! the backup was taken, which is still the restored table's key however the source table's
+//! own has moved since ([`crate::state::restored_encryption`]).
+//! `OnDemandThroughputOverride` is a member no
 //! restore applies yet (`CreateTable` refuses the same one), so it answers the scaffold's 501
 //! and is filed as its own gap issue — after the request's own contradictions, so an
 //! on-demand ceiling named for a table restored `PROVISIONED` is the `ValidationException`
@@ -389,17 +393,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .fold(0, i64::saturating_add);
 
         let active_at = now + crate::state::STATUS_TRANSITION;
-        // The encryption the restored table is created with, with the key ARN KMS resolved
-        // for the identifier `SSESpecificationOverride` named: a key this Region's KMS
-        // endpoint does not serve refuses the whole restore, so no table is ever left
-        // reporting a key ARN nothing minted. The restored table is a NEW table, so its
-        // encryption is in force from the instant it was created rather than after an
-        // update span ([`crate::state::requested_encryption`]).
-        let encryption = crate::state::requested_encryption(
+        // The encryption the restored table is created with: the settings
+        // `SSESpecificationOverride` names, with the key ARN KMS resolved for the
+        // identifier it named — a key this Region's KMS endpoint does not serve refuses the
+        // whole restore, so no table is ever left reporting a key ARN nothing minted — and
+        // otherwise the encryption the BACKUP recorded for its source table, which is the
+        // encryption the data this table holds was taken under
+        // ([`crate::state::restored_encryption`]). The restored table is a NEW table, so
+        // whichever key it ends up on is in force from the instant it was created rather
+        // than after an update span.
+        let encryption = crate::state::restored_encryption(
             &*self.engine,
             &region,
             input.sse_specification_override.as_ref(),
-            None,
+            source.encryption.as_ref(),
             now,
         )
         .map_err(sse_unresolved)?;
@@ -498,9 +505,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The new server-side encryption settings for the restored table"
             // (`$SSESpecificationOverride`): the restored table is encrypted with the key
             // the override names, in force from its first instant, and a restore that
-            // names no override — or one that does not enable encryption — leaves it on the
-            // Amazon Web Services owned key, exactly as a create does
-            // ([`crate::state::requested_encryption`]).
+            // names no override carries the encryption the backup recorded for its source
+            // table forward — one whose override does not enable encryption, or whose
+            // backup was taken of an unencrypted table, leaves it on the Amazon Web
+            // Services owned key ([`crate::state::restored_encryption`]).
             encryption,
             // An on-demand ceiling is named through `OnDemandThroughputOverride`, which
             // this slice does not store yet, so the restored table starts with none.

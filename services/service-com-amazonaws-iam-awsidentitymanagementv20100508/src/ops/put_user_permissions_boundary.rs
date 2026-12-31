@@ -186,14 +186,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // definition of that grammar in `crate::state`, as `PutRolePermissionsBoundary` does.
         // Every way a value can miss that form — an identifier past the length IAM publishes
         // for a policy, a value that is not an ARN at all, an ARN naming another service or
-        // another resource type — is a FORM the member cannot take, refused with the code IAM
-        // answers a wrong form with, through the one reader every operation setting a boundary
-        // shares (`crate::state::permissions_boundary_form_refusal`), which is the reading
-        // every operation taking a managed policy's ARN shares — one sentence for all of them
-        // (`crate::state::arn_not_valid`).
-        if let Some(refusal) =
-            crate::state::permissions_boundary_form_refusal(&input.permissions_boundary)
-        {
+        // another resource type — is a FORM the member cannot take, refused through the one
+        // reader every operation setting a boundary shares
+        // (`crate::state::permissions_boundary_form_refusal`), which is the reading every
+        // operation taking a managed policy's ARN shares — one sentence for all of them
+        // (`crate::state::arn_not_valid`), under the class the READING that rejected the value
+        // is answered as: a value IAM's ARN parser cannot read at all is the generic validation
+        // fault, while an ARN that reads and names another service or resource type is this
+        // operation's own modelled invalid-input error.
+        if let Some(refusal) = crate::state::permissions_boundary_form_refusal(
+            &input.permissions_boundary,
+            |message| {
+                PutUserPermissionsBoundaryErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+            },
+        ) {
             return Err(refusal);
         }
 

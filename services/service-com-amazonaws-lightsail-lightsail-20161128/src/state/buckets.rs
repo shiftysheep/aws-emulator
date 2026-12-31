@@ -453,17 +453,11 @@ impl StoredBucketAccessKey {
 #[derive(Debug, Clone)]
 pub struct StoredBucket {
     /// The bucket name the request named, kept verbatim — it is half of this
-    /// record's store key and the `name` every read reports.
+    /// record's store key, the `name` every read reports, and the address the
+    /// object-storage plane holds this bucket's store under, which is what this
+    /// record's [`StoredBucket::support_code`] names.
     pub name: String,
     pub arn: String,
-    /// The identifier the object-storage plane holds this bucket's store under
-    /// ([`backing_bucket_store_id`]) — minted when the bucket was created and
-    /// kept for its lifetime.
-    ///
-    /// It is what this record's [`StoredBucket::support_code`] names and what the
-    /// operation-log entries of the calls that plane serves detail, so neither of
-    /// those members republishes the bucket name the caller already holds.
-    pub store_id: String,
     pub support_code: String,
     pub created_at_ms: i64,
     pub location: StoredLocation,

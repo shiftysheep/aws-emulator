@@ -178,13 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // duplicate check sees the same associations a listing would report — in
         // particular one whose clean-up has already fallen due.
         store.settle(now);
-        let Some(record) = store.identity_in_mut(&region, &identity) else {
-            return Err(AssociateEmailIdentityCertificateErrorModeled::NotFoundException(
-                NotFoundException {
-                    message: Some(crate::state::email_identity_not_found(&identity)),
-                },
-            )
-            .into());
+        // The identity is read IMMUTABLY while the request is weighed, because the
+        // preparation below reads the authority the account's identities as a WHOLE lend
+        // the address the certificate would sign for
+        // ([`crate::state::certificate_preparation_can_complete`]); only the write that
+        // records the accepted association takes the record mutably.
+        let Some(record) = store.identity_in(&region, &identity) else {
+            return Err(identity_not_found(&identity));
         };
 
         // "If the email identity is a domain, you must specify a FromAddress that
@@ -266,24 +266,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ARN names a certificate in Certificate Manager, whose records belong to
         // that service's state rather than this one's: SES is documented to take the ARN
         // as how the caller "identif[ies] it" and to refuse only an identity it does not
-        // hold, so the ARN is stored as given and the association is accepted. Whether
-        // the certificate it names can actually be PREPARED for signing is read from the
-        // holder here, at the instant the preparation would start, and is what the status
-        // the association is created in says — `PROVISIONING`, on its way to `ACTIVE`, for
-        // a certificate that can be signed with, and `FAILED` ("the certificate couldn't
-        // be prepared for use, or the certificate has expired") for one that cannot, which
-        // leaves nothing to prepare.
-        let certificate_is_usable =
-            crate::state::certificate_can_sign(&*self.engine, &input.certificate_arn, now);
-        record.certificates.insert(
-            certificate_key,
-            IdentityCertificateRecord::new(
-                &from_address,
-                &input.certificate_arn,
-                certificate_is_usable,
-                now,
-            ),
+        // hold, so the ARN is stored as given and the association is accepted. Whether the
+        // certificate it names can actually be PREPARED to sign the messages that address
+        // sends is read here, at the instant the preparation would start
+        // ([`crate::state::certificate_preparation_can_complete`]), and is what the status
+        // the association is created in says — `PROVISIONING`, on its way to `ACTIVE`,
+        // where the preparation can complete, and `FAILED` ("the certificate couldn't be
+        // prepared for use, or the certificate has expired") where it cannot, which leaves
+        // nothing to prepare.
+        let preparation_can_complete = crate::state::certificate_preparation_can_complete(
+            &*self.engine,
+            &store,
+            &region,
+            &from_address,
+            &input.certificate_arn,
+            now,
         );
+        let association = IdentityCertificateRecord::new(
+            &from_address,
+            &input.certificate_arn,
+            preparation_can_complete,
+            now,
+        );
+        // The record the association is written onto is the one read above, under the
+        // same lock, so the lookup answers the same identity.
+        let Some(record) = store.identity_in_mut(&region, &identity) else {
+            return Err(identity_not_found(&identity));
+        };
+        record.certificates.insert(certificate_key, association);
         // The identity now signs with that certificate, which is a fact about THIS
         // service's resource that the service holding the certificate answers for: it
         // reports the resources using a certificate and refuses to delete or revoke one
@@ -292,6 +302,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::record_certificate_consumer(&*self.engine, &region, record, now);
         Ok(AssociateEmailIdentityCertificateOutput {})
     }
+}
+
+/// Refuse the request because this account holds no such email identity in the Region it
+/// was signed for, in the one sentence this service words that condition in.
+fn identity_not_found(identity: &str) -> AssociateEmailIdentityCertificateError {
+    AssociateEmailIdentityCertificateErrorModeled::NotFoundException(NotFoundException {
+        message: Some(crate::state::email_identity_not_found(identity)),
+    })
+    .into()
 }
 
 /// Refuse the request with this service's input error.

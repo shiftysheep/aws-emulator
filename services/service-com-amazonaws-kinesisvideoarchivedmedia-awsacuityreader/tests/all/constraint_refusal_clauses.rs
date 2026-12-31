@@ -10,8 +10,10 @@
 //! * names the member it is about and the requirement that member has to satisfy,
 //! * carries NO value — not the bytes the caller submitted, not the `null` an
 //!   absent member would render as,
-//! * quotes a `@pattern` requirement as the expression ALONE, without the `^`/`$`
-//!   pair the model writes around it to make the expression a full match,
+//! * quotes a `@pattern` requirement OF ITS OWN as the expression ALONE, without
+//!   the `^`/`$` pair the model writes around it to make the expression a full
+//!   match, while a requirement NESTED in a declared constraint set states the
+//!   expression as the model writes it,
 //!
 //! whichever class the constraint belongs to (a pattern, a `@length` bound, a
 //! `@range` bound, an enumerated value set, or the enumerated KEY shape of a map,
@@ -47,10 +49,12 @@ const STREAM_NAME_EXPRESSION: &str = "[a-zA-Z0-9_.-]+";
 /// `^[a-zA-Z0-9+/]+={0,2}$`).
 const NEXT_TOKEN_EXPRESSION: &str = "[a-zA-Z0-9+/]+={0,2}";
 
-/// The expression `FormatConfigValue`'s `@pattern` declares, quoted the same way
+/// The expression `FormatConfigValue`'s `@pattern` declares, as a NESTED set states
+/// it — as the model writes it
 /// (`smithy_query(query="shape",shape="FormatConfigValue")` — `@length` 0..256 and
-/// `^[a-zA-Z_0-9]+$`).
-const FORMAT_CONFIG_VALUE_EXPRESSION: &str = "[a-zA-Z_0-9]+";
+/// `^[a-zA-Z_0-9]+$`) — because a nested set is the declared set of a shape rather
+/// than this endpoint's own sentence about one value.
+const FORMAT_CONFIG_VALUE_EXPRESSION: &str = "^[a-zA-Z_0-9]+$";
 
 /// One row of the table: a request the model does not admit, and the whole
 /// message the refusal states.
@@ -306,9 +310,15 @@ async fn every_constraint_clause_names_the_requirement_and_quotes_no_value() {
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
         );
+        // A requirement of the clause's OWN quotes no anchored expression; a nested declared
+        // set states the model's own text, anchors included — so the invariant is read over
+        // the message up to the first bracketed set rather than waived for the whole message.
+        let outside_the_nested_set = message
+            .split_once("must satisfy constraint: [")
+            .map_or(message, |(before, _)| before);
         assert!(
-            !message.contains('^') && !message.contains('$'),
-            "case {case:?}: a clause quotes no anchored expression, got {message:?}"
+            !outside_the_nested_set.contains('^') && !outside_the_nested_set.contains('$'),
+            "case {case:?}: a clause of its own quotes no anchored expression, got {message:?}"
         );
     }
 }

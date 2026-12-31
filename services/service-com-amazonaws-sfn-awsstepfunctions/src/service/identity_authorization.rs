@@ -76,6 +76,14 @@
 //! instead ([`super::request_conditions`]), so a grant of the action on a state machine
 //! covers every way of naming it.
 //!
+//! The ACCOUNT field of that ARN is part of the reference it makes, and a policy of an
+//! account grants over that account's own resources alone: an ARN naming ANOTHER account
+//! therefore names a resource no document in force here can allow this caller, whichever
+//! operation carries it. Such a request is refused as a resource the caller may not access
+//! ([`super::authorization::foreign_account_denial`]) before anything is looked up, which
+//! is what keeps a cross-account reference from being answered out of this account's store
+//! — a refusal reporting the resource ABSENT would say whether the other account holds it.
+//!
 //! A value in that member that is NO ARN of this service names no resource at all, and
 //! nothing is decided over it ([`addresses_no_resource`]): such a request is answered by the
 //! modelled `InvalidArn` the operation declares for an ARN it cannot read, rather than by a
@@ -99,10 +107,6 @@ use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Serv
 
 use super::authorization::{caller_action_denial, operation_action, service_action};
 use super::authorization_details::AuthorizedResource;
-
-/// The wire error code of an identity-based authorization refusal, as AWS's "Common
-/// Errors" table names it — what a client branches on for "not permitted".
-pub const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 
 /// The resource a request that names no resource of this service in a member of its own is
 /// judged against, as AWS writes it for such a request — a listing, a call carrying a task
@@ -624,42 +628,25 @@ fn mints_the_addressed_resource(
         .is_some_and(|minted| minted == addressed)
 }
 
-/// The operations whose request is refused outright when the ARN it names belongs to
-/// ANOTHER account ([`super::authorization::foreign_account_denial`]): the calls about a
-/// state machine's VERSIONS and ALIASES, and the listings of them.
+/// Every ARN this request CARRIES in a member its operation names its resource by, in the
+/// order those members decide ([`ADDRESSED_BY`]).
 ///
-/// A version and an alias are reached only through the state machine that holds them, and
-/// the account is part of that reference: such a call is about a resource of one account,
-/// so an ARN of another account names nothing this endpoint can answer for — AWS refuses
-/// it as a resource the caller may not access rather than as a resource that is absent,
-/// which is what keeps a cross-account mistake from being reported as a missing resource
-/// and keeps the refusal from disclosing whether the other account holds it.
-///
-/// Source: every operation of this model whose input names a state machine alias or
-/// version ARN, or lists the aliases or versions of a state machine
-/// (`smithy_query(query="digest",model_path="services/service-com-amazonaws-sfn-awsstepfunctions/smithy-model/com-amazonaws-sfn-awsstepfunctions.json")`).
-/// Public, so the catalog is read back by this crate's own tests.
-pub const OWNERSHIP_CHECKED: &[&str] = &[
-    "CreateStateMachineAlias",
-    "DeleteStateMachineAlias",
-    "DeleteStateMachineVersion",
-    "DescribeStateMachineAlias",
-    "ListStateMachineAliases",
-    "ListStateMachineVersions",
-    "UpdateStateMachineAlias",
-];
-
-/// Whether `operation` refuses an ARN of another account outright, for the ARN
-/// `addressed` it named ([`OWNERSHIP_CHECKED`]).
-///
-/// A QUALIFIED state machine ARN names a VERSION or an ALIAS whichever operation carries
-/// it, so a call about one is ownership-checked too: an unqualified ARN of another account
-/// names a state machine that is simply not here, which the operation's own
-/// does-not-exist error reports.
-#[must_use]
-pub fn ownership_checked(operation: &str, addressed: &str) -> bool {
-    OWNERSHIP_CHECKED.contains(&operation)
-        || super::request_conditions::state_machine_qualifier(addressed).is_some()
+/// The decision's own resource is the FIRST of them ([`addressed_member`]), but the account
+/// screen is about every reference the request makes: an operation whose model declares two
+/// such members can carry one of this account and one of another, and the second names a
+/// resource no document in force here can allow either. A member that is absent, is not a
+/// string or is EMPTY carries no ARN, exactly as the reading of the decision's resource has
+/// it, so the two cannot disagree about which values the request named.
+fn carried_arns<'a>(submitted: Option<&'a ::serde_json::Value>, operation: &str) -> Vec<&'a str> {
+    addressed_by(operation)
+        .iter()
+        .filter_map(|named| {
+            submitted
+                .and_then(|body| body.get(*named))
+                .and_then(::serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+        })
+        .collect()
 }
 
 /// Why the policies in force do not let this caller perform what this request asks for —
@@ -688,14 +675,19 @@ fn denial<Eng: Send + Sync + 'static>(
         return None;
     }
     let addressed = addressed_in(submitted.as_ref(), operation, &region);
-    // A VERSION or an ALIAS of a state machine is reached only through the account that
-    // holds it: such a call names its resource by an ARN whose account field is part of
-    // the reference, and an ARN of another account names a resource no document of this
-    // account can grant over — so it is refused before anything is looked up
-    // ([`OWNERSHIP_CHECKED`]).
-    if ownership_checked(operation, &addressed) {
-        if let Some(refusal) = super::authorization::foreign_account_denial(engine, ctx, &addressed)
-        {
+    // Every resource of this service is reached only through the account that holds it: the
+    // ACCOUNT field is part of the reference an ARN makes, and a policy of an account grants
+    // over that account's own resources alone, so an ARN of another account names a resource
+    // no document in force here can allow this caller — whichever operation carries it and
+    // whether that operation reads or writes. It is refused as a resource the caller may not
+    // access, BEFORE anything is looked up
+    // ([`super::authorization::foreign_account_denial`]), which is what keeps a
+    // cross-account reference from being answered out of this account's store: a refusal
+    // that named the resource absent would report whether the other account holds it. EVERY
+    // ARN the request carried is screened, not only the one the decision is taken on, so a
+    // request naming a resource of this account beside one of another is refused too.
+    for carried in carried_arns(submitted.as_ref(), operation) {
+        if let Some(refusal) = super::authorization::foreign_account_denial(engine, ctx, carried) {
             return Some(refusal);
         }
     }
@@ -762,14 +754,17 @@ impl<Eng> IamAuthorized<Eng> {
     }
 
     /// The refusal as this endpoint puts it on the wire: the AWS-common
-    /// `AccessDeniedException`, in this service's own `awsJson1_0` envelope and under the
-    /// status it answers every client refusal with.
+    /// `AccessDeniedException`, named by the one shape id this crate declares for that class
+    /// ([`crate::scaffolded::ACCESS_DENIED_SHAPE_ID`], so this gate and a handler that
+    /// refuses a caller itself name one shape and state their sentence under one member), in
+    /// this service's own `awsJson1_0` envelope and under the status it answers every client
+    /// refusal with.
     fn denied_response(&self, message: &str) -> RtResponse {
         let refused = crate::scaffolded::AccessDeniedException::new(message);
         let rendered = self.protocol.serialize_error(
             &refused,
             &crate::scaffolded::ACCESS_DENIED_EXCEPTION_SCHEMA,
-            ACCESS_DENIED_CODE,
+            crate::scaffolded::ACCESS_DENIED_SHAPE_ID,
             super::wire::CLIENT_ERROR_STATUS,
         );
         match rendered {
@@ -788,7 +783,11 @@ impl<Eng> IamAuthorized<Eng> {
                     )
                     .expect("the client-error status of this service is a status"),
                     ::aws_smithy_types::body::SdkBody::from(
-                        format!("{{\"__type\":\"{ACCESS_DENIED_CODE}\"}}").as_bytes(),
+                        format!(
+                            "{{\"__type\":\"{}\"}}",
+                            crate::scaffolded::ACCESS_DENIED_SHAPE_ID
+                        )
+                        .as_bytes(),
                     ),
                 )
             }

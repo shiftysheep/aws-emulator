@@ -288,7 +288,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeRegionOutput {
             region_name: Some(region.region_name.clone()),
             status: Some(region.status.clone()),
-            added_date: Some(region.added_date),
+            added_date: Some(crate::state::reported_date(region.added_date)),
             is_primary_region: region.is_primary_region,
         })
     }

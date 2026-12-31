@@ -257,10 +257,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // wrapped material is intact and is the key it says it is.
         //
         // That walk is also what bounds this handler's work: the material a request can
-        // carry is `Tr31WrappedKeyBlock` (56..9984 characters) or
-        // `WrappedKeyCryptogram` (16..4096), so a few kilobytes at most reach a cipher
-        // and the whole import is microseconds of block cipher — which is why it runs
-        // inline rather than on the blocking pool `CreateKey` needs for the hundreds of
+        // carry is `Tr31WrappedKeyBlock` (56..9984 characters), `WrappedKeyCryptogram`
+        // (16..4096) or a `CertificateType` (1..32768), so a few kilobytes at most reach
+        // a cipher, a decoder or a signature verification, and the whole import is
+        // microseconds of block cipher or one RSA operation — which is why it runs inline
+        // rather than on the blocking pool `CreateKey` needs for the hundreds of
         // milliseconds an RSA key pair costs.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             internal("the payment cryptography key store is unavailable")
@@ -297,33 +298,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .lock()
                 .import_as2805_key_cryptogram(&import, request, now)
                 .map_err(refusal)?,
-            // The two PUBLIC KEY CERTIFICATE imports, and the three ASYMMETRIC key
-            // exchange mechanisms. Each of them needs a capability no operation of this
-            // emulator has yet: a root certificate this service trusts, against which a
-            // trusted certificate's chain is checked and which the other three name as
-            // `CertificateAuthorityPublicKeyIdentifier`, and — for TR-34 and the RSA
-            // key cryptogram — the import token and wrapping key pair
-            // `GetParametersForImport` hands out, which is itself still a scaffold. The
-            // 501 is the honest answer for material nothing here can unwrap yet: it
-            // says nobody has written these mechanisms, not that the request is bad.
-            ImportKeyMaterial::RootCertificatePublicKey(_) => {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "ImportKey for a root certificate public key",
-                ))
-            }
-            ImportKeyMaterial::TrustedCertificatePublicKey(_) => {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "ImportKey for a trusted certificate public key",
-                ))
-            }
+            // The two PUBLIC KEY CERTIFICATE imports: the trust anchor itself, and a
+            // certificate admitted under one. "You can also import a root public key
+            // certificate, used to sign other public key certificates, or a trusted
+            // public key certificate under an already established root public key
+            // certificate" (the operation's own documentation). The key that is stored
+            // is the public key the certificate publishes.
+            ImportKeyMaterial::RootCertificatePublicKey(request) => state
+                .lock()
+                .import_root_certificate_public_key(&import, request, now)
+                .map_err(refusal)?,
+            ImportKeyMaterial::TrustedCertificatePublicKey(request) => state
+                .lock()
+                .import_trusted_certificate_public_key(&import, request, now)
+                .map_err(refusal)?,
+            // RSA wrap and unwrap: the key arrives encrypted under the public half of the
+            // wrapping key certificate `GetParametersForImport` handed out, and the
+            // private half this store kept is what opens it.
+            ImportKeyMaterial::KeyCryptogram(request) => state
+                .lock()
+                .import_key_cryptogram(&import, request, now)
+                .map_err(refusal)?,
+            // The two remaining ASYMMETRIC key exchange mechanisms. Each needs a payload
+            // nothing here builds yet: the CMS envelope of a TR-34 key block, and the
+            // TR-31 key block wrapped under a key derived from an ECDH agreement. The 501
+            // is the honest answer for material nothing here can unwrap: it says nobody
+            // has written these mechanisms, not that the request is bad.
             ImportKeyMaterial::Tr34KeyBlock(_) => {
                 return Err(crate::scaffolded::Scaffolded::not_implemented(
                     "ImportKey for a TR-34 key block",
-                ))
-            }
-            ImportKeyMaterial::KeyCryptogram(_) => {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "ImportKey for an RSA key cryptogram",
                 ))
             }
             ImportKeyMaterial::DiffieHellmanTr31KeyBlock(_) => {

@@ -34,6 +34,8 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_mediapackagevod_mediapackagevod::state as vod;
+
 /// The region every case signs for; it only has to be a legal credential scope.
 const REGION: &str = "us-west-2";
 
@@ -333,6 +335,24 @@ enum AfterRefusal {
     GroupUnchanged,
 }
 
+/// The `errors` key a refusal about the member at a WIRE path is attributed to: the
+/// top-level member keeps the name it travels on the wire, and each member below it is
+/// named as the model declares it (`authorization.secretsRoleArn` ->
+/// `authorization.SecretsRoleArn`), which is how every refusal of this service names a
+/// nested member.
+fn attribute(wire_path: &str) -> String {
+    let mut segments = wire_path.split('.');
+    let head = segments.next().unwrap_or_default().to_string();
+    segments.fold(head, |path, segment| {
+        let mut characters = segment.chars();
+        let declared: String = match characters.next() {
+            Some(first) => first.to_uppercase().chain(characters).collect(),
+            None => String::new(),
+        };
+        format!("{path}.{declared}")
+    })
+}
+
 /// One member the model documents as an ARN, as a case can drive it end to end.
 struct ArnMember {
     /// The operation that carries the member, for the case label.
@@ -346,8 +366,8 @@ struct ArnMember {
     /// The request body, given [`Self::id`] and the value under test; every OTHER
     /// member it carries is well formed, so a refusal can only be about this one.
     body: fn(&str, &str) -> Value,
-    /// The member's WIRE path, which the `errors` map must be keyed by and which the
-    /// member reads back at in a projection.
+    /// The member's WIRE path, which the member reads back at in a projection and which
+    /// the `errors` key is [`attribute`] of.
     member: &'static str,
     /// The same member as the refusal's `message` spells it (snake case).
     message_member: &'static str,
@@ -667,7 +687,7 @@ async fn a_value_that_is_not_an_arn_of_the_documented_service_is_refused() {
             );
             assert_eq!(
                 answer.errors(),
-                json!({ member.member: [member.kind.phrase()] }),
+                json!({ attribute(member.member): [member.kind.phrase()] }),
                 "case {case:?}: the refusal must attribute itself to the offending member, got {}",
                 answer.errors()
             );
@@ -883,7 +903,7 @@ async fn the_arn_rule_does_not_displace_the_other_parameter_refusals() {
                 "sourceArn": GOOD_S3_OBJECT,
                 "sourceRoleArn": GOOD_IAM_ROLE,
             }),
-            json!({ "id": ["must not be empty"] }),
+            json!({ "id": [vod::NO_VALUE_PHRASE] }),
         ),
         (
             "an unresolvable packagingGroupId is still that member's violation",
@@ -961,7 +981,7 @@ async fn an_update_reads_its_arn_members_before_it_resolves_the_addressed_group(
                 json!({ "cdnIdentifierSecret": "not-an-arn", "secretsRoleArn": GOOD_IAM_ROLE }),
                 UNPROCESSABLE.1,
                 json!({
-                    "authorization.cdnIdentifierSecret":
+                    "authorization.CdnIdentifierSecret":
                         [ArnKind::SecretsManagerSecret.phrase()],
                 }),
             ),
@@ -969,7 +989,7 @@ async fn an_update_reads_its_arn_members_before_it_resolves_the_addressed_group(
                 "a junk role ARN",
                 json!({ "cdnIdentifierSecret": GOOD_SECRET, "secretsRoleArn": "" }),
                 UNPROCESSABLE.1,
-                json!({ "authorization.secretsRoleArn": [ArnKind::IamRole.phrase()] }),
+                json!({ "authorization.SecretsRoleArn": [ArnKind::IamRole.phrase()] }),
             ),
             (
                 "well-formed ARNs, so the missing group answers",

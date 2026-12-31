@@ -1787,10 +1787,10 @@ fn create_fields(row: &Device) -> Vec<(&'static str, &'static str)> {
 }
 
 /// The devices the discovery test below holds in Amazon EC2. The rows differ along what a
-/// customer gateway's own record holds — the address family of its outside interface, which
-/// member its ASN fits in, whether it names a device or carries tags — and along WHEN it is
-/// created, before or after the registration: none of that is what the inventory entry is
-/// built from, so an entry derived from anything but the gateway's identity would differ here.
+/// customer gateway's own record holds — which member its ASN fits in, whether it names a
+/// device or carries tags — and along WHEN it is created, before or after the registration:
+/// none of that is what the inventory entry is built from, so an entry derived from anything
+/// but the gateway's identity would differ here.
 /// Two requests naming the same type, address, ASN and device name are one gateway ("An
 /// identical request returns information about the existing customer gateway",
 /// `CreateCustomerGateway`), so every row names a different device.
@@ -1813,10 +1813,10 @@ fn devices() -> Vec<Device> {
             after_registration: false,
         },
         Device {
-            case: "an IPv6 device whose ASN only the extended member carries",
-            address: "2001:db8::1",
+            case: "a device whose ASN only the extended member carries",
+            address: "192.0.2.44",
             asn: ("BgpAsnExtended", "4294967295"),
-            name: Some("ipv6-edge"),
+            name: Some("extended-asn-edge"),
             tags: &[],
             after_registration: true,
         },

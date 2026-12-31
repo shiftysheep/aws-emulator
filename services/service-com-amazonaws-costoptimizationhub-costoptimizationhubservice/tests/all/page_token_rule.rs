@@ -471,7 +471,11 @@ pub(crate) fn rows(payload: &Value, items: &str) -> Vec<Value> {
 /// rows except the Region, so no two of its groupings have more than one group
 /// each. Its period and granularity cases carry the rule for that read.
 fn other_lists() -> Vec<OtherList> {
-    let (start, end) = monthly_period(2, 2);
+    // Two months ending at the present one, and the last whole month: two served
+    // periods that differ, both a margin inside the far edge of the window, which
+    // a period starting ON that edge would fall outside if the UTC month rolled
+    // over between the clock reading here and the handler's own.
+    let (start, end) = monthly_period(1, 2);
     let (recent_start, recent_end) = monthly_period(1, 1);
     let (day_start, day_end) = daily_period(5, 3);
     vec![

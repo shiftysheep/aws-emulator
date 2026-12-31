@@ -2,8 +2,9 @@
 
 //! @op CreateCluster
 //! IMPLEMENTED: resolves the requested subnets against the account's network (Amazon
-//! EC2's, through [`crate::state::resolve_requested_subnets`]), then mints a cluster in
-//! them and persists it in [`crate::state`], so `DescribeClusters`, `CreateHsm`,
+//! EC2's, through [`crate::state::resolve_requested_subnets`]), creates the cluster's
+//! security group in that same owner (`crate::state`'s `ec2_security_group`), then mints a
+//! cluster in them and persists it in [`crate::state`], so `DescribeClusters`, `CreateHsm`,
 //! `DeleteHsm` and `DeleteCluster` all read the same record. The notes below are the
 //! scaffold's, kept for the next reader.
 //!
@@ -258,32 +259,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "All subnets must be in the same virtual private cloud (VPC)" (`SubnetIds`
         // doc): the cluster reports ONE `VpcId`, so a request spanning two VPCs names no
-        // VPC the cluster could be placed in.
+        // VPC the cluster could be placed in. The doc states the RULE; the sentence
+        // CloudHSM refuses a request that breaks it with is its own, one fixed text for
+        // the class with no part of the request in it.
         let Some(vpc_id) = crate::state::common_vpc(&subnets) else {
             return Err(invalid_request(
-                "All subnets must be in the same virtual private cloud (VPC).".to_string(),
+                "All the subnets provided must be in the same VPC.".to_string(),
             ));
         };
         let vpc_id = vpc_id.to_string();
 
         let now = ::std::time::SystemTime::now();
 
+        // The cluster's identifier is minted FIRST and under its own guard, because the
+        // security group below is named after it and is created in another service: no
+        // store guard may be held across that hop.
+        let cluster_id = {
+            let mut store = state.lock();
+            store.settle(now);
+
+            // The emulator keeps every cluster in memory for the life of the process and
+            // this is the only operation that adds one, so the store needs a maximum entry
+            // count. It counts the LIVE clusters: the record a deleted cluster leaves
+            // behind stays describable in its terminal state and is bounded by its own
+            // ceiling instead.
+            if store.live_cluster_count() >= crate::state::MAX_CLUSTERS {
+                return Err(limit_exceeded(format!(
+                    "this emulator already holds the maximum of {} clusters",
+                    crate::state::MAX_CLUSTERS
+                )));
+            }
+
+            store.mint_cluster_id()
+        };
+
+        // `Cluster$SecurityGroup` is the identifier of the cluster's security group, and a
+        // security group is Amazon EC2's resource: the group is CREATED THERE, in the VPC
+        // the subnets resolved to, so the id this cluster reports names a group the owner
+        // of security groups really holds (`crate::state`'s `ec2_security_group`). A hop
+        // that could not be made mints nothing and the cluster reports no group.
+        let security_group =
+            crate::state::provision_cluster_security_group(ctx, &region, &cluster_id, &vpc_id)
+                .await;
+
         let mut store = state.lock();
-        store.settle(now);
-
-        // The emulator keeps every cluster in memory for the life of the process and this
-        // is the only operation that adds one, so the store needs a maximum entry count.
-        // It counts the LIVE clusters: the record a deleted cluster leaves behind stays
-        // describable in its terminal state and is bounded by its own ceiling instead.
-        if store.live_cluster_count() >= crate::state::MAX_CLUSTERS {
-            return Err(limit_exceeded(format!(
-                "this emulator already holds the maximum of {} clusters",
-                crate::state::MAX_CLUSTERS
-            )));
-        }
-
-        let cluster_id = store.mint_cluster_id();
-        let security_group = store.mint_security_group();
 
         let record = crate::state::ClusterRecord {
             cluster_id: cluster_id.clone(),

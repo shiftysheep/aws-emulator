@@ -11,7 +11,24 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-schemas-schemas.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.schemas#GetDiscoveredSchemaRequest")]
+// `skip_validation = ["Events"]`: the sampled events are the DATA discovery infers
+// from, and the live service infers from the sample it is given rather than measuring
+// it — a sample at the documented ten-event maximum and one past it, and an entry at
+// the documented 100000-byte maximum and one byte past it, are all inferred and
+// answered 200. So the `@length` bounds the model writes on `Events` and on its entry
+// shape are documentation of the supported sample, not a gate the request is refused
+// at, and the only refusals this operation answers are the handler's own: a sample
+// with no events at all, an entry discovery cannot read as a JSON event, and a sample
+// describing more objects than one document may name
+// (`crate::ops::get_discovered_schema`), plus the ceiling on how much sample one
+// discovery reads (`crate::state::MAX_SAMPLED_EVENT_BYTES`, checked before the first
+// event is parsed). `skip_validation` drops only this member's
+// constraint traits — `Type` is still judged by the boundary walk, and so is every
+// other member of this service.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.schemas#GetDiscoveredSchemaRequest",
+    skip_validation = ["Events"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetDiscoveredSchemaInput {
     pub events: Vec<String>,

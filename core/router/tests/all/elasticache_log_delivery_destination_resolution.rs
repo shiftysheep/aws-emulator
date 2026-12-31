@@ -476,7 +476,7 @@ fn a_log_delivery_settles_by_resolving_the_destination_it_names() {
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 for row in ROWS {
                     let case = row.case;
                     provision(&router, row).await;
@@ -529,7 +529,7 @@ fn a_re_pointed_log_delivery_settles_against_the_destination_it_now_names() {
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let case = "a delivery re-pointed between a log group that exists and one that \
                             does not";
                 let cluster = "ldr-repointed";
@@ -662,7 +662,7 @@ fn a_cache_holds_one_log_delivery_configuration_per_modelled_log_type() {
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let case = "one configuration per modelled log type";
                 let cluster = "ldr-log-types";
                 let mut request = params(&[

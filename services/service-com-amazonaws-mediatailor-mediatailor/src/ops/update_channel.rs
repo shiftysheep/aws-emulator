@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateChannel
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateChannel`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateChannel::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: replaces the updatable members of the channel named by `ChannelName`
+//! in [`crate::state`] with the ones this request carries — its outputs, its filler
+//! slate, its time-shift configuration and its audiences — and answers with the
+//! PERSISTED record, so the following read reports the updated channel. This is the
+//! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -91,6 +87,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{
+    modified_now, request_region, stored_channel_outputs, stored_channel_violation, PlaybackHosts,
+    CHANNEL_NOT_FOUND_MESSAGE,
+};
+use std::collections::HashMap;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -98,14 +99,22 @@ use super::types::*;
 // `UpdateChannelError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mediatailor-mediatailor.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `UpdateChannelError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mediatailor#UpdateChannel")]
+// This operation's modelled failures.
+//
+// The model lists no error on `UpdateChannel` itself, so `BadRequestException` —
+// the one client error this SERVICE declares ("A request contains unexpected
+// data", HTTP 400) — is widened in with `extra_errors` to refuse values the
+// stored channel cannot be built from, the same values the create path refuses. A
+// name the account holds no channel under is NOT that error: the request is well
+// formed and the resource is simply absent, which this service answers through
+// `crate::scaffolded::Scaffolded::not_found` (HTTP 404).
+#[smithy_macros::operation_error(
+    "com.amazonaws.mediatailor#UpdateChannel",
+    extra_errors = ["BadRequestException"]
+)]
 #[derive(Debug)]
 pub enum UpdateChannelErrorModeled {
+    BadRequestException(BadRequestException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -159,18 +168,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateChannel` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateChannelErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateChannel"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the router builds one
+            // `InMemoryEngine` and hands it to every operation. Without the
+            // store there is no channel to update or report, so answer the
+            // scaffold's 501 rather than a success nothing backs.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "UpdateChannel",
+            ));
+        };
+
+        let region = request_region(ctx);
+        // WHERE this channel's playback is announced is a property of the
+        // channel and the request's Region, not of the call that stored the
+        // outputs, so the updated outputs carry the URLs the create path derives
+        // for the same channel.
+        let arn = ::engine::emulator_arn(
+            "mediatailor",
+            &region,
+            &format!("channel/{}", input.channel_name),
+        );
+        let hosts = PlaybackHosts::announced(ctx, &region, &arn);
+
+        let mut store = state.lock();
+        let Some(record) = store.channels.get_mut(&input.channel_name) else {
+            return Err(crate::scaffolded::Scaffolded::not_found(
+                CHANNEL_NOT_FOUND_MESSAGE,
+            ));
+        };
+
+        // The update is held to the same rule the create is: what either one
+        // leaves behind is one stored channel. The playback mode is the stored
+        // channel's — this request carries none, and the mode is what decides
+        // whether a filler slate is required.
+        if let Some(violation) = stored_channel_violation(
+            &input.outputs,
+            input.audiences.as_ref(),
+            input.time_shift_configuration.as_ref(),
+            &record.playback_mode,
+            input.filler_slate.as_ref(),
+        ) {
+            return Err(UpdateChannelErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(violation),
+                },
+            )
+            .into());
+        }
+
+        // The update REPLACES the updatable members of the stored channel: each
+        // one is what this request carried, including a member it omits, which
+        // leaves the channel configured without it. What the channel IS — its
+        // name, its ARN, its playback mode, its tier, the instant it was created
+        // and whether it is running — is not updatable, and `LastModifiedTime`
+        // moves to the instant of this write, which is what the member says.
+        record.outputs = stored_channel_outputs(&hosts, &input.channel_name, &input.outputs);
+        record.filler_slate = input.filler_slate.clone();
+        record.time_shift_configuration = input.time_shift_configuration.clone();
+        record.audiences = input.audiences.clone().unwrap_or_default();
+        record.last_modified_time = modified_now(Some(record.last_modified_time));
+
+        let updated = record.clone();
+        let tags: HashMap<String, String> = store.tags_of(&updated.arn);
+
+        Ok(updated.update_output(tags))
     }
 }

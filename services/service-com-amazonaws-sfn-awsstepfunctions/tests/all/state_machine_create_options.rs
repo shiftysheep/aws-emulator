@@ -587,7 +587,7 @@ async fn publish_mints_version_one_and_a_describe_reads_it_back() {
             "a published machine whose definition uses a state this emulator cannot run",
             json!({
                 "name": "published-task",
-                "definition": r#"{"StartAt":"Work","States":{"Work":{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","End":true}}}"#,
+                "definition": r#"{"StartAt":"Work","States":{"Work":{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"f"},"End":true}}}"#,
                 "publish": true,
             }),
         ),

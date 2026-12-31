@@ -333,6 +333,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // This service's own regional endpoint name at the key's Region, which the call
                 // resolves: a memory's key may live in another Region than the request.
                 grantee_service_principal: None,
+                // Exactly what wrapping and unwrapping the memory's data needs.
+                operations: &crate::state::memory_encryption_key::GRANT_OPERATIONS,
             },
         )
         .await

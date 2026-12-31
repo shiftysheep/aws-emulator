@@ -7,8 +7,10 @@
 //! health-check port — `HealthCheckPort` when it names one, and the port the target
 //! receives traffic on when it names `traffic-port` or nothing — so a registration whose
 //! workload declares the ports it listens on is reported `healthy` only while that port is
-//! one of them, and settles on `unhealthy` with the reason its check failed for, and a
-//! description, when it is not — the EMPTY set included, which is a workload whose scheduler
+//! one of them, and settles on `unhealthy` with the reason its check failed for — the
+//! connection the workload REFUSED on a port it holds no server on, which the model words as
+//! the load balancer receiving "an error while establishing a connection to the target" — and a
+//! description, when it is not: the EMPTY set included, which is a workload whose scheduler
 //! holds its servers and states it is listening on no port at all. On the way to either verdict
 //! the registration is `initial`,
 //! so one whose checks are failing is never reported healthy. A registration nothing
@@ -58,6 +60,13 @@ const VPC: &str = "vpc-0c0un70000000003";
 /// `containerPort` form of a workload reached at its own interface.
 const ADDRESS: &str = "10.80.1.10";
 const TRAFFIC_PORT: i32 = 80;
+
+/// The `TargetHealth$Reason` a check the workload REFUSED is reported under: a port of
+/// something that is up, holding no server, answers the connection with an error rather than
+/// leaving it without an answer — "`Target.FailedHealthChecks` - The load balancer received an
+/// error while establishing a connection to the target or the target response was malformed"
+/// (`smithy_query(query="doc",shape="TargetHealth",member="Reason")`).
+const REFUSED_REASON: &str = "Target.FailedHealthChecks";
 
 /// One row: how the group's health check is pointed, what the workload declares it listens
 /// on, and the verdict that implies.
@@ -116,7 +125,7 @@ const ROWS: [Row; 9] = [
         health_check_port: Some("8888"),
         serves: Some(&[(80, 80)]),
         state: "unhealthy",
-        reason: "Target.Timeout",
+        reason: REFUSED_REASON,
         reported_port: "8888",
     },
     Row {
@@ -125,7 +134,7 @@ const ROWS: [Row; 9] = [
         health_check_port: Some("81"),
         serves: Some(&[(80, 80)]),
         state: "unhealthy",
-        reason: "Target.Timeout",
+        reason: REFUSED_REASON,
         reported_port: "81",
     },
     Row {
@@ -153,7 +162,7 @@ const ROWS: [Row; 9] = [
         health_check_port: None,
         serves: Some(&[]),
         state: "unhealthy",
-        reason: "Target.Timeout",
+        reason: REFUSED_REASON,
         reported_port: "80",
     },
     Row {

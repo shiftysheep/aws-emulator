@@ -65,8 +65,9 @@ const MAX_ARN_LENGTH: usize = 256;
 /// The modelled `@pattern` on `Arn`, as the model spells it.
 const ARN_PATTERN: &str = r"^arn:([a-z\d-]+):personalize:.*:.*:.+$";
 
-/// That same expression without the anchors this service's clause drops.
-const ARN_PATTERN_UNANCHORED: &str = r"arn:([a-z\d-]+):personalize:.*:.*:.+";
+/// That same expression as this service's clause quotes it — less only the `$` that closes
+/// it.
+const ARN_PATTERN_QUOTED: &str = r"^arn:([a-z\d-]+):personalize:.*:.*:.+";
 
 /// An emulator whose registry holds one resource of every kind, so the only thing a row
 /// leaves unusable is the member it is varying.
@@ -109,7 +110,7 @@ fn seeded() -> Emulator {
 fn pattern_clause(member: &str) -> String {
     format!(
         "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
-         Member must satisfy regular expression pattern: {ARN_PATTERN_UNANCHORED}"
+         Member must satisfy regular expression pattern: {ARN_PATTERN_QUOTED}"
     )
 }
 
@@ -265,9 +266,9 @@ async fn a_value_the_length_bound_admits_and_the_pattern_refuses_names_the_membe
 {
     assert_eq!(
         ARN_PATTERN,
-        format!("^{ARN_PATTERN_UNANCHORED}$"),
-        "the unanchored expression must be the modelled pattern minus its anchors, got \
-         {ARN_PATTERN_UNANCHORED:?} against {ARN_PATTERN:?}"
+        format!("{ARN_PATTERN_QUOTED}$"),
+        "the quoted expression must be the modelled pattern less its closing anchor, got \
+         {ARN_PATTERN_QUOTED:?} against {ARN_PATTERN:?}"
     );
     let emulator = seeded();
 

@@ -20,6 +20,13 @@
 //! refuses its own listener leaves a client unable to tell the two apart, so nothing it then
 //! concludes about the network holds.
 //!
+//! A connection to a port of ANOTHER machine of the same account is the same question asked of
+//! one more decider: the network between the two machines, which either carries the packets to
+//! that machine — where the port decides it exactly as above — or does not, in which case
+//! nothing comes back at all and only the program's own wait ends the attempt. The component
+//! that owns the machines is the one that knows both, so it answers the whole of it
+//! ([`MachineReach`]) and the component running the program reports what it answered.
+//!
 //! # What is here
 //!
 //! The seam between the two halves of that, which sit in different crates: the component that
@@ -70,6 +77,31 @@ pub struct MachineHttpRequest {
 /// server).
 pub type MachineHttpAnswer = AddressAnswer;
 
+/// What a connection a program of a guest opens to `host`:`port` MEETS, as the component that
+/// owns that program's machine answers it.
+///
+/// The three outcomes a client can tell apart from inside the machine, and they are a different
+/// diagnosis each: a server answered, the machine answered that nothing is listening there, or
+/// nothing answered at all. A program that cannot tell the last two apart cannot tell a closed
+/// port from a filter that is dropping its packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineReach {
+    /// A server is listening there, and everything between the program and it admitted the
+    /// packets: the connection is accepted, and the request written on it is answered
+    /// ([`MachineListeners::answered`]).
+    Listening,
+    /// The packets reached the machine and nothing is listening on that port, so the machine
+    /// itself refuses the connection — the one thing a host says for a port that is closed.
+    Refused,
+    /// Something between the two DROPPED the packets — a filter that admits none of them, or a
+    /// network that carries nothing toward that address — so no reply comes back at all and
+    /// only the program's own wait ends the attempt.
+    Dropped,
+    /// Not an address this seam decides anything about, which leaves the attempt to whatever
+    /// else the component running the program can reach.
+    Elsewhere,
+}
+
 /// What the MACHINE a program runs inside is listening with, as the component that owns that
 /// machine answers it.
 ///
@@ -77,13 +109,27 @@ pub type MachineHttpAnswer = AddressAnswer;
 /// machine holds at the instant it asks: a server a command started is there for the next
 /// connection, and one that was stopped is not.
 pub trait MachineListeners: ::std::fmt::Debug + Send + Sync + 'static {
-    /// Whether a server of THIS machine is listening at `host`:`port` — `host` as the program
-    /// wrote it.
+    /// Whether a server a connection to `host`:`port` reaches is listening there — `host` as the
+    /// program wrote it.
     ///
-    /// `false` for an address that is not this machine's at all, which is a destination this
-    /// seam decides nothing about: a connection to it is carried by the network the program's
-    /// machine stands in, and answered there.
+    /// `false` for an address that is not one this seam decides about, and for one it decides
+    /// nothing is listening at: the two are told apart by [`Self::reach`].
     fn listening(&self, host: &str, port: u16) -> bool;
+
+    /// What a connection to `host`:`port` from the program's own machine MEETS
+    /// ([`MachineReach`]).
+    ///
+    /// Defaults to the two outcomes [`Self::listening`] alone can state, so a component that
+    /// answers only for the ports of the program's own machine keeps saying exactly what it said
+    /// before: a server that is listening there, and otherwise an address this seam decides
+    /// nothing about.
+    fn reach(&self, host: &str, port: u16) -> MachineReach {
+        if self.listening(host, port) {
+            MachineReach::Listening
+        } else {
+            MachineReach::Elsewhere
+        }
+    }
 
     /// What the server listening at `host`:`port` answers `request` with, out of what the
     /// machine holds now.
@@ -100,8 +146,8 @@ pub trait MachineListeners: ::std::fmt::Debug + Send + Sync + 'static {
     ) -> Option<MachineHttpAnswer>;
 }
 
-/// Carry ONE connection a program opened to `host`:`port` of its own machine: read the requests
-/// written on it and answer each from the server `listeners` holds for that address.
+/// Carry ONE connection a program opened to `host`:`port`: read the requests written on it and
+/// answer each from the server `listeners` holds for that address.
 ///
 /// The framing is the maintained HTTP server's ([`::hyper`]), the same one this workspace serves
 /// its other in-process endpoints with, so a request the program wrote by hand is read exactly as

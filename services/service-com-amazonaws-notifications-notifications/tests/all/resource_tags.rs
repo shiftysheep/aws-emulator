@@ -364,8 +364,10 @@ async fn a_tag_write_reaches_only_the_arn_it_names() {
 }
 
 /// RULE: an arn no configuration is stored under has no tag set, so both tag
-/// operations answer `ResourceNotFoundException` (404) for it — whatever the
-/// arn's own shape, and including an arn whose configuration was deleted.
+/// operations answer the shared resource-tagging plane's `NotFoundException`
+/// (404) for it — whatever the arn's own shape, and including an arn whose
+/// configuration was deleted. See `tests/all/not_found_messages.rs` for the whole
+/// sentence that plane states.
 #[tokio::test]
 async fn the_tag_operations_report_an_unknown_arn_as_not_found() {
     let emulator = Emulator::new();
@@ -411,8 +413,9 @@ async fn the_tag_operations_report_an_unknown_arn_as_not_found() {
             );
             assert_eq!(
                 error_code(&response),
-                "ResourceNotFoundException",
-                "case {operation} {arn:?}: the 404 is a ResourceNotFoundException, got {response:?}"
+                "NotFoundException",
+                "case {operation} {arn:?}: the 404 is the tagging plane's NotFoundException, \
+                 got {response:?}"
             );
         }
     }

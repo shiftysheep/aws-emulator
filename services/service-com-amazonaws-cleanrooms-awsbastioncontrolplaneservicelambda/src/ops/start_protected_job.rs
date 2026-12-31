@@ -11,8 +11,10 @@
 //! `CAN_RUN_JOB` ability the collaboration granted it, and the analysis template
 //! `jobParameters.analysisTemplateArn` names must be one of that collaboration's templates
 //! (`crate::state::CleanRoomsState::analysis_template_at_arn_in_collaboration`) — a job cannot
-//! be started against an analysis the collaboration does not hold. The collaboration must also
-//! have somebody to charge the job
+//! be started against an analysis the collaboration does not hold. A job is refused, too, when a
+//! configured table that analysis references carries a CUSTOM analysis-rule control only a QUERY
+//! can honour (`crate::state::protected_job_referenced_control_refusal`). The collaboration must
+//! also have somebody to charge the job
 //! compute to (`crate::state::job_compute_payer_candidates`), because nothing makes a payer of
 //! an account the creator did not configure as one. The members the SERVICE decides are derived
 //! from state too — where the results go falls back to the membership's stored default for a job
@@ -276,10 +278,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // collaboration-scoped read of a template resolves one
         // (`CleanRoomsState::analysis_template_at_arn_in_collaboration`).
         let template_arn = input.job_parameters.analysis_template_arn.clone();
-        if store
+        let Some(template) = store
             .analysis_template_at_arn_in_collaboration(&record.id, &template_arn)
-            .is_none()
-        {
+            .cloned()
+        else {
             return Err(StartProtectedJobErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: st::analysis_template_not_found_in_collaboration_message(
@@ -288,6 +290,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                     resource_id: st::analysis_template_id_of_arn(&template_arn).to_string(),
                     resource_type: st::RESOURCE_TYPE_ANALYSIS_TEMPLATE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // A control a custom analysis rule states about a QUERY cannot be honoured by the
+        // PySpark program a job runs — the columns its output may not show, the thresholds
+        // its output groups must satisfy, how it may compare columns — so a job whose
+        // analysis references a configured table whose stored rule carries one is refused
+        // here, before any job state is written
+        // (`crate::state::protected_job_referenced_control_refusal`).
+        if let Some(message) =
+            store.protected_job_referenced_control_refusal(&membership.id, &template)
+        {
+            return Err(StartProtectedJobErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                    // What refuses the start is the CONFIGURATION of the tables the
+                    // analysis references, not a member of this request, so the reason is
+                    // the configuration one out of the model's catalog and no field is
+                    // named.
+                    reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                    field_list: None,
                 },
             )
             .into());

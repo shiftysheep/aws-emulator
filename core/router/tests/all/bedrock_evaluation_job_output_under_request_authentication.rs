@@ -11,7 +11,8 @@
 //! request is, so a job reported in a terminal status on an AUTHENTICATING router has its
 //! results under its output prefix, as it does on one that verifies nothing.
 //!
-//! That is the half the sibling suites cannot pin: `all/bedrock_evaluation_job_*.rs` drive a
+//! That is the half the sibling suites cannot pin: the service crate's own
+//! `bedrock_evaluation_job_*.rs` suites drive a
 //! router with verification OFF, where a hop whose signature the object store would refuse
 //! still stores its object. Here the whole flow — `CreateBucket`, the service role, the
 //! submission, the lifecycle read and the listing of the output — is signed the way an SDK
@@ -28,7 +29,6 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::bedrock_evaluation_job_saves_its_results_in_s3::scored_records_key;
 use crate::cloudfront_key_value_store_handshake::segment as form_encode;
 
 /// The Region every call here is signed for and addressed in.
@@ -67,6 +67,31 @@ const POLL_STEP: Duration = Duration::from_millis(100);
 
 /// The XML namespace a `CreateBucketConfiguration` carries.
 const S3_XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
+
+/// The suffix the scored-records object of one model, task type and dataset carries: its name
+/// is a per-run id of the file followed by this, which is what a client globbing for a
+/// finished job's scored records selects it by.
+const SCORED_RECORDS_SUFFIX: &str = "_output.jsonl";
+
+/// The scored-records object saved in `folder`, out of the keys a listing reported: the one
+/// key under that folder whose name ends in [`SCORED_RECORDS_SUFFIX`], or `None` when the job
+/// saved nothing there.
+///
+/// Stated here because the sibling suites that read the same layout need no router of their
+/// own and have moved into the service's own crate
+/// (`services/service-com-amazonaws-bedrock-amazonbedrockcontrolplaneservice/tests/all/bedrock_evaluation_job_saves_its_results_in_s3.rs`),
+/// while this one drives the ASSEMBLED router and so stays in this target.
+fn scored_records_key(keys: &[String], folder: &str) -> Option<String> {
+    let mut found: Vec<&String> = keys
+        .iter()
+        .filter(|key| key.starts_with(folder) && key.ends_with(SCORED_RECORDS_SUFFIX))
+        .collect();
+    assert!(
+        found.len() <= 1,
+        "one scored-records object per model, task type and dataset: {folder:?} holds {found:?}"
+    );
+    found.pop().cloned()
+}
 
 /// The emulator as it is ASSEMBLED, on one engine, with request authentication ON: the
 /// control plane's in-process calls into Amazon S3, IAM and the inference plane are dispatched

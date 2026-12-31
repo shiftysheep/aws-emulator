@@ -246,8 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at all — is refused rather than stored as a role nothing holds.
         for route_table_id in named_route_tables.into_iter().flatten() {
             let belongs = store
-                .transit_gateway_route_tables
-                .get(route_table_id)
+                .transit_gateway_route_table_in_service(route_table_id)
                 .is_some_and(|route_table| {
                     route_table.transit_gateway_id.as_deref()
                         == Some(modification.transit_gateway_id.as_str())
@@ -300,9 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .transit_gateway_default_route_table
             .get(&modification.transit_gateway_id)
             .is_some_and(|route_table_id| {
-                store
-                    .transit_gateway_route_tables
-                    .contains_key(route_table_id)
+                store.holds_transit_gateway_route_table_in_service(route_table_id)
             });
         if state::needs_default_transit_gateway_route_table(applied.options.as_ref())
             && !holds_a_default_route_table

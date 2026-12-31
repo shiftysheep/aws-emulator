@@ -192,27 +192,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The account this call acts on. An absent `AccountId` is the standalone
+        // call on the caller's own account; a PRESENT one names a member account
+        // of the caller's organization, which the caller's own account is not —
+        // so naming it is the modelled authorization refusal. That decision is
+        // taken WHOLE and FIRST, before this handler decides anything of its own
+        // about another input member, so a request that is both an
+        // account-target refusal and carries a contact type this service would
+        // refuse answers the authorization refusal — and before anything is
+        // written. Its own refusal stands between the two halves of the
+        // account-target composition, so the halves are called in order
+        // (`state::target_account_id`, then
+        // `state::ComAmazonawsAccountAccountState::creatable_account_mut`)
+        // rather than as `target_account_or_create`: the rule, and its two
+        // refusals, are the same ones.
+        let account_id = crate::state::target_account_id(input.account_id.as_deref())
+            .map_err(PutAlternateContactErrorModeled::AccessDeniedException)?;
+
         // Every modelled constraint on this input (the four required contact
         // members with their lengths and patterns, `AccountId`'s `^\d{12}$`) was
         // already refused at the boundary; what the model cannot express is that
         // `AlternateContactType` must name a type this service stores, which is
         // the ONE statement of that rule
         // (`state::alternate_contact_type_target`), shared with
-        // `GetAlternateContact` and `DeleteAlternateContact`.
+        // `GetAlternateContact` and `DeleteAlternateContact` and decided, like
+        // theirs, after the account target and before the store is touched, so a
+        // refused put creates nothing and writes nothing.
         let contact_type =
             crate::state::alternate_contact_type_target(&input.alternate_contact_type)
                 .map_err(PutAlternateContactErrorModeled::ValidationException)?;
 
-        // The account this call acts on, resolved by the ONE composition of the
-        // account-target rule for a write that brings the record into existence
-        // on first touch
-        // (`state::ComAmazonawsAccountAccountState::target_account_or_create`):
-        // an absent `AccountId` is the standalone call on the caller's own
-        // account; a PRESENT one names a member account of the caller's
-        // organization, which the caller's own account is not — so naming it is
-        // the modelled authorization refusal, decided before anything is
-        // written. The record is built first so nothing but that decision
-        // stands between the lock and the write.
+        // The record is built before the lock, so nothing but the creating half
+        // of the account-target rule stands between the lock and the write.
         //
         // The address is stored as the MAILBOX it names: `EmailAddress`'s own
         // modelled expression wraps the address in optional whitespace, which
@@ -232,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
         let account = store
-            .target_account_or_create(input.account_id.as_deref(), now)
+            .creatable_account_mut(&account_id, now)
             .map_err(PutAlternateContactErrorModeled::AccessDeniedException)?;
         // Keyed by the contact type, so this is an upsert: the operation is
         // `@idempotent` and an account holds at most one contact of each type.

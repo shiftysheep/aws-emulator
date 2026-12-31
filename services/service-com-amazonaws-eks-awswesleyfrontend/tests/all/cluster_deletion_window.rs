@@ -29,7 +29,10 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{minimal_request, REGION};
-use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, error_code, hold_cluster_deletion,
+    not_yet_due, read_until, Answer,
+};
 
 /// Another Region a request may be signed for, so a row can show the rule holding
 /// wherever the cluster lives: the Region is read from the request's own credential
@@ -137,7 +140,7 @@ async fn an_accepted_delete_reports_deleting_and_holds_the_name_until_the_deleti
             tagged,
         } = row;
         // ONE router per row, so the listing assertions name exactly this cluster.
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let body = {
             let mut request = minimal_request(name);
             if tagged {
@@ -180,6 +183,10 @@ async fn an_accepted_delete_reports_deleting_and_holds_the_name_until_the_deleti
             "case {case:?}: the accepted delete reports {STATUS_DELETING}, got {:?}",
             deleted.cluster()["status"]
         );
+        // The deletion is HELD where the delete left it, so the window it runs in is
+        // DRIVEN rather than raced: every owed move of this service falls due inside the
+        // gap before the accepting caller's next request ([`hold_cluster_deletion`]).
+        hold_cluster_deletion(&engine, region, name, not_yet_due());
         for member in ["arn", "name", "createdAt"] {
             assert_eq!(
                 deleted.cluster()[member],
@@ -215,8 +222,15 @@ async fn an_accepted_delete_reports_deleting_and_holds_the_name_until_the_deleti
 
         // ONCE THE CLOCK HAS FINISHED THE DELETION the read is the 404 this API states
         // for a cluster it does not hold, the listing has dropped it, a delete is a
-        // not-found and the name is free again. The finish is looked for rather than
-        // waited out ([`crate::wire::read_until`]).
+        // not-found and the name is free again. The clock is driven past the instant the
+        // removal was owed at and the finish is looked for rather than waited out
+        // ([`crate::wire::read_until`]).
+        hold_cluster_deletion(
+            &engine,
+            region,
+            name,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(1),
+        );
         let gone = read_until(
             case,
             "the accepted deletion to finish",
@@ -312,7 +326,7 @@ async fn the_listing_follows_the_deletion_with_no_read_in_between() {
 /// `ACTIVE` cluster the create was owed.
 #[tokio::test]
 async fn a_caller_acting_straight_after_the_delete_still_finds_the_deletion_running() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let name = "window-immediate";
     let created = create_cluster(&router, REGION, &minimal_request(name)).await;
     assert_eq!(created.status, 200, "setup: {created:?}");
@@ -333,9 +347,11 @@ async fn a_caller_acting_straight_after_the_delete_still_finds_the_deletion_runn
         "the accepted delete reports {STATUS_DELETING}, got {deleted:?}"
     );
 
-    // Every mutation sent straight after it is answered against the deletion that is
-    // running, never against an absent cluster and never against the `ACTIVE`
-    // cluster the create was owed.
+    // Every mutation sent while the clock still owes the removal is answered against the
+    // deletion that is running, never against an absent cluster and never against the
+    // `ACTIVE` cluster the create was owed. The window is DRIVEN
+    // ([`hold_cluster_deletion`]), never raced.
+    hold_cluster_deletion(&engine, REGION, name, not_yet_due());
     for attempt in 1..=3 {
         let again = delete_cluster(&router, REGION, name).await;
         assert_eq!(
@@ -352,8 +368,15 @@ async fn a_caller_acting_straight_after_the_delete_still_finds_the_deletion_runn
         );
     }
 
-    // And once the deletion has finished the name holds nothing: looked at again
-    // rather than waited for ([`crate::wire::read_until`]).
+    // And once the deletion has finished the name holds nothing: the clock is driven
+    // past the instant the removal was owed at and the finish is looked at again
+    // ([`crate::wire::read_until`]).
+    hold_cluster_deletion(
+        &engine,
+        REGION,
+        name,
+        std::time::SystemTime::now() - std::time::Duration::from_secs(1),
+    );
     let gone = read_until(
         "the deletion finishes",
         "the deleted cluster became absent",

@@ -7,15 +7,15 @@
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
 //! a signed AWS SDK request observes.
 //!
-//! The rule under test: WHICH of the two sentences a refusal carries follows the ROUTE the
-//! call took, under the error this service models for a resource it does not
+//! The rule under test: WHICH of the two sentences a refusal carries follows the RESOURCE it
+//! reports missing, under the error this service models for a resource it does not
 //! hold (`ResourceNotFoundException`, HTTP 404; the model defines the shape and no message text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). A CONFIGURATION's own
-//! read — taking one ARN and resolving nothing else — and the infrastructure family's own delete
-//! report
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). The INFRASTRUCTURE
+//! configuration's own read — taking one ARN and resolving nothing else — and that family's own
+//! delete report
 //! the ARN they could not resolve, quoted and by
 //! itself: "The resource ARN '<arn>' was not found.", while every other lookup — a distribution
-//! configuration's update or
+//! configuration on every route that resolves one, its own read beside its update and its
 //! delete, an update of an
 //! infrastructure configuration, a tagging write, a reference a create resolves, and the reads
 //! of the versioned families — is reported in the kind-naming sentence "The following required
@@ -42,7 +42,7 @@ const OTHER_REGION: &str = "eu-west-1";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The sentence a CONFIGURATION's own read carries, and the INFRASTRUCTURE configuration's own
+/// The sentence the INFRASTRUCTURE configuration's own read carries, and that family's own
 /// delete with it, for an ARN
 /// they cannot resolve; spelled out here rather
 /// than taken from the crate so a reworded refusal fails.
@@ -55,8 +55,8 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence the DISTRIBUTION configuration's own read carries: the ARN it was asked for,
-/// quoted by itself, as the sibling family's own read reports one.
+/// The sentence the DISTRIBUTION configuration's own read carries: the ARN alone, as its
+/// sibling family's read reports one.
 fn distribution_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }

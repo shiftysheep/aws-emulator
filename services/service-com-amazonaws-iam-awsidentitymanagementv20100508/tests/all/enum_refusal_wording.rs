@@ -37,21 +37,28 @@ struct EnumCase {
 }
 
 /// The admissible set of a managed-policy listing's `Scope` (`iam#policyScopeType`), of the
-/// account's global-endpoint token version (`iam#globalEndpointTokenVersion`), and of the
-/// status of a credential the account holds (`iam#statusType`), in the order this service
-/// states each.
+/// account's global-endpoint token version (`iam#globalEndpointTokenVersion`), of the
+/// status of a credential the account holds (`iam#statusType`) and of the entity kind an
+/// attachment listing is narrowed to (`iam#EntityType`), in the order this service states each.
 ///
 /// These are the enums of this service whose published order is not the order the model
-/// declares the values in (`All, AWS, Local`, `v1Token, v2Token` and `Active, Inactive,
-/// Expired` respectively); the renderer's order is replaced by them in
-/// `src/service/refusal_clauses.rs`.
+/// declares the values in (`All, AWS, Local`, `v1Token, v2Token`, `Active, Inactive,
+/// Expired` and `User, Role, Group, LocalManagedPolicy, AWSManagedPolicy` respectively); the
+/// renderer's order is replaced by them in `src/service/refusal_clauses.rs`.
 const POLICY_SCOPE: &[&str] = &["All", "Local", "AWS"];
 const GLOBAL_ENDPOINT_TOKEN_VERSION: &[&str] = &["v2Token", "v1Token"];
 pub(crate) const CREDENTIAL_STATUS: &[&str] = &["Expired", "Active", "Inactive"];
+const ENTITY_TYPE: &[&str] = &[
+    "LocalManagedPolicy",
+    "User",
+    "AWSManagedPolicy",
+    "Role",
+    "Group",
+];
 
 /// The admissible sets of the other enums under test, each in the model's declaration
 /// order (`smithy_query(query="shape",
-/// shape="PolicyUsageType,assignmentStatusType,EntityType,encodingType")`),
+/// shape="PolicyUsageType,assignmentStatusType,encodingType")`),
 /// which is the order the clause states when this service publishes no order of its own.
 ///
 /// The model order is asserted here DELIBERATELY: the service's refusal states a set in
@@ -61,7 +68,6 @@ pub(crate) const CREDENTIAL_STATUS: &[&str] = &["Expired", "Active", "Inactive"]
 /// table, from a guess about what AWS would print.
 const POLICY_USAGE: &[&str] = &["PermissionsPolicy", "PermissionsBoundary"];
 const ASSIGNMENT_STATUS: &[&str] = &["Assigned", "Unassigned", "Any"];
-const ENTITY_TYPE: &[&str] = &["User", "Role", "Group", "LocalManagedPolicy", "AWSManagedPolicy"];
 pub(crate) const KEY_ENCODING: &[&str] = &["SSH", "PEM"];
 
 /// A signing-certificate id the request's own member constraints admit (`certificateIdType`,

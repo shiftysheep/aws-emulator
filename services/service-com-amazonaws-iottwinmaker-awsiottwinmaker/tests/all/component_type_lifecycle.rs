@@ -25,7 +25,7 @@ use service_com_amazonaws_iottwinmaker_awsiottwinmaker::state::{
     TABULAR_GROUP_TYPE,
 };
 
-use crate::harness::{component_type_arn, Emulator, Resp};
+use crate::harness::{component_type_arn, Emulator, Resp, ACCOUNT, REGION};
 
 /// Block until the `CREATING` -> `ACTIVE` transition a create owes has fallen
 /// due.
@@ -785,6 +785,108 @@ async fn a_component_type_request_the_service_cannot_serve_is_refused() {
         "case \"no dataType, with a parent that declares it\": the definition may refine an \
          inherited one, got {accepted:?}"
     );
+}
+
+/// RULE: every operation that reports a component type reports it under one
+/// ARN, whose resource-type segment is spelled the hyphenated lowercase way the
+/// component type's own HTTP URI spells it
+/// (`/workspaces/{workspaceId}/component-types/{componentTypeId}`, from
+/// `smithy_query(query="operation", operation="GetComponentType")`) — not the
+/// camelCase API token — and that ARN is the identity the tagging plane
+/// addresses the component type by.
+///
+/// The rows differ along the shape of the id, because the id is the only part
+/// of the resource path the request supplies.
+#[tokio::test]
+async fn a_component_type_arn_spells_its_resource_type_as_its_uri_does() {
+    let emulator = Emulator::new();
+    assert_eq!(
+        emulator.create_workspace("ctArnWorkspace").await.status,
+        200,
+        "the workspace the cases are created in must exist"
+    );
+
+    for component_type_id in [
+        "plain",
+        "com.example.sensor",
+        "com.example:sensor-2",
+        "hyphen-ated_1",
+    ] {
+        // Written out here rather than taken from the harness helper, so the
+        // expectation pins the spelling itself.
+        let expected = format!(
+            "arn:aws:iottwinmaker:{REGION}:{ACCOUNT}:workspace/ctArnWorkspace/component-type/\
+             {component_type_id}"
+        );
+
+        let created = emulator
+            .create_component_type("ctArnWorkspace", component_type_id, json!({}))
+            .await;
+        assert_eq!(
+            created.member("arn").as_str(),
+            Some(expected.as_str()),
+            "case {component_type_id:?}: CreateComponentType must mint {expected:?}, got {created:?}"
+        );
+
+        let read = emulator
+            .get_component_type("ctArnWorkspace", component_type_id)
+            .await;
+        assert_eq!(
+            read.member("arn").as_str(),
+            Some(expected.as_str()),
+            "case {component_type_id:?}: GetComponentType must report {expected:?}, got {read:?}"
+        );
+
+        let updated = emulator
+            .update_component_type(
+                "ctArnWorkspace",
+                component_type_id,
+                json!({"description": "renamed"}),
+            )
+            .await;
+        assert_eq!(
+            updated.member("arn").as_str(),
+            Some(expected.as_str()),
+            "case {component_type_id:?}: UpdateComponentType must report {expected:?}, \
+             got {updated:?}"
+        );
+
+        let listed = emulator
+            .list_component_types("ctArnWorkspace", json!({}))
+            .await;
+        let summary_arn = listed
+            .member("componentTypeSummaries")
+            .as_array()
+            .and_then(|summaries| {
+                summaries
+                    .iter()
+                    .find(|summary| summary["componentTypeId"].as_str() == Some(component_type_id))
+                    .map(|summary| summary["arn"].clone())
+            });
+        assert_eq!(
+            summary_arn.as_ref().and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {component_type_id:?}: ListComponentTypes must report {expected:?}, \
+             got {listed:?}"
+        );
+
+        // The ARN as minted is what the tagging plane resolves to this very
+        // component type, so a client that stores it can feed it back.
+        let tagged = emulator
+            .tag_resource(&expected, json!({"team": "plant"}))
+            .await;
+        assert_eq!(
+            tagged.status, 200,
+            "case {component_type_id:?}: the minted ARN must name a taggable resource, \
+             got {tagged:?}"
+        );
+        let tags = emulator.list_tags_for_resource(&expected, json!({})).await;
+        assert_eq!(
+            tags.member("tags")["team"].as_str(),
+            Some("plant"),
+            "case {component_type_id:?}: the tag must read back under the minted ARN, got {tags:?}"
+        );
+    }
 }
 
 /// RULE: a component type is part of its workspace's contents — the workspace

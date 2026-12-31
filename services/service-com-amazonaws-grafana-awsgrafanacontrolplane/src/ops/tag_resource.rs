@@ -97,9 +97,11 @@ pub enum TagResourceErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::tag_resource::TagResourceError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type TagResourceError = crate::scaffolded::Scaffolded<TagResourceErrorModeled>;
+/// (`crate::ops::tag_resource::TagResourceError`). This is a TAG-PLANE endpoint, so the
+/// channel is the shared [`crate::state::TaggingError`]: the scaffold wrapper (this
+/// operation's modelled errors, and the refusals that wrapper words) plus the tag plane's
+/// own not-found refusal, which this model declares on no shape.
+pub type TagResourceError = crate::state::TaggingError<TagResourceErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -107,7 +109,7 @@ pub type TagResourceError = crate::scaffolded::Scaffolded<TagResourceErrorModele
 /// this operation is implemented.
 impl From<TagResourceErrorModeled> for TagResourceError {
     fn from(modeled: TagResourceErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -155,12 +157,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reading anything, so a caller whose identity-based policies do not allow this
         // action is refused without being told anything about the resource it named, and
         // nothing is written. The resource is the ARN the request CARRIED, which is what
-        // IAM judges a tagging call against.
-        crate::service::authorization::authorize(
+        // IAM judges a tagging call against, and the TAGS it passes travel with the
+        // decision: they fill the global tag families, so a grant conditioned on
+        // `aws:RequestTag/<key>` or `aws:TagKeys` is decided here exactly as IAM decides it.
+        crate::service::authorization::authorize_with_tags(
             &*self.engine,
             ctx,
             Self::NAME,
             &input.resource_arn,
+            &input
+                .tags
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Vec<_>>(),
         )
         .map_err(TagResourceErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -171,12 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "Currently, the only resource that can be tagged is workspaces", so an ARN
-        // naming anything else names nothing this service can tag.
+        // naming anything else names nothing this service can tag — which the tag plane
+        // refuses in its own bad-request class, telling a value it could not read as an ARN
+        // apart from one it read that names no resource of this service (see
+        // `crate::state::tagging_refusal`).
         let Some(id) = crate::state::workspace_id_in_arn(&input.resource_arn) else {
-            return Err(TagResourceErrorModeled::ValidationException(
-                crate::state::not_a_workspace_arn(&input.resource_arn),
-            )
-            .into());
+            return Err(if crate::state::reads_as_an_arn(&input.resource_arn) {
+                TagResourceError::invalid_resource_arn()
+            } else {
+                TagResourceError::malformed_resource_arn()
+            });
         };
 
         // The request-boundary validator refuses a modelled constraint on a member,
@@ -196,11 +209,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // The tag plane answers an ARN it READ and resolved to no resource in its own
+        // not-found class, which this model declares on no shape: the code a client
+        // branches on is the plane's, and the sentence names neither the id nor the account
+        // (see `crate::state::tagging_refusal`).
         let Some(workspace) = store.settled_mut(id, now) else {
-            return Err(TagResourceErrorModeled::ResourceNotFoundException(
-                crate::state::workspace_not_found(id),
-            )
-            .into());
+            return Err(TagResourceError::not_found());
         };
 
         // Merge into a copy first, so a request that would take the workspace past the

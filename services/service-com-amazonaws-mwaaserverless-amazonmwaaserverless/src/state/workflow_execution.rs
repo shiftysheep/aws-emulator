@@ -18,6 +18,11 @@
 //! [`crate::state::WorkflowRun::settle`] materialises each level as the clock makes it
 //! due.
 //!
+//! What a task's declared command READS is not frozen with it: the environment the run
+//! executes with is resolved per run ([`super::airflow_variables`]), so a task's command
+//! carries the values its Apache Airflow variables have for THIS run and the environment
+//! the version configured.
+//!
 //! ## What the plan decides
 //!
 //! * A graph that can be ordered runs: every task declared in it gets one task instance,
@@ -70,6 +75,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use super::workflow_definition::{self, TaskDeclaration, MAX_DECLARED_TASKS};
+use super::airflow_variables::RunEnvironment;
 use super::{declared_runtime, ConstrainedValue, M_OPERATOR_NAME, M_TASK_INSTANCE_ID};
 
 /// The most characters a run's `ErrorMessage` carries: the modelled length of the
@@ -126,12 +132,19 @@ pub struct ExecutionPlan {
 }
 
 impl ExecutionPlan {
-    /// The plan for a run of `definition`.
+    /// The plan for a run of `definition` executing with `environment`.
     ///
     /// A version that snapshotted no definition content, and a definition that declares
     /// no task, both plan NO task: there is nothing to run and so nothing that can fail,
     /// which is a run that completes successfully.
-    pub fn of(definition: Option<&str>) -> Self {
+    ///
+    /// `environment` is what THIS run executes with ([`super::airflow_variables`]): the
+    /// variables its version froze, and the Apache Airflow variables resolved for this run
+    /// through the secrets backend that version configures. Each task's declared command is
+    /// the program its execution performs, so the variables its template looks up are
+    /// rendered into it before the program is read and the frozen variables are the
+    /// environment that program is given.
+    pub fn of(definition: Option<&str>, environment: &RunEnvironment) -> Self {
         let Some(definition) = definition else {
             return Self::default();
         };
@@ -142,7 +155,7 @@ impl ExecutionPlan {
                  this emulator runs in one workflow run."
             ));
         }
-        match plan_tasks(&declared.tasks) {
+        match plan_tasks(&declared.tasks, environment) {
             Ok(tasks) => Self {
                 tasks,
                 build_error: None,
@@ -196,7 +209,10 @@ impl ExecutionPlan {
 /// A declaration this reader found no identifier in is not a task it can run — a task
 /// instance is reported BY its identifier — so it takes no part in the graph, the same way
 /// the schedule walk ignores a declaration it cannot name.
-fn plan_tasks(declared: &[TaskDeclaration]) -> Result<Vec<PlannedTask>, String> {
+fn plan_tasks(
+    declared: &[TaskDeclaration],
+    environment: &RunEnvironment,
+) -> Result<Vec<PlannedTask>, String> {
     let named: Vec<(&str, &TaskDeclaration)> = declared
         .iter()
         .filter_map(|task| Some((task.task_id.as_deref()?, task)))
@@ -278,11 +294,20 @@ fn plan_tasks(declared: &[TaskDeclaration]) -> Result<Vec<PlannedTask>, String> 
         .map(|((task_id, task), level)| {
             // What the task's own declaration states about the work it performs: the time
             // it takes, and whether it answers failure ([`super::declared_runtime`]). One
-            // reading, because one performance of the program states both.
+            // reading, because one performance of the program states both. The command is
+            // read as this RUN executes it: the variables its template looks up carry the
+            // values they have for this run
+            // ([`super::airflow_variables::rendered_command`]), and the program is given
+            // the environment the run's version froze.
             let declared = task
                 .command
                 .as_deref()
-                .map(declared_runtime::declared_program)
+                .map(|command| {
+                    declared_runtime::declared_program(
+                        &super::airflow_variables::rendered_command(command, environment),
+                        environment.variables(),
+                    )
+                })
                 .unwrap_or_default();
             PlannedTask {
                 task_id: (*task_id).to_string(),
@@ -389,4 +414,32 @@ fn clipped(message: String) -> String {
         Some((at, _)) => message[..at].to_string(),
         None => message,
     }
+}
+
+/// The key an Apache Airflow task's own RESULT is pushed to the cross-task exchange under.
+///
+/// An operator that pushes its result pushes it as the task's return value, and Apache
+/// Airflow's `BashOperator` — the operator a declared command line runs under — pushes "the
+/// last line written to stdout" of that command "when the bash command completes". So an
+/// execution that RAN its declared program and completed carries what that program last
+/// wrote, which is what `Xcom`, "cross-communication data exchanged between tasks in the
+/// workflow execution" (`smithy_query(query="shape", shape="GetTaskInstanceResponse")`),
+/// reports for the instance.
+pub const XCOM_RETURN_VALUE_KEY: &str = "return_value";
+
+/// The most characters ONE `Xcom` value carries: the modelled `GenericString` its map's
+/// values target is `@length(1..255)` (`smithy_query(query="shape", shape="GenericMap")`).
+const MAX_XCOM_VALUE_CHARS: usize = 255;
+
+/// What an execution that completed PUSHES to the cross-task exchange: the last line its
+/// declared program wrote, cut to what the modelled value can carry on a character boundary.
+///
+/// `None` for a program that wrote nothing and for a task that declared no command, which
+/// pushed nothing — the modelled value cannot be empty either.
+pub fn pushed_return_value(output: &[String]) -> Option<String> {
+    let last = output.iter().rev().find(|line| !line.is_empty())?;
+    Some(match last.char_indices().nth(MAX_XCOM_VALUE_CHARS) {
+        Some((at, _)) => last[..at].to_string(),
+        None => last.clone(),
+    })
 }

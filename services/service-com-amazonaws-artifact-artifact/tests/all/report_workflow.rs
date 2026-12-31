@@ -779,13 +779,13 @@ async fn a_report_id_naming_nothing_is_unauthorized_on_every_report_operation() 
 #[tokio::test]
 async fn a_report_id_or_version_outside_its_constraint_is_refused_before_the_catalog() {
     let router = emulator();
-    // Each row breaks ONE modelled constraint: the id pattern (prefix, length, alphabet)
-    // or `reportVersion`'s `@range(min: 1)`. The two are refused by different layers,
-    // which is the row's expectation: a `reportId` that is not a well-formed id names no
-    // report to authorize, so the front door refuses it (401 `UnauthorizedException`)
-    // before the modelled constraint is reached, while a `reportVersion` is not a
-    // resource identifier at all and is refused by the service's own validation (400
-    // `ValidationException`).
+    // Each row names a report resource the front door cannot authorize, by breaking ONE
+    // half of that resource's NAME: the id pattern (prefix, length, alphabet) or
+    // `reportVersion`'s `@range(min: 1)`. A report resource is named by its id AND the
+    // version asked for, so a value outside either form names nothing to authorize and is
+    // refused 401 `UnauthorizedException` before the modelled constraints are reached. A
+    // version the model DOES admit names a resource, and whether the catalog published it
+    // is the service's own question, answered further down this suite.
     let cases = [
         (
             "missing prefix",
@@ -814,14 +814,14 @@ async fn a_report_id_or_version_outside_its_constraint_is_refused_before_the_cat
         (
             "version below the range",
             format!("?reportId={}&reportVersion=0", CATALOG[0].id),
-            400,
-            "ValidationException",
+            401,
+            "UnauthorizedException",
         ),
         (
             "negative version",
             format!("?reportId={}&reportVersion=-1", CATALOG[0].id),
-            400,
-            "ValidationException",
+            401,
+            "UnauthorizedException",
         ),
     ];
     for (case, query, status, code) in cases {

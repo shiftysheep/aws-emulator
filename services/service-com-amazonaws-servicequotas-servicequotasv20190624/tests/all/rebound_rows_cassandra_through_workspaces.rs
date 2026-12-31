@@ -151,7 +151,7 @@ fn bound_rows() -> Vec<PublishedRow> {
         // cloudtrail — a COUNTED plane under a code the catalog used to serve an API throttle
         // under: a resource count over the five-minute window, never a call count over one
         // second, with the sentence that states which channels the quota takes in.
-        published_row("cloudtrail", "L-422D51DD", "Channels", 5.0)
+        published_row("cloudtrail", "L-422D51DD", "Channels", 25.0)
             .fixed()
             .period(5, "MINUTE")
             .metered(resource_count(CLOUDTRAIL_USAGE_SERVICE, "Channel"))

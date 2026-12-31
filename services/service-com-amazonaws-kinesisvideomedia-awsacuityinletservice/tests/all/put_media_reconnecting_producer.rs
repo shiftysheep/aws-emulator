@@ -444,11 +444,14 @@ async fn a_reconnecting_producers_session_appends_to_the_same_stream() {
             // already minted: the fragments of a later session extend the stream.
             let highest = minted
                 .iter()
-                .map(|number| number.parse::<u64>().unwrap_or_default())
+                .filter_map(|number| media::state::fragment_position_in(number))
                 .max();
             for number in &numbers {
-                let value = number.parse::<u64>().unwrap_or_else(|_| {
-                    panic!("case {session:?}: a fragment number must be numeric, got {number:?}")
+                let value = media::state::fragment_position_in(number).unwrap_or_else(|| {
+                    panic!(
+                        "case {session:?}: a fragment number must be one this service issued, \
+                         got {number:?}"
+                    )
                 });
                 assert!(
                     highest.is_none_or(|held| value > held),

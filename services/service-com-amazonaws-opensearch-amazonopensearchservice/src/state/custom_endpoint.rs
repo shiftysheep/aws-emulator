@@ -25,6 +25,7 @@
 //! clause this handler-side check states reads like one the boundary states.
 
 use std::sync::LazyLock;
+use std::time::SystemTime;
 
 use ::aws_smithy_schema_server::constraints::path;
 use ::service_com_amazonaws_acm_certificatemanager::state as acm_store;
@@ -42,6 +43,11 @@ const ENDPOINT_MEMBER: &str = "CustomEndpoint";
 /// Certificate Manager (ACM)"
 /// (`smithy_query(query="doc",shape="DomainEndpointOptions",member="CustomEndpointCertificateArn")`).
 const CERTIFICATE_ARN_MEMBER: &str = "CustomEndpointCertificateArn";
+
+/// The one `CertificateStatus` a certificate has key material behind it under, as the
+/// holding service spells it ([`acm_store::STATUS_ISSUED`]) — the status the refusal below
+/// names as the one a custom endpoint's certificate has to be in.
+const ISSUED_STATUS: &str = acm_store::STATUS_ISSUED;
 
 /// The syntax a custom endpoint has to satisfy, as the model declares it for
 /// `DomainNameFqdn` (`smithy_query(query="shape",shape="DomainNameFqdn")`): a sequence of
@@ -136,6 +142,18 @@ fn certificate_not_found_message(certificate_arn: &str) -> String {
     format!("ACM Certificate {certificate_arn} not found in your account.")
 }
 
+/// The sentence a configuration naming a certificate that is not in force is refused with,
+/// naming the ARN the request asked for and the status the holding service reports it under.
+///
+/// The status is the holder's own `CertificateDetail$Status` value, so the sentence reports
+/// the certificate's state rather than a reading of it taken here.
+fn certificate_not_issued_message(certificate_arn: &str, status: &str) -> String {
+    format!(
+        "Certificate {certificate_arn} is not {ISSUED_STATUS}. Current status is {status}. \
+         Please provide a valid certificate."
+    )
+}
+
 /// The sentence a configuration whose certificate does not cover the requested hostname is
 /// refused with, naming the certificate the request pointed at and the host it asked that
 /// certificate to serve.
@@ -158,7 +176,7 @@ fn supplied(value: Option<&str>) -> Option<&str> {
 ///
 /// A custom endpoint is an HTTPS endpoint the domain answers on under a name of the
 /// caller's own, so it is served by exactly two things: the NAME clients reach it by and
-/// the certificate that name's TLS handshake is terminated with. Hence the three ways a
+/// the certificate that name's TLS handshake is terminated with. Hence the four ways a
 /// configuration that enables one cannot be served, each refused with the operation's
 /// `ValidationException` (HTTP 400) and nothing stored:
 ///
@@ -168,9 +186,20 @@ fn supplied(value: Option<&str>) -> Option<&str> {
 ///   no handshake could be terminated at all ([`certificate_not_found_message`]) — a
 ///   well-formed ARN naming nothing, one of another Region or of another account among
 ///   them;
+/// * the certificate it names is one that service reports in any status other than
+///   [`acm_store::STATUS_ISSUED`], so there is no key material to terminate the handshake
+///   with — a validation still running, a request that failed or timed out, and a revoked,
+///   expired or inactive certificate alike ([`certificate_not_issued_message`]);
 /// * the certificate it names does not COVER the requested host, so every client reaching
 ///   the endpoint under that name would be presented a certificate for another one
 ///   ([`endpoint_not_covered_message`]).
+///
+/// WHETHER a certificate is in force is that service's `CertificateDetail$Status` and
+/// nothing derived here, and its reads materialise what the clock already owes its records
+/// before reporting one
+/// ([`acm_store::ComAmazonawsAcmCertificatemanagerState::materialize_due`]) — so that pass is
+/// made here too, at `now`, and this read sees the status `DescribeCertificate` would report
+/// at the same instant.
 ///
 /// WHICH certificates the account holds, and which names each covers, are Certificate
 /// Manager's facts: they are read in that service's own store — the store its
@@ -198,6 +227,7 @@ pub fn custom_endpoint_certificate_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     options: Option<&DomainEndpointOptions>,
+    now: SystemTime,
 ) -> Option<ValidationException> {
     let options = options?;
     // "Whether to enable a custom endpoint for the domain": a configuration that enables
@@ -216,7 +246,10 @@ pub fn custom_endpoint_certificate_refusal<Eng: Send + Sync + 'static>(
         return Some(refusal(incomplete_custom_endpoint_message()));
     };
     let store = acm_store::service_state(engine)?;
-    let certificates = store.lock();
+    let mut certificates = store.lock();
+    // What the holding service would report at this instant, which is what the status read
+    // below has to be: an outcome that has already fallen due has moved the record.
+    certificates.materialize_due(now);
     // Resolved at the domain's own Region, so a certificate of another Region is reported
     // as what it is to this endpoint: a certificate the account holds none of here.
     let held = Some(certificate_arn.trim())
@@ -225,6 +258,14 @@ pub fn custom_endpoint_certificate_refusal<Eng: Send + Sync + 'static>(
     let Some(certificate) = held else {
         return Some(refusal(certificate_not_found_message(certificate_arn)));
     };
+    // The certificate has to be IN FORCE before the names it carries are worth reading: a
+    // certificate with no key material behind it terminates no handshake under any name.
+    if certificate.status != ISSUED_STATUS {
+        return Some(refusal(certificate_not_issued_message(
+            certificate_arn,
+            &certificate.status,
+        )));
+    }
     if certificate.covers(endpoint) {
         return None;
     }

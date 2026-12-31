@@ -639,7 +639,8 @@ async fn held_role_policies(
     (embedded, attached)
 }
 
-/// The role's configuration as IAM reports it, for drift detection.
+/// The role's configuration as IAM reports it, for drift detection and for every other
+/// reader of the live model of a role this emulator provisioned.
 ///
 /// A role IAM no longer holds (`NoSuchEntity`) was deleted. The members compared are the
 /// ones the resource type and `GetRole` spell identically and the create sends — `Path`,
@@ -648,12 +649,28 @@ async fn held_role_policies(
 /// boundary is compared in the form the DECLARATION states it, the ARN of the managed policy
 /// that caps the role, which `GetRole` reports under
 /// `PermissionsBoundary.PermissionsBoundaryArn`.
+///
+/// Beside those, the model carries the role's own IDENTITY as that service answers it:
+/// `RoleName`, the property the type's `primaryIdentifier` points at — the name this read was
+/// addressed by and the name the role answers to — and `Arn`, the handle IAM minted for it.
+/// Neither is a property a declaration can change (the identity is what the read resolved and
+/// the ARN follows from it), so neither adds a comparison; what they add is that the model is
+/// one a client can correlate back to the resource it asked about and round-trip into a
+/// request of its own.
+///
+/// And the two POLICY properties of the role, which IAM holds as documents of its own: the
+/// trust policy it is assumed through (`AssumeRolePolicyDocument`) and the policies embedded in
+/// it (`Policies`, read through [`embedded_policies`]). Each is read as the JSON document the
+/// property states it as, so a model a client round-trips carries the policies the role really
+/// holds rather than the handle to them.
 pub(super) async fn describe_role(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    physical_resource_id: &str,
+    resource: &StoredResource,
 ) -> Result<Option<Value>, Refusal> {
-    let answer = match iam_client(ctx, region)
+    let physical_resource_id = &resource.physical_resource_id;
+    let client = iam_client(ctx, region);
+    let answer = match client
         .get_role()
         .role_name(physical_resource_id)
         .send()
@@ -670,6 +687,15 @@ pub(super) async fn describe_role(
     };
     let mut actual = Map::new();
     if let Some(role) = answer.role() {
+        // The role's own identity, as IAM answers it: the name the role answers to — which is
+        // the identifier this read was made with — and the ARN that service minted for it.
+        actual.insert(
+            "RoleName".to_string(),
+            Value::String(role.role_name().to_string()),
+        );
+        if !role.arn().is_empty() {
+            actual.insert("Arn".to_string(), Value::String(role.arn().to_string()));
+        }
         actual.insert("Path".to_string(), Value::String(role.path().to_string()));
         if let Some(description) = role.description() {
             actual.insert(
@@ -689,8 +715,123 @@ pub(super) async fn describe_role(
                 Value::String(arn.to_string()),
             );
         }
+        // The TRUST policy the role carries, as the property states it: `GetRole` reports it
+        // percent-encoded like every policy document a response carries, so it is decoded and
+        // read as the JSON it is ([`policy_document`]).
+        if let Some(trust) = role.assume_role_policy_document() {
+            actual.insert(
+                "AssumeRolePolicyDocument".to_string(),
+                policy_document(trust),
+            );
+        }
+        // ...and the tag set IAM reports on the role itself, as the property carries them: one
+        // `{ Key, Value }` pair per tag, in the order that service reports them.
+        let tags: Vec<Value> = role
+            .tags()
+            .iter()
+            .map(|tag| {
+                Value::Object(Map::from_iter([
+                    ("Key".to_string(), Value::String(tag.key().to_string())),
+                    ("Value".to_string(), Value::String(tag.value().to_string())),
+                ]))
+            })
+            .collect();
+        if !tags.is_empty() {
+            actual.insert("Tags".to_string(), Value::Array(tags));
+        }
+    }
+    let policies = embedded_policies(&client, resource).await?;
+    if !policies.is_empty() {
+        actual.insert("Policies".to_string(), Value::Array(policies));
     }
     Ok(Some(Value::Object(actual)))
+}
+
+/// The role's INLINE policies as IAM reports them: one `{ PolicyName, PolicyDocument }` entry
+/// per policy embedded in the role, which is the property the type carries them under.
+///
+/// The names come from `ListRolePolicies` and each document from `GetRolePolicy`, which
+/// reports it percent-encoded — "the policy document returned in this structure is URL-encoded
+/// compliant with RFC 3986. You can use a URL decoding method to convert the policy back to
+/// plain JSON text" — so the document is decoded and read as the JSON it is, which is the form
+/// the property states it in. A document that does not decode to JSON is reported as the text
+/// IAM answered.
+///
+/// The entries are ordered the way the DECLARATION states them where it states a policy of
+/// that name, with any further policy after them: IAM holds a role's embedded policies by name
+/// and a declaration states them in its own order, so ordering them this way is what keeps a
+/// comparison against the declaration about the policies rather than about their order.
+///
+/// One page of names is every policy a role can carry (the documented default quota is 10
+/// inline policies per role), which is the bound [`held_role_policies`] reads them under too.
+async fn embedded_policies(
+    client: &::aws_sdk_iam::Client,
+    resource: &StoredResource,
+) -> Result<Vec<Value>, Refusal> {
+    let role_name = &resource.physical_resource_id;
+    let listed = match client
+        .list_role_policies()
+        .role_name(role_name)
+        .send()
+        .await
+    {
+        Ok(answer) => answer.policy_names().to_vec(),
+        Err(error) => {
+            let refusal = iam_refusal_of(&error);
+            if refusal.code == NO_SUCH_ENTITY {
+                return Ok(Vec::new());
+            }
+            return Err(refusal);
+        }
+    };
+    let declared: Vec<String> = inline_policies(&resource.properties)
+        .iter()
+        .filter_map(|policy| policy.get("PolicyName").and_then(scalar_text))
+        .collect();
+    let mut names: Vec<String> = declared
+        .iter()
+        .filter(|name| listed.contains(name))
+        .cloned()
+        .collect();
+    let extra: Vec<String> = listed
+        .into_iter()
+        .filter(|name| !names.contains(name))
+        .collect();
+    names.extend(extra);
+    let mut policies = Vec::with_capacity(names.len());
+    for name in names {
+        let read = client
+            .get_role_policy()
+            .role_name(role_name)
+            .policy_name(&name)
+            .send()
+            .await;
+        let document = match read {
+            Ok(answer) => answer.policy_document,
+            Err(error) => {
+                let refusal = iam_refusal_of(&error);
+                if refusal.code == NO_SUCH_ENTITY {
+                    continue;
+                }
+                return Err(refusal);
+            }
+        };
+        let mut entry = Map::new();
+        entry.insert("PolicyName".to_string(), Value::String(name));
+        entry.insert("PolicyDocument".to_string(), policy_document(&document));
+        policies.push(Value::Object(entry));
+    }
+    Ok(policies)
+}
+
+/// One reported policy document as the `PolicyDocument` property states it: the decoded text
+/// read as JSON, or that text itself where it is not a JSON document.
+fn policy_document(reported: &str) -> Value {
+    let decoded = ::percent_encoding::percent_decode_str(reported)
+        .decode_utf8()
+        .map(|decoded| decoded.to_string())
+        .unwrap_or_else(|_| reported.to_string());
+    ::serde_json::from_str(&decoded).unwrap_or(Value::String(decoded))
 }
 
 /// The roles an `AWS::IAM::InstanceProfile` declaration lists, each the role NAME

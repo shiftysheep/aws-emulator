@@ -29,7 +29,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::REGION;
 use crate::nodegroup_lifecycle::{create_cluster, minimal_request};
-use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
+use crate::wire::{
+    already_due, call, emulator_with_engine, encode_label, error_code,
+    hold_every_owed_move, not_yet_due, read_until, Answer,
+};
 
 /// Which of the two children a row is about.
 #[derive(Clone, Copy, Debug)]
@@ -187,7 +190,7 @@ async fn child_until_gone(
 /// (409), whatever the name is taken by.
 #[tokio::test]
 async fn an_accepted_delete_leaves_the_child_deleting_until_the_removal_falls_due() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cluster = "removal-window";
     create_cluster(&router, cluster).await;
 
@@ -235,11 +238,12 @@ async fn an_accepted_delete_leaves_the_child_deleting_until_the_removal_falls_du
             "case {case:?}: the delete answers the resource on its way out, got {deleted:?}"
         );
 
-        // WHILE THE REMOVAL RUNS: the resource is still a resource of its cluster for
-        // every MUTATION sent straight after the accepted delete — a repeat of that
-        // delete is answered with the removal already running, and the name is still
-        // taken — which is what makes the window it runs in non-zero. The removal
-        // finishes on the CLOCK, which the reads below look again for.
+        // WHILE THE REMOVAL RUNS — the window DRIVEN rather than raced
+        // ([`hold_every_owed_move`]) — the resource is still a resource of its cluster
+        // for every MUTATION: a repeat of that delete is answered with the removal
+        // already running, and the name is still taken. The removal finishes on the
+        // CLOCK, which the reads below look again for.
+        hold_every_owed_move(&engine, REGION, not_yet_due());
         let again = delete_child(&router, row.child, cluster, row.name).await;
         assert_eq!(
             again.status, 200,
@@ -266,6 +270,7 @@ async fn an_accepted_delete_leaves_the_child_deleting_until_the_removal_falls_du
         );
 
         // ONCE THE CLOCK HAS FINISHED IT: the resource is absent and the name free.
+        hold_every_owed_move(&engine, REGION, already_due());
         let gone = child_until_gone(&router, case, row.child, cluster, row.name).await;
         assert_eq!(
             error_code(&gone),
@@ -301,7 +306,7 @@ async fn an_accepted_delete_leaves_the_child_deleting_until_the_removal_falls_du
 /// about, so a profile on its way out holds the cluster no longer.
 #[tokio::test]
 async fn a_node_group_being_removed_still_holds_its_cluster() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     for (case, child, name, holds) in [
         ("a node group being removed", Child::Nodegroup, "ng-holds", true),
@@ -325,6 +330,9 @@ async fn a_node_group_being_removed_still_holds_its_cluster() {
             deleted.status, 200,
             "case {case:?}: setup expected 200 deleting {name:?}, got {deleted:?}"
         );
+        // The removal is HELD where the delete left it, so what holds the cluster is
+        // read rather than raced ([`hold_every_owed_move`]).
+        hold_every_owed_move(&engine, REGION, not_yet_due());
 
         let answer = call(
             &router,
@@ -344,6 +352,9 @@ async fn a_node_group_being_removed_still_holds_its_cluster() {
                 code, "ResourceInUseException",
                 "case {case:?}: expected ResourceInUseException, got {code:?}"
             );
+            // The clock is driven past the instant that removal was owed at, and the
+            // child's absence is looked for again.
+            hold_every_owed_move(&engine, REGION, already_due());
             child_until_gone(&router, case, child, &cluster, name).await;
             let deleted = call(
                 &router,

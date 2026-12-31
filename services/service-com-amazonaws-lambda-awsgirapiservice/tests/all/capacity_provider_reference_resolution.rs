@@ -144,7 +144,7 @@ fn managed_function_body(name: &str, reference: Option<&str>, extras: &Value) ->
     let mut body = json!({
         "FunctionName": name,
         "Role": ROLE,
-        "Runtime": "python3.12",
+        "Runtime": "python3.13",
         "Handler": "index.handler",
         "Code": { "ZipFile": zip_file(&package_bytes(64)) },
     });

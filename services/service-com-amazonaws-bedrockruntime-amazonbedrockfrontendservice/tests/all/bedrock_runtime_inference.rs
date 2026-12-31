@@ -979,11 +979,11 @@ fn cap_rows() -> Vec<CapRow> {
 }
 
 /// RULE: `inferenceConfig.maxTokens` is the maximum number of tokens to ALLOW in
-/// the generated response — a ceiling, not a target — so a turn whose whole
-/// completion fits inside that ceiling stops on `end_turn`, and `max_tokens` is
-/// reported by a turn generation ran into the ceiling of: one with more left to
-/// say when the budget ran out, which spends the ceiling in full. Either way the
-/// output count never exceeds the ceiling.
+/// the generated response — a ceiling, not a target — so a turn whose completion
+/// fits inside that ceiling stops on `end_turn`, and `max_tokens` is reported by a
+/// turn the ceiling is what ended: one with more left to say that spent the ceiling
+/// down to its last token. A ceiling the turn left room in stopped nothing. Either
+/// way the output count never exceeds the ceiling.
 #[tokio::test]
 async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off() {
     let router = emulator();
@@ -1053,10 +1053,12 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
             output,
             "case {case:?}: expected outputTokens to be the tokens of {text:?}, got {output}"
         );
-        // Generation ran into the ceiling when the whole completion does not fit inside
-        // it; a ceiling it does fit inside leaves the turn finished.
+        // Generation ran into the ceiling only where the ceiling is what ended it: the
+        // whole completion does not fit inside the cap AND the turn spent that cap down
+        // to its last token. A cap the turn left room in stopped nothing, and neither
+        // did one the whole completion fits inside.
         let expected = match row.max_tokens {
-            Some(cap) if cap < whole => "max_tokens",
+            Some(cap) if cap < whole && output == cap => "max_tokens",
             _ => "end_turn",
         };
         assert_eq!(
@@ -1080,24 +1082,45 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
                 "case {case:?}: a finished turn answers a whole completion, got {text:?}"
             );
         }
+        // The two sides of the ceiling rule, as the cap the row carries sees them: a
+        // turn the ceiling ENDED spent that cap to its last token, and a turn that
+        // ended on its own left room under it. (The absolute boundary — which caps
+        // those are, placed against the shortest completion — is the
+        // `converse_generation_ceiling_stop` table.)
+        if let Some(cap) = row.max_tokens {
+            match expected {
+                "max_tokens" => assert_eq!(
+                    output, cap,
+                    "case {case:?}: a turn the ceiling ended spends the whole cap, got \
+                     {output} of {cap} with text {text:?}"
+                ),
+                _ => assert!(
+                    output < cap,
+                    "case {case:?}: a turn that ended on its own leaves room under the \
+                     cap, got {output} of {cap} with text {text:?}"
+                ),
+            }
+        }
     }
 }
 
 /// RULE (same ceiling rule, on the `InvokeModel` surface): the generation cap a
-/// model family's own request body carries is a ceiling too, so a body whose cap
-/// the whole completion fits inside is answered with that family's completed stop
-/// reason, and its length stop reason is reported for a turn generation ran into
-/// that cap, which spends the cap in full.
+/// model family's own request body carries is a ceiling too, so that family's
+/// length stop reason is reported only for a turn the cap is what ended — one that
+/// spent the cap down to its last token with more of the completion left to say —
+/// and a cap the turn left room in, like a cap the whole completion fits inside, is
+/// answered with the family's completed stop reason.
 #[tokio::test]
 async fn invoke_model_reports_a_length_stop_only_for_a_completion_the_cap_cut_off() {
     let router = emulator();
     let floor = state::count_text_tokens(state::EMULATED_COMPLETION_FLOOR);
 
-    // One row per family, each sent with caps at, just above and just below the
-    // shortest completion — none of which the WHOLE completion fits inside, so
-    // generation runs into every one of them — and one far above any completion,
-    // which it does fit inside. The cap member per family is the one
-    // `state::body_max_token_pointers` documents.
+    // One row per family, each sent with caps at and just below the shortest
+    // completion — which that sentence alone spends in full, with the rest of the
+    // completion left to say, so generation runs into them — with a cap one token
+    // above it, which the turn leaves a token of room in, and one far above any
+    // completion, which the whole completion fits inside. The cap member per family
+    // is the one `state::body_max_token_pointers` documents.
     let rows: &[(&str, state::ModelFamily, &str, &str, &str)] = &[
         (
             "anthropic messages",
@@ -1146,7 +1169,7 @@ async fn invoke_model_reports_a_length_stop_only_for_a_completion_the_cap_cut_of
     for (case, family, model_id, template, stop_pointer) in rows {
         for (cap, cut_off) in [
             (floor, true),
-            (floor + 1, true),
+            (floor + 1, false),
             (floor - 1, true),
             (1, true),
             (512, false),

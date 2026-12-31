@@ -36,6 +36,16 @@ const ENTITY_NAME_REFUSAL: &str = "The specified value for {member} is invalid. 
 /// model spells it.
 const ENTITY_PATH_PATTERN: &str = r"^(\u002F)|(\u002F[\u0021-\u007E]+\u002F)$";
 
+/// The pattern IAM publishes for the path a MANAGED POLICY is filed under, which the model
+/// declares as its own expression rather than as `pathType`'s (`policyPathType`,
+/// `smithy_query(query="shape", shape="policyPathType")`), spelled as the model spells it.
+///
+/// A separate expression for the same published FORM: both state a value delimited by `/` at
+/// both ends over an alphabet of ordinary characters, which is why both answer the one
+/// sentence below — the sentence names the member and the form, and the member is the same
+/// `path` whichever shape the operation's own member targets.
+const POLICY_PATH_PATTERN: &str = r"^((/[A-Za-z0-9\.,\+@=_-]+)*)/$";
+
 /// AWS's sentence for a value outside [`ENTITY_PATH_PATTERN`]. A path is delimited at BOTH
 /// ends, where a path PREFIX only has to open with the delimiter
 /// (`super::INVALID_PATH_PREFIX`) — two published forms, so two sentences. Shared with
@@ -120,6 +130,7 @@ const AUTHENTICATION_CODE_REFUSAL: &str = "The specified value for authenticatio
 const PATTERN_REFUSALS: &[(&str, &str)] = &[
     (ENTITY_NAME_CHARACTER_CLASS, ENTITY_NAME_REFUSAL),
     (ENTITY_PATH_PATTERN, ENTITY_PATH_REFUSAL),
+    (POLICY_PATH_PATTERN, ENTITY_PATH_REFUSAL),
     (
         WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN,
         WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN_REFUSAL,
@@ -151,19 +162,38 @@ const PATTERN_REFUSALS: &[(&str, &str)] = &[
 /// this one).
 const WALK_TAKEN_MEMBERS: &[&str] = &[
     "instanceProfileName",
-    // The PASSWORD members, which target `passwordType` — the same printable-text class a
-    // certificate body and a policy document declare, so the form alone cannot split them: a
-    // `ChangePassword` whose `OldPassword` carries a character outside that class is recorded
-    // refused with the walk's own clause, while a certificate body is recorded refused with
-    // the sentence above.
+    // The password members of a PASSWORD CHANGE, which target `passwordType` — the same
+    // printable-text class a certificate body and a policy document declare, so the form alone
+    // cannot split them: a `ChangePassword` whose `OldPassword` carries a character outside
+    // that class is recorded refused with the walk's own clause, while a certificate body —
+    // and the `Password` a login profile is created with — are recorded refused with the
+    // sentence above. The member is what splits them, which is what this list is keyed by.
     "oldPassword",
     "newPassword",
-    "password",
+    // The service a SERVICE-LINKED ROLE is created for, which targets the same entity-name
+    // class every name member of this model declares: a `CreateServiceLinkedRole` whose
+    // `AWSServiceName` is outside that class is recorded refused inside the model-level
+    // walk's envelope rather than with the name sentence above, so the sentence is not this
+    // member's.
+    "aWSServiceName",
     // An ACCESS KEY's id, which targets the same minted-identifier class a signing
     // certificate's id does: an `AccessKeyId` off that pattern is recorded refused with the
     // walk's clause, quoting the expression without the pair of anchors the model writes
     // (`tests/all/enum_refusal_wording.rs`).
     "accessKeyId",
+    // The private key a SAML PROVIDER decrypts assertions with, which targets the same
+    // printable-text class a certificate body and a policy document declare: a
+    // `CreateSAMLProvider` whose `AddPrivateKey` carries a character outside that class is
+    // recorded refused inside the model-level walk's envelope, quoting the class AWS publishes
+    // for that member, where the certificate's own `PrivateKey` — the same shape, another
+    // member — is recorded refused with the sentence above. The member is what splits them.
+    "addPrivateKey",
+    // The resource-based policy either SIMULATION is given, which targets the policy-document
+    // class every policy member of this model declares: a `SimulatePrincipalPolicy` whose
+    // `ResourcePolicy` carries no characters at all is recorded refused inside the walk's
+    // envelope — quoting the value and the class AWS publishes for a document — where
+    // `PolicyDocument` and `AssumeRolePolicyDocument` are recorded refused with the sentence.
+    "resourcePolicy",
 ];
 
 /// The input members whose model-level clause QUOTES the value the request supplied —
@@ -173,10 +203,11 @@ const WALK_TAKEN_MEMBERS: &[&str] = &[
 /// Which half a clause carries is per member, exactly as which members IAM takes itself is
 /// ([`WALK_TAKEN_MEMBERS`]), and only a recorded refusal shows it: the member a simulation
 /// names the principal whose policies it reads by (`SimulatePrincipalPolicy`,
-/// `GetContextKeysForPrincipalPolicy`) and the member it names the policies to LEAVE OUT by
-/// (`SimulatePrincipalPolicy$PolicyExclusionList`) are recorded refused with the value
-/// quoted, where `maxSessionDuration`, `description`, `roleName`, `pathPrefix` and every
-/// other recorded refusal of this service states no value at all.
+/// `GetContextKeysForPrincipalPolicy`), the member it names the policies to LEAVE OUT by
+/// (`SimulatePrincipalPolicy$PolicyExclusionList`) and the member either simulation is given a
+/// resource-based policy in are recorded refused with the value quoted, where
+/// `maxSessionDuration`, `description`, `roleName`, `pathPrefix` and every other recorded
+/// refusal of this service states no value at all.
 ///
 /// SOURCE, for adding a member: AWS's own refusal of a value outside one of that member's
 /// declared constraints, showing the submitted value inside the clause. A member nobody has
@@ -191,7 +222,16 @@ const WALK_TAKEN_MEMBERS: &[&str] = &[
 /// The member is named by the path a refusal names it by (lowerCamel, as
 /// `aws_smithy_schema_server::constraints::path::member` builds it), so ONE entry answers for
 /// every operation that carries that member.
-const VALUE_QUOTING_MEMBERS: &[&str] = &["policySourceArn", "policyExclusionList"];
+const VALUE_QUOTING_MEMBERS: &[&str] = &[
+    "policySourceArn",
+    "policyExclusionList",
+    // The resource-based policy a simulation is given
+    // (`SimulateCustomPolicy$ResourcePolicy`, `SimulatePrincipalPolicy$ResourcePolicy`): a
+    // document past that member's declared length is recorded refused with the whole document
+    // quoted in the clause, which is what tells a caller WHICH of a simulation's policy inputs
+    // was rejected.
+    "resourcePolicy",
+];
 
 /// Whether the clause the model-level walk states for the member `path` names QUOTES the
 /// value the request supplied ([`VALUE_QUOTING_MEMBERS`]).
@@ -202,6 +242,34 @@ pub fn clause_quotes_the_submitted_value(path: &str) -> bool {
     path.split('.')
         .next_back()
         .is_some_and(|member| VALUE_QUOTING_MEMBERS.contains(&member))
+}
+
+/// The input members whose refusal states a clause for EVERY constraint the value broke, the
+/// FORM its value has to take before the member's own BOUND — where every other member's
+/// refusal states the bound alone, because IAM takes a member's bound first
+/// (`crate::service::stated_refusal`, which owns that ordering).
+///
+/// Which of the two a member gets is per member, exactly as the other readings of a refusal in
+/// this module are, and only a recorded refusal shows it: a simulation whose `ResourcePolicy`
+/// carries no characters at all — under the member's published minimum AND outside the class
+/// its shape declares — is recorded refused with BOTH clauses, the class first, where an empty
+/// `AWSServiceName`, `InstanceProfileName` and `AccessKeyId` are each recorded refused with the
+/// length clause alone (`tests/all/input_refusal_stage_order.rs` reads those back).
+///
+/// SOURCE, for adding a member: AWS's own refusal of a value outside both that member's bound
+/// and its form, showing a clause for each. A member nobody has such a recording for is absent
+/// and states the bound alone.
+const MEMBERS_STATING_EVERY_BROKEN_CONSTRAINT: &[&str] = &["resourcePolicy"];
+
+/// Whether a refusal states every constraint the value at `path` broke
+/// ([`MEMBERS_STATING_EVERY_BROKEN_CONSTRAINT`]).
+///
+/// The LAST path segment names the member, as everywhere else this crate reads a member out of
+/// a clause's path.
+pub fn states_every_broken_constraint(path: &str) -> bool {
+    path.split('.')
+        .next_back()
+        .is_some_and(|member| MEMBERS_STATING_EVERY_BROKEN_CONSTRAINT.contains(&member))
 }
 
 /// AWS's sentence for a value that broke the `@pattern` `pattern` on the member `path`

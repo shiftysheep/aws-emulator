@@ -3,16 +3,22 @@
 //! The ORDER this service states the clauses of ONE `ValidationException` in, driven
 //! end-to-end over the same `MultiServiceRouter` the emulator boots.
 //!
-//! ONE rule, asserted over a TABLE rather than over the one request a report cited: **a
-//! refusal states its clauses by CONSTRAINT CLASS and not by where in the request the
-//! offending member sits** — every clause about a value outside the SET its member admits
-//! first, then every requirement that MEASURES the value (the length and range bounds), and
-//! last every clause about a value outside the EXPRESSION its member admits, with the order
-//! the validating walk found them in kept among the clauses of one class
-//! (`src/service/clause_order.rs`, whose unit tests pin the order over the structured
-//! violations; this suite pins it over the WIRE).
+//! TWO rules, each asserted over a TABLE rather than over the one request a report cited:
 //!
-//! The rows differ along what the rule generalises over:
+//! 1. **A value past its `@length` ceiling AND outside its `@pattern` is refused with the
+//!    EXPRESSION clause first and the ceiling behind it, except on the operations whose own
+//!    refusals are recorded stating that member's ceiling first** — which is a property of the
+//!    operation together with the member the clause names, and of neither the constraint
+//!    classes nor the shape that member targets: the same member of the same shape is recorded
+//!    both ways on the READ of a resource and on the CANCEL or STOP of one.
+//! 2. **Across MEMBERS a refusal states every clause about a value outside the SET its member
+//!    admits first**, at whatever depth that member sits and wherever the validating walk
+//!    reported it.
+//!
+//! (`src/service/clause_order.rs`, whose unit tests pin both orders over the structured
+//! violations; this suite pins them over the WIRE.)
+//!
+//! The rows differ along what the rules generalise over:
 //!
 //! * the pair of classes one request breaks (a length ceiling beside an expression, a value
 //!   set beside an expression, all three at once);
@@ -21,7 +27,9 @@
 //! * the member's position in the input shape, which is the order the walk reports it at: the
 //!   rows cover a class stated ahead of one the walk reported FIRST, which is where the
 //!   order shows;
-//! * the operation and the shape reached (seven operations, six shapes), and how far past the
+//! * the operation reached for ONE member and shape, which is what the first rule is keyed by:
+//!   the read, the listing, the cancel and the stop of the same resources;
+//! * the operation and the shape reached (nine operations, six shapes), and how far past the
 //!   bound the value is.
 //!
 //! Every expectation is derived from the model, cited per constant or row
@@ -70,7 +78,10 @@ const TEST_CASE_ID_MAX_LENGTH: usize = 12;
 /// `AdvancedPromptOptimizationJobIdentifier`'s `@length` maximum (`query="operation"`,
 /// `GetAdvancedPromptOptimizationJob$jobIdentifier`: `max: 1011`, beside the `@pattern`
 /// [`APO_JOB_IDENTIFIER`] quotes).
-const APO_JOB_IDENTIFIER_MAX_LENGTH: usize = 1011;
+///
+/// `pub(crate)` because `tests/all/read_identifier_clause_order.rs` states the same maximum
+/// for the same member rather than keeping a second copy of it.
+pub(crate) const APO_JOB_IDENTIFIER_MAX_LENGTH: usize = 1011;
 
 /// The value set `ModelInvocationType` declares, in the model's own order (`query="shape"`,
 /// shape `ModelInvocationType`) — which is the set an enum clause about that member states.
@@ -83,13 +94,22 @@ const ASSET_TYPE: &str = "BUILD_LOG";
 
 /// A well-formed `AutomatedReasoningPolicyArn` naming no policy: every row is refused by the
 /// constraint walk before a handler reads state, so no policy need exist.
-fn unminted_policy_arn() -> String {
+///
+/// `pub(crate)` because `tests/all/read_identifier_clause_order.rs` addresses the same
+/// unminted policy rather than keeping a second spelling of one.
+pub(crate) fn unminted_policy_arn() -> String {
     format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:automated-reasoning-policy/zzzzzzzzzzzz")
 }
 
 /// A well-formed `AutomatedReasoningPolicyTestCaseId` (`^[0-9A-Z]{12}$`), for the rows whose
 /// subject is a sibling member.
 const WELL_FORMED_TEST_CASE_ID: &str = "AAAAAAAAAAAA";
+
+/// Foundation-model ARNs `PromptRouterTargetModel$modelArn` admits (`query="shape"`, shape
+/// `PromptRouterTargetModelArn`), for the create whose subject is its `clientRequestToken`.
+const ROUTED_MODEL_ARN: &str = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-pro-v1:0";
+const FALLBACK_MODEL_ARN: &str =
+    "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-lite-v1:0";
 
 /// A well-formed `AutomatedReasoningPolicyHash` (`^[0-9a-z]{128}$`), which the version create
 /// requires, for the row whose subject is its `clientRequestToken`.
@@ -102,12 +122,16 @@ fn well_formed_definition_hash() -> String {
 // ---------------------------------------------------------------------------------------
 
 /// One clause, as this service states it for a member it reports by position alone.
-fn clause(member: &str, requirement: &str) -> String {
+///
+/// `pub(crate)` for the reason [`unminted_policy_arn`] is: the suite that pins the same order
+/// over a table of value FORMS states its clauses through these three builders rather than
+/// through a second copy of them.
+pub(crate) fn clause(member: &str, requirement: &str) -> String {
     format!("Value at '{member}' failed to satisfy constraint: {requirement}")
 }
 
 /// The `@length` maximum, as a requirement reads.
-fn max_length(max: usize) -> String {
+pub(crate) fn max_length(max: usize) -> String {
     format!("Member must have length less than or equal to {max}")
 }
 
@@ -117,7 +141,7 @@ fn enum_value_set(values: &[&str]) -> String {
 }
 
 /// The whole message a refusal of `clauses` carries, in the order they are given.
-fn envelope(clauses: &[String]) -> String {
+pub(crate) fn envelope(clauses: &[String]) -> String {
     match clauses.len() {
         1 => format!("1 validation error detected: {}", clauses[0]),
         n => format!("{n} validation errors detected: {}", clauses.join("; ")),
@@ -158,14 +182,16 @@ async fn assert_refused(emu: &Emulator, row: &Row) {
 }
 
 // ---------------------------------------------------------------------------------------
-// The bounds of one member are stated ahead of its expression
+// The expression of one member is stated ahead of the ceiling its value broke
 // ---------------------------------------------------------------------------------------
 
 /// A value that is both past its member's `@length` maximum and outside that member's
-/// `@pattern` is refused with the LENGTH clause first and the expression clause behind it,
-/// whatever the operation, the shape, the binding and how far past the bound the value is.
+/// `@pattern` is refused with the EXPRESSION clause first and the ceiling clause behind it,
+/// whatever the shape, the binding and how far past the bound the value is — on every
+/// operation but the two whose own refusals are recorded the other way
+/// ([`the_ceiling_is_stated_first_on_the_operations_recorded_that_way`]).
 #[tokio::test]
-async fn the_length_ceiling_is_stated_ahead_of_the_expression_of_one_member() {
+async fn the_expression_is_stated_ahead_of_the_length_ceiling_of_one_member() {
     let emu = emulator();
     let policy_arn = unminted_policy_arn();
     let workflows = format!(
@@ -181,8 +207,8 @@ async fn the_length_ceiling_is_stated_ahead_of_the_expression_of_one_member() {
     let long_token = "a".repeat(IDEMPOTENCY_TOKEN_MAX_LENGTH + 1);
     let workflow_id_clauses = |id_max: usize| {
         vec![
-            clause("buildWorkflowId", &max_length(id_max)),
             clause("buildWorkflowId", &pattern_requirement(BUILD_WORKFLOW_ID)),
+            clause("buildWorkflowId", &max_length(id_max)),
         ]
     };
     let rows = vec![
@@ -239,8 +265,8 @@ async fn the_length_ceiling_is_stated_ahead_of_the_expression_of_one_member() {
             ),
             body: None,
             clauses: vec![
-                clause("testCaseId", &max_length(TEST_CASE_ID_MAX_LENGTH)),
                 clause("testCaseId", &pattern_requirement(TEST_CASE_ID)),
+                clause("testCaseId", &max_length(TEST_CASE_ID_MAX_LENGTH)),
             ],
         },
         Row {
@@ -253,8 +279,8 @@ async fn the_length_ceiling_is_stated_ahead_of_the_expression_of_one_member() {
             ),
             body: None,
             clauses: vec![
-                clause("jobIdentifier", &max_length(APO_JOB_IDENTIFIER_MAX_LENGTH)),
                 clause("jobIdentifier", &pattern_requirement(APO_JOB_IDENTIFIER)),
+                clause("jobIdentifier", &max_length(APO_JOB_IDENTIFIER_MAX_LENGTH)),
             ],
         },
         Row {
@@ -269,11 +295,81 @@ async fn the_length_ceiling_is_stated_ahead_of_the_expression_of_one_member() {
                 "lastUpdatedDefinitionHash": well_formed_definition_hash(),
             })),
             clauses: vec![
+                clause("clientRequestToken", &pattern_requirement(IDEMPOTENCY_TOKEN)),
                 clause(
                     "clientRequestToken",
                     &max_length(IDEMPOTENCY_TOKEN_MAX_LENGTH),
                 ),
+            ],
+        },
+        Row {
+            // The same shape and member as the row above, reached through ANOTHER create, so
+            // the order is not a property of the shape (`CreatePromptRouter`, whose other
+            // required members the body satisfies).
+            case: "CreatePromptRouter with a client token past its maximum",
+            method: "POST",
+            path: "/prompt-routers".to_string(),
+            body: Some(json!({
+                "clientRequestToken": long_token,
+                "promptRouterName": "clause-order-router",
+                "models": [{ "modelArn": ROUTED_MODEL_ARN }],
+                "routingCriteria": { "responseQualityDifference": 5.0 },
+                "fallbackModel": { "modelArn": FALLBACK_MODEL_ARN },
+            })),
+            clauses: vec![
                 clause("clientRequestToken", &pattern_requirement(IDEMPOTENCY_TOKEN)),
+                clause(
+                    "clientRequestToken",
+                    &max_length(IDEMPOTENCY_TOKEN_MAX_LENGTH),
+                ),
+            ],
+        },
+    ];
+    for row in &rows {
+        assert_refused(&emu, row).await;
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The operations recorded stating the ceiling first
+// ---------------------------------------------------------------------------------------
+
+/// The CANCEL of a build workflow and the STOP of a prompt optimization job state the
+/// `@length` ceiling their identifier broke ahead of the expression — the SAME members, of the
+/// same shapes and with the same two constraint classes, that the reads of those resources
+/// state the other way round ([`the_expression_is_stated_ahead_of_the_length_ceiling_of_one_member`]).
+#[tokio::test]
+async fn the_ceiling_is_stated_first_on_the_operations_recorded_that_way() {
+    let emu = emulator();
+    let policy_arn = unminted_policy_arn();
+    let long_workflow_id = "a".repeat(BUILD_WORKFLOW_ID_MAX_LENGTH + 1);
+    let long_job_identifier = "a".repeat(APO_JOB_IDENTIFIER_MAX_LENGTH + 1);
+    let rows = vec![
+        Row {
+            case: "CancelAutomatedReasoningPolicyBuildWorkflow with an id past its maximum",
+            method: "POST",
+            path: format!(
+                "/automated-reasoning-policies/{}/build-workflows/{}/cancel",
+                label(&policy_arn),
+                label(&long_workflow_id)
+            ),
+            body: None,
+            clauses: vec![
+                clause("buildWorkflowId", &max_length(BUILD_WORKFLOW_ID_MAX_LENGTH)),
+                clause("buildWorkflowId", &pattern_requirement(BUILD_WORKFLOW_ID)),
+            ],
+        },
+        Row {
+            case: "StopAdvancedPromptOptimizationJob with an identifier past its maximum",
+            method: "POST",
+            path: format!(
+                "/advanced-prompt-optimization-jobs/{}/stop",
+                label(&long_job_identifier)
+            ),
+            body: None,
+            clauses: vec![
+                clause("jobIdentifier", &max_length(APO_JOB_IDENTIFIER_MAX_LENGTH)),
+                clause("jobIdentifier", &pattern_requirement(APO_JOB_IDENTIFIER)),
             ],
         },
     ];
@@ -288,8 +384,8 @@ async fn the_length_ceiling_is_stated_ahead_of_the_expression_of_one_member() {
 
 /// A request breaking an enumerated member's value set beside another member's `@pattern` is
 /// refused with the value-set clause first, whichever of the two the input shape declares
-/// first and at whatever depth each member sits — and a third clause about a length ceiling
-/// is stated between them, ahead of the expression it measures.
+/// first and at whatever depth each member sits — and a third clause about a length ceiling is
+/// stated behind the expression of the member it measures.
 #[tokio::test]
 async fn the_value_set_is_stated_ahead_of_an_expression_on_another_member() {
     let emu = emulator();
@@ -367,11 +463,11 @@ async fn the_value_set_is_stated_ahead_of_an_expression_on_another_member() {
             )),
             clauses: vec![
                 value_set,
+                clause("jobName", &pattern_requirement(MODEL_INVOCATION_JOB_NAME)),
                 clause(
                     "jobName",
                     &max_length(MODEL_INVOCATION_JOB_NAME_MAX_LENGTH),
                 ),
-                clause("jobName", &pattern_requirement(MODEL_INVOCATION_JOB_NAME)),
             ],
         },
     ];

@@ -33,7 +33,7 @@ use ec2::state::ComAmazonawsEc2Amazonec2State as Ec2State;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, error_code, error_message, indexed};
+use super::ec2_query::{call, element, error_code, error_message, indexed, poll_until_instance_state};
 use super::wire::{child, child_text, document, param, set_items, Param};
 
 /// The Region every call here is signed for: a fresh account's default VPC and its per-zone
@@ -47,6 +47,11 @@ const AMI: &str = "ami-0123456789abcdef0";
 /// The instance type every launch names: a type whose
 /// `NetworkInfo$MaximumNetworkInterfaces` admits a secondary interface at device index 1.
 const INSTANCE_TYPE: &str = "m5.4xlarge";
+
+/// And the type the rows that write an attachment's ENA QUEUE COUNT launch: one whose adapter
+/// takes a CONFIGURABLE count (`NetworkInfo$FlexibleEnaQueuesSupport` `supported`), which is the
+/// only kind of type such a count can be written on at all.
+const FLEXIBLE_QUEUE_INSTANCE_TYPE: &str = "m8i.2xlarge";
 
 /// A well-formed network interface id, in the long form, that no interface of the account
 /// has.
@@ -942,15 +947,19 @@ fn seed_ipv6_addresses(
 // 2. The attachment that holds the interface
 // ---------------------------------------------------------------------------
 
-/// One instance launched into `subnet_id`, as its id.
-async fn launch(router: &MultiServiceRouter, subnet_id: &str) -> String {
+/// One instance of `instance_type` launched into `subnet_id`, as its id.
+async fn launch_of(
+    router: &MultiServiceRouter,
+    subnet_id: &str,
+    instance_type: &str,
+) -> String {
     let body = ok(
         "the launch",
         router,
         "RunInstances",
         &[
             param("ImageId", AMI),
-            param("InstanceType", INSTANCE_TYPE),
+            param("InstanceType", instance_type),
             param("MinCount", "1"),
             param("MaxCount", "1"),
             param("SubnetId", subnet_id),
@@ -966,8 +975,21 @@ async fn an_attached_interface(
     router: &MultiServiceRouter,
     subnet_id: &str,
 ) -> (String, String) {
+    let (eni, attachment_id, _instance) =
+        an_attached_interface_of(router, subnet_id, INSTANCE_TYPE).await;
+    (eni, attachment_id)
+}
+
+/// The same, on an instance of `instance_type`, and with the instance it was attached to: a
+/// change to the queue count of an attachment is written onto the DEVICE its instance boots with,
+/// so the caller of such a change needs the instance as well.
+async fn an_attached_interface_of(
+    router: &MultiServiceRouter,
+    subnet_id: &str,
+    instance_type: &str,
+) -> (String, String, String) {
     let eni = create_interface(router, "the attached interface", subnet_id, &[]).await;
-    let instance = launch(router, subnet_id).await;
+    let instance = launch_of(router, subnet_id, instance_type).await;
     let body = ok(
         "the attach",
         router,
@@ -980,7 +1002,7 @@ async fn an_attached_interface(
     )
     .await;
     let attachment_id = element(&body, "attachmentId").expect("an attach reports its attachment");
-    (eni, attachment_id)
+    (eni, attachment_id, instance)
 }
 
 #[tokio::test]
@@ -1027,19 +1049,42 @@ async fn an_attachment_change_is_written_onto_the_attachment_that_holds_the_inte
         );
     }
 
+    // The queue count of an attachment is a configuration of the network card its instance's TYPE
+    // publishes, and one the device is given when that instance boots: it is written only on a
+    // type whose adapter takes a configurable count
+    // (`NetworkInfo$FlexibleEnaQueuesSupport`) and only while the instance is STOPPED (what a
+    // change asked of a running one is refused with is covered in `ena_queue_counts.rs`). So these
+    // rows drive their own instance of such a type, stopped before the change.
+    let (queue_eni, queue_attachment, queue_instance) =
+        an_attached_interface_of(&router, &subnet_id, FLEXIBLE_QUEUE_INSTANCE_TYPE).await;
+    ok(
+        "the stop",
+        &router,
+        "StopInstances",
+        &indexed("InstanceId", &[queue_instance.as_str()]),
+    )
+    .await;
+    poll_until_instance_state(
+        "the stop",
+        &router,
+        REGION,
+        &queue_instance,
+        "stopped",
+    )
+    .await;
     for count in ["2", "8"] {
         let case = format!("enaQueueCount {count}");
         modified(
             &case,
             &router,
-            &eni,
+            &queue_eni,
             &[
-                param("Attachment.AttachmentId", &attachment_id),
+                param("Attachment.AttachmentId", &queue_attachment),
                 param("Attachment.EnaQueueCount", count),
             ],
         )
         .await;
-        let interface = described(&case, &router, &eni).await;
+        let interface = described(&case, &router, &queue_eni).await;
         assert_eq!(
             interface.get("attachment/enaQueueCount").map(String::as_str),
             Some(count),
@@ -1052,14 +1097,14 @@ async fn an_attachment_change_is_written_onto_the_attachment_that_holds_the_inte
     modified(
         case,
         &router,
-        &eni,
+        &queue_eni,
         &[
-            param("Attachment.AttachmentId", &attachment_id),
+            param("Attachment.AttachmentId", &queue_attachment),
             param("Attachment.DefaultEnaQueueCount", "true"),
         ],
     )
     .await;
-    let interface = described(case, &router, &eni).await;
+    let interface = described(case, &router, &queue_eni).await;
     assert_eq!(
         interface.get("attachment/enaQueueCount"),
         None,

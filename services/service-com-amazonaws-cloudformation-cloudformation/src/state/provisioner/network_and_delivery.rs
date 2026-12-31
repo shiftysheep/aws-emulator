@@ -458,12 +458,18 @@ pub(super) const ALREADY_EXISTS: &str = "AlreadyExists";
 /// arms reach it too: the CloudWatch Logs arms live beside the deployment algorithm
 /// ([`super::super::provisioning::logs_resources`]) and state the same refusal for the same
 /// collision.
+///
+/// The identifier it names the resource by is every part of the identity a client names one
+/// resource of the type by ([`super::super::early_validation::reported_identifier`]) — the
+/// physical id for the majority of types, which one value identifies, and the parts joined for
+/// a resource that lives INSIDE a parent — so this sentence and the VALIDATION RESULT recorded
+/// for the same collision cannot name the resource differently.
 pub(in crate::state) fn already_in_use(resource: &StoredResource) -> Refusal {
     Refusal {
         code: ALREADY_EXISTS.to_string(),
         message: super::super::early_validation::already_exists(
             &resource.resource_type,
-            &resource.physical_resource_id,
+            &super::super::early_validation::reported_identifier(resource),
         ),
     }
 }
@@ -1159,19 +1165,52 @@ pub(super) async fn put_parameter(
 ///
 /// No tag is sent with the overwrite: "to add tags to an existing Systems Manager
 /// parameter, use the AddTagsToResource operation" (`PutParameter$Tags`), so the set the
-/// parameter carries is left exactly as the create left it rather than replaced.
+/// parameter carries is left exactly as the create left it rather than replaced — and the
+/// revised set reaches that service through its own tag plane instead
+/// ([`ssm_tag_plane::retag_ssm_resource`]).
+///
+/// Which is why the put is made only where a property THIS CALL carries really changed
+/// ([`changes_a_parameter_member`]): the difference between the declaration the parameter
+/// was last deployed with and the one in hand is what the call carries
+/// ([`super::Provisioner::update`]), and a revision whose whole difference is the `Tags`
+/// property leaves `PutParameter` nothing to state. Making it all the same would store
+/// another VERSION of the parameter — "if you edit a parameter value, Parameter Store
+/// automatically creates a new version" (`PutParameterResult$Version`) — so a client that
+/// pins `name:1` would find its pin stale after a revision that changed no value at all.
 pub(super) async fn update_parameter(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
     declared: &Value,
 ) -> Result<Created, Refusal> {
+    if !changes_a_parameter_member(&resource.properties, declared) {
+        return Ok(Created::default());
+    }
     let mut request = parameter_request(declared, &resource.physical_resource_id);
     request.insert("Overwrite".to_string(), Value::Bool(true));
     call_ssm(ctx, region, PUT_PARAMETER, &Value::Object(request))
         .await
         .map_err(|refusal| unmapped_parameter_refusal(PUT_PARAMETER, refusal))?;
     Ok(Created::default())
+}
+
+/// Whether two revisions of one `AWS::SSM::Parameter` declaration differ in a property
+/// `PutParameter` CARRIES — the members it takes under their own names
+/// ([`SSM_PARAMETER_MEMBERS`]) and the `Name` the parameter is addressed by.
+///
+/// The type publishes one other property, `Tags`, which that call takes only where it
+/// CREATES the parameter: so a difference confined to it is no difference this call can
+/// state, and the tag plane is where it is applied.
+///
+/// A property either revision states and the other does not is a difference too
+/// ([`changed_properties`]), so a declaration that DROPS the description it stated reaches
+/// that service as the put it is.
+fn changes_a_parameter_member(held: &Value, declared: &Value) -> bool {
+    changed_properties(held, declared)
+        .iter()
+        .any(|property| {
+            property == "Name" || SSM_PARAMETER_MEMBERS.contains(&property.as_str())
+        })
 }
 
 /// Delete the parameter a stack created, addressed by its name — this resource's physical

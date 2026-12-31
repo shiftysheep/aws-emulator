@@ -247,12 +247,17 @@ pub use capacity_provider_configuration::{
 
 /// What a function PLACED on a capacity provider's managed instances reports about that
 /// placement — its always-in-force members, its configuration digest and the SnapStart setting
-/// it does not carry — lives in [`managed_instances`], re-exported here for the same reason.
+/// it does not carry — and what such a function may be configured with at all, lives in
+/// [`managed_instances`], re-exported here for the same reason.
 pub mod managed_instances;
 pub use managed_instances::{
-    config_sha256, reported_capacity_provider_config, reports_snap_start,
-    runs_on_managed_instances, DEFAULT_EXECUTION_ENVIRONMENT_MEMORY_GIB_PER_VCPU,
-    DEFAULT_PER_EXECUTION_ENVIRONMENT_MAX_CONCURRENCY,
+    config_sha256, managed_instances_memory_floor_message,
+    managed_instances_memory_floor_refusal, managed_instances_runtime_refusal,
+    reported_capacity_provider_config, reports_snap_start, runs_on_managed_instances,
+    runtime_supports_managed_instances, unsupported_feature_runtime_message,
+    DEFAULT_EXECUTION_ENVIRONMENT_MEMORY_GIB_PER_VCPU,
+    DEFAULT_PER_EXECUTION_ENVIRONMENT_MAX_CONCURRENCY, MANAGED_INSTANCES_FEATURE,
+    MIN_MANAGED_INSTANCES_MEMORY_SIZE_MB,
 };
 
 /// What an event source mapping does with NO client action at all — the pollers that read
@@ -517,6 +522,7 @@ pub use event_invoke_config::{
 pub mod dead_letter_target;
 pub use dead_letter_target::{
     dead_letter_targets, invalid_dead_letter_config, invalid_dead_letter_target_message,
+    unreadable_dead_letter_target, unreadable_dead_letter_target_message,
     unwritable_dead_letter_target,
 };
 
@@ -957,7 +963,10 @@ pub const MAX_MEMORY_SIZE_MB: i32 = 10_240;
 /// clause quotes the rejected value and names the member path and the bound that APPLIES to
 /// the configuration asked for ([`max_timeout_seconds`], read off
 /// `capacity_provider_config`), while the
-/// `MemorySize` and `EphemeralStorage.Size` sentences name the member. None carries the
+/// `MemorySize` and `EphemeralStorage.Size` sentences name the member. `MemorySize` is judged
+/// against a FLOOR as well — the one a function placed on a capacity provider's managed
+/// instances is held to ([`managed_instances_memory_floor_refusal`]), read off the same
+/// `capacity_provider_config` — so both bounds of that member are decided here. None carries the
 /// `N validation error(s) detected: ` envelope the boundary walk builds when it aggregates
 /// the violations of one request, because none of these is a bound the model declares for
 /// that walk to collect (see [`pattern_violation_message`] for the refusals that are) — but
@@ -985,6 +994,15 @@ pub fn configuration_quota_refusal(
             "'MemorySize' value failed to satisfy constraint: Member must have value less \
              than or equal to {MAX_MEMORY_SIZE_MB}"
         ));
+    }
+    // The same member carries a FLOOR for a function placed on a capacity provider's managed
+    // instances, far above the one its own range states, and it is judged on the configuration
+    // asked for rather than on the provider that configuration references
+    // ([`managed_instances_memory_floor_refusal`]).
+    if let Some(message) =
+        managed_instances_memory_floor_refusal(capacity_provider_config, memory_size)
+    {
+        return Some(message);
     }
     if ephemeral_storage.is_some_and(|storage| storage.size > MAX_EPHEMERAL_STORAGE_MB) {
         return Some(format!(
@@ -1436,33 +1454,13 @@ pub const EXECUTION_ROLE_PRINCIPAL: &str = "lambda.amazonaws.com";
 pub const ROLE_NOT_ASSUMABLE_MESSAGE: &str =
     "The role defined for the function cannot be assumed by Lambda.";
 
-/// The characters a function's execution `Role` may reach.
-///
-/// AWS publishes this bound for the member itself — the `Role` of `CreateFunction` and
-/// `UpdateFunctionConfiguration` is documented with a 1600-character maximum — which is
-/// NARROWER than the 10000 this model's snapshot carries for `RoleArn`
-/// (`smithy_query(query="operation", operation="CreateFunction")`). So the request walk's
-/// boundary validator lets a longer value through and the handler is the only place that can
-/// refuse it, exactly as it is for the documented 64-character bound on a bare `FunctionName`
-/// and for the published memory and timeout quotas ([`configuration_quota_refusal`]).
-pub const MAX_ROLE_ARN_LEN: usize = 1600;
-
-/// The refusal a `Role` past [`MAX_ROLE_ARN_LEN`] gets, or `None` for a value inside it.
-///
-/// A bound on the VALUE of a member, so it is stated the way the boundary walk states one — the
-/// envelope over the clause, quoting the value and naming the member and the bound — and
-/// answered through the channel that walk answers through (a 400 `ValidationException`,
-/// [`crate::scaffolded::Scaffolded::validation`]). It is a fact of the REQUEST, so every
-/// operation that takes a `Role` asks it before anything is looked up or written.
-#[must_use]
-pub fn role_arn_length_refusal(role_arn: &str) -> Option<String> {
-    (role_arn.chars().count() > MAX_ROLE_ARN_LEN).then(|| {
-        format!(
-            "1 validation error detected: Value '{role_arn}' at 'role' failed to satisfy \
-             constraint: Member must have length less than or equal to {MAX_ROLE_ARN_LEN}"
-        )
-    })
-}
+/// What Lambda's own ARN READER requires of a function's execution `Role` — the ceiling it
+/// constructs an ARN inside, and the refusal a longer value gets, as against the modelled
+/// bound on the member itself — lives in [`role_arn_form`]; see the module's own header. It is
+/// re-exported here because every operation that takes a `Role` asks it as
+/// `crate::state::…`.
+mod role_arn_form;
+pub use role_arn_form::{unreadable_role_arn_refusal, MAX_PARSED_ARN_LEN};
 
 /// The characters an IAM ROLE NAME may reach: IAM's own documented maximum for the name of a
 /// role ("IAM and AWS STS quotas": a role name is at most 64 characters).
@@ -4833,6 +4831,11 @@ pub use package_code::*;
 mod resource_tags;
 pub use resource_tags::*;
 
+/// The tag set of a customer-managed RUNTIME, which the service that mints one owns; see the
+/// module's own header.
+mod runtime_tags;
+pub use runtime_tags::*;
+
 /// The constraints a tag KEY carries, which no request boundary applies, and the refusal a
 /// request naming one outside them gets; see the module's own header.
 mod tag_key_shape;
@@ -4890,8 +4893,9 @@ pub use package_signature::{verified_package_signature, DeploymentSignature, Sig
 mod tenant_isolation;
 pub use tenant_isolation::{
     tenancy_invocation_refusal, tenant_isolated, tenant_isolated_feature_message,
-    tenant_isolated_feature_refusal, ABSENT_TENANT_ID_MESSAGE, FUNCTION_URL_FEATURE,
-    PROVISIONED_CONCURRENCY_FEATURE, SNAP_START_FEATURE, UNEXPECTED_TENANT_ID_MESSAGE,
+    tenant_isolated_feature_refusal, ABSENT_TENANT_ID_MESSAGE, EVENT_SOURCE_FEATURE,
+    FUNCTION_URL_FEATURE, PROVISIONED_CONCURRENCY_FEATURE, SNAP_START_FEATURE,
+    UNEXPECTED_TENANT_ID_MESSAGE,
 };
 /// The LAYER records: a layer, its versions and where each version's archive came from; see
 /// the module's own header.
@@ -4962,9 +4966,10 @@ pub use durable_execution_arn::*;
 /// invocation entry point it is not invoked through; see the module's own header.
 mod durable_function_support;
 pub use durable_function_support::{
-    durable_config_addition_refusal, durable_destination_refusal, durable_invoke_async_refusal,
+    durable_async_only, durable_async_only_message, durable_config_addition_refusal,
+    durable_destination_refusal, durable_invocation_mode_refusal, durable_invoke_async_refusal,
     DURABLE_CONFIG_NOT_ADDABLE_MESSAGE, DURABLE_DESTINATION_UNSUPPORTED_MESSAGE,
-    DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE,
+    DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE, MAX_SINGLE_INVOCATION_SECONDS,
 };
 
 /// The settings a function the CREATE configures for DURABLE EXECUTION starts at — the

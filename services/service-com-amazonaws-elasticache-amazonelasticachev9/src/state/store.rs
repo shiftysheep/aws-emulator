@@ -2013,4 +2013,61 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         };
         found.ok_or_else(|| parts.not_found())
     }
+
+    /// The resources a tag change made through `resource_arn` FOLLOWS onto.
+    ///
+    /// ElastiCache tags a replication group's member clusters with the group's
+    /// tags — which is why a create's `Tags` member reaches them
+    /// ([`Self::insert_replication_group`]) — so a tag added to or removed from
+    /// the group afterwards reaches them too, and a later
+    /// `ListTagsForResource` on a member ARN answers what the group carries. No
+    /// other kind of ARN carries tags onto another resource, so every other one
+    /// follows onto nothing.
+    fn tag_followers(&self, resource_arn: &str) -> Vec<String> {
+        let Ok(parts) = tag_target_parts(resource_arn) else {
+            return Vec::new();
+        };
+        if parts.kind != TaggedResourceKind::ReplicationGroup {
+            return Vec::new();
+        }
+        self.replication_groups
+            .values()
+            .find(|record| record.arn == resource_arn)
+            .map(ReplicationGroupRecord::member_clusters)
+            .unwrap_or_default()
+    }
+
+    /// Carry the tags `added` through `resource_arn` onto the resources whose
+    /// tags follow it ([`Self::tag_followers`]).
+    ///
+    /// The CHANGE follows, not the whole tag set: a member cluster keeps the
+    /// tags it already carries — the ones the group was created with, and any a
+    /// caller put on the member's own ARN — and gains the keys this call added,
+    /// by the same merge the resource itself took ([`merge_tags`]).
+    ///
+    /// The quota is the one the CALLER's request was held to, on the resource it
+    /// named: a member's set is written by this service carrying the group's own
+    /// change onto it rather than by a request against the member, the way the
+    /// create's `Tags` reach it, so it is not refused here — a refusal at this
+    /// point would leave the group tagged and its members not.
+    pub fn follow_added_tags(&mut self, resource_arn: &str, added: &[(String, String)]) {
+        for cache_cluster_id in self.tag_followers(resource_arn) {
+            if let Some(cluster) = self.cache_clusters.get_mut(&cache_cluster_id) {
+                merge_tags(&mut cluster.tags, added.to_vec());
+            }
+        }
+    }
+
+    /// Carry the removal of `keys` through `resource_arn` onto the resources
+    /// whose tags follow it ([`Self::tag_followers`]): the keys this call took
+    /// off the resource come off them too, and every other tag they carry stays.
+    pub fn follow_removed_tag_keys(&mut self, resource_arn: &str, keys: &[String]) {
+        for cache_cluster_id in self.tag_followers(resource_arn) {
+            if let Some(cluster) = self.cache_clusters.get_mut(&cache_cluster_id) {
+                cluster
+                    .tags
+                    .retain(|(held, _)| !keys.iter().any(|key| key == held));
+            }
+        }
+    }
 }

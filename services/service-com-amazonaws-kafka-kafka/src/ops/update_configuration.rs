@@ -13,8 +13,12 @@
 //! the state-machine `BadRequestException` naming that set
 //! ([`crate::state::configuration_not_in_accepted_state`]) and writes no
 //! revision, while only an `Arn` this endpoint resolves to NO configuration at
-//! all answers [`crate::state::CONFIGURATION_ARN_NOT_FOUND_MESSAGE`]. The two
-//! messages are what tell a state-machine refusal apart from a lookup miss.
+//! all answers [`crate::state::CONFIGURATION_ARN_NOT_FOUND_MESSAGE`] — or, once
+//! the NAME that `Arn` held belongs to a newer configuration, the service's
+//! missing-resource answer (`NotFoundException`, 404) for an ARN that was
+//! replaced ([`crate::state::unresolvable_configuration_reference`]). The three
+//! messages are what tell a state-machine refusal, a lookup miss and a superseded
+//! handle apart.
 //!
 //! The submitted body is admitted on exactly the terms the create's is: a
 //! `server.properties` document declaring only broker properties Amazon MSK
@@ -221,18 +225,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut state = state.lock();
-        // ONE condition, one refusal: an `Arn` that resolves to no configuration
-        // of this endpoint's region — malformed, never minted, deleted and gone —
-        // is the configuration family's unresolvable-
-        // reference bad request, resolved before anything is appended so a
-        // refused update stores nothing. An ARN of another Region never gets here:
-        // the region gate above answered it.
+        // Whether the `Arn` names a configuration this endpoint RETIRED and whose
+        // name a newer configuration now holds, read before the lookup below
+        // takes the registry mutably: supersession is a fact about who holds the
+        // name now, which that lookup cannot change.
+        let superseded = state.configuration_arn_superseded(&region, &input.arn, now);
+        // ONE lookup, two refusals: an `Arn` that resolves to no configuration of
+        // this endpoint's region is the family's unresolvable-reference bad
+        // request while the ARN is merely absent (malformed, never minted,
+        // deleted while its name is still free), and the service's
+        // missing-resource answer once that name belongs to a newer
+        // configuration ([`crate::state::unresolvable_configuration_reference`]).
+        // Resolved before anything is appended, so a refused update stores
+        // nothing. An ARN of another Region never gets here: the region gate
+        // above answered it.
         let Some(configuration) = state.settled_configuration_in_mut(&region, &input.arn, now)
         else {
-            return Err(UpdateConfigurationErrorModeled::BadRequestException(
-                crate::state::configuration_arn_not_found(),
-            )
-            .into());
+            use crate::state::configuration_arn::ArnRegionRefusal;
+            return Err(
+                match crate::state::unresolvable_configuration_reference(superseded) {
+                    ArnRegionRefusal::NotFound(error) => {
+                        UpdateConfigurationErrorModeled::NotFoundException(error)
+                    }
+                    ArnRegionRefusal::BadRequest(error) => {
+                        UpdateConfigurationErrorModeled::BadRequestException(error)
+                    }
+                }
+                .into(),
+            );
         };
 
         // The configuration resolved, so whether this call may change it is the

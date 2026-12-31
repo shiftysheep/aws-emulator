@@ -290,10 +290,10 @@ async fn bounding_a_role_that_does_not_exist_is_refused() {
 
 /// RULE: `PermissionsBoundary` must BE a managed policy's ARN —
 /// `arn:<partition>:iam::<account>:policy/<path><name>`, with an empty region
-/// segment because IAM is global — and a value that is not one is refused 400
-/// `ValidationError`, the code IAM answers a wrong FORM with, persisting nothing: a value
-/// that is not an ARN at all and an ARN naming another service or resource type are each a
-/// form the member cannot take.
+/// segment because IAM is global — and a value that is not one is refused 400, persisting
+/// nothing, under the code of the reading that rejected it: a value IAM's ARN parser cannot
+/// read at all is the service-common validation fault, while an ARN that READS and names
+/// another service or resource type is the operation's modelled client-input error.
 #[tokio::test]
 async fn a_boundary_that_is_not_a_managed_policy_arn_is_refused() {
     let router = router();
@@ -307,17 +307,20 @@ async fn a_boundary_that_is_not_a_managed_policy_arn_is_refused() {
 
     // Each row is at least 20 characters, `arnType`'s minimum length, so the handler
     // — not the modelled length constraint — is what refuses it. The rows break one
-    // part of the grammar each, and span both layers.
+    // part of the grammar each, and span both layers: a value IAM's ARN parser cannot read at
+    // all carries the service-common validation fault, while an ARN that READS and names
+    // another service or another resource type reached IAM's own reading of the member and
+    // carries this operation's modelled client-input code.
     let malformed = [
         ("this-is-not-an-arn-at-all", "ValidationError"),
-        ("arn:aws:s3:::a-bucket-named-like-this", "ValidationError"),
-        ("arn:aws:iam::aws:role/NotAPolicyAtAll", "ValidationError"),
-        ("arn:aws:iam::aws:user/SomeUserNamedHere", "ValidationError"),
-        ("arn:aws:iam:us-east-1:aws:policy/RegionIsSet", "ValidationError"),
-        ("arn::iam::aws:policy/PartitionIsEmpty", "ValidationError"),
-        ("arn:aws:iam:::policy/AccountIsEmptyHere", "ValidationError"),
-        ("arn:aws:iam::aws:policy/job-function/", "ValidationError"),
-        ("arn:aws:iam::aws:policy//EmptySegment", "ValidationError"),
+        ("arn:aws:s3:::a-bucket-named-like-this", "InvalidInput"),
+        ("arn:aws:iam::aws:role/NotAPolicyAtAll", "InvalidInput"),
+        ("arn:aws:iam::aws:user/SomeUserNamedHere", "InvalidInput"),
+        ("arn:aws:iam:us-east-1:aws:policy/RegionIsSet", "InvalidInput"),
+        ("arn::iam::aws:policy/PartitionIsEmpty", "InvalidInput"),
+        ("arn:aws:iam:::policy/AccountIsEmptyHere", "InvalidInput"),
+        ("arn:aws:iam::aws:policy/job-function/", "InvalidInput"),
+        ("arn:aws:iam::aws:policy//EmptySegment", "InvalidInput"),
         ("aws:iam::aws:policy/MissingArnPrefixHere", "ValidationError"),
     ];
     for (boundary, expected_code) in malformed {

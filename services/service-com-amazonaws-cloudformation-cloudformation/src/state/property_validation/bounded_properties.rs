@@ -315,7 +315,7 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
             "Id",
         ],
         min_length: None,
-        max_length: Some(255),
+        max_length: Some(S3_RULE_ID_CHARACTERS),
     },
     BoundedProperty {
         resource_type: crate::state::template::S3_BUCKET,
@@ -337,7 +337,28 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         min_length: None,
         max_length: Some(S3_OBJECT_SIZE_DIGITS),
     },
+    // ...and its CROSS-ORIGIN rules carry one such member of their own: `Id` is `CORSRule$ID`,
+    // "unique identifier for the rule. The value cannot be longer than 255 characters", whose
+    // published bound is the `@length ..255` of that same Amazon S3 `ID` shape
+    // (`smithy_query(query="shape", shape="CORSRule")` of the `s3` model) — which this type's
+    // schema states as that member's `maxLength`, so a rule identified by a longer value is one
+    // no handler of the type could be given.
+    BoundedProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::CORS_CONFIGURATION,
+            crate::state::provisioner::CORS_RULES,
+            crate::state::provisioner::CORS_RULE_ID,
+        ],
+        min_length: None,
+        max_length: Some(S3_RULE_ID_CHARACTERS),
+    },
 ];
+
+/// The most characters a rule's own identifier may carry, which Amazon S3 publishes as the
+/// `@length ..255` of the `ID` shape both an `AWS::S3::Bucket`'s lifecycle rules and its
+/// cross-origin rules name themselves with.
+const S3_RULE_ID_CHARACTERS: usize = 255;
 
 /// The two members an `AWS::S3::Bucket`'s lifecycle rule narrows its objects by SIZE with, and
 /// the most characters its schema states for either of them.

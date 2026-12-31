@@ -289,7 +289,7 @@ fn round_details(round: usize) -> Value {
 #[test]
 fn a_covered_failure_adds_an_attempt_and_leaves_the_failed_one_readable() {
     on_the_emulator("iot-job-retry-further-attempt", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             for row in ROWS {
                 let case = row.case;
                 let thing_name = format!("{}-device", row.job_id);
@@ -401,7 +401,7 @@ fn a_completed_jobs_counts_hold_the_failed_attempt_beside_the_succeeded_retry() 
     const JOB_ID: &str = "retry-then-succeed";
 
     on_the_emulator("iot-job-retry-completed-counts", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let failing = format!("{JOB_ID}-failing");
             let rejecting = format!("{JOB_ID}-rejecting");
             create_thing(&router, CASE, &failing).await;

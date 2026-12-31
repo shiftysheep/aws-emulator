@@ -202,7 +202,8 @@ fn published(case: &str, body: &str, key: &str) -> String {
 }
 
 /// The template that declares an EC2 Instance Connect Endpoint in a VPC of its own, publishing
-/// the id Amazon EC2 minted for it and the subnet it was placed in.
+/// the id Amazon EC2 minted for it, the subnet it was placed in and the VPC that service
+/// resolved for it.
 fn endpoint_template(preserve_client_ip: bool) -> String {
     json!({
         "Resources": {
@@ -229,8 +230,9 @@ fn endpoint_template(preserve_client_ip: bool) -> String {
         "Outputs": {
             "EndpointId": {"Value": {"Ref": "Endpoint"}},
             "EndpointState": {"Value": {"Fn::GetAtt": ["Endpoint", "State"]}},
-            "EndpointDnsName": {"Value": {"Fn::GetAtt": ["Endpoint", "DnsName"]}},
-            "SubnetId": {"Value": {"Ref": "Subnet"}}
+            "EndpointVpcId": {"Value": {"Fn::GetAtt": ["Endpoint", "VpcId"]}},
+            "SubnetId": {"Value": {"Ref": "Subnet"}},
+            "VpcId": {"Value": {"Ref": "Vpc"}}
         }
     })
     .to_string()
@@ -318,9 +320,18 @@ async fn a_deployed_stack_publishes_the_endpoint_amazon_ec2_minted() {
             "create-complete",
             "case {case:?}: expected the published State to be the settled one, got {body}"
         );
+        assert_eq!(
+            published(case, &body, "EndpointVpcId"),
+            published(case, &body, "VpcId"),
+            "case {case:?}: expected the published VpcId to be the VPC the owning service \
+             resolved for the endpoint, got {body}"
+        );
+        // Amazon EC2 serves no EC2 Instance Connect Endpoint data plane here, so it announces
+        // no hostname for one — a stack that published a name would hand a client an address
+        // that resolves away from this emulator.
         assert!(
-            published(case, &body, "EndpointDnsName").contains(&id),
-            "case {case:?}: expected the published DnsName to name the endpoint, got {body}"
+            !reported.contains("<dnsName>") && !reported.contains("<fipsDnsName>"),
+            "case {case:?}: expected no announced hostname for the endpoint, got {reported}"
         );
 
         // ...and the stack's own deletion takes the endpoint away.

@@ -144,26 +144,16 @@ impl MlKemKeyPair {
     ///
     /// The algorithm is named by the identifier registered for the pair's parameter set,
     /// with no parameters, and the key itself is the raw encapsulation key, which is how
-    /// an ML-KEM public key is carried in that structure. The structure is composed here
-    /// rather than exported by `aws-lc-rs` the way every other public half of this crate
-    /// is ([`public_key_spki`]): that library's `kem::EncapsulationKey` implements no DER
-    /// export (it answers the raw key alone), so the structure around it comes from the
-    /// maintained SPKI crate and the identifier from the table above.
+    /// an ML-KEM public key is carried in that structure. The structure comes from the one
+    /// composer both post-quantum families share ([`public_key_spki_der`]) rather than
+    /// exported by `aws-lc-rs` the way every other public half of this crate is
+    /// ([`public_key_spki`]): that library's `kem::EncapsulationKey` implements no DER
+    /// export (it answers the raw key alone).
     ///
     /// `None` means the library refused to export the public half or the structure could
     /// not be encoded.
     pub fn public_key_spki(&self) -> Option<Vec<u8>> {
-        use ::spki::der::Encode;
-
-        let encapsulation_key = self.encapsulation_key_bytes()?;
-        let spki = ::spki::SubjectPublicKeyInfoOwned {
-            algorithm: ::spki::AlgorithmIdentifierOwned {
-                oid: ::spki::ObjectIdentifier::new(self.spec.object_identifier).ok()?,
-                parameters: None,
-            },
-            subject_public_key: ::spki::der::asn1::BitString::from_bytes(&encapsulation_key).ok()?,
-        };
-        spki.to_der().ok()
+        public_key_spki_der(self.spec.object_identifier, &self.encapsulation_key_bytes()?)
     }
 
     /// The PRIVATE half of this pair as a DER-encoded PKCS#8 `PrivateKeyInfo`, which is

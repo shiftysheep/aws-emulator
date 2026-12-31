@@ -40,12 +40,12 @@ use crate::archived_media_read_path::{
 /// (`smithy_query(query="shape",shape="FragmentNumberList,FragmentNumberString")`
 /// — `@length(min: 1, max: 128)` and `@pattern("^[0-9]+$")`). Every element of
 /// that member has to satisfy all three, which is what the clause states
-/// whichever of them a request broke — with the expression quoted the way this
-/// endpoint quotes every `@pattern`, without the model's `^`/`$` pair.
+/// whichever of them a request broke — with the expression as the MODEL writes
+/// it, which is how a nested set states one.
 const FRAGMENT_ELEMENT_SET: &str = "Member must satisfy constraint: [Member must have length less \
                                     than or equal to 128, Member must have length greater than or \
                                     equal to 1, Member must satisfy regular expression pattern: \
-                                    [0-9]+]";
+                                    ^[0-9]+$]";
 
 /// The code this endpoint answers a modelled-constraint refusal with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";

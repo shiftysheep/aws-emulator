@@ -12,11 +12,12 @@
 //! never launch a node, so it is refused before anything is stored, and the two ways a version
 //! falls outside are DISTINCT refusals:
 //!
-//! * a version at or below the window is one Kubernetes published and Batch has since RETIRED,
-//!   so the refusal tells the caller to upgrade and where the published versions are listed;
-//! * any other version outside it — one past the newest release Batch has caught up with, one
-//!   of another major line, one that is no Kubernetes version at all — is simply not one Batch
-//!   offers.
+//! * a version at or below the window that Batch itself once OFFERED is one it has since
+//!   retired, so the refusal tells the caller to upgrade and where the published versions are
+//!   listed;
+//! * any other version outside it — one older than the first release Batch ever offered, one
+//!   past the newest release it has caught up with, one of another major line, one that is no
+//!   Kubernetes version at all — is simply not one Batch offers.
 //!
 //! A caller keying on the refusal can therefore tell "upgrade your cluster" from "that version
 //! does not exist here", which is the distinction the Batch troubleshooting guidance for an
@@ -51,12 +52,19 @@ const MIN_KUBERNETES_MINOR_VERSION: u32 = 32;
 /// [`MIN_KUBERNETES_MINOR_VERSION`].
 const MAX_KUBERNETES_MINOR_VERSION: u32 = 36;
 
-/// The oldest Kubernetes MINOR version Amazon EKS has ever published a control plane for.
+/// The oldest Kubernetes MINOR version AWS Batch has ever OFFERED on Amazon EKS: the oldest
+/// version of the window Batch published when it first placed jobs on Amazon EKS clusters.
 ///
 /// It is what separates the two refusals: a version from this one up to the supported window is
-/// one a cluster could once have run and Batch has retired — DEPRECATED — while anything below
-/// it was never a version of this platform at all, and so is simply not supported.
-const FIRST_PUBLISHED_KUBERNETES_MINOR_VERSION: u32 = 10;
+/// one Batch once placed pods on and has since retired — DEPRECATED — while anything below it
+/// is a version Batch never offered at all, and so is simply not supported, exactly as a version
+/// ahead of the window or of another major line is.
+///
+/// Where the value comes from: the model states no value set for `imageKubernetesVersion`, so
+/// the boundary is read off the refusals themselves — a create asking for `1.<this minor>` is
+/// recorded taking the DEPRECATION sentence, while one a decimal order of magnitude below it
+/// takes the not-supported sentence. It is the boundary, not a value any one call carries.
+const FIRST_OFFERED_KUBERNETES_MINOR_VERSION: u32 = 20;
 
 /// Where AWS publishes the Kubernetes versions a cluster can be moved to, which the
 /// deprecation refusals point the caller at.
@@ -78,7 +86,8 @@ pub enum KubernetesVersionSupport {
 /// How Batch stands to `version`.
 ///
 /// Anything that is not a `<major>.<minor>` pair of decimal numbers is no Kubernetes version at
-/// all, so it is not one Batch supports and never one it retired.
+/// all, so it is not one Batch supports and never one it retired; neither is one of a version
+/// line Batch never offered.
 pub fn kubernetes_version_support(version: &str) -> KubernetesVersionSupport {
     let Some((major, minor)) = version.split_once('.') else {
         return KubernetesVersionSupport::NotSupported;
@@ -92,7 +101,7 @@ pub fn kubernetes_version_support(version: &str) -> KubernetesVersionSupport {
     if (MIN_KUBERNETES_MINOR_VERSION..=MAX_KUBERNETES_MINOR_VERSION).contains(&minor) {
         return KubernetesVersionSupport::Supported;
     }
-    if (FIRST_PUBLISHED_KUBERNETES_MINOR_VERSION..MIN_KUBERNETES_MINOR_VERSION).contains(&minor) {
+    if (FIRST_OFFERED_KUBERNETES_MINOR_VERSION..MIN_KUBERNETES_MINOR_VERSION).contains(&minor) {
         return KubernetesVersionSupport::Deprecated;
     }
     KubernetesVersionSupport::NotSupported
@@ -238,10 +247,10 @@ mod tests {
     }
 
     /// RULE: a Kubernetes version outside the window Batch supports is refused — with the
-    /// deprecation sentence for one at or below the window that Amazon EKS once published, and
-    /// the not-supported sentence for every other version outside it — while a version inside
-    /// it, including each published bound, is accepted; and the same reading applies to the
-    /// cluster's own version as to the AMI selection's.
+    /// deprecation sentence for one at or below the window that Batch itself once offered, and
+    /// the not-supported sentence for every other version outside it, one below that floor
+    /// included — while a version inside it, including each published bound, is accepted; and
+    /// the same reading applies to the cluster's own version as to the AMI selection's.
     #[test]
     fn a_kubernetes_version_outside_the_window_is_refused_by_how_it_falls_outside() {
         let oldest = format!("{KUBERNETES_MAJOR_VERSION}.{MIN_KUBERNETES_MINOR_VERSION}");
@@ -249,11 +258,15 @@ mod tests {
         let inside = format!("{KUBERNETES_MAJOR_VERSION}.{}", MIN_KUBERNETES_MINOR_VERSION + 1);
         let below = format!("{KUBERNETES_MAJOR_VERSION}.{}", MIN_KUBERNETES_MINOR_VERSION - 1);
         let above = format!("{KUBERNETES_MAJOR_VERSION}.{}", MAX_KUBERNETES_MINOR_VERSION + 1);
-        let first_published =
-            format!("{KUBERNETES_MAJOR_VERSION}.{FIRST_PUBLISHED_KUBERNETES_MINOR_VERSION}");
-        let before_first_published = format!(
+        let first_offered =
+            format!("{KUBERNETES_MAJOR_VERSION}.{FIRST_OFFERED_KUBERNETES_MINOR_VERSION}");
+        let before_first_offered = format!(
             "{KUBERNETES_MAJOR_VERSION}.{}",
-            FIRST_PUBLISHED_KUBERNETES_MINOR_VERSION - 1
+            FIRST_OFFERED_KUBERNETES_MINOR_VERSION - 1
+        );
+        let long_before_first_offered = format!(
+            "{KUBERNETES_MAJOR_VERSION}.{}",
+            FIRST_OFFERED_KUBERNETES_MINOR_VERSION / 2
         );
 
         // (case, the version, how Batch stands to it)
@@ -262,10 +275,15 @@ mod tests {
             ("a minor inside the window", inside, KubernetesVersionSupport::Supported),
             ("the newest supported minor", newest, KubernetesVersionSupport::Supported),
             ("one minor below the window", below, KubernetesVersionSupport::Deprecated),
-            ("the oldest minor ever published", first_published, KubernetesVersionSupport::Deprecated),
+            ("the oldest minor Batch ever offered", first_offered, KubernetesVersionSupport::Deprecated),
             (
-                "a minor below the oldest ever published",
-                before_first_published,
+                "a minor below the oldest ever offered",
+                before_first_offered,
+                KubernetesVersionSupport::NotSupported,
+            ),
+            (
+                "a minor far below the oldest ever offered",
+                long_before_first_offered,
                 KubernetesVersionSupport::NotSupported,
             ),
             ("one minor above the window", above, KubernetesVersionSupport::NotSupported),

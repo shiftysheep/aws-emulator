@@ -296,9 +296,10 @@ const CASES: &[Case] = &[
         expected: 4,
     },
     Case {
-        name: "an alias and the version it invokes each hold their own",
+        name: "an alias and a published version each hold their own",
         functions: &[Allocation {
-            aliases: &[("live", "1")],
+            versions: 2,
+            aliases: &[("live", "2")],
             provisioned: &[("live", 4), ("1", 3)],
             ..NOTHING
         }],
@@ -480,7 +481,10 @@ async fn removing_an_allocation_returns_its_capacity_to_the_account() {
         make_activation_due(&engine);
         publish_version(&router, function, 1).await;
     }
-    create_alias(&router, provisioning, "live", "1").await;
+    // A second version for the alias to name: provisioned concurrency belongs to the version a
+    // qualifier resolves to, so the two qualifiers provisioned below name two versions.
+    publish_version(&router, provisioning, 2).await;
+    create_alias(&router, provisioning, "live", "2").await;
     let put = put_concurrency(&router, reserving, 40).await;
     assert_eq!(
         put.status,

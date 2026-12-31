@@ -23,9 +23,7 @@
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
-use crate::harness::{
-    params, poll_replication_group_available, poll_until, Emulator, REGION, TEST_NODE_TYPE,
-};
+use crate::harness::{params, poll_replication_group_available, poll_until, Emulator, REGION};
 
 /// How ElastiCache refuses a page size outside the window it serves: fixed text whose
 /// numeric parts are the published bounds, with nothing of the count that missed them.
@@ -73,7 +71,9 @@ async fn a_page_size_outside_the_published_window_is_refused_by_every_listing() 
                 ("ReplicationGroupId", "page-primary"),
                 ("ReplicationGroupDescription", "the page-window suite's group"),
                 ("Engine", state::DEFAULT_ENGINE),
-                ("CacheNodeType", TEST_NODE_TYPE),
+                // A Global datastore is founded below on this group, and one is not offered
+                // on the burstable node families.
+                ("CacheNodeType", "cache.m5.large"),
             ]),
         )
         .await;

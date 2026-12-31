@@ -332,11 +332,11 @@ fn grantable_key(
     // at all, and a key whose material cannot perform what the farm's data needs of it —
     // asking for a data key and opening it again, which no HMAC or asymmetric key does — is a
     // key no farm can be served on. The kind is read with the key service's OWN rule for what
-    // a grant on a key may permit ([`kms_store::grant_operation_refusal`]) rather than a
+    // a grant on a key may permit ([`kms_store::supports_grant_operation`]) rather than a
     // second account of key material here.
     let carries_the_farms_operations = GRANT_OPERATIONS
         .iter()
-        .all(|operation| kms_store::grant_operation_refusal(key, operation).is_none());
+        .all(|operation| kms_store::supports_grant_operation(key, operation));
     if !key.is_usable() || !carries_the_farms_operations {
         return Err(FarmKeyRefusal::NotFound(key_not_found(reference)));
     }

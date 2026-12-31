@@ -356,22 +356,24 @@ pub fn authentication_mode_rank(mode: &str) -> Option<usize> {
 ///
 /// No duration is published for an EKS update — `DescribeUpdate` says only "When
 /// the status of the update is `Successful`, the update is complete" — so this
-/// span is CHOSEN rather than cited: non-zero, so a caller that describes the
-/// update straight after starting it still observes `InProgress` (and the
-/// `UPDATING` cluster it goes with), and short enough to be worth waiting for.
-/// The due instant is stored on the update record; nothing sleeps for it.
-pub const UPDATE_COMPLETION_DELAY: Duration = Duration::from_millis(500);
+/// span is CHOSEN rather than cited, and it is the one every move a client drives
+/// a flow through is owed in ([`PROMPT_MOVE_SPAN`]): non-zero, so the call that
+/// starts the update answers with the `InProgress` update and the `UPDATING`
+/// cluster it goes with, and closed before that caller's next request, so the
+/// first `DescribeUpdate` it makes reads the terminal status.
+pub const UPDATE_COMPLETION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// How long a newly created cluster reports `CREATING` before the clock owes it
 /// `ACTIVE`.
 ///
 /// CreateCluster's own documentation says only "In most cases, it takes several
 /// minutes to create a cluster" — no duration is published, so this span is
-/// CHOSEN rather than cited: long enough that a caller which describes the
-/// cluster straight after creating it still observes `CREATING` (and the state
-/// errors that go with it), short enough to be worth waiting for. The due
-/// instant is stored on the record; nothing sleeps for it.
-pub const CLUSTER_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// CHOSEN rather than cited, and it is the one every move a client drives a flow
+/// through is owed in ([`PROMPT_MOVE_SPAN`]): non-zero, so the create answers with
+/// the `CREATING` cluster and the state errors that go with it, and closed before
+/// that caller's next request, so the first `DescribeCluster` it makes reads
+/// `ACTIVE`.
+pub const CLUSTER_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// How long an accepted cluster deletion runs for: the window in which the
 /// cluster reports `DELETING` and remains describable, after which the clock
@@ -381,11 +383,11 @@ pub const CLUSTER_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 /// delete is accepted and the cluster is torn down afterwards: every waiter polls
 /// `DescribeCluster` until the name answers 404, which requires the deleting
 /// cluster to be readable until then. A span CHOSEN rather than cited — AWS takes
-/// minutes — and the one every other owed transition of this service uses, so a
-/// caller acting straight after the delete still observes `DELETING` and the state
-/// answers that go with it ([`ComAmazonawsEksAwswesleyfrontendState::finish_due_cluster_deletions`]
-/// is what ends it). Nothing sleeps for it.
-pub const CLUSTER_DELETION_DELAY: Duration = Duration::from_secs(3);
+/// minutes — and the one every other owed move of this service is owed in
+/// ([`PROMPT_MOVE_SPAN`]): non-zero, so the call that accepted the delete answers
+/// with the `DELETING` cluster, and closed before that caller's next request, so the
+/// first `DescribeCluster` a waiting client makes reads the not-found.
+pub const CLUSTER_DELETION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// The `CapabilityStatus` members this slice uses. The model's enum
 /// (`smithy_query query="shape" shape="CapabilityStatus"`) is
@@ -435,11 +437,11 @@ pub const UPDATE_PARAM_DISABLED_SERVICES: &str = "DisabledServices";
 /// `CreateCapability` publishes no duration for the provisioning it starts ("Amazon
 /// EKS provisions and manages the infrastructure required to run the capability
 /// outside of your cluster"), so this span is CHOSEN rather than cited, and matches
-/// [`CLUSTER_ACTIVATION_DELAY`]: long enough that a caller which describes the
-/// capability straight after creating it still observes `CREATING`, short enough to
-/// be worth waiting for. The due instant is stored on the record; nothing sleeps for
-/// it.
-pub const CAPABILITY_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// [`CLUSTER_ACTIVATION_DELAY`]: non-zero, so the create answers with the `CREATING`
+/// capability, and closed before the next request that caller sends, so the first
+/// read a waiting client makes finds it settled ([`PROMPT_MOVE_SPAN`]). The due
+/// instant is stored on the record; nothing sleeps for it.
+pub const CAPABILITY_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// The `InsightsRefreshStatus` members an insights refresh reports. The model's
 /// enum (`smithy_query query="shape" shape="InsightsRefreshStatus"`) is
@@ -460,12 +462,11 @@ pub const INSIGHTS_REFRESH_FAILED: &str = "FAILED";
 /// `StartInsightsRefresh` publishes no duration for the analysis it starts
 /// ("Initiates an on-demand refresh operation for cluster insights, getting the
 /// latest analysis outside of the standard refresh schedule"), so this span is
-/// CHOSEN rather than cited, and matches [`CLUSTER_ACTIVATION_DELAY`]: long enough
-/// that a caller which describes the refresh straight after starting it still
-/// observes `IN_PROGRESS` — and the conflict that goes with it — short enough to be
-/// worth waiting for. The due instant is stored on the record; nothing sleeps for
-/// it.
-pub const INSIGHTS_REFRESH_DURATION: Duration = Duration::from_millis(500);
+/// CHOSEN rather than cited, and matches [`CLUSTER_ACTIVATION_DELAY`]: non-zero, so
+/// the start answers with the `IN_PROGRESS` refresh — and the conflict that goes
+/// with it — and closed before that caller's next request, so the first read it
+/// makes finds the refresh settled ([`PROMPT_MOVE_SPAN`]).
+pub const INSIGHTS_REFRESH_DURATION: Duration = PROMPT_MOVE_SPAN;
 
 /// The `Category` members a cluster insight reports. The model's enum
 /// (`smithy_query query="shape" shape="Category"`) is `UPGRADE_READINESS |
@@ -754,13 +755,13 @@ pub const MAX_ROLLBACK_TIMEOUT_MINUTES: i32 = 10080;
 /// supported for VersionRollback update types on EKS Auto Mode clusters when
 /// nodes are rolling back", and "if the control plane rollback has already
 /// begun, the cancellation request fails". AWS publishes no length for the node
-/// phase, so the span is CHOSEN rather than cited: a rollback rolls its nodes
-/// back first and its control plane after, so this is the first HALF of
-/// [`UPDATE_COMPLETION_DELAY`] — non-zero, so a caller that cancels straight
-/// after the rollback starts still lands inside the window, and closed well
-/// before the update completes. It is derived from the update's stored
-/// `createdAt`; nothing sleeps for it.
-pub const VERSION_ROLLBACK_NODE_PHASE: Duration = Duration::from_millis(250);
+/// phase, so the span is CHOSEN rather than cited. It is WORK the rollback does
+/// rather than a status a client is waiting to be handed, so it is not the span
+/// the moves a client polls for are owed in ([`PROMPT_MOVE_SPAN`]): it is long
+/// enough that a caller which cancels after the call that started the rollback
+/// still lands inside it, which is the only way the cancellation this operation
+/// serves is reachable at all. It is derived from the update's `createdAt`.
+pub const VERSION_ROLLBACK_NODE_PHASE: Duration = Duration::from_millis(500);
 
 /// The number of clusters `ListClusters` returns when the caller gives no
 /// `maxResults`. The model bounds `maxResults` at 1..100, so the full page is the
@@ -773,10 +774,10 @@ pub const DEFAULT_LIST_PAGE_SIZE: i32 = 100;
 ///
 /// `CreateNodegroup` publishes no duration for the transition, so this span is
 /// CHOSEN rather than cited, on the same grounds as
-/// [`CLUSTER_ACTIVATION_DELAY`]: a caller that describes the node group straight
-/// after creating it still observes `CREATING`. The due instant is stored on the
-/// record; nothing sleeps for it.
-pub const NODEGROUP_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// [`CLUSTER_ACTIVATION_DELAY`]: the create answers with the `CREATING` node group,
+/// and the first read a waiting client makes finds it `ACTIVE`
+/// ([`PROMPT_MOVE_SPAN`]).
+pub const NODEGROUP_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// How long a node group whose delete has been accepted reports `DELETING`
 /// before the clock has finished taking it off its cluster.
@@ -1006,11 +1007,9 @@ pub const FARGATE_PROFILE_STATUS_DELETING: &str = "DELETING";
 ///
 /// `CreateFargateProfile` publishes no duration for the provisioning, so this
 /// span is CHOSEN rather than cited — the same reasoning as
-/// [`CLUSTER_ACTIVATION_DELAY`]: long enough that a caller which describes the
-/// profile straight after creating it still observes `CREATING`, short enough to
-/// be worth waiting for. The due instant is stored on the record; nothing sleeps
-/// for it.
-pub const FARGATE_PROFILE_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// [`CLUSTER_ACTIVATION_DELAY`] and the same span ([`PROMPT_MOVE_SPAN`]). The due
+/// instant is stored on the record; nothing sleeps for it.
+pub const FARGATE_PROFILE_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// How long a Fargate profile whose delete has been accepted reports `DELETING`
 /// before the clock has finished taking it off its cluster.
@@ -1731,6 +1730,14 @@ pub struct AccessEntryRecord {
     /// associated and each is keyed once, so an entry holds at most one record per
     /// published policy however often `AssociateAccessPolicy` is called.
     pub associated_policies: BTreeMap<String, AssociatedPolicyRecord>,
+    /// The managed capability Amazon EKS filed this entry FOR, and `None` for an
+    /// entry a caller created or one Amazon EKS filed for the cluster's creator.
+    ///
+    /// It is what makes the grant follow its capability
+    /// ([`capability_cluster_access`]): the entry is taken back when that capability
+    /// stops running as this principal, while an entry a caller created for the same
+    /// principal is left alone.
+    pub capability_owner: Option<String>,
 }
 
 impl AccessEntryRecord {
@@ -3238,6 +3245,10 @@ pub struct PendingAddonUpdate {
     /// EMPTY list when it asked for the associations the add-on owns to be
     /// deleted.
     pub pod_identity_associations: Option<Vec<AddonPodIdentityAssociations>>,
+    /// The `ResolveConflicts` the update asked for, which decides what becomes of a
+    /// value a client has changed in the cluster when this change is applied; `None`
+    /// when the request named none.
+    pub resolve_conflicts: Option<String>,
 }
 
 /// The terminal state an add-on install is owed: the `AddonStatus` it settles
@@ -3383,165 +3394,17 @@ pub struct AddonRecord {
     /// install started and written onto [`Self::status`] and
     /// [`Self::health_issues`] when the clock reaches [`Self::active_at`].
     pub install_outcome: AddonInstallOutcome,
-}
-
-impl AddonRecord {
-    /// Materialise the status move the clock already owes at `now`, and hand back
-    /// the change an add-on update owes this record, at the instant it was owed.
+    /// How a field a client has changed in the cluster is resolved when Amazon EKS
+    /// next reconciles this add-on's software: the `ResolveConflicts` the install or
+    /// the last completed update asked for, and `None` when neither named one.
     ///
-    /// As on [`ClusterRecord::materialize_due_transitions`], the move was due at
-    /// `active_at` whether or not anybody called, so applying it on read does
-    /// not change what a later caller sees.
-    ///
-    /// Whether that change can be MADE depends on the EKS Pod Identity
-    /// associations the add-on owns, which are records of their own, so the change
-    /// is returned rather than written here: the one caller that can reach them
-    /// ([`ComAmazonawsEksAwswesleyfrontendState::complete_addon_update`]) applies
-    /// it, or fails the update, in the same call.
-    #[must_use = "the change an add-on update carries is applied by the caller; dropping it \
-                  would leave the add-on reporting UPDATING for an update nothing completes"]
-    pub fn materialize_due_transitions(
-        &mut self,
-        now: SystemTime,
-    ) -> Option<(SystemTime, PendingAddonUpdate)> {
-        let due = self.active_at.filter(|due| now >= *due)?;
-        self.active_at = None;
-        match self.pending_update.take() {
-            // No update is in flight, so the instant was stored for the move out
-            // of `CREATING`: once the clock reaches it the add-on reports the
-            // terminal state its install was owed, with the health issues that
-            // state carries.
-            None => {
-                self.status = self.install_outcome.status.clone();
-                self.health_issues = self.install_outcome.issues.clone();
-                None
-            }
-            Some(pending) => Some((due, pending)),
-        }
-    }
-
-    /// Write the change an add-on update carried, which is what completing that
-    /// update does: the add-on reports the values the request asked for, carries no
-    /// open issue and is running again.
-    ///
-    /// `at` is the instant the update was owed its completion, so `modifiedAt` is
-    /// the same value whenever the read that materialises it comes. A member the
-    /// change leaves `None` is one the request did not ask to change.
-    ///
-    /// The status written here is the one the CHANGE earns; whether the add-on's
-    /// replicas are running is decided for every settled add-on alike, by
-    /// [`ComAmazonawsEksAwswesleyfrontendState::resettle_addon_replicas`].
-    pub fn apply_update(&mut self, at: SystemTime, pending: &PendingAddonUpdate) {
-        if let Some(addon_version) = pending.addon_version.clone() {
-            self.addon_version = addon_version;
-        }
-        if let Some(role_arn) = pending.service_account_role_arn.clone() {
-            self.service_account_role_arn = Some(role_arn);
-        }
-        if let Some(configuration_values) = pending.configuration_values.clone() {
-            self.configuration_values = Some(configuration_values);
-        }
-        self.status = ADDON_STATUS_ACTIVE.to_string();
-        self.health_issues.clear();
-        self.modified_at = at;
-    }
-
-    /// The `AddonStatus` this add-on has settled in, or the one its install is
-    /// owed when the clock has not reached the due instant yet.
-    ///
-    /// Whatever asks what an add-on IS — rather than what it reports at this
-    /// instant — asks this: an install whose outcome is already decided answers
-    /// with that outcome, so the answer does not depend on whether a read has
-    /// run since it came due.
-    pub fn settled_status(&self) -> &str {
-        match (&self.pending_update, self.active_at) {
-            (None, Some(_)) => self.install_outcome.status.as_str(),
-            _ => self.status.as_str(),
-        }
-    }
-
-    /// Whether this add-on is running on its cluster: its install came up and
-    /// nothing has taken it out of service since.
-    ///
-    /// An add-on that is not running serves nothing the rest of the cluster can
-    /// depend on, which is what an add-on installed against its resources is
-    /// judged by.
-    pub fn is_running(&self) -> bool {
-        !matches!(
-            self.settled_status(),
-            ADDON_STATUS_CREATE_FAILED | ADDON_STATUS_DEGRADED | ADDON_STATUS_DELETING
-        )
-    }
-
-    /// Record that the change an add-on update carried could not be made: the
-    /// add-on keeps every value it had, reports `UPDATE_FAILED` and carries the
-    /// issue that says why.
-    pub fn fail_update(&mut self, at: SystemTime, issue: AddonIssue) {
-        self.status = ADDON_STATUS_UPDATE_FAILED.to_string();
-        self.health_issues = vec![issue];
-        self.modified_at = at;
-    }
-
-    /// This record as the modelled `Addon` shape.
-    ///
-    /// `live_associations` is the set of association ARNs the store actually holds
-    /// for this add-on
-    /// ([`ComAmazonawsEksAwswesleyfrontendState::association_arns_owned_by`]):
-    /// `podIdentityAssociations` is "an array of EKS Pod Identity associations
-    /// OWNED BY the add-on", and an association a caller has since deleted is
-    /// owned by nothing, so it is not reported. The add-on's own list decides the
-    /// ORDER only.
-    pub fn to_addon(&self, live_associations: &::std::collections::BTreeSet<String>) -> Addon {
-        Addon {
-            addon_name: Some(self.addon_name.clone()),
-            cluster_name: Some(self.cluster_name.clone()),
-            status: Some(self.status.clone()),
-            addon_version: Some(self.addon_version.clone()),
-            // The add-on runs nowhere in this emulator, so nothing it does can go
-            // wrong: the health object reports the issue list the record holds,
-            // which on a healthy add-on is EMPTY rather than absent.
-            health: Some(AddonHealth {
-                issues: Some(self.health_issues.clone()),
-            }),
-            addon_arn: Some(self.arn.clone()),
-            created_at: Some(reported_instant(self.created_at)),
-            modified_at: Some(reported_instant(self.modified_at)),
-            service_account_role_arn: self.service_account_role_arn.clone(),
-            tags: Some(
-                self.tags
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            ),
-            // WHO PUBLISHES AND OWNS the add-on, and the AWS Marketplace listing
-            // it is sold through, are what the CATALOG states about an add-on
-            // name (`AddonInfo$publisher` / `$owner` / `$marketplaceInformation`,
-            // which `DescribeAddonVersions` publishes), not what an installed
-            // add-on reports: the recorded service answers every read of an
-            // installed add-on with all three ABSENT, an Amazon EKS-built add-on
-            // and an add-on bought through the Marketplace alike. An `Addon` is
-            // the add-on's INSTALLED state, so a client that wants the metadata
-            // reads the catalog for the name it installed.
-            publisher: None,
-            owner: None,
-            configuration_values: self.configuration_values.clone(),
-            // See `publisher` above: the listing is the catalog's, not the
-            // installed add-on's.
-            marketplace_information: None,
-            pod_identity_associations: {
-                let owned: Vec<String> = self
-                    .pod_identity_association_arns
-                    .iter()
-                    .filter(|arn| live_associations.contains(*arn))
-                    .cloned()
-                    .collect();
-                (!owned.is_empty()).then_some(owned)
-            },
-            namespace_config: Some(AddonNamespaceConfigResponse {
-                namespace: Some(self.namespace.clone()),
-            }),
-        }
-    }
+    /// "How to resolve field value conflicts for an Amazon EKS add-on if you've
+    /// changed a value from the Amazon EKS default value"
+    /// (`UpdateAddonRequest$resolveConflicts`) is a question about the add-on's
+    /// SOFTWARE, which lives in the cluster, so it is stored on the record and read
+    /// where that software is reconciled
+    /// ([`kubernetes_workloads::ManagedWorkload::overwrites_client_changes`]).
+    pub resolve_conflicts: Option<String>,
 }
 
 /// The change an in-flight capability update will put on its capability when it
@@ -4829,10 +4692,14 @@ mod addon_software;
 // The managed-capability facts that are not written per request: the cluster
 // statuses a capability is managed in, its identifier, its ARN, the version of
 // the software Amazon EKS runs for its type, and the per-type ceiling.
+mod capability_cluster_access;
 mod capability_software;
 mod certificate_authority;
 mod certificate_material;
 mod cluster_creator_access;
+// The authorization AWS KMS holds for a cluster whose Kubernetes secrets are encrypted
+// under one of the account's keys.
+mod cluster_encryption_grant;
 mod cluster_insights;
 mod cluster_parameters;
 mod cluster_record;
@@ -4858,6 +4725,7 @@ pub mod kubernetes_authentication;
 pub mod kubernetes_autoscaling;
 pub mod kubernetes_aws_auth;
 pub mod kubernetes_cluster_dns;
+pub mod kubernetes_collection_scope;
 pub mod kubernetes_config_maps;
 pub mod kubernetes_container_aws_cli;
 pub mod kubernetes_container_http_client;
@@ -4872,6 +4740,7 @@ pub mod kubernetes_fargate;
 pub mod kubernetes_fargate_logging;
 pub mod kubernetes_image_pull;
 pub mod kubernetes_impersonation;
+pub mod kubernetes_jobs;
 pub mod kubernetes_lists;
 pub mod kubernetes_metadata;
 pub mod kubernetes_metrics;
@@ -4939,6 +4808,7 @@ mod taggable_resources;
 // (the version catalog publishes them, and the cluster slice reports the same
 // defaults), so nothing outside `state` names them.
 mod control_plane_component_config;
+mod addon_record;
 use control_plane_component_config::*;
 use control_plane_scaling_tiers::control_plane_scaling_tiers;
 pub use addon_catalog::*;
@@ -4949,10 +4819,12 @@ pub use access_entry_principal_form::*;
 pub use access_entry_usernames::*;
 pub use access_policy_associations::*;
 pub use addon_marketplace_listing::*;
+pub use capability_cluster_access::*;
 pub use capability_software::*;
 pub use certificate_authority::*;
 pub use certificate_material::*;
 pub use cluster_creator_access::*;
+pub use cluster_encryption_grant::*;
 pub use cluster_insights::*;
 pub use cluster_parameters::*;
 pub use cluster_record::*;

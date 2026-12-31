@@ -732,6 +732,7 @@ mod tests {
             architecture: "arm64".to_string(),
             restored_from_a_snapshot: false,
             layers: Vec::new(),
+            variables: ::std::collections::BTreeMap::new(),
         }
     }
 

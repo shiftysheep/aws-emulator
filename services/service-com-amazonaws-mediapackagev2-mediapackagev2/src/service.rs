@@ -84,13 +84,18 @@
 //! - EGRESS (`GET`/`HEAD /out/v1/<group>/<channel>/<endpoint>/<object>`) is gated by the
 //!   origin endpoint's resource policy, against the action that method needs
 //!   (`mediapackagev2:GetObject` for a `GET`, `mediapackagev2:GetHeadObject` for a
-//!   `HEAD`). With no policy granting it to the `*` principal the fetch is `403` with an
-//!   access-denied body; with the grant in
+//!   `HEAD`), for the caller the fetch SPEAKS FOR. With no policy granting that caller the
+//!   action the fetch is `403` with an access-denied body; with the grant in
 //!   place the fetch is authorized and the object is looked up, which answers `404` while
 //!   no content has been packaged for it. Those are the two states a player branches on,
 //!   and the resource policy is the only grant this emulator can evaluate: it performs no
 //!   IAM identity-policy evaluation, so an authorization that would come from a caller's
-//!   identity policy is not one it can honour. An endpoint whose attached policy also
+//!   identity policy is not one it can honour. Two callers it can place: the anonymous
+//!   audience a published URL is dialled by, which only a grant to the `*` principal
+//!   reaches, and a fetch another service of this emulator is making as its own SERVICE
+//!   PRINCIPAL for one of its resources — a content delivery network reaching this private
+//!   origin for one distribution — which is decided for that principal under the source keys
+//!   the call carries ([`crate::state::service_principal_fetch`]). An endpoint whose attached policy also
 //!   carries CDN authorization is gated by the OTHER half of that record too: the fetch has
 //!   to present the authorization code one of the named secrets holds, or it gets the same
 //!   access-denied `403` ([`crate::state::cdn_authorization_withholds`]).
@@ -304,13 +309,22 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for CredentialedDataPlane<Eng> 
         &'r self,
         svc: &'r dyn Service,
         req: &'r RtRequest,
-        _ctx: &'r OperationContext<'r>,
+        ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             match data_plane_of_request(req) {
                 Some(addressed) => match addressed.plane {
                     crate::state::DataPlane::Egress => {
-                        serve_egress(&*self.engine, req, &addressed)
+                        // WHO this fetch speaks for: a request another service of this
+                        // emulator is making as its own service principal for one of its
+                        // resources is that principal, resolved from the access key id the
+                        // signature the router just verified was checked against
+                        // ([`crate::state::service_principal_fetch`]). Every other
+                        // credentialed fetch resolves to `None` and is decided exactly as an
+                        // anonymous one is.
+                        let caller =
+                            crate::state::service_principal_fetch(&*self.engine, ctx.parts());
+                        serve_egress(&*self.engine, req, &addressed, caller.as_ref())
                     }
                     crate::state::DataPlane::Ingest => {
                         serve_ingest(&*self.engine, req, &addressed)
@@ -715,7 +729,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match data_plane_of_request(req) {
             Some(addressed) => match addressed.plane {
                 crate::state::DataPlane::Egress => {
-                    Some(serve_egress(&*self.engine, req, &addressed))
+                    // No credential at all, so no record can name this fetch as another
+                    // service's call: the anonymous audience, decided by the `*` grant.
+                    Some(serve_egress(&*self.engine, req, &addressed, None))
                 }
                 crate::state::DataPlane::Ingest => {
                     Some(serve_ingest(&*self.engine, req, &addressed))
@@ -761,12 +777,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 ///
 /// Free-standing, and reached with the ONE shared engine, so the two seams that serve the
 /// data plane — [`Service::override_routing_error`] for an anonymous request and
-/// [`CredentialedDataPlane`] for a credentialed one — serve it identically. Identically
-/// includes the grant that is read: the decision is always the one made for the `*`
-/// principal, because this emulator models no caller IDENTITY to match a statement's
-/// `Principal` against (see the module docs) — a credentialed fetch is verified, then
-/// authorized by the same `*` grant an anonymous one is. A statement naming one principal
-/// is therefore not a grant this emulator can honour, for either seam.
+/// [`CredentialedDataPlane`] for a credentialed one — serve it identically. What differs
+/// between two fetches is only WHOM the document is read for, which `caller` carries: a
+/// fetch another service of this emulator is making as its own SERVICE PRINCIPAL for one of
+/// its resources is decided for that principal, under the source keys the call carries
+/// ([`crate::state::policy_allows_service_principal`]) — the caller a private-origin grant
+/// is written for, and the only caller IDENTITY this emulator can place, because the calling
+/// service records it under the credential it signed that one call with. Every other fetch,
+/// credentialed or not, is decided for the `*` principal, since this emulator models no
+/// other caller identity to match a statement's `Principal` against (see the module docs);
+/// a statement naming any other principal is not a grant it can honour.
 ///
 /// Which is why this half reads the document for a DIFFERENT caller from the one
 /// [`serve_ingest`] reads it for, on the same rule rather than against it. A published
@@ -783,6 +803,7 @@ fn serve_egress<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
     addressed: &crate::state::AddressedDataPlane,
+    caller: Option<&::service_common::service_principal_calls::ServicePrincipalCall>,
 ) -> RtResponse {
     if !matches!(req.method(), "GET" | "HEAD") {
         return error_response(
@@ -818,13 +839,21 @@ fn serve_egress<Eng: Send + Sync + 'static>(
     };
     let granted = attached.as_ref().is_some_and(|(arn, policy)| {
         policy.as_ref().is_some_and(|attached| {
-            crate::state::policy_allows_anonymous(
-                &attached.policy,
-                egress_action(req.method()),
-                // The resource the request addresses, which a statement's `Resource`
-                // is matched against: the endpoint the published URL names.
-                arn,
-            )
+            let action = egress_action(req.method());
+            match caller {
+                // A call another service is making as its own service principal: the
+                // endpoint's document is the only one in force over it, so it is read for
+                // that principal and under the source keys the call carries.
+                Some(call) => crate::state::policy_allows_service_principal(
+                    &attached.policy,
+                    action,
+                    // The resource the request addresses, which a statement's `Resource`
+                    // is matched against: the endpoint the published URL names.
+                    arn,
+                    call,
+                ),
+                None => crate::state::policy_allows_anonymous(&attached.policy, action, arn),
+            }
         })
     });
     if !granted {

@@ -216,13 +216,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.tick(now);
 
         // `MatchmakingRuleSet$RuleSetName` is "a unique identifier for the matchmaking
-        // rule set", and a matchmaking configuration names the rule set it matches with by
-        // that identifier, so a second create cannot take the name of a rule set that
-        // exists: the stored rule set is left exactly as it was.
+        // rule set", and a rule set's body cannot be changed after it is created, so a second
+        // create cannot take the name of a rule set that exists: the stored rule set is left
+        // exactly as it was and the refusal says the name is taken by one that can no longer
+        // be modified.
         if state.matchmaking_rule_sets.contains_key(&input.name) {
             return Err(invalid(format!(
-                "A matchmaking rule set named {} already exists; a rule set name identifies one \
-                 rule set.",
+                "Rule Set {} already exists and cannot be modified after creation. Please create \
+                 a new Rule Set with a different name.",
                 input.name
             )));
         }

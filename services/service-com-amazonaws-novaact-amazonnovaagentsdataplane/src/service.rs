@@ -53,13 +53,53 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! # Naming the request a response answers
+//!
+//! Every response AWS sends names the request it answered, in the response header this
+//! protocol reports that id in (`x-amzn-RequestId`) — on a success exactly as on a failure,
+//! which is what an SDK surfaces as the call's response-metadata request id. It is a
+//! property of the RESPONSE and not of any modelled shape: no output and no error shape of
+//! this model declares it, so no handler can set it, and the framework's `restJson1`
+//! renderers do not write it.
+//!
+//! The rule is not restated here: `service_common::query_error_envelope` owns it for every
+//! emulated service, and this file only chooses the report this protocol takes (the header
+//! alone — `restJson1` has no envelope element for the id) and wires it at the two layers
+//! every response of this service passes through: each operation is served through
+//! [`RequestIdReportingOperation::header`] around its [`Gated`] wrapper, and the three
+//! framework-level error renderers through [`RequestIdEnvelopeDefinition::header_only`],
+//! which covers a response no operation produced (a routing failure, a transport failure
+//! detected up front, a pre-dispatch authentication refusal).
+//!
+//! # The audit record of every call
+//!
+//! Every call this service serves is a management event of the account, which CloudTrail's
+//! `LookupEvents` reports and which carries the very request id the caller was answered
+//! under — that id is how a client joins a call to its audit record. The recording is the
+//! shared one ([`service_common::audited_operation`]) and what this service contributes to
+//! each record lives in [`management_events`]; the wiring is one layer, the AUDITED routing
+//! table nested inside the entry, so every modelled operation — the authorization gate
+//! below delegates through that same table — is served by a path that records its call.
 
+use service_common::audited_operation::AuditedDefinition;
+use service_common::query_error_envelope::{
+    RequestIdEnvelopeDefinition, RequestIdReportingOperation,
+};
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused, Service,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
+    Refusal, Refused, Service,
 };
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
+
+/// Why this service publishes no CloudTrail DATA events: the classification half of its
+/// audit leg, recorded once rather than re-derived.
+pub mod data_events;
+
+/// What this service contributes to the management-event record of each call it serves.
+pub mod management_events;
 
 /// Whether IAM lets a request to this service perform the action it asks for: the decision
 /// [`Gated`] takes in front of every handler.
@@ -77,7 +117,12 @@ mod validation;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with its three framework-level error renderers wrapped so a
+    /// response no operation produced still names the request it answers (see the module
+    /// docs), and INSIDE that the AUDITED routing table every request this service serves is
+    /// resolved through ([`management_events`]). Identity, protocol and the routing table are
+    /// read straight off the generated entry inside it, so nothing model-derived is restated.
+    entry: RequestIdEnvelopeDefinition<AuditedDefinition<crate::ServiceDefinition<Eng>>>,
     /// One [`Gated`] per modelled operation, keyed by the routing key the model names that
     /// operation by ([`Operation::NAME`], the same key the generated routing table uses).
     /// Built once here, never per request; each entry carries the operation's TYPE and a
@@ -91,9 +136,21 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The AUDITED table, built before the entry it is nested inside: every modelled
+        // operation, each constructed from this same shared engine and wrapped in the
+        // management-event recorder (see [`management_events`]).
+        let audited = management_events::audited_table(&engine);
         Self {
             gated: gated_table::<::engine::InMemoryEngine>(&engine),
-            entry: crate::ServiceDefinition::new(engine),
+            // The audited table is the INNERMOST layer, so every path that resolves an
+            // operation for a request — the router, and the authorization gate below —
+            // reaches the audited operation, and no modelled request can be served by a path
+            // that records nothing. Around it, the request-id report every response of this
+            // service carries, for the responses no operation produced.
+            entry: RequestIdEnvelopeDefinition::header_only(AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                audited,
+            )),
         }
     }
 }
@@ -250,8 +307,13 @@ fn gated_table<Eng: Send + Sync + 'static>(
             $(
                 wrappers.insert(
                     <$operation as Operation>::NAME,
-                    Box::new(Gated::<$operation, Eng>::new(Arc::clone(engine)))
-                        as Box<dyn ErasedOperation>,
+                    // The request-id report sits OUTSIDE the authorization gate, so the
+                    // response names the request it answered whether the operation served
+                    // it, a modelled error came back, a constraint refusal was raised while
+                    // it was being served, or the gate refused the caller outright.
+                    Box::new(RequestIdReportingOperation::header(
+                        Gated::<$operation, Eng>::new(Arc::clone(engine)),
+                    )) as Box<dyn ErasedOperation>,
                 );
             )*
         };

@@ -89,7 +89,12 @@ impl Emulator {
         // Signatures are not what these tests are about; the router still routes by the
         // SigV4 credential scope below, which is also where an ARN's region comes from.
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        // An EXTERNAL knowledge base's source names a DataIntegration Amazon
+        // AppIntegrations owns, and `CreateKnowledgeBase` resolves it with that service, so
+        // the fixture every such case is built on exists in that service's own store (see
+        // [`crate::app_integrations_data_integration`]).
+        crate::app_integrations_data_integration::seed(&engine, REGION);
         Self { router }
     }
 
@@ -158,10 +163,8 @@ fn source_configuration(knowledge_base_type: &str) -> Option<Value> {
     match knowledge_base_type {
         "EXTERNAL" => Some(json!({
             "appIntegrations": {
-                "appIntegrationArn": format!(
-                    "arn:aws:app-integrations:{REGION}:{account}:data-integration/kb-source",
-                    account = engine::EMULATOR_ACCOUNT_ID
-                )
+                "appIntegrationArn":
+                    crate::app_integrations_data_integration::seeded_arn(REGION)
             }
         })),
         "MANAGED" => Some(json!({

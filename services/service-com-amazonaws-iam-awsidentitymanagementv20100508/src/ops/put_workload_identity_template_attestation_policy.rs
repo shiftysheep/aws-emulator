@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutWorkloadIdentityTemplateAttestationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutWorkloadIdentityTemplateAttestationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutWorkloadIdentityTemplateAttestationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: the policy this upsert sets is stored on the template this service's state
+//! holds (`crate::state::WorkloadIdentityTemplateRecord::attestation_policy`), which is what
+//! `GetWorkloadIdentityTemplateAttestationPolicy` reports.
+//!
+//! A 501 from an operation in this service means "nobody has written it yet", never "the
+//! emulator is broken".
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +152,121 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutWorkloadIdentityTemplateAttestationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutWorkloadIdentityTemplateAttestationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutWorkloadIdentityTemplateAttestationPolicy"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                PutWorkloadIdentityTemplateAttestationPolicyErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before anything is written, and before the store is consulted for the template, so a
+        // caller that may not set a policy learns that it may not rather than whether the
+        // collection holds that template — the decision the template's own read and delete
+        // make, on the ARN the request addresses and naming the entity that ARN identifies.
+        crate::state::authorization::authorize_named(
+            &store,
+            ctx,
+            crate::state::authorization::PUT_WORKLOAD_IDENTITY_TEMPLATE_ATTESTATION_POLICY,
+            &input.workload_identity_template_arn,
+            &format!(
+                "{} {}",
+                crate::state::WORKLOAD_IDENTITY_TEMPLATE_RESOURCE_TYPE,
+                input.workload_identity_template_arn
+            ),
+        )?;
+
+        // The member carries a POLICY DOCUMENT, and "a policy supplied here is equivalent to
+        // one supplied later by PutWorkloadIdentityTemplateAttestationPolicy"
+        // (`CreateWorkloadIdentityTemplateRequest$AttestationPolicy`) — so the same text this
+        // template's create refuses is refused here, through the one reading of what a policy
+        // document is this crate holds (`crate::state::policy_document_defect`) and the one
+        // sentence it words that member's refusal with
+        // (`crate::state::invalid_attestation_policy`). Which ELEMENTS an attestation statement
+        // carries is the attestation language's own business, so nothing beyond the policy
+        // grammar is asked of it. The judgement is on the REQUEST alone, so it is taken before
+        // the template is resolved and leaves the stored policy untouched.
+        if let Some(defect) = crate::state::policy_document_defect(&input.attestation_policy) {
+            return Err(
+                PutWorkloadIdentityTemplateAttestationPolicyErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::invalid_attestation_policy(defect)),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The template is held under its ARN, so an ARN the collection holds no template under
+        // names no template to set a policy on: "the request … referenced a resource entity
+        // that does not exist" (`NoSuchEntityException`), worded as every read of this
+        // template words its absence, and nothing is written for such a call.
+        let Some(template) = store
+            .workload_identity_templates
+            .get_mut(&input.workload_identity_template_arn)
+        else {
+            return Err(
+                PutWorkloadIdentityTemplateAttestationPolicyErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::workload_identity_template_not_found(
+                            &input.workload_identity_template_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "The policy's conditions must fit the template's stored PathPattern. A policy that
+        // does not returns InvalidInputException" ($AttestationPolicy): the pattern names the
+        // attestation context keys this template's identifiers are rendered from, so a
+        // condition keyed on an attestation context key it does not name asks about something
+        // the template never renders
+        // (`crate::state::attestation_policy_condition_outside_path_pattern`). Judged against
+        // the STORED pattern, so it is taken once the template is resolved and before the
+        // policy it holds is touched.
+        if let Some(condition_key) =
+            crate::state::attestation_policy_condition_outside_path_pattern(
+                &input.attestation_policy,
+                &template.path_pattern,
+            )
+        {
+            return Err(
+                PutWorkloadIdentityTemplateAttestationPolicyErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::attestation_policy_outside_path_pattern(
+                            &condition_key,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "The operation is an upsert, so any previous policy is superseded": the supplied
+        // document REPLACES whatever the template held — the policy its create set, a policy an
+        // earlier call of this operation set, or none at all — and it is stored verbatim, since
+        // the read reports "the template's attestation policy" as it was written.
+        template.attestation_policy = Some(input.attestation_policy);
+        drop(store);
+
+        // Audit record for the change: the acting principal, the operation and what it wrote,
+        // so a state-changing call leaves a local record. The policy document itself is not
+        // recorded, only the template it was set on.
+        ::tracing::info!(
+            audit = true,
+            operation = "PutWorkloadIdentityTemplateAttestationPolicy",
+            outcome = "set",
+            caller_akid = %::engine::extract_akid(&ctx.parts().headers),
+            workload_identity_template_arn = %input.workload_identity_template_arn,
+            "a workload identity template's attestation policy was set"
+        );
+
+        Ok(PutWorkloadIdentityTemplateAttestationPolicyOutput {})
     }
 }

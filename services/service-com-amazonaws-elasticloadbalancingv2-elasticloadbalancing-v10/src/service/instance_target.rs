@@ -19,6 +19,14 @@
 //! ([`super::data_plane::DataPlaneRequest::request_target`]) — so a workload serving more than
 //! one URL path, or reading its own parameters, is asked what the client really asked for.
 //!
+//! It reaches it over a connection the LOAD BALANCER opens, and the address the target observes
+//! that connection coming from is the target group's to say
+//! ([`crate::state::node_source_address`]): the client's own address where the group preserves
+//! the client IP, and the load balancer node's own address in the target's subnet where it does
+//! not. A server that runs the workload's own code reads that address off its connection, so a
+//! handler written to answer or to log by source is given the one the connection really came
+//! from.
+//!
 //! An `ip` registration may also name a workload of a service this one cannot ask — a container
 //! an Amazon ECS task runs, whose own service registers that task's address in this store and
 //! so cannot read this store back. Such a workload's server is recorded by the service that
@@ -93,6 +101,10 @@ pub(super) struct Forwarded {
     /// The load balancer the connection comes FROM, as an inbound rule of those groups can
     /// name it ([`crate::state::target_reachability::ConnectionSource`]).
     pub(super) connected_from: crate::state::target_reachability::ConnectionSource,
+    /// Whether the target group PRESERVES the client's own address on the connection the load
+    /// balancer opens to its targets ([`crate::state::preserves_client_ip`]), which is what
+    /// decides the address the target OBSERVES that connection coming from.
+    pub(super) preserves_client_ip: bool,
     /// The `Set-Cookie` fields the answer carries, where the forward action pins the client
     /// to the target group this request was distributed to
     /// ([`super::target_group_selection`]) and where the target group pins it to the
@@ -171,6 +183,22 @@ fn proxied<Eng: Send + Sync + 'static>(
     // How long the TARGET took, which the access-log record reports for a connection that was
     // made at all.
     let started = ::std::time::Instant::now();
+    // WHERE that connection comes from, which is the address the target OBSERVES it coming from
+    // ([`crate::state::node_source_address`], the one reading of that question): the client's own
+    // address for a group that preserves the client IP, and otherwise the load balancer node's
+    // own address in the target's subnet — the end that really opened the connection. A load
+    // balancer this emulator holds no interface of names no address, which is a connection whose
+    // source nothing can report rather than one from an address invented for it.
+    let opened_from = if forwarded.preserves_client_ip {
+        Some(request.source_address.clone())
+    } else {
+        crate::state::node_address_toward(
+            engine,
+            &forwarded.target_type,
+            &forwarded.target_id,
+            &forwarded.connected_from.interface_ids,
+        )
+    };
     // The ONE reading of what the server behind a registration answers, shared with the health
     // check of that same registration (`crate::state::target_servers`). It is asked for the
     // whole target the CLIENT addressed — the path and the query it carried
@@ -184,6 +212,7 @@ fn proxied<Eng: Send + Sync + 'static>(
         port,
         &request.method,
         &request.request_target(),
+        opened_from.as_deref(),
     )
     .map(|answered| answered.answer);
     let Some(answered) = answered else {

@@ -392,6 +392,11 @@ struct Registered {
     /// The provisioning behaviour the registry must report, where it reports one: "for
     /// resource type extensions, the provisioning behavior of the resource type".
     provisioning: Option<&'static str>,
+    /// Whether the registry must report the execution role and the logging configuration this
+    /// registration named: both describe an INVOCATION of the extension's handlers, which a
+    /// module has none of, so a module's version carries neither
+    /// (`extension_handler_invocation_settings.rs` is the table for that rule).
+    invocation_settings: bool,
     /// The style the request addresses the staged package in.
     style: Style,
 }
@@ -409,6 +414,7 @@ async fn a_registration_adds_the_version_the_handler_package_declares() {
             type_name: "My::Sample::Resource",
             handlers: EVERY_HANDLER,
             provisioning: Some(provisioning_type::FULLY_MUTABLE),
+            invocation_settings: true,
             style: Style::S3Uri,
         },
         Registered {
@@ -418,6 +424,7 @@ async fn a_registration_adds_the_version_the_handler_package_declares() {
             type_name: "My::Sample::Immutable",
             handlers: NO_UPDATE_HANDLER,
             provisioning: Some(provisioning_type::IMMUTABLE),
+            invocation_settings: true,
             style: Style::PathAddressed,
         },
         Registered {
@@ -427,6 +434,7 @@ async fn a_registration_adds_the_version_the_handler_package_declares() {
             type_name: "My::Sample::Undeletable",
             handlers: NO_DELETE_HANDLER,
             provisioning: Some(provisioning_type::NON_PROVISIONABLE),
+            invocation_settings: true,
             style: Style::VirtualHosted,
         },
         Registered {
@@ -436,15 +444,17 @@ async fn a_registration_adds_the_version_the_handler_package_declares() {
             type_name: "My::Sample::Default",
             handlers: EVERY_HANDLER,
             provisioning: Some(provisioning_type::FULLY_MUTABLE),
+            invocation_settings: true,
             style: Style::PathAddressed,
         },
         Registered {
-            case: "a module, which has no provisioning behaviour of its own",
+            case: "a module, which has no handlers and so no invocation settings at all",
             type_kind: Some(registry_type::MODULE),
             reported_kind: registry_type::MODULE,
             type_name: "My::Sample::Thing::MODULE",
             handlers: EVERY_HANDLER,
             provisioning: None,
+            invocation_settings: false,
             style: Style::S3Uri,
         },
         Registered {
@@ -454,6 +464,7 @@ async fn a_registration_adds_the_version_the_handler_package_declares() {
             type_name: "My::Sample::Hook",
             handlers: NO_UPDATE_HANDLER,
             provisioning: None,
+            invocation_settings: true,
             style: Style::VirtualHosted,
         },
     ];
@@ -554,9 +565,18 @@ async fn a_registration_adds_the_version_the_handler_package_declares() {
             ("DeprecatedStatus", Some(deprecated_status::LIVE.to_string())),
             ("DefaultVersionId", Some(FIRST_VERSION.to_string())),
             ("IsDefaultVersion", Some("true".to_string())),
-            ("ExecutionRoleArn", Some(EXECUTION_ROLE.to_string())),
-            ("LogRoleArn", Some(LOG_ROLE.to_string())),
-            ("LogGroupName", Some(LOG_GROUP.to_string())),
+            (
+                "ExecutionRoleArn",
+                row.invocation_settings.then(|| EXECUTION_ROLE.to_string()),
+            ),
+            (
+                "LogRoleArn",
+                row.invocation_settings.then(|| LOG_ROLE.to_string()),
+            ),
+            (
+                "LogGroupName",
+                row.invocation_settings.then(|| LOG_GROUP.to_string()),
+            ),
             ("ProvisioningType", row.provisioning.map(str::to_string)),
             ("Description", Some(description_of(row.type_name))),
             ("Schema", Some(expected_schema)),

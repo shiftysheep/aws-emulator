@@ -243,6 +243,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateConfigErrorModeled::InvalidParameterException(refusal).into());
         }
 
+        // And the destination an update stores has to be WRITABLE exactly as one a create
+        // stores does: the same access check runs here, so a config can never be moved onto a
+        // bucket or a prefix Ground Station could not record into. Awaited with the store
+        // unlocked, and nothing is written on this path, so a refused update leaves the stored
+        // config as it was.
+        if let Some(refusal) = crate::state::recording_write_refusal(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &input.config_data,
+        )
+        .await
+        {
+            return Err(UpdateConfigErrorModeled::InvalidParameterException(refusal).into());
+        }
+
         let mut guard = state.lock();
 
         // An `uplinkEchoConfig` echoes a specific ANTENNA UPLINK config, named by ARN: the

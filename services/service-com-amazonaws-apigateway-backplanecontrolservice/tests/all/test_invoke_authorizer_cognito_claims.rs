@@ -10,16 +10,17 @@
 //! > (`TestInvokeAuthorizerResponse$claims`), so a simulation serves that member exactly when
 //! > a `COGNITO_USER_POOLS` authorizer ACCEPTED the identity token the simulated request
 //! > presented — carrying that token's own claim set, each claim as the text a
-//! > `$context.authorizer.claims.<name>` reference stands for — and omits it for every other
-//! > answer, a token the authorizer did not accept included. Such an accepted token is an
-//! > authorizer that succeeded, so `clientStatus` is 0; a token it did not accept earned no
-//! > decision at all, so `clientStatus` is the status of the gateway response the client
-//! > would have been answered through.
+//! > `$context.authorizer.claims.<name>` reference stands for, the member being modelled
+//! > `MapOfStringToString` — and omits it for every other answer, a token the authorizer did not
+//! > accept included. Such an accepted token is an authorizer that succeeded, so `clientStatus`
+//! > is 0; a token it did not accept earned no decision at all, so `clientStatus` is the status
+//! > of the gateway response the client would have been answered through.
 //!
 //! The rows differ along what the rule generalises over: WHAT the simulated request presented
 //! at the authorizer's identity source — the pool's own minted identity token, a token another
 //! pool minted, that token with its signature segment rewritten, a value that is not a signed
-//! token at all, and nothing.
+//! token at all, and nothing — and, for the accepted token, the JSON type every claim of its
+//! claim set is signed as, each reported as the text that map's values are.
 //!
 //! The Lambda-backed types of the same operation are `tests/all/test_invoke_authorizer.rs`,
 //! whose every row asserts the member ABSENT: between the two suites, the member is served for
@@ -300,8 +301,9 @@ fn claims_of(token: &str) -> Value {
 }
 
 /// The claim set as the caller reads it back: one entry per claim, a string claim as its own
-/// text and every other value as the compact JSON it is — which is the text a
-/// `$context.authorizer.claims.<name>` reference stands for.
+/// text and every other value — a number, a boolean, a list — as the compact JSON it is, which
+/// is the text a `$context.authorizer.claims.<name>` reference stands for and the text the
+/// modelled `MapOfStringToString` carries.
 fn as_published(claims: &Value) -> BTreeMap<String, String> {
     claims
         .as_object()
@@ -317,20 +319,17 @@ fn as_published(claims: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The `claims` member of a report, as a map; `None` where the report carries no such member.
-fn reported_claims(reported: &Value) -> Option<BTreeMap<String, String>> {
+/// The `claims` member of a report, as a map of the text each entry carries; `None` where the
+/// report carries no such member. A claim reported as anything but a JSON string reads as
+/// `None` here, so a case that expects text says so.
+fn reported_claims(reported: &Value) -> Option<BTreeMap<String, Option<String>>> {
     let member = reported.get("claims")?;
     Some(
         member
             .as_object()
             .unwrap_or_else(|| panic!("the claims member is a map, got {member}"))
             .iter()
-            .map(|(name, value)| {
-                (
-                    name.clone(),
-                    value.as_str().unwrap_or_default().to_string(),
-                )
-            })
+            .map(|(name, value)| (name.clone(), value.as_str().map(str::to_owned)))
             .collect(),
     )
 }
@@ -492,10 +491,52 @@ async fn a_simulated_user_pool_authorizer_serves_the_claims_of_a_token_it_accept
         );
         let claims = reported_claims(&reported);
         if row.claims_served {
+            let text: Option<BTreeMap<String, String>> = claims.as_ref().map(|claims| {
+                claims
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        value.as_ref().map(|text| (name.clone(), text.clone()))
+                    })
+                    .collect()
+            });
             assert_eq!(
-                claims.as_ref(),
+                text.as_ref(),
                 Some(&published),
-                "case {case:?}: expected the accepted token's claim set, got {reported}"
+                "case {case:?}: expected the accepted token's claim set as text, got {reported}"
+            );
+            // Every claim is reported as the TEXT the modelled `MapOfStringToString` carries,
+            // whatever JSON type the issuer signed it as: the rows below span the types the
+            // minted claim set holds — read off the TOKEN rather than listed here, so a pool
+            // that mints one more claim is covered by the same case.
+            let signed = minted
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case:?}: the minted claim set is an object"));
+            let mut numeric = 0usize;
+            for (name, value) in signed {
+                if value.is_number() {
+                    numeric += 1;
+                }
+                let reported_claim = claims
+                    .as_ref()
+                    .and_then(|claims| claims.get(name))
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected the claim {name:?}, got {reported}")
+                    });
+                let expected = match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                assert_eq!(
+                    reported_claim.as_deref(),
+                    Some(expected.as_str()),
+                    "case {case:?}: expected the claim {name:?} as the text {expected:?}, got \
+                     {reported_claim:?}"
+                );
+            }
+            assert!(
+                numeric >= 2,
+                "case {case:?}: an identity token carries its registered numeric claims, so the \
+                 case covers a claim signed as a number, got {numeric} in {minted}"
             );
         } else {
             assert!(

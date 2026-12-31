@@ -1411,14 +1411,15 @@ async fn refusals_carry_the_modelled_status_and_code() {
             "InvalidParameterValueException",
         ),
         (
-            // A range that begins exactly where it ends names no window, which is the SHAPE of
-            // the request; one that runs backwards is a parameter value the read cannot use
-            // (`crate::metric_read_refusal_classes` tables both).
+            // A range that holds no instant — one that begins exactly where it ends as much as
+            // one that runs backwards — breaks the requirement between the two members, which
+            // this read answers as one of the parameter faults its model declares
+            // (`crate::metric_read_refusal_classes` tables both readers' classes).
             "an end time equal to the start time",
             "GetMetricStatistics",
             statistics_request("Refused", 60, 0.0, &["Sum"]),
             400,
-            "ValidationException",
+            "InvalidParameterValueException",
         ),
         (
             "an end time before the start time",

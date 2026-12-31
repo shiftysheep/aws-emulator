@@ -188,14 +188,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "You must specify either `VpnGatewayId` or `TransitGatewayId`, but not both"
         // (`CreateVpnConnection`): the connection terminates on ONE gateway on the Amazon
-        // side, so a request naming both names two and one naming neither names none.
+        // side, so a request naming both names two and one naming neither names none. The
+        // refusal states that published rule in its own words, naming each member as the model
+        // declares it, so nothing of one run's request is written into it.
         match (
             input.vpn_gateway_id.as_deref(),
             input.transit_gateway_id.as_deref(),
         ) {
             (Some(_), Some(_)) => {
                 return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
-                    "You must specify either vpnGatewayId or transitGatewayId, but not both",
+                    "You must specify either VpnGatewayId or TransitGatewayId, but not both.",
                 ));
             }
             (None, None) => {

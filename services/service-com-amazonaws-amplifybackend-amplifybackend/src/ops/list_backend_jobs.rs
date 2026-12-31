@@ -7,14 +7,20 @@
 //! Every mutating AmplifyBackend operation records a job against the app (see
 //! [`crate::state::BackendApp::record_job`]), and this operation is the enumeration of
 //! that same map: the records it reports are exactly the ones `GetBackendJob` reads one
-//! at a time, narrowed by the request's `JobId` / `Operation` / `Status` filters, ordered
-//! newest first, and cut into pages of at most `MaxResults` records with an opaque
-//! `NextToken` that resumes immediately after the record the previous page ended on.
+//! at a time, scoped by `(AppId, BackendEnvironmentName)` alone, ordered newest first,
+//! and cut into pages of at most `MaxResults` records with an opaque `NextToken` that
+//! resumes immediately after the record the previous page ended on. The optional
+//! `JobId` / `Operation` / `Status` members are ACCEPTED and NOT APPLIED: the recorded
+//! service answers the environment's whole job page whatever they name.
+//!
+//! A `Status` outside the service's job-status vocabulary is refused with HTTP 400
+//! `ValidationException` ([`crate::state::require_job_status`]), so the value a caller
+//! names is checked even though it does not narrow the answer.
 //!
 //! An `AppId` that identifies no registered Amplify app is refused with HTTP 400
-//! `ValidationException` before any lookup ([`crate::state::require_registered_app`]); a
-//! job id, environment or filter that selects nothing answers an empty page, and the
-//! `NotFoundException` below the gate is the defensive arm of the same app lookup.
+//! `ValidationException` before any lookup ([`crate::state::require_registered_app`]); an
+//! environment holding no job answers an empty page, and the `NotFoundException` below
+//! the gate is the defensive arm of the same app lookup.
 //!
 //! ## Shape of an operation
 //!
@@ -171,6 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ValidationException`), not a missing backend.
         crate::state::require_registered_app(&*self.engine, &input.app_id)?;
 
+        // Then the VALUE of the job status the request names, before any record is read:
+        // the service accepts only its own four spellings here and refuses anything else,
+        // and the refusal leaves the app's job records untouched.
+        crate::state::require_job_status(input.status.as_deref())?;
+
         // `MaxResults` is modelled `@range{min:1,max:25}`, so the runtime has already
         // refused anything outside that span: reaching here, the value is a usable page
         // size. A request that names none is served at the modelled maximum.
@@ -195,39 +206,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // Materialise the completions the clock has ALREADY made due, before the records
-        // are read or filtered on `Status`: the transition was owed at each job's
+        // are read: the transition was owed at each job's
         // `completes_at` whether or not anybody listed, so this call reports the same
         // status a `GetBackendJob` of the same job would report at the same instant.
         for job in app.jobs.values_mut() {
             job.settle(now);
         }
 
-        // A job is addressed by (app, environment, job id), so the environment label
-        // selects the records; the optional members narrow them further. The environment
-        // itself need not still exist — a job record OUTLIVES it (see
-        // `BackendApp::jobs`), so the jobs of a deleted environment are still listed.
+        // The environment label alone selects the records: `JobId`, `Operation` and
+        // `Status` are accepted and NOT applied, so a value that matches no record still
+        // answers the environment's whole job page. The environment itself need not still
+        // exist — a job record OUTLIVES it (see `BackendApp::jobs`), so the jobs of a
+        // deleted environment are still listed.
         let mut matching: Vec<&crate::state::BackendJob> = app
             .jobs
             .values()
             .filter(|job| job.backend_environment_name == input.backend_environment_name)
-            .filter(|job| {
-                input
-                    .job_id
-                    .as_deref()
-                    .is_none_or(|job_id| job.job_id == job_id)
-            })
-            .filter(|job| {
-                input
-                    .operation
-                    .as_deref()
-                    .is_none_or(|operation| job.operation == operation)
-            })
-            .filter(|job| {
-                input
-                    .status
-                    .as_deref()
-                    .is_none_or(|status| job.status == status)
-            })
             .collect();
         // Newest first, which is the order a caller polling its own jobs wants, and a
         // TOTAL order (the id breaks a tie between two jobs minted in the same

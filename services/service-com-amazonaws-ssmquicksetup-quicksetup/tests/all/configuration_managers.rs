@@ -28,7 +28,8 @@ use service_com_amazonaws_ssmquicksetup_quicksetup::ops::types::{
     STATUS_TYPE_VALUES, STATUS_VALUES,
 };
 use service_com_amazonaws_ssmquicksetup_quicksetup::state::{
-    COMMON_PARAMETER_KEYS, MAX_FILTERS, MAX_FILTER_VALUES, MAX_ITEMS_LIMIT,
+    allowed_filters_message, COMMON_PARAMETER_KEYS, CONFIGURATION_FILTER_KEYS, MANAGER_FILTER_KEYS,
+    MAX_FILTERS, MAX_FILTER_VALUES, MAX_ITEMS_LIMIT, NO_DEPLOYMENT_TARGET_MESSAGE,
     QUICK_SETUP_TYPE_CATALOG, STATUS_INITIALIZING, STATUS_SUCCEEDED, STATUS_TYPE_DEPLOYMENT,
     TRANSITION_SPAN,
 };
@@ -828,8 +829,9 @@ async fn a_pagination_token_this_service_did_not_issue_is_refused() {
     }
 }
 
-/// A `Filters` key that names no field of the listed shape is refused, and a key that
-/// does narrows the page to the records whose value is one of the filter's `Values`.
+/// A `Filters` key this listing does not narrow on is refused naming the key it does, and
+/// that key narrows the page to the managers one of the filter's `Values` names — reporting
+/// an EMPTY page, not a refusal, when nothing matches.
 #[tokio::test]
 async fn a_filter_narrows_the_listing_and_an_unknown_filter_key_is_refused() {
     let router = emulator();
@@ -863,22 +865,26 @@ async fn a_filter_narrows_the_listing_and_an_unknown_filter_key_is_refused() {
     // (filter, the ARNs the listing must report)
     let cases: Vec<(Value, Vec<String>)> = vec![
         (
-            json!([{ "Key": "Name", "Values": ["alpha"] }]),
+            json!([{ "Key": "ConfigurationType", "Values": ["AWSQuickSetupType-SSMOpsCenter"] }]),
             vec![first.clone()],
         ),
         (
-            json!([{ "Key": "Name", "Values": ["beta", "gamma"] }]),
+            json!([{
+                "Key": "ConfigurationType",
+                "Values": ["AWSQuickSetupType-Scheduler", "AWSQuickSetupType-NotAThing"],
+            }]),
             vec![second.clone()],
         ),
         (
-            json!([{ "Key": "Description", "Values": ["second"] }]),
-            vec![second.clone()],
-        ),
-        (
-            json!([{ "Key": "Name", "Values": ["alpha"] }, { "Key": "Description", "Values": ["second"] }]),
+            json!([{ "Key": "ConfigurationType", "Values": ["AWSQuickSetupType-DHMC"] }]),
             Vec::new(),
         ),
-        (json!([{ "Key": "Name", "Values": ["nobody"] }]), Vec::new()),
+        (
+            // A no-match filter is an empty PAGE and never a refusal, which is what keeps a
+            // pagination loop working.
+            json!([{ "Key": "ConfigurationType", "Values": ["nobody"] }]),
+            Vec::new(),
+        ),
     ];
     for (filters, want) in cases {
         let (status, answer) = list_managers(&router, &json!({ "Filters": filters })).await;
@@ -899,11 +905,20 @@ async fn a_filter_narrows_the_listing_and_an_unknown_filter_key_is_refused() {
         );
     }
 
-    // `ManagerArn` is not a filter key on either listing — a filter value cannot even
-    // carry one, since the modelled `FilterValues` pattern refuses `:`.
-    for (case, uri) in [
-        ("managers", "/listConfigurationManagers"),
-        ("configurations", "/listConfigurations"),
+    // A key neither listing narrows on is refused, and the refusal names the keys that
+    // listing DOES narrow on — the only place a caller learns them. The managers' sentence
+    // is written out as the recording has it, so a change to the frame is caught here.
+    for (case, uri, expected) in [
+        (
+            "managers",
+            "/listConfigurationManagers",
+            "Allowed filters are: [ConfigurationType]".to_string(),
+        ),
+        (
+            "configurations",
+            "/listConfigurations",
+            allowed_filters_message(CONFIGURATION_FILTER_KEYS),
+        ),
     ] {
         let (status, answer) = call(
             &router,
@@ -921,7 +936,19 @@ async fn a_filter_narrows_the_listing_and_an_unknown_filter_key_is_refused() {
             "ValidationException",
             "case {case}: expected ValidationException, got {answer:?}"
         );
+        let stated = answer["Message"].as_str().unwrap_or_default();
+        assert_eq!(
+            stated, expected,
+            "case {case}: expected {expected:?}, got {stated:?}"
+        );
     }
+    // The managers' accepted-key catalog is what that sentence names, so the crate and the
+    // text above cannot drift apart.
+    assert_eq!(
+        MANAGER_FILTER_KEYS,
+        ["ConfigurationType"],
+        "the listing narrows on the one key its refusal names"
+    );
 
     // The filter list and each filter's values are caller-sized and the model gives
     // them no length, so the service's own bounds are accepted at their ends and
@@ -929,13 +956,13 @@ async fn a_filter_narrows_the_listing_and_an_unknown_filter_key_is_refused() {
     let at_most = |count: usize| {
         Value::Array(
             (0..count)
-                .map(|_| json!({ "Key": "Name", "Values": ["alpha"] }))
+                .map(|_| json!({ "Key": "ConfigurationType", "Values": ["alpha"] }))
                 .collect(),
         )
     };
     let many_values = |count: usize| {
         json!([{
-            "Key": "Name",
+            "Key": "ConfigurationType",
             "Values": Value::Array((0..count).map(|index| json!(format!("alpha-{index}"))).collect()),
         }])
     };
@@ -2005,7 +2032,7 @@ async fn reading_a_configuration_reports_the_status_the_clock_owes_and_moves_not
 }
 
 // ---------------------------------------------------------------------------
-// A configuration definition may only name a configuration type this service offers
+// A configuration definition is judged on the parameters it provides, not on its type
 // ---------------------------------------------------------------------------
 
 /// Whether the published catalog (`crate::state::QUICK_SETUP_TYPE_CATALOG`, what
@@ -2016,38 +2043,24 @@ fn is_published_type(type_: &str) -> bool {
         .any(|entry| entry.type_ == type_)
 }
 
-/// The rule: a configuration definition's `Type` selects the service-owned template
-/// Quick Setup deploys, so only a type the service publishes can be named — a
-/// pattern-valid value the catalog does not carry is refused with the modelled 400
-/// `ValidationException` and nothing is stored for it.
+/// The rule: `ConfigurationDefinitionInput$Type` is constrained by its `@pattern` alone
+/// and the model declares no unknown-type error for it, so the published catalog is a
+/// DISCOVERY catalog and not an accepted-value set — a pattern-valid type the catalog does
+/// not carry is created and read back like any other. What a definition IS refused for is
+/// the deployment target its parameters must name: a parameter map naming neither
+/// `TargetAccounts` nor `TargetOrganizationalUnits` is refused with that requirement's own
+/// fixed sentence, whichever type the definition names.
 ///
-/// Each row is a value that satisfies the modelled
-/// `ConfigurationDefinitionInput$Type` pattern `^[a-zA-Z0-9_\-.:/]{3,200}$` (so the
-/// boundary walk admits it and the handler is what refuses it) while naming no
-/// published type; the rows differ along what the rule generalises over — the value's
-/// form (a plausible Quick Setup name, a published one with a suffix, truncated,
-/// re-separated, re-cased, differently prefixed) and its size, including each bound
-/// the pattern publishes. Each row is sent twice: alone, and beside a published type,
-/// because one unacceptable definition refuses the whole create.
+/// Each row is a value that satisfies the modelled `^[a-zA-Z0-9_\-.:/]{3,200}$` pattern (so
+/// the boundary walk admits it and the handler is what decides it) while naming no
+/// published type; the rows differ along what the rule generalises over — the value's form
+/// (a plausible Quick Setup name, a published one with a suffix, truncated, re-separated,
+/// re-cased, differently prefixed) and its size, including each bound the pattern
+/// publishes. Every row is sent twice: with a deployment target named, which is accepted,
+/// and with none, which is refused.
 #[tokio::test]
-async fn a_definition_naming_an_unpublished_configuration_type_is_refused_and_stores_nothing() {
+async fn a_definition_is_judged_on_its_parameters_and_not_on_its_configuration_type() {
     let router = emulator();
-
-    // A manager created with a published type, so each refusal can be shown to leave
-    // the store exactly as it already was.
-    let kept_type = "AWSQuickSetupType-SSMOpsCenter";
-    let kept = create_ok(
-        &router,
-        "kept",
-        &json!({
-            "Name": "published-type",
-            "ConfigurationDefinitions": [definition(
-                kept_type,
-                json!({ "TargetRegions": "us-east-1" }),
-            )],
-        }),
-    )
-    .await;
 
     let cases: Vec<(&str, String)> = vec![
         (
@@ -2092,46 +2105,67 @@ async fn a_definition_naming_an_unpublished_configuration_type_is_refused_and_st
         ),
     ];
 
+    let mut created: Vec<String> = Vec::new();
     for (case, type_) in &cases {
         assert!(
             !is_published_type(type_),
             "case {case}: this row must name a type outside the published catalog, got {type_:?}"
         );
-        let requests: [(&str, Value); 2] = [
-            (
-                "alone",
-                json!({
-                    "Name": "unsupported",
-                    "ConfigurationDefinitions": [definition(type_, json!({ "TargetRegions": "us-east-1" }))],
-                }),
-            ),
-            (
-                "beside a published type",
-                json!({
-                    "ConfigurationDefinitions": [
-                        definition(kept_type, json!({ "TargetRegions": "us-east-1" })),
-                        definition(type_, json!({})),
-                    ],
-                }),
-            ),
-        ];
-        for (position, body) in requests {
-            let (status, answer) = create(&router, &body).await;
-            assert_eq!(
-                status, 400,
-                "case {case} ({position}): {type_:?} names no published type and must be refused \
-                 with 400, got {status} / {answer:?}"
-            );
-            assert_eq!(
-                error_code(&answer),
-                "ValidationException",
-                "case {case} ({position}): expected ValidationException, got {answer:?}"
-            );
-        }
+
+        // Named somewhere to deploy to: accepted, and the stored definition reports the
+        // type the create named.
+        let manager_arn = create_ok(
+            &router,
+            case,
+            &json!({
+                "Name": "unpublished-type",
+                "ConfigurationDefinitions": [{
+                    "Type": type_,
+                    "Parameters": { "TargetOrganizationalUnits": "ou-1", "TargetRegions": REGION },
+                }],
+            }),
+        )
+        .await;
+        let manager = get_ok(&router, case, &manager_arn).await;
+        assert_eq!(
+            manager["ConfigurationDefinitions"][0]["Type"].as_str(),
+            Some(type_.as_str()),
+            "case {case}: the stored definition must carry the type the create named, got \
+             {manager:?}"
+        );
+        created.push(manager_arn);
+
+        // Naming no deployment target at all: refused, with the requirement's own sentence
+        // and nothing of the type.
+        let (status, answer) = create(
+            &router,
+            &json!({
+                "Name": "no-target",
+                "ConfigurationDefinitions": [{
+                    "Type": type_,
+                    "Parameters": { "TargetRegions": REGION },
+                }],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: a definition naming no deployment target must be refused with 400, \
+             got {status} / {answer:?}"
+        );
+        assert_eq!(
+            error_code(&answer),
+            "ValidationException",
+            "case {case}: expected ValidationException, got {answer:?}"
+        );
+        let stated = answer["Message"].as_str().unwrap_or_default();
+        assert_eq!(
+            stated, NO_DEPLOYMENT_TARGET_MESSAGE,
+            "case {case}: expected {NO_DEPLOYMENT_TARGET_MESSAGE:?}, got {stated:?}"
+        );
     }
 
-    // Nothing a refused create named was stored: the only manager is the one created
-    // with a published type, and every stored configuration names a published type.
+    // Only the accepted creates are in the store: a refused one minted nothing.
     let (status, answer) = list_managers(&router, &json!({})).await;
     assert_eq!(status, 200, "got {status} / {answer:?}");
     let managers = answer["ConfigurationManagersList"]
@@ -2139,40 +2173,14 @@ async fn a_definition_naming_an_unpublished_configuration_type_is_refused_and_st
         .unwrap_or_else(|| panic!("expected a ConfigurationManagersList, got {answer:?}"));
     assert_eq!(
         managers.len(),
-        1,
+        created.len(),
         "a refused create must store no manager, got {answer:?}"
     );
-    assert_eq!(
-        managers[0]["ManagerArn"].as_str(),
-        Some(kept.as_str()),
-        "the surviving manager must be the one the accepted create minted, got {answer:?}"
-    );
-
-    let (status, answer) = list_configurations(&router, &json!({})).await;
-    assert_eq!(status, 200, "got {status} / {answer:?}");
-    let configurations = answer["ConfigurationsList"]
-        .as_array()
-        .unwrap_or_else(|| panic!("expected a ConfigurationsList, got {answer:?}"));
-    assert_eq!(
-        configurations.len(),
-        1,
-        "a refused create must store no configuration, got {answer:?}"
-    );
-    for configuration in configurations {
-        let type_ = configuration["Type"]
-            .as_str()
-            .unwrap_or_else(|| panic!("a stored configuration carries its Type, got {answer:?}"));
-        assert!(
-            is_published_type(type_),
-            "the store must hold no configuration of an unpublished type, got {type_:?}"
-        );
-    }
 }
 
-/// The other half of the same rule: EVERY type the catalog publishes is accepted and
-/// stored, so the accepted set is exactly the published one — not a subset of it. Each
-/// row is one catalog entry, read back through `GetConfigurationManager`, the
-/// configuration listing and `GetConfiguration`.
+/// Every type the catalog publishes is accepted and stored, so a definition naming one
+/// deploys at the `LatestVersion` it advertises. Each row is one catalog entry, read back
+/// through `GetConfigurationManager`, the configuration listing and `GetConfiguration`.
 #[tokio::test]
 async fn every_published_configuration_type_is_accepted_and_read_back() {
     let router = emulator();

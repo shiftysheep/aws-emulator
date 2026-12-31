@@ -3355,8 +3355,8 @@ pub fn plan_resources(
 /// each creating operation draws its own: the resources and the models at the width a record
 /// held UNDER a parent carries
 /// ([`crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState::mint_sub_resource_id`]),
-/// the way `CreateResource` and `CreateModel` mint one, and the validators from the store's
-/// wider minter, the way `CreateRequestValidator` does. One creation rank per record, so the
+/// the way `CreateResource`, `CreateModel` and `CreateRequestValidator` mint one. One creation
+/// rank per record, so the
 /// imported records are listed in the order the definition declares them.
 ///
 /// Shared by the two operations that import a definition, so neither can reserve what the
@@ -3387,7 +3387,7 @@ impl ReservedIds {
             resources: store.reserve_sub_resource_ids(planned),
             resource_sequences: (0..planned).map(|_| store.next_sequence()).collect(),
             request_validators: store
-                .reserve_ids(definition.request_validators.len())
+                .reserve_sub_resource_ids(definition.request_validators.len())
                 .into_iter()
                 .map(|id| (id, store.next_sequence()))
                 .collect(),

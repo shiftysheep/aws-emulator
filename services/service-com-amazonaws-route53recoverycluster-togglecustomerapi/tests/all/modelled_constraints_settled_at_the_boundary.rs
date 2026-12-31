@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The modelled constraints on this API's input members are settled BEFORE any handler of it
-//! runs, and answered in one wording.
+//! runs, and answered in this API's own wording for the member that failed.
 //!
 //! THE RULE UNDER TEST: **a value outside a constraint the model declares on an input member
 //! is refused by the constraint walk the framework runs over the request before `handle`, so
-//! no handler of this API re-checks one — and because this crate rewords only its ARN-bearing
-//! members ([`crate::malformed_arn_refusal`] is the table for those), every other constrained
-//! member is answered with the framework's own constraint report: the value the request sent,
-//! the member path it sat at, and the requirement it failed, and nothing of this API's
-//! member-level `Reason`/`Fields` shape.**
+//! no handler of this API re-checks one — and the sentence it is refused with is the one
+//! Route 53 ARC's cluster API states for THAT member, carrying only the token that sentence
+//! names: the fixed page-size sentence for a `MaxResults` outside its range, `Unexpected
+//! state <token>` for a `RoutingControlState` outside its value set (the token exactly as the
+//! request wrote it, with no member path and no value set), and `Invalid <Resource> arn` for
+//! an ARN-bearing member ([`crate::malformed_arn_refusal`] is the table for those). A member
+//! this API is not observed to word itself — the `NextToken` — keeps the framework's own
+//! constraint report.**
 //!
 //! That is the one path a `MaxResults` below its `@range(min: 1)` travels — the bound
 //! `ListRoutingControls` used to re-check by hand on its way to a page size — and the same
@@ -18,9 +21,10 @@
 //!
 //! The rows span what the rule generalises over: the KIND of constraint (`@range`, `@pattern`,
 //! `@length`, an enum's value set), the member that carries it, the operation the member
-//! belongs to, whether the value sits on the input itself or inside a batch entry, and —
-//! because the boundary runs before the handler's own lookups — a refused value sent beside a
-//! filter the registry does not hold, which the handler would have answered differently.
+//! belongs to, whether the value sits on the input itself or inside a batch entry (and which
+//! entry), the token a refused state carries, and — because the boundary runs before the
+//! handler's own lookups — a refused value sent beside a filter the registry does not hold,
+//! which the handler would have answered differently.
 
 use serde_json::{json, Value};
 
@@ -46,27 +50,38 @@ fn constraint_report(value: &str, path: &str, requirement: &str) -> String {
     )
 }
 
-/// The requirement clause each modelled constraint of this API states, one per kind the rows
-/// below cover.
-///
-/// Sources — the shapes the refused members target
-/// (`smithy_query(query="shape", shape="MaxResults,PageToken,RoutingControlState", model_path="services/service-com-amazonaws-route53recoverycluster-togglecustomerapi/smithy-model/com-amazonaws-route53recoverycluster-togglecustomerapi.json")`):
-/// `MaxResults` is an integer with `range {min: 1}`, `PageToken` a string of
-/// `length {min: 1, max: 8096}` matching `^[\S]*$`, and `RoutingControlState` an enum of
-/// `On` and `Off`.
-const BELOW_THE_PAGE_SIZE_RANGE: &str = "Member must have value greater than or equal to 1";
+/// The requirement clause the framework states for each constraint whose member this API
+/// states no wording of — the `PageToken` shape's `@length` and `@pattern`
+/// (`smithy_query(query="shape", shape="PageToken", model_path="services/service-com-amazonaws-route53recoverycluster-togglecustomerapi/smithy-model/com-amazonaws-route53recoverycluster-togglecustomerapi.json")`:
+/// a string of `length {min: 1, max: 8096}` matching `^[\S]*$`).
 const OUTSIDE_THE_TOKEN_PATTERN: &str =
     r"Member must satisfy regular expression pattern: ^[\S]*$";
 const SHORTER_THAN_THE_TOKEN_LENGTH: &str =
     "Member must have length greater than or equal to 1";
-const OUTSIDE_THE_STATE_VALUE_SET: &str = "Member must satisfy enum value set: [On, Off]";
+
+/// How this API words a `MaxResults` outside the range the model declares on it
+/// (`smithy_query(query="shape", shape="MaxResults", model_path="services/service-com-amazonaws-route53recoverycluster-togglecustomerapi/smithy-model/com-amazonaws-route53recoverycluster-togglecustomerapi.json")`:
+/// an integer with `range {min: 1}`, so the admitted values are the positive integers). The
+/// WHOLE sentence is fixed text, including the member named as the model spells it.
+///
+/// Spelled out here independently of the emulator's own builder, so a change to that builder
+/// has to agree with this sentence rather than redefine it.
+const BELOW_THE_PAGE_SIZE_RANGE: &str =
+    "The number of objects specified for MaxResults must be a positive integer.";
+
+/// How this API words a `RoutingControlState` outside the modelled value set
+/// (`smithy_query(query="shape", shape="RoutingControlState", …)`: an enum of `On` and
+/// `Off`): fixed text and the rejected token, verbatim.
+fn unexpected_state(value: &str) -> String {
+    format!("Unexpected state {value}")
+}
 
 /// RULE: a modelled constraint on an input member is enforced at the boundary, before any
-/// handler of this API runs, and the refusal is the framework's own constraint report —
+/// handler of this API runs, and the refusal is this API's own sentence for that member —
 /// whichever member, whichever operation, and whatever else about the request a handler would
 /// have refused.
 #[tokio::test]
-async fn a_modelled_constraint_is_answered_at_the_boundary_in_the_frameworks_wording() {
+async fn a_modelled_constraint_is_answered_at_the_boundary_in_this_apis_wording() {
     let router = emulator();
     let fleet = fleet(&router).await;
     let control = fleet.controls().first().cloned().expect("the fleet has controls");
@@ -75,64 +90,61 @@ async fn a_modelled_constraint_is_answered_at_the_boundary_in_the_frameworks_wor
     // with a refused page size shows the boundary settles first.
     let unknown_panel = unknown_arn_like(&control.panel_arn);
 
-    // (case, operation, the request, the value the report echoes, the member path it
-    // addresses, the requirement that value failed)
-    let rows: Vec<(&str, &str, Value, String, &str, &str)> = vec![
+    // (case, operation, the request, the sentence this API answers it with)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a page size one below the modelled minimum",
             "ListRoutingControls",
             json!({ "MaxResults": 0 }),
-            "0".to_string(),
-            "maxResults",
-            BELOW_THE_PAGE_SIZE_RANGE,
+            BELOW_THE_PAGE_SIZE_RANGE.to_string(),
         ),
         (
             "a negative page size",
             "ListRoutingControls",
             json!({ "MaxResults": -1 }),
-            "-1".to_string(),
-            "maxResults",
-            BELOW_THE_PAGE_SIZE_RANGE,
+            BELOW_THE_PAGE_SIZE_RANGE.to_string(),
         ),
         (
             "the smallest page size an integer member can carry",
             "ListRoutingControls",
             json!({ "MaxResults": i32::MIN }),
-            i32::MIN.to_string(),
-            "maxResults",
-            BELOW_THE_PAGE_SIZE_RANGE,
+            BELOW_THE_PAGE_SIZE_RANGE.to_string(),
         ),
         (
             "a page size below the minimum beside a filter the registry does not hold",
             "ListRoutingControls",
             json!({ "MaxResults": 0, "ControlPanelArn": unknown_panel }),
-            "0".to_string(),
-            "maxResults",
-            BELOW_THE_PAGE_SIZE_RANGE,
+            BELOW_THE_PAGE_SIZE_RANGE.to_string(),
         ),
         (
             "a page token carrying whitespace",
             "ListRoutingControls",
             json!({ "NextToken": "not a token" }),
-            "not a token".to_string(),
-            "nextToken",
-            OUTSIDE_THE_TOKEN_PATTERN,
+            constraint_report("not a token", "nextToken", OUTSIDE_THE_TOKEN_PATTERN),
         ),
         (
             "an empty page token",
             "ListRoutingControls",
             json!({ "NextToken": "" }),
-            String::new(),
-            "nextToken",
-            SHORTER_THAN_THE_TOKEN_LENGTH,
+            constraint_report("", "nextToken", SHORTER_THAN_THE_TOKEN_LENGTH),
         ),
         (
             "a state outside the modelled value set",
             "UpdateRoutingControlState",
             json!({ "RoutingControlArn": control.arn, "RoutingControlState": "ON" }),
-            "ON".to_string(),
-            "routingControlState",
-            OUTSIDE_THE_STATE_VALUE_SET,
+            unexpected_state("ON"),
+        ),
+        (
+            "a declared value in the wrong case, the other value",
+            "UpdateRoutingControlState",
+            json!({ "RoutingControlArn": control.arn, "RoutingControlState": "off" }),
+            unexpected_state("off"),
+        ),
+        (
+            "a state the model declares nothing like",
+            "UpdateRoutingControlState",
+            json!({ "RoutingControlArn": control.arn, "RoutingControlState": "ENABLED" }),
+            unexpected_state("ENABLED"),
         ),
         (
             "a state outside the modelled value set, inside a batch entry",
@@ -142,15 +154,24 @@ async fn a_modelled_constraint_is_answered_at_the_boundary_in_the_frameworks_wor
                     { "RoutingControlArn": control.arn, "RoutingControlState": "ON" },
                 ],
             }),
-            "ON".to_string(),
-            // The walk numbers a collection's positions from one, so the first entry of the
-            // batch is `.1`.
-            "updateRoutingControlStateEntries.1.member.routingControlState",
-            OUTSIDE_THE_STATE_VALUE_SET,
+            unexpected_state("ON"),
+        ),
+        (
+            // The sentence names no entry position, so a batch refused on its SECOND entry
+            // reads exactly as one refused on its first.
+            "a state outside the value set in the second entry of a batch",
+            "UpdateRoutingControlStates",
+            json!({
+                "UpdateRoutingControlStateEntries": [
+                    { "RoutingControlArn": control.arn, "RoutingControlState": "On" },
+                    { "RoutingControlArn": control.arn, "RoutingControlState": "ON" },
+                ],
+            }),
+            unexpected_state("ON"),
         ),
     ];
 
-    for (case, operation, request, value, path, requirement) in &rows {
+    for (case, operation, request, expected) in &rows {
         let (status, body) = call(&router, operation, request).await;
         assert_eq!(
             (status, error_code(&body).as_str()),
@@ -158,12 +179,10 @@ async fn a_modelled_constraint_is_answered_at_the_boundary_in_the_frameworks_wor
             "case {case:?} {operation}: expected {REFUSAL_STATUS} {VALIDATION_EXCEPTION}, got \
              {status} with {body}"
         );
-        let expected = constraint_report(value, path, requirement);
         let actual = error_message(&body);
         assert_eq!(
-            actual, expected,
-            "case {case:?} {operation}: expected the framework's constraint report \
-             {expected:?}, got {actual:?}"
+            &actual, expected,
+            "case {case:?} {operation}: expected message {expected:?}, got {actual:?}"
         );
         // The boundary's refusal is not this API's member-level shape: it names no member and
         // carries no reason, so a handler answering the same rule a second way would show up

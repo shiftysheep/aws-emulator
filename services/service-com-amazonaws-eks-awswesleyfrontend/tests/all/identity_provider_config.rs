@@ -22,7 +22,10 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{create, describe_when_active, minimal_request, REGION};
-use crate::wire::{call, emulator, encode_label, read_until, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, hold_cluster_activation,
+    hold_cluster_creating, read_until, Answer,
+};
 
 /// The canonical account every ARN this emulator mints carries
 /// (`emulator_server::EMULATOR_ACCOUNT_ID`).
@@ -868,7 +871,7 @@ async fn an_oidc_object_that_breaks_a_documented_constraint_is_refused() {
 
 #[tokio::test]
 async fn a_cluster_that_is_not_active_yet_cannot_take_an_identity_provider() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     // The rows differ in the cluster's shape, not in its status: the rule is about the
     // status alone, whichever cluster carries it.
@@ -879,6 +882,9 @@ async fn a_cluster_that_is_not_active_yet_cannot_take_an_identity_provider() {
             created.status, 200,
             "case {cluster:?}: expected 200 from CreateCluster, got {created:?}"
         );
+        // Held where the create left it, so the refusal of that span is read rather
+        // than raced ([`hold_cluster_creating`]).
+        hold_cluster_creating(&engine, REGION, cluster);
         let answer = associate(
             &router,
             cluster,
@@ -900,7 +906,14 @@ async fn a_cluster_that_is_not_active_yet_cannot_take_an_identity_provider() {
     }
 
     // Once the clock has made them `ACTIVE`, the very same call is accepted.
-    tokio::time::sleep(past(CLUSTER_ACTIVATION_DELAY)).await;
+    for cluster in clusters {
+        hold_cluster_activation(
+            &engine,
+            REGION,
+            cluster,
+            std::time::SystemTime::now() - Duration::from_secs(1),
+        );
+    }
     for cluster in clusters {
         let answer = associate(
             &router,
@@ -923,7 +936,7 @@ async fn a_cluster_that_is_not_active_yet_cannot_take_an_identity_provider() {
 
 #[tokio::test]
 async fn a_cluster_takes_one_association_at_a_time() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cluster = "idp-serialised";
     active_cluster(&router, cluster).await;
 
@@ -940,7 +953,9 @@ async fn a_cluster_takes_one_association_at_a_time() {
 
     // The rows differ in the name the second call asks for — another name entirely and
     // one that only differs in case — so what refuses them is the in-flight update,
-    // not the stored name.
+    // not the stored name. That update is HELD in flight
+    // ([`crate::wire::hold_every_owed_move`]).
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
     let contenders = ["another-provider", "In-Flight"];
     for name in contenders {
         let answer = associate(
@@ -963,7 +978,7 @@ async fn a_cluster_takes_one_association_at_a_time() {
         );
     }
 
-    settle_update().await;
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
 
     for name in contenders {
         let answer = associate(
@@ -977,7 +992,7 @@ async fn a_cluster_takes_one_association_at_a_time() {
             "case {name:?}: expected 200 once the in-flight update completed, got \
              {answer:?}"
         );
-        settle_update().await;
+        crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
     }
 }
 

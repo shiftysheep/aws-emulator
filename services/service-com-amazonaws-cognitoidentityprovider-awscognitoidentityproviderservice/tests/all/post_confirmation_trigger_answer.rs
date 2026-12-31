@@ -6,13 +6,16 @@
 //! RULE: a trigger that runs after the outcome it follows — "this trigger can take custom
 //! actions after a user confirms their user account"
 //! (`LambdaConfigType$PostConfirmation`) — is answered with the EVENT it was handed, which
-//! names the account the stage is about, so a function whose answer does not name that same
-//! account has not answered this invocation: Amazon Cognito "encounters an invalid Lambda
-//! response" (this service's model for `InvalidLambdaResponseException`) and the confirming
-//! operation reports that modelled error with the fixed sentence it states for an answer
-//! naming another user. The confirmation itself was already settled when the function ran,
-//! so the user is left `CONFIRMED` whatever the function answered, and a pool that configures
-//! no such function is answered by Cognito alone.
+//! names the account the stage is about, so a function whose answer is not that event has not
+//! answered this invocation: Amazon Cognito "encounters an invalid Lambda response" (this
+//! service's model for `InvalidLambdaResponseException`) and the confirming operation reports
+//! that modelled error with the fixed sentence for WHAT the output was — output that is not
+//! the event at all is unrecognisable output, output that IS the event and names another
+//! account is the identity mismatch, and output holding no document is no output — so an
+//! operator is pointed at what the function actually returned. The confirmation itself was
+//! already settled when the function ran, so the user is left `CONFIRMED` whatever the
+//! function answered, and a pool that configures no such function is answered by Cognito
+//! alone.
 //!
 //! The rows span what the rule generalises over — the FORM of the answer: the event handed
 //! back unchanged, the event with another account's name written into it, a document that is
@@ -54,10 +57,15 @@ const GOOD_PASSWORD: &str = "Passw0rd!2024";
 /// The modelled error a confirming operation answers an unreadable trigger answer with.
 const INVALID_LAMBDA_RESPONSE: &str = "InvalidLambdaResponseException";
 
-/// The sentence that error carries for an answer that does not name the account the event
-/// was delivered for. Fixed text, quoting neither name.
+/// The sentence that error carries for an answer that IS the event and names another account
+/// than the one it was delivered for. Fixed text, quoting neither name.
 const USERNAME_MISMATCH: &str =
     "Invalid user name. User name in Lambda mismatches the actual username.";
+
+/// The sentence that error carries for output this service cannot read the trigger's answer
+/// out of at all — a document that is not the event, carrying no response half. Fixed text,
+/// quoting none of the output.
+const UNRECOGNIZABLE_OUTPUT: &str = "Unrecognizable lambda output";
 
 /// The sentence that error carries for output holding no document at all, which is what a
 /// function that returned nothing answered with. Fixed text, quoting none of the output.
@@ -388,14 +396,14 @@ async fn a_confirmation_is_answered_by_what_its_post_confirmation_function_answe
             ANSWERS_ANOTHER_DOCUMENT,
             400,
             INVALID_LAMBDA_RESPONSE,
-            USERNAME_MISMATCH,
+            UNRECOGNIZABLE_OUTPUT,
         ),
         (
             "a function that answers a value that is no document at all",
             ANSWERS_A_STRING,
             400,
             INVALID_LAMBDA_RESPONSE,
-            USERNAME_MISMATCH,
+            UNRECOGNIZABLE_OUTPUT,
         ),
         (
             "a function that answers nothing at all",
@@ -492,7 +500,7 @@ async fn the_self_service_confirmation_reads_the_same_answer() {
             400,
             (
                 INVALID_LAMBDA_RESPONSE.to_string(),
-                USERNAME_MISMATCH.to_string()
+                UNRECOGNIZABLE_OUTPUT.to_string()
             )
         ),
         "case {case:?}: expected the trigger's answer to refuse the call, got {status} with \

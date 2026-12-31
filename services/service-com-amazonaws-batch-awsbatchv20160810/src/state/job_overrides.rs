@@ -2,16 +2,20 @@
 
 //! What a submit's OVERRIDES add up to over the job definition it names: the container the
 //! request's `containerOverrides` leave behind, the parameters its `parameters` leave behind,
-//! and the Kubernetes pod its `eksPropertiesOverride` leaves behind.
+//! the Kubernetes pod its `eksPropertiesOverride` leaves behind, and the Amazon ECS task its
+//! `ecsPropertiesOverride` leaves behind.
 //!
-//! One rule for all three, the one AWS Batch documents for every override member of
+//! One rule for all four, the one AWS Batch documents for every override member of
 //! `SubmitJob`: the override REPLACES the member it states and leaves every member it does not
 //! state as the definition registered it, and the collections keyed by a name — environment
-//! variables, resource requirements, the pod's containers — are merged entry-wise by that key
-//! rather than replaced wholesale. The merged result is what the job is created with, so what
-//! `DescribeJobs` reports for it is the properties the job actually runs.
+//! variables, resource requirements, the pod's and the task's containers — are merged
+//! entry-wise by that key rather than replaced wholesale. The merged result is what the job is
+//! created with, so what `DescribeJobs` reports for it is the properties the job actually runs,
+//! while the registered revision `DescribeJobDefinitions` reports is left exactly as it was.
 
 use super::*;
+
+use crate::ops::types::{EcsPropertiesOverride, TaskContainerOverrides, TaskContainerProperties};
 
 /// The container a job actually gets: the definition's `containerProperties` with
 /// the submit request's `containerOverrides` applied over it.
@@ -270,6 +274,79 @@ fn merged_eks_environment(
     merged
 }
 
+/// The Amazon ECS task a job actually runs as: the definition's `ecsProperties` with the submit
+/// request's `ecsPropertiesOverride` applied over it.
+///
+/// The same one rule as every other override member of `SubmitJob` (this module's header), read
+/// through the shapes the task body is made of:
+///
+/// * `EcsPropertiesOverride$taskProperties` is a plain list beside the definition's own, and
+///   `TaskPropertiesOverride` carries nothing that identifies a task, so the override at a
+///   position applies to the task the definition registered at that position. An entry past the
+///   last task the definition declares points at no task and so has nothing to override.
+/// * `TaskContainerOverrides$name` is "a pointer to the container that you want to override. The
+///   container's name provides a unique identifier for the container being used", so the
+///   containers of that task are merged BY NAME, and an override naming a container the task
+///   does not declare points at none either.
+/// * Each member the container override states replaces that container's — `command` — while
+///   `environment` and `resourceRequirements` are merged entry-wise by name and by type, the
+///   same reading [`merged_environment`] and [`merged_requirements`] make for a container job,
+///   and every member it leaves out stays as the definition registered it.
+///
+/// The merge binds to the JOB alone: the registered revision is untouched, so a submit's
+/// override is reported by `DescribeJobs` for that job and never by `DescribeJobDefinitions`.
+/// A submit that states no override runs the definition's task as registered, and an override on
+/// a definition that declares no Amazon ECS task has nothing to apply to.
+pub fn effective_ecs_properties(
+    properties: Option<&EcsProperties>,
+    overrides: Option<&EcsPropertiesOverride>,
+) -> Option<EcsProperties> {
+    let mut properties = properties?.clone();
+    let Some(tasks) = overrides.and_then(|overrides| overrides.task_properties.as_deref()) else {
+        return Some(properties);
+    };
+    for (position, task) in tasks.iter().enumerate() {
+        let Some(registered) = properties.task_properties.get_mut(position) else {
+            continue;
+        };
+        for container in task.containers.iter().flatten() {
+            let Some(registered) = registered
+                .containers
+                .iter_mut()
+                .find(|entry| entry.name == container.name)
+            else {
+                continue;
+            };
+            apply_task_container_override(registered, container);
+        }
+    }
+    Some(properties)
+}
+
+/// Apply ONE container override to the container of the task it points at: the `command` it
+/// states replaces that container's, its environment variables and resource requirements are
+/// merged entry-wise, and a member it leaves out keeps what the definition registered.
+fn apply_task_container_override(
+    container: &mut TaskContainerProperties,
+    overrides: &TaskContainerOverrides,
+) {
+    if let Some(command) = overrides.command.as_ref() {
+        container.command = Some(command.clone());
+    }
+    if let Some(environment) = overrides.environment.as_deref() {
+        container.environment = Some(merged_environment(
+            container.environment.as_deref(),
+            environment,
+        ));
+    }
+    if let Some(requirements) = overrides.resource_requirements.as_deref() {
+        container.resource_requirements = Some(merged_requirements(
+            container.resource_requirements.as_deref(),
+            requirements,
+        ));
+    }
+}
+
 /// `EksPropertiesDetail` for the pod a job runs as: "the details for the Kubernetes resources of
 /// a job", which `DescribeJobs` reports for a job of an Amazon EKS job definition.
 ///
@@ -327,9 +404,203 @@ fn described_eks_containers(containers: Option<&[EksContainer]>) -> Vec<EksConta
 
 #[cfg(test)]
 mod tests {
-    use crate::ops::types::EksPodPropertiesOverride;
+    use crate::ops::types::{EksPodPropertiesOverride, TaskPropertiesOverride};
 
     use super::*;
+
+    /// The Amazon ECS task a job definition registers: `tasks` tasks, each of one container
+    /// named for its position, carrying a command and a vCPU reservation.
+    fn registered_task(tasks: usize) -> EcsProperties {
+        EcsProperties {
+            task_properties: (0..tasks)
+                .map(|position| EcsTaskProperties {
+                    containers: vec![TaskContainerProperties {
+                        name: Some(format!("container-{position}")),
+                        image: "public.ecr.aws/amazonlinux/amazonlinux:2023".to_string(),
+                        command: Some(vec!["echo".to_string(), "registered".to_string()]),
+                        resource_requirements: Some(vec![ResourceRequirement {
+                            value: "1".to_string(),
+                            r#type: RESOURCE_TYPE_VCPU.to_string(),
+                        }]),
+                        ..TaskContainerProperties::default()
+                    }],
+                    ..EcsTaskProperties::default()
+                })
+                .collect(),
+        }
+    }
+
+    /// The command of the container at `container` of the task at `task`.
+    fn task_command(properties: &EcsProperties, task: usize, container: usize) -> Vec<String> {
+        properties.task_properties[task].containers[container]
+            .command
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// RULE: a submit's `ecsPropertiesOverride` applies the override at a POSITION to the task
+    /// the definition registered at that position and, inside it, to the container of the same
+    /// NAME; an entry pointing at a task or a container the definition does not declare applies
+    /// to nothing, and the definition's own task is left untouched by the merge.
+    #[test]
+    fn a_task_override_points_by_position_and_by_name() {
+        let overridden = vec!["echo".to_string(), "override".to_string()];
+        /// One row: which task position the override carries an entry for, the container name it
+        /// points at, and the task position whose command the merge must have replaced.
+        struct Row<'a> {
+            case: &'a str,
+            tasks: usize,
+            entries: Vec<(usize, &'a str)>,
+            replaced: Option<usize>,
+        }
+
+        let rows: Vec<Row> = vec![
+            Row {
+                case: "the first task's own container",
+                tasks: 1,
+                entries: vec![(0, "container-0")],
+                replaced: Some(0),
+            },
+            Row {
+                case: "the SECOND task's container, by position",
+                tasks: 2,
+                entries: vec![(1, "container-1")],
+                replaced: Some(1),
+            },
+            Row {
+                case: "a container of another task's name",
+                tasks: 2,
+                entries: vec![(0, "container-1")],
+                replaced: None,
+            },
+            Row {
+                case: "a container no task declares",
+                tasks: 2,
+                entries: vec![(0, "absent")],
+                replaced: None,
+            },
+            Row {
+                case: "a task position the definition does not declare",
+                tasks: 1,
+                entries: vec![(1, "container-0")],
+                replaced: None,
+            },
+        ];
+
+        for row in rows {
+            let registered = registered_task(row.tasks);
+            let mut task_properties = vec![TaskPropertiesOverride::default(); row.tasks.max(2)];
+            for (position, name) in &row.entries {
+                task_properties[*position] = TaskPropertiesOverride {
+                    containers: Some(vec![TaskContainerOverrides {
+                        name: Some((*name).to_string()),
+                        command: Some(overridden.clone()),
+                        ..TaskContainerOverrides::default()
+                    }]),
+                };
+            }
+            let merged = effective_ecs_properties(
+                Some(&registered),
+                Some(&EcsPropertiesOverride {
+                    task_properties: Some(task_properties),
+                }),
+            )
+            .expect("a definition that declares an Amazon ECS task");
+
+            for position in 0..row.tasks {
+                let built = task_command(&merged, position, 0);
+                let expected = if row.replaced == Some(position) {
+                    overridden.clone()
+                } else {
+                    task_command(&registered, position, 0)
+                };
+                assert_eq!(
+                    built, expected,
+                    "case {}: expected task {position} to report {expected:?}, got {built:?}",
+                    row.case
+                );
+            }
+            // The registered revision is never the thing that changes.
+            assert_eq!(
+                task_command(&registered, 0, 0),
+                vec!["echo".to_string(), "registered".to_string()],
+                "case {}: expected the registered task untouched, got {registered:?}",
+                row.case
+            );
+        }
+    }
+
+    /// RULE: each member a container override states replaces that container's, its environment
+    /// variables and resource requirements are merged entry-wise by name and by type, and a
+    /// submit that states no override runs the task exactly as registered.
+    #[test]
+    fn a_container_override_replaces_only_what_it_states() {
+        let merged = effective_ecs_properties(
+            Some(&registered_task(1)),
+            Some(&EcsPropertiesOverride {
+                task_properties: Some(vec![TaskPropertiesOverride {
+                    containers: Some(vec![TaskContainerOverrides {
+                        name: Some("container-0".to_string()),
+                        environment: Some(vec![KeyValuePair {
+                            name: Some("ADDED".to_string()),
+                            value: Some("override".to_string()),
+                        }]),
+                        resource_requirements: Some(vec![ResourceRequirement {
+                            value: "2".to_string(),
+                            r#type: RESOURCE_TYPE_VCPU.to_string(),
+                        }]),
+                        ..TaskContainerOverrides::default()
+                    }]),
+                }]),
+            }),
+        )
+        .expect("a definition that declares an Amazon ECS task");
+        let container = merged.task_properties[0].containers[0].clone();
+        assert_eq!(
+            container.command,
+            Some(vec!["echo".to_string(), "registered".to_string()]),
+            "case a member the override leaves out: expected the registered command, got \
+             {container:?}"
+        );
+        assert_eq!(
+            container
+                .environment
+                .as_deref()
+                .map(<[KeyValuePair]>::len),
+            Some(1),
+            "case a variable the definition does not carry: expected it added, got {container:?}"
+        );
+        let requirements = container.resource_requirements.clone().unwrap_or_default();
+        assert_eq!(
+            requirements.len(),
+            1,
+            "case a requirement of the same type: expected it replaced, got {requirements:?}"
+        );
+        assert_eq!(
+            requirements[0].value, "2",
+            "case a requirement of the same type: expected the override's value, got \
+             {requirements:?}"
+        );
+
+        let registered = registered_task(1);
+        let unchanged = effective_ecs_properties(Some(&registered), None)
+            .expect("a definition that declares an Amazon ECS task");
+        assert_eq!(
+            task_command(&unchanged, 0, 0),
+            task_command(&registered, 0, 0),
+            "case no override at all: expected the task as registered, got {unchanged:?}"
+        );
+        assert!(
+            effective_ecs_properties(
+                None,
+                Some(&EcsPropertiesOverride {
+                    task_properties: Some(Vec::new()),
+                })
+            )
+            .is_none(),
+            "case a definition that declares no Amazon ECS task: expected nothing to apply to"
+        );
+    }
 
     /// The pod a job definition registers: one container by name, with an image, a command and
     /// one environment variable.

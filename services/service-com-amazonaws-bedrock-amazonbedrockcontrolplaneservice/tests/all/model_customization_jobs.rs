@@ -102,7 +102,6 @@ const OUTPUT_URIS: &[&str] = &["s3://customization-output/", "s3://customization
 /// (`smithy_query(query="shape",shape="ModelCustomizationJobStatus")`).
 const IN_PROGRESS: &str = bedrock::state::MODEL_CUSTOMIZATION_JOB_STATUS_IN_PROGRESS;
 const COMPLETED: &str = bedrock::state::MODEL_CUSTOMIZATION_JOB_STATUS_COMPLETED;
-const STOPPING: &str = bedrock::state::MODEL_CUSTOMIZATION_JOB_STATUS_STOPPING;
 const STOPPED: &str = bedrock::state::MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED;
 
 /// `CustomizationType` values (`smithy_query(query="shape",shape="CustomizationType")`).
@@ -113,10 +112,9 @@ const DISTILLATION: &str = "DISTILLATION";
 /// The most tags one resource of this service may carry ("50 tags per resource").
 const MAX_TAGS: usize = bedrock::state::MAX_TAGS_PER_RESOURCE;
 
-/// The emulator's spans for running a customization and for winding one down, which the
-/// handlers store as due instants rather than wait on.
+/// The emulator's span for running a customization, which the handler stores as a due
+/// instant rather than waits on.
 const COMPLETE_AFTER: Duration = bedrock::state::MODEL_CUSTOMIZATION_JOB_COMPLETE_AFTER;
-const STOPPED_AFTER: Duration = bedrock::state::MODEL_CUSTOMIZATION_JOB_STOPPED_AFTER;
 
 /// The `index`-th base model whose published `customizationsSupported` carries
 /// `FINE_TUNING`.
@@ -203,7 +201,6 @@ fn seed(
         custom_model_tags: Vec::new(),
         status: IN_PROGRESS,
         completed_due_at: Some(now + COMPLETE_AFTER),
-        stopped_due_at: None,
         created_at: now,
         last_modified_at: now,
         ended_at: None,
@@ -1044,22 +1041,21 @@ async fn a_stop_winds_a_running_job_down_and_is_idempotent() {
     let stopping = get(&emu, &arn).await;
     assert_eq!(
         stopping.text("status"),
-        STOPPING,
-        "case stop a running job: stopping is asynchronous, so the job winds down first, got \
-         {:?}",
+        STOPPED,
+        "case stop a running job: the stop winds the job down inside the call, got {:?}",
         stopping.body
     );
     assert!(
-        stopping.get("endTime").is_null(),
-        "case stop a running job: a job that is winding down has not ended, got {:?}",
-        stopping.get("endTime")
+        stopping.instant("endTime") > stopping.instant("creationTime"),
+        "case stop a running job: the stopped job ended after it was created, got {:?}",
+        stopping.body
     );
 
-    // A second stop asks for what is already in flight: an idempotent no-op.
+    // A second stop asks for what the first one already did: an idempotent no-op.
     let second = stop(&emu, &arn).await;
     assert_eq!(
         second.status, 200,
-        "case stop a stopping job: the stop already asked for is answered again, got {} {:?}",
+        "case stop a stopped job: the stop already asked for is answered again, got {} {:?}",
         second.status, second.body
     );
     let unmoved = get(&emu, &arn).await;
@@ -1069,17 +1065,16 @@ async fn a_stop_winds_a_running_job_down_and_is_idempotent() {
         stopping.body, unmoved.body
     );
 
-    age(&emu, &arn, STOPPED_AFTER + Duration::from_millis(50));
     let terminal = get(&emu, &arn).await;
     assert_eq!(
         terminal.text("status"),
         STOPPED,
-        "case read once the stop span has passed: the job must have stopped, got {:?}",
+        "case read after the stop: the job must have stopped, got {:?}",
         terminal.body
     );
     assert!(
         terminal.instant("endTime") > terminal.instant("creationTime"),
-        "case read once the stop span has passed: the job ended after it was created, got {:?}",
+        "case read after the stop: the job ended after it was created, got {:?}",
         terminal.body
     );
 

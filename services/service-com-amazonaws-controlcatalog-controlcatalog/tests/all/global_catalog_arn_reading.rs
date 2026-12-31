@@ -29,6 +29,7 @@ use service_com_amazonaws_controlcatalog_controlcatalog::state::{
 };
 
 use crate::control_catalog::{drain, error_code, Emulator};
+use crate::controlcatalog_published_asset_library::serves_no_child_set;
 
 /// Partitions a catalog ARN can be written in. Source: the modeled `ControlArn`,
 /// `DomainArn`, `ObjectiveArn` and `CommonControlArn` patterns, each of which opens
@@ -229,10 +230,12 @@ async fn the_partition_segment_carries_no_identity_at_any_entry_point() {
         for stored in published {
             let baseline = names(&emulator, point, &stored).await;
             assert!(
-                !baseline.is_empty(),
-                "case {} {stored}: a published {} must name something",
+                baseline.is_empty() == serves_no_child_set(&stored),
+                "case {} {stored}: a published {} must name something, except the parents \
+                 `controlcatalog_published_asset_library`'s censuses name, got {} answers",
                 point.route(),
-                point.kind()
+                point.kind(),
+                baseline.len()
             );
             for partition in PARTITIONS {
                 let requested =

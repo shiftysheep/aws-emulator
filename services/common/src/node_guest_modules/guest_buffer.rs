@@ -242,6 +242,33 @@ function clampIndex(value, fallback, length) {
     return Math.min(Math.max(index, 0), length);
 }
 
+// The IEEE 754 value `width` bytes of `bytes` at `offset` hold, in the byte order `little`
+// names: read through a view over those same bytes, so the encoding is the platform's own.
+function floatOf(bytes, offset, width, little) {
+    var at = clampIndex(offset, 0, bytes.length);
+    var view = new DataView(new ArrayBuffer(width));
+    for (var index = 0; index < width; index += 1) {
+        view.setUint8(index, bytes[at + index] & 0xff);
+    }
+    return width === 4 ? view.getFloat32(0, little) : view.getFloat64(0, little);
+}
+
+// ... and the write of one, which answers the offset just past what it wrote, as every other
+// write of this class does.
+function writeFloat(bytes, value, offset, width, little) {
+    var at = clampIndex(offset, 0, bytes.length);
+    var view = new DataView(new ArrayBuffer(width));
+    if (width === 4) {
+        view.setFloat32(0, Number(value), little);
+    } else {
+        view.setFloat64(0, Number(value), little);
+    }
+    for (var index = 0; index < width; index += 1) {
+        bytes[at + index] = view.getUint8(index);
+    }
+    return at + width;
+}
+
 class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
         if (typeof value === 'string') {
@@ -566,6 +593,65 @@ class Buffer extends Uint8Array {
         this[at + 2] = (word >>> 16) & 0xff;
         this[at + 3] = (word >>> 24) & 0xff;
         return at + 4;
+    }
+
+    // The SIGNED writings of the same widths: a negative value is written as its two's
+    // complement, which is what the unsigned writing of the same bytes does once the value is
+    // taken modulo the width.
+    writeInt8(value, offset) {
+        return this.writeUInt8(Math.trunc(Number(value)) & 0xff, offset);
+    }
+
+    writeInt16BE(value, offset) {
+        return this.writeUInt16BE(Math.trunc(Number(value)) & 0xffff, offset);
+    }
+
+    writeInt16LE(value, offset) {
+        return this.writeUInt16LE(Math.trunc(Number(value)) & 0xffff, offset);
+    }
+
+    writeInt32BE(value, offset) {
+        return this.writeUInt32BE(Math.trunc(Number(value)) >>> 0, offset);
+    }
+
+    writeInt32LE(value, offset) {
+        return this.writeUInt32LE(Math.trunc(Number(value)) >>> 0, offset);
+    }
+
+    // The IEEE 754 readings and writings, which a framed binary format carries a measurement
+    // in: each is the same byte order as the integer siblings above, read and written through
+    // a view over the same bytes so the encoding is the platform's own rather than one
+    // composed here.
+    readFloatBE(offset) {
+        return floatOf(this, offset, 4, false);
+    }
+
+    readFloatLE(offset) {
+        return floatOf(this, offset, 4, true);
+    }
+
+    readDoubleBE(offset) {
+        return floatOf(this, offset, 8, false);
+    }
+
+    readDoubleLE(offset) {
+        return floatOf(this, offset, 8, true);
+    }
+
+    writeFloatBE(value, offset) {
+        return writeFloat(this, value, offset, 4, false);
+    }
+
+    writeFloatLE(value, offset) {
+        return writeFloat(this, value, offset, 4, true);
+    }
+
+    writeDoubleBE(value, offset) {
+        return writeFloat(this, value, offset, 8, false);
+    }
+
+    writeDoubleLE(value, offset) {
+        return writeFloat(this, value, offset, 8, true);
     }
 
     // The 64-bit readings and writings, which carry a `BigInt` because a 64-bit value does

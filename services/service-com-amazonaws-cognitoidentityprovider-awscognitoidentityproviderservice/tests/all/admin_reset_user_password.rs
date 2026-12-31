@@ -1074,3 +1074,139 @@ async fn a_reset_the_store_cannot_serve_is_refused_and_writes_nothing() {
         );
     }
 }
+
+/// The `message` of an error body, under either casing the protocol admits.
+fn error_message(payload: &Value) -> &str {
+    payload
+        .get("message")
+        .or_else(|| payload.get("Message"))
+        .and_then(Value::as_str)
+        .unwrap_or("<no message>")
+}
+
+/// RULE: where a pool's `AccountRecoverySetting` reserves account recovery to
+/// administrators, each password-reset operation is refused `NotAuthorizedException` with the
+/// sentence written for ITS OWN caller — the self-service reset tells the end user to ask an
+/// administrator, while the administrative reset tells the administrator that the pool has no
+/// recovery mechanism and a password has to be set — and neither moves the account, which
+/// stays `CONFIRMED` and keeps signing in with the password it holds.
+///
+/// The rows differ along the operation the refusal answers and along the pool's recovery
+/// configuration, which is the boundary: the same two calls on a pool that DOES configure
+/// self-service recovery are served.
+#[tokio::test]
+async fn an_admin_only_pool_words_each_reset_refusal_for_its_own_caller() {
+    let engine = engine();
+    let setup = router(&engine, false);
+    let admin_only = json!({
+        "AccountRecoverySetting": {
+            "RecoveryMechanisms": [{ "Name": "admin_only", "Priority": 1 }]
+        }
+    });
+    let verified_email = json!({
+        "AccountRecoverySetting": {
+            "RecoveryMechanisms": [{ "Name": "verified_email", "Priority": 1 }]
+        }
+    });
+
+    // (case, the pool's recovery configuration, the operation, the status and the class and
+    //  sentence it earns — `None` where the call is served instead)
+    type Row = (
+        &'static str,
+        Value,
+        &'static str,
+        Option<(&'static str, &'static str)>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "the administrative reset in an admin_only pool",
+            admin_only.clone(),
+            "AdminResetUserPassword",
+            Some((
+                "NotAuthorizedException",
+                "This userpool does not have password recovery mechanism, the administrator \
+                 must set a new password.",
+            )),
+        ),
+        (
+            "the self-service reset in the same pool",
+            admin_only,
+            "ForgotPassword",
+            Some((
+                "NotAuthorizedException",
+                "Contact administrator to reset password.",
+            )),
+        ),
+        (
+            "the administrative reset in a pool that recovers by verified email",
+            verified_email.clone(),
+            "AdminResetUserPassword",
+            None,
+        ),
+        (
+            "the self-service reset in that same pool",
+            verified_email,
+            "ForgotPassword",
+            None,
+        ),
+    ];
+
+    for (index, (case, configuration, operation, expected)) in rows.into_iter().enumerate() {
+        let (user_pool_id, client_id) =
+            pool_with_client(&setup, &format!("recovery-wording{index}"), &configuration).await;
+        let username = format!("recovery-wording{index}");
+        admin_user(
+            &setup,
+            &user_pool_id,
+            &username,
+            &[
+                ("email", &format!("{username}@example.com")),
+                ("email_verified", "true"),
+            ],
+        )
+        .await;
+
+        let body = match operation {
+            "AdminResetUserPassword" => {
+                json!({ "UserPoolId": user_pool_id, "Username": username })
+            }
+            _ => json!({ "ClientId": client_id, "Username": username }),
+        };
+        let (status, payload) = dispatch(&setup, Addressing::Signed, operation, &body).await;
+
+        let Some((class, sentence)) = expected else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a pool that configures self-service recovery serves the call, \
+                 got {status} with {payload}"
+            );
+            continue;
+        };
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (400, class, sentence),
+            "case {case:?}: expected 400 {class} {sentence:?}, got {status} with {payload}"
+        );
+        // The refusal moved nothing: the account is still confirmed and the password it
+        // holds still signs it in.
+        let stored = stored_status(&setup, &user_pool_id, &username).await;
+        assert_eq!(
+            stored,
+            state::UserStatus::Confirmed.as_str(),
+            "case {case:?}: expected the refused account to stay CONFIRMED, got {stored:?}"
+        );
+        let (signed_in, answered) = sign_in(
+            &setup,
+            &user_pool_id,
+            &client_id,
+            &username,
+            GOOD_PASSWORD,
+        )
+        .await;
+        assert_eq!(
+            signed_in, 200,
+            "case {case:?}: expected the held password to still sign the user in, got \
+             {signed_in} with {answered}"
+        );
+    }
+}

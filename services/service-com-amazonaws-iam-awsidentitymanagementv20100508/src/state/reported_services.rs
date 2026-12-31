@@ -228,27 +228,33 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("codecatalyst", "Amazon CodeCatalyst"),
     PublishedService::new("codecommit", "AWS CodeCommit"),
     // The development-connection service is published under two prefixes, the one its
-    // connections were first published under (`codestar-connections`, which IS covered) and
-    // this one it was renamed to; last-accessed data reports the service under the first and
-    // nothing under this one, so a policy can name an action of it and a report enumerates
-    // nothing for it. It sorts between `codecommit` and `codedeploy`, which is where an entry
-    // enumerated for a prefix the data does not cover pushes every later entry of a report
+    // connections were first published under (`codestar-connections`) and this one it was
+    // renamed to; last-accessed data covers BOTH in their own right, each under the name it
+    // publishes for that prefix, as it does for every other service published under two
+    // prefixes. It sorts between `codecommit` and `codedeploy`, which is where a row missing
+    // from this catalog pushes every later entry of a report read positionally one place
     // along.
-    PublishedService::unreported("codeconnections", "AWS CodeConnections"),
+    PublishedService::new("codeconnections", "AWS CodeConnections"),
     PublishedService::new("codedeploy", "AWS CodeDeploy"),
     PublishedService::new("codeguru-profiler", "Amazon CodeGuru Profiler"),
     PublishedService::new("codeguru-reviewer", "Amazon CodeGuru Reviewer"),
-    PublishedService::new("codeguru-security", "Amazon CodeGuru Security"),
+    // The code-security prefix the Service Authorization Reference publishes beside the other
+    // two CodeGuru capability prefixes above (which ARE covered), for a capability
+    // last-accessed data reports no entry for: a policy can name an action of it and a report
+    // enumerates nothing for it. It sits between `codeguru-reviewer` and `codepipeline`, which
+    // is where an entry enumerated for a prefix the data does not cover pushes every later
+    // entry of a report read positionally one place along.
+    PublishedService::unreported("codeguru-security", "Amazon CodeGuru Security"),
     PublishedService::new("codepipeline", "AWS CodePipeline"),
-    // The prefix of the development service itself, beside the two prefixes of its
-    // connection and notification capabilities below: last-accessed data reports an entry
-    // for a service's OWN prefix even once the service is no longer offered to new accounts
-    // (the catalog's first row is such a service), so this row is filed at its place in the
-    // ascending order rather than left out, where a missing row pushes every later entry of
-    // a report read positionally one place along.
     PublishedService::new("codestar", "AWS CodeStar"),
     PublishedService::new("codestar-connections", "AWS CodeStar Connections"),
     PublishedService::new("codestar-notifications", "AWS CodeStar Notifications"),
+    // The prefix the coding-assistant capability's own actions are published under, which
+    // the data covers in its own right under the name the capability was published as — a
+    // prefix a renamed product keeps, like the two above. It sorts between
+    // `codestar-notifications` and `cognito-identity`, which is where a row missing from
+    // this catalog pushes every later entry of a report read positionally one place along.
+    PublishedService::new("codewhisperer", "Amazon CodeWhisperer"),
     PublishedService::new("cognito-identity", "Amazon Cognito Identity"),
     PublishedService::new("cognito-idp", "Amazon Cognito User Pools"),
     PublishedService::new("cognito-sync", "Amazon Cognito Sync"),
@@ -278,11 +284,12 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("dlm", "Amazon Data Lifecycle Manager"),
     PublishedService::new("dms", "AWS Database Migration Service"),
     // The elastic-cluster prefix the Service Authorization Reference publishes for DocumentDB
-    // beside the database prefix that carries its cluster actions (`rds`, which is covered
-    // too): last-accessed data reports an entry for each, so this row is filed at its place in
-    // the ascending order — between `dms` and `drs` — where a row missing from this catalog
-    // pushes every later entry of a report read positionally one place along.
-    PublishedService::new("docdb-elastic", "Amazon DocumentDB Elastic Clusters"),
+    // beside the database prefix that carries its cluster actions (`rds`, which IS covered):
+    // last-accessed data reports an entry under the database prefix and none under this one,
+    // so a policy can name an action of it and a report enumerates nothing for it. It sits
+    // between `dms` and `drs`, which is where an entry enumerated for a prefix the data does
+    // not cover pushes every later entry of a report read positionally one place along.
+    PublishedService::unreported("docdb-elastic", "Amazon DocumentDB Elastic Clusters"),
     PublishedService::new("drs", "AWS Elastic Disaster Recovery"),
     PublishedService::new("ds", "AWS Directory Service"),
     // The directory-data prefix the Service Authorization Reference publishes beside the

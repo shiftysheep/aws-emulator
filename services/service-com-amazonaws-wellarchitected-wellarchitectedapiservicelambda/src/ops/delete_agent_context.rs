@@ -157,10 +157,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // "Deletes a context associated with a profile": the profile the context is deleted
         // FROM is resolved first, so a well-formed `AgentProfileArn` that names no stored
-        // profile is reported as the missing profile rather than as a missing context.
+        // profile is reported as the missing profile rather than as a missing context — in
+        // the wording the CONTEXT surface words that refusal in, as `CreateAgentContext` and
+        // `UpdateAgentContext` word it (`crate::state::context_profile_not_found`).
         if !store.agent_profiles.contains_key(&input.profile_arn) {
             return Err(DeleteAgentContextErrorModeled::ResourceNotFoundException(
-                crate::state::agent_profile_not_found(&input.profile_arn),
+                crate::state::context_profile_not_found(&input.profile_arn),
             )
             .into());
         }

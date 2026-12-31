@@ -239,6 +239,55 @@ async fn rest(
     (status, parsed)
 }
 
+/// The probe agent of RULE (5): it calls an AWS API with the SDK its runtime supplies — no
+/// credential of its own — and reports who that call was made as, which credential its default
+/// chain resolved, and what the metadata endpoint its environment publishes answers for the role
+/// it runs as.
+const IDENTITY_PROBE_SOURCE: &str = r#"
+"""A probe agent that reports the identity its own AWS calls are made as."""
+
+import json
+import os
+import urllib.request
+
+import boto3
+
+_TOKEN_PATH = "/latest/api/token"
+_TOKEN_TTL_HEADER = "x-aws-ec2-metadata-token-ttl-seconds"
+_TOKEN_HEADER = "x-aws-ec2-metadata-token"
+_CREDENTIALS_PATH = "/latest/meta-data/iam/security-credentials/"
+
+
+def _read(url, headers=None, method="GET"):
+    sent = urllib.request.Request(url, method=method, headers=headers or {})
+    with urllib.request.urlopen(sent) as answer:
+        return answer.read().decode("utf-8")
+
+
+def answer(payload, context):
+    report = {}
+    # WHO the agent's own calls are made as, answered by the token service itself.
+    report["arn"] = boto3.client("sts").get_caller_identity().get("Arn")
+    # WHICH credential the SDK's default chain inside the agent resolved.
+    held = boto3.Session().get_credentials()
+    report["chain_akid"] = getattr(held, "access_key", None)
+    # And what the metadata endpoint this environment publishes answers for that role.
+    endpoint = os.environ["AWS_EC2_METADATA_SERVICE_ENDPOINT"]
+    report["endpoint"] = endpoint
+    try:
+        token = _read(endpoint + _TOKEN_PATH, {_TOKEN_TTL_HEADER: "21600"}, "PUT")
+        presented = {_TOKEN_HEADER: token}
+        role = _read(endpoint + _CREDENTIALS_PATH, presented)
+        report["endpoint_role"] = role
+        document = json.loads(_read(endpoint + _CREDENTIALS_PATH + role, presented))
+        report["endpoint_akid"] = document.get("AccessKeyId")
+        report["endpoint_code"] = document.get("Code")
+        report["endpoint_has_token"] = bool(document.get("Token"))
+    except OSError as error:
+        report["endpoint_error"] = repr(error)
+    return report
+"#;
+
 /// The IAM role AgentCore manages the capacity provider as, and runs the agent as: one role
 /// whose trust policy admits this service's principal, created through IAM itself.
 async fn given_role(router: &MultiServiceRouter, name: &str) -> String {
@@ -263,6 +312,11 @@ async fn given_role(router: &MultiServiceRouter, name: &str) -> String {
 
 /// The agent's module, stored where a deployment's artifact names it.
 async fn given_artifact(router: &MultiServiceRouter, prefix: &str) {
+    given_module(router, prefix, AGENT_SOURCE).await;
+}
+
+/// The module `source`, stored where a deployment's artifact under `prefix` names it.
+async fn given_module(router: &MultiServiceRouter, prefix: &str, source: &str) {
     let host = format!("s3.{REGION}.amazonaws.com");
     let (created, body) = rest(
         router,
@@ -285,7 +339,7 @@ async fn given_artifact(router: &MultiServiceRouter, prefix: &str) {
         "PUT",
         &format!("/{CODE_BUCKET}/{prefix}main.py"),
         &[("content-type", "text/x-python")],
-        AGENT_SOURCE.as_bytes().to_vec(),
+        source.as_bytes().to_vec(),
     )
     .await;
     assert_eq!(
@@ -942,5 +996,672 @@ async fn deleting_a_capacity_provider_session_deprovisions_its_managed_instance(
     assert_eq!(
         gone.state, TERMINATED,
         "case {case:?}: expected the session's instance to be terminated, got {gone:?}"
+    );
+}
+
+/// The probe agent of RULE (4): it reports, for each path the invocation names, whether that
+/// path is a MOUNT POINT of its own, how large the filesystem there is, what it already holds
+/// under its own marker file, and what writing one there came to — and what an attempt to write
+/// outside every filesystem of its environment came to beside them.
+const MOUNT_PROBE_SOURCE: &str = r#"
+"""A probe agent that reports the filesystems its runtime mounted into it."""
+
+import os
+
+
+def _seen(path, marker, text):
+    seen = {}
+    try:
+        seen["mounted"] = os.path.ismount(path)
+    except OSError as error:
+        seen["mounted"] = repr(error)
+    try:
+        held = os.statvfs(path)
+        seen["total_bytes"] = held.f_frsize * held.f_blocks
+    except OSError as error:
+        seen["total_bytes"] = repr(error)
+    at = path.rstrip("/") + "/" + marker
+    try:
+        with open(at) as handle:
+            seen["held"] = handle.read()
+    except OSError:
+        seen["held"] = ""
+    try:
+        with open(at, "w") as handle:
+            handle.write(text)
+        seen["wrote"] = True
+    except OSError as error:
+        seen["wrote"] = repr(error)
+    try:
+        with open(at) as handle:
+            seen["read_back"] = handle.read()
+    except OSError as error:
+        seen["read_back"] = repr(error)
+    return seen
+
+
+def answer(payload, context):
+    asked = payload if isinstance(payload, dict) else {}
+    marker = str(asked.get("marker") or "marker.txt")
+    text = str(asked.get("write") or "")
+    report = {}
+    for path in asked.get("paths") or []:
+        report[path] = _seen(str(path), marker, text)
+    outside = str(asked.get("outside") or "")
+    if outside:
+        try:
+            with open(outside, "w") as handle:
+                handle.write(text)
+            report["outside"] = True
+        except OSError as error:
+            report["outside"] = repr(error)
+    return report
+"#;
+
+/// `PUT /capacity-providers` — the same create as [`create_capacity_provider`], for a provider
+/// that also DEFINES persistent volumes: `(logical name, size in GiB)` each.
+async fn create_capacity_provider_with_volumes(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    operator_role_arn: &str,
+    network: &Network,
+    instance_type: &str,
+    volumes: &[(&str, i64)],
+) -> (String, String) {
+    let defined: Vec<Value> = volumes
+        .iter()
+        .map(|(volume_name, size_gib)| {
+            json!({"ebsConfiguration": {"name": volume_name, "sizeGiB": size_gib}})
+        })
+        .collect();
+    let payload = json!({
+        "name": name,
+        "permissionsConfiguration": {
+            "capacityProviderOperatorRoleArn": operator_role_arn,
+        },
+        "computeConfiguration": {
+            "ec2Configuration": {
+                "launchTemplateSource": {
+                    "launchParameters": {
+                        "operatingSystem": OPERATING_SYSTEM,
+                        "instanceRequirements": {"allowedInstanceTypes": [instance_type]},
+                    }
+                },
+                "vpcConfiguration": {
+                    "subnets": [network.subnet],
+                    "securityGroups": [network.group],
+                },
+                "volumes": defined,
+            }
+        },
+    });
+    let (status, created) = rest(
+        router,
+        AGENTCORE,
+        &format!("bedrock-agentcore-control.{REGION}.amazonaws.com"),
+        "PUT",
+        "/capacity-providers",
+        &[("content-type", "application/json")],
+        payload.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: CreateCapacityProvider must be accepted, got {status} with {created}"
+    );
+    let read = |member: &str| {
+        created[member]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: CreateCapacityProvider answers {member}: {created}")
+            })
+            .to_string()
+    };
+    (read("capacityProviderId"), read("capacityProviderArn"))
+}
+
+/// `PUT /runtimes/` — the same create as [`create_runtime`], for a runtime that also configures
+/// FILESYSTEMS: each entry is one `filesystemConfigurations` member, as the caller writes it.
+async fn create_runtime_mounting(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    role_arn: &str,
+    prefix: &str,
+    capacity_provider_arn: &str,
+    filesystems: Vec<Value>,
+) -> String {
+    let payload = json!({
+        "agentRuntimeName": name,
+        "roleArn": role_arn,
+        "agentRuntimeArtifact": {
+            "codeConfiguration": {
+                "code": {"s3": {"bucket": CODE_BUCKET, "prefix": prefix}},
+                "runtime": PYTHON_RUNTIME,
+                "entryPoint": ["main.py", "answer"],
+            }
+        },
+        "networkConfiguration": {"networkMode": "PUBLIC"},
+        "capacityProviderConfiguration": {"capacityProviderArn": capacity_provider_arn},
+        "filesystemConfigurations": filesystems,
+    });
+    let (status, created) = rest(
+        router,
+        AGENTCORE,
+        &format!("bedrock-agentcore-control.{REGION}.amazonaws.com"),
+        "PUT",
+        "/runtimes/",
+        &[("content-type", "application/json")],
+        payload.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: CreateAgentRuntime must be accepted, got {status} with {created}"
+    );
+    created["agentRuntimeArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: CreateAgentRuntime answers an ARN: {created}"))
+        .to_string()
+}
+
+/// `POST /runtimes/{agentRuntimeArn}/invocations` carrying `payload`, answered as the document
+/// the deployed agent returned.
+async fn invoke_with(
+    router: &MultiServiceRouter,
+    case: &str,
+    agent_runtime_arn: &str,
+    session: &str,
+    payload: Value,
+) -> Value {
+    let (status, answered) = rest(
+        router,
+        AGENTCORE,
+        &format!("bedrock-agentcore.{REGION}.amazonaws.com"),
+        "POST",
+        &format!("/runtimes/{}/invocations", label(agent_runtime_arn)),
+        &[
+            ("content-type", "application/json"),
+            ("accept", "application/json"),
+            ("x-amzn-bedrock-agentcore-runtime-session-id", session),
+        ],
+        payload.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the invocation must be served, got {status} with {answered}"
+    );
+    answered
+}
+
+/// What Amazon EC2 reports about the volumes tagged with the runtime session `session_id`:
+/// `(volumeId, size in GiB, state, the instance each is attached to)`, read out of
+/// `DescribeVolumes` through the tag a session's own storage carries.
+async fn session_volumes(
+    router: &MultiServiceRouter,
+    case: &str,
+    session_id: &str,
+) -> (Vec<String>, Vec<i64>, Vec<String>) {
+    let answered = ec2(
+        router,
+        case,
+        "DescribeVolumes",
+        &[
+            p("Filter.1.Name", format!("tag:{RUNTIME_SESSION_ID_TAG}")),
+            p("Filter.1.Value.1", session_id),
+        ],
+    )
+    .await;
+    let mut ids = elements(&answered, "volumeId");
+    ids.sort();
+    ids.dedup();
+    let sizes: Vec<i64> = elements(&answered, "size")
+        .iter()
+        .map(|size| size.parse::<i64>().unwrap_or_default())
+        .collect();
+    let mut attached = elements(&answered, "instanceId");
+    attached.sort();
+    attached.dedup();
+    (ids, sizes, attached)
+}
+
+/// Look again until Amazon EC2 reports exactly ONE volume for the session, attached to an
+/// instance — the volume is created while the invocation that establishes the session is served,
+/// and its attachment is owed on that service's own clock. Answers `(volumeId, size in GiB, the
+/// instance it is attached to)`.
+async fn volume_of_session(
+    router: &MultiServiceRouter,
+    case: &str,
+    session_id: &str,
+) -> (String, i64, String) {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let (ids, sizes, attached) = session_volumes(router, case, session_id).await;
+        if let (1, 1, 1) = (ids.len(), sizes.len(), attached.len()) {
+            return (ids[0].clone(), sizes[0], attached[0].clone());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected one attached volume for the session {session_id}, got \
+             {ids:?} {sizes:?} {attached:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// The managed instance the runtime session `session_id` runs on, through the tag such an
+/// instance carries, waiting until exactly one is listed.
+async fn instance_of_session(
+    router: &MultiServiceRouter,
+    case: &str,
+    session_id: &str,
+) -> String {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let mut ids = elements(
+            &ec2(
+                router,
+                case,
+                "DescribeInstances",
+                &[
+                    p("Filter.1.Name", format!("tag:{RUNTIME_SESSION_ID_TAG}")),
+                    p("Filter.1.Value.1", session_id),
+                    p("IncludeManagedResources", "true"),
+                ],
+            )
+            .await,
+            "instanceId",
+        );
+        ids.sort();
+        ids.dedup();
+        if let [only] = ids.as_slice() {
+            return only.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected one managed instance for the session {session_id}, got \
+             {ids:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// How many bytes one gibibyte is, which is the unit `Volume$Size` states a volume's size in.
+const BYTES_PER_GIB: i64 = 1024 * 1024 * 1024;
+
+/// One row of the mount table: what the runtime configures, and what the agent must find.
+struct MountRow {
+    case: &'static str,
+    /// The runtime this row deploys, and the session it is invoked under.
+    runtime_name: &'static str,
+    session: &'static str,
+    /// The `filesystemConfigurations` the runtime is created with.
+    filesystems: Vec<Value>,
+    /// Where each of them is mounted, and the size the filesystem there reports — `None` for a
+    /// filesystem whose own size nothing states, which is then only asserted to be a mount.
+    mounts: Vec<(&'static str, Option<i64>)>,
+    /// The size, in GiB, of the persistent volume the session is expected to hold.
+    volume_gib: i64,
+}
+
+/// RULE (4): the filesystems an agent runtime's version configures are MOUNTED into the
+/// execution environment the deployed agent runs in — each at its own `mountPath`, each a mount
+/// point of its own as large as the storage behind it, readable and writable by the agent, and
+/// holding what an earlier call of the same session left there. A `capacityProviderVolume` is
+/// backed by a real Amazon EBS volume of the ACCOUNT's own, created when the session first
+/// launches, of the size the capacity provider defines and attached to the instance the session
+/// runs on; it is given up when the session is deleted. Nothing else becomes reachable: a write
+/// outside the environment's own filesystems is refused as it was.
+///
+/// The rows span what the rule generalises over: the KIND of filesystem the version configures
+/// (a capacity provider volume, and the session storage AgentCore manages), how many it
+/// configures at once, and the SIZE of the volume behind one.
+#[tokio::test]
+async fn a_runtimes_configured_filesystems_are_mounted_into_its_agent() {
+    let router = router();
+    let role = given_role(&router, "AgentCoreMountedFilesystemsOperator").await;
+    let prefix = "mounted-filesystems/";
+    given_module(&router, prefix, MOUNT_PROBE_SOURCE).await;
+    let network = given_network(
+        &router,
+        "the mounted filesystems",
+        &Row {
+            case: "the mounted filesystems",
+            provider_name: "mountedFilesystemsProvider",
+            runtime_name: "mountedFilesystemsRuntime",
+            prefix,
+            vpc_cidr: "10.40.0.0/16",
+            subnet_cidr: "10.40.4.0/24",
+            zone: "us-east-1b",
+            group_name: "mounted-filesystems",
+            instance_type: "m5.large",
+            session: "capacity-provider-session-mounts-0",
+        },
+    )
+    .await;
+    // One provider defining two volumes of different sizes, so a row can mount either.
+    let (provider_id, provider_arn) = create_capacity_provider_with_volumes(
+        &router,
+        "the mounted filesystems",
+        "mountedFilesystemsProvider",
+        &role,
+        &network,
+        "m5.large",
+        &[("workspace", 1), ("archive", 3)],
+    )
+    .await;
+
+    let rows = vec![
+        MountRow {
+            case: "a capacity provider volume beside the session storage",
+            runtime_name: "mountedWorkspaceRuntime",
+            session: "capacity-provider-session-mounts-1",
+            filesystems: vec![
+                json!({"capacityProviderVolume": {
+                    "volumeName": "workspace",
+                    "mountPath": "/mnt/workspace",
+                }}),
+                json!({"sessionStorage": {"mountPath": "/mnt/state"}}),
+            ],
+            mounts: vec![
+                ("/mnt/workspace", Some(BYTES_PER_GIB)),
+                ("/mnt/state", None),
+            ],
+            volume_gib: 1,
+        },
+        MountRow {
+            case: "a larger capacity provider volume on its own",
+            runtime_name: "mountedArchiveRuntime",
+            session: "capacity-provider-session-mounts-2",
+            filesystems: vec![json!({"capacityProviderVolume": {
+                "volumeName": "archive",
+                "mountPath": "/mnt/archive",
+            }})],
+            mounts: vec![("/mnt/archive", Some(3 * BYTES_PER_GIB))],
+            volume_gib: 3,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let runtime = create_runtime_mounting(
+            &router,
+            case,
+            row.runtime_name,
+            &role,
+            prefix,
+            &provider_arn,
+            row.filesystems.clone(),
+        )
+        .await;
+        let paths: Vec<&str> = row.mounts.iter().map(|(path, _)| *path).collect();
+        let wrote = "left-by-the-first-invocation";
+        let first = invoke_with(
+            &router,
+            case,
+            &runtime,
+            row.session,
+            json!({
+                "paths": paths,
+                "marker": "marker.txt",
+                "write": wrote,
+                // A path on no filesystem of this environment at all.
+                "outside": "/etc/agentcore-probe",
+            }),
+        )
+        .await;
+        for (path, size_bytes) in &row.mounts {
+            let seen = &first[*path];
+            assert_eq!(
+                seen["mounted"].as_bool(),
+                Some(true),
+                "case {case:?}: expected {path} to be a mount point inside the agent, got {seen}"
+            );
+            assert_eq!(
+                seen["wrote"].as_bool(),
+                Some(true),
+                "case {case:?}: expected the agent to write under {path}, got {seen}"
+            );
+            assert_eq!(
+                seen["read_back"].as_str(),
+                Some(wrote),
+                "case {case:?}: expected what the agent wrote under {path} to read back, got \
+                 {seen}"
+            );
+            assert_eq!(
+                seen["held"].as_str(),
+                Some(""),
+                "case {case:?}: expected {path} to start empty for a fresh session, got {seen}"
+            );
+            if let Some(size_bytes) = size_bytes {
+                assert_eq!(
+                    seen["total_bytes"].as_i64(),
+                    Some(*size_bytes),
+                    "case {case:?}: expected the filesystem at {path} to report {size_bytes} \
+                     bytes, got {seen}"
+                );
+            }
+        }
+        assert!(
+            first["outside"].as_str().is_some(),
+            "case {case:?}: expected a write outside the environment's own filesystems to be \
+             refused, got {}",
+            first["outside"]
+        );
+
+        // The storage belongs to the SESSION, so the next invocation of it reads what the first
+        // one left under every mount.
+        let again = invoke_with(
+            &router,
+            case,
+            &runtime,
+            row.session,
+            json!({"paths": paths, "marker": "marker.txt", "write": "left-by-the-second"}),
+        )
+        .await;
+        for (path, _) in &row.mounts {
+            assert_eq!(
+                again[*path]["held"].as_str(),
+                Some(wrote),
+                "case {case:?}: expected the next invocation of the session to read what the \
+                 first left under {path}, got {}",
+                again[*path]
+            );
+        }
+
+        // The capacity provider volume the version mounts is one Amazon EBS volume of the
+        // account's own, of the size the provider defines, attached to the session's instance.
+        let instance_id = instance_of_session(&router, case, row.session).await;
+        let (volume_id, size_gib, attached_to) =
+            volume_of_session(&router, case, row.session).await;
+        assert_eq!(
+            size_gib, row.volume_gib,
+            "case {case:?}: expected the session's volume to be {} GiB, got {size_gib} on \
+             {volume_id}",
+            row.volume_gib
+        );
+        assert!(
+            volume_id.starts_with("vol-"),
+            "case {case:?}: expected an Amazon EBS volume id, got {volume_id:?}"
+        );
+        assert_eq!(
+            attached_to, instance_id,
+            "case {case:?}: expected {volume_id} attached to the session's own instance \
+             {instance_id}, got {attached_to}"
+        );
+
+        // And the session's delete gives that storage up: the volumes persist until then.
+        let (status, answered) = delete_session(&router, &provider_id, row.session).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from the session's delete, got {status} with \
+             {answered}"
+        );
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let (left, _, _) = session_volumes(&router, case, row.session).await;
+            if left.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected the session's volumes to be given up with it, got \
+                 {left:?}"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+    }
+}
+
+/// The ARN form the token service reports a role SESSION under:
+/// `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`, written out here
+/// rather than taken from a service's own constant.
+const ASSUMED_ROLE_SEGMENT: &str = ":sts::";
+/// See [`ASSUMED_ROLE_SEGMENT`].
+const ASSUMED_ROLE_PREFIX: &str = "assumed-role/";
+
+/// RULE (5): a deployed agent runs AS the execution role its runtime version names, so the
+/// environment serving an invocation is given a session of THAT role: an AWS call the agent's
+/// own SDK makes with no credential of its own is made as that role's session (the token service
+/// reports it as `assumed-role/<role name>/<the agent runtime's own id>`), the SDK's default
+/// credential chain inside the agent resolves that very session, and the metadata endpoint the
+/// environment publishes answers the same credential under the same role name. Two runtimes
+/// deployed with two roles are therefore two principals: neither can make the other's calls.
+///
+/// The rows span what the rule generalises over: the ROLE the runtime is deployed with (two
+/// roles, so the identities are compared against each other rather than against one recorded
+/// value) and whether the runtime runs on a capacity provider at all — the identity is the
+/// runtime's own either way.
+#[tokio::test]
+async fn a_deployed_agent_calls_aws_as_its_runtimes_own_execution_role() {
+    let case = "the agent's own identity";
+    let router = router();
+    let prefix = "agent-identity/";
+    given_module(&router, prefix, IDENTITY_PROBE_SOURCE).await;
+    let network = given_network(
+        &router,
+        case,
+        &Row {
+            case,
+            provider_name: "agentIdentityProvider",
+            runtime_name: "agentIdentityRuntime",
+            prefix,
+            vpc_cidr: "10.50.0.0/16",
+            subnet_cidr: "10.50.5.0/24",
+            zone: "us-east-1c",
+            group_name: "agent-identity",
+            instance_type: "m5.large",
+            session: "capacity-provider-session-identity-0",
+        },
+    )
+    .await;
+    let operator = given_role(&router, "AgentCoreIdentityOperator").await;
+    let (_, provider_arn) = create_capacity_provider(
+        &router,
+        case,
+        "agentIdentityProvider",
+        &operator,
+        &network,
+        "m5.large",
+    )
+    .await;
+
+    // (case, the role name the runtime is deployed with, the runtime's name, its session, and
+    // whether it runs on the capacity provider)
+    let rows: [(&str, &str, &str, &str, bool); 2] = [
+        (
+            "an agent on a capacity provider",
+            "AgentIdentityRoleOne",
+            "agentIdentityRuntimeOne",
+            "capacity-provider-session-identity-1",
+            true,
+        ),
+        (
+            "an agent of another role, on the compute AgentCore manages",
+            "AgentIdentityRoleTwo",
+            "agentIdentityRuntimeTwo",
+            "capacity-provider-session-identity-2",
+            false,
+        ),
+    ];
+    let mut reported: Vec<(&str, String, String)> = Vec::new();
+    for (row_case, role_name, runtime_name, session, on_provider) in rows {
+        let role = given_role(&router, role_name).await;
+        let runtime = create_runtime(
+            &router,
+            row_case,
+            runtime_name,
+            &role,
+            prefix,
+            on_provider.then_some(provider_arn.as_str()),
+        )
+        .await;
+        let answered = invoke_with(&router, row_case, &runtime, session, json!({})).await;
+
+        // WHO the call was made as: the session of this runtime's own role, named for the
+        // runtime the invocation addressed.
+        let arn = answered["arn"].as_str().unwrap_or_default().to_string();
+        let runtime_id = runtime
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            arn.contains(ASSUMED_ROLE_SEGMENT)
+                && arn.contains(&format!("{ASSUMED_ROLE_PREFIX}{role_name}/"))
+                && arn.ends_with(&runtime_id),
+            "case {row_case:?}: expected the call to be made as a session of {role_name} opened \
+             for {runtime_id}, got {answered}"
+        );
+        // WHICH credential the SDK's own default chain inside the agent resolved, and what the
+        // metadata endpoint of its environment answers for the same role.
+        let chain = answered["chain_akid"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !chain.is_empty(),
+            "case {row_case:?}: expected the agent's own credential chain to resolve the \
+             session, got {answered}"
+        );
+        assert_eq!(
+            answered["endpoint_role"].as_str(),
+            Some(role_name),
+            "case {row_case:?}: expected the metadata endpoint to list the agent's own role, \
+             got {answered}"
+        );
+        assert_eq!(
+            answered["endpoint_akid"].as_str(),
+            Some(chain.as_str()),
+            "case {row_case:?}: expected the endpoint to answer the very credential the chain \
+             resolved, got {answered}"
+        );
+        assert_eq!(
+            answered["endpoint_code"].as_str(),
+            Some("Success"),
+            "case {row_case:?}: expected the served credential document, got {answered}"
+        );
+        assert_eq!(
+            answered["endpoint_has_token"].as_bool(),
+            Some(true),
+            "case {row_case:?}: expected the document to carry the session token, got {answered}"
+        );
+        reported.push((row_case, arn, chain));
+    }
+
+    // Two runtimes deployed with two roles are two principals.
+    let [(_, first_arn, first_key), (_, second_arn, second_key)] = reported.as_slice() else {
+        panic!("case {case:?}: expected both rows to have reported an identity");
+    };
+    assert_ne!(
+        first_arn, second_arn,
+        "case {case:?}: expected the two runtimes' agents to call as their own roles, got \
+         {first_arn} twice"
+    );
+    assert_ne!(
+        first_key, second_key,
+        "case {case:?}: expected each agent its own credential, got {first_key} twice"
     );
 }

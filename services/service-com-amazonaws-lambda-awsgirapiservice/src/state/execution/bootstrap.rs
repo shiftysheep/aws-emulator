@@ -1549,6 +1549,7 @@ def _prepare(request, library):
         request.get("ephemeralWritableBytes") or 0,
         time.time(),
         request.get("storageRoot") or "",
+        request.get("storageMounts") or (),
     )
     # The NETWORK FILE SYSTEMS of the environment, mounted after both because their calls
     # dispatch to theirs ([`super::guest_file_system`]): each Amazon EFS access point the

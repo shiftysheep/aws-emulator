@@ -65,9 +65,10 @@
 //!
 //! A description carries two MEMBERS BESIDE that health, and this module is where both are
 //! decided as well, so every reader of a registration reports them alike: the administrative
-//! override in effect on the target ([`administrative_override`]), which every description
-//! carries, and the anomaly detection of it ([`anomaly_detection`]), which is one of the
-//! optional blocks a request's `Include` options select ([`IncludedBlocks`]).
+//! override in effect on the target ([`reported_administrative_override`]), which a description
+//! carries while the target is IN SERVICE behind a load balancer, and the anomaly detection of
+//! it ([`anomaly_detection`]), which is one of the optional blocks a request's `Include` options
+//! select ([`IncludedBlocks`]).
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -336,20 +337,29 @@ const UNAVAILABLE: (&str, &str, &str) = (
     "Health checks are not enabled for this target",
 );
 /// The `unhealthy` an APPLICATION or a GATEWAY Load Balancer words a check nothing answered
-/// with: "`Target.Timeout` - The health check requests timed out" (`TargetHealth$Reason`),
-/// described as the request that timed out.
+/// with: "`Target.Timeout` - The health check requests timed out" (`TargetHealth$Reason`).
 ///
-/// Which of the two wordings a check nothing answered is reported under is the one the family
+/// How that reason is DESCRIBED follows what the check IS: an HTTP-semantic check sends a
+/// request for `HealthCheckPath` and reports the request that got no answer, while a check that
+/// only opens a connection — a TCP or GENEVE-side probe, which has no path to request — reports
+/// the connection that was never answered. Recorded behaviour for both wordings.
+///
+/// Which of the two REASONS a check nothing answered is reported under is the one the family
 /// performing it publishes for such a check ([`unanswered_report`]).
-const UNHEALTHY_TIMED_OUT: (&str, &str, &str) =
+const UNHEALTHY_REQUEST_TIMED_OUT: (&str, &str, &str) =
     (UNHEALTHY_STATE, "Target.Timeout", "Request timed out");
+const UNHEALTHY_CONNECTION_TIMED_OUT: (&str, &str, &str) = (
+    UNHEALTHY_STATE,
+    "Target.Timeout",
+    "Connection to target timed out",
+);
 /// The `unhealthy` of a check the load balancer got an ANSWER to that is no response at all,
 /// and of one a NETWORK Load Balancer got no answer to: "`Target.FailedHealthChecks` - The load
 /// balancer received an error while establishing a connection to the target or the target
 /// response was malformed" (`TargetHealth$Reason`).
 ///
-/// A different FINDING from the timeout beside it ([`UNHEALTHY_TIMED_OUT`], "the health check
-/// requests timed out") wherever both are published for the family that performed the check
+/// A different FINDING from the timeout beside it ([`UNHEALTHY_REQUEST_TIMED_OUT`], "the health
+/// check requests timed out") wherever both are published for the family that performed the check
 /// ([`unanswered_report`] says which family publishes which).
 const UNHEALTHY_FAILED_CHECKS: (&str, &str, &str) = (
     UNHEALTHY_STATE,
@@ -363,7 +373,7 @@ const UNHEALTHY_FAILED_CHECKS: (&str, &str, &str) = (
 const INITIAL_HEALTH_CHECKING: (&str, &str, &str) = (
     INITIAL_STATE,
     "Elb.InitialHealthChecking",
-    "Health checks in progress",
+    "Initial health checks in progress",
 );
 
 /// The `TargetHealthReasonEnum` value an `unhealthy` registration whose checks the target
@@ -416,6 +426,16 @@ pub enum CheckFailure {
     /// whatever family of load balancer performed the check, because it is the model's own
     /// reason for that condition rather than one family's wording of an unanswered check.
     Malformed,
+    /// The connection the check is was REFUSED: something stands at the address the
+    /// registration names and nothing is listening on the port the check connects to, so the
+    /// connection is answered with an error rather than left without an answer at all.
+    ///
+    /// The same `TargetHealth$Reason` as the condition above — "the load balancer received an
+    /// error while establishing a connection to the target" ([`UNHEALTHY_FAILED_CHECKS`]) —
+    /// because that is the model's own wording for a connection it could not establish, and a
+    /// DIFFERENT fact from a check nothing answered: a probe sent where nothing holds the
+    /// address at all is the one that is left to time out ([`unanswered_report`]).
+    Refused,
 }
 
 impl Observed {
@@ -447,15 +467,21 @@ impl Observed {
 ///
 /// A check NOTHING answered is reported under the reason the family performing it publishes for
 /// such a check ([`unanswered_report`]), and so is a verdict whose failures are no longer known.
-fn unhealthy_report(failure: Option<CheckFailure>, family: LoadBalancerFamily) -> TargetHealth {
+fn unhealthy_report(
+    failure: Option<CheckFailure>,
+    family: LoadBalancerFamily,
+    http_check: bool,
+) -> TargetHealth {
     match failure {
         Some(CheckFailure::ResponseCode(status)) => TargetHealth {
             state: Some(UNHEALTHY_STATE.to_string()),
             reason: Some(RESPONSE_CODE_MISMATCH_REASON.to_string()),
             description: Some(response_code_mismatch_description(status)),
         },
-        Some(CheckFailure::Malformed) => reported(UNHEALTHY_FAILED_CHECKS),
-        Some(CheckFailure::Unanswered) | None => unanswered_report(family),
+        Some(CheckFailure::Malformed) | Some(CheckFailure::Refused) => {
+            reported(UNHEALTHY_FAILED_CHECKS)
+        }
+        Some(CheckFailure::Unanswered) | None => unanswered_report(family, http_check),
     }
 }
 
@@ -466,9 +492,11 @@ fn unhealthy_report(failure: Option<CheckFailure>, family: LoadBalancerFamily) -
 /// them a family reports is that family's own:
 ///
 /// * an Application and a Gateway Load Balancer report the request that got no answer —
-///   "`Target.Timeout` - The health check requests timed out" ([`UNHEALTHY_TIMED_OUT`]) — which
-///   is the reason their own target-health references publish for a probe the target left
-///   unanswered;
+///   "`Target.Timeout` - The health check requests timed out" — which is the reason their own
+///   target-health references publish for a probe the target left unanswered, DESCRIBED by what
+///   the check itself is: the request an HTTP-semantic check makes, or the connection a check
+///   that only opens one makes ([`UNHEALTHY_REQUEST_TIMED_OUT`],
+///   [`UNHEALTHY_CONNECTION_TIMED_OUT`]);
 /// * a Network Load Balancer reports the connection its check is as one it could not get an
 ///   answer over — "`Target.FailedHealthChecks` - The load balancer received an error while
 ///   establishing a connection to the target or the target response was malformed"
@@ -477,14 +505,17 @@ fn unhealthy_report(failure: Option<CheckFailure>, family: LoadBalancerFamily) -
 ///
 /// Recorded behaviour, for the discriminator alone: a Network Load Balancer's group whose
 /// checks nothing answers is read back as the failed checks, while a Gateway Load Balancer's
-/// group checking an address that answers nothing, and an Application Load Balancer's whose
-/// probe the target's own firewall drops, are read back as the timeout.
-fn unanswered_report(family: LoadBalancerFamily) -> TargetHealth {
+/// group checking an address that answers nothing is read back as the connection that timed
+/// out, and an Application Load Balancer's whose HTTP probe the target's own firewall drops as
+/// the request that timed out.
+fn unanswered_report(family: LoadBalancerFamily, http_check: bool) -> TargetHealth {
     match family {
         LoadBalancerFamily::Network => reported(UNHEALTHY_FAILED_CHECKS),
-        LoadBalancerFamily::Application | LoadBalancerFamily::Gateway => {
-            reported(UNHEALTHY_TIMED_OUT)
-        }
+        LoadBalancerFamily::Application | LoadBalancerFamily::Gateway => reported(if http_check {
+            UNHEALTHY_REQUEST_TIMED_OUT
+        } else {
+            UNHEALTHY_CONNECTION_TIMED_OUT
+        }),
     }
 }
 
@@ -682,15 +713,28 @@ const NO_OVERRIDE: (&str, &str, &str) = (
 /// decide whether a target is administratively drained has to be able to tell "no override"
 /// from "not reported".
 ///
-/// Answered for EVERY description, for a registered target and for one the group holds no
-/// registration of alike: the member is the override in effect on the target the request
-/// named, which is a fact about that target rather than about a registration.
+/// WHICH descriptions carry it at all is [`reported_administrative_override`]'s.
 pub fn administrative_override() -> AdministrativeOverride {
     AdministrativeOverride {
         state: Some(NO_OVERRIDE.0.to_string()),
         reason: Some(NO_OVERRIDE.1.to_string()),
         description: Some(NO_OVERRIDE.2.to_string()),
     }
+}
+
+/// The administrative override one description carries, given the health it reports.
+///
+/// An administrative override is what the load balancer is being told to do with the traffic it
+/// sends a target IN SERVICE behind it, so it is reported for exactly those targets: the ones
+/// the load balancer is checking and may route to — coming up, found healthy, or found
+/// unhealthy — and the one whose checks the group turned off, which is in service all the same.
+/// A target of a group no load balancer uses is behind none, and a draining one is leaving, so
+/// neither has traffic to override and the member is absent from their descriptions entirely.
+/// Recorded behaviour: a client tells a target in service from one that is not by the presence
+/// of the block.
+fn reported_administrative_override(health: &TargetHealth) -> Option<AdministrativeOverride> {
+    let state = health.state.as_deref()?;
+    (state != UNUSED_NOT_IN_USE.0 && state != DRAINING.0).then(administrative_override)
 }
 
 /// The `AnomalyResultEnum` value a target no anomaly has been detected for is reported
@@ -1235,7 +1279,11 @@ impl TargetGroupRecord {
             // an answer the group's success criterion rejects, a check that came back with no
             // response, or a check nothing answered at all, which the family making the checks
             // of this group words as its own ([`unhealthy_report`]).
-            return unhealthy_report(target.probe.failed_with(), self.family());
+            return unhealthy_report(
+                target.probe.failed_with(),
+                self.family(),
+                self.health_check_is_http(),
+            );
         }
         if target.probe.is_undetermined() {
             // The load balancer has not determined this registration's health: no check of it
@@ -1273,18 +1321,20 @@ impl TargetGroupRecord {
         target: &TargetDescription,
         included: IncludedBlocks,
     ) -> TargetHealthDescription {
+        let health = reported(UNUSED_NOT_REGISTERED);
         TargetHealthDescription {
             target: Some(TargetDescription {
                 port: target.port.or(self.port),
                 ..target.clone()
             }),
             health_check_port: self.health_check_port_for(target.port),
-            target_health: Some(reported(UNUSED_NOT_REGISTERED)),
-            // The optional block the request asked for, and the override in effect on the
-            // target the request named — neither of which a registration is needed for
-            // ([`anomaly_detection`], [`administrative_override`]).
+            // The optional block the request asked for, and the override in effect on a target
+            // in service behind a load balancer — which a target this group holds no
+            // registration of is not ([`anomaly_detection`],
+            // [`reported_administrative_override`]).
             anomaly_detection: included.reported_anomaly_detection(),
-            administrative_override: Some(administrative_override()),
+            administrative_override: reported_administrative_override(&health),
+            target_health: Some(health),
         }
     }
 
@@ -1292,14 +1342,15 @@ impl TargetGroupRecord {
     ///
     /// `included` is what the request's `Include` options select ([`IncludedBlocks`]), which
     /// decides the optional blocks this description carries; the `AdministrativeOverride` is
-    /// not one of those — it is reported on every description
-    /// ([`administrative_override`]).
+    /// not one of those — it is reported for every target IN SERVICE behind a load balancer
+    /// ([`reported_administrative_override`]).
     pub fn health_description_of(
         &self,
         target: &RegisteredTarget,
         now: SystemTime,
         included: IncludedBlocks,
     ) -> TargetHealthDescription {
+        let health = self.health_of(target, now);
         TargetHealthDescription {
             target: Some(TargetDescription {
                 id: target.id.clone(),
@@ -1308,9 +1359,9 @@ impl TargetGroupRecord {
                 quic_server_id: None,
             }),
             health_check_port: self.health_check_port_of(target),
-            target_health: Some(self.health_of(target, now)),
             anomaly_detection: included.reported_anomaly_detection(),
-            administrative_override: Some(administrative_override()),
+            administrative_override: reported_administrative_override(&health),
+            target_health: Some(health),
         }
     }
 }
@@ -1815,15 +1866,17 @@ mod tests {
     /// by the status that answer carried, and an error or an answer that is no response as the
     /// model's failed checks, whoever performed the check; while a check NOTHING answered is
     /// worded as the FAMILY of load balancer performing it words such a check: the model's own
-    /// timeout for an Application and a Gateway Load Balancer, and its failed checks for a
-    /// Network Load Balancer, whose own reference carries no timeout.
+    /// timeout for an Application and a Gateway Load Balancer — described by what that check IS,
+    /// a request for a path or a connection — and its failed checks for a Network Load Balancer,
+    /// whose own reference carries no timeout.
     ///
     /// The rows span every condition a check can fail on, each against every family that can be
-    /// checking the group, and the answered ones several statuses — so the description is the
-    /// code the target really answered rather than a constant. WHICH condition a check of a
-    /// target group of each family finds is `super::host_counts`'; that a Network Load
-    /// Balancer's target whose checks never arrive reports the failed checks is read end to end
-    /// in `tests/all/target_health_verdict_span.rs`.
+    /// checking the group and each kind of probe it can be making, and the answered ones several
+    /// statuses — so the description is the code the target really answered rather than a
+    /// constant. WHICH condition a check of a target group of each family finds is
+    /// `super::host_counts`'; that a Network Load Balancer's target whose checks never arrive
+    /// reports the failed checks is read end to end in
+    /// `tests/all/target_health_verdict_span.rs`.
     #[test]
     fn an_unhealthy_verdict_is_worded_by_the_condition_its_checks_found() {
         // Every family that can be making the checks of a target group.
@@ -1832,50 +1885,60 @@ mod tests {
             ("a Network Load Balancer", LoadBalancerFamily::Network),
             ("a Gateway Load Balancer", LoadBalancerFamily::Gateway),
         ];
-        for (checked_by, family) in families {
-            // A check the target ANSWERED: one reason, and a description naming that answer's
-            // own status, whichever family asked.
-            for status in [500_u16, 503, 404, 301] {
-                let report = unhealthy_report(Some(CheckFailure::ResponseCode(status)), family);
-                let described = response_code_mismatch_description(status);
-                let expected =
-                    (UNHEALTHY_STATE, RESPONSE_CODE_MISMATCH_REASON, described.as_str());
-                assert_eq!(
-                    members(&report),
-                    expected,
-                    "case answered {status} under {checked_by}: expected {expected:?}, got {:?}",
-                    members(&report)
-                );
-            }
-            // A check that came back with an error or an answer that is no response: the model's
-            // own reason for that condition, with no code to mismatch, whichever family asked.
-            let report = unhealthy_report(Some(CheckFailure::Malformed), family);
-            assert_eq!(
-                members(&report),
-                UNHEALTHY_FAILED_CHECKS,
-                "case an error in place of a response under {checked_by}: expected \
-                 {UNHEALTHY_FAILED_CHECKS:?}, got {:?}",
-                members(&report)
-            );
-            // A check nothing answered, and a verdict whose failures are no longer known: the
-            // wording the family performing the checks publishes for such a check.
-            let unanswered = match family {
-                LoadBalancerFamily::Network => UNHEALTHY_FAILED_CHECKS,
-                LoadBalancerFamily::Application | LoadBalancerFamily::Gateway => {
-                    UNHEALTHY_TIMED_OUT
+        // And each kind of probe it can be making: a request for a path, or a connection.
+        for (probe, http_check) in [("an HTTP probe", true), ("a connection probe", false)] {
+            for (checked_by, family) in families {
+                // A check the target ANSWERED: one reason, and a description naming that
+                // answer's own status, whichever family asked.
+                for status in [500_u16, 503, 404, 301] {
+                    let report = unhealthy_report(
+                        Some(CheckFailure::ResponseCode(status)),
+                        family,
+                        http_check,
+                    );
+                    let described = response_code_mismatch_description(status);
+                    let expected =
+                        (UNHEALTHY_STATE, RESPONSE_CODE_MISMATCH_REASON, described.as_str());
+                    assert_eq!(
+                        members(&report),
+                        expected,
+                        "case answered {status} under {checked_by} over {probe}: expected \
+                         {expected:?}, got {:?}",
+                        members(&report)
+                    );
                 }
-            };
-            for (case, failure) in [
-                ("a check nothing answered", Some(CheckFailure::Unanswered)),
-                ("a verdict whose failures are unknown", None),
-            ] {
-                let report = unhealthy_report(failure, family);
+                // A check that came back with an error or an answer that is no response: the
+                // model's own reason for that condition, with no code to mismatch, whichever
+                // family asked.
+                let report = unhealthy_report(Some(CheckFailure::Malformed), family, http_check);
                 assert_eq!(
                     members(&report),
-                    unanswered,
-                    "case {case} under {checked_by}: expected {unanswered:?}, got {:?}",
+                    UNHEALTHY_FAILED_CHECKS,
+                    "case an error in place of a response under {checked_by} over {probe}: \
+                     expected {UNHEALTHY_FAILED_CHECKS:?}, got {:?}",
                     members(&report)
                 );
+                // A check nothing answered, and a verdict whose failures are no longer known:
+                // the wording the family performing the checks publishes for such a check, of
+                // the probe it was making.
+                let unanswered = match (family, http_check) {
+                    (LoadBalancerFamily::Network, _) => UNHEALTHY_FAILED_CHECKS,
+                    (_, true) => UNHEALTHY_REQUEST_TIMED_OUT,
+                    (_, false) => UNHEALTHY_CONNECTION_TIMED_OUT,
+                };
+                for (case, failure) in [
+                    ("a check nothing answered", Some(CheckFailure::Unanswered)),
+                    ("a verdict whose failures are unknown", None),
+                ] {
+                    let report = unhealthy_report(failure, family, http_check);
+                    assert_eq!(
+                        members(&report),
+                        unanswered,
+                        "case {case} under {checked_by} over {probe}: expected {unanswered:?}, \
+                         got {:?}",
+                        members(&report)
+                    );
+                }
             }
         }
     }

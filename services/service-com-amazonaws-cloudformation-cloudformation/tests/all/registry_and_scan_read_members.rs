@@ -46,7 +46,7 @@ use std::time::{Duration, SystemTime};
 use service_com_amazonaws_cloudformation_cloudformation::state::publisher::identity_provider;
 use service_com_amazonaws_cloudformation_cloudformation::state::registry::{
     published_catalog_arn, published_publisher_id, registry_type, visibility, StoredExtension,
-    StoredTypeVersion, FIRST_PUBLIC_VERSION_NUMBER, PUBLIC_EXTENSION_CATALOG,
+    StoredTypeVersion, AWS_PUBLISHER_NAME, FIRST_PUBLIC_VERSION_NUMBER, PUBLIC_EXTENSION_CATALOG,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::resource_scans as scans;
 use service_com_amazonaws_cloudformation_cloudformation::state::PAGE_SIZE;
@@ -389,9 +389,19 @@ async fn describe_type_reports_the_handler_permissions_its_schema_declares() {
         expected: Vec::new(),
     });
     for published in PUBLIC_EXTENSION_CATALOG {
+        let mut members = by_name(published.type_kind, published.type_name);
+        // An extension a THIRD PARTY published is addressed in the registry by that publisher,
+        // so the read names it: a `TypeName` alone resolves this account's own registry and the
+        // extensions Amazon Web Services publishes, neither of which holds it.
+        if published.publisher_name != AWS_PUBLISHER_NAME {
+            members.push(member(
+                "PublisherId",
+                &published_publisher_id(published.publisher_name),
+            ));
+        }
         cases.push(PermissionsCase {
             case: "a published extension of the catalogue",
-            members: by_name(published.type_kind, published.type_name),
+            members,
             expected: Vec::new(),
         });
     }

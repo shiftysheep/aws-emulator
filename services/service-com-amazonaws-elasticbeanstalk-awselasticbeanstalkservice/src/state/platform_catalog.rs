@@ -92,12 +92,12 @@ impl SolutionStack {
     /// The version of this branch that [`Self::platform_version`] SUPERSEDED, or
     /// `None` when it is the first release of its line.
     ///
-    /// Elastic Beanstalk publishes every platform version of a branch it has
-    /// released, not only the newest: a release the next one superseded stays
-    /// `Ready` and launchable — which is what makes a MINOR PLATFORM UPDATE
-    /// available to an environment running it, and so what lets the service
-    /// schedule a managed update for that environment — while only the newest
-    /// release of the branch is the branch's `Recommended` one.
+    /// A release the next one superseded stays `Ready` and launchable — which is
+    /// what makes a MINOR PLATFORM UPDATE available to an environment running it,
+    /// and so what lets the service schedule a managed update for that
+    /// environment — while only the newest release of the branch is the branch's
+    /// `Recommended` one, and so the only one a listing of the catalog names
+    /// ([`managed_platform_listings`]).
     ///
     /// Which version that is comes out of the catalog's own numbering, the way
     /// the solution stack name and the ARN do, rather than being written out per
@@ -125,9 +125,11 @@ impl SolutionStack {
         }
     }
 
-    /// Every version of this branch the catalog publishes, NEWEST FIRST: the
+    /// Every version of this branch the catalog SERVES, NEWEST FIRST: the
     /// branch's current version and the one it superseded
-    /// ([`Self::superseded_version`]).
+    /// ([`Self::superseded_version`]). Both resolve by ARN
+    /// ([`managed_platform_version`]) and are describable and launchable; only
+    /// the first is named by a listing ([`managed_platform_listings`]).
     pub fn published_versions(&self) -> Vec<String> {
         let mut versions = vec![self.platform_version.to_string()];
         versions.extend(self.superseded_version());
@@ -266,12 +268,11 @@ impl SolutionStack {
             // does not hold reports neither rather than one of the two.
             supported_addon_list: branch
                 .map(|branch| managed_supported_addons(&branch.supported_tiers)),
-            // Only the NEWEST version of a branch is its recommended one; the
+            // Only the NEWEST version of a branch is its recommended one ("Each
+            // platform branch has a single recommended platform version"); the
             // release it superseded is still `Ready` but carries no life-cycle
-            // state at all on THIS shape, whose member documents "Possible
-            // values: `Recommended` | `null`" — unlike `PlatformSummary`'s,
-            // which documents an empty value (see
-            // [`reported_platform_lifecycle_state`]).
+            // state at all, which this shape's member documents as "Possible
+            // values: `Recommended` | `null`".
             platform_lifecycle_state: (platform_version == self.platform_version)
                 .then(|| PLATFORM_LIFECYCLE_RECOMMENDED.to_string()),
             platform_branch_lifecycle_state: branch
@@ -494,11 +495,6 @@ pub struct ManagedPlatformVersion {
 }
 
 impl ManagedPlatformVersion {
-    /// Whether this is its branch's newest, `Recommended`, release.
-    pub fn is_recommended(&self) -> bool {
-        self.platform_version == self.stack.platform_version
-    }
-
     /// The `SolutionStackName` this version is reported under.
     pub fn name(&self) -> String {
         solution_stack_name_of(self.stack.branch_name, &self.platform_version)
@@ -553,8 +549,7 @@ pub fn managed_platform_version(region: &str, platform_arn: &str) -> Option<Mana
 /// either one resolves the other through here rather than reporting only the
 /// form the caller happened to use. The names this resolves are the ones
 /// `ListAvailableSolutionStacks` offers — each branch's current version — so a
-/// superseded release is named by its ARN, the form `ListPlatformVersions`
-/// reports it under.
+/// superseded release is named by its ARN, the only form it is addressed under.
 pub fn solution_stack_named(name: &str) -> Option<&'static SolutionStack> {
     SOLUTION_STACKS.iter().find(|stack| stack.name() == name)
 }
@@ -2388,39 +2383,20 @@ pub(super) fn managed_platform_branch_catalog() -> BTreeMap<String, PlatformBran
         .collect()
 }
 
-/// `PlatformLifecycleState` for the newest version of a branch.
+/// `PlatformLifecycleState` for the recommended version of a branch — the state
+/// every summary of the managed catalog reports, since a listing names one
+/// version per branch ([`managed_platform_listings`]).
 ///
 /// The model spells this value twice and differently — `PlatformSummary`
 /// documents "Possible values: `recommended` | empty", `PlatformDescription`
 /// "Possible values: `Recommended` | `null`" — and the recorded
 /// platform-version responses of the real service carry the CAPITALIZED form on
-/// both shapes, so that is the value a platform version reports. What a version
-/// that is NOT its branch's recommended one reports is the other half of those
-/// two sentences, and differs per shape: see
-/// [`reported_platform_lifecycle_state`].
+/// both shapes, so that is the value a platform version reports. A version that
+/// is NOT its branch's recommended one reports no state at all: the release a
+/// branch's current version superseded is served by ARN but is not listed, and
+/// `DescribePlatformVersion` leaves the member off for it (see
+/// [`SolutionStack::to_description`]).
 pub const PLATFORM_LIFECYCLE_RECOMMENDED: &str = "Recommended";
-
-/// The `PlatformSummary$PlatformLifecycleState` of a published platform version,
-/// given whether it is its branch's recommended one.
-///
-/// The member is reported for EVERY summary: it documents "Possible values:
-/// `recommended` | empty" and "If an empty value is returned, the platform
-/// version is supported but isn't the recommended one for its branch" — so a
-/// version that is not its branch's recommended one is reported with an empty
-/// value rather than with no member at all, which is how a client reading the
-/// summary learns the version is supported and not recommended instead of
-/// learning nothing. The recommended version of a branch carries
-/// [`PLATFORM_LIFECYCLE_RECOMMENDED`].
-///
-/// `PlatformDescription$PlatformLifecycleState` is the other sentence —
-/// "`Recommended` | `null`" — so there the member is absent for a version that
-/// is not recommended (see [`SolutionStack::to_description`]).
-pub fn reported_platform_lifecycle_state(is_recommended: bool) -> String {
-    match is_recommended {
-        true => PLATFORM_LIFECYCLE_RECOMMENDED.to_string(),
-        false => String::new(),
-    }
-}
 
 /// Order two version strings, and more generally two platform attribute values.
 ///
@@ -2502,53 +2478,45 @@ pub fn platform_branch_named<'a>(
 /// rather than copied into the store, where it would go stale against the
 /// region the caller signed for.
 ///
+/// ONE version per published branch is listed — the branch's RECOMMENDED
+/// release, [`SolutionStack::platform_version`] — so every summary a listing of
+/// the managed catalog serves reports [`PLATFORM_LIFECYCLE_RECOMMENDED`]:
+/// "Each platform branch has a single recommended platform version, typically
+/// the most recent one" (`PlatformDescription$PlatformLifecycleState`), and that
+/// single version is the one the service offers for the branch. The release that
+/// version superseded is still a platform version this service SERVES — it
+/// resolves by ARN ([`managed_platform_version`]), is `Ready`, and an
+/// environment already running it has a minor platform update available — but it
+/// is no longer part of the published inventory a listing enumerates.
+///
 /// Every member the catalog states is projected — the platform's category, the
 /// operating system it runs on, the add-ons it supports, its branch and the
 /// life-cycle state of version and branch — so a client filtering or displaying
-/// on one of them reads the same value `DescribePlatformVersion` reports.
-/// `PlatformLifecycleState` is reported on every summary
-/// ([`reported_platform_lifecycle_state`]): [`PLATFORM_LIFECYCLE_RECOMMENDED`]
-/// on each branch's NEWEST release and empty on the release it superseded, which
-/// the catalog publishes beside it ([`SolutionStack::published_versions`]) — the
-/// member documents "Possible values: `recommended` | empty" for exactly that
-/// case, "the platform version is supported but isn't the recommended one for its
-/// branch".
-/// A
-/// stack whose branch the store does not hold is not published: a version of a
-/// branch nobody can see is not available to the account either.
+/// on one of them reads the same value `DescribePlatformVersion` reports for the
+/// same `PlatformArn`. A stack whose branch the store does not hold is not
+/// published: a version of a branch nobody can see is not available to the
+/// account either.
 pub fn managed_platform_listings(
     region: &str,
     branches: &BTreeMap<String, PlatformBranch>,
 ) -> Vec<ListedPlatformVersion> {
     SOLUTION_STACKS
         .iter()
-        .flat_map(|stack| {
-            stack
-                .published_versions()
-                .into_iter()
-                .map(move |platform_version| ManagedPlatformVersion {
-                    stack,
-                    platform_version,
-                })
-        })
-        .filter_map(|version| {
-            let stack = version.stack;
+        .filter_map(|stack| {
             let branch = platform_branch_named(branches, stack.branch_name)?;
             let operating_system = stack.operating_system();
             Some(ListedPlatformVersion {
                 summary: PlatformSummary {
-                    platform_arn: Some(version.platform_arn(region)),
+                    platform_arn: Some(stack.platform_arn(region)),
                     platform_owner: Some(MANAGED_PLATFORM_OWNER.to_string()),
                     platform_status: Some(PLATFORM_STATUS_READY.to_string()),
-                    platform_version: Some(version.platform_version.clone()),
+                    platform_version: Some(stack.platform_version.to_string()),
                     platform_branch_name: Some(branch.branch_name.clone()),
                     platform_branch_lifecycle_state: Some(reported_branch_lifecycle_state(
                         &branch.lifecycle_state,
                     )),
                     supported_tier_list: Some(branch.supported_tiers.clone()),
-                    platform_lifecycle_state: Some(reported_platform_lifecycle_state(
-                        version.is_recommended(),
-                    )),
+                    platform_lifecycle_state: Some(PLATFORM_LIFECYCLE_RECOMMENDED.to_string()),
                     platform_category: Some(stack.platform_category.to_string()),
                     operating_system_name: operating_system.map(|(name, _)| name.to_string()),
                     operating_system_version: operating_system

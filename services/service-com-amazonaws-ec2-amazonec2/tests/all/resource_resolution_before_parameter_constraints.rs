@@ -41,9 +41,14 @@ const REGION: &str = "us-east-1";
 /// The status every refusal here carries: a fault of the request.
 const REFUSAL: u16 = 400;
 
-/// The code the request boundary answers for a value outside a rule the model declares, which
-/// is what the rows below show the resource resolution standing in front of.
-const BOUNDARY_VALIDATION_ERROR: &str = "ValidationError";
+/// The code the request boundary answers for a value outside the CATALOG a member declares,
+/// which is what the rows below show the resource resolution standing in front of: EC2's own
+/// code for a parameter carrying a value the service cannot use.
+const BOUNDARY_VALIDATION_ERROR: &str = "InvalidParameterValue";
+
+/// The code it answers for a LIST longer than the `@length` its member declares, which this
+/// service states no wording of its own for.
+const BOUNDARY_LIST_BOUND: &str = "ValidationError";
 
 /// The code it answers for a `@required` member the request left out, as this service words one.
 const BOUNDARY_MISSING_MEMBER: &str = "MissingParameter";
@@ -166,14 +171,14 @@ fn rows(
             action: "DisableInstanceSqlHaStandbyDetections",
             params: one_past_the_batch_limit(instance),
             resource: Resource::Instance,
-            boundary_code: BOUNDARY_VALIDATION_ERROR,
+            boundary_code: BOUNDARY_LIST_BOUND,
         },
         Row {
             case: "a standby-detection enable one entry past the published list bound",
             action: "EnableInstanceSqlHaStandbyDetections",
             params: one_past_the_batch_limit(instance),
             resource: Resource::Instance,
-            boundary_code: BOUNDARY_VALIDATION_ERROR,
+            boundary_code: BOUNDARY_LIST_BOUND,
         },
         Row {
             case: "a VPN concentrator create with a type outside its catalog",

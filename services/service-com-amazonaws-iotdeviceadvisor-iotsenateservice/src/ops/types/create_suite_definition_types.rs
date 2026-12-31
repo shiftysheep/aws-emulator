@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsenateservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iotdeviceadvisor#CreateSuiteDefinitionRequest")]
+// `skip_validation` names the two members Device Advisor does not judge by the constraints
+// their shapes publish: a `clientToken` outside `ClientToken`'s `len 1..64` or its
+// `^[\u0021-\u007E]+$` character class is ACCEPTED as the idempotency token of the call, and
+// a `tags` entry is judged by the service's own tag rule rather than by `TagMap`'s traits —
+// the set's size and each KEY's bound, which is the half no boundary walk can reach
+// (`crate::state::tag_set`). Every other member keeps its constraint traits.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iotdeviceadvisor#CreateSuiteDefinitionRequest",
+    skip_validation = ["clientToken", "tags"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateSuiteDefinitionInput {
     pub suite_definition_configuration: SuiteDefinitionConfiguration,

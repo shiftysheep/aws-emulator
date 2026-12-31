@@ -616,7 +616,7 @@ async fn an_assignment_it_cannot_make_is_refused_and_records_nothing() {
         (
             "neither the addresses nor a count",
             assign_params(&subject, &[], 0, &[], 0),
-            "MissingParameter",
+            "InvalidParameterCombination",
         ),
         (
             "a negative address count",

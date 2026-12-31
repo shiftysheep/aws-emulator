@@ -5,8 +5,8 @@
 //!
 //! 1. A value outside the modelled `@pattern` is a boundary `ValidationException`
 //!    (HTTP 400) whose clause names the member path and the expression that value has to
-//!    satisfy — the pattern WITHOUT the `^`/`$` anchors the model writes to make the match
-//!    total — and echoes NO value. Amazon Personalize states every clause that way,
+//!    satisfy — the pattern as the model declares it, less only the `$` that closes it —
+//!    and echoes NO value. Amazon Personalize states every clause that way,
 //!    whatever constraint the value broke and whether or not the model marks that member
 //!    `@sensitive`.
 //! 2. `GetActionRecommendations` carries no `@required` on `campaignArn`, so a request
@@ -29,16 +29,18 @@ use crate::support::{Emulator, ACTION_RECOMMENDATIONS, PERSONALIZE_RANKING, RECO
 /// `pattern: ^arn:([a-z\d-]+):personalize:.*:.*:.+$`.
 const ARN_PATTERN: &str = r"^arn:([a-z\d-]+):personalize:.*:.*:.+$";
 
-/// That same expression without its anchors — what the clause states.
-const ARN_PATTERN_UNANCHORED: &str = r"arn:([a-z\d-]+):personalize:.*:.*:.+";
+/// That same expression as this service quotes it — the model's text less only the `$` that
+/// closes it.
+const ARN_PATTERN_QUOTED: &str = r"^arn:([a-z\d-]+):personalize:.*:.*:.+";
 
 /// The modelled `@pattern` on `Name`, which `Promotion$name` targets:
 /// `smithy_query(query="shape",shape="Name,Promotion")` reports
 /// `pattern: ^[a-zA-Z0-9][a-zA-Z0-9\-_]*$` with `length 1..63`.
 const NAME_PATTERN: &str = r"^[a-zA-Z0-9][a-zA-Z0-9\-_]*$";
 
-/// That same expression without its anchors — what the clause states.
-const NAME_PATTERN_UNANCHORED: &str = r"[a-zA-Z0-9][a-zA-Z0-9\-_]*";
+/// That same expression as this service quotes it — the model's text less only the `$` that
+/// closes it.
+const NAME_PATTERN_QUOTED: &str = r"^[a-zA-Z0-9][a-zA-Z0-9\-_]*";
 
 /// The modelled `@length` ceiling on the map values of `Context` and `FilterValues`
 /// (`smithy_query(query="shape",shape="Context,FilterValues")` reports
@@ -46,7 +48,7 @@ const NAME_PATTERN_UNANCHORED: &str = r"[a-zA-Z0-9][a-zA-Z0-9\-_]*";
 const MAX_SENSITIVE_VALUE: usize = 1000;
 
 /// The clause this service states for a value at `member` missing a modelled `@pattern`
-/// whose anchor-free rendering is `expression`: the member and the expression it has to
+/// whose quoted rendering is `expression`: the member and the expression it has to
 /// satisfy, and no value.
 fn pattern_fragment(member: &str, expression: &str) -> String {
     format!(
@@ -70,11 +72,11 @@ const FILTER: &str = "arn:aws:personalize:us-east-1:000000000000:filter/any";
 const CAMPAIGN: &str = "arn:aws:personalize:us-east-1:000000000000:campaign/any";
 
 #[tokio::test]
-async fn a_value_outside_the_arn_pattern_names_the_member_and_the_unanchored_pattern() {
+async fn a_value_outside_the_arn_pattern_names_the_member_and_the_quoted_pattern() {
     assert!(
-        ARN_PATTERN == format!("^{ARN_PATTERN_UNANCHORED}$"),
-        "the unanchored expression must be the modelled pattern minus its anchors, got \
-         {ARN_PATTERN_UNANCHORED:?} against {ARN_PATTERN:?}"
+        ARN_PATTERN == format!("{ARN_PATTERN_QUOTED}$"),
+        "the quoted expression must be the modelled pattern less its closing anchor, got \
+         {ARN_PATTERN_QUOTED:?} against {ARN_PATTERN:?}"
     );
     let emulator = Emulator::new();
 
@@ -140,9 +142,9 @@ async fn a_value_outside_the_arn_pattern_names_the_member_and_the_unanchored_pat
             );
             assert_eq!(
                 refusal.message,
-                pattern_clause(member, ARN_PATTERN_UNANCHORED),
+                pattern_clause(member, ARN_PATTERN_QUOTED),
                 "case {route} {member} {form}: expected the clause to name the member and the \
-                 unanchored pattern and to echo no value, got {:?}",
+                 quoted pattern and to echo no value, got {:?}",
                 refusal.message
             );
             assert!(
@@ -158,9 +160,9 @@ async fn a_value_outside_the_arn_pattern_names_the_member_and_the_unanchored_pat
 #[tokio::test]
 async fn a_value_outside_a_non_arn_pattern_is_stated_the_same_way_an_arn_is() {
     assert!(
-        NAME_PATTERN == format!("^{NAME_PATTERN_UNANCHORED}$"),
-        "the unanchored expression must be the modelled pattern minus its anchors, got \
-         {NAME_PATTERN_UNANCHORED:?} against {NAME_PATTERN:?}"
+        NAME_PATTERN == format!("{NAME_PATTERN_QUOTED}$"),
+        "the quoted expression must be the modelled pattern less its closing anchor, got \
+         {NAME_PATTERN_QUOTED:?} against {NAME_PATTERN:?}"
     );
     let emulator = Emulator::new();
 
@@ -215,12 +217,24 @@ async fn a_value_outside_a_non_arn_pattern_is_stated_the_same_way_an_arn_is() {
         );
         assert_eq!(
             refusal.message,
-            pattern_clause("promotions.1.member.name", NAME_PATTERN_UNANCHORED),
+            pattern_clause("promotions.1.member.name", NAME_PATTERN_QUOTED),
             "case promotion name with {form}: expected the clause to name the member and the \
-             unanchored pattern and to echo no value, got {:?}",
+             quoted pattern and to echo no value, got {:?}",
             refusal.message
         );
     }
+}
+
+/// The requirement a clause states at a MAP member for a constraint one of its VALUES broke:
+/// the value shape's WHOLE declared set, maximum before minimum, bracketed.
+///
+/// `Context`'s and `FilterValues`'s value shapes both declare `@length` 0..1000
+/// (`smithy_query(query="shape",shape="Context,FilterValues")`), so one set answers for both.
+fn map_value_set() -> String {
+    format!(
+        "Map value must satisfy constraint: [Member must have length less than or equal to \
+         {MAX_SENSITIVE_VALUE}, Member must have length greater than or equal to 0]"
+    )
 }
 
 #[tokio::test]
@@ -228,13 +242,14 @@ async fn a_clause_about_a_sensitive_value_names_the_member_and_no_value() {
     let emulator = Emulator::new();
 
     // `Context`'s and `FilterValues`'s map VALUES are the shapes the model marks
-    // `@sensitive`, and a clause about one reads exactly as every other clause of this
-    // service does: the member path and the requirement, and no value. Each row sends one
-    // character past that shape's `@length` ceiling, the one constraint those shapes carry.
+    // `@sensitive`, and a clause about one reads as every clause about a map's values does:
+    // the MAP MEMBER — never the key the caller chose — and the value shape's whole declared
+    // set, with no value. Each row sends one character past that shape's `@length` ceiling,
+    // the one constraint those shapes carry.
     let past_the_ceiling = "v".repeat(MAX_SENSITIVE_VALUE + 1);
     let rows: [(&str, &str, serde_json::Value); 3] = [
         (
-            "context.GENRE",
+            "context",
             RECOMMENDATIONS,
             json!({
                 "campaignArn": CAMPAIGN,
@@ -243,7 +258,7 @@ async fn a_clause_about_a_sensitive_value_names_the_member_and_no_value() {
             }),
         ),
         (
-            "filterValues.GENRE",
+            "filterValues",
             RECOMMENDATIONS,
             json!({
                 "campaignArn": CAMPAIGN,
@@ -253,7 +268,7 @@ async fn a_clause_about_a_sensitive_value_names_the_member_and_no_value() {
             }),
         ),
         (
-            "context.GENRE",
+            "context",
             PERSONALIZE_RANKING,
             json!({
                 "campaignArn": CAMPAIGN,
@@ -275,15 +290,22 @@ async fn a_clause_about_a_sensitive_value_names_the_member_and_no_value() {
             refusal.message,
             format!(
                 "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
-                 Member must have length less than or equal to {MAX_SENSITIVE_VALUE}"
+                 {}",
+                map_value_set()
             ),
-            "case {route} {member}: expected the clause to name the member and withhold the \
+            "case {route} {member}: expected the clause to name the map member and withhold the \
              sensitive value, got {:?}",
             refusal.message
         );
         assert!(
             !refusal.message.contains(&past_the_ceiling),
             "case {route} {member}: a sensitive value must never be quoted back, got {:?}",
+            refusal.message
+        );
+        assert!(
+            !refusal.message.contains("GENRE"),
+            "case {route} {member}: the key the caller chose must never be appended to the path, \
+             got {:?}",
             refusal.message
         );
     }
@@ -337,7 +359,7 @@ async fn a_request_that_violates_two_classes_at_once_states_both_in_one_envelope
         (
             "an ARN pattern and a range bound",
             json!({ "campaignArn": "not-an-arn", "userId": "user-1", "numResults": -1 }),
-            pattern_fragment("campaignArn", ARN_PATTERN_UNANCHORED),
+            pattern_fragment("campaignArn", ARN_PATTERN_QUOTED),
             RANGE_CLAUSE.to_string(),
         ),
         (
@@ -348,7 +370,7 @@ async fn a_request_that_violates_two_classes_at_once_states_both_in_one_envelope
                 "numResults": -1,
                 "promotions": [{ "name": "-bad-name", "percentPromotedItems": 50 }],
             }),
-            pattern_fragment("promotions.1.member.name", NAME_PATTERN_UNANCHORED),
+            pattern_fragment("promotions.1.member.name", NAME_PATTERN_QUOTED),
             RANGE_CLAUSE.to_string(),
         ),
         (
@@ -358,10 +380,10 @@ async fn a_request_that_violates_two_classes_at_once_states_both_in_one_envelope
                 "userId": "user-1",
                 "context": { "GENRE": sensitive },
             }),
-            pattern_fragment("campaignArn", ARN_PATTERN_UNANCHORED),
+            pattern_fragment("campaignArn", ARN_PATTERN_QUOTED),
             format!(
-                "Value at 'context.GENRE' failed to satisfy constraint: Member must have length \
-                 less than or equal to {MAX_SENSITIVE_VALUE}"
+                "Value at 'context' failed to satisfy constraint: {}",
+                map_value_set()
             ),
         ),
     ];
@@ -391,6 +413,11 @@ async fn a_request_that_violates_two_classes_at_once_states_both_in_one_envelope
 /// (`smithy_query(query="shape",shape="Name")` reports `length 1..63`).
 const MAX_PROMOTION_NAME: usize = 63;
 
+/// The modelled `@length` ceiling on `ItemID`, which the elements of
+/// `GetPersonalizedRanking$inputList` target
+/// (`smithy_query(query="shape",shape="InputList")` reports `ItemID` as `length 0..256`).
+const MAX_ITEM_ID: usize = 256;
+
 /// One boundary refusal: the request that earns it, the member path its clause names, the
 /// requirement that clause states, and the bytes the request submitted there.
 struct BoundaryClause {
@@ -409,12 +436,14 @@ async fn every_boundary_clause_names_the_member_and_the_requirement_and_echoes_n
     // The rule, over the CLASSES of constraint a request can break on this service rather
     // than over one recorded request: whatever the class, whatever shape the member targets
     // and whether or not the model marks that value `@sensitive`, the clause names the member
-    // path and the requirement and quotes no value — and a `@pattern` requirement is quoted
-    // without the anchors the model writes.
+    // path and the requirement and quotes no value — a `@pattern` requirement is quoted as the
+    // model declares it less its closing anchor, and a constraint one of a COLLECTION's
+    // entries broke is stated at the collection member with the entry shape's whole set.
     let emulator = Emulator::new();
 
     let sensitive = "v".repeat(MAX_SENSITIVE_VALUE + 1);
     let long_name = "a".repeat(MAX_PROMOTION_NAME + 1);
+    let long_item_id = "i".repeat(MAX_ITEM_ID + 1);
     let rows: Vec<BoundaryClause> = vec![
         BoundaryClause {
             case: "an ARN member outside its pattern",
@@ -422,7 +451,7 @@ async fn every_boundary_clause_names_the_member_and_the_requirement_and_echoes_n
             body: json!({ "campaignArn": "not-an-arn", "userId": "user-1" }),
             member: "campaignArn",
             requirement: format!(
-                "Member must satisfy regular expression pattern: {ARN_PATTERN_UNANCHORED}"
+                "Member must satisfy regular expression pattern: {ARN_PATTERN_QUOTED}"
             ),
             submitted: Some("not-an-arn".to_string()),
         },
@@ -437,7 +466,7 @@ async fn every_boundary_clause_names_the_member_and_the_requirement_and_echoes_n
             }),
             member: "filterArn",
             requirement: format!(
-                "Member must satisfy regular expression pattern: {ARN_PATTERN_UNANCHORED}"
+                "Member must satisfy regular expression pattern: {ARN_PATTERN_QUOTED}"
             ),
             submitted: Some("arn:aws:s3:::bucket/key".to_string()),
         },
@@ -451,7 +480,7 @@ async fn every_boundary_clause_names_the_member_and_the_requirement_and_echoes_n
             }),
             member: "promotions.1.member.name",
             requirement: format!(
-                "Member must satisfy regular expression pattern: {NAME_PATTERN_UNANCHORED}"
+                "Member must satisfy regular expression pattern: {NAME_PATTERN_QUOTED}"
             ),
             submitted: Some("_promo".to_string()),
         },
@@ -485,11 +514,24 @@ async fn every_boundary_clause_names_the_member_and_the_requirement_and_echoes_n
                 "userId": "user-1",
                 "context": { "GENRE": sensitive.clone() },
             }),
-            member: "context.GENRE",
-            requirement: format!(
-                "Member must have length less than or equal to {MAX_SENSITIVE_VALUE}"
-            ),
+            member: "context",
+            requirement: map_value_set(),
             submitted: Some(sensitive.clone()),
+        },
+        BoundaryClause {
+            case: "a list ELEMENT past its own length maximum",
+            route: PERSONALIZE_RANKING,
+            body: json!({
+                "campaignArn": CAMPAIGN,
+                "userId": "user-1",
+                "inputList": ["item-1", long_item_id.clone()],
+            }),
+            member: "inputList",
+            requirement: format!(
+                "Member must satisfy constraint: [Member must have length less than or equal to \
+                 {MAX_ITEM_ID}, Member must have length greater than or equal to 0]"
+            ),
+            submitted: Some(long_item_id.clone()),
         },
         BoundaryClause {
             case: "a required member the request left out",
@@ -531,7 +573,9 @@ async fn every_boundary_clause_names_the_member_and_the_requirement_and_echoes_n
                 refusal.message
             );
         }
-        for anchor in ["^arn", "^[a-zA-Z0-9]", ".+$", "*$"] {
+        // A quoted expression keeps the model's own text up to its CLOSING anchor, which is
+        // the one thing dropped: no clause may carry a `$` that pins the end of a value.
+        for anchor in [".+$", "*$", "_]*$"] {
             assert!(
                 !refusal.message.contains(anchor),
                 "case {}: a quoted pattern must carry no {anchor:?} anchor, got {:?}",

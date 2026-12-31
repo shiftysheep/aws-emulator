@@ -58,6 +58,11 @@ pub mod road_graph;
 /// model, so it lives beside this module rather than inside it.
 pub mod identity_authorization;
 
+/// The bounds a request member carries for itself where the shape it targets carries a
+/// wider one — the bounds the service boundary therefore does not apply, and every handler
+/// of this service does.
+pub mod member_bounds;
+
 use std::collections::HashMap;
 
 use std::sync::OnceLock;
@@ -2475,6 +2480,15 @@ pub fn check_range(member: &str, bounds: (f64, f64), value: f64) -> Result<(), S
     Err(must_not_be_greater_than(member, bounds.1))
 }
 
+/// A value above a maximum the SERVICE documents for a member whose modelled range is
+/// wider, which is a cap on what the member accepts rather than a bound of its type.
+///
+/// Ends in a period, the way this service states a cap it documents for a member; the
+/// modelled-bound sentences above carry none.
+pub fn must_be_less_than_or_equal_to(member: &str, maximum: impl std::fmt::Display) -> String {
+    member_rule(member, &format!("must be less than or equal to {maximum}."))
+}
+
 /// A value shorter than the length its member allows. Worded as a LENGTH rather than in
 /// entries, because the same rule applies to a string.
 pub fn must_have_length_at_least(member: &str, minimum: impl std::fmt::Display) -> String {
@@ -2588,17 +2602,29 @@ pub fn violation_message(violation: &::smithy_server_runtime::Violation) -> Stri
     }
 }
 
-/// This service's wording for every modelled constraint one refused request violated.
-///
-/// Each violation is stated in full and the sentences joined, rather than summarised behind
-/// a count: a request that broke two rules has broken both, and a caller fixing it needs
-/// each member named.
-pub fn violations_message(violations: &[::smithy_server_runtime::Violation]) -> String {
-    violations
-        .iter()
-        .map(violation_message)
-        .collect::<Vec<_>>()
-        .join("; ")
+/// `Reason` for an absent `@required` member: the request left a field out, which is the
+/// class the model's `ValidationExceptionReason` enum names `Missing`
+/// (`smithy_query(query="shape", shape="com.amazonaws.georoutes#ValidationExceptionReason")`,
+/// whose members are `UnknownOperation`, `Missing`, `CannotParse`, `FieldValidationFailed`,
+/// `Other` and `UnknownField`).
+pub const REASON_MISSING: &str = "Missing";
+
+/// `Reason` for a value that broke a rule its member declares: the input fails to satisfy the
+/// constraints, which is the class that enum names `FieldValidationFailed`. See
+/// [`REASON_MISSING`] for where the set comes from.
+pub const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
+
+/// `Reason` for a refusal that names no member of the request at all, which is the class that
+/// enum names `Other`. See [`REASON_MISSING`] for where the set comes from.
+pub const REASON_OTHER: &str = "Other";
+
+/// Which class of refusal ONE violation is: a field the request left out, or a value that
+/// broke a rule the member declares.
+pub fn violation_reason(violation: &::smithy_server_runtime::Violation) -> &'static str {
+    match violation.kind {
+        ::smithy_server_runtime::ViolationKind::MissingRequiredMember => REASON_MISSING,
+        _ => REASON_FIELD_VALIDATION_FAILED,
+    }
 }
 
 /// Which of a `TravelModeOptions` structure's per-mode option blocks the request set.

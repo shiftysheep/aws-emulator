@@ -227,11 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle_db_cluster(&input.db_cluster_id, now);
         let Some(record) = state.db_clusters.get(&input.db_cluster_id) else {
             return Err(GetDbClusterErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: format!("DB cluster {} not found", input.db_cluster_id),
-                    resource_id: input.db_cluster_id.clone(),
-                    resource_type: st::RESOURCE_TYPE_DB_CLUSTER.to_string(),
-                },
+                st::db_cluster_not_found(&input.db_cluster_id),
             )
             .into());
         };

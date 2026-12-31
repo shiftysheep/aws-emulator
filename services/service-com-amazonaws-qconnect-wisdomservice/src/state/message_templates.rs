@@ -18,7 +18,7 @@ use super::*;
 use crate::ops::types::{
     ExtendedMessageTemplateData, GroupingConfiguration, MessageTemplateAttributes,
     MessageTemplateContentProvider, MessageTemplateData, MessageTemplateSourceConfiguration,
-    MessageTemplateSourceConfigurationSummary,
+    MessageTemplateSourceConfigurationSummary, MessageTemplateSummary,
     WhatsAppMessageTemplateSourceConfigurationSummary,
 };
 
@@ -410,6 +410,36 @@ impl MessageTemplate {
             default_attributes: self.default_attributes.clone(),
             attribute_types: Some(self.attribute_types()),
             message_template_content_sha256: self.content_sha256(),
+            tags: tags_out(&self.tags),
+        }
+    }
+
+    /// This message template as the `MessageTemplateSummary` shape `ListMessageTemplates`
+    /// answers with: the working copy's own fields, with the stored source configuration as
+    /// the create carried it (the member this shape declares is the configuration itself,
+    /// where the data shapes declare its summary) and nothing this store does not hold.
+    ///
+    /// `active_version_number` is "the version number of the message template version that is
+    /// activated" (`smithy_query(query="shape",shape="MessageTemplateSummary")`), which lives
+    /// with the published VERSIONS rather than on this record, so the caller reads it off them
+    /// ([`ComAmazonawsQconnectWisdomserviceState::active_message_template_version`]) and a
+    /// template with no activated version reports none.
+    pub fn to_summary(&self, active_version_number: Option<i64>) -> MessageTemplateSummary {
+        MessageTemplateSummary {
+            message_template_arn: self.message_template_arn.clone(),
+            message_template_id: self.message_template_id.clone(),
+            knowledge_base_arn: self.knowledge_base_arn.clone(),
+            knowledge_base_id: self.knowledge_base_id.clone(),
+            name: self.name.clone(),
+            // See [`Self::to_message_template_data`].
+            channel: Some(channel_of_subtype(&self.channel_subtype)),
+            channel_subtype: self.channel_subtype.clone(),
+            created_time: reported_instant(self.created_at),
+            last_modified_time: reported_instant(self.last_modified_at),
+            last_modified_by: self.last_modified_by.clone(),
+            source_configuration: self.source_configuration.clone(),
+            active_version_number,
+            description: self.description.clone(),
             tags: tags_out(&self.tags),
         }
     }

@@ -69,7 +69,7 @@ const OPERATION_NOT_PERMITTED: &str = "OperationNotPermitted";
 
 /// EC2's code for a value outside what a parameter accepts, which the request walk refuses a
 /// word outside a modelled enum's value set with.
-const VALUE_OUTSIDE_THE_CATALOG: &str = "ValidationError";
+const VALUE_OUTSIDE_THE_CATALOG: &str = "InvalidParameterValue";
 
 /// The sentence EC2 refuses a feature of an integration that is not turned on with. Spelled
 /// out here rather than read from the crate, because the wording IS the requirement.

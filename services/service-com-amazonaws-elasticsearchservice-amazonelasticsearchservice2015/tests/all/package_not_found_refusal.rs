@@ -34,7 +34,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::{
-    published_packages, PACKAGE_NOT_FOUND_MESSAGE,
+    published_packages, NOT_ON_LATEST_SOFTWARE_MESSAGE, PACKAGE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -350,9 +350,10 @@ async fn the_same_routes_serve_an_id_that_resolves() {
             );
         }
 
-        // The package resolved, so the next thing the associate names is judged: the
-        // domain, whose absence is refused as a missing RESOURCE and not as this
-        // operation's invalid-input case.
+        // The package resolved, so the next thing the associate judges is the DOMAIN:
+        // its package-feature precondition, which is refused with the service's own
+        // software-version sentence rather than with this operation's
+        // unresolvable-package case.
         let associate = call_in(
             &router,
             REGION,
@@ -362,14 +363,14 @@ async fn the_same_routes_serve_an_id_that_resolves() {
         )
         .await;
         assert_eq!(
-            associate.status, 404,
+            associate.status, 400,
             "case {case:?}: with the package resolved the associate must reach the domain, got {} \
              {}",
             associate.status, associate.body
         );
         assert_eq!(
             associate.text(case, "/message"),
-            "Domain not found: absent-domain",
+            NOT_ON_LATEST_SOFTWARE_MESSAGE,
             "case {case:?}: the refusal must be the domain's own, got {}",
             associate.body
         );

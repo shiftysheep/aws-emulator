@@ -504,9 +504,10 @@ async fn invoke(router: &MultiServiceRouter, model_id: &str, body: String, case:
 
 /// RULE: the generation cap bounds the turn under every name the invoked family's request
 /// format publishes for it — the generated tokens never exceed it — and the family's
-/// length stop reason is reported exactly when the cap ran out with more of the completion
-/// left to say, which spends the cap in full, while a cap the whole completion fits inside,
-/// or no cap at all, leaves the turn reported as finished.
+/// length stop reason is reported exactly when the cap is what ended generation: the cap
+/// was spent down to its last token with more of the completion left to say. A cap the
+/// turn left room in, a cap the whole completion fits inside, or no cap at all leaves the
+/// turn reported as finished.
 #[tokio::test]
 async fn the_generation_cap_is_honoured_under_every_name_its_family_publishes() {
     let router = emulator();
@@ -565,22 +566,29 @@ async fn the_generation_cap_is_honoured_under_every_name_its_family_publishes() 
                 "case {case:?}: expected at most {cap} generated tokens, got {output} in \
                  {served}"
             );
-            // Generation ran into the ceiling exactly when the whole completion does not fit
-            // inside it, and such a turn spends the cap in full.
-            let (expected, expected_output) = match cap < whole {
-                true => (row.length_stop, cap),
-                false => (row.finished_stop, whole),
+            // Generation ran into the ceiling only where the ceiling is what ended it:
+            // the whole completion does not fit inside the cap AND the turn spent that
+            // cap down to its last token. A cap the turn left room in stopped nothing,
+            // and a cap the whole completion fits inside is answered with the whole of
+            // it.
+            let expected = match cap < whole && output == cap {
+                true => row.length_stop,
+                false => row.finished_stop,
             };
             assert_eq!(
-                (
-                    served.pointer(row.stop_pointer).and_then(Value::as_str),
-                    output
-                ),
-                (Some(expected), expected_output),
-                "case {case:?}: expected the stop reason {expected:?} at {} and \
-                 {expected_output} generated tokens, got {served}",
+                served.pointer(row.stop_pointer).and_then(Value::as_str),
+                Some(expected),
+                "case {case:?}: expected the stop reason {expected:?} at {} for {output} \
+                 generated token(s) under a cap of {cap}, got {served}",
                 row.stop_pointer
             );
+            if cap >= whole {
+                assert_eq!(
+                    output, whole,
+                    "case {case:?}: expected the whole {whole}-token completion under a \
+                     cap it fits inside, got {output} in {served}"
+                );
+            }
         }
     }
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The CONFIRM-DELETE POLL a client runs on both entity-set families, end to end over
-//! the wire: delete the set, then read its id until the read is refused — the loop an
-//! SDK waiter and every teardown routine runs to establish that a deletion has
+//! The CONFIRM-DELETE check a client runs on both entity-set families, end to end over
+//! the wire: delete the set, then read its id — the call an
+//! SDK waiter and every teardown routine makes to establish that a deletion has
 //! completed.
 //!
 //! `entity_set_delete_observability.rs` owns what the call right after a delete
@@ -21,19 +21,18 @@
 //! whether it carried an `ExpectedBucketOwner`, the number of tags and the size of the
 //! `Name`:
 //!
-//! 1. A delete reaches a terminal, observable outcome: a loop that reads the
-//!    deleted id until that read is the family's ABSENCE ENDS — the condition a
-//!    confirm-delete poll waits for.
-//! 2. Nothing the poll sees describes a live set: every read it takes before the
-//!    absence reports one of the two statuses the enum carries for a deletion
-//!    ([`DELETION_STATUSES`], which is what a live set is checked against before the
-//!    delete), never one of the statuses a set in service reports.
+//! 1. A delete reaches a terminal, observable outcome AT ONCE: the first read of the
+//!    deleted id is the family's ABSENCE — the condition a confirm-delete waiter
+//!    waits for, so the wait ends on its first call.
+//! 2. Nothing the confirmation sees describes a live set: the read answers the
+//!    absence refusal and no set body at all, where the same read before the delete
+//!    reported a status the family's modelled catalog carries.
 //! 3. The ending is terminal, and the set is no longer one the detector holds: the
 //!    read, an update and a repeated delete are all
 //!    refused as an id the detector holds no set for, the listing names the id no
 //!    more, and the
-//!    delete-then-recreate orchestration the poll gates proceeds — a create reusing
-//!    the deleted set's own request is served as a resource of its own.
+//!    delete-then-recreate orchestration the confirmation gates proceeds — a create
+//!    reusing the deleted set's own request is served as a resource of its own.
 
 use std::time::{Duration, Instant};
 
@@ -45,7 +44,7 @@ use service_com_amazonaws_guardduty_guarddutyapiservice::ops::types::{
     THREAT_ENTITY_SET_STATUS_VALUES, TRUSTED_ENTITY_SET_STATUS_VALUES,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
 
 /// How long the confirm-delete poll may run before the emulator is considered to have
@@ -58,14 +57,14 @@ const CONFIRMATION_DEADLINE: Duration = Duration::from_secs(60);
 /// ever ends on it.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// The members of the entity-set status enums that report a DELETION rather than a set
-/// in service: `ThreatEntitySetStatus` and `TrustedEntitySetStatus` are both
+/// The members of the entity-set status enums a set IN SERVICE settles on:
+/// `ThreatEntitySetStatus` and `TrustedEntitySetStatus` are both
 /// `INACTIVE | ACTIVATING | ACTIVE | DEACTIVATING | ERROR | DELETE_PENDING | DELETED`
 /// (`smithy_query(shape="ThreatEntitySetStatus")`,
 /// `smithy_query(shape="TrustedEntitySetStatus")`), and these two are the pair a
-/// delete can put a set in. Both are checked against each family's own catalog below,
+/// create settles on. Both are checked against each family's own catalog below,
 /// so this hand-written pair cannot drift from the model.
-const DELETION_STATUSES: [&str; 2] = [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED];
+const SETTLED_STATUSES: [&str; 2] = [ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE];
 
 /// One entity-set family: the collection segment under `/detector/{DetectorId}`, the
 /// member its create reports the minted id in, the member its listing names ids in and
@@ -296,42 +295,38 @@ impl Family {
         }
     }
 
-    /// The confirm-delete poll itself: read `set_id` until it is GONE — the family's
-    /// absence refusal — the way a client establishes that a deletion has completed.
-    /// Every read it takes on the way reports the deletion itself, so nothing the poll
-    /// sees describes a live set.
+    /// The confirmation itself: read `set_id` and assert it is GONE — the family's
+    /// absence refusal, which is how a client establishes that a deletion has
+    /// completed. The read reports no set at all, so nothing it sees describes a live
+    /// one.
     ///
-    /// Rule 1 is that this loop ends; rules 2 and 3 are asserted on what it sees.
-    async fn read_until_deleted(&self, router: &Router, detector_id: &str, set_id: &str, case: &str) {
-        let deadline = Instant::now() + CONFIRMATION_DEADLINE;
-        loop {
-            let (status, body) = self.get(router, detector_id, set_id).await;
-            if status != 200 {
-                assert_entity_set_absent(case, status, &body, set_id);
-                return;
-            }
-            let reported = body["status"].as_str().unwrap_or_default();
+    /// Rule 1 is that this answers on the FIRST call; rules 2 and 3 are asserted on
+    /// what it reports.
+    async fn assert_read_is_absent(
+        &self,
+        router: &Router,
+        detector_id: &str,
+        set_id: &str,
+        case: &str,
+    ) {
+        let (status, body) = self.get(router, detector_id, set_id).await;
+        assert_entity_set_absent(case, status, &body, set_id);
+        for member in ["name", "format", "location", "status"] {
             assert!(
-                DELETION_STATUSES.contains(&reported),
-                "case {case:?}: every read the poll takes must report the deletion, one of \
-                 {DELETION_STATUSES:?}, got {body:?}"
+                body.get(member).is_none(),
+                "case {case:?}: the confirmation must report no set, got {member} in {body:?}"
             );
-            assert!(
-                Instant::now() < deadline,
-                "case {case:?}: the delete of {set_id} never completed — the read is still \
-                 answering {body:?}"
-            );
-            tokio::time::sleep(POLL_INTERVAL).await;
         }
     }
 }
 
-/// Both deletion statuses are members of each family's modelled status enum, so the
-/// pair rule 2 tolerates is the model's and not this suite's invention.
+/// Both settled statuses are members of each family's modelled status enum, so the
+/// pair rule 2 checks a live set against is the model's and not this suite's
+/// invention.
 #[test]
-fn the_deletion_statuses_are_members_of_both_entity_set_status_enums() {
+fn the_settled_statuses_are_members_of_both_entity_set_status_enums() {
     for family in &FAMILIES {
-        for status in DELETION_STATUSES {
+        for status in SETTLED_STATUSES {
             assert!(
                 family.status_values.contains(&status),
                 "case {:?}: expected {status} among the modelled statuses, got {:?}",
@@ -354,7 +349,7 @@ struct Prepared {
 }
 
 #[tokio::test]
-async fn a_confirm_delete_poll_ends_on_the_absence_of_the_deleted_set() {
+async fn a_confirm_delete_read_answers_the_absence_of_the_deleted_set() {
     // Phase 1: bring every row to the status its delete is to arrive at, and serve that
     // delete. Every row's deletion therefore runs inside ONE span of the clock rather
     // than one after another, so the polls below cost the suite one span in all.
@@ -400,13 +395,12 @@ async fn a_confirm_delete_poll_ends_on_the_absence_of_the_deleted_set() {
                 }
             }
 
-            // The set is really in service before the delete, so the poll below ends
-            // because the removal completed and not because the create never landed.
+            // The set is really in service before the delete, so the absence below
+            // follows the removal and not a create that never landed.
             let before = family.read(&router, &detector_id, &set_id, &case).await;
             let live = before["status"].as_str().unwrap_or_default().to_string();
             assert!(
-                family.status_values.contains(&live.as_str())
-                    && !DELETION_STATUSES.contains(&live.as_str()),
+                family.status_values.contains(&live.as_str()),
                 "case {case:?}: expected a set in service before the delete, got {before:?}"
             );
 
@@ -422,12 +416,11 @@ async fn a_confirm_delete_poll_ends_on_the_absence_of_the_deleted_set() {
         }
     }
 
-    // Phase 2: rules 1 and 2 — the poll a client confirms a deletion with ends, on the
-    // absence of a deletion that completed, and everything it sees on the way reports
-    // the deletion itself.
+    // Phase 2: rules 1 and 2 — the confirmation a client makes after a delete answers
+    // the absence of a deletion that completed, and reports no set at all.
     for row in &prepared {
         row.family
-            .read_until_deleted(&row.router, &row.detector_id, &row.set_id, &row.case)
+            .assert_read_is_absent(&row.router, &row.detector_id, &row.set_id, &row.case)
             .await;
     }
 
@@ -458,7 +451,7 @@ async fn a_confirm_delete_poll_ends_on_the_absence_of_the_deleted_set() {
             "case {case:?}: the listing must not name the deleted {set_id}, got {listing:?}"
         );
 
-        // Rule 3: the orchestration the poll gates proceeds — the same create is
+        // Rule 3: the orchestration the confirmation gates proceeds — the same create is
         // served again and mints a resource of its own, while the confirmed id goes
         // on answering the absence rather than the new set.
         let replacement = family

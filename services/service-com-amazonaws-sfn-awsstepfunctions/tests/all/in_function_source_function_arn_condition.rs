@@ -900,7 +900,9 @@ async fn a_caller_that_is_no_functions_run_carries_no_source_function() {
     );
     crate::refusal_points_at_its_authorization_detail::assert_states_the_decision_alone(
         case,
-        &string(&refused, "message"),
+        // The authorization class is the framework's own, which carries its sentence under
+        // the capitalised member rather than the `message` the modelled errors declare.
+        &string(&refused, "Message"),
         &refusal_message(&session, START_ACTION, &machine),
     );
     let held = emulator

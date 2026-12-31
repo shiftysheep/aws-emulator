@@ -15,11 +15,14 @@
 //! are refused with the modelled `InvalidAutoScalingGroupProcessToSuspendException`
 //! (HTTP 400):
 //!
-//! * a name that is not one of those four. The refusal distinguishes the two ways
-//!   it can fail to be: a name that IS an Auto Scaling process but not one
-//!   CodeDeploy suspends during a deployment ([`AUTO_SCALING_PROCESSES`]), and a
-//!   name that is no Auto Scaling process at all — the case the suspendable name in
-//!   the wrong case falls into, since the names are case sensitive.
+//! * a name that is not one of those four. The refusal distinguishes the ways it
+//!   can fail to be: a name past the maximum length the model puts on an entry,
+//!   which is refused for that LENGTH and told the bound
+//!   ([`MAX_PROCESS_NAME_LENGTH`]); a name that IS an Auto Scaling process but not
+//!   one CodeDeploy suspends during a deployment ([`AUTO_SCALING_PROCESSES`]),
+//!   which is told to come out of the list; and a name that is no Auto Scaling
+//!   process at all — the case the suspendable name in the wrong case falls into,
+//!   since the names are case sensitive.
 //! * a list that names any process while the deployment group has no Auto Scaling
 //!   group: the processes are suspended on the group's Auto Scaling groups, so a
 //!   request naming processes for a group that has none asks for nothing that could
@@ -65,22 +68,50 @@ pub const NO_AUTO_SCALING_GROUP: &str =
      the deployment group has no Auto Scaling groups. Add an Auto Scaling group to the deployment \
      group or remove autoScalingGroupProcessesToSuspend, and then try again.";
 
+/// The longest a process name may be: the maximum the model puts on an entry of
+/// the list (`smithy_query(query="shape",shape="AutoScalingGroupProcessesToSuspendList")`,
+/// whose member carries @length min 1 max 255).
+pub const MAX_PROCESS_NAME_LENGTH: usize = 255;
+
+/// `InvalidAutoScalingGroupProcessToSuspendException` (HTTP 400): the sentence an
+/// entry longer than `max` characters earns.
+///
+/// A name past the member's maximum length is refused for its LENGTH rather than
+/// for which process it names, so the sentence states the bound that failed — it
+/// quotes no name, since a name too long to be accepted is too long to quote —
+/// and then, as every sentence of this refusal does, the processes that are
+/// suspendable, which is what the caller has to send instead.
+#[must_use]
+pub fn process_name_too_long_message(max: usize) -> String {
+    let suspendable = AUTO_SCALING_GROUP_PROCESS_VALUES.join(", ");
+    format!(
+        "Each process name in autoScalingGroupProcessesToSuspend can be at most {max} characters \
+         long. Valid values are: {suspendable}."
+    )
+}
+
 /// `InvalidAutoScalingGroupProcessToSuspendException` (HTTP 400): the sentence
 /// `name` earns for not being a process CodeDeploy suspends during a deployment.
 ///
 /// The variable part is the NAME the request sent, which is what the caller has to
-/// change, and the fixed part states which failure it is: a process Auto Scaling
-/// has but a deployment may not suspend, or no process name at all — the reading a
+/// change, and the fixed part states which failure it is: a name past the member's
+/// maximum length ([`process_name_too_long_message`]), a process Auto Scaling has
+/// but a deployment may not suspend, or no process name at all — the reading a
 /// suspendable name sent in the wrong case gets, because the names are case
-/// sensitive. Both sentences end with the processes that ARE suspendable, so the
-/// caller is told what to send instead.
+/// sensitive. Every sentence states the processes that ARE suspendable, so the
+/// caller is told what to send instead, and the refusal of a process Auto Scaling
+/// itself has ends with the REMEDIATION that goes with it: such an entry is one the
+/// caller has to take out of the list, so the sentence says to remove it and retry.
 #[must_use]
 pub fn unsuspendable_process_message(name: &str) -> String {
+    if name.chars().count() > MAX_PROCESS_NAME_LENGTH {
+        return process_name_too_long_message(MAX_PROCESS_NAME_LENGTH);
+    }
     let suspendable = AUTO_SCALING_GROUP_PROCESS_VALUES.join(", ");
     if AUTO_SCALING_PROCESSES.contains(&name) {
         return format!(
             "These Auto Scaling processes cannot be suspended during a deployment: '{name}'. \
-             Valid values are: {suspendable}."
+             Valid values are: {suspendable}. Remove them, and then try again."
         );
     }
     format!(
@@ -125,27 +156,77 @@ mod tests {
             ("an empty name", "", false),
         ];
 
+        // The suspendable processes both sentences state, in the order the model
+        // lists them (`smithy_query(query="shape",shape="AutoScalingGroupProcess")`).
+        let valid = "Valid values are: AZRebalance, InstanceRefresh, ScheduledActions, Terminate.";
+
         for (case, name, is_a_process) in cases {
             let answered = unsuspendable_process_message(name);
-            let expected_opening = if *is_a_process {
-                "These Auto Scaling processes cannot be suspended during a deployment:"
+            // A process a deployment may not suspend has to come OUT of the list, so
+            // its sentence ends with that remediation; a name that is no process at
+            // all has to be corrected, so its sentence says the names are case
+            // sensitive instead.
+            let expected = if *is_a_process {
+                format!(
+                    "These Auto Scaling processes cannot be suspended during a deployment: \
+                     '{name}'. {valid} Remove them, and then try again."
+                )
             } else {
-                "Invalid Auto Scaling process names to suspend:"
+                format!(
+                    "Invalid Auto Scaling process names to suspend: '{name}'. Process names are \
+                     case sensitive. {valid}"
+                )
             };
-            assert!(
-                answered.starts_with(expected_opening),
-                "case {case:?}: expected a sentence opening {expected_opening:?}, got {answered:?}"
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
             );
-            assert!(
-                answered.contains(&format!("'{name}'")),
-                "case {case:?}: expected the sentence to name {name:?}, got {answered:?}"
-            );
-            assert!(
-                answered.ends_with("Valid values are: AZRebalance, InstanceRefresh, \
-                                    ScheduledActions, Terminate."),
-                "case {case:?}: expected the sentence to end with the suspendable processes, got \
-                 {answered:?}"
-            );
+        }
+    }
+
+    #[test]
+    fn a_name_past_the_modelled_maximum_is_refused_for_its_length() {
+        let too_long = process_name_too_long_message(MAX_PROCESS_NAME_LENGTH);
+        assert_eq!(
+            too_long,
+            "Each process name in autoScalingGroupProcessesToSuspend can be at most 255 \
+             characters long. Valid values are: AZRebalance, InstanceRefresh, ScheduledActions, \
+             Terminate.",
+            "the sentence states the bound that failed, got {too_long:?}"
+        );
+
+        // Rows differ along the LENGTH of the name against the maximum the model
+        // puts on an entry: at the bound, one character past it, and far past it.
+        let cases: &[(&str, usize, bool)] = &[
+            (
+                "a name at the modelled maximum",
+                MAX_PROCESS_NAME_LENGTH,
+                false,
+            ),
+            (
+                "a name one character past the maximum",
+                MAX_PROCESS_NAME_LENGTH + 1,
+                true,
+            ),
+            ("a name far past the maximum", MAX_PROCESS_NAME_LENGTH * 4, true),
+        ];
+
+        for (case, length, past) in cases {
+            let name = "T".repeat(*length);
+            let answered = unsuspendable_process_message(&name);
+            if *past {
+                assert_eq!(
+                    answered, too_long,
+                    "case {case:?}: expected {too_long:?}, got {answered:?}"
+                );
+            } else {
+                // A name the member's length admits is judged by WHICH process it
+                // names, so it is quoted back rather than measured.
+                assert!(
+                    answered.contains(&format!("'{name}'")),
+                    "case {case:?}: expected the sentence to name the process, got {answered:?}"
+                );
+            }
         }
     }
 

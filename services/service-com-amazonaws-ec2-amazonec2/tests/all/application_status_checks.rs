@@ -819,12 +819,43 @@ async fn ids_narrow_the_account_to_the_checks_named() {
         );
     }
 
-    // An id this service cannot resolve is refused, and WHICH refusal says why: an id of the
-    // right form that names no check is `NotFound`, while a value that is no application
-    // status check id at all is `Malformed`, answered before any check is looked up.
+    // A well-formed id this account holds no check under SELECTS nothing: the describe reports
+    // the checks it holds among the ids it was given, so such an id leaves the answer empty
+    // rather than refusing it. A value that is no application status check id at all still is
+    // refused, as `Malformed`, before any check is looked up.
+    for named in ["asc-0123456789abcdef0", "asc-12345678"] {
+        let answer = described(
+            &fixture.router,
+            "a well-formed id no check is held under",
+            &[p("ApplicationStatusCheckId.1", named)],
+        )
+        .await;
+        assert!(
+            answer.ids().is_empty(),
+            "case {named:?}: expected no check reported, got {:?} in body {}",
+            answer.ids(),
+            answer.body
+        );
+    }
+    // The checks it DOES hold are still reported beside such an id.
+    let answer = described(
+        &fixture.router,
+        "a held id beside one no check is held under",
+        &[
+            p("ApplicationStatusCheckId.1", first.clone()),
+            p("ApplicationStatusCheckId.2", "asc-0123456789abcdef0".to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        answer.ids(),
+        vec![first.clone()],
+        "expected the held check beside an id no check is held under, got {:?} in body {}",
+        answer.ids(),
+        answer.body
+    );
+
     for (unknown, code) in [
-        ("asc-0123456789abcdef0", "InvalidApplicationStatusCheckId.NotFound"),
-        ("asc-12345678", "InvalidApplicationStatusCheckId.NotFound"),
         (
             "not-an-application-status-check-id",
             "InvalidApplicationStatusCheckId.Malformed",
@@ -1171,8 +1202,8 @@ async fn every_refusal_carries_its_own_request_id() {
     let refusals: Vec<(&str, Vec<(String, String)>)> = vec![
         ("a dry run", vec![p("DryRun", "true")]),
         (
-            "an unknown id",
-            vec![p("ApplicationStatusCheckId.1", "asc-0123456789abcdef0")],
+            "a value that is no check id at all",
+            vec![p("ApplicationStatusCheckId.1", "not-a-check-id")],
         ),
         (
             "an undocumented filter",

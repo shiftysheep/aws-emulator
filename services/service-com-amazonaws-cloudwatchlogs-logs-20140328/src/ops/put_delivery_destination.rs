@@ -252,6 +252,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // "The format for the logs that this delivery destination will receive": a TRACE
+        // destination receives traces rather than logs, so no output format applies to one and
+        // a put that names one for it is refused rather than stored
+        // ([`crate::state::TRACE_DESTINATION_OUTPUT_FORMAT_MESSAGE`]).
+        if input.output_format.is_some()
+            && destination_type == crate::state::TRACE_DELIVERY_DESTINATION_TYPE
+        {
+            return Err(invalid(
+                crate::state::TRACE_DESTINATION_OUTPUT_FORMAT_MESSAGE.to_string(),
+            ));
+        }
+
         // "The ARN of an IAM role in your account that CloudWatch Logs assumes to deliver to
         // this delivery destination. [...] This parameter is supported only for X-Ray trace
         // delivery destinations."
@@ -260,10 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(invalid(message));
             }
             if destination_type != crate::state::TRACE_DELIVERY_DESTINATION_TYPE {
-                return Err(invalid(format!(
-                    "roleArn is supported only for {} trace delivery destinations",
-                    crate::state::TRACE_DELIVERY_DESTINATION_TYPE
-                )));
+                return Err(invalid(crate::state::role_arn_unsupported_message()));
             }
         }
 
@@ -280,7 +289,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A put under a name the Region already holds UPDATES that destination, so only a put
         // that would ADD one can exceed the number this emulator holds.
-        if store.delivery_destination(&region, &input.name).is_none()
+        let held = store.delivery_destination(&region, &input.name).cloned();
+        if held.is_none()
             && store.delivery_destinations.len() >= crate::state::MAX_DELIVERY_DESTINATIONS
         {
             return Err(
@@ -294,6 +304,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // Two things a put may not change about a destination the account ALREADY holds, both
+        // judged before anything is written: its TAG SET, which is stated as a resource is
+        // created and changed with `TagResource` afterwards
+        // ([`crate::state::TAGS_ON_UPDATE_MESSAGE`]), and its OUTPUT FORMAT, which the
+        // deliveries already pointing at the destination read
+        // ([`crate::state::OUTPUT_FORMAT_UPDATE_MESSAGE`]). The tag set is judged first: it is
+        // refused as the collision with an existing resource it is, under the
+        // `ConflictException` the operation declares, where a format it may not take is a value
+        // of this request.
+        if let Some(held) = held.as_ref() {
+            if input.tags.is_some() {
+                return Err(
+                    PutDeliveryDestinationErrorModeled::ConflictException(ConflictException {
+                        message: Some(crate::state::TAGS_ON_UPDATE_MESSAGE.to_string()),
+                    })
+                    .into(),
+                );
+            }
+            if input.output_format.is_some() && input.output_format != held.output_format {
+                return Err(invalid(
+                    crate::state::OUTPUT_FORMAT_UPDATE_MESSAGE.to_string(),
+                ));
+            }
         }
 
         // "all the current delivery destination parameters are overwritten with the new

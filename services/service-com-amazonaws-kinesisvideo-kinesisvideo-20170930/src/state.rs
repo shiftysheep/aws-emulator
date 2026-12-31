@@ -404,7 +404,11 @@ pub const MAX_REGIONS: usize = 64;
 
 /// How this service words a `ResourceNotFoundException` for a signaling channel.
 ///
-/// Stated once so the four channel readers word one failure one way. It is the text
+/// Stated once so every operation addressed to a signaling channel words one failure one
+/// way — the readers of a stored channel and the writers of one alike, since a write whose
+/// `ChannelARN` resolves to no record reports that absence before any guard of its own, and
+/// the operations addressed by a bare `ResourceARN` word it too whenever that ARN's resource
+/// segment is not a stream's ([`resource_not_found_message`]). It is the text
 /// the real service uses, which the model does not pin: the REQUIREMENT this failure
 /// carries is its code and its HTTP 404, and the message is an example.
 pub const CHANNEL_NOT_FOUND_MESSAGE: &str = "The requested channel is not found or not active.";

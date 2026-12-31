@@ -23,7 +23,7 @@
 //! The rows differ along what the rule generalises over: which MEMBER names the path (a
 //! `Choice` rule's `Variable`, the same rule's `*Path` operand, `OutputPath`, a `Wait`
 //! state's `SecondsPath` and `TimestampPath`, a `Fail` state's `CausePath`, a `Map`
-//! state's `ItemsPath`, a `Parameters` member), the state's TYPE, the path's own form (a
+//! state's `OutputPath`, a `Parameters` member), the state's TYPE, the path's own form (a
 //! member, a nested member, a bracketed member, an array index, a path into the context
 //! object), the state's POSITION in the definition — which is what makes the event id
 //! differ from row to row — and whether the failing state is a top-level state or one
@@ -204,7 +204,7 @@ fn rows() -> Vec<Row> {
             },
         },
         Row {
-            case: "a Map state's ItemsPath",
+            case: "a Map state's OutputPath",
             failing: json!({
                 "Type": "Map",
                 "ItemsPath": "$.items",
@@ -212,11 +212,12 @@ fn rows() -> Vec<Row> {
                     "StartAt": "P",
                     "States": { "P": { "Type": "Pass", "End": true } },
                 },
+                "OutputPath": "$.missing",
                 "End": true,
             }),
             before: 1,
-            input: r#"{"nothing":[]}"#,
-            path: "$.items",
+            input: r#"{"items":[]}"#,
+            path: "$.missing",
             entered_event: "MapStateEntered",
             transitions_to_done: false,
             diagnosis: Diagnosis::Path,

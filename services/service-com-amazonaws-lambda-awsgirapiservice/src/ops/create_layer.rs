@@ -244,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(CreateLayerErrorModeled::ResourceConflictException(
                     ResourceConflictException {
                         r#type: None,
-                        message: Some(format!("Layer already exists: {}", held.arn)),
+                        message: Some(crate::state::layer_already_exists_message(&held.arn)),
                     },
                 )
                 .into());

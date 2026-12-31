@@ -12,9 +12,9 @@
 //!    is public;
 //! 2. "Omit this parameter to list all of the AMIs that are in the Recycle Bin. You can specify
 //!    up to 20 IDs in a single request" (`ImageIds`): a request that names ids is NARROWED to
-//!    them, whatever order it names them in, an id the bin holds no entry of this account's for
-//!    is a refusal rather than an absent row — the one code every Recycle Bin lookup of an AMI
-//!    answers — and more ids than one request may name is refused before any id is resolved;
+//!    them, whatever order it names them in, a well-formed id the bin holds no entry of this
+//!    account's for selects nothing while a value that is no AMI id at all is refused for what
+//!    it is, and more ids than one request may name is refused before any id is resolved;
 //! 3. the report is PAGED: a page is at most `MaxResults` entries, its `NextToken` continues
 //!    from the end of it and is present exactly while entries follow, a token this service did
 //!    not issue is refused, and the paged walk is the unpaged report;
@@ -397,12 +397,10 @@ async fn the_report_refuses_a_request_it_cannot_serve() {
         "case {case:?}: a dry run reports nothing, got {body}"
     );
 
-    // Rows, over every shape an id the bin holds no entry of this account's for comes in:
-    // another resource's id, a non-hex digit, too few digits, too many, an uppercase suffix,
-    // free text, a well-formed long id nothing was ever stored under, a well-formed short one, a
-    // live AMI nobody deregistered, and the two recycled AMIs another account owns — the private
-    // one and the PUBLIC one. Every one is the same refusal.
-    let unresolvable: Vec<String> = vec![
+    // Rows, over every shape a value that is NO AMI id at all comes in: another resource's id,
+    // a non-hex digit, too few digits, too many, an uppercase suffix, and free text. Every one
+    // is the same refusal, whether it is named alone or beside an id the bin holds.
+    let malformed: Vec<String> = vec![
         "i-0123456789abcdef0".to_string(),
         "snap-0123456789abcdef0".to_string(),
         "ami-0123456789abcdefg".to_string(),
@@ -410,15 +408,10 @@ async fn the_report_refuses_a_request_it_cannot_serve() {
         "ami-0123456789abcdef01".to_string(),
         "ami-0123456789ABCDEF0".to_string(),
         "not-an-ami".to_string(),
-        "ami-0ffffffffffffffff".to_string(),
-        "ami-0abc1234".to_string(),
-        live.clone(),
-        partner_private.clone(),
-        partner_public.clone(),
     ];
-    for image_id in &unresolvable {
-        // Named alone, and named beside the one id the bin DOES hold: one unresolvable entry
-        // refuses the whole request either way.
+    for image_id in &malformed {
+        // Named alone, and named beside the one id the bin DOES hold: one value that is no AMI
+        // id refuses the whole request either way.
         for (probe, params) in [
             ("alone", indexed("ImageId", &[image_id.as_str()])),
             (
@@ -447,6 +440,40 @@ async fn the_report_refuses_a_request_it_cannot_serve() {
             assert!(
                 elements(&body, "imageId").is_empty(),
                 "case {image_id:?} ({probe}): a refused report lists nothing, got {body}"
+            );
+        }
+    }
+
+    // Rows, over every shape a WELL-FORMED id the bin holds no entry of this account's for
+    // comes in: a long id nothing was ever stored under, a short one, a live AMI nobody
+    // deregistered, and the two recycled AMIs another account owns — the private one and the
+    // PUBLIC one. Each one selects nothing, so the report is empty when it is named alone and
+    // carries only the held entry when it is named beside it.
+    let unheld: Vec<String> = vec![
+        "ami-0ffffffffffffffff".to_string(),
+        "ami-0abc1234".to_string(),
+        live.clone(),
+        partner_private.clone(),
+        partner_public.clone(),
+    ];
+    for image_id in &unheld {
+        for (probe, params, expected) in [
+            (
+                "alone",
+                indexed("ImageId", &[image_id.as_str()]),
+                Vec::new(),
+            ),
+            (
+                "beside a held id",
+                indexed("ImageId", &[recycled.as_str(), image_id.as_str()]),
+                vec![recycled.clone()],
+            ),
+        ] {
+            let case = format!("{image_id} ({probe})");
+            assert_eq!(
+                listed_ids(&router, &case, &params).await,
+                expected,
+                "case {case:?}: expected {expected:?} reported"
             );
         }
     }
@@ -529,6 +556,91 @@ async fn the_report_refuses_a_request_it_cannot_serve() {
     );
 }
 
+/// RULE 2 and RULE 3 together: a page size and an explicit list of ids ask for two different
+/// reports, so a request that names BOTH is refused as a parameter COMBINATION — before either
+/// value is read, so a request whose ids are unresolvable learns about the pair rather than
+/// about an id.
+///
+/// The rows differ along what the rule generalises over: how many ids the request names,
+/// whether the bin holds them, and which page size it asks for — including the published
+/// bounds of that page size, since the pair is refused whatever size it carries.
+#[tokio::test]
+async fn naming_both_a_page_size_and_image_ids_is_refused_as_a_combination() {
+    let (router, engine) = super::ec2_query::emulator();
+    let case = "two recycled AMIs";
+    let held = [
+        recycled_image(&engine, case, "app-combination-0"),
+        recycled_image(&engine, case, "app-combination-1"),
+    ];
+
+    // The sentence AWS words this class with, which names both members in the spelling the
+    // service states them in and tells the caller what to do about it.
+    let expected_message = "Invalid parameter combination: You can't include both \
+         \"max-results\" and \"image-ids\" in the same call. Remove either \"max-results\" or \
+         \"image-ids\", and try again.";
+
+    // (case, the ids the request names, the page size it asks for)
+    let rows: Vec<(&str, Vec<String>, i32)> = vec![
+        ("one id the bin holds, smallest page", vec![held[0].clone()], SMALLEST_PAGE_SIZE),
+        ("both ids the bin holds, largest page", held.to_vec(), LARGEST_PAGE_SIZE),
+        (
+            "an id the bin does not hold, which is not what is refused",
+            vec!["ami-00000000000000000".to_string()],
+            SMALLEST_PAGE_SIZE,
+        ),
+        (
+            "an id that is no AMI id at all, which is not what is refused either",
+            vec!["not-an-ami-id".to_string()],
+            LARGEST_PAGE_SIZE,
+        ),
+    ];
+
+    for (row_case, ids, page_size) in rows {
+        let mut params = indexed("ImageId", &ids.iter().map(String::as_str).collect::<Vec<_>>());
+        params.push(p("MaxResults", page_size.to_string()));
+        let (status, body) = list_bin(&router, &params).await;
+        assert_eq!(
+            status, REFUSAL_STATUS,
+            "case {row_case:?}: expected HTTP {REFUSAL_STATUS}, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidRequest",
+            "case {row_case:?}: expected the request itself to be refused, got {body}"
+        );
+        assert_eq!(
+            unescaped(&element(&body, "Message").unwrap_or_default()),
+            expected_message,
+            "case {row_case:?}: expected {expected_message:?}, got {body}"
+        );
+    }
+
+    // Either member ON ITS OWN is served, so what the rows above refuse is the PAIR.
+    let paged = listed_ids(
+        &router,
+        "a page size alone",
+        &[p("MaxResults", LARGEST_PAGE_SIZE.to_string())],
+    )
+    .await;
+    let mut expected = held.to_vec();
+    expected.sort();
+    assert_eq!(
+        paged, expected,
+        "a page size alone: expected the whole bin, got {paged:?}"
+    );
+    let narrowed = listed_ids(
+        &router,
+        "ids alone",
+        &indexed("ImageId", &[held[0].as_str()]),
+    )
+    .await;
+    assert_eq!(
+        narrowed,
+        vec![held[0].clone()],
+        "ids alone: expected the named entry, got {narrowed:?}"
+    );
+}
+
 /// RULE 4: the CLOCK takes an entry out of the report once its retention period has run out,
 /// whether or not anybody called.
 ///
@@ -586,18 +698,13 @@ async fn the_report_leaves_out_an_entry_whose_retention_period_has_run_out() {
             );
             continue;
         }
-        // A permanently deleted entry resolves to nothing at all, which is the same refusal
-        // `RestoreImageFromRecycleBin` answers for that id.
-        let (status, body) = list_bin(&router, &indexed("ImageId", &[image_id.as_str()])).await;
-        assert_eq!(
-            status, REFUSAL_STATUS,
+        // A permanently deleted entry resolves to nothing at all: a well-formed id the bin
+        // holds no entry under selects nothing, so the report is empty.
+        let named = listed_ids(&router, case, &indexed("ImageId", &[image_id.as_str()])).await;
+        assert!(
+            named.is_empty(),
             "case {case:?}: expected a permanently deleted entry to resolve to nothing, got \
-             {status} / {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            INVALID_AMI_ID_MALFORMED,
-            "case {case:?}: expected {INVALID_AMI_ID_MALFORMED}, got {body}"
+             {named:?}"
         );
     }
 }
@@ -706,11 +813,11 @@ async fn a_deregister_a_retention_rule_covers_puts_the_ami_in_the_report() {
                 reported.is_empty(),
                 "case {case:?}: expected an empty report, got {reported:?}"
             );
-            let (status, body) = list_bin(&router, &indexed("ImageId", &[image_id.as_str()])).await;
-            assert_eq!(
-                status, REFUSAL_STATUS,
+            let named = listed_ids(&router, case, &indexed("ImageId", &[image_id.as_str()])).await;
+            assert!(
+                named.is_empty(),
                 "case {case:?}: expected the id of a permanently deleted AMI to resolve to \
-                 nothing, got {status} / {body}"
+                 nothing, got {named:?}"
             );
             continue;
         }

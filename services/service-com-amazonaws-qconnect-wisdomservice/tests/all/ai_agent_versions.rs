@@ -63,7 +63,10 @@ const MESSAGE_MODIFIED_SINCE: &str =
     "The AI Agent has been modified after the specified modifiedTime, so no version was \
      created. Read the AI Agent again and retry with the modifiedTime that read reports.";
 const MESSAGE_IDEMPOTENCY_CONFLICT: &str = "Idempotency conflict";
-const MESSAGE_BAD_TOKEN: &str = "Invalid parameter";
+/// This listing's refusal of a `nextToken` it cannot resume with states no sentence at all:
+/// the status and the error shape are the whole answer, and the body carries nothing. See
+/// `tests/all/ai_agent_document_and_version_paging_refusals.rs`, which owns that rule.
+const NO_SENTENCE: &str = "";
 
 /// The `AIAgentType` most rows use, paired with the one whose binding a fresh assistant
 /// pins floating — the one the binding rows configure.
@@ -1065,14 +1068,15 @@ async fn the_listing_pages_in_ascending_order_and_filters_by_origin() {
         system.body
     );
 
-    // A token this service did not mint names no position.
+    // A token this service did not mint names no position, and this listing states no
+    // sentence for one.
     let bogus = list_versions(&emulator, &assistant, &agent, "?nextToken=not-a-token").await;
     assert_refused(
         "a nextToken this service did not mint",
         &bogus,
         400,
         CODE_VALIDATION,
-        MESSAGE_BAD_TOKEN,
+        NO_SENTENCE,
     );
 }
 

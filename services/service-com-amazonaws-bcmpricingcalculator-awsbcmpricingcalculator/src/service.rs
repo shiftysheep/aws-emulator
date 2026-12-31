@@ -57,6 +57,12 @@
 //! service rather than at a call site. The suite
 //! `tests/all/validation_refusal_framing.rs` pins both halves.
 //!
+//! The ORDER the clauses are stated in, the order an enumerated type's value set is listed
+//! in, and the text a `@range` bound is written with are three further facts of this
+//! service's refusals, and all three are properties of the shape or of the model rather than
+//! of one request: they are stated once in [`stated_violations`], over the one list both
+//! halves of a refusal body are built from.
+//!
 //! That is the ENVELOPE's clause. A `fieldList` ENTRY's own message is the other half of
 //! the same refusal and is worded differently, which is recorded behaviour: the entry
 //! already identifies its member in its own `name`, so its message identifies nothing a
@@ -122,6 +128,7 @@
 //! the model accepts is handed to the generated walk untouched.
 
 pub mod response_media_type;
+mod stated_violations;
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -340,7 +347,7 @@ fn has_interior_anchor(expression: &str) -> bool {
 
 /// The `ValidationException` message for a refusal: the AWS envelope
 /// (`N validation error(s) detected: `) over one clause per violation, joined with
-/// `; ` in the order the validating walk found them.
+/// `; ` in the order [`stated_violations::stated`] states them in.
 ///
 /// `None` declines the whole refusal — see [`constraint_clause`].
 fn constraint_envelope(violations: &[Violation]) -> Option<String> {
@@ -376,10 +383,18 @@ fn constraint_envelope(violations: &[Violation]) -> Option<String> {
 /// every operation — a `@pattern` on a name or an identifier, a `@length`, a `@range`, an
 /// absent `@required` member, a member nested in a usage modification or in a tag map
 /// alike.
-fn field_validation_failed(violations: &[Violation]) -> Option<ValidationException> {
-    let violations = &violations[..violations.len().min(MAX_VIOLATIONS)];
-    let message = constraint_envelope(violations)?;
-    let field_list = violations
+///
+/// Both halves are built from the ONE list [`stated_violations::stated`] hands back — the
+/// violations in the order this service states them, each with the two values that module's
+/// rules restate — so `message` and `fieldList` cannot state one violation two ways or in
+/// two orders.
+fn field_validation_failed(violations: &[Violation], operation: &str) -> Option<ValidationException> {
+    let stated = stated_violations::stated(
+        &violations[..violations.len().min(MAX_VIOLATIONS)],
+        Some(operation),
+    );
+    let message = constraint_envelope(&stated)?;
+    let field_list = stated
         .iter()
         .map(|violation| {
             Some(ValidationExceptionField {
@@ -444,7 +459,7 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
                 // different violation set from the walk that follows it.
                 let violations =
                     service_common::validation::refusing_violations::<Op>(protocol, req);
-                match field_validation_failed(&violations) {
+                match field_validation_failed(&violations, Op::NAME) {
                     Some(modelled) => match protocol.serialize_error(
                         &modelled,
                         &crate::ops::types::SCHEMA_VALIDATION_EXCEPTION,
@@ -589,6 +604,7 @@ fn modelled_validation_table<Eng: Send + Sync + 'static>(
         get_bill_estimate::GetBillEstimate,
         get_bill_scenario::GetBillScenario,
         get_preferences::GetPreferences,
+        get_usage_lines_estimated_cost::GetUsageLinesEstimatedCost,
         get_workload_estimate::GetWorkloadEstimate,
         list_bill_estimate_commitments::ListBillEstimateCommitments,
         list_bill_estimate_input_commitment_modifications::ListBillEstimateInputCommitmentModifications,
@@ -707,9 +723,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),
-                message: constraint_envelope(
+                message: constraint_envelope(&stated_violations::stated(
                     &violations[..violations.len().min(MAX_VIOLATIONS)],
-                )?,
+                    // The seam carries no operation: the bound is read against every input
+                    // the model declares. Reached only for a refusal the wrapper declined,
+                    // which knows the operation and states it there.
+                    None,
+                ))?,
             }),
             _ => None,
         }
@@ -719,6 +739,74 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EVERY operation this service's model binds (`smithy_query(query="digest")`), so an
+    /// operation the model declares and this file forgets to register is a failing case
+    /// rather than an operation served without the modelled refusal and without its
+    /// announcer.
+    const MODELLED_OPERATIONS: [&str; 37] = [
+        "BatchCreateBillScenarioCommitmentModification",
+        "BatchCreateBillScenarioUsageModification",
+        "BatchCreateWorkloadEstimateUsage",
+        "BatchDeleteBillScenarioCommitmentModification",
+        "BatchDeleteBillScenarioUsageModification",
+        "BatchDeleteWorkloadEstimateUsage",
+        "BatchUpdateBillScenarioCommitmentModification",
+        "BatchUpdateBillScenarioUsageModification",
+        "BatchUpdateWorkloadEstimateUsage",
+        "CreateBillEstimate",
+        "CreateBillScenario",
+        "CreateWorkloadEstimate",
+        "DeleteBillEstimate",
+        "DeleteBillScenario",
+        "DeleteWorkloadEstimate",
+        "GetBillEstimate",
+        "GetBillScenario",
+        "GetPreferences",
+        "GetUsageLinesEstimatedCost",
+        "GetWorkloadEstimate",
+        "ListBillEstimateCommitments",
+        "ListBillEstimateInputCommitmentModifications",
+        "ListBillEstimateInputUsageModifications",
+        "ListBillEstimateLineItems",
+        "ListBillEstimates",
+        "ListBillScenarioCommitmentModifications",
+        "ListBillScenarioUsageModifications",
+        "ListBillScenarios",
+        "ListTagsForResource",
+        "ListWorkloadEstimateUsage",
+        "ListWorkloadEstimates",
+        "TagResource",
+        "UntagResource",
+        "UpdateBillEstimate",
+        "UpdateBillScenario",
+        "UpdatePreferences",
+        "UpdateWorkloadEstimate",
+    ];
+
+    /// `ValidationException` is a common error on EVERY operation of this service, so every
+    /// one of them is served behind [`ModelledValidation`]: an operation missing from the
+    /// table is served straight off the generated routing table, which answers a refused
+    /// request in the framework's generic body (no `reason`, no `fieldList`) and announces
+    /// the protocol's media type on responses its dispatcher produced.
+    #[test]
+    fn every_modelled_operation_is_served_through_the_refusal_wrapper() {
+        let table = modelled_validation_table::<::engine::InMemoryEngine>();
+        for operation in MODELLED_OPERATIONS {
+            assert!(
+                table.contains_key(operation),
+                "case {operation:?}: expected the operation to be served through the modelled \
+                 refusal wrapper, got no entry for it"
+            );
+        }
+        assert_eq!(
+            table.len(),
+            MODELLED_OPERATIONS.len(),
+            "expected one wrapper per modelled operation, got {} for {} operations",
+            table.len(),
+            MODELLED_OPERATIONS.len()
+        );
+    }
 
     /// Every `@pattern` this service's model declares, as the model spells it, paired
     /// with the expression a clause has to quote. Read with `smithy_query`

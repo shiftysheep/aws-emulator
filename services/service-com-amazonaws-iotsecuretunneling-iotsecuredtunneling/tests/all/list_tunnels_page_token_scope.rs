@@ -26,7 +26,9 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_iotsecuretunneling_iotsecuredtunneling::state::DEFAULT_REGION;
+use service_com_amazonaws_iotsecuretunneling_iotsecuredtunneling::state::{
+    DEFAULT_REGION, NEXT_TOKEN_INVALID_MESSAGE,
+};
 use service_com_amazonaws_iotsecuretunneling_iotsecuredtunneling::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -346,11 +348,11 @@ async fn a_page_token_is_served_only_by_the_listing_that_issued_it() {
                 Some("ValidationException"),
                 "case {case:?}: answered {body:?}"
             );
-            assert!(
-                body["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("nextToken")),
-                "case {case:?}: the refusal must name the member to fix, answered {:?}",
+            assert_eq!(
+                body["message"].as_str(),
+                Some(NEXT_TOKEN_INVALID_MESSAGE),
+                "case {case:?}: the refusal must carry this service's one wording for a token \
+                 that names no position here, answered {:?}",
                 body["message"]
             );
             assert!(

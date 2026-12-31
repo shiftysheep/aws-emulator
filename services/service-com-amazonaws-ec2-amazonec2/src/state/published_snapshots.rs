@@ -80,6 +80,30 @@ impl ComAmazonawsEc2Amazonec2State {
         }
         snapshots
     }
+
+    /// The catalogue snapshot `snapshot_id` names, for a reader that resolves ONE id rather
+    /// than enumerating the inventory ([`Self::image_backing_snapshots`]).
+    ///
+    /// The same projection, asked the other way round: a snapshot this service's own store
+    /// holds is that record's, so it is not projected here, and an id no AMI of the catalogue
+    /// restores a device from names no snapshot at all. Read off the image that restores from
+    /// it, so the two readings cannot report one snapshot differently.
+    pub fn image_backing_snapshot_view(&self, snapshot_id: &str) -> Option<SnapshotView> {
+        if self.snapshots.contains_key(snapshot_id) {
+            return None;
+        }
+        self.images.values().find_map(|image| {
+            image
+                .block_device_mappings
+                .iter()
+                .flatten()
+                .find_map(|mapping| {
+                    let ebs = mapping.ebs.as_ref()?;
+                    (ebs.snapshot_id.as_deref() == Some(snapshot_id))
+                        .then(|| image_backing_snapshot(image, ebs, snapshot_id))
+                })
+        })
+    }
 }
 
 /// How a snapshot of the published catalogue describes itself: the NAME the build it was

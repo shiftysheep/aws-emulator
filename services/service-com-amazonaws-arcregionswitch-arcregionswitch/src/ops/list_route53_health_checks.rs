@@ -81,7 +81,8 @@
 //! * `InternalServerException` (HTTP 500) — The request processing has failed because of an
 //!   unknown error, exception, or failure. HTTP Status Code: 500
 //! * `ResourceNotFoundException` (HTTP 404) — The specified resource was not found. HTTP
-//!   Status Code: 404
+//!   Status Code: 404. This read of a plan answers it at
+//!   [`crate::state::PLAN_READ_NOT_FOUND_STATUS`] instead — see the error channel below.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -109,7 +110,13 @@ pub enum ListRoute53HealthChecksErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::list_route53_health_checks::ListRoute53HealthChecksError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type ListRoute53HealthChecksError = crate::scaffolded::Scaffolded<ListRoute53HealthChecksErrorModeled>;
+///
+/// The wrapper is [`crate::service::refusal_status::RefusalAtStatus`], the channel the
+/// reads of a plan share: this operation answers one refusal — an `arn` it resolves no
+/// plan from — at a status of this service's own, and everything else at the status the
+/// model gives its shape.
+pub type ListRoute53HealthChecksError =
+    crate::service::refusal_status::RefusalAtStatus<ListRoute53HealthChecksErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -117,7 +124,7 @@ pub type ListRoute53HealthChecksError = crate::scaffolded::Scaffolded<ListRoute5
 /// this operation is implemented.
 impl From<ListRoute53HealthChecksErrorModeled> for ListRoute53HealthChecksError {
     fn from(modeled: ListRoute53HealthChecksErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -194,12 +201,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         let Some(record) = store.plans.get(&input.arn) else {
-            return Err(ListRoute53HealthChecksErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::plan_not_found_message(&input.arn),
-                },
-            )
-            .into());
+            // The modelled shape, `__type` and sentence, at the status this service
+            // answers a plan read's unresolvable ARN with.
+            return Err(ListRoute53HealthChecksError::plan_not_found(
+                ListRoute53HealthChecksErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::plan_not_found_message(&input.arn),
+                    },
+                ),
+            ));
         };
 
         // Both filters select by exact value, as the stored configuration records them;

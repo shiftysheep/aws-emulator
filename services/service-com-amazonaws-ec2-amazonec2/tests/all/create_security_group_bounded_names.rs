@@ -15,12 +15,19 @@
 //!    served and one character past it is refused `InvalidParameterValue`, `Value (<value>) for
 //!    parameter <Parameter> is invalid. Length exceeds maximum of 255.`, naming the parameter
 //!    the ec2Query wire carries the member under.
-//! 3. A value carrying a character beyond ASCII is refused with the ONE sentence this API
-//!    words for a parameter whose characters it does not take, naming the same parameter.
+//! 3. A value carrying a character beyond ASCII is refused by the screen this API holds every
+//!    parameter's text to, naming the parameter; a NAME carrying an ASCII character outside the
+//!    set its member publishes is refused by that member's own validator, with the one sentence
+//!    that states the whole valid-name rule and echoes no part of the value.
+//! 4. "Can't start with sg-" (`$GroupName`): a name in the form of a security group ID is
+//!    refused `InvalidParameterValue`, `Value (<name>) for parameter GroupName is invalid. Group
+//!    names may not be in the format sg-*.`, while a name that merely carries that prefix
+//!    elsewhere is a name of its own.
 //!
 //! The rows differ along what those generalise over: which member carries the value, how the
 //! reserved name is spelled, whether a name contains it or is it, the length either side of the
-//! published bound, and which script the beyond-ASCII character comes from.
+//! published bound, which script the beyond-ASCII character comes from, and how much follows the
+//! `sg-` prefix a name may not open with.
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -160,6 +167,71 @@ async fn a_name_another_group_holds_is_the_duplicate_refusal() {
     );
 }
 
+/// RULE 4: "Can't start with sg-" (`CreateSecurityGroupRequest$GroupName`) — a name in the form
+/// of a security group ID is refused `InvalidParameterValue` in this API's own parameter
+/// template, naming the member as the API spells it and stating the FORM the name may not take:
+/// `Value (<name>) for parameter GroupName is invalid. Group names may not be in the format
+/// sg-*.` A name that merely carries that prefix elsewhere is a name of its own and is created.
+///
+/// The rows differ along what the rule generalises over: how much follows the prefix (nothing, a
+/// word, a whole 17-hex-digit id suffix), and the near misses — the prefix without its hyphen,
+/// the prefix in the middle of a name and at its end.
+#[tokio::test]
+async fn a_group_name_in_the_id_form_is_refused_naming_the_form() {
+    let (router, _engine) = emulator();
+
+    // (case, the name the create asks for, whether EC2 refuses it for its form)
+    let rows: [(&str, &str, bool); 7] = [
+        ("the id prefix alone", "sg-", true),
+        ("the id prefix and a word", "sg-payments", true),
+        (
+            "the id prefix and a whole id suffix",
+            "sg-0123456789abcdef0",
+            true,
+        ),
+        ("the id prefix and a space", "sg- payments", true),
+        ("the prefix without its hyphen", "sgpayments", false),
+        ("the prefix inside the name", "my-sg-payments", false),
+        ("the prefix at the end of the name", "payments-sg-", false),
+    ];
+
+    for (case, group_name, refused) in rows {
+        let held = groups_named(case, &router, group_name).await;
+        let (status, body) = create(&router, &named(group_name, "a group of this name")).await;
+        if refused {
+            assert_refusal(
+                case,
+                status,
+                &body,
+                ec2::state::INVALID_PARAMETER_VALUE,
+                &format!(
+                    "Value ({group_name}) for parameter GroupName is invalid. Group names may \
+                     not be in the format sg-*."
+                ),
+            );
+            let after = groups_named(case, &router, group_name).await;
+            assert_eq!(
+                after, held,
+                "case {case:?}: the refused create must add no group named {group_name:?}, \
+                 held {held} and now holds {after}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the name {group_name:?} to be served, got {status} with \
+             body {body}"
+        );
+        let after = groups_named(case, &router, group_name).await;
+        assert_eq!(
+            after,
+            held + 1,
+            "case {case:?}: expected the group {group_name:?} to be created, held {held} and \
+             now holds {after}"
+        );
+    }
+}
+
 /// One row of the text table: the case, which member carries the value, the value itself, and
 /// the sentence the refusal must carry — `None` where the value is served.
 struct TextRow {
@@ -177,7 +249,8 @@ fn length_refusal(parameter: &str, value: &str) -> String {
     format!("Value ({value}) for parameter {parameter} is invalid. Length exceeds maximum of {MAX_CHARS}.")
 }
 
-/// The sentence EC2 answers a value whose characters it does not take.
+/// The sentence EC2 answers a NAME whose characters it does not take at all: the screen this API
+/// holds every parameter's text to, which answers ahead of the member's own validator.
 fn beyond_ascii_refusal(parameter: &str, value: &str) -> String {
     format!(
         "Value ({value}) for parameter {parameter} is invalid. Character sets beyond ASCII are \
@@ -185,8 +258,27 @@ fn beyond_ascii_refusal(parameter: &str, value: &str) -> String {
     )
 }
 
+/// The sentence EC2 answers a NAME whose characters fall outside the set its member publishes:
+/// that member's own validator states the whole valid-name rule, with no part of the value in
+/// it.
+fn invalid_name_refusal() -> String {
+    "Invalid security group name. Valid names are non-empty strings less than 256 characters \
+     from the following set:  a-zA-Z0-9. _-:/()#,@[]+=&;{}!$*"
+        .to_string()
+}
+
+/// The sentence EC2 answers a DESCRIPTION whose characters fall outside the same set: the
+/// parameter screen's own, naming the member and the alphabet.
+fn invalid_description_refusal(value: &str) -> String {
+    format!(
+        "Value ({value}) for parameter groupDescription is invalid. Valid characters: a-z, A-Z, \
+         0-9, spaces, and ._-:/()#,@[]+=&;{{}}!$*"
+    )
+}
+
 /// RULES 2 and 3: each of the two members is held to the published length — the bound served,
-/// one past it refused — and to ASCII, each refusal naming the parameter that carries it.
+/// one past it refused — and to the published character set, each refusal carrying the sentence
+/// the screen that answered it words.
 #[tokio::test]
 async fn a_name_or_description_past_its_bounds_is_refused_naming_its_parameter() {
     let (router, _engine) = emulator();
@@ -225,6 +317,12 @@ async fn a_name_or_description_past_its_bounds_is_refused_naming_its_parameter()
             refusal: Some(beyond_ascii_refusal("GroupName", "clé-de-déploiement")),
         },
         TextRow {
+            case: "a name carrying an ASCII character outside the set",
+            parameter: "GroupName",
+            value: "a<b".to_string(),
+            refusal: Some(invalid_name_refusal()),
+        },
+        TextRow {
             case: "a description carrying a letter beyond ASCII",
             parameter: "GroupDescription",
             value: "grüppe für alles".to_string(),
@@ -235,6 +333,12 @@ async fn a_name_or_description_past_its_bounds_is_refused_naming_its_parameter()
             parameter: "GroupDescription",
             value: "安全グループ".to_string(),
             refusal: Some(beyond_ascii_refusal("GroupDescription", "安全グループ")),
+        },
+        TextRow {
+            case: "a description carrying an ASCII character outside the set",
+            parameter: "GroupDescription",
+            value: "a<b".to_string(),
+            refusal: Some(invalid_description_refusal("a<b")),
         },
     ];
 

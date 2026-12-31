@@ -236,16 +236,6 @@ pub struct CertificateBasedAuthProperties {
     pub certificate_authority_arn: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appstream#DirectoryConfig")]
-#[derive(Debug, Clone, Default)]
-pub struct DirectoryConfig {
-    pub directory_name: String,
-    pub organizational_unit_distinguished_names: Option<Vec<String>>,
-    pub service_account_credentials: Option<ServiceAccountCredentials>,
-    pub created_time: Option<::aws_smithy_types::DateTime>,
-    pub certificate_based_auth_properties: Option<CertificateBasedAuthProperties>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.appstream#EntitlementAttribute")]
 #[derive(Debug, Clone, Default)]
 pub struct EntitlementAttribute {

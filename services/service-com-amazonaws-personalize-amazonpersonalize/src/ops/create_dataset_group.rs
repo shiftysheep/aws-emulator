@@ -186,18 +186,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The two key members are documented as a pair: "Supplying an IAM role is only
         // valid when also specifying a KMS key", and "if you specify a KMS key, you must
         // also include an Identity and Access Management (IAM) role that has permission
-        // to access the key".
+        // to access the key". Each direction is refused with this service's own fixed
+        // sentence for the HALF the request left out — the missing-role sentence every
+        // operation of this service that needs a role and is given none reads
+        // ([`crate::state::MISSING_ROLE_ARN_MESSAGE`]), and the missing-key sentence
+        // ([`crate::state::MISSING_KMS_KEY_ARN_MESSAGE`]) — so neither carries anything
+        // of the request.
         match (input.role_arn.as_deref(), input.kms_key_arn.as_deref()) {
             (Some(_), None) => {
-                return Err(invalid_input(
-                    "roleArn is only valid when kmsKeyArn is also specified.",
-                ))
+                return Err(invalid_input(crate::state::MISSING_KMS_KEY_ARN_MESSAGE))
             }
-            (None, Some(_)) => {
-                return Err(invalid_input(
-                    "kmsKeyArn requires a roleArn with permission to access the key.",
-                ))
-            }
+            (None, Some(_)) => return Err(invalid_input(crate::state::MISSING_ROLE_ARN_MESSAGE)),
             _ => {}
         }
 

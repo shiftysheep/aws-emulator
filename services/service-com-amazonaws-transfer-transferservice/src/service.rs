@@ -13,7 +13,7 @@
 //! member's clauses are stated in, the element sets and every requirement sentence are
 //! `service_common::validation_message`'s and the framework's.
 //!
-//! Three parts of a refusal are this service's own, and nothing else is:
+//! Four parts of a refusal are this service's own, and nothing else is:
 //!
 //! * the ORDER an enum clause lists the enum's admitted values in — the membership is the
 //!   model's, the order is this service's own listing of that enum ([`VALUE_LISTINGS`],
@@ -24,7 +24,10 @@
 //! * a value outside a member's ARN-shaped `@pattern`, which is not a validation clause at
 //!   all but this service's own modelled client error ([`arn_constraint_envelope`]), whose
 //!   text reaches the caller in the member this model declares it in
-//!   ([`error_message_member`]).
+//!   ([`error_message_member`]);
+//! * a repeated staging label in an SFTP connector's ordered secret version stage list, which
+//!   is a rule the service itself judges and answers in that same modelled client error
+//!   ([`secret_version_stages`]).
 //!
 //! A request whose body carries a value the modelled member it is bound to cannot be
 //! READ from is a different refusal from all of those: the value never became a value,
@@ -73,6 +76,7 @@ mod connector_role_arns;
 mod error_message_member;
 mod input_schemas;
 mod resource_arn;
+mod secret_version_stages;
 mod unapplied_patterns;
 mod unreadable_values;
 
@@ -323,6 +327,13 @@ fn constraint_refusal(violations: &[Violation]) -> Option<Refused> {
 /// ([`unapplied_patterns`], for an expression that walk cannot apply) are the same refusal,
 /// under the same code and in the same words.
 fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
+    // A repeated staging label in an SFTP connector's ordered secret version stage list is a
+    // rule the SERVICE judges rather than a parameter the validator in front of it rejects, so
+    // it is answered as this service's own modelled client error (see
+    // [`secret_version_stages`]).
+    if let Some(refused) = secret_version_stages::repeated_version_stage_refusal(violations) {
+        return Some(refused);
+    }
     match arn_constraint_envelope(violations) {
         Some(message) => Some(Refused {
             code: INVALID_REQUEST_EXCEPTION.to_string(),

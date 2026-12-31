@@ -619,7 +619,7 @@ fn a_signed_cross_origin_invoke_is_answered_by_the_methods_own_integration() {
                 .enable_all()
                 .build()
                 .expect("build a multi-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
 

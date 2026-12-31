@@ -1938,3 +1938,434 @@ async fn a_reported_component_states_the_resources_it_is_made_up_of() {
         );
     }
 }
+
+/// The ARN Application Insights publishes for the application over `group`:
+/// the fixed `application/resource-group/` segment under this service's own
+/// namespace, with the Region the request is signed for and the emulator's
+/// account. Written out here rather than asked of the service, so the form a
+/// caller addresses an application by is pinned by the suite.
+fn application_arn(group: &str) -> String {
+    format!(
+        "arn:aws:applicationinsights:us-east-1:{}:application/resource-group/{group}",
+        account_id()
+    )
+}
+
+/// The tags a `ListTagsForResource` body reports, as `(key, value)` pairs in the
+/// order the body carries them.
+fn reported_tags(body: &Value) -> Vec<(String, String)> {
+    body.get("Tags")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("expected a Tags member, got {body:?}"))
+        .iter()
+        .map(|tag| {
+            (
+                tag.get("Key")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                tag.get("Value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// `(key, value)` pairs as a row writes them, for comparison with what a read
+/// reported.
+fn tag_pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
+}
+
+/// The tags `ListTagsForResource` reports for the application over `group`.
+async fn tags_of(router: &MultiServiceRouter, group: &str) -> Vec<(String, String)> {
+    let (status, body) = call(
+        router,
+        "ListTagsForResource",
+        json!({ "ResourceARN": application_arn(group) }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "reading the tags of {group:?} succeeds, got {body:?}"
+    );
+    reported_tags(&body)
+}
+
+/// One step of an application's tag life: the case it names, the operation it
+/// calls, the request that call carries and the whole tag set a read reports
+/// once it has been served.
+type TagStep<'s> = (&'s str, &'s str, Value, &'s [(&'s str, &'s str)]);
+
+/// One application a read names: the case it stands for, the resource group it
+/// was created over and the tag set it holds.
+type TagRow<'s> = (&'s str, &'s str, &'s [(&'s str, &'s str)]);
+
+/// A create's tags, a later `TagResource` and a later `UntagResource` are ONE
+/// set on the application, keyed by tag key — a key written twice holds the LAST
+/// value rather than two entries, removing a key removes its value with it, and
+/// every read reports exactly what the application holds.
+///
+/// The rows are the steps of one application's tag life, and they span what the
+/// rule generalises over: a key added, a key whose value is REPLACED by a second
+/// write, a key removed, a key removed that the application never carried, a
+/// write of no tags at all, and a value with no text (the `Tag$Value` member's
+/// `@length` minimum is 0, `smithy_query(query="shape",shape="Tag")`).
+#[tokio::test]
+async fn an_applications_tags_are_one_set_across_every_write() {
+    let router = router();
+    let group = "tagged-rg";
+    let (status, body) = call(
+        &router,
+        "CreateApplication",
+        json!({
+            "ResourceGroupName": group,
+            "Tags": [{ "Key": "owner", "Value": "team" }, { "Key": "env", "Value": "dev" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "setup: CreateApplication: {body:?}");
+    let arn = application_arn(group);
+
+    let steps: &[TagStep<'_>] = &[
+        (
+            "the tags the create stored",
+            "ListTagsForResource",
+            json!({ "ResourceARN": arn }),
+            &[("env", "dev"), ("owner", "team")],
+        ),
+        (
+            "one key added and one key's value replaced",
+            "TagResource",
+            json!({
+                "ResourceARN": arn,
+                "Tags": [
+                    { "Key": "env", "Value": "prod" },
+                    { "Key": "cost-centre", "Value": "ops" },
+                ],
+            }),
+            &[("cost-centre", "ops"), ("env", "prod"), ("owner", "team")],
+        ),
+        (
+            "a key whose value carries no text, which the value member admits",
+            "TagResource",
+            json!({ "ResourceARN": arn, "Tags": [{ "Key": "note", "Value": "" }] }),
+            &[
+                ("cost-centre", "ops"),
+                ("env", "prod"),
+                ("note", ""),
+                ("owner", "team"),
+            ],
+        ),
+        (
+            "no tags at all leaves the set as it was",
+            "TagResource",
+            json!({ "ResourceARN": arn, "Tags": [] }),
+            &[
+                ("cost-centre", "ops"),
+                ("env", "prod"),
+                ("note", ""),
+                ("owner", "team"),
+            ],
+        ),
+        (
+            "one key removed, beside a key the application never carried",
+            "UntagResource",
+            json!({ "ResourceARN": arn, "TagKeys": ["note", "never-set"] }),
+            &[("cost-centre", "ops"), ("env", "prod"), ("owner", "team")],
+        ),
+        (
+            "removing that key again leaves the same set",
+            "UntagResource",
+            json!({ "ResourceARN": arn, "TagKeys": ["note"] }),
+            &[("cost-centre", "ops"), ("env", "prod"), ("owner", "team")],
+        ),
+        (
+            "every remaining key removed at once",
+            "UntagResource",
+            json!({ "ResourceARN": arn, "TagKeys": ["cost-centre", "env", "owner"] }),
+            &[],
+        ),
+    ];
+
+    for (case, operation, request, expected) in steps {
+        let (status, body) = call(&router, operation, request.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {operation} succeeds, got {body:?}"
+        );
+        let reported = tags_of(&router, group).await;
+        let expected = tag_pairs(expected);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the tag set {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+/// A tag set belongs to the application its ARN names, so a write to one
+/// application is not read back from another.
+#[tokio::test]
+async fn each_application_carries_its_own_tag_set() {
+    let router = router();
+    for (group, owner) in [("tag-owner-one", "first"), ("tag-owner-two", "second")] {
+        let (status, body) = call(
+            &router,
+            "CreateApplication",
+            json!({
+                "ResourceGroupName": group,
+                "Tags": [{ "Key": "owner", "Value": owner }],
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "setup: CreateApplication {group:?}: {body:?}");
+    }
+
+    let (status, body) = call(
+        &router,
+        "TagResource",
+        json!({
+            "ResourceARN": application_arn("tag-owner-one"),
+            "Tags": [{ "Key": "env", "Value": "prod" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "tagging the first application: {body:?}");
+
+    // (case, the application read, the tags it holds)
+    let rows: &[TagRow<'_>] = &[
+        (
+            "the application that was written to",
+            "tag-owner-one",
+            &[("env", "prod"), ("owner", "first")],
+        ),
+        (
+            "the application beside it",
+            "tag-owner-two",
+            &[("owner", "second")],
+        ),
+    ];
+
+    for (case, group, expected) in rows {
+        let reported = tags_of(&router, group).await;
+        let expected = tag_pairs(expected);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the tag set {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+/// An ARN that names no application of this account carries no tag set, so every
+/// tagging operation refuses it with the modelled `ResourceNotFoundException`
+/// rather than answering an empty set or writing one.
+///
+/// The rows span the ways an ARN can name no application — a resource group with
+/// no application, another account, another service, another resource of this
+/// service — and each is tried on all three tagging operations, because
+/// resolving the ARN is one rule rather than one operation's.
+#[tokio::test]
+async fn a_tagging_call_naming_no_application_is_refused() {
+    let router = router();
+    let group = "tag-refusal-rg";
+    let (status, body) = call(
+        &router,
+        "CreateApplication",
+        json!({
+            "ResourceGroupName": group,
+            "Tags": [{ "Key": "owner", "Value": "team" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "setup: CreateApplication: {body:?}");
+
+    // (case, the ARN the call names)
+    let arns: Vec<(&str, String)> = vec![
+        (
+            "a resource group with no application",
+            application_arn("no-application-rg"),
+        ),
+        (
+            "another account's application",
+            format!("arn:aws:applicationinsights:us-east-1:000000000001:application/resource-group/{group}"),
+        ),
+        (
+            "another service's resource",
+            instance_arn(0),
+        ),
+        (
+            "another resource of this service",
+            format!(
+                "arn:aws:applicationinsights:us-east-1:{}:problem/p-123456",
+                account_id()
+            ),
+        ),
+    ];
+
+    for (case, arn) in arns {
+        // (the operation, the request it refuses)
+        let calls: Vec<(&str, Value)> = vec![
+            ("ListTagsForResource", json!({ "ResourceARN": arn })),
+            (
+                "TagResource",
+                json!({ "ResourceARN": arn, "Tags": [{ "Key": "owner", "Value": "team" }] }),
+            ),
+            (
+                "UntagResource",
+                json!({ "ResourceARN": arn, "TagKeys": ["owner"] }),
+            ),
+        ];
+        for (operation, request) in calls {
+            let (status, body) = call(&router, operation, request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} on {operation}: expected HTTP 400, got {status} with {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {case:?} on {operation}: expected ResourceNotFoundException, got {body:?}"
+            );
+        }
+    }
+
+    // Nothing a refused write carried reached the application it did not name.
+    let reported = tags_of(&router, group).await;
+    let expected = tag_pairs(&[("owner", "team")]);
+    assert_eq!(
+        reported, expected,
+        "expected the tag set {expected:?} untouched by the refused calls, got {reported:?}"
+    );
+}
+
+/// How many tags one application holds: AWS's per-resource tag limit for an
+/// Application Insights application. The service refuses both halves of the
+/// sentence its `TooManyTagsException` documents against it — a single request
+/// carrying more tags than this, and a write taking an application beyond it.
+const TAGS_PER_APPLICATION: usize = 50;
+
+/// A write that would take an application past the tags one application may hold
+/// is refused with the modelled `TooManyTagsException` and changes nothing,
+/// while a write that leaves it AT the limit is served — whether the write is
+/// one request carrying more tags than the limit, or one more tag on an
+/// application already at it.
+#[tokio::test]
+async fn a_write_past_the_tag_limit_is_refused() {
+    let router = router();
+    let group = "tag-quota-rg";
+    // One tag per key, up to the limit itself.
+    let tags = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|index| json!({ "Key": format!("key-{index:03}"), "Value": "held" }))
+            .collect()
+    };
+    let (status, body) = call(
+        &router,
+        "CreateApplication",
+        json!({ "ResourceGroupName": group, "Tags": tags(TAGS_PER_APPLICATION) }),
+    )
+    .await;
+    assert_eq!(status, 200, "setup: CreateApplication: {body:?}");
+    let arn = application_arn(group);
+
+    // A second application, carrying no tag at all, so a row can test what ONE
+    // request may carry rather than what a filled application may take.
+    let empty_group = "tag-quota-empty-rg";
+    let (status, body) = call(
+        &router,
+        "CreateApplication",
+        json!({ "ResourceGroupName": empty_group }),
+    )
+    .await;
+    assert_eq!(status, 200, "setup: CreateApplication: {body:?}");
+    let empty_arn = application_arn(empty_group);
+
+    // (case, the application written to, the tags the write carries, the status
+    // it earns, the error code with it — empty where the write is served)
+    let cases: Vec<(&str, &str, Value, u16, &str)> = vec![
+        (
+            "a key the application already carries keeps the count at the limit",
+            arn.as_str(),
+            json!([{ "Key": "key-000", "Value": "rewritten" }]),
+            200,
+            "",
+        ),
+        (
+            "one key more than the limit admits",
+            arn.as_str(),
+            json!([{ "Key": "one-too-many", "Value": "held" }]),
+            400,
+            "TooManyTagsException",
+        ),
+        (
+            "several new keys, all past the limit",
+            arn.as_str(),
+            json!([
+                { "Key": "one-too-many", "Value": "held" },
+                { "Key": "two-too-many", "Value": "held" },
+            ]),
+            400,
+            "TooManyTagsException",
+        ),
+        (
+            "one request carrying exactly the limit, on an application with no tag",
+            empty_arn.as_str(),
+            json!(tags(TAGS_PER_APPLICATION)),
+            200,
+            "",
+        ),
+        (
+            "one request carrying one tag more than the limit",
+            empty_arn.as_str(),
+            json!(tags(TAGS_PER_APPLICATION + 1)),
+            400,
+            "TooManyTagsException",
+        ),
+    ];
+
+    for (case, resource_arn, tags, expected_status, code) in cases {
+        let (status, body) = call(
+            &router,
+            "TagResource",
+            json!({ "ResourceARN": resource_arn, "Tags": tags }),
+        )
+        .await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {body:?}"
+        );
+        if !code.is_empty() {
+            assert_eq!(
+                error_code(&body),
+                code,
+                "case {case:?}: expected {code}, got {body:?}"
+            );
+        }
+    }
+
+    // The refused writes left each application holding exactly the limit, with
+    // the one value the served call rewrote.
+    for (group, rewritten) in [(group, true), (empty_group, false)] {
+        let reported = tags_of(&router, group).await;
+        assert_eq!(
+            reported.len(),
+            TAGS_PER_APPLICATION,
+            "expected {TAGS_PER_APPLICATION} tags on {group:?} after the refused writes, got {}",
+            reported.len()
+        );
+        let expected = if rewritten { "rewritten" } else { "held" };
+        assert_eq!(
+            reported
+                .first()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+            Some(("key-000", expected)),
+            "expected {expected:?} on the first key of {group:?}, got {:?}",
+            reported.first()
+        );
+    }
+}

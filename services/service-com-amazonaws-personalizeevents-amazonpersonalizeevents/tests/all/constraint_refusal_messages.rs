@@ -244,7 +244,10 @@ const ROUTES: &[Route] = &[
 ];
 
 /// A request body for `route` that satisfies every constraint the model declares, with the
-/// nested records carrying only the members their own shapes require.
+/// nested records carrying only the members their own shapes require — plus, on the three
+/// metadata puts, the `properties` map the service requires of every metadata record
+/// (`crate::state::MetadataKind::missing_properties_message`), without which the call is
+/// refused for its record instead of reaching the question a row is about.
 fn valid_body(route: &str) -> Value {
     match route {
         "/action-interactions" => json!({
@@ -258,7 +261,7 @@ fn valid_body(route: &str) -> Value {
         }),
         "/actions" => json!({
             "datasetArn": ACTIONS_DATASET,
-            "actions": [{ "actionId": "action-1" }],
+            "actions": [{ "actionId": "action-1", "properties": "{}" }],
         }),
         "/events" => json!({
             "trackingId": TRACKING_ID,
@@ -267,11 +270,11 @@ fn valid_body(route: &str) -> Value {
         }),
         "/items" => json!({
             "datasetArn": ITEMS_DATASET,
-            "items": [{ "itemId": "item-1" }],
+            "items": [{ "itemId": "item-1", "properties": "{}" }],
         }),
         "/users" => json!({
             "datasetArn": USERS_DATASET,
-            "users": [{ "userId": "user-1" }],
+            "users": [{ "userId": "user-1", "properties": "{}" }],
         }),
         other => panic!("no valid body for the route {other:?}"),
     }

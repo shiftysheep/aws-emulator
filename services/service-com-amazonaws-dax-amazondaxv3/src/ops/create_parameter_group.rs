@@ -5,7 +5,7 @@
 //! Stores a new parameter group — "a collection of parameters that you apply to all of
 //! the nodes in a DAX cluster" — under the requested name, and returns the stored record
 //! so `DescribeParameterGroups` reports exactly what this call persisted. The name is read
-//! as a parameter-group identifier (`crate::state::is_parameter_group_identifier`) before
+//! as a parameter-group identifier (`crate::state::is_identifier`) before
 //! the store is consulted, so a name that is not one is refused with
 //! `InvalidParameterValueException` carrying that rule; a name that is already taken is
 //! refused with `ParameterGroupAlreadyExistsFault`, and neither writes anything.
@@ -159,7 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // name that is not one (the empty name the model's `@required` admits included) is
         // refused on that rule, before this store is consulted, so no group is ever stored
         // under a name a later change could not address it by.
-        if !crate::state::is_parameter_group_identifier(&input.parameter_group_name) {
+        if !crate::state::is_identifier(&input.parameter_group_name) {
             return Err(
                 CreateParameterGroupErrorModeled::InvalidParameterValueException(
                     crate::state::parameter_group_name_not_an_identifier(),

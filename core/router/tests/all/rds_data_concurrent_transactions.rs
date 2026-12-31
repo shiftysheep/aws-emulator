@@ -389,7 +389,7 @@ fn two_open_transactions_inserting_their_own_rows_do_not_contend() {
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let cluster =
                     provisioned(&router, "concurrent-txn-cluster", "concurrent-txn-secret").await;
 

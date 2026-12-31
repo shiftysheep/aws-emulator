@@ -3683,6 +3683,11 @@ impl ComAmazonawsSsmAmazonssmState {
             document_type: published.document_type.to_string(),
             tags: BTreeMap::new(),
             owner: PUBLISHED_DOCUMENT_OWNER.to_string(),
+            // "The date the SSM document was created": the instant the CATALOGUE declares
+            // Amazon created this document at ([`PublishedDocument::created_date_millis`]),
+            // which is what every read of its identity reports. The instants Amazon published
+            // its REVISIONS at are the versions' own, just below.
+            created_date: published.created_date(),
             versions: published
                 .published_versions()
                 .into_iter()

@@ -42,7 +42,7 @@ use crate::kubernetes_api::{dial, ApiAnswer, Kubeconfig};
 use crate::kubernetes_cluster_resources::{
     active_nodegroup, instance, published_cluster, register_nodes,
 };
-use crate::wire::{call, encode_label, Answer};
+use crate::wire::{call, encode_label, read_until, Answer};
 
 /// The namespace Amazon EKS installs these add-ons into, which is where their workloads
 /// are read.
@@ -347,8 +347,16 @@ async fn a_change_to_an_applied_add_on_reconciles_its_workload_in_place() {
             "case {case:?}: a removal that preserves nothing takes the workload with it, got \
              {gone:?}"
         );
-        hold_addon_move(&engine, cluster, row.addon, already_due());
-        let unheld = describe_addon(&router, cluster, row.addon).await;
+        // The removal the delete accepted is owed at an instant the calls above are past,
+        // so the add-on it took off the cluster is reached by LOOKING AGAIN rather than by
+        // holding its due instant.
+        let unheld = read_until(
+            case,
+            "the accepted removal to leave no add-on behind",
+            || describe_addon(&router, cluster, row.addon),
+            |answer| answer.status == 404,
+        )
+        .await;
         assert_eq!(
             unheld.status, 404,
             "case {case:?}: the completed removal leaves no add-on behind, got {unheld:?}"

@@ -35,6 +35,8 @@ use crate::ops::types::{
     FilterCircle, FoodType, Highlight, OpeningHours, PhonemeDetails, Region, StreetComponents,
     SubRegion, TimeZone, ValidationException, ValidationExceptionField,
 };
+mod business_chains;
+pub use business_chains::*;
 mod categories;
 pub use categories::*;
 mod cross_references;
@@ -74,6 +76,10 @@ pub const PLACE_TYPE_SECONDARY_ADDRESS: &str = "SecondaryAddress";
 /// crossing, whose address names the streets that cross there rather than a
 /// street and a number ([`AddressRecord::intersection`]).
 pub const PLACE_TYPE_INTERSECTION: &str = "Intersection";
+/// See [`PLACE_TYPE_POINT_OF_INTEREST`]. The type of a place that IS a street —
+/// the run of it the place data holds, addressed by its name with no address
+/// number of its own.
+pub const PLACE_TYPE_STREET: &str = "Street";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
 pub const PLACE_TYPE_LOCALITY: &str = "Locality";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
@@ -106,14 +112,25 @@ pub const INTENDED_USE_STORAGE: &str = "Storage";
 /// a TIER and never the operation.
 pub const PRICING_BUCKET_CORE: &str = "Core";
 
-/// The tier a type-ahead query is charged in: the suggestion operation is priced
-/// on its own, apart from the catalog-search tier ([`PRICING_BUCKET_CORE`]).
+/// The tier a type-ahead query is charged in: the operations that complete what a
+/// user is typing — the completion operation and the suggestion operation — are
+/// priced together, apart from the catalog-search tier ([`PRICING_BUCKET_CORE`]).
 pub const PRICING_BUCKET_LABEL: &str = "Label";
 
 /// The tier a query that declares `IntendedUse: Storage` is charged in: the
 /// per-operation docs say such requests "will be charged at a higher rate", so
 /// they are a tier of their own rather than the operation's default tier.
 pub const PRICING_BUCKET_STORAGE: &str = "Storage";
+
+/// The tier a query that asks for ADDITIONAL FEATURES is charged in.
+///
+/// `AdditionalFeatures` names "optional additional parameters such as time zone
+/// that can be requested for each result" (`GetPlaceRequest$AdditionalFeatures`):
+/// a request that asks for them is answered with data beyond the core fields, and
+/// recorded behavior is that it is charged in this higher tier rather than in the
+/// tier the same operation's core query falls in ([`PRICING_BUCKET_CORE`],
+/// [`PRICING_BUCKET_LABEL`]).
+pub const PRICING_BUCKET_ADVANCED: &str = "Advanced";
 
 /// `ParsedQueryComponent$QueryComponent` for a span of a FREE-FORM query: the text
 /// was recognized inside `QueryText` rather than supplied under a named
@@ -172,7 +189,7 @@ pub const COMPONENT_GRANULARITY: [(&str, &[&str]); 8] = [
     ("Locality", &[PLACE_TYPE_LOCALITY]),
     ("District", &[PLACE_TYPE_DISTRICT]),
     ("PostalCode", &["PostalCode"]),
-    ("Street", &["Street", PLACE_TYPE_POINT_ADDRESS]),
+    ("Street", &[PLACE_TYPE_STREET, PLACE_TYPE_POINT_ADDRESS]),
     (
         "AddressNumber",
         &[
@@ -218,7 +235,7 @@ pub const PLACE_TYPE_LEVELS: [&[&str]; 11] = [
     &["PostalCode"],
     &["Block"],
     &["SubBlock"],
-    &[PLACE_TYPE_INTERSECTION, "Street"],
+    &[PLACE_TYPE_INTERSECTION, PLACE_TYPE_STREET],
     &[
         PLACE_TYPE_POINT_OF_INTEREST,
         PLACE_TYPE_POINT_ADDRESS,
@@ -258,6 +275,11 @@ pub const FEATURE_SECONDARY_ADDRESSES: &str = "SecondaryAddresses";
 /// See [`FEATURE_ACCESS`]. The feature that asks for the street crossings near a
 /// result ([`NearbyIntersections`]).
 pub const FEATURE_INTERSECTIONS: &str = "Intersections";
+/// See [`FEATURE_ACCESS`]. The value that names the CORE fields a response
+/// carries anyway (`SuggestAdditionalFeature`, `AutocompleteAdditionalFeature`):
+/// it gates no member of its own, so a request that asks for it alone asked for
+/// nothing beyond the core result.
+pub const FEATURE_CORE: &str = "Core";
 
 /// The `AdditionalFeatures` ONE request asked for.
 ///
@@ -291,6 +313,17 @@ impl<'a> RequestedFeatures<'a> {
     /// taken anywhere but here.
     fn wants(&self, feature: &str) -> bool {
         self.asked.iter().any(|asked| asked == feature)
+    }
+
+    /// Did the request ask for anything BEYOND the core result — the question the
+    /// pricing tier is resolved on ([`ComAmazonawsGeoplacesPlacesserviceState::pricing_bucket`])?
+    ///
+    /// Every value of these enums but [`FEATURE_CORE`] names data reported beside
+    /// the core fields, so asking for any of them is asking for an additional
+    /// feature; asking for the core fields alone, which an operation whose enum
+    /// declares that value admits, asks for nothing extra.
+    pub fn beyond_core(&self) -> bool {
+        self.asked.iter().any(|asked| asked != FEATURE_CORE)
     }
 
     /// `Contacts` of `place`, reported only when the request asked for
@@ -371,6 +404,12 @@ pub const REASON_OTHER: &str = "Other";
 /// MODEL's spellings of the members, which is how a message and a `FieldList`
 /// entry name them.
 pub const AREA_GROUP: [&str; 3] = ["BiasPosition", "Filter.BoundingBox", "Filter.Circle"];
+
+/// The model's path to the filter member "a list of countries that all results
+/// must be in" arrives on, spelled as the model spells it — which is how a refusal
+/// names it. Every filter shape that declares the member nests it the same way, so
+/// one path names it whichever operation was asked.
+pub const INCLUDE_COUNTRIES_MEMBER: &str = "Filter.IncludeCountries";
 
 /// The inclusive maximum of the modeled `DistanceMeters` range used by the result
 /// items' `Distance` member (`range 0..4294967295`).
@@ -770,13 +809,13 @@ pub fn is_wgs84(position: [f64; 2]) -> bool {
 
 /// The refusal a caller-supplied coordinate member earns: a list of the wrong
 /// length broke the member's modeled `@length`, and a list of the right length
-/// broke the coordinate contract itself, so the message states the rule the value
-/// actually broke.
-fn coordinate_exception(member: &str, length: usize, required: usize) -> ValidationException {
-    let message = if length == required {
-        must_be_wgs84(member)
-    } else {
-        must_be_length(member, length, required)
+/// broke the range one of its coordinates had to be in, so the message states the
+/// rule the value actually broke — and, for a coordinate out of range, the element
+/// that broke it.
+fn coordinate_exception(member: &str, values: &[f64], required: usize) -> ValidationException {
+    let message = match coordinate_out_of_range(values).filter(|_| values.len() == required) {
+        Some(index) => must_be_between(member, index, axis_range(index)),
+        None => must_be_length(member, values.len(), required),
     };
     validation_exception(REASON_FIELD_VALIDATION_FAILED, member, message)
 }
@@ -789,7 +828,7 @@ fn coordinate_exception(member: &str, length: usize, required: usize) -> Validat
 /// position goes through here, so one contract — [`position`]'s — answers a
 /// `QueryPosition`, a `BiasPosition` and a filter circle's centre alike.
 pub fn check_position(member: &str, values: &[f64]) -> Result<[f64; 2], ValidationException> {
-    position(values).ok_or_else(|| coordinate_exception(member, values.len(), 2))
+    position(values).ok_or_else(|| coordinate_exception(member, values, 2))
 }
 
 /// As [`check_position`] for a `BoundingBox` member: the `[west, south, east,
@@ -797,7 +836,7 @@ pub fn check_position(member: &str, values: &[f64]) -> Result<[f64; 2], Validati
 /// coordinate contract (see [`bounding_box`]), or the `ValidationException` the
 /// request is refused with.
 pub fn check_bounding_box(member: &str, values: &[f64]) -> Result<[f64; 4], ValidationException> {
-    bounding_box(values).ok_or_else(|| coordinate_exception(member, values.len(), 4))
+    bounding_box(values).ok_or_else(|| coordinate_exception(member, values, 4))
 }
 
 // ---------------------------------------------------------------------------
@@ -1433,7 +1472,28 @@ pub struct Scored {
     ///
     /// [`order_by_relevance`]: ComAmazonawsGeoplacesPlacesserviceState::order_by_relevance
     pub name_score: f64,
+    /// How much of the place's OWN NAME the query named, as
+    /// [`PlaceRecord::names_named_share`] measures it: the share of the NAME,
+    /// where [`Self::name_score`] is the share of the QUERY. It is NOT a reported
+    /// `MatchScore` — it ranks the place the query NAMED ahead of the place that
+    /// merely sits in an area the query named (see [`order_by_relevance`]).
+    ///
+    /// [`order_by_relevance`]: ComAmazonawsGeoplacesPlacesserviceState::order_by_relevance
+    pub named_share: f64,
     pub distance: i64,
+}
+
+impl Scored {
+    /// Did the query name one of this place's names IN FULL — every word of it,
+    /// each word whole ([`Scored::named_share`])? That is what tells the place a
+    /// query NAMES from a place whose name it names a fragment of, and it is the
+    /// line [`order_by_relevance`] ranks above proximity.
+    ///
+    /// [`order_by_relevance`]: ComAmazonawsGeoplacesPlacesserviceState::order_by_relevance
+    #[must_use]
+    pub fn names_the_whole_name(&self) -> bool {
+        self.named_share >= 1.0
+    }
 }
 
 /// One query TERM a free-form query names: a category or a business chain the
@@ -1451,6 +1511,12 @@ pub struct QueryTerm {
     /// [`PlaceRecord::text_score`] scores a record. Never reported — it only
     /// ranks two terms the query named.
     pub score: f64,
+    /// How much of the TERM's own name the query named, as [`named_share`]
+    /// measures it — the same measure [`Scored::name_score`] carries for a place.
+    /// Never reported: it ranks a term the caller typed most of ahead of a longer
+    /// one that merely contains the word, and ranks the term against the place
+    /// suggestions it is reported beside.
+    pub named_share: f64,
 }
 
 /// One refinement of a query: the span of the caller's text that names a word
@@ -2524,15 +2590,16 @@ impl PlaceRecord {
         if self.business_chains.is_empty() {
             return None;
         }
-        // The `Id` is the chain identifier AS STORED. Case-folding it would hand
-        // out an id that no longer compares equal to the one the catalog holds,
-        // and chain filtering compares ids as strings.
+        // The `Name` is the chain's name AS STORED — case-folding it would hand
+        // out a name the catalog does not spell — and the `Id` is the identifier
+        // derived from it ([`business_chain_id`]), the one both a reported chain
+        // and a chain filter are written in.
         Some(
             self.business_chains
                 .iter()
                 .map(|name| BusinessChain {
                     name: Some(name.clone()),
-                    id: Some(name.clone()),
+                    id: Some(business_chain_id(name)),
                 })
                 .collect(),
         )
@@ -2670,6 +2737,21 @@ impl PlaceRecord {
             })
             .sum();
         matched / query_tokens.len() as f64
+    }
+
+    /// The share of this place's OWN NAME the query named: the most any one of
+    /// the names it is known by ([`PlaceRecord::names`]) was named, as
+    /// [`named_share`] measures it.
+    ///
+    /// Unlike [`PlaceRecord::name_score`], which is the share of the QUERY the
+    /// names accounted for, this is the share of the NAME — so a query naming one
+    /// word of a three-word name names a third of it however short the query is.
+    /// It is what compares a place against the query TERMS suggested beside it,
+    /// whose own names are measured the same way.
+    pub fn names_named_share(&self, query_tokens: &[String]) -> f64 {
+        self.names()
+            .map(|name| named_share(name, query_tokens))
+            .fold(0.0_f64, f64::max)
     }
 
     /// How well a structured query matches this record, or `None` when any supplied
@@ -2836,16 +2918,17 @@ impl PlaceRecord {
         })
     }
 
-    /// Does this place belong to one of the named business chains (by id or by
-    /// name)? A chain is reported with its stored identifier as both `Name` and
-    /// `Id` ([`PlaceRecord::business_chains_modeled`]), so the one comparison
-    /// accepts either reported form.
-    pub fn has_business_chain(&self, chains: &[String]) -> bool {
-        chains.iter().any(|wanted| {
-            self.business_chains
-                .iter()
-                .any(|chain| wanted.eq_ignore_ascii_case(chain))
-        })
+    /// Does this place carry one of the named terms as a CATEGORY term — a
+    /// category of what the place IS, or a food type of what it serves?
+    ///
+    /// "Category queries will search for places which have an entry matching the
+    /// given category" (`SuggestQueryResult$QueryType`), and the entries that say
+    /// what a place is to a caller searching by category are both the
+    /// `Categories` it carries and the `FoodTypes` it offers — "the localized
+    /// name of a food type" names a kind of place to search for the same way a
+    /// category name does, and `QueryType` enumerates no third kind of term.
+    pub fn has_category_term(&self, terms: &[String]) -> bool {
+        self.has_category(terms) || self.has_food_type(terms)
     }
 
     /// Is this place's position inside `[west, south, east, north]`?
@@ -3128,12 +3211,12 @@ pub fn must_not_be_greater_than(member: &str, maximum: &str) -> String {
 /// A value shorter than a `@length` minimum. Worded as a LENGTH rather than in
 /// characters or entries, because `@length` applies to both a string and a list.
 pub fn must_be_at_least_long(member: &str, minimum: i64) -> String {
-    member_rule(member, &format!("must have a length of at least {minimum}"))
+    member_rule(member, &format!("must have length at least {minimum}"))
 }
 
 /// A value longer than a `@length` maximum.
 pub fn must_be_at_most_long(member: &str, maximum: i64) -> String {
-    member_rule(member, &format!("must have a length of at most {maximum}"))
+    member_rule(member, &format!("must have length at most {maximum}"))
 }
 
 /// A value whose `@length` pins one exact size (`Position` is `len 2..2`), worded
@@ -3147,22 +3230,56 @@ pub fn must_be_length(member: &str, length: usize, required: usize) -> String {
     }
 }
 
-/// A coordinate outside the World Geodetic System (WGS 84) range every
-/// coordinate the model carries is documented in, or a non-finite one. The rule
-/// is worded as the RANGE the value had to be in, because that — and not the
-/// length of the list it was written as — is what such a value breaks.
-pub fn must_be_wgs84(member: &str) -> String {
+/// A coordinate outside the range the axis it carries is documented in, named by
+/// its POSITION in the list it arrived as.
+///
+/// Every coordinate this model carries is documented "in World Geodetic System
+/// (WGS 84) format" as `[longitude, latitude]`, so each element of a coordinate
+/// list has a range of its own — a longitude's meridians, a latitude's poles — and
+/// it is ONE element that leaves it. The rule is therefore stated about that
+/// element and the two degrees bounding it, rather than about the list: the list
+/// is the right length and says where, and the caller has one number to correct.
+pub fn must_be_between(member: &str, index: usize, range: &std::ops::RangeInclusive<f64>) -> String {
     member_rule(
-        member,
+        &format!("{member}[{index}]"),
         &format!(
-            "must be in World Geodetic System (WGS 84) format: longitude within \
-             [{}, {}] and latitude within [{}, {}]",
-            LONGITUDE_RANGE.start(),
-            LONGITUDE_RANGE.end(),
-            LATITUDE_RANGE.start(),
-            LATITUDE_RANGE.end(),
+            "must be between {} and {}.",
+            degrees(*range.start()),
+            degrees(*range.end())
         ),
     )
+}
+
+/// A degree bound as a message states it: a whole number without a fractional
+/// part, because the bounds this service states are whole degrees.
+fn degrees(bound: f64) -> String {
+    if bound.fract() == 0.0 {
+        format!("{}", bound as i64)
+    } else {
+        format!("{bound}")
+    }
+}
+
+/// The range the element at `index` of a coordinate list has to be in: a
+/// `Position` is `[longitude, latitude]` and a `BoundingBox` is two such corners
+/// written as one list, so an even position carries a longitude and an odd one a
+/// latitude.
+pub fn axis_range(index: usize) -> &'static std::ops::RangeInclusive<f64> {
+    if index.is_multiple_of(2) {
+        &LONGITUDE_RANGE
+    } else {
+        &LATITUDE_RANGE
+    }
+}
+
+/// The position of the first element of a coordinate list outside the range its
+/// axis is documented in — a non-finite one included, which is in no range.
+pub fn coordinate_out_of_range(values: &[f64]) -> Option<usize> {
+    values
+        .iter()
+        .enumerate()
+        .find(|(index, value)| !axis_range(*index).contains(*value))
+        .map(|(index, _)| index)
 }
 
 /// An opaque identifier this service never issued, so it names nothing.
@@ -3173,6 +3290,32 @@ pub fn must_be_valid_id(member: &str) -> String {
 /// A cursor this service cannot resume from.
 pub fn must_be_valid_token(member: &str) -> String {
     member_rule(member, "must be a valid token.")
+}
+
+/// The refusal an opaque handle this service never issued earns.
+///
+/// A value that breaks the contract of the MEMBER it arrived on is a field-level
+/// failure, whatever the shape of the contract — a declared bound, an enumerated
+/// value, or the one here, a handle whose spelling this service cannot read back —
+/// so it carries [`REASON_FIELD_VALIDATION_FAILED`] and names that member.
+/// [`REASON_CANNOT_PARSE`] states something else: a REQUEST the service could not
+/// read at all, which names no member to point at.
+pub fn invalid_id_exception(member: &str) -> ValidationException {
+    validation_exception(
+        REASON_FIELD_VALIDATION_FAILED,
+        member,
+        must_be_valid_id(member),
+    )
+}
+
+/// [`invalid_id_exception`] for a cursor member: the same field-level reason, worded
+/// as the token rule.
+pub fn invalid_token_exception(member: &str) -> ValidationException {
+    validation_exception(
+        REASON_FIELD_VALIDATION_FAILED,
+        member,
+        must_be_valid_token(member),
+    )
 }
 
 /// A `@required` member the request left out. An absent required member is
@@ -3405,6 +3548,64 @@ pub fn violation_message(
         // generic constraint-validator sentence.
         _ => member_rule(&member, "must satisfy the constraints the model declares"),
     }
+}
+
+/// The violations a refusal REPORTS, out of every one the constraint walk
+/// recorded: the walk's own order, with the rules this service does not evaluate
+/// on the value at fault left out.
+///
+/// A collection's `@length` bounds how many entries it may carry and its
+/// `@uniqueItems` whether two of them may be equal. A collection outside its
+/// length bound is refused on that bound ALONE: its size is already not one the
+/// member admits, so the entries it holds are not examined for equality, and the
+/// refusal states the one rule the request broke rather than a second rule about
+/// a list the service never read that far. Both halves of the refusal — the
+/// `FieldList` entries and the stated `Message` — are built from what this
+/// returns, so they cannot disagree about which rules were broken.
+///
+/// Every other violation is kept, including two broken by the SAME element: an
+/// element outside both a `@length` and a `@pattern` broke two rules of its own,
+/// and a caller fixing its request needs each of them named.
+pub fn reported_violations(
+    violations: &[::smithy_server_runtime::Violation],
+) -> Vec<&::smithy_server_runtime::Violation> {
+    use ::smithy_server_runtime::ViolationKind;
+
+    let outside_its_length = |path: &str| {
+        violations.iter().any(|violation| {
+            violation.path == path
+                && matches!(
+                    violation.kind,
+                    ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+                )
+        })
+    };
+    violations
+        .iter()
+        .filter(|violation| match violation.kind {
+            ViolationKind::UniqueItems => !outside_its_length(&violation.path),
+            _ => true,
+        })
+        .collect()
+}
+
+/// The rule a refusal's top-level `Message` STATES, out of every violation the
+/// constraint walk recorded: the FIRST one.
+///
+/// A request can break several rules at once — two members outside their bounds, or
+/// one value outside both its length bound and its pattern — and each of them is
+/// reported as its own `FieldList` entry, which is the machine-readable half of the
+/// refusal. The prose half states ONE of them, the rule the service refused on
+/// first: it is a sentence about a rule, so a second sentence appended to it would
+/// make the `Message` a list and leave it disagreeing with the entry a caller reads
+/// it beside.
+pub fn stated_message(
+    violations: &[&::smithy_server_runtime::Violation],
+    enumeration: impl Fn(&::smithy_server_runtime::Violation) -> Option<&'static str>,
+) -> Option<String> {
+    violations
+        .first()
+        .map(|violation| violation_message(violation, enumeration(violation)))
 }
 
 /// The `ValidationExceptionReason` one violation is reported under.
@@ -3814,13 +4015,8 @@ pub fn resume_offset(
 ) -> Result<usize, ValidationException> {
     match token {
         None => Ok(0),
-        Some(token) => decode_page_token(token, operation, fingerprint).ok_or_else(|| {
-            validation_exception(
-                REASON_CANNOT_PARSE,
-                "NextToken",
-                must_be_valid_token("NextToken"),
-            )
-        }),
+        Some(token) => decode_page_token(token, operation, fingerprint)
+            .ok_or_else(|| invalid_token_exception("NextToken")),
     }
 }
 
@@ -3912,30 +4108,43 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
         Some((place, handle.political_view.as_deref()))
     }
 
-    /// The `PricingBucket` for one call: the tier THIS operation's requests are
-    /// charged in, as [`PRICED_OPERATIONS`] records it.
+    /// The `PricingBucket` for one call: the tier THIS request is charged in.
     ///
     /// The bucket is a pricing TIER, not the operation that served the request,
-    /// but the tier is resolved PER OPERATION: operations priced alike share a
-    /// tier token while an operation priced on its own carries its own, so the
-    /// header a client reads differs between operations exactly where their
-    /// pricing does. A request that declares `IntendedUse: Storage` falls in the
-    /// storage tier instead, because the model documents such requests as
-    /// "charged at a higher rate".
-    pub fn pricing_bucket(&self, operation: &str, intended_use: Option<&str>) -> String {
+    /// and the tier follows WHAT the request asked for before it follows which
+    /// operation answered it:
+    ///
+    /// * a request that declares `IntendedUse: Storage` falls in the storage tier,
+    ///   because the model documents such requests as "charged at a higher rate";
+    /// * a request that asks for `AdditionalFeatures` beyond the core result is
+    ///   answered with data beside the core fields, so it falls in the feature
+    ///   tier ([`PRICING_BUCKET_ADVANCED`]) whichever operation served it;
+    /// * every other request falls in its operation's own tier, as
+    ///   [`PRICED_OPERATIONS`] records it: operations priced alike share a tier
+    ///   token while an operation priced on its own carries its own, so the header
+    ///   a client reads differs between operations exactly where their pricing
+    ///   does.
+    pub fn pricing_bucket(
+        &self,
+        operation: &str,
+        intended_use: Option<&str>,
+        features: RequestedFeatures<'_>,
+    ) -> String {
         let storage = intended_use.is_some_and(|value| value == INTENDED_USE_STORAGE);
-        let key = if storage {
-            format!("{operation}/{INTENDED_USE_STORAGE}")
-        } else {
-            operation.to_string()
-        };
-        self.pricing_buckets.get(&key).cloned().unwrap_or_else(|| {
-            if storage {
-                PRICING_BUCKET_STORAGE.to_string()
-            } else {
-                PRICING_BUCKET_CORE.to_string()
-            }
-        })
+        if storage {
+            return self
+                .pricing_buckets
+                .get(&format!("{operation}/{INTENDED_USE_STORAGE}"))
+                .cloned()
+                .unwrap_or_else(|| PRICING_BUCKET_STORAGE.to_string());
+        }
+        if features.beyond_core() {
+            return PRICING_BUCKET_ADVANCED.to_string();
+        }
+        self.pricing_buckets
+            .get(operation)
+            .cloned()
+            .unwrap_or_else(|| PRICING_BUCKET_CORE.to_string())
     }
 
     /// Every record a free-form query matches, in no particular order.
@@ -3960,13 +4169,14 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// the term names, or the business the term names — and not the places whose
     /// indexed text happens to spell the term's words. It is the same membership
     /// every other operation of this service tests
-    /// ([`PlaceRecord::has_category`], [`PlaceRecord::has_business_chain`]), the
-    /// one a request names by `IncludeCategories` or `IncludeBusinessChains`.
+    /// ([`PlaceRecord::has_category_term`], [`PlaceRecord::has_business_chain`]),
+    /// the one a request names by `IncludeCategories`, `IncludeFoodTypes` or
+    /// `IncludeBusinessChains`.
     ///
     /// Membership either holds or it does not, so every selected record answers
     /// the query in full and they are ranked by what [`order_by_relevance`] ranks
-    /// equally matching records by: proximity first, then how much of the term the
-    /// record's own name named.
+    /// equally matching records by: how much of the term the record's own name
+    /// named, then proximity.
     ///
     /// [`order_by_relevance`]: ComAmazonawsGeoplacesPlacesserviceState::order_by_relevance
     pub fn suggested_candidates(&self, query: &SuggestedQuery) -> Vec<Scored> {
@@ -3974,7 +4184,7 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
         // The kind decides the membership ONCE, for the whole catalog walk: a kind
         // `decode_query_id` admits no id for selects no place at all.
         let carries: fn(&PlaceRecord, &[String]) -> bool = match query.query_type.as_str() {
-            QUERY_TYPE_CATEGORY => PlaceRecord::has_category,
+            QUERY_TYPE_CATEGORY => PlaceRecord::has_category_term,
             QUERY_TYPE_BUSINESS_CHAIN => PlaceRecord::has_business_chain,
             _ => return Vec::new(),
         };
@@ -3987,6 +4197,7 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                 index,
                 score: 1.0,
                 name_score: place.name_score(&tokens),
+                named_share: place.names_named_share(&tokens),
                 distance: 0,
             })
             .collect()
@@ -4008,6 +4219,7 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                     index,
                     score,
                     name_score: place.name_score(&tokens),
+                    named_share: place.names_named_share(&tokens),
                     distance: 0,
                 })
             })
@@ -4032,6 +4244,7 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                         index,
                         score,
                         name_score: 0.0,
+                        named_share: 0.0,
                         distance: 0,
                     })
             })
@@ -4049,6 +4262,7 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                 index,
                 score: 1.0,
                 name_score: 0.0,
+                named_share: 0.0,
                 distance: distance_metres(position, place.position),
             })
             .filter(|candidate| radius.is_none_or(|radius| candidate.distance <= radius))
@@ -4120,6 +4334,7 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                             index,
                             score: 1.0,
                             name_score: 0.0,
+                            named_share: 0.0,
                             distance: reported,
                         },
                         granularity_rank(&place.place_type),
@@ -4154,23 +4369,58 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     }
 
     /// Order candidates by relevance: the share of the query each one answered
-    /// first, then nearest first, then the one the query NAMED ahead of the one
-    /// that merely sits in an area the query named, then by title and `PlaceId`.
+    /// first, then the AREA the query named ahead of the results standing inside
+    /// it, then nearest first, then the one the query NAMED ahead of the one that
+    /// merely sits in an area the query named, then by title and `PlaceId`.
     ///
-    /// The name is a tie-break BELOW distance, not above it: a request that supplies
-    /// a reference position asked for the places around it, so proximity decides
-    /// between equally matching results, and the name only decides between results
-    /// that are also equally near (every result of a request with no reference
-    /// position is at the modeled default distance of 0, so there the name decides).
+    /// A free-form query names a PLACE. When one of the results is a place whose
+    /// own name the query accounted for completely
+    /// ([`Scored::names_the_whole_name`]) and whose extent encloses the other
+    /// results it matched, that place is what the caller asked for and the rest
+    /// merely stand inside it: a query naming a city answers with the city, then
+    /// with the places in it, rather than with the nearest business whose own name
+    /// the query named a fragment of. A result that encloses none of the others —
+    /// a business, an address, an area somewhere else that shares the name — is
+    /// not promoted, so the ranking is unchanged for every query that names no
+    /// such area.
+    ///
+    /// Below that line proximity decides, which is what a reference position is
+    /// for, and the share of the query a result's own names accounted for decides
+    /// between results that are also equally near (every result of a request with
+    /// no reference position is at the modeled default distance of 0, so there
+    /// that share decides).
     pub fn order_by_relevance(&self, candidates: &mut [Scored]) {
-        candidates.sort_by(|left, right| {
+        // Which candidates ENCLOSE another matched place, counted only for the
+        // candidates the query named in full — the places that can be the area the
+        // query asked for. The walk is bounded by the candidates, which the catalog
+        // bounds.
+        let encloses: Vec<bool> = candidates
+            .iter()
+            .map(|candidate| {
+                if !candidate.names_the_whole_name() {
+                    return false;
+                }
+                let place = &self.places[candidate.index];
+                candidates.iter().any(|other| {
+                    other.index != candidate.index
+                        && place.covers(self.places[other.index].position)
+                })
+            })
+            .collect();
+        let mut ranked: Vec<(bool, Scored)> =
+            encloses.into_iter().zip(candidates.iter().copied()).collect();
+        ranked.sort_by(|(left_encloses, left), (right_encloses, right)| {
             right
                 .score
                 .total_cmp(&left.score)
+                .then(right_encloses.cmp(left_encloses))
                 .then(left.distance.cmp(&right.distance))
                 .then(right.name_score.total_cmp(&left.name_score))
                 .then_with(|| self.tie_break(left, right))
         });
+        for (slot, (_, ranked)) in candidates.iter_mut().zip(ranked) {
+            *slot = ranked;
+        }
     }
 
     fn tie_break(&self, left: &Scored, right: &Scored) -> std::cmp::Ordering {
@@ -4257,6 +4507,7 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                         index: candidate.index,
                         score: (candidate.score + other.score) / 2.0,
                         name_score: candidate.name_score.max(other.name_score),
+                        named_share: candidate.named_share.max(other.named_share),
                         distance: candidate.distance,
                     })
             })
@@ -4283,10 +4534,10 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// every one of the service's modeled operations declares the member as
 /// `@required`, and the tier a request is charged in is a property of the
 /// operation that served it. The catalog-search operations share
-/// [`PRICING_BUCKET_CORE`]; the type-ahead suggestion operation is priced on its
-/// own ([`PRICING_BUCKET_LABEL`]).
+/// [`PRICING_BUCKET_CORE`]; the type-ahead operations, which complete what a user
+/// is typing rather than search the catalog, share [`PRICING_BUCKET_LABEL`].
 const PRICED_OPERATIONS: [(&str, &str); 7] = [
-    ("Autocomplete", PRICING_BUCKET_CORE),
+    ("Autocomplete", PRICING_BUCKET_LABEL),
     ("Geocode", PRICING_BUCKET_CORE),
     ("GetPlace", PRICING_BUCKET_CORE),
     ("ReverseGeocode", PRICING_BUCKET_CORE),

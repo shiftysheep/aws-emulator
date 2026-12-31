@@ -729,7 +729,7 @@ fn sign_in_page(
 /// (RFC 6749 §4.1.2.1) — and then every other refusal of the request, which goes BACK to that
 /// callback as an `error` beside the request's `state`.
 fn judged(
-    state: &State,
+    state: &mut State,
     base: &str,
     user_pool_id: &str,
     parameters: &Stated,
@@ -737,6 +737,14 @@ fn judged(
     let Some(client_id) = super::oauth2::field(parameters, CLIENT_ID_PARAMETER) else {
         return Err(Box::new(to_error_page(base, INVALID_REQUEST_ERROR, None)));
     };
+    // A client that identifies itself with an HTTPS URL as its client id presents a client ID
+    // METADATA DOCUMENT URL here, which this pool RECEIVES for every CIMD policy of its own
+    // holding a pattern the URL matches
+    // ([`crate::state::UserPool::receive_client_metadata_url`], which records the URL and
+    // nothing else and ignores every value that is no such URL — every app client id among
+    // them). What a pool received is what `ListClientMetadataURLs` reports; whether the
+    // request is then served is decided below, by the app client it names, exactly as before.
+    state.receive_client_metadata_url(user_pool_id, client_id);
     // The app client has to be one of THIS pool's: a client of another pool of the same
     // emulator names no app client of the authorization server this request addressed.
     let Some(client) = state

@@ -45,7 +45,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_wickr_wickradminapi::state::DEFAULT_SECURITY_GROUP_ID;
 use smithy_server_runtime::MultiServiceRouter;
+
+/// The security group a network is seeded with, which is the one every user created below
+/// is assigned to. Named once here, so every case names the group the network really holds.
+const SEEDED_GROUP: &str = DEFAULT_SECURITY_GROUP_ID;
 
 /// A fresh emulator holding only this service, over its own engine, so one test's
 /// networks are invisible to another's.
@@ -164,6 +169,20 @@ type SettingsCase = (
     Vec<(&'static str, &'static str, &'static str)>,
 );
 
+/// A setting value in one canonical form, so two spellings of one JSON document compare
+/// equal: a value that parses as a JSON object is re-serialized, and every other value
+/// (a boolean's 'true', a number's digits, plain text) is left exactly as it is.
+///
+/// `Setting$value` is "the current value of the setting as a string", so a setting whose
+/// value is a structure carries that structure as JSON; the ORDER its members are written in
+/// is the codec's and no part of the setting.
+fn canonical(value: &str) -> String {
+    match ::serde_json::from_str::<Value>(value) {
+        Ok(parsed) if parsed.is_object() => parsed.to_string(),
+        _ => value.to_string(),
+    }
+}
+
 /// The `settings` of a network-settings response as `optionName -> (value, type)`.
 ///
 /// Every member of `Setting` is `@required`, so a missing one fails the case; and
@@ -180,12 +199,19 @@ fn settings_map(case: &str, body: &Value) -> BTreeMap<String, (String, String)> 
                 .to_string()
         };
         let option_name = member("optionName");
-        let value = member("value");
+        let value = canonical(&member("value"));
         let kind = member("type");
         if kind == "boolean" {
             assert!(
                 value == "true" || value == "false",
                 "case {case:?}: a boolean setting must report 'true' or 'false', \
+                 got {option_name}={value:?}"
+            );
+        }
+        if kind == "int" {
+            assert!(
+                value.parse::<i64>().is_ok(),
+                "case {case:?}: an int setting must report a whole number, \
                  got {option_name}={value:?}"
             );
         }
@@ -303,7 +329,7 @@ async fn the_network_and_user_lifecycle_round_trips_through_stored_state() {
         "users": [{
             "username": "alice@example.com",
             "firstName": "Alice",
-            "securityGroupIds": ["0"],
+            "securityGroupIds": [SEEDED_GROUP],
         }],
     });
     let (status, batch) = call(
@@ -336,7 +362,7 @@ async fn the_network_and_user_lifecycle_round_trips_through_stored_state() {
     for (member, expected) in [
         ("username", json!("alice@example.com")),
         ("firstName", json!("Alice")),
-        ("securityGroups", json!(["0"])),
+        ("securityGroups", json!([SEEDED_GROUP])),
         ("isAdmin", json!(false)),
         ("suspended", json!(false)),
         ("status", json!(1)),
@@ -710,10 +736,22 @@ async fn create_network_accepts_exactly_the_modelled_access_levels() {
             "case {off_catalog:?}: a value outside AccessLevel must be refused, got \
              {status} with {body}"
         );
+        // `accessLevel` travels in the request BODY, so a value outside its enum is a
+        // body this API will not read: the layer in front of the service turns it down
+        // (see `request_body_door`), rather than the service refusing the member itself.
+        assert_eq!(
+            status, 400,
+            "case {off_catalog:?}: expected the body layer's status 400, got {status} with {body}"
+        );
         assert_eq!(
             error_code(&body),
-            "ValidationError",
-            "case {off_catalog:?}: expected this service's ValidationError code, got {body}"
+            "BadRequestException",
+            "case {off_catalog:?}: expected the body layer's error code, got {body}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some("Invalid request body"),
+            "case {off_catalog:?}: expected the body layer's fixed sentence, got {body}"
         );
     }
 }
@@ -774,13 +812,13 @@ async fn batch_create_user_decides_each_item_on_its_own() {
         &format!("/networks/{network_id}/users"),
         Some(json!({
             "users": [
-                { "username": "ok-1@example.com", "securityGroupIds": ["0"] },
+                { "username": "ok-1@example.com", "securityGroupIds": [SEEDED_GROUP] },
                 { "username": "no-group@example.com", "securityGroupIds": [] },
-                { "username": "two-groups@example.com", "securityGroupIds": ["0", "0"] },
+                { "username": "two-groups@example.com", "securityGroupIds": [SEEDED_GROUP, SEEDED_GROUP] },
                 { "username": "unknown-group@example.com", "securityGroupIds": ["77"] },
                 { "username": "ok-2@example.com", "firstName": "Bo", "lastName": "Li",
-                  "securityGroupIds": ["0"] },
-                { "username": "ok-1@example.com", "securityGroupIds": ["0"] },
+                  "securityGroupIds": [SEEDED_GROUP] },
+                { "username": "ok-1@example.com", "securityGroupIds": [SEEDED_GROUP] },
             ],
         })),
     )
@@ -875,11 +913,11 @@ async fn list_users_applies_every_filter_to_stored_state() {
         Some(json!({
             "users": [
                 { "username": "ann@example.com", "firstName": "Ann", "lastName": "Ng",
-                  "securityGroupIds": ["0"] },
+                  "securityGroupIds": [SEEDED_GROUP] },
                 { "username": "bob@example.com", "firstName": "Bob", "lastName": "Ng",
-                  "securityGroupIds": ["0"] },
+                  "securityGroupIds": [SEEDED_GROUP] },
                 { "username": "cat@example.com", "firstName": "Cat", "lastName": "Oz",
-                  "securityGroupIds": ["0"] },
+                  "securityGroupIds": [SEEDED_GROUP] },
             ],
         })),
     )
@@ -891,21 +929,24 @@ async fn list_users_applies_every_filter_to_stored_state() {
 
     // Each row is one filter over the same stored set: the query, and the usernames
     // it must select.
-    let cases: &[(&str, &[&str])] = &[
-        ("", &["ann@example.com", "bob@example.com", "cat@example.com"]),
-        ("?username=bob@example.com", &["bob@example.com"]),
-        ("?username=nobody@example.com", &[]),
-        ("?firstName=Cat", &["cat@example.com"]),
-        ("?lastName=Ng", &["ann@example.com", "bob@example.com"]),
-        ("?status=1", &["ann@example.com", "bob@example.com", "cat@example.com"]),
-        ("?status=2", &[]),
-        ("?groupId=0", &["ann@example.com", "bob@example.com", "cat@example.com"]),
-        ("?groupId=77", &[]),
-        ("?lastName=Ng&firstName=Ann", &["ann@example.com"]),
-        ("?lastName=Ng&firstName=Cat", &[]),
+    let cases: Vec<(String, &[&str])> = vec![
+        ("".to_string(), &["ann@example.com", "bob@example.com", "cat@example.com"]),
+        ("?username=bob@example.com".to_string(), &["bob@example.com"]),
+        ("?username=nobody@example.com".to_string(), &[]),
+        ("?firstName=Cat".to_string(), &["cat@example.com"]),
+        ("?lastName=Ng".to_string(), &["ann@example.com", "bob@example.com"]),
+        ("?status=1".to_string(), &["ann@example.com", "bob@example.com", "cat@example.com"]),
+        ("?status=2".to_string(), &[]),
+        (
+            format!("?groupId={SEEDED_GROUP}"),
+            &["ann@example.com", "bob@example.com", "cat@example.com"],
+        ),
+        ("?groupId=77".to_string(), &[]),
+        ("?lastName=Ng&firstName=Ann".to_string(), &["ann@example.com"]),
+        ("?lastName=Ng&firstName=Cat".to_string(), &[]),
     ];
 
-    for (query, expected) in cases {
+    for (query, expected) in &cases {
         let (status, body) = call(
             &router,
             "GET",
@@ -948,7 +989,7 @@ async fn a_listing_pages_through_every_item_exactly_once() {
             Some(json!({
                 "users": [{
                     "username": format!("user-{index}@example.com"),
-                    "securityGroupIds": ["0"],
+                    "securityGroupIds": [SEEDED_GROUP],
                 }],
             })),
         )
@@ -1131,7 +1172,7 @@ async fn users_sort_by_the_requested_member_and_by_id_numerically() {
             Some(json!({
                 "users": [{
                     "username": format!("user-{index:02}@example.com"),
-                    "securityGroupIds": ["0"],
+                    "securityGroupIds": [SEEDED_GROUP],
                 }],
             })),
         )
@@ -1223,7 +1264,7 @@ async fn an_unknown_but_well_formed_network_id_is_not_found() {
         &router,
         "POST",
         "/networks/99999999/users",
-        Some(json!({ "users": [{ "username": "a@example.com", "securityGroupIds": ["0"] }] })),
+        Some(json!({ "users": [{ "username": "a@example.com", "securityGroupIds": [SEEDED_GROUP] }] })),
     )
     .await;
     assert_eq!(
@@ -1256,7 +1297,7 @@ async fn caller_driven_work_is_bounded_by_the_server() {
             .map(|index| {
                 json!({
                     "username": format!("b{size}-{index}@example.com"),
-                    "securityGroupIds": ["0"],
+                    "securityGroupIds": [SEEDED_GROUP],
                 })
             })
             .collect();
@@ -1355,13 +1396,22 @@ async fn network_settings_merge_member_by_member_and_read_back_as_stored() {
     let uri = format!("/networks/{network_id}/settings");
 
     // What a network carries before anything is set on it: client metrics are on
-    // for a new network, and every other setting belongs to a feature nothing has
-    // configured yet, so the network has no value to report for it.
-    let mut expected: BTreeMap<String, (String, String)> =
-        [("enableClientMetrics", "true", "boolean")]
-            .into_iter()
-            .map(|(name, value, kind)| (name.to_string(), (value.to_string(), kind.to_string())))
-            .collect();
+    // for a new network and read receipts are at the first mode the model's `Status`
+    // enum declares, reported as that mode's NUMBER; every other setting belongs to
+    // a feature nothing has configured yet, so the network has no value to report
+    // for it.
+    let mut expected: BTreeMap<String, (String, String)> = [
+        ("enableClientMetrics", "true", "boolean"),
+        ("readReceiptConfig.status", "0", "int"),
+    ]
+    .into_iter()
+    .map(|(name, value, kind)| {
+        (
+            name.to_string(),
+            (canonical(value), kind.to_string()),
+        )
+    })
+    .collect();
 
     let (status, fresh) = call(&router, "GET", &uri, None).await;
     assert_eq!(
@@ -1406,7 +1456,7 @@ async fn network_settings_merge_member_by_member_and_read_back_as_stored() {
         (
             "a nested read-receipt mode",
             json!({ "readReceiptConfig": { "status": "FORCE_ENABLED" } }),
-            vec![("readReceiptConfig.status", "FORCE_ENABLED", "string")],
+            vec![("readReceiptConfig.status", "2", "int")],
         ),
         (
             "trusted data format on",
@@ -1422,28 +1472,36 @@ async fn network_settings_merge_member_by_member_and_read_back_as_stored() {
                     "content": "**Read this first**",
                 }
             }),
-            vec![
-                ("consentPopup.enabled", "true", "boolean"),
-                ("consentPopup.header", "Terms of use", "string"),
-                ("consentPopup.content", "**Read this first**", "string"),
-                // The popup names no close-button label, and
-                // `ConsentPopupConfig$closeButtonLabel` "defaults to
-                // \"Acknowledge\" if not provided".
-                ("consentPopup.closeButtonLabel", "Acknowledge", "string"),
-            ],
+            // ONE setting named by the member that carries the popup, whose value is
+            // the popup document. The popup names no close-button label, and
+            // `ConsentPopupConfig$closeButtonLabel` "defaults to \"Acknowledge\" if
+            // not provided".
+            vec![(
+                "consentPopup",
+                r#"{"enabled":true,"header":"Terms of use","content":"**Read this first**",
+                   "closeButtonLabel":"Acknowledge"}"#,
+                "string",
+            )],
         ),
         (
             "only the popup's button label",
             json!({ "consentPopup": { "enabled": true, "closeButtonLabel": "I agree" } }),
-            vec![("consentPopup.closeButtonLabel", "I agree", "string")],
+            vec![(
+                "consentPopup",
+                r#"{"enabled":true,"header":"Terms of use","content":"**Read this first**",
+                   "closeButtonLabel":"I agree"}"#,
+                "string",
+            )],
         ),
         (
             "a popup disabled with an empty header",
             json!({ "consentPopup": { "enabled": false, "header": "" } }),
-            vec![
-                ("consentPopup.enabled", "false", "boolean"),
-                ("consentPopup.header", "", "string"),
-            ],
+            vec![(
+                "consentPopup",
+                r#"{"enabled":false,"header":"","content":"**Read this first**",
+                   "closeButtonLabel":"I agree"}"#,
+                "string",
+            )],
         ),
         (
             "a read-receipt config naming no mode",
@@ -1453,12 +1511,12 @@ async fn network_settings_merge_member_by_member_and_read_back_as_stored() {
         (
             "another read-receipt mode",
             json!({ "readReceiptConfig": { "status": "ENABLED" } }),
-            vec![("readReceiptConfig.status", "ENABLED", "string")],
+            vec![("readReceiptConfig.status", "1", "int")],
         ),
         (
             "the third read-receipt mode",
             json!({ "readReceiptConfig": { "status": "DISABLED" } }),
-            vec![("readReceiptConfig.status", "DISABLED", "string")],
+            vec![("readReceiptConfig.status", "0", "int")],
         ),
         (
             "client metrics on again",
@@ -1476,7 +1534,7 @@ async fn network_settings_merge_member_by_member_and_read_back_as_stored() {
             "case {case:?}: expected 200, got {status} with {updated}"
         );
         for (name, value, kind) in changed {
-            expected.insert(name.to_string(), (value.to_string(), kind.to_string()));
+            expected.insert(name.to_string(), (canonical(value), kind.to_string()));
         }
         assert_eq!(
             settings_map(case, &updated),
@@ -1558,7 +1616,8 @@ async fn a_read_receipt_mode_outside_the_modelled_enum_is_refused_and_writes_not
     );
 
     // `Status` declares DISABLED, ENABLED and FORCE_ENABLED: anything else is not a
-    // mode this service can store.
+    // mode this service can store, so the layer in front of the service turns the body
+    // down (see `request_body_door`).
     for off_catalog in ["enabled", "FORCE_DISABLED", ""] {
         let (status, body) = call(
             &router,
@@ -1567,15 +1626,20 @@ async fn a_read_receipt_mode_outside_the_modelled_enum_is_refused_and_writes_not
             Some(json!({ "settings": { "readReceiptConfig": { "status": off_catalog } } })),
         )
         .await;
-        assert_ne!(
-            status, 200,
-            "case {off_catalog:?}: a value outside Status must be refused, got \
+        assert_eq!(
+            status, 400,
+            "case {off_catalog:?}: expected the body layer's status 400, got \
              {status} with {body}"
         );
-        assert_ne!(
-            status, 501,
-            "case {off_catalog:?}: a bad value is a refusal, not an unimplemented \
-             operation, got {status} with {body}"
+        assert_eq!(
+            error_code(&body),
+            "BadRequestException",
+            "case {off_catalog:?}: expected the body layer's error code, got {body}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some("Invalid request body"),
+            "case {off_catalog:?}: expected the body layer's fixed sentence, got {body}"
         );
     }
 
@@ -1586,7 +1650,7 @@ async fn a_read_receipt_mode_outside_the_modelled_enum_is_refused_and_writes_not
     );
     assert_eq!(
         settings_map("after the refusals", &body).get("readReceiptConfig.status"),
-        Some(&("ENABLED".to_string(), "string".to_string())),
+        Some(&("1".to_string(), "int".to_string())),
         "case \"after the refusals\": a refused request must not change the stored \
          settings, got {body}"
     );
@@ -1861,7 +1925,7 @@ async fn delete_network_states_the_initiated_deletion_and_echoes_the_network_id(
                 .map(|index| {
                     json!({
                         "username": format!("user-{index}@example.com"),
-                        "securityGroupIds": ["0"],
+                        "securityGroupIds": [SEEDED_GROUP],
                     })
                 })
                 .collect();

@@ -379,7 +379,7 @@ fn the_assembled_emulator_discovers_filters_and_withdraws_an_sns_topic_by_its_ta
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 // These cases are about the inventory the assembled emulator reports, not about

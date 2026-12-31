@@ -39,8 +39,9 @@
 //!
 //! The directory is persisted in the modelled `Requested` stage, and the stage the create
 //! owes is the CHAIN a build goes through: `Creating` once
-//! [`crate::state::DIRECTORY_REQUESTED_SPAN`] has elapsed, and `Active` only once the
-//! directory's servers are up, one [`crate::state::DIRECTORY_BUILD_SPAN`] later — so a
+//! [`crate::state::DIRECTORY_REQUESTED_SPAN`] has elapsed, `Created` once the
+//! directory's servers are up, and `Active` only once it is in service, one
+//! [`crate::state::DIRECTORY_CREATE_CHAIN_SPAN`] after the create — so a
 //! caller that polls the create observes the stage its domain controllers are coming up
 //! in, and every operation that needs the directory in service is refused until then.
 //!

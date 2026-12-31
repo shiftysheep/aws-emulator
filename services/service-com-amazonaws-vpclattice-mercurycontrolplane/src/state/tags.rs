@@ -18,8 +18,8 @@
 use std::collections::HashMap;
 
 use super::{
-    check_tag_total, id_from_identifier, ComAmazonawsVpclatticeMercurycontrolplaneState,
-    FieldViolation, ResourceKind,
+    check_tag_set, id_from_identifier, ComAmazonawsVpclatticeMercurycontrolplaneState,
+    ResourceKind, ValidationException,
 };
 
 /// The kinds a tag operation's `resourceArn` can name: every resource kind of this
@@ -28,8 +28,9 @@ use super::{
 /// Each one models a `tags` member on its create (`CreateServiceNetwork`,
 /// `CreateService`, both association creates, `CreateListener`, `CreateRule`,
 /// `CreateTargetGroup`, `CreateResourceConfiguration`, `CreateAccessLogSubscription`,
-/// `CreateResourceGateway`, `CreateServiceNetworkResourceAssociation`), so each one carries
-/// tags and an ARN of any of them is a tag operation's target.
+/// `CreateResourceGateway`, `CreateServiceNetworkResourceAssociation`,
+/// `StartDomainVerification`), so each one carries tags and an ARN of any of them is a tag
+/// operation's target.
 pub const TAGGABLE_KINDS: [ResourceKind; ResourceKind::COUNT] = [
     ResourceKind::ServiceNetwork,
     ResourceKind::Service,
@@ -42,6 +43,7 @@ pub const TAGGABLE_KINDS: [ResourceKind; ResourceKind::COUNT] = [
     ResourceKind::AccessLogSubscription,
     ResourceKind::ResourceGateway,
     ResourceKind::ResourceAssociation,
+    ResourceKind::DomainVerification,
 ];
 
 /// How a tag operation refuses a `resourceArn` that names no resource it can tag.
@@ -110,6 +112,9 @@ impl ComAmazonawsVpclatticeMercurycontrolplaneState {
             ResourceKind::ResourceAssociation => {
                 self.resource_associations.get(id).map(|held| &held.tags)
             }
+            ResourceKind::DomainVerification => {
+                self.domain_verifications.get(id).map(|held| &held.tags)
+            }
         }
     }
 
@@ -149,12 +154,17 @@ impl ComAmazonawsVpclatticeMercurycontrolplaneState {
                 .resource_associations
                 .get_mut(id)
                 .map(|held| &mut held.tags),
+            ResourceKind::DomainVerification => self
+                .domain_verifications
+                .get_mut(id)
+                .map(|held| &mut held.tags),
         }
     }
 
     /// ADD `tags` to the resource `kind`/`id`: `None` when this store holds no such
-    /// resource, `Some(Err(..))` when the write would take it past the modelled `TagMap`
-    /// ceiling and nothing is written, `Some(Ok(()))` when the resource carries them.
+    /// resource, `Some(Err(..))` when the write would leave it carrying a tag set AWS
+    /// refuses ([`super::check_tag_set`]) and nothing is written, `Some(Ok(()))` when the
+    /// resource carries them.
     ///
     /// A tag write is a MERGE, not a replace: "Adds the specified tags to the specified
     /// resource", so a key the request sends takes its new value — tag keys are
@@ -163,21 +173,36 @@ impl ComAmazonawsVpclatticeMercurycontrolplaneState {
     /// `lastUpdatedAt` is left where it is: a tag is carried BY the resource, and nothing
     /// about the resource itself changed.
     ///
-    /// The ceiling is the `@length` the model puts on `TagMap`
-    /// ([`super::MAX_TAGS`]), which bounds `ListTagsForResource`'s output as well as one
-    /// request's input, so a resource cannot be made to hold more tags than a read of it
-    /// can report — and no sequence of tag calls can grow this store without bound.
+    /// The bounds are the `@length` the model puts on `TagMap` ([`super::MAX_TAGS`]) and the
+    /// per-resource user-tag quota ([`super::MAX_USER_TAGS`]), which bound
+    /// `ListTagsForResource`'s output as well as one request's input — so a resource cannot
+    /// be made to hold more tags than a read of it can report, and no sequence of tag calls
+    /// can grow this store without bound. They are read over the tag set the write would
+    /// LEAVE on the resource, and refused in the one voice a create's own tag map is refused
+    /// in ([`super::check_tag_set`]).
     pub fn add_tags(
         &mut self,
         kind: ResourceKind,
         id: &str,
         tags: &HashMap<String, String>,
-    ) -> Option<Result<(), FieldViolation>> {
+    ) -> Option<Result<(), ValidationException>> {
         let held = self.tags_of_mut(kind, id)?;
-        let fresh = tags.keys().filter(|key| !held.contains_key(*key)).count();
-        if let Err(violation) = check_tag_total(held.len() + fresh) {
+        // The set the write would leave: the tags the resource carries, with the ones this
+        // request sends taking their new values. Built before anything is written, so a
+        // refusal writes nothing.
+        let mut resultant: Vec<(&str, &str)> = held
+            .iter()
+            .filter(|(key, _)| !tags.contains_key(*key))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        resultant.extend(
+            tags.iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        );
+        if let Err(violation) = check_tag_set(&resultant) {
             return Some(Err(violation));
         }
+        drop(resultant);
         for (key, value) in tags {
             held.insert(key.clone(), value.clone());
         }

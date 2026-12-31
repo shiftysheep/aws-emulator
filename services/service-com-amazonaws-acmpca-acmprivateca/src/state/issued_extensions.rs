@@ -117,7 +117,7 @@ pub fn issued_certificate_extensions(
     if let Some(identifier) = issuing_authority_key_identifier(ca, subject_public_key) {
         carry(&mut extensions, identifier);
     }
-    for extension in revocation_extensions(ca) {
+    for extension in revocation_extensions(ca, template) {
         carry(&mut extensions, extension);
     }
     (!extensions.is_empty()).then_some(extensions)
@@ -402,7 +402,21 @@ fn issuing_authority_key_identifier(
 
 /// The extensions the issuing CA's `RevocationConfiguration` publishes: where a relying party
 /// fetches this CA's CRL, and where it asks this CA about a certificate's status.
-fn revocation_extensions(ca: &CertificateAuthorityRecord) -> Extensions {
+///
+/// Those endpoints report on the certificates the CA ISSUES, so they are carried by the
+/// certificates it issues. A certificate issued under a root-CA template is the authority's
+/// OWN self-signed certificate — the one it signs for itself rather than issues to a subject —
+/// and the revocation mechanisms of the hierarchy that certificate is the root of can say
+/// nothing about it: a relying party following them would reach a CRL that never lists it and
+/// a responder that cannot answer for it. So it carries neither, whatever the configuration
+/// enables, and the extension set the root-CA template promises stays the template's.
+fn revocation_extensions(
+    ca: &CertificateAuthorityRecord,
+    template: &CertificateTemplate,
+) -> Extensions {
+    if template.defines_root_ca_certificate {
+        return Vec::new();
+    }
     let configured = ca.revocation_configuration.as_ref();
     let mut extensions: Extensions = Vec::new();
     if let Some(crl) = configured

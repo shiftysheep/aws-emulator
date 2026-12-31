@@ -24,11 +24,14 @@
 //! taken after it.
 //!
 //! WHICH side of a span a given call sees is therefore decided by the clock alone,
-//! and the span this emulator chose is SHORT ([`PROVISIONING_SPAN`]) — shorter than
-//! the round trip of the next call a client of the served emulator makes, so that
-//! the documented sequence converges on the first poll a client takes rather than
-//! after however much wall-clock time its session has left to spend. A caller that
-//! has to observe the IN-FLIGHT side takes the clock over: `::service_common::clock::stop`
+//! and the span this emulator chose ([`PROVISIONING_SPAN`]) is LONGER than the round
+//! trip of the next call a client of the served emulator makes, so the call that
+//! client issues straight after the announcing one is still served from inside the
+//! window — which is what keeps the transient status, and the state refusals Amazon
+//! Redshift raises from it, observable at all — while still being short enough that
+//! a client polling the reader back converges within its own loop. A caller that
+//! has to observe the IN-FLIGHT side for longer takes the clock over:
+//! `::service_common::clock::stop`
 //! stands it still, so every due instant this service records stays in the future
 //! and the transient status — with the state refusals Amazon Redshift raises from
 //! it — is reported for as long as the holder wants, and `::service_common::clock::advance`
@@ -53,17 +56,18 @@ use super::*;
 /// `DeleteIntegration` against an integration its warehouse has not finished
 /// taking) reachable rather than dead code.
 ///
-/// It is also SHORT — two milliseconds — because the only thing a client of the
-/// served emulator can do to learn the resource is up is to read it back, and the
-/// read it takes next has to find it up: a span longer than that round trip makes
-/// convergence depend on how much wall-clock time the client's session has left
-/// rather than on the calls it makes, and a client given none then reads the
-/// transient status forever and cannot tell a resource that is still coming up
-/// from one that will never come up. Two milliseconds is under the round trip of
-/// a client's next request and above zero, so the sequence Amazon Redshift
-/// documents — create, poll the reader, use the resource — converges on the first
-/// poll while the transient side stays on the record the announcing call answers
-/// from.
+/// It is also OBSERVABLE — three seconds — because the whole point of a
+/// transitional status is that the client which announced it still finds the
+/// resource in it: the call a client makes STRAIGHT AFTER the announcing one is
+/// a fresh request on a served emulator, so a span shorter than that round trip
+/// is indistinguishable from no span at all, every read finds the resource
+/// already settled and every refusal the transitional status earns — the
+/// `InvalidClusterState` a logging change, a pause or a revision upgrade is
+/// refused with while the cluster is still coming up — becomes unreachable. It
+/// is also SHORT enough that a client which polls the reader back converges
+/// within the few polls its own loop takes, so the documented sequence — create,
+/// poll the reader, use the resource — still ends in a usable resource rather
+/// than depending on how much wall-clock time the session has left.
 ///
 /// Every call that REPORTS on the record materialises what the clock owes it by
 /// then ([`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`]) —
@@ -78,7 +82,7 @@ use super::*;
 /// (`::service_common::clock::advance`) by this span crosses it. That is how this
 /// service's own suites observe both sides of a window without depending on how
 /// fast the host runs.
-pub const PROVISIONING_SPAN: Duration = Duration::from_millis(2);
+pub const PROVISIONING_SPAN: Duration = Duration::from_secs(3);
 
 /// How long after the call that asks for it an IN-PLACE configuration change
 /// falls due: a cluster reported `modifying` because its IAM role set changed

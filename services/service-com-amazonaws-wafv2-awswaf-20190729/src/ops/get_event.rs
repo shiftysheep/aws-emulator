@@ -108,6 +108,11 @@ pub enum GetEventErrorModeled {
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
 pub type GetEventError = crate::scaffolded::Scaffolded<GetEventErrorModeled>;
 
+/// The input shape as the model names it
+/// (`smithy_query(query="operation",operation="GetEvent")` → `GetEventRequest`), which
+/// is how WAF names the request in the refusal for an omission.
+const GET_EVENT_REQUEST_SHAPE: &str = "GetEventRequest";
+
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
@@ -140,7 +145,7 @@ impl<Eng> GetEvent<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for GetEvent<Eng>
 {
-    type Input = GetEventInput;
+    type Input = GetEventWireInput;
     type Output = GetEventOutput;
     type Error = GetEventError;
 
@@ -161,14 +166,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ctx` carries the request's own metadata: the endpoint region the scope is
         // judged against.
 
+        // `Scope`, `EventId` and `WebAclArn` are each `@required`, and a request that
+        // leaves one of them out asked about no event at all: WAF reports the omission
+        // against the REQUEST — the request shape and every member it did or did not carry
+        // — rather than as the member-constraint envelope a bad VALUE gets, and under a
+        // code this model does not declare. The absence reaches here because this
+        // operation reads its input through `GetEventWireInput` (see that type).
+        let carried = [
+            ("Scope", input.scope.as_deref()),
+            ("EventId", input.event_id.as_deref()),
+            ("WebAclArn", input.web_acl_arn.as_deref()),
+        ];
+        if carried.iter().any(|(_, value)| value.is_none()) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::critical_information_missing(GET_EVENT_REQUEST_SHAPE, &carried),
+            ));
+        }
+        let scope = input.scope.clone().unwrap_or_default();
+        let event_id = input.event_id.clone().unwrap_or_default();
+        let web_acl_arn = input.web_acl_arn.clone().unwrap_or_default();
+
         // `Scope` is the namespace the event and its web ACL are resolved in, so the VALUE
         // is judged first: a value the `Scope` enum does not declare is no scope at all,
         // and nothing about the ARN can be read against it. (`Scope` is a modelled enum, so
         // the request boundary refuses such a value before this handler; the branch states
         // the invariant for a handler reached any other way.)
-        if !crate::state::is_known_scope(&input.scope) {
+        if !crate::state::is_known_scope(&scope) {
             return Err(GetEventErrorModeled::WAFInvalidParameterException(
-                crate::state::invalid_scope_exception(&input.scope),
+                crate::state::invalid_scope_exception(&scope),
             )
             .into());
         }
@@ -188,9 +213,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does not live either. The same order the sibling operation addressing a web ACL
         // by ARN under a scope takes
         // (`crate::ops::get_top_path_statistics_by_traffic`).
-        let arn = input.web_acl_arn.as_str();
+        let arn = web_acl_arn.as_str();
         if crate::state::arn_resource_kind(arn) != Some(crate::state::WEB_ACL_ARN_KIND)
-            || crate::state::arn_scope(arn) != Some(input.scope.as_str())
+            || crate::state::arn_scope(arn) != Some(scope.as_str())
         {
             return Err(GetEventErrorModeled::WAFInvalidParameterException(
                 crate::state::invalid_arn_exception(arn),
@@ -202,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // naming it anywhere else names a namespace this endpoint cannot act in
         // (`crate::service::requests::scope_served_here`).
         if let Err(refusal) =
-            crate::service::requests::scope_served_here(&input.scope, ctx.parts())
+            crate::service::requests::scope_served_here(&scope, ctx.parts())
         {
             return Err(GetEventErrorModeled::WAFInvalidParameterException(refusal).into());
         }
@@ -219,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A usable ARN naming no web ACL this namespace holds is the modelled
         // `WAFNonexistentItemException`.
-        if !state.holds_web_acl_arn(&input.scope, arn) {
+        if !state.holds_web_acl_arn(&scope, arn) {
             return Err(GetEventErrorModeled::WAFNonexistentItemException(
                 crate::state::nonexistent_item_exception(),
             )
@@ -232,8 +257,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // here, exactly as an id nothing ever minted does.
         let now = crate::state::now_millis();
         let Some(record) = state
-            .api_security_event(&input.scope, &input.event_id)
-            .filter(|record| record.web_acl_arn == input.web_acl_arn)
+            .api_security_event(&scope, &event_id)
+            .filter(|record| record.web_acl_arn == web_acl_arn)
         else {
             return Err(GetEventErrorModeled::WAFNonexistentItemException(
                 crate::state::nonexistent_item_exception(),

@@ -211,6 +211,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A tag key or value holding nothing but whitespace names nothing, and the
+        // modelled `TagKey`/`TagValue` patterns admit one (their class carries the
+        // Unicode separator category) so the boundary walk cannot refuse it.
+        // Refused wherever tags enter this service, in the same words, and before
+        // anything is minted or stored.
+        let blank = crate::state::whitespace_only_tags(
+            input
+                .tags
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|tag| (tag.key.as_str(), tag.value.as_str())),
+        );
+        if !blank.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::whitespace_only_tags_message(&blank),
+            ));
+        }
+
         // A tag key in the reserved `aws:` namespace is AWS's own to set, so a
         // caller-supplied one is refused wherever tags enter this service —
         // here as well as in `TagResource`, in the same words, and before

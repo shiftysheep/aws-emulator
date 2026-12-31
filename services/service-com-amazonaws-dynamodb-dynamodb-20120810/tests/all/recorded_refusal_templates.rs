@@ -339,7 +339,7 @@ async fn a_keyed_delete_states_its_capacity_member_first() {
     // clause carries that check's own words and its own value set rather than the validator's
     // path-and-value form; what this suite reads is WHERE the clause stands.
     let returned = "Failed to satisfy constraint: Member must satisfy enum value set: \
-                   [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]"
+                   [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]"
         .to_string();
     let capacity = clause(
         "BOGUS_RCC",

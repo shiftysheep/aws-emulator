@@ -473,11 +473,14 @@ async fn an_expression_that_is_not_a_schedule_is_answered_with_the_grammar() {
 
     // Each row is a SYNTAX failure rather than a parse position: the keyword, the rate value
     // or the rate unit is not one the grammar has, so the grammar is what the caller is told.
+    // An `at(...)` expression is in the grammar's own one-shot form, so a body of it that is not
+    // a timestamp is reported by the DATE-TIME parse instead — the rule
+    // [`crate::scheduled_at_timestamp_refusals`] pins — while a body carrying every field that
+    // format declares, whose values no calendar has, is a syntax failure like the rest.
     for (case, schedule) in [
         ("an unknown rate unit", "rate(5 fortnights)"),
         ("a rate with no unit", "rate(5)"),
         ("a rate of zero", "rate(0 minutes)"),
-        ("an at expression that is not a date", "at(tomorrow)"),
         ("an at expression with an impossible date", "at(2030-13-45T99:99:99)"),
         ("no documented form at all", "every monday at 9"),
         // (`Schedule` carries a modelled `@length(min: 1)`, so an EMPTY expression is

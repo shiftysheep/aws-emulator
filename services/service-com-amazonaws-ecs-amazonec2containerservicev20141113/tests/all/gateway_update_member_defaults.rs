@@ -13,9 +13,12 @@
 //! > (`smithy_query(query="doc",shape="CreateGatewayRequest",member="deletionProtection")`) — while
 //! > a member whose own doc states what an omission means stands: `propagateTags`, "If you don't
 //! > specify a value, the gateway's existing setting is unchanged"
-//! > (`smithy_query(query="doc",shape="UpdateGatewayRequest",member="propagateTags")`), and
-//! > `infrastructureRoleArn`, which every gateway carries one of ("required" on the create) and
-//! > the service publishes no default for.
+//! > (`smithy_query(query="doc",shape="UpdateGatewayRequest",member="propagateTags")`).
+//!
+//! Every update below carries `infrastructureRoleArn`, which this surface REQUIRES of an update
+//! that asks a gateway to change (the refusal an update omitting it earns is pinned by
+//! [`crate::gateway_update_required_members`]), so what these cases vary is the members an update
+//! may leave out.
 //!
 //! That is the same rule the handler already applies INSIDE a stated configuration, where
 //! `maxAlbCount` and `httpDesync` go back to their own documented values and a `testTrafficRules`
@@ -195,6 +198,11 @@ async fn an_update_resolves_every_omitted_member_to_its_own_documented_value() {
 
         let mut request = row.update.clone();
         request["gateway"] = json!(arn);
+        // The role every accepted update carries, where the row does not name one of its own.
+        if request.get("infrastructureRoleArn").is_none() {
+            request["infrastructureRoleArn"] = json!(infrastructure_role());
+        }
+        let named_role = string(&request, "infrastructureRoleArn", case);
         ok(&router, "UpdateGateway", request, case).await;
         let settled = poll_update_complete(&router, row.name, case).await;
 
@@ -212,16 +220,12 @@ async fn an_update_resolves_every_omitted_member_to_its_own_documented_value() {
             "case {case:?}: expected the tag propagation to stand, got {settled}"
         );
 
-        // So does the role, which the gateway must carry one of and the service publishes no
-        // default for: the update's own value where it named one, the stored one otherwise.
-        let expected_role = row.update["infrastructureRoleArn"]
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| string(&before, "infrastructureRoleArn", case));
+        // So does the role, which the gateway must carry one of and every update states: the
+        // value the accepted update named.
         assert_eq!(
             settled["infrastructureRoleArn"],
-            json!(expected_role),
-            "case {case:?}: expected infrastructureRoleArn {expected_role:?}, got {settled}"
+            json!(named_role),
+            "case {case:?}: expected infrastructureRoleArn {named_role:?}, got {settled}"
         );
     }
 }
@@ -306,6 +310,7 @@ async fn an_omitted_protection_and_one_sent_as_false_are_not_the_same_request() 
         "UpdateGateway",
         json!({
             "gateway": name,
+            "infrastructureRoleArn": infrastructure_role(),
             "deletionProtection": false,
             "configuration": { "hostSharedAlb": { "httpDesync": "strictest" } },
         }),

@@ -176,28 +176,37 @@ async fn associating_a_second_kind_onto_a_window_is_an_invalid_parameter_value()
     let instances = launch_instances(&router, 1).await;
     let hosts = allocate_hosts(&router, 1).await;
 
-    // (the kind's name, the target that is composed of it)
-    let kinds: Vec<(&str, Target)> = vec![
-        ("instance ids", Target::of_instances(&instances)),
-        ("instance tags", Target::of_tags(&[("Name", "web")])),
-        ("Dedicated Host ids", Target::of_hosts(&hosts)),
-    ];
+    // (the kind's name, the target that is composed of it). A tag target belongs to ONE event
+    // window, so the tag rows are scoped to the case that seeds them.
+    let kinds = |scope: &str| -> Vec<(&'static str, Target)> {
+        vec![
+            ("instance ids", Target::of_instances(&instances)),
+            (
+                "instance tags",
+                Target::of_tags(&[("Name", &format!("web-{scope}"))]),
+            ),
+            ("Dedicated Host ids", Target::of_hosts(&hosts)),
+        ]
+    };
 
-    for (held_name, held) in &kinds {
-        for (offered_name, offered) in &kinds {
+    for (held_index, (held_name, _)) in kinds("probe").into_iter().enumerate() {
+        for (offered_index, (offered_name, _)) in kinds("probe").into_iter().enumerate() {
             if held_name == offered_name {
                 continue;
             }
             let case = format!("{offered_name} onto a window holding {held_name}");
+            let scoped = kinds(&format!("{held_index}-{offered_index}"));
+            let held = scoped[held_index].1.clone();
+            let offered = scoped[offered_index].1.clone();
             let window = create_window(&router, "held").await;
-            let (status, body) = associate(&router, &window, held).await;
+            let (status, body) = associate(&router, &window, &held).await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: seeding the window with {held_name} must succeed, got \
                  {status} with body {body}"
             );
             let (seeded, _) = described(&case, &router, &window).await;
-            refused(&case, &router, &window, offered, &seeded).await;
+            refused(&case, &router, &window, &offered, &seeded).await;
         }
     }
 }

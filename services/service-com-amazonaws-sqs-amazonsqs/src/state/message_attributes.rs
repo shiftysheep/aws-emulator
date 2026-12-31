@@ -20,7 +20,10 @@ use super::*;
 /// and nothing is enqueued for it.
 pub fn message_attribute_name_refusal(name: &str) -> Option<String> {
     if name.is_empty() {
-        return Some("The request must contain non-empty message attribute names.".to_string());
+        return Some(format!(
+            "The request must contain non-empty {} names.",
+            USER_ATTRIBUTE_WORDING.inner
+        ));
     }
     if name.len() > MAX_MESSAGE_ATTRIBUTE_NAME_LEN {
         return Some(format!(
@@ -104,6 +107,46 @@ pub fn message_attribute_refusal(name: &str, value: &MessageAttributeValue) -> O
     })
 }
 
+/// Whether any attribute of `attributes` carries one of the two LIST members its shape
+/// declares (`StringListValues`, `BinaryListValues`).
+///
+/// Both members are documented "Not implemented. Reserved for future use."
+/// (`MessageAttributeValue$StringListValues` and its `BinaryListValues` sibling, and the same
+/// two on `MessageSystemAttributeValue`), so an attribute carrying one asks a send to carry a
+/// value this API defines nothing for — there is no transport type for it in the digest
+/// Amazon SQS specifies and no field a receive could report it in. That is not a fault in the
+/// VALUE the request supplied but a thing the OPERATION does not do, so it is answered as the
+/// operation not supporting it ([`attribute_list_values_message`]) rather than as a parameter
+/// value this API does not accept, and it is asked of both attribute maps, whose values
+/// declare the same two members.
+///
+/// A member supplied with an EMPTY list is still the member supplied: a request that names it
+/// has asked for list values.
+pub fn carries_attribute_list_values<'a, V: 'a>(
+    attributes: impl IntoIterator<Item = &'a V>,
+) -> bool
+where
+    AttributeParts<'a>: From<&'a V>,
+{
+    attributes
+        .into_iter()
+        .any(|value| AttributeParts::from(value).list_member.is_some())
+}
+
+/// How a send states that it does not carry message attribute list values, naming the
+/// operation the caller called.
+///
+/// RECORDED: a `SendMessage` whose attribute carries `StringListValues` is refused with the
+/// modelled `UnsupportedOperation` class — `AWS.SimpleQueueService.UnsupportedOperation` to a
+/// client reading the legacy query code the model binds to it — and this one sentence,
+/// whichever of the two attribute maps carried the list and whatever the attribute is called:
+/// the refusal is about the operation rather than about one attribute's value, so no
+/// attribute name, type or value appears in it. The operation is the variable part, taken
+/// from the call being served.
+pub fn attribute_list_values_message(operation: &str) -> String {
+    format!("Message attribute list values in {operation} operation are not supported.")
+}
+
 /// Why Amazon SQS will not take this attribute's `DataType` and value, or `None`.
 ///
 /// The documented rules: the type is one of the logical types in
@@ -126,12 +169,6 @@ pub(super) fn attribute_value_refusal(
     parts: AttributeParts<'_>,
 ) -> Option<String> {
     let AttributeWording { leading, inner } = wording;
-    if let Some(member) = parts.list_member {
-        return Some(format!(
-            "{leading} '{name}' carries {member}, which is not implemented \
-             and is reserved for future use."
-        ));
-    }
     // A declared type is TEXT travelling in the response document the way the body does, so it
     // holds only the characters this API admits ([`invalid_body_character`]) — judged before
     // the type is read at all, because a type holding one of those characters is a fault in
@@ -141,6 +178,17 @@ pub(super) fn attribute_value_refusal(
             wording, name, character,
         ));
     }
+    // "Name, type, value and the message body must not be empty or null": an attribute whose
+    // `DataType` holds no character declared no type at all, which is a fault in the TYPE the
+    // attribute carries rather than in the prefix a type names — so it is stated as the type
+    // being empty rather than as one of the published prefixes being missing. A request that
+    // leaves the member out entirely says exactly as much as one that supplies it empty, and
+    // is read as the same attribute (`crate::service::absent_attribute_type`).
+    if parts.data_type.is_empty() {
+        return Some(format!(
+            "{leading} '{name}' must contain a non-empty attribute type."
+        ));
+    }
     let Some(logical_type) = attribute_logical_type(parts.data_type) else {
         return Some(format!(
             "The type of {inner} '{name}' is invalid. You must use only the \
@@ -148,6 +196,15 @@ pub(super) fn attribute_value_refusal(
         ));
     };
     let binary = logical_type == "Binary";
+    // "Name, type, value and the message body must not be empty or null" names ONE value for
+    // an attribute, and the digest Amazon SQS defines over an attribute encodes one transport
+    // type and one value for it, so an attribute supplying BOTH value fields has not said
+    // which value it carries. That is a fault in HOW MANY values it supplied rather than in
+    // which field the declared type reads its value from, so it is stated before the field is
+    // looked at: a caller has to remove the second value, not change the type.
+    if parts.string_value.is_some() && parts.binary_value.is_some() {
+        return Some(format!("{leading} '{name}' must have a single value."));
+    }
     // Which FIELD carries the value of that type: "for the Number data type, you must
     // use StringValue", so only `Binary` is carried in `BinaryValue`. A value supplied
     // in the other field is not a value of the type the attribute declares, and one
@@ -463,7 +520,9 @@ impl DecimalNumber {
 /// What a label may be WRITTEN with is not restricted beyond the characters this API admits
 /// at all ([`invalid_body_character`], judged by [`attribute_value_refusal`] before the type
 /// is read): the label is the sender's own, so a type whose prefix is one of the three names
-/// that logical type whatever the label spells.
+/// that logical type whatever the label spells — periods in succession included, since the
+/// label begins after the FIRST period and everything past it is the sender's text. Only the
+/// label being absent of content is no label at all.
 pub fn attribute_logical_type(data_type: &str) -> Option<&'static str> {
     if data_type.chars().count() > MAX_MESSAGE_ATTRIBUTE_NAME_LEN {
         return None;
@@ -472,7 +531,7 @@ pub fn attribute_logical_type(data_type: &str) -> Option<&'static str> {
         Some((logical, label)) => (logical, Some(label)),
         None => (data_type, None),
     };
-    if label.is_some_and(|label| label.split('.').any(str::is_empty)) {
+    if label.is_some_and(str::is_empty) {
         return None;
     }
     MESSAGE_ATTRIBUTE_DATA_TYPES
@@ -495,10 +554,13 @@ pub fn attribute_logical_type(data_type: &str) -> Option<&'static str> {
 ///   enqueued. Which value is one of the declared type's is the same question a sender's own
 ///   attribute raises, and it is answered by the same rules
 ///   ([`attribute_value_refusal`]), worded for this map: a value absent or empty for its
-///   declared type, one carried in the field another type names, one carrying a list member
-///   the shape reserves for future use, a `Number` that is not a number and text holding a
+///   declared type, one carried in the field another type names, one supplying both value
+///   fields, a `Number` that is not a number and text holding a
 ///   character this API does not admit are each refused for the rule they break, rather
-///   than every one of them being reported as the same fault. WHICH type the request declared
+///   than every one of them being reported as the same fault. A value carried in one of the
+///   list members the shape reserves for future use is answered ahead of all of them, as the
+///   operation not supporting list values at all ([`carries_attribute_list_values`]).
+///   WHICH type the request declared
 ///   is no such requirement: "its type must be String" says what
 ///   the attribute's content IS, and RECORDED behaviour accepts a `Binary` or `Number`
 ///   declaration carrying a non-empty value of that type — the send answers 200 and the

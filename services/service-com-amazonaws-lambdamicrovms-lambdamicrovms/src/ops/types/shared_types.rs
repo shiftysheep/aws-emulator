@@ -11,11 +11,115 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lambdamicrovms-lambdamicrovms.json");
 
-#[smithy_macros::smithy(union_for = "com.amazonaws.lambdamicrovms#CodeArtifact")]
-#[allow(clippy::large_enum_variant)]
+/// `CodeArtifact$uri`'s constraint traits, from `NonBlankString`: `@length(min: 1, max:
+/// 2048)` and `@pattern ^[^\s]+$` (`smithy_query(query="shape",
+/// shape="CodeArtifact,NonBlankString")`).
+///
+/// Declared here because the union codegen attaches NO traits to a union member's schema
+/// (`vendor/smithy-macros/src/lib.rs` builds each one with `Schema::new_member` alone), so a
+/// constraint the model declares on a union member would reach no check at all and a request
+/// breaking it would run the handler as if it were valid. The member schema below carries
+/// them, exactly as a STRUCTURE member's does, so the framework's own validating walk enforces
+/// them at `codeArtifact.uri` and states them in its own clause — the same way
+/// `PortSpecification$port`'s `@range` is carried
+/// (`types/create_microvm_auth_token_types.rs`).
+#[allow(non_upper_case_globals)]
+static CODE_ARTIFACT_M_URI_TRAITS: ::std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
+    ::std::sync::LazyLock::new(|| {
+        let mut m = ::aws_smithy_schema::TraitMap::new();
+        m.insert(::std::boxed::Box::new(
+            ::aws_smithy_schema_server::constraints::LengthTrait::new(
+                ::std::option::Option::Some(1),
+                ::std::option::Option::Some(2048),
+            ),
+        ));
+        m.insert(::std::boxed::Box::new(
+            ::aws_smithy_schema_server::constraints::PatternTrait::new("^[^\\s]+$"),
+        ));
+        m
+    });
+
+/// Where a MicroVM image's code artifact is, `com.amazonaws.lambdamicrovms#CodeArtifact`.
+///
+/// HAND-AUTHORED rather than `union_for`-generated, for the one reason
+/// [`CODE_ARTIFACT_M_URI_TRAITS`] states: its member has to carry the constraints the model
+/// declares for it. Everything else — the member name, its index, the shape ids, the
+/// one-member-set arity check — is exactly what that codegen emits, so nothing of the wire
+/// changes.
 #[derive(Debug, Clone)]
 pub enum CodeArtifact {
     Uri(String),
+}
+
+#[allow(non_upper_case_globals)]
+impl CodeArtifact {
+    const NAMESPACE: &'static str = "com.amazonaws.lambdamicrovms";
+
+    pub const M_URI: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.lambdamicrovms#CodeArtifact$uri",
+            Self::NAMESPACE,
+            "uri",
+        ),
+        ::aws_smithy_schema::ShapeType::String,
+        "uri",
+        0,
+    )
+    .with_traits(&CODE_ARTIFACT_M_URI_TRAITS);
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.lambdamicrovms#CodeArtifact",
+            Self::NAMESPACE,
+            "CodeArtifact",
+        ),
+        ::aws_smithy_schema::ShapeType::Union,
+        &[&Self::M_URI],
+    );
+}
+
+pub static CODE_ARTIFACT_SCHEMA: &::aws_smithy_schema::Schema = &CodeArtifact::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for CodeArtifact {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        match self {
+            Self::Uri(uri) => serializer.write_string(&Self::M_URI, uri)?,
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for CodeArtifact {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out: ::std::option::Option<Self> = ::std::option::Option::None;
+        deserializer.read_struct(&Self::SCHEMA, &mut |member, d| {
+            let read = match member.member_index() {
+                Some(0) => Some(Self::Uri(d.read_string(&Self::M_URI)?)),
+                _ => None,
+            };
+            if let Some(value) = read {
+                // A union carries EXACTLY one member, so a second member on the wire is
+                // ambiguous and must be refused rather than silently overwritten.
+                if out.is_some() {
+                    return ::std::result::Result::Err(
+                        ::aws_smithy_schema::serde::SerdeError::custom(
+                            "union 'CodeArtifact' had more than one member set",
+                        ),
+                    );
+                }
+                out = Some(value);
+            }
+            Ok(())
+        })?;
+        out.ok_or_else(|| {
+            ::aws_smithy_schema::serde::SerdeError::custom("union 'CodeArtifact' had no member set")
+        })
+    }
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.lambdamicrovms#Logging")]

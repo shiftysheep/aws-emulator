@@ -505,8 +505,9 @@ async fn a_control_plane_refusal_renders_one_template_from_the_request_and_the_s
         });
     }
 
-    // Into the transient states, now: every row below runs within the span the clock owes.
-    emulator.create_stream("refusal-creating", None).await;
+    // Into the transient states, now: every row below runs while the stream is still in
+    // the state the row is about — the creation held, the delete owed by the clock.
+    emulator.create_stream_in_flight("refusal-creating").await;
     let (status, deleted) = emulator
         .call(
             "DeleteDeliveryStream",

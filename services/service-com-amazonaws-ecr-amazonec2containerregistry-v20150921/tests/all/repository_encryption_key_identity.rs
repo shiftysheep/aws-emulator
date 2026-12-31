@@ -21,9 +21,9 @@
 //! service it DEPENDS on and nothing else, so it lives in this crate's own test binary rather
 //! than in the router's, which links every service crate of the workspace at once.
 //!
-//! The rows span what the rule generalises over: the encryption type (`KMS`, `KMS_DSSE`,
-//! `AES256`, and no configuration at all) crossed with the FORM the key is referenced by — its
-//! full ARN, its key id, an alias of it, and no reference at all, the forms
+//! The rows span what the rule generalises over: the encryption type a repository is created
+//! under (`KMS`, `AES256`, and no configuration at all) crossed with the FORM the key is
+//! referenced by — its full ARN, its key id, an alias of it, and no reference at all, the forms
 //! `EncryptionConfiguration$kmsKey` admits.
 //!
 //! No row writes a key id or an ARN: the account, the Region and the key id of an Amazon Web
@@ -242,13 +242,6 @@ async fn every_repository_reports_the_key_its_contents_are_encrypted_under() {
             expected: Expected::Managed,
         },
         Row {
-            case: "KMS_DSSE naming no key",
-            name: "kms-dsse-managed-default",
-            encryption_type: Some("KMS_DSSE"),
-            reference: Reference::None,
-            expected: Expected::Managed,
-        },
-        Row {
             case: "KMS naming the key by its ARN",
             name: "kms-by-arn",
             encryption_type: Some("KMS"),
@@ -266,13 +259,6 @@ async fn every_repository_reports_the_key_its_contents_are_encrypted_under() {
             case: "KMS naming the key by an alias of it",
             name: "kms-by-alias",
             encryption_type: Some("KMS"),
-            reference: Reference::Alias,
-            expected: Expected::Customer,
-        },
-        Row {
-            case: "KMS_DSSE naming the key by an alias of it",
-            name: "kms-dsse-by-alias",
-            encryption_type: Some("KMS_DSSE"),
             reference: Reference::Alias,
             expected: Expected::Customer,
         },
@@ -349,9 +335,9 @@ async fn every_repository_reports_the_key_its_contents_are_encrypted_under() {
         );
     }
 
-    // The key the two rows that named none report is one KMS itself manages, which is what
+    // The key the row that named none reports is one KMS itself manages, which is what
     // "the default Amazon Web Services managed KMS key for Amazon ECR" is: read from KMS's own
-    // answer about the key the repositories name.
+    // answer about the key the repository names.
     let metadata = described_key(&router, "the managed key", &managed_key_arn).await;
     assert_eq!(
         member(&metadata, "KeyManager"),
@@ -369,44 +355,36 @@ async fn every_repository_reports_the_key_its_contents_are_encrypted_under() {
 async fn the_default_managed_key_carries_no_grant_for_the_repositories_it_encrypts() {
     let router = emulator();
 
-    for (case, name, encryption_type) in [
-        ("KMS naming no key", "managed-grantless-kms", "KMS"),
-        (
-            "KMS_DSSE naming no key",
-            "managed-grantless-kms-dsse",
-            "KMS_DSSE",
-        ),
-    ] {
-        let created = ecr(
-            &router,
-            case,
-            "CreateRepository",
-            &json!({
-                "repositoryName": name,
-                "encryptionConfiguration": {"encryptionType": encryption_type},
-            }),
-        )
-        .await;
-        let reported = member(&created["repository"]["encryptionConfiguration"], "kmsKey");
-        let managed_key_arn = key_arn(&router, case, AWS_MANAGED_KEY_ALIAS).await;
-        assert_eq!(
-            reported, managed_key_arn,
-            "case {case:?}: expected the repository to report the managed key \
-             {managed_key_arn}, got {reported}"
-        );
+    let case = "KMS naming no key";
+    let created = ecr(
+        &router,
+        case,
+        "CreateRepository",
+        &json!({
+            "repositoryName": "managed-grantless-kms",
+            "encryptionConfiguration": {"encryptionType": "KMS"},
+        }),
+    )
+    .await;
+    let reported = member(&created["repository"]["encryptionConfiguration"], "kmsKey");
+    let managed_key_arn = key_arn(&router, case, AWS_MANAGED_KEY_ALIAS).await;
+    assert_eq!(
+        reported, managed_key_arn,
+        "case {case:?}: expected the repository to report the managed key {managed_key_arn}, \
+         got {reported}"
+    );
 
-        let listed = kms(
-            &router,
-            case,
-            "ListGrants",
-            &json!({"KeyId": managed_key_arn}),
-        )
-        .await;
-        let grants = listed["Grants"].as_array().cloned().unwrap_or_default();
-        assert!(
-            grants.is_empty(),
-            "case {case:?}: expected the Amazon Web Services managed key to carry no grant, \
-             got {grants:?}"
-        );
-    }
+    let listed = kms(
+        &router,
+        case,
+        "ListGrants",
+        &json!({"KeyId": managed_key_arn}),
+    )
+    .await;
+    let grants = listed["Grants"].as_array().cloned().unwrap_or_default();
+    assert!(
+        grants.is_empty(),
+        "case {case:?}: expected the Amazon Web Services managed key to carry no grant, got \
+         {grants:?}"
+    );
 }

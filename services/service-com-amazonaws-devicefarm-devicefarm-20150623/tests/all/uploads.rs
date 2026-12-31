@@ -757,20 +757,21 @@ async fn follow(
 }
 
 /// Register one upload of `project_arn` on the authenticating emulator and answer the
-/// locator its create published.
+/// locator its create published. `content_type` is the media type the create declares, when
+/// it declares one — which is what the locator binds.
 async fn signed_upload_locator(
     router: &::smithy_server_runtime::MultiServiceRouter,
     project_arn: &str,
     name: &str,
     upload_type: &str,
+    content_type: Option<&str>,
     case: &str,
 ) -> (String, String) {
-    let (status, created) = signed_call(
-        router,
-        "CreateUpload",
-        &json!({ "projectArn": project_arn, "name": name, "type": upload_type }),
-    )
-    .await;
+    let mut request = json!({ "projectArn": project_arn, "name": name, "type": upload_type });
+    if let Some(content_type) = content_type {
+        request["contentType"] = json!(content_type);
+    }
+    let (status, created) = signed_call(router, "CreateUpload", &request).await;
     assert_eq!(
         status, 200,
         "case {case:?}: CreateUpload must be served, got {status} with {created}"
@@ -789,9 +790,10 @@ async fn signed_upload_locator(
 
 /// RULE: a locator this service presigned is honoured on the first `PUT` that follows it —
 /// answered 200 with an empty body, whatever media type the caller declares and whatever
-/// body it sends — because a presigned write binds no header and commits to no payload; and
-/// the signature in it is the whole credential of that write, so the same address without it,
-/// with it altered, or used for another method, is refused.
+/// body it sends — because the locator of an upload that declared no media type binds no
+/// header and no presigned write commits to a payload; and the signature in it is the whole
+/// credential of that write, so the same address without it, with it altered, or used for
+/// another method, is refused.
 ///
 /// Driven on the emulator that VERIFIES signatures, which is the only configuration in which
 /// a published locator is a credential at all. The rows differ along what the rule
@@ -846,9 +848,15 @@ async fn a_presigned_locator_is_honoured_whatever_body_and_headers_follow_it() {
         body,
     } in &rows
     {
-        let (arn, url) =
-            signed_upload_locator(&router, &project_arn, "fixtures.dat", "EXTERNAL_DATA", case)
-                .await;
+        let (arn, url) = signed_upload_locator(
+            &router,
+            &project_arn,
+            "fixtures.dat",
+            "EXTERNAL_DATA",
+            None,
+            case,
+        )
+        .await;
         let (status, answered) = follow(&router, "PUT", &url, headers, body.clone()).await;
         assert_eq!(
             status, 200,
@@ -882,6 +890,7 @@ async fn a_presigned_locator_is_honoured_whatever_body_and_headers_follow_it() {
         &project_arn,
         "guarded.dat",
         "EXTERNAL_DATA",
+        None,
         "the guarded locator",
     )
     .await;
@@ -978,6 +987,248 @@ async fn settled_signed_upload(
             UPLOAD_PROCESSING_SPAN * 20
         );
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The ADDRESS a published locator names — its percent-decoded path — and the fields its
+/// presigned query carries, read back the way a client that inspects the URL reads them.
+fn locator_address(url: &str) -> (String, std::collections::BTreeMap<String, String>) {
+    let (address, query) = url.split_once('?').unwrap_or((url, ""));
+    let after_scheme = address
+        .split_once("://")
+        .map_or(address, |(_scheme, rest)| rest);
+    let path = after_scheme
+        .find('/')
+        .map_or("/", |separator| &after_scheme[separator..]);
+    let fields = query
+        .split('&')
+        .filter_map(|field| field.split_once('='))
+        .map(|(name, value)| {
+            (
+                ::smithy_server_runtime::percent_decode(name),
+                ::smithy_server_runtime::percent_decode(value),
+            )
+        })
+        .collect();
+    (::smithy_server_runtime::percent_decode(path), fields)
+}
+
+/// RULE: the locator an upload publishes addresses that upload's own object — the ARN of the
+/// project it belongs to, the literal `uploads` segment, the upload's own ARN and the file
+/// name it was registered under — and it BINDS the media type the upload declared, so the
+/// signed headers are `content-type;host` for an upload that declared one and `host` for an
+/// upload that declared none.
+///
+/// The bucket is the first segment of the signed path rather than a label of the host: this
+/// emulator answers on the one endpoint a client is configured with, which a bucket label
+/// cannot be put in front of, so the object is addressed path-style under it — the same
+/// reading of a published object address the object store itself makes.
+///
+/// The rows differ along what the rule generalises over: the upload type, the form of the
+/// file name (a plain name, one carrying spaces and dots), and the media type the create
+/// declares (a generic one, a package's own, none at all, and an empty one — which states no
+/// media type to hold a write to).
+#[tokio::test]
+async fn the_published_locator_addresses_the_uploads_own_object_and_binds_its_media_type() {
+    let emu = Emulator::with_object_store();
+    let project_arn = arn_of(&emu.create(&json!({ "name": "upload-locators" })).await);
+
+    // (case, file name, upload type, the declared media type, the expected signed headers)
+    let rows: Vec<(&str, &str, &str, Option<&str>, &str)> = vec![
+        (
+            "external data under the generic media type",
+            "fixtures.dat",
+            "EXTERNAL_DATA",
+            Some("application/octet-stream"),
+            "content-type;host",
+        ),
+        (
+            "an Android package under its own media type",
+            "demo.apk",
+            "ANDROID_APP",
+            Some("application/vnd.android.package-archive"),
+            "content-type;host",
+        ),
+        (
+            "an iOS archive named with spaces and dots, declaring no media type",
+            "my app 2.0.ipa",
+            "IOS_APP",
+            None,
+            "host",
+        ),
+        (
+            "a test spec declaring an empty media type",
+            "spec.yml",
+            "APPIUM_PYTHON_TEST_SPEC",
+            Some(""),
+            "host",
+        ),
+    ];
+
+    for (case, name, upload_type, content_type, signed_headers) in rows {
+        let mut request = json!({
+            "projectArn": project_arn,
+            "name": name,
+            "type": upload_type,
+        });
+        if let Some(content_type) = content_type {
+            request["contentType"] = json!(content_type);
+        }
+        let created = upload_of(&emu, "CreateUpload", &request).await;
+        let arn = arn_of(&created);
+        let url = created["url"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a content locator, got {created}"))
+            .to_string();
+        let (path, fields) = locator_address(&url);
+        let expected = format!(
+            "/{bucket}/{project_arn}/uploads/{arn}/{name}",
+            bucket = content_bucket()
+        );
+        assert_eq!(
+            path, expected,
+            "case {case:?}: expected the locator to address {expected:?}, got {path:?} \
+             from {url:?}"
+        );
+        assert_eq!(
+            fields.get("X-Amz-SignedHeaders").map(String::as_str),
+            Some(signed_headers),
+            "case {case:?}: expected the locator to sign {signed_headers:?}, got {:?} \
+             from {url:?}",
+            fields.get("X-Amz-SignedHeaders")
+        );
+        assert_eq!(
+            fields.get("X-Amz-Algorithm").map(String::as_str),
+            Some("AWS4-HMAC-SHA256"),
+            "case {case:?}: expected a SigV4 presigned locator, got {:?} from {url:?}",
+            fields.get("X-Amz-Algorithm")
+        );
+        let signature = fields.get("X-Amz-Signature").cloned().unwrap_or_default();
+        assert!(
+            signature.len() == 64
+                && signature
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "case {case:?}: expected a 64-character lowercase hex signature, got \
+             {signature:?} from {url:?}"
+        );
+    }
+}
+
+/// The sentence an object store words a signature it could not verify with, which is what a
+/// write declaring a media type the locator never signed is refused by
+/// (`service_common::object_store_refusal::SIGNATURE_MISMATCH_MESSAGE`).
+const SIGNATURE_MISMATCH_MESSAGE: &str = "The request signature we calculated does not match \
+     the signature you provided. Check your key and signing method.";
+
+/// RULE: a write the locator admits is a write of the media type the upload declared — a
+/// `PUT` declaring any other, or none where one was bound, is refused by the object store
+/// with 403 `SignatureDoesNotMatch`, stores nothing and leaves the upload INITIALIZED, while
+/// the `PUT` declaring the bound media type is served and the content reaches the store.
+///
+/// Driven on the emulator that VERIFIES signatures, which is the only configuration in which
+/// a published locator is a credential at all. The rows differ along what the rule
+/// generalises over: the media type the upload declared (a generic one, a package's own,
+/// none at all) and the media type the write declares against it (the same, another, none).
+#[tokio::test]
+async fn a_write_declaring_a_media_type_the_locator_never_signed_is_refused() {
+    let router = authenticating_emulator();
+    let (status, project) =
+        signed_call(&router, "CreateProject", &json!({ "name": "bound-media-type" })).await;
+    assert_eq!(
+        status, 200,
+        "CreateProject must be served on the authenticating emulator, got {status} with {project}"
+    );
+    let project_arn = arn_of(&project["project"]);
+
+    // (case, the media type the create declares, the one the PUT declares, expected status)
+    let rows: Vec<(&str, Option<&str>, Option<&str>, u16)> = vec![
+        (
+            "the media type the locator bound",
+            Some("application/octet-stream"),
+            Some("application/octet-stream"),
+            200,
+        ),
+        (
+            "another media type than the one the locator bound",
+            Some("application/octet-stream"),
+            Some("text/plain"),
+            403,
+        ),
+        (
+            "no media type at all where the locator bound one",
+            Some("application/octet-stream"),
+            None,
+            403,
+        ),
+        (
+            "a package's own media type, as the locator bound it",
+            Some("application/vnd.android.package-archive"),
+            Some("application/vnd.android.package-archive"),
+            200,
+        ),
+        (
+            "any media type at all where the locator bound none",
+            None,
+            Some("text/plain"),
+            200,
+        ),
+    ];
+
+    for (case, declared, sent, expected) in rows {
+        let (arn, url) = signed_upload_locator(
+            &router,
+            &project_arn,
+            "payload.dat",
+            "EXTERNAL_DATA",
+            declared,
+            case,
+        )
+        .await;
+        let headers: Vec<(&str, &str)> = sent
+            .map(|media_type| vec![("content-type", media_type)])
+            .unwrap_or_default();
+        let (status, answered) = follow(
+            &router,
+            "PUT",
+            &url,
+            &headers,
+            b"sim2real upload payload".to_vec(),
+        )
+        .await;
+        let body = String::from_utf8_lossy(&answered).to_string();
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected the write to be answered {expected}, got {status} with \
+             {body:?}"
+        );
+        let (read_status, read) = signed_call(&router, "GetUpload", &json!({ "arn": arn })).await;
+        assert_eq!(
+            read_status, 200,
+            "case {case:?}: GetUpload must be served, got {read_status} with {read}"
+        );
+        let reported = read["upload"]["status"].as_str().unwrap_or_default();
+        if expected == 200 {
+            // The content reached the OWNER of it: the upload's status is read off the object
+            // the store now holds, so it has left INITIALIZED.
+            assert!(
+                reported == "PROCESSING" || reported == "SUCCEEDED",
+                "case {case:?}: expected the stored content to take the upload out of \
+                 INITIALIZED, got {reported:?} in {read}"
+            );
+            continue;
+        }
+        for expected_text in ["<Code>SignatureDoesNotMatch</Code>", SIGNATURE_MISMATCH_MESSAGE] {
+            assert!(
+                body.contains(expected_text),
+                "case {case:?}: expected the refusal to state {expected_text:?}, got {body:?}"
+            );
+        }
+        assert_eq!(
+            reported, "INITIALIZED",
+            "case {case:?}: a refused write stores nothing, so the upload is still \
+             INITIALIZED, got {reported:?} in {read}"
+        );
     }
 }
 

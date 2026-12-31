@@ -61,6 +61,19 @@ impl Emulator {
     /// Dispatch one request and return its status and parsed body (`Value::Null` when the
     /// response has no body).
     pub(crate) async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let (status, _headers, parsed) = self.call_reported(method, path, body).await;
+        (status, parsed)
+    }
+
+    /// Dispatch one request and return its status, its RESPONSE HEADERS and its parsed body
+    /// — what [`Emulator::call`] answers plus the headers, for a case about what a response
+    /// reports outside its body (the request id an SDK reads its response metadata off).
+    pub(crate) async fn call_reported(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, http::HeaderMap, Value) {
         let payload = match &body {
             Some(value) => Bytes::from(serde_json::to_vec(value).expect("serializable body")),
             None => Bytes::new(),
@@ -83,12 +96,13 @@ impl Emulator {
 
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let headers = response.headers().clone();
         let parsed = if response.body().is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(response.body()).unwrap_or(Value::Null)
         };
-        (status, parsed)
+        (status, headers, parsed)
     }
 
     /// `CreateWorkflowDefinition` for `name`, with no optional members.

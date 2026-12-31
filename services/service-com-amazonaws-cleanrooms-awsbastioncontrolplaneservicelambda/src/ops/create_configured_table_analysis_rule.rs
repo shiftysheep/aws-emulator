@@ -10,13 +10,17 @@
 //! identifier resolves to, and `createTime` / `updateTime` are the creation instant. The
 //! caller decides only the rule's `type` and its `policy`.
 //!
-//! The three rules the model cannot express are enforced here with the errors the
+//! The rules the model cannot express are enforced here with the errors the
 //! operation declares:
 //!
 //! * each member of the `ConfiguredTableAnalysisRulePolicyV1` union is the policy of
 //!   exactly one rule type, so a request whose `analysisRuleType` names another type is a
 //!   `ValidationException`
 //!   (`crate::state::configured_table_analysis_rule_policy_type`);
+//! * a control a CUSTOM policy states about a query cannot be configured when
+//!   `allowedAnalyses` allows only jobs — the model states that caveat itself — so such a
+//!   combination is a `ValidationException` too
+//!   (`crate::state::control_barred_from_a_job_only_policy`);
 //! * the table's `allowedColumns` are "the columns of the underlying table that can be
 //!   used by collaborations or analysis rules", so a policy naming a column the stored
 //!   table does not expose is a `ValidationException` too
@@ -233,6 +237,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 "must carry the policy of analysisRuleType {}",
                                 input.analysis_rule_type
                             ),
+                        }]),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A control a custom policy states about a QUERY cannot be configured on a policy
+        // whose `allowedAnalyses` allows only jobs: the model states that caveat on the two
+        // members that carry it, and a policy breaking it is one no query could ever apply
+        // (`crate::state::control_barred_from_a_job_only_policy`).
+        if let Some(control) = st::custom_controls_of_configured_table_policy(
+            &input.analysis_rule_policy,
+        )
+        .as_ref()
+        .and_then(st::control_barred_from_a_job_only_policy)
+        {
+            return Err(
+                CreateConfiguredTableAnalysisRuleErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(st::control_barred_from_a_job_only_policy_message(control)),
+                        // The two members are each well formed; what refuses the request is
+                        // the COMBINATION they are in, so the reason is the configuration
+                        // one out of the model's catalog.
+                        reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                        field_list: Some(vec![ValidationExceptionField {
+                            name: control.to_string(),
+                            message: st::control_barred_from_a_job_only_policy_message(control),
                         }]),
                     },
                 )

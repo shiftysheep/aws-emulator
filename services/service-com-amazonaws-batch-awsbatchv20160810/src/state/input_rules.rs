@@ -642,6 +642,45 @@ pub fn bounded_value_message(path: &str) -> Option<String> {
     (path == JOB_EXECUTION_TIMEOUT_PATH).then(job_execution_timeout_range_message)
 }
 
+/// The member each entry of a compute environment's AMI selection carries the AMI id on
+/// (`Ec2Configuration$imageIdOverride`), as the validating walk spells it.
+const IMAGE_ID_OVERRIDE_MEMBER: &str = "imageIdOverride";
+
+/// The member a compute-environment create or update carries its AMI selection on
+/// (`ComputeResource$ec2Configuration`).
+const EC2_CONFIGURATION_MEMBER: &str = "ec2Configuration";
+
+/// The sentence AWS Batch words a value LONGER than the member at `path` admits with, and
+/// `None` for a member whose length refusal it has no sentence of its own for — which keeps
+/// the clause the framework built from the request.
+///
+/// One sentence per member, as the range and enum-membership refusals are worded
+/// ([`bounded_value_message`], [`super::enum_value_detail`]): the message is the only
+/// machine-readable detail a client has, so a member AWS states a rule of its own for is
+/// answered in that rule's words. `maximum` is the bound the walk reported, which is the
+/// MODEL's own `@length` maximum for that member, so the sentence states the bound that was
+/// actually enforced ([`super::member_length_bound_message`]).
+///
+/// Recorded for `CreateComputeEnvironment` carrying an `ec2Configuration` entry whose
+/// `imageIdOverride` is one character past `ImageIdOverride`'s `@length(max: 256)`
+/// (`smithy_query(query="shape", shape="Ec2Configuration")`): the refusal names the member as
+/// AWS's own validator spells it and states that maximum. The member arrives on the same path
+/// on the update, so one sentence serves both.
+pub fn length_bound_message(path: &str, maximum: i64) -> Option<String> {
+    let segments: Vec<&str> = path.split('.').collect();
+    let on_the_image_id_override = segments.first() == Some(&COMPUTE_RESOURCES_PATH_MEMBER)
+        && segments.contains(&EC2_CONFIGURATION_MEMBER)
+        && segments.last() == Some(&IMAGE_ID_OVERRIDE_MEMBER);
+    let maximum = usize::try_from(maximum).unwrap_or_default();
+    on_the_image_id_override.then(|| {
+        member_length_bound_message(EC2_CONFIGURATION_IMAGE_ID_OVERRIDE_MEMBER, maximum)
+    })
+}
+
+/// The member a compute-environment create or update carries its compute resources on
+/// (`CreateComputeEnvironment$computeResources`), as the validating walk spells it.
+const COMPUTE_RESOURCES_PATH_MEMBER: &str = "computeResources";
+
 /// The detail a service environment's `capacityLimits` is refused with, or `None` when
 /// every entry that states a `maxCapacity` allocates capacity the environment can hold.
 ///

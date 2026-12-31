@@ -4,7 +4,10 @@
 //! IMPLEMENTED: persists a [`crate::state::AppBlockRecord`] in this service's store and
 //! returns the modelled `AppBlock` rendered FROM that record, so a later
 //! `DescribeAppBlocks` answers with the same ARN, `CreatedTime`, packaging and state. A
-//! second create of the same `Name` answers `ResourceAlreadyExistsException` (HTTP 400).
+//! second create of the same `Name` answers `ResourceAlreadyExistsException` (HTTP 400). A
+//! script whose run timeout is outside the window AppStream admits, and a source object this
+//! service was granted no read of, are each refused with HTTP 400 before any record is
+//! written.
 //!
 //! ## Shape of an operation
 //!
@@ -104,9 +107,13 @@ pub enum CreateAppBlockErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::create_app_block::CreateAppBlockError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateAppBlockError = crate::scaffolded::Scaffolded<CreateAppBlockErrorModeled>;
+/// (`crate::ops::create_app_block::CreateAppBlockError`).
+///
+/// The modelled enum is wrapped TWICE: by the scaffold channel, and by this service's own
+/// [`crate::state::Refusable`], which is what lets a source object this service was granted no
+/// read of answer `InvalidParameterValueException` — a shape this service's model declares for
+/// no operation.
+pub type CreateAppBlockError = crate::state::Refusable<CreateAppBlockErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -114,7 +121,7 @@ pub type CreateAppBlockError = crate::scaffolded::Scaffolded<CreateAppBlockError
 /// this operation is implemented.
 impl From<CreateAppBlockErrorModeled> for CreateAppBlockError {
     fn from(modeled: CreateAppBlockErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::Refusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -172,7 +179,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::setup_script_details_required_message(),
-            ));
+            )
+            .into());
         }
         // `PostSetupScriptDetails` "can only be provided for the APPSTREAM2
         // PackagingType", which is the packaging whose application package an app block
@@ -182,15 +190,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::post_setup_script_details_not_permitted_message(&packaging_type),
-            ));
+            )
+            .into());
+        }
+        // Every script a create carries has to ask for a run timeout inside the window
+        // AppStream admits, whichever member it travels in: the bound belongs to the
+        // `ScriptDetails` structure rather than to one member of the request
+        // ([`crate::state::script_details_refusal`]).
+        for details in [
+            input.setup_script_details.as_ref(),
+            input.post_setup_script_details.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(message) = crate::state::script_details_refusal(details) {
+                return Err(crate::scaffolded::Scaffolded::validation(message).into());
+            }
+        }
+
+        let region = crate::state::request_region(ctx.parts());
+
+        // The Amazon S3 objects this create is made FROM — the virtual hard disk the source
+        // location names and each script's own object — are Amazon S3's resources, and so is
+        // the policy that decides whether this service may read them, so they are resolved
+        // THERE: before this service's store is taken, so no guard is held across the hop,
+        // and before any record is written, so a create this refuses leaves nothing readable
+        // ([`crate::state::app_block_source_refusal`]).
+        if let Some(refusal) = crate::state::app_block_source_refusal(
+            ctx,
+            &region,
+            &crate::state::app_block_source_locations(
+                &input.source_s3_location,
+                input.setup_script_details.as_ref(),
+                input.post_setup_script_details.as_ref(),
+            ),
+        )
+        .await
+        {
+            return Err(refusal.into());
         }
 
         // The shared store, reached through the constructor-injected engine. See
         // `create_stack.rs` for why an engine without this service's store answers "not
         // written for that engine" rather than a fabricated success.
-        let state = crate::state::service_state(&*self.engine)
-            .ok_or_else(|| crate::scaffolded::Scaffolded::not_implemented("CreateAppBlock"))?;
-        let region = crate::state::request_region(ctx.parts());
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateAppBlockError::Channel(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateAppBlock",
+            ))
+        })?;
         let mut state = state.lock();
 
         if state.app_blocks.contains_key(&input.name) {

@@ -208,13 +208,13 @@ fn request_items_key_clauses(
         return Vec::new();
     }
     // The map as the clause quotes it: the rendering each batched operation's own recorded
-    // refusals state that member in — the OBJECT rendering the service's request validator
-    // states a refused structure value with for the batched WRITE
-    // (`crate::state::rendered_batch_write_request_items`), and the JSON the request carried
-    // for the batched READ (`crate::state::rendered_batch_get_request_items`) — over the map
-    // read back through the framework's own deserializer for that input, so this layer cannot
-    // disagree with the handler that renders the same key. A body no input can be read from
-    // has no map to render, and the clause then states the member and the requirement alone.
+    // refusals state that member in for a refusal of its KEYS — the JSON the request carried,
+    // for the batched WRITE (`crate::state::rendered_batch_write_request_items_json`) as for
+    // the batched READ (`crate::state::rendered_batch_get_request_items`), a map key being a
+    // JSON property name — over the map read back through the framework's own deserializer for
+    // that input, so this layer cannot disagree with the handler that renders the same key. A
+    // body no input can be read from has no map to render, and the clause then states the
+    // member and the requirement alone.
     let quoted = if operation == BATCH_GET_ITEM {
         decoded::<crate::ops::types::BatchGetItemInput>(
             protocol,
@@ -228,7 +228,7 @@ fn request_items_key_clauses(
             req,
             crate::ops::types::BATCH_WRITE_ITEM_INPUT_SCHEMA,
         )
-        .map(|input| crate::state::rendered_batch_write_request_items(&input.request_items))
+        .map(|input| crate::state::rendered_batch_write_request_items_json(&input.request_items))
     };
     vec![crate::state::batch_table_key_clause(quoted.as_deref())]
 }
@@ -618,7 +618,9 @@ fn broken_bounds(member: &::aws_smithy_schema::Schema, document: &Value) -> Vec<
 /// A value the member's OWN declared MINIMUM turns down is not an exception here: the one
 /// value below that minimum (`@length` 1 — `smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#TableArn")`) is the name of no characters, which is a NAME
-/// outside the form, so it earns the form's floor like any other name below it. The operations that answer such a value with this
+/// outside the form, so it earns the form's floor like any other name below it — and the
+/// expression, which admits one or more characters and so is satisfied by no empty value. The
+/// operations that answer such a value with this
 /// service's own reading of that selector report it by the member's minimum instead, and
 /// that reading answers BEFORE these violations are stated and masks every other member's
 /// clause (`super::unusable_table_name_clause`); where it does not answer — because the same

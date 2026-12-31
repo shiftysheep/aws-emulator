@@ -16,6 +16,10 @@
 //! has, and the parameters such a request may combine are the ones the two members are
 //! documented under ([`crate::state::amazon_n2_request_refusal`]).
 //!
+//! A PUBLIC request is issued under the key algorithms an ACM certificate request is
+//! documented as supporting, the rest of the member's values being for imported
+//! certificates only ([`crate::state::requested_key_algorithm_refusal`]).
+//!
 //! A request naming a `CertificateAuthorityArn` is issued by THAT authority: ACM mints the
 //! certificate's key pair, has the private CA sign a certificate for it
 //! ([`crate::state::issue_through_private_ca`]) and owes the request what the CA answered
@@ -452,6 +456,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // The Region the caller signed for, which the ARN below is minted in and which the
+        // refusal beneath states as the scope an algorithm is not offered in.
+        let region = crate::state::request_region(ctx.parts());
+
+        // The algorithms "supported for an ACM certificate request" are three of the seven
+        // the member declares, the rest being "for imported certificates only"
+        // (`RequestCertificateRequest$KeyAlgorithm` doc,
+        // [`crate::state::requested_key_algorithm_refusal`]): a PUBLIC request naming one of
+        // those describes a certificate ACM issues none of, so it is refused before any
+        // certificate exists — nothing is minted, stored or listed for it, and no key pair
+        // is generated for a request that could never reach an issuance. An Amazon N2
+        // request is held to its own hierarchy's sentence above, and a request naming a
+        // private certificate authority to that authority's own key family, so neither
+        // reaches here. The refusal is the wrapper's 400 `ValidationException`, the status
+        // and the code ACM answers every refusal of these parameters with.
+        if let Some(message) = crate::state::requested_key_algorithm_refusal(
+            input.root_hierarchy_type.as_deref(),
+            input.certificate_authority_arn.as_deref(),
+            &key_algorithm,
+            &region,
+            ::engine::emulator_account_id(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // The Extended Key Usage profile the certificate this request creates carries,
         // which exists only for an Amazon N2 one and is defaulted for a request that
         // named no profile.
@@ -460,7 +489,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.certificate_usage.as_deref(),
         );
 
-        let region = crate::state::request_region(ctx.parts());
         let idempotency = input.idempotency_token.as_ref().map(|token| {
             idempotency_key(
                 token,

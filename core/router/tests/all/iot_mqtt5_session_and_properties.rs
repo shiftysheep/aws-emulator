@@ -482,7 +482,7 @@ where
 #[test]
 fn an_mqtt5_subscriber_is_handed_every_property_a_publication_set() {
     on_the_emulator("iot-mqtt5-properties", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             let (mut device, connack) = Device::connect(&address, SUBSCRIBER_CLIENT_ID).await;
             assert_eq!(
@@ -626,7 +626,7 @@ fn an_mqtt5_subscriber_is_handed_every_property_a_publication_set() {
 #[test]
 fn a_connect_of_a_version_the_broker_does_not_serve_is_refused() {
     on_the_emulator("iot-mqtt-unsupported-version", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             // The levels this broker serves no protocol for, spanning both sides of the two
             // it does: MQTT 3.1's own level, and one past MQTT 5's.

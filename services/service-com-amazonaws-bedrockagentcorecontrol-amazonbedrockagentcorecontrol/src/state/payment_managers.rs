@@ -86,6 +86,48 @@ pub fn payment_manager_update_conflict(
     }
 }
 
+/// The modelled validation error for an update that would move a payment manager onto
+/// ANOTHER customer managed key.
+///
+/// The key a manager's connector material is wrapped under is fixed at the create: the
+/// material already written is sealed under it, so pointing the manager at a second key
+/// would leave every stored connector unreadable while the manager reported a key that
+/// wraps nothing. AWS refuses such a change outright and tells the caller the one way to
+/// run under another key — a new manager — so the whole sentence is fixed and quotes
+/// nothing of the request: neither key is named, because neither is what has to change.
+///
+/// `reason` says a field failed validation (the `kmsKeyArn` the request carried is what
+/// has to go) and there is no `fieldList`: no value broke a MODELLED constraint, which is
+/// what that list reports.
+pub fn payment_manager_key_is_immutable() -> ValidationException {
+    ValidationException {
+        message: "Changing kmsKeyArn is not supported. Once a KMS key is configured on a \
+                  payment manager, it cannot be changed. To use a different key, delete and \
+                  recreate the payment manager."
+            .to_string(),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// Whether an update carrying `requested` would move the manager off the key it already
+/// runs under — the question [`payment_manager_key_is_immutable`] refuses.
+///
+/// An update that names no key changes none, and one that re-states the key the manager
+/// is already configured with asks for no change at all, so both are accepted. A manager
+/// that carries NO key yet is not configured with one, so naming a key there configures
+/// it rather than changing it ("Once a KMS key is configured … it cannot be changed").
+#[must_use]
+pub fn changes_payment_manager_key(configured: Option<&str>, requested: Option<&str>) -> bool {
+    let Some(requested) = requested.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    configured
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_some_and(|configured| configured != requested)
+}
+
 /// How long a freshly created payment manager stays `CREATING` before the clock owes
 /// it `READY`.
 ///

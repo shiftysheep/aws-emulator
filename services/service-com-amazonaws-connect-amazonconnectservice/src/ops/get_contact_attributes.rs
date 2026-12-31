@@ -172,10 +172,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // The stored map, projected by the one rule this service states for a stored map
-        // ([`crate::state::map_out`]): a contact holding none reports no member at all.
+        // The stored map, projected by the rule this operation's own output states: its single
+        // member is the attributes OF the contact, so a contact holding none reports an empty
+        // map rather than no member at all ([`crate::state::map_present`]) — "no attributes
+        // yet" is an answer, and a client reading the documented member gets one.
         Ok(GetContactAttributesOutput {
-            attributes: crate::state::map_out(attributes),
+            attributes: crate::state::map_present(attributes),
         })
     }
 }

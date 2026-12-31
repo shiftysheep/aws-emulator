@@ -19,7 +19,9 @@
 //!    encryption algorithm, which also carries its own `InvalidEncryptionAlgorithmError` code.
 //!    The key and its digest are never echoed: those members carry a secret. A set whose
 //!    members are USABLE but are presented for an object sealed with no key of its own is
-//!    refused as inapplicable to that object instead, before the digest it carries is checked.
+//!    refused as inapplicable to that object instead, before the digest it STATES NONE of is
+//!    asked for — while a digest it DOES state is checked against the key beside it as a
+//!    statement about the request, so that fault answers whatever object was addressed.
 //! 3. An `InvalidArgument` refusal about one MEMBER inside a container names that member by its
 //!    dotted wire path — a key-name filter rule's `Name` is `FilterRule.Name`, not the
 //!    `FilterRule` element carrying it — while a refusal whose fault is the container itself
@@ -538,7 +540,15 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
                 Some(SERVER_SIDE_ENCRYPTION_HEADER),
                 None,
             ),
-            (INVALID_REQUEST, NOT_APPLICABLE, None, None),
+            // The integrity check a STATED digest asks for is over the two values the request
+            // carried and needs nothing of the object, so the read is answered for it exactly
+            // as the write is — before anything about the object it addressed.
+            (
+                INVALID_ARGUMENT,
+                DIGEST_MISMATCH,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
         ),
     ];
 

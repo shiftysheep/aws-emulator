@@ -17,7 +17,9 @@ use serde_json::Value;
 use service_com_amazonaws_controlcatalog_controlcatalog::state::ComAmazonawsControlcatalogControlcatalogState as Catalog;
 
 use crate::control_catalog::{by_arn, drain, Emulator};
-use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
+use crate::controlcatalog_published_asset_library::{
+    serves_no_common_control_set, serves_no_objective_set,
+};
 
 /// The control domains Amazon Web Services publishes at the top of the Control Catalog
 /// ontology, which `src/state.rs` seeds by name.
@@ -275,8 +277,11 @@ async fn the_walk_from_every_domain_reaches_the_whole_ontology() {
         let body = format!(r#"{{"ObjectiveFilter":{{"Domains":[{{"Arn":"{domain_arn}"}}]}}}}"#);
         let objectives = drain(&emulator, "/objectives", "Objectives", Some(2), &body).await;
         assert!(
-            !objectives.is_empty(),
-            "case domain {domain_arn}: a published domain must have objectives under it"
+            objectives.is_empty() == serves_no_objective_set(domain_arn),
+            "case domain {domain_arn}: a published domain must have objectives under it, \
+             except the ones `controlcatalog_published_asset_library`'s census names, got \
+             {} rows",
+            objectives.len()
         );
         for objective in &objectives {
             let objective_arn = objective["Arn"]

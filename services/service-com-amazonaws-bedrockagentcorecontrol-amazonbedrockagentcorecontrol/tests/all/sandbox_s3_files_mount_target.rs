@@ -175,13 +175,19 @@ impl Emulator {
     }
 
     /// An access point of `file_system`, created through S3 Files' own front door.
+    ///
+    /// The create names the token it is idempotent under: S3 Files refuses a create that
+    /// names none ("ClientToken is required."), so this setup states its own.
     async fn given_access_point(&self, file_system: &FileSystem) -> String {
         let created = self
             .call(
                 "s3files",
                 "PUT",
                 "/access-points",
-                Some(&json!({"fileSystemId": file_system.id})),
+                Some(&json!({
+                    "fileSystemId": file_system.id,
+                    "clientToken": "sandbox-s3-files-access-point",
+                })),
             )
             .await;
         assert_eq!(

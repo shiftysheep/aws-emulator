@@ -4,17 +4,17 @@
 //! service speaks (`ec2Query`, an `application/x-www-form-urlencoded` POST answered with XML;
 //! README.md / OPERATIONS.md "Wire protocol").
 //!
-//! The rule under test: `CreateVpnGateway` creates the gateway in the zone the request names
-//! when the Region has it, reports NO zone for a request that names none — "this field may be
-//! empty or not returned" (`VpnGateway$AvailabilityZone`), which an EMPTY value names just as an
-//! absent member does — and refuses a value that is no zone of the Region with EC2's own
-//! sentence for that class: the fixed text, with the value the request sent and the zones the
-//! Region offers as its variable parts, so a caller can recover by picking one of them.
+//! The rule under test: a virtual private gateway is a REGIONAL object, so it reports no
+//! Availability Zone whatever the request named for it — "this field may be empty or not
+//! returned" (`VpnGateway$AvailabilityZone`) — on the create and on every later read; a value
+//! the Region has no zone for is still refused with EC2's own sentence for that class: the
+//! fixed text, with the value the request sent and the zones the Region offers as its variable
+//! parts, so a caller can recover by picking one of them.
 //!
 //! The rows differ along what the rule generalises over: every zone the Region has (by name),
 //! an absent and an empty member, a zone of ANOTHER Region, a zone name of the Region with a
 //! letter it does not have, and a value that is no zone name at all — driven in two Regions, so
-//! nothing about the refusal is tied to one Region's zone set.
+//! nothing about the read-back or the refusal is tied to one Region's zone set.
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -55,9 +55,10 @@ async fn zone_names(router: &MultiServiceRouter, region: &str) -> Vec<String> {
 /// refusal publishes is the signed Region's own.
 const REGIONS: [&str; 2] = ["us-west-2", "ap-southeast-2"];
 
-/// A gateway is created in each zone the Region HAS, and reports that zone back.
+/// A gateway created with any zone the Region HAS reports no zone at all, on the create and
+/// through the describe that reads it back.
 #[tokio::test]
-async fn a_gateway_is_created_in_every_zone_the_region_has() {
+async fn a_gateway_reports_no_zone_whatever_zone_the_request_named() {
     let router = emulator();
 
     for region in REGIONS {
@@ -70,10 +71,27 @@ async fn a_gateway_is_created_in_every_zone_the_region_has() {
                 "case {case:?}: expected HTTP 200, got {status} with body {body}"
             );
             assert_eq!(
-                element(&body, "availabilityZone").as_deref(),
-                Some(zone.as_str()),
-                "case {case:?}: expected the gateway to report the zone it was created in, \
-                 got {body}"
+                element(&body, "availabilityZone"),
+                None,
+                "case {case:?}: a regional gateway reports no zone, got {body}"
+            );
+            let id = element(&body, "vpnGatewayId")
+                .unwrap_or_else(|| panic!("case {case:?}: no vpnGatewayId in {body}"));
+            let (status, read) = super::ec2_query::call(
+                &router,
+                region,
+                "DescribeVpnGateways",
+                &[param("VpnGatewayId.1", &id)],
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200 from DescribeVpnGateways, got {status}: {read}"
+            );
+            assert_eq!(
+                element(&read, "availabilityZone"),
+                None,
+                "case {case:?}: the stored gateway reports no zone either, got {read}"
             );
         }
     }

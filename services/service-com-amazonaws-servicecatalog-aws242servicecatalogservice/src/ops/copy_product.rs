@@ -157,14 +157,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `IdempotencyToken` is `@idempotencyToken`: "If multiple requests differ only
         // by the idempotency token, the same response is returned for each repeated
-        // request" — so a token already seen answers the token of the copy it already
-        // started, rather than starting a second copy and minting a second product. The
-        // replay keys on the TOKEN ALONE: this operation models no mismatch error, so
-        // there is no faithful way to refuse a token reused with other members.
-        if let Some(copy) = state.replayed_product_copy(&input.idempotency_token) {
-            return Ok(CopyProductOutput {
-                copy_product_token: Some(copy.token.clone()),
-            });
+        // request" — so a token already spent on THIS request answers the token of the copy
+        // it already started, rather than starting a second copy and minting a second
+        // product, while the same token spent on other parameters asks for a different copy
+        // and is refused as a bad parameter (`crate::state::TOKEN_PARAMETER_MISMATCH`).
+        //
+        // Each version identifier the request names is a map, so it renders in key order
+        // ([`crate::state::rendered_map`]), while the LIST of them keeps the request's own
+        // order: "the identifiers of the provisioning artifacts … of the product to copy".
+        let identifiers: Vec<String> = input
+            .source_provisioning_artifact_identifiers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|identifier| {
+                crate::state::rendered_map(
+                    identifier
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                )
+            })
+            .collect();
+        let fingerprint = crate::state::request_fingerprint(&[
+            ("SourceProductArn", &input.source_product_arn),
+            (
+                "TargetProductId",
+                input.target_product_id.as_deref().unwrap_or_default(),
+            ),
+            (
+                "TargetProductName",
+                input.target_product_name.as_deref().unwrap_or_default(),
+            ),
+            (
+                "SourceProvisioningArtifactIdentifiers",
+                &crate::state::rendered_list(identifiers.iter().map(String::as_str)),
+            ),
+            (
+                "CopyOptions",
+                &crate::state::rendered_list(
+                    input
+                        .copy_options
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(String::as_str),
+                ),
+            ),
+            (
+                "AcceptLanguage",
+                input.accept_language.as_deref().unwrap_or_default(),
+            ),
+        ]);
+        match state.replayed_product_copy(&input.idempotency_token, &fingerprint) {
+            crate::state::TokenedCreate::Replayed(copy) => {
+                return Ok(CopyProductOutput {
+                    copy_product_token: Some(copy.token.clone()),
+                })
+            }
+            crate::state::TokenedCreate::Mismatched => {
+                return Err(CopyProductErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
+                    },
+                )
+                .into())
+            }
+            crate::state::TokenedCreate::Fresh => {}
         }
 
         // The source is addressed by ARN, so the ARN is what resolves it: a product is
@@ -418,6 +476,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 target_product_id,
                 succeeded_at,
             },
+            fingerprint,
         );
 
         Ok(CopyProductOutput {
@@ -486,6 +545,10 @@ fn copied_artifacts(
             crate::state::ProvisioningArtifact {
                 id,
                 created_time,
+                // A copied version is created by THIS copy, which is itself not
+                // instantaneous, so the clock owes it the transition a created version is
+                // owed rather than the one the version it was copied from already made.
+                available_at: created_time + crate::state::ARTIFACT_AVAILABLE_AFTER,
                 copied_from: Some(crate::state::ArtifactCopyLineage {
                     source_product_id: source_product_id.to_string(),
                     source_provisioning_artifact_id: artifact.id.clone(),

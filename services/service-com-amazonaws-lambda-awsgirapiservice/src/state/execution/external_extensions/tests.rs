@@ -17,6 +17,7 @@ fn facts() -> crate::state::execution::runtime_api::FunctionFacts {
         architecture: "x86_64".to_string(),
         restored_from_a_snapshot: false,
         layers: vec!["arn:aws:lambda:us-east-1:000000000000:layer:probe:1".to_string()],
+        variables: BTreeMap::new(),
     }
 }
 

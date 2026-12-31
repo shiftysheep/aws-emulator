@@ -9,15 +9,12 @@
 //! RULE: a read of an asset or of an asset type whose `Identifier` names no such record is
 //! refused with the modelled `EntityNotFoundException` at HTTP 400, and the message every SDK
 //! reports for it is the SENTENCE of that resource kind — `Asset not found: <identifier>` for
-//! the asset read and
-//! `Asset type <identifier> not found.` for the asset type read — whose one variable part is
-//! the identifier the REQUEST carried, copied verbatim. That message is the lowercase `message`
-//! member of the answered body, the one an SDK reads an error's text out of first (botocore
-//! fills `Error.Message` from `body.get("message", body.get("Message", ""))`), so a client is
-//! told the sentence itself. The modelled `Message` beside it
-//! carries the catalog's own answer for that operation
-//! ([`crate::wire::catalog_refusal_message`]), which states the same one sentence, so the two
-//! members cannot tell a client two different things.
+//! the asset read and `Asset type <identifier> not found.` for the asset type read — whose one
+//! variable part is the identifier the REQUEST carried, copied verbatim. That sentence is the
+//! lowercase `message` member of the answered body, the one an SDK reads an error's text out of
+//! first (botocore fills `Error.Message` from `body.get("message", body.get("Message", ""))`),
+//! so a client is told the sentence and nothing wrapping it. The modelled `Message` beside it
+//! states that same sentence, so the two members cannot tell a client two different things.
 //!
 //! The sibling suites `asset_surface_refusal_sentences` and `catalog_entity_refusal_envelope`
 //! assert the rule across the OPERATIONS of that surface, each over ONE plainly absent
@@ -34,8 +31,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, carried_catalog_answer, catalog_refusal_message, constraint_message, emulator,
-    error_code, error_message, ok,
+    call, carried_catalog_answer, constraint_message, emulator, error_code, error_message, ok,
 };
 
 /// The class every refusal below is answered under, the one the two reads model for an
@@ -116,8 +112,8 @@ async fn given_form_type(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
-/// Assert that `operation` refuses `identifier` with the miss its surface words, stating
-/// `sentence` as the message a client is told and nothing wrapping it.
+/// Assert that `operation` refuses `identifier` with the miss its surface words, telling a
+/// client `sentence` itself.
 async fn assert_miss_states_its_sentence(
     router: &MultiServiceRouter,
     case: &str,
@@ -135,7 +131,7 @@ async fn assert_miss_states_its_sentence(
         "case {case:?}: expected {NOT_FOUND_CODE}, got {:?} in {body}",
         error_code(&body)
     );
-    // What every client is told: the SENTENCE the catalog stated, with the identifier the
+    // What every client is told: the SENTENCE the catalog answered, with the identifier the
     // request carried, in the member an SDK reads the text out of first
     // ([`crate::wire::constraint_message`] answers a stand-in for a body that does not carry
     // it).
@@ -143,31 +139,26 @@ async fn assert_miss_states_its_sentence(
     let carried = carried_catalog_answer(Some(sentence));
     assert_eq!(
         reported, carried,
-        "case {case:?}: expected the stated sentence {carried:?}, got {reported:?} in {body}"
+        "case {case:?}: expected the answered sentence {carried:?}, got {reported:?} in {body}"
     );
-    // It is that sentence and not a document around it, so nothing parses out of it.
+    // Nothing is wrapped around it: the text is exactly as long as the sentence.
     assert_eq!(
-        serde_json::from_str::<Value>(&reported)
-            .ok()
-            .as_ref()
-            .and_then(|parsed| parsed.get("Message"))
-            .and_then(Value::as_str),
-        None,
-        "case {case:?}: the reported message must be the sentence {sentence:?} itself, \
-         got {reported:?}"
+        reported.len(),
+        sentence.len(),
+        "case {case:?}: expected a message of {} characters, got {reported:?}",
+        sentence.len()
     );
-    // The modelled member states the same one sentence, in the form this operation's own
-    // surface answers it in, so the two members cannot disagree.
+    // The modelled member states the same one sentence, so the two members cannot disagree.
     assert_eq!(
         error_message(&body),
-        catalog_refusal_message(operation, sentence),
+        sentence,
         "case {case:?}: the modelled Message must state the same sentence {sentence:?}, \
          got {body}"
     );
 }
 
 /// RULE: the asset read's miss states `Asset not found: <identifier>` — the identifier copied
-/// verbatim from the request — as the message a client is told, whatever the identifier is.
+/// verbatim from the request — inside the document a client is told, whatever the identifier is.
 #[tokio::test]
 async fn an_asset_read_miss_states_the_asset_sentence_for_any_identifier() {
     let router = emulator();
@@ -226,8 +217,8 @@ async fn an_asset_read_miss_states_the_asset_sentence_for_any_identifier() {
 }
 
 /// RULE: the asset type read's miss states `Asset type <identifier> not found.` — the
-/// identifier copied verbatim from the request — as the message a client is told, whatever the
-/// identifier is, a readable record of another kind included.
+/// identifier copied verbatim from the request — inside the document a client is told, whatever
+/// the identifier is, a readable record of another kind included.
 #[tokio::test]
 async fn an_asset_type_read_miss_states_the_asset_type_sentence_for_any_identifier() {
     let router = emulator();

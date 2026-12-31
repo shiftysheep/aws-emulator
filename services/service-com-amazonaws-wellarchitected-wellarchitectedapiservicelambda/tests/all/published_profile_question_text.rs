@@ -58,13 +58,16 @@ const PUBLISHED_QUESTIONS: &[PublishedQuestion] = &[
         question_id: "org-cloud-adoption-phase",
         title: "What is the current cloud adoption phase for the organization architecting or \
                 operating the workloads in this profile?",
-        description: "Consider your organization's experience and education about cloud best \
-                      practices. Also consider if cloud technologies are new to your team, \
+        description: "Consider your organization\u{2019}s experience and education about cloud \
+                      best practices. Also consider if cloud technologies are new to your \
+                      team, \
                       being explored, or already part of your production workloads. Evaluate \
                       if you are still mostly focusing on building core cloud capabilities, \
                       scaling cloud adoption, or on the continuous modernization of your \
-                      workloads. Each organization's cloud journey is unique. To succeed in \
-                      your transformation, you'll need to envision your desired target state, \
+                      workloads. Each organization\u{2019}s cloud journey is unique. To succeed \
+                      in \
+                      your transformation, you\u{2019}ll need to envision your desired target \
+                      state, \
                       understand your cloud readiness, and adopt an agile approach to closing \
                       the gaps. Transforming incrementally will allow you to demonstrate value \
                       quickly while minimizing the need to make far-reaching predictions. \
@@ -162,6 +165,9 @@ const PUBLISHED_QUESTIONS: &[PublishedQuestion] = &[
     },
     // A question stated by HOW MANY choices it publishes plus the entries published for given
     // positions: the improvement priorities a review carried out against the profile weighs.
+    // The first eight are the priorities whose published id and title the service states, at
+    // the positions it states them in — a client that reads a `ChoiceId` at an index and
+    // writes it back has to find the same priority there.
     PublishedQuestion {
         case: "improvement-priorities",
         question_id: "profile-industry",
@@ -170,8 +176,30 @@ const PUBLISHED_QUESTIONS: &[PublishedQuestion] = &[
         description: "",
         choice_count: 14,
         choices: &[
-            (0, "", "Evaluate organizational cloud strategy and priorities"),
-            (1, "priority-ops-readiness", ""),
+            (0, "priority-cloud-strategy", "Evaluate organizational cloud strategy and priorities"),
+            (1, "priority-ops-readiness", "Evaluate operational readiness"),
+            (2, "priority-ops-efficiency", "Improve operational efficiency"),
+            (
+                3,
+                "priority-ops-incident-response",
+                "Improve operational incident response",
+            ),
+            (
+                4,
+                "priority-monitoring-observability",
+                "Improve monitoring and observability",
+            ),
+            (
+                5,
+                "priority-availability",
+                "Improve workload reliability, availability, and resiliency",
+            ),
+            (6, "priority-security-posture", "Improve security posture"),
+            (
+                7,
+                "priority-sec-incident-response",
+                "Improve security incident response",
+            ),
         ],
         choice_descriptions: &[],
     },
@@ -540,6 +568,71 @@ async fn the_published_choice_ids_are_the_write_vocabulary() {
         assert_eq!(
             got, expected,
             "case {case:?}: expected the published choices the update selected, got {row:?}"
+        );
+    }
+}
+
+/// The questionnaire is served with the publisher's own PUNCTUATION as well as its own
+/// wording: a possessive or a contraction is written with the typographic apostrophe
+/// (U+2019), never with the ASCII apostrophe an ASCII-folded copy of the text would carry.
+///
+/// Pinned over every text the questionnaire serves — each question's title and guidance and
+/// each choice's title and description — on both projections of it, so the typography cannot
+/// hold on the template and be folded on a profile. The second assertion keeps the first from
+/// passing vacuously: the questionnaire really does carry that character.
+#[tokio::test]
+async fn the_questionnaire_writes_a_possessive_with_the_published_apostrophe() {
+    let client = Client::new();
+    let created = client.create_profile(minimal_profile("typography")).await;
+    assert_eq!(
+        created.status, 200,
+        "case \"create\": expected CreateProfile 200, got {created:?}"
+    );
+    let arn = member(&created, "ProfileArn").to_string();
+
+    let projections = [
+        ("template", template_questions(&client).await),
+        ("profile", profile_questions(&client, &arn, None).await),
+    ];
+
+    for (projection, questions) in projections {
+        assert!(
+            !questions.is_empty(),
+            "case {projection:?}: the questionnaire must serve its questions, got {questions:?}"
+        );
+        let mut published_apostrophes = 0usize;
+        for question in &questions {
+            let question_id = text(question, "QuestionId");
+            let mut prose = vec![
+                ("QuestionTitle", text(question, "QuestionTitle")),
+                ("QuestionDescription", text(question, "QuestionDescription")),
+            ];
+            for choice in list(question, "QuestionChoices") {
+                let choice_id = text(&choice, "ChoiceId");
+                prose.push((
+                    "ChoiceTitle",
+                    format!("{choice_id}: {}", text(&choice, "ChoiceTitle")),
+                ));
+                prose.push((
+                    "ChoiceDescription",
+                    format!("{choice_id}: {}", text(&choice, "ChoiceDescription")),
+                ));
+            }
+            for (member_name, served) in prose {
+                let case = format!("{projection}/{question_id}/{member_name}");
+                assert!(
+                    !served.contains('\''),
+                    "case {case:?}: the questionnaire writes a possessive with U+2019, got \
+                     {served:?}"
+                );
+                published_apostrophes += served.matches('\u{2019}').count();
+            }
+        }
+        assert!(
+            published_apostrophes > 0,
+            "case {projection:?}: the questionnaire's published prose carries the typographic \
+             apostrophe, got none across {} questions",
+            questions.len()
         );
     }
 }

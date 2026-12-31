@@ -348,7 +348,7 @@ async fn an_ill_shaped_blue_green_deployment_identifier_states_only_the_value() 
         ("the prefix with an empty token", "bgd-".to_string()),
         (
             "an ARN whose resource part is not of the assigned form",
-            resource_arn("blue-green-deployment", "not-of-the-assigned-form"),
+            resource_arn("deployment", "not-of-the-assigned-form"),
         ),
     ];
 

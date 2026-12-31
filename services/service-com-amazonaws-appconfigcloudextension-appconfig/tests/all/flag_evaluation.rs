@@ -18,8 +18,9 @@
 //!   `GetConfiguration`'s document is exactly what `GetFlag` answers for an empty
 //!   context.
 //! * A flag the cached profile does not configure is the modelled `ValidationException`
-//!   (HTTP 400) with a `semanticError` whose `problem` is `FLAG_NOT_FOUND` — never an
-//!   `enabled` invented for a flag nothing configures.
+//!   (HTTP 400) with a `semanticError` whose `problem` is `FLAG_NOT_FOUND`, and a flag read
+//!   of a profile holding no flag document at all is the same exception with the problem
+//!   `FLAG_UNREADABLE` — never an `enabled` invented for a flag nothing configures.
 //!
 //! Every case drives the real awsJson1_1 request path through the same harness the cache
 //! suite uses ([`super::extension_cache::Emulator`]).
@@ -433,10 +434,14 @@ async fn the_document_and_the_per_flag_read_agree() {
                 "case {case}: GetFlag {flag} expected 200, got {} body {}",
                 reply.status, reply.body
             );
-            // The document's entry is the flag's switch plus its attribute values as
-            // plain JSON; GetFlag reports the same two things in the modelled shapes.
+            // The document's entry is the flag's switch, the variant its value came from
+            // and its attribute values as plain JSON; GetFlag reports the same three things
+            // in the modelled shapes.
             let mut expected = serde_json::Map::new();
             expected.insert("enabled".to_string(), reply.body["enabled"].clone());
+            if let Some(variant) = reply.body["variant"].as_str() {
+                expected.insert("_variant".to_string(), json!(variant));
+            }
             if let Some(attributes) = reply.body["attributes"].as_object() {
                 for (attribute, value) in attributes {
                     let plain = value
@@ -597,7 +602,9 @@ async fn rule_nesting_past_the_bound_selects_no_variant() {
 }
 
 /// A flag the cached profile does not configure is refused, and so is any flag of a
-/// profile that configures no flags at all.
+/// profile that configures no flags at all — the first as `FLAG_NOT_FOUND`, the second as
+/// `FLAG_UNREADABLE`, since a profile holding no flag document can hold no flag under any
+/// key ([`super::unreadable_flag_profiles`]).
 #[tokio::test]
 async fn a_flag_the_profile_does_not_configure_is_refused() {
     let emulator = Emulator::new();
@@ -612,19 +619,36 @@ async fn a_flag_the_profile_does_not_configure_is_refused() {
     emulator.cache(empty.clone(), CachedConfiguration::feature_flags([]));
 
     // Rows differ along WHY the profile configures no such flag: the key is absent, it
-    // differs from a configured key, the profile is freeform, or it configures nothing.
-    let cases: Vec<(&str, &CacheKey, &str)> = vec![
-        ("a flag key nothing configures", &flags, "missing_flag"),
+    // differs from a configured key, the profile holds no flag document at all, or it
+    // configures nothing. The last column is the `problem` each owes.
+    let cases: Vec<(&str, &CacheKey, &str, &str)> = vec![
+        (
+            "a flag key nothing configures",
+            &flags,
+            "missing_flag",
+            "FLAG_NOT_FOUND",
+        ),
         (
             "a key one character from a configured one",
             &flags,
             "enable_checkoutx",
+            "FLAG_NOT_FOUND",
         ),
-        ("a freeform profile configures no flag", &freeform, "enable_checkout"),
-        ("a flag profile that configures none", &empty, "enable_checkout"),
+        (
+            "a freeform profile holds no flag document",
+            &freeform,
+            "enable_checkout",
+            "FLAG_UNREADABLE",
+        ),
+        (
+            "a flag profile that configures none",
+            &empty,
+            "enable_checkout",
+            "FLAG_NOT_FOUND",
+        ),
     ];
 
-    for (case, key, flag) in cases {
+    for (case, key, flag, problem) in cases {
         for context in [None, Some(json!({"tier": "beta"}))] {
             let reply = get_flag(&emulator, key, flag, context).await;
             assert_eq!(
@@ -653,8 +677,8 @@ async fn a_flag_the_profile_does_not_configure_is_refused() {
             let semantic = &reply.body["errors"][0]["semanticError"];
             assert_eq!(
                 semantic["problem"],
-                json!("FLAG_NOT_FOUND"),
-                "case {case}: expected a FLAG_NOT_FOUND semantic error, got {}",
+                json!(problem),
+                "case {case}: expected the {problem} semantic error, got {}",
                 reply.body
             );
             assert_eq!(

@@ -696,7 +696,7 @@ fn a_table_created_through_either_door_of_a_cluster_is_read_through_the_other() 
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let cluster =
                     provisioned(&router, "one-database-cluster", "one-database-secret").await;
 
@@ -985,7 +985,7 @@ fn a_relation_neither_door_created_is_refused_in_postgresqls_own_words() {
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let cluster =
                     provisioned(&router, "missing-relation-cluster", "missing-relation-secret")
                         .await;

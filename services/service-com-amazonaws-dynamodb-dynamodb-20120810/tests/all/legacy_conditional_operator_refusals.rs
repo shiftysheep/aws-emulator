@@ -25,8 +25,9 @@
 //! Which FORM a refusal takes follows the OPERATION that carried the member: the table WALK
 //! states the clause about `ConditionalOperator` BARE and as the requirement ALONE — outside
 //! the `<N> validation error(s) detected: ` envelope — while the KEYED read states it bare and
-//! names the member path and the rejected value; the three single-item writes name the member
-//! path and the rejected value and count it in that envelope.
+//! names the member path and the rejected value; the single-item PUT states the requirement
+//! alone inside that envelope, and the keyed update and the keyed delete name the member path
+//! and the rejected value inside it.
 //! The operand-count sentence a write earns about the map beside it stands on its own: what
 //! one legacy condition map earns is this service's own refusal of a parameter rather than a
 //! finding of the request validator that envelope counts.
@@ -59,7 +60,7 @@ const NAMED_VALUE_SET: &str = "[AND, OR]";
 /// from the other.
 const REQUIREMENT_ALONE_SET: &str = "[ALL, OR]";
 
-/// The clause the keyed UPDATE's, the keyed DELETE's, the single-item PUT's and the KEYED read's
+/// The clause the keyed UPDATE's, the keyed DELETE's and the KEYED read's
 /// refusals of that member state: the member path and the value the request carried, so a caller
 /// can read out of the message which value of which member was refused.
 fn requirement_clause(value: &str) -> String {
@@ -69,7 +70,7 @@ fn requirement_clause(value: &str) -> String {
     )
 }
 
-/// The clause the table WALK's refusals of that member state: the
+/// The clause the table WALK's and the single-item PUT's refusals of that member state: the
 /// requirement over the published set, with neither the member path nor the rejected value.
 fn requirement_alone() -> String {
     format!(
@@ -129,7 +130,14 @@ fn keyed_read_refusal(value: &str) -> String {
     requirement_clause(value)
 }
 
-/// The message the single-item writes state: the member
+/// The message the single-item PUT states: the requirement alone over the set that form
+/// publishes, counted in that write's envelope — the one write recorded stating this member's
+/// clause the way the table walk does.
+fn put_refusal(_value: &str) -> String {
+    format!("{ENVELOPE}{}", requirement_alone())
+}
+
+/// The message the keyed UPDATE and the keyed DELETE state: the member
 /// path and the value, counted in the envelope.
 fn named_write_refusal(value: &str) -> String {
     format!("{ENVELOPE}{}", requirement_clause(value))
@@ -190,7 +198,7 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
-            named_write_refusal,
+            put_refusal,
         ),
         (
             "DeleteItem",
@@ -275,7 +283,7 @@ async fn the_conditional_operator_defect_is_reported_before_the_handler_reads_th
                     "b": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "y"}]},
                 },
             }),
-            named_write_refusal,
+            put_refusal,
         ),
     ];
 

@@ -503,24 +503,46 @@ async fn the_listing_pages_at_max_results_and_resumes_exactly_where_the_token_po
 }
 
 #[tokio::test]
-async fn a_next_token_this_service_never_issued_is_refused() {
+async fn a_next_token_this_service_never_issued_resumes_the_scan_rather_than_being_refused() {
     let emulator = Emulator::new();
-    seed(&emulator).await;
+    let expected = seed(&emulator).await;
 
     // The modelled `NextToken` (`^[a-zA-Z_0-9-=+/]*$`, length 1..1024) is WIDER than
     // the resource names this service issues as tokens (`^[a-zA-Z_0-9-]*$`, 1..255),
     // so each of these satisfies the member's own constraints and still cannot be a
-    // token this service minted.
+    // token this service minted. A token is OPAQUE continuation state: the scan resumes
+    // at the first key at or after it, whoever minted it, rather than being refused for
+    // its provenance — which is what lets a client carry a token across a restart.
+    //
+    // Each row is the token and the form it is SENT in: a query string reads a literal
+    // `+` as a space, which the member's own pattern does not admit, so that one is
+    // percent-encoded.
     let unissued = [
-        "abc=".to_string(),
-        "+".to_string(),
-        "a/b".to_string(),
-        "ZGVmZ2g=".to_string(),
-        "x".repeat(256),
+        ("abc=".to_string(), "abc=".to_string()),
+        ("+".to_string(), "%2B".to_string()),
+        ("a/b".to_string(), "a/b".to_string()),
+        ("ZGVmZ2g=".to_string(), "ZGVmZ2g=".to_string()),
+        ("x".repeat(256), "x".repeat(256)),
+        // The modelled `NextToken` length maximum.
+        ("A".repeat(1024), "A".repeat(1024)),
     ];
-    for token in &unissued {
-        let reply = list_id_mapping_workflows(&emulator, &format!("?nextToken={token}")).await;
-        assert_error_shape(token, &reply, 400, "ValidationException");
+    for (token, sent) in &unissued {
+        let reply = list_id_mapping_workflows(&emulator, &format!("?nextToken={sent}")).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {token:?}: a constraint-satisfying nextToken must be served, got {reply:?}"
+        );
+        let suffix: Vec<String> = expected
+            .iter()
+            .filter(|name| name.as_str() >= token.as_str())
+            .cloned()
+            .collect();
+        assert_eq!(
+            page_names(&reply),
+            suffix,
+            "case {token:?}: the page must be the suffix from that key, got {:?}",
+            reply.body
+        );
     }
 }
 

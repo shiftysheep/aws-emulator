@@ -11,10 +11,10 @@
 //! under the role the configuration names, and the LOG GROUP it configures the filter on is not
 //! part of that decision — a group is the source of the events a filter forwards, not a party to
 //! the write. So a configuration whose test record nothing in force allows is refused the same way
-//! on EVERY log group: `InvalidParameterException` at HTTP 400, carrying this service's own fixed
-//! sentence for the kind of stream the destination names, with no filter stored; and the identical
-//! put on that same group is served, and reads back, once the role's own documents allow the write.
-//! Nothing of the request is interpolated into the refusal, the log group's own name included.
+//! on EVERY log group: `InvalidParameterException` at HTTP 400, naming the write that was withheld
+//! and the rule that withheld it, with no filter stored; and the identical put on that same group
+//! is served, and reads back, once the role's own documents allow the write. Nothing of the LOG
+//! GROUP is interpolated into the refusal, its own name included.
 //!
 //! The rows differ along what the rule generalises over: how the log group is NAMED — a group a
 //! function's logs are vended into, a group another service vends into under a deeper path, a group
@@ -25,10 +25,11 @@ use serde_json::{json, Value};
 
 use crate::delivery_identity_authorization::statement;
 use crate::delivery_role_trust_spellings::trust;
-use crate::harness::{error_code, REGION};
+use crate::harness::error_code;
 use crate::subscription_fan_out::{stream_arn, Emulator, LOGS_TARGET_PREFIX};
 use crate::subscription_filter_delivery_test_sentence::{
-    role_arn, DELIVERY_ACTION, FIXED_SENTENCE, INVALID_PARAMETER, SERVICE_PRINCIPAL,
+    no_identity_policy_allows, role_arn, withheld_sentence, DELIVERY_ACTION, INVALID_PARAMETER,
+    SERVICE_PRINCIPAL,
 };
 
 /// The destination every put here names: one data stream, ready throughout, so no answer below can
@@ -103,10 +104,10 @@ fn put(group: &str) -> Value {
 }
 
 /// RULE: the log group a filter is configured on is no part of the delivery probe's decision — the
-/// refusal a test record nothing in force allows earns is the same fixed sentence on every log
-/// group, with no filter stored and nothing of the request (the group's own name included)
-/// interpolated into the message, and the identical put on that same group is served and reads back
-/// once the delivery role's documents allow the write.
+/// refusal a test record nothing in force allows earns is the same sentence on every log group,
+/// with no filter stored and nothing of the group (its own name included) interpolated into the
+/// message, and the identical put on that same group is served and reads back once the delivery
+/// role's documents allow the write.
 #[tokio::test]
 async fn the_log_group_moves_neither_the_probe_refusal_nor_its_wording() {
     let aws = Emulator::with_iam();
@@ -142,6 +143,7 @@ async fn the_log_group_moves_neither_the_probe_refusal_nor_its_wording() {
 
     // One: the role holds no identity-based policy, so nothing in force allows the test record's
     // write — whichever group the filter is configured on.
+    let expected = withheld_sentence(ROLE, STREAM, &no_identity_policy_allows());
     for row in &table {
         let case = row.case;
         let (status, answered) = aws
@@ -158,30 +160,17 @@ async fn the_log_group_moves_neither_the_probe_refusal_nor_its_wording() {
                 error_code(&answered).as_str(),
                 answered["message"].as_str().unwrap_or_default()
             ),
-            (400, INVALID_PARAMETER, FIXED_SENTENCE),
-            "case {case:?}: expected (400, {INVALID_PARAMETER}, {FIXED_SENTENCE:?}), got {status} \
+            (400, INVALID_PARAMETER, expected.as_str()),
+            "case {case:?}: expected (400, {INVALID_PARAMETER}, {expected:?}), got {status} \
              {answered}"
         );
         let message = answered["message"].as_str().unwrap_or_default().to_string();
-        let destination = stream_arn(STREAM);
-        let withheld = [
-            row.group.as_str(),
-            ROLE,
-            engine::emulator_account_id(),
-            DELIVERY_ACTION,
-            destination.as_str(),
-            STREAM,
-            REGION,
-            "assumed-role",
-            "is not authorized to perform",
-        ];
-        for value in withheld {
-            assert!(
-                !message.contains(value),
-                "case {case:?}: the refusal names nothing of the request or of state, but carries \
-                 {value:?}: {message:?}"
-            );
-        }
+        assert!(
+            !message.contains(row.group.as_str()),
+            "case {case:?}: the refusal names nothing of the log group, but carries {:?}: \
+             {message:?}",
+            row.group
+        );
         let reported = reported_filters(&aws, case, &row.group).await;
         assert!(
             reported.is_empty(),

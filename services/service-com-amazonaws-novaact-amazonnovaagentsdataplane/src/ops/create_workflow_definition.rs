@@ -9,11 +9,17 @@
 //! them instead of creating the definition:
 //!
 //! * the `exportConfig` destination, if the request carries one, has to be a bucket this
-//!   account's object store holds (`crate::state::export_config`), else the create is
-//!   refused 400;
+//!   account's object store holds (else the create is refused 400) and one the permissions in
+//!   force let this service write the export under the configured prefix of (else it is
+//!   refused 403) — `crate::state::export_config`;
 //! * the `name` has to be one no definition of this account holds yet, else the create
 //!   conflicts with that resource's current state and is refused 409 — whatever the rest
 //!   of the body says, and whatever status the held definition is in.
+//!
+//! A create the destination admits does not only store the definition: it performs the export
+//! side effect the configuration pays for, storing the exported place in that bucket
+//! (`crate::state::export_config::store_export_place`), so a client that lists the destination
+//! afterwards cannot read a silent no-op as a successful export.
 //!
 //! The operation is `@idempotent`, so repeating it must have the effect of calling it
 //! once: the same `clientToken` replays the stored definition's status, while that token
@@ -197,130 +203,200 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // PRECONDITION — the export destination. An `exportConfig` names a bucket this
         // service would export the definition's workflow data to, so it is resolved
         // against the emulator's own Amazon S3 before anything is stored: a destination
-        // the account does not hold is refused here rather than accepted into a definition
-        // that could never export. Resolved with NO store guard held (see the module).
-        if let Some(refusal) = crate::state::export_config::unusable_export_bucket(
+        // the account does not hold, and one the permissions in force withhold the write
+        // under the configured prefix on, are refused here rather than accepted into a
+        // definition that could never export. Resolved with NO store guard held (see the
+        // module), and so is the principal the write is decided for.
+        let principal = crate::service::authorization::request_principal(&*self.engine, ctx);
+        let destination = crate::state::export_config::resolve_export_destination(
             ctx,
             &region,
+            &principal,
             input.export_config.as_ref(),
         )
-        .await
-        {
-            return Err(CreateWorkflowDefinitionErrorModeled::ValidationException(refusal).into());
-        }
+        .await;
+        let export_served_at = match destination {
+            // The KIND of failure picks the modelled error: a destination this account's
+            // object store does not hold is a value of the request to fix, while a write the
+            // permissions in force withhold is a grant to obtain.
+            crate::state::export_config::ExportDestination::Unusable(refusal) => {
+                return Err(match *refusal {
+                    crate::state::export_config::UnusableDestination::NoSuchBucket(invalid) => {
+                        CreateWorkflowDefinitionErrorModeled::ValidationException(invalid).into()
+                    }
+                    crate::state::export_config::UnusableDestination::WriteWithheld(denial) => {
+                        CreateWorkflowDefinitionErrorModeled::AccessDeniedException(denial).into()
+                    }
+                })
+            }
+            crate::state::export_config::ExportDestination::Unresolved => None,
+            crate::state::export_config::ExportDestination::ServedAt(served_at) => Some(served_at),
+        };
 
         // The instant this create is judged at, read AFTER the resolution above so a
         // deletion that became due while S3 was being asked is made before the name is.
         let now = ::std::time::SystemTime::now();
-        let mut state = state.lock();
-        state.complete_due_deletions(now);
+        // Everything decided and written under the store guard happens in one call that
+        // never awaits, so the guard is released before the export below.
+        let stored = store_definition(&mut state.lock(), Self::NAME, &input, &region, now)?;
 
-        // Everything the caller can vary about this create. Two requests with the same
-        // fingerprint are the same call, which is what `@idempotent` lets us replay.
-        let fingerprint = crate::state::fingerprint(&[
-            input.name.clone(),
-            crate::state::field(input.description.as_ref()),
-            crate::state::structural_field(&input.export_config),
-        ]);
-
-        // A `clientToken` already seen on this operation replays its first result,
-        // re-read from the definition it created.
-        let replay = input
-            .client_token
-            .as_deref()
-            .and_then(|token| state.idempotent_create(Self::NAME, token).cloned());
-        if let Some(record) = replay {
-            if record.fingerprint != fingerprint {
-                // The definition that token created, by the identifier a conflict names a
-                // resource of this service by: its own stored ARN while it is still held,
-                // else the ARN that named it.
-                let resource_id = state.definition(&record.resource_id).map_or_else(
-                    |_| crate::state::workflow_definition_arn(&region, &record.resource_id),
-                    |definition| definition.arn.clone(),
-                );
-                return Err(CreateWorkflowDefinitionErrorModeled::ConflictException(
-                    ConflictException {
-                        message: format!(
-                            "clientToken was already used to create workflow definition {} with different parameters",
-                            record.resource_id
-                        ),
-                        resource_id,
-                        resource_type: DEFINITION_RESOURCE_TYPE.to_string(),
-                    },
-                )
-                .into());
-            }
-            // Replay only an ACTIVE definition: once it is DELETING the repeat is
-            // answered the same way an untokened repeat is, by the name path below, so
-            // the same request cannot get two different answers depending on whether a
-            // token was sent.
-            if let Ok(definition) = state.definition(&record.resource_id) {
-                if definition.status == crate::state::WorkflowDefinitionStatus::Active {
-                    return Ok(CreateWorkflowDefinitionOutput {
-                        status: definition.status.as_wire().to_string(),
-                    });
-                }
-            }
-            // The definition that token created is being deleted, or has been: fall
-            // through to the name path, which conflicts while it is still held and
-            // creates it again once it is gone.
+        // THE EXPORT. A create that stored a definition carrying an `exportConfig` performs
+        // the export side effect that configuration pays for: the exported place is written
+        // into the destination's bucket, so an account listing it after this call finds the
+        // export rather than nothing. Made only by the call that STORED the definition — a
+        // replayed `clientToken` exported when it first created it, and repeating the call
+        // must have the effect of calling once — and only into a destination the permissions
+        // in force admitted the write on.
+        if let (Stored::Created(_), Some(served_at), Some(export_config)) = (
+            &stored,
+            export_served_at.as_deref(),
+            input.export_config.as_ref(),
+        ) {
+            crate::state::export_config::store_export_place(ctx, served_at, export_config).await;
         }
 
-        // PRECONDITION — the name. The model documents it as unique within the account and
-        // region, so a name this account already holds a definition under is NOT a resource
-        // this call can create: whatever the rest of the body says, the create conflicts
-        // with the current state of that resource and nothing is stored. Only the token
-        // path above replays a success, and only for the very request that created it.
-        let existing_arn = state
-            .definition(&input.name)
-            .ok()
-            .map(|definition| definition.arn.clone());
-        if let Some(arn) = existing_arn {
+        Ok(CreateWorkflowDefinitionOutput {
+            status: stored.into_status(),
+        })
+    }
+}
+
+/// What the store half of a create settled: the status the call answers with, and whether
+/// THIS call is the one that stored the definition — the call that owes the export.
+enum Stored {
+    /// This call stored the definition.
+    Created(String),
+    /// A `clientToken` already used on this operation replayed the status its first call
+    /// stored; that call performed the export.
+    Replayed(String),
+}
+
+impl Stored {
+    /// The status the create answers with, which came from the stored record either way.
+    fn into_status(self) -> String {
+        match self {
+            Self::Created(status) | Self::Replayed(status) => status,
+        }
+    }
+}
+
+/// Settle the create against the store: replay a repeated `clientToken`, refuse a name this
+/// account already holds or a create past the cap, and otherwise store the definition.
+///
+/// `operation` is this operation's own name ([`smithy_server_runtime::Operation::NAME`]), which
+/// is the key an idempotency record is held under. Nothing here awaits — it is handed the
+/// guard — so the handler can release the store before it exports.
+fn store_definition(
+    state: &mut crate::state::ComAmazonawsNovaactAmazonnovaagentsdataplaneState,
+    operation: &str,
+    input: &CreateWorkflowDefinitionInput,
+    region: &str,
+    now: ::std::time::SystemTime,
+) -> Result<Stored, CreateWorkflowDefinitionError> {
+    state.complete_due_deletions(now);
+
+    // Everything the caller can vary about this create. Two requests with the same
+    // fingerprint are the same call, which is what `@idempotent` lets us replay.
+    let fingerprint = crate::state::fingerprint(&[
+        input.name.clone(),
+        crate::state::field(input.description.as_ref()),
+        crate::state::structural_field(&input.export_config),
+    ]);
+
+    // A `clientToken` already seen on this operation replays its first result,
+    // re-read from the definition it created.
+    let replay = input
+        .client_token
+        .as_deref()
+        .and_then(|token| state.idempotent_create(operation, token).cloned());
+    if let Some(record) = replay {
+        if record.fingerprint != fingerprint {
+            // The definition that token created, by the identifier a conflict names a
+            // resource of this service by: its own stored ARN while it is still held,
+            // else the ARN that named it.
+            let resource_id = state.definition(&record.resource_id).map_or_else(
+                |_| crate::state::workflow_definition_arn(region, &record.resource_id),
+                |definition| definition.arn.clone(),
+            );
             return Err(CreateWorkflowDefinitionErrorModeled::ConflictException(
                 ConflictException {
-                    message: DEFINITION_ALREADY_EXISTS.to_string(),
-                    resource_id: arn,
+                    message: format!(
+                        "clientToken was already used to create workflow definition {} with different parameters",
+                        record.resource_id
+                    ),
+                    resource_id,
                     resource_type: DEFINITION_RESOURCE_TYPE.to_string(),
                 },
             )
             .into());
         }
-
-        // The store is bounded: a create past the cap is refused, never grown into.
-        state.check_definition_quota().map_err(|quota| {
-            CreateWorkflowDefinitionErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: quota.message(&input.name),
-                    resource_id: input.name.clone(),
-                    resource_type: quota.resource_type().to_string(),
-                    service_code: crate::state::SERVICE_CODE.to_string(),
-                    quota_code: quota.code().to_string(),
-                },
-            )
-        })?;
-
-        let insertion_seq = state.next_insertion_seq();
-        let definition = crate::state::WorkflowDefinition {
-            name: input.name.clone(),
-            arn: crate::state::workflow_definition_arn(&region, &input.name),
-            created_at: now,
-            description: input.description.clone(),
-            export_config: input.export_config.clone(),
-            // A definition AWS returns from a create is usable at once, so it is stored
-            // ACTIVE rather than in a transient status.
-            status: crate::state::WorkflowDefinitionStatus::Active,
-            deletion_due_at: None,
-            runs: ::std::collections::BTreeMap::new(),
-            insertion_seq,
-        };
-        let status = definition.status.as_wire().to_string();
-        state
-            .workflow_definitions
-            .insert(input.name.clone(), definition);
-        if let Some(token) = input.client_token.as_deref() {
-            state.record_idempotent_create(Self::NAME, token, fingerprint, input.name.clone());
+        // Replay only an ACTIVE definition: once it is DELETING the repeat is
+        // answered the same way an untokened repeat is, by the name path below, so
+        // the same request cannot get two different answers depending on whether a
+        // token was sent.
+        if let Ok(definition) = state.definition(&record.resource_id) {
+            if definition.status == crate::state::WorkflowDefinitionStatus::Active {
+                return Ok(Stored::Replayed(definition.status.as_wire().to_string()));
+            }
         }
-
-        Ok(CreateWorkflowDefinitionOutput { status })
+        // The definition that token created is being deleted, or has been: fall
+        // through to the name path, which conflicts while it is still held and
+        // creates it again once it is gone.
     }
+
+    // PRECONDITION — the name. The model documents it as unique within the account and
+    // region, so a name this account already holds a definition under is NOT a resource
+    // this call can create: whatever the rest of the body says, the create conflicts
+    // with the current state of that resource and nothing is stored. Only the token
+    // path above replays a success, and only for the very request that created it.
+    let existing_arn = state
+        .definition(&input.name)
+        .ok()
+        .map(|definition| definition.arn.clone());
+    if let Some(arn) = existing_arn {
+        return Err(CreateWorkflowDefinitionErrorModeled::ConflictException(
+            ConflictException {
+                message: DEFINITION_ALREADY_EXISTS.to_string(),
+                resource_id: arn,
+                resource_type: DEFINITION_RESOURCE_TYPE.to_string(),
+            },
+        )
+        .into());
+    }
+
+    // The store is bounded: a create past the cap is refused, never grown into.
+    state.check_definition_quota().map_err(|quota| {
+        CreateWorkflowDefinitionErrorModeled::ServiceQuotaExceededException(
+            ServiceQuotaExceededException {
+                message: quota.message(&input.name),
+                resource_id: input.name.clone(),
+                resource_type: quota.resource_type().to_string(),
+                service_code: crate::state::SERVICE_CODE.to_string(),
+                quota_code: quota.code().to_string(),
+            },
+        )
+    })?;
+
+    let insertion_seq = state.next_insertion_seq();
+    let definition = crate::state::WorkflowDefinition {
+        name: input.name.clone(),
+        arn: crate::state::workflow_definition_arn(region, &input.name),
+        created_at: now,
+        description: input.description.clone(),
+        export_config: input.export_config.clone(),
+        // A definition AWS returns from a create is usable at once, so it is stored
+        // ACTIVE rather than in a transient status.
+        status: crate::state::WorkflowDefinitionStatus::Active,
+        deletion_due_at: None,
+        runs: ::std::collections::BTreeMap::new(),
+        insertion_seq,
+    };
+    let status = definition.status.as_wire().to_string();
+    state
+        .workflow_definitions
+        .insert(input.name.clone(), definition);
+    if let Some(token) = input.client_token.as_deref() {
+        state.record_idempotent_create(operation, token, fingerprint, input.name.clone());
+    }
+    Ok(Stored::Created(status))
 }

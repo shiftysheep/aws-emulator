@@ -69,7 +69,7 @@ fn an_awsjson_target_only_request_reaches_the_service_its_target_names() {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let router = build_router(engine);
 

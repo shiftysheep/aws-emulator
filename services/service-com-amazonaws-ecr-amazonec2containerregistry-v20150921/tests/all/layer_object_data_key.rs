@@ -378,9 +378,9 @@ async fn every_stored_object_draws_a_data_key_from_its_own_repositorys_key() {
             distinct_objects: 2,
         },
         Pushed {
-            case: "dual-layer KMS encryption naming the account's key, one object",
-            repository: "cmk-dsse-one-object",
-            encryption_type: "KMS_DSSE",
+            case: "KMS encryption naming the account's key by its alias, one object",
+            repository: "cmk-by-alias-one-object",
+            encryption_type: "KMS",
             names_the_key: NamedKey::ByArn,
             layers: &[(3, 512)],
             distinct_objects: 1,

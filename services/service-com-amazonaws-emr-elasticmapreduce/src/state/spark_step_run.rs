@@ -712,6 +712,22 @@ async fn run_step_application<Eng: Send + Sync + 'static>(
         }
         StepCredentials::Absent => None,
     };
+    // What LAKE FORMATION says the role the step runs as holds in the Data Catalog, resolved
+    // here because the decision is a call of another service of this emulator and the
+    // application itself runs on a thread with no call pending. Nothing answered is nothing
+    // known, which withholds nothing.
+    let definer_governance = match (metastore.is_the_catalog, metastore.work_role_arn.as_deref()) {
+        (true, Some(role_arn)) => {
+            ::service_com_amazonaws_glue_awsglue::state::lake_formation::role_catalog_permissions(
+                ctx,
+                region,
+                &::service_com_amazonaws_glue_awsglue::state::resolve_catalog_id(None),
+                role_arn,
+            )
+            .await
+        }
+        _ => None,
+    };
     // WHERE the statements the application's own session submits are planned and run: the
     // cluster's Hive metastore and the data its tables point at, read as the role the step runs
     // as — the same engine a step's SQL client runs a statement on. It travels with the seam
@@ -720,18 +736,34 @@ async fn run_step_application<Eng: Send + Sync + 'static>(
     // no call of that metastore, so neither the program that reads it nor the decision over it
     // is built for one.
     let access = access.map(|access| {
-        access.running_statements_on(Some(::std::sync::Arc::new(spark_session_sql(
-            engine,
-            metastore.is_the_catalog,
-            metastore
-                .is_the_catalog
-                .then(|| step_object_cli(engine, ctx, region, credentials, &plan.step_id))
-                .flatten(),
-            metastore
-                .work_role_arn
-                .as_deref()
-                .and_then(|role_arn| step_catalog_access(ctx, region, role_arn, &plan.step_id)),
-        ))))
+        access.running_statements_on(Some(::std::sync::Arc::new(
+            spark_session_sql(
+                engine,
+                metastore.is_the_catalog,
+                metastore
+                    .is_the_catalog
+                    .then(|| step_object_cli(engine, ctx, region, credentials, &plan.step_id))
+                    .flatten(),
+                metastore
+                    .work_role_arn
+                    .as_deref()
+                    .and_then(|role_arn| step_catalog_access(ctx, region, role_arn, &plan.step_id)),
+            )
+            // The principal a VIEW the application's session defines runs as, what Lake
+            // Formation says that principal may read of the tables beneath one, and the
+            // credentials a table that service governs is read through: a view read with its
+            // definer's permissions is defined only while the definer holds the access its
+            // readers will read it with ([`super::spark_catalog_views`]).
+            .governed_by(
+                metastore.work_role_arn.clone(),
+                region,
+                definer_governance.clone(),
+                metastore
+                    .is_the_catalog
+                    .then(|| governed_object_cli(ctx, region))
+                    .flatten(),
+            ),
+        )))
     });
     match run_application(plan, &source, access, permit, now).await {
         Some(started) => StartAttempt::Started(started),
@@ -834,12 +866,15 @@ async fn run_application(
         .spawn(move || {
             // Held for as long as the application runs, whoever is still waiting for it.
             let _permit = permit;
+            let identifiers = [
+                (CLUSTER_DIMENSION, plan_cluster_id.as_str()),
+                (STEP_DIMENSION, step_id.as_str()),
+            ];
             let modules = spark_runtime_modules(
                 plan_spark_version.as_deref(),
                 &plan_settings,
                 DataQualitySite {
-                    cluster_id: &plan_cluster_id,
-                    step_id: &step_id,
+                    identifiers: &identifiers,
                 },
             );
             let handler = application_entry_handler();

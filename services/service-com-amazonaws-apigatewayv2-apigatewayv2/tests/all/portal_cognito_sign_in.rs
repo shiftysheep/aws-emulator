@@ -281,7 +281,12 @@ fn addressed(case: &str, locator: &str) -> (String, String) {
 
 /// The parameters a locator's query states, in the order it states them, decoded as
 /// `application/x-www-form-urlencoded` by the maintained reader for that grammar.
-fn stated(locator: &str) -> Vec<(String, String)> {
+///
+/// `pub(crate)` with [`parameter`] below: every suite of this crate that reads the
+/// authorization request a portal sends a visitor on reads its query through this one pair
+/// (`crate::portal_cognito_default_domain_is_served`), so two readings of that grammar cannot
+/// drift apart.
+pub(crate) fn stated(locator: &str) -> Vec<(String, String)> {
     let query = locator.split_once('?').map(|(_, query)| query).unwrap_or("");
     ::url::form_urlencoded::parse(query.as_bytes())
         .map(|(name, value)| (name.to_string(), value.to_string()))
@@ -289,7 +294,7 @@ fn stated(locator: &str) -> Vec<(String, String)> {
 }
 
 /// One parameter of a locator's query, or the empty string for one it does not state.
-fn parameter(locator: &str, name: &str) -> String {
+pub(crate) fn parameter(locator: &str, name: &str) -> String {
     stated(locator)
         .into_iter()
         .find(|(stated, _)| stated == name)

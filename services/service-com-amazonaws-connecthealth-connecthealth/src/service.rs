@@ -64,10 +64,10 @@
 //! that layer refuses with, which this model declares on no shape — can be stated: the
 //! wording seams above are reached only after the boundary has already refused the request.
 //!
-//! `override_operation` is taken a FOURTH time, for the two planes of this service that
-//! refuse a value the request itself carried WITHOUT disclosing it — the dataset surface of
-//! this control plane and the medical-coding operations of the runtime host: each of their
-//! operations is served behind the shared front door carrying those wordings
+//! `override_operation` is taken a FOURTH time, for the planes of this service that refuse a
+//! value the request itself carried WITHOUT disclosing it — the domain create and the dataset
+//! surface of this control plane, and the medical-coding operations of the runtime host: each
+//! of their operations is served behind the shared front door carrying those wordings
 //! ([`request_value_refusal`]), which is the only seam that can tell a value bound to the
 //! request URI from a value in the body, because it reads each violated member's own HTTP
 //! binding off the operation's own input schema. The wording seams above are handed the
@@ -104,6 +104,7 @@ pub mod tag_bounds;
 pub mod exception_wire;
 
 use crate::ops::create_dataset::CreateDataset;
+use crate::ops::create_domain::CreateDomain;
 use crate::ops::delete_dataset::DeleteDataset;
 use crate::ops::get_dataset::GetDataset;
 use crate::ops::get_medical_coding_job::GetMedicalCodingJob;
@@ -156,7 +157,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// store. Held on the service because `override_operation` hands back a borrow of
     /// `self`.
     patient_insights_runtime: OperationRoutingTable,
-    /// The operations of the two planes this service refuses a request's own values on
+    /// The operations of the planes this service refuses a request's own values on
     /// WITHOUT disclosing them ([`request_value_refusal`]), each served behind the shared
     /// front door that carries those two wordings — the one seam that can tell a value bound
     /// to the request URI from a value in the body, because it reads each violated member's
@@ -210,16 +211,19 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             authorizer_refusal::UnresolvedDomain::AllocationScoped,
         );
         // The planes whose refusal of the request's own values discloses none of them: the
-        // dataset surface of this regional control plane, and the medical-coding operations
-        // of the runtime host. Each is served behind the shared front door carrying the two
-        // wordings those planes state ([`request_value_refusal`]); the operations themselves
-        // are unchanged, and a refusal the two wordings decline is left to the layers behind
-        // the door exactly as before.
+        // domain CREATE of this regional control plane, its dataset surface, and the
+        // medical-coding operations of the runtime host. Each is served behind the shared
+        // front door carrying the two wordings those planes state
+        // ([`request_value_refusal`]); the operations themselves are unchanged, and a refusal
+        // the two wordings decline is left to the layers behind the door exactly as before.
+        // `CreateDomain` binds every member it takes to the request BODY, so only the body
+        // wording can ever decide one of its refusals.
         let mut value_refusal_worded = ::service_common::front_door::FrontDoorTable::worded_with_uri(
             request_value_refusal::body_refusal,
             request_value_refusal::request_line_refusal,
         );
         value_refusal_worded
+            .serve(CreateDomain::new(Arc::clone(&engine)))
             .serve(CreateDataset::new(Arc::clone(&engine)))
             .serve(GetDataset::new(Arc::clone(&engine)))
             .serve(ListDatasets::new(Arc::clone(&engine)))

@@ -14,7 +14,7 @@
 //! the page's LAST element, which for these collections is the identifier every other operation
 //! of that collection addresses that element by — and a request carrying it resumes AFTER that
 //! element, so a caller can resume a walk from an element it already holds. (The account's API
-//! KEYS are walked by an OPAQUE cursor instead of by a key's identity, which is the subject of
+//! KEYS are walked by that same reading, which is the subject of
 //! `crate::api_key_collection_cursor`.)
 //!
 //! A value naming no element of the sequence being walked names no position, so it is refused

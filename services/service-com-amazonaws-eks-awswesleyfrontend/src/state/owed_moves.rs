@@ -27,54 +27,59 @@
 
 use super::*;
 
-/// The window inside which every move this service's clock owes a record falls due: the
-/// LONGEST span it owes any of them ([`CLUSTER_DELETION_DELAY`], which is also
-/// [`NODEGROUP_DELETION_DELAY`] and [`FARGATE_PROFILE_DELETION_DELAY`]).
+/// The window inside which every move this service's clock owes a record falls due: a
+/// CEILING on those spans rather than one of them, held well above the longest
+/// ([`PROMPT_MOVE_SPAN`], the span every one of them is owed in).
 ///
 /// Nothing that is NOT one of this service's compressed transitions — a term, a validity
 /// period, a window measured in days — falls inside it, so an instant further out than
-/// this window is one no transition of this service is owed at.
-pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = CLUSTER_DELETION_DELAY;
+/// this window is one no transition of this service is owed at. That is what makes it the
+/// instant a suite holds a due instant at to observe a record MID-MOVE: a move held past
+/// this window is one the clock has not reached, however fast or slow the host runs.
+pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = Duration::from_secs(3);
+
+/// WHEN this service owes a move a client DRIVES A FLOW THROUGH: a create that settles, a
+/// change, an activation, the asynchronous `Update` that tracks one.
+///
+/// It is a POSITION IN THE REQUEST SEQUENCE rather than a length of time, which is what
+/// makes which status a caller reads a fact of the record rather than of how fast the host
+/// runs: the move is owed at the instant immediately AFTER the call that accepted it — the
+/// smallest instant this service's clock tells from it — so
+///
+/// * the call that ACCEPTED the move answers with the transitional status (`CREATING`,
+///   `UPDATING`, `InProgress`, `DELETING`), which is where a client reads it and what the
+///   state refusals of that move are judged against, because that call answers from the
+///   record it has just written; and
+/// * EVERY request that arrives after it, whenever it arrives, finds the move
+///   materialised — never one request and not the next.
+///
+/// The other side of that is what a client's POLLING costs. A client waits on each move of
+/// a flow by polling, and a poll loop probes BEFORE it sleeps: a probe that still finds the
+/// move owed costs the flow not the span but the WHOLE poll interval it then sleeps through
+/// — an interval sized for the real service, which takes minutes over these moves. Four
+/// such moves cost four of those intervals, which is longer than the session a client gives
+/// a create-change-teardown flow, so the flow reaches no verdict at all; a move the probe
+/// after the accepting call already finds settled costs none of them, and every stage of
+/// the flow settles inside one session.
+///
+/// * The due instant is stored on the record and materialised by whichever later call
+///   finds the clock past it, so two callers read the same status and nothing sleeps.
+/// * A suite that has to observe a record MID-MOVE drives the clock to hold that instant
+///   past [`OWED_MOVE_SETTLEMENT_WINDOW`] rather than racing the span.
+pub const PROMPT_MOVE_SPAN: Duration = Duration::from_nanos(1);
 
 /// How long a move the clock owes a resource a client DRIVES A FLOW THROUGH
 /// reports its transitional status before the next one is owed.
 ///
 /// A client installs an add-on, reconfigures it, waits for the workload it runs and
 /// removes it again — several accepted calls in ONE session, each followed by the reads
-/// that observe what it started. The transitional status is what those reads are FOR, and
-/// it is also what the state refusals of that span are judged against (the install
-/// refused while the add-on of that name is still on its way off the cluster, the read
-/// that still finds it there), so the span has to OUTLAST the calls a client makes next
-/// instead of being outrun by them. A span of a millisecond is read past by every later
-/// call of the flow, which leaves the resource indistinguishable from one whose move had
-/// already happened when the accepting call answered — no caller can see the status that
-/// call reported, and no refusal that status carries is ever served.
-///
-/// It is bounded from the OTHER side as well, and by the same client: a flow of several
-/// such moves is driven by a client that POLLS for each terminal status, and a client
-/// polls on an interval of its own — one sized for the service it is talking to, which
-/// takes minutes over these moves. Every span that outlasts the gap between the accepting
-/// call and that client's next probe therefore costs the flow a WHOLE poll interval, not
-/// the span itself, and a flow of three such moves costs three of them; a span the probe
-/// after the accepting call already finds settled costs none. So the span is the one this
-/// service owes the other moves a client waits on — a cluster's activation, a node
-/// group's, a cluster update's ([`CLUSTER_ACTIVATION_DELAY`], [`UPDATE_COMPLETION_DELAY`])
-/// — rather than the longer one it owes a teardown ([`CLUSTER_DELETION_DELAY`]): an
-/// add-on's install, change and removal are no slower to settle than the cluster and node
-/// group they run on, so install, reconfigure and remove reach their verdicts inside one
-/// session rather than one poll interval each.
-///
-/// * The call that starts the move answers with the transitional status (`CREATING`,
-///   `UPDATING`, `DELETING`), which is where a client reads it.
-/// * The due instant is stored on the record and materialised when the clock reaches it,
-///   so two callers read the same status and nothing sleeps for it.
-/// * A suite that has to observe the window DRIVES the clock to hold that instant past
-///   [`OWED_MOVE_SETTLEMENT_WINDOW`] rather than racing the span.
-///
-/// A CLUSTER's own activation is owed in that same span for the same two reasons, which
-/// is why this names it rather than restating a number: a caller reading straight after
-/// the create lands inside it, so the state errors of a cluster that is not running yet
-/// stay observable, and the probe after it finds the cluster running.
+/// that observe what it started. So the span is the one this service owes the other moves
+/// a client waits on — a cluster's activation, a node group's, a cluster update's
+/// ([`CLUSTER_ACTIVATION_DELAY`], [`UPDATE_COMPLETION_DELAY`], all of them
+/// [`PROMPT_MOVE_SPAN`]) — rather than the longer one it owes a teardown
+/// ([`CLUSTER_DELETION_DELAY`]): an add-on's install, change and removal are no slower to
+/// settle than the cluster and node group they run on, so install, reconfigure and remove
+/// reach their verdicts inside one session rather than one poll interval each.
 pub const DRIVEN_MOVE_SETTLEMENT_DELAY: Duration = CLUSTER_ACTIVATION_DELAY;
 
 /// How long the asynchronous update of an ADD-ON reports `InProgress`, and the add-on it

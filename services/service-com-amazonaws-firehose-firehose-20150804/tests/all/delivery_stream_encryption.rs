@@ -15,9 +15,12 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_firehose_firehose_20150804::ComAmazonawsFirehoseFirehose20150804State;
 
-use crate::delivery_stream_lifecycle::{
-    at, error_code, s3_configuration, Emulator, PAST_THE_TRANSITION, REGION,
-};
+use crate::delivery_stream_lifecycle::{at, error_code, s3_configuration, Emulator, REGION};
+
+/// Where a stream's SSE status sits in a `DescribeDeliveryStream` body, for the waits that
+/// look again until the clock has settled it.
+const ENCRYPTION_STATUS_PATH: &str =
+    "DeliveryStreamDescription/DeliveryStreamEncryptionConfiguration/Status";
 
 /// A customer managed CMK in the Region the requests are signed for, satisfying
 /// `DeliveryStreamEncryptionConfigurationInput$KeyARN`'s modelled pattern
@@ -26,11 +29,12 @@ pub(crate) fn key_arn(key: &str) -> String {
     format!("arn:aws:kms:{REGION}:000000000000:key/{key}")
 }
 
-/// Create `name` and wait out the `CREATING` -> `ACTIVE` span, so it is settled before an
-/// encryption call lands on it.
+/// Create `name` and wait for the `CREATING` -> `ACTIVE` move it is owed, so it is settled
+/// before an encryption call lands on it. The wait is on that status and not on a
+/// duration.
 async fn active_stream(emulator: &Emulator, name: &str) {
     emulator.create_stream(name, None).await;
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    emulator.await_active(name).await;
 }
 
 /// `DeliveryStreamEncryptionConfiguration` as `DescribeDeliveryStream` reports it for
@@ -157,8 +161,11 @@ async fn start_encryption_records_the_requested_key_and_the_clock_settles_it_to_
             "case {case:?}: put while enabling got {put:?}"
         );
 
-        // "and then to ENABLED" — owed to the clock, not to the next call.
-        tokio::time::sleep(PAST_THE_TRANSITION).await;
+        // "and then to ENABLED" — owed to the clock, so the case looks again until the
+        // status it owes is reported.
+        emulator
+            .await_reported(&name, ENCRYPTION_STATUS_PATH, "ENABLED")
+            .await;
         let enabled = described_encryption(&emulator, &name).await;
         assert_eq!(
             enabled["Status"],
@@ -246,7 +253,9 @@ async fn start_encryption_on_an_encrypted_stream_changes_the_key_it_reports() {
             "case {case:?}: a re-key starts ENABLING again, got {enabling:?}"
         );
 
-        tokio::time::sleep(PAST_THE_TRANSITION).await;
+        emulator
+            .await_reported("rekeyed-stream", ENCRYPTION_STATUS_PATH, "ENABLED")
+            .await;
         let enabled = described_encryption(&emulator, "rekeyed-stream").await;
         assert_eq!(
             enabled["Status"],
@@ -271,7 +280,7 @@ async fn start_encryption_on_an_encrypted_stream_changes_the_key_it_reports() {
 enum Setup {
     /// Nothing is created at all.
     NoStream,
-    /// Created and left in `CREATING` — the call lands inside the creation span.
+    /// Created and held while it is still being created.
     LeftCreating,
     /// Created, settled, then deleted and left in `DELETING`.
     LeftDeleting,
@@ -355,7 +364,7 @@ async fn start_encryption_is_refused_with_the_modelled_error_for_the_reason() {
 
         match setup {
             Setup::NoStream => {}
-            Setup::LeftCreating => emulator.create_stream(&name, None).await,
+            Setup::LeftCreating => emulator.create_stream_in_flight(&name).await,
             Setup::LeftDeleting => {
                 active_stream(&emulator, &name).await;
                 let (status, deleted) = emulator
@@ -375,7 +384,7 @@ async fn start_encryption_is_refused_with_the_modelled_error_for_the_reason() {
             }
             Setup::OfType(stream_type) => {
                 emulator.create_stream(&name, Some(stream_type)).await;
-                tokio::time::sleep(PAST_THE_TRANSITION).await;
+                emulator.await_active(&name).await;
             }
             Setup::Settled => active_stream(&emulator, &name).await,
         }

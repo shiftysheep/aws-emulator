@@ -228,13 +228,12 @@ async fn every_modelled_type_and_status_is_reported_as_stored() {
         for (sequence, status) in REPORT_STATUS_TYPE_VALUES.iter().enumerate() {
             let group = format!("catalogue-{}", report_type.to_lowercase());
             // The id comes from the service's own minter, so every row asks about an id of
-            // the form a run this service produced carries.
-            let report_id = state::report_uuid(
-                &format!("{group}:0001"),
-                &group,
-                sequence as i64,
-                SEEDED_CREATED_MILLIS,
-            );
+            // the form a run this service produced carries: the id of the build that produced
+            // it, one build per row.
+            let report_id = state::report_uuid(&format!(
+                "{group}:{}",
+                state::build_uuid(&group, sequence as i64, SEEDED_CREATED_MILLIS)
+            ));
             seeded.push(seeded_report(&group, &report_id, report_type, status));
         }
     }

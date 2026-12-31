@@ -1343,22 +1343,6 @@ fn a_stored_snapshot_is_held_by_its_region_whatever_location_it_was_built_with()
     }
 }
 
-/// Whether `value` is the form the object-storage plane's own name for a store
-/// takes: the store type, a `-`, and 17 lowercase hexadecimal characters — the
-/// type-prefixed form every backing resource of this service is addressed by, and
-/// none of the forms a digest or a minted record id is written in
-/// ([`crate::state::backing_bucket_store_id`]).
-fn is_store_handle(value: &str) -> bool {
-    value
-        .split_once('-')
-        .is_some_and(|(prefix, hex)| {
-            !prefix.is_empty()
-                && prefix.chars().all(|c| c.is_ascii_lowercase())
-                && hex.len() == 17
-                && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-        })
-}
-
 /// Whether `value` is the form a support code is published in: an account number
 /// of [`ACCOUNT_DIGITS`] decimal digits, a `/`, and the identifier the service
 /// that runs the backing resource knows it by ([`crate::state::support_code`]).
@@ -1384,8 +1368,8 @@ const ACCOUNT_DIGITS: usize = 12;
 /// The rows are every kind of backing resource this store identifies by an id of
 /// its own, each over two record ids, plus the kinds the backing service
 /// addresses by a value the record carries instead (a key pair's name, a domain's
-/// DNS zone) and the handle the object-storage plane holds a bucket's store
-/// under — all keyed through the one helper.
+/// DNS zone, the name an object endpoint serves a bucket's store under) — all
+/// keyed through the one helper.
 #[test]
 fn a_support_code_names_the_backing_resource_in_the_account_that_holds_it() {
     /// One kind of backing resource: the case and the helper that identifies the
@@ -1403,14 +1387,15 @@ fn a_support_code_names_the_backing_resource_in_the_account_that_holds_it() {
         ("the image an instance snapshot is", |id, _| {
             backing_image_id(id)
         }),
-        ("the store a bucket is held in", |id, _| {
-            backing_bucket_store_id(id)
-        }),
         // The kinds the backing service addresses by a value the Lightsail record
         // itself carries: an EC2 key pair by the name the account holds it under,
-        // a DNS zone by the domain name it is a zone for.
+        // a DNS zone by the domain name it is a zone for, a bucket's object store
+        // by the bucket name its endpoint serves the store under.
         ("the key pair an account holds, by name", |_, which| {
             format!("key-pair-{which}")
+        }),
+        ("the store a bucket is held in, by name", |_, which| {
+            format!("bucket-{which}")
         }),
         ("the DNS zone a domain is, by name", |_, which| {
             format!("zone-{which}.example")
@@ -1465,42 +1450,6 @@ fn a_support_code_names_the_backing_resource_in_the_account_that_holds_it() {
         "expected every backing resource to be held in the ONE account the service holds them \
          in, got {accounts:?}"
     );
-}
-
-/// RULE: the handle the object-storage plane holds a bucket's store under is that
-/// plane's own name for the store, keyed to the bucket record, and is not the
-/// bucket's support code: the two are published through different members.
-#[test]
-fn a_bucket_store_handle_is_a_name_of_its_own() {
-    let mut handles: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for (record, id) in RECORD_IDS {
-        let handle = backing_bucket_store_id(id);
-        assert!(
-            is_store_handle(&handle),
-            "case {record}: expected the plane's own name for the store, got {handle:?}"
-        );
-        assert!(
-            !handle.contains(id),
-            "case {record}: the record's own id belongs to its arn and to nothing else, got \
-             {handle:?} beside the id {id:?}"
-        );
-        assert_ne!(
-            handle,
-            support_code(&handle),
-            "case {record}: the store handle an entry details and the support code the record \
-             publishes are two values"
-        );
-        assert_eq!(
-            backing_bucket_store_id(id),
-            handle,
-            "case {record}: expected one bucket to keep one store handle"
-        );
-        assert!(
-            handles.insert(handle.clone()),
-            "case {record}: expected a store handle no other bucket holds, got the already-used \
-             {handle:?}"
-        );
-    }
 }
 
 /// RULE: a key pair's fingerprint is a DIGEST of the key's DER-encoded public

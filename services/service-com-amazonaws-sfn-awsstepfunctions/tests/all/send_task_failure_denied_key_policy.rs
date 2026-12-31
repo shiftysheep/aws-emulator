@@ -314,7 +314,7 @@ fn assert_refusal_sentence(case: &str, answer: &Value, role_name: &str, key: &st
 
     let sentence = format!(
         "is not authorized to perform: {DECRYPT_ACTION} on resource: {key} \
-         with an explicit deny in a resource-based policy \
+         with an explicit deny in a resource-based policy. \
          (Service: Kms, Status Code: {KMS_ACCESS_DENIED_STATUS}, Request ID: "
     );
     let rest = rest.strip_prefix(sentence.as_str()).unwrap_or_else(|| {

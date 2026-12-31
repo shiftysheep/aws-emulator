@@ -277,7 +277,7 @@ async fn a_length_clause_carries_no_elision_marker() {
 type MicrovmSurface = (&'static str, &'static str, fn(&str) -> String);
 
 /// RULE: a value the member ADMITS is no length refusal at all — it passes the validating
-/// walk and reaches the lookup, and a label the service cannot read as a MicroVM address is
+/// walk and reaches the lookup, and a value the service cannot read as a MicroVM address is
 /// answered the 404 that names the fixed `<invalid-microvm-id>` token rather than any value
 /// the request carried, at every length the member admits
 /// (`microvm_not_found_identifier_forms` spans the identifier FORMS of that same rule).
@@ -302,10 +302,11 @@ async fn an_admitted_identifier_reaches_the_lookup_rather_than_a_length_refusal(
         }),
     ];
 
-    // Lengths span the member's whole admitted range, the maximum included. A filler inside
-    // the width a name of this API takes is a label it could hold a MicroVM under, so the
-    // sentence names it as sent; one past that width is no identifier of this API at all and
-    // the sentence names the fixed token instead.
+    // Lengths span the member's whole admitted range, the maximum included. None of these
+    // fillers carries the kind prefix a `microvmId` of this API is written with, so each is a
+    // value this API could hold no MicroVM under however long it is: the lookup is reached —
+    // the answer is the modelled 404 rather than a constraint clause — and the sentence names
+    // the fixed token rather than the caller's value.
     for length in [1, 32, 150, 255, 256] {
         let value = value_of(length);
         for (operation, method, uri) in &rows {
@@ -320,13 +321,10 @@ async fn an_admitted_identifier_reaches_the_lookup_rather_than_a_length_refusal(
                 Some("ResourceNotFoundException"),
                 "case {case:?}: expected ResourceNotFoundException, got {body}"
             );
-            let expected = match length <= 64 {
-                true => format!("MicroVM not found: {value}"),
-                false => "MicroVM not found: <invalid-microvm-id>".to_string(),
-            };
+            let expected = "MicroVM not found: <invalid-microvm-id>";
             assert_eq!(
                 body["message"].as_str(),
-                Some(expected.as_str()),
+                Some(expected),
                 "case {case:?}: expected {expected:?}, got {:?}",
                 body["message"]
             );

@@ -27,9 +27,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_controlcatalog_controlcatalog::state::{
-    catalog_published_control_arns, mapping_only_common_control_arns,
-    published_mapping_control_arns, ComAmazonawsControlcatalogControlcatalogState as Catalog,
-    ControlMappingRecord, MappingDetails, PUBLISHED_FRAMEWORKS,
+    catalog_published_control_arns, controls_without_a_published_common_control,
+    mapping_only_common_control_arns, published_mapping_control_arns,
+    ComAmazonawsControlcatalogControlcatalogState as Catalog, ControlMappingRecord,
+    MappingDetails, PUBLISHED_FRAMEWORKS,
 };
 
 use crate::control_catalog::{catalog_arn, catalog_kind_arn, drain, error_code, Emulator};
@@ -104,6 +105,12 @@ async fn every_published_control_reports_the_mapping_set_the_catalog_records() {
     );
 
     let mut covered = 0usize;
+    let mut common_control_rows = 0usize;
+    // The controls whose implemented common control the catalog publishes no identifier
+    // for: each of those reports no COMMON_CONTROL row, and every other cross-walked
+    // control reports one. Read from the state seam rather than restated here, so the
+    // assertion below is an iff against the catalog's own census.
+    let without_a_published_common_control = controls_without_a_published_common_control();
     // One row per control ARN the catalog publishes mapping content for: the controls whose
     // record it serves, the ones it publishes a set for without this emulator holding that
     // record, and the ones a published RELATED_CONTROL row names (`state::
@@ -138,12 +145,17 @@ async fn every_published_control_reports_the_mapping_set_the_catalog_records() {
 
         // A control whose record the catalog serves reports a set spanning the kinds the
         // catalog has to answer for: a control served from the cross-walk of the objective
-        // it implements reports the common control it implements, and every such control
-        // satisfies items in more than one published compliance framework (a control is
-        // cross-walked into several frameworks, so a single framework row cannot represent
-        // its coverage). A control whose own published set the catalog records carries
-        // whatever that publication carries, which is none of a kind whose row names a
-        // resource this catalog publishes no identifier for.
+        // it implements reports the common control it implements WHEREVER the catalog's own
+        // identifier for that common control is held — the library serves it, so the row
+        // resolves — and every such control satisfies items in more than one published
+        // compliance framework (a control is cross-walked into several frameworks, so a
+        // single framework row cannot represent its coverage). A control whose implemented
+        // common control cannot be named by the identifier the catalog publishes reports no
+        // COMMON_CONTROL row at all rather than one naming an ARN the catalog never issued,
+        // so the rows are counted here and the population is asserted after the loop. A
+        // control whose own published set the catalog records carries whatever that
+        // publication carries, which is none of a kind whose row names a resource this
+        // catalog publishes no identifier for.
         if !catalog.controls.contains_key(control_arn) {
             continue;
         }
@@ -151,12 +163,16 @@ async fn every_published_control_reports_the_mapping_set_the_catalog_records() {
             .iter()
             .filter_map(|mapping| mapping["MappingType"].as_str())
             .collect();
-        assert!(
-            kinds.contains("COMMON_CONTROL")
-                || published_mapping_control_arns().contains(control_arn),
-            "case control {control_arn}: expected a COMMON_CONTROL mapping, got kinds \
-             {kinds:?}"
-        );
+        if kinds.contains("COMMON_CONTROL") {
+            common_control_rows += 1;
+        } else {
+            assert!(
+                published_mapping_control_arns().contains(control_arn)
+                    || without_a_published_common_control.contains(control_arn),
+                "case control {control_arn}: expected a COMMON_CONTROL mapping, got kinds \
+                 {kinds:?}"
+            );
+        }
         let frameworks: BTreeSet<&str> = expected
             .iter()
             .filter_map(|mapping| mapping["Mapping"]["Framework"]["Name"].as_str())
@@ -176,6 +192,12 @@ async fn every_published_control_reports_the_mapping_set_the_catalog_records() {
         "case catalog: the per-control filters must account for every recorded mapping, \
          covered {covered} of {}",
         all.len()
+    );
+    assert!(
+        common_control_rows > 0,
+        "case catalog: controls served from the cross-walk of the objective they implement \
+         must report the common control they implement wherever the catalog's own \
+         identifier for it is held, got no COMMON_CONTROL row at all"
     );
 }
 
@@ -763,6 +785,19 @@ async fn a_control_the_published_table_does_not_record_keeps_its_objective_cross
     // One row per published control the published mapping table does not name, so the
     // fallback is checked on every control that depends on it rather than on one.
     let mut cross_walked = 0usize;
+    let mut common_control_rows = 0usize;
+    let without_a_published_common_control = controls_without_a_published_common_control();
+    let served_common_controls: BTreeSet<String> = drain(
+        &emulator,
+        "/common-controls",
+        "CommonControls",
+        None,
+        "{}",
+    )
+    .await
+    .iter()
+    .filter_map(|item| item["Arn"].as_str().map(str::to_string))
+    .collect();
     for control in catalog.controls.values() {
         if recorded.contains(&control.arn) {
             continue;
@@ -774,12 +809,33 @@ async fn a_control_the_published_table_does_not_record_keeps_its_objective_cross
             .iter()
             .filter_map(|mapping| mapping["MappingType"].as_str())
             .collect();
-        assert!(
+        // The COMMON_CONTROL row is reported for exactly the controls whose implemented
+        // common control the catalog publishes an identifier for; a control whose does not
+        // reports none rather than one naming an ARN the catalog never issued, and the row
+        // that IS reported names an entry `ListCommonControls` serves.
+        assert_eq!(
             kinds.contains("COMMON_CONTROL"),
-            "case control {}: expected the COMMON_CONTROL row for the common control it \
-             implements, got kinds {kinds:?}",
+            !without_a_published_common_control.contains(&control.arn),
+            "case control {}: a control served from the cross-walk reports the common \
+             control it implements exactly when the catalog's own identifier for it is \
+             held, got kinds {kinds:?}",
             control.arn
         );
+        if kinds.contains("COMMON_CONTROL") {
+            common_control_rows += 1;
+            for mapping in &reported {
+                let Some(named) = mapping["Mapping"]["CommonControl"]["CommonControlArn"].as_str()
+                else {
+                    continue;
+                };
+                assert!(
+                    served_common_controls.contains(named),
+                    "case control {}: the COMMON_CONTROL row names {named}, which \
+                     ListCommonControls does not serve",
+                    control.arn
+                );
+            }
+        }
         let frameworks: BTreeSet<&str> = reported
             .iter()
             .filter_map(|mapping| mapping["Mapping"]["Framework"]["Name"].as_str())
@@ -804,6 +860,12 @@ async fn a_control_the_published_table_does_not_record_keeps_its_objective_cross
         "case catalog: expected published controls served from the objective cross-walk, \
          the catalog records a published mapping set for all {} of them",
         catalog.controls.len()
+    );
+    assert!(
+        common_control_rows > 0,
+        "case catalog: a control served from the cross-walk reports the common control it \
+         implements wherever the catalog's own identifier for it is held, got no \
+         COMMON_CONTROL row across {cross_walked} such controls"
     );
 }
 

@@ -495,12 +495,29 @@ async fn an_http_health_check_takes_the_matcher_default_of_the_load_balancer_fam
             "case {case:?}: unexpected matcher default in {}",
             stored.body
         );
-        // What a caller sets is never replaced by the default.
+        // What a caller sets is never replaced by the default — except on a target group
+        // whose family `Matcher$HttpCode` FIXES the criterion for ("For Gateway Load
+        // Balancers, this must be "200-399""), which takes no matcher from a request at all
+        // and keeps the fixed one (`all/gateway_target_group_matcher.rs` asserts that rule).
+        let criterion_is_fixed = fields
+            .iter()
+            .any(|(member, value)| *member == "Protocol" && *value == "GENEVE");
         let mut form = action("ModifyTargetGroup");
         form.push(p("TargetGroupArn", &arn));
         form.push(p("Matcher.HttpCode", "201-204"));
         let reply = call(&router, &form).await;
-        if grpc_code.is_none() {
+        if criterion_is_fixed {
+            assert_eq!(
+                reply.status, 400,
+                "case {case:?}: a fixed criterion takes no matcher, got {} body {}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                describe(&router, &arn).await.text("HttpCode").as_deref(),
+                *http_code,
+                "case {case:?}: a refused modify must leave the fixed matcher in place"
+            );
+        } else if grpc_code.is_none() {
             assert_eq!(
                 reply.status, 200,
                 "case {case:?}: expected the matcher to be settable, got {} body {}",

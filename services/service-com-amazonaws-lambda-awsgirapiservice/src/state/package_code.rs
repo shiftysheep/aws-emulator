@@ -87,6 +87,30 @@ impl CodeRecord {
     }
 }
 
+/// The refusal an archive uploaded INLINE past the account's zipped-size limit gets, or
+/// `None` for one inside it.
+///
+/// "`AccountLimit$CodeSizeZipped`: The maximum size of a deployment package when it's
+/// uploaded directly to Lambda" ([`CODE_SIZE_ZIPPED_LIMIT`], reported to a caller by
+/// `GetAccountSettings`) — so the ceiling is on the archive the request carried, and the
+/// sentence states that limit and nothing of the request: every caller past it has the same
+/// thing to do about it, which is to upload the package from Amazon S3 instead.
+///
+/// It is the quantity the limit is MEASURED on that decides where the refusal is answered: the
+/// archive is too big to accept in ONE call, so this is a refusal on the request's size — a
+/// `413 RequestEntityTooLargeException`, the status and the code every size refusal of this
+/// service carries ([`crate::scaffolded::RequestEntityTooLargeException`]) — rather than a 400
+/// about what the request would have stored. It is asked by each write that carries an archive
+/// inline (`CreateFunction`, `UpdateFunctionCode`, `PublishLayerVersion`) before the package is
+/// resolved or anything is stored, which is why a deployment package and a layer archive are
+/// held to it through this ONE reading.
+#[must_use]
+pub fn direct_upload_size_refusal(zip_file: Option<&[u8]>) -> Option<String> {
+    let length = i64::try_from(zip_file?.len()).unwrap_or(i64::MAX);
+    (length > CODE_SIZE_ZIPPED_LIMIT)
+        .then(|| format!("Zipped size must be smaller than {CODE_SIZE_ZIPPED_LIMIT} bytes"))
+}
+
 /// The members of a request that name a deployment package.
 ///
 /// `CreateFunction` carries them on its `Code` member and `UpdateFunctionCode` carries
@@ -152,6 +176,21 @@ impl PackageCall {
 /// nor the call — because what the caller has to do about it is the same either way: name a
 /// source for the code.
 pub const NO_CODE_SOURCE_MESSAGE: &str = "Please provide a source for function code.";
+
+/// The refusal a request that names SOME of the Amazon S3 location's members and not the two
+/// that identify an object gets.
+///
+/// "Enter the Amazon S3 bucket and key of the code .zip file location" (`FunctionCode`): a
+/// package named in Amazon S3 is identified by the bucket AND the key, and the rest of the
+/// members — the object version and how the package is stored — only qualify that object. So a
+/// request carrying any S3 member while leaving either of the two out HAS named a source, just
+/// not a whole one, and is told which two the location needs rather than that it named no source
+/// at all ([`NO_CODE_SOURCE_MESSAGE`], which is the refusal of a request that named nothing).
+///
+/// Wholly fixed text: the caller sent the members, so naming them back adds nothing, and the two
+/// it has to send are the same two whichever of them it left out.
+pub const INCOMPLETE_S3_SOURCE_MESSAGE: &str =
+    "S3 Bucket and Key are required for uploading with S3 parameters.";
 
 /// The refusal a request that names the inline bytes AND another package member gets.
 ///
@@ -223,6 +262,51 @@ fn missing_package_member(call: PackageCall, member: &str, package_type: &str) -
     )
 }
 
+/// The refusal a request that left out a member its function's packaging REQUIRES gets, where that
+/// member is one of the MANAGED ones a .zip function carries rather than part of the package
+/// location itself: "you must also specify the handler and runtime properties" for such a package
+/// (`CreateFunction`), so the request is short of a required value.
+///
+/// `member` is the member as this service's validation messages spell one — the member name with
+/// its first letter lowered, the way every other clause of that family quotes a path ("Value '128'
+/// at 'memorySize' …") — and it is the only variable part: the request supplied no value for the
+/// member, so there is none to quote back.
+///
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-create-function-missing-members-and-absent-network-refusals`, step `task#2`, where a
+/// `CreateFunction` with a .zip package and no `Runtime` is answered `400` with `message` exactly
+/// this.
+#[must_use]
+pub fn required_member_message(member: &str) -> String {
+    format!("Value '{member}' is required, none supplied")
+}
+
+/// The refusal a .zip create that named a runtime and NO handler gets: that both of the managed
+/// members such a package needs are mandatory for it.
+///
+/// Fixed text, naming neither the member left out nor anything else of the request: a request that
+/// states one of the pair and not the other is told the pair is mandatory, while one that states
+/// no `Runtime` at all is short of a required value and told so
+/// ([`required_member_message`]) — two different sentences for the two different requests, which
+/// is what the recording shows.
+///
+/// Recorded behaviour: the same fixture as [`required_member_message`], step `task#4`, where a
+/// `CreateFunction` with a .zip package, a `Runtime` and no `Handler` is answered `400` with
+/// `message` exactly this.
+pub const RUNTIME_AND_HANDLER_MANDATORY_MESSAGE: &str =
+    "Runtime and Handler are mandatory parameters for functions created with deployment packages.";
+
+/// The refusal a CREATE that states `PackageType` `Image` and names no `ImageUri` gets:
+/// AWS's fixed sentence for the member such a request is REQUIRED to carry.
+///
+/// "If the function's package type is Image, then you must specify the code package in
+/// ImageUri as the URI of a container image in the Amazon ECR registry": on a create the
+/// caller states the package type in the same request, so `ImageUri` is a member of that
+/// request that it must carry, and the sentence states the requirement on its own — it names
+/// neither the call nor the type nor anything else the request carried, because what the
+/// caller has to do about it is the same whatever else it named.
+pub const IMAGE_URI_REQUIRED_MESSAGE: &str = "ImageUri is required.";
+
 /// The [`CodeRecord`] `package_type` admits for `members`, or the message of the refusal.
 ///
 /// The model states the rule on both operations: "If the function's package type is
@@ -241,24 +325,24 @@ pub fn resolve_package_code(
     members: PackageMembers<'_>,
 ) -> Result<CodeRecord, String> {
     if package_type == PACKAGE_TYPE_IMAGE {
-        // WHICH of the two refusals a request that is wrong in both ways gets follows from
-        // WHERE the package type came from. On a CREATE the caller states `PackageType` in
-        // the same request, so a request that states `Image` and brings a .zip package
-        // contradicts itself, and the refusal names the member that contradicts the type it
-        // stated. On an UPDATE the package type is the stored FUNCTION's — the request names
-        // none — so such a request is simply short of the member that function's packaging
-        // requires, which is what AWS answers it (recorded behaviour: the `UpdateFunctionCode`
-        // of a container-image function carrying `ZipFile` is answered the missing-`ImageUri`
-        // sentence).
-        if members.zip_file.is_some() && call == PackageCall::Creating {
-            return Err(unexpected_package_member(call, "ZipFile", package_type));
-        }
-        if members.names_s3_object() && call == PackageCall::Creating {
-            return Err(unexpected_package_member(call, "S3Bucket", package_type));
-        }
+        // The member that package type REQUIRES is judged first, so a request short of it is
+        // told what it has to provide rather than what it may not: a container-image function
+        // is named by its `ImageUri`, and a request that names none names no package at all,
+        // whatever else it brought. On a CREATE the caller states `PackageType` in the same
+        // request, so this is a required member of that request and AWS states the
+        // requirement on its own ([`IMAGE_URI_REQUIRED_MESSAGE`]). On an UPDATE the package
+        // type is the stored FUNCTION's — the request names none — so such a request is
+        // reported short of the member that function's packaging requires, naming the call and
+        // the type (recorded behaviour: the `UpdateFunctionCode` of a container-image function
+        // carrying `ZipFile` is answered that missing-`ImageUri` sentence).
         let Some(image_uri) = members.image_uri else {
-            return Err(missing_package_member(call, "ImageUri", package_type));
+            return Err(match call {
+                PackageCall::Creating => IMAGE_URI_REQUIRED_MESSAGE.to_string(),
+                PackageCall::Updating => missing_package_member(call, "ImageUri", package_type),
+            });
         };
+        // The package type is named and so is its own member, so anything NAMED BESIDE it
+        // names a second package the type does not use.
         if members.zip_file.is_some() {
             return Err(unexpected_package_member(call, "ZipFile", package_type));
         }
@@ -271,20 +355,29 @@ pub fn resolve_package_code(
         });
     }
 
-    if members.image_uri.is_some() {
+    // WHERE the package type came from decides what a request naming an `ImageUri` under the
+    // .zip packaging is told, exactly as it does for the mirror-image case above. On an UPDATE the
+    // package type is the stored FUNCTION's — the request names none — so the `ImageUri` is a
+    // member that function's packaging has no use for, and the request is told to drop it. On a
+    // CREATE the caller states the packaging in the same request, so an `ImageUri` beside no .zip
+    // source of any kind means the request named NO source for the packaging it asked for, and it
+    // is told to provide one (recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+    // `lambda-create-function-missing-members-and-absent-network-refusals`, step `task#6`, where
+    // such a create is answered [`NO_CODE_SOURCE_MESSAGE`]) — which is why the member is judged
+    // after the source for that call and before it for this one.
+    if members.image_uri.is_some() && call == PackageCall::Updating {
         return Err(unexpected_package_member(call, "ImageUri", package_type));
     }
-    match (members.zip_file, members.s3_bucket, members.s3_key) {
+    let resolved = match (members.zip_file, members.s3_bucket, members.s3_key) {
         (Some(zip_file), None, None) if !members.names_s3_object() => {
-            // `AccountLimit$CodeSizeZipped` is "The maximum size of a deployment package
-            // when it's uploaded directly to Lambda", which is the ceiling on these
-            // bytes — and, since they are held in memory here, on the store too.
-            if i64::try_from(zip_file.len()).unwrap_or(i64::MAX) > CODE_SIZE_ZIPPED_LIMIT {
-                return Err(format!(
-                    "ZipFile must be smaller than {CODE_SIZE_ZIPPED_LIMIT} bytes for a direct \
-                     upload; use S3Bucket and S3Key for a larger deployment package"
-                ));
-            }
+            // `AccountLimit$CodeSizeZipped` — "The maximum size of a deployment package when
+            // it's uploaded directly to Lambda" — is the ceiling on these bytes, and a
+            // package past it is refused on its SIZE rather than for what it would have
+            // stored: that refusal is a `413` the caller acts on by sending less in one
+            // call, so it is answered where every size refusal of this service is
+            // ([`direct_upload_size_refusal`], asked by each write that carries an archive
+            // inline before it resolves the package at all) and not from here.
+            //
             // `AccountLimit$CodeSizeUnzipped` is the other ceiling the same package is
             // held to — "The maximum size of your function's code and layers when
             // they're extracted" ([`CODE_SIZE_UNZIPPED_LIMIT`]) — and it is measured on
@@ -313,8 +406,53 @@ pub fn resolve_package_code(
         // carrying members of both names no single one
         // ([`ZIP_FILE_WITH_OTHER_MEMBERS_MESSAGE`]).
         (Some(_), _, _) => Err(ZIP_FILE_WITH_OTHER_MEMBERS_MESSAGE.to_string()),
-        // Neither form was named at all, so the request names no package
-        // ([`NO_CODE_SOURCE_MESSAGE`]).
+        // An Amazon S3 location missing either of the two members that IDENTIFY the object did
+        // name a source, so it is told which two it needs
+        // ([`INCOMPLETE_S3_SOURCE_MESSAGE`]); a request that named no member of any form names
+        // no package at all ([`NO_CODE_SOURCE_MESSAGE`]).
+        _ if members.names_s3_object() => Err(INCOMPLETE_S3_SOURCE_MESSAGE.to_string()),
         _ => Err(NO_CODE_SOURCE_MESSAGE.to_string()),
+    }?;
+    if members.image_uri.is_some() {
+        return Err(unexpected_package_member(call, "ImageUri", package_type));
+    }
+    Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: an archive uploaded inline is refused once it passes the account's zipped-size
+    /// limit, in a sentence that states that limit and nothing of the request — and the limit
+    /// itself is inside it.
+    ///
+    /// The rows span the size, at and around the published bound ([`CODE_SIZE_ZIPPED_LIMIT`],
+    /// the figure `GetAccountSettings` reports as `AccountLimit$CodeSizeZipped`), plus the two
+    /// sizes that carry no archive to measure. The sentence is written out, so a row cannot
+    /// agree with the formatter that built it.
+    #[test]
+    fn an_inline_archive_is_refused_past_the_accounts_zipped_size_limit() {
+        let limit = usize::try_from(CODE_SIZE_ZIPPED_LIMIT).expect("a positive limit");
+        const REFUSED: &str = "Zipped size must be smaller than 52428800 bytes";
+        // (case, the length of the inline archive, the sentence it is refused with)
+        let cases: &[(&str, Option<usize>, Option<&str>)] = &[
+            ("no inline archive at all", None, None),
+            ("an empty inline archive", Some(0), None),
+            ("a small archive", Some(1_024), None),
+            ("one byte under the limit", Some(limit - 1), None),
+            ("exactly the limit", Some(limit), None),
+            ("one byte over the limit", Some(limit + 1), Some(REFUSED)),
+            ("far over the limit", Some(limit + 4_096), Some(REFUSED)),
+        ];
+        for (case, length, expected) in cases {
+            let archive = length.map(|length| vec![0u8; length]);
+            let stated = direct_upload_size_refusal(archive.as_deref());
+            assert_eq!(
+                stated.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
     }
 }

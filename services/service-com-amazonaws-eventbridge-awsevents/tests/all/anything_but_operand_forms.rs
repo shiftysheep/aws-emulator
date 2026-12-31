@@ -22,7 +22,8 @@
 //!    `anything-but` negates is `Value of anything-but must be an array or single
 //!    string/number value.`, and a nested match type written in a form
 //!    `anything-but` does not negate it in is `Unsupported anything-but pattern:
-//!    <the nested match type>`.
+//!    <the nested match type>` — which a `wildcard` handed a LIST holding
+//!    anything but the texts it compares with is one of.
 //! 3. The LIST of values `anything-but` negates states the values ONE comparison
 //!    excludes, and that comparison is of one kind: a member of any other kind is
 //!    refused for the kinds of token the list may not hold, at the position that
@@ -250,6 +251,39 @@ fn rows() -> Vec<Row> {
             stated: 1,
         },
         Row {
+            // A LIST is one of the forms `anything-but` negates a wildcard in
+            // only where every member of it is the TEXT the comparison is made
+            // with: one member of another type makes the operand a form it does
+            // not negate, which is a verdict about the nested match type and is
+            // reported where entering its operand left the reader.
+            case: "a number among the texts a negated wildcard is made with",
+            pattern: r#"{"detail": {"path": [{"anything-but": {"wildcard": ["*/tmp/*", 7]}}]}}"#,
+            reason: "Unsupported anything-but pattern: wildcard",
+            read: r#"{"detail": {"path": [{"anything-but": {"wildcard": ["#,
+            stated: 1,
+        },
+        Row {
+            case: "a number first among the texts a negated wildcard is made with",
+            pattern: r#"{"detail": {"state": [{"anything-but": {"wildcard": [7, "a*"]}}]}}"#,
+            reason: "Unsupported anything-but pattern: wildcard",
+            read: r#"{"detail": {"state": [{"anything-but": {"wildcard": ["#,
+            stated: 1,
+        },
+        Row {
+            case: "a boolean among the texts a negated wildcard is made with",
+            pattern: r#"{"detail": {"state": [{"anything-but": {"wildcard": ["a*", false]}}]}}"#,
+            reason: "Unsupported anything-but pattern: wildcard",
+            read: r#"{"detail": {"state": [{"anything-but": {"wildcard": ["#,
+            stated: 1,
+        },
+        Row {
+            case: "a nested list among the texts a negated wildcard is made with",
+            pattern: r#"{"detail": {"inner": {"leaf": [{"anything-but": {"wildcard": [["a*"]]}}]}}}"#,
+            reason: "Unsupported anything-but pattern: wildcard",
+            read: r#"{"detail": {"inner": {"leaf": [{"anything-but": {"wildcard": ["#,
+            stated: 1,
+        },
+        Row {
             // A nested match type `anything-but` negates in NO form is refused
             // the same way, naming the match type that was written.
             case: "a numeric nested under anything-but",
@@ -441,7 +475,7 @@ async fn the_forms_each_construct_takes_are_admitted() {
     let event = envelope();
 
     // (case, the pattern, whether it matches the envelope above)
-    let accepted: [(&str, Value, bool); 12] = [
+    let accepted: [(&str, Value, bool); 14] = [
         (
             "prefix given its nested case-folding expression",
             json!({ "detail": { "group": [{ "prefix": { "equals-ignore-case": "RE" } }] } }),
@@ -495,6 +529,22 @@ async fn the_forms_each_construct_takes_are_admitted() {
             "anything-but negating a wildcard given a string",
             json!({ "detail": { "group": [{ "anything-but": { "wildcard": "whole*" } }] } }),
             true,
+        ),
+        (
+            // And where it is a LIST of such texts, any one of which excludes
+            // the leaf.
+            "anything-but negating a wildcard given a list of strings",
+            json!({
+                "detail": { "group": [{ "anything-but": { "wildcard": ["whole*", "*sale"] } }] }
+            }),
+            true,
+        ),
+        (
+            "anything-but negating a wildcard given a list of strings that excludes the leaf",
+            json!({
+                "detail": { "group": [{ "anything-but": { "wildcard": ["whole*", "ret*"] } }] }
+            }),
+            false,
         ),
         (
             // The empty text is refused only for a comparison `anything-but`

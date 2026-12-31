@@ -1,89 +1,141 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The one half of a constraint clause of this service that is not the member's POSITION:
-//! the COLLECTION a clause about a collection member's own `@length` quotes.
+//! The half of a constraint clause that only the REQUEST can state: the value a clause quotes,
+//! and which of this service's endpoints quote one at all.
 //!
 //! # The rule
 //!
-//! A clause of this endpoint states the member's position alone
-//! ([`super::constraint_refusal`]) — with ONE exception, which is a property of the SHAPE the
-//! clause is about rather than of any one member or operation: where the refused member is a
-//! LIST or a MAP held to its own `@length`, the clause quotes the collection the request
-//! carried, a map as `{<key>=<value>, …}` and a list as `[<element>, …]`.
+//! Whether a clause names the value the request carried is a property of the ENDPOINT the
+//! request reached rather than of the member, the depth it sits at or the requirement it broke:
 //!
-//! Why the two are not the same question: the position-alone clauses are about a SCALAR the
-//! caller sent, and naming the position is what identifies it, while the value half of a
-//! clause about a collection member is the collection itself — and the framework's validating
-//! walk has no rendering for it there. A collection's `@length` is checked ON THE MEMBER,
-//! before that walk descends into the entries, so the only text it has for the rejected value
-//! is a SUMMARY of its size (`<n> items`, `<n> entries`,
-//! `vendor/smithy-schema-server/src/constraints.rs`), which is text no caller ever sent and
-//! which a caller cannot read its own rejected input back out of.
+//! * the endpoints of the CONNECTOR feature and of the THIRD-PARTY TELEMETRY ENRICHMENT
+//!   feature state a refused member by its position alone, `Value at '<member path>'`,
+//!   whatever the member and whatever the requirement — a page size outside a `@range`, a
+//!   token outside an enum's value set, an over-long identifier nested inside a selector and
+//!   an empty list nested inside a manifest are all stated that way;
+//! * every other endpoint states the value with it, `Value '<value>' at '<member path>'` — a
+//!   page size of its own input shape, a tag map, a nested enumerated member — so a body
+//!   carrying several members of one type says WHICH of them was refused.
+//!
+//! Two members of one name and one shape are answered differently at two endpoints (a page
+//! size below the same `@range` minimum is stated with its value at one and by position at
+//! another), so the decision can be keyed on nothing of the member: [`quotes_the_value`] keys
+//! it on the OPERATION, over the whole set of operations each of the two features above
+//! declares, so every endpoint of a feature is worded the way the rest of it is rather than
+//! only the ones a report happened to name.
+//!
+//! A member the endpoint HAS no value of the caller's for is stated by position at either kind
+//! of endpoint, because there is nothing to quote: one the request carried no value at, one
+//! whose value the validating walk withheld (`@sensitive`), and a COLLECTION the walk could
+//! only summarise as a size. That last one is why this layer exists at all: a collection's
+//! `@length` is checked ON THE MEMBER, before the walk descends into the entries, so the only
+//! text the walk has for the rejected value is `<n> items` / `<n> entries`
+//! (`vendor/smithy-schema-server/src/constraints.rs`) — text no caller ever sent and which a
+//! caller cannot read its own input back out of. The collection itself is read back here and
+//! rendered the way AWS renders one, a map as `{<key>=<value>, …}` and a list as
+//! `[<element>, …]`.
 //!
 //! # Why a layer in front of the operation
 //!
 //! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) — the seam
-//! this endpoint words its clauses in — is handed the violations ALONE and never the request
-//! they were found in, so the collection cannot be recovered there: the request is what holds
-//! it, and this layer is the one place in front of an operation that has the request. Both
-//! paths word the refusal through the ONE renderer behind every operation
-//! ([`super::constraint_refusal`]), so a member refused on either reads identically.
+//! this endpoint words its clauses in — is handed the violations ALONE: not the request they
+//! were found in, and not the operation that was asked. Neither the value a clause quotes nor
+//! the endpoint that decides whether to quote it can be recovered there, and this layer is the
+//! one place in front of an operation that holds both. Both paths word the refusal through the
+//! ONE renderer behind every operation ([`super::constraint_refusal`]), so a member refused on
+//! either reads identically.
 //!
 //! Nothing here is re-derived and no check is repeated in other words: the violations and the
 //! rendering of each submitted value come from the tree's one collecting walk
 //! ([`::service_common::validation::refusing_violations_with_mapped_echoes`], which runs the
 //! protocol's own deserializer and the framework's own `constraints::validate` and owns every
-//! bound on what one clause may quote), which clause a rendering may fill is the shared
+//! bound on what one clause may quote), the restoring of a summarised collection is the shared
 //! restoring rule's
 //! ([`::service_common::validation_message::quoting_the_submitted_collection`], which touches
 //! ONLY a `@length` clause whose stored value is that size summary), each clause is the
 //! framework's own `Violation::message`, and the envelope, the status and the wire shape come
-//! from the framework's own refusal channel. What is stated here is only that this endpoint
-//! quotes such a collection at all.
+//! from the framework's own refusal channel. What is stated here is only WHICH endpoints quote
+//! a value and which members they hold one for.
 //!
 //! The tree's shared wrapper for this layer position
 //! (`::service_common::submitted_collections::QuotingSubmittedCollections`) is not what serves
-//! it, for the one reason it cannot: it states every OTHER clause of the same refusal with the
-//! framework's own value half, which is the half this endpoint withholds
-//! ([`super::constraint_refusal`]) — so a request breaking a collection's bound AND a scalar
-//! member's would be answered with a value this endpoint states nowhere. What that wrapper
-//! owns — the collecting walk, the restoring rule, the bounds — is reached directly here
-//! instead, and only the choice of which clause quotes its value is this module's.
+//! it, for the one reason it cannot: it states a value half for a COLLECTION alone, which is
+//! neither of the two halves this endpoint divides its clauses by. What that wrapper owns —
+//! the collecting walk, the restoring rule, the bounds — is reached directly here instead.
 //!
-//! A refusal with no such clause is left untouched: the request is handed to the layers behind
-//! this one, which answer it exactly as they always did. A collection the shared walk declined
-//! to render — one past the bounds that walk states on what a message may quote — keeps the
-//! position-alone clause rather than a size no caller sent.
+//! A refusal this layer states no value for is left untouched: the request is handed to the
+//! layers behind this one, which answer it exactly as they always did, stating every member by
+//! its position.
 //!
 //! # Where it sits in the order
 //!
 //! In front of the door that states every absence ([`super::input_refusal`]) and behind the
 //! authorization pre-check the definition takes ([`super::front_door`]), which is where the
 //! framework's own boundary walk refuses too. Every modelled operation is served through it,
-//! for the reason the door is wired in front of all of them: which members can carry a
-//! collection over its bound is a property of the INPUT SHAPES at every depth, so an operation
-//! left out would silently keep the position-alone clause for a member that has a collection
-//! to quote.
+//! for the reason the door is wired in front of all of them: which members can carry a value a
+//! clause quotes is a property of the INPUT SHAPES at every depth, so an operation left out
+//! would silently state a member by its position at an endpoint that quotes it.
 //!
 //! The cost is the one the door documents for its own placement: the request's body is read
-//! again here, because the framework hands no already-built input to an operation.
+//! again here, because the framework hands no already-built input to an operation. An endpoint
+//! that quotes nothing never reads it at all — the decision is taken before the read.
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use ::aws_smithy_schema_server::constraints::ViolationKind;
 use ::service_common::validation::SubmittedEcho;
-use ::service_common::validation_message::quoting_the_submitted_collection;
+use ::service_common::validation_message::{quoting_the_submitted_collection, submitted_collection};
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Service, Violation,
 };
 
-/// One modelled operation, served so that a clause about a collection member quotes the
-/// collection the request carried.
+/// Every operation of the CONNECTOR feature, whose endpoints state a refused member by its
+/// POSITION alone — the creates, reads and writes of a connector, of the telemetry manifest
+/// it carries and of the resources it reports.
+///
+/// The names are the model's own operation names
+/// (`smithy_query(query="list_operations")`), listed per feature rather than matched as a
+/// substring of one, so an operation of another feature whose name merely embeds the resource
+/// cannot be absorbed into this side; the test below reads the model and fails on a name it
+/// does not declare.
+const CONNECTOR_ENDPOINTS: &[&str] = &[
+    "CreateConnector",
+    "DeleteConnector",
+    "GetConnector",
+    "GetConnectorTelemetryManifest",
+    "GetConnectorTelemetrySetup",
+    "ListConnectors",
+    "ListResourcesByConnector",
+    "PutConnectorTelemetryManifest",
+];
+
+/// Every operation of the THIRD-PARTY TELEMETRY ENRICHMENT feature, whose endpoints state a
+/// refused member the same way. The enrichment operations of the service's own telemetry are
+/// a different feature and are not among them.
+const THIRD_PARTY_ENRICHMENT_ENDPOINTS: &[&str] = &[
+    "GetThirdPartyTelemetryEnrichment",
+    "ListThirdPartyTelemetryEnrichments",
+    "StartThirdPartyTelemetryEnrichment",
+    "StopThirdPartyTelemetryEnrichment",
+];
+
+/// Whether the endpoint serving `operation` states the value the request carried in its
+/// clauses: every one but the endpoints of the two feature areas above (see the module docs).
+#[must_use]
+fn quotes_the_value(operation: &str) -> bool {
+    ![CONNECTOR_ENDPOINTS, THIRD_PARTY_ENRICHMENT_ENDPOINTS]
+        .iter()
+        .any(|feature| feature.contains(&operation))
+}
+
+/// One modelled operation, served so that its clauses quote the value the request carried
+/// wherever this endpoint states one.
 ///
 /// It makes no routing decision and holds no state: `served` is the operation as this service
 /// otherwise serves it (the door of [`super::input_refusal`], which in turn hands every request
 /// it does not refuse to the one generated instance in the routing table), and a request this
 /// layer does not refuse reaches it untouched — so the framework still owns the whole
 /// deserialize -> validate -> handle -> serialize sequence and every answer it renders.
-pub(super) struct QuotingSubmittedCollections<Op: Operation> {
+pub(super) struct QuotingSubmittedValues<Op: Operation> {
     /// The layers behind this one, for every request it does not answer itself.
     served: Box<dyn ErasedOperation>,
     /// The operation this layer stands in front of, carried as a TYPE alone: it is what the
@@ -91,7 +143,7 @@ pub(super) struct QuotingSubmittedCollections<Op: Operation> {
     operation: ::std::marker::PhantomData<fn() -> Op>,
 }
 
-impl<Op: Operation + 'static> QuotingSubmittedCollections<Op> {
+impl<Op: Operation + 'static> QuotingSubmittedValues<Op> {
     /// `served` — one operation as the service's own table holds it, keyed by
     /// [`Operation::NAME`] — with this layer in front of it, under the same key.
     pub(super) fn serving(
@@ -107,7 +159,7 @@ impl<Op: Operation + 'static> QuotingSubmittedCollections<Op> {
     }
 }
 
-impl<Op: Operation> ErasedOperation for QuotingSubmittedCollections<Op> {
+impl<Op: Operation> ErasedOperation for QuotingSubmittedValues<Op> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -119,7 +171,7 @@ impl<Op: Operation> ErasedOperation for QuotingSubmittedCollections<Op> {
         // future non-`Send`, and answering without an `async` block of its own keeps this
         // layer one compiled state machine for every operation it serves
         // (`::service_common::served_future`).
-        match quoted_collection_refusal::<Op>(svc, req) {
+        match quoted_value_refusal::<Op>(svc, req) {
             Some(response) => ::service_common::served_future::answered(response),
             None => self.served.run(svc, req, ctx),
         }
@@ -132,14 +184,14 @@ impl<Op: Operation> ErasedOperation for QuotingSubmittedCollections<Op> {
     }
 }
 
-/// This endpoint's answer to `req` when at least one clause of `Op`'s own constraints is about
-/// a collection member whose submitted collection can be stated, and `None` for every other
-/// request — including one refused only by clauses this changes nothing about, which the
-/// layers behind this one answer exactly as before.
-fn quoted_collection_refusal<Op: Operation>(
-    svc: &dyn Service,
-    req: &RtRequest,
-) -> Option<RtResponse> {
+/// This endpoint's answer to `req` when `Op` is served by an endpoint that quotes a value and
+/// at least one clause of its own constraints has one to quote, and `None` for every other
+/// request — including every request of an endpoint that states a member by its position,
+/// which is never read here at all.
+fn quoted_value_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
+    if !quotes_the_value(Op::NAME) {
+        return None;
+    }
     // The codec the request is SERVED in, resolved the way the framework's own dispatch
     // resolves it, so this walk cannot find a different violation set from the sequence
     // behind it.
@@ -154,21 +206,19 @@ fn quoted_collection_refusal<Op: Operation>(
     stated_refusal(svc, req, refusing)
 }
 
-/// [`quoted_collection_refusal`]'s body, over what one read of the request found.
+/// [`quoted_value_refusal`]'s body, over what one read of the request found.
 fn stated_refusal(
     svc: &dyn Service,
     req: &RtRequest,
     refusing: Vec<(Violation, SubmittedEcho)>,
 ) -> Option<RtResponse> {
-    // The member paths whose clause quotes the collection the request carried: the clauses
-    // this layer restored a value half for, and no other — everything else states the
-    // member's position alone, which is the rule for every clause of this endpoint.
+    // The member paths whose clause quotes the value the request carried: every one this read
+    // holds a value of the caller's for, which is what an endpoint that quotes states.
     let mut quoting: Vec<String> = Vec::new();
     let mut violations: Vec<Violation> = Vec::with_capacity(refusing.len());
     for (violation, echo) in refusing {
-        let summarised = violation.value.clone();
         let stated = quoting_the_submitted_collection(violation, echo);
-        if stated.value != summarised {
+        if holds_a_submitted_value(&stated) {
             quoting.push(stated.path.clone());
         }
         violations.push(stated);
@@ -190,6 +240,25 @@ fn stated_refusal(
         violations,
         chosen,
     ))
+}
+
+/// Whether this read holds the value the CALLER submitted at `violation`'s member: a member
+/// the request carried no value at has none, a `@sensitive` one's was withheld by the
+/// validating walk, and a collection nothing read back carries the walk's own summary of its
+/// size rather than anything a caller sent.
+///
+/// The ONE statement of that question: the renderer behind every operation asks it too, of
+/// the clauses this layer hands it ([`super::constraint_refusal`]), so the two cannot drift.
+#[must_use]
+pub(super) fn holds_a_submitted_value(violation: &Violation) -> bool {
+    if violation.value.is_none() || violation.sensitive {
+        return false;
+    }
+    let summarised = matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    ) && submitted_collection(violation).is_some();
+    !summarised
 }
 
 #[cfg(test)]

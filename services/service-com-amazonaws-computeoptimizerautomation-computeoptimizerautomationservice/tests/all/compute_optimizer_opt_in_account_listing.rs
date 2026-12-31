@@ -283,6 +283,82 @@ async fn the_listing_reports_every_account_enrolled_in_compute_optimizer() {
     );
 }
 
+/// The Compute Optimizer opt-in snapshot is ONE of the two sources the reported
+/// set is the union of, never that set itself: it holds an account exactly while
+/// Compute Optimizer records an opt-in for it, and the listing reports accounts
+/// the snapshot does not hold — every account this service's own enrollment store
+/// holds an entry for, the calling account included.
+#[tokio::test]
+async fn the_opt_in_snapshot_holds_the_compute_optimizer_records_alone() {
+    let (router, engine) = emulator_with_engine();
+    for row in rows() {
+        seed_compute_optimizer_enrollment(&engine, row.account_id, row.opt_in);
+        if let Some(status) = row.automation {
+            seed_enrollment(&engine, row.account_id, status, None, None);
+        }
+    }
+
+    let opt_ins = state::ComputeOptimizerOptIns::read(&*engine);
+    for row in rows() {
+        let case = row.case;
+        assert_eq!(
+            opt_ins.includes(row.account_id),
+            row.opt_in.is_opted_in(),
+            "case {case:?}: the snapshot holds {} exactly while Compute Optimizer records an \
+             opt-in for it, got {:?}",
+            row.account_id,
+            opt_ins.includes(row.account_id)
+        );
+    }
+
+    let held: Vec<String> = opt_ins.iter_in_order().map(ToString::to_string).collect();
+    let mut opted_in: Vec<String> = rows()
+        .iter()
+        .filter(|row| row.opt_in.is_opted_in())
+        .map(|row| row.account_id.to_string())
+        .collect();
+    opted_in.sort();
+    assert_eq!(
+        held, opted_in,
+        "case \"snapshot\": the snapshot holds the Compute Optimizer opt-ins alone, ordered by \
+         account id"
+    );
+
+    // The reported set is the UNION, so it is strictly wider than the snapshot
+    // here: an account only this service knows is reported, and so is the caller,
+    // whose Automation enrollment is the only record of it anywhere.
+    let reported = reported_ids(&listed(&router, "union").await);
+    for account_id in &held {
+        assert!(
+            reported.contains(account_id),
+            "case \"union\": the opted-in account {account_id} is reported, got {reported:?}"
+        );
+    }
+    let automation_only: Vec<String> = rows()
+        .iter()
+        .filter(|row| !row.opt_in.is_opted_in() && row.automation.is_some())
+        .map(|row| row.account_id.to_string())
+        .chain([state::caller_account_id()])
+        .collect();
+    for account_id in &automation_only {
+        assert!(
+            !held.contains(account_id),
+            "case \"union\": Compute Optimizer records no opt-in for {account_id}, so the \
+             snapshot holds none, got {held:?}"
+        );
+        assert!(
+            reported.contains(account_id),
+            "case \"union\": this service's own enrollment store holds an entry for \
+             {account_id}, so the listing reports it, got {reported:?}"
+        );
+    }
+    assert!(
+        held.len() < reported.len(),
+        "case \"union\": the reported set is the union of the two stores, so it is wider than \
+         the snapshot here, got {held:?} against {reported:?}"
+    );
+}
+
 /// The pages of a walk are windows onto that ONE sequence: for every page size
 /// from one to one past the length of the union, each page holds
 /// `min(maxResults, remaining)` accounts and the walk reports every account once,

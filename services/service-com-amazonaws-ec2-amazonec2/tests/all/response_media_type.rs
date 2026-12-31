@@ -483,7 +483,7 @@ fn refusals(vpc_id: &str) -> Vec<Refusal> {
             action: "EnableAllowedImagesSettings",
             params: vec![param("AllowedImagesSettingsState", "audit")],
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
         Refusal {
             case: "a dry run that would otherwise have succeeded",

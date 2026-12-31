@@ -32,11 +32,12 @@
 //! Availability Zone information.
 //!
 //! Two further rules of the published PACKAGE catalog are asserted here, because the same
-//! answers carry them: a plugin's published description is reported VERBATIM wherever the
-//! catalog describes that plugin (the package's own description, its available plugin
-//! properties, and the plugin properties of every version of its history), and every
-//! `PackageID` the catalog publishes is readable under the per-package history route,
-//! newest version first.
+//! answers carry them: a published package is described by the description the catalog
+//! publishes WITH THAT PACKAGE while the PLUGIN's own published description is reported
+//! verbatim wherever the catalog describes the plugin (its available plugin properties and
+//! the plugin properties of every version of its history), and every `PackageID` the
+//! catalog publishes is readable under the per-package history route, newest version
+//! first.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
@@ -536,7 +537,7 @@ async fn every_instance_type_entry_writes_the_zones_it_was_not_asked_for_as_a_nu
 }
 
 #[tokio::test]
-async fn the_published_catalog_reports_the_plugins_own_description_wherever_it_describes_one() {
+async fn the_published_catalog_reports_each_packages_own_description_and_its_plugins() {
     let emulator = Emulator::new();
     let listing = whole_listing(&emulator, "the whole package listing").await;
     let published = service_published(&listing);
@@ -559,11 +560,18 @@ async fn the_published_catalog_reports_the_plugins_own_description_wherever_it_d
             .find(|row| row.name == name)
             .unwrap_or_else(|| panic!("case {case}: the catalog publishes a row for {name}"));
         let description = json!(row.description);
+        // What describes the PACKAGE is the description the catalog publishes with that
+        // package, which is the build's own and not the plugin's text.
+        let build = row
+            .builds
+            .iter()
+            .find(|build| build.package_id == id)
+            .unwrap_or_else(|| panic!("case {case}: the catalog publishes a build under {id}"));
 
         assert_eq!(
             written(entry, "PackageDescription", &case),
-            &description,
-            "case {case}: expected the plugin's published description, got {entry:?}"
+            &json!(build.description),
+            "case {case}: expected the description published with this package, got {entry:?}"
         );
         assert_eq!(
             written(

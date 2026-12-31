@@ -14,6 +14,21 @@
 
 use super::*;
 
+/// Whether `structure` DECLARES the JSON structure, so that the body published under it has
+/// to be the document that structure names.
+///
+/// The name of the structure is read without regard to case, where the SELECTION of a
+/// protocol's branch takes the documented spelling alone ([`is_json_message_structure`]): SNS
+/// judges whether the body parses as the structure the publish declared before it decides
+/// which text one protocol receives of it, so a publish that declares the structure in
+/// another case is held to the document's form and still carries one body for every protocol.
+/// Recorded evidence: a body that is not a JSON document, published under the structure
+/// spelled in upper case, is refused for not parsing, where a value naming no structure at all
+/// (`xml`) carries the same body to every protocol unexamined.
+pub(super) fn declares_json_message_structure(structure: &str) -> bool {
+    structure.eq_ignore_ascii_case(JSON_MESSAGE_STRUCTURE)
+}
+
 /// Whether a `MessageStructure: json` body is one SNS can READ: a JSON object, which is
 /// the document the structure declares ("use a JSON object for the Message parameter",
 /// `PublishInput$Message` doc).

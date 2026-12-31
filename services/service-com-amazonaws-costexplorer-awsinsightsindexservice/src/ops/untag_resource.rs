@@ -7,6 +7,10 @@
 //! does not hold removes nothing. Writes the SAME per-resource tag set `TagResource`
 //! writes and `ListTagsForResource` reads, through `crate::state`'s shared resolution.
 //!
+//! A request that names NO key asks for no change at all: the model's `@length` admits the
+//! empty list, the service does not, and it is refused through `crate::state`'s shared rule
+//! for the keys a request names before the resource's tag set is reached.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -150,6 +154,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource of this service however the account changes, so it is a bad argument
         // rather than a resource that happens to be missing.
         crate::state::validate_service_arn(crate::state::RESOURCE_ARN_PATH, &input.resource_arn)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // The keys the request names to act on are read BEFORE the resource is resolved: a
+        // request that names none asks for no change, which this service refuses rather than
+        // reports as a change it made. It comes after the ARN's own shape is read, because a
+        // value that names no resource of this service at all is the worse-formed argument
+        // of the two.
+        crate::state::validate_tag_keys_to_remove(&input.resource_tag_keys)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         let mut store = state.lock();

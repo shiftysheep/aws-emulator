@@ -1014,8 +1014,10 @@ pub(super) fn removal() -> Removal {
 /// Each read reports its resource as a structure whose SCALAR members are its configuration (a
 /// load balancer's scheme, family and address type; a target group's port, protocol, target
 /// type and health check; a listener's port and protocol; a rule's priority; a trust store's
-/// name and status), so those are the actual side of the comparison. A declared property the
-/// read spells under another name, or
+/// name and status), so those are the actual side of the comparison — beside the SUBNETS a load
+/// balancer is placed in, which that same read reports as a nested list and this arm spells
+/// under the property a declaration states them in. A declared property the read spells under
+/// another name, or
 /// reports as a nested document rather than as a scalar, is reported by it in no comparable
 /// form — [`super::super::drift`] compares only the properties BOTH sides name, so such a
 /// property establishes nothing rather than being guessed at.
@@ -1035,6 +1037,18 @@ pub(super) async fn actual_configuration(
         return Ok(None);
     };
     let mut reported = xml_scalar_children(&described, ENTRY);
+    // A load balancer's SUBNETS are part of the configuration that read reports, as the
+    // `SubnetId` of each entry of the balancer's `AvailabilityZones` — one entry per subnet it
+    // was placed in — so the ids are read out of that list and spelled under the property a
+    // declaration states them in ([`placed_subnets`]). Without it the balancer's network
+    // placement is in no answer at all: the list travels as a nested structure rather than as a
+    // scalar member, so the scalar read above leaves it out.
+    if kind == Kind::LoadBalancer {
+        let subnets = placed_subnets(&described);
+        if !subnets.is_empty() {
+            reported.insert("Subnets".to_string(), Value::Array(subnets));
+        }
+    }
     if let Some((property, action, identity_member)) = attribute_collection(kind) {
         // Only a declaration that STATES the collection is compared against it: "only
         // resource properties explicitly defined in the stack template are checked for
@@ -1322,6 +1336,21 @@ async fn describe_load_balancer(
 /// The element one of these plural reads carries each reported resource in, which is the Smithy
 /// default list member name every list of this model uses.
 const ENTRY: &str = "member";
+
+/// The SUBNETS a load balancer is placed in, read off Elastic Load Balancing's own description
+/// of it: the `SubnetId` of each entry of the balancer's `AvailabilityZones`, in the order that
+/// read reports them — which is the order the balancer was created in, one zone per subnet.
+///
+/// The property a declaration states them under is `Subnets`, so that is what the configuration
+/// read spells them as ([`actual_configuration`]). A balancer placed through `SubnetMappings`
+/// is reported the same way: the placement that service holds is one entry per subnet whichever
+/// property the declaration stated it in.
+fn placed_subnets(described: &str) -> Vec<Value> {
+    xml_member_structures(described, "AvailabilityZones")
+        .into_iter()
+        .filter_map(|zone| zone.get("SubnetId").cloned())
+        .collect()
+}
 
 /// How one of these types is read back from Elastic Load Balancing: its own plural read, the
 /// member that selects ONE resource by ARN, and the code that read refuses an ARN that service
@@ -1707,5 +1736,70 @@ mod tests {
             "case \"an answer reporting no address\": expected no published address, got \
              {unreported:?}"
         );
+    }
+
+    /// RULE: the configuration read of a load balancer reports the SUBNETS it is placed in, as
+    /// the subnet of each availability zone Elastic Load Balancing reports it in — so a reader
+    /// of the balancer's live model sees its network placement rather than nothing.
+    ///
+    /// The rows differ along what the rule generalises over: how many subnets the balancer was
+    /// placed in (one, and several, whose order is the one that service reports), a zone entry
+    /// that names no subnet, and a balancer the answer reports no zones for at all.
+    #[test]
+    fn the_subnets_a_load_balancer_is_placed_in_are_read_off_its_zones() {
+        /// One answer's `AvailabilityZones`, as that service's own read carries it.
+        fn described(zones: &str) -> String {
+            format!(
+                "<DescribeLoadBalancersResponse><DescribeLoadBalancersResult><LoadBalancers>\
+                 <member><LoadBalancerArn>{ANSWERED_ARN}</LoadBalancerArn><Scheme>internal\
+                 </Scheme><AvailabilityZones>{zones}</AvailabilityZones></member>\
+                 </LoadBalancers></DescribeLoadBalancersResult></DescribeLoadBalancersResponse>"
+            )
+        }
+        /// One zone entry, with the subnet it names.
+        fn zone(name: &str, subnet: Option<&str>) -> String {
+            match subnet {
+                Some(subnet) => format!(
+                    "<member><ZoneName>{name}</ZoneName><SubnetId>{subnet}</SubnetId></member>"
+                ),
+                None => format!("<member><ZoneName>{name}</ZoneName></member>"),
+            }
+        }
+
+        let rows: &[(&str, String, Vec<&str>)] = &[
+            (
+                "one subnet",
+                described(&zone("us-west-2a", Some("subnet-0a"))),
+                vec!["subnet-0a"],
+            ),
+            (
+                "three subnets, in the order the read reports them",
+                described(&format!(
+                    "{}{}{}",
+                    zone("us-west-2c", Some("subnet-0c")),
+                    zone("us-west-2a", Some("subnet-0a")),
+                    zone("us-west-2b", Some("subnet-0b")),
+                )),
+                vec!["subnet-0c", "subnet-0a", "subnet-0b"],
+            ),
+            (
+                "a zone entry naming no subnet",
+                described(&format!(
+                    "{}{}",
+                    zone("us-west-2a", Some("subnet-0a")),
+                    zone("us-west-2b", None),
+                )),
+                vec!["subnet-0a"],
+            ),
+            ("no zones at all", described(""), Vec::new()),
+        ];
+        for (case, answer, expected) in rows {
+            let subnets = placed_subnets(answer);
+            let reported: Vec<&str> = subnets.iter().filter_map(Value::as_str).collect();
+            assert_eq!(
+                &reported, expected,
+                "case {case:?}: expected the placement the read reports, got {subnets:?}"
+            );
+        }
     }
 }

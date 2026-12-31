@@ -40,16 +40,20 @@
 
 use serde_json::{json, Value};
 
-use super::agent_contexts::{assert_create_instant, create_context, get_context, id_of, summary};
+use super::agent_contexts::{
+    assert_context_profile_missing, assert_create_instant, create_context, get_context, id_of,
+    summary,
+};
 use super::agent_goals::absent_profile_arn;
 use super::agent_goals::profile_arn_of;
-use super::workload_harness::{assert_not_found, encode_path_segment, member, Answer, Client};
+use super::workload_harness::{assert_not_found, encode_path_segment, Answer, Client};
 
-/// `ResourceNotFoundException$ResourceType` for a context and for the agent profile it
-/// hangs off, as this service words each (`ExceptionResourceType` is a free-form string —
-/// `smithy_query(query="shape", shape="ExceptionResourceType")`).
+/// `ResourceNotFoundException$ResourceType` for a context, as this service words it
+/// (`ExceptionResourceType` is a free-form string —
+/// `smithy_query(query="shape", shape="ExceptionResourceType")`). The refusal for the agent
+/// profile a context hangs off is the CONTEXT surface's own, asserted through
+/// `super::agent_contexts::assert_context_profile_missing`.
 const CONTEXT_RESOURCE_TYPE: &str = "CONTEXT";
-const AGENT_PROFILE_RESOURCE_TYPE: &str = "AGENT_PROFILE";
 
 /// Every value the `ContextType` enum publishes
 /// (`smithy_query(query="shape", shape="ContextType")`). Spelled out here so the suite
@@ -472,13 +476,7 @@ async fn an_update_of_an_unresolvable_context_is_a_not_found_and_writes_nothing(
             "case {case:?}: the row must not name the profile that exists"
         );
         let answer = update_context(&client, arn, &id, patch.clone()).await;
-        assert_not_found(
-            case,
-            &answer,
-            AGENT_PROFILE_RESOURCE_TYPE,
-            arn,
-            &format!("agent profile with ARN {arn}"),
-        );
+        assert_context_profile_missing(case, &answer, arn);
     }
 
     // An absent CONTEXT of a stored profile is reported as the missing context, naming the
@@ -652,38 +650,44 @@ async fn a_member_outside_its_modelled_clause_is_refused_and_the_context_is_unto
     let profile_arn = profile_arn_of(&client, "context-update-validation", 1).await;
     let (id, created) = stored_context(&client, &profile_arn, "validation").await;
 
-    // The second column is the text the refusal must state: the member the value was sent
-    // for, except for a value outside an enumerated type's set, which is reported as the
-    // schema finding that quotes the value and the set and names no member.
-    let rows: Vec<(&str, String, Value)> = vec![
-        ("empty-title", "title".to_string(), json!({ "title": "" })),
+    // The second and third columns are the member the finding must name and the diagnostic
+    // it must carry: this surface states one diagnostic per offending member, so the class
+    // of the failure is the `Fields` entry's message and the sentence names no member.
+    let rows: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "empty-title",
+            "title",
+            "Value is too short",
+            json!({ "title": "" }),
+        ),
         (
             "title-past-the-bound",
-            "title".to_string(),
+            "title",
+            "Value is too long",
             json!({ "title": "t".repeat(TITLE_MAX + 1) }),
         ),
         (
             "application-type-outside-the-enum",
-            r#"instance value ("MAINFRAME") not found in enum"#.to_string(),
+            "content.applicationType",
+            "Value is not a permitted value",
             json!({ "content": { "applicationType": "MAINFRAME" } }),
         ),
         (
             "criticality-outside-the-enum",
-            r#"instance value ("SOMEWHAT_CRITICAL") not found in enum"#.to_string(),
+            "content.criticality",
+            "Value is not a permitted value",
             json!({ "content": { "criticality": "SOMEWHAT_CRITICAL" } }),
         ),
         (
             "lowercased-published-application-type",
-            format!(
-                "instance value (\"{}\") not found in enum",
-                APPLICATION_TYPES[0].to_lowercase()
-            ),
+            "content.applicationType",
+            "Value is not a permitted value",
             json!({ "content": { "applicationType": APPLICATION_TYPES[0].to_lowercase() } }),
         ),
     ];
 
     let before = stored_contexts_by_profile(&client);
-    for (case, expected, patch) in rows {
+    for (case, expected_member, expected_diagnostic, patch) in rows {
         let answer = update_context(&client, &profile_arn, &id, patch).await;
         assert_eq!(
             answer.status, 400,
@@ -693,9 +697,11 @@ async fn a_member_outside_its_modelled_clause_is_refused_and_the_context_is_unto
             answer.error_code, "ValidationException",
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
-        assert!(
-            member(&answer, "Message").contains(&expected),
-            "case {case:?}: the refusal must state {expected:?}, got {answer:?}"
+        assert_eq!(
+            answer.body.get("Fields"),
+            Some(&json!([{ "Name": expected_member, "Message": expected_diagnostic }])),
+            "case {case:?}: the refusal must name {expected_member:?} with the diagnostic \
+             {expected_diagnostic:?}, got {answer:?}"
         );
 
         let fetched = get_context(&client, &profile_arn, &id).await;

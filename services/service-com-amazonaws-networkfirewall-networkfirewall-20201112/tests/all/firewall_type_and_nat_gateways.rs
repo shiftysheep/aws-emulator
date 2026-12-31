@@ -26,9 +26,10 @@ const INVALID_REQUEST: &str = "InvalidRequestException";
 /// The error code a miss carries.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The refusal the NAT gateway mappings of an ASSOCIATION carry, as the model
-/// states the rule on that member.
-const NOT_PROXY_MODE: &str = "You can't specify this for a firewall that isn't a proxy mode firewall.";
+/// The refusal the NAT gateway mappings of an ASSOCIATION carry for a firewall
+/// that is not a proxy mode one: the whole sentence is fixed text, naming the
+/// setting such a firewall would have to have been created with.
+const NOT_PROXY_MODE: &str = "NatGatewayMappings can only be specified when NoSourcePreservation is true.";
 
 /// The refusal a CASCADE-DELETE of a firewall's NAT gateways carries: the option
 /// belongs to a firewall created with `NoSourcePreservation`, and the firewall it

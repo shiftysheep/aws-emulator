@@ -1826,14 +1826,63 @@ fn long_term_caller_identity<Eng: Send + Sync + 'static>(
 // own attributes, is that operation's own table.
 // ---------------------------------------------------------------------------
 
-/// The message AWS answers an `AttributePath` an update cannot change with: an
-/// identifier, a service-generated value, or an attribute the resource does not have.
+/// The message AWS answers an `AttributePath` that names no attribute of the resource's
+/// schema at all: a name no attribute has, or a path into a multi-valued attribute.
 ///
-/// Built from the requested path, which is the rule AWS states for it — so this is the
-/// ONE place the text lives, for both update operations.
+/// `Invalid Attribute Path: <path> does not support in schema` — a sentence about the
+/// path being outside the resource's SCHEMA, which is AWS's wording for it, built from
+/// the requested path. The ONE place the text lives, for both update operations.
 pub fn unsupported_attribute_path_message(path: &str) -> String {
+    format!("Invalid Attribute Path: {path} does not support in schema")
+}
+
+/// The message AWS answers an `AttributePath` that names an attribute the resource HAS and
+/// an update cannot CHANGE: an identifier, a value the service maintains, or one the
+/// identity provider owns.
+///
+/// `Updates for AttributePath: <path> is not supported` — a sentence about the UPDATE of
+/// that attribute rather than about the path being unknown, because the attribute is one
+/// the resource declares; it is built from the requested path. The ONE place the text
+/// lives, for both update operations.
+pub fn immutable_attribute_path_message(path: &str) -> String {
     format!("Updates for AttributePath: {path} is not supported")
 }
+
+/// Which of the two sentences above `path` earns, given `immutable` — the attribute names
+/// the resource DECLARES but an update cannot write.
+///
+/// A path the resource's schema declares is refused for the update it asks for
+/// ([`immutable_attribute_path_message`]); a path the schema has no attribute for is
+/// refused as the unknown path it is ([`unsupported_attribute_path_message`]). SCIM
+/// attribute names are case-insensitive (RFC 7643 § 2.1), so the comparison folds case and
+/// the sentence quotes the path exactly as the request spelled it.
+pub fn attribute_path_refusal_message(path: &str, immutable: &[&str]) -> String {
+    match immutable
+        .iter()
+        .any(|attribute| attribute.eq_ignore_ascii_case(path))
+    {
+        true => immutable_attribute_path_message(path),
+        false => unsupported_attribute_path_message(path),
+    }
+}
+
+/// The message AWS answers an `AlternateIdentifier` whose `UniqueAttribute` names an
+/// attribute the resource is not uniquely identified by.
+///
+/// `The attribute <path> is not a unique attribute` — stated of the attribute the request
+/// named, so the answer is about THAT attribute's uniqueness rather than about a list of
+/// paths one operation happens to accept. The ONE place the text lives, for every
+/// operation that resolves a resource by a unique attribute.
+pub fn not_a_unique_attribute_message(path: &str) -> String {
+    format!("The attribute {path} is not a unique attribute")
+}
+
+/// The modelled constraints this service applies ITSELF, where the request boundary walks
+/// nothing — a map's keys, a union's member, an expression narrower than the model
+/// snapshot's trait. A submodule because it is one concern shared by the operations that
+/// carry those values.
+mod applied_constraints;
+pub use applied_constraints::*;
 
 /// How the VALUE an `AttributeOperation` carries is read and constraint-checked: a
 /// submodule because the modelled constraints of the member being written are a concern of

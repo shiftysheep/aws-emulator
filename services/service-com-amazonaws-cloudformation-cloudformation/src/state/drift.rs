@@ -547,11 +547,78 @@ pub async fn drifted(
 /// ([`reported_properties`]), so a member the type's schema marks write-only is compared on
 /// neither side.
 pub fn resource_differences(resource: &StoredResource, actual: &Value) -> Vec<PropertyDiff> {
+    let declared = reported_properties(resource, &resource.properties);
+    let reported = declared_tags_only(&declared, reported_properties(resource, actual));
     differences_beside(
-        &reported_properties(resource, &resource.properties),
-        &reported_properties(resource, actual),
+        &declared,
+        &reported,
         identity_property(resource).as_deref(),
     )
+}
+
+/// The property a resource type carries its TAG SET under, as a list of `{ Key, Value }` pairs
+/// — the one property of the comparison whose reported value is a SUPERSET of the declared one.
+const TAGS: &str = "Tags";
+const TAG_KEY: &str = "Key";
+const TAG_VALUE: &str = "Value";
+
+/// `reported` with its TAG SET narrowed to the entries the DECLARATION names, each carrying the
+/// value the owning service reports the resource holding that key at.
+///
+/// A stack PROPAGATES its own tags onto every resource it creates — the three
+/// `aws:cloudformation:*` keys ([`super::tag_propagation`]) — so the set that service reports is
+/// the declared set and those: comparing the lists as they stand would report every tagged
+/// resource of every stack as differing in tags nothing declared. "Only resource properties
+/// explicitly defined in the stack template are checked for drift", so the entries compared are
+/// the ones the template explicitly names, matched BY KEY — the same rule the attribute
+/// collection of an Elastic Load Balancing resource is compared under
+/// ([`super::provisioning::elastic_load_balancing`]).
+///
+/// The declared ORDER is kept, because a difference is reported at the path of the entry it is
+/// in. An entry the declaration names that the resource no longer holds carries no value at all,
+/// which the comparison reports as that value having been removed. A declaration that states no
+/// tags, and a reported document that carries none, leave both sides as they are: there is
+/// nothing to narrow.
+fn declared_tags_only<'a>(
+    declared: &Value,
+    reported: ::std::borrow::Cow<'a, Value>,
+) -> ::std::borrow::Cow<'a, Value> {
+    let Some(declared_tags) = declared.get(TAGS).and_then(Value::as_array) else {
+        return reported;
+    };
+    if reported.get(TAGS).and_then(Value::as_array).is_none() {
+        return reported;
+    }
+    let held: ::std::collections::BTreeMap<String, Value> = reported
+        .get(TAGS)
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let key = entry.get(TAG_KEY)?.as_str()?.to_string();
+                    Some((key, entry.get(TAG_VALUE).cloned().unwrap_or(Value::Null)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let narrowed: Vec<Value> = declared_tags
+        .iter()
+        .map(|entry| {
+            let key = entry.get(TAG_KEY).and_then(Value::as_str).unwrap_or_default();
+            let mut written = ::serde_json::Map::new();
+            written.insert(TAG_KEY.to_string(), Value::String(key.to_string()));
+            if let Some(value) = held.get(key) {
+                written.insert(TAG_VALUE.to_string(), value.clone());
+            }
+            Value::Object(written)
+        })
+        .collect();
+    let mut narrowed_document = reported.into_owned();
+    if let Some(document) = narrowed_document.as_object_mut() {
+        document.insert(TAGS.to_string(), Value::Array(narrowed));
+    }
+    ::std::borrow::Cow::Owned(narrowed_document)
 }
 
 /// The declared property that holds the resource's own IDENTITY — the identifier the

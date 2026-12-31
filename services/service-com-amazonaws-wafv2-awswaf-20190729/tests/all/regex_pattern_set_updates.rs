@@ -97,7 +97,8 @@ struct Replacement {
 /// patterns (fewer, more, none at all), their CONTENT (plain text, regex
 /// metacharacters and escapes, non-ASCII scripts and an astral-plane character),
 /// their ORDER (the same three patterns reordered), their SIZE (a one-character
-/// pattern and a 512-character one — `RegexPatternString` is `@length(1..512)`, per
+/// pattern and one at the per-pattern character quota — "WAF enforces a quota on the
+/// maximum number of characters in a regex pattern", per
 /// `smithy_query(query="shape",shape="Regex")`), the SCOPE, and whether the update
 /// carries a `Description` at all. A `Description` the update omits reads back as
 /// `""`, the empty description every WAFv2 read reports for an entity saved without
@@ -183,11 +184,11 @@ async fn update_regex_pattern_set_replaces_the_whole_specification() {
             description_after: None,
         },
         Replacement {
-            case: "a 512-character pattern, the modelled length ceiling",
+            case: "a 200-character pattern, the per-pattern character quota",
             scope: "REGIONAL",
             before: vec!["z".to_string()],
             description_before: None,
-            after: vec!["z".repeat(512)],
+            after: vec!["z".repeat(200)],
             description_after: Some("at the ceiling"),
         },
         Replacement {

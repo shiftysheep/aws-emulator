@@ -11,30 +11,34 @@
 //! label a client displays but an ADDRESS it dials: it splices it into a request of its own
 //! (`https://<endpoint>/api/org`) to reach that workspace's Grafana HTTP API, or hands it
 //! to something that takes a host and nothing else (a resolver, SNI, a `Host` header, an
-//! allow-list). So it is a bare `host[:port]` — no scheme and no path, the form the real
-//! service's own value is in — and the host is one THIS emulator answers on: the address a
-//! request reached it at ([`announced_authority`]).
+//! allow-list). So it is a bare host — no scheme and no path, the form the real service's
+//! own value is in.
 //!
-//! A name in a zone Amazon Web Services publishes its own endpoints in resolves nowhere
-//! near this process, or at genuine infrastructure: a client handed one leaves the emulated
-//! environment carrying the credentials it holds and reaches no workspace at all. So no
-//! such name is announced, however the real service spells its own.
+//! Recorded behaviour: that host is the workspace's own DNS NAME, whose first three labels
+//! are the workspace's id, the fixed label [`crate::state::WORKSPACE_ENDPOINT_LABEL`] and
+//! the region the request was served in, under the DNS suffix an endpoint of this provider
+//! sits beneath ([`workspace_endpoint`]). A client parses that name to derive the workspace
+//! id or the region, pins a certificate against it, or builds a link out of it, so its
+//! LABEL STRUCTURE is what the member carries and a bare listening address is not a value
+//! of this member at all.
 //!
-//! # Which workspace a request at that address addresses
+//! Being reachable is a separate question from what the member says, and this emulator
+//! answers that name: a request addressed to it — by a client whose resolver points it at
+//! this process, or by one that sends it as a `Host` — is read back to the workspace it
+//! names ([`crate::state::workspace_id_at_endpoint_host`]) and served by
+//! [`crate::service::workspace_api`].
 //!
-//! The real service gives each workspace a host of its own, and this process serves its
-//! whole surface at ONE endpoint, so the announced address cannot carry the workspace in
-//! its host. What a Grafana request to it carries instead is the CREDENTIAL the control
-//! plane minted for one workspace — an API key or a service-account token, presented as a
-//! bearer token, which is the only thing such a request has — and that credential says
-//! which workspace it addresses (`crate::state::workspace_holding_bearer_token`), exactly
-//! as the per-workspace host does on the real service.
+//! # Which workspace a request addresses
 //!
-//! Beside it, a client that wants to name a workspace in the ADDRESS has the path this
-//! emulator also answers ([`workspace_endpoint_path`], read back by
-//! [`workspace_at_announced_path`]), and a client whose own resolver points the real
-//! service's published host at this process is answered there too
-//! ([`crate::state::workspace_id_at_endpoint_host`]).
+//! The announced name carries the workspace in its first label, so a request to it says
+//! which workspace it addresses by its address, exactly as on the real service.
+//!
+//! Two further addressings reach the same API for a client that holds only this emulator's
+//! own address ([`announced_authority`]), which names no workspace: the path this emulator
+//! also answers ([`workspace_endpoint_path`], read back by
+//! [`workspace_at_announced_path`]), and the CREDENTIAL the control plane minted for one
+//! workspace — an API key or a service-account token, presented as a bearer token — which
+//! says which workspace it addresses (`crate::state::workspace_holding_bearer_token`).
 //!
 //! Nothing here opens a connection or resolves a name: every function reads request parts
 //! or a string and returns a string.
@@ -70,28 +74,30 @@ pub fn announced_authority(ctx: &OperationContext<'_>) -> String {
         .unwrap_or_else(|| addressing::emulator_endpoint_authority(ctx))
 }
 
-/// The endpoint announced for a workspace on an emulator reached at `authority`: that
-/// authority itself, as a bare `host[:port]`.
+/// The endpoint announced for the workspace `workspace_id` served in `region`:
+/// `<workspaceId>.grafana-workspace.<region>.amazonaws.com`.
 ///
-/// It is what every projection of a workspace reports, so the address a create publishes
-/// and the address every later read reports cannot drift from one another — and it is an
-/// address the client reading it can dial, with the Grafana route spliced straight onto it.
-/// WHICH workspace such a request addresses is said by the credential it presents (see the
-/// module docs), not by the address.
-///
-/// Any trailing `/` is dropped, because the value carries no path at all and a client
-/// splices its own route onto it.
+/// The workspace's own DNS name, composed from the resource (its id) and the request (the
+/// region it was served in) rather than stored, so the address a create publishes and the
+/// address every later read reports cannot drift from one another. It is a bare host — no
+/// scheme, no port and no path — so a client splices its own Grafana route straight onto
+/// it, and its first label names WHICH workspace a request to it addresses
+/// ([`crate::state::workspace_id_at_endpoint_host`] is the reading back).
 #[must_use]
-pub fn workspace_endpoint(authority: &str) -> String {
-    authority.trim_end_matches('/').to_string()
+pub fn workspace_endpoint(workspace_id: &str, region: &str) -> String {
+    format!(
+        "{workspace_id}.{}.{region}.{}",
+        crate::state::WORKSPACE_ENDPOINT_LABEL,
+        crate::state::AWS_ENDPOINT_SUFFIX
+    )
 }
 
 /// The path a workspace's Grafana HTTP API is also served under on this emulator's own
 /// endpoint: `/_aws/grafana/<workspaceId>`.
 ///
-/// The addressing for a client that names the workspace in the ADDRESS rather than through
-/// the credential it presents: it carries what the real service's published host carries —
-/// WHICH workspace is addressed — in a path, since this process answers on one host.
+/// The addressing for a client that holds only this emulator's own address, which names no
+/// workspace: it carries what the announced host's first label carries — WHICH workspace is
+/// addressed — in a path instead.
 #[must_use]
 pub fn workspace_endpoint_path(workspace_id: &str) -> String {
     format!(
@@ -126,44 +132,50 @@ pub fn workspace_at_announced_path(path: &str) -> Option<(String, String)> {
 mod tests {
     use super::*;
 
-    /// RULE: an announced endpoint is the address this emulator is reached at and nothing
-    /// else — a bare `host[:port]`, carrying no scheme, no path and no name of Amazon Web
-    /// Services' own — and it is the same value for every workspace of that emulator.
+    /// RULE: an announced endpoint is the workspace's own DNS name — its id, the fixed
+    /// `grafana-workspace` label and the region, under the provider's DNS suffix — carrying
+    /// no scheme, no port and no path, and it reads back as exactly the workspace it names.
     ///
-    /// The rows span the forms an emulator's address takes: loopback by address with a
-    /// port, loopback by name, a bracketed IPv6 literal, a routable address, a name with no
-    /// port, and the base of an emulator served on no port at all.
+    /// The rows span what the rule generalises over: which workspace (the lowest id, an id
+    /// of hex letters, a minted one) and which region (one of each AWS region-name shape a
+    /// request can be signed for).
     #[test]
-    fn an_announced_endpoint_is_the_address_this_emulator_is_reached_at() {
-        let rows: &[(&str, &str)] = &[
-            ("loopback with a port", "127.0.0.1:9297"),
-            ("loopback by name", "localhost:39355"),
-            ("a bracketed IPv6 literal", "[::1]:8443"),
-            ("a routable address", "198.51.100.7:8443"),
-            ("a name with no port", "emulator-host"),
-            ("an emulator served nowhere", "emulator.invalid"),
+    fn an_announced_endpoint_is_the_workspaces_own_dns_name() {
+        // (case, the workspace id, the region the request was served in)
+        let rows: &[(&str, &str, &str)] = &[
+            ("a minted id in a two-part region", "g-0123456789", "us-east-1"),
+            ("an id of hex letters", "g-abcdef0123", "eu-west-1"),
+            ("the lowest id", "g-0000000000", "ap-northeast-2"),
+            ("the highest id", "g-ffffffffff", "eu-central-1"),
+            ("a region with a direction and a number", "g-00000000ff", "sa-east-1"),
         ];
-        for (case, authority) in rows {
-            let announced = workspace_endpoint(authority);
+        for (case, workspace_id, region) in rows {
+            let announced = workspace_endpoint(workspace_id, region);
+            let want = format!("{workspace_id}.grafana-workspace.{region}.amazonaws.com");
             assert_eq!(
-                announced, *authority,
-                "case {case:?}: expected {authority:?}, got {announced:?}"
+                announced, want,
+                "case {case:?}: expected {want:?}, got {announced:?}"
+            );
+            let labels: Vec<&str> = announced.split('.').collect();
+            assert_eq!(
+                &labels[..3],
+                &[*workspace_id, "grafana-workspace", *region],
+                "case {case:?}: the first three labels name the workspace, the fixed label \
+                 and the region, got {announced:?}"
             );
             assert!(
-                !announced.contains('/') && !announced.contains("://"),
-                "case {case:?}: an announced endpoint carries no scheme and no path, got \
+                !announced.contains('/')
+                    && !announced.contains("://")
+                    && !announced.contains(':'),
+                "case {case:?}: an announced endpoint carries no scheme, port or path, got \
                  {announced:?}"
             );
-            assert!(
-                !addressing::addresses_an_aws_endpoint(&announced),
-                "case {case:?}: an announced endpoint names no host Amazon Web Services \
-                 publishes its own endpoints at, got {announced:?}"
-            );
-            // A trailing `/` on the address this emulator reports is not part of the host.
-            let slashed = workspace_endpoint(&format!("{authority}/"));
+            let read_back = crate::state::workspace_id_at_endpoint_host(&announced);
             assert_eq!(
-                slashed, *authority,
-                "case {case:?}: expected {authority:?} from a trailing slash, got {slashed:?}"
+                read_back,
+                Some((*workspace_id).to_string()),
+                "case {case:?}: the announced endpoint must read back as its own workspace, \
+                 got {read_back:?}"
             );
         }
     }

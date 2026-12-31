@@ -21,11 +21,15 @@ pub mod ingested;
 mod campaign_deletion;
 #[cfg(test)]
 mod import_job_lifecycle;
+pub mod metric_attribution;
+#[cfg(test)]
+mod metric_attribution_output;
 #[cfg(test)]
 mod missing_resource_reporting;
 #[cfg(test)]
 mod mutations_reach_the_next_read;
 pub mod pipeline;
+pub mod recommenders;
 #[cfg(test)]
 mod reported_timestamps;
 pub mod tagging;
@@ -163,6 +167,10 @@ pub struct ComAmazonawsPersonalizeAmazonpersonalizeState {
     pub campaigns: BTreeMap<String, pipeline::CampaignRecord>,
     /// Filters, keyed by `filterArn`.
     pub filters: BTreeMap<String, pipeline::FilterRecord>,
+    /// Recommenders, keyed by `recommenderArn`.
+    pub recommenders: BTreeMap<String, recommenders::RecommenderRecord>,
+    /// Metric attributions, keyed by `metricAttributionArn`.
+    pub metric_attributions: BTreeMap<String, metric_attribution::MetricAttributionRecord>,
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -246,6 +254,10 @@ pub const MAX_CAMPAIGNS: usize = 500;
 /// The same bound for filters. See [`MAX_SCHEMAS`].
 pub const MAX_FILTERS: usize = 1_000;
 
+/// The same bound for recommenders, which keep a copy of the catalog they were fitted to
+/// in the inference registry exactly as a campaign does. See [`MAX_CAMPAIGNS`].
+pub const MAX_RECOMMENDERS: usize = 500;
+
 // ---------------------------------------------------------------------------
 // Request-derived values
 // ---------------------------------------------------------------------------
@@ -326,6 +338,8 @@ pub enum MissingResource {
     Campaign,
     Filter,
     EventTracker,
+    Recommender,
+    MetricAttribution,
 }
 
 /// What a lookup that READS or merely REFERENCES a resource answers for `arn`, in the
@@ -343,6 +357,7 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
         MissingResource::Solution => kind_not_found_message("solution", arn),
         MissingResource::DatasetImportJob => kind_not_found_message("dataset import job", arn),
         MissingResource::Filter => kind_not_found_message("filter", arn),
+        MissingResource::MetricAttribution => kind_not_found_message("metric attribution", arn),
         // Every other kind this service addresses by ARN reads the same sentence: the
         // ARN the caller named is its one variable part. A solution VERSION is among
         // them — Amazon Personalize words a version lookup Arn-generically even though
@@ -350,6 +365,7 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
         MissingResource::SolutionVersion
         | MissingResource::DatasetExportJob
         | MissingResource::Campaign
+        | MissingResource::Recommender
         | MissingResource::EventTracker => arn_generic_not_found_message(arn),
     }
 }
@@ -452,6 +468,25 @@ pub const GROUP_RECORDS_REQUIRED_MESSAGE: &str = "Dataset group must contain an 
 /// naming neither the group nor its datasets.
 pub const DATASET_GROUP_IN_USE_MESSAGE: &str =
     "The provided dataset-group is being referenced by one or more datasets";
+
+/// What this service answers a request that needs an IAM service role and names none: the
+/// whole sentence is the class's fixed text, naming neither the operation, the member nor
+/// anything of the request.
+///
+/// One sentence serves every such request, whether the role is the one a job reads its data
+/// under ("you must specify an IAM service role that has permission to read from the data
+/// source" — `smithy_query(query="doc", shape="CreateDatasetImportJob")`) or the one that
+/// has to accompany a KMS key ("If you specify a KMS key, you must also include an Identity
+/// and Access Management (IAM) role that has permission to access the key" —
+/// `smithy_query(query="doc", shape="CreateDatasetGroup")`).
+pub const MISSING_ROLE_ARN_MESSAGE: &str = "Please provide a valid Role ARN";
+
+/// What this service answers a request that names an IAM role without the KMS key the role
+/// is only valid alongside ("Supplying an IAM role is only valid when also specifying a KMS
+/// key" — `smithy_query(query="doc", shape="CreateDatasetGroupRequest", member="roleArn")`):
+/// the other direction of the same pairing, and fixed text in the same way.
+pub const MISSING_KMS_KEY_ARN_MESSAGE: &str =
+    "Provide a non-empty value for kms key arn for the provided role.";
 
 /// What a solution delete that a campaign still deploys a version of answers — fixed in the
 /// same way, naming neither the solution nor the campaigns deploying it, however many

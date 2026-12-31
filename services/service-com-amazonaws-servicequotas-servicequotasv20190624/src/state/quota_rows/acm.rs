@@ -284,6 +284,13 @@ const ACME_DOMAIN_VALIDATIONS_PER_ENDPOINT: f64 = 1500.0;
 /// (`L-8E212782`) beside the sentence and the five-minute window of the same row.
 const ACME_ENDPOINTS_PER_ACCOUNT: f64 = 50.0;
 
+/// The external account bindings ACM publishes the count of ONE ACME ENDPOINT's binding plane
+/// at.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states this figure for that plane
+/// (`L-E9B74925`) beside its five-minute window, its adjustability and its own sentence.
+const ACME_EXTERNAL_ACCOUNT_BINDINGS_PER_ENDPOINT: f64 = 1000.0;
+
 /// The ACME ENDPOINT one of this service's per-endpoint planes is counted for, as the
 /// `ResourceId` dimension of that plane's `AWS/Usage` series names it: the endpoint resource
 /// with the endpoint's own id in it.
@@ -519,6 +526,25 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         // catalog states member for member — the rate that sub-class is published at.
         acm_api_request_rate("CreateAcmeExternalAccountBinding", ACME_WRITE_REQUEST_RATE)
             .code("L-E8DE0414"),
+        // The EXTERNAL ACCOUNT BINDINGS of one ACME endpoint, the second counted plane of that
+        // endpoint: published under the code the evidence behind this catalog states the plane,
+        // the countable `None` unit, the five-minute window, the adjustability, its own limit
+        // and its own SENTENCE of. That sentence names the plane with the abbreviation this
+        // service publishes beside it, so the row carries it rather than the counted-plane form
+        // its name alone would word. The series its count is published under is the one member
+        // of the row that evidence does not state: it is this service's own series name for the
+        // plane — the row's name with its words joined, the form its domain-validation plane's
+        // series takes (`AcmeDomainValidationsPerAcmeEndpoint` for the domain validations per
+        // ACME endpoint) — and is replaced the moment the series published for this plane can be
+        // sourced.
+        acme_endpoint_plane_count(
+            "L-E9B74925",
+            "External account bindings per ACME endpoint",
+            "ExternalAccountBindingsPerAcmeEndpoint",
+            ACME_ENDPOINT_RESOURCE_ID,
+            ACME_EXTERNAL_ACCOUNT_BINDINGS_PER_ENDPOINT,
+        )
+        .describe("The maximum number of external account bindings (EABs) per ACME endpoint."),
         // The LISTING of an ACME endpoint's external account bindings, the row of the
         // sub-class whose window, call count, sentence and adjustability the evidence
         // behind this catalog states member for member.

@@ -4,52 +4,58 @@
 //! one sees them.
 //!
 //! RULE under test: a transition this service owes the clock is an OBSERVABLE phase
-//! of the resource. The call that starts it answers the transient value, the
-//! instant the service stores for its completion is far enough ahead that a client
-//! which goes on working — reads the resource, issues the calls that phase refuses,
-//! reads it again to check the refusals changed nothing — still finds the resource
-//! in that phase, and only the CLOCK reaching the stored instant materialises the
-//! terminal value. A phase no caller can observe is a state machine with no
+//! of the resource. The call that starts it answers the transient value, the record
+//! carries that value until the instant the service STORED for the transition falls
+//! due, every reader reports it from the record while it stands and the calls that
+//! phase refuses are refused, and only the CLOCK reaching that instant materialises
+//! the terminal value. A phase no caller can observe is a state machine with no
 //! intermediate state, and every precondition that exists BECAUSE the resource is
 //! still settling becomes unreachable.
+//!
+//! A client that has to read the phase across a whole SEQUENCE of its own calls
+//! moves the stored instant ahead, which is the one thing that keeps the phase
+//! observable however fast the host runs — and the span itself outlasts the round
+//! trip of the client's next call, so a client that simply calls again reads the
+//! phase too (`bring_up_spans_settle_on_the_next_read`).
 //!
 //! The rows span what the rule generalises over — WHICH transition is in flight —
 //! a cluster's activation, the change an accepted cluster update applies, a topic's
 //! activation, a topic's removal — and, for the cluster phases, which operation
 //! starts the phase and which operations it refuses.
 //!
-//! Nothing here sleeps for a span and nothing asserts on elapsed time: the lower
-//! bound is read off the instant the service STORED, and every wait is a poll for
-//! the condition with a deadline far above any span this service owes.
+//! Nothing here sleeps for a span and nothing asserts on elapsed time: each phase is
+//! held open by the instant the service STORED, and every wait is a poll for the
+//! condition with a deadline far above any span this service owes.
 
-use std::time::SystemTime;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::kafka_harness::{
-    owed_due, pct, poll_until_active, ClusterRequest, Emulator, Owed, Reply, CLIENT_CALL_SEQUENCE,
+    assert_owed_past_the_clients_next_call, hold_until, pct, poll_until_active, ClusterRequest,
+    Emulator, Owed, Reply, HELD_WINDOW,
 };
 
-/// RULE: every clock-owed transition of a bring-up is stored far enough ahead of
-/// the call that started it to be observed by the client that made that call.
+/// RULE: every clock-owed transition of a bring-up stores the instant it comes due
+/// AHEAD of the call that started it, and far enough ahead that the next call that
+/// call's client makes still reads the transient value.
 ///
 /// Read off the STORED instant (the harness's own [`owed_due`], the read
 /// counterpart of its hold helper), so the row says nothing about how fast the host
-/// runs: `started` is taken before the call, and the instant the service wrote is at
-/// least a client's call sequence past it.
+/// runs: the bound is a floor two orders of magnitude under the span this service
+/// owes.
 #[tokio::test]
-async fn every_clock_owed_instant_is_stored_past_a_clients_next_calls() {
+async fn every_clock_owed_instant_outlasts_the_clients_next_call() {
     let emulator = Emulator::new();
 
     // ROW 1 — a cluster's activation, owed from the create that minted it.
-    let started = SystemTime::now();
     let cluster = emulator
         .create_ok(&ClusterRequest::named("owed-instants"))
         .await;
-    assert_owed_past_a_call_sequence(
+    assert_owed_past_the_clients_next_call(
+        &emulator,
+        Owed::ClusterActivation(&cluster),
         "a cluster's activation",
-        owed_due(&emulator, Owed::ClusterActivation(&cluster)),
-        started,
     );
 
     // ROW 2 — the change an accepted cluster UPDATE applies, owed from the update
@@ -63,7 +69,6 @@ async fn every_clock_owed_instant_is_stored_past_a_clients_next_calls() {
         .as_str()
         .expect("an ACTIVE cluster reports a currentVersion")
         .to_string();
-    let started = SystemTime::now();
     let updated = emulator
         .call(
             "PUT",
@@ -76,15 +81,14 @@ async fn every_clock_owed_instant_is_stored_past_a_clients_next_calls() {
         "case {:?}: expected UpdateMonitoring to be accepted, got {} {}",
         "a cluster update", updated.status, updated.body
     );
-    assert_owed_past_a_call_sequence(
+    assert_owed_past_the_clients_next_call(
+        &emulator,
+        Owed::ClusterUpdate(&cluster),
         "a cluster update",
-        owed_due(&emulator, Owed::ClusterUpdate(&cluster)),
-        started,
     );
 
     // ROW 3 — a topic's activation, owed from the create that filed it.
     poll_until_active(&emulator, &cluster, "owed-instants").await;
-    let started = SystemTime::now();
     let created = emulator
         .call(
             "POST",
@@ -101,14 +105,13 @@ async fn every_clock_owed_instant_is_stored_past_a_clients_next_calls() {
         "case {:?}: expected CreateTopic to be accepted, got {} {}",
         "a topic's activation", created.status, created.body
     );
-    assert_owed_past_a_call_sequence(
+    assert_owed_past_the_clients_next_call(
+        &emulator,
+        Owed::TopicActivation(&cluster, "orders"),
         "a topic's activation",
-        owed_due(&emulator, Owed::TopicActivation(&cluster, "orders")),
-        started,
     );
 
     // ROW 4 — a topic's removal, owed from the delete that accepted it.
-    let started = SystemTime::now();
     let deleted = emulator
         .call(
             "DELETE",
@@ -121,10 +124,10 @@ async fn every_clock_owed_instant_is_stored_past_a_clients_next_calls() {
         "case {:?}: expected DeleteTopic to be accepted, got {} {}",
         "a topic's removal", deleted.status, deleted.body
     );
-    assert_owed_past_a_call_sequence(
+    assert_owed_past_the_clients_next_call(
+        &emulator,
+        Owed::TopicRemoval(&cluster, "orders"),
         "a topic's removal",
-        owed_due(&emulator, Owed::TopicRemoval(&cluster, "orders")),
-        started,
     );
 }
 
@@ -136,11 +139,10 @@ async fn every_clock_owed_instant_is_stored_past_a_clients_next_calls() {
 /// The rows are the operations the phase refuses, each with the sentence Amazon MSK
 /// answers it with.
 ///
-/// This suite deliberately does NOT pin the due instant with the harness's hold
-/// helper, the way the other `CREATING` suites do: that the phase lasts long enough
-/// for a client to make this whole sequence of calls inside it IS the rule under
-/// test, and the span it has to outlast is pinned independently by
-/// [`every_clock_owed_instant_is_stored_past_a_clients_next_calls`] above.
+/// The phase is held open by the instant the service STORED for it (the harness's
+/// hold helper), so every call below is made inside it however fast the host runs,
+/// and the transition is then made due so the next read ends the phase — the span
+/// itself is pinned by `bring_up_spans_settle_on_the_next_read`.
 #[tokio::test]
 async fn a_creating_cluster_is_observable_until_it_settles() {
     let case = "a freshly created provisioned cluster";
@@ -148,6 +150,7 @@ async fn a_creating_cluster_is_observable_until_it_settles() {
     let arn = emulator
         .create_ok(&ClusterRequest::named("creating-phase"))
         .await;
+    hold_until(&emulator, Owed::ClusterActivation(&arn), HELD_WINDOW);
 
     // The create's own answer, and the two readers, all report the phase.
     let described = emulator.describe(&arn).await;
@@ -252,6 +255,7 @@ async fn a_creating_cluster_is_observable_until_it_settles() {
     );
 
     // Once the cluster has settled, the same calls are served: the phase ENDS.
+    hold_until(&emulator, Owed::ClusterActivation(&arn), Duration::ZERO);
     poll_until_active(&emulator, &arn, case).await;
     let brokers = emulator.bootstrap_brokers(&arn).await;
     assert_eq!(
@@ -334,6 +338,10 @@ async fn an_accepted_update_is_observable_until_its_operation_lands() {
             })
             .to_string();
 
+        // The phase the accepted update filed is held open by the instant the
+        // service stored for it, so every call below is made inside it.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), HELD_WINDOW);
+
         // The phase, read the way the client that made the call reads it.
         let rolling = emulator.describe(&arn).await;
         assert_eq!(
@@ -413,6 +421,7 @@ async fn an_accepted_update_is_observable_until_its_operation_lands() {
 
         // And the CLOCK ends the phase, with nothing but the stored instant
         // deciding when: the change lands and the operation reports it finished.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), Duration::ZERO);
         poll_until_active(&emulator, &arn, case).await;
         let after = emulator.describe(&arn).await;
         assert_eq!(
@@ -520,19 +529,5 @@ async fn describe_operation(emulator: &Emulator, operation_arn: &str) -> Reply {
     emulator
         .call("GET", &format!("/v1/operations/{}", pct(operation_arn)), None)
         .await
-}
-
-/// Assert the instant the service stored for a transition is at least a client's
-/// call sequence past `started`, the instant taken before the call that started it.
-fn assert_owed_past_a_call_sequence(case: &str, due: SystemTime, started: SystemTime) {
-    let ahead = due
-        .duration_since(started)
-        .unwrap_or_else(|_| panic!("case {case:?}: the owed instant {due:?} is already past"));
-    assert!(
-        ahead >= CLIENT_CALL_SEQUENCE,
-        "case {case:?}: expected the owed instant at least {CLIENT_CALL_SEQUENCE:?} past the \
-         call that started the transition, so the client that made it can observe the phase, \
-         got {ahead:?}"
-    );
 }
 

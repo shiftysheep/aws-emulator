@@ -524,6 +524,22 @@ pub async fn registry_connect_and_get(
     token: &str,
     accept: Option<&str>,
 ) -> (u16, String) {
+    registry_connect_and_send(engine, case, authority, "GET", path, token, accept).await
+}
+
+/// The same connection as [`registry_connect_and_get`], carrying `method` rather than a `GET` —
+/// for a suite about a request of the registry plane that is not a read (the `DELETE` that
+/// removes a manifest), spoken on a connection opened to the published authority exactly as a
+/// container client opens one.
+pub async fn registry_connect_and_send(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    authority: &str,
+    method: &str,
+    path: &str,
+    token: &str,
+    accept: Option<&str>,
+) -> (u16, String) {
     use ::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let host = service_common::data_plane_addressing::host_only(authority);
@@ -547,7 +563,7 @@ pub async fn registry_connect_and_get(
         .map(|media_type| format!("Accept: {media_type}\r\n"))
         .unwrap_or_default();
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Basic {token}\r\n\
+        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Basic {token}\r\n\
          {offered}Connection: close\r\n\r\n"
     );
     stream

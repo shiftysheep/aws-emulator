@@ -26,8 +26,7 @@
 //!   which is what the AWS SDK model publishes for this service) reaches the same
 //!   generated operation as one using the bare service shape name. See the method.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. EDITED HERE: see `validation`.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -42,12 +41,15 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-/// How this service words a value one of its enumerated types does not admit, which is the one
-/// clause of a boundary refusal it states other than the framework.
+/// How this service words a request the framework refused before any handler ran.
 pub(crate) mod validation;
 
+/// Every operation served so that a constraint clause quotes the value the request carried,
+/// which the wording seam above cannot restore.
+mod submitted_values;
+
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -58,6 +60,10 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same operations, each served behind the wrapper that restores the value a
+    /// constraint clause quotes ([`submitted_values`]). Keyed by the routing key the
+    /// generated table is keyed by, so a request reaches the operation that table would.
+    submitted_values: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -65,8 +71,10 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        let submitted_values = submitted_values::operations(&engine);
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            submitted_values,
         }
     }
 
@@ -157,17 +165,25 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // names: every operation of this crate was unreachable without it, `ListHosts`
         // included.)
         let operation = service_common::rpc_target::requested_operation(req, self.shape_id())?;
-        self.entry.routing_table().get(operation)
+        // The operation is served behind the wrapper that restores the value a constraint
+        // clause quotes ([`submitted_values`]), because this seam is handed the violations
+        // alone — see that module. The wrapper serves the generated operation for every
+        // request it does not refuse, so this changes nothing a handler answers; an operation
+        // the wrapper does not hold falls back to the generated table rather than to nothing.
+        self.submitted_values
+            .get(operation)
+            .or_else(|| self.entry.routing_table().get(operation))
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. All this service rewords is the requirement a value outside an
-        // enumerated type's value set is refused with, which it states as its own recorded
-        // refusals state it; every other clause, and the envelope the clauses sit in, stay the
-        // framework's ([`validation::refused`], the one formatter every operation's boundary
-        // refusal reaches, so no operation can word this its own way).
+        // service reword it. Three things are this service's — the expression a connection-ARN
+        // member advertises, the sentence an unusable pagination cursor is refused with, and
+        // the order an enumerated type's values are restated in; every other clause, and the
+        // envelope the clauses sit in, stay the framework's ([`validation::refused`], the one
+        // formatter every operation's boundary refusal reaches, so no operation can word this
+        // its own way).
         validation::refused(refusal)
     }
 
@@ -197,5 +213,65 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The one thing about the wiring above that no wire test can see: that the
+    //! hand-maintained list in [`submitted_values`] is the WHOLE surface.
+
+    use super::*;
+
+    /// This service's Smithy model, as it ships beside this crate. Read at test time rather
+    /// than embedded: it is megabytes of JSON no non-test build needs.
+    const MODEL_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-codestarconnections-codestar-connections-20191201.json"
+    );
+
+    /// RULE over the whole surface: every operation the MODEL declares is served behind the
+    /// quoted-refusals wrapper ([`submitted_values`]), under the same key the generated
+    /// routing table is keyed by.
+    ///
+    /// The names come from the model rather than from a second hand-written list, so an
+    /// operation added to the model and not to that one fails here — instead of silently
+    /// falling back to the generated table, where its refusals would quote the framework's
+    /// elision of a value — and a key spelled differently from the generated table's fails
+    /// here rather than silently never being reached by `override_operation`.
+    #[test]
+    fn every_modelled_operation_is_served_with_its_submitted_values() {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let operations: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "operation")
+            .filter_map(|(id, _)| id.rsplit('#').next())
+            .collect();
+        assert!(
+            operations.len() > 10,
+            "case the model's surface: expected this service's operations, got {operations:?}"
+        );
+
+        let service = EmulatedService::new(Arc::new(::engine::InMemoryEngine::new()));
+        for operation in operations {
+            assert!(
+                service.entry.routing_table().get(operation).is_some(),
+                "case {operation}: the generated table keys an operation by its shape name; \
+                 this one resolved to nothing, so the wrapper's key spelling is wrong"
+            );
+            assert!(
+                service.submitted_values.get(operation).is_some(),
+                "case {operation}: every modelled operation is served behind the \
+                 quoted-refusals wrapper; this one is missing from the list in \
+                 `submitted_values`, so a constraint refusal of it would quote the \
+                 framework's elision of a value instead of the value the caller submitted"
+            );
+        }
     }
 }

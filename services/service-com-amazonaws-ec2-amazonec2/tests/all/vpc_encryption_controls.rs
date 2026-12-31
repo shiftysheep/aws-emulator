@@ -29,7 +29,10 @@
 //!    configuration of the VPC it creates — in force, the configuration being provisioned with
 //!    the VPC itself — reports it on the VPC, refuses the values EC2 refuses without creating
 //!    anything at all, answers a `DryRun` the verdict before the rule about what the
-//!    configuration would DO, and retires the configuration with the VPC it belongs to.
+//!    configuration would DO, and retires the configuration with the VPC it belongs to;
+//! 7. only what is EXCLUDED is reported: a resource type inside enforcement carries no
+//!    `VpcEncryptionControlExclusions` member, and a configuration that excludes nothing carries
+//!    no `ResourceExclusions` member at all.
 //!
 //! Each table row is a distinct input along what its rule generalises over — which VPC, how
 //! many tags, which mode (every member of the modelled catalog), which and how many resource
@@ -308,9 +311,9 @@ fn assert_modelled(case: &str, control: &Reported) {
     for (_, member) in EXCLUDABLE {
         let state = control.exclusion(member);
         assert!(
-            state.is_some_and(|state| EXCLUSION_STATES.contains(&state)),
-            "case {case:?}: expected {member} to report a state of the modelled catalog, \
-             got {control:?}"
+            state.is_none_or(|state| EXCLUSION_STATES.contains(&state) && state != "disabled"),
+            "case {case:?}: expected {member} either absent or reporting a state of the \
+             modelled catalog other than disabled, got {control:?}"
         );
     }
 }
@@ -368,9 +371,9 @@ async fn a_create_records_the_vpc_and_its_tags_and_round_trips_through_describe(
         for (_, member) in EXCLUDABLE {
             assert_eq!(
                 created.exclusion(member),
-                Some("disabled"),
-                "case {case:?}: expected {member} inside enforcement on a fresh \
-                 configuration, got {created:?}"
+                None,
+                "case {case:?}: expected {member} inside enforcement, and so reported by no \
+                 exclusion member at all, on a fresh configuration, got {created:?}"
             );
         }
         let expected_tags: Vec<(String, String)> = tags
@@ -493,22 +496,15 @@ impl Request {
     }
 
     /// The exclusion state this request leaves `member` in once every move it started has
-    /// settled.
-    fn settled_exclusion(&self, member: &str) -> &'static str {
-        if self.enabled.contains(&member) {
-            "enabled"
-        } else {
-            "disabled"
-        }
+    /// settled, and `None` for a resource type it leaves inside enforcement — which the report
+    /// carries no member for at all.
+    fn settled_exclusion(&self, member: &str) -> Option<&'static str> {
+        self.enabled.contains(&member).then_some("enabled")
     }
 
     /// The exclusion state this request leaves `member` in the instant it is answered.
-    fn transitional_exclusion(&self, member: &str) -> &'static str {
-        if self.enabled.contains(&member) {
-            "enabling"
-        } else {
-            "disabled"
-        }
+    fn transitional_exclusion(&self, member: &str) -> Option<&'static str> {
+        self.enabled.contains(&member).then_some("enabling")
     }
 }
 
@@ -623,7 +619,7 @@ async fn a_modify_records_what_it_names_and_the_clock_settles_it() {
             let expected = request.transitional_exclusion(asked_as);
             assert_eq!(
                 answered.exclusion(member),
-                Some(expected),
+                expected,
                 "case {case:?}: expected {member} {expected:?} the instant the modify was \
                  answered, got {answered:?}"
             );
@@ -652,7 +648,7 @@ async fn a_modify_records_what_it_names_and_the_clock_settles_it() {
             let expected = request.settled_exclusion(asked_as);
             assert_eq!(
                 settled.exclusion(member),
-                Some(expected),
+                expected,
                 "case {case:?}: expected {member} {expected:?} once every move is up, \
                  got {settled:?}"
             );
@@ -730,8 +726,9 @@ async fn an_exclusion_taken_back_goes_through_disabling() {
         past_the_transition().await;
         assert_eq!(
             describe_one(case, &router, &created.id).await.exclusion(member),
-            Some("disabled"),
-            "case {case:?}: expected the exclusion back inside enforcement"
+            None,
+            "case {case:?}: expected the exclusion back inside enforcement, and so reported by \
+             no member at all"
         );
     }
 }
@@ -801,7 +798,7 @@ async fn an_exclusion_cannot_be_enabled_while_the_mode_only_monitors() {
             let unchanged = describe_one(case, &router, &created.id).await;
             assert_eq!(
                 (unchanged.exclusion(member), unchanged.mode.as_str()),
-                (Some("disabled"), MODE_MONITOR),
+                (None, MODE_MONITOR),
                 "case {case:?} ({row}): a refused modify must change nothing, got {unchanged:?}"
             );
         }
@@ -826,8 +823,9 @@ async fn an_exclusion_cannot_be_enabled_while_the_mode_only_monitors() {
     .await;
     assert_eq!(
         only(case, &body).exclusion(EXCLUDABLE[0].1),
-        Some("disabled"),
-        "case {case:?}: expected the exclusion to stay inside enforcement, got {body}"
+        None,
+        "case {case:?}: expected the exclusion to stay inside enforcement, and so to be \
+         reported by no member at all, got {body}"
     );
 }
 
@@ -881,7 +879,7 @@ async fn an_exclusion_state_outside_the_catalog_is_refused_in_ec2s_own_words() {
             let unchanged = describe_one(case, &router, &created.id).await;
             assert_eq!(
                 unchanged.exclusion(member),
-                Some("disabled"),
+                None,
                 "case {case:?}: a refused modify must change nothing, got {unchanged:?}"
             );
         }
@@ -1060,8 +1058,7 @@ async fn a_bad_request_is_refused_with_ec2s_own_code_and_records_nothing() {
                 param("TagSpecification.1.Tag.1.Value", "wrong"),
             ],
             "InvalidParameterValue",
-            "'vpc' is not a valid resource type for tagging on CreateVpcEncryptionControl"
-                .to_string(),
+            "'vpc' is not a valid taggable resource type for this operation.".to_string(),
         ),
         (
             "a configuration id that is not one",
@@ -1587,15 +1584,13 @@ async fn a_vpc_created_with_a_configuration_records_it_in_force_and_round_trips(
              got {created:?}"
         );
         for (asked_as, member) in EXCLUDABLE {
-            let expected = if enabled.contains(&asked_as) {
-                "enabled"
-            } else {
-                "disabled"
-            };
+            // A resource type the configuration excludes carries its own member; one left
+            // inside enforcement carries none at all.
+            let expected = enabled.contains(&asked_as).then_some("enabled");
             assert_eq!(
                 created.exclusion(member),
-                Some(expected),
-                "case {case:?}: expected {member} to be {expected}, got {created:?}"
+                expected,
+                "case {case:?}: expected {member} to be {expected:?}, got {created:?}"
             );
         }
 
@@ -1613,6 +1608,105 @@ async fn a_vpc_created_with_a_configuration_records_it_in_force_and_round_trips(
             only(case, &vpcs),
             created,
             "case {case:?}: expected DescribeVpcs to report the same configuration, got {vpcs}"
+        );
+    }
+}
+
+/// RULE 7: an exclusion is what has been taken OUT of what encryption in transit is enforced
+/// for, so the report carries only what has been taken out: a resource type the configuration
+/// excludes carries its own `VpcEncryptionControlExclusions` member, a resource type inside
+/// enforcement carries none, and a configuration that excludes nothing carries no
+/// `ResourceExclusions` member at all — which is what tells a caller testing for that member
+/// whether any exclusion is configured.
+///
+/// The rows differ along what the rule generalises over: which mode the configuration opens in,
+/// and how many resource types it excludes — none, none but with exclusions explicitly asked
+/// OFF, one, several, and every one of them.
+#[tokio::test]
+async fn only_the_resource_types_taken_out_of_enforcement_are_reported() {
+    // (case, CIDR, mode, the members asked to be excluded, the members asked NOT to be)
+    let cases: [ConfiguredVpcCase; 5] = [
+        ("monitor, nothing asked at all", "10.70.0.0/16", MODE_MONITOR, &[], &[]),
+        (
+            // The recorded instance: a monitor-mode configuration asked to exclude nothing.
+            "monitor, one exclusion asked off",
+            "10.71.0.0/16",
+            MODE_MONITOR,
+            &[],
+            &["ApiGatewayV2Exclusion"],
+        ),
+        (
+            "enforce, every exclusion asked off",
+            "10.72.0.0/16",
+            "enforce",
+            &[],
+            &[
+                "InternetGatewayExclusion",
+                "EgressOnlyInternetGatewayExclusion",
+                "NatGatewayExclusion",
+                "VirtualPrivateGatewayExclusion",
+                "VpcPeeringExclusion",
+                "LambdaExclusion",
+                "VpcLatticeExclusion",
+                "ElasticFileSystemExclusion",
+                "GlobalAcceleratorExclusion",
+                "ApiGatewayV2Exclusion",
+            ],
+        ),
+        (
+            "enforce, one resource type excluded",
+            "10.73.0.0/16",
+            "enforce",
+            &["VpcLatticeExclusion"],
+            &["NatGatewayExclusion"],
+        ),
+        (
+            "enforce, three resource types excluded",
+            "10.74.0.0/16",
+            "enforce",
+            &[
+                "InternetGatewayExclusion",
+                "LambdaExclusion",
+                "GlobalAcceleratorExclusion",
+            ],
+            &[],
+        ),
+    ];
+
+    for (case, cidr, mode, enabled, disabled) in cases {
+        let router = emulator();
+        let mut params = vec![param("CidrBlock", cidr)];
+        params.extend(configuration(mode, enabled, disabled));
+        let body = ok(case, &router, "CreateVpc", &params).await;
+        let created = only(case, &body);
+
+        // Exactly the resource types asked to be excluded carry a member, each `enabled`: the
+        // configuration a VPC is created with is in force the instant the create answers.
+        let expected: BTreeMap<String, String> = EXCLUDABLE
+            .iter()
+            .filter(|(asked_as, _)| enabled.contains(asked_as))
+            .map(|(_, member)| ((*member).to_string(), "enabled".to_string()))
+            .collect();
+        assert_eq!(
+            created.exclusions, expected,
+            "case {case:?}: expected exactly the excluded resource types to be reported \
+             ({expected:?}), got {created:?}"
+        );
+        // A configuration that excludes nothing carries no structure at all, rather than one
+        // holding ten members that say nothing is excluded.
+        assert_eq!(
+            body.contains("<resourceExclusions"),
+            !enabled.is_empty(),
+            "case {case:?}: expected the resourceExclusions member to be present only where \
+             something is excluded, got {body}"
+        );
+        // And the describe reports the same, so no reader of this store materialises what the
+        // create did not.
+        let described = describe_one(case, &router, &created.id).await;
+        assert_eq!(
+            described.exclusions, expected,
+            "case {case:?}: expected the describe to report the same exclusions, got \
+             {described:?}"
         );
     }
 }

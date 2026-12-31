@@ -128,15 +128,22 @@ async fn the_listing_and_the_single_read_agree_about_each_public_third_party_typ
     let listed = public_third_party_resource_types(&router).await;
     for summary in &listed {
         let name = &summary.type_name;
+        // A public extension a PUBLISHER published is addressed by that publisher: a read
+        // naming its id resolves it, which is the id the listing reported for it.
         let (status, body) = call(
             &router,
             "DescribeType",
-            &[member("Type", "RESOURCE"), member("TypeName", name)],
+            &[
+                member("Type", "RESOURCE"),
+                member("TypeName", name),
+                member("PublisherId", &summary.publisher_id),
+            ],
         )
         .await;
         assert_eq!(
             status, 200,
-            "case {name:?}: a listed type must be readable, got {status} {body}"
+            "case {name:?}: a listed type must be readable under its publisher, got {status} \
+             {body}"
         );
         assert_eq!(
             xml_text(&body, "Visibility").as_deref(),
@@ -153,6 +160,27 @@ async fn the_listing_and_the_single_read_agree_about_each_public_third_party_typ
             Some(summary.publisher_id.as_str()),
             "case {name:?}: expected the read to name the publisher the listing reported, got \
              {body}"
+        );
+        // ...and the SAME read naming no publisher resolves nothing: what a `TypeName` alone
+        // addresses is this account's own registry and the extensions Amazon Web Services
+        // publishes, neither of which holds a third party's unactivated extension.
+        let (status, body) = call(
+            &router,
+            "DescribeType",
+            &[member("Type", "RESOURCE"), member("TypeName", name)],
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {name:?}: expected a read naming no publisher to be refused, got {status} \
+             {body}"
+        );
+        assert!(
+            body.contains("TypeNotFoundException")
+                && body.contains(&format!(
+                    "The type &apos;{name}&apos; cannot be found."
+                )),
+            "case {name:?}: expected the registry's not-found refusal, got {body}"
         );
     }
 }

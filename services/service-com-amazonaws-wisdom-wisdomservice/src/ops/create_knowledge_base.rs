@@ -7,6 +7,12 @@
 //! answers with the knowledge base that token already created; a second live
 //! knowledge base under one name is the conflict `ConflictException` describes.
 //!
+//! A `sourceConfiguration` naming an Amazon AppIntegrations DataIntegration is resolved
+//! with the service that owns it before any of that is done: a reference that resolves to
+//! nothing is the modelled `ValidationException` (HTTP 400), because a knowledge base
+//! whose source does not exist describes no content at all
+//! (`crate::state::app_integrations_source`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -176,6 +182,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented("CreateKnowledgeBase"));
         };
         let region = crate::state::request_region(&ctx.parts().headers);
+
+        // A knowledge base whose source is an AppIntegrations DataIntegration is a
+        // REFERENCE to another service's resource, and that service is the one that knows
+        // whether it holds it: the reference is resolved there before anything is
+        // committed here, and one that resolves to nothing is refused rather than stored
+        // (`crate::state::app_integrations_source`). It is answered before this store is
+        // locked at all — both because it takes the other store's guard, and because a
+        // request naming a source that does not exist describes no content whatever this
+        // store holds.
+        if let Some(message) = crate::state::app_integrations_source::unresolved_source(
+            &*self.engine,
+            input.source_configuration.as_ref(),
+        ) {
+            return Err(CreateKnowledgeBaseErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         let mut state = state.lock();
 
         // The model puts no bound on the `tags` map, so the store does: AWS's

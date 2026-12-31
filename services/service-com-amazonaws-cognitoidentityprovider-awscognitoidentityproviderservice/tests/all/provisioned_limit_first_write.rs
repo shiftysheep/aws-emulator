@@ -10,13 +10,12 @@
 //! every rate from the limit's default rate — the one it reports as
 //! `FreeLimitValue`, "the rate included at no additional cost" — up to the
 //! account's Service Quotas ceiling is stored and answered as the limit's
-//! `ProvisionedLimitValue`, as long as the account has not provisioned that very
-//! rate already.
-//! On a limit no adjustment has moved the account has provisioned nothing at all,
-//! whatever rate the limit is enforced at, so the FIRST write of any rate the
-//! range holds — the default rate the read publishes as the rate in force
-//! included — is stored, and the write after it repeats the rate the account now
-//! holds and is refused `InvalidParameterException`. Above the
+//! `ProvisionedLimitValue`, as long as the account has not PROVISIONED that rate
+//! already.
+//! On a limit no adjustment has moved the account holds no rate at all, so the
+//! first write of ANY rate the range holds — the default rate itself included — is
+//! stored, and the write after it repeats the rate the account then holds and is
+//! refused `InvalidParameterException`. Above the
 //! account's ceiling the refusal is the quota
 //! one, and it stores nothing.
 //!
@@ -81,13 +80,14 @@ async fn the_first_write_of_a_rate_the_range_holds_is_stored_and_the_repeat_is_r
                  includes, got {before}"
             );
 
-            // Every rate the range holds is a rate this account may provision,
-            // because it has provisioned none of them yet: the first write of one
-            // stores it and is read back, and the repeat below asks for the rate the
-            // account then holds.
+            // Every rate the range holds is a rate this
+            // account may provision: the first write of one stores it and is read
+            // back, and the repeat below asks for the rate the account then holds
+            // as provisioned. The floor is the rate the limit is already enforced
+            // at, so storing it leaves the published limit where it was.
             assert_stored(&router, &case, category, requested).await;
 
-            // The repeat asks for the rate the account now holds, which provisions
+            // The repeat asks for the rate the limit now stands at, which provisions
             // nothing and is refused, leaving the limit where the write put it.
             assert_refused_as_no_op(
                 &router,
@@ -102,12 +102,12 @@ async fn the_first_write_of_a_rate_the_range_holds_is_stored_and_the_repeat_is_r
 }
 
 #[tokio::test]
-async fn an_account_with_no_increase_holds_only_the_rate_its_category_includes() {
+async fn an_account_with_no_increase_can_provision_only_the_rate_its_category_includes() {
     // The narrowest range there is: no increase has been granted, so the
     // account's ceiling is the limit's own default rate and that rate is the
-    // only one the range holds — the account has provisioned none of it yet, so
-    // the first write of it is stored and every write of it after that is refused
-    // as no adjustment, however often it is sent. Every
+    // only one the range holds — the account can provision that one rate, which
+    // the first write of it does, and every write of it after that provisions
+    // nothing and is refused as no adjustment, however often it is sent. Every
     // rate past the ceiling is the quota refusal, which stores nothing, so the
     // limit a later read reports is the one the account started with.
     for category in cognito_idp::state::API_CATEGORIES {
@@ -128,9 +128,9 @@ async fn an_account_with_no_increase_holds_only_the_rate_its_category_includes()
              includes, got {observed}"
         );
 
-        // The rate the read reported is the one rate this account's range holds,
-        // and the account has provisioned nothing, so writing it back provisions it
-        // and every write of it after that is refused.
+        // The rate the read reported is the one rate this account's range holds:
+        // the first write of it provisions that rate, leaving the published limit
+        // untouched, and every write of it after that provisions nothing.
         assert_stored(
             &router,
             &format!("{case} (the reported rate written back)"),
@@ -140,7 +140,7 @@ async fn an_account_with_no_increase_holds_only_the_rate_its_category_includes()
         .await;
         assert_refused_as_no_op(
             &router,
-            &format!("{case} (the provisioned rate written back again)"),
+            &format!("{case} (the reported rate written back again)"),
             category,
             observed,
             &reported,
@@ -176,11 +176,11 @@ async fn an_account_with_no_increase_holds_only_the_rate_its_category_includes()
             );
         }
 
-        // And the rate the account holds is refused however often it is
+        // And the rate the account has provisioned is refused however often it is
         // asked for again: nothing about the account moved in between.
         assert_refused_as_no_op(
             &router,
-            &format!("{case} (the reported rate written back again)"),
+            &format!("{case} (the reported rate written back once more)"),
             category,
             observed,
             &reported,

@@ -3,10 +3,11 @@
 //! @op DeleteMeeting
 //! Removes a PERSISTED meeting with every attendee recorded under it and answers 204 with
 //! an empty body, so `GetMeeting`, `ListAttendees` and `CreateAttendee` on that meeting
-//! are all 404 afterwards. IDEMPOTENT: the call states an outcome — the meeting named is
-//! gone when it returns — so a delete whose target is already absent removes nothing and
-//! answers the same modelled 204, while every READER of an absent meeting still answers
-//! the modelled `NotFoundException`.
+//! are all 404 afterwards — and with it every meeting REPLICATING its media, which has
+//! none of its own once the primary's is gone. IDEMPOTENT: the call states an outcome — the
+//! meeting named is gone when it returns — so a delete whose target is already absent
+//! removes nothing and answers the same modelled 204, while every READER of an absent
+//! meeting still answers the modelled `NotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -187,10 +188,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // directory still serves as a live, tagged resource.
         let (mut store, mut tags) =
             crate::state::lock_store_and_tag_directory(&state, &tag_directory);
-        // `forget_meeting` drops the meeting, the attendees nested in it and its
-        // `ClientRequestToken` record together, so nothing outlives the meeting it
-        // belongs to and a reused token after a delete creates a fresh meeting. It
-        // answers `None` when the id names no meeting, which is the NO-OP case below.
+        // `forget_meeting_and_replicas` drops the meeting, the attendees nested in it and
+        // its `ClientRequestToken` record together, so nothing outlives the meeting it
+        // belongs to and a reused token after a delete creates a fresh meeting. It answers
+        // the records it removed, EMPTY when the id names no meeting — the NO-OP case
+        // below.
+        //
+        // Every meeting replicating this one's media goes with it, which is why the removal
+        // is a list rather than one record: a replica's media is the primary's
+        // (`CreateMeetingRequest$PrimaryMeetingId`, "replicates the media from the primary
+        // meeting to the new meeting"), so a meeting replicating this one has no media left
+        // once this one has none, and ending the primary ends it too. WHICH records that is,
+        // and what each of them reads as afterwards, is the store's one statement of the rule
+        // (`crate::state::ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::forget_meeting_and_replicas`);
+        // this handler publishes what follows from each removed record, which is the same
+        // publication for every one of them.
         //
         // IDEMPOTENT, and deliberately not a `NotFoundException`: this operation states
         // an outcome rather than a transition — "the meeting named is gone" — so a caller
@@ -203,31 +215,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A READER is the other half of the rule and keeps its refusal: `GetMeeting`,
         // `ListAttendees` and `CreateAttendee` on an absent meeting all answer the
         // modelled `NotFoundException`, because each of those has a value to report or a
-        // record to attach and there is no meeting to take it from.
-        let removed = store.forget_meeting(&input.meeting_id);
-        // The meeting has ENDED, and with it every attendee it still held was deleted
-        // ("the operation deletes all attendees", `DeleteMeeting`; "attendees are
+        // record to attach and there is no meeting to take it from — for a replica this
+        // call ended exactly as for the meeting it named.
+        let removed = store.forget_meeting_and_replicas(&input.meeting_id);
+        // Each removed meeting has ENDED, and with it every attendee it still held was
+        // deleted ("the operation deletes all attendees", `DeleteMeeting`; "attendees are
         // automatically deleted when a Amazon Chime SDK meeting is deleted",
         // `DeleteAttendee`): each of those is one of the "meeting and attendee events" the
-        // targets of this meeting's `NotificationsConfiguration` receive, reported in the
-        // order they happened. A delete that removed nothing — the idempotent no-op below —
+        // targets of THAT meeting's `NotificationsConfiguration` receive, reported in the
+        // order they happened. A replica has its own configuration, so its own targets are
+        // told about its own end. A delete that removed nothing — the idempotent no-op below —
         // changed no lifecycle and owes no event.
         let region = crate::state::request_region(ctx.parts());
-        let notifications = removed
-            .as_ref()
-            .map(|stored| {
-                let mut events: Vec<crate::state::MeetingEvent<'_>> = stored
-                    .attendees
-                    .values()
-                    .map(crate::state::MeetingEvent::AttendeeDeleted)
-                    .collect();
-                events.push(crate::state::MeetingEvent::MeetingEnded);
-                crate::state::meeting_notifications(stored, events, &region)
-            })
-            .unwrap_or_default();
-        if let Some(arn) = removed
-            .as_ref()
-            .and_then(|stored| stored.meeting.meeting_arn.as_deref())
+        let mut notifications = Vec::new();
+        for stored in &removed {
+            let mut events: Vec<crate::state::MeetingEvent<'_>> = stored
+                .attendees
+                .values()
+                .map(crate::state::MeetingEvent::AttendeeDeleted)
+                .collect();
+            events.push(crate::state::MeetingEvent::MeetingEnded);
+            notifications.extend(crate::state::meeting_notifications(stored, events, &region));
+        }
+        for arn in removed
+            .iter()
+            .filter_map(|stored| stored.meeting.meeting_arn.as_deref())
         {
             tags.withdraw(arn, crate::state::absent_meeting_refusal(arn));
             // The withdrawal also stops the ARN being published as one this service holds, the

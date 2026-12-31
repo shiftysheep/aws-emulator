@@ -60,19 +60,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mediatailor-mediatailor
 
 // This operation's modelled failures.
 //
-// The model lists no error on `DeleteFunction` itself, so `BadRequestException`
-// — the one client error this SERVICE declares ("A request contains unexpected
-// data", HTTP 400) — is widened in with `extra_errors` to refuse the deletion of
-// a function something still references, which this operation documents:
+// The model lists no error on `DeleteFunction`, and the one client error this
+// SERVICE declares (`BadRequestException`, "A request contains unexpected data",
+// HTTP 400) is not what a function something still references is: the request is
+// well formed and the function exists, so the refusal this operation documents —
 // "MediaTailor prevents deletion of a function that is still referenced by a
-// playback configuration or by another function."
-#[smithy_macros::operation_error(
-    "com.amazonaws.mediatailor#DeleteFunction",
-    extra_errors = ["BadRequestException"]
-)]
+// playback configuration or by another function" — is a CONFLICT, answered
+// through `crate::scaffolded::Scaffolded::conflict`. So this operation has no
+// modelled failure of its own.
+#[smithy_macros::operation_error("com.amazonaws.mediatailor#DeleteFunction")]
 #[derive(Debug)]
 pub enum DeleteFunctionErrorModeled {
-    BadRequestException(BadRequestException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -142,20 +140,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // by a playback configuration or by another function. Remove all
         // references before deleting." The references are the ones the store
         // holds: a configuration's `FunctionMapping` and an executor function's
-        // `FunctionList`.
-        let references = store.references_to_function(&input.function_id);
-        if !references.is_empty() {
-            return Err(DeleteFunctionErrorModeled::BadRequestException(
-                BadRequestException {
-                    message: Some(format!(
-                        "Function {} is still referenced by {}. Remove all references before \
-                         deleting.",
-                        input.function_id,
-                        references.join(", ")
-                    )),
-                },
-            )
-            .into());
+        // `FunctionList`. The refusal is a CONFLICT — the request is well formed
+        // and the function exists, but it cannot be removed while something
+        // holds it — so it answers the conflict status a client retries on
+        // rather than the bad-request status it fails fast on.
+        if let Some(in_use) = store
+            .references_to_function(&input.function_id)
+            .in_use_message(&input.function_id)
+        {
+            return Err(crate::scaffolded::Scaffolded::conflict(in_use));
         }
 
         // The function's tags go with the function: they are keyed by its ARN,

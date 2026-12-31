@@ -239,9 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID of the transit gateway route table": a route table this account does not
         // hold is an error, not an empty page — otherwise a typo reads as "nothing is
         // referenced".
-        if !store
-            .transit_gateway_route_tables
-            .contains_key(&input.transit_gateway_route_table_id)
+        if !store.holds_transit_gateway_route_table_in_service(&input.transit_gateway_route_table_id)
         {
             return Err(state::invalid_transit_gateway_route_table_id_not_found(
                 &input.transit_gateway_route_table_id,

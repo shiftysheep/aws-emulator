@@ -168,7 +168,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // IAM first, on the custom action the request names: a principal the account's
         // policies do not allow this action for is told so without the request reaching
         // the store at all.
-        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, &input.resource)?;
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::Asked::on(&input.resource),
+        )?;
 
         // The resource-scoped authorization decision, on an ARN the boundary already found
         // well formed: an ARN the member's pattern admits that this account's custom actions

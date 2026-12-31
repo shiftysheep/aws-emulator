@@ -190,6 +190,12 @@ pub mod target_servers;
 /// makes — the same firewall its health check of that registration is admitted by.
 pub mod target_reachability;
 
+/// WHERE that connection comes FROM: the client's own address where the target group preserves
+/// it, and the load balancer node's own address in the target's subnet where it does not.
+pub mod node_source_address;
+
+pub use node_source_address::{node_address_toward, preserves_client_ip};
+
 /// The load balancer's OWN network interfaces, which live in the inventory EC2 holds.
 pub mod service_interfaces;
 
@@ -299,8 +305,9 @@ pub use health_check_http_members::{
 pub mod health_check_matcher;
 
 pub use health_check_matcher::{
-    check_health_check_matcher, health_check_grpc_codes, health_check_http_codes, matcher_admits,
-    matcher_code_message,
+    check_custom_health_check_matcher, check_health_check_matcher, health_check_grpc_codes,
+    health_check_http_codes, matcher_admits, matcher_code_message,
+    CUSTOM_MATCHER_UNSUPPORTED_MESSAGE,
 };
 
 /// Where one target group's distribution of requests across its own targets has got to:
@@ -335,8 +342,8 @@ pub use target_type_protocol::{
 pub mod protocol_ports;
 
 pub use protocol_ports::{
-    check_protocol_port, protocol_fixed_port, protocol_port_message, GENEVE_PORT,
-    GENEVE_PROTOCOL,
+    check_protocol_port, check_registered_protocol_port, protocol_fixed_port,
+    protocol_port_message, registered_protocol_port_message, GENEVE_PORT, GENEVE_PROTOCOL,
 };
 
 /// Which load balancers carry a `Scheme` at all, and the one a create gives the ones that do.
@@ -348,7 +355,8 @@ pub use load_balancer_scheme::{created_scheme, family_carries_scheme, unsupporte
 pub mod load_balancer_targets;
 
 pub use load_balancer_targets::{
-    check_load_balancer_targets, LOAD_BALANCER_TARGET_LISTENER_MESSAGE,
+    check_load_balancer_targets, registered_as_a_target, registered_as_a_target_message,
+    LOAD_BALANCER_TARGET_LISTENER_MESSAGE,
 };
 
 /// The members a load balancer's FAMILY does not carry — its `Scheme`, and the `Protocol`

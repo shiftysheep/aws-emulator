@@ -12,9 +12,8 @@
 //!   that address a group by id reach one absent-group rule, so each set reads alike;
 //! * the `documentation` of the error shape is prose ABOUT the condition and is not a source
 //!   of response text: where the two differ, what a client reads is the service's sentence and
-//!   never the documented one. Where the service's own sentence IS the documented one — the
-//!   published key-quota refusal below — the row records that, so this is a rule about where
-//!   the text comes FROM rather than a claim that the two always differ.
+//!   never the documented one — the published key-quota refusal below among them, whose
+//!   runtime sentence states the condition in words of its own.
 //!
 //! The rows span what the rule generalises over: the error CLASS (six of them, four HTTP
 //! statuses between them), the entry POINT that refuses (the create, the update, both reads
@@ -185,15 +184,11 @@ const ROWS: &[Row] = &[
         documented: "An argument is invalid.",
     },
     Row {
-        // The one class below whose runtime sentence is the documented one: the quota refusal
-        // states the published limit, which is what the model documents too.
         condition: Condition::PastKeyQuota,
         entries: &[Entry::Create, Entry::Update],
         status: 400,
         code: "TooManyPublicKeysInKeyGroup",
-        served: "The number of public keys in this key group is more than the maximum allowed. \
-                 For more information, see Quotas (formerly known as limits) in the Amazon \
-                 CloudFront Developer Guide.",
+        served: "Your request contains more public keys in the Key Group than are allowed.",
         documented: "The number of public keys in this key group is more than the maximum \
                      allowed. For more information, see Quotas (formerly known as limits) in \
                      the Amazon CloudFront Developer Guide.",

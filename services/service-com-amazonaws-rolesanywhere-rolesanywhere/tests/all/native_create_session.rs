@@ -1444,8 +1444,9 @@ async fn session_parameters_arrive_in_the_query_string_or_the_body() {
         /// parameter it signs.
         encoded: bool,
         status: u16,
-        /// The member and the constraint a refused row's `ValidationException` names.
-        refusal: Option<(&'static str, String)>,
+        /// The member, the value the request carried at it (`None` where the member carried
+        /// none) and the constraint a refused row's `ValidationException` names.
+        refusal: Option<(&'static str, Option<&'static str>, String)>,
         /// The name the vended session carries; `None` means the certificate's own serial.
         vended_as: Option<&'static str>,
         /// How long the vended session lasts.
@@ -1561,7 +1562,7 @@ async fn session_parameters_arrive_in_the_query_string_or_the_body() {
             duration: None,
             encoded: true,
             status: 400,
-            refusal: Some(("profileArn", "Member must not be null".to_string())),
+            refusal: Some(("profileArn", None, "Member must not be null".to_string())),
             vended_as: None,
             lasts: None,
         },
@@ -1574,7 +1575,7 @@ async fn session_parameters_arrive_in_the_query_string_or_the_body() {
             duration: None,
             encoded: true,
             status: 400,
-            refusal: Some(("trustAnchorArn", "Member must not be null".to_string())),
+            refusal: Some(("trustAnchorArn", None, "Member must not be null".to_string())),
             vended_as: None,
             lasts: None,
         },
@@ -1587,7 +1588,7 @@ async fn session_parameters_arrive_in_the_query_string_or_the_body() {
             duration: Some((Sent::Query, "899")),
             encoded: true,
             status: 400,
-            refusal: Some(("durationSeconds", out_of_range.clone())),
+            refusal: Some(("durationSeconds", Some("899"), out_of_range.clone())),
             vended_as: None,
             lasts: None,
         },
@@ -1600,7 +1601,11 @@ async fn session_parameters_arrive_in_the_query_string_or_the_body() {
             duration: Some((Sent::Query, "nine hundred")),
             encoded: true,
             status: 400,
-            refusal: Some(("durationSeconds", "Member must be an integer".to_string())),
+            refusal: Some((
+                "durationSeconds",
+                Some("nine hundred"),
+                "Member must be an integer".to_string(),
+            )),
             vended_as: None,
             lasts: None,
         },
@@ -1668,7 +1673,7 @@ async fn session_parameters_arrive_in_the_query_string_or_the_body() {
             "case {case:?}: expected HTTP {} from POST /sessions?{query}, got {answer:?}",
             row.status
         );
-        if let Some((member, constraint)) = row.refusal.as_ref() {
+        if let Some((member, value, constraint)) = row.refusal.as_ref() {
             assert_eq!(
                 answer.error_code, "ValidationException",
                 "case {case:?}: expected ValidationException, got {answer:?}"
@@ -1678,10 +1683,16 @@ async fn session_parameters_arrive_in_the_query_string_or_the_body() {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            // A clause quotes the value the request carried at the member; a member that
+            // carried none has no value to quote.
+            let quoted = match value {
+                Some(value) => format!("Value '{value}'"),
+                None => "Value".to_string(),
+            };
             assert_eq!(
                 message,
                 format!(
-                    "1 validation error detected: Value at '{member}' failed to satisfy \
+                    "1 validation error detected: {quoted} at '{member}' failed to satisfy \
                      constraint: {constraint}"
                 ),
                 "case {case:?}: expected the refusal to name {member:?}, got {message:?}"

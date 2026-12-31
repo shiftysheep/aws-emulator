@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
-use crate::ops::types::{ObjectTypeField, Profile, ResultsSummary};
+use crate::ops::types::{ObjectTypeField, Profile, ResultsSummary, UploadJobItem};
 
 use super::{
     apply_profile_target, new_profile_id, profile_content, standard_search_key_for_target, Domain,
@@ -239,6 +239,26 @@ impl StoredUploadJob {
     /// job's state, this service included, reads.
     pub fn reported_status(&self, now: SystemTime) -> String {
         self.reported(now).status
+    }
+
+    /// This job as one entry of a `ListUploadJobs` page: "the summary information for an
+    /// individual upload job".
+    ///
+    /// Every member `UploadJobItem` carries is the one the job's own read reports at the
+    /// same instant — the listing projects the stored record, it does not recompute it —
+    /// so a job's summary and its `GetUploadJob` answer cannot disagree. The summary
+    /// carries no `ResultsSummary` member, which is the only thing the full read adds.
+    pub fn item(&self, now: SystemTime) -> UploadJobItem {
+        let reported = self.reported(now);
+        UploadJobItem {
+            job_id: Some(self.job_id.clone()),
+            display_name: Some(self.display_name.clone()),
+            status: Some(reported.status),
+            status_reason: reported.status_reason,
+            created_at: Some(super::to_date_time(self.created_at)),
+            completed_at: reported.completed_at.map(super::to_date_time),
+            data_expiry: Some(self.data_expiry),
+        }
     }
 }
 

@@ -654,8 +654,10 @@ async fn gateway_lifecycle_round_trips_through_the_store() {
     let fetched = call(&router, "GetGateway", &json!({ "GatewayArn": arn })).await;
     assert_eq!(
         (fetched.status, fetched.code.as_deref()),
-        (400, Some("ResourceNotFoundException")),
-        "case get-after-delete: expected 400 ResourceNotFoundException, got {} {:?}",
+        (400, Some("ValidationException")),
+        "case get-after-delete: a read of a gateway that is no longer stored must be refused \
+         as the request this service will not act on \
+         (`gateway_arn_refusal_depends_on_what_it_names`), got {} {:?}",
         fetched.status,
         fetched.body
     );
@@ -811,24 +813,25 @@ async fn pagination_enumerates_every_gateway_exactly_once_at_every_page_size() {
     }
 }
 
-/// Every operation the record is the SUBJECT of — the ones that resolve the ARN they were
-/// given in order to read, write or act on the record it names, the table below included —
-/// answers a well-formed ARN with no record behind it with `ResourceNotFoundException`
-/// (HTTP 400, the status this service answers its client refusals with) — not a 200 with an
-/// empty body, and not a 501.
+/// Every operation whose recordings report the resource missing — the ones that resolve the
+/// ARN they were given in order to read, write or act on the record it names and answer a
+/// missing one as missing, the table below included — answers a well-formed ARN with no record
+/// behind it with `ResourceNotFoundException` (HTTP 400, the status this service answers its
+/// client refusals with) — not a 200 with an empty body, and not a 501.
 ///
 /// That is the class this rule stands over, and NOT every member carrying one of this
-/// service's ARNs: where the ARN is one parameter of something the operation settles first,
-/// the operation's own answer stands, exactly as `crate::state`'s missing-resource arms say.
-/// Three members of this service are of that kind — `ListVirtualMachines`'s `HypervisorArn`
+/// service's ARNs: where the operation settles something else first, or its recordings refuse
+/// the request itself, the operation's own answer stands, exactly as `crate::state`'s
+/// missing-resource arms say. Five members of this service are of that kind —
+/// `ListVirtualMachines`'s `HypervisorArn`
 /// only narrows the page, so an in-scope ARN naming no record selects no machine and the
 /// listing IS an empty page; `StartVirtualMachinesMetadataSync`'s `HypervisorArn` is
 /// resolved only to ask the sync's own precondition, decided ahead of any existence lookup;
-/// and `TestHypervisorConfiguration`'s `GatewayArn` is one parameter of the configuration
-/// the caller asked this service to judge, so an ARN naming no gateway makes the whole
-/// REQUEST one it will not act on. Those three are driven, against this very rule, by the
+/// and the `GatewayArn`s of `TestHypervisorConfiguration`, `GetGateway` and
+/// `UpdateGatewaySoftwareNow` make the whole REQUEST one this service will not act on. Those
+/// are driven, against this very rule, by the
 /// sibling `record_less_arn_outside_the_subject_class`, and the division between the class
-/// and its three carve-outs is derived from the model by
+/// and its carve-outs is derived from the model by
 /// `missing_resource_refusal_has_one_constructor`.
 #[tokio::test]
 async fn an_arn_with_no_record_is_resource_not_found() {
@@ -841,7 +844,11 @@ async fn an_arn_with_no_record_is_resource_not_found() {
 
     // (case, operation, request body)
     let rows: [(&str, &str, Value); 5] = [
-        ("get", "GetGateway", json!({ "GatewayArn": missing })),
+        (
+            "read-schedule",
+            "GetBandwidthRateLimitSchedule",
+            json!({ "GatewayArn": missing }),
+        ),
         (
             "update",
             "UpdateGatewayInformation",

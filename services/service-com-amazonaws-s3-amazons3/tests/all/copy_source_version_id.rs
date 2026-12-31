@@ -9,21 +9,22 @@
 //! call is spelled a second way here.
 //!
 //! The rule under test, asserted over a SET of source buckets rather than one recorded request:
-//! a served copy ALWAYS names the version of the source object it read
+//! a served copy names the version of the source object it read
 //! (`CopyObjectOutput$CopySourceVersionId` — "version ID of the source object that was copied",
-//! bound to `x-amz-copy-source-version-id`). The id it names is the one the source bucket minted
-//! for that version — "all objects added to the bucket receive a unique version ID"
-//! (`PutBucketVersioning`) — and the literal `null` wherever it minted none: the write made while
-//! the status was `Suspended` ("all objects added to the bucket receive the version ID null",
-//! same documentation) and the object of a bucket whose versioning state has never been set,
-//! which has no version ids of its own (recorded behaviour of this operation's own answer, and
-//! the same id a PART copy names its source version by — [`super::multipart_part_copy`] pins that
-//! half).
+//! bound to `x-amz-copy-source-version-id`) by the id the SOURCE bucket addresses that version
+//! by. That is the id the bucket minted for it — "all objects added to the bucket receive a
+//! unique version ID" (`PutBucketVersioning`) — and the literal `null` wherever a bucket that
+//! CARRIES a versioning status minted none: the write made while the status was `Suspended`
+//! ("all objects added to the bucket receive the version ID null", same documentation) and the
+//! object stored before the status was ever set. A bucket whose versioning state has never been
+//! set addresses no version at all — "if the versioning state has never been set on a bucket, it
+//! has no versioning state" (same documentation) — so a copy out of one names no source version,
+//! and this optional member is absent from its answer (recorded behaviour of this operation's
+//! own answer between two such buckets, which carries neither this member nor `VersionId`).
 //!
-//! That is where this member differs from `x-amz-version-id`, which REPORTS the version the
-//! answer resolved and so names none at all for a bucket that has no version ids
-//! ([`super::null_version_reporting`] pins that rule): the member here is never absent from a
-//! served copy.
+//! It is the same reading `x-amz-version-id` follows ([`super::null_version_reporting`] pins
+//! that rule): what differs between the two members is only which bucket's addressing they read
+//! — the source's here, the destination's there.
 //!
 //! The rows differ along what the rule generalises over: the source bucket's versioning state
 //! and the ORDER the states were applied in (never set, suspended from the start, enabled,
@@ -173,9 +174,15 @@ async fn a_served_copy_always_names_the_source_version_it_read() {
     for row in source_rows() {
         let case = row.case;
         let minted = stand_up(&router, &row).await;
-        // A bucket that is not versioning-enabled mints no id, so its write reports none — and
-        // the copy then names that version by the `null` id it is addressed by.
-        let expected = minted.clone().unwrap_or_else(|| NULL_VERSION_ID.to_string());
+        // A bucket that is not versioning-enabled mints no id, so its write reports none. Such a
+        // version is still ADDRESSED by the `null` id wherever the bucket carries a versioning
+        // status; a bucket that never had one addresses no version, so the copy names none.
+        let carries_a_status = !row.before.is_empty() || !row.after.is_empty();
+        let expected: Option<String> = match (&minted, carries_a_status) {
+            (Some(version_id), _) => Some(version_id.clone()),
+            (None, true) => Some(NULL_VERSION_ID.to_string()),
+            (None, false) => None,
+        };
         if row.addressed_explicitly {
             assert!(
                 minted.is_some(),
@@ -206,24 +213,28 @@ async fn a_served_copy_always_names_the_source_version_it_read() {
         let named = copied.header(COPY_SOURCE_VERSION_ID_HEADER);
         assert_eq!(
             named.as_deref(),
-            Some(expected.as_str()),
+            expected.as_deref(),
             "case {case:?}: the copy must name the source version it read as {expected:?}, got \
              {named:?}"
         );
     }
 }
 
-/// RULE, stated as the invariant that makes the member machine-readable: the header is on EVERY
-/// served copy, whichever bucket the source is in and whichever bucket the copy writes into — so
-/// a client reading copy provenance never has to tell "no source version" from "no header".
+/// RULE, stated as the half this member must stay independent of: what it names is the SOURCE
+/// bucket's addressing of the version read, whichever bucket the copy writes into — so a client
+/// reading copy provenance is told about the object it copied and not about where it landed.
 ///
 /// The rows differ along the DESTINATION bucket's own versioning state, which decides
 /// `x-amz-version-id` and is what this member must stay independent of.
 #[tokio::test]
 async fn every_served_copy_carries_the_member_whatever_the_destination_holds() {
     let router = router();
+    // A source bucket that CARRIES a versioning status and minted no id for the version written
+    // under it: every row below must be told the `null` version it is addressed by, whatever the
+    // destination holds.
     let source_bucket = "copy-source-version-independent";
     bucket(&router, source_bucket).await;
+    set_versioning(&router, source_bucket, "Suspended").await;
     let written = put_object(&router, source_bucket, KEY, BODY, &[]).await;
     assert_eq!(
         written.status, 200,
@@ -274,5 +285,83 @@ async fn every_served_copy_carries_the_member_whatever_the_destination_holds() {
             "case {case:?}: the source version is named {NULL_VERSION_ID:?} however the \
              destination is versioned, got {named:?}"
         );
+    }
+}
+
+/// RULE, stated as the two members a copy's answer carries: each of the two version ids a copy
+/// reports is present exactly where the bucket it reads — the source for
+/// `x-amz-copy-source-version-id`, the destination for `x-amz-version-id` — addresses the
+/// version by an id at all, and absent where that bucket has no versioning state and so
+/// addresses none. A client telling a versioned copy from an unversioned one reads the member's
+/// PRESENCE, so a copy between two buckets that were never versioned must carry neither.
+///
+/// The rows differ along the two bucket states the rule generalises over, crossed: the source's
+/// versioning state and the destination's (never set, suspended, enabled).
+#[tokio::test]
+async fn each_reported_version_id_is_present_exactly_where_its_bucket_addresses_one() {
+    let router = router();
+    // (case, the statuses applied, whether the bucket then addresses its version by an id)
+    let states: [(&str, &[&str], bool); 3] = [
+        ("whose versioning was never set", &[], false),
+        ("suspended", &["Suspended"], true),
+        ("versioning-enabled", &["Enabled"], true),
+    ];
+
+    for (source_index, (source_case, source_statuses, source_addresses)) in
+        states.iter().enumerate()
+    {
+        let source_bucket = format!("copy-member-set-source-{source_index}");
+        bucket(&router, &source_bucket).await;
+        for status in *source_statuses {
+            set_versioning(&router, &source_bucket, status).await;
+        }
+        let written = put_object(&router, &source_bucket, KEY, BODY, &[]).await;
+        assert_eq!(
+            written.status, 200,
+            "case {source_case:?}: the source object must be stored first, got {} with body {:?}",
+            written.status,
+            text(&written)
+        );
+
+        for (destination_index, (destination_case, destination_statuses, destination_addresses)) in
+            states.iter().enumerate()
+        {
+            let case = format!("a source {source_case} copied into a destination {destination_case}");
+            let destination = format!("copy-member-set-target-{source_index}-{destination_index}");
+            bucket(&router, &destination).await;
+            for status in *destination_statuses {
+                set_versioning(&router, &destination, status).await;
+            }
+            let copied = copy_object(
+                &router,
+                &destination,
+                "copied.bin",
+                &format!("/{source_bucket}/{KEY}"),
+                &[],
+            )
+            .await;
+            assert_eq!(
+                copied.status, 200,
+                "case {case:?}: the copy must be served, got {} with body {:?}",
+                copied.status,
+                text(&copied)
+            );
+            for (member, header, addresses) in [
+                (
+                    "CopySourceVersionId",
+                    COPY_SOURCE_VERSION_ID_HEADER,
+                    *source_addresses,
+                ),
+                ("VersionId", VERSION_ID_HEADER, *destination_addresses),
+            ] {
+                let reported = copied.header(header);
+                assert_eq!(
+                    reported.is_some(),
+                    addresses,
+                    "case {case:?}: expected {member} to be {}, got {reported:?}",
+                    if addresses { "reported" } else { "absent" }
+                );
+            }
+        }
     }
 }

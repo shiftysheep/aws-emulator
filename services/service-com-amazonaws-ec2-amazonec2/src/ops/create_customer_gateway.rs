@@ -175,8 +175,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state::customer_gateway_bgp_asn(input.bgp_asn, input.bgp_asn_extended)?;
 
         // "The IP address for the customer gateway device's outside interface. The address
-        // must be static" (`IpAddress`), which may be of either family: "If OutsideIpAddressType
-        // is set to Ipv6, you can use an IPv6 address". `PublicIp` is that same field under its
+        // must be static" (`IpAddress`) — the address of a device reached over the public
+        // internet, which EC2 takes as an IPv4 address: a value of the other family names no
+        // outside interface a VPN connection can be brought up against, so it is refused rather
+        // than stored on a gateway nothing can use. `PublicIp` is that same field under its
         // old name — "This member has been deprecated. The Internet-routable IP address for the
         // customer gateway's outside interface" — so a request naming both with DIFFERENT
         // values names no one address and is refused rather than having one silently win.
@@ -189,11 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             (Some(address), _) | (None, Some(address)) => {
                 // The address itself is read by the one parser this crate reads an address of
-                // either family with, so "not an address" is one answer rather than two.
-                if state::ip_address_is_ipv6(address).is_none() {
+                // either family with, so a value that is no address at all and one of the
+                // other family are refused in the one sentence this crate states that class
+                // with — the sentence every member that takes an outside IPv4 address answers.
+                if state::ip_address_is_ipv6(address) != Some(false) {
                     return Err(state::invalid_parameter_value(format!(
-                        "Value ({address}) for parameter ipAddress is invalid. \
-                         Expected: an IPv4 or IPv6 address."
+                        "Invalid value '{address}' for ipAddress. It must be an IPv4 address"
                     )));
                 }
                 Some(address.to_string())

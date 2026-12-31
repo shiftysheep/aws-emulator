@@ -1123,6 +1123,17 @@ pub struct TableEntry {
     pub view_expanded_text: Option<String>,
     pub target_table: Option<TableIdentifier>,
     pub federated_table: Option<FederatedTable>,
+    /// The VIEW this entry defines, where it defines one: "a structure that contains all
+    /// the information that defines the view" (`TableInput$ViewDefinition`) — its dialect
+    /// representations, whether the engines that read it are held to that definition
+    /// (`IsProtected`) and the principal it runs as (`Definer`).
+    ///
+    /// `None` for every entry that is no such view, which is every table a client's own
+    /// `CreateTable` stores: that operation refuses a view definition rather than storing
+    /// one (see `ops/create_table.rs`). What writes one is a SQL engine of this emulator
+    /// defining a catalog view in its own session, which is the path AWS's own engines
+    /// define one through.
+    pub view_definition: Option<ViewDefinitionInput>,
     /// Client-supplied, echoed back exactly as sent.
     pub last_access_time: Option<::aws_smithy_types::DateTime>,
     /// Client-supplied, echoed back exactly as sent.
@@ -2079,6 +2090,7 @@ impl TableEntry {
             view_expanded_text: input.view_expanded_text.clone(),
             target_table: input.target_table.clone(),
             federated_table: input.federated_table.clone(),
+            view_definition: input.view_definition.clone(),
             last_access_time: input.last_access_time,
             last_analyzed_time: input.last_analyzed_time,
             create_time: now,
@@ -2313,8 +2325,10 @@ impl TableEntry {
     /// submits it in — the inverse of [`Self::from_input`], and what archiving a version
     /// keeps of the definition a write is about to replace.
     ///
-    /// `ViewDefinition` is absent because no stored table carries one: `CreateTable` and
-    /// `UpdateTable` refuse a view definition rather than storing it.
+    /// `ViewDefinition` is this entry's own ([`TableEntry::view_definition`]): an entry
+    /// that defines a catalog view carries one, and every other entry carries none,
+    /// because `CreateTable` and `UpdateTable` refuse a view definition rather than
+    /// storing it.
     pub fn to_table_input(&self) -> TableInput {
         TableInput {
             name: self.name.clone(),
@@ -2331,7 +2345,7 @@ impl TableEntry {
             parameters: self.parameters.clone(),
             target_table: self.target_table.clone(),
             federated_table: self.federated_table.clone(),
-            view_definition: None,
+            view_definition: self.view_definition.clone(),
         }
     }
 
@@ -2500,9 +2514,9 @@ impl TableEntry {
     /// to this write's instant, and `VersionId` advances to the next version, because
     /// the update produced a new version of the table.
     ///
-    /// `TableInput$ViewDefinition` is NOT carried here: this slice stores no view
-    /// representations, so an update that submits one is refused by the handler rather
-    /// than accepted and dropped.
+    /// `ViewDefinition` IS carried: an entry that defines a catalog view holds that
+    /// definition ([`TableEntry::view_definition`]), so a version archived from such an
+    /// entry keeps the definition the write replaced.
     ///
     /// The submitted `Name` is folded and written like any other member, and it is
     /// always the name this table already has: the table an update applies to is the one
@@ -2542,6 +2556,7 @@ impl TableEntry {
         self.view_expanded_text = input.view_expanded_text.clone();
         self.target_table = input.target_table.clone();
         self.federated_table = input.federated_table.clone();
+        self.view_definition = input.view_definition.clone();
         self.last_access_time = input.last_access_time;
         self.last_analyzed_time = input.last_analyzed_time;
         self.update_time = now;
@@ -2585,18 +2600,20 @@ impl TableEntry {
             catalog_id: Some(self.catalog_id.clone()),
             version_id: Some(self.version_id.clone()),
             federated_table: self.federated_table.clone(),
-            // `Table$ViewDefinition` is "all the information that defines the view": no
-            // stored table has one, because `CreateTable` REFUSES a `ViewDefinition`
-            // rather than dropping it (see `ops/create_table.rs`).
-            view_definition: None,
+            // `Table$ViewDefinition` is "all the information that defines the view": the
+            // definition the entry holds for a catalog view this emulator's own SQL engines
+            // defined ([`TableEntry::view_definition`]), and nothing for every other table —
+            // a client's `CreateTable` REFUSES a `ViewDefinition` rather than dropping it
+            // (see `ops/create_table.rs`).
+            view_definition: self.view_definition.as_ref().map(view_definition_read),
             // `IsMultiDialectView` and `IsMaterializedView` are three-state
             // `NullableBoolean` members the catalog answers DEFINITELY on every read: a
             // table is one of them exactly when the catalog holds the matching view
-            // definition for it. No stored table does (see `view_definition` above), so
-            // both are `false` — reported rather than omitted, so a client branching on
+            // definition for it — reported rather than omitted, so a client branching on
             // three states never reads "unknown" for a table whose kind the catalog
-            // knows.
-            is_multi_dialect_view: Some(false),
+            // knows. A view definition is a MULTI-DIALECT view's: a materialized view is
+            // defined by no `TableInput` this catalog stores.
+            is_multi_dialect_view: Some(self.view_definition.is_some()),
             is_materialized_view: Some(false),
             iceberg_table_metadata: None,
             status: None,
@@ -2613,6 +2630,42 @@ impl TableEntry {
             is_row_filtering_enabled: Some(rls_properties.is_some()),
             rls_properties,
         }
+    }
+}
+
+/// The view definition a read reports, from the definition the entry holds.
+///
+/// The stored shape is the one a definition is WRITTEN in (`ViewDefinitionInput`) and the
+/// reported shape the one a read answers (`ViewDefinition`); the two carry the same members
+/// apart from `ViewRepresentation$IsStale` — "dialects marked as stale are no longer valid"
+/// — which is a fact the CATALOG answers rather than one a write states: a representation the
+/// catalog holds is the definition itself, so none of them is stale.
+fn view_definition_read(stored: &ViewDefinitionInput) -> ViewDefinition {
+    ViewDefinition {
+        is_protected: stored.is_protected,
+        is_managed: stored.is_managed,
+        definer: stored.definer.clone(),
+        view_version_id: stored.view_version_id,
+        view_version_token: stored.view_version_token.clone(),
+        refresh_seconds: stored.refresh_seconds,
+        last_refresh_type: stored.last_refresh_type.clone(),
+        sub_objects: stored.sub_objects.clone(),
+        sub_object_version_ids: stored.sub_object_version_ids.clone(),
+        sub_objects_statistics: stored.sub_objects_statistics.clone(),
+        representations: stored.representations.as_ref().map(|representations| {
+            representations
+                .iter()
+                .map(|representation| ViewRepresentation {
+                    dialect: representation.dialect.clone(),
+                    dialect_version: representation.dialect_version.clone(),
+                    view_original_text: representation.view_original_text.clone(),
+                    view_expanded_text: representation.view_expanded_text.clone(),
+                    validation_connection: representation.validation_connection.clone(),
+                    is_stale: Some(false),
+                })
+                .collect()
+        }),
+        spark_pipeline_info: stored.spark_pipeline_info.clone(),
     }
 }
 

@@ -50,6 +50,12 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # version declares is what the service that deploys it reads.
 service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 
+# The service that OWNS a budget: a budget association NAMES a budget rather than holding
+# one, and whether the account holds a budget of that name is AWS Budgets' own record, read
+# out of its state in this same shared engine (no network client: the store is in-process),
+# so Service Catalog records no association to a budget that service would not resolve.
+service-com-amazonaws-budgets-awsbudgetservicegateway = { workspace = true }
+
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 

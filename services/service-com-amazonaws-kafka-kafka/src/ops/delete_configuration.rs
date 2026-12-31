@@ -23,15 +23,17 @@
 //! stops holding the configuration down once those clusters are gone.
 //!
 //! An `Arn` this endpoint's region holds no configuration for — not shaped like an MSK
-//! configuration ARN, absent, or deleted and gone — is a
-//! `BadRequestException` carrying
+//! configuration ARN, absent, or deleted and gone while the name it held is still free
+//! — is a `BadRequestException` carrying
 //! [`crate::state::CONFIGURATION_ARN_NOT_FOUND_MESSAGE`], and NOT the
 //! `NotFoundException` the other resource families answer: every operation of the
 //! configuration family, this delete included, reports an ARN of its OWN region that it
 //! cannot resolve as a bad request, through the one
 //! [`crate::state::configuration_arn_not_found`]
-//! envelope. One lookup decides it, since only an ARN the registry minted can resolve
-//! at all.
+//! envelope. Once the NAME that ARN held belongs to a NEWER configuration, though, it
+//! names a resource that was REPLACED, which is the service's missing-resource answer
+//! (`NotFoundException`, 404) through the family's one selection
+//! ([`crate::state::unresolvable_configuration_reference`]).
 //!
 //! An `Arn` of ANOTHER Region names a resource this endpoint does not serve, which the
 //! family's one reading of the region segment ([`crate::state::configuration_arn`])
@@ -209,16 +211,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut state = state.lock();
-        // One condition, one refusal: an `Arn` that resolves to no configuration
-        // of this region is a bad request, whether it is malformed, never minted,
-        // or named one whose asynchronous delete has already completed. Resolved
-        // before anything is written, through the same regional lookup the readers
-        // use, so a delete and a describe agree on which configurations this
-        // endpoint holds.
+        // One lookup, two refusals: an `Arn` that resolves to no configuration of
+        // this region is the family's unresolvable-reference bad request while
+        // the ARN is merely absent — malformed, never minted, or one whose
+        // asynchronous delete has already completed and whose name is still free
+        // — and the service's missing-resource answer once that name belongs to a
+        // NEWER configuration, so a superseded handle reads as a resource that is
+        // gone ([`crate::state::unresolvable_configuration_reference`]). Resolved
+        // before anything is written, through the same regional lookup the
+        // readers use, so a delete and a describe agree on which configurations
+        // this endpoint holds.
         let Some(configuration) = state.configuration_in(&region, &input.arn, now) else {
-            return Err(DeleteConfigurationErrorModeled::BadRequestException(
-                crate::state::configuration_arn_not_found(),
-            )
+            use crate::state::configuration_arn::ArnRegionRefusal;
+            return Err(match crate::state::unresolvable_configuration_reference(
+                state.configuration_arn_superseded(&region, &input.arn, now),
+            ) {
+                ArnRegionRefusal::NotFound(error) => {
+                    DeleteConfigurationErrorModeled::NotFoundException(error)
+                }
+                ArnRegionRefusal::BadRequest(error) => {
+                    DeleteConfigurationErrorModeled::BadRequestException(error)
+                }
+            }
             .into());
         };
 

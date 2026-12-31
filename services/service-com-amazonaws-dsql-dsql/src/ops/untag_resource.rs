@@ -190,13 +190,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A key outside the character set `TagKey`'s pattern admits names no tag this
-        // service could be holding, so a request carrying one is refused in full on
-        // the same terms the writes are refused on, with the sentence that class
+        // A key outside the constraints `TagKey` declares names no tag this service
+        // could be holding, so a request carrying one is refused in full on the same
+        // terms the writes are refused on, with the constraint report that class
         // carries — ahead of the ARN read, exactly as `TagResource` refuses it, so one
         // rule is one refusal on both operations. Checked here as well as in the
-        // boundary walk, because the walk reports it as a bare pattern violation.
-        crate::state::validate_tag_character_set(input.tag_keys.iter().map(String::as_str))?;
+        // boundary walk, which reports it for each element it reaches.
+        if let Err(invalid) = crate::state::validate_tag_key_list_constraints(
+            crate::state::TAG_KEYS_MEMBER,
+            input.tag_keys.iter().map(String::as_str),
+        ) {
+            return Err(UntagResourceErrorModeled::ValidationException(invalid).into());
+        }
 
         // The ARN is read BEFORE anything is looked up: `Arn`'s modelled pattern is
         // only `^arn:.+$`, so a value naming no Aurora DSQL resource at all reaches

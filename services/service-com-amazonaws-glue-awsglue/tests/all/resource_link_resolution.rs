@@ -445,6 +445,13 @@ async fn a_chain_of_links_is_followed_one_hop_only() {
     );
 }
 
+/// The whole `Message` a `TableInput` stating both a `TargetTable` and a `StorageDescriptor`
+/// is refused with: fixed text stating that the two cannot sit in one table, naming no value of
+/// the request. Written out here rather than read from the crate's own constant so this suite
+/// pins the wording.
+const BOTH_IN_ONE_TABLE: &str =
+    "Resource path / storage descriptor and resource link cannot exist together in a table!";
+
 /// A `TableInput` that is a resource link AND carries a definition of its own is refused: the
 /// storage of a link's rows is the target's, so an input stating both describes two objects.
 ///
@@ -494,6 +501,14 @@ async fn a_resource_link_carrying_a_storage_descriptor_is_refused() {
             error_code(&refused),
             "InvalidInputException",
             "case {case}: expected the catalog's own input refusal, got {refused}"
+        );
+        // The sentence is the catalog's one wording for this input, whichever storage
+        // descriptor the link carried: it states the rule and names no value of the request.
+        assert_eq!(
+            error_message(&refused),
+            BOTH_IN_ONE_TABLE,
+            "case {case}: expected Message {BOTH_IN_ONE_TABLE:?}, got {:?}",
+            error_message(&refused)
         );
         // Nothing was created: the name the refused create asked for is still free.
         let (read_status, read) = call(

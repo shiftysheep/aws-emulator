@@ -90,7 +90,9 @@
 //! begins, holds it in scope for [`served_request_id`] to read, and reports it on the way out
 //! through a [`StatedReport`] ([`named_request_under`] for `awsQuery`,
 //! [`with_stated_request_id_header`] for the header alone) — so the message, the envelope and
-//! the header of one answer cannot name different ids.
+//! the header of one answer cannot name different ids. [`RequestIdScopedOperation`] and
+//! [`RequestIdScopingOperation`] are that decision as the two operation wrappers above: the
+//! first serves the service's own routing table, the second an operation it already wrapped.
 //!
 //! Only the request id is this module's business: the HTTP status, the `<Type>`, the
 //! `<Code>`, the `<Message>`, the body of a success and every other header stay with the
@@ -912,6 +914,113 @@ impl<O: ErasedOperation> ErasedOperation for RequestIdReportingOperation<O> {
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         // The wrapped operation's own schemes: wrapping must not change which schemes
         // sign it.
+        self.operation.auth_schemes()
+    }
+}
+
+/// Serves the modelled operation the service's own routing table names for a request under ONE
+/// request id — decided as this layer is entered, readable by the handler through
+/// [`served_request_id`], and reported on whatever was answered.
+///
+/// The counterpart of [`RequestIdReportedOperation`] for a service whose HANDLER needs the id
+/// its answer will be reported with: that one mints the id as the answer is rendered, which is
+/// too late for a handler that writes the id into something else the call produces (a record it
+/// delivers, a sentence it builds). Nothing else about the answer changes — the request is served
+/// by exactly the operation that would have served it, and the status, the other headers and
+/// every byte of the body stay with the renderer that owns them.
+///
+/// The service-local copies of this wrapper — `service-com-amazonaws-glue-awsglue`'s and
+/// `service-com-amazonaws-lightsail-lightsail-20161128`'s `ServedTableOperation`,
+/// `service-com-amazonaws-networkflowmonitor-networkflowmonitor`'s and
+/// `service-com-amazonaws-route53-awsdnsv20130401`'s own — are to be MIGRATED onto it, each in
+/// the change that owns its service. Nothing new should state the plumbing again.
+pub struct RequestIdScopedOperation {
+    /// How the decided id is reported on the answer.
+    report: StatedReport,
+}
+
+impl RequestIdScopedOperation {
+    /// Serve every modelled operation of the service, reporting the decided id with `report`.
+    #[must_use]
+    pub fn new(report: StatedReport) -> Self {
+        Self { report }
+    }
+
+    /// Serve every modelled operation of the service, reporting the decided id in the response
+    /// header alone ([`with_stated_request_id_header`]) — the whole report for a protocol with
+    /// no envelope element for it.
+    #[must_use]
+    pub fn header() -> Self {
+        Self::new(with_stated_request_id_header)
+    }
+}
+
+impl ErasedOperation for RequestIdScopedOperation {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(answered_under_one_request_id(
+            async move {
+                match modeled_operation(svc, req) {
+                    Some(operation) => operation.run(svc, req, ctx).await,
+                    // Unreachable through a `Service::override_operation` that claims a request
+                    // only when the routing table holds its key
+                    // ([`RequestIdEnvelopeDefinition::routes`]); answered as the framework
+                    // answers an unroutable request rather than guessed at.
+                    None => svc.definition().routing_error_response(req),
+                }
+            },
+            self.report,
+        ))
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // See [`RequestIdEnvelopeOperation::auth_schemes`]: the modelled operation this
+        // wrapper delegates to is what decides, so wrapping cannot weaken its schemes.
+        None
+    }
+}
+
+/// Serves an operation a service already WRAPPED under that same ONE request id.
+///
+/// The counterpart of [`RequestIdReportingOperation`] for a service whose handler needs the id
+/// ([`RequestIdScopedOperation`] states why), and the wrapper for a service that serves some of
+/// its operations wrapped: the id is reported on the response the wrapped operation produced,
+/// whatever layer inside it answered.
+pub struct RequestIdScopingOperation<O> {
+    operation: O,
+    /// How the decided id is reported on the answer.
+    report: StatedReport,
+}
+
+impl<O: ErasedOperation> RequestIdScopingOperation<O> {
+    /// Serve `operation` under one decided id, reported in the response header alone.
+    pub fn header(operation: O) -> Self {
+        Self {
+            operation,
+            report: with_stated_request_id_header,
+        }
+    }
+}
+
+impl<O: ErasedOperation> ErasedOperation for RequestIdScopingOperation<O> {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(answered_under_one_request_id(
+            self.operation.run(svc, req, ctx),
+            self.report,
+        ))
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // The wrapped operation's own schemes: wrapping must not change which schemes sign it.
         self.operation.auth_schemes()
     }
 }

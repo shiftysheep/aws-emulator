@@ -6,9 +6,8 @@
 //! THE RULE, over the two classes this suite drives:
 //!
 //! 1. an `ExclusiveStartKey` that is no key of the schema being paged is refused with the
-//!    invalid-token lead-in over the reason clause the key schema states for a key that is not
-//!    the one it declares ("The provided starting key is invalid: The provided key element does
-//!    not match the schema"): that is the whole message however the token differs from that
+//!    fixed invalid-token sentence ALONE, with no reason clause behind it ("The provided
+//!    starting key is invalid"): that is the whole message however the token differs from that
 //!    schema — one that states NO key element
 //!    at all, an INDEX cursor SHORT of an element either schema declares, an attribute the
 //!    schema declares no key for, a spare attribute beside the key, a declared element left out,
@@ -43,14 +42,14 @@ use crate::emulator::{
 };
 
 /// AWS's whole refusal of a resume token that is no key of the schema being paged, written out
-/// here as a literal so the WORDING is what these rows are held to: the invalid-token lead-in
-/// over the key schema's own mismatch clause.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// here as a literal so the WORDING is what these rows are held to: the fixed invalid-token
+/// sentence, with no reason clause behind it.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause a `Key` MEMBER that is not the table's primary key earns, which is also the
-/// REASON half a refused resume token's message ends in: one key schema, one mismatch clause,
-/// and the ENVELOPE around it belonging to the member that carried the key.
+/// The clause a `Key` MEMBER that is not the table's primary key earns, which a refused resume
+/// token's message does NOT carry: one key schema, two members read through it, and only the
+/// `Key` member's refusal states the mismatch — the ENVELOPE around it belonging to the member
+/// that carried the key.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The sibling sentence a token that IS that key but falls outside the query's own sort-key
@@ -191,7 +190,7 @@ fn paged_request(table: &str, index: Option<&str>, operation: &str, token: &Valu
 
 /// Rule 1 over the table's OWN key schema, which has no index for any sentence to name.
 #[tokio::test]
-async fn a_cursor_that_is_no_key_of_the_table_states_the_schema_mismatch_reason() {
+async fn a_cursor_that_is_no_key_of_the_table_states_the_fixed_sentence_alone() {
     let router = paged_table().await;
 
     // Each row: HOW the token fails to be a key of this schema. Every one of them earns the
@@ -303,7 +302,7 @@ async fn a_cursor_that_is_no_key_of_the_table_states_the_schema_mismatch_reason(
 /// Rule 1 over the two SECONDARY index schemas, whose cursors carry both schemas' key
 /// attributes.
 #[tokio::test]
-async fn a_cursor_that_is_no_key_of_an_index_states_the_schema_mismatch_reason() {
+async fn a_cursor_that_is_no_key_of_an_index_states_the_fixed_sentence_alone() {
     let router = indexed_table().await;
 
     // Each row: the index being paged and a token that is no cursor of it — the table's half
@@ -360,8 +359,8 @@ async fn a_cursor_that_is_no_key_of_an_index_states_the_schema_mismatch_reason()
                 );
             }
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the mismatch clause is the reason behind the lead-in, got \
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the mismatch clause stays out of this sentence, got \
                  {stated:?}"
             );
         }

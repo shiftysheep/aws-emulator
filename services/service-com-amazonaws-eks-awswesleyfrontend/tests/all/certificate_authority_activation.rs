@@ -440,7 +440,7 @@ async fn the_retired_authority_can_be_activated_again() {
 
 #[tokio::test]
 async fn a_retry_with_the_same_idempotency_token_is_absorbed() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     /// One row: the case name, its cluster, the two calls' tokens, and whether the
     /// second call is a retry of the first.
@@ -496,6 +496,9 @@ async fn a_retry_with_the_same_idempotency_token_is_absorbed() {
             "case {case:?}: the first activation succeeds, got {first:?}"
         );
         let first_update = str_member(case, "update.id", &first.body["update"]["id"]);
+        // The promotion is HELD where the accepting call left it, so the retry below
+        // arrives while it is still running ([`crate::wire::hold_every_owed_move`]).
+        crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
 
         // A retry that arrives while the promotion is still running is absorbed:
         // idempotency does not wait for the work to finish.
@@ -523,7 +526,9 @@ async fn a_retry_with_the_same_idempotency_token_is_absorbed() {
             );
         }
 
-        settle(UPDATE_COMPLETION_DELAY).await;
+        // The clock is driven past the instant that promotion was owed its completion
+        // at, so the call below arrives once it has been made.
+        crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
 
         let after =
             activate_authority(&router, REGION, cluster, &successor_id, row.second_token).await;
@@ -613,6 +618,11 @@ async fn activation_is_refused_unless_the_cluster_and_the_authority_are_ready() 
         cluster_with_a_distributed_successor(&router, "busy", "act-busy").await;
     let (_, distributing) =
         append_and_leave_in_flight(&router, "distributing", "act-distributing").await;
+    // The append's trust distribution is HELD where the append left it: every owed move
+    // of this service falls due inside the gap before the caller's next request, so the
+    // transient distribution a row reads is driven rather than raced
+    // ([`set_distribution_status`]).
+    set_distribution_status(&engine, "act-distributing", &distributing, "IN_PROGRESS");
     let busy_update = call(
         &router,
         REGION,
@@ -703,6 +713,10 @@ async fn activation_is_refused_unless_the_cluster_and_the_authority_are_ready() 
         });
     }
 
+    // Every move the setup above started is HELD where its accepting call left it, so
+    // the rows below read the transitional records rather than racing the spans
+    // ([`crate::wire::hold_every_owed_move`]).
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
     for row in &cases {
         let case = row.case;
         let refused = activate_authority(

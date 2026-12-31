@@ -70,6 +70,20 @@ pub const SPOT_FLEET_CANCELLABLE_STATES: &[&str] = &[
 /// IDs in a single request").
 pub const MAX_SPOT_FLEET_REQUESTS_PER_CANCEL: usize = 100;
 
+/// How EC2 states that ceiling when a call names more ids than it: the limit itself, named
+/// beside the thing it bounds, as fixed text.
+///
+/// The sentence names the LIMIT rather than how many ids the request carried, because the
+/// limit is the whole of what a caller has to act on — "you can specify up to 100 IDs in a
+/// single request" (`CancelSpotFleetRequestsRequest$SpotFleetRequestIds`) — and nothing of the
+/// request reaches it, so there is nothing to echo or to bound.
+pub fn too_many_spot_fleet_request_ids_message() -> String {
+    format!(
+        "The maximum number of Spot Fleet requests that can be specified is \
+         {MAX_SPOT_FLEET_REQUESTS_PER_CANCEL}."
+    )
+}
+
 /// Whether a Spot Fleet request in `state` can be cancelled
 /// ([`SPOT_FLEET_CANCELLABLE_STATES`]).
 pub fn spot_fleet_request_state_is_cancellable(state: &str) -> bool {

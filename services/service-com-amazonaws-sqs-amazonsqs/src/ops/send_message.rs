@@ -369,6 +369,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_default()
             .into_iter()
             .collect();
+        // An attribute carrying one of the two list members its shape reserves for future use
+        // asks this operation for something it does not do at all, in either map: the refusal
+        // states that the OPERATION does not support message attribute list values, and is
+        // answered as the modelled class for that (`sqs::carries_attribute_list_values`).
+        // Read before either map's values are judged, and before the FIFO members this send
+        // would be admitted under are claimed, so a list value draws the one answer whatever
+        // else the attribute carries — a list member supplied INSTEAD of a value is not a
+        // missing value, it is a value this operation does not carry.
+        let list_valued = sqs::carries_attribute_list_values(
+            input.message_attributes.iter().flat_map(|map| map.values()),
+        ) || sqs::carries_attribute_list_values(
+            input
+                .message_system_attributes
+                .iter()
+                .flat_map(|map| map.values()),
+        );
+        if list_valued {
+            return Err(SendMessageErrorModeled::UnsupportedOperation(UnsupportedOperation {
+                message: Some(sqs::attribute_list_values_message(Self::NAME)),
+            })
+            .into());
+        }
+
         // Name-ordered, so a request with two bad system attributes is always refused for
         // the same one.
         if let Some(reason) = message_system_attributes

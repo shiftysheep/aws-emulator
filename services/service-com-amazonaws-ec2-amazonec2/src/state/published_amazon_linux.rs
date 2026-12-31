@@ -439,16 +439,43 @@ const AL2023_FAMILY: &str = "al2023";
 /// How the Amazon Linux 2023 descriptions name the distribution.
 const AL2023_DISTRIBUTION: &str = "Amazon Linux 2023";
 
-/// The Amazon Linux 2023 releases the catalog publishes, each with the kernel its names pin
-/// and the build date its version carries: `(kernel, release, CreationDate)`.
+/// The Amazon Linux 2023 releases the catalog publishes, each with the kernel its names pin,
+/// the build date its version carries and the build of that same release line it SUPERSEDED:
+/// `(kernel, version, CreationDate, superseded version, its CreationDate)`.
 ///
-/// A family publishes one release per kernel it supports, every variant of a release sharing
-/// that release's build date — so "the newest `CreationDate` of the images matching a name
-/// pattern" picks the same build on every run.
-const AL2023_RELEASES: &[(&str, &str, &str)] = &[
-    ("6.1", "2023.6.20241121.0", "2024-11-21T04:40:03.000Z"),
-    ("6.12", "2023.7.20250603.0", "2025-06-03T05:18:27.000Z"),
-    ("6.18", "2023.8.20251104.0", "2025-11-04T05:52:41.000Z"),
+/// A family publishes one release line per kernel it supports, every variant of a release
+/// sharing that release's build date — so "the newest `CreationDate` of the images matching a
+/// name pattern" picks the same build on every run.
+///
+/// Each line publishes MORE THAN ONE BUILD: Amazon republishes a release line on a rolling
+/// schedule and the earlier builds stay available (Amazon Linux 2023 User Guide, "Find an
+/// AMI", whose name form carries the build date for exactly that reason), so a client
+/// resolving the family by its published name pattern chooses between builds rather than
+/// finding only one. The superseded build is published under the same name form with its own
+/// build date, and carries no public parameter name: a family's alias resolves to its current
+/// build alone.
+const AL2023_RELEASES: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "6.1",
+        "2023.6.20241121.0",
+        "2024-11-21T04:40:03.000Z",
+        "2023.6.20241111.0",
+        "2024-11-11T04:34:19.000Z",
+    ),
+    (
+        "6.12",
+        "2023.7.20250603.0",
+        "2025-06-03T05:18:27.000Z",
+        "2023.7.20250512.0",
+        "2025-05-12T05:11:45.000Z",
+    ),
+    (
+        "6.18",
+        "2023.8.20251104.0",
+        "2025-11-04T05:52:41.000Z",
+        "2023.8.20251027.0",
+        "2025-10-27T05:46:58.000Z",
+    ),
 ];
 
 /// The family prefix the Amazon Linux 2027 preview names carry.
@@ -458,11 +485,17 @@ const AL2027_FAMILY: &str = "al2027-preview";
 const AL2027_DISTRIBUTION: &str = "Amazon Linux 2027 Preview";
 
 /// The Amazon Linux 2027 preview release the catalog publishes (see [`AL2023_RELEASES`]): the
-/// ONE build the preview is published as, because the family is published under its
+/// ONE release line the preview is published as, because the family is published under its
 /// version-independent name alone ([`KernelAliases::DefaultOnly`]), which one release can
-/// carry.
-const AL2027_RELEASES: &[(&str, &str, &str)] =
-    &[("7.2", "2027.0.20261020.0", "2026-10-20T07:05:38.000Z")];
+/// carry — with the build of it that the current one superseded, the way every release line
+/// above publishes more than one build.
+const AL2027_RELEASES: &[(&str, &str, &str, &str, &str)] = &[(
+    "7.2",
+    "2027.0.20261020.0",
+    "2026-10-20T07:05:38.000Z",
+    "2027.0.20261006.0",
+    "2026-10-06T06:58:12.000Z",
+)];
 
 /// The token the version-independent name of a kernel-named family carries where a pinned
 /// name carries its kernel version: Amazon publishes a family's current build under
@@ -482,7 +515,9 @@ enum KernelAliases {
 }
 
 /// The published builds of a family whose names pin a kernel version: every variant of
-/// every release in `releases`, in both [`PUBLISHED_ARCHITECTURES`].
+/// every release in `releases`, in both [`PUBLISHED_ARCHITECTURES`] — and for each of them
+/// both the release line's CURRENT build and the build it superseded, which stays available
+/// (see [`AL2023_RELEASES`]).
 ///
 /// WHICH names a family is published under is published data. A family Amazon publishes a
 /// per-kernel alias of carries the kernel-pinned name of its own build, with the
@@ -492,45 +527,54 @@ enum KernelAliases {
 /// such a family resolves to nothing — which is how the PREVIEW family is published (RECORDED
 /// BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixture
 /// `ssm-catalog-get-parameters-by-path`, whose read of the namespace enumerates the preview
-/// family's `kernel-default` names and no kernel-pinned one).
+/// family's `kernel-default` names and no kernel-pinned one). Only the CURRENT build of a
+/// line carries that name: a family's alias resolves to the build it currently publishes, so
+/// the superseded build of the same line carries none.
 fn kernel_named_specs(
     family: &str,
     distribution: &str,
-    releases: &[(&str, &str, &str)],
+    releases: &[(&str, &str, &str, &str, &str)],
     aliases: KernelAliases,
 ) -> Vec<ImageSpec> {
     let mut specs = Vec::new();
-    for &(kernel, release, creation_date) in releases {
-        for minimal in [false, true] {
-            for architecture in PUBLISHED_ARCHITECTURES.iter().copied() {
-                let (minimal_name, minimal_description) = minimal_tokens(minimal);
-                let name =
-                    format!("{family}-ami{minimal_name}-{release}-kernel-{kernel}-{architecture}");
-                // The kernel the published NAME of this build carries: the build's own kernel
-                // for a family published per kernel, and the version-independent token for a
-                // family published under that name alone.
-                let published_kernel = match aliases {
-                    KernelAliases::PerKernel => kernel,
-                    KernelAliases::DefaultOnly => DEFAULT_KERNEL_TOKEN,
-                };
-                specs.push(ImageSpec {
-                    description: format!(
-                        "{distribution} AMI {release} {architecture} HVM \
-                         kernel-{kernel}{minimal_description}"
-                    ),
-                    boot_mode: Some(hvm_boot_mode(architecture, true)),
-                    // These families require IMDSv2.
-                    imds_support: Some(IMDS_SUPPORT_V2.to_string()),
-                    // Amazon publishes the date an AMI is to be deprecated on. These families
-                    // are still in standard support, so every build of them carries the
-                    // instant that support ends, which is still ahead — the contrast with the
-                    // builds of a family whose support has already ended.
-                    deprecation_time: Some(super::images_and_zone_facts::supported_family_deprecation_time()),
-                    public_ssm_parameter_name: Some(alias(&format!(
-                        "{family}-ami{minimal_name}-kernel-{published_kernel}-{architecture}"
-                    ))),
-                    ..published_amazon_image(&name, architecture, creation_date)
-                });
+    for &(kernel, release, creation_date, superseded, superseded_date) in releases {
+        for (release, creation_date, current) in [
+            (release, creation_date, true),
+            (superseded, superseded_date, false),
+        ] {
+            for minimal in [false, true] {
+                for architecture in PUBLISHED_ARCHITECTURES.iter().copied() {
+                    let (minimal_name, minimal_description) = minimal_tokens(minimal);
+                    let name = format!(
+                        "{family}-ami{minimal_name}-{release}-kernel-{kernel}-{architecture}"
+                    );
+                    // The kernel the published NAME of this build carries: the build's own
+                    // kernel for a family published per kernel, and the version-independent
+                    // token for a family published under that name alone.
+                    let published_kernel = match aliases {
+                        KernelAliases::PerKernel => kernel,
+                        KernelAliases::DefaultOnly => DEFAULT_KERNEL_TOKEN,
+                    };
+                    specs.push(ImageSpec {
+                        description: format!(
+                            "{distribution} AMI {release} {architecture} HVM \
+                             kernel-{kernel}{minimal_description}"
+                        ),
+                        boot_mode: Some(hvm_boot_mode(architecture, true)),
+                        // These families require IMDSv2.
+                        imds_support: Some(IMDS_SUPPORT_V2.to_string()),
+                        // Amazon publishes the date an AMI is to be deprecated on. These
+                        // families are still in standard support, so every build of them
+                        // carries the instant that support ends, which is still ahead — the
+                        // contrast with the builds of a family whose support has already
+                        // ended.
+                        deprecation_time: Some(super::images_and_zone_facts::supported_family_deprecation_time()),
+                        public_ssm_parameter_name: current.then(|| alias(&format!(
+                            "{family}-ami{minimal_name}-kernel-{published_kernel}-{architecture}"
+                        ))),
+                        ..published_amazon_image(&name, architecture, creation_date)
+                    });
+                }
             }
         }
     }

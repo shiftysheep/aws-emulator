@@ -164,16 +164,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             names.insert(record.name.clone());
                         }
                         None => {
-                            return Err(
+                            return Err(crate::scaffolded::Scaffolded::at_declared_status(
                                 DescribeAppBlocksErrorModeled::ResourceNotFoundException(
                                     ResourceNotFoundException {
                                         message: Some(
                                             crate::state::app_block_not_found_message(arn),
                                         ),
                                     },
-                                )
-                                .into(),
-                            );
+                                ),
+                            ));
                         }
                     }
                 }

@@ -39,13 +39,17 @@
 //!   emulator is told about, and nothing else: the ones a workload of this emulator is
 //!   LISTENING with, where its servers are held ([`super::target_servers::ListeningWorkloads`]);
 //!   else the ones the scheduler running the workload declared
-//!   ([`super::ServedPorts`]) and, for a registration naming an INSTANCE of this account, the
+//!   ([`super::ServedPorts`]); for a registration naming an INSTANCE of this account, or an
+//!   address one holds, the
 //!   ones that instance's guest is listening on ([`guest_ports_behind`], the very
-//!   fact a `forward` to such a target is served from) — the whole answer wherever they are
+//!   fact a `forward` to such a target is served from); and for one naming a LOAD BALANCER of
+//!   this store, or an address of its own, the ports its LISTENERS hold
+//!   ([`answering_ports_at_addresses`]) — the whole answer wherever they are
 //!   known, the empty set included, so a machine Amazon EC2 holds no server for answers on no
-//!   port of it. A registration whose workload's ports
+//!   port of it, and so does an address of the account nothing of this emulator serves.
+//!   A registration whose workload's ports
 //!   nothing holds at all is not failed for its port: what a check CONNECTS to is contradicted
-//!   only by ports something behind the registration is positively held to be listening on;
+//!   only by what this emulator positively holds behind the registration;
 //! * a registration the security groups governing it admit no connection to on that port from
 //!   the load balancer doing the checking fails every check too: a check that cannot arrive
 //!   is answered by nothing. Those groups are the ones the scheduler running the workload
@@ -62,9 +66,9 @@
 //! * an `instance` target passes while EC2 — which owns instances — reports that instance
 //!   running on a port something behind it is listening on, and fails for one it reports
 //!   stopped or holds no longer;
-//! * an `ip` target passes while some network interface of the account holds that address,
-//!   which is what makes the address one something in this VPC answers on, and fails for an
-//!   address no interface holds;
+//! * an `ip` target fails every check against an address no network interface of the account
+//!   holds, and one whose address IS held passes only while something of this emulator is
+//!   listening at it on the checked port (the bullet above);
 //! * anything else the check CONNECTS to is answered: a registration this emulator holds
 //!   nothing contradicting — one in a network the account's EC2 inventory does not hold, one
 //!   read with no inventory at all, one of a target type whose resources this service does not
@@ -153,6 +157,7 @@ use super::{
     load_balancer_type_code,
     ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState, GuardingGroups,
     LoadBalancerRecord, MatcherRecord, RegisteredTarget, TargetGroupRecord, TargetKey,
+    LOAD_BALANCER_TARGET_TYPE,
 };
 
 /// "The number of targets that are considered healthy" — the metric an Elastic Load
@@ -363,6 +368,21 @@ struct Checked {
     /// pass failed to resolve — the difference between a load balancer in no security group
     /// and one whose association is unknown ([`super::health_check_firewall::CheckSource`]).
     source_groups_resolved: bool,
+    /// The ports a LOAD BALANCER of this store answers a connection on behind this
+    /// registration — the ports that load balancer's own listeners hold — for a registration
+    /// naming a load balancer of this store outright (an `alb` one); `None` for every other,
+    /// whose address is resolved against the account's own interfaces instead
+    /// ([`Inventory::answering_ports`]).
+    ///
+    /// A load balancer answers a connection to a port one of its listeners holds and nothing on
+    /// any other, so this is what a check of such a registration finds.
+    load_balancer_ports: Option<Vec<i32>>,
+    /// The ports every OWN network interface of a load balancer of this store answers a
+    /// connection on, keyed by `NetworkInterfaceId` — the one reading of this store's load
+    /// balancers a pass takes, SHARED by every registration of it so one reading costs one
+    /// allocation ([`answering_ports_at_addresses`] turns it into the addresses those
+    /// interfaces hold).
+    answering_interface_ports: ListenerPortsByInterface,
     /// The REQUEST this group's health check makes of the registration, for a group whose
     /// check speaks HTTP semantics, and `None` for every other — see [`HealthCheckRequest`].
     health_check_request: Option<HealthCheckRequest>,
@@ -379,6 +399,13 @@ struct Checked {
     /// checked by what [`observe`] reads ([`crate::service::lambda_health_check::probe`]).
     lambda: Option<crate::service::lambda_health_check::Probe>,
 }
+
+/// The ports each OWN network interface of a load balancer of this store answers a connection
+/// on: the ports that load balancer's listeners hold, keyed by `NetworkInterfaceId`.
+///
+/// Read once per pass under the guard that reads the registrations ([`load_balancer_ports`]),
+/// and shared by every registration of it.
+type ListenerPortsByInterface = Arc<HashMap<String, Vec<i32>>>;
 
 /// The request ONE health check of an HTTP/HTTPS target group MAKES, and what makes its answer
 /// a success.
@@ -404,14 +431,27 @@ struct HealthCheckRequest {
 /// a GET to the health-check path, and what answers it is the target's own server.
 const HEALTH_CHECK_METHOD: &str = "GET";
 
-/// What one check observed about REACHING a registration: `Some(true)` for one something in
-/// this emulator stands behind — or that nothing it holds contradicts — `Some(false)` for one
-/// nothing does, and `None` for a registration this reading performs no check of at all, which
-/// is a `lambda` one ([`observe`]).
+/// What one check observed about REACHING a registration: [`Observed::Passed`] for one
+/// something in this emulator stands behind — or that nothing it holds contradicts — a
+/// [`Observed::Failed`] carrying the condition that held for one nothing does, and `None` for a
+/// registration this reading performs no check of at all, which is a `lambda` one
+/// ([`observe`]).
 ///
 /// What the check then makes of an answer it GOT is [`observation`]'s, which folds this and the
 /// answer's own status into the finding the registration's probe is moved by.
-type Observation = Option<bool>;
+type Observation = Option<Observed>;
+
+/// A check that REACHED the registration, which is what lets its answer be judged.
+const REACHED: Observation = Some(Observed::Passed);
+
+/// A check NOTHING answered: the probe went where this emulator holds nothing at all, so it is
+/// left without an answer ([`CheckFailure::Unanswered`]).
+const UNANSWERED: Observation = Some(Observed::Failed(CheckFailure::Unanswered));
+
+/// A check something REFUSED: this emulator holds what stands at the address the registration
+/// names, and nothing of it is listening on the port the check connects to
+/// ([`CheckFailure::Refused`]).
+const REFUSED: Observation = Some(Observed::Failed(CheckFailure::Refused));
 
 /// Run ONE check of exactly the registrations `registrations` names — each a
 /// `(target group ARN, registration key)` of this store — and fold what each check observed
@@ -759,6 +799,11 @@ fn registrations_to_check(
     now: SystemTime,
 ) -> Vec<Checked> {
     let mut checked: Vec<Checked> = Vec::new();
+    let answering = load_balancer_ports(store);
+    let standing = Standing {
+        listening,
+        answering: &answering,
+    };
     for (target_group_arn, group) in &store.target_groups {
         if group.load_balancer_arns.is_empty() {
             continue;
@@ -769,7 +814,7 @@ fn registrations_to_check(
             }
             checked.push(checked_registration(
                 store,
-                listening,
+                &standing,
                 target_group_arn,
                 group,
                 key,
@@ -779,6 +824,38 @@ fn registrations_to_check(
         }
     }
     checked
+}
+
+/// The ports every own network interface of a load balancer of this store answers a connection
+/// on ([`ListenerPortsByInterface`]).
+///
+/// A load balancer answers a connection to a port one of its LISTENERS holds and nothing on any
+/// other, and it answers it at every address its own interfaces hold — so this is what stands
+/// behind a registration naming one of those addresses, exactly as a guest's own servers stand
+/// behind a registration naming an instance's address ([`guest_ports_behind`]).
+fn load_balancer_ports(store: &ElbState) -> ListenerPortsByInterface {
+    let mut by_interface: HashMap<String, Vec<i32>> = HashMap::new();
+    for load_balancer in store.load_balancers.values() {
+        if load_balancer.network_interface_ids.is_empty() {
+            continue;
+        }
+        let ports = listener_ports_of(store, load_balancer);
+        for interface_id in &load_balancer.network_interface_ids {
+            by_interface.insert(interface_id.clone(), ports.clone());
+        }
+    }
+    Arc::new(by_interface)
+}
+
+/// The ports `load_balancer`'s own listeners hold, which are the ports it answers a connection
+/// on.
+fn listener_ports_of(store: &ElbState, load_balancer: &LoadBalancerRecord) -> Vec<i32> {
+    load_balancer
+        .listener_arns
+        .iter()
+        .filter_map(|arn| store.listeners.get(arn))
+        .filter_map(|listener| listener.port)
+        .collect()
 }
 
 /// The registrations `registrations` names, as the looks at them this store would take: one
@@ -793,6 +870,11 @@ fn named_registrations(
     registrations: &[(String, TargetKey)],
     now: SystemTime,
 ) -> Vec<Checked> {
+    let answering = load_balancer_ports(store);
+    let standing = Standing {
+        listening,
+        answering: &answering,
+    };
     registrations
         .iter()
         .take(MAX_CHECKS_PER_PASS)
@@ -804,7 +886,7 @@ fn named_registrations(
             let target = group.targets.get(key)?;
             Some(checked_registration(
                 store,
-                listening,
+                &standing,
                 target_group_arn,
                 group,
                 key,
@@ -815,11 +897,20 @@ fn named_registrations(
         .collect()
 }
 
+/// What a pass holds about what stands BEHIND its registrations, resolved once for the whole
+/// pass and read per registration: the servers workloads of this emulator are listening with
+/// ([`super::target_servers::ListeningWorkloads`]) and the ports the load balancers of this
+/// store answer a connection on ([`load_balancer_ports`]).
+struct Standing<'a> {
+    listening: &'a super::target_servers::ListeningWorkloads,
+    answering: &'a ListenerPortsByInterface,
+}
+
 /// What one check of the registration `key` of `group` reads: where it is stored, what it
 /// stands for, the port the check connects to, and the load balancer it arrives from.
 fn checked_registration(
     store: &ElbState,
-    listening: &super::target_servers::ListeningWorkloads,
+    standing: &Standing<'_>,
     target_group_arn: &str,
     group: &TargetGroupRecord,
     key: &TargetKey,
@@ -837,7 +928,7 @@ fn checked_registration(
     // no server of the workload listens on finds nothing there either
     // ([`crate::service::instance_target`]). A workload this register holds nothing of is one
     // whose ports are the declared ones, as they were before anything was published.
-    let behind = listening.ports(&group.target_type, &target.id);
+    let behind = standing.listening.ports(&group.target_type, &target.id);
     let serves_health_check_port = health_check_port.and_then(|port| match behind.as_deref() {
         Some(ports) => Some(ports.contains(&port)),
         None => target.serves(port),
@@ -869,6 +960,13 @@ fn checked_registration(
         // ports the workload behind it serves.
         serves_health_check_port,
         health_check_port,
+        // And, for a registration naming a LOAD BALANCER of this store, the ports that load
+        // balancer answers a connection on.
+        load_balancer_ports: (group.target_type == LOAD_BALANCER_TARGET_TYPE)
+            .then(|| store.load_balancers.get(&target.id))
+            .flatten()
+            .map(|targeted| listener_ports_of(store, targeted)),
+        answering_interface_ports: Arc::clone(standing.answering),
         guarding_group_ids: GuardingGroups::clone(&target.guarded_by),
         source_group_ids,
         source_interface_ids,
@@ -1030,6 +1128,7 @@ fn observe_all<Eng: Send + Sync + 'static>(
         }
         Inventory {
             guest_ports,
+            answering_ports: answering_ports_at_addresses(&store, checked),
             interface_networks,
             // The pairs of VPCs an ACTIVE peering joins, which is what makes a check from one
             // of them reach an address the other holds
@@ -1059,6 +1158,19 @@ fn observe_all<Eng: Send + Sync + 'static>(
             addresses: store
                 .network_interfaces
                 .values()
+                .flat_map(interface_addresses_of)
+                .collect(),
+            // The addresses of the account's OWN interfaces alone: an interface another
+                // service of this emulator holds at an address answers whatever that service
+                // answers there, which is no port of this store
+                // ([`Inventory::customer_addresses`]).
+            customer_addresses: store
+                .network_interfaces
+                .values()
+                .filter(|interface| {
+                    interface.interface_type.as_deref()
+                        == Some(ec2::NETWORK_INTERFACE_TYPE_INTERFACE)
+                })
                 .flat_map(interface_addresses_of)
                 .collect(),
             running: store
@@ -1138,6 +1250,17 @@ fn health_check_answers<Eng: Send + Sync + 'static>(
                 port,
                 HEALTH_CHECK_METHOD,
                 &request.path,
+                // A check is a connection the LOAD BALANCER opens from its own interfaces, so
+                // the address the target observes it coming from is the node's own in that
+                // target's subnet ([`super::node_source_address`], the one reading of that
+                // question) — never a client's, because no client is involved in a check.
+                super::node_address_toward(
+                    engine,
+                    &target.target_type,
+                    &target.id,
+                    &target.source_interface_ids,
+                )
+                .as_deref(),
             )?;
             answered
                 .holds_what_it_serves
@@ -1160,8 +1283,9 @@ fn observation(
     held: Option<&Inventory>,
     answered: Option<u16>,
 ) -> Option<Observed> {
-    if !observe(target, held)? {
-        return Some(Observed::Failed(CheckFailure::Unanswered));
+    match observe(target, held)? {
+        Observed::Passed => {}
+        failed => return Some(failed),
     }
     let judged = target.health_check_request.as_ref().zip(answered);
     if let Some((request, status)) = judged {
@@ -1203,17 +1327,24 @@ fn guest_ports_behind(
 ) -> HashMap<String, Vec<i32>> {
     let mut listening: HashMap<String, Vec<i32>> = HashMap::new();
     for target in checked {
-        if target.target_type != INSTANCE_TARGET_TYPE || listening.contains_key(&target.id) {
+        if listening.contains_key(&target.id) {
             continue;
         }
+        // WHICH instance stands behind the registration: the one it names, and — for a
+        // registration naming an ADDRESS — the one whose interface holds that address, which is
+        // the same resolution the server behind such a registration is read through
+        // ([`super::target_servers`]).
+        let Some(instance_id) = behind_instance(store, target) else {
+            continue;
+        };
         if !store
             .instances
-            .get(&target.id)
+            .get(&instance_id)
             .is_some_and(instance_is_running)
         {
             continue;
         }
-        if !store.instance_guest_listening_is_known(&target.id) {
+        if !store.instance_guest_listening_is_known(&instance_id) {
             continue;
         }
         // Every port of that machine a CONNECTION is answered on: the servers its own program
@@ -1221,10 +1352,74 @@ fn guest_ports_behind(
         // opens a connection and whatever holds the socket answers it.
         listening.insert(
             target.id.clone(),
-            store.instance_guest_listening_tcp_ports(&target.id),
+            store.instance_guest_listening_tcp_ports(&instance_id),
         );
     }
     listening
+}
+
+/// The instance of this account one registration stands for: the instance an `instance`
+/// registration names outright, and the instance whose network interface holds the address an
+/// `ip` registration names — `None` for every other registration, and for an address no
+/// interface of this account holds.
+///
+/// The ONE reason both are read alike: what a check of a registration connects to is the
+/// workload behind it, and the workload behind an address an instance of this account holds is
+/// that instance's guest — the same server a `forward` of a client's request to that address is
+/// answered by ([`super::target_servers`]). So the same machine registered by its id and by its
+/// address is checked against the same ports and the same server, rather than one of the two
+/// being taken on the registration's own word.
+fn behind_instance(
+    store: &ec2::ComAmazonawsEc2Amazonec2State,
+    target: &Checked,
+) -> Option<String> {
+    match target.target_type.as_str() {
+        INSTANCE_TARGET_TYPE => Some(target.id.clone()),
+        IP_TARGET_TYPE => store.instance_id_at_address(&target.id),
+        _ => None,
+    }
+}
+
+/// The ports a LOAD BALANCER of this store answers a connection on at each ADDRESS its own
+/// network interfaces hold, keyed by that address.
+///
+/// The counterpart of [`guest_ports_behind`] for the other workload of this emulator a
+/// registration can name an address of: a load balancer answers a connection to a port one of
+/// its listeners holds, at every address its interfaces hold, so a registration naming one of
+/// those addresses is checked against exactly those ports — and a registration naming an
+/// address the account holds for which nothing of this emulator is listening is answered by
+/// nothing ([`listens_on_health_check_port`]).
+///
+/// The load balancers' own side was read under this store's guard, with the registrations
+/// ([`load_balancer_ports`]); the addresses are the account's EC2 records, read under the guard
+/// this pass already holds.
+fn answering_ports_at_addresses(
+    store: &ec2::ComAmazonawsEc2Amazonec2State,
+    checked: &[Checked],
+) -> HashMap<String, Vec<i32>> {
+    let mut answering: HashMap<String, Vec<i32>> = HashMap::new();
+    let Some(by_interface) = checked
+        .first()
+        .map(|target| &target.answering_interface_ports)
+    else {
+        return answering;
+    };
+    if by_interface.is_empty() {
+        return answering;
+    }
+    for interface in store.network_interfaces.values() {
+        let Some(ports) = interface
+            .network_interface_id
+            .as_deref()
+            .and_then(|id| by_interface.get(id))
+        else {
+            continue;
+        };
+        for address in interface_addresses_of(interface) {
+            answering.entry(address).or_insert_with(|| ports.clone());
+        }
+    }
+    answering
 }
 
 /// What the account's EC2 inventory holds that a health check reads: the VPCs of the
@@ -1242,10 +1437,24 @@ struct Inventory {
     /// an instance that is up, whose own program was performed in full, and that runs no server
     /// at all.
     guest_ports: HashMap<String, Vec<i32>>,
+    /// The ports a LOAD BALANCER of this store answers a connection on at each address its own
+    /// interfaces hold, keyed by that address ([`answering_ports_at_addresses`]). An address
+    /// absent from this is one no load balancer of this store answers at.
+    answering_ports: HashMap<String, Vec<i32>>,
     /// Every `VpcId` the inventory holds.
     vpcs: HashSet<String>,
     /// Every private IPv4 and IPv6 address a network interface of the account holds.
     addresses: HashSet<String>,
+    /// Those of them held by an interface of the account's OWN kind — the type a caller
+    /// creates and an instance is given, rather than the type another service of this emulator
+    /// holds for a resource of its own (an endpoint, a load balancer, a function).
+    ///
+    /// What the REFUSAL of a connection is read against ([`listens_on_health_check_port`]): at
+    /// an address of the account's own kind, what answers is the workload behind it — a
+    /// published server or an instance's guest — so a port none of them holds answers nothing;
+    /// while an interface another service holds answers whatever that service answers there,
+    /// which no port of this store is a statement about, so such an address is silence.
+    customer_addresses: HashSet<String>,
     /// Every instance the inventory reports running.
     running: HashSet<String>,
     /// The security groups of the interface holding each address, keyed by that address:
@@ -1288,6 +1497,15 @@ impl Inventory {
     /// reported up behind, whose ports are therefore not known.
     fn guest_ports(&self, target: &Checked) -> Option<&[i32]> {
         self.guest_ports.get(&target.id).map(Vec::as_slice)
+    }
+
+    /// The ports a load balancer of this store answers a connection on at the ADDRESS one
+    /// registration names — `None` for a registration naming no such address.
+    fn answering_ports(&self, target: &Checked) -> Option<&[i32]> {
+        if target.target_type != IP_TARGET_TYPE {
+            return None;
+        }
+        self.answering_ports.get(&target.id).map(Vec::as_slice)
     }
 
     /// The security groups GOVERNING traffic to what one registration names, as the account's
@@ -1338,12 +1556,15 @@ impl Inventory {
 /// this emulator holds something that contradicts it — nothing behind the registration
 /// listening on the checked port, groups admitting no such connection, a network the check
 /// cannot be carried over, an address no interface holds, an instance the account does not
-/// report running. Where it holds no such fact at all — no inventory to read, or an inventory
-/// that does not hold the group's own VPC — the registration's own word that something answers
-/// there STANDS, exactly as it does for the ports of a workload nothing declared
-/// ([`listens_on_health_check_port`]): nothing is failed on silence, and nothing is DECIDED on
-/// silence either, so the check that could not be contradicted is the one this emulator reports
-/// rather than a health the state machine defaults to
+/// report running. WHICH failure it is follows from what this emulator holds: a connection to
+/// a port of something it holds at the address is REFUSED, and a probe sent where it holds
+/// nothing at all, or that cannot be carried there, is left UNANSWERED
+/// ([`super::target_health::CheckFailure`]). Where it holds no such fact at all — no inventory
+/// to read, or an inventory that does not hold the group's own VPC — the registration's own
+/// word that something answers there STANDS, exactly as it does for the ports of a workload
+/// nothing declared ([`listens_on_health_check_port`]): nothing is failed on silence, and
+/// nothing is DECIDED on silence either, so the check that could not be contradicted is the one
+/// this emulator reports rather than a health the state machine defaults to
 /// ([`super::target_health::TargetProbe::is_undetermined`]).
 fn observe(target: &Checked, held: Option<&Inventory>) -> Observation {
     if target.target_type == super::LAMBDA_TARGET_TYPE {
@@ -1351,52 +1572,57 @@ fn observe(target: &Checked, held: Option<&Inventory>) -> Observation {
         // [`observe_all_due`] makes, and this reading performs none of it.
         return None;
     }
-    if !listens_on_health_check_port(target, held) {
-        // The check connects to the group's effective health-check port, and nothing behind
-        // this registration is listening on it: nothing answers there, whatever else stands
-        // behind the registration. This is the one condition a check can observe about the
-        // PORT, and it is read before what stands behind the target, because a workload that
-        // is running answers nothing on a port it does not serve.
-        return Some(false);
-    }
     if held.is_some_and(|held| health_check_is_blocked(target, held)) {
         // The check is a connection to the target's own address on that port, and the
         // security groups governing that address admit no such connection from this load
-        // balancer: nothing answers a check that cannot arrive, whatever stands behind the
-        // registration ([`super::health_check_firewall`]). Read before what stands behind
-        // the target, for the same reason the port is.
-        return Some(false);
+        // balancer: a check that cannot arrive is answered by nothing at all, so it is the
+        // probe left to time out ([`super::health_check_firewall`]). Read BEFORE the port and
+        // before what stands behind the target, because a connection that never arrives
+        // observes neither — whether something holds that port is what only a connection that
+        // got there could find out.
+        return UNANSWERED;
     }
     if held.is_some_and(|held| health_check_crosses_networks(target, held)) {
         // The check is a connection from the load balancer's own subnets, which are in the
         // network the target group names, and the address this registration names is held in
-        // a network that one does not reach: nothing carries a check there, whatever stands
-        // behind the registration ([`super::health_check_delivery`]). Read beside the two
-        // conditions above, and for the same reason — a check that cannot be delivered
-        // answers nothing.
-        return Some(false);
+        // a network that one does not reach: nothing carries a check there, so it is left
+        // without an answer too ([`super::health_check_delivery`]). Read beside the condition
+        // above, and for the same reason — a check that cannot be delivered answers nothing.
+        return UNANSWERED;
+    }
+    if !listens_on_health_check_port(target, held) {
+        // The check connects to the group's effective health-check port, and nothing behind
+        // this registration is listening on it: the connection is REFUSED, whatever else
+        // stands behind the registration. This is the one condition a check can observe about
+        // the PORT, and it is read before what stands behind the target, because a workload
+        // that is running answers nothing on a port it does not serve.
+        return REFUSED;
     }
     if target.scheduled {
         // The workload another service's scheduler registered this target for runs in this
         // emulator, and that is what stands behind the registration.
-        return Some(true);
+        return REACHED;
     }
     // Nothing the inventory holds contradicts the registration: no inventory to read at all,
     // a registration naming no network, one in a network the account does not hold, or a
     // target type whose resources this service does not read. The registration's own word
     // stands, so the check is answered.
     let (Some(held), Some(vpc_id)) = (held, target.vpc_id.as_deref()) else {
-        return Some(true);
+        return REACHED;
     };
     if !held.vpcs.contains(vpc_id) {
-        return Some(true);
+        return REACHED;
     }
     match target.target_type.as_str() {
-        IP_TARGET_TYPE => Some(held.addresses.contains(&target.id)),
-        INSTANCE_TARGET_TYPE => Some(held.running.contains(&target.id)),
+        // An address no interface of the account holds is one nothing is reached at: the probe
+        // goes where nothing stands and is left without an answer.
+        IP_TARGET_TYPE if !held.addresses.contains(&target.id) => UNANSWERED,
+        IP_TARGET_TYPE => REACHED,
+        INSTANCE_TARGET_TYPE if !held.running.contains(&target.id) => UNANSWERED,
+        INSTANCE_TARGET_TYPE => REACHED,
         // Any other target type is one this service holds no resource of, and so contradicts
         // the registration with nothing.
-        _ => Some(true),
+        _ => REACHED,
     }
 }
 
@@ -1416,52 +1642,82 @@ fn observe(target: &Checked, held: Option<&Inventory>) -> Observation {
 /// * else the ports the SCHEDULER running the workload declared ([`super::ServedPorts`]), which
 ///   are the whole answer for a registration carrying them — such a scheduler knows what its
 ///   own workload listens on;
-/// * for a registration naming an INSTANCE of this account, the ports the GUEST of that
-///   instance is listening on ([`guest_ports_behind`]) — the servers its own user data started
+/// * for a registration naming a LOAD BALANCER of this store, or an ADDRESS one of its own
+///   interfaces holds, the ports that load balancer's own LISTENERS hold
+///   ([`load_balancer_ports`], [`answering_ports_at_addresses`]): a load balancer answers a
+///   connection to a port it has a listener on and nothing on any other, which is the whole of
+///   what a check of such a registration can find — so one whose listener on that port goes
+///   away stops answering, exactly as the targeted load balancer itself does;
+/// * for a registration naming an INSTANCE of this account, or an ADDRESS an instance of this
+///   account holds, the ports the GUEST of that instance is listening on
+///   ([`guest_ports_behind`]) — the servers its own user data started
 ///   and the daemons its image ships enabled: what a check of such a registration connects to
 ///   is a port of that machine, and what answers on a port of that machine is whatever holds
 ///   that socket, which is what Amazon EC2 holds for it. Those ports are the whole answer where
 ///   they are known AT ALL — a guest whose own program this emulator performed in full, that
 ///   runs no server and holds no socket of its image either, answers on no port, so a check of
 ///   any port of it, the port its own registration names as much as a `HealthCheckPort` of the
-///   group's own, is answered by nothing.
+///   group's own, is answered by nothing;
+/// * for every other registration naming an ADDRESS THIS ACCOUNT HOLDS ON AN INTERFACE OF ITS
+///   OWN KIND, nothing: an address such an interface holds is one this emulator knows what
+///   stands at, and where none of the readings above holds a server of it on that port, there
+///   is nothing there to answer a connection — the interface holds the address, and holding an
+///   address is not serving a port. An interface ANOTHER service of this emulator holds at an
+///   address (an endpoint's, a load balancer's) answers whatever that service answers there,
+///   which no port of this store is a statement about.
 ///
 /// A port none of them names is a port nothing answers on, so every check of it fails and the
 /// registration reaches the `unhealthy` its group's own `UnhealthyThresholdCount` takes.
 /// `true` wherever the question is not decided, because nothing is failed on silence — a check
-/// is failed for its port only against ports something behind the registration is POSITIVELY
-/// held to be listening on, never against a list this emulator could not read:
+/// is failed for its port only where this emulator holds what stands behind the registration,
+/// never against a list it could not read:
 ///
 /// * a check whose port no number names;
-/// * a registration naming no instance this account reports RUNNING — what such a registration
-///   stands for is decided by [`observe`] instead;
+/// * a registration read with no inventory at all, and one naming an address no interface of
+///   this account holds — what such a registration stands for is decided by [`observe`]
+///   instead;
 /// * a registration naming an instance whose listening ports EC2 does not know
 ///   ([`guest_ports_behind`]), which is a guest whose own program asked for something this
 ///   emulator performs nothing of: a program an instance behind a load balancer runs is there
 ///   to serve something, so neither the port the registration names — "the port on which the
 ///   target is listening" (`TargetDescription$Port`) — nor the group's own `HealthCheckPort`
 ///   is contradicted by a reading that holds no port of that machine at all;
-/// * every registration naming an ADDRESS whose ports nothing declared, since what listens at
-///   an address is whatever holds it, including a workload another service runs and records its
-///   own server for (`::service_common::served_http_addresses`), which no port of this store is
-///   a statement about.
+/// * a registration another emulated service's SCHEDULER owns, whose workload runs in this
+///   emulator whether or not that service published a server for it.
 fn listens_on_health_check_port(target: &Checked, held: Option<&Inventory>) -> bool {
     if let Some(declared) = target.serves_health_check_port {
         return declared;
     }
-    if target.target_type != INSTANCE_TARGET_TYPE {
-        return true;
-    }
     let Some(port) = target.health_check_port else {
+        return true;
+    };
+    // A load balancer of this store answers the ports its own listeners hold — the registration
+    // that names one of them outright.
+    if let Some(ports) = target.load_balancer_ports.as_deref() {
+        return ports.contains(&port);
+    }
+    let Some(held) = held else {
         return true;
     };
     // Only an instance this account reports running, and reports the listening ports OF, has
     // them known at all: what it is listening on is what Amazon EC2 holds for it
-    // ([`guest_ports_behind`]).
-    let Some(guest_ports) = held.and_then(|held| held.guest_ports(target)) else {
+    // ([`guest_ports_behind`], which reads them for the instance an `ip` registration's own
+    // address belongs to as much as for the one an `instance` registration names).
+    if let Some(guest_ports) = held.guest_ports(target) {
+        return guest_ports.contains(&port);
+    }
+    // And a load balancer of this store answers at every address its own interfaces hold.
+    if let Some(ports) = held.answering_ports(target) {
+        return ports.contains(&port);
+    }
+    if target.scheduled {
+        // The workload another emulated service's scheduler runs stands behind the
+        // registration, whatever this reading holds about the address it is at.
         return true;
-    };
-    guest_ports.contains(&port)
+    }
+    // An address the account HOLDS ON AN INTERFACE OF ITS OWN KIND that none of the readings
+    // above holds a server of: the interface holding it answers no connection on this port.
+    !(target.target_type == IP_TARGET_TYPE && held.customer_addresses.contains(&target.id))
 }
 
 /// Whether the account's EC2 inventory says a check of this registration would have to leave
@@ -2155,7 +2411,7 @@ mod tests {
                 id: instance.clone(),
                 guest_ports: Some(Vec::new()),
                 health_check_port: 443,
-                expected: Some(false),
+                expected: REFUSED,
             },
             PortRow {
                 case: "an instance running no server at all, checked on a health-check port of \
@@ -2164,7 +2420,7 @@ mod tests {
                 id: instance.clone(),
                 guest_ports: Some(Vec::new()),
                 health_check_port: 55_555,
-                expected: Some(false),
+                expected: REFUSED,
             },
             PortRow {
                 case: "a health-check port of its own the instance's guest runs a server on",
@@ -2172,7 +2428,7 @@ mod tests {
                 id: instance.clone(),
                 guest_ports: Some(vec![80, 8080]),
                 health_check_port: 8080,
-                expected: Some(true),
+                expected: REACHED,
             },
             PortRow {
                 case: "a health-check port the instance's guest runs no server on",
@@ -2180,7 +2436,7 @@ mod tests {
                 id: instance.clone(),
                 guest_ports: Some(vec![80, 8080]),
                 health_check_port: 9000,
-                expected: Some(false),
+                expected: REFUSED,
             },
             PortRow {
                 case: "an instance whose listening ports this account does not know, checked \
@@ -2189,7 +2445,7 @@ mod tests {
                 id: instance.clone(),
                 guest_ports: None,
                 health_check_port: 55_555,
-                expected: Some(true),
+                expected: REACHED,
             },
             PortRow {
                 case: "an address, whose ports nothing declared",
@@ -2197,7 +2453,7 @@ mod tests {
                 id: address.clone(),
                 guest_ports: None,
                 health_check_port: 55_555,
-                expected: Some(true),
+                expected: REACHED,
             },
         ];
         for row in &rows {
@@ -2223,6 +2479,8 @@ mod tests {
                 scheduled: true,
                 serves_health_check_port: None,
                 health_check_port: Some(row.health_check_port),
+                load_balancer_ports: None,
+                answering_interface_ports: ListenerPortsByInterface::default(),
                 guarding_group_ids: Vec::new().into(),
                 source_group_ids: Vec::new(),
                 source_interface_ids: Vec::new(),
@@ -2247,97 +2505,199 @@ mod tests {
     /// RULE: what one check observes is whether the emulator holds something that stands
     /// behind the registration AND answers on the port the check connects to; where it holds
     /// nothing that contradicts the registration — no inventory to read, or an inventory
-    /// without the group's VPC — the check is answered, and a `lambda` registration, whose
-    /// check is an invocation, is not observed by this reading at all.
+    /// without the group's VPC and without the address it names — the check is answered, and a
+    /// `lambda` registration, whose check is an invocation, is not observed by this reading at
+    /// all.
     ///
     /// The rows span the target types a check reads, a registration another service's
-    /// scheduler owns, whether the workload behind it listens on the health-check port, and
+    /// scheduler owns, whether the workload behind it listens on the health-check port, a
+    /// registration naming a load balancer of this store and one naming an address of one, and
     /// an account whose inventory does not hold the group's VPC.
     #[test]
     fn a_check_observes_only_what_the_emulator_holds() {
+        /// One row: what the registration names and what the three readings of it observe.
+        struct ObserveRow {
+            case: &'static str,
+            target_type: &'static str,
+            id: &'static str,
+            /// Whether another emulated service's scheduler owns the registration.
+            scheduled: bool,
+            /// What the workload behind it declares about the checked port.
+            serves: Option<bool>,
+            /// The ports the load balancer this registration NAMES answers on, for an `alb`
+            /// one.
+            load_balancer_ports: Option<&'static [i32]>,
+            /// What a check observes against the account's inventory, with no inventory at
+            /// all, and against one that does not hold the group's VPC.
+            against_the_inventory: Observation,
+            with_no_inventory: Observation,
+            in_a_foreign_vpc: Observation,
+        }
+        // The address of an interface of the account that a load balancer of this store holds,
+        // and the ports its listeners answer on.
+        let load_balancer_address = "10.0.0.5".to_string();
         let held = Inventory {
             vpcs: HashSet::from(["vpc-0123456789abcdef0".to_string()]),
-            addresses: HashSet::from(["10.0.1.7".to_string()]),
+            addresses: HashSet::from(["10.0.1.7".to_string(), load_balancer_address.clone()]),
+            // The first of them is held by an interface of the account's own kind; the second
+            // by a load balancer's own, which is why it is absent from this set.
+            customer_addresses: HashSet::from(["10.0.1.7".to_string()]),
             running: HashSet::from(["i-0123456789abcdef0".to_string()]),
+            answering_ports: HashMap::from([(load_balancer_address.clone(), vec![443])]),
             ..Inventory::default()
         };
-        for (case, target_type, id, scheduled, serves, expected) in [
-            ("an address an interface holds", "ip", "10.0.1.7", false, None, Some(true)),
-            (
-                "an address no interface holds",
-                "ip",
-                "10.0.1.9",
-                false,
-                None,
-                Some(false),
-            ),
-            (
-                "a running instance",
-                "instance",
-                "i-0123456789abcdef0",
-                false,
-                None,
-                Some(true),
-            ),
-            (
-                "an instance the account does not hold",
-                "instance",
-                "i-00000000000000000",
-                false,
-                None,
-                Some(false),
-            ),
-            (
-                "a function of another service",
-                "lambda",
-                "arn:aws:lambda:us-east-1:000000000000:function:f",
-                false,
-                None,
-                None,
-            ),
-            (
-                "a registration a scheduler owns",
-                "ip",
-                "10.0.9.9",
-                true,
-                None,
-                Some(true),
-            ),
-            (
-                "a scheduler's registration whose workload listens on the checked port",
-                "ip",
-                "10.0.9.9",
-                true,
-                Some(true),
-                Some(true),
-            ),
-            (
-                "a scheduler's registration whose workload does not listen on the \
-                 checked port",
-                "ip",
-                "10.0.9.9",
-                true,
-                Some(false),
-                Some(false),
-            ),
-            (
-                "an address an interface holds, checked on a port nothing behind it serves",
-                "ip",
-                "10.0.1.7",
-                false,
-                Some(false),
-                Some(false),
-            ),
-        ] {
+        let rows: &[ObserveRow] = &[
+            ObserveRow {
+                // The account holds the address and nothing of this emulator serves the
+                // checked port at it, so nothing answers a connection there.
+                case: "an address an interface holds, with nothing serving the checked port",
+                target_type: "ip",
+                id: "10.0.1.7",
+                scheduled: false,
+                serves: None,
+                load_balancer_ports: None,
+                against_the_inventory: REFUSED,
+                with_no_inventory: REACHED,
+                in_a_foreign_vpc: REFUSED,
+            },
+            ObserveRow {
+                case: "an address no interface holds",
+                target_type: "ip",
+                id: "10.0.1.9",
+                scheduled: false,
+                serves: None,
+                load_balancer_ports: None,
+                against_the_inventory: UNANSWERED,
+                with_no_inventory: REACHED,
+                in_a_foreign_vpc: REACHED,
+            },
+            ObserveRow {
+                case: "a running instance",
+                target_type: "instance",
+                id: "i-0123456789abcdef0",
+                scheduled: false,
+                serves: None,
+                load_balancer_ports: None,
+                against_the_inventory: REACHED,
+                with_no_inventory: REACHED,
+                in_a_foreign_vpc: REACHED,
+            },
+            ObserveRow {
+                case: "an instance the account does not hold",
+                target_type: "instance",
+                id: "i-00000000000000000",
+                scheduled: false,
+                serves: None,
+                load_balancer_ports: None,
+                against_the_inventory: UNANSWERED,
+                with_no_inventory: REACHED,
+                in_a_foreign_vpc: REACHED,
+            },
+            ObserveRow {
+                case: "a function of another service",
+                target_type: "lambda",
+                id: "arn:aws:lambda:us-east-1:000000000000:function:f",
+                scheduled: false,
+                serves: None,
+                load_balancer_ports: None,
+                against_the_inventory: None,
+                with_no_inventory: None,
+                in_a_foreign_vpc: None,
+            },
+            ObserveRow {
+                case: "a registration a scheduler owns",
+                target_type: "ip",
+                id: "10.0.9.9",
+                scheduled: true,
+                serves: None,
+                load_balancer_ports: None,
+                against_the_inventory: REACHED,
+                with_no_inventory: REACHED,
+                in_a_foreign_vpc: REACHED,
+            },
+            ObserveRow {
+                case: "a scheduler's registration whose workload listens on the checked port",
+                target_type: "ip",
+                id: "10.0.9.9",
+                scheduled: true,
+                serves: Some(true),
+                load_balancer_ports: None,
+                against_the_inventory: REACHED,
+                with_no_inventory: REACHED,
+                in_a_foreign_vpc: REACHED,
+            },
+            ObserveRow {
+                case: "a scheduler's registration whose workload does not listen on the \
+                       checked port",
+                target_type: "ip",
+                id: "10.0.9.9",
+                scheduled: true,
+                serves: Some(false),
+                load_balancer_ports: None,
+                against_the_inventory: REFUSED,
+                with_no_inventory: REFUSED,
+                in_a_foreign_vpc: REFUSED,
+            },
+            ObserveRow {
+                case: "an address an interface holds, checked on a port nothing behind it serves",
+                target_type: "ip",
+                id: "10.0.1.7",
+                scheduled: false,
+                serves: Some(false),
+                load_balancer_ports: None,
+                against_the_inventory: REFUSED,
+                with_no_inventory: REFUSED,
+                in_a_foreign_vpc: REFUSED,
+            },
+            ObserveRow {
+                // A load balancer of this store holds that address, and a listener of it holds
+                // the checked port: that is what answers the connection.
+                case: "an address a load balancer of this store answers at on the checked port",
+                target_type: "ip",
+                id: "10.0.0.5",
+                scheduled: false,
+                serves: None,
+                load_balancer_ports: None,
+                against_the_inventory: REACHED,
+                with_no_inventory: REACHED,
+                in_a_foreign_vpc: REACHED,
+            },
+            ObserveRow {
+                // The same load balancer, checked on a port no listener of it holds.
+                case: "a registration naming a load balancer with a listener on the checked port",
+                target_type: "alb",
+                id: "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/a/1",
+                scheduled: false,
+                serves: None,
+                load_balancer_ports: Some(&[443]),
+                against_the_inventory: REACHED,
+                with_no_inventory: REACHED,
+                in_a_foreign_vpc: REACHED,
+            },
+            ObserveRow {
+                case: "a registration naming a load balancer that holds no such listener",
+                target_type: "alb",
+                id: "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/a/1",
+                scheduled: false,
+                serves: None,
+                load_balancer_ports: Some(&[80]),
+                against_the_inventory: REFUSED,
+                with_no_inventory: REFUSED,
+                in_a_foreign_vpc: REFUSED,
+            },
+        ];
+        for row in rows {
             let checked = Checked {
                 target_group_arn: "tg".to_string(),
-                key: (id.to_string(), Some(443)),
-                target_type: target_type.to_string(),
+                key: (row.id.to_string(), Some(443)),
+                target_type: row.target_type.to_string(),
                 vpc_id: Some("vpc-0123456789abcdef0".to_string()),
-                id: id.to_string(),
-                scheduled,
-                serves_health_check_port: serves,
+                id: row.id.to_string(),
+                scheduled: row.scheduled,
+                serves_health_check_port: row.serves,
                 health_check_port: Some(443),
+                load_balancer_ports: row.load_balancer_ports.map(<[i32]>::to_vec),
+                answering_interface_ports: ListenerPortsByInterface::default(),
                 guarding_group_ids: Vec::new().into(),
                 source_group_ids: Vec::new(),
                 source_interface_ids: Vec::new(),
@@ -2348,25 +2708,15 @@ mod tests {
             };
             let observed = observe(&checked, Some(&held));
             assert_eq!(
-                observed, expected,
-                "case {case:?}: expected {expected:?}, got {observed:?}"
+                observed, row.against_the_inventory,
+                "case {:?}: expected {:?}, got {observed:?}",
+                row.case, row.against_the_inventory
             );
-            // With no inventory to read, and with an inventory that holds no such VPC, the
-            // registration's own word stands and the check is answered — except a check
-            // against a port nothing serves, which fails whatever the inventory holds, and a
-            // `lambda` registration, which this reading checks not at all.
-            let expected_unknown = if target_type == super::super::LAMBDA_TARGET_TYPE {
-                None
-            } else if serves == Some(false) {
-                Some(false)
-            } else {
-                Some(true)
-            };
             let without = observe(&checked, None);
             assert_eq!(
-                without, expected_unknown,
-                "case {case:?} with no EC2 inventory: expected {expected_unknown:?}, got \
-                 {without:?}"
+                without, row.with_no_inventory,
+                "case {:?} with no EC2 inventory: expected {:?}, got {without:?}",
+                row.case, row.with_no_inventory
             );
             let elsewhere = Checked {
                 vpc_id: Some("vpc-00000000000000000".to_string()),
@@ -2374,9 +2724,9 @@ mod tests {
             };
             let foreign = observe(&elsewhere, Some(&held));
             assert_eq!(
-                foreign, expected_unknown,
-                "case {case:?} in a VPC the inventory does not hold: expected \
-                 {expected_unknown:?}, got {foreign:?}"
+                foreign, row.in_a_foreign_vpc,
+                "case {:?} in a VPC the inventory does not hold: expected {:?}, got {foreign:?}",
+                row.case, row.in_a_foreign_vpc
             );
         }
     }
@@ -2409,31 +2759,31 @@ mod tests {
                 "a group admitting the load balancer on the checked port",
                 vec![target_group.clone()],
                 vec![admits("tcp", 443, 443, &load_balancer_group)],
-                Some(true),
+                REACHED,
             ),
             (
                 "a group admitting the checked port from another group",
                 vec![target_group.clone()],
                 vec![admits("tcp", 443, 443, "sg-0000000000000000c")],
-                Some(false),
+                UNANSWERED,
             ),
             (
                 "a group admitting the load balancer on another port",
                 vec![target_group.clone()],
                 vec![admits("tcp", 8080, 8080, &load_balancer_group)],
-                Some(false),
+                UNANSWERED,
             ),
             (
                 "a group with no inbound rule at all",
                 vec![target_group.clone()],
                 Vec::new(),
-                Some(false),
+                UNANSWERED,
             ),
             (
                 "an interface in no security group",
                 Vec::new(),
                 vec![admits("tcp", 443, 443, &load_balancer_group)],
-                Some(true),
+                REACHED,
             ),
         ] {
             let held = Inventory {
@@ -2466,6 +2816,8 @@ mod tests {
                     scheduled: true,
                     serves_health_check_port: Some(true),
                     health_check_port: Some(443),
+                    load_balancer_ports: None,
+                    answering_interface_ports: ListenerPortsByInterface::default(),
                     guarding_group_ids: declared.into(),
                     source_group_ids: vec![load_balancer_group.clone()],
                     source_interface_ids: vec![load_balancer_interface.clone()],
@@ -2515,14 +2867,14 @@ mod tests {
             (
                 "a group admitting the load balancer on the checked port",
                 vec![admits(443)],
-                Some(true),
+                REACHED,
             ),
             (
                 "a group admitting the load balancer on another port",
                 vec![admits(8080)],
-                Some(false),
+                UNANSWERED,
             ),
-            ("a group with no inbound rule at all", Vec::new(), Some(false)),
+            ("a group with no inbound rule at all", Vec::new(), UNANSWERED),
         ] {
             // One workload: an instance of the account, holding one interface, which holds
             // one address — and the groups of that interface are what governs either naming.
@@ -2530,6 +2882,13 @@ mod tests {
                 vpcs: HashSet::from(["vpc-0123456789abcdef0".to_string()]),
                 addresses: HashSet::from([address.clone()]),
                 running: HashSet::from([instance.clone()]),
+                // One machine, whose guest listens on the checked port: what stands behind the
+                // registration under either naming ([`guest_ports_behind`] keys it by the id
+                // the registration carries).
+                guest_ports: HashMap::from([
+                    (instance.clone(), vec![443]),
+                    (address.clone(), vec![443]),
+                ]),
                 interface_groups: HashMap::from([(
                     address.clone(),
                     vec![target_group.clone()],
@@ -2561,6 +2920,8 @@ mod tests {
                     scheduled: false,
                     serves_health_check_port: None,
                     health_check_port: Some(443),
+                    load_balancer_ports: None,
+                    answering_interface_ports: ListenerPortsByInterface::default(),
                     guarding_group_ids: Vec::new().into(),
                     source_group_ids: vec![load_balancer_group.clone()],
                     source_interface_ids: vec![load_balancer_interface.clone()],

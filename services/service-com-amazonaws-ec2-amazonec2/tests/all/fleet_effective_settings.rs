@@ -48,7 +48,7 @@ const REFUSAL_STATUS: u16 = 400;
 
 /// The code the request-boundary validator answers for a value outside a modelled enum,
 /// before the handler runs — the refusal a strategy outside the fleet's own catalog earns.
-const BOUNDARY_ENUM_VIOLATION: &str = "ValidationError";
+const BOUNDARY_ENUM_VIOLATION: &str = "InvalidParameterValue";
 
 /// One request's form parameters, as the ec2Query harness takes them.
 type Params = Vec<(String, String)>;

@@ -685,6 +685,123 @@ async fn an_instant_fleet_reports_the_instances_it_launched() {
     );
 }
 
+/// RULE 3, continued: an `instant` fleet launches from the overrides it CAN launch and reports
+/// the ones it cannot — "information about the instances that could not be launched by the
+/// fleet" (`CreateFleetResult$Errors`) — rather than refusing the whole request or launching
+/// from an override whose instance type the AMI cannot run.
+///
+/// Driven over the one pairing of an AMI and an instance type that can never launch: an AMI
+/// built for one processor architecture and a type that runs another. The AMI is named by a
+/// `resolve:ssm:` reference, which is the other half of the rule — "the Systems Manager
+/// parameter will resolve to an AMI ID on launch" (`RequestLaunchTemplateData$ImageId`) — so
+/// the pool's image comes from the published parameter the reference names.
+#[tokio::test]
+async fn an_instant_fleet_reports_an_override_it_cannot_launch_beside_the_one_it_did() {
+    let case = "an instant fleet whose second override names a type of the other architecture";
+    let (router, engine) = emulator();
+    // The published parameter that names an x86_64 AMI, and the two instance types: one that
+    // runs that architecture and one that runs the other.
+    let (parameter, architecture) = published_image_parameter();
+    let (good_type, bad_type) = types_for_and_against(&architecture);
+    let (status, body) = call(
+        &router,
+        REGION,
+        "CreateLaunchTemplate",
+        &[
+            p("LaunchTemplateName", "instant-fleet-ssm-reference"),
+            p(
+                "LaunchTemplateData.ImageId",
+                format!("{}{parameter}", ec2::state::SSM_IMAGE_ALIAS_PREFIX),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateLaunchTemplate must succeed, got {status}: {body}"
+    );
+    let template_id =
+        element(&body, "launchTemplateId").unwrap_or_else(|| panic!("no template in {body}"));
+
+    let mut params = one_template(&template_id);
+    params.extend([
+        p("Type", FLEET_TYPE_INSTANT),
+        p("TargetCapacitySpecification.TotalTargetCapacity", "1"),
+        p("TargetCapacitySpecification.OnDemandTargetCapacity", "1"),
+        // The override that cannot launch is named FIRST, so a fleet that simply took the
+        // first override would launch from it.
+        p("LaunchTemplateConfigs.1.Overrides.1.InstanceType", bad_type),
+        p("LaunchTemplateConfigs.1.Overrides.2.InstanceType", good_type),
+    ]);
+    let (status, body) = create(&router, &params).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from CreateFleet, got {status}: {body}"
+    );
+
+    // The instance it launched is the one override that could launch, with the AMI the
+    // reference resolved to.
+    let types = instance_types(&engine);
+    assert_eq!(
+        types,
+        BTreeMap::from([(good_type.to_string(), 1)]),
+        "case {case:?}: expected one {good_type} instance, got {types:?} in {body}"
+    );
+    // ...and the override it could not launch is reported, with the reason it could not.
+    assert_eq!(
+        elements(&body, "errorCode"),
+        vec!["InvalidParameterValue".to_string()],
+        "case {case:?}: expected the unlaunchable override reported once, got {body}"
+    );
+    let reported = elements(&body, "errorMessage");
+    assert!(
+        reported
+            .first()
+            .is_some_and(|message| message.contains(&architecture)),
+        "case {case:?}: expected the reason to name the AMI's architecture {architecture:?}, \
+         got {reported:?} in {body}"
+    );
+    assert!(
+        elements(&body, "instanceType").contains(&bad_type.to_string()),
+        "case {case:?}: expected the error to name the override it is about, got {body}"
+    );
+}
+
+/// A public Systems Manager parameter of the published catalog that resolves to an AMI, with
+/// that AMI's architecture — read out of the service's OWN state, so the suite names no
+/// parameter this emulator does not publish.
+fn published_image_parameter() -> (String, String) {
+    let store = Ec2State::default();
+    store
+        .images
+        .values()
+        .find_map(|image| {
+            let parameter = image.public_ssm_parameter_name.as_deref()?;
+            let architecture = image.architecture.clone()?;
+            Some((
+                ec2::state::public_ssm_parameter_name_of(parameter),
+                architecture,
+            ))
+        })
+        .expect("a fresh account must publish an AMI under a Systems Manager parameter")
+}
+
+/// Two instance types of the catalog: one that runs `architecture` and one that does not —
+/// read through the service's own reading of which architecture a type runs
+/// ([`ec2::state::instance_type_runs_architecture`]), so the pair cannot drift from it.
+fn types_for_and_against(architecture: &str) -> (&'static str, &'static str) {
+    let candidates = ["t3.micro", "c5.large", "t4g.micro", "m6g.medium"];
+    let good = candidates
+        .iter()
+        .find(|named| ec2::state::instance_type_runs_architecture(named, architecture))
+        .expect("the catalog must hold a type that runs the AMI's architecture");
+    let bad = candidates
+        .iter()
+        .find(|named| !ec2::state::instance_type_runs_architecture(named, architecture))
+        .expect("the catalog must hold a type that runs another architecture");
+    (good, bad)
+}
+
 #[tokio::test]
 async fn the_clock_moves_an_asynchronous_fleet_from_submitted_to_active() {
     let case = "a maintain fleet right after the call";

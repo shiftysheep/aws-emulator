@@ -12,8 +12,8 @@
 //!    and the text the request carried is the variable one, so a request that carried nothing
 //!    is named behind the separator as the nothing it is;
 //! 2. a clause about the EXPECTATION one `Expected` entry states (`Value` beside `Exists`) is
-//!    stated BARE, outside the `<N> validation error(s) detected: ` envelope — that reading is
-//!    the condition code's own and counts no violation of the request — by every write that
+//!    COUNTED in the `<N> validation error(s) detected: ` envelope — it is a parameter of the
+//!    member a write states its condition through — by every write that
 //!    states its condition through that map, the keyed DELETE included.
 //!
 //! The rows span what each rule generalises over: for rule 1, the FORM the unreadable text
@@ -105,13 +105,12 @@ async fn the_numeric_sentence_carries_its_separator_whatever_text_follows_it() {
 }
 
 /// RULE 2: every clause of the expectation family is the same sentence on all three writes, and
-/// each is stated BARE — outside that write's `<N> validation error(s) detected: ` envelope —
-/// because what an entry's `Value`/`Exists` pair expects is read by the condition code itself
-/// rather than counted as a violated parameter of the member the write states its condition
-/// through. An entry that states NEITHER member states no expectation for that code to have
-/// read, so it is the one counted in the envelope.
+/// each is COUNTED in that write's `<N> validation error(s) detected: ` envelope — what an
+/// entry's `Value`/`Exists` pair expects is a parameter of the member the write states its
+/// condition through, exactly as the comparison an entry names is. An entry that states NEITHER
+/// member is counted the same way.
 #[tokio::test]
-async fn an_expectations_clause_is_stated_in_the_form_the_write_words_it_in() {
+async fn an_expectations_clause_is_counted_in_the_envelope_on_every_write() {
     let router = seeded().await;
     ok(
         &router,
@@ -127,16 +126,16 @@ async fn an_expectations_clause_is_stated_in_the_form_the_write_words_it_in() {
             "an expectation of existence with no value",
             json!({"Exists": true}),
             format!(
-                "{INVALID}: Value must be provided when Exists is true for Attribute: \
-                 guard"
+                "1 validation error detected: {INVALID}: Value must be provided when Exists is \
+                 true for Attribute: guard"
             ),
         ),
         (
             "a value beside an expectation of absence",
             json!({"Exists": false, "Value": {"S": "beta"}}),
             format!(
-                "{INVALID}: Value cannot be used when Exists is false for Attribute: \
-                 guard"
+                "1 validation error detected: {INVALID}: Value cannot be used when Exists is \
+                 false for Attribute: guard"
             ),
         ),
         (

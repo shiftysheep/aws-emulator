@@ -33,6 +33,10 @@
 //!    a value its enum declares (asserted against the value sets rendered FROM the model,
 //!    so a name this service spells by hand and the model no longer declares fails), and
 //!    every value this service mints for one satisfies that member's modelled constraint.
+//! 8. `Cluster$SecurityGroup` names a security group the owner of security groups REALLY
+//!    holds: created in the VPC the cluster was placed in, named and described after that
+//!    cluster, admitting only itself on the ports an HSM client reaches an HSM on — and
+//!    released in that owner when the cluster is deleted.
 //!
 //! Every case drives the real wire path (`POST /` with
 //! `X-Amz-Target: BaldrApiService.<Operation>` through the multi-service router, or
@@ -41,6 +45,7 @@
 
 use std::collections::BTreeMap;
 
+use aws_sdk_ec2::error::ProvideErrorMetadata as _;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudhsmv2_baldrapiservice::ops::types::shared_types::{
@@ -747,9 +752,10 @@ async fn subnets_in_two_different_vpcs_cannot_hold_one_cluster() {
         "expected subnets in two VPCs to be refused 400 {INVALID_REQUEST}, got {status} \
          {response}"
     );
-    assert!(
-        error_message(&response).contains("same virtual private cloud"),
-        "expected the refusal to state the one-VPC rule, got {response}"
+    assert_eq!(
+        error_message(&response),
+        "All the subnets provided must be in the same VPC.",
+        "expected CloudHSM's own sentence for the one-VPC rule, got {response}"
     );
 }
 
@@ -1442,5 +1448,276 @@ fn assert_hsm_inside_the_model(hsm: &Value, cluster: &Value, case: &str, seen_th
             !dualstack,
             "case {case:?}: {what} reports no EniIpV6 for a {DUALSTACK} cluster, got {hsm}"
         ),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// RULE 8: `Cluster$SecurityGroup` names a group the owner of security groups really holds
+// ---------------------------------------------------------------------------------------
+
+/// EC2's own code for an identifier it holds no security group under.
+const GROUP_NOT_FOUND: &str = "InvalidGroup.NotFound";
+
+/// The first port of the range the cluster's group admits: CloudHSM's own guidance for that
+/// group (the CloudHSM User Guide's "Configure your Amazon EC2 instance's security groups")
+/// is TCP 2223-2225 sourced from the group itself.
+const HSM_CLIENT_FIRST_PORT: i32 = 2223;
+
+/// The last port of that range.
+const HSM_CLIENT_LAST_PORT: i32 = 2225;
+
+/// The `IpPermission$IpProtocol` those ports are carried over.
+const IP_PROTOCOL_TCP: &str = "tcp";
+
+/// How the subnets a row's cluster is placed in are come by.
+enum Placement {
+    /// That many of the subnets EC2 materialises for the Region's default VPC, so the row
+    /// spans a placement of one subnet and one of several.
+    DefaultSubnets(usize),
+    /// One subnet of a VPC the account creates for this row, cut from these two blocks, so
+    /// the rule is asserted for a network the client built as well as for the ambient one.
+    OwnVpc {
+        vpc_block: &'static str,
+        subnet_block: &'static str,
+    },
+}
+
+/// One cluster this rule is asserted over.
+struct GroupCase {
+    name: &'static str,
+    region: &'static str,
+    placement: Placement,
+}
+
+/// The table: the rows differ along what the rule generalises over — the Region the create
+/// is signed for, how many subnets the cluster is placed in, and whether those subnets
+/// belong to the Region's default VPC or to one the account created.
+fn security_group_cases() -> Vec<GroupCase> {
+    vec![
+        GroupCase {
+            name: "one subnet of the Region's default VPC",
+            region: REGION,
+            placement: Placement::DefaultSubnets(1),
+        },
+        GroupCase {
+            name: "two subnets of another Region's default VPC",
+            region: "eu-west-2",
+            placement: Placement::DefaultSubnets(2),
+        },
+        GroupCase {
+            name: "a subnet of a VPC the account created",
+            region: REGION,
+            placement: Placement::OwnVpc {
+                vpc_block: "10.57.0.0/16",
+                subnet_block: "10.57.1.0/24",
+            },
+        },
+    ]
+}
+
+impl GroupCase {
+    /// The identifiers this row's create names, built in EC2 itself: either the account's
+    /// own subnets of the Region or a network created for the row.
+    async fn subnet_ids(&self, emulator: &Emulator, ec2: &::aws_sdk_ec2::Client) -> Vec<String> {
+        let held = emulator.subnets_in(self.region).await;
+        match self.placement {
+            Placement::DefaultSubnets(count) => {
+                assert!(
+                    held.len() >= count,
+                    "case {:?}: the account must have {count} subnets in {}, got {held:?}",
+                    self.name,
+                    self.region
+                );
+                held.iter().take(count).map(|(_, id)| id.clone()).collect()
+            }
+            Placement::OwnVpc {
+                vpc_block,
+                subnet_block,
+            } => {
+                let vpc_id = ec2
+                    .create_vpc()
+                    .cidr_block(vpc_block)
+                    .send()
+                    .await
+                    .expect("EC2 must create the VPC")
+                    .vpc()
+                    .and_then(::aws_sdk_ec2::types::Vpc::vpc_id)
+                    .expect("the VPC must carry an id")
+                    .to_string();
+                let subnet_id = ec2
+                    .create_subnet()
+                    .vpc_id(&vpc_id)
+                    .cidr_block(subnet_block)
+                    .availability_zone(&held[0].0)
+                    .send()
+                    .await
+                    .expect("EC2 must create the subnet")
+                    .subnet()
+                    .and_then(::aws_sdk_ec2::types::Subnet::subnet_id)
+                    .expect("the subnet must carry an id")
+                    .to_string();
+                vec![subnet_id]
+            }
+        }
+    }
+}
+
+/// RULE: a cluster's `SecurityGroup` is the id of a group the service that OWNS security
+/// groups really holds — in the VPC the cluster was placed in, named `cloudhsm-<ClusterId>-sg`
+/// and described `Security group for CloudHSM cluster <ClusterId>`, carrying one inbound rule
+/// whose only peer is the group itself, over the ports an HSM client reaches an HSM on — and
+/// the group is released in that owner when the cluster is deleted.
+///
+/// Every assertion is READ BACK from EC2 itself, through its own `DescribeSecurityGroups`:
+/// a group this service only minted an id for would be in no answer of the owner's, and one
+/// it only pretended to delete would still be there.
+#[tokio::test]
+async fn the_cluster_reports_a_security_group_ec2_holds_and_releases_it_with_the_cluster() {
+    for case in security_group_cases() {
+        let name = case.name;
+        let emulator = Emulator::new();
+        let ec2 = emulator.ec2(case.region);
+        let subnet_ids = case.subnet_ids(&emulator, &ec2).await;
+
+        let (status, created) = emulator
+            .call_in(
+                case.region,
+                "CreateCluster",
+                &json!({
+                    "HsmType": "hsm2m.medium",
+                    "Mode": "FIPS",
+                    "SubnetIds": subnet_ids,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: expected the create to be served, got {status} {created}"
+        );
+        let cluster = &created["Cluster"];
+        let cluster_id = cluster["ClusterId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {name:?}: the create must report a ClusterId"))
+            .to_string();
+        let group_id = cluster["SecurityGroup"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {name:?}: expected a SecurityGroup, got {created}"))
+            .to_string();
+        let vpc_id = cluster["VpcId"].as_str().unwrap_or_default().to_string();
+
+        // The id names a group the OWNER of security groups holds, and that group is the
+        // cluster's: its name, its description and its network all follow from the cluster.
+        let described = ec2
+            .describe_security_groups()
+            .group_ids(&group_id)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {name:?}: EC2 must report the cluster's group {group_id}: {error:?}")
+            });
+        let groups = described.security_groups();
+        assert_eq!(
+            groups.len(),
+            1,
+            "case {name:?}: expected EC2 to report one group for {group_id}, got {groups:?}"
+        );
+        let group = &groups[0];
+        assert_eq!(
+            group.group_name().unwrap_or_default(),
+            format!("cloudhsm-{cluster_id}-sg"),
+            "case {name:?}: expected the group to be named after the cluster, got {group:?}"
+        );
+        assert_eq!(
+            group.description().unwrap_or_default(),
+            format!("Security group for CloudHSM cluster {cluster_id}"),
+            "case {name:?}: expected the group to be described after the cluster, got {group:?}"
+        );
+        assert_eq!(
+            group.vpc_id().unwrap_or_default(),
+            vpc_id,
+            "case {name:?}: expected the group in the cluster's own VPC, got {group:?}"
+        );
+        assert!(
+            vpc_id.starts_with("vpc-"),
+            "case {name:?}: expected the cluster to report the VPC it was placed in, got \
+             {cluster}"
+        );
+
+        // The group admits only itself on the HSM client ports: ONE inbound rule, naming no
+        // address range and no prefix list. (Its OUTBOUND side is left as EC2 seeds every
+        // new group, so nothing is asserted of it here — `src/state/ec2_security_group.rs`
+        // states why.)
+        let permissions = group.ip_permissions();
+        assert_eq!(
+            permissions.len(),
+            1,
+            "case {name:?}: expected one inbound rule on {group_id}, got {permissions:?}"
+        );
+        let rule = &permissions[0];
+        assert_eq!(
+            (rule.ip_protocol(), rule.from_port(), rule.to_port()),
+            (
+                Some(IP_PROTOCOL_TCP),
+                Some(HSM_CLIENT_FIRST_PORT),
+                Some(HSM_CLIENT_LAST_PORT)
+            ),
+            "case {name:?}: expected the inbound rule to carry the HSM client ports, got \
+             {rule:?}"
+        );
+        let peers: Vec<&str> = rule
+            .user_id_group_pairs()
+            .iter()
+            .filter_map(::aws_sdk_ec2::types::UserIdGroupPair::group_id)
+            .collect();
+        assert_eq!(
+            peers,
+            vec![group_id.as_str()],
+            "case {name:?}: expected the inbound rule to admit only the group itself, got \
+             {rule:?}"
+        );
+        assert!(
+            rule.ip_ranges().is_empty()
+                && rule.ipv6_ranges().is_empty()
+                && rule.prefix_list_ids().is_empty(),
+            "case {name:?}: expected no address range on the inbound rule, got {rule:?}"
+        );
+
+        // The group lives as long as the cluster: the delete that takes the cluster away
+        // takes the group out of the owner that holds it, which then answers for that id
+        // the way it answers for one it holds nothing under.
+        let (status, deleted) = emulator
+            .call_in(
+                case.region,
+                "DeleteCluster",
+                &json!({ "ClusterId": cluster_id }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: expected the delete to be served, got {status} {deleted}"
+        );
+        assert_eq!(
+            deleted["Cluster"]["SecurityGroup"].as_str(),
+            Some(group_id.as_str()),
+            "case {name:?}: expected the delete to answer with the cluster as it stands, got \
+             {deleted}"
+        );
+        let refused = ec2
+            .describe_security_groups()
+            .group_ids(&group_id)
+            .send()
+            .await
+            .expect_err("the group of a deleted cluster must not be described");
+        assert_eq!(
+            refused.code(),
+            Some(GROUP_NOT_FOUND),
+            "case {name:?}: expected {GROUP_NOT_FOUND} for the released {group_id}, got \
+             {refused:?}"
+        );
+        assert_eq!(
+            refused.message(),
+            Some(format!("The security group '{group_id}' does not exist").as_str()),
+            "case {name:?}: expected the not-found message to name {group_id}, got {refused:?}"
+        );
     }
 }

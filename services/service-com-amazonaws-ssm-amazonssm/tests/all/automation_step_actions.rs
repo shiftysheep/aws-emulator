@@ -638,9 +638,9 @@ async fn an_api_that_refuses_the_call_fails_the_step_with_its_own_refusal() {
             "case {case:?}: expected the failure to carry the {expected_code} refusal of \
              {api}, got {failure:?}"
         );
-        // A step the called API refused failed at the INVOCATION of that call, so the refusal
-        // that service worded is what the step's details report and what its own message
-        // wraps.
+        // A step the called API refused failed while its own action was being INVOKED, and what
+        // failed is that action: the refusal that service worded is what the step's details
+        // report and what its own message wraps.
         let called = step(&execution, "call");
         let details = called["FailureDetails"].clone();
         let detail = details["Details"]["VerificationErrorMessage"][0]
@@ -649,8 +649,8 @@ async fn an_api_that_refuses_the_call_fails_the_step_with_its_own_refusal() {
             .to_string();
         assert_eq!(
             (text(&details, "FailureStage"), text(&details, "FailureType")),
-            ("Invocation".to_string(), "Verification".to_string()),
-            "case {case:?}: expected the refusal reported as a verification failure of the \
+            ("Invocation".to_string(), "Action".to_string()),
+            "case {case:?}: expected the refusal reported as an action failure of the \
              invocation, got {called}"
         );
         assert!(

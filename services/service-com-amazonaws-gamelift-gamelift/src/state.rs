@@ -803,6 +803,15 @@ pub fn decode_page_token(kind: PageKind, token: &str) -> Option<usize> {
     usize::from_str_radix(offset, 16).ok()
 }
 
+/// How this service states a `NextToken` it never issued, for EVERY paginated listing it
+/// serves: the one message the service answers that refusal with, so the whole family of
+/// paginated reads agrees on the text a client matches on. It names no token, so a refusal
+/// never echoes the value a caller sent back at them.
+///
+/// Spelled once here, beside [`paginate`] — the one reader of a token — rather than at each
+/// of the handlers that call it.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid NextToken";
+
 /// One page of `items`, starting at `next_token`'s boundary and at most `limit` long,
 /// plus the token for the page after it.
 ///

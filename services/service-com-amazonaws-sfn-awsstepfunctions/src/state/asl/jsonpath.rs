@@ -189,8 +189,10 @@ pub(super) fn select_optional(
 /// ([`set_at_reference_path`]), and no retrier or catcher takes either over
 /// ([`super::errors_match`]).
 ///
-/// A step that CAN be applied and names a place the document does not carry selected
-/// nothing instead, which is the reading failure [`select`] reports.
+/// A step naming a place the document does not carry — a member of an object that does
+/// not hold it, an index past the end of an array — is the same conflict: applying a step
+/// is not searching for it, so there is nothing to apply the rest of the path to. Only a
+/// text that is no reference path at all is left to the reading itself ([`select`]).
 pub(super) fn select_reference_path(
     path: &str,
     input: &Value,
@@ -203,9 +205,8 @@ pub(super) fn select_reference_path(
 }
 
 /// The conflict the first step of `path` that cannot be APPLIED to the value it reaches
-/// words, and `None` where every step of it applies — which includes a step naming a place
-/// the document does not carry and a text that is no reference path at all, each of them
-/// reported by the reading itself ([`select`]).
+/// words, and `None` where every step of it applies — which includes a text that is no
+/// reference path at all, reported by the reading itself ([`select`]).
 ///
 /// The document is the one the path is evaluated against, chosen exactly as
 /// [`select_optional`] chooses it: the context object for a path that begins with `$$`,
@@ -225,8 +226,9 @@ fn unappliable_step(path: &str, input: &Value, context: &Value) -> Option<String
 }
 
 /// [`unappliable_step`] against ONE document: the steps are followed from its root, and
-/// the first that names a member of a value that is not an object, or an index of a value
-/// that is not an array, is the one that could not be applied.
+/// the first that cannot be applied to the value it reaches is the one reported — a member
+/// of a value that is not an object or that does not carry it, an index of a value that is
+/// not an array or that the array does not reach.
 ///
 /// The walk is bounded by the path's own segments ([`MAX_PATH_SEGMENTS`], which
 /// [`reference_segments`] holds every path to) and reads the document without copying any
@@ -236,14 +238,13 @@ fn conflicted_step(expression: &str, root: &Value) -> Option<String> {
     let mut cursor = root;
     for segment in &segments {
         cursor = match segment {
-            Segment::Key(key) => match cursor.as_object() {
-                // The step applies: the value it named is where the next one is applied,
-                // and a place the object does not carry selected nothing.
-                Some(members) => members.get(key)?,
+            Segment::Key(key) => match cursor.as_object().and_then(|members| members.get(key)) {
+                // The step applies: the value it named is where the next one is applied.
+                Some(held) => held,
                 None => return Some(unable_to_apply_step(key, cursor)),
             },
-            Segment::Index(index) => match cursor.as_array() {
-                Some(items) => items.get(*index)?,
+            Segment::Index(index) => match cursor.as_array().and_then(|items| items.get(*index)) {
+                Some(held) => held,
                 None => return Some(unable_to_apply_step(&index.to_string(), cursor)),
             },
             // A reference path carries no selector over the members of a value, so none of

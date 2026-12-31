@@ -119,6 +119,7 @@ pub mod modify_selfservice_permissions_types;
 pub mod modify_streaming_properties_types;
 pub mod modify_workspace_access_properties_types;
 pub mod modify_workspace_creation_properties_types;
+pub mod modify_workspace_iam_properties_types;
 pub mod modify_workspace_properties_types;
 pub mod modify_workspace_state_types;
 pub mod reboot_workspaces_types;
@@ -355,6 +356,8 @@ pub use modify_workspace_access_properties_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_workspace_creation_properties_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_workspace_iam_properties_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_workspace_properties_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_workspace_state_types::*;
@@ -403,3 +406,8 @@ pub use update_workspace_image_permission_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_workspaces_pool_types::*;
 
+// A re-render emits a `#[path = "../types_local/mod.rs"] mod local;` hookup here, which
+// is removed on purpose: `types_local` is declared from `src/service.rs` (the one file
+// this crate's scaffold never rewrites), and declaring the same file from two modules
+// would give this crate TWO `WorkspaceProperties` types. See
+// `smithy-model/LOCAL-ADDITIONS.md`.

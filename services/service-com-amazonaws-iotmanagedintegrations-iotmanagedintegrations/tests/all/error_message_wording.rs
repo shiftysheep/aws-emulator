@@ -16,10 +16,12 @@
 //!   resource's absence (`Destination doesn't exist` for a `DestinationName` this region
 //!   has no destination under), quoting no name back;
 //! * a create judges what the request CARRIES before it asks the store about anything, so a
-//!   `CreateConnectorDestination` with no Secrets Manager ARN is answered
-//!   `SecretsManagerArn cannot be null or empty` even when its `CloudConnectorId` also names
-//!   no connector — the caller is told about the field it left out, not about the resource
-//!   the store would have been asked for.
+//!   `CreateConnectorDestination` naming a Secrets Manager ARN in NEITHER place the model
+//!   gives it (the destination's own `SecretsManager`, an authorization material of its
+//!   `AuthConfig`) is answered `SecretsManagerArn cannot be null or empty` even when its
+//!   `CloudConnectorId` also names no connector — the caller is told about the field it left
+//!   out, not about the resource the store would have been asked for. Which of the two
+//!   places an ARN may arrive on is `connector_destination_secrets_manager_source.rs`.
 //!
 //! A sentence that quotes no request value is the same for every request that reaches it,
 //! whatever made the resource absent (never created, deleted, or another region's) and
@@ -700,15 +702,13 @@ fn destination_bodies() -> Vec<DestinationBody> {
             }),
         },
         DestinationBody {
-            label: "general authorization",
+            // An authorization material carries a `SecretsManager` of its own (`@required`
+            // on `AuthMaterial`), so a General Authorization row that names NO ARN is one
+            // whose material list is empty.
+            label: "general authorization with no materials",
             members: json!({
                 "Name": "d",
-                "AuthConfig": {
-                    "GeneralAuthorization": [{
-                        "SecretsManager": secret("material"),
-                        "AuthMaterialName": "partner-key",
-                    }],
-                },
+                "AuthConfig": { "GeneralAuthorization": [] },
             }),
         },
         DestinationBody {

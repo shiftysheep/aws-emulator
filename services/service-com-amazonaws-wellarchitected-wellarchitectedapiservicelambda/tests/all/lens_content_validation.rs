@@ -407,6 +407,10 @@ async fn a_lens_review_a_template_does_not_hold_is_refused_naming_the_lens() {
 /// A `QuestionId` the lens under review does not ask is the modelled 400 naming
 /// `QuestionId`, on every operation that resolves one — of a workload's review and of a
 /// template's, which judge it against the same lens content.
+///
+/// The id is RESOLVED rather than measured, so the rows include values past the modelled
+/// `@length(1, 128)` of `QuestionId`: a value that names no question of the lens is refused
+/// as that whatever its length, and never as the member's own bound.
 #[tokio::test]
 async fn a_question_the_lens_does_not_ask_is_refused_naming_the_question() {
     let client = Client::new();
@@ -415,13 +419,18 @@ async fn a_question_the_lens_does_not_ask_is_refused_naming_the_question() {
 
     // The forms a `QuestionId` that is no question of the lens can take: a bare word, the
     // right question in another case (a `QuestionId` is matched exactly), a question id past
-    // the lens's own numbering, and a question of ANOTHER pillar's numbering that this lens
-    // does not ask.
-    let unasked: [(&str, &str); 4] = [
+    // the lens's own numbering, a question of ANOTHER pillar's numbering that this lens
+    // does not ask, and values one and far past the member's published ceiling of 128
+    // characters.
+    let past_the_ceiling = "q".repeat(129);
+    let far_past_the_ceiling = format!("ops-{}", "9".repeat(1_000));
+    let unasked: [(&str, &str); 6] = [
         ("bare-word", "not-a-question"),
         ("right-question-in-another-case", "OPS-01"),
         ("past-the-lenss-numbering", "ops-99"),
         ("question-of-no-pillar-of-this-lens", "governance_q0"),
+        ("one-past-the-published-ceiling", past_the_ceiling.as_str()),
+        ("far-past-the-published-ceiling", far_past_the_ceiling.as_str()),
     ];
 
     for (form, question_id) in unasked {

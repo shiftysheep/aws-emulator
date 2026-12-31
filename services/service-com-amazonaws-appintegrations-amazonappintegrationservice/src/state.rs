@@ -14,6 +14,22 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
 
+/// What a CLIENT SERVICE associating an APPLICATION puts in place: the association this service
+/// holds for it. Its own file, because it is one of the two seams another service reaches this
+/// store through.
+pub mod client_application_associations;
+/// What a CLIENT SERVICE pointed at a DATA INTEGRATION asks this service about it: whether the
+/// identifier it was handed names one at all. Its own file, because it is the seam a client
+/// service RESOLVES a data integration through — reading only, writing nothing.
+pub mod client_data_integrations;
+/// What a CLIENT SERVICE associating an event integration puts in place: the association this
+/// service holds for it and the managed EventBridge rule it runs on. Its own file, because it
+/// is the one seam another service reaches this store through.
+pub mod client_event_associations;
+/// The identity this service's own cross-service calls present, which is what makes the rule
+/// above a MANAGED one.
+pub mod service_principal_call;
+
 /// The secret one store's page cursors are authenticated under, from the shared
 /// continuation-token module every service of this workspace tells an issued token from a
 /// caller-assembled one with.
@@ -261,6 +277,22 @@ pub fn event_integration_not_found(name: &str) -> String {
     not_found_message(EVENT_INTEGRATION_RESOURCE, ADDRESSED_BY_NAME, name)
 }
 
+/// AppIntegrations' wording for a `DeleteEventIntegration` of an integration a client still
+/// holds an association of: "if the event integration is associated with clients, the request
+/// is rejected" (that operation's own documentation).
+///
+/// The sentence names what failed and why, with the integration's own name — the only variable
+/// part — taken from the request; the resource type is spelled as this API's own shapes spell
+/// it ([`EVENT_INTEGRATION_RESOURCE`] and the `EventIntegrationAssociation` shape
+/// `ListEventIntegrationAssociations` reports).
+pub fn event_integration_still_associated(name: &str) -> String {
+    format!(
+        "Failed to delete {EVENT_INTEGRATION_RESOURCE} with {ADDRESSED_BY_NAME}: {name}. An \
+         {EVENT_INTEGRATION_RESOURCE} with {EVENT_INTEGRATION_RESOURCE}Associations cannot be \
+         deleted."
+    )
+}
+
 /// [`not_found_message`] for the data integration `identifier` the request named.
 pub fn data_integration_not_found(identifier: &str) -> String {
     not_found_message(DATA_INTEGRATION_RESOURCE, ADDRESSED_BY_IDENTIFIER, identifier)
@@ -269,6 +301,23 @@ pub fn data_integration_not_found(identifier: &str) -> String {
 /// [`not_found_message`] for the application `identifier` the request named.
 pub fn application_not_found(identifier: &str) -> String {
     not_found_message(APPLICATION_RESOURCE, ADDRESSED_BY_IDENTIFIER, identifier)
+}
+
+/// AppIntegrations' wording for a `DeleteApplication` of an application a client still holds an
+/// association of: "if the application has associations, you must delete them first" (that
+/// operation's own documentation).
+///
+/// ONE template with [`event_integration_still_associated`], because it is one rule — a resource
+/// of this service that clients still hold associations of is not deletable — and AWS words both
+/// alike: what failed, the resource type and the resource's own NAME taken from state, then the
+/// association type that holds it. The resource types are spelled as this API's own shapes spell
+/// them ([`APPLICATION_RESOURCE`] and the `ApplicationAssociationSummary` shape
+/// `ListApplicationAssociations` reports).
+pub fn application_still_associated(name: &str) -> String {
+    format!(
+        "Failed to delete {APPLICATION_RESOURCE} with {ADDRESSED_BY_NAME}: {name}. An \
+         {APPLICATION_RESOURCE} with {APPLICATION_RESOURCE}Associations cannot be deleted."
+    )
 }
 
 /// AppIntegrations' wording for a resource the request addressed by a PAIR of
@@ -883,8 +932,10 @@ impl ApplicationAssociationRecord {
 /// integration association (`smithy_query(query="digest")` binds a create for every
 /// other resource of this service and none for this one). The association comes into
 /// being on the side of the client that associates the event integration, which is why
-/// the record's `client_id` and `event_bridge_rule_name` are that client's values rather
-/// than anything this service mints.
+/// the record's `client_id` is that client's own identifier rather than anything this
+/// service mints — it is written through the seam such a client reaches
+/// ([`client_event_associations`]), which is also where the EventBridge rule the
+/// association runs on is put in place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventIntegrationAssociationRecord {
     /// The identity of the association, and the last segment of
@@ -1174,13 +1225,15 @@ pub fn requires_auth_type(application_type: &str) -> bool {
     application_type == APPLICATION_TYPE_A2A_SERVER
 }
 
-/// How this service refuses an application whose type demands an authentication type
-/// its authentication setting does not name: the member the caller has to fill in, and
-/// the application type that demands it, read from the request rather than fixed, so
-/// every type [`requires_auth_type`] covers is reported about itself.
-fn auth_type_required(application_type: &str) -> String {
-    format!("AuthConfig.AuthType must be specified when ApplicationType is {application_type}.")
-}
+/// How this service refuses an application whose type demands an authentication type its
+/// authentication setting does not name.
+///
+/// AWS words this one ENTIRELY in fixed text, interpolating nothing from the request or from
+/// state: the requirement is keyed to the one application type that carries it
+/// ([`requires_auth_type`], from `AuthType`'s own documentation — "you must specify an
+/// authentication type for `A2A_SERVER` applications"), so the sentence names that type in
+/// prose rather than quoting a member or a value back.
+pub const AUTH_CONFIG_REQUIRED: &str = "AuthConfig is required for A2A server applications.";
 
 /// Why an application that would be STORED with this `ApplicationType` and this
 /// `AuthConfig` is not one this service can hold, or `None` when it is.
@@ -1202,7 +1255,7 @@ pub fn application_auth_problem(
             .and_then(|config| config.auth_type.as_deref())
             .is_none()
     {
-        return Some(auth_type_required(application_type));
+        return Some(AUTH_CONFIG_REQUIRED.to_string());
     }
     config.and_then(auth_config_problem)
 }
@@ -1353,11 +1406,13 @@ pub struct ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     /// is the one way to find the ones a given integration has. A `BTreeMap` so list
     /// order, and therefore pagination, is deterministic.
     ///
-    /// No operation of this API writes it — see [`EventIntegrationAssociationRecord`] —
-    /// so no request path grows it and it needs no stored-resource ceiling of its own: an
+    /// No operation of this API writes it — see [`EventIntegrationAssociationRecord`]: an
     /// event integration this service created has no associations until the client side
     /// associates it, and `ListEventIntegrationAssociations` reports whatever is stored
-    /// here.
+    /// here. What a client's associate writes it through is
+    /// [`client_event_associations::associate_event_integration`], which bounds it at
+    /// [`client_event_associations::MAX_STORED_EVENT_INTEGRATION_ASSOCIATIONS`] entries
+    /// so that path cannot grow it without end either.
     pub event_integration_associations: BTreeMap<String, EventIntegrationAssociationRecord>,
     /// The secret the six listings of this service authenticate their page cursors under,
     /// drawn from the system's randomness when the store is created ([`PageTokenKey`]):

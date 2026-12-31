@@ -100,6 +100,39 @@ pub fn a_monitor_is_in_alarm<Eng: Send + Sync + 'static>(
     !sounding_monitors(engine, specification).is_empty()
 }
 
+/// The most monitors one refresh may be watched against: "the names of one or more CloudWatch
+/// alarms to monitor for the instance refresh. You can specify up to 10 alarms"
+/// (`smithy_query(query="doc",shape="AlarmSpecification",member="Alarms")`).
+///
+/// The cap is the RULE the member documents, not a figure read off any one request, which is
+/// why the sentence below states it from here.
+pub const MAX_MONITORS: usize = 10;
+
+/// What Amazon EC2 Auto Scaling answers a specification naming more monitors than that.
+///
+/// Fixed text apart from the cap itself: it names none of the alarms the request listed and
+/// not the group either, so the same sentence is answered however many over the cap the
+/// specification went.
+#[must_use]
+pub fn too_many_monitors_message() -> String {
+    format!(
+        "The CloudWatch alarm specification contains more than the maximum allowed number of \
+         alarms ({MAX_MONITORS})."
+    )
+}
+
+/// Whether `specification` names more monitors than a refresh may be watched against.
+///
+/// Counted over the member AS SENT — every entry the list carries — because the cap is on what
+/// the specification states, not on the distinct names it resolves to
+/// ([`monitored_alarms`], which is the reading of the monitors a refresh really runs under).
+#[must_use]
+pub fn too_many_monitors(specification: Option<&AlarmSpecification>) -> bool {
+    specification
+        .and_then(|specification| specification.alarms.as_ref())
+        .is_some_and(|alarms| alarms.len() > MAX_MONITORS)
+}
+
 /// The fixed lead of the sentence a request naming a monitor that does not exist is refused
 /// with.
 ///

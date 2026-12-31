@@ -236,22 +236,27 @@ async fn create_key_refuses_what_it_cannot_mint() {
         (
             "key material created in a CloudHSM cluster",
             json!({"Origin": "AWS_CLOUDHSM"}),
-            "UnsupportedOperationException",
+            "ValidationException",
         ),
         (
             "key material in an external key store",
             json!({"Origin": "EXTERNAL_KEY_STORE"}),
-            "UnsupportedOperationException",
+            "ValidationException",
         ),
         (
             "external key store id",
             json!({"CustomKeyStoreId": "cks-1234567890abcdef0"}),
+            "ValidationException",
+        ),
+        (
+            "a key store id under an origin that admits one, naming no key store",
+            json!({"Origin": "AWS_CLOUDHSM", "CustomKeyStoreId": "cks-1234567890abcdef0"}),
             "CustomKeyStoreNotFoundException",
         ),
         (
             "external key id",
             json!({"XksKeyId": "external-key-1"}),
-            "UnsupportedOperationException",
+            "ValidationException",
         ),
         (
             "spec members disagree",

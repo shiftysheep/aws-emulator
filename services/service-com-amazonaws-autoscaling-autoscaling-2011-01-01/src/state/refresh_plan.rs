@@ -126,12 +126,12 @@ pub enum RefreshStop {
 }
 
 /// What the SECOND of a replacement's two moves is made from: the replacement it completes,
-/// which way round the window makes the pair, the launch source a move that launches
-/// launches from, what the activity it records says and the instant it is made at.
+/// the launch source a move that launches launches from, what the activity it records says
+/// and the instant it is made at. WHICH way round the pair is made is the replacement's own
+/// ([`RefreshReplacement::window`]).
 #[derive(Debug)]
 struct ReplacementMove<'a> {
     replacement: &'a RefreshReplacement,
-    window: ReplacementWindow,
     desired_configuration: Option<&'a DesiredConfiguration>,
     cause: &'a str,
     at: SystemTime,
@@ -203,23 +203,32 @@ impl StoredInstanceRefresh {
             return ReplacementWindow::InPlace;
         };
         let admitted = i64::from(desired_capacity).saturating_mul(i64::from(ceiling.max(0))) / 100;
-        if admitted > i64::from(desired_capacity) || self.dips_below_its_floor(desired_capacity) {
+        // And how many it HOLDS towards that capacity at this instant, which is what says
+        // whether the extra one fits: a group already holding every instance the ceiling
+        // admits — the group a stop left holding the surge a refresh had launched, or one an
+        // unrelated capacity change left above its capacity — has no room left to launch into,
+        // so the next replacement is made the way that needs none
+        // ([`StoredGroup::active_instance_count`]).
+        let held = i64::from(group.map_or(0, StoredGroup::active_instance_count).max(0));
+        if held < admitted || self.dips_below_its_floor(desired_capacity, held) {
             ReplacementWindow::Surge
         } else {
             ReplacementWindow::InPlace
         }
     }
 
-    /// Whether taking ONE instance of a group holding `desired_capacity` out of service would
-    /// leave fewer serving than this refresh's floor keeps.
+    /// Whether taking ONE of the `held` instances of a group configured for
+    /// `desired_capacity` out of service would leave fewer serving than this refresh's floor
+    /// keeps.
     ///
     /// The floor is the refresh's own `MinHealthyPercentage`, which every recorded refresh
     /// carries ([`super::refresh_preferences::effective`] resolves the request's, the group's
     /// instance maintenance policy's and the member's documented default in that order), read
-    /// against the group's desired capacity exactly as the ceiling above is. The count that
-    /// has to keep serving is that percentage of the capacity rounded UP, because a fraction
-    /// of an instance serves nothing.
-    fn dips_below_its_floor(&self, desired_capacity: i32) -> bool {
+    /// against the group's desired capacity exactly as the ceiling above is — while what is
+    /// left serving is read off the instances the group is HOLDING, since those are the ones
+    /// that would be one fewer. The count that has to keep serving is that percentage of the
+    /// capacity rounded UP, because a fraction of an instance serves nothing.
+    fn dips_below_its_floor(&self, desired_capacity: i32, held: i64) -> bool {
         let Some(floor) = self
             .preferences
             .as_ref()
@@ -232,7 +241,25 @@ impl StoredInstanceRefresh {
         // fewer than that count is a dip. Both sides are multiplied by 100 so the percentage
         // is weighed without a division — which is also what rounds the count the floor keeps
         // UP, since any remainder leaves the left side short.
-        (capacity - 1).saturating_mul(100) < capacity.saturating_mul(i64::from(floor.clamp(0, 100)))
+        (held - 1).saturating_mul(100) < capacity.saturating_mul(i64::from(floor.clamp(0, 100)))
+    }
+}
+
+impl RefreshReplacement {
+    /// Which way round this replacement is BEING made, read off the move it has already made
+    /// rather than from the window the refresh would start a replacement in now.
+    ///
+    /// A replacement that launched an instance first is a surge whatever the group holds by
+    /// the time its second move falls due, and one that took an instance out first is an
+    /// in-place replacement: the pair of moves is decided once, when the first of them is
+    /// made ([`StoredInstanceRefresh::replacement_window`]), so the second cannot be made the
+    /// other way round.
+    pub(super) fn window(&self) -> ReplacementWindow {
+        if self.launched_instance_id.is_some() {
+            ReplacementWindow::Surge
+        } else {
+            ReplacementWindow::InPlace
+        }
     }
 }
 
@@ -270,7 +297,7 @@ impl AutoScalingState {
         } else {
             AutoScalingState::instance_refresh_cause(due, &instance_refresh_id)
         };
-        let window = refresh.replacement_window(self.groups.get(&group_name));
+        let starting_window = refresh.replacement_window(self.groups.get(&group_name));
         let in_flight = refresh.in_flight.clone();
         let percentage_before = refresh.percentage_complete;
 
@@ -290,7 +317,19 @@ impl AutoScalingState {
                     }
                     NextRefreshMember::None => return false,
                 };
-                let launched = match window {
+                // That member is one a lifecycle hook of the group is HOLDING: its own
+                // transition has not finished and nothing but the resolution of that hold
+                // moves it, so the refresh waits for the hold exactly as it waits for the
+                // hold on a move it has already started
+                // ([`AutoScalingState::replacement_move_is_held`]) rather than starting a
+                // replacement whose moves it could not make.
+                if self.instance_is_held_by_lifecycle_hook(&group_name, &instance_id) {
+                    if let Some(refresh) = self.instance_refreshes.get_mut(index) {
+                        refresh.next_step_due = Some(due + INSTANCE_REFRESH_REPLACEMENT);
+                    }
+                    return true;
+                }
+                let launched = match starting_window {
                     ReplacementWindow::Surge => {
                         let Some(launched) = self.launch_refresh_replacement(
                             engine,
@@ -354,7 +393,6 @@ impl AutoScalingState {
                     index,
                     &ReplacementMove {
                         replacement: &replacement,
-                        window,
                         desired_configuration: desired_configuration.as_ref(),
                         cause: &cause,
                         at: due,
@@ -420,7 +458,7 @@ impl AutoScalingState {
         let rolling_back = refresh.is_rolling_back();
         let group_name = refresh.auto_scaling_group_name.clone();
         let replaced_instance_id = second.replacement.replaced_instance_id.clone();
-        match second.window {
+        match second.replacement.window() {
             ReplacementWindow::Surge => {
                 self.take_refresh_instance_out(
                     engine,
@@ -666,17 +704,29 @@ impl AutoScalingState {
     /// launched one, and an in-place replacement took one out
     /// ([`RefreshReplacement::launched_instance_id`]).
     fn replacement_move_is_held(&self, group_name: &str, replacement: &RefreshReplacement) -> bool {
-        let Some(group) = self.groups.get(group_name) else {
-            return false;
-        };
         let moved = replacement
             .launched_instance_id
             .as_ref()
             .unwrap_or(&replacement.replaced_instance_id);
-        group
-            .instances
-            .iter()
-            .any(|instance| instance.instance_id == *moved && instance.is_held_by_lifecycle_hook())
+        self.instance_is_held_by_lifecycle_hook(group_name, moved)
+    }
+
+    /// Whether a lifecycle hook of `group_name` is holding `instance_id` at this instant.
+    ///
+    /// The ONE reading of "this instance is waiting at a hook" the refresh driver makes, for
+    /// every step that would move an instance: a hold ends when the client passes its token
+    /// back or when the hook's own deadline runs out, so a refresh — and the stop of one —
+    /// waits for it rather than moving the instance out from under it.
+    pub(super) fn instance_is_held_by_lifecycle_hook(
+        &self,
+        group_name: &str,
+        instance_id: &str,
+    ) -> bool {
+        self.groups.get(group_name).is_some_and(|group| {
+            group.instances.iter().any(|instance| {
+                instance.instance_id == *instance_id && instance.is_held_by_lifecycle_hook()
+            })
+        })
     }
 
     /// Finish the replacement a refresh was part way through when it was STOPPED — rolled
@@ -702,6 +752,12 @@ impl AutoScalingState {
     /// ([`StoredInstanceRefresh::replaced_instance_ids`]), since a rollback that replaced it
     /// back would launch a third instance for capacity the group already holds.
     ///
+    /// Neither of those happens while a lifecycle hook is HOLDING the move that replacement
+    /// started: a held instance is moved by nothing but the resolution of its own hold, so a
+    /// stop that finds one leaves both instances exactly where they stand — the surge is not
+    /// taken back out and the member it stands in for is not taken out either — and the hold
+    /// stays the client's to complete.
+    ///
     /// Leaves the refresh's next due instant alone: WHEN the stop itself completes is the
     /// caller's own ([`AutoScalingState::cancel_instance_refresh`],
     /// [`AutoScalingState::roll_back_instance_refresh`]).
@@ -720,7 +776,6 @@ impl AutoScalingState {
         };
         let instance_refresh_id = refresh.instance_refresh_id.clone();
         let group_name = refresh.auto_scaling_group_name.clone();
-        let window = refresh.replacement_window(self.groups.get(&group_name));
         // Whether what is being stopped is replacing the group's instances BACK: the stop
         // that starts a rollback is one (its status has not been written yet), and so is a
         // cancellation of a rollback already under way.
@@ -738,11 +793,26 @@ impl AutoScalingState {
         } else {
             AutoScalingState::instance_refresh_cause(now, &instance_refresh_id)
         };
+        // A replacement whose own move a lifecycle hook is still HOLDING is not one a stop can
+        // act on, whichever stop it is: the instance the refresh launched has not come into
+        // service and the one it was replacing has not left, and nothing but the hold's own
+        // resolution moves either — "if you finish before the timeout period ends, send a
+        // callback by using the CompleteLifecycleAction API call"
+        // ([`AutoScalingState::replacement_move_is_held`]). So neither finishing the
+        // replacement nor taking its surge back out happens here: the stop leaves both
+        // instances exactly where they are, the hold stays the client's to complete, and the
+        // capacity the group then holds twice is what its own convergence settles.
+        if self.replacement_move_is_held(&group_name, &replacement) {
+            if let Some(refresh) = self.instance_refreshes.get_mut(index) {
+                refresh.in_flight = None;
+            }
+            return;
+        }
         if stop == RefreshStop::Rollback {
             if let Some(refresh) = self.instance_refreshes.get_mut(index) {
                 refresh.in_flight = None;
             }
-            if window == ReplacementWindow::Surge {
+            if replacement.window() == ReplacementWindow::Surge {
                 // The surge goes back out, and the refresh stops counting it among the
                 // replacements it made, so nothing replaces it back in turn.
                 let Some(launched) = replacement.launched_instance_id.clone() else {
@@ -768,25 +838,11 @@ impl AutoScalingState {
             }
             return;
         }
-        // A replacement whose own move a lifecycle hook is still HOLDING is not one a
-        // cancellation can finish: the instance the refresh launched has not come into service,
-        // so taking the instance it stands in for out of service would leave the group serving
-        // neither of the two. The stop leaves both exactly where they are — the hold resolves
-        // on its hook's own terms, and the capacity the group then holds twice is what its own
-        // convergence settles — and the instance the refresh set out to replace stays pending,
-        // unreplaced.
-        if self.replacement_move_is_held(&group_name, &replacement) {
-            if let Some(refresh) = self.instance_refreshes.get_mut(index) {
-                refresh.in_flight = None;
-            }
-            return;
-        }
         if !self.complete_refresh_replacement(
             engine,
             index,
             &ReplacementMove {
                 replacement: &replacement,
-                window,
                 desired_configuration: desired_configuration.as_ref(),
                 cause: &cause,
                 at: now,

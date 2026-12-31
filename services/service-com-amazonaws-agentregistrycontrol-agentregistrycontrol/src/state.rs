@@ -1086,7 +1086,8 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
 
     /// Forget every remembered answer naming a removed resource: the resource itself and
     /// anything nested under it, since a registry's ARN is the prefix of its records'
-    /// ARNs. The prefix only counts when the ARN either ends there or continues with the
+    /// ARNs. For a call site where the resource the ARN names is STILL there, this is the
+    /// wrong helper — see [`forget_idempotency_of`](Self::forget_idempotency_of). The prefix only counts when the ARN either ends there or continues with the
     /// `/` that starts a nested resource, so one id that is a text prefix of another
     /// (`RegistryId` is 12..16 characters) cannot take the other's tokens with it.
     pub fn forget_idempotency_under(&mut self, arn: &str) {
@@ -1098,6 +1099,22 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
                     .strip_prefix(arn)
                     .is_some_and(|nested| nested.starts_with('/'))
         });
+    }
+
+    /// Forget what ONE operation remembered for `arn`, leaving every other operation's
+    /// binding to that ARN in place.
+    ///
+    /// Not every resource of this service is addressed by an ARN of its own: a publisher
+    /// association is addressed by the ARN of the registry record it binds, so the ARN
+    /// alone cannot tell the association from the record that outlives it. The operation
+    /// the answer was remembered under is what separates them, so releasing the
+    /// association drops what the association's own create answered and nothing else —
+    /// the record is still there, and a replay of the call that created it is still a
+    /// replay of a call this service served.
+    pub fn forget_idempotency_of(&mut self, operation: &str, arn: &str) {
+        let prefix = format!("{operation}#");
+        self.idempotency
+            .retain(|key, remembered| !key.starts_with(&prefix) || remembered.answer.arn != arn);
     }
 
     /// A registry id no registry holds: 12 characters of `[0-9a-f]`, which satisfies
@@ -1124,6 +1141,52 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
                 return candidate;
             }
         }
+    }
+
+    /// The ARN the registry record `record_arn` names carries in this store — whatever
+    /// well-formed ARN of that record a request supplied — or `None` when this account holds
+    /// no such record.
+    ///
+    /// A record's ARN is minted from the credential scope of the request that created it
+    /// ([`record_arn`] over [`registry_arn`]), while a `RegistryRecordArn` a later request
+    /// addresses the record with is only held to the model's pattern, so one record is named
+    /// by more than one admitted ARN. Every store keyed by a record's ARN —
+    /// [`Self::associations`] above all — is keyed by the ARN the STORED record carries, so
+    /// an operation that addresses a record by its ARN resolves it HERE and acts under the
+    /// key this hands back; otherwise two requests naming one record reach two entries.
+    /// The resolution itself is this service's one ARN resolver ([`taggable_resource`]), so
+    /// a reader and a writer cannot admit different values.
+    pub fn stored_record_arn(&self, record_arn: &str) -> Option<String> {
+        let TaggableResource::Record {
+            registry_id,
+            record_id,
+        } = taggable_resource(record_arn)?
+        else {
+            return None;
+        };
+        Some(
+            self.registries
+                .get(&registry_id)?
+                .records
+                .get(&record_id)?
+                .record_arn
+                .clone(),
+        )
+    }
+
+    /// The publisher association of the registry record `record_arn` names, to write, or
+    /// `None` where that ARN names no record of this account or that record holds no
+    /// association.
+    ///
+    /// The writing counterpart of [`Self::record_publisher_association`]: the resolution
+    /// ([`Self::stored_record_arn`]) and the lookup travel together, so a writer handed a
+    /// request's ARN cannot reach the store under a key its readers do not use.
+    pub fn record_publisher_association_mut(
+        &mut self,
+        record_arn: &str,
+    ) -> Option<&mut StoredAssociation> {
+        let key = self.stored_record_arn(record_arn)?;
+        self.associations.get_mut(&key)
     }
 
     /// The publisher association of the registry record `record_arn` names, in the form a

@@ -172,8 +172,8 @@ async fn a_created_request_validator_is_persisted_and_read_back_member_for_membe
         let id = string_member(&created, "id", case);
         assert_eq!(
             id.chars().count(),
-            10,
-            "case {case}: a request validator id is 10 characters, got {id:?}"
+            6,
+            "case {case}: a request validator id is 6 characters, got {id:?}"
         );
         assert!(
             id.chars()

@@ -257,19 +257,17 @@ pub const CLUSTER_ALREADY_IN_A_CLUSTER_GROUP_MESSAGE: &str =
 
 /// What a remove addressed to a DB cluster the named group does not hold is refused with.
 ///
-/// Membership is the GROUP's own member list, so a cluster that is not among its members is a
-/// value the call cannot be made with, whatever else is true of it: a cluster of the account
-/// that was never added and a reference that resolves to no cluster at all are both reported as
-/// "not found in" the cluster group rather than as a resource that is not there. Worded as this
-/// service words the same refusal for a cluster a GLOBAL DATABASE does not hold
-/// ([`cluster_not_in_global_cluster_message`]) — the one other collection of DB clusters this
-/// front door serves — with this collection's own resource kind in it.
+/// Membership is the GROUP's own member list, so a cluster that is not among its members has no
+/// membership to end: the cluster is in no state this removal can be performed from, which is
+/// the modelled `InvalidDBClusterStateFault` the operation declares rather than a complaint
+/// about a parameter value — every identifier the request carried does name a resource.
 ///
-/// `named` is the DB cluster the REQUEST carried, in the spelling it wrote, and `group` the
-/// group identifier it carried, as in that sibling.
-pub fn cluster_not_in_db_cluster_group_message(named: &str, group: &str) -> String {
-    format!("Cluster {named} is not found in cluster group {group}")
-}
+/// Fixed text, interpolating NEITHER identifier: Amazon RDS states what it can't do, the state
+/// of affairs that blocks it and what to check, so a caller matching the sentence reads one
+/// text rather than one per identifier and no identifier is disclosed.
+pub const CLUSTER_NOT_IN_A_CLUSTER_GROUP_MESSAGE: &str =
+    "RDS can't remove the DB cluster from the cluster group because the DB cluster isn't a \
+     member of the specified cluster group. Verify that the cluster group identifier is correct.";
 
 /// What an add whose cluster runs another engine than the group is refused with: "the DB cluster
 /// must use the same database engine as the DB cluster group". Fixed text, for the reason above.
@@ -291,17 +289,53 @@ pub const CLUSTER_WINDOW_OVERLAPS_CLUSTER_GROUP_BACKUP_WINDOW_MESSAGE: &str =
     "Aurora can't add the DB cluster to the cluster group because the maintenance window of the \
      DB cluster overlaps the backup window of the cluster group.";
 
+/// What an add whose cluster runs a release BELOW the group's engine-version floor is refused
+/// with ([`ComAmazonawsRdsAmazonrdsv19State::db_cluster_group_engine_version_floor`]).
+///
+/// A DB cluster group upgrades its member DB clusters in waves to one engine version, so a
+/// candidate below the version its members already stand on is a member no wave of the group
+/// could carry: the add is refused rather than recorded, and the group's member list is
+/// unchanged.
+///
+/// The sentence names the release the CANDIDATE runs, the engine family as this front door
+/// names that product ([`crate::ops::describe_db_engine_versions::engine_facts`], the same name
+/// its version descriptions are built from) and the release it must reach — all three read from
+/// the stored records — so a caller knows what to upgrade the cluster to.
+pub fn cluster_below_cluster_group_minimum_version_message(
+    engine: &str,
+    cluster_engine_version: &str,
+    group_engine_version: &str,
+) -> String {
+    let product = crate::ops::describe_db_engine_versions::engine_facts(engine)
+        .map_or(engine, |facts| facts.product);
+    format!(
+        "Aurora can't add the DB cluster to the cluster group because engine version \
+         {cluster_engine_version} isn't supported. Upgrade to engine version {product} version \
+         {group_engine_version} or higher."
+    )
+}
+
 /// What a delete of a DB cluster that is still a member of a DB cluster group is refused with.
 ///
 /// A member leaves its group with `RemoveDBClusterFromDBClusterGroup` — after which "the DB
 /// cluster continues to run as a standalone DB cluster" — before it can be deleted, so a delete
-/// that would leave the group holding a cluster this store no longer has is refused. Worded as
-/// this model words the same refusal for a cluster that still holds DB instances
-/// ([`CLUSTER_STILL_HAS_MEMBERS_MESSAGE`]), because it is that same front door answering: what
-/// cannot be deleted, then the precondition that blocks it, naming neither the cluster nor the
-/// group, so neither identifier is disclosed.
-pub const CLUSTER_STILL_IN_A_CLUSTER_GROUP_MESSAGE: &str =
-    "Cluster can't be deleted. It's still a member of a DB cluster group.";
+/// that would leave the group holding a cluster this store no longer has is refused. The
+/// sentence names WHICH cluster and WHICH group block the delete and the call that ends the
+/// membership, so a caller can clear the refusal from the text alone.
+///
+/// `resource_id` is the cluster's `DbClusterResourceId` — the "Region-unique, immutable
+/// identifier for the DB cluster", which names it whatever it is currently called — and
+/// `group_identifier` the identifier of the group that holds it, both read from the STORED
+/// records rather than from the request.
+pub fn cluster_is_a_cluster_group_member_message(
+    resource_id: &str,
+    group_identifier: &str,
+) -> String {
+    format!(
+        "DB cluster {resource_id} is a member of DB cluster group {group_identifier}. Remove it \
+         with RemoveDBClusterFromDBClusterGroup before deleting it."
+    )
+}
 
 /// The most `TagSpecifications` entries one request may carry.
 ///
@@ -353,6 +387,28 @@ pub fn routing_requires_message(member: &str) -> String {
 pub fn admin_user_pair_message(named: &str, missing: &str) -> String {
     format!("{missing} must be specified together with {named}")
 }
+
+/// What a CREATE that names admin user credentials for a DB cluster group it is not enabling
+/// routing for is refused with.
+///
+/// `AdminUsername` and `AdminUserPassword` are the credentials "the ROUTING endpoint uses to
+/// connect to the member DB clusters", and `EnableRouting` is "default: false" — so credentials
+/// on a group that gets no routing endpoint name a login nothing would ever use, and the request
+/// is refused before a group exists rather than stored as a configuration the real service never
+/// admits. Aurora words it as what it can't do, the state of affairs that blocks it and the two
+/// ways out of it, interpolating NOTHING: neither the identifier nor the user name is in the
+/// sentence, so a caller matching on it reads one text and no credential is echoed back.
+pub const ADMIN_USER_NEEDS_ROUTING_ON_CREATE_MESSAGE: &str =
+    "Aurora can't create the DB cluster group with admin user credentials because routing isn't \
+     enabled. Enable routing for the new DB cluster group, or omit the admin user credentials.";
+
+/// What a MODIFY that names admin user credentials while routing is not enabled for the group is
+/// refused with: the same rule at the other front door that takes the pair, worded for the change
+/// it refuses rather than for a group being created, and interpolating nothing for the reason
+/// above.
+pub const ADMIN_USER_NEEDS_ROUTING_ON_MODIFY_MESSAGE: &str =
+    "Aurora can't modify the DB cluster group with admin user credentials because routing isn't \
+     enabled. Enable routing for the DB cluster group, or omit the admin user credentials.";
 
 /// What a `VpcSubnetIds` set holding fewer than [`MIN_ROUTING_ENDPOINT_SUBNETS`] subnets is
 /// refused with: the documented placement rule, with the count the request named.
@@ -486,6 +542,20 @@ pub struct DbClusterGroupRecord {
     /// `Engine`: "the database engine used by the DB cluster group. All member DB clusters
     /// must use this engine."
     pub engine: String,
+    /// The engine version the GROUP runs: the LATEST release its engine publishes, which is the
+    /// release Amazon RDS creates a DB cluster group at
+    /// ([`crate::ops::describe_db_engine_versions::newest_published_version`]), and the version an
+    /// applied `ModifyDBClusterGroup` upgrade moved it to.
+    ///
+    /// It is the floor a DB cluster has to reach to JOIN the group where the group holds no
+    /// member to read a floor off yet
+    /// ([`ComAmazonawsRdsAmazonrdsv19State::db_cluster_group_engine_version_floor`]): the group's
+    /// members are upgraded in waves to one engine version, so a cluster below the version the
+    /// group itself runs is one no wave of the group could carry.
+    ///
+    /// `None` for a group whose engine this service publishes no release for, which stands on no
+    /// version at all.
+    pub engine_version: Option<String>,
     /// `PreferredMaintenanceWindow`, stored in the form this front door reports it in: the
     /// window the request wrote, with its day abbreviations in the `Ddd` form the member
     /// publishes its valid days in ([`published_maintenance_window`]).
@@ -836,6 +906,90 @@ impl DbClusterGroupRecord {
 }
 
 impl ComAmazonawsRdsAmazonrdsv19State {
+    /// The engine versions the MEMBER DB clusters of `group` are running, read off those
+    /// clusters' own records — the versions `MinEngineVersion` ("the lowest engine version among
+    /// the member DB clusters of the DB cluster group") and `MaxEngineVersion` are the bounds of,
+    /// and the versions the group's engine-version floor is read from
+    /// ([`Self::db_cluster_group_engine_version_floor`]).
+    ///
+    /// A member whose cluster this store no longer holds, and one whose record carries no
+    /// version, contribute none: the group reports the versions its members RUN rather than a
+    /// version nothing is running.
+    pub fn db_cluster_group_member_engine_versions(
+        &self,
+        group: &DbClusterGroupRecord,
+    ) -> Vec<String> {
+        group
+            .members
+            .iter()
+            .filter_map(|member| self.resolve_db_cluster(&group.region, &member.cluster_arn))
+            .filter_map(|cluster| cluster.engine_version.clone())
+            .collect()
+    }
+
+    /// `MinEngineVersion` and `MaxEngineVersion`: "the lowest engine version among the member DB
+    /// clusters of the DB cluster group" and the highest, ordered by the release order the
+    /// group's engine publishes
+    /// ([`crate::ops::describe_db_engine_versions::published_version_rank`]).
+    ///
+    /// A group that holds no member reports neither, and so does one whose members all run
+    /// releases this service publishes no order for: a bound is reported only where the versions
+    /// it is read from can be ordered.
+    pub fn db_cluster_group_engine_version_bounds(
+        &self,
+        group: &DbClusterGroupRecord,
+    ) -> (Option<String>, Option<String>) {
+        let mut ranked: Vec<(usize, String)> = self
+            .db_cluster_group_member_engine_versions(group)
+            .into_iter()
+            .filter_map(|version| {
+                crate::ops::describe_db_engine_versions::published_version_rank(
+                    &group.engine,
+                    &version,
+                )
+                .map(|rank| (rank, version))
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        let lowest = ranked.first().map(|(_, version)| version.clone());
+        let highest = ranked.last().map(|(_, version)| version.clone());
+        (lowest, highest)
+    }
+
+    /// The engine version a DB cluster must be AT OR ABOVE to join `group`: the lowest version
+    /// among its members, which is the version the group reports as its `MinEngineVersion`, and
+    /// the version the GROUP itself runs ([`DbClusterGroupRecord::engine_version`]) while it
+    /// holds no member to read one off.
+    ///
+    /// A DB cluster group upgrades its member DB clusters in waves to one engine version, so a
+    /// candidate below the floor the group already stands on is a member that wave could not
+    /// carry — which is what `AddDBClusterToDBClusterGroup` refuses
+    /// ([`cluster_below_cluster_group_minimum_version_message`]).
+    pub fn db_cluster_group_engine_version_floor(
+        &self,
+        group: &DbClusterGroupRecord,
+    ) -> Option<String> {
+        self.db_cluster_group_engine_version_bounds(group)
+            .0
+            .or_else(|| group.engine_version.clone())
+    }
+
+    /// Project a stored DB cluster group onto the modelled `DBClusterGroup` output shape, with
+    /// the engine-version bounds read from the records of its MEMBER DB clusters
+    /// ([`Self::db_cluster_group_engine_version_bounds`]).
+    ///
+    /// The ONE way an operation reports a DB cluster group, so a create, a read and a
+    /// modification cannot disagree about what it publishes.
+    pub fn db_cluster_group_to_wire(&self, group: &DbClusterGroupRecord) -> DBClusterGroup {
+        let (min_engine_version, max_engine_version) =
+            self.db_cluster_group_engine_version_bounds(group);
+        DBClusterGroup {
+            min_engine_version,
+            max_engine_version,
+            ..group.to_wire()
+        }
+    }
+
     /// Every DB cluster group stored in `region`, in key order — the order
     /// `DescribeDBClusterGroups` reports and pages them in.
     pub fn db_cluster_groups_in(&self, region: &str) -> Vec<&DbClusterGroupRecord> {
@@ -921,6 +1075,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             // new version.
             if let Some(engine_version) = group.due_engine_version_upgrade(now) {
                 group.pending_engine_version = None;
+                // The GROUP runs the version it was upgraded to from now on, which is the floor
+                // a DB cluster has to reach to join it while it holds no member
+                // ([`DbClusterGroupRecord::engine_version`]).
+                group.engine_version = Some(engine_version.clone());
                 upgraded.push((
                     group
                         .members
@@ -1207,6 +1365,7 @@ mod tests {
             resource_id: mint_db_cluster_group_resource_id(1),
             status: row.status.to_string(),
             engine: "aurora-mysql".to_string(),
+            engine_version: None,
             preferred_maintenance_window: published_maintenance_window(
                 DEFAULT_PREFERRED_MAINTENANCE_WINDOW,
             ),

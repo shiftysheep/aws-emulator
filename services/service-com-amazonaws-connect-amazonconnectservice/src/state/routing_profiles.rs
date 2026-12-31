@@ -22,7 +22,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     MediaConcurrency, RoutingProfile, RoutingProfileManualAssignmentQueueConfig,
-    RoutingProfileQueueConfig,
+    RoutingProfileQueueConfig, RoutingProfileQueueReference, RoutingProfileSummary,
 };
 
 use super::{tags_out, to_date_time, InstanceRecord};
@@ -35,6 +35,36 @@ pub const ROUTING_PROFILES_PER_INSTANCE_QUOTA: usize = 1_000;
 /// The segment a routing profile's ARN adds to its instance's own: AWS publishes a routing
 /// profile as `arn:…:instance/<InstanceId>/routing-profile/<RoutingProfileId>`.
 pub const ROUTING_PROFILE_SEGMENT: &str = "routing-profile";
+
+/// The page size `ListRoutingProfiles` uses when the caller sends no `MaxResults`: the value
+/// its own page-size member documents
+/// (`smithy_query(query="doc",shape="ListRoutingProfilesRequest",member="MaxResults")` -> "The
+/// maximum number of results to return per page. The default MaxResult size is 100.").
+pub const LIST_ROUTING_PROFILES_DEFAULT_PAGE_SIZE: usize = 100;
+
+/// The name of the routing profile every new Connect instance is born with: AWS provisions a
+/// new instance with one default routing profile, documented as `Basic Routing Profile`, so a
+/// listing of an instance nobody has created a profile in is non-empty and the account always
+/// holds a profile a user can be created under. As with the default queue and flows, the
+/// requirement is the non-empty provisioned set, not this identifier.
+pub const DEFAULT_ROUTING_PROFILE_NAME: &str = "Basic Routing Profile";
+
+/// What the default routing profile reports as its `Description`.
+pub const DEFAULT_ROUTING_PROFILE_DESCRIPTION: &str =
+    "The default routing profile created with the Amazon Connect instance.";
+
+/// The channel the default routing profile works, and the queue configuration's order and
+/// wait: the instance's default queue is a `STANDARD` (voice) queue, so the provisioned
+/// profile takes that queue's contacts on `VOICE` at the only concurrency the model admits
+/// for that channel ([`CHANNEL_CONCURRENCY_RANGES`] -> VOICE 1..1), at the first position of
+/// `Priority`'s own modelled range and with no added wait.
+pub const DEFAULT_ROUTING_PROFILE_CHANNEL: &str = "VOICE";
+/// See [`DEFAULT_ROUTING_PROFILE_CHANNEL`].
+pub const DEFAULT_ROUTING_PROFILE_CONCURRENCY: i32 = 1;
+/// See [`DEFAULT_ROUTING_PROFILE_CHANNEL`].
+pub const DEFAULT_ROUTING_PROFILE_PRIORITY: i32 = 1;
+/// See [`DEFAULT_ROUTING_PROFILE_CHANNEL`].
+pub const DEFAULT_ROUTING_PROFILE_DELAY: i32 = 0;
 
 /// The `AgentAvailabilityTimer` a routing profile created without one carries, from
 /// `com.amazonaws.connect#AgentAvailabilityTimer`
@@ -101,9 +131,58 @@ pub struct RoutingProfileRecord {
     pub tags: BTreeMap<String, String>,
     pub last_modified_time: SystemTime,
     pub last_modified_region: String,
+    /// `IsDefault`: true only for the profile `CreateInstance` provisioned the instance with.
+    /// A profile a caller minted is never the instance's default one.
+    pub is_default: bool,
 }
 
 impl RoutingProfileRecord {
+    /// The routing profile a new instance is provisioned with: the default profile, working
+    /// the instance's default queue `default_outbound_queue_id` on the channel that queue
+    /// serves (see [`DEFAULT_ROUTING_PROFILE_CHANNEL`]).
+    ///
+    /// Stored exactly like a client-created profile — a minted id, the instance-scoped ARN
+    /// built from it, `now` as its modification instant — so `DescribeRoutingProfile` and
+    /// `ListRoutingProfiles` answer for it out of the store and deleting it (or the instance)
+    /// drops it.
+    #[must_use]
+    pub fn instance_default(
+        id: String,
+        arn: String,
+        default_outbound_queue_id: String,
+        now: SystemTime,
+        region: String,
+    ) -> Self {
+        let queue_reference = RoutingProfileQueueReference {
+            queue_id: default_outbound_queue_id.clone(),
+            channel: DEFAULT_ROUTING_PROFILE_CHANNEL.to_string(),
+        };
+        Self {
+            id,
+            arn,
+            name: DEFAULT_ROUTING_PROFILE_NAME.to_string(),
+            description: DEFAULT_ROUTING_PROFILE_DESCRIPTION.to_string(),
+            default_outbound_queue_id,
+            media_concurrencies: vec![MediaConcurrency {
+                channel: DEFAULT_ROUTING_PROFILE_CHANNEL.to_string(),
+                concurrency: Some(DEFAULT_ROUTING_PROFILE_CONCURRENCY),
+                cross_channel_behavior: None,
+                workload_type_concurrencies: None,
+            }],
+            queue_configs: vec![RoutingProfileQueueConfig {
+                queue_reference,
+                priority: DEFAULT_ROUTING_PROFILE_PRIORITY,
+                delay: DEFAULT_ROUTING_PROFILE_DELAY,
+            }],
+            manual_assignment_queue_configs: Vec::new(),
+            agent_availability_timer: DEFAULT_AGENT_AVAILABILITY_TIMER.to_string(),
+            tags: BTreeMap::new(),
+            last_modified_time: now,
+            last_modified_region: region,
+            is_default: true,
+        }
+    }
+
     /// The queues this profile is associated with, each named once and in ascending
     /// identifier order: a queue reached on two channels is ONE associated queue, so the list
     /// is the distinct identifiers its queue configurations name.
@@ -126,6 +205,24 @@ impl RoutingProfileRecord {
             .map(|config| config.queue_reference.queue_id.as_str())
             .collect();
         unique.into_iter().map(str::to_string).collect()
+    }
+
+    /// The modelled `RoutingProfileSummary` shape a listing of an instance's routing profiles
+    /// reports for this record: the same STORED facts
+    /// [`RoutingProfileRecord::to_routing_profile`] answers a read with, narrowed to the
+    /// members the summary shape declares
+    /// (`smithy_query(query="shape",shape="RoutingProfileSummary")` -> `Id`, `Arn`, `Name`,
+    /// `LastModifiedTime`, `LastModifiedRegion`), so a summary can never disagree with the
+    /// read of the same identifier.
+    #[must_use]
+    pub fn to_summary(&self) -> RoutingProfileSummary {
+        RoutingProfileSummary {
+            id: Some(self.id.clone()),
+            arn: Some(self.arn.clone()),
+            name: Some(self.name.clone()),
+            last_modified_time: Some(to_date_time(self.last_modified_time)),
+            last_modified_region: Some(self.last_modified_region.clone()),
+        }
     }
 
     /// The modelled `RoutingProfile` shape `DescribeRoutingProfile` returns for this record,
@@ -165,9 +262,9 @@ impl RoutingProfileRecord {
             agent_availability_timer: Some(self.agent_availability_timer.clone()),
             last_modified_time: Some(to_date_time(self.last_modified_time)),
             last_modified_region: Some(self.last_modified_region.clone()),
-            // A created routing profile is never the instance's default one: the default is
-            // the profile the instance is provisioned with, not one a caller minted.
-            is_default: false,
+            // Only the profile the instance was provisioned with is its default one; a profile
+            // a caller minted never is.
+            is_default: self.is_default,
             associated_queue_ids: None,
             associated_manual_assignment_queue_ids: None,
         }

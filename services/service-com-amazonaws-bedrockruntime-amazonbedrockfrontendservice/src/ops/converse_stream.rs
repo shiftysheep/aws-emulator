@@ -160,6 +160,21 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
             read_request(protocol, req, &ConverseStreamInput::SCHEMA)
                 .map_err(|refusal| validation(crate::service::stated_refusal(&refusal)))?;
 
+        // IAM's decision stands in FRONT of this call: `ConverseStream` performs the
+        // `bedrock:InvokeModelWithResponseStream` action on the inference target the
+        // request named, so a caller whose identity-based policies do not allow that action
+        // on that target is refused here — before the model is resolved and before a turn is
+        // composed, so no stream opens and nothing is generated, logged or metered for it
+        // (`crate::service::inference_authorization`). The refusal is the operation's own
+        // error rather than an event of the stream: it is decided before the response begins.
+        crate::service::inference_authorization::authorize_invocation(
+            &*self.engine,
+            ctx,
+            crate::service::inference_authorization::INVOKE_MODEL_WITH_RESPONSE_STREAM,
+            &input.model_id,
+        )
+        .map_err(ConverseStreamErrorModeled::AccessDeniedException)?;
+
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| internal("the Bedrock Runtime emulator has no state store"))?;
 

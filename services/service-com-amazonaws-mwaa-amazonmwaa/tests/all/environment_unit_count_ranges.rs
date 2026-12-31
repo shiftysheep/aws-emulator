@@ -20,7 +20,7 @@
 //! moves to.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -36,9 +36,13 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The canonical emulator account id every emulated ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// Comfortably longer than [`state::TRANSITION_SPAN`], so a transition the clock owes has
-/// certainly come due and the environment accepts an update.
-const PAST_TRANSITION: Duration = Duration::from_millis(6_500);
+/// How often a wait re-reads the environment it is waiting on. Short against the span a
+/// transition takes, so no phase can slip between two reads.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How long a wait keeps looking before it calls the lifecycle broken. Many times the whole
+/// walk, so a loaded machine waits longer rather than failing an assertion about the counts.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Every `EnvironmentClass` the member's own doc lists as valid ("Valid values: mw1.micro,
 /// mw1.small, mw1.medium, mw1.large, mw1.xlarge, and mw1.2xlarge"), from
@@ -215,16 +219,41 @@ impl Harness {
             .cloned()
             .unwrap_or_else(|| panic!("case {case}: GetEnvironment answered without Environment"))
     }
+
+    /// Read the environment until it reports `AVAILABLE`, which is the status both a create
+    /// and an accepted update settle into. Waits for the CONDITION, re-reading at
+    /// [`POLL_INTERVAL`] until [`SETTLE_DEADLINE`] passes.
+    async fn settled(&self, case: &str, name: &str) -> Value {
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let environment = self.environment(case, name).await;
+            let status = environment
+                .get("Status")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if status == state::STATUS_AVAILABLE {
+                return environment;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case}: the environment never settled into {}, last status {status:?}",
+                state::STATUS_AVAILABLE
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
 }
 
-/// Assert a refusal is this service's business-rule refusal: HTTP 400, the modelled
-/// `ValidationException`, and a message that names the member the row put out of range.
+/// Assert a refusal is a refusal of the count the row put out of range: HTTP 400, the
+/// modelled `ValidationException`, and a message that names what the row broke.
 ///
-/// The name is matched case-insensitively because a count the MODEL already excludes (a
-/// `Schedulers` above its `@range(max: 5)`) is refused by the boundary validator, which
-/// names the member by its wire-level lowercase path; either refusal is the right answer
-/// for the row, and both have to name the member.
-fn assert_refused(case: &str, member: &str, answer: &Answer) {
+/// The business rule words its refusal as the UNIT the member counts beside the class whose
+/// range that count missed, which is how the service states this rule. A count the MODEL
+/// already excludes (a `Schedulers` above its `@range(max: 5)`) is refused by the boundary
+/// validator instead, which names the member by its wire-level lowercase path — either
+/// refusal is the right answer for the row.
+fn assert_refused(case: &str, member: &str, environment_class: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
         "case {case}: expected HTTP 400, got {} {}",
@@ -236,16 +265,28 @@ fn assert_refused(case: &str, member: &str, answer: &Answer) {
         "case {case}: expected a ValidationException, got {}",
         answer.body
     );
+    let message = answer.message();
+    let unit = unit_of(member);
     assert!(
-        names_member(&answer.message(), member),
-        "case {case}: the refusal must name {member}, got {:?}",
-        answer.message()
+        names_member(&message, member)
+            || (message.contains(unit) && message.contains(environment_class)),
+        "case {case}: the refusal must name {member}, or the {unit} count beside class \
+         {environment_class}, got {message:?}"
     );
 }
 
 /// Whether `message` names `member`, however the refusal cased it — see [`assert_refused`].
 fn names_member(message: &str, member: &str) -> bool {
     message.to_lowercase().contains(&member.to_lowercase())
+}
+
+/// The service-scaled unit a ranged member counts, as the business-rule refusal names it.
+fn unit_of(member: &str) -> &'static str {
+    if member == "Schedulers" {
+        "scheduler"
+    } else {
+        "web server"
+    }
 }
 
 /// `EnvironmentName` is `^[a-zA-Z][0-9a-zA-Z-_]*$`, so a row's environment is named from
@@ -330,7 +371,7 @@ async fn a_create_whose_unit_count_is_outside_its_classs_range_is_refused() {
                         environment.get(member)
                     );
                 } else {
-                    assert_refused(&case, member, &answer);
+                    assert_refused(&case, member, class, &answer);
                     let gone = harness.get(&name).await;
                     assert_eq!(
                         gone.status, 404,
@@ -370,8 +411,13 @@ async fn a_patch_whose_unit_count_is_outside_the_stored_classs_range_is_refused(
             }
         }
     }
-    // One wait for every row: an update is accepted only once the create has settled.
-    tokio::time::sleep(PAST_TRANSITION).await;
+    // An update is accepted only once the create has settled, so every row is READ until
+    // its environment reports it has.
+    for (name, class, member, count) in &rows {
+        harness
+            .settled(&format!("seed {member} {count} on {class}"), name)
+            .await;
+    }
 
     let mut accepted: Vec<(String, String, &str, i32)> = Vec::new();
     for (name, class, member, count) in &rows {
@@ -401,7 +447,7 @@ async fn a_patch_whose_unit_count_is_outside_the_stored_classs_range_is_refused(
             );
             accepted.push((name.clone(), case, member, *count));
         } else {
-            assert_refused(&case, member, &answer);
+            assert_refused(&case, member, class, &answer);
             let after = harness.environment(&case, name).await;
             assert_eq!(
                 after, before,
@@ -411,11 +457,10 @@ async fn a_patch_whose_unit_count_is_outside_the_stored_classs_range_is_refused(
     }
     // An accepted count is read back only once the phase that APPLIES the update has come
     // due: the environment's database is snapshotted first, so a read before that reports
-    // the counts the environment is still running on. One wait for every row.
-    tokio::time::sleep(PAST_TRANSITION).await;
-
+    // the counts the environment is still running on. Each row is read until its update has
+    // landed.
     for (name, case, member, count) in &accepted {
-        let after = harness.environment(case, name).await;
+        let after = harness.settled(case, name).await;
         assert_eq!(
             after.get(*member),
             Some(&json!(count)),
@@ -487,7 +532,11 @@ async fn a_patch_that_moves_the_class_is_judged_by_the_range_of_the_class_it_mov
             answer.status, answer.body
         );
     }
-    tokio::time::sleep(PAST_TRANSITION).await;
+    // An update is accepted only once the create has settled, so every row is READ until
+    // its environment reports it has.
+    for (index, (label, _, _, _)) in rows.iter().enumerate() {
+        harness.settled(label, &env_name("ClassMove", index)).await;
+    }
 
     let mut landed: Vec<(usize, String)> = Vec::new();
     for (index, (label, _, patch, accepted)) in rows.iter().enumerate() {
@@ -516,10 +565,12 @@ async fn a_patch_that_moves_the_class_is_judged_by_the_range_of_the_class_it_mov
                 answer.body
             );
             assert!(
-                RANGED_MEMBERS
-                    .iter()
-                    .any(|member| names_member(&answer.message(), member)),
-                "case {case}: the refusal must name a ranged member, got {:?}",
+                RANGED_MEMBERS.iter().any(|member| {
+                    names_member(&answer.message(), member)
+                        || answer.message().contains(unit_of(member))
+                }),
+                "case {case}: the refusal must name a ranged member, or the unit one of them \
+                 counts, got {:?}",
                 answer.message()
             );
             let after = harness.environment(&case, &name).await;
@@ -531,13 +582,12 @@ async fn a_patch_that_moves_the_class_is_judged_by_the_range_of_the_class_it_mov
     }
     // An accepted class move is read back only once the phase that APPLIES the update has
     // come due: the environment's database is snapshotted first, so a read before that
-    // reports the class the environment is still running on. One wait for every row.
-    tokio::time::sleep(PAST_TRANSITION).await;
-
+    // reports the class the environment is still running on. Each row is read until its
+    // update has landed.
     for (index, case) in &landed {
         let name = env_name("ClassMove", *index);
         let (_, _, patch, _) = &rows[*index];
-        let after = harness.environment(case, &name).await;
+        let after = harness.settled(case, &name).await;
         for (member, value) in patch.as_object().expect("an object patch") {
             assert_eq!(
                 after.get(member),

@@ -97,6 +97,7 @@
 //! truth for the refusals named above and for nothing else.
 
 pub mod authorization;
+pub mod boundary;
 pub mod columns;
 pub mod filter;
 pub mod ingested;
@@ -109,6 +110,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ::aws_smithy_schema_server::ViolationKind;
 
 pub use authorization::authorization_refusal;
+pub use boundary::{
+    map_key_clause, map_key_refusal, map_value_clause, quoted_pattern, CONTEXT_PATH,
+    FILTER_VALUES_PATH, REFUSABLE_SHAPES,
+};
 pub use columns::names_same_column;
 pub use filter::{BoundFilter, Entity, EntryFacts, FilterExpression, FilterKind};
 pub use ingested::{Ingested, RecordedInteractions};
@@ -120,7 +125,7 @@ const NUM_RESULTS_PATH: &str = "numResults";
 /// The member path a clause about the requested metadata columns names — the map
 /// member itself, which is where every `metadataColumns` rule is stated: its key, its
 /// column count and the columns it names are all facts about that one member.
-const METADATA_COLUMNS_PATH: &str = "metadataColumns";
+pub const METADATA_COLUMNS_PATH: &str = "metadataColumns";
 
 /// The only `metadataColumns` map key the service accepts: "The map key is
 /// `ITEMS`" (`GetRecommendationsRequest$metadataColumns` /
@@ -1047,9 +1052,11 @@ pub fn require_reference(
 /// The number of results to compute, from the request's `numResults`.
 ///
 /// `numResults` carries `@default: 0` in the model and the real service treats
-/// absent-or-zero as the documented default, so `0` selects `default`. Above `max`
-/// the request is refused naming the member and the bound, the way a service states a
-/// constraint the model does not carry ([`Denied::constraint`]).
+/// absent-or-zero as the documented default, so `0` selects `default`. Above `max` the
+/// request is refused in this plane's own sentence for its result ceiling
+/// ([`num_results_past_max`]); below the `@range` minimum the model DOES carry, it is the
+/// constraint clause that minimum is refused in at the boundary
+/// ([`num_results_outside`]).
 pub fn effective_num_results(
     requested: i32,
     default: usize,
@@ -1063,9 +1070,35 @@ pub fn effective_num_results(
         return Ok(default);
     }
     if requested > max {
-        return Err(num_results_outside(ViolationKind::MaxValue(max.to_string())));
+        return Err(num_results_past_max(max));
     }
     Ok(requested)
+}
+
+/// How this service names the number of results a request asks for in the sentence below.
+///
+/// The API spells that member `numResults`; the sentence the real service states its result
+/// ceiling in names it as the SHAPE does (`NumResults`,
+/// `smithy_query(query="shape",shape="NumResults")`), so the two spellings are deliberate and
+/// each is written where it belongs.
+const NUM_RESULTS_SUBJECT: &str = "NumResults";
+
+/// The refusal for a request asking for more results than this plane will compute.
+///
+/// `NumResults` is modelled `@range(min: 0)` with NO maximum
+/// (`smithy_query(query="shape",shape="NumResults")`), so the ceiling an operation's own
+/// documentation states ("The default is 5. The maximum is 100.", "If you are including
+/// metadata in recommendations, the maximum is 50. Otherwise, the maximum is 500.") is a
+/// SERVICE rule rather than a boundary constraint — and the service states it in its own
+/// sentence, exactly as it states the length ceiling of the list it will rank
+/// ([`list_past_max`]). The fixed text is the whole sentence; its only variable part is the
+/// ceiling that applied, which is the service's number and never the value the request sent.
+///
+/// It is deliberately NOT the constraint-violation clause ([`Denied::constraint`]): that
+/// clause states a constraint the MODEL carries, and a client that reads one off the message
+/// would be told to satisfy a `@range` maximum no model of this service declares.
+pub fn num_results_past_max(max: usize) -> Denied {
+    Denied::invalid(format!("{NUM_RESULTS_SUBJECT} cannot be greater than {max}"))
 }
 
 /// The refusal a request member earns for a bound a HANDLER measured it against — the ONE

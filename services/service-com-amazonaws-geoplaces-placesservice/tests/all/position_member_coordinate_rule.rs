@@ -96,25 +96,26 @@ fn operation_of(path: &str) -> &str {
 
 /// A pair of NON-FINITE doubles — the `NaN` / `Infinity` spellings a JSON double
 /// carries on the wire — is no coordinate either: it satisfies the modelled
-/// `@length 2..2` and earns the RANGE rule, rather than an answer ranked by a
-/// distance nothing can compare.
+/// `@length 2..2` and earns the RANGE rule for the first double that is in no
+/// range, rather than an answer ranked by a distance nothing can compare.
 #[tokio::test]
 async fn a_non_finite_position_is_refused_with_the_coordinate_rule() {
     let emulator = Emulator::new();
-    for (case, pair) in [
-        ("both-not-a-number", json!(["NaN", "NaN"])),
-        ("positive-infinity", json!(["Infinity", "Infinity"])),
-        ("negative-infinity", json!(["-Infinity", "-Infinity"])),
-        ("a-finite-longitude-and-nan-latitude", json!([10.0, "NaN"])),
+    for (case, pair, index) in [
+        ("both-not-a-number", json!(["NaN", "NaN"]), 0),
+        ("positive-infinity", json!(["Infinity", "Infinity"]), 0),
+        ("negative-infinity", json!(["-Infinity", "-Infinity"]), 0),
+        ("a-finite-longitude-and-nan-latitude", json!([10.0, "NaN"]), 1),
         (
             "an-infinite-longitude-and-finite-latitude",
             json!(["Infinity", 10.0]),
+            0,
         ),
     ] {
         for (member, path, body) in position_requests(&pair) {
             let case = format!("{case}-{member}-{}", operation_of(path));
             let call = emulator.post(path, &body).await;
-            assert_member_refusal(&case, &call, member, &coordinate_rule(member));
+            assert_member_refusal(&case, &call, member, &coordinate_rule(member, index));
         }
     }
 }
@@ -151,13 +152,13 @@ async fn a_position_of_the_wrong_length_is_told_the_length_rule() {
         (
             "one-double",
             json!([-122.3493]),
-            "must have a length of at least 2",
+            "must have length at least 2",
         ),
-        ("empty", json!([]), "must have a length of at least 2"),
+        ("empty", json!([]), "must have length at least 2"),
         (
             "three-doubles",
             json!([-122.3493, 47.6205, 10.0]),
-            "must have a length of at most 2",
+            "must have length at most 2",
         ),
     ] {
         for (member, path, body) in position_requests(&pair) {

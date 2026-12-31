@@ -141,9 +141,13 @@ async fn a_refused_value_names_its_member_and_constraint_without_echoing_the_val
     //   ListReports.maxResults / ListReportVersions.maxResults /
     //     ListCustomerAgreements.maxResults -> MaxResultsAttribute @range(min: 1, max: 300)
     //   ListReports.nextToken -> NextTokenAttribute @length(1..2048)
-    //   GetReportMetadata.reportVersion -> VersionAttribute @range(min: 1)
     //   GetReport.termToken -> ShortStringAttribute @length(1..256),
     //     @pattern ^[a-zA-Z0-9_\-\s]*$
+    //
+    // `reportVersion` is NOT a row: a version outside `VersionAttribute`'s `@range` is
+    // not a version a report resource can have, so it names no resource for the front
+    // door to authorize and is refused there, ahead of this service's own validation
+    // (`uri_parameters_before_values.rs`).
     let rows = vec![
         Refused {
             case: "maxResults one past the ceiling",
@@ -176,14 +180,6 @@ async fn a_refused_value_names_its_member_and_constraint_without_echoing_the_val
             body: Bytes::new(),
             member: "maxResults",
             requirement: "Member must have value less than or equal to 300".to_string(),
-        },
-        Refused {
-            case: "a version below its range",
-            method: "GET",
-            uri: format!("/v1/report/getMetadata?reportId={report}&reportVersion=0"),
-            body: Bytes::new(),
-            member: "reportVersion",
-            requirement: "Member must have value greater than or equal to 1".to_string(),
         },
         Refused {
             case: "the same range on a third operation",
@@ -225,9 +221,14 @@ async fn a_refused_value_names_its_member_and_constraint_without_echoing_the_val
             method: "GET",
             uri: format!("/v1/report/get?reportId={report}&termToken=token.with.dots"),
             body: Bytes::new(),
+            // The expression is quoted WITHOUT the `^`…`$` pair the model wraps it in:
+            // that pair is how Smithy spells a whole-value match, and the expression a
+            // refusal advertises is the one a value has to satisfy, so a client that
+            // lifts it out of the message and re-validates locally gets the published
+            // one. The rule holds for every `@pattern` of this service, and is pinned
+            // over the other members carrying one in `uri_parameters_before_values.rs`.
             member: "termToken",
-            requirement: "Member must satisfy regular expression pattern: \
-                          ^[a-zA-Z0-9_\\-\\s]*$"
+            requirement: r"Member must satisfy regular expression pattern: [a-zA-Z0-9_\-\s]*"
                 .to_string(),
         },
     ];

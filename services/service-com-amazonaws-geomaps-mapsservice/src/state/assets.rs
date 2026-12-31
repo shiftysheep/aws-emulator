@@ -25,6 +25,8 @@ use crate::ops::types::{
 use super::style_layers::{
     self, LayerGate, LayerRole, PublishedClause, PublishedOpacity, StyleLayerSpec,
 };
+// The one grammar this service states a refused request value in.
+use crate::service::validation;
 use super::{
     boundaries, labels, ColorSchemeKind, ComAmazonawsGeomapsMapsserviceState, FontRecord, Hsla,
     IconShape, MapStyleKind, PaintValue, Palette, Rgba, SpriteSheetRecord, StyleRecord, TileFormat,
@@ -72,6 +74,21 @@ pub fn sprite_url_template(
         scheme.as_wire(),
         variant.as_wire()
     )
+}
+
+/// The root prefix every object of the published static-asset store lives
+/// under, so an asset's object key is the address a request names, scoped to the
+/// store that holds it.
+pub const STATIC_ASSET_ROOT: &str = "static-assets";
+
+/// The object key a `GetSprites` request addresses in the published
+/// static-asset store.
+///
+/// Built from the request's OWN path members — not from a resolved record —
+/// because the key is what says which object was looked for, and a request that
+/// resolves to no record is exactly the one that has to report it.
+pub fn sprite_object_key(style: &str, scheme: &str, variant: &str, file_name: &str) -> String {
+    format!("{STATIC_ASSET_ROOT}/v2/styles/{style}/{scheme}/{variant}/sprites/{file_name}")
 }
 
 /// The root every reference a style document hands back is written under, for
@@ -127,26 +144,10 @@ pub fn etag(bytes: &[u8]) -> String {
     format!("\"{}\"", hex::encode(&digest[..16]))
 }
 
-/// A member of the request a handler-level check refused, and why.
-///
-/// `reason` is one of the model's `ValidationExceptionReason` values, which the
-/// handler puts straight on the modeled `ValidationException`.
-#[derive(Debug, Clone)]
-pub struct FieldFault {
-    pub name: String,
-    pub reason: &'static str,
-    pub message: String,
-}
-
-impl FieldFault {
-    pub fn new(name: &str, reason: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            name: name.to_string(),
-            reason,
-            message: message.into(),
-        }
-    }
-}
+/// The refusal a handler-level check raises, re-exported here because every
+/// handler reaches this module for the request parsing beside it. It is DEFINED
+/// once, in [`crate::state::validation`].
+pub use super::validation::FieldFault;
 
 /// A `(longitude, latitude)` pair in WGS 84, the order every Geo Maps position
 /// parameter is written in.
@@ -1915,6 +1916,22 @@ pub enum SpriteFileKind {
     Index,
 }
 
+impl SpriteFileKind {
+    /// Whether this file is the sheet's image rather than its index.
+    ///
+    /// `GetSpritesResponse$Blob` is documented as "the body of the sprite sheet
+    /// or JSON offset file (image/png or application/json, depending on input)"
+    /// (`smithy_query(query="doc", shape="GetSpritesResponse", member="Blob")`),
+    /// so the `FileName` that chose this kind chose which of those two documents
+    /// the body is. It does NOT choose the media type the response announces:
+    /// both files are objects of the published static-asset store, and the store
+    /// delivers an object under its own generic object media type
+    /// ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]).
+    pub fn is_sheet(self) -> bool {
+        matches!(self, Self::Sheet)
+    }
+}
+
 /// A sprite file the model's `FileName` admits: which of the sheet's two paired
 /// files it is, and the pixel ratio it is served at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1929,10 +1946,9 @@ pub struct SpriteFile {
 /// `GetSpritesRequest$FileName` pattern (`^sprites(@2x)?\.(png|json)$`) admits,
 /// rather than by looking at the extension alone, so a name the model refuses
 /// is refused here too. The kind it resolves to decides the BODY — the PNG
-/// sheet or the JSON index — while the media type both are announced under is
-/// the asset bucket's object media type
-/// ([`crate::state::AssetDeliveryRecord::object_content_type`]), the same for
-/// either file.
+/// sheet or the JSON index — while the media type the response announces is the
+/// store's, because both files are objects of it
+/// ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]).
 pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
     let (kind, pixel_ratio) = match file_name {
         "sprites.png" => (SpriteFileKind::Sheet, 1),
@@ -1950,10 +1966,11 @@ pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
 
 /// The `.pbf` bytes of one glyph range of one font stack.
 ///
-/// A range is handed back as an object of the asset bucket, and the media type
-/// it is delivered with is that bucket's object media type
-/// ([`crate::state::AssetDeliveryRecord::object_content_type`]) — the protobuf
-/// these bytes encode is read from the body, not from the header.
+/// A range is handed back as an object of the asset bucket, so it is delivered
+/// under that store's own object media type
+/// ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]) rather than under a type read off
+/// these bytes: `GetGlyphsResponse$Blob` is documented as "The Glyph, as a
+/// binary blob".
 pub fn glyph_range_bytes(font: &FontRecord, stack: &str, start: u32, end: u32) -> Vec<u8> {
     super::glyph_pbf::glyph_range(font, stack, start, end).encode_to_vec()
 }
@@ -2167,10 +2184,11 @@ pub fn render_static_map(palette: &Palette, view: &StaticMapView) -> Vec<u8> {
     );
     canvas.vline(right, i64::from(inset), bottom, palette.graticule.rgba());
 
-    // A static map is served as a PNG, whose IHDR carries the pixel size the
-    // request asked for; `crate::state::static_maps` announces the same media
-    // type.
-    canvas.to_png()
+    // A static map is served as a JPEG: `GetStaticMapResponse$Blob` is "a map
+    // image as a jpeg for the GetStaticMap API", and
+    // `crate::state::static_maps` announces that same media type. The frame the
+    // JPEG carries is the pixel size the request asked for.
+    canvas.to_jpeg()
 }
 
 /// How many place candidates there are per axis of the frame.
@@ -2369,28 +2387,49 @@ fn round_ladder(value: f64) -> f64 {
 /// pair is a position on Earth (WGS 84 bounds). Every refusal names the member
 /// and the constraint but not the value — these members target `@sensitive`
 /// shapes, so a caller's coordinates do not belong in an error message.
+///
+/// A count refusal is stated in ENTRIES — the comma-separated numbers of the
+/// string — rather than in pairs, because that is the unit the value is written
+/// in: a bounding box is two pairs, which is four entries.
 pub fn parse_positions(
     field: &str,
     raw: &str,
     minimum_pairs: usize,
     maximum_pairs: Option<usize>,
 ) -> Result<Vec<Position>, FieldFault> {
-    let too_many = |maximum: usize| {
-        FieldFault::new(
-            field,
-            "FieldValidationFailed",
-            format!("{field} takes at most {maximum} longitude,latitude pair(s)"),
-        )
-    };
-    let mut numbers = Vec::new();
-    for part in raw.split(',') {
-        // Refused as soon as the list runs past what the member accepts, so a
-        // long value is never materialised in full just to be rejected.
-        if let Some(maximum) = maximum_pairs {
-            if numbers.len() >= maximum * 2 {
-                return Err(too_many(maximum));
+    // Counted before anything is parsed, so a value with the wrong number of
+    // entries is refused without materialising it.
+    let entries = raw.split(',').count();
+    match maximum_pairs {
+        // A member documented with one exact number of pairs states that one
+        // requirement rather than two bounds.
+        Some(maximum) if maximum == minimum_pairs => {
+            if entries != minimum_pairs * 2 {
+                return Err(validation::field_validation_failed(
+                    field,
+                    validation::exactly_entries(field, minimum_pairs * 2),
+                ));
             }
         }
+        maximum => {
+            if entries < minimum_pairs * 2 {
+                return Err(validation::field_validation_failed(
+                    field,
+                    validation::at_least_entries(field, minimum_pairs * 2),
+                ));
+            }
+            if let Some(maximum) = maximum {
+                if entries > maximum * 2 {
+                    return Err(validation::field_validation_failed(
+                        field,
+                        validation::at_most_entries(field, maximum * 2),
+                    ));
+                }
+            }
+        }
+    }
+    let mut numbers = Vec::with_capacity(entries);
+    for part in raw.split(',') {
         let Ok(value) = part.trim().parse::<f64>() else {
             return Err(FieldFault::new(
                 field,
@@ -2421,13 +2460,6 @@ pub fn parse_positions(
             ));
         };
         positions.push((*lon, *lat));
-    }
-    if positions.len() < minimum_pairs {
-        return Err(FieldFault::new(
-            field,
-            "FieldValidationFailed",
-            format!("{field} requires at least {minimum_pairs} longitude,latitude pair(s)"),
-        ));
     }
     for (lon, lat) in &positions {
         check_position(field, *lon, *lat)?;
@@ -2610,6 +2642,125 @@ fn collect_geojson(
         }
     }
     Ok(())
+}
+
+/// The geometry kinds a compact overlay draws, as the member's own
+/// documentation writes them (`smithy_query(query="doc",
+/// shape="GetStaticMapRequest", member="CompactOverlay")`, whose example draws a
+/// `line:` and a `point:`), plus the closed ring those two imply.
+const COMPACT_OVERLAY_KINDS: &[&str] = &["line", "point", "polygon"];
+
+/// Parse AWS's compact overlay syntax into the shapes to draw.
+///
+/// The member documents the form: geometries separated by `|`, each written as
+/// `<kind>:<lon,lat[,lon,lat...]>` followed by `;<option>=<value>` style
+/// settings. The GEOMETRY is what an image is drawn from; the style settings
+/// are read and their syntax checked, and the geometry is then drawn in the
+/// style's own overlay colour — the same stroke a `GeoJsonOverlay` shape gets —
+/// so a request that asks for a different stroke colour still gets its geometry,
+/// drawn, rather than an image with the overlay left off.
+///
+/// The notation is this service's own, so there is no format crate to read it
+/// with; what keeps the reading bounded is therefore stated here. The INPUT is
+/// bounded by the member's modeled `@length` maximum, which the caller checks
+/// BEFORE this is reached; the WORK is bounded by [`MAX_OVERLAY_SHAPES`]; and
+/// the walk is flat — one pass over `|`-separated groups, with no recursion and
+/// no nesting a caller can deepen. Everything it cannot read is refused rather
+/// than skipped.
+pub fn parse_compact_overlay(raw: &str) -> Result<Vec<OverlayShape>, FieldFault> {
+    let field = "CompactOverlay";
+    let mut shapes = Vec::new();
+    for geometry in raw.split('|') {
+        let mut settings = geometry.split(';');
+        let drawn = settings.next().unwrap_or_default();
+        let Some((kind, coordinates)) = drawn.split_once(':') else {
+            return Err(FieldFault::new(
+                field,
+                "CannotParse",
+                format!(
+                    "{field} must write each geometry as <kind>:<longitude,latitude,...>, with \
+                     kind one of {}",
+                    COMPACT_OVERLAY_KINDS.join(", ")
+                ),
+            ));
+        };
+        // Every remaining `;`-separated part is a `name=value` style setting.
+        for setting in settings {
+            if setting.split_once('=').is_none() {
+                return Err(FieldFault::new(
+                    field,
+                    "CannotParse",
+                    format!("{field} must write each geometry's style settings as <name>=<value>"),
+                ));
+            }
+        }
+        let positions = compact_overlay_positions(field, coordinates)?;
+        // The fewest positions each kind can be drawn from: a point is one, a
+        // line needs two ends, and a ring needs three corners to enclose an
+        // area.
+        let (minimum, shape): (usize, fn(Vec<Position>) -> OverlayShape) = match kind {
+            "point" => (1, |positions| {
+                OverlayShape::Point(positions.first().copied().unwrap_or_default())
+            }),
+            "line" => (2, OverlayShape::Line),
+            "polygon" => (3, OverlayShape::Polygon),
+            _ => {
+                return Err(FieldFault::new(
+                    field,
+                    "CannotParse",
+                    format!(
+                        "{field} must draw a geometry of one of {}",
+                        COMPACT_OVERLAY_KINDS.join(", ")
+                    ),
+                ))
+            }
+        };
+        if positions.len() < minimum {
+            return Err(FieldFault::new(
+                field,
+                "FieldValidationFailed",
+                format!("{field} must draw each {kind} from at least {minimum} position(s)"),
+            ));
+        }
+        push_shape(field, shape(positions), &mut shapes)?;
+    }
+    if shapes.is_empty() {
+        return Err(FieldFault::new(
+            field,
+            "FieldValidationFailed",
+            format!("{field} holds no drawable geometry"),
+        ));
+    }
+    Ok(shapes)
+}
+
+/// The positions of one compact-overlay geometry: comma-separated
+/// `longitude,latitude` pairs, each a position on Earth.
+fn compact_overlay_positions(field: &str, raw: &str) -> Result<Vec<Position>, FieldFault> {
+    let unreadable = || {
+        FieldFault::new(
+            field,
+            "CannotParse",
+            format!("{field} must draw each geometry from complete longitude,latitude pairs"),
+        )
+    };
+    let mut numbers = Vec::new();
+    for part in raw.split(',') {
+        let value: f64 = part.trim().parse().map_err(|_| unreadable())?;
+        if !value.is_finite() {
+            return Err(unreadable());
+        }
+        numbers.push(value);
+    }
+    if numbers.is_empty() || numbers.len() % 2 != 0 {
+        return Err(unreadable());
+    }
+    let mut positions = Vec::with_capacity(numbers.len() / 2);
+    for pair in numbers.as_chunks::<2>().0 {
+        check_position(field, pair[0], pair[1])?;
+        positions.push((pair[0], pair[1]));
+    }
+    Ok(positions)
 }
 
 fn coordinates_fault(field: &str) -> FieldFault {

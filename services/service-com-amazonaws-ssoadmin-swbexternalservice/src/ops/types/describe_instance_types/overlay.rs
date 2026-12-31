@@ -22,6 +22,10 @@ smithy_macros::smithy_model!("smithy-model/local-additions.json");
 /// `instance` is the view [`crate::state::Instance::to_metadata`] projects — the one
 /// `ListInstances` serves for the same instance — built from the SAME stored record the
 /// flat members are read from, so the two views of one instance cannot disagree.
+///
+/// `simplified_trusted_identity_propagation_enabled` is the property of the same record
+/// ([`crate::state::Instance::simplified_trusted_identity_propagation_enabled`]), reported
+/// so a client can tell "the simplification is off" from "the member is not served".
 #[smithy_macros::smithy(shape = "com.amazonaws.ssoadmin#DescribeInstanceResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeInstanceOutput {
@@ -40,4 +44,5 @@ pub struct DescribeInstanceOutput {
     pub permission_sets_enabled: Option<bool>,
     pub delegated_administrators: Option<Vec<String>>,
     pub instance: Option<InstanceMetadata>,
+    pub simplified_trusted_identity_propagation_enabled: Option<bool>,
 }

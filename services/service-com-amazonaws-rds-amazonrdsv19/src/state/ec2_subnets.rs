@@ -244,6 +244,35 @@ impl SubnetZones {
             .cloned()
     }
 
+    /// Whether EVERY identifier in `subnet_ids` is one EC2 holds a subnet for AND reports an
+    /// IPv6 CIDR block on: the reading `SupportedNetworkTypes` of a DB subnet group over those
+    /// subnets is taken from ([`super::supported_network_types_of`]).
+    ///
+    /// `false` for an EMPTY list — there is no subnet carrying an IPv6 block — and for a list
+    /// asked about where the owner of subnets could not be reached or answered with an error,
+    /// which is evidence of nothing, exactly as in [`Self::first_without_ipv6_cidr`].
+    #[must_use]
+    pub fn every_subnet_is_addressed_in_ipv6(&self, subnet_ids: &[String]) -> bool {
+        self.answered
+            && !subnet_ids.is_empty()
+            && subnet_ids.iter().all(|subnet_id| {
+                self.held.contains(subnet_id.as_str()) && self.addressed_in_ipv6(subnet_id)
+            })
+    }
+
+    /// The identifiers among `subnet_ids` EC2 reports an IPv6 CIDR block on — the dual-stack
+    /// subnets of a group, which a DB subnet group KEEPS beside the zones it keeps
+    /// ([`Self::into_zones_by_subnet`]), so what it reports about its own network is read off
+    /// the records the owner of subnets answered with.
+    #[must_use]
+    pub fn dual_stack_among(&self, subnet_ids: &[String]) -> BTreeSet<String> {
+        subnet_ids
+            .iter()
+            .filter(|subnet_id| self.addressed_in_ipv6(subnet_id))
+            .cloned()
+            .collect()
+    }
+
     /// The VPC EC2 reports the subnet `subnet_id` belongs to, or `None` where it answered for
     /// no such subnet or named no VPC for it.
     #[must_use]

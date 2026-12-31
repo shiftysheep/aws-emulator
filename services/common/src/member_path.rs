@@ -40,6 +40,7 @@
 
 use aws_smithy_schema_server::constraints::path;
 use serde_json::{Map, Value};
+use smithy_server_runtime::ViolationKind;
 
 /// How many union variants one reading may cross without a segment of its own. A path
 /// crosses one per union between the input and the offending member; the budget only stops
@@ -54,6 +55,35 @@ const MAX_READINGS: usize = 4;
 /// absent member's path apart from the readings of a member that may be left out
 /// ([`ModelledPaths::modelled_required`]).
 const REQUIRED_TRAIT: &str = "smithy.api#required";
+
+/// The `@length` trait as the model spells it, whose `min`/`max` bound a value's length
+/// ([`ModelledPaths::declared_constraints`]).
+const LENGTH_TRAIT: &str = "smithy.api#length";
+
+/// The `@range` trait as the model spells it, whose `min`/`max` bound a numeric value.
+const RANGE_TRAIT: &str = "smithy.api#range";
+
+/// The `@pattern` trait as the model spells it, whose value is the expression a value has to
+/// match.
+const PATTERN_TRAIT: &str = "smithy.api#pattern";
+
+/// One bound of a `@length` trait node as the model writes it: a whole number of characters,
+/// elements or bytes.
+fn declared_bound(declared: &Value, bound: &str) -> Option<i64> {
+    declared.get(bound)?.as_i64()
+}
+
+/// One bound of a `@range` trait node, as a requirement displays it: an integral bound
+/// without a trailing `.0`, a fractional one with its decimals — the rendering the
+/// framework's own clause carries, so a bound read off the model and one read off a
+/// violation agree.
+fn declared_number(declared: &Value, bound: &str) -> Option<String> {
+    let number = declared.get(bound)?.as_f64()?;
+    if number.fract() == 0.0 && number.is_finite() {
+        return Some(format!("{number:.0}"));
+    }
+    Some(format!("{number}"))
+}
 
 /// One reading of a reported member path: the traversal the model admits for it, and the
 /// MEMBER NODE that traversal ends at (`None` only for a reading that ends where it started,
@@ -157,7 +187,131 @@ impl ModelledPaths {
     /// either.
     #[must_use]
     pub fn declared_trait(&self, reported: &str, trait_id: &str) -> Option<&Value> {
-        let readings = self.readings(reported);
+        self.agreed(&self.readings(reported), trait_id)
+    }
+
+    /// The shape id the member `reported` names TARGETS, under the same rule
+    /// [`Self::declared_trait`] follows: `None` for a path the graph does not place, and for
+    /// one it places two ways that target different shapes.
+    ///
+    /// What a refusal needs it for is reference data about a SHAPE rather than about a member
+    /// — an expression a service publishes for a shape whose `@pattern` its model snapshot
+    /// does not carry, which holds for every member targeting that shape, at any depth and in
+    /// any operation.
+    #[must_use]
+    pub fn declared_target(&self, reported: &str) -> Option<&str> {
+        let mut targeted = self
+            .readings(reported)
+            .into_iter()
+            .map(|reading| reading.member.and_then(|member| target_of(Some(member))));
+        let first = targeted.next()?;
+        if targeted.any(|other| other != first) {
+            return None;
+        }
+        first
+    }
+
+    /// The constraints the model declares at the member `reported` names, in the order a
+    /// constraint clause states them: the `@length` maximum, its minimum, the `@range` bounds
+    /// the same way, then the `@pattern`.
+    ///
+    /// The model-read counterpart of
+    /// [`crate::validation_message::element_constraint_set`], whose reading is off a service's
+    /// operation input SCHEMAS and so answers for a collection bound as a top-level member of
+    /// an input and not for one nested inside structures: this one answers at whatever depth
+    /// the path reaches, because it walks the shape graph. THE ORDER and the defaulting are
+    /// that function's — a `@length` with no declared minimum bounds the value at `0`, the
+    /// smallest length a Smithy `@length` can state — so a set read either way states the same
+    /// requirements in the same order.
+    ///
+    /// Each trait is read through [`Self::declared_trait`], so a path the graph reads two ways
+    /// contributes only what those readings AGREE on. A `@pattern` comes back as the MODEL
+    /// writes it, which leaves the rendering of the expression to the caller exactly as that
+    /// function leaves it. An enumerated target's value SET is not here: Smithy 2.0 declares
+    /// those values as the target shape's own members rather than as a trait on it, and a
+    /// refusal about one already carries the set the service held the value to.
+    #[must_use]
+    pub fn declared_constraints(&self, reported: &str) -> Vec<ViolationKind> {
+        let mut declared: Vec<ViolationKind> = Vec::new();
+        if let Some(length) = self.declared_trait(reported, LENGTH_TRAIT) {
+            if let Some(max) = declared_bound(length, "max") {
+                declared.push(ViolationKind::MaxLength(max));
+            }
+            declared.push(ViolationKind::MinLength(
+                declared_bound(length, "min").unwrap_or(0),
+            ));
+        }
+        if let Some(range) = self.declared_trait(reported, RANGE_TRAIT) {
+            if let Some(max) = declared_number(range, "max") {
+                declared.push(ViolationKind::MaxValue(max));
+            }
+            if let Some(min) = declared_number(range, "min") {
+                declared.push(ViolationKind::MinValue(min));
+            }
+        }
+        if let Some(pattern) = self
+            .declared_trait(reported, PATTERN_TRAIT)
+            .and_then(Value::as_str)
+        {
+            declared.push(ViolationKind::Pattern(pattern.to_owned()));
+        }
+        declared
+    }
+
+    /// [`Self::declared_trait`] read against ONE operation's input alone: the traversal
+    /// starts at the shape the operation named `operation` reads its request into.
+    ///
+    /// Two operations of one service may name the same member path at members that declare
+    /// DIFFERENT constraints — a usage amount bounded in one request shape and unbounded in
+    /// another — so a path read against every input at once is ambiguous and decides nothing.
+    /// A caller that knows which operation was refused reads it here instead, and the rule is
+    /// otherwise the same: the member's own declaration, else the one on the shape it
+    /// targets, and `None` for a path this input does not place or places two ways.
+    #[must_use]
+    pub fn declared_trait_under(
+        &self,
+        operation: &str,
+        reported: &str,
+        trait_id: &str,
+    ) -> Option<&Value> {
+        let input = self.input_of(operation)?;
+        let segments: Vec<&str> = reported.split('.').collect();
+        let mut readings: Vec<Reading<'_>> = Vec::new();
+        self.read(
+            input,
+            &segments,
+            &mut Vec::new(),
+            None,
+            MAX_VARIANTS_CROSSED,
+            &mut readings,
+        );
+        self.agreed(&readings, trait_id)
+    }
+
+    /// The shape an operation reads its request INTO: the `input` target of the operation
+    /// shape whose own name is `operation`, and `None` when the model declares no such
+    /// operation or several of that name.
+    fn input_of(&self, operation: &str) -> Option<&str> {
+        let suffix = format!("#{operation}");
+        let mut named = self
+            .shapes
+            .iter()
+            .filter(|(id, shape)| {
+                id.ends_with(&suffix) && shape.get("type").and_then(Value::as_str) == Some("operation")
+            })
+            .filter_map(|(_, shape)| target_of(shape.get("input")));
+        match (named.next(), named.next()) {
+            (Some(only), None) => Some(only),
+            _ => None,
+        }
+    }
+
+    /// The trait `trait_id` every one of `readings` declares, where they agree on it.
+    fn agreed<'graph>(
+        &'graph self,
+        readings: &[Reading<'graph>],
+        trait_id: &str,
+    ) -> Option<&'graph Value> {
         let mut declared = readings
             .iter()
             .map(|reading| reading.member.and_then(|member| self.at(member, trait_id)));
@@ -723,6 +877,72 @@ mod tests {
         ];
         for (case, reported, expected) in rows {
             let actual = paths.declared_trait(reported, "smithy.api#range").cloned();
+            let expected: Option<Value> = expected.map(|declared| {
+                serde_json::from_str(declared).expect("the expected trait is JSON")
+            });
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// A model whose two operations name one member path at members bounded differently, and
+    /// a third whose name no operation carries.
+    const TWO_OPERATIONS: &str = r#"{
+        "smithy": "2.0",
+        "shapes": {
+            "example#Price": {
+                "type": "operation",
+                "input": { "target": "example#PriceRequest" }
+            },
+            "example#PriceRequest": {
+                "type": "structure",
+                "members": { "amount": { "target": "example#Amount" } }
+            },
+            "example#Store": {
+                "type": "operation",
+                "input": { "target": "example#StoreRequest" }
+            },
+            "example#StoreRequest": {
+                "type": "structure",
+                "members": { "amount": { "target": "example#Other" } }
+            },
+            "example#Amount": {
+                "type": "double",
+                "traits": { "smithy.api#range": { "min": 0.0 } }
+            },
+            "example#Other": {
+                "type": "double",
+                "traits": { "smithy.api#range": { "min": 1.5 } }
+            }
+        }
+    }"#;
+
+    /// RULE: the trait read UNDER one operation is the one the model declares at the member
+    /// that operation's own input places the path at — so two operations naming one path at
+    /// members bounded differently each read their own, and an operation the model does not
+    /// declare reads nothing.
+    #[test]
+    fn a_declared_trait_is_read_under_the_operation_that_was_called() {
+        let paths = ModelledPaths::from_model(TWO_OPERATIONS);
+        // (case, the operation, the path the walk reports, the trait declared there)
+        let rows: [(&str, &str, &str, Option<&str>); 5] = [
+            ("the first operation", "Price", "amount", Some(r#"{"min":0.0}"#)),
+            ("the second operation", "Store", "amount", Some(r#"{"min":1.5}"#)),
+            (
+                "a path the named operation's input does not place",
+                "Price",
+                "quantity",
+                None,
+            ),
+            ("an operation the model does not declare", "Erase", "amount", None),
+            ("no operation name at all", "", "amount", None),
+        ];
+        for (case, operation, reported, expected) in rows {
+            let actual = paths
+                .declared_trait_under(operation, reported, "smithy.api#range")
+                .cloned();
             let expected: Option<Value> = expected.map(|declared| {
                 serde_json::from_str(declared).expect("the expected trait is JSON")
             });

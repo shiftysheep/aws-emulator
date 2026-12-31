@@ -15,6 +15,12 @@
 //! configuration, read here once and handed to the run
 //! ([`super::function_runtime::run_function`]).
 //!
+//! The two runtimes also differ in the LANGUAGE and the GLOBALS the stored code may use: the
+//! later one adds the `Buffer` built-in ([`super::function_buffer`]) and the language tokens
+//! the earlier one's parser does not read ([`super::function_language`]). Both follow from the
+//! same stored `Runtime` value, for a connection function as for a function, so both are read
+//! here too.
+//!
 //! # What `cf.kvs()` resolves to
 //!
 //! "`FunctionConfig$KeyValueStoreAssociations` — the configuration for the key value store
@@ -45,8 +51,16 @@ pub const FUNCTION_RUNTIME_MODULES: &str = "cloudfront-js-2.0";
 /// stored configuration and the records of the services that hold what it names.
 #[derive(Debug, Clone, Default)]
 pub struct FunctionEnvironment {
+    /// Whether the stored runtime is [`FUNCTION_RUNTIME_MODULES`], the LATER of the two
+    /// versions `FunctionRuntime` admits: its language and its globals are the ones the
+    /// earlier version does not have, so this is what decides which GLOBALS a run is prepared
+    /// with and which language tokens its code may use — a property of the stored runtime
+    /// rather than of the programming model the code is invoked under.
+    pub later_runtime: bool,
     /// Whether the code is loaded as an ES module and the built-in `cloudfront` module is
-    /// provided to it — true for [`FUNCTION_RUNTIME_MODULES`].
+    /// provided to it — true for a FUNCTION stored against [`FUNCTION_RUNTIME_MODULES`]. A
+    /// connection function's code is not loaded as a module whatever its runtime: it runs over
+    /// the connection in scope, which is no module's binding.
     pub modules: bool,
     /// The one key value store this function's `KeyValueStoreAssociations` names, with the
     /// pairs it holds. `None` for a function that associates none, whose `cf.kvs()` has no
@@ -60,13 +74,29 @@ impl FunctionEnvironment {
     ///
     /// `engine` is the shared engine, reached from a handler as `&*self.engine`.
     pub fn of<Eng: Send + Sync + 'static>(engine: &Eng, config: &FunctionConfig) -> Self {
-        let modules = config.runtime == FUNCTION_RUNTIME_MODULES;
+        let later_runtime = config.runtime == FUNCTION_RUNTIME_MODULES;
         let key_value_store = super::functions::associated_key_value_store_arns(config)
             .next()
             .map(|arn| AssociatedKeyValueStore::read(engine, arn));
         Self {
-            modules,
+            later_runtime,
+            modules: later_runtime,
             key_value_store,
+        }
+    }
+
+    /// The environment a CONNECTION function whose configuration is `config` runs in.
+    ///
+    /// Its runtime is read from the same `FunctionConfig$Runtime` a function's is, so the
+    /// language version and the globals of one are the language version and the globals of the
+    /// other; what differs is the programming model, so the code is NOT loaded as an ES module
+    /// and the built-in `cloudfront` module — which a module imports — is not provided to it.
+    #[must_use]
+    pub fn of_connection(config: &FunctionConfig) -> Self {
+        Self {
+            later_runtime: config.runtime == FUNCTION_RUNTIME_MODULES,
+            modules: false,
+            key_value_store: None,
         }
     }
 }

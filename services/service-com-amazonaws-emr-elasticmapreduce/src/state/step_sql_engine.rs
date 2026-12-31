@@ -259,6 +259,16 @@ struct SessionRelations<'a> {
 }
 
 impl<'a> SessionRelations<'a> {
+    /// The relations of NO session: a statement the METASTORE itself holds — the body a view was
+    /// defined by ([`held_relation`]) — carries no temporary view of anybody's session, so every
+    /// name in it is resolved in the metastore alone.
+    fn none() -> Self {
+        Self {
+            registered: &[],
+            held: HashMap::new(),
+        }
+    }
+
     /// Hold every view `statement` names in the engine, so the statement can be rewritten to
     /// name the tables they were loaded in.
     ///
@@ -350,7 +360,19 @@ pub(super) fn run_statement(
 ) -> Result<StatementAnswer, SqlFault> {
     // A step's SQL CLIENT submits its statements from a command line rather than from a Spark
     // session, so there is no session holding temporary views for one of them to name.
-    match run_statement_for(catalog, objects, access, statement, database, now, &[])? {
+    match run_statement_for(
+        catalog,
+        objects,
+        access,
+        statement,
+        database,
+        now,
+        &[],
+        // A command line's SQL client is given no Lake Formation access of its own: nothing is
+        // known about what that service governs for this command, which leaves every relation
+        // read as the role the step runs as.
+        &Governed::default(),
+    )? {
         StatementResult::Applied => Ok(StatementAnswer::Applied),
         StatementResult::Answered(answered) => {
             printed_rows(&answered.rows).map(StatementAnswer::Rows)
@@ -366,6 +388,22 @@ pub(super) fn run_statement(
 /// `views` are the relations the SESSION that submitted the statement holds — the datasets a
 /// program registered as temporary views ([`SessionView`]) — which a name of the statement is
 /// resolved against before the metastore is reached.
+/// What LAKE FORMATION contributes to one statement's reads: the program a governed location's
+/// data is read through, and what that service says the principal holds in the catalog.
+///
+/// Both travel together because they are one question — which relations are read with the
+/// credentials Lake Formation vends rather than with the work's own — and a caller that knows
+/// nothing about either supplies neither ([`Governed::default`]), which withholds nothing and
+/// reads every relation as the role the work runs as.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Governed<'a> {
+    /// See [`Metastore::governed`].
+    pub(super) objects: Option<&'a StepObjectCli>,
+    /// See [`Metastore::governance`].
+    pub(super) permissions: Option<&'a glue_state::lake_formation::CatalogPermissions>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_statement_for(
     catalog: &::engine::ServiceState<glue_state::ComAmazonawsGlueAwsglueState>,
     objects: Option<&StepObjectCli>,
@@ -374,6 +412,7 @@ pub(super) fn run_statement_for(
     database: &str,
     now: SystemTime,
     views: &[SessionView],
+    governed: &Governed<'_>,
 ) -> Result<StatementResult, SqlFault> {
     let catalog_id = glue_state::resolve_catalog_id(None);
     if let Some(change) = metastore_change(statement, database) {
@@ -389,6 +428,8 @@ pub(super) fn run_statement_for(
         catalog,
         catalog_id: &catalog_id,
         objects,
+        governed: governed.objects,
+        governance: governed.permissions,
     };
     if let Some(insert) = relation_insert(statement) {
         return perform_insert(&metastore, access, insert, database, views);
@@ -410,6 +451,51 @@ pub(super) fn run_statement_for(
     answer_query(&metastore, statement, database, views).map(StatementResult::Answered)
 }
 
+/// The columns a statement PROJECTS, resolved against what the metastore DECLARES for the
+/// relations it reads and over no row of their data.
+///
+/// This is the ANALYSIS a view definition needs ([`super::spark_catalog_views`]): a driver
+/// defining a view resolves the names its body carries and the columns that body projects, which
+/// is what the catalog declares for them, and reads nothing — a view over a table whose data has
+/// not been written yet is a view all the same. So each relation is described off the catalog
+/// exactly as a read describes it ([`planned_relation`]) and held EMPTY, and the statement is
+/// planned over those relations by the same engine that would run it: a body naming a relation
+/// the metastore holds nothing under, or a column its sources do not declare, fails here with the
+/// driver's own failure rather than being stored as a definition nothing resolves.
+pub(super) fn projected_columns(
+    catalog: &::engine::ServiceState<glue_state::ComAmazonawsGlueAwsglueState>,
+    catalog_id: &str,
+    statement: &Statement,
+    database: &str,
+    views: &[SessionView],
+) -> Result<ResultSet, SqlFault> {
+    let engine = DatabaseEngine::open().map_err(|_| SqlFault::NotPerformed)?;
+    let mut view = EngineView::default();
+    let session = SessionRelations::loaded(statement, views, &engine, &mut view)?;
+    let metastore = Metastore {
+        catalog,
+        catalog_id,
+        // Nothing of any relation's data is read, so there is nothing to read it out of and
+        // nothing the access to it is decided by.
+        objects: None,
+        governed: None,
+        governance: None,
+    };
+    let plans = loaded_relations(
+        &metastore,
+        statement,
+        database,
+        views,
+        &engine,
+        &mut view,
+        RowsHeld::Declared,
+    )?;
+    let rewritten = rewritten_statement(statement, database, &plans, &session);
+    engine
+        .execute_as(&mut view, &rewritten)
+        .map_err(|error| SqlFault::driver(QUERY_FAILED_REASON, error.message))
+}
+
 /// One relation of a statement, as the catalog describes it: the table the engine holds it
 /// in, its columns, and every location its rows live under.
 #[derive(Debug, Clone)]
@@ -427,6 +513,11 @@ struct RelationPlan {
     /// One entry per location the relation's rows live under: the location, and the partition
     /// values every row read there carries.
     sources: Vec<(String, Vec<Option<String>>)>,
+    /// The QUERY this relation IS, for a relation the metastore holds as a VIEW rather than as a
+    /// table — "a string that represents the original SQL query that describes the view"
+    /// (`ViewRepresentationInput$ViewOriginalText`), which is what the engine holds for it. `None`
+    /// for every relation whose rows live under a location.
+    definition: Option<String>,
 }
 
 /// WHERE a statement's relations are resolved and read: the metastore this emulator holds, the
@@ -443,6 +534,36 @@ struct Metastore<'a> {
     /// What the relations' data is read out of, and `None` for a command with no program that
     /// reaches the object store.
     objects: Option<&'a StepObjectCli>,
+    /// What the data of a relation LAKE FORMATION governs is read out of: the program presenting
+    /// the credentials that service vends for a governed location
+    /// ([`super::governed_object_cli`]). `None` where the caller supplied none, which leaves every
+    /// relation read as the role the work runs as.
+    governed: Option<&'a StepObjectCli>,
+    /// What Lake Formation says the principal the work reads as holds in this catalog, which is
+    /// what decides WHICH relations are governed reads. `None` where it said nothing at all.
+    governance: Option<&'a glue_state::lake_formation::CatalogPermissions>,
+}
+
+impl Metastore<'_> {
+    /// The program ONE relation's data is read through: the one Lake Formation vends for a table
+    /// it grants the principal `SELECT` on, and the work's own otherwise.
+    ///
+    /// "The DATA behind it is readable only to a principal holding `SELECT` there"
+    /// (`glue_state::lake_formation`), and the read itself is made with the credentials Lake
+    /// Formation vends for the location — so a principal holding that grant reads the table
+    /// without holding any Amazon S3 permission on the objects beneath it, and one holding no
+    /// grant reads the table only as far as its own permissions reach.
+    fn reading(&self, reference: &TableReference) -> Option<&StepObjectCli> {
+        let granted = self.governance.is_some_and(|governance| {
+            governance
+                .table_read_scope(&reference.database, &reference.name)
+                .is_some()
+        });
+        match (granted, self.governed) {
+            (true, Some(governed)) => Some(governed),
+            _ => self.objects,
+        }
+    }
 }
 
 /// Compute what a read-only statement answers over the metastore's own data.
@@ -455,7 +576,15 @@ fn answer_query(
     let engine = DatabaseEngine::open().map_err(|_| SqlFault::NotPerformed)?;
     let mut view = EngineView::default();
     let session = SessionRelations::loaded(statement, views, &engine, &mut view)?;
-    let plans = loaded_relations(metastore, statement, database, views, &engine, &mut view)?;
+    let plans = loaded_relations(
+        metastore,
+        statement,
+        database,
+        views,
+        &engine,
+        &mut view,
+        RowsHeld::Read,
+    )?;
     let rewritten = rewritten_statement(statement, database, &plans, &session);
     // WHAT THE RUN MAY COST is the engine's own, and none of it is reachable from the
     // statement: it interrupts a statement that outlives its deadline
@@ -468,12 +597,15 @@ fn answer_query(
         .map_err(|error| SqlFault::driver(QUERY_FAILED_REASON, error.message))
 }
 
-/// Describe every relation `statement` names off the catalog, read its rows out of this
-/// emulator's own Amazon S3 and HOLD each in the engine, answering the plans so the statement
-/// can be rewritten to name the tables the engine holds them in.
+/// Describe every relation `statement` names off the catalog, HOLD each in the engine, and answer
+/// the plans so the statement can be rewritten to name the tables the engine holds them in.
 ///
-/// The relations are described under the catalog's guard and their DATA is read with it
-/// released: the read reaches the object store, which is another service of this emulator.
+/// A relation the metastore holds as a TABLE is held as its rows, read out of this emulator's own
+/// Amazon S3; one it holds as a VIEW is held as the QUERY it is, over the relations ITS body names
+/// ([`held_relation`]).
+///
+/// The relations are described under the catalog's guard and their DATA is read with it released:
+/// the read reaches the object store, which is another service of this emulator.
 fn loaded_relations(
     metastore: &Metastore<'_>,
     statement: &Statement,
@@ -481,6 +613,7 @@ fn loaded_relations(
     views: &[SessionView],
     engine: &DatabaseEngine,
     view: &mut EngineView,
+    rows: RowsHeld,
 ) -> Result<Vec<(TableReference, RelationPlan)>, SqlFault> {
     // The relations the statement names, each ONCE: the walk that collects them keeps a name
     // it has already seen out ([`statement_tables`]), so a self-join or a name used in two
@@ -491,26 +624,69 @@ fn loaded_relations(
     if references.len() > MAX_RELATIONS_PER_STATEMENT {
         return Err(SqlFault::NotPerformed);
     }
-    let plans: Vec<(TableReference, RelationPlan)> = {
-        let held = metastore.catalog.lock();
-        references
-            .iter()
-            .enumerate()
-            .map(|(index, reference)| {
-                planned_relation(&held, metastore.catalog_id, reference, index)
-                    .map(|plan| (reference.clone(), plan))
-            })
-            .collect::<Result<Vec<(TableReference, RelationPlan)>, SqlFault>>()?
-    };
-    if !plans.is_empty() && metastore.objects.is_none() {
-        // There is nothing to read the relations' data out of, so nothing computed this
-        // statement.
+    let mut held = 0usize;
+    let mut plans: Vec<(TableReference, RelationPlan)> = Vec::new();
+    for reference in references {
+        let plan = held_relation(metastore, &reference, engine, view, rows, &mut held, 0)?;
+        plans.push((reference, plan));
+    }
+    Ok(plans)
+}
+
+/// Whether the relations one statement is planned over are held with their ROWS or only with what
+/// the metastore DECLARES of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowsHeld {
+    /// The rows are read out of this emulator's own object store: a statement that is RUN is run
+    /// over the relation's own data.
+    Read,
+    /// The relation is held empty: a statement that is only ANALYSED — a view definition's body —
+    /// resolves the names and the columns the metastore declares and reads no row at all
+    /// ([`projected_columns`]).
+    Declared,
+}
+
+/// How deep a VIEW over a view is expanded. CHOSEN: a bound on the metastore lookups one
+/// statement's resolution can cost, above the nesting a catalog's views realistically carry.
+const MAX_VIEW_DEPTH: usize = 4;
+
+/// How many relations the resolution of ONE statement holds in the engine, the relations a view's
+/// own body names among them. CHOSEN, in the units [`MAX_RELATIONS_PER_STATEMENT`] bounds a
+/// statement's own names in.
+const MAX_RELATIONS_HELD: usize = 32;
+
+/// HOLD one relation in the engine and answer the plan that names it — a table as its rows, a view
+/// as the query it is.
+///
+/// A view IS a query the metastore holds, with no data under it, so what the engine holds for one
+/// is the view's own body over the relations that body names — each of them resolved here in turn,
+/// the way a driver expands a view. A body nothing here can read as one statement that only reads
+/// is a view this engine resolves nothing for.
+fn held_relation(
+    metastore: &Metastore<'_>,
+    reference: &TableReference,
+    engine: &DatabaseEngine,
+    view: &mut EngineView,
+    rows: RowsHeld,
+    held: &mut usize,
+    depth: usize,
+) -> Result<RelationPlan, SqlFault> {
+    if depth > MAX_VIEW_DEPTH || *held >= MAX_RELATIONS_HELD {
         return Err(SqlFault::NotPerformed);
     }
-    for (reference, plan) in &plans {
-        let rows = relation_rows(metastore.objects, plan)?;
-        catalog_rows::load_relation(engine, view, &plan.engine_name, &plan.columns, &rows)
-            .map_err(|error| {
+    let index = *held;
+    *held += 1;
+    let plan = {
+        let catalog = metastore.catalog.lock();
+        planned_relation(&catalog, metastore.catalog_id, reference, index)?
+    };
+    let Some(definition) = plan.definition.clone() else {
+        let read = match rows {
+            RowsHeld::Read => relation_rows(metastore.reading(reference), &plan)?,
+            RowsHeld::Declared => Vec::new(),
+        };
+        catalog_rows::load_relation(engine, view, &plan.engine_name, &plan.columns, &read).map_err(
+            |error| {
                 SqlFault::driver(
                     QUERY_FAILED_REASON,
                     format!(
@@ -518,9 +694,37 @@ fn loaded_relations(
                         reference.database, reference.name, error.message
                     ),
                 )
-            })?;
+            },
+        )?;
+        return Ok(plan);
+    };
+    let statements = parse_statements(&definition).ok_or(SqlFault::NotPerformed)?;
+    let [body] = statements.as_slice() else {
+        return Err(SqlFault::NotPerformed);
+    };
+    if !reads_only(body) {
+        return Err(SqlFault::NotPerformed);
     }
-    Ok(plans)
+    // A name a view's body carries with no database of its own resolves in the database the view
+    // itself lives in, which is the database its definition was written in.
+    let sources = catalog_references(body, &reference.database, &[]);
+    if sources.len() > MAX_RELATIONS_PER_STATEMENT {
+        return Err(SqlFault::NotPerformed);
+    }
+    let mut beneath: Vec<(TableReference, RelationPlan)> = Vec::new();
+    for source in sources {
+        let source_plan = held_relation(metastore, &source, engine, view, rows, held, depth + 1)?;
+        beneath.push((source, source_plan));
+    }
+    let rewritten =
+        rewritten_statement(body, &reference.database, &beneath, &SessionRelations::none());
+    engine
+        .execute_as(
+            view,
+            &format!("CREATE VIEW \"{}\" AS {rewritten}", plan.engine_name),
+        )
+        .map_err(|error| SqlFault::driver(QUERY_FAILED_REASON, error.message))?;
+    Ok(plan)
 }
 
 /// The `INSERT` this module performs, or `None` for every other statement and for a form of
@@ -610,7 +814,15 @@ fn perform_insert(
     let engine = DatabaseEngine::open().map_err(|_| SqlFault::NotPerformed)?;
     let mut view = EngineView::default();
     let session = SessionRelations::loaded(&read, views, &engine, &mut view)?;
-    let plans = loaded_relations(metastore, &read, database, views, &engine, &mut view)?;
+    let plans = loaded_relations(
+        metastore,
+        &read,
+        database,
+        views,
+        &engine,
+        &mut view,
+        RowsHeld::Read,
+    )?;
     let written = {
         let held = metastore.catalog.lock();
         planned_relation(&held, metastore.catalog_id, &target, plans.len())?
@@ -881,6 +1093,10 @@ fn planned_relation(
         picked,
         format,
         sources,
+        // A relation the metastore holds as a VIEW is the query it was defined by rather than
+        // rows under a location ([`held_relation`]).
+        definition: super::spark_catalog_views::is_view(table)
+            .then(|| table.view_original_text.clone().unwrap_or_default()),
     })
 }
 

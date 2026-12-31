@@ -32,9 +32,12 @@
 //!   * `CodeSigningCertificate` — digital signature, for code signing;
 //!   * `OCSPSigningCertificate` — digital signature, for OCSP signing;
 //! * the `Blank…` kinds define no extensions of their own, which is what makes them blank:
-//!   an `ApiPassthrough` is what fills such a certificate in. The one exception is the
-//!   `…CriticalBasicConstraints…` variants, whose name says the single extension they do
-//!   define — which is why the plain blank kinds cannot be defining it too.
+//!   an `ApiPassthrough` is what fills such a certificate in — EXCEPT the one extension their
+//!   name announces. A blank CA kind still defines the certificate of a CA, so it defines the
+//!   `basicConstraints` that say so (`cA` TRUE with the depth its name publishes), and a blank
+//!   END-ENTITY kind defines basic constraints only where its name carries the
+//!   `…CriticalBasicConstraints…` portion — which is why the plain blank end-entity kinds
+//!   cannot be defining them too.
 //!
 //! `keyUsage` is critical, as the published definitions state and as RFC 5280 has a
 //! conforming authority mark it, and so is the `basicConstraints` of a CA certificate — RFC
@@ -42,8 +45,11 @@
 //! `basicConstraints` is NOT, which is what the `…CriticalBasicConstraints…` kinds exist to
 //! say of themselves: a name has to announce that criticality because the ordinary
 //! end-entity kinds do not carry it, and the issued leaf asserting `cA` FALSE non-critically
-//! is what the recorded certificates of this service show. `extendedKeyUsage` is not
-//! critical either, so a relying party that does not know a purpose may still accept the
+//! is what the recorded certificates of this service show. Whether `extendedKeyUsage` is
+//! critical is part of each kind's own definition as well: the kinds that certify a key for a
+//! single signing purpose state a CRITICAL one, so the certificate a relying party holds is
+//! constrained to that purpose rather than advised of it, while the TLS kinds state it
+//! non-critically and leave a relying party that does not know a purpose free to accept the
 //! certificate. A name's
 //! `_APIPassthrough` / `_APICSRPassthrough` suffix selects where the REST of the
 //! certificate's content is taken from rather than what the template defines, so it changes
@@ -72,6 +78,12 @@ pub struct CertificateTemplate {
     /// The key purposes the template's `extendedKeyUsage` names, as their object
     /// identifiers; empty for a template that names none.
     pub extended_key_usage: &'static [ObjectIdentifier],
+    /// Whether that `extendedKeyUsage` is marked critical, as the template's own definition
+    /// states it (the module docs).
+    pub extended_key_usage_critical: bool,
+    /// Whether the template defines a ROOT CA's own certificate — the one certificate an
+    /// authority signs for itself rather than issues to a subject.
+    pub defines_root_ca_certificate: bool,
 }
 
 /// A template's `basicConstraints` definition: whether the certificate issued under it is a
@@ -162,36 +174,57 @@ const ROOT_CA_TEMPLATE_KIND: &str = "RootCACertificate";
 /// publishes the CA depth below it.
 const SUBORDINATE_CA_TEMPLATE_KIND: &str = "SubordinateCACertificate";
 
+/// One published END-ENTITY template kind: the portion of a template name that selects it,
+/// and what its published definition states for the certificate issued under it.
+struct EndEntityTemplateKind {
+    /// The kind's name, as a `TemplateArn` carries it.
+    name: &'static str,
+    /// The key usage its definition asserts.
+    key_usage: KeyUsageDefinition,
+    /// The key purposes its `extendedKeyUsage` names.
+    extended_key_usage: &'static [ObjectIdentifier],
+    /// Whether that extension is critical (the module docs).
+    extended_key_usage_critical: bool,
+}
+
 /// The template kinds that define an END-ENTITY certificate, from the `TemplateArn` values
 /// Amazon Web Services Private CA publishes, each with the key usage and the key purposes
 /// its published definition states (the module docs). A name carrying none of these and no CA
 /// marker is a kind this service does not know, and defines nothing.
-const END_ENTITY_TEMPLATE_KINDS: &[(&str, KeyUsageDefinition, &[ObjectIdentifier])] = &[
-    (
-        "EndEntityCertificate",
-        KeyUsageDefinition::SignatureAndKeyEncipherment,
-        &[TLS_SERVER_AUTHENTICATION, TLS_CLIENT_AUTHENTICATION],
-    ),
-    (
-        "EndEntityClientAuthCertificate",
-        KeyUsageDefinition::SignatureAndKeyEncipherment,
-        &[TLS_CLIENT_AUTHENTICATION],
-    ),
-    (
-        "EndEntityServerAuthCertificate",
-        KeyUsageDefinition::SignatureAndKeyEncipherment,
-        &[TLS_SERVER_AUTHENTICATION],
-    ),
-    (
-        "CodeSigningCertificate",
-        KeyUsageDefinition::Signature,
-        &[CODE_SIGNING],
-    ),
-    (
-        "OCSPSigningCertificate",
-        KeyUsageDefinition::Signature,
-        &[OCSP_SIGNING],
-    ),
+const END_ENTITY_TEMPLATE_KINDS: &[EndEntityTemplateKind] = &[
+    EndEntityTemplateKind {
+        name: "EndEntityCertificate",
+        key_usage: KeyUsageDefinition::SignatureAndKeyEncipherment,
+        extended_key_usage: &[TLS_SERVER_AUTHENTICATION, TLS_CLIENT_AUTHENTICATION],
+        extended_key_usage_critical: false,
+    },
+    EndEntityTemplateKind {
+        name: "EndEntityClientAuthCertificate",
+        key_usage: KeyUsageDefinition::SignatureAndKeyEncipherment,
+        extended_key_usage: &[TLS_CLIENT_AUTHENTICATION],
+        extended_key_usage_critical: false,
+    },
+    EndEntityTemplateKind {
+        name: "EndEntityServerAuthCertificate",
+        key_usage: KeyUsageDefinition::SignatureAndKeyEncipherment,
+        extended_key_usage: &[TLS_SERVER_AUTHENTICATION],
+        extended_key_usage_critical: false,
+    },
+    // The kinds that certify a key for ONE signing purpose constrain the certificate to it:
+    // their published definition marks the extension critical, so a relying party that
+    // enforces criticality cannot accept the certificate for anything else.
+    EndEntityTemplateKind {
+        name: "CodeSigningCertificate",
+        key_usage: KeyUsageDefinition::Signature,
+        extended_key_usage: &[CODE_SIGNING],
+        extended_key_usage_critical: true,
+    },
+    EndEntityTemplateKind {
+        name: "OCSPSigningCertificate",
+        key_usage: KeyUsageDefinition::Signature,
+        extended_key_usage: &[OCSP_SIGNING],
+        extended_key_usage_critical: true,
+    },
 ];
 
 /// The portion of a template name that publishes the CA depth of the certificate it
@@ -234,16 +267,14 @@ pub fn names_ca_certificate_template(template_arn: Option<&str>) -> bool {
 /// Whether the template a request names defines a ROOT CA's OWN certificate — the one
 /// certificate a root CA signs for itself, which is what activates it.
 ///
-/// Read off the KIND portion of the template's name, exactly as the kind of a CA certificate
-/// of either kind is ([`names_ca_certificate_template`]): the `RootCACertificate` kind
-/// defines a root CA's certificate, its `Blank…` variants and its `_APIPassthrough` /
-/// `_APICSRPassthrough` ones included, which take the rest of their content from an
-/// `ApiPassthrough` but still define the certificate of a root CA. The version portion of the
-/// ARN is the template's own, so it says nothing about the kind either.
+/// Read off the template's own definition ([`certificate_template`]), which is where the KIND
+/// portion of a name is read: the `RootCACertificate` kind defines a root CA's certificate,
+/// its `Blank…` variants and its `_APIPassthrough` / `_APICSRPassthrough` ones included, which
+/// take the rest of their content from an `ApiPassthrough` but still define the certificate of
+/// a root CA. The version portion of the ARN is the template's own, so it says nothing about
+/// the kind either.
 pub fn names_root_ca_certificate_template(template_arn: Option<&str>) -> bool {
-    template_arn
-        .and_then(template_name)
-        .is_some_and(|name| name.contains(ROOT_CA_TEMPLATE_KIND))
+    certificate_template(template_arn).defines_root_ca_certificate
 }
 
 /// The portions of a template's name that say the certificate issued under it takes content
@@ -287,17 +318,22 @@ fn template_name(template_arn: &str) -> Option<&str> {
 /// all for a plain blank kind or a kind this service does not know.
 fn definition_of(name: &str) -> CertificateTemplate {
     let blank = name.starts_with(BLANK_TEMPLATE_PREFIX);
-    // A blank kind defines nothing of its own — an `ApiPassthrough` fills the certificate in
-    // — except the variants whose name says they define critical basic constraints, and
-    // those define that one extension and no other.
-    let basic_constraints_only = blank && name.contains(CRITICAL_BASIC_CONSTRAINTS_SEGMENT);
-    if blank && !basic_constraints_only {
-        return CertificateTemplate::default();
-    }
+    let root_ca = name.contains(ROOT_CA_TEMPLATE_KIND);
     // A CA kind's name is what publishes the depth below it, so the depth is read only for
     // a kind this service knows: a name outside the published kinds defines nothing,
     // whatever portions it carries.
-    if name.contains(ROOT_CA_TEMPLATE_KIND) || name.contains(SUBORDINATE_CA_TEMPLATE_KIND) {
+    let certificate_authority = root_ca || name.contains(SUBORDINATE_CA_TEMPLATE_KIND);
+    // A blank kind defines nothing of its own — an `ApiPassthrough` fills the certificate in
+    // — except the basic constraints its name announces, and it defines that one extension
+    // and no other: a blank CA kind still defines the certificate of a CA, which is what
+    // basic constraints state, and a blank end-entity kind announces them with the portion of
+    // its name that says it defines critical ones.
+    let basic_constraints_only =
+        blank && (certificate_authority || name.contains(CRITICAL_BASIC_CONSTRAINTS_SEGMENT));
+    if blank && !basic_constraints_only {
+        return CertificateTemplate::default();
+    }
+    if certificate_authority {
         return CertificateTemplate {
             basic_constraints: Some(BasicConstraintsDefinition {
                 ca: true,
@@ -310,11 +346,13 @@ fn definition_of(name: &str) -> CertificateTemplate {
             key_usage: (!basic_constraints_only)
                 .then_some(KeyUsageDefinition::CertificateAndCrlSigning),
             extended_key_usage: &[],
+            extended_key_usage_critical: false,
+            defines_root_ca_certificate: root_ca,
         };
     }
-    let Some((_, key_usage, extended_key_usage)) = END_ENTITY_TEMPLATE_KINDS
+    let Some(kind) = END_ENTITY_TEMPLATE_KINDS
         .iter()
-        .find(|(kind, _, _)| name.contains(kind))
+        .find(|kind| name.contains(kind.name))
     else {
         return CertificateTemplate::default();
     };
@@ -328,12 +366,14 @@ fn definition_of(name: &str) -> CertificateTemplate {
             // FALSE without it.
             critical: basic_constraints_only,
         }),
-        key_usage: (!basic_constraints_only).then_some(*key_usage),
+        key_usage: (!basic_constraints_only).then_some(kind.key_usage),
         extended_key_usage: if basic_constraints_only {
             &[]
         } else {
-            extended_key_usage
+            kind.extended_key_usage
         },
+        extended_key_usage_critical: kind.extended_key_usage_critical,
+        defines_root_ca_certificate: false,
     }
 }
 
@@ -355,25 +395,32 @@ pub fn template_extensions(template: &CertificateTemplate) -> Option<Extensions>
     if let Some(key_usage) = template.key_usage {
         extensions.extend(super::key_usage_extension(&key_usage.bits()));
     }
-    extensions.extend(extended_key_usage_extension(template.extended_key_usage));
+    extensions.extend(extended_key_usage_extension(
+        template.extended_key_usage,
+        template.extended_key_usage_critical,
+    ));
     (!extensions.is_empty()).then_some(extensions)
 }
 
 /// The `extendedKeyUsage` extension (RFC 5280 section 4.2.1.12) naming `purposes`, or `None`
 /// for a template that names none.
 ///
-/// Not marked critical, as the published definitions state it: "if the extension is present,
-/// then the certificate MUST only be used for one of the purposes indicated" is the
-/// certificate's claim either way, and a non-critical extension leaves a relying party that
-/// does not recognise a purpose free to accept the certificate.
-fn extended_key_usage_extension(purposes: &[ObjectIdentifier]) -> Option<Extension> {
+/// Marked critical where the template's own definition marks it so (the module docs): "if the
+/// extension is present, then the certificate MUST only be used for one of the purposes
+/// indicated" is the certificate's claim either way, but only a critical extension binds the
+/// relying party that does not recognise a purpose to refuse the certificate rather than
+/// accept it.
+fn extended_key_usage_extension(
+    purposes: &[ObjectIdentifier],
+    critical: bool,
+) -> Option<Extension> {
     if purposes.is_empty() {
         return None;
     }
     let value = ExtendedKeyUsage(purposes.to_vec());
     Some(Extension {
         extn_id: ExtendedKeyUsage::OID,
-        critical: false,
+        critical,
         extn_value: OctetString::new(value.to_der().ok()?).ok()?,
     })
 }

@@ -61,6 +61,21 @@ pub fn is_serverless_v1_cluster(engine: &str, engine_mode: &str) -> bool {
 pub const CAPACITY_NOT_MODIFIABLE_MESSAGE: &str =
     "Only Aurora Serverless clusters can have their capacity modified.";
 
+/// What a request that carries a `ScalingConfiguration` for a cluster that is NOT an Aurora
+/// Serverless v1 cluster is refused with.
+///
+/// `ScalingConfiguration` "contains the scaling configuration of an Aurora Serverless v1 DB
+/// cluster" — the capacity range such a cluster scales inside — so it is a setting only a
+/// cluster in the `serverless` engine mode ([`is_serverless_v1_cluster`]) has at all: a
+/// provisioned cluster scales through `ServerlessV2ScalingConfiguration` instead, and storing a
+/// capacity range on it would have it advertise one no cluster of that kind reports.
+///
+/// The sentence is entirely FIXED: neither the identifier the request named, nor the engine
+/// mode the cluster is in, nor the capacities it asked for appear in it, so the text a caller
+/// matches on is the same for every cluster refused.
+pub const SCALING_CONFIGURATION_NOT_SERVERLESS_V1_MESSAGE: &str =
+    "You can only specify scaling configuration for an Aurora Serverless v1 cluster.";
+
 /// The capacity values an AURORA MYSQL Serverless v1 cluster accepts, as
 /// `ModifyCurrentDBClusterCapacityMessage$Capacity` publishes them: "For Aurora MySQL, valid
 /// capacity values are 1, 2, 4, 8, 16, 32, 64, 128, and 256."

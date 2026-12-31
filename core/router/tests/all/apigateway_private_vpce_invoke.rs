@@ -179,7 +179,9 @@ where
             Instant::now() < deadline,
             "case {case:?}: the clock owed this move and it never came; last read {answer:?}"
         );
-        runtime.block_on(async { ::tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(runtime, async {
+            ::tokio::time::sleep(POLL_INTERVAL).await;
+        });
     }
 }
 

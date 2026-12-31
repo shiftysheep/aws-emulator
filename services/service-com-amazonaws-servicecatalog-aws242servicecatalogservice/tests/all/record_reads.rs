@@ -402,8 +402,8 @@ async fn every_record_a_request_operation_minted_is_described_by_its_id() {
     );
 
     // The termination's record is described by its own id, as the record of a TERMINATION of
-    // that provisioned product — and a termination produces nothing, so it has no outputs
-    // whatever its status.
+    // that provisioned product — and while that termination is in flight it has done nothing
+    // yet, so it reports no outputs.
     let described = describe_record(&router, case, &termination_record_id).await;
     let detail = &described["RecordDetail"];
     assert_eq!(
@@ -427,7 +427,7 @@ async fn every_record_a_request_operation_minted_is_described_by_its_id() {
     assert_eq!(
         described["RecordOutputs"].as_array().map(Vec::len),
         Some(0),
-        "case {case:?}: expected a termination to report no outputs, got {described}"
+        "case {case:?}: expected a termination in flight to report no outputs, got {described}"
     );
 
     // Once the clock settles the termination the provisioned product stops existing…
@@ -439,7 +439,9 @@ async fn every_record_a_request_operation_minted_is_described_by_its_id() {
     .await;
 
     // …and both records about it are still described by their own ids: "this operation does
-    // not delete any records associated with the provisioned product".
+    // not delete any records associated with the provisioned product". Each reports the
+    // DEPLOYMENT its own request was performed on — the one the launch stood up and the
+    // termination tore down — which the record holds whatever became of it.
     let case = "the termination of a provisioned product that is gone";
     let described = describe_record(&router, case, &termination_record_id).await;
     assert_eq!(
@@ -447,13 +449,15 @@ async fn every_record_a_request_operation_minted_is_described_by_its_id() {
             described["RecordDetail"]["RecordType"].as_str(),
             described["RecordDetail"]["Status"].as_str(),
             described["RecordDetail"]["RecordErrors"].as_array().map(Vec::len),
-            described["RecordOutputs"].as_array().map(Vec::len),
+            output_keys(case, &described["RecordOutputs"])
+                .first()
+                .map(String::as_str),
         ),
         (
             Some(TERMINATE_PROVISIONED_PRODUCT),
             Some(SUCCEEDED),
             Some(0),
-            Some(0),
+            Some("CloudformationStackARN"),
         ),
         "case {case:?}: expected the settled termination's own record, got {described}"
     );
@@ -478,13 +482,18 @@ async fn every_record_a_request_operation_minted_is_described_by_its_id() {
         "case {case:?}: expected the provisioning that succeeded to stay succeeded, got \
          {described}"
     );
-    // Its outputs were the STACK's, and the termination tore that stack down, so there are
-    // none left to report: the resource it stood up is gone from the service that owns it.
+    // Its outputs are the RECORD's own: what a request produced does not disappear when a
+    // later termination removes what was provisioned — "this operation does not delete any
+    // records associated with the provisioned product" — so the record still reports the
+    // deployment its launch stood up, under the key Service Catalog reports a
+    // CloudFormation-backed launch's stack under.
     assert_eq!(
-        output_keys(case, &described["RecordOutputs"]),
-        Vec::<String>::new(),
-        "case {case:?}: expected no outputs once the stack behind them is torn down, got \
-         {described}"
+        output_keys(case, &described["RecordOutputs"])
+            .first()
+            .map(String::as_str),
+        Some("CloudformationStackARN"),
+        "case {case:?}: expected the record to keep reporting the deployment its launch stood \
+         up, got {described}"
     );
     let (status, held) = s3(
         &router,

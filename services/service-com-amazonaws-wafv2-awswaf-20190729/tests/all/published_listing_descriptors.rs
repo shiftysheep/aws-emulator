@@ -255,16 +255,22 @@ async fn a_seller_the_catalogue_publishes_no_topic_of_reports_the_no_topic_value
                 }
             }
             // And the summary is the publisher's whole published text, the same in
-            // either namespace: an abbreviation of it is a different value.
-            let summary = product["ProductDescription"].as_str().unwrap_or_default();
+            // either namespace: an abbreviation of it is a different value, and a
+            // product whose publisher's summary the catalogue states none of carries
+            // no summary member rather than a shortened one.
+            let summary = product["ProductDescription"].as_str();
             assert_eq!(
                 summary, listing.product_description,
                 "case {case:?}: expected the whole summary this product is published \
                  with, got {summary:?}"
             );
-            if let Some(seen) = summaries.insert(format!("{vendor}/{name}"), summary.to_string()) {
+            if let Some(seen) = summaries.insert(
+                format!("{vendor}/{name}"),
+                summary.unwrap_or_default().to_string(),
+            ) {
                 assert_eq!(
-                    seen, summary,
+                    seen,
+                    summary.unwrap_or_default(),
                     "case {case:?}: a product is published with one summary whatever \
                      namespace reports it, got {summary:?}"
                 );

@@ -456,14 +456,14 @@ fn take_domain_grant(
 }
 
 /// The [`GRANT_OPERATIONS`] the key `key` supports, read with KMS's own rule for what a grant
-/// on a key may permit ([`kms_store::grant_operation_refusal`]) rather than a second account
+/// on a key may permit ([`kms_store::supports_grant_operation`]) rather than a second account
 /// of key material here — so an operation the key cannot perform is one no grant on it
 /// carries. A symmetric encryption key, which is the only kind a domain is created with,
 /// carries all of them.
 fn permitted_operations(key: &kms_store::Cmk) -> Vec<String> {
     GRANT_OPERATIONS
         .iter()
-        .filter(|operation| kms_store::grant_operation_refusal(key, operation).is_none())
+        .filter(|operation| kms_store::supports_grant_operation(key, operation))
         .map(|operation| (*operation).to_string())
         .collect()
 }

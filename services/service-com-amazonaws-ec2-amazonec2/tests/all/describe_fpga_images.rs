@@ -37,7 +37,7 @@
 //! for any location to name, so it mints no AFI.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ec2::ops::types::{LoadPermission, ProductCode, Tag};
 use ec2::state::{
@@ -70,6 +70,17 @@ const UNKNOWN_FPGA_IMAGE_ID: &str = "afi-0123456789abcdef0";
 
 /// Another account, for the AFIs this suite's caller does not own.
 const OTHER_ACCOUNT: &str = "210987654321";
+
+/// How far out these tables hold the minting outcome of an AFI they read as STILL MINTING.
+///
+/// The state a report carries is derived from the AFI's stored due instant
+/// ([`ec2::state::FpgaImageRecord::state_at`]), and a seeded AFI is laid down with that
+/// instant one [`ec2::state::TRANSITION_DELAY`] out — so a table that reads a seed as
+/// `pending` across several dozen calls would otherwise be deciding its answer by how fast
+/// the host ran those calls. Each row's due instant is therefore set here, generously past
+/// that span, which makes the state each row expects a fact of the seed rather than of the
+/// wall clock. Nothing sleeps for it: the due instant is stored and read.
+const PENDING_HORIZON: Duration = Duration::from_secs(3_600);
 
 /// The smallest and the largest page the modelled `DescribeFpgaImagesMaxResults` range
 /// admits — "range 5..1000"
@@ -334,11 +345,15 @@ fn seed(engine: &engine::InMemoryEngine, spec: &Seed) -> (String, String) {
         });
     }
     record.load_permissions = permissions;
-    if spec.resolved {
-        // The record as the clock left it once the minting outcome fell due, without waiting
-        // out the span: the due instant is what every report derives the state from.
-        record.resolved_at = Instant::now();
-    }
+    // The due instant every report derives this AFI's state from, set for BOTH outcomes
+    // rather than left where the mint put it, and without waiting out any span: a row read as
+    // resolved is already past its due instant, and a row read as still minting stays that
+    // way for however long the host takes over the table ([`PENDING_HORIZON`]).
+    record.resolved_at = if spec.resolved {
+        Instant::now()
+    } else {
+        Instant::now() + PENDING_HORIZON
+    };
     (fpga_image_id, fpga_image_global_id)
 }
 
@@ -933,6 +948,28 @@ async fn every_documented_filter_narrows_the_report() {
         assert_eq!(
             reported, expected,
             "case {case:?}: expected {expected:?}, got {reported:?}"
+        );
+    }
+
+    // The state split is a fact of each AFI's stored due instant, not of how long this table
+    // took: the same two `state` rows select the same AFIs after every call above as they did
+    // before them.
+    for (case, state, expected) in [
+        (
+            "the pending state, after the whole table has run",
+            FPGA_IMAGE_STATE_PENDING,
+            seeded.ids_at(&[0, 3]),
+        ),
+        (
+            "the failed state, after the whole table has run",
+            FPGA_IMAGE_STATE_FAILED,
+            seeded.ids_at(&[1, 2]),
+        ),
+    ] {
+        let reported = described_ids(&router, case, &filters(&[("state", &[state])])).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?} on the state filter: expected {expected:?}, got {reported:?}"
         );
     }
 }

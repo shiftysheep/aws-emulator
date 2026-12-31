@@ -991,9 +991,9 @@ const ROLLBACK_DURATION: Duration = Duration::from_millis(500);
 /// rolling out.
 ///
 /// A rollout window the strategy DOES declare is not paced by this — it keeps its declared
-/// value, divided across the growth grid ([`Deployment::growth_interval`]) — while the FINAL
-/// BAKE is one owed transition of exactly this span, whatever window the caller declared (see
-/// [`bake_duration`]).
+/// value, divided across the growth grid ([`Deployment::growth_interval`]) — and neither is the
+/// FINAL BAKE, which is the window the strategy declared, bounded by the longest stage this
+/// emulator paces (see [`bake_duration`]).
 pub const STAGE_DURATION: Duration = Duration::from_secs(3);
 
 /// How long the rollout of a strategy that declares `minutes` of deployment duration
@@ -1019,42 +1019,56 @@ pub fn rollout_window(minutes: i32) -> Duration {
     Duration::from_secs(60 * u64::try_from(minutes).unwrap_or_default())
 }
 
+/// The longest the emulator paces ONE stage of a deployment's schedule for itself: the
+/// ceiling on the final bake window ([`bake_duration`]).
+///
+/// The EMULATOR's bound, not a documented one, and the reason it exists is the window's
+/// own purpose. `FinalBakeTimeInMinutes` is a window the service holds the deployment
+/// NON-TERMINAL in, and a client acts inside it: it reads the deployment, sees `BAKING`,
+/// and then stops that rollout or finds a second deployment into the environment refused.
+/// A window that ends while the client is still acting on what it read answers those calls
+/// as though the deployment had finished, which is the one thing the window exists to
+/// prevent — so the stage is paced long enough to outlast the exchange that observed it,
+/// rather than at the single span an unobserved transition takes ([`STAGE_DURATION`]).
+///
+/// It is a CEILING rather than the span itself: a strategy declaring less than this is
+/// paced the window it declared. It is bounded because the window the model lets a strategy
+/// declare reaches 24 hours (`MinutesBetween0And24Hours`, `range 0..1440`) and a client that
+/// starts a deployment and polls for a terminal state must reach one.
+pub const MAX_PACED_BAKE: Duration = Duration::from_secs(30);
+
 /// How long AppConfig monitors a deployment after its rollout, for a strategy that
 /// declares `minutes` of final bake time.
 ///
 /// `FinalBakeTimeInMinutes` is "the amount of time that AppConfig monitors for Amazon
 /// CloudWatch alarms before considering the deployment to be complete and no longer
 /// eligible for automatic rollback"
-/// (`smithy_query(query="shape",shape="DeploymentStrategy")`): a STAGE the service performs
-/// after the rollout, which it leaves on its own once the stage is over. Here that stage is
-/// an owed transition like every other one this emulator paces, so it takes one stage span
-/// ([`STAGE_DURATION`]) whatever window the caller declared — the declared minutes are what
-/// the deployment's own `FinalBakeTimeInMinutes` reports, not what a client waits out.
+/// (`smithy_query(query="shape",shape="DeploymentStrategy")`): a WINDOW the service performs
+/// after the rollout and leaves on its own once it is over, and the deployment is held
+/// non-terminal for the whole of it. So the window a strategy declares is the window paced
+/// here, bounded by the longest stage this emulator paces ([`MAX_PACED_BAKE`]) — the
+/// declared minutes are what the deployment's own `FinalBakeTimeInMinutes` reports, and what
+/// a client waits out is that window or the bound, whichever is shorter.
 ///
-/// The span is never zero for a strategy that declares a bake, so everything the window
-/// exists for is still observed, and in order: the deployment reports `BAKING` with
-/// `PercentageComplete` at 100%, logs `BAKE_TIME_STARTED`, is still stoppable
-/// ([`Deployment::stop`]) and is still eligible for the automatic rollback a monitored alarm
-/// triggers ([`alarm_monitors`]) — whose first watch of those alarms falls inside it. What a
-/// client gets back is the convergence AppConfig's own clients depend on: a deployment
+/// What the bound keeps is the convergence AppConfig's own clients depend on: a deployment
 /// started and polled for a terminal state reaches one, with the completion or the rollback
 /// attribution the poll was for, inside the budget a caller gives it rather than after the
-/// minutes a release pipeline declared.
-///
-/// This is the one span of a deployment's schedule the emulator paces for itself rather than
-/// from the record: the ROLLOUT keeps the declared window it reports ([`rollout_window`]),
-/// because the shares a gradual rollout passes through are observable only for as long as
-/// that window lasts, while a bake has one share and one decision at the end of it.
+/// hours a release pipeline declared. What the window keeps is everything it exists for,
+/// observed in order and for long enough to be ACTED on: the deployment reports `BAKING`
+/// with `PercentageComplete` at 100%, logs `BAKE_TIME_STARTED`, is still stoppable
+/// ([`Deployment::stop`]), still refuses a second deployment into its environment
+/// ([`deployment_admission`]) and is still eligible for the automatic rollback a monitored
+/// alarm triggers ([`alarm_monitors`]) — for a window that outlasts the read that reported
+/// it, so a client that polls for `BAKING` and then acts is answered as a client of a
+/// deployment that is still baking.
 ///
 /// Zero minutes monitors NOTHING, so such a deployment has no bake stage at all: it never
-/// reports `BAKING` and logs no bake event. `declared_minutes` is therefore read for that
-/// distinction alone — whether the strategy declared a bake at all — and every window above
-/// zero is the same owed transition.
+/// reports `BAKING` and logs no bake event.
 pub fn bake_duration(declared_minutes: i32) -> Duration {
     if declared_minutes <= 0 {
         return Duration::ZERO;
     }
-    STAGE_DURATION
+    rollout_window(declared_minutes).min(MAX_PACED_BAKE)
 }
 
 /// The percentage of targets a finished rollout has reached, and the ceiling every growth
@@ -3087,8 +3101,9 @@ impl Deployment {
     /// CloudWatch alarms before considering the deployment to be complete and no longer
     /// eligible for automatic rollback", so the window AppConfig watches the environment's
     /// monitors over runs from the deployment's start to exactly here
-    /// ([`alarm_monitors::settle`]) — over the span the bake is paced at here, which is one
-    /// owed transition's rather than the declared minutes (see [`bake_duration`]).
+    /// ([`alarm_monitors::settle`]) — over the span the bake is paced at here, which is the
+    /// declared window bounded by the longest stage this emulator paces (see
+    /// [`bake_duration`]).
     pub fn monitored_until(&self) -> SystemTime {
         self.completion_due()
     }

@@ -70,10 +70,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// because [`Service::override_operation`] hands back a borrow; see
     /// [`validation`].
     checked_get_tile: validation::ConstraintChecked<crate::ops::get_tile::GetTile<Eng>>,
-    /// `GetStaticMap`, checked the same way. These two are this service's only
-    /// operations whose model declares `ValidationException`.
+    /// `GetStaticMap`, checked the same way, and `GetStyleDescriptor`, which
+    /// can carry the exception because this SERVICE models it.
     checked_get_static_map:
         validation::ConstraintChecked<crate::ops::get_static_map::GetStaticMap<Eng>>,
+    checked_get_style_descriptor:
+        validation::ConstraintChecked<crate::ops::get_style_descriptor::GetStyleDescriptor<Eng>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -89,8 +91,12 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 validation::GET_TILE_ENUM_SHAPES,
             ),
             checked_get_static_map: validation::ConstraintChecked::new(
-                crate::ops::get_static_map::GetStaticMap::new(engine),
+                crate::ops::get_static_map::GetStaticMap::new(Arc::clone(&engine)),
                 validation::GET_STATIC_MAP_ENUM_SHAPES,
+            ),
+            checked_get_style_descriptor: validation::ConstraintChecked::new(
+                crate::ops::get_style_descriptor::GetStyleDescriptor::new(engine),
+                validation::GET_STYLE_DESCRIPTOR_ENUM_SHAPES,
             ),
         }
     }
@@ -118,15 +124,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // The model's own routing table resolves everything it can — but the two
-        // operations that model `ValidationException` are served through their
-        // checked wrappers, so a value outside a modeled bound is refused with
-        // that exception rather than with the framework's generic wording (see
-        // [`validation`]).
+        // The model's own routing table resolves everything it can — but the
+        // operations that can answer with `ValidationException` are served
+        // through their checked wrappers, so a value outside a modeled bound is
+        // refused with that exception rather than with the framework's generic
+        // wording (see [`validation`]).
         if let Ok(key) = self.entry.protocol().routing_key(req) {
             return match key {
                 "GetTile" => Some(&self.checked_get_tile),
                 "GetStaticMap" => Some(&self.checked_get_static_map),
+                "GetStyleDescriptor" => Some(&self.checked_get_style_descriptor),
                 _ => None,
             };
         }

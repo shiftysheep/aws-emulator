@@ -96,7 +96,11 @@ fn well_formed_requests() -> Vec<(String, Value)> {
         }),
     ));
 
-    let (months_start, months_end) = monthly_period(2, 2);
+    // Two months ending at the present one, which keeps the period a margin
+    // inside the far edge of the window: a period starting ON that edge would be
+    // outside it if the UTC month rolled over between the clock reading here and
+    // the handler's own.
+    let (months_start, months_end) = monthly_period(1, 2);
     cases.push((
         "two months grouped by account id, ordered".to_string(),
         json!({

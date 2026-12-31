@@ -170,9 +170,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeJobSchemaVersionOutput {
             job_category: input.job_category,
             job_config_schema_version: requested,
-            // The schema this service judges a `JobConfigDocument` of this pair against
-            // (`crate::state::job_config_schema`), so the document a caller validates
-            // against this answer is the document `CreateJob` accepts.
+            // The JSON-Schema document this service HOLDS for the pair
+            // (`crate::state::job_config_schema`): the object a conforming configuration is,
+            // with every section it names described by a subschema of its own — and the
+            // document whose top-level claims `CreateJob` judges a configuration by, so a
+            // caller validating against this answer validates against the service's schema.
             job_config_schema: schema.document(),
         })
     }

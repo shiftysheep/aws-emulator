@@ -17,6 +17,10 @@
 //! back through the create's own answer and through `DescribeReplicationGroups`, and set both ON
 //! THE CREATE and by a later `ModifyReplicationGroup` of a group that had none.
 //!
+//! Every group here is created on the shape a durability setting is offered on — cluster mode
+//! enabled, on a node type that carries it — because that is what a create naming the member is
+//! held to ([`crate::durability_eligibility`] is that rule's own suite).
+//!
 //! Every assertion goes over the wire through the production router; nothing reaches into the
 //! service's state. Nothing sleeps for a span: a group is waited for by LOOKING AGAIN at its
 //! status.
@@ -24,7 +28,12 @@
 use service_com_amazonaws_elasticache_amazonelasticachev9::ops::types::DURABILITY_VALUES;
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
-use crate::harness::{params, poll_replication_group_available, Emulator, Reply, TEST_NODE_TYPE};
+use crate::harness::{params, poll_replication_group_available, Emulator, Reply};
+
+/// A node type a durability setting is offered on, from `CacheNodeType`'s catalogue: the
+/// Graviton memory- and general-purpose families carry it, and every group of this suite runs
+/// one so that the member under test can be set at all.
+const DURABILITY_NODE_TYPE: &str = "cache.m7g.large";
 
 /// What a group must report for the two members: `None` for a group no durability setting has been
 /// made on, and the pair `(Durability, EffectiveDurability)` once one has.
@@ -59,8 +68,9 @@ async fn create_group(emulator: &Emulator, case: &str, id: &str, extra: &[(&str,
     let mut request = params(&[
         ("ReplicationGroupId", id),
         ("ReplicationGroupDescription", "a group of this suite"),
-        ("CacheNodeType", TEST_NODE_TYPE),
+        ("CacheNodeType", DURABILITY_NODE_TYPE),
         ("Engine", "redis"),
+        ("ClusterMode", "enabled"),
         ("NumCacheClusters", "1"),
     ]);
     request.extend(params(extra));

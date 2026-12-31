@@ -366,6 +366,26 @@ pub(crate) fn errors_match_any(entry: &Map<String, Value>, errors: &[&str]) -> b
 /// the state's own field, the `ItemSelector` a `Map` projects its items through, or a
 /// field of an iteration inside it.
 pub(super) fn errors_match(entry: &Map<String, Value>, error: &str) -> bool {
+    matching(entry, error, false)
+}
+
+/// [`errors_match`] for an error name a CALLER supplied for work nothing performed — the
+/// `errorOutput` a `TestState` request mocks for the state under test.
+///
+/// The two wildcards the language documents are about what a state's work DID: `States.ALL`
+/// matches any error name, and `States.TaskFailed` "acts as a wildcard that matches any
+/// known error name except States.Timeout" — the exception being the closure of a task's own
+/// clock, which the SERVICE observes rather than the task reporting it. Nothing was invoked
+/// for a mocked failure and no clock of this service closed over it: the name is one the
+/// caller stated for the work, so the fallback wildcard answers for it whichever name that
+/// is, exactly as it answers for every other name a task's work reports.
+pub(super) fn errors_match_named(entry: &Map<String, Value>, error: &str) -> bool {
+    matching(entry, error, true)
+}
+
+/// [`errors_match`], carrying whether the error name is one a REQUEST stated for work
+/// nothing performed ([`errors_match_named`]) rather than one this service observed.
+fn matching(entry: &Map<String, Value>, error: &str, named_by_request: bool) -> bool {
     if error == RUNTIME_ERROR
         || error == DATA_LIMIT_ERROR
         || error == REFERENCE_PATH_CONFLICT_ERROR
@@ -373,7 +393,7 @@ pub(super) fn errors_match(entry: &Map<String, Value>, error: &str) -> bool {
         return false;
     }
     let timeout = error == TIMEOUT_ERROR || error == HEARTBEAT_TIMEOUT_ERROR;
-    let task_wildcard = !timeout && error != QUERY_EVALUATION_ERROR;
+    let task_wildcard = named_by_request || (!timeout && error != QUERY_EVALUATION_ERROR);
     entry
         .get("ErrorEquals")
         .and_then(Value::as_array)

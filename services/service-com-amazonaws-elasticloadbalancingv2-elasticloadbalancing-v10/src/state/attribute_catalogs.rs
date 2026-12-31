@@ -468,15 +468,15 @@ pub static TARGET_GROUP_ATTRIBUTES: &[AttributeSpec] = &[
         default: |_| Some("false".to_string()),
     },
     AttributeSpec {
-        key: "target_health_state.unhealthy.connection_termination.enabled",
+        key: UNHEALTHY_CONNECTION_TERMINATION,
         domain: AttributeDomain::Boolean,
-        applies: |group| group.family() == LoadBalancerFamily::Network,
+        applies: carries_target_health_state,
         default: |_| Some("true".to_string()),
     },
     AttributeSpec {
-        key: "target_health_state.unhealthy.draining_interval_seconds",
+        key: UNHEALTHY_DRAINING_INTERVAL,
         domain: AttributeDomain::Integer { min: 0, max: 360_000 },
-        applies: |group| group.family() == LoadBalancerFamily::Network,
+        applies: carries_target_health_state,
         default: |_| Some("0".to_string()),
     },
     // Supported only by Gateway Load Balancers.
@@ -849,6 +849,62 @@ pub fn check_stickiness_type(
 /// The value [`STICKINESS_ENABLED`] carries when sticky sessions are on.
 const STICKINESS_ON: &str = "true";
 
+/// The value the `target_health_state.unhealthy.*` keys below carry when the behaviour each of
+/// them names is ON: the boolean one written `true`, and the interval one written as any span
+/// other than the zero that disables it.
+const UNHEALTHY_TERMINATION_ON: &str = "true";
+const NO_DRAINING_INTERVAL: &str = "0";
+
+/// The two attributes that govern what the load balancer does with the connections it HOLDS to
+/// an unhealthy target of a target group — "target_health_state.unhealthy.*".
+pub const UNHEALTHY_CONNECTION_TERMINATION: &str =
+    "target_health_state.unhealthy.connection_termination.enabled";
+pub const UNHEALTHY_DRAINING_INTERVAL: &str =
+    "target_health_state.unhealthy.draining_interval_seconds";
+
+/// Whether a target group carries the `target_health_state.unhealthy.*` pair above.
+///
+/// They are documented "supported only by Network Load Balancers", and they govern the
+/// CONNECTIONS the load balancer itself holds open to a target it has found unhealthy — which
+/// is a connection it only holds to a target it opens: a target group whose target is another
+/// load balancer ([`TargetGroupRecord::is_load_balancer_target`]) holds no such connection of
+/// its own, and recorded behaviour is that a group of that target type does not support the
+/// pair, whatever protocol it carries.
+fn carries_target_health_state(group: &TargetGroupRecord) -> bool {
+    group.family() == LoadBalancerFamily::Network && !group.is_load_balancer_target()
+}
+
+/// The target type whose registrations name a LOAD BALANCER (`TargetTypeEnum`: "alb - Register
+/// a single Application Load Balancer as a target").
+const LOAD_BALANCER_TARGET_TYPE_VALUE: &str = "alb";
+
+/// Refuse a WRITE of one attribute a target group of this shape carries but does not let a
+/// caller change.
+///
+/// A target group whose target is another load balancer keeps the attribute collection it was
+/// created with: the load balancer in front of it hands the request to the targeted load
+/// balancer, which applies its own settings to everything that follows, so the settings of the
+/// group in between are not a caller's to change. Recorded behaviour, in Elastic Load
+/// Balancing's own words: the attribute the request named and the target type the group carries
+/// are the variable parts, the rest of the sentence is fixed.
+///
+/// Read for a write ALONE — a read of the same collection reports every attribute it carries —
+/// and after the question of whether the group carries the attribute at all
+/// ([`AttributeSpec::applies_to`]), since an attribute no group of this shape has is a
+/// different refusal.
+pub fn check_target_group_attribute_is_modifiable(
+    group: &TargetGroupRecord,
+    key: &str,
+) -> Result<(), Refusal> {
+    if group.target_type != LOAD_BALANCER_TARGET_TYPE_VALUE {
+        return Ok(());
+    }
+    Err(Refusal::Configuration(format!(
+        "The value of '{key}' cannot be modified for target groups with target type '{}'",
+        group.target_type
+    )))
+}
+
 /// Refuse a target group attribute collection whose values are each admitted on their own
 /// but cannot hold TOGETHER.
 ///
@@ -910,6 +966,24 @@ pub fn check_target_group_attribute_combination(
         return Err(Refusal::Configuration(format!(
             "You cannot enable both anomaly mitigation and {} algorithm on a target group",
             spoken_algorithm(algorithm)
+        )));
+    }
+    // What the load balancer does with the connections it holds to an unhealthy target is ONE
+    // decision: either it terminates them, or it keeps them for the grace period the interval
+    // names — so a collection asking for both at once states two answers to it and is refused.
+    // "Enabled" for the interval is any span at all: the value the pair is carried at disables
+    // it ([`UNHEALTHY_DRAINING_INTERVAL`]), which is why the default collection holds.
+    let termination_on =
+        carried(UNHEALTHY_CONNECTION_TERMINATION).as_deref() == Some(UNHEALTHY_TERMINATION_ON);
+    let draining_interval = carried(UNHEALTHY_DRAINING_INTERVAL);
+    let draining_on = draining_interval
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|interval| !interval.is_empty() && interval != NO_DRAINING_INTERVAL);
+    if termination_on && draining_on {
+        return Err(Refusal::Configuration(format!(
+            "You cannot have both '{UNHEALTHY_CONNECTION_TERMINATION}' and \
+             '{UNHEALTHY_DRAINING_INTERVAL}' enabled on a target group"
         )));
     }
     // The pair is one policy, so it holds only while both keys carry the SAME value; a group

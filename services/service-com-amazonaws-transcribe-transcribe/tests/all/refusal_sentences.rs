@@ -29,21 +29,15 @@
 //! emulator, because they have to hold the engine that claim lives in.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_transcribe_transcribe::state::{ResourceFamily, DEFAULT_REGION};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::transcription_jobs::{dispatch, Reply, Transcribe};
-
-/// Long enough for one clock-owed transition of a record created during the test to
-/// have fallen due: one span of `crate::state::VOCABULARY_TRANSITION_DELAY` /
-/// `crate::state::JOB_TRANSITION_DELAY` (500 ms each), with room for a slow machine.
-///
-/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`, `rt`
-/// and `rt-multi-thread` features only, so `tokio::time::sleep` is not available here.
-const PAST_THE_TRANSITION: Duration = Duration::from_millis(900);
+use crate::transcription_jobs::{
+    complete_pending_vocabulary_builds, dispatch, hold_jobs_in_flight,
+    hold_pending_vocabulary_builds, release_held_job_completions, Reply, Transcribe,
+};
 
 /// The status code every client error of this awsJson1_1 service answers on the wire.
 const CLIENT_ERROR_STATUS: u16 = 400;
@@ -157,7 +151,12 @@ async fn a_request_naming_no_content_source_is_refused_with_its_family_sentence(
         )
         .await
         .ok("the filter the update rows name");
-    std::thread::sleep(PAST_THE_TRANSITION);
+    // The vocabulary's build is due at an instant stored on its record, so the premise
+    // the update rows need — a record in a terminal state — is reached by POLLING this
+    // family's own reader for the build until it reports it finished, not by waiting out
+    // the span it runs for. A custom vocabulary filter has no state member and no
+    // processing to wait for, so its create needs nothing here.
+    transcribe.vocabulary_ready("settled-vocabulary", None).await;
 
     let long_name = "v".repeat(200);
     let rows: Vec<(&str, &str, Value, &str)> = vec![
@@ -403,6 +402,43 @@ async fn a_start_that_says_nothing_about_its_language_is_refused_with_one_senten
     }
 }
 
+/// How the family a row names reports whether the processing the service owed its
+/// record has finished, so RULE 3's last phase WAITS for that condition through the
+/// harness's own poll loop for the family rather than for a span of wall clock.
+enum Processing {
+    /// Both custom-vocabulary families: the build is reported by `VocabularyState`, and
+    /// polled through `Transcribe::vocabulary_state_settled`.
+    VocabularyBuild,
+    /// A job family: the member of the answer holding the job and the member of that job
+    /// carrying its status, polled through `Transcribe::job_settled`.
+    Job {
+        name_member: &'static str,
+        job_member: &'static str,
+        status_member: &'static str,
+    },
+}
+
+impl Processing {
+    /// Look again through this family's own reader until the processing the clock owed
+    /// the record `name` has been materialised.
+    async fn settled(&self, transcribe: &Transcribe, read: &str, name: &str) {
+        match self {
+            Self::VocabularyBuild => {
+                transcribe.vocabulary_state_settled(read, name, None).await;
+            }
+            Self::Job {
+                name_member,
+                job_member,
+                status_member,
+            } => {
+                transcribe
+                    .job_settled(read, name_member, job_member, status_member, name, None)
+                    .await;
+            }
+        }
+    }
+}
+
 /// One family's delete, as RULE 3 drives it: what to create, how to read it back, how
 /// to delete it, and the sentence that family refuses the delete of an unfinished
 /// resource with.
@@ -419,6 +455,9 @@ struct DeleteRow {
     /// The state or status the record is in while the delete is refused, which the
     /// refusal must not carry either.
     state: &'static str,
+    /// How this family reports that the processing has finished, for the wait the last
+    /// phase does.
+    processing: Processing,
     expected: String,
 }
 
@@ -431,9 +470,14 @@ struct DeleteRow {
 /// both of the processing members they are about (`VocabularyState: PENDING`,
 /// `TranscriptionJobStatus: IN_PROGRESS`), and the kind word each family names itself
 /// by.
+///
+/// Both premises are reached through the STORED due instants rather than by racing the
+/// host: a record whose processing is unfinished is one whose transition is held out of
+/// reach, and a record whose processing has finished is one whose transition was made due
+/// and then polled for. Nothing here sleeps for a span or reads the wall clock.
 #[tokio::test]
 async fn a_delete_of_an_unfinished_resource_is_refused_with_its_family_sentence() {
-    let transcribe = Transcribe::new();
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
     let rows = vec![
         DeleteRow {
             case: "a custom vocabulary whose build is still owed",
@@ -448,6 +492,7 @@ async fn a_delete_of_an_unfinished_resource_is_refused_with_its_family_sentence(
             key: json!({"VocabularyName": "unfinished-vocabulary"}),
             name: "unfinished-vocabulary",
             state: "PENDING",
+            processing: Processing::VocabularyBuild,
             expected: vocabulary_not_deletable("vocabulary"),
         },
         DeleteRow {
@@ -463,6 +508,7 @@ async fn a_delete_of_an_unfinished_resource_is_refused_with_its_family_sentence(
             key: json!({"VocabularyName": "unfinished-medical-vocabulary"}),
             name: "unfinished-medical-vocabulary",
             state: "PENDING",
+            processing: Processing::VocabularyBuild,
             expected: vocabulary_not_deletable("medical vocabulary"),
         },
         DeleteRow {
@@ -478,6 +524,11 @@ async fn a_delete_of_an_unfinished_resource_is_refused_with_its_family_sentence(
             key: json!({"TranscriptionJobName": "unfinished-job"}),
             name: "unfinished-job",
             state: "IN_PROGRESS",
+            processing: Processing::Job {
+                name_member: "TranscriptionJobName",
+                job_member: "TranscriptionJob",
+                status_member: "TranscriptionJobStatus",
+            },
             expected: JOB_NOT_DELETABLE.to_string(),
         },
         DeleteRow {
@@ -496,6 +547,11 @@ async fn a_delete_of_an_unfinished_resource_is_refused_with_its_family_sentence(
             key: json!({"MedicalTranscriptionJobName": "unfinished-medical-job"}),
             name: "unfinished-medical-job",
             state: "IN_PROGRESS",
+            processing: Processing::Job {
+                name_member: "MedicalTranscriptionJobName",
+                job_member: "MedicalTranscriptionJob",
+                status_member: "TranscriptionJobStatus",
+            },
             expected: JOB_NOT_DELETABLE.to_string(),
         },
         DeleteRow {
@@ -510,6 +566,11 @@ async fn a_delete_of_an_unfinished_resource_is_refused_with_its_family_sentence(
             key: json!({"CallAnalyticsJobName": "unfinished-analytics-job"}),
             name: "unfinished-analytics-job",
             state: "IN_PROGRESS",
+            processing: Processing::Job {
+                name_member: "CallAnalyticsJobName",
+                job_member: "CallAnalyticsJob",
+                status_member: "CallAnalyticsJobStatus",
+            },
             expected: JOB_NOT_DELETABLE.to_string(),
         },
     ];
@@ -519,6 +580,14 @@ async fn a_delete_of_an_unfinished_resource_is_refused_with_its_family_sentence(
             .call(row.create, row.create_request.clone())
             .await
             .ok(row.case);
+        // The premise of every refusal below is a record whose processing this service
+        // has NOT finished, and that processing is due at an instant STORED ON THE
+        // RECORD. So each create's record is held out of reach right where it was
+        // stored, before any further call could materialise the transition it owes: the
+        // state the deletes below meet is then the one a fast host meets, whatever this
+        // host's speed, and nothing waits for the span.
+        hold_pending_vocabulary_builds(&engine);
+        hold_jobs_in_flight(&engine);
     }
 
     for row in &rows {
@@ -533,9 +602,14 @@ async fn a_delete_of_an_unfinished_resource_is_refused_with_its_family_sentence(
     }
 
     // Once the processing the clock owed each record has fallen due, the very same
-    // delete is served — so each refusal above was about the state of its record.
-    std::thread::sleep(PAST_THE_TRANSITION);
+    // delete is served — so each refusal above was about the state of its record. The
+    // transitions held above are made due and then POLLED for through each family's own
+    // reader, which materialises exactly what it would on a host fast enough to need no
+    // hold at all.
+    complete_pending_vocabulary_builds(&engine);
+    release_held_job_completions(&engine);
     for row in &rows {
+        row.processing.settled(&transcribe, row.read, row.name).await;
         transcribe
             .call(row.delete, row.key.clone())
             .await

@@ -212,6 +212,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(refusal));
         }
 
+        // A checkpoint is ONE statement about the execution's operations, so it states each of
+        // them once: "updates are applied atomically as part of the checkpoint operation", and
+        // a batch that takes the same action on one operation twice states that action twice
+        // over, which is not a progression of the operation but a duplicate of one update. It
+        // is a fact about the REQUEST, so it is answered before anything is resolved and the
+        // whole request is refused rather than applied in part.
+        if let Some(refusal) = repeated_update(updates) {
+            return Err(invalid_parameter(refusal));
+        }
+
         // "A unique token that identifies the current checkpoint state": the token is OPAQUE
         // — a caller only ever sends back one this service handed it — so a value that is not
         // the encoding of a token this service mints identifies no checkpoint state of any
@@ -306,11 +316,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing a second time: that is what the idempotency token is for ("Lambda uses this
         // token to detect and handle duplicate requests within a 15-minute window").
         if let Some(client_token) = input.client_token.as_deref() {
-            if let Some(answered) = execution.answered_checkpoint(client_token, now) {
-                // The repeat applies nothing a second time, so it reports no operation as
-                // updated either: what the first request was told about them is what it was
-                // told, and this one is that same answer.
-                return Ok(answered_state(answered, Vec::new()));
+            if let Some((token, operations)) = execution.answered_checkpoint(client_token, now) {
+                // The repeat applies nothing a second time and is told what the request it
+                // duplicates was told: the token that answer carried and the operations it
+                // reported as updated, so a client that retries a checkpoint reads the same
+                // execution state it already acted on.
+                return Ok(answered_state(token, operations));
             }
         }
 
@@ -322,6 +333,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(
                 crate::state::INVALID_CHECKPOINT_TOKEN_MESSAGE.to_string(),
             ));
+        }
+
+        // …and the updates are judged against where each operation they name STANDS: an
+        // operation is started once, and closed once, from the state its own history events
+        // left it in ([`unadmitted_transition`]). The whole checkpoint is refused when one of
+        // them is not admitted, so nothing of a refused request is applied.
+        if let Some(refusal) = unadmitted_transition(execution, updates) {
+            return Err(invalid_parameter(refusal));
         }
 
         // A checkpoint whose events this execution's history has no ROOM for is refused
@@ -480,7 +499,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
         );
         if let Some(client_token) = input.client_token.as_deref() {
-            execution.remember_checkpoint(client_token, checkpoint_token.clone(), now);
+            execution.remember_checkpoint(client_token, checkpoint_token.clone(), updated.clone(), now);
         }
         Ok(answered_state(checkpoint_token, updated))
     }
@@ -674,6 +693,142 @@ fn stated_member_clause(
     );
     ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
         .unwrap_or(clause)
+}
+
+/// How a checkpoint that states one update of an operation twice over is refused.
+///
+/// Recorded behaviour: the model declares no `@uniqueItems` on `OperationUpdates`, so the
+/// sentence is the service's own and is entirely fixed text — it names no value the request
+/// carried, because what is wrong with the request is that it states one update twice rather
+/// than anything about the operation it names.
+const REPEATED_UPDATE_MESSAGE: &str = "Cannot update the same operation twice in a single request.";
+
+/// The refusal a checkpoint that takes the SAME action on one operation twice earns, and
+/// `None` for one whose updates each state a different thing.
+///
+/// The identity of an update is the operation it names and the action taken on it: a request
+/// may carry the progression of one operation (the start of a step and the success that closes
+/// it), because those are two statements about it, and may not carry one of those statements
+/// twice.
+fn repeated_update(updates: &[OperationUpdate]) -> Option<String> {
+    let mut stated: ::std::collections::BTreeSet<(&str, &str)> =
+        ::std::collections::BTreeSet::new();
+    for update in updates {
+        if !stated.insert((update.id.as_str(), update.action.as_str())) {
+            return Some(REPEATED_UPDATE_MESSAGE.to_string());
+        }
+    }
+    None
+}
+
+/// How a START of an operation that is already running is refused, for an operation of the
+/// `OperationType` `operation` the request named.
+///
+/// Recorded behaviour: fixed text parameterised only by the operation type the request carried
+/// — the duration, the id and the name the second start asked for are not in it, because the
+/// request is refused for naming an operation that is already open, whatever it asked for.
+fn already_open_message(operation: &str) -> String {
+    format!("Cannot start a {operation} operation that already exists.")
+}
+
+/// How a CANCEL of an operation there is none of, or none still running, is refused; see
+/// [`already_open_message`].
+fn nothing_to_cancel_message(operation: &str) -> String {
+    format!("Cannot cancel a {operation} operation that does not exist or has already completed.")
+}
+
+/// How a SUCCEED or a FAIL of an operation that is not running is refused; see
+/// [`already_open_message`].
+fn invalid_close_message(operation: &str) -> String {
+    format!("Invalid current {operation} state to close.")
+}
+
+/// The refusal the FIRST update of `updates` that the operation it names cannot take earns,
+/// and `None` for a checkpoint every update of which is admitted.
+///
+/// One operation of an execution is STARTED once and CLOSED once: the model carries one event
+/// per thing that happens to it, and the history is append-only, so where an operation stands
+/// is where its own events left it ([`crate::state::durable_steps::operation_state`]). From
+/// that:
+///
+/// * a START names an operation that must not be running already — a second start of an open
+///   operation would re-arm it and record a second start of one thing;
+/// * a CANCEL and a close (a SUCCEED or a FAIL) name an operation that has NOT ended — there is
+///   nothing to end of an operation the execution does not have, or of one that already ended,
+///   and a close that landed on a closed operation would overwrite the outcome the history
+///   already holds;
+/// * an operation whose last ATTEMPT failed with another to come has neither ended nor a run in
+///   flight ([`crate::state::durable_steps::OperationState::Retrying`], the `PENDING` a read of
+///   the execution reports), so the attempt that follows it may both begin and end it: a START
+///   and a close are each admitted;
+/// * a RETRY names no event at all ([`crate::state::durable_steps::Checkpoint::event_type`]):
+///   the attempt that follows it is the event the history takes, so it moves no operation and
+///   is admitted from wherever the operation stands.
+///
+/// The EXECUTION's own updates are not judged here: an execution is not one of its operations
+/// — its lifecycle is the one a caller's stop, its own run and its `ExecutionTimeout` move
+/// ([`crate::state::durable_pause`]) — and a checkpoint reporting its start or its outcome is
+/// read as that ([`planned_update`]).
+///
+/// The updates are read in the order the request carried them, each against the state the ones
+/// ahead of it leave the operation in, so one checkpoint may carry a whole operation (its start
+/// and then its close) and the first update that cannot be taken is the one refused.
+fn unadmitted_transition(
+    execution: &crate::state::DurableExecutionRecord,
+    updates: &[OperationUpdate],
+) -> Option<String> {
+    use crate::state::durable_steps::{
+        operation_state, OperationState, CANCEL_ACTION, EXECUTION_TYPE, FAIL_ACTION, START_ACTION,
+        SUCCEED_ACTION,
+    };
+    let mut standing: ::std::collections::BTreeMap<&str, Option<OperationState>> =
+        ::std::collections::BTreeMap::new();
+    for update in updates {
+        if update.r#type == EXECUTION_TYPE {
+            continue;
+        }
+        let id = update.id.as_str();
+        let held = *standing
+            .entry(id)
+            .or_insert_with(|| operation_state(execution, id));
+        let running = held == Some(OperationState::Open);
+        let ended = held.is_none_or(|state| state == OperationState::Closed);
+        let left = match update.action.as_str() {
+            START_ACTION => {
+                if running {
+                    return Some(already_open_message(&update.r#type));
+                }
+                Some(OperationState::Open)
+            }
+            CANCEL_ACTION => {
+                if ended {
+                    return Some(nothing_to_cancel_message(&update.r#type));
+                }
+                Some(OperationState::Closed)
+            }
+            SUCCEED_ACTION | FAIL_ACTION => {
+                if ended {
+                    return Some(invalid_close_message(&update.r#type));
+                }
+                // A FAIL carrying the delay before the next attempt leaves the operation
+                // waiting for that attempt rather than ended, exactly as the appended event
+                // does ([`crate::state::durable_steps::operation_state`]).
+                let retrying = update.action == FAIL_ACTION
+                    && update
+                        .step_options
+                        .as_ref()
+                        .and_then(|options| options.next_attempt_delay_seconds)
+                        .is_some_and(|seconds| seconds >= 0);
+                Some(match retrying {
+                    true => OperationState::Retrying,
+                    false => OperationState::Closed,
+                })
+            }
+            _ => held,
+        };
+        standing.insert(id, left);
+    }
+    None
 }
 
 /// What ONE update of a checkpoint does to the execution.

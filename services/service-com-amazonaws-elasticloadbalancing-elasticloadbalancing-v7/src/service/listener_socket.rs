@@ -3,12 +3,10 @@
 //! The SOCKET a Classic load balancer is dialled at, and the hand-off of every request it
 //! accepts to the data plane ([`super::data_plane`]).
 //!
-//! `CreateAccessPointOutput$DNSName` is "the DNS name of the load balancer" — the name a CLIENT
-//! is handed and resolves ([`crate::state::LoadBalancerEndpoint`]) — and this is the socket of
-//! this process that answers for THAT load balancer for a client that opens a connection rather
-//! than sending a request through this emulator's own endpoint. Its `host:port` is the
-//! endpoint's to know and is never the value the control plane publishes. It is opened through
-//! the core
+//! `CreateAccessPointOutput$DNSName` is "the DNS name of the load balancer" — the one address a
+//! CLIENT is handed and opens a connection to ([`crate::state::LoadBalancerEndpoint`]) — and this
+//! is the socket of this process that answers there, the `host:port` the control plane publishes.
+//! It is opened through the core
 //! (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface, the port
 //! range and the connection caps).
 //!

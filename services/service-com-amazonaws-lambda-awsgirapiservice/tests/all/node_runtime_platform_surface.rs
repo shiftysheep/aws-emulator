@@ -605,9 +605,11 @@ export const handler = async () => ({\n\
 }
 
 /// A name a CommonJS module states NOWHERE a reading of its source can find — a key computed
-/// while the module runs, or one the module never mentions at all — is not a named export, so
-/// importing it is refused, naming the module as the import WROTE it and the export it asked
-/// for. One row per way the name is unstated and per form the specifier is written in.
+/// while the module runs, or one the module never mentions at all — is not a name an import of
+/// it binds, so importing it is refused the way node words that refusal for a CommonJS module:
+/// the name, the module as the import WROTE it, why such a module may not bind every member it
+/// exports, and the default import that always reaches it. One row per way the name is unstated
+/// and per form the specifier is written in.
 #[tokio::test]
 async fn a_named_import_of_an_unstated_commonjs_export_is_refused() {
     // (the case, the specifier the import writes, the name it asks for, the dependency's source)
@@ -664,11 +666,15 @@ async fn a_named_import_of_an_unstated_commonjs_export_is_refused() {
             "case {case:?}: importing a name the module does not state must be refused, got {}",
             answered.text()
         );
-        // The refusal a node runtime words for a name an imported module does not export: the
-        // module as the import wrote it, and the name it asked for.
+        // The refusal a node runtime words for a name a COMMONJS module does not bind: the
+        // name, the module as the import wrote it, why such a module may not bind every member
+        // it exports, and the import that does reach it.
         let owed = format!(
-            "SyntaxError: The requested module '{specifier}' does not provide an export named \
-             '{imported}'"
+            "SyntaxError: Named export '{imported}' not found. The requested module \
+             '{specifier}' is a CommonJS module, which may not support all module.exports as \
+             named exports.\nCommonJS modules can always be imported via the default export, \
+             for example using:\n\nimport pkg from '{specifier}';\n\
+             const {{ {imported} }} = pkg;\n"
         );
         let document = answered.json();
         assert_eq!(
@@ -763,9 +769,10 @@ type ContractCase<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, &'a str)>, 
 
 /// The managed runtime's release line decides the HANDLER CONTRACT: a line that still carries
 /// the non-async forms passes a callback and puts the completion methods on the context, and one
-/// that does not carries neither — so code written against either form fails as calling
-/// something that is not a function, while a handler that returns its answer works on both. One
-/// row per release line and per form the handler is written in.
+/// that does not carries neither — so a handler WRITTEN against the callback is refused outright
+/// on such a line, code calling a completion method fails as calling something that is not a
+/// function, and a handler that returns its answer works on both. One row per release line and
+/// per form the handler is written in.
 #[tokio::test]
 async fn the_release_line_decides_whether_the_non_async_handler_forms_are_carried() {
     /// A handler answering through the callback the runtime used to pass.
@@ -803,7 +810,13 @@ async fn the_release_line_decides_whether_the_non_async_handler_forms_are_carrie
             "the callback form on a line that carries neither",
             "nodejs24.x",
             BY_CALLBACK,
-            Some(("TypeError", "callback is not a function")),
+            Some((
+                "Runtime.CallbackHandlerDeprecated",
+                "ERROR: AWS Lambda has removed support for callback-based function handlers \
+                 starting with Node.js 24. You need to modify this function to use a supported \
+                 handler signature to use Node.js 24 or later. For more information see \
+                 https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html.",
+            )),
             Value::Null,
         ),
         (
@@ -1031,6 +1044,23 @@ async fn the_legacy_url_functions_take_any_uri_reference() {
             "a reference resolved against a base with a query of its own",
             "require('url').resolve('http://example.com/a/b?keep=1', 'c')",
             json!("http://example.com/a/c"),
+        ),
+        (
+            // A base that states no path contributes no directory to merge onto, so the
+            // reference stays relative exactly as it was written.
+            "a relative reference resolved against a base that states nothing",
+            "require('url').resolve('', 'x')",
+            json!("x"),
+        ),
+        (
+            "a relative reference resolved against a relative base",
+            "require('url').resolve('a/b', 'c')",
+            json!("a/c"),
+        ),
+        (
+            "a reference rooted at nothing but itself",
+            "require('url').resolve('', '/x')",
+            json!("/x"),
         ),
         (
             "an object written back out",

@@ -275,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // side this rule's own bounds are weighed against.
             let is_egress = stored.rule.is_egress.unwrap_or(false);
             let requested_permission = permission_of_request(requested, source);
-            let protocol = state::validated_ip_protocol(&requested_permission, &member)?;
+            let protocol = state::validated_ip_protocol(&requested_permission)?;
             state::validate_ip_permission_port_range(
                 &protocol,
                 requested.from_port,

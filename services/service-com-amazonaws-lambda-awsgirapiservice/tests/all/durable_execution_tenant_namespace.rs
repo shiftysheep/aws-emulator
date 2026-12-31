@@ -10,7 +10,8 @@
 //! tenant that started it may be given. So a start under a name another tenant already holds
 //! is the modelled `DurableExecutionAlreadyStartedException` (HTTP 409), carrying nothing of
 //! that other tenant's execution, while a repeat of the SAME tenant is de-duplicated onto its
-//! own execution and answered with it.
+//! own execution and answered with it where it carries that execution's own payload, and
+//! refused — naming that execution — where it carries another.
 //!
 //! The rows differ along what the rule generalises over: which tenant invokes (the one that
 //! started the execution, another tenant, a third one), whether the name is one already held,
@@ -179,8 +180,11 @@ async fn create_function(engine: &Arc<engine::InMemoryEngine>, router: &MultiSer
             "Timeout": 30,
             // The function is a DURABLE function: a durable execution is a resource of one
             // whose configuration carries a `DurableConfig` ("configuration settings for
-            // durable functions"), so only an invocation of such a function starts one.
-            "DurableConfig": { "ExecutionTimeout": 3_600 },
+            // durable functions"), so only an invocation of such a function starts one. The
+            // span it allows an execution is inside the one a single invocation may run, so
+            // the invocations below are served synchronously: a version whose execution may
+            // outlast that span takes asynchronous invocations only.
+            "DurableConfig": { "ExecutionTimeout": 900 },
             // Every invocation below names a tenant, which is what an invocation of a
             // function configured for TENANT ISOLATION does: an environment of such a
             // function is dedicated to the tenant it serves, and an invocation of a function
@@ -344,21 +348,24 @@ async fn a_durable_execution_name_is_scoped_to_the_tenant_that_started_it() {
         own.text()
     );
 
-    // A repeat of the owner's own name starts no duplicate whatever payload it carries: the
-    // name addresses the one execution already started, so the repeat is answered that
-    // execution — recorded behaviour, corpus `simparity-behavioral-aws-v1`, traces
-    // `lambda.invoke-with-a-paused-execution-name-returns-it-and-starts-none` and
-    // `lambda.invoke-with-paused-execution-name-returns-existing-execution`.
+    // A repeat of the owner's own name carrying ANOTHER payload starts no duplicate either: it
+    // describes work the held name does not stand for, so the name is reported as already taken
+    // by the execution it addresses, which the refusal names.
     let differing = invoke(&router, SHARED_NAME, Some(TENANT_ALPHA), "another-payload").await;
     assert_eq!(
-        (
-            differing.status,
-            differing.header("x-amz-durable-execution-arn")
-        ),
-        (200, Some(alpha_arn.clone())),
-        "case \"the same tenant, a differing payload\": expected the execution it already \
-         started, got {} {}",
+        (differing.status, differing.error_code().as_str()),
+        (CONFLICT_STATUS, ALREADY_STARTED),
+        "case \"the same tenant, a differing payload\": expected {CONFLICT_STATUS} \
+         {ALREADY_STARTED}, got {} {}",
         differing.status,
+        differing.text()
+    );
+    assert!(
+        differing
+            .text()
+            .contains(&format!("Execution already started: {alpha_arn}")),
+        "case \"the same tenant, a differing payload\": the refusal must name its own \
+         execution, got {}",
         differing.text()
     );
 }

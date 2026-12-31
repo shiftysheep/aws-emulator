@@ -33,3 +33,216 @@ pub struct ListEventsByWebACLOutput {
     pub next_marker: Option<String>,
 }
 
+/// The Smithy member names of `ListEventsByWebACLRequest`, in the order the model
+/// declares them (`smithy_query(query="operation",operation="ListEventsByWebACL")`):
+/// `Scope` and `WebAclArn` are `@required`, the rest narrow or page the report.
+const SCOPE_MEMBER: &str = "Scope";
+const WEB_ACL_ARN_MEMBER: &str = "WebAclArn";
+const TIME_WINDOW_MEMBER: &str = "TimeWindow";
+const FILTERS_MEMBER: &str = "Filters";
+const API_PATTERN_FILTERS_MEMBER: &str = "ApiPatternFilters";
+const LIMIT_MEMBER: &str = "Limit";
+const NEXT_MARKER_MEMBER: &str = "NextMarker";
+const SORT_ORDER_MEMBER: &str = "SortOrder";
+const SORT_BY_MEMBER: &str = "SortBy";
+const INCLUDE_MEMBER: &str = "Include";
+
+/// This operation's input, read with an ABSENT required member kept as the absence it is
+/// rather than refused while the request is being read.
+///
+/// `Scope` and `WebAclArn` are `@required`, so the generated
+/// [`ListEventsByWebACLInput`] deserializer refuses a request that leaves one out before
+/// any handler runs — and what it answers is the member-constraint envelope. WAF answers
+/// something else entirely for a request that leaves out information it cannot act
+/// without: the omission is reported against the REQUEST, naming the request shape and
+/// every member it did or did not carry
+/// (`crate::state::critical_information_missing`), under a code this service's model does
+/// not declare. Only the handler can state that, because only it knows which members the
+/// request carried — so the absence travels here, and the handler decides.
+///
+/// Everything else is read exactly as the generated deserializer reads it, and the
+/// centralized walk still applies every constraint this input schema carries, since the
+/// members below are written back to it unchanged.
+#[derive(Debug, Clone, Default)]
+pub struct ListEventsByWebACLWireInput {
+    /// The `Scope` the request named, or `None` when it named none.
+    pub scope: Option<String>,
+    /// The `WebAclArn` the request named, or `None` when it named none.
+    pub web_acl_arn: Option<String>,
+    /// `TimeWindow`, as the request carried it.
+    pub time_window: Option<TimeWindow>,
+    /// `Filters`, as the request carried them.
+    pub filters: Option<Vec<EventFilter>>,
+    /// `ApiPatternFilters`, as the request carried them.
+    pub api_pattern_filters: Option<Vec<ApiPatternFilter>>,
+    /// `Limit`, as the request carried it.
+    pub limit: Option<i32>,
+    /// `NextMarker`, as the request carried it.
+    pub next_marker: Option<String>,
+    /// `SortOrder`, as the request carried it.
+    pub sort_order: Option<String>,
+    /// `SortBy`, as the request carried it.
+    pub sort_by: Option<String>,
+    /// `Include`, as the request carried it.
+    pub include: Option<Vec<String>>,
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for ListEventsByWebACLWireInput {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut read = Self::default();
+        deserializer.read_struct(
+            LIST_EVENTS_BY_WEB_ACL_INPUT_SCHEMA,
+            &mut |member, member_deserializer| {
+                match member.member_name() {
+                    Some(SCOPE_MEMBER) => {
+                        read.scope = Some(member_deserializer.read_string(member)?);
+                    }
+                    Some(WEB_ACL_ARN_MEMBER) => {
+                        read.web_acl_arn = Some(member_deserializer.read_string(member)?);
+                    }
+                    Some(TIME_WINDOW_MEMBER) => {
+                        read.time_window = Some(<TimeWindow as
+                            ::aws_smithy_schema_server::DeserializableStruct>::deserialize(
+                            member_deserializer,
+                        )?);
+                    }
+                    Some(FILTERS_MEMBER) => {
+                        let mut filters: Vec<EventFilter> = Vec::new();
+                        member_deserializer.read_list(member, &mut |element| {
+                            filters.push(<EventFilter as
+                                ::aws_smithy_schema_server::DeserializableStruct>::deserialize(
+                                element,
+                            )?);
+                            Ok(())
+                        })?;
+                        read.filters = Some(filters);
+                    }
+                    Some(API_PATTERN_FILTERS_MEMBER) => {
+                        let mut filters: Vec<ApiPatternFilter> = Vec::new();
+                        member_deserializer.read_list(member, &mut |element| {
+                            filters.push(<ApiPatternFilter as
+                                ::aws_smithy_schema_server::DeserializableStruct>::deserialize(
+                                element,
+                            )?);
+                            Ok(())
+                        })?;
+                        read.api_pattern_filters = Some(filters);
+                    }
+                    Some(LIMIT_MEMBER) => {
+                        read.limit = Some(member_deserializer.read_integer(member)?);
+                    }
+                    Some(NEXT_MARKER_MEMBER) => {
+                        read.next_marker = Some(member_deserializer.read_string(member)?);
+                    }
+                    Some(SORT_ORDER_MEMBER) => {
+                        read.sort_order = Some(member_deserializer.read_string(member)?);
+                    }
+                    Some(SORT_BY_MEMBER) => {
+                        read.sort_by = Some(member_deserializer.read_string(member)?);
+                    }
+                    Some(INCLUDE_MEMBER) => {
+                        let mut include: Vec<String> = Vec::new();
+                        member_deserializer.read_list(member, &mut |element| {
+                            include.push(element.read_string(member)?);
+                            Ok(())
+                        })?;
+                        read.include = Some(include);
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )?;
+        Ok(read)
+    }
+}
+
+/// The members the request carried, written against the model's own member schemas, so
+/// the centralized walk — which drives the input as a serializer over
+/// `LIST_EVENTS_BY_WEB_ACL_INPUT_SCHEMA` — judges exactly what the request sent.
+///
+/// The member schemas are the ones hanging off that input schema, walked rather than
+/// re-declared: the walk reads a member's constraints off them and the codec its wire
+/// name, so a hand-written codec that named its own would judge something the model does
+/// not declare.
+impl ::aws_smithy_schema::serde::SerializableStruct for ListEventsByWebACLWireInput {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        for member in LIST_EVENTS_BY_WEB_ACL_INPUT_SCHEMA.members() {
+            match member.member_name() {
+                Some(SCOPE_MEMBER) => {
+                    if let Some(scope) = self.scope.as_deref() {
+                        serializer.write_string(member, scope)?;
+                    }
+                }
+                Some(WEB_ACL_ARN_MEMBER) => {
+                    if let Some(web_acl_arn) = self.web_acl_arn.as_deref() {
+                        serializer.write_string(member, web_acl_arn)?;
+                    }
+                }
+                Some(TIME_WINDOW_MEMBER) => {
+                    if let Some(time_window) = self.time_window.as_ref() {
+                        serializer.write_struct(member, time_window)?;
+                    }
+                }
+                Some(FILTERS_MEMBER) => {
+                    if let Some(filters) = self.filters.as_deref() {
+                        serializer.write_list(member, &|elements| {
+                            for filter in filters {
+                                elements.write_struct(&EventFilter::SCHEMA, filter)?;
+                            }
+                            Ok(())
+                        })?;
+                    }
+                }
+                Some(API_PATTERN_FILTERS_MEMBER) => {
+                    if let Some(filters) = self.api_pattern_filters.as_deref() {
+                        serializer.write_list(member, &|elements| {
+                            for filter in filters {
+                                elements.write_struct(&ApiPatternFilter::SCHEMA, filter)?;
+                            }
+                            Ok(())
+                        })?;
+                    }
+                }
+                Some(LIMIT_MEMBER) => {
+                    if let Some(limit) = self.limit {
+                        serializer.write_integer(member, limit)?;
+                    }
+                }
+                Some(NEXT_MARKER_MEMBER) => {
+                    if let Some(next_marker) = self.next_marker.as_deref() {
+                        serializer.write_string(member, next_marker)?;
+                    }
+                }
+                Some(SORT_ORDER_MEMBER) => {
+                    if let Some(sort_order) = self.sort_order.as_deref() {
+                        serializer.write_string(member, sort_order)?;
+                    }
+                }
+                Some(SORT_BY_MEMBER) => {
+                    if let Some(sort_by) = self.sort_by.as_deref() {
+                        serializer.write_string(member, sort_by)?;
+                    }
+                }
+                Some(INCLUDE_MEMBER) => {
+                    if let Some(include) = self.include.as_deref() {
+                        serializer.write_list(member, &|elements| {
+                            for field in include {
+                                elements.write_string(member, field.as_str())?;
+                            }
+                            Ok(())
+                        })?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+

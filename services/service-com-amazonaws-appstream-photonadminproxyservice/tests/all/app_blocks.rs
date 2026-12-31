@@ -30,7 +30,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::refusal_messages::{already_exists_sentence, not_found_sentence, refusal};
+use crate::refusal_messages::{
+    already_exists_sentence, not_found_sentence, refusal, APP_BLOCK_NOT_FOUND_STATUS,
+};
 use crate::stack_fleet_lifecycle::Emulator;
 
 /// The account every emulator ARN and every refusal sentence names.
@@ -132,7 +134,7 @@ fn rows() -> Vec<Row> {
                     "app.packages-eu",
                     "scripts/2026/setup.ps1",
                     Some("-Mode Silent"),
-                    3600,
+                    45,
                 ),
                 "Tags": { "Environment": "Test", "Owner": "platform" },
             }),
@@ -168,7 +170,7 @@ fn rows() -> Vec<Row> {
                     "app-packages",
                     "scripts/post-setup.ps1",
                     Some("/quiet"),
-                    900,
+                    15,
                 ),
                 "Tags": { "Environment": "Prod" },
             }),
@@ -488,7 +490,7 @@ async fn a_create_carries_the_script_members_its_packaging_admits() {
             case,
             "DescribeAppBlocks",
             json!({ "Arns": [arn.clone()] }),
-            400,
+            APP_BLOCK_NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         )
         .await;
@@ -574,7 +576,7 @@ async fn a_read_refuses_an_arn_that_addresses_no_app_block() {
             case,
             "DescribeAppBlocks",
             json!({ "Arns": [arn.clone()] }),
-            400,
+            APP_BLOCK_NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         )
         .await;
@@ -592,7 +594,7 @@ async fn a_read_refuses_an_arn_that_addresses_no_app_block() {
         "a stored ARN and an unknown one",
         "DescribeAppBlocks",
         json!({ "Arns": [stored["Arn"].clone(), app_block_arn(region, "absent")] }),
-        400,
+        APP_BLOCK_NOT_FOUND_STATUS,
         "ResourceNotFoundException",
     )
     .await;

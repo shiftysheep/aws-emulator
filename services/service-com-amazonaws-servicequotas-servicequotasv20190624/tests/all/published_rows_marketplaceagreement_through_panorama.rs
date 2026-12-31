@@ -336,7 +336,7 @@ const ROWS: &[Row] = &[
     )
     .fixed()
     .unmetered_rate()
-    .describe("The maximum number of ListConnectors calls per second per account and per region"),
+    .describe("The maximum number of ListConnectors calls per second per account and per Region"),
     row(
         "observabilityadmin",
         "L-A819B6E7",
@@ -366,6 +366,10 @@ const ROWS: &[Row] = &[
         "L-928E7B34",
         "Pipelines with a CloudWatch Logs source",
         300.0,
+    )
+    .describe(
+        "The maximum number of pipelines with a CloudWatch Logs source allowed per account per \
+         Region",
     ),
     // omics — the workflow, storage and analytics planes, every row named for the plane of the
     // service it belongs to.
@@ -411,13 +415,18 @@ const ROWS: &[Row] = &[
         .rate(OSM_USAGE, "BatchGetEvents"),
     row("osm", "L-5F3F994F", "Rate of ListMemories requests", 50.0)
         .rate(OSM_USAGE, "ListMemories"),
-    // outposts — the site plane of the account and the Outpost plane of ONE site.
+    // outposts — the site plane of the account and the Outpost plane of ONE site, each with the
+    // whole sentence published under its own code.
     row("outposts", "L-3D389D34", "Outpost sites", 100.0).describe(
         "The maximum number of Outpost sites that you can create in this account in the current \
-         region.",
+         region. An Outpost site is the customer-managed physical building where you power and \
+         attach your Outpost equipment to the network.",
     ),
-    row("outposts", "L-0B277C74", "Outposts per site", 10.0)
-        .describe("The maximum number of Outposts that you can create per site."),
+    row("outposts", "L-0B277C74", "Outposts per site", 10.0).describe(
+        "The maximum number of Outposts that you can create per site. AWS Outposts includes \
+         hardware and virtual resources known as Outposts. This quota limits your Outpost \
+         virtual resources.",
+    ),
     // panorama — the package, application and deployment planes, all published as fixed, with
     // the artifact SIZE measured in gigabytes.
     row("panorama", "L-060C17BA", "Node packages", 50.0).fixed(),

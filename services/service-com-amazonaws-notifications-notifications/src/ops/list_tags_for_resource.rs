@@ -156,17 +156,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The arn is the only key, and a tag set only exists as part of a
         // stored configuration: an arn no configuration is stored under has no
-        // tags to report, whatever its shape.
-        let record = store.configurations.get(&input.arn).ok_or_else(|| {
-            ListTagsForResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::not_found_message(
-                    crate::state::CONFIGURATION_RESOURCE_LABEL,
-                    crate::state::ARN_IDENTIFIER_LABEL,
-                    &input.arn,
-                ),
-                resource_id: input.arn.clone(),
-            })
-        })?;
+        // tags to report, whatever its shape. The refusal is the shared tagging
+        // plane's own, which is the code and the sentence this operation's
+        // recorded answer carries
+        // ([`crate::state::TAGGED_RESOURCE_NOT_FOUND_CODE`]).
+        let record = store
+            .configurations
+            .get(&input.arn)
+            .ok_or_else(crate::state::tagged_resource_not_found)?;
 
         // A configuration nobody has tagged carries an EMPTY tag map, which is
         // reported as such: `TagMap`'s modelled minimum length is 0, so "no

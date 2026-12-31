@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The broker's TOKEN CACHE, end to end: `GetOAuthToken`'s documented caching rule and the
-//! `StartOAuthSession` shortcut that is the same cache read from the other side.
+//! The broker's TOKEN CACHE, end to end: `GetOAuthToken`'s documented caching rule, and whom
+//! a token the broker holds is — and is not — handed to.
 //!
 //! The rules under test, each over a table of inputs:
 //!
@@ -14,8 +14,9 @@
 //! * a token is held under what it was obtained FOR, so a call naming different scopes, a
 //!   different grant or a different provider is a different token, while the same scopes in a
 //!   different order are the same one;
-//! * "when a valid token is already available, this returns it directly and no consent is
-//!   needed" — `StartOAuthSession` reports the held token and starts no session;
+//! * a token an end user's consent granted is held on THAT consent session, so a start call —
+//!   which names no end user — begins a consent session of its own instead of being answered
+//!   with it (`consent_token_per_end_user` drives the same rule across two end users);
 //! * a grant the provider does not allow is refused with the modelled `ValidationException`.
 
 use serde_json::{json, Value};
@@ -426,8 +427,7 @@ async fn a_consent_token_belongs_to_the_session_whose_consent_granted_it() {
     });
 
     // Two sessions, same provider, same scopes — so nothing but the session itself tells the
-    // two tokens apart. Both are started BEFORE either is bound, since a start made while a
-    // valid token is held returns that token instead of beginning a session.
+    // two tokens apart.
     let mut sessions: Vec<String> = Vec::new();
     for round in 0..2_u32 {
         let started = broker.start_session(&start).await;
@@ -526,11 +526,11 @@ async fn a_consent_token_belongs_to_the_session_whose_consent_granted_it() {
     );
 }
 
-/// RULE: "when a valid token is already available, this returns it directly and no consent is
-/// needed" — `StartOAuthSession` reports the held token as a COMPLETED session and starts
-/// none; a request for scopes nothing is held for still starts one.
+/// RULE: a token an end user's consent granted is held on THAT consent session, so a start
+/// call — which names neither a session nor an end user — is never answered with it: it begins
+/// a consent session of its own, and the session that already holds a token keeps it.
 #[tokio::test]
-async fn start_returns_a_held_token_instead_of_starting_a_session() {
+async fn start_begins_a_session_of_its_own_rather_than_handing_back_a_held_token() {
     let broker = Broker::new().await;
     let provider = consent_provider();
     let start_request = json!({
@@ -557,52 +557,62 @@ async fn start_returns_a_held_token_instead_of_starting_a_session() {
         bound.status, 200,
         "the binding must answer 200, got {bound:?}"
     );
-    let held = broker
-        .get_token(&json!({
-            "credentialProviderArn": provider,
-            "grantType": AUTHORIZATION_CODE,
-            "sessionUri": session_uri,
-        }))
-        .await;
+    let token_request = json!({
+        "credentialProviderArn": provider,
+        "grantType": AUTHORIZATION_CODE,
+        "sessionUri": session_uri,
+    });
+    let held = broker.get_token(&token_request).await;
     let token = held.text("accessToken");
     assert!(!token.is_empty(), "the bound session must vend a token");
     let expires_at = held.expires_at().expect("the token must carry an expiry");
     let sessions_before = broker.state().lock().session_count();
 
-    // A token for those scopes is now available, so the same start returns it and starts
-    // nothing.
-    let shortcut = broker.start_session(&start_request).await;
+    // That token belongs to the end user whose consent granted it, whom this start call names
+    // in no way — so it begins a consent session of its own instead of handing the token back.
+    let next = broker.start_session(&start_request).await;
     assert_eq!(
-        shortcut.status, 200,
-        "the second start must answer 200, got {shortcut:?}"
-    );
-    assert_eq!(
-        shortcut.text("accessToken"),
-        token,
-        "a valid held token must be returned directly, got {shortcut:?}"
-    );
-    assert_eq!(
-        shortcut.expires_at(),
-        Some(expires_at),
-        "the returned token keeps its own expiry, got {shortcut:?}"
-    );
-    assert_eq!(
-        shortcut.text("sessionStatus"),
-        "COMPLETED",
-        "a start that needed no consent reports COMPLETED, got {shortcut:?}"
+        next.status, 200,
+        "the second start must answer 200, got {next:?}"
     );
     assert!(
-        !shortcut.has("sessionUri") && !shortcut.has("authorizationUrl"),
-        "a start that needed no consent reports neither a session handle nor a consent URL, \
-         got {shortcut:?}"
+        !next.has("accessToken") && !next.has("expiresAt"),
+        "a start names no end user, so it is answered with no held token, got {next:?}"
+    );
+    assert_eq!(
+        next.text("sessionStatus"),
+        "IN_PROGRESS",
+        "a start that must prompt for consent reports IN_PROGRESS, got {next:?}"
+    );
+    let next_session = next.text("sessionUri");
+    assert!(
+        !next_session.is_empty() && next_session != session_uri,
+        "the second start must begin a session of its own, got {next:?}"
+    );
+    assert!(
+        next.has("authorizationUrl"),
+        "a start that requires consent reports a consent URL, got {next:?}"
     );
     assert_eq!(
         broker.state().lock().session_count(),
-        sessions_before,
-        "a start served from the held token must record no new session"
+        sessions_before + 1,
+        "the second start must record the session it began"
     );
 
-    // Different scopes are a different token, so consent is required again.
+    // And the session that holds a token keeps vending it, unchanged.
+    let again = broker.get_token(&token_request).await;
+    assert_eq!(
+        again.text("accessToken"),
+        token,
+        "the bound session must keep its own token, got {again:?}"
+    );
+    assert_eq!(
+        again.expires_at(),
+        Some(expires_at),
+        "the held token keeps its own expiry, got {again:?}"
+    );
+
+    // Scopes nothing was ever obtained for are no different: consent is required there too.
     let other_scopes = broker
         .start_session(&json!({
             "credentialProviderArn": provider,

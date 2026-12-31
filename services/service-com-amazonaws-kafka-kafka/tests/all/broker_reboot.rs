@@ -32,7 +32,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
@@ -43,8 +43,9 @@ use service_com_amazonaws_kafka_kafka::state::{
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 
 use crate::kafka_harness::{
-    assert_cluster_state_refusal, pct, sleep_past_activation, sleep_past_broker_reboot,
-    ClusterRequest, Emulator, Reply, ACCOUNT, DEFAULT_ACCESS_KEY_ID, REGION,
+    assert_cluster_state_refusal, hold_until, pct, poll_until_active, sleep_past_activation,
+    sleep_past_broker_reboot, ClusterRequest, Emulator, Owed, Reply, ACCOUNT,
+    DEFAULT_ACCESS_KEY_ID, REGION,
 };
 
 /// A cluster id of the form this service mints, for an ARN naming a cluster no
@@ -480,12 +481,20 @@ async fn a_reboot_names_exactly_one_broker_the_cluster_holds() {
 async fn a_reboot_is_refused_unless_the_cluster_is_an_active_provisioned_one() {
     let emulator = Emulator::new();
 
-    // A cluster still being provisioned: created and NOT waited for.
+    // A cluster still being provisioned: created and held in the phase the create
+    // left it in, so the reboot below is asked for inside it however long that call
+    // takes.
     let creating = emulator
-        .create_ok(&ClusterRequest::named("still-creating"))
+        .create_held_creating(&ClusterRequest::named("still-creating"))
         .await;
     let refused = reboot(&emulator, &creating, &["1"]).await;
     assert_cluster_state_refusal(&refused, "a CREATING cluster");
+    hold_until(
+        &emulator,
+        Owed::ClusterActivation(&creating),
+        Duration::ZERO,
+    );
+    poll_until_active(&emulator, &creating, "a CREATING cluster").await;
 
     // A serverless cluster has no customer broker nodes to reboot.
     let serverless = emulator

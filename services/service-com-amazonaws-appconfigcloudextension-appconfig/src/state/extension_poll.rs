@@ -35,15 +35,24 @@
 //! while a triple nothing is deployed for leaves nothing behind at all — which is what keeps the
 //! store bounded by what AWS AppConfig holds rather than by the triples callers name
 //! ([`crate::state::ComAmazonawsAppconfigcloudextensionAppconfigState::record_poll`]).
+//!
+//! # What a read it fills nothing for is told
+//!
+//! Both reads go through [`served`], so a triple the Extension can serve nothing for is
+//! refused with what AWS AppConfig answered ([`Unserved`]): the resource that data plane
+//! reports it does not hold, and the wording of its own refusal. The Extension is a cache in
+//! front of AppConfig, so it reports what AppConfig reports — that nothing has been deployed
+//! into the environment, say — rather than a claim about the identifiers the request carried.
 
 use std::time::{Duration, SystemTime};
 
 use ::service_com_amazonaws_appconfig_amazonappconfig::state::{
-    ComAmazonawsAppconfigAmazonappconfigState as AppConfigState, FEATURE_FLAGS_PROFILE_TYPE,
-    RolloutBucket,
+    no_deployed_configuration, ComAmazonawsAppconfigAmazonappconfigState as AppConfigState,
+    FEATURE_FLAGS_PROFILE_TYPE, RolloutBucket,
 };
 use ::service_com_amazonaws_appconfigdata_appconfigdata::state::{
     resolve_deployed_triple, NameBindings, ResolvedTriple, ServedConfiguration,
+    UnresolvedResource, RESOURCE_TYPE_CONFIGURATION,
 };
 
 use super::authored_flags::authored_flags;
@@ -58,41 +67,91 @@ use super::{CacheKey, CachedConfiguration};
 /// number chosen here.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(45);
 
-/// Bring the cache entry for `key` up to whatever the Extension's poll has already made due,
-/// and leave everything else alone.
+/// Why the Extension can serve nothing for a triple: what AWS AppConfig answered the poll
+/// that was to fill the cache entry.
 ///
-/// Called by both reads before they answer. It takes this service's store twice and the
-/// AppConfig store in between, never two at once: the poll reads the other service's records
-/// with no guard of this one held.
-pub fn polled<Eng: Send + Sync + 'static>(
+/// The Extension is a cache in front of that service, so what it reports for a triple it
+/// holds nothing for is what that service reports — the RESOURCE AppConfig does not hold,
+/// and the wording of its own refusal — rather than a reading of the request's members.
+#[derive(Debug, Clone)]
+pub enum Unserved {
+    /// AWS AppConfig holds no such resource for the triple: the `ResourceType` it names —
+    /// a level of the hierarchy, the deployment that would have put a configuration into
+    /// the environment, or the configuration itself — and that refusal's message.
+    Missing {
+        /// The `ResourceType` the data plane names, which is what the refusal reports as
+        /// the item the problem concerns.
+        resource: &'static str,
+        /// What the data plane's own refusal says.
+        message: String,
+    },
+    /// AWS AppConfig cannot be read at all, so nothing is known about the triple — this
+    /// service's own store being unreachable is the same failure.
+    Unreachable,
+}
+
+impl Unserved {
+    /// The resource AWS AppConfig reports it does not hold, as its refusal words it.
+    fn missing(unresolved: &UnresolvedResource) -> Self {
+        Self::Missing {
+            resource: unresolved.resource_type,
+            message: unresolved.message.clone(),
+        }
+    }
+}
+
+/// What the Extension serves for `key` at `now`: the configuration its cache holds once the
+/// poll the clock has already made due has run, or why AWS AppConfig has nothing for that
+/// triple.
+///
+/// Called by both reads before they answer, so neither decides for itself when a poll is due
+/// or how a triple nothing is deployed for is refused. It takes this service's store, then
+/// the AppConfig store, then this one again, never two at once: the poll reads the other
+/// service's records with no guard of this one held.
+///
+/// A poll that found nothing deployed leaves the store exactly as it was: the entry is a
+/// CACHE, so what the Extension last served stays served until a poll finds something else,
+/// and only a triple the cache holds nothing for is refused.
+pub fn served<Eng: Send + Sync + 'static>(
     engine: &Eng,
     key: &CacheKey,
     region: &str,
     now: SystemTime,
-) {
+) -> Result<CachedConfiguration, Unserved> {
     let Some(state) = crate::state::service_state(engine) else {
-        return;
+        return Err(Unserved::Unreachable);
     };
+    // Inside the interval the entry the last poll left is what a read answers from, which is
+    // what "repeated calls don't call AWS AppConfig" means. A triple the cache holds nothing
+    // for has no poll recorded against it
+    // ([`ComAmazonawsAppconfigcloudextensionAppconfigState::record_poll`]), so such a read
+    // always asks AppConfig — both for the configuration and, failing that, for the reason.
     if !state.lock().poll_is_due(key, now) {
-        return;
+        if let Some(held) = state.lock().configuration(key).cloned() {
+            return Ok(held);
+        }
     }
-    let deployed = deployed_configuration(engine, key, region, now);
+    let polled = deployed_configuration(engine, key, region, now);
     let mut store = state.lock();
-    // The entry first, then the poll that found it: the register of poll instants holds one only
-    // for a triple the cache holds a configuration for
-    // ([`ComAmazonawsAppconfigcloudextensionAppconfigState::record_poll`]), which is what bounds
-    // it — a poll that found nothing deployed leaves the store exactly as it was, so no number
-    // of reads naming triples nothing is deployed for grows it.
-    if let Some(configuration) = deployed {
-        store.put_configuration(key.clone(), configuration);
+    match polled {
+        // The entry first, then the poll that found it: the register of poll instants holds
+        // one only for a triple the cache holds a configuration for, which is what bounds it
+        // — so no number of reads naming triples nothing is deployed for grows it.
+        Ok(configuration) => {
+            store.put_configuration(key.clone(), configuration.clone());
+            store.record_poll(key.clone(), now);
+            Ok(configuration)
+        }
+        Err(unserved) => {
+            store.record_poll(key.clone(), now);
+            store.configuration(key).cloned().ok_or(unserved)
+        }
     }
-    store.record_poll(key.clone(), now);
 }
 
-/// What AWS AppConfig has deployed for `key`, as the Extension caches it, or `None` when the
-/// data plane serves nothing for that triple — because no such application, environment or
-/// profile exists, because nothing is deployed to it, or because the content in force cannot be
-/// read.
+/// What AWS AppConfig has deployed for `key`, as the Extension caches it, or why that data
+/// plane serves nothing for the triple — because no such application, environment or profile
+/// exists, because nothing is deployed to it, or because the content in force cannot be read.
 ///
 /// WHICH position in a gradual rollout the Extension stands at is its own, and a fixed one: a
 /// rollout reaches a target once it has passed that target's position, and the Extension is ONE
@@ -103,12 +162,12 @@ fn deployed_configuration<Eng: Send + Sync + 'static>(
     key: &CacheKey,
     region: &str,
     now: SystemTime,
-) -> Option<CachedConfiguration> {
+) -> Result<CachedConfiguration, Unserved> {
     let target = RolloutBucket::of_key(&format!(
         "{}/{}/{}",
         key.application, key.environment, key.configuration
     ));
-    let binding = resolve_deployed_triple(
+    let resolution = resolve_deployed_triple(
         engine,
         &NameBindings::default(),
         region,
@@ -117,11 +176,24 @@ fn deployed_configuration<Eng: Send + Sync + 'static>(
         &key.configuration,
         target,
         now,
-    )?
-    .ok()?;
-    let served = binding.configuration.as_deref()?;
+    )
+    .ok_or(Unserved::Unreachable)?;
+    let binding = resolution.map_err(|unresolved| Unserved::missing(&unresolved))?;
+    let Some(served) = binding.configuration.as_deref() else {
+        // The deployment stands and its rollout has not reached the Extension yet, so
+        // nothing is in force HERE: the data plane's own answer for a triple with no
+        // configuration in force for the position reading it.
+        return Err(Unserved::Missing {
+            resource: RESOURCE_TYPE_CONFIGURATION,
+            message: no_deployed_configuration(
+                &key.application,
+                &key.environment,
+                &key.configuration,
+            ),
+        });
+    };
     let authored = authored_document(engine, &binding.resolved, target);
-    Some(cached(served, authored.as_deref()))
+    Ok(cached(served, authored.as_deref()))
 }
 
 /// The AUTHORING document of the configuration in force for `resolved`, for a FEATURE FLAG
@@ -201,7 +273,12 @@ mod tests {
         for round in 0..2 {
             for entry in 0..100 {
                 let key = CacheKey::new("app", "env", format!("profile-{entry}"));
-                polled(&*engine, &key, "us-east-1", started);
+                let answer = served(&*engine, &key, "us-east-1", started);
+                assert!(
+                    matches!(answer, Err(Unserved::Missing { .. })),
+                    "round {round}, entry {entry}: a triple nothing is deployed for must be \
+                     told which resource AppConfig does not hold, got {answer:?}"
+                );
                 assert!(
                     state.lock().poll_is_due(&key, started),
                     "round {round}, entry {entry}: a triple nothing is deployed for must leave \
@@ -222,7 +299,11 @@ mod tests {
             held.clone(),
             CachedConfiguration::freeform("text/plain", b"limit = 7\n".to_vec()),
         );
-        polled(&*engine, &held, "us-east-1", started);
+        let answer = served(&*engine, &held, "us-east-1", started);
+        assert!(
+            answer.is_ok(),
+            "a held triple is served what the cache holds, got {answer:?}"
+        );
         assert!(
             !state.lock().poll_is_due(&held, started),
             "the poll of a held triple is recorded, so the next read inside the interval does \

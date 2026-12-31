@@ -593,7 +593,9 @@ async fn a_bulk_put_is_refused_before_it_reads_or_writes_anything() {
             output_key_with_s3_managed_encryption,
             "ValidationException",
             Some(
-                "S3SseKmsKeyId cannot be specified when S3SseAlgorithm is AES256".to_string(),
+                "Invalid Request: Cannot provide OutputS3Configuration.S3SseKmsKeyId when \
+                 OutputS3Configuration.S3SseAlgorithm is 'AES256'"
+                    .to_string(),
             ),
         ),
         (

@@ -642,7 +642,7 @@ async fn a_modify_the_service_cannot_carry_out_is_refused() {
                 &[],
                 Some("transit-gateway-peering"),
             ),
-            "ValidationError",
+            "InvalidParameterValue",
             String::new(),
         ),
         (

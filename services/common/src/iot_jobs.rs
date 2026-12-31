@@ -168,9 +168,10 @@ pub struct IotJob {
     pub job_arn: String,
     /// The description the job was created with, when it has one.
     pub description: Option<String>,
-    /// The job document, when the request carried one. `None` for a job created from
-    /// `documentSource`: that names an S3 object this emulator does not fetch, so it
-    /// reports no document rather than inventing one.
+    /// The job document as AUTHORED, when the job has one: the document the request
+    /// carried, or — for a job created from `documentSource` — the content of the S3
+    /// object that link named, read at the create. `None` only for a job no document
+    /// could be read for at all, which reports none rather than inventing one.
     pub document: Option<String>,
     /// The `documentSource` the job was created with, when it has one.
     pub document_source: Option<String>,

@@ -45,26 +45,10 @@ const FORM_DATA_SOURCE_TYPES: [&str; 2] = ["DataStore", "Custom"];
 /// `smithy_query(query="shape", shape="LabelDecorator")`.
 const LABEL_DECORATORS: [&str; 3] = ["required", "optional", "none"];
 
-/// `Form$id` targets the model's `Uuid` shape. Checked here against the textual form of a
-/// version 4 UUID rather than through the crate's own minting code, so an id that is not a
-/// UUID cannot make this test pass.
-fn is_uuid_v4(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    for (index, byte) in bytes.iter().enumerate() {
-        let ok = match index {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase(),
-        };
-        if !ok {
-            return false;
-        }
-    }
-    // Version nibble, then the variant nibble the RFC pins to one of 8, 9, a, b.
-    bytes[14] == b'4' && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
-}
+/// The prefix a form id is minted under. The shape itself is
+/// `crate::minted_entity_id_shape::is_entity_id`, spelled out there rather than taken from
+/// the crate's own minting code, so an id of another shape cannot make this test pass.
+const FORM_ID_PREFIX: &str = "f-";
 
 /// One emulator: a router carrying only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -331,8 +315,8 @@ fn create_cases() -> Vec<(&'static str, Value)> {
 }
 
 /// `CreateForm` persists what it was given and `GetForm` reports that record: every member
-/// the create carried comes back with the value it was stored with, the id is a fresh
-/// UUID, the scope members echo the path the create addressed, and the two bodies are
+/// the create carried comes back with the value it was stored with, the id is a fresh form
+/// entity id, the scope members echo the path the create addressed, and the two bodies are
 /// equal.
 #[tokio::test]
 async fn a_created_form_is_read_back_from_what_was_stored() {
@@ -349,8 +333,9 @@ async fn a_created_form_is_read_back_from_what_was_stored() {
 
         let id = created.id();
         assert!(
-            is_uuid_v4(&id),
-            "case {case:?}: expected a version 4 UUID id, got {id:?}"
+            crate::minted_entity_id_shape::is_entity_id(FORM_ID_PREFIX, &id),
+            "case {case:?}: expected a form id of {FORM_ID_PREFIX:?} and 18 letters or digits, \
+             got {id:?}"
         );
         assert!(
             !minted.contains(&id),

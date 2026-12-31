@@ -139,7 +139,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             application_status_check_is_active, decode_page_token, encode_page_token,
             invalid_pagination_token_for, matches_every_filter,
-            require_known_application_status_check, require_service_state, CompiledFilter,
+            require_well_formed_application_status_check_id, require_service_state, CompiledFilter,
             MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
             MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS,
         };
@@ -219,10 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = require_service_state(&*self.engine)?;
         let store = state.lock();
 
-        // An id that names no application status check of the account is an error, not an
-        // absent row — the same answer every other EC2 describe of this crate gives for one.
+        // "The IDs of the application status checks to describe" SELECT what this operation
+        // reports: an id that is no check id of this kind at all is refused — that request names
+        // nothing this operation could report — but a well-formed id the account holds no check
+        // under simply selects nothing, which is what the recorded wire for this surface answers
+        // and what makes a describe naming several ids report the checks it does hold.
         for application_status_check_id in requested_ids {
-            require_known_application_status_check(&store, application_status_check_id)?;
+            require_well_formed_application_status_check_id(application_status_check_id)?;
         }
 
         // DryRun sits AFTER every parameter has been validated and every named check

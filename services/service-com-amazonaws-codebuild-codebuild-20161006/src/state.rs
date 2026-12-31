@@ -83,6 +83,9 @@ mod build_network_interface;
 /// The TOOLCHAIN a managed build image carries: the programs a build's commands find because
 /// the image provides them.
 mod image_tools;
+/// The FRAMING of the lines one build's log carries: the runner's own are marked and
+/// stamped, a command's output is not, and every one of them is delivered as a line.
+mod build_log_lines;
 /// WHERE one build's output went: the log group and stream it reports.
 mod build_logs;
 /// The LOG FILE a build's Amazon S3 delivery leaves in a bucket, and how the build
@@ -147,6 +150,8 @@ mod project_reference;
 mod project_sources;
 /// WHERE a report group's raw results are exported, as the service resolves it.
 mod report_export;
+/// WHICH report runs a listing of them reports, and in what order.
+mod report_listing;
 /// What a report ARN and a report group ARN a request hands over may be.
 mod report_references;
 /// The FORM a resource policy is held in, and so the form every read of one reports.
@@ -878,15 +883,17 @@ pub const REPORT_GROUP_NOT_FOUND_MESSAGE: &str = "Report group does not exist";
 /// What CodeBuild states as the reason a `DeleteReportGroup` that did not ask for the
 /// group's reports to go with it is refused: the group still holds reports.
 ///
-/// The sentence is the rule the model itself states for the member that governs it
+/// The condition is the rule the model itself states for the member that governs it
 /// (`DeleteReportGroupInput$deleteReports`: "If false, you must delete any reports in the
 /// report group. [...] If you call DeleteReportGroup for a report group that contains one or
-/// more reports, an exception is thrown", beside the operation's own "Before you delete a
-/// report group, you must delete its reports"). Fixed text, like this service's other
-/// report-group sentence ([`REPORT_GROUP_NOT_FOUND_MESSAGE`]): the condition is a property of
-/// the group the request already named, so nothing of the request is interpolated into it.
+/// more reports, an exception is thrown"), and the sentence is the one CodeBuild serves for
+/// that refusal — which is not the operation's documentation sentence ("Before you delete a
+/// report group, you must delete its reports"), but the service's own wording for the error.
+/// Fixed text, like this service's other report-group sentence
+/// ([`REPORT_GROUP_NOT_FOUND_MESSAGE`]): the condition is a property of the group the request
+/// already named, so neither the group nor its reports is interpolated into it.
 pub const REPORT_GROUP_HOLDS_REPORTS_MESSAGE: &str =
-    "Before you delete a report group, you must delete its reports";
+    "Report group could only be deleted after its reports are deleted";
 
 /// What CodeBuild states as the reason a listing of ONE project's records names a project
 /// this account does not hold, carried by the modelled `ResourceNotFoundException`.
@@ -2403,25 +2410,15 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
     /// whole identity, so a report of a group in another partition, region or account
     /// belongs to no local one.
     ///
-    /// Ordered by the instant each run occurred (`Report$created` — "The date and time
-    /// this report run occurred"), newest first, which is the order an operation that
-    /// analyses "the most recent reports" cuts its selection from. The report's own ARN
-    /// breaks a tie, so two runs recorded in the same millisecond still have exactly one
-    /// order; a report carrying no `created` instant sorts oldest, there being no instant
-    /// to place it after one that states its own.
+    /// Ordered the way every listing of this service's report runs orders them
+    /// ([`Self::account_reports`]): by the instant each run occurred, newest first, which is
+    /// the order an operation that analyses "the most recent reports" cuts its selection
+    /// from.
     pub fn reports_of_report_group(&self, report_group_arn: &str) -> Vec<&Report> {
-        let mut reports: Vec<&Report> = self
-            .reports
-            .values()
-            .map(|stored| &stored.report)
+        self.account_reports()
+            .into_iter()
             .filter(|report| report.report_group_arn.as_deref() == Some(report_group_arn))
-            .collect();
-        reports.sort_by(|left, right| {
-            report_created_key(right)
-                .cmp(&report_created_key(left))
-                .then_with(|| left.arn.cmp(&right.arn))
-        });
-        reports
+            .collect()
     }
 
     /// Read a fleet, first materialising the transition the clock already owes

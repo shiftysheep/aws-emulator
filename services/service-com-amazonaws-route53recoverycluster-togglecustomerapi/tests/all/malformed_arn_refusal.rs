@@ -8,18 +8,23 @@
 //! (`smithy_query(query="shape", shape="Arn", model_path="services/service-com-amazonaws-route53recoverycluster-togglecustomerapi/smithy-model/com-amazonaws-route53recoverycluster-togglecustomerapi.json")`)
 //! — and a request whose ARN member is absent, outside that shape, or inside it but not the
 //! well-formed ARN of the resource that member documents is refused with
-//! `ValidationException` (HTTP 400) and ONE fixed sentence that echoes nothing of the
-//! request: not the value, not the member name, and not the pattern. Whether a value NAMES
-//! the documented resource is decided before whether that resource exists, so only an ARN of
-//! the right kind reaches the operation's own answer — `ResourceNotFoundException`
-//! when it names nothing.
+//! `ValidationException` (HTTP 400) and the sentence this API states for WHAT the request put
+//! there: one fixed sentence when the value cannot be READ as an ARN of one of this API's
+//! resources — the member absent, a character the modelled character set excludes, no `arn:`
+//! form at all, another vendor's ARN or another resource type's — and
+//! `Invalid <Resource> arn`, naming the resource that member documents, when the value is read
+//! and DOES address that resource while not being a well-formed ARN of one. Neither echoes
+//! the value, the member name or the pattern. Whether a value NAMES the documented resource
+//! is decided before whether that resource exists, so only an ARN of the right kind reaches
+//! the operation's own answer — `ResourceNotFoundException` when it names nothing.
 //!
 //! The rows differ along the form of the violation: each class of character the pattern
 //! excludes (the recorded corruption, punctuation, a wildcard, a non-ASCII letter), each
 //! published length bound and one past it, each field of the ARN grammar a value can be wrong
 //! in (the `arn` literal, the vendor, the resource path, the resource's own id), an ARN of
-//! another resource kind, an absent member — and along the member that carries the ARN, so
-//! every ARN-bearing member of every operation is covered.
+//! another resource kind, an absent member — so both sentences are read — and along the
+//! member that carries the ARN, so every ARN-bearing member of every operation, and so every
+//! resource one of them documents, is covered.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -29,12 +34,37 @@ use super::common::{
     error_message, get_state, unknown_arn_like, Control, Panel, RESOURCE_NOT_FOUND_STATUS,
 };
 
-/// How this API words a request whose ARN-bearing member is absent or is not an ARN of the
-/// modelled shape. The WHOLE string is fixed text.
+/// What this API calls each resource an ARN-bearing member documents, as the sentence that
+/// refuses a value which is not one of that resource's ARNs names it.
 ///
-/// Spelled out here independently of the emulator's own constant, so a change to that
-/// constant has to agree with this sentence rather than redefine it.
-const INVALID_RESOURCE_ARN: &str = "Missing or invalid resource arn";
+/// Spelled out here independently of the emulator's own constants, so a change to those has
+/// to agree with these names rather than redefine them.
+const ROUTING_CONTROL: &str = "RoutingControl";
+const CONTROL_PANEL: &str = "ControlPanel";
+const SAFETY_RULE: &str = "SafetyRule";
+
+/// Every resource an ARN-bearing member of this model documents, so a row can read that no
+/// OTHER answer of this API is one of these sentences.
+const EVERY_RESOURCE: [&str; 3] = [ROUTING_CONTROL, CONTROL_PANEL, SAFETY_RULE];
+
+/// How this API words a request whose member documenting an ARN carries nothing it can read
+/// as an ARN of one of its resources — the member absent, a character the modelled character
+/// set excludes, no `arn:` form, another vendor's or another resource type's ARN. The WHOLE
+/// string is fixed text.
+///
+/// Spelled out here independently of the emulator's own constant, so a change to it has to
+/// agree with this sentence rather than redefine it.
+const NO_ARN_AT_ALL: &str = "Missing or invalid resource arn";
+
+/// How this API words a request whose member documenting an ARN of `resource` carries a value
+/// that addresses that resource without being a well-formed ARN of one. Everything outside
+/// the resource's own name is fixed text.
+///
+/// Spelled out here independently of the emulator's own builder, so a change to that builder
+/// has to agree with this sentence rather than redefine it.
+fn invalid_arn(resource: &str) -> String {
+    format!("Invalid {resource} arn")
+}
 
 /// The published bounds of the `Arn` shape's `@length` trait.
 const ARN_MIN_LENGTH: usize = 1;
@@ -47,13 +77,24 @@ const ARN_FIELDS: usize = 6;
 /// What a row expects back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expect {
-    /// This API's fixed refusal of a value that is not an ARN of the modelled shape.
-    InvalidArn,
-    /// The value is a well-formed ARN, so the operation answers for itself: the
-    /// resource it names does not exist.
+    /// This API's refusal of a value it cannot read as an ARN of one of its resources.
+    NotAnArn,
+    /// Its refusal of a value that addresses the resource the member documents without being
+    /// a well-formed ARN of one, which the sentence names.
+    WrongResource(&'static str),
+    /// The value is a well-formed ARN of the right resource, so the operation answers for
+    /// itself: the resource it names does not exist.
     NotFound,
     /// The value is a well-formed ARN and names a real resource.
     Served,
+}
+
+/// Every sentence this API refuses an ARN-bearing member with, so a row can read that no
+/// OTHER answer of this API is one of them.
+fn every_arn_refusal() -> Vec<String> {
+    let mut sentences: Vec<String> = EVERY_RESOURCE.iter().map(|r| invalid_arn(r)).collect();
+    sentences.push(NO_ARN_AT_ALL.to_string());
+    sentences
 }
 
 /// One control panel holding one routing control, `Off`.
@@ -76,16 +117,20 @@ async fn assert_answer(
 ) {
     let (status, body) = call(router, operation, request).await;
     match expect {
-        Expect::InvalidArn => {
+        Expect::NotAnArn | Expect::WrongResource(_) => {
             assert_eq!(
                 (status, error_code(&body).as_str()),
                 (400, "ValidationException"),
                 "case {case:?}: expected 400 ValidationException, got {status} with {body}"
             );
+            let expected = match expect {
+                Expect::WrongResource(resource) => invalid_arn(resource),
+                _ => NO_ARN_AT_ALL.to_string(),
+            };
             let actual = error_message(&body);
             assert_eq!(
-                actual, INVALID_RESOURCE_ARN,
-                "case {case:?}: expected message {INVALID_RESOURCE_ARN:?}, got {actual:?}"
+                actual, expected,
+                "case {case:?}: expected message {expected:?}, got {actual:?}"
             );
         }
         Expect::NotFound => {
@@ -96,11 +141,13 @@ async fn assert_answer(
                  refusal, got {status} with {body}"
             );
             let actual = error_message(&body);
-            assert_ne!(
-                actual, INVALID_RESOURCE_ARN,
-                "case {case:?}: a well-formed ARN must not be refused as malformed, got \
-                 {actual:?}"
-            );
+            for sentence in every_arn_refusal() {
+                assert_ne!(
+                    actual, sentence,
+                    "case {case:?}: a well-formed ARN must not be refused as malformed, got \
+                     {actual:?}"
+                );
+            }
         }
         Expect::Served => {
             assert_eq!(
@@ -143,101 +190,111 @@ fn arn_values(arn: &str, panel_arn: &str) -> Vec<(String, String, Expect)> {
             // `!` appended.
             "a space and an exclamation mark".to_string(),
             corrupted,
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a wildcard character".to_string(),
             format!("{arn}*"),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a percent sign".to_string(),
             format!("{arn}%20"),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
+            // A comma inside the pattern's exclusions, with the value kept inside the
+            // modelled length so it is the CHARACTER that is refused.
             "a comma".to_string(),
-            format!("{arn},{arn}"),
-            Expect::InvalidArn,
+            format!("{arn},x"),
+            Expect::NotAnArn,
         ),
         (
             "a non-ASCII letter".to_string(),
             format!("{arn}é"),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "an empty value, one below the minimum length".to_string(),
             String::new(),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "one character past the maximum length".to_string(),
             "a".repeat(ARN_MAX_LENGTH + 1),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
+        ),
+        (
+            // A routing control's own ARN, padded inside its id to one character past the
+            // modelled maximum: every character is one the pattern admits, so the value is
+            // read, and what it addresses is a routing control.
+            "a routing control ARN one character past the maximum length".to_string(),
+            format!("{arn}{}", "a".repeat(ARN_MAX_LENGTH + 1 - arn.len())),
+            Expect::WrongResource(ROUTING_CONTROL),
         ),
         (
             // The recorded call's value: a bare word, inside the pattern and inside both
             // length bounds, that is no ARN.
             "a bare word that is no ARN".to_string(),
             "not-an-arn".to_string(),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "the minimum length, inside the pattern".to_string(),
             "a".repeat(ARN_MIN_LENGTH),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "every character the pattern admits, in no ARN form".to_string(),
             "aZ0:./_-".to_string(),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "an ARN whose first field is not the arn literal".to_string(),
             rewritten(0, "urn"),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "an ARN whose vendor field is empty".to_string(),
             rewritten(2, ""),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "an ARN whose resource field is empty".to_string(),
             rewritten(ARN_FIELDS - 1, ""),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "an ARN stopping before its resource field".to_string(),
             fields[..ARN_FIELDS - 1].join(":"),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "an ARN whose resource field names no routing control".to_string(),
             rewritten(ARN_FIELDS - 1, "c"),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a control panel ARN where a routing control ARN belongs".to_string(),
             panel_arn.to_string(),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a routing control ARN carrying a further path segment".to_string(),
             format!("{arn}/x"),
-            Expect::InvalidArn,
+            Expect::WrongResource(ROUTING_CONTROL),
         ),
         (
             "a routing control ARN whose id is empty".to_string(),
             arn.rsplit_once('/')
                 .map(|(prefix, _)| format!("{prefix}/"))
                 .unwrap_or_default(),
-            Expect::InvalidArn,
+            Expect::WrongResource(ROUTING_CONTROL),
         ),
         (
             "an ARN of this shape under another vendor".to_string(),
             rewritten(2, "route53"),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             // A well-formed routing control ARN of this service's own resources, at the
@@ -265,8 +322,8 @@ fn arn_values(arn: &str, panel_arn: &str) -> Vec<(String, String, Expect)> {
 }
 
 /// RULE: a `RoutingControlArn` that is not the well-formed ARN of a routing control is this
-/// API's fixed refusal, and one that is reaches the operation's own answer — on both
-/// operations that take one directly, and inside a batch entry.
+/// API's refusal for what the value is, and one that is reaches the operation's own answer —
+/// on both operations that take one directly, and inside a batch entry.
 #[tokio::test]
 async fn a_routing_control_arn_outside_the_modelled_shape_is_refused_with_the_fixed_sentence() {
     let (router, panel, control) = fixture().await;
@@ -310,9 +367,9 @@ async fn a_routing_control_arn_outside_the_modelled_shape_is_refused_with_the_fi
     }
 }
 
-/// RULE: the same refusal covers every other ARN-bearing member — the `ControlPanelArn` a
+/// RULE: the same two refusals cover every other ARN-bearing member — the `ControlPanelArn` a
 /// listing is filtered by, and an element of the `SafetyRulesToOverride` list either update
-/// may carry — and an absent required ARN, which the sentence's own wording covers.
+/// may carry — and an absent required ARN, which is no resource ARN at all.
 #[tokio::test]
 async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
     let (router, panel, control) = fixture().await;
@@ -324,19 +381,19 @@ async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
             "a malformed ControlPanelArn filter",
             "ListRoutingControls",
             json!({ "ControlPanelArn": malformed }),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a ControlPanelArn filter that is a bare word",
             "ListRoutingControls",
             json!({ "ControlPanelArn": "not-an-arn" }),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a routing control ARN where a ControlPanelArn filter belongs",
             "ListRoutingControls",
             json!({ "ControlPanelArn": control.arn }),
-            Expect::InvalidArn,
+            Expect::WrongResource(CONTROL_PANEL),
         ),
         (
             "a well-formed ControlPanelArn filter naming nothing",
@@ -358,7 +415,7 @@ async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
                 "RoutingControlState": "On",
                 "SafetyRulesToOverride": ["not-an-arn"],
             }),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a routing control ARN in SafetyRulesToOverride",
@@ -368,7 +425,7 @@ async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
                 "RoutingControlState": "On",
                 "SafetyRulesToOverride": [control.arn],
             }),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a bare word in the batch's SafetyRulesToOverride",
@@ -379,7 +436,7 @@ async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
                 ],
                 "SafetyRulesToOverride": ["not-an-arn"],
             }),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a bare word in one entry of a batch whose other entry is real",
@@ -390,7 +447,7 @@ async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
                     { "RoutingControlArn": "not-an-arn", "RoutingControlState": "On" },
                 ],
             }),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a malformed ARN in SafetyRulesToOverride",
@@ -400,7 +457,7 @@ async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
                 "RoutingControlState": "On",
                 "SafetyRulesToOverride": [malformed],
             }),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "a malformed ARN in the batch's SafetyRulesToOverride",
@@ -411,13 +468,26 @@ async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
                 ],
                 "SafetyRulesToOverride": [malformed],
             }),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
+        ),
+        (
+            // A safety rule ARN of the fixture's own control panel whose rule id is empty: it
+            // addresses a safety rule without being a well-formed ARN of one.
+            "a safety rule ARN with no rule id in the batch's SafetyRulesToOverride",
+            "UpdateRoutingControlStates",
+            json!({
+                "UpdateRoutingControlStateEntries": [
+                    { "RoutingControlArn": control.arn, "RoutingControlState": "On" },
+                ],
+                "SafetyRulesToOverride": [format!("{}/safetyrule/", panel.arn)],
+            }),
+            Expect::WrongResource(SAFETY_RULE),
         ),
         (
             "an absent RoutingControlArn",
             "GetRoutingControlState",
             json!({}),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
         (
             "an absent RoutingControlArn in a batch entry",
@@ -425,7 +495,7 @@ async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
             json!({
                 "UpdateRoutingControlStateEntries": [{ "RoutingControlState": "On" }],
             }),
-            Expect::InvalidArn,
+            Expect::NotAnArn,
         ),
     ];
 
@@ -445,9 +515,10 @@ async fn every_arn_bearing_member_is_refused_with_the_same_sentence() {
     );
 }
 
-/// RULE: only the ARN members are reworded. A member this model constrains that carries no
-/// ARN keeps the framework's own constraint report, so the fixed ARN sentence is not this
-/// service's answer to every refused value.
+/// RULE: the ARN sentence is about an ARN-bearing member and nothing else, so a member this
+/// model constrains that carries no ARN is answered in its own wording
+/// ([`crate::modelled_constraints_settled_at_the_boundary`] is the table for those) and never
+/// as an ARN of any of this API's resources.
 #[tokio::test]
 async fn a_refused_member_that_carries_no_arn_keeps_its_own_wording() {
     let (router, _panel, control) = fixture().await;
@@ -485,10 +556,13 @@ async fn a_refused_member_that_carries_no_arn_keeps_its_own_wording() {
             "case {case:?}: expected 400 ValidationException, got {status} with {body}"
         );
         let actual = error_message(&body);
-        assert_ne!(
-            actual, INVALID_RESOURCE_ARN,
-            "case {case:?}: a member carrying no ARN must keep its own wording, got {actual:?}"
-        );
+        for sentence in every_arn_refusal() {
+            assert_ne!(
+                actual, sentence,
+                "case {case:?}: a member carrying no ARN must keep its own wording, got \
+                 {actual:?}"
+            );
+        }
         assert!(
             !actual.is_empty(),
             "case {case:?}: expected a message, got {actual:?}"

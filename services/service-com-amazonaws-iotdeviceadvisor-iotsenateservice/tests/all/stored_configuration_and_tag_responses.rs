@@ -785,141 +785,181 @@ fn document(levels: usize, block: Value) -> String {
     json!({"configuration": {}, "tests": [node]}).to_string()
 }
 
-/// The `test` block of the one case the documents above declare, at the depth `levels` of
-/// nesting put it.
-fn served_block(served: &Value, levels: usize) -> Value {
-    let mut at = "/tests/0".to_string();
-    for _ in 0..levels {
-        at.push_str("/tests/0");
-    }
-    at.push_str("/test");
-    let document: Value = serde_json::from_str(
-        served["rootGroup"]
-            .as_str()
-            .unwrap_or_else(|| panic!("a stored rootGroup is a string, got {served}")),
-    )
-    .unwrap_or_else(|_| panic!("the stored rootGroup is still a document, got {served}"));
-    document
-        .pointer(&at)
-        .cloned()
-        .unwrap_or_else(|| panic!("expected a test block at {at}, got {document}"))
+/// `RootGroup` is `len 0..2048` (source:
+/// `smithy_query(query="shape",shape="RootGroup")`), so one row below submits a root group
+/// of exactly that length.
+const MAX_ROOT_GROUP_LENGTH: usize = 2048;
+
+/// A root group of exactly [`MAX_ROOT_GROUP_LENGTH`] characters: one case whose `test` block
+/// names no `testCase`, padded through its group's name.
+fn root_group_at_the_published_maximum() -> String {
+    let skeleton = document(1, json!({"id": "MQTT_Connect", "version": "0.0.0"}));
+    let padding = MAX_ROOT_GROUP_LENGTH - skeleton.chars().count();
+    let padded = skeleton.replace(r#""name":"group""#, &format!(r#""name":"{}""#, "g".repeat(5 + padding)));
+    assert_eq!(
+        padded.chars().count(),
+        MAX_ROOT_GROUP_LENGTH,
+        "the padded document is exactly as long as the member admits"
+    );
+    padded
 }
 
-/// A suite definition is stored as the DOCUMENT its root group spells rather than as the
-/// caller's text, so every `test` block of it is served carrying its whole member set — the
-/// test's `id`, the `testCase` it runs and its `version` — with an explicit null for a member
-/// the caller did not name.
+/// A suite definition's root group is stored as the caller wrote it wherever this service has
+/// nothing to COMPLETE, and the document it does complete — every `test` block carrying its
+/// whole member set, a member the caller did not name as an explicit null — is answered in one
+/// canonical serialization, every object's members sorted, whatever text the caller wrote it
+/// in.
 ///
-/// The rows differ along WHICH members the block names, how deeply the document nests it, and
-/// which write path stored it (the create and the in-place update both resolve the same way).
+/// The rows differ along what the rule generalises over: WHICH members a test block names, the
+/// member ORDER and the spacing the caller wrote the document in, how deeply the blocks nest,
+/// and values the service has nothing to complete in (a complete document, one with no test
+/// block at all, a value that is no document). Each row is driven through both write paths (the
+/// create and the in-place update) and re-submitted as served, so a document whose answer
+/// depends on the text it arrived in, or that keeps changing on re-submission, fails here.
 #[tokio::test]
-async fn a_stored_root_group_serves_every_test_block_in_full() {
+async fn a_stored_root_group_is_served_in_one_canonical_form() {
     let emulator = Emulator::new();
-    // (case, the members the block names, how deeply it is nested, the block a read serves)
-    let rows: Vec<(&str, Value, usize, Value)> = vec![
+    // (case, the root group the caller submits, the root group every read must answer)
+    let rows: Vec<(&str, String, String)> = vec![
         (
-            "the test and its version, nested one group deep",
-            json!({"id": "MQTT_Connect", "version": "0.0.0"}),
-            1,
-            json!({"id": "MQTT_Connect", "testCase": null, "version": "0.0.0"}),
+            "a block naming the test and its version, nested one group deep",
+            r#"{"configuration":{},"tests":[{"name":"g","configuration":{},"tests":[{"name":"c","test":{"id":"MQTT_Connect","version":"0.0.0"}}]}]}"#.to_string(),
+            r#"{"configuration":{},"tests":[{"configuration":{},"name":"g","tests":[{"name":"c","test":{"id":"MQTT_Connect","testCase":null,"version":"0.0.0"}}]}]}"#.to_string(),
         ),
         (
-            "the test alone",
-            json!({"id": "MQTT_Publish"}),
-            1,
-            json!({"id": "MQTT_Publish", "testCase": null, "version": null}),
+            "the same document written in the reverse member order",
+            r#"{"tests":[{"tests":[{"test":{"version":"0.0.0","id":"MQTT_Connect"},"name":"c"}],"configuration":{},"name":"g"}],"configuration":{}}"#.to_string(),
+            r#"{"configuration":{},"tests":[{"configuration":{},"name":"g","tests":[{"name":"c","test":{"id":"MQTT_Connect","testCase":null,"version":"0.0.0"}}]}]}"#.to_string(),
         ),
         (
-            "every member named by the caller",
-            json!({"id": "MQTT_Subscribe", "testCase": "tc-7", "version": "1.2.3"}),
-            1,
-            json!({"id": "MQTT_Subscribe", "testCase": "tc-7", "version": "1.2.3"}),
+            "the same document written with the caller's own spacing",
+            "{\n  \"configuration\": {},\n  \"tests\": [\n    { \"name\": \"g\", \"configuration\": {},\n      \"tests\": [ { \"name\": \"c\", \"test\": { \"id\": \"MQTT_Connect\", \"version\": \"0.0.0\" } } ] }\n  ]\n}".to_string(),
+            r#"{"configuration":{},"tests":[{"configuration":{},"name":"g","tests":[{"name":"c","test":{"id":"MQTT_Connect","testCase":null,"version":"0.0.0"}}]}]}"#.to_string(),
         ),
         (
-            "a case directly under the root",
-            json!({"id": "MQTT_Connect", "version": "2.0.0"}),
-            0,
-            json!({"id": "MQTT_Connect", "testCase": null, "version": "2.0.0"}),
+            "a block naming the test alone",
+            r#"{"tests":[{"name":"c","test":{"id":"MQTT_Publish"}}]}"#.to_string(),
+            r#"{"tests":[{"name":"c","test":{"id":"MQTT_Publish","testCase":null,"version":null}}]}"#.to_string(),
+        ),
+        (
+            "a case written directly under the root",
+            r#"{"name":"root","test":{"id":"MQTT_Connect","version":"2.0.0"}}"#.to_string(),
+            r#"{"name":"root","test":{"id":"MQTT_Connect","testCase":null,"version":"2.0.0"}}"#.to_string(),
         ),
         (
             "a case three groups deep",
-            json!({"id": "ShadowUpdate"}),
-            3,
-            json!({"id": "ShadowUpdate", "testCase": null, "version": null}),
+            document(3, json!({"id": "ShadowUpdate"})),
+            r#"{"configuration":{},"tests":[{"configuration":{},"name":"group","tests":[{"configuration":{},"name":"group","tests":[{"configuration":{},"name":"group","tests":[{"configuration":{},"name":"case","test":{"id":"ShadowUpdate","testCase":null,"version":null}}]}]}]}]}"#.to_string(),
+        ),
+        (
+            // Nothing to complete: the caller's own text, member order and spacing kept.
+            "a block already naming every member, in the caller's own order",
+            r#"{"tests":[{"test":{"version":"1.2.3","testCase":"tc-7","id":"MQTT_Subscribe"},"name":"c"}]}"#.to_string(),
+            r#"{"tests":[{"test":{"version":"1.2.3","testCase":"tc-7","id":"MQTT_Subscribe"},"name":"c"}]}"#.to_string(),
+        ),
+        (
+            "a document holding no test block at all",
+            r#"{"configuration":{},"tests":[{"name":"c","configuration":{}}]}"#.to_string(),
+            r#"{"configuration":{},"tests":[{"name":"c","configuration":{}}]}"#.to_string(),
+        ),
+        (
+            "a test block that is not an object",
+            r#"{"tests":[{"name":"c","test":"MQTT_Connect"}]}"#.to_string(),
+            r#"{"tests":[{"name":"c","test":"MQTT_Connect"}]}"#.to_string(),
+        ),
+        (
+            "a value that is no document at all",
+            "g".to_string(),
+            "g".to_string(),
+        ),
+        (
+            "a root group of separators",
+            "root/group/of/its/own".to_string(),
+            "root/group/of/its/own".to_string(),
+        ),
+        (
+            // Completing the block would answer a value longer than the member admits, so the
+            // caller's own text is what a read answers.
+            "a document the completion would push past the published maximum",
+            root_group_at_the_published_maximum(),
+            root_group_at_the_published_maximum(),
         ),
     ];
 
-    for (case, block, levels, expected) in rows {
-        let configuration = json!({
-            "suiteDefinitionName": "stored-root-group",
-            "rootGroup": document(levels, block.clone()),
-            "devicePermissionRoleArn": ROLE_ARN,
-        });
-        let created = emulator.create_definition(&configuration, REGION).await;
-        assert_eq!(
-            created.status, 200,
-            "case {case:?}: expected HTTP 200 from CreateSuiteDefinition, got {} {}",
-            created.status, created.body
-        );
-        let id = created.string("suiteDefinitionId");
-
-        let read = get_definition(&emulator, &id, None).await;
-        let served = read.member("suiteDefinitionConfiguration");
-        let block_read = served_block(served, levels);
-        assert_eq!(
-            block_read, expected,
-            "case {case:?}: expected the test block {expected}, got {block_read} in {}",
-            read.body
-        );
-        // Every member of the block is SERIALIZED, so a client that reads the member rather
-        // than looking the key up finds it.
-        for member in iotdeviceadvisor::state::TEST_BLOCK_MEMBERS {
-            assert!(
-                block_read.get(*member).is_some(),
-                "case {case:?}: expected the served block to carry {member:?}, got {block_read}"
-            );
-        }
-
-        // The same document on the update path, and stable across reads.
-        let updated = update_definition(&emulator, &id, &configuration).await;
-        assert_eq!(
-            updated.status, 200,
-            "case {case:?}: expected HTTP 200 from UpdateSuiteDefinition, got {} {}",
-            updated.status, updated.body
-        );
-        let after = get_definition(&emulator, &id, None).await;
-        assert_eq!(
-            served_block(after.member("suiteDefinitionConfiguration"), levels),
-            expected,
-            "case {case:?}: expected the update to store the same document, got {}",
-            after.body
-        );
-
-        // ...and what a read serves is accepted back unchanged: storing it again serves the
-        // same document, so the round trip terminates.
-        let again = update_definition(
-            &emulator,
-            &id,
-            &json!({
-                "suiteDefinitionName": "stored-root-group",
-                "rootGroup": served["rootGroup"],
-                "devicePermissionRoleArn": ROLE_ARN,
-            }),
-        )
-        .await;
-        assert_eq!(
-            again.status, 200,
-            "case {case:?}: expected the served root group to be accepted back, got {} {}",
-            again.status, again.body
-        );
-        let resubmitted = get_definition(&emulator, &id, None).await;
-        assert_eq!(
-            resubmitted.member("suiteDefinitionConfiguration")["rootGroup"],
-            served["rootGroup"],
-            "case {case:?}: expected the served root group to be stored unchanged, got {}",
-            resubmitted.body
-        );
+    for (case, submitted, expected) in rows {
+        assert_served_root_group(&emulator, case, &submitted, &expected).await;
     }
+}
+
+/// Store `submitted` as a definition's root group through the create and through the
+/// in-place update, and assert every read answers `expected` — including a read of what the
+/// re-submission of the served value stored, so the round trip terminates.
+async fn assert_served_root_group(
+    emulator: &Emulator,
+    case: &str,
+    submitted: &str,
+    expected: &str,
+) {
+    let configuration = json!({
+        "suiteDefinitionName": "stored-root-group",
+        "rootGroup": submitted,
+        "devicePermissionRoleArn": ROLE_ARN,
+    });
+    let created = emulator.create_definition(&configuration, REGION).await;
+    assert_eq!(
+        created.status, 200,
+        "case {case:?}: expected HTTP 200 from CreateSuiteDefinition, got {} {}",
+        created.status, created.body
+    );
+    let id = created.string("suiteDefinitionId");
+
+    let read = get_definition(emulator, &id, None).await;
+    assert_eq!(
+        read.member("suiteDefinitionConfiguration")["rootGroup"],
+        json!(expected),
+        "case {case:?}: expected the canonical document, got {}",
+        read.body
+    );
+
+    // The same document on the update path, and stable across reads.
+    let updated = update_definition(emulator, &id, &configuration).await;
+    assert_eq!(
+        updated.status, 200,
+        "case {case:?}: expected HTTP 200 from UpdateSuiteDefinition, got {} {}",
+        updated.status, updated.body
+    );
+    let after = get_definition(emulator, &id, None).await;
+    assert_eq!(
+        after.member("suiteDefinitionConfiguration")["rootGroup"],
+        json!(expected),
+        "case {case:?}: expected the update to store the canonical document, got {}",
+        after.body
+    );
+
+    // ...and what a read serves is accepted back unchanged, so a client that re-submits what
+    // it read reaches a clean comparison rather than a document that keeps changing.
+    let again = update_definition(
+        emulator,
+        &id,
+        &json!({
+            "suiteDefinitionName": "stored-root-group",
+            "rootGroup": expected,
+            "devicePermissionRoleArn": ROLE_ARN,
+        }),
+    )
+    .await;
+    assert_eq!(
+        again.status, 200,
+        "case {case:?}: expected the served root group to be accepted back, got {} {}",
+        again.status, again.body
+    );
+    let resubmitted = get_definition(emulator, &id, None).await;
+    assert_eq!(
+        resubmitted.member("suiteDefinitionConfiguration")["rootGroup"],
+        json!(expected),
+        "case {case:?}: expected the served root group to be stored unchanged, got {}",
+        resubmitted.body
+    );
 }
 
 /// The no-content status is a SUCCESS status: a refused tag mutation keeps the refusal's own

@@ -450,24 +450,24 @@ async fn a_mode_outside_the_modelled_catalog_is_refused_and_writes_nothing() {
         (
             "a word the catalog does not hold",
             vec![param("InternetGatewayBlockMode", "block-everything")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a catalog member in the wrong case",
             vec![param("InternetGatewayBlockMode", "OFF")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             // `allow-bidirectional` is a member of the EXCLUSION mode catalog, not of this
             // one.
             "a member of another catalog",
             vec![param("InternetGatewayBlockMode", "allow-bidirectional")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "an empty mode",
             vec![param("InternetGatewayBlockMode", "")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         // The required member absent altogether is a parameter the request left out rather
         // than a bad value, so the boundary answers EC2's `MissingParameter` naming it.

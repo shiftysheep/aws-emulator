@@ -27,19 +27,28 @@ use super::{PolicyArnWording, policy_arn_form_refusal};
 /// How an operation setting a boundary refuses a value whose FORM is wrong for the member,
 /// or `None` when the value reads as a managed policy's ARN.
 ///
-/// The shared decision, answered the way the members naming a policy to ACT ON are: an
+/// The shared decision, worded the way the members naming a policy to ACT ON are: an
 /// identifier past the length IAM publishes for a policy, a value that is no ARN at all, and
 /// an ARN naming another service or another resource type are each a form the member cannot
 /// take, and this member is read exactly as a `PolicyArn` is — so the same value cannot be
-/// refused one way by an attach and another way by a boundary. The operations that decide
-/// what a policy may BOUND answer every one of those readings with the query protocol's
-/// service-common validation fault, in the sentence that names the value
-/// ([`PolicyArnFormRefusal::validation_fault`](super::PolicyArnFormRefusal::validation_fault)).
+/// refused one way by an attach and another way by a boundary.
+///
+/// WHICH reading rejected the value decides the CLASS the refusal is answered under, as it
+/// does for every other member naming a managed policy
+/// ([`PolicyArnFormRefusal::answered`](super::PolicyArnFormRefusal::answered)): a value IAM's
+/// ARN parser cannot read at all is the query protocol's service-common validation fault,
+/// while an ARN that READS and merely names another service or another resource type reached
+/// IAM's own reading of the member and failed it, which is the modelled "invalid or
+/// out-of-range value … supplied for an input parameter" of the operation that was called —
+/// the code the recorded refusal of such a boundary carries. Only the SENTENCE is this
+/// family's own ([`PolicyArnWording::NamesTheValue`](super::PolicyArnWording::NamesTheValue)),
+/// which names the value whichever reading rejected it.
 pub fn permissions_boundary_form_refusal<E>(
     permissions_boundary: &str,
+    invalid_input: impl FnOnce(String) -> E,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
     policy_arn_form_refusal(permissions_boundary, PolicyArnWording::NamesTheValue)
-        .map(super::PolicyArnFormRefusal::validation_fault)
+        .map(|refusal| refusal.answered(invalid_input))
 }
 
 /// Whether the account resolves `permissions_boundary` to a managed policy it can read — the

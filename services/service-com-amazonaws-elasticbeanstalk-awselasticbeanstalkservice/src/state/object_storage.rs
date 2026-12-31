@@ -450,13 +450,29 @@ pub async fn archive_download_refusal<Eng: Send + Sync + 'static>(
     ) {
         return Some(unable_to_read_archive_message(bucket, key));
     }
-    let failure = match s3_client(ctx, region)
-        .head_object()
-        .bucket(bucket)
-        .key(key)
-        .send()
-        .await
-    {
+    let answered = concluded_by(
+        archive_read_deadline(),
+        s3_client(ctx, region)
+            .head_object()
+            .bucket(bucket)
+            .key(key)
+            .send(),
+    )
+    .await;
+    let Some(answered) = answered else {
+        // The read did not conclude inside the span this emulator reads a
+        // caller-named archive in, so it says nothing about the object: the
+        // create is not refused for it and goes ahead, exactly as it does for
+        // every other answer that is not about the object.
+        ::tracing::warn!(
+            bucket,
+            key,
+            "the Amazon S3 read of a caller-named archive did not conclude inside the span this \
+             emulator reads one in, so the create was not refused for it",
+        );
+        return None;
+    };
+    let failure = match answered {
         // The archive is there and readable, so the create goes ahead.
         Ok(_) => return None,
         Err(failure) => failure,

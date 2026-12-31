@@ -94,14 +94,12 @@ fn namespace_not_found_sentence(name: &str) -> String {
     format!("Namespace {name} not exist")
 }
 
-/// How the gateway refuses an instance-scoped call whose `instanceId` names no instance of
-/// the calling account — the answer every call addressed to the instance gets once its
-/// deletion has settled.
-fn instance_authorization_failure(instance_id: &str) -> String {
-    format!(
-        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does \
-         not belong to the account {ACCOUNT}"
-    )
+/// How the DATA LAKE API refuses a call whose `instanceId` names no instance of
+/// the calling account — the answer every data-lake call addressed to the instance gets once
+/// its deletion has settled. The whole sentence is fixed: it names neither the instance nor
+/// the account.
+fn data_lake_instance_denial() -> String {
+    "Access denied, instance not belong to account".to_string()
 }
 
 /// The emulator under test: one engine, one service, driven through the router.
@@ -952,7 +950,7 @@ async fn a_create_in_the_window_is_never_a_success_the_clock_undoes() {
             .await;
         assert_eq!(
             (status, error_message(&body)),
-            (403, instance_authorization_failure(&instance_id)),
+            (403, data_lake_instance_denial()),
             "case {case:?}: once the deletion has settled the instance names nothing of this \
              account, got {status} with {body}"
         );

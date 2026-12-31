@@ -175,30 +175,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The dataset is named by ARN, and an ARN that is not one of this account's datasets
         // names no dataset to delete.
-        let project = state
-            .project_holding_dataset_mut(&input.dataset_arn)
-            .ok_or_else(|| {
-                DeleteDatasetErrorModeled::ResourceNotFoundException(
-                    crate::state::modeled_error::dataset_arn_not_found(&input.dataset_arn),
-                )
-            })?;
-        let dataset = project
-            .datasets
-            .values_mut()
-            .find(|dataset| crate::state::arn_names(&dataset.arn, &input.dataset_arn))
-            .ok_or_else(|| {
-                DeleteDatasetErrorModeled::ResourceNotFoundException(
-                    crate::state::modeled_error::dataset_arn_not_found(&input.dataset_arn),
-                )
-            })?;
+        let dataset = state.dataset_by_arn_mut(&input.dataset_arn).ok_or_else(|| {
+            DeleteDatasetErrorModeled::ResourceNotFoundException(
+                crate::state::modeled_error::dataset_arn_not_found(&input.dataset_arn),
+            )
+        })?;
 
         // The documented precondition: "you can't delete a dataset while it is creating
         // (`Status` = `CREATE_IN_PROGRESS`) or if the dataset is updating (`Status` =
-        // `UPDATE_IN_PROGRESS`)". A dataset still being created is in use, so the delete is
-        // refused and the dataset is left exactly as it was.
-        if dataset.status_at(now) == crate::state::datasets::DATASET_STATUS_CREATE_IN_PROGRESS {
+        // `UPDATE_IN_PROGRESS`)". A dataset an operation of its own is still completing is in
+        // use, so the delete is refused and the dataset is left exactly as it was.
+        let status = dataset.status_at(now);
+        if status == crate::state::datasets::DATASET_STATUS_CREATE_IN_PROGRESS
+            || status == crate::state::datasets::DATASET_STATUS_UPDATE_IN_PROGRESS
+        {
             return Err(DeleteDatasetErrorModeled::ResourceInUseException(
-                crate::state::modeled_error::dataset_is_not_ready_to_delete(dataset.status_at(now)),
+                crate::state::modeled_error::dataset_is_not_ready_to_delete(status),
             )
             .into());
         }

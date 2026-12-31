@@ -475,7 +475,7 @@ async fn an_absent_version_is_reported_as_the_version_it_names() {
 /// Text that is not a state machine VERSION ARN of this service in the endpoint's
 /// region is the modelled `InvalidArn`, whose message names the first component that
 /// failed inside the service's `Invalid Arn: '...'` envelope — and nothing is
-/// removed. A well-formed state machine ARN carrying NO qualifier is the one row with
+/// removed. A well-formed state machine ARN that names no VERSION of one is the row with
 /// a sentence of its own, asserted after the table.
 #[tokio::test]
 async fn an_arn_that_names_no_version_is_invalid_arn() {
@@ -501,7 +501,7 @@ async fn an_arn_that_names_no_version_is_invalid_arn() {
         (
             "another service's ARN",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:arn-rule:1"),
-            "Invalid ARN service: lambda, expected states".to_string(),
+            "Service not valid in this context: lambda".to_string(),
         ),
         (
             "an ARN of another region",
@@ -525,29 +525,6 @@ async fn an_arn_that_names_no_version_is_invalid_arn() {
             "a state machine ARN with no name",
             format!("{prefix}:stateMachine::1"),
             format!("Resource path not valid: {prefix}:stateMachine::1"),
-        ),
-        (
-            "a labeled ARN qualified with a version",
-            format!("{machine}/mapStateLabel:1"),
-            format!("Invalid ARN stateMachine version: {machine}/mapStateLabel:1"),
-        ),
-        (
-            "an alias ARN",
-            format!("{machine}:PROD"),
-            format!("Invalid ARN stateMachine version: {machine}:PROD"),
-        ),
-        (
-            "a qualifier that only starts with digits",
-            format!("{machine}:1-beta"),
-            format!("Invalid ARN stateMachine version: {machine}:1-beta"),
-        ),
-        (
-            "a qualifier past the numbers a version takes",
-            format!("{machine}:{}", u64::from(u32::MAX) + 1),
-            format!(
-                "Invalid ARN stateMachine version: {machine}:{}",
-                u64::from(u32::MAX) + 1
-            ),
         ),
         (
             // Two qualifier fields are a resource path no state machine ARN writes, so
@@ -574,12 +551,21 @@ async fn an_arn_that_names_no_version_is_invalid_arn() {
         );
     }
 
-    // An ARN that is a well-formed state machine ARN and names no version at all is
+    // An ARN that is a well-formed state machine ARN and names no VERSION of one is
     // refused for the one thing it is missing, in a sentence of its own: the
     // condition is about the QUALIFIER rather than about the ARN's shape, so it is
-    // not stated inside the envelope the rows above carry. A Distributed Map labeled
-    // ARN carries no version qualifier either.
-    for unqualified in [machine.clone(), format!("{machine}/mapStateLabel")] {
+    // not stated inside the envelope the rows above carry. The rows span the ways an
+    // ARN carries no version qualifier: none at all, a Distributed Map label, an alias
+    // name, a qualifier that only starts with digits, and one past the numbers a
+    // version takes.
+    for unqualified in [
+        machine.clone(),
+        format!("{machine}/mapStateLabel"),
+        format!("{machine}/mapStateLabel:1"),
+        format!("{machine}:PROD"),
+        format!("{machine}:1-beta"),
+        format!("{machine}:{}", u64::from(u32::MAX) + 1),
+    ] {
         let (status, body) = delete_version(&emulator, &unqualified).await;
         let code = error_code(&body);
         assert_eq!(

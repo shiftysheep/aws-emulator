@@ -15,7 +15,7 @@ use service_com_amazonaws_rdsdata_rdsdataservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
 pub(crate) const RESOURCE_ARN: &str = "arn:aws:rds:us-east-1:000000000000:cluster:demo";
-const SECRET_ARN: &str = "arn:aws:secretsmanager:us-east-1:000000000000:secret:demo";
+pub(crate) const SECRET_ARN: &str = "arn:aws:secretsmanager:us-east-1:000000000000:secret:demo";
 
 /// One emulator with one Data API client pointed at it. The suites beside this
 /// one drive the same client.
@@ -88,12 +88,23 @@ impl DataApi {
 
     /// Send one request the way an SDK client does, and read the status and body.
     pub(crate) async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.post_body(path, body.to_string()).await
+    }
+
+    /// The same, with the body exactly as `body` spells it.
+    ///
+    /// `content-length` is what the client declares for the bytes it sends, as every SDK
+    /// client does — the HTTP bounds a service applies are applied to the request it
+    /// received, so a suite about one of them sends a request of a known length.
+    pub(crate) async fn post_body(&self, path: &str, body: String) -> (u16, Value) {
+        let body = bytes::Bytes::from(body);
         let request = http::Request::builder()
             .method("POST")
             .uri(format!("https://rds-data.us-east-1.amazonaws.com{path}"))
             .header("host", "rds-data.us-east-1.amazonaws.com")
             .header("content-type", "application/json")
-            .body(bytes::Bytes::from(body.to_string()))
+            .header("content-length", body.len().to_string())
+            .body(body)
             .expect("the request is well formed");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();

@@ -17,7 +17,9 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_arcregionswitch_arcregionswitch::state::HEALTH_CHECK_STATUS_UNKNOWN;
+use service_com_amazonaws_arcregionswitch_arcregionswitch::state::{
+    self, HEALTH_CHECK_STATUS_UNKNOWN,
+};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
 /// The canonical account id every ARN a generated emulator mints carries
@@ -612,8 +614,9 @@ async fn pagination_walks_every_health_check_once() {
     }
 }
 
-/// A plan nobody created is a 404 `ResourceNotFoundException`, and a `nextToken` the
-/// service never issued is a 400 `IllegalArgumentException`.
+/// A plan nobody created is the service's plan-not-found refusal, at the status it
+/// answers a plan READ's unresolvable ARN with, and a `nextToken` the service never issued
+/// is a 400 `IllegalArgumentException`.
 #[tokio::test]
 async fn unknown_plan_and_unissued_token_are_refused() {
     let router = router();
@@ -635,7 +638,7 @@ async fn unknown_plan_and_unissued_token_are_refused() {
         (
             "a well-formed ARN no plan has",
             json!({"arn": format!("arn:aws:arc-region-switch::{ACCOUNT}:plan/absent:abcdef")}),
-            404,
+            state::PLAN_READ_NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         ),
         (
@@ -884,8 +887,10 @@ async fn health_checks_do_not_outlive_their_plan() {
 
     let (status, body) = call(&router, "ListRoute53HealthChecks", &json!({"arn": arn})).await;
     assert_eq!(
-        status, 404,
-        "case \"after delete\": expected 404, got {status} with {body}"
+        status,
+        state::PLAN_READ_NOT_FOUND_STATUS,
+        "case \"after delete\": expected {}, got {status} with {body}",
+        state::PLAN_READ_NOT_FOUND_STATUS
     );
     let code = error_code(&body);
     assert_eq!(

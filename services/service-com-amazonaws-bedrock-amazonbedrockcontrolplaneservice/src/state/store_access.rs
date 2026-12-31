@@ -776,14 +776,13 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     }
 
     /// The advanced prompt optimization job an `AdvancedPromptOptimizationJobIdentifier`
-    /// names, with any status transition the clock has made due at `now` materialised first
-    /// — so every caller reads the status the job holds at `now`, whichever operation asked.
+    /// names, with the removal the clock has made due at `now` swept first — so an identifier
+    /// that named a job the clock has already removed names nothing.
     ///
-    /// A job a batch delete accepted and whose removal the clock has since made due is gone
-    /// by the time it is asked for, so an identifier that named it names nothing — the one
-    /// transition of this resource that is swept here rather than inside
-    /// [`AdvancedPromptOptimizationJobRecord::settle`], which cannot reach the store the
-    /// record is held in.
+    /// That removal is the ONE transition of this resource the clock owes, and it is swept
+    /// here rather than on the record, which cannot reach the store it is held in: the stop a
+    /// caller asks for settles the job inside the call that accepts it
+    /// ([`AdvancedPromptOptimizationJobRecord::stop`]).
     pub fn advanced_prompt_optimization_job(
         &mut self,
         identifier: &str,
@@ -792,9 +791,7 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     ) -> Option<&mut AdvancedPromptOptimizationJobRecord> {
         self.expire_deleted_advanced_prompt_optimization_jobs(now);
         let arn = self.advanced_prompt_optimization_job_arn_of(identifier, region)?;
-        let record = self.advanced_prompt_optimization_jobs.get_mut(&arn)?;
-        record.settle(now);
-        Some(record)
+        self.advanced_prompt_optimization_jobs.get_mut(&arn)
     }
 
     /// Forget every advanced prompt optimization job whose removal the clock has already made
@@ -1026,26 +1023,19 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     }
 
     /// Materialise the transition the clock has already made due at `now` for the job
-    /// `arn` names: the stop a caller asked for, or the completion that brings the custom
-    /// model the job was customizing into being.
+    /// `arn` names: the completion that brings the custom model the job was customizing into
+    /// being.
     ///
     /// The only write a reporting operation on this resource makes, and it was owed at the
     /// due instant even if nobody had called — which is why that instant, not `now`, is the
     /// one the job reports as its end and the one the model it produced reports as its
-    /// creation. The stop takes precedence because [`ModelCustomizationJobRecord::stop`]
-    /// drops the completion the job was owed: a job that was stopped produces no model.
+    /// creation. A job a caller STOPPED is owed no completion at all and produces no model:
+    /// [`ModelCustomizationJobRecord::stop`] dropped it and settled the job itself.
     pub(super) fn settle_model_customization_job(&mut self, arn: &str, now: SystemTime) {
         let completed = {
             let Some(job) = self.model_customization_jobs.get_mut(arn) else {
                 return;
             };
-            if let Some(due) = job.stopped_due_at.filter(|due| now >= *due) {
-                job.status = MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED;
-                job.stopped_due_at = None;
-                job.ended_at = Some(due);
-                job.last_modified_at = due;
-                return;
-            }
             let Some(due) = job.completed_due_at.filter(|due| now >= *due) else {
                 return;
             };
@@ -1247,16 +1237,13 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         }
     }
 
-    /// Materialise the advanced prompt optimization job transitions the clock has made due at
-    /// `now`, so a listing reports the status each job holds at `now` — the same status a read
-    /// of that one job reports at the same instant
-    /// ([`AdvancedPromptOptimizationJobRecord::settle`]), for the reason
-    /// [`Self::settle_model_invocation_jobs`] exists.
+    /// Materialise the advanced prompt optimization job transition the clock has made due at
+    /// `now` — the removal of a job a batch delete accepted — so a listing carries the jobs
+    /// a read of each of them finds at the same instant, for the reason
+    /// [`Self::settle_model_invocation_jobs`] exists. Every status of this resource is
+    /// written by the call that asks for it ([`AdvancedPromptOptimizationJobRecord::stop`]).
     pub fn settle_advanced_prompt_optimization_jobs(&mut self, now: SystemTime) {
         self.expire_deleted_advanced_prompt_optimization_jobs(now);
-        for record in self.advanced_prompt_optimization_jobs.values_mut() {
-            record.settle(now);
-        }
     }
 
     /// The runs the batch inference jobs of `region` still owe, taken ONCE

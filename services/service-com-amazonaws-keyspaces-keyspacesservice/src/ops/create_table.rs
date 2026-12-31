@@ -235,6 +235,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `partitionKeys`, are modelled, so the boundary validator has already refused a
         // request that breaks one with 400 `ValidationException`. What is left here is
         // what the model cannot state.
+        //
+        // A create that carries `autoScalingSpecification` makes this service register the
+        // new table's scalable targets and their target-tracking policies in Application Auto
+        // Scaling, which it does on the CALLER'S behalf — so the caller's own permission for
+        // those calls is decided FIRST, ahead of anything this handler reads or writes,
+        // exactly where AWS decides it.
+        if let Some(specification) = input.auto_scaling_specification.as_ref() {
+            crate::state::auto_scaling_authorization::authorize(
+                &*self.engine,
+                ctx,
+                &crate::state::auto_scaling_authorization::configuring_actions(specification),
+                &input.table_name,
+            )
+            .map_err(CreateTableErrorModeled::AccessDeniedException)?;
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateTableErrorModeled::InternalServerException(InternalServerException {
                 message: Some(

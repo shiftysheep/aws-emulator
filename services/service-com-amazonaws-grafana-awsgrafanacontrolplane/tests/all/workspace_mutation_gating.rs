@@ -703,17 +703,24 @@ fn versions_uri(_account: &str, id: &str) -> String {
 
 /// THE SAME RULE for the reads that resolve a workspace by something other than the
 /// `workspaceId` label — a resource ARN, and the version catalogue's query parameter:
-/// each decides existence from the clock on its own.
+/// each decides existence from the clock on its own. Which not-found CLASS each answers is
+/// its own surface's: the tag plane states its own `NotFoundException`, and the workspace
+/// surface the modelled `ResourceNotFoundException`.
 #[tokio::test]
 async fn every_other_read_of_a_workspace_also_follows_the_removal() {
     let account = ::engine::emulator_account_id();
-    // (case, method, the URI naming the workspace some other way)
-    let reads: [(&str, &str, WorkspaceUri); 2] = [
-        ("ListTagsForResource", "GET", tags_uri),
-        ("ListVersions", "GET", versions_uri),
+    // (case, method, the URI naming the workspace some other way, the not-found code)
+    let reads: [(&str, &str, WorkspaceUri, &str); 2] = [
+        ("ListTagsForResource", "GET", tags_uri, "NotFoundException"),
+        (
+            "ListVersions",
+            "GET",
+            versions_uri,
+            "ResourceNotFoundException",
+        ),
     ];
 
-    for (case, method, uri) in reads {
+    for (case, method, uri, not_found) in reads {
         let router = emulator();
         let id = active_workspace(&router).await;
         assert_eq!(
@@ -732,9 +739,8 @@ async fn every_other_read_of_a_workspace_also_follows_the_removal() {
         let gone = await_not_found(&router, method, &uri(account, &id), case).await;
         assert_eq!(
             (gone.status, gone.error_code()),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}: a removed workspace answers 404 ResourceNotFoundException, \
-             got {} with {:?}",
+            (404, not_found),
+            "case {case:?}: a removed workspace answers 404 {not_found}, got {} with {:?}",
             gone.status,
             gone.body
         );

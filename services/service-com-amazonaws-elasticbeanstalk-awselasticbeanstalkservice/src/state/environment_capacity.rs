@@ -89,8 +89,10 @@ const _: () = assert!(
 const OPTION_ENABLE_SPOT: &str = "EnableSpot";
 /// See [`OPTION_ENABLE_SPOT`].
 const OPTION_SPOT_MAX_PRICE: &str = "SpotMaxPrice";
-/// See [`OPTION_ENABLE_SPOT`].
-const OPTION_SPOT_ON_DEMAND_BASE: &str = "SpotFleetOnDemandBase";
+/// See [`OPTION_ENABLE_SPOT`]. Read from the catalogue that PUBLISHES the option
+/// ([`super::configuration_option_catalog`]), so the name the group's base is
+/// taken from and the name the catalogue describes it under cannot drift apart.
+use super::configuration_option_catalog::OPTION_SPOT_FLEET_ON_DEMAND_BASE as OPTION_SPOT_ON_DEMAND_BASE;
 /// See [`OPTION_ENABLE_SPOT`].
 const OPTION_SPOT_ON_DEMAND_ABOVE_BASE: &str = "SpotFleetOnDemandAboveBasePercentage";
 

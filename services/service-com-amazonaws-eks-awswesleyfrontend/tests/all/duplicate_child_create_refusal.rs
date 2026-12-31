@@ -28,7 +28,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::REGION;
 use crate::nodegroup_lifecycle::{create_cluster, create_nodegroup_in, minimal_request};
-use crate::wire::{call, emulator, error_code, Answer};
+use crate::wire::{call, emulator, emulator_with_engine, error_code, hold_nodegroup_activation, not_yet_due, Answer};
 
 async fn create_nodegroup(router: &MultiServiceRouter, cluster: &str, name: &str) -> Answer {
     create_nodegroup_in(router, REGION, cluster, &minimal_request(name)).await
@@ -123,7 +123,7 @@ async fn a_taken_nodegroup_name_is_refused_with_this_operations_sentence() {
 /// group, so what the token makes idempotent is the effect rather than the answer.
 #[tokio::test]
 async fn a_replayed_idempotency_token_is_refused_as_a_duplicate_too() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     create_cluster(&router, "dup-token-cluster").await;
 
     let body = {
@@ -135,6 +135,16 @@ async fn a_replayed_idempotency_token_is_refused_as_a_duplicate_too() {
     assert_eq!(
         created.status, 200,
         "case the first create: expected 200, got {created:?}"
+    );
+    // The node group is HELD where the create left it, so the members the refusals must
+    // not touch — the status that call reported among them — are read rather than raced
+    // against the move the clock owes it.
+    hold_nodegroup_activation(
+        &engine,
+        REGION,
+        "dup-token-cluster",
+        "ng-token",
+        not_yet_due(),
     );
 
     // The rows differ along the token the SECOND call carries: the one that created the

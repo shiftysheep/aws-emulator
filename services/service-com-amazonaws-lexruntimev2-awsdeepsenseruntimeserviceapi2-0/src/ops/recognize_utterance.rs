@@ -512,6 +512,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is read under is the recogniser's own, since bytes of audio are not
         // characters of text.
         let payload = input.input_stream;
+        // The AUDIO LOGGING the addressed alias configures, resolved BEFORE the
+        // stream is read: a spoken turn stores the audio it carried
+        // ([`crate::state::audio_log`]), so the bytes are kept for the write
+        // where — and only where — there is a destination to store them in. A
+        // typed turn, and a turn served through an alias that configures none,
+        // keeps nothing and stores nothing; so does a turn declaring the one
+        // audio encoding this emulator reads no samples out of, which is refused
+        // below before any turn is taken.
+        let audio_logging = match format {
+            InputFormat::Speech(RequestAudio::LinearPcm(layout)) => {
+                crate::state::audio_log::audio_logging(
+                    &*self.engine,
+                    &input.bot_id,
+                    &input.bot_alias_id,
+                )
+                .map(|logging| (logging, layout))
+            }
+            InputFormat::Speech(RequestAudio::Opus) | InputFormat::Text => None,
+        };
+        let logged_audio = audio_logging
+            .as_ref()
+            .map(|_| payload.clone())
+            .unwrap_or_default();
         let text_input = match format {
             InputFormat::Speech(_) => None,
             InputFormat::Text => {
@@ -722,10 +745,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &key,
             &model,
             now,
-            &transcript,
-            &turn,
+            crate::state::conversation_log::LoggedTurn {
+                operation: Self::NAME,
+                transcript: &transcript,
+                request_attributes: request_attributes.as_ref(),
+                turn: &turn,
+            },
         )
         .await;
+
+        // The AUDIO the same configuration asks to be stored: "audio logs are
+        // stored" in the bucket the alias names, and the audio of a turn is what
+        // a SPOKEN turn carried — so a turn whose stream was text stores
+        // nothing, whatever the setting says
+        // ([`crate::state::audio_log`]). The object is named by the id this
+        // caller is answered under, which the front door decided as the request
+        // was entered and reports on this very response, so a client holding the
+        // response finds the audio of that one turn.
+        if let Some((logging, layout)) = audio_logging.as_ref() {
+            match ::service_common::query_error_envelope::served_request_id() {
+                Some(request_id) => {
+                    crate::state::audio_log::log_audio(
+                        ctx,
+                        logging,
+                        &key,
+                        &request_id,
+                        *layout,
+                        logged_audio,
+                    )
+                    .await;
+                }
+                // The object is NAMED by that id, so a turn whose answer names no
+                // request has no name to store its audio under. Unreachable through
+                // this service's front door, which decides the id before any
+                // operation runs (`crate::service`); traced rather than stored under
+                // a second id a client's response does not carry.
+                None => ::tracing::warn!(
+                    session_id = %key.session_id,
+                    "this turn was served under no request id, so its audio was not stored"
+                ),
+            }
+        }
 
         // --- the speech of the answer, where the caller asked for one ---
 

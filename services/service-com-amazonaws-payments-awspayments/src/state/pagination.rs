@@ -57,7 +57,10 @@ pub fn query_scope(parts: &[&str]) -> String {
 ///
 /// Carries no detail because the three operations state it identically, in the one
 /// modelled form their models give it: a `ValidationException` whose `reason` is
-/// [`Self::REASON`] and whose `message` is [`Self::MESSAGE`].
+/// [`Self::REASON`] and whose `message` is [`Self::MESSAGE`]. That exception is
+/// assembled in one place, beside the other refusals more than one handler states
+/// ([`crate::state::refusals::invalid_pagination_token`]), so the three cannot word
+/// one failure three ways.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidPaginationToken;
 

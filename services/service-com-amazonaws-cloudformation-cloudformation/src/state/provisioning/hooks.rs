@@ -1099,13 +1099,15 @@ fn bounded(reported: &str) -> String {
 
 impl crate::state::ComAmazonawsCloudformationCloudformationState {
     /// Every Hook the live stacks of `region` have ACTIVATED, in the order those stacks
-    /// declared them.
+    /// declared them, followed by the Hooks of that Region that NO STACK created
+    /// ([`activations`]).
     ///
     /// A Hook is a record of the account and Region rather than part of the template being
-    /// deployed, and what holds it here is the resource that created it: so this is read off
-    /// the stacks that really hold one, which is why a Hook stops being invoked when the stack
-    /// that activated it is deleted, and why a Hook whose own stack has not completed is not
-    /// invoked yet.
+    /// deployed, and what holds it here is the resource that created it: so the stack-held
+    /// half is read off the stacks that really hold one, which is why a Hook stops being
+    /// invoked when the stack that activated it is deleted, and why a Hook whose own stack has
+    /// not completed is not invoked yet. A Hook created WITHOUT a stack belongs to no stack's
+    /// lifecycle and is invoked from the moment its own resource exists.
     ///
     /// Read by the operations that DEPLOY a template, under the store lock, and passed into
     /// the deployment as part of the stack's provenance ([`StackProvenance::hooks`]): the walk
@@ -1119,12 +1121,20 @@ impl crate::state::ComAmazonawsCloudformationCloudformationState {
                     .iter()
                     .filter_map(|deployed| ActivatedHook::read(&deployed.resource))
             })
+            .chain(
+                self.hook_activations_in(region)
+                    .filter_map(|activation| ActivatedHook::read(&activation.resource)),
+            )
             .collect()
     }
 }
 
 mod guard;
 mod type_registry;
+
+/// The Hooks this account and Region holds that NO STACK created — the ones a resource
+/// operation on a Hook resource type activates.
+pub mod activations;
 
 /// The Hooks a CLOUD CONTROL API request invokes, which is this same mechanism asked about one
 /// resource of such a request rather than one of a stack operation.

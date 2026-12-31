@@ -148,7 +148,9 @@ fn runtime() -> tokio::runtime::Runtime {
 
 /// Spend one polling interval inside the runtime that carries the requests.
 fn waited(runtime: &tokio::runtime::Runtime) {
-    runtime.block_on(async { tokio::time::sleep(POLL).await });
+    crate::sized_thread::driving(runtime, async {
+        tokio::time::sleep(POLL).await;
+    });
 }
 
 /// One VPC and the one subnet the load balancer's nodes and the group's instances both sit in,

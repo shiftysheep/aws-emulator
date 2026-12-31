@@ -256,10 +256,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(RegisterConnectionTypeErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(
-                        crate::state::messages::VALIDATION_ENDPOINT_TAKES_NO_RESPONSE_CONFIGURATION
-                            .to_string(),
-                    ),
+                    message: Some(crate::state::messages::member_not_supported(
+                        VALIDATION_ENDPOINT_RESPONSE_CONFIGURATION_PATH,
+                    )),
                     from_federation_source: None,
                 },
             )
@@ -332,6 +331,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The dotted path of the member a registration may not state on the endpoint that validates a
+/// connection, spelled with the names the model gives those members
+/// (`RegisterConnectionTypeRequest$RestConfiguration`,
+/// `RestConfiguration$ValidationEndpointConfiguration`,
+/// `SourceConfiguration$ResponseConfiguration`): it is what the refusal names, so a caller can
+/// match it against the request it sent ([`crate::state::messages::member_not_supported`]).
+const VALIDATION_ENDPOINT_RESPONSE_CONFIGURATION_PATH: &str =
+    "RestConfiguration.ValidationEndpointConfiguration.ResponseConfiguration";
 
 /// Every JSON path a registration's REST configuration states, each with the MEMBER PATH the
 /// request carried it at — spelled the way the boundary's own walk spells a member of a nested

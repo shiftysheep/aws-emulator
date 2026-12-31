@@ -185,9 +185,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })?;
         if !domain.profiles.contains_key(&input.profile_id) {
-            return Err(not_found(
-                crate::state::calculated_attribute_profile_not_found(&input.profile_id),
-            ));
+            return Err(not_found(crate::state::addressed_profile_not_found(
+                &input.profile_id,
+            )));
         }
 
         // The reading itself, over this profile's own objects. The work one request costs is

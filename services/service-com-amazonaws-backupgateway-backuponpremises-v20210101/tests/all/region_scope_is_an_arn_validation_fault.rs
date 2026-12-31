@@ -615,7 +615,7 @@ async fn the_region_fault_is_not_the_operations_own_refusal() {
 
     // (case, operation, the body naming a record of OWNER, the body naming a record of the
     // region addressed, the refusal that in-region body takes)
-    let rows: [(&str, &str, Value, Value, Expected); 4] = [
+    let rows: [(&str, &str, Value, Value, Expected); 5] = [
         (
             "a metadata sync of a hypervisor whose mappings are configured where it lives, \
              against a hypervisor of the region addressed that has none",
@@ -642,6 +642,14 @@ async fn the_region_fault_is_not_the_operations_own_refusal() {
             "a read of a gateway of another region, against one of the region addressed \
              that was never created",
             "GetGateway",
+            json!({ "GatewayArn": fixture.owner.gateway }),
+            json!({ "GatewayArn": absent_arns(NEIGHBOUR).gateway }),
+            INVALID_REQUEST,
+        ),
+        (
+            "a read of the bandwidth schedule of a gateway of another region, against one of \
+             the region addressed that was never created",
+            "GetBandwidthRateLimitSchedule",
             json!({ "GatewayArn": fixture.owner.gateway }),
             json!({ "GatewayArn": absent_arns(NEIGHBOUR).gateway }),
             MISSING_GATEWAY,

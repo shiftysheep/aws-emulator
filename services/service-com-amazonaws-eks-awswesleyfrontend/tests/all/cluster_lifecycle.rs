@@ -25,7 +25,10 @@ use smithy_server_runtime::MultiServiceRouter;
 // The wire plumbing (one shared engine behind the production router, label
 // encoding, the reduced `Answer`) is shared with every other suite in this
 // crate — see `tests/all/wire.rs`.
-use crate::wire::{call, emulator, encode_label, read_until, Answer, TAG_MUTATION_STATUS};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, hold_cluster_activation,
+    hold_cluster_creating, read_until, Answer, TAG_MUTATION_STATUS,
+};
 
 pub(crate) const REGION: &str = "us-west-2";
 
@@ -975,7 +978,7 @@ async fn delete_removes_the_cluster_and_deletion_protection_refuses() {
     ];
 
     for (index, (case, protection, deletable)) in cases.iter().enumerate() {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let name = format!("deletable-{index}");
         let mut request = minimal_request(&name);
         if let Some(value) = protection {
@@ -1032,9 +1035,10 @@ async fn delete_removes_the_cluster_and_deletion_protection_refuses() {
         // THE ACCEPTED DELETE IS NOT THE REMOVAL: the deletion it started runs over a
         // span, and a delete that arrives inside that span asks for the deletion that
         // is already running, so it is answered with it — the same cluster, under the
-        // ARN it always had, being deleted rather than absent. The removal finishes on
-        // the CLOCK, which a caller reaches by looking again (see
-        // [`describe_until_absent`] below).
+        // ARN it always had, being deleted rather than absent. That span is DRIVEN here
+        // ([`hold_cluster_deletion`]); the removal finishes on the CLOCK, which a caller
+        // reaches by looking again (see [`describe_until_absent`] below).
+        crate::wire::hold_cluster_deletion(&engine, REGION, &name, crate::wire::not_yet_due());
         let again = delete(&router, &name).await;
         assert_eq!(
             again.status, 200,
@@ -1049,8 +1053,10 @@ async fn delete_removes_the_cluster_and_deletion_protection_refuses() {
         );
 
         // ONLY ONCE THE DELETION HAS FINISHED is the cluster absent: the read 404s,
-        // the listing drops it and a delete is a not-found. Waited for by looking
+        // the listing drops it and a delete is a not-found. The clock is driven past the
+        // instant the removal was owed at, and the absence is waited for by looking
         // again ([`describe_until_absent`]).
+        crate::wire::hold_cluster_deletion(&engine, REGION, &name, crate::wire::already_due());
         let described = describe_until_absent(&router, &name).await;
         assert_eq!(
             described.status, 404,
@@ -1075,15 +1081,17 @@ async fn delete_removes_the_cluster_and_deletion_protection_refuses() {
 
 // ---------------------------------------------------------------------------
 // RULE: the status move the clock owes a new cluster is reported by the call that
-// ACCEPTED the create — `CREATING` — and the cluster reports that transient status
-// to every caller reading inside the span, so a MUTATION sent straight after still
-// meets the gates that status carries; `ACTIVE` is reached once the clock owes it,
-// which a caller reaches by LOOKING AGAIN.
+// ACCEPTED the create — `CREATING` — and the cluster reports that transient status to
+// every caller reading inside the span, so a MUTATION that arrives while the clock still
+// owes the move meets the gates that status carries; `ACTIVE` is reached once the clock
+// owes it, which a caller reaches by LOOKING AGAIN. The span itself is DRIVEN here rather
+// than raced: every move this service owes falls due inside the gap before the accepting
+// caller's next request ([`hold_cluster_creating`]).
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_new_cluster_reports_creating_and_becomes_active_once_the_clock_owes_it() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     for case in ["settling-a", "settling-b"] {
         let created = create(&router, &minimal_request(case)).await;
         assert_eq!(
@@ -1096,10 +1104,11 @@ async fn a_new_cluster_reports_creating_and_becomes_active_once_the_clock_owes_i
             "case {case:?}: CreateCluster reports CREATING, got {:?}",
             created.cluster()["status"]
         );
+        hold_cluster_creating(&engine, REGION, case);
 
-        // A caller MUTATING straight after the create still meets the state the
-        // cluster is in: the window the creation runs in is never zero, so work the
-        // cluster cannot take while it is being provisioned is refused.
+        // A caller MUTATING while the clock still owes the move meets the state the
+        // cluster is in: work the cluster cannot take while it is being provisioned is
+        // refused for the whole of that span.
         let refused = call(
             &router,
             REGION,
@@ -1117,6 +1126,12 @@ async fn a_new_cluster_reports_creating_and_becomes_active_once_the_clock_owes_i
         // The settled record is reached by LOOKING AGAIN, never by waiting a span out:
         // no call brings the move forward, so what a read answers is the record as it
         // stands at the instant that read arrives ([`describe_when_active`]).
+        hold_cluster_activation(
+            &engine,
+            REGION,
+            case,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(1),
+        );
         let described = describe_when_active(&router, case).await;
         assert_eq!(
             described.cluster()["status"],
@@ -1226,7 +1241,7 @@ async fn the_vpc_config_cardinality_rules_are_enforced() {
 
 #[tokio::test]
 async fn the_cluster_quota_is_reported_as_resource_limit_exceeded() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     for index in 0..MAX_CLUSTERS {
         let name = format!("quota-{index:04}");
         let answer = create(&router, &minimal_request(&name)).await;
@@ -1256,12 +1271,16 @@ async fn the_cluster_quota_is_reported_as_resource_limit_exceeded() {
     // until it leaves.
     let removed = delete(&router, "quota-0000").await;
     assert_eq!(removed.status, 200, "freeing a slot: got {removed:?}");
+    // The deletion is HELD where the delete left it, so the slot a cluster being
+    // deleted still holds is read rather than raced.
+    crate::wire::hold_cluster_deletion(&engine, REGION, "quota-0000", crate::wire::not_yet_due());
     let still_full = create(&router, &minimal_request("during-the-deletion")).await;
     assert_eq!(
         still_full.status, 400,
         "case \"a cluster being deleted still holds its slot\": expected 400, got \
          {still_full:?}"
     );
+    crate::wire::hold_cluster_deletion(&engine, REGION, "quota-0000", crate::wire::already_due());
     describe_until_absent(&router, "quota-0000").await;
     let accepted = create(&router, &minimal_request("after-a-delete")).await;
     assert_eq!(

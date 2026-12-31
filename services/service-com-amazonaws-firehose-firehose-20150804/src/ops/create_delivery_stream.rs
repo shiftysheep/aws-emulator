@@ -557,7 +557,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: crate::state::StreamStatus::Creating,
             pending: Some((
                 crate::state::PendingTransition::Activate,
-                now + crate::state::TRANSITION_DELAY,
+                now + crate::state::CREATION_SETTLE_DELAY,
             )),
             stream_type,
             version_id: 1,

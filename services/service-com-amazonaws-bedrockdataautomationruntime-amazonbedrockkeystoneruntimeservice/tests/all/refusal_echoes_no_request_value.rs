@@ -12,7 +12,7 @@
 //! same text whatever request earned it. The rows below drive one refusal class each —
 //! the resource-not-found answer of all four ARN-resolving operations, the tag-key
 //! pattern refusal, the boundary walk's length and pattern refusals, an unresolved
-//! project reference, and the tag quota — each with a distinctive, recognisable value in
+//! project reference, and the tag ceiling — each with a distinctive, recognisable value in
 //! the request, and assert that value is absent from the answer.
 
 use std::sync::Arc;
@@ -41,17 +41,17 @@ const PROFILE_ARN: &str =
 const PROJECT_ARN: &str =
     "arn:aws:bedrock:us-west-2:000000000000:data-automation-project/statements";
 
-/// The most tags one resource can carry: the modelled `TagList` bound
-/// (`@length(min: 0, max: 200)`, `smithy_query` shape `TagList`). Spelled out here rather
-/// than read from the crate, so the rows below pin the bound as well as the wording.
-const MAX_TAGS: usize = 200;
+/// The most user tags one resource's resultant tag set may hold: the AWS tagging front
+/// end's ceiling, which the service's model cannot state. Spelled out here rather than
+/// read from the crate, so the rows below pin the ceiling as well as the wording.
+const MAX_USER_TAGS: usize = 50;
 
-/// The message the tag quota refusal must read as: AWS's own fixed text for that error
-/// class, which names no resource, no count and no limit. Spelled out here rather than
-/// read from the crate, so a wrong constant in the implementation cannot make this pass.
-fn expected_tag_quota_message() -> String {
-    "The number of the provided tags is beyond the limit, or the number of total tags you \
-     are trying to attach to the specified resource exceeds the limit."
+/// The message the tag-ceiling refusal must read as: the tagging front end's own fixed
+/// text, which names no resource and no requested count — only the ceiling. Spelled out
+/// here rather than read from the crate, so a wrong constant in the implementation cannot
+/// make this pass.
+fn expected_tag_ceiling_message() -> String {
+    "Error processing tags: The resultant tag set must not have more than 50 user tags."
         .to_string()
 }
 
@@ -191,12 +191,23 @@ type RefusalCase = (String, &'static str, Value, (u16, &'static str), Vec<String
 async fn no_refusal_echoes_a_value_the_caller_sent() {
     let router = service();
 
-    // Two resources, each already at the modelled `TagList` bound, reached under two
-    // DIFFERENT ARNs: whatever resource the quota refusal is about, and however many
-    // keys would take it past the bound, the refusal has to read the same.
-    let first = submit_with_tags(&router, "the first full resource", "s3://out/a/", MAX_TAGS).await;
-    let second =
-        submit_with_tags(&router, "the second full resource", "s3://out/b/", MAX_TAGS).await;
+    // Two resources, each already at the tagging front end's ceiling on a resultant tag
+    // set, reached under two DIFFERENT ARNs: whatever resource the refusal is about, and
+    // however many keys would take it past the ceiling, the refusal has to read the same.
+    let first = submit_with_tags(
+        &router,
+        "the first full resource",
+        "s3://out/a/",
+        MAX_USER_TAGS,
+    )
+    .await;
+    let second = submit_with_tags(
+        &router,
+        "the second full resource",
+        "s3://out/b/",
+        MAX_USER_TAGS,
+    )
+    .await;
     assert_ne!(
         first, second,
         "the two submissions must be two resources: got {first:?} twice"
@@ -214,21 +225,21 @@ async fn no_refusal_echoes_a_value_the_caller_sent() {
 
     let mut cases: Vec<RefusalCase> = Vec::new();
 
-    // The tag quota, from two different resources and two different overflowing edits:
+    // The tag ceiling, from two different resources and two different overflowing edits:
     // the value the caller sent that the refusal could echo is the `resourceARN` and the
     // keys, so both vary between the rows.
     for (label, arn, extra) in [
-        ("one key past the bound", &first, 1usize),
-        ("several keys past the bound", &second, 3usize),
+        ("one key past the ceiling", &first, 1usize),
+        ("several keys past the ceiling", &second, 3usize),
     ] {
         let tags: Vec<Value> = (0..extra)
             .map(|i| json!({"key": format!("overflow-key-{i}"), "value": "x"}))
             .collect();
         cases.push((
-            format!("the tag quota, {label}"),
+            format!("the tag ceiling, {label}"),
             "TagResource",
             json!({"resourceARN": arn, "tags": tags}),
-            (402, "ServiceQuotaExceededException"),
+            (400, "ValidationException"),
             vec![
                 arn.clone(),
                 "overflow-key-0".to_string(),
@@ -308,12 +319,14 @@ async fn no_refusal_echoes_a_value_the_caller_sent() {
     ));
 
     // A reference to a resource another service owns, which no store holds: the refusal
-    // names the reference's kind, not the ARN the caller sent.
+    // names the reference's kind, not the ARN the caller sent — and it is the
+    // access-denied answer, which covers an absent project and one the caller may not use
+    // alike.
     cases.push((
         "a submission naming a project no store holds".to_string(),
         "InvokeDataAutomationAsync",
         submission("s3://out/refs/", &unknown_project, json!([])),
-        (400, "ValidationException"),
+        (400, "AccessDeniedException"),
         vec![
             unknown_project.clone(),
             "absent-project-ffffffff".to_string(),
@@ -344,23 +357,23 @@ async fn no_refusal_echoes_a_value_the_caller_sent() {
         }
     }
 
-    // The quota refusal reads as this service's own fixed text, character for character,
-    // for both resources: one rule, one message, no request value in it.
+    // The ceiling refusal reads as the tagging front end's fixed text, character for
+    // character, for both resources: one rule, one message, no request value in it.
     for (case, operation, body, _, _) in cases.iter().take(2) {
         let answer = call(&router, operation, body.clone()).await;
         assert_eq!(
             answer.message(),
-            expected_tag_quota_message(),
-            "case {case:?}: expected the fixed quota wording, got {:?}",
+            expected_tag_ceiling_message(),
+            "case {case:?}: expected the fixed ceiling wording, got {:?}",
             answer.message()
         );
     }
 
-    // And a refused edit changed nothing: both resources still carry exactly the bound.
+    // And a refused edit changed nothing: both resources still carry exactly the ceiling.
     for (case, arn) in [("the first full resource", &first), ("the second", &second)] {
         assert_eq!(
             tag_count(&router, case, arn).await,
-            MAX_TAGS,
+            MAX_USER_TAGS,
             "case {case:?}: a refused TagResource must leave the stored tags untouched"
         );
     }

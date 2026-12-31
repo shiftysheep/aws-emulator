@@ -916,11 +916,13 @@ async fn the_per_job_fan_out_is_bounded_and_an_unschedulable_job_is_refused() {
     }
 }
 
-/// RULE: a job created from `documentSource` is accepted, and its executions carry NO
-/// document — the S3 object that member names is outside this emulator, so nothing is
-/// reported for it rather than an invented document.
+/// RULE: a job created from `documentSource` is accepted, and its executions carry the
+/// document of the object that link names — so with no object store mounted to read it
+/// from, as in this suite's emulator, they carry none rather than an invented document.
+/// (The fetch itself is pinned in `job_document_source_presigned_urls.rs`, where Amazon S3
+/// is mounted beside AWS IoT.)
 #[tokio::test]
-async fn a_job_created_from_a_document_source_carries_no_document() {
+async fn a_job_created_from_an_unreadable_document_source_carries_no_document() {
     let emulator = Emulator::new();
     emulator.create_thing("laser-source").await;
 

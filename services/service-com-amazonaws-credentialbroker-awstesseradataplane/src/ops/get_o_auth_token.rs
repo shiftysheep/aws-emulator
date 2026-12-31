@@ -127,7 +127,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{SessionState, TokenCacheKey};
+use crate::state::{HeldToken, SessionState, TokenCacheKey};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -362,11 +362,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &what_it_was_obtained_for.resources,
         );
         if !forced && what_it_was_obtained_for.session_uri.is_none() {
-            if let Some(cached) = store.cached_token(
-                &cache_key,
-                now,
-                Some(&what_it_was_obtained_for.subject),
-            ) {
+            if let Some(cached) =
+                store.cached_token(&cache_key, now, &what_it_was_obtained_for.subject)
+            {
                 return Ok(GetOAuthTokenOutput {
                     access_token: Some(cached.access_token.clone()),
                     expires_at: Some(::aws_smithy_types::DateTime::from(cached.expires_at)),
@@ -379,9 +377,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // obtained and then held until it expires — through the store's one
         // mint-expiry-and-hold sequence, so the token a consent session vends here is the same
         // one its own binding would have minted. A token obtained against a consent session is
-        // held ON that session as well, so the next call naming it is answered with the token
-        // that session's own consent produced.
-        let Some(held_under) = store.obtain_token(
+        // held ON that session, so the next call naming it is answered with the token that
+        // session's own consent produced and no other request can be.
+        let Some(held) = store.obtain_token(
             &provider,
             &crate::state::TokenGrant {
                 grant_type: &input.grant_type,
@@ -398,38 +396,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        let output = if let Some(session_uri) = what_it_was_obtained_for.session_uri.as_deref() {
-            // Reported FROM the session, not from the local value.
-            let Some((token, expires_at)) = store
-                .session(session_uri)
-                .and_then(|session| session.valid_token_at(now))
-            else {
-                return Err(internal_server_error(
-                    "the obtained token was not held on the consent session",
-                ));
-            };
-            GetOAuthTokenOutput {
-                access_token: Some(token.to_string()),
-                expires_at: Some(::aws_smithy_types::DateTime::from(expires_at)),
-                session_status: status,
+        // Reported FROM where the token is HELD, not from a local value: what the caller is
+        // told is what this service holds, so the next call for it answers the same token, and
+        // the read cannot miss the write.
+        let output = match held {
+            HeldToken::OnSession(session_uri) => {
+                let Some((token, expires_at)) = store
+                    .session(&session_uri)
+                    .and_then(|session| session.valid_token_at(now))
+                else {
+                    return Err(internal_server_error(
+                        "the obtained token was not held on the consent session",
+                    ));
+                };
+                GetOAuthTokenOutput {
+                    access_token: Some(token.to_string()),
+                    expires_at: Some(::aws_smithy_types::DateTime::from(expires_at)),
+                    session_status: status,
+                }
             }
-        } else {
-            // Reported FROM the cache, not from the local value: what the caller is told is
-            // what this service holds, so the next call returns the same token. Read back
-            // under the key the token was HELD under, so the read cannot miss the write.
-            let Some(held) = store.cached_token(
-                &held_under,
-                now,
-                Some(&what_it_was_obtained_for.subject),
-            ) else {
-                return Err(internal_server_error(
-                    "the obtained token was not held in the token cache",
-                ));
-            };
-            GetOAuthTokenOutput {
-                access_token: Some(held.access_token.clone()),
-                expires_at: Some(::aws_smithy_types::DateTime::from(held.expires_at)),
-                session_status: status,
+            HeldToken::InCache(held_under) => {
+                let Some(held) =
+                    store.cached_token(&held_under, now, &what_it_was_obtained_for.subject)
+                else {
+                    return Err(internal_server_error(
+                        "the obtained token was not held in the token cache",
+                    ));
+                };
+                GetOAuthTokenOutput {
+                    access_token: Some(held.access_token.clone()),
+                    expires_at: Some(::aws_smithy_types::DateTime::from(held.expires_at)),
+                    session_status: status,
+                }
             }
         };
         drop(store);

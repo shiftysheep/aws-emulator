@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDomainVerifications
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDomainVerifications`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Lists the domain verifications the account holds, in one stable order, one bounded page at
+//! a time.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDomainVerifications::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +145,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDomainVerifications` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDomainVerificationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDomainVerifications"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListDomainVerificationsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the vpc-lattice state store is unavailable".to_string(),
+                        retry_after_seconds: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let Ok(after) = crate::state::decode_cursor(input.next_token.as_deref()) else {
+            // A token no listing of this service ever minted. `nextToken` is an OPAQUE
+            // cursor — the model constrains only its length, which the boundary enforces —
+            // so there is no constraint to report a value against and this message is the
+            // refusal itself, not a constraint clause.
+            return Err(ListDomainVerificationsErrorModeled::ValidationException(
+                ValidationException {
+                    message: "nextToken is not a token this service issued".to_string(),
+                    reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: "nextToken".to_string(),
+                        message: "the token does not name a page of this result set"
+                            .to_string(),
+                    }]),
+                },
+            )
+            .into());
+        };
+        // `maxResults` caps one page. Absent, the page carries at most the maximum the model
+        // allows that member (1..100), so one GET can never be made to serialise the whole
+        // store; `nextToken` pages the rest. A page of no items at all would hand back a
+        // cursor that never advances, so the size is at least one however the member arrives.
+        let page_size = input
+            .max_results
+            .and_then(|max| usize::try_from(max).ok())
+            .unwrap_or(crate::state::MAX_PAGE_SIZE)
+            .clamp(1, crate::state::MAX_PAGE_SIZE);
+
+        let store = state.lock();
+        let ordered = store.domain_verifications_in_order();
+
+        let mut items: Vec<DomainVerificationSummary> = Vec::new();
+        let mut page_ends_at = after;
+        let mut more_follow = false;
+        for verification in ordered
+            .iter()
+            .filter(|verification| verification.sequence > after)
+        {
+            if items.len() == page_size {
+                // One verification beyond the page proves a next page exists; the cursor
+                // names where this page ended, so resuming never repeats or skips one.
+                more_follow = true;
+                break;
+            }
+            page_ends_at = verification.sequence;
+            items.push(DomainVerificationSummary {
+                id: verification.id.clone(),
+                arn: verification.arn.clone(),
+                domain_name: verification.domain_name.clone(),
+                status: verification.status().to_string(),
+                txt_method_config: Some(verification.txt_method_config()),
+                created_at: crate::state::timestamp(verification.created_at),
+                last_verified_time: verification.verified_at.map(crate::state::timestamp),
+                tags: Some(verification.tags.clone()),
+            });
+        }
+
+        Ok(ListDomainVerificationsOutput {
+            items,
+            next_token: more_follow.then(|| crate::state::encode_cursor(page_ends_at)),
+        })
     }
 }

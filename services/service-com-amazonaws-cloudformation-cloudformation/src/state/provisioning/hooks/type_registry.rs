@@ -125,11 +125,13 @@ pub fn activated_hook_extension(
 
 impl crate::state::ComAmazonawsCloudformationCloudformationState {
     /// Every Hook the live stacks of `region` hold, as the registry records them, in the order
-    /// those stacks declared them.
+    /// those stacks declared them — followed by the registry records of the Hooks of that
+    /// Region that NO STACK created ([`super::activations`]).
     ///
     /// Read off the stacks that really hold one, for the same reason the invocations of those
     /// Hooks are ([`Self::activated_hooks`]): the Hook is in the registry because a stack
-    /// activated it, so it leaves the registry with that stack.
+    /// activated it, so it leaves the registry with that stack. A Hook created without a stack
+    /// is in the registry because its own resource exists, and leaves the registry with it.
     pub fn activated_hook_extensions(&self, region: &str) -> Vec<StoredExtension> {
         self.live_stacks(region)
             .flat_map(|stack| {
@@ -137,6 +139,9 @@ impl crate::state::ComAmazonawsCloudformationCloudformationState {
                     activated_hook_extension(region, &deployed.resource, deployed.status_timestamp)
                 })
             })
+            .chain(self.hook_activations_in(region).filter_map(|activation| {
+                activated_hook_extension(region, &activation.resource, activation.activated_at)
+            }))
             .collect()
     }
 

@@ -368,12 +368,8 @@ async fn forwarded<Eng: Send + Sync + 'static>(
     }
     // A header an interceptor SET on the transformed request is part of the request from
     // there on, so the target observes it — that is what an interceptor minting a credential
-    // for the target hands over.
-    for (name, value) in &intercepted.interceptor_headers {
-        if let Some(value) = value.as_str() {
-            builder = builder.header(name, value);
-        }
-    }
+    // for the target hands over ([`interceptors::set_interceptor_headers`]).
+    builder = interceptors::set_interceptor_headers(builder, &intercepted.interceptor_headers);
     let Ok(body) = interceptors::decoded_body(&intercepted.body) else {
         return Err(Box::new(super::invalid_interceptor_response(
             "the interceptor's transformed request states a body this contract does not carry",

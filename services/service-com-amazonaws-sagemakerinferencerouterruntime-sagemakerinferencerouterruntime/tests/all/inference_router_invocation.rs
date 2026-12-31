@@ -962,9 +962,20 @@ async fn an_async_submission_is_recorded_under_the_id_it_reports() {
             "case {case:?}: expected the output location {expected}, got {:?}",
             answered.header("x-amzn-sagemaker-outputlocation")
         );
+        // The failure object is placed by the same composition: the target's failure path,
+        // the request's own path extension and its object name with the failure suffix after
+        // it — both members name BOTH sides of one submission's placement.
+        let failure_prefix = match extension {
+            Some(extension) => format!("s3://bucket/failed/{extension}"),
+            None => "s3://bucket/failed".to_string(),
+        };
+        let expected_failure = match filename {
+            Some(filename) => format!("{failure_prefix}/{filename}.error"),
+            None => format!("{failure_prefix}/{inference_id}-error.out"),
+        };
         assert_eq!(
             answered.header("x-amzn-sagemaker-failurelocation"),
-            format!("s3://bucket/failed/{inference_id}-error.out"),
+            expected_failure,
             "case {case:?}: expected the failure object under the target's failure path, got \
              {:?}",
             answered.header("x-amzn-sagemaker-failurelocation")

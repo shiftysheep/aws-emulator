@@ -441,10 +441,7 @@ pub fn require_known_policy_table_entry_target_route_table<E>(
             target_route_table_id,
         ));
     }
-    if !store
-        .transit_gateway_route_tables
-        .contains_key(target_route_table_id)
-    {
+    if !store.holds_transit_gateway_route_table_in_service(target_route_table_id) {
         return Err(super::id_not_found(
             INVALID_TRANSIT_GATEWAY_ROUTE_TABLE_ID_NOT_FOUND,
             TRANSIT_GATEWAY_ROUTE_TABLE_ID_KIND,

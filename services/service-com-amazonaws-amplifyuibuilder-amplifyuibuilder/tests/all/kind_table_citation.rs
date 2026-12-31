@@ -42,7 +42,7 @@ const TRIPLE_SCOPED_PREFIX: &str = "/app/{appId}/environment/{environmentName}/"
 const OTHER_APP_ID: &str = "d9999zzzz";
 const OTHER_ENVIRONMENT: &str = "production";
 
-/// An id nothing ever created, in the version 4 UUID form this service mints ids in.
+/// An id nothing ever created, in the `Uuid` form the model names for the `{id}` label.
 const UNKNOWN_ID: &str = "11111111-1111-4111-8111-111111111111";
 
 /// Every collection the contract binds a triple-addressed READ under, in the order the

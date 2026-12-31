@@ -174,15 +174,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "You must delete the VPN connection before you can delete the customer gateway"
         // (`DeleteCustomerGateway`): a connection on its way out or already gone no longer uses
-        // the gateway, so only a connection still in service blocks the delete, and the
-        // refusal names the connection to delete first.
-        if let Some(vpn_connection_id) =
-            store.vpn_connection_using_customer_gateway(&input.customer_gateway_id)
+        // the gateway, so only a connection still in service blocks the delete. EC2 states a
+        // resource another resource still uses in ONE sentence for every resource of this kind
+        // — `The <resourceType> '<id>' has dependencies and cannot be deleted.`, the sentence
+        // the VPC, the subnet, the route table, the network ACL and the DHCP options set are
+        // all refused in — so the gateway is refused in that sentence rather than in one that
+        // names the dependent connection.
+        if store
+            .vpn_connection_using_customer_gateway(&input.customer_gateway_id)
+            .is_some()
         {
-            let vpn_connection_id = vpn_connection_id.to_string();
             return Err(state::dependency_violation(format!(
-                "The customerGateway '{customer_gateway_id}' is used by the VPN connection \
-                 '{vpn_connection_id}', which must be deleted first",
+                "The customerGateway '{customer_gateway_id}' has dependencies and cannot be \
+                 deleted.",
                 customer_gateway_id = input.customer_gateway_id,
             )));
         }

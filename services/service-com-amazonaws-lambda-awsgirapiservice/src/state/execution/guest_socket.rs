@@ -71,6 +71,7 @@ use ::emulator_server::ListenerConn;
 use ::serde_json::{json, Value};
 use ::service_common::authoritative_dns::{AuthoritativeDnsPlane, Querier};
 use ::service_common::dialable_data_planes::{DialablePlanes, Dialed};
+use ::service_common::guest_machine_listeners::MachineReach;
 use ::service_common::vpc_private_dns::{QueryAdmission, PROTOCOL_TCP};
 use ::tokio::io::{AsyncReadExt, AsyncWriteExt};
 use ::tokio::runtime::Handle;
@@ -797,59 +798,84 @@ impl Sockets {
                 })?;
                 (authority, wire, None, false)
             }
-            None => match dns_connection(reach, &host, port, runtime)
-                // ... and a server of the program's OWN MACHINE, for a run that is inside one:
-                // a connection to an address of that machine never leaves it, so what answers
-                // is whatever of the machine is listening on the port
-                // ([`machine_listener_connection`]).
-                .or_else(|| machine_listener_connection(reach, &host, port, runtime).map(Ok))
-            {
-                Some(answered) => {
-                    let (authority, wire, answering) = answered?;
-                    (authority, wire, Some(answering), false)
+            None => {
+                // What the service that owns the MACHINES of the account's network says about
+                // this address, asked ONCE for this connect and used by both the branch that
+                // carries the connection and the branch that reports why it could not be made:
+                // one connection decided twice would be decided against two readings of a store
+                // that moves between them. It is asked only where nothing nearer answered, so an
+                // address this emulator serves a plane or a resolver at costs nothing.
+                let mut machine = None;
+                let served = dns_connection(reach, &host, port, runtime).or_else(|| {
+                    let asked = reach.listening.map(|listeners| listeners.reach(&host, port));
+                    machine = asked;
+                    // ... and a server of a MACHINE of that network, for a run that is inside
+                    // one: a connection to an address of the program's own machine never leaves
+                    // it, and one to another machine is carried where that network admits it, so
+                    // what answers is whatever is listening at that address
+                    // ([`machine_listener_connection`]).
+                    (asked == Some(MachineReach::Listening))
+                        .then(|| machine_listener_connection(reach, &host, port, runtime))
+                        .flatten()
+                        .map(Ok)
+                });
+                match served {
+                    Some(answered) => {
+                        let (authority, wire, answering) = answered?;
+                        (authority, wire, Some(answering), false)
+                    }
+                    // The API ENDPOINT of this emulator is the last address a connection can be
+                    // opened to: a service's own endpoint host, or the address one resolves to,
+                    // on a port a service endpoint answers on
+                    // ([`super::guest_service_endpoint::addresses_the_api`]) — which is what a
+                    // client library the deployment package SHIPS dials, having resolved the
+                    // endpoint itself. The connection is a pipe whose other end that module
+                    // serves into this emulator's router, opened by the same register that opens
+                    // one to any plane this emulator holds.
+                    //
+                    // A host whose OWNING service publishes nothing under it is not one of them:
+                    // that service holds the authority for the name and states that it does not
+                    // exist ([`super::guest_resolver::published_nowhere`], the same reading the
+                    // resolver of this environment makes), so a client dialling it by name
+                    // reaches no more than one that resolved it first.
+                    None => match reach
+                        .api
+                        .filter(|_| super::guest_service_endpoint::addresses_the_api(&host, port))
+                        .filter(|_| {
+                            !super::guest_resolver::published_nowhere(reach.served, &host)
+                        }) {
+                        Some(api) => {
+                            let plane = api.as_plane();
+                            let wire = runtime.block_on(async {
+                                match ::tokio::time::timeout(waiting, plane.dial(from)).await {
+                                    Ok(Ok(wire)) => Ok(wire),
+                                    Ok(Err(error)) => Err(Failure::of_io(&error)),
+                                    Err(_elapsed) => Err(Failure::timed_out()),
+                                }
+                            })?;
+                            (format!("{host}:{port}"), wire, None, true)
+                        }
+                        None => {
+                            // Nothing of this emulator answers there. The verdict the service
+                            // that owns the machines already gave decides first — it knows both
+                            // what the network between two of them does with a packet and what
+                            // the machine at the far end has open, so a port the packets reach
+                            // that nothing listens on is REFUSED and packets something between
+                            // the two dropped get no reply at all
+                            // ([`machine_network_answer`]). For an address it decides nothing
+                            // about, a packet the machine's own network CARRIES — one a route of
+                            // its subnet matches — is simply dropped where nothing answers it,
+                            // and a dropped packet gets no reply at all, so what ends the
+                            // attempt is the CLIENT's own wait ([`dropped_with_no_reply`]). Only
+                            // an address nothing carries a packet toward is answered by the
+                            // stack itself.
+                            return Err(machine_network_answer(machine)
+                                .or_else(|| dropped_with_no_reply(reach, &host))
+                                .unwrap_or_else(|| nothing_answers(reach, &host)));
+                        }
+                    },
                 }
-                // The API ENDPOINT of this emulator is the last address a connection can be
-                // opened to: a service's own endpoint host, or the address one resolves to, on
-                // a port a service endpoint answers on
-                // ([`super::guest_service_endpoint::addresses_the_api`]) — which is what a
-                // client library the deployment package SHIPS dials, having resolved the
-                // endpoint itself. The connection is a pipe whose other end that module serves
-                // into this emulator's router, opened by the same register that opens one to
-                // any plane this emulator holds.
-                //
-                // A host whose OWNING service publishes nothing under it is not one of them:
-                // that service holds the authority for the name and states that it does not
-                // exist ([`super::guest_resolver::published_nowhere`], the same reading the
-                // resolver of this environment makes), so a client dialling it by name reaches
-                // no more than one that resolved it first.
-                None => match reach
-                    .api
-                    .filter(|_| super::guest_service_endpoint::addresses_the_api(&host, port))
-                    .filter(|_| !super::guest_resolver::published_nowhere(reach.served, &host))
-                {
-                    Some(api) => {
-                        let plane = api.as_plane();
-                        let wire = runtime.block_on(async {
-                            match ::tokio::time::timeout(waiting, plane.dial(from)).await {
-                                Ok(Ok(wire)) => Ok(wire),
-                                Ok(Err(error)) => Err(Failure::of_io(&error)),
-                                Err(_elapsed) => Err(Failure::timed_out()),
-                            }
-                        })?;
-                        (format!("{host}:{port}"), wire, None, true)
-                    }
-                    None => {
-                        // Nothing of this emulator answers there. A packet the machine's own
-                        // network CARRIES — one a route of its subnet matches — is simply
-                        // dropped where nothing answers it, and a dropped packet gets no reply
-                        // at all, so what ends the attempt is the CLIENT's own wait
-                        // ([`dropped_with_no_reply`]). Only an address nothing carries a packet
-                        // toward is answered by the stack itself.
-                        return Err(dropped_with_no_reply(reach, &host)
-                            .unwrap_or_else(|| nothing_answers(reach, &host)));
-                    }
-                },
-            },
+            }
         };
         let mut held = self.locked();
         held.handed += 1;
@@ -1353,20 +1379,22 @@ fn dns_connection(
     }
 }
 
-/// The connection a program opens to a port OF ITS OWN MACHINE runs on: the client end of a pipe
-/// whose other end the server that machine is listening with answers on
+/// The connection a program opens to a port a MACHINE of this emulator is listening on runs on:
+/// the client end of a pipe whose other end that machine's server answers on
 /// ([`::service_common::guest_machine_listeners::carry_connection`]).
 ///
-/// `None` when this run is inside no machine of this emulator, when the address is not one of
-/// that machine's own, or when nothing of it is listening on the port — each of which leaves the
-/// connection to be answered the way a host answers one with nothing there, which for a port of
-/// the machine itself is a refusal.
+/// Called only where that service has ALREADY said a server is listening at the address
+/// ([`::service_common::guest_machine_listeners::MachineReach::Listening`], asked once per
+/// connect by the caller), so the verdict is not asked again here — asking twice would decide one
+/// connection against two readings of a store that moves between them. `None` when this run is
+/// inside no machine of this emulator at all.
 ///
-/// A connection to one's own machine is decided by that machine alone: the packets never leave
-/// it, so no route, no security group and nothing of the network between machines is asked. The
-/// server's end is answered on a task of its own, stopped when the connection is dropped — which
-/// closing it and the run's own release both do ([`Sockets::release`], [`Connection::drop`]) —
-/// so nothing of it outlives the run.
+/// A connection to one's OWN machine is decided by that machine alone: the packets never leave
+/// it, so no route, no security group and nothing of the network between machines is asked. One
+/// to another machine of the account's own network meets that network first, and the service
+/// that owns both machines decides the whole of it. The server's end is answered on a task of its
+/// own, stopped when the connection is dropped — which closing it and the run's own release both
+/// do ([`Sockets::release`], [`Connection::drop`]) — so nothing of it outlives the run.
 fn machine_listener_connection(
     reach: Reachable<'_>,
     host: &str,
@@ -1374,9 +1402,6 @@ fn machine_listener_connection(
     runtime: &Handle,
 ) -> Option<ServedConnection> {
     let listeners = reach.listening?;
-    if !listeners.listening(host, port) {
-        return None;
-    }
     let (client_end, server_end) = ::tokio::io::duplex(
         ::service_common::guest_machine_listeners::CONNECTION_BUFFER_BYTES,
     );
@@ -1441,6 +1466,27 @@ fn nothing_answers(reach: Reachable<'_>, host: &str) -> Failure {
         return Failure::refused();
     }
     Failure::no_route()
+}
+
+/// What the service that owns the MACHINES of the account's own network said about this
+/// connection ([`::service_common::guest_machine_listeners::MachineListeners::reach`], asked once
+/// per connect) — and `None` for an address it decides nothing about, which leaves the attempt to
+/// the readings after it ([`dropped_with_no_reply`], [`nothing_answers`]).
+///
+/// It knows both halves of such a connection and they are different diagnoses: packets the
+/// network carried to a machine that has nothing listening on the port are REFUSED by that
+/// machine, which is what a host says for a closed port, and packets something between the two
+/// DROPPED get no reply at all, so only the program's own wait ends the attempt. A program that
+/// read one for the other would conclude the opposite about the network it is probing.
+///
+/// A port it reported as listening is not answered here: such a connection is carried to that
+/// machine's server instead ([`machine_listener_connection`]).
+fn machine_network_answer(said: Option<MachineReach>) -> Option<Failure> {
+    match said? {
+        MachineReach::Refused => Some(Failure::refused()),
+        MachineReach::Dropped => Some(Failure::timed_out()),
+        MachineReach::Listening | MachineReach::Elsewhere => None,
+    }
 }
 
 /// What a connection whose packets the machine's own network CARRIES, and which nothing

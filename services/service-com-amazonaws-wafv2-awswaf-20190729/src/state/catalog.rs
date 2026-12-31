@@ -121,6 +121,26 @@ pub struct ManagedRuleGroupDescriptor {
     /// inspected, so their namespace is WAF's (`awswaf:managed:token:…`) and not this
     /// group's. A group that publishes none carries an empty list.
     pub token_labels: &'static [&'static str],
+    /// The labels this group's vendor publishes for the GROUP rather than for one of its
+    /// rules, each stated relative to the group's own namespace
+    /// ([`Self::managed_label_namespace`]).
+    ///
+    /// A group whose detections run ahead of its rules publishes the labels those
+    /// detections add on the group — the suspicion levels an anti-DDoS evaluation marks a
+    /// request with, the risk a fraud-control evaluation scores it at — because no single
+    /// rule of the group adds them: the rules that act on them are a different surface
+    /// ([`Self::matched_published_labels`]). Reference data the VENDOR publishes, cited
+    /// here from the published text exactly as a rule's own label is
+    /// ([`PublishedManagedRule::published_label`]), so a group whose label texts this
+    /// catalogue cannot cite carries an empty list rather than a text nobody published.
+    pub published_labels: &'static [&'static str],
+    /// Those labels of [`Self::published_labels`] the group's own rules MATCH AGAINST,
+    /// which is what a group reports in its `ConsumedLabels` beside the labels its rules
+    /// cite one for ([`PublishedManagedRule::matched_label`]).
+    ///
+    /// Always a subset of the list above: a group consumes a label its own detection
+    /// published, so what it matches on is also what it adds.
+    pub matched_published_labels: &'static [&'static str],
     /// Whether this group's vendor publishes, for EVERY rule the group runs, a label
     /// whose text is that rule's own [`PublishedManagedRule::name`] — beside the labels
     /// the group's detections add ([`PublishedManagedRule::published_label`]).
@@ -192,6 +212,21 @@ impl ManagedRuleGroupDescriptor {
         }
     }
 
+    /// This entry with `published` as the labels its vendor publishes for the GROUP and
+    /// `matched` as those of them its own rules act on ([`Self::published_labels`],
+    /// [`Self::matched_published_labels`]).
+    pub(super) const fn publishing_labels(
+        self,
+        published: &'static [&'static str],
+        matched: &'static [&'static str],
+    ) -> Self {
+        Self {
+            published_labels: published,
+            matched_published_labels: matched,
+            ..self
+        }
+    }
+
     /// This published group as the managed PRODUCT a describe reports it.
     ///
     /// A managed product IS a published managed rule group —
@@ -246,6 +281,22 @@ impl ManagedRuleGroupDescriptor {
             AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT,
             AWS_MANAGED_RULE_NOTIFICATION_TOPIC,
         )
+    }
+
+    /// The topic a describe of this group reports, or `None` for a group that has no
+    /// version changes to announce.
+    ///
+    /// `DescribeManagedRuleGroupResponse$SnsTopicArn` is the topic "you can subscribe to
+    /// … to receive notifications when the managed rule group is modified, such as for
+    /// new versions and for version expiration" — notifications ABOUT the group's
+    /// versions — so a group its vendor does not offer in named versions
+    /// ([`Self::is_versioning_supported`], the property
+    /// `ManagedRuleGroupSummary$VersioningSupported` reports) names no topic at all and
+    /// the member is left off, while every group that is offered in named versions names
+    /// the one topic its publisher announces those changes on ([`Self::sns_topic_arn`]).
+    pub fn version_notification_topic_arn(&self) -> Option<String> {
+        self.is_versioning_supported
+            .then(|| self.sns_topic_arn())
     }
 
     /// The version of this group `requested` names, or the vendor's default when a
@@ -333,7 +384,8 @@ impl ManagedRuleGroupDescriptor {
                 self.rules
                     .iter()
                     .filter_map(|rule| rule.label())
-                    .chain(self.rule_named_labels()),
+                    .chain(self.rule_named_labels())
+                    .chain(self.published_labels.iter().copied()),
             )
             .chain(self.token_labels.iter().map(|label| (*label).to_string())),
         )
@@ -352,7 +404,8 @@ impl ManagedRuleGroupDescriptor {
         owned_label_summaries(self.qualified(
             self.rules
                 .iter()
-                .filter_map(PublishedManagedRule::consumed_label),
+                .filter_map(PublishedManagedRule::consumed_label)
+                .chain(self.matched_published_labels.iter().copied()),
         ))
     }
 
@@ -809,7 +862,8 @@ pub const MANAGED_RULE_GROUP_CATALOGUE: &[ManagedRuleGroupDescriptor] = &[
          attempts against your account registration pages.",
         ACFP_RULES,
         NO_TOKEN_LABELS,
-    ),
+    )
+    .publishing_labels(ACFP_GROUP_LABELS, NO_GROUP_LABELS),
     advanced(
         "AWSManagedRulesAntiDDoSRuleSet",
         "anti-ddos",
@@ -822,8 +876,10 @@ pub const MANAGED_RULE_GROUP_CATALOGUE: &[ManagedRuleGroupDescriptor] = &[
         "Detects and manages requests that are part of a distributed \
          denial-of-service event against your protected resources.",
         ANTI_DDOS_RULES,
-        NO_TOKEN_LABELS,
-    ),
+        INTERSTITIAL_VERDICT_LABELS,
+    )
+    .publishing_rule_named_labels()
+    .publishing_labels(ANTI_DDOS_GROUP_LABELS, ANTI_DDOS_GROUP_LABELS),
     advanced(
         "AWSManagedRulesAISecurityRuleSet",
         "ai-security",
@@ -1041,6 +1097,8 @@ pub(super) const fn descriptor(
         expired_versions: RETIRED_INITIAL_VERSION,
         rules,
         token_labels: NO_TOKEN_LABELS,
+        published_labels: NO_GROUP_LABELS,
+        matched_published_labels: NO_GROUP_LABELS,
         publishes_rule_named_labels: false,
     }
 }
@@ -1084,6 +1142,8 @@ pub(super) const fn unversioned(
         expired_versions: RETIRED_INITIAL_VERSION,
         rules,
         token_labels: NO_TOKEN_LABELS,
+        published_labels: NO_GROUP_LABELS,
+        matched_published_labels: NO_GROUP_LABELS,
         publishes_rule_named_labels: false,
     }
 }
@@ -1125,6 +1185,8 @@ pub(super) const fn advanced(
         expired_versions,
         rules,
         token_labels,
+        published_labels: NO_GROUP_LABELS,
+        matched_published_labels: NO_GROUP_LABELS,
         publishes_rule_named_labels: false,
     }
 }
@@ -1140,6 +1202,34 @@ pub(super) const CLIENT_TOKEN_LABELS: &[&str] = &[
     CLIENT_TOKEN_ABSENT_LABEL,
     CLIENT_TOKEN_ACCEPTED_LABEL,
     CLIENT_TOKEN_REJECTED_LABEL,
+];
+
+/// The verdicts of WAF's own TOKEN inspections, under their own vendor-independent
+/// namespaces: what WAF made of the token a request presented, and what it made of the CAPTCHA
+/// it presented.
+///
+/// A group whose rules CHALLENGE the traffic they recognise publishes them beside its own
+/// labels, because what WAF made of the token it asked for is the other half of what such a
+/// group reports about a request. Each verdict is one of exactly these: the request presented
+/// none, the one it presented was accepted, or it was rejected — and a rejection states its
+/// reason, which is a label of its own under the rejected verdict. The three verdicts of the
+/// client token are the ones [`CLIENT_TOKEN_LABELS`] publishes, named from the same constants
+/// so the two lists cannot drift.
+pub(super) const INTERSTITIAL_VERDICT_LABELS: &[&str] = &[
+    CLIENT_TOKEN_ABSENT_LABEL,
+    CLIENT_TOKEN_ACCEPTED_LABEL,
+    CLIENT_TOKEN_REJECTED_LABEL,
+    "awswaf:managed:token:rejected:not_solved",
+    "awswaf:managed:token:rejected:expired",
+    "awswaf:managed:token:rejected:domain_mismatch",
+    "awswaf:managed:token:rejected:invalid",
+    "awswaf:managed:captcha:absent",
+    "awswaf:managed:captcha:accepted",
+    "awswaf:managed:captcha:rejected",
+    "awswaf:managed:captcha:rejected:not_solved",
+    "awswaf:managed:captcha:rejected:expired",
+    "awswaf:managed:captcha:rejected:domain_mismatch",
+    "awswaf:managed:captcha:rejected:invalid",
 ];
 
 /// The verdict WAF's own token inspection states for a request that presented NO token,
@@ -1164,6 +1254,10 @@ pub const TARGETED_RULE_NAME_PREFIX: &str = "TGT_";
 
 /// The token labels a group that acts on no client token publishes: none.
 pub(super) const NO_TOKEN_LABELS: &[&str] = &[];
+
+/// The group-level labels a group whose vendor publishes none of them carries
+/// ([`ManagedRuleGroupDescriptor::published_labels`]).
+pub(super) const NO_GROUP_LABELS: &[&str] = &[];
 
 /// [`challenge`] for a rule that acts on the verdict WAF's own token inspection stated for
 /// the request, named by `token_label` as its publisher states it
@@ -1553,44 +1647,131 @@ pub(super) const BOT_CONTROL_RULES: &[PublishedManagedRule] = &[
     ),
 ];
 
-/// The rules of `AWSManagedRulesATPRuleSet`.
+/// The rules of `AWSManagedRulesATPRuleSet`, each with the label its own detection adds
+/// to a matching request where its vendor publishes one.
 ///
-/// This group's published label texts are not among the ones this catalogue can
-/// cite: its vendor publishes them per detection rather than per rule, so each rule
-/// here carries the name and action the rule list states for it and no label — the
-/// same reading as [`PublishedManagedRule::published_label`], which never derives a
-/// label from a rule's name.
+/// This family's labels state WHAT the group's inspection made of a request — the
+/// credential signal one of its attribute inspections found, or the volume of login
+/// traffic its aggregation counted — so each is cited on the rule whose detection adds
+/// it, relative to the group's namespace. The rules that act on no cited label keep the
+/// name and action the rule list states for them and no label, the same reading as
+/// [`PublishedManagedRule::published_label`], which never derives a label from a rule's
+/// name: the request-counting rule, the rule that refuses an unsupported identity
+/// provider, and the one that acts on WAF's own token verdict rather than on a label of
+/// this group.
 pub(super) const ATP_RULES: &[PublishedManagedRule] = &[
     count("AllRequests"),
     block("UnsupportedCognitoIDP"),
-    block("AttributeCompromisedCredentials"),
-    block("AttributeUsernameTraversal"),
-    block("AttributePasswordTraversal"),
-    block("VolumetricIpHigh"),
-    block("VolumetricSession"),
-    block("SignalMissingCredential"),
+    block_adding(
+        "AttributeCompromisedCredentials",
+        "signal:credential_compromised",
+    ),
+    block_adding("AttributeUsernameTraversal", "signal:username_traversal"),
+    block_adding("AttributePasswordTraversal", "signal:password_traversal"),
+    block_adding("VolumetricIpHigh", "aggregate:volumetric:ip:login:high"),
+    block_adding(
+        "VolumetricSession",
+        "aggregate:volumetric:session:login:high",
+    ),
+    block_adding("SignalMissingCredential", "signal:missing_credential"),
     block("TokenRejected"),
 ];
 
-/// The rules of `AWSManagedRulesACFPRuleSet`. See [`ATP_RULES`] on its labels.
+/// The rules of `AWSManagedRulesACFPRuleSet`, with the label each publishing rule's own
+/// detection adds. See [`ATP_RULES`]: this group publishes the same two families of
+/// label for the account-CREATION attempt its rules inspect, and the risk its
+/// evaluation scores a request at is published on the group rather than on a rule
+/// ([`ACFP_GROUP_LABELS`]).
 pub(super) const ACFP_RULES: &[PublishedManagedRule] = &[
     count("AllRequests"),
-    block("UnsupportedCognitoIDP"),
-    block("AttributeCompromisedCredentials"),
-    block("AttributeUsernameTraversal"),
-    block("AttributePasswordTraversal"),
-    block("VolumetricIpHigh"),
-    block("VolumetricSession"),
-    block("VolumetricPhoneNumberHigh"),
-    block("SignalMissingCredential"),
+    block_adding("UnsupportedCognitoIDP", "unsupported:cognito_idp"),
+    block_adding(
+        "AttributeCompromisedCredentials",
+        "signal:credential_compromised",
+    ),
+    block_adding("AttributeUsernameTraversal", "signal:username_traversal"),
+    block_adding("AttributePasswordTraversal", "signal:password_traversal"),
+    block_adding("VolumetricIpHigh", "aggregate:volumetric:ip:creation:high"),
+    block_adding(
+        "VolumetricSession",
+        "aggregate:volumetric:session:creation:high",
+    ),
+    block_adding(
+        "VolumetricPhoneNumberHigh",
+        "aggregate:volumetric:phone_number:high",
+    ),
+    block_adding("SignalMissingCredential", "signal:missing_credential"),
+    block_matching("RiskScoreHigh", "risk_score:high"),
+    count_matching("RiskScoreMedium", "risk_score:medium"),
+    count_matching("RiskScoreLow", "risk_score:low"),
     block("TokenRejected"),
+];
+
+/// The labels `AWSManagedRulesACFPRuleSet` publishes for the GROUP: the CLIENT signals its
+/// browser inspection finds — an automated browser and an inconsistent one — which the group
+/// marks a request with before any of its rules runs, and which no one rule of the group adds
+/// ([`ManagedRuleGroupDescriptor::published_labels`]).
+///
+/// The risk its account-creation-fraud evaluation scores a request at is published on the
+/// RULES that act on it instead ([`ACFP_RULES`]), because the group runs one rule per level it
+/// scores.
+pub(super) const ACFP_GROUP_LABELS: &[&str] = &[
+    "signal:automated_browser",
+    "signal:browser_inconsistency",
 ];
 
 /// The rules of `AWSManagedRulesAntiDDoSRuleSet`, which challenge the traffic they
-/// recognise rather than blocking it outright. See [`ATP_RULES`] on its labels.
+/// recognise rather than blocking it outright, beside the one that blocks the requests
+/// most likely to be taking part in an attack.
+///
+/// The rules are the ones this group's own configuration names: `ChallengeAllDuringEvent`
+/// and `ChallengeDDoSRequests`, the two "the managed rule group rules … during a
+/// distributed denial of service (DDoS) attack"
+/// (`smithy_query(query="shape",shape="AWSManagedRulesAntiDDoSRuleSet")`), and
+/// `DDoSRequests`, the rule `SensitivityToBlock` is the sensitivity of ("the sensitivity
+/// that the rule group rule `DDoSRequests` uses when matching against the DDoS suspicion
+/// labeling on a request").
+///
+/// Each of the three acts on a label the group's own evaluation added rather than on a
+/// detection of its own ([`ANTI_DDOS_GROUP_LABELS`]), and this group's vendor publishes a
+/// label named after every rule it runs, which is why its catalogue entry is built
+/// `publishing_rule_named_labels`.
 pub(super) const ANTI_DDOS_RULES: &[PublishedManagedRule] = &[
     challenge("ChallengeDDoSRequests"),
     challenge("ChallengeAllDuringEvent"),
+    block("DDoSRequests"),
+];
+
+/// The labels `AWSManagedRulesAntiDDoSRuleSet` publishes for the GROUP: what its own
+/// evaluation marks a request with during an attack, which its rules then act on.
+///
+/// Both families are stated by the group's own configuration. The challengeable mark is
+/// the label "the managed rule group adds … to any web request that does not match the
+/// regular expressions provided in the `ClientSideAction` setting
+/// `ExemptUriRegularExpressions`", and "the two rules only apply their action to matching
+/// requests that have" it (`smithy_query(query="shape",shape="ClientSideAction")`). The
+/// suspicion marks are the labeling "the managed rule group adds during DDoS events,
+/// before the … rule runs", at the three levels a sensitivity selects between — "low
+/// sensitivity … matches only on … the high suspicion label
+/// `awswaf:managed:aws:anti-ddos:high-suspicion-ddos-request`", medium "on the medium and
+/// high suspicion labels" and high "on all of the suspicion labels: low, medium, and
+/// high" — so the group publishes one per level, stated here relative to its namespace
+/// like every other label of a group.
+///
+/// The two remaining marks are what the same configuration states the group's rules act on
+/// either side of those: the EVENT it detected, which is what `ChallengeAllDuringEvent`
+/// applies its action "during" ("the two rules are evaluated against web requests for
+/// protected resources that are experiencing a DDoS attack"), and the DDoS REQUEST itself,
+/// which is what the `DDoSRequests` and `ChallengeDDoSRequests` rules match. Both are marks
+/// the group's own evaluation adds rather than labels named after a rule
+/// ([`ManagedRuleGroupDescriptor::published_labels`]), which is why they sit here.
+pub(super) const ANTI_DDOS_GROUP_LABELS: &[&str] = &[
+    "challengeable-request",
+    "event-detected",
+    "ddos-request",
+    "high-suspicion-ddos-request",
+    "medium-suspicion-ddos-request",
+    "low-suspicion-ddos-request",
 ];
 
 /// The rules of `AWSManagedRulesAISecurityRuleSet`.

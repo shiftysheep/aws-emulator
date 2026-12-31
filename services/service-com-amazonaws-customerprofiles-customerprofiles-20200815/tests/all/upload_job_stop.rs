@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 use crate::domain_profile_lifecycle::{error_code, error_message, item_ids, Emulator};
 use crate::upload_job_processing::{
-    create_job, field, reported, settled_job, start_job, upload_file,
+    create_job, field, reported, settled_job, start_job, stop_job, upload_file,
 };
 
 /// The `UploadJobStatus` a job carries until a call starts it: "CREATED: The upload job has
@@ -39,17 +39,6 @@ const STOPPED: &str = "STOPPED";
 /// The sentence the service refuses a stop of a job whose processing is not under way
 /// with: fixed prose that interpolates nothing — not the job, not the status it is in.
 const NOT_STOPPABLE: &str = "Job is not in progress and cannot be stopped";
-
-/// `StopUploadJob`: `PUT /domains/{DomainName}/upload-jobs/{JobId}/stop`.
-async fn stop_job(emulator: &Emulator, domain: &str, job_id: &str) -> (u16, Value) {
-    emulator
-        .send(
-            "PUT",
-            &format!("/domains/{domain}/upload-jobs/{job_id}/stop"),
-            None,
-        )
-        .await
-}
 
 /// One row of the stop table: the job that was started, and what the stop of it must leave
 /// the job reporting.

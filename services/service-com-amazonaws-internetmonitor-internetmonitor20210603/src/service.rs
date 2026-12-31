@@ -52,8 +52,8 @@
 //! rather than the epoch-seconds number `restJson1` defaults to. See the method below.
 //!
 //! Around that envelope sit two more wrappers every routable request goes through:
-//! [`addressed_monitor`], where a request whose URI addresses a monitor by a name the
-//! model's monitor-name pattern cannot admit is refused on its address with the
+//! [`addressed_resource`], where a request whose URI addresses a resource by an identifier
+//! the model's pattern for it cannot admit is refused on its address with the
 //! `ValidationException` those operations model; and [`enforced_bounds`], where a request
 //! carrying a value outside a bound this service enforces ITSELF — a listing's page size,
 //! a monitor's health-event percentages — is refused with that operation's own modelled
@@ -69,7 +69,9 @@
 //! ([`query_repository_body`]), for the one member of its answer no schema-driven
 //! serializer can leave out: the `Data` member of a query repository that holds no rows.
 
+pub mod addressed_internet_event;
 pub mod addressed_monitor;
+pub mod addressed_resource;
 pub mod enforced_bounds;
 pub mod error_code;
 pub mod missing_query_parameter;
@@ -88,9 +90,9 @@ use std::sync::Arc;
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The wrapper every routable request is served through: the envelope, behind the
-    /// refusal of a request addressing a monitor no name can name. Held in a field, built
-    /// once, because `override_operation` hands back a reference to it.
-    addressed: addressed_monitor::AddressedMonitorOperation,
+    /// refusal of a request addressing a resource no identifier can name. Held in a field,
+    /// built once, because `override_operation` hands back a reference to it.
+    addressed: addressed_resource::AddressedResourceOperation,
     /// The codec every modelled body of this service is read with and written with, built
     /// ONCE here because [`Service::override_protocol`] hands back a borrow of it and must
     /// never build a protocol per request.
@@ -107,7 +109,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            addressed: addressed_monitor::AddressedMonitorOperation::new(),
+            addressed: addressed_resource::AddressedResourceOperation::new(),
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
             repository: query_repository_body::QueryRepositoryOperation::new(),
         }
@@ -148,7 +150,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `GetQueryResults` goes through one more wrapper around that envelope, which
         // leaves out the `Data` member of a repository that holds no rows (see
         // [`query_repository_body`]). Every other operation is served by the
-        // monitor-address wrapper, which the repository one delegates through.
+        // resource-address wrapper, which the repository one delegates through.
         if query_repository_body::serves(&self.entry, req) {
             return Some(&self.repository as _);
         }
@@ -173,10 +175,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // own wording: it is not an input-validation failure.
         //
         // One failure of this class is NOT worded here, because this seam cannot see which
-        // part of the request failed: a name the request URI ADDRESSES a monitor by, which
-        // [`addressed_monitor`] answers with the modelled `ValidationException` ahead of
-        // this seam. A name carried in the request BODY (`CreateMonitor`'s) is a value of
-        // the body, so it is this refusal.
+        // part of the request failed: an identifier the request URI ADDRESSES a resource
+        // by, which [`addressed_resource`] answers with the modelled `ValidationException`
+        // ahead of this seam. A name carried in the request BODY (`CreateMonitor`'s) is a
+        // value of the body, so it is this refusal.
         //
         // For the same reason, the bounds this service enforces ITSELF — a listing's page
         // size and a monitor's health-event percentages — are refused ahead of this seam,

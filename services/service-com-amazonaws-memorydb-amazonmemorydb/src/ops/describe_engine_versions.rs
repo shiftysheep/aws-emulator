@@ -244,12 +244,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `DefaultOnly` — "only the default version of the specified engine or engine
-        // and major version combination is to be returned": the default is the greatest
-        // minor version the catalog publishes for an engine's major version, which is
-        // the version that parameter group family's engine defaults come from.
+        // and major version combination is to be returned": the scope the default is OF
+        // is the one the request named. A request that pinned a major version (through a
+        // version or a parameter group family, each of which belongs to one engine line)
+        // asks for that FAMILY's default — the greatest minor version of it; a request
+        // that named at most an engine asks for that ENGINE's default, of which there is
+        // exactly one, so a client resolving "the default version" gets one answer.
+        let pins_major_version =
+            input.engine_version.is_some() || input.parameter_group_family.is_some();
         let entries: Vec<(String, EngineVersionInfo)> = selected
             .into_iter()
-            .filter(|candidate| !input.default_only || candidate.is_family_default())
+            .filter(|candidate| {
+                !input.default_only
+                    || if pins_major_version {
+                        candidate.is_family_default()
+                    } else {
+                        candidate.is_engine_default()
+                    }
+            })
             .map(|candidate| (candidate.catalog_key(), candidate.to_api()))
             .collect();
 

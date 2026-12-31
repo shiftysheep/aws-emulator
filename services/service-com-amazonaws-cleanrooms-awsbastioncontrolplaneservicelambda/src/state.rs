@@ -179,6 +179,11 @@ pub use intermediate_table_versions::*;
 mod intermediate_table_analysis_rules;
 pub use intermediate_table_analysis_rules::*;
 
+/// The controls of a CUSTOM analysis rule only a QUERY can honour: which policies may carry
+/// them, and which protected jobs they refuse.
+mod custom_analysis_rule_controls;
+pub use custom_analysis_rule_controls::*;
+
 /// What the per-item error ROW of a batched read carries in `code`: the HTTP status of the
 /// refusal the single read of that item would have answered.
 mod batch_item_errors;

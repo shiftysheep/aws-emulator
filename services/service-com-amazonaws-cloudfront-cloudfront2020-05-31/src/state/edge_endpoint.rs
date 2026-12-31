@@ -19,15 +19,17 @@
 //! ([`EdgeEndpoint::authority`]), which a client on this machine dials as given
 //! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::create_distribution`]).
 //!
-//! `ConnectionGroup$RoutingEndpoint` is the other side of that coin: "the routing endpoint
+//! `ConnectionGroup$RoutingEndpoint` is the same kind of address: "the routing endpoint
 //! (also known as the DNS name) that is assigned to the connection group" is what a client
-//! installs as the TARGET of the DNS record pointing a tenant's domain at the group, and
-//! neither an address literal nor an authority carrying a port is a legal target for such a
-//! record. So a group publishes the DNS NAME CloudFront's own zone gives it
-//! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::minted_routing_endpoint`]), and the
-//! listener opened here is where its tenants' viewers are SERVED
-//! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::connection_group_listener_authority`])
-//! — this plane's own addressing, reported in no modelled member.
+//! installs as the TARGET of the DNS record pointing a tenant's domain at the group, so a
+//! client RESOLVES it and then reaches that tenant there. A name in CloudFront's own zone
+//! resolves to nothing on this machine, so what a group publishes is the `host:port` of the
+//! listener opened here
+//! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::published_routing_endpoint`]),
+//! where its tenants' viewers are SERVED
+//! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::connection_group_listener_authority`]);
+//! the name CloudFront's own zone would assign it stands only where this emulator could open
+//! no listener for it at all.
 //!
 //! The listener is opened through the core (`engine.listeners().tcp_plaintext(..)`, which owns
 //! the socket and the bind interface); an engine that vends none leaves a DISTRIBUTION create
@@ -699,10 +701,9 @@ async fn open_edge_endpoint<Eng: Send + Sync + 'static>(
 /// own domain as the host it addressed, and the request is served from the distribution
 /// that tenant belongs to ([`ServedConnectionGroup`]).
 ///
-/// A group publishes the DNS NAME assigned to it rather than this address
-/// (`minted_routing_endpoint`): its viewers are routed by the DOMAIN they addressed, and a path
-/// naming the group carries no domain, so this address is where the group is SERVED and the
-/// published name is what a tenant's DNS record points at.
+/// This address is what the group PUBLISHES as its `RoutingEndpoint`
+/// (`published_routing_endpoint`): a tenant's DNS record is pointed at it and its viewers
+/// reach the tenant here, resolved by the DOMAIN they addressed.
 pub async fn open_connection_group_endpoint<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: EmbeddedEmulator,

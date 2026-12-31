@@ -10,12 +10,11 @@
 //! data at its own.
 //!
 //! Who holds that rule now:
-//! [`crate::codebuild_report_export_on_a_started_emulator`] drives the same differential against
-//! the emulator a customer STARTS — the booted binary verifying every request's signature at its
-//! own front door — which is the stricter axis and the one the recorded flow takes, and
 //! `services/service-com-amazonaws-codebuild-codebuild-20161006/tests/all/`
 //! `report_export_permission_differential.rs` drives the rule over the whole table of
-//! arrangements of the grant in the owning crate, where that table belongs.
+//! arrangements of the grant in the owning crate, where that table belongs — the started-binary
+//! driving beside this file ([`crate::codebuild_report_export_on_a_started_emulator`]) is now a
+//! husk for the same reason.
 //!
 //! Why this file is empty rather than a second copy: this target's one test binary links every
 //! suite, so a rule driven here twice is paid for twice.

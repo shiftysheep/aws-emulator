@@ -122,8 +122,9 @@ struct SetCase {
 /// The rows differ along everything the rule generalises over: the NUMBER of
 /// patterns (one, three, four), their CONTENT (plain text, regex metacharacters and
 /// escapes, non-ASCII scripts and astral-plane characters), their ORDER (the same
-/// three patterns in two orders), their SIZE (a one-character pattern and a
-/// 512-character one — `RegexPatternString` is `@length(1..512)`, per
+/// three patterns in two orders), their SIZE (a one-character pattern and one at the
+/// per-pattern character quota — "WAF enforces a quota on the maximum number of
+/// characters in a regex pattern", per
 /// `smithy_query(query="shape",shape="Regex")`), the SCOPE and whether the create
 /// carries a `Description` at all.
 #[tokio::test]
@@ -175,9 +176,9 @@ async fn a_created_regex_pattern_set_reads_back_exactly_as_submitted() {
             description: None,
         },
         SetCase {
-            case: "a 512-character pattern, the modelled length ceiling",
+            case: "a 200-character pattern, the per-pattern character quota",
             scope: "REGIONAL",
-            patterns: vec!["z".repeat(512)],
+            patterns: vec!["z".repeat(200)],
             description: Some("at the ceiling"),
         },
         SetCase {

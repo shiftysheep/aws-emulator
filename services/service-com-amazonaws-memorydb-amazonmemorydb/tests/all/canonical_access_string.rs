@@ -16,8 +16,17 @@
 //!   and the command permission BASELINE — the command section opens with the full-set
 //!   rule (`+@all`/`allcommands` or `-@all`/`nocommands`) that the command and category
 //!   rules after it modify, so a string whose command rules do not begin with one gets
-//!   the engine's `-@all`. Every echo path of a stored user reports that one stored
+//!   the engine's `-@all`. Each RULE is canonical too: a key-permission selector that
+//!   grants both read and write (`%RW~<pattern>`) permits exactly what the plain pattern
+//!   permits, so it is stored as `~<pattern>`, while a selector that NARROWS the access
+//!   (`%R~`, `%W~`) is kept. Every echo path of a stored user reports that one stored
 //!   form: `CreateUser`, `DescribeUsers`, `UpdateUser` and `DeleteUser`.
+//! * `MinimumEngineVersion` is DERIVED from what a user is: a rule list using a
+//!   key-permission selector needs the engine release that introduced them — recorded
+//!   from the string the WRITE supplied, since the canonical form may collapse a selector
+//!   that permits exactly what a plain pattern does — a user of plain key patterns needs
+//!   none, and an ACL reports the greatest requirement among its members, so rewriting a
+//!   member's access string moves both.
 //! * The canonical form is a FIXED POINT: sending a string that is already canonical
 //!   stores it unchanged, so a client that re-applies what it read back sees no drift.
 //! * The built-in `default` user is a member of the built-in `open-access` ACL and of no
@@ -122,6 +131,33 @@ fn canonical_forms() -> Vec<Canonical> {
         Canonical {
             sent: "on   ~metrics:*    +@read   +mget",
             canonical: "on ~metrics:* resetchannels -@all +@read +mget",
+        },
+        // A key-permission selector granting BOTH read and write permits exactly what the
+        // plain pattern permits, so the canonical form is the plain pattern.
+        Canonical {
+            sent: "on %RW~cart:* +@all",
+            canonical: "on ~cart:* resetchannels +@all",
+        },
+        // The same selector written the other way round, lower case, beside a plain
+        // pattern and a channel rule of its own.
+        Canonical {
+            sent: "on %wr~orders:* ~cart:* &* +@all",
+            canonical: "on ~orders:* ~cart:* &* +@all",
+        },
+        // Several selectors in one string, each collapsed where it stands.
+        Canonical {
+            sent: "on %RW~a:* %rw~b:* +@read",
+            canonical: "on ~a:* ~b:* resetchannels -@all +@read",
+        },
+        // A selector that NARROWS the access grants less than the plain pattern, so it is
+        // kept exactly as the caller wrote it.
+        Canonical {
+            sent: "on %R~orders:* &* +@read",
+            canonical: "on %R~orders:* &* -@all +@read",
+        },
+        Canonical {
+            sent: "on %W~orders:* %R~audit:* +@all",
+            canonical: "on %W~orders:* %R~audit:* resetchannels +@all",
         },
     ]
 }
@@ -256,6 +292,202 @@ async fn the_canonical_form_is_a_fixed_point() {
         json!(DEFAULT_USER_ACCESS_STRING),
         "case {case:?}: the built-in user's access string is already canonical, got \
          {builtin}"
+    );
+}
+
+/// The engine release that introduced the ACL key-permission selectors (`%R~`, `%W~`):
+/// MemoryDB's RBAC gained them with the 7.0 engine line, so a user whose rule list uses
+/// one cannot be applied by an older engine. Spelled out here rather than read from the
+/// crate under test, and checked below against the catalog `DescribeEngineVersions`
+/// publishes.
+const KEY_PERMISSION_ENGINE_VERSION: &str = "7.0";
+
+/// The requirement a user of PLAIN key patterns carries: MemoryDB has supported ACL users
+/// since its earliest engine line, which is the one this service's catalog opens with.
+const BASELINE_ENGINE_VERSION: &str = "6.2";
+
+/// One row of the minimum-engine-version table: the access string a user is given, and
+/// the version that user — and any ACL holding it — must then report.
+struct Requirement {
+    case: &'static str,
+    access_string: &'static str,
+    minimum: &'static str,
+}
+
+/// The table: the rows differ in which key-permission selector the string uses, whether
+/// the selector is the one the canonical form collapses, how many key rules there are,
+/// and where in the string they sit.
+const REQUIREMENTS: &[Requirement] = &[
+    Requirement {
+        case: "a read-only key selector",
+        access_string: "on %R~orders:* &* +@read",
+        minimum: KEY_PERMISSION_ENGINE_VERSION,
+    },
+    Requirement {
+        case: "a write-only key selector",
+        access_string: "on %W~orders:* &* +@all",
+        minimum: KEY_PERMISSION_ENGINE_VERSION,
+    },
+    Requirement {
+        case: "a narrowing selector beside a plain pattern",
+        access_string: "on ~cart:* %R~audit:* &* +@all",
+        minimum: KEY_PERMISSION_ENGINE_VERSION,
+    },
+    Requirement {
+        case: "plain key patterns only",
+        access_string: "on ~orders:* &* +@read",
+        minimum: BASELINE_ENGINE_VERSION,
+    },
+    Requirement {
+        case: "every key",
+        access_string: "on ~* &* +@all",
+        minimum: BASELINE_ENGINE_VERSION,
+    },
+    Requirement {
+        // The read-and-write selector permits exactly what the plain pattern does, so the
+        // canonical form stores the plain pattern — but the rule list the user was GIVEN
+        // still needed the release that can read a selector.
+        case: "a read-and-write selector the canonical form collapses",
+        access_string: "on %RW~cart:* &* +@all",
+        minimum: KEY_PERMISSION_ENGINE_VERSION,
+    },
+];
+
+/// The `MinimumEngineVersion` of the single user `DescribeUsers` reports for `name`.
+async fn user_minimum(router: &MultiServiceRouter, name: &str, case: &str) -> String {
+    described_user(router, name, case).await["MinimumEngineVersion"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a MinimumEngineVersion for {name}"))
+        .to_string()
+}
+
+/// The `MinimumEngineVersion` the ACL `name` reports.
+async fn acl_minimum(router: &MultiServiceRouter, name: &str, case: &str) -> String {
+    let body = ok(router, "DescribeACLs", &json!({ "ACLName": name }), case).await;
+    body["ACLs"][0]["MinimumEngineVersion"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a MinimumEngineVersion in {body}"))
+        .to_string()
+}
+
+/// `User$MinimumEngineVersion` is DERIVED from the user's stored access string — a
+/// key-permission selector needs the engine release that introduced them, plain key
+/// patterns need only the earliest — and `ACL$MinimumEngineVersion` is the GREATEST
+/// requirement among the ACL's members, so rewriting a member's string moves both.
+#[tokio::test]
+async fn the_minimum_engine_version_follows_the_access_string() {
+    let router = router();
+
+    // Both versions the rows name are releases this service actually publishes, so the
+    // table cannot pin a version the catalog does not offer.
+    let case = "the published catalog";
+    let catalog = ok(&router, "DescribeEngineVersions", &json!({}), case).await;
+    let published: Vec<String> = catalog["EngineVersions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected EngineVersions in {catalog}"))
+        .iter()
+        .map(|entry| entry["EngineVersion"].as_str().unwrap_or_default().to_string())
+        .collect();
+    for version in [KEY_PERMISSION_ENGINE_VERSION, BASELINE_ENGINE_VERSION] {
+        assert!(
+            published.iter().any(|offered| offered == version),
+            "case {case:?}: {version:?} must be a version the service offers, got \
+             {published:?}"
+        );
+    }
+
+    for (index, row) in REQUIREMENTS.iter().enumerate() {
+        let case = row.case;
+        let name = format!("requires-{index}");
+        let created = ok(
+            &router,
+            "CreateUser",
+            &create_user_body(&name, row.access_string),
+            case,
+        )
+        .await;
+        assert_eq!(
+            created["User"]["MinimumEngineVersion"],
+            json!(row.minimum),
+            "case {case:?}: expected the create to report {:?}, got {created}",
+            row.minimum
+        );
+        assert_eq!(
+            user_minimum(&router, &name, case).await,
+            row.minimum,
+            "case {case:?}: expected the describe to report {:?}",
+            row.minimum
+        );
+
+        // An ACL holding exactly this user reports the same requirement: the greatest
+        // among its members, of which there is one.
+        let acl = format!("acl-requires-{index}");
+        let created = ok(
+            &router,
+            "CreateACL",
+            &json!({ "ACLName": acl, "UserNames": [&name] }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            created["ACL"]["MinimumEngineVersion"],
+            json!(row.minimum),
+            "case {case:?}: expected the ACL to report its member's requirement, got \
+             {created}"
+        );
+        assert_eq!(
+            acl_minimum(&router, &acl, case).await,
+            row.minimum,
+            "case {case:?}: expected the ACL describe to report {:?}",
+            row.minimum
+        );
+    }
+
+    // An ACL over SEVERAL members reports the greatest of their requirements, and
+    // rewriting the demanding member's access string lowers the user and the ACL
+    // together.
+    let case = "a mixed membership";
+    let acl = "mixed-membership";
+    let created = ok(
+        &router,
+        "CreateACL",
+        &json!({ "ACLName": acl, "UserNames": ["requires-0", "requires-3"] }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        created["ACL"]["MinimumEngineVersion"],
+        json!(KEY_PERMISSION_ENGINE_VERSION),
+        "case {case:?}: expected the greatest requirement of the membership, got {created}"
+    );
+
+    let case = "the keyed member rewritten to plain patterns";
+    let updated = ok(
+        &router,
+        "UpdateUser",
+        &json!({ "UserName": "requires-0", "AccessString": "on ~orders:* &* +@read" }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        updated["User"]["MinimumEngineVersion"],
+        json!(BASELINE_ENGINE_VERSION),
+        "case {case:?}: expected the rewritten user to need no newer engine, got {updated}"
+    );
+    assert_eq!(
+        user_minimum(&router, "requires-0", case).await,
+        BASELINE_ENGINE_VERSION,
+        "case {case:?}: expected the describe to report the rewritten requirement"
+    );
+    assert_eq!(
+        acl_minimum(&router, acl, case).await,
+        BASELINE_ENGINE_VERSION,
+        "case {case:?}: expected the ACL to follow its member down"
+    );
+    assert_eq!(
+        acl_minimum(&router, "acl-requires-0", case).await,
+        BASELINE_ENGINE_VERSION,
+        "case {case:?}: every ACL holding the member must follow it down"
     );
 }
 

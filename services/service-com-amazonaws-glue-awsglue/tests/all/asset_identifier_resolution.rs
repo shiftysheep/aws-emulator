@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_message, emulator, error_code, error_message, ok, written_as_reported,
+    call, emulator, error_code, error_message, ok, written_as_reported,
 };
 
 /// The published maximum of `AssetId`: "len 1..1087"
@@ -143,10 +143,7 @@ async fn an_identifier_of_any_shape_resolves_to_this_surfaces_own_miss() {
             );
             assert_eq!(
                 error_message(&body),
-                catalog_refusal_message(
-                    operation,
-                    &format!("Asset not found: {identifier}")
-                ),
+                format!("Asset not found: {identifier}"),
                 "case {case:?}: expected this surface's own miss wording, got {body}"
             );
         }
@@ -401,7 +398,7 @@ async fn the_asset_is_what_an_attachment_write_reports_first() {
         );
         assert_eq!(
             error_message(&body),
-            catalog_refusal_message("PutAttachment", &format!("Asset not found: {identifier}")),
+            format!("Asset not found: {identifier}"),
             "case {case:?}: the asset is resolved before the form type, got {body}"
         );
     }

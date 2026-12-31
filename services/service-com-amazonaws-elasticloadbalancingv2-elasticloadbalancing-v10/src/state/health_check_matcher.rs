@@ -43,6 +43,54 @@ pub fn health_check_grpc_codes() -> RangeInclusive<u32> {
     0..=99
 }
 
+/// The message a request that states a health-check matcher on a target group whose success
+/// criterion the service FIXES is refused with.
+///
+/// Entirely fixed text: what the caller has to do is drop the member, so the sentence states
+/// the rule rather than the codes the request carried.
+pub const CUSTOM_MATCHER_UNSUPPORTED_MESSAGE: &str =
+    "Custom health check matchers are not supported for the requested target group";
+
+/// Whether a target group carrying `protocol` may be written the `Matcher` a request states —
+/// `requested` is that member, and `None` a request stating none at all.
+///
+/// `Matcher$HttpCode` leaves the success criterion to the caller for two of the three families
+/// and FIXES it for the third: "For Gateway Load Balancers, this must be "200-399"". A member
+/// with exactly one admissible value is no choice the caller makes, so a target group of that
+/// protocol takes no matcher of the caller's OWN — not a single code, not a sub-range, not a
+/// list, even one inside that fixed range, and no gRPC code either — and carries the fixed
+/// criterion ([`super::default_health_check_matcher`]) whatever else the request says. A
+/// request that states exactly that criterion asks for no custom matcher at all and is
+/// accepted, which is what makes a read-modify-write of such a group's health check serveable.
+/// Recorded behaviour for the refusal: a value rule stated in prose, answered under this
+/// service's own `ValidationError`.
+///
+/// Read by every operation that WRITES a health check — the create that stores the one a target
+/// group starts with and the modify that replaces it — so one reading of the rule serves both.
+pub fn check_custom_health_check_matcher(
+    protocol: Option<&str>,
+    requested: Option<&MatcherRecord>,
+) -> Result<(), String> {
+    let family = super::protocol_family(protocol);
+    let Some(requested) = requested.filter(|_| family == LoadBalancerFamily::Gateway) else {
+        return Ok(());
+    };
+    // The one criterion such a group can carry, as the member fixes it: its own HTTP range
+    // written out, and no gRPC code beside it.
+    let codes = health_check_http_codes(family);
+    let fixed = format!("{}-{}", codes.start(), codes.end());
+    let states_the_fixed_criterion = requested.grpc_code.is_none()
+        && requested
+            .http_code
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|code| code == fixed);
+    if states_the_fixed_criterion {
+        return Ok(());
+    }
+    Err(CUSTOM_MATCHER_UNSUPPORTED_MESSAGE.to_string())
+}
+
 /// Whether `matcher` counts an HTTP response code of `status` as a SUCCESSFUL health check
 /// — "the HTTP or gRPC codes to use when checking for a successful response from a target".
 ///

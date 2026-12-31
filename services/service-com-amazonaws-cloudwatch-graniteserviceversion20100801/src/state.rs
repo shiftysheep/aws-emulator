@@ -625,14 +625,17 @@ pub fn range_order_message() -> String {
     format!("The parameter {START_TIME} must be less than the parameter {END_TIME}.")
 }
 
-/// How CloudWatch states a read whose range ends exactly where it starts: the two members and
-/// the requirement that they differ, and nothing of the instant submitted.
+/// How CloudWatch states a read whose range ends exactly where it starts, in the class the
+/// REQUEST-VALIDATION layer states it: the two members and the requirement that they differ, and
+/// nothing of the instant submitted.
 ///
-/// A range that begins at the moment it ends names NO window — not a backwards one
-/// ([`range_order_message`]) — and the layer that judges the SHAPE of a request is the one that
-/// says so, which is why the sentence carries that layer's terminator
-/// ([`request_validation_message`]). Shared by every read that takes a range, so the one
-/// requirement is stated in one sentence.
+/// The requirement is the one [`range_order_message`] states — an end that does not come after its
+/// start names no window — worded as the layer in front of the service words it, terminator and
+/// all ([`request_validation_message`]), which is the class a read whose model declares none of
+/// this service's parameter faults answers every input refusal in
+/// (`crate::ops::get_metric_data`). A read that DOES declare them answers the requirement as one
+/// of those faults instead, in CloudWatch's own sentence for the order of the two members
+/// (`crate::ops::get_metric_statistics`).
 pub fn equal_range_message() -> String {
     request_validation_message(&format!(
         "The parameter {START_TIME} must not equal parameter {END_TIME}."
@@ -667,6 +670,38 @@ pub fn must_not_equal_message(parameter: &str, value: &str) -> String {
 /// and nothing of the value submitted.
 pub fn greater_than_bound_message(parameter: &str, bound: &str) -> String {
     format!("The parameter {parameter} must be greater than {bound}.")
+}
+
+/// How CloudWatch states a parameter that may be no LARGER than a bound: the parameter and the
+/// bound, and nothing of the value submitted.
+///
+/// The other side of [`greater_than_bound_message`] — a parameter is held between the bound it has
+/// to stay above and the one it may not pass — so the two sentences sit together and a ceiling and
+/// a floor read alike. `bound` is the bound as this service WRITES one inside a refusal
+/// ([`grouped_number`]), rather than a number formatted at the call site.
+pub fn at_most_bound_message(parameter: &str, bound: &str) -> String {
+    format!("The parameter {parameter} must be less than or equal to {bound}.")
+}
+
+/// A whole number as CloudWatch WRITES one inside a refusal that names a published limit: its
+/// digits in groups of three, separated by a comma.
+///
+/// The limits this service publishes are written that way in its own documentation and in the
+/// refusals that state them ("A metric stream's filters can include up to 1000 total names",
+/// stated as `1,000`; "a total of as many as 100,800 data points", stated as `100,800`), so the
+/// number a caller reads in the refusal is the number it reads in the documentation. One renderer,
+/// so a limit stated by one operation and the same limit stated by another cannot be written
+/// differently.
+pub fn grouped_number(value: usize) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (position, digit) in digits.chars().enumerate() {
+        if position > 0 && (digits.len() - position).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 /// The member a read's range starts at, as that sentence names it.
@@ -1295,7 +1330,18 @@ pub fn retained_at_period(timestamp_secs: f64, period: i32, now: f64) -> bool {
 /// Shared by both readers, so a range and a granularity mean the same thing to each of them.
 pub fn granularity_available_from(requested_start: f64, period: i32, now: f64) -> bool {
     let horizon = now - ONE_HOUR_RETENTION_SECS;
-    retained_at_period(requested_start.max(horizon), period, now)
+    // WHICH tier a range is read out of is decided on the whole MINUTE its start falls in: a
+    // series is stored and aged by the minute ("Setting this to 60 specifies this metric as a
+    // regular-resolution metric, which CloudWatch stores at 1-minute resolution",
+    // `MetricDatum$StorageResolution`), so the edge of a tier is a minute of the clock and a start
+    // sitting at that edge belongs to the tier — a caller that asks for a range reaching exactly
+    // as far back as a tier holds is answered at that tier's granularity, rather than losing the
+    // whole series to the fraction of a minute its request took to arrive. WHICH DATAPOINTS inside
+    // the range that read then sees is still judged one by one, by each datapoint's own age
+    // ([`retained_at_period`]).
+    let age = (now - requested_start.max(horizon)).max(0.0);
+    let whole_minutes = age.div_euclid(f64::from(REGULAR_PERIOD_SECS)) * f64::from(REGULAR_PERIOD_SECS);
+    retained_at_period(now - whole_minutes, period, now)
 }
 
 /// How far back a read of `period`-wide windows can still see a datapoint, in seconds.
@@ -2618,6 +2664,17 @@ pub struct ComAmazonawsCloudwatchGraniteserviceversion20100801State {
     /// `ListMetricDataQueryDefinitions`.
     pub metric_data_query_definitions:
         HashMap<MetricDataQueryDefinitionKey, StoredMetricDataQueryDefinition>,
+    /// What the Lambda DATA SOURCE each alarm-held `LAMBDA()` call names answered, by the key
+    /// that call is identified by ([`metric_math::DataSourceCall::key`]) — the connector, its
+    /// arguments, and the window and granularity it was asked over.
+    ///
+    /// An alarm's evaluation runs under this store's guard and a connector is another service's
+    /// function, so the calls the due alarms make are answered BEFORE each evaluation pass and
+    /// what they answered is left here for that pass to grade
+    /// ([`alarm_evaluation::data_sources`]) — the same seam a log alarm's scheduled query
+    /// executions are recorded through. Replaced by each pass rather than accumulated: what an
+    /// evaluation grades is what its connectors answered for the window it is grading now.
+    pub alarm_data_sources: HashMap<String, Vec<metric_math::MathSeries>>,
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

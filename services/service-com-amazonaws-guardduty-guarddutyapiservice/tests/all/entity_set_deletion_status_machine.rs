@@ -10,18 +10,16 @@
 //!
 //! The rules under test, each asserted over a TABLE rather than over one call:
 //!
-//! 1. A delete is ACCEPTED when it is served, from every status the set can
+//! 1. A delete TAKES THE SET AWAY when it is served, from every status the set can
 //!    be in when the delete arrives (settled in use, settled unused, and the
 //!    transitional status a create opens): from that instant the read of the id it
-//!    deleted REPORTS the deletion — `DELETE_PENDING`, then the terminal `DELETED` the
-//!    clock owes it — and nothing walks it back.
-//! 2. An id that resolves to no record at all is refused in the only client-error
-//!    shape these operations declare — HTTP 400 `BadRequestException` in the
-//!    `x-amzn-errortype` header an SDK resolves the error shape from, under this
-//!    service's own rejection class in the body's `__type` and `type`
-//!    (`smithy_query(operation="GetThreatEntitySet")` lists that shape and the 500
-//!    server one, and nothing else) — never in a shape the operation does not declare,
-//!    which no modelled branch of a caller could match.
+//!    deleted is the family's ABSENCE, and nothing walks it back.
+//! 2. An id that resolves to no record at all is refused as the MISSING RESOURCE it
+//!    is — HTTP 404 with `ResourceNotFoundException` in the `x-amzn-errortype` header
+//!    an SDK resolves the error shape from and in the body's `__type` and `type`, a
+//!    modelled shape of this service (`smithy_query(shape="ResourceNotFoundException")`
+//!    carries `httpError` 404) — and never as a rejection of the REQUEST, which is a
+//!    different claim with its own class and status.
 //!
 //! The rows differ along what the rules generalise over: the family, the status the set
 //! held when the delete arrived (settled in use, settled unused and the transitional one
@@ -40,8 +38,7 @@ use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::{
     RESOURCE_NOT_FOUND_EXCEPTION,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DELETED_ENTITY_SETS_RETAINED, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED,
-    ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may run before the emulator is considered to have left the deletion
@@ -213,46 +210,40 @@ impl Family {
         ]
     }
 
-    /// Create a set and delete it, repeatedly, until the FIRST id's retained deleted
-    /// record has been evicted — and answer that id: a value a create really minted,
+    /// Create a set and delete it — and answer that id: a value a create really minted,
     /// for which this detector now holds no record at all.
     ///
-    /// A single delete leaves the record READABLE so the deletion can be reported; the
-    /// churn drives it out of the store ([`DELETED_ENTITY_SETS_RETAINED`]), so the id
-    /// this answers resolves to nothing anywhere.
-    async fn evicted_id(&self, router: &Router, detector_id: &str, case: &str) -> String {
-        let mut first: Option<String> = None;
-        for index in 0..=DELETED_ENTITY_SETS_RETAINED {
-            let id = self
-                .create(
-                    router,
-                    detector_id,
-                    json!({
-                        "name": format!("status_machine-churn-{index}"),
-                        "format": "STIX",
-                        "location": format!("s3://guardduty-lists/machine/churn-{index}.stix"),
-                        "activate": false,
-                    }),
-                    case,
-                )
-                .await;
-            let (status, body) = self.delete(router, detector_id, &id).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
-            );
-            first.get_or_insert(id);
-        }
-        first.expect("the churn ran at least once")
+    /// A delete takes the set away when it is served, so one cycle is what puts an id
+    /// a create really minted out of reach everywhere.
+    async fn deleted_id(&self, router: &Router, detector_id: &str, case: &str) -> String {
+        let id = self
+            .create(
+                router,
+                detector_id,
+                json!({
+                    "name": "status_machine-deleted",
+                    "format": "STIX",
+                    "location": "s3://guardduty-lists/machine/deleted.stix",
+                    "activate": false,
+                }),
+                case,
+            )
+            .await;
+        let (status, body) = self.delete(router, detector_id, &id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
+        );
+        id
     }
 }
 
 // ---------------------------------------------------------------------------
-// Rule 1: the delete is accepted, and its own read reports the deletion.
+// Rule 1: the delete takes the set away, and its own read answers the absence.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_delete_is_accepted_and_its_read_reports_the_deletion() {
+async fn a_delete_takes_the_set_away_and_its_read_answers_the_absence() {
     for family in &FAMILIES {
         for row in rows() {
             let case = format!("{}: {}", family.case, row.case);
@@ -281,45 +272,38 @@ async fn a_delete_is_accepted_and_its_read_reports_the_deletion() {
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
 
-            // The deletion is REPORTED from the instant the delete is served: the read
-            // straight after it answers the deletion's own status, and every later read
-            // agrees — until the clock takes the retained record away, which is the
-            // absence.
+            // The set is gone from the instant the delete is served: the read
+            // straight after it is the family's absence, and every later read agrees.
             for attempt in 1..=3 {
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                let read_case = format!("{case}: read {attempt} after the delete");
-                if status == 200 {
-                    let reported = body["status"].as_str().unwrap_or_default();
-                    assert!(
-                        [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
-                        "case {read_case:?}: expected the deletion to be reported, got {body:?}"
-                    );
-                } else {
-                    assert_entity_set_absent(&read_case, status, &body, &set_id);
-                }
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
+                );
             }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Rule 2: an id that resolves to no record is refused in a shape the operation
-// declares.
+// Rule 2: an id that resolves to no record is refused as a missing resource.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_unresolvable_entity_set_id_is_refused_under_a_modelled_error() {
+async fn an_unresolvable_entity_set_id_is_refused_as_a_missing_resource() {
     for family in &FAMILIES {
         let router = new_router();
         let detector_id = enabled_detector(&router).await;
 
         // The rows differ along WHY the id resolves to no record: a well-formed value no
-        // create ever minted, and one a create really minted whose retained deleted
-        // record a later delete evicted.
-        let evicted = family.evicted_id(&router, &detector_id, family.case).await;
+        // create ever minted, and one a create really minted whose set a delete took
+        // away.
+        let deleted = family.deleted_id(&router, &detector_id, family.case).await;
         let rows: [(&str, String); 2] = [
             ("an id no create minted", "0f1e2d3c4b5a69780f1e2d3c4b5a6978".to_string()),
-            ("an id whose deleted record was evicted", evicted),
+            ("an id whose set a delete took away", deleted),
         ];
 
         for (why, id) in &rows {
@@ -328,32 +312,36 @@ async fn an_unresolvable_entity_set_id_is_refused_under_a_modelled_error() {
                 let case = case.as_str();
                 let (status, got) = call(&router, method, &path, body).await;
 
-                // The status and the shape this service envelopes a client rejection
-                // of these operations in, and the class the body names it by.
+                // The status and the shape GuardDuty reports a resource it does not
+                // hold with, and the class the body names it by.
                 assert_eq!(
-                    status, 400,
-                    "case {case:?}: expected the modelled client error's 400, got {status} {got:?}"
+                    status, 404,
+                    "case {case:?}: expected the missing resource's 404, got {status} {got:?}"
                 );
                 let shape = error_shape(&got);
                 assert_eq!(
-                    shape, BAD_REQUEST_EXCEPTION,
-                    "case {case:?}: expected {BAD_REQUEST_EXCEPTION} in x-amzn-errortype, \
+                    shape, RESOURCE_NOT_FOUND_EXCEPTION,
+                    "case {case:?}: expected {RESOURCE_NOT_FOUND_EXCEPTION} in x-amzn-errortype, \
                      got {shape:?} {got:?}"
                 );
                 assert_ne!(
-                    shape, RESOURCE_NOT_FOUND_EXCEPTION,
-                    "case {case:?}: these operations declare no {RESOURCE_NOT_FOUND_EXCEPTION}, \
-                     so no SDK could unmarshal one, got {got:?}"
+                    shape, BAD_REQUEST_EXCEPTION,
+                    "case {case:?}: a resource the service does not hold is no claim about the \
+                     request, got {got:?}"
                 );
                 let class = error_code(&got);
                 assert_eq!(
-                    class, INVALID_INPUT_EXCEPTION,
-                    "case {case:?}: expected the {INVALID_INPUT_EXCEPTION} class, got \
+                    class, RESOURCE_NOT_FOUND_EXCEPTION,
+                    "case {case:?}: expected the {RESOURCE_NOT_FOUND_EXCEPTION} class, got \
                      {class:?} {got:?}"
+                );
+                assert_ne!(
+                    class, INVALID_INPUT_EXCEPTION,
+                    "case {case:?}: an absence is not this service's input rejection, got {got:?}"
                 );
                 assert_eq!(
                     got["type"].as_str(),
-                    Some(INVALID_INPUT_EXCEPTION),
+                    Some(RESOURCE_NOT_FOUND_EXCEPTION),
                     "case {case:?}: expected the class in the body's type member, got {got:?}"
                 );
                 let message = got["message"].as_str().unwrap_or_default();

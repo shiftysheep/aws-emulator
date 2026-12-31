@@ -28,6 +28,11 @@
 //!   frame they never sampled, or no profile at all — has no value to report, while a step
 //!   that holds the frame and recorded nothing for it in the states asked about scores
 //!   zero.
+//! * The series STOPS at the last window the requested range closes over: the window the
+//!   range's end falls part-way through — the one still open when the range ends at the
+//!   clock — is no step of it, so the count is the one the range and the resolution fix
+//!   and never one boundary more
+//!   ([`a_series_stops_at_the_last_window_the_range_closes_over`]).
 //!
 //! The emulator, the HTTP plumbing and the response reducers are the shared
 //! [`crate::profiling_group_lifecycle`] and [`crate::frame_metric_data`] harnesses, not a
@@ -35,8 +40,8 @@
 //! [`crate::profile_times::place_receipts`].
 
 use crate::frame_metric_data::{
-    assert_value, datum, datum_count, end_times, frame_metric, frame_metric_data, iso, profile_of,
-    series_steps, unprocessed_end_times, window_start,
+    assert_value, datum, datum_count, end_times, frame_metric, frame_metric_data, iso, now,
+    profile_of, series_steps, unprocessed_end_times, window_start,
 };
 use crate::interval_validation::create_group;
 use crate::profile_times::place_receipts;
@@ -2530,5 +2535,202 @@ async fn a_period_of_whole_steps_holds_its_length_over_the_resolution() {
             values.len(),
             reported.len()
         );
+    }
+}
+
+/// One row of the tail table: the resolution asked for, where the requested range begins,
+/// and how long it is. The rows that matter for the tail are the ones whose range does NOT
+/// close on the window its end falls in — a range ending part-way through a window, and a
+/// range ending at the emulator's own clock, which is the shape a caller asking about "the
+/// last hour" sends.
+struct TailCase {
+    label: &'static str,
+    /// `targetResolution` as sent. SOURCE: the values the model's `AggregationPeriod`
+    /// declares — `PT5M`, `PT1H` and `P1D`
+    /// (`smithy_query(query="shape", shape="AggregationPeriod")`).
+    resolution: &'static str,
+    /// That resolution's length in seconds.
+    step: i64,
+    /// Where the range begins, as epoch seconds.
+    start: i64,
+    /// How long the range is, in seconds.
+    length: i64,
+}
+
+/// The tail rows. Rows differ along what the rule generalises over: the resolution (each of
+/// the three the model's `AggregationPeriod` declares), where the range's END sits relative
+/// to that resolution's aligned grid (exactly on a boundary, part-way through a window, at
+/// the instant the clock reads), whether its START sits on the grid, and whether its length
+/// is a whole number of steps.
+fn tail_cases() -> Vec<TailCase> {
+    // Read ONCE, so a row that ends "now" sends a fixed instant: the answer is then the
+    // same whenever the request runs, and nothing is compared against a moving clock.
+    let clock = now();
+    vec![
+        TailCase {
+            label: "five-minute steps over a range ending exactly on a window boundary",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            start: DAY_START + 100,
+            length: HOUR - 100,
+        },
+        TailCase {
+            label: "five-minute steps over a range ending part-way through a window",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            start: DAY_START + 100,
+            length: HOUR + 140,
+        },
+        TailCase {
+            label: "hourly steps over a range of hours and a remainder",
+            resolution: "PT1H",
+            step: HOUR,
+            start: DAY_START + 1_234,
+            length: 3 * HOUR + 10 * 60,
+        },
+        TailCase {
+            label: "daily steps over a day that opens part-way through a daily window",
+            resolution: "P1D",
+            step: DAY,
+            start: DAY_START + HOUR + 1,
+            length: DAY,
+        },
+        TailCase {
+            label: "five-minute steps over the hour ending at the clock",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            start: clock - HOUR,
+            length: HOUR,
+        },
+        TailCase {
+            label: "hourly steps over the six hours ending at the clock",
+            resolution: "PT1H",
+            step: HOUR,
+            start: clock - 6 * HOUR,
+            length: 6 * HOUR,
+        },
+    ]
+}
+
+/// The metrics a tail row asks about: two of them, so the parallel sizing is asserted for
+/// EVERY datum of the batch rather than for a privileged first one.
+fn tail_metrics() -> Vec<serde_json::Value> {
+    vec![
+        frame_metric("A", &["RUNNABLE"]),
+        frame_metric("B", &["RUNNABLE", "WALL_TIME"]),
+    ]
+}
+
+/// RULE: the series stops at the last aggregation window of the reported resolution that
+/// the requested range closes over — the window its end falls PART-WAY through, the one
+/// still open when the range ends at the clock included, is no step — so `endTimes` holds
+/// the count the range's length over the resolution fixes and never one boundary more, and
+/// every `frameMetricData[].values` holds exactly one position per reported step.
+///
+/// This is the tail of the series as a client reads it: a caller that pre-sizes its series
+/// from the range it asked about, and zips `values` against `endTimes` position by
+/// position, is handed no trailing bucket outside its own range.
+#[tokio::test]
+async fn a_series_stops_at_the_last_window_the_range_closes_over() {
+    let harness = Harness::new();
+
+    for (index, case) in tail_cases().into_iter().enumerate() {
+        let label = case.label;
+        let name = format!("series-tail-{index}");
+        // No profile at all: every step of the range is one the group's data could be
+        // reported for, so the series carries its full count and a surplus boundary cannot
+        // hide as an instance that could not be processed.
+        create_group(&harness, &name).await;
+
+        let start = case.start;
+        let end = start + case.length;
+        let answer = frame_metric_data(
+            &harness,
+            &name,
+            &format!(
+                "?startTime={}&endTime={}&targetResolution={}",
+                iso(start),
+                iso(end),
+                case.resolution
+            ),
+            &tail_metrics(),
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {label:?}: expected 200, got {} {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+
+        let reported = end_times(&answer);
+        // The windows the range's LENGTH is made of, counting from the one its start sits
+        // in — the one series every suite here predicts the same way.
+        let expected = series_steps(start, end, case.step);
+        assert_eq!(
+            reported, expected,
+            "case {label:?}: expected the windows {expected:?} for the range {start}..{end} at \
+             {}s steps, got {reported:?}",
+            case.step
+        );
+        let expected_count =
+            usize::try_from((case.length / case.step).max(1)).expect("a small step count");
+        assert_eq!(
+            reported.len(),
+            expected_count,
+            "case {label:?}: a {}s range at {}s steps holds {expected_count} steps, got {}: \
+             {reported:?}",
+            case.length,
+            case.step,
+            reported.len()
+        );
+
+        // The tail itself: the last step's own window closes at or before the range's end,
+        // so no step of the series lies past the range, and the window the range's end
+        // falls part-way through — the one a surplus boundary would be — is no step.
+        let last = reported
+            .last()
+            .copied()
+            .unwrap_or_else(|| panic!("case {label:?}: the series must hold a step"));
+        assert!(
+            last + case.step <= end,
+            "case {label:?}: the last step {last} must close at or before the range's end \
+             {end}, got {reported:?}"
+        );
+        let open = window_start(end, case.step);
+        assert!(
+            !reported.contains(&open),
+            "case {label:?}: the window at {open}, which the range's end {end} does not \
+             close, is no step, got {reported:?}"
+        );
+        let gaps: Vec<i64> = reported.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(
+            gaps.iter().all(|gap| *gap == case.step),
+            "case {label:?}: consecutive steps must be {}s apart, got the gaps {gaps:?} over \
+             {reported:?}",
+            case.step
+        );
+
+        // The values are read index by index against the end times, for every datum of the
+        // batch: a surplus boundary would pad each of them with a position outside the
+        // range.
+        let answered = datum_count(&answer);
+        assert_eq!(
+            answered,
+            tail_metrics().len(),
+            "case {label:?}: expected one datum per requested metric, got {answered}"
+        );
+        for position in 0..answered {
+            let (_, values) = datum(&answer, position);
+            assert_eq!(
+                values.len(),
+                reported.len(),
+                "case {label:?}: datum {position} must carry one position per reported step, \
+                 got {} for {}: {values:?}",
+                values.len(),
+                reported.len()
+            );
+        }
     }
 }

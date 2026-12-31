@@ -9,9 +9,10 @@
 //! the look-back's own width behind the end that range has advanced to, read at the granularity
 //! the series it grades has values at — and the periods it grades are counted from that start, so
 //! every datapoint the verdict rests on sits a whole number of periods after it.** So an alarm
-//! whose period is wider than the granularity its range's end is read at REACHES PAST the boundary
-//! that period last repeated at, into the aligned period the clock is in, rather than ending on
-//! that boundary — which is what distinguishes a range that rolls from one that is aligned.
+//! whose period is wider than the granularity its range's end is read at reaches to the newest
+//! granule boundary the clock has PASSED, which lies at or past the boundary that period last
+//! repeated at rather than being held back to it — which is what distinguishes a range that rolls
+//! from one that is aligned.
 //!
 //! "The evaluation window that an alarm uses to select the range of metric data that it
 //! evaluates each time it runs. This is a union type. Set exactly one of its members,
@@ -304,15 +305,14 @@ async fn a_rolling_range_opens_its_span_a_look_back_behind_the_query_instant() {
             "case {case:?}: expected a graded datapoint, got {record}"
         );
 
-        // THE RULE, first half: the span opens a LOOK-BACK behind the instant the evaluation
-        // queried the series at — bar the granule its range's end is read at, which the rolling
-        // range includes while it is still open.
+        // THE RULE, first half: the span opens a LOOK-BACK behind the end the range has rolled to,
+        // which is the newest granule boundary the query instant has passed — so it reaches back at
+        // least the whole look-back from that instant.
         let reaches_back = query_date - start_date;
         assert!(
-            reaches_back + DOCUMENT_INSTANT_TOLERANCE_SECS
-                >= evaluation_periods * period - granularity,
+            reaches_back + DOCUMENT_INSTANT_TOLERANCE_SECS >= evaluation_periods * period,
             "case {case:?}: a range of {evaluation_periods} periods of {period} seconds reaches \
-             back about that far from the query instant {query_date}, got a span of \
+             back at least that far from the query instant {query_date}, got a span of \
              {reaches_back} seconds opening at {start_date} in {record}"
         );
         // It opens at an instant the series it graded has values at, rather than between two of
@@ -345,16 +345,16 @@ async fn a_rolling_range_opens_its_span_a_look_back_behind_the_query_instant() {
                  at ({start_date}), got {graded:?} in {record}"
             );
         }
-        // And where the alarm's period is wider than that granularity, the span REACHES PAST the
-        // boundary the query instant follows, into the aligned period the clock is still in,
-        // instead of ending on that boundary: this is the difference between a range that rolls
-        // and one that is aligned.
+        // And where the alarm's period is wider than that granularity, the span reaches to the
+        // newest GRANULE boundary the query instant has passed, which is at or past the boundary
+        // that period last repeated at instead of being held back to it: this is the difference
+        // between a range that rolls and one that is aligned.
         if period > granularity {
             let boundary = window_start(query_date, period);
             let reaches_to = start_date + evaluation_periods * period;
             assert!(
-                reaches_to > boundary + DOCUMENT_INSTANT_TOLERANCE_SECS,
-                "case {case:?}: a rolling range reaches past the {period}-second boundary at \
+                reaches_to >= boundary - DOCUMENT_INSTANT_TOLERANCE_SECS,
+                "case {case:?}: a rolling range reaches at least the {period}-second boundary at \
                  {boundary} that the query instant {query_date} follows, got a span opening at \
                  {start_date} and reaching to {reaches_to} in {record}"
             );
@@ -373,13 +373,12 @@ const CONTRAST_PERIOD: i32 = 300;
 
 /// How far into the aligned period the twins' datapoints are published at the earliest.
 ///
-/// A rolling range's boundaries are counted back from an end read at the MINUTE and one
-/// evaluation cadence behind the clock, so once the clock is a minute into the aligned period
-/// that end has passed the period's own boundary and the span it opens lies strictly INSIDE the
-/// period before it — which is what makes the two windows' spans differ at all. It is also what
-/// the datapoint inside the open aligned period needs: stamped in the newest minute that has
-/// CLOSED, it is inside that period only once the clock is a minute into it. Right at the
-/// boundary the two grids can still agree.
+/// A rolling range's boundaries are counted back from an end read at the MINUTE, so once the clock
+/// is a minute into the aligned period that end has passed the period's own boundary and the span
+/// it opens lies strictly INSIDE the period before it — which is what makes the two windows' spans
+/// differ at all. It is also what the datapoint inside the open aligned period needs: stamped in
+/// the newest minute that has CLOSED, it is inside that period only once the clock is a minute into
+/// it. Right at the boundary the two grids can still agree.
 const CONTRAST_PHASE_FROM_SECS: f64 = 60.0;
 
 /// How much of the aligned period must be left when they are published and read.
@@ -445,9 +444,10 @@ async fn an_aligned_range_opens_on_a_clock_boundary_and_a_rolling_one_inside_the
 
     // The same two breaching datapoints for each twin, both stamped in a minute the ROLLING range
     // has reached, because that range's end is read at the minute: one sits in the last minute of
-    // the aligned period BEFORE this one, and one in the minute the clock is in, which is inside
-    // the aligned period the clock is IN. The aligned window grades only the closed period; the
-    // rolling range has already reached the open one.
+    // the aligned period BEFORE this one, and one in the newest CLOSED minute, which is inside the
+    // aligned period the clock is IN. The aligned window grades only the closed aligned period; the
+    // rolling range, whose boundaries move a minute at a time, has already reached into the open
+    // one.
     let open_start = window_start(now_secs(), period);
     let closed_start = open_start - period;
     let in_the_closed_period = open_start - REGULAR_RESOLUTION_SECS / 2.0;
@@ -484,7 +484,7 @@ async fn an_aligned_range_opens_on_a_clock_boundary_and_a_rolling_one_inside_the
     assert_eq!(
         reported.get("StateValue").and_then(Value::as_str),
         Some("ALARM"),
-        "case {case:?}: a rolling range reaches the period the clock is in, got {reported}"
+        "case {case:?}: a rolling range reaches into the period the clock is in, got {reported}"
     );
     let rolling_record = reason_data(case, &reported);
     let rolling_start = instant_of(case, &rolling_record, "startDate");

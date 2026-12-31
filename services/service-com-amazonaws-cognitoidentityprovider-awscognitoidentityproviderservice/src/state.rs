@@ -172,6 +172,12 @@ mod domain_routing;
 /// The four fixed authentication context class reference levels a user pool
 /// reports, and the name each one carries for a pool that overrides none.
 mod acr_levels;
+/// The PER-USER HOURLY request caps a user pool holds its self-service
+/// operations to, and the sentence a capped request is refused with.
+mod hourly_attempts;
+/// Which Region a user pool's Lambda trigger ARNs may name, and the sentence a
+/// configuration naming another Region is refused with.
+mod lambda_trigger_arns;
 /// What AUTHENTICATED one sign-in, as the identity token it mints states it: the
 /// methods it proved and the authentication context class they satisfy.
 mod authentication_context;
@@ -208,6 +214,8 @@ pub use locators::*;
 pub use access_token_signature::*;
 pub use acr_levels::*;
 pub use authentication_context::*;
+pub use hourly_attempts::*;
+pub use lambda_trigger_arns::*;
 pub use dcr_configuration::*;
 pub use device_auth::*;
 pub use device_records::*;
@@ -382,11 +390,27 @@ pub fn effective_refresh_token_validity(requested: i32) -> i32 {
     }
 }
 
-/// The `AuthSessionValidity` an app client holds when a create or an update
-/// carried `requested`: the value asked for, or the service default every app
-/// client gets.
+/// The `AuthSessionValidity` an app client holds when a CREATE carried
+/// `requested`: the value asked for, or the service default every app client
+/// gets.
 pub fn effective_auth_session_validity(requested: Option<i32>) -> i32 {
     requested.unwrap_or(DEFAULT_AUTH_SESSION_VALIDITY_MINUTES)
+}
+
+/// The `AuthSessionValidity` an app client holds after an UPDATE carried
+/// `requested` over the `held` minutes it was configured with: the value asked
+/// for, or the configured window when the request names none.
+///
+/// The challenge-session window is the one app-client setting an update does not
+/// put back to the service default: a request that names no
+/// `AuthSessionValidity` leaves the app client answering challenges in the window
+/// it was configured with, so the value a read reports after such an update is
+/// the one the last request that named it asked for — and
+/// [`DEFAULT_AUTH_SESSION_VALIDITY_MINUTES`] for an app client no request ever
+/// named it on, which is what the create stores
+/// ([`effective_auth_session_validity`]).
+pub fn updated_auth_session_validity(requested: Option<i32>, held: i32) -> i32 {
+    requested.unwrap_or(held)
 }
 
 /// The `TokenValidityUnits` an app client holds when a create or an update
@@ -1867,8 +1891,8 @@ pub const MAX_DEVICES_PER_USER: usize = 200;
 pub const MAX_PASSWORD_HISTORY_PER_USER: usize = 24;
 
 /// The most resource servers one user pool holds: Amazon Cognito's published quota
-/// "Resource servers per user pool", whose AWS default value is this number and which an
-/// account can ask to have raised (Service Quotas' `cognito-idp` catalog, quota code
+/// "Resource servers per user pool", whose published default value is this number and which
+/// an account can ask to have raised (Service Quotas' `cognito-idp` catalog, quota code
 /// `L-7CDAF993`). It is the limit this service ENFORCES, so the value a caller discovers
 /// before provisioning is the one a create past it is refused against.
 ///
@@ -1876,7 +1900,7 @@ pub const MAX_PASSWORD_HISTORY_PER_USER: usize = 24;
 /// catalog publishes for that quota code in
 /// `services/service-com-amazonaws-servicequotas-servicequotasv20190624/src/state/quota_rows/cognito_idp.rs`
 /// (each side has a test pinning it).
-pub const MAX_RESOURCE_SERVERS_PER_POOL: usize = 25;
+pub const MAX_RESOURCE_SERVERS_PER_POOL: usize = 100;
 
 /// The most identity providers one user pool holds.
 pub const MAX_IDENTITY_PROVIDERS_PER_POOL: usize = 1_000;
@@ -4601,11 +4625,11 @@ impl LimitLookupFailure {
 /// is the rate this account has already PROVISIONED for the limit: provisioning
 /// it again provisions nothing, so it is refused rather than stored, which is
 /// what lets a caller tell a limit it has already set from one this call moved.
-/// A limit this account has provisioned NOTHING for is in no such state,
-/// whatever rate that limit is enforced at, so its FIRST provisioning is stored
-/// at every rate of the range — the included rate among them, which the model
-/// admits: "the value must be between the default limit and your account-level
-/// maximum limit in Service Quotas" (`UpdateProvisionedLimit`).
+/// An account that has provisioned NOTHING for the limit holds no rate for it at
+/// all — the rate a read publishes is then the rate the category includes rather
+/// than one this account provisioned — so the first adjustment of such a limit
+/// provisions a rate where none stood and is carried out, at the included rate as
+/// at any other rate in range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateRefusal {
     /// The requested rate is below the rate the limit includes, which is the
@@ -4614,8 +4638,8 @@ pub enum RateRefusal {
     /// The requested rate is above the account's Service Quotas ceiling for
     /// this limit, so provisioning it would need a quota increase first.
     AboveQuotaCeiling { requested: i32, ceiling: i32 },
-    /// The requested rate is the rate this account has already PROVISIONED for
-    /// this limit
+    /// The requested rate is the rate this account has already PROVISIONED for the
+    /// limit
     /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::provisioned_api_rate`])
     /// — so the request provisions nothing at all.
     SameAsProvisioned,
@@ -4650,18 +4674,18 @@ impl RateRefusal {
             Self::AboveQuotaCeiling { requested, ceiling } => {
                 format!("Requested value {requested} exceeds Service Quota ceiling of {ceiling}")
             }
-            // A request for the rate this account has already provisioned names
-            // neither a rate nor a bound: the whole of what the caller has to
-            // know is that the limit it asked for is the limit it has already
-            // provisioned, so the sentence states that relation and nothing
-            // about the category, the rate or the account.
+            // A request for the rate the limit already stands at names neither a
+            // rate nor a bound: the whole of what the caller has to know is that
+            // the limit it asked for is the limit already in force, so the
+            // sentence states that relation and nothing about the category, the
+            // rate or the account.
             Self::SameAsProvisioned => SAME_AS_PROVISIONED_MESSAGE.to_string(),
         }
     }
 }
 
-/// The one sentence a request for the rate this account has already provisioned
-/// is refused with. It carries no category, no rate and no bound, so it is the
+/// The one sentence a request for the rate the limit already stands at is
+/// refused with. It carries no category, no rate and no bound, so it is the
 /// same sentence for every limit and every rate.
 ///
 /// Recorded behaviour: the sentence ends without a full stop, which is this
@@ -4765,10 +4789,12 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     ///
     /// A read of this rate does not say WHO put it in force: the rate the
     /// account provisioned and the rate the category includes are reported the
-    /// same way, and nothing on the wire tells them apart — and nothing has to,
-    /// because this rate is the one an adjustment is measured against
-    /// ([`Self::set_api_category_limit`]): a request for the rate a read
-    /// publishes adjusts nothing however the limit came to stand there.
+    /// same way, and nothing on the wire tells them apart. Which is why an
+    /// adjustment is NOT measured against it but against the rate the account
+    /// holds as provisioned ([`Self::provisioned_api_rate`], the comparison
+    /// [`Self::set_api_category_limit`] makes): the first adjustment of a limit
+    /// provisions a rate where the account held none, whatever rate a read of it
+    /// published.
     #[must_use]
     pub fn enforced_api_rate(&self, category: &ApiCategory) -> i32 {
         self.provisioned_api_rate(category)
@@ -4787,9 +4813,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// the same as the account holding that rate as provisioned.
     ///
     /// Nothing on the wire distinguishes the two, so this is state of the
-    /// account rather than of a response: what an adjustment is measured
-    /// against is the rate in force ([`Self::enforced_api_rate`]), which this
-    /// rate is while the account holds one.
+    /// account rather than of a response — and it is what an adjustment is
+    /// measured against ([`Self::set_api_category_limit`]): a request for the
+    /// rate this account has provisioned provisions nothing, while a request on a
+    /// limit this account has provisioned nothing for always moves it from
+    /// holding none to holding one.
     #[must_use]
     pub fn provisioned_api_rate(&self, category: &ApiCategory) -> Option<i32> {
         self.provisioned_api_rates.get(category.name).copied()
@@ -4844,16 +4872,16 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// for any rate in that range moves the limit to it, whichever rate the
     /// limit stood at before.
     ///
-    /// The rate this account has already PROVISIONED for the limit is refused
+    /// The rate the account has ALREADY PROVISIONED for the limit is refused
     /// ([`RateRefusal::SameAsProvisioned`]), because such a request provisions
-    /// nothing: the account holds that very rate for that very definition
-    /// already. The comparison is against the rate the account PROVISIONED
-    /// ([`Self::provisioned_api_rate`]) rather than against the rate the limit is
-    /// enforced at, because a limit the account has provisioned nothing for holds
-    /// no rate of its own at all — it is enforced at the rate its category
-    /// INCLUDES ([`Self::enforced_api_rate`]) — so the FIRST provisioning of a
-    /// limit is one the account has not made yet whichever rate of the range it
-    /// asks for, the included rate itself included, and it is stored. That
+    /// nothing: that very rate is provisioned for that very definition already.
+    /// The comparison is against the rate the account HOLDS as provisioned
+    /// ([`Self::provisioned_api_rate`]) rather than against the rate a read
+    /// publishes ([`Self::enforced_api_rate`], which falls back to the rate the
+    /// category includes): a limit this account has provisioned nothing for holds
+    /// no rate at all, so the first adjustment of it provisions a rate where none
+    /// stood — at the included rate as at any other rate in range — and only a
+    /// repeat of a rate an earlier adjustment stored provisions nothing. That
     /// comparison is made BEFORE the range is examined, so it is the answer
     /// whatever headroom the account's quota leaves.
     ///

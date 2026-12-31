@@ -191,23 +191,28 @@ async fn the_single_statement_surface_still_serves_the_disjunctions_it_reads_as_
     // a result set, so the statement is the union of one read per branch and runs. The rows
     // differ along the form the sort-key condition takes and whether the branches pin one
     // partition or two.
+    //
+    // WHICH rows the union serves is what this suite reads. What ORDER they come in is the
+    // layout of the key space the read walks and not the order the branches were written in
+    // — the rule `partiql_select_reads_the_key_space_walk` reads — so the rows are compared
+    // here as the SET of them, by the sort key each carries.
     for (case, statement, items) in [
         (
             "branches that each pin the same partition",
             format!("SELECT sk FROM \"{TABLE}\" WHERE pk = 'p1' AND sk = 1 OR pk = 'p1' AND sk = 2"),
-            json!([{"sk": {"N": "1"}}, {"sk": {"N": "2"}}]),
+            vec!["1", "2"],
         ),
         (
             "branches that pin two partitions",
             format!("SELECT sk FROM \"{TABLE}\" WHERE pk = 'p1' AND sk = 1 OR pk = 'p2' AND sk = 2"),
-            json!([{"sk": {"N": "1"}}, {"sk": {"N": "2"}}]),
+            vec!["1", "2"],
         ),
         (
             "a negated sort-key branch beside an equality",
             format!(
                 "SELECT sk FROM \"{TABLE}\" WHERE pk = 'p1' AND NOT sk = 1 OR pk = 'p1' AND sk = 2"
             ),
-            json!([{"sk": {"N": "2"}}]),
+            vec!["2"],
         ),
     ] {
         let (status, answered) = call(
@@ -221,9 +226,23 @@ async fn the_single_statement_surface_still_serves_the_disjunctions_it_reads_as_
             "case {case:?} ({statement}): expected the union to be served, got {status} with \
              {answered}"
         );
+        let mut served: Vec<String> = answered["Items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| item["sk"]["N"].as_str().unwrap_or("<no sk>").to_string())
+            .collect();
+        // Sorted by the NUMBER each sort key states, since `sk` is a number key and its text
+        // order is not its own ("Numbers are sent across the network to DynamoDB as strings
+        // ... However, DynamoDB treats them as number type attributes", `AttributeValue$N`).
+        served.sort_by(|left, right| {
+            left.parse::<f64>()
+                .unwrap_or_default()
+                .total_cmp(&right.parse::<f64>().unwrap_or_default())
+        });
         assert_eq!(
-            answered["Items"], items,
-            "case {case:?} ({statement}): expected {items}, got {answered}"
+            served, items,
+            "case {case:?} ({statement}): expected the rows {items:?}, got {answered}"
         );
     }
 

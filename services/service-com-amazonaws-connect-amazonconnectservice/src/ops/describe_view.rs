@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeView
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeView`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED. Reports the view an identifier names, as it is stored
+//! ([`crate::state::ViewRecord`]): the read the create of a view is proved by. Nothing is
+//! derived from the request — every `View` member is the stored one.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeView::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "The view identifier can contain an optional qualifier … If it is not supplied, then
+//! $LATEST is assumed for customer managed views and an error is returned if there is no
+//! published content available", so an unpublished view is reported only to a caller that asks
+//! for `$SAVED` ([`crate::state::view_label_target`]).
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +157,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeView` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeViewErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeView"))
+        let _ = ctx;
+        // The path label is judged BEFORE any state is resolved, by the one rule every
+        // operation whose addressed resource lives inside an instance applies
+        // (`crate::state::instance_label_refusal`).
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(DescribeViewErrorModeled::InvalidRequestException(refusal).into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        // Retrieving a view reports what is stored, so this call writes nothing.
+        let store = state.lock();
+        let Some(instance) = store.instances.get(&input.instance_id) else {
+            return Err(not_found());
+        };
+        // The identifier can be "supplied as a ViewId or ARN" and can carry a qualifier, both
+        // read by the one reader of a view's identifier.
+        let Some((view, content)) = instance.view_addressed(&input.view_id) else {
+            return Err(not_found());
+        };
+        // "$LATEST is assumed … and an error is returned if there is no published content
+        // available": a view nothing has published holds no content under that qualifier, so
+        // the read answers the same not-found refusal as one naming no view at all.
+        let Some(reported) = view.to_view(content) else {
+            return Err(not_found());
+        };
+
+        Ok(DescribeViewOutput {
+            view: Some(reported),
+        })
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an identifier that resolved to no
+/// instance, no view of it, or no content of that view is refused with: this service's fixed
+/// not-found sentence, as every operation whose addressed resource lives INSIDE an instance
+/// words it ([`crate::state::resource_not_found`]).
+fn not_found() -> DescribeViewError {
+    DescribeViewErrorModeled::ResourceNotFoundException(crate::state::resource_not_found()).into()
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for an engine that does not carry this
+/// service's store at all.
+fn store_unavailable() -> DescribeViewError {
+    DescribeViewErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
 }

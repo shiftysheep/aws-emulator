@@ -204,6 +204,10 @@ pub(super) fn onward_request(
     // built from it: the PATH parameters decide the address itself, so the mappings are
     // resolved first and the request is addressed from them.
     let mut mapped = MappedRequest::default();
+    // The client's body is read as a JSON document AT MOST ONCE per request, however many
+    // mappings name a JSON expression over it ([`mapped_request_parameter`]).
+    let mut body_document: Option<::serde_json::Value> = None;
+    let mut read_body = false;
     for (key, value) in integration.request_parameters.iter().flatten() {
         let Some((location, name)) = integration_request_parameter(key) else {
             return Some(PassedThrough::Unserved(UnservedIntegration {
@@ -215,7 +219,21 @@ pub(super) fn onward_request(
                 ),
             }));
         };
-        let value = match mapped_request_parameter(value, req, path_parameters) {
+        if !read_body && value.starts_with(crate::ops::put_method::METHOD_REQUEST_BODY_PREFIX) {
+            read_body = true;
+            body_document = call
+                .inputs
+                .payload
+                .as_deref()
+                .and_then(|payload| ::serde_json::from_slice(payload).ok());
+        }
+        let value = match mapped_request_parameter(
+            value,
+            req,
+            path_parameters,
+            &call.inputs,
+            body_document.as_ref(),
+        ) {
             MappedParameter::Value(mapped) => mapped,
             // The source names a location this emulator reads and the request carries
             // nothing there, so the mapping maps nothing: the backend is called without

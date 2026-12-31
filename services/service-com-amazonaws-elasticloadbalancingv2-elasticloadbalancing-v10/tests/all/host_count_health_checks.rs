@@ -8,9 +8,11 @@
 //!
 //! **WHAT one check observes**: a load balancer CHECKS the registrations of every target group
 //! it routes to, and a registration is reported healthy only while the emulator holds
-//! something that stands behind it — an address a network interface of the account holds, a
-//! running instance — while one it holds nothing behind is reported `unhealthy` with the
-//! reason its check failed for; a registration nothing could be observed about keeps the
+//! something that stands behind it AND answers on the port the check connects to — a workload
+//! of this emulator listening at the registered address, a running instance — while one nothing
+//! answers for, an address no interface of the account holds as much as one it holds with
+//! nothing serving the checked port, is reported `unhealthy` with the reason its check failed
+//! for; a registration nothing could be observed about keeps the
 //! health the clock owes it. The counts those verdicts add up to are published as the
 //! `HealthyHostCount` / `UnHealthyHostCount` series of the `(target group, load balancer)`
 //! pair, and a target group no listener forwards to publishes neither.
@@ -37,11 +39,15 @@
 //! readers would answer. The series as a CLIENT reads it, through
 //! `cloudwatch:GetMetricStatistics`, is asserted by `core/router/tests/all/`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state as cloudwatch;
 use ::service_com_amazonaws_ec2_amazonec2::ops::types as ec2_types;
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
+use ::service_common::served_http_addresses::{
+    AddressAnswer, ServedAddressHandle, ServedAddresses, ServesHttp,
+};
 use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::host_counts::{
     APPLICATION_NAMESPACE, HEALTHY_HOST_COUNT, LOAD_BALANCER_DIMENSION, TARGET_GROUP_DIMENSION,
     UNHEALTHY_HOST_COUNT,
@@ -74,6 +80,32 @@ const UNKNOWN_VPC: &str = "vpc-0c0un70000000002";
 /// The address the seeded network interface holds, and two the inventory holds nothing for.
 const SERVED: &str = "10.60.1.10";
 const DEAD: [&str; 2] = ["10.60.1.200", "10.60.1.201"];
+
+/// The port every group of this suite checks its registrations on, which is the port its
+/// targets receive traffic on.
+const TARGET_PORT: i32 = 80;
+
+/// The server the workload behind [`SERVED`] listens with, published exactly where the service
+/// running such a workload publishes one — so a check of that address is one something of this
+/// emulator answers.
+#[derive(Debug)]
+struct Workload;
+
+impl ServesHttp for Workload {
+    fn serve(&self, _method: &str, _path: &str) -> Option<AddressAnswer> {
+        Some(AddressAnswer {
+            status: 200,
+            content_type: Some("text/plain".to_string()),
+            body: b"served-by-the-workload".to_vec(),
+        })
+    }
+}
+
+/// Publish that server, for as long as the handle it answers with is held.
+fn serve_the_workload(engine: &std::sync::Arc<engine::InMemoryEngine>) -> ServedAddressHandle {
+    let addresses = ServedAddresses::of(&**engine).expect("the shared engine vends the records");
+    addresses.publish(SERVED, TARGET_PORT, Arc::new(Workload))
+}
 
 /// Seed the account's EC2 inventory with one VPC, one subnet of it, and one network
 /// interface holding [`SERVED`].
@@ -305,10 +337,12 @@ struct Row {
 async fn a_registration_is_healthy_only_while_the_emulator_holds_something_behind_it() {
     let (router, engine) = emulator();
     seed_inventory(&engine);
+    // The workload's own server, listening for the whole run.
+    let _listening = serve_the_workload(&engine);
 
     let rows: [Row; 4] = [
         Row {
-            case: "an address a network interface of the account holds",
+            case: "an address a workload of this emulator is listening at",
             name: "probe-served",
             vpc: VPC,
             addresses: &[SERVED],
@@ -478,8 +512,8 @@ struct CadenceRow {
     interval_seconds: u64,
     /// `UnhealthyThresholdCount`, how many consecutive failing checks the verdict takes.
     unhealthy_threshold: u32,
-    /// The address registered with the group: one no network interface of the account holds,
-    /// so every check of it is answered by nothing, or the one an interface does hold.
+    /// The address registered with the group: one nothing of this emulator answers at, so
+    /// every check of it is answered by nothing, or the one a workload is listening at.
     address: &'static str,
     /// The `TargetHealth$State` the registration must settle on.
     reaches: &'static str,
@@ -511,7 +545,7 @@ const CADENCE_ROWS: [CadenceRow; 4] = [
         reaches: UNHEALTHY,
     },
     CadenceRow {
-        case: "an address a network interface of the account holds",
+        case: "an address a workload of this emulator is listening at",
         name: "cadence-served",
         interval_seconds: 5,
         unhealthy_threshold: 2,
@@ -613,6 +647,8 @@ async fn settling(router: &MultiServiceRouter, case: &str, arn: &str) -> Settled
 async fn every_configured_cadence_and_threshold_reaches_the_verdict_its_checks_decide() {
     let (router, engine) = emulator();
     seed_inventory(&engine);
+    // The workload's own server, listening for the whole run.
+    let _listening = serve_the_workload(&engine);
     let load_balancer = create_load_balancer(&router, "cadence-alb").await;
 
     // Every row's group is attached before any verdict is waited for, so the one clock drives

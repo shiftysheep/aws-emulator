@@ -414,12 +414,12 @@ async fn the_share_summaries_are_paged_by_the_requested_page_size() {
         }
         assert_eq!(
             status, 400,
-            "case {case:?}: a token this service did not mint is a bad parameter, got {status} \
+            "case {case:?}: a token this service did not mint is refused, got {status} \
              with {body}"
         );
         assert_eq!(
             error_code(&body),
-            "InvalidParametersException",
+            "ValidationException",
             "case {case:?}: unexpected error in {body}"
         );
     }

@@ -256,10 +256,11 @@ struct Environment {
 
 /// The clusters, gateways and services of [`Environment`], with the associations in place.
 ///
-/// The order is deliberately mixed: the main cluster's services are created AFTER its
-/// associations, so the CREATE is the call that brings their routes into being, while the second
-/// cluster's service is created BEFORE its association, so the ASSOCIATE is — "After a cluster is
-/// associated with a gateway, services in that cluster can use the gateway for ingress".
+/// Each cluster is put behind its gateways BEFORE the services that use them are created: a
+/// service may only declare a gateway connector in a cluster a gateway whose ingress path the
+/// connector applies to is already associated with ("After a cluster is associated with a
+/// gateway, services in that cluster can use the gateway for ingress"), which the create of such
+/// a service is held to.
 async fn environment(case: &str) -> Environment {
     let router = service();
     let cluster = create_cluster(&router, "routes-main", case).await;
@@ -299,8 +300,15 @@ async fn environment(case: &str) -> Environment {
     // A service that declares no connector uses no gateway, however many its cluster is
     // associated with.
     create_service(&router, &cluster, "plain", None, case).await;
-    // The same service NAME in another cluster, which is another service with routes of its own —
-    // created before that cluster is put behind the public gateway.
+    // The same service NAME in another cluster, which is another service with routes of its own
+    // — created once that cluster is behind the public gateway.
+    ok(
+        &router,
+        "AssociateGatewayWithCluster",
+        json!({ "gateway": public_gateway, "cluster": second_cluster }),
+        case,
+    )
+    .await;
     let second_web = create_service(
         &router,
         &second_cluster,
@@ -309,22 +317,10 @@ async fn environment(case: &str) -> Environment {
         case,
     )
     .await;
-    ok(
-        &router,
-        "AssociateGatewayWithCluster",
-        json!({ "gateway": public_gateway, "cluster": second_cluster }),
-        case,
-    )
-    .await;
-    // And a connector in a cluster no gateway is associated with, which holds no route at all.
-    create_service(
-        &router,
-        &idle_cluster,
-        "edge",
-        Some(json!([connector("http", None)])),
-        case,
-    )
-    .await;
+    // And a service in a cluster no gateway is associated with, which declares no connector:
+    // there is no ingress path for one to attach to, and a create that declares one there is
+    // refused (pinned by the case below).
+    create_service(&router, &idle_cluster, "edge", None, case).await;
 
     Environment {
         router,
@@ -420,7 +416,9 @@ async fn a_route_exists_for_each_connector_and_association_and_for_nothing_else(
         );
     }
 
-    // A cluster no gateway is associated with holds no route, whatever its services declare.
+    // A cluster no gateway is associated with holds no route, whatever its services declare —
+    // and a service that would declare a connector there is refused, since the connector would
+    // attach the service to no ingress path at all.
     let idle = list_routes(
         &env.router,
         json!({ "cluster": env.idle_cluster }),
@@ -430,6 +428,55 @@ async fn a_route_exists_for_each_connector_and_association_and_for_nothing_else(
     assert!(
         idle.is_empty(),
         "case {case:?}: expected no route in a cluster associated with no gateway, got {idle:?}"
+    );
+    let row = "a connector in a cluster no gateway is associated with";
+    let (code, message) = refusal(
+        &env.router,
+        "CreateService",
+        json!({
+            "cluster": env.idle_cluster,
+            "serviceName": "unroutable",
+            "taskDefinition": FAMILY,
+            "desiredCount": 0,
+            "networkConfiguration": awsvpc_network_configuration(),
+            "gatewayConnectors": [connector("http", None)],
+        }),
+        row,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (
+            "InvalidParameterException",
+            "Cannot use a gateway connector in a cluster with no active gateway association. \
+             Associate a gateway with the cluster first."
+        ),
+        "case {row:?}: expected the create to refuse a connector with no ingress path, got {code} \
+         with {message:?}"
+    );
+    // The rule is the member's, so the UPDATE that would leave a service holding such a connector
+    // is refused too, and the service keeps the connectors it had.
+    let row = "a connector added by an update in that same cluster";
+    let (code, message) = refusal(
+        &env.router,
+        "UpdateService",
+        json!({
+            "cluster": env.idle_cluster,
+            "service": "edge",
+            "gatewayConnectors": [connector("http", None)],
+        }),
+        row,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (
+            "InvalidParameterException",
+            "Cannot use a gateway connector in a cluster with no active gateway association. \
+             Associate a gateway with the cluster first."
+        ),
+        "case {row:?}: expected the update to refuse a connector with no ingress path, got {code} \
+         with {message:?}"
     );
 
     // And the connector itself is the service's own configuration, read back through the revision

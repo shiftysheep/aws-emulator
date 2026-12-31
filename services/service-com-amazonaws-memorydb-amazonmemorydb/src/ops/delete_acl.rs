@@ -151,6 +151,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let region = crate::state::request_region(ctx);
+        // THE IDENTIFIER'S RULE FIRST: a value no ACL name can ever be is refused as the
+        // parameter VALUE it is, in the one sentence every name of this kind is refused
+        // by, rather than reported as an ACL that happens to be missing.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::Acl,
+            &input.acl_name,
+        ) {
+            return Err(DeleteACLErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // An ACL name is a case-insensitive identifier, so the name this request
         // deletes is folded exactly as the store is keyed.
         let acl_name = crate::state::fold_name(&input.acl_name);
@@ -252,7 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         acl.settles_at = None;
         acl.pending_user_names_to_add.clear();
         acl.pending_user_names_to_remove.clear();
-        let response = acl.to_api(clusters, minimum_engine_version);
+        let response = acl.to_api(clusters, &minimum_engine_version);
         // The change this call made, recorded against the resource it made it to, so
         // `DescribeEvents` reports it.
         state.record_event(

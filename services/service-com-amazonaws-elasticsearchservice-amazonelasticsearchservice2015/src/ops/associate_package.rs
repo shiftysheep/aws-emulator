@@ -7,9 +7,12 @@
 //! `ListDomainsForPackage` entry are built from.
 //!
 //! A domain takes a package only once it is on the latest service software,
-//! which a domain still provisioning a change is not: that request is refused
-//! with the modelled 400 `ValidationException` BEFORE anything is written, so
-//! the refused call leaves both lists exactly as they were. A request naming a
+//! which a domain still provisioning a change is not — and neither is a name
+//! this Region holds no domain under, which the control plane cannot confirm is
+//! on that software at all: either request is refused with the modelled 400
+//! `ValidationException` ([`crate::state::NOT_ON_LATEST_SOFTWARE_MESSAGE`])
+//! BEFORE anything is written and before the domain is resolved as a resource,
+//! so the refused call leaves both lists exactly as they were. A request naming a
 //! package the domain ALREADY holds asks for no change at all and is refused
 //! with the modelled 409 `ConflictException`
 //! ([`crate::state::PACKAGE_ALREADY_IN_DESIRED_STATE`]), leaving the stored
@@ -194,33 +197,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(package) = store.visible_package(&region, &input.package_id) else {
             // An id that resolves to no package visible here is refused as the bad
             // input VALUE the service treats it as — see
-            // [`crate::state::PACKAGE_NOT_FOUND_MESSAGE`]. The DOMAIN below misses
-            // differently: that refusal is the missing-resource one this API records
-            // for a domain it cannot resolve.
+            // [`crate::state::PACKAGE_NOT_FOUND_MESSAGE`]. The DOMAIN below is not
+            // resolved as a resource at all: what this operation reports about it
+            // is the feature precondition under it.
             return Err(AssociatePackageErrorModeled::ValidationException(
                 crate::state::package_not_found(),
             )
             .into());
         };
-        let Some(domain) = store
+
+        // THE DOMAIN'S FEATURE PRECONDITION, which this operation reports BEFORE it
+        // resolves the domain as a resource and before any write: a package is
+        // installed only on a domain the control plane can confirm is on the latest
+        // service software. A domain still provisioning a change has not finished
+        // moving onto its service software, and a name this Region holds no domain
+        // under cannot be confirmed to be on it either — so both are refused with
+        // the service's fixed software-version sentence rather than one of them
+        // being reported as a domain that does not exist, which is a claim about a
+        // different thing and sends a caller to create a domain instead of
+        // upgrading one.
+        let on_latest_software = store
             .domains
             .get(&crate::state::domain_key(&region, &input.domain_name))
-        else {
-            // Same refusal class, same status, for the other resource the URI names.
-            return Err(crate::scaffolded::Scaffolded::not_found(
-                AssociatePackageErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(format!("Domain not found: {}", input.domain_name)),
-                    },
-                ),
-            ));
-        };
-
-        // THE SOFTWARE-VERSION GATE, which runs before any write: a domain that
-        // is still provisioning a change has not finished moving onto its
-        // service software, so it is not on the latest one and cannot take a
-        // package yet.
-        if domain.processing(now) {
+            .is_some_and(|domain| !domain.processing(now));
+        if !on_latest_software {
             return Err(AssociatePackageErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(NOT_ON_LATEST_SOFTWARE_MESSAGE.to_string()),

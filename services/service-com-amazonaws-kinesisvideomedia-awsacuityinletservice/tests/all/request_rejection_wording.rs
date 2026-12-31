@@ -53,7 +53,10 @@ fn must_match(pattern: &str) -> String {
 }
 
 /// RULE 1: a `StartSelector` missing the companion member its type requires is refused 400
-/// `InvalidArgumentException`, stating the requirement and then the selector as sent.
+/// `InvalidArgumentException`, stating the requirement and then the selector as sent — and a
+/// selector naming a FRAGMENT NUMBER beside a start point of another kind is refused the same
+/// way, stating that the two cannot be combined
+/// (`crate::get_media_start_selector_rules` is that rule's own suite).
 #[tokio::test]
 async fn every_start_selector_missing_its_companion_states_the_requirement_and_the_selector() {
     let harness = Harness::new();
@@ -140,7 +143,7 @@ async fn every_start_selector_missing_its_companion_states_the_requirement_and_t
                 "StartSelectorType": "SERVER_TIMESTAMP",
                 "AfterFragmentNumber": "91000000000000000000000000000001",
             }),
-            "Start Timestamp must be specified for StartSelector : StartSelector(\
+            "FRAGMENT_NUMBER can NOT be specified with SERVER_TIMESTAMP : StartSelector(\
              startSelectorType=SERVER_TIMESTAMP, \
              afterFragmentNumber=91000000000000000000000000000001, startTimestamp=null, \
              continuationToken=null)"
@@ -161,7 +164,7 @@ async fn every_start_selector_missing_its_companion_states_the_requirement_and_t
                 "AfterFragmentNumber": "7",
                 "StartTimestamp": 0,
             }),
-            "ContinuationToken must be specified for StartSelector : StartSelector(\
+            "FRAGMENT_NUMBER can NOT be specified with CONTINUATION_TOKEN : StartSelector(\
              startSelectorType=CONTINUATION_TOKEN, afterFragmentNumber=7, \
              startTimestamp=1970-01-01T00:00:00Z, continuationToken=null)"
                 .to_string(),

@@ -35,18 +35,15 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state::MAX_CONTEXTS_PER_AGENT_PROFILE;
 
-use super::agent_contexts::{create_context, get_context, id_of, summary};
+use super::agent_contexts::{
+    assert_context_profile_missing, create_context, get_context, id_of, summary,
+};
 use super::agent_goals::{absent_profile_arn, profile_arn_of};
-use super::workload_harness::{assert_not_found, member, Answer, Client};
+use super::workload_harness::{member, Answer, Client};
 
 /// The only value the `ContextType` enum publishes
 /// (`smithy_query(query="shape", shape="ContextType")`).
 const CONTEXT_TYPE: &str = "APPLICATION";
-
-/// `ResourceNotFoundException$ResourceType` for the agent profile a create resolves, as
-/// this service names it. `ExceptionResourceType` is a free-form string, so the type names
-/// the kind of resource the lookup missed.
-const AGENT_PROFILE_RESOURCE_TYPE: &str = "AGENT_PROFILE";
 
 /// `ServiceQuotaExceededException$ResourceType` for a context: the kind of resource the
 /// per-profile quota meters, worded the way every operation that resolves one words it.
@@ -158,13 +155,7 @@ async fn a_create_against_a_profile_that_is_not_stored_resolves_nothing() {
             ),
         )
         .await;
-        assert_not_found(
-            case,
-            &answer,
-            AGENT_PROFILE_RESOURCE_TYPE,
-            arn,
-            &format!("agent profile with ARN {arn}"),
-        );
+        assert_context_profile_missing(case, &answer, arn);
     }
 
     // Values the modelled `AgentProfileArn` pattern refuses: the boundary walk refuses
@@ -221,7 +212,12 @@ async fn a_create_against_a_profile_that_is_not_stored_resolves_nothing() {
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
         assert!(
-            member(&answer, "Message").contains("profileArn"),
+            answer
+                .body
+                .get("Fields")
+                .and_then(Value::as_array)
+                .is_some_and(|fields| fields.iter().any(|field| field.get("Name")
+                    == Some(&json!("profileArn")))),
             "case {case:?}: the refusal must name the member, got {answer:?}"
         );
     }
@@ -482,10 +478,25 @@ async fn the_context_string_length_bounds_are_enforced_on_each_published_bound()
             answer.error_code, "ValidationException",
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
-        // Which clause fired, not merely that something was refused: the refusal names the
-        // member whose value broke its published clause.
+        // Which clause fired, not merely that something was refused: this surface states one
+        // diagnostic per offending member, so the finding names the member whose value broke
+        // its published clause (a member of `content` by its path from the input member).
+        let named: Vec<String> = answer
+            .body
+            .get("Fields")
+            .and_then(Value::as_array)
+            .map(|fields| {
+                fields
+                    .iter()
+                    .filter_map(|field| field.get("Name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         assert!(
-            member(&answer, "Message").contains(name),
+            named
+                .iter()
+                .any(|reported| reported == name || reported == &format!("content.{name}")),
             "case {case:?}: the refusal must name the member {name:?}, got {answer:?}"
         );
     }

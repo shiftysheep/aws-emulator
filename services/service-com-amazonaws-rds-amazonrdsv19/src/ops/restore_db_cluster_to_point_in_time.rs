@@ -1328,6 +1328,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // either: the stream is started on the resource `StartActivityStream` names, and
             // the source's is the SOURCE's.
             activity_stream: None,
+            // And nothing staged for its maintenance window: only `ModifyDBCluster` holds a
+            // change for that window ([`crate::state::DeferredClusterModification`]).
+            deferred_modification: None,
         };
 
         // The restored cluster's own ENGINE ENDPOINT, opened with the state lock released,

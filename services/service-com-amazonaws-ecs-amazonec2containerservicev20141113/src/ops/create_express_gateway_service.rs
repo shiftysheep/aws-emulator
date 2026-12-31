@@ -299,6 +299,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "The auto-scaling configuration for the Express service. This defines how the service
+        // automatically adjusts the number of running tasks based on demand": the tasks the
+        // counts it states ask the scheduler to place are held in this process, so a target
+        // past what this emulator runs is refused before anything is created
+        // ([`crate::state::express_scaling_target_ceiling_violation`]).
+        if let Some(message) =
+            crate::state::express_scaling_target_ceiling_violation(input.scaling_target.as_ref())
+        {
+            return Err(CreateExpressGatewayServiceErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "The health check path must start with a forward slash and can include query
         // parameters."
         if let Some(path) = input
@@ -367,6 +383,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
 
+        // Whether the endpoint this service will be published at is reachable from outside the
+        // network it stands in, read off the subnets the request places it on in the Amazon EC2
+        // inventory that owns them
+        // ([`crate::state::express_ingress_access_type`]). Read BEFORE this store is locked,
+        // since it takes that inventory's own lock.
+        let access_type = crate::state::express_ingress_access_type(
+            &*self.engine,
+            input.network_configuration.as_ref(),
+        );
+
+        // The store is written under ITS OWN lock, which this block takes and releases: the
+        // calls after it reach other services of this emulator and are made with no guard of
+        // this store held.
+        let (view, scaling_target, name) = {
         let mut guard = state.lock();
         guard.advance_clock(now);
 
@@ -386,6 +416,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let cluster_arn = cluster.arn.clone();
 
+        // "The task definition must have a container named Main with a single TCP port
+        // mapping that includes a container port and port name. The task definition must
+        // also have FARGATE compatibility." A revision that publishes no service port is
+        // one this service would have nothing to route the load balancer's traffic to, so
+        // nothing is created for it
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::express_task_definition_refusal`]).
+        if let Some(message) = input
+            .task_definition_arn
+            .as_deref()
+            .and_then(|reference| guard.express_task_definition_refusal(&region, reference))
+        {
+            return Err(
+                CreateExpressGatewayServiceErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "If you don't specify a service name, Amazon ECS generates a unique name for
         // the service."
         let name = match input.service_name.clone() {
@@ -395,8 +446,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key = (cluster_name.clone(), name.clone());
 
         // "This name must be unique within the specified cluster" — against every service
-        // the cluster holds, Express or not, since one name there names one service.
-        let taken = guard.express_gateway_services.contains_key(&key)
+        // the cluster holds, Express or not, since one name there names one service. A service
+        // whose delete has run its course holds its name no longer: an `INACTIVE` record is one
+        // a create may take the name back from, exactly as `CreateService` takes a name back
+        // from an inactive service of its own.
+        let taken = guard
+            .express_gateway_services
+            .get(&key)
+            .is_some_and(|held| held.status_code != crate::state::EXPRESS_GATEWAY_INACTIVE)
             || guard
                 .services
                 .get(&key)
@@ -432,6 +489,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // out, are minted with the service.
         let current_deployment = guard.next_deployment_id();
         let service_revision_arn = guard.next_service_revision_arn(&region, &cluster_name, &name);
+        // The configuration this create rolls out, with the task definition it runs named:
+        // the caller's own, or the revision Amazon ECS registers for the container the
+        // request described — which is held to the store's own ceiling on registered
+        // revisions
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::express_configuration`]).
+        let configuration = match guard.express_configuration(
+            &region,
+            &name,
+            &requested,
+            None,
+            service_revision_arn,
+            created_at,
+        ) {
+            Ok(configuration) => configuration,
+            Err(message) => {
+                return Err(CreateExpressGatewayServiceErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into())
+            }
+        };
         let record = crate::state::ExpressGatewayServiceRecord {
             arn: crate::state::service_arn(&region, &cluster_name, &name),
             name: name.clone(),
@@ -439,7 +519,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cluster_arn,
             infrastructure_role_arn: input.infrastructure_role_arn.clone(),
             status_code: crate::state::EXPRESS_GATEWAY_ACTIVE.to_string(),
-            configurations: vec![requested.resolve(None, service_revision_arn, created_at)],
+            configurations: vec![configuration],
+            // "This operation provisions and configures Application Load Balancers, target
+            // groups, security groups, and auto-scaling policies automatically": the entry
+            // point the load balancer this create provisions answers at is the one every
+            // configuration of the service reports
+            // ([`crate::state::ExpressGatewayServiceRecord::ingress_paths`]).
+            ingress_paths: vec![IngressPathSummary {
+                access_type,
+                endpoint: crate::state::express_service_endpoint(
+                    &name,
+                    &current_deployment,
+                    &region,
+                ),
+            }],
             current_deployment,
             tags: input.tags.clone().unwrap_or_default(),
             created_at,
@@ -449,15 +542,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             removal_due_at: None,
         };
         // Inserted and reported back through the store, so the response is the stored
-        // record rather than the request that produced it.
-        let stored = guard
+        // record rather than the request that produced it — over whatever an Express service
+        // of this name left behind when its own delete ran its course.
+        guard
             .express_gateway_services
-            .entry(key)
-            .or_insert(record);
+            .insert(key.clone(), record.clone());
+        // The ECS SERVICE this Express service is served by, which every read of a service
+        // answers for: `DescribeServices` reports its deployments, `ListServices` lists it and
+        // Application Auto Scaling resolves its resource id to it
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::provision_express_backing_service`]).
+        guard.provision_express_backing_service(&region, &record, now);
+        let view = record.view(true);
+        let scaling_target = record
+            .target_configuration()
+            .and_then(|configuration| configuration.scaling_target.clone());
+        (view, scaling_target, name)
+        };
+
+        // The scalable target and the scaling policy the service's `scalingTarget` states,
+        // registered in the service that OWNS them — with OUR guard dropped, since the hop is a
+        // call into that service ([`crate::state::register_express_scaling`]).
+        crate::state::register_express_scaling(
+            ctx.callback(),
+            &region,
+            &cluster_name,
+            &name,
+            scaling_target.as_ref(),
+            &input.infrastructure_role_arn,
+        )
+        .await;
+        // The steps the tasks this create placed need taken before their containers start —
+        // the execution role assumed and the image fetched — settled exactly as they are for a
+        // service a client created ([`crate::state::settle_task_launches`]).
+        crate::state::settle_task_launches(&*self.engine);
+        crate::state::publish_task_state_changes(ctx, &self.engine, &region);
         // `CreateExpressGatewayService` has no `include` member to narrow the response
         // with, so the service it just created is reported with the tags it carries.
         Ok(CreateExpressGatewayServiceOutput {
-            service: Some(stored.view(true)),
+            service: Some(view),
         })
     }
 }

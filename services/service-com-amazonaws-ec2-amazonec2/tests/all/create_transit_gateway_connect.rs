@@ -649,9 +649,7 @@ async fn the_create_refuses_a_transport_attachment_it_cannot_build_on() {
             param("TagSpecification.1.Tag.1.Value", "appliance"),
         ],
         code: INVALID_PARAMETER_VALUE,
-        message: "'vpc' is not a valid resource type for tagging on \
-                  CreateTransitGatewayConnect"
-            .to_string(),
+        message: "'vpc' is not a valid taggable resource type for this operation.".to_string(),
     });
 
     let before = fixture.stored_connects();
@@ -689,7 +687,7 @@ async fn the_create_refuses_a_transport_attachment_it_cannot_build_on() {
 const BOUNDARY_MISSING_MEMBER: &str = "MissingParameter";
 
 /// The code that same validator refuses a value outside a modelled enum with.
-const BOUNDARY_ENUM_VIOLATION: &str = "ValidationError";
+const BOUNDARY_ENUM_VIOLATION: &str = "InvalidParameterValue";
 
 /// A request that does not name the tunnel protocol the `Options` require is refused before
 /// any state is read, and stores nothing: the structure left out entirely, and the protocol

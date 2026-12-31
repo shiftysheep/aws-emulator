@@ -226,13 +226,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ::service_common::chime_tags::Tagged::Stored => Ok(TagResourceOutput {}),
             // Past the tag count this model's `TagList` is bounded by, nothing is written
             // and the request is refused: this operation models no limit error, so the
-            // refusal is its modelled 400.
-            ::service_common::chime_tags::Tagged::TooManyTags(requested) => {
+            // refusal is its modelled 400, carrying the family's one sentence for it.
+            ::service_common::chime_tags::Tagged::TooManyTags(_) => {
                 Err(TagResourceErrorModeled::BadRequestException(
-                    crate::state::bad_request(crate::state::too_many_tags_message(
-                        &input.resource_arn,
-                        requested,
-                    )),
+                    crate::state::bad_request(crate::state::too_many_tags_message()),
                 )
                 .into())
             }

@@ -255,9 +255,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // still answers 501 — so the onboarded components start unmonitored and
         // nothing here claims to have applied a configuration nothing computed.
         // A caller configures them through `UpdateComponentConfiguration`.
-        // `Tags` ARE stored on the record below, so the write is not discarded,
-        // even though the tagging operations that report them are also a later
-        // slice.
+        // `Tags` are stored on the record below as the application's tag set,
+        // which `ListTagsForResource` reports and `TagResource` adds to.
         let application_info = {
             let mut store = state.lock();
             if store.applications.contains_key(&resource_group_name) {
@@ -295,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 attach_missing_permission: input.attach_missing_permission,
                 discovery_type: Some(discovery_type.to_string()),
                 remarks: None,
-                tags: input.tags.unwrap_or_default(),
+                tags: crate::state::tags::tag_set(input.tags.unwrap_or_default()),
                 components: crate::state::onboarded_components(&members, &attachments),
                 // Onboarding is owed by the clock from here, so the application
                 // this call reports is still `CREATING`.

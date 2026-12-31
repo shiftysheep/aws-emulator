@@ -11,7 +11,11 @@
 
 use serde_json::json;
 
-use crate::harness::{async_inference_config, post, routes, Emulator, ACCOUNT};
+use crate::harness::{config_for, post, routes, Emulator, ACCOUNT};
+
+/// Where a seeded deployment would write its asynchronous results, for the route that needs
+/// an `AsyncInferenceConfig` to reach the resolution step.
+const OUTPUT_PATH: &str = "s3://aws-emulator-sagemaker/async/output";
 
 /// RULE: for every one of the three routes, an endpoint the account does not host and an
 /// endpoint with no deployment behind it are both refused with the modelled
@@ -20,36 +24,34 @@ use crate::harness::{async_inference_config, post, routes, Emulator, ACCOUNT};
 #[tokio::test]
 async fn every_route_resolves_the_endpoint_the_same_way() {
     let emulator = Emulator::new();
-    emulator
-        .deploy(
-            "serving",
-            &["AllTraffic"],
-            async_inference_config("s3://aws-emulator-sagemaker/async/output", None),
-        )
-        .await;
-    emulator
-        .deploy(
-            "deleted",
-            &["AllTraffic"],
-            async_inference_config("s3://aws-emulator-sagemaker/async/output", None),
-        )
-        .await;
-    emulator
-        .control("DeleteEndpoint", &json!({ "EndpointName": "deleted" }))
-        .await;
 
     // The three modelled routes, each with the headers it needs to get as far as
     // resolving the endpoint.
     let routes = routes();
-    // The endpoint states a resolution can meet, other than "serving". A still-provisioning
-    // endpoint is created per row, immediately before it is invoked: its `Creating` status
-    // is transient by design (the clock owes it `InService` shortly after `CreateEndpoint`),
-    // so a shared one would settle part-way through the table.
-    let endpoints = ["nosuchendpoint", "deleted"];
 
-    for (operation, path, headers) in routes {
-        for endpoint in endpoints {
-            let call = post(&emulator, &path(endpoint), &headers, b"").await;
+    for (index, (operation, path, headers)) in routes.into_iter().enumerate() {
+        // The endpoint each row of this route meets is configured for the invocation type
+        // the route is: an endpoint carrying an `AsyncInferenceConfig` hosts the asynchronous
+        // type alone, so one endpoint cannot stand for all three routes.
+        let config = || config_for(operation, OUTPUT_PATH);
+        let serving = format!("serving{index}");
+        let deleted = format!("deleted{index}");
+        emulator
+            .deploy(&serving, &["AllTraffic"], config())
+            .await;
+        emulator
+            .deploy(&deleted, &["AllTraffic"], config())
+            .await;
+        emulator
+            .control("DeleteEndpoint", &json!({ "EndpointName": deleted }))
+            .await;
+
+        // The endpoint states a resolution can meet, other than "serving". A still-provisioning
+        // endpoint is created per row, immediately before it is invoked: its `Creating` status
+        // is transient by design (the clock owes it `InService` shortly after `CreateEndpoint`),
+        // so a shared one would settle part-way through the table.
+        for endpoint in ["nosuchendpoint".to_string(), deleted.clone()] {
+            let call = post(&emulator, &path(&endpoint), &headers, b"").await;
             assert_eq!(
                 call.status,
                 400,
@@ -64,7 +66,7 @@ async fn every_route_resolves_the_endpoint_the_same_way() {
                 call.error_code()
             );
             assert!(
-                call.message().contains(endpoint) && call.message().contains(ACCOUNT),
+                call.message().contains(&endpoint) && call.message().contains(ACCOUNT),
                 "case {operation} / {endpoint}: the refusal must name the endpoint and the \
                  account, got {:?}",
                 call.message()
@@ -73,11 +75,7 @@ async fn every_route_resolves_the_endpoint_the_same_way() {
 
         let provisioning = format!("provisioning-{}", operation.to_lowercase());
         emulator
-            .deploy_without_waiting(
-                &provisioning,
-                &["AllTraffic"],
-                async_inference_config("s3://aws-emulator-sagemaker/async/output", None),
-            )
+            .deploy_without_waiting(&provisioning, &["AllTraffic"], config())
             .await;
         let call = post(&emulator, &path(&provisioning), &headers, b"").await;
         assert_eq!(
@@ -97,11 +95,11 @@ async fn every_route_resolves_the_endpoint_the_same_way() {
 
         // The same route against the SERVING endpoint gets past resolution: the rows
         // above are refused for the endpoint's state, not because the route never works.
-        let served = post(&emulator, &path("serving"), &headers, b"").await;
+        let served = post(&emulator, &path(&serving), &headers, b"").await;
         assert!(
             served.status == 202 || served.status == 424,
             "case {operation} / serving: resolution must succeed (202 queued, or 424 because no \
-             container ran the inference), got {} / {}",
+             model artifact was deployed behind the endpoint), got {} / {}",
             served.status,
             String::from_utf8_lossy(&served.body)
         );
@@ -113,19 +111,21 @@ async fn every_route_resolves_the_endpoint_the_same_way() {
 #[tokio::test]
 async fn every_route_logs_the_call_it_answered() {
     let emulator = Emulator::new();
-    emulator
-        .deploy(
-            "logged",
-            &["AllTraffic"],
-            async_inference_config("s3://aws-emulator-sagemaker/async/output", None),
-        )
-        .await;
 
     let routes = routes();
     for (round, (operation, path, headers)) in routes.into_iter().enumerate() {
-        let before = emulator.invocations_of("logged").len();
-        post(&emulator, &path("logged"), &headers, b"").await;
-        let after = emulator.invocations_of("logged").len();
+        // One endpoint per route, configured for the invocation type that route is.
+        let endpoint = format!("logged{round}");
+        emulator
+            .deploy(
+                &endpoint,
+                &["AllTraffic"],
+                config_for(operation, OUTPUT_PATH),
+            )
+            .await;
+        let before = emulator.invocations_of(&endpoint).len();
+        post(&emulator, &path(&endpoint), &headers, b"").await;
+        let after = emulator.invocations_of(&endpoint).len();
         assert_eq!(
             after,
             before + 1,
@@ -135,7 +135,7 @@ async fn every_route_logs_the_call_it_answered() {
             .last_logged()
             .unwrap_or_else(|| panic!("case {operation}: the call must be logged"));
         assert_eq!(
-            logged.endpoint_name, "logged",
+            logged.endpoint_name, endpoint,
             "case {operation}: the log must name the endpoint the request named, got {:?}",
             logged.endpoint_name
         );

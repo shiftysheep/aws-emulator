@@ -45,7 +45,9 @@ use std::sync::LazyLock;
 
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 
-use crate::ops::types::{EvaluationConfig, EvaluationDatasetMetricConfig};
+use crate::ops::types::{
+    EvaluationConfig, EvaluationDatasetMetricConfig, EvaluationInferenceConfig,
+};
 
 /// The expression `CreateEvaluationJob` holds `customerEncryptionKeyId` to: the ARN
 /// alternative of `KmsKeyId`'s own `@pattern`, anchored at both ends so the WHOLE value has to
@@ -94,6 +96,40 @@ pub const MODEL_EVALUATION_TASK_TYPES: &[&str] = &[
 /// `RagEvaluation`) — the one whose `taskType` the service does not hold to the model
 /// evaluation's task set (see the module docs).
 pub const RAG_EVALUATION: &str = "RagEvaluation";
+
+/// The `ApplicationType` of a job that evaluates a MODEL, the other value of that same enum.
+pub const MODEL_EVALUATION: &str = "ModelEvaluation";
+
+/// The `ApplicationType` a stored evaluation job carries: the one the request stated, and the
+/// one the job's own configuration says it is where the request stated none.
+///
+/// The member "specifies whether the evaluation job is for evaluating a model or evaluating a
+/// knowledge base (retrieval and response generation)"
+/// (`smithy_query(query="doc",shape="EvaluationSummary",member="applicationType")`), and the
+/// `inferenceConfig` a create carries is what the job evaluates — "the models or Knowledge Bases
+/// to be evaluated", whose union names either models or RAG sources
+/// (`smithy_query(query="shape",shape="EvaluationInferenceConfig")`). So a job whose inference
+/// configuration names knowledge bases is a knowledge-base evaluation and one whose
+/// configuration names models is a model evaluation, whether or not the request spelled it out:
+/// the reads report WHAT the job evaluates rather than only what the request repeated.
+///
+/// The request's own value is kept where it states one, since that is the member it stated.
+#[must_use]
+pub fn application_type_of(
+    stated: Option<String>,
+    inference_config: &EvaluationInferenceConfig,
+) -> Option<String> {
+    if stated.is_some() {
+        return stated;
+    }
+    Some(
+        match inference_config {
+            EvaluationInferenceConfig::ragConfigs(_) => RAG_EVALUATION,
+            EvaluationInferenceConfig::Models(_) => MODEL_EVALUATION,
+        }
+        .to_string(),
+    )
+}
 
 /// Why `customer_encryption_key_id` is not a value this operation admits, or `None` when it is
 /// — which is also the answer for a request naming no key at all, the member being optional.

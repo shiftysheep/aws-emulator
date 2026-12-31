@@ -8,7 +8,7 @@
 //! values, so the tiers are recorded behaviour: the tier is a property of the
 //! OPERATION the request is charged as, not one global token every response
 //! carries — the catalog-search operations share one tier while the type-ahead
-//! suggestion operation is charged in its own.
+//! operations, which complete what a user is typing, share another.
 //!
 //! The rows are every implemented operation (this crate's `OPERATIONS.md`), so the
 //! table spans the whole surface the header rides on rather than one recorded
@@ -24,7 +24,8 @@ use crate::places_catalog::{
 /// The tier the catalog-search operations are charged in.
 const CORE: &str = "Core";
 
-/// The tier the type-ahead suggestion operation is charged in.
+/// The tier the type-ahead operations — the completion operation and the
+/// suggestion operation — are charged in.
 const LABEL: &str = "Label";
 
 /// The tier a request that declares `IntendedUse: Storage` is charged in.
@@ -86,7 +87,7 @@ async fn the_pricing_tier_is_resolved_per_operation() {
             operation: "Autocomplete",
             route: "/v2/autocomplete",
             body: json!({"QueryText": "Space Need"}),
-            expected: CORE,
+            expected: LABEL,
             stores: false,
         },
         TierRow {
@@ -152,26 +153,33 @@ async fn the_pricing_tier_is_resolved_per_operation() {
     }
     seen.push(("GetPlace", CORE.to_string()));
 
-    // The header is not one global token: the tier the suggestion operation
-    // reports differs from the one every catalog-search operation reports.
-    let suggest = seen
+    // The header is not one global token: the tier the type-ahead operations
+    // report differs from the one every catalog-search operation reports.
+    const TYPE_AHEAD: [&str; 2] = ["Autocomplete", "Suggest"];
+    /// One operation and the tier its response reported, as the table collected it.
+    type Charged<'a> = &'a (&'static str, String);
+    let (type_ahead, searches): (Vec<Charged<'_>>, Vec<Charged<'_>>) = seen
         .iter()
-        .find(|(operation, _)| *operation == "Suggest")
-        .map(|(_, bucket)| bucket.clone())
-        .expect("the table drives Suggest");
-    let shared: Vec<&(&str, String)> = seen
-        .iter()
-        .filter(|(operation, _)| *operation != "Suggest")
-        .collect();
-    for (operation, bucket) in &shared {
+        .partition(|(operation, _)| TYPE_AHEAD.contains(operation));
+    assert_eq!(
+        type_ahead.len(),
+        TYPE_AHEAD.len(),
+        "case the-type-ahead-operations: the table drives {TYPE_AHEAD:?}, got {seen:?}"
+    );
+    assert!(
+        type_ahead.iter().all(|(_, bucket)| *bucket == type_ahead[0].1),
+        "case the-type-ahead-operations: expected one shared tier, got {seen:?}"
+    );
+    for (operation, bucket) in &searches {
         assert_ne!(
-            bucket, &suggest,
-            "case {operation}: expected a tier of its own for Suggest ({suggest:?}), not the \
-             one {operation} reports"
+            bucket, &type_ahead[0].1,
+            "case {operation}: expected a tier of its own for the type-ahead operations \
+             ({:?}), not the one {operation} reports",
+            type_ahead[0].1
         );
     }
     assert!(
-        shared.iter().all(|(_, bucket)| *bucket == shared[0].1),
+        searches.iter().all(|(_, bucket)| *bucket == searches[0].1),
         "case the-catalog-search-operations: expected one shared tier, got {seen:?}"
     );
 }

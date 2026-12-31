@@ -307,8 +307,8 @@ enum DeletedSubResources {
 impl DeletedSubResources {
     /// Whether a record resolves under this rule, given whether its delete has
     /// been accepted ([`IpSetRecord::is_deleting`],
-    /// [`ThreatIntelSetRecord::is_deleting`], [`EntitySetRecord::is_deleting`]) — asked
-    /// of every family whose own `Get` still reports such a record.
+    /// [`ThreatIntelSetRecord::is_deleting`]) — asked of every family whose own `Get`
+    /// still reports such a record.
     fn resolves(self, is_deleting: bool) -> bool {
         matches!(self, Self::Resolved) || !is_deleting
     }
@@ -394,20 +394,17 @@ macro_rules! tagged_resource_tags_of {
                 .$get(id)
                 .filter(|s| deleted.resolves(s.is_deleting()))
                 .map(|s| & $($mutability)? s.tags),
-            // An ENTITY SET a delete has taken is still REPORTED by its own `Get`
-            // while the record is retained ([`EntitySetRecord::is_deleting`]), so a
-            // report of its tags names a resource a read of this service answers for,
-            // exactly as for the uploaded lists above — while a WRITE takes no record
-            // that is out of use.
+            // An ENTITY SET a delete has taken away is held no more — its own read
+            // refuses the id — so neither half of the tagging surface resolves it:
+            // the id resolving at all is already the whole liveness check, exactly as
+            // for a filter and a publishing destination above.
             TaggedSubResource::TrustedEntitySet => detector
                 .trusted_entity_sets
                 .$get(id)
-                .filter(|s| deleted.resolves(s.is_deleting()))
                 .map(|s| & $($mutability)? s.tags),
             TaggedSubResource::ThreatEntitySet => detector
                 .threat_entity_sets
                 .$get(id)
-                .filter(|s| deleted.resolves(s.is_deleting()))
                 .map(|s| & $($mutability)? s.tags),
             TaggedSubResource::PublishingDestination => detector
                 .publishing_destinations

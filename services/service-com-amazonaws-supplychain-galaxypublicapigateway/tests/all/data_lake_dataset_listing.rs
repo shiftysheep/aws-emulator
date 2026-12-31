@@ -250,13 +250,12 @@ fn error_message(case: &str, body: &Value) -> String {
         .to_string()
 }
 
-/// How the gateway refuses a call whose `instanceId` names no instance of this account.
-fn expected_authorization_failure(instance_id: &str) -> String {
-    format!(
-        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does not \
-         belong to the account {}",
-        engine::emulator_account_id()
-    )
+/// How the DATA LAKE API refuses a call whose `instanceId` names no instance of this
+/// account: its own fixed denial sentence, which interpolates neither the instance nor the
+/// account. Written out here rather than read from the crate, so a drift in the sentence the
+/// handler answers fails this suite instead of travelling with it.
+fn expected_authorization_failure() -> String {
+    "Access denied, instance not belong to account".to_string()
 }
 
 /// A distinct dataset name of the modelled `DataLakeDatasetName` shape (`^[a-z0-9_]+$`),
@@ -691,7 +690,7 @@ async fn an_unknown_instance_or_namespace_is_refused_rather_than_answered_as_an_
     );
     assert_eq!(
         error_message(case, &body),
-        expected_authorization_failure(unknown_instance),
+        expected_authorization_failure(),
         "case {case:?}: the refusal must carry the gateway's authorization sentence"
     );
 

@@ -88,6 +88,15 @@ mod cross_region_copy_location;
 
 pub use cross_region_copy_location::cross_region_copy_location_violation;
 
+/// Which of a script set's own parameters the stages it runs at admit — the
+/// sentence relating `Script$ExecuteOperationOnScriptFailure` to the
+/// `Script$Stages` beside it — which both write paths judge through
+/// [`script_stage_parameter_violation`] after the rules that say whether the
+/// policy may carry a script set at all, and before their first write.
+mod script_stage_parameters;
+
+pub use script_stage_parameters::script_stage_parameter_violation;
+
 /// Where a policy may create the snapshots of the resources it targets — the
 /// sentences pairing `CreateRule$Location` with the
 /// `PolicyDetails$ResourceLocations` beside it — which both write paths judge
@@ -3479,12 +3488,18 @@ fn plural(count: usize) -> (&'static str, &'static str) {
 /// configuration, in [`retention_period_ceiling_violation`], which both write
 /// paths run beside this.
 ///
-/// One documented cross-member rule of a schedule is NOT judged here: whether
-/// the destination its `CreateRule` creates snapshots in admits the
-/// `CrossRegionCopyRules` beside it. That one is read off a member whose own
-/// documentation admits it for some policy types only, so it is judged after the
-/// rules that say which members the policy may state at all — see
-/// [`cross_region_copy_location_violation`], which both write paths run there.
+/// Two documented cross-member rules of a schedule are NOT judged here, each for
+/// the same reason — both are read off a member whose own documentation admits
+/// it for some policies only, so both are judged after the rules that say which
+/// members the policy may state at all:
+///
+/// * whether the destination its `CreateRule` creates snapshots in admits the
+///   `CrossRegionCopyRules` beside it — see
+///   [`cross_region_copy_location_violation`], which both write paths run there;
+/// * whether the stages a script set of its `CreateRule` runs at admit the
+///   parameters stated beside them ("This parameter is supported only if you run
+///   a pre script. If you run a post script only, omit this parameter.") — see
+///   [`script_stage_parameter_violation`], which both write paths run there too.
 pub fn schedule_rule_violation(details: Option<&PolicyDetails>) -> Option<InvalidRequestException> {
     details?
         .schedules

@@ -39,7 +39,23 @@
 //! it cannot carry a target for (a table that does not exist, a capacity window it
 //! refuses). Neither is this operation's answer to give: a plan is stored and reported on
 //! its own terms whatever another service says about the resources it names, so a call
-//! that was refused is left to the issue that owns the plan's own failure statuses.
+//! that was refused is left to the issue that owns the plan's own failure statuses. What
+//! the answers ARE read for is the state of the resource this plan is writing: which
+//! policies it already carries, and whether the policy just put is one that service now
+//! holds.
+//!
+//! A scaling instruction also says what is to become of the policies a resource ALREADY
+//! carries: `ScalingPolicyUpdateBehavior` "controls whether a resource's externally
+//! created scaling policies are kept or replaced… The default value is
+//! KeepExternalPolicies. If the parameter is set to ReplaceExternalPolicies, any scaling
+//! policies that are external to AWS Auto Scaling are deleted and new target tracking
+//! scaling policies created"
+//! (`smithy_query(query="doc",shape="ScalingInstruction",member="ScalingPolicyUpdateBehavior")`).
+//! External to AWS Auto Scaling is every policy on that resource the plan did not install
+//! itself, and the instruction "applies to one resource", so the replacement reaches
+//! exactly the `(ServiceNamespace, ResourceId, ScalableDimension)` the instruction names —
+//! never a sibling dimension of the same resource, and never a resource another
+//! instruction, or no instruction at all, covers.
 //!
 //! The namespace decides WHICH service owns the policy: Application Auto Scaling's own
 //! `ServiceNamespace` lists `ecs`, `ec2`, `rds` and `dynamodb` among the namespaces a
@@ -54,14 +70,22 @@
 //! resources or past the documented
 //! [`crate::state::MAX_TARGET_TRACKING_CONFIGURATIONS`] configurations per resource before
 //! anything is stored or called — so the PRODUCT the fan-out and the policy diff below
-//! are driven by is capped, not just each factor.
+//! are driven by is capped, not just each factor. A replacement adds, per resource that
+//! asks for one, the pages of that resource's own policy list ([`MAX_POLICIES_READ`]
+//! names, which is all the documented replacement condition needs) and one delete per
+//! policy replaced, which that same condition caps at
+//! [`MAX_REPLACED_EXTERNAL_POLICIES`] — so however many policies a resource carries, the
+//! work is bounded by this service's own constants.
 
 use std::collections::BTreeSet;
 
 use ::serde_json::{json, Value};
 
 use crate::ops::types::{ScalingInstruction, TargetTrackingConfiguration};
-use crate::state::{configures_dynamic_scaling, derived_policy_name, resource_identity};
+use crate::state::{
+    configures_dynamic_scaling, derived_policy_name, replaces_external_policies, resource_identity,
+    MAX_REPLACED_EXTERNAL_POLICIES, MAX_TARGET_TRACKING_CONFIGURATIONS,
+};
 
 /// Application Auto Scaling's signing name, which is what routes an in-process call to its
 /// own handlers, and the service shape an `awsJson1_1` `X-Amz-Target` names an operation
@@ -97,6 +121,16 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// What identifies one installed policy: the resource it is on, and its name.
 type InstalledPolicy = (ResourceTriple, String);
 
+/// How many of one resource's policies the installer reads before it stops.
+///
+/// Enough to tell a set of policies inside the documented replacement condition
+/// ([`MAX_REPLACED_EXTERNAL_POLICIES`]) from one past it, plus the policies the plan
+/// itself installs on that resource, which the write paths bound at the documented
+/// [`MAX_TARGET_TRACKING_CONFIGURATIONS`] per resource — so the read is capped by what the
+/// decision needs rather than by however many policies that resource happens to carry.
+const MAX_POLICIES_READ: usize =
+    MAX_REPLACED_EXTERNAL_POLICIES + MAX_TARGET_TRACKING_CONFIGURATIONS + 1;
+
 /// The `(ServiceNamespace, ResourceId, ScalableDimension)` of one scalable resource, owned
 /// so it outlives the instruction it was read from.
 type ResourceTriple = (String, String, String);
@@ -118,6 +152,15 @@ type ResourceTriple = (String, String, String);
 /// (an instruction dropped by an update, every instruction by a delete) nothing is left
 /// managing its capacity, and Application Auto Scaling reports neither a target nor a
 /// policy for it.
+///
+/// An instruction whose `ScalingPolicyUpdateBehavior` asks for the resource's existing
+/// policies to be REPLACED takes one more step before its own policies are put: the
+/// policies that resource already carries and this plan did not install are read from that
+/// service and deleted ([`replace_external_policies`]), so the resource ends up carrying
+/// the plan's policies and nothing else. The answer to each put is read rather than
+/// discarded — a policy the owning service refused to hold is not one the plan installed —
+/// and a refusal of a put that was supposed to have had the way cleared for it reconciles
+/// the resource once more and puts again.
 ///
 /// Answers nothing: a plan is created, updated and deleted on its own terms, and what
 /// another service says about the resources it names is not this operation's answer to
@@ -154,15 +197,155 @@ pub async fn install(
         if !configures_dynamic_scaling(instruction) {
             continue;
         }
+        let triple = triple_of(instruction);
+        let own: BTreeSet<String> = own_policy_names(plan_name, instruction);
+        let replacing = replaces_external_policies(instruction);
+        // "Any scaling policies that are external to AWS Auto Scaling are deleted and new
+        // target tracking scaling policies created" — the existing ones go first, so the
+        // resource is not left carrying both the policy the caller asked to have replaced
+        // and the plan's own.
+        if replacing && !replace_external_policies(callback, region, &triple, &own).await {
+            // Past the documented condition, which keeps every existing policy and creates
+            // none of the plan's own.
+            continue;
+        }
         for (position, configuration) in instruction
             .target_tracking_configurations
             .iter()
             .enumerate()
         {
             let name = derived_policy_name(plan_name, instruction, configuration, position);
-            put_scaling_policy(callback, region, instruction, configuration, &name).await;
+            if put_scaling_policy(callback, region, instruction, configuration, &name).await {
+                continue;
+            }
+            // The owning service did not take the policy. For an instruction that asked
+            // for the resource's existing policies to be replaced, a policy this plan did
+            // not install is what stands in the way of its own, so the resource is
+            // reconciled once more and the policy put again. A refusal left after that is
+            // one the resource itself earned, which a plan reports through its own failure
+            // statuses rather than here.
+            if replacing && replace_external_policies(callback, region, &triple, &own).await {
+                put_scaling_policy(callback, region, instruction, configuration, &name).await;
+            }
         }
     }
+}
+
+/// The `(ServiceNamespace, ResourceId, ScalableDimension)` the resource `instruction`
+/// applies to is identified by.
+fn triple_of(instruction: &ScalingInstruction) -> ResourceTriple {
+    let (namespace, resource_id, dimension) = resource_identity(instruction);
+    (
+        namespace.to_string(),
+        resource_id.to_string(),
+        dimension.to_string(),
+    )
+}
+
+/// The names of the policies the plan `plan_name` installs for `instruction`'s own
+/// resource — the policies a replacement must NOT delete, since they are the plan's.
+fn own_policy_names(plan_name: &str, instruction: &ScalingInstruction) -> BTreeSet<String> {
+    instruction
+        .target_tracking_configurations
+        .iter()
+        .enumerate()
+        .map(|(position, configuration)| {
+            derived_policy_name(plan_name, instruction, configuration, position)
+        })
+        .collect()
+}
+
+/// Delete the policies the resource `triple` already carries that this plan did not
+/// install, answering whether the replacement went ahead.
+///
+/// "Any scaling policies that are external to AWS Auto Scaling are deleted": external to
+/// the plan is what the plan did not install, so the policies it is about to put under its
+/// own derived names (`own`) are left alone and every other policy ON THAT RESOURCE goes —
+/// nothing on any other resource is touched, since a scaling instruction "applies to one
+/// resource" and the behavior is a member of that instruction.
+///
+/// `false` answers the documented condition: with more than
+/// [`MAX_REPLACED_EXTERNAL_POLICIES`] policies to replace, "AWS Auto Scaling keeps all
+/// existing policies and does not create new ones", so nothing is deleted and the caller
+/// puts nothing either.
+async fn replace_external_policies(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    triple: &ResourceTriple,
+    own: &BTreeSet<String>,
+) -> bool {
+    let carried = policies_on(callback, region, triple).await;
+    let Some(replaced) = policies_to_replace(&carried, own) else {
+        return false;
+    };
+    for policy_name in replaced {
+        delete_scaling_policy(callback, region, &(triple.clone(), policy_name)).await;
+    }
+    true
+}
+
+/// Which of the policies a resource `carried` a replacement deletes: the ones this plan
+/// did not install (`own`), in the order they were read.
+///
+/// `None` where there are more of them than the documented condition allows to be
+/// replaced.
+fn policies_to_replace(carried: &[String], own: &BTreeSet<String>) -> Option<Vec<String>> {
+    let replaced: Vec<String> = carried
+        .iter()
+        .filter(|policy_name| !own.contains(*policy_name))
+        .cloned()
+        .collect();
+    (replaced.len() <= MAX_REPLACED_EXTERNAL_POLICIES).then_some(replaced)
+}
+
+/// The names of the policies Application Auto Scaling holds for the resource `triple`,
+/// read from that service's own `DescribeScalingPolicies`.
+///
+/// The read is addressed by the resource's full identity, so it answers the policies of
+/// exactly that `(ServiceNamespace, ResourceId, ScalableDimension)` and of no sibling
+/// dimension of the same resource. It is paginated, so the pages are walked by the
+/// `NextToken` that service mints — up to [`MAX_POLICIES_READ`] names, which is as many as
+/// the decision they feed can need.
+async fn policies_on(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    triple: &ResourceTriple,
+) -> Vec<String> {
+    let (namespace, resource_id, dimension) = triple;
+    let mut names: Vec<String> = Vec::new();
+    let mut next_token: Option<String> = None;
+    // One iteration per page, and a page carries at least one policy, so the cap on the
+    // names read is also a cap on the calls made.
+    for _ in 0..MAX_POLICIES_READ {
+        let mut request = json!({
+            "ServiceNamespace": namespace,
+            "ResourceId": resource_id,
+            "ScalableDimension": dimension,
+        });
+        if let Some(token) = &next_token {
+            request["NextToken"] = json!(token);
+        }
+        let Some(answered) = call(callback, region, "DescribeScalingPolicies", &request).await
+        else {
+            return names;
+        };
+        let Some(document) = answered.document() else {
+            return names;
+        };
+        names.extend(
+            document["ScalingPolicies"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .filter_map(|policy| policy["PolicyName"].as_str())
+                .map(str::to_string),
+        );
+        next_token = document["NextToken"].as_str().map(str::to_string);
+        if next_token.is_none() || names.len() >= MAX_POLICIES_READ {
+            break;
+        }
+    }
+    names
 }
 
 /// Whether the scaling policies of the resource `instruction` applies to are Application
@@ -247,20 +430,26 @@ async fn register_scalable_target(
     call(callback, region, "RegisterScalableTarget", &request).await;
 }
 
-/// Put the target tracking scaling policy one configuration of an instruction describes.
+/// Put the target tracking scaling policy one configuration of an instruction describes,
+/// answering whether that service now HOLDS it.
 ///
 /// The configuration is carried over member for member: both services word a target
 /// tracking configuration with the same members (the target value, the predefined or
 /// customized metric that is tracked, the two cooldowns and whether scale-in is disabled),
 /// and the one member this service's configuration carries that Application Auto Scaling's
 /// does not — `EstimatedInstanceWarmup`, an Amazon EC2 Auto Scaling member — is not sent.
+///
+/// The answer is READ: the policy a plan reports for a resource is only real once the
+/// service that owns it holds it, so a refusal is told from a success rather than
+/// discarded. A call nothing served (an engine that does not hold Application Auto Scaling
+/// at all) resolves nothing either way, which is no refusal of this policy.
 async fn put_scaling_policy(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     instruction: &ScalingInstruction,
     configuration: &TargetTrackingConfiguration,
     policy_name: &str,
-) {
+) -> bool {
     let (namespace, resource_id, dimension) = resource_identity(instruction);
     let request = json!({
         "PolicyName": policy_name,
@@ -270,7 +459,9 @@ async fn put_scaling_policy(
         "PolicyType": TARGET_TRACKING_SCALING,
         "TargetTrackingScalingPolicyConfiguration": tracking_configuration(configuration),
     });
-    call(callback, region, "PutScalingPolicy", &request).await;
+    call(callback, region, "PutScalingPolicy", &request)
+        .await
+        .is_none_or(|answered| answered.is_success() || answered.unserved())
 }
 
 /// One target tracking configuration, as Application Auto Scaling's
@@ -353,54 +544,102 @@ async fn delete_scaling_policy(
     call(callback, region, "DeleteScalingPolicy", &request).await;
 }
 
+/// What one in-process call answered.
+///
+/// Only what deciding whether the called service HOLDS what this plan asked it to hold
+/// takes: the status it answered with, and the document it carried, read up to
+/// [`MAX_ANSWER_BYTES`].
+#[derive(Debug)]
+struct Answered {
+    /// The status the answer carried.
+    status: u16,
+    /// The body it carried, up to [`MAX_ANSWER_BYTES`].
+    payload: Vec<u8>,
+}
+
+impl Answered {
+    /// Whether the called service answered a success.
+    fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// The document the answer carries, when the body is one.
+    fn document(&self) -> Option<Value> {
+        ::serde_json::from_slice(&self.payload).ok()
+    }
+
+    /// Whether this is the emulator's own FRONT DOOR refusing a call no mounted service
+    /// served, rather than an answer from Application Auto Scaling itself
+    /// (`::service_common::in_process_refusal`) — which is what an engine that does not
+    /// hold that service answers, and resolves nothing rather than refusing anything.
+    fn unserved(&self) -> bool {
+        ::service_common::in_process_refusal::is_transport_refusal(&self.payload)
+    }
+}
+
+/// How much of an answer this service copies and reads.
+///
+/// The EMULATOR's own bound: each of these answers is a page of policy names or a single
+/// policy's ARN, so the bytes a read costs are fixed here rather than by whatever the
+/// called service answers.
+const MAX_ANSWER_BYTES: usize = 64 * 1024;
+
 /// Call one Application Auto Scaling operation in process.
 ///
 /// The request is the one that API takes — its operation in the `X-Amz-Target` header and
 /// the input document as the body — signed as the identity the framework hands this
-/// service and dispatched back into this same emulator. What it answered is not read: this
-/// service reports a plan on its own terms, and a call another service refused is no part
-/// of the plan's own answer.
+/// service and dispatched back into this same emulator. `None` where the call could not be
+/// MADE at all (it could not be signed, or nothing in this process could dispatch it),
+/// which is a fact about this process rather than about the request.
 async fn call(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     operation: &str,
     request: &Value,
-) {
-    let Ok(body) = ::serde_json::to_vec(request) else {
-        return;
-    };
-    let built = ::http::Request::builder()
+) -> Option<Answered> {
+    let body = ::serde_json::to_vec(request).ok()?;
+    let mut built = ::http::Request::builder()
         .method("POST")
         .uri("/")
         .header("host", format!("{SIGNING_NAME}.{region}.amazonaws.com"))
         .header("content-type", AWS_JSON_1_1)
         .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
-        .body(body);
-    let Ok(mut built) = built else {
-        return;
-    };
-    if ::service_common::in_process_sigv4::sign_callback_request(
+        .body(body)
+        .ok()?;
+    ::service_common::in_process_sigv4::sign_callback_request(
         &mut built,
         SIGNING_NAME,
         region,
         callback,
     )
     .await
-    .is_err()
-    {
-        return;
-    }
+    .ok()?;
     let (parts, body) = built.into_parts();
     let request = ::http::Request::from_parts(
         parts,
         ::aws_smithy_types::body::SdkBody::from(::bytes::Bytes::from(body)),
     );
-    let Ok(request) = ::aws_smithy_runtime_api::http::Request::try_from(request) else {
-        return;
+    let request = ::aws_smithy_runtime_api::http::Request::try_from(request).ok()?;
+    let answer = {
+        use ::aws_smithy_runtime_api::client::http::HttpConnector;
+        let connector = callback.http_connector();
+        HttpConnector::call(&connector, request).await.ok()?
     };
-    use ::aws_smithy_runtime_api::client::http::HttpConnector;
-    let connector = callback.http_connector();
-    let _ = HttpConnector::call(&connector, request).await;
+    // Only the prefix one of these answers can occupy is copied and parsed: everything past
+    // the cap is dropped, which leaves a long body an answer this reader cannot read rather
+    // than an allocation the answer chose the size of.
+    let payload: Vec<u8> = answer
+        .body()
+        .bytes()
+        .unwrap_or_default()
+        .iter()
+        .take(MAX_ANSWER_BYTES)
+        .copied()
+        .collect();
+    Some(Answered {
+        status: answer.status().as_u16(),
+        payload,
+    })
 }
 
 #[cfg(test)]
@@ -549,6 +788,127 @@ mod tests {
                 withdrawn, wanted,
                 "case {case:?}: expected the registrations of {wanted:?} to be withdrawn, \
                  got {withdrawn:?}"
+            );
+        }
+    }
+
+    /// The policy names one resource carries, as a read of it answers them.
+    fn carried(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    /// The names a plan installs on that resource.
+    fn own(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    /// `count` policy names no plan installed.
+    fn external(count: usize) -> Vec<String> {
+        (0..count).map(|index| format!("external-{index}")).collect()
+    }
+
+    /// RULE: a replacement deletes the policies the resource carries that the plan did not
+    /// install, and nothing else — and where there are more of them than the documented
+    /// condition allows to be replaced, every existing policy is kept and none of the
+    /// plan's own is created.
+    #[test]
+    fn a_replacement_deletes_the_policies_the_plan_did_not_install() {
+        let plan_policy = "AutoScaling-plan-abc";
+        let other_plan_policy = "AutoScaling-other-plan-def";
+        let at_the_bound = external(MAX_REPLACED_EXTERNAL_POLICIES);
+        let past_the_bound = external(MAX_REPLACED_EXTERNAL_POLICIES + 1);
+        let mut at_the_bound_with_own = at_the_bound.clone();
+        at_the_bound_with_own.push(plan_policy.to_string());
+        // (case, what the resource carries, what the plan installs, what is replaced)
+        type Row = (&'static str, Vec<String>, BTreeSet<String>, Option<Vec<String>>);
+        let rows: &[Row] = &[
+            (
+                "a resource carrying nothing",
+                carried(&[]),
+                own(&[plan_policy]),
+                Some(Vec::new()),
+            ),
+            (
+                "one external policy beside the plan's own",
+                carried(&["external", plan_policy]),
+                own(&[plan_policy]),
+                Some(carried(&["external"])),
+            ),
+            (
+                "several external policies, of whatever type or name",
+                carried(&["step-policy", "tracking-policy", other_plan_policy]),
+                own(&[plan_policy]),
+                Some(carried(&["step-policy", "tracking-policy", other_plan_policy])),
+            ),
+            (
+                "a resource carrying only the plan's own policies",
+                carried(&[plan_policy, "AutoScaling-plan-ghi"]),
+                own(&[plan_policy, "AutoScaling-plan-ghi"]),
+                Some(Vec::new()),
+            ),
+            (
+                "exactly as many external policies as may be replaced",
+                at_the_bound.clone(),
+                own(&[plan_policy]),
+                Some(at_the_bound.clone()),
+            ),
+            (
+                "the same set beside the plan's own, which are not counted",
+                at_the_bound_with_own,
+                own(&[plan_policy]),
+                Some(at_the_bound),
+            ),
+            (
+                "one external policy more than may be replaced",
+                past_the_bound,
+                own(&[plan_policy]),
+                None,
+            ),
+        ];
+        for (case, carried, own, expected) in rows {
+            let replaced = policies_to_replace(carried, own);
+            assert_eq!(
+                replaced, *expected,
+                "case {case:?}: expected {expected:?} to be replaced, got {replaced:?}"
+            );
+        }
+    }
+
+    /// RULE: the policies of a resource are replaced only where the instruction that
+    /// covers it says so — the behavior defaults to keeping them, and an instruction that
+    /// configures no dynamic scaling installs no policy to replace them with.
+    #[test]
+    fn only_an_instruction_that_asks_for_a_replacement_gets_one() {
+        // (case, the behavior the instruction carries, whether it configures dynamic
+        //  scaling, whether its resource's policies are replaced)
+        let rows: &[(&str, Option<&str>, bool, bool)] = &[
+            ("no behavior at all, which keeps them", None, true, false),
+            (
+                "the behavior that keeps them",
+                Some(crate::state::KEEP_EXTERNAL_POLICIES),
+                true,
+                false,
+            ),
+            (
+                "the behavior that replaces them",
+                Some(crate::state::REPLACE_EXTERNAL_POLICIES),
+                true,
+                true,
+            ),
+            (
+                "the same behavior with dynamic scaling disabled",
+                Some(crate::state::REPLACE_EXTERNAL_POLICIES),
+                false,
+                false,
+            ),
+        ];
+        for (case, behavior, dynamic, expected) in rows {
+            let mut instruction = instruction("dynamodb", "table/one", *dynamic);
+            instruction.scaling_policy_update_behavior = behavior.map(str::to_string);
+            let replaces = replaces_external_policies(&instruction);
+            assert_eq!(
+                replaces, *expected,
+                "case {case:?}: expected a replacement {expected}, got {replaces}"
             );
         }
     }

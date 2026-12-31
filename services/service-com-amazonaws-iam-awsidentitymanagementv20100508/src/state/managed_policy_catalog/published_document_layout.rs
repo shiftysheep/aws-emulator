@@ -10,9 +10,11 @@
 //! A managed policy's document is held as the TEXT its version was created with, so the
 //! layout belongs to the POLICY and not to the catalog as a whole: AWS writes its own
 //! catalog's documents one member of an object per line, a space after each member's
-//! name and ONE TAB of indentation per nesting level, and the entries it created before
-//! that convention are still held with two spaces per level. Which entries those are is a
-//! fact about the policy, carried beside the catalog here ([`TWO_SPACE_POLICIES`]) the way
+//! name and ONE TAB of indentation per nesting level, the entries it created before
+//! that convention are still held with two spaces per level, and a few are held on one
+//! line with no spacing at all. Which entries those are is a
+//! fact about the policy, carried beside the catalog here ([`TWO_SPACE_POLICIES`],
+//! [`COMPACT_POLICIES`]) the way
 //! a published description is carried beside it ([`super::published_description`]) — not
 //! read off the entry's row, and not one layout imposed on every policy alike.
 //!
@@ -65,6 +67,30 @@ const TWO_SPACE_POLICIES: &[&str] = &[
     "CloudWatchLambdaInsightsExecutionRolePolicy",
 ];
 
+/// The policies of AWS's catalog whose stored document is held on ONE line, with no spacing
+/// between its tokens at all.
+///
+/// SOURCE, for every entry: the text AWS itself serves for that policy. A read of this
+/// catalog's versions carries the document percent-encoded, and the encoding of the served
+/// text for each policy below opens `%7B%22` — an object brace immediately followed by its
+/// first member's quote — where an indented document opens `%7B%0A` and then its indentation.
+/// So these policies are stored with no line breaks and no indentation, which is a third
+/// layout beside the two above and not an indentation width.
+///
+/// Matched by friendly name, the identifier of one policy in AWS's namespace
+/// ([`super::aws_managed_policy_named`]), and without regard to ASCII case.
+const COMPACT_POLICIES: &[&str] = &[
+    // Read as compact in a read of its own default version.
+    "ReadOnlyAccess",
+];
+
+/// Whether `policy_name`'s stored document is held on one line with no spacing.
+fn is_compact_policy(policy_name: &str) -> bool {
+    COMPACT_POLICIES
+        .iter()
+        .any(|held| held.eq_ignore_ascii_case(policy_name))
+}
+
 /// The indentation one nesting level of `policy_name`'s stored document is written with.
 fn published_document_indent(policy_name: &str) -> &'static [u8] {
     if TWO_SPACE_POLICIES
@@ -77,18 +103,24 @@ fn published_document_indent(policy_name: &str) -> &'static [u8] {
     }
 }
 
-/// `document` in the layout AWS stores the catalog policy `policy_name`'s document in:
-/// every member of an object on its own line, a space after each member's name, each
-/// element of an array on its own line, and that policy's own indentation per nesting
-/// level ([`published_document_indent`]).
+/// `document` in the layout AWS stores the catalog policy `policy_name`'s document in: for a
+/// policy AWS holds on one line, the same statements with the insignificant whitespace between
+/// their tokens removed ([`COMPACT_POLICIES`]); otherwise every member of an object on its own
+/// line, a space after each member's name, each element of an array on its own line, and that
+/// policy's own indentation per nesting level ([`published_document_indent`]).
 ///
-/// The layout is the maintained serializer's pretty form, over the order-preserving
-/// reading above, so neither the layout nor the escaping of the text is written by
-/// hand here. Text that is not JSON at all is returned as it stands: this is a layout,
-/// not a validation, and nothing in the catalog may be laid out into something a client
-/// could not parse.
+/// Neither layout is written by hand: the indented one is the maintained serializer's pretty
+/// form over the order-preserving reading above, and the one-line one is this workspace's
+/// single reading of a document reported with its whitespace removed
+/// ([`::service_common::json_document::minified`]), which keeps the member order, the string
+/// literals and the number literals the entry carries. Text that is not JSON at all is
+/// returned as it stands: this is a layout, not a validation, and nothing in the catalog may
+/// be laid out into something a client could not parse.
 #[must_use]
 pub fn published_document_layout(policy_name: &str, document: &str) -> String {
+    if is_compact_policy(policy_name) {
+        return ::service_common::json_document::minified(document);
+    }
     laid_out(document, published_document_indent(policy_name))
         .unwrap_or_else(|| document.to_string())
 }
@@ -112,24 +144,37 @@ mod tests {
 
     /// RULE: a catalog policy's document is stored in the layout AWS holds THAT policy's
     /// text in — a member of an object per line, a space after each member's name, and
-    /// that policy's own indentation per nesting level — with the document's own content,
-    /// order included, untouched.
+    /// that policy's own indentation per nesting level, or one line with no spacing for a
+    /// policy AWS holds that way — with the document's own content, order included,
+    /// untouched.
     #[test]
     fn a_catalog_document_is_laid_out_as_aws_stores_it() {
         // The rows differ along what the rule generalises over: the nesting of the
         // document (a flat object, a statement list, a list of values, a condition block),
         // the number of statements, an empty collection, text that is no document at all,
-        // and which of the two stored layouts the policy is held in — including the same
-        // document under a tab-stored policy and under a two-space-stored one, so the
-        // layout is shown to follow the policy and not the text.
-        let rows: [(&str, &str, &str, &str); 8] = [
+        // and which of the three stored layouts the policy is held in — including the same
+        // document under a tab-stored policy, under a two-space-stored one and under a
+        // compact-stored one, so the layout is shown to follow the policy and not the text.
+        let rows: [(&str, &str, &str, &str); 10] = [
             (
                 "one statement whose values are strings",
                 "ReadOnlyAccess",
                 r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#,
+                r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#,
+            ),
+            (
+                "the same document, under a policy AWS stores one member per line",
+                "PowerUserAccess",
+                r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#,
                 "{\n\t\"Version\": \"2012-10-17\",\n\t\"Statement\": [\n\t\t{\n\t\t\t\
                  \"Effect\": \"Allow\",\n\t\t\t\"Action\": \"*\",\n\t\t\t\
                  \"Resource\": \"*\"\n\t\t}\n\t]\n}",
+            ),
+            (
+                "a compact-stored document spelled with spacing is stored without it",
+                "readonlyaccess",
+                "{ \"Statement\": [ { \"Effect\": \"Allow\" } ] }",
+                r#"{"Statement":[{"Effect":"Allow"}]}"#,
             ),
             (
                 "the same document, under a policy AWS stores two spaces per level",
@@ -219,15 +264,15 @@ mod tests {
                  {stored:?}"
             );
             assert!(
-                stored.contains('\n'),
+                stored.contains('\n') || is_compact_policy(entry.policy_name),
                 "case {case:?}: a stored document is written one member per line, got \
                  {stored:?}"
             );
         }
     }
 
-    /// RULE: the two-space entries are the EXCEPTION — every other policy of the catalog
-    /// is stored in the tab layout AWS's policy tooling writes.
+    /// RULE: the two-space entries and the compact entries are the EXCEPTIONS — every other
+    /// policy of the catalog is stored in the tab layout AWS's policy tooling writes.
     #[test]
     fn only_the_entries_carried_as_two_space_are_stored_with_spaces() {
         for entry in super::super::AWS_MANAGED_POLICIES {
@@ -235,6 +280,13 @@ mod tests {
                 continue;
             };
             let case = entry.arn();
+            if is_compact_policy(entry.policy_name) {
+                assert!(
+                    !stored.contains('\n'),
+                    "case {case:?}: this entry is stored on one line, got {stored:?}"
+                );
+                continue;
+            }
             let two_space = TWO_SPACE_POLICIES
                 .iter()
                 .any(|held| held.eq_ignore_ascii_case(entry.policy_name));

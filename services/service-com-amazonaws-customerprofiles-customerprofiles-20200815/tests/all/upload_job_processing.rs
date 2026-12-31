@@ -146,6 +146,19 @@ pub(crate) async fn start_job(emulator: &Emulator, domain: &str, job_id: &str) -
         .await
 }
 
+/// `StopUploadJob`: `PUT /domains/{DomainName}/upload-jobs/{JobId}/stop`. Here beside the
+/// start, so a suite that drives the stop spells the route through one helper rather than a
+/// copy of its own.
+pub(crate) async fn stop_job(emulator: &Emulator, domain: &str, job_id: &str) -> (u16, Value) {
+    emulator
+        .send(
+            "PUT",
+            &format!("/domains/{domain}/upload-jobs/{job_id}/stop"),
+            None,
+        )
+        .await
+}
+
 /// The job once its processing has fallen due: looked at again until it reports something
 /// other than `IN_PROGRESS`, which is the condition the test waits on.
 pub(crate) async fn settled_job(emulator: &Emulator, domain: &str, job_id: &str) -> Value {

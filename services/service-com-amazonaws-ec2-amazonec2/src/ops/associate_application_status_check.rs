@@ -182,6 +182,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
         require_known_application_status_check(&store, &application_status_check_id)?;
+        // "The check must already exist in your account": a check inside its deletion grace
+        // period is one the account has DELETED — it is still REPORTED while the period runs
+        // ("recently deleted application status checks that remain available during the
+        // deletion grace period", `DescribeApplicationStatusChecksRequest$IncludeAll`) but it
+        // monitors nothing, so there is nothing to associate with it. The same reading the
+        // modify of a check makes ([`crate::state::application_status_check_is_active`]), and
+        // the same answer: the id names no check this call can act on.
+        if store
+            .application_status_checks
+            .get(&application_status_check_id)
+            .is_none_or(|check| !crate::state::application_status_check_is_active(check))
+        {
+            return Err(crate::state::invalid_application_status_check_id_not_found(
+                &application_status_check_id,
+            ));
+        }
 
         // How many tag associations the check holds already — what the documented ceiling is
         // counted against, both for the request's own size and for what it would add.

@@ -3451,10 +3451,12 @@ pub fn integration_identifier_key(
 /// the ARN it asked under is named by the parameter the sentence points at rather than
 /// echoed. No trailing period: the sentence ends on that parameter.
 ///
-/// The one text the integration plane states about a record it does not hold — the sixth
-/// instance-scoped `ResourceNotFoundException` sentence beside the five
-/// [`INSTANCE_NOT_FOUND_MESSAGE`] enumerates — so two operations of that plane cannot
-/// disagree about an identity they both resolve to nothing.
+/// The one text the integration plane states about a record it does not hold — one of the
+/// five instance-scoped `ResourceNotFoundException` sentences
+/// [`INSTANCE_NOT_FOUND_MESSAGE`] enumerates, and the only one of the six sentences this
+/// class holds that reports on a record of that plane rather than on the instance itself —
+/// so two operations of that plane cannot disagree about an identity they both resolve to
+/// nothing.
 pub fn instance_integration_not_found_message(
     connect_instance_id: &str,
     kind: IntegrationKind,

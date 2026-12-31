@@ -807,7 +807,9 @@ impl ParameterDefinition {
     /// The check is driven by what the CATALOG publishes for the entry rather than by
     /// its name: a parameter whose `DataType` is a whole number takes one, and
     /// `AllowedValues` ([`allowed_range`](Self::allowed_range)) bounds it. An entry the
-    /// customer may not modify accepts no value at all.
+    /// customer may not modify accepts no value at all. A value the range refuses is
+    /// worded by [`out_of_range_message`], which quotes the value and the published range
+    /// and nothing else.
     pub fn value_violation(&self, value: &str) -> Option<String> {
         if self.is_modifiable != IS_MODIFIABLE_TRUE {
             return Some(format!("Parameter {} cannot be modified", self.name));
@@ -826,10 +828,7 @@ impl ParameterDefinition {
         // untested.
         if let Some((min, max)) = self.allowed_range() {
             if parsed < min || max.is_some_and(|max| parsed > max) {
-                return Some(format!(
-                    "Invalid value for parameter {}: {value} is outside the allowed values {}",
-                    self.name, self.allowed_values
-                ));
+                return Some(out_of_range_message(value, self.allowed_values));
             }
         }
         None
@@ -1243,26 +1242,21 @@ pub fn default_availability_zone(region: &str, index: usize) -> String {
 /// letter, so the first-character clause is what refuses it.
 ///
 /// Returns the reason it is refused, worded for the caller, or `None` when it is valid.
+/// A name that breaks ANY clause of the identifier rule is refused with the ONE message
+/// that states that whole rule ([`cluster_name_not_an_identifier_message`]) rather than
+/// with a sentence per clause, so a caller matching the refusal sees one text whichever
+/// clause it broke.
 pub fn cluster_name_violation(name: &str) -> Option<String> {
-    // The bound on STORED bytes first, so no longer value is scanned or copied.
+    // The bound on STORED bytes first, so no longer value is scanned or copied. This is
+    // the emulator's own storage bound rather than a rule the service states, so it is
+    // worded as what it is.
     if name.len() > MAX_STORED_CLUSTER_NAME_LEN {
         return Some(format!(
             "ClusterName must be at most {MAX_STORED_CLUSTER_NAME_LEN} characters"
         ));
     }
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Some(
-            "ClusterName must contain only alphanumeric characters or hyphens".to_string(),
-        );
-    }
-    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return Some("ClusterName must begin with a letter".to_string());
-    }
-    if name.ends_with('-') {
-        return Some("ClusterName cannot end with a hyphen".to_string());
-    }
-    if name.contains("--") {
-        return Some("ClusterName cannot contain two consecutive hyphens".to_string());
+    if !is_identifier(name) {
+        return Some(cluster_name_not_an_identifier_message());
     }
     None
 }
@@ -1289,6 +1283,18 @@ pub fn tag_violation(key: &str, value: &str) -> Option<String> {
         ));
     }
     None
+}
+
+/// The message a request that asks to set a parameter to a value outside the range its
+/// `AllowedValues` publishes is refused with.
+///
+/// The template is `value:<value> is outside of range:<allowedValues>`: the fixed text
+/// `value:` and ` is outside of range:`, the REJECTED value exactly as the request spelled
+/// it, and the parameter's `AllowedValues` exactly as `DescribeParameters` reports it. It
+/// names no parameter: the request already carries the one name it could mean, and the
+/// range it quotes is that parameter's own.
+pub fn out_of_range_message(value: &str, allowed_values: &str) -> String {
+    format!("value:{value} is outside of range:{allowed_values}")
 }
 
 /// The message DAX answers when `MaxResults` falls outside the documented window. DAX
@@ -1320,26 +1326,42 @@ pub fn parameter_group_not_found_for_parameters_message(name: &str) -> String {
     format!("CacheParameterGroupnot found: {name}")
 }
 
-/// The message a request that CREATES or CHANGES a parameter group is refused with when
-/// the name it addresses the group by is not a valid parameter-group identifier.
-///
-/// The name is read as an IDENTIFIER: it "must begin with a letter; must contain only ASCII
-/// letters, digits, and hyphens; and must not end with a hyphen or contain two consecutive
-/// hyphens" ([`is_parameter_group_identifier`]), and the member the validation reports is
-/// the parameter-group name member of the parameter-group API this service's control plane
-/// shares (`CacheParameterGroupName`). The text is ENTIRELY fixed: it states the rule that
-/// was broken and interpolates nothing from the request, so a caller is told WHY the name
-/// was rejected rather than being handed its own input back.
-pub const PARAMETER_GROUP_NAME_NOT_AN_IDENTIFIER_MESSAGE: &str =
-    "The parameter CacheParameterGroupName is not a valid identifier. Identifiers must \
-     begin with a letter; must contain only ASCII letters, digits, and hyphens; and must \
-     not end with a hyphen or contain two consecutive hyphens.";
+/// The sentence every identifier refusal of this service states the rule with: the whole
+/// rule, every clause of it, whichever clause the name broke. It interpolates nothing from
+/// the request, so a caller is told WHY the name was rejected rather than being handed its
+/// own input back.
+pub const IDENTIFIER_RULE_SENTENCE: &str =
+    "Identifiers must begin with a letter; must contain only ASCII letters, digits, and \
+     hyphens; and must not end with a hyphen or contain two consecutive hyphens.";
 
-/// Whether `name` is a valid parameter-group identifier, which is the rule
-/// [`PARAMETER_GROUP_NAME_NOT_AN_IDENTIFIER_MESSAGE`] states: it must begin with a letter,
-/// carry only ASCII letters, digits and hyphens, not end with a hyphen and not contain two
-/// consecutive hyphens. The empty name the model's `@required` admits begins with no
-/// letter, so it is not one either.
+/// The message a request that CREATES or CHANGES a parameter group is refused with when
+/// the name it addresses the group by is not a valid identifier ([`is_identifier`]).
+///
+/// The subject is the parameter-group name member of the parameter-group API this
+/// service's control plane shares (`CacheParameterGroupName`), and the rule itself is
+/// [`IDENTIFIER_RULE_SENTENCE`].
+pub fn parameter_group_name_not_an_identifier_message() -> String {
+    format!(
+        "The parameter CacheParameterGroupName is not a valid identifier. \
+         {IDENTIFIER_RULE_SENTENCE}"
+    )
+}
+
+/// The message a request that names a CLUSTER by a name which is not a valid identifier
+/// ([`is_identifier`]) is refused with: the cluster id as its subject, then
+/// [`IDENTIFIER_RULE_SENTENCE`]. Like the parameter-group wording it is entirely fixed and
+/// does not echo the name that was refused.
+pub fn cluster_name_not_an_identifier_message() -> String {
+    format!("Cluster ID specified is not a valid identifier. {IDENTIFIER_RULE_SENTENCE}")
+}
+
+/// Whether `name` is a valid identifier, which is the rule [`IDENTIFIER_RULE_SENTENCE`]
+/// states: it must begin with a letter, carry only ASCII letters, digits and hyphens, not
+/// end with a hyphen and not contain two consecutive hyphens. The empty name the model's
+/// `@required` admits begins with no letter, so it is not one either.
+///
+/// Every name this service reads as an identifier — a cluster's and a parameter group's —
+/// is read by this one predicate, so no path accepts a name another refuses.
 ///
 /// A request that CREATES a parameter group or CHANGES one is read this way BEFORE the
 /// store is consulted, so such a name is refused on the rule it breaks rather than on what
@@ -1347,7 +1369,7 @@ pub const PARAMETER_GROUP_NAME_NOT_AN_IDENTIFIER_MESSAGE: &str =
 /// service provides is named `default.` followed by its family
 /// ([`DEFAULT_PARAMETER_GROUP`]), so it is described and its parameters listed under a name
 /// that is NOT an identifier — and that same dot is why nothing about it can be changed.
-pub fn is_parameter_group_identifier(name: &str) -> bool {
+pub fn is_identifier(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_alphabetic())
         && name
             .chars()
@@ -1607,12 +1629,11 @@ pub fn parameter_group_not_found_named(name: &str) -> ParameterGroupNotFoundFaul
 }
 
 /// `InvalidParameterValueException` for a request that asks to CREATE a parameter group,
-/// or to CHANGE one, under a name which is not a valid parameter-group identifier
-/// ([`is_parameter_group_identifier`]), carrying
-/// [`PARAMETER_GROUP_NAME_NOT_AN_IDENTIFIER_MESSAGE`].
+/// or to CHANGE one, under a name which is not a valid identifier ([`is_identifier`]),
+/// carrying [`parameter_group_name_not_an_identifier_message`].
 pub fn parameter_group_name_not_an_identifier() -> InvalidParameterValueException {
     InvalidParameterValueException {
-        message: Some(PARAMETER_GROUP_NAME_NOT_AN_IDENTIFIER_MESSAGE.to_string()),
+        message: Some(parameter_group_name_not_an_identifier_message()),
     }
 }
 

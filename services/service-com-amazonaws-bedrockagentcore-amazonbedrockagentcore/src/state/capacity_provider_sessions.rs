@@ -84,6 +84,19 @@ pub struct CapacityProviderSessionRecord {
     pub agent_runtime_id: String,
     /// The managed EC2 instance the session runs on, as Amazon EC2 minted it.
     pub instance_id: String,
+    /// The PERSISTENT VOLUMES provisioned for this session, as Amazon EBS minted them: the
+    /// logical name of each capacity provider volume the runtime's version mounts, to the
+    /// `vol-` id of the volume created for it.
+    ///
+    /// Held against the NAME rather than in the order the deployment lists them, so a volume
+    /// this account could not provision leaves that name with no volume rather than shifting
+    /// the one beside it onto the wrong mount.
+    ///
+    /// They "survive instance termination" and "persist until you delete the session"
+    /// (`smithy_query query="shape" shape="EbsVolumeConfiguration"` on the control plane's
+    /// model), so they are held with the SESSION and given up when its delete is accepted
+    /// ([`deprovision_capacity_provider_session`]).
+    pub volumes: BTreeMap<String, String>,
     /// "The private DNS hostname name assigned to the instance" (`Instance$PrivateDnsName`),
     /// which is the host the session's own processes report as the machine they run on.
     pub private_dns_name: String,
@@ -117,15 +130,34 @@ pub struct CapacityProviderSessionTarget<'a> {
     pub agent_runtime_id: &'a str,
     /// The `runtimeSessionId` the invocation ran under.
     pub runtime_session_id: &'a str,
+    /// The logical names of the capacity provider VOLUMES the runtime's version mounts
+    /// ([`super::DeployedAgent::capacity_provider_volumes`]), in the order the deployment
+    /// lists them: the session's first invocation provisions one persistent volume of the
+    /// account's own per entry.
+    pub volume_names: &'a [String],
 }
 
-/// Provision the compute one runtime session of a capacity provider runs on, and answer the
-/// HOST NAME it runs under — the private DNS name of its managed instance.
+/// WHAT a session of a capacity provider was provisioned: the host its invocations run on and
+/// the persistent storage they work over.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProvisionedSession {
+    /// "The private DNS hostname name assigned to the instance" (`Instance$PrivateDnsName`) of
+    /// the managed instance the session runs on, which is the host its own processes report.
+    pub host: String,
+    /// The PERSISTENT VOLUMES the session mounts, as `(volume name, size in bytes)` read off
+    /// the volumes Amazon EBS really holds — so what a filesystem reading inside the agent
+    /// reports and what `DescribeVolumes` answers cannot disagree.
+    pub volumes: Vec<(String, u64)>,
+}
+
+/// Provision the compute and the storage one runtime session of a capacity provider runs on,
+/// and answer what it was provisioned ([`ProvisionedSession`]).
 ///
 /// The FIRST invocation of a session on a capacity-provider-backed runtime is what launches
-/// that instance; every later invocation of the same session runs on the one it already has,
-/// so a session has exactly one live instance however many times it is invoked. The instance
-/// is launched by the component that owns capacity providers, in Amazon EC2's own store.
+/// that instance and creates the persistent volumes its version mounts; every later invocation
+/// of the same session runs on the one it already has, so a session has exactly one live
+/// instance and one set of volumes however many times it is invoked. Both are written by the
+/// component that owns capacity providers, into Amazon EC2's own store.
 ///
 /// `None` when nothing was provisioned — the provider's configuration names no subnet this
 /// account holds, or a store could not be read — in which case the invocation runs on no
@@ -133,14 +165,21 @@ pub struct CapacityProviderSessionTarget<'a> {
 pub fn provision_capacity_provider_session<Eng: Send + Sync + 'static>(
     engine: &Eng,
     session: &CapacityProviderSessionTarget<'_>,
-) -> Option<String> {
+) -> Option<ProvisionedSession> {
     let state = super::service_state(engine)?;
     // The session's own instance, where it already has one: a second invocation of one session
-    // launches nothing.
+    // launches nothing and creates no second volume, and works over the storage the first one
+    // created. The guard is given up before the sizes are read, because reading them re-enters
+    // the component that owns capacity providers (see the module docs' lock order).
     {
         let store = state.lock();
         if let Some(host) = live_session_host(&store, session) {
-            return Some(host);
+            let held = live_session_volumes(&store, session);
+            drop(store);
+            return Some(ProvisionedSession {
+                host,
+                volumes: held_volumes(engine, &held),
+            });
         }
     }
     // The provider's ARN, read off the component that OWNS it, so the delete of this session
@@ -164,17 +203,53 @@ pub fn provision_capacity_provider_session<Eng: Send + Sync + 'static>(
         },
     )?;
     let now = SystemTime::now();
+    // The PERSISTENT VOLUMES of the session, created once its host exists: each capacity
+    // provider volume the runtime's version mounts is one Amazon EBS volume of the account's
+    // own, attached to that host — "the service creates persistent volumes when a session first
+    // launches" — so an agent that writes under its mount point writes to storage the account
+    // really holds and can describe. Each is held against the NAME it was created for, so a
+    // volume the account could not provision leaves that name with no volume rather than
+    // shifting the one beside it.
+    let provisioned: BTreeMap<String, String> = session
+        .volume_names
+        .iter()
+        .enumerate()
+        .filter_map(|(index, volume_name)| {
+            control_plane::state::provision_capacity_provider_session_volume(
+                engine,
+                &control_plane::state::SessionVolumeLaunch {
+                    region: session.region,
+                    capacity_provider_id: session.capacity_provider_id,
+                    runtime_session_id: session.runtime_session_id,
+                    volume_name,
+                    instance_id: &launched.instance_id,
+                    index,
+                },
+            )
+            .map(|volume_id| (volume_name.clone(), volume_id))
+        })
+        .collect();
+    // What those volumes ARE, read off the component that owns them BEFORE this plane's own
+    // store is taken: the lock order this module keeps is that plane first, this plane second.
+    let volumes = held_volumes(engine, &provisioned);
     let mut store = state.lock();
     // Another invocation of the SAME session may have provisioned it while this one was
     // launching: one session has one instance, so that one stands and the instance this call
     // launched is given straight back rather than left running beside it.
     if let Some(host) = live_session_host(&store, session) {
+        let held = live_session_volumes(&store, session);
         drop(store);
         control_plane::state::terminate_capacity_provider_session_instance(
             engine,
             &launched.instance_id,
         );
-        return Some(host);
+        for volume_id in provisioned.values() {
+            control_plane::state::release_capacity_provider_session_volume(engine, volume_id);
+        }
+        return Some(ProvisionedSession {
+            host,
+            volumes: held_volumes(engine, &held),
+        });
     }
     let host = launched.private_dns_name.clone();
     store.insert_capacity_provider_session(CapacityProviderSessionRecord {
@@ -183,12 +258,13 @@ pub fn provision_capacity_provider_session<Eng: Send + Sync + 'static>(
         session_id: session.runtime_session_id.to_string(),
         agent_runtime_id: session.agent_runtime_id.to_string(),
         instance_id: launched.instance_id,
+        volumes: provisioned,
         private_dns_name: launched.private_dns_name,
         status: CAPACITY_PROVIDER_SESSION_STATUS_ACTIVE,
         started_at: now,
         written_at: now,
     });
-    Some(host)
+    Some(ProvisionedSession { host, volumes })
 }
 
 /// The host a LIVE session of `session`'s provider is already running on, if it has one.
@@ -200,6 +276,38 @@ fn live_session_host(
         .capacity_provider_session(session.capacity_provider_id, session.runtime_session_id)
         .filter(|record| record.is_live())
         .map(|record| record.private_dns_name.clone())
+}
+
+/// The persistent volumes a LIVE session of `session`'s provider already holds, as the record
+/// holds them: the volume name the runtime mounts, to the `vol-` id Amazon EBS minted for it.
+fn live_session_volumes(
+    store: &ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState,
+    session: &CapacityProviderSessionTarget<'_>,
+) -> BTreeMap<String, String> {
+    store
+        .capacity_provider_session(session.capacity_provider_id, session.runtime_session_id)
+        .filter(|record| record.is_live())
+        .map(|record| record.volumes.clone())
+        .unwrap_or_default()
+}
+
+/// The persistent volumes `provisioned` holds, as `(volume name, size in bytes)`: the size each
+/// one reports is read off the volume Amazon EBS really holds, so a volume that service no
+/// longer holds is reported as no volume of the session at all.
+///
+/// Called with NO lock of this plane held: it reads the component that owns the volumes, which
+/// is taken before this plane's own store (see the module docs' lock order).
+fn held_volumes<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    provisioned: &BTreeMap<String, String>,
+) -> Vec<(String, u64)> {
+    provisioned
+        .iter()
+        .filter_map(|(volume_name, volume_id)| {
+            control_plane::state::capacity_provider_session_volume_bytes(engine, volume_id)
+                .map(|size_bytes| (volume_name.clone(), size_bytes))
+        })
+        .collect()
 }
 
 /// What a delete of a capacity provider session came to.
@@ -245,17 +353,25 @@ pub fn deprovision_capacity_provider_session<Eng: Send + Sync + 'static>(
         else {
             return SessionDeprovisioned::NoSuchSession;
         };
-        // The instance is given up once: a session already deprovisioning has already had its
-        // compute terminated, so the repeat reports the status and moves nothing.
-        let terminate = record.is_live().then(|| record.instance_id.clone());
+        // The instance and the volumes are given up once: a session already deprovisioning has
+        // already had its compute terminated and its storage released, so the repeat reports
+        // the status and moves nothing.
+        let terminate = record
+            .is_live()
+            .then(|| (record.instance_id.clone(), record.volumes.clone()));
         if terminate.is_some() {
             record.status = CAPACITY_PROVIDER_SESSION_STATUS_DEPROVISIONING;
             record.written_at = now;
         }
         (record.capacity_provider_arn.clone(), terminate)
     };
-    if let Some(instance_id) = terminate {
+    if let Some((instance_id, volumes)) = terminate {
         control_plane::state::terminate_capacity_provider_session_instance(engine, &instance_id);
+        // The volumes outlive the host but not the session: "the volumes persist until you
+        // delete the session", and this delete is that.
+        for volume_id in volumes.values() {
+            control_plane::state::release_capacity_provider_session_volume(engine, volume_id);
+        }
     }
     SessionDeprovisioned::Accepted {
         capacity_provider_arn,
@@ -352,6 +468,7 @@ mod tests {
                 session_id: "shared-session".to_string(),
                 agent_runtime_id: "runtime-1a2b3c4d5e".to_string(),
                 instance_id: format!("i-{provider:0>17}"),
+                volumes: BTreeMap::new(),
                 private_dns_name: format!("ip-10-0-0-1.{provider}.internal"),
                 status: CAPACITY_PROVIDER_SESSION_STATUS_ACTIVE,
                 started_at: at,
@@ -394,6 +511,9 @@ mod tests {
             session_id: session.runtime_session_id.to_string(),
             agent_runtime_id: session.agent_runtime_id.to_string(),
             instance_id: instance_id.to_string(),
+            // The sessions these rows address mount no capacity provider volume, so none was
+            // provisioned for them.
+            volumes: BTreeMap::new(),
             private_dns_name: format!("ip-10-0-0-7.{}.compute.internal", session.region),
             status,
             started_at: at,
@@ -417,6 +537,7 @@ mod tests {
                 capacity_provider_id: "hosted-0a1b2c3d4e",
                 agent_runtime_id: "runtime-1a2b3c4d5e",
                 runtime_session_id: "session-in-status",
+                volume_names: &[],
             };
             let mut store = ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::default();
             let held = record_in(&session, status, "i-0123456789abcdef0");
@@ -456,6 +577,7 @@ mod tests {
             capacity_provider_id: "hosted-5f6a7b8c9d",
             agent_runtime_id: "runtime-1a2b3c4d5e",
             runtime_session_id: "session-written-twice",
+            volume_names: &[],
         };
         // (case, the instance the write names) — the shortest and the longest `i-` id Amazon
         // EC2 mints, written one after the other for the SAME session.

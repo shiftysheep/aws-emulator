@@ -17,11 +17,11 @@
 //! one) — is the ADDRESS of the AWS resource that BACKS the Lightsail resource:
 //! the account the service holds that resource in, a `/`, and the identifier the
 //! service running it knows it by — the machine image an instance snapshot is, the
-//! volume snapshot a disk snapshot is, the store the object-storage plane holds a
-//! bucket in, and the resource's own NAME where the backing service addresses it
-//! by the name the Lightsail record carries (an EC2 key pair). It therefore
-//! publishes neither the account the call was signed for nor the Lightsail
-//! record's own identifier.
+//! volume snapshot a disk snapshot is, and the resource's own NAME where the
+//! backing service addresses it by the name the Lightsail record carries (an EC2
+//! key pair, and the object store a bucket's endpoint serves under the bucket's
+//! name). It therefore publishes neither the account the call was signed for nor
+//! the Lightsail record's own identifier.
 //!
 //! What this suite adds to the sibling's table is the kinds it leaves out, and
 //! the READ the fixtures of this rule's issue exercise:
@@ -34,8 +34,8 @@
 //!   the zone that instance runs in;
 //! * a key pair the account holds because a caller IMPORTED a public key, rather
 //!   than one the service minted;
-//! * a bucket, whose store the object-storage plane holds under an identifier of
-//!   the service's own rather than under the name the caller gave the bucket;
+//! * a bucket, whose object store is addressed by the name the bucket's endpoint
+//!   serves it under;
 //! * and, for every one of them, the plural listing — `GetInstanceSnapshots`,
 //!   `GetDiskSnapshots`, `GetKeyPairs`, `GetBuckets` — reporting the same
 //!   identity members as the singular read, because both answer from the one
@@ -78,11 +78,9 @@ enum Backing {
     /// The volume snapshot a disk snapshot is.
     Snapshot,
     /// The backing service addresses the resource by the NAME the Lightsail
-    /// resource carries — an EC2 key pair.
+    /// resource carries — an EC2 key pair, and the object store a bucket's
+    /// endpoint serves under the bucket's name.
     Name,
-    /// The store the object-storage plane holds a bucket in, under an identifier
-    /// of the service's own.
-    Store,
 }
 
 impl Backing {
@@ -93,7 +91,6 @@ impl Backing {
             Self::Image => state::backing_image_id(id),
             Self::Snapshot => state::backing_snapshot_id(id),
             Self::Name => name.to_string(),
-            Self::Store => state::backing_bucket_store_id(id),
         }
     }
 }
@@ -149,11 +146,11 @@ const ROWS: &[Row] = &[
         region_wide: true,
     },
     Row {
-        case: "a bucket, whose store the object-storage plane holds for it",
+        case: "a bucket, whose object store its endpoint serves under its name",
         kind: Kind::Bucket,
         name: "backing-bucket",
         arn_resource_type: "Bucket",
-        backing: Backing::Store,
+        backing: Backing::Name,
         region_wide: true,
     },
 ];

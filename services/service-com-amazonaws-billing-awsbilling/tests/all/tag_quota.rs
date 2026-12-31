@@ -147,7 +147,7 @@ async fn create_view(router: &MultiServiceRouter, name: &str) -> String {
     let (status, body) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": name, "sourceViews": [PRIMARY_ARN] }),
+        &json!({ "name": name, "sourceViews": [PRIMARY_ARN], "clientToken": name }),
     )
     .await;
     assert_eq!(
@@ -164,8 +164,11 @@ async fn create_view(router: &MultiServiceRouter, name: &str) -> String {
 async fn the_per_resource_tag_ceiling_is_the_modeled_quota_refusal() {
     let router = emulator();
 
-    for row in rows() {
-        let arn = create_view(&router, "tag-ceiling").await;
+    for (index, row) in rows().into_iter().enumerate() {
+        // One fresh view per row: the create is idempotent under its
+        // `clientToken`, so a row that reused one would be handed the view the
+        // row before it filled with tags.
+        let arn = create_view(&router, &format!("tag-ceiling-{index}")).await;
 
         // What the resource already holds. One request may carry at most the
         // modelled `ResourceTagList` length, which is the ceiling itself, so a

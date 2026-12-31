@@ -66,15 +66,21 @@ fn unapplied_value_set(violation: &Violation) -> bool {
 /// Only ONE operation is wrapped, so the judgement and those three steps are compiled for one
 /// operation rather than for each of this service's hundred.
 pub struct ServedPastTheWalk<O> {
-    /// This service's refusal envelope around the operation, which is what every request not
-    /// served past the walk goes through.
-    inner: InModelledEnvelope<O>,
+    /// The operation itself, for the three steps this seam runs in front of the envelope.
+    operation: O,
+    /// This service's refusal envelope around the same operation, which is what every request
+    /// not served past the walk goes through.
+    inner: InModelledEnvelope,
 }
 
 impl<O> ServedPastTheWalk<O> {
-    /// Stand in front of one already-wrapped operation.
-    pub fn new(inner: InModelledEnvelope<O>) -> Self {
-        Self { inner }
+    /// Stand in front of one already-wrapped operation, holding the operation itself for the
+    /// steps this seam runs.
+    ///
+    /// `operation` and the one `inner` wraps are built from the SAME shared engine, which is
+    /// the store: two instances of one operation read and write the same state.
+    pub fn new(operation: O, inner: InModelledEnvelope) -> Self {
+        Self { operation, inner }
     }
 }
 
@@ -96,7 +102,7 @@ where
                 // `None` is a body that does not read as this operation's input at all,
                 // which the sequence behind this seam answers in this service's envelope.
                 if let Some(served) = ::service_common::past_the_walk::served_past_the_walk(
-                    self.inner.operation(),
+                    &self.operation,
                     svc,
                     req,
                     ctx,

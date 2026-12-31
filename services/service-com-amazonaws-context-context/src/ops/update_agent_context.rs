@@ -331,7 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // field leaves it unchanged."
             record.trusted_identity_sources = sources;
         }
-        record.updated_at = now;
+        record.updated_at = crate::state::write_instant(now, record.updated_at);
         // `AgentContextStatus.UPDATING`: "The agent context is being updated." A
         // record that has not finished being created keeps CREATING — its own
         // transition is still owed.

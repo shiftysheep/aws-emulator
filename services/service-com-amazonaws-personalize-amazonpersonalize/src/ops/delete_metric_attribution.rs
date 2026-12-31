@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteMetricAttribution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteMetricAttribution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteMetricAttribution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the metric attribution the ARN names from this service's state, so
+//! `DescribeMetricAttribution` then answers the modelled `ResourceNotFoundException` for that
+//! ARN and `ListMetricAttributions` no longer reports it. The dataset group it reported on is
+//! left alone, and the ARN becomes free for a new attribution of that group. An ARN this
+//! service holds no metric attribution for is answered with the modelled
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +151,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteMetricAttribution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteMetricAttributionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteMetricAttribution"))
+        // `ctx` carries request metadata only: the attribution is addressed by the ARN the
+        // request names, which already carries the Region it was minted in.
+        let _ = ctx;
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DeleteMetricAttribution",
+            ));
+        };
+
+        // The record GOES, so every later read of it resolves to nothing: a
+        // `DescribeMetricAttribution` answers `ResourceNotFoundException` and
+        // `ListMetricAttributions` stops reporting it, which is what "deleted" means for a
+        // caller polling for the resource to disappear. The dataset group it reported on is
+        // not touched — "Deletes a metric attribution" is about the attribution alone.
+        let mut store = state.lock();
+        if store
+            .metric_attributions
+            .remove(&input.metric_attribution_arn)
+            .is_none()
+        {
+            // A delete whose own lookup resolves to nothing reads this service's not-found
+            // sentence for the kind ([`crate::state::delete_not_found_message`]), with the
+            // ARN the caller asked about as its one variable part.
+            return Err(
+                DeleteMetricAttributionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::delete_not_found_message(
+                            crate::state::MissingResource::MetricAttribution,
+                            &input.metric_attribution_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        Ok(DeleteMetricAttributionOutput)
     }
 }

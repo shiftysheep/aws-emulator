@@ -90,14 +90,19 @@ fn dataset_not_found_sentence(name: &str, namespace: &str) -> String {
     format!("Dataset {name} not exist in namespace {namespace}")
 }
 
-/// The sentence this service's gateway refuses a call addressed to a resource inside an
-/// instance that is no instance of the calling account with, written out HERE rather than
-/// read from the crate: its fixed text is "Authorization Failed (Public). The instanceId "
-/// and " does not exist, or does not belong to the account ", with the `instanceId` from the
-/// request and the account the request was served for.
-fn instance_authorization_failure_sentence(instance_id: &str) -> String {
+/// The sentence the DATA LAKE API refuses a call addressed to an instance that is no
+/// instance of the calling account with: the whole sentence is fixed, naming neither the
+/// instance nor the account.
+const DATA_LAKE_DENIAL_SENTENCE: &str = "Access denied, instance not belong to account";
+
+/// The sentence this service's ARN-addressed TAGGING routes refuse a `resourceArn` naming no
+/// resource of an instance of the calling account with, written out HERE rather than
+/// read from the crate: its fixed text is "Authorization Failed (Public). The resourceArn "
+/// and " does not exist, or does not belong to the account ", with the `resourceArn` exactly
+/// as the request's path spelled it and the account the request was served for.
+fn resource_authorization_failure_sentence(resource_arn: &str) -> String {
     format!(
-        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does \
+        "Authorization Failed (Public). The resourceArn {resource_arn} does not exist, or does \
          not belong to the account {ACCOUNT}"
     )
 }
@@ -761,9 +766,11 @@ async fn tags_persist_on_every_kind_of_resource_an_arn_names() {
     );
 }
 
-/// RULE: a well-formed `AscResourceArn` that names no resource this store holds is a
-/// `ResourceNotFoundException` (404) — for the write and the read alike — and nothing is
-/// stored against it.
+/// RULE: a well-formed `AscResourceArn` is answered about the instance it names first: one
+/// naming a resource of an instance this account HOLDS that the store does not hold is a
+/// `ResourceNotFoundException` (404) — for the write and the read alike — while one naming
+/// no resource of an instance of this account at all is the `AccessDeniedException` (403)
+/// the ARN-addressed routes state about the `resourceArn`. Nothing is stored against either.
 #[tokio::test]
 async fn an_arn_naming_no_stored_resource_is_a_not_found() {
     let emulator = Emulator::new();
@@ -772,16 +779,24 @@ async fn an_arn_naming_no_stored_resource_is_a_not_found() {
 
     // Rows differ along WHICH part of the ARN names nothing: the instance, the namespace
     // under a live instance, the dataset under a namespace it has, and an ARN of another
-    // account. Each carries the sentence this service answers a read of THAT resource with.
-    let rows: Vec<(&str, String, String)> = vec![
+    // account. A resource of a live instance carries the sentence this service answers a
+    // read of THAT resource with; an ARN of no instance of this account carries the denial.
+    let absent_instance_arn = instance_arn(absent_instance);
+    let other_account_arn =
+        format!("arn:aws:{ACTION_PREFIX}:{REGION}:123456789012:instance/{instance_id}");
+    let rows: Vec<(&str, String, u16, &'static str, String)> = vec![
         (
             "an instance no store holds",
-            instance_arn(absent_instance),
-            INSTANCE_NOT_FOUND_SENTENCE.to_string(),
+            absent_instance_arn.clone(),
+            403,
+            "AccessDeniedException",
+            resource_authorization_failure_sentence(&absent_instance_arn),
         ),
         (
             "a namespace that was never created",
             format!("{}/namespaces/never_created", instance_arn(&instance_id)),
+            404,
+            "ResourceNotFoundException",
             namespace_not_found_sentence("never_created"),
         ),
         (
@@ -790,6 +805,8 @@ async fn an_arn_naming_no_stored_resource_is_a_not_found() {
                 "{}/namespaces/default/datasets/never_created",
                 instance_arn(&instance_id)
             ),
+            404,
+            "ResourceNotFoundException",
             "Dataset never_created not exist in namespace default".to_string(),
         ),
         (
@@ -798,16 +815,20 @@ async fn an_arn_naming_no_stored_resource_is_a_not_found() {
                 "{}/data-integration-flows/never-created",
                 instance_arn(&instance_id)
             ),
+            404,
+            "ResourceNotFoundException",
             format!("Flow never-created does not exist in instance {instance_id}"),
         ),
         (
             "an instance ARN of another account",
-            format!("arn:aws:{ACTION_PREFIX}:{REGION}:123456789012:instance/{instance_id}"),
-            "Resource not found.".to_string(),
+            other_account_arn.clone(),
+            403,
+            "AccessDeniedException",
+            resource_authorization_failure_sentence(&other_account_arn),
         ),
     ];
 
-    for (case, arn, sentence) in rows {
+    for (case, arn, expected_status, expected_code, sentence) in rows {
         for (what, status, body) in [
             (
                 "TagResource",
@@ -830,14 +851,15 @@ async fn an_arn_naming_no_stored_resource_is_a_not_found() {
         {
             assert_eq!(
                 (status, error_code(&body).as_str()),
-                (404, "ResourceNotFoundException"),
-                "case {case:?}: {what} expected 404 ResourceNotFoundException, got {status} \
+                (expected_status, expected_code),
+                "case {case:?}: {what} expected {expected_status} {expected_code}, got {status} \
                  with {body}"
             );
             assert_eq!(
                 error_message(&body),
                 sentence,
-                "case {case:?}: {what} must carry this service's not-found sentence, got {body}"
+                "case {case:?}: {what} must carry this service's sentence for that answer, got \
+                 {body}"
             );
         }
     }
@@ -1240,20 +1262,27 @@ async fn a_tag_removal_is_decided_against_the_callers_identity_policies() {
     }
 }
 
-/// RULE: a call addressed to a resource INSIDE an AWS Supply Chain instance is answered
-/// about the instance first — an `instanceId` naming no instance of the calling account is
-/// `AccessDeniedException` (403) carrying the gateway's authorization-failure sentence,
-/// before the resource within that instance is looked up — and a tagging call carries that
-/// `instanceId` in the `resourceArn` it addresses, so it is answered exactly as a read of
-/// that very resource is.
+/// What one call is expected to answer: the status, the modelled error code and the sentence.
+struct Answer {
+    status: u16,
+    code: &'static str,
+    sentence: String,
+}
+
+/// RULE: a tagging call is answered about the instance its `resourceArn` names FIRST — a
+/// `resourceArn` that names no resource of an instance of the calling account is
+/// `AccessDeniedException` (403) carrying the authorization-failure sentence for that
+/// `resourceArn`, before anything is looked up — and because the ARN is the whole address of
+/// such a call, that covers the instance ARN itself as well as an ARN naming a resource
+/// within an instance. Existence is reported only INSIDE an instance this account holds:
+/// there the tagging call and a read of the very same resource report ONE not-found.
 ///
-/// Rows differ along which resource inside the instance the ARN names (a namespace, a
+/// Rows differ along which resource the ARN names (the instance itself, a namespace, a
 /// dataset), which name it gives it (one the live instance holds, one nothing ever held),
 /// which ARN form the modelled pattern admits carries it (the full `arn:aws:scn:<region>:
-/// <account>:instance/<id>…` and the account-less `arn:aws:scn/<id>…`), and — as the
-/// contrast rows — the cases that address no resource inside an instance and keep their own
-/// not-found: the instance ARN itself, and a namespace or dataset of an instance the account
-/// DOES hold.
+/// <account>:instance/<id>…` and the account-less `arn:aws:scn/<id>…`), and whether the
+/// instance it names is one this account holds — which is what decides whether the answer is
+/// the denial or the resource's own not-found.
 #[tokio::test]
 async fn an_arn_inside_an_instance_the_account_does_not_hold_is_the_instance_refusal() {
     let emulator = Emulator::new();
@@ -1265,59 +1294,92 @@ async fn an_arn_inside_an_instance_the_account_does_not_hold_is_the_instance_ref
     let absent = "00000000-0000-4000-8000-000000000000";
     let also_absent = "ffffffff-ffff-4fff-bfff-ffffffffffff";
 
+    /// The denial every tagging call addressed to an ARN of no instance of this account
+    /// answers, which names the `resourceArn` exactly as the request's path spelled it.
+    fn denied(resource_arn: &str) -> Answer {
+        Answer {
+            status: 403,
+            code: "AccessDeniedException",
+            sentence: resource_authorization_failure_sentence(resource_arn),
+        }
+    }
+
+    /// A not-found answer carrying `sentence`.
+    fn absent_resource(sentence: String) -> Answer {
+        Answer {
+            status: 404,
+            code: "ResourceNotFoundException",
+            sentence,
+        }
+    }
+
+    /// The data lake's own denial, which is what a READ addressed to an instance this
+    /// account does not hold answers.
+    fn data_lake_denied() -> Answer {
+        Answer {
+            status: 403,
+            code: "AccessDeniedException",
+            sentence: DATA_LAKE_DENIAL_SENTENCE.to_string(),
+        }
+    }
+
     // (case, the ARN a tagging call addresses, the URI a READ of that same resource takes,
-    //  the status, the error code and the sentence both must answer with)
-    let rows: Vec<(&str, String, String, u16, &str, String)> = vec![
+    //  what the tagging calls answer, what that read answers)
+    let namespace_of_absent = format!("{}/namespaces/orders", instance_arn(absent));
+    let never_created_of_absent = format!("{}/namespaces/never_created", instance_arn(absent));
+    let dataset_of_absent = format!(
+        "{}/namespaces/default/datasets/shipments",
+        instance_arn(also_absent)
+    );
+    let account_less_of_absent = format!("arn:aws:{ACTION_PREFIX}/{absent}/namespaces/orders");
+    let absent_instance_itself = instance_arn(absent);
+    let rows: Vec<(&str, String, String, Answer, Answer)> = vec![
         (
             "a namespace of an instance no store holds",
-            format!("{}/namespaces/orders", instance_arn(absent)),
+            namespace_of_absent.clone(),
             format!("/api/datalake/instance/{absent}/namespaces/orders"),
-            403,
-            "AccessDeniedException",
-            instance_authorization_failure_sentence(absent),
+            denied(&namespace_of_absent),
+            data_lake_denied(),
         ),
         (
             "a namespace nothing ever held, of an instance no store holds",
-            format!("{}/namespaces/never_created", instance_arn(absent)),
+            never_created_of_absent.clone(),
             format!("/api/datalake/instance/{absent}/namespaces/never_created"),
-            403,
-            "AccessDeniedException",
-            instance_authorization_failure_sentence(absent),
+            denied(&never_created_of_absent),
+            data_lake_denied(),
         ),
         (
             "a dataset of an instance no store holds",
-            format!(
-                "{}/namespaces/default/datasets/shipments",
-                instance_arn(also_absent)
-            ),
+            dataset_of_absent.clone(),
             format!("/api/datalake/instance/{also_absent}/namespaces/default/datasets/shipments"),
-            403,
-            "AccessDeniedException",
-            instance_authorization_failure_sentence(also_absent),
+            denied(&dataset_of_absent),
+            data_lake_denied(),
         ),
         (
             "a namespace of an absent instance, in the account-less ARN form",
-            format!("arn:aws:{ACTION_PREFIX}/{absent}/namespaces/orders"),
+            account_less_of_absent.clone(),
             format!("/api/datalake/instance/{absent}/namespaces/orders"),
-            403,
-            "AccessDeniedException",
-            instance_authorization_failure_sentence(absent),
+            // The sentence echoes the ARN the REQUEST carried, so the account-less form is
+            // the form it names.
+            denied(&account_less_of_absent),
+            data_lake_denied(),
         ),
         (
+            // The instance IS the resource the tagging call addresses, and it is no instance
+            // of this account: the tagging routes answer the denial, while the instance's own
+            // route reports its not-found.
             "the absent instance itself, which IS the resource addressed",
-            instance_arn(absent),
+            absent_instance_itself.clone(),
             format!("/api/instance/{absent}"),
-            404,
-            "ResourceNotFoundException",
-            INSTANCE_NOT_FOUND_SENTENCE.to_string(),
+            denied(&absent_instance_itself),
+            absent_resource(INSTANCE_NOT_FOUND_SENTENCE.to_string()),
         ),
         (
             "a namespace the live instance does not hold",
             format!("{}/namespaces/never_created", instance_arn(&live)),
             format!("/api/datalake/instance/{live}/namespaces/never_created"),
-            404,
-            "ResourceNotFoundException",
-            namespace_not_found_sentence("never_created"),
+            absent_resource(namespace_not_found_sentence("never_created")),
+            absent_resource(namespace_not_found_sentence("never_created")),
         ),
         (
             "a dataset the live instance does not hold",
@@ -1326,13 +1388,12 @@ async fn an_arn_inside_an_instance_the_account_does_not_hold_is_the_instance_ref
                 instance_arn(&live)
             ),
             format!("/api/datalake/instance/{live}/namespaces/default/datasets/never_created"),
-            404,
-            "ResourceNotFoundException",
-            dataset_not_found_sentence("never_created", "default"),
+            absent_resource(dataset_not_found_sentence("never_created", "default")),
+            absent_resource(dataset_not_found_sentence("never_created", "default")),
         ),
     ];
 
-    for (case, arn, read_path, status, code, sentence) in rows {
+    for (case, arn, read_path, tagged, read) in rows {
         for (what, actual_status, body) in [
             (
                 "TagResource",
@@ -1355,25 +1416,31 @@ async fn an_arn_inside_an_instance_the_account_does_not_hold_is_the_instance_ref
         {
             assert_eq!(
                 (actual_status, error_code(&body).as_str()),
-                (status, code),
-                "case {case:?}: {what} expected {status} {code}, got {actual_status} with {body}"
+                (tagged.status, tagged.code),
+                "case {case:?}: {what} expected {} {}, got {actual_status} with {body}",
+                tagged.status,
+                tagged.code
             );
             assert_eq!(
                 error_message(&body),
-                sentence,
-                "case {case:?}: {what} must carry the sentence a read of that resource \
-                 carries, got {body}"
+                tagged.sentence,
+                "case {case:?}: {what} must carry the sentence the ARN-addressed routes \
+                 state, got {body}"
             );
         }
 
-        // The READ of the same resource answers the same way: one refusal per resource,
-        // whichever operation addresses it.
+        // The READ of the same resource: inside an instance this account holds it is the
+        // same not-found, and for an instance it does not hold it is that route's own
+        // refusal about the instance.
         let (read_status, read_body) = emulator.send("GET", &read_path, None).await;
         assert_eq!(
             (read_status, error_code(&read_body).as_str(), error_message(&read_body)),
-            (status, code, sentence.clone()),
-            "case {case:?}: the read of the same resource must answer {status} {code} \
-             {sentence:?}, got {read_status} with {read_body}"
+            (read.status, read.code, read.sentence.clone()),
+            "case {case:?}: the read of the same resource must answer {} {} {:?}, got \
+             {read_status} with {read_body}",
+            read.status,
+            read.code,
+            read.sentence
         );
     }
 

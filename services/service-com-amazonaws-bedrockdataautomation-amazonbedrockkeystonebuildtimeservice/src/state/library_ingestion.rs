@@ -90,10 +90,11 @@ pub const INGESTION_JOB_PAGE_LIMIT: i32 = super::LIBRARY_PAGE_LIMIT;
 
 /// [`super::LIBRARY_ARN_NOT_FOUND_MESSAGE`] for the resource this module holds: what a
 /// read answers when a `jobArn` it was handed names no ingestion job of the library the
-/// request addressed. The resource kind is named the way this service names it
-/// (`Ingestion Job`, the word its tagging refusals use for this kind), and nothing is
-/// taken from the request.
-pub const INGESTION_JOB_ARN_NOT_FOUND_MESSAGE: &str = "Ingestion Job Arn not found.";
+/// request addressed.
+///
+/// The RECORDED sentence for this error class: it names the resource kind as the service
+/// does, and takes nothing from the request.
+pub const INGESTION_JOB_ARN_NOT_FOUND_MESSAGE: &str = "Library ingestion job not found.";
 
 /// The resource portion prefix of an ingestion job ARN, as the modelled
 /// `DataAutomationLibraryIngestionJobArn` pattern spells it

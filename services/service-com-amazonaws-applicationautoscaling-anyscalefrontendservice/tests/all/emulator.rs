@@ -880,6 +880,11 @@ pub fn service_linked_role_suffix(namespace: &str) -> &'static str {
 /// for (`smithy_query(query="doc",shape="com.amazonaws.applicationautoscaling#RegisterScalableTargetRequest",member="ResourceId")`),
 /// so a suite that walks the `ScalableDimension` enum can name a resource for every value
 /// of it instead of carrying its own table.
+///
+/// The `custom-resource` row is the one whose id is no resource type at all — "Custom resources
+/// are not supported with a resource type" — but the ENDPOINT of the scalable target dimension,
+/// which is the form that namespace's documentation publishes
+/// (`https://<api>.execute-api.<region>.amazonaws.com/<stage>/scalableTargetDimensions/<id>`).
 pub fn resource_id_for(dimension: &str) -> String {
     match dimension {
         "appstream:fleet:DesiredCapacity" => "fleet/sample-fleet".to_string(),
@@ -892,7 +897,9 @@ pub fn resource_id_for(dimension: &str) -> String {
         "comprehend:entity-recognizer-endpoint:DesiredInferenceUnits" => format!(
             "arn:aws:comprehend:{REGION}:{ACCOUNT}:entity-recognizer-endpoint/recognizer"
         ),
-        "custom-resource:ResourceType:Property" => "custom-resource/my-resource".to_string(),
+        "custom-resource:ResourceType:Property" => format!(
+            "https://example.execute-api.{REGION}.amazonaws.com/prod/scalableTargetDimensions/1"
+        ),
         "dynamodb:table:ReadCapacityUnits" | "dynamodb:table:WriteCapacityUnits" => {
             "table/catalog".to_string()
         }

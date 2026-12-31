@@ -10,6 +10,12 @@
 //! error surface of the service, one row per condition, not only the operations an
 //! issue happened to cite.
 //!
+//! That holds for a refusal NO handler raised as well: a request refused for a
+//! requirement the model declares is answered with the one 400 the model binds to every
+//! operation of this service, carrying both of that shape's required members — the model
+//! declares no other client-input error, so a refusal named anything else is an error no
+//! client generated from this model can resolve.
+//!
 //! Every case drives the real wire path: a signed `restJson1` request through
 //! `MultiServiceRouter::dispatch`, exactly as the production router serves it. The
 //! HTTP harness is the crate's one harness, imported from `registry_schema_lifecycle`.
@@ -18,6 +24,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_schemas_schemas::state::{
     aws_managed_schemas, AWS_MANAGED_REGISTRY, CODE_CONFLICT, CODE_FORBIDDEN,
     CODE_MALFORMED_REQUEST, CODE_RESOURCE_ALREADY_EXIST, CODE_RESOURCE_NOT_FOUND,
+    MALFORMED_REQUEST_MESSAGE,
 };
 
 use crate::registry_schema_lifecycle::{create_registry, registry_uri, schema_uri, Answer, Emulator};
@@ -503,6 +510,232 @@ async fn every_not_found_condition_answers_with_the_same_code() {
         seen.len(),
         "each not-found condition says which resource is missing, so no two \
          messages repeat; got {distinct:?}"
+    );
+}
+
+/// One request this service will not read as sent, because a requirement its model
+/// declares is broken.
+#[derive(Debug)]
+struct BoundaryCase {
+    /// The requirement the row breaks, named in every assertion.
+    case: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    /// A value the request carries that the refusal must not echo back — the caller
+    /// already holds it, and for an idempotency token the emulator would be leaking it
+    /// into the error text.
+    carried: Option<String>,
+}
+
+/// The table of requests this service will not read as sent, one row per way a request
+/// can break a requirement the model declares. Rows differ along WHICH operation is
+/// addressed, which member is at fault, and which KIND of requirement it breaks: a string
+/// longer than its `@length` maximum, a string shorter than its minimum, a list with no
+/// entry in it, a value outside an enumerated set, a `@required` member absent
+/// altogether, and a body that is not the operation's input at all.
+///
+/// Sources for every bound: `smithy_query(query="operation", operation="CreateDiscoverer,
+/// UpdateDiscoverer,UpdateSchema,GetDiscoveredSchema,CreateSchema")`.
+fn boundary_cases(discoverer_id: &str) -> Vec<BoundaryCase> {
+    // 20 characters, the shortest `SourceArn` the model admits, and one character less.
+    let shortest_source_arn = "arn:aws:events:::b/d";
+    let too_short_source_arn = &shortest_source_arn[1..];
+    let over_long_description = "d".repeat(257);
+    let over_long_token = "t".repeat(37);
+    let event = r#"{"id":"1"}"#;
+    vec![
+        BoundaryCase {
+            case: "CreateDiscoverer with a Description one character past its maximum",
+            method: "POST",
+            uri: "/v1/discoverers".to_string(),
+            body: Some(json!({
+                "SourceArn": shortest_source_arn,
+                "Description": over_long_description,
+            })),
+            carried: Some(over_long_description.clone()),
+        },
+        BoundaryCase {
+            case: "CreateDiscoverer with a SourceArn one character short of its minimum",
+            method: "POST",
+            uri: "/v1/discoverers".to_string(),
+            body: Some(json!({"SourceArn": too_short_source_arn})),
+            carried: Some(too_short_source_arn.to_string()),
+        },
+        BoundaryCase {
+            case: "CreateDiscoverer with a SourceArn one character past its maximum",
+            method: "POST",
+            uri: "/v1/discoverers".to_string(),
+            body: Some(json!({"SourceArn": format!("arn:aws:events:::{}", "b".repeat(1_585))})),
+            carried: None,
+        },
+        BoundaryCase {
+            case: "CreateDiscoverer with no SourceArn at all",
+            method: "POST",
+            uri: "/v1/discoverers".to_string(),
+            body: Some(json!({"Description": "a source this request never names"})),
+            carried: None,
+        },
+        BoundaryCase {
+            case: "UpdateDiscoverer with a Description one character past its maximum",
+            method: "PUT",
+            uri: format!("/v1/discoverers/id/{discoverer_id}"),
+            body: Some(json!({"Description": over_long_description})),
+            carried: Some(over_long_description.clone()),
+        },
+        BoundaryCase {
+            case: "UpdateDiscoverer of a discoverer that does not exist, past the same bound",
+            method: "PUT",
+            uri: "/v1/discoverers/id/no-such-discoverer".to_string(),
+            body: Some(json!({"Description": over_long_description})),
+            carried: Some(over_long_description.clone()),
+        },
+        BoundaryCase {
+            case: "UpdateSchema with a ClientTokenId one character past its maximum",
+            method: "PUT",
+            uri: schema_uri(REGISTRY, SCHEMA),
+            body: Some(json!({
+                "Content": CONTENT,
+                "Type": "OpenApi3",
+                "ClientTokenId": over_long_token,
+            })),
+            carried: Some(over_long_token),
+        },
+        BoundaryCase {
+            case: "GetDiscoveredSchema with an empty Events list",
+            method: "POST",
+            uri: "/v1/discover".to_string(),
+            body: Some(json!({"Events": [], "Type": "OpenApi3"})),
+            carried: None,
+        },
+        BoundaryCase {
+            case: "GetDiscoveredSchema with a Type outside the enumerated set",
+            method: "POST",
+            uri: "/v1/discover".to_string(),
+            body: Some(json!({"Events": [event], "Type": "Avro"})),
+            carried: Some("Avro".to_string()),
+        },
+        BoundaryCase {
+            case: "GetDiscoveredSchema with no Events member at all",
+            method: "POST",
+            uri: "/v1/discover".to_string(),
+            body: Some(json!({"Type": "OpenApi3"})),
+            carried: None,
+        },
+        BoundaryCase {
+            case: "CreateSchema with Content shorter than its minimum",
+            method: "POST",
+            uri: schema_uri(REGISTRY, "boundary.refusal"),
+            body: Some(json!({"Content": "", "Type": "OpenApi3"})),
+            carried: None,
+        },
+        BoundaryCase {
+            // The one refusal of this class that reaches no member at all: the body is
+            // JSON, but not the document the operation's input is, so nothing in it was
+            // measured. The answer is the same modelled error either way.
+            case: "CreateDiscoverer with a body that is not the operation's input",
+            method: "POST",
+            uri: "/v1/discoverers".to_string(),
+            body: Some(json!("not a request body at all")),
+            carried: Some("not a request body at all".to_string()),
+        },
+    ]
+}
+
+/// RULE: a request this service refuses for a requirement its MODEL declares — a member
+/// absent that a shape requires, or a value outside a declared `@length` or enumerated
+/// set — is answered with the one 400 the model binds to every operation,
+/// `BadRequestException`: its shape name in `x-amzn-errortype` and in the body's
+/// `__type`, `Code` carrying the service's malformed-request code and `Message` carrying
+/// the service's fixed sentence for that class. No refusal of this service carries an
+/// error type its model does not declare, and none of them states the member at fault,
+/// the limit it broke or the value it carried.
+#[tokio::test]
+async fn a_refusal_of_a_modelled_requirement_is_the_services_own_bad_request() {
+    let emulator = Emulator::new();
+    seed(&emulator).await;
+    let created = emulator
+        .call(
+            "POST",
+            "/v1/discoverers",
+            Some(json!({"SourceArn": "arn:aws:events:us-west-2:012345678901:event-bus/default"})),
+        )
+        .await;
+    assert_eq!(
+        created.status, 201,
+        "expected 201 from CreateDiscoverer, got {} {:?}",
+        created.status, created.body
+    );
+    let discoverer_id = created.str_at("DiscovererId");
+
+    for case in boundary_cases(&discoverer_id) {
+        let answer = emulator
+            .call(case.method, &case.uri, case.body.clone())
+            .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {:?}: expected 400, got {} {:?}",
+            case.case, answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_type(),
+            "BadRequestException",
+            "case {:?}: the only 400 the model binds is BadRequestException, got {:?}",
+            case.case,
+            answer.header("x-amzn-errortype")
+        );
+        assert_eq!(
+            body_shape(&answer),
+            "BadRequestException",
+            "case {:?}: expected the restJson1 __type BadRequestException, got {:?}",
+            case.case,
+            answer.body
+        );
+        assert_eq!(
+            answer.str_at("Code"),
+            CODE_MALFORMED_REQUEST,
+            "case {:?}: expected Code {CODE_MALFORMED_REQUEST}, got {:?}",
+            case.case,
+            answer.body
+        );
+        let message = answer.str_at("Message");
+        assert_eq!(
+            message, MALFORMED_REQUEST_MESSAGE,
+            "case {:?}: expected the service's fixed sentence, got {message:?}",
+            case.case
+        );
+        if let Some(carried) = &case.carried {
+            assert!(
+                !message.contains(carried.as_str()),
+                "case {:?}: the refusal must not echo the value the request carried, \
+                 got {message:?}",
+                case.case
+            );
+        }
+    }
+
+    // Nothing the table sent was stored: the store holds the one discoverer created
+    // above, and the schema the seed wrote still reads back as the seed wrote it.
+    let discoverers = emulator.call("GET", "/v1/discoverers", None).await;
+    let listed = discoverers
+        .body
+        .get("Discoverers")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or_default();
+    assert_eq!(
+        listed, 1,
+        "a refused request must store nothing, so one discoverer remains, got {:?}",
+        discoverers.body
+    );
+    let described = emulator
+        .call("GET", &schema_uri(REGISTRY, SCHEMA), None)
+        .await;
+    assert_eq!(
+        described.str_at("Content"),
+        CONTENT,
+        "a refused update must not write the schema, got {:?}",
+        described.body
     );
 }
 

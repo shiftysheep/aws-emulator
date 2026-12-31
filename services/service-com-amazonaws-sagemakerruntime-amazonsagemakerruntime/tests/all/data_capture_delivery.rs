@@ -74,7 +74,7 @@ const SETTLE_POLL: Duration = Duration::from_millis(10);
 /// `PUT /<bucket>` — `CreateBucket`, in the emulator's own Region: a Region other than the
 /// default is named by `CreateBucketConfiguration$LocationConstraint`, which is "the AWS Region
 /// where the bucket resides" and so the Region whose endpoint serves it.
-async fn given_bucket(aws: &Aws, bucket: &str) {
+pub(crate) async fn given_bucket(aws: &Aws, bucket: &str) {
     let configuration = match aws.region() {
         "us-east-1" => Vec::new(),
         region => format!(
@@ -94,7 +94,7 @@ async fn given_bucket(aws: &Aws, bucket: &str) {
 }
 
 /// `PUT /<bucket>/<key>` — `PutObject`.
-async fn given_object(aws: &Aws, bucket: &str, key: &str, body: &[u8]) {
+pub(crate) async fn given_object(aws: &Aws, bucket: &str, key: &str, body: &[u8]) {
     let (status, answered) = aws.s3("PUT", &format!("/{bucket}/{key}"), body).await;
     assert_eq!(
         status,
@@ -130,7 +130,7 @@ async fn listed_keys(aws: &Aws, bucket: &str, prefix: &str) -> Vec<String> {
 
 /// Hold an execution role in IAM carrying `document`, trusting the SageMaker service principal
 /// that assumes a deployment's role, and answer its ARN.
-async fn given_execution_role(aws: &Aws, role_name: &str, document: &Value) -> String {
+pub(crate) async fn given_execution_role(aws: &Aws, role_name: &str, document: &Value) -> String {
     let trust = json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -218,7 +218,7 @@ async fn deploy(aws: &Aws, case: &str, endpoint: &str, role_arn: &str, data_capt
 
 /// The artifact a deployed gradient-boosting container holds: the serialized model of one tree,
 /// in the archive the container uploads, under the file name that container writes its model as.
-fn artifact() -> Vec<u8> {
+pub(crate) fn artifact() -> Vec<u8> {
     let document = json!({
         "learner": {
             "learner_model_param": { "base_score": "5E-1", "num_feature": "4", "num_class": "0" },

@@ -466,7 +466,7 @@ async fn accept_refuses_an_address_nothing_has_on_offer() {
             },
             400,
             "InvalidParameterValue",
-            "'vpc' is not a valid resource type for tagging on AcceptAddressTransfer".to_string(),
+            "'vpc' is not a valid taggable resource type for this operation.".to_string(),
         ),
         (
             "a tag key in the reserved namespace",

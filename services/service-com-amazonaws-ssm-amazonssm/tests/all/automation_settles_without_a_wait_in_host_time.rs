@@ -1,36 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether a client that starts an Automation runbook and READS it is told the outcome its
-//! steps came to, with nothing having waited for the host's clock in between.
+//! Whether a client that starts an Automation runbook which asks for NO wait of its own is told
+//! the outcome its steps came to, with nothing having waited for the host's clock in between.
 //!
-//! RULE under test: **an instant an automation execution is waiting for ITSELF — the end of the
-//! wait an `aws:sleep` asks for and the close of the window a step's own `timeoutSeconds` gives
-//! it — is MATERIALISED by this service's own clock when it falls inside the span that clock
-//! carries (`automation::OWN_CLOCK_HORIZON`), because nothing outside the execution has to act
-//! for it: the step is already decided there, so a read reports the status it reached — `Success`
-//! for a step whose wait was due no later than its window closed, `TimedOut` (and, under the
-//! default `Abort`, the execution with it) for one whose window closed first — and the SPANS keep
-//! their value, which the instants the step reports it started and ended at carry.**
+//! RULE under test: **the one span this emulator carries ahead of the host's clock is the pickup
+//! it owes a start (`automation::PICKUP_DELAY`), a span this emulator invented for a transition
+//! the real service makes without one — so a runbook whose steps have nothing of their own to
+//! wait for is walked to its end by the first read: a wait of no span at all is over the moment
+//! the step is entered, and a `Duration` that is no span this service can read fails its step
+//! and the execution with it. For a rate-controlled start the same read reports the aggregate of
+//! what its children came to, one child per resolved target value, the ones past
+//! `MaxConcurrency` released as the running ones end.**
+//!
+//! A span the RUNBOOK declared is NOT one of those: it keeps its value on the host's clock and
+//! the execution stands at the step until it has arrived
+//! (`crate::automation_declared_wait_holds_the_execution`).
 //!
 //! Why it matters beyond the statuses: every SDK waiter, every CI gate and every orchestrator
-//! that starts a runbook polls for a terminal `AutomationExecutionStatus`. A poll of a handful of
-//! calls spends almost none of the host's clock, so an emulator that only ever settles an
-//! execution once that clock has passed the wait the runbook declared answers `InProgress` to the
-//! whole poll and the caller hangs — never seeing the `Success` a bounded step reaches, nor the
-//! `TimedOut` a step past its window reaches, nor the roll-up of a rate-controlled start.
+//! that starts a runbook polls for a terminal `AutomationExecutionStatus`. A run that asks for no
+//! wait must not be held back by a span this emulator invented, or the caller waits for nothing
+//! the content asked for.
 //!
-//! The rows span what the rule generalises over: the length of the wait (none at all, a second,
-//! tens of seconds, a minute and a half, ten minutes), whether the step declares a window and
-//! where the wait falls against it (inside, exactly at its close, past it, no window at all), and
-//! — for a rate-controlled start — how many values its targets resolve to, how its children's
-//! outcomes differ and what they add up to.
+//! The rows span what the rule generalises over: whether the step declares a window, whether its
+//! `Duration` names a span at all, and — for a rate-controlled start — how many values its
+//! targets resolve to, how many may run at once, how its children's outcomes differ and what
+//! they add up to.
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>` and an
-//! `awsJson1_1` body through the multi-service router — and the statuses are read back through
-//! `GetAutomationExecution`, `DescribeAutomationStepExecutions` and
-//! `DescribeAutomationExecutions`, which must agree. Nothing here sleeps, polls, asserts on
-//! elapsed time or moves a stored instant: every case reads ONCE, straight after the start.
+//! `awsJson1_1` body — and the statuses are read back through `GetAutomationExecution`,
+//! `DescribeAutomationStepExecutions` and `DescribeAutomationExecutions`, which must agree.
+//! Nothing here sleeps, polls, asserts on elapsed time or moves a stored instant: every case
+//! reads ONCE, straight after the start.
 
 use serde_json::{json, Value};
 
@@ -76,80 +77,48 @@ fn runbook_name(prefix: &str, case: &str) -> String {
     )
 }
 
-/// RULE: the read a client takes after the start already reports what the step's own wait and the
-/// step's own window decided, for every instant inside the span this service's own clock carries —
-/// and the step report and the listing say the same.
+/// RULE: the read a client takes after the start already reports what a step with nothing of its
+/// own to wait for came to — and the step report and the listing say the same.
 #[tokio::test]
-async fn a_read_reports_the_outcome_the_steps_own_instants_decided() {
+async fn a_read_reports_the_outcome_a_step_with_no_wait_of_its_own_reached() {
     let router = router();
 
     // (case, the window the step declares, the wait the start supplies, the execution's status,
     //  the step's status)
     let rows: Vec<(&str, Option<i64>, &str, &str, &str)> = vec![
         (
-            "a wait well inside its window",
-            Some(10),
-            "PT1S",
-            "Success",
-            "Success",
-        ),
-        (
-            "a wait past its window",
-            Some(10),
-            "PT90S",
-            "TimedOut",
-            "TimedOut",
-        ),
-        (
-            // The wait comes due as the window closes, so the step did not outlive it.
-            "a wait due exactly as its window closes",
-            Some(30),
-            "PT30S",
-            "Success",
-            "Success",
-        ),
-        (
-            "a wait of no span at all",
+            "a wait of no span at all, inside a window",
             Some(10),
             "PT0S",
             "Success",
             "Success",
         ),
         (
-            "a wait a second past a window of one second",
-            Some(1),
-            "PT2S",
-            "TimedOut",
-            "TimedOut",
-        ),
-        (
-            "a wait of tens of seconds with no window to outlive",
+            "a wait of no span at all, with no window to outlive",
             None,
-            "PT45S",
+            "PT0S",
             "Success",
             "Success",
         ),
         (
-            // Still inside the span the clock carries, with no window to be held to.
-            "a wait of a minute and a half with no window to outlive",
+            // Nothing is waited out for a guess: a span this service cannot read fails the step.
+            "a span that is no ISO 8601 duration",
+            Some(10),
+            "30 seconds",
+            "Failed",
+            "Failed",
+        ),
+        (
+            "a span that is no ISO 8601 duration, with no window",
             None,
-            "PT90S",
-            "Success",
-            "Success",
-        ),
-        (
-            // Past that span: such a wait is one a client watches, so the execution is left
-            // standing at the step, inside a window that has not closed either.
-            "a wait past the span this service's own clock carries",
-            Some(1_200),
-            "PT10M",
-            "InProgress",
-            "InProgress",
+            "a minute",
+            "Failed",
+            "Failed",
         ),
     ];
 
     for (case, window, pause, expected, expected_step) in rows {
-        let name = runbook_name("OwnClockWait", case);
+        let name = runbook_name("NoWait", case);
         runbook(&router, &name, &waiting_runbook(window)).await;
         let id = started(
             &router,
@@ -184,29 +153,21 @@ async fn a_read_reports_the_outcome_the_steps_own_instants_decided() {
             expected,
             "case {case:?}: expected the listing to report {expected} too, got {listed:?}"
         );
-        // The span the runbook asked for keeps its value: a step that is over reports the
-        // instants it ran between, and the execution ends no earlier than its step did.
+        // A step that is over reports the instants it ran between, and the execution ends no
+        // earlier than its step did.
         let started_at = held["ExecutionStartTime"].as_f64();
         let ended_at = held["ExecutionEndTime"].as_f64();
-        if expected_step == "InProgress" {
-            assert!(
-                started_at.is_some() && ended_at.is_none(),
-                "case {case:?}: expected a step that is still running to report no end instant, \
-                 got {execution}"
-            );
-        } else {
-            let span = ended_at.zip(started_at).map(|(end, start)| end - start);
-            assert!(
-                span.is_some_and(|span| span >= 0.0),
-                "case {case:?}: expected the step to report the instants it ran between, got \
-                 {execution}"
-            );
-            assert!(
-                execution["ExecutionEndTime"].as_f64() >= ended_at,
-                "case {case:?}: expected the execution to end no earlier than its step, got \
-                 {execution}"
-            );
-        }
+        let span = ended_at.zip(started_at).map(|(end, start)| end - start);
+        assert!(
+            span.is_some_and(|span| span >= 0.0),
+            "case {case:?}: expected the step to report the instants it ran between, got \
+             {execution}"
+        );
+        assert!(
+            execution["ExecutionEndTime"].as_f64() >= ended_at,
+            "case {case:?}: expected the execution to end no earlier than its step, got \
+             {execution}"
+        );
     }
 }
 
@@ -222,26 +183,26 @@ type RateControlRow = (
 );
 
 /// RULE, for a rate-controlled start: each child walks the runbook on the same clock, so the read
-/// of the parent reports the aggregate of what its children's own waits and windows decided —
-/// `Failed` once a child did not succeed within `MaxErrors`, `Success` when every child did — with
-/// `ResolvedTargets` naming the values that were run for and one child listed per value.
+/// of the parent reports the aggregate of what its children came to — `Failed` once a child did
+/// not succeed within `MaxErrors`, `Success` when every child did — with `ResolvedTargets` naming
+/// the values that were run for and one child listed per value.
 #[tokio::test]
-async fn a_rate_controlled_start_reports_what_its_childrens_instants_decided() {
+async fn a_rate_controlled_start_reports_what_its_children_came_to() {
     let router = router();
 
     let rows: Vec<RateControlRow> = vec![
         (
-            // The recorded shape: one value inside the step's window and one past it.
-            "one value inside the window and one past it",
-            vec!["PT1S", "PT60S"],
+            // One value whose span is over at once beside one whose span cannot be read at all.
+            "one value with no span to wait out and one with no span this service can read",
+            vec!["PT0S", "30 seconds"],
             "2",
             "1",
             "Failed",
-            vec!["Success", "TimedOut"],
+            vec!["Success", "Failed"],
         ),
         (
-            "one value, inside the window",
-            vec!["PT1S"],
+            "one value, with no span to wait out",
+            vec!["PT0S"],
             "1",
             "0",
             "Success",
@@ -249,26 +210,26 @@ async fn a_rate_controlled_start_reports_what_its_childrens_instants_decided() {
         ),
         (
             // More values than `MaxConcurrency` admits at once: the queued ones are released as
-            // the running ones end, and every one of them succeeds inside the window.
-            "three values inside the window, one at a time",
-            vec!["PT1S", "PT2S", "PT3S"],
+            // the running ones end, and every one of them is over the moment it is entered.
+            "three values with no span to wait out, one at a time",
+            vec!["PT0S", "PT0H", "PT0M"],
             "1",
             "0",
             "Success",
             vec!["Success", "Success", "Success"],
         ),
         (
-            "every value past the window",
-            vec!["PT60S", "PT90S"],
+            "every value's span unreadable",
+            vec!["30 seconds", "a minute"],
             "2",
             "2",
             "Failed",
-            vec!["TimedOut", "TimedOut"],
+            vec!["Failed", "Failed"],
         ),
     ];
 
     for (case, values, concurrency, errors, expected, children) in rows {
-        let name = runbook_name("OwnClockRate", case);
+        let name = runbook_name("NoWaitRate", case);
         runbook(&router, &name, &waiting_runbook(Some(10))).await;
         let parent_id = started(
             &router,
@@ -333,8 +294,8 @@ async fn a_rate_controlled_start_reports_what_its_childrens_instants_decided() {
         expected_children.sort();
         assert_eq!(
             found, expected_children,
-            "case {case:?}: expected one child per resolved value at the status its own wait and \
-             window decided, got {listed:?}"
+            "case {case:?}: expected one child per resolved value at the status its own value \
+             led to, got {listed:?}"
         );
     }
 }

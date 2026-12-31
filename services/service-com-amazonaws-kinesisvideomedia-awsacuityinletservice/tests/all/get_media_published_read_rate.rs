@@ -35,7 +35,7 @@ use service_com_amazonaws_kinesisvideo_kinesisvideo_20170930 as control_plane;
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::get_media::split_payload;
+use crate::get_media::{issued_fragment_number, split_payload};
 
 /// The signing region every request in this suite uses.
 const REGION: &str = "us-east-1";
@@ -333,10 +333,10 @@ async fn a_burst_past_the_published_rate_is_refused_and_the_stream_serves_again(
         Burst {
             case: "a burst starting after the first fragment",
             fragments: 4,
-            selector: json!({
-                "StartSelectorType": "FRAGMENT_NUMBER",
-                "AfterFragmentNumber": "1",
-            }),
+            // The fragment this burst starts after is the stream's own first one, and a
+            // fragment number is an identifier that stream ISSUES, so the member is filled in
+            // below once the row's stream exists.
+            selector: json!({ "StartSelectorType": "FRAGMENT_NUMBER" }),
             reads: 30,
             by_arn: false,
         },
@@ -360,6 +360,10 @@ async fn a_burst_past_the_published_rate_is_refused_and_the_stream_serves_again(
         };
         // The chunks a served read of this row must deliver, which is also what the read
         // served after the throttle must deliver again.
+        let mut selector = row.selector.clone();
+        if selector["StartSelectorType"].as_str() == Some("FRAGMENT_NUMBER") {
+            selector["AfterFragmentNumber"] = json!(issued_fragment_number(&arn, 1));
+        }
         let expected: Vec<Vec<u8>> = match row.selector["StartSelectorType"].as_str() {
             Some("NOW") => chunks.last().cloned().into_iter().collect(),
             Some("FRAGMENT_NUMBER") => chunks.iter().skip(1).cloned().collect(),
@@ -370,7 +374,7 @@ async fn a_burst_past_the_published_rate_is_refused_and_the_stream_serves_again(
         let mut served = 0usize;
         let mut refused = 0usize;
         for read in 0..row.reads {
-            let response = read_once(&router, &addressing, &row.selector).await;
+            let response = read_once(&router, &addressing, &selector).await;
             if status(&response) == 200 {
                 served += 1;
                 split_payload(
@@ -422,7 +426,7 @@ async fn a_burst_past_the_published_rate_is_refused_and_the_stream_serves_again(
 
         // And the identical read is served again once the rate has refilled, with the
         // identical payload: a refused read spent nothing and moved nothing.
-        let again = read_once_the_rate_refills(case, &router, &addressing, &row.selector).await;
+        let again = read_once_the_rate_refills(case, &router, &addressing, &selector).await;
         split_payload(
             &format!("{case}: the read served after the throttle"),
             again.body(),

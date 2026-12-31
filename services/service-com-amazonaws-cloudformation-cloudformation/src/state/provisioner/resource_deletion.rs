@@ -44,6 +44,16 @@ impl Provisioner {
             Self::KinesisStream => {
                 delete_kinesis_stream(ctx, region, physical_resource_id).await
             }
+            // The application and the snapshot are each addressed by the NAME they were created
+            // under, which is this resource's physical id, beside the instant that service
+            // records for them — which each delete also takes and only that service's own report
+            // of the resource carries.
+            Self::KinesisAnalyticsV2Resource(
+                kinesisanalyticsv2_applications::Resource::Application,
+            ) => delete_kinesisanalyticsv2_application(ctx, region, physical_resource_id).await,
+            Self::KinesisAnalyticsV2Resource(kinesisanalyticsv2_applications::Resource::Snapshot) => {
+                delete_kinesisanalyticsv2_snapshot(ctx, region, physical_resource_id).await
+            }
             // Each is addressed by the ARN that is this resource's physical id: the channel's,
             // the consumer's, and — for a resource policy — the ARN of the stream or consumer
             // the policy is attached to.
@@ -2092,6 +2102,13 @@ impl Provisioner {
                     physical_resource_id,
                 ))
                 .await
+            }
+            // The index is addressed by the `Arn` and the view by the `ViewArn` that service
+            // minted — each this resource's physical id — while a default-view association is
+            // the Region's pointer, which the delete CLEARS. Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::ResourceExplorer(kind) => {
+                Box::pin(delete_resource_explorer_resource(ctx, region, kind, resource)).await
             }
         }
     }

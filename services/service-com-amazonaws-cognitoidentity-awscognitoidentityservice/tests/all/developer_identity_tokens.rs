@@ -435,9 +435,9 @@ async fn a_developer_login_resolves_one_identity_and_mints_a_token_per_call() {
         );
 
         // Asked again for the SAME developer user identifier, the service answers the
-        // same identity and a token stating the same claims about it. A token IS that
-        // statement, so while the validity window it states has not moved the re-issue is
-        // the very same token, and it differs exactly when the window does.
+        // same identity and a token stating the same claims about it — but a token is the
+        // statement of ONE ISSUANCE, so the re-issue is a token of its own whether or not
+        // the validity window it states has moved.
         let again = emulator
             .ok(
                 OPERATION,
@@ -455,17 +455,18 @@ async fn a_developer_login_resolves_one_identity_and_mints_a_token_per_call() {
             .unwrap_or_else(|| panic!("case {case:?}: a Token is answered: {again}"))
             .to_string();
         let (_, second_claims) = jws_header_and_claims(case, &second_token);
-        let same_window = (&second_claims["iat"], &second_claims["exp"])
-            == (&claims["iat"], &claims["exp"]);
-        assert_eq!(
-            second_token == token,
-            same_window,
-            "case {case:?}: a re-issue is the same token exactly while it states the same \
-             window, got window {:?} then {:?} for {token:?} then {second_token:?}",
-            (&claims["iat"], &claims["exp"]),
-            (&second_claims["iat"], &second_claims["exp"])
+        assert_ne!(
+            second_token, token,
+            "case {case:?}: a re-issue is an issuance of its own, got {token:?} twice"
         );
-        minted_tokens.insert(second_token);
+        assert_ne!(
+            second_claims["jti"], claims["jti"],
+            "case {case:?}: each issuance names itself, got {second_claims} after {claims}"
+        );
+        assert!(
+            minted_tokens.insert(second_token.clone()),
+            "case {case:?}: token {second_token:?} was issued twice"
+        );
         assert_eq!(
             identity_count(&emulator, &pool_id).await,
             1,

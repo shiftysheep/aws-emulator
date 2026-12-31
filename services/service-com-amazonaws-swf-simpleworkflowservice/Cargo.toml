@@ -26,8 +26,15 @@ tracing = { workspace = true }
 # the emulator's own AWS Lambda, so a Lambda task reaches a terminal event.
 aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # Reads the Region out of a Lambda function ARN a decision names, so the invocation is
-# addressed to the Region that ARN names.
+# addressed to the Region that ARN names, and holds the tree's one construction of the
+# in-process EventBridge client a workflow execution's state changes are published through.
 service-common = { path = "../common" }
+# The AWS SDK for EventBridge, driven over the in-process callback
+# (`OperationContext::callback`): every workflow-execution state change — the start that
+# opens a run, the close that ends it — is published onto the account's default event bus
+# (`state::execution_events`). Only the generated client is needed — the emulator supplies
+# the transport, so the SDK's own HTTPS stack and runtime are left out.
+aws-sdk-eventbridge = { version = "1", default-features = false }
 # Hashes the unique, server-generated `runId` StartWorkflowExecution mints and stores
 # (moved up from `[dev-dependencies]`, where the scaffold placed them).
 sha2 = { workspace = true }
@@ -51,6 +58,12 @@ emulator-core-build-support = { workspace = true }
 # documented 60-second hold run out do it on a PAUSED clock, so virtual time carries the
 # wait and no test sleeps it out.
 tokio = { workspace = true, features = ["time", "test-util"] }
+# EventBridge and Amazon SQS, so the execution-state-change suite reads the event a run's
+# start or close is published as off the queue a real rule on the real default bus delivered
+# it to, rather than from this crate's own state. TEST-ONLY — `src/` publishes over the
+# in-process callback instead.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 
 [lints]
 workspace = true

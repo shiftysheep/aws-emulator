@@ -181,10 +181,32 @@ async fn assert_reported(
     for (capacity, settings) in expect {
         let base = format!("/autoScalingSpecification/{}", reported_member(*capacity));
         match settings {
-            None => assert!(
-                body.pointer(&base).is_none(),
-                "case {case:?} ({label}): expected no {base}, got {body}"
-            ),
+            // A capacity with no scalable target is one auto scaling is OFF for, and a table
+            // that has settings at all reports BOTH of its capacities — that one as
+            // `autoScalingDisabled: true`, carrying neither bounds nor a policy. A table with
+            // no settings at all carries no `autoScalingSpecification` to report it under,
+            // which is the assertion above.
+            None => {
+                if configured {
+                    assert_member(
+                        case,
+                        label,
+                        &body,
+                        &format!("{base}/autoScalingDisabled"),
+                        &json!(true),
+                    );
+                    assert!(
+                        body.pointer(&format!("{base}/minimumUnits")).is_none(),
+                        "case {case:?} ({label}): a capacity auto scaling is off for carries no \
+                         bounds, got {body}"
+                    );
+                } else {
+                    assert!(
+                        body.pointer(&base).is_none(),
+                        "case {case:?} ({label}): expected no {base}, got {body}"
+                    );
+                }
+            }
             Some((minimum, maximum, target_value)) => {
                 assert_member(case, label, &body, &format!("{base}/minimumUnits"), &json!(minimum));
                 assert_member(case, label, &body, &format!("{base}/maximumUnits"), &json!(maximum));

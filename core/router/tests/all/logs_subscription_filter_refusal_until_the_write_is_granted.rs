@@ -5,10 +5,9 @@
 //!
 //! RULE: `PutSubscriptionFilter` probes the wiring it configures by test-delivering one record to
 //! `destinationArn` under `roleArn`, and refuses a configuration that write is not allowed for
-//! whatever the role's policy set holds. The refusal carries this service's own fixed text for the
-//! class — the delivery it could not make, closed by the state of that kind of stream to check — and
-//! reports nothing of the decision behind it: no session, no action, no destination resource and no
-//! account. HOW that policy set is spelled moves neither the refusal nor its wording: a role
+//! whatever the role's policy set holds. The refusal names the delivery it could not make and the
+//! AUTHORIZATION FAILURE of that write — the session, the action, the destination resource and the
+//! rule that withheld it. HOW that policy set is spelled moves neither the refusal nor its wording: a role
 //! carrying no identity-based policy at all has none allowing the write, exactly as one whose
 //! documents cover the write nowhere does, so the same role, the same stream and the same request
 //! earn the same refusal before a document is attached, while one granting another action is in
@@ -36,8 +35,8 @@
 use serde_json::json;
 
 use super::logs_subscription_filter_test_delivery_authorization::{
-    error_code, identity_policy, not_deliverable_stream_state, policy_arn, role_arn, stream_arn,
-    trust, Emulator, INVALID_PARAMETER, PUT_RECORD,
+    error_code, identity_policy, no_identity_policy_allows, not_deliverable_withheld_write,
+    policy_arn, role_arn, stream_arn, trust, Emulator, INVALID_PARAMETER, PUT_RECORD,
 };
 
 /// The case every assertion below names: one configuration, read four times.
@@ -60,7 +59,8 @@ const KINESIS_DESCRIBE: &str = "kinesis:DescribeStream";
 /// Amazon Kinesis data stream".
 const KINESIS: &str = "Kinesis";
 
-/// RULE: the refusal of a write nothing in force allows is this service's own fixed sentence, so the
+/// RULE: the refusal of a write nothing in force allows names that write and the rule that withheld
+/// it, so the
 /// identical put earns the same refusal while the role states no permissions at all, while a
 /// document granting another action is in force, and after it is detached — and no refusal stores a
 /// filter.
@@ -105,10 +105,16 @@ async fn attaching_and_detaching_a_document_that_grants_nothing_leaves_the_refus
         "roleArn": role_arn(NAME),
     });
 
-    // The answer this service gives a write nothing in force allows: its own fixed text for the
-    // class, which reports nothing of the decision. An EMPTY policy set holds no policy allowing the
-    // write either, so it earns the same answer.
-    let nothing_allows = not_deliverable_stream_state(KINESIS);
+    // The answer this service gives a write nothing in force allows: the delivery it could not make,
+    // closed by the authorization failure of that write. An EMPTY policy set holds no policy
+    // allowing the write either, so it earns the same answer.
+    let nothing_allows = not_deliverable_withheld_write(
+        KINESIS,
+        NAME,
+        PUT_RECORD,
+        &destination,
+        &no_identity_policy_allows(PUT_RECORD),
+    );
     refused_with(
         &aws,
         "before any document is attached",

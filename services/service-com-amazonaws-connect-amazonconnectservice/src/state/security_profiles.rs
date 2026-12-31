@@ -18,7 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use crate::ops::types::{AIAgent, Application, DataClassificationAccessControlConfiguration,
-    FlowModule, GranularAccessControlConfiguration, SecurityProfile, SecurityProfileItem};
+    FlowModule, GranularAccessControlConfiguration, SecurityProfile, SecurityProfileItem,
+    SecurityProfileSummary};
 
 use super::{map_out, tags_out, to_date_time, InstanceRecord};
 
@@ -35,6 +36,30 @@ pub const SECURITY_PROFILE_SEGMENT: &str = "security-profile";
 /// `com.amazonaws.connect#SecurityProfileType` (see this module's header): the other value of
 /// that enum belongs to the profiles the instance itself is provisioned with.
 pub const SECURITY_PROFILE_TYPE_CUSTOMER_MANAGED: &str = "CUSTOMER_MANAGED";
+
+/// The `SecurityProfileType` of a profile the INSTANCE itself is provisioned with: the other
+/// member of the enum named in this module's header, and what tells one of AWS's own profiles
+/// from one a caller minted.
+pub const SECURITY_PROFILE_TYPE_AWS_MANAGED: &str = "AWS_MANAGED";
+
+/// The names of the security profiles every new Connect instance is born with.
+///
+/// AWS stands a new instance up with its own managed security profiles, so a listing answers
+/// with that set on an instance nobody has created a profile in — which is what lets a client
+/// discover the profile to grant a new agent before it has created one of its own. The Amazon
+/// Connect Administrator Guide ("Security profiles", the default security profiles a new
+/// instance is provisioned with) is the source of every name below; the Smithy model states
+/// the operations and not the inventory, so the requirement this encodes is those names and
+/// the [`SECURITY_PROFILE_TYPE_AWS_MANAGED`] type they carry, while the identifiers are minted
+/// per instance and are no part of it.
+pub const DEFAULT_SECURITY_PROFILE_NAMES: [&str; 4] =
+    ["Admin", "Agent", "CallCenterManager", "QualityAnalyst"];
+
+/// The page size `ListSecurityProfiles` cuts when the caller sends no `MaxResults`: the value
+/// its own page-size member documents
+/// (`smithy_query(query="operation",operation="ListSecurityProfiles")` -> `MaxResults` — "The
+/// maximum number of results to return per page. The default MaxResult size is 100.").
+pub const LIST_SECURITY_PROFILES_DEFAULT_PAGE_SIZE: usize = 100;
 
 /// The resource names a security profile may apply hierarchy restrictions to, as the model
 /// documents them on the member
@@ -124,6 +149,66 @@ pub fn applied_granular_access_control(
 }
 
 impl SecurityProfileRecord {
+    /// The record one of the profiles an instance is PROVISIONED with is stored as
+    /// ([`DEFAULT_SECURITY_PROFILE_NAMES`]): the profile `name`, under the identifier `id` and
+    /// the instance-scoped `arn` built from it, modified at `now` in `region`.
+    ///
+    /// Stored exactly like a profile a caller created, so every reader answers for it out of
+    /// the instance's own records and a delete drops it; reported as AWS managed, which is what
+    /// tells it from one a caller minted.
+    ///
+    /// It carries no permission of its own: which permissions AWS grants each managed profile
+    /// is published in the Administrator Guide rather than stated by this service's model, so
+    /// the record claims none rather than inventing a set.
+    #[must_use]
+    pub fn aws_managed(
+        id: String,
+        arn: String,
+        name: &str,
+        now: SystemTime,
+        region: String,
+    ) -> Self {
+        Self {
+            id,
+            arn,
+            name: name.to_string(),
+            description: None,
+            permissions: Vec::new(),
+            allowed_access_control_tags: BTreeMap::new(),
+            tag_restricted_resources: Vec::new(),
+            hierarchy_restricted_resources: Vec::new(),
+            allowed_access_control_hierarchy_group_id: None,
+            granular_access_control_configuration: applied_granular_access_control(None),
+            applications: Vec::new(),
+            allowed_flow_modules: Vec::new(),
+            allowed_ai_agents: Vec::new(),
+            profile_type: SECURITY_PROFILE_TYPE_AWS_MANAGED.to_string(),
+            tags: BTreeMap::new(),
+            last_modified_time: now,
+            last_modified_region: region,
+        }
+    }
+
+    /// The modelled `SecurityProfileSummary` shape a LISTING of this instance's security
+    /// profiles reports for this record.
+    ///
+    /// Projected off the same stored record [`SecurityProfileRecord::to_security_profile`]
+    /// reports, so a summary and a read of the same profile can never disagree: the summary
+    /// carries the members the shape declares
+    /// (`smithy_query(query="shape",shape="SecurityProfileSummary")` -> Id, Arn, Name,
+    /// LastModifiedTime, LastModifiedRegion, Type) and every one of them is stored.
+    #[must_use]
+    pub fn to_summary(&self) -> SecurityProfileSummary {
+        SecurityProfileSummary {
+            id: Some(self.id.clone()),
+            arn: Some(self.arn.clone()),
+            name: Some(self.name.clone()),
+            last_modified_time: Some(to_date_time(self.last_modified_time)),
+            last_modified_region: Some(self.last_modified_region.clone()),
+            r#type: Some(self.profile_type.clone()),
+        }
+    }
+
     /// The modelled `SecurityProfile` shape `DescribeSecurityProfile` returns for this
     /// record, inside the instance `instance_id` holding it.
     ///

@@ -92,8 +92,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-wickr-wickradminapi.jso
 pub struct UntagResourceOutput;
 
 impl UntagResourceOutput {
-    // `with_http` carries this operation's modelled response status. Remove it and
-    // the status falls back to the protocol default, so a modelled 204 answers 200.
+    // `with_http` carries this operation's response status. The model states none — a
+    // `@http` trait without a `code` defaults to 200 — and the operation's output shape is
+    // `Unit`, so the removal is acknowledged with the status a response that carries NO
+    // entity takes, the one the tag write beside it answers with
+    // ([`crate::ops::tag_resource::NO_CONTENT_STATUS`]).
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static("smithy.api#Unit", "smithy.api", "Unit"),
         ::aws_smithy_schema::ShapeType::Structure,
@@ -102,7 +105,7 @@ impl UntagResourceOutput {
     .with_http(::aws_smithy_schema::traits::HttpTrait::new(
         "DELETE",
         "/tags/{arn}",
-        Some(200u16),
+        Some(crate::ops::tag_resource::NO_CONTENT_STATUS),
     ));
 }
 
@@ -173,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "UntagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = UNTAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    const SUCCESS_STATUS: u16 = crate::ops::tag_resource::NO_CONTENT_STATUS;
 
     async fn handle(
         &self,

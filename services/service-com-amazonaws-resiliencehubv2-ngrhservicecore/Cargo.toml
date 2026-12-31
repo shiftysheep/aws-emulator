@@ -20,6 +20,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # a `cfnStackArn` input source discovers the resources of that stack, and only the service
 # that owns them can say which they are.
 aws-sdk-cloudformation = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# Amazon EKS's own read of whether an IAM principal is admitted to a cluster, made IN-PROCESS
+# over `ctx.callback()`: an `eks` input source discovers under the service's invoker role, and
+# only the service that owns the cluster can say whether that role reaches it.
+aws-sdk-eks = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
@@ -37,6 +41,9 @@ tracing = { workspace = true }
 sha2 = { workspace = true }
 # Hex for that id's canonical rendering and for the opaque `ListServices` page token.
 hex = { workspace = true }
+# The maintained reading of an IP prefix: a `dependencies` test parameter accepts a dependency
+# written as an IPv4 CIDR block, which this crate reads rather than re-deriving.
+ipnet = "2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

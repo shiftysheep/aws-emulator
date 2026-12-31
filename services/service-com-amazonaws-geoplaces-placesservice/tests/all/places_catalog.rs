@@ -248,18 +248,23 @@ pub(crate) fn field_names(call: &Call) -> Vec<String> {
         .collect()
 }
 
-/// The sentence this service words the COORDINATE rule with for `member`: the
-/// single-quoted member at fault followed by the range it had to be in.
+/// The sentence this service words the COORDINATE rule with for the element at
+/// `index` of `member`: the element at fault, named by its position in the list it
+/// arrived as, and the two degrees bounding the axis that element carries.
 ///
-/// The bounds are the World Geodetic System (WGS 84) ones every coordinate this
-/// model carries is documented in — a `Position` as "[longitude, latitude]"
-/// (`FilterCircle$Center`), a `BoundingBox` as two such corners
-/// (`AutocompleteFilter$BoundingBox`).
-pub(crate) fn coordinate_rule(member: &str) -> String {
-    format!(
-        "'{member}' must be in World Geodetic System (WGS 84) format: longitude \
-         within [-180, 180] and latitude within [-90, 90]"
-    )
+/// Every coordinate this model carries is documented "in World Geodetic System
+/// (WGS 84) format" as `[longitude, latitude]` — a `Position` as one such pair
+/// (`FilterCircle$Center`), a `BoundingBox` as two of them
+/// (`AutocompleteFilter$BoundingBox`) — so an even position carries a longitude,
+/// bounded by the meridians either side of the antimeridian, and an odd one a
+/// latitude, bounded by the two poles.
+pub(crate) fn coordinate_rule(member: &str, index: usize) -> String {
+    let (low, high) = if index.is_multiple_of(2) {
+        (-180, 180)
+    } else {
+        (-90, 90)
+    };
+    format!("'{member}[{index}]' must be between {low} and {high}.")
 }
 
 /// Assert one member-named refusal: HTTP 400, the modelled error code, `rule` as
@@ -291,6 +296,42 @@ pub(crate) fn assert_member_refusal(case: &str, call: &Call, member: &str, rule:
         "case {case}: expected one field entry naming {member} and stating {rule:?}, \
          got {:?}",
         field_entries(call)
+    );
+}
+
+/// Assert a refusal that states SEVERAL rules: HTTP 400, the modelled error code, a
+/// `FieldList` carrying one `(name, message)` entry per rule in the order given, and
+/// a top-level `Message` stating the FIRST of them — the rule the refusal is about,
+/// the rest being the machine-readable enumeration the field list is for.
+pub(crate) fn assert_stated_clauses(case: &str, call: &Call, expected: &[(String, String)]) {
+    assert_eq!(
+        call.status,
+        400,
+        "case {case}: expected the request to be refused with HTTP 400, got {} with {}",
+        call.status,
+        String::from_utf8_lossy(&call.body)
+    );
+    assert_eq!(
+        call.error_code(),
+        VALIDATION_EXCEPTION,
+        "case {case}: expected the modelled ValidationException, got {:?}",
+        call.error_code()
+    );
+    assert_eq!(
+        field_entries(call),
+        expected.to_vec(),
+        "case {case}: expected the field list {expected:?}, got {:?}",
+        field_entries(call)
+    );
+    let stated = expected
+        .first()
+        .map(|(_, message)| message.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        error_message(call),
+        stated,
+        "case {case}: expected the message {stated:?}, got {:?}",
+        error_message(call)
     );
 }
 
@@ -367,25 +408,60 @@ pub(crate) fn place_ids(body: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Does this item's `MapView` — "the bounding box enclosing the geometric shape
+/// (area or line) that an individual result covers" — contain `position`?
+fn encloses_position(item: &Value, position: &[f64]) -> bool {
+    let view: Vec<f64> = item
+        .get("MapView")
+        .and_then(Value::as_array)
+        .map(|values| values.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    match (view.as_slice(), position) {
+        ([west, south, east, north], [longitude, latitude]) => {
+            (west..=east).contains(&longitude) && (south..=north).contains(&latitude)
+        }
+        _ => false,
+    }
+}
+
+/// Which items of one answer ENCLOSE another item of it: the areas the other
+/// results stand inside.
+///
+/// A free-form query that names such an area in full is answered with the area
+/// ahead of the places in it, whatever their distance, so an assertion about
+/// nearest-first ordering holds BELOW that line — these are the items it exempts.
+pub(crate) fn enclosing_items(returned: &[Value]) -> Vec<bool> {
+    returned
+        .iter()
+        .map(|item| {
+            let own = position(item);
+            returned.iter().any(|other| {
+                position(other) != own && encloses_position(item, &position(other))
+            })
+        })
+        .collect()
+}
+
 /// A `Filter.BoundingBox` spanning the whole WGS 84 range, so it names a search
 /// area without excluding any place the catalog holds.
 pub(crate) const WORLD_BOX: [f64; 4] = [-180.0, -90.0, 180.0, 90.0];
 
-/// `body` with a whole-world search area added when `path` is SearchText's and the
-/// body names no area of its own.
+/// `body` with a whole-world search area added when `path` is SearchText's or
+/// Suggest's and the body names no area of its own.
 ///
-/// SearchText requires exactly one of `BiasPosition`, `Filter.BoundingBox` and
-/// `Filter.Circle` ("Exactly one of the following fields must be set",
-/// `SearchTextRequest$BiasPosition`) of a request that says where to search, so a
-/// SearchText request in a test about something ELSE still has to name one;
+/// SearchText and Suggest each require exactly one of `BiasPosition`,
+/// `Filter.BoundingBox` and `Filter.Circle` ("Exactly one of the following fields
+/// must be set", `SearchTextRequest$BiasPosition`, and the same group on
+/// `SuggestRequest$BiasPosition`) of a request that says where to search, so a
+/// request of either in a test about something ELSE still has to name one;
 /// [`WORLD_BOX`] names one that changes nothing about which places answer. A body
 /// that already names an area is left alone, and so is one that names its query by
 /// a `QueryId`: such a request is answered inside the area its id retained when it
 /// names none itself. Every other operation is left alone too — their filters
-/// declare no such member.
+/// declare no such member, or they require none of it.
 pub(crate) fn with_world_search_area(path: &str, body: Value) -> Value {
     let mut body = body;
-    if !path.ends_with("/search-text") {
+    if !path.ends_with("/search-text") && !path.ends_with("/suggest") {
         return body;
     }
     let object = body
@@ -619,8 +695,9 @@ async fn geocode_honours_max_results_as_a_cap() {
     }
 }
 
-/// With a `BiasPosition`, equally relevant results come back nearest first, and
-/// `Distance` is measured from that position.
+/// With a `BiasPosition`, results come back nearest first below the area the query
+/// named — an area the other results stand inside leads them whatever its distance
+/// — and `Distance` is measured from that position.
 #[tokio::test]
 async fn geocode_orders_by_distance_from_the_bias_position() {
     let emulator = Emulator::new();
@@ -645,10 +722,17 @@ async fn geocode_orders_by_distance_from_the_bias_position() {
             "case {case}: a place's own address label must geocode to at least one place"
         );
         let distances: Vec<i64> = returned.iter().map(distance).collect();
-        assert!(
-            distances.windows(2).all(|pair| pair[0] <= pair[1]),
-            "case {case}: expected non-decreasing distances, got {distances:?}"
-        );
+        // An item that encloses another result is the AREA those results stand in,
+        // which a query naming it answers with first; every other item is ranked by
+        // proximity to the bias.
+        let encloses = enclosing_items(&returned);
+        for pair in 1..returned.len() {
+            assert!(
+                distances[pair - 1] <= distances[pair] || encloses[pair - 1],
+                "case {case}: expected non-decreasing distances below the areas the \
+                 query named, got {distances:?} with enclosing {encloses:?}"
+            );
+        }
         assert_eq!(
             distances[0], 0,
             "case {case}: the place at the bias position itself must come first, \

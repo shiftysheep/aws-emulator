@@ -260,7 +260,25 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
         shape: "InvalidParameterValueException",
         states: Some(crate::state::UNEXPECTED_TENANT_ID_MESSAGE),
     },
+    // The FEATURE-SUPPORT refusal of `CreateFunction` — the runtime a placement may not be
+    // configured with (`crate::state::managed_instances_runtime_refusal`) — recorded with its
+    // message alone (corpus `simparity-wire-aws-v1`, fixtures
+    // `lambda-create-function-absent-capacity-provider` and the two
+    // `…-absent-capacity-provider-…-runtimes` fixtures beside it, where such a create is
+    // answered `400 InvalidParameterValueException` with no `Type` member at all). The row
+    // names the SENTENCE, because every other refusal this create answers under this shape is
+    // recorded WITH the member.
+    NamesNoClass {
+        operation: "CreateFunction",
+        shape: "InvalidParameterValueException",
+        states: Some(UNSUPPORTED_FEATURE_RUNTIME_PREFIX),
+    },
 ];
+
+/// The fixed text the feature-support refusal of a runtime opens with, as
+/// `crate::state::unsupported_feature_runtime_message` words it: the clause before the runtime
+/// the request named, which is what the row above matches that refusal by.
+const UNSUPPORTED_FEATURE_RUNTIME_PREFIX: &str = "Runtime Enum ";
 
 /// The error shape `body` names, as the model names it: the shape member every error body of
 /// this service carries, with the namespace a renderer may qualify it with dropped.

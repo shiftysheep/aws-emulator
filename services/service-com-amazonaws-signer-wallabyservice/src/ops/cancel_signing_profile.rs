@@ -196,6 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Signer is regional: this call moves the status of the profile held by
         // the region whose endpoint it was signed for, and of no other region's.
         let region = crate::state::request_region(ctx.parts());
+        // The one instant this call happened at, so the status it moves and the
+        // certificate reference that status releases are recorded alike.
+        let now = ::std::time::SystemTime::now();
 
         // IAM decides the call before this service looks at what the request
         // names: the action is `signer:CancelSigningProfile` and the resource is
@@ -268,6 +271,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if profile.can_sign() {
             profile.status = crate::state::PROFILE_STATUS_CANCELED.to_string();
         }
+
+        // A canceled profile "cannot perform new signing jobs", so it is no longer
+        // signing with the certificate its `signingMaterial` names: the reference
+        // is given up in the one shared directory AWS Certificate Manager reports
+        // the resources using a certificate from, which is what lets a client see
+        // the certificate freed (`crate::state::certificate_consumers`).
+        crate::state::certificate_consumers::record_certificate_consumers(
+            &*self.engine,
+            &store,
+            &region,
+            &input.profile_name,
+            now,
+        );
 
         Ok(CancelSigningProfileOutput)
     }

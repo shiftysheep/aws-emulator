@@ -44,8 +44,8 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, emulator, emulator_with_engine, encode_label, error_code, hold_cluster_update,
-    is_uuid_shaped, read_until, Answer,
+    call, emulator, emulator_with_engine, encode_label, error_code, hold_cluster_creating,
+    hold_cluster_update, is_uuid_shaped, read_until, Answer,
 };
 
 const REGION: &str = "us-west-2";
@@ -535,15 +535,17 @@ async fn a_cluster_taking_a_change_of_its_own_still_takes_a_capability() {
 /// cluster") reports.
 #[tokio::test]
 async fn a_cluster_whose_control_plane_is_not_serving_takes_no_capability() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
-    // A cluster inside the span the clock owes it before it is `ACTIVE`.
+    // A cluster inside the span the clock owes it before it is `ACTIVE`, held there
+    // rather than raced ([`hold_cluster_creating`]).
     let creating = "not-serving-creating";
     let created = create_cluster(&router, creating).await;
     assert_eq!(
         created.status, 200,
         "setup: expected 200 from CreateCluster, got {created:?}"
     );
+    hold_cluster_creating(&engine, REGION, creating);
     let refused = create_capability(&router, creating, &minimal_request("cap", "KRO")).await;
     assert_eq!(
         (refused.status, error_code(&refused)),
@@ -566,6 +568,9 @@ async fn a_cluster_whose_control_plane_is_not_serving_takes_no_capability() {
         accepted.status, 200,
         "setup: expected 200 from DeleteCluster, got {accepted:?}"
     );
+    // The deletion is HELD where the delete left it, so the refusal the DELETING cluster
+    // answers with is read rather than raced ([`crate::wire::hold_cluster_deletion`]).
+    crate::wire::hold_cluster_deletion(&engine, REGION, deleting, crate::wire::not_yet_due());
     let refused = create_capability(&router, deleting, &minimal_request("cap", "KRO")).await;
     assert_eq!(
         (refused.status, error_code(&refused)),

@@ -267,6 +267,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // EVERY FIELD this read is asked for has to be a field it can report: "specifies the
+        // fields at the root level that you want returned in the response. Fields that you do
+        // not specify are not returned" (`GetObjectAttributesRequest$ObjectAttributes`, a
+        // REQUIRED `@httpHeader` member whose entries are the `ObjectAttributes` enum's own
+        // values, [`PUBLISHED_OBJECT_ATTRIBUTES`]), so an entry naming none of them asks for an
+        // attribute S3 has no field for and the request is refused for that entry rather than
+        // served the projection its other entries happened to name. Judged on the request
+        // alone, before anything about the object is resolved.
+        //
+        // The refusal NAMES the header and echoes the entry it refused in the
+        // `<ArgumentName>` / `<ArgumentValue>` pair S3's `InvalidArgument` document carries
+        // (recorded response), the sentence beside it stating the rule the value broke.
+        //
+        // The request's own header is read beside the parsed input, because the two kinds of
+        // entry that name NOTHING are invisible in that input: a list bound from a header
+        // drops its EMPTY elements, so a request naming a field and an empty element binds the
+        // field alone, and a header sent empty binds the same empty list a request that sent no
+        // header at all does — the latter being the one the boundary answers about the header
+        // itself ([`crate::state::OBJECT_ATTRIBUTES_UNSTATED_MESSAGE`]). It is read through the
+        // ONE reading of that header this service has
+        // ([`crate::service::wire::object_attributes_header_as_sent`], which the boundary's own
+        // refusal of such a value echoes), so the two cannot drift over what the request said.
+        if let Some(unnamed) = unnamed_object_attribute(
+            &crate::service::wire::object_attributes_header_as_sent().unwrap_or_default(),
+            &input.object_attributes,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::OBJECT_ATTRIBUTES_HEADER,
+                Some(&unnamed),
+                crate::state::INVALID_OBJECT_ATTRIBUTE_MESSAGE,
+            ));
+        }
+
+        // "The account ID of the expected bucket owner. If the account ID that you provide
+        // does not match the actual owner of the bucket, the request fails with the HTTP
+        // status code 403 Forbidden (access denied)"
+        // (`GetObjectAttributesRequest$ExpectedBucketOwner`). This emulator serves one
+        // account, so that account owns every bucket it holds.
+        //
+        // Judged BEFORE the encryption parameters below, which is where it stood before those
+        // parameters were read here at all: who may ask about this bucket does not depend on
+        // the headers the request carried.
+        if crate::service::authorization::names_another_bucket_owner(
+            crate::service::holds_addressed_bucket(&*self.engine, &input.bucket),
+            input.expected_bucket_owner.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                ACCESS_DENIED_CODE,
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED_MESSAGE,
+            ));
+        }
+
         // The ENCRYPTION HEADERS a WRITE names the configuration of the object it stores in
         // are not this operation's input: so a read that CARRIES one is refused for the
         // header, through the one rule every read of this service is judged by
@@ -281,41 +334,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "The account ID of the expected bucket owner. If the account ID that you provide
-        // does not match the actual owner of the bucket, the request fails with the HTTP
-        // status code 403 Forbidden (access denied)"
-        // (`GetObjectAttributesRequest$ExpectedBucketOwner`). This emulator serves one
-        // account, so that account owns every bucket it holds.
-        if crate::service::authorization::names_another_bucket_owner(
-            crate::service::holds_addressed_bucket(&*self.engine, &input.bucket),
-            input.expected_bucket_owner.as_deref(),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                ACCESS_DENIED_CODE,
-                ACCESS_DENIED_STATUS,
-                ACCESS_DENIED_MESSAGE,
-            ));
-        }
-
-        // The SSE-C members are the key an encrypted object would be decrypted with;
-        // `PutObject` refuses to store one, so no object here was encrypted with it and a
-        // read presenting one is asking about something this emulator cannot hold.
-        for (member, present) in [
-            (
-                "x-amz-server-side-encryption-customer-algorithm",
-                input.sse_customer_algorithm.is_some(),
-            ),
-            (
-                "x-amz-server-side-encryption-customer-key",
-                input.sse_customer_key.is_some(),
-            ),
-        ] {
-            if present {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                    "GetObjectAttributes with {member}"
-                )));
-            }
-        }
+        // The CUSTOMER-PROVIDED key this read presents, read off the three SSE-C members
+        // through the one rule every READ of this service reads such a key by
+        // ([`crate::state::read_customer_key`]): "the key must be appropriate for use with the
+        // algorithm specified in the x-amz-server-side-encryption-customer-algorithm header"
+        // (`GetObjectAttributesRequest$SSECustomerKey`). The FORM of those members, and the
+        // integrity check the digest member exists for, are statements about the REQUEST,
+        // judged here before the address is resolved, exactly where `GetObject` and
+        // `HeadObject` judge their own; what they are AGAINST the version this read resolves is
+        // asked once that version has been read, below.
+        let presented_key = crate::state::read_customer_key(
+            input.sse_customer_algorithm.as_deref(),
+            input.sse_customer_key.as_deref(),
+            input.sse_customer_key_md5.as_deref(),
+            crate::state::ManagedEncryptionAsk::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
 
         // The KEY this request addresses, judged on its bytes alone before anything is looked
         // up: a name S3 cannot store names no object this call could address, so the request is
@@ -331,6 +365,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "GetObjectAttributes",
             ));
         };
+
+        // WHO is asking is resolved BEFORE the store is locked, so the STS and IAM stores this
+        // service reads the calling principal and its policies from are never reached while
+        // this service's own guard is held — the order every read of this service resolves it
+        // in ([`super::head_object`]).
+        let caller = crate::service::request_authorization::request_caller(&*self.engine, ctx);
 
         // Read-only: the guard is taken, the object's attributes are copied out, and
         // nothing is written — a later caller sees exactly what this one saw.
@@ -372,7 +412,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
         }
-        let Some(object) = held.and_then(crate::state::StoredVersion::as_object) else {
+        let addressed = held.and_then(crate::state::StoredVersion::as_object);
+        // WHETHER THE POLICIES IN FORCE LEAVE THIS READ TO THIS CALLER, asked before anything
+        // about the object is reported. A request presenting no credential speaks for no
+        // principal, so it is served only what the bucket grants to everyone
+        // ([`crate::state::Bucket::anonymous_object_read_refusal`]); one presenting a credential
+        // is authorized per action against the documents in force on the principal it signed for
+        // and against the bucket's own policy, which is a RESOURCE-BASED policy and so is in
+        // force on this read too — "an explicit deny in any policy overrides any allow". An
+        // attributes read takes the operation's own permission beside the read permission
+        // ("you need the `s3:GetObject` and `s3:GetObjectAttributes` permissions" — this
+        // operation's own documentation), which is the one place that pair is decided
+        // ([`crate::service::request_authorization::object_attributes_denial`]). Refused with
+        // S3's authorization status, ahead of the 404 below, so the refusal says nothing about
+        // whether the key is there — the order `GetObject` and `HeadObject` answer the same
+        // question in.
+        let account_block = store.owner_account_public_access_block();
+        let refused = match crate::state::request_is_anonymous(ctx.parts()) {
+            true => bucket
+                .anonymous_object_read_refusal(&input.bucket, &input.key, addressed, account_block)
+                .map(str::to_string),
+            false => crate::service::request_authorization::object_attributes_denial(
+                &caller,
+                bucket,
+                &input.bucket,
+                &input.key,
+                version_id,
+                addressed,
+            ),
+        };
+        if let Some(message) = refused {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                ACCESS_DENIED_CODE,
+                ACCESS_DENIED_STATUS,
+                message,
+            ));
+        }
+        let Some(object) = addressed else {
             // A `versionId` the bucket holds no version for is `NoSuchVersion`, because the
             // key itself may well be there; without one the key has no current object,
             // which is this operation's own modeled `NoSuchKey` — and when a DELETE MARKER
@@ -395,6 +471,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => GetObjectAttributesErrorModeled::NoSuchKey(NoSuchKey {}).into(),
             });
         };
+
+        // What this read REPORTS — the object's size, its checksum, its entity tag and its
+        // parts — is computed from the object's own representation, which for an object stored
+        // under a CUSTOMER-PROVIDED key comes of that key: "GetObjectAttributes combines the
+        // functionality of HeadObject and ListParts" (this operation's own documentation), so
+        // the key such a version is reported to is decided by the one rule every read of this
+        // service is decided by ([`crate::state::checked_against`]) — a caller holding no key
+        // is told the object was stored under a form of server-side encryption rather than
+        // served its attributes, and one presenting a key that is not the object's is refused
+        // for the key. The members' own form was judged against the request above; what is
+        // asked here is what they are against the version the address resolved to.
+        if let Err(refusal) = crate::state::checked_against(
+            &object.encryption,
+            presented_key,
+            crate::state::KeyUse::Read,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::customer_key_refusal(refusal));
+        }
 
         // "Specifies the fields at the root level that you want returned in the response.
         // Fields that you do not specify are not returned" (`…Request$ObjectAttributes`),
@@ -642,3 +736,175 @@ const ATTRIBUTES_METHOD: &str = "GET";
 /// because it is the same collection, read off the finished object. A larger `max-parts` is
 /// answered with this many.
 const MAX_PARTS_PER_PAGE: i32 = 1000;
+
+/// Every FIELD the `x-amz-object-attributes` header may name, which is every value the
+/// `ObjectAttributes` enum publishes:
+/// `smithy_query(query="shape",shape="ObjectAttributes")` reports
+/// `values: [ETag, Checksum, ObjectParts, StorageClass, ObjectSize]`, each of which this
+/// handler reports one root-level field for. The spellings are the state's own, so the set an
+/// entry is judged against and the set the answer is built from are the same five.
+const PUBLISHED_OBJECT_ATTRIBUTES: [&str; 5] = [
+    crate::state::OBJECT_ATTRIBUTE_ETAG,
+    crate::state::OBJECT_ATTRIBUTE_CHECKSUM,
+    crate::state::OBJECT_ATTRIBUTE_OBJECT_PARTS,
+    crate::state::OBJECT_ATTRIBUTE_STORAGE_CLASS,
+    crate::state::OBJECT_ATTRIBUTE_OBJECT_SIZE,
+];
+
+/// Whether the fields `stated` — the entries the request's `x-amz-object-attributes` header
+/// bound — name NO field this read can report.
+///
+/// "Specifies the fields at the root level that you want returned in the response"
+/// (`GetObjectAttributesRequest$ObjectAttributes`): a header whose every entry names something
+/// outside the published set ([`PUBLISHED_OBJECT_ATTRIBUTES`]) asks for a projection S3 has no
+/// field for. A header naming at least one published field asks for that field, which is what
+/// this read then reports.
+fn names_no_published_attribute(stated: &[String]) -> bool {
+    !stated
+        .iter()
+        .any(|field| PUBLISHED_OBJECT_ATTRIBUTES.contains(&field.as_str()))
+}
+
+/// The separator the elements of a list bound to one header are written with (RFC 9110
+/// §5.6.1), which is how the entries of `x-amz-object-attributes` arrive.
+const LIST_HEADER_SEPARATOR: &str = ",";
+
+/// The entry of the `x-amz-object-attributes` header `sent` that names NO field this read can
+/// report, or `None` when every entry names one. `stated` is what that header BOUND, the
+/// parsed input's own list.
+///
+/// The header carries a LIST, whose elements are separated by [`LIST_HEADER_SEPARATOR`] and
+/// each carry the optional whitespace a list element may be written with (RFC 9110 §5.6.1.2).
+/// A separator at the END of the value CLOSES that list rather than introducing an element, so
+/// a request whose last field is followed by one names exactly the fields before it; an empty
+/// element anywhere else is an element that carries a NAME and names nothing, which is no
+/// field this read can report (recorded behaviour: a value ending in a separator is served,
+/// while an empty element among the fields is refused).
+///
+/// It is read off the request because neither kind of entry that names nothing is visible in
+/// the parsed input: a list bound from a header drops its empty elements, so a request naming a
+/// field and an empty element binds the field alone, and a header sent EMPTY binds the same
+/// empty list a request that sent no header at all does — the latter being the one the boundary
+/// answers about the header itself ([`crate::state::OBJECT_ATTRIBUTES_UNSTATED_MESSAGE`]).
+///
+/// The FIRST entry that names no field answers, the way S3's document reports one argument,
+/// reported as the request spelled it — so an empty element is reported as the empty name it
+/// is, and a list carrying no element at all is reported by the text the header carried.
+fn unnamed_object_attribute(sent: &str, stated: &[String]) -> Option<String> {
+    let mut elements: Vec<&str> = sent.split(LIST_HEADER_SEPARATOR).map(str::trim).collect();
+    while elements.last().is_some_and(|element| element.is_empty()) {
+        elements.pop();
+    }
+    if let Some(unnamed) = elements
+        .iter()
+        .find(|element| !PUBLISHED_OBJECT_ATTRIBUTES.contains(element))
+    {
+        return Some((*unnamed).to_string());
+    }
+    names_no_published_attribute(stated).then(|| sent.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fields the header names are judged against the published set, and an element that
+    /// carries a name and names nothing is one of them: the rows differ along how many fields
+    /// the header names, which of them are published, whether an element of the list is empty
+    /// and WHERE it sits — a separator at the end closes the list, one anywhere else introduces
+    /// an element — and the value that names no field at all, the header sent empty.
+    #[test]
+    fn every_element_of_the_attributes_header_has_to_name_a_published_field() {
+        // (case, the header as sent, the fields it bound, the entry the refusal must name)
+        let rows: [(&str, &str, &[&str], Option<&str>); 12] = [
+            ("one published field", "ETag", &[crate::state::OBJECT_ATTRIBUTE_ETAG], None),
+            (
+                "every published field at once",
+                "ETag,Checksum,ObjectParts,StorageClass,ObjectSize",
+                &PUBLISHED_OBJECT_ATTRIBUTES,
+                None,
+            ),
+            (
+                "published fields with the whitespace a list element may carry",
+                "ETag, ObjectSize",
+                &[
+                    crate::state::OBJECT_ATTRIBUTE_ETAG,
+                    crate::state::OBJECT_ATTRIBUTE_OBJECT_SIZE,
+                ],
+                None,
+            ),
+            ("the header sent empty", "", &[], Some("")),
+            ("the header sent as whitespace", " ", &[], Some("")),
+            (
+                "the separator alone, which carries no element at all",
+                ",",
+                &[],
+                Some(","),
+            ),
+            (
+                "a field and a trailing separator, which closes the list",
+                "ETag,",
+                &[crate::state::OBJECT_ATTRIBUTE_ETAG],
+                None,
+            ),
+            (
+                "a field and a leading empty element",
+                ",ETag",
+                &[crate::state::OBJECT_ATTRIBUTE_ETAG],
+                Some(""),
+            ),
+            (
+                "an empty element between two fields",
+                "ETag,,ObjectSize",
+                &[
+                    crate::state::OBJECT_ATTRIBUTE_ETAG,
+                    crate::state::OBJECT_ATTRIBUTE_OBJECT_SIZE,
+                ],
+                Some(""),
+            ),
+            ("a field outside the published set", "ObjectLock", &["ObjectLock"], Some("ObjectLock")),
+            (
+                "several fields, none of them published",
+                "ObjectLock,Metadata",
+                &["ObjectLock", "Metadata"],
+                Some("ObjectLock"),
+            ),
+            (
+                "a published field beside an unpublished one",
+                "ETag,ObjectLock",
+                &[crate::state::OBJECT_ATTRIBUTE_ETAG, "ObjectLock"],
+                Some("ObjectLock"),
+            ),
+        ];
+        for (case, sent, stated, expected) in rows {
+            let stated: Vec<String> = stated.iter().map(|field| (*field).to_string()).collect();
+            let unnamed = unnamed_object_attribute(sent, &stated);
+            assert_eq!(
+                unnamed.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {unnamed:?}"
+            );
+        }
+    }
+
+    /// Every value the handler reports a field for is a value the catalog admits, so no
+    /// request asking for a field this operation answers can be refused for naming it.
+    #[test]
+    fn every_field_this_read_reports_is_a_published_attribute() {
+        for attribute in [
+            crate::state::OBJECT_ATTRIBUTE_ETAG,
+            crate::state::OBJECT_ATTRIBUTE_CHECKSUM,
+            crate::state::OBJECT_ATTRIBUTE_OBJECT_PARTS,
+            crate::state::OBJECT_ATTRIBUTE_STORAGE_CLASS,
+            crate::state::OBJECT_ATTRIBUTE_OBJECT_SIZE,
+        ] {
+            let stated = vec![attribute.to_string()];
+            let unnamed = unnamed_object_attribute(attribute, &stated);
+            assert_eq!(
+                unnamed, None,
+                "case {attribute:?}: expected the field this read reports to be admitted, got \
+                 {unnamed:?}"
+            );
+        }
+    }
+}

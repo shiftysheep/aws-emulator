@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#DescribeAddressesAttributeRequest")]
+// `skip_validation = ["Attribute"]`: this member NARROWS a paginated report rather than naming
+// the attribute an operation acts on, and EC2 answers a value outside its catalog with a REPORT
+// rather than a refusal — the narrowing selects no attribute, so the answer is an empty
+// `addressSet` — see `crate::service::attribute_parameter_refusals` for the rule and
+// `crate::ops::describe_addresses_attribute` for where the value is read.
+// `skip_validation` drops only this member's constraint traits; every other member of the input
+// is still judged at the boundary, and `@required` still is too.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#DescribeAddressesAttributeRequest",
+    skip_validation = ["Attribute"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeAddressesAttributeInput {
     pub allocation_ids: Option<Vec<String>>,

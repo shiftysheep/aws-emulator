@@ -666,7 +666,7 @@ async fn the_create_refuses_what_it_cannot_store() {
             case: "an address family outside the modelled enum",
             params: valid(&[param("AddressFamily", "ipv5")]),
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
         RefusalCase {
             case: "a rule naming a scope the account holds none of",

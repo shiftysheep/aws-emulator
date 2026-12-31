@@ -13,14 +13,14 @@
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the message reports it
 //! as the required resource it is — naming the kind that ARN identifies and quoting the ARN the
 //! request carried, "The following required resource '<Kind>' cannot be found: '<arn>'." — on
-//! every route of every family of this service except the two CONFIGURATION families' own reads
-//! and the INFRASTRUCTURE configuration's own delete, which quote that ARN alone, "The resource
+//! every route of every family of this service except a CONFIGURATION's own read and the
+//! INFRASTRUCTURE configuration's own delete, which quote that ARN alone, "The resource
 //! ARN '<arn>' was not found."
-//! So a distribution configuration quotes the ARN alone on its own read
-//! (`GetDistributionConfiguration`, one required `@httpQuery` `distributionConfigurationArn`) and
-//! names its kind on its own update (`UpdateDistributionConfiguration`, that ARN plus
+//! So a distribution configuration is reported by its ARN alone on its own read
+//! (`GetDistributionConfiguration`, one required `@httpQuery` `distributionConfigurationArn`)
+//! and by its kind on its own update (`UpdateDistributionConfiguration`, that ARN plus
 //! `distributions` and
-//! `clientToken`), as it does wherever another subject holds one as a reference
+//! `clientToken`), and wherever another subject holds one as a reference
 //! (`smithy_query(query="operation",operation="GetDistributionConfiguration,UpdateDistributionConfiguration")`).
 //!
 //! The rows span what the rule generalises over: what the configuration carried while it lived
@@ -56,7 +56,7 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence a CONFIGURATION's own read carries: the ARN alone.
+/// The sentence the INFRASTRUCTURE configuration's own read carries: the ARN alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -208,12 +208,12 @@ struct RoundTrip {
     description: Option<&'static str>,
 }
 
-/// RULE: once a distribution configuration is deleted, its own READ of that dead ARN quotes the
-/// ARN the request carried and its own UPDATE reports it as the required resource it is, naming
+/// RULE: once a distribution configuration is deleted, its own READ and its own UPDATE of that
+/// dead ARN both report it as the required resource it is, naming
 /// the kind the ARN identifies — whatever the configuration held while it lived, and
-/// the ARN is each sentence's only variable part.
+/// the ARN is that sentence's only variable part.
 #[tokio::test]
-async fn a_deleted_distribution_configuration_is_reported_in_each_routes_sentence() {
+async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_every_route() {
     let rows: Vec<RoundTrip> = vec![
         RoundTrip {
             case: "one target Region, created and deleted",
@@ -332,8 +332,8 @@ async fn a_deleted_distribution_configuration_is_reported_in_each_routes_sentenc
             row.case
         );
 
-        // Each route of the family that reaches the dead ARN reports it in that route's own
-        // sentence: the read quotes the ARN, the update names the kind.
+        // Each route of the family that reaches the dead ARN reports it in the sentence that
+        // route carries: the read quotes the ARN alone, the update names the kind.
         let expected = arn_sentence(&arn);
         let read_message = assert_reports_missing(
             &router,
@@ -390,7 +390,7 @@ async fn a_deleted_distribution_configuration_is_reported_in_each_routes_sentenc
 /// account field of the ARN the read names — and the ARN is reported exactly as the request
 /// carried it.
 #[tokio::test]
-async fn a_distribution_configuration_arn_nothing_created_is_quoted_too() {
+async fn a_distribution_configuration_arn_nothing_created_names_its_kind_too() {
     let router = emulator();
 
     let arn_of = |account: &str, name: &str| {

@@ -12,12 +12,14 @@ use super::*;
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-wellarchitected-wellarchitectedapiservicelambda.json");
 
 // `WorkloadId` is a path label this operation RESOLVES; see the note in
-// `get_workload_types.rs`. `ShareId` and `PermissionType` keep their constraint traits,
-// so the share id's `@pattern` and the permission enum set are still refused at the
-// boundary.
+// `get_workload_types.rs`. `ShareId` is the other one — the share plane resolves a share by
+// its id rather than gating the request on that id's `@pattern`, so a value outside the
+// expression is reported as the share that is not there
+// (`crate::state::share_not_found`). `PermissionType` keeps its constraint traits, so the
+// permission enum set is still refused at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.wellarchitected#UpdateWorkloadShareInput",
-    skip_validation = ["WorkloadId"]
+    skip_validation = ["WorkloadId", "ShareId"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateWorkloadShareInput {

@@ -871,14 +871,20 @@ async fn a_dry_run_subscription_is_refused_and_establishes_nothing() {
 ///
 /// The member the sentence names is `StartingSequenceNumber`, the one AWS words this error
 /// class with, whichever of the two readers of a shard the request reached: the sentence is
-/// the contract for the class rather than for one operation's input.
+/// the contract for the class rather than for one operation's input. A request that carried a
+/// sequence number the type reads none of is told it specified the type `and also a` that
+/// member; one that carried none where the type needs it, `and no` it.
 fn combination_refusal(position_type: &str, carried_sequence_number: bool) -> String {
     format!(
         "Must either specify (1) AT_SEQUENCE_NUMBER or AFTER_SEQUENCE_NUMBER and \
          StartingSequenceNumber or (2) TRIM_HORIZON or LATEST and no \
          StartingSequenceNumber. Request specified {position_type} and \
          {}StartingSequenceNumber.",
-        if carried_sequence_number { "" } else { "no " }
+        if carried_sequence_number {
+            "also a "
+        } else {
+            "no "
+        }
     )
 }
 

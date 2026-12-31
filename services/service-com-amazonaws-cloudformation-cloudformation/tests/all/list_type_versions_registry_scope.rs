@@ -40,8 +40,8 @@
 use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_cloudformation_cloudformation::state::registry::{
-    self, deprecated_status, provisioning_type, registry_type, type_version_arn,
-    PUBLIC_EXTENSION_CATALOG,
+    self, deprecated_status, provisioning_type, published_publisher_id, registry_type,
+    type_version_arn, AWS_PUBLISHER_NAME, PUBLIC_EXTENSION_CATALOG,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::template::IMPLEMENTED_RESOURCE_TYPES;
 use smithy_server_runtime::MultiServiceRouter;
@@ -107,12 +107,18 @@ async fn assert_refused(case: &str, router: &MultiServiceRouter, members: &[(Str
 }
 
 /// One public extension the registry reports without anybody registering it: its kind, its
-/// name, and where the row was drawn from.
+/// name, the publisher that published it where a third party did, and where the row was drawn
+/// from.
 #[derive(Debug, Clone)]
 struct PublicRecord {
     case: String,
     type_kind: &'static str,
     type_name: &'static str,
+    /// The `PublisherId` a read of this extension has to name, for an extension a THIRD PARTY
+    /// published: such a record is addressed in the registry by its publisher, so a read naming
+    /// only the type name resolves nothing. `None` for every extension Amazon Web Services
+    /// provides or publishes.
+    publisher_id: Option<String>,
 }
 
 /// Every such extension a row is drawn from, read out of the catalogues the registry resolves
@@ -131,6 +137,7 @@ fn public_records() -> Vec<PublicRecord> {
             case: format!("{case} ({type_name})"),
             type_kind: registry_type::RESOURCE,
             type_name,
+            publisher_id: None,
         });
     }
     // A resource type no resource provider stands behind, which the registry still reports —
@@ -143,6 +150,7 @@ fn public_records() -> Vec<PublicRecord> {
             case: format!("a type no resource provider stands behind ({type_name})"),
             type_kind: registry_type::RESOURCE,
             type_name,
+            publisher_id: None,
         });
     }
     // The registry's own public catalogue: Hooks and third-party resource types alike.
@@ -154,6 +162,8 @@ fn public_records() -> Vec<PublicRecord> {
             ),
             type_kind: published.type_kind,
             type_name: published.type_name,
+            publisher_id: (published.publisher_name != AWS_PUBLISHER_NAME)
+                .then(|| published_publisher_id(published.publisher_name)),
         });
     }
     rows
@@ -163,10 +173,14 @@ fn public_records() -> Vec<PublicRecord> {
 /// also pins that the extension IS in this registry, so the version listing's refusal is
 /// about the VERSION records and not about an unknown name.
 async fn described_arn(router: &MultiServiceRouter, row: &PublicRecord) -> String {
-    let members = [
+    let mut members = vec![
         member("Type", row.type_kind),
         member("TypeName", row.type_name),
     ];
+    // An extension a THIRD PARTY published is addressed by that publisher, so the read names it.
+    if let Some(publisher_id) = row.publisher_id.as_deref() {
+        members.push(member("PublisherId", publisher_id));
+    }
     let (status, body) = call(router, "DescribeType", &members).await;
     assert_eq!(
         status, 200,

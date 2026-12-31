@@ -17,8 +17,8 @@
 //!   shape.
 //! * **A value AT a modeled bound is legal**: the edge of each bound is served,
 //!   so the refusal above is about crossing the bound and not about nearing it.
-//! * **A static map is a PNG** of the pixel size the request asked for,
-//!   announced as `image/png` — which is the only place a static-map consumer
+//! * **A static map is a JPEG** of the pixel size the request asked for,
+//!   announced as `image/jpeg` — which is the only place a static-map consumer
 //!   can confirm the size it got.
 //!
 //! The suite reuses `map_assets.rs`'s harness (one engine, one router, real
@@ -27,7 +27,7 @@
 
 use bytes::Bytes;
 
-use crate::map_assets::{assert_ok, body_text, error_code, header, Emulator};
+use crate::map_assets::{assert_ok, body_text, decode_jpeg, error_code, header, Emulator};
 
 /// A `GetTile` address under the basemap tileset, at a zoom the catalog serves.
 const TILE: &str = "/v2/tiles/vector.basemap/10/165/360";
@@ -304,7 +304,11 @@ async fn a_value_at_a_modeled_bound_is_served() {
         "/v2/static/map?width=64&height=64&center=-122.335,47.608&zoom=12".to_string(),
         "/v2/static/map?width=200&height=1400&center=-122.335,47.608&zoom=12".to_string(),
         "/v2/static/map?width=200&height=200&center=-122.335,47.608&zoom=20".to_string(),
-        "/v2/static/map?width=200&height=200&center=-122.335,47.608&zoom=0".to_string(),
+        // The modeled range admits a zoom of 0, but the service's own lower
+        // bound is exclusive of it (a zoom of 0 frames no area to draw), so the
+        // smallest zoom SERVED is the first one above it — see
+        // `refusal_envelope.rs` for the refusal of 0 itself.
+        "/v2/static/map?width=200&height=200&center=-122.335,47.608&zoom=0.1".to_string(),
         // `Language` at its two-character minimum, and `PoliticalView` at both
         // lengths its pattern admits.
         format!("{STATIC_MAP}&lang=en"),
@@ -320,32 +324,35 @@ async fn a_value_at_a_modeled_bound_is_served() {
     }
 
     // A tileset name at its 100-character maximum is a legal name: it is
-    // refused for naming no tileset, not for its length.
+    // refused for naming no tileset, not for its length — and `Tileset` is a
+    // closed set this service publishes, so an unlisted name is a field that
+    // cannot be satisfied rather than a resource that might appear later.
     let path = format!("/v2/tiles/{}/0/0/0", "t".repeat(100));
     let response = emulator.get(&path).await;
     assert_eq!(
         response.status(),
-        404,
+        400,
         "case {path:?}: a name at the modeled maximum is legal, so the refusal is about \
-         the tileset not existing, got {} with body {}",
+         the tileset not being one of the published set, got {} with body {}",
         response.status(),
         body_text(&response)
     );
     assert_eq!(
         error_code(&response),
-        "ResourceNotFoundException",
-        "case {path:?}: expected ResourceNotFoundException, got {:?}",
+        "ValidationException",
+        "case {path:?}: expected ValidationException, got {:?}",
         error_code(&response)
     );
 }
 
-/// The eight bytes every PNG opens with.
-const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+/// The two bytes every JPEG opens with: the start-of-image marker (ITU-T T.81
+/// B.1).
+const JPEG_SIGNATURE: [u8; 2] = [0xff, 0xd8];
 
-/// A static map is a PNG, announced as one, whose IHDR carries the pixel size
-/// the request asked for.
+/// A static map is a JPEG, announced as one, whose frame header carries the
+/// pixel size the request asked for.
 #[tokio::test]
-async fn a_static_map_is_a_png_of_the_requested_size() {
+async fn a_static_map_is_a_jpeg_of_the_requested_size() {
     let emulator = Emulator::new();
     // Rows: the two file names (so both pixel ratios), each framing form, and
     // the smallest size the model admits.
@@ -376,34 +383,22 @@ async fn a_static_map_is_a_png_of_the_requested_size() {
         assert_ok(path, &response);
         assert_eq!(
             header(&response, "content-type"),
-            "image/png",
-            "case {path:?}: a static map is served as a PNG, got {:?}",
+            "image/jpeg",
+            "case {path:?}: a static map is served as a JPEG, got {:?}",
             header(&response, "content-type")
         );
         let body = response.body();
         assert_eq!(
-            body.get(..8),
-            Some(&PNG_SIGNATURE[..]),
-            "case {path:?}: the body must open with the PNG signature, got {:?}",
-            body.get(..8)
+            body.get(..2),
+            Some(&JPEG_SIGNATURE[..]),
+            "case {path:?}: the body must open with the JPEG start-of-image marker, got {:?}",
+            body.get(..2)
         );
+        let (decoded_width, decoded_height, _) = decode_jpeg(path, body);
         assert_eq!(
-            body.get(12..16),
-            Some(&b"IHDR"[..]),
-            "case {path:?}: the first chunk of a PNG is its IHDR"
-        );
-        let dimension = |at: usize| -> u32 {
-            let bytes: [u8; 4] = body[at..at + 4]
-                .try_into()
-                .expect("the IHDR carries two four-byte dimensions");
-            u32::from_be_bytes(bytes)
-        };
-        assert_eq!(
-            (dimension(16), dimension(20)),
+            (decoded_width, decoded_height),
             (width, height),
-            "case {path:?}: the IHDR must state the requested pixel size, got {}x{}",
-            dimension(16),
-            dimension(20)
+            "case {path:?}: the frame header must state the requested pixel size, got {decoded_width}x{decoded_height}"
         );
     }
 }

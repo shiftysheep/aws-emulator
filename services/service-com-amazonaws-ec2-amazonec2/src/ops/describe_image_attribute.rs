@@ -33,7 +33,11 @@
 //!    ([`image_attribute_deprecated`]) rather than served — with the BARE `AuthFailure` code
 //!    AWS answers on the wire — and the modelled `BlockDeviceMappings` member is therefore
 //!    never reported.
-//! 4. `DryRun` sits after everything that would refuse the request, because the flag asks
+//! 4. "The time when the AMI was last used to launch an EC2 instance"
+//!    (`ImageAttribute$LastLaunchedTime`) is a fact about the OWNER's use of the AMI, so
+//!    `lastLaunchedTime` is served only to the account that owns the image and refused
+//!    ([`image_attribute_unauthorized`]) for a visible AMI of another account.
+//! 5. `DryRun` sits after everything that would refuse the request, because the flag asks
 //!    whether the request WOULD have succeeded.
 //!
 //! ## Shape of an operation
@@ -236,6 +240,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(image_attribute_deprecated());
         }
 
+        // "The time when the AMI was last used to launch an EC2 instance"
+        // (`ImageAttribute$LastLaunchedTime`) is a fact about how the AMI'S OWNER'S account has
+        // used it, so only the owner may read it: a caller asking it of an AMI it can SEE but
+        // does not own — a public or explicitly shared image of another account — is refused
+        // with the code and the sentence EC2 answers a request the caller may not make with,
+        // rather than served a value about somebody else's account. Every other attribute of a
+        // visible AMI stays readable, which is what makes a shared AMI usable at all.
+        if attribute == IMAGE_ATTRIBUTE_LAST_LAUNCHED_TIME
+            && image.owner_id.as_deref() != Some(::engine::emulator_account_id())
+        {
+            return Err(image_attribute_unauthorized(&input.image_id));
+        }
+
         // `DryRun` sits AFTER everything that would refuse the request: the flag asks
         // whether the request WOULD have succeeded, so one that would have been refused is
         // refused with that reason instead.
@@ -303,6 +320,30 @@ fn image_attribute_deprecated<E>() -> crate::scaffolded::Scaffolded<E> {
         DEPRECATED_ATTRIBUTE_AUTH_FAILURE,
         400,
         DEPRECATED_ATTRIBUTE_AUTH_FAILURE_MESSAGE,
+    )
+}
+
+/// The `ImageAttributeName` member only the AMI's OWNER may read: "the time when the AMI was
+/// last used to launch an EC2 instance" (`ImageAttribute$LastLaunchedTime`), one of the values
+/// [`IMAGE_ATTRIBUTE_NAME_VALUES`] carries.
+const IMAGE_ATTRIBUTE_LAST_LAUNCHED_TIME: &str = "lastLaunchedTime";
+
+/// Refuse an AMI attribute this caller may not read: HTTP 400
+/// [`DEPRECATED_ATTRIBUTE_AUTH_FAILURE`], naming the image it was asked about.
+///
+/// The same code the deprecated attribute is refused with
+/// ([`image_attribute_deprecated`]) — EC2 answers a request the caller may not make under that
+/// one code — over the sentence it words for a request about a RESOURCE the caller is not
+/// authorized for: the fixed `Not authorized for image:` and the id the request named, which is
+/// the only variable part.
+fn image_attribute_unauthorized<E>(image_id: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        DEPRECATED_ATTRIBUTE_AUTH_FAILURE,
+        400,
+        format!(
+            "Not authorized for image:{}",
+            crate::state::echoed_resource_id(image_id)
+        ),
     )
 }
 

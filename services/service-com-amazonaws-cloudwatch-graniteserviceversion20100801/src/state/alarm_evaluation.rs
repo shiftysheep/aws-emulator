@@ -20,10 +20,10 @@
 //!   ([`EvaluationGrid`]): a rolling one that "advances each time the alarm is evaluated"
 //!   (`SlidingWindow`), which is also the window an alarm naming none uses and whose periods are
 //!   counted back from the end that range has advanced to, or one aligned to the clock
-//!   boundaries the alarm's period repeats at (`WallClockWindow`) — a rolling range ending where
-//!   the clock has carried it, so the period it is in is graded as it stands ("the fastest
-//!   detection"), and an aligned one grading only the periods that have CLOSED, the aligned
-//!   period the clock is in still being published into
+//!   boundaries the alarm's period repeats at (`WallClockWindow`) — either way only the periods
+//!   that have CLOSED are graded, the period the clock is in still being published into, and what
+//!   a rolling window buys is that its boundaries move a storage granule at a time rather than
+//!   waiting for the next boundary of the alarm's own period ("the fastest detection")
 //!   ([`EvaluationGrid::newest_graded_period`]);
 //! * each window yields one datapoint — the alarm's `Statistic` or `ExtendedStatistic` over
 //!   the datapoints in it — or no datapoint at all when the window holds none;
@@ -131,6 +131,10 @@ pub use evaluation_window::{AlignmentZone, EvaluationGrid};
 /// The WARM-UP window an alarm is created or updated with: when it ends, and what it withholds
 /// while it is in force.
 pub mod warm_up;
+
+/// The Lambda DATA SOURCES the arrays of this store's alarms read from: the calls their
+/// expressions make, answered before the evaluation pass that grades them.
+pub mod data_sources;
 
 /// How long after a datapoint of the series it grades arrives an alarm's evaluation is owed,
 /// and how long after an evaluation the NEXT one is owed.
@@ -998,6 +1002,20 @@ struct WatchedData {
     newest_instant: Option<f64>,
 }
 
+/// The SPAN one alarm's evaluation grades over, as one reading of its configuration and of the
+/// series it reads gives it ([`State::evaluation_span`]).
+#[derive(Debug, Clone, Copy)]
+struct EvaluationSpan {
+    /// How many periods the alarm's LOOK-BACK covers ([`evaluated_periods`]).
+    evaluation_periods: usize,
+    /// What the series the alarm reads hold ([`WatchedData`]).
+    watched: WatchedData,
+    /// The grid its periods lie on ([`EvaluationGrid`]).
+    grid: EvaluationGrid,
+    /// How many periods its EVALUATION RANGE covers ([`evaluation_range_periods`]).
+    range_periods: usize,
+}
+
 /// One window of the series an alarm GRADES: the value it took, and how many observations it
 /// aggregated where the series is one metric's.
 #[derive(Debug, Clone, Copy)]
@@ -1751,26 +1769,21 @@ impl State {
         }
     }
 
-    /// The state the alarm's own comparison puts it in at `now_secs`, or `None` for an alarm
-    /// this engine does not evaluate (see the module docs) and for one whose computed state
-    /// is the state it already has. The datapoints the fold visits are charged to `budget`.
-    fn metric_alarm_evaluation(
+    /// The SPAN one alarm's evaluation grades at `now_secs`: its look-back, what the series it
+    /// reads hold, the grid its periods lie on and how many periods its evaluation range covers.
+    ///
+    /// The ONE reading of that span: the evaluation that grades the alarm and the pass that
+    /// answers the Lambda data sources its array reads from ([`data_sources`]) both take the
+    /// range from here, so the window a connector is asked over is the window the evaluation
+    /// then grades.
+    ///
+    /// `None` for an alarm this engine grades nothing for — one naming no look-back at all.
+    fn evaluation_span(
         &self,
         alarm: &MetricAlarm,
         now_secs: f64,
         budget: &mut EvaluationBudget,
-    ) -> Option<Evaluation> {
-        // An alarm over a PromQL query is not graded against a threshold of this store at all,
-        // so nothing is computed for it: the entries of its query's result vector are its
-        // contributors ("Each entry in the vector result represents an alarm contributor",
-        // `AlarmPromQLCriteria$Query`), this engine resolves no query of that language, and the
-        // state such an alarm reports is therefore the one the write that configured it left —
-        // `OK`, with the explanation of `OK` that write seeded
-        // ([`NO_CONTRIBUTOR_IN_ALARM_REASON`]).
-        if alarm.evaluation_criteria.is_some() {
-            return None;
-        }
-        let operator = alarm.comparison_operator.as_deref()?;
+    ) -> Option<EvaluationSpan> {
         let evaluation_periods = evaluated_periods(alarm)?;
         // The granularity the series this alarm grades is STORED at, read before the grid: its
         // coarsest is how far back the range has to reach to hold the datapoints the look-back
@@ -1792,6 +1805,40 @@ impl State {
             grid,
             now_secs,
         );
+        Some(EvaluationSpan {
+            evaluation_periods,
+            watched,
+            grid,
+            range_periods,
+        })
+    }
+
+    /// The state the alarm's own comparison puts it in at `now_secs`, or `None` for an alarm
+    /// this engine does not evaluate (see the module docs) and for one whose computed state
+    /// is the state it already has. The datapoints the fold visits are charged to `budget`.
+    fn metric_alarm_evaluation(
+        &self,
+        alarm: &MetricAlarm,
+        now_secs: f64,
+        budget: &mut EvaluationBudget,
+    ) -> Option<Evaluation> {
+        // An alarm over a PromQL query is not graded against a threshold of this store at all,
+        // so nothing is computed for it: the entries of its query's result vector are its
+        // contributors ("Each entry in the vector result represents an alarm contributor",
+        // `AlarmPromQLCriteria$Query`), this engine resolves no query of that language, and the
+        // state such an alarm reports is therefore the one the write that configured it left —
+        // `OK`, with the explanation of `OK` that write seeded
+        // ([`NO_CONTRIBUTOR_IN_ALARM_REASON`]).
+        if alarm.evaluation_criteria.is_some() {
+            return None;
+        }
+        let operator = alarm.comparison_operator.as_deref()?;
+        let EvaluationSpan {
+            evaluation_periods,
+            watched,
+            grid,
+            range_periods,
+        } = self.evaluation_span(alarm, now_secs, budget)?;
         // The series this alarm GRADES, as the value each of those windows took, and what it
         // compares each of them against: the one number the alarm is configured with, or the
         // band the query its `ThresholdMetricId` designates draws.
@@ -2312,6 +2359,27 @@ impl State {
                 super::metric_query::retrieved_series(self, query, stat, start, end, now_secs)
                     .ok()?;
             resolution.retrieve(query, series).ok()?;
+        }
+        // A `LAMBDA()` call reads a DATA SOURCE — another service's function, which cannot be
+        // invoked from under this store's guard — so the calls this array makes were answered
+        // BEFORE this pass ([`data_sources`]) and what each connector returned is handed to the
+        // resolution here, exactly as a `GetMetricData` request over the same array hands it in.
+        // A call nothing answered leaves the array unresolved, so the alarm keeps the state it
+        // has rather than being graded without the series its expression reads.
+        for (id, tree) in &parsed {
+            for call in super::metric_math::data_source_calls(tree).ok()? {
+                let key = call.key((start, end), period);
+                if resolution.answered_data_source(&key) {
+                    continue;
+                }
+                let series = self.alarm_data_source_series(&key)?;
+                ::tracing::debug!(
+                    query = %id,
+                    function = %call.function,
+                    "this alarm's data-source call is resolved from what its connector answered"
+                );
+                resolution.record_data_source(key, series).ok()?;
+            }
         }
         for id in order {
             if budget.spent() {
@@ -3406,6 +3474,11 @@ fn state_reason_data(
     }
     Value::Object(document).to_string()
 }
+
+/// What a metric alarm reports while the series it grades is PUBLISHED INTO without a gap: the
+/// state it reaches, and the transitions its history records, over a simulated feed.
+#[cfg(test)]
+mod live_feed_tests;
 
 #[cfg(test)]
 mod tests {

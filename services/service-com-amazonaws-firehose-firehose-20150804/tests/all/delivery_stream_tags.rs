@@ -14,9 +14,7 @@
 
 use serde_json::{json, Value};
 
-use crate::delivery_stream_lifecycle::{
-    error_code, s3_configuration, Emulator, PAST_THE_TRANSITION,
-};
+use crate::delivery_stream_lifecycle::{error_code, s3_configuration, Emulator};
 
 /// The modelled ceiling shared by `Limit`'s range, the tag list a create may carry and
 /// the `ListTagsForDeliveryStreamOutputTagList` a response may hold
@@ -302,6 +300,9 @@ async fn a_limit_outside_its_modelled_range_is_refused_and_each_bound_is_accepte
 async fn listing_the_tags_of_a_stream_that_does_not_exist_is_refused() {
     let emulator = Emulator::new();
     create_tagged(&emulator, "present-stream", &owned(&[("env", "prod")])).await;
+    // Held right after the create, so the read below reads a stream that is still being
+    // created whatever this test calls in between.
+    emulator.hold_creation("present-stream");
 
     // Never created, and a name that differs from a stream that does exist.
     for name in ["absent-stream", "present-stream-2"] {
@@ -314,8 +315,8 @@ async fn listing_the_tags_of_a_stream_that_does_not_exist_is_refused() {
         );
     }
 
-    // A stream's tags are reported while it is still CREATING, and stop being reported
-    // once the clock has made its deletion due.
+    // A stream's tags are reported while it is still being created, and stop being
+    // reported once the clock has made its deletion due.
     let (status, response) = list_tags(&emulator, "present-stream", None, None).await;
     assert_eq!(status, 200, "a CREATING stream reports its tags: {response:?}");
     assert_eq!(
@@ -324,8 +325,9 @@ async fn listing_the_tags_of_a_stream_that_does_not_exist_is_refused() {
         "a CREATING stream reports the tags it was created with, got {response:?}"
     );
 
-    // A `CREATING` stream cannot be deleted, so wait for the creation the clock owes.
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // A `CREATING` stream cannot be deleted, so the creation it is owed comes first.
+    emulator.release_creation("present-stream");
+    emulator.await_active("present-stream").await;
     let (status, deleted) = emulator
         .call(
             "DeleteDeliveryStream",
@@ -333,7 +335,7 @@ async fn listing_the_tags_of_a_stream_that_does_not_exist_is_refused() {
         )
         .await;
     assert_eq!(status, 200, "delete: got {deleted:?}");
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    emulator.await_removed("present-stream").await;
 
     let (status, refused) = list_tags(&emulator, "present-stream", None, None).await;
     assert_eq!(status, 400, "a removed stream: got {refused:?}");

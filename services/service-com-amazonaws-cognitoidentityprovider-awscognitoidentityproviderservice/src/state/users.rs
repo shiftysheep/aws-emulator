@@ -108,6 +108,14 @@ pub struct User {
     /// operation and flow presented it. Never rendered: no modelled member
     /// reports it.
     pub password_attempts: PasswordAttempts,
+    /// The requests of each CAPPED operation this user has been served inside
+    /// the hourly window ([`HourlyAttempts`]): once the cap of one of them is
+    /// reached, every further request of that operation for this user is refused
+    /// until the window lifts.
+    ///
+    /// Written by every handler of a capped operation, and read by none beside
+    /// them. Never rendered: no modelled member reports it.
+    pub hourly_attempts: HourlyAttempts,
     pub status: UserStatus,
     pub enabled: bool,
     pub mfa_options: Vec<MFAOptionType>,

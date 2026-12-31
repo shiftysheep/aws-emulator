@@ -229,7 +229,7 @@ fn member_positions(value: &Value) -> Vec<(String, &'static str, Value, String)>
             json!({"TableName": TABLE, "Item": stored_item(),
                    "Expected": {"guard": {"Exists": true, "Value": value}}}),
             format!(
-                "{INVALID}: Value must be provided when Exists is true for Attribute: \
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for Attribute: \
                  guard"
             ),
         ),

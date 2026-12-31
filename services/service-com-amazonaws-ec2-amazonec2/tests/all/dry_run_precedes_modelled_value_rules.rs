@@ -46,8 +46,13 @@ const DRY_RUN_MESSAGE: &str = ec2::state::DRY_RUN_OPERATION_MESSAGE;
 const REFUSAL_STATUS: u16 = 400;
 
 /// The code the framework's own refusal against a rule the model declares carries, for the
-/// members whose EC2 wording this crate has not recorded.
+/// members whose EC2 wording this crate has not recorded: a `@range` or a `@length` keeps the
+/// framework's clause and its code.
 const MODEL_RULE_CODE: &str = "ValidationError";
+
+/// The code EC2 answers a value outside a declared enum CATALOG with, whichever operation
+/// carried it and whatever sentence the parameter's own refusal states.
+const CATALOG_RULE_CODE: &str = "InvalidParameterValue";
 
 /// A VPC id of the form EC2 issues that this account holds no VPC under: which VPC a peering
 /// request names has nothing to do with where the probe is answered.
@@ -218,13 +223,13 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
             // `ImageBlockPublicAccessEnabledState` publishes `block-new-sharing` alone; this is
             // the SNAPSHOT setting's own word, which this catalog does not share.
             params: vec![param("ImageBlockPublicAccessState", "block-all-sharing")],
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         Row {
             case: "a catalog member on an optional member of the input itself",
             action: "ModifyAccountVpcEncryptionControl",
             params: vec![param("Mode", "attempt-everything")],
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         Row {
             case: "a catalog member on a member of a nested structure",
@@ -239,7 +244,7 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
                     "sometimes-on",
                 ),
             ],
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         Row {
             case: "a catalog member on a member of a create's nested options",
@@ -250,7 +255,7 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
                 "ReservedCapacityOptions.AllocationStrategy",
                 "lowest-price",
             )]),
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         Row {
             case: "a catalog member on an address-type member",
@@ -261,7 +266,7 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
                 param("SubnetId", UNHELD_SUBNET),
                 param("IpAddressType", "ipv5"),
             ],
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         // A `@range`, from both sides of each published bound.
         Row {
@@ -342,7 +347,7 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
             case: "a catalog member spelled in another case",
             action: "ModifyInstanceMetadataDefaults",
             params: vec![param("HttpTokens", "Required")],
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         // A catalog on the element of a list nested three structures deep: `Protocol` publishes
         // tcp and udp (`smithy_query(query="shape",shape="Protocol")`).
@@ -356,7 +361,7 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
                     "icmp",
                 ),
             ],
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         // A `@range` on a member of a structure nested under a list entry of a SENSITIVE
         // structure, whose value no refusal may echo: `AdditionalKeyExchangeRound` publishes
@@ -393,7 +398,7 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
                 param("Options.AllowMultipathResilience", "true"),
                 param("Options.MultipathResilienceMode", "sometimes-on"),
             ],
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         // The LAUNCH is no exception to the rule: its own checks (the members it reads
         // against each other, the catalogs this service publishes) stand in front of the
@@ -409,7 +414,7 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
                 param("MaxCount", "1"),
                 param("PrivateDnsNameOptions.HostnameType", "instance-name"),
             ],
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         // The same catalog spelled in another ASCII case, which the API does not read as the
         // member it publishes either.
@@ -422,7 +427,7 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
                 param("MaxCount", "1"),
                 param("PrivateDnsNameOptions.HostnameType", "IP-Name"),
             ],
-            without_the_flag: WithoutTheFlag::Refused(MODEL_RULE_CODE),
+            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
     ];
 

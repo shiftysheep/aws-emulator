@@ -106,6 +106,33 @@ pub(super) fn refusing_of_built_input(
                         echoes,
                     }
                 }
+                Echoes::RenderingsOverRenderingUpToWithholdingSensitive(
+                    max_positions,
+                    max_render,
+                ) => {
+                    // The same one walk as `RenderingsOver`, with the ceiling one value's
+                    // rendering is kept up to stated by the service and every `@sensitive`
+                    // value's rendering withheld: every other form is that mode's.
+                    let (violations, echoes) = echoed_over_rendering_up_to(
+                        violations,
+                        input,
+                        schema,
+                        max_positions,
+                        StructureForm::MembersSet,
+                        MapForm::Unrendered,
+                        max_render,
+                        max_render,
+                        SensitiveValues::Withheld,
+                        None,
+                    )
+                    .into_iter()
+                    .unzip();
+                    Refusing {
+                        violations,
+                        lists: HashMap::new(),
+                        echoes,
+                    }
+                }
                 Echoes::MappedRenderings => {
                     // The lists are only ever READ for a violation found on a list ELEMENT,
                     // so a request that broke no such constraint pays nothing for them.
@@ -358,6 +385,34 @@ pub(super) fn refusing_of_built_input(
                         MapForm::Entries,
                         MAX_RESTORED_ECHO,
                         MAX_RESTORED_ECHO,
+                        SensitiveValues::Redacted,
+                        None,
+                    );
+                    let (violations, echoes) = echoed.into_iter().unzip();
+                    Refusing {
+                        violations,
+                        lists: rendered_positions(renderings),
+                        echoes,
+                    }
+                }
+                Echoes::PrintedMappedRenderingsRedactingQuotingUpTo(
+                    max_positions,
+                    printed,
+                    max_quoted,
+                ) => {
+                    // The same one read as `PrintedMappedRenderingsRedactingOver`, with the
+                    // ceiling one QUOTED value is kept up to stated by the caller — the
+                    // composite's rendering and the value a clause restores from it alike:
+                    // every other form, bound and rendering is that mode's.
+                    let (echoed, renderings) = echoed_and_rendered_over(
+                        violations,
+                        input,
+                        schema,
+                        max_positions,
+                        StructureForm::MembersPrinted(printed),
+                        MapForm::Entries,
+                        max_quoted,
+                        max_quoted,
                         SensitiveValues::Redacted,
                         None,
                     );

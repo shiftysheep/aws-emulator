@@ -437,13 +437,16 @@ fn same_producer(
 
 /// A rule's identity for the purpose of comparing two `run` blocks: its source, its name and
 /// the content hash that fixes "the same case criteria and gates"
-/// (`ExperimentRunSummary$ruleContentHash`), beside how many gates it declares.
-fn rule_identity(rule: &ExperimentRule) -> (String, Option<String>, Option<String>, usize) {
+/// (`ExperimentRunSummary$ruleContentHash`).
+///
+/// The hash is the one taken over the rule's OWN content on both sides, because
+/// `ExperimentRule$contentHash` is "ignored on input": a later call repeating the rule verbatim
+/// states the same criteria and gates whether or not it carries a hash for them.
+fn rule_identity(rule: &ExperimentRule) -> (String, Option<String>, String) {
     (
         rule.source.clone(),
         rule.name.clone(),
-        rule.content_hash.clone(),
-        rule.gates.len(),
+        super::rule_content_hash(rule),
     )
 }
 

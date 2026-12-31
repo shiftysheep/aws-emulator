@@ -18,11 +18,20 @@
 //! protocol's own deserializer and `constraints::validate` over the built input),
 //! so this front cannot refuse a different set of requests than the walk behind it
 //! — only state them in the modelled shape.
+//!
+//! The one exception is the rule in [`is_repeated_country`]: the countries a filter
+//! names are a SET, so a country named twice is the country named once and the
+//! request is served with the repeat collapsed rather than refused.
 
 use std::marker::PhantomData;
 
+use aws_smithy_runtime_api::http::Request as RtRequest;
+use aws_smithy_types::body::SdkBody;
+use serde_json::Value;
 use service_common::validation::refusing_violations;
-use smithy_server_runtime::{BoxFuture, ErasedOperation, Operation, Service, Violation};
+use smithy_server_runtime::{
+    BoxFuture, ErasedOperation, Operation, Service, Violation, ViolationKind,
+};
 
 use crate::ops::types::{ValidationException, ValidationExceptionField};
 
@@ -98,12 +107,17 @@ pub fn enumerated_shape(operation: &str, member: &str) -> Option<&'static str> {
 /// The modelled `ValidationException` for the constraints the framework found
 /// `operation`'s request violated.
 ///
-/// Every violation contributes one `FieldList` entry naming the request element
-/// at fault — [`crate::state::field_path`], so a constraint broken by one
-/// element of a list names that element by its position — and stating its own
-/// rule, and the top-level `Message` states them all: a caller fixing its
-/// request needs each element named, and the two members the model marks
-/// `@required` are therefore always populated.
+/// Every violation the refusal REPORTS ([`crate::state::reported_violations`],
+/// which leaves out a rule the service does not evaluate on the value at fault)
+/// contributes one `FieldList` entry naming the request element at fault —
+/// [`crate::state::field_path`], so a constraint broken by one element of a list
+/// names that element by its position — and stating its own rule: that list is
+/// the machine-readable half of the refusal, and a caller fixing its request
+/// needs each rule it broke named.
+///
+/// The top-level `Message` states ONE of them, the rule the refusal is about
+/// ([`crate::state::stated_message`]), so the prose half stays a sentence about a
+/// rule rather than a list of them.
 ///
 /// The enum shape a member targets is keyed by the member's own name
 /// ([`crate::state::member_of_path`]), which is the model's spelling and carries
@@ -121,7 +135,8 @@ pub fn boundary_exception(
     if violations.is_empty() {
         return None;
     }
-    let field_list: Vec<ValidationExceptionField> = violations
+    let reported = crate::state::reported_violations(violations);
+    let field_list: Vec<ValidationExceptionField> = reported
         .iter()
         .map(|violation| ValidationExceptionField {
             name: crate::state::field_path(&violation.path),
@@ -134,13 +149,12 @@ pub fn boundary_exception(
             ),
         })
         .collect();
-    let message = field_list
+    let message = crate::state::stated_message(&reported, |violation| {
+        enumerated_shape(operation, &crate::state::member_of_path(&violation.path))
+    })?;
+    let reason = reported
         .iter()
-        .map(|field| field.message.as_str())
-        .collect::<Vec<_>>()
-        .join("; ");
-    let reason = violations
-        .iter()
+        .copied()
         .map(crate::state::violation_reason)
         .reduce(|held, next| {
             if held == next {
@@ -154,6 +168,68 @@ pub fn boundary_exception(
         reason: reason.to_string(),
         field_list,
     })
+}
+
+/// A `Filter.IncludeCountries` whose entries REPEAT a country: the one violation
+/// class this service does not refuse a request for.
+///
+/// "A list of countries that all results must be in. Countries are represented by
+/// either their alpha-2 or alpha-3 character codes"
+/// (`AutocompleteFilter$IncludeCountries`, and the same member on every other
+/// filter that declares it): the member names the SET of countries a result may be
+/// in, and a country named twice is the country named once. The model's
+/// `@uniqueItems` on `CountryCodeList` cannot state that rule — the two code forms
+/// of one country are two different codes — so this service does not read repeats
+/// as a refusal at all: the filter is the set of countries its entries name, and the
+/// request is served. Every other violation states a value the service cannot act
+/// on.
+fn is_repeated_country(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::UniqueItems)
+        && crate::state::member_of_path(&violation.path)
+            == crate::state::INCLUDE_COUNTRIES_MEMBER
+}
+
+/// `req` with the entries each of `repeats` names collapsed to the first spelling
+/// of each value, or `None` when the body does not carry them — a list bound to the
+/// URI rather than to the body, or a body this front cannot read or replay.
+///
+/// The repeats are collapsed rather than ignored because the walk behind this front
+/// validates the request again against the same schema: the list it is handed has to
+/// be one the model admits, and the set of values it names is what the request asked
+/// for. Order is kept (the first spelling of each value stays where it was), so a
+/// member whose position a response reports is unmoved.
+fn without_repeated_entries(req: &RtRequest, repeats: &[&Violation]) -> Option<RtRequest> {
+    let mut document: Value = serde_json::from_slice(req.body().bytes()?).ok()?;
+    for violation in repeats {
+        // The collector reports the LIST's own path, spelled as the request wrote
+        // its members ([`crate::state::member_of_path`] is this crate's one reading
+        // of a boundary path).
+        let member = crate::state::member_of_path(&violation.path);
+        let mut node = &mut document;
+        for step in member.split('.') {
+            node = node.as_object_mut()?.get_mut(step)?;
+        }
+        let entries = node.as_array_mut()?;
+        let mut kept: Vec<Value> = Vec::with_capacity(entries.len());
+        entries.retain(|entry| {
+            let first = !kept.contains(entry);
+            if first {
+                kept.push(entry.clone());
+            }
+            first
+        });
+    }
+    let body = document.to_string();
+    let mut rebuilt = req.try_clone()?;
+    // The declared length belongs to the body it declares, so a request carrying one
+    // carries the rebuilt body's length.
+    if rebuilt.headers().get("content-length").is_some() {
+        rebuilt
+            .headers_mut()
+            .insert("content-length", body.len().to_string());
+    }
+    *rebuilt.body_mut() = SdkBody::from(body);
+    Some(rebuilt)
 }
 
 /// Serves `O` through the modelled `ValidationException` when the request breaks a
@@ -183,7 +259,40 @@ impl<O: Operation> ErasedOperation for ModelledValidation<O> {
             // behind it. It is empty for a failure that is not a refusal (a body
             // the codec cannot read at all), which that walk answers itself.
             let violations = refusing_violations::<O>(protocol, req);
-            if let Some(exception) = boundary_exception(O::NAME, &violations) {
+            // A repeated entry in a `@uniqueItems` list is not refused
+            // ([`is_repeated_entry`]): the repeats are collapsed and the request is
+            // served. A request that breaks something else is stated below, and the
+            // repeat contributes no clause to that refusal either — unless the body
+            // does not carry the list, in which case the request is stated exactly
+            // as it was before, repeats and all.
+            let (repeats, refusing): (Vec<&Violation>, Vec<&Violation>) =
+                violations.iter().partition(|violation| is_repeated_country(violation));
+            // The repeats are collapsed only for a request that broke NOTHING else:
+            // a list that satisfied every other constraint is within its modelled
+            // `@length`, so the collapse below walks at most that many entries.
+            let collapsed = (!repeats.is_empty() && refusing.is_empty())
+                .then(|| without_repeated_entries(req, &repeats))
+                .flatten();
+            let stated: Vec<Violation> = if repeats.is_empty() || collapsed.is_some() {
+                // No repeat to leave out: the request is stated exactly as the
+                // collector found it, and a collapsed one states nothing at all
+                // because it broke nothing else.
+                violations
+                    .iter()
+                    .filter(|violation| !is_repeated_country(violation))
+                    .cloned()
+                    .collect()
+            } else if refusing.is_empty() {
+                // Repeats this front cannot collapse — a list the body does not
+                // carry — so nothing about the request is served differently and it
+                // is stated as the collector found it, repeats included.
+                violations.clone()
+            } else {
+                // The request broke something this service does refuse it for; the
+                // repeat beside that is not one of the rules, so it states nothing.
+                refusing.into_iter().cloned().collect()
+            };
+            if let Some(exception) = boundary_exception(O::NAME, &stated) {
                 return protocol
                     .serialize_error(
                         &exception,
@@ -200,8 +309,9 @@ impl<O: Operation> ErasedOperation for ModelledValidation<O> {
             // straight back here. The walk reads and validates the body again —
             // the price of answering a refusal in the modelled shape, paid once
             // per request on a body the transport has already bounded.
+            let served = collapsed.as_ref().unwrap_or(req);
             match svc.definition().routing_table().get(O::NAME) {
-                Some(op) => op.run(svc, req, ctx).await,
+                Some(op) => op.run(svc, served, ctx).await,
                 None => svc.definition().routing_error_response(req),
             }
         })

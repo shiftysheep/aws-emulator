@@ -7,14 +7,13 @@
 //! caller sees is unchanged.
 //!
 //! An ARN this Region holds no configuration under names nothing, which is reported
-//! MISSING (`ResourceNotFoundException`) rather than as an invalid request, by quoting
-//! the ARN the request carried and naming no kind
-//! ([`crate::state::resource_arn_not_found_message`]) — the sentence a CONFIGURATION's
-//! own read carries, this one and the sibling INFRASTRUCTURE configuration's alike,
-//! each taking one required `@httpQuery` configuration ARN as its whole subject. A
-//! route that RESOLVES a configuration for something else — its update, its delete, a
-//! tagging write, or a reference another subject holds — reports it as the required
-//! resource it is, naming the kind that ARN identifies
+//! MISSING (`ResourceNotFoundException`) rather than as an invalid request, by QUOTING THE
+//! ARN the request carried and naming no kind
+//! ([`crate::state::resource_arn_not_found_message`]) — the sentence a read whose whole
+//! subject is one configuration's own ARN carries, this one as much as the sibling
+//! INFRASTRUCTURE configuration's read. Every OTHER route that resolves a distribution
+//! configuration — its update, its delete, a tagging write, a reference another subject holds
+//! — reports it as the required resource it is, naming the kind its ARN identifies
 //! ([`crate::state::required_resource_not_found_message`]).
 //!
 //! ## Shape of an operation
@@ -194,14 +193,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetDistributionConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        // A configuration's own read — this one and the sibling
-                        // INFRASTRUCTURE configuration's, each whose whole subject is one
-                        // required configuration ARN — quotes the ARN it was asked for and
-                        // names no kind (`crate::state::resource_arn_not_found_message`).
-                        // The routes that RESOLVE a configuration for something else — its
-                        // update, its delete, a tagging write, a reference another subject
-                        // holds — name the kind instead
-                        // (`required_resource_not_found_message`).
+                        // A distribution configuration this Region holds nothing under is
+                        // reported by quoting the ARN the request carried, as the read whose
+                        // whole subject is that ARN — the sentence the sibling
+                        // INFRASTRUCTURE configuration's own read carries too, while every
+                        // other route that resolves a distribution configuration names the
+                        // kind its ARN identifies
+                        // (`crate::state::resource_arn_not_found_message`).
                         message: Some(crate::state::resource_arn_not_found_message(
                             &input.distribution_configuration_arn,
                         )),

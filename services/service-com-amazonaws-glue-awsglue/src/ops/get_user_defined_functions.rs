@@ -213,15 +213,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         // The scope this listing's continuation tokens are bound to: the set being paged is the
-        // functions of ONE database of ONE catalog, or of every database of it, so a token
-        // minted while listing one resolves against nothing else
-        // ([`crate::state::listing_scope`]).
+        // functions of ONE database of ONE catalog in ONE Region, or of every database of it, so
+        // a token minted while listing one resolves against nothing else
+        // ([`crate::state::listing_scope`]). The REGION is part of that set's identity, as it is
+        // for the database listing that pages the catalog itself (`crate::ops::get_databases`): a
+        // Data Catalog is the Region's own, so the same database name names a different database,
+        // holding different functions, in another Region.
         let scoped_database = input
             .database_name
             .as_deref()
             .map(crate::state::fold_name)
             .unwrap_or_default();
-        let token_scope = crate::state::listing_scope(Self::NAME, &[&catalog_id, &scoped_database]);
+        let token_scope =
+            crate::state::listing_scope(Self::NAME, &[&catalog_id, &region, &scoped_database]);
 
         let store = state.lock();
         // The functions this listing ENUMERATES, as `(database, function)` pairs in the one

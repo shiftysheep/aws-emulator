@@ -315,13 +315,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(message));
         }
 
-        let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
         // The run is recorded under the store's guard, and the guard is released with the
         // block: the script this start then runs is caller-supplied code, and nothing of
         // this store is held while it runs.
         let run_id = {
             let mut store = state.lock();
+            // ONE instant, read WHERE THE STORE IS HELD: the states the clock already owed
+            // this job's runs, the instant this run STARTED and the instant its own `Timeout`
+            // begins to run are all of the same moment. Taking the guard waits for every other
+            // call of this service, so an instant read before the acquisition would date the
+            // run before the store this call wrote it into.
+            let now = ::std::time::SystemTime::now();
             // A job definition exists only in the Region it was created in, so a request to
             // another Region's endpoint names no job this endpoint can run. AWS words this
             // refusal after the metadata the start could not read, not after the name.

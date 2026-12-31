@@ -20,6 +20,13 @@
 //! The wire harness here (`Emulator`, `Reply`, `string_member`, the ARN helpers) is
 //! `pub(crate)` so the sibling suite `response_messages` drives the SAME path instead
 //! of cloning a second harness.
+//!
+//! Two rules about what a page and an output source report are covered here too: a
+//! `nextToken` that satisfies the modelled `NextToken` constraints is OPAQUE
+//! continuation state — the scan resumes at the first key at or after it, whoever
+//! minted it — and an output source that says nothing about `applyNormalization` is
+//! stored with the service's own default for the flag, so both the create and the
+//! reader report it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -1348,29 +1355,46 @@ async fn both_lists_page_at_max_results_and_resume_exactly_where_the_token_point
 }
 
 #[tokio::test]
-async fn a_next_token_this_service_never_issued_is_refused() {
+async fn a_next_token_this_service_never_issued_resumes_the_scan_rather_than_being_refused() {
     let emulator = Emulator::new();
 
     // The modelled `NextToken` (`^[a-zA-Z_0-9-=+/]*$`) is WIDER than the resource
     // names this service issues as tokens (`^[a-zA-Z_0-9-]*$`), so these satisfy the
-    // member's own constraints and still cannot be a token this service minted.
-    for token in ["abc=", "+", "a/b", "ZGVmZ2g=", "x".repeat(256).as_str()] {
+    // member's own constraints and still cannot be a token this service minted. Such a
+    // token is OPAQUE continuation state: the scan resumes at the first key at or after
+    // it, whoever minted it, rather than being refused for its provenance.
+    //
+    // `+` is sent percent-encoded, because a query string reads a literal `+` as a
+    // space — which the member's own pattern does NOT admit, and the boundary validator
+    // refuses before any of this.
+    for (token, sent) in [
+        ("abc=".to_string(), "abc=".to_string()),
+        ("+".to_string(), "%2B".to_string()),
+        ("a/b".to_string(), "a/b".to_string()),
+        ("ZGVmZ2g=".to_string(), "ZGVmZ2g=".to_string()),
+        ("x".repeat(256), "x".repeat(256)),
+    ] {
         for collection in ["schemas", "workflows"] {
-            let query = format!("?nextToken={token}");
+            let query = format!("?nextToken={sent}");
             let reply = if collection == "schemas" {
                 emulator.list_schema_mappings(&query).await
             } else {
                 emulator.list_matching_workflows(&query).await
             };
             assert_eq!(
-                reply.status, 400,
-                "case {collection}/{token:?}: an unissued nextToken must be refused, got {reply:?}"
+                reply.status, 200,
+                "case {collection}/{token:?}: a constraint-satisfying nextToken must be \
+                 served, got {reply:?}"
             );
-            assert_eq!(
-                reply.error_code.as_deref(),
-                Some("ValidationException"),
-                "case {collection}/{token:?}: expected ValidationException, got {:?}",
-                reply.error_code
+            let items = if collection == "schemas" {
+                "schemaList"
+            } else {
+                "workflowSummaries"
+            };
+            assert!(
+                reply.error_code.is_none()
+                    && reply.body.get(items).and_then(Value::as_array).is_some(),
+                "case {collection}/{token:?}: expected a page of {items}, got {reply:?}"
             );
         }
     }
@@ -1539,5 +1563,128 @@ async fn an_unknown_name_answers_resource_not_found_on_every_reader_and_delete()
                 reply.error_code
             );
         }
+    }
+}
+
+/// One matching workflow's single output source, named by what it says about
+/// normalization: `OutputSource$applyNormalization` is an optional `Boolean`
+/// (`smithy_query(query="shape",shape="OutputSource")`) with no modelled default.
+struct NormalizationCase {
+    case: &'static str,
+    workflow_name: &'static str,
+    /// What the request sends for `applyNormalization`, and `None` for a request that
+    /// omits the member.
+    apply_normalization: Option<bool>,
+    /// Whether the output source also carries the other optional members, so the one
+    /// under test is not the only thing the entry holds.
+    with_siblings: bool,
+}
+
+fn normalization_cases() -> Vec<NormalizationCase> {
+    vec![
+        NormalizationCase {
+            case: "normalization asked for, on an output source that carries nothing else",
+            workflow_name: "wf-normalize-on",
+            apply_normalization: Some(true),
+            with_siblings: false,
+        },
+        NormalizationCase {
+            case: "normalization asked for, beside every other optional member",
+            workflow_name: "wf_normalize_both",
+            apply_normalization: Some(true),
+            with_siblings: true,
+        },
+        NormalizationCase {
+            case: "normalization explicitly turned off",
+            workflow_name: "WFNORMALIZEOFF",
+            apply_normalization: Some(false),
+            with_siblings: true,
+        },
+        NormalizationCase {
+            case: "the member omitted altogether",
+            workflow_name: "wf-normalize-absent",
+            apply_normalization: None,
+            with_siblings: false,
+        },
+    ]
+}
+
+/// The `CreateMatchingWorkflow` body for one normalization row.
+fn normalization_request(case: &NormalizationCase, schema: &str) -> Value {
+    let mut source = json!({
+        "outputS3Path": "s3://er-output/normalize",
+        "output": [{ "name": "id" }, { "name": "email", "hashed": true }],
+    });
+    if let Some(flag) = case.apply_normalization {
+        source["applyNormalization"] = json!(flag);
+    }
+    if case.with_siblings {
+        source["KMSArn"] = json!(format!(
+            "arn:aws:kms:{REGION}:{ACCOUNT_ID}:key/11111111-2222-3333-4444-555555555555"
+        ));
+        source["customerProfilesIntegrationConfig"] = json!({
+            "domainArn": format!("arn:aws:profile:{REGION}:{ACCOUNT_ID}:domains/crm"),
+            "objectTypeArn": format!(
+                "arn:aws:profile:{REGION}:{ACCOUNT_ID}:domains/crm/object-types/people"
+            ),
+        });
+    }
+    json!({
+        "workflowName": case.workflow_name,
+        "inputSourceConfig": [
+            { "inputSourceARN": glue_table_arn("customers"), "schemaName": schema },
+        ],
+        "outputSourceConfig": [source],
+        "resolutionTechniques": { "resolutionType": "ML_MATCHING" },
+        "roleArn": role_arn(),
+    })
+}
+
+#[tokio::test]
+async fn an_output_sources_apply_normalization_is_persisted_and_served_by_both_readers() {
+    let emulator = Emulator::new();
+    let schema = "normalized";
+    emulator.seed_schema_mapping(schema).await;
+
+    for case in normalization_cases() {
+        let label = case.case;
+        let request = normalization_request(&case, schema);
+        let created = emulator.create_matching_workflow(&request).await;
+        assert_eq!(
+            created.status, 200,
+            "case {label:?}: expected HTTP 200 from CreateMatchingWorkflow, got {created:?}"
+        );
+
+        // The configuration flag the request set is a member of the output source, so
+        // the create answers it and the reader answers the same stored entry; an output
+        // source that says nothing about it is stored with the service's own default for
+        // the flag, so the member is reported rather than absent.
+        let mut expected = request
+            .get("outputSourceConfig")
+            .expect("the request carries an outputSourceConfig")
+            .clone();
+        for source in expected.as_array_mut().into_iter().flatten() {
+            if source.get("applyNormalization").is_none() {
+                source["applyNormalization"] = json!(true);
+            }
+        }
+        assert_eq!(
+            created.body.get("outputSourceConfig"),
+            Some(&expected),
+            "case {label:?}: the create must answer the output source it was given, got {:?}",
+            created.body
+        );
+
+        let read = emulator.get_matching_workflow(case.workflow_name).await;
+        assert_eq!(
+            read.status, 200,
+            "case {label:?}: expected HTTP 200 from GetMatchingWorkflow, got {read:?}"
+        );
+        assert_eq!(
+            read.body.get("outputSourceConfig"),
+            Some(&expected),
+            "case {label:?}: the reader must serve the stored output source, got {:?}",
+            read.body
+        );
     }
 }

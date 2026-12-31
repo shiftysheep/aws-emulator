@@ -153,20 +153,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `IdempotencyToken` is `@idempotencyToken`: "If multiple requests differ only
         // by the idempotency token, the same response is returned for each repeated
-        // request" — so a token already seen REPLAYS the portfolio it created rather
-        // than minting a second one. A token whose portfolio has since been deleted is
-        // no longer a replay, and falls through to a fresh create below.
-        //
-        // The replay keys on the TOKEN ALONE, deliberately: this operation's model
-        // declares no mismatch error (its errors are InvalidParameters, LimitExceeded
-        // and TagOptionNotMigrated), so there is no faithful way to refuse a token
-        // reused with different members, and inventing one would answer a code AWS
-        // never sends here.
-        if let Some(portfolio) = state.replayed_portfolio(&input.idempotency_token) {
-            return Ok(CreatePortfolioOutput {
-                portfolio_detail: Some(portfolio.detail()),
-                tags: Some(portfolio.tag_list()),
-            });
+        // request" — so a token already spent on THIS request replays the portfolio it
+        // created rather than minting a second one, while the same token spent on other
+        // parameters asks for a different portfolio and is refused as a bad parameter
+        // (`crate::state::TOKEN_PARAMETER_MISMATCH`). A token whose portfolio has since
+        // been deleted is no longer a replay, and falls through to a fresh create below.
+        let fingerprint = crate::state::request_fingerprint(&[
+            ("DisplayName", &input.display_name),
+            ("Description", input.description.as_deref().unwrap_or_default()),
+            ("ProviderName", &input.provider_name),
+            (
+                "Tags",
+                &crate::state::rendered_pairs(
+                    input
+                        .tags
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|tag| (tag.key.as_str(), tag.value.as_str())),
+                ),
+            ),
+            (
+                "AcceptLanguage",
+                input.accept_language.as_deref().unwrap_or_default(),
+            ),
+        ]);
+        match state.replayed_portfolio(&input.idempotency_token, &fingerprint) {
+            crate::state::TokenedCreate::Replayed(portfolio) => {
+                return Ok(CreatePortfolioOutput {
+                    portfolio_detail: Some(portfolio.detail()),
+                    tags: Some(portfolio.tag_list()),
+                })
+            }
+            crate::state::TokenedCreate::Mismatched => {
+                return Err(CreatePortfolioErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
+                    },
+                )
+                .into())
+            }
+            crate::state::TokenedCreate::Fresh => {}
         }
 
         // The account's portfolio quota. Refused before anything is stored, so a
@@ -225,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let detail = portfolio.detail();
         let tag_list = portfolio.tag_list();
         state.portfolios.insert(id.clone(), portfolio);
-        state.remember_portfolio_token(input.idempotency_token, id);
+        state.remember_portfolio_token(input.idempotency_token, id, fingerprint);
 
         Ok(CreatePortfolioOutput {
             portfolio_detail: Some(detail),

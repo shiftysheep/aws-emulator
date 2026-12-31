@@ -33,6 +33,10 @@ hex = { workspace = true }
 # The ZIP archive `GetCodeBindingSource` answers with: a code binding's source is a
 # package of files, which is one archive.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# `restated_refusal`: the tree's one plumbing for answering a refusal the FRAMEWORK
+# rendered as the service's own modelled error shape, which `Service::override_refusal`
+# (a code and a sentence) cannot carry.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -84,7 +84,7 @@ pub use tagging_arn::{
     owned_resource_kinds, persisted_tag_pairs, publish_created_resource,
     publish_owned_resource_kinds, tagged_request_fingerprint, tagging_arn_refusal,
     too_many_tags_message, withdrawal_for, write_tags, TaggingArnRefusal, TooManyTagsRefusal,
-    RESOURCE_LIMIT_EXCEEDED_CODE,
+    BAD_REQUEST_CODE,
 };
 
 pub use endpoint_id::{unheld_endpoint_refusal, UnheldEndpointRefusal};
@@ -95,8 +95,9 @@ pub use page_token::{
 };
 
 pub use unresolved_arn::{
-    unresolved_arn_refusal, unresolved_bot_decision, unresolved_refusal, AddressedResource,
-    UnresolvedClass, UnresolvedDecision, UnresolvedRefusal, FORBIDDEN_CODE, NOT_FOUND_CODE,
+    unresolved_arn_refusal, unresolved_bot_decision, unresolved_refusal,
+    unresolved_user_arn_refusal, unresolved_user_refusal, AddressedResource, UnresolvedClass,
+    UnresolvedDecision, UnresolvedRefusal, FORBIDDEN_CODE, NOT_FOUND_CODE,
 };
 
 pub use user_expiration::{
@@ -228,6 +229,35 @@ pub struct AppInstanceUserRecord {
     pub endpoints: BTreeMap<String, AppInstanceUserEndpointRecord>,
 }
 
+impl AppInstanceUserRecord {
+    /// Whether this STORED user is the very user a create carrying `created` would mint:
+    /// every member such a create persists on the record already carries the value that
+    /// request carries.
+    ///
+    /// The members a create states are the parent, the id (which together spell the ARN),
+    /// the name, the metadata and the expiration settings. The timestamps, the endpoints
+    /// registered under the user and the token that minted it are deliberately left out:
+    /// none of them is a member of the request, so what the request asks for is the same
+    /// user however long ago the first create was served and whatever has happened under it
+    /// since.
+    pub fn holds_the_members_of(&self, created: &Self) -> bool {
+        // `ExpirationSettings` is a modelled structure, so the two members it carries are
+        // compared one by one rather than the structure as a whole.
+        let settings = |record: &Self| {
+            record
+                .expiration_settings
+                .as_ref()
+                .map(|settings| (settings.expiration_days, settings.expiration_criterion.clone()))
+        };
+        self.arn == created.arn
+            && self.app_instance_arn == created.app_instance_arn
+            && self.user_id == created.user_id
+            && self.name == created.name
+            && self.metadata == created.metadata
+            && settings(self) == settings(created)
+    }
+}
+
 /// A persisted `AppInstanceUserEndpoint`: a device registered under an
 /// `AppInstanceUser` that receives that user's messages.
 #[derive(Debug, Clone)]
@@ -327,9 +357,13 @@ pub enum InsertUser {
     Stored,
     /// The named `AppInstanceArn` does not exist; nothing was written.
     NoSuchAppInstance,
-    /// A user with this ARN already exists; nothing was written. A stored user is
-    /// never overwritten, so one live resource can never collect a second record — nor
-    /// a second idempotency entry.
+    /// A user with this ARN already exists and carries exactly the members this record
+    /// carries ([`AppInstanceUserRecord::holds_the_members_of`]), so the create names a
+    /// resource that is already there AS ASKED FOR; nothing was written.
+    MatchesStoredUser,
+    /// A user with this ARN already exists carrying DIFFERENT members; nothing was
+    /// written. A stored user is never overwritten, so one live resource can never collect
+    /// a second record — nor a second idempotency entry.
     AlreadyExists,
     /// The parent already holds [`MAX_APP_INSTANCE_USERS`] users; nothing was written.
     AtCapacity,
@@ -603,8 +637,12 @@ impl ComAmazonawsChimesdkidentityChimeidentityserviceState {
         let Some(instance) = self.app_instances.get_mut(&record.app_instance_arn) else {
             return InsertUser::NoSuchAppInstance;
         };
-        if instance.users.contains_key(&record.arn) {
-            return InsertUser::AlreadyExists;
+        if let Some(stored) = instance.users.get(&record.arn) {
+            return if stored.holds_the_members_of(&record) {
+                InsertUser::MatchesStoredUser
+            } else {
+                InsertUser::AlreadyExists
+            };
         }
         if instance.users.len() >= MAX_APP_INSTANCE_USERS {
             return InsertUser::AtCapacity;
@@ -1024,6 +1062,15 @@ impl IdentityKind {
             Self::AppInstanceBot => "AppInstanceBot",
         }
     }
+
+    /// The SEGMENT this kind hangs off its app instance under, which is what says an ARN is
+    /// spelled in this kind's space ([`addresses_identity_space`]).
+    pub fn arn_segment(self) -> &'static str {
+        match self {
+            Self::AppInstanceUser => USER_SEGMENT,
+            Self::AppInstanceBot => BOT_SEGMENT,
+        }
+    }
 }
 
 /// Which identity kind `arn` names, or `None` when it names no identity of an app
@@ -1053,26 +1100,39 @@ pub fn identity_kind(arn: &str) -> Option<IdentityKind> {
     }
 }
 
-/// Whether `arn` addresses the `AppInstanceBot` SPACE of an app instance — the path an
-/// `AppInstanceBot` is spelled at, `app-instance/<id>/bot/…`, whatever the `bot` segment
-/// carries below it.
+/// Whether `arn` addresses the SPACE one identity kind occupies under an app instance — the
+/// path that kind is spelled at, `app-instance/<id>/<segment>/…`, whatever the kind's
+/// segment carries below it.
 ///
 /// Between the two questions either side of it. [`identity_kind`] answers which identity an
-/// ARN NAMES, so it holds only for a bot path carrying exactly one id; this one holds for
-/// every path spelled in that bot's space, an id-less `…/bot`, a path running deeper than a
-/// bot and an id of any shape alike, because a caller addressing any of them is addressing
-/// a bot of that app instance and this service mints no other resource there.
-/// [`names_identity_resource`] is wider still: it holds for the app instance itself and for
-/// its USER space too, which name no bot at all.
-pub fn addresses_app_instance_bot(arn: &str) -> bool {
+/// ARN NAMES, so it holds only for a path carrying exactly one id; this one holds for
+/// every path spelled in that kind's space, an id-less `…/user`, a path running deeper than
+/// an identity and an id of any shape alike, because a caller addressing any of them is
+/// addressing an identity of that kind under that app instance and this service mints no
+/// other resource there. [`names_identity_resource`] is wider still: it holds for the app
+/// instance itself and for the space of the OTHER kind too.
+pub fn addresses_identity_space(kind: IdentityKind, arn: &str) -> bool {
     let Some(resource) = arn.splitn(6, ':').nth(5) else {
         return false;
     };
+    let segment = kind.arn_segment();
     let tokens: Vec<&str> = resource.split('/').collect();
     matches!(
         tokens.as_slice(),
-        [APP_INSTANCE_RESOURCE_TYPE, id, BOT_SEGMENT, ..] if !id.is_empty()
+        [APP_INSTANCE_RESOURCE_TYPE, id, child, ..] if !id.is_empty() && *child == segment
     )
+}
+
+/// Whether `arn` addresses the `AppInstanceBot` SPACE of an app instance
+/// ([`addresses_identity_space`] for that kind).
+pub fn addresses_app_instance_bot(arn: &str) -> bool {
+    addresses_identity_space(IdentityKind::AppInstanceBot, arn)
+}
+
+/// Whether `arn` addresses the `AppInstanceUser` SPACE of an app instance
+/// ([`addresses_identity_space`] for that kind).
+pub fn addresses_app_instance_user(arn: &str) -> bool {
+    addresses_identity_space(IdentityKind::AppInstanceUser, arn)
 }
 
 /// Whether `arn` names an IDENTITY of the `AppInstance` `app_instance_arn` names — an
@@ -1150,29 +1210,13 @@ pub fn new_app_instance_arn(region: &str) -> String {
 
 /// A fresh version-4 UUID in the lowercase hyphenated form an AWS ARN carries.
 ///
-/// The 16 bytes are random: `sha2` over the std hasher's per-instance random keys
-/// (`RandomState` is seeded from the OS) plus the monotonic clock, with the version
-/// and variant nibbles then set as RFC 4122 section 4.4 specifies. Nothing here is
-/// derived from the request, so two creates never collide and a minted id is not
-/// guessable from one a caller has seen. Only the two nibbles and the hyphenation are
-/// written by hand; the randomness and the hex-coding come from maintained crates this
-/// workspace already carries.
+/// The 16 bytes are the first half of this service's one randomness source
+/// ([`fresh_entropy`]), with the version and variant nibbles then set as RFC 4122
+/// section 4.4 specifies. Only the two nibbles and the hyphenation are written by hand;
+/// the randomness and the hex-coding come from maintained crates this workspace already
+/// carries.
 fn new_uuid_v4() -> String {
-    use sha2::Digest as _;
-
-    let entropy = ::std::collections::hash_map::RandomState::new();
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(entropy.hash_one(0u64).to_be_bytes());
-    hasher.update(entropy.hash_one(u64::MAX).to_be_bytes());
-    hasher.update(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|since| since.as_nanos())
-            .unwrap_or_default()
-            .to_be_bytes(),
-    );
-
-    let digest = hasher.finalize();
+    let digest = fresh_entropy();
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     // Version 4 in the high nibble of octet 6, variant 0b10 in the two high bits of
@@ -1191,6 +1235,30 @@ fn new_uuid_v4() -> String {
     )
 }
 
+/// 32 fresh random bytes, the source every id this service mints is drawn from.
+///
+/// `sha2` over the std hasher's per-instance random keys (`RandomState` is seeded from the
+/// OS) plus the monotonic clock. Nothing here is derived from the request, so two creates
+/// never collide and a minted id is not guessable from one a caller has seen; the randomness
+/// and the hex-coding its callers apply come from maintained crates this workspace already
+/// carries.
+fn fresh_entropy() -> [u8; 32] {
+    use sha2::Digest as _;
+
+    let entropy = ::std::collections::hash_map::RandomState::new();
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(entropy.hash_one(0u64).to_be_bytes());
+    hasher.update(entropy.hash_one(u64::MAX).to_be_bytes());
+    hasher.update(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or_default()
+            .to_be_bytes(),
+    );
+    hasher.finalize().into()
+}
+
 /// An `AppInstanceUserArn` is its instance's ARN with `/user/<AppInstanceUserId>`
 /// appended, so a user ARN carries its parent and the id the caller chose.
 pub fn app_instance_user_arn(app_instance_arn: &str, app_instance_user_id: &str) -> String {
@@ -1206,13 +1274,25 @@ pub fn new_app_instance_bot_arn(app_instance_arn: &str) -> String {
     format!("{app_instance_arn}/bot/{}", new_uuid_v4())
 }
 
-/// A fresh `EndpointId` for an `AppInstanceUserEndpoint`.
+/// The number of lowercase hexadecimal characters an `EndpointId` carries.
 ///
-/// An endpoint carries no ARN and no caller-chosen id, so its id is a freshly minted
-/// uuid — the same source as an `AppInstanceArn`'s — which fits the modelled
-/// `String64`.
+/// The modelled `EndpointId` is only a `String64` (len 0..64, pattern `.*`), so the FORM is
+/// recorded behaviour: every id the service mints is 64 lowercase hexadecimal characters
+/// with no separator — the full width the model admits — and that is the id every later call
+/// on the endpoint echoes.
+const ENDPOINT_ID_HEX_LENGTH: usize = 64;
+
+/// A fresh `EndpointId` for an `AppInstanceUserEndpoint`: 64 lowercase hexadecimal
+/// characters ([`ENDPOINT_ID_HEX_LENGTH`]).
+///
+/// An endpoint carries no ARN and no caller-chosen id, so its id is minted here, from the
+/// same randomness every id of this service is drawn from ([`fresh_entropy`]) — hex-coded in
+/// full rather than cut down to the 16 bytes a uuid carries and hyphenated, because an
+/// `EndpointId` is not spelled as a uuid.
 pub fn new_endpoint_id() -> String {
-    new_uuid_v4()
+    let id = ::hex::encode(fresh_entropy());
+    debug_assert_eq!(id.len(), ENDPOINT_ID_HEX_LENGTH);
+    id
 }
 
 /// What the `ResourceArn` of an `AppInstanceUserEndpoint` has to name: an Amazon

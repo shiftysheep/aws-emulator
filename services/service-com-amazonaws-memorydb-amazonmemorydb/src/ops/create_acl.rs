@@ -182,6 +182,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // And the COUNT the request would leave on the ACL: the per-resource tag quota is
+        // this service's rather than the model's, so it is enforced here, before anything
+        // is created.
+        if let Some(message) = crate::state::created_tags_quota_rejection(input.tags.as_ref()) {
+            return Err(CreateACLErrorModeled::TagQuotaPerResourceExceeded(
+                TagQuotaPerResourceExceeded {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         let acl_name = crate::state::fold_name(&input.acl_name);
         // `UserNames` is `len 1..` — a minimum with no maximum — and it SIZES the stored
         // membership, so the list is bounded before a single name is folded, exactly as
@@ -303,7 +314,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ACL$MinimumEngineVersion` is derived from the members, through the one rule
         // `DescribeACLs` reads it with.
         let minimum_engine_version = state.acl_minimum_engine_version(&acl.user_names);
-        let response = acl.to_api(clusters, minimum_engine_version);
+        let response = acl.to_api(clusters, &minimum_engine_version);
         state.acls.insert(acl_name.clone(), acl);
         // The change this call made, recorded against the resource it made it to: the
         // membership the ACL starts with is part of the ACL's own stored state

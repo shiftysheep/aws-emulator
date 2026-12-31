@@ -135,25 +135,19 @@ fn encode_page_token(sink_id: &str, link_id: &str) -> String {
     hex::encode(format!("{sink_id}:{link_id}"))
 }
 
-/// The link id a page token names, or the modelled 400 refusal when the token is
-/// not one this operation issued for `sink_id`.
+/// The link id a page token names, or the 400 refusal when the token is not one this
+/// operation issued for `sink_id`.
 ///
 /// The token is a position to resume THIS sink's sorted enumeration at, not a handle
 /// on a live record: a token whose link has since been deleted still resumes
 /// correctly (the enumeration continues from where that id sat). What it may not do
 /// is resume a different sink's enumeration, so the sink the token was issued for
-/// must be the sink being enumerated now.
+/// must be the sink being enumerated now. Every reject path answers the one refusal
+/// this service gives an unusable pagination token
+/// ([`crate::state::invalid_pagination_token`]): HTTP 400 `ValidationException` with a
+/// FIXED, request-independent message, so nothing of the token leaks back out.
 fn decode_page_token(token: &str, sink_id: &str) -> Result<String, ListAttachedLinksError> {
-    let refused = || {
-        ListAttachedLinksErrorModeled::InvalidParameterException(InvalidParameterException {
-            message: Some(
-                "NextToken is not a pagination token this ListAttachedLinks call can resume"
-                    .to_string(),
-            ),
-            ..Default::default()
-        })
-        .into()
-    };
+    let refused = crate::state::invalid_pagination_token::<ListAttachedLinksErrorModeled>;
     // `NextToken` carries no modelled length, so the token is bounded HERE, before
     // anything is decoded from it: the tokens this operation issues are two UUIDs and
     // a separator, so this bound is far above any real one.
@@ -219,38 +213,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // THE AUTHORIZATION DECISION COMES FIRST, before the identifier the request
         // carries is judged at all: the permission to read a sink's links is granted on
-        // the SINK resource, so the decision is taken on the resource the request names
-        // and nothing else about the request takes part (see
-        // `super::types::ListAttachedLinksRequest`). An identifier that cannot name a
-        // sink of this account and Region therefore earns that decision and not a
-        // complaint about its shape:
+        // the SINK resource, so the decision is taken on the resource the value NAMES,
+        // and that is what decides the answer — an ARN of the other kind is refused and
+        // reported, an ARN of this one is admitted (leaving its syntax to the body
+        // validator), and a value naming no resource at all is refused on the sink kind
+        // of this Region, the scope the decision was then taken in
+        // (`crate::state::require_named_resource`). Nothing else about the request takes
+        // part (see `super::types::ListAttachedLinksRequest`).
         //
-        // * an ARN of the OTHER resource kind names a resource this action never
-        //   applies to, and the refusal reports that ARN — the resource the decision
-        //   was taken on;
-        // * a value the modelled `ResourceIdentifier` does not admit names no resource
-        //   at all, so there is no ARN to report and the decision is reported on the
-        //   sink kind of this Region, the scope it was taken in.
-        //
-        // Neither says anything about what is stored: both are answered before the sink
-        // table is consulted.
+        // None of it says anything about what is stored: every answer above is reached
+        // before the sink table is consulted.
         let region = crate::state::request_region(ctx.parts());
-        crate::state::require_resource_kind(
+        crate::state::require_named_resource(
             Self::NAME,
-            &input.sink_identifier,
-            crate::state::ResourceKind::Sink,
-        )?;
-        if !crate::state::member_admits(
             Self::INPUT_SCHEMA,
             "SinkIdentifier",
             &input.sink_identifier,
-        ) {
-            return Err(crate::state::explicit_deny(
-                Self::NAME,
-                &crate::state::resource_kind_wildcard(&region, crate::state::ResourceKind::Sink),
-            )
-            .into());
-        }
+            crate::state::ResourceKind::Sink,
+            &region,
+        )?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListAttachedLinksErrorModeled::InternalServiceFault(InternalServiceFault {

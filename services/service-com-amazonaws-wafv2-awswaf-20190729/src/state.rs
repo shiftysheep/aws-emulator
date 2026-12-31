@@ -58,7 +58,7 @@ mod constraint_clauses;
 /// value its clauses quote.
 mod constraint_envelopes;
 /// Which request components a saved `DataProtectionConfig` may protect, and the refusal a
-/// protection naming no component to protect earns.
+/// protection whose keys are not the ones its own field type takes earns.
 mod data_protection;
 /// The `Description` an entity carries, and the form it has to take.
 mod description;
@@ -93,6 +93,9 @@ mod redacted_fields;
 mod references;
 /// How the refusal of a service WAF called on the caller's behalf reaches the caller.
 mod relayed_refusals;
+/// What the CONFIGURATION a managed-rule-group statement carries has to satisfy, and
+/// which groups cannot be run without one.
+mod managed_rule_group_configs;
 /// What a saved rule list has to satisfy across the whole list.
 mod rule_set;
 /// The `Scope` every resource is namespaced by.
@@ -119,6 +122,7 @@ pub use guardrails_roles::*;
 pub use identifier_refusals::*;
 pub use ip_set_addresses::*;
 pub use managed_products::*;
+pub use managed_rule_group_configs::*;
 pub use monetization::*;
 pub use patterns::*;
 pub use protected_resource_lifecycle::*;
@@ -1735,6 +1739,16 @@ impl ComAmazonawsWafv2Awswaf20190729State {
     /// behind would be one a listing of the scope could not report (it resolves the
     /// ARN to a web ACL) while a read of the dead ARN still answered it, and it would
     /// attach itself to the next web ACL minted under the same ARN.
+    ///
+    /// The same holds for every other record this store keeps ABOUT one web ACL and
+    /// nothing else — the bindings it is in front of, the requests it decided, the
+    /// rate-based counts and checks of its own rules, and what its API security
+    /// analysis made of its traffic. None of them is addressable once the web ACL is
+    /// gone, and each is keyed by the `(Scope, Id)` or the ARN of a web ACL whose id
+    /// is minted unique, so a record left behind is one nothing can read and nothing
+    /// can reclaim: the per-web-ACL bounds those maps carry are reset along with the
+    /// web ACL, so only reaping them here keeps the store from growing over repeated
+    /// create-and-delete.
     pub fn remove_web_acl(
         &mut self,
         scope: &str,
@@ -1752,6 +1766,23 @@ impl ComAmazonawsWafv2Awswaf20190729State {
         self.arn_index.remove(&entry.web_acl.arn);
         self.logging_configurations
             .retain(|(resource_arn, _), _| resource_arn != &entry.web_acl.arn);
+        // What was in front of the resources it protected, by the web ACL's ARN.
+        self.web_acl_associations
+            .retain(|_, association| association.web_acl_arn != entry.web_acl.arn);
+        // What its data plane recorded, by the `(Scope, Id)` the web ACL was held
+        // under.
+        let key = (entry.scope.clone(), entry.web_acl.id.clone());
+        self.bot_requests.remove(&key);
+        self.sampled_requests.remove(&key);
+        let (scope_of, id_of) = (&key.0, &key.1);
+        self.rate_based_counts
+            .retain(|instance, _| &instance.scope != scope_of || &instance.web_acl_id != id_of);
+        self.rate_based_evaluations
+            .retain(|instance, _| &instance.scope != scope_of || &instance.web_acl_id != id_of);
+        self.api_security_events
+            .retain(|(event_scope, web_acl_id, _), _| {
+                event_scope != scope_of || web_acl_id != id_of
+            });
         Some(entry)
     }
 
@@ -3341,14 +3372,17 @@ pub enum FormSegment {
 /// `ResourceType` value that form names and the `Scope` of the web ACL it takes.
 ///
 /// WHICH of the two refusal classes `AssociateWebACL` models for a resource it cannot
-/// act on a given failure gets follows the SIDE of the association that failed rather
-/// than the kind of resource: an association TARGET this service could not retrieve
-/// from the service that owns it is the propagation-aware
+/// act on a given failure gets follows what is KNOWN about that resource: an
+/// association TARGET this service could not retrieve from the service that owns it is
+/// the propagation-aware
 /// `WAFUnavailableEntityException` ("WAF couldn’t retrieve a resource that you
 /// specified for this operation … you might just need to wait a few minutes … for
-/// changes to propagate"), while a `WebACLArn` naming no web ACL is this service's own
-/// resource and is the terminal `WAFNonexistentItemException` ("WAF couldn’t perform
-/// the operation because your resource doesn't exist") —
+/// changes to propagate"), while an absence that was STATED is the terminal
+/// `WAFNonexistentItemException` ("WAF couldn’t perform the operation because your
+/// resource doesn't exist") — a `WebACLArn` naming no web ACL, which is this service's
+/// own resource, and a target whose owner holds the resource the ARN addresses it
+/// INSIDE and no such member of it
+/// ([`crate::service::protected_resources::Retrieved::AbsentFromItsParent`]) —
 /// `smithy_query(query="shape",shape="WAFNonexistentItemException,WAFUnavailableEntityException")`,
 /// answered in [`crate::ops::associate_web_acl`].
 #[derive(Debug)]

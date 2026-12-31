@@ -21,10 +21,15 @@
 //! boots, through the harness the lifecycle suite already defines.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Map, Value};
 
-use crate::canary_lifecycle::{Answer, Synthetics};
+use crate::canary_lifecycle::{
+    assert_millisecond_resolution, create_body, fractional_digits, Answer, Synthetics,
+    MAX_FRACTIONAL_DIGITS,
+};
+use crate::group_membership::{associate, canary_arn};
 
 /// `CreateGroup`: "You can have as many as 20 groups in your account."
 /// (`smithy_query(query="doc",shape="CreateGroup")`).
@@ -832,5 +837,143 @@ async fn list_groups_pages_every_group_the_account_holds() {
             "case forged-{forged}: expected the modelled ValidationException, got {:?}",
             answer.error_code
         );
+    }
+}
+
+/// RULE: every instant this service reports in a modelled `Timestamp` member is written as
+/// epoch seconds of at most millisecond resolution, whatever the resolution of the clock
+/// the instant was read from — on the response that mints the record, on every later read
+/// of it, and after a call that restamps it.
+///
+/// The group side of that rule: `CreateGroup` and `GetGroup` report `CreatedTime` and
+/// `LastModifiedTime` at that resolution, the read-back reports the very value the create
+/// did, and an association — which restamps `LastModifiedTime` — stamps it the same way.
+/// The canary side is asserted in `tests/all/canary_lifecycle.rs`.
+#[tokio::test]
+async fn reported_group_instants_carry_at_most_millisecond_resolution() {
+    let region = "eu-west-2";
+    let aws = Synthetics::new(region);
+
+    // One group per input class the create path has. Each create is a separate reading of
+    // the clock, so the rows span the sub-millisecond remainders a clock produces rather
+    // than asserting the rule at one instant.
+    for row in rows() {
+        let case = row.case;
+        let created = aws.call("POST", "/group", Some(create_group_body(&row))).await;
+        expect_ok(case, &created);
+        for member in ["CreatedTime", "LastModifiedTime"] {
+            let path = format!("Group.{member}");
+            assert_millisecond_resolution(
+                &format!("{case}/create-group"),
+                &path,
+                created.at(&path),
+            );
+        }
+
+        let id = created.string_at("Group.Id");
+        let read = aws.call("GET", &format!("/group/{id}"), None).await;
+        expect_ok(&format!("{case}/get-group"), &read);
+        for member in ["CreatedTime", "LastModifiedTime"] {
+            let path = format!("Group.{member}");
+            assert_millisecond_resolution(&format!("{case}/get-group"), &path, read.at(&path));
+            assert_eq!(
+                read.at(&path),
+                created.at(&path),
+                "case {case}/get-group: expected {path} to read back exactly as the create \
+                 reported it, got {:?}",
+                read.at(&path)
+            );
+        }
+    }
+
+    // The update path: associating a canary restamps the group's `LastModifiedTime`, and
+    // that later instant is reported at the same resolution as the create's.
+    let group = "associated-group";
+    let seeded = aws
+        .call("POST", "/group", Some(json!({ "Name": group })))
+        .await;
+    expect_ok("associated/seed-group", &seeded);
+    let canary = "associated-canary";
+    expect_ok("associated/seed-canary", &aws.create(create_body(canary)).await);
+    expect_ok(
+        "associated/associate",
+        &associate(&aws, group, &canary_arn(region, canary)).await,
+    );
+    let after = aws.call("GET", &format!("/group/{group}"), None).await;
+    expect_ok("associated/get-group", &after);
+    for member in ["CreatedTime", "LastModifiedTime"] {
+        let path = format!("Group.{member}");
+        assert_millisecond_resolution("associated/get-group", &path, after.at(&path));
+    }
+    let created_time = after.at("Group.CreatedTime").as_f64();
+    let last_modified = after.at("Group.LastModifiedTime").as_f64();
+    assert!(
+        created_time.is_some() && last_modified >= created_time,
+        "case associated/get-group: expected the association to restamp LastModifiedTime at \
+         or after CreatedTime, got {created_time:?} and {last_modified:?}"
+    );
+}
+
+/// RULE, at the projection every instant this service reports goes through: a stored
+/// instant is reported as the whole millisecond it falls in, truncated towards the epoch,
+/// never with the finer resolution of the clock it was read from. Every row is a stored
+/// instant the operations above cannot produce on demand, since the clock decides the
+/// sub-second remainder of a create.
+#[test]
+fn a_stored_instant_is_reported_as_the_whole_millisecond_it_falls_in() {
+    /// Nanoseconds in one millisecond.
+    const NANOS_PER_MILLISECOND: u32 = 1_000_000;
+    /// Nanoseconds in one second.
+    const NANOS_PER_SECOND: u32 = 1_000_000_000;
+
+    // The sub-second remainder classes a clock reading falls in: on the millisecond, just
+    // inside it, finer than it, and at each end of the second.
+    let remainders: [(&str, u32); 8] = [
+        ("exactly on the second", 0),
+        ("one nanosecond past the second", 1),
+        ("one microsecond past the second", 1_000),
+        ("just under a millisecond", NANOS_PER_MILLISECOND - 1),
+        ("exactly one millisecond", NANOS_PER_MILLISECOND),
+        // The seven-fractional-digit class a raw clock reading is written in.
+        ("a hundred-nanosecond clock reading", 231_914_500),
+        (
+            "the largest whole millisecond",
+            NANOS_PER_SECOND - NANOS_PER_MILLISECOND,
+        ),
+        ("the last nanosecond of the second", NANOS_PER_SECOND - 1),
+    ];
+    // The seconds those remainders are tried at: the epoch itself, a recent instant and one
+    // far ahead of it.
+    let seconds: [(&str, u64); 3] = [
+        ("the epoch itself", 0),
+        ("a recent instant", 1_798_558_020),
+        ("an instant far ahead", 4_102_444_800),
+    ];
+
+    for (second_case, second) in seconds {
+        for (remainder_case, nanos) in remainders {
+            let case = format!("{remainder_case} at {second_case}");
+            let reading = SystemTime::UNIX_EPOCH + Duration::new(second, nanos);
+            let reported = service_com_amazonaws_synthetics_synthetics::state::to_date_time(reading);
+            assert_eq!(
+                reported.secs(),
+                i64::try_from(second).expect("the row's second fits an i64"),
+                "case {case:?}: expected the second to be kept, got {reported:?}"
+            );
+            assert_eq!(
+                reported.subsec_nanos(),
+                nanos / NANOS_PER_MILLISECOND * NANOS_PER_MILLISECOND,
+                "case {case:?}: expected the whole millisecond the reading falls in, got {} ns",
+                reported.subsec_nanos()
+            );
+            let rendered = reported
+                .fmt(::aws_smithy_types::date_time::Format::EpochSeconds)
+                .unwrap_or_else(|error| panic!("case {case:?}: unrenderable instant: {error}"));
+            assert!(
+                fractional_digits(&rendered) <= MAX_FRACTIONAL_DIGITS,
+                "case {case:?}: expected at most millisecond resolution \
+                 ({MAX_FRACTIONAL_DIGITS} fractional digits) on the wire, got {rendered}"
+            );
+        }
     }
 }

@@ -38,7 +38,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::cluster_lifecycle::{
     create, delete, describe, describe_when_active, minimal_request, REGION,
 };
-use crate::wire::{call, emulator, encode_label, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, hold_cluster_creating, Answer,
+};
 
 /// Every member of `LogType`, in the order the model declares them:
 /// `smithy_query(query="shape", shape="LogType")` gives
@@ -243,7 +245,7 @@ fn cluster_name(body: &serde_json::Value) -> &str {
 
 #[tokio::test]
 async fn the_delete_answers_with_the_cluster_as_it_stood() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     // The one thing that changes what the delete may report: whether the control
     // plane had been provisioned by the time the cluster was deleted.
@@ -279,6 +281,10 @@ async fn the_delete_answers_with_the_cluster_as_it_stood() {
             );
             described
         } else {
+            // The row that deletes a cluster the clock still owes `ACTIVE` HOLDS it
+            // there, so the delete lands on the record the create answered with rather
+            // than racing the span ([`hold_cluster_creating`]).
+            hold_cluster_creating(&engine, REGION, name);
             created
         };
 

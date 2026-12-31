@@ -17,6 +17,14 @@
 //! [`ComAmazonawsFirehoseFirehose20150804State::materialise_due`] first, which applies
 //! only the changes the clock has ALREADY made due — a reporting operation never moves a
 //! status that was not owed at the same instant anyway.
+//!
+//! The creation of a stream is the one of those whose span is NOT the chosen few seconds:
+//! what a created stream's status gates is the USE the client that created it goes on to
+//! make of it — "After the Firehose stream is created, its status is ACTIVE and it now
+//! accepts data" — and a client paces its readiness poll by its OWN clock, which this
+//! process cannot see. So a create is settled after [`CREATION_SETTLE_DELAY`], which is
+//! shorter than the call a client makes to read the stream back, rather than after a span
+//! of this host's clock the client has no reason to wait out.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -47,18 +55,45 @@ use crate::ops::types::{
 };
 
 /// How long after the starting call a clock-owed stream transition
-/// (`CREATING` -> `ACTIVE`, `DELETING` -> removed, `ENABLING` -> `ENABLED`,
-/// `DISABLING` -> `DISABLED`) comes due.
+/// (`DELETING` -> removed, `ENABLING` -> `ENABLED`, `DISABLING` -> `DISABLED`) comes due.
 ///
 /// AWS documents neither span, so this is a CHOSEN value: a few seconds, which is short
 /// enough for a test to wait for it and long enough that a caller still observes the
 /// transient status the real service shows. The span has to outlast the work a caller does
-/// between the starting call and the read that follows it — a create resolves every role
-/// and key it names against IAM and KMS before it answers, so a client making a handful of
+/// between the starting call and the read that follows it — a client making a handful of
 /// control-plane calls spends far more than a few hundred milliseconds — or the transient
 /// status would be unobservable, which is a status this emulator never shows rather than
 /// an implementation detail.
+///
+/// Each of these three changes a stream the client already HAS, and nothing the client
+/// does next is gated on the change settling: the transient status is exactly what its
+/// next call is meant to see. The creation of a stream is the opposite case — every call
+/// the client makes next is refused until it settles — and has its own, far shorter span
+/// ([`CREATION_SETTLE_DELAY`]).
 pub const TRANSITION_DELAY: Duration = Duration::from_secs(3);
+
+/// How long after `CreateDeliveryStream` the `CREATING` -> `ACTIVE` move it owes comes due
+/// — and with it the `ENABLING` -> `ENABLED` move of server-side encryption the create
+/// asked for.
+///
+/// A CHOSEN value like [`TRANSITION_DELAY`], and deliberately a much shorter one, because
+/// what this transition gates is the client's own next step: "This is an asynchronous
+/// operation that immediately returns. The initial status of the Firehose stream is
+/// CREATING. After the Firehose stream is created, its status is ACTIVE and it now accepts
+/// data ... Attempts to send data to a delivery stream that is not in the ACTIVE state
+/// cause an exception" (`CreateDeliveryStream`). Everything the client does next —
+/// `UpdateDestination`, `PutRecord`, `PutRecordBatch`, a delete — is refused while the
+/// stream is still creating, and the client decides when to look again on ITS clock and
+/// not on this host's. A span that outlasts the call a client reads the stream back with
+/// therefore does not make the create asynchronous, it makes the stream unusable: the
+/// documented create-then-poll-then-use sequence never completes for a client that polls
+/// faster than the span.
+///
+/// So the span is the shortest one this service states: non-zero, so a created stream
+/// really is `CREATING` as the create answers and the register holds the state the create
+/// left, and shorter than one call of a client reading it back, so the client's own next
+/// control-plane call finds the stream ACTIVE and usable.
+pub const CREATION_SETTLE_DELAY: Duration = Duration::from_millis(1);
 
 /// How long an ingested record stays in a stream's buffer WITHOUT being delivered.
 ///
@@ -256,7 +291,8 @@ impl StreamStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingTransition {
     /// `CREATING` -> `ACTIVE` (and `ENABLING` -> `ENABLED` for encryption enabled at
-    /// create, which settles with the creation it rode along with).
+    /// create, which settles with the creation it rode along with), due
+    /// [`CREATION_SETTLE_DELAY`] after the create.
     Activate,
     /// `DELETING` -> gone from the register.
     Remove,

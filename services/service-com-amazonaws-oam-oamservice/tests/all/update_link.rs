@@ -15,11 +15,10 @@
 //!   a caller probing permissions learns the authorization outcome and nothing about
 //!   what is stored.
 //! * On a link the caller DOES own, the modelled bounds of `ResourceTypes` are then
-//!   reported: an absent property as the request front end's `BadRequestException`
-//!   (the schema of the request body is that layer's rule), a value outside
-//!   `@length(1..50)` / `@uniqueItems` as `InvalidParameterException`, and an element
-//!   outside the `ResourceType` enum again as that front end's `BadRequestException`
-//!   — and a refused update changes nothing.
+//!   reported — its presence, `@length(1..50)`, `@uniqueItems` and the `ResourceType`
+//!   enum its elements target. Every one of them is a rule of the request BODY's own
+//!   schema, so each is refused by the layer that validates that body, with its code
+//!   and the finding for the class — and a refused update changes nothing.
 //!
 //! Every case drives the real wire path (the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers), so what is asserted
@@ -437,10 +436,9 @@ async fn update_link_reports_the_modelled_bounds_on_a_link_the_caller_owns() {
     // Rows differ along which modelled rule of `ResourceTypes` the request misses:
     // its presence, each end of `@length(1..50)`, `@uniqueItems`, and the
     // `ResourceType` enum its elements target — one row per rule, plus a value the
-    // issue did not cite for the enum and the exact bound for the length. A required
-    // property the body does not carry and an element outside the enum are rules of
-    // the request BODY, so both are the front end's `BadRequestException`; the list's
-    // own bounds are this operation's modelled parameter error.
+    // issue did not cite for the enum and the exact bound for the length. Every one of
+    // them is a rule of the request BODY's own schema, so all are refused by the layer
+    // that validates that body, with its code and the finding for the class.
     let too_many: Vec<String> = (0..=MAX_RESOURCE_TYPES)
         .map(|index| format!("{}{index}", RESOURCE_TYPES[0]))
         .collect();
@@ -455,13 +453,13 @@ async fn update_link_reports_the_modelled_bounds_on_a_link_the_caller_owns() {
             "an empty ResourceTypes",
             update_body(&link_arn, &[]),
             400,
-            "InvalidParameterException",
+            "BadRequestException",
         ),
         (
             "one resource type named twice",
             update_body(&link_arn, &[RESOURCE_TYPES[0], RESOURCE_TYPES[0]]),
             400,
-            "InvalidParameterException",
+            "BadRequestException",
         ),
         (
             "a resource type the model does not declare",
@@ -479,16 +477,17 @@ async fn update_link_reports_the_modelled_bounds_on_a_link_the_caller_owns() {
             "more resource types than the list admits",
             json!({ "Identifier": link_arn.clone(), "ResourceTypes": too_many }),
             400,
-            "InvalidParameterException",
+            "BadRequestException",
         ),
     ];
-    // The `Identifier` is still judged by the modelled pattern before any of this:
-    // a value the pattern does not admit never names a resource to decide about.
+    // An `Identifier` the modelled pattern does not admit names no link, and the
+    // decision above is taken on the link KIND rather than on one named link — so it is
+    // taken before the identifier is judged at all.
     cases.push((
         "an Identifier outside the modelled pattern",
         update_body("link one", &[RESOURCE_TYPES[0]]),
-        400,
-        "BadRequestException",
+        403,
+        "AccessDeniedException",
     ));
 
     for (case, body, expected_status, expected_code) in &cases {

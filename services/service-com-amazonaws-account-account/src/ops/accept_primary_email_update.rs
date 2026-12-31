@@ -80,8 +80,8 @@
 //!
 //! ## Output
 //!
-//! * `Status` (PrimaryEmailUpdateStatus, one of: ACCEPTED | COMPLETED | FAILED | PENDING) —
-//!   Retrieves the status of the accepted primary email update request.
+//! * `Status` (PrimaryEmailUpdateStatus, one of: ACCEPTED | COMPLETED | FAILED | PENDING |
+//!   PENDING_APPROVAL) — Retrieves the status of the accepted primary email update request.
 //!
 //! ## Errors
 //!

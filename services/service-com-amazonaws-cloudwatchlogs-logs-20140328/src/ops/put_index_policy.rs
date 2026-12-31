@@ -258,6 +258,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored exactly as it arrived, because the service reports a stored policy
         // document back unchanged.
         let now = crate::state::now_ms();
+        // A field the policy in effect for this group named and the new document does not is
+        // one "CloudWatch Logs indexed before but does not index now", which is what a reader
+        // of the group's field indexes reports it as
+        // ([`crate::state::retire_dropped_field_indexes`]).
+        let previously_indexed = match group.index_policy.as_ref() {
+            Some(policy) => crate::state::stored_field_indexes(&policy.policy_document),
+            None => Vec::new(),
+        };
+        crate::state::retire_dropped_field_indexes(group, &previously_indexed, &fields, now);
         group.index_policy = Some(crate::state::IndexPolicyRecord {
             policy_document: input.policy_document.clone(),
             last_update_time_ms: now,

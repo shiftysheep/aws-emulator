@@ -35,7 +35,8 @@ use service_com_amazonaws_cloudformation_cloudformation::state::publisher::{
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::registry::{
     aws_published_resource_types, deprecated_status, provisioning_type, public_type_arn,
-    published_provisioning_type, registry_type, type_arn, visibility, PUBLIC_EXTENSION_CATALOG,
+    published_provisioning_type, registry_type, type_arn, visibility, PublishedExtension,
+    AWS_PUBLISHER_NAME, PUBLIC_EXTENSION_CATALOG,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::{encode_next_token, PageOf};
 use smithy_server_runtime::MultiServiceRouter;
@@ -220,7 +221,8 @@ fn published_catalog_of_kind(type_kind: &str) -> Vec<String> {
 ///
 /// Source: `crate::state::registry::published_provisioning_type`, the one place the class a
 /// published resource type is reported in is decided, and the class each catalogued extension
-/// carries itself (`PublishedExtension::provisioning_type`), so this suite and the records the
+/// carries itself (`PublishedExtension::provisioning_type`) as the registry REPORTS it
+/// (`StoredExtension::reported_provisioning_type`) — so this suite and the records the
 /// registry builds cannot disagree about which class a type is in.
 fn published_catalog_provisioned(provisioning: &str) -> Vec<String> {
     let mut names: Vec<String> = aws_published_resource_types()
@@ -229,12 +231,28 @@ fn published_catalog_provisioned(provisioning: &str) -> Vec<String> {
         .chain(
             PUBLIC_EXTENSION_CATALOG
                 .iter()
-                .filter(|published| published.provisioning_type == Some(provisioning))
+                .filter(|published| reported_class(published) == Some(provisioning))
                 .map(|published| published.type_name.to_string()),
         )
         .collect();
     names.sort();
     names
+}
+
+/// The provisioning behaviour the registry REPORTS for one catalogued public extension.
+///
+/// A public extension a THIRD PARTY published is in the class nothing of it can be provisioned
+/// in for as long as this account has not activated it — the account holds none of its handler
+/// package, so no handler of it can be invoked there — whatever behaviour its publisher's own
+/// package declares; an extension Amazon Web Services published carries its own class, and a
+/// kind that has no provisioning behaviour at all (a Hook, a module) still has none.
+fn reported_class(published: &PublishedExtension) -> Option<&'static str> {
+    match published.publisher_name != AWS_PUBLISHER_NAME {
+        true => published
+            .provisioning_type
+            .map(|_| provisioning_type::NON_PROVISIONABLE),
+        false => published.provisioning_type,
+    }
 }
 
 /// Every name a `PUBLIC` listing of this Region must carry: the published catalogue plus

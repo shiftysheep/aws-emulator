@@ -16,7 +16,10 @@
 //! removes exactly the named keys and is idempotent for a key that is not there; the
 //! two writers model an EMPTY output, so each answers HTTP 204 with no body; a
 //! merge that would leave the resource carrying more than the modelled `TagMap`
-//! maximum of 200 tags is refused whole with HTTP 400 `ValidationException`; and
+//! maximum of 200 tags is refused whole with HTTP 400 `ValidationException`; a tag KEY
+//! outside the modelled `TagKey` `@length` is refused with HTTP 400
+//! `ValidationException` by every writer that takes a tag map — the creates of all four
+//! resource types as well as `TagResource` — before anything is created or merged; and
 //! an ARN that names no stored resource is refused with HTTP 404
 //! `ResourceNotFoundException` on all three.
 //!
@@ -159,6 +162,106 @@ impl Kind {
             Self::IdNamespace => "idnamespace",
         }
     }
+
+    /// The modelled path this kind is CREATED at
+    /// (`smithy_query(query="digest")` gives each writer's `@http` binding).
+    fn create_path(self) -> &'static str {
+        match self {
+            Self::SchemaMapping => "/schemas",
+            Self::MatchingWorkflow => "/matchingworkflows",
+            Self::IdMappingWorkflow => "/idmappingworkflows",
+            Self::IdNamespace => "/idnamespaces",
+        }
+    }
+
+    /// The output member the create answers this kind's minted ARN on.
+    fn arn_member(self) -> &'static str {
+        match self {
+            Self::SchemaMapping => "schemaArn",
+            Self::MatchingWorkflow | Self::IdMappingWorkflow => "workflowArn",
+            Self::IdNamespace => "idNamespaceArn",
+        }
+    }
+}
+
+/// The create request a resource of `kind` named `name` is made with, carrying `tags`
+/// when the row asks for them: the modelled path and the body.
+///
+/// Held apart from [`create_resource`] so a row can drive the create and read its whole
+/// REPLY — a refusal included — rather than only the ARN a success answers.
+fn create_request(kind: Kind, name: &str, tags: Option<&Value>) -> (&'static str, Value) {
+    let mut body = match kind {
+        Kind::SchemaMapping => json!({
+            "schemaName": name,
+            "mappedInputFields": [
+                { "fieldName": "id", "type": "UNIQUE_ID" },
+                { "fieldName": "name", "type": "NAME" },
+            ],
+        }),
+        Kind::MatchingWorkflow => json!({
+            "workflowName": name,
+            "inputSourceConfig": [
+                { "inputSourceARN": glue_table_arn("customers"), "schemaName": name },
+            ],
+            "outputSourceConfig": [{
+                "outputS3Path": "s3://er-output/tags",
+                "output": [{ "name": "id" }],
+            }],
+            "resolutionTechniques": { "resolutionType": "ML_MATCHING" },
+            "roleArn": role_arn(),
+        }),
+        // The smallest `CreateIdMappingWorkflow` the model admits: one input source
+        // (`length 1..20`) and the @required `idMappingTechniques`, whose enum values
+        // come from `smithy_query(query="shape",shape="IdMappingRuleBasedProperties")`.
+        Kind::IdMappingWorkflow => json!({
+            "workflowName": name,
+            "inputSourceConfig": [
+                {
+                    "inputSourceARN": glue_table_arn("customers"),
+                    "schemaName": name,
+                    "type": "SOURCE",
+                },
+            ],
+            "idMappingTechniques": {
+                "idMappingType": "RULE_BASED",
+                "ruleBasedProperties": {
+                    "ruleDefinitionType": "SOURCE",
+                    "attributeMatchingModel": "ONE_TO_ONE",
+                    "recordMatchingModel": "ONE_SOURCE_TO_ONE_TARGET",
+                    "rules": [{ "ruleName": "by email", "matchingKeys": ["email"] }],
+                },
+            },
+            "roleArn": role_arn(),
+        }),
+        // The smallest `CreateIdNamespace` the model admits: the name and the @required
+        // `type` (`IdNamespaceType`, `SOURCE | TARGET`, from
+        // `smithy_query(query="shape",shape="IdNamespaceType")`).
+        Kind::IdNamespace => json!({ "idNamespaceName": name, "type": "SOURCE" }),
+    };
+    if let Some(tags) = tags {
+        body["tags"] = tags.clone();
+    }
+    (kind.create_path(), body)
+}
+
+/// Create the schema mapping a workflow of `kind` named `name` REFERENCES from its
+/// input source, so the reference names a record that exists.
+///
+/// An ID namespace references none, and a schema-mapping row's own create is the
+/// record. A name another row already seeded is as good: `CreateSchemaMapping` answers
+/// `ConflictException` for a name that is taken.
+async fn seed_referenced_schema(emulator: &Emulator, kind: Kind, name: &str, case: &str) {
+    if matches!(kind, Kind::SchemaMapping | Kind::IdNamespace) {
+        return;
+    }
+    let (path, body) = create_request(Kind::SchemaMapping, name, None);
+    let created = emulator.call("POST", path, Some(&body)).await;
+    let seeded_already = created.status == 400
+        && created.error_code.as_deref() == Some("ConflictException");
+    assert!(
+        created.status == 200 || seeded_already,
+        "case {case:?}: seeding schema mapping {name} failed: {created:?}"
+    );
 }
 
 /// Create a resource of `kind` named `name`, carrying `tags` when the row asks for
@@ -175,136 +278,28 @@ async fn create_resource(
     case: &str,
 ) -> String {
     // A workflow's `inputSourceConfig` references a schema mapping BY NAME, so those
-    // rows need one of the same name in the store; an ID namespace references none, so
-    // it is created on its own.
-    if !matches!(kind, Kind::IdNamespace) {
-        let mut schema = json!({
-            "schemaName": name,
-            "mappedInputFields": [
-                { "fieldName": "id", "type": "UNIQUE_ID" },
-                { "fieldName": "name", "type": "NAME" },
-            ],
-        });
-        if matches!(kind, Kind::SchemaMapping) {
-            if let Some(tags) = tags {
-                schema["tags"] = tags.clone();
-            }
-        }
-        let created = emulator.create_schema_mapping(&schema).await;
-        // For a workflow row the schema mapping is only the reference its input source
-        // names, so one another row already created is as good: `CreateSchemaMapping`
-        // answers `ConflictException` for a name that is taken.
-        let seeded_reference = !matches!(kind, Kind::SchemaMapping)
-            && created.status == 400
-            && created.error_code.as_deref() == Some("ConflictException");
-        assert!(
-            created.status == 200 || seeded_reference,
-            "case {case:?}: seeding schema mapping {name} failed: {created:?}"
-        );
-        if matches!(kind, Kind::SchemaMapping) {
-            return created
-                .body
-                .get("schemaArn")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("case {case:?}: no schemaArn in {created:?}"))
-                .to_string();
-        }
-    }
+    // rows need one of the same name in the store; that also pins that a tag write
+    // addressed to one ARN leaves the other resources alone.
+    seed_referenced_schema(emulator, kind, name, case).await;
 
-    match kind {
-        // Answered above, from the create that seeded it.
-        Kind::SchemaMapping => unreachable!("the schema-mapping ARN is answered above"),
-        Kind::MatchingWorkflow => {
-            let mut workflow = json!({
-                "workflowName": name,
-                "inputSourceConfig": [
-                    { "inputSourceARN": glue_table_arn("customers"), "schemaName": name },
-                ],
-                "outputSourceConfig": [{
-                    "outputS3Path": "s3://er-output/tags",
-                    "output": [{ "name": "id" }],
-                }],
-                "resolutionTechniques": { "resolutionType": "ML_MATCHING" },
-                "roleArn": role_arn(),
-            });
-            if let Some(tags) = tags {
-                workflow["tags"] = tags.clone();
-            }
-            let created = emulator.create_matching_workflow(&workflow).await;
-            assert_eq!(
-                created.status, 200,
-                "case {case:?}: seeding matching workflow {name} failed: {created:?}"
-            );
-            created
-                .body
-                .get("workflowArn")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("case {case:?}: no workflowArn in {created:?}"))
-                .to_string()
-        }
-        Kind::IdMappingWorkflow => {
-            // The smallest `CreateIdMappingWorkflow` the model admits: one input
-            // source (`length 1..20`) and the @required `idMappingTechniques`, whose
-            // enum values come from
-            // `smithy_query(query="shape",shape="IdMappingRuleBasedProperties")`.
-            let mut workflow = json!({
-                "workflowName": name,
-                "inputSourceConfig": [
-                    {
-                        "inputSourceARN": glue_table_arn("customers"),
-                        "schemaName": name,
-                        "type": "SOURCE",
-                    },
-                ],
-                "idMappingTechniques": {
-                    "idMappingType": "RULE_BASED",
-                    "ruleBasedProperties": {
-                        "ruleDefinitionType": "SOURCE",
-                        "attributeMatchingModel": "ONE_TO_ONE",
-                        "recordMatchingModel": "ONE_SOURCE_TO_ONE_TARGET",
-                        "rules": [{ "ruleName": "by email", "matchingKeys": ["email"] }],
-                    },
-                },
-                "roleArn": role_arn(),
-            });
-            if let Some(tags) = tags {
-                workflow["tags"] = tags.clone();
-            }
-            let created = emulator
-                .call("POST", "/idmappingworkflows", Some(&workflow))
-                .await;
-            assert_eq!(
-                created.status, 200,
-                "case {case:?}: seeding ID mapping workflow {name} failed: {created:?}"
-            );
-            created
-                .body
-                .get("workflowArn")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("case {case:?}: no workflowArn in {created:?}"))
-                .to_string()
-        }
-        Kind::IdNamespace => {
-            // The smallest `CreateIdNamespace` the model admits: the name and the
-            // @required `type` (`IdNamespaceType`, `SOURCE | TARGET`, from
-            // `smithy_query(query="shape",shape="IdNamespaceType")`).
-            let mut namespace = json!({ "idNamespaceName": name, "type": "SOURCE" });
-            if let Some(tags) = tags {
-                namespace["tags"] = tags.clone();
-            }
-            let created = emulator.create_id_namespace(&namespace).await;
-            assert_eq!(
-                created.status, 200,
-                "case {case:?}: seeding ID namespace {name} failed: {created:?}"
-            );
-            created
-                .body
-                .get("idNamespaceArn")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("case {case:?}: no idNamespaceArn in {created:?}"))
-                .to_string()
-        }
-    }
+    let (path, body) = create_request(kind, name, tags);
+    let created = emulator.call("POST", path, Some(&body)).await;
+    assert_eq!(
+        created.status, 200,
+        "case {case:?}: seeding {} {name} failed: {created:?}",
+        kind.label()
+    );
+    created
+        .body
+        .get(kind.arn_member())
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: no {} in {created:?}",
+                kind.arn_member()
+            )
+        })
+        .to_string()
 }
 
 /// Read the resource back through its own Get operation, so a tag write is proved to
@@ -854,5 +849,152 @@ async fn an_arn_that_names_no_stored_resource_is_refused_on_every_tagging_operat
             "case {label:?}: a refused tagging call must persist nothing, got {:?}",
             listed.body
         );
+    }
+}
+
+/// The modelled `@length` bounds of a tag KEY: `TagMap`'s key targets `TagKey`,
+/// `length min 1 max 128` (`smithy_query(query="shape",shape="TagKey")`).
+const MIN_TAG_KEY_LENGTH: usize = 1;
+const MAX_TAG_KEY_LENGTH: usize = 128;
+
+/// The refusal a tag map whose keys break `TagKey`'s `@length` earns, as the wire
+/// carries it: the clause quotes the WHOLE map the request sent (in key order) and
+/// lists what a key of it has to satisfy, bounds included.
+fn expected_key_length_message(tags: &Value) -> String {
+    let rendered: Vec<String> = sorted(tags, "rendering the submitted map")
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    format!(
+        "1 validation error detected: Value '{{{}}}' at 'tags' failed to satisfy \
+         constraint: Map keys must satisfy constraint: [Member must have length less \
+         than or equal to {MAX_TAG_KEY_LENGTH}, Member must have length greater than or \
+         equal to {MIN_TAG_KEY_LENGTH}]",
+        rendered.join(", ")
+    )
+}
+
+/// One tag map, and whether `TagKey`'s modelled `@length` admits every key of it.
+struct KeyLengthCase {
+    case: String,
+    tags: Value,
+    admitted: bool,
+}
+
+/// The table: the key length over BOTH modelled bounds, one past each of them, and far
+/// past the maximum, plus a map that mixes an admitted key with a refused one and a map
+/// whose key is refused for its length while its value is at `TagValue`'s own maximum.
+///
+/// A row's VALUE never decides the outcome — `TagValue` is `length 0..256`, which every
+/// value here satisfies — so each row isolates the key's length.
+fn key_length_cases() -> Vec<KeyLengthCase> {
+    let mut cases: Vec<KeyLengthCase> = [0_usize, 1, 2, 127, 128, 129, 200, 1_024]
+        .into_iter()
+        .map(|length| KeyLengthCase {
+            case: format!("one key of {length} characters"),
+            tags: tag_object(vec![("k".repeat(length), "bound".to_string())]),
+            admitted: (MIN_TAG_KEY_LENGTH..=MAX_TAG_KEY_LENGTH).contains(&length),
+        })
+        .collect();
+    cases.push(KeyLengthCase {
+        case: "an admitted key beside one past the maximum".to_string(),
+        tags: tag_object(vec![
+            ("env".to_string(), "test".to_string()),
+            ("k".repeat(MAX_TAG_KEY_LENGTH + 1), "over".to_string()),
+        ]),
+        admitted: false,
+    });
+    cases.push(KeyLengthCase {
+        case: "a key past the maximum carrying a value at TagValue's own maximum"
+            .to_string(),
+        tags: tag_object(vec![("k".repeat(300), "v".repeat(256))]),
+        admitted: false,
+    });
+    cases
+}
+
+#[tokio::test]
+async fn a_tag_key_outside_the_modelled_length_is_refused_by_every_writer_that_takes_tags() {
+    for (index, row) in key_length_cases().into_iter().enumerate() {
+        for kind in Kind::ALL {
+            // One emulator per row, so what a refused create left behind is this row's
+            // own doing and nothing a sibling row stored.
+            let emulator = Emulator::new();
+            let case = format!("{} [{}]", row.case, kind.label());
+            let name = format!("{}_{index}", kind.label());
+            seed_referenced_schema(&emulator, kind, &name, &case).await;
+
+            // 1. The CREATE path: a key the modelled length refuses is refused with
+            //    HTTP 400 `ValidationException` and creates NOTHING.
+            let (path, body) = create_request(kind, &name, Some(&row.tags));
+            let created = emulator.call("POST", path, Some(&body)).await;
+            if row.admitted {
+                assert_eq!(
+                    created.status, 200,
+                    "case {case:?}: a key inside the modelled length must be accepted, \
+                     got {created:?}"
+                );
+                let resource_arn = created
+                    .body
+                    .get(kind.arn_member())
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("case {case:?}: no ARN in {created:?}"));
+                let listed = list_tags(&emulator, resource_arn).await;
+                assert_eq!(
+                    tags_of(&listed, &case),
+                    sorted(&row.tags, &case),
+                    "case {case:?}: the accepted tags must read back, got {:?}",
+                    listed.body
+                );
+                continue;
+            }
+            assert_error_shape(&case, &created, 400, "ValidationException");
+            assert_eq!(
+                created.body.get("message").and_then(Value::as_str),
+                Some(expected_key_length_message(&row.tags).as_str()),
+                "case {case:?}: the refusal must quote the submitted map and the key's \
+                 bounds, got {:?}",
+                created.body
+            );
+
+            // 2. Nothing was created for it: the reader answers not-found, so the name
+            //    the refused request named is still free.
+            let read = read_resource(&emulator, kind, &name).await;
+            assert_error_shape(&case, &read, 404, "ResourceNotFoundException");
+
+            // 3. And the name being free is observable: the SAME create with an
+            //    admitted key succeeds, rather than conflicting with a resource the
+            //    refusal left behind.
+            let (path, body) = create_request(kind, &name, Some(&json!({ "env": "test" })));
+            let again = emulator.call("POST", path, Some(&body)).await;
+            assert_eq!(
+                again.status, 200,
+                "case {case:?}: a refused create must leave the name free, got {again:?}"
+            );
+
+            // 4. The TAG path over the resource that now exists: the same key is
+            //    refused the same way, and the stored tags are untouched.
+            let resource_arn = again
+                .body
+                .get(kind.arn_member())
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("case {case:?}: no ARN in {again:?}"))
+                .to_string();
+            let tagged = tag_resource(&emulator, &resource_arn, &row.tags).await;
+            assert_error_shape(&case, &tagged, 400, "ValidationException");
+            assert_eq!(
+                tagged.body.get("message").and_then(Value::as_str),
+                Some(expected_key_length_message(&row.tags).as_str()),
+                "case {case:?}: TagResource must word the refusal the same way, got {:?}",
+                tagged.body
+            );
+            let listed = list_tags(&emulator, &resource_arn).await;
+            assert_eq!(
+                tags_of(&listed, &case),
+                sorted(&json!({ "env": "test" }), &case),
+                "case {case:?}: a refused TagResource must persist nothing, got {:?}",
+                listed.body
+            );
+        }
     }
 }

@@ -197,7 +197,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
         let reported: Vec<(String, DBClusterGroup)> = candidates
             .into_iter()
-            .map(|record| (record.identifier.clone(), record.to_wire()))
+            .map(|record| {
+                (
+                    record.identifier.clone(),
+                    store.db_cluster_group_to_wire(record),
+                )
+            })
             .collect();
 
         // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a

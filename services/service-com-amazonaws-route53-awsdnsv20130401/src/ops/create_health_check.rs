@@ -104,7 +104,8 @@ use super::types::*;
 use crate::state::{
     health_check_config_eq, health_check_config_problem, health_check_config_with_defaults,
     health_check_source, health_check_status, monitored_alarm, now_millis,
-    public_endpoint_address, repeats_a_child_health_check, resource_location, StoredHealthCheck,
+    public_endpoint_address, repeats_a_child_health_check, resource_location,
+    unresolved_child_health_checks_message, StoredHealthCheck,
     DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE, FIRST_HEALTH_CHECK_VERSION, MAX_HEALTH_CHECKS,
 };
 use std::collections::BTreeMap;
@@ -279,13 +280,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // A CALCULATED health check is "healthy" as a function of its
             // children, so a child it names has to be a health check the account
-            // holds.
-            if let Some(missing) = store.missing_child_health_check(&config) {
+            // holds AND one whose health this service observes rather than
+            // derives: every entry is RESOLVED against this store before anything
+            // is written, and a request naming any that resolve to nothing is
+            // refused with the one sentence the service states for that fault,
+            // naming the ids it got wrong. Refused with nothing persisted and the
+            // caller reference untouched, so the next attempt under the same
+            // reference is served.
+            let unresolved = store.unresolved_child_health_checks(&config);
+            if !unresolved.is_empty() {
                 return Err(CreateHealthCheckErrorModeled::InvalidInput(InvalidInput {
-                    message: Some(format!(
-                        "Invalid request: HealthCheckConfig.ChildHealthChecks names no health \
-                         check of this account: {missing}"
-                    )),
+                    message: Some(unresolved_child_health_checks_message(&unresolved)),
                 })
                 .into());
             }

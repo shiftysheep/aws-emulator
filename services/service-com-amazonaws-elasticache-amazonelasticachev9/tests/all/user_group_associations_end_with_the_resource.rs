@@ -30,8 +30,12 @@
 
 use crate::harness::{
     assert_refusal, params, poll_until, release_pending_changes, settle_pending_changes, Emulator,
-    Reply, REGION, TEST_NODE_TYPE,
+    Reply, REGION,
 };
+
+/// The node type every replication group of this suite runs: one row founds a Global
+/// datastore on its group, and a datastore is not offered on the burstable node families.
+const NODE_TYPE: &str = "cache.m5.large";
 
 /// The status a settled user group reports, which is what makes it deletable.
 const USER_GROUP_ACTIVE: &str = "active";
@@ -163,7 +167,7 @@ async fn available_group(
         ("ReplicationGroupId", id),
         ("ReplicationGroupDescription", "an RBAC-attached group"),
         ("Engine", "redis"),
-        ("CacheNodeType", TEST_NODE_TYPE),
+        ("CacheNodeType", NODE_TYPE),
         // RBAC replaces the password a client would otherwise authenticate with, so a group
         // a user group governs carries encryption in transit.
         ("TransitEncryptionEnabled", "true"),
@@ -345,11 +349,14 @@ async fn remove_resource(emulator: &Emulator, row: &Row) {
     );
 }
 
-/// How `DeleteUserGroup` refuses a group an attached resource still grants access through.
-fn still_associated(group: &str, resource: &str) -> String {
+/// How `DeleteUserGroup` refuses a group an attached resource still grants access through:
+/// the one variable part is the `UserGroupId` the request named — the attachments are
+/// COUNTED rather than named, so a group held by a replication group and one held by a
+/// serverless cache are refused with the same sentence.
+fn still_associated(group: &str) -> String {
     format!(
-        "User group {group} is associated with {resource}; it must be disassociated before it \
-         can be deleted."
+        "User group {group} can't be deleted because it is still associated with at least 1 \
+         replication group or serverless cache."
     )
 }
 
@@ -379,7 +386,7 @@ async fn a_user_group_stops_reporting_and_holding_a_resource_that_has_ceased_to_
             &refused,
             400,
             "InvalidUserGroupState",
-            &still_associated(row.group, row.resource),
+            &still_associated(row.group),
         );
 
         remove_resource(&emulator, row).await;
@@ -481,7 +488,7 @@ async fn only_the_association_the_removed_resource_held_is_freed() {
         &still_refused,
         400,
         "InvalidUserGroupState",
-        &still_associated(kept_group, kept_resource),
+        &still_associated(kept_group),
     );
 }
 

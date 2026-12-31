@@ -619,13 +619,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         client.refresh_token_validity =
             crate::state::effective_refresh_token_validity(input.refresh_token_validity);
         client.allowed_oauth_flows_user_pool_client = input.allowed_o_auth_flows_user_pool_client;
-        // The other two server-applied token-validity defaults: an update that
-        // names no session duration and no time units resets the app client to
-        // the ones every app client is configured with, the way the create does.
+        // An update that names no time units resets the app client to the ones
+        // every app client is configured with, the way the create does.
         client.token_validity_units =
             crate::state::effective_token_validity_units(input.token_validity_units);
-        client.auth_session_validity =
-            crate::state::effective_auth_session_validity(input.auth_session_validity);
+        // The challenge-session window is the one setting this operation does
+        // NOT put back to the service default: an update that names no
+        // `AuthSessionValidity` leaves the app client answering challenges in
+        // the window it was configured with
+        // ([`crate::state::updated_auth_session_validity`]), so a read after
+        // such an update reports the minutes the last request that named it
+        // asked for.
+        client.auth_session_validity = crate::state::updated_auth_session_validity(
+            input.auth_session_validity,
+            client.auth_session_validity,
+        );
 
         // Members with a documented default that `state.rs` owns, so a create and an
         // update agree on what "unset" means.

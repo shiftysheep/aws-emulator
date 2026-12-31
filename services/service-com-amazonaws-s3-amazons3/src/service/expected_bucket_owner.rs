@@ -5,13 +5,21 @@
 //!
 //! `x-amz-expected-bucket-owner` (and, for a copy, `x-amz-source-expected-bucket-owner`)
 //! carries an AWS account id: both bind the `AccountId` shape, a plain string the model puts
-//! no pattern on (`smithy_query(query="operation",operation="CopyObject")`). A value that is
-//! not an account id at all — anything but the twelve decimal digits one carries
-//! ([`crate::state::is_account_id`]) — makes the PARAMETER malformed, so S3 refuses the
-//! request for the value: [`crate::state::INVALID_BUCKET_OWNER_CODE`] at HTTP 400, naming the
-//! rejected text, with no bucket read and no owner compared.
+//! no pattern on (`smithy_query(query="operation",operation="CopyObject")`). A value that
+//! cannot be an account id makes the PARAMETER malformed, so S3 refuses the request for the
+//! value: [`crate::state::INVALID_BUCKET_OWNER_CODE`] at HTTP 400, naming the rejected text,
+//! with no bucket read and no owner compared.
 //!
-//! The 403 `AccessDenied` is the other refusal, and it is reserved for a WELL-FORMED account
+//! WHICH values cannot be one differs by what the id is compared against, which is why the two
+//! headers are judged by two readings ([`EXPECTED_OWNER_FORMS`]): the bucket a request
+//! ADDRESSES has an owner this emulator holds, so that header's value is judged as an account
+//! id whole ([`crate::state::is_account_id`]), while the SOURCE a copy reads from belongs to
+//! another account and its assertion fails CLOSED — anything an account id's own LENGTH admits
+//! is carried on to the ownership comparison and refused `AccessDenied` there, so no caller
+//! learns which of its guesses at that owner's id were well formed
+//! ([`super::authorization::could_be_an_account_id`] carries the rule and its recorded source).
+//!
+//! The 403 `AccessDenied` is the other refusal, and it is reserved for an account
 //! id that is not the owner of a bucket this emulator HOLDS
 //! ([`super::authorization::expected_bucket_owner_refusal`] makes that one): ownership is
 //! something only a bucket that resolved has, so a request naming a bucket that is not there
@@ -30,8 +38,8 @@
 //! before any handler, and so before the request's own DOCUMENT is validated, which is the
 //! order AWS judges the guard in: a confused deputy's body is never read.
 //!
-//! It is the REQUEST that is judged, not the matched operation: the form of an account id is
-//! one rule for the parameter, and almost every bucket and object operation of this model
+//! It is the REQUEST that is judged, not the matched operation: the form of each parameter is
+//! one rule, and almost every bucket and object operation of this model
 //! binds it, so the guard reads the header wherever a request states one. The alternative —
 //! consulting the matched operation's input shape — is not available at this seam, which
 //! resolves a route and not a schema, and spelling out which operations bind the member would
@@ -49,30 +57,37 @@ use super::wire::UnwrappedXmlRestXml;
 /// model's protocol never resolves, so no modelled request can reach it by name.
 pub const REFUSE_EXPECTED_BUCKET_OWNER: &str = "@refuse-expected-bucket-owner";
 
-/// The headers that carry an expected bucket owner, in the order a request's values are
-/// judged in: the bucket a request ADDRESSES before the one it copies FROM.
+/// One expected-owner header and the reading its value's FORM is judged by.
+type ExpectedOwnerForm = (&'static str, fn(&str) -> bool);
+
+/// The headers that carry an expected bucket owner, each with the reading its value's FORM is
+/// judged by, in the order a request's values are judged in: the bucket a request ADDRESSES
+/// before the one it copies FROM.
 ///
 /// Both members target `AccountId` — `ExpectedBucketOwner` at `x-amz-expected-bucket-owner`
 /// on every bucket and object operation that has one, and `ExpectedSourceBucketOwner` at
 /// `x-amz-source-expected-bucket-owner` on the copies
-/// (`smithy_query(query="operation",operation="CopyObject")`) — so one rule judges both.
-const EXPECTED_OWNER_HEADERS: [&str; 2] = [
-    "x-amz-expected-bucket-owner",
-    "x-amz-source-expected-bucket-owner",
+/// (`smithy_query(query="operation",operation="CopyObject")`) — and the module docs say why
+/// each is judged by its own reading of the form.
+const EXPECTED_OWNER_FORMS: [ExpectedOwnerForm; 2] = [
+    ("x-amz-expected-bucket-owner", crate::state::is_account_id),
+    (
+        "x-amz-source-expected-bucket-owner",
+        super::authorization::could_be_an_account_id,
+    ),
 ];
 
-/// The expected-owner value `req` carries that is not an AWS account id, or `None` when every
-/// one it carries is (including a request carrying none at all).
+/// The expected-owner value `req` carries that cannot be an AWS account id, or `None` when
+/// every one it carries can be (including a request carrying none at all).
 ///
 /// Read off the request's headers rather than off a deserialized member, because this stands
 /// in front of every operation: which member a header binds is the matched operation's
-/// business, and the FORM of an account id is the same question for all of them.
+/// business, and the FORM of each of these parameters is the same question for all of them.
 #[must_use]
 pub fn malformed_value(req: &RtRequest) -> Option<&str> {
-    EXPECTED_OWNER_HEADERS
+    EXPECTED_OWNER_FORMS
         .into_iter()
-        .filter_map(|header| req.headers().get(header))
-        .find(|value| !crate::state::is_account_id(value))
+        .find_map(|(header, form)| req.headers().get(header).filter(|value| !form(value)))
 }
 
 /// The operation that answers the refusal, holding the codec it renders the envelope with.
@@ -154,7 +169,7 @@ pub const REFUSE_FOREIGN_BUCKET_OWNER: &str = "@refuse-foreign-bucket-owner";
 /// seam does not resolve, so a copy's source guard stays the handler's
 /// ([`super::authorization::names_another_owner_of_a_resolved_bucket`]).
 ///
-/// A value that is no account id at all is NOT one ([`malformed_value`] refuses that one
+/// A value that CANNOT be an account id is NOT one ([`malformed_value`] refuses that one
 /// first, with the class a malformed parameter earns), and whether the bucket the request
 /// addressed EXISTS is the caller's half of the question — a bucket there is none of has no
 /// owner to compare, so [`super::EmulatedService::override_operation`] asks that before
@@ -162,7 +177,7 @@ pub const REFUSE_FOREIGN_BUCKET_OWNER: &str = "@refuse-foreign-bucket-owner";
 #[must_use]
 pub fn names_a_foreign_owner(req: &RtRequest) -> bool {
     req.headers()
-        .get(EXPECTED_OWNER_HEADERS[0])
+        .get(EXPECTED_OWNER_FORMS[0].0)
         .is_some_and(|value| {
             crate::state::is_account_id(value)
                 && super::authorization::names_another_owner_of_a_resolved_bucket(Some(value))

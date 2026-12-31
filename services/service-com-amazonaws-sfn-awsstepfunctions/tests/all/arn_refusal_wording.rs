@@ -17,10 +17,13 @@
 //!    generic clause naming the value — `Invalid Arn: 'Invalid ARN format: <arn>'` —
 //!    which states nothing about how many fields a parser expected;
 //! 3. a well-formed ARN of this service that names a state machine rather than one of its
-//!    ALIASES, on a member that addresses an alias, is refused with the plain sentence
-//!    about the resource the member wanted — `Invalid state machine alias ARN was
-//!    specified for the resource: <arn>` — with no `Invalid Arn: '...'` envelope around
-//!    it, because what is wrong is the resource the ARN names and not the ARN's shape.
+//!    ALIASES, on a member that addresses an alias, is refused with a plain sentence about
+//!    the reference the member wanted — with no `Invalid Arn: '...'` envelope around it,
+//!    because what is wrong is the resource the ARN names and not the ARN's shape. WHICH
+//!    sentence is the operation's own: the read and the delete of an alias name the
+//!    qualifier the ARN does not carry (`State machine alias ARN must contain an alias
+//!    qualifier: <arn>`), the update names the reference it would not take (`Invalid state
+//!    machine alias ARN was specified for the resource: <arn>`).
 //!
 //! The controls under them are the neighbouring branches the three must not swallow: an
 //! ARN whose region names ANOTHER region keeps the region-mismatch clause, a well-formed
@@ -53,10 +56,16 @@ fn invalid_format_message(arn: &str) -> String {
     format!("Invalid Arn: 'Invalid ARN format: {arn}'")
 }
 
-/// The message an ARN that names no state machine alias earns on a member that addresses
-/// one — a plain sentence, with no ARN-diagnosis envelope.
+/// The message an ARN that names no state machine alias earns on the member the UPDATE of
+/// an alias addresses one by — a plain sentence, with no ARN-diagnosis envelope.
 fn not_an_alias_message(arn: &str) -> String {
     format!("Invalid state machine alias ARN was specified for the resource: {arn}")
+}
+
+/// The message the same ARN earns on the members the READ and the DELETE of an alias
+/// address one by: the alias qualifier the ARN does not carry.
+fn missing_alias_qualifier_message(arn: &str) -> String {
+    format!("State machine alias ARN must contain an alias qualifier: {arn}")
 }
 
 /// The `message` member of a response body.
@@ -347,13 +356,14 @@ async fn a_value_short_of_an_arns_fields_reports_one_format_clause() {
 // ---------------------------------------------------------------------------
 
 /// RULE: a well-formed ARN of this service that does not name a state machine ALIAS is
-/// refused, on every member that addresses an alias, with the plain sentence about the
-/// resource the member wanted — and with no `Invalid Arn: '...'` envelope, which is the
-/// envelope reserved for a diagnosis of an ARN's own shape.
+/// refused, on every member that addresses an alias, with a plain sentence about the
+/// reference the member wanted — and with no `Invalid Arn: '...'` envelope, which is the
+/// envelope reserved for a diagnosis of an ARN's own shape. Which sentence it is, is the
+/// calling operation's own.
 ///
 /// The rows span the three operations that address an alias and the ways a well-formed
-/// state machine ARN fails to name one: no qualifier at all, a Distributed Map label, and
-/// a qualifier outside the alias-name rule.
+/// state machine ARN fails to name one: no qualifier at all, a Distributed Map label, a
+/// VERSION qualifier, and a qualifier outside the alias-name rule.
 #[tokio::test]
 async fn an_arn_that_names_no_alias_reports_the_resource_sentence() {
     let emulator = Emulator::new();
@@ -377,6 +387,7 @@ async fn an_arn_that_names_no_alias_reports_the_resource_sentence() {
             "a Distributed Map labeled ARN",
             format!("{machine}/mapLabel:PROD"),
         ),
+        ("a version-qualified ARN", format!("{machine}:1")),
         (
             "a qualifier outside the alias-name rule",
             format!("{machine}:PR OD"),
@@ -389,15 +400,12 @@ async fn an_arn_that_names_no_alias_reports_the_resource_sentence() {
             ("UpdateStateMachineAlias", "stateMachineAliasArn"),
             ("DeleteStateMachineAlias", "stateMachineAliasArn"),
         ] {
-            let stated = expect_refusal(
-                &emulator,
-                case,
-                operation,
-                member,
-                arn,
-                &not_an_alias_message(arn),
-            )
-            .await;
+            let expected = match operation {
+                "UpdateStateMachineAlias" => not_an_alias_message(arn),
+                _ => missing_alias_qualifier_message(arn),
+            };
+            let stated =
+                expect_refusal(&emulator, case, operation, member, arn, &expected).await;
             assert!(
                 !stated.starts_with("Invalid Arn: '"),
                 "case {case:?} on {operation}.{member}: this class carries no ARN-diagnosis \

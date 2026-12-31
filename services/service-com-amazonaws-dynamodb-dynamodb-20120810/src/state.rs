@@ -289,28 +289,28 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// `LastEvaluatedKey` — so AWS states the TOKEN invalid, in this fixed sentence that names
 /// neither the attribute nor the schema.
 ///
-/// It is a LEAD-IN rather than the whole message: the fact about the token that made it invalid
-/// follows it behind a `: ` ([`start_key_invalid_message`] joins the two halves), and which
-/// clause that is follows the DEFECT CLASS. Every way a token fails to be a key of the schema
-/// being paged — one NAMING an attribute that schema declares no key for (a spare attribute
-/// beside the key included), one SHORT of an element it declares, one carrying every declared
-/// key attribute with one of them in another TYPE than the `AttributeDefinitions` declare, one
-/// stating no element at all, and an INDEX cursor short of an element either schema declares —
-/// is the one defect of being no key of that schema, and states the clause the KEY SCHEMA
-/// states for a key that is not the one it declares ([`KEY_SCHEMA_MISMATCH_MESSAGE`], joined by
-/// [`Table::key_of_start_key`]). WHICH element differed, what the schema declares for it and
-/// which schema it was are still not reported: a caller does not compose a resume token — it
-/// reads one back from the previous page's `LastEvaluatedKey` — so what it is told is the class
-/// of the fault, in text that is fixed for that class.
+/// It is the WHOLE message for the token that is no key of the schema being paged. Every way a
+/// token fails to be such a key — one NAMING an attribute that schema declares no key for (a
+/// spare attribute beside the key included), one SHORT of an element it declares, one carrying
+/// every declared key attribute with one of them in another TYPE than the
+/// `AttributeDefinitions` declare, one stating no element at all, and an INDEX cursor short of
+/// an element either schema declares — is the one defect of being no key of that schema, and
+/// every one of them is refused with this sentence ALONE: nothing of the key schema's own
+/// mismatch reason is appended to it ([`KEY_SCHEMA_MISMATCH_MESSAGE`] is what a `Key`-shaped
+/// member earns, and it stays out of this one). WHICH element differed, what the schema
+/// declares for it and which schema it was are not reported either: a caller does not compose a
+/// resume token — it reads one back from the previous page's `LastEvaluatedKey` — so what it is
+/// told is the class of the fault, in text that is fixed for that class and carries no variable
+/// part at all, which is the only thing a paging client can match the refusal on.
 ///
-/// Two other classes state their own clause behind the same lead-in: a token whose value the
-/// request's reader cannot read AT ALL carries no datatype rather than no key, and states that
-/// fact (from `crate::service::attribute_value_members`); and a parallel scan resuming ANOTHER
-/// SEGMENT's token states that segment pair (`crate::ops::scan`). Each such clause is a fixed
-/// phrase per defect class and carries nothing of the request beyond the segment numbers it
-/// names.
+/// Two other classes DO state a clause of their own behind the same lead-in: a token whose
+/// value the request's reader cannot read AT ALL carries no datatype rather than no key, and
+/// states that fact (from `crate::service::attribute_value_members`); and a parallel scan
+/// resuming ANOTHER SEGMENT's token states that segment pair (`crate::ops::scan`). Each such
+/// clause is a fixed phrase per defect class and carries nothing of the request beyond the
+/// segment numbers it names.
 ///
-/// The sentence stands ALONE only where there is no defect class behind it to state: the
+/// The sentence stands alone for every token that is simply no key of that schema, and the
 /// sibling refusals a token that IS a key of that schema earns name the boundary it fell
 /// outside instead, in sentences of their own (`crate::ops::query`).
 ///
@@ -346,8 +346,9 @@ pub fn start_key_invalid_message(reason: &str) -> String {
 /// write's is, which is the mismatch its cancellation reason states.
 ///
 /// A resume token that leaves a declared key element OUT is no key of the schema being
-/// paged either, so this walk's own wording for it is that same invalid-token refusal over
-/// the schema's own mismatch clause ([`START_KEY_INVALID_MESSAGE`]).
+/// paged either, so this walk's own wording for it is that same invalid-token refusal, which
+/// is the whole message: the schema's own mismatch clause stays out of it
+/// ([`START_KEY_INVALID_MESSAGE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeySource {
     Item,
@@ -426,16 +427,14 @@ impl KeySource {
     /// with, in the terms the member it was read out of is stated in.
     fn mismatch(self) -> RequestError {
         match self {
-            // A token that is no key of the schema being paged is the invalid TOKEN, and the
-            // REASON it is one is stated behind that lead-in: the schema is what turned the
-            // token down, so the clause the schema states for a key that is not the one it
-            // declares follows it ([`start_key_invalid_message`] joins the two halves). Which
-            // element differed, and what the schema declares for it, is still not reported: a
-            // caller does not compose a resume token, so what it is told is that the token is
-            // no key of the schema it was read through.
-            Self::StartKey => RequestError::Validation(start_key_invalid_message(
-                KEY_SCHEMA_MISMATCH_MESSAGE,
-            )),
+            // A token that is no key of the schema being paged is the invalid TOKEN, and that
+            // is the WHOLE refusal: the sentence for that class carries no reason clause at
+            // all, so the clause the KEY SCHEMA states for a key that is not the one it
+            // declares ([`KEY_SCHEMA_MISMATCH_MESSAGE`]) is not appended to it. Which element
+            // differed, and what the schema declares for it, is not reported either: a caller
+            // does not compose a resume token, so what it is told is that the token is no key
+            // of the schema it was read through — in text that is fixed for that class.
+            Self::StartKey => RequestError::Validation(START_KEY_INVALID_MESSAGE.to_string()),
             Self::Item | Self::StatementItem | Self::BatchItem | Self::TransactItem | Self::Key => {
                 RequestError::Validation(KEY_SCHEMA_MISMATCH_MESSAGE.to_string())
             }

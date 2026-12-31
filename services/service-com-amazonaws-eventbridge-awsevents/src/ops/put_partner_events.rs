@@ -419,14 +419,13 @@ fn screen(entry: PutPartnerEventsRequestEntry, now: ::std::time::SystemTime) -> 
     }
 
     // `Detail` is "a valid JSON string" (this entry's own documentation), which
-    // a rule's pattern reaches into, so anything else cannot be routed.
+    // a rule's pattern reaches into, so anything else cannot be routed: the same
+    // reading of a published `Detail` every publisher of this service makes
+    // ([`crate::state::validate_detail`]) — its form, the published nesting
+    // bound, and the integers a document of this API carries.
     if let Some(detail) = entry.detail.as_deref() {
-        let parsed = ::serde_json::from_str::<::serde_json::Value>(detail);
-        if !parsed.is_ok_and(|value| value.is_object()) {
-            return Screened::Refused(refused(
-                MALFORMED_DETAIL,
-                "Detail is malformed.".to_string(),
-            ));
+        if let Err(refusal) = crate::state::validate_detail(detail) {
+            return Screened::Refused(refused(MALFORMED_DETAIL, refusal.message()));
         }
     }
 

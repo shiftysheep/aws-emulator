@@ -1,59 +1,72 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The KMS grant a POLICY ENGINE encrypted under a customer managed key holds on that key,
-//! and its retirement when the engine goes.
+//! The KMS grants a POLICY ENGINE encrypted under a customer managed key holds on that key,
+//! and their retirement when the engine goes.
 //!
 //! A policy engine whose `encryptionKeyArn` names a key of the caller's has its policies
 //! wrapped under a key THIS SERVICE does not own, and it cannot use that key on the strength
 //! of its own say-so: the authorization has to be one AWS KMS itself holds. So a create that
-//! names such a key TAKES a grant on it before the engine is written — for the service
+//! names such a key TAKES its grants on it before the engine is written — one per holder of
+//! the key for that engine ([`POLICY_ENGINE_GRANT_HOLDERS`]), each for the service
 //! principal a key policy written for Bedrock AgentCore names
-//! ([`super::customer_managed_key::AGENTCORE_SERVICE_PRINCIPAL`]), limited to the data-key
-//! operations wrapping the engine's policies needs and confined to the ONE engine it was taken
-//! for (`GrantConstraints$SourceArn`, beside the encryption context that use carries) — and a
-//! key KMS will not let it take that grant on is a key the engine cannot be encrypted under,
-//! so the create is REFUSED and no engine is written. `kms:ListGrants` on the key is then the
-//! record of what authorization this service holds on it, which is what a key's owner audits,
-//! and DELETING the engine RETIRES the grant again, because an authorization outlives nothing
-//! it was taken for.
+//! ([`super::customer_managed_key::AGENTCORE_SERVICE_PRINCIPAL`]), limited to the operations
+//! wrapping the engine's policies needs ([`POLICY_ENGINE_GRANT_OPERATIONS`]) and confined to
+//! the ONE engine it was taken for (`GrantConstraints$SourceArn`, beside the encryption
+//! context that use carries) — and a key KMS will not let it take those grants on is a key the
+//! engine cannot be encrypted under, so the create is REFUSED and no engine is written.
+//! `kms:ListGrants` on the key is then the record of what authorization this service holds on
+//! it, which is what a key's owner audits, and DELETING the engine RETIRES them again, because
+//! an authorization outlives nothing it was taken for.
 //!
-//! The grant itself is taken and retired by the ONE grant lifecycle of this crate
+//! The grants themselves are taken and retired by the ONE grant lifecycle of this crate
 //! ([`super::memory_encryption_key::take`] and [`super::memory_encryption_key::retire`]),
 //! which a memory's own grant goes through as well: the call, the constraints, the forward
 //! access session it is made in and the reading of what KMS answered are the same for both, so
-//! what lives here is only what a POLICY ENGINE's grant differs by — the resource it is
-//! confined to, the encryption-context entry it carries and the principal it is issued to —
-//! and the class this operation refuses in.
+//! what lives here is only what a POLICY ENGINE's grants differ by — the resource they are
+//! confined to, the encryption-context entry they carry, the principal they are issued to, the
+//! operations they permit and how many there are — and the class this operation refuses in.
 
 use super::customer_managed_key::{
-    key_use_denied_message, key_validation, AGENTCORE_SERVICE_PRINCIPAL,
-    POLICY_ENGINE_ARN_CONTEXT_KEY,
+    key_validation, AGENTCORE_SERVICE_PRINCIPAL, POLICY_ENGINE_ARN_CONTEXT_KEY,
 };
 use super::memory_encryption_key::{GrantFor, KeyGrantRefusal};
 use super::KeyRefusal;
-
-use crate::ops::types::AccessDeniedException;
 
 /// The member a policy engine names its customer managed key in, as a refusal of the value it
 /// carried names it: the same member a memory names its own key in, so the one spelling of it
 /// serves both ([`super::memory_encryption_key::ENCRYPTION_KEY_ARN_MEMBER`]).
 pub use super::memory_encryption_key::ENCRYPTION_KEY_ARN_MEMBER;
 
-/// The KMS operations one of these grants permits, as the key's own grant list reports them:
-/// the two the memory gate of this crate takes for the same reason
-/// ([`super::memory_encryption_key::GRANT_OPERATIONS`]) — exactly what wrapping a resource's
-/// material under the key needs and no more, which is envelope encryption and is the whole of
-/// a grant "that allows Amazon Web Services principals to use KMS keys in cryptographic
-/// operations". No management operation is in it: a grant taken to encrypt one resource has no
-/// reason to carry one.
-pub use super::memory_encryption_key::GRANT_OPERATIONS as POLICY_ENGINE_GRANT_OPERATIONS;
+/// The KMS operations one of a policy engine's grants permits, as the key's own grant list
+/// reports them.
+///
+/// A holder of the key for a policy engine does the whole of envelope encryption over the
+/// engine's policies — it draws a data key and wraps a policy under it (`GenerateDataKey`,
+/// `Encrypt`), unwraps one to evaluate it (`Decrypt`) and reads the key itself to learn what it
+/// may do with it (`DescribeKey`) — and nothing beyond that: no management operation is in it,
+/// because a grant taken to encrypt one resource has no reason to carry one.
+pub const POLICY_ENGINE_GRANT_OPERATIONS: [&str; 4] =
+    ["Encrypt", "Decrypt", "GenerateDataKey", "DescribeKey"];
 
 /// One grant a policy engine holds on the customer managed key its policies are wrapped under:
 /// the key's own ARN and the `GrantId` KMS minted, which is what retiring it names — the same
 /// record a memory keeps of its own grant ([`super::memory_encryption_key::MemoryKeyGrant`]).
 pub use super::memory_encryption_key::MemoryKeyGrant as PolicyEngineKeyGrant;
 
-/// Take the grant the policy engine `policy_engine_arn` needs on the key `encryption_key_arn`
+/// What the two grants a policy engine holds on its key are taken FOR, in the order they are
+/// taken: the engine's own policies, and the authorization decisions it evaluates them for.
+///
+/// AWS takes ONE grant per holder of the key — the engine's policy store, which writes the
+/// policies the key wraps, and the evaluation path, which unwraps them for every decision it
+/// takes — so `kms:ListGrants` on the key shows one grant per holder and a key's owner can
+/// withdraw either without the other. Each is NAMED after the engine and the holder it was
+/// taken for, so a retried create of the same engine asks for the two grants it already holds
+/// rather than two more ([`super::memory_encryption_key::GrantFor::name`]), and the suffix is
+/// inside `GrantName`'s own `^[a-zA-Z0-9:/_-]+$`
+/// (`smithy_query(query="shape",shape="CreateGrantRequest",member="Name",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
+const POLICY_ENGINE_GRANT_HOLDERS: [&str; 2] = ["policies", "evaluation"];
+
+/// Take the grants the policy engine `policy_engine_arn` needs on the key `encryption_key_arn`
 /// names, for the caller of `ctx`.
 ///
 /// An empty list for an engine that names no key (the member is optional, and an engine created
@@ -63,8 +76,9 @@ pub use super::memory_encryption_key::MemoryKeyGrant as PolicyEngineKeyGrant;
 /// an authorization answer is the access denial carrying this service's head and KMS's own
 /// sentence, and everything else KMS said about the key fails the member that named it.
 ///
-/// `policy_engine_id` is the identity the grant is NAMED after, so a retried create of the same
-/// engine asks for the grant it already holds rather than a second one.
+/// `policy_engine_id` is the identity the grants are NAMED after, so a retried create of the
+/// same engine asks for the grants it already holds rather than more
+/// ([`POLICY_ENGINE_GRANT_HOLDERS`]).
 ///
 /// Call it with NO store of this service held: it awaits.
 pub async fn take_policy_engine_key_grant<
@@ -77,22 +91,29 @@ pub async fn take_policy_engine_key_grant<
     policy_engine_id: &str,
     policy_engine_arn: &str,
 ) -> Result<Vec<PolicyEngineKeyGrant>, KeyRefusal> {
-    super::memory_encryption_key::take(
-        engine,
-        ctx,
-        request_region,
-        encryption_key_arn,
-        GrantFor {
-            name: policy_engine_id,
-            resource_arn: policy_engine_arn,
-            context_key: POLICY_ENGINE_ARN_CONTEXT_KEY,
-            // The service principal a key policy written for this service names, which is the
-            // grantee a client auditing the key's grants reads.
-            grantee_service_principal: Some(AGENTCORE_SERVICE_PRINCIPAL),
-        },
-    )
-    .await
-    .map_err(|refusal| engine_refusal(encryption_key_arn.unwrap_or_default(), &refusal))
+    let mut held = Vec::new();
+    for holder in POLICY_ENGINE_GRANT_HOLDERS {
+        let name = format!("{policy_engine_id}-{holder}");
+        let taken = super::memory_encryption_key::take(
+            engine,
+            ctx,
+            request_region,
+            encryption_key_arn,
+            GrantFor {
+                name: &name,
+                resource_arn: policy_engine_arn,
+                context_key: POLICY_ENGINE_ARN_CONTEXT_KEY,
+                // The service principal a key policy written for this service names, which is
+                // the grantee a client auditing the key's grants reads.
+                grantee_service_principal: Some(AGENTCORE_SERVICE_PRINCIPAL),
+                operations: &POLICY_ENGINE_GRANT_OPERATIONS,
+            },
+        )
+        .await
+        .map_err(|refusal| engine_refusal(&refusal))?;
+        held.extend(taken);
+    }
+    Ok(held)
 }
 
 /// Retire every grant `grants` holds, through the same lifecycle that took them.
@@ -111,15 +132,14 @@ pub async fn retire_policy_engine_key_grants(
 }
 
 /// What a create refused on `refusal` answers: the access denial for an authorization answer —
-/// this service's own head naming the key, with KMS's sentence after it, exactly as the gate
-/// words a use no authority reaches ([`key_use_denied_message`]) — and the validation refusal
-/// of the member that named the key for everything else KMS said about it, there being no class
-/// of this service's to word that in.
-fn engine_refusal(key_arn: &str, refusal: &KeyGrantRefusal) -> KeyRefusal {
+/// the ONE sentence this plane words a key no authority lets it use with
+/// ([`super::key_refusal_wording::policy_engine_key_denial`]), so a key the caller may not let
+/// this service take a grant on is refused exactly as a key that withholds the data-key draw is
+/// — and the validation refusal of the member that named the key for everything else KMS said
+/// about it, there being no class of this service's to word that in.
+fn engine_refusal(refusal: &KeyGrantRefusal) -> KeyRefusal {
     if refusal.unauthorized() {
-        return KeyRefusal::AccessDenied(AccessDeniedException {
-            message: Some(key_use_denied_message(key_arn, Some(&refusal.stated))),
-        });
+        return KeyRefusal::AccessDenied(super::key_refusal_wording::policy_engine_key_denial());
     }
     KeyRefusal::Validation(key_validation(
         ENCRYPTION_KEY_ARN_MEMBER,

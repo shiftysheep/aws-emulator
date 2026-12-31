@@ -9,18 +9,15 @@
 //! > only variable parts are the request's own id, the api's configuration and the request's
 //! > values: a request the api authenticated nobody for is stated as an unauthorized request,
 //! > naming it by the id the log opens with, and the gateway response it was answered through
-//! > is stated as that response type and the status it carried. An authorizer that EVALUATED
-//! > the identity the request presented states its verdict as one event either way — the token
-//! > accepted, or not accepted — naming the authorizer by the ID the log's own authorizer line
-//! > names it by, so the step of the authorizer walk the request stopped at is readable
-//! > whichever way it went. Nothing of how the emulator read a value presented as a
-//! > credential reaches the log, and neither does the value.
+//! > is stated as that response type and the status it carried. Nothing of how the emulator read
+//! > a value presented as a credential reaches the log — neither the reading, nor the value, nor
+//! > a sentence of this emulator's own about the authorizer it asked.
 //!
 //! The rows differ along what the rule generalises over: WHAT the simulated request presented at
 //! the authorizer's identity source — a value that is not a signed token at all, a token another
 //! pool minted, the pool's own token with its signature rewritten (a different gateway response
 //! and so a different status), and nothing — and the accepted token is the control, whose log
-//! states no such event at all.
+//! states a completed execution instead.
 //!
 //! Only a cross-service suite can pin this: the api and the authorizer record are API Gateway's,
 //! while the pool that minted the tokens is Amazon Cognito's. The harness is the sibling
@@ -36,8 +33,9 @@ use crate::test_invoke_authorizer_cognito_claims::{
 /// The gateway response type a request that authorized nobody is answered through.
 const UNAUTHORIZED_TYPE: &str = "UNAUTHORIZED";
 
-/// The name the authorizer under test is created with; its verdict event names it by the ID the
-/// create minted instead, which is how the log identifies an authorizer.
+/// The name the authorizer under test is created with; no event of the log names it, because a
+/// test-invoke log carries API Gateway's own line templates and none of them states the
+/// authorizer's configuration.
 const AUTHORIZER_NAME: &str = "log-pool-authorizer";
 
 /// The status that response type carries.
@@ -51,16 +49,19 @@ const DENIED_TYPE: &str = "ACCESS_DENIED";
 const DENIED_STATUS: u16 = 403;
 
 /// Words no execution-log event of API Gateway carries: the emulator's own reading of a value
-/// presented as a credential, and the sentence it once composed about a gateway response.
+/// presented as a credential, the sentence it once composed about a gateway response, and the
+/// sentences it once wrote about the authorizer it asked and the identity source it reads.
 const EMULATOR_PROSE: &[&str] = &[
     "JSON Web Token",
     "would have received HTTP",
     "Answered through this API",
     "is not one its issuer signed",
     "is no user pool this authorizer accepts",
+    "the presented identity token",
+    "identity source:",
 ];
 
-/// The id the log opens with, which is the id of the invocation it is the log of.
+/// The id the log opens with, which names the request the log is the log OF.
 fn logged_request_id(case: &str, log: &str) -> String {
     log.lines()
         .next()
@@ -70,6 +71,11 @@ fn logged_request_id(case: &str, log: &str) -> String {
         .to_string()
 }
 
+/// The request identifier API Gateway names a TEST INVOCATION by, which the log's opening line
+/// and the events that name the REQUEST carry — fixed text, written out here rather than read
+/// from the code under test.
+const TEST_INVOKE_REQUEST_ID: &str = "test-invoke-request";
+
 /// One row: what the request presents, and the gateway response the api then answers through.
 struct Row {
     case: &'static str,
@@ -78,14 +84,6 @@ struct Row {
     /// The gateway response the log must state, or `None` for the accepted control, whose log
     /// states a completed execution instead.
     answered_through: Option<(&'static str, u16)>,
-}
-
-/// The verdict event an authorizer that EVALUATED the presented identity token states, for the
-/// outcome `accepted`: the pair of events the refusal and the acceptance are stated as. The
-/// authorizer is named the way the log's own authorizer line names it — by its ID.
-fn verdict_event(authorizer_id: &str, accepted: bool) -> String {
-    let verdict = if accepted { "accepted" } else { "did not accept" };
-    format!("Authorizer {authorizer_id} {verdict} the presented identity token")
 }
 
 #[tokio::test]
@@ -182,6 +180,11 @@ async fn an_unaccepted_identity_is_logged_as_an_unauthorized_request_and_its_gat
             .unwrap_or_else(|| panic!("case {case:?}: the simulation reports a log, got {reported}"))
             .to_string();
         let request_id = logged_request_id(case, &log);
+        assert_eq!(
+            request_id, TEST_INVOKE_REQUEST_ID,
+            "case {case:?}: expected the log to name the test invocation by \
+             {TEST_INVOKE_REQUEST_ID:?}, got {request_id:?}"
+        );
         let unauthorized = format!("Unauthorized request: {request_id}");
 
         match row.answered_through {
@@ -202,23 +205,6 @@ async fn an_unaccepted_identity_is_logged_as_an_unauthorized_request_and_its_gat
                     "case {case:?}: expected no completed execution for a refused request, got \
                      {log:?}"
                 );
-                // The authorizer's verdict on what it EVALUATED: a request that presented a
-                // value is stated as the authorizer not accepting it, and one that presented
-                // nothing at the identity source carries no such event at all, because no
-                // token was evaluated.
-                let verdict = verdict_event(&authorizer, false);
-                if row.presented.is_some() {
-                    assert!(
-                        log.contains(&verdict),
-                        "case {case:?}: expected the log to state {verdict:?}, got {log:?}"
-                    );
-                } else {
-                    assert!(
-                        !log.contains("the presented identity token"),
-                        "case {case:?}: expected no verdict on a token nothing presented, got \
-                         {log:?}"
-                    );
-                }
             }
             None => {
                 assert!(
@@ -234,12 +220,6 @@ async fn an_unaccepted_identity_is_logged_as_an_unauthorized_request_and_its_gat
                 assert!(
                     log.contains("Successfully completed execution"),
                     "case {case:?}: expected the completed execution, got {log:?}"
-                );
-                // ...and the same verdict event, on the other outcome: the token was accepted.
-                let verdict = verdict_event(&authorizer, true);
-                assert!(
-                    log.contains(&verdict),
-                    "case {case:?}: expected the log to state {verdict:?}, got {log:?}"
                 );
             }
         }

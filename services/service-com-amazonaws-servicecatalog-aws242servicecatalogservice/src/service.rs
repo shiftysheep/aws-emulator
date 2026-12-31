@@ -39,9 +39,23 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! `override_operation` is taken for the one answer a layer in FRONT of the framework's own
+//! deserialize -> validate -> handle sequence can give: a constraint clause about a
+//! COLLECTION member states the collection the request carried, and one about a long value
+//! states that value whole, where that sequence's validating walk has only a summary of the
+//! size and an elided prefix ([`submitted_collections`]). It is not a re-route — the wrapper
+//! delegates to the very operation the generated table names.
+//!
+//! The clause for the one constraint class that walk cannot report at all — a MAP KEY outside
+//! the set its shape declares — lives beside it ([`property_map`]), applied by the handler the
+//! key would otherwise be stored by.
+
+pub(crate) mod property_map;
+mod submitted_collections;
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -52,6 +66,12 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The operations whose constraint refusals state the COLLECTION, and the whole value,
+    /// the request carried, where the framework's own walk has only a summary of the size or
+    /// an elided prefix ([`submitted_collections`]). Keyed by the routing key the protocol
+    /// resolves — the key the generated table uses — and built from the SAME shared engine, so
+    /// a wrapped operation reads and writes the one store.
+    quoting_submitted_collections: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -60,6 +80,8 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
+            quoting_submitted_collections:
+                submitted_collections::quoting_submitted_collections(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -112,12 +134,25 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the operation named here is the one the generated routing table
+        // holds for this request's own key, wrapped so that a constraint clause states the
+        // collection — and the whole value — the request carried, which the framework's own
+        // deserialize -> validate -> handle sequence has only a summary of
+        // ([`submitted_collections`]). A request that clause changes nothing about is handed
+        // to that very operation untouched.
+        //
+        // The routing key is resolved in the codec the request is SERVED in — this model
+        // declares two (`awsJson1_1`, `rpcv2Cbor`) and each request names the service and the
+        // operation in the one it travels in — so both wire forms reach the same wrapper
+        // rather than only the first-declared one. A request the protocol names NO key for
+        // declines here, leaving the generated table's own routing untouched.
+        let key = self
+            .definition()
+            .wire_protocol(req)
+            .protocol()
+            .routing_key(req)
+            .ok()?;
+        self.quoting_submitted_collections.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

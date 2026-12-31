@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The provisioning-profile half of this service's state: the record a create writes, the
-//! claim certificate material minted with it, and the removal a delete performs.
+//! claim certificate material minted with it, the removal a delete performs, and the
+//! account-level configuration record provisioning is set up under in each region.
 //!
 //! A child module of [`super`] rather than more of `state.rs`: a provisioning profile is
 //! one concern, and it is the only resource of this service that holds certificate material
@@ -31,6 +32,36 @@ pub const PROVISIONING_PROFILE_RESOURCE_TYPE: &str = "ProvisioningProfile";
 /// a connector destination's does ([`resource_name_not_found_message`]). The identifier the
 /// caller sent is still reported, on the `ResourceId` member the shape declares for it.
 pub const PROVISIONING_PROFILE_ABSENT_REASON: &str = "Provisioning Profile resource not found";
+
+/// How a provisioning-profile call states that this account has no PROVISIONING ACCOUNT
+/// CONFIGURATION record in the region the request was signed for.
+///
+/// FIXED text, quoting no request value: it names the record that is missing — the
+/// account-level configuration provisioning is set up under — rather than the profile the
+/// request addressed, which is what the recorded delete of a provisioning profile in an
+/// account that had never set provisioning up answers.
+pub const PROVISIONING_ACCOUNT_CONFIGURATION_ABSENT_REASON: &str =
+    "Account configuration record not found";
+
+/// The `ResourceType` this service reports the provisioning account configuration record
+/// under — the record itself rather than a profile within it, as
+/// [`PROVISIONING_PROFILE_RESOURCE_TYPE`] is for one profile.
+pub const PROVISIONING_ACCOUNT_CONFIGURATION_RESOURCE_TYPE: &str = "AccountConfiguration";
+
+/// The modelled `ResourceNotFoundException` a provisioning-profile call answers when this
+/// account holds no provisioning account configuration record in the request's region: the
+/// sentence above and the `ResourceType` of the record that is missing.
+///
+/// The request carries no identifier FOR THAT RECORD — it is a per-account, per-region
+/// singleton, like the custom endpoint ([`custom_endpoint_not_found_on_read`]) — so there is
+/// nothing for `ResourceId` to report and it stays absent.
+pub fn provisioning_account_configuration_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(PROVISIONING_ACCOUNT_CONFIGURATION_ABSENT_REASON.to_string()),
+        resource_id: None,
+        resource_type: Some(PROVISIONING_ACCOUNT_CONFIGURATION_RESOURCE_TYPE.to_string()),
+    }
+}
 
 /// The resource-type segment a provisioning profile's ARN carries, which is both what the
 /// `ProvisioningProfileArn` pattern
@@ -300,6 +331,37 @@ impl ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState {
             .iter()
             .filter_map(|id| self.provisioning_profiles.get(id))
             .filter(move |profile| profile.region == region)
+    }
+
+    /// Whether this account holds a provisioning account configuration record in `region`.
+    ///
+    /// A pure read: a region with no record gets none written for it, so asking has no effect
+    /// on what a later caller sees.
+    pub fn has_provisioning_account_configuration(&self, region: &str) -> bool {
+        self.provisioning_account_configurations.contains(region)
+    }
+
+    /// Record that this account's provisioning is set up in `region`, which creating a
+    /// provisioning profile there does, answering whether the record is now held.
+    ///
+    /// `false` only when this store cannot take on another region: it already holds
+    /// [`MAX_CONFIGURED_REGIONS`] of them — the same rule, and the same bound, as this
+    /// service's other per-region records
+    /// ([`ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState::register_custom_endpoint`]) — so a caller that varies its
+    /// signing region cannot make this set grow without end. The CALLER refuses its create on
+    /// that answer, BEFORE it writes anything else, rather than storing a profile in a region
+    /// whose configuration record this store does not hold: the two must not disagree about a
+    /// region that holds a profile.
+    pub fn record_provisioning_account_configuration(&mut self, region: &str) -> bool {
+        if self.provisioning_account_configurations.contains(region) {
+            return true;
+        }
+        if self.provisioning_account_configurations.len() >= MAX_CONFIGURED_REGIONS {
+            return false;
+        }
+        self.provisioning_account_configurations
+            .insert(region.to_string());
+        true
     }
 
     /// Store `profile`, keyed by its own id and appended to the order every operation that

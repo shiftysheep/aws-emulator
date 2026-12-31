@@ -296,6 +296,7 @@ impl AutoScalingState {
         let rolling_back = refresh.is_rolling_back();
         let baking = refresh.is_baking();
         let bake_time = refresh.bake_time();
+        let updates_instances = refresh.updates_instances();
 
         // A cancellation replaces nothing further and rolls nothing back, so the only
         // step a refresh being cancelled owes is the end of that cancellation — which
@@ -367,8 +368,12 @@ impl AutoScalingState {
         // every instance it set out to is NOT complete while the wait it runs under is
         // still owed ([`StoredInstanceRefresh::bake_time`]): it reports every instance
         // updated and bakes, and the end of that wait is what completes it. A refresh
-        // asked to wait nothing has nothing to wait and finishes here.
-        if !baking && !bake_time.is_zero() {
+        // asked to wait nothing has nothing to wait and finishes here — and so does one
+        // that had no instance to UPDATE at all
+        // ([`StoredInstanceRefresh::updates_instances`]), whatever wait it was started
+        // with: the wait stands at the end of the updating, and a refresh that updated
+        // nothing never reached one.
+        if !baking && !bake_time.is_zero() && updates_instances {
             if let Some(refresh) = self.instance_refreshes.get_mut(index) {
                 refresh.status = REFRESH_BAKING.to_string();
                 refresh.percentage_complete = 100;

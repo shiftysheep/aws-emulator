@@ -70,6 +70,11 @@ fn allowed_per_container_description(counted: &str, container: &str) -> String {
 /// each is published below under its own code; it also states the sentence published under
 /// three of the codes below, which this catalog had worded in its own voice.
 ///
+/// It states four more: the SCENES of one workspace (`L-8E0F7923`), the resources one
+/// TwinMaker IMPORT job may carry (`L-8537DB8F`), the PROPERTIES of one component type or
+/// component (`L-D8DF6F6C`) — each at the limit it publishes for that code — and the SIZE of
+/// a component type's composition tree (`L-62EFDD1A`), so those rows are published below too.
+///
 /// This service states a SIZE's unit in the sentence rather than in `Unit`, which is what
 /// the recorded sentence of its import-file row does, so such a row is published counted.
 pub(in crate::state) fn iottwinmaker_quotas() -> Vec<QuotaRow> {
@@ -140,8 +145,45 @@ pub(in crate::state) fn iottwinmaker_quotas() -> Vec<QuotaRow> {
             .code("L-2064CF20")
             .describe(&job_resources_description("SiteWise export resources")),
         // The TAG plane of one resource, which this service publishes as a hard limit of the
-        // service rather than an allowance an account may ask to have raised.
-        allowed_per_container("L-6A666826", "tags", "resource", 50.0).fixed(),
+        // service rather than an allowance an account may ask to have raised. Its SENTENCE is
+        // the one the recorded listing states under the code, which words the plane as the
+        // tags of any resource that HAS AN ARN and names the resources that do, so it is cited
+        // rather than taken from the counted class.
+        allowed_per_container("L-6A666826", "tags", "resource", 50.0)
+            .fixed()
+            .describe(
+                "The maximum number of tags that can be placed on any resource with an ARN \
+                 (like workspace, entity, component type, etc.).",
+            ),
+        // Three further planes the recorded listing binds to codes of this service, each
+        // published under its own code at the limit that listing states for it: the SCENES of
+        // one workspace, the resources ONE TwinMaker IMPORT job may carry — the import half of
+        // the pair whose export half is published under `L-43909161` above, so it carries that
+        // class's sentence — and the PROPERTIES one component type or component may declare.
+        // The sentences of the scene and property planes are not among the data available
+        // here, so each carries the counted class's wording around its own resource and
+        // container, replaced the moment the row's own can be sourced.
+        allowed_per_container("L-8E0F7923", "scenes", "workspace", 100.0),
+        quota("Number of TwinMaker import resources per job", 100_000.0)
+            .code("L-8537DB8F")
+            .describe(&job_resources_description("TwinMaker import resources")),
+        allowed_per_container(
+            "L-D8DF6F6C",
+            "properties",
+            "component type or component",
+            800.0,
+        ),
+        // The SIZE of one component type's composition tree, published under the code the
+        // recorded listing binds that plane to: the plane beside the composition-tree DEPTH
+        // published under `L-6B0BA854` above, counted the way this service counts its trees.
+        // Neither the limit nor the sentence of this row is among the data available here, so
+        // it carries the limit this service publishes for the component types of one workspace
+        // — the tree's own population — and the voice its sourced composition-tree row is
+        // worded in; both are a choice of this catalog rather than published facts, replaced
+        // the moment the row's own can be sourced.
+        quota("Component type composition tree size", 1_000.0)
+            .code("L-62EFDD1A")
+            .describe("The maximum size of a component type composition tree."),
     ]
 }
 

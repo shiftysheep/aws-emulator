@@ -254,6 +254,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             inherited
         };
 
+        // The CUSTOMER MANAGED KEY the restored cluster is to be encrypted with, admitted
+        // exactly as `CreateCluster` admits one and for the same reason: `kmsKeyId` is a
+        // REFERENCE KMS resolves, the restored cluster records the key's own ARN, and a key
+        // KMS will not encrypt under is a cluster that could never encrypt its storage
+        // ([`state::customer_key`]). A restore naming no key uses the account's default key,
+        // which is not the account's key to resolve or to authorize on.
+        let mut kms_key_id = input.kms_key_id.clone();
+        let mut key_grants = Vec::new();
+        if let Some(identifier) = input.kms_key_id.as_deref() {
+            match state::customer_key::admit(
+                &*self.engine,
+                ctx,
+                &region,
+                identifier,
+                state::customer_key::GRANTS_PER_CLUSTER,
+            )
+            .await
+            {
+                state::customer_key::Admission::Admitted { key_arn, grants } => {
+                    kms_key_id = Some(key_arn);
+                    key_grants = grants;
+                }
+                state::customer_key::Admission::Refused(refusal) => {
+                    return Err(match refusal {
+                        state::customer_key::Refusal::Unusable(message) => {
+                            RestoreClusterFromSnapshotErrorModeled::ValidationException(
+                                ValidationException { message },
+                            )
+                        }
+                        state::customer_key::Refusal::Unauthorized(message) => {
+                            RestoreClusterFromSnapshotErrorModeled::AccessDeniedException(
+                                AccessDeniedException { message },
+                            )
+                        }
+                    }
+                    .into());
+                }
+                state::customer_key::Admission::Unknown => {}
+            }
+        }
+
         // The restored cluster's DATA PLANE, opened BEFORE its record is written and exactly
         // as `CreateCluster` opens one: `clusterEndpoint` is the address a client afterwards
         // dials with a MongoDB driver, so the stored record carries the `host:port` of the
@@ -279,6 +320,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // restores none: the alternative is a cluster whose required endpoint names an address
         // no MongoDB client could ever reach.
         let Some(plane) = opened else {
+            // A restore that mints no cluster leaves no authorization on its key behind.
+            state::customer_key::retire(&*self.engine, ctx, &region, &key_grants).await;
             return Err(
                 RestoreClusterFromSnapshotErrorModeled::InternalServerException(
                     InternalServerException {
@@ -290,7 +333,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let cluster_endpoint = plane.endpoint().to_string();
 
-        let cluster = {
+        // `Ok` is the cluster this call MINTED; `Err` is the refusal it answers instead, which
+        // mints none — so the authorization taken above is given back before that refusal is
+        // returned, rather than being left on the key for a cluster this call did not create.
+        let minted: Result<Cluster, RestoreClusterFromSnapshotError> = {
             let mut guard = store.lock();
             // The lock was released while the socket was opened, so every value read before
             // it was dropped is judged again here, in the same critical section that
@@ -304,71 +350,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The record is built from THIS read of the snapshot: what a snapshot captures
             // is fixed when it is taken, so these are the values the socket above was opened
             // with, and what the gap can change is whether the snapshot is there at all.
-            let Inherited {
-                source,
-                admin_user_name,
-                subnet_ids: snapshot_subnet_ids,
-                vpc_security_group_ids: snapshot_vpc_security_group_ids,
-                // The documents the snapshot captured are already on the volume of the plane
-                // opened above, copied there from this same snapshot: what a snapshot holds is
-                // fixed when it is taken, so this read carries the same data and the record
-                // itself holds none.
-                data: _,
-            } = inherited_from_snapshot(&mut guard, &input.snapshot_arn)?;
-            state::ensure_cluster_capacity(guard.clusters.len())
-                .map_err(RestoreClusterFromSnapshotErrorModeled::ServiceQuotaExceededException)?;
-            name_is_free(&guard, &cluster_name, &input.cluster_name)?;
-            // Everything the request does not carry comes from the snapshot's record of the
-            // cluster it was taken from, EXCEPT where the member a restore models documents
-            // what the service uses when that member is absent: such a member takes its
-            // documented default, not the source's value. The members
-            // `RestoreClusterFromSnapshot` models are the ones a restore may change.
-            let record = state::ClusterRecord {
-                cluster_name,
-                cluster_arn,
-                // `register_minted_cluster` below starts the transition this mint owes the
-                // cluster, which is what sets the status and how long it stays in flight.
-                status: String::new(),
-                change_in_flight_until: None,
-                cluster_endpoint,
-                create_time: create_time.clone(),
-                admin_user_name,
-                admin_user_password: source.admin_user_password,
-                auth_type: source.auth_type,
-                shard_capacity: input.shard_capacity.unwrap_or(source.shard_capacity),
-                shard_count: source.shard_count,
-                shard_instance_count: input
-                    .shard_instance_count
-                    .or(source.shard_instance_count),
-                vpc_security_group_ids: input
-                    .vpc_security_group_ids
-                    .unwrap_or(snapshot_vpc_security_group_ids),
-                subnet_ids: input.subnet_ids.unwrap_or(snapshot_subnet_ids),
-                preferred_maintenance_window: source.preferred_maintenance_window,
-                preferred_backup_window: source.preferred_backup_window,
-                backup_retention_period: source.backup_retention_period,
-                // `RestoreClusterFromSnapshotInput$kmsKeyId` documents the absent case for
-                // itself — "If an encryption key is not specified here, Amazon DocumentDB
-                // uses the default encryption key that KMS creates for your account" — the
-                // same sentence `CreateClusterInput$kmsKeyId` carries, so a restore naming
-                // no key reports the account default rather than the source snapshot's key
-                // (the inheritance rule belongs to `CopyClusterSnapshotInput$kmsKeyId`).
-                kms_key_id: input
-                    .kms_key_id
-                    .unwrap_or_else(|| state::AWS_OWNED_KMS_KEY.to_string()),
-                shards: state::shards_for(source.shard_count, &create_time, &[]),
-                // Tags are the restore request's own, as its `tags` member is "the tag names
-                // to be assigned to the restored elastic cluster".
-                tags: input.tags.unwrap_or_default().into_iter().collect(),
-                // Nothing is pending for a cluster that has only just been restored.
-                pending_maintenance_actions: Vec::new(),
-            };
-            // The three collections a minted cluster occupies are written together, by the
-            // one site that enumerates them: the name index, the record map and the socket
-            // map. It also starts the transition this mint owes the cluster, so the cluster
-            // this response carries reports CREATING and the next caller to look sees it
-            // settled.
-            guard.register_minted_cluster(record, plane)
+            let inherited = inherited_from_snapshot(&mut guard, &input.snapshot_arn);
+            let inherited = inherited.and_then(|inherited| {
+                state::ensure_cluster_capacity(guard.clusters.len())
+                    .map_err(RestoreClusterFromSnapshotErrorModeled::ServiceQuotaExceededException)?;
+                name_is_free(&guard, &cluster_name, &input.cluster_name)?;
+                Ok(inherited)
+            });
+            match inherited {
+                Err(unserved) => Err(unserved),
+                // The record is built from THIS read of the snapshot: what a snapshot captures
+                // is fixed when it is taken, so these are the values the socket above was
+                // opened with, and what the gap can change is whether the snapshot is there at
+                // all.
+                Ok(Inherited {
+                    source,
+                    admin_user_name,
+                    subnet_ids: snapshot_subnet_ids,
+                    vpc_security_group_ids: snapshot_vpc_security_group_ids,
+                    // The documents the snapshot captured are already on the volume of the
+                    // plane opened above, copied there from this same snapshot: what a snapshot
+                    // holds is fixed when it is taken, so this read carries the same data and
+                    // the record itself holds none.
+                    data: _,
+                }) => {
+                    // Everything the request does not carry comes from the snapshot's record of
+                    // the cluster it was taken from, EXCEPT where the member a restore models
+                    // documents what the service uses when that member is absent: such a member
+                    // takes its documented default, not the source's value. The members
+                    // `RestoreClusterFromSnapshot` models are the ones a restore may change.
+                    let record = state::ClusterRecord {
+                        cluster_name,
+                        cluster_arn,
+                        // `register_minted_cluster` below starts the transition this mint owes
+                        // the cluster, which is what sets the status and how long it stays in
+                        // flight.
+                        status: String::new(),
+                        change_in_flight_until: None,
+                        cluster_endpoint,
+                        create_time: create_time.clone(),
+                        admin_user_name,
+                        admin_user_password: source.admin_user_password,
+                        auth_type: source.auth_type,
+                        shard_capacity: input.shard_capacity.unwrap_or(source.shard_capacity),
+                        shard_count: source.shard_count,
+                        shard_instance_count: input
+                            .shard_instance_count
+                            .or(source.shard_instance_count),
+                        vpc_security_group_ids: input
+                            .vpc_security_group_ids
+                            .unwrap_or(snapshot_vpc_security_group_ids),
+                        subnet_ids: input.subnet_ids.unwrap_or(snapshot_subnet_ids),
+                        preferred_maintenance_window: source.preferred_maintenance_window,
+                        preferred_backup_window: source.preferred_backup_window,
+                        backup_retention_period: source.backup_retention_period,
+                        // `RestoreClusterFromSnapshotInput$kmsKeyId` documents the absent case
+                        // for itself — "If an encryption key is not specified here, Amazon
+                        // DocumentDB uses the default encryption key that KMS creates for your
+                        // account" — the same sentence `CreateClusterInput$kmsKeyId` carries,
+                        // so a restore naming no key reports the account default rather than
+                        // the source snapshot's key (the inheritance rule belongs to
+                        // `CopyClusterSnapshotInput$kmsKeyId`). A restore that NAMES one
+                        // reports the key KMS resolved it to.
+                        kms_key_id: kms_key_id
+                            .unwrap_or_else(|| state::AWS_OWNED_KMS_KEY.to_string()),
+                        key_grants: key_grants.clone(),
+                        shards: state::shards_for(source.shard_count, &create_time, &[]),
+                        // Tags are the restore request's own, as its `tags` member is "the tag
+                        // names to be assigned to the restored elastic cluster".
+                        tags: input.tags.unwrap_or_default().into_iter().collect(),
+                        // Nothing is pending for a cluster that has only just been restored.
+                        pending_maintenance_actions: Vec::new(),
+                    };
+                    // The three collections a minted cluster occupies are written together, by
+                    // the one site that enumerates them: the name index, the record map and the
+                    // socket map. It also starts the transition this mint owes the cluster, so
+                    // the cluster this response carries reports CREATING and the next caller to
+                    // look sees it settled.
+                    Ok(guard.register_minted_cluster(record, plane))
+                }
+            }
+        };
+        let cluster = match minted {
+            Ok(cluster) => cluster,
+            Err(unserved) => {
+                state::customer_key::retire(&*self.engine, ctx, &region, &key_grants).await;
+                return Err(unserved);
+            }
         };
 
         Ok(RestoreClusterFromSnapshotOutput { cluster })

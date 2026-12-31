@@ -143,6 +143,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // An entitlement carries exactly one user attribute, whichever call states them: the
+        // window belongs to the entitlement rather than to one request
+        // ([`crate::state::entitlement_attributes_refusal`]). Refused before the store is
+        // taken, so an update this refuses leaves the entitlement as it stands.
+        if let Some(message) = input
+            .attributes
+            .as_deref()
+            .and_then(crate::state::entitlement_attributes_refusal)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // See `create_stack.rs` for why an engine without this service's store answers
         // "not written for that engine" rather than a fabricated success.
         let state = crate::state::service_state(&*self.engine)

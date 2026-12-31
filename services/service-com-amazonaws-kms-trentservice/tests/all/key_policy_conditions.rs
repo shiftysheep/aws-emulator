@@ -350,7 +350,7 @@ fn request_for(case: &str, operation: &str, key_id: &str, blob: &str) -> Value {
 fn explicit_deny(principal: &str, operation: &str, key_arn: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: kms:{operation} on resource: \
-         {key_arn} with an explicit deny in a resource-based policy"
+         {key_arn} with an explicit deny in a resource-based policy."
     )
 }
 

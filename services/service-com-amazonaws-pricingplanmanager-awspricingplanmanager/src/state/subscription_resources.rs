@@ -499,7 +499,10 @@ pub struct CoveredResource {
 ///
 /// `subscription`, when given, is the subscription the request is ABOUT, which is never
 /// "another" one: a request that names a resource its own subscription already covers is a
-/// different refusal ([`ResourceChangeRefusal::AlreadyAssociated`]).
+/// different refusal ([`ResourceChangeRefusal::AlreadyAssociated`]). WHICH subscription that
+/// value names is the store's one reading of it ([`super::subscription_key`]) — the same
+/// reading the record a change is applied to is found by — so the record it names is
+/// excluded whichever separator the caller wrote its ARN with.
 ///
 /// The answer is the FIRST resource the request named that is taken, in the request's own
 /// order, so a caller reading the refusal sees its own list's first offending entry.
@@ -508,9 +511,11 @@ pub fn resource_in_another_subscription<'store>(
     requested: &[String],
     subscription: Option<&str>,
 ) -> Option<CoveredResource> {
+    let about = subscription.map(super::subscription_key);
     let mut found: Option<(usize, CoveredResource)> = None;
     for record in stored {
-        if subscription == Some(record.arn.as_str()) {
+        let holder = super::subscription_key(&record.arn);
+        if about.as_deref() == Some(&*holder) {
             continue;
         }
         for (position, resource) in requested.iter().enumerate() {
@@ -1287,6 +1292,138 @@ mod tests {
         for (case, requested, subscription, expected) in rows {
             let requested: Vec<String> =
                 requested.iter().map(|arn| (*arn).to_string()).collect();
+            let actual = resource_in_another_subscription(&stored, &requested, *subscription);
+            let expected = expected.map(|(resource, holder)| CoveredResource {
+                resource_arn: resource.to_string(),
+                subscription_arn: holder.to_string(),
+            });
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: WHICH subscription a request is about is read the way this store reads any
+    /// subscription ARN ([`super::super::subscription_key`]), so the record that request
+    /// addresses is never scanned as a competing holder — whichever separator either side
+    /// writes between the resource type and the subscription id — while every other stored
+    /// subscription still answers for the resources it holds.
+    ///
+    /// The rows differ along the separator the subject record is stored under, the separator
+    /// the request addresses it with, which stored subscription holds the named resource,
+    /// the kind of resource, where in the request's list it sits, and whether the request
+    /// names a subscription at all or one this store holds nothing under.
+    #[test]
+    fn the_subscription_a_request_is_about_is_excluded_under_either_spelling() {
+        const SUBJECT_COLON: &str =
+            "arn:aws:pricingplanmanager::000000000000:subscription:sub_subject";
+        const SUBJECT_SLASH: &str =
+            "arn:aws:pricingplanmanager::000000000000:subscription/sub_subject";
+        const OTHER_COLON: &str = "arn:aws:pricingplanmanager::000000000000:subscription:sub_other";
+        const OTHER_SLASH: &str = "arn:aws:pricingplanmanager::000000000000:subscription/sub_other";
+        const ABSENT: &str = "arn:aws:pricingplanmanager::000000000000:subscription/sub_absent";
+
+        // (case, the ARN the subject is stored under, the ARN the other holder is stored
+        //  under, the subscription the request addresses, the resources it names, the
+        //  resource and the holder it is refused for)
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            &'a str,
+            Option<&'a str>,
+            &'a [&'a str],
+            Option<(&'a str, &'a str)>,
+        );
+        let rows: &[Row<'_>] = &[
+            (
+                "the subject addressed in the spelling it is stored under",
+                SUBJECT_COLON,
+                OTHER_COLON,
+                Some(SUBJECT_COLON),
+                &[DISTRIBUTION, WEB_ACL],
+                None,
+            ),
+            (
+                "the subject addressed with the other separator",
+                SUBJECT_COLON,
+                OTHER_COLON,
+                Some(SUBJECT_SLASH),
+                &[DISTRIBUTION, WEB_ACL],
+                None,
+            ),
+            (
+                "a subject stored under the slash, addressed with the colon",
+                SUBJECT_SLASH,
+                OTHER_COLON,
+                Some(SUBJECT_COLON),
+                &[WEB_ACL],
+                None,
+            ),
+            (
+                "a subject stored under the slash, addressed with the slash",
+                SUBJECT_SLASH,
+                OTHER_SLASH,
+                Some(SUBJECT_SLASH),
+                &[DISTRIBUTION],
+                None,
+            ),
+            (
+                "the other holder still answers for its own resource",
+                SUBJECT_COLON,
+                OTHER_SLASH,
+                Some(SUBJECT_SLASH),
+                &[HOSTED_ZONE],
+                Some((HOSTED_ZONE, OTHER_SLASH)),
+            ),
+            (
+                "the subject's resources are skipped, the taken one further down answers",
+                SUBJECT_SLASH,
+                OTHER_COLON,
+                Some(SUBJECT_COLON),
+                &[WEB_ACL, HOSTED_ZONE],
+                Some((HOSTED_ZONE, OTHER_COLON)),
+            ),
+            (
+                "the other holder addressed with the other separator: the subject answers",
+                SUBJECT_COLON,
+                OTHER_SLASH,
+                Some(OTHER_COLON),
+                &[DISTRIBUTION, HOSTED_ZONE],
+                Some((DISTRIBUTION, SUBJECT_COLON)),
+            ),
+            (
+                "a request about no subscription at all",
+                SUBJECT_SLASH,
+                OTHER_COLON,
+                None,
+                &[WEB_ACL],
+                Some((WEB_ACL, SUBJECT_SLASH)),
+            ),
+            (
+                "a subscription this store holds nothing under excludes nothing",
+                SUBJECT_COLON,
+                OTHER_COLON,
+                Some(ABSENT),
+                &[KEY_VALUE_STORE, DISTRIBUTION],
+                Some((DISTRIBUTION, SUBJECT_COLON)),
+            ),
+            (
+                "a resource no stored subscription covers",
+                SUBJECT_COLON,
+                OTHER_SLASH,
+                Some(SUBJECT_SLASH),
+                &[SECOND_DISTRIBUTION, KEY_VALUE_STORE],
+                None,
+            ),
+        ];
+
+        for (case, subject_arn, other_arn, subscription, requested, expected) in rows {
+            let stored = vec![
+                covering(subject_arn, &[DISTRIBUTION, WEB_ACL]),
+                covering(other_arn, &[HOSTED_ZONE]),
+            ];
+            let requested: Vec<String> = requested.iter().map(|arn| (*arn).to_string()).collect();
             let actual = resource_in_another_subscription(&stored, &requested, *subscription);
             let expected = expected.map(|(resource, holder)| CoveredResource {
                 resource_arn: resource.to_string(),

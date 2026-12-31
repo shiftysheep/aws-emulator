@@ -320,6 +320,14 @@ impl GuestBlockDevice {
         }
     }
 
+    /// Whether the NVMe driver presents this device, which is what decides whether it holds a
+    /// node of that driver's own `/dev/nvme<N>n1` sequence — and so whether a device enumerated
+    /// after it is numbered past it.
+    #[must_use]
+    pub fn is_nvme_namespace(&self) -> bool {
+        self.node.starts_with(NVME_NODE_PREFIX)
+    }
+
     /// The MODEL this device reports: the model the NVMe device presents — an EBS volume's, and an
     /// instance store's own — for a device the NVMe driver presents.
     ///
@@ -329,7 +337,7 @@ impl GuestBlockDevice {
     /// on the disk's own row.
     #[must_use]
     pub fn model(&self) -> &'static str {
-        if !self.node.starts_with(NVME_NODE_PREFIX) {
+        if !self.is_nvme_namespace() {
             return "";
         }
         match &self.kind {

@@ -247,6 +247,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The four names are modelled (`len 1..48`, pattern), so the boundary validator has
         // already refused a request that breaks one of those constraints. What is left here
         // is what the model cannot state.
+        //
+        // A restore that carries `autoScalingSpecification` makes this service register the
+        // restored table's scalable targets and their target-tracking policies in Application
+        // Auto Scaling, which it does on the CALLER'S behalf — so the caller's own permission
+        // for those calls is decided FIRST, ahead of anything this handler reads or writes,
+        // exactly where AWS decides it.
+        if let Some(specification) = input.auto_scaling_specification.as_ref() {
+            crate::state::auto_scaling_authorization::authorize(
+                &*self.engine,
+                ctx,
+                &crate::state::auto_scaling_authorization::configuring_actions(specification),
+                &input.target_table_name,
+            )
+            .map_err(RestoreTableErrorModeled::AccessDeniedException)?;
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RestoreTableErrorModeled::InternalServerException(InternalServerException {
                 message: Some(

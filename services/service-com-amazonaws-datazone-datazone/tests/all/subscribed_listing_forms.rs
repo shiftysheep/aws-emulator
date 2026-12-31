@@ -59,7 +59,7 @@ pub(crate) fn subscribed_forms_document(name: &str, description: &str) -> Value 
 /// shape="UserProfileId"), and NOT the one this emulator authenticates the caller as, so a
 /// project attributed to it is one the caller does not own and an ask against its listing
 /// awaits a decision.
-const ANOTHER_OWNER: &str = "a21c5b80-2d3e-4f11-8ab7-0c1d2e3f4a5c";
+pub(crate) const ANOTHER_OWNER: &str = "a21c5b80-2d3e-4f11-8ab7-0c1d2e3f4a5c";
 
 /// One published entity and what the rule says every reader of its subscribed listing
 /// reports for it.
@@ -170,7 +170,7 @@ fn forms_cases() -> Vec<FormsCase> {
 
 /// Create the asset type every case publishes against, answering nothing: the type carries
 /// the empty `formsInput` the docs allow, so what a case varies is the ASSET's forms.
-async fn asset_type(dz: &Emulator, domain: &str, producer: &str, name: &str) {
+pub(crate) async fn asset_type(dz: &Emulator, domain: &str, producer: &str, name: &str) {
     let created = dz
         .call(
             "POST",
@@ -191,7 +191,7 @@ async fn asset_type(dz: &Emulator, domain: &str, producer: &str, name: &str) {
 
 /// Publish `asset` (a `CreateAsset` body) owned by `producer` into the catalog, answering
 /// the asset id and the listing id the change set recorded it under.
-async fn publish(
+pub(crate) async fn publish(
     dz: &Emulator,
     domain: &str,
     producer: &str,
@@ -239,7 +239,7 @@ pub(crate) fn forms_at(body: &Value, pointer: &str) -> Option<Value> {
 }
 
 /// Ask for access to `listing` on behalf of `principal`, answering the create's response.
-async fn ask(dz: &Emulator, domain: &str, listing: &str, principal: &str) -> Value {
+pub(crate) async fn ask(dz: &Emulator, domain: &str, listing: &str, principal: &str) -> Value {
     let created = dz
         .call(
             "POST",

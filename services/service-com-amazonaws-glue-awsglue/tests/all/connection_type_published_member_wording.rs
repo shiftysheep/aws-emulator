@@ -44,9 +44,14 @@ async fn describe(router: &MultiServiceRouter, connection_type: &str) -> Value {
     .await
 }
 
-/// What the catalog states the STORED SECRET must be: the ARN of a secret of the service that
-/// holds it, which is what the pattern published beside it admits.
+/// What the catalog states the STORED SECRET must be for a connector it CATALOGUES: the ARN of a
+/// secret of the service that holds it, which is what the pattern published beside it admits.
 const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in SecretsManager ARN format";
+
+/// What it states for the same property on a connector published BY THE PROTOCOL its connector
+/// speaks: the sentence recorded beside that kind's own pattern, which the catalog states of every
+/// ARN-valued property of such a document.
+const REST_CONNECTOR_SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
 
 /// The label the catalog publishes the stored secret under for a connector it CATALOGUES.
 const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
@@ -64,6 +69,9 @@ struct SecretRow {
     connection_type: &'static str,
     /// The label the catalog publishes the secret under for that kind of connector.
     display_name: &'static str,
+    /// What the form published beside it requires of the value, which the catalog records per
+    /// kind of connector beside the label.
+    validation: &'static str,
 }
 
 /// One row per kind of connector the catalog serves: three it catalogues itself, reached three
@@ -73,23 +81,28 @@ const SECRET_ROWS: &[SecretRow] = &[
         case: "a SaaS source read over the vendor's API",
         connection_type: "ADOBEANALYTICS",
         display_name: SECRET_ARN_DISPLAY_NAME,
+        validation: SECRET_ARN_VALIDATION_DESCRIPTION,
     },
     SecretRow {
         case: "a relational engine reached over JDBC",
         connection_type: "MYSQL",
         display_name: SECRET_ARN_DISPLAY_NAME,
+        validation: SECRET_ARN_VALIDATION_DESCRIPTION,
     },
     SecretRow {
-        // The other document store of the catalog, whose row records no form of the secret:
-        // `MONGODB`'s records one of its own, which its own row publishes over this one.
-        case: "a document store reached by one URL",
-        connection_type: "DOCUMENTDB",
+        // A document store whose row records no form of the secret: the rows of the two stores
+        // reached by one connection string each record one of their own, which their own rows
+        // publish over this one.
+        case: "a document store reached with its own API token",
+        connection_type: "AZURECOSMOS",
         display_name: SECRET_ARN_DISPLAY_NAME,
+        validation: SECRET_ARN_VALIDATION_DESCRIPTION,
     },
     SecretRow {
         case: "a connector published as a REST integration",
         connection_type: "TYPEFORM",
         display_name: REST_CONNECTOR_SECRET_ARN_DISPLAY_NAME,
+        validation: REST_CONNECTOR_SECRET_ARN_VALIDATION_DESCRIPTION,
     },
 ];
 
@@ -138,9 +151,9 @@ async fn the_stored_secret_is_published_as_the_catalog_records_it() {
         let validation = &secret["Validations"][0];
         assert_eq!(
             validation.get("Description").and_then(Value::as_str),
-            Some(SECRET_ARN_VALIDATION_DESCRIPTION),
-            "case {case:?}: expected the form stated as {SECRET_ARN_VALIDATION_DESCRIPTION:?}, got \
-             {validation}"
+            Some(row.validation),
+            "case {case:?}: expected the form stated as {:?}, got {validation}",
+            row.validation
         );
         let patterns = string_list(validation, "Patterns");
         let published = Regex::new(&patterns[0]).unwrap_or_else(|error| {
@@ -234,13 +247,13 @@ async fn every_restated_member_is_published_with_the_shared_account() {
     }
 }
 
-/// One row of the client-application table: an OAuth2 connector, the name the catalog
-/// publishes it under, and the requirements its entry records for the application the CALLER
-/// registered with that provider.
+/// One row of the client-application table: an OAuth2 connector, the PROVIDER the caller's own
+/// connected app is registered with, and the requirements its entry records for that
+/// application.
 struct ClientApplicationRow {
     /// The type read.
     connection_type: &'static str,
-    /// The name the catalog publishes that connector under.
+    /// The provider that application was built with, as the catalog names it.
     connector: &'static str,
     /// Whether a create that presents the caller's own application has to name its id.
     client_id_required: bool,
@@ -248,10 +261,10 @@ struct ClientApplicationRow {
     client_secret_required: bool,
 }
 
-/// One row per requirement the catalog records for the caller's own connected app: a connector
-/// whose entry records the id as due, one that records nothing and leaves the shared
-/// requirements, and one whose entry records the credential as NOT due — spanning one-word and
-/// several-word published names.
+/// One row per requirement the catalog records for the caller's own connected app: connectors
+/// leaving the shared requirements, one whose entry records the credential as NOT due, and one
+/// whose row names the PROVIDER apart from the product the listing publishes the type under —
+/// spanning one-word and several-word published names.
 const CLIENT_APPLICATION_ROWS: &[ClientApplicationRow] = &[
     ClientApplicationRow {
         connection_type: "ADOBEANALYTICS",
@@ -262,19 +275,31 @@ const CLIENT_APPLICATION_ROWS: &[ClientApplicationRow] = &[
     ClientApplicationRow {
         connection_type: "SALESFORCE",
         connector: "Salesforce",
-        client_id_required: false,
+        client_id_required: true,
         client_secret_required: true,
     },
+    // The spreadsheet connector of the vendor whose authorization server authorizes a caller
+    // that registers no connected app of its own: its rows record the credential of the
+    // caller's application as NOT due, the same record every connector of that provider
+    // carries.
     ClientApplicationRow {
         connection_type: "GOOGLESHEETS",
         connector: "Google Sheets",
-        client_id_required: false,
+        client_id_required: true,
+        client_secret_required: false,
+    },
+    // The fundraising platform, whose connected app is registered with the VENDOR: the listing
+    // publishes the type under the vendor's PRODUCT, and the app is the vendor's own.
+    ClientApplicationRow {
+        connection_type: "BLACKBAUD",
+        connector: "Blackbaud",
+        client_id_required: true,
         client_secret_required: true,
     },
     ClientApplicationRow {
         connection_type: "NETSUITEERP",
         connector: "NetSuite ERP",
-        client_id_required: false,
+        client_id_required: true,
         client_secret_required: false,
     },
     // The warehouse whose row RESTATES the credential of the caller's own application, to
@@ -283,7 +308,7 @@ const CLIENT_APPLICATION_ROWS: &[ClientApplicationRow] = &[
     ClientApplicationRow {
         connection_type: "SNOWFLAKE",
         connector: "Snowflake",
-        client_id_required: false,
+        client_id_required: true,
         client_secret_required: false,
     },
 ];
@@ -433,6 +458,10 @@ struct TokenEndpointRow {
     /// An address of that provider's endpoint, which the published form must admit, where the
     /// entry records a form at all.
     admitted: Option<&'static str>,
+    /// Whether a create of such a connection has to carry the address, which the entry records
+    /// of the MEMBER rather than following from who supplies it: a provider that runs one
+    /// endpoint for every account still records whether the connection is created with it.
+    required: bool,
 }
 
 /// One row per shape the catalog records for a token endpoint: two whose entries record that a
@@ -444,18 +473,21 @@ const TOKEN_ENDPOINT_ROWS: &[TokenEndpointRow] = &[
         connection_type: "ASANA",
         description: "Asana Production token URL.",
         admitted: Some("https://app.asana.com/-/oauth_token"),
+        required: true,
     },
     TokenEndpointRow {
         case: "a fundraising platform whose create writes the address",
         connection_type: "BLACKBAUD",
         description: "Blackbaud's token URL.",
         admitted: Some("https://oauth2.sky.blackbaud.com/token"),
+        required: true,
     },
     TokenEndpointRow {
         case: "a platform whose entry publishes the address for the caller to read",
         connection_type: "DOMO",
         description: "The Token URL used to access Domo instance.",
         admitted: None,
+        required: true,
     },
 ];
 
@@ -489,7 +521,7 @@ async fn a_token_endpoint_is_published_as_the_connectors_own_entry_records_it() 
         );
         assert_eq!(
             endpoint.get("Required").and_then(Value::as_bool),
-            Some(written_by_the_caller),
+            Some(row.required),
             "case {case:?}: expected a create to carry the address where this entry records it, \
              got {endpoint}"
         );

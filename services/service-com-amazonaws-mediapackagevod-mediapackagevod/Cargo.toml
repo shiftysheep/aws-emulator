@@ -26,6 +26,9 @@ tracing = { workspace = true }
 sha2 = { workspace = true }
 # Hex-encodes those digests and the opaque `ListAssets` pagination cursor.
 hex = { workspace = true }
+# Carries this service's own Smithy model into the build as the compressed facts-only
+# copy the refusal renderer reads a violated member's declaration out of.
+smithy-model-embed = { path = "../smithy-model-embed" }
 # `service-common` carries the ONE caller-supplied-ARN parse, which the creates read
 # their ARN-documented members (`SourceArn`, `SourceRoleArn`, the CDN authorization
 # block, a SPEKE role) through rather than splitting a value again here.
@@ -40,6 +43,8 @@ aws-sdk-s3 = { version = "1", default-features = false, features = [
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Writes that compressed facts-only copy of the model into this crate's `OUT_DIR`.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs` suite, so the single integration-test

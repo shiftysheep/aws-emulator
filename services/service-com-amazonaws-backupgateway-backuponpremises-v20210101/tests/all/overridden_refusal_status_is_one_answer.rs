@@ -139,7 +139,7 @@ async fn every_overridden_refusal_answers_the_one_status_over_the_wire() {
     let rows = vec![
         Row {
             case: "a gateway ARN this store holds no gateway under",
-            operation: "GetGateway",
+            operation: "GetBandwidthRateLimitSchedule",
             body: json!({ "GatewayArn": never_created_arn() }),
             shape: "ResourceNotFoundException",
             modelled_status: MODELLED_NOT_FOUND_STATUS,

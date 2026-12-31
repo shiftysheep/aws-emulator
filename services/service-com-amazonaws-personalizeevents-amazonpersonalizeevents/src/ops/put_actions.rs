@@ -7,9 +7,10 @@
 //! records in [`crate::state`] are the whole result of the call.
 //!
 //! A repeated `actionId` REPLACES the record stored for it — the latest call for an id
-//! is that record, not a second one. The `datasetArn` must resolve to a dataset this
-//! emulator knows, and that dataset must be an ACTIONS dataset — the type the ARN's last
-//! segment names. Both faults are `InvalidInputException`, 400, and they are told apart
+//! is that record, not a second one. The `datasetArn` must NAME an ACTIONS dataset — the
+//! type the ARN's last segment states — which is asked of the submitted string first of
+//! all, and it must then resolve to a dataset this emulator knows. Both faults are
+//! `InvalidInputException`, 400, and they are told apart
 //! by the message alone: an ARN resolving to no dataset is the field-level refusal of the
 //! member ("Invalid datasetArn", with nothing from the request in it), while an ARN
 //! resolving to a dataset of another type names the submitted dataset and the type this
@@ -17,8 +18,12 @@
 //! dataset marked in use is `ResourceInUseException`, 409 — answered only for a dataset
 //! of the type this put serves, since an ARN naming a dataset of another type is
 //! unservable however long the busy flag stays set.
-//! `properties` must be a JSON object
-//! (`InvalidInputException`, 400). Action metadata documents no reserved property keys —
+//! Every submitted record is judged BEFORE the `datasetArn` is resolved: an action
+//! carrying no `properties` at all is refused "Action properties needs to be specified.",
+//! one whose `properties` are not JSON "Invalid JSON for action properties." and one whose
+//! `properties` are JSON that is not an object "Invalid JSON object for action properties."
+//! (`InvalidInputException`, 400), whatever the submitted ARN resolves to. Action metadata
+//! documents no reserved property keys —
 //! that rule belongs to the two event streams. Each record's `properties` are then the
 //! COLUMNS of the dataset's own schema in another spelling, so they are validated against
 //! it: a column the schema requires and the record leaves unset, or a value whose JSON

@@ -9,13 +9,18 @@
 //! selects its entries by ALL of those attributes together, so a `Query` of it is answered
 //! only when EVERY one of them carries an equality condition; one that does not is HTTP 400
 //! `ValidationException` naming the partition key attributes that carry none, in the order the
-//! schema declares them, inside fixed text. A schema keyed on ONE partition key attribute has
-//! no such rule and keeps reporting the single key schema element the condition missed, which
-//! is what tells the two refusals apart.
+//! schema declares them, inside fixed text. A partition key attribute the condition compares
+//! some OTHER way — an ordering comparison, a `BETWEEN` range, a `begins_with` prefix — is
+//! pinned to no single value either, so it carries no equality and is named by that same
+//! sentence. A schema keyed on ONE partition key attribute has
+//! no such rule and keeps reporting the single key schema element the condition missed, or the
+//! unsupported condition a comparison other than equality on its partition key is, which is
+//! what tells the refusals apart.
 //!
 //! The rows span what the rule generalises over: how many partition keys the schema declares
 //! (two and three), WHICH of them the condition supplies (each half on its own, none of them,
-//! and all but the middle one), and the number of attributes left unconstrained (one and
+//! and all but the middle one), HOW it supplies them (an equality, and each comparison the
+//! member has that is not one), and the number of attributes left unconstrained (one and
 //! several). The controls span the conditions the same indexes DO serve and the one-partition-
 //! key schemas — a global index, a local index and the table's own primary key — whose missed
 //! element keeps its own sentence.
@@ -125,6 +130,11 @@ fn hash_keys_need_equality(missing: &str) -> String {
     format!("HASH key attributes {missing} must have equality conditions specified in the query")
 }
 
+/// AWS's fixed sentence for a key condition whose SHAPE the member does not take, which is what
+/// a schema keyed on ONE partition key attribute states for a comparison on it other than
+/// equality.
+const UNSUPPORTED_KEY_CONDITION: &str = "Query key condition not supported";
+
 /// The aliases the conditions below reach their key attributes through.
 ///
 /// `region` and `shard` are both DynamoDB RESERVED words, so an expression reaches them
@@ -229,6 +239,62 @@ async fn a_multi_partition_key_schema_names_the_keys_that_need_an_equality() {
             message: hash_keys_need_equality("region"),
         },
         Row {
+            // A partition key attribute compared some way OTHER than by equality is pinned to
+            // no single value, so it carries none of the equalities this schema needs: the
+            // ordering comparison first.
+            case: "the pair index whose second partition key carries an ordering comparison",
+            index: Some(PAIR),
+            condition: "tenant = :t AND #region > :r",
+            values: json!({":t": {"S": "t1"}, ":r": {"S": "r0"}}),
+            message: hash_keys_need_equality("region"),
+        },
+        Row {
+            // A prefix function pins no single value either, and the attribute it is written
+            // over is the FIRST partition key here, so the names are read off the schema and
+            // not off the order the condition wrote its clauses in.
+            case: "the pair index whose first partition key carries a prefix function",
+            index: Some(PAIR),
+            condition: "begins_with(tenant, :t) AND #region = :r",
+            values: json!({":t": {"S": "t"}, ":r": {"S": "r1"}}),
+            message: hash_keys_need_equality("tenant"),
+        },
+        Row {
+            // A BETWEEN range over the MIDDLE partition key of the three-key schema: the
+            // attributes beside it carry their equalities, so the one range is the one named.
+            case: "the three-key index whose middle partition key carries a range",
+            index: Some(TRIPLE),
+            condition: "tenant = :t AND #region BETWEEN :lo AND :hi AND #shard = :h",
+            values: json!({":t": {"S": "t1"}, ":lo": {"S": "r0"}, ":hi": {"S": "r9"},
+                           ":h": {"S": "h1"}}),
+            message: hash_keys_need_equality("region"),
+        },
+        Row {
+            // NEITHER partition key pinned, both of them compared another way: both names, in
+            // the order the schema declares them.
+            case: "the pair index with a comparison other than equality on both partition keys",
+            index: Some(PAIR),
+            condition: "tenant < :t AND #region > :r",
+            values: json!({":t": {"S": "t9"}, ":r": {"S": "r0"}}),
+            message: hash_keys_need_equality("tenant, region"),
+        },
+        Row {
+            // The schemas keyed on ONE partition key attribute have no such rule: a comparison
+            // other than equality on their partition key is the unsupported condition it is,
+            // on a global index and on the table's own primary key alike.
+            case: "the single-key global index with an ordering comparison on its partition key",
+            index: Some(SINGLE),
+            condition: "tenant > :t",
+            values: json!({":t": {"S": "t0"}}),
+            message: UNSUPPORTED_KEY_CONDITION.to_string(),
+        },
+        Row {
+            case: "the table's own primary key with an ordering comparison on its partition key",
+            index: None,
+            condition: "pk > :p",
+            values: json!({":p": {"S": "p0"}}),
+            message: UNSUPPORTED_KEY_CONDITION.to_string(),
+        },
+        Row {
             // The schemas keyed on ONE partition key attribute keep the single-element
             // sentence, whichever kind of index declares them.
             case: "the single-key global index without its partition key",
@@ -292,6 +358,15 @@ async fn a_condition_covering_every_partition_key_is_served() {
             "tenant = :t AND #region = :r AND #shard = :h",
             json!({":t": {"S": "t1"}, ":r": {"S": "r1"}, ":h": {"S": "h1"}}),
         ),
+        (
+            // The rule speaks about the PARTITION key attributes alone: the sort key beside
+            // them still takes the comparisons a sort key takes, so a range over it is served
+            // while the same comparison over a partition key is refused above.
+            "the pair index with both partition keys and a range over its sort key",
+            PAIR,
+            "tenant = :t AND #region = :r AND sk > :s",
+            json!({":t": {"S": "t1"}, ":r": {"S": "r1"}, ":s": {"S": "s0"}}),
+        ),
     ] {
         let (status, answered) = query(&router, Some(index), condition, values).await;
         assert_eq!(
@@ -341,5 +416,26 @@ async fn a_condition_covering_every_partition_key_is_served() {
         (400, expected.clone()),
         "case a legacy KeyConditions missing a partition key: expected {expected:?}, got \
          {status} with {body}"
+    );
+
+    // And the legacy spelling of a partition key compared some way OTHER than by equality
+    // reaches the same rule: the entry pins no single value, so that attribute carries no
+    // equality and is the one named — the member the condition arrived through does not
+    // change what the key schema needs.
+    let (status, body) = call(
+        &router,
+        "Query",
+        json!({"TableName": TABLE, "IndexName": PAIR, "KeyConditions": {
+            "tenant": {"ComparisonOperator": "GT", "AttributeValueList": [{"S": "t0"}]},
+            "region": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "r1"}]},
+        }}),
+    )
+    .await;
+    let expected = hash_keys_need_equality("tenant");
+    assert_eq!(
+        (status, message(&body)),
+        (400, expected.clone()),
+        "case a legacy KeyConditions comparing a partition key other than by equality: \
+         expected {expected:?}, got {status} with {body}"
     );
 }

@@ -686,9 +686,37 @@ pub const MULTIPLE_ENCRYPTION_CONFIGS_UNSUPPORTED: &str =
     "Multiple EncryptionConfigs are not supported";
 
 /// The refusal an `encryptionConfig` naming a resource Amazon EKS does not encrypt
-/// earns: the member's own documented value and the one the request named.
-pub fn unsupported_encryption_resource(resource: &str) -> String {
-    format!("encryptionConfig[0].resources supports only {ENCRYPTABLE_RESOURCE:?}, got {resource:?}")
+/// earns. Entirely fixed text: it names neither the member path the value arrived
+/// under nor the value itself.
+///
+/// `EncryptionConfig$resources` names Kubernetes resources — "the only supported value
+/// is `secrets`" — so a value outside that set names no Kubernetes resource this
+/// service encrypts, which is what the sentence states.
+pub const UNSUPPORTED_ENCRYPTION_RESOURCE: &str = "Invalid k8s resource for encryption";
+
+/// The `encryptionConfig` as Amazon EKS STORES it: every entry that names no resource
+/// takes the one value the member supports, so the configuration a cluster reports
+/// always says what it encrypts.
+///
+/// `EncryptionConfig$resources` "specifies the resources to be encrypted. The only
+/// supported value is `secrets`" — a configuration is an encryption of that one
+/// resource whether or not the request spelled it out, so the omitted member is filled
+/// in with it rather than left absent on the cluster. The entries are otherwise the
+/// caller's own: the provider it named is kept as it arrived.
+///
+/// Callers pass entries that already PASSED [`encryption_config_key_arn`], so the only
+/// `resources` an entry can carry here is the supported one.
+pub fn normalized_encryption_config(entries: &[EncryptionConfig]) -> Vec<EncryptionConfig> {
+    entries
+        .iter()
+        .map(|entry| EncryptionConfig {
+            resources: Some(match entry.resources.as_deref() {
+                Some(resources) if !resources.is_empty() => resources.to_vec(),
+                _ => vec![ENCRYPTABLE_RESOURCE.to_string()],
+            }),
+            provider: entry.provider.clone(),
+        })
+        .collect()
 }
 
 /// The KMS key the requested `encryptionConfig` names, or the sentence the request is
@@ -715,7 +743,7 @@ pub fn encryption_config_key_arn(entries: &[EncryptionConfig], region: &str) -> 
 
     for resource in entry.resources.iter().flatten() {
         if resource != ENCRYPTABLE_RESOURCE {
-            return Err(unsupported_encryption_resource(resource));
+            return Err(UNSUPPORTED_ENCRYPTION_RESOURCE.to_string());
         }
     }
 

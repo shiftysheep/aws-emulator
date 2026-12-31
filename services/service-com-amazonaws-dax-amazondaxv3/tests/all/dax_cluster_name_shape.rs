@@ -157,11 +157,22 @@ async fn a_well_shaped_cluster_name_of_any_length_is_created_and_reads_back() {
 // Rule: a `ClusterName` breaking a clause of the shape rule — a character outside letters,
 // digits and hyphens, a first character that is not a letter, a trailing hyphen, or two
 // consecutive hyphens — is refused with `InvalidParameterValueException` (HTTP 400),
-// whatever its length, and stores nothing; so is a name longer than the emulator stores.
+// whatever its length and whichever clause it broke, carrying the ONE message that states
+// the whole identifier rule and echoes nothing of the request, and stores nothing; a name
+// longer than the emulator stores is refused on that bound instead.
 // Source: `CreateCluster$ClusterName` ("The first character must be a letter. A name
-// cannot end with a hyphen or contain two consecutive hyphens.") and
-// `state::MAX_STORED_CLUSTER_NAME_LEN` for the one length that is refused.
+// cannot end with a hyphen or contain two consecutive hyphens."), AWS's own identifier
+// refusal wording ([`NAME_NOT_AN_IDENTIFIER`]) and `state::MAX_STORED_CLUSTER_NAME_LEN`
+// for the one length that is refused.
 // ---------------------------------------------------------------------------
+
+/// AWS's wording for a cluster name that is not a valid identifier, written out here so
+/// what the wire carries is pinned to that text rather than to whatever the service happens
+/// to build. It is ENTIRELY fixed: every clause of the rule is stated whichever one the
+/// name broke, and the refused name is not echoed back.
+const NAME_NOT_AN_IDENTIFIER: &str = "Cluster ID specified is not a valid identifier. \
+     Identifiers must begin with a letter; must contain only ASCII letters, digits, and \
+     hyphens; and must not end with a hyphen or contain two consecutive hyphens.";
 
 #[tokio::test]
 async fn a_cluster_name_breaking_a_shape_clause_is_refused_at_every_length() {
@@ -169,30 +180,64 @@ async fn a_cluster_name_breaking_a_shape_clause_is_refused_at_every_length() {
     // so what the refusal rests on is the shape rather than the size. The empty name the
     // model's `@required` admits begins with no letter, so it breaks the first-character
     // clause too; the last row is well shaped but one character past what the emulator
-    // stores.
+    // stores, which is the one refusal worded from that bound instead.
     let long = well_shaped_name_of_length(32);
+    let past_the_bound = format!(
+        "ClusterName must be at most {} characters",
+        state::MAX_STORED_CLUSTER_NAME_LEN
+    );
     let cases = [
-        ("a leading digit", "1abc".to_string()),
-        ("a leading digit, long", format!("1{long}")),
-        ("a leading hyphen", "-abc".to_string()),
-        ("a leading hyphen, long", format!("-{long}")),
-        ("a trailing hyphen", "abc-".to_string()),
-        ("a trailing hyphen, long", format!("{long}-")),
-        ("two consecutive hyphens", "a--b".to_string()),
-        ("two consecutive hyphens, long", format!("{long}--x")),
-        ("an underscore", "ab_c".to_string()),
-        ("an underscore, long", format!("{long}_x")),
-        ("a dot", "ab.c".to_string()),
-        ("a dot, long", format!("{long}.x")),
-        ("the empty name", String::new()),
+        ("a leading digit", "1abc".to_string(), NAME_NOT_AN_IDENTIFIER),
+        (
+            "a leading digit, long",
+            format!("1{long}"),
+            NAME_NOT_AN_IDENTIFIER,
+        ),
+        ("a leading hyphen", "-abc".to_string(), NAME_NOT_AN_IDENTIFIER),
+        (
+            "a leading hyphen, long",
+            format!("-{long}"),
+            NAME_NOT_AN_IDENTIFIER,
+        ),
+        ("a trailing hyphen", "abc-".to_string(), NAME_NOT_AN_IDENTIFIER),
+        (
+            "a trailing hyphen, long",
+            format!("{long}-"),
+            NAME_NOT_AN_IDENTIFIER,
+        ),
+        (
+            "two consecutive hyphens",
+            "a--b".to_string(),
+            NAME_NOT_AN_IDENTIFIER,
+        ),
+        (
+            "two consecutive hyphens, long",
+            format!("{long}--x"),
+            NAME_NOT_AN_IDENTIFIER,
+        ),
+        ("an underscore", "ab_c".to_string(), NAME_NOT_AN_IDENTIFIER),
+        (
+            "an underscore, long",
+            format!("{long}_x"),
+            NAME_NOT_AN_IDENTIFIER,
+        ),
+        ("a dot", "ab.c".to_string(), NAME_NOT_AN_IDENTIFIER),
+        ("a dot, long", format!("{long}.x"), NAME_NOT_AN_IDENTIFIER),
+        (
+            "a non-ASCII letter",
+            "clüster".to_string(),
+            NAME_NOT_AN_IDENTIFIER,
+        ),
+        ("the empty name", String::new(), NAME_NOT_AN_IDENTIFIER),
         (
             "one character past what is stored",
             well_shaped_name_of_length(state::MAX_STORED_CLUSTER_NAME_LEN + 1),
+            past_the_bound.as_str(),
         ),
     ];
 
     let router = emulator();
-    for (case, name) in &cases {
+    for (case, name, expected) in &cases {
         let (status, answered) = call(&router, "CreateCluster", create_cluster_body(name, 1)).await;
         assert_eq!(
             status, CLIENT_FAULT_STATUS,
@@ -204,13 +249,17 @@ async fn a_cluster_name_breaking_a_shape_clause_is_refused_at_every_length() {
             "case {case:?} ({name:?}): expected InvalidParameterValueException, \
              got {answered:?}"
         );
-        // The message names the member and the rule that was broken; the stale "from 1 to
-        // 20" wording is gone, since that prose is not a rule the service enforces.
+        // Every identifier clause is refused with the SAME text: the whole rule, with no
+        // part of the request in it.
         let message = error_message(&answered);
+        assert_eq!(
+            message, *expected,
+            "case {case:?} ({name:?}): expected {expected:?}, got {message:?}"
+        );
         assert!(
-            message.starts_with("ClusterName") && !message.contains("1 to"),
-            "case {case:?} ({name:?}): the refusal must state the ClusterName rule that was \
-             broken, got {message:?}"
+            !message.contains(name.as_str()) || name.is_empty(),
+            "case {case:?} ({name:?}): the refusal must not echo the refused name, \
+             got {message:?}"
         );
         // Nothing was stored under it.
         let (status, read) = call(

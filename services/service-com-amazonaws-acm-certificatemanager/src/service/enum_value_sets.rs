@@ -107,6 +107,13 @@ pub(crate) const SORT_FIELD_VALUE_SET: [&str; 5] = [
 /// order the derivation gives for it.
 pub(crate) const TIME_TYPE_VALUE_SET: [&str; 3] = ["HOURS", "DAYS", "MINUTES"];
 
+/// The order ACM states `ValidationMethod`'s value set in, on the same footing as the sets
+/// above: the values of the model's `ValidationMethod` enum
+/// (`crate::ops::types::VALIDATION_METHOD_VALUES`), in the order the derivation gives for
+/// that enum's declaration order (`EMAIL`, `DNS`, `HTTP`), which is the order ACM's refusal
+/// of a validation method outside the set lists them in.
+pub(crate) const VALIDATION_METHOD_VALUE_SET: [&str; 3] = ["HTTP", "DNS", "EMAIL"];
+
 /// Every enum value set this service publishes an order for.
 ///
 /// One row per enum whose stated order is known to differ from the order it reaches a
@@ -118,6 +125,7 @@ const PUBLISHED_ENUM_VALUE_SETS: &[&[&str]] = &[
     &SEARCH_CERTIFICATES_SORT_BY_VALUE_SET,
     &SORT_FIELD_VALUE_SET,
     &TIME_TYPE_VALUE_SET,
+    &VALIDATION_METHOD_VALUE_SET,
 ];
 
 /// The order this service states `presented` in, when `presented` is the value set of an
@@ -198,6 +206,9 @@ mod tests {
     /// `com.amazonaws.acm#TimeType`, in declaration order.
     const TIME_TYPE: &[&str] = &["MINUTES", "HOURS", "DAYS"];
 
+    /// `com.amazonaws.acm#ValidationMethod`, in declaration order.
+    const VALIDATION_METHOD: &[&str] = &["EMAIL", "DNS", "HTTP"];
+
     /// Each published order, beside the declaration order it is the derived listing of.
     const DECLARED: &[(&str, &[&str], &[&str])] = &[
         (
@@ -213,13 +224,18 @@ mod tests {
         ),
         ("SortField", SORT_FIELD, &SORT_FIELD_VALUE_SET),
         ("TimeType", TIME_TYPE, &TIME_TYPE_VALUE_SET),
+        (
+            "ValidationMethod",
+            VALIDATION_METHOD,
+            &VALIDATION_METHOD_VALUE_SET,
+        ),
     ];
 
     /// RULE: every published order IS the fleet's derived listing of that enum's declaration
     /// order — so the table states a derivation's answer rather than a sentence copied off
     /// one refusal, and an enum added later is derived the same way.
     ///
-    /// Five enums of four sizes, two of them (the certificate statuses and the certificate
+    /// Six enums of four sizes, two of them (the certificate statuses and the certificate
     /// search's sort keys) holding values that share a bucket, so the chain direction is
     /// asserted as well as the bucket order.
     #[test]

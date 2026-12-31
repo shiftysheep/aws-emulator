@@ -868,17 +868,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             .unwrap_or_else(|| crate::state::recovery_point_arn(region, &point_id));
         let resource_type = crate::state::resource_type_of(&input.resource_arn);
         // WHEN THE BACKUP IS DONE, which is what the job's terminal state and the
-        // status of the point it wrote are owed at: `StartBackupJob` answers a job
-        // in the NON-TERMINAL `CREATED` state whose recovery point is still
-        // `CREATING`, so the completion the clock owes it falls due a span after
-        // this call rather than at the instant of it, and a client that reads,
-        // stops or deletes straight after the start still sees the backup being
-        // taken (`crate::state::BACKUP_JOB_SETTLE_AFTER`). That span also covers
-        // the artefact the service owning the protected resource mints for this
-        // backup, which settles on its own clock, so a job reported COMPLETED
-        // never names an artefact that service still reports as pending.
+        // status of the point it wrote are owed at.
+        //
+        // `StartBackupJob` accepts work and answers with the job in the non-terminal state
+        // it was created in, so the completion the clock owes that job — and the point it
+        // is writing — falls due a span after this call and never at the instant it
+        // answers (`crate::state::BACKUP_SETTLE_AFTER`). The caller's next request
+        // therefore still finds the backup in flight: the stop that cancels it is accepted
+        // rather than refused as a job at rest, and the recovery point it is writing is
+        // still being written.
         let settles_at = now
-            .checked_add(crate::state::BACKUP_JOB_SETTLE_AFTER)
+            .checked_add(crate::state::BACKUP_SETTLE_AFTER)
             .unwrap_or(now);
         let backup_options: ::std::collections::BTreeMap<String, String> = input
             .backup_options

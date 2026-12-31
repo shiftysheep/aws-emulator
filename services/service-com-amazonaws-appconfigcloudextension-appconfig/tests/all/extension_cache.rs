@@ -12,7 +12,8 @@
 //!   than the content changes, and different once the content does.
 //! * A triple the cache holds nothing for is the modelled `ValidationException` (HTTP
 //!   400) with `reason` `FIELD_VALIDATION_FAILED` and a `semanticError` whose `problem`
-//!   is `RESOURCE_NOT_FOUND` — not content invented for the occasion.
+//!   is `RESOURCE_NOT_FOUND`, naming the resource AWS AppConfig does not hold — not
+//!   content invented for the occasion.
 //! * Both operations are `@readonly`: no number of reads, of either one, changes
 //!   anything a later caller sees.
 //!
@@ -117,6 +118,12 @@ impl Emulator {
             .expect("the extension cache is reachable from the shared in-memory engine")
             .lock()
             .put_configuration(key, configuration);
+    }
+
+    /// The shared engine every service mounted here reads, so a suite can seed the AWS
+    /// AppConfig records the Extension's poll reads instead of the cache that poll fills.
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
     }
 
     /// Everything the cache holds, as comparable text: one line per triple, in triple
@@ -509,7 +516,12 @@ async fn the_revision_follows_the_served_content() {
 }
 
 /// A triple the cache holds nothing for is refused by BOTH reads, with the modelled
-/// `ValidationException` naming what could not be resolved.
+/// `ValidationException` naming the resource AWS AppConfig does not hold.
+///
+/// No AppConfig records are seeded here, so nothing of any triple resolves and the
+/// APPLICATION is the resource that service reports as missing for every row. Which level
+/// is reported when the levels above it do resolve — the deployment included — is the rule
+/// [`super::unserved_triple_refusals`] walks against seeded control-plane records.
 #[tokio::test]
 async fn an_unseeded_triple_is_refused_by_both_reads() {
     let seeded = seeded_key();
@@ -582,25 +594,22 @@ async fn an_unseeded_triple_is_refused_by_both_reads() {
             );
             assert_eq!(
                 semantic["item"],
-                json!("configuration"),
-                "case {case} ({operation}): the problem is about the configuration member, \
-                 got {}",
+                json!("Application"),
+                "case {case} ({operation}): nothing of the triple resolves, so the \
+                 application is the resource AppConfig does not hold, got {}",
+                reply.body
+            );
+            assert!(
+                semantic.get("value").is_none(),
+                "case {case} ({operation}): a missing resource carries no value, got {}",
                 reply.body
             );
             assert_eq!(
-                semantic["value"],
-                json!(key.configuration),
-                "case {case} ({operation}): expected the configuration sent, got {}",
+                reply.text("message"),
+                "Application not found",
+                "case {case} ({operation}): expected the data plane's own wording, got {}",
                 reply.body
             );
-            let message = reply.text("message");
-            for identifier in [&key.application, &key.environment, &key.configuration] {
-                assert!(
-                    message.contains(identifier.as_str()),
-                    "case {case} ({operation}): the message must name the identifiers the \
-                     request sent, got {message:?}"
-                );
-            }
             assert!(
                 reply.body.get("content").is_none(),
                 "case {case} ({operation}): a miss must serve no content, got {}",

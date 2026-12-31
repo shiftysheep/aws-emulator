@@ -189,6 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as st;
 
+        // A `tags` entry the modelled `RequestTagMap` does not admit is a fact about the
+        // REQUEST, so it is reported before the backup this restore reads is resolved
+        // ([`crate::state::check_request_tags`]).
+        st::check_request_tags(input.tags.as_ref())?;
+
         let Some(handle) = st::service_state(&*self.engine) else {
             return Err(RestoreFromDbBackupErrorModeled::InternalServerException(
                 InternalServerException {

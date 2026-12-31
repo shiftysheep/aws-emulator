@@ -118,14 +118,16 @@ fn unknown_blueprint_arns() -> Vec<String> {
 /// ARNs that satisfy the modelled `DataAutomationProjectArn` pattern
 /// `^arn:aws(|-cn|-us-gov):bedrock:[a-zA-Z0-9-]*:(aws|[0-9]{12}):data-automation-project/[a-zA-Z0-9-]{12,36}$`
 /// (source: `smithy_query(shape="DataAutomationProjectArn")`) and name no project this
-/// store holds. Spans the same axes as [`unknown_blueprint_arns`].
+/// store holds. Spans the same axes as [`unknown_blueprint_arns`], except the REGION: every
+/// row names the one the requests below are signed for, because an ARN of another Region is
+/// refused before any lookup (`src/state/library_arn.rs` states that rule).
 fn unknown_project_arns() -> Vec<String> {
     vec![
         "arn:aws:bedrock:us-east-1:000000000000:data-automation-project/bbbbbbbbbbbb".to_string(),
-        "arn:aws-cn:bedrock:cn-north-1:111111111111:data-automation-project/7f3c-1111-2222-3333"
+        "arn:aws-cn:bedrock:us-east-1:111111111111:data-automation-project/7f3c-1111-2222-3333"
             .to_string(),
         format!(
-            "arn:aws-us-gov:bedrock:eu-central-1:222222222222:data-automation-project/{}",
+            "arn:aws-us-gov:bedrock:us-east-1:222222222222:data-automation-project/{}",
             "abcdefghijklmnopqrstuvwxyz0123456789"
         ),
     ]
@@ -455,8 +457,7 @@ struct ValidationCase {
     case: &'static str,
     uri: &'static str,
     body: Value,
-    /// A value the answer must NOT carry, for a member whose value this service
-    /// withholds; `None` where the member's value is one the refusal does echo.
+    /// A value the answer must NOT carry: every clause states none.
     withheld: Option<String>,
     expected: String,
 }
@@ -467,23 +468,17 @@ const NAME_PATTERN: &str = "[a-zA-Z0-9-_]+";
 
 /// The unanchored form of the expression `ClientToken` declares
 /// (`^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$`, source: `smithy_query(shape="ClientToken")`).
-/// `ClientToken` is NOT `@sensitive`, so a clause about its `@length` bound still echoes
-/// its value — but a clause about this expression states the expression and no value.
+/// `ClientToken` is NOT `@sensitive`, and its clauses still state no value: every clause of
+/// this service states the member path and the requirement alone.
 const CLIENT_TOKEN_PATTERN: &str = "[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}";
 
-/// A clause as this service states one: the member path, the requirement, and the value
-/// half only where the member's value is not withheld.
-fn one_error(value: Option<&str>, member: &str, requirement: &str) -> String {
-    match value {
-        Some(value) => format!(
-            "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
-             constraint: {requirement}"
-        ),
-        None => format!(
-            "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
-             {requirement}"
-        ),
-    }
+/// A clause as this service states one: the member path and the requirement, and no value
+/// at all.
+fn one_error(member: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+         {requirement}"
+    )
 }
 
 /// The constraint-refusal rows: both creates, both constraint classes a string member can
@@ -502,7 +497,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             body: json!({ "blueprintName": "has space", "type": "DOCUMENT", "schema": "{}" }),
             withheld: Some("has space".to_string()),
             expected: one_error(
-                None,
                 "blueprintName",
                 &format!("Member must satisfy regular expression pattern: {NAME_PATTERN}"),
             ),
@@ -513,7 +507,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             body: json!({ "blueprintName": "bad/name", "type": "VIDEO", "schema": "{}" }),
             withheld: Some("bad/name".to_string()),
             expected: one_error(
-                None,
                 "blueprintName",
                 &format!("Member must satisfy regular expression pattern: {NAME_PATTERN}"),
             ),
@@ -524,7 +517,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             body: json!({ "blueprintName": long_name, "type": "AUDIO", "schema": "{}" }),
             withheld: Some(long_name.clone()),
             expected: one_error(
-                None,
                 "blueprintName",
                 "Member must have length less than or equal to 128",
             ),
@@ -535,7 +527,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             body: json!({ "blueprintName": "well-formed", "type": "IMAGE", "schema": "" }),
             withheld: None,
             expected: one_error(
-                None,
                 "schema",
                 "Member must have length greater than or equal to 1",
             ),
@@ -552,7 +543,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             }),
             withheld: Some(spaced_token.clone()),
             expected: one_error(
-                None,
                 "clientToken",
                 &format!(
                     "Member must satisfy regular expression pattern: {CLIENT_TOKEN_PATTERN}"
@@ -561,7 +551,7 @@ fn validation_cases() -> Vec<ValidationCase> {
         },
         ValidationCase {
             case: "clientToken under its length lower bound: a BOUND on a member the model \
-                   does not mark, which keeps the value half",
+                   does not mark, which states no value either",
             uri: "/blueprints/",
             body: json!({
                 "blueprintName": "well-formed",
@@ -571,7 +561,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             }),
             withheld: None,
             expected: one_error(
-                Some("abc"),
                 "clientToken",
                 "Member must have length greater than or equal to 33",
             ),
@@ -585,7 +574,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             }),
             withheld: Some("bad/name".to_string()),
             expected: one_error(
-                None,
                 "projectName",
                 &format!("Member must satisfy regular expression pattern: {NAME_PATTERN}"),
             ),
@@ -599,7 +587,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             }),
             withheld: Some("bad.name".to_string()),
             expected: one_error(
-                None,
                 "projectName",
                 &format!("Member must satisfy regular expression pattern: {NAME_PATTERN}"),
             ),
@@ -613,7 +600,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             }),
             withheld: Some(long_name.clone()),
             expected: one_error(
-                None,
                 "projectName",
                 "Member must have length less than or equal to 128",
             ),
@@ -628,7 +614,6 @@ fn validation_cases() -> Vec<ValidationCase> {
             }),
             withheld: Some(long_description.clone()),
             expected: one_error(
-                None,
                 "projectDescription",
                 "Member must have length less than or equal to 300",
             ),
@@ -638,12 +623,11 @@ fn validation_cases() -> Vec<ValidationCase> {
 
 /// RULE: a value outside a constraint its member declares is refused `400`
 /// `ValidationException` naming the member path and the requirement, with a `@pattern`
-/// quoted WITHOUT the `^`/`$` a whole-value pattern wraps it in, and with no value at all
-/// where the requirement IS the set of values the member admits or the member is one the
-/// model marks `@sensitive` — while a clause whose requirement is a BOUND on a member the
-/// model does not mark keeps the value half.
+/// quoted WITHOUT the `^`/`$` a whole-value pattern wraps it in, and with no value at all —
+/// whatever constraint class the clause is about and whether or not the model marks the
+/// member `@sensitive`.
 #[tokio::test]
-async fn a_constraint_refusal_withholds_a_sensitive_value_and_drops_the_pattern_anchors() {
+async fn a_constraint_refusal_states_no_value_and_drops_the_pattern_anchors() {
     let router = emulator();
     for row in validation_cases() {
         let ValidationCase {

@@ -493,6 +493,71 @@ pub async fn poll_until_instance_state(
     }
 }
 
+/// Look again until the guest of `instance_id` performs a program at all — which is a machine
+/// that is running and whose operating system has come up — or [`poll_deadline`] passes.
+///
+/// Lives here, beside the plumbing every suite shares, because every suite that drives a
+/// machine's own programs waits for that machine the same way: the launch's move to `running`
+/// and the guest's first boot are stored due instants, so what is waited on is the CONDITION
+/// that a program runs and never a span of time.
+pub async fn when_guest_booted(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    instance_id: &str,
+) {
+    let deadline = Instant::now() + poll_deadline();
+    loop {
+        let performed = {
+            let store = engine.state::<ec2::state::ComAmazonawsEc2Amazonec2State>();
+            let mut guard = store.lock();
+            guard.run_in_instance_guest(instance_id, &["true".to_string()])
+        };
+        if performed.is_some() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the guest of {instance_id} to come up"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Perform `script` in the guest of `instance_id` as ONE script, and answer what the run came
+/// to — its two streams and the status it exited with.
+///
+/// Shared for the same reason as [`when_guest_booted`]: a suite that observes a machine from
+/// inside it runs its programs through the one reader of that question this crate has.
+pub fn ran_in_guest(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    instance_id: &str,
+    script: &[String],
+) -> ec2::state::GuestRun {
+    let store = engine.state::<ec2::state::ComAmazonawsEc2Amazonec2State>();
+    let mut guard = store.lock();
+    guard
+        .run_in_instance_guest(instance_id, script)
+        .unwrap_or_else(|| panic!("case {case:?}: the running guest performs {script:?}"))
+}
+
+/// The lines the guest of `instance_id` holds at `path` — empty for a machine holding nothing
+/// there.
+pub fn guest_file_lines(
+    engine: &Arc<engine::InMemoryEngine>,
+    instance_id: &str,
+    path: &str,
+) -> Vec<String> {
+    let store = engine.state::<ec2::state::ComAmazonawsEc2Amazonec2State>();
+    let guard = store.lock();
+    guard
+        .read_in_instance_guest(instance_id, path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
 /// The interface ids the `subnet-id`-narrowed `DescribeNetworkInterfaces` reports for
 /// `subnets`, in the order it reports them.
 pub async fn interfaces_in_subnets(

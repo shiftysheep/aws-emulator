@@ -42,7 +42,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::billing_group_billing_views::{forget_group, group_view_arn, groups, record_group};
 use crate::billing_view_health_propagation::{health_of, listed_health_of, stamp_definition_change};
-use crate::billing_views::{call, emulator_with_engine, PRIMARY_ARN};
+use crate::billing_views::{call, emulator_with_engine, setup_client_token, PRIMARY_ARN};
 use crate::source_view_disassociation::set_health_status;
 
 /// The `BillingViewStatus` of a view that depends on nothing unsound.
@@ -77,7 +77,11 @@ async fn mint(
     let (status, created) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": name, "sourceViews": sources }),
+        &json!({
+            "name": name,
+            "sourceViews": sources,
+            "clientToken": setup_client_token(&format!("{case}-{name}")),
+        }),
     )
     .await;
     assert_eq!(

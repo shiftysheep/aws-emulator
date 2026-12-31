@@ -255,12 +255,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match outcome {
             ::service_common::chime_tags::Tagged::Stored => Ok(TagResourceOutput),
             // Past the tag count this model's `TagList` is bounded by, nothing is written
-            // and the modelled resource-limit refusal says so.
-            ::service_common::chime_tags::Tagged::TooManyTags(requested) => Err(
-                TagResourceErrorModeled::ResourceLimitExceededException(
-                    crate::state::tag_limit_reached(&input.resource_arn, requested),
-                )
-                .into(),
+            // and the family's one refusal for it says so
+            // (`crate::state::tag_set_over_ceiling`).
+            ::service_common::chime_tags::Tagged::TooManyTags(_) => Err(
+                TagResourceErrorModeled::BadRequestException(crate::state::tag_set_over_ceiling())
+                    .into(),
             ),
         }
     }

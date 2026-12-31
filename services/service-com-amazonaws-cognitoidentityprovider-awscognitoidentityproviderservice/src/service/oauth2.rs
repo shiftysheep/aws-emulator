@@ -66,10 +66,20 @@
 //! RFC 7009 §2.2.1 for the token and revocation endpoints, and the `invalid_token` of RFC 6750
 //! §3.1 for the user-info endpoint — the codes a client branches on, and no invented prose
 //! beside them. A refusal of the BEARER credential the user-info endpoint authenticates its
-//! caller by states that code again in the `WWW-Authenticate` challenge of RFC 6750 §3,
-//! beside the realm it was refused in ([`bearer_challenge`]), and every answer of these
-//! endpoints — grant and refusal alike — is the JSON document its media type states
+//! caller by states that code again in the `WWW-Authenticate` challenge of RFC 6750 §3, beside
+//! the realm it was refused in ([`bearer_challenge`]), and every answer of these endpoints —
+//! grant and refusal alike — is the JSON document its media type states
 //! ([`JSON_MEDIA_TYPE`]).
+//!
+//! ## Who may read the answer
+//!
+//! A single-page application makes these calls from a PAGE, so a browser decides whether it
+//! may read what came back. Every answer to a request that states an origin carries the
+//! CREDENTIALED cross-origin permission for that origin — the grants here are made with a
+//! credential — and the preflight a browser sends before such a call is answered with the
+//! terms of the endpoint it precedes ([`shared_with_the_stated_origin`], [`preflight`]). None
+//! of it decides whether the request is SERVED: that is the credential's to decide
+//! ([`answer`]).
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use ::aws_smithy_types::body::SdkBody;
@@ -181,8 +191,6 @@ const INVALID_CLIENT: &str = "invalid_client";
 /// See [`INVALID_REQUEST`].
 const INVALID_GRANT: &str = "invalid_grant";
 /// See [`INVALID_REQUEST`].
-const INVALID_SCOPE: &str = "invalid_scope";
-/// See [`INVALID_REQUEST`].
 const UNSUPPORTED_GRANT_TYPE: &str = "unsupported_grant_type";
 /// The code a revocation of a token the app client does not revoke is refused with (RFC 7009
 /// §2.2.1).
@@ -233,6 +241,15 @@ impl Endpoint {
             }
         }
     }
+
+    /// The methods it answers, as a CORS preflight answer names the ones a page may use
+    /// ([`preflight`]): the same reading [`Self::answers`] applies, stated rather than asked.
+    fn answered_methods(self) -> &'static str {
+        match self {
+            Self::Token | Self::Revoke => "POST",
+            Self::UserInfo => "GET, POST",
+        }
+    }
 }
 
 /// The endpoint `path` addresses, and the DOMAIN it names it under where it names one:
@@ -270,10 +287,24 @@ fn request_path(uri: &str) -> &str {
 /// Read over the buffered parts, which is what the claiming seam
 /// ([`super::EmulatedService::can_handle`]) is handed, by the same rule [`answer`] applies to
 /// the request dispatch builds: both readings are here so the request this service CLAIMS and
-/// the request it ANSWERS cannot drift apart.
+/// the request it ANSWERS cannot drift apart. The CORS PREFLIGHT a browser sends before a
+/// cross-origin call to one of them is claimed too, since the call it precedes is
+/// ([`cross_origin_preflight`]).
 pub fn is_endpoint(parts: &::http::request::Parts) -> bool {
-    addressed(request_path(&parts.uri.to_string()))
-        .is_some_and(|(_, endpoint)| endpoint.answers(parts.method.as_str()))
+    let header = |name: &str| {
+        parts
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    };
+    addressed(request_path(&parts.uri.to_string())).is_some_and(|(_, endpoint)| {
+        endpoint.answers(parts.method.as_str())
+            || cross_origin_preflight(
+                parts.method.as_str(),
+                header(ORIGIN_HEADER),
+                header(REQUEST_METHOD_HEADER),
+            )
+    })
 }
 
 /// What this service answers the OAuth2 request `req`, or `None` for a request that addresses
@@ -286,6 +317,17 @@ pub fn answer<Eng: Send + Sync + 'static>(
     req: &RtRequest,
 ) -> Option<RtResponse> {
     let (domain, endpoint) = addressed(request_path(req.uri()))?;
+    // The PREFLIGHT a browser sends before a cross-origin call to this endpoint is answered
+    // from the request alone: it carries no credential and no grant — it asks whether the call
+    // it precedes may be made at all — so it reads no state and resolves no pool, exactly as
+    // the preflight of this service's API does ([`super::cors_preflight`]).
+    if cross_origin_preflight(
+        req.method(),
+        stated_origin(req),
+        req.headers().get(REQUEST_METHOD_HEADER),
+    ) {
+        return Some(shared_with_the_stated_origin(req, preflight(req, endpoint)));
+    }
     if !endpoint.answers(req.method()) {
         return None;
     }
@@ -350,15 +392,79 @@ pub fn answer<Eng: Send + Sync + 'static>(
 /// decides only what a PAGE may read of the answer: whether the request is served at all is
 /// decided by the credential it presents ([`answer`]), exactly as a pool's own authorization
 /// server decides it.
+///
+/// A grant of this endpoint is made with a CREDENTIAL — the app client's own secret, a
+/// refresh token, a bearer access token — so the permission is the CREDENTIALED one: beside
+/// the origin it names, the answer states that a page may send the request with its
+/// credentials ([`ALLOW_CREDENTIALS_HEADER`]), which a browser requires before it hands such
+/// an answer to the page at all, and which of the request's own headers the answer turns on
+/// ([`VARY_HEADER`]), so a cache that holds one answer does not serve it to a request that
+/// asked something else. Both travel on the grant and on the refusal alike, since a page
+/// reads either one.
 fn shared_with_the_stated_origin(req: &RtRequest, mut answered: RtResponse) -> RtResponse {
-    let stated = req
-        .headers()
+    if let Some(origin) = stated_origin(req) {
+        set_header(&mut answered, ALLOW_ORIGIN_HEADER, origin);
+        set_header(&mut answered, ALLOW_CREDENTIALS_HEADER, ALLOW_CREDENTIALS);
+        set_header(&mut answered, VARY_HEADER, VARIES_BY);
+    }
+    answered
+}
+
+/// The origin a page this request acts for is served from, as the request states it: an origin
+/// of some address, which is the only kind a permission can name — a page served from no
+/// address at all states [`NULL_ORIGIN`], which is an origin of nothing and is never permitted.
+fn stated_origin(req: &RtRequest) -> Option<&str> {
+    req.headers()
         .get(ORIGIN_HEADER)
         .map(str::trim)
-        .filter(|origin| !origin.is_empty() && *origin != NULL_ORIGIN);
-    if let Some(origin) = stated {
-        set_header(&mut answered, ALLOW_ORIGIN_HEADER, origin);
+        .filter(|origin| !origin.is_empty() && *origin != NULL_ORIGIN)
+}
+
+/// Whether a request made with `method`, stating `origin` and asking about the method
+/// `asked_about`, is the CORS PREFLIGHT a browser sends before a cross-origin call to one of
+/// these endpoints: the `OPTIONS` of the Fetch standard's "CORS-preflight request", which
+/// states the origin the page acts for and the method it intends to use. A request stating no
+/// origin asks for a permission there is nobody to answer for, and one asking about no method
+/// asks nothing a CORS answer could answer: neither is a preflight, and each keeps whatever
+/// answer it would otherwise earn.
+fn cross_origin_preflight(
+    method: &str,
+    origin: Option<&str>,
+    asked_about: Option<&str>,
+) -> bool {
+    method.eq_ignore_ascii_case(PREFLIGHT_METHOD)
+        && origin.is_some_and(|origin| !origin.trim().is_empty())
+        && asked_about.is_some_and(|asked| !asked.trim().is_empty())
+}
+
+/// What this authorization server answers the preflight of a call to `endpoint`: the methods
+/// that endpoint answers, the request headers the browser asked about as it spelled them, and
+/// how long the answer may be cached — beside the credentialed permission every answer of
+/// these endpoints carries for the origin it was asked by
+/// ([`shared_with_the_stated_origin`], which the caller states).
+///
+/// A pure READ of the request: the terms are this endpoint's own standing statement about the
+/// call it is about to be asked, so no state is consulted and none is written. The browser is
+/// told the headers it ASKED about and nothing else of the request is echoed; a preflight that
+/// asked about none is answered with no such permission at all rather than with an empty one.
+fn preflight(req: &RtRequest, endpoint: Endpoint) -> RtResponse {
+    let status = StatusCode::try_from(PREFLIGHT_STATUS).unwrap_or_else(|_| server_fault_status());
+    let mut answered = RtResponse::new(status, SdkBody::empty());
+    set_header(&mut answered, ALLOW_METHODS_HEADER, endpoint.answered_methods());
+    if let Some(asked) = req
+        .headers()
+        .get(REQUEST_HEADERS_HEADER)
+        .map(str::trim)
+        .filter(|asked| !asked.is_empty())
+    {
+        set_header(&mut answered, ALLOW_HEADERS_HEADER, asked);
     }
+    set_header(
+        &mut answered,
+        MAX_AGE_HEADER,
+        &PREFLIGHT_MAX_AGE_SECONDS.to_string(),
+    );
+    set_header(&mut answered, "content-length", "0");
     answered
 }
 
@@ -522,6 +628,45 @@ const ORIGIN_HEADER: &str = "origin";
 /// See [`ORIGIN_HEADER`].
 const ALLOW_ORIGIN_HEADER: &str = super::cors_preflight::ALLOW_ORIGIN_HEADER;
 
+/// The header an answer states that a page may make this request WITH ITS CREDENTIALS in, and
+/// the one value it carries: every grant of these endpoints is made with a credential, and a
+/// browser hands a credentialed cross-origin answer to the page only when the answer says so
+/// (Fetch, "CORS protocol"). Fixed text, with nothing of the request in it.
+const ALLOW_CREDENTIALS_HEADER: &str = "access-control-allow-credentials";
+/// See [`ALLOW_CREDENTIALS_HEADER`].
+const ALLOW_CREDENTIALS: &str = "true";
+
+/// The header an answer states which of the REQUEST's headers it was shaped by in, and the
+/// header these endpoints name there: the answer states the request headers a page may send
+/// ([`ALLOW_HEADERS_HEADER`]) as the request asked about them, so a cache holding one answer
+/// may not serve it to a request that asked about others. Fixed text.
+const VARY_HEADER: &str = "vary";
+/// See [`VARY_HEADER`].
+const VARIES_BY: &str = "Access-Control-Request-Headers";
+
+/// The method a browser sends a CORS preflight with ([`cross_origin_preflight`]).
+const PREFLIGHT_METHOD: &str = "OPTIONS";
+/// The header a preflight states the method it asks about in (Fetch, "CORS-preflight
+/// request").
+const REQUEST_METHOD_HEADER: &str = "access-control-request-method";
+/// The header a preflight lists the request headers it intends to send in.
+const REQUEST_HEADERS_HEADER: &str = "access-control-request-headers";
+/// The status a preflight of one of these endpoints is answered with.
+const PREFLIGHT_STATUS: u16 = 200;
+/// The response header a preflight answer names the methods the page may use in.
+const ALLOW_METHODS_HEADER: &str = "access-control-allow-methods";
+/// The response header it names the request headers the page may send in, which carries the
+/// list the preflight asked about as the preflight spelled it.
+const ALLOW_HEADERS_HEADER: &str = "access-control-allow-headers";
+/// The response header it says how long a browser may cache the answer in, and the value a
+/// pool's authorization server states there, in seconds.
+///
+/// RECORDED behaviour: the preflight of these endpoints is cacheable for half an hour. Fixed
+/// text, which no app client or pool configures.
+const MAX_AGE_HEADER: &str = "access-control-max-age";
+/// See [`MAX_AGE_HEADER`].
+const PREFLIGHT_MAX_AGE_SECONDS: u32 = 1800;
+
 /// The form fields a request carries, in the body every one of these endpoints takes its
 /// request in (`application/x-www-form-urlencoded`, RFC 6749 §3.2 and RFC 7009 §2.1).
 ///
@@ -629,6 +774,14 @@ fn token(
     let Some(credential) = authenticated_client(req, fields) else {
         return error(400, INVALID_REQUEST);
     };
+    // A client that identifies itself with an HTTPS URL as its client id presents a client ID
+    // METADATA DOCUMENT URL here, which this pool RECEIVES for every CIMD policy of its own
+    // holding a pattern the URL matches
+    // ([`crate::state::UserPool::receive_client_metadata_url`], which records the URL and
+    // nothing else and ignores every value that is no such URL — every app client id among
+    // them). What a pool received is what `ListClientMetadataURLs` reports; whether the
+    // request is then served is decided below, by the app client it names, exactly as before.
+    state.receive_client_metadata_url(user_pool_id, &credential.client_id);
     // Whether the pool holds the app client the request names at all, and whether that
     // client accepts the secret it presented: a request naming none of this pool's app
     // clients is refused the code for a client this server does not know, and one naming a
@@ -892,9 +1045,9 @@ fn refresh_grant(
 /// "`client_credentials` Issue the access token from the /oauth2/token endpoint directly to a
 /// non-person user" (`CreateUserPoolClient.AllowedOAuthFlows`), so an app client whose stored
 /// flows do not carry it does not serve this grant. The scopes are the ones the request asks
-/// for that the client was permitted — "the ... scopes that you want to permit your app client
-/// to authorize access with" (`AllowedOAuthScopes`) — and the client's own permitted scopes
-/// where the request asks for none.
+/// for, each of which the client has to have been permitted — "the ... scopes that you want to
+/// permit your app client to authorize access with" (`AllowedOAuthScopes`) — and the client's
+/// own permitted scopes where the request asks for none.
 ///
 /// The granted scopes travel in the access token's own `scope` claim and NOT in the response
 /// body, which carries the access token, its type and its lifetime and nothing else.
@@ -918,9 +1071,13 @@ fn client_credentials_grant(
         .iter()
         .any(|flow| flow == CLIENT_CREDENTIALS_FLOW);
     if !serves_grant {
-        // The grant is not one this app client was configured for, which is the
-        // "authorization grant type ... not authorized for this client" of RFC 6749 §5.2.
-        return error(400, "unauthorized_client");
+        // The grant is not one this app client's stored configuration authorizes, which is
+        // the `invalid_grant` of RFC 6749 §5.2 here: Amazon Cognito's token endpoint reserves
+        // `unauthorized_client` for the flows that answer a USER's sign-in — "the client isn't
+        // allowed for code grant flow or for refreshing tokens" (Amazon Cognito Developer
+        // Guide, "Token endpoint") — and reports a machine-to-machine grant it cannot issue
+        // as the grant it does not have.
+        return error(400, INVALID_GRANT);
     }
     let granted = client.allowed_oauth_scopes.clone().unwrap_or_default();
     let requested: Vec<String> = field(fields, SCOPE_FIELD)
@@ -929,23 +1086,24 @@ fn client_credentials_grant(
         .filter(|scope| !scope.is_empty())
         .map(ToString::to_string)
         .collect();
-    // The grant is issued for the scopes the request asks for that the client MAY authorize,
-    // in the order the request asked for them: a request that over-asks is NARROWED to that
-    // intersection rather than refused, and a request that asks for none at all is granted
-    // the client's own permitted scopes. Only a request none of whose scopes the client may
-    // authorize asks for no grant this client can be issued, which is the `invalid_scope` of
-    // RFC 6749 §5.2.
+    // The grant is issued for the scopes the request asks for, in the order it asked for
+    // them, and EVERY one of them has to be a scope this app client may authorize: the
+    // client's permitted scopes are "the ... scopes that you want to permit your app client to
+    // authorize access with" (`AllowedOAuthScopes`), so one outside them is a scope this
+    // client was never permitted and the whole request is refused rather than quietly
+    // narrowed to the rest — the same reading `GetClientToken` applies to the same grant
+    // through the modelled plane. A request that asks for no scope at all is granted the
+    // client's own permitted scopes.
     let scopes: Vec<String> = if requested.is_empty() {
         granted
     } else {
-        let narrowed: Vec<String> = requested
-            .into_iter()
-            .filter(|scope| granted.iter().any(|permitted| permitted == scope))
-            .collect();
-        if narrowed.is_empty() {
-            return error(400, INVALID_SCOPE);
+        if requested
+            .iter()
+            .any(|scope| !granted.iter().any(|permitted| permitted == scope))
+        {
+            return error(400, INVALID_GRANT);
         }
-        narrowed
+        requested
     };
     // No pre-token-generation trigger is fired here: this seam is answered synchronously,
     // before the router's own request walk, so the token carries the claims the pool's stored

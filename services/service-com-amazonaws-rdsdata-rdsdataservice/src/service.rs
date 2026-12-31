@@ -58,6 +58,19 @@ const SQL_TOO_LONG_PREFIX: &str = "Number of characters in SQLStatement is longe
 /// picks for it too: a client branches on the code, so rewording the message keeps it.
 const VALIDATION_CODE: &str = "ValidationException";
 
+/// The members every operation of this service carries an ARN in, each of them `@required`:
+/// the cluster a call addresses and the secret it authenticates with.
+const ARN_MEMBERS: [&str; 2] = ["resourceArn", "secretArn"];
+
+/// What the Data API tells a caller that sent one of those members with nothing in it.
+///
+/// Entirely fixed text: it names no member, no value and no count, because the service
+/// states the requirement rather than the member that failed it. A value that IS an
+/// identifier but names nothing is a different answer, worded by the leg of the request
+/// precondition chain that reads it (`state::preconditions`), so this covers exactly the
+/// two cases it says: an absent member and an empty one.
+const ARN_MISSING_MESSAGE: &str = "ARN cannot be null or empty";
+
 /// The `com-amazonaws-rdsdata-rdsdataservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -114,26 +127,48 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service reword it. Returning `None` keeps the framework's default
         // wording.
         //
-        // ONE of these refusals the Data API words itself: a `sql` longer than the
-        // ceiling the model declares is refused by the NUMBER OF CHARACTERS it carries,
-        // naming the statement as the service names it — where the framework's own
-        // sentence quotes the statement back, which for a statement at the ceiling is a
-        // response as long as the request. The code stays the one this class is answered
-        // with, because a client branches on it.
+        // TWO of these refusals the Data API words itself, both of them under the code the
+        // class is answered with, because a client branches on that code:
+        //
+        // * a `sql` longer than the ceiling the model declares is refused by the NUMBER OF
+        //   CHARACTERS it carries, naming the statement as the service names it — where the
+        //   framework's own sentence quotes the statement back, which for a statement at the
+        //   ceiling is a response as long as the request;
+        // * a required ARN member sent as null or empty is refused with the service's own
+        //   sentence for that requirement ([`ARN_MISSING_MESSAGE`]) rather than with the
+        //   framework's member-constraint sentence, which quotes the member and the count.
+        //   Both members and every operation carrying them answer alike: the requirement is
+        //   the ARN's, not one handler's.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
         violations.iter().find_map(|violation| {
-            let ViolationKind::MaxLength(ceiling) = violation.kind else {
-                return None;
-            };
-            if violation.path != SQL_MEMBER {
-                return None;
-            }
-            Some(Refused {
+            let an_arn_member = ARN_MEMBERS.contains(&violation.path.as_str());
+            let arn_missing = || Refused {
                 code: VALIDATION_CODE.to_string(),
-                message: format!("{SQL_TOO_LONG_PREFIX}{ceiling}"),
-            })
+                message: ARN_MISSING_MESSAGE.to_string(),
+            };
+            match violation.kind {
+                ViolationKind::MaxLength(ceiling) if violation.path == SQL_MEMBER => {
+                    Some(Refused {
+                        code: VALIDATION_CODE.to_string(),
+                        message: format!("{SQL_TOO_LONG_PREFIX}{ceiling}"),
+                    })
+                }
+                // The member was not sent at all, which is the "null" half of that
+                // sentence.
+                ViolationKind::MissingRequiredMember if an_arn_member => Some(arn_missing()),
+                // ... and the "empty" half: a member carrying nothing, which the model's own
+                // minimum length is what refuses. A value that is merely too SHORT to be an
+                // ARN keeps the framework's sentence — it is not empty.
+                ViolationKind::MinLength(_)
+                    if an_arn_member
+                        && violation.value.as_deref().is_some_and(str::is_empty) =>
+                {
+                    Some(arn_missing())
+                }
+                _ => None,
+            }
         })
     }
 

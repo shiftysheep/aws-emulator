@@ -284,7 +284,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The two caller-chosen strings this operation PERSISTS, bounded at the door of
-        // the store whose byte accounting cites these bounds. The model types both as a
+        // the store whose accounting cites these bounds — in CHARACTERS, the unit
+        // [`crate::state::length_clause`] counts every length this service enforces in
+        // (so a value inside a bound costs at most four bytes per character in UTF-8,
+        // which is what the record's own accounting states). The model types both as a
         // bare `String` here, so the centralized walk refuses neither: BOTH ends of each
         // bound are the ones the model gives these values where it states them — 1 to 1000
         // characters for the reason, from the member it is reported through

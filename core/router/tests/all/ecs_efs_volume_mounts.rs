@@ -67,6 +67,11 @@ const INSTANCE_ID: &str = "i-0c0ffee0c0ffee0c0";
 /// identity document has to name.
 const ACCOUNT: &str = "000000000000";
 
+/// The TASK role every revision below names, which an Amazon EFS volume mounted with IAM
+/// authorization turned on is mounted as. This account's IAM holds no role under the ARN, so
+/// nothing about what the mount may do is withheld on its account.
+const TASK_ROLE: &str = "arn:aws:iam::000000000000:role/efsMountTaskRole";
+
 /// The text the kernel's EROFS is reported with, which a write through a read-only mount is
 /// refused with. Spelled out here rather than imported, so a wrong wording in the
 /// implementation cannot make a test pass.
@@ -344,6 +349,12 @@ async fn register(
         "RegisterTaskDefinition",
         json!({
             "family": family,
+            // A volume mounted with `EFSAuthorizationConfig$iam` turned on is mounted AS the
+            // task role ("whether to use the Amazon ECS task role defined in a task definition
+            // when mounting the Amazon EFS file system"), which the revision has to define for
+            // the registration to be accepted. This account's IAM holds no role under the ARN,
+            // so nothing is withheld from the mount on its account.
+            "taskRoleArn": TASK_ROLE,
             "volumes": volumes,
             "containerDefinitions": [{
                 "name": CONTAINER,
@@ -615,6 +626,9 @@ async fn the_shared_file_system_scenario_runs_on_the_fargate_launch_path() {
                 "cpu": "256",
                 "memory": "512",
                 "executionRoleArn": role_arn,
+                // The volume below is mounted with `EFSAuthorizationConfig$iam` turned on, so
+                // the mount is made AS the task role and the revision has to define one.
+                "taskRoleArn": TASK_ROLE,
                 "requiresCompatibilities": ["FARGATE"],
                 "volumes": efs_volume("shared", &file_system, Some(&access_point)),
                 "containerDefinitions": [{

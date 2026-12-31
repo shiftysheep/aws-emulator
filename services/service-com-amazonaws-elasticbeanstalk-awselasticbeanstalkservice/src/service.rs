@@ -53,14 +53,16 @@
 //! pre-dispatch refusal. Everything else about those paths — status, `<Type>`, `<Code>`,
 //! `<Message>` — stays with the framework.
 //!
-//! That same wrapper is where each modelled operation is served behind
-//! [`constraint_clauses`], the layer that states the two things about a constraint-refusal
-//! clause the framework's walk alone cannot: the value the request carried quoted in full,
+//! The table that wrapper and the router both resolve an operation from is this service's
+//! AUDIT leg ([`management_events`]), where each modelled operation is served behind the
+//! recorder and behind [`constraint_clauses`], the layer that states the two things about a
+//! constraint-refusal clause the framework's walk alone cannot: the value the request
+//! carried quoted in full,
 //! and the one requirement this service applies that the model declares no `@pattern` for.
 //! Both need the REQUEST, which the refusal seam below is not handed. What a clause states
 //! at a COLLECTION member needs neither — the requirement set its ELEMENT shape carries is a
 //! property of the model — so that reading lives in [`element_constraint_sets`], beside the
-//! clause the refusal seam builds around it. And it is where the
+//! clause the refusal seam builds around it. And the envelope wrapper is where the
 //! finished document is held to the one resolution this service reports an instant at
 //! ([`reported_instants`]), which belongs to the response rather than to any one operation.
 
@@ -68,6 +70,11 @@ pub mod authorization;
 pub mod constraint_clauses;
 pub mod element_constraint_sets;
 pub mod environment_plane;
+/// This front door's AUDIT leg: every call it serves is recorded as a management event of
+/// the account and published onto the default event bus while a trail of the Region is
+/// logging calls of its kind. It is also the table this service ROUTES from, so no request
+/// that names a modelled operation can be served by a path that records nothing.
+pub mod management_events;
 pub mod query_error_envelope;
 pub mod reported_instants;
 pub mod unapplied_environment_info_type;

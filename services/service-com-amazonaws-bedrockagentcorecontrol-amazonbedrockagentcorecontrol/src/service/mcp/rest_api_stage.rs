@@ -376,6 +376,7 @@ pub(super) async fn invoke<Eng: Send + Sync + 'static>(
     region: &str,
     role_arn: &str,
     call: &StageCall,
+    interceptor_headers: &::serde_json::Map<String, ::serde_json::Value>,
 ) -> StageAnswer {
     // The api and the stage are INTERPOLATED into the path the request is made at, so each
     // has to name ONE segment of it: a value that would climb out of the plane this call
@@ -398,6 +399,9 @@ pub(super) async fn invoke<Eng: Send + Sync + 'static>(
     if !call.body.is_empty() {
         builder = builder.header(::http::header::CONTENT_TYPE, REQUEST_CONTENT_TYPE);
     }
+    // Last, so a header a REQUEST interceptor set on the transformed gateway request is what
+    // the stage observes for that field ([`super::interceptors::set_interceptor_headers`]).
+    builder = super::interceptors::set_interceptor_headers(builder, interceptor_headers);
     let request = match builder.body(call.body.clone()) {
         Ok(request) => request,
         Err(error) => {

@@ -95,6 +95,212 @@ pub fn alarm_creation_failed_message(policy_name: &str, reason: &str) -> String 
 pub const ONE_RETURNED_QUERY_REASON: &str =
     "Exactly one element of the metrics list should return data.";
 
+/// The whole refusal a policy tracking `specification` is answered with when the ALARM SERVICE
+/// will not create its alarms, or `None` when it is a specification that service would create
+/// them over.
+///
+/// The sentence names the policy whose alarms could not be created and carries that service's
+/// own reason, inside the clause the SDK layer that relayed the call states around a failed
+/// call ([`::service_common::relayed_refusal`]): the service that answered, the status it
+/// answered with, the class it answered under and the identifier of that ANSWER.
+///
+/// ONE answer, so ONE identifier: a reason the alarm write relays from the metrics query service
+/// behind an expression carries that same identifier in its own clause, because both clauses are
+/// about the one call this refusal came back from. It belongs to the ANSWER, so it is minted
+/// here per call and never derived from the request.
+#[must_use]
+pub fn alarm_creation_refusal(
+    policy_name: &str,
+    specification: &CustomizedMetricSpecification,
+) -> Option<String> {
+    let answer_id = ::service_common::query_error_envelope::new_request_id();
+    let reason = alarm_rejection_reason(specification, &answer_id)?;
+    Some(relaying(
+        &format!("Unable to create alarms for scaling policy {policy_name} due to reason"),
+        &reason,
+        ALARM_WRITE_REFUSAL_CODE,
+        &answer_id,
+    ))
+}
+
+/// The service the alarms of a target-tracking policy are created in, as the SDK layer that
+/// relayed the call names it.
+const ALARM_SERVICE: &str = "AmazonCloudWatch";
+
+/// The code the alarm WRITE answers a configuration it will not create an alarm from under.
+const ALARM_WRITE_REFUSAL_CODE: &str = "ValidationError";
+
+/// The code the metrics query service behind an EXPRESSION answers one it cannot resolve under,
+/// which the alarm write relays inside its own answer ([`expression_refused`]).
+const EXPRESSION_REFUSAL_CODE: &str = "ValidationException";
+
+/// `reason` inside the clause naming the answer it came back on, after `opening`: the service
+/// that answered, the status a refusal of a request's own values carries, the class `code` it
+/// answered under, and `request_id`, the identifier of that answer.
+fn relaying(opening: &str, reason: &str, code: &str, request_id: &str) -> String {
+    /// The status a refusal of the caller's own values is answered with.
+    const REFUSED_STATUS: u16 = 400;
+
+    ::service_common::relayed_refusal::caught_exception_message(
+        opening,
+        // The answer names no exception CLASS of its own: what it carries is the error code the
+        // clause states.
+        "",
+        reason,
+        ::service_common::relayed_refusal::CaughtCall {
+            service: ALARM_SERVICE,
+            status: REFUSED_STATUS,
+            code,
+            request_id,
+        },
+    )
+}
+
+/// Why the ALARM SERVICE will not create the alarms of a policy tracking `specification`, or
+/// `None` when it is a specification it would.
+///
+/// A target-tracking policy IS its pair of alarms: putting one creates them in CloudWatch over
+/// the very metric the specification names, so a specification that service refuses is one no
+/// policy can be created from — which is the modelled `FailedResourceAccessException` ("failed
+/// access to resources caused an exception"), with that service's own reason relayed inside it
+/// ([`alarm_creation_refusal`]).
+///
+/// `answer_id` is the identifier of the one answer this reason came back on, which a reason
+/// relayed from the metrics query service states in its own clause.
+///
+/// Every rule here is the ALARM write's, asked of the specification before anything is stored,
+/// in the order that write judges them
+/// (`service-com-amazonaws-cloudwatch-graniteserviceversion20100801`'s `PutMetricAlarm` is where
+/// they are enforced on the alarm itself, and the readings of a query id and of an expression
+/// are that crate's own so the two cannot come to disagree):
+///
+/// * a metric NAMESPACE holds ASCII without control characters ([`is_metric_namespace`]) —
+///   whether the specification names one series or a query set, since either way that namespace
+///   is what the alarm watches;
+/// * every query's `Id` is one a query array may carry, and identifies ONE query of it: "The
+///   valid characters are letters, numbers, and underscore. The first character must be a
+///   lowercase letter" and "This name must be unique within a single call"
+///   (`MetricDataQuery$Id`) — an array breaking either states no set of queries an expression
+///   or an alarm can designate, which the alarm write answers as a refusal of the LIST;
+/// * every expression RESOLVES: it parses, and the ids it refers to are ids the same array
+///   defines, since "a math expression can use the `Id` of the other metrics or queries to refer
+///   to those metrics" — a reference to an id the array does not define resolves to nothing, so
+///   the alarm could never be evaluated.
+fn alarm_rejection_reason(
+    specification: &CustomizedMetricSpecification,
+    answer_id: &str,
+) -> Option<String> {
+    use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
+
+    for namespace in tracked_namespaces(specification) {
+        if !is_metric_namespace(namespace) {
+            return Some(NON_ASCII_NAMESPACE_REASON.to_string());
+        }
+    }
+    let queries = queries_of(specification)?;
+    let identifies_one_query = queries
+        .iter()
+        .all(|query| cloudwatch::state::is_metric_query_id(&query.id))
+        && repeated_query_id(queries).is_none();
+    if !identifies_one_query {
+        return Some(INVALID_METRICS_LIST_REASON.to_string());
+    }
+    let defined: ::std::collections::HashSet<&str> =
+        queries.iter().map(|query| query.id.as_str()).collect();
+    for query in queries {
+        let Some(expression) = query.expression.as_deref() else {
+            continue;
+        };
+        // "This field can contain either a Metrics Insights query, or a metric math expression":
+        // an Insights query names metrics by name rather than the ids of other queries, so the
+        // reference rule does not speak about it.
+        if cloudwatch::state::metric_math::is_metrics_insights_query(expression) {
+            continue;
+        }
+        let parsed = match cloudwatch::state::metric_math::parse(expression) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Some(expression_refused(&query.id, &error.message, answer_id))
+            }
+        };
+        if let Some(unknown) =
+            cloudwatch::state::metric_math::undefined_reference(&parsed, &defined)
+        {
+            return Some(expression_refused(
+                &query.id,
+                &cloudwatch::state::metric_math::id_not_found(&unknown),
+                answer_id,
+            ));
+        }
+    }
+    None
+}
+
+/// Every metric NAMESPACE `specification` names: the one a specification naming a series carries
+/// itself, and the one each query of a query set names through its metric.
+fn tracked_namespaces(specification: &CustomizedMetricSpecification) -> Vec<&str> {
+    let named = specification.namespace.as_deref();
+    let queried = specification
+        .metrics
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|query| {
+            query
+                .metric_stat
+                .as_ref()
+                .and_then(|stat| stat.metric.namespace.as_deref())
+        });
+    named.into_iter().chain(queried).collect()
+}
+
+/// Whether `namespace` holds only characters a metric namespace may: "You can use ASCII
+/// characters for the namespace, except for control characters which are not supported"
+/// (`PutMetricData$Namespace`, the same namespace an alarm watches) — so the printable ASCII
+/// characters and nothing else.
+fn is_metric_namespace(namespace: &str) -> bool {
+    namespace
+        .chars()
+        .all(|character| character.is_ascii() && !character.is_ascii_control())
+}
+
+/// The first `Id` `queries` carries twice, or `None` when each id identifies one query.
+fn repeated_query_id(queries: &[TargetTrackingMetricDataQuery]) -> Option<&str> {
+    let mut seen: ::std::collections::HashSet<&str> =
+        ::std::collections::HashSet::with_capacity(queries.len());
+    queries
+        .iter()
+        .find(|query| !seen.insert(query.id.as_str()))
+        .map(|query| query.id.as_str())
+}
+
+/// How the alarm service states ONE expression it could not resolve: which query's expression
+/// was at fault and the detail of what is wrong with it, inside the clause naming the metrics
+/// query service's own answer — the clause that answer carried, which the alarm write relays
+/// verbatim inside its own, naming the same answer (`answer_id`).
+fn expression_refused(query_id: &str, detail: &str, answer_id: &str) -> String {
+    relaying(
+        "",
+        &::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::metric_math::expression_error(
+            query_id, detail,
+        ),
+        EXPRESSION_REFUSAL_CODE,
+        answer_id,
+    )
+}
+
+/// The alarm service's reason for a metrics list whose entries are not entries one array may
+/// carry: ids that do not identify its queries.
+///
+/// Fixed text, naming neither the entry nor the value, because what has to change is the LIST.
+pub const INVALID_METRICS_LIST_REASON: &str = "Invalid metrics list";
+
+/// Its reason for a metric namespace carrying a character outside the set a namespace may hold.
+///
+/// Fixed text as well: the characters that broke the rule are the caller's own, and the sentence
+/// states the rule rather than the value.
+pub const NON_ASCII_NAMESPACE_REASON: &str = "Namespace must not contain Non-ASCII characters.";
+
 /// The query set as a comparable key, for telling two policies' tracked signals apart
 /// ([`super::metric_signature`]).
 ///

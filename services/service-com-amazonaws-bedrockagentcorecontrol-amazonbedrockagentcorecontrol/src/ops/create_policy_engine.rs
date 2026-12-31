@@ -297,9 +297,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that key is — an ARN naming no key, a key no data key can be drawn from and a key
         // in a state that admits no cryptographic use are each refused before the engine
         // exists — and on the authorities in force on it for this caller
-        // (`crate::state::customer_managed_key`).
+        // (`crate::state::customer_managed_key`). This plane words ONE fixed sentence per
+        // class, naming no per-run value (`crate::state::policy_engine_key_refusal`).
         if let Some(encryption_key_arn) = input.encryption_key_arn.as_deref() {
-            if let Some(refusal) = crate::state::key_refusal(
+            if let Some(refused) = crate::state::key_fault(
                 &*self.engine,
                 ctx,
                 &region,
@@ -312,7 +313,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .await
             {
-                return Err(engine_refusal(refusal).into());
+                return Err(
+                    engine_refusal(crate::state::policy_engine_key_refusal(&refused)).into(),
+                );
             }
         }
         // ...and the authorization this service itself holds on the key is a grant KMS

@@ -522,9 +522,11 @@ async fn an_associated_application_is_deleted_only_when_the_request_forces_it() 
             );
             assert_eq!(
                 reply.message(),
-                Some(format!(
-                    "The application {id} still has associations and cannot be deleted."
-                )),
+                Some(
+                    "Failed to delete Application with name: associated-app. An Application with \
+                     ApplicationAssociations cannot be deleted."
+                        .to_string()
+                ),
                 "case {label:?}: expected the still-associated message, got {:?}",
                 reply.message()
             );

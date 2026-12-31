@@ -616,6 +616,37 @@ pub fn names_a_principal_arn(principal: &str) -> bool {
     ::service_common::arn::is_iam_principal_arn(principal)
 }
 
+/// Whether `principal` names an AWS SERVICE, by the principal name AWS publishes the service
+/// under: a host of an AWS endpoint zone, which is the `Service` principal form every policy
+/// reader in this tree reads
+/// ([`::service_common::iam_policy_principals::names_a_principal`] over that type, narrowed to
+/// the zones AWS itself publishes endpoints in,
+/// [`::service_common::data_plane_addressing::addresses_an_aws_endpoint`]).
+///
+/// A service principal is written as a DNS name rather than as an ARN — `<service>.amazonaws.com`
+/// and the regional `<service>.<region>.amazonaws.com` — so a value in that form is a principal
+/// KMS resolves, not an ARN it fails to parse.
+pub fn names_a_service_principal(principal: &str) -> bool {
+    ::service_common::iam_policy_principals::names_a_principal("Service", principal)
+        && ::service_common::data_plane_addressing::addresses_an_aws_endpoint(principal)
+}
+
+/// Whether `principal` names a principal a GRANT can be issued to or retired by: an AWS
+/// identity by its ARN ([`names_a_principal_arn`]) or an AWS service by its principal name
+/// ([`names_a_service_principal`]).
+///
+/// A grant's grantee "is the identity that gets the permissions specified in the grant", and
+/// "if the grantee principal is an Amazon Web Services service, the GranteePrincipal field
+/// contains an Amazon Web Services service principal"
+/// (`smithy_query(query="doc",shape="GrantListEntry",member="GranteePrincipal")`) — so a
+/// service principal IS one of the identities a grant's principal members denote, however the
+/// request names it. A value in either form is therefore resolved and the request goes on to
+/// be AUTHORIZED, where the key's own policy decides it; only a value in neither form denotes
+/// no identity at all, which is what the operations model `InvalidArnException` for.
+pub fn names_a_grant_principal(principal: &str) -> bool {
+    names_a_principal_arn(principal) || names_a_service_principal(principal)
+}
+
 /// How a value that names no AWS principal is refused: `InvalidArnException`'s message
 /// names the value the request gave, since that string is the whole of what is wrong with
 /// it.
@@ -683,15 +714,14 @@ pub struct GrantOperationProfile {
 /// operation runs under, and the key type whose material can perform it, while
 /// `CreateGrant`, `DescribeKey` and `RetireGrant` are management operations that
 /// every key supports.
+///
+/// The ORDER is the order KMS enumerates the operations valid for a key in
+/// ([`unsupported_grant_operations_message`]): the three management operations first,
+/// then the cryptographic ones. It is not the order the model declares `GrantOperation`
+/// in, so the table holds it rather than deriving it from the enum.
 pub const GRANT_OPERATION_PROFILES: &[GrantOperationProfile] = &[
     GrantOperationProfile {
         operation: "CreateGrant",
-        usages: &[],
-        families: &[],
-        encryption_context: false,
-    },
-    GrantOperationProfile {
-        operation: "DescribeKey",
         usages: &[],
         families: &[],
         encryption_context: false,
@@ -703,13 +733,33 @@ pub const GRANT_OPERATION_PROFILES: &[GrantOperationProfile] = &[
         encryption_context: false,
     },
     GrantOperationProfile {
-        operation: "Encrypt",
+        operation: "DescribeKey",
+        usages: &[],
+        families: &[],
+        encryption_context: false,
+    },
+    // The public half exists only for a key pair, under any of the usages an
+    // asymmetric spec can carry. Like the three above it is a READ of the key rather
+    // than a use of its private half, which is where KMS lists it.
+    GrantOperationProfile {
+        operation: "GetPublicKey",
+        usages: &[
+            KEY_USAGE_ENCRYPT_DECRYPT,
+            KEY_USAGE_SIGN_VERIFY,
+            KEY_USAGE_KEY_AGREEMENT,
+            KEY_USAGE_ENCAPSULATE_DECAPSULATE,
+        ],
+        families: &[FAMILY_ASYMMETRIC],
+        encryption_context: false,
+    },
+    GrantOperationProfile {
+        operation: "Decrypt",
         usages: &[KEY_USAGE_ENCRYPT_DECRYPT],
         families: &[],
         encryption_context: true,
     },
     GrantOperationProfile {
-        operation: "Decrypt",
+        operation: "Encrypt",
         usages: &[KEY_USAGE_ENCRYPT_DECRYPT],
         families: &[],
         encryption_context: true,
@@ -797,19 +847,6 @@ pub const GRANT_OPERATION_PROFILES: &[GrantOperationProfile] = &[
         families: &[FAMILY_ASYMMETRIC],
         encryption_context: false,
     },
-    // The public half exists only for a key pair, under any of the usages an
-    // asymmetric spec can carry.
-    GrantOperationProfile {
-        operation: "GetPublicKey",
-        usages: &[
-            KEY_USAGE_ENCRYPT_DECRYPT,
-            KEY_USAGE_SIGN_VERIFY,
-            KEY_USAGE_KEY_AGREEMENT,
-            KEY_USAGE_ENCAPSULATE_DECAPSULATE,
-        ],
-        families: &[FAMILY_ASYMMETRIC],
-        encryption_context: false,
-    },
 ];
 
 /// The key type [`KeySpecProfile::family`] reports for a symmetric encryption key.
@@ -819,41 +856,83 @@ pub const FAMILY_ASYMMETRIC: &str = "asymmetric";
 /// See [`FAMILY_SYMMETRIC`].
 pub const FAMILY_HMAC: &str = "HMAC";
 
-/// Why `key` does not support the grant operation `operation`, or `None` when it
-/// does.
+/// Whether `key` supports the grant operation `operation`.
 ///
 /// An operation [`GRANT_OPERATION_PROFILES`] does not describe is reported as
 /// supported: the modelled `GrantOperation` enum refuses an unknown value before any
 /// handler runs, so reaching here with one is not possible, and a value added to the
 /// model later must not be refused by a table that has not caught up.
-pub fn grant_operation_refusal(key: &Cmk, operation: &str) -> Option<String> {
-    let profile = GRANT_OPERATION_PROFILES
+pub fn supports_grant_operation(key: &Cmk, operation: &str) -> bool {
+    let Some(profile) = GRANT_OPERATION_PROFILES
         .iter()
-        .find(|profile| profile.operation == operation)?;
+        .find(|profile| profile.operation == operation)
+    else {
+        return true;
+    };
 
     if !profile.usages.is_empty() && !profile.usages.contains(&key.key_usage.as_str()) {
-        return Some(format!(
-            "Operation {operation} is not permitted in a grant on {}, whose KeyUsage is \
-             {}; it requires a KeyUsage of {}.",
-            key.arn,
-            key.key_usage,
-            profile.usages.join(" or ")
-        ));
+        return false;
     }
-
     let family = key_spec_profile(&key.key_spec).map(KeySpecProfile::family);
-    if !profile.families.is_empty()
-        && family.is_none_or(|family| !profile.families.contains(&family))
-    {
-        return Some(format!(
-            "Operation {operation} is not permitted in a grant on {}, whose KeySpec {} is \
-             {}; it requires {} key material.",
-            key.arn,
-            key.key_spec,
-            family.unwrap_or("of an unknown type"),
-            profile.families.join(" or ")
-        ));
-    }
+    profile.families.is_empty()
+        || family.is_some_and(|family| profile.families.contains(&family))
+}
 
-    None
+/// The grant operations `key` DOES support, in the order KMS lists them: the order
+/// [`GRANT_OPERATION_PROFILES`] holds them in, which is the order a recorded refusal
+/// enumerates the operations valid for a key.
+fn supported_grant_operations(key: &Cmk) -> Vec<&'static str> {
+    GRANT_OPERATION_PROFILES
+        .iter()
+        .map(|profile| profile.operation)
+        .filter(|operation| supports_grant_operation(key, operation))
+        .collect()
+}
+
+/// The KIND of KMS key `key` is, as KMS names it in a refusal — with the article that
+/// sentence reads it with, since the two kinds take different ones: a symmetric encryption
+/// key and an HMAC key are both symmetric KMS keys, and a key pair is an asymmetric one.
+/// `None` for a key whose spec this service does not know, which has no kind to name.
+fn key_kind(key: &Cmk) -> Option<&'static str> {
+    match key_spec_profile(&key.key_spec).map(KeySpecProfile::family)? {
+        FAMILY_SYMMETRIC | FAMILY_HMAC => Some("a symmetric"),
+        FAMILY_ASYMMETRIC => Some("an asymmetric"),
+        _ => None,
+    }
+}
+
+/// How KMS refuses a `CreateGrant` whose `Operations` name operations `key` does not
+/// support, or `None` when it supports every one of them.
+///
+/// "This list must include only operations that are permitted in a grant. Also, the
+/// operation must be supported on the KMS key … If you try, KMS returns a
+/// ValidationError exception"
+/// (`smithy_query(query="doc",shape="CreateGrantRequest",member="Operations")`). The
+/// refusal is about the LIST, not about one entry of it: it names every operation the
+/// request asked for that this key does not support, the kind of key and the `KeyUsage`
+/// it has — all read from the request and the key — and then the operations that ARE
+/// valid for a key of that kind and usage, which follows from the one table above and is
+/// therefore fixed for every key of that class.
+///
+/// A key whose spec this service does not know has no kind to name, so such a key is
+/// reported as supporting every operation rather than refused with a sentence that cannot
+/// be completed.
+pub fn unsupported_grant_operations_message(key: &Cmk, operations: &[String]) -> Option<String> {
+    let kind = key_kind(key)?;
+    let mut unsupported: Vec<&str> = Vec::new();
+    for operation in operations {
+        if !supports_grant_operation(key, operation) && !unsupported.contains(&operation.as_str()) {
+            unsupported.push(operation);
+        }
+    }
+    if unsupported.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Operations [{}] are not supported when creating a grant for {kind} KMS key with \
+         key usage {}. Valid operations are [{}]",
+        unsupported.join(", "),
+        key.key_usage,
+        supported_grant_operations(key).join(", ")
+    ))
 }

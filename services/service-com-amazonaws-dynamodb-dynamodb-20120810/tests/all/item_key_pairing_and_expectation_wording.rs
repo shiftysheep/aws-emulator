@@ -28,12 +28,12 @@
 //! per-name lookup — is what the walk implements.
 //!
 //! RULE 2 — a refusal about an expectation one `Expected` entry STATES through the two
-//! members an expectation is read off (`Value` beside `Exists`) is read by the condition code
-//! itself and counts no violation of the request, so it is stated BARE, outside the
-//! `<N> validation error(s) detected: ` count preamble a refusal about the COMPARISON an entry
-//! names carries: the parameter-value clause and the rule's sentence alone. An entry that
-//! states NO expectation at all is the other half: the condition code read nothing, so what is
-//! reported is the `Expected` member the request sent, counted in that preamble. The rows span
+//! members an expectation is read off (`Value` beside `Exists`) is a violated parameter of the
+//! member the write states its condition through, so it is COUNTED in the
+//! `<N> validation error(s) detected: ` count preamble, exactly as a refusal about the
+//! COMPARISON an entry
+//! names is: the preamble, the parameter-value clause and the rule's sentence. An entry that
+//! states NO expectation at all is counted the same way. The rows span
 //! the `Value`/`Exists` combinations and the three single-item writes. A violated model
 //! CONSTRAINT on the same requests states the preamble, which is the control the last row
 //! reads back.
@@ -209,25 +209,25 @@ async fn an_item_short_of_a_key_attribute_is_held_to_the_element_it_was_paired_w
 }
 
 // ===========================================================================
-// RULE 2. What an `Expected` entry expects is refused with the sentence alone
+// RULE 2. What an `Expected` entry expects is counted in the write's preamble
 // ===========================================================================
 
 #[tokio::test]
-async fn an_expectation_refusal_states_the_sentence_alone() {
+async fn an_expectation_refusal_is_counted_in_the_preamble() {
     let router = emulator();
     create_active_table(&router, "Expectations", &[("pk", "HASH", "S")]).await;
     let key = json!({"pk": {"S": "k"}});
 
     // Each row: the case, the `Expected` entry, the sentence behind the parameter-value
     // clause, and the preamble that sentence is stated under. The rows span the
-    // `Value`/`Exists` combinations an entry can state an expectation through, including the
-    // entry that states NONE of them, which is the one counted in the preamble.
+    // `Value`/`Exists` combinations an entry can state an expectation through, the
+    // entry that states NONE of them included — every one of them counted in the preamble.
     let entries: Vec<(&str, Value, &str, &str)> = vec![
         (
             "Exists true with no Value",
             json!({"Exists": true}),
             "Value must be provided when Exists is true for Attribute: attr",
-            "",
+            COUNT_PREAMBLE,
         ),
         (
             "neither Value nor Exists",
@@ -239,7 +239,7 @@ async fn an_expectation_refusal_states_the_sentence_alone() {
             "Exists false beside a Value",
             json!({"Exists": false, "Value": {"S": "v"}}),
             "Value cannot be used when Exists is false for Attribute: attr",
-            "",
+            COUNT_PREAMBLE,
         ),
     ];
 
@@ -276,8 +276,8 @@ async fn an_expectation_refusal_states_the_sentence_alone() {
     }
 
     // The control: a violated CONSTRAINT the model declares on an input member of the same
-    // request states the count preamble, so the rows above state the expectation's own
-    // sentence bare rather than this operation dropping every preamble.
+    // request states the count preamble over its own clause, so the rows above are about the
+    // SENTENCE each expectation earns and not about which preamble this operation states.
     let stated = refusal(
         &router,
         "a value outside a modelled enum",

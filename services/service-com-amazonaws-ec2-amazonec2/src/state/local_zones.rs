@@ -42,13 +42,15 @@ pub struct LocalZoneGroupSpec {
 }
 
 /// The Local Zone groups this emulator's Regions publish, from AWS's published list of Local
-/// Zones and their zone names and ids (AWS "Local Zones locations": Los Angeles and Phoenix
-/// extend `us-west-2`, Boston and Atlanta extend `us-east-1`, Hamburg extends
-/// `eu-central-1`). Los Angeles is the one group AWS publishes TWO zones in, which is why its
-/// row carries two letters: a group is opted in whole, so a group with more than one zone is
-/// part of what that means.
+/// Zones and their zone names and ids (AWS "Local Zones locations", which names every zone
+/// with its parent Region, its zone name and its zone id). Los Angeles is the one group AWS
+/// publishes TWO zones in, which is why its row carries two letters: a group is opted in
+/// whole, so a group with more than one zone is part of what that means.
 ///
-/// A Region with no row publishes no Local Zone, which is most of them.
+/// A Region with no row publishes no Local Zone — `ap-northeast-2` and `ap-northeast-3` among
+/// them — which is why the list is per Region rather than a rule about Regions: WHICH Regions
+/// AWS extends is a published fact, and every Region AWS does extend lists its zones here, so
+/// a caller that asks any Region for every zone is told what AWS tells it.
 pub const PUBLISHED_LOCAL_ZONE_GROUPS: &[LocalZoneGroupSpec] = &[
     LocalZoneGroupSpec {
         region: "us-west-2",
@@ -60,6 +62,24 @@ pub const PUBLISHED_LOCAL_ZONE_GROUPS: &[LocalZoneGroupSpec] = &[
         region: "us-west-2",
         suffix: "phx-2",
         id_component: "phx2",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "us-west-2",
+        suffix: "las-1",
+        id_component: "las1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "us-west-2",
+        suffix: "den-1",
+        id_component: "den1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "us-west-2",
+        suffix: "pdx-1",
+        id_component: "pdx1",
         letters: &["a"],
     },
     LocalZoneGroupSpec {
@@ -75,9 +95,111 @@ pub const PUBLISHED_LOCAL_ZONE_GROUPS: &[LocalZoneGroupSpec] = &[
         letters: &["a"],
     },
     LocalZoneGroupSpec {
+        region: "us-east-1",
+        suffix: "chi-1",
+        id_component: "chi1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "us-east-1",
+        suffix: "dfw-1",
+        id_component: "dfw1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "us-east-1",
+        suffix: "mia-1",
+        id_component: "mia1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "us-east-1",
+        suffix: "nyc-1",
+        id_component: "nyc1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
         region: "eu-central-1",
         suffix: "ham-1",
         id_component: "ham1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "eu-central-1",
+        suffix: "waw-1",
+        id_component: "waw1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "eu-north-1",
+        suffix: "hel-1",
+        id_component: "hel1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "eu-north-1",
+        suffix: "cph-1",
+        id_component: "cph1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "ap-northeast-1",
+        suffix: "tpe-1",
+        id_component: "tpe1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "ap-south-1",
+        suffix: "del-1",
+        id_component: "del1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "ap-south-1",
+        suffix: "ccu-1",
+        id_component: "ccu1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "ap-southeast-1",
+        suffix: "bkk-1",
+        id_component: "bkk1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "ap-southeast-1",
+        suffix: "mnl-1",
+        id_component: "mnl1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "ap-southeast-2",
+        suffix: "per-1",
+        id_component: "per1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "ap-southeast-2",
+        suffix: "akl-1",
+        id_component: "akl1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "sa-east-1",
+        suffix: "bue-1",
+        id_component: "bue1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "sa-east-1",
+        suffix: "scl-1",
+        id_component: "scl1",
+        letters: &["a"],
+    },
+    LocalZoneGroupSpec {
+        region: "sa-east-1",
+        suffix: "lim-1",
+        id_component: "lim1",
         letters: &["a"],
     },
 ];
@@ -97,6 +219,54 @@ pub fn local_zone_group_names(region: &str) -> Vec<String> {
         .iter()
         .filter(|group| group.region == region)
         .map(LocalZoneGroupSpec::group_name)
+        .collect()
+}
+
+/// One Local Zone a Region publishes, named the two ways a request may name a zone by.
+///
+/// The zones themselves are a published fact of the Region — which group they belong to, what
+/// they are called and what their zone ids are — while the opt-in status beside them is a fact
+/// of the ACCOUNT, so this is what the catalog alone can answer and
+/// [`ComAmazonawsEc2Amazonec2State::zones_in_region`] is what joins the two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishedLocalZone {
+    /// `us-west-2-lax-1a` — the group's name with this zone's letter appended.
+    pub zone_name: String,
+    /// `usw2-lax1-az1` — the Region's zone-id prefix, the group's id component and this
+    /// zone's number.
+    pub zone_id: String,
+    /// `us-west-2-lax-1` — the group the zone belongs to, which an opt-in moves whole.
+    pub group_name: String,
+}
+
+/// Every Local Zone `region` publishes, in the order [`PUBLISHED_LOCAL_ZONE_GROUPS`] lists
+/// their groups.
+///
+/// The ONE expansion of the catalog's groups into zones, so the describe that reports them and
+/// any operation that resolves a zone a request named cannot disagree about which Local Zones
+/// a Region has.
+pub fn published_local_zones(region: &str) -> Vec<PublishedLocalZone> {
+    let prefix = zone_id_prefix(region);
+    PUBLISHED_LOCAL_ZONE_GROUPS
+        .iter()
+        .filter(|group| group.region == region)
+        .flat_map(|group| {
+            let group_name = group.group_name();
+            let prefix = prefix.clone();
+            group
+                .letters
+                .iter()
+                .enumerate()
+                .map(move |(index, letter)| PublishedLocalZone {
+                    zone_name: format!("{group_name}{letter}"),
+                    zone_id: format!(
+                        "{prefix}-{component}-az{number}",
+                        component = group.id_component,
+                        number = index + 1
+                    ),
+                    group_name: group_name.clone(),
+                })
+        })
         .collect()
 }
 
@@ -131,49 +301,38 @@ impl ComAmazonawsEc2Amazonec2State {
     /// every zone and one that asks for the opted-in ones read the same list.
     pub fn zones_in_region(&self, region: &str) -> Vec<AvailabilityZoneRecord> {
         let mut zones = availability_zones_in_region(region);
-        let prefix = zone_id_prefix(region);
         // The zone that "handles some of the Local Zone … control plane operations"
         // (`AvailabilityZone$ParentZoneName`) is a standard zone of the parent Region; the
         // first one it publishes is the one every group of this catalog hangs off.
         let parent = zones
             .first()
             .map(|zone| (zone.zone_name.clone(), zone.zone_id.clone()));
-        for group in PUBLISHED_LOCAL_ZONE_GROUPS
-            .iter()
-            .filter(|group| group.region == region)
-        {
-            let group_name = group.group_name();
+        for local in published_local_zones(region) {
             // A group is opted in WHOLE, so every zone of it reports the one status the
             // account holds for the group.
-            let opt_in_status = if self.zone_group_is_opted_in(&group_name) {
+            let opt_in_status = if self.zone_group_is_opted_in(&local.group_name) {
                 OPT_IN_STATUS_OPTED_IN
             } else {
                 OPT_IN_STATUS_NOT_OPTED_IN
             };
-            for (index, letter) in group.letters.iter().enumerate() {
-                zones.push(AvailabilityZoneRecord {
-                    zone_name: format!("{group_name}{letter}"),
-                    zone_id: format!(
-                        "{prefix}-{component}-az{number}",
-                        component = group.id_component,
-                        number = index + 1
-                    ),
-                    region_name: region.to_string(),
-                    group_long_name: None,
-                    group_name: group_name.clone(),
-                    // A Local Zone advertises its addresses from its OWN network border
-                    // group, which is the zone group itself rather than the Region — that is
-                    // what `AllocateAddress`'s `NetworkBorderGroup` names for one.
-                    network_border_group: group_name.clone(),
-                    zone_type: ZONE_TYPE_LOCAL_ZONE,
-                    parent_zone: parent.clone(),
-                    state: ZONE_STATE_AVAILABLE,
-                    opt_in_status,
-                    messages: Vec::new(),
-                    geography: None,
-                    sub_geography: None,
-                });
-            }
+            zones.push(AvailabilityZoneRecord {
+                zone_name: local.zone_name,
+                zone_id: local.zone_id,
+                region_name: region.to_string(),
+                group_long_name: None,
+                // A Local Zone advertises its addresses from its OWN network border
+                // group, which is the zone group itself rather than the Region — that is
+                // what `AllocateAddress`'s `NetworkBorderGroup` names for one.
+                network_border_group: local.group_name.clone(),
+                group_name: local.group_name,
+                zone_type: ZONE_TYPE_LOCAL_ZONE,
+                parent_zone: parent.clone(),
+                state: ZONE_STATE_AVAILABLE,
+                opt_in_status,
+                messages: Vec::new(),
+                geography: None,
+                sub_geography: None,
+            });
         }
         zones
     }
@@ -208,4 +367,19 @@ pub const INVALID_AZ_GROUP_MESSAGE: &str = "Invalid Availability Zone group prov
 /// [`INVALID_AZ_GROUP_NOT_FOUND`] with [`INVALID_AZ_GROUP_MESSAGE`].
 pub fn invalid_az_group_not_found<E>() -> Scaffolded<E> {
     Scaffolded::service_error(INVALID_AZ_GROUP_NOT_FOUND, 400, INVALID_AZ_GROUP_MESSAGE)
+}
+
+/// Refuse a destination member that named a zone which is not a Local Zone of the Region the
+/// request was made in: HTTP 400 [`INVALID_REQUEST`], naming the MEMBER as the model spells
+/// it.
+///
+/// The member is the only part of the sentence that varies, because the fault is the same
+/// whichever way the zone was named and whatever was named: a copy whose destination member
+/// is set is placed "in a Local Zone" (`CopyImageRequest$DestinationAvailabilityZone`), so a
+/// standard Availability Zone, a Local Zone of another Region and a value that is no zone at
+/// all are one and the same refusal — the request named no Local Zone of this Region.
+pub fn zone_is_not_a_local_zone<E>(member: &str) -> Scaffolded<E> {
+    invalid_request(format!(
+        "The {member} parameter does not specify a Local Zone."
+    ))
 }

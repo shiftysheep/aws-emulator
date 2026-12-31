@@ -45,6 +45,10 @@
 /// anything.
 pub mod authorization;
 
+/// The HTTP status this service answers a modelled refusal with, where it is not the one
+/// the model gives that error shape.
+pub mod refusal_status;
+
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };

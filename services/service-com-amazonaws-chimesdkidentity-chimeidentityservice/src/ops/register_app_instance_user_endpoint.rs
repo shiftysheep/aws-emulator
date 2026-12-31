@@ -132,14 +132,15 @@ impl From<RegisterAppInstanceUserEndpointErrorModeled> for RegisterAppInstanceUs
     }
 }
 
-/// The crate's ONE unresolved-ARN rule ([`crate::state::unresolved_arn_refusal`]) in the
-/// variants of THIS operation's error enum.
+/// The crate's ONE unresolved-ARN rule for the ARNs of this service's identities
+/// ([`crate::state::unresolved_user_arn_refusal`]) in the variants of THIS operation's error
+/// enum.
 ///
 /// The rule decides the class, the `Code` and the sentence; all this adds is the variant of
 /// the generated enum for each class, so the two places this register can find the user
 /// absent — before it resolves anything else, and again under the lock that writes — answer
 /// a caller identically.
-fn unresolved_user_refusal(
+fn refuse_unresolved_user(
     refusal: crate::state::UnresolvedRefusal,
 ) -> RegisterAppInstanceUserEndpointErrorModeled {
     match refusal {
@@ -254,11 +255,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if store.user(&input.app_instance_user_arn).is_none() {
                 // Which class an ARN this service holds no resource under earns, and the
                 // `Code` and sentence it carries, is the crate's ONE unresolved-ARN rule.
-                return Err(unresolved_user_refusal(crate::state::unresolved_arn_refusal(
-                    &store,
-                    crate::state::AddressedResource::AppInstanceUser,
-                    &input.app_instance_user_arn,
-                ))
+                return Err(refuse_unresolved_user(
+                    crate::state::unresolved_user_arn_refusal(
+                        &store,
+                        &input.app_instance_user_arn,
+                    ),
+                )
                 .into());
             }
         }
@@ -376,16 +378,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match state.insert_endpoint(record) {
             crate::state::InsertEndpoint::Stored => {}
             // A user this service holds nothing under is refused by the crate's ONE
-            // unresolved-ARN rule ([`crate::state::unresolved_arn_refusal`]) — a user whose
-            // own `AppInstance` was deleted can no longer take an endpoint, and one that
-            // never existed is simply absent; all this handler adds is the variant of its
-            // OWN error enum for each class.
+            // unresolved-ARN rule for the ARNs of this service's identities
+            // ([`crate::state::unresolved_user_arn_refusal`]) — a request addressed to a
+            // user's ARN this store holds no user under is not told whether that user is
+            // there; all this handler adds is the variant of its OWN error enum for each
+            // class.
             crate::state::InsertEndpoint::NoSuchAppInstanceUser => {
-                return Err(unresolved_user_refusal(crate::state::unresolved_arn_refusal(
-                    &state,
-                    crate::state::AddressedResource::AppInstanceUser,
-                    &input.app_instance_user_arn,
-                ))
+                return Err(refuse_unresolved_user(
+                    crate::state::unresolved_user_arn_refusal(
+                        &state,
+                        &input.app_instance_user_arn,
+                    ),
+                )
                 .into());
             }
             crate::state::InsertEndpoint::AtCapacity => {

@@ -1886,22 +1886,17 @@ pub const HUB_IDENTIFIER_LABEL: &str = "region";
 pub const CONFIGURATION_RESOURCE_LABEL: &str = "notification configuration";
 
 /// `event rule`, the resource label [`not_found_message`] names an `EventRule`
-/// by when a READ looked it up (`GetEventRule`).
+/// by, whichever operation looked it up.
 ///
-/// This family states the resource as the service itself words it in that
-/// path's refusal, and that wording is not one spelling for every path: the
-/// recorded refusal of a read naming an `EventRule` no account holds reads
-/// `event rule with arn <arn> not found`, while a MUTATION of the same absent
-/// rule names it [`EVENT_RULE_MUTATION_RESOURCE_LABEL`]. The template and the
-/// variable parts are shared either way — see [`not_found_message`].
+/// This family states the resource as the service itself words it, in the
+/// lower-case prose noun for the resource kind rather than the model's shape
+/// name: the recorded refusal of a read naming an `EventRule` no account holds
+/// reads `event rule with arn <arn> not found`, and so does the recorded refusal
+/// of a DELETE of the same absent rule. The template and the variable parts are
+/// shared either way — see [`not_found_message`]. (The shape name does reach one
+/// sentence of this service, the duplicate-pair `ConflictException`, which is its
+/// own recorded text and not this template.)
 pub const EVENT_RULE_RESOURCE_LABEL: &str = "event rule";
-
-/// `EventRule`, the resource label [`not_found_message`] names an `EventRule`
-/// by when a MUTATION looked it up (`UpdateEventRule`, `DeleteEventRule`): the
-/// recorded refusal of a mutation naming an `EventRule` no account holds reads
-/// `EventRule with arn <arn> not found`. See [`EVENT_RULE_RESOURCE_LABEL`] for
-/// the read path's wording.
-pub const EVENT_RULE_MUTATION_RESOURCE_LABEL: &str = "EventRule";
 
 /// `channel`, the resource label [`not_found_message`] names a `Channel` by —
 /// the resource a channel operation looks up in the configuration it names.
@@ -1933,10 +1928,48 @@ pub const ARN_IDENTIFIER_LABEL: &str = "arn";
 /// naming it in `notificationConfigurationArn` state the same sentence about the
 /// same missing resource.
 ///
+/// The resource label is the kind of resource, not the shape that models it, and
+/// it does not depend on which operation did the lookup: a read and a mutation of
+/// one absent resource state the same sentence about it.
+///
 /// Spelled once so the whole family reads the same way rather than one sentence
 /// per handler; the labels are the constants above.
 pub fn not_found_message(resource: &str, identifier: &str, value: &str) -> String {
     format!("{resource} with {identifier} {value} not found")
+}
+
+/// The wire error code this service's TAG operations answer an ARN they resolve no
+/// resource for with: `NotFoundException`, which is not the name of any shape this
+/// model declares.
+///
+/// `TagResource`, `UntagResource` and `ListTagsForResource` are the three operations AWS
+/// fronts with its shared resource-tagging plane rather than with this service's own
+/// resource reads, and that plane answers an ARN it cannot resolve in its own words: the
+/// recorded refusal of a tag read naming a well-formed configuration ARN the account does
+/// not hold is `('NotFoundException', 'Resource was not found')`, where the model's
+/// corresponding shape is `ResourceNotFoundException` and this service's own reads word
+/// the absence with [`not_found_message`]. A client branches on the code it is sent, so
+/// the code is answered as recorded, through
+/// [`crate::scaffolded::Scaffolded::wire_coded`].
+pub const TAGGED_RESOURCE_NOT_FOUND_CODE: &str = "NotFoundException";
+
+/// The status that refusal carries: the same 404 the modelled not-found shape carries.
+pub const TAGGED_RESOURCE_NOT_FOUND_STATUS: u16 = 404;
+
+/// The whole message that refusal carries: ONE fixed sentence, with nothing interpolated
+/// from the request — not the ARN it named, and not the kind of resource that ARN names.
+/// See [`TAGGED_RESOURCE_NOT_FOUND_CODE`].
+pub const TAGGED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
+/// The refusal a tag operation answers an ARN it resolves no resource for with: the
+/// tagging plane's own code, status and sentence, built in one place so the three
+/// operations cannot drift apart.
+pub fn tagged_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::wire_coded(
+        TAGGED_RESOURCE_NOT_FOUND_CODE,
+        TAGGED_RESOURCE_NOT_FOUND_STATUS,
+        TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
+    )
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

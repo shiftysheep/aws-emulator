@@ -66,6 +66,16 @@ pub use container_cluster_network::*;
 mod container_cluster_admission;
 pub use container_cluster_admission::*;
 
+/// Whether the Kubernetes namespace a virtual cluster is registered ON exists on that
+/// container cluster, and the wording of the two refusals about that pair.
+mod container_cluster_namespace;
+pub use container_cluster_namespace::*;
+
+/// The in-cluster half of a job run: the Kubernetes Job Amazon EMR on EKS creates for it
+/// in the virtual cluster's namespace, and the submitter pod that Job runs.
+mod job_submitter;
+pub use job_submitter::*;
+
 /// The one decision a `clientToken` already spent in its scope is judged by — replay,
 /// conflict or fresh — for every `@idempotencyToken` operation of this service.
 mod spent_client_token;

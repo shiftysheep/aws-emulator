@@ -8,8 +8,8 @@
 //! * a `TestResult` that is served at all reports BOTH halves of the run, and the error
 //!   message of a run that FAILED is the service's FIXED sentence identifying the function as
 //!   one that is invalid or could not run, followed by the account the runtime gave of the
-//!   failure \u2014 which never repeats the generic error label that sentence ends in, and keeps
-//!   the error's name where that name says which KIND of failure it was; the event object such
+//!   failure — which for an error the code raised is that error as the language renders it, its
+//!   KIND and then what it said, so a caller reads both off the message; the event object such
 //!   a run reports is the empty JSON object, because the function's result IS the object it
 //!   returned and a failed run returned none. A run that failed at nothing reports the EMPTY
 //!   STRING, not an absent member;
@@ -42,10 +42,17 @@ use crate::function_test_run::{test_function, VIEWER_REQUEST_EVENT};
 
 /// The FIXED part of the error message a test reports for a run that failed, spelled out here
 /// as a literal so a wrong constant in the crate cannot make these assertions pass. The
-/// variable part that follows it is whatever the runtime reported about the failure.
+/// variable part that follows it is whatever the runtime reported about the failure — for an
+/// error the code raised, that error as the language renders it: its KIND, then what it said.
 const FUNCTION_FAILED_SENTENCE: &str =
     "The CloudFront function associated with the CloudFront distribution is invalid or could \
-     not run. Error: ";
+     not run. ";
+
+/// The same, for a CONNECTION function: the kind of function the run was of is what the
+/// sentence names, so the two kinds state their failures differently.
+const CONNECTION_FUNCTION_FAILED_SENTENCE: &str =
+    "The Connection function associated with the CloudFront distribution is invalid or could \
+     not run. ";
 
 /// `TestFunctionFailed`'s sentence — entirely fixed text, no variable parts — as a literal
 /// for the same reason.
@@ -99,11 +106,10 @@ struct Failure {
 /// What the variable part of a reported message must be, for a row whose failure fixes it.
 enum Reported {
     /// Exactly this text: the account the runtime gave, with no label of this service's own
-    /// added to it and the generic error name the fixed sentence already states not repeated.
+    /// added to it.
     Exactly(&'static str),
     /// Opens with this error KIND and then says something: a failure whose kind is what
-    /// identifies it keeps the name the engine gave it, because that name says more than the
-    /// label the fixed sentence ends in.
+    /// identifies it is reported under the name the engine gave it.
     Kind(&'static str),
     /// Some account of the failure, whose wording is the engine's own: only its presence is
     /// the rule.
@@ -118,7 +124,7 @@ fn failure_table() -> Vec<Failure> {
             code: "function handler(event) {\n\
                    \x20   throw new Error('no catalog for ' + event.request.uri);\n\
                    }\n",
-            reported: Reported::Exactly("no catalog for /old"),
+            reported: Reported::Exactly("Error: no catalog for /old"),
         },
         Failure {
             case: "a handler that raises a bare string",
@@ -389,8 +395,10 @@ async fn an_unusable_connection_object_is_the_modeled_client_refusal() {
     }
 }
 
-/// A connection function that raises reports the same fixed sentence, so one wording answers
-/// for every function test of this service.
+/// A connection function that raises reports the fixed sentence of ITS kind of function — the
+/// one that names a connection function — so a caller reading the message of a failed run is
+/// told which of the two kinds could not run, and the CloudFront function's sentence is never
+/// served for a connection function.
 #[tokio::test]
 async fn a_failed_connection_run_reports_the_fixed_sentence() {
     let router = emulator();
@@ -422,9 +430,12 @@ async fn a_failed_connection_run_reports_the_fixed_sentence() {
             )
         });
     let reported = message
-        .strip_prefix(FUNCTION_FAILED_SENTENCE)
+        .strip_prefix(CONNECTION_FUNCTION_FAILED_SENTENCE)
         .unwrap_or_else(|| {
-            panic!("expected a message opening with {FUNCTION_FAILED_SENTENCE:?}, got {message:?}")
+            panic!(
+                "expected a message opening with {CONNECTION_FUNCTION_FAILED_SENTENCE:?}, got \
+                 {message:?}"
+            )
         });
     assert!(
         reported.contains("no route for this connection"),

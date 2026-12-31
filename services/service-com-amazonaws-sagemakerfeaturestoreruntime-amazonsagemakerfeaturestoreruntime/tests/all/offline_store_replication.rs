@@ -776,7 +776,7 @@ async fn revoking_and_restoring_the_roles_permission_moves_the_offline_store_sta
 /// OfflineStore takes and the OnlineStore leaves standing.
 #[tokio::test]
 async fn a_batch_write_replicates_every_entry_including_a_historic_one() {
-    let case = "a batch of three entries, one historic";
+    let case = "two batches of entries, one historic";
     let bucket = "features-batched";
     let group = "offlinebatched";
     let aws = Aws::new();
@@ -795,14 +795,15 @@ async fn a_batch_write_replicates_every_entry_including_a_historic_one() {
         .await;
     let resolved = resolved_key(&described);
 
-    // The newest record of C1 is written first, so the third entry below is HISTORIC: the
-    // online store keeps the newer values and the offline store takes the older record all
-    // the same.
+    // The newest record of C1 is written first, so the C1 entry of the SECOND batch below
+    // is HISTORIC: the online store keeps the newer values and the offline store takes the
+    // older record all the same. The two C1 entries travel in two batches because two
+    // entries writing one record identifier to one feature group state two records for one
+    // row, which a batch is refused whole for.
     let entries = json!({
         "Entries": [
             { "FeatureGroupName": group, "Record": record("C1", "2026-06-01T00:00:00Z", "newer")["Record"] },
             { "FeatureGroupName": group, "Record": record("C2", "2026-07-02T13:00:00Z", "other")["Record"] },
-            { "FeatureGroupName": group, "Record": record("C1", "2026-01-01T00:00:00Z", "historic")["Record"] },
         ],
     });
     let (status, answered) = aws
@@ -819,6 +820,27 @@ async fn a_batch_write_replicates_every_entry_including_a_historic_one() {
         ),
         (Some(0), Some(0)),
         "case {case:?}: every entry must be written, got {answered}"
+    );
+
+    let historic = json!({
+        "Entries": [
+            { "FeatureGroupName": group, "Record": record("C1", "2026-01-01T00:00:00Z", "historic")["Record"] },
+        ],
+    });
+    let (status, answered) = aws
+        .data_plane("POST", "/BatchWriteRecord", Some(historic))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 for the historic entry, got {status} with {answered}"
+    );
+    assert_eq!(
+        (
+            answered["Errors"].as_array().map(Vec::len),
+            answered["UnprocessedEntries"].as_array().map(Vec::len)
+        ),
+        (Some(0), Some(0)),
+        "case {case:?}: the historic entry must be written, got {answered}"
     );
 
     let keys = aws.keys(bucket).await;

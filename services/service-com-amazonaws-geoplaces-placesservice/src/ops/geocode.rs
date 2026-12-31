@@ -388,7 +388,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         candidates.truncate(limit);
 
         let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
-        let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
+        let pricing_bucket =
+            state.pricing_bucket(Self::NAME, input.intended_use.as_deref(), features);
 
         // "Specifies which address components to include translations for": the
         // names the catalog holds for each of them are read out of the catalog

@@ -1,0 +1,4 @@
+# Ad-hoc diagnostic probes: a file under `src/service/` whose name ends in `_tmp.rs` is a
+# throwaway used while tracing a defect, declared as no module and compiled by nothing, so it
+# stays out of the repository. The suffix is deliberately one no module of this crate carries.
+*_tmp.rs

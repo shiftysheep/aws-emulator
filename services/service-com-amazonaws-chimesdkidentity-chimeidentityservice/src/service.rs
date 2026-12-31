@@ -56,8 +56,14 @@
 use service_common::query_error_envelope::{
     with_request_id_error_member_named, RequestIdEnvelopeDefinition, RequestIdReportedOperation,
 };
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
+use smithy_server_runtime::{
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
+};
 use std::sync::Arc;
+
+/// The family's shared `/tags` routes, served so that a clause about a tag KEY LIST states
+/// the member the model declares and the keys the request sent.
+mod shared_tagging_refusals;
 
 /// This service mounted behind the production router, which every unit test of this crate
 /// that drives an operation end to end goes through rather than wiring the front door again.
@@ -106,6 +112,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// table serves it and then reported through [`report_request_id`], so no answer leaves
     /// without naming the request it answered.
     reported: RequestIdReportedOperation,
+    /// The family's shared `/tags` routes, served through that same delegation behind the
+    /// wrapper that reads the collection a constraint clause quotes off the request
+    /// ([`shared_tagging_refusals`]). Keyed by the routing key the protocol resolves — the key
+    /// the generated table uses — and built once here, because [`Service::override_operation`]
+    /// hands back a borrow of it.
+    tagging: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -132,6 +144,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 report_request_id,
             ),
             reported: RequestIdReportedOperation::new(report_request_id),
+            tagging: shared_tagging_refusals::operations::<::engine::InMemoryEngine>(),
         }
     }
 }
@@ -202,9 +215,28 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // constraint refusal raised while the operation was being served. A request the
         // table does not answer declines here exactly as it would there, leaving the
         // router's routing-error path (itself reported through the wrapped entry) unchanged.
-        self.entry
-            .routes(req)
-            .then_some(&self.reported as &dyn ErasedOperation)
+        //
+        // A request in the family's SHARED tagging space is served through that same
+        // delegation, behind the wrapper that reads the collection a constraint clause quotes
+        // off the request ([`shared_tagging_refusals`]): the clause a tag key outside its
+        // declared bounds earns names the member the model declares and the keys the caller
+        // sent, which no wording seam can state because it is handed the violations alone.
+        if !self.entry.routes(req) {
+            return None;
+        }
+        // The three rows of that table are the tagging space's own operations, so the key the
+        // protocol resolved is what decides it: a request of any other operation finds no row
+        // and is served through the delegation above, exactly as before.
+        if let Some(operation) = self
+            .definition()
+            .protocol()
+            .routing_key(req)
+            .ok()
+            .and_then(|key| self.tagging.get(key))
+        {
+            return Some(operation);
+        }
+        Some(&self.reported as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

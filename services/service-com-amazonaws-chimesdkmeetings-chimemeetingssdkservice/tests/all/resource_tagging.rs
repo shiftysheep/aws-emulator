@@ -12,7 +12,8 @@
 //! `BadRequestException` reporting the id in it as invalid and writes nothing, a call whose
 //! ARN names no resource of the Chime family at all with the modelled
 //! `ResourceNotFoundException`, and one that would take a resource past the modelled
-//! maximum number of tags per resource with the modelled `TooManyTagsException`.
+//! maximum number of tags per resource with the modelled `BadRequestException` reporting
+//! that the resultant tag set would be over that maximum.
 //!
 //! `ListTagsForResource`, `TagResource` and `UntagResource` also answer ONE verdict for one
 //! ARN: whether the call may be served at all, and which refusal it earns when it may not,
@@ -50,7 +51,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_chimesdkmeetings_chimemeetingssdkservice::state::{
-    service_state, INVALID_MEETING_ID_MESSAGE as INVALID_MEETING_ID, MAX_TAGS_PER_RESOURCE,
+    service_state, too_many_tags_message, INVALID_MEETING_ID_MESSAGE as INVALID_MEETING_ID,
+    MAX_TAGS_PER_RESOURCE,
 };
 use service_com_amazonaws_chimesdkmeetings_chimemeetingssdkservice::EmulatedService;
 use service_common::chime_tags::{ChimeTagDirectory, Withdrawal, WithdrawnClass};
@@ -626,10 +628,14 @@ async fn a_tagging_call_this_service_cannot_serve_is_refused_and_writes_nothing(
 
     let (status, body) = emulator.tag(&arn, &owned(&[("one-too-many", "v")])).await;
     assert_eq!(
-        (status, body["Code"].as_str()),
-        (400, Some("TooManyTags")),
-        "case one tag past the maximum: expected the modelled too-many-tags refusal, got \
-         {status} {body:?}"
+        (status, body["Code"].as_str(), body["Message"].as_str()),
+        (
+            400,
+            Some("BadRequest"),
+            Some(too_many_tags_message().as_str())
+        ),
+        "case one tag past the maximum: expected the modelled refusal naming the resultant \
+         tag set, got {status} {body:?}"
     );
     let (status, listed) = emulator.list(&arn).await;
     assert_eq!(

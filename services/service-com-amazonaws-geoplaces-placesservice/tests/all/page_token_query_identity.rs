@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+use crate::business_chain_id_register::invalid_chain_ids_rule;
 use crate::category_id_register::invalid_ids_rule;
 use crate::places_catalog::{
     assert_member_refusal, assert_success, items, place_ids, text, Emulator,
@@ -48,8 +49,8 @@ const WHOLE_CATALOG_RADIUS: i64 = 21_000_000;
 ///
 /// They are supported Category IDs no place carries, because the category
 /// dimensions name ids from a published register rather than free text (see
-/// [`Dimension::ids`]): an entry outside that register is refused before any query
-/// is run, so a filler that named none would never mint a token at all.
+/// [`Dimension::register`]): an entry outside that register is refused before any
+/// query is run, so a filler that named none would never mint a token at all.
 const FILLER: [&str; 2] = ["zoo", "winery"];
 
 /// One free-form dimension of `SearchNearbyFilter`, and where the vocabulary it
@@ -69,11 +70,15 @@ struct Dimension {
     /// be carried by at least two of them for a page of one to leave a token) or
     /// drops them (so at least two places must be left behind).
     includes: bool,
-    /// Whether the dimension's entries are CATEGORY IDS: a published register
-    /// (`Category$Id`) rather than free-form text, so an entry naming no supported
-    /// id is refused naming that entry instead of selecting nothing — which is the
-    /// refusal a joined replay of this dimension earns.
-    ids: bool,
+    /// Whether the dimension's entries are drawn from a REGISTER — the published
+    /// Category IDs, or the BusinessChain IDs this service reports — rather than
+    /// free-form text, so an entry naming nothing in it is refused naming that
+    /// entry instead of selecting nothing, which is the refusal a joined replay of
+    /// such a dimension earns.
+    register: bool,
+    /// The sentence such a dimension's refusal is worded with, for the entries a
+    /// replay joined.
+    invalid_entries: fn(&str, &[&str]) -> String,
 }
 
 /// Every free-form dimension, in the order the model declares them.
@@ -83,37 +88,43 @@ fn dimensions() -> Vec<Dimension> {
             member: "IncludeCategories",
             reported: ("Categories", "Id"),
             includes: true,
-            ids: true,
+            register: true,
+            invalid_entries: invalid_ids_rule,
         },
         Dimension {
             member: "ExcludeCategories",
             reported: ("Categories", "Id"),
             includes: false,
-            ids: true,
+            register: true,
+            invalid_entries: invalid_ids_rule,
         },
         Dimension {
             member: "IncludeBusinessChains",
             reported: ("BusinessChains", "Name"),
             includes: true,
-            ids: false,
+            register: true,
+            invalid_entries: invalid_chain_ids_rule,
         },
         Dimension {
             member: "ExcludeBusinessChains",
             reported: ("BusinessChains", "Name"),
             includes: false,
-            ids: false,
+            register: true,
+            invalid_entries: invalid_chain_ids_rule,
         },
         Dimension {
             member: "IncludeFoodTypes",
             reported: ("FoodTypes", "LocalizedName"),
             includes: true,
-            ids: false,
+            register: false,
+            invalid_entries: invalid_ids_rule,
         },
         Dimension {
             member: "ExcludeFoodTypes",
             reported: ("FoodTypes", "LocalizedName"),
             includes: false,
-            ids: false,
+            register: false,
+            invalid_entries: invalid_ids_rule,
         },
     ]
 }
@@ -238,10 +249,32 @@ async fn a_next_token_resumes_only_the_filter_that_minted_it() {
                 )
             });
 
+        // The two entries that pad the filter to three. A dimension whose register
+        // is the catalog's own (the business chains this service reports) has no
+        // entry outside the catalog it could name without being refused, so it is
+        // padded with other values of its OWN vocabulary; every other dimension is
+        // padded with [`FILLER`], which names nothing the catalog carries.
+        let filler: Vec<String> = if dimension.reported.0 == "BusinessChains" {
+            carried
+                .keys()
+                .filter(|reported| **reported != value)
+                .take(2)
+                .cloned()
+                .collect()
+        } else {
+            FILLER.iter().map(|entry| (*entry).to_string()).collect()
+        };
+        assert_eq!(
+            filler.len(),
+            2,
+            "case {}: expected two padding entries, got {filler:?}",
+            dimension.member
+        );
+
         let entries = vec![
-            value,
-            FILLER[0].to_string(),
-            FILLER[1].to_string(),
+            value.clone(),
+            filler[0].clone(),
+            filler[1].clone(),
         ];
         let case = format!("{}-mint", dimension.member);
         let first = emulator
@@ -298,12 +331,12 @@ async fn a_next_token_resumes_only_the_filter_that_minted_it() {
                 .filter(|entry| !entries.contains(entry))
                 .map(String::as_str)
                 .collect();
-            if dimension.ids && !joined.is_empty() {
+            if dimension.register && !joined.is_empty() {
                 assert_member_refusal(
                     &case,
                     &call,
                     &format!("Filter.{}", dimension.member),
-                    &invalid_ids_rule(dimension.member, &joined),
+                    &(dimension.invalid_entries)(dimension.member, &joined),
                 );
             } else {
                 assert_member_refusal(&case, &call, NEXT_TOKEN, NOT_A_VALID_TOKEN);

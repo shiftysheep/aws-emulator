@@ -613,12 +613,14 @@ async fn an_update_restarts_the_build_the_clock_settles() {
 async fn updating_an_unknown_project_is_the_modeled_404() {
     let (router, engine) = emulator_with_engine();
 
-    // Well-formed ARNs no create minted: the rows differ in region and resource id, so
-    // the rule is about the record and not about the shape of the ARN.
+    // Well-formed ARNs no create minted, every one of them naming the Region the requests
+    // are signed for — an ARN of another Region is refused before the lookup
+    // (`src/state/library_arn.rs`) — so the rows differ in partition, account and resource
+    // id and the rule stays about the record rather than about the shape of the ARN.
     let absent = [
         "arn:aws:bedrock:us-east-1:000000000000:data-automation-project/000000000000",
-        "arn:aws:bedrock:eu-west-1:000000000000:data-automation-project/deadbeefdeadbeef",
-        "arn:aws-us-gov:bedrock:us-gov-west-1:000000000000:data-automation-project/abc-123456789",
+        "arn:aws:bedrock:us-east-1:000000000000:data-automation-project/deadbeefdeadbeef",
+        "arn:aws-us-gov:bedrock:us-east-1:000000000000:data-automation-project/abc-123456789",
     ];
 
     for arn in absent {

@@ -202,9 +202,6 @@ impl SerializableStruct for Unreadable {
 /// so one value serves every such request.
 pub(super) struct UnreadableValues;
 
-/// The one value of [`UnreadableValues`] this service hands back.
-pub(super) static UNREADABLE_VALUES: UnreadableValues = UnreadableValues;
-
 impl ErasedOperation for UnreadableValues {
     fn run<'r>(
         &'r self,

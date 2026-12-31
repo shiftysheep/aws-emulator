@@ -231,11 +231,24 @@ fn deny_publish(topic_arn: &str) -> String {
 }
 
 /// A queue called `name`, subscribed to `topic_arn` with the policy AWS documents for a queue an
-/// SNS topic delivers to. Answers the queue's URL.
+/// SNS topic delivers to, and no filter policy, so it observes every notification published to
+/// that topic. Answers the queue's URL.
 async fn given_subscribed_queue(
     router: &MultiServiceRouter,
     name: &str,
     topic_arn: &str,
+) -> String {
+    given_filtering_queue(router, name, topic_arn, None).await
+}
+
+/// The same queue and subscription, with `filter_policy` written as the subscription's own
+/// `FilterPolicy` where one is given — the attribute-keyed filter a client routes Image Builder
+/// notifications with. Answers the queue's URL.
+async fn given_filtering_queue(
+    router: &MultiServiceRouter,
+    name: &str,
+    topic_arn: &str,
+    filter_policy: Option<&Value>,
 ) -> String {
     let created = sqs(router, "CreateQueue", &json!({ "QueueName": name })).await;
     let url = created["QueueUrl"]
@@ -269,16 +282,17 @@ async fn given_subscribed_queue(
         &json!({ "QueueUrl": url, "Attributes": {"Policy": policy} }),
     )
     .await;
-    let (status, body) = sns(
-        router,
-        "Subscribe",
-        &[
-            ("TopicArn", topic_arn),
-            ("Protocol", "sqs"),
-            ("Endpoint", &queue_arn),
-        ],
-    )
-    .await;
+    let document = filter_policy.map(Value::to_string);
+    let mut parameters: Vec<(&str, &str)> = vec![
+        ("TopicArn", topic_arn),
+        ("Protocol", "sqs"),
+        ("Endpoint", &queue_arn),
+    ];
+    if let Some(document) = document.as_deref() {
+        parameters.push(("Attributes.entry.1.key", "FilterPolicy"));
+        parameters.push(("Attributes.entry.1.value", document));
+    }
+    let (status, body) = sns(router, "Subscribe", &parameters).await;
     assert_eq!(
         status, 200,
         "setup: Subscribe {name:?} must answer 200, got {status} with {body}"
@@ -315,14 +329,20 @@ async fn drain(router: &MultiServiceRouter, url: &str) -> Vec<(Value, Value)> {
         .collect()
 }
 
+/// The name the one attribute of this event class is published under.
+const ATTRIBUTE_NAME: &str = "EC2ImageBuilder";
+
+/// The fixed text that attribute carries, which states what the publish is for.
+const ATTRIBUTE_VALUE: &str = "Validating SNS Topic publish permissions";
+
 /// The message attributes Image Builder publishes a validation notification with: the one
 /// attribute of this event class, whose name, type and value are the same fixed text for every
 /// validating operation and every request.
 fn validation_attributes() -> Value {
     json!({
-        "EC2ImageBuilder": {
+        ATTRIBUTE_NAME: {
             "Type": "String",
-            "Value": "Validating SNS Topic publish permissions",
+            "Value": ATTRIBUTE_VALUE,
         },
     })
 }
@@ -804,4 +824,115 @@ async fn a_topic_arn_the_members_grammar_excludes_is_refused_without_quoting_tha
         reported, topic,
         "expected the stored topic {topic:?}, got {reported:?}"
     );
+}
+
+/// A subscription filter policy that keys on the one attribute `attribute`, matching `pattern`.
+fn keyed_on(attribute: &str, pattern: Value) -> Value {
+    let mut policy = serde_json::Map::new();
+    policy.insert(attribute.to_string(), pattern);
+    Value::Object(policy)
+}
+
+/// RULE: the message attribute the validation notification carries is a real ROUTING KEY on the
+/// wire — a subscription whose filter policy keys on that attribute's name and value receives
+/// the notification, and one whose policy keys on any other value of it, on its absence, or on
+/// an attribute the notification does not carry receives nothing, for every operation that
+/// validates a topic.
+///
+/// The rows differ along what the subscriber's policy keys on, which is what the attribute being
+/// published rather than absent decides; the admitting rows share the table with the withholding
+/// ones, so admission is not what every policy would answer.
+#[tokio::test]
+async fn the_validation_attribute_is_what_a_filter_policy_routes_the_notification_by() {
+    let router = emulator();
+    let topic = given_topic(&router, "image-builder-filtered-events").await;
+
+    // (case, the subscription's filter policy, whether that policy admits the notification)
+    let rows: &[(&str, Value, bool)] = &[
+        (
+            "a policy keyed on the attribute's own value",
+            keyed_on(ATTRIBUTE_NAME, json!([ATTRIBUTE_VALUE])),
+            true,
+        ),
+        (
+            "a policy asking only that the attribute is present",
+            keyed_on(ATTRIBUTE_NAME, json!([{ "exists": true }])),
+            true,
+        ),
+        (
+            "a policy keyed on another value of the same attribute",
+            keyed_on(ATTRIBUTE_NAME, json!(["Image build state change"])),
+            false,
+        ),
+        (
+            "a policy asking that the attribute is absent",
+            keyed_on(ATTRIBUTE_NAME, json!([{ "exists": false }])),
+            false,
+        ),
+        (
+            "a policy keyed on an attribute the notification does not carry",
+            keyed_on("EC2ImageBuilderBuildState", json!([{ "exists": true }])),
+            false,
+        ),
+    ];
+
+    let mut queues: Vec<(&str, String, bool)> = Vec::new();
+    for (index, (case, policy, admits)) in rows.iter().enumerate() {
+        let url = given_filtering_queue(
+            &router,
+            &format!("image-builder-filter-queue-{index}"),
+            &topic,
+            Some(policy),
+        )
+        .await;
+        queues.push((case, url, *admits));
+    }
+
+    // The configuration the update row replaces, minted by the create row itself.
+    let target_name = "filtered-publish-target";
+    let target = configuration_arn(target_name);
+
+    for (index, carrier) in [Carrier::Create, Carrier::Update].into_iter().enumerate() {
+        let token = format!("fptok-{index}");
+        let body = match carrier {
+            Carrier::Create => json!({
+                "name": target_name,
+                "instanceProfileName": PROFILE,
+                "snsTopicArn": topic,
+                "clientToken": token,
+            }),
+            Carrier::Update => json!({
+                "infrastructureConfigurationArn": target,
+                "instanceProfileName": PROFILE,
+                "snsTopicArn": topic,
+                "clientToken": token,
+            }),
+        };
+        let uri = match carrier {
+            Carrier::Create => "/CreateInfrastructureConfiguration",
+            Carrier::Update => "/UpdateInfrastructureConfiguration",
+        };
+        let (status, answered, _) = call(&router, "PUT", uri, Some(&body)).await;
+        assert_eq!(
+            status, 200,
+            "{carrier:?}: the request must be accepted, got {status} with {answered}"
+        );
+
+        for (case, url, admits) in &queues {
+            let expected: Vec<(Value, Value)> = if *admits {
+                vec![(
+                    validation_notification(carrier.operation()),
+                    validation_attributes(),
+                )]
+            } else {
+                Vec::new()
+            };
+            let seen = drain(&router, url).await;
+            assert_eq!(
+                seen, expected,
+                "case {case:?} on {carrier:?}: expected {expected:?} on the filtered queue, got \
+                 {seen:?}"
+            );
+        }
+    }
 }

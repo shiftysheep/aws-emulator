@@ -367,8 +367,8 @@ async fn the_rules_refusing_a_record_set_are_each_reported_distinctly() {
             batch: change("CREATE", &weighted_at_plain),
             code: "InvalidChangeBatch",
             expected: format!(
-                "[RRSet of type A with DNS name {} is not permitted as it conflicts with other \
-                 records with the same DNS name and type in zone {ZONE}.]",
+                "[RRSet with DNS name {}, type A, SetIdentifier joining cannot be created as a \
+                 non-weighted set exists with the same name and type.]",
                 weighted_at_plain.canonical()
             ),
         },

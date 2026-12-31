@@ -503,10 +503,17 @@ async fn a_tagging_call_this_service_cannot_serve_is_refused_and_writes_nothing(
 
     let (status, body) = emulator.tag(&channel, &owned(&[("one-too-many", "v")])).await;
     assert_eq!(
-        (status, body["Code"].as_str()),
-        (400, Some("ResourceLimitExceeded")),
-        "case one tag past the maximum: expected the modelled resource-limit refusal, got \
-         {status} {body:?}"
+        (status, body["Code"].as_str(), body["Message"].as_str()),
+        (
+            400,
+            Some("BadRequest"),
+            Some(
+                service_common::chime_tags::resultant_tag_set_message(MAX_TAGS_PER_RESOURCE)
+                    .as_str()
+            )
+        ),
+        "case one tag past the maximum: expected the family's refusal naming the resultant \
+         tag set, got {status} {body:?}"
     );
     let (status, listed) = emulator.list(&channel).await;
     assert_eq!(

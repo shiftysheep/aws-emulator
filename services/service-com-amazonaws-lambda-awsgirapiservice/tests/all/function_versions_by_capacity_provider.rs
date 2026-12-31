@@ -329,7 +329,7 @@ async fn create_function(router: &MultiServiceRouter, row: &FunctionRow) {
     let mut body = json!({
         "FunctionName": row.name,
         "Role": ROLE,
-        "Runtime": "python3.12",
+        "Runtime": "python3.13",
         "Handler": "index.handler",
         "Code": { "ZipFile": base64::engine::general_purpose::STANDARD.encode(&package) },
         "Publish": row.versions >= 1,

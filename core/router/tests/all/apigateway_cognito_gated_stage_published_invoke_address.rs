@@ -14,17 +14,17 @@
 //!
 //! > 1. Every invoke address this emulator publishes for a deployed stage is an address this
 //! >    emulator SERVES the stage at, and a request to it reaches the method the stage
-//! >    deployed. Each artifact names the same authority, because each is read the same way: a
+//! >    deployed. Each artifact names the same AUTHORITY, because each is read the same way: a
 //! >    Swagger 2.0 document's `host` is "the host (name or ip) serving the API", a bare
 //! >    authority beside the stage's own `basePath` that a client dials AS GIVEN, and the ONE
 //! >    templated server URL of an OpenAPI 3.0 document, whose `{basePath}` variable stands
-//! >    where the stage goes, is an authority a reader dials and appends that base path to — so
-//! >    both state the endpoint the reading client REACHED this emulator at, and one of AWS's
-//! >    own `execute-api` hosts only for a client that addressed one of AWS's own hosts. Neither
-//! >    carries anything of this emulator's own addressing under the authority. This data plane
-//! >    claims both addressings — host-style on the api's own host and by the stage the path
-//! >    names on the emulator's own endpoint — so a request to either published address is
-//! >    served.
+//! >    where the stage goes, is a URL a reader appends that base path to — so both state the
+//! >    endpoint the reading client REACHED this emulator at, and one of AWS's own `execute-api`
+//! >    hosts only for a client that addressed one of AWS's own hosts. Under that authority the
+//! >    2.0 pair carries the stage alone, which this plane resolves by the stage the path names,
+//! >    while the 3.0 URL — a url rather than an authority — also carries whatever NAMES the api
+//! >    on that address, so the document identifies the api it describes. This data plane claims
+//! >    every one of those addressings, so a request to either published address is served.
 //! > 2. A request to a `COGNITO_USER_POOLS`-gated method presenting a token that a pool the
 //! >    authorizer trusts signed and whose own `exp` has elapsed is refused `401` with the
 //! >    sentence AWS words an expired token with, `{"message":"The incoming token has
@@ -484,6 +484,9 @@ struct PublishedAddress {
     artifact: &'static str,
     /// The base URL, `{scheme}://{host}{path}`, with no trailing slash.
     base_url: String,
+    /// Whether the artifact's member carries a URL, and so whatever NAMES the api on the
+    /// address, rather than a bare authority: a 3.0 Server Object does, a 2.0 `host` cannot.
+    names_the_api: bool,
 }
 
 /// The export document of the stage in `dialect`, as the JSON file a caller downloads, read
@@ -515,7 +518,7 @@ async fn export(
 /// gives the same kind of value: the base URL of the deployed stage. Each carries the authority
 /// this emulator SERVES the stage at for the request that asked for the export — the endpoint
 /// that request reached, and the api's own `execute-api` host for a client that addressed one of
-/// AWS's own — so the two dialects of one export cannot disagree about where the stage lives,
+/// AWS's own — so the two dialects of one export cannot disagree about WHERE the stage lives,
 /// which is asserted here.
 async fn published_addresses(
     router: &MultiServiceRouter,
@@ -548,17 +551,30 @@ async fn published_addresses(
         PublishedAddress {
             artifact: "the oas30 export's server URL",
             base_url: templated.replace("{basePath}", &base_path),
+            names_the_api: true,
         },
         PublishedAddress {
             artifact: "the swagger export's host and basePath",
             base_url: format!("{INVOKE_SCHEME}{host}{swagger_base}"),
+            names_the_api: false,
         },
     ];
-    // One export, one address: the two dialects state the same endpoint of the same stage.
+    // One export, one authority: the two dialects state the same endpoint of the same stage,
+    // whatever each of them can carry under it.
+    let authority_of = |address: &PublishedAddress| {
+        address
+            .base_url
+            .strip_prefix(INVOKE_SCHEME)
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or_default()
+            .to_string()
+    };
     assert_eq!(
-        published[0].base_url, published[1].base_url,
-        "the two dialects of one export must publish the same address, got {:?} and {:?}",
-        published[0].base_url, published[1].base_url
+        authority_of(&published[0]),
+        authority_of(&published[1]),
+        "the two dialects of one export must publish the same authority, got {:?} and {:?}",
+        published[0].base_url,
+        published[1].base_url
     );
     published
 }
@@ -695,18 +711,26 @@ async fn a_gated_stage_is_published_at_an_address_this_emulator_serves() {
                     published.base_url
                 );
             }
-            // The whole path under the authority is the stage's: no segment of this
-            // emulator's own addressing stands between the two, in either artifact.
+            // What the path under the authority carries: the stage, behind whatever NAMES the
+            // api on that address for the member that carries a url rather than a bare
+            // authority. On the emulator's own endpoint that is the reserved data-plane prefix,
+            // and on the api's own `execute-api` host the api travels in the leading label, so
+            // nothing stands ahead of the stage there.
+            let names_the_api = published.names_the_api && endpoint.own_endpoint;
+            let expected_path = if names_the_api {
+                format!("/_aws/execute-api/{api_id}/{STAGE}")
+            } else {
+                format!("/{STAGE}")
+            };
             let path = published
                 .base_url
                 .strip_prefix(INVOKE_SCHEME)
                 .and_then(|rest| rest.find('/').map(|at| rest[at..].to_string()))
                 .unwrap_or_default();
             assert_eq!(
-                path,
-                format!("/{STAGE}"),
-                "case {case:?}: expected the stage as the whole path of the published address, \
-                 got {:?}",
+                path, expected_path,
+                "case {case:?}: expected {expected_path:?} as the path of the published \
+                 address, got {:?}",
                 published.base_url
             );
             // 2. And the address SERVES the gated method: the pool's token is admitted there
@@ -750,8 +774,9 @@ async fn an_expired_pool_token_is_refused_in_its_own_sentence_at_the_published_a
     let api_id = gated_stage(&router, endpoint, "expired-token-api", &pool.arn).await;
     let published = published_addresses(&router, endpoint, &api_id).await;
     let dialled_as_given = published
-        .first()
-        .expect("an artifact of the stage publishes the address the reading client reached");
+        .iter()
+        .find(|address| !address.names_the_api)
+        .expect("an artifact of the stage publishes the authority the reading client reached");
     let base_url = dialled_as_given.base_url.clone();
     assert_eq!(
         base_url,

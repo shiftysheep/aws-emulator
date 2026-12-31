@@ -814,8 +814,11 @@ async fn a_fragments_order_is_judged_on_the_instant_its_own_session_derives() {
             // Every number a session mints is above every number the stream already
             // minted: the fragments of a later session extend the stream.
             for number in persisted_numbers(&acks) {
-                let value = number.parse::<u64>().unwrap_or_else(|_| {
-                    panic!("case {case:?}: a fragment number must be numeric, got {number:?}")
+                let value = media::state::fragment_position_in(&number).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: a fragment number must be one this service issued, \
+                         got {number:?}"
+                    )
                 });
                 let highest = minted.iter().copied().max();
                 assert!(

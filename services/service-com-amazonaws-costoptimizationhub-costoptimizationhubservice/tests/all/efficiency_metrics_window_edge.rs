@@ -16,13 +16,18 @@
 //! interval outside the window and periods well before it — and every period is
 //! built from the clock rather than written as a fixed date, because the window
 //! moves with the clock.
+//!
+//! A period built from the clock is judged against a window the HANDLER reads the
+//! clock for, so every case here is answered on the day it was built from: a case
+//! whose UTC day rolled over between the two readings is re-read rather than
+//! asserted on ([`crate::cost_optimization_hub::call_on_day`]).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cost_optimization_hub::{
-    assert_stated_rule_refusal, call, day_text, enrolled_router, month_text, months_after,
-    months_before, today,
+    assert_stated_rule_refusal, call_on_day, day_text, enrolled_router, month_text, months_after,
+    months_before, today, DAY_ROLLOVER_ATTEMPTS,
 };
 
 /// The member a refusal about the start of the period attributes itself to.
@@ -32,10 +37,6 @@ const START_MEMBER: &str = "timePeriod.start";
 /// the shape the member targets (`smithy_query(query="shape",
 /// shape="TimePeriod")`), not the wire spelling `timePeriod`.
 const MEMBER_IN_MESSAGE: &str = "TimePeriod";
-
-/// How many attempts a case gets at a period derived from the clock: the UTC day
-/// rolls over at most once, so one re-read is enough and two are slack.
-const ATTEMPTS: usize = 3;
 
 /// Each granularity with the window the service states for it and the name it
 /// states that window's intervals in — the figures its own refusal sentence
@@ -102,17 +103,18 @@ fn bound_back(granularity: &str, present: i64, intervals_back: i64) -> String {
 /// rollover in between is re-read rather than reported as a difference in
 /// behaviour.
 async fn answer(router: &MultiServiceRouter, case: &str, which: &Case) -> (u16, Value, i64) {
-    for _ in 0..ATTEMPTS {
+    for _ in 0..DAY_ROLLOVER_ATTEMPTS {
         let present = today();
         let start = bound_back(which.granularity, present, which.start_back);
         let end = bound_back(which.granularity, present, which.end_back);
-        let (status, payload) = call(
+        if let Some((status, payload)) = call_on_day(
             router,
             "ListEfficiencyMetrics",
             &request(which.granularity, &start, &end),
+            present,
         )
-        .await;
-        if today() == present {
+        .await
+        {
             return (status, payload, present);
         }
     }
@@ -308,5 +310,72 @@ async fn a_period_starting_one_interval_before_the_window_is_refused() {
             ),
             "case {case:?}: expected the window rule, got {message:?}"
         );
+    }
+}
+
+/// The boundary between the two tables above is ONE interval, and it is the day
+/// the HANDLER reads the clock on that places it: swept over every offset from
+/// the present interval to the first one past the far edge, a period ending at
+/// the present interval is served with one data point per interval it covers
+/// while its start lies inside the window the granularity states, and refused
+/// with that window's sentence from the first interval outside it on.
+///
+/// The sweep covers each published bound of the range and one past it, at both
+/// granularities, and every case is answered on the day its bounds were built
+/// from, so the offset a case is about is the only thing that decides it.
+#[tokio::test]
+async fn the_window_separates_the_offsets_at_the_interval_the_service_states() {
+    let router = enrolled_router().await;
+
+    for reported in REPORTED {
+        for start_back in 0..=reported.window {
+            let which = Case {
+                case: "an offset of the sweep",
+                granularity: reported.granularity,
+                start_back,
+                // The interval after the present one, so every period of the
+                // sweep ends at the present interval and differs from the next
+                // only in how far back it starts.
+                end_back: -1,
+            };
+            let case = format!(
+                "{}, {start_back} {} back through the present interval",
+                reported.granularity, reported.window_unit
+            );
+            let (status, payload, _present) = answer(&router, &case, &which).await;
+            // The window counts the present interval, so the last offset inside
+            // it is one less than the window itself.
+            if start_back < reported.window {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected an offset inside the window to be served, \
+                     got {status} with {payload}"
+                );
+                let points = stamps(&payload, &case);
+                assert_eq!(
+                    i64::try_from(points.len()).unwrap_or_default(),
+                    start_back + 1,
+                    "case {case:?}: expected one data point per interval of the period, \
+                     got {points:?}"
+                );
+            } else {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected the first offset past the window to be refused, \
+                     got {status} with {payload}"
+                );
+                assert_stated_rule_refusal(&payload, &case, START_MEMBER);
+                let message = payload["message"].as_str().unwrap_or_default();
+                assert_eq!(
+                    message,
+                    format!(
+                        "Invalid {MEMBER_IN_MESSAGE} specified. {} granularity supports up to \
+                         {} {}.",
+                        reported.granularity, reported.window, reported.window_unit
+                    ),
+                    "case {case:?}: expected the window rule, got {message:?}"
+                );
+            }
+        }
     }
 }

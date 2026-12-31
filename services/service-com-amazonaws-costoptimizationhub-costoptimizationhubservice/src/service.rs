@@ -158,6 +158,10 @@ pub mod authorization;
 /// The record CloudTrail reports for every call this front door serves.
 pub mod management_events;
 
+/// The order this service lists an enum's accepted values in when it refuses a
+/// member for being outside that set.
+mod value_sets;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::SerdeError;
 use aws_smithy_schema_server::constraints;
@@ -507,12 +511,7 @@ pub(crate) fn not_in_enum(
     let kind = ViolationKind::EnumValue(accepted.iter().map(|v| (*v).to_string()).collect());
     // `requirement` words this kind; the fallback is unreachable, and is here
     // only because `ViolationKind` is `#[non_exhaustive]`.
-    let message = requirement(&kind).unwrap_or_else(|| {
-        format!(
-            "Member must satisfy enum value set: [{}]",
-            accepted.join(", ")
-        )
-    });
+    let message = requirement(&kind).unwrap_or_else(|| enum_value_set_clause(accepted));
     Some(field_validation_exception(vec![ValidationExceptionDetail {
         field_name: member.to_string(),
         message,
@@ -572,7 +571,30 @@ pub(crate) fn page<'a, T>(
 
 /// One `fields` entry per invalid MEMBER — `fields` is "the list of fields that
 /// are invalid", so a member is named once however many of its values failed —
-/// in the order the walk first reached each member.
+/// in the order a TABLE of those members is walked rather than in the order the
+/// constraint walk reached them.
+///
+/// The walk reaches a request's members in the order the model declares them,
+/// which is a fact about the model rather than about the request; this service
+/// holds what it found per member and enumerates that holding, so the entries
+/// come out in ascending bucket of the shared table a front door keys on the
+/// name it reports a finding under
+/// ([`service_common::submitted_collections::map_entry_bucket`], sixteen buckets
+/// doubling past three quarters full, the bucket being the low bits of the
+/// name's string hash folded by its own high half), and two members that share a
+/// bucket keep the order the walk reached them in. The model declares no ordering
+/// for `ValidationException.fields` (`smithy_query(query="shape",
+/// shape="ValidationException")` carries no ordering trait), and this is the
+/// order this service's recorded refusal of a request invalid in two members of
+/// one structure carries, where the walk's own order is not.
+///
+/// The shared order over VIOLATIONS
+/// ([`service_common::validation_message::in_hashed_member_path_order`]) walks the
+/// same table keyed on the walk's dotted PATH, one position per violation. The
+/// key here is the name an ENTRY of this service reports — the deepest member the
+/// path names ([`attributed_member`]), the one a client reads back as
+/// `fieldName` — and the entries are one per member, so the shared table is
+/// applied to that key.
 ///
 /// `None` when there is no violation at all, or when any one of them states a
 /// constraint class [`requirement`] cannot word: a partial field list would tell a
@@ -602,6 +624,13 @@ fn field_details(violations: &[Violation]) -> Option<Vec<ValidationExceptionDeta
             }
         }
     }
+    // A member reached twice keeps the position of its FIRST violation, and the
+    // sort below is STABLE, so what the table cannot separate stays in the order
+    // the MEMBERS were reached in rather than the order the violations arrived.
+    let buckets = ::service_common::submitted_collections::map_entry_table_buckets(invalid.len());
+    invalid.sort_by_key(|held| {
+        ::service_common::submitted_collections::map_entry_bucket(&held.name, buckets)
+    });
     Some(invalid.into_iter().map(InvalidField::detail).collect())
 }
 
@@ -696,12 +725,28 @@ pub(crate) fn requirement(kind: &ViolationKind) -> Option<String> {
             "Member must satisfy regular expression pattern: {}",
             unanchored(pattern)
         ),
+        // WHICH values are accepted is the model's (or the wider wire set a
+        // handler judges against); the order they are LISTED in is not the
+        // schema's ([`value_sets`]).
         ViolationKind::EnumValue(allowed) => {
-            format!("Member must satisfy enum value set: [{}]", allowed.join(", "))
+            let declared: Vec<&str> = allowed.iter().map(String::as_str).collect();
+            enum_value_set_clause(&declared)
         }
         ViolationKind::UniqueItems => "Member must have unique values".to_string(),
         _ => return None,
     })
+}
+
+/// The clause a member outside an enum's value set states: the set, listed in
+/// the order this service lists it ([`value_sets`]).
+///
+/// The one place the bracketed list is joined, so the constraint walk's refusal
+/// and a handler's own ([`not_in_enum`]) cannot list one enum two ways.
+fn enum_value_set_clause(accepted: &[&str]) -> String {
+    format!(
+        "Member must satisfy enum value set: [{}]",
+        value_sets::listed(accepted).join(", ")
+    )
 }
 
 /// A `@pattern` expression without the anchors a model may spell it with. A `$`

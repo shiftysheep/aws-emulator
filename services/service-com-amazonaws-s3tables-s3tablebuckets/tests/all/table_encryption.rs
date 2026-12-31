@@ -31,21 +31,62 @@ use s3tables::state::{
 
 use super::harness::{expected_bucket_arn, Emulator};
 
-/// Three KMS key ARNs of the form the modeled `kmsKeyArn` pattern accepts
-/// (`^(arn:aws[-a-z0-9]*:kms:[-a-z0-9]*:[0-9]{12}:key/.+)$`), differing in
-/// region and key id so a reported key cannot be a constant.
+/// A KMS key ARN of the form the modeled `kmsKeyArn` pattern accepts
+/// (`^(arn:aws[-a-z0-9]*:kms:[-a-z0-9]*:[0-9]{12}:key/.+)$`), for the bucket
+/// default the timeline test writes onto a bucket's record directly.
 const BUCKET_KEY_ARN: &str =
-    "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
-const TABLE_KEY_ARN: &str =
-    "arn:aws:kms:us-east-1:000000000000:key/9f8e7d6c-5b4a-3210-9f8e-7d6c5b4a3210";
-const OTHER_KEY_ARN: &str =
-    "arn:aws:kms:eu-west-1:000000000000:key/fedcba98-7654-3210-fedc-ba9876543210";
+    "arn:aws:kms:us-west-2:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+
+/// Which of the keys one run of this suite mints a row's configuration names.
+///
+/// The ARNs themselves are minted through KMS's OWN `CreateKey` when the suite
+/// runs rather than spelled as constants, because a TABLE create naming
+/// `aws:kms` is served only for a key KMS resolves in the Region the request was
+/// made against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Key {
+    /// A key of the Region most rows work in, named by a BUCKET default.
+    BucketDefault,
+    /// A second key of that Region, named by a TABLE's own override, so a
+    /// reported key cannot be whichever one the bucket carried.
+    TableOverride,
+    /// A key of the OTHER Region, for the row whose resources live there.
+    OtherRegion,
+}
+
+/// The keys one run of this suite holds, by the ARN KMS minted for each.
+#[derive(Debug)]
+struct Keys {
+    bucket_default: String,
+    table_override: String,
+    other_region: String,
+}
+
+impl Keys {
+    /// Mint one key per slot, each in the Region the rows that name it work in.
+    async fn mint(emulator: &Emulator) -> Self {
+        Self {
+            bucket_default: emulator.create_kms_key("us-east-1").await,
+            table_override: emulator.create_kms_key("us-east-1").await,
+            other_region: emulator.create_kms_key("eu-west-1").await,
+        }
+    }
+
+    /// The ARN of one slot's key.
+    fn arn(&self, key: Key) -> &str {
+        match key {
+            Key::BucketDefault => &self.bucket_default,
+            Key::TableOverride => &self.table_override,
+            Key::OtherRegion => &self.other_region,
+        }
+    }
+}
 
 /// The namespace every table in this suite is created in.
 const NAMESPACE: &str = "encryption_ns";
 
-/// An `encryptionConfiguration`, as `(sseAlgorithm, kmsKeyArn)`.
-type Configuration = (&'static str, Option<&'static str>);
+/// An `encryptionConfiguration`, as `(sseAlgorithm, the key it names)`.
+type Configuration = (&'static str, Option<Key>);
 
 /// One row: a table bucket and a table created the way the row says, and the
 /// encryption configuration a read of the TABLE must report.
@@ -60,17 +101,17 @@ struct Case {
     /// The table create's `encryptionConfiguration`, or `None` for none.
     table_created_with: Option<Configuration>,
     expected_algorithm: &'static str,
-    expected_kms_key_arn: Option<&'static str>,
+    expected_kms_key_arn: Option<Key>,
 }
 
 /// The `encryptionConfiguration` member of a create request, when the row names
-/// one.
-fn configuration_member(configuration: Option<Configuration>) -> Option<Value> {
+/// one, with the ARN KMS minted for the key that row names.
+fn configuration_member(configuration: Option<Configuration>, keys: &Keys) -> Option<Value> {
     let (algorithm, key) = configuration?;
     let mut members = Map::new();
     members.insert("sseAlgorithm".to_string(), json!(algorithm));
     if let Some(key) = key {
-        members.insert("kmsKeyArn".to_string(), json!(key));
+        members.insert("kmsKeyArn".to_string(), json!(keys.arn(key)));
     }
     Some(Value::Object(members))
 }
@@ -102,17 +143,17 @@ fn cases() -> Vec<Case> {
             region: "us-east-1",
             bucket: "table-encryption-bucket-kms",
             table: "inherits_kms",
-            bucket_created_with: Some(("aws:kms", Some(BUCKET_KEY_ARN))),
+            bucket_created_with: Some(("aws:kms", Some(Key::BucketDefault))),
             table_created_with: None,
             expected_algorithm: "aws:kms",
-            expected_kms_key_arn: Some(BUCKET_KEY_ARN),
+            expected_kms_key_arn: Some(Key::BucketDefault),
         },
         Case {
             label: "the table overrode a KMS bucket default with S3-managed keys",
             region: "us-east-1",
             bucket: "table-encryption-override-aes",
             table: "overrides_with_aes",
-            bucket_created_with: Some(("aws:kms", Some(BUCKET_KEY_ARN))),
+            bucket_created_with: Some(("aws:kms", Some(Key::BucketDefault))),
             table_created_with: Some(("AES256", None)),
             expected_algorithm: "AES256",
             expected_kms_key_arn: None,
@@ -123,19 +164,19 @@ fn cases() -> Vec<Case> {
             bucket: "table-encryption-table-kms",
             table: "own_key",
             bucket_created_with: None,
-            table_created_with: Some(("aws:kms", Some(TABLE_KEY_ARN))),
+            table_created_with: Some(("aws:kms", Some(Key::TableOverride))),
             expected_algorithm: "aws:kms",
-            expected_kms_key_arn: Some(TABLE_KEY_ARN),
+            expected_kms_key_arn: Some(Key::TableOverride),
         },
         Case {
             label: "the table named another key than its bucket, in another region",
             region: "eu-west-1",
             bucket: "table-encryption-two-keys",
             table: "other_key",
-            bucket_created_with: Some(("aws:kms", Some(BUCKET_KEY_ARN))),
-            table_created_with: Some(("aws:kms", Some(OTHER_KEY_ARN))),
+            bucket_created_with: Some(("aws:kms", Some(Key::BucketDefault))),
+            table_created_with: Some(("aws:kms", Some(Key::OtherRegion))),
             expected_algorithm: "aws:kms",
-            expected_kms_key_arn: Some(OTHER_KEY_ARN),
+            expected_kms_key_arn: Some(Key::OtherRegion),
         },
     ]
 }
@@ -161,10 +202,10 @@ fn reported(body: &Value, case: &str) -> (String, Option<String>) {
 
 /// Create the bucket, the namespace and the table of `case`, answering the
 /// bucket's ARN.
-async fn fixture(emulator: &Emulator, case: &Case) -> String {
+async fn fixture(emulator: &Emulator, case: &Case, keys: &Keys) -> String {
     let mut create_bucket = Map::new();
     create_bucket.insert("name".to_string(), json!(case.bucket));
-    if let Some(configuration) = configuration_member(case.bucket_created_with) {
+    if let Some(configuration) = configuration_member(case.bucket_created_with, keys) {
         create_bucket.insert("encryptionConfiguration".to_string(), configuration);
     }
     let created = emulator
@@ -201,7 +242,7 @@ async fn fixture(emulator: &Emulator, case: &Case) -> String {
     let mut create_table = Map::new();
     create_table.insert("name".to_string(), json!(case.table));
     create_table.insert("format".to_string(), json!("ICEBERG"));
-    if let Some(configuration) = configuration_member(case.table_created_with) {
+    if let Some(configuration) = configuration_member(case.table_created_with, keys) {
         create_table.insert("encryptionConfiguration".to_string(), configuration);
     }
     let table = emulator
@@ -226,9 +267,10 @@ async fn fixture(emulator: &Emulator, case: &Case) -> String {
 #[tokio::test]
 async fn a_read_reports_the_configuration_the_table_was_created_with() {
     let emulator = Emulator::new();
+    let keys = Keys::mint(&emulator).await;
 
     for case in cases() {
-        let arn = fixture(&emulator, &case).await;
+        let arn = fixture(&emulator, &case, &keys).await;
 
         let read = emulator
             .get_table_encryption(case.region, &arn, NAMESPACE, case.table)
@@ -250,8 +292,8 @@ async fn a_read_reports_the_configuration_the_table_was_created_with() {
         );
         assert_eq!(
             key.as_deref(),
-            case.expected_kms_key_arn,
-            "case {label:?}: expected kmsKeyArn {expected:?}, got {key:?}",
+            case.expected_kms_key_arn.map(|key| keys.arn(key)),
+            "case {label:?}: expected the {expected:?} key, got {key:?}",
             label = case.label,
             expected = case.expected_kms_key_arn
         );

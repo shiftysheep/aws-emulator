@@ -34,6 +34,7 @@ service-common = { path = "../common" }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+automod = { workspace = true }
 sha2 = { workspace = true }
 
 [lints]

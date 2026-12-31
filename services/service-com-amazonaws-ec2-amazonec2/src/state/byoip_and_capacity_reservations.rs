@@ -1917,15 +1917,6 @@ pub const INVALID_INSTANCE_CONNECT_ENDPOINT_ID_NOT_FOUND: &str =
 /// [`VOLUME_LIMIT_EXCEEDED`]).
 pub const INSTANCE_CONNECT_ENDPOINT_LIMIT_EXCEEDED: &str = "InstanceConnectEndpointLimitExceeded";
 
-/// The DNS label EC2 Instance Connect Endpoint names sit under.
-pub const INSTANCE_CONNECT_ENDPOINT_DNS_LABEL: &str = "ec2-instance-connect-endpoint";
-
-/// The DNS label the FIPS-compliant endpoint names sit under — "The Federal Information
-/// Processing Standards (FIPS) compliant DNS name"
-/// (`Ec2InstanceConnectEndpoint$FipsDnsName`), which AWS publishes under a `-fips` sibling
-/// of the service's own label.
-pub const INSTANCE_CONNECT_ENDPOINT_FIPS_DNS_LABEL: &str = "ec2-instance-connect-endpoint-fips";
-
 /// One stored EC2 Instance Connect Endpoint: the modelled `Ec2InstanceConnectEndpoint`
 /// every operation that reports one answers with, plus the instants the clock owes it its
 /// `create-in-progress` -> `create-complete`, `update-in-progress` -> `update-complete` and
@@ -2182,33 +2173,6 @@ pub fn instance_connect_endpoint_limit_exceeded<E>() -> crate::scaffolded::Scaff
             "The maximum number of EC2 Instance Connect Endpoints has been reached \
              ({MAX_INSTANCE_CONNECT_ENDPOINTS})"
         ),
-    )
-}
-
-/// The DNS name this service reports for the EC2 Instance Connect Endpoint `endpoint_id`
-/// created in `region`.
-///
-/// AWS gives every endpoint a name under the service's own DNS label
-/// (`Ec2InstanceConnectEndpoint$DnsName`) and publishes no rule for the labels it builds
-/// one from, so this derives the name from the two facts it identifies: the endpoint's id
-/// and the Region the endpoint was created in. DERIVED on creation and never taken from a
-/// request, so two reads of one endpoint report the same name and two endpoints never share
-/// one. The suffix is the one [`partition_dns_suffix`] gives the Region's partition — the
-/// same lookup every other endpoint name in this module uses — so an endpoint created in a
-/// non-commercial Region does not report a commercial DNS name.
-pub fn instance_connect_endpoint_dns_name(endpoint_id: &str, region: &str) -> String {
-    format!(
-        "{endpoint_id}.{INSTANCE_CONNECT_ENDPOINT_DNS_LABEL}.{region}.{}",
-        partition_dns_suffix(region)
-    )
-}
-
-/// The FIPS-compliant counterpart of [`instance_connect_endpoint_dns_name`], under the
-/// `-fips` label.
-pub fn instance_connect_endpoint_fips_dns_name(endpoint_id: &str, region: &str) -> String {
-    format!(
-        "{endpoint_id}.{INSTANCE_CONNECT_ENDPOINT_FIPS_DNS_LABEL}.{region}.{}",
-        partition_dns_suffix(region)
     )
 }
 

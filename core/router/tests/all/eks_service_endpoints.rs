@@ -108,7 +108,7 @@ fn a_dialled_address_is_looked_at_again_until_it_answers() {
         .enable_time()
         .build()
         .expect("a current-thread runtime");
-    runtime.block_on(async {
+    crate::sized_thread::driving(&runtime, async {
         // A loopback port of this host that nothing listens on: taken from the operating
         // system and handed straight back. A dial of it is answered exactly as a dial made
         // by a host with no socket left to give is.
@@ -225,7 +225,9 @@ pub(crate) fn k8s(
 /// requests happen to carry it, however generous the deadline is. Every wait here goes
 /// through this, so no loop can be written the parking way by accident.
 pub(crate) fn look_again(runtime: &tokio::runtime::Runtime) {
-    runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+    crate::sized_thread::driving(runtime, async {
+        tokio::time::sleep(POLL_INTERVAL).await;
+    });
 }
 
 /// Poll `read` until `holds` answers true, and answer the last read; panic naming

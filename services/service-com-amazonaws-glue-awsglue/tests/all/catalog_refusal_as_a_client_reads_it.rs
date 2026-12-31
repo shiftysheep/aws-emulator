@@ -11,14 +11,12 @@
 //! RULE: the business glossaries, glossary terms, metadata form types, assets, asset types and
 //! attachments of this API are served by one CATALOG behind the API's front end, and a refusal
 //! that catalog answers reaches a client as the SENTENCE it states
-//! ([`crate::wire::carried_catalog_answer`]), and as `{}` — the catalog's document stating
-//! nothing —
+//! ([`crate::wire::carried_catalog_answer`]) — the text itself, with nothing wrapping it, and
+//! `{}` — the catalog's document stating nothing —
 //! where the refusal's class is the whole statement and it states no sentence at all. So a
-//! client is told the sentence itself, for every refusal of that
+//! client is told prose and not a document it would have to decode, for every refusal of that
 //! catalog and whatever its class: an identifier that resolves to nothing, a name already
-//! taken, a name outside what the surface admits, a required value the request omitted — even
-//! where the modelled `Message` beside it carries the catalog's own document around that
-//! sentence.
+//! taken, a name outside what the surface admits, a required value the request omitted.
 //!
 //! A refusal the FRONT END answers itself — a value outside a bound it holds the request to
 //! before the catalog is reached — never travelled through that catalog, so it is the one the
@@ -27,8 +25,7 @@
 //! The rows differ along what the rule generalises over: the operation stating the refusal
 //! (reads, creates, updates, a write and a delete), the kind of entity it is about (a
 //! glossary, a glossary term, a metadata form type, an asset, an asset type, an attachment),
-//! the class of the refusal, whether the operation's own modelled `Message` carries the
-//! document or the sentence alone, what the sentence carries (a quote, a backslash), and
+//! the class of the refusal, what the sentence carries (a quote, a backslash), and
 //! whether there is a sentence at all.
 //!
 //! The sibling suites `metadata_front_door_refusal_documents`, `asset_surface_refusal_sentences`
@@ -40,20 +37,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, carried_catalog_answer, catalog_refusal_document, emulator, error_code, error_message, ok,
+    as_an_sdk_reports_it as as_a_client_is_told, call, carried_catalog_answer, emulator,
+    error_code, error_message, ok,
 };
-
-/// The message an SDK reports for `body`: the lowercase member first and the modelled one
-/// after it, which is the order botocore reads them in, and the empty string where a JSON
-/// error body carries neither.
-fn as_a_client_is_told(body: &Value) -> String {
-    for member in ["message", "Message"] {
-        if let Some(text) = body.get(member).and_then(Value::as_str) {
-            return text.to_string();
-        }
-    }
-    String::new()
-}
 
 /// The `Id` a create of the catalog minted, which the rows address the record by afterwards.
 fn id_of(operation: &str, body: &Value) -> String {
@@ -133,10 +119,10 @@ async fn given_attachment(router: &MultiServiceRouter, asset: &str, attachment: 
     .await;
 }
 
-/// RULE: every refusal the catalog answers tells a client the sentence that catalog stated,
+/// RULE: every refusal the catalog answers tells a client the document that catalog wrote,
 /// and the document stating nothing where the refusal states no sentence.
 #[tokio::test]
-async fn a_catalog_refusal_tells_a_client_the_sentence_it_states() {
+async fn a_catalog_refusal_tells_a_client_the_document_it_wrote() {
     let router = emulator();
 
     // The records the collision rows collide with.
@@ -303,19 +289,16 @@ async fn a_catalog_refusal_tells_a_client_the_sentence_it_states() {
             "case {:?}: expected the client to be told {expected:?}, got {told:?} in {body}",
             row.case
         );
-        // It is the SENTENCE and not the catalog's document around it, so a client reads the
-        // text itself rather than having to decode one — and nothing at all where it states
-        // none.
-        if let Some(sentence) = row.sentence.as_deref() {
-            assert_eq!(
+        // It is the SENTENCE itself, so a client reads prose rather than a document it would
+        // have to decode — and reads the document stating nothing where it states none.
+        if row.sentence.is_some() {
+            assert!(
                 serde_json::from_str::<Value>(&told)
                     .ok()
-                    .as_ref()
-                    .and_then(|decoded| decoded.get("Message"))
-                    .and_then(Value::as_str),
-                None,
-                "case {:?}: the message a client is told must be the sentence {sentence:?} \
-                 itself, got {told:?}",
+                    .filter(Value::is_object)
+                    .is_none(),
+                "case {:?}: the message a client is told must be the sentence itself, \
+                 got {told:?}",
                 row.case
             );
         }
@@ -368,7 +351,7 @@ async fn a_refusal_the_front_end_answers_itself_is_told_in_its_own_words() {
                 assert!(
                     told.ends_with(" not found."),
                     "case {case} at {characters} characters: a resolved identifier misses in the \
-                     catalog, whose answer is its own miss sentence, got {told:?}"
+                     catalog, whose answer is its miss sentence, got {told:?}"
                 );
                 continue;
             }
@@ -386,9 +369,9 @@ async fn a_refusal_the_front_end_answers_itself_is_told_in_its_own_words() {
     }
 }
 
-/// Assert that `operation` refuses `request` with `error`, tells a client `sentence` — the
-/// sentence itself, with no document restating it — and keeps `modelled` in the member the
-/// model declares, so the two members cannot tell a client two different things.
+/// Assert that `operation` refuses `request` with `error`, tells a client `sentence` itself and
+/// keeps that same sentence in the member the model declares, so the two members cannot tell a
+/// client two different things.
 async fn assert_told_the_sentence(
     router: &MultiServiceRouter,
     case: &str,
@@ -396,7 +379,6 @@ async fn assert_told_the_sentence(
     request: &Value,
     error: &str,
     sentence: &str,
-    modelled: &str,
 ) {
     let (status, body) = call(router, operation, request).await;
     assert_eq!(
@@ -413,36 +395,31 @@ async fn assert_told_the_sentence(
         told, sentence,
         "case {case:?}: expected the client to be told {sentence:?}, got {told:?} in {body}"
     );
-    assert_eq!(
+    assert!(
         serde_json::from_str::<Value>(&told)
             .ok()
-            .as_ref()
-            .and_then(|decoded| decoded.get("Message"))
-            .and_then(Value::as_str),
-        None,
-        "case {case:?}: the client must be told the sentence itself and not a document \
-         restating it, got {told:?}"
+            .filter(Value::is_object)
+            .is_none(),
+        "case {case:?}: the client must be told prose and not a document, got {told:?}"
     );
     assert_eq!(
         error_message(&body),
-        modelled,
-        "case {case:?}: the modelled Message must stay {modelled:?}, got {body}"
+        sentence,
+        "case {case:?}: the modelled Message must state {sentence:?}, got {body}"
     );
 }
 
 /// RULE: whatever a request did to earn a refusal of this catalog, the one text it is told is
-/// the SENTENCE that refusal states, while the modelled `Message` keeps the body the catalog
-/// wrote — so a client reads the same sentence whichever of the two forms that member carries.
+/// the SENTENCE that refusal states, which is also what the modelled `Message` carries — so a
+/// client reads the same prose from either member.
 ///
 /// The rows differ along what the rule generalises over and along what the rows of the table
 /// above do NOT: how the request earned the refusal (a client token resent under the name it
 /// took, a name freed and taken by a rename, an identifier that was never issued, a list that
 /// repeats one of its own entries), the class of the refusal (a name already held, an entity
 /// that does not exist, a request whose own shape is wrong), the resource it is about (a
-/// glossary, a glossary term, an asset, an iterable form), the punctuation the identifier
-/// carries, and which of the two forms the operation's modelled `Message` holds — the
-/// catalog's document for the creates and the read, the sentence alone for the update and the
-/// batch read.
+/// glossary, a glossary term, an asset, an iterable form) and the punctuation the identifier
+/// carries.
 #[tokio::test]
 async fn a_catalog_refusal_states_its_sentence_however_the_request_earned_it() {
     let router = emulator();
@@ -468,7 +445,6 @@ async fn a_catalog_refusal_states_its_sentence_however_the_request_earned_it() {
         &json!({ "Name": held, "ClientToken": glossary_token }),
         "AlreadyExistsException",
         &held_sentence,
-        &catalog_refusal_document(&held_sentence),
     )
     .await;
 
@@ -492,7 +468,6 @@ async fn a_catalog_refusal_states_its_sentence_however_the_request_earned_it() {
         &json!({ "Name": renamed_to }),
         "AlreadyExistsException",
         &renamed_sentence,
-        &catalog_refusal_document(&renamed_sentence),
     )
     .await;
 
@@ -523,7 +498,6 @@ async fn a_catalog_refusal_states_its_sentence_however_the_request_earned_it() {
         }),
         "AlreadyExistsException",
         &term_sentence,
-        &catalog_refusal_document(&term_sentence),
     )
     .await;
 
@@ -538,12 +512,10 @@ async fn a_catalog_refusal_states_its_sentence_however_the_request_earned_it() {
         &json!({ "Identifier": punctuated }),
         "EntityNotFoundException",
         &asset_sentence,
-        &catalog_refusal_document(&asset_sentence),
     )
     .await;
 
-    // An update addressing an identifier this catalog never issued — an operation whose own
-    // modelled member carries the sentence alone.
+    // An update addressing an identifier this catalog never issued.
     let never_issued = "neverissuedglossary";
     let miss_sentence = format!("Business glossary {never_issued} not found.");
     assert_told_the_sentence(
@@ -552,7 +524,6 @@ async fn a_catalog_refusal_states_its_sentence_however_the_request_earned_it() {
         "UpdateGlossary",
         &json!({ "Identifier": never_issued, "Name": "StillRenamed" }),
         "EntityNotFoundException",
-        &miss_sentence,
         &miss_sentence,
     )
     .await;
@@ -570,7 +541,6 @@ async fn a_catalog_refusal_states_its_sentence_however_the_request_earned_it() {
             "ItemIdentifiers": ["order_id", "order_id"],
         }),
         "InvalidInputException",
-        duplicates,
         duplicates,
     )
     .await;

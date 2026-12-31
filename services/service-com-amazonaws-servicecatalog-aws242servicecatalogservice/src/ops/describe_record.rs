@@ -177,27 +177,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })?;
 
-            // "Information about the product created as the result of a request": the
-            // outputs reported belong to the DEPLOYMENT the launch stood up — one stack,
-            // or the stack set a `STACKSET` constraint rolled the product out through.
-            // So the records that report them are the one whose request left that
-            // deployment standing — a provisioning, an import or a CHANGE to what was
-            // provisioned ([`crate::state::Record::leaves_the_deployment_standing`]) —
-            // once that request has succeeded, since until then nothing has been produced,
-            // and the one whose request was performed ON what the launch stood up — an
-            // EXECUTION of a self-service action, which reports the resources it affected
-            // beside the action it ran (`crate::state::service_action_record_outputs`). The
-            // record of a request that TERMINATED the provisioned product, and one whose
-            // provisioned product no longer exists, report none.
-            let reports_the_deployment = (record.leaves_the_deployment_standing()
-                && record.status(now) == crate::state::RECORD_STATUS_SUCCEEDED)
-                || record.service_action.is_some();
-            let launch = reports_the_deployment
-                .then(|| state.provisioned_product(&record.provisioned_product_id, now))
+            // "Information about the product created as the result of a request": what a
+            // request produced is what it did to the DEPLOYMENT it was performed on — the
+            // stack a launch stood up, an import adopted or a termination tore down, or
+            // the stack set a `STACKSET` launch rolled the product out through — so a
+            // record reports that deployment once its request has been carried out, and
+            // the record of an EXECUTION of a self-service action reports the resources it
+            // affected beside the action it ran
+            // (`crate::state::service_action_record_outputs`).
+            //
+            // The deployment is the RECORD's own, stored with it when it became known: a
+            // record outlives the provisioned product it is about — "terminating a
+            // provisioned product does not delete any records associated with the
+            // provisioned product" — so what a request produced is still reported once a
+            // termination has removed what was provisioned, rather than disappearing with
+            // it.
+            let launch = record
+                .reports_its_deployment(now)
+                .then(|| record.deployment.clone())
                 .flatten()
-                .and_then(|provisioned| {
-                    Some((provisioned.deployment()?, provisioned.region.clone()))
-                });
+                .map(|deployment| (deployment, record.region.clone()));
 
             (record.clone(), launch)
         };
@@ -210,9 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // connector, to the CloudFormation mounted beside this service on the same engine
         // (`crate::state::in_process_cloudformation`).
         //
-        // A deployment CloudFormation will not answer for leaves this record with no
-        // outputs to report: the record itself exists and is reported either way, the
-        // outputs being the deployment's rather than the record's.
+        // A deployment CloudFormation will no longer answer for — one a later termination
+        // tore down — leaves this record reporting the deployment it produced and not the
+        // outputs that deployment's template declared: the record itself exists and is
+        // reported either way, those outputs being the deployment's rather than the
+        // record's.
         let deployed = match &launch {
             None => Vec::new(),
             Some((deployment, region)) => {
@@ -225,7 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             %reason,
                             "this launch's deployment could not be read"
                         );
-                        Vec::new()
+                        // The request PRODUCED that deployment, and this record holds the
+                        // handle CloudFormation addresses it by: a deployment
+                        // CloudFormation will no longer answer for — one a later
+                        // termination tore down — leaves the outputs its TEMPLATE declared
+                        // unreadable, since only CloudFormation holds those, but not the
+                        // deployment's own entry, which is the record's
+                        // (`crate::state::deployment_output`).
+                        vec![crate::state::deployment_output(deployment)]
                     }
                 }
             }
@@ -250,7 +258,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(position) => position,
                 None => {
                     return Err(crate::scaffolded::Scaffolded::validation(
-                        "PageToken is not a valid page token.",
+                        crate::state::page_token_not_issued_message(token),
                     ))
                 }
             },

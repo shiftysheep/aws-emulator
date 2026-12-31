@@ -13,8 +13,11 @@
 //!   the keys `UntagResource` removed, a repeated key taking the newer value, and
 //!   removing a key the resource does not carry is a success that changes nothing;
 //! * a tagging call whose `resourceArn` names no resource this account and Region holds
-//!   is refused `ResourceNotFoundException` (HTTP 404), naming the ARN asked for and the
-//!   resource type it addresses;
+//!   is refused `ResourceNotFoundException` at the client-error status this service
+//!   answers a missing resource at, naming the ARN asked for — in `resourceArn` as well as
+//!   in `resourceId` — and the resource type it addresses;
+//! * a tagging call whose `resourceArn` is no ADDRESS of this service is refused as
+//!   request validation before any lookup, which is a different claim about the request;
 //! * a merge that would take a resource past the maximum number of tags it can report is
 //!   refused `ServiceQuotaExceededException` (HTTP 402) and writes nothing.
 //!
@@ -30,7 +33,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_timestreaminfluxdb_amazontimestreaminfluxdb as influxdb;
 
-use crate::db_instance_lifecycle::{call, call_in, ok, router_and_engine, ACCOUNT, REGION};
+use crate::db_instance_lifecycle::{
+    call, call_in, ok, router_and_engine, ACCOUNT, NOT_FOUND_STATUS, REGION,
+};
 
 /// A router whose account already holds the AWS Marketplace subscription a DB cluster is
 /// gated behind, so a row can create one of every taggable resource kind. A buyer
@@ -478,8 +483,9 @@ async fn an_arn_that_names_no_resource_is_refused_not_found_and_changes_nothing(
         ];
         for (operation, (status, body)) in answers {
             assert_eq!(
-                status, 404,
-                "case {case:?} / {operation}: expected HTTP 404, got {status} with {body}"
+                status, NOT_FOUND_STATUS,
+                "case {case:?} / {operation}: expected HTTP {NOT_FOUND_STATUS}, got {status} \
+                 with {body}"
             );
             assert!(
                 body["__type"]
@@ -497,6 +503,14 @@ async fn an_arn_that_names_no_resource_is_refused_not_found_and_changes_nothing(
                 body["resourceType"].as_str(),
                 Some(resource_type),
                 "case {case:?} / {operation}: expected the resource type the ARN addresses, got \
+                 {body}"
+            );
+            // The ARN travels in its own member too, so a client batching ARN-addressed
+            // calls can tell WHICH of them was refused.
+            assert_eq!(
+                body["resourceArn"].as_str(),
+                Some(arn.as_str()),
+                "case {case:?} / {operation}: the refusal must report the ARN asked about, got \
                  {body}"
             );
         }

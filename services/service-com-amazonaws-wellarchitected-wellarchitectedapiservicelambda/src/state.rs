@@ -325,19 +325,6 @@ pub const DEFAULT_TRUSTED_ADVISOR_INTEGRATION_STATUS: &str = "DISABLED";
 /// ([`WorkloadRecord::trusted_advisor_integration_enabled`]).
 pub const TRUSTED_ADVISOR_INTEGRATION_ENABLED: &str = "ENABLED";
 
-/// `DefinitionType$WORKLOAD_METADATA`: the mode a workload's discovery configuration
-/// identifies the resources associated with the workload by when the caller that
-/// configured discovery named none.
-///
-/// A discovery configuration identifies resources by some mode — "the mode to use for
-/// identifying resources associated with the workload. You can specify
-/// `WORKLOAD_METADATA`, `APP_REGISTRY`, or both" (`smithy_query(query="shape",
-/// shape="WorkloadDiscoveryConfig", member="WorkloadResourceDefinition")`) — and the
-/// workload's own metadata is the mode that needs nothing else to be set up: every
-/// workload carries the account ids and Regions it names, while `APP_REGISTRY` discovers
-/// through applications the workload has to be associated with.
-pub const DEFAULT_WORKLOAD_RESOURCE_DEFINITION: &str = "WORKLOAD_METADATA";
-
 /// The `DISABLED` member every account-level opt-in status of this service publishes:
 /// `OrganizationSharingStatus`, `DiscoveryIntegrationStatus` and
 /// `AccountJiraIssueManagementStatus` each publish exactly `ENABLED` and `DISABLED`

@@ -39,9 +39,11 @@
 //! * a value a modelled constraint will not admit is refused before any handler runs,
 //!   under the `InvalidParameterValueException` the operation declares, and the
 //!   `Message` names the parameter it was refused at: the resource an ARN parameter
-//!   identifies, the parameter itself for any other, and the model's own constraint
-//!   report for a member inside a nested structure. An omitted `@required` member
-//!   keeps the envelope the operation's own model declares.
+//!   identifies, and the parameter itself for any other — at whatever depth that
+//!   parameter sits, the path naming every step down to it. An omitted `@required`
+//!   member keeps the envelope the operation's own model declares.
+//! * a read that resolves an ARN and a version as one identity refuses a pair naming
+//!   no stored version in the one sentence that resource's ARN is refused in.
 //!
 //! Every assertion is about STORED state: a response is checked against what an
 //! earlier, different call persisted, never against a value this file hands the
@@ -1533,19 +1535,40 @@ async fn a_license_arn_the_store_does_not_hold_is_a_modelled_400() {
         .expect("the configuration create answered an ARN")
         .to_string();
 
-    for (case, body) in [
-        ("an ARN that was never minted", json!({"LicenseArn": format!("{arn}-nope")})),
+    // A license ARN and a `Version` resolve as ONE identity, so a pair naming a
+    // version the record does not have names no license: every row is refused in the
+    // one sentence this service states for a license ARN that names no such license,
+    // over the ARN exactly as the request supplied it.
+    for (case, body, refused_arn) in [
+        (
+            "an ARN that was never minted",
+            json!({"LicenseArn": format!("{arn}-nope")}),
+            format!("{arn}-nope"),
+        ),
         (
             "a license ARN with another id",
             json!({"LicenseArn": format!("arn:aws:license-manager::{ACCOUNT_ID}:license:l-{}", "0".repeat(32))}),
+            format!("arn:aws:license-manager::{ACCOUNT_ID}:license:l-{}", "0".repeat(32)),
         ),
         (
             "a license configuration's ARN",
             json!({"LicenseArn": configuration_arn.clone()}),
+            configuration_arn.clone(),
         ),
         (
             "a stored license at a version it does not have",
             json!({"LicenseArn": arn.clone(), "Version": "2"}),
+            arn.clone(),
+        ),
+        (
+            "a stored license at a version that is no number at all",
+            json!({"LicenseArn": arn.clone(), "Version": "latest"}),
+            arn.clone(),
+        ),
+        (
+            "a stored license at an empty version",
+            json!({"LicenseArn": arn.clone(), "Version": ""}),
+            arn.clone(),
         ),
     ] {
         let (status, response) = call(&router, "GetLicense", &body).await;
@@ -1557,6 +1580,11 @@ async fn a_license_arn_the_store_does_not_hold_is_a_modelled_400() {
             error_code(&response),
             "InvalidParameterValueException",
             "case {case:?}: expected InvalidParameterValueException, got {response}"
+        );
+        assert_eq!(
+            refusal_message(case, &response),
+            format!("Invalid license ARN {refused_arn}."),
+            "case {case:?}: unexpected refusal sentence in {response}"
         );
     }
 
@@ -1759,10 +1787,11 @@ async fn an_entitlement_unit_outside_the_modelled_catalog_is_refused() {
     let router = emulator();
     // `Unit` targets the modelled `EntitlementUnit` enum, so a value outside its
     // catalog never reaches the store: the centralized constraint walk refuses it
-    // before the handler runs, and the refusal is stated as this service states a
+    // before the handler runs, and the refusal is stated as this service states ANY
     // refused value — the operation's own `InvalidParameterValueException`, carrying
-    // the model's constraint report, because the member sits inside the
-    // `Entitlements` list rather than at a parameter of the request.
+    // the per-parameter sentence over the full path the walk names the member at,
+    // the list index and the collection step included. The admitted catalog is no
+    // part of that sentence.
     for (case, token, unit) in [
         ("an invented unit", "token-bad-unit-invented", "Furlongs"),
         ("a unit in the wrong case", "token-bad-unit-case", "count"),
@@ -1781,19 +1810,16 @@ async fn an_entitlement_unit_outside_the_modelled_catalog_is_refused() {
             "case {case:?}: expected InvalidParameterValueException, got {response}"
         );
         let stated = refusal_message(case, &response);
-        let expected_opening = format!(
-            "1 validation error detected: Value '{unit}' at 'entitlements.1.member.unit' \
-             failed to satisfy constraint: Member must satisfy enum value set: ["
-        );
-        assert!(
-            stated.starts_with(&expected_opening),
-            "case {case:?}: expected a report opening {expected_opening:?}, got {stated:?}"
+        assert_eq!(
+            stated,
+            format!("Invalid parameter value {unit} for entitlements.1.member.unit"),
+            "case {case:?}: unexpected refusal sentence in {response}"
         );
         for admitted in ENTITLEMENT_UNITS {
             assert!(
-                stated.contains(admitted),
-                "case {case:?}: the report does not state the admitted unit {admitted:?}: \
-                 {stated:?}"
+                !stated.contains(admitted),
+                "case {case:?}: the refusal states the admitted unit {admitted:?}, which is no \
+                 part of the sentence: {stated:?}"
             );
         }
     }
@@ -1812,11 +1838,6 @@ fn refusal_message(case: &str, body: &Value) -> String {
         .unwrap_or_else(|| panic!("case {case:?}: no Message member in {body}"))
         .to_string()
 }
-
-/// The `@pattern` of `ISO8601DateTime`, exactly as the model writes it
-/// (`smithy_query(query="shape",shape="ISO8601DateTime")`): what the constraint
-/// report quotes back for a value outside it.
-const ISO8601_PATTERN: &str = r"^(-?(?:[1-9][0-9]*)?[0-9]{4})-(1[0-2]|0[1-9])-(3[0-1]|0[1-9]|[1-2][0-9])T(2[0-3]|[0-1][0-9]):([0-5][0-9]):([0-5][0-9])(\.[0-9]+)?(Z|[+-](?:2[ 0-3]|[0-1][0-9]):[0-5][0-9])+$";
 
 /// The `@range` of `MaxSize100`, the page member of the paged operations of this
 /// service (`smithy_query(query="shape",shape="MaxSize100")`).
@@ -1966,11 +1987,11 @@ async fn a_refused_page_size_is_stated_as_the_parameter_it_was_asked_for() {
 }
 
 #[tokio::test]
-async fn a_refused_value_inside_a_nested_structure_is_stated_as_the_model_s_report() {
+async fn a_refused_value_inside_a_nested_structure_is_stated_as_the_parameter_it_arrived_at() {
     let router = emulator();
-    // A member of a structure the request holds is no parameter of the request, so
-    // the refusal is the model's own constraint report: the value the request
-    // carried, the member path the walk names it at, and the requirement it broke.
+    // A value a modelled constraint refuses is stated as the parameter it arrived at
+    // whatever its DEPTH: the per-parameter sentence over the full path the walk
+    // names the member at, carrying the value exactly as the request submitted it.
     // The rows differ in the member of the nested structure and in the constraint
     // class — a pattern and a length.
     let over_long = format!("2099-12-31T00:00:00.{}Z", "1".repeat(30));
@@ -1980,31 +2001,28 @@ async fn a_refused_value_inside_a_nested_structure_is_stated_as_the_model_s_repo
         "the over-long validity row must be exactly one character past the published \
          length, got {over_long:?}"
     );
-    let rows: Vec<(&str, &str, Value, String, String)> = vec![
+    let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a begin instant with a space where the grammar requires a T",
             "token-validity-begin-grammar",
             json!({"Begin": "2026-01-01 00:00:00Z"}),
             "validity.begin".to_string(),
-            format!("Member must satisfy regular expression pattern: {ISO8601_PATTERN}"),
         ),
         (
             "an end instant with a space where the grammar requires a T",
             "token-validity-end-grammar",
             json!({"Begin": "2026-01-01T00:00:00Z", "End": "2099-12-31 00:00:00Z"}),
             "validity.end".to_string(),
-            format!("Member must satisfy regular expression pattern: {ISO8601_PATTERN}"),
         ),
         (
             "an end instant one character past the published length",
             "token-validity-end-length",
             json!({"Begin": "2026-01-01T00:00:00Z", "End": over_long.clone()}),
             "validity.end".to_string(),
-            format!("Member must have length less than or equal to {ISO8601_MAX_LEN}"),
         ),
     ];
 
-    for (case, token, validity, path, requirement) in rows {
+    for (case, token, validity, path) in rows {
         let mut body = base_body(token);
         body["Validity"] = validity.clone();
         let (status, response) = call(&router, "CreateLicense", &body).await;
@@ -2023,16 +2041,68 @@ async fn a_refused_value_inside_a_nested_structure_is_stated_as_the_model_s_repo
             .to_string();
         assert_eq!(
             refusal_message(case, &response),
+            format!("Invalid parameter value {refused_value} for {path}"),
+            "case {case:?}: unexpected refusal sentence in {response}"
+        );
+    }
+
+    // A value refused inside the consumption configuration the request carries is
+    // named at its own path in the same sentence, and so is one inside a list
+    // element: the position of the element is part of the path the walk spells, so
+    // the same refused unit at another position is stated at that position.
+    for renew_type in ["Second", "monthly"] {
+        let case = format!("a renewal frequency {renew_type:?} outside the modelled enum");
+        let mut body = base_body(&format!("token-renew-{renew_type}"));
+        body["ConsumptionConfiguration"] = json!({"RenewType": renew_type});
+        let (status, response) = call(&router, "CreateLicense", &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected CreateLicense to answer 400, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {response}"
+        );
+        assert_eq!(
+            refusal_message(&case, &response),
             format!(
-                "1 validation error detected: Value '{refused_value}' at '{path}' failed to \
-                 satisfy constraint: {requirement}"
+                "Invalid parameter value {renew_type} for consumptionConfiguration.renewType"
             ),
             "case {case:?}: unexpected refusal sentence in {response}"
         );
     }
 
-    // The same operation's own top-level parameter keeps the per-parameter sentence:
-    // the report is for what sits inside a structure, not for every refused value.
+    for position in [1_usize, 2, 3] {
+        let case = format!("a refused entitlement unit at position {position}");
+        let mut body = base_body(&format!("token-bad-unit-at-{position}"));
+        let entitlements: Vec<Value> = (1..=position)
+            .map(|index| {
+                let unit = if index == position { "Second" } else { "Count" };
+                entitlement(&format!("seats-{index}"), unit, &[("MaxCount", json!(1))])
+            })
+            .collect();
+        body["Entitlements"] = Value::Array(entitlements);
+        let (status, response) = call(&router, "CreateLicense", &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected CreateLicense to answer 400, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {response}"
+        );
+        assert_eq!(
+            refusal_message(&case, &response),
+            format!("Invalid parameter value Second for entitlements.{position}.member.unit"),
+            "case {case:?}: unexpected refusal sentence in {response}"
+        );
+    }
+
+    // The same operation's own top-level parameter is stated in that very sentence:
+    // the depth a refused value sits at changes the PATH the sentence names, and
+    // nothing else about it.
     let mut body = base_body("token with a space");
     body["Validity"] = json!({"Begin": "2026-01-01T00:00:00Z"});
     let case = "a client token the modelled pattern does not admit";
@@ -2751,14 +2821,15 @@ async fn get_grant_answers_only_from_what_is_stored() {
     // grammar no ARN could have is refused before the handler runs, in the class this
     // service answers a refused parameter value under, while an ARN that parses and
     // names no stored grant is the handler's own refusal, in the modelled
-    // `ValidationException`. A version the stored grant does not have is neither: the
-    // ARN resolved, so the refusal is about the version.
+    // `ValidationException`. An ARN and a version resolve as one identity, so a
+    // version the stored grant does not have names no grant either, and is refused in
+    // that same sentence.
     for (case, body, code, message) in [
         (
             "an ARN that was never minted",
             json!({"GrantArn": format!("{arn}-nope")}),
             "ValidationException",
-            Some(format!("Invalid grant ARN {arn}-nope.")),
+            format!("Invalid grant ARN {arn}-nope."),
         ),
         (
             "a grant ARN with another id",
@@ -2767,28 +2838,28 @@ async fn get_grant_answers_only_from_what_is_stored() {
                 "0".repeat(32)
             )}),
             "ValidationException",
-            Some(format!(
+            format!(
                 "Invalid grant ARN arn:aws:license-manager::{ACCOUNT_ID}:grant:g-{}.",
                 "0".repeat(32)
-            )),
+            ),
         ),
         (
             "the ARN of the license the grant was made on",
             json!({"GrantArn": license_arn.clone()}),
             "ValidationException",
-            Some(format!("Invalid grant ARN {license_arn}.")),
+            format!("Invalid grant ARN {license_arn}."),
         ),
         (
             "a bare grant id, which is no ARN at all",
             json!({"GrantArn": "g-f072ad3a6059ce8da4246009edc694f6"}),
             "InvalidParameterValueException",
-            Some("Invalid grant ARN g-f072ad3a6059ce8da4246009edc694f6.".to_string()),
+            "Invalid grant ARN g-f072ad3a6059ce8da4246009edc694f6.".to_string(),
         ),
         (
             "a stored grant at a version it does not have",
             json!({"GrantArn": arn.clone(), "Version": "2"}),
             "InvalidParameterValueException",
-            None,
+            format!("Invalid grant ARN {arn}."),
         ),
     ] {
         let (status, response) = call(&router, "GetGrant", &body).await;
@@ -2801,13 +2872,11 @@ async fn get_grant_answers_only_from_what_is_stored() {
             code,
             "case {case:?}: expected {code}, got {response}"
         );
-        if let Some(message) = message {
-            assert_eq!(
-                refusal_message(case, &response),
-                message,
-                "case {case:?}: unexpected refusal sentence in {response}"
-            );
-        }
+        assert_eq!(
+            refusal_message(case, &response),
+            message,
+            "case {case:?}: unexpected refusal sentence in {response}"
+        );
     }
 
     // The version the create minted is still readable, and reports that grant.

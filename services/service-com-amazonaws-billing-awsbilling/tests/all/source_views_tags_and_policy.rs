@@ -31,14 +31,18 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::billing_views::{call, emulator, emulator_with_engine, error_code, ACCOUNT_ID, PRIMARY_ARN, ABSENT_ARN};
+use crate::billing_views::{call, emulator, emulator_with_engine, error_code, setup_client_token, ACCOUNT_ID, PRIMARY_ARN, ABSENT_ARN};
 
 /// Create one CUSTOM billing view drawing from `sources` and return its ARN.
 async fn create_view(router: &MultiServiceRouter, name: &str, sources: &[String]) -> String {
     let (status, body) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": name, "sourceViews": sources }),
+        &json!({
+            "name": name,
+            "sourceViews": sources,
+            "clientToken": setup_client_token(name),
+        }),
     )
     .await;
     assert_eq!(
@@ -604,13 +608,14 @@ async fn tagging_a_custom_view_round_trips_through_list_tags() {
         ),
     ];
 
-    for (case, created_with, attached) in cases {
+    for (index, (case, created_with, attached)) in cases.into_iter().enumerate() {
         let (status, created) = call(
             &router,
             "CreateBillingView",
             &json!({
                 "name": "tagged",
                 "sourceViews": [PRIMARY_ARN],
+                "clientToken": format!("tagged-{index}"),
                 "resourceTags": created_with
                     .iter()
                     .map(|(key, value)| json!({ "key": key, "value": value }))

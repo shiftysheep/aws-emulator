@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeMetricAttribution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeMetricAttribution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the metric attribution the ARN names, rebuilt from what
+//! `CreateMetricAttribution` persisted — its dataset group, the output configuration its
+//! reports are written through, whether its events are published to Amazon S3, its timestamps
+//! and the status the clock owes it. An ARN this service holds no metric attribution for is
+//! answered with the modelled `ResourceNotFoundException`.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeMetricAttribution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A REPORTING operation: it writes nothing, so two callers reading at the same instant are
+//! answered alike.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +136,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeMetricAttribution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeMetricAttributionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeMetricAttribution"))
+        // `ctx` carries request metadata only: the attribution is addressed by the ARN the
+        // request names, which already carries the Region it was minted in.
+        let _ = ctx;
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DescribeMetricAttribution",
+            ));
+        };
+
+        let store = state.lock();
+        let Some(record) = store.metric_attributions.get(&input.metric_attribution_arn) else {
+            return Err(
+                DescribeMetricAttributionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The sentence this service words the class with for a lookup of a
+                        // metric attribution: it names the KIND of resource the ARN
+                        // addresses, with the ARN the request asked about as its one
+                        // variable part ([`crate::state::resource_not_found_message`]).
+                        message: Some(crate::state::resource_not_found_message(
+                            crate::state::MissingResource::MetricAttribution,
+                            &input.metric_attribution_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(DescribeMetricAttributionOutput {
+            metric_attribution: Some(crate::state::metric_attribution::metric_attribution_of(
+                record,
+            )),
+        })
     }
 }

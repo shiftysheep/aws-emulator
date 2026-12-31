@@ -25,7 +25,7 @@
 //!   endpoint's last-updated instant;
 //! * a deregister removes the endpoint, and every endpoint-keyed call addressed to an
 //!   endpoint a LIVE user does not hold is refused `ForbiddenException`, while one
-//!   addressed to a user ARN this service holds no user for earns the same unknown-ARN
+//!   addressed to a user ARN this service holds no user for earns the same permanent
 //!   refusal the user-keyed operations give for that ARN;
 //! * `ListAppInstanceUserEndpoints` reports the endpoints of the ONE user it was asked
 //!   about, in a stable key order, paged at `MaxResults`;
@@ -63,13 +63,6 @@ const FORBIDDEN_MESSAGE: &str = "You are not allowed to make this request.";
 /// one that token made.
 const TOKEN_ALREADY_ASSOCIATED_MESSAGE: &str =
     "The provided ClientRequestToken is already associated with an existing resource.";
-
-/// The sentence this service refuses a request with that names an `AppInstanceUser` ARN
-/// it holds no user for, as the modelled `BadRequestException` carrying the `NotFound`
-/// error code reports it.
-fn absent_user_message(user_arn: &str) -> String {
-    format!("AppInstanceUser {user_arn} does not exist")
-}
 
 /// One row of the member table: the case's label and the optional members a register
 /// carries (`Name`, `VoipDeviceToken`, `AllowMessages`).
@@ -940,17 +933,22 @@ async fn an_endpoint_is_reachable_only_while_its_user_holds_it() {
     )
     .await;
 
+    // An id of the FORM the service mints that nobody registered: the minted id with its
+    // last hexadecimal digit changed, so it stays within the modelled `String64`.
+    let unregistered_id = {
+        let mut id = minted_id.clone();
+        let last = id.pop().expect("a non-empty EndpointId");
+        id.push(if last == '0' { '1' } else { '0' });
+        id
+    };
+
     // Rows: (label, the user ARN addressed, the EndpointId addressed) — each pair names
     // no endpoint the store holds, before any deregister.
     let rows: Vec<(&str, &str, String)> = vec![
         ("another user's ARN", other.as_str(), minted_id.clone()),
+        ("an id nobody registered", owner.as_str(), unregistered_id),
         (
-            "an id nobody registered",
-            owner.as_str(),
-            format!("{minted_id}x"),
-        ),
-        (
-            "a well-formed id nobody registered",
+            "an id in a form this service does not mint",
             owner.as_str(),
             "00000000-0000-4000-8000-000000000000".to_string(),
         ),
@@ -995,7 +993,7 @@ async fn an_endpoint_is_reachable_only_while_its_user_holds_it() {
     .await;
     assert_eq!(
         (status, answer["Code"].as_str()),
-        (400, Some("NotFound")),
+        (403, Some("Forbidden")),
         "case \"a user that never existed\": expected the register to be refused, got \
          {status} {answer:?}"
     );
@@ -1049,13 +1047,9 @@ async fn an_endpoint_is_reachable_only_while_its_user_holds_it() {
     let (status, answer) = describe_endpoint(&emulator, &owner, &doomed).await;
     assert_eq!(
         (status, answer["Code"].as_str(), answer["Message"].as_str()),
-        (
-            400,
-            Some("NotFound"),
-            Some(absent_user_message(&owner).as_str())
-        ),
+        (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE)),
         "case \"the owning user was deleted\": expected the endpoint to be gone and the \
-         user ARN reported absent, got {status} {answer:?}"
+         call addressed by that user's ARN permanently refused, got {status} {answer:?}"
     );
 
     let survivor = endpoint_id(
@@ -1240,11 +1234,12 @@ async fn a_listing_pages_over_the_endpoints_one_user_holds() {
         (400, Some("BadRequest")),
         "case \"a token this listing never issued\": expected a refusal, got {status} {answer:?}"
     );
-    // A listing addressed to a user the service does not hold reports nothing.
+    // A listing addressed to a user the service does not hold reports nothing: a call
+    // addressed by a user's ARN is not told whether a user is there.
     let (status, answer) = list_endpoints(&emulator, &format!("{listed_user}x"), "").await;
     assert_eq!(
         (status, answer["Code"].as_str()),
-        (400, Some("NotFound")),
+        (403, Some("Forbidden")),
         "case \"a user that never existed\": expected a refusal, got {status} {answer:?}"
     );
 }
@@ -1343,11 +1338,10 @@ async fn a_register_past_the_endpoint_bound_is_refused() {
 }
 
 /// RULE: an endpoint-keyed call resolves the `AppInstanceUser` its path names BEFORE the
-/// endpoint id, so a user ARN this service holds no live user for earns the same
-/// unknown-ARN refusal every other user-keyed operation gives for that ARN — 400
-/// `BadRequestException` carrying `NotFound` and the absent-user sentence, or the modelled
-/// `ForbiddenException` when the ARN hangs off a deleted `AppInstance` — and the permanent
-/// 403 refusal covers only a service-minted `EndpointId` a LIVE user does not hold.
+/// endpoint id, so a user ARN this service holds no live user for earns the same refusal
+/// every other user-keyed operation gives for that ARN — the modelled `ForbiddenException`,
+/// which says nothing about whether a user is there — and a service-minted `EndpointId` a
+/// LIVE user does not hold earns that same permanent refusal.
 #[tokio::test]
 async fn an_endpoint_keyed_call_resolves_its_user_before_the_endpoint_id() {
     let emulator = Emulator::new();
@@ -1410,11 +1404,7 @@ async fn an_endpoint_keyed_call_resolves_its_user_before_the_endpoint_id() {
     ];
 
     for (index, (user_label, user_arn)) in absent_users.iter().enumerate() {
-        let expected = (
-            400u16,
-            Some("NotFound"),
-            Some(absent_user_message(user_arn)),
-        );
+        let expected = (403u16, Some("Forbidden"), Some(FORBIDDEN_MESSAGE.to_string()));
         for (id_label, endpoint) in &endpoint_ids {
             let case = format!("{user_label} / {id_label}");
             let (status, answer) = describe_endpoint(&emulator, user_arn, endpoint).await;
@@ -1425,7 +1415,7 @@ async fn an_endpoint_keyed_call_resolves_its_user_before_the_endpoint_id() {
                     answer["Message"].as_str().map(str::to_string)
                 ),
                 expected,
-                "case {case:?}/Describe: expected the unknown-ARN refusal, got \
+                "case {case:?}/Describe: expected the permanent refusal, got \
                  {status} {answer:?}"
             );
             let (status, answer) =
@@ -1437,7 +1427,7 @@ async fn an_endpoint_keyed_call_resolves_its_user_before_the_endpoint_id() {
                     answer["Message"].as_str().map(str::to_string)
                 ),
                 expected,
-                "case {case:?}/Update: expected the unknown-ARN refusal, got \
+                "case {case:?}/Update: expected the permanent refusal, got \
                  {status} {answer:?}"
             );
             let (status, answer) = deregister_endpoint(&emulator, user_arn, endpoint).await;
@@ -1448,7 +1438,7 @@ async fn an_endpoint_keyed_call_resolves_its_user_before_the_endpoint_id() {
                     answer["Message"].as_str().map(str::to_string)
                 ),
                 expected,
-                "case {case:?}/Deregister: expected the unknown-ARN refusal, got \
+                "case {case:?}/Deregister: expected the permanent refusal, got \
                  {status} {answer:?}"
             );
         }
@@ -1463,7 +1453,7 @@ async fn an_endpoint_keyed_call_resolves_its_user_before_the_endpoint_id() {
                 answer["Message"].as_str().map(str::to_string)
             ),
             expected,
-            "case {user_label:?}/List: expected the unknown-ARN refusal, got \
+            "case {user_label:?}/List: expected the permanent refusal, got \
              {status} {answer:?}"
         );
         let (status, answer) = register(
@@ -1484,7 +1474,7 @@ async fn an_endpoint_keyed_call_resolves_its_user_before_the_endpoint_id() {
                 answer["Message"].as_str().map(str::to_string)
             ),
             expected,
-            "case {user_label:?}/Register: expected the unknown-ARN refusal, got \
+            "case {user_label:?}/Register: expected the permanent refusal, got \
              {status} {answer:?}"
         );
     }
@@ -1510,9 +1500,8 @@ async fn an_endpoint_keyed_call_resolves_its_user_before_the_endpoint_id() {
         "expected the live user's endpoint to stay readable, got {status} {described:?}"
     );
 
-    // And a user ARN whose own `AppInstance` was deleted keeps the modelled permanent
-    // refusal: the unknown-ARN refusal is for an ARN no delete of this service accounts
-    // for.
+    // And a user ARN whose own `AppInstance` was deleted earns that same permanent refusal:
+    // one answer for every ARN of a user's space, whichever way it resolves to nothing.
     let (status, answer) = emulator
         .call(
             "DELETE",

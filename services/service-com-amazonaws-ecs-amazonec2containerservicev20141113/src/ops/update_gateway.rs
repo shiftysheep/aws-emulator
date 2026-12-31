@@ -9,6 +9,11 @@
 //! read after this call reports the gateway the caller asked for
 //! ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::update_gateway`]).
 //!
+//! The ROLE the gateway's infrastructure is managed as is one such request HAS to carry: an
+//! update states the role Amazon ECS carries the change out under, so a request that asks a
+//! gateway to change and hands over no `infrastructureRoleArn` is refused for that member
+//! ([`crate::state::update_gateway_role_violation`]) and nothing of the gateway changes.
+//!
 //! The update is ASYNCHRONOUS — "the changes are applied to each load balancer the gateway
 //! manages, and the gateway reports a status of UPDATE_IN_PROGRESS until the update completes"
 //! — so this call answers `UPDATE_IN_PROGRESS` and the terminal `UPDATE_COMPLETE` is owed to the
@@ -219,23 +224,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The role Amazon ECS manages the gateway's infrastructure as. WHETHER the caller may
-        // hand it over is `iam:PassRole`, decided for this operation before the handler runs
-        // (`crate::service::pass_role`); what is left here is the member being present and
-        // naming no role at all, which the create of a gateway refuses the same way.
-        if input
-            .infrastructure_role_arn
-            .as_deref()
-            .is_some_and(|role| role.trim().is_empty())
-        {
-            return Err(
-                UpdateGatewayErrorModeled::InvalidParameterException(InvalidParameterException {
-                    message: Some(crate::state::INFRASTRUCTURE_ROLE_BLANK_MESSAGE.to_string()),
-                })
-                .into(),
-            );
-        }
-
         // The ceiling the update would leave the gateway managing its load balancers under: a
         // ceiling of none is no ceiling a gateway can run under, whichever call names it
         // ([`crate::state::gateway_max_alb_count_violation`]).
@@ -300,6 +288,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             message: Some(
                                 crate::state::GATEWAY_CONFIGURATION_REQUIRED_MESSAGE.to_string(),
                             ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // The gateway is one this account holds and the request asks it to change, so the
+            // ROLE Amazon ECS would carry that change out as has to be in hand: an update states
+            // the role the gateway runs under from here, so a request that hands over none —
+            // the member left out, or the member naming no role at all — is refused with the one
+            // sentence this surface publishes for it
+            // ([`crate::state::update_gateway_role_violation`]). WHETHER the caller may hand the
+            // role over is `iam:PassRole`, decided for this operation before the handler runs
+            // (`crate::service::pass_role`). Nothing is written: the gateway keeps every value
+            // it had.
+            if let Some(message) =
+                crate::state::update_gateway_role_violation(input.infrastructure_role_arn.as_deref())
+            {
+                return Err(
+                    UpdateGatewayErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(message.to_string()),
                         },
                     )
                     .into(),

@@ -287,12 +287,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The identifier that was specified when the statement was added" addresses one
-        // statement, so this removes at most one.
-        let before = policy.statements.len();
-        policy
-            .statements
-            .retain(|statement| statement.sid != input.statement_id);
-        if policy.statements.len() == before {
+        // statement, so this removes at most one — by the same reading of a policy's
+        // statements every removal of this service goes through
+        // (`crate::state::PolicyRecord::remove_statement`).
+        if !policy.remove_statement(&input.statement_id) {
             return Err(
                 RemoveLayerVersionPermissionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

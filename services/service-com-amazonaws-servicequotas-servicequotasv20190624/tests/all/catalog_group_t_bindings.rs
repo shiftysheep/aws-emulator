@@ -466,7 +466,10 @@ fn rows() -> Vec<Row> {
             value: Some(5.0),
             unit: Some("None"),
             adjustable: false,
-            description: Some(cloudwatch_rate!("PutInsightRule")),
+            description: Some(
+                "The maximum number of PutInsightRule requests you can make, per second in \
+                 this account.",
+            ),
             period: Some((1, "SECOND")),
             metric: Some(call_count(CLOUDWATCH_USAGE, "PutInsightRule")),
         },

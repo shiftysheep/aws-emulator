@@ -87,22 +87,25 @@ use super::{
 };
 use crate::ops::types::Tag;
 
-/// The `Code` the modelled `ResourceLimitExceededException` (HTTP 400) carries.
-pub const RESOURCE_LIMIT_EXCEEDED_CODE: &str = "ResourceLimitExceeded";
+/// The `Code` the modelled `BadRequestException` (HTTP 400) carries — the `ErrorCode` value
+/// this family states a malformed request by
+/// (`smithy_query(query="shape",shape="ErrorCode")`).
+pub const BAD_REQUEST_CODE: &str = "BadRequest";
 
 /// The sentence a refusal of a tag WRITE carries when the pairs it asks for would take the
 /// resource past the tag count the family's `TagList` bounds it by.
 ///
 /// One function because the shared directory refuses such a write the same way wherever it
 /// is made — it stores nothing — and every route of this service that writes tags has to
-/// report that refusal: the tagging call itself and each create that carries `Tags`. The
-/// count is the one the refused merge would have reached, which is what tells a caller how
-/// far past the maximum its request was.
-pub fn too_many_tags_message(requested: usize, resource_arn: &str) -> String {
-    format!(
-        "{requested} tags were requested for {resource_arn}, which is more than the maximum \
-         of {} tags per resource",
-        ::service_common::chime_tags::MAX_TAGS_PER_RESOURCE
+/// report that refusal: the tagging call itself and each create that carries `Tags`.
+///
+/// The family's one sentence for it
+/// (`::service_common::chime_tags::resultant_tag_set_message`), read with the tag ceiling this
+/// model's `TagList` declares: the generic tagging routes are served by whichever family member
+/// a request reached, so a resource earns the same refusal whichever one answered it.
+pub fn too_many_tags_message() -> String {
+    ::service_common::chime_tags::resultant_tag_set_message(
+        ::service_common::chime_tags::MAX_TAGS_PER_RESOURCE,
     )
 }
 
@@ -179,12 +182,12 @@ pub fn tagged_request_fingerprint(fields: &[Option<&str>], pairs: &[(String, Str
     super::request_fingerprint(&fields)
 }
 
-/// The modelled `ResourceLimitExceededException` (HTTP 400) a tag WRITE earns, as the two
+/// The modelled `BadRequestException` (HTTP 400) a tag WRITE earns, as the two
 /// members it carries.
 ///
 /// The `Code` and the `Message` rather than an error value: each operation's generated error
 /// enum is its own type, so the handler that made the write wraps these in the
-/// resource-limit variant of its OWN enum.
+/// bad-request variant of its OWN enum.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooManyTagsRefusal {
     /// The refusal's `Code` member, which is what a client branches on.
@@ -198,7 +201,7 @@ pub struct TooManyTagsRefusal {
 ///
 /// The directory's write is a merge that stores NOTHING when the merged set would take the
 /// resource past the tag count the family's `TagList` bounds it by, and that is the
-/// resource-limit error every route of this service that writes tags declares — so the
+/// bad-request refusal every route of this service that writes tags declares — so the
 /// outcome is read and reported here rather than at each of those routes: the tagging call
 /// itself and each create that carries `Tags`. A refused write leaves the directory exactly
 /// as it was, so a create that earns this refusal has only its own just-stored resource to
@@ -217,9 +220,9 @@ pub fn write_tags(
     }
     match directory.tag(resource_arn, pairs) {
         Tagged::Stored => Ok(()),
-        Tagged::TooManyTags(requested) => Err(TooManyTagsRefusal {
-            code: RESOURCE_LIMIT_EXCEEDED_CODE.to_string(),
-            message: too_many_tags_message(requested, resource_arn),
+        Tagged::TooManyTags(_) => Err(TooManyTagsRefusal {
+            code: BAD_REQUEST_CODE.to_string(),
+            message: too_many_tags_message(),
         }),
     }
 }
@@ -636,7 +639,7 @@ mod tests {
     /// RULE: a create's writes hold the shared tag directory for themselves alone — the
     /// guard is released before the rollback a refused write owes runs — and a refused write
     /// stores nothing, publishes nothing, releases no withdrawal and reports the family's one
-    /// resource-limit refusal.
+    /// over-ceiling refusal.
     #[test]
     fn a_create_time_tag_write_releases_the_shared_directory_before_its_rollback() {
         // The per-resource maximum the family's `TagList` bounds a resource by
@@ -734,14 +737,14 @@ mod tests {
             match refused {
                 Some(count) => {
                     let expected = TooManyTagsRefusal {
-                        code: RESOURCE_LIMIT_EXCEEDED_CODE.to_string(),
-                        message: too_many_tags_message(count, ARN),
+                        code: BAD_REQUEST_CODE.to_string(),
+                        message: too_many_tags_message(),
                     };
                     assert_eq!(
                         outcome.as_ref().err(),
                         Some(&expected),
-                        "case {case:?}: expected the family's one resource-limit refusal, got \
-                         {outcome:?}"
+                        "case {case:?}: expected the family's one over-ceiling refusal for a \
+                         resultant set of {count} tags, got {outcome:?}"
                     );
                     assert_eq!(
                         rollbacks, 1,

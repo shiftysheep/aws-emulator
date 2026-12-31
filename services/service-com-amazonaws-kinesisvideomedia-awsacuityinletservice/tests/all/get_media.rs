@@ -37,6 +37,7 @@ use service_com_amazonaws_kinesisvideo_kinesisvideo_20170930 as control_plane;
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice::ops::get_media::{
     ID_SIMPLE_TAG, ID_TAG, ID_TAGS, ID_TAG_NAME, ID_TAG_STRING,
 };
+use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice::state as media_state;
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice::{
     ComAmazonawsKinesisvideomediaAwsacuityinletserviceState, EmulatedService,
 };
@@ -587,13 +588,39 @@ fn verbatim_then_tags(
 /// a reconnecting producer wrote, so a suite that knows the log's own order maps it
 /// through this to get the order the payload must carry.
 ///
-/// Reads a number as a `u128`, which every number a suite of this target seeds fits in;
-/// the handler compares the modelled 128-DIGIT width instead, so an oracle for numbers
-/// past `u128` would have to compare them by significant digits as it does.
+/// Compares at the modelled width rather than through an integer type: `FragmentNumberString`
+/// is up to 128 digits, which no integer on this platform holds, so the value a number spells
+/// is its significant-digit count and then its digits — the comparison the handler makes.
 pub(crate) fn in_fragment_number_order(numbers: &[String]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..numbers.len()).collect();
-    order.sort_by_key(|at| numbers[*at].parse::<u128>().unwrap_or(u128::MAX));
+    order.sort_by(|left, right| {
+        let (left, right) = (&numbers[*left], &numbers[*right]);
+        let significant = |number: &str| number.trim_start_matches('0').len();
+        significant(left)
+            .cmp(&significant(right))
+            .then_with(|| left.trim_start_matches('0').cmp(right.trim_start_matches('0')))
+    });
     order
+}
+
+/// The fragment number the stream `stream_arn` names ISSUES at `position` in its own
+/// numbering: the identifier a producer's `position`-th fragment of that stream carries.
+///
+/// A fragment number is issued per stream and states the stream it belongs to
+/// (`media::state::fragment_number_text`, the one place a number is written), so a suite
+/// that knows which fragment a read must answer asks the service for the number that
+/// fragment carries rather than writing one: a number written here would be a number of no
+/// stream. `pub(crate)` so every suite of this target names a fragment the one way.
+pub(crate) fn issued_fragment_number(stream_arn: &str, position: u64) -> String {
+    media_state::fragment_number_text(stream_arn, position)
+}
+
+/// The fragment numbers the stream `stream_arn` names issues at each of `positions`.
+pub(crate) fn issued_fragment_numbers(stream_arn: &str, positions: &[u64]) -> Vec<String> {
+    positions
+        .iter()
+        .map(|position| issued_fragment_number(stream_arn, *position))
+        .collect()
 }
 
 /// The fragment numbers a payload delivered, read out of the chunks' own MKV tags.
@@ -714,9 +741,14 @@ fn stored_segment_child_ids<'a>(case: &str, stored: &'a [u8]) -> Vec<&'a [u8]> {
         .collect()
 }
 
-/// The framing of the one chunk a framing row seeded names that chunk and carries the
-/// resumption credential this element is the only channel of, wherever it was carried.
-fn assert_the_framing_describes_the_chunk(case: &str, pairs: &[(String, String)]) {
+/// The framing of the one chunk a framing row seeded names that chunk — the number the
+/// stream it was produced to issued for its first fragment — and carries the resumption
+/// credential this element is the only channel of, wherever it was carried.
+fn assert_the_framing_describes_the_chunk(
+    case: &str,
+    stream_arn: &str,
+    pairs: &[(String, String)],
+) {
     let value = |name: &str| {
         pairs
             .iter()
@@ -726,7 +758,7 @@ fn assert_the_framing_describes_the_chunk(case: &str, pairs: &[(String, String)]
     };
     assert_eq!(
         value("AWS_KINESISVIDEO_FRAGMENT_NUMBER"),
-        "1",
+        issued_fragment_number(stream_arn, 1),
         "case {case:?}: the framing must name the chunk it describes, got {pairs:?}"
     );
     assert!(
@@ -782,7 +814,7 @@ async fn each_chunk_carries_its_metadata_where_its_stored_bytes_make_room_for_it
     for (index, (case, stored, is_document)) in rows.iter().enumerate() {
         // One stream per row, so each read serves exactly the one chunk its row seeded.
         let stream = format!("framing-stream-{index}");
-        seed(&router, &engine, &stream, &[stored.as_slice()]).await;
+        let arn = seed(&router, &engine, &stream, &[stored.as_slice()]).await;
         let response = get_media(
             &router,
             &by_name(&stream, serde_json::json!({"StartSelectorType": "EARLIEST"})),
@@ -811,7 +843,7 @@ async fn each_chunk_carries_its_metadata_where_its_stored_bytes_make_room_for_it
                 !pairs.is_empty(),
                 "case {case:?}: expected the framing element after the chunk, got {after:?}"
             );
-            assert_the_framing_describes_the_chunk(case, &pairs);
+            assert_the_framing_describes_the_chunk(case, &arn, &pairs);
             continue;
         }
 
@@ -832,7 +864,11 @@ async fn each_chunk_carries_its_metadata_where_its_stored_bytes_make_room_for_it
              order, with the chunk's own Tags element carried in at child {carried_at}, \
              got the children {served_ids:?}"
         );
-        assert_the_framing_describes_the_chunk(case, &read_kvs_tags(served[carried_at].bytes));
+        assert_the_framing_describes_the_chunk(
+            case,
+            &arn,
+            &read_kvs_tags(served[carried_at].bytes),
+        );
     }
 }
 
@@ -843,7 +879,7 @@ async fn each_chunk_carries_its_metadata_where_its_stored_bytes_make_room_for_it
 async fn earliest_returns_every_persisted_chunk_with_its_metadata() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router(&engine);
-    seed(&router, &engine, "my-stream", CHUNKS).await;
+    let arn = seed(&router, &engine, "my-stream", CHUNKS).await;
 
     let response = get_media(
         &router,
@@ -880,7 +916,7 @@ async fn earliest_returns_every_persisted_chunk_with_its_metadata() {
         );
         assert_eq!(
             chunk.tag("AWS_KINESISVIDEO_FRAGMENT_NUMBER"),
-            (index + 1).to_string(),
+            issued_fragment_number(&arn, index as u64 + 1),
             "case {case:?}: wrong fragment number, got {:?}",
             chunk.tag("AWS_KINESISVIDEO_FRAGMENT_NUMBER")
         );
@@ -941,17 +977,26 @@ async fn every_start_selector_resolves_to_its_documented_position() {
         ),
         (
             "FRAGMENT_NUMBER after the first",
-            serde_json::json!({"StartSelectorType": "FRAGMENT_NUMBER", "AfterFragmentNumber": "1"}),
+            serde_json::json!({
+                "StartSelectorType": "FRAGMENT_NUMBER",
+                "AfterFragmentNumber": issued_fragment_number(&arn, 1),
+            }),
             vec![1, 2, 3],
         ),
         (
             "FRAGMENT_NUMBER after the third",
-            serde_json::json!({"StartSelectorType": "FRAGMENT_NUMBER", "AfterFragmentNumber": "3"}),
+            serde_json::json!({
+                "StartSelectorType": "FRAGMENT_NUMBER",
+                "AfterFragmentNumber": issued_fragment_number(&arn, 3),
+            }),
             vec![3],
         ),
         (
             "FRAGMENT_NUMBER after the newest leaves nothing to send",
-            serde_json::json!({"StartSelectorType": "FRAGMENT_NUMBER", "AfterFragmentNumber": "4"}),
+            serde_json::json!({
+                "StartSelectorType": "FRAGMENT_NUMBER",
+                "AfterFragmentNumber": issued_fragment_number(&arn, 4),
+            }),
             vec![],
         ),
         (
@@ -1038,7 +1083,10 @@ async fn every_start_selector_resolves_to_its_documented_position() {
             error_code(&response)
         );
         let delivered = delivered_fragment_numbers(case, response.body(), &expected);
-        let want: Vec<String> = expected.iter().map(|i| (i + 1).to_string()).collect();
+        let want: Vec<String> = expected
+            .iter()
+            .map(|index| issued_fragment_number(&arn, *index as u64 + 1))
+            .collect();
         assert_eq!(
             delivered, want,
             "case {case:?}: expected fragments {want:?}, got {delivered:?}"
@@ -1074,7 +1122,7 @@ async fn every_start_selector_resolves_to_its_documented_position() {
 async fn a_continuation_token_resumes_exactly_after_its_own_chunk() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router(&engine);
-    seed(&router, &engine, "my-stream", CHUNKS).await;
+    let arn = seed(&router, &engine, "my-stream", CHUNKS).await;
 
     let first = get_media(
         &router,
@@ -1109,7 +1157,10 @@ async fn a_continuation_token_resumes_exactly_after_its_own_chunk() {
             error_code(&response)
         );
         let delivered = delivered_fragment_numbers(&case, response.body(), &expected);
-        let want: Vec<String> = expected.iter().map(|i| (i + 1).to_string()).collect();
+        let want: Vec<String> = expected
+            .iter()
+            .map(|index| issued_fragment_number(&arn, *index as u64 + 1))
+            .collect();
         assert_eq!(
             delivered, want,
             "case {case:?}: expected fragments {want:?}, got {delivered:?}"
@@ -1158,7 +1209,7 @@ async fn a_continuation_token_resumes_exactly_after_its_own_chunk() {
         .collect();
     assert_eq!(
         numbers,
-        vec!["5".to_string()],
+        vec![issued_fragment_number(&arn, CHUNKS.len() as u64 + 1)],
         "case \"resume into a later write\": expected only the newly written fragment, \
          got {numbers:?}"
     );
@@ -1170,7 +1221,7 @@ async fn a_continuation_token_resumes_exactly_after_its_own_chunk() {
 async fn a_stream_with_nothing_left_to_send_answers_an_empty_payload() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router(&engine);
-    seed(&router, &engine, "my-stream", CHUNKS).await;
+    let arn = seed(&router, &engine, "my-stream", CHUNKS).await;
     // A stream the control plane created that was never produced to.
     create_stream(&router, "silent-stream").await;
 
@@ -1188,7 +1239,10 @@ async fn a_stream_with_nothing_left_to_send_answers_an_empty_payload() {
         (
             "a cursor past the newest fragment",
             "my-stream",
-            serde_json::json!({"StartSelectorType": "FRAGMENT_NUMBER", "AfterFragmentNumber": "4"}),
+            serde_json::json!({
+                "StartSelectorType": "FRAGMENT_NUMBER",
+                "AfterFragmentNumber": issued_fragment_number(&arn, CHUNKS.len() as u64),
+            }),
         ),
     ];
 
@@ -1537,7 +1591,7 @@ async fn media_is_only_written_to_a_stream_the_control_plane_holds() {
         .unwrap_or_default();
     assert_eq!(
         numbers,
-        vec!["1".to_string(), "2".to_string()],
+        issued_fragment_numbers(&arn, &[1, 2]),
         "case \"one log per stream\": expected the two accepted writes in order, \
          got {numbers:?}"
     );
@@ -1567,7 +1621,7 @@ async fn a_session_is_bounded_and_resumes_where_it_stopped() {
 
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router(&engine);
-    seed(&router, &engine, "big-stream", &chunks).await;
+    let arn = seed(&router, &engine, "big-stream", &chunks).await;
 
     let first = get_media(
         &router,
@@ -1587,7 +1641,7 @@ async fn a_session_is_bounded_and_resumes_where_it_stopped() {
         .collect();
     assert_eq!(
         numbers,
-        vec!["1".to_string(), "2".to_string()],
+        issued_fragment_numbers(&arn, &[1, 2]),
         "case \"bounded session\": expected the session to stop at the budget, got {numbers:?}"
     );
 
@@ -1619,7 +1673,7 @@ async fn a_session_is_bounded_and_resumes_where_it_stopped() {
         .collect();
     assert_eq!(
         numbers,
-        vec!["3".to_string()],
+        issued_fragment_numbers(&arn, &[3]),
         "case \"bounded session resumed\": expected only the fragment the first session \
          stopped before, got {numbers:?}"
     );

@@ -1520,8 +1520,20 @@ impl KeyCondition {
                 .collect::<Result<Vec<_>, _>>()?;
             if let Some(at) = at_hash {
                 // "The partition key equality test is required": no other comparison
-                // selects the partition a query reads.
+                // selects the partition a query reads. A schema keyed on SEVERAL partition
+                // key attributes states that rule over the attributes that carry no
+                // equality ([`hash_keys_need_equality`]), and a partition key attribute
+                // compared any OTHER way carries none, so it is left unconstrained here and
+                // named by that rule below; a schema keyed on ONE partition key attribute
+                // has no such rule and states the unsupported condition instead.
                 if comparison.operator != Operator::Equal {
+                    // Several partition key attributes: this one is LEFT UNCONSTRAINED, with
+                    // `hashes[at]` still `None`, so the rule below names it beside the
+                    // attributes the condition did not mention at all.
+                    let left_unconstrained = hash_names.len() > 1;
+                    if left_unconstrained {
+                        continue;
+                    }
                     return Err(unsupported_key_condition());
                 }
                 if hashes[at].is_some() {
@@ -1996,7 +2008,10 @@ fn not_an_indexable_operation() -> crate::state::RequestError {
 ///
 /// A schema declaring more than one `HASH` element — "each global secondary index supports up
 /// to 4 partition keys" (`CreateTable$GlobalSecondaryIndexes`) — selects its entries by ALL of
-/// them together, so a read of it needs every one pinned to a single value. AWS names the
+/// them together, so a read of it needs every one pinned to a single value. A partition key
+/// attribute the condition compares any other way than by equality is pinned to no single
+/// value either, so it carries no equality and is named here beside the ones the condition
+/// left out altogether. AWS names the
 /// partition key attributes that carry no equality, in the order the schema declares them,
 /// around fixed text: the same sentence its range-key counterpart states
 /// ([`range_keys_need_equality`]), over the half of the key schema this rule is about.

@@ -55,6 +55,7 @@ use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer
 use ::aws_smithy_schema::{Schema, ShapeId, ShapeType, TraitMap};
 use ::aws_smithy_schema_server::constraints::{
     validate, ElementConstraintsTrait, EnumTrait, LengthTrait, PatternTrait, Violation,
+    ViolationKind,
 };
 use sha2::{Digest, Sha256};
 
@@ -91,6 +92,11 @@ pub mod airflow_ui_session;
 /// The identity context a version and a run carry beside the execution role, which is what
 /// `OnBehalfOf` asks for.
 pub mod origin_identity;
+
+/// The environment a run executes with: the variables its version's `Environment` froze,
+/// the Apache Airflow variables its tasks look up through the configured secrets backend,
+/// and which names that map may carry at all.
+pub mod airflow_variables;
 
 /// The region used in minted ARNs when the request carries no usable SigV4
 /// credential scope. Every generated emulator defaults to `us-east-1`.
@@ -867,6 +873,10 @@ impl WorkflowRun {
     /// each attempt that starts names the stream it writes to and owes it the line saying
     /// so ([`Self::start_declared_tasks`]). An attempt a stop CANCELLED ran to neither
     /// outcome, so it delivers no program output ([`Self::cancel_unfinished_tasks`]).
+    ///
+    /// An attempt that COMPLETED also pushes its own result to the cross-task exchange: the
+    /// last line its program wrote ([`workflow_execution::pushed_return_value`]), which is
+    /// what the instance reports as `Xcom`.
     fn advance_declared_tasks(&mut self, at: SystemTime) -> LevelOutcome {
         let Some(level) = self.running_level() else {
             return LevelOutcome::Succeeded;
@@ -899,6 +909,7 @@ impl WorkflowRun {
             .collect();
         for (id, failure, output) in ending {
             if let Some(instance) = self.task_instances.get_mut(&id) {
+                let completed = failure.is_none();
                 instance.status = match &failure {
                     Some(_) => TASK_INSTANCE_STATUS_FAILED.to_string(),
                     None => TASK_INSTANCE_STATUS_SUCCESS.to_string(),
@@ -906,6 +917,17 @@ impl WorkflowRun {
                 instance.error_message = failure;
                 instance.ended_at = Some(at);
                 instance.modified_at = at;
+                // What an execution that COMPLETED pushed to the cross-task exchange: the
+                // last line its declared program wrote
+                // ([`workflow_execution::pushed_return_value`]). An attempt that did not
+                // complete pushed nothing, because the push is what completing does.
+                if completed {
+                    if let Some(pushed) = workflow_execution::pushed_return_value(&output) {
+                        instance
+                            .xcom
+                            .insert(workflow_execution::XCOM_RETURN_VALUE_KEY.to_string(), pushed);
+                    }
+                }
                 if let Some(stream) = instance.log_stream.clone() {
                     // This attempt RAN its declared program, so what that program wrote is
                     // what the attempt wrote: those lines first, in the order the program
@@ -1141,7 +1163,8 @@ pub struct TaskInstance {
     pub error_message: Option<String>,
     /// `LogStream`: the CloudWatch log stream this instance logs to.
     pub log_stream: Option<String>,
-    /// `Xcom`: the cross-task data this instance exchanged. A `BTreeMap` so the
+    /// `Xcom`: the cross-task data this instance exchanged — what its execution PUSHED
+    /// when it completed ([`workflow_execution::pushed_return_value`]). A `BTreeMap` so the
     /// entries have one order in the store.
     pub xcom: BTreeMap<String, String>,
 }
@@ -1881,6 +1904,13 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
 
     /// The version in force for `arn` and everything a firing of its trigger needs from
     /// it ([`ActiveVersion`]).
+    ///
+    /// The environment a firing's run executes with is the one that version's own
+    /// `Environment` describes ([`airflow_variables::RunEnvironment::of`]): a trigger fires
+    /// from inside this store, and a lookup through the configured secrets backend is a
+    /// call into the service that HOLDS the secret, which is only ever made with no store
+    /// of this service held (`crate::state::airflow_variables::resolve_run_environment`,
+    /// the path a run a caller starts is admitted through).
     fn active_execution(&self, arn: &str) -> Option<ActiveVersion> {
         let workflow = self.workflows.get(arn)?;
         let version = workflow.version(None)?;
@@ -1888,6 +1918,7 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
             version: version.version.clone(),
             execution: workflow_execution::ExecutionPlan::of(
                 version.snapshot.workflow_definition.as_deref(),
+                &airflow_variables::RunEnvironment::of(version.snapshot.environment.as_ref()),
             ),
             log_group_name: configured_log_group(&version.snapshot),
             identity_context: version.snapshot.identity_context.clone(),
@@ -3624,6 +3655,20 @@ pub enum ConstrainedValue<'a> {
     Nested(&'a dyn SerializableStruct),
 }
 
+/// Whether `violation` is about a COLLECTION's own size rather than about one of the values
+/// in it.
+///
+/// The walk reports a collection's `@length` at the collection member's own path, which is
+/// where the collection a clause quotes is written too, so a violation of that bound is the
+/// one whose path names a collection the request carried; an element's own bound is reported
+/// one step further in and names no collection.
+fn is_collection_size_violation(violation: &Violation, collections: &HashMap<String, String>) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    ) && collections.contains_key(&violation.path)
+}
+
 /// The members of ONE request whose constraints their operation handed over,
 /// written for [`::aws_smithy_schema_server::constraints::validate`].
 pub struct ConstrainedMembers<'a> {
@@ -3669,10 +3714,37 @@ fn write_constrained(
 
 /// Run the framework's own constraint walk over the members an operation handed
 /// over, and report every violation it found.
+///
+/// A violation about a COLLECTION's own size is re-stated over the collection itself: the
+/// framework's walk renders such a value as the size it measured (`51 entries`), where AWS
+/// quotes the collection that was sent — the value a client parses the rejected entries back
+/// out of. The collection comes from the tree's ONE reading of what a request submitted
+/// ([`::service_common::validation::submitted_rendered_collections`]), over the same written
+/// members and so at the same paths the violations carry, which is what keeps this service's
+/// rendering, its key order and its size bound the same as every other service's for the same
+/// clause. Everything else about the violation, including the clause and the path, stays the
+/// framework's.
 pub fn validate_members(
     members: &[(&'static Schema, ConstrainedValue<'_>)],
 ) -> Vec<Violation> {
-    validate(&ConstrainedMembers { members }, &CONSTRAINED_INPUT_SCHEMA)
+    let written = ConstrainedMembers { members };
+    let mut violations = validate(&written, &CONSTRAINED_INPUT_SCHEMA);
+    if violations.is_empty() {
+        return violations;
+    }
+    let collections = ::service_common::validation::submitted_rendered_collections(
+        &written,
+        &CONSTRAINED_INPUT_SCHEMA,
+    );
+    for violation in &mut violations {
+        if violation.sensitive {
+            continue;
+        }
+        if is_collection_size_violation(violation, &collections) {
+            violation.value = collections.get(&violation.path).cloned();
+        }
+    }
+    violations
 }
 
 /// A request's `Tags` map, ready for the walk: the map itself — its entry count

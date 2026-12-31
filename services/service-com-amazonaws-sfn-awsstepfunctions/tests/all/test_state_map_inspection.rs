@@ -253,7 +253,7 @@ async fn a_map_state_reports_its_iteration_stages_and_the_bounds_it_declares() {
         },
         MapStageCase {
             case: "a Task state has no iteration stage and no Map bound at all",
-            definition: r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","End":true}"#
+            definition: r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"greet"},"End":true}"#
                 .to_string(),
             input: r#"{"refs":[1,2]}"#,
             mock: json!({ "result": r#"{"ok":true}"#, "fieldValidationMode": "NONE" }),
@@ -793,7 +793,7 @@ async fn a_caught_failure_reports_the_document_its_catcher_placed() {
 #[tokio::test]
 async fn a_task_state_whose_call_is_made_is_tested_only_as_a_role() {
     const REFUSAL: &str = "RoleArn must be specified when testing a Task state";
-    let task = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","End":true}"#;
+    let task = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"greet"},"End":true}"#;
     let iterating = map_state(r#""ItemsPath":"$.refs""#);
     // (case, the state under test, whether the request names a role, whether a mock
     // stands in for the state's work, whether the request is refused)
@@ -841,7 +841,14 @@ async fn a_task_state_whose_call_is_made_is_tested_only_as_a_role() {
                 .remove("roleArn");
         }
         if mocked {
-            request["mock"] = json!({ "result": "[1]", "fieldValidationMode": "NONE" });
+            // A mock stands in for the state's own invocation, so the document it
+            // carries is the one that invocation produces: a `Task` state's answer
+            // document, an array of what a `Map` state's iterations produced.
+            let result = match definition == task {
+                true => "{}",
+                false => "[1]",
+            };
+            request["mock"] = json!({ "result": result, "fieldValidationMode": "NONE" });
         }
         let (status, body) = emulator.call("TestState", &request).await;
         if !refused {
@@ -987,7 +994,7 @@ async fn an_error_caused_by_state_must_name_a_state_the_definition_declares() {
 async fn a_mock_naming_both_a_result_and_an_error_output_is_refused() {
     const REFUSAL: &str = "A test mock should have only one of the following fields: \
                            [result, errorOutput].";
-    let task = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","End":true}"#;
+    let task = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"greet"},"End":true}"#;
     let map = map_state(r#""ItemsPath":"$.refs""#);
     // (case, the state under test, the mock the request carries)
     let cases: [(&str, &str, Value); 5] = [
@@ -1051,7 +1058,7 @@ async fn a_mock_naming_both_a_result_and_an_error_output_is_refused() {
 #[tokio::test]
 async fn revealing_secrets_of_a_mocked_invocation_is_refused() {
     const REFUSAL: &str = "TestState does not support RevealSecrets when a mock is specified.";
-    let task = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","End":true}"#;
+    let task = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"greet"},"End":true}"#;
     // (case, the mock the request carries, whether it asks for secrets, refused)
     let cases: [(&str, Value, bool, bool); 4] = [
         (
@@ -1120,7 +1127,7 @@ async fn an_advertised_field_validation_mode_set_is_listed_in_the_order_the_serv
     // RECORDED for `MockResponseValidationMode`; the model declares it `STRICT |
     // PRESENT | NONE` (`smithy_query(query="shape",shape="MockResponseValidationMode")`).
     const MODES: &str = "[STRICT, NONE, PRESENT]";
-    let task = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","End":true}"#;
+    let task = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"greet"},"End":true}"#;
     let emulator = Emulator::new();
     for value in ["LENIENT", "strict", ""] {
         let mut request = traced(task, "{}");
@@ -1172,14 +1179,14 @@ async fn an_unresolved_path_quotes_the_document_as_the_caller_supplied_it() {
         ),
         (
             "the whitespace of the request's own mocked result",
-            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","ResultSelector":{"Payload.$":"$.Item.id.S"},"End":true}"#,
+            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"greet"},"ResultSelector":{"Payload.$":"$.Item.id.S"},"End":true}"#,
             "{}",
             r#"{"Item": "a7"}"#,
             r#"{"Item": "a7"}"#,
         ),
         (
             "the number literal of the request's own mocked result",
-            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","ResultSelector":{"Payload.$":"$.Item.id.S"},"End":true}"#,
+            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"greet"},"ResultSelector":{"Payload.$":"$.Item.id.S"},"End":true}"#,
             "{}",
             r#"{"Item": 1e2}"#,
             r#"{"Item": 1e2}"#,

@@ -271,6 +271,7 @@ async fn a_gateways_desync_mode_is_the_mode_its_managed_load_balancer_carries() 
             "UpdateGateway",
             json!({
                 "gateway": gateway,
+                "infrastructureRoleArn": infrastructure_role(),
                 "configuration": { "hostSharedAlb": { "httpDesync": updated } },
             }),
             case,

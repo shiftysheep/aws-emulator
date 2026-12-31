@@ -3,15 +3,20 @@
 //! The ROUTE that answers at a domain's data portal address.
 //!
 //! A domain reports `portalUrl` for a caller to FOLLOW, and this emulator publishes that
-//! address on its own endpoint ([`crate::state::data_portal_url`]). This module is the other
-//! half of that address: the claim that says a fetch of it is this service's to answer, and
-//! the answer itself — the portal page of the stored domain the path names
-//! ([`crate::state::data_portal_page`]), and a not-found page for a path naming a domain this
-//! emulator does not hold.
+//! address at a HOST naming the domain, over an address it answers on
+//! ([`crate::state::data_portal_url`]). This module is the other half of that address: the
+//! claim that says a fetch of it is this service's to answer, and the answer itself — the
+//! portal page of the stored domain the address names ([`crate::state::data_portal_page`]),
+//! and a not-found page for an address naming a domain this emulator does not hold.
+//!
+//! TWO addresses reach one page, as the portal module lays them out: the published portal HOST
+//! ([`crate::state::data_portal_host_route`]), which is what a response reports, and the plane
+//! PATH on this emulator's own endpoint ([`crate::state::data_portal_route`]), which is how a
+//! client configured with nothing but that endpoint reaches the same portal.
 //!
 //! The fetch names no modelled operation — a portal URL is opened by whatever client holds
-//! it, by its address alone — so the claim is on the PATH this service itself minted and the
-//! answer is a web page rather than a modelled API envelope. It is still a request to this
+//! it, by its address alone — so the claim is on the ADDRESSES this service itself minted and
+//! the answer is a web page rather than a modelled API envelope. It is still a request to this
 //! emulator like any other, and the page it renders is one tenant's stored domain, so it is
 //! served through [`DataPortalRoute`], an operation the service names from
 //! [`smithy_server_runtime::Service::override_operation`]: the router resolves the operation
@@ -32,18 +37,52 @@ use smithy_server_runtime::http;
 const SIGV4: &str = "aws.auth#sigv4";
 
 /// Whether `parts` addresses a data portal this service publishes, for a request that resolved
-/// no routing key of its own: a `GET` (or the `HEAD` that asks only what is there) of exactly
-/// the path [`crate::state::data_portal_path`] mints.
+/// no routing key of its own: a `GET` (or the `HEAD` that asks only what is there) of one of
+/// the two addresses the portal module lays out — the root of a published portal HOST, or
+/// exactly the plane path [`crate::state::data_portal_path`] mints.
 pub fn claimed(parts: &http::request::Parts) -> bool {
     (parts.method == http::Method::GET || parts.method == http::Method::HEAD)
-        && crate::state::data_portal_route(&parts.uri.to_string()).is_some()
+        && addressed_portal(
+            &parts.uri.to_string(),
+            ::service_common::data_plane_addressing::addressed_authority_of(
+                parts.uri.authority().map(::http::uri::Authority::as_str),
+                parts
+                    .headers
+                    .get(::http::header::HOST)
+                    .and_then(|host| host.to_str().ok()),
+            ),
+        )
 }
 
 /// [`claimed`] read off the runtime-API request the router resolves an operation from: the
 /// same two facts about the same request, so the request this service CLAIMS is exactly the
 /// one it names [`DataPortalRoute`] for.
 pub fn addressed(req: &aws_smithy_runtime_api::http::Request) -> bool {
-    matches!(req.method(), "GET" | "HEAD") && crate::state::data_portal_route(req.uri()).is_some()
+    matches!(req.method(), "GET" | "HEAD") && addressed_portal(req.uri(), stated_authority(req))
+}
+
+/// The authority a runtime-API request addressed, read the way the shared addressing module
+/// reads one: the authority of an absolute-form request target, else the `Host` header.
+fn stated_authority(req: &aws_smithy_runtime_api::http::Request) -> Option<&str> {
+    ::service_common::data_plane_addressing::addressed_authority(req.uri(), req.headers().get("host"))
+}
+
+/// The domain whose portal the request target `uri` and the authority it addressed name, and
+/// `None` for every other address: the ROOT of a published portal host, else the plane path
+/// this service mints on its own endpoint.
+///
+/// The host is read first, because a portal host serves nothing but its own root: a request
+/// deeper than that on such a host is no portal address at all.
+fn addressed_domain<'r>(uri: &'r str, authority: Option<&'r str>) -> Option<&'r str> {
+    if let Some(domain_id) = authority.and_then(crate::state::data_portal_host_route) {
+        return crate::state::addresses_the_root(uri).then_some(domain_id);
+    }
+    crate::state::data_portal_route(uri)
+}
+
+/// Whether [`addressed_domain`] names a domain at all, which is what both claims above ask.
+fn addressed_portal(uri: &str, authority: Option<&str>) -> bool {
+    addressed_domain(uri, authority).is_some()
 }
 
 /// The data portal plane, as one operation the router can AUTHENTICATE and run.
@@ -101,7 +140,7 @@ pub fn answer<Eng: Send + Sync + 'static>(
         "HEAD" => false,
         _ => return None,
     };
-    let domain_id = crate::state::data_portal_route(req.uri())?;
+    let domain_id = addressed_domain(req.uri(), stated_authority(req))?;
     let state = crate::state::service_state(engine)?;
     let page = {
         let mut store = state.lock();

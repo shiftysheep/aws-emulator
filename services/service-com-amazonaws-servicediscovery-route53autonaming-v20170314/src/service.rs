@@ -23,8 +23,9 @@
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. THIS SERVICE answers it with the same operation the generated table
 //!   resolves, wrapped so that the error bodies it answers with are the ones this
-//!   service answers with: see [`submitted_collections`] and
-//!   [`error_message_member`].
+//!   service answers with and so that the call it serves is recorded as a management
+//!   event of this service: see [`submitted_collections`], [`error_message_member`]
+//!   and [`management_events`].
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -45,15 +46,18 @@
 mod data_endpoint;
 mod enum_value_sets;
 mod error_message_member;
+pub mod management_events;
 mod modelled_patterns;
 mod published_patterns;
 mod submitted_collections;
 mod submitted_map;
 
 use smithy_server_runtime::{
-    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service, WireProtocolKind,
 };
 use std::sync::Arc;
+
+use management_events::AuditedDefinition;
 
 /// The `com-amazonaws-servicediscovery-route53autonaming-v20170314` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -61,13 +65,20 @@ use std::sync::Arc;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
-    /// The same modelled operations the generated table holds, each wrapped so that the
-    /// error bodies it answers with are the ones this service answers with
-    /// ([`submitted_collections::stated_error_bodies`]). Keyed by the routing key the
-    /// protocol resolves — the key the generated table uses — and built from the SAME
-    /// shared engine, so a wrapped operation reads and writes the one store.
-    stated_error_bodies: OperationRoutingTable,
+    /// The generated entry, routing through this service's AUDITED operations: identity,
+    /// the protocols and every framework-level error renderer are the generated ones
+    /// untouched, and the routing table is the audited one — the same modelled operations,
+    /// each wrapped so that the error bodies it answers with are the ones this service
+    /// answers with and so that the call it serves is recorded as a management event of this
+    /// service ([`management_events`]), built from the SAME shared engine so a wrapped
+    /// operation reads and writes the one store.
+    entry: AuditedDefinition<crate::ServiceDefinition<Eng>>,
+    /// The SAME operations served with a pre-dispatch failure rendered in the `rpcv2Cbor`
+    /// envelope, for a request that arrives in this model's other protocol: the envelope a
+    /// framework-level refusal renders in is the protocol's, and an operation served behind
+    /// a wrapper no longer resolves it per request the way the generated shim did
+    /// ([`management_events::audited_table`]).
+    served_as_cbor: smithy_server_runtime::OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -76,17 +87,24 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            stated_error_bodies: submitted_collections::stated_error_bodies(&engine),
-            entry: crate::ServiceDefinition::new(engine),
+            served_as_cbor: management_events::audited_table(
+                &engine,
+                management_events::CBOR_ENVELOPE,
+            ),
+            entry: AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table(&engine, management_events::JSON_ENVELOPE),
+            ),
         }
     }
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
-        // The model-derived half of this service — identity, protocol, routing
-        // table, and the default error renderers — lives in the generated entry.
-        // The router reads it through this one accessor. Do not edit the entry.
+        // The model-derived half of this service — identity, protocol and the default error
+        // renderers — lives in the generated entry, reached through this one accessor; the
+        // ONE thing the wrapper around it answers differently is the routing table, which is
+        // the audited one ([`management_events`]). Do not edit the entry.
         &self.entry
     }
 
@@ -106,9 +124,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: the key is the one the generated table's own protocol resolves,
         // and the operation it names is the one served — wrapped so that a constraint
-        // refusal quotes the collection the caller submitted and every error body reports
-        // its text in the member this model declares. A key the model does not name
-        // resolves to `None` here exactly as it does in the generated table, so the
+        // refusal quotes the collection the caller submitted, every error body reports
+        // its text in the member this model declares, and the call it serves is recorded as
+        // a management event of this service ([`management_events`]). A key the model does
+        // not name resolves to `None` here exactly as it does in the generated table, so the
         // router's routing-error path is unchanged.
         //
         // The key is read with the codec THIS REQUEST is served in, which the framework's
@@ -123,7 +142,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             .protocol()
             .routing_key(req)
             .ok()?;
-        self.stated_error_bodies.get(key)
+        // The table of the protocol the request is SERVED in, so a framework-level refusal
+        // raised ahead of the handler renders in that protocol's own envelope — the choice
+        // the generated per-operation shim makes per request.
+        match WireProtocolKind::detect(req) {
+            Some(WireProtocolKind::RpcV2Cbor) => self.served_as_cbor.get(key),
+            _ => self.entry.routing_table().get(key),
+        }
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

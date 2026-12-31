@@ -205,26 +205,117 @@ pub fn unparseable_regex(expressions: &[Regex]) -> Option<&str> {
         .find(|pattern| compile_regex(pattern).is_none())
 }
 
-/// A regular expression `rules` carries that this service cannot compile into
-/// something that matches, if any (the first such the walk reaches): a
+/// The most characters one caller-supplied regular expression may hold.
+///
+/// A quota of the account rather than a modelled bound: "WAF enforces a quota on the
+/// maximum number of characters in a regex pattern. For the current limit, see WAF
+/// quotas" (`smithy_query(query="shape",shape="Regex")`, and the same sentence on
+/// `RegexMatchStatement$RegexString`), while the member's own `@length` admits 512. So an
+/// expression between the quota and that bound is well formed and refused as the quota it
+/// exceeds ([`NUM_CHARS_IN_REGEX_PATTERN_QUOTA`]) rather than as a bad parameter.
+pub const MAX_REGEX_PATTERN_CHARACTERS: usize = 200;
+
+/// The quota token `WAFLimitsExceededException` names that limit by, as the recorded WAF
+/// responses word it ([`named_limit_exceeded_exception`]).
+pub const NUM_CHARS_IN_REGEX_PATTERN_QUOTA: &str = "NUM_CHARS_IN_REGEX_PATTERN";
+
+/// A `RegexString` of `expressions` longer than the per-pattern quota, if any (the first
+/// such the scan reaches).
+///
+/// Counted in CHARACTERS, which is what the quota is stated in and what the member's own
+/// `@length` is applied in.
+pub fn over_long_regex(expressions: &[Regex]) -> Option<&str> {
+    expressions
+        .iter()
+        .filter_map(|expression| expression.regex_string.as_deref())
+        .find(|pattern| pattern.chars().count() > MAX_REGEX_PATTERN_CHARACTERS)
+}
+
+/// What a save or a pricing carrying a regular expression WAF will not hold is refused
+/// with: one of two modelled exceptions, each on the error channel of the operation that
+/// made the judgement ([`RegexRefusal::refuse`]).
+pub enum RegexRefusal {
+    /// The expression exceeds the per-pattern character quota
+    /// ([`MAX_REGEX_PATTERN_CHARACTERS`]): the modelled `WAFLimitsExceededException`,
+    /// naming the quota and nothing from the request — a caller corrects it by shortening
+    /// the pattern, not by rewriting the member.
+    LimitsExceeded(WAFLimitsExceededException),
+    /// The expression is not one this service can inspect requests with
+    /// ([`compile_regex`]): the modelled `WAFInvalidParameterException`, echoing the
+    /// expression as the request wrote it.
+    Parameter(WAFInvalidParameterException),
+}
+
+impl RegexRefusal {
+    /// This refusal on the error channel of the operation that made the judgement:
+    /// `limits_exceeded` and `invalid_parameter` are that operation's variants for the
+    /// two modelled exceptions.
+    pub fn refuse<E>(
+        self,
+        limits_exceeded: impl FnOnce(WAFLimitsExceededException) -> E,
+        invalid_parameter: impl FnOnce(WAFInvalidParameterException) -> E,
+    ) -> E {
+        match self {
+            Self::LimitsExceeded(refusal) => limits_exceeded(refusal),
+            Self::Parameter(refusal) => invalid_parameter(refusal),
+        }
+    }
+}
+
+/// The refusal a `RegularExpressionList` earns, or `None` when every expression in it is
+/// one WAF holds and can inspect requests with.
+///
+/// The quota is read first: it is a judgement about the LENGTH of the value, made without
+/// reading the expression at all, so a pattern past it is answered for its length however
+/// it is written. `field` is the `ParameterExceptionField` value naming the settings the
+/// list was written in, for the parameter half of the judgement.
+pub fn regex_list_refusal(expressions: &[Regex], field: &str) -> Option<RegexRefusal> {
+    if over_long_regex(expressions).is_some() {
+        return Some(RegexRefusal::LimitsExceeded(named_limit_exceeded_exception(
+            NUM_CHARS_IN_REGEX_PATTERN_QUOTA,
+        )));
+    }
+    unparseable_regex(expressions).map(|pattern| {
+        RegexRefusal::Parameter(invalid_regex_exception(field, pattern))
+    })
+}
+
+/// [`regex_list_refusal`] for the expressions a RULE LIST carries: a
 /// `RegexMatchStatement$RegexString` at any nesting depth, or one of the
-/// `ClientSideAction$ExemptUriRegularExpressions` a managed rule group's
-/// configuration carries.
+/// `ClientSideAction$ExemptUriRegularExpressions` a managed rule group's configuration
+/// carries ([`unparseable_rule_regex`]).
 ///
-/// Every expression a save would store is judged by [`compile_regex`], whichever
-/// member carries it: a rule's own expression is as unusable as a pattern set's when
-/// it does not parse or its match can consume nothing.
+/// The parameter half carries NO `Field`: the `ParameterExceptionField` enum names the
+/// settings a parameter lives in and the recorded refusal of an expression written inside
+/// a rule statement names none ([`invalid_parameter_exception_without_field`]), so what
+/// the response reports is the expression itself.
+pub fn rule_regex_refusal(rules: &[Rule]) -> Option<RegexRefusal> {
+    if over_long_rule_regex(rules).is_some() {
+        return Some(RegexRefusal::LimitsExceeded(named_limit_exceeded_exception(
+            NUM_CHARS_IN_REGEX_PATTERN_QUOTA,
+        )));
+    }
+    unparseable_rule_regex(rules).map(|pattern| {
+        RegexRefusal::Parameter(invalid_parameter_exception_without_field(
+            pattern,
+            FORMAT_NOT_VALID_REASON,
+        ))
+    })
+}
+
+/// Every regular expression `rules` carries, in the order the walk reaches them: a
+/// `RegexMatchStatement$RegexString` at any nesting depth, and the
+/// `ClientSideAction$ExemptUriRegularExpressions` a managed rule group's configuration
+/// carries.
 ///
-/// Walked with an explicit worklist, and only after [`validate_statement_nesting`]
-/// has bounded the DEPTH of the same caller-supplied tree: the tree comes off the
-/// wire.
-pub fn unparseable_rule_regex(rules: &[Rule]) -> Option<&str> {
+/// Walked with an explicit worklist, and only after [`validate_statement_nesting`] has
+/// bounded the DEPTH of the same caller-supplied tree: the tree comes off the wire.
+fn rule_regular_expressions(rules: &[Rule]) -> Vec<&str> {
+    let mut found: Vec<&str> = Vec::new();
     let mut pending: Vec<&Statement> = rules.iter().map(|rule| &rule.statement).collect();
     while let Some(statement) = pending.pop() {
         if let Some(regex_match) = statement.regex_match_statement.as_ref() {
-            if compile_regex(&regex_match.regex_string).is_none() {
-                return Some(&regex_match.regex_string);
-            }
+            found.push(&regex_match.regex_string);
         }
         if let Some(managed) = statement.managed_rule_group_statement.as_ref() {
             for config in managed.managed_rule_group_configs.iter().flatten() {
@@ -239,14 +330,42 @@ pub fn unparseable_rule_regex(rules: &[Rule]) -> Option<&str> {
                             .as_deref()
                     })
                     .unwrap_or_default();
-                if let Some(pattern) = unparseable_regex(exempt) {
-                    return Some(pattern);
-                }
+                found.extend(
+                    exempt
+                        .iter()
+                        .filter_map(|expression| expression.regex_string.as_deref()),
+                );
             }
         }
         pending.extend(nested_statements(statement));
     }
-    None
+    found
+}
+
+/// A regular expression `rules` carries that is longer than the per-pattern character
+/// quota, if any ([`MAX_REGEX_PATTERN_CHARACTERS`]).
+pub fn over_long_rule_regex(rules: &[Rule]) -> Option<&str> {
+    rule_regular_expressions(rules)
+        .into_iter()
+        .find(|pattern| pattern.chars().count() > MAX_REGEX_PATTERN_CHARACTERS)
+}
+
+/// A regular expression `rules` carries that this service cannot compile into
+/// something that matches, if any (the first such the walk reaches): a
+/// `RegexMatchStatement$RegexString` at any nesting depth, or one of the
+/// `ClientSideAction$ExemptUriRegularExpressions` a managed rule group's
+/// configuration carries.
+///
+/// Every expression a save would store is judged by [`compile_regex`], whichever
+/// member carries it: a rule's own expression is as unusable as a pattern set's when
+/// it does not parse or its match can consume nothing.
+///
+/// The members are enumerated ONCE, by [`rule_regular_expressions`], so this judgement and
+/// the quota one cannot disagree about which members carry an expression.
+pub fn unparseable_rule_regex(rules: &[Rule]) -> Option<&str> {
+    rule_regular_expressions(rules)
+        .into_iter()
+        .find(|pattern| compile_regex(pattern).is_none())
 }
 
 /// [`invalid_parameter_exception`] for a regular expression WAF will not inspect

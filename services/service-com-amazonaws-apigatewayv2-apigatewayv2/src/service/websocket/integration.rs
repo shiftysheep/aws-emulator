@@ -121,10 +121,23 @@ pub fn deployed<'s>(
     Some((api, stage, &deployment.configuration))
 }
 
-/// The route of this deployment whose `RouteKey` is `route_key`, selected for performing, or
-/// `None` when the deployment holds none.
-pub fn select_route_key(deployed: &DeployedConfiguration, route_key: &str) -> Option<Selected> {
-    dispatch::deployed_route(deployed, route_key).map(|route| Selected::of(deployed, route))
+/// The route of this deployment that serves one step of the CONNECTION's own lifecycle — the
+/// opening handshake or the close — selected for performing, or `None` when nothing is
+/// performed for that step.
+///
+/// Nothing is performed for it when the deployment holds no such route AND when the route it
+/// holds DISPATCHES nothing ([`dispatch::dispatches_the_call`]): a lifecycle route carries no
+/// message of its own, so a route naming no target leaves the step with no integration to
+/// invoke rather than with one that cannot be served. That is what makes a `$connect` route
+/// carrying only an authorization serve a handshake — the route gates the client, and no
+/// integration runs behind it — and it is the same reading of the member the control plane's
+/// deployment precondition makes (`crate::state::route_target_required_to_deploy`).
+pub fn select_lifecycle_route(
+    deployed: &DeployedConfiguration,
+    route_key: &str,
+) -> Option<Selected> {
+    let route = dispatch::deployed_route(deployed, route_key)?;
+    dispatch::dispatches_the_call(route).then(|| Selected::of(deployed, route))
 }
 
 /// The route that serves the message `body`, selected for performing, or `None` when the api

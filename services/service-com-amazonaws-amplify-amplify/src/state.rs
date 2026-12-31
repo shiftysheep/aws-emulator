@@ -30,6 +30,9 @@ use crate::ops::types::{
 /// basic-authorization credential is kept and reported as, and how the hosting edge
 /// verifies the one a visitor presents.
 pub mod basic_auth;
+/// The BACKEND a branch is bound to: the Gen 2 CloudFormation stack its `backend` names,
+/// and the Gen 1 backend environment its `backendEnvironmentArn` refers to.
+pub mod branch_backend;
 /// The custom HTTP headers an app configures: the document a caller submits, the rules it
 /// declares, and the headers those rules add to a response the hosting edge serves.
 pub mod custom_headers;
@@ -58,6 +61,10 @@ pub mod web_acl;
 pub use basic_auth::{
     ingest_auto_branch_basic_auth, ingest_basic_auth, presented_credentials, BasicAuthCredentials,
 };
+pub use branch_backend::{
+    holds_backend_environment, is_backend_environment_arn, stack_names_another_branch,
+    BACKEND_ENVIRONMENT_ARN_INVALID_MESSAGE, STACK_ARN_BRANCH_MISMATCH_MESSAGE, STACK_ARN_PATTERN,
+};
 pub use custom_headers::{
     custom_header_rules, custom_header_rules_limit_message, custom_headers_document,
     ingest_custom_headers, matched_headers, CustomHeaderRule, IngestedCustomHeaders,
@@ -84,8 +91,8 @@ pub use job_steps::{
 
 pub use hosting_address::{
     addressed_hosted_site, announced_default_domain, default_domain_prefix, hosted_branch_host,
-    hosted_site_host, hosted_site_path, hosting_plane_prefix, HostedSiteAddress,
-    HOSTING_DOMAIN_LABEL, HOSTING_PLANE_LABEL,
+    hosted_site_host, hosted_site_path, hosting_plane_prefix, is_default_domain_prefix,
+    HostedSiteAddress, HOSTING_DOMAIN_LABEL, HOSTING_PLANE_LABEL,
 };
 
 pub use hosting_edge_address::{hosting_edge_addresses, HOSTING_EDGE_BLOCK_FIRST_OCTET};
@@ -1362,6 +1369,19 @@ pub fn branch_name_not_supported_message(branch_name: &str) -> String {
 /// branch name is drawn from, as AWS states it.
 const BRANCH_NAME_CHARACTERS_MESSAGE: &str =
     "The name can only contain letters, numbers, and the symbols /_.-";
+
+/// The sentence a `displayName` outside [`is_default_domain_prefix`] is refused with.
+///
+/// `DisplayName` is modelled `@length 0..255, pattern ^(?s)`
+/// (`smithy_query(query="operation",operation="CreateBranch")`), which admits any value at
+/// all, so the alphabet a display name is drawn from is a rule the service enforces and the
+/// model does not express — the same class of refusal, and the same construction, a branch
+/// name outside its own character set takes ([`branch_name_not_supported_message`]). The text
+/// is fixed apart from the display name the request sent, quoted verbatim so a client
+/// parsing the message can report which value was rejected.
+pub fn display_name_invalid_message(display_name: &str) -> String {
+    format!("Failed to create branch. The display name {display_name} is invalid.")
+}
 
 /// The fewest characters a backend environment name a create brings into being may
 /// carry. See [`is_backend_environment_name`].

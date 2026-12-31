@@ -47,6 +47,20 @@ pub const MAX_DESIGNATIONS_PER_DOMAIN: usize = 500;
 /// before its identifier ([`name_conflict_message`]).
 pub const API_TYPE_NAME_DESIGNATION: &str = "designation";
 
+/// The `ConflictException` message a `DeleteDesignation` is refused with while the designation
+/// it addresses still has deletion protection on.
+///
+/// `DeleteDesignation` "fails if the designation has `deletionProtection` enabled"
+/// (smithy_query query="doc" shape="DeleteDesignation"), and the member itself says the
+/// protection is cleared "via UpdateDesignation" (smithy_query query="doc"
+/// shape="CreateDesignationInput" member="deletionProtection"), which is the state the
+/// designation has to be put in before it can be deleted. Worded the way this service words
+/// the other delete a resource's own state blocks ([`super::GLOSSARY_HAS_TERMS_MESSAGE`]):
+/// FIXED text naming the kind and the state alone, so nothing the caller sent and nothing
+/// else from the store appears in it and two blocked deletes read identically.
+pub const DESIGNATION_DELETION_PROTECTED_MESSAGE: &str =
+    "Designation can't be deleted while deletion protection is enabled";
+
 /// One stored designation of one domain.
 #[derive(Debug, Clone)]
 pub struct Designation {

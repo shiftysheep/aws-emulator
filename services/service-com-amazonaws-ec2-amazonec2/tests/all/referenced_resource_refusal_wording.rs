@@ -56,8 +56,13 @@ const REGION: &str = "us-east-1";
 /// The HTTP status EC2 answers a refused request with.
 const REFUSED: u16 = 400;
 
-/// The account a grant below is made to: twelve digits, as an account id is.
-const GRANTEE: &str = "111122223333";
+/// The account a grant below is made to: the one this emulator serves, which is the account a
+/// network interface permission may be granted to at all — a grant to any other is refused for
+/// the GRANTEE rather than for the interface id these rows are about
+/// (`crate::network_interface_permission_grants` holds that rule).
+fn grantee() -> &'static str {
+    ::engine::emulator_account_id()
+}
 
 fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>) {
     super::ec2_query::emulator()
@@ -435,7 +440,7 @@ async fn a_grant_names_the_interface_the_same_way_in_both_refusals() {
             "CreateNetworkInterfacePermission",
             &[
                 param("NetworkInterfaceId", network_interface_id),
-                param("AwsAccountId", GRANTEE),
+                param("AwsAccountId", grantee()),
                 param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
             ],
         )
@@ -472,7 +477,7 @@ async fn a_grant_names_the_interface_the_same_way_in_both_refusals() {
         "CreateNetworkInterfacePermission",
         &[
             param("NetworkInterfaceId", &interface_id),
-            param("AwsAccountId", GRANTEE),
+            param("AwsAccountId", grantee()),
             param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
         ],
     )

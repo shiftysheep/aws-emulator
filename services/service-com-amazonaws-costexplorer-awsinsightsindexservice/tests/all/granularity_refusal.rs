@@ -27,12 +27,14 @@
 
 use serde_json::{json, Value};
 use service_common::validation_message::hashed_enum_order;
-use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::types::DIMENSION_VALUES;
+use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::types::{
+    DIMENSION_VALUES, MATCH_OPTION_VALUES,
+};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::service::dimension_keys;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::service::{
-    missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, GRANULARITY_REFUSAL,
-    GROUP_DEFINITION_TYPE_REFUSAL, MISSING_METRICS_REFUSAL, MISSING_TIME_PERIOD_REFUSAL,
-    TAG_CHARACTER_SET_REFUSAL,
+    missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, EMPTY_TAG_KEY_REFUSAL,
+    GRANULARITY_REFUSAL, GROUP_DEFINITION_TYPE_REFUSAL, MISSING_METRICS_REFUSAL,
+    MISSING_TIME_PERIOD_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
 };
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
     invalid_report_cursor_refusal, invalid_time_period_date, INVALID_NEXT_TOKEN_REFUSAL,
@@ -1285,12 +1287,16 @@ const ANALYSIS_ID_ELEMENT_SET: &str = "Member must have length less than or equa
 /// list, which is why the sets read alike.
 const RECOMMENDATION_ID_ELEMENT_SET: &str = ANALYSIS_ID_ELEMENT_SET;
 
-/// The constraint set the `ResourceTagKey` element shape declares (`smithy_query(
-/// query="shape", shape="ResourceTagKeyList")`: `@length(1, 128)` and the tagging
-/// `@pattern`) — a member the report did not cite, with bounds of its own.
+/// The constraint set the `ResourceTagKey` element shape declares that this service STATES
+/// (`smithy_query(query="shape", shape="ResourceTagKeyList")`: `@length(1, 128)` and the
+/// tagging `@pattern`) — a member the report did not cite, with bounds of its own.
+///
+/// The two length clauses alone: the tagging `@pattern` is the constraint this service answers
+/// with its own sentence ("Tags can only contain letters, numbers, …") rather than as a
+/// requirement, so it is no more a clause nested inside this member's set than it is a clause
+/// at a reported member.
 const RESOURCE_TAG_KEY_ELEMENT_SET: &str = "Member must have length less than or equal to 128, \
-     Member must have length greater than or equal to 1, Member must satisfy regular \
-     expression pattern: ^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$";
+     Member must have length greater than or equal to 1";
 
 /// An id of the modelled 36-character form, so a list may hold an element that satisfies
 /// every constraint beside one that does not.
@@ -2445,4 +2451,408 @@ async fn every_modelled_data_type_passes_the_boundary() {
          {status}: {answered}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A constraint broken by an element of a NESTED collection
+// ---------------------------------------------------------------------------
+
+/// The `MatchOption` value set as a clause LISTS it, read from the recorded refusal of an
+/// unmodelled match option: the order the front door walks its table of the admissible values,
+/// which is not the order `smithy_query(query="shape", shape="MatchOption")` declares them in.
+const MATCH_OPTION_LISTED: &[&str] = &[
+    "CASE_INSENSITIVE",
+    "CASE_SENSITIVE",
+    "ENDS_WITH",
+    "GREATER_THAN_OR_EQUAL",
+    "STARTS_WITH",
+    "ABSENT",
+    "CONTAINS",
+    "EQUALS",
+];
+
+/// The constraint set the `Value` element shape of every filter `Values` list declares, as a
+/// clause nests it (`smithy_query(query="shape", shape="Values")`: the member declares
+/// `@length(0, 1024)` and `@pattern ^[\S\s]*$`, published without the pair the model wraps it
+/// in).
+///
+/// EVERY constraint the element shape declares, in the order AWS's element clauses state them
+/// — the ceiling, the floor, then the expression — because a refusal carries only the
+/// constraints that failed while the clause states the whole set.
+const FILTER_VALUE_ELEMENT_SET: &str = "Member must have length less than or equal to 1024, \
+     Member must have length greater than or equal to 0, Member must satisfy regular \
+     expression pattern: [\\S\\s]*";
+
+/// An ARN of the right shape for a monitor reference. No monitor is created: every refusal
+/// below happens before any handler resolves one.
+const MONITOR_REFERENCE_ARN: &str =
+    "arn:aws:ce::000000000000:anomalymonitor/22222222-3333-4444-5555-666666666666";
+
+/// A `CreateAnomalySubscription` body whose `ThresholdExpression` is `expression`, every
+/// other member of the subscription valid: the four the shape requires.
+fn threshold_subscription(expression: Value) -> Value {
+    json!({"AnomalySubscription": {
+        "SubscriptionName": "element-clause-probe",
+        "MonitorArnList": [MONITOR_REFERENCE_ARN],
+        "Subscribers": [{"Address": "ops@example.com", "Type": "EMAIL"}],
+        "Frequency": "DAILY",
+        "ThresholdExpression": expression,
+    }})
+}
+
+/// A `CreateAnomalyMonitor` body for a customer managed monitor whose `MonitorSpecification`
+/// is `specification`, every other member valid: the two the shape requires.
+fn custom_monitor(specification: Value) -> Value {
+    json!({"AnomalyMonitor": {
+        "MonitorName": "element-clause-probe",
+        "MonitorType": "CUSTOM",
+        "MonitorSpecification": specification,
+    }})
+}
+
+/// RULE: a constraint broken by a scalar ELEMENT of a LIST member is stated ONCE at the LIST
+/// member — no element position and no `member` step — quoting the whole list the request
+/// carried and nesting EVERY constraint the element shape declares, at whatever DEPTH of the
+/// request that list sits.
+///
+/// The depth is the point: the clause a list nested inside a structure earns is the clause a
+/// top-level list earns, because the rule is about the member's TYPE and not about where the
+/// member sits. The table spans what the rule generalises over — the operation, the structure
+/// the list is declared by (each of the four filter selectors), the nesting the request reaches
+/// it through (a selector of its own, one under an `And`, one under a `Not`), the kind of
+/// constraint broken (an enumerated value set, a length ceiling) and the number and position of
+/// the offending elements.
+#[tokio::test]
+async fn an_element_constraint_of_a_nested_collection_is_stated_at_its_own_collection() {
+    /// One row: the request, the list member the clause is stated at, the elements that member
+    /// carried and the constraint set its element shape declares.
+    struct Case {
+        label: &'static str,
+        operation: &'static str,
+        body: Value,
+        member: &'static str,
+        elements: Vec<String>,
+        element_set: String,
+    }
+
+    let match_option_set = enum_requirement(MATCH_OPTION_LISTED);
+    let over_long_value = "v".repeat(1025);
+    let cases = [
+        Case {
+            label: "an unmodelled match option on a threshold's product attributes",
+            operation: "CreateAnomalySubscription",
+            body: threshold_subscription(json!({
+                "ProductAttributes": {"Key": "model", "MatchOptions": ["GREATER_THAN"]}
+            })),
+            member: "anomalySubscription.thresholdExpression.productAttributes.matchOptions",
+            elements: vec!["GREATER_THAN".to_string()],
+            element_set: match_option_set.clone(),
+        },
+        Case {
+            label: "an unmodelled match option on a threshold's dimensions",
+            operation: "CreateAnomalySubscription",
+            body: threshold_subscription(json!({
+                "Dimensions": {
+                    "Key": "ANOMALY_TOTAL_IMPACT_ABSOLUTE",
+                    "MatchOptions": ["GREATER_THAN_OR_EQUAL", "GREATER_THAN"],
+                    "Values": ["100"],
+                }
+            })),
+            member: "anomalySubscription.thresholdExpression.dimensions.matchOptions",
+            elements: vec![
+                "GREATER_THAN_OR_EQUAL".to_string(),
+                "GREATER_THAN".to_string(),
+            ],
+            element_set: match_option_set.clone(),
+        },
+        Case {
+            label: "an unmodelled match option on cost categories under an And",
+            operation: "CreateAnomalySubscription",
+            body: threshold_subscription(json!({
+                "And": [{"CostCategories": {"Key": "team", "MatchOptions": ["LIKE", "EQUALS"]}}]
+            })),
+            member: "anomalySubscription.thresholdExpression.and.1.member.costCategories.\
+                     matchOptions",
+            elements: vec!["LIKE".to_string(), "EQUALS".to_string()],
+            element_set: match_option_set.clone(),
+        },
+        Case {
+            label: "an unmodelled match option on tags under a Not",
+            operation: "CreateAnomalySubscription",
+            body: threshold_subscription(json!({
+                "Not": {"Tags": {"Key": "team", "MatchOptions": ["ABSENT", "ANYTHING"]}}
+            })),
+            member: "anomalySubscription.thresholdExpression.not.tags.matchOptions",
+            elements: vec!["ABSENT".to_string(), "ANYTHING".to_string()],
+            element_set: match_option_set.clone(),
+        },
+        Case {
+            label: "a tag value past the element ceiling in a monitor specification",
+            operation: "CreateAnomalyMonitor",
+            body: custom_monitor(json!({
+                "Tags": {"Key": "team", "Values": [over_long_value.clone()]}
+            })),
+            member: "anomalyMonitor.monitorSpecification.tags.values",
+            elements: vec![over_long_value.clone()],
+            element_set: FILTER_VALUE_ELEMENT_SET.to_string(),
+        },
+        Case {
+            label: "a well-formed value followed by one past the ceiling",
+            operation: "CreateAnomalyMonitor",
+            body: custom_monitor(json!({
+                "CostCategories": {
+                    "Key": "team",
+                    "Values": ["finance", over_long_value.clone()],
+                }
+            })),
+            member: "anomalyMonitor.monitorSpecification.costCategories.values",
+            elements: vec!["finance".to_string(), over_long_value.clone()],
+            element_set: FILTER_VALUE_ELEMENT_SET.to_string(),
+        },
+        Case {
+            label: "an unmodelled match option in a monitor specification",
+            operation: "CreateAnomalyMonitor",
+            body: custom_monitor(json!({
+                "Tags": {"Key": "team", "MatchOptions": ["MATCHES"]}
+            })),
+            member: "anomalyMonitor.monitorSpecification.tags.matchOptions",
+            elements: vec!["MATCHES".to_string()],
+            element_set: match_option_set.clone(),
+        },
+    ];
+
+    let emulator = Emulator::start();
+    for case in &cases {
+        let (status, answered) = emulator.call(case.operation, &case.body).await;
+        let message = error_message(&answered);
+        let label = case.label;
+        let operation = case.operation;
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (
+                400,
+                "ValidationException",
+                element_set_report(&case.elements, case.member, &case.element_set).as_str()
+            ),
+            "case {label:?} ({operation}): got {status}: {answered}"
+        );
+    }
+}
+
+/// RULE (the other direction): a list whose every element satisfies its element shape is NOT
+/// refused at that member, so the clauses above belong to the elements rather than to the
+/// member.
+#[tokio::test]
+async fn a_nested_collection_of_admissible_elements_is_not_refused() {
+    let emulator = Emulator::start();
+    for option in MATCH_OPTION_VALUES {
+        let body = custom_monitor(json!({
+            "Tags": {"Key": "team", "MatchOptions": [option], "Values": ["finance"]}
+        }));
+        let (status, answered) = emulator.call("CreateAnomalyMonitor", &body).await;
+        let message = error_message(&answered);
+        assert!(
+            !message.contains("matchOptions") && !message.contains("tags.values"),
+            "case {option:?}: a modelled match option must not be refused, got {status}: \
+             {answered}"
+        );
+    }
+
+    // The longest and the shortest value the element shape admits, and the whole value set at
+    // once: each is within the element bounds, so none of them is refused at the list.
+    let longest = "v".repeat(1024);
+    for (label, values) in [
+        ("the empty value", vec![String::new()]),
+        ("the longest value the element admits", vec![longest]),
+        (
+            "several admissible values",
+            vec!["finance".to_string(), "ops".to_string()],
+        ),
+    ] {
+        let body = custom_monitor(json!({"Tags": {"Key": "team", "Values": values}}));
+        let (status, answered) = emulator.call("CreateAnomalyMonitor", &body).await;
+        let message = error_message(&answered);
+        assert!(
+            !message.contains("tags.values"),
+            "case {label:?}: an admissible value list must not be refused, got {status}: \
+             {answered}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The modelled expression the boundary declares and cannot compile
+// ---------------------------------------------------------------------------
+
+/// The `@pattern` of `CostCategoryName` and `CostCategoryValue` (`smithy_query(query="shape",
+/// shape="CostCategoryName")`), as a clause quotes it.
+const COST_CATEGORY_LABEL_PATTERN: &str = r"^(?! )[\p{L}\p{N}\p{Z}-_]*(?<! )$";
+
+/// A `CreateCostCategoryDefinition` body named `label`, every other member valid: the two the
+/// input requires beside the name.
+fn definition_named(label: &str) -> Value {
+    json!({
+        "Name": label,
+        "RuleVersion": "CostCategoryExpression.v1",
+        "Rules": [{"Value": "finance", "Rule": {
+            "Dimensions": {"Key": "LINKED_ACCOUNT", "Values": ["000000000000"]}
+        }}],
+    })
+}
+
+/// A `CreateAnomalySubscription` body whose threshold selects on a cost category keyed `label`.
+fn threshold_on_a_cost_category(label: &str) -> Value {
+    threshold_subscription(json!({"CostCategories": {"Key": label}}))
+}
+
+/// The same, with that selector nested one `And` step down — an `Expression` nests, so the
+/// member is reached at any depth.
+fn threshold_on_a_nested_cost_category(label: &str) -> Value {
+    threshold_subscription(json!({"And": [{"CostCategories": {"Key": label}}]}))
+}
+
+/// RULE: a member whose modelled `@pattern` the boundary's engine cannot compile is still held
+/// to it — refused 400 `ValidationException` with the constraint report naming the member, the
+/// value and the expression — at whatever depth of the request the member sits, rather than
+/// being admitted into a handler and answered there.
+///
+/// The table spans the positions the rule generalises over (a member of an operation's own
+/// input, the same shape reached inside a filter expression's `CostCategories`, and one nested
+/// under an `And`) and the ways the expression is broken (a leading space, a trailing space,
+/// and a character the class does not admit).
+#[tokio::test]
+async fn a_label_is_held_to_the_expression_the_boundary_cannot_compile() {
+    /// One position a cost category label arrives at: the operation that carries it, the member
+    /// path a clause about it is stated at, and a request carrying `label` there.
+    struct Position {
+        label: &'static str,
+        operation: &'static str,
+        member: &'static str,
+        body: fn(&str) -> Value,
+    }
+
+    let positions = [
+        Position {
+            label: "the name a definition is created with",
+            operation: "CreateCostCategoryDefinition",
+            member: "name",
+            body: definition_named,
+        },
+        Position {
+            label: "a cost category key inside a filter expression",
+            operation: "CreateAnomalySubscription",
+            member: "anomalySubscription.thresholdExpression.costCategories.key",
+            body: threshold_on_a_cost_category,
+        },
+        Position {
+            label: "a cost category key nested under an And",
+            operation: "CreateAnomalySubscription",
+            member: "anomalySubscription.thresholdExpression.and.1.member.costCategories.key",
+            body: threshold_on_a_nested_cost_category,
+        },
+    ];
+    // Each way the expression is broken: the look-ahead, the look-behind, and the class.
+    let refused = [" finance", "finance ", "probe!key"];
+
+    let emulator = Emulator::start();
+    for position in &positions {
+        let Position {
+            label,
+            operation,
+            member,
+            body,
+        } = position;
+        for value in refused {
+            let (status, answered) = emulator.call(operation, &body(value)).await;
+            let message = error_message(&answered);
+            assert_eq!(
+                (status, error_code(&answered).as_str(), message.as_str()),
+                (
+                    400,
+                    "ValidationException",
+                    one_violation_report(
+                        value,
+                        member,
+                        &format!(
+                            "Member must satisfy regular expression pattern: \
+                             {COST_CATEGORY_LABEL_PATTERN}"
+                        )
+                    )
+                    .as_str()
+                ),
+                "case {label:?} with {value:?}: got {status}: {answered}"
+            );
+        }
+    }
+
+    // The other direction: a label the expression admits is not refused at that member, so the
+    // clauses above belong to the value rather than to the member. The characters are the ones
+    // the class the service APPLIES admits beside its letters, numbers and separators.
+    for (label, value) in [
+        ("a plain label", "finance"),
+        ("a label with the separators and the class range", "Team-1_x:9"),
+    ] {
+        let (status, answered) = emulator
+            .call("CreateCostCategoryDefinition", &definition_named(value))
+            .await;
+        let message = error_message(&answered);
+        assert!(
+            !message.contains("regular expression pattern"),
+            "case {label:?} ({value:?}): an admitted label must not be refused, got {status}: \
+             {answered}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The untagging surface's own sentence
+// ---------------------------------------------------------------------------
+
+/// RULE: a tag key the untagging surface is handed with no characters at all is refused in the
+/// service's OWN words, which name the member class and the value it rejects and quote no
+/// constraint — while a key that breaks a length BOUND keeps the generic constraint report
+/// stated at the key list.
+///
+/// The table spans the position of the empty key in the list and the number of keys beside it,
+/// and the other direction (a key at the floor itself, which is admitted).
+#[tokio::test]
+async fn an_empty_untag_key_is_refused_in_the_services_own_words() {
+    let cases = [
+        ("the only key", vec![""]),
+        ("the first of two keys", vec!["", "Team"]),
+        ("the last of two keys", vec!["Team", ""]),
+        ("two empty keys", vec!["", ""]),
+    ];
+
+    let emulator = Emulator::start();
+    for (label, keys) in cases {
+        let (status, answered) = emulator
+            .call(
+                "UntagResource",
+                &json!({"ResourceArn": TAGGING_ARN, "ResourceTagKeys": keys}),
+            )
+            .await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (400, "ValidationException", EMPTY_TAG_KEY_REFUSAL),
+            "case {label:?}: got {status}: {answered}"
+        );
+    }
+
+    // A key of exactly the floor is admitted, so the sentence above is about the empty value
+    // rather than about the member.
+    let (status, answered) = emulator
+        .call(
+            "UntagResource",
+            &json!({"ResourceArn": TAGGING_ARN, "ResourceTagKeys": ["T"]}),
+        )
+        .await;
+    let message = error_message(&answered);
+    assert!(
+        message != EMPTY_TAG_KEY_REFUSAL,
+        "case \"a key of exactly the floor\": a one-character key is not empty, got {status}: \
+         {answered}"
+    );
+}
+
 

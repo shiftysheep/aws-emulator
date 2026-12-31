@@ -113,7 +113,6 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::TokenCacheKey;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -207,17 +206,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) else {
             return Err(provider_not_found(&input.credential_provider_arn));
         };
-        // The cache key a consent flow's token is held under: this is the AUTHORIZATION_CODE
-        // grant, which is what consent grants ("the end user grants consent in a browser and
-        // the resulting authorization code is redeemed for a token"), scoped to what this
-        // request asks the authorization server for.
-        let cache_key = TokenCacheKey::new(
-            &input.credential_provider_arn,
-            CONSENT_GRANT,
-            &scopes,
-            &audiences,
-            &resources,
-        );
 
         let mut store = state.lock();
         // The one write owed to nobody's request: a session that waited past its own deadline
@@ -249,35 +237,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "When a valid token is already available, this returns it directly and no consent
-        // is needed" — so the held token is reported as a COMPLETED session, with neither a
-        // `sessionUri` nor an `authorizationUrl`, which the model documents as "present only
-        // when interactive consent is required". Whatever is held for the consent grant over
-        // these scopes is such a token, whichever end user's consent produced it: this call
-        // names no identity to ask for one.
-        if let Some(cached) = store.cached_token(&cache_key, now, None) {
-            let available = StartOAuthSessionOutput {
-                authorization_url: None,
-                session_uri: None,
-                session_status: Some(crate::state::SessionState::Completed.as_str().to_string()),
-                access_token: Some(cached.access_token.clone()),
-                expires_at: Some(::aws_smithy_types::DateTime::from(cached.expires_at)),
-            };
-            drop(store);
-            // The audit record of the outcome that hands a token back: who asked, for which
-            // provider, and that no consent was needed — never the token itself.
-            ::tracing::info!(
-                operation = Self::NAME,
-                akid = ?::engine::extract_akid(&ctx.parts().headers),
-                credential_provider_arn = ?input.credential_provider_arn,
-                outcome = "token_returned",
-                "returned a held token instead of starting a consent session"
-            );
-            return Ok(available);
-        }
+        // "When a valid token is already available, this returns it directly and no consent is
+        // needed" — available, that is, for the end user this consent is being started for. A
+        // token the broker holds for an end user is the one their own consent granted, held on
+        // the session that consent completed, and this request names no session and no end
+        // user: `StartOAuthSessionRequest` carries the provider, the binding URL and what to
+        // ask the authorization server for, and nothing that identifies whose tokens the
+        // broker may hand back. So no held token is available to it, and the consent prompt
+        // every end user owes is begun below. A token held for ANOTHER end user is not a token
+        // available here: the binding obtains a token "over a session carrying the same
+        // end-user identity that started the flow", so one consent's token answers only a
+        // request naming that consent's own session.
 
-        // Nothing is held, so consent is required: mint the session, store it, and report it
-        // from the record rather than from the local values.
+        // Consent is required: mint the session, store it, and report it from the record
+        // rather than from the local values.
         let sequence = store.next_sequence();
         let handle = crate::state::fresh_session_handle(sequence);
         let session_uri = crate::state::session_uri(&handle);

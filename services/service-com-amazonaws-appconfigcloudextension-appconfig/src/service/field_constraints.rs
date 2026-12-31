@@ -51,9 +51,9 @@ enum Declared {
         max: i64,
         pattern: Option<&'static str>,
     },
-    /// A map member whose keys and values are both bounded strings: how many entries it may
-    /// carry, and the length each key and each value is held to.
-    Entries { max: i64, max_entry: i64 },
+    /// A map member whose values are bounded strings: how many entries it may carry, and the
+    /// length each VALUE is held to. A key's own length is not enforced; see [`fields_of`].
+    Entries { max: i64, max_value: i64 },
 }
 
 /// ONE member of a request: the name it is addressed by, whether the model requires it, and
@@ -75,6 +75,10 @@ struct Field {
 /// `^[a-z][a-zA-Z\d_-]{0,63}$`), and `context` targets `RequestContext`, a map of at most 100
 /// entries whose `RequestContextKey` and `RequestContextValue` are each at most 1024
 /// characters. Every member but `context` is `@required`.
+///
+/// The one bound the service does NOT hold a request to is the context KEY's length: a context
+/// key past it is served and a variant rule written against such a key is evaluated, so that
+/// bound is declarative. The entry count and the context VALUE's length are enforced.
 fn fields_of(operation: &str) -> &'static [Field] {
     const APPLICATION: Field = Field {
         name: "application",
@@ -117,7 +121,7 @@ fn fields_of(operation: &str) -> &'static [Field] {
         required: false,
         declared: Declared::Entries {
             max: 100,
-            max_entry: 1024,
+            max_value: 1024,
         },
     };
     match operation {
@@ -241,7 +245,7 @@ fn broken(field: &Field, value: Option<&Value>) -> Vec<(String, FieldConstraint)
             }
             broken
         }
-        Declared::Entries { max, max_entry } => {
+        Declared::Entries { max, max_value } => {
             let Some(entries) = present.as_object() else {
                 return vec![mistyped(field.name, "map", present)];
             };
@@ -250,24 +254,20 @@ fn broken(field: &Field, value: Option<&Value>) -> Vec<(String, FieldConstraint)
                 return vec![outside_length(field.name, None, max, tested)];
             }
             // An entry is addressed by its key — "a[key] for a map value"
-            // (`FieldConstraint$field`) — so a key or a value outside the length its own target
-            // declares is reported at that position.
+            // (`FieldConstraint$field`) — so a VALUE outside the length its own target declares
+            // is reported at that position. The key's own length is left alone, however long it
+            // is: the service serves such an entry and evaluates rules against it ([`fields_of`]).
             entries
                 .iter()
                 .flat_map(|(key, value)| {
                     let at = format!("{}[{key}]", field.name);
                     let mut broken = Vec::new();
-                    let key_length = key.chars().count() as i64;
-                    if key_length > max_entry {
-                        broken.push(outside_length(&at, None, max_entry, key_length));
-                        return broken;
-                    }
                     match value.as_str() {
                         None => broken.push(mistyped(&at, "string", value)),
                         Some(text) => {
                             let length = text.chars().count() as i64;
-                            if length > max_entry {
-                                broken.push(outside_length(&at, None, max_entry, length));
+                            if length > max_value {
+                                broken.push(outside_length(&at, None, max_value, length));
                             }
                         }
                     }
@@ -486,8 +486,9 @@ mod tests {
         }
     }
 
-    /// RULE: `context` is held to the entry count and to the length of each key and value the
-    /// model declares, and an entry is addressed by its own key.
+    /// RULE: `context` is held to the entry count and to the length of each VALUE the model
+    /// declares, an entry is addressed by its own key, and a key's own length is not enforced
+    /// however far past the declared bound it reaches.
     #[test]
     fn the_request_context_is_held_to_the_count_and_the_lengths_it_declares() {
         // The published bounds: at most 100 entries, each key and value at most 1024 characters.
@@ -531,10 +532,29 @@ mod tests {
                 field: Some("context[tier]"),
             },
             Row {
-                case: "a key one character past the bound",
+                case: "a key one character past the bound the model declares",
                 body: {
                     let mut body = within_bounds();
                     body["context"] = ::serde_json::json!({ "k".repeat(1025): "v" });
+                    body
+                },
+                field: None,
+            },
+            Row {
+                case: "a key twice that bound",
+                body: {
+                    let mut body = within_bounds();
+                    body["context"] = ::serde_json::json!({ "k".repeat(2048): "v" });
+                    body
+                },
+                field: None,
+            },
+            Row {
+                case: "an over-long key carrying an over-long value",
+                body: {
+                    let mut body = within_bounds();
+                    body["context"] =
+                        ::serde_json::json!({ "k".repeat(2048): "v".repeat(1025) });
                     body
                 },
                 field: Some("context"),
@@ -587,8 +607,8 @@ mod tests {
                     ValidationError::semanticError(_) => "<semantic>",
                 })
                 .collect();
-            // A key past its own bound is reported at the position its key names, which is the
-            // key itself; every other row names the member.
+            // A value past its own bound is reported at the position its key names; every other
+            // row names the member.
             assert!(
                 named
                     .iter()

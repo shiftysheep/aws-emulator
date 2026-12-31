@@ -45,12 +45,10 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
 /// The `ConflictException` message a create or an update answers when the name it asks for
 /// is one this account's knowledge bases already hold.
 ///
-/// The sentence is this service's — the one its other conflicts are worded in
-/// ([`resource_status_conflict_message`]) — with two variable parts: the operation the
-/// caller invoked and the name it asked for.
-pub fn knowledge_base_name_conflict_message(operation: &str, name: &str) -> String {
-    format!(
-        "Couldn't perform {operation} operation. A knowledge base with the name {name} \
-         already exists. Specify a different name and retry your request."
-    )
+/// Amazon Bedrock states this refusal as the resource type, the name the request asked for
+/// and the fact that it is taken — fixed text around the one variable part, which is the
+/// requested name. A client that matches on the conflict text (the AWS CLI and the SDK retry
+/// wrappers echo it) reads exactly that sentence.
+pub fn knowledge_base_name_conflict_message(name: &str) -> String {
+    format!("KnowledgeBase with name {name} already exists.")
 }

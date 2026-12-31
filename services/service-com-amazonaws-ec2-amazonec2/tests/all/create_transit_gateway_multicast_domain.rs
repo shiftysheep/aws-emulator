@@ -58,7 +58,7 @@ const REFUSAL_STATUS: u16 = 400;
 /// handler of this service runs: the three `Options` members each target an enum, so a
 /// spelling outside it never reaches the handler's own reader of the value, which stands as
 /// the backstop behind this.
-const BOUNDARY_ENUM_VIOLATION: &str = "ValidationError";
+const BOUNDARY_ENUM_VIOLATION: &str = "InvalidParameterValue";
 
 /// A well-formed transit gateway id this account holds no gateway for: the mint counts from
 /// one, so the all-zero id is never issued.

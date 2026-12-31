@@ -29,8 +29,15 @@
 //! WEBHOOK EventSource's configuration is held to, and [`webhook_secret`] the
 //! AWS Secrets Manager secret such a source's credential lives in — the one
 //! resource of this service's own that belongs to another service's store.
+//! [`authorization`] is whether IAM lets the CALLER of a request perform the
+//! action it asks for on the resource that request acts on, which is asked before
+//! a call writes anything, and [`event_bus_key_access`] the same question about
+//! the CUSTOMER MANAGED KEY a bus is encrypted under — whose authorities are KMS's
+//! — beside the data key this service holds sealed under it.
 
+pub mod authorization;
 mod bus_states;
+pub mod event_bus_key_access;
 mod event_expressions;
 mod event_sources;
 mod forwarding;
@@ -48,6 +55,7 @@ pub mod webhook_event_sources;
 pub mod webhook_secret;
 
 pub use bus_states::*;
+pub use event_bus_key_access::*;
 pub use event_expressions::*;
 pub use event_sources::*;
 pub use forwarding::*;
@@ -229,6 +237,41 @@ pub fn event_source_kms_key_not_found() -> AccessDeniedException {
     AccessDeniedException {
         message: Some(KMS_KEY_NOT_FOUND_EVENT_SOURCE_MESSAGE.to_string()),
     }
+}
+
+/// The encryption configuration a bus STORES for what a request carried.
+///
+/// "If you do not specify a customer managed key identifier, EventBridge uses an
+/// Amazon Web Services owned key to encrypt events on the event bus"
+/// (`EncryptionConfiguration$KmsKeyIdentifier`), so a configuration naming no key
+/// — an omitted member, an empty structure, an empty identifier — asks for the
+/// Amazon Web Services owned key, which is a bus with NO customer managed key
+/// rather than a bus holding an empty configuration. Reads of such a bus carry no
+/// `EncryptionConfiguration` at all, which is what lets a client tell the owned key
+/// from a customer key it was not shown, and what makes a described configuration
+/// safe to send back on an update.
+///
+/// The one reading of the member for this service, so the create and the update
+/// store one thing for one request.
+#[must_use]
+pub fn stored_encryption_configuration(
+    requested: Option<&EncryptionConfiguration>,
+) -> Option<EncryptionConfiguration> {
+    let identifier = requested?
+        .kms_key_identifier
+        .as_deref()
+        .filter(|identifier| !identifier.is_empty())?;
+    Some(EncryptionConfiguration {
+        kms_key_identifier: Some(identifier.to_string()),
+    })
+}
+
+/// The key identifier an encryption configuration names, or `None` for one that
+/// names none ([`stored_encryption_configuration`]).
+#[must_use]
+pub fn requested_key_identifier(requested: Option<&EncryptionConfiguration>) -> Option<String> {
+    stored_encryption_configuration(requested)
+        .and_then(|configuration| configuration.kms_key_identifier)
 }
 
 /// Whether `identifier` names a KMS key this account and Region do not hold.
@@ -476,6 +519,15 @@ pub struct EventBus {
     /// so a policy-addressed read is a lookup and an enumeration is in a stable
     /// order. Bounded by the two names the service admits ([`POLICY_NAMES`]).
     pub resource_policies: BTreeMap<String, ResourcePolicy>,
+    /// The data key this bus's events are sealed with, held sealed under the
+    /// bus's own customer managed key ([`event_bus_key_access::BusDataKey`]).
+    ///
+    /// `None` for a bus on the Amazon Web Services owned key, which holds no key
+    /// of the account's own. Minted when a bus is configured onto a customer
+    /// managed key and rewrapped when it moves to another, so the key in force is
+    /// always the only one that opens it
+    /// ([`event_bus_key_access::put_key_in_force`]).
+    pub data_key: Option<BusDataKey>,
     /// When the clock owes this bus its next lifecycle transition: `CREATING` ->
     /// `ACTIVE`, or `DELETING` -> gone. `None` once the bus has settled.
     pub transition_due_at: Option<SystemTime>,
@@ -628,6 +680,24 @@ impl EventBus {
         }
     }
 
+    /// The identifier of the customer managed key this bus is encrypted under, or
+    /// `None` for a bus on the Amazon Web Services owned key.
+    ///
+    /// The one reading of the stored configuration, so every operation that puts
+    /// the key to use asks the same question of the same field.
+    #[must_use]
+    pub fn encryption_key_identifier(&self) -> Option<String> {
+        requested_key_identifier(self.encryption_configuration.as_ref())
+    }
+
+    /// The encryption configuration a READ of this bus reports: the customer
+    /// managed key it is encrypted under, and NOTHING at all for a bus on the
+    /// Amazon Web Services owned key (see [`stored_encryption_configuration`]).
+    #[must_use]
+    pub fn reported_encryption_configuration(&self) -> Option<EncryptionConfiguration> {
+        stored_encryption_configuration(self.encryption_configuration.as_ref())
+    }
+
     /// Whether this bus can accept events right now: whether the state it is in
     /// is one of the states a publish is served in
     /// ([`PUBLISHABLE_BUS_STATES`]), which is the same set the refusal of a
@@ -722,6 +792,19 @@ impl ComAmazonawsEventbridgev2Awseventsv2State {
     /// The bus with this ARN, or `None` when no such bus exists.
     pub fn bus(&self, arn: &str) -> Option<&EventBus> {
         self.event_buses.get(arn)
+    }
+
+    /// Hold `data_key` as the data key the bus `arn` names seals its events with,
+    /// and answer whether it was held.
+    ///
+    /// Holds nothing for a bus this store no longer holds: the data key belongs to
+    /// a STORED bus, so there is nothing to hold it on otherwise.
+    pub fn hold_bus_data_key(&mut self, arn: &str, data_key: Option<BusDataKey>) -> bool {
+        let Some(bus) = self.event_buses.get_mut(arn) else {
+            return false;
+        };
+        bus.data_key = data_key;
+        true
     }
 
     /// Remember `arn` as a bus this store minted and has retired, forgetting the

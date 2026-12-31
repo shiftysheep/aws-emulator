@@ -202,3 +202,44 @@ pub const CREATE_NEGATIVE_QUANTITY_MEMBER: &str = "totalQuantity";
 /// not its model spelling — the reason the token is per operation rather than derived from
 /// the member name.
 pub const UPDATE_NEGATIVE_QUANTITY_MEMBER: &str = "Quantity";
+
+/// How AWS Batch words the refusal of a value longer than the service holds that member to:
+/// the member as AWS's own validator names it, then the ceiling it may not pass.
+///
+/// The sentence carries the member and the bound and NOTHING of the request — not the value
+/// it refused and not its length — so two callers past the same ceiling read one sentence. The
+/// member is spelled as that validator spells it, which is the API's shape and member names in
+/// upper camel case with `[]` for the list a member sits in
+/// ([`EC2_CONFIGURATION_IMAGE_ID_OVERRIDE_MEMBER`]), and the maximum is interpolated from the
+/// constant the check itself reads, so the sentence and the bound cannot drift apart.
+pub fn member_length_bound_message(member: &str, maximum: usize) -> String {
+    format!("{member} length must not be greater than {maximum}")
+}
+
+/// How that sentence names `Ec2Configuration$imageIdOverride`, the member of each entry of a
+/// compute environment's AMI selection: the shape, the list it is an entry of, and the member.
+pub const EC2_CONFIGURATION_IMAGE_ID_OVERRIDE_MEMBER: &str = "Ec2Configuration[].ImageIdOverride";
+
+/// The longest `Ec2Configuration$imageIdOverride` AWS Batch accepts.
+///
+/// The MODEL's own bound: `ImageIdOverride` is `@length(min: 1, max: 256)`
+/// (`smithy_query(query="shape", shape="Ec2Configuration")`), so the validating walk in front
+/// of every handler is what enforces it and this service only WORDS the refusal
+/// ([`length_bound_message`], which states the maximum that walk reported). Named here so a
+/// caller — and a suite — can state the published bound without re-deriving it.
+pub const MAX_IMAGE_ID_OVERRIDE_LEN: usize = 256;
+
+/// How AWS Batch states the range a retry strategy's `attempts` must be inside.
+///
+/// `RetryStrategy$attempts` is "the number of times to move a job to the RUNNABLE status. You
+/// can specify between 1 and 10 attempts" — the same range `ServiceJobRetryStrategy$attempts`
+/// documents — and the member targets a plain `Integer`, so the bound is applied in the
+/// handler. The sentence states the range and nothing of the request, with the bounds
+/// interpolated from the constants the checks read ([`super::MIN_RETRY_ATTEMPTS`],
+/// [`super::MAX_RETRY_ATTEMPTS`]), so one caller below the minimum and another above the
+/// maximum read the same sentence. Recorded for `SubmitJob` on each side of the range, where
+/// the registration's own validator states this sentence TERMINATED
+/// (`RegisterJobDefinition`), which is the one difference between the two.
+pub fn retry_attempts_range_message() -> String {
+    format!("RetryAttempts must be between {MIN_RETRY_ATTEMPTS} and {MAX_RETRY_ATTEMPTS}")
+}

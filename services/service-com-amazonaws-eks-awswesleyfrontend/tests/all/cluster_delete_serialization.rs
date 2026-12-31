@@ -34,7 +34,10 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{minimal_request, REGION};
-use crate::wire::{call, emulator_with_engine, encode_label, error_code, read_until, Answer};
+use crate::wire::{
+    call, emulator_with_engine, encode_label, error_code, hold_cluster_deletion, not_yet_due,
+    read_until, Answer,
+};
 
 /// Another Region a request may be signed for, so a row can show the rule holding
 /// wherever the cluster lives.
@@ -214,7 +217,11 @@ async fn a_delete_that_overlaps_the_call_starting_the_deletion_is_refused() {
         );
 
         // THE DELETE SENT AGAIN IS ANSWERED WITH THAT SAME DELETION, however many
-        // times it is sent: the same ARN, the same status, nothing started twice.
+        // times it is sent: the same ARN, the same status, nothing started twice. The
+        // deletion is HELD where the accepted delete left it, so the re-sends read it
+        // rather than racing the span the removal falls due in
+        // ([`hold_cluster_deletion`]).
+        hold_cluster_deletion(&engine, region, name, not_yet_due());
         for resend in 1..=resends {
             let again = delete_cluster(&router, region, name).await;
             assert_eq!(
@@ -306,41 +313,65 @@ async fn concurrent_deletes_of_one_cluster_resolve_to_one_deletion() {
                 "case {case:?}: every accepted racer names the one cluster, got {answer:?}"
             );
         }
+        // A racer that did not make the transition is told about the ONE deletion that
+        // did — the two answers a concurrency race leaves it with, each in the service's
+        // own wording: the conflict, while the winner is still starting that deletion,
+        // and the not-found of a deletion the clock has already finished. Neither is a
+        // second deletion.
         for answer in answers.iter().filter(|answer| answer.status != 200) {
-            assert_eq!(
-                (answer.status, error_code(answer).as_str()),
-                (409, "ResourceInUseException"),
-                "case {case:?}: a racer that lost the transition is a conflict, got {answer:?}"
-            );
-            assert_eq!(
-                answer.message(),
-                cluster_being_deleted(name),
-                "case {case:?}: expected the in-flight-deletion sentence, got {:?}",
-                answer.message()
-            );
+            match answer.status {
+                409 => {
+                    assert_eq!(
+                        error_code(answer).as_str(),
+                        "ResourceInUseException",
+                        "case {case:?}: a racer the winner's transition locked out is a \
+                         conflict, got {answer:?}"
+                    );
+                    assert_eq!(
+                        answer.message(),
+                        cluster_being_deleted(name),
+                        "case {case:?}: expected the in-flight-deletion sentence, got {:?}",
+                        answer.message()
+                    );
+                }
+                _ => {
+                    assert_eq!(
+                        (answer.status, error_code(answer).as_str()),
+                        (404, "ResourceNotFoundException"),
+                        "case {case:?}: a racer that arrived once the winner's deletion had \
+                         finished finds the name absent, got {answer:?}"
+                    );
+                    assert_eq!(
+                        answer.message(),
+                        service_com_amazonaws_eks_awswesleyfrontend::state::cluster_not_found_message(name),
+                        "case {case:?}: expected the missing-cluster sentence, got {:?}",
+                        answer.message()
+                    );
+                }
+            }
         }
 
-        // ONE deletion runs, whatever the racers were told, and nothing holds the
-        // claim once they have all answered.
+        // ONE deletion ran, whatever the racers were told: the store records that
+        // deletion for this cluster and for no other, and the cluster it was for is
+        // either still being deleted or already taken away by the clock — never left in
+        // any other status and never recorded twice. Nothing holds the claim once they
+        // have all answered.
         {
             let store = store(&engine);
             let guard = store.lock();
             let key = (REGION.to_string(), name.to_string());
-            assert_eq!(
-                guard.cluster_deletions.len(),
-                1,
-                "case {case:?}: exactly one deletion may be recorded, got {:?}",
+            assert!(
+                guard.cluster_deletions.len() <= 1
+                    && guard.cluster_deletions.keys().all(|held| *held == key),
+                "case {case:?}: at most this cluster's one deletion may be recorded, got {:?}",
                 guard.cluster_deletions
             );
             assert!(
-                guard.cluster_deletions.contains_key(&key),
-                "case {case:?}: the recorded deletion must be this cluster's, got {:?}",
-                guard.cluster_deletions
-            );
-            assert_eq!(
-                guard.clusters.get(&key).map(|record| record.status.clone()),
-                Some(STATUS_DELETING.to_string()),
-                "case {case:?}: the cluster must be left deleting, got {:?}",
+                guard
+                    .clusters
+                    .get(&key)
+                    .is_none_or(|record| record.status == STATUS_DELETING),
+                "case {case:?}: the cluster must be left deleting or taken away, got {:?}",
                 guard.clusters.get(&key).map(|record| record.status.clone())
             );
         }

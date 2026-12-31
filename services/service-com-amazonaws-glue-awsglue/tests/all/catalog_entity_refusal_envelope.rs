@@ -15,18 +15,15 @@
 //! `AlreadyExistsException` (`smithy_query(query="operation", operation="GetAsset,
 //! PutAttachment,DeleteAttachment,GetGlossary,GetGlossaryTerm,CreateGlossary,
 //! CreateGlossaryTerm,GetAssetType,GetFormType")`: every one of those errors is client-kind at
-//! httpError 400) whose modelled `Message` is the BODY that catalog wrote. For the operations
-//! whose recordings show that body it is the catalog's own error DOCUMENT,
-//! `{"Message":"<sentence>"}`, so a client decoding the member reads the sentence back out of
-//! it; for the ones whose recordings show the text, the member is the sentence alone
-//! ([`crate::wire::catalog_refusal_message`] holds that per-operation reading). The SENTENCE
-//! that catalog stated is always carried out beside it, under the lowercase
+//! httpError 400) whose modelled `Message` is the SENTENCE that catalog stated — the text
+//! itself, with nothing wrapping it, for every operation of the surface. That same sentence is
+//! carried out beside it, under the lowercase
 //! `message` an SDK reads a JSON error's text from.
 //!
 //! Each sentence is fixed text over the one identifier or name the REQUEST carried, so the
 //! rows below differ along what the rule generalises over: the operation stating the refusal
-//! (five reads, two creates, a write and a delete, plus the three that state the sentence
-//! alone), the kind of entity it is about (an asset, an attachment's target asset, an asset
+//! (five reads, two creates, a write, a delete and the three updates), the kind of entity it is
+//! about (an asset, an attachment's target asset, an asset
 //! type, a metadata form type, a glossary, a glossary term), the class of refusal (an entity
 //! that does not exist, a name already taken) and the FORM of the identifier the request
 //! carried (a plain name, one punctuated the way an asset identifier may be, one at the
@@ -42,12 +39,11 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, carried_catalog_answer, catalog_refusal_message, constraint_message, emulator,
-    error_code, error_message, ok, CATALOG_SENTENCE_OPERATIONS,
+    call, carried_catalog_answer, constraint_message, emulator,
+    error_code, error_message, ok,
 };
 
-/// The member the catalog's own refusal document states its sentence in, which is also the
-/// modelled member that document is carried out to a client in.
+/// The modelled member a refusal of this catalog states its sentence in.
 const DETAIL_MEMBER: &str = "Message";
 
 /// The asset type the asset below is stored under: a definition of the catalog's own, which
@@ -79,9 +75,8 @@ async fn glossary(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// RULE: every refusal of the business-metadata catalog about an entity carries that catalog's
-/// own answer as the modelled `Message` — the document `{"Message":"<sentence>"}` on the
-/// operations whose recordings show it, the sentence alone on the rest — with the sentence
-/// itself reported beside it.
+/// own answer as the modelled `Message` — the SENTENCE itself, for every operation of the
+/// surface — with that same sentence reported beside it.
 #[tokio::test]
 async fn a_catalog_entity_refusal_carries_the_catalogs_own_answer() {
     let router = emulator();
@@ -246,39 +241,26 @@ async fn a_catalog_entity_refusal_carries_the_catalogs_own_answer() {
             error_code(&body)
         );
 
-        // The modelled member carries the catalog's own answer: its error document for every
-        // operation whose recordings show that document, the sentence alone for the rest.
-        let expected = catalog_refusal_message(operation, sentence);
+        // The modelled member carries the catalog's own answer: the sentence that refusal
+        // states, for every operation of this surface.
         assert_eq!(
             error_message(&body),
-            expected,
-            "case {case:?}: expected the modelled {DETAIL_MEMBER} to carry {expected:?}, \
+            *sentence,
+            "case {case:?}: expected the modelled {DETAIL_MEMBER} to carry {sentence:?}, \
              got {body}"
         );
 
-        // Where the answer is the DOCUMENT, a client decoding that member reads the sentence
-        // back out of it — which is the whole of what the envelope is for.
-        if CATALOG_SENTENCE_OPERATIONS.contains(operation) {
-            assert!(
-                serde_json::from_str::<Value>(&error_message(&body))
-                    .ok()
-                    .is_none_or(|decoded| decoded.get(DETAIL_MEMBER).is_none()),
-                "case {case:?}: this operation states the sentence itself, not a document \
-                 carrying it, got {body}"
-            );
-        } else {
-            let decoded: Value = serde_json::from_str(&error_message(&body)).unwrap_or_else(|_| {
-                panic!("case {case:?}: the member must decode as the catalog's document, got {body}")
-            });
-            assert_eq!(
-                decoded.get(DETAIL_MEMBER).and_then(Value::as_str),
-                Some(sentence.as_str()),
-                "case {case:?}: expected the document to state {sentence:?}, got {decoded}"
-            );
-        }
+        // It is prose and not a document carrying the sentence, so a client that matches, logs
+        // or renders the member reads the sentence.
+        assert!(
+            serde_json::from_str::<Value>(&error_message(&body))
+                .ok()
+                .is_none_or(|decoded| decoded.get(DETAIL_MEMBER).is_none()),
+            "case {case:?}: this refusal states the sentence itself, not a document \
+             carrying it, got {body}"
+        );
 
-        // Whichever form the modelled member takes, what every client is told is the SENTENCE
-        // that catalog stated.
+        // What every client is told is that same SENTENCE.
         let carried = carried_catalog_answer(Some(sentence));
         assert_eq!(
             constraint_message(&body),

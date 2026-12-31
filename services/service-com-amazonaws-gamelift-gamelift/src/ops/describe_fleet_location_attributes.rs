@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // fleet is looked up, so the refusal is about the request rather than the resource.
         if input.next_token.is_some() {
             return Err(invalid(
-                "NextToken is not a pagination token this service issued.".to_string(),
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
             ));
         }
 

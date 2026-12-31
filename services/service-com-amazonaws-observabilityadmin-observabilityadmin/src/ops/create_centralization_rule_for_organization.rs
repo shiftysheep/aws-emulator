@@ -173,6 +173,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
 
+        // A key in the namespace AWS keeps for the tags it sets itself is not a caller's
+        // to write, whichever member carries it, so a create submitting one stores
+        // NOTHING (`crate::state::reserved_tag_map_rejection`).
+        if let Some(refusal) = input
+            .tags
+            .as_ref()
+            .and_then(crate::state::reserved_tag_map_rejection)
+        {
+            return Err(
+                CreateCentralizationRuleForOrganizationErrorModeled::ValidationException(refusal)
+                    .into(),
+            );
+        }
+
         if let Some(why) = crate::state::centralization_rule_rejection(&input.rule, &region) {
             return Err(
                 CreateCentralizationRuleForOrganizationErrorModeled::ValidationException(

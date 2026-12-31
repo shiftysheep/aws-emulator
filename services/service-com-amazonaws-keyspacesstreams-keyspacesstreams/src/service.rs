@@ -54,10 +54,54 @@
 //!   bound is stated the way AWS's own boundary validator states it, through
 //!   `service_common::validation_message`.
 //! * [`wire_status`] — the HTTP status this service puts a modelled error on the wire at.
+//!
+//! ## Naming the request a response answers
+//!
+//! Every response this service sends names the request it answered, in the response header
+//! this protocol reports that id in (`x-amzn-RequestId`) — a success and a refusal alike. It
+//! is a property of the RESPONSE, not of any modelled shape: no output or error shape of this
+//! model declares it, so no handler can set it, and the framework's awsJson renderers do not
+//! write it. A client reads it as the call's request id, which is the value an SDK surfaces
+//! as `ResponseMetadata.RequestId` and the key a caller correlates a call with its audit
+//! record by.
+//!
+//! That rule is not stated here: `service_common::query_error_envelope` owns it for every
+//! emulated service, and this file only chooses the report this protocol takes (the header
+//! alone — awsJson1_0 has no envelope element for the id) and wires it at the two layers
+//! every response of this service passes through:
+//!
+//! * [`RequestIdHeaderOperation`], which `override_operation` hands the router in place of
+//!   each modelled operation, so the report covers everything an operation answers — a
+//!   success, a modelled error, and a constraint refusal raised while that operation was
+//!   being served — and [`RequestIdReportingOperation::header`] around the one refusal this
+//!   service answers ahead of dispatch ([`unreadable_values`]);
+//! * [`RequestIdEnvelopeDefinition::header_only`], the definition wrapper
+//!   [`Service::definition`] hands back, covers a response NO operation produced: a routing
+//!   failure, a transport failure detected up front, and a pre-dispatch authentication
+//!   refusal.
+//!
+//! Nothing else about a response changes: the status, the other headers and every byte of the
+//! body stay as the renderer wrote them.
+//!
+//! ## The audit record of the same call
+//!
+//! That id is also how a caller joins its call to the account's audit trail, so the two are
+//! one wiring: every request is served through this service's AUDITED routing table
+//! ([`management_events::audited_table`]), which records the call under the very id the
+//! caller was answered with — a management event in event history for the calls that discover
+//! and describe a table's streams, and a data event delivered to the account's trails for the
+//! calls that read a stream's contents ([`data_events`]).
 
 /// The per-request IAM decision every operation of this service takes before it reads the
 /// stream store.
 pub mod authorization;
+/// This front door's DATA leg: the calls that read a stream's contents, which CloudTrail
+/// records as data events of the table that stream follows. See the module docs of that file.
+pub mod data_events;
+/// This front door's AUDIT leg: every call it serves recorded as a CloudTrail event of
+/// `cassandra.amazonaws.com`. See the module docs of that file; it is wired in where the entry
+/// is built below, so the table every request is routed from is the audited one.
+pub mod management_events;
 /// The fixed text this service words each class of refusal with.
 pub mod refusals;
 /// The refusal of a value no modelled member can be read from.
@@ -65,8 +109,11 @@ mod unreadable_values;
 /// The status a modelled error of this service is served at.
 pub mod wire_status;
 
+use service_common::query_error_envelope::{
+    RequestIdEnvelopeDefinition, RequestIdHeaderOperation, RequestIdReportingOperation,
+};
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -76,7 +123,21 @@ use std::sync::Arc;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, serving every request through this service's AUDITED routing
+    /// table ([`management_events`]), with its framework-level error renderers wrapped so a
+    /// response no operation produced still names the request it answers (see the module
+    /// docs).
+    entry: RequestIdEnvelopeDefinition<
+        management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+    >,
+    /// Serves every modelled operation — the very one the generated routing table names for
+    /// the request — and names the request on whatever it answered. Held, not built per
+    /// request: `override_operation` hands back a reference to it.
+    served: RequestIdHeaderOperation,
+    /// Answers a request whose body carries a value no modelled member it is bound to can be
+    /// read from ([`unreadable_values`]), inside the same report every other answer of this
+    /// service passes through.
+    unreadable_values: RequestIdReportingOperation<unreadable_values::UnreadableValues>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -85,7 +146,17 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            // The AUDIT leg sits INNERMOST, so the routing table every layer above resolves
+            // an operation from — the request-id report, and this service's own dispatch —
+            // is the audited one ([`management_events`]).
+            entry: RequestIdEnvelopeDefinition::header_only(management_events::AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table(&engine),
+            )),
+            served: RequestIdHeaderOperation,
+            unreadable_values: RequestIdReportingOperation::header(
+                unreadable_values::UnreadableValues,
+            ),
         }
     }
 }
@@ -137,7 +208,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // seam is the one place a service has before dispatch, so the decision is taken
         // here; every other request resolves through the generated routing table.
         if unreadable_values::refuses(self.definition(), req) {
-            return Some(&unreadable_values::UNREADABLE_VALUES);
+            return Some(&self.unreadable_values);
+        }
+        // Every other request the generated routing table can serve is claimed for the shared
+        // request-id report, which serves the very operation that table names — so the
+        // framework keeps the whole deserialize -> validate -> handle -> serialize walk and
+        // every status, code and message it answers with, and only the header naming the
+        // request is added afterwards (see the module docs). A request the table cannot serve
+        // is declined here, so the router answers it as the unroutable request it is, through
+        // the definition wrapper that names the request on that answer too.
+        if self.entry.routes(req) {
+            return Some(&self.served);
         }
         None
     }

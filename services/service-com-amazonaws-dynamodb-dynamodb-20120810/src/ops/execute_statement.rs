@@ -35,7 +35,11 @@
 //!   source with `table.index`, holds every candidate to the whole `WHERE` clause,
 //!   orders by a key attribute when `ORDER BY` names one, and pages at `Limit` and at
 //!   the documented 1 MB — reporting `NextToken` and `LastEvaluatedKey` when it
-//!   stopped early. Which low-level PLAN serves it follows what its `WHERE` clause
+//!   stopped early. What ORDER it reports in is the layout of the key space it read, the
+//!   same walk the `Scan` of that source reads: each partition where the hash of its
+//!   partition key puts it ([`crate::state::partition_hash`]), the rows of one partition
+//!   in the order that source holds them. Which low-level PLAN serves it follows what its
+//!   `WHERE` clause
 //!   pins: an equality on the partition key of the SOURCE it reads — the index's own
 //!   where its `FROM` target names an index — is a query of that one partition (narrowed
 //!   to the single entry when the range key is pinned too) and a clause that pins no
@@ -679,36 +683,52 @@ fn select_items(
             }
         }
     }
-    // WHAT ORDER the rows are read in is the order the SOURCE holds them in, and an index
-    // holds its entries in ITS OWN key order — each index partition contiguous, the entries
-    // of one in index sort-key order with the table's primary key breaking the tie
-    // ([`crate::state::IndexItemKey`]) — which is the order the `Scan` and the `Query` of
-    // that same index report their rows in. The table's own key order is NOT that order: an
-    // index's sort key is its own attribute, so reading the store's order would report the
-    // entries of one index partition sorted by the table's range key instead of by the
-    // index's. The rows are placed in the index's order HERE, before the page is cut, so
-    // what a `Limit` keeps and what the page resumes after are the index's own prefix.
-    if let Some(index) = select
+    // The SOURCE this plan walks, where it is an index: what addresses one row in it, and
+    // so which partition of it a row belongs to, is that index's own key
+    // ([`crate::state::ReadPosition`]).
+    let source_index = select
         .index
         .as_deref()
-        .and_then(|index| table.secondary_index(index))
+        .and_then(|index| table.secondary_index(index));
+    // WHAT ORDER the rows are read in is the layout of the KEY SPACE the plan walks, which
+    // is the order the `Scan` of that same source reads it in: each partition sits where the
+    // hash of its partition key puts it ([`crate::state::partition_hash`]) and the rows of
+    // one partition follow in the order the source holds them — the table's sort-key order,
+    // or an index's own key order with the table's primary key breaking the tie
+    // ([`crate::state::IndexItemKey`]). A statement that pins no partition key reads the
+    // whole source, so what it answers is that walk: the store's own ascending key order is
+    // NOT it, since where a partition sits is a placement of its key value and not that
+    // value's order. Pinning a partition key leaves this order untouched inside the one
+    // partition it reads, which that partition's own rows already sit in. The rows are
+    // placed HERE, before the page is cut, so what a `Limit` keeps and what the page resumes
+    // after are the walk's own prefix.
     {
         let mut placed: Vec<(
-            crate::state::IndexItemKey,
+            u64,
+            crate::state::ReadPosition<'_>,
             &crate::state::ItemKey,
             &crate::state::Item,
-        )> = candidates
-            .iter()
-            .filter_map(|(key, item)| {
-                table
-                    .index_item_key(&index, key, item)
-                    .map(|position| (position, *key, *item))
-            })
-            .collect();
-        placed.sort_by(|(left, _, _), (right, _, _)| left.cmp(right));
+        )> = Vec::with_capacity(candidates.len());
+        for (key, item) in &candidates {
+            // An item the index does not cover has no entry to read at all — a sparse index
+            // holds only the items that carry its key attributes
+            // ([`crate::state::Table::index_item_key`]).
+            let position = match source_index.as_ref() {
+                Some(index) => match table.index_item_key(index, key, item) {
+                    Some(entry) => crate::state::ReadPosition::Index(entry),
+                    None => continue,
+                },
+                None => crate::state::ReadPosition::Table(key),
+            };
+            let hash = crate::state::partition_hash(position.partition(source_index.as_ref()));
+            placed.push((hash, position, *key, *item));
+        }
+        placed.sort_by(|(left_hash, left, _, _), (right_hash, right, _, _)| {
+            left_hash.cmp(right_hash).then_with(|| left.cmp(right))
+        });
         candidates = placed
             .into_iter()
-            .map(|(_, key, item)| (key, item))
+            .map(|(_, _, key, item)| (key, item))
             .collect();
     }
     if let Some((attribute, descending)) = select.order_by.as_ref() {
@@ -724,17 +744,31 @@ fn select_items(
                 candidates.drain(..=position);
             }
             // The row that page stopped on has since been removed; resume at the
-            // first one that sorts after it IN THE DIRECTION being read. `ORDER BY`
-            // names a key attribute of the source, so the store's own key order is
-            // the order being read, forwards or (for `DESC`) backwards.
+            // first one that sorts after it IN THE DIRECTION being read. A walk of the
+            // whole TABLE is read in the key space's own layout, so "after" is after
+            // the place that row's partition key puts it; `ORDER BY` names a key
+            // attribute of the ONE partition it is read over, so inside that partition
+            // the source's own key order is the order being read, forwards or (for
+            // `DESC`) backwards. A removed row carries no index key any more, so a walk
+            // of an INDEX has only the table's key left to carry on from.
             None => {
                 let descending = select
                     .order_by
                     .as_ref()
                     .is_some_and(|(_, descending)| *descending);
+                let placed = source_index.is_none() && !descending;
+                let from = (
+                    crate::state::partition_hash(::std::slice::from_ref(&resume.partition)),
+                    resume,
+                );
                 candidates.retain(|(key, _)| {
                     if descending {
                         *key < resume
+                    } else if placed {
+                        (
+                            crate::state::partition_hash(::std::slice::from_ref(&key.partition)),
+                            *key,
+                        ) > from
                     } else {
                         *key > resume
                     }
@@ -788,13 +822,6 @@ fn select_items(
     // What this read spends on the TABLE rather than on the index it read: the base-table
     // fetches it made, charged per item.
     let mut fetched_units: f64 = 0.0;
-    // The SOURCE this plan walks, where it is an index: what addresses one row in it, and
-    // so which partition of it a row belongs to, is that index's own key
-    // ([`crate::state::ReadPosition`]).
-    let source_index = select
-        .index
-        .as_deref()
-        .and_then(|index| table.secondary_index(index));
     // A plan that pins NO partition key of its source walks every partition of it, and each
     // of those partition reads is rounded to the read unit on its own
     // ([`crate::state::Sweep`]) — exactly as the `Scan` of that same source is charged. A

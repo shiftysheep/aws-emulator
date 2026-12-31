@@ -270,14 +270,29 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// wrapper cannot change the document a lookup reports — and a request it refuses before the
 /// handler ran is answered without the typed call a record is built from ever happening,
 /// which is the one class of answer event history does not hold.
-pub(crate) struct StatedPerOperation<O> {
-    operation: O,
+/// How ONE operation's refusal is read from the request, held as the one function pointer
+/// that is per operation.
+///
+/// The wrapper below is NOT generic over the operation: the deciding in its `run` is the
+/// SERVICE's, identical for every operation it serves, so it is one compiled body holding
+/// this pointer rather than a copy per operation — a binary that links every service of this
+/// workspace carries one copy of each generic body per operation of every service.
+type StateRefusal =
+    fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>, Refused)>;
+
+pub(crate) struct StatedPerOperation {
+    operation: Box<dyn ErasedOperation>,
+    state: StateRefusal,
 }
 
-impl<O> StatedPerOperation<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    pub(crate) fn new(operation: O) -> Self {
-        Self { operation }
+impl StatedPerOperation {
+    /// Wrap one operation, already constructed from the shared engine, beside the statement
+    /// of a refusal read against its own input.
+    pub(crate) fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
+        Self {
+            operation: Box::new(operation),
+            state: stated_refusal::<O>,
+        }
     }
 }
 
@@ -334,10 +349,7 @@ fn stated_refusal<O: Operation>(
     Some((violations, stated))
 }
 
-impl<O> ErasedOperation for StatedPerOperation<O>
-where
-    O: Operation + ErasedOperation,
-{
+impl ErasedOperation for StatedPerOperation {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -348,7 +360,7 @@ where
             // The definition is read, used and dropped inside each statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
             // below would make this future non-`Send`.
-            let refused = stated_refusal::<O>(svc.definition().protocol(), req);
+            let refused = (self.state)(svc.definition().protocol(), req);
             if let Some((violations, stated)) = refused {
                 // The rendered body is this service's answer, so the member its sentence
                 // travels in is this service's too: a refusal worded as one of this model's

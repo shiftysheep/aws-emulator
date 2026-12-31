@@ -449,7 +449,11 @@ async fn a_value_outside_a_gateway_members_enum_is_refused_in_this_surfaces_word
     ok(
         &router,
         "UpdateGateway",
-        json!({ "gateway": accepted, "propagateTags": "NONE" }),
+        json!({
+            "gateway": accepted,
+            "infrastructureRoleArn": infrastructure_role(),
+            "propagateTags": "NONE",
+        }),
         "a propagateTags inside its set",
     )
     .await;

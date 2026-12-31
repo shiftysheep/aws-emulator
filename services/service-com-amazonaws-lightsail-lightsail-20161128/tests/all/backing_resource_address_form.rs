@@ -17,12 +17,12 @@
 //! * where this service holds the record's backing resource as an AWS resource of
 //!   its own — the block storage volume a disk IS, the volume snapshot a disk
 //!   snapshot IS, the machine an instance RUNS as, the image an instance snapshot
-//!   IS, the store an object-storage plane serves a bucket from — that resource's
-//!   id in AWS's long-id form: a type prefix, a `-`, and 17 lowercase hexadecimal
-//!   characters (`vol-0123456789abcdef0`);
+//!   IS — that resource's id in AWS's long-id form: a type prefix, a `-`, and 17
+//!   lowercase hexadecimal characters (`vol-0123456789abcdef0`);
 //! * where the backing service addresses the resource by a value the record
-//!   itself carries — the NAME an account holds an SSH key pair under, the public
-//!   ADDRESS a static IP reserves — that value.
+//!   itself carries — the NAME an account holds an SSH key pair under, the name
+//!   an object endpoint serves a bucket's store under, the public ADDRESS a
+//!   static IP reserves — that value.
 //!
 //! In neither case is it an identifier of THIS service's record keeping: the
 //! record's own id, in the canonical 8-4-4-4-12 form its ARN carries, addresses
@@ -31,8 +31,8 @@
 //!
 //! The rows span what the rule generalises over: the KIND of backing resource a
 //! code is keyed to — four kinds this service holds as an AWS resource of their
-//! own, each with its own type prefix, and two the backing service addresses by a
-//! value instead — rather than one resource per rule.
+//! own, each with its own type prefix, and three the backing service addresses by
+//! a value instead — rather than one resource per rule.
 //!
 //! Beside `published_support_code_form.rs`, which states the `<account>/<identifier>`
 //! frame a code is published in: this suite states the form of the identifier
@@ -129,10 +129,10 @@ const ROWS: &[Row] = &[
         address: Address::LongId("ami"),
     },
     Row {
-        case: "a bucket, backed by the store an object-storage plane serves it from",
+        case: "a bucket, whose object store its endpoint serves under the bucket's name",
         kind: Kind::Bucket,
         name: "address-form-bucket",
-        address: Address::LongId("bucket"),
+        address: Address::OwnName,
     },
     Row {
         case: "a key pair, which the account holding its public half addresses by name",

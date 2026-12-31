@@ -187,7 +187,8 @@ pub fn is_published_rest_connector(connection_type: &str) -> bool {
 /// so such a row records no credential key of its own — and neither does a connector the catalog
 /// records nothing about at all, which is reached with the key its provider issued. An absent
 /// credential key therefore cannot tell the two apart, and which of them a type is must be recorded.
-pub const REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS: &[&str] = &["CRISP"];
+pub const REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS: &[&str] =
+    &["CRISP", "MABL", "PIPELINER", "REAMAZE"];
 
 /// Whether the provider's API of `connection_type` takes an account's own user name and password;
 /// see [`REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS`]. A `const` lookup, because the catalog rows

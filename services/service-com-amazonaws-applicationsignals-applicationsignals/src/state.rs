@@ -2520,6 +2520,13 @@ pub fn entity_identity_attributes(entity: &HashMap<String, String>) -> HashMap<S
 /// ([`entity_type_refusal_at`]). A caller may still name as few attributes BEYOND the minimum
 /// as pins the entity down ([`attributes_contain`]).
 pub fn entity_identity_refusal(key_attributes: &HashMap<String, String>) -> Option<String> {
+    // The GRAMMAR of the attribute names comes first: a key the key shape's own expression
+    // does not admit is a malformed name, and a rule about which entries the map has to carry
+    // would otherwise answer it by asking for an attribute whose addition fixes nothing
+    // ([`attribute_key_refusal`]).
+    if let Some(message) = attribute_key_refusal(KEY_ATTRIBUTES_MEMBER_PATH, key_attributes) {
+        return Some(message);
+    }
     let entity_type = match entity_type_clause(KEY_ATTRIBUTES_MEMBER_PATH, key_attributes) {
         Err(clause) => return Some(validation_envelope(&[clause])),
         Ok(entity_type) => entity_type,
@@ -2549,9 +2556,13 @@ pub fn entity_type_refusal_at(
     member_path: &str,
     attributes: &HashMap<String, String>,
 ) -> Option<String> {
-    entity_type_clause(member_path, attributes)
-        .err()
-        .map(|clause| validation_envelope(&[clause]))
+    // The grammar of the attribute names comes first here too, for the reason
+    // [`entity_identity_refusal`] states.
+    attribute_key_refusal(member_path, attributes).or_else(|| {
+        entity_type_clause(member_path, attributes)
+            .err()
+            .map(|clause| validation_envelope(&[clause]))
+    })
 }
 
 /// The entity type `attributes` designates, or the clause a map that designates none earns.
@@ -2999,55 +3010,35 @@ pub fn same_exclusion_window(left: &ExclusionWindow, right: &ExclusionWindow) ->
 // The time range every time-ranged read takes
 // =============================================================================
 
+/// The ONE sentence every time-ranged read of this service refuses a period that does not run
+/// forwards with: fixed text, naming neither instant.
+///
+/// A requested period is refused for the RELATION between its bounds, and that relation is
+/// the whole of what the refusal states: the two instants are values the caller itself sent,
+/// so the message carries nothing of them — every such refusal of this service reads
+/// identically whichever period was asked for, and a client matching on the sentence matches
+/// on all of them. It is also the half a refusal of this service never states anywhere else:
+/// a clause names the member and the requirement and nothing of the value that was rejected
+/// ([`constraint_clause`]).
+pub const PERIOD_DOES_NOT_RUN_FORWARDS: &str = "Start time cannot be later than the end time";
+
 /// The refusal a `StartTime`/`EndTime` pair earns, or `None` when the range is one this
 /// service serves.
 ///
 /// Every operation that takes the pair documents it as a period to report over
 /// (`smithy_query(query="operation", operation="GetService")`: both members `@required`),
-/// and a period runs forwards: the real service refuses an inverted one with
-/// `ValidationException` and states the rule with both offending instants in it. The
-/// instants are rendered the way the service states them — the `Date.toString` form, in
-/// UTC — so the message names the times the request carried rather than a re-encoding the
-/// caller never sent.
+/// and a period runs forwards: the real service refuses one that does not with
+/// `ValidationException` and the one sentence above ([`PERIOD_DOES_NOT_RUN_FORWARDS`]).
 ///
-/// The comparison is STRICT, because that is the rule the message states: a window whose
-/// start equals its end spans no time at all, so it is refused with the same wording as an
-/// inverted one rather than reporting over an empty period. It is made on the same instant
-/// key every window comparison in this module uses ([`instant_nanos`]), so a pair this
-/// refuses and a pair a projection reports over are ordered by one rule.
+/// The comparison is STRICT: a window whose start equals its end spans no time at all, so it
+/// is refused like an inverted one rather than reporting over an empty period. It is made on
+/// the same instant key every window comparison in this module uses ([`instant_nanos`]), so a
+/// pair this refuses and a pair a projection reports over are ordered by one rule.
 pub fn time_range_refusal(start_time: &DateTime, end_time: &DateTime) -> Option<String> {
     if instant_nanos(start_time) < instant_nanos(end_time) {
         return None;
     }
-    Some(format!(
-        "Invalid start time {} and end time {} provided: start time must be before end time",
-        stated_instant(start_time),
-        stated_instant(end_time),
-    ))
-}
-
-/// One instant as this service states it in a refusal: `EEE MMM dd HH:mm:ss UTC yyyy`
-/// (`Sun Sep 06 02:00:00 UTC 2026`), the `java.util.Date` rendering of a UTC instant.
-///
-/// The WHOLE calendar conversion is `chrono`'s: placing the epoch second on the civil
-/// calendar, naming its weekday and naming its month are all that crate's, so no weekday
-/// cycle, month-abbreviation table or leap-year rule is re-derived here — the same reason
-/// the calendar-month evaluation interval steps its tiles with `checked_add_months`.
-///
-/// The stated form carries WHOLE seconds, so a sub-second part of the instant is dropped
-/// rather than rounded: the message names the second the request fell in.
-///
-/// An instant too far from the epoch for `chrono` to place on the calendar is stated as its
-/// epoch-second value, so the message still names the instant the request carried.
-fn stated_instant(at: &DateTime) -> String {
-    /// The `java.util.Date` field order, with the month and the weekday named and the
-    /// zone stated as `UTC`.
-    const STATED_FORM: &str = "%a %b %d %H:%M:%S UTC %Y";
-
-    let Some(placed) = ::chrono::DateTime::from_timestamp(at.secs(), 0) else {
-        return at.as_secs_f64().to_string();
-    };
-    placed.format(STATED_FORM).to_string()
+    Some(PERIOD_DOES_NOT_RUN_FORWARDS.to_string())
 }
 
 // =============================================================================
@@ -4658,7 +4649,9 @@ fn latest_change<'store>(
 
 #[cfg(test)]
 mod tests;
+mod attribute_keys;
 mod instrumentation;
 mod audit;
+pub use attribute_keys::*;
 pub use audit::*;
 pub use instrumentation::*;

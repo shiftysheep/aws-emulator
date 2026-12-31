@@ -258,6 +258,20 @@ service-com-amazonaws-scheduler-awschronosservice = { workspace = true }
 # everything inside it back through that service's own wire — deliberately NOT by the shared
 # harness, which no other suite needs it in.
 service-com-amazonaws-networkmanager-networkmanager = { workspace = true }
+# Amazon WorkSpaces, which OWNS the `AWS::WorkSpaces::ConnectionAlias` and the
+# `AWS::WorkSpaces::WorkspaceIpGroup` a stack really creates there
+# (`state::provisioning::workspaces_resources`). It is mounted by ONE suite's own router
+# (`workspaces_resource_providers`), which reads the alias and the IP access control group back
+# through that service's own wire — deliberately NOT by the shared harness, which no other suite
+# needs it in.
+service-com-amazonaws-workspaces-workspacesservice = { workspace = true }
+# Amazon AppStream 2.0, which OWNS the seven `AWS::AppStream::*` application-and-identity
+# types a stack creates there (`state::provisioner::appstream_estate`): a suite that deploys
+# one reads the app block, the application, the Directory Config object, the entitlement, the
+# pool user and the two bindings back through that service's own wire, under the handle the
+# stack published. Mounted by that suite's own router rather than by the shared harness, which
+# no other suite needs it in.
+service-com-amazonaws-appstream-photonadminproxyservice = { workspace = true }
 # Amazon DynamoDB, for the `AWS::DynamoDB::Table` a stack really creates there — including
 # the one an `AWS::Serverless::SimpleTable` becomes — so a suite that deploys one reads the
 # table, and the stream its specification enabled, back through DynamoDB's own wire.
@@ -545,6 +559,13 @@ service-com-amazonaws-kinesisvideo-kinesisvideo-20170930 = { workspace = true }
 # served on: that service's registry is where `CreateSignalingChannel` puts the channel it made,
 # so it is mounted beside the control plane exactly as `core/router/src/lib.rs` mounts them.
 service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice = { workspace = true }
+# Managed Service for Apache Flink, for the `AWS::KinesisAnalyticsV2::Application` and the
+# `AWS::KinesisAnalyticsV2::Snapshot` a stack really creates there
+# (`state::provisioner::kinesisanalyticsv2_applications`): a suite that deploys one must have its
+# owning service mounted beside CloudFormation, or the create is refused and the stack fails —
+# and the application the stack published is read back, started and snapshotted through that
+# service's own wire.
+service-com-amazonaws-kinesisanalyticsv2-kinesisanalytics-20180523 = { workspace = true }
 # IAM Access Analyzer, for the `AWS::AccessAnalyzer::Analyzer` and the
 # `AWS::AccessAnalyzer::ArchiveRule` of one a stack really creates there
 # (`state::provisioner::access_analyzer`): a suite that deploys one must have its owning service

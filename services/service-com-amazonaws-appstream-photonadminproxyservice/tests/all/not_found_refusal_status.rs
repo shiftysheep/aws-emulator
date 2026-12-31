@@ -15,6 +15,10 @@
 //!   resource family it is about, however the request addresses that resource and whatever
 //!   form the name takes — the status does not vary with any of them, and the sentence the
 //!   body carries is AWS's for that refusal class;
+//! * the one exception is a refusal naming an APP BLOCK this account does not hold, which
+//!   leaves with the 404 that error shape DECLARES: AppStream's app block surface answers
+//!   that status, as the handler failure a CloudFormation stack records for an application
+//!   whose `AppBlockArn` names no app block reports;
 //! * every other refusal class keeps the status its own shape states, so restating the
 //!   not-found status moves nothing else: a name already taken, a resource still in use and
 //!   a value outside the model's constraints are each answered as they were, and an
@@ -28,7 +32,7 @@
 
 use serde_json::{json, Value};
 
-use crate::refusal_messages::{not_found_sentence, refusal};
+use crate::refusal_messages::{not_found_sentence, refusal, APP_BLOCK_NOT_FOUND_STATUS};
 use crate::stack_fleet_lifecycle::{assert_error, Emulator};
 
 /// The account every ARN below carries: the single account this emulator presents.
@@ -100,7 +104,8 @@ struct NotFoundRow {
 /// `Names` — alone and beside a name that IS stored — a list of `Arns`, a `ResourceArn`,
 /// and a member naming one side of a pair). The resource words the sentences use are the
 /// crate's (`stack`, `fleet`, `application`, `image`, `appblockbuilder`), which the
-/// sibling suites pin against AWS's wording.
+/// sibling suites pin against AWS's wording, and the identifier each sentence names is the
+/// one the REQUEST supplied — the whole ARN where the request addressed the resource by ARN.
 fn not_found_rows() -> Vec<NotFoundRow> {
     vec![
         NotFoundRow {
@@ -193,7 +198,7 @@ fn not_found_rows() -> Vec<NotFoundRow> {
             case: "a read of an ARN that names no application",
             operation: "DescribeApplications",
             request: |name| json!({ "Arns": [arn("application", name)] }),
-            message: |name| not_found_sentence("application", name),
+            message: |name| not_found_sentence("application", &arn("application", name)),
         },
         NotFoundRow {
             case: "an update of a name that names no application",
@@ -211,7 +216,7 @@ fn not_found_rows() -> Vec<NotFoundRow> {
             case: "a tag read on an ARN that names no stack",
             operation: "ListTagsForResource",
             request: |name| json!({ "ResourceArn": arn("stack", name) }),
-            message: |name| not_found_sentence("stack", name),
+            message: |name| not_found_sentence("stack", &arn("stack", name)),
         },
         NotFoundRow {
             case: "a tag write on an ARN that names no fleet",
@@ -219,7 +224,7 @@ fn not_found_rows() -> Vec<NotFoundRow> {
             request: |name| {
                 json!({ "ResourceArn": arn("fleet", name), "Tags": { "Environment": "Test" } })
             },
-            message: |name| not_found_sentence("fleet", name),
+            message: |name| not_found_sentence("fleet", &arn("fleet", name)),
         },
         NotFoundRow {
             case: "a tag removal on an ARN that names no app block builder",
@@ -227,7 +232,7 @@ fn not_found_rows() -> Vec<NotFoundRow> {
             request: |name| {
                 json!({ "ResourceArn": arn("app-block-builder", name), "TagKeys": ["Environment"] })
             },
-            message: |name| not_found_sentence("appblockbuilder", name),
+            message: |name| not_found_sentence("appblockbuilder", &arn("app-block-builder", name)),
         },
     ]
 }
@@ -267,6 +272,62 @@ async fn a_not_found_refusal_leaves_with_the_services_refusal_status() {
             .await;
 
             let expected = (row.message)(&name);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected message {expected:?}, got {message:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_app_block_this_account_does_not_hold_leaves_with_the_declared_status() {
+    // The rows differ along the operation that reports it and along how the request
+    // addresses the app block: a read by a list of `Arns`, a create that REFERENCES one by
+    // `AppBlockArn`, and a delete that names it.
+    let emulator = emulator_with_stored_pair().await;
+    /// One row: the case, the operation, and how the request addresses the app block.
+    type AppBlockRow = (&'static str, &'static str, fn(&str) -> Value);
+    let rows: &[AppBlockRow] = &[
+        (
+            "a read of an ARN that names no app block",
+            "DescribeAppBlocks",
+            |name| json!({ "Arns": [arn("app-block", name)] }),
+        ),
+        (
+            "an application naming an app block nothing created",
+            "CreateApplication",
+            |name| {
+                json!({
+                    "Name": "doomed",
+                    "AppBlockArn": arn("app-block", name),
+                    "IconS3Location": { "S3Bucket": "app-packages", "S3Key": "icon.png" },
+                    "LaunchPath": "C:\\app\\app.exe",
+                    "Platforms": ["WINDOWS_SERVER_2019"],
+                    "InstanceFamilies": ["GENERAL_PURPOSE"],
+                })
+            },
+        ),
+        (
+            "a delete of a name that names no app block",
+            "DeleteAppBlock",
+            |name| json!({ "Name": name }),
+        ),
+    ];
+
+    for (case, operation, request) in rows {
+        for name in names() {
+            let case = format!("{operation} — {case} {name:?}");
+            let message = refusal(
+                &emulator,
+                &case,
+                operation,
+                (request)(&name),
+                APP_BLOCK_NOT_FOUND_STATUS,
+                "ResourceNotFoundException",
+            )
+            .await;
+            let expected = not_found_sentence("App block", &arn("app-block", &name));
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected message {expected:?}, got {message:?}"

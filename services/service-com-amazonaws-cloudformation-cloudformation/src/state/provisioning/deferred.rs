@@ -175,6 +175,11 @@ async fn resume_pass(
             // operation's revert ask the owning service for nothing
             // ([`crate::state::StoredStack::record_applied_by_a_later_pass`]).
             stack.record_applied_by_a_later_pass(&materialised.resources);
+            // ...and the resources this pass asked an owning service to change and had
+            // REFUSED, so that rollback declares their previous configuration again rather
+            // than reading the records and finding nothing to put back
+            // ([`crate::state::StoredStack::record_part_changed_by_a_later_pass`]).
+            stack.record_part_changed_by_a_later_pass(&materialised.part_changed);
             let records = stack.current_resources().to_vec();
             let merged = merged_records(&records, materialised.resources);
             stack.record_materialised_resources(merged);

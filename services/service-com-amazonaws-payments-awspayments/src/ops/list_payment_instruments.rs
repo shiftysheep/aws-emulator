@@ -206,13 +206,12 @@ fn store_unreachable() -> ListPaymentInstrumentsError {
 }
 
 /// A 400 `ValidationException`: the request named a `nextToken` this listing cannot
-/// resume from. `fieldList` is left absent — the model populates it "when `reason`
-/// is `FIELD_VALIDATION_FAILED`", and this reason is not that one.
-fn invalid_pagination_token(_refused: InvalidPaginationToken) -> ListPaymentInstrumentsError {
-    ListPaymentInstrumentsErrorModeled::ValidationException(ValidationException {
-        message: InvalidPaginationToken::MESSAGE.to_string(),
-        reason: InvalidPaginationToken::REASON.to_string(),
-        field_list: None,
-    })
+/// resume from. The refusal itself is the one all three paginated operations state
+/// ([`refusals::invalid_pagination_token`]); this operation only wraps it in its own
+/// error enum.
+fn invalid_pagination_token(refused: InvalidPaginationToken) -> ListPaymentInstrumentsError {
+    ListPaymentInstrumentsErrorModeled::ValidationException(refusals::invalid_pagination_token(
+        refused,
+    ))
     .into()
 }

@@ -33,6 +33,14 @@ use crate::workflow_execution_lifecycle::{
 #[path = "fixed_fault_message_text/invalid_page_token_and_undefined_default.rs"]
 mod invalid_page_token_and_undefined_default;
 
+/// The VALUE half of a constraint-violation clause — quoted whole at every member but the
+/// ones carrying a caller's own execution payload, where the clause states none. A child of
+/// this suite rather than a second suite beside it because it asserts the same kind of rule
+/// about one more refusal class — the exact text of its message — and this crate's
+/// `tests/all.rs` declares the suites directly under `tests/all/`.
+#[path = "fixed_fault_message_text/constraint_clause_value_half.rs"]
+mod constraint_clause_value_half;
+
 /// Tags one SWF domain may carry, from `TagResource`'s own doc: "Amazon SWF supports a
 /// maximum of 50 tags per resource." Mirrors the crate's `MAX_TAGS_PER_DOMAIN`.
 const MAX_TAGS_PER_DOMAIN: usize = 50;

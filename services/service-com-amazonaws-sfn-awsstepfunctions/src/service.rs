@@ -147,6 +147,11 @@ pub mod request_conditions;
 /// sits in — the execution the request addresses — and which is left to those constraints.
 pub(crate) mod arn_syntax;
 
+/// The members of one request that cannot be sent TOGETHER, judged ahead of the modelled
+/// constraints on the values they carry — the combination a refusal states instead of the
+/// clause about one member's value.
+pub(crate) mod member_combinations;
+
 /// How this service words the input-constraint refusals the framework hands
 /// back — the one formatter every operation's boundary validation reaches.
 /// How this service words a boundary refusal, and which members it states no value

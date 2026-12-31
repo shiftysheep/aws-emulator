@@ -58,8 +58,8 @@
 //! 8. A `resourceArn` naming no resource a tag call can address is refused the way the
 //!    tag front-end refuses one — HTTP 404 with the error code `NotFoundException` and a
 //!    sentence that names nothing from the request — for every one of the three
-//!    operations, and a write that would take a resource past the modelled `TagMap`
-//!    ceiling is a 400 that stores nothing.
+//!    operations, and a write that would leave a resource carrying more user tags than one
+//!    may carry is a 400 that stores nothing.
 //!
 //! The tag tables span what rules 6–8 generalise over: the KIND of resource the ARN names
 //! (one of every kind this emulator mints, including the two whose ARN NESTS under another
@@ -1298,10 +1298,11 @@ const PREFIX_LISTENER: &str = "listener-";
 const PREFIX_RULE: &str = "rule-";
 const PREFIX_TARGET_GROUP: &str = "tg-";
 
-/// The `@length` ceiling the model puts on `TagMap`, which bounds both one request's
-/// `tags` and the map `ListTagsForResource` reports
-/// (`smithy_query(query="shape",shape="TagMap")`).
-const TAG_MAP_MAX: usize = 200;
+/// How many USER tags one resource may be left carrying, which is what bounds a tag write
+/// in practice: it is reached long before the `@length` ceiling the model puts on `TagMap`
+/// (`smithy_query(query="shape",shape="TagMap")`: `len ..200`), which bounds one request's
+/// `tags` and the map `ListTagsForResource` reports.
+const USER_TAG_MAX: usize = 50;
 
 /// The `@length` ceilings of one tag's key and value
 /// (`smithy_query(query="shape",shape="TagKey,TagValue")`: `TagKey` 1..128, `TagValue`
@@ -1838,9 +1839,9 @@ async fn a_tag_call_naming_no_resource_is_refused_as_the_tag_front_end_refuses_o
     );
 }
 
-/// Rule 8's ceiling half: the modelled `TagMap` bound is what a resource can hold, so a
-/// write that would add a key past it is refused and changes nothing, while one that only
-/// replaces a held key's value is accepted at the ceiling.
+/// Rule 8's ceiling half: the per-resource user-tag quota is what a resource can be left
+/// carrying, so a write that would add a key past it is refused and changes nothing, while
+/// one that only replaces a held key's value is accepted at the quota.
 #[tokio::test]
 async fn a_tag_write_past_the_modelled_ceiling_is_refused_and_writes_nothing() {
     let lattice = Lattice::new();
@@ -1849,7 +1850,7 @@ async fn a_tag_write_past_the_modelled_ceiling_is_refused_and_writes_nothing() {
         .await;
     let arn = created_arn("service network", 201, &network);
 
-    let full: Vec<(String, String)> = (0..TAG_MAP_MAX)
+    let full: Vec<(String, String)> = (0..USER_TAG_MAX)
         .map(|index| (format!("key-{index}"), index.to_string()))
         .collect();
     assert_eq!(
@@ -1863,8 +1864,8 @@ async fn a_tag_write_past_the_modelled_ceiling_is_refused_and_writes_nothing() {
     );
     assert_eq!(
         at_ceiling.len(),
-        TAG_MAP_MAX,
-        "case the whole ceiling at once: expected {TAG_MAP_MAX} tags, got {}",
+        USER_TAG_MAX,
+        "case the whole ceiling at once: expected {USER_TAG_MAX} tags, got {}",
         at_ceiling.len()
     );
 
@@ -1911,8 +1912,8 @@ async fn a_tag_write_past_the_modelled_ceiling_is_refused_and_writes_nothing() {
     );
     assert_eq!(
         after.len(),
-        TAG_MAP_MAX,
-        "case replacing a held key at the ceiling: expected {TAG_MAP_MAX} tags, got {}",
+        USER_TAG_MAX,
+        "case replacing a held key at the ceiling: expected {USER_TAG_MAX} tags, got {}",
         after.len()
     );
     assert_eq!(

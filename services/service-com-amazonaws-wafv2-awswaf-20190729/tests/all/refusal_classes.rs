@@ -54,7 +54,11 @@ const FIELD_REGEX_PATTERN_SET: &str = "REGEX_PATTERN_SET";
 
 /// The `ParameterExceptionField` value naming a rule statement. See
 /// [`FIELD_SCOPE_VALUE`].
-const FIELD_STATEMENT: &str = "STATEMENT";
+/// The `ParameterExceptionField` value naming a rule statement, and how a refusal that
+/// names NO settings renders that half of its message: the enum names the settings a
+/// parameter lives in and declares none for an expression written inside a rule
+/// statement, so WAF leaves the member out and the message carries `null` in its place.
+const FIELD_STATEMENT: Option<&str> = None;
 
 /// The `Reason` WAF carries for a scope it will not accept, as the recorded refusals
 /// of that class word it.
@@ -88,9 +92,16 @@ fn error_message(body: &Value) -> &str {
         .unwrap_or_default()
 }
 
-/// The three members the model gives `WAFInvalidParameterException`, and the message
-/// WAF composes from exactly those three.
-fn assert_invalid_parameter(body: &Value, field: &str, parameter: &str, reason: &str, case: &str) {
+/// The members the model gives `WAFInvalidParameterException`, and the message WAF
+/// composes from exactly those — `field` is `None` where WAF names no settings for the
+/// parameter at all, which the message renders as `null`.
+fn assert_invalid_parameter(
+    body: &Value,
+    field: Option<&str>,
+    parameter: &str,
+    reason: &str,
+    case: &str,
+) {
     assert!(
         error_code(body).ends_with("WAFInvalidParameterException"),
         "case {case:?}: expected WAFInvalidParameterException, got {body}"
@@ -101,13 +112,16 @@ fn assert_invalid_parameter(body: &Value, field: &str, parameter: &str, reason: 
             body["Parameter"].as_str(),
             body["Reason"].as_str()
         ),
-        (Some(field), Some(parameter), Some(reason)),
+        (field, Some(parameter), Some(reason)),
         "case {case:?}: expected Field {field:?}, Parameter {parameter:?} and Reason \
          {reason:?}, got {body}"
     );
     assert_eq!(
         error_message(body),
-        format!("Error reason: {reason}, field: {field}, parameter: {parameter}"),
+        format!(
+            "Error reason: {reason}, field: {}, parameter: {parameter}",
+            field.unwrap_or("null")
+        ),
         "case {case:?}: the message must read the way WAF composes it, got {body}"
     );
 }
@@ -192,7 +206,7 @@ async fn the_cloudfront_scope_is_served_only_at_its_own_endpoint() {
             );
             assert_invalid_parameter(
                 &body,
-                FIELD_SCOPE_VALUE,
+                Some(FIELD_SCOPE_VALUE),
                 SCOPE_CLOUDFRONT,
                 SCOPE_NOT_VALID,
                 &case,
@@ -232,7 +246,7 @@ async fn the_scope_is_judged_before_the_request_is_resolved() {
             );
             assert_invalid_parameter(
                 &body,
-                FIELD_SCOPE_VALUE,
+                Some(FIELD_SCOPE_VALUE),
                 SCOPE_CLOUDFRONT,
                 SCOPE_NOT_VALID,
                 &case,
@@ -421,7 +435,7 @@ async fn an_arn_the_put_cannot_use_is_refused_before_the_lock_token() {
             "case {case:?}: expected a refusal, got status {} and body {}",
             body.0, body.1
         );
-        assert_invalid_parameter(&body.1, FIELD_RESOURCE_ARN, &arn, ARN_NOT_VALID, case);
+        assert_invalid_parameter(&body.1, Some(FIELD_RESOURCE_ARN), &arn, ARN_NOT_VALID, case);
 
         // The same body against a set no account holds reports the missing set: the
         // resource the put addresses is resolved before the body is judged at all.
@@ -647,7 +661,7 @@ async fn an_expression_whose_match_can_be_empty_is_refused() {
             .await;
         assert_invalid_parameter(
             &body,
-            FIELD_REGEX_PATTERN_SET,
+            Some(FIELD_REGEX_PATTERN_SET),
             pattern,
             FORMAT_NOT_VALID,
             case,

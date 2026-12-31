@@ -35,7 +35,7 @@ use crate::certificate_authority::{
     settle, str_member, REGION,
 };
 use crate::certificate_authority_activation::activate_authority;
-use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
+use crate::wire::{call, encode_label, error_code, read_until, Answer};
 
 /// `DeleteCertificateAuthority`:
 /// `DELETE /clusters/{clusterName}/certificate-authorities/{certificateAuthorityId}`,
@@ -129,7 +129,7 @@ struct Row {
 
 #[tokio::test]
 async fn a_deletion_removes_the_authority_from_the_trust_bundle_when_its_update_completes() {
-    let router = emulator();
+    let (router, engine) = crate::wire::emulator_with_engine();
 
     let rows = [
         Row {
@@ -231,7 +231,9 @@ async fn a_deletion_removes_the_authority_from_the_trust_bundle_when_its_update_
         // A second call while the removal runs: a replayed token is absorbed onto
         // the update already running, and a call that replays nothing meets the
         // cluster's concurrency gate. Both are MUTATIONS, so both are judged against
-        // the removal that is still in flight — the window it runs in is never zero.
+        // the removal that is still in flight, which is HELD there rather than raced
+        // ([`crate::wire::hold_every_owed_move`]).
+        crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
         let again = delete_authority(&router, REGION, cluster, &target, row.token).await;
         if row.retry_replays_the_token {
             assert_eq!(
@@ -248,7 +250,9 @@ async fn a_deletion_removes_the_authority_from_the_trust_bundle_when_its_update_
         }
 
         // Once the clock completes the update the record has left the trust bundle and
-        // the cluster is back to running nothing — looked for by LOOKING AGAIN.
+        // the cluster is back to running nothing — the clock is driven past the instant
+        // that update was owed at and the absence is looked for by LOOKING AGAIN.
+        crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
         let after = read_until(
             case,
             "the removed CA to be gone",
@@ -310,7 +314,7 @@ async fn a_deletion_removes_the_authority_from_the_trust_bundle_when_its_update_
 
 #[tokio::test]
 async fn a_deletion_the_cluster_or_the_authority_cannot_take_is_refused_and_writes_nothing() {
-    let router = emulator();
+    let (router, engine) = crate::wire::emulator_with_engine();
     const OTHER_REGION: &str = "eu-central-1";
 
     let (signer, successor) =
@@ -385,6 +389,9 @@ async fn a_deletion_the_cluster_or_the_authority_cannot_take_is_refused_and_writ
         "setup: expected 200 from UpdateClusterConfig, got {busy:?}"
     );
     let busy_update = str_member("busy", "update.id", &busy.body["update"]["id"]);
+    // That update is HELD in flight, so the call below meets the cluster's concurrency
+    // gate rather than racing the span ([`crate::wire::hold_every_owed_move`]).
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
     let refused = delete_authority(&router, REGION, "del-refused", &successor, None).await;
     assert_eq!(
         (refused.status, error_code(&refused).as_str()),
@@ -427,7 +434,10 @@ async fn a_deletion_the_cluster_or_the_authority_cannot_take_is_refused_and_writ
     );
 
     // And the still-present successor is deleted once it is asked for properly,
-    // which is what makes the refusals above about state and not about the call.
+    // which is what makes the refusals above about state and not about the call: the
+    // clock is driven past the instant the cluster's own update was owed at, so the
+    // cluster is idle again.
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
     let deleted = delete_authority(&router, REGION, "del-refused", &successor, None).await;
     assert_eq!(
         deleted.status, 200,

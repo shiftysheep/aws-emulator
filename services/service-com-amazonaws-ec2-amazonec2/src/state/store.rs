@@ -3146,6 +3146,11 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// a repeat of the same request answers with that network instead of creating a second
     /// one.
     pub secondary_network_client_tokens: HashMap<String, String>,
+    /// A `DeleteSecondaryNetwork` `ClientToken` and the secondary network id it deleted, so a
+    /// repeat of the same request answers with that network's deletion instead of refusing the
+    /// call for the state its own first delete put the network in — the delete's side of
+    /// [`Self::secondary_network_client_tokens`].
+    pub secondary_network_delete_client_tokens: HashMap<String, String>,
     /// Every BYOIP address range the account holds, by the range itself in canonical form
     /// — see the module docs. Ordered by that key, which is the order a describe of them
     /// reports and pages over.
@@ -3354,6 +3359,16 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// with its gateway, off [`Self::transit_gateway_available_at`], which is the one
     /// instant both move on.
     pub transit_gateway_route_table_available_at: BTreeMap<String, Instant>,
+    /// When a `deleting` transit gateway route table's move to the terminal `deleted` falls
+    /// due, by `TransitGatewayRouteTableId` — the other end of a table's life, on the same
+    /// monotonic clock and the same [`TRANSITION_DELAY`] as the `pending` -> `available` move
+    /// above, and applied by the same [`Self::materialize_due_transitions`].
+    ///
+    /// A further STATE rather than a removal, because `deleted` is a state the
+    /// `TransitGatewayRouteTableState` catalog publishes for a table to be REPORTED in and
+    /// `DescribeTransitGatewayRouteTables` documents among the values its `state` filter
+    /// selects on — see [`Self::begin_transit_gateway_route_table_deletion`].
+    pub transit_gateway_route_table_delete_at: BTreeMap<String, Instant>,
     /// The DEFAULT transit gateway route table of each gateway that has one, by
     /// `TransitGatewayId`.
     ///

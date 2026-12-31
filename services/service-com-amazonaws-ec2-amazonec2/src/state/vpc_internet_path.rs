@@ -1592,6 +1592,34 @@ impl ComAmazonawsEc2Amazonec2State {
             .map(|(route_table_id, _)| route_table_id.clone())
     }
 
+    /// The LIVE association ONE table holds for `subnet_id` or `gateway_id`, as the id the
+    /// associate answered for it.
+    ///
+    /// "The action returns an association ID, which you need in order to disassociate the route
+    /// table later" (`AssociateRouteTable`): an association that already holds has an id of its
+    /// own, so a request that asks for the association a resource ALREADY has with that table is
+    /// answered that id rather than given a second one. The ONE reading of "which association is
+    /// this pair's", for both kinds of endpoint — a subnet's and a gateway's — so the associate
+    /// and `DescribeRouteTables` name one association by one id.
+    pub fn route_table_association_of(
+        &self,
+        route_table_id: &str,
+        subnet_id: Option<&str>,
+        gateway_id: Option<&str>,
+    ) -> Option<RouteTableAssociation> {
+        self.route_tables
+            .get(route_table_id)?
+            .associations
+            .iter()
+            .flatten()
+            .filter(|association| route_table_association_is_live(association))
+            .find(|association| {
+                association.subnet_id.as_deref() == subnet_id
+                    && association.gateway_id.as_deref() == gateway_id
+            })
+            .cloned()
+    }
+
     /// Drop every association of ONE table that names the gateway `gateway_id`, whatever
     /// state it is in, and forget the move the clock owed it.
     ///

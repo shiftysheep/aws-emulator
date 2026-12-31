@@ -91,6 +91,14 @@
 //! operation produced, at the endpoint's own surface ([`front_door`]), and at the definition
 //! wrapper for every response produced ahead of an operation.
 //!
+//! ## The coding an answer travels under
+//!
+//! A request that accepts `gzip` is answered with the same document COMPRESSED, under the
+//! coding that decodes it, on a success exactly as on a refusal; one that accepts no coding
+//! this endpoint serves is answered with the bytes as they were. That layer lives in
+//! [`response_encoding`] and is stamped at the same layers, ahead of the checksum above,
+//! because the checksum is of the bytes that go on the wire.
+//!
 //! ## Naming the request a response answers
 //!
 //! Every response AWS sends names the request it answered, in the response header the
@@ -173,6 +181,10 @@ mod request_id;
 /// The checksum every response of this service reports its own body under
 /// (`x-amz-crc32`), stamped at the two layers below every response passes through.
 mod body_checksum;
+
+/// The content CODING an answer travels under: a request that accepts `gzip` is answered with
+/// the same document compressed, under the coding that decodes it.
+mod response_encoding;
 
 /// The endpoint's own HTTP surface: the root's method surface, the media types the API is
 /// served under, and what a target naming no bound operation is refused with.
@@ -258,19 +270,24 @@ fn reported(
     body_checksum::with_body_checksum_header(with_request_id_header(resp))
 }
 
-/// One answer of this service as a client reads it off the wire: what the response reports
-/// about itself ([`reported`]), the media type the REQUEST named this endpoint's API under
+/// One answer of this service as a client reads it off the wire: the coding the REQUEST asked
+/// the answer to travel under ([`response_encoding`]), what the response reports about itself
+/// ([`reported`]), the media type the REQUEST named this endpoint's API under
 /// ([`front_door::announced`]), and what a BROWSER is told about reading it
 /// ([`cross_origin::stated`]).
 ///
-/// The three statements every layer that has both the request and the rendered response in
-/// hand makes, in one place, so a response an operation produced and a response produced
-/// ahead of one cannot state a different set of them.
+/// The statements every layer that has both the request and the rendered response in hand
+/// makes, in one place, so a response an operation produced and a response produced ahead of
+/// one cannot state a different set of them. The coding comes FIRST, because the checksum
+/// [`reported`] stamps is of the bytes that go on the wire.
 fn answering(
     req: &aws_smithy_runtime_api::http::Request,
     resp: aws_smithy_runtime_api::http::Response,
 ) -> aws_smithy_runtime_api::http::Response {
-    cross_origin::stated(req, front_door::announced(req, reported(resp)))
+    cross_origin::stated(
+        req,
+        front_door::announced(req, reported(response_encoding::encoded(req, resp))),
+    )
 }
 
 /// The error code this service answers an input-constraint violation with: the
@@ -388,9 +405,11 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///
 /// * `returnValues` states `ReturnValue`
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ReturnValue")` gives
-///   `NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`) in a different order AND with the
-///   updated-new value spelled `UPDATE_NEW` — one letter short of the spelling the enum
-///   declares and the API accepts, which is the spelling this check's own sentence carries;
+///   `NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`) in an order of its own per FORM: the clause
+///   stating the requirement ALONE reads the declared spellings out with the value that reports
+///   nothing last, while the clause naming the member path and the rejected value states the
+///   order this service publishes for that enum ([`PUBLISHED_ENUM_ORDERS`]), which is what the
+///   validating walk's own clause about the member states;
 /// * `conditionalOperator` states the values its own `ConditionalOperator` declares
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
 ///   gives `AND OR`), in that declaration order — which is not the order the generic request
@@ -411,7 +430,10 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 const SERVICE_CHECKED_ENUMS: &[(&str, StatedEnumSets, CheckedEnumClause)] = &[
     (
         "returnValues",
-        StatedEnumSets::one(&["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATE_NEW", "NONE"]),
+        StatedEnumSets {
+            requirement_alone: &["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATED_NEW", "NONE"],
+            path_and_value: &["ALL_NEW", "UPDATED_OLD", "ALL_OLD", "NONE", "UPDATED_NEW"],
+        },
         CheckedEnumClause::RequirementAlone,
     ),
     (
@@ -426,12 +448,12 @@ const SERVICE_CHECKED_ENUMS: &[(&str, StatedEnumSets, CheckedEnumClause)] = &[
 
 /// The value set one member's own check names, per FORM its clause can take.
 ///
-/// A member checked by the service's own code is observed to name ONE set whichever form its
-/// clause takes ([`Self::one`]), except for the legacy combining member, whose two forms name
-/// two: the requirement-alone clause and the clause naming the member path and the rejected
-/// value are two different sentences of the service, so what each publishes is recorded beside
-/// it rather than shared. The set is read off the form the served operation states
-/// ([`EnumClauses::form`]), so one operation cannot state one form over the other's set.
+/// A member checked by the service's own code names a set per form: the requirement-alone clause
+/// and the clause naming the member path and the rejected value are two different sentences of the
+/// service, so what each publishes is recorded beside it rather than shared — the legacy combining
+/// member and the returned-values member each state two. The set
+/// is read off the form the served operation states ([`EnumClauses::form`]), so one operation
+/// cannot state one form over the other's set.
 #[derive(Debug, Clone, Copy)]
 struct StatedEnumSets {
     /// The set the clause stating the requirement alone names.
@@ -441,15 +463,6 @@ struct StatedEnumSets {
 }
 
 impl StatedEnumSets {
-    /// One set for both forms, which is what a member whose two clauses publish the same
-    /// spellings states.
-    const fn one(stated: &'static [&'static str]) -> Self {
-        Self {
-            requirement_alone: stated,
-            path_and_value: stated,
-        }
-    }
-
     /// The set the clause of `form` names.
     fn stated_in(self, form: CheckedEnumClause) -> &'static [&'static str] {
         match form {
@@ -464,10 +477,11 @@ impl StatedEnumSets {
 /// and the form that operation's clause about it takes.
 ///
 /// The form follows the OPERATION, exactly as the form of a clause about a declared bound
-/// does ([`CLAUSE_FORMS`]): the legacy combining member of the KEYED read and of every
-/// SINGLE-ITEM WRITE — the keyed update, the keyed delete and the single-item put alike — is
+/// does ([`CLAUSE_FORMS`]): the legacy combining member of the KEYED read, of the keyed UPDATE
+/// and of the keyed DELETE is
 /// recorded naming the member path and the rejected value, while the table WALK that narrows
-/// its result with it is recorded as the requirement alone. Nothing in the model
+/// its result with it and the single-item PUT that states its intent through it are recorded as
+/// the requirement alone. Nothing in the model
 /// distinguishes them — one member, one trait, two sentences — so this is the only place the
 /// difference is recorded, and an operation later observed to state another form is a row
 /// here.
@@ -475,7 +489,6 @@ impl StatedEnumSets {
 /// `tests/all/enum_refusal_envelope.rs` read the forms back side by side.
 const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] = &[
     ("DeleteItem", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
-    ("PutItem", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
     ("Query", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
     (
         "UpdateItem",
@@ -487,11 +500,11 @@ const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] = &[
 /// The overrides the clauses of `operation` take ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]), as the
 /// members-and-forms the refusal of that operation reads them off.
 ///
-/// The keyed read and every single-item write are recorded in the value-echoing
+/// The keyed read, the keyed update and the keyed delete are recorded in the value-echoing
 /// form: a request whose combining member carries a value outside its set is answered
 /// `Value '<v>' at 'conditionalOperator' …` over the set that form publishes, so a caller reads
-/// out of the message which value of which member was refused. The table WALK is the surface
-/// recorded stating the requirement alone.
+/// out of the message which value of which member was refused. The table WALK and the
+/// single-item PUT are the surfaces recorded stating the requirement alone.
 fn checked_enum_overrides(operation: &str) -> Vec<(&'static str, CheckedEnumClause)> {
     CHECKED_ENUM_CLAUSE_OVERRIDES
         .iter()
@@ -523,6 +536,14 @@ struct EnumClauses {
     /// Where this operation reads the members whose value SET this service checks, among the
     /// other members of the request ([`VALUE_SET_READING_ORDER`]).
     order: &'static [(&'static str, ValueSetRank)],
+    /// The members this operation's own request code reads PAST the validating walk, whose
+    /// clause a refusal therefore states only where the walk found nothing else
+    /// ([`MEMBERS_CHECKED_AFTER_THE_WALK`]).
+    read_past_the_walk: Vec<&'static str>,
+    /// Whether this operation reads the table name it addresses BEFORE the members whose value
+    /// SET this service checks, so a refusal stating that name's own form states no clause about
+    /// them ([`SELECTOR_READ_BEFORE_VALUE_SETS`]).
+    read_after_the_selector: bool,
 }
 
 impl EnumClauses {
@@ -552,6 +573,8 @@ fn enum_clauses(operation: &str) -> EnumClauses {
         checked: checked_enum_overrides(operation),
         worded: operation_checked_parameters(operation),
         order: value_set_reading_order(operation),
+        read_past_the_walk: members_checked_after_the_walk(operation),
+        read_after_the_selector: reads_the_selector_before_value_sets(operation),
     }
 }
 
@@ -693,7 +716,11 @@ const BARE_ENUM_MEMBERS: &[(&str, &[&str])] = &[
     // `tests/all/legacy_conditional_operator_refusals.rs` pin the enveloped side on a keyed
     // read and on a table walk, `tests/all/multi_item_key_defects_and_precedence.rs` on a
     // transaction, and `tests/all/self_worded_parameter_refusals.rs` reads both sides back).
-    ("returnConsumedCapacity", &["SearchVectors", "UpdateItem"]),
+    (CAPACITY_REPORT_MEMBER, &["SearchVectors", "UpdateItem"]),
+    // And the member a write names the report it wants for a condition its own write does not
+    // meet under, stated bare by the single-item UPDATE — the same split, over the same
+    // operation, as the capacity member above.
+    ("returnValuesOnConditionCheckFailure", &["UpdateItem"]),
 ];
 
 /// The members `operation` states bare ([`BARE_ENUM_MEMBERS`]).
@@ -3232,7 +3259,18 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // where nothing else of the request was wrong: the form a table NAME takes is one of the
     // walk's own findings restated, so the drop is decided once that substitution has been
     // made ([`without_the_members_checked_after_the_walk`]).
-    let reported_form = without_the_members_checked_after_the_walk(&reported_form);
+    let reported_form = without_the_members_checked_after_the_walk(
+        &reported_form,
+        &enums.read_past_the_walk,
+    );
+    // And a member this operation reads AFTER the name it addresses its table by is not reported
+    // beside the form that name has to take: such a member is read where the operation reads
+    // what it means, which a request addressing no table never reaches
+    // ([`without_the_members_read_after_the_selector`]).
+    let reported_form = without_the_members_read_after_the_selector(
+        &reported_form,
+        enums.read_after_the_selector,
+    );
     let reported: Vec<&Violation> = reported_form.iter().collect();
     // A member whose declared BOUND the served operation states in a form of its own is held
     // to that form only when the refusal is about that member ALONE: a request breaking
@@ -3310,12 +3348,22 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
 /// (`@length` min 1 on `TableArn`) is lower than the one a name takes — 3 characters of
 /// `[a-zA-Z0-9_.-]`, the form the HANDLER of a request that reaches it holds the same value to
 /// (`crate::state::submitted_table_name_rules`). A refusal raised ahead of that handler
-/// therefore states that form too: ONE clause, for the first rule of the form the submitted
-/// name breaks, in the position the member's own clause held — or first, the member being the
-/// first the input declares, when the walk reported nothing about it at all and the name
-/// nevertheless breaks the form. One member, one clause, whichever layer answered: a refusal
-/// counts one violation per member, so a name that breaks two of the form's rules is still
-/// reported once.
+/// therefore states that form too, in the position the member's own clause held — or first, the
+/// member being the first the input declares, when the walk reported nothing about it at all and
+/// the name nevertheless breaks the form.
+///
+/// HOW MANY of the form's rules one refusal states follows WHICH reading of the request turned
+/// the value down. A value outside the bound the MEMBER itself declares was refused by the walk,
+/// and the form restates that finding whole: such a value is no name at all, so a clause is
+/// stated for every rule of the form it breaks (the name of no characters is below the form's
+/// floor AND outside its expression, which admits one or more characters, so it earns both). So
+/// is a name carried by a request whose input could not be BUILT — a member it requires states no
+/// value, so the whole body is read for the bounds the walk never got to and what that reading
+/// states about the name is the whole form. A name the member ADMITS, in a request that reached
+/// the walk, is reported by the FIRST rule the name breaks, in the order the form states its
+/// rules — the length bounds, then the characters — which is the one clause the handler's own
+/// resolution of such a name states for it, so a name the walk said nothing about is reported
+/// once whichever layer answered.
 ///
 /// The member's declared CEILING is the half the form has nothing to say about, because the
 /// longest value the member can carry is an ARN: a value past the 1024 characters it declares
@@ -3354,18 +3402,37 @@ fn stating_the_table_name_form(reported: &[&Violation]) -> Vec<Violation> {
         violation.path == crate::state::TABLE_NAME_MEMBER_PATH
             && !matches!(violation.kind, ViolationKind::MissingRequiredMember)
     };
+    // HOW MANY of the form's rules are stated follows WHICH reading of the request found the
+    // value wanting.
+    //
+    //   * a value outside the bound the MEMBER itself declares was turned down by the walk, and
+    //     the form restates that finding whole — such a value is no name at all, so a clause is
+    //     stated for every rule of the form it breaks;
+    //   * so is a name carried by a request whose input could not be BUILT, because a member it
+    //     requires states no value: the whole body is read for the bounds that walk never got to
+    //     ([`request_constraints::readable_body`]), and what that reading states about the name
+    //     is the whole form;
+    //   * a name the member admits, in a request the walk did run over, is reported by the FIRST
+    //     rule of the form it breaks, in the order the form states its rules — the one clause the
+    //     handler's own resolution of such a name states for it
+    //     (`crate::state::NameFormReport::FirstRule`), so that name is reported once whichever
+    //     layer answered.
+    let read_off_the_body = reported
+        .iter()
+        .any(|violation| matches!(violation.kind, ViolationKind::MissingRequiredMember));
     let mut stated: Vec<Violation> = Vec::with_capacity(reported.len() + form.len());
-    let mut form = Some(form);
+    let mut every_rule = Some(form.clone());
     for violation in reported {
         if about_the_name(violation) {
-            stated.extend(form.take().into_iter().flatten());
+            stated.extend(every_rule.take().into_iter().flatten());
             continue;
         }
         stated.push((*violation).clone());
     }
     // The member the input declares first, for a refusal that reported nothing about it.
-    if let Some(form) = form {
-        stated.splice(0..0, form);
+    if every_rule.is_some() {
+        let stated_rules = if read_off_the_body { form.len() } else { 1 };
+        stated.splice(0..0, form.into_iter().take(stated_rules));
     }
     stated
 }
@@ -3420,30 +3487,39 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
     // (`smithy_query(query="operation", operation="UpdateItem")`): the service states the
     // capacity member's clause first, then the table name's, then the returned-values
     // member's, then the clause about one entry of the legacy UPDATE map, then the
-    // item-collection member's, and an absent member's last — not the
-    // order it declares them in, which is the order the keyed READ above is stated in. Named
+    // item-collection member's, then the report it wants for a condition its write does not
+    // meet, then the member that COMBINES the legacy condition, and an absent member's last — not
+    // the order it declares them in, which is the order the keyed READ above is stated in. Named
     // by the legacy MAP member, so a clause about one of its entries — the action that entry
     // states, the comparison it names — is ordered by the map it belongs to whichever entry
-    // and member inside the entry it is about.
+    // and member inside the entry it is about. Where the member that COMBINES the legacy
+    // condition stands among the report members is not itself pinned by a recorded refusal: it is
+    // stated after them and before an absent member, which is where the rest of this order puts
+    // the legacy generation.
     &[
         "returnConsumedCapacity",
         "tableName",
         "returnValues",
         "attributeUpdates",
         "returnItemCollectionMetrics",
+        "returnValuesOnConditionCheckFailure",
+        "conditionalOperator",
         "key",
     ],
-    // The three members a single-item write names the REPORT it wants under, which the model
-    // declares as `ReturnValues`, then (later) `ReturnConsumedCapacity` and
-    // `ReturnItemCollectionMetrics` (`smithy_query(query="operation", operation="PutItem")`):
+    // The members a single-item write names the REPORT it wants under, which the model
+    // declares as `ReturnValues`, then (later) `ReturnConsumedCapacity`,
+    // `ReturnItemCollectionMetrics` and `ReturnValuesOnConditionCheckFailure`
+    // (`smithy_query(query="operation", operation="PutItem")`):
     // the service states the capacity member's clause first, then the returned-values
-    // member's, then the item-collection member's. Its own entry rather than a member of the
+    // member's, then the item-collection member's, then the one it reports a condition its write
+    // does not meet under. Its own entry rather than a member of the
     // item-request entry above, because that one names the table name and the key the write
     // addresses, which a refusal about the report options alone carries no clause about.
     &[
         "returnConsumedCapacity",
         "returnValues",
         "returnItemCollectionMetrics",
+        "returnValuesOnConditionCheckFailure",
     ],
     // The capacity MODE, the key schema and the provisioned capacity of a table declaration,
     // which the model declares as `KeySchema`, then `BillingMode`, then `ProvisionedThroughput`
@@ -3885,10 +3961,13 @@ fn only_the_table_name<'a>(violations: &[&'a Violation], forms: ClauseForms) -> 
 /// whole refusal — the same precedence the parameters an operation words itself are reported
 /// under ([`OPERATION_CHECKED_PARAMETERS`], read in [`validation_envelope`] for a refusal
 /// about one member alone).
-fn without_the_members_checked_after_the_walk(violations: &[Violation]) -> Vec<Violation> {
+fn without_the_members_checked_after_the_walk(
+    violations: &[Violation],
+    read_past_the_walk: &[&str],
+) -> Vec<Violation> {
     let checked_after = |violation: &Violation| {
         matches!(violation.kind, ViolationKind::EnumValue(_))
-            && MEMBERS_CHECKED_AFTER_THE_WALK.contains(&leaf_member(&violation.path))
+            && read_past_the_walk.contains(&leaf_member(&violation.path))
     };
     if violations.iter().all(checked_after) {
         return violations.to_vec();
@@ -3901,7 +3980,9 @@ fn without_the_members_checked_after_the_walk(violations: &[Violation]) -> Vec<V
 }
 
 /// The members whose value set the operation's own request code reads rather than the
-/// validating walk, named by the LEAF the walk reports them under.
+/// validating walk, each named by the LEAF the walk reports it under and by the operations that
+/// read it that way — an empty operation list being a member read past the walk whichever
+/// operation carried it.
 ///
 /// The projection MODE of a paged read is such a member: what it selects is read against the
 /// index the read walks and the attribute members it was given ("If you query or scan a local
@@ -3914,8 +3995,73 @@ fn without_the_members_checked_after_the_walk(violations: &[Violation]) -> Vec<V
 /// Nothing about the model distinguishes such a member from the other enumerated ones the walk
 /// reports (`ReturnConsumedCapacity`, `ReturnValues`), so this is the only place the
 /// difference is recorded, and a member later observed to be reported that way needs its own
-/// entry here.
-const MEMBERS_CHECKED_AFTER_THE_WALK: &[&str] = &["select"];
+/// entry here. The members read after the SELECTOR a request addresses its table by are a
+/// different reading and a table of their own ([`SELECTOR_READ_BEFORE_VALUE_SETS`]).
+const MEMBERS_CHECKED_AFTER_THE_WALK: &[(&str, &[&str])] = &[("select", &[])];
+
+/// The members `operation` reads past that walk ([`MEMBERS_CHECKED_AFTER_THE_WALK`]).
+fn members_checked_after_the_walk(operation: &str) -> Vec<&'static str> {
+    MEMBERS_CHECKED_AFTER_THE_WALK
+        .iter()
+        .filter(|(_, operations)| operations.is_empty() || operations.contains(&operation))
+        .map(|(member, _)| *member)
+        .collect()
+}
+
+/// `violations` with the findings about the members the served operation reads AFTER the table
+/// name it addresses dropped, where the refusal STATES the form that name must take
+/// ([`stated_as_the_table_name_form`]).
+///
+/// The members whose value SET this service checks are read where the operation reads what they
+/// MEAN, and on the operations below that is after the name has been resolved: a request whose
+/// name does not take the form a table name takes is answered that form and no clause about any
+/// of them, while a request whose name the form admits is read that far and their clauses are
+/// stated like any other. A refusal that states no clause about the form — because the name
+/// takes it, or because an absent member masks it ([`FORM_MASKED_BY_AN_ABSENCE`]) — leaves every
+/// clause where it was: the drop follows the form actually stated rather than the operation
+/// served, which is why a request of the same operation that states no value for a member it
+/// requires is still answered that absence beside the value-set findings.
+fn without_the_members_read_after_the_selector(
+    violations: &[Violation],
+    read_after_the_selector: bool,
+) -> Vec<Violation> {
+    if !read_after_the_selector || !violations.iter().any(stated_as_the_table_name_form) {
+        return violations.to_vec();
+    }
+    // Never empty: the form's own violations are what brought the drop, and they stay.
+    violations
+        .iter()
+        .filter(|violation| !matches!(violation.kind, ViolationKind::EnumValue(_)))
+        .cloned()
+        .collect()
+}
+
+/// The operations that read the table NAME they address BEFORE the members whose value SET this
+/// service checks.
+///
+/// The KEYED UPDATE is one: a request of it whose name does not take the form a table name takes
+/// is answered that form alone, with no clause about the values it named its report options with
+/// — the name is the selector the whole call is about, and the options are read where the
+/// operation reads what they mean, which such a request never reaches. The VECTOR search is the
+/// other operation that reads one of those members itself rather than leaving it to the
+/// validating walk ([`BARE_ENUM_MEMBERS`], which records the clause both of them state outside
+/// the counting envelope), so it reads the selector the same way.
+///
+/// Every OTHER operation counts a value-set finding in the envelope beside the form's clauses
+/// (the keyed READ and the single-item PUT and DELETE answer a malformed name and an out-of-set
+/// report member in one refusal). Nothing about the model distinguishes the two groups, so this
+/// is the only place the reading is recorded, and an operation later observed to read its
+/// selector first needs its own entry here.
+///
+/// Sorted, which [`reads_the_selector_before_value_sets`] relies on for `binary_search`.
+const SELECTOR_READ_BEFORE_VALUE_SETS: &[&str] = &["SearchVectors", "UpdateItem"];
+
+/// Whether `operation` reads that selector first ([`SELECTOR_READ_BEFORE_VALUE_SETS`]).
+fn reads_the_selector_before_value_sets(operation: &str) -> bool {
+    SELECTOR_READ_BEFORE_VALUE_SETS
+        .binary_search(&operation)
+        .is_ok()
+}
 
 /// The LEAF member of a reported path: the member a clause is about, whichever position in a
 /// request it stands at.
@@ -4023,6 +4169,10 @@ const CONDITION_PARAMETER_MEMBERS: &[&str] = &[
 /// The member that COMBINES the entries of a legacy condition map, as the validating walk
 /// reports it and as [`SERVICE_CHECKED_ENUMS`] names it.
 const COMBINING_MEMBER: &str = "conditionalOperator";
+
+/// The member a request names the CAPACITY REPORT it wants under, as the validating walk
+/// reports it — the one spelling of it the tables that record how it is reported read from.
+const CAPACITY_REPORT_MEMBER: &str = "returnConsumedCapacity";
 
 /// The WHOLE refusal a request that sent the combining member beside a map holding ONE
 /// condition earns, or `None` where that is not what the served request did.
@@ -4179,7 +4329,7 @@ const VALUE_SET_READING_ORDER: &[(&str, &[(&str, ValueSetRank)])] = &[
     ("PutItem", WRITE_CONDITION_ORDER),
     ("Query", &[(COMBINING_MEMBER, -1)]),
     ("Scan", &[(COMBINING_MEMBER, -1)]),
-    ("UpdateItem", WRITE_CONDITION_ORDER),
+    ("UpdateItem", KEYED_UPDATE_ORDER),
 ];
 
 /// The member a table declaration states the class of the table it creates in, as the validating
@@ -4191,6 +4341,29 @@ const TABLE_CLASS_MEMBER: &str = "tableClass";
 const WRITE_CONDITION_ORDER: &[(&str, ValueSetRank)] = &[
     (COMBINING_MEMBER, 1),
     ("expected.*.member.comparisonOperator", 2),
+];
+
+/// Where the KEYED UPDATE reads them: the FOUR members it names the REPORT it wants under,
+/// read in an order of their own ahead of the rest of its input, and the ACTION one entry of the
+/// legacy map of UPDATES states, read at the same position as the legacy condition's own
+/// entries — behind the members of its own input.
+///
+/// The report members are read BEFORE the update the call applies and in the order below — the
+/// values it wants back, then the report it wants for a condition its write does not meet, then
+/// the collection metrics, then the capacity — so a request whose values for two of them are
+/// both outside their sets is answered the earlier one's clause and nothing of the later. A
+/// legacy map's entries are read where the operation APPLIES the map, which is behind all of
+/// them: a request whose capacity-report member and whose one update's action are both outside
+/// their sets is answered the report member's clause and nothing of the action, and one whose
+/// UPDATE's action and whose legacy CONDITION's comparator are both outside theirs is answered
+/// the action's — the map it applies is read before the condition it applies it under.
+const KEYED_UPDATE_ORDER: &[(&str, ValueSetRank)] = &[
+    ("returnValues", -3),
+    ("returnValuesOnConditionCheckFailure", -2),
+    ("returnItemCollectionMetrics", -1),
+    (COMBINING_MEMBER, 1),
+    ("attributeUpdates.*.member.action", 2),
+    ("expected.*.member.comparisonOperator", 3),
 ];
 
 /// Where `operation` reads each of those members ([`VALUE_SET_READING_ORDER`]).
@@ -4521,7 +4694,9 @@ const AUTHENTICATION_REFUSAL: StatedAuthenticationRefusal = StatedAuthentication
 /// this endpoint is serving a request whose signature it verified ITSELF
 /// ([`sigv4_verification`]), inside that what a browser is told about reading such a response
 /// ([`cross_origin`]), inside that so a response no operation produced still
-/// names the request it answers, inside that the layer that states an authentication refusal
+/// names the request it answers, inside that the CODING such a response travels under
+/// ([`response_encoding`], inside the report because the checksum it stamps is of the bytes on
+/// the wire), inside that the layer that states an authentication refusal
 /// in this service's own codes ([`AUTHENTICATION_REFUSAL`]), and INSIDE all of them the AUDITED
 /// routing table every request this service serves is resolved through
 /// ([`management_events`]).
@@ -4531,9 +4706,11 @@ const AUTHENTICATION_REFUSAL: StatedAuthenticationRefusal = StatedAuthentication
 type StatedEntry<Eng> = sigv4_verification::SelfVerifiedDefinition<
     cross_origin::CrossOriginStatedDefinition<
         RequestIdEnvelopeDefinition<
-            request_signature::FaultStatedDefinition<
-                AuthenticationRefusalDefinition<
-                    management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+            response_encoding::EncodedDefinition<
+                request_signature::FaultStatedDefinition<
+                    AuthenticationRefusalDefinition<
+                        management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+                    >,
                 >,
             >,
         >,
@@ -4572,6 +4749,11 @@ impl EmulatedService<::engine::InMemoryEngine> {
             entry: sigv4_verification::SelfVerifiedDefinition::new(
             cross_origin::CrossOriginStatedDefinition::new(
                 RequestIdEnvelopeDefinition::reporting(
+                    // The CODING layer sits INSIDE the report, because the checksum the
+                    // report stamps is of the bytes that go on the wire: a body encoded
+                    // for the transfer is encoded before it is checksummed
+                    // ([`response_encoding`]).
+                    response_encoding::EncodedDefinition::new(
                     // The SIGNATURE-fault layer is outside the credential one, because it
                     // answers the refusals that are about the REQUEST's signature material and
                     // leaves the identity failures — a key id that resolves to no credential —
@@ -4589,6 +4771,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                             ),
                             AUTHENTICATION_REFUSAL,
                         ),
+                    ),
                     ),
                     reported,
                 ),

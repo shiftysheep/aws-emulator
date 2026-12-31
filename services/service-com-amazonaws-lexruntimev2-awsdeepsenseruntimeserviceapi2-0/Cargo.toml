@@ -69,6 +69,10 @@ aws-smithy-types = { workspace = true }
 # gzip: this service's `x-amz-lex-*` header payloads are "compressed with gzip
 # and then base64 encoded" (RecognizeUtterance's own documentation).
 flate2 = "1"
+# hound: the RIFF/WAVE container the audio a conversation log stores for a spoken turn
+# is written as (`state::audio_log`), so the stored object is a file a reader of the
+# bucket can play rather than a header assembled by hand.
+hound = "3.5"
 # sha2: the `originatingRequestId` a session is stamped with is derived from a
 # monotonic counter through a digest, so two sessions never share one (the
 # hyphenated layout itself is `service_common::uuid_from_random_bytes`).
@@ -83,6 +87,11 @@ tracing = { workspace = true }
 # automod declares one module per `tests/all/<name>.rs`, so the single integration
 # target picks up a suite from the file alone.
 automod = { workspace = true }
+# The Amazon S3 emulator the audio-log suite reads a stored object back through
+# (`tests/all/audio_log_delivery.rs`): the audio a spoken turn stores is an object of
+# that store, listed and fetched there through Amazon S3's own operations, with the
+# service mounted on the same shared engine the assembled emulator runs it on.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # aws-smithy-eventstream: the `vnd.amazon.eventstream` frame writer and reader the
 # `StartConversation` suite frames its request stream with and decodes the response
 # stream through — the wire an SDK client speaks to that operation. The service itself

@@ -22,9 +22,9 @@
 //!    `aws:RequestTag/<key>` and `aws:TagKeys` from the tags the request writes, and
 //!    `aws:ResourceTag/<key>` from the tags the resource carries — which for a create is
 //!    the tag set the resource it mints will carry;
-//! 5. an ARN of ANOTHER account names a version or an alias no document of this account
-//!    can grant over, so such a call is refused as a resource the caller may not access
-//!    rather than as a resource that is absent.
+//! 5. an ARN of ANOTHER account names a resource no document of this account can grant
+//!    over, so such a call is refused as a resource the caller may not access rather than
+//!    as a resource that is absent.
 //!
 //! Driven through the production `MultiServiceRouter` with Step Functions, IAM and STS on
 //! ONE engine (`crate::identity_policy_authorization::Emulator`), so the documents a
@@ -696,13 +696,15 @@ async fn a_tag_scoped_policy_decides_a_call_from_the_request_and_the_store() {
     }
 }
 
-/// RULE 5: an ARN of ANOTHER account names a version or an alias no document of this
-/// account can grant over, so the call is refused as a resource the caller may not access
-/// — naming the principal alone — rather than as a resource that is absent.
+/// RULE 5: an ARN of ANOTHER account names a resource no document of this account can
+/// grant over, so the call is refused as a resource the caller may not access — naming the
+/// principal alone — rather than as a resource that is absent.
 ///
 /// The rows span the alias and version operations and the two listings of them, plus the
-/// read of a foreign-account VERSION ARN; the last row is the same read of an UNQUALIFIED
-/// foreign ARN, which names a state machine that is simply not here.
+/// read of a foreign-account VERSION ARN and of an UNQUALIFIED one: the account field is
+/// part of every reference, so both forms are refused the same way. The whole class, over
+/// every operation that carries an ARN, is
+/// `tests/all/foreign_account_arn_refusals.rs`.
 #[tokio::test]
 async fn a_foreign_account_reference_is_refused_as_a_resource_the_caller_cannot_access() {
     let emulator = Emulator::new();
@@ -759,13 +761,12 @@ async fn a_foreign_account_reference_is_refused_as_a_resource_the_caller_cannot_
             ACCESS_DENIED,
         ),
         (
-            // An UNQUALIFIED ARN names a state machine rather than a reference of one, and
-            // one of another account is simply not here: that is the operation's own
-            // does-not-exist answer.
+            // An UNQUALIFIED ARN names the state machine itself rather than a reference of
+            // one, and the account field is part of that reference too.
             "a read of another account's unqualified ARN",
             "DescribeStateMachine",
             json!({ "stateMachineArn": machine }),
-            "StateMachineDoesNotExist",
+            ACCESS_DENIED,
         ),
     ];
 

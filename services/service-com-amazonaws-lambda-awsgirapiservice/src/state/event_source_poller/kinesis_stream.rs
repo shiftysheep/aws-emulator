@@ -227,11 +227,20 @@ async fn iterated_batch(
         // The iterator the read answered stands after the last record it delivered, and
         // exactly where this read started where it delivered none.
         Some(next) => {
-            let standing = read.records.last().map_or(position, |record| {
-                super::position_key(&ShardCursor::AfterSequenceNumber(
-                    record.sequence_number().to_string(),
-                ))
-            });
+            let standing = read.records.last().map_or_else(
+                || position.clone(),
+                |record| {
+                    super::position_key(&ShardCursor::AfterSequenceNumber(
+                        record.sequence_number().to_string(),
+                    ))
+                },
+            );
+            // The iterator this read was MADE with still stands where the read started: an
+            // iterator IS its position, so a read made with it again delivers the same
+            // records. It is carried beside the one the read answered because a batch this
+            // mapping cannot get processed leaves its cursor exactly there, and reading it
+            // again costs the shard no further iterator ([`super::HeldIterators`]).
+            iterators.carry(shard, position, iterator);
             iterators.carry(shard, standing, next);
         }
         // "If the shard has been closed ... NextShardIterator is `null`": there is no reader

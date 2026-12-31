@@ -726,6 +726,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             service_account_role_arn: input.service_account_role_arn.clone(),
             configuration_values: input.configuration_values.clone(),
             pod_identity_associations: requested_associations,
+            // What is to become of a field a client has changed in the cluster when
+            // this change is applied: the add-on keeps the resolution its last
+            // install or update named ([`crate::state::AddonRecord::resolve_conflicts`]),
+            // so one the request leaves out changes nothing about it.
+            resolve_conflicts: input.resolve_conflicts.clone(),
         });
 
         ::tracing::info!(

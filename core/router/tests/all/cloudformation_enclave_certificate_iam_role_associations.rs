@@ -785,7 +785,8 @@ struct Refused {
     /// The FIXED text Amazon EC2 words that class of refusal with, which the resource's
     /// failure reason has to carry.
     sentence: &'static str,
-    /// The error code that service answers, which the SDK diagnostic in the reason names.
+    /// The error code that service answers. It is what decides the class below; the diagnostic
+    /// this type's provider's SDK words does NOT name it.
     code: &'static str,
     /// The `HandlerErrorCode` class the provider puts that refusal in.
     handler_error_code: &'static str,
@@ -803,7 +804,11 @@ const REFUSED: &[Refused] = &[
         role_arn: "arn:aws:iam::{}:role/enclave-app",
         sentence: "CertificateArnNotFound",
         code: "InvalidCertificateArn.NotFound",
-        handler_error_code: "NotFound",
+        // The certificate is a resource of ANOTHER service that this declaration merely
+        // references, where the resource this handler manages is the access itself: the
+        // declaration is what has to be repaired, so the refusal is reported as an invalid
+        // request rather than as a resource that vanished.
+        handler_error_code: "InvalidRequest",
     },
     // Another certificate id of the same form: the rule is about the certificate not being
     // there, not about one recorded id.
@@ -815,7 +820,7 @@ const REFUSED: &[Refused] = &[
         role_arn: "arn:aws:iam::{}:role/enclave-app",
         sentence: "CertificateArnNotFound",
         code: "InvalidCertificateArn.NotFound",
-        handler_error_code: "NotFound",
+        handler_error_code: "InvalidRequest",
     },
     // A different CLASS of refusal: a value that is no ACM certificate ARN at all is a fault in
     // the request, which that service answers with its malformed-ARN code.
@@ -894,19 +899,29 @@ async fn a_pair_amazon_ec2_refuses_rolls_the_stack_back() {
              {events}"
         );
         // The reason is the provider's report of the owning service's own refusal: that
-        // service's sentence, the SDK's diagnostic of the call it made, and the
+        // service's sentence, the diagnostic the SDK client THIS type's provider holds words of
+        // the call it made — the service, the status, the call's own id and the attempts that
+        // client made, comma-separated and naming neither the error code nor a proxy — and the
         // `HandlerErrorCode` class the refusal falls in.
         let reasons = elements(&events, "ResourceStatusReason");
-        let expected_envelope =
-            format!("(Service: Ec2; Status Code: 400; Error Code: {};", row.code);
+        let expected_envelope = "(Service: Ec2, Status Code: 400, Request ID: ";
+        let expected_attempts = ") (SDK Attempt Count: ";
         let expected_suffix = format!("HandlerErrorCode: {}", row.handler_error_code);
         assert!(
             reasons.iter().any(|reason| reason.contains(row.sentence)
-                && reason.contains(&expected_envelope)
+                && reason.contains(expected_envelope)
+                && reason.contains(expected_attempts)
                 && reason.contains(&expected_suffix)),
-            "case {case:?}: expected a failure reason carrying {:?}, {expected_envelope:?} and \
-             {expected_suffix:?}, got {reasons:?}",
+            "case {case:?}: expected a failure reason carrying {:?}, {expected_envelope:?}, \
+             {expected_attempts:?} and {expected_suffix:?}, got {reasons:?}",
             row.sentence
+        );
+        assert!(
+            reasons
+                .iter()
+                .all(|reason| !reason.contains("Error Code:") && !reason.contains("Proxy:")),
+            "case {case:?}: expected no error-code and no proxy field in this provider's \
+             diagnostic, got {reasons:?}"
         );
 
         // And nothing was granted: the rolled-back stack left no association behind, so Amazon

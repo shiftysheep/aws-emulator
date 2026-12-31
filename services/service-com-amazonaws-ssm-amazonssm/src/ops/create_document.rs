@@ -473,6 +473,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The Amazon Web Services user that created the document": this create ran
             // for the emulator's one account.
             owner: ::engine::emulator_account_id().to_string(),
+            // "The date when the document was created": the instant this create ran, which
+            // is the DOCUMENT's own and stays where this create put it as the document
+            // gains versions ([`crate::state::DocumentRecord::created_date`]).
+            created_date: now,
             versions: vec![crate::state::DocumentVersionRecord {
                 version: crate::state::FIRST_DOCUMENT_VERSION,
                 display_name: input.display_name.clone(),

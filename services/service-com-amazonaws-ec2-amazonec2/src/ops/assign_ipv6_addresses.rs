@@ -21,12 +21,11 @@
 //!   ([`crate::state::network_interface_id_is_well_formed`]).
 //! * `InvalidNetworkInterfaceID.NotFound` (400) — a well-formed id the account holds no
 //!   interface for.
-//! * `InvalidParameterCombination` (400) — the addresses AND their count, or the prefixes
-//!   AND their count: "You can't use this option if specifying specific IPv6 addresses"
-//!   (below).
-//! * `MissingParameter` (400) — neither the addresses nor a count of them, and no prefixes
-//!   either: "You must specify either the IPv6 addresses or the IPv6 address count in the
-//!   request" (below), so the request asks for nothing.
+//! * `InvalidParameterCombination` (400) — both halves of one ask (the addresses AND their
+//!   count, or the prefixes AND their count): "You can't use this option if specifying
+//!   specific IPv6 addresses" (below); or NONE of the four, so the request asks for
+//!   nothing: "You must specify either the IPv6 addresses or the IPv6 address count in the
+//!   request" (below).
 //! * `InvalidParameterValue` (400) — a negative count, a value that is not an IPv6 address
 //!   or prefix, one outside the subnet's assignable range, or a subnet with no IPv6 CIDR
 //!   block to assign out of.
@@ -143,6 +142,26 @@ impl From<AssignIpv6AddressesErrorModeled> for AssignIpv6AddressesError {
     }
 }
 
+/// How EC2 names the SET of IPv6 addresses the request names, where it states this input's
+/// one-of rule.
+///
+/// The sentence names a LIST member by the wire's own name for the whole set: `Ipv6Addresses`
+/// arrives as `Ipv6Addresses.N` and its `xmlName` is already the plural `ipv6Addresses`, where
+/// the prefix list's is the singular `Ipv6Prefix` and the set it makes up is therefore
+/// `ipv6PrefixSet` — the same split the IPv4 assignment's recorded sentence carries
+/// (`privateIpAddressSet` for a member whose `xmlName` is the singular `privateIpAddress`).
+const IPV6_ADDRESS_SET_PARAMETER: &str = "ipv6Addresses";
+
+/// How the same sentence names `Ipv6AddressCount`.
+const IPV6_ADDRESS_COUNT_PARAMETER: &str = "ipv6AddressCount";
+
+/// How the same sentence names the SET of IPv6 Prefix Delegation prefixes (`Ipv6Prefixes`,
+/// spelled `Ipv6Prefix.N` on the wire).
+const IPV6_PREFIX_SET_PARAMETER: &str = "ipv6PrefixSet";
+
+/// How the same sentence names `Ipv6PrefixCount`.
+const IPV6_PREFIX_COUNT_PARAMETER: &str = "ipv6PrefixCount";
+
 /// The `AssignIpv6Addresses` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -215,18 +234,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         let prefix_count = input.ipv6_prefix_count.unwrap_or_default();
 
-        if !named_addresses.is_empty() && address_count > 0 {
-            return Err(state::invalid_parameter_combination(
-                "You cannot specify both ipv6Addresses and ipv6AddressCount",
-            ));
-        }
-        if !named_prefixes.is_empty() && prefix_count > 0 {
-            return Err(state::invalid_parameter_combination(
-                "You cannot specify both ipv6Prefixes and ipv6PrefixCount",
-            ));
-        }
         // The model declares no `@range` on either count, so a negative one reaches here;
-        // a number of addresses to assign cannot be below zero.
+        // a number of addresses to assign cannot be below zero — a complaint about THAT
+        // member rather than about the one-of rule, so it is answered first.
         if address_count < 0 {
             return Err(state::invalid_parameter_value(format!(
                 "Invalid value '{address_count}' for ipv6AddressCount. It cannot be negative"
@@ -237,17 +247,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Invalid value '{prefix_count}' for ipv6PrefixCount. It cannot be negative"
             )));
         }
+        // The four members pair into two asks, each of which is either NAMED or COUNTED —
+        // "You can't use this option if specifying specific IPv6 addresses"
+        // (`Ipv6AddressCount`) — so a request naming both halves of one ask is refused, while
+        // a request asking for addresses AND prefixes asks for two assignments the call makes
+        // together. EC2 states the WHOLE rule rather than the pair that was sent, naming the
+        // four alternatives, so a caller that swaps one for another is not refused twice.
+        let alternatives = [
+            IPV6_ADDRESS_SET_PARAMETER,
+            IPV6_ADDRESS_COUNT_PARAMETER,
+            IPV6_PREFIX_SET_PARAMETER,
+            IPV6_PREFIX_COUNT_PARAMETER,
+        ];
+        let named_and_counted = (!named_addresses.is_empty() && address_count > 0)
+            || (!named_prefixes.is_empty() && prefix_count > 0);
+        if named_and_counted {
+            return Err(state::only_one_parameter_can_be_specified(&alternatives));
+        }
         // A request that names nothing and counts nothing asks for no assignment at all.
         if named_addresses.is_empty()
             && address_count == 0
             && named_prefixes.is_empty()
             && prefix_count == 0
         {
-            return Err(state::missing_parameter(
-                "Either 'ipv6Addresses' or 'ipv6AddressCount' must be specified",
-            ));
+            return Err(state::exactly_one_parameter_must_be_specified(&alternatives));
         }
-
         let state_handle = state::require_service_state(&*self.engine)?;
         let mut store = state_handle.lock();
         // The clock-owed transitions every path that reads a subnet applies: an IPv6 CIDR

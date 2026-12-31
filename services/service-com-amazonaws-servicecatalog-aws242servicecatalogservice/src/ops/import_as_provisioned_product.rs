@@ -213,6 +213,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let importing_principal_arn = caller.arn().to_string();
         let provisioning_user = caller.provisioning_user();
 
+        // `IdempotencyToken` is `@idempotencyToken`: "a unique identifier that you provide to
+        // ensure idempotency. If multiple requests differ only by the idempotency token, the
+        // same response is returned for each repeated request." So a token already spent on
+        // THIS request REPLAYS the record its request minted rather than importing the stack a
+        // second time, while the same token spent on other parameters identifies a different
+        // request and is refused as a bad parameter
+        // (`crate::state::TOKEN_PARAMETER_MISMATCH`). The parameters are fingerprinted here,
+        // before the store is locked, because nothing in them is read from it.
+        let fingerprint = crate::state::request_fingerprint(&[
+            ("ProductId", &input.product_id),
+            ("ProvisioningArtifactId", &input.provisioning_artifact_id),
+            ("ProvisionedProductName", &input.provisioned_product_name),
+            ("PhysicalId", &input.physical_id),
+            (
+                "AcceptLanguage",
+                input.accept_language.as_deref().unwrap_or_default(),
+            ),
+        ]);
+
         // Everything the request NAMES is resolved under the lock, which is released before
         // the stack is read: reading it is a call into CloudFormation, and no lock is held
         // across an await.
@@ -225,16 +244,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // product that no longer exists.
             store.forget_terminated_provisioned_products(now);
 
-            // `IdempotencyToken` is `@idempotencyToken`: "a unique identifier that you
-            // provide to ensure idempotency. If multiple requests differ only by the
-            // idempotency token, the same response is returned for each repeated request." So
-            // a token already seen REPLAYS the record its request minted rather than
-            // importing the stack a second time. The replay keys on the TOKEN ALONE: this
-            // operation models no mismatch error for a token reused with different members.
-            if let Some(record) = store.replayed_provision_record(&input.idempotency_token, now) {
-                return Ok(ImportAsProvisionedProductOutput {
-                    record_detail: Some(record.detail(now)),
-                });
+            // The three cases that token answers ([`crate::state::TokenedCreate`]).
+            match store.replayed_provision_record(&input.idempotency_token, &fingerprint, now) {
+                crate::state::TokenedCreate::Replayed(record) => {
+                    return Ok(ImportAsProvisionedProductOutput {
+                        record_detail: Some(record.detail(now)),
+                    })
+                }
+                crate::state::TokenedCreate::Mismatched => {
+                    return Err(invalid_parameters(
+                        crate::state::TOKEN_PARAMETER_MISMATCH.to_string(),
+                    ))
+                }
+                crate::state::TokenedCreate::Fresh => {}
             }
 
             // The product this stack is imported AS, addressed by the id the request carries
@@ -433,6 +455,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             product_id: resolved.product_id.clone(),
             provisioning_artifact_id: resolved.artifact_id.clone(),
             path_id: resolved.path_id.clone(),
+            // The import is performed in the Region this request was signed for, which is
+            // where the stack it adopts lives.
+            region: region.clone(),
+            // WHAT this import left standing: the stack it ADOPTED, which was already
+            // there and is known the moment the import is accepted. It is kept on the
+            // record as well as on the provisioned product, so this record still reports
+            // the stack it adopted once a termination has removed the provisioned product.
+            deployment: Some(crate::state::Deployment::Stack(stack.stack_id.clone())),
             created_time: now,
             completed_at,
             // An import carries no `Tags` member at all, and it provisions nothing: what the
@@ -479,6 +509,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             plan_created: false,
             launch_graph: Some(launch_graph),
             provisioning_user: Some(provisioning_user),
+            // Nothing has set a property on a provisioned product this request has just
+            // adopted the deployment of: `UpdateProvisionedProductProperties` is what sets
+            // one.
+            properties: std::collections::BTreeMap::new(),
         };
 
         let record_detail = record.detail(now);
@@ -486,7 +520,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store
             .provisioned_products
             .insert(provisioned_product_id, provisioned);
-        store.remember_provision_token(input.idempotency_token, record_id);
+        store.remember_provision_token(input.idempotency_token, record_id, fingerprint);
 
         Ok(ImportAsProvisionedProductOutput {
             record_detail: Some(record_detail),

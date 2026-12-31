@@ -12,8 +12,9 @@
 //! defined to be.
 //!
 //! So the vocabulary is not this emulator's to invent: WHICH names are public suffixes
-//! is the Public Suffix List, read here through the maintained crate that carries it
-//! ([`psl`]) rather than through a table written out beside the rule. A name whose
+//! is the Public Suffix List, read here through the tree's one home for that list
+//! ([`::service_common::public_suffix`], which calls the maintained crate carrying it)
+//! rather than through a table written out beside the rule. A name whose
 //! whole length is a suffix that list knows has no registrable label in front of it and
 //! is refused; every other name — one label under a known suffix, and a name under a
 //! suffix the list does not carry — is a domain a client can hold, and the member's own
@@ -32,8 +33,8 @@ use super::*;
 /// `true` when `domain` is itself a public suffix — a name the Public Suffix List
 /// carries in full, so nothing is registered AS it.
 ///
-/// The comparison is by LENGTH rather than by text: [`psl::suffix`] answers the
-/// suffix as a slice of the name it was given, so a suffix as long as the whole
+/// The comparison is by LENGTH rather than by text: the list answers the suffix as a
+/// tail of the name it was given, so a suffix as long as the whole
 /// name IS the whole name. A suffix the list does not know (`is_known` false, the
 /// wildcard every unlisted top-level label falls under) is not one AWS's sentence is
 /// about, so a name under one is left to the member's own constraints.
@@ -45,8 +46,8 @@ pub fn is_public_suffix(domain: &str) -> bool {
         .strip_suffix('.')
         .unwrap_or(domain)
         .to_ascii_lowercase();
-    ::psl::suffix(domain.as_bytes())
-        .is_some_and(|suffix| suffix.is_known() && suffix.as_bytes().len() == domain.len())
+    ::service_common::public_suffix::suffix_of(&domain)
+        .is_some_and(|suffix| suffix.is_known() && suffix.len() == domain.len())
 }
 
 /// Whether `domain` is a domain NAME: dot-separated labels, and nothing but labels.

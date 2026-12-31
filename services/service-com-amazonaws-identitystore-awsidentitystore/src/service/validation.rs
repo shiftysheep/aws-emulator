@@ -8,20 +8,31 @@
 //! `ValidationException` message this service states; it is reached from
 //! [`crate::service`]'s `override_refusal`, the one seam that sees a pre-handler refusal.
 //!
-//! Three rules distinguish it from the framework's default wording, and each holds for
+//! Six rules distinguish it from the framework's default wording, and each holds for
 //! every member of every operation, not for the ones a report happened to cite:
 //!
-//! 1. a reported `@pattern` is the expression the service APPLIES, not the model's trait
-//!    text: Smithy pattern semantics are a find, so the `^`/`$` anchors are not part of
-//!    it, and an ARN pattern carries the partition grammar rather than the model's loose
-//!    wildcard ([`runtime_pattern`]);
+//! 1. a reported `@pattern` is the expression that was APPLIED, not the model's trait
+//!    text: Smithy pattern semantics are a find, so the `^`/`$` anchors are not part of it
+//!    ([`runtime_pattern`]);
 //! 2. the offending value is NOT echoed for a member the model marks `@sensitive`
 //!    ([`SENSITIVE_MEMBERS`]) — the member path and the constraint still are;
 //! 3. violations on the scalar ELEMENTS of a list member are reported once, at the list
 //!    member, with the full set of constraints its element shape declares
-//!    ([`element_constraint_clauses`]).
+//!    ([`element_constraint_clauses`]);
+//! 4. a value longer than the maximum of the ATTRIBUTE TEXT shape its member targets is
+//!    stated as the attribute's size rather than as a constraint clause
+//!    ([`attribute_size_statement`]): that one class of refusal is a sentence about the
+//!    attribute, and it names the attribute by its path with no list position in it;
+//! 5. a member that failed several of its OWN constraints reports every one of them, in
+//!    the order this API states the classes in — the `@length` bound first for the
+//!    attribute text of a user or a group, the `@pattern` first for every other member
+//!    ([`in_reported_order`]);
+//! 6. the constraint set the elements of a collection — or the KEYS of a map — must
+//!    satisfy is one clause stating the whole set, over the member's value as the caller
+//!    sent it ([`constrained_part_message`], for the parts of a request the boundary walk
+//!    does not visit).
 //!
-//! NOTE on where this belongs: the three rules are AWS's wording, not this service's,
+//! NOTE on where this belongs: the rules are AWS's wording, not this service's,
 //! and sibling services carry their own copies of parts of them (an `unanchored` helper,
 //! the same composite list-member clause, the envelope itself — `grep -rln 'fn
 //! unanchored' services/*/src`). `services/common/src/validation.rs` is the staged home
@@ -35,7 +46,7 @@
 //! whose recorded behaviour their own suites pin, and the framework half is in the
 //! read-only vendored tree — so it is not made here under one service's issue. All this
 //! module holds that is service-specific is [`SENSITIVE_MEMBERS`] and
-//! [`RUNTIME_PARTITION_FORM`], which is what such a move would need from a service.
+//! [`ATTRIBUTE_TEXT_MEMBERS`], which is what such a move would need from a service.
 
 use std::collections::HashMap;
 
@@ -44,6 +55,8 @@ use ::aws_smithy_schema_server::constraints::{
     path, ElementConstraintsTrait, EnumTrait, LengthTrait, PatternTrait, RangeTrait, Violation,
     ViolationKind,
 };
+
+use super::refused_request;
 
 /// The path segment the validating walk writes for the step from a collection into one
 /// of its elements: a list element's path is `<member>.<1-based index>.member`.
@@ -56,14 +69,26 @@ const CONSTRAINT_SEPARATOR: &str = " failed to satisfy constraint: ";
 /// the expression itself.
 const PATTERN_REQUIREMENT: &str = "Member must satisfy regular expression pattern: ";
 
-/// The ARN partition as the model's patterns spell it: a wildcard that admits any
-/// string of lower-case letters and hyphens after `aws`.
+/// The ARN partition as the model's patterns spell it: a wildcard that admits any string
+/// of lower-case letters and hyphens after `aws`.
 const MODEL_PARTITION_WILDCARD: &str = "aws[a-z-]*";
 
-/// The ARN partition as the service reports it: the partition GRAMMAR — `aws` followed
-/// by up to three `-<segment>` parts, which is every published partition name
-/// (`aws`, `aws-cn`, `aws-us-gov`, `aws-iso`, `aws-iso-b`, …) and nothing else.
+/// The ARN partition as this API states it: the partition GRAMMAR — `aws` followed by up
+/// to three `-<segment>` parts, which is every published partition name (`aws`, `aws-cn`,
+/// `aws-us-gov`, `aws-iso`, `aws-iso-b`, …) and nothing else.
 const RUNTIME_PARTITION_FORM: &str = "aws(-[a-z]{1,5}){0,3}";
+
+/// The character class this model's two sensitive TEXT shapes spell: letters, marks,
+/// symbols, numbers, punctuation, tab, newline, carriage return and the three space
+/// characters the model writes literally (U+0020, U+00A0, U+3000).
+const MODEL_TEXT_CLASS: &str = "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r \u{a0}\u{3000}]";
+
+/// That class as this API states it for a modelled member: the same class and the Unicode
+/// FORMAT category, which is the class an ATTRIBUTE of a user or a group admits
+/// (`crate::state::attribute_text`). A FILTER's value is held to the narrower class, and a
+/// refusal from that check states the narrower one — which check refused the value is what
+/// decides which class a caller is shown.
+const RUNTIME_TEXT_CLASS: &str = "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\p{Cf}\\t\\n\\r \u{a0}\u{3000}]";
 
 /// The member names this service's model marks `@sensitive`.
 ///
@@ -113,6 +138,57 @@ pub const SENSITIVE_MEMBERS: &[&str] = &[
     "title",
     "type",
     "userName",
+    "userType",
+    "value",
+    "website",
+];
+
+/// The member names this service's model gives one of its ATTRIBUTE TEXT shapes —
+/// `SensitiveStringType` and `GroupDisplayName`, the two interchangeable sensitive text
+/// shapes every user and group attribute that holds free text targets
+/// (`@length(1..1024)` and one shared `@pattern`).
+///
+/// A MAX-length violation of one of these is the one refusal this service states as a
+/// sentence about the attribute rather than as a constraint clause
+/// ([`attribute_size_statement`]), so the set has to be known by member name: the
+/// violation a refusal is worded from carries a member PATH and a constraint class, and
+/// the shape the member targets is a MODEL fact the runtime `Schema` of a nested member
+/// does not carry (codegen attaches a member's own constraint traits and nothing that
+/// names its target shape).
+///
+/// Restated from the model, like [`SENSITIVE_MEMBERS`] beside it and audited the same
+/// way: `tests/all/error_message_rules.rs` derives the same set from the model's own
+/// member targets and fails when the two disagree, which is why this is `pub`. The names
+/// are every member whose target is one of those two shapes
+/// (`smithy_query(query="closure",operation="CreateUser,UpdateGroup")` plus
+/// `smithy_query(query="shape",shape="Group,Filter")`); by NAME, because in this model
+/// each of these names targets that shape wherever it appears — `attributeValue`
+/// included, which is this text on `Filter` and an unconstrained `document` elsewhere,
+/// and a document declares no length to exceed.
+pub const ATTRIBUTE_TEXT_MEMBERS: &[&str] = &[
+    "attributeValue",
+    "birthdate",
+    "country",
+    "description",
+    "display",
+    "displayName",
+    "familyName",
+    "formatted",
+    "givenName",
+    "honorificPrefix",
+    "honorificSuffix",
+    "locale",
+    "locality",
+    "middleName",
+    "nickName",
+    "postalCode",
+    "preferredLanguage",
+    "profileUrl",
+    "region",
+    "streetAddress",
+    "timezone",
+    "title",
+    "type",
     "userType",
     "value",
     "website",
@@ -172,17 +248,54 @@ enum Clause {
     },
 }
 
+/// Whose expression a clause reports when a value failed a `@pattern`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternSource {
+    /// The MODEL's trait, as the framework's walk recorded it. Two of this model's
+    /// expressions are not what this API states: the ARN partition, reported as the
+    /// partition grammar, and the sensitive text class, reported as the class an ATTRIBUTE
+    /// admits ([`runtime_pattern`]).
+    ModelTrait,
+    /// The expression this service APPLIED itself, reported as written — the checks in
+    /// [`crate::state::applied_constraints`] carry the expression they applied, so there is
+    /// nothing to restate.
+    Applied,
+}
+
 /// This service's `ValidationException` message for the violations the boundary
 /// validator found, or `None` when it found none.
 ///
-/// The envelope is AWS's: `1 validation error detected: <clause>`, or
+/// A value past the maximum of the attribute text shape its member targets is stated as
+/// the attribute's own size ([`attribute_size_statement`]); every other violation is
+/// worded in AWS's validation envelope: `1 validation error detected: <clause>`, or
 /// `N validation errors detected: <clause>; <clause>` — where N counts the CLAUSES,
 /// so a list member whose elements all failed is one error, not one per element.
 pub fn message(violations: &[Violation]) -> Option<String> {
-    let clauses: Vec<String> = group_violations(violations)
+    worded(violations, PatternSource::ModelTrait)
+}
+
+/// The same message for the violations one of this service's OWN checks found
+/// ([`crate::state::applied_constraints`]): each reports the expression that check
+/// applied, as written.
+pub fn applied_message(violations: &[Violation]) -> Option<String> {
+    worded(violations, PatternSource::Applied)
+}
+
+/// The message `violations` are worded in, reporting a `@pattern` from `source`.
+fn worded(violations: &[Violation], source: PatternSource) -> Option<String> {
+    if let Some(statement) = violations.iter().find_map(attribute_size_statement) {
+        return Some(statement);
+    }
+    let ordered = in_reported_order(violations);
+    let clauses: Vec<String> = group_violations(&ordered)
         .iter()
-        .map(render_clause)
+        .map(|clause| render_clause(clause, source))
         .collect();
+    envelope(&clauses)
+}
+
+/// The envelope AWS states `clauses` in, or `None` when there are none.
+fn envelope(clauses: &[String]) -> Option<String> {
     match clauses.len() {
         0 => None,
         1 => Some(format!("1 validation error detected: {}", clauses[0])),
@@ -191,6 +304,164 @@ pub fn message(violations: &[Violation]) -> Option<String> {
             clauses.join("; ")
         )),
     }
+}
+
+/// The fixed text of the statement an over-long attribute value is refused with, around
+/// the attribute's path and the maximum its shape declares.
+const ATTRIBUTE_SIZE_STATEMENT: (&str, &str, &str) = (
+    ": The attribute value of ",
+    " is larger than max size ",
+    ".",
+);
+
+/// The whole message a value past its ATTRIBUTE TEXT shape's maximum is refused with, or
+/// `None` when this violation is not that.
+///
+/// `<path>: The attribute value of <path> is larger than max size <max>.` — a sentence
+/// about the attribute, so it carries no clause and no envelope, and the path it names is
+/// the ATTRIBUTE's ([`attribute_path`]): a member of a list element names the member, not
+/// the position the element happened to hold.
+///
+/// Only a MAXIMUM, and only for these members: the minimum and the pattern of the very
+/// same members are stated as constraint clauses, so the two forms are not
+/// interchangeable.
+fn attribute_size_statement(violation: &Violation) -> Option<String> {
+    let ViolationKind::MaxLength(max) = &violation.kind else {
+        return None;
+    };
+    let path = attribute_path(&violation.path);
+    if !ATTRIBUTE_TEXT_MEMBERS.contains(&member_of(&violation.path)) {
+        return None;
+    }
+    let (of, larger, stop) = ATTRIBUTE_SIZE_STATEMENT;
+    Some(format!("{path}{of}{path}{larger}{max}{stop}"))
+}
+
+/// The ATTRIBUTE a member path names: the path with every list position — and the
+/// collection step beside it — left out, because what the attribute-size statement names
+/// is the attribute itself and a list carries one attribute however many entries it
+/// holds.
+fn attribute_path(path: &str) -> String {
+    let segments: Vec<&str> = path
+        .split('.')
+        .filter(|segment| *segment != COLLECTION_STEP && segment.parse::<usize>().is_err())
+        .collect();
+    segments.join(".")
+}
+
+/// The member a path is about: the last segment that is neither the collection step nor
+/// a list index, so an element of a list member counts as that member and a value inside
+/// a struct element counts as its own member.
+fn member_of(path: &str) -> &str {
+    path.rsplit('.')
+        .find(|segment| *segment != COLLECTION_STEP && segment.parse::<usize>().is_err())
+        .unwrap_or(path)
+}
+
+/// The violations in the order this service reports them: the members in the order the
+/// walk met them, and within one member its constraint classes in the order this API
+/// states them.
+///
+/// A value can fail several constraints of ONE member: an empty string below its minimum
+/// that its pattern admits no more, a resource id past its maximum that is also outside
+/// its pattern. Every one of them is reported — and WHICH comes first follows the same
+/// split rule 4 does. The ATTRIBUTE TEXT of a user or a group is checked as an attribute,
+/// which states the `@length` bound it broke before the `@pattern`; every other member is
+/// checked as a modelled value, which states the `@pattern` first. Neither is the order
+/// the walk runs its checks in (length before pattern, whichever member), so the order is
+/// restated here.
+fn in_reported_order(violations: &[Violation]) -> Vec<Violation> {
+    /// Where a constraint class sits in the order a member's clauses are stated in. Every
+    /// other class keeps the walk's own order, after these two.
+    fn rank(kind: &ViolationKind, attribute_text: bool) -> usize {
+        match kind {
+            ViolationKind::Pattern(_) if attribute_text => 1,
+            ViolationKind::Pattern(_) => 0,
+            ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) if attribute_text => 0,
+            ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => 1,
+            _ => 2,
+        }
+    }
+
+    // Where each member was first met, so the members keep the walk's order and one
+    // member's own clauses are gathered at it — read once per violation rather than by
+    // rescanning the slice per member, because the violation count is request-chosen and
+    // the work may not be its square.
+    let mut first_seen: HashMap<&str, usize> = HashMap::new();
+    for violation in violations {
+        let next = first_seen.len();
+        first_seen.entry(violation.path.as_str()).or_insert(next);
+    }
+    let mut ordered: Vec<(usize, usize, usize)> = violations
+        .iter()
+        .enumerate()
+        .map(|(order, violation)| {
+            let member = *first_seen
+                .get(violation.path.as_str())
+                .expect("every path was just indexed");
+            let attribute_text = ATTRIBUTE_TEXT_MEMBERS.contains(&member_of(&violation.path));
+            (member, rank(&violation.kind, attribute_text), order)
+        })
+        .collect();
+    ordered.sort_unstable();
+    ordered
+        .into_iter()
+        .map(|(_, _, order)| violations[order].clone())
+        .collect()
+}
+
+/// What a composite constraint requirement is stated OF.
+///
+/// The model constrains these two through the collection MEMBER rather than through a
+/// shape the boundary walk visits as a value of its own, so a service that applies one
+/// itself states it in one clause naming the whole set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstrainedPart {
+    /// The ELEMENTS of a list member.
+    Elements,
+    /// The KEYS of a map member.
+    MapKeys,
+}
+
+impl ConstrainedPart {
+    /// How the requirement names what it is about.
+    fn subject(self) -> &'static str {
+        match self {
+            Self::Elements => "Member",
+            Self::MapKeys => "Map keys",
+        }
+    }
+}
+
+/// The whole `ValidationException` message for a collection member whose `part` failed
+/// the constraint set `constraints`, over `value` — the member as the caller sent it.
+///
+/// For the constraints this service applies ITSELF, where the boundary walk cannot:
+/// a map's keys, which no codec writes as a constrained value, and an element shape whose
+/// applied expression is narrower than the model's trait. The clause states the whole
+/// SET, in the order a service reports it (the length maximum, the length minimum, the
+/// pattern, and — for elements — that an element must not be null), because the set is
+/// what the member's elements or keys have to satisfy and not the one rule this value
+/// happened to break.
+pub fn constrained_part_message(
+    member: &str,
+    value: &str,
+    part: ConstrainedPart,
+    constraints: &[ViolationKind],
+) -> String {
+    let requirements: Vec<String> = constraints
+        .iter()
+        .cloned()
+        // The set is the one the check that states it applied, so each expression in it is
+        // reported as that check wrote it.
+        .map(|kind| requirement_text(kind, PatternSource::Applied))
+        .collect();
+    let clauses = [format!(
+        "Value '{value}' at '{member}'{CONSTRAINT_SEPARATOR}{} must satisfy constraint: [{}]",
+        part.subject(),
+        requirements.join(", ")
+    )];
+    envelope(&clauses).expect("one clause is one message")
 }
 
 /// Fold the violations into one clause each, except those on the scalar elements of a
@@ -242,26 +513,35 @@ fn group_violations(violations: &[Violation]) -> Vec<Clause> {
     clauses
 }
 
-/// The clause's wording.
-fn render_clause(clause: &Clause) -> String {
+/// The clause's wording, reporting a `@pattern` from `source`.
+fn render_clause(clause: &Clause, source: PatternSource) -> String {
     match clause {
-        Clause::Single(violation) => format!(
-            "{} at '{}'{CONSTRAINT_SEPARATOR}{}",
-            value_fragment(&violation.path, violation.value.as_deref(), violation.sensitive),
-            violation.path,
-            requirement_of(violation)
-        ),
+        Clause::Single(violation) => {
+            // A clause about a COLLECTION member quotes the collection the caller sent,
+            // which the walk renders as its size alone ([`crate::service::refused_request`]
+            // reads it from the request); every other clause quotes the value the
+            // violation itself carries.
+            let quoted = refused_request::quoted_collection(&violation.path);
+            let value = quoted.as_deref().or(violation.value.as_deref());
+            format!(
+                "{} at '{}'{CONSTRAINT_SEPARATOR}{}",
+                value_fragment(&violation.path, value, violation.sensitive),
+                violation.path,
+                requirement_text(violation.kind.clone(), source)
+            )
+        }
         Clause::ListMember {
             member,
             constraints,
             values,
             withheld,
         } => {
-            // The value a list member failed on is the collection: the offending
-            // elements, bracketed, so the clause names the member the constraint is
-            // reported at and still shows what was in it. One element that failed
+            // The value a list member failed on is the collection AS SENT: a caller that
+            // diffs the quoted value against its request finds it. The offending elements
+            // are what is left when the request cannot be read — one element that failed
             // several of the element constraints is still one element.
-            let shown = (!values.is_empty()).then(|| format!("[{}]", values.join(", ")));
+            let shown = refused_request::quoted_collection(member)
+                .or_else(|| (!values.is_empty()).then(|| format!("[{}]", values.join(", "))));
             format!(
                 "{} at '{member}'{CONSTRAINT_SEPARATOR}Member must satisfy constraint: [{}]",
                 value_fragment(member, shown.as_deref(), *withheld),
@@ -295,24 +575,11 @@ fn value_fragment(path: &str, value: Option<&str>, withheld: bool) -> String {
 
 /// Whether the member at `path` is one the model marks `@sensitive`.
 ///
-/// The member a clause is about is the last segment of the path that is neither the
-/// collection step nor a list index, so an element of a sensitive list member counts as
-/// that member and a value inside a struct element counts as its own member.
+/// The member a clause is about is [`member_of`] the path, so an element of a sensitive
+/// list member counts as that member and a value inside a struct element counts as its
+/// own member.
 fn is_sensitive(path: &str) -> bool {
-    let member = path
-        .rsplit('.')
-        .find(|segment| *segment != COLLECTION_STEP && segment.parse::<usize>().is_err())
-        .unwrap_or(path);
-    SENSITIVE_MEMBERS.contains(&member)
-}
-
-/// The requirement half of a clause: what the value had to satisfy.
-///
-/// Rendered from the violation's KIND alone — through the framework's own wording, so a
-/// constraint class it learns to check cannot drift from this one — with the reported
-/// pattern put into the form the service applies ([`runtime_pattern`]).
-fn requirement_of(violation: &Violation) -> String {
-    requirement_text(violation.kind.clone())
+    SENSITIVE_MEMBERS.contains(&member_of(path))
 }
 
 /// The requirement a constraint class states.
@@ -323,7 +590,12 @@ fn requirement_of(violation: &Violation) -> String {
 /// Rendering the violation as it arrived and cutting the sentence up would be a defect:
 /// a value carrying the separator would splice itself into the requirement — and on a
 /// `@sensitive` member that is exactly the value this renderer withholds.
-fn requirement_text(kind: ViolationKind) -> String {
+///
+/// A `@pattern` is reported from `source`: the model's trait restated as the expression
+/// this API states ([`runtime_pattern`]), or the expression one of this service's own
+/// checks applied, as written — the anchors dropped either way, because Smithy pattern
+/// semantics are a find and an anchor is not part of what was applied.
+fn requirement_text(kind: ViolationKind, source: PatternSource) -> String {
     let rendered = Violation {
         path: String::new(),
         kind,
@@ -335,34 +607,55 @@ fn requirement_text(kind: ViolationKind) -> String {
         .split_once(CONSTRAINT_SEPARATOR)
         .map_or(rendered.as_str(), |(_, requirement)| requirement);
     match requirement.strip_prefix(PATTERN_REQUIREMENT) {
-        Some(pattern) => format!("{PATTERN_REQUIREMENT}{}", runtime_pattern(pattern)),
+        Some(pattern) => {
+            let unanchored = unanchored(pattern);
+            let reported = match source {
+                PatternSource::ModelTrait => runtime_pattern(&unanchored),
+                PatternSource::Applied => unanchored,
+            };
+            format!("{PATTERN_REQUIREMENT}{reported}")
+        }
         None => requirement.to_string(),
     }
 }
 
-/// A `@pattern` as the service reports it: the expression it APPLIES.
-///
-/// Smithy pattern semantics are a find, so the model's `^`/`$` anchors are not part of
-/// the expression being applied and are not reported; an ARN pattern reports the
-/// partition grammar rather than the model's loose wildcard, so a caller that validates
-/// input locally with the reported expression admits exactly the partitions the service
-/// does.
-///
-/// REPORTED, not ENFORCED: the validating walk keeps applying the model's own trait, so
-/// the partition form reported here is the narrower of the two — the emulator still
-/// accepts a partition string the model's wildcard admits and this expression does not.
-/// The reported form is what a caller is told; do not read it as what was checked.
-fn runtime_pattern(pattern: &str) -> String {
+/// A `@pattern` without the anchors the model writes around it: Smithy pattern semantics
+/// are a find, so an anchor is not part of the expression being applied and is not
+/// reported.
+fn unanchored(pattern: &str) -> String {
     let unanchored = pattern.strip_prefix('^').unwrap_or(pattern);
     // Only an ANCHOR is dropped: a trailing `\$` is an escaped dollar sign the
     // expression matches literally, so that `$` stays. The run of backslashes before it
     // decides — an odd number escapes it, an even number (including none) leaves it the
     // anchor.
-    let unanchored = match unanchored.strip_suffix('$') {
-        Some(body) if body.chars().rev().take_while(|c| *c == '\\').count() % 2 == 0 => body,
-        _ => unanchored,
-    };
-    unanchored.replace(MODEL_PARTITION_WILDCARD, RUNTIME_PARTITION_FORM)
+    match unanchored.strip_suffix('$') {
+        Some(body) if body.chars().rev().take_while(|c| *c == '\\').count() % 2 == 0 => {
+            body.to_string()
+        }
+        _ => unanchored.to_string(),
+    }
+}
+
+/// A `@pattern` of the MODEL as this API states it.
+///
+/// Two of this model's expressions are not the ones a caller is told about. An ARN pattern
+/// spells the partition as a wildcard admitting any string of lower-case letters after
+/// `aws`; this API states the partition GRAMMAR, which is every published partition name
+/// and nothing else, and applies it to the ids it resolves a resource by
+/// ([`crate::state::applied_constraints`]). And the sensitive TEXT class is stated with the
+/// Unicode format category, which is the class an ATTRIBUTE of a user or a group admits
+/// (`crate::state::attribute_text`), so a caller reading a refused modelled member is told
+/// the class this API admits that text in.
+///
+/// STATED, not in every case APPLIED: the walk keeps applying the model's own trait, so a
+/// modelled string member carrying a format character is still refused, and a partition
+/// string only the wildcard admits is still accepted where no check of this service's
+/// reaches it. The stated form is what a caller is told; do not read it as what every
+/// layer checked.
+fn runtime_pattern(pattern: &str) -> String {
+    pattern
+        .replace(MODEL_PARTITION_WILDCARD, RUNTIME_PARTITION_FORM)
+        .replace(MODEL_TEXT_CLASS, RUNTIME_TEXT_CLASS)
 }
 
 /// The top-level list member an element-level violation belongs to, or `None` when the
@@ -423,10 +716,16 @@ fn element_constraint_clauses(name: &str) -> Option<Vec<String>> {
             .and_then(|found| found.as_any().downcast_ref::<LengthTrait>())
         {
             if let Some(max) = length.max {
-                clauses.push(requirement_text(ViolationKind::MaxLength(max)));
+                clauses.push(requirement_text(
+                    ViolationKind::MaxLength(max),
+                    PatternSource::ModelTrait,
+                ));
             }
             if let Some(min) = length.min {
-                clauses.push(requirement_text(ViolationKind::MinLength(min)));
+                clauses.push(requirement_text(
+                    ViolationKind::MinLength(min),
+                    PatternSource::ModelTrait,
+                ));
             }
         }
         if let Some(range) = traits
@@ -434,31 +733,41 @@ fn element_constraint_clauses(name: &str) -> Option<Vec<String>> {
             .and_then(|found| found.as_any().downcast_ref::<RangeTrait>())
         {
             if let Some(max) = range.max {
-                clauses.push(requirement_text(ViolationKind::MaxValue(bound(max))));
+                clauses.push(requirement_text(
+                    ViolationKind::MaxValue(bound(max)),
+                    PatternSource::ModelTrait,
+                ));
             }
             if let Some(min) = range.min {
-                clauses.push(requirement_text(ViolationKind::MinValue(bound(min))));
+                clauses.push(requirement_text(
+                    ViolationKind::MinValue(bound(min)),
+                    PatternSource::ModelTrait,
+                ));
             }
         }
         if let Some(pattern) = traits
             .get(&PatternTrait::TRAIT_ID)
             .and_then(|found| found.as_any().downcast_ref::<PatternTrait>())
         {
-            clauses.push(requirement_text(ViolationKind::Pattern(
-                pattern.regex.to_string(),
-            )));
+            clauses.push(requirement_text(
+                ViolationKind::Pattern(pattern.regex.to_string()),
+                PatternSource::ModelTrait,
+            ));
         }
         if let Some(values) = traits
             .get(&EnumTrait::TRAIT_ID)
             .and_then(|found| found.as_any().downcast_ref::<EnumTrait>())
         {
-            clauses.push(requirement_text(ViolationKind::EnumValue(
-                values
-                    .values
-                    .iter()
-                    .map(|value| (*value).to_string())
-                    .collect(),
-            )));
+            clauses.push(requirement_text(
+                ViolationKind::EnumValue(
+                    values
+                        .values
+                        .iter()
+                        .map(|value| (*value).to_string())
+                        .collect(),
+                ),
+                PatternSource::ModelTrait,
+            ));
         }
         // An element shape whose only constraint is one no trait here describes
         // (`@uniqueItems`, say, which bounds the LIST and not its elements) has no
@@ -466,7 +775,10 @@ fn element_constraint_clauses(name: &str) -> Option<Vec<String>> {
         if clauses.is_empty() {
             continue;
         }
-        clauses.push(requirement_text(ViolationKind::MissingRequiredMember));
+        clauses.push(requirement_text(
+            ViolationKind::MissingRequiredMember,
+            PatternSource::ModelTrait,
+        ));
         match &resolved {
             // Two inputs declaring this name with different element constraints: which
             // one is being validated is not knowable here, so neither is reported.

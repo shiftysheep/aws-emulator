@@ -27,7 +27,7 @@
 //! rather than from the first one, and the page that follows read at two sizes. The cursor a
 //! listing hands out of its own accord is the subject of `crate::listing_page_cursor_form`,
 //! which spans the same rule over the collections walked by an address the caller composed as
-//! well; the account's API KEYS are walked by an OPAQUE cursor instead, which is the subject of
+//! well; the account's API KEYS are walked the same way, which is the subject of
 //! `crate::api_key_collection_cursor`.
 
 use serde_json::{json, Value};

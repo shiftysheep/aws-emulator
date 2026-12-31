@@ -184,6 +184,22 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "ApplicationInsights",
         SdkDiagnostic::Attempts,
     ),
+    // Amazon AppStream 2.0's SDK names it by that model's own `sdkId` (`AppStream`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` the type names of its resources carry — so the name is neither its
+    // signing name (`appstream`) nor its endpoint prefix (`appstream2`). The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::AppStream::Application` whose declared `AppBlockArn` names no app block carries it
+    // (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `appstream__cloudformation.deploy-appstream-application-missing-app-block-rejected`,
+    // whose reason reads `Resource handler returned message: "<the service's sentence>
+    // (Service: AppStream, Status Code: <the status that service answered>, Request ID: …)
+    // (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: NotFound)`). Every type this
+    // emulator provisions over this signing name is that service's (the streaming estate and
+    // the application-and-identity estate beside it,
+    // [`crate::state::provisioner::appstream_resources`] and
+    // [`crate::state::provisioner::appstream_estate`]).
+    ("appstream", "AppStream", SdkDiagnostic::Attempts),
     // AWS AppSync's SDK names it by that model's own `sdkId` (`AppSync`,
     // `smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` the type names of its resources carry. The shape is the
@@ -1104,6 +1120,24 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // Rbin, Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
     // HandlerErrorCode: InvalidRequest)`).
     ("rbin", "Rbin", SdkDiagnostic::Attempts),
+    // Amazon Web Services Resource Explorer's SDK names it `ResourceExplorer2` — that model's
+    // own `sdkId` (`Resource Explorer 2`, `smithy_query(query="service_info")` on that service's
+    // model) without the spaces, exactly as Amazon Route 53's below is — so the name is neither
+    // its signing name (`resource-explorer-2`) nor that name initial-capped. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::ResourceExplorer2::View` whose declared `Filters.FilterString` carries free-form text
+    // carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__resource-explorer-2.deploy-rex-view-free-text-filter-string-rejected`,
+    // whose reason reads `Resource handler returned message: "Could not create the view: <the
+    // service's sentence> (Service: ResourceExplorer2, Status Code: 400, Request ID: …) (SDK
+    // Attempt Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). Every resource
+    // type this emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::resource_explorer`]).
+    (
+        crate::state::provisioner::resource_explorer::RESOURCE_EXPLORER_SIGNING_NAME,
+        "ResourceExplorer2",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon Route 53's SDK names it by its `sdkId` without the space, exactly as
     // Application Auto Scaling's does (`smithy_query(query="service_info")`: `sdkId:
     // "Route 53"`). The shape is the ATTEMPT-counting one, as the recorded
@@ -2691,6 +2725,35 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     ("ec2", "ModifySubnetAttribute", SdkDiagnostic::Envelope),
     ("ec2", "DescribeSubnets", SdkDiagnostic::Envelope),
     ("ec2", "DeleteSubnet", SdkDiagnostic::Envelope),
+    // The ENCLAVE CERTIFICATE IAM ROLE ASSOCIATION of Amazon EC2
+    // ([`crate::state::provisioner::enclave_certificate_associations`]) is provisioned by a
+    // provider that words the ATTEMPT-counting shape as well, where that service's entry above
+    // carries the semicolon-separated one its launch template's provider words. Read from the
+    // recorded `ResourceStatusReason` of an `AWS::EC2::EnclaveCertificateIamRoleAssociation`
+    // whose `CertificateArn` names a certificate the certificate manager holds none under (in
+    // the behavioral corpus `simparity-behavioral-aws-v1`, check `acm__cloudformation__ec2__\
+    // iam__s3.deploy-ec2-enclave-certificate-iam-role-association-unknown-certificate-rejected`,
+    // whose reason reads `Resource handler returned message: "<the service's sentence> (Service:
+    // Ec2, Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
+    // HandlerErrorCode: InvalidRequest)` — with no error code and no proxy among the fields).
+    // The rows beside the create are the same provider's other calls — the read its drift
+    // detection makes and the delete that takes the association away — which word the shape it
+    // words, and which no other type this emulator provisions makes.
+    (
+        "ec2",
+        "AssociateEnclaveCertificateIamRole",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ec2",
+        "GetAssociatedEnclaveCertificateIamRoles",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ec2",
+        "DisassociateEnclaveCertificateIamRole",
+        SdkDiagnostic::Attempts,
+    ),
     // The MOUNT TARGET of an Amazon EFS file system ([`provisioning::efs_resources`]) is
     // provisioned by a provider that words NO diagnostic around a refusal of any class but a
     // refused REQUEST, where that service's entry above carries the attempt-counting shape its

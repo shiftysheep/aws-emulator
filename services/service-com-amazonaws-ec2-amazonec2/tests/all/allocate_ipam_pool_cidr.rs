@@ -986,8 +986,7 @@ async fn an_allocation_refuses_what_the_pool_cannot_hand_out() {
                 ("TagSpecification.1.Tag.1.Value", "wrong"),
             ],
             code: INVALID_PARAMETER_VALUE,
-            message: "'ipam-pool' is not a valid resource type for tagging on \
-                      AllocateIpamPoolCidr",
+            message: "'ipam-pool' is not a valid taggable resource type for this operation.",
         },
     ];
 

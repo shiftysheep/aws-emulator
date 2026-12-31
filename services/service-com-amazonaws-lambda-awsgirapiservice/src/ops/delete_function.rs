@@ -13,6 +13,11 @@
 //! ACCEPTED, with 202, and the function reports `Deleting` until its removal falls due
 //! ([`crate::state::FunctionRecord::begin_teardown`]).
 //!
+//! The operation is `@idempotent`, so a delete naming a published version the function no
+//! longer holds is answered the same 204 as the one that removed it: the state it asks for
+//! already holds. The function's own absence is still a `ResourceNotFoundException`, because
+//! nothing of a function this Region holds no record of was ever deleted here.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -185,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // qualifier, else the `Qualifier` parameter's, else the unpublished version
         // (`crate::state::addressed_function_version`, the same reading the resolution below
         // makes, so a pair whose two halves disagree is still stated first).
-        let (_, addressed_version) = crate::state::addressed_function_version(
+        let (reference, addressed_version) = crate::state::addressed_function_version(
             &input.function_name,
             input.qualifier.as_deref(),
         )
@@ -221,29 +226,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
 
-        let (record, version) = crate::state::resolve_function(
+        // Whether this Region HOLDS the function the request addresses at all, read before the
+        // resolution below takes the store mutably — and read through the same two readings
+        // that resolution opens with, so the two agree on what "holds" means: a reference
+        // naming another Region names no function of this endpoint
+        // (`crate::state::foreign_region_function_message`), and a function whose teardown the
+        // clock has already finished is gone
+        // (`ComAmazonawsLambdaAwsgirapiserviceState::drop_torn_down_functions`, the removal
+        // that was owed at this instant even if nobody had called).
+        store.drop_torn_down_functions(now);
+        let holds_the_function =
+            crate::state::foreign_region_function_message(&reference, &region).is_none()
+                && store.function(&region, &reference.name).is_some();
+        // "To delete a specific function version, use the Qualifier parameter" — and this
+        // operation is `@idempotent`
+        // (`smithy_query(query="operation",operation="DeleteFunction")`), so a delete naming a
+        // published version number a function this Region holds no longer has asks for a state
+        // that ALREADY holds: that version is gone. There is nothing left to remove and
+        // nothing for the caller to do differently, so it is answered the same 204 as the
+        // delete that removed it, which is what lets a cleanup path repeat its deletes.
+        //
+        // Recorded behaviour covers the REPEAT of a version that was published and removed; that
+        // a version number the function never published is answered the same way is inferred
+        // from the `@idempotent` trait alone, which says nothing about how the version a
+        // qualifier names came to be absent.
+        let names_a_version_number = addressed_version.parse::<u64>().is_ok();
+
+        let (record, version) = match crate::state::resolve_function(
             &mut store,
             &input.function_name,
             input.qualifier.as_deref(),
             &region,
             now,
-        )
-        .map_err(|failure| match failure {
-            crate::state::ResolveFailure::Malformed(message) => {
-                DeleteFunctionErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        r#type: None,
-                        message: Some(message),
-                    },
-                )
-            }
-            crate::state::ResolveFailure::NotFound(message) => {
-                DeleteFunctionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    r#type: None,
-                    message: Some(message),
+        ) {
+            Ok(resolved) => resolved,
+            // The FUNCTION's own absence is a different answer from a version's: this call
+            // removed nothing of a function this Region does not hold, so it stays the
+            // not-found the resolution worded — naming the ARN the request addressed.
+            Err(crate::state::ResolveFailure::NotFound(_))
+                if names_a_version_number && holds_the_function =>
+            {
+                return Ok(DeleteFunctionOutput {
+                    status_code: DELETE_COMPLETE_STATUS,
                 })
             }
-        })?;
+            Err(failure) => {
+                return Err(match failure {
+                    crate::state::ResolveFailure::Malformed(message) => {
+                        DeleteFunctionErrorModeled::InvalidParameterValueException(
+                            InvalidParameterValueException {
+                                r#type: None,
+                                message: Some(message),
+                            },
+                        )
+                    }
+                    crate::state::ResolveFailure::NotFound(message) => {
+                        DeleteFunctionErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                r#type: None,
+                                message: Some(message),
+                            },
+                        )
+                    }
+                }
+                .into())
+            }
+        };
         let name = record.config.name.clone();
         let qualified = input.qualifier.is_some()
             || crate::state::parse_function_reference(&input.function_name)

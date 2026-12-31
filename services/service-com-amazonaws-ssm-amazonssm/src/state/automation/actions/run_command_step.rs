@@ -228,9 +228,11 @@ async fn call(
         .await
     {
         Ok(answer) if (200..300).contains(&answer.status) => Ok(answer),
-        Ok(answer) => Err(ActionOutcome::Verification(
-            super::aws_api_step::client_error(api, &answer),
-        )),
+        Ok(answer) => Err(ActionOutcome::Refused(super::RefusedCall::new(
+            SSM_SERVICE,
+            api,
+            &answer,
+        ))),
         // A call that did not finish inside the step's OWN window established nothing: the
         // step stays parked and is reported as having outlived that window rather than as a
         // call this emulator refused.

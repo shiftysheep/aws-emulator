@@ -105,6 +105,12 @@ pub(crate) async fn iam(
 }
 
 /// Create a role in IAM carrying `document` and hand back the ARN IAM minted for it.
+///
+/// The role also gets the permissions policy a Ground Station recording role is provisioned
+/// with — `s3:PutObject`, the grant the access check Ground Station makes before it stores an
+/// `s3RecordingConfig` needs — because these suites are about the bucket RESOLUTION and must
+/// not have a row refused for a grant that is beside their point. What that grant decides is
+/// the sibling suite `all/groundstation_recording_access_check.rs`'s subject.
 pub(crate) async fn role_with_trust(
     router: &MultiServiceRouter,
     name: &str,
@@ -120,7 +126,37 @@ pub(crate) async fn role_with_trust(
         status, 200,
         "CreateRole {name:?}: expected the role to be persisted, got {status}: {created}"
     );
+    grant_object_writes(router, name).await;
     element(&created, "Arn")
+}
+
+/// Attach the recording write grant to `role_name`: `s3:PutObject` on every object, the
+/// permission Ground Station's own setup documents for a role an `s3RecordingConfig` names.
+pub(crate) async fn grant_object_writes(router: &MultiServiceRouter, role_name: &str) {
+    let document = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "*",
+        }],
+    })
+    .to_string();
+    let (status, answer) = iam(
+        router,
+        "PutRolePolicy",
+        &[
+            ("RoleName", role_name),
+            ("PolicyName", "gs-recording-write"),
+            ("PolicyDocument", &document),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "PutRolePolicy {role_name:?}: expected the recording grant to be attached, got \
+         {status}: {answer}"
+    );
 }
 
 /// A trust policy letting `principal` assume the role.

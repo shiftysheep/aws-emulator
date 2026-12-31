@@ -116,6 +116,13 @@ const CREATE_MEMBERS: &[&str] = &["Description", "FunctionVersion", "Name", "Rou
 /// but the alias's own name, which addresses that call instead.
 const UPDATE_MEMBERS: &[&str] = &["Description", "FunctionVersion", "RoutingConfig"];
 
+/// The members it takes for an alias whose VERSION a CodeDeploy DEPLOYMENT is moving
+/// ([`update_leaving_the_version`]): everything above but the two the deployment itself
+/// writes — the version the alias invokes and the weighted routing it splits its invocations
+/// by, which are exactly what a traffic shift moves
+/// ([`crate::state::codedeploy_alias_update`]).
+const UPDATE_MEMBERS_LEAVING_THE_VERSION: &[&str] = &["Description"];
+
 /// Create the alias an `AWS::Lambda::Alias` declares, in AWS Lambda itself — so a client
 /// that deployed the stack invokes the function through the alias the template published.
 ///
@@ -186,6 +193,40 @@ pub(super) async fn update(
     resource: &StoredResource,
     declared_properties: &Value,
 ) -> Result<Created, Refusal> {
+    update_members(ctx, region, resource, declared_properties, UPDATE_MEMBERS).await
+}
+
+/// The same change with the VERSION left where it is, for an alias whose declaration hands
+/// the move to a CodeDeploy deployment ([`crate::state::codedeploy_alias_update`]).
+///
+/// Everything else the declaration states is applied by the call a client makes for it, since
+/// no deployment carries a description or a provisioned-concurrency configuration; the version
+/// and the weighted routing are the deployment's to write, and writing them here would cut the
+/// alias over to the new version before any traffic shift or validation had run.
+pub(super) async fn update_leaving_the_version(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared_properties: &Value,
+) -> Result<Created, Refusal> {
+    update_members(
+        ctx,
+        region,
+        resource,
+        declared_properties,
+        UPDATE_MEMBERS_LEAVING_THE_VERSION,
+    )
+    .await
+}
+
+/// The change both of the two above make, over the members each sends.
+async fn update_members(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared_properties: &Value,
+    members: &[&str],
+) -> Result<Created, Refusal> {
     let asked = StoredResource {
         properties: declared_properties.clone(),
         ..resource.clone()
@@ -193,7 +234,7 @@ pub(super) async fn update(
     refuse_unmapped_properties(&asked)?;
     let (function, name) = addressed(resource, declared_properties)?;
     let mut request = Map::new();
-    for member in UPDATE_MEMBERS {
+    for member in members {
         if let Some(value) = declared(declared_properties, member) {
             request.insert((*member).to_string(), modelled_member(member, value)?);
         }
@@ -328,7 +369,7 @@ async fn delete_alias(
 /// own identifier for the alias, so the two can never disagree about which alias one names —
 /// and otherwise from the declaration, which is all a resource whose create never answered
 /// has.
-fn addressed(
+pub(super) fn addressed(
     resource: &StoredResource,
     declared_properties: &Value,
 ) -> Result<(String, String), Refusal> {

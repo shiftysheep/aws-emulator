@@ -375,7 +375,7 @@ async fn a_body_value_outside_a_modelled_bound_is_refused_as_a_bad_request() {
 async fn a_uri_bound_value_outside_its_bound_keeps_the_modelled_validation_exception() {
     let router = emulator();
 
-    let cases: [(&str, &str, String); 7] = [
+    let cases: [(&str, &str, String); 6] = [
         (
             "a workspace id that is not workspace-shaped",
             "GET",
@@ -406,11 +406,9 @@ async fn a_uri_bound_value_outside_its_bound_keeps_the_modelled_validation_excep
             "GET",
             format!("/workspaces?maxResults={}", MAX_RESULTS_CEILING + 1),
         ),
-        (
-            "maxResults past the range maximum on ListVersions",
-            "GET",
-            format!("/versions?maxResults={}", MAX_RESULTS_CEILING + 1),
-        ),
+        // `ListVersions` is NOT among the rows: it answers the whole catalogue whatever
+        // `maxResults` names, including a value outside the published range, so the member
+        // is not one its request line carries to the walk at all (`list_versions`).
     ];
 
     for (case, method, uri) in cases {

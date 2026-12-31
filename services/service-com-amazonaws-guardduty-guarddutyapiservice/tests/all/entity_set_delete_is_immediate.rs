@@ -9,17 +9,15 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: the delete of
-//! an entity set is accepted when the call is served, so the set stops being one the
-//! detector HOLDS the instant the delete answers. From that instant —
+//! an entity set takes the set away when the call is served, so the detector HOLDS it
+//! no more the instant the delete answers. From that instant —
 //! with no wait and no second call — the listing stops naming it, the slot it occupied
 //! among the detector's sets is free so a create of the same name is served, a replayed
 //! `ClientToken` mints a new set instead of handing the deleted one back, and every
-//! WRITE that carries its id (an update, a second delete) is refused exactly
+//! call that carries its id — the read, an update, a second delete — is refused exactly
 //! as an id no create ever minted is: the absence refusal both families word
 //! an absence with ([`crate::set_delete_terminality::assert_entity_set_absent`]).
-//! Nothing a refused write does brings the set back into service. The READ is the one
-//! call that still answers for the id: the deletion is asynchronous, so it REPORTS the
-//! deletion's own progress (`entity_set_delete_window.rs` owns that window).
+//! Nothing a refused call does brings the set back into service.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and both
@@ -39,8 +37,7 @@ use serde_json::{json, Value};
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_DELETED,
-    ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -408,11 +405,10 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                 );
             }
 
-            // Every WRITE that carries the id is the absence refusal from that same
+            // Every call that carries the id is the absence refusal from that same
             // instant, repeated so it is the state the store is in rather than a phase a
-            // caller can wait out. The READ is not one of them: the deletion is reported
-            // through the read, so it answers the delete's own progress — and no refused
-            // write brought the set back into service.
+            // caller can wait out — and no refused call brought the set back into
+            // service.
             for attempt in 1..=REPEATED_WRITES {
                 let (status, body) = family.update(&router, &detector_id, &set_id).await;
                 assert_entity_set_absent(
@@ -429,19 +425,12 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                     &set_id,
                 );
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                let read_case = format!("{case}: read {attempt} after the delete");
-                if status == 200 {
-                    let reported = body["status"].as_str().unwrap_or_default();
-                    assert!(
-                        [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
-                        "case {read_case:?}: a read of a deleted set reports the deletion, got \
-                         {body:?}"
-                    );
-                } else {
-                    // Once the clock has taken the retained record away the id resolves
-                    // to nothing, which is the family's absence.
-                    assert_entity_set_absent(&read_case, status, &body, &set_id);
-                }
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
+                );
             }
 
             // The slot the deleted set held is free: a create carrying the very same

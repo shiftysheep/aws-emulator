@@ -13,9 +13,9 @@
 //! miss the id shape in a different way each (length, case, separator, group count,
 //! wrapper, the modelled maximum length), and page sizes from the smallest the model admits
 //! through the stored count to the largest, plus the absent one. The last case drives the
-//! decision function directly, over `maxResults` values the wire-level boundary validator
-//! refuses before a handler sees them, so the clamp that keeps a paging loop terminating is
-//! covered too.
+//! decision function directly, over `maxResults` values on either side of the `range 1..50`
+//! the member publishes — which Device Advisor serves rather than refuses — so what the rule
+//! makes of a size that bounds a page by nothing is covered too.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_iotdeviceadvisor_iotsenateservice as iotdeviceadvisor;
@@ -354,21 +354,21 @@ struct Row<'a> {
     expected: Decided<'a>,
 }
 
-/// The shared decision itself, over input classes including ones the wire-level boundary
-/// validator refuses before any handler sees them.
+/// The shared decision itself, over every input class — the page sizes on either side of
+/// the range the member publishes included, since a listing is served for those too.
 #[test]
 fn the_shared_paging_decision_maps_every_input_class() {
     // The positions the listing this decision is made for holds: the ids of its entries,
     // which are exactly the values it hands a `nextToken` out for.
-    let held: Vec<String> = (0..3).map(|_| iotdeviceadvisor::state::new_uuid()).collect();
+    let held: Vec<String> = (0..3).map(|_| iotdeviceadvisor::state::new_resource_id()).collect();
     let positions: Vec<&str> = held.iter().map(String::as_str).collect();
     let issued = held[1].clone();
     // A value with the very shape of an id this service mints, naming no entry the listing
     // holds — a forged, stale or cross-listing token.
-    let unissued = iotdeviceadvisor::state::new_uuid();
+    let unissued = iotdeviceadvisor::state::new_resource_id();
     let max = usize::try_from(iotdeviceadvisor::state::MAX_RESULTS_MAX).expect("a positive bound");
 
-    let rows: [Row; 9] = [
+    let rows: [Row; 10] = [
         Row {
             case: "no paging members at all",
             next_token: None,
@@ -399,19 +399,27 @@ fn the_shared_paging_decision_maps_every_input_class() {
             max_results: Some(iotdeviceadvisor::state::MAX_RESULTS_MAX),
             expected: Decided::Page(None, max),
         },
-        // The two rows below the modelled `range 1..50` are unreachable over the wire, but
-        // the rule still has to leave a page size a paging loop makes progress with.
+        // A page size outside the modelled `range 1..50` reaches the rule now that Device
+        // Advisor does not refuse a listing for it: a size of zero or less bounds the page
+        // by nothing, which is the same request as naming none, and a larger one is the
+        // size the caller asked for.
         Row {
             case: "a page size of zero",
             next_token: None,
             max_results: Some(0),
-            expected: Decided::Page(None, 1),
+            expected: Decided::Page(None, max),
         },
         Row {
             case: "a negative page size",
             next_token: None,
             max_results: Some(-7),
-            expected: Decided::Page(None, 1),
+            expected: Decided::Page(None, max),
+        },
+        Row {
+            case: "a page size past the largest the model admits",
+            next_token: None,
+            max_results: Some(iotdeviceadvisor::state::MAX_RESULTS_MAX + 1),
+            expected: Decided::Page(None, max + 1),
         },
         Row {
             case: "a token no listing could have issued",

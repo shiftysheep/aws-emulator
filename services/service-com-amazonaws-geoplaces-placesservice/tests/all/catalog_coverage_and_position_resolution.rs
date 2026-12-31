@@ -351,7 +351,7 @@ async fn a_country_filter_selects_the_homonym_in_that_country() {
 async fn every_place_type_the_catalog_holds_is_selectable_and_reported() {
     // `GeocodeFilterPlaceType`, the enum `GeocodeFilter$IncludePlaceTypes` targets,
     // split into the types this catalog seeds a record at and the types it does not.
-    const SELECTABLE_AND_SEEDED: [&str; 7] = [
+    const SELECTABLE_AND_SEEDED: [&str; 8] = [
         "Country",
         "Region",
         "Locality",
@@ -359,9 +359,9 @@ async fn every_place_type_the_catalog_holds_is_selectable_and_reported() {
         "PointAddress",
         "PointOfInterest",
         "SecondaryAddress",
+        "Street",
     ];
-    const SELECTABLE_AND_NOT_SEEDED: [&str; 3] =
-        ["PostalCode", "Street", "InterpolatedAddress"];
+    const SELECTABLE_AND_NOT_SEEDED: [&str; 2] = ["PostalCode", "InterpolatedAddress"];
     /// Levels the catalog seeds and `PlaceType` names, which the geocode filter's
     /// own enum cannot name: they are REPORTED, not selected.
     const SEEDED_AND_NOT_SELECTABLE: [&str; 2] = ["SubRegion", "District"];
@@ -1076,8 +1076,8 @@ async fn a_refusal_names_the_member_at_fault_and_the_rule_it_broke() {
             method: "POST",
             path: "/v2/search-text",
             body: Some(json!({"MaxResults": 5})),
-            expected: "Exactly one of the following fields must be set: 'QueryId', \
-                       'QueryText'.",
+            expected: "Exactly one of the following fields must be set: 'QueryText', \
+                       'QueryId'.",
         },
         MessageRow {
             case: "get-place-unknown-id",
@@ -1159,7 +1159,7 @@ async fn a_refusal_names_the_member_at_fault_and_the_rule_it_broke() {
             method: "POST",
             path: "/v2/geocode",
             body: Some(json!({"QueryText": "Seattle", "Language": "e"})),
-            expected: "'Language' must have a length of at least 2",
+            expected: "'Language' must have length at least 2",
         },
         MessageRow {
             // `QueryPosition` is `Position`, `@length 2..2`.
@@ -1167,14 +1167,14 @@ async fn a_refusal_names_the_member_at_fault_and_the_rule_it_broke() {
             method: "POST",
             path: "/v2/reverse-geocode",
             body: Some(json!({"QueryPosition": [-122.3493]})),
-            expected: "'QueryPosition' must have a length of at least 2",
+            expected: "'QueryPosition' must have length at least 2",
         },
         MessageRow {
             case: "reverse-geocode-three-element-position",
             method: "POST",
             path: "/v2/reverse-geocode",
             body: Some(json!({"QueryPosition": [-122.3493, 47.6205, 10.0]})),
-            expected: "'QueryPosition' must have a length of at most 2",
+            expected: "'QueryPosition' must have length at most 2",
         },
         MessageRow {
             // `QueryPosition` is `@required`.
@@ -1477,7 +1477,7 @@ async fn every_refusal_carries_the_reason_and_the_field_list_the_model_requires(
             path: "/v2/autocomplete",
             body: Some(json!({"QueryText": "Space", "Language": "e"})),
             reason: REASON_FIELD_VALIDATION_FAILED,
-            expected: "'Language' must have a length of at least 2",
+            expected: "'Language' must have length at least 2",
             fields: &["Language"],
         },
         EnvelopeRow {
@@ -1495,12 +1495,15 @@ async fn every_refusal_carries_the_reason_and_the_field_list_the_model_requires(
         },
         EnvelopeRow {
             // Found INSIDE a handler rather than at the boundary: an id this
-            // service never issued carries the modeled shape just the same.
+            // service never issued carries the modeled shape just the same. A
+            // handle whose spelling this service cannot read back is a value that
+            // breaks the rule of the MEMBER it arrived on, so the reason is the
+            // field-validation one like every other member rule.
             case: "get-place-unknown-id",
             method: "GET",
             path: "/v2/place/NOTAPLACEIDTHISSERVICEEVERISSUED00000000",
             body: None,
-            reason: "CannotParse",
+            reason: REASON_FIELD_VALIDATION_FAILED,
             expected: "'PlaceId' must be a valid ID.",
             fields: &["PlaceId"],
         },
@@ -1542,8 +1545,8 @@ struct AreaRow {
 /// not require a search area, as a permission.
 ///
 /// The rows are every combination of the group an operation can be sent (none, each
-/// pair, all three) on each of the three operations that declare it, so no row's
-/// outcome can come from matching one recorded request's shape.
+/// one alone, each pair, all three) on each of the three operations that declare it,
+/// so no row's outcome can come from matching one recorded request's shape.
 #[tokio::test]
 async fn an_area_refusal_names_the_group_and_only_the_members_the_request_set() {
     const ONLY_ONE: &str = "Only one of the following fields may be set: 'BiasPosition', \
@@ -1628,11 +1631,30 @@ async fn an_area_refusal_names_the_group_and_only_the_members_the_request_set() 
             set: [true, true, true],
             expected: Some(EXACTLY_ONE),
         },
-        // Suggest: the recorded refusal for this group is worded as SearchText's.
+        // Suggest: as SearchText, the group is required as well as exclusive, and
+        // the refusal is worded as that requirement.
         AreaRow {
             case: "suggest-none",
             path: "/v2/suggest",
             set: [false, false, false],
+            expected: Some(EXACTLY_ONE),
+        },
+        AreaRow {
+            case: "suggest-bias-only",
+            path: "/v2/suggest",
+            set: [true, false, false],
+            expected: None,
+        },
+        AreaRow {
+            case: "suggest-box-only",
+            path: "/v2/suggest",
+            set: [false, true, false],
+            expected: None,
+        },
+        AreaRow {
+            case: "suggest-circle-only",
+            path: "/v2/suggest",
+            set: [false, false, true],
             expected: None,
         },
         AreaRow {
@@ -2090,17 +2112,18 @@ async fn a_query_named_both_ways_is_refused_on_that_pair() {
     }
 
     // Neither member of the group: the model requires exactly one of them, so the
-    // refusal names both as places the request could have satisfied it.
+    // refusal names both as places the request could have satisfied it, in the order
+    // `SearchTextRequest` declares them.
     let call = emulator.post("/v2/search-text", &json!({"MaxResults": 5})).await;
-    let expected = "Exactly one of the following fields must be set: 'QueryId', 'QueryText'.";
+    let expected = "Exactly one of the following fields must be set: 'QueryText', 'QueryId'.";
     assert_refusal(
         "neither-query-id-nor-query-text",
         &call,
         REASON_FIELD_VALIDATION_FAILED,
         expected,
         &[
-            ("QueryId".to_string(), expected.to_string()),
             ("QueryText".to_string(), expected.to_string()),
+            ("QueryId".to_string(), expected.to_string()),
         ],
     );
 }

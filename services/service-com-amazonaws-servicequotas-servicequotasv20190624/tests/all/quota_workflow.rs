@@ -492,6 +492,26 @@ pub(crate) const fn call_count(usage_service: &'static str, api: &'static str) -
     }
 }
 
+/// The call count of ONE API taken at its LARGEST over the series rather than added up: the
+/// same series as [`call_count`], for a service that publishes the rate of its API that way.
+///
+/// `pub(crate)` beside [`call_count`] so the suites that pin such a row share ONE construction
+/// of the series rather than each keeping a copy of it.
+pub(crate) const fn call_count_at_maximum(
+    usage_service: &'static str,
+    api: &'static str,
+) -> Metric {
+    Metric {
+        metric_name: "CallCount",
+        statistic: "Maximum",
+        usage_service,
+        class: "None",
+        resource: api,
+        usage_type: "API",
+        resource_id: None,
+    }
+}
+
 /// The `AWS/Usage` DISPLAY names CloudWatch publishes these services' call counts under,
 /// which are the `Service` dimension of every metered row of their catalogs.
 ///

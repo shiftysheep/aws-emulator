@@ -197,7 +197,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: Some(bus.name.clone()),
             // A read reports the bus's description, empty when it holds none.
             description: Some(bus.reported_description()),
-            encryption_configuration: bus.encryption_configuration.clone(),
+            // A bus on the Amazon Web Services owned key carries NO encryption
+            // configuration at all, which is what tells that key from a customer
+            // managed one a read did not show
+            // (`crate::state::stored_encryption_configuration`).
+            encryption_configuration: bus.reported_encryption_configuration(),
             storage_configuration: Some(bus.storage_configuration_output(now)),
             creation_time: Some(crate::state::to_date_time(bus.creation_time)),
             last_modified_time: Some(crate::state::to_date_time(bus.last_modified_time)),

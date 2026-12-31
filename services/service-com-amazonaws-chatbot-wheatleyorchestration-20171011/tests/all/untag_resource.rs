@@ -206,8 +206,16 @@ enum Kind {
 
 const KINDS: [Kind; 3] = [Kind::SlackChannel, Kind::ChimeWebhook, Kind::CustomAction];
 
+/// A region-QUALIFIED chat-configuration ARN: well formed, but not a form this service
+/// mints, because a chat configuration is account-scoped.
 fn chat_configuration_arn(region: &str, client: &str, name: &str) -> String {
     format!("arn:aws:chatbot:{region}:{ACCOUNT}:chat-configuration/{client}/{name}")
+}
+
+/// The chat-configuration ARN a create MINTS: a chat configuration is account-scoped, so
+/// its ARN carries an EMPTY region segment.
+fn minted_chat_configuration_arn(client: &str, name: &str) -> String {
+    format!("arn:aws:chatbot::{ACCOUNT}:chat-configuration/{client}/{name}")
 }
 
 fn custom_action_arn(name: &str) -> String {
@@ -483,18 +491,18 @@ async fn an_arn_the_store_does_not_hold_is_refused_as_its_arn_form_calls_for() {
     let cases: Vec<(&str, String, u16, &str)> = vec![
         (
             "a Slack channel configuration that was never created",
-            chat_configuration_arn(REGION, "slack-channel", "never-created"),
+            minted_chat_configuration_arn("slack-channel", "never-created"),
             404,
             RESOURCE_NOT_FOUND_EXCEPTION,
         ),
         (
             "a Chime webhook configuration that was never created",
-            chat_configuration_arn(REGION, "chime-webhook", "never-created"),
+            minted_chat_configuration_arn("chime-webhook", "never-created"),
             404,
             RESOURCE_NOT_FOUND_EXCEPTION,
         ),
         (
-            "another region's ARN for a configuration this region holds",
+            "a region-qualified ARN for a configuration the account holds",
             chat_configuration_arn(OTHER_REGION, "slack-channel", "present"),
             404,
             RESOURCE_NOT_FOUND_EXCEPTION,
@@ -588,19 +596,19 @@ fn longest_arn() -> String {
 fn unheld_arns() -> Vec<(String, String)> {
     let rows = vec![
         (
-            "a Slack channel configuration this region does not hold".to_string(),
-            chat_configuration_arn(REGION, "slack-channel", "absent-slack"),
+            "a Slack channel configuration the account does not hold".to_string(),
+            minted_chat_configuration_arn("slack-channel", "absent-slack"),
         ),
         (
-            "a Chime webhook configuration this region does not hold".to_string(),
-            chat_configuration_arn(REGION, "chime-webhook", "absent-chime"),
+            "a Chime webhook configuration the account does not hold".to_string(),
+            minted_chat_configuration_arn("chime-webhook", "absent-chime"),
         ),
         (
-            "a Microsoft Teams channel configuration this region does not hold".to_string(),
-            chat_configuration_arn(REGION, "microsoft-teams-channel", "absent-teams"),
+            "a Microsoft Teams channel configuration the account does not hold".to_string(),
+            minted_chat_configuration_arn("microsoft-teams-channel", "absent-teams"),
         ),
         (
-            "another region's chat configuration".to_string(),
+            "a region-qualified chat-configuration ARN".to_string(),
             chat_configuration_arn(OTHER_REGION, "slack-channel", "absent-elsewhere"),
         ),
         (
@@ -770,8 +778,8 @@ async fn whether_an_arn_is_a_resource_is_read_from_the_store_and_not_from_the_ar
         let name = "lifecycle";
         let label = format!("{kind:?}");
         let arn = match kind {
-            Kind::SlackChannel => chat_configuration_arn(REGION, "slack-channel", name),
-            Kind::ChimeWebhook => chat_configuration_arn(REGION, "chime-webhook", name),
+            Kind::SlackChannel => minted_chat_configuration_arn("slack-channel", name),
+            Kind::ChimeWebhook => minted_chat_configuration_arn("chime-webhook", name),
             Kind::CustomAction => custom_action_arn(name),
         };
 

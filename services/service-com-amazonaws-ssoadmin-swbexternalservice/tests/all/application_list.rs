@@ -74,14 +74,18 @@ const SECOND_INSTANCE_ID: &str = "ssoins-5f4e3d2c1b0a9988";
 /// Its identity store: `d-` + 10 hex digits, per `InstanceIdentityStoreArn`.
 const SECOND_IDENTITY_STORE_ID: &str = "d-5a4b3c2d1e";
 
-/// Every member the model declares for an `Application` item, and no other.
+/// Every member a reported `Application` item carries, and no other: the ones the model
+/// declares, plus the `AssignmentConfig` structure AWS reports beside them (recorded
+/// behaviour the upstream model declares nowhere — see `smithy-model/LOCAL-ADDITIONS.md`).
 ///
 /// SOURCE: `smithy_query(query="shape",shape="Application",
-/// model_path="services/service-com-amazonaws-ssoadmin-swbexternalservice/smithy-model/com-amazonaws-ssoadmin-swbexternalservice.json")`.
-const MODELLED_ITEM_MEMBERS: [&str; 11] = [
+/// model_path="services/service-com-amazonaws-ssoadmin-swbexternalservice/smithy-model/com-amazonaws-ssoadmin-swbexternalservice.json")`,
+/// plus `smithy-model/local-additions.json`.
+const MODELLED_ITEM_MEMBERS: [&str; 12] = [
     "ApplicationAccount",
     "ApplicationArn",
     "ApplicationProviderArn",
+    "AssignmentConfig",
     "CreatedDate",
     "CreatedFrom",
     "Description",
@@ -91,6 +95,37 @@ const MODELLED_ITEM_MEMBERS: [&str; 11] = [
     "PortalOptions",
     "Status",
 ];
+
+/// The one member a listed item carries that the single-application read does NOT report as
+/// a flat member of its own: it reports it inside the `Application` envelope instead.
+const ITEM_ONLY_MEMBER: &str = "AssignmentConfig";
+
+/// One listed item against the `DescribeApplication` of the same application: the item IS
+/// the `Application` envelope that read repeats, and every member the item shares with the
+/// read's own flat members carries the same value — one record, two projections, nothing
+/// recomputed on the way out.
+fn assert_item_is_the_described_view(case: &str, arn: &str, item: &Value, described: &Value) {
+    assert_eq!(
+        item,
+        &described["Application"],
+        "case {case:?}: the listed item must be the Application envelope the describe of \
+         {arn} repeats, got {item} against {described}"
+    );
+    let members = item
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: an item must be a structure: {item}"));
+    for (member, value) in members {
+        if member == ITEM_ONLY_MEMBER {
+            continue;
+        }
+        assert_eq!(
+            &described[member], value,
+            "case {case:?}: the describe of {arn} must report {member} as the listing does, \
+             got {:?} vs {value:?}",
+            described[member]
+        );
+    }
+}
 
 /// The ceiling on one page, from the model: `ApplicationList` is `length(min: 0, max: 50)`
 /// while `MaxResults` is `range(min: 1, max: 100)`, so a page carries at most 50 items
@@ -413,10 +448,7 @@ async fn list_reports_exactly_the_applications_stored_under_the_instance() {
         for item in &items {
             let arn = item["ApplicationArn"].as_str().unwrap_or_default().to_string();
             let described = describe(&router, &arn).await;
-            assert_eq!(
-                item, &described,
-                "case {case:?}: the listed item and the describe of {arn} must agree, got {item}"
-            );
+            assert_item_is_the_described_view(&case, &arn, item, &described);
             let members: Vec<&String> = item
                 .as_object()
                 .unwrap_or_else(|| panic!("case {case:?}: an item must be a structure: {item}"))
@@ -694,11 +726,7 @@ async fn the_list_tracks_the_store_and_its_own_instance() {
         for item in &items {
             let arn = item["ApplicationArn"].as_str().unwrap_or_default().to_string();
             let described = describe(&router, &arn).await;
-            assert_eq!(
-                item, &described,
-                "case {case:?}: the listed item and the describe of {arn} must agree after the \
-                 update, got {item}"
-            );
+            assert_item_is_the_described_view(case, &arn, item, &described);
         }
         // The other instance's listing is untouched by the update.
         let neighbour = walk(&router, &second, None, None, case).await;

@@ -3289,8 +3289,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 self.transit_gateway_default_route_table
                     .get(&modification.transit_gateway_id)
                     .filter(|route_table_id| {
-                        self.transit_gateway_route_tables
-                            .contains_key(route_table_id.as_str())
+                        self.holds_transit_gateway_route_table_in_service(route_table_id.as_str())
                     })
                     .cloned()
             });
@@ -3557,12 +3556,45 @@ impl ComAmazonawsEc2Amazonec2State {
     /// Whether another transit gateway route table fits inside the store's ceiling
     /// ([`MAX_STORED_RECORDS_PER_STORE`]).
     ///
-    /// The same contract as [`Self::has_transit_gateway_capacity`]: a create asks first and
-    /// refuses when it answers `false`. The ceiling is this PROCESS's record ceiling, over
-    /// every route table the store holds, and not AWS's per-transit-gateway route table
-    /// quota — nothing here models that quota.
+    /// The same contract as [`Self::has_transit_gateway_capacity`], in every part: a create asks
+    /// first and refuses when it answers `false`, and a table the delete has FINISHED with is
+    /// not counted — it is kept only so a read and a repeat delete can still answer with it, and
+    /// the room it occupies is given back by
+    /// [`Self::release_a_deleted_transit_gateway_route_table`] when a create needs it. The
+    /// ceiling is this PROCESS's record ceiling, over every route table the store holds, and not
+    /// AWS's per-transit-gateway route table quota — nothing here models that quota.
     pub fn has_transit_gateway_route_table_capacity(&self) -> bool {
-        self.transit_gateway_route_tables.len() < MAX_STORED_RECORDS_PER_STORE
+        self.transit_gateway_route_tables
+            .values()
+            .filter(|route_table| {
+                route_table.state.as_deref() != Some(TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETED)
+            })
+            .count()
+            < MAX_STORED_RECORDS_PER_STORE
+    }
+
+    /// Give back the room the OLDEST `deleted` transit gateway route table occupies, and answer
+    /// whether one was given back — the route table's counterpart of
+    /// [`Self::release_a_deleted_transit_gateway`], on exactly its contract.
+    pub fn release_a_deleted_transit_gateway_route_table(&mut self) -> bool {
+        let oldest = self
+            .transit_gateway_route_tables
+            .iter()
+            .find(|(_, route_table)| {
+                route_table.state.as_deref() == Some(TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETED)
+            })
+            .map(|(route_table_id, _)| route_table_id.clone());
+        let Some(route_table_id) = oldest else {
+            return false;
+        };
+        if let Some(route_table) = self.transit_gateway_route_tables.remove(&route_table_id) {
+            self.release_stored_bytes(transit_gateway_route_table_payload_bytes(&route_table));
+        }
+        self.transit_gateway_route_table_available_at
+            .remove(&route_table_id);
+        self.transit_gateway_route_table_delete_at
+            .remove(&route_table_id);
+        true
     }
 
     /// Insert an ADDITIONAL route table of `transit_gateway_id` in `pending`, and answer it
@@ -3589,6 +3621,11 @@ impl ComAmazonawsEc2Amazonec2State {
         if !self.has_transit_gateway_route_table_capacity() {
             return None;
         }
+        // The room this record needs comes from the records of tables that are GONE while there
+        // is one to take it from, exactly as [`Self::insert_transit_gateway`] takes its room.
+        while self.transit_gateway_route_tables.len() >= MAX_STORED_RECORDS_PER_STORE
+            && self.release_a_deleted_transit_gateway_route_table()
+        {}
         let route_table_id = self.next_id(TRANSIT_GATEWAY_ROUTE_TABLE_ID_PREFIX);
         let route_table = TransitGatewayRouteTable {
             transit_gateway_route_table_id: Some(route_table_id.clone()),
@@ -3608,6 +3645,204 @@ impl ComAmazonawsEc2Amazonec2State {
         self.transit_gateway_route_tables
             .insert(route_table_id, route_table.clone());
         Some(route_table)
+    }
+
+    /// Start deleting the transit gateway route table `route_table_id` names, and answer it as
+    /// the store then holds it — `None` when the account holds no such table.
+    ///
+    /// "Deletes the specified transit gateway route table" is work AWS reports as under way:
+    /// the `TransitGatewayRouteTableState` catalog carries `deleting` and `deleted`, so the
+    /// table is left in the TRANSIENT state with the clock owing it the TERMINAL one
+    /// [`TRANSITION_DELAY`] later ([`Self::transit_gateway_route_table_delete_at`], applied by
+    /// [`Self::materialize_due_transitions`]) — the same arrangement, on the same clock, as the
+    /// `pending` a create left it in, and exactly the one
+    /// [`Self::begin_transit_gateway_deletion`] gives a deleted gateway. So a caller that reads
+    /// straight back still sees the delete under way and a later one finds the table `deleted`.
+    ///
+    /// A delete the account has ALREADY asked for is answered with the table as it stands and
+    /// changes nothing: that work is under way or done, so a repeat delete — a retry, a cleanup
+    /// that runs twice — is accepted and reports the state the resource is in rather than
+    /// starting the move again
+    /// ([`Self::transit_gateway_route_table_deletion_was_recorded`]).
+    ///
+    /// Any move the clock still owed the table is superseded: one on its way out is not going
+    /// to land in the `available` a create was moving it to.
+    ///
+    /// Everything stored as a PART of the table goes with the delete, each giving back exactly
+    /// the bytes its own writer charged: the static routes the table held and the prefixes
+    /// attachments propagated into it, which are entries IN that table and name no other, and
+    /// the prefix list references it carried. An association is not among them — the delete is
+    /// refused while the table still holds one — so nothing here can take an attachment's
+    /// association away behind its back.
+    pub fn begin_transit_gateway_route_table_deletion(
+        &mut self,
+        route_table_id: &str,
+    ) -> Option<TransitGatewayRouteTable> {
+        if self.transit_gateway_route_table_deletion_was_recorded(route_table_id) {
+            return self
+                .transit_gateway_route_tables
+                .get(route_table_id)
+                .cloned();
+        }
+        let route_table = self.transit_gateway_route_tables.get_mut(route_table_id)?;
+        route_table.state = Some(TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETING.to_string());
+        let view = route_table.clone();
+        self.transit_gateway_route_table_available_at
+            .remove(route_table_id);
+        self.transit_gateway_route_table_delete_at.insert(
+            route_table_id.to_string(),
+            Instant::now() + TRANSITION_DELAY,
+        );
+        self.remove_transit_gateway_route_table_entries(route_table_id);
+        Some(view)
+    }
+
+    /// Take out everything stored as a PART of the route table `route_table_id` names, giving
+    /// back exactly the bytes each entry's own writer charged.
+    ///
+    /// One place, called by the delete that starts a table's way out
+    /// ([`Self::begin_transit_gateway_route_table_deletion`]) and by the gateway's own cleanup,
+    /// so a table on its way out cannot hold entries in one path and keep them in another.
+    fn remove_transit_gateway_route_table_entries(&mut self, route_table_id: &str) {
+        self.remove_transit_gateway_routes_of(route_table_id);
+        let propagations: Vec<(String, String)> = self
+            .transit_gateway_propagations
+            .keys()
+            .filter(|(table, _)| table == route_table_id)
+            .cloned()
+            .collect();
+        for key in propagations {
+            if self.transit_gateway_propagations.remove(&key).is_some() {
+                self.release_stored_bytes(STORED_RECORD_OVERHEAD_BYTES);
+            }
+        }
+        let references: Vec<(String, String)> = self
+            .transit_gateway_prefix_list_references
+            .keys()
+            .filter(|(table, _)| table == route_table_id)
+            .cloned()
+            .collect();
+        for (table, prefix_list_id) in references {
+            if self
+                .transit_gateway_prefix_list_references
+                .remove(&(table.clone(), prefix_list_id.clone()))
+                .is_some()
+            {
+                self.release_stored_bytes(transit_gateway_prefix_list_reference_payload_bytes(
+                    &table,
+                    &prefix_list_id,
+                ));
+            }
+        }
+    }
+
+    /// Whether the delete of `route_table_id` has already been recorded: the table is
+    /// `deleting`, with the clock owing it the terminal state, or already `deleted`.
+    ///
+    /// The ONE reading of that question, so the writer above and the handler that serves a
+    /// repeat delete cannot disagree about which tables a further delete has nothing left to
+    /// ask for — the route table's counterpart of
+    /// [`Self::transit_gateway_deletion_was_recorded`].
+    pub fn transit_gateway_route_table_deletion_was_recorded(&self, route_table_id: &str) -> bool {
+        self.transit_gateway_route_tables
+            .get(route_table_id)
+            .is_some_and(|route_table| {
+                matches!(
+                    route_table.state.as_deref(),
+                    Some(
+                        TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETING
+                            | TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETED
+                    )
+                )
+            })
+    }
+
+    /// The transit gateway route table `route_table_id` names that the account still HOLDS, or
+    /// `None` for an id it holds no table for and for one a delete has been recorded for.
+    ///
+    /// A `deleting` or `deleted` table is still stored and still reported — that is what a
+    /// terminal state of a REPORTED resource means, and
+    /// `DescribeTransitGatewayRouteTables` documents both among the values its `state` filter
+    /// selects on — but it routes nothing and takes no further work, so every operation that
+    /// resolves a route table in order to ACT on it (or to report what it HOLDS) reads it
+    /// through here and tells such an id apart from one the account holds a table for. The
+    /// same contract, for the same reason, as [`Self::transit_gateway_in_service`] and
+    /// [`Self::transit_gateway_multicast_domain_in_service`].
+    pub fn transit_gateway_route_table_in_service(
+        &self,
+        route_table_id: &str,
+    ) -> Option<&TransitGatewayRouteTable> {
+        self.transit_gateway_route_tables
+            .get(route_table_id)
+            .filter(|route_table| {
+                !matches!(
+                    route_table.state.as_deref(),
+                    Some(
+                        TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETING
+                            | TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETED
+                    )
+                )
+            })
+    }
+
+    /// Whether the account holds a transit gateway route table `route_table_id` names that is
+    /// still in service ([`Self::transit_gateway_route_table_in_service`]).
+    pub fn holds_transit_gateway_route_table_in_service(&self, route_table_id: &str) -> bool {
+        self.transit_gateway_route_table_in_service(route_table_id)
+            .is_some()
+    }
+
+    /// Apply the move the clock owes every `deleting` transit gateway route table, as of
+    /// `now`.
+    ///
+    /// A table a `DeleteTransitGatewayRouteTable` left `deleting` reached `deleted` at the
+    /// instant that call recorded for it, with the entries held in it going, whether or not
+    /// anybody called again — so the move is applied from
+    /// [`Self::materialize_due_transitions`], its one caller, before anything reads the store.
+    pub(super) fn materialize_due_transit_gateway_route_table_deletions(&mut self, now: Instant) {
+        let due: Vec<String> = self
+            .transit_gateway_route_table_delete_at
+            .iter()
+            .filter(|(_, due_at)| now >= **due_at)
+            .map(|(route_table_id, _)| route_table_id.clone())
+            .collect();
+        for route_table_id in due {
+            self.transit_gateway_route_table_delete_at
+                .remove(&route_table_id);
+            self.finish_transit_gateway_route_table_deletion(&route_table_id);
+        }
+    }
+
+    /// Finish the deletion of the transit gateway route table `route_table_id` names: the
+    /// table enters the terminal [`TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETED`]. Answers the
+    /// table as the store now holds it — `None` when the account holds no such table.
+    ///
+    /// The table record itself is NOT dropped, on the contract
+    /// [`Self::finish_transit_gateway_deletion`] states for the gateway: `deleted` is a state
+    /// the `TransitGatewayRouteTableState` catalog publishes for a table to be REPORTED in, so
+    /// the record stays readable — `DescribeTransitGatewayRouteTables` answers with it, the
+    /// `state` filter it documents selects it, and a repeat `DeleteTransitGatewayRouteTable`
+    /// is accepted and reports it — where an id the account never held stays a not-found. Its
+    /// caller-chosen bytes stay charged against the store's budget for exactly as long as the
+    /// record is held, and the room it occupies is what a later create takes back
+    /// ([`Self::release_a_deleted_transit_gateway_route_table`]).
+    ///
+    /// Everything stored IN the table went with the call that started the delete
+    /// ([`Self::begin_transit_gateway_route_table_deletion`]), so this move changes nothing but
+    /// the state.
+    pub fn finish_transit_gateway_route_table_deletion(
+        &mut self,
+        route_table_id: &str,
+    ) -> Option<TransitGatewayRouteTable> {
+        let route_table = self.transit_gateway_route_tables.get_mut(route_table_id)?;
+        route_table.state = Some(TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETED.to_string());
+        let view = route_table.clone();
+        self.transit_gateway_route_table_available_at
+            .remove(route_table_id);
+        self.transit_gateway_route_table_delete_at
+            .remove(route_table_id);
+        self.remove_transit_gateway_route_table_entries(route_table_id);
+        Some(view)
     }
 }
 

@@ -74,7 +74,10 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
     /// The page size is the request's `MaxNumberOfDomains` when it names one and the
     /// server's own maximum otherwise, and a page that stopped short of the end carries
     /// the `NextToken` the next call continues from. A token this store did not issue
-    /// names no position and is refused rather than honoured.
+    /// names no position and is refused rather than honoured; a `NextToken` the request
+    /// carries with no characters states no token at all
+    /// ([`super::parameters::states_nothing`]), so such a call is served the first page,
+    /// exactly as one carrying no `NextToken` is.
     pub(super) fn list_domains(
         &self,
         parameters: &QueryParameters,
@@ -83,7 +86,7 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
         let page_size = page_size(parameters)?;
         let store = self.store()?;
         let store = store.lock();
-        let after = match parameters.value(NEXT_TOKEN_PARAMETER) {
+        let after = match parameters.stated(NEXT_TOKEN_PARAMETER) {
             None => None,
             Some(token) => Some(
                 store
@@ -171,9 +174,11 @@ fn metadata_result(domain: &Domain) -> String {
 ///
 /// Amazon SimpleDB documents `MaxNumberOfDomains` as 1 to 100 with a default of 100, and
 /// a value outside that range is the published `InvalidParameterValue` rather than a page
-/// of a size the service does not offer.
+/// of a size the service does not offer. A request that carries the parameter with no
+/// characters names no size ([`super::parameters::states_nothing`]) and is served that
+/// default, rather than faulted for a value it never stated.
 fn page_size(parameters: &QueryParameters) -> Result<usize, QueryApiError> {
-    let Some(requested) = parameters.value(MAX_NUMBER_OF_DOMAINS_PARAMETER) else {
+    let Some(requested) = parameters.stated(MAX_NUMBER_OF_DOMAINS_PARAMETER) else {
         return Ok(MAX_LIST_DOMAINS);
     };
     let refusal = || {
@@ -185,7 +190,7 @@ fn page_size(parameters: &QueryParameters) -> Result<usize, QueryApiError> {
             ),
         )
     };
-    let size: usize = requested.trim().parse().map_err(|_| refusal())?;
+    let size: usize = requested.parse().map_err(|_| refusal())?;
     if !(1..=MAX_LIST_DOMAINS).contains(&size) {
         return Err(refusal());
     }

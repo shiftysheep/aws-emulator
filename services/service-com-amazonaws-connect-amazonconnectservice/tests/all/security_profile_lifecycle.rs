@@ -222,11 +222,11 @@ async fn every_created_security_profile_reads_back_as_it_was_created() {
         .await;
 
     let rows: Vec<Row> = vec![
-        Row::new("the name alone", "Agent"),
+        Row::new("the name alone", "FloorAgent"),
         Row::new("a description and one permission", "Supervisor")
             .described("Front-line supervisors".to_string())
             .with("Permissions", json!(["Users.View"])),
-        Row::new("several permissions", "QualityAnalyst")
+        Row::new("several permissions", "RecordingsAnalyst")
             .described("Listens to recordings".to_string())
             .with(
                 "Permissions",
@@ -493,7 +493,7 @@ async fn a_name_the_instance_already_holds_is_refused_and_changes_nothing() {
     // instance is a profile of its own. The rows differ along which instance the second create
     // addresses and how the name differs from the one already taken.
     for (case, name) in [
-        ("a plain name", "Agent"),
+        ("a plain name", "FloorAgent"),
         ("a name carrying the expression's punctuation", "Team_Lead@-1"),
     ] {
         let first = connect
@@ -569,7 +569,7 @@ async fn a_request_naming_a_resource_the_store_does_not_hold_is_refused() {
         .create_instance(connect_managed("security-profile-misses"))
         .await;
     let created = connect
-        .create_security_profile(&instance_id, json!({ "SecurityProfileName": "Agent" }))
+        .create_security_profile(&instance_id, json!({ "SecurityProfileName": "FloorAgent" }))
         .await;
     assert_eq!(
         created.status,
@@ -760,7 +760,7 @@ async fn a_deleted_security_profile_is_no_longer_readable() {
         .await;
 
     let rows: Vec<(&str, Value)> = vec![
-        ("the only profile the instance holds", json!({ "SecurityProfileName": "Agent" })),
+        ("a profile carrying its name alone", json!({ "SecurityProfileName": "FloorAgent" })),
         (
             "a profile carrying permissions and tags",
             json!({

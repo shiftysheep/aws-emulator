@@ -3,17 +3,18 @@
 //! The spans a client's BRING-UP of a cluster crosses, and what each of them
 //! reports to the two readers that matter.
 //!
-//! RULE under test: a transition this service owes the clock is in flight for long
-//! enough that its transient value stays OBSERVABLE to a client — the call that
-//! starts it answers that value, and a caller that goes on working (reads the
-//! resource, is refused the calls that state refuses, reads it again) still finds
-//! the resource in it — and short enough that a client polling at an AWS-sized
-//! cadence reads the terminal value on its next poll. A bring-up crosses SEVERAL of
-//! these spans (a cluster's activation, the change an accepted cluster update
-//! applies, a topic's activation and its removal), so each of them is bounded the
-//! same way: a span inside a client's own request gap is a state machine with no
-//! intermediate state, and a span past a poll interval is a lifecycle that outlasts
-//! the budget the client has for the whole sequence.
+//! RULE under test: a transition this service owes the clock is in flight for a span
+//! that OUTLASTS the next call the client that started it makes — so the transient
+//! value is on the record the announcing call answers from, a client that calls
+//! again with the identifier it was just handed still reads it with the state
+//! refusals that go with it, and a holder that moves the stored due instant ahead
+//! reads it for as long as it needs — and that still settles well inside the
+//! deadline a client polling for the terminal value allows. A bring-up crosses
+//! SEVERAL of these spans (a cluster's activation, the change an accepted cluster
+//! update applies, a topic's activation and its removal, both records' removal), so
+//! each of them is bounded the same way: a span under the client's next call is a
+//! state machine with no observable intermediate state at all, and a span of many
+//! seconds outlasts what a polling client waits for.
 //!
 //! The rows span what the rule generalises over: WHICH transition of the bring-up is
 //! in flight — the cluster's activation, the cluster change an accepted update
@@ -30,24 +31,25 @@ use std::time::Duration;
 use serde_json::json;
 
 use service_com_amazonaws_kafka_kafka::state::{
-    CLOCK_OWED_SPAN, CLUSTER_ACTIVATION_DELAY, CLUSTER_UPDATE_DELAY, TOPIC_ACTIVATION_DELAY,
-    TOPIC_DELETION_DELAY,
+    CLOCK_OWED_SPAN, CLUSTER_ACTIVATION_DELAY, CLUSTER_DELETION_DELAY, CLUSTER_UPDATE_DELAY,
+    TOPIC_ACTIVATION_DELAY, TOPIC_DELETION_DELAY,
 };
 
 use crate::kafka_harness::{
-    hold_until, pct, ClusterRequest, Emulator, Owed, CLIENT_CALL_SEQUENCE, CLIENT_POLL_INTERVAL,
-    HELD_WINDOW,
+    hold_until, pct, ClusterRequest, Emulator, Owed, CLIENT_NEXT_CALL_ROUND_TRIP, HELD_WINDOW,
+    LONGEST_SPAN, SHORTEST_SPAN,
 };
 
 /// How far ahead a row writes a stored due instant to HOLD a transition in flight:
 /// the shared window of the harness's own hold helper.
 const HELD: Duration = HELD_WINDOW;
 
-/// RULE: every span a bring-up crosses outlasts the calls a client makes while it
-/// is in flight, and fits inside that client's poll interval — the two bounds the
-/// harness states once ([`CLIENT_CALL_SEQUENCE`], [`CLIENT_POLL_INTERVAL`]).
+/// RULE: every span a bring-up crosses outlasts the round trip of the client's
+/// next call and still settles inside what a polling client waits for — the
+/// bounds the harness states once ([`SHORTEST_SPAN`],
+/// [`CLIENT_NEXT_CALL_ROUND_TRIP`], [`LONGEST_SPAN`]).
 #[test]
-fn every_span_a_bring_up_crosses_is_observable_and_inside_a_poll_interval() {
+fn every_span_a_bring_up_crosses_outlasts_the_clients_next_call() {
     // One row per transition of the bring-up, each naming the span it takes.
     let rows: &[(&str, Duration)] = &[
         ("a cluster's activation", CLUSTER_ACTIVATION_DELAY),
@@ -57,20 +59,25 @@ fn every_span_a_bring_up_crosses_is_observable_and_inside_a_poll_interval() {
         ),
         ("a topic's activation", TOPIC_ACTIVATION_DELAY),
         ("a topic's removal", TOPIC_DELETION_DELAY),
+        ("a cluster's removal", CLUSTER_DELETION_DELAY),
         ("the span itself", CLOCK_OWED_SPAN),
     ];
     for (case, span) in rows {
         assert!(
-            *span >= CLIENT_CALL_SEQUENCE,
-            "case {case:?}: expected a span of at least {CLIENT_CALL_SEQUENCE:?}, so the \
-             transient value stays observable across the calls a client makes while the \
-             transition is in flight, got {span:?}"
+            *span >= SHORTEST_SPAN,
+            "case {case:?}: expected a span of at least {SHORTEST_SPAN:?}, so the record the \
+             announcing call answers from carries the transient value at all, got {span:?}"
         );
         assert!(
-            *span <= CLIENT_POLL_INTERVAL,
-            "case {case:?}: expected a span of at most {CLIENT_POLL_INTERVAL:?}, so a client \
-             polling at an AWS-sized cadence reads the terminal value on its next poll, got \
-             {span:?}"
+            *span >= CLIENT_NEXT_CALL_ROUND_TRIP,
+            "case {case:?}: expected a span of at least {CLIENT_NEXT_CALL_ROUND_TRIP:?}, so the \
+             next call the client that started the transition makes still reads the transient \
+             value and is refused what that state refuses, got {span:?}"
+        );
+        assert!(
+            *span <= LONGEST_SPAN,
+            "case {case:?}: expected a span of at most {LONGEST_SPAN:?}, so a client polling for \
+             the terminal value reaches it well inside the deadline it allows, got {span:?}"
         );
     }
 }

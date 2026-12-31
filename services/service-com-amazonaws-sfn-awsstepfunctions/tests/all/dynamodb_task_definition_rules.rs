@@ -16,8 +16,8 @@
 //!    created;
 //! 2. a member whose name ends in `.$` holds a JSONPath or an intrinsic invocation, and
 //!    a definition whose does not is refused with the FIELD named in the sentence and the
-//!    location at the template node whose schema failed — whatever depth inside that
-//!    template the member sits at.
+//!    location at the OBJECT that carries that member — the template node itself for a
+//!    member written at its top level, and the nested object for one written deeper in.
 //!
 //! The required members are each invoked model's own
 //! (`smithy_query(query="operation",operation="PutItem,GetItem,UpdateItem,DeleteItem",
@@ -108,7 +108,8 @@ async fn is_created(emulator: &Emulator, name: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// One row: the case, the `Resource`, the member the request is built in, the template,
-/// and the members the refusal must name, in the order the invoked model declares them.
+/// and the members the refusal must name, in the order it states them — the order the
+/// required-member table records for that integration.
 struct Missing {
     case: &'static str,
     resource: &'static str,
@@ -160,11 +161,13 @@ async fn a_task_without_a_member_its_api_requires_is_refused_at_create() {
             named: &["TableName"],
         },
         Missing {
+            // BOTH members at once, which the refusal states in the order the write's own
+            // entry records for it.
             case: "a putItem carrying neither of its required members",
             resource: "arn:aws:states:::dynamodb:putItem",
             member: "Parameters",
             template: json!({ "ReturnValues": "ALL_OLD" }),
-            named: &["TableName", "Item"],
+            named: &["Item", "TableName"],
         },
         Missing {
             // The AWS SDK family names the same operation, so its request owes the same
@@ -234,9 +237,8 @@ async fn a_task_without_a_member_its_api_requires_is_refused_at_create() {
 
 /// What such a template MAY be: every required member carried, a member written for
 /// EVALUATION (`"<name>.$"`, which carries it as much as a literal does), a `Task` that
-/// declares no template at all (whose request is its own effective input, which no
-/// create-time check can judge), and an integration whose invoked operation this service
-/// states no required member for.
+/// declares no template at all for a call that requires no member of its request, and an
+/// integration whose invoked operation this service states no required member for.
 #[tokio::test]
 async fn a_task_carrying_what_its_api_requires_is_created() {
     let admitted: Vec<(&str, Value)> = vec![
@@ -268,13 +270,16 @@ async fn a_task_carrying_what_its_api_requires_is_created() {
             ),
         ),
         (
+            // A call whose invoked operation this service states no required member for
+            // owes no request, so a state that writes none is created: what the call
+            // carries is the state's own effective input.
             "a Task that declares no payload template at all",
             json!({
                 "StartAt": "Work",
                 "States": {
                     "Work": {
                         "Type": "Task",
-                        "Resource": "arn:aws:states:::dynamodb:putItem",
+                        "Resource": "arn:aws:states:::codebuild:startBuild",
                         "End": true,
                     },
                 },
@@ -306,15 +311,16 @@ async fn a_task_carrying_what_its_api_requires_is_created() {
 // ---------------------------------------------------------------------------
 
 /// A `.$` member holding something the language cannot evaluate is refused with the
-/// field named in the sentence and the location at the template node that carries it.
+/// field named in the sentence and the location at the OBJECT that carries it.
 ///
 /// The rows differ along the DEPTH the member sits at inside the template (a member of
 /// the template itself, one two objects down, one inside an array), along the template it
 /// is written in (a `Task` state's request, a `Map` state's item projection, a result
 /// selector, an assignment block) and along what the member holds (a plain string, a
-/// number) — the reported place is the template node in every one of them.
+/// number) — the reported place is the object the field is written in in every one of
+/// them, which is the template node itself only for a field written at its top level.
 #[tokio::test]
-async fn a_reference_field_is_reported_at_the_template_node_that_carries_it() {
+async fn a_reference_field_is_reported_at_the_object_node_that_carries_it() {
     // (case, the definition, the field named, the location reported)
     let rows: Vec<(&str, Value, &str, &str)> = vec![
         (
@@ -339,7 +345,7 @@ async fn a_reference_field_is_reported_at_the_template_node_that_carries_it() {
                 }),
             ),
             "N.$",
-            "/States/Work/Parameters",
+            "/States/Work/Parameters/Item/qty",
         ),
         (
             "a member inside an array of the request",
@@ -352,7 +358,7 @@ async fn a_reference_field_is_reported_at_the_template_node_that_carries_it() {
                 }),
             ),
             "S.$",
-            "/States/Work/Parameters",
+            "/States/Work/Parameters/Item/tags/L[0]",
         ),
         (
             "a member of a result selector",
@@ -369,7 +375,7 @@ async fn a_reference_field_is_reported_at_the_template_node_that_carries_it() {
                 },
             }),
             "qty.$",
-            "/States/Work/ResultSelector",
+            "/States/Work/ResultSelector/found",
         ),
         (
             "a member of a Map state's item projection",
@@ -388,7 +394,7 @@ async fn a_reference_field_is_reported_at_the_template_node_that_carries_it() {
                 },
             }),
             "item.$",
-            "/States/Each/ItemSelector",
+            "/States/Each/ItemSelector/wrapped",
         ),
         (
             "a member of an assignment block",
@@ -403,7 +409,7 @@ async fn a_reference_field_is_reported_at_the_template_node_that_carries_it() {
                 },
             }),
             "qty.$",
-            "/States/Set/Assign",
+            "/States/Set/Assign/totals",
         ),
     ];
 

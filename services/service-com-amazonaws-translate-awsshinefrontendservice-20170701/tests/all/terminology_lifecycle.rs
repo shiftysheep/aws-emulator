@@ -2190,6 +2190,106 @@ async fn a_translation_comes_back_in_the_language_it_was_asked_for() {
     }
 }
 
+/// RULE: a text written in the EVERYDAY VOCABULARY of ordinary prose — the trades a
+/// town names, the premises each of them works in and what they work with — comes
+/// back with every one of its words written in the target language, so Amazon
+/// Comprehend reads the answer as that language and no word of the source stands in
+/// it. A word of that vocabulary no entry of the lexicon accounts for in any form is a
+/// word the translation can only write back as it arrived, which leaves the answer
+/// part target language and part source and has it read as the source language.
+///
+/// The rows span what the rule generalises over: which trade the sentence names, the
+/// target language, the length of the text and whether the source language is declared
+/// or detected. Each row also asserts that the answer carries none of the content
+/// words the English text was written with, which is what "written in the target
+/// language" means word by word.
+#[tokio::test]
+async fn a_text_of_everyday_trades_comes_back_with_no_source_word_left() {
+    struct Row {
+        case: &'static str,
+        text: &'static str,
+        source: &'static str,
+        target: &'static str,
+        /// The words of the text whose rendering the answer must not write back in
+        /// English.
+        content: &'static [&'static str],
+    }
+
+    let rows = [
+        Row {
+            case: "a bakery line into Spanish",
+            text: "the bakery sells fresh bread",
+            source: "en",
+            target: "es",
+            content: &["bakery", "sells", "fresh", "bread"],
+        },
+        Row {
+            case: "a trade the line names beside what it works with, into Spanish",
+            text: "the baker heats the oven and weighs the flour for the dough",
+            source: "en",
+            target: "es",
+            content: &["baker", "oven", "flour", "dough"],
+        },
+        Row {
+            case: "another trade of the same class, into Spanish",
+            text: "the butcher and the dairy open early near the old mill",
+            source: "en",
+            target: "es",
+            content: &["butcher", "dairy", "mill"],
+        },
+        Row {
+            case: "the source language detected rather than declared",
+            text: "the laundry and the workshop stand behind the depot on the quiet street",
+            source: "auto",
+            target: "es",
+            content: &["laundry", "workshop", "depot"],
+        },
+        Row {
+            case: "the same class of words into French",
+            text: "the pharmacy is near the cinema and the bakery in the small town",
+            source: "en",
+            target: "fr",
+            content: &["pharmacy", "cinema", "bakery"],
+        },
+        Row {
+            case: "a brewery line into Italian",
+            text: "the brewery and the winery send their wine to the market every week",
+            source: "en",
+            target: "it",
+            content: &["brewery", "winery", "wine", "market"],
+        },
+        Row {
+            case: "a depot line into Portuguese",
+            text: "the depot keeps the bread and the cheese for the baker",
+            source: "en",
+            target: "pt",
+            content: &["depot", "bread", "cheese", "baker"],
+        },
+    ];
+
+    let router = language_router();
+    for row in &rows {
+        let answer = answered_translation(&router, row.case, row.text, row.source, row.target).await;
+        let read = dominant_language(&router, row.case, &answer).await;
+        assert_eq!(
+            read, row.target,
+            "case {:?}: expected a translation read as {:?}, got {read:?}: {answer:?}",
+            row.case, row.target
+        );
+        let lowered = answer.to_lowercase();
+        for word in row.content {
+            assert!(
+                !lowered
+                    .split(|character: char| !character.is_alphanumeric())
+                    .any(|carried| carried == *word),
+                "case {:?}: the source word {word:?} must be written in {:?}, got {answer:?}",
+                row.case,
+                row.target
+            );
+        }
+    }
+}
+
 /// RULE: the rule holds in both directions of a pair, so a text answered in the
 /// target language is read back into English — and what comes back carries the
 /// content words the English text was written with rather than the intermediate.

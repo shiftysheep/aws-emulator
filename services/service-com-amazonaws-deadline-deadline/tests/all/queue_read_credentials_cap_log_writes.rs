@@ -99,7 +99,10 @@ pub(crate) async fn query(
 }
 
 /// The text of the first `<name>…</name>` element of a query response.
-fn xml_element(body: &str, name: &str) -> Option<String> {
+///
+/// `pub(crate)` so every suite that reads a value out of a query-protocol answer reads it the
+/// one way.
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();
@@ -108,7 +111,10 @@ fn xml_element(body: &str, name: &str) -> Option<String> {
 }
 
 /// One call to CloudWatch Logs, signed with `access_key_id`, answering `(status, body)`.
-async fn logs(
+///
+/// `pub(crate)` and the ONE such envelope of this test target: every suite that drives the log
+/// service with a credential this service vended builds its request here.
+pub(crate) async fn logs(
     aws: &Emulator,
     access_key_id: &str,
     operation: &str,
@@ -136,7 +142,7 @@ async fn logs(
 }
 
 /// A call to CloudWatch Logs with the account's own credential that must succeed.
-async fn logs_ok(aws: &Emulator, operation: &str, body: &Value) -> Value {
+pub(crate) async fn logs_ok(aws: &Emulator, operation: &str, body: &Value) -> Value {
     let (status, parsed) = logs(aws, DEFAULT_ACCESS_KEY_ID, operation, body).await;
     assert_eq!(
         status, 200,
@@ -151,7 +157,10 @@ async fn logs_ok(aws: &Emulator, operation: &str, body: &Value) -> Value {
 /// own credential-vending principal, which is what lets this service assume the role to vend
 /// the queue credential under test at all, and the account itself, which is what lets the
 /// control session below be minted by `sts:AssumeRole` directly.
-async fn role_with_policy(aws: &Emulator, role_name: &str, policy: &str) -> String {
+///
+/// `pub(crate)` so every suite that needs a queue role this service may vend, and may also
+/// assume directly as a control, arranges it the one way.
+pub(crate) async fn role_with_policy(aws: &Emulator, role_name: &str, policy: &str) -> String {
     let trust = json!({
         "Version": "2012-10-17",
         "Statement": [
@@ -196,9 +205,16 @@ async fn role_with_policy(aws: &Emulator, role_name: &str, policy: &str) -> Stri
     format!("arn:aws:iam::{}:role/{role_name}", account())
 }
 
-/// A direct session of `role_arn`, minted by the token service with NO session policy — the
-/// control credential, which the role's own policies alone decide.
-async fn unscoped_session(aws: &Emulator, role_arn: &str) -> String {
+/// A direct session of `role_arn` named `session_name`, minted by the token service with NO
+/// session policy — the control credential, which the role's own policies alone decide.
+///
+/// `pub(crate)` so a suite that needs a session of a role taken directly, rather than vended by
+/// this service, mints it the one way.
+pub(crate) async fn unscoped_session(
+    aws: &Emulator,
+    role_arn: &str,
+    session_name: &str,
+) -> String {
     let assumed = query(
         aws,
         DEFAULT_ACCESS_KEY_ID,
@@ -207,7 +223,7 @@ async fn unscoped_session(aws: &Emulator, role_arn: &str) -> String {
         "AssumeRole",
         &[
             ("RoleArn", role_arn.to_string()),
-            ("RoleSessionName", CONTROL_SESSION.to_string()),
+            ("RoleSessionName", session_name.to_string()),
         ],
     )
     .await;
@@ -217,7 +233,10 @@ async fn unscoped_session(aws: &Emulator, role_arn: &str) -> String {
 
 /// The principal `access_key_id` speaks for, as the token service reports it for that
 /// credential — which is the principal a refusal of a call signed with it must name.
-async fn caller_arn(aws: &Emulator, access_key_id: &str) -> String {
+///
+/// `pub(crate)` so every suite that reads a credential's principal back asks the one service
+/// that answers it.
+pub(crate) async fn caller_arn(aws: &Emulator, access_key_id: &str) -> String {
     let reported = query(
         aws,
         access_key_id,
@@ -248,7 +267,10 @@ fn group_resource(group: &str) -> String {
 
 /// The ARN a policy statement names every log group this service opens, and everything under
 /// them, by.
-fn queue_log_groups() -> String {
+///
+/// `pub(crate)` so a suite that gives a queue role access to the log groups this service opens
+/// names them the one way.
+pub(crate) fn queue_log_groups() -> String {
     format!(
         "arn:aws:logs:{REGION}:{}:log-group:/aws/deadline/*",
         account()
@@ -269,14 +291,14 @@ fn no_scope_allows(action: &str) -> String {
 }
 
 /// The wire error code an answer reports, or `None` for an answer that is no error body.
-fn reported_code(body: &Value) -> Option<String> {
+pub(crate) fn reported_code(body: &Value) -> Option<String> {
     let raw = body.get("__type").and_then(Value::as_str)?;
     Some(raw.rsplit(['#', '/']).next().unwrap_or(raw).to_string())
 }
 
 /// Wall-clock milliseconds, the unit every CloudWatch Logs timestamp carries — inside the
 /// window that service accepts an event within.
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -359,7 +381,7 @@ async fn vended_read_credentials_are_refused_every_write_of_the_queues_log_group
 
     // The control: a direct session of the SAME role, minted with no scope, writes — so the
     // write path works and a refusal below is the cap rather than a broken path.
-    let control = unscoped_session(&aws, &role_arn).await;
+    let control = unscoped_session(&aws, &role_arn, CONTROL_SESSION).await;
     let (status, answered) = logs(
         &aws,
         &control,

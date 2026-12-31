@@ -384,9 +384,16 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
     },
 ];
 
-/// A common control published under an objective whose whole set the catalog does not
-/// record: the same published-identity rule holds for it, so it is checked by the
-/// per-entry test even though no exact-set assertion can be made for its objective.
+/// A common control the catalog publishes an identifier for under an objective whose own
+/// published identifier this project does NOT hold.
+///
+/// A common control reports the objective it meets, and a client narrows the library by
+/// that objective's ARN, so an entry whose objective cannot be named by the identifier the
+/// catalog publishes has no objective to report and is not served: the identity of a
+/// published entry is assigned by the catalog, so an objective ARN derived here would
+/// resolve to nothing on the service the client joins against. This is the one recorded
+/// entry in that position, and the test below pins that it is absent from the library
+/// rather than served under a derived parent.
 ///
 /// Source: the Control Catalog's own published ontology, which names this entry
 /// `arn:{PARTITION}:controlcatalog:::common-control/blplx8cx7l3qy5jd6eryax5e7`
@@ -509,12 +516,12 @@ async fn a_published_common_control_arn_resolves_across_the_whole_library() {
         "case library: the catalog must publish its common controls"
     );
 
-    // Every recorded entry: the four objectives' sets, plus one entry published under an
-    // objective whose whole set the catalog does not record.
+    // Every recorded entry: the four objectives' sets. The entry published under an
+    // objective whose own published identifier this project does not hold is checked
+    // separately, because it has no objective to report and so is not served.
     let recorded = PUBLISHED_OBJECTIVES
         .iter()
-        .flat_map(|row| row.common_controls.iter().copied())
-        .chain(std::iter::once(PUBLISHED_ENTRY_OF_AN_UNRECORDED_SET));
+        .flat_map(|row| row.common_controls.iter().copied());
 
     for (identifier, name) in recorded {
         let arn = catalog_kind_arn(COMMON_CONTROL, identifier);
@@ -567,6 +574,40 @@ async fn a_published_common_control_arn_resolves_across_the_whole_library() {
             "case {case}: the filtered and the unfiltered listing must report one record"
         );
     }
+}
+
+/// A common control the catalog publishes an identifier for, whose OBJECTIVE this project
+/// cannot name by the identifier the catalog publishes, is not served at all.
+///
+/// Every entry the library serves reports the objective it meets, and that objective's ARN
+/// is what a client narrows the library by, so an entry served under a derived objective
+/// ARN would hand the client a parent that resolves to nothing — and would take the place
+/// of the record the catalog publishes under that parent. The row is the one recorded entry
+/// in that position; the test asserts the whole library carries neither it nor an entry of
+/// its name.
+#[tokio::test]
+async fn a_published_entry_whose_objective_is_unnamed_is_not_served() {
+    let emulator = Emulator::new();
+    let whole = drain(&emulator, "/common-controls", "CommonControls", None, "{}").await;
+
+    let (identifier, name) = PUBLISHED_ENTRY_OF_AN_UNRECORDED_SET;
+    let arn = catalog_kind_arn(COMMON_CONTROL, identifier);
+    let case = format!("common control {identifier}");
+    assert!(
+        !whole
+            .iter()
+            .any(|item| at_path(item, &["Arn"]) == Some(arn.as_str())),
+        "case {case}: the objective it is published under cannot be named by the \
+         identifier the catalog publishes, so the library must not serve {arn}, got {:?}",
+        arns(&whole)
+    );
+    assert!(
+        !whole
+            .iter()
+            .any(|item| at_path(item, &["Name"]) == Some(name)),
+        "case {case}: {name:?} must not be served under any other ARN either, got {:?}",
+        arns(&whole)
+    );
 }
 
 /// A common control's `Name` and `Description` are the catalog's PUBLISHED text for that

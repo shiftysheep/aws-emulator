@@ -288,12 +288,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(DescribeManagedRuleGroupOutput {            version_name: version_name.map(|version| version.to_string()),
-            // "The ARN of the Amazon Simple Notification Service SNS topic that's
-            // used to provide notification of changes to the managed rule group":
-            // the ONE topic its publisher announces every such change on, so the
-            // same ARN whatever was asked about and whoever asked (see
+            // The topic a caller "can subscribe to … to receive notifications when the
+            // managed rule group is modified, such as for new versions and for version
+            // expiration" — notifications about the group's VERSIONS — so it is
+            // reported only for a group its vendor offers in named versions, and left
+            // off entirely for one it does not (`VersioningSupported` false), which has
+            // no version change to announce. For the versioned groups it is the ONE
+            // topic their publisher announces every such change on, so the same ARN
+            // whatever was asked about and whoever asked (see
             // `crate::state::AWS_MANAGED_RULE_NOTIFICATION_TOPIC`).
-            sns_topic_arn: Some(group.sns_topic_arn()),
+            sns_topic_arn: group.version_notification_topic_arn(),
             // "The web ACL capacity units (WCUs) required for this rule group …
             // Rule group capacity is fixed at creation": the one published figure
             // this service also prices a `ManagedRuleGroupStatement` from, so what

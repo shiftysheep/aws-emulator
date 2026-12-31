@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    count, create_cluster, list, ok, refusal, register_definition, service, string, ACCOUNT,
+    count, create_cluster, list, ok, poll_until, refusal, service, string, ACCOUNT,
     SIGNED_REGION,
 };
 
@@ -81,6 +81,37 @@ pub(crate) fn infrastructure_role() -> String {
 /// the operations that take only a `serviceArn`.
 fn express_arn(cluster: &str, name: &str) -> String {
     format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/{cluster}/{name}")
+}
+
+/// Register one revision an Express service may RUN: `CreateExpressGatewayService`'s
+/// `taskDefinitionArn` requires "a container named Main with a single TCP port mapping that
+/// includes a container port and port name" and "FARGATE compatibility", so the rows that
+/// hand the service a revision of their own register one of that shape.
+pub(crate) async fn register_express_definition(
+    router: &MultiServiceRouter,
+    family: &str,
+    case: &str,
+) -> String {
+    let body = ok(
+        router,
+        "RegisterTaskDefinition",
+        json!({
+            "family": family,
+            "networkMode": "awsvpc",
+            "cpu": "256",
+            "memory": "512",
+            "requiresCompatibilities": ["FARGATE"],
+            "containerDefinitions": [{
+                "name": "Main",
+                "image": "public.ecr.aws/nginx/nginx:latest",
+                "essential": true,
+                "portMappings": [{ "containerPort": 80, "name": "main", "protocol": "tcp" }],
+            }],
+        }),
+        case,
+    )
+    .await;
+    string(&body["taskDefinition"], "taskDefinitionArn", case)
 }
 
 /// Create one Express service and return the service it reports.
@@ -364,9 +395,14 @@ async fn a_created_express_service_is_stored_with_the_documented_defaults() {
             "case {case:?}: expected the requested or defaulted scaling target value, got \
              {configuration}"
         );
-        assert!(
-            configuration["taskDefinitionArn"].is_null(),
-            "case {case:?}: expected no task definition on a container-rendered revision, got \
+        // "This is present for all Express services and reflects the task definition in
+        // use, whether managed by Amazon ECS or provided by the customer": a configuration
+        // rendered from a container runs the revision Amazon ECS registered for it, in the
+        // family this service's revisions belong to.
+        assert_eq!(
+            string(&configuration, "taskDefinitionArn", case),
+            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:task-definition/{name}:1"),
+            "case {case:?}: expected the revision Amazon ECS registered for this service, got \
              {configuration}"
         );
 
@@ -415,7 +451,7 @@ async fn a_revision_runs_either_a_task_definition_or_a_container_never_both() {
     let case = "task-definition-revision";
     let router = service();
     create_cluster(&router, "express-td", case).await;
-    let task_definition = register_definition(&router, "express-family", case).await;
+    let task_definition = register_express_definition(&router, "express-family", case).await;
 
     let created = create_express(
         &router,
@@ -474,7 +510,7 @@ async fn a_revision_runs_either_a_task_definition_or_a_container_never_both() {
             "cluster": "express-td",
             "serviceName": format!("conflict-{member}"),
             "infrastructureRoleArn": infrastructure_role(),
-            "taskDefinitionArn": register_definition(&router, "conflict-family", case).await,
+            "taskDefinitionArn": register_express_definition(&router, "conflict-family", case).await,
         });
         request[member] = value;
         let (code, message) =
@@ -877,7 +913,7 @@ async fn an_update_rolls_out_a_new_revision_and_keeps_what_it_does_not_name() {
 }
 
 #[tokio::test]
-async fn deleting_an_express_service_drains_it_and_the_clock_removes_it() {
+async fn deleting_an_express_service_drains_it_and_the_clock_settles_it_inactive() {
     let case = "delete-then-describe";
     let router = service();
     create_cluster(&router, "express-delete", case).await;
@@ -942,20 +978,27 @@ async fn deleting_an_express_service_drains_it_and_the_clock_removes_it() {
          {code:?}: {message:?}"
     );
 
-    // "After all tasks stop, the service and infrastructure are permanently removed."
-    tokio::time::sleep(ONE_SPAN).await;
-    let (code, message) = refusal(
-        &router,
-        "DescribeExpressGatewayService",
-        json!({ "serviceArn": arn.clone() }),
+    // "After all tasks stop, the service and infrastructure are permanently removed." The
+    // record is KEPT at the terminal `INACTIVE`, exactly as the record of a service deleted
+    // through `DeleteService` is, so the caller waiting for the delete to finish reads it.
+    // Where the drain ends is the CLOCK's, so this waits for the status rather than for a span.
+    let drained = poll_until(
         "after-the-drain",
+        "the drained service to reach INACTIVE",
+        || describe_express(&router, &arn, false, "after-the-drain"),
+        |service| service["status"]["statusCode"] == json!("INACTIVE"),
     )
     .await;
     assert_eq!(
-        (code.as_str(), message.as_str()),
-        ("ResourceNotFoundException", SERVICE_NOT_FOUND),
-        "case \"after-the-drain\": expected the removed service to be reported gone, got \
-         {code:?}: {message:?}"
+        status_code(&drained, case),
+        "INACTIVE",
+        "case \"after-the-drain\": expected the drained service to reach INACTIVE, got {drained}"
+    );
+    assert_eq!(
+        drained["activeConfigurations"],
+        json!([]),
+        "case \"after-the-drain\": expected a drained service to hold no active configuration, \
+         got {drained}"
     );
 
     // And the name it held is free again.

@@ -260,16 +260,28 @@ impl Projection {
 }
 
 /// The scope this listing's continuation tokens are bound to: the set being paged is the
-/// tables of ONE database of ONE Data Catalog, so a token minted while listing it resolves
-/// against nothing else ([`crate::state::listing_scope`]).
+/// tables of ONE database of ONE Data Catalog in ONE Region, so a token minted while listing
+/// it resolves against nothing else ([`crate::state::listing_scope`]).
+///
+/// The REGION is part of that set's identity, exactly as it is for the database listing that
+/// pages the catalog these databases belong to (`crate::ops::get_databases`): a Data Catalog
+/// is the Region's own, so the same `DatabaseName` names a different database — holding
+/// different tables — in another Region, and a cursor honoured there would resume a listing
+/// it was never issued for and silently pass over every table sorting at or before the name
+/// it carries.
 ///
 /// The database is named as the catalog KEYS it — the Hive-compatible fold every catalog
 /// name is stored and looked up under — so a continuation spelled in another case resumes
 /// the listing it continues, exactly as it addresses the same database.
-fn page_token_scope(operation: &str, catalog_id: &str, database_name: &str) -> String {
+fn page_token_scope(
+    operation: &str,
+    catalog_id: &str,
+    region: &str,
+    database_name: &str,
+) -> String {
     crate::state::listing_scope(
         operation,
-        &[catalog_id, &crate::state::fold_name(database_name)],
+        &[catalog_id, region, &crate::state::fold_name(database_name)],
     )
 }
 
@@ -558,7 +570,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The scope every continuation token of THIS listing is bound to, built once from
         // the catalog and database the request addressed.
-        let token_scope = page_token_scope(Self::NAME, &catalog_id, &input.database_name);
+        let token_scope = page_token_scope(Self::NAME, &catalog_id, &region, &input.database_name);
 
         // `Expression` is a LIST of regular expressions in which `*` stands for any run of
         // characters, each matched against the WHOLE table name through the ONE pattern

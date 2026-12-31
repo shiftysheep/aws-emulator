@@ -30,7 +30,9 @@ use ec2::state::{ComAmazonawsEc2Amazonec2State as Ec2State, ImageSpec};
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, elements};
+use super::ec2_query::{
+    call, element, elements, guest_file_lines, ran_in_guest, when_guest_booted,
+};
 
 /// The Region every call here is signed for.
 const REGION: &str = "us-west-2";
@@ -231,54 +233,16 @@ async fn peering_reaches(router: &MultiServiceRouter, case: &str, connection: &s
     }
 }
 
-/// Look again until the guest of `instance_id` performs a program at all — which is a machine
-/// that is running and whose operating system has come up.
-async fn when_booted(engine: &Arc<engine::InMemoryEngine>, case: &str, instance_id: &str) {
-    let until = Instant::now() + DEADLINE;
-    loop {
-        let performed = {
-            let store = engine.state::<Ec2State>();
-            let mut guard = store.lock();
-            guard.run_in_instance_guest(instance_id, &["true".to_string()])
-        };
-        if performed.is_some() {
-            return;
-        }
-        assert!(
-            Instant::now() < until,
-            "case {case:?}: expected the guest of {instance_id} to come up"
-        );
-        tokio::time::sleep(POLL).await;
-    }
-}
-
 /// Perform `script` in the guest of `instance_id` as one script, and answer what it wrote on
-/// standard output.
+/// standard output. The run itself goes through the crate's shared guest harness
+/// ([`ran_in_guest`]), which every suite that observes a machine from inside it uses.
 fn ran(
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     instance_id: &str,
     script: &[String],
 ) -> Vec<String> {
-    let store = engine.state::<Ec2State>();
-    let mut guard = store.lock();
-    let run = guard
-        .run_in_instance_guest(instance_id, script)
-        .unwrap_or_else(|| panic!("case {case:?}: the running guest performs {script:?}"));
-    run.output
-}
-
-/// The lines the guest of `instance_id` holds at `path` — empty for a machine holding nothing
-/// there.
-fn log_lines(engine: &Arc<engine::InMemoryEngine>, instance_id: &str, path: &str) -> Vec<String> {
-    let store = engine.state::<Ec2State>();
-    let guard = store.lock();
-    guard
-        .read_in_instance_guest(instance_id, path)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .collect()
+    ran_in_guest(engine, case, instance_id, script).output
 }
 
 /// One probe of the table: who makes it, what it asks for, and which log must gain the line for
@@ -389,7 +353,7 @@ async fn a_guests_server_logs_every_request_it_answers_whoever_made_it() {
     }
     // Both machines come up on their own clock, so each is waited for after both were launched.
     for side in &sides {
-        when_booted(&engine, side.name, &side.instance).await;
+        when_guest_booted(&engine, side.name, &side.instance).await;
     }
     // What each machine SERVES: the interpreter's HTTP server module over a directory its own
     // program wrote the document into, started three times — once with the whole of its output
@@ -507,7 +471,7 @@ async fn a_guests_server_logs_every_request_it_answers_whoever_made_it() {
         let logs = [BOTH_STREAMS_LOG, ERROR_STREAM_LOG];
         let before: Vec<Vec<String>> = logs
             .iter()
-            .map(|log| log_lines(&engine, &answering.instance, log))
+            .map(|log| guest_file_lines(&engine, &answering.instance, log))
             .collect();
         let written = ran(
             &engine,
@@ -528,7 +492,7 @@ async fn a_guests_server_logs_every_request_it_answers_whoever_made_it() {
         );
         let after: Vec<Vec<String>> = logs
             .iter()
-            .map(|log| log_lines(&engine, &answering.instance, log))
+            .map(|log| guest_file_lines(&engine, &answering.instance, log))
             .collect();
         for ((log, before), after) in logs.iter().zip(&before).zip(&after) {
             let gained = probe.log == Some(*log);
@@ -546,7 +510,7 @@ async fn a_guests_server_logs_every_request_it_answers_whoever_made_it() {
             // the request anywhere, which the two counts above have just shown.
             continue;
         };
-        let after = log_lines(&engine, &answering.instance, log);
+        let after = guest_file_lines(&engine, &answering.instance, log);
         let logged = after
             .last()
             .unwrap_or_else(|| panic!("case {:?}: the log has a last line", probe.case));

@@ -571,6 +571,7 @@ mod tests {
                 architecture: "x86_64".to_string(),
                 restored_from_a_snapshot: false,
                 layers: layers.clone(),
+                variables: ::std::collections::BTreeMap::new(),
             };
             let actual = runs_the_extension(&facts);
             assert_eq!(

@@ -29,7 +29,7 @@ use service_com_amazonaws_kafka_kafka::state::{
     BROKER_REBOOT_DELAY, CHANNEL_ACTIVATION_DELAY, CLUSTER_ACTIVATION_DELAY,
     CLUSTER_UPDATE_DELAY, CONFIGURATION_ARN_NOT_FOUND_MESSAGE, CONFIGURATION_DELETION_DELAY,
     CONFIGURATION_STATES_A_CHANGE_IS_ACCEPTED_FROM, DEFAULT_NETWORK_TYPE, NETWORK_TYPE_MEMBER,
-    VPC_CONNECTION_ACTIVATION_DELAY, VPC_CONNECTION_REJECTION_DELAY,
+    RESOURCE_NOT_FOUND_MESSAGE, VPC_CONNECTION_ACTIVATION_DELAY, VPC_CONNECTION_REJECTION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -495,6 +495,27 @@ impl Emulator {
             self.move_to_requested_network_type(region, &arn, request)
                 .await;
         }
+        arn
+    }
+
+    /// Create `request` and HOLD the cluster in the `CREATING` phase the create
+    /// left it in, handing back the minted ARN.
+    ///
+    /// The phase is held open by moving the instant the service STORED for the
+    /// activation ahead ([`hold_until`]), so every call a suite takes next reads a
+    /// cluster that is still being provisioned however long those calls take —
+    /// instead of racing a span that is deliberately under the round trip of a
+    /// client's next read ([`CLIENT_NEXT_READ_ROUND_TRIP`]). A suite that then
+    /// wants the cluster settled makes the activation due
+    /// (`hold_until(.., Duration::ZERO)`) and reads it back.
+    pub async fn create_held_creating(&self, request: &ClusterRequest) -> String {
+        assert!(
+            !request.asks_for_a_network_type_a_create_refuses(),
+            "case {request:?}: a request whose network type a create refuses reaches the registry \
+             through an update, which leaves no cluster in CREATING to hold"
+        );
+        let arn = self.create_ok(request).await;
+        hold_until(self, Owed::ClusterActivation(&arn), HELD_WINDOW);
         arn
     }
 
@@ -1162,6 +1183,53 @@ pub fn assert_configuration_arn_resolves_to_nothing(
     }
 }
 
+/// Assert `reply` is the answer the configuration family gives for a
+/// configuration it reports as a MISSING RESOURCE rather than as a reference the
+/// request got wrong: HTTP 404 `NotFoundException`, naming the `arn` parameter at
+/// fault by its WIRE name, carrying the service's one fixed not-found sentence —
+/// which interpolates nothing, so neither `arn` nor `region` nor the account id
+/// may appear in it.
+///
+/// Two conditions reach it: `ListConfigurationRevisions` on an `Arn` it resolves
+/// to no configuration at all, and any ARN-addressed configuration operation on
+/// an ARN whose NAME a newer configuration has since taken over. Shared by every
+/// configuration suite, so none of them can drift from another about what that
+/// answer is.
+pub fn assert_configuration_reference_is_gone(
+    reply: &Reply,
+    case: &str,
+    arn: &str,
+    region: &str,
+) {
+    assert_eq!(
+        (reply.status, reply.error_code()),
+        (404, "NotFoundException"),
+        "case {case}: expected 404 NotFoundException, got {} {}",
+        reply.status,
+        reply.body
+    );
+    assert_eq!(
+        reply.error_message(),
+        RESOURCE_NOT_FOUND_MESSAGE,
+        "case {case}: expected the service's fixed not-found sentence, got {:?}",
+        reply.error_message()
+    );
+    assert_eq!(
+        reply.at("/invalidParameter").as_str(),
+        Some(CONFIGURATION_ARN_MEMBER),
+        "case {case}: the refusal must name the arn parameter at fault, by the wire name the \
+         request carries, got {}",
+        reply.body
+    );
+    for (what, value) in [("the ARN", arn), ("the region", region), ("the account", ACCOUNT)] {
+        assert!(
+            !reply.error_message().contains(value),
+            "case {case}: the message must not interpolate {what} ({value:?}), got {:?}",
+            reply.error_message()
+        );
+    }
+}
+
 /// Assert `reply` is the refusal a call that CHANGES an MSK configuration
 /// answers when the configuration is not in a state that call is accepted from:
 /// HTTP 400 `BadRequestException`, naming `Arn` as the parameter at fault, and
@@ -1572,28 +1640,36 @@ pub fn sleep_past_activation() {
     std::thread::sleep(CLUSTER_ACTIVATION_DELAY + Duration::from_millis(250));
 }
 
-/// The shortest a span this service owes a clock-owed transition may be: the time a
-/// client spends on the calls it makes WHILE the transition is in flight.
+/// The round trip of the next call the client that started a clock-owed
+/// transition makes.
 ///
-/// A client that has just started a transition does not stop at one read — it reads
-/// the resource, issues the calls that phase refuses, and reads it again to check
-/// the refusals changed nothing. Each of those is a round trip of a few
-/// milliseconds, so a span shorter than this is one such a client never observes at
-/// all, and every precondition that exists BECAUSE the resource is still settling
-/// becomes unreachable.
+/// A client of this emulator is not in this process: it is handed an identifier,
+/// and the next call it makes with that identifier reaches the service
+/// milliseconds to tens of milliseconds later. A span SHORTER than that round
+/// trip is a transient value no client can ever read — the announcing call names
+/// a state that is already gone by the time the caller asks about it, and every
+/// precondition that exists BECAUSE the resource is still settling is bypassed.
+/// So this is the FLOOR a span has to clear, not a ceiling.
 ///
-/// Written here rather than taken from the service, so shrinking a span back inside
-/// a client's own request gap fails the suites that pin it; and written ONCE beside
-/// [`CLIENT_POLL_INTERVAL`], so the two bounds of that one rule cannot drift apart.
-pub const CLIENT_CALL_SEQUENCE: Duration = Duration::from_secs(1);
+/// Written here rather than taken from the service, so shrinking a span back
+/// under a client's own next call fails the suites that pin it.
+pub const CLIENT_NEXT_CALL_ROUND_TRIP: Duration = Duration::from_millis(50);
 
-/// The longest such a span may be: the interval a client polls a lifecycle at.
+/// The longest such a span may be: a resource still has to settle well inside the
+/// deadline a polling suite allows it ([`CLUSTER_ACTIVE_DEADLINE`]), with room for
+/// a sequence that crosses several spans in a row.
+pub const LONGEST_SPAN: Duration = Duration::from_secs(10);
+
+/// The shortest such a span may be: anything above zero.
 ///
-/// A client waiting for a transition looks again at an AWS-sized cadence (seconds to
-/// tens of seconds), so a span inside one such interval costs that client no extra
-/// poll — and a bring-up that crosses several of them still finishes inside the
-/// budget the client has for the sequence.
-pub const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// A span of zero is no transient value on the record at all — the state the
+/// announcing call answers with is one no reader ever reports, and every
+/// precondition that exists BECAUSE the resource is still settling becomes
+/// unreachable. A caller that has to READ the transient value across a whole
+/// sequence of its own calls moves the stored due instant ahead instead
+/// ([`hold_until`]), which is what makes the phase observable for as long as it
+/// wants however fast the host runs.
+pub const SHORTEST_SPAN: Duration = Duration::from_nanos(1);
 
 /// How far ahead [`hold_until`] writes a stored due instant to HOLD a transition in
 /// flight: generous, because nothing waits for it to pass.
@@ -1621,6 +1697,11 @@ pub enum Owed<'a> {
     /// accepted `DeleteCluster` left owed, after which the cluster is no cluster of
     /// this endpoint at all.
     ClusterRemoval(&'a str),
+    /// A channel's own phase, by channel ARN: the instant the clock owes the
+    /// channel its return to `ACTIVE` — out of the `CREATING` a create left it in
+    /// or the `UPDATING` an accepted destination change left it in, whichever the
+    /// record is in.
+    ChannelPhase(&'a str),
 }
 
 /// Write the instant `owed` comes due `window` ahead of now: a window holds the
@@ -1683,6 +1764,25 @@ pub fn hold_until(emulator: &Emulator, owed: Owed<'_>, window: Duration) {
                 .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"));
             held.removal_due = Some(due);
         }
+        Owed::ChannelPhase(arn) => {
+            let held = store
+                .channels
+                .get_mut(arn)
+                .unwrap_or_else(|| panic!("the registry holds the channel {arn}"));
+            held.active_due = due;
+            // The operation carrying this phase out RECORDS the same instant, so
+            // moving one without the other would leave the two halves of one piece
+            // of work disagreeing about when it finished: the update's own
+            // operation while a destination change rolls out, the create's
+            // otherwise.
+            let operation_arn = held
+                .update_operation_arn
+                .clone()
+                .unwrap_or_else(|| held.cluster_operation_arn.clone());
+            if let Some(operation) = store.cluster_operations.get_mut(&operation_arn) {
+                operation.end_due = due;
+            }
+        }
     }
 }
 
@@ -1725,7 +1825,33 @@ pub fn owed_due(emulator: &Emulator, owed: Owed<'_>) -> SystemTime {
         Owed::ClusterRemoval(arn) => cluster(arn)
             .removal_due
             .unwrap_or_else(|| panic!("the cluster {arn} is being removed")),
+        Owed::ChannelPhase(arn) => store
+            .channels
+            .get(arn)
+            .unwrap_or_else(|| panic!("the registry holds the channel {arn}"))
+            .active_due,
     }
+}
+
+/// Assert the instant the service STORED for `owed` is still far enough ahead that
+/// the NEXT call the client that started the transition makes still reads the
+/// transient value ([`CLIENT_NEXT_CALL_ROUND_TRIP`]), so the phase is one a client
+/// of the served emulator can observe and be refused by at all.
+///
+/// Measured from the instant THIS assertion is taken, which is after the announcing
+/// call has answered, against a floor two orders of magnitude under the span this
+/// service owes: the row therefore says nothing about how fast the host runs.
+///
+/// Shared, so every suite that pins this bound pins the same one.
+pub fn assert_owed_past_the_clients_next_call(emulator: &Emulator, owed: Owed<'_>, case: &str) {
+    let due = owed_due(emulator, owed);
+    let ahead = due.duration_since(SystemTime::now()).unwrap_or_default();
+    assert!(
+        ahead >= CLIENT_NEXT_CALL_ROUND_TRIP,
+        "case {case:?}: expected the owed instant at least {CLIENT_NEXT_CALL_ROUND_TRIP:?} ahead, \
+         so the next call the client that started the transition makes still reads the transient \
+         value, got {ahead:?}"
+    );
 }
 
 /// How long [`poll_until_active`] waits for a cluster to report `ACTIVE` before
@@ -1885,10 +2011,125 @@ impl ChannelDestination {
     }
 }
 
-/// How long [`poll_until_channel_active`] and [`poll_until_operation_complete`]
-/// wait for the value the clock owes a channel or its cluster operation before a
-/// suite calls it a failure: far longer than any span this service owes a
-/// transition, so the deadline says nothing about how fast the host runs.
+/// The role a channel assumes to write to its destination; any role ARN does.
+///
+/// The three values below and [`channel_create_body`] are shared by every suite
+/// that creates a channel from a destination kind and a freshness, so one wording
+/// or one member name lives in one place.
+pub const CHANNEL_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/msk-channel";
+/// The dead-letter bucket such a channel points at.
+pub const CHANNEL_DLQ_BUCKET_ARN: &str = "arn:aws:s3:::msk-channel-dlq";
+/// The destination bucket an S3 channel delivers into.
+pub const CHANNEL_RECORDS_BUCKET_ARN: &str = "arn:aws:s3:::msk-channel-records";
+
+/// The `CreateChannel` body for a channel called `name` delivering to
+/// `destination` with `data_freshness_in_seconds`, every other member one the
+/// operation accepts — so the only thing a suite's rows vary is what its rule is
+/// about.
+pub fn channel_create_body(
+    destination: ChannelDestination,
+    name: &str,
+    data_freshness_in_seconds: i32,
+) -> Value {
+    let configuration = match destination {
+        ChannelDestination::S3 => json!({
+            "dataFreshnessInSeconds": data_freshness_in_seconds,
+            "deadLetterQueueS3": { "bucketArn": CHANNEL_DLQ_BUCKET_ARN },
+            "serviceExecutionRoleArn": CHANNEL_ROLE_ARN,
+            "storage": {
+                "bucketArn": CHANNEL_RECORDS_BUCKET_ARN,
+                "compressionType": "NONE",
+                "storageClass": "STANDARD",
+                "outputPrefix": "records/",
+            },
+        }),
+        ChannelDestination::Iceberg => json!({
+            "dataFreshnessInSeconds": data_freshness_in_seconds,
+            "appendOnly": true,
+            "deadLetterQueueS3": { "bucketArn": CHANNEL_DLQ_BUCKET_ARN },
+            "destinationTableList": [{
+                "destinationDatabaseName": "records",
+                "destinationTableName": "events",
+                "partitionSpec": {
+                    "partitionStrategy": "TIME_HOUR",
+                    "sourceList": [{ "sourceName": "event_time" }],
+                },
+            }],
+            "schemaEvolution": { "enableSchemaEvolution": true },
+            "serviceExecutionRoleArn": CHANNEL_ROLE_ARN,
+            "tableCreation": { "enableTableCreation": true },
+        }),
+    };
+    let mut body = json!({
+        "channelName": name,
+        "topicConfigurationList": [{
+            "recordConverter": { "valueConverter": "JSON" },
+            "topicArn": format!("arn:aws:kafka:{REGION}:{ACCOUNT}:topic/{name}/orders"),
+        }],
+    });
+    body[destination.configuration_member()] = configuration;
+    body
+}
+
+/// `UpdateChannel`, which the model binds to
+/// `PUT /v1/clusters/{ClusterArn}/channels/{ChannelArn}`, asking `destination` for
+/// `seconds`.
+pub async fn update_channel_freshness(
+    emulator: &Emulator,
+    cluster_arn: &str,
+    channel_arn: &str,
+    destination: ChannelDestination,
+    seconds: i32,
+) -> Reply {
+    emulator
+        .call(
+            "PUT",
+            &format!(
+                "/v1/clusters/{}/channels/{}",
+                pct(cluster_arn),
+                pct(channel_arn)
+            ),
+            Some(json!({ destination.update_member(): { "dataFreshnessInSeconds": seconds } })),
+        )
+        .await
+}
+
+/// What Amazon MSK answers an `UpdateChannel` on a channel whose status is
+/// `status`: fixed text, with the status the channel's own record is in between its
+/// two halves. Written out here rather than read from the service, so a suite
+/// asserting it cannot agree with a constant that is wrong.
+pub fn channel_not_updatable_message(status: &str) -> String {
+    format!(
+        "Channel cannot be updated in state {status}. Channel must be in ACTIVE state to be \
+         updated."
+    )
+}
+
+/// The entry `ListChannels` reports for `channel_arn`, which must be exactly one.
+pub async fn listed_channel(
+    emulator: &Emulator,
+    cluster_arn: &str,
+    channel_arn: &str,
+    case: &str,
+) -> Value {
+    let listed = emulator.list_channels(cluster_arn, "").await;
+    let entries: Vec<Value> = listed
+        .at("/channels")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.get("channelArn").and_then(Value::as_str) == Some(channel_arn))
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "case {case}: expected the listing to hold the channel exactly once, got {}",
+        listed.body
+    );
+    entries[0].clone()
+}
+
 pub const CHANNEL_SETTLED_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The cadence an unsettled channel or operation is re-read at — a probing

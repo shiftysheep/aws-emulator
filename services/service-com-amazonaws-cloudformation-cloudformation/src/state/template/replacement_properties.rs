@@ -67,6 +67,31 @@ pub fn replacement_deletes_first(resource_type: &str) -> bool {
 /// stating one of them differently asks for a different resource.
 pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
     match resource_type {
+        // A CodeDeploy APPLICATION keeps the COMPUTE PLATFORM it was created for:
+        // `UpdateApplication`'s input carries the application's name and a new name for it and
+        // NOTHING else (`smithy_query(query="operation",operation="UpdateApplication")`), so a
+        // declaration restating the platform asks for an application this stack can only make by
+        // creating it again. Its `Tags` are the one property an application that exists takes a
+        // new value for, through that service's own tagging calls
+        // ([`crate::state::provisioner::codedeploy_in_place`]).
+        CODEDEPLOY_APPLICATION => &["ComputePlatform"],
+        // A DEPLOYMENT GROUP keeps the APPLICATION it belongs to: that pair is what identifies
+        // one, every call of that service on a group takes the application beside the group's
+        // name, and `UpdateDeploymentGroup` takes the application only to ADDRESS the group —
+        // so a declaration naming another application asks for a DIFFERENT group. Every other
+        // property of the type is a member of that call and is applied where the group stands.
+        CODEDEPLOY_DEPLOYMENT_GROUP => &["ApplicationName"],
+        // A DEPLOYMENT CONFIGURATION keeps everything its create fixed: CodeDeploy publishes no
+        // call that edits one at all (`CreateDeploymentConfig` and `DeleteDeploymentConfig` are
+        // the whole of what it offers for one), so a declaration restating its platform, its
+        // host minimum, its traffic routing or its zonal configuration asks for a configuration
+        // this stack can only make by creating it again.
+        CODEDEPLOY_DEPLOYMENT_CONFIG => &[
+            "ComputePlatform",
+            "MinimumHealthyHosts",
+            "TrafficRoutingConfig",
+            "ZonalConfig",
+        ],
         // An IAM Identity Center identity-store GROUP keeps the store it lives in: every call
         // of that API on a group takes the `IdentityStoreId` beside the group's own id, so a
         // declaration naming another store asks for a DIFFERENT group. `UpdateGroup` takes the
@@ -97,16 +122,17 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             &[crate::state::provisioner::cases_resources::DOMAIN_ID_PROPERTY]
         }
         // A CASE keeps the domain it lives in for the same reason, and the TEMPLATE it was
-        // created from besides: `UpdateCase` takes a case's field values and the entity that
-        // performed the edit and nothing else
-        // (`smithy_query(query="operation",operation="UpdateCase")`), so a declaration
-        // restating the template, or the tag set only its create carries, asks for a different
-        // case. (The type declares no name of its own, so [`name_is_create_only`] has nothing
-        // to catch here.)
+        // created from besides: `UpdateCase` takes a case's field values, its title, its status,
+        // the customer profile it is about and the entity that performed the edit, and nothing
+        // else (`smithy_query(query="operation",operation="UpdateCase")`), so a declaration
+        // restating the template — by its id or by its name, the two forms the create takes it
+        // in — or the tag set only its create carries, asks for a different case. (The type
+        // declares no name of its own, so [`name_is_create_only`] has nothing to catch here.)
         crate::state::provisioner::cases_resources::CASES_CASE => &[
             crate::state::provisioner::cases_resources::DOMAIN_ID_PROPERTY,
             "Tags",
             crate::state::provisioner::cases_resources::TEMPLATE_ID_PROPERTY,
+            "TemplateName",
         ],
         // A RELATED ITEM keeps everything its association fixed: that service publishes no
         // call that re-points or re-words an item that exists, so a declaration restating the
@@ -591,6 +617,22 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // resource, while the DOCUMENT itself is what `PutFileSystemPolicy` "creates or
         // replaces" in place.
         s3files_resources::S3FILES_FILE_SYSTEM_POLICY => &["FileSystemId"],
+        // An Amazon S3 ACCESS POINT keeps everything `CreateAccessPoint` fixed: the BUCKET it
+        // fronts, the account that bucket lives under, the VPC configuration that confines it
+        // and the Block Public Access settings it was created with are members of that create
+        // and of no call that changes a point afterwards — Amazon S3 Control publishes no update
+        // of an access point at all, its only calls on one being the policy puts, the scope puts
+        // and the tagging calls (`smithy_query(query="digest")` on that model) — so a
+        // declaration restating one of them asks for a DIFFERENT access point, which
+        // CloudFormation replaces. Its TAG SET is not among them: `TagResource` and
+        // `UntagResource` address the point's own ARN, so the set one carries is changed in
+        // place ([`crate::state::provisioning::s3_access_point::retag`]).
+        crate::state::provisioning::s3_access_point::S3_ACCESS_POINT => &[
+            "Bucket",
+            "BucketAccountId",
+            "PublicAccessBlockConfiguration",
+            "VpcConfiguration",
+        ],
         // An Amazon S3 BUCKET keeps the NAMESPACE it was created in: `BucketNamespace` is what
         // `CreateBucket` takes as the namespace the bucket's name is allocated from
         // (`smithy_query(query="shape", shape="BucketNamespace")` of the `s3` model), and Amazon
@@ -1535,6 +1577,20 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `UpdateSignalingChannel` takes only the channel's `SingleMasterConfiguration`.
         KINESISVIDEO_STREAM => &["KmsKeyId"],
         KINESISVIDEO_SIGNALING_CHANNEL => &["Type"],
+        // An Amazon WorkSpaces CONNECTION ALIAS is the connection string it redirects:
+        // `CreateConnectionAlias` takes it and that service publishes no call that re-points an
+        // alias at all, and the string "is globally reserved for your account" once an alias has
+        // carried it — so a declaration restating it asks for a DIFFERENT alias.
+        crate::state::provisioning::workspaces_resources::WORKSPACES_CONNECTION_ALIAS => {
+            &["ConnectionString"]
+        }
+        // An IP ACCESS CONTROL GROUP keeps the DESCRIPTION its create gave it: `GroupDesc` is a
+        // member of `CreateIpGroup` and of no call that changes a group — `UpdateRulesOfIpGroup`
+        // takes the group's rules and nothing else — so a declaration restating it asks for a
+        // group this stack can only make by creating it again. (Its `GroupName` is in that
+        // position too, which [`name_is_create_only`] already holds every type to, and its
+        // `UserRules` are the one property a group that exists takes anew.)
+        crate::state::provisioning::workspaces_resources::WORKSPACES_IP_GROUP => &["GroupDesc"],
         // Each of the records a REST API is built out of is addressed BY the api that holds
         // it: `restApiId` is an `@httpLabel` of every call API Gateway publishes for a
         // resource, a method, a deployment and a stage — the create included — and that
@@ -2409,6 +2465,13 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioning::elbv2_trust_store_revocation::ELB_TRUST_STORE_REVOCATION => {
             crate::state::provisioning::elbv2_trust_store_revocation::TRUST_STORE_REVOCATION_REPLACEMENT_PROPERTIES
         }
+        // A Resource Explorer VIEW keeps the SCOPE it was created for: `UpdateView` takes the
+        // view's filters and its included properties and NOTHING else
+        // (`smithy_query(query="operation",operation="UpdateView")` of that service's model), so
+        // a declaration stating another scope asks for a view this stack can only make by
+        // creating it again. Its `Tags` reach that service through its own tagging calls
+        // ([`crate::state::provisioner::resource_explorer`]).
+        crate::state::provisioner::resource_explorer::RESOURCE_EXPLORER_VIEW => &["Scope"],
         _ => service_catalog_replacement_properties(resource_type)
             .unwrap_or_else(|| composite_identity_properties(resource_type)),
     }

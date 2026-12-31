@@ -669,22 +669,84 @@ async fn msk_placement_subnets_resolve_against_ec2() {
     }
 }
 
-/// RULE: WHICH of two faults a create that is wrong in both ways at once — an Apache Kafka
-/// version the service does not publish AND subnets EC2 holds none of — is answered about is a
-/// fact of the OPERATION. `CreateCluster`'s recorded refusal of such a request blames the
-/// broker node group, so that surface admits the GROUP it would place the brokers in (its
-/// client subnets, resolved against EC2) before the broker software it asks to run on it;
-/// `CreateClusterV2` answers its own request-only rules first, which is the order it is
-/// recorded in and nothing about the model tells the two apart. Either order is observable
-/// only with EC2 beside Amazon MSK, which is why it is asserted here: without one the
-/// placement gate never fires at all.
+/// An Apache Kafka version the service publishes for no new cluster, in the `X.Y.Z` shape
+/// its catalog publishes releases in.
+const UNPUBLISHED_VERSION: &str = "9.9.9";
+
+/// A broker type outside the catalogue the service runs brokers on.
+const UNCATALOGUED_INSTANCE_TYPE: &str = "kafka.nonesuch.large";
+
+/// The ceiling of the window both creates bound a provisioned cluster's broker count by
+/// (`CreateClusterRequest$NumberOfBrokerNodes` and `ProvisionedRequest$NumberOfBrokerNodes`
+/// target `__integerMin1Max15`, `range` 1..15). Written out here rather than read from the
+/// service, so the bound is pinned by this suite.
+const BROKER_NODES_MAX: u32 = 15;
+
+/// What a create names BESIDE its placement that the service would refuse on its own: the
+/// broker software the cluster would run, the hardware it would run on, and how many brokers
+/// the layout would have to hold.
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    /// `KafkaVersion` — a version the catalog publishes for no new cluster.
+    Version,
+    /// `BrokerNodeGroupInfo$InstanceType` — a broker type outside the catalogue.
+    InstanceType,
+    /// `NumberOfBrokerNodes` — a count above the modelled window.
+    BrokerCount,
+}
+
+impl Fault {
+    /// The member, as the wire spells it, that a refusal about THIS fault names.
+    fn member(self) -> &'static str {
+        match self {
+            Self::Version => "kafkaVersion",
+            Self::InstanceType => "instanceType",
+            Self::BrokerCount => "numberOfBrokerNodes",
+        }
+    }
+
+    /// Write the fault into `body`, at whichever depth the operation carries the member:
+    /// the V2 create nests all three inside its `provisioned` block.
+    fn apply(self, body: &mut Value) {
+        let nested = body.get("provisioned").is_some();
+        let block = if nested {
+            &mut body["provisioned"]
+        } else {
+            body
+        };
+        match self {
+            Self::Version => block["kafkaVersion"] = json!(UNPUBLISHED_VERSION),
+            Self::InstanceType => {
+                block["brokerNodeGroupInfo"]["instanceType"] = json!(UNCATALOGUED_INSTANCE_TYPE)
+            }
+            Self::BrokerCount => block["numberOfBrokerNodes"] = json!(BROKER_NODES_MAX + 1),
+        }
+    }
+}
+
+/// RULE: a provisioned create ADMITS the broker node group it would place the brokers in —
+/// its client subnets, resolved against EC2, which owns them — before it judges what would
+/// RUN on that group: the broker software, the broker hardware, and how many brokers the
+/// layout would have to hold. So a create that is wrong about BOTH is refused about the
+/// GROUP — `brokerNodeGroupInfo` in `invalidParameter` and the fixed sentence MSK words a
+/// client subnet it could not resolve — rather than about the member beside it, and the
+/// two creates answer alike, nothing about the model telling them apart. That order is
+/// observable only with EC2 beside Amazon MSK, which is why it is asserted here: without
+/// one the placement gate never fires at all.
+///
+/// The rows differ along what the rule generalises over: WHICH member beside the placement
+/// the body is also wrong about ([`Fault`]), how many of the subnets EC2 holds (none of
+/// them, one of two) and the operation that carries the body. The boundary is pinned
+/// beside them: with the placement RESOLVED against EC2's own subnets, each of those bodies
+/// is refused about its own member instead.
 #[tokio::test]
-async fn a_requests_own_rules_are_answered_before_the_subnets_are_resolved() {
+async fn the_broker_node_group_is_admitted_before_what_would_run_on_it() {
     let router = emulator();
     let network = ec2_network(&router).await;
 
     // Rows differ along how many of the subnets EC2 holds: none of them, and one of two.
-    // Neither changes which member the refusal names, because the order is the operation's.
+    // Neither changes which member the refusal names, because the group is admitted first
+    // either way.
     let unknown = "subnet-0f1e2d3c4b5a69780".to_string();
     let subnet_rows = [
         ("no subnet EC2 holds", vec![unknown.clone()]),
@@ -693,31 +755,91 @@ async fn a_requests_own_rules_are_answered_before_the_subnets_are_resolved() {
             vec![network.subnets[0].clone(), unknown.clone()],
         ),
     ];
+    let faults = [Fault::Version, Fault::InstanceType, Fault::BrokerCount];
 
     for (index, (subnet_case, subnets)) in subnet_rows.iter().enumerate() {
-        for (operation, uri, body, blamed) in [
+        for (fault_index, fault) in faults.iter().enumerate() {
+            for (operation, uri, body) in [
+                (
+                    "CreateCluster",
+                    "/v1/clusters",
+                    v1_body(&format!("order-v1-{index}-{fault_index}"), 2, subnets),
+                ),
+                (
+                    "CreateClusterV2",
+                    "/api/v2/clusters",
+                    v2_provisioned_body(&format!("order-v2-{index}-{fault_index}"), 2, subnets),
+                ),
+            ] {
+                let case =
+                    format!("{operation} with {} wrong and {subnet_case}", fault.member());
+                let mut body = body;
+                fault.apply(&mut body);
+                let refused = kafka(&router, "POST", uri, Some(body)).await;
+                assert_eq!(
+                    (refused.status, refused.error_code()),
+                    (400, "BadRequestException"),
+                    "case {case:?}: expected a 400 BadRequestException, got {} with {}",
+                    refused.status,
+                    refused.body
+                );
+                assert_eq!(
+                    refused.invalid_parameter(),
+                    "brokerNodeGroupInfo",
+                    "case {case:?}: expected the refusal to name the group at fault, got {}",
+                    refused.body
+                );
+                // The group's own refusal states the sentence MSK words for a client subnet
+                // it could not resolve, so the row shows WHICH question was asked first
+                // rather than only which member was named.
+                assert_eq!(
+                    refused.message(),
+                    SUBNETS_ABSENT_MESSAGE,
+                    "case {case:?}: expected the placement's own sentence, got {}",
+                    refused.body
+                );
+                // No refusal of either order echoes an id of the request.
+                assert!(
+                    !refused.message().contains(unknown.as_str()),
+                    "case {case:?}: no subnet id of the request is echoed back, got {}",
+                    refused.body
+                );
+            }
+        }
+    }
+
+    // The BOUNDARY above the rule: with the placement resolved — EC2's own subnets, one
+    // broker per Availability Zone they span — the same bodies are refused about the member
+    // beside it, so the rows above are answers about the ORDER rather than about a service
+    // that only ever blames the group.
+    let brokers = u32::try_from(network.subnets.len()).unwrap_or(1);
+    for (fault_index, fault) in faults.iter().enumerate() {
+        for (operation, uri, body) in [
             (
                 "CreateCluster",
                 "/v1/clusters",
-                v1_body(&format!("order-v1-{index}"), 2, subnets),
-                "brokerNodeGroupInfo",
+                v1_body(
+                    &format!("placed-v1-{fault_index}"),
+                    brokers,
+                    &network.subnets,
+                ),
             ),
             (
                 "CreateClusterV2",
                 "/api/v2/clusters",
-                v2_provisioned_body(&format!("order-v2-{index}"), 2, subnets),
-                "kafkaVersion",
+                v2_provisioned_body(
+                    &format!("placed-v2-{fault_index}"),
+                    brokers,
+                    &network.subnets,
+                ),
             ),
         ] {
-            let case = format!("{operation} with an unknown version and {subnet_case}");
+            let case = format!(
+                "{operation} with {} wrong and a placement EC2 holds",
+                fault.member()
+            );
             let mut body = body;
-            // A version the catalog does not publish, in the member the operation
-            // carries it in.
-            if body.get("provisioned").is_some() {
-                body["provisioned"]["kafkaVersion"] = json!("9.9.9");
-            } else {
-                body["kafkaVersion"] = json!("9.9.9");
-            }
+            fault.apply(&mut body);
             let refused = kafka(&router, "POST", uri, Some(body)).await;
             assert_eq!(
                 (refused.status, refused.error_code()),
@@ -728,29 +850,49 @@ async fn a_requests_own_rules_are_answered_before_the_subnets_are_resolved() {
             );
             assert_eq!(
                 refused.invalid_parameter(),
-                blamed,
-                "case {case:?}: expected the refusal to name {blamed} at fault, got {}",
+                fault.member(),
+                "case {case:?}: expected the refusal to name {} at fault, got {}",
+                fault.member(),
                 refused.body
             );
-            // The surface that answers about the group states the sentence it words for a
-            // client subnet it could not resolve, and the one that answers about the version
-            // resolves no subnet at all — so each row shows WHICH question was asked first
-            // rather than only which member was named.
-            let about_the_subnets = refused.message() == SUBNETS_ABSENT_MESSAGE;
-            assert_eq!(
-                about_the_subnets,
-                blamed == "brokerNodeGroupInfo",
-                "case {case:?}: expected the refusal to be the one the named member earns, got \
-                 {}",
-                refused.body
-            );
-            // No refusal of either order echoes an id of the request.
-            assert!(
-                !refused.message().contains(unknown.as_str()),
-                "case {case:?}: no subnet id of the request is echoed back, got {}",
+            assert_ne!(
+                refused.message(),
+                SUBNETS_ABSENT_MESSAGE,
+                "case {case:?}: a placement EC2 holds is no fault of the request, got {}",
                 refused.body
             );
         }
+    }
+
+    // And the one count no placement could hold whatever the request names — fewer than one
+    // broker — is answered from the request alone, before the subnets are resolved at all.
+    for (operation, uri, body) in [
+        (
+            "CreateCluster",
+            "/v1/clusters",
+            v1_body("no-brokers-v1", 0, std::slice::from_ref(&unknown)),
+        ),
+        (
+            "CreateClusterV2",
+            "/api/v2/clusters",
+            v2_provisioned_body("no-brokers-v2", 0, std::slice::from_ref(&unknown)),
+        ),
+    ] {
+        let case = format!("{operation} asking for no broker at all");
+        let refused = kafka(&router, "POST", uri, Some(body)).await;
+        assert_eq!(
+            (refused.status, refused.error_code(), refused.invalid_parameter()),
+            (400, "BadRequestException", "numberOfBrokerNodes"),
+            "case {case:?}: expected the broker count to be refused, got {} with {}",
+            refused.status,
+            refused.body
+        );
+        assert_ne!(
+            refused.message(),
+            SUBNETS_ABSENT_MESSAGE,
+            "case {case:?}: the subnets must not be resolved at all, got {}",
+            refused.body
+        );
     }
 }
 

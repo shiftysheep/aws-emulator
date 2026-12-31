@@ -238,7 +238,7 @@ const ROWS: &[Row] = &[
 #[test]
 fn a_new_subscription_is_handed_the_retained_message_of_every_topic_its_filter_covers() {
     on_the_emulator("iot-retained-on-subscribe", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             for (topic, payload, qos) in RETAINED {
                 publish("the retained publications", &router, topic, payload, *qos, true).await;
@@ -323,7 +323,7 @@ fn a_new_subscription_is_handed_the_retained_message_of_every_topic_its_filter_c
 #[test]
 fn a_retained_message_is_replaced_cleared_and_read_back_from_the_one_store() {
     on_the_emulator("iot-retained-lifecycle", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             let topic = "fleet/gamma/state";
 

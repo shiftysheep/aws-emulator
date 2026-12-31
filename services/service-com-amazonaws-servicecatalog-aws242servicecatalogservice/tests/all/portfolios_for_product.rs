@@ -20,7 +20,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     seed_launch_path, call, create_constraint, create_portfolio, create_product,
-    emulator, error_code,
+    emulator, error_code, message,
 };
 
 /// One portfolio every case seeds. A case associates a SUBSET of them with the product
@@ -494,8 +494,13 @@ async fn a_bad_token_and_an_unknown_product_take_their_own_refusals() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidParametersException",
+            "ValidationException",
             "case {case:?}: unexpected error in {body}"
+        );
+        assert_eq!(
+            message(&body),
+            format!("{token} is not a valid NextToken."),
+            "case {case:?}: expected the unissued-token sentence, got {body}"
         );
     }
 

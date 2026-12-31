@@ -457,7 +457,7 @@ async fn every_row_carries_the_measurement_block_of_its_own_class() {
     }
 
     assert!(
-        call_counts >= 20 && resource_counts == 2 && unmetered >= 8,
+        call_counts >= 20 && resource_counts == 3 && unmetered >= 8,
         "expected the rule asserted over all three measurement classes, got {call_counts} \
          call-count rows, {resource_counts} counted planes and {unmetered} rows with no series"
     );

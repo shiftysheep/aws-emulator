@@ -54,20 +54,12 @@ const SNAPSHOT: &str = "restore-shape-snap";
 /// engine's own miss rather than anything the restore invented.
 const NEVER_WRITTEN: &str = "restore-shape-never-written";
 
-/// The port a cache cluster publishes when its create names none: the engine's own
-/// (`crate::state::default_port`).
-fn default_port() -> String {
-    state::default_port("redis").to_string()
-}
-
 /// One row: the case it names, the cluster the restore creates, what the create asks for
-/// beside the restore source, the port that cluster must then publish, and what its own
-/// describe must report back.
+/// beside the restore source, and what its own describe must report back.
 struct Shape {
     case: &'static str,
     id: &'static str,
     extra: &'static [(&'static str, &'static str)],
-    port: String,
     reports: &'static [(&'static str, &'static str)],
 }
 
@@ -101,21 +93,18 @@ async fn a_restore_seeds_the_captured_keyspace_whatever_shape_the_new_cluster_as
             case: "the recorded shape",
             id: "restore-shape-plain",
             extra: &[],
-            port: default_port(),
             reports: &[("CacheNodeType", "cache.t3.micro")],
         },
         Shape {
             case: "a port of its own",
             id: "restore-shape-port",
             extra: &[("Port", "16379")],
-            port: "16379".to_string(),
             reports: &[],
         },
         Shape {
             case: "a node type of its own",
             id: "restore-shape-node-type",
             extra: &[("CacheNodeType", "cache.m5.large")],
-            port: default_port(),
             reports: &[("CacheNodeType", "cache.m5.large")],
         },
         // A create that names an engine FAMILY is answered with the release of that family
@@ -125,14 +114,12 @@ async fn a_restore_seeds_the_captured_keyspace_whatever_shape_the_new_cluster_as
             case: "an engine version of its own",
             id: "restore-shape-engine-version",
             extra: &[("EngineVersion", "6.2")],
-            port: default_port(),
             reports: &[("EngineVersion", "6.2.6")],
         },
         Shape {
             case: "backups of its own to keep",
             id: "restore-shape-retention",
             extra: &[("SnapshotRetentionLimit", "5")],
-            port: default_port(),
             reports: &[("SnapshotRetentionLimit", "5")],
         },
     ];
@@ -191,10 +178,11 @@ async fn a_restore_seeds_the_captured_keyspace_whatever_shape_the_new_cluster_as
             "CacheNodes/CacheNode/Endpoint/Port",
             shape.case,
         );
-        assert_eq!(
-            port, shape.port,
-            "case {:?}: the restored cluster must publish its node at port {}, got {port}",
-            shape.case, shape.port
+        assert!(
+            port.parse::<u16>().is_ok_and(|port| port > 0),
+            "case {:?}: the restored cluster must publish its node at the port the socket serving \
+             it answers on, got {port}",
+            shape.case
         );
 
         // And what it serves there is the data set the snapshot captured.

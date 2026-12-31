@@ -22,8 +22,8 @@
 //!    a second `StartPlanExecution` and a `DeletePlan` on that plan are both refused
 //!    `IllegalStateException` (HTTP 400) and neither the plan nor the execution changes.
 //! 4. **A missing plan.** Every operation that looks a plan up by the ARN in the request
-//!    answers `ResourceNotFoundException` (HTTP 404) with the same message, built from
-//!    that ARN.
+//!    answers `ResourceNotFoundException` with the same message, built from that ARN, at
+//!    the status its own class of operation answers it at.
 //! 5. **A plan's Region pair.** The two Regions of a plan are two DIFFERENT Regions, so
 //!    `CreatePlan` refuses a pair that names one Region twice and stores nothing.
 //! 6. **The approval window.** An approval nobody decides inside the window its own
@@ -869,28 +869,36 @@ async fn a_plan_this_emulator_holds_no_plan_for_is_one_message_built_from_the_ar
     ];
     for (why, arn) in arns {
         assert_ne!(arn, kept, "case {why:?}: the case must not name the stored plan");
-        // The expected status goes with the operation: the Region-agnostic reads answer
-        // the status `ResourceNotFoundException`'s `@httpError` names, the Region-scoped
-        // one answers the status this service answers an `arn` it cannot resolve from the
-        // Region reached with.
+        // The expected status goes with the operation: the READS of a plan answer the
+        // status this service answers a plan read's unresolvable ARN with, and the
+        // operations that write one answer the status `ResourceNotFoundException`'s
+        // `@httpError` names.
         let requests: Vec<(&str, Value, u16)> = vec![
-            ("GetPlan", json!({"arn": arn}), 404),
+            (
+                "GetPlan",
+                json!({"arn": arn}),
+                state::PLAN_READ_NOT_FOUND_STATUS,
+            ),
             ("DeletePlan", json!({"arn": arn}), 404),
             (
                 "StartPlanExecution",
                 json!({"planArn": arn, "targetRegion": "us-west-2", "action": "activate"}),
                 404,
             ),
-            ("ListRoute53HealthChecks", json!({"arn": arn}), 404),
+            (
+                "ListRoute53HealthChecks",
+                json!({"arn": arn}),
+                state::PLAN_READ_NOT_FOUND_STATUS,
+            ),
             (
                 "ListRoute53HealthChecksInRegion",
                 json!({"arn": arn}),
-                state::IN_REGION_NOT_FOUND_STATUS,
+                state::PLAN_READ_NOT_FOUND_STATUS,
             ),
             (
                 "GetPlanInRegion",
                 json!({"arn": arn}),
-                state::IN_REGION_NOT_FOUND_STATUS,
+                state::PLAN_READ_NOT_FOUND_STATUS,
             ),
         ];
         for (operation, request, expected_status) in requests {

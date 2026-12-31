@@ -3,7 +3,8 @@
 //! A DB-instance `identifier` that resolves to nothing, over the wire.
 //!
 //! RULE: every operation that names a single DB instance by `identifier` refuses an
-//! identifier that resolves to no record this account and Region holds with HTTP 404
+//! identifier that resolves to no record this account and Region holds with the
+//! client-error status this service answers a missing resource at and
 //! `ResourceNotFoundException`, whose `message` is the one fixed sentence this service
 //! answers a DB-instance lookup miss with — it interpolates no id, name or time — beside
 //! the `resourceId` the request asked for and the `DB_INSTANCE` resource type. An id whose
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::db_instance_lifecycle::{call_in, ok, router, REGION};
+use crate::db_instance_lifecycle::{call_in, ok, router, NOT_FOUND_STATUS, REGION};
 
 /// The whole message AWS answers a DB-instance lookup miss with: fixed text for the error
 /// class, carrying no request- or state-derived part.
@@ -116,8 +117,8 @@ async fn poll_until_available(router: &MultiServiceRouter, identifier: &str, cas
 fn assert_not_found(case: &str, identifier: &str, answer: (u16, Value)) {
     let (status, body) = answer;
     assert_eq!(
-        status, 404,
-        "case {case:?}: expected HTTP 404, got {status} with {body}"
+        status, NOT_FOUND_STATUS,
+        "case {case:?}: expected HTTP {NOT_FOUND_STATUS}, got {status} with {body}"
     );
     assert!(
         body["__type"]

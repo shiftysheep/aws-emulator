@@ -27,6 +27,12 @@
 //! `InProgress`. The job then reports the child the objective picked as `BestTrainingJob`,
 //! and fails with the reason its training jobs reported when every one of them failed.
 //!
+//! How MANY of them it launches is the budget `ResourceLimits` allows, LESS whatever the
+//! completion criteria the configuration declares cut short: the children are launched in
+//! waves of `MaxParallelTrainingJobs`, and once the trials that have reported satisfy those
+//! criteria ([`crate::state::tuning_completion_criteria_met`]) the job launches no further
+//! training job and settles on the trials it has.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -200,6 +206,15 @@ const STRATEGY_GRID: &str = "Grid";
 /// The `TrainingJobEarlyStoppingType` value that turns early stopping on
 /// (`TrainingJobEarlyStoppingType`; the other member is `Off`).
 const EARLY_STOPPING_AUTO: &str = "Auto";
+
+/// How the service words the refusal of a training job definition whose
+/// `HyperParameterAlgorithmSpecification` names no algorithm to run — neither a training image
+/// nor a registered algorithm.
+///
+/// Fixed text in full: it names the member whose absence the refusal is about and carries
+/// nothing from the request, so a client reads one sentence whichever definition of whichever
+/// request dropped it.
+const TRAINING_IMAGE_IS_NULL: &str = "TrainingImage can not be null.";
 
 /// Every `ParameterRanges` this request searches over: the tuning job config's, plus the
 /// one each training job definition carries.
@@ -498,6 +513,27 @@ fn validation_refusal(input: &CreateHyperParameterTuningJobInput) -> Option<Stri
             .as_deref()
             .map_or(String::new(), |name| format!(" \"{name}\""));
 
+        // The ALGORITHM the definition's training jobs run: `HyperParameterAlgorithmSpecification`
+        // "specifies which training algorithm to use for training jobs that a hyperparameter
+        // tuning job launches", and names it either by the registry path of a training image or
+        // by a registered `AlgorithmName` — "if you specify a value for this parameter, do not
+        // specify a value for TrainingImage" — so a definition supplying neither names no
+        // algorithm to run at all. Both members are optional in the model, which is why this is
+        // the service's own rule; the sentence is the service's own fixed text, naming the member
+        // whose absence it is about and carrying nothing from the request. A member present but
+        // blank names no image either, so it is the same refusal.
+        let specification = &definition.algorithm_specification;
+        let names_algorithm = [
+            specification.training_image.as_deref(),
+            specification.algorithm_name.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|reference| !reference.trim().is_empty());
+        if !names_algorithm {
+            return Some(TRAINING_IMAGE_IS_NULL.to_string());
+        }
+
         // `StoppingCondition$MaxWaitTimeInSeconds`' doc: the wait covers the time spent
         // waiting for capacity PLUS the time the job may run, so "it must be equal to or
         // greater than MaxRuntimeInSeconds".
@@ -660,10 +696,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // order the children are launched and resolved to its digest once the guard is
         // released.
         let child_images: Vec<Option<String>>;
-        // The trial component each launched job was tracked with, filled inside the store block
-        // and recorded once the guard is released: a component is a resource of its own, so it
-        // leaves the same record a caller's own job's component does.
-        let mut tracked_components: Vec<String> = Vec::new();
         let children: Vec<(crate::state::LaunchedTrainingJob, String)> = {
             let mut store = state.lock();
         // The capacity the request asks for, against the account's published quotas on the
@@ -891,113 +923,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 run: None,
             },
         );
-        for (child, child_arn) in &children {
-            store.training_jobs.insert(
-                child.request.training_job_name.clone(),
-                crate::state::TrainingJob::accepted(
-                    child_arn.clone(),
-                    &child.request,
-                    Some(arn.clone()),
-                    now,
-                ),
-            );
-            // A job a tuning job launches is a training job SageMaker runs, so it is tracked
-            // exactly as a caller's own is: one trial component, named after the job and
-            // sourced at its ARN, recorded through the ONE writer of a job's component.
-            if let Some(component_arn) = store.record_job_trial_component(
-                &region,
-                crate::state::TrackedJob {
-                    kind: crate::state::TRAINING_JOB_TRACKING,
-                    name: &child.request.training_job_name,
-                    arn: child_arn,
-                },
-                child.request.experiment_config.as_ref(),
-                created_by.clone(),
-                now,
-            ) {
-                tracked_components.push(component_arn);
-            }
-        }
         children
         };
-
-        // Each component the tracking brought into being is a resource of its own, so it
-        // leaves the same record its job does.
-        for component_arn in &tracked_components {
-            crate::state::record_state_change(Self::NAME, component_arn, ctx);
-        }
-
-        // The image detail every read of a launched job reports, read ONCE here through the
-        // one writer of it, so a child job reports the image it runs exactly as a job a
-        // caller's own create admits does.
-        for ((child, _), image) in children.iter().zip(&child_images) {
-            crate::state::record_training_job_image(
-                &state,
-                &child.request.training_job_name,
-                image.as_deref(),
-            );
-        }
 
         // The tuning job's own WORK: each launched training job's run, performed with the one
         // training runner a caller's own job gets, and then recorded on the stored jobs. The
         // outcome is RECORDED, not revealed: each child's terminal status is owed by its own
         // clock, and the tuning job's by `HyperParameterTuningJob::record_run`, so a caller
         // that describes any of them straight away still observes `InProgress`.
+        //
+        // The children are launched in WAVES of `ResourceLimits$MaxParallelTrainingJobs` — "the
+        // maximum number of concurrent training jobs that a hyperparameter tuning job can
+        // launch" — because what the trials that have already REPORTED showed is what decides
+        // whether another wave is launched at all: the completion criteria the configuration
+        // declares are weighed after each wave, and a job whose criteria are met launches no
+        // further training job (`crate::state::tuning_completion_criteria_met`). A child the job
+        // never launched is never created either, so it is no training job of this account and
+        // no reader of the tuning job's children reports it.
+        let criteria = input
+            .hyper_parameter_tuning_job_config
+            .tuning_job_completion_criteria
+            .clone();
+        let parallel = usize::try_from(
+            input
+                .hyper_parameter_tuning_job_config
+                .resource_limits
+                .max_parallel_training_jobs,
+        )
+        .unwrap_or(1)
+        .max(1);
         let mut summaries: Vec<crate::ops::types::HyperParameterTrainingJobSummary> = Vec::new();
         let mut children_end = now;
-        for (child, child_arn) in &children {
-            let outcome = crate::state::run_training_job(
-                &*self.engine,
-                ctx,
-                &region,
-                &child.request.training_job_name,
-                &child.request,
-                // Each launched training job's container runs as that job's own execution
-                // role, which is the credential an AWS call its program makes is signed with.
-                crate::state::container_aws_access(
+        // The ARN of every child the job really launched, which is what leaves a record below.
+        let mut launched: Vec<String> = Vec::new();
+        for (wave, images) in children.chunks(parallel).zip(child_images.chunks(parallel)) {
+            // The trial component each child of this wave was tracked with, filled while the
+            // store is locked and recorded once the guard is released: a component is a resource
+            // of its own, so it leaves the same record a caller's own job's component does.
+            let mut tracked_components: Vec<String> = Vec::new();
+            {
+                let mut store = state.lock();
+                for (child, child_arn) in wave {
+                    store.training_jobs.insert(
+                        child.request.training_job_name.clone(),
+                        crate::state::TrainingJob::accepted(
+                            child_arn.clone(),
+                            &child.request,
+                            Some(arn.clone()),
+                            now,
+                        ),
+                    );
+                    // A job a tuning job launches is a training job SageMaker runs, so it is
+                    // tracked exactly as a caller's own is: one trial component, named after the
+                    // job and sourced at its ARN, recorded through the ONE writer of a job's
+                    // component.
+                    if let Some(component_arn) = store.record_job_trial_component(
+                        &region,
+                        crate::state::TrackedJob {
+                            kind: crate::state::TRAINING_JOB_TRACKING,
+                            name: &child.request.training_job_name,
+                            arn: child_arn,
+                        },
+                        child.request.experiment_config.as_ref(),
+                        created_by.clone(),
+                        now,
+                    ) {
+                        tracked_components.push(component_arn);
+                    }
+                }
+            }
+
+            // Each component the tracking brought into being is a resource of its own, so it
+            // leaves the same record its job does.
+            for component_arn in &tracked_components {
+                crate::state::record_state_change(Self::NAME, component_arn, ctx);
+            }
+
+            // The image detail every read of a launched job reports, written ONCE here through
+            // the one writer of it, so a child job reports the image it runs exactly as a job a
+            // caller's own create admits does.
+            for ((child, _), image) in wave.iter().zip(images) {
+                crate::state::record_training_job_image(
+                    &state,
+                    &child.request.training_job_name,
+                    image.as_deref(),
+                );
+            }
+
+            for (child, child_arn) in wave {
+                let outcome = crate::state::run_training_job(
                     &*self.engine,
                     ctx,
                     &region,
-                    &child.request.role_arn,
-                ),
-            )
-            .await;
-            let reported_at = ::std::time::SystemTime::now();
-            let (ends_at, artifact_due_at) = {
-                let mut store = state.lock();
-                match store
-                    .training_jobs
-                    .get_mut(&child.request.training_job_name)
-                {
-                    Some(job) => {
-                        job.record_run(outcome.clone(), reported_at);
-                        (job.ends_at, job.artifact_due_at())
+                    &child.request.training_job_name,
+                    &child.request,
+                    // Each launched training job's container runs as that job's own execution
+                    // role, which is the credential an AWS call its program makes is signed
+                    // with.
+                    crate::state::container_aws_access(
+                        &*self.engine,
+                        ctx,
+                        &region,
+                        &child.request.role_arn,
+                    ),
+                )
+                .await;
+                let reported_at = ::std::time::SystemTime::now();
+                let (ends_at, artifact_due_at) = {
+                    let mut store = state.lock();
+                    match store
+                        .training_jobs
+                        .get_mut(&child.request.training_job_name)
+                    {
+                        Some(job) => {
+                            job.record_run(outcome.clone(), reported_at);
+                            (job.ends_at, job.artifact_due_at())
+                        }
+                        None => (reported_at, None),
                     }
-                    None => (reported_at, None),
+                };
+                // A launched job's artifact appears at the stage of its work that uploads it,
+                // the same way a caller's own job's does, so that instant is armed for each
+                // child rather than left to a read of it that may never come
+                // (`crate::state::publish_when_due`).
+                if let Some(due_at) = artifact_due_at {
+                    crate::state::publish_when_due(
+                        ::std::sync::Arc::clone(&self.engine),
+                        ctx.callback().clone(),
+                        region.clone(),
+                        child.request.training_job_name.clone(),
+                        due_at,
+                    );
                 }
-            };
-            // A launched job's artifact appears at the stage of its work that uploads it, the
-            // same way a caller's own job's does, so that instant is armed for each child
-            // rather than left to a read of it that may never come
-            // (`crate::state::publish_when_due`).
-            if let Some(due_at) = artifact_due_at {
-                crate::state::publish_when_due(
-                    ::std::sync::Arc::clone(&self.engine),
-                    ctx.callback().clone(),
-                    region.clone(),
-                    child.request.training_job_name.clone(),
-                    due_at,
-                );
+                children_end = children_end.max(ends_at);
+                summaries.push(crate::state::child_summary(
+                    child,
+                    &input.hyper_parameter_tuning_job_name,
+                    child_arn,
+                    now,
+                    ends_at,
+                    &outcome,
+                ));
+                launched.push(child_arn.clone());
             }
-            children_end = children_end.max(ends_at);
-            summaries.push(crate::state::child_summary(
-                child,
-                &input.hyper_parameter_tuning_job_name,
-                child_arn,
-                now,
-                ends_at,
-                &outcome,
-            ));
+
+            if crate::state::tuning_completion_criteria_met(criteria.as_ref(), &summaries) {
+                break;
+            }
         }
         let best = crate::state::best_child(&summaries);
         {
@@ -1011,7 +1083,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        for (_, child_arn) in &children {
+        for child_arn in &launched {
             crate::state::record_state_change(Self::NAME, child_arn, ctx);
         }
         crate::state::record_state_change(Self::NAME, &arn, ctx);

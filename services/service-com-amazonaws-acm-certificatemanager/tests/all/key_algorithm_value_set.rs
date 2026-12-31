@@ -9,9 +9,10 @@
 //! 1. Every value of the set the SERVICE accepts is taken at every member targeting that
 //!    enum — the `Includes.keyTypes` filter of `ListCertificates`, the `KeyAlgorithm` of
 //!    `RequestCertificate` and the X.509 key-algorithm filter of `SearchCertificates` —
-//!    and is FILTERED or issued on rather than refused. That set is wider than the on-disk
-//!    `com.amazonaws.acm#KeyAlgorithm` enum, which carries none of the post-quantum
-//!    parameter sets.
+//!    and is FILTERED or issued on rather than refused for being outside the set, the
+//!    authority a request names being what decides which algorithms it may be issued
+//!    under. That set is wider than the on-disk `com.amazonaws.acm#KeyAlgorithm` enum,
+//!    which carries none of the post-quantum parameter sets.
 //! 2. A value outside the set is refused 400 `ValidationException` naming the position
 //!    that failed and stating the whole accepted set in the order ACM states it, with
 //!    nothing of the value that arrived there — as the member's own requirement where the
@@ -31,7 +32,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_lifecycle::{
-    call, describe, error_code, error_message, list_all_arns, request_certificate, router,
+    call, describe, error_code, error_message, list_all_arns, request_body_under,
+    request_certificate, router,
 };
 
 /// Every `KeyAlgorithm` ACM accepts, in the order it states the set in when it refuses a
@@ -67,7 +69,6 @@ struct Position {
     path: &'static str,
     in_a_list: bool,
 }
-
 /// The three positions a `KeyAlgorithm` value arrives at.
 fn positions() -> Vec<Position> {
     vec![
@@ -82,11 +83,11 @@ fn positions() -> Vec<Position> {
             what: "the KeyAlgorithm of RequestCertificate",
             operation: "RequestCertificate",
             body: |value| {
-                json!({
-                    "DomainName": "algorithm.member.example.com",
-                    "ValidationMethod": "DNS",
-                    "KeyAlgorithm": value,
-                })
+                // The authority that issues a certificate under the value is the one the
+                // body names ([`crate::certificate_lifecycle::request_body_under`]): the
+                // position takes every accepted value, while which authority issues under
+                // which algorithm is the neighbouring rule.
+                request_body_under("algorithm.member.example.com", value)
             },
             path: "keyAlgorithm",
             in_a_list: false,
@@ -125,7 +126,8 @@ fn expected_message(position: &Position) -> String {
 
 /// RULE: every value of the set the service accepts is taken at every position a
 /// `KeyAlgorithm` arrives at, including the post-quantum parameter sets the on-disk enum
-/// does not declare — the call is served rather than refused.
+/// does not declare — the call is served rather than refused for the value being outside
+/// the set.
 #[tokio::test]
 async fn every_accepted_key_algorithm_is_taken_at_every_position() {
     let router = router();
@@ -232,15 +234,7 @@ async fn an_issued_certificate_reports_the_digest_its_key_is_paired_with() {
 
     for (algorithm, descriptor, signature) in ISSUANCE_FORMS {
         let domain = format!("{}.paired.example.com", descriptor.to_lowercase());
-        let arn = request_certificate(
-            &router,
-            &json!({
-                "DomainName": domain,
-                "ValidationMethod": "DNS",
-                "KeyAlgorithm": algorithm,
-            }),
-        )
-        .await;
+        let arn = request_certificate(&router, &request_body_under(&domain, algorithm)).await;
 
         let detail = describe(&router, &arn).await;
         assert_eq!(

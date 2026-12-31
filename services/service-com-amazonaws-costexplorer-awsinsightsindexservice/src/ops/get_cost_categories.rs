@@ -161,7 +161,10 @@ pub const CURSOR_MEMBER: &str = "NextPageToken";
 /// Which candidates it is applied to is the member's own rule: "if you don't specify a
 /// CostCategoryName, SearchString is used to filter cost category names that match the
 /// SearchString pattern. If you specify a CostCategoryName, SearchString is used to filter
-/// cost category values".
+/// cost category values". How long such a term may be — the length the service refuses one
+/// at, which is the one its member publishes — is
+/// [`crate::state::validate_search_string`], which the handler reads before any candidate
+/// reaches this.
 pub fn matches_search(candidate: &str, search: Option<&str>) -> bool {
     match search {
         None => true,
@@ -256,6 +259,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the month after the current one — the rules every report over incurred cost and
         // usage in this service shares.
         let (from, to) = crate::state::report_period_window(&input.time_period)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // The search term is read before the registry is: Cost Explorer refuses a term that
+        // reaches the length its member publishes rather than searching for it, and answers
+        // that refusal with its own invalid-query sentence instead of a constraint report.
+        // The bound and the sentence are the shared ones
+        // ([`crate::state::validate_search_string`]), so every read that takes a search term
+        // holds it to the same rule.
+        crate::state::validate_search_string(input.search_string.as_deref())
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // The page size the request asks for, refused below the shared minimum and above

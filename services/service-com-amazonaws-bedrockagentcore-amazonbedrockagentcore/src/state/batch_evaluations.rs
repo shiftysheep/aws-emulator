@@ -62,7 +62,7 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     BatchEvaluationSummary, CloudWatchOutputConfig, DataSourceConfig, DatasetExecutionDetails,
     EvaluationJobResults, EvaluationMetadata, Evaluator, EvaluatorStatistics, EvaluatorSummary,
-    Insight, OutputConfig,
+    Insight, OutputConfig, SessionFilterConfig, StartBatchEvaluationInput,
 };
 
 use super::{
@@ -208,6 +208,47 @@ pub const BATCH_EVALUATION_NOT_STOPPABLE_MESSAGE: &str =
 pub const BATCH_EVALUATION_NOT_FOUND_MESSAGE: &str =
     "Failed to retrieve the resource because it doesn't exist. \
      Retry the request with a different resource identifier.";
+
+/// How `StartBatchEvaluation` refuses a `clientToken` that already started a job from a
+/// DIFFERENT request.
+///
+/// An `@idempotencyToken` identifies ONE request, so a token coming back beside another payload is
+/// not a replay of the job it started and cannot be answered with that job: the token already
+/// names a resource and this request asks for another, which is the state conflict the operation
+/// models `ConflictException` (HTTP 409) for — "when trying to create a resource that already
+/// exists" (source: smithy_query query="shape" shape="ConflictException"). The token the request
+/// sent is the sentence's only variable part, so a client reads which token it has spent, and
+/// nothing of the earlier request is disclosed.
+#[must_use]
+pub fn batch_evaluation_client_token_mismatch_message(client_token: &str) -> String {
+    format!("clientToken '{client_token}' was already used with different parameters")
+}
+
+/// How a start is refused when the time range its data source selects sessions by does not run
+/// forwards.
+///
+/// A range selects "sessions with activity at or after this timestamp" (`startTime`) and
+/// "sessions with activity before this timestamp" (`endTime`) (source: smithy_query
+/// query="shape" shape="SessionFilterConfig"), so a range whose start is not before its end
+/// selects no session at all and is refused rather than started as a job with nothing to
+/// evaluate. The sentence names the member path and the requirement and has no variable part:
+/// it states what has to hold of the range, not what either side of it carried.
+pub const BATCH_EVALUATION_TIME_RANGE_ORDER_MESSAGE: &str =
+    "timeRange.startTime must be before timeRange.endTime";
+
+/// Whether `range` runs forwards ([`BATCH_EVALUATION_TIME_RANGE_ORDER_MESSAGE`]).
+///
+/// A bound the request left out bounds nothing on that side, so only a range carrying BOTH of
+/// them can fail to run forwards. The two instants are compared at the resolution a modelled
+/// timestamp carries — whole seconds and the nanoseconds inside one — so a range of less than a
+/// second still runs forwards.
+#[must_use]
+pub fn time_range_runs_forwards(range: &SessionFilterConfig) -> bool {
+    let (Some(start), Some(end)) = (range.start_time, range.end_time) else {
+        return true;
+    };
+    (start.secs(), start.subsec_nanos()) < (end.secs(), end.subsec_nanos())
+}
 
 /// The CloudWatch metrics namespace a job's result metrics are published under when the
 /// request named none: "If you omit this value, the service publishes metrics to
@@ -357,6 +398,76 @@ pub fn resolved_output_config(
     OutputConfig::cloudWatchConfig(cloud_watch)
 }
 
+/// What a replayed `clientToken` is decided against: a canonical rendering of every member of
+/// `StartBatchEvaluation`'s payload BESIDE the token itself, so two requests that ask for the
+/// same work read the same and a token coming back beside any other payload is told apart from a
+/// replay of the job it started.
+///
+/// The two MAPS of that payload — the job's `tags` and a session metadata entry's own `metadata`
+/// — are rendered from their SORTED entries, because a map has no order of its own: the same map
+/// would otherwise render two ways from one request to the next and a replay would read as a
+/// different request.
+///
+/// It is bounded by the request it renders: every member of it is one the job's record already
+/// holds, inside the bounds the request boundary already holds that request to, and one
+/// fingerprint is kept per job ([`MAX_BATCH_EVALUATIONS`]).
+#[must_use]
+pub fn batch_evaluation_request_fingerprint(input: &StartBatchEvaluationInput) -> String {
+    [
+        format!("batchEvaluationName={:?}", input.batch_evaluation_name),
+        format!("description={:?}", input.description),
+        format!("dataSourceConfig={:?}", input.data_source_config),
+        format!("evaluators={:?}", input.evaluators),
+        format!("insights={:?}", input.insights),
+        format!("outputConfig={:?}", input.output_config),
+        format!(
+            "datasetExecutionConfig={:?}",
+            input.dataset_execution_config
+        ),
+        format!("kmsKeyArn={:?}", input.kms_key_arn),
+        format!("tags={}", sorted_entries(input.tags.as_ref())),
+        format!(
+            "evaluationMetadata={}",
+            session_metadata_text(input.evaluation_metadata.as_ref())
+        ),
+    ]
+    .join("\n")
+}
+
+/// One string map as the text a fingerprint carries it as: its entries in key order, so one map
+/// has one rendering.
+fn sorted_entries(map: Option<&HashMap<String, String>>) -> String {
+    let Some(map) = map else {
+        return "-".to_string();
+    };
+    let ordered: std::collections::BTreeMap<&str, &str> = map
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    format!("{ordered:?}")
+}
+
+/// The per-session evaluation metadata as the text a fingerprint carries it as: each entry in
+/// the order the request listed them, with its own metadata map rendered by [`sorted_entries`].
+fn session_metadata_text(metadata: Option<&EvaluationMetadata>) -> String {
+    let Some(EvaluationMetadata::sessionMetadata(entries)) = metadata else {
+        return "-".to_string();
+    };
+    entries
+        .iter()
+        .map(|entry| {
+            format!(
+                "{:?}/{:?}/{:?}/{}",
+                entry.session_id,
+                entry.test_scenario_id,
+                entry.ground_truth,
+                sorted_entries(entry.metadata.as_ref())
+            )
+        })
+        .collect::<Vec<String>>()
+        .join(";")
+}
+
 /// One batch evaluation job: what `StartBatchEvaluation` persisted, which is what every
 /// later read of the job reports.
 #[derive(Debug, Clone)]
@@ -429,6 +540,10 @@ pub struct BatchEvaluationRecord {
     /// handed this job: its eviction order, and what keeps two jobs started in the same
     /// millisecond apart.
     pub seq: u64,
+    /// The request this job was STARTED by, as [`batch_evaluation_request_fingerprint`]
+    /// renders it: what a replayed `clientToken` is decided against
+    /// ([`Self::was_started_with`]).
+    pub request_fingerprint: String,
 }
 
 impl BatchEvaluationRecord {
@@ -450,6 +565,7 @@ impl BatchEvaluationRecord {
         tags: Option<HashMap<String, String>>,
         kms_key_arn: Option<String>,
         created_at: SystemTime,
+        request_fingerprint: String,
     ) -> Self {
         let batch_evaluation_id = mint_batch_evaluation_id(&name, created_at, seq);
         let output_config = resolved_output_config(&batch_evaluation_id, output_config);
@@ -474,7 +590,18 @@ impl BatchEvaluationRecord {
             run_finished_at: None,
             stop_requested_at: None,
             seq,
+            request_fingerprint,
         }
+    }
+
+    /// Whether this job was started by the request `request_fingerprint` renders
+    /// ([`batch_evaluation_request_fingerprint`]) — which is what an `@idempotencyToken`
+    /// replay is decided against: the same token beside the same payload is a replay of this
+    /// job, and the same token beside any other payload is a second request
+    /// ([`BATCH_EVALUATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE`]).
+    #[must_use]
+    pub fn was_started_with(&self, request_fingerprint: &str) -> bool {
+        self.request_fingerprint == request_fingerprint
     }
 
     /// The instant this job starts running, or `None` when that instant is not
@@ -898,6 +1025,7 @@ mod tests {
             None,
             None,
             created_at,
+            "a test job".to_string(),
         )
     }
 

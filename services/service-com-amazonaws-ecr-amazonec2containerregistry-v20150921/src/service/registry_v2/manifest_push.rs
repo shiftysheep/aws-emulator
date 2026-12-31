@@ -40,10 +40,6 @@
 
 use super::*;
 
-/// The methods the manifest endpoint serves: the `GET` and `HEAD` a pull reads a manifest
-/// with, and the `PUT` the push that creates one makes.
-pub(super) const MANIFEST_METHODS: &str = "GET, HEAD, PUT";
-
 /// The leg of a push this module serves, as the audit record of a repository created on push
 /// names it ([`created_on_push`]).
 const MANIFEST_PUSH_OPERATION: &str = "RegistryManifestPush";
@@ -284,9 +280,10 @@ fn store_pushed_manifest(
         let mut stored = crate::state::ImageRecord::pushed(
             digest.clone(),
             pushed.manifest.to_string(),
-            pushed
-                .media_type
-                .or_else(|| crate::state::manifest_media_type(pushed.manifest)),
+            // The pushed document's own `mediaType` decides what the stored image IS; what
+            // the request declared types a document that declares none, exactly as it does
+            // on the API's own push (`crate::state::stored_manifest_media_type`).
+            crate::state::stored_manifest_media_type(pushed.manifest, pushed.media_type),
             pushed.now,
         );
         stored.replications = planned_replications;

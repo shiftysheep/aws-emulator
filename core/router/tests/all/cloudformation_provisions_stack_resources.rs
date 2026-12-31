@@ -25,12 +25,15 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_cloudformation_cloudformation::state::{
     failed_action, resource_failure_summary,
+};
+use service_com_amazonaws_firehose_firehose_20150804::state::{
+    ComAmazonawsFirehoseFirehose20150804State, PendingTransition, StreamStatus,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -50,6 +53,11 @@ const ACCOUNT_ID: &str = "000000000000";
 /// ([`await_stream_active`], [`await_stream_gone`]).
 const REMOVAL_DEADLINE: Duration = Duration::from_secs(60);
 const REMOVAL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How far out [`hold_stream_creating`] arms the activation a created stream is owed:
+/// longer than any case here runs, so a case about a stream its service is still creating
+/// reads that state whatever the host's speed. It bounds nothing a case measures.
+const A_CENTURY: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
 /// The emulator with the services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them. Request authentication is off, as in every other
@@ -1391,6 +1399,37 @@ async fn an_update_that_would_change_an_existing_resource_in_place_fails_the_sta
     await_stream_gone(&router, case, stream_name).await;
 }
 
+/// Put the stream `name` back into the state its create leaves it in — still being created,
+/// with its activation owed — and hold it there, in the store Amazon Data Firehose itself
+/// reads.
+///
+/// Firehose owes a created stream its activation for less than one call of a client's, so a
+/// stream whose stack has already stabilised is `ACTIVE`. A case about what that service
+/// answers for a stream it is STILL creating therefore stages that state rather than racing
+/// the span for it, and [`settle_stream_creation`] hands it back to the clock.
+fn hold_stream_creating(engine: &Arc<engine::InMemoryEngine>, case: &str, name: &str) {
+    let state = engine.state::<ComAmazonawsFirehoseFirehose20150804State>();
+    let mut store = state.lock();
+    let stream = store
+        .streams
+        .get_mut(name)
+        .unwrap_or_else(|| panic!("case {case:?}: the stack created the stream {name:?}"));
+    stream.status = StreamStatus::Creating;
+    stream.pending = Some((PendingTransition::Activate, SystemTime::now() + A_CENTURY));
+}
+
+/// Make the activation [`hold_stream_creating`] held fall due at once, which is what the
+/// clock does for it once the span a create owes has passed.
+fn settle_stream_creation(engine: &Arc<engine::InMemoryEngine>, case: &str, name: &str) {
+    let state = engine.state::<ComAmazonawsFirehoseFirehose20150804State>();
+    let mut store = state.lock();
+    let stream = store
+        .streams
+        .get_mut(name)
+        .unwrap_or_else(|| panic!("case {case:?}: the stack created the stream {name:?}"));
+    stream.pending = Some((PendingTransition::Activate, SystemTime::now()));
+}
+
 /// Wait until Amazon Data Firehose reports the stream `name` usable — `ACTIVE`, the status
 /// the clock owes a created stream — looking again until it holds or [`REMOVAL_DEADLINE`]
 /// passes, so how fast the host runs decides nothing.
@@ -1447,11 +1486,13 @@ async fn await_stream_gone(router: &MultiServiceRouter, case: &str, name: &str) 
 /// deletion — once the service will take it — completes.
 ///
 /// Firehose refuses `DeleteDeliveryStream` while a stream is still `CREATING` ("The
-/// resource is already in use and not available for this operation"), so deleting the
-/// stack inside that span is the case: nothing reports a deletion that did not happen.
+/// resource is already in use and not available for this operation"), so a stack deleted
+/// while its stream is in that state is the case: nothing reports a deletion that did not
+/// happen. The stream is staged in that state ([`hold_stream_creating`]), because the span
+/// Firehose owes a created stream is shorter than a client's own next call.
 #[tokio::test]
 async fn a_deletion_the_owning_service_refuses_fails_the_stack_and_can_be_retried() {
-    let router = build_router();
+    let (router, engine) = build_router_and_engine();
     let case = "a stack deleted while its stream is still creating";
     let stack_name = "retried-deletion";
     let stream_name = format!("{stack_name}-stream");
@@ -1474,7 +1515,8 @@ async fn a_deletion_the_owning_service_refuses_fails_the_stack_and_can_be_retrie
     .to_string();
     create_stack(&router, case, stack_name, &template, &[]).await;
 
-    // Inside the stream's creation span, Firehose will not delete it.
+    // While Firehose is still creating the stream, it will not delete it.
+    hold_stream_creating(&engine, case, &stream_name);
     let (status, body) = cloudformation(&router, "DeleteStack", &[("StackName", stack_name)]).await;
     assert_eq!(
         status, 200,
@@ -1516,8 +1558,9 @@ async fn a_deletion_the_owning_service_refuses_fails_the_stack_and_can_be_retrie
          with body {surviving}"
     );
 
-    // Past the stream's creation span the same deletion goes through: the wait is on the
-    // stream reporting itself usable, which is the condition Firehose refused the delete for.
+    // Once the stream is usable the same deletion goes through: the wait is on the stream
+    // reporting itself usable, which is the condition Firehose refused the delete for.
+    settle_stream_creation(&engine, case, &stream_name);
     await_stream_active(&router, case, &stream_name).await;
     let (status, body) = cloudformation(&router, "DeleteStack", &[("StackName", stack_name)]).await;
     assert_eq!(

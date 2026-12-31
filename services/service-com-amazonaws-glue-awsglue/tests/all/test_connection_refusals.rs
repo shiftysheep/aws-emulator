@@ -9,9 +9,10 @@
 //! RULE under test: the operation tests ONE connection — the definition the request carries
 //! inline or the stored one its `ConnectionName` addresses, never both and never neither —
 //! and it supports only a UNIFIED connection, so a connection of one of the legacy kinds is
-//! refused with the restriction on what it supports, worded as the service words it for the
-//! request form that named the connection: the inline form's sentence names the operation and
-//! the stored form's opens with the generic subject. An inline
+//! refused with the restriction on what it supports, reported as the service reports it for the
+//! request form that named the connection: an inline definition states the kind as a value of
+//! the request and is refused as invalid input naming that kind, while a request that named a
+//! stored connection is answered the service's restriction on the operation itself. An inline
 //! definition is then
 //! read field by field: an `AuthenticationType` whose
 //! credentials member is missing is the modelled `InvalidInputException` naming that member
@@ -111,12 +112,12 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
             "case inline {connection_type}: expected 400, got {status} with {body}"
         );
         assert!(
-            error_code(&body).contains("ValidationException"),
-            "case inline {connection_type}: expected ValidationException, got {body}"
+            error_code(&body).contains("InvalidInputException"),
+            "case inline {connection_type}: expected InvalidInputException, got {body}"
         );
         assert_eq!(
             error_message(&body),
-            messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS,
+            messages::test_connection_unsupported_connection_type(connection_type),
             "case inline {connection_type}: expected the unsupported-type refusal, got {body}"
         );
     }
@@ -223,8 +224,8 @@ async fn an_inline_definition_missing_its_credentials_is_the_modelled_input_refu
             // The two refusal SENTENCES are what a caller branches on, so they must differ —
             // from the type-level refusal of either request form.
             for type_level in [
-                messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS,
-                messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS,
+                messages::test_connection_unsupported_connection_type(connection_type),
+                messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS.to_string(),
             ] {
                 assert_ne!(
                     error_message(&body),

@@ -11,20 +11,30 @@
 //! spec supports under the key's usage, so a caller learns which signing, encryption,
 //! MAC or key-agreement algorithm it may name afterwards. A `KeyUsage` the spec does
 //! not support — or an omitted one for a spec that does not default it — is refused as
-//! a `ValidationException`, and an `Origin` that needs a custom key store with the
-//! modelled `UnsupportedOperationException`, since `CreateCustomKeyStore` is not
-//! implemented.
+//! a `ValidationException`.
+//!
+//! An `Origin` whose key material lives in a CUSTOM KEY STORE (`AWS_CLOUDHSM`,
+//! `EXTERNAL_KEY_STORE`) is judged in two steps: the combination of `Origin`,
+//! `CustomKeyStoreId`, `XksKeyId`, `KeySpec` and `MultiRegion` the request carries, which
+//! is a `ValidationException` when those members cannot hold together, and then the key
+//! store the request names, which is the modelled `CustomKeyStoreNotFoundException` when no
+//! key store of this account and Region has that id. A request that gets past both names a
+//! key store that exists and asks for key material only that store can hold — an CloudHSM
+//! cluster's or an external key manager's — which is reported as not implemented rather
+//! than answered with material nothing generated.
 //!
 //! `Origin` EXTERNAL mints a key with NO key material, waiting in `PendingImport` for
 //! the `ImportKeyMaterial` that supplies it.
 //!
 //! Key MATERIAL is generated only where this emulator can generate it honestly: the
-//! 256-bit AES-GCM key of a symmetric encryption key and the HMAC key of an HMAC spec.
-//! An asymmetric key is persisted WITHOUT a key pair (see
-//! `crate::state::KeyMaterial::KeyPairNotGenerated`), so the key itself is real
-//! control-plane state — described, listed, disabled, deleted like any other — while
-//! every operation that would use the private key answers the scaffold's 501 rather
-//! than a fabricated signature, public key or ciphertext.
+//! 256-bit AES-GCM key of a symmetric encryption key, the HMAC key of an HMAC spec, the
+//! key pair of an asymmetric spec a library in this workspace implements — including the
+//! ML-KEM and ML-DSA key pairs of the post-quantum specs, whose private half stays inside
+//! the mechanism's own key object. A key pair no library reachable from here produces is
+//! persisted WITHOUT one (see `crate::state::KeyMaterial::KeyPairNotGenerated`), so the key
+//! itself is real control-plane state — described, listed, disabled, deleted like any
+//! other — while every operation that would use the private key answers the scaffold's 501
+//! rather than a fabricated signature, public key or ciphertext.
 //!
 //! A `Policy` the request carries is judged by `crate::state::judge_key_policy` — the
 //! criteria the `Policy` member states, shared with `PutKeyPolicy` and `ReplicateKey` —
@@ -431,50 +441,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .origin
             .clone()
             .unwrap_or_else(|| crate::state::ORIGIN_AWS_KMS.to_string());
-
-        // A custom key store has to exist before a key can be created in it, and
-        // `CreateCustomKeyStore` is not implemented, so no id can name one.
-        if let Some(custom_key_store_id) = input.custom_key_store_id.as_deref() {
-            return Err(CreateKeyErrorModeled::CustomKeyStoreNotFoundException(
-                CustomKeyStoreNotFoundException {
-                    message: Some(format!(
-                        "KMS cannot find a custom key store with the id {custom_key_store_id}."
-                    )),
-                },
-            )
-            .into());
-        }
-        // "This parameter is required for a KMS key with an Origin value of
-        // EXTERNAL_KEY_STORE. It is not valid for KMS keys with any other Origin
-        // value." (`smithy_query(query="doc",shape="CreateKeyRequest",member="XksKeyId")`)
-        if input.xks_key_id.is_some() {
-            return Err(unsupported(
-                "XksKeyId is valid only for a KMS key in an external key store, and this \
-                 emulator has no custom key stores.",
-            ));
-        }
-        // "The default is AWS_KMS, which means that KMS creates the key material. To
-        // create a KMS key with no key material (for imported key material), set this
-        // value to EXTERNAL"
-        // (`smithy_query(query="doc",shape="CreateKeyRequest",member="Origin")`). The
-        // AWS_CLOUDHSM and EXTERNAL_KEY_STORE origins both need a `CustomKeyStoreId`,
-        // refused above, so neither can name a key store that exists here.
-        if origin != crate::state::ORIGIN_AWS_KMS && origin != crate::state::ORIGIN_EXTERNAL {
-            return Err(unsupported(format!(
-                "Origin {origin} requires a custom key store, and this emulator has none. \
-                 Use {} for KMS-generated key material or {} for imported key material.",
-                crate::state::ORIGIN_AWS_KMS,
-                crate::state::ORIGIN_EXTERNAL
-            )));
-        }
-
-        // The name the key will be known by, needed before the policy is judged: a key
-        // policy is judged against the key it is attached to.
+        let region = crate::state::request_region(ctx);
         // "For a single-Region KMS key, omit this parameter or set it to False. The
         // default value is False."
         // (`smithy_query(query="doc",shape="CreateKeyRequest",member="MultiRegion")`)
         let multi_region = input.multi_region.unwrap_or(false);
-        let region = crate::state::request_region(ctx);
+
+        // WHICH combinations of `Origin`, `CustomKeyStoreId`, `XksKeyId`, `KeySpec` and
+        // `MultiRegion` hold together is judged BEFORE the custom key store the request
+        // names is resolved: a request whose parameters cannot hold together is a defect in
+        // the request whatever store its id names, and a caller told that its key store is
+        // missing cannot tell a request defect from a key store it has to create first.
+        if let Some(message) = parameter_combination_refusal(
+            &origin,
+            input.custom_key_store_id.as_deref(),
+            input.xks_key_id.as_deref(),
+            &key_spec,
+            multi_region,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
+        // The key store the request names has to be one this account and Region holds —
+        // the same resolution every other operation taking a `CustomKeyStoreId` reads it
+        // through (`crate::state::custom_key_store_in`), so a key store created through
+        // `CreateCustomKeyStore` is the one a key is judged against here. An id that names
+        // none is the modelled `CustomKeyStoreNotFoundException`, which this service
+        // answers with the error code alone wherever it answers it.
+        //
+        // Minting the key MATERIAL of a key in a custom key store is the one part of this
+        // that is not written: an CloudHSM key store's material lives in the cluster's HSMs
+        // and an external key store's in the external key manager behind its proxy, so
+        // there is nothing here that could hold it. That capability is reported as not
+        // implemented rather than answered with a key whose material nothing generated.
+        if let Some(custom_key_store_id) = input.custom_key_store_id.as_deref() {
+            if state
+                .lock()
+                .custom_key_store_in(&region, custom_key_store_id)
+                .is_none()
+            {
+                return Err(CreateKeyErrorModeled::CustomKeyStoreNotFoundException(
+                    CustomKeyStoreNotFoundException { message: None },
+                )
+                .into());
+            }
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateKey for a KMS key in a custom key store",
+            ));
+        }
+
+        // The name the key will be known by, needed before the policy is judged: a key
+        // policy is judged against the key it is attached to.
         let key_id = crate::state::mint_key_id(multi_region);
         let key_arn = crate::state::key_arn(&region, &key_id);
 
@@ -631,6 +648,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             key_metadata: Some(metadata),
         })
     }
+}
+
+/// How KMS refuses a request whose `Origin` names a key store the request does not name,
+/// or that names one where the origin does not admit it. FIXED text: neither sentence
+/// carries a value of the request.
+///
+/// "This parameter is valid only for symmetric encryption KMS keys in a custom key store"
+/// and "this parameter is required for a KMS key with an Origin value of
+/// EXTERNAL_KEY_STORE. It is not valid for KMS keys with any other Origin value"
+/// (`smithy_query(query="doc",shape="CreateKeyRequest",member="CustomKeyStoreId")` and
+/// `member="XksKeyId"`): each member states which origins it belongs to, so a request
+/// pairing one with another origin states a combination that cannot hold.
+const ORIGIN_FOR_CUSTOM_KEY_STORE_MESSAGE: &str =
+    "If you specify a CustomKeyStoreId, the value of Origin must be AWS_CLOUDHSM or \
+     EXTERNAL_KEY_STORE";
+
+/// See [`ORIGIN_FOR_CUSTOM_KEY_STORE_MESSAGE`]: the same rule from the external key
+/// store's side, where the external key the request names belongs to that origin alone.
+const ORIGIN_FOR_XKS_KEY_MESSAGE: &str =
+    "If you specify an XksKeyId, the value of Origin must be EXTERNAL_KEY_STORE";
+
+/// How KMS asks for the key store id an origin whose key material lives in a custom key
+/// store is created with: the recorded sentence of that refusal, fixed text naming nothing
+/// of the request. Such a key's material lives in the CloudHSM cluster or the external key
+/// manager behind a key store, so the id of that store is not optional for it
+/// (`smithy_query(query="doc",shape="CreateKeyRequest",member="CustomKeyStoreId")`), and
+/// the one sentence answers both of those origins.
+const CUSTOM_KEY_STORE_ID_REQUIRED_MESSAGE: &str = "Please specify Custom Key Store ID";
+
+/// The `Origin` values whose key material lives in a CUSTOM KEY STORE rather than in KMS
+/// itself, each of which therefore needs the `CustomKeyStoreId` of the store that holds it
+/// (`smithy_query(query="shape",shape="OriginType")`).
+const CUSTOM_KEY_STORE_ORIGINS: &[&str] = &[
+    crate::state::ORIGIN_AWS_CLOUDHSM,
+    crate::state::ORIGIN_EXTERNAL_KEY_STORE,
+];
+
+/// Why the `Origin`, `CustomKeyStoreId`, `XksKeyId`, `KeySpec` and `MultiRegion` a request
+/// carries cannot hold together, or `None` when they can.
+///
+/// Each of the members states which of the others it belongs with, so this is one reading
+/// of those statements rather than a case per recorded request: an origin whose material
+/// lives in a custom key store needs that store's id, an id or external key sent under any
+/// other origin belongs to no key this request could create, and a key store holds only the
+/// one kind of key it can hold — "you can create a symmetric encryption KMS key in a custom
+/// key store" (`smithy_query(query="doc",shape="CreateKey")`), which is neither an
+/// asymmetric or HMAC key nor a multi-Region one ("you cannot create a multi-Region key in a
+/// custom key store",
+/// `smithy_query(query="doc",shape="CreateKeyRequest",member="MultiRegion")`).
+///
+/// Whether the `XksKeyId` an external key store key is made of was supplied, and whether it
+/// names an external key, is NOT read here: that is a question for the key store's own
+/// proxy, which is reached only once the key store itself is resolved.
+///
+/// Judged with nothing resolved, so it is the answer for every key store id — one that
+/// names a store of this account and one that names none alike.
+fn parameter_combination_refusal(
+    origin: &str,
+    custom_key_store_id: Option<&str>,
+    xks_key_id: Option<&str>,
+    key_spec: &str,
+    multi_region: bool,
+) -> Option<String> {
+    let in_a_custom_key_store = CUSTOM_KEY_STORE_ORIGINS.contains(&origin);
+    if custom_key_store_id.is_some() && !in_a_custom_key_store {
+        return Some(ORIGIN_FOR_CUSTOM_KEY_STORE_MESSAGE.to_string());
+    }
+    if xks_key_id.is_some() && origin != crate::state::ORIGIN_EXTERNAL_KEY_STORE {
+        return Some(ORIGIN_FOR_XKS_KEY_MESSAGE.to_string());
+    }
+    // An external key store key is made OF an external key, and WHICH external key it is
+    // made of is a question for the key store's own proxy: a request naming none is
+    // therefore answered where the key store is — by the lookup below, and past it by the
+    // key material this emulator cannot hold — rather than with a sentence of its own.
+    if in_a_custom_key_store && custom_key_store_id.is_none() {
+        return Some(CUSTOM_KEY_STORE_ID_REQUIRED_MESSAGE.to_string());
+    }
+    if !in_a_custom_key_store {
+        return None;
+    }
+    // The key a custom key store holds is a symmetric encryption key, so every other
+    // spec is one that origin does not support. The sentence names the two values the
+    // request gave and nothing else.
+    if key_spec != crate::state::KEY_SPEC_SYMMETRIC_DEFAULT {
+        return Some(format!(
+            "KeySpec {key_spec} is not supported for Origin {origin}"
+        ));
+    }
+    // A multi-Region key's material is shared between Regions, which a key store in one
+    // Region cannot hold. The sentence is fixed text naming the origin it was asked for.
+    if multi_region {
+        return Some(format!(
+            "Multi-Region keys are not supported in custom key stores. ORIGIN is {origin}"
+        ));
+    }
+    None
 }
 
 /// Refuse a request that would exceed a quota, with the operation's modelled 400:

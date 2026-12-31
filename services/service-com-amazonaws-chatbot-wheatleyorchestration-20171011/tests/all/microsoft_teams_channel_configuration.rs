@@ -90,7 +90,8 @@ const AUTHORIZED_TEAMS: [(&str, &str, Option<&str>); 3] = [
 /// being refused.
 const TEAM_WITH_NO_CONFIGURATION: &str = "00000000-0000-4000-8000-000000000000";
 
-/// The `ChatConfigurationArn` the service must mint for `configuration_name` in `region`.
+/// A region-QUALIFIED chat-configuration ARN: a well-formed `ChatConfigurationArn` this
+/// service never mints, because a chat configuration is account-scoped.
 fn arn_in_region(region: &str, configuration_name: &str) -> String {
     format!(
         "arn:aws:chatbot:{region}:{ACCOUNT}:chat-configuration/microsoft-teams-channel/\
@@ -98,8 +99,13 @@ fn arn_in_region(region: &str, configuration_name: &str) -> String {
     )
 }
 
+/// The `ChatConfigurationArn` the service must mint for `configuration_name`: AWS Chatbot
+/// is partition-scoped, so the region segment is EMPTY.
 fn expected_arn(configuration_name: &str) -> String {
-    arn_in_region(REGION, configuration_name)
+    format!(
+        "arn:aws:chatbot::{ACCOUNT}:chat-configuration/microsoft-teams-channel/\
+         {configuration_name}"
+    )
 }
 
 /// One row of the create table: the request body, and the configuration it must leave in
@@ -577,9 +583,9 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
 
     // Every token below satisfies the modelled `PaginationToken`
     // (`pattern ^[a-zA-Z0-9=\/+_.\-,#:\\"{}]{4,1276}$`), so it reaches the handler, and
-    // none of them is a cursor this service issued for this region: not base64 at all,
+    // none of them is a cursor this service issued: not base64 at all,
     // base64 of a configuration name rather than an ARN, base64 of another chat client's
-    // ARN, and base64 of this region's ARN form as another region would carry it.
+    // ARN, and base64 of a region-qualified spelling of this ARN form.
     let tokens = [
         ("not base64 at all", "not-a-token".to_string()),
         (
@@ -589,11 +595,11 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
         (
             "base64 of a Slack channel configuration ARN",
             aws_smithy_types::base64::encode(format!(
-                "arn:aws:chatbot:{REGION}:{ACCOUNT}:chat-configuration/slack-channel/minimal"
+                "arn:aws:chatbot::{ACCOUNT}:chat-configuration/slack-channel/minimal"
             )),
         ),
         (
-            "base64 of another region's ARN",
+            "base64 of a region-qualified ARN this service never mints",
             aws_smithy_types::base64::encode(arn_in_region(OTHER_REGION, "minimal")),
         ),
     ];
@@ -637,32 +643,27 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
 }
 
 #[tokio::test]
-async fn the_listing_is_regional_and_leaves_the_store_unchanged() {
+async fn the_listing_is_account_wide_and_leaves_the_store_unchanged() {
     let emulator = emulator_with_configurations().await;
 
     let from_region = all_configurations(&emulator, None).await;
     let from_other_region = all_in_region(&emulator, OTHER_REGION, None, None).await;
-    assert!(
-        from_other_region.is_empty(),
-        "case {OTHER_REGION}: a chat configuration belongs to the region its ARN names, so \
-         another region must report none of them, got {from_other_region:?}"
+    assert_eq!(
+        from_other_region, from_region,
+        "case {OTHER_REGION}: a chat configuration is account-scoped, so every region must \
+         report the account's whole set, got {from_other_region:?}"
     );
 
-    // A configuration created in the other region is reported there — and only there,
-    // even though it carries the same name as one of this region's.
+    // A create signed for the other region for a name the account already holds is the
+    // SAME configuration, so it collides rather than adding a second one.
     let case = &create_cases()[0];
-    let created = create_in_region(&emulator, OTHER_REGION, case.label, &case.request).await;
+    let answer = emulator
+        .call_in_region(OTHER_REGION, CREATE_PATH, &case.request)
+        .await;
     assert_eq!(
-        created["ChatConfigurationArn"],
-        json!(arn_in_region(OTHER_REGION, "minimal")),
-        "case {OTHER_REGION}: the minted ARN must name the request's region, got {created}"
-    );
-    let from_other_region = all_in_region(&emulator, OTHER_REGION, None, None).await;
-    assert_eq!(
-        from_other_region,
-        vec![created],
-        "case {OTHER_REGION}: expected only the configuration created there, got \
-         {from_other_region:?}"
+        answer.status, 409,
+        "case {OTHER_REGION}: the same name is the same configuration, got {} with {}",
+        answer.status, answer.body
     );
 
     // A read changes nothing a later caller sees: the same listing, after reading every
@@ -798,7 +799,7 @@ async fn a_create_past_the_stores_cap_is_refused_and_the_listing_stays_bounded()
 }
 
 #[tokio::test]
-async fn a_duplicate_configuration_name_in_the_same_region_is_refused_and_persists_nothing() {
+async fn a_duplicate_configuration_name_is_refused_and_persists_nothing() {
     let emulator = emulator_with_configurations().await;
     let before = all_configurations(&emulator, None).await;
 

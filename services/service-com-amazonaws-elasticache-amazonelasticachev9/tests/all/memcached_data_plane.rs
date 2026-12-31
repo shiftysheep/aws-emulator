@@ -265,10 +265,10 @@ async fn every_published_endpoint_of_a_memcached_cluster_serves_its_own_items() 
                  got {address:?}",
                 row.case
             );
-            assert_eq!(
-                port, "11211",
-                "case {:?}: {what} must carry the port this cluster's engine accepts \
-                 connections on, got {port:?}",
+            assert!(
+                port.parse::<u16>().is_ok_and(|port| port > 0),
+                "case {:?}: {what} must carry the port the socket serving it answers on, \
+                 got {port:?}",
                 row.case
             );
             assert!(
@@ -372,11 +372,16 @@ async fn every_published_endpoint_of_a_memcached_cluster_serves_its_own_items() 
             };
             let listed = answered
                 .split_whitespace()
-                .find(|entry| entry.starts_with(&format!("{expected_host}|")))
+                .find(|entry| {
+                    let fields: Vec<&str> = entry.split('|').collect();
+                    fields.first() == Some(&expected_host.as_str())
+                        && fields.get(2) == Some(&port.as_str())
+                })
                 .unwrap_or_else(|| {
                     panic!(
                         "case {:?}: the auto-discovery answer must list {what} under \
-                         {expected_host}, which is missing from {answered:?}",
+                         {expected_host} at the port it was published on ({port}), which is \
+                         missing from {answered:?}",
                         row.case
                     )
                 })
@@ -386,12 +391,6 @@ async fn every_published_endpoint_of_a_memcached_cluster_serves_its_own_items() 
                 fields.len(),
                 3,
                 "case {:?}: {what} must be listed as <host>|<ip>|<port>, got {listed:?}",
-                row.case
-            );
-            assert_eq!(
-                fields[2], port,
-                "case {:?}: {what} must be listed at the port its engine accepts connections on, \
-                 got {listed:?}",
                 row.case
             );
             // The ADDRESS beside the host is the one that node answers at inside the cluster's

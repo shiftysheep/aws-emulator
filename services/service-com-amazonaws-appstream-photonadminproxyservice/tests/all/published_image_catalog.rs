@@ -235,16 +235,18 @@ async fn a_published_image_is_addressed_by_an_arn_that_names_no_account() {
             );
 
             let case = format!("{region} {name} under an account");
+            let arn = image_arn(region, name);
             let message = refusal(
                 &emulator,
                 &case,
                 "DescribeImages",
-                json!({ "Arns": [image_arn(region, name)] }),
+                json!({ "Arns": [arn.clone()] }),
                 400,
                 "ResourceNotFoundException",
             )
             .await;
-            let expected = not_found_sentence(IMAGE_KIND, name);
+            // Addressed by ARN, so the refusal names the ARN the request supplied.
+            let expected = not_found_sentence(IMAGE_KIND, &arn);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected message {expected:?}, got {message:?}"

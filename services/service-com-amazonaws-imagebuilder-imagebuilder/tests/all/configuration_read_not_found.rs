@@ -10,15 +10,15 @@
 //! The rule under test: a call that finds nothing stored under the ARN it names in the
 //! calling Region is refused with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404), and the message that refusal carries is the one
-//! the ROUTE's own recorded contract gives it:
+//! the recorded contract of the RESOURCE it reports missing gives it:
 //!
-//! * either CONFIGURATION family's own read — whose whole subject is the one ARN it is
-//!   given — and the infrastructure family's own delete
+//! * the INFRASTRUCTURE configuration's own read — whose whole subject is the one ARN it is
+//!   given — and that family's own delete
 //!   report the ARN the request carried,
 //!   quoted, naming no kind: "The resource ARN '<arn>' was not found.";
 //! * every other report names the resource KIND the ARN identifies — "The following required
 //!   resource '<Kind>' cannot be found: '<arn>'." — whether the call reads one of the
-//!   versioned families, deletes or updates a distribution configuration, updates an
+//!   versioned families, reads, deletes or updates a distribution configuration, updates an
 //!   infrastructure configuration, tags one or resolves a reference to one.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names,

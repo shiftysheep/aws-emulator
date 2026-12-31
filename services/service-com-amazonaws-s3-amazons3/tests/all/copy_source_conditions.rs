@@ -12,12 +12,11 @@
 //!
 //! The rules under test, asserted over a SET of inputs rather than one request:
 //!
-//! 1. The four conditions are evaluated in the precedence HTTP states for them (RFC 9110
-//!    §13.2.2: `If-Match`, then `If-Unmodified-Since` when the request carries no `If-Match`,
-//!    then `If-None-Match`, then `If-Modified-Since` when it carries no `If-None-Match`), and
-//!    the refusal names the FIRST evaluated condition that did not hold — so a tag member
-//!    decides the date member it pairs with, and a request mixing the two pairs is refused on
-//!    the earlier condition. Both documented combinations are decided that way: "if both the
+//! 1. The four conditions are evaluated with the ENTITY-TAG members first and each date member
+//!    decided by the tag member it pairs with (`If-Match` decides `If-Unmodified-Since`,
+//!    `If-None-Match` decides `If-Modified-Since`), and the refusal names the FIRST evaluated
+//!    condition that did not hold — so a request mixing the two pairs is refused on the TAG.
+//!    Both documented combinations are decided that way: "if both the
 //!    x-amz-copy-source-if-match and x-amz-copy-source-if-unmodified-since headers are present
 //!    … x-amz-copy-source-if-match condition evaluates to true [and]
 //!    x-amz-copy-source-if-unmodified-since condition evaluates to false" answers "200 OK and
@@ -201,10 +200,9 @@ fn rows(etag: &str, last_modified: SystemTime) -> Vec<Row> {
             ],
             answered: Answered::Refused(COPY_SOURCE_IF_NONE_MATCH_CONDITION),
         },
-        // Rule 1 where the two PAIRS are mixed and both fail: `-if-unmodified-since` is
-        // evaluated ahead of `-if-none-match` (no `-if-match` is present to decide it), so it
-        // is the one the refusal names — and the tag may be written without the quotes a client
-        // read it inside.
+        // Rule 1 where the two PAIRS are mixed and both fail: the TAG member is evaluated ahead
+        // of the date member, so it is the one the refusal names — and the tag may be written
+        // without the quotes a client read it inside (recorded behaviour).
         Row {
             case: "an unquoted if-none-match matching beside a failing if-unmodified-since",
             conditions: vec![
@@ -214,10 +212,10 @@ fn rows(etag: &str, last_modified: SystemTime) -> Vec<Row> {
                     before_the_source.clone(),
                 ),
             ],
-            answered: Answered::Refused(COPY_SOURCE_IF_UNMODIFIED_SINCE_CONDITION),
+            answered: Answered::Refused(COPY_SOURCE_IF_NONE_MATCH_CONDITION),
         },
-        // The same pair with the DATE condition holding: the tag member is then the first
-        // evaluated condition that does not hold, so it is the one the refusal names.
+        // The same pair with the DATE condition holding: the tag member is the only condition
+        // that does not hold, so it is the one the refusal names either way.
         Row {
             case: "an if-none-match matching beside an if-unmodified-since that holds",
             conditions: vec![
@@ -281,9 +279,9 @@ async fn copy_object(
     .await
 }
 
-/// RULE: the copy-source conditions are evaluated in HTTP's own precedence order and the
-/// refusal names the first evaluated condition that did not hold; a `-if-modified-since` later
-/// than the server's clock states no condition at all.
+/// RULE: the copy-source conditions are evaluated with the entity-tag members ahead of the date
+/// members and the refusal names the first evaluated condition that did not hold; a
+/// `-if-modified-since` later than the server's clock states no condition at all.
 #[tokio::test]
 async fn a_copy_source_condition_is_judged_by_the_member_that_states_it() {
     let router = router();

@@ -99,7 +99,9 @@ fn completeness_rows() -> Vec<CompletenessRow> {
         CompletenessRow {
             case: "a map carrying only an optional list parameter",
             template: DEPENDENCY_VALIDATION_TEMPLATE,
-            parameters: Some(json!({"dependencies": ["payments", "catalog"]})),
+            parameters: Some(json!({
+                "dependencies": ["payments.example.com", "catalog.example.com"]
+            })),
             refusal: Some("The 'region' parameter is required."),
         },
         CompletenessRow {

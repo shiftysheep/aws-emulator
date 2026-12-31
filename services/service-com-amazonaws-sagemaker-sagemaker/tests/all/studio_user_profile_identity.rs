@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end wire tests for what a Studio USER PROFILE carries beside the members its
-//! request named: the POSIX identity its files are owned by, and the one setting the service
-//! resolves for a profile.
+//! request named: the POSIX identity its files are owned by, and the settings it was given.
 //!
 //! `DescribeUserProfile$HomeEfsFileSystemUid` is "the ID of the user's profile in the Amazon
 //! Elastic File System volume" (`EfsUid`, `^\d+$`, `length 0..10`) and no input member
@@ -92,8 +91,8 @@ fn reported_auto_mount(described: &Value) -> Option<&str> {
 
 /// One row of the create table: what the domain's create said about its home volume, what the
 /// profile's create carried as `UserSettings`, and the `AutoMountHomeEFS` the profile
-/// therefore reports — the value the create named, and [`DEFAULT_AS_DOMAIN`] where it named
-/// none, since that is the value saying the profile follows its domain.
+/// therefore reports — the value the create named, and NOTHING where it named none, since the
+/// service resolves no member into a profile's settings.
 struct Row {
     case: &'static str,
     /// `HomeEfsFileSystemCreation` the domain was created with, or `None` for a create that
@@ -105,12 +104,11 @@ struct Row {
 
 /// RULE: every user profile is allocated its own POSIX identity when it is created — a value
 /// `EfsUid` admits, distinct per profile of a domain and stable across every read, whatever
-/// that domain's own home volume is — and reports the `UserSettings` it carries: the values
-/// its create carried, plus the one member the service resolves for a profile
-/// (`AutoMountHomeEFS`, the value saying it follows its domain), so a create naming no settings
-/// at all still reports that member in every read of it.
+/// that domain's own home volume is — and reports the `UserSettings` it carries: exactly the
+/// collection its create carried and no member it did not state, so a create naming no settings
+/// at all is read back with no `UserSettings` member and no auto-mount value of any kind.
 #[tokio::test]
-async fn a_created_user_profile_carries_an_identity_and_the_settings_it_resolves() {
+async fn a_created_user_profile_carries_an_identity_and_the_settings_it_was_given() {
     // The rows differ along what the rule generalises over: whether the domain asked for a
     // home volume (both values the member admits, and a create that names none), and which
     // auto-mount setting the profile's own create stated (none at all, settings naming
@@ -120,19 +118,19 @@ async fn a_created_user_profile_carries_an_identity_and_the_settings_it_resolves
             case: "a domain that named no volume setting, a profile with no settings",
             home_efs: None,
             user_settings: None,
-            auto_mount: Some(DEFAULT_AS_DOMAIN),
+            auto_mount: None,
         },
         Row {
             case: "a domain with a volume, settings naming no auto-mount value",
             home_efs: Some("Enabled"),
             user_settings: Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
-            auto_mount: Some(DEFAULT_AS_DOMAIN),
+            auto_mount: None,
         },
         Row {
             case: "a domain whose volume was skipped, a profile with no settings",
             home_efs: Some("Disabled"),
             user_settings: None,
-            auto_mount: Some(DEFAULT_AS_DOMAIN),
+            auto_mount: None,
         },
         Row {
             case: "a domain whose volume was skipped, auto-mount named Enabled",
@@ -217,11 +215,14 @@ async fn a_created_user_profile_carries_an_identity_and_the_settings_it_resolves
                 "case {case:?}: expected AutoMountHomeEFS {:?}, got {profile}",
                 row.auto_mount
             );
-            // A profile reports the settings it carries: the collection is reported whether or
-            // not the create named one, since the service resolves a member into it.
-            assert!(
+            // A profile reports the settings it carries and only those: a create that named
+            // none is read back with no `UserSettings` member at all, which is how a client
+            // tells a profile that overrides its domain's defaults from one that inherits them.
+            assert_eq!(
                 profile.get("UserSettings").is_some(),
-                "case {case:?}: a profile reports the settings it carries, got {profile}"
+                row.user_settings.is_some(),
+                "case {case:?}: UserSettings is reported exactly where the create named it, got \
+                 {profile}"
             );
             // Whatever the create DID carry is reported exactly as it was sent.
             for (member, carried) in row
@@ -241,8 +242,8 @@ async fn a_created_user_profile_carries_an_identity_and_the_settings_it_resolves
 }
 
 /// RULE: `UpdateUserProfile` REPLACES the stored settings with the ones its request carried —
-/// resolved as the create's are — leaves them as they stand where it carries
-/// none, and leaves the profile's identity
+/// stored exactly as they arrived, as the create's are — leaves them as they stand where it
+/// carries none, and leaves the profile's identity
 /// exactly as it was, because that identity is assigned once, when the profile is created.
 #[tokio::test]
 async fn updating_a_user_profiles_settings_replaces_them_and_keeps_its_identity() {
@@ -253,10 +254,7 @@ async fn updating_a_user_profiles_settings_replaces_them_and_keeps_its_identity(
         (
             "settings naming only the execution role",
             json!({ "UserSettings": { "ExecutionRole": EXECUTION_ROLE } }),
-            Some(json!({
-                "ExecutionRole": EXECUTION_ROLE,
-                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
-            })),
+            Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
         ),
         (
             "settings naming an auto-mount value",
@@ -266,9 +264,9 @@ async fn updating_a_user_profiles_settings_replaces_them_and_keeps_its_identity(
         (
             "no settings at all",
             json!({}),
-            // Nothing replaced the stored collection, so the profile still reports the one
-            // the create left it with: the member the service resolves for a profile.
-            Some(json!({ "AutoMountHomeEFS": DEFAULT_AS_DOMAIN })),
+            // Nothing replaced the stored collection, so the profile still carries what the
+            // create left it with — and that create named no settings, so it carries none.
+            None,
         ),
     ];
 

@@ -112,7 +112,7 @@ async fn user_fixture(connect: &Connect, alias: &str) -> Fixture {
         .send_answer(
             "PUT",
             &format!("/security-profiles/{instance_id}"),
-            Some(json!({ "SecurityProfileName": "Agent" })),
+            Some(json!({ "SecurityProfileName": "FloorAgent" })),
         )
         .await;
     assert_eq!(

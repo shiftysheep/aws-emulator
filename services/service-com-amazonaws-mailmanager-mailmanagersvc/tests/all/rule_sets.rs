@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mailmanager_mailmanagersvc::scaffolded;
 use service_com_amazonaws_mailmanager_mailmanagersvc::state::MAX_RULE_SETS;
 use service_com_amazonaws_mailmanager_mailmanagersvc::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -462,9 +463,9 @@ async fn a_client_token_makes_a_retry_return_the_first_rule_set() {
     }
 }
 
-/// A `RuleSetId` nothing created is refused with the modelled `ResourceNotFoundException`
-/// (`@httpError 404`) and a message naming the id the request asked for, and the refusal
-/// creates nothing.
+/// A `RuleSetId` nothing created is refused with the modelled `ResourceNotFoundException`, at
+/// the status this service answers that class in (`scaffolded::RESOURCE_NOT_FOUND_STATUS`),
+/// and a message naming the id the request asked for, and the refusal creates nothing.
 #[tokio::test]
 async fn get_rule_set_on_an_unknown_id_is_refused() {
     let harness = Harness::new();
@@ -486,8 +487,9 @@ async fn get_rule_set_on_an_unknown_id_is_refused() {
         }
         let (status, out) = harness.call("GetRuleSet", json!({ "RuleSetId": id })).await;
         assert_eq!(
-            status, 404,
-            "case {id:?}: expected an unknown RuleSetId to answer 404, got {status} {out:?}"
+            status,
+            scaffolded::RESOURCE_NOT_FOUND_STATUS,
+            "case {id:?}: expected an unknown RuleSetId to be refused, got {status} {out:?}"
         );
         assert_eq!(
             error_code(&out),

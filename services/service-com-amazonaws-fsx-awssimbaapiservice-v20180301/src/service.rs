@@ -58,13 +58,24 @@
 //! runs and therefore before the request's resources are interpreted. `validation` owns
 //! the wording and the pattern check, and `override_refusal` words any refusal the
 //! framework still renders the same way so the two paths cannot disagree.
+//!
+//! # How this service names the request each answer answered
+//!
+//! Every answer of this service names its request in the `x-amzn-requestid` response header,
+//! and every call it serves is recorded as a management event of the account carrying that
+//! same id as its `requestID`. Both are the AUDIT leg of this front door
+//! ([`management_events`]), which is also the routing table this service answers with: every
+//! modelled operation is served through it, each row the audited operation behind the IAM
+//! gate and [`InModelledEnvelope`].
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
-    Refused, ServerHttpProtocol, Service,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
+    Refusal, Refused, ServerHttpProtocol, Service,
 };
 use std::sync::Arc;
+
+use management_events::AuditedDefinition;
 
 /// The constraint-refusal layer: how this service words a request it never ran, and the
 /// modelled `@pattern`s it has to check itself. Internal to this crate — what a client
@@ -77,42 +88,25 @@ mod validation;
 /// beside the other refusal this service takes ahead of its own state.
 pub mod authorization;
 
+/// The id every answer of this service names its request by, and the management event each
+/// call it serves is recorded as under that same id.
+pub mod management_events;
+
 /// The `com-amazonaws-fsx-awssimbaapiservice-v20180301` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
-    /// The same modelled operations the generated table holds, each served behind this
-    /// service's IAM decision and, within it, wrapped in [`InModelledEnvelope`] so a request
-    /// refused before its handler runs is refused in this service's own `BadRequest`. Keyed
-    /// by the routing key the protocol resolves — the key the generated table uses — and
-    /// built from the SAME shared engine, so a wrapped operation reads and writes the one
-    /// store.
-    in_modelled_envelope: OperationRoutingTable,
-}
-
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served behind
-/// the IAM decision ([`authorization::IamAuthorized`]) and, within it, wrapped in
-/// [`InModelledEnvelope`] so a request refused before its handler runs is refused in this
-/// service's own `BadRequest`. Keyed by its operation shape name — the routing key
-/// `ServerProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                stringify!($operation),
-                ::std::boxed::Box::new(authorization::IamAuthorized::new(
-                    stringify!($operation),
-                    ::std::sync::Arc::clone(&$engine),
-                    ::std::boxed::Box::new(InModelledEnvelope::new(
-                        crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                    )) as ::std::boxed::Box<dyn ErasedOperation>,
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
+    /// The generated entry, routing through the AUDITED table every request this service
+    /// serves is resolved through ([`management_events::audited_table`]): the same modelled
+    /// operations the generated table holds, each served behind this service's IAM decision
+    /// and, within it, wrapped in [`InModelledEnvelope`] so a request refused before its
+    /// handler runs is refused in this service's own `BadRequest` — and all of it behind the
+    /// layer that names the request every answer answered and writes that call's record.
+    /// Identity, the protocol and every framework-level error renderer are the generated
+    /// entry's untouched.
+    entry: AuditedDefinition<crate::ServiceDefinition<Eng>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -123,88 +117,24 @@ impl EmulatedService<::engine::InMemoryEngine> {
         // EVERY operation of the model — all 68 of them (SOURCE
         // `smithy_query(query="list_operations")`) — because `BadRequest` is a
         // service-COMMON error: the constraint refusal each one owes is the same refusal,
-        // so none of them may answer it in a different envelope. The list is
-        // hand-maintained (see the `TO CONSOLIDATE` note on `InModelledEnvelope`): an
-        // operation added to the model and not added here would fall back to the
-        // framework's envelope, so the `no_operation_answers_a_foreign_validation_exception`
-        // test in `tests/all/constraint_refusals.rs` names every operation the model
-        // declares and is what catches the omission.
-        let mut in_modelled_envelope = OperationRoutingTable::new();
-        wrap_operations!(
-            in_modelled_envelope,
-            engine,
-            associate_file_system_aliases::AssociateFileSystemAliases,
-            cancel_data_repository_task::CancelDataRepositoryTask,
-            copy_backup::CopyBackup,
-            copy_snapshot_and_update_volume::CopySnapshotAndUpdateVolume,
-            create_and_attach_s3_access_point::CreateAndAttachS3AccessPoint,
-            create_backup::CreateBackup,
-            create_cluster_peer::CreateClusterPeer,
-            create_data_repository_association::CreateDataRepositoryAssociation,
-            create_data_repository_task::CreateDataRepositoryTask,
-            create_file_cache::CreateFileCache,
-            create_file_system::CreateFileSystem,
-            create_file_system_from_backup::CreateFileSystemFromBackup,
-            create_snapmirror_policy::CreateSnapmirrorPolicy,
-            create_snapmirror_relationship::CreateSnapmirrorRelationship,
-            create_snapshot::CreateSnapshot,
-            create_snapshot_policy::CreateSnapshotPolicy,
-            create_storage_virtual_machine::CreateStorageVirtualMachine,
-            create_storage_virtual_machine_peer::CreateStorageVirtualMachinePeer,
-            create_volume::CreateVolume,
-            create_volume_from_backup::CreateVolumeFromBackup,
-            delete_backup::DeleteBackup,
-            delete_cluster_peer::DeleteClusterPeer,
-            delete_data_repository_association::DeleteDataRepositoryAssociation,
-            delete_file_cache::DeleteFileCache,
-            delete_file_system::DeleteFileSystem,
-            delete_snapmirror_policy::DeleteSnapmirrorPolicy,
-            delete_snapmirror_relationship::DeleteSnapmirrorRelationship,
-            delete_snapshot::DeleteSnapshot,
-            delete_snapshot_policy::DeleteSnapshotPolicy,
-            delete_storage_virtual_machine::DeleteStorageVirtualMachine,
-            delete_storage_virtual_machine_peer::DeleteStorageVirtualMachinePeer,
-            delete_volume::DeleteVolume,
-            describe_backups::DescribeBackups,
-            describe_cluster_peers::DescribeClusterPeers,
-            describe_data_repository_associations::DescribeDataRepositoryAssociations,
-            describe_data_repository_tasks::DescribeDataRepositoryTasks,
-            describe_file_caches::DescribeFileCaches,
-            describe_file_system_aliases::DescribeFileSystemAliases,
-            describe_file_systems::DescribeFileSystems,
-            describe_s3_access_point_attachments::DescribeS3AccessPointAttachments,
-            describe_shared_vpc_configuration::DescribeSharedVpcConfiguration,
-            describe_snapmirror_policies::DescribeSnapmirrorPolicies,
-            describe_snapmirror_relationships::DescribeSnapmirrorRelationships,
-            describe_snapshot_policies::DescribeSnapshotPolicies,
-            describe_snapshots::DescribeSnapshots,
-            describe_storage_virtual_machine_peers::DescribeStorageVirtualMachinePeers,
-            describe_storage_virtual_machines::DescribeStorageVirtualMachines,
-            describe_volumes::DescribeVolumes,
-            detach_and_delete_s3_access_point::DetachAndDeleteS3AccessPoint,
-            disassociate_file_system_aliases::DisassociateFileSystemAliases,
-            list_tags_for_resource::ListTagsForResource,
-            release_file_system_nfs_v3_locks::ReleaseFileSystemNfsV3Locks,
-            restore_volume_from_snapshot::RestoreVolumeFromSnapshot,
-            start_misconfigured_state_recovery::StartMisconfiguredStateRecovery,
-            tag_resource::TagResource,
-            untag_resource::UntagResource,
-            update_cluster_peer::UpdateClusterPeer,
-            update_data_repository_association::UpdateDataRepositoryAssociation,
-            update_file_cache::UpdateFileCache,
-            update_file_system::UpdateFileSystem,
-            update_shared_vpc_configuration::UpdateSharedVpcConfiguration,
-            update_snapmirror_policy::UpdateSnapmirrorPolicy,
-            update_snapmirror_relationship::UpdateSnapmirrorRelationship,
-            update_snapshot::UpdateSnapshot,
-            update_snapshot_policy::UpdateSnapshotPolicy,
-            update_storage_virtual_machine::UpdateStorageVirtualMachine,
-            update_storage_virtual_machine_peer::UpdateStorageVirtualMachinePeer,
-            update_volume::UpdateVolume,
-        );
+        // so none of them may answer it in a different envelope. Every one of them is also
+        // SERVED AUDITED ([`management_events::audited_table`]) — named by the id its answer
+        // reports and recorded as a management event of the account under that same id —
+        // because both are properties of serving a control-plane call and not of any one
+        // operation. The list is hand-maintained (see the `TO CONSOLIDATE` note on
+        // `InModelledEnvelope`): an operation added to the model and not added there would
+        // fall back to the generated row, so the
+        // `no_operation_answers_a_foreign_validation_exception` test in
+        // `tests/all/constraint_refusals.rs` names every operation the model declares and is
+        // what catches the omission.
+        //
+        // The audited table is what the ENTRY answers with, so every layer that resolves an
+        // operation for a request — the router itself included — reaches those rows: no
+        // request can be served by a path that refuses in another envelope, names no request
+        // id, or records nothing.
+        let audited = management_events::audited_table(&engine);
         Self {
-            entry: crate::ServiceDefinition::new(engine),
-            in_modelled_envelope,
+            entry: AuditedDefinition::new(crate::ServiceDefinition::new(engine), audited),
         }
     }
 }
@@ -229,7 +159,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
 ///
 /// TO CONSOLIDATE, in the framework rather than here: four other services carry this
 /// same wrapper (`costoptimizationhub`, `directoryservicedata`, `managedblockchain`,
-/// `partnercentralaccount`, and `uxc` / `networkmonitor` carry the `wrap_operations!`
+/// `partnercentralaccount`, and `uxc` / `networkmonitor` carry the per-operation wrapping
 /// half), because the only seam a service has — `Service::override_refusal` — can choose the
 /// error CODE and the prose but not the member key the pre-dispatch renderer writes them
 /// into. Letting that renderer serialize through a service's own modelled error shape
@@ -237,7 +167,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// of those copies, and with them the second deserialize each one pays per request: this
 /// wrapper reads the input to find the refusal and the generated `run` reads it again to
 /// handle the request. It would also make the wrapping exhaustive BY CONSTRUCTION, which the
-/// hand-maintained list in `wrap_operations!` below is not: `OperationRoutingTable`
+/// hand-maintained list in [`management_events::audited_table`] is not: `OperationRoutingTable`
 /// exposes only `add_operation` / `get`, so this crate cannot walk the generated table to
 /// wrap whatever it holds. Both live under `vendor/`, which a service crate may not edit.
 ///
@@ -330,17 +260,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // NOT a re-route: the key is the one the generated table's own protocol
-        // resolves, and the operation it names is the one served — served behind the IAM
-        // decision every request of this service is taken ([`authorization`]) and wrapped in
-        // `InModelledEnvelope` so a request refused before the handler runs is refused
-        // in this service's `BadRequest`, which names a shape an FSx client matches and
-        // carries the `Message` member the model declares, rather than in the
-        // framework's pre-dispatch envelope, which names neither. A key the model does
-        // not name resolves to `None` here exactly as it does in the generated table, so
-        // the router's routing-error path is unchanged.
-        let key = self.entry.protocol().routing_key(req).ok()?;
-        self.in_modelled_envelope.get(key)
+        // Nothing to override: the table this service's ENTRY answers with is already the one
+        // whose rows are served behind the IAM decision every request of this service is taken
+        // ([`authorization`]) and wrapped in `InModelledEnvelope` so a request refused before
+        // the handler runs is refused in this service's `BadRequest`, which names a shape an
+        // FSx client matches and carries the `Message` member the model declares, rather than
+        // in the framework's pre-dispatch envelope, which names neither — and whose every
+        // answer names its request and is recorded ([`management_events::audited_table`]). So
+        // the router's own resolution through `definition().routing_table()` reaches those
+        // very rows, and a request this service claims but whose key that table does not hold
+        // still reaches the framework's routing-error path exactly as before.
+        let _ = req;
+        None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

@@ -353,7 +353,7 @@ async fn update_space_refuses_a_different_app_type() {
 }
 
 /// RULE: `UpdateUserProfile` replaces the stored `UserSettings` with the ones the request
-/// carries — each resolved as the create's are — and leaves them
+/// carries — each stored exactly as the create's are — and leaves them
 /// exactly as they were when it carries none, so `DescribeUserProfile` reports the settings the
 /// profile was last given.
 #[tokio::test]
@@ -362,28 +362,21 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
     // the profile and which the update states — the execution role on its own, a role
     // beside another member, settings naming no role at all, and the update that states no
     // settings.
-    // The one member the service resolves for a profile (`AutoMountHomeEFS`, the value saying
-    // it follows its domain) stands in every expected collection below; every OTHER member is a
-    // caller's input the model gives no default, so a reader reports the members the write path
-    // named and nothing else.
+    // Every member under `UserSettings` is a caller's input the model gives no default, so a
+    // reader reports the members the write path named and nothing else — `AutoMountHomeEFS`
+    // included, which stands in an expected collection only where a request stated it.
     let rows: Vec<(&str, Option<Value>, Value, Value)> = vec![
         (
             "role-replaced",
             Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
             json!({ "UserSettings": { "ExecutionRole": OTHER_EXECUTION_ROLE } }),
-            json!({
-                "ExecutionRole": OTHER_EXECUTION_ROLE,
-                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
-            }),
+            json!({ "ExecutionRole": OTHER_EXECUTION_ROLE }),
         ),
         (
             "role-set-on-a-profile-created-without-settings",
             None,
             json!({ "UserSettings": { "ExecutionRole": OTHER_EXECUTION_ROLE } }),
-            json!({
-                "ExecutionRole": OTHER_EXECUTION_ROLE,
-                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
-            }),
+            json!({ "ExecutionRole": OTHER_EXECUTION_ROLE }),
         ),
         (
             "role-beside-another-member",
@@ -398,7 +391,6 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             json!({
                 "ExecutionRole": OTHER_EXECUTION_ROLE,
                 "StudioWebPortal": "DISABLED",
-                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
             }),
         ),
         (
@@ -408,10 +400,15 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             // The settings the request carried REPLACE the stored collection, so the role
             // the earlier ones named is not carried over: a reader reports the settings the
             // profile was last given and nothing else.
-            json!({
-                "StudioWebPortal": "ENABLED",
-                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
-            }),
+            json!({ "StudioWebPortal": "ENABLED" }),
+        ),
+        (
+            "an-auto-mount-value-of-its-own",
+            Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
+            json!({ "UserSettings": { "AutoMountHomeEFS": DEFAULT_AS_DOMAIN } }),
+            // A caller may state the value that says the profile follows its domain; what a
+            // reader reports is that it was stated, not that the service resolved it.
+            json!({ "AutoMountHomeEFS": DEFAULT_AS_DOMAIN }),
         ),
         (
             "no-settings-at-all",
@@ -419,10 +416,7 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             json!({}),
             // An update that carries no settings leaves the stored collection standing,
             // which is exactly the one the CREATE carried.
-            json!({
-                "ExecutionRole": EXECUTION_ROLE,
-                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
-            }),
+            json!({ "ExecutionRole": EXECUTION_ROLE }),
         ),
     ];
 
@@ -444,8 +438,8 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             "case {case}: expected HTTP 200 from CreateUserProfile, got {status} {created}"
         );
 
-        // A profile reports the configuration it carries: one created without any settings of
-        // its own still reports the member the service resolves for a profile.
+        // A profile reports the configuration it carries and no member it was never given: one
+        // created without any settings of its own reports no `UserSettings` at all.
         if created_settings.is_none() {
             let (_, before) = emulator
                 .call_in(
@@ -456,9 +450,8 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
                 .await;
             assert_eq!(
                 before.get("UserSettings"),
-                Some(&json!({ "AutoMountHomeEFS": DEFAULT_AS_DOMAIN })),
-                "case {case}: a profile created without settings follows its domain, got \
-                 {before:?}"
+                None,
+                "case {case}: a profile created without settings carries none, got {before:?}"
             );
         }
 

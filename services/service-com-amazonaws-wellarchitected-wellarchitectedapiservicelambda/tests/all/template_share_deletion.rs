@@ -18,7 +18,7 @@
 //!    was missing: the REVIEW TEMPLATE where the ARN names no stored template (even when the
 //!    `ShareId` names a share of another template, because the template is resolved first),
 //!    and the SHARE where the template resolves and holds no share under the id. A `ShareId`
-//!    outside the modelled pattern is refused at the boundary with a 400.
+//!    outside the modelled pattern is RESOLVED rather than gated on, so it is that same 404.
 //! 4. The delete forgets the `ClientRequestToken` the revoked share was created under, so
 //!    that token grants a FRESH share rather than replaying one that is gone.
 //! 5. A retry of the delete is keyed to its own `ClientRequestToken`: the same token with
@@ -56,7 +56,8 @@ use super::template_shares::{
     summaries, NEW_SHARE_STATUS, OTHER_PRINCIPALS,
 };
 use super::workload_harness::{
-    assert_not_found, encode_path_segment, member, review_template, Answer, Client,
+    assert_not_found, assert_not_found_by_id, encode_path_segment, member, review_template,
+    Answer, Client,
 };
 
 /// A `ShareId` that is well-formed (`^[0-9a-f]{32}$`) and names no share.
@@ -126,15 +127,12 @@ async fn listed_share_ids(client: &Client, template_arn: &str, case: &str) -> Ve
         .collect()
 }
 
-/// The refusal a `DeleteTemplateShare` naming a share the template does not hold gets.
-fn assert_share_missing(case: &str, answer: &Answer, template_arn: &str, share_id: &str) {
-    assert_not_found(
-        case,
-        answer,
-        state::TEMPLATE_SHARE_RESOURCE_TYPE,
-        share_id,
-        &format!("share with ID {share_id} of a review template with ARN {template_arn}"),
-    );
+/// The refusal a `DeleteTemplateShare` naming a share the template does not hold gets: the
+/// share plane states a share it could not resolve by that share's OWN identity — the
+/// resource type of a share and the id as sent — so the template the share was looked for in
+/// is not part of it.
+fn assert_share_missing(case: &str, answer: &Answer, share_id: &str) {
+    assert_not_found_by_id(case, answer, state::SHARE_RESOURCE_TYPE, share_id);
 }
 
 /// The refusal a `DeleteTemplateShare` naming a template the store does not hold gets.
@@ -222,7 +220,7 @@ async fn a_granted_share_is_revoked_by_the_delete() {
             &format!("revoke-again-{case}"),
         )
         .await;
-        assert_share_missing(case, &again, &template_arn, &share_id);
+        assert_share_missing(case, &again, &share_id);
 
         // And the principal can be granted a fresh share, which the 409 above proves was
         // impossible while the revoked one stood.
@@ -431,22 +429,21 @@ async fn a_delete_that_resolves_nothing_removes_nothing() {
     ];
     for (case, arn, share_id) in &missing_shares {
         let answer = delete_share(&client, arn, share_id, &format!("tok-{case}")).await;
-        assert_share_missing(case, &answer, arn, share_id);
+        assert_share_missing(case, &answer, share_id);
     }
 
-    // A `ShareId` outside the modelled `^[0-9a-f]{32}$` never reaches the handler.
+    // A `ShareId` outside the modelled `^[0-9a-f]{32}$` is RESOLVED rather than gated on:
+    // the id addresses a share in the request path, so one the expression does not admit
+    // names no share and is reported as the share that is not there.
     for (case, share_id) in [
         ("not-hex", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz".to_string()),
         ("upper-case-hex", "0123456789ABCDEF0123456789ABCDEF".to_string()),
         ("one-character-short", "0".repeat(31)),
         ("one-character-long", "0".repeat(33)),
+        ("the-kept-share-upper-cased", kept_id.to_uppercase()),
     ] {
         let answer = delete_share(&client, &template_arn, &share_id, &format!("tok-{case}")).await;
-        assert_eq!(
-            (answer.status, answer.error_code.as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: a ShareId outside the modelled pattern must be refused, got {answer:?}"
-        );
+        assert_share_missing(case, &answer, &share_id);
     }
 
     // Nothing above removed anything.
@@ -539,7 +536,7 @@ async fn the_client_request_token_decides_what_a_retry_of_the_delete_means() {
         // A FRESH token naming the revoked share is the 404 of rule 3, not a replay.
         let fresh =
             delete_share(&client, &template_arn, &share_id, &format!("fresh-{case}")).await;
-        assert_share_missing(case, &fresh, &template_arn, &share_id);
+        assert_share_missing(case, &fresh, &share_id);
 
         // Rule 4: the token the revoked share was GRANTED under is free again, so it grants
         // a fresh share rather than replaying the one that is gone.

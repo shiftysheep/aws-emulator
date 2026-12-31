@@ -31,8 +31,9 @@ hex = { workspace = true }
 # compiled with this crate rather than refused as unparseable. It also compiles the validation
 # patterns the connection-type catalog PUBLISHES, so a suite matches values against the
 # published form itself rather than against a copy of it
-# (`tests/all/connection_type_published_descriptors.rs`).
-fancy-regex = "0.19"
+# (`tests/all/connection_type_published_descriptors.rs`). Pinned to the release the rest of
+# the workspace reads these patterns with, so one copy of the engine is linked rather than two.
+fancy-regex = "0.16"
 # The `Expression` filter of `GetTables` is a regular expression, matched here by the
 # regex crate rather than by a hand-rolled matcher; it is also the engine a caller-written
 # `RegexString` has to compile under for a custom entity type to be stored

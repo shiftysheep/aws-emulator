@@ -1179,11 +1179,29 @@ async fn every_write_reads_its_target_stores_through_the_one_guard() {
             let body = write.body.map(|build| build(named));
             let (status, answered) = emulator.send(write.method, &uri, body).await;
             let reported = batch_errors(&answered);
+            // [`GROUP`] was created with an `OnlineStore` and no `OfflineStore`, and a
+            // BATCH entry naming a store its feature group was not created with is that
+            // ONE entry's own failure — a declared value all the same, which is what this
+            // row is about, so the per-element error it earns is the enablement one rather
+            // than the enum guard's (`batch_write_record_target_store_enablement` drives
+            // that refusal in full).
+            let expected: Vec<(String, String)> = match named {
+                Some(stores) if write.operation == "BatchWriteRecord" && stores.contains(&"OfflineStore") => {
+                    vec![(
+                        "ValidationError".to_owned(),
+                        format!(
+                            "Validation Error: Provided TargetStores: [{}] aren't enabled.",
+                            stores.join(", ")
+                        ),
+                    )]
+                }
+                _ => Vec::new(),
+            };
             assert_eq!(
                 (status, reported.clone()),
-                (200, Vec::new()),
-                "case {case:?}/{}: expected the write to be served with no per-element \
-                 error, got {status} with {answered:?}",
+                (200, expected.clone()),
+                "case {case:?}/{}: expected the write to be served reporting {expected:?}, \
+                 got {status} with {answered:?}",
                 write.operation
             );
         }
@@ -1221,14 +1239,19 @@ async fn every_write_reads_its_target_stores_through_the_one_guard() {
                  TargetStore enum does not declare, got {status} with {answered:?}",
                 write.operation
             );
-            // One wording, whichever write carried the value: it names the value the
-            // request supplied and the values the enum declares, so a client reads which
-            // value was refused and what it may send instead.
+            // One wording, whichever write carried the value: a constraint broken by an
+            // ELEMENT of the list is stated at the LIST member, quoting the list the
+            // request sent and nesting the requirement set the element shape declares — so
+            // a client reads back the list it supplied and the values the enum declares.
+            let quoted = format!("Value '[{}]' at '", stores.join(", "));
             assert!(
-                stated.contains(&format!("'{unknown}'"))
+                stated.contains(&quoted)
+                    && stated.contains("targetStores' failed to satisfy constraint:")
+                    && stated.contains(unknown)
                     && TARGET_STORES.iter().all(|value| stated.contains(value)),
-                "case {case:?}/{}: expected a refusal naming {unknown:?} and the declared \
-                 values {TARGET_STORES:?}, got {stated:?}",
+                "case {case:?}/{}: expected a refusal stating {quoted:?} at the targetStores \
+                 member, naming {unknown:?} and the declared values {TARGET_STORES:?}, got \
+                 {stated:?}",
                 write.operation
             );
 

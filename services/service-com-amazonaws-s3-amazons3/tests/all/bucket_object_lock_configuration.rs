@@ -23,15 +23,17 @@
 //!   running to its own write time plus the rule's period, which `GetObjectRetention`
 //!   reports; a version written before the rule was placed carries none, and nor does one
 //!   written under a configuration that names no rule.
-//! * A configuration that does not describe a rule — "the DefaultRetention
-//!   settings require both a mode and a period. The DefaultRetention period can be either
-//!   Days or Years but you must select one. You cannot specify Days and Years at the same
-//!   time" — or one whose period is outside the published range (at most the
-//!   100 years *S3 Object Lock* publishes) is a document that does not validate against the
-//!   published schema: HTTP 400 `MalformedXML`, with that code's fixed published sentence,
-//!   and nothing is written. A document that DOES validate and whose period the rule cannot
-//!   use is refused for that argument instead, which
-//!   [`super::bucket_object_lock_default_event_hold`] pins.
+//! * A document the published schema does not accept — a period with no mode to run in, a
+//!   period stated in both units at once ("the DefaultRetention period can be either Days or
+//!   Years but you must select one. You cannot specify Days and Years at the same time"), or
+//!   one whose period is outside the published range (at most the
+//!   100 years *S3 Object Lock* publishes) — is HTTP 400 `MalformedXML`, with that code's fixed
+//!   published sentence, and nothing is written. A document that DOES validate and whose values
+//!   cannot be carried out is refused for what is wrong with them instead: a period the rule
+//!   cannot use is a refused ARGUMENT, which
+//!   [`super::bucket_object_lock_default_event_hold`] pins, and a `DefaultRetention` that
+//!   configures nothing at all is the semantic refusal, which
+//!   [`super::refusal_classes_and_precedence`] pins.
 //! * "Object Lock works only in versioned buckets" (Amazon S3 User Guide, *Using S3 Object
 //!   Lock*), so a put addressed to a bucket whose versioning status is not `Enabled` is
 //!   refused HTTP 409 `InvalidBucketState` and writes nothing.
@@ -617,11 +619,13 @@ async fn a_configuration_that_describes_no_default_retention_is_refused() {
     versioned_bucket(&router, "object-lock-malformed").await;
 
     // Every row is a document the published schema does not accept: no container at all, a
-    // container that does not enable Object Lock, a rule with no retention, a retention
-    // missing one half of the mode-and-period pair, one naming both periods at once, and one
-    // past each published bound. A retention whose document DOES validate and whose period
-    // the rule cannot use — a count that is not positive — is a refused ARGUMENT instead,
-    // which [`super::bucket_object_lock_default_event_hold`] pins.
+    // container that does not enable Object Lock, a rule with no retention, a period with no
+    // mode to run in, one naming both periods at once, and one past each published bound. Two
+    // other classes are refused differently and are pinned elsewhere: a retention whose document
+    // DOES validate and whose period the rule cannot use — a count that is not positive — is a
+    // refused ARGUMENT ([`super::bucket_object_lock_default_event_hold`] pins it), and a
+    // `DefaultRetention` that validates and configures NOTHING is the semantic refusal
+    // ([`super::refusal_classes_and_precedence`] pins that one).
     let rows: Vec<(&str, String)> = vec![
         ("no container at all", String::new()),
         (
@@ -637,13 +641,6 @@ async fn a_configuration_that_describes_no_default_retention_is_refused() {
             configuration_payload(
                 Some(OBJECT_LOCK_ENABLED_STATUS),
                 Some(&rule_element(None, Some(1), None)),
-            ),
-        ),
-        (
-            "a mode with no period",
-            configuration_payload(
-                Some(OBJECT_LOCK_ENABLED_STATUS),
-                Some(&rule_element(Some(GOVERNANCE_RETENTION_MODE), None, None)),
             ),
         ),
         (

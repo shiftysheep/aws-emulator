@@ -50,18 +50,34 @@ const ABSENT_HEX_ID: &str = "0123456789abcdef0123456789abcdef";
 const ABSENT_LENS_ARN: &str =
     "arn:aws:wellarchitected:us-west-2:000000000000:lens/0123456789abcdef0123456789abcdef";
 
-/// The expression `CreateReviewTemplate$TemplateName` and `$Description` declare
-/// (`smithy_query(query="operation", operation="CreateReviewTemplate")`), as the model
-/// writes it — which is how a finding quotes it.
-const TEMPLATE_PATTERN: &str = r"^[A-Za-z0-9-_.,:/()@!&?#+'’\s]+$";
+/// A value of the right shape for a `ProfileArn` whose last segment carries characters the
+/// expression does not admit, so a row about the FINDING needs no profile of its own.
+const NOT_A_PROFILE_ARN: &str = "arn:aws:wellarchitected:us-west-2:000000000000:profile/NotLower";
 
-/// The expression `CreateWorkload$ArchitecturalDesign` declares
-/// (`smithy_query(query="operation", operation="CreateWorkload")`).
-const DESIGN_PATTERN: &str = r"^(|(https?|ftp):\/\/[^\s/$.?#].[^\s]*)$";
+/// The expressions this suite's rows break, each AS A FINDING QUOTES IT: the text the model
+/// declares without the `^`/`$` pair the model wrote around it. Spelled out per expression
+/// rather than computed from the model's text, so a row names in full the expression the
+/// message has to quote.
+///
+/// `CreateReviewTemplate$TemplateName` and `$Description` declare
+/// `^[A-Za-z0-9-_.,:/()@!&?#+'’\s]+$` (`smithy_query(query="operation",
+/// operation="CreateReviewTemplate")`).
+const TEMPLATE_QUOTED: &str = r"[A-Za-z0-9-_.,:/()@!&?#+'’\s]+";
 
-/// The expression every `ClientRequestToken` of this service declares — printable and
+/// `CreateWorkload$ArchitecturalDesign` declares
+/// `^(|(https?|ftp):\/\/[^\s/$.?#].[^\s]*)$` (`smithy_query(query="operation",
+/// operation="CreateWorkload")`).
+const DESIGN_QUOTED: &str = r"(|(https?|ftp):\/\/[^\s/$.?#].[^\s]*)";
+
+/// Every `ClientRequestToken` of this service declares `^[\x00-\x7F]*$` — printable and
 /// control ASCII only.
-const TOKEN_PATTERN: &str = r"^[\x00-\x7F]*$";
+const TOKEN_QUOTED: &str = r"[\x00-\x7F]*";
+
+/// The elements of `AssociateProfiles$ProfileArns` declare
+/// `^arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+$`
+/// (`smithy_query(query="shape", shape="ProfileArns")`).
+const PROFILE_ARN_QUOTED: &str =
+    r"arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+";
 
 /// One row: a request to send and the finding its whole message has to be.
 struct Row {
@@ -89,8 +105,9 @@ fn too_long(value: &str, max: usize) -> String {
     )
 }
 
-fn pattern_mismatch(pattern: &str, value: &str) -> String {
-    format!("ECMA 262 regex \"{pattern}\" does not match input string \"{value}\"")
+/// The finding over the expression as it is QUOTED (the `_QUOTED` constants above).
+fn pattern_mismatch(quoted: &str, value: &str) -> String {
+    format!("ECMA 262 regex \"{quoted}\" does not match input string \"{value}\"")
 }
 
 /// Assert rule 1 of the module docs over one row.
@@ -286,9 +303,10 @@ async fn a_value_on_a_published_length_bound_is_accepted() {
     }
 }
 
-/// Rule 1 for `@pattern`: the expression the MODEL declares, as it writes it, and the
-/// string the caller submitted. Rows span three members whose expressions differ, two
-/// operations, and values that break the expression in different ways.
+/// Rule 1 for `@pattern`: the expression the MODEL declares — WITHOUT the anchors that bind
+/// it to the whole value, which is how this layer quotes it — and the string the caller
+/// submitted. Rows span four members whose expressions differ, two operations, and values
+/// that break the expression in different ways.
 #[tokio::test]
 async fn a_body_pattern_violation_states_the_modelled_expression() {
     let client = Client::new();
@@ -298,7 +316,7 @@ async fn a_body_pattern_violation_states_the_modelled_expression() {
             method: "POST",
             path: "/reviewTemplates".to_string(),
             body: Some(minimal_template("sim2real*probe*tpl", "tok-tpl-pattern")),
-            finding: pattern_mismatch(TEMPLATE_PATTERN, "sim2real*probe*tpl"),
+            finding: pattern_mismatch(TEMPLATE_QUOTED, "sim2real*probe*tpl"),
         },
         Row {
             case: "CreateReviewTemplate$Description outside its expression",
@@ -309,7 +327,7 @@ async fn a_body_pattern_violation_states_the_modelled_expression() {
                 request["Description"] = json!("a description with a | in it");
                 request
             }),
-            finding: pattern_mismatch(TEMPLATE_PATTERN, "a description with a | in it"),
+            finding: pattern_mismatch(TEMPLATE_QUOTED, "a description with a | in it"),
         },
         Row {
             case: "CreateWorkload$ArchitecturalDesign outside its expression",
@@ -320,14 +338,23 @@ async fn a_body_pattern_violation_states_the_modelled_expression() {
                 request["ArchitecturalDesign"] = json!("not a url");
                 request
             }),
-            finding: pattern_mismatch(DESIGN_PATTERN, "not a url"),
+            finding: pattern_mismatch(DESIGN_QUOTED, "not a url"),
         },
         Row {
             case: "CreateWorkload$ClientRequestToken outside its expression",
             method: "POST",
             path: "/workloads".to_string(),
             body: Some(minimal_create("token-pattern", "tok-é")),
-            finding: pattern_mismatch(TOKEN_PATTERN, "tok-é"),
+            finding: pattern_mismatch(TOKEN_QUOTED, "tok-é"),
+        },
+        Row {
+            // An element of a body LIST, whose expression is the one the model declares for
+            // the element rather than for the member.
+            case: "AssociateProfiles$ProfileArns outside its expression",
+            method: "PATCH",
+            path: format!("/workloads/{ABSENT_HEX_ID}/associateProfiles"),
+            body: Some(json!({ "ProfileArns": [NOT_A_PROFILE_ARN] })),
+            finding: pattern_mismatch(PROFILE_ARN_QUOTED, NOT_A_PROFILE_ARN),
         },
     ];
 
@@ -469,9 +496,12 @@ async fn an_absent_required_property_is_named_as_the_schema_declares_it() {
 }
 
 /// Rule 3: a value bound outside the body that is outside its enumerated type's set is a
-/// field validation naming that TYPE — where the model leaves that member OPTIONAL. A
-/// member the model REQUIRES states its own presence-and-value requirement instead and is
-/// pinned by `super::parameter_refusal_envelopes`.
+/// field validation naming that TYPE — where the model leaves that member OPTIONAL and the
+/// service publishes no accepted set for the parameter. A member the model REQUIRES states
+/// its own presence-and-value requirement instead and is pinned by
+/// `super::parameter_refusal_envelopes`; a parameter whose accepted set the service DOES
+/// publish names the parameter and lists them, and is pinned by
+/// `super::published_filter_refusals`.
 ///
 /// The types are the ones this service binds outside its body
 /// (`smithy_query(query="operation",
@@ -492,12 +522,6 @@ async fn an_out_of_set_query_enum_names_the_type_it_was_parsed_into() {
                 "/lenses/{}?LensStatus=SIM2REAL&ClientRequestToken=tok-delete-lens",
                 encode_path_segment(ABSENT_LENS_ARN)
             ),
-            "LensStatusType",
-        ),
-        (
-            "ListLenses$LensStatus lowercased",
-            "GET",
-            "/lenses?LensStatus=draft".to_string(),
             "LensStatusType",
         ),
         (

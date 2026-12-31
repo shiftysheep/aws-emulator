@@ -60,6 +60,14 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 const BAD_REQUEST_STATUS: u16 = 400;
 const BAD_REQUEST_CODE: &str = "BadRequestException";
 
+/// The refusal a delete of a function something still references answers with:
+/// HTTP 409 under the error code `ConflictException`. The request is well formed
+/// and the function exists — what it asks for conflicts with another resource
+/// that holds it — so it is a conflict rather than a bad request, which is the
+/// difference between a client that retries and one that fails fast.
+const CONFLICT_STATUS: u16 = 409;
+const CONFLICT_CODE: &str = "ConflictException";
+
 /// One dispatched request's answer.
 struct Reply {
     status: u16,
@@ -567,7 +575,10 @@ async fn a_stored_function_is_reported_by_every_read_until_it_is_deleted() {
             (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE,
-                format!("Function {} not found", row.function_id)
+                format!(
+                    "Function {} for customer {ACCOUNT} not found",
+                    row.function_id
+                )
             ),
             "case {:?}: expected the deleted function to be reported as not found, got {} {:?}",
             row.case,
@@ -831,17 +842,20 @@ async fn a_referenced_function_is_held_back_from_deletion() {
 
     // The two references MediaTailor documents as holding a function back: a
     // playback configuration that maps a lifecycle hook to it, and an executor
-    // function that runs it as a child.
-    for (case, function_id, reference) in [
+    // function that runs it as a child. The refusal names the function the
+    // request addressed and the resources that use it.
+    for (case, function_id, expected_message) in [
         (
             "a playback configuration's lifecycle hook",
             "mapped-child",
-            "playback configuration mapping-configuration",
+            "Cannot delete function 'mapped-child' because it is used by playback \
+             configurations: mapping-configuration",
         ),
         (
             "an executor function's child list",
             "executor-child",
-            "function parent-executor",
+            "Cannot delete function 'executor-child' because it is used by other functions: \
+             parent-executor",
         ),
     ] {
         let written = emulator.put_function(function_id, &child).await;
@@ -885,12 +899,9 @@ async fn a_referenced_function_is_held_back_from_deletion() {
         assert_eq!(
             (refused.status, refused.error_code.as_str(), refused.message()),
             (
-                BAD_REQUEST_STATUS,
-                BAD_REQUEST_CODE,
-                format!(
-                    "Function {function_id} is still referenced by {reference}. Remove all \
-                     references before deleting."
-                )
+                CONFLICT_STATUS,
+                CONFLICT_CODE,
+                expected_message.to_string()
             ),
             "case {case:?}: expected the referenced function to be held back, got {} {:?}",
             refused.status,

@@ -155,7 +155,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything the request names, so a caller whose identity-based policies do
+        // not allow this action is refused with `AccessDeniedException` and is told nothing
+        // about the plans the account holds (`crate::service::authorization`).
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME)
+            .map_err(|denied| crate::scaffolded::Scaffolded::access_denied(denied.message()))?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(internal)?;
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
@@ -177,16 +182,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the request is served — rather than only the one.
         check_entry_count(PLAN_NAME_ENTRIES, names.len(), MAX_PLAN_NAMES)?;
         // Every entry of the selector list is a `ScalingPlanName`, so each carries the
-        // shape's own modelled `@pattern` and is refused — in the constraint-violation
-        // envelope the framework serializes the constraints it enforces itself in — at
-        // the path that names the entry.
-        for (index, name) in names.iter().enumerate() {
-            crate::state::check_scaling_plan_name(
-                &crate::state::scaling_plan_names_path(index + 1),
-                name,
-            )
+        // shape's own modelled `@pattern` — an expression the boundary walk cannot apply, so
+        // this operation applies it. A constraint one ENTRY of a list breaks is stated at the
+        // LIST, quoting the whole collection the request carried and nesting the element
+        // shape's declared set, exactly as the boundary walk's refusal of the same member's
+        // `@length` is stated (`crate::service::element_constraint_clauses`).
+        crate::state::check_scaling_plan_names(&names)
             .map_err(DescribeScalingPlansError::validation)?;
-        }
         check_entry_count(
             APPLICATION_SOURCE_ENTRIES,
             sources.len(),

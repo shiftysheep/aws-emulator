@@ -288,6 +288,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let region = crate::state::request_region(ctx.parts());
+        // "You can specify either FailureToleranceCount or FailureTolerancePercentage, but not
+        // both" (and likewise the two spellings of the maximum concurrency): a request naming
+        // both states no preference this import could run under, so it is refused HERE, before
+        // any stack set is resolved — the request is wrong whatever the store holds.
+        crate::state::stack_sets::refuse_conflicting_preferences(
+            input.operation_preferences.as_ref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // "Specify either StackIds or StackIdsUrl": the two name the same list, so a request
         // naming both or neither is wrong whatever the store holds and is refused HERE. The
         // object a reference addresses is read with the store UNLOCKED, before anything is

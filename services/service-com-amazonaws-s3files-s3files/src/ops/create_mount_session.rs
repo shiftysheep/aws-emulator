@@ -15,7 +15,8 @@
 //! endpoints the file system has. A file system this service is still configuring has no
 //! session to issue yet, which is the modelled 409; a file system this service does not hold
 //! is the modelled 404; and the `EXTERNAL_NETWORK` connection the model documents as
-//! unsupported is the modelled 400.
+//! unsupported is the modelled 400 — asked in that order, because what this service supports
+//! for a file system is a question about a file system it holds.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -168,26 +169,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?
             .to_string();
 
-        // "External network (EXTERNAL_NETWORK) connections are not supported": every endpoint
-        // this service reports is a private address of its own network inside the Amazon Web
-        // Services Cloud, so a request asking to connect from outside it asks for an endpoint
-        // there is none of. `AWS_NETWORK` is the origin served, a request that named none is
-        // answered for it, and a value the enum does not declare names no origin at all.
-        if let Some(network_origin) = input.network_origin.as_deref() {
-            if network_origin == crate::state::NETWORK_ORIGIN_EXTERNAL_NETWORK {
-                return Err(CreateMountSessionErrorModeled::ValidationException(
-                    crate::state::invalid(crate::state::EXTERNAL_NETWORK_UNSUPPORTED_MESSAGE),
-                )
-                .into());
-            }
-            if network_origin != crate::state::NETWORK_ORIGIN_AWS_NETWORK {
-                return Err(CreateMountSessionErrorModeled::ValidationException(
-                    crate::state::invalid(crate::state::undeclared_network_origin(network_origin)),
-                )
-                .into());
-            }
-        }
-
         let endpoints = {
             let mut store = state.lock();
             // The move to `available` every resource was already owed: owed at its own instant
@@ -200,6 +181,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+
+            // "External network (EXTERNAL_NETWORK) connections are not supported": every
+            // endpoint this service reports is a private address of its own network inside the
+            // Amazon Web Services Cloud, so a request asking to connect from outside it asks
+            // for an endpoint there is none of. `AWS_NETWORK` is the origin served, a request
+            // that named none is answered for it, and a value the enum does not declare names
+            // no origin at all.
+            //
+            // Asked AFTER the file system the path names is resolved: what this service
+            // supports for a file system is a question about that file system, so a request
+            // naming one this service does not hold is answered for the resource it named and
+            // never for a rule about a resource that is not there.
+            if let Some(network_origin) = input.network_origin.as_deref() {
+                if network_origin == crate::state::NETWORK_ORIGIN_EXTERNAL_NETWORK {
+                    return Err(CreateMountSessionErrorModeled::ValidationException(
+                        crate::state::invalid(crate::state::EXTERNAL_NETWORK_UNSUPPORTED_MESSAGE),
+                    )
+                    .into());
+                }
+                if network_origin != crate::state::NETWORK_ORIGIN_AWS_NETWORK {
+                    return Err(CreateMountSessionErrorModeled::ValidationException(
+                        crate::state::invalid(crate::state::undeclared_network_origin(
+                            network_origin,
+                        )),
+                    )
+                    .into());
+                }
+            }
+
             // A file system is provisioned with its endpoints as it is brought to
             // `available`, so one the service is still configuring has no session to issue
             // yet — the modelled 409, which clears on its own.

@@ -60,10 +60,15 @@ impl StoredSource {
     /// organize the source" — is stored on the record: the source's ARN is a `ResourceArn`
     /// the tag operations resolve, so those pairs are what a later ListTagsForResource on
     /// that ARN reports.
+    ///
+    /// `flow_id` is the generated id of the flow this source belongs to, which its own ARN
+    /// is minted under ([`source_resource_fragment`]): a source is a sub-resource of its
+    /// flow, so the two ARNs carry one identity.
     pub fn from_set_request(
         request: &SetSourceRequest,
         name: String,
         region: &str,
+        flow_id: &str,
         suffix: u64,
     ) -> Self {
         // The ingest endpoint the source listens on: the address and the port TOGETHER,
@@ -89,7 +94,7 @@ impl StoredSource {
         let source_arn = ::engine::emulator_arn(
             SERVICE_NAMESPACE,
             region,
-            &source_resource_fragment(suffix, &name),
+            &source_resource_fragment(flow_id, &name),
         );
         StoredSource {
             source_arn: source_arn.clone(),
@@ -340,6 +345,15 @@ pub struct StoredOutput {
     /// [`ComAmazonawsMediaconnectMediaconnectState::sync_bridge_source_flow_outputs`] keys
     /// the reconciliation on it. `None` for every output a request added.
     pub bridge_source: Option<BridgeSourceOrigin>,
+    /// The MediaLive INPUT this output exists FOR, when that service added it to the flow
+    /// rather than a request configuring it ([`StoredOutput::for_media_live_input`]).
+    ///
+    /// `Output$MediaLiveInputArn` is "the input ARN of the MediaLive channel. This parameter
+    /// is relevant only for outputs that were added by creating a MediaLive input"
+    /// (`smithy_query(query="shape",shape="Output",member="MediaLiveInputArn")`), so it is
+    /// reported from here and from nowhere else: no request shape of this model carries the
+    /// member, and [`media_live_managed_outputs`] is what writes it.
+    pub media_live_input_arn: Option<String>,
 }
 
 impl StoredOutput {
@@ -419,6 +433,45 @@ impl StoredOutput {
             // A request configured this output, so it is not the one the service creates on a
             // flow a bridge takes as its source ([`Self::for_bridge_source`]).
             bridge_source: None,
+            // Nor the one MediaLive adds when an input of that service names this flow
+            // ([`Self::for_media_live_input`]): no request shape carries that member.
+            media_live_input_arn: None,
+        }
+    }
+
+    /// Materialise the output MEDIALIVE adds to a flow because an input of that service names
+    /// it as one of its MediaConnect flows.
+    ///
+    /// `Output$MediaLiveInputArn` is "the input ARN of the MediaLive channel. This parameter
+    /// is relevant only for outputs that were added by creating a MediaLive input": the
+    /// output exists because that input was created, and no request shape of this model
+    /// configures one — `AddOutputRequest` carries no MediaLive member at all. So it is
+    /// materialised from the inputs that name the flow instead
+    /// ([`media_live_managed_outputs`]), exactly as the output a bridge source asks for is
+    /// ([`Self::for_bridge_source`]).
+    ///
+    /// The `OutputArn` is minted the way [`Self::from_add_request`] mints one, so an output of
+    /// a flow has ONE ARN form whichever side asked for it; `OutputStatus` is "an indication
+    /// of whether the output is transmitting data or not" and this output exists to carry the
+    /// flow to the input, so it reports the same [`STATUS_ENABLED`] an added output's
+    /// unspecified status resolves to. Every other member belongs to an output a request
+    /// configures and stays absent.
+    pub fn for_media_live_input(
+        media_live_input_arn: String,
+        name: String,
+        region: &str,
+        suffix: u64,
+    ) -> Self {
+        StoredOutput {
+            output_arn: ::engine::emulator_arn(
+                SERVICE_NAMESPACE,
+                region,
+                &output_resource_fragment(suffix, &name),
+            ),
+            name,
+            output_status: Some(STATUS_ENABLED.to_string()),
+            media_live_input_arn: Some(media_live_input_arn),
+            ..StoredOutput::default()
         }
     }
 
@@ -488,6 +541,11 @@ impl StoredOutput {
                 .bridge_source
                 .as_ref()
                 .map(|origin| origin.bridge_arn.clone()),
+            // "The input ARN of the MediaLive channel. This parameter is relevant only for
+            // outputs that were added by creating a MediaLive input": carried by the output
+            // MediaLive added for one of its inputs and by no other, so a reader can tell the
+            // managed ingest path from the outputs a request configured.
+            media_live_input_arn: self.media_live_input_arn.clone(),
             ..Output::default()
         }
     }

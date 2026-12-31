@@ -562,7 +562,10 @@ async fn a_declared_access_log_subscription_is_created_in_vpc_lattice() {
                 subscription
                     .get("serviceNetworkLogType")
                     .and_then(Value::as_str),
-                expected.log_type,
+                // The log type the declaration stated, or the one the monitored resource's
+                // KIND indicates where it stated none — every subscription of this suite
+                // monitors a service network, whose traffic is the SERVICE log type.
+                Some(expected.log_type.unwrap_or(LOG_TYPE_SERVICE)),
                 "case {case:?}: expected the declared log type, got {subscription}"
             );
             // The id inside the ARN is what that service reports, and it is what the type

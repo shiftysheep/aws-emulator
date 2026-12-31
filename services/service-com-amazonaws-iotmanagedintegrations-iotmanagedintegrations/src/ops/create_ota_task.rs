@@ -3,7 +3,9 @@
 //! @op CreateOtaTask
 //!
 //! Inserts the over-the-air task into `crate::state`'s `ota_tasks` store under a freshly
-//! generated `OtaTaskId`, after admitting the `S3Url` its artifact is stored at and then
+//! generated `OtaTaskId`, after admitting the `S3Url` its artifact is stored at and the
+//! devices it names (a target list or a target query string, one of which every request
+//! carries), and then
 //! resolving the managed things its `Target` names and the
 //! OTA task configuration its `TaskConfigurationId` names, and answers with that id, its
 //! ARN and the description it stored. A replayed `ClientToken` (`@idempotencyToken`)
@@ -243,6 +245,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(crate::state::s3_invalid_request_message(
                     crate::state::NO_S3_DETAIL,
                 )),
+            })
+            .into());
+        }
+
+        // An OTA task rolls out to the devices the request names, on the target LIST or
+        // through the target QUERY STRING, so a request carrying neither names nothing to
+        // deploy to. It is judged on what the REQUEST carries, so — like the `S3Url` above —
+        // it is settled HERE, before the `Target` and `TaskConfigurationId` references are
+        // resolved against the store: a request that also names a configuration this region
+        // does not hold is still answered with this input refusal.
+        if input
+            .target
+            .as_ref()
+            .is_none_or(|target| target.is_empty())
+            && input.ota_target_query_string.is_none()
+        {
+            return Err(CreateOtaTaskErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::OTA_TASK_TARGET_REQUIRED_MESSAGE.to_string()),
             })
             .into());
         }

@@ -95,6 +95,13 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The groups this answer carries report settings members the model does not declare, so
+// both the answer and the group are the hand-written shapes rather than the rendered ones;
+// naming them explicitly shadows the rendered `ListSecurityGroupsOutput` and
+// `SecurityGroup` the glob above brings in.
+use crate::service::types_local::security_group_wire::{
+    ListSecurityGroupsOutput, LIST_SECURITY_GROUPS_OUTPUT_SCHEMA,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -162,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "ListSecurityGroups";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_SECURITY_GROUPS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_SECURITY_GROUPS_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = LIST_SECURITY_GROUPS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(

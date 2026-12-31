@@ -14,7 +14,8 @@ use serde_json::Value;
 use service_com_amazonaws_chatbot_wheatleyorchestration_20171011 as chatbot;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The region the suites sign for, so the ARNs they mint carry it.
+/// The region the suites sign for. A chat configuration and a custom action are both
+/// account-scoped, so this is the region a request is ADDRESSED to, not a part of an ARN.
 pub const REGION: &str = "us-east-1";
 
 /// Another region, so account-wide reach can be told apart from per-region state.

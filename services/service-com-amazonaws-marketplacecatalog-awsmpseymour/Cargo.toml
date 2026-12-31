@@ -37,6 +37,11 @@ hex = { workspace = true }
 proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # Matches a drawn id against the modelled `EntityId` @pattern, as the model writes it.
 regex = "1"
+# Matches a fixed table of catalog names against the modelled `Catalog` @pattern, which is
+# written with the lookarounds `regex` does not implement. DEV-ONLY: both the pattern and
+# the values it is run over are written out by the suite, never taken from a request, and
+# no `src/` path reaches this crate.
+fancy-regex = "0.16"
 
 [lints]
 workspace = true

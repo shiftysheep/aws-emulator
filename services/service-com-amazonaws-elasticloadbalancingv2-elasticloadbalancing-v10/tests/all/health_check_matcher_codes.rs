@@ -145,22 +145,11 @@ const ROWS: &[MatcherRow] = &[
         value: "600",
         refused_code: Some("600"),
     },
-    // The Gateway range is the narrowest of the three, so a code the other two accept is
-    // one it refuses.
-    MatcherRow {
-        case: "the Gateway range's high bound",
-        protocol: "GENEVE",
-        member: HTTP_CODE,
-        value: "200-399",
-        refused_code: None,
-    },
-    MatcherRow {
-        case: "one past the Gateway range",
-        protocol: "GENEVE",
-        member: HTTP_CODE,
-        value: "400",
-        refused_code: Some("400"),
-    },
+    // The Gateway range is the narrowest of the three, and no request writes a matcher
+    // against it: `Matcher$HttpCode` FIXES it for that family ("For Gateway Load Balancers,
+    // this must be "200-399""), so such a target group takes no matcher from a request at
+    // all — the rule `all/gateway_target_group_matcher.rs` asserts — and there is no value
+    // of the member to judge against the range here.
     // The gRPC member, judged against the one range it publishes.
     MatcherRow {
         case: "the gRPC range's low bound",

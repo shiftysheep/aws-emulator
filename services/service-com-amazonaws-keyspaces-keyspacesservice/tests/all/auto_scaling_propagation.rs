@@ -988,7 +988,9 @@ async fn settings_registered_through_application_auto_scaling_are_reported_by_ke
     }
 
     // Deregistered there, the settings are gone from the Keyspaces report too: the read
-    // capacity's go first, leaving only the write capacity's.
+    // capacity's go first, leaving the write capacity's — and the read capacity, which now
+    // has no target, is reported as auto scaling turned off for it, because a table that has
+    // settings at all reports BOTH of its capacities.
     let (status, body) = emulator
         .auto_scaling(
             "DeregisterScalableTarget",
@@ -1016,8 +1018,8 @@ async fn settings_registered_through_application_auto_scaling_are_reported_by_ke
     assert_member(
         "deregistered read",
         &body,
-        "/autoScalingSpecification/readCapacityAutoScaling",
-        &Value::Null,
+        "/autoScalingSpecification/readCapacityAutoScaling/autoScalingDisabled",
+        &json!(true),
     );
     assert_member(
         "deregistered read",

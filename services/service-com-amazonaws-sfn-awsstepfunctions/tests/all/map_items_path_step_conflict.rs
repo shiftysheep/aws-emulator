@@ -8,12 +8,12 @@
 //! ONE rule, asserted over a table: **a `Map` state's items are selected by APPLYING its
 //! `ItemsPath` — a reference path — to its effective input one step at a time, so a step
 //! that cannot be applied to the value it reaches (a member of a value that is not an
-//! object, an index of a value that is not an array) ends the execution `FAILED` with
-//! error `States.ReferencePathConflict` and cause `Unable to apply step "<step>" to input
+//! object or that does not carry that member, an index of a value that is not an array or
+//! that the array does not reach) ends the execution `FAILED` with error
+//! `States.ReferencePathConflict` and cause `Unable to apply step "<step>" to input
 //! <value>`, before any iteration runs and with neither a `Retry` nor a `Catch` — that
-//! error named included — taking it over.** A step that CAN be applied and merely names a
-//! place the value does not carry selected nothing instead, which stays the reading's own
-//! `States.Runtime` no-results failure.
+//! error named included — taking it over.** Applying a step is not searching for it: there
+//! is nothing for the rest of the path to be applied to, whichever way the step failed.
 //!
 //! The rows differ along what the rule generalises over: the TYPE the step was applied to
 //! (an array, a string, a number, a boolean, `null`, an object), WHICH step it was (a
@@ -35,7 +35,8 @@ use crate::state_machine_lifecycle::{
 /// The error a reference-path step that could not be applied reports.
 const CONFLICT: &str = "States.ReferencePathConflict";
 
-/// The error the reading of a path that selected no value reports.
+/// The error every other failure of a state's own expressions reports, which the catchers
+/// below name beside the conflict to show that neither takes it over.
 const RUNTIME: &str = "States.Runtime";
 
 /// The `Map` state every row declares, and the state its error handling would take the
@@ -55,13 +56,6 @@ enum Expected {
     Conflict {
         step: &'static str,
         applied_to: &'static str,
-    },
-    /// Every step applied, and the place the last one names is not carried: the reading
-    /// selected nothing, under the diagnosis the state names itself around.
-    NoResults {
-        /// The path as the definition wrote it, and the path as the service resolved it.
-        written: &'static str,
-        resolved: &'static str,
     },
     /// The items were selected, so the state iterated them.
     Iterated(&'static str),
@@ -140,25 +134,27 @@ fn rows() -> Vec<Row> {
                 applied_to: r#"{"a":1}"#,
             },
         },
-        // The control rows: every step of the path APPLIES, so nothing conflicted.
+        // A step that names a place the document does not carry cannot be applied to it
+        // either: there is nothing for the rest of the path to be applied to.
         Row {
             case: "a member step the object it applies to does not carry",
             items_path: "$.items",
             input: r#"{"other":[1]}"#,
-            expected: Expected::NoResults {
-                written: "$.items",
-                resolved: "$['items']",
+            expected: Expected::Conflict {
+                step: "items",
+                applied_to: r#"{"other":[1]}"#,
             },
         },
         Row {
             case: "an index step past the end of the array it applies to",
             items_path: "$.items[3]",
             input: r#"{"items":[1,2]}"#,
-            expected: Expected::NoResults {
-                written: "$.items[3]",
-                resolved: "$['items'][3]",
+            expected: Expected::Conflict {
+                step: "3",
+                applied_to: "[1,2]",
             },
         },
+        // The control row: every step of the path APPLIES, so nothing conflicted.
         Row {
             case: "a path every step of which names a place the input carries",
             items_path: "$.items",
@@ -210,16 +206,6 @@ async fn event_kinds(emulator: &Emulator, execution: &str) -> Vec<String> {
         .collect()
 }
 
-/// The id of the event that entered the `Map` state, which the sentence a state words
-/// about its own expression names.
-fn entered_event_id(case: &str, events: &[Value]) -> i64 {
-    events
-        .iter()
-        .find(|event| event.get("type").and_then(Value::as_str) == Some("MapStateEntered"))
-        .and_then(|event| event.get("id").and_then(Value::as_i64))
-        .unwrap_or_else(|| panic!("case {case:?}: expected a MapStateEntered in {events:?}"))
-}
-
 /// RULE: a step of a `Map` state's `ItemsPath` that cannot be applied to the value it
 /// reaches fails the execution with `States.ReferencePathConflict`, naming the step and
 /// that value, with nothing iterated and nothing catching it.
@@ -267,26 +253,6 @@ async fn an_items_path_step_that_cannot_be_applied_is_a_reference_path_conflict(
                     kinds, FAILED_BEFORE_ANY_ITERATION,
                     "case {case:?}: expected the history {FAILED_BEFORE_ANY_ITERATION:?}, got \
                      {kinds:?}"
-                );
-            }
-            Expected::NoResults { written, resolved } => {
-                assert_eq!(
-                    (status, error),
-                    (Some("FAILED"), Some(RUNTIME)),
-                    "case {case:?}: expected FAILED with {RUNTIME}, got {described:?}"
-                );
-                // The reading's own diagnosis, inside the sentence the state names itself
-                // and the id of the event it was entered at in.
-                let events = history(&emulator, &execution, json!({})).await;
-                let entered = entered_event_id(case, &events);
-                let expected = format!(
-                    "An error occurred while executing the state '{MAP}' (entered at the event \
-                     id #{entered}). Invalid path '{written}' : No results for path: {resolved}"
-                );
-                let cause = string(&described, "cause");
-                assert_eq!(
-                    cause, expected,
-                    "case {case:?}: expected the cause {expected:?}, got {cause:?}"
                 );
             }
             Expected::Iterated(output) => {

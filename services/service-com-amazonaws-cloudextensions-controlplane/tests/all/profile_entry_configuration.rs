@@ -8,6 +8,9 @@
 //!
 //! * a version selector is a version PREFIX, and the release an entry runs is the highest
 //!   release that prefix admits — compared numerically, so `1.10.1` is later than `1.2.0`;
+//! * the latest release an entry HAS is the newest release its policy leaves eligible, and
+//!   an entry that states no policy is given the service's own: automatic updates inside the
+//!   extension's earliest published major line;
 //! * an entry under the `MANUAL` update strategy does not adopt a later release, so its
 //!   selector has to name one release and an entry with no selector is pinned to the
 //!   release it was created against;
@@ -21,8 +24,8 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, create_entry, create_profile, emulator, error_code, field_constraint, id_of,
-    required_capability_paths, semantic_error, CACHE_EXTENSION, PARAMETERS_EXTENSION,
-    SECRETS_EXTENSION,
+    released_versions, required_capability_paths, semantic_error, CACHE_EXTENSION,
+    PARAMETERS_EXTENSION, SECRETS_EXTENSION,
 };
 
 /// The releases the seeded catalog publishes for [`SECRETS_EXTENSION`], newest last.
@@ -35,69 +38,95 @@ struct VersionCase {
     policy: Value,
     /// The release the entry is expected to resolve to.
     resolved: &'static str,
+    /// The `latestVersion` the entry is expected to report: the extension's newest
+    /// published release, whether or not the policy selects it.
+    latest: &'static str,
 }
 
 #[tokio::test]
 async fn a_version_policy_selects_the_highest_release_its_selector_admits() {
-    let latest = SECRETS_RELEASES
-        .last()
-        .copied()
-        .expect("the catalog publishes releases");
-    for (row, VersionCase { case, policy, resolved }) in [
+    // The releases every row below is written against, held against the history the service
+    // publishes for the extension, so no case can expect a release the catalog does not
+    // have (`ListExtensionVersions`, the catalog's own answer).
+    let mut published: Vec<String> = released_versions(&emulator(), SECRETS_EXTENSION)
+        .await
+        .iter()
+        .filter_map(|item| item["version"].as_str().map(str::to_string))
+        .collect();
+    published.sort_unstable();
+    let mut written: Vec<String> = SECRETS_RELEASES.iter().map(|it| it.to_string()).collect();
+    written.sort_unstable();
+    assert_eq!(
+        published, written,
+        "the releases these cases are written against are the ones the catalog publishes"
+    );
+
+    for (row, VersionCase { case, policy, resolved, latest }) in [
         VersionCase {
-            case: "no policy at all tracks the latest release",
+            case: "no policy at all constrains nothing",
             policy: Value::Null,
             resolved: "2.0.0",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "a major-only selector takes the highest minor and patch",
             policy: json!({ "updateStrategy": "AUTOMATIC", "versionSelector": "1" }),
             resolved: "1.10.1",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "a wildcard minor is the same prefix spelled out",
             policy: json!({ "updateStrategy": "AUTOMATIC", "versionSelector": "1.x" }),
             resolved: "1.10.1",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "a wildcard minor and patch",
             policy: json!({ "versionSelector": "1.x.x" }),
             resolved: "1.10.1",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "a pinned minor takes the highest patch inside it",
             policy: json!({ "updateStrategy": "AUTOMATIC", "versionSelector": "1.2" }),
             resolved: "1.2.0",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "a pinned minor with a wildcard patch",
             policy: json!({ "versionSelector": "1.2.X" }),
             resolved: "1.2.0",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "a minor whose number is not the highest textually",
             policy: json!({ "versionSelector": "1.10" }),
             resolved: "1.10.1",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "an exact selector names one release",
             policy: json!({ "updateStrategy": "AUTOMATIC", "versionSelector": "1.0.0" }),
             resolved: "1.0.0",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "an exact selector under the manual strategy",
             policy: json!({ "updateStrategy": "MANUAL", "versionSelector": "1.2.0" }),
             resolved: "1.2.0",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "the manual strategy with no selector pins the release at creation",
             policy: json!({ "updateStrategy": "MANUAL" }),
             resolved: "2.0.0",
+            latest: "2.0.0",
         },
         VersionCase {
             case: "a selector for the newest major",
             policy: json!({ "versionSelector": "2" }),
             resolved: "2.0.0",
+            latest: "2.0.0",
         },
     ]
     .into_iter()
@@ -120,16 +149,13 @@ async fn a_version_policy_selects_the_highest_release_its_selector_admits() {
         assert_eq!(
             entry["latestVersion"],
             json!(latest),
-            "case {case:?}: the latest release is reported whether or not the policy \
-             selects it, got {entry}"
+            "case {case:?}: the extension's latest released version is reported \
+             whether or not the entry runs it, got {entry}"
         );
         assert_eq!(
             entry["versionPolicy"],
-            match policy.is_null() {
-                true => Value::Null,
-                false => policy,
-            },
-            "case {case:?}: the policy is reported as it was stored, got {entry}"
+            policy,
+            "case {case:?}: the policy in force is reported, got {entry}"
         );
 
         // A read reports the same release the create did.

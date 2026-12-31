@@ -23,7 +23,10 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::REGION;
-use crate::wire::{call, emulator, emulator_with_engine, encode_label, read_until, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, hold_nodegroup_activation, not_yet_due,
+    read_until, Answer,
+};
 
 /// The `nodegroup` document an answer carries.
 fn nodegroup(answer: &Answer) -> &serde_json::Value {
@@ -701,7 +704,7 @@ async fn names_conflict_within_the_cluster_and_a_replayed_token_is_absorbed() {
 
 #[tokio::test]
 async fn a_new_nodegroup_reports_creating_and_becomes_active_once_the_clock_owes_it() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     create_cluster(&router, "settling-cluster").await;
 
     for case in ["settling-a", "settling-b"] {
@@ -717,10 +720,11 @@ async fn a_new_nodegroup_reports_creating_and_becomes_active_once_the_clock_owes
             nodegroup(&created)["status"]
         );
 
-        // A caller MUTATING straight after the create still meets the state the
-        // cluster and its node group are in: the window the creation runs in is never
-        // zero, so a change to compute that has not settled is refused for the
-        // unsettled status it finds.
+        // A caller MUTATING while the clock still owes the move meets the state the
+        // cluster and its node group are in, so a change to compute that has not settled
+        // is refused for the unsettled status it finds. The span is DRIVEN rather than
+        // raced ([`hold_nodegroup_activation`]).
+        hold_nodegroup_activation(&engine, REGION, "settling-cluster", case, not_yet_due());
         let refused = call(
             &router,
             REGION,
@@ -749,7 +753,15 @@ async fn a_new_nodegroup_reports_creating_and_becomes_active_once_the_clock_owes
 
     for case in ["settling-a", "settling-b"] {
         // The node group reaches `ACTIVE` once the clock owes it, which is reached by
-        // LOOKING AGAIN: no call brings that move forward.
+        // LOOKING AGAIN: no call brings that move forward, so the clock is driven past
+        // the instant the move was owed at and the read finds it made.
+        hold_nodegroup_activation(
+            &engine,
+            REGION,
+            "settling-cluster",
+            case,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(1),
+        );
         let described = read_until(
             case,
             "the node group to reach ACTIVE",

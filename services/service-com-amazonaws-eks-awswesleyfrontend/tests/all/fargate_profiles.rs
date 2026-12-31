@@ -1098,7 +1098,7 @@ async fn a_page_holds_at_most_max_results_and_the_token_resumes_after_it() {
 /// clock has finished it.
 #[tokio::test]
 async fn the_listing_follows_the_store_as_profiles_come_and_go() {
-    let router = emulator();
+    let (router, engine) = crate::wire::emulator_with_engine();
     let cluster = "fp-listing-lifecycle";
     create_cluster_in(&router, REGION, cluster).await;
     create_profiles(&router, cluster, &["fp-keep", "fp-go", "fp-stay"]).await;
@@ -1132,9 +1132,10 @@ async fn the_listing_follows_the_store_as_profiles_come_and_go() {
         Some("DELETING"),
         "the delete answers the profile on its way out, got {deleted:?}"
     );
-    // A MUTATION sent straight after the accepted delete still finds the profile of
-    // its cluster: a second delete is answered with the removal already running,
-    // which is what makes the window it runs in non-zero.
+    // A MUTATION that arrives while the clock still owes the removal finds the profile
+    // of its cluster: a second delete is answered with the removal already running. The
+    // window is DRIVEN rather than raced ([`crate::wire::hold_every_owed_move`]).
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
     let again = call(
         &router,
         REGION,
@@ -1155,6 +1156,7 @@ async fn the_listing_follows_the_store_as_profiles_come_and_go() {
 
     // AND THE LISTING follows the removal once the clock has finished it, which is
     // looked for by LOOKING AGAIN ([`crate::wire::read_until`]).
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
     let after = read_until(
         "the removal finishes",
         "the listing dropped the removed profile",

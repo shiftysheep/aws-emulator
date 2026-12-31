@@ -9,14 +9,18 @@
 //!
 //! The two rules under test:
 //!
-//! 1. **An EMPTY element of a comma-delimited list field carries no value and is ignored.** A
-//!    header bound to a list member carries its values comma-delimited, and HTTP says what an
-//!    empty element of such a list means: "a recipient MUST parse and ignore a reasonable
-//!    number of empty list elements" (RFC 9110 §5.6.1). So a doubled comma, a leading one and a
-//!    trailing one name exactly the entries spelled around them, and the request is served as
-//!    the one that spelled them cleanly — never refused for an entry that is no value at all. A
-//!    client whose serializer leaves a stray comma otherwise cannot read an object's attributes
-//!    at all.
+//! 1. **A SEPARATOR at the END of a comma-delimited list field closes the list; an empty
+//!    element anywhere else carries a name and names nothing.** A header bound to a list member
+//!    carries its values comma-delimited, and the text after the last separator may be empty: a
+//!    client whose serializer leaves a stray comma at the end names exactly the entries spelled
+//!    before it, and the request is served as the one that spelled them cleanly. An element
+//!    BETWEEN two separators, or before the first one, is an element the caller wrote and left
+//!    empty, which names no field S3 could report, so the request is refused for it (recorded
+//!    behaviour of `x-amz-object-attributes`, whose entries name the fields an attributes read
+//!    reports: a value ending in a separator is served, while an empty element among the fields
+//!    is refused). What the LISTING's own optional-attributes header does with one is not
+//!    recorded, and this emulator serves no functionality off that member, so the spellings are
+//!    pinned there only against each other.
 //! 2. **A page bound larger than the member it is written for can hold asks for no more than
 //!    the ceiling the operation pages at.** "Sets the maximum number of parts to return"
 //!    (`GetObjectAttributesRequest$MaxParts`) is a MAXIMUM, and a listing answers at most what
@@ -29,7 +33,6 @@
 //! it, which list-valued header carries it (the attributes of an object's own read and the
 //! optional attributes of a listing), and — for the bound — how far past the member's range the
 //! figure is.
-
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{router, send_bytes, Answer};
@@ -82,7 +85,7 @@ async fn listing(router: &MultiServiceRouter, name: &str, header: &str) -> Answe
 }
 
 #[tokio::test]
-async fn an_empty_element_of_a_list_header_is_ignored() {
+async fn a_trailing_separator_closes_a_list_header_and_an_empty_element_names_nothing() {
     let router = router();
     let name = "list-header-empty-elements";
     bucket(&router, name).await;
@@ -95,19 +98,39 @@ async fn an_empty_element_of_a_list_header_is_ignored() {
     );
 
     // Every row names the same two fields, each spelling the list a different way: the clean
-    // one, and the ones carrying empty elements an HTTP recipient ignores.
-    let rows: [(&str, &str); 7] = [
-        ("the two fields, cleanly", "ETag,ObjectSize"),
-        ("the two fields with the space a client writes", "ETag, ObjectSize"),
-        ("a trailing comma", "ETag,ObjectSize,"),
-        ("a leading comma", ",ETag,ObjectSize"),
-        ("a doubled comma between them", "ETag,,ObjectSize"),
-        ("empty elements at both ends and in the middle", ",ETag,,ObjectSize,"),
-        ("a trailing comma and a space", "ETag, ObjectSize, "),
+    // one, the ones whose stray separator closes the list, and the ones carrying an element the
+    // caller wrote and left empty.
+    // (case, the header as sent, whether the two fields are what it names)
+    let rows: [(&str, &str, bool); 7] = [
+        ("the two fields, cleanly", "ETag,ObjectSize", true),
+        (
+            "the two fields with the space a client writes",
+            "ETag, ObjectSize",
+            true,
+        ),
+        ("a trailing comma", "ETag,ObjectSize,", true),
+        ("a trailing comma and a space", "ETag, ObjectSize, ", true),
+        ("a leading comma", ",ETag,ObjectSize", false),
+        ("a doubled comma between them", "ETag,,ObjectSize", false),
+        (
+            "empty elements at both ends and in the middle",
+            ",ETag,,ObjectSize,",
+            false,
+        ),
     ];
 
-    for (case, header) in rows {
+    for (case, header, names_the_fields) in rows {
         let answer = attributes(&router, name, header).await;
+        if !names_the_fields {
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?}: an element the caller wrote and left empty names no field, so \
+                 the read is refused, got {} with body {:?}",
+                answer.status,
+                text(&answer)
+            );
+            continue;
+        }
         assert_eq!(
             answer.status, 200,
             "case {case:?}: a list naming two published fields is served, got {} with body {:?}",
@@ -154,12 +177,12 @@ async fn an_empty_element_of_a_list_header_is_ignored() {
         );
     }
 
-    // And the same rule on the OTHER list-valued header of this service, which a listing reads
-    // its optional fields from: whatever the listing answers the published field with, the
-    // spellings carrying a stray comma answer exactly the same — the empty element changes
-    // nothing about the entries the list named. (This emulator does not serve that member's
-    // own functionality yet, so what the rows share is the answer about the MEMBER rather than
-    // one about an attribute name that is not one.)
+    // And the OTHER list-valued header of this service, which a listing reads its optional
+    // fields from: whatever the listing answers the published field with, the spellings
+    // carrying a stray comma answer exactly the same. (This emulator does not serve that
+    // member's own functionality yet, and no recording says what S3 answers an empty element
+    // there, so what the rows share is the answer about the MEMBER rather than one about an
+    // attribute name that is not one.)
     let cleanly = listing(&router, name, RESTORE_STATUS).await;
     for (case, header) in [
         ("a trailing comma", format!("{RESTORE_STATUS},")),

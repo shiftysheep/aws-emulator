@@ -393,6 +393,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::RetentionEffect::put`]).
         let now = crate::state::now_ms();
         let held = store.account_policies.get(&key);
+        // The policy this put REPLACES, kept for the fields it indexed: a field it named and
+        // the new document does not is one the groups it applied to are no longer indexed by.
+        let replaced = held.cloned();
         let created_time_ms = held.map_or(now, |held| held.created_time_ms);
         let retention = policy.retention.map(|stated| {
             crate::state::RetentionEffect::put(stated, now, held.and_then(|held| held.retention.as_ref()))
@@ -430,6 +433,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         store.account_policies.insert(key.clone(), record);
+
+        // A field an account-level field index policy named and this put's document does not
+        // is one the groups that policy indexed "indexed before but do not index now"
+        // ([`crate::state::retire_account_policy_field_indexes`]).
+        if let Some(previous) = replaced {
+            let current = store
+                .account_policies
+                .get(&key)
+                .map(|stored| stored.policy_document.clone());
+            crate::state::retire_account_policy_field_indexes(
+                &mut store.log_groups,
+                &previous,
+                current.as_deref(),
+                now,
+            );
+        }
 
         Ok(PutAccountPolicyOutput {
             // "The account policy that you created" — read back out of the store, so what

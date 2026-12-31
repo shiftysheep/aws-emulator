@@ -26,7 +26,8 @@
 //!    naming no validator is refused and no method is stored.
 //! 3. A `passthroughBehavior` outside the three documented values is refused with that
 //!    member's own fixed sentence, which names the options and quotes the rejected value
-//!    back nowhere, and no integration is stored.
+//!    back nowhere, and no integration is stored; a value OF that set is accepted however it
+//!    is cased and stored in the set's own spelling.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::ops::create_authorizer::{
@@ -466,11 +467,10 @@ async fn a_passthrough_behavior_outside_the_documented_set_is_refused_with_one_s
         format!("/restapis/{api}/resources/{resource}/methods/{verb}/integration");
 
     // Rows differ in HOW the value is outside the documented set: a value of another
-    // member's set, a documented value in another case, one with whitespace around it, a
+    // member's set, one with whitespace around it, a
     // value that is no identifier at all, and a near miss of a documented one.
     let refused = [
         "sim2real-not-a-real-value",
-        "when_no_match",
         "WHEN_NO_MATCH ",
         "WHEN-NO-MATCH",
         "ALWAYS",
@@ -547,6 +547,34 @@ async fn a_passthrough_behavior_outside_the_documented_set_is_refused_with_one_s
             BAD_REQUEST,
             &invalid_passthrough_behavior(),
             &case,
+        );
+    }
+
+    // A value OF the set is recognised however it is cased, and stored and reported in the
+    // set's own spelling: rows differ in the case the request sent a documented value in.
+    for (sent, canonical) in [
+        ("when_no_match", "WHEN_NO_MATCH"),
+        ("Never", "NEVER"),
+        ("wHeN_nO_tEmPlAtEs", "WHEN_NO_TEMPLATES"),
+    ] {
+        let case = format!("UpdateIntegration(replace /passthroughBehavior with {sent:?})");
+        let answer = patch(
+            &gateway,
+            &integration_uri,
+            vec![replace("/passthroughBehavior", sent)],
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case}: expected 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let read = gateway.call("GET", &integration_uri, None).await;
+        assert_eq!(
+            read.body["passthroughBehavior"].as_str(),
+            Some(canonical),
+            "case {case}: GetIntegration must report {canonical:?}, got {:?}",
+            read.body["passthroughBehavior"]
         );
     }
 }

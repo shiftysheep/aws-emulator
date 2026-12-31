@@ -44,7 +44,7 @@ const COMPLIANCE_CHANGE_DETAIL_TYPE: &str = "Config Rules Compliance Change";
 const COMPLIANCE_CHANGE_MESSAGE_TYPE: &str = "ComplianceChangeNotification";
 
 /// The resource type Config records an S3 bucket under.
-const BUCKET_RESOURCE_TYPE: &str = "AWS::S3::Bucket";
+pub(crate) const BUCKET_RESOURCE_TYPE: &str = "AWS::S3::Bucket";
 
 /// The API version every Amazon SNS awsQuery call carries, from that service's model.
 const SNS_API_VERSION: &str = "2010-03-31";
@@ -66,17 +66,22 @@ fn urlencode(value: &str) -> String {
 }
 
 /// `ComplianceType` values.
-const COMPLIANT: &str = "COMPLIANT";
+pub(crate) const COMPLIANT: &str = "COMPLIANT";
 /// See [`COMPLIANT`].
-const NON_COMPLIANT: &str = "NON_COMPLIANT";
+pub(crate) const NON_COMPLIANT: &str = "NON_COMPLIANT";
 /// See [`COMPLIANT`].
 const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 
 /// The bucket versioning statuses `PutBucketVersioning` takes
 /// (`com.amazonaws.s3#BucketVersioningStatus`).
-const ENABLED: &str = "Enabled";
+pub(crate) const ENABLED: &str = "Enabled";
 /// See [`ENABLED`].
 const SUSPENDED: &str = "Suspended";
+
+/// The versioning state a bucket whose versioning has never been set is IN, which Amazon S3
+/// reports by answering `GetBucketVersioning` without a status at all and the configuration
+/// item records as the state it is.
+const OFF: &str = "Off";
 
 /// How long a drain waits for the events a pass owes before giving up. A pass falls
 /// due a fraction of a second after the call that made it due, so this is many passes'
@@ -317,12 +322,36 @@ impl Emulator {
             });
     }
 
-    /// Remove `bucket` through Amazon S3's own API.
+    /// Remove `bucket` through Amazon S3's own API, emptying it first.
     ///
     /// What a suite uses once a delivery channel has been PUT against the bucket: the
     /// channel names a bucket that has to exist when it is put, and removing it again
     /// afterwards keeps the resources the recorder admits to the ones each case creates.
+    /// Amazon S3 refuses to delete a bucket that still holds an object (`BucketNotEmpty`),
+    /// and `PutDeliveryChannel` leaves its writability probe in the bucket it takes, so the
+    /// objects go first — exactly as a client removing such a bucket has to do.
     pub(crate) async fn delete_bucket(&self, bucket: &str) {
+        let held = self
+            .s3()
+            .list_objects_v2()
+            .bucket(bucket)
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("listing {bucket} must succeed, got {error:?}"));
+        for object in held.contents() {
+            let Some(key) = object.key() else {
+                continue;
+            };
+            self.s3()
+                .delete_object()
+                .bucket(bucket)
+                .key(key)
+                .send()
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("removing {bucket}/{key} must succeed, got {error:?}")
+                });
+        }
         self.s3()
             .delete_bucket()
             .bucket(bucket)
@@ -366,7 +395,7 @@ impl Emulator {
 
     /// Create an SQS queue and an EventBridge rule on the default bus that targets it,
     /// matching on `source` and `detail-type` alone, and hand back the queue's url.
-    async fn queue_fed_by_compliance_changes(&self, queue_name: &str) -> String {
+    pub(crate) async fn queue_fed_by_compliance_changes(&self, queue_name: &str) -> String {
         let created = self
             .sqs("CreateQueue", &json!({ "QueueName": queue_name }))
             .await;
@@ -462,7 +491,7 @@ impl Emulator {
     /// The next `want` events the queue receives, waiting up to [`DRAIN_BUDGET`] for
     /// the passes that publish them. Fewer than `want` means they never arrived, which
     /// the caller asserts on.
-    async fn drain_at_least(&self, queue_url: &str, want: usize) -> Vec<Value> {
+    pub(crate) async fn drain_at_least(&self, queue_url: &str, want: usize) -> Vec<Value> {
         let deadline = Instant::now() + DRAIN_BUDGET;
         let mut drained = Vec::new();
         while drained.len() < want && Instant::now() < deadline {
@@ -476,7 +505,7 @@ impl Emulator {
 
     /// Whatever the queue receives over [`QUIET_BUDGET`] — several passes' worth of
     /// time — which is how a row asserts that nothing FURTHER is owed.
-    async fn drain_while_quiet(&self, queue_url: &str) -> Vec<Value> {
+    pub(crate) async fn drain_while_quiet(&self, queue_url: &str) -> Vec<Value> {
         let deadline = Instant::now() + QUIET_BUDGET;
         let mut drained = Vec::new();
         while Instant::now() < deadline {
@@ -489,7 +518,7 @@ impl Emulator {
     /// The verdict the rule `rule` holds for each resource, as
     /// `GetComplianceDetailsByConfigRule` reports it: `(resourceType, resourceId,
     /// complianceType)` per recorded result.
-    async fn recorded_verdicts(&self, rule: &str) -> Vec<(String, String, String)> {
+    pub(crate) async fn recorded_verdicts(&self, rule: &str) -> Vec<(String, String, String)> {
         let body = self
             .config(
                 "GetComplianceDetailsByConfigRule",
@@ -689,7 +718,7 @@ fn bucket_rule(name: &str, identifier: &str, bucket: Option<&str>) -> Value {
 
 /// The verdict an event reports as holding now, the one it reports it replaced, and the
 /// resource it is about.
-fn reported(event: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
+pub(crate) fn reported(event: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
     (
         event["detail"]["newEvaluationResult"]["complianceType"].as_str(),
         event["detail"]["oldEvaluationResult"]["complianceType"].as_str(),
@@ -698,7 +727,7 @@ fn reported(event: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
 }
 
 /// Assert the envelope every compliance-change event carries, whatever the verdict.
-fn assert_envelope(case: &str, position: usize, event: &Value, rule: &str) {
+pub(crate) fn assert_envelope(case: &str, position: usize, event: &Value, rule: &str) {
     assert_eq!(
         (
             event["source"].as_str(),
@@ -886,7 +915,7 @@ async fn a_recorded_bucket_is_evaluated_and_every_verdict_change_reaches_the_que
 }
 
 /// The managed rule this issue's recorded check uses.
-const VERSIONING_RULE: &str = "S3_BUCKET_VERSIONING_ENABLED";
+pub(crate) const VERSIONING_RULE: &str = "S3_BUCKET_VERSIONING_ENABLED";
 /// The catalogue entry this issue did NOT cite: every bucket has a default encryption
 /// configuration, so this rule places a bucket COMPLIANT.
 const ENCRYPTION_RULE: &str = "S3_BUCKET_SERVER_SIDE_ENCRYPTION_ENABLED";
@@ -1062,12 +1091,13 @@ async fn the_configuration_history_reports_each_state_the_recorder_captured() {
     emulator.recording().await;
     emulator.create_bucket(bucket, &[]).await;
 
-    // The first item: the bucket as created, with versioning never set.
+    // The first item: the bucket as created, whose versioning has never been set — the
+    // state the item records as [`OFF`].
     let first = emulator.recorded_versioning_states(bucket, 1).await;
     assert_eq!(
         first,
-        vec![None],
-        "the recorder must capture the bucket as created, with no versioning status"
+        vec![Some(OFF.to_string())],
+        "the recorder must capture the bucket as created, with versioning off"
     );
 
     emulator.set_versioning(bucket, ENABLED).await;
@@ -1077,7 +1107,7 @@ async fn the_configuration_history_reports_each_state_the_recorder_captured() {
     let states = emulator.recorded_versioning_states(bucket, 2).await;
     assert_eq!(
         states,
-        vec![Some(ENABLED.to_string()), None],
+        vec![Some(ENABLED.to_string()), Some(OFF.to_string())],
         "the history must report the state the change produced first and the state it \
          replaced after it"
     );
@@ -1088,7 +1118,7 @@ async fn the_configuration_history_reports_each_state_the_recorder_captured() {
         .await;
     assert_eq!(
         versioning_states(&forward),
-        vec![None, Some(ENABLED.to_string())],
+        vec![Some(OFF.to_string()), Some(ENABLED.to_string())],
         "Forward must list the same items oldest first, got {forward}"
     );
 
@@ -1110,7 +1140,7 @@ async fn the_configuration_history_reports_each_state_the_recorder_captured() {
         .await;
     assert_eq!(
         (versioning_states(&rest), rest["nextToken"].as_str()),
-        (vec![None], None),
+        (vec![Some(OFF.to_string())], None),
         "the next page must carry the remaining item and no further token, got {rest}"
     );
 

@@ -105,7 +105,11 @@ async fn create(
 
 /// The `portalDomainHostedZoneId` of a document carrying an `endpointConfiguration`,
 /// asserting the member is reported at all and within its modelled bound.
-fn hosted_zone_id(case: &str, body: &Value) -> String {
+///
+/// `pub(crate)` because every suite of this crate that reads the pair a portal publishes reads
+/// this half through here (`crate::portal_cognito_default_domain_is_served`), so the member's
+/// bound and its Route 53 form are asserted the one way.
+pub(crate) fn hosted_zone_id(case: &str, body: &Value) -> String {
     let endpoint = body.get("endpointConfiguration").unwrap_or_else(|| {
         panic!("case {case:?}: the response must report an endpointConfiguration, got {body}")
     });

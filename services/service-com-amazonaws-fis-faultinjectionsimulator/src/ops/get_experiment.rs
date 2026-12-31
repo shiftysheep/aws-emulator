@@ -212,6 +212,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::experiment_logs`].
         crate::state::experiment_logs::deliver(ctx, &region, deliveries).await;
 
+        // A transition the clock owed is also an event of the experiment's STATE, so this
+        // call publishes what the settle materialised onto the account's default event bus —
+        // the same transitions, at the same instants, whichever operation materialised them
+        // ([`crate::state::experiment_events`]).
+        crate::state::experiment_events::announce_experiment_state_changes(&self.engine, ctx).await;
+
         Ok(GetExperimentOutput {
             experiment: Some(experiment),
         })

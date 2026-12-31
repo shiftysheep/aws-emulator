@@ -263,11 +263,12 @@ pub fn refusal_for(req: &RtRequest, ctx: &OperationContext<'_>) -> Option<QueryA
 
 /// The value of `name`, trimmed, or `None` when the request carries no such parameter or
 /// carries it empty — an empty credential field presents nothing.
+///
+/// The reading itself is the one every reader of this wire takes of a parameter carrying
+/// no characters ([`QueryParameters::stated`]); this is the name the credential fields are
+/// read under.
 fn named<'p>(parameters: &'p QueryParameters, name: &str) -> Option<&'p str> {
-    parameters
-        .value(name)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    parameters.stated(name)
 }
 
 /// The secret of the access key `key_id`, among the credentials this emulator accepts.

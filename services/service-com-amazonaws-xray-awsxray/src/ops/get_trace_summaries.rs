@@ -23,13 +23,14 @@
 //! for the callers of each root segment — so the services a summary reports and
 //! the nodes a service map draws for the same stored segments cannot disagree.
 //!
-//! The answer is PAGED by the PAGE-LENGTH STRETCHES OF THE REQUESTED WINDOW,
-//! measured back from that window's own `EndTime`
-//! ([`crate::state::trace_pages`]), so the FIRST page always serves the whole
-//! page-length ending at the bound the request named — a trace recorded moments
-//! before it is in the answer however WIDE the window is, the minutes-wide window
-//! a client reads just after writing and the day-wide one alike — and a trace of
-//! an older stretch is never served on the same page as one of a newer stretch.
+//! The answer is PAGED by the PAGE-LENGTH BUCKETS OF THE CLOCK the requested
+//! window reaches over, newest bucket first
+//! ([`crate::state::trace_pages`]), so the FIRST page serves the bucket the
+//! `EndTime` the request named falls in, clipped to that bound — a trace recorded
+//! moments before it is in the answer however WIDE the window is, the minutes-wide
+//! window a client reads just after writing and the day-wide one alike — and a
+//! trace of an older bucket is never served on the same page as one of a newer
+//! bucket, whatever the clock reads when the query is made.
 //! `ApproximateTime`
 //! labels the answer with the start of the stretch of time THAT PAGE READS ITS
 //! RESULTS OUT OF: the start of the bucket of the clock that stretch ends in for
@@ -390,7 +391,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // WHICH PAGE of the window this call serves. The pages of one query are
-        // STEPS of its own window measured back from the window's own end
+        // the page-length buckets of the clock its window reaches over
         // ([`crate::state::window_page`]), so the window and the token together
         // name one step: a request carrying no token asks for the step the
         // window ends in — "the most recent results, closest to the end of the

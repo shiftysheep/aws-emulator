@@ -187,23 +187,20 @@ async fn every_published_document_is_projected_from_the_catalogue() {
             "case {case}: a published document is listed by its default version, got \
              {identifier}"
         );
-        // The date is the catalogue's own datum for the version being reported, to the
-        // millisecond Systems Manager reports a document date at — not a reading of this
-        // store's clock.
-        let default_millis = entry
-            .published_versions()
-            .into_iter()
-            .find(|release| release.version == entry.default_published_version())
-            .map(|release| release.created_date_millis)
-            .unwrap_or(entry.created_date_millis);
+        // The date is the catalogue's own datum for the DOCUMENT — the instant Amazon created
+        // it ([`PublishedDocument::created_date_millis`]) — to the millisecond Systems Manager
+        // reports a document date at, and not a reading of this store's clock. The instant a
+        // REVISION was published is the version listing's own datum
+        // (`all/published_document_dates.rs`).
+        let document_millis = entry.created_date_millis;
         let reported_millis = identifier["CreatedDate"]
             .as_f64()
             .map(|date| (date * 1_000.0).round() as u64);
         assert_eq!(
             reported_millis,
-            Some(default_millis),
-            "case {case}: expected the publication date the catalogue carries \
-             ({default_millis}), got {identifier}"
+            Some(document_millis),
+            "case {case}: expected the date the catalogue carries for the document \
+             ({document_millis}), got {identifier}"
         );
         // A document of a type Systems Manager runs is compatible with at least one
         // platform; one whose type runs nothing (a template, a change template, an

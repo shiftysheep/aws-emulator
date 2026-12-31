@@ -684,6 +684,14 @@ pub struct NetworkInsightsAccessScopeAnalysisRecord {
     /// which is what `GetNetworkInsightsAccessScopeAnalysisFindings` reports and pages over.
     /// Empty while the analysis is still running, and for one that matched nothing.
     pub findings: Vec<crate::ops::types::AccessScopeAnalysisFinding>,
+    /// The tags the START that made this analysis named in its own `TagSpecifications`.
+    ///
+    /// Kept beside the view because the two are different things: the view's tags are the
+    /// ANALYSIS's, which are the scope's
+    /// ([`network_insights_access_scope_analysis_tags`]), while these are part of the REQUEST a
+    /// `ClientToken` names — so a replay carrying other tags can be told from the one that
+    /// token already named, which is what EC2 answers `IdempotentParameterMismatch` for.
+    pub requested_tags: Vec<Tag>,
 }
 
 /// What a writer must say to store a Network Access Scope analysis; everything else about
@@ -969,6 +977,18 @@ impl ComAmazonawsEc2Amazonec2State {
             return None;
         }
         let analysis_id = self.next_id(NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSIS_ID_PREFIX);
+        // "The tags" (`NetworkInsightsAccessScopeAnalysis$Tags`): an analysis is an analysis OF
+        // a scope, and AWS reports the tags that scope carries on it — so they are carried onto
+        // the analysis here, with any key only the start itself named added after them. Read off
+        // the stored scope rather than taken from the request, so an analysis can never report
+        // a value its scope does not carry.
+        let tags = network_insights_access_scope_analysis_tags(
+            self.network_insights_access_scopes
+                .get(&spec.network_insights_access_scope_id)
+                .and_then(|scope| scope.tags.as_deref())
+                .unwrap_or_default(),
+            &spec.tags,
+        );
         let view = NetworkInsightsAccessScopeAnalysis {
             network_insights_access_scope_analysis_id: Some(analysis_id.clone()),
             network_insights_access_scope_analysis_arn: Some(::engine::emulator_arn(
@@ -992,7 +1012,7 @@ impl ComAmazonawsEc2Amazonec2State {
             // the analysis reports the counter at zero rather than leaving a client polling
             // its progress with nothing to read.
             analyzed_eni_count: Some(0),
-            tags: Some(spec.tags),
+            tags: Some(tags),
         };
         self.add_stored_bytes(network_insights_access_scope_analysis_payload_bytes(
             view.tags.as_deref().unwrap_or_default(),
@@ -1007,6 +1027,8 @@ impl ComAmazonawsEc2Amazonec2State {
                 // The findings are what the analysis produces when the clock RUNS it, so an
                 // analysis that has only just started has none to report.
                 findings: Vec::new(),
+                // The tags the START named, kept as part of the request its token names.
+                requested_tags: spec.tags,
             },
         );
         self.network_insights_access_scope_analysis_client_tokens
@@ -1054,6 +1076,30 @@ impl ComAmazonawsEc2Amazonec2State {
 // ---------------------------------------------------------------------------
 // Reachability Analyzer paths and the analyses started on them
 // ---------------------------------------------------------------------------
+
+/// The tags one Network Access Scope ANALYSIS carries: the ones the start named, with the ones
+/// its SCOPE carries applied over them.
+///
+/// An analysis is an analysis OF a scope, and what AWS reports on it are that SCOPE's tags — so
+/// a key the scope carries is reported with the SCOPE's value, and a key only the start named is
+/// added after them. The scope's keys keep their order ahead of the start's own, so two
+/// analyses of one scope report the tags the same way round.
+///
+/// The ONE derivation of those tags: the insert stores exactly this, and the start's
+/// idempotency check compares a replay's request against exactly this, so a replay cannot
+/// read as a different request only because the derivation was written twice.
+pub fn network_insights_access_scope_analysis_tags(
+    scope_tags: &[Tag],
+    start_tags: &[Tag],
+) -> Vec<Tag> {
+    let mut tags: Vec<Tag> = scope_tags.to_vec();
+    for tag in start_tags {
+        if !tags.iter().any(|held| held.key == tag.key) {
+            tags.push(tag.clone());
+        }
+    }
+    tags
+}
 
 /// The id prefix of a Reachability Analyzer path, as AWS mints one: `nip-<hex>` (the AWS CLI
 /// reference for `ec2 create-network-insights-path` reports ids of that form).

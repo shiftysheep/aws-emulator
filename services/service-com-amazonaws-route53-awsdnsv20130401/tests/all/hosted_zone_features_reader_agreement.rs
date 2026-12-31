@@ -35,7 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
     ACCELERATED_RECOVERY_DISABLED, ACCELERATED_RECOVERY_DISABLING, ACCELERATED_RECOVERY_ENABLED,
-    ACCELERATED_RECOVERY_ENABLING,
+    ACCELERATED_RECOVERY_ENABLING, PUBLIC_DNS_FALLBACK_DISABLED,
 };
 
 // The poll-until-condition loop, the request bodies and the zone harness all come from the
@@ -369,24 +369,27 @@ async fn the_container_is_serialised_for_every_projected_zone() {
                  status, got {inside:?}",
                 row.case
             );
-            // The guardrails check what a change does to the delegation a PUBLIC zone
-            // publishes, so every projected public zone reports the set, while a private
-            // zone reports an entry only for a guardrail turned on for it.
-            assert_eq!(
+            // The guardrails check what a change does to the delegation a zone publishes:
+            // every projected public zone reports the whole set, and a private zone reports
+            // the entries that apply to it — the checks Route 53 manages for it among them,
+            // so the set is reported for either kind.
+            assert!(
                 inside.contains("<ChangeGuardrails>"),
-                !row.private,
-                "case {:?} read by {reader}: the guardrail set is reported for every public \
-                 zone and for no private one nothing turned a guardrail on for, got \
-                 {inside:?}",
+                "case {:?} read by {reader}: the guardrail set is reported for every projected \
+                 zone, got {inside:?}",
                 row.case
             );
-            // Public DNS fallback is "supported only for private hosted zones", and a zone
-            // reports a status of it once something has configured the feature on it, which
-            // nothing did for these zones.
-            assert!(
-                !inside.contains("<PublicDNSFallbackStatus>"),
-                "case {:?} read by {reader}: a zone nothing configured the fallback feature \
-                 on reports no status of it, got {inside:?}",
+            // Public DNS fallback is "supported only for private hosted zones", so a private
+            // zone reports the status it is in — off, nothing having turned it on for these
+            // zones — and a public one reports no status of it at all.
+            assert_eq!(
+                inside.contains(&format!(
+                    "<PublicDNSFallbackStatus>{PUBLIC_DNS_FALLBACK_DISABLED}"
+                )),
+                row.private,
+                "case {:?} read by {reader}: a private zone reports the fallback feature off \
+                 until a request turns it on, and a public zone reports no status of it, got \
+                 {inside:?}",
                 row.case
             );
         }

@@ -182,12 +182,12 @@ fn user_name(case: &str, user: &Value) -> String {
 }
 
 /// The user a row must be reported as, given the `CreatedTime` the create stamped.
+///
+/// The `Arn` is NOT among the members stated here: what names the user inside it is an opaque
+/// identity AppStream mints rather than a value a caller can state, so it is asserted by its
+/// SHAPE and its invariants instead ([`assert_user_arn`]).
 fn expected_user(row: &Row, created_time: &Value) -> Value {
     let mut expected = json!({
-        "Arn": format!(
-            "arn:aws:appstream:us-east-1:{ACCOUNT}:user/userpool/{}",
-            row.user_name
-        ),
         "UserName": row.user_name,
         "Enabled": true,
         "Status": STATUS_UNCONFIRMED,
@@ -201,6 +201,42 @@ fn expected_user(row: &Row, created_time: &Value) -> Value {
         expected["LastName"] = json!(last_name);
     }
     expected
+}
+
+/// The ARN of a user pool member, as `User.Arn`'s own pattern admits one: this account and
+/// Region, the pool the identity belongs to, and an opaque UUID AppStream minted for it.
+///
+/// The last segment is the service's own identity for the user, not the email address the pool
+/// keys one by — that address is `@sensitive` — so what is asserted is the FORM, which is what
+/// a client can rely on.
+fn assert_user_arn(case: &str, user: &Value) -> String {
+    let arn = user
+        .get("Arn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected an Arn, got {user}"))
+        .to_string();
+    let prefix = format!(
+        "arn:aws:appstream:us-east-1:{ACCOUNT}:user/{}/",
+        USER_POOL.to_lowercase()
+    );
+    let identity = arn.strip_prefix(&prefix).unwrap_or_else(|| {
+        panic!("case {case:?}: expected an ARN under {prefix:?}, got {arn:?}")
+    });
+    // The 8-4-4-4-12 layout of a UUID, in lower-case hexadecimal.
+    let groups: Vec<&str> = identity.split('-').collect();
+    assert_eq!(
+        groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
+        vec![8, 4, 4, 4, 12],
+        "case {case:?}: expected the identity to be a UUID, got {identity:?}"
+    );
+    assert!(
+        groups
+            .iter()
+            .all(|group| group.chars().all(|digit| digit.is_ascii_hexdigit()
+                && !digit.is_ascii_uppercase())),
+        "case {case:?}: expected lower-case hexadecimal in the identity, got {identity:?}"
+    );
+    arn
 }
 
 /// The `CreatedTime` of a reported user, asserted to be an instant and not a placeholder.
@@ -249,8 +285,14 @@ async fn create_user_persists_the_identity_a_later_read_reports() {
             "case {case:?}: exactly the created user must be reported, got {users:?}"
         );
         let stamped = created_time(case, &users[0]);
+        assert_user_arn(case, &users[0]);
+        let mut reported = users[0].clone();
+        reported
+            .as_object_mut()
+            .expect("a reported user is an object")
+            .remove("Arn");
         assert_eq!(
-            users[0],
+            reported,
             expected_user(&row, &stamped),
             "case {case:?}: the read must render the record the create persisted, got {:?}",
             users[0]
@@ -429,16 +471,17 @@ async fn user_names_differing_only_in_capitalisation_are_different_users() {
             reported, expected,
             "case {case:?}: both spellings must be their own user, got {users:?}"
         );
-        for user in &users {
-            let name = user_name(&case, user);
-            assert_eq!(
-                user.get("Arn").and_then(Value::as_str),
-                Some(
-                    format!("arn:aws:appstream:us-east-1:{ACCOUNT}:user/userpool/{name}").as_str()
-                ),
-                "case {case:?}: each user's ARN must name that user, got {user}"
-            );
-        }
+        // One user has ONE ARN, and two users of the pool never share one: the identity inside
+        // it names the user rather than being derived from the pool alone.
+        let arns: std::collections::BTreeSet<String> = users
+            .iter()
+            .map(|user| assert_user_arn(&case, user))
+            .collect();
+        assert_eq!(
+            arns.len(),
+            users.len(),
+            "case {case:?}: each user must carry its own ARN, got {arns:?}"
+        );
     }
 }
 

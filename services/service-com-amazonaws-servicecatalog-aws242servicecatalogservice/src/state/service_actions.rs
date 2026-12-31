@@ -381,41 +381,61 @@ impl CatalogState {
             .is_some_and(|artifact| artifact.service_action_ids.contains(service_action_id))
     }
 
-    /// The record of the execution a request carrying `token` already started, if that
-    /// record's provisioned product still resolves at `now`.
+    /// What an execute request carrying `token` and the parameters `fingerprint` renders is:
+    /// the record of the execution that token already started when this is the same request
+    /// again — if that record's provisioned product still resolves at `now` — the mismatch
+    /// when the parameters differ, and a fresh execution otherwise
+    /// ([`super::TokenedCreate`]).
     ///
     /// `ExecuteToken` is `@idempotencyToken` and required: "an idempotency token that
     /// uniquely identifies the execute request", so a repeat of that request is the SAME
-    /// execution and answers its record rather than running the action a second time.
-    /// `None` for an unseen token, or one whose provisioned product has been terminated —
-    /// which is no longer a replay, exactly as a provisioning token whose provisioned
-    /// product is gone is not ([`CatalogState::replayed_provision_record`]).
+    /// execution and answers its record rather than running the action a second time. An
+    /// unseen token, or one whose provisioned product has been terminated, is a fresh
+    /// execution — the latter is no longer a replay, exactly as a provisioning token whose
+    /// provisioned product is gone is not ([`CatalogState::replayed_provision_record`]).
     pub fn replayed_service_action_execution(
         &self,
         token: &str,
+        fingerprint: &str,
         now: SystemTime,
-    ) -> Option<&Record> {
-        let record = self
-            .records
-            .get(self.service_action_execution_idempotency.get(token)?)?;
-        self.provisioned_product(&record.provisioned_product_id, now)
-            .map(|_| record)
+    ) -> super::TokenedCreate<&Record> {
+        super::idempotency::tokened_create(
+            &self.service_action_execution_idempotency,
+            token,
+            fingerprint,
+            |id| {
+                let record = self.records.get(id)?;
+                self.provisioned_product(&record.provisioned_product_id, now)
+                    .map(|_| record)
+            },
+        )
     }
 
-    /// Remember an `ExecuteToken` so a repeat replays `record_id`, bounded exactly as the
-    /// other token maps of this store are: every entry whose record the store no longer
-    /// holds, or whose record names a provisioned product it no longer holds, is dropped
-    /// first, so the map holds at most one entry per stored record.
-    pub fn remember_service_action_execution_token(&mut self, token: String, record_id: String) {
+    /// Remember an `ExecuteToken`, and the parameters it was spent on, so a repeat replays
+    /// `record_id`, bounded exactly as the other token maps of this store are: every entry
+    /// whose record the store no longer holds, or whose record names a provisioned product
+    /// it no longer holds, is dropped first, so the map holds at most one entry per stored
+    /// record.
+    pub fn remember_service_action_execution_token(
+        &mut self,
+        token: String,
+        record_id: String,
+        fingerprint: String,
+    ) {
         let records = &self.records;
         let provisioned = &self.provisioned_products;
-        self.service_action_execution_idempotency.retain(|_, id| {
+        self.service_action_execution_idempotency.retain(|_, spent| {
             records
-                .get(id)
+                .get(&spent.id)
                 .is_some_and(|record| provisioned.contains_key(&record.provisioned_product_id))
         });
-        self.service_action_execution_idempotency
-            .insert(token, record_id);
+        self.service_action_execution_idempotency.insert(
+            token,
+            super::TokenedRequest {
+                id: record_id,
+                fingerprint,
+            },
+        );
     }
 }
 
@@ -448,6 +468,8 @@ mod tests {
             product_id: "prod-000000000000f".to_string(),
             provisioning_artifact_id: "pa-000000000000f".to_string(),
             path_id: "lp-000000000000f".to_string(),
+            region: "us-east-1".to_string(),
+            deployment: None,
             created_time: created_time(),
             completed_at: created_time() + super::super::PROVISIONING_COMPLETES_AFTER,
             tags: std::collections::BTreeMap::new(),

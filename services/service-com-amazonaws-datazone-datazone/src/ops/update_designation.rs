@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDesignation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDesignation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDesignation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -176,18 +167,130 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDesignation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDesignationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDesignation"))
+        let _ = ctx;
+        use crate::state::{
+            designation_name_conflict_message, designation_named, designation_policy_refusal,
+            not_permitted_message, now_ms, ResourceKind,
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateDesignationErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the update is denied before
+        // anything about the body is examined rather than reported as a malformed request or
+        // as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateDesignationErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The policy a request carries has to BE a designation policy, by the same rule the
+        // create admits one by — the member is the same `CedarDesignationPolicy`, and whether
+        // the text is one is a property of the request alone, so nothing of the store is read
+        // for it and a text that is not one is bad input.
+        if let Some(refusal) = input.policy.as_deref().and_then(designation_policy_refusal) {
+            return Err(UpdateDesignationErrorModeled::ValidationException(
+                ValidationException { message: refusal },
+            )
+            .into());
+        }
+
+        // The domain and the designation are resolved by the very rules `GetDesignation`
+        // reads them by: a domain on its way out holds no designation to update, and a
+        // designation this domain does not hold is as absent as one nothing created.
+        let domain = store
+            .live_domain_mut(&input.domain_identifier)
+            .ok_or_else(|| {
+                UpdateDesignationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+        if !domain.designations.contains_key(&input.identifier) {
+            return Err(UpdateDesignationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Designation.not_found_message(),
+                },
+            )
+            .into());
+        }
+        // "The name must be unique within the domain": ANOTHER designation of this same
+        // domain already carrying the requested name conflicts, while this designation
+        // re-asserting its own name does not. Checked BEFORE anything is written, so a
+        // refused rename leaves the designation exactly as it was.
+        let name_held_by = input.name.as_deref().and_then(|name| {
+            designation_named(domain, name, Some(&input.identifier)).map(|held| held.id.clone())
+        });
+        if let Some(held_by) = name_held_by {
+            return Err(UpdateDesignationErrorModeled::ConflictException(
+                ConflictException {
+                    message: designation_name_conflict_message(&held_by),
+                },
+            )
+            .into());
+        }
+
+        // The designation was found under this same lock a few lines up, so it is still
+        // there; an impossible disappearance is reported as a server fault rather than
+        // answered as though the update had been applied.
+        let designation = domain
+            .designations
+            .get_mut(&input.identifier)
+            .ok_or_else(|| {
+                UpdateDesignationErrorModeled::InternalServerException(InternalServerException {
+                    message: "the designation disappeared while it was being updated".to_string(),
+                })
+            })?;
+
+        // PATCH semantics, as the operation documents them ("Omit a field to leave its
+        // current value unchanged"): a member the request carries REPLACES the stored value,
+        // a member it omits leaves the stored value untouched. `designationType`,
+        // `createdBy` and `createdAt` belong to the create — this operation takes none of
+        // them, so each is reported exactly as stored. The store holds only USER_CREATED
+        // designations (`CreateDesignation` is the only write that puts one there), so the
+        // MANAGED records the operation refuses to modify are not records this store has.
+        if let Some(name) = input.name {
+            designation.name = name;
+        }
+        if let Some(description) = input.description {
+            designation.description = Some(description);
+        }
+        // Admitted as a designation policy above, so it is stored verbatim: the text a read
+        // of the designation reports back is the text the caller wrote.
+        if let Some(policy) = input.policy {
+            designation.policy = policy;
+        }
+        if let Some(deletion_protection) = input.deletion_protection {
+            designation.deletion_protection = deletion_protection;
+        }
+        // The update is what moves `lastUpdatedAt`, which every report of the designation
+        // reads off the stored record.
+        designation.last_updated_at_ms = now;
+
+        Ok(UpdateDesignationOutput {
+            domain_id: designation.domain_id.clone(),
+            id: designation.id.clone(),
+            name: designation.name.clone(),
+            description: designation.description.clone(),
+            designation_type: designation.designation_type.clone(),
+            policy: designation.policy.clone(),
+            deletion_protection: designation.deletion_protection,
+            created_by: designation.created_by.clone(),
+            created_at: Some(designation.created_at()),
+            last_updated_at: Some(designation.last_updated_at()),
+        })
     }
 }

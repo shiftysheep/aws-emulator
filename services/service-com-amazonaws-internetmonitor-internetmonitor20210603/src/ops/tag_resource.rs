@@ -154,10 +154,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `NotFoundException` from.
         let Some(monitor) = store.monitor_by_arn_mut(&input.resource_arn) else {
             return Err(TagResourceErrorModeled::NotFoundException(NotFoundException {
-                message: Some(format!(
-                    "No resource found with the ARN {}.",
-                    input.resource_arn
-                )),
+                message: Some(crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
             })
             .into());
         };

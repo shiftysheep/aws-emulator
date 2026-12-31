@@ -79,7 +79,7 @@ pub fn without_empty_repository(resp: RtResponse) -> RtResponse {
 pub struct QueryRepositoryOperation {
     /// The wrapper this one delegates to, held in a field because
     /// [`ErasedOperation::run`] borrows the operation it runs for the whole call.
-    envelope: super::addressed_monitor::AddressedMonitorOperation,
+    envelope: super::addressed_resource::AddressedResourceOperation,
 }
 
 impl QueryRepositoryOperation {
@@ -87,7 +87,7 @@ impl QueryRepositoryOperation {
     /// `Service::override_operation`.
     pub fn new() -> Self {
         Self {
-            envelope: super::addressed_monitor::AddressedMonitorOperation::new(),
+            envelope: super::addressed_resource::AddressedResourceOperation::new(),
         }
     }
 }

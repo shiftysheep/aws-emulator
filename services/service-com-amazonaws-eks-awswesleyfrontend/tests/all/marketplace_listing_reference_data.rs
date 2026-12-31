@@ -493,6 +493,7 @@ async fn describe_addon_versions_from(
         .expect("a well-formed catalog read");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
+    let request_id = crate::wire::named_request(&response);
     let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap_or_default();
     assert_eq!(
         status, 200,
@@ -503,6 +504,7 @@ async fn describe_addon_versions_from(
         status,
         error_type: None,
         body,
+        request_id,
     }
 }
 

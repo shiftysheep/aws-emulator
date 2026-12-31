@@ -438,15 +438,20 @@ async fn the_rbac_group_is_discovered_and_its_objects_round_trip() {
         );
     }
 
-    // A namespaced resource addressed without a namespace, and a cluster-scoped one
-    // addressed under a namespace, are paths the group does not serve.
-    for (case, path) in [
-        ("a Role addressed with no namespace", cluster_rbac_path("roles")),
-        (
-            "a ClusterRole addressed under a namespace",
-            rbac_path(NAMESPACE, "clusterroles"),
-        ),
-    ] {
+    // A namespaced resource addressed WITHOUT a namespace is the collection of every
+    // namespace, which this group serves as Kubernetes does; a cluster-scoped one
+    // addressed UNDER a namespace is a path the group does not serve.
+    let across = dial(&config, "a Role addressed with no namespace", "GET", &cluster_rbac_path("roles"), None).await;
+    assert_eq!(
+        (across.status, &across.body["kind"]),
+        (200, &serde_json::json!("RoleList")),
+        "case \"a Role addressed with no namespace\": the collection of every namespace is \
+         served, got {across:?}"
+    );
+    for (case, path) in [(
+        "a ClusterRole addressed under a namespace",
+        rbac_path(NAMESPACE, "clusterroles"),
+    )] {
         let answered = dial(&config, case, "GET", &path, None).await;
         assert_eq!(
             answered.status, 404,

@@ -19,7 +19,8 @@
 //!   performs, and a value outside the published class is refused for its form with the
 //!   clause quoting that class. An operation with no such publication — a read of one app
 //!   client — holds the member to the MODELLED class,
-//!   and refuses a hyphen-bearing value quoting that one.
+//!   and refuses a hyphen-bearing value quoting that one; so does the self-service password
+//!   reset, which advertises the wider class in a clause without admitting what it admits.
 //!
 //! The rows differ along what the rules generalise over: the OPERATION (an app client's
 //! read, update and delete, its two secret operations, the branding create and the branding
@@ -333,20 +334,25 @@ async fn a_client_id_the_published_class_admits_fails_the_app_client_lookup() {
             });
         }
         rows.push(Row {
-            // The self-service reset advertises the same hyphen-admitting class and holds its
-            // own `ClientId` to it, so each of these values reaches the lookup of the username
-            // and the client id together, which resolves neither.
+            // The self-service reset advertises the same hyphen-admitting class in its
+            // clauses, but holds its own `ClientId` to the MODELLED class: each of these
+            // values is refused for its form, with the clause quoting the class that refused
+            // it.
             case: format!("ForgotPassword on the client id {asked_client:?}"),
             operation: "ForgotPassword",
             body: json!({ "ClientId": &asked_client, "Username": "alice" }),
-            class: NOT_FOUND,
-            expected: PAIR_NOT_FOUND.to_string(),
+            class: INVALID_PARAMETER,
+            expected: format!(
+                "1 validation error detected: Value '{asked_client}' at 'clientId' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: \
+                 {CLIENT_ID_PATTERN}"
+            ),
         });
     }
-    // The reset's other side: a client id the advertised class admits reaches the lookup of the
-    // username and the client id together, and one outside that class is
-    // refused with the clause quoting it — so the rows above are about the characters
-    // of the value rather than about the route.
+    // The reset's other side: a client id the MODELLED class admits reaches the lookup of the
+    // username and the client id together, and one outside the advertised class is
+    // refused with the clause quoting that class instead — so the rows above are about the
+    // characters of the value rather than about the route.
     rows.push(Row {
         case: "ForgotPassword on a client id both classes admit".to_string(),
         operation: "ForgotPassword",
@@ -449,8 +455,9 @@ async fn the_members_these_rules_do_not_name_keep_the_constraint_report() {
             ),
         },
         Row {
-            // The self-service reset advertises the hyphen-admitting class, so a value outside
-            // THAT class — a full stop takes it outside — is refused quoting the advertised one.
+            // The self-service reset advertises the hyphen-admitting class in its clauses, so
+            // a value outside THAT class — a full stop takes it outside — is refused quoting
+            // the advertised one rather than the modelled one.
             case: "a client id carrying a full stop on the self-service reset".to_string(),
             operation: "ForgotPassword",
             body: json!({ "ClientId": "4fj2n8.p0xw6t3c", "Username": "alice" }),

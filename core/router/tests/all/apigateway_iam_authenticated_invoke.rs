@@ -401,7 +401,7 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
 

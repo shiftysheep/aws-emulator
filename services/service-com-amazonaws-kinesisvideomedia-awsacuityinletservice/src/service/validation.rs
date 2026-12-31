@@ -27,6 +27,17 @@
 //!   reference data about the shape ([`PUBLISHED_AS_DECLARED`], [`PUBLISHED_INSTEAD`]),
 //!   keyed by the EXPRESSION, since what is published belongs to the shape and so holds
 //!   for every member that targets it.
+//! * THE ORDER AN ENUMERATED TYPE'S VALUE SET IS LISTED IN. A clause refusing a value
+//!   outside an enumerated type names the values that type admits, and this family's front
+//!   door lists them in the order it walks its own TABLE of them — which is neither the
+//!   order the model declares them in nor lexicographic
+//!   (`service_common::validation_message::in_hashed_enum_order`, this tree's one derivation
+//!   of that order, which the Kinesis Video Streams control plane and the archive read plane
+//!   in front of and beside this one already state their sets through). It is computed from
+//!   the declared values alone, so it belongs to the enumerated TYPE rather than to a member,
+//!   an operation or a depth, and a type the model gains needs no row anywhere. Only the
+//!   values move: the member path, the value half and the requirement's wording stay with the
+//!   one place that writes them.
 //!
 //! REPORTED, not ENFORCED, as for every `@pattern` rendering in
 //! `services/common/src/validation.rs`: the constraint walk keeps applying the model's
@@ -89,8 +100,22 @@ pub(crate) fn published_pattern(regex: &str) -> String {
 /// generic constraint error of this protocol, which is also the one the framework's own
 /// renderer picks here, so a client branching on the code sees no change.
 pub(crate) fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
+    // An enumerated type's admissible values are listed in the order this family's front
+    // door walks its own table of them, so each violation is re-ordered before the envelope
+    // is rendered — see the module header. Every other refusal is the framework's as it
+    // stands: an authentication refusal is a different failure with its own code and status,
+    // and nothing about it is this service's to word.
+    let stated = match refusal {
+        Refusal::Invalid(violations) => Refusal::Invalid(
+            violations
+                .iter()
+                .map(::service_common::validation_message::in_hashed_enum_order)
+                .collect(),
+        ),
+        other => other.clone(),
+    };
     ::service_common::validation_message::aws_validation_refusal_withholding_with(
-        refusal,
+        &stated,
         published_pattern,
         // Every clause, whatever member it is about and whatever class it broke: the
         // value half is absent from this family's envelope rather than from some of its

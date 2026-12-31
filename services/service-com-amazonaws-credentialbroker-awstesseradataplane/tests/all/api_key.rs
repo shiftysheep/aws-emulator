@@ -14,7 +14,9 @@
 //! * the operation is `@readonly`: two reads answer the same key and neither records a session
 //!   nor holds a token;
 //! * a provider that holds no API key has no key to retrieve, which is the modelled
-//!   `ResourceNotFoundException` echoing the identifier from the request;
+//!   `ResourceNotFoundException` echoing the identifier from the request, worded about the
+//!   state the owning plane really holds: a provider of another kind about its kind, and an
+//!   API key provider naming no secret about the absent KEY;
 //! * a provider whose secret reference leads to no readable key — a secret nothing holds, a
 //!   value carrying no string, a value that is no JSON document, a document stating nothing
 //!   under the reference's own JSON key — is the modelled `ValidationException` carrying
@@ -339,32 +341,55 @@ fn external_secret(secret_arn: String, json_key: &str) -> control::ops::types::A
 }
 
 /// RULE: a provider that holds no API key has no key to retrieve — the modelled 404, echoing
-/// the provider from the request, for every provider of another kind.
+/// the provider from the request — and the refusal states the state the owning plane really
+/// holds: a provider of another kind is told it is not an API key provider, while a provider
+/// held as an API key provider whose configuration names no secret is told about the KEY it
+/// holds none of, never that it is of another kind.
 #[tokio::test]
 async fn a_provider_holding_no_api_key_has_none_to_retrieve() {
     let broker = Broker::new().await;
-    // An API key provider whose configuration names no secret at all: the provider IS held,
-    // so the refusal is about the key and not about the provider.
-    let keyless = provider_arn("pool6", "keyless");
-    broker.hold_keyless_api_key_provider(keyless.clone());
-    let cases: &[(&str, String)] = &[
+    // API key providers whose configuration names no secret at all: each one IS held, under a
+    // pool and a provider id of its own, so the refusal is about the key and not about the
+    // provider, and the ARN the sentence names is the one the request carried.
+    let mut keyless: Vec<(&str, String)> = Vec::new();
+    for (case, pool, provider) in [
+        ("an API key provider naming no secret", "pool6", "keyless"),
+        (
+            "another pool's API key provider naming no secret",
+            "pool9",
+            "keylesstoo",
+        ),
+    ] {
+        let arn = provider_arn(pool, provider);
+        broker.hold_keyless_api_key_provider(arn.clone());
+        keyless.push((case, arn));
+    }
+
+    let mut cases: Vec<(&str, String, String)> = vec![
         (
             "an OAuth provider allowing consent and workload grants",
             consent_provider(),
+            not_an_api_key_provider(&consent_provider()),
         ),
         (
             "an OAuth provider allowing only workload grants",
             workload_provider(),
+            not_an_api_key_provider(&workload_provider()),
         ),
         (
             "an OAuth provider allowing only the consent grant",
             restricted_provider(),
+            not_an_api_key_provider(&restricted_provider()),
         ),
-        ("an API key provider naming no secret", keyless),
     ];
+    cases.extend(
+        keyless
+            .into_iter()
+            .map(|(case, arn)| (case, arn.clone(), api_key_not_configured(&arn))),
+    );
 
-    for (name, arn) in cases {
-        let refused = broker.get_api_key(arn).await;
+    for (name, arn, expected_message) in cases {
+        let refused = broker.get_api_key(&arn).await;
         assert_eq!(
             refused.status, 404,
             "case {name:?}: must be refused with 404, got {refused:?}"
@@ -375,15 +400,37 @@ async fn a_provider_holding_no_api_key_has_none_to_retrieve() {
             "case {name:?}: must be a ResourceNotFoundException, got {refused:?}"
         );
         assert_eq!(
-            &refused.text("resourceId"),
+            refused.text("resourceId"),
             arn,
             "case {name:?}: the refusal must echo the provider from the request, got {refused:?}"
+        );
+        assert_eq!(
+            refused.text("message"),
+            expected_message,
+            "case {name:?}: expected {expected_message:?}, got {refused:?}"
         );
         assert!(
             !refused.has("apiKey"),
             "case {name:?}: a refusal carries no key, got {refused:?}"
         );
     }
+}
+
+/// How a provider of another KIND is refused: an assertion about the record the owning plane
+/// holds, said only where that record really is of another kind. Spelled out here rather than
+/// read off the emulator, so the assertion states the expectation instead of restating the
+/// code.
+fn not_an_api_key_provider(arn: &str) -> String {
+    format!("Credential provider {arn} is not an API key credential provider.")
+}
+
+/// How a provider the owning plane holds as an API key provider, with no secret named in its
+/// configuration, is refused: about the key the call wanted, which is what is absent.
+fn api_key_not_configured(arn: &str) -> String {
+    format!(
+        "Credential provider {arn} holds no API key: its configuration names no AWS Secrets \
+         Manager secret to read a key from."
+    )
 }
 
 /// RULE: an ARN the owning plane holds no `READY` provider under is the modelled 404, worded

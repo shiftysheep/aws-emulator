@@ -42,19 +42,22 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::
 /// (`PublishDataQualityResultV2$Dimensions`).
 ///
 /// For an evaluation performed by a step's application those identifiers are the cluster it
-/// ran on and the step that submitted it, which is what this carries.
+/// ran on and the step that submitted it; for one performed by another compute of this
+/// workspace they are that compute's own, which is why this carries the identifiers rather
+/// than naming any one platform's.
 #[derive(Debug, Clone, Copy)]
 pub struct DataQualitySite<'a> {
-    /// The cluster the evaluation ran on (`Cluster$Id`).
-    pub cluster_id: &'a str,
-    /// The step whose application performed it (`Step$Id`).
-    pub step_id: &'a str,
+    /// Each identifier as `(dimension, value)`, in the order the publish carries them. An
+    /// identifier whose value is empty is one the environment does not know, and is published
+    /// as no dimension at all.
+    pub identifiers: &'a [(&'a str, &'a str)],
 }
 
-/// The dimension the cluster is identified under, and the one the step is.
-const CLUSTER_DIMENSION: &str = "cluster";
+/// The dimension the CLUSTER an evaluation ran on is identified under (`Cluster$Id`), and the
+/// one the STEP whose application performed it is (`Step$Id`).
+pub const CLUSTER_DIMENSION: &str = "cluster";
 /// See [`CLUSTER_DIMENSION`].
-const STEP_DIMENSION: &str = "step";
+pub const STEP_DIMENSION: &str = "step";
 
 /// The modules the Glue Data Quality library is, as `(module path, source)` pairs — the form
 /// every embedded-interpreter caller hands its modules over in.
@@ -90,17 +93,14 @@ pub fn data_quality_modules(site: DataQualitySite<'_>) -> Vec<PackageModule> {
 fn environment_source(site: DataQualitySite<'_>) -> String {
     let mut rendered = String::from(ENVIRONMENT_SOURCE);
     rendered.push_str("DIMENSIONS = {\n");
-    for (dimension, identifier) in [
-        (CLUSTER_DIMENSION, site.cluster_id),
-        (STEP_DIMENSION, site.step_id),
-    ] {
+    for (dimension, identifier) in site.identifiers {
         if identifier.is_empty() {
             continue;
         }
         rendered.push_str(&format!(
             "    {}: {},\n",
-            ::serde_json::Value::String(dimension.to_string()),
-            ::serde_json::Value::String(identifier.to_string())
+            ::serde_json::Value::String((*dimension).to_string()),
+            ::serde_json::Value::String((*identifier).to_string())
         ));
     }
     rendered.push_str("}\n");
@@ -1037,14 +1037,15 @@ mod tests {
     /// on and the step that performed it — rendered as literals whatever they hold.
     #[test]
     fn the_library_names_each_module_once_and_states_where_an_evaluation_ran() {
-        // (case, the site, what its environment module must state)
-        let cases: [(&str, DataQualitySite<'_>, Vec<String>); 3] = [
+        // (case, the identifiers the site carries, what its environment module must state)
+        type Case = (&'static str, &'static [(&'static str, &'static str)], Vec<String>);
+        let cases: [Case; 4] = [
             (
                 "a step of a cluster",
-                DataQualitySite {
-                    cluster_id: "j-1A2B3C4D5E6F",
-                    step_id: "s-0A1B2C3D4E5F",
-                },
+                &[
+                    (CLUSTER_DIMENSION, "j-1A2B3C4D5E6F"),
+                    (STEP_DIMENSION, "s-0A1B2C3D4E5F"),
+                ],
                 vec![
                     "\"cluster\": \"j-1A2B3C4D5E6F\"".to_string(),
                     "\"step\": \"s-0A1B2C3D4E5F\"".to_string(),
@@ -1052,23 +1053,28 @@ mod tests {
             ),
             (
                 "a site whose step is not known",
-                DataQualitySite {
-                    cluster_id: "j-ONLYCLUSTER",
-                    step_id: "",
-                },
+                &[(CLUSTER_DIMENSION, "j-ONLYCLUSTER"), (STEP_DIMENSION, "")],
                 vec!["\"cluster\": \"j-ONLYCLUSTER\"".to_string()],
             ),
             (
                 "an identifier carrying a quote",
-                DataQualitySite {
-                    cluster_id: "j-\"quoted\"",
-                    step_id: "s-plain",
-                },
+                &[
+                    (CLUSTER_DIMENSION, "j-\"quoted\""),
+                    (STEP_DIMENSION, "s-plain"),
+                ],
                 vec!["\"cluster\": \"j-\\\"quoted\\\"\"".to_string()],
             ),
+            (
+                "a compute of another platform",
+                &[("application", "00fabc123"), ("jobRun", "00fdef456")],
+                vec![
+                    "\"application\": \"00fabc123\"".to_string(),
+                    "\"jobRun\": \"00fdef456\"".to_string(),
+                ],
+            ),
         ];
-        for (case, site, stated) in cases {
-            let modules = data_quality_modules(site);
+        for (case, identifiers, stated) in cases {
+            let modules = data_quality_modules(DataQualitySite { identifiers });
             let mut paths: Vec<&str> = modules
                 .iter()
                 .map(|module| module.path.as_str())
@@ -1108,8 +1114,7 @@ mod tests {
     #[test]
     fn an_unknown_identifier_is_left_out_rather_than_published_empty() {
         let rendered = environment_source(DataQualitySite {
-            cluster_id: "j-KNOWN",
-            step_id: "",
+            identifiers: &[(CLUSTER_DIMENSION, "j-KNOWN"), (STEP_DIMENSION, "")],
         });
         assert!(
             !rendered.contains("\"step\""),

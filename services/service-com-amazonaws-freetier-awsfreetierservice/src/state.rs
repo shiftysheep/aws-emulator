@@ -876,15 +876,31 @@ pub const INVALID_NEXT_TOKEN: &str = "The next token is invalid.";
 /// the one condition both reach, so that stays visible.
 pub const ACTIVITIES_INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
 
-/// The `message` a `ValidationException` this service's OWN validation layer
-/// raises carries: the sentence stating the condition, in the envelope that
-/// layer states every one of them in.
+/// The `message` a `ValidationException` carries when the OPERATION it refuses
+/// is one that states its own conditions in this envelope: the sentence stating
+/// the condition, wrapped.
 ///
-/// The envelope is the layer's rather than any one condition's — a refusal of a
-/// filter's root-operator arity, of a match-option count and of a pagination
-/// token the service did not issue are all recorded carrying it — so it is
-/// written ONCE here and every handler that refuses a request itself states its
-/// sentence through this. It is NOT the envelope of the refusal the framework
+/// The envelope belongs to the layer that raises the refusal rather than to any
+/// one condition — an operation that states one condition through it states every
+/// condition its handler checks through it, so `GetFreeTierUsage` is recorded
+/// carrying it on a refusal of a filter's root-operator arity, of a match-option
+/// count and of a pagination token that listing did not issue alike — and it is
+/// therefore written ONCE here rather than per condition.
+///
+/// WHICH refusals carry it is a property of the OPERATION that states them and
+/// not of the condition, so this is NOT every refusal this service words for
+/// itself. Its callers are the two operations whose refusals are recorded
+/// wrapped: `GetFreeTierUsage`, for every condition its own filter and pagination
+/// checks raise, and `UpgradeAccountPlan`, for the closed one-off free-plan
+/// window. The others state their sentence ALONE: `ListAccountActivities` for the
+/// conditions its handler checks — a page size above the ceiling it serves, a
+/// `nextToken` it never issued ([`ACTIVITIES_INVALID_NEXT_TOKEN`]) — and
+/// `UpgradeAccountPlan` for an account holding no vetted payment instrument
+/// ([`PAYMENT_INSTRUMENT_VET_FAILURE`]). Each states the wording the live service
+/// answers THAT operation with, so a refusal wired up later is stated through
+/// this only where the operation it belongs to is recorded carrying it.
+///
+/// It is NOT the envelope of the refusal the framework
 /// renders in front of a handler for a constraint the model declares: that one
 /// is the per-member validation envelope
 /// (`crate::service::validation`), which this service's recordings show

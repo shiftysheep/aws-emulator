@@ -184,13 +184,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `Name` is `@required` with `length 1..255` and the model constrains nothing else
         // this start carries, so every check left is one the STORE answers.
-        let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
         // Everything this start writes is written under the store's guard, and the guard is
         // released with the block: the scripts of the runs a firing began are
         // caller-supplied code, and nothing of this store is held while they run.
         let begun_job_runs = {
             let mut store = state.lock();
+            // ONE instant, read WHERE THE STORE IS HELD: the instant this firing and the job
+            // runs its actions begin started is the moment this call held the store. Taking the
+            // guard waits for every other call of this service, so an instant read before the
+            // acquisition would date them before the store this call wrote them into.
+            let now = ::std::time::SystemTime::now();
 
             // A trigger is served only through the endpoint that created it, so a name no
             // trigger of THIS Region has addresses no trigger this endpoint can start.

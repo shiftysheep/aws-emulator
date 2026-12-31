@@ -232,6 +232,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.identity_store_id,
             ctx,
         );
+        // The modelled constraints the request boundary walks nothing for: the KEYS of
+        // the extension map, which the model constrains through `ExtensionName` and which
+        // no codec writes as a value of its own. A bad request is answered before any of
+        // the rules below, so a user is neither created nor its name consumed
+        // (`crate::state::extension_keys_message`).
+        if let Some(extensions) = input.extensions.as_ref() {
+            if let Some(message) = crate::state::extension_keys_message(extensions, "extensions") {
+                return Err(CreateUserErrorModeled::ValidationException(
+                    crate::state::validation(message),
+                )
+                .into());
+            }
+        }
         // `UserName` NAMES the user, and a name this API reserves cannot name one: a
         // create carrying a reserved name is refused with the modelled
         // `ValidationException` and stores nothing. Asked of the REQUEST alone, so it is

@@ -21,6 +21,8 @@
 //! service's own predicate, so this suite and the handlers cannot drift apart on
 //! the shape.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
 // The service's own predicate, refusal wordings and parameter name, so the suite
@@ -31,8 +33,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    assert_cluster_state_refusal, pct, poll_until_active, sleep_past_activation, ClusterRequest,
-    ConfigurationRequest, Emulator, Reply, REGION,
+    assert_cluster_state_refusal, hold_until, pct, poll_until_active, sleep_past_activation,
+    ClusterRequest, ConfigurationRequest, Emulator, Owed, Reply, REGION,
 };
 
 /// A token of the shape the service mints that no cluster of a fresh registry is
@@ -372,7 +374,7 @@ async fn the_parameter_refusal_pre_empts_the_refusals_about_the_cluster() {
     // way a version this service cannot read at all is answered on the request
     // instead.
     let arn = emulator
-        .create_ok(&ClusterRequest::named("version-parameter-state"))
+        .create_held_creating(&ClusterRequest::named("version-parameter-state"))
         .await;
     let creating_version = emulator
         .describe(&arn)
@@ -397,6 +399,7 @@ async fn the_parameter_refusal_pre_empts_the_refusals_about_the_cluster() {
         .await;
     assert_cluster_state_refusal(&readable, "creating/the cluster's own version");
 
+    hold_until(&emulator, Owed::ClusterActivation(&arn), Duration::ZERO);
     let version = poll_until_active(&emulator, &arn, "version parameter state").await;
     let accepted = emulator
         .call(

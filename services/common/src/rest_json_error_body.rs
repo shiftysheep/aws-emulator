@@ -38,9 +38,12 @@
 //! A service only SOME of whose failures are rendered by the layer that answers that way —
 //! one whose authorization denials come from the stack in front of its operations, while
 //! the operations answer their own refusals — names those error shapes with
-//! [`ServedErrorBodyRestJson::for_error_classes`] and holds that instead. The rule, the
-//! rewrite and the narrowing all stay here, so a service takes any of them by holding one
-//! protocol rather than by copying a codec.
+//! [`ServedErrorBodyRestJson::for_error_classes`] and holds that instead. A service that is
+//! correcting the same protocol in ANOTHER respect as well — a timestamp member carried in the
+//! form its model declares — holds [`ServedErrorBodyOver`] over the codec that makes that
+//! correction, rather than a second copy of either. The rule, the rewrite and the narrowing all
+//! stay here, so a service takes any of them by holding one protocol rather than by copying a
+//! codec.
 //!
 //! A service that also answers requests naming no modelled operation in this envelope passes
 //! its routing failure through [`crate::error_type_locator::without_error_shape_in_body`] at
@@ -72,9 +75,15 @@ use aws_smithy_schema_server::RestJsonServerProtocol;
 
 /// The `restJson1` codec whose failures carry the error shape's own modelled members and
 /// nothing else: the model's own protocol in every other respect.
+///
+/// Generic in the codec it wraps, because a service whose wire needs ANOTHER correction of the
+/// same protocol — a timestamp member carried in the form its model declares
+/// ([`crate::date_time_json::DateTimeRestJson`]) — has one protocol to hold and both
+/// corrections to apply, and neither correction is a reason to copy the other. The common case
+/// wraps the model's own `restJson1` codec, which is what [`ServedErrorBodyRestJson`] names.
 #[derive(Debug)]
-pub struct ServedErrorBodyRestJson {
-    inner: RestJsonServerProtocol,
+pub struct ServedErrorBodyOver<P> {
+    inner: P,
     /// The error SHAPES the correction applies to, or `None` for every one of them.
     ///
     /// A service whose whole wire answers failures without the discriminator takes `None`,
@@ -86,33 +95,29 @@ pub struct ServedErrorBodyRestJson {
     classes: Option<&'static [&'static str]>,
 }
 
-impl ServedErrorBodyRestJson {
-    /// Build the protocol once, at service construction: `Service::override_protocol` hands
-    /// back a borrow of it and must never build one per request.
+/// The codec over the model's own `restJson1` one: what a service holds unless it is
+/// correcting that protocol in some other way as well.
+pub type ServedErrorBodyRestJson = ServedErrorBodyOver<RestJsonServerProtocol>;
+
+impl<P> ServedErrorBodyOver<P> {
+    /// Build the codec over `inner`, correcting every failure it renders.
     ///
-    /// The route table is EMPTY by design. A protocol's routes are read by
-    /// [`ServerProtocol::routing_key`] alone, and the router resolves a request's operation
-    /// through the generated service definition's own protocol (whose table is the model's);
-    /// an author-overridden protocol drives only the modelled sequence —
-    /// `deserialize_input`, `serialize_output`, `serialize_error`.
+    /// Built once, at service construction: `Service::override_protocol` hands back a borrow
+    /// of it and must never build one per request.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn over(inner: P) -> Self {
         Self {
-            inner: RestJsonServerProtocol::new(&[]),
+            inner,
             classes: None,
         }
     }
 
-    /// The same codec, correcting only the failures whose error shape is one of `classes`.
-    ///
-    /// For a service whose wire answers SOME classes in that envelope and the rest in the
-    /// renderer's own — see [`Self::classes`]. `classes` names shapes, so a value the
-    /// renderer spells namespaced or locator-qualified matches the name it carries
-    /// ([`crate::error_type_locator::shape_named`]). An EMPTY list corrects nothing.
+    /// The same codec over `inner`, correcting only the failures whose error shape is one of
+    /// `classes` — see [`Self::classes`].
     #[must_use]
-    pub fn for_error_classes(classes: &'static [&'static str]) -> Self {
+    pub fn over_for_error_classes(inner: P, classes: &'static [&'static str]) -> Self {
         Self {
-            inner: RestJsonServerProtocol::new(&[]),
+            inner,
             classes: Some(classes),
         }
     }
@@ -130,13 +135,41 @@ impl ServedErrorBodyRestJson {
     }
 }
 
+impl ServedErrorBodyRestJson {
+    /// Build the protocol once, at service construction: `Service::override_protocol` hands
+    /// back a borrow of it and must never build one per request.
+    ///
+    /// The route table is EMPTY by design. A protocol's routes are read by
+    /// [`ServerProtocol::routing_key`] alone, and the router resolves a request's operation
+    /// through the generated service definition's own protocol (whose table is the model's);
+    /// an author-overridden protocol drives only the modelled sequence —
+    /// `deserialize_input`, `serialize_output`, `serialize_error`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::over(RestJsonServerProtocol::new(&[]))
+    }
+
+    /// The same codec, correcting only the failures whose error shape is one of `classes`.
+    ///
+    /// For a service whose wire answers SOME classes in that envelope and the rest in the
+    /// renderer's own — see [`Self::classes`]. `classes` names shapes, so a value the
+    /// renderer spells namespaced or locator-qualified matches the name it carries
+    /// ([`crate::error_type_locator::shape_named`]). An EMPTY list corrects nothing.
+    #[must_use]
+    pub fn for_error_classes(classes: &'static [&'static str]) -> Self {
+        Self::over_for_error_classes(RestJsonServerProtocol::new(&[]), classes)
+    }
+}
+
 impl Default for ServedErrorBodyRestJson {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ServerProtocol for ServedErrorBodyRestJson {
+impl<P: ServerProtocol<Request = Request, Response = Response>> ServerProtocol
+    for ServedErrorBodyOver<P>
+{
     type Request = Request;
     type Response = Response;
 
@@ -164,7 +197,7 @@ impl ServerProtocol for ServedErrorBodyRestJson {
         operation_name: &str,
         success_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
-        // A SUCCESS is the framework's own, byte for byte.
+        // A SUCCESS is the wrapped codec's own, byte for byte.
         self.inner
             .serialize_output(output, output_schema, operation_name, success_status)
     }

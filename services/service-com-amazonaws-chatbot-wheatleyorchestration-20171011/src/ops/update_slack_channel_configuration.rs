@@ -174,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // An ARN fully qualifies the configuration, its region included (see
+        // An ARN fully qualifies the configuration (see
         // `crate::state::slack_channel_configuration_arn`), so the lookup is by ARN
         // alone and the signing region does not enter into it.
         let record = store

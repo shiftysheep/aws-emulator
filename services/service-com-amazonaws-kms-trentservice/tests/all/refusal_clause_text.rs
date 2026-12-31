@@ -12,9 +12,10 @@
 //!   (`crate::service::published_character_classes`);
 //! * the clauses about DIFFERENT members are stated as the front door's own table of them is
 //!   walked, which is neither the input shape's member order nor the paths sorted, and the
-//!   clauses about ONE member state that member's own order — for every member but the one
-//!   the front door states a bound first at, the EXPRESSION the value has to match before
-//!   each `@length` bound that measures it, the floor and the ceiling alike
+//!   clauses about ONE member state that member's own order — the `@length` bound that
+//!   measures the value before the EXPRESSION it has to match at the members the front door
+//!   states a bound first at, the floor and the ceiling alike, and the expression first at
+//!   every other member
 //!   (`crate::service::stated_clause_order`);
 //! * the value half of a clause is the value the request carried, quoted WHOLE however long
 //!   it was, and a value with no text rendering — a blob's bytes — is stated as no value at
@@ -125,8 +126,8 @@ fn rows(key_id: &str) -> Vec<Row> {
             )],
         },
         Row {
-            // ONE member breaking two requirements: the class the front door holds the name
-            // to, and the minimum the model declares. The class comes first at this member.
+            // ONE member breaking two requirements: the minimum the model declares, and the
+            // class the front door holds the name to. The bound comes first at this member.
             case: "an empty name, outside the published class and the declared minimum",
             operation: "UpdateCustomKeyStore",
             request: json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": ""}),
@@ -134,12 +135,12 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some(""),
                     "newCustomKeyStoreName",
-                    "Member must satisfy regular expression pattern: [ -~]+",
+                    "Member must have length greater than or equal to 1",
                 ),
                 clause(
                     Some(""),
                     "newCustomKeyStoreName",
-                    "Member must have length greater than or equal to 1",
+                    "Member must satisfy regular expression pattern: [ -~]+",
                 ),
             ],
         },
@@ -242,7 +243,7 @@ fn rows(key_id: &str) -> Vec<Row> {
         },
         Row {
             // An expression published WITHOUT the whole-value pair, with the member's own
-            // minimum behind it.
+            // minimum ahead of it.
             case: "a cluster id outside its expression and below its minimum",
             operation: "UpdateCustomKeyStore",
             request: json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": "cluster-0189"}),
@@ -250,13 +251,13 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some("cluster-0189"),
                     "cloudHsmClusterId",
-                    "Member must satisfy regular expression pattern: \
-                     cluster-[2-7a-zA-Z]{11,16}",
+                    "Member must have length greater than or equal to 19",
                 ),
                 clause(
                     Some("cluster-0189"),
                     "cloudHsmClusterId",
-                    "Member must have length greater than or equal to 19",
+                    "Member must satisfy regular expression pattern: \
+                     cluster-[2-7a-zA-Z]{11,16}",
                 ),
             ],
         },
@@ -264,8 +265,8 @@ fn rows(key_id: &str) -> Vec<Row> {
             // The SAME member at the operation that creates a store, carrying every other
             // member such a create needs — each inside its own shape's bounds, from the one
             // CloudHSM-create fixture this crate's suites share — so the clauses the row
-            // earns are the cluster id's own: the expression leads here too, with the floor
-            // the value fell under behind it.
+            // earns are the cluster id's own: the bound leads here too, with the expression
+            // behind it.
             case: "a created store's cluster id outside its expression and below its minimum",
             operation: "CreateCustomKeyStore",
             request: super::create_custom_key_store::cloud_hsm_request(
@@ -276,18 +277,18 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some(&short_cluster),
                     "cloudHsmClusterId",
-                    "Member must satisfy regular expression pattern: \
-                     cluster-[2-7a-zA-Z]{11,16}",
+                    "Member must have length greater than or equal to 19",
                 ),
                 clause(
                     Some(&short_cluster),
                     "cloudHsmClusterId",
-                    "Member must have length greater than or equal to 19",
+                    "Member must satisfy regular expression pattern: \
+                     cluster-[2-7a-zA-Z]{11,16}",
                 ),
             ],
         },
         Row {
-            // ... and the CEILING of that same member falls behind the expression as well,
+            // ... and the CEILING of that same member falls ahead of the expression as well,
             // which is what shows the order is the member's and not the bound's.
             case: "a created store's cluster id outside its expression and past its maximum",
             operation: "CreateCustomKeyStore",
@@ -299,13 +300,13 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some(&long_cluster),
                     "cloudHsmClusterId",
-                    "Member must satisfy regular expression pattern: \
-                     cluster-[2-7a-zA-Z]{11,16}",
+                    "Member must have length less than or equal to 24",
                 ),
                 clause(
                     Some(&long_cluster),
                     "cloudHsmClusterId",
-                    "Member must have length less than or equal to 24",
+                    "Member must satisfy regular expression pattern: \
+                     cluster-[2-7a-zA-Z]{11,16}",
                 ),
             ],
         },

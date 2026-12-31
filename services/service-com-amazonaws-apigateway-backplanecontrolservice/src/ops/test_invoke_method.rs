@@ -140,7 +140,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::service::invoke::{
     integration_response, matched_path_parameters, parameters_refusal, pending_body_check,
     refusal_rendering, sent_query_parameters, with_stage_variables, MethodRequest,
-    JSON_CONTENT_TYPE,
+    ValidatedAgainst, JSON_CONTENT_TYPE,
 };
 use crate::service::invoke::lambda_proxy::ProxyInputs;
 use crate::service::invoke::{simulated_integration, simulated_request};
@@ -195,6 +195,21 @@ const ACCEPT: &str = "accept";
 /// ([`super::test_invoke_authorizer::TEST_INVOKE_ARN_STAGE`]).
 pub(crate) const TEST_INVOKE_STAGE: &str = "test-invoke-stage";
 
+/// The request identifier API Gateway names a TEST INVOCATION by: `test-invoke-request`, the
+/// fixed token that stands where a served request's own id stands — in the line the log opens
+/// with, in the line that states the execution started, and in the event about a request that
+/// authorized nobody.
+///
+/// A test invoke reaches no deployed stage, and AWS names that fact in the log the way it names
+/// it in the ARN a simulated call carries ([`TEST_INVOKE_STAGE`]): the token is FIXED text
+/// rather than a value minted per call, whichever simulation the log is of. So a client that
+/// greps the log for API Gateway's own sentences, or tells a test invocation's log from a served
+/// request's, reads the identifier AWS writes there.
+///
+/// `pub(crate)` for the sibling `TestInvokeAuthorizer`, which reports its simulation in the same
+/// log ([`ExecutionLog`]).
+pub(crate) const TEST_INVOKE_REQUEST_ID: &str = "test-invoke-request";
+
 /// The reported response header the rendered body's media type travels in.
 const CONTENT_TYPE_HEADER: &str = "Content-Type";
 
@@ -227,10 +242,10 @@ const LOG_BOUND_REACHED: &str =
 /// performed in process out of stored records, with no backend call to wait on, so there is
 /// no later instant for a line to be stamped with.
 ///
-/// The log is the log of ONE invocation and names it: the opening line and the line that
-/// states the execution started both carry the id this invocation is correlated by, which is
-/// minted per call ([`ExecutionLog::started`]) — a client reading the log reads the request
-/// it holds the answer of, not the kind of call that produced it.
+/// The log is the log of a TEST INVOCATION and names it as such: the opening line and the line
+/// that states the execution started both carry API Gateway's own test-invoke request
+/// identifier ([`TEST_INVOKE_REQUEST_ID`]) — fixed text, so a simulation's log is named the way
+/// AWS names one rather than by a value minted per call.
 #[derive(Debug)]
 pub(crate) struct ExecutionLog {
     /// The instant the simulation started, in the form every line states it
@@ -249,13 +264,10 @@ pub(crate) struct ExecutionLog {
 
 impl ExecutionLog {
     /// The log of an execution that starts NOW, opened with the two lines every execution
-    /// log opens with: what it is a log of, and that the execution started — both naming
-    /// this invocation's own request id.
+    /// log opens with: what it is a log of, and that the execution started — both naming the
+    /// test-invoke request identifier.
     pub(crate) fn started() -> Self {
-        Self::of(
-            crate::state::now(),
-            &::service_common::query_error_envelope::new_request_id(),
-        )
+        Self::of(crate::state::now(), TEST_INVOKE_REQUEST_ID)
     }
 
     /// The log of an execution that started at `at` and is correlated by `request_id`.
@@ -786,12 +798,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // simulated request omits, is refused with the integration never performed. Both
         // halves are the data plane's own ([`parameters_refusal`], [`pending_body_check`]),
         // so one validator decides a call that reached a socket and one that never did.
-        let body_check = pending_body_check(&api, Some(&method), &call);
-        let refused_by_validator = parameters_refusal(&api, Some(&method), &call).or_else(|| {
-            body_check
-                .as_ref()
-                .and_then(|pending| pending.refusal(call.payload()))
-        });
+        //
+        // The validator and the model are the api's as it NOW stands — the configuration this
+        // operation tests — rather than the ones a deployment captured, which is what a call
+        // that reached a stage is decided by ([`ValidatedAgainst`]).
+        let validated_against = ValidatedAgainst::live(&api);
+        let body_check = pending_body_check(&validated_against, Some(&method), &call);
+        let refused_by_validator = parameters_refusal(&validated_against, Some(&method), &call)
+            .or_else(|| {
+                body_check
+                    .as_ref()
+                    .and_then(|pending| pending.refusal(call.payload()))
+            });
         // The method's own REQUEST VALIDATOR's finding for a request it ADMITTED: a validator
         // that checked the payload against the model the method maps the request's content
         // type to and found it admissible states that, naming that content type, so a

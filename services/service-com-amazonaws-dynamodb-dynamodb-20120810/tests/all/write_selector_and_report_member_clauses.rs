@@ -5,13 +5,13 @@
 //!
 //! THE RULES UNDER TEST:
 //!
-//! 1. The name is the whole selector the write addresses its table by, so a refusal about the
-//!    name states every rule of the form the submitted name breaks — a refusal stating one of
-//!    them would send the caller back for the other. WHICH ORDER they are stated in follows the
-//!    layer that answered: a refusal about the name ALONE is the handler's own resolution of it
-//!    and states the expression before the floor, while a refusal raised AHEAD of the handler,
-//!    beside another member's clause, states them in the form's own order — the floor, then the
-//!    expression. The form
+//! 1. The name is the whole selector the write addresses its table by, and HOW MANY of the
+//!    form's rules a refusal states follows the layer that answered: a refusal about the name
+//!    ALONE is the handler's own resolution of it and states every rule the name breaks, the
+//!    expression before the floor, while a refusal raised AHEAD of the handler, beside another
+//!    member's clause, states the FIRST rule of the form the name breaks — the length bounds
+//!    before the characters — because the validating walk reports one value against one bound.
+//!    The form
 //!    is the one the handler holds a submitted name to (`@length` 3..255 and
 //!    `^[a-zA-Z0-9_.-]+$`, the bounds the model declares on `smithy_query(query="shape",
 //!    shape="com.amazonaws.dynamodb#TableName")`), because the member itself admits an ARN as
@@ -55,22 +55,21 @@ fn name_floor_clause(name: &str) -> String {
     )
 }
 
-/// Every clause the submitted `name` earns, in the order a refusal raised AHEAD of the handler
-/// states the form's rules: the floor where the name is shorter than it, then the expression
-/// where its characters are outside that.
+/// The clause the submitted `name` earns from a refusal raised AHEAD of the handler: the FIRST
+/// rule of the form it breaks, in the order the form states its rules — the floor where the name
+/// is shorter than it, and otherwise the expression where its characters are outside that.
 fn name_clauses(name: &str) -> Vec<String> {
-    let mut clauses = Vec::new();
     if name.chars().count() < MIN_TABLE_NAME {
-        clauses.push(name_floor_clause(name));
+        return vec![name_floor_clause(name)];
     }
     if !name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
         || name.is_empty()
     {
-        clauses.push(name_expression_clause(name));
+        return vec![name_expression_clause(name)];
     }
-    clauses
+    Vec::new()
 }
 
 /// The clause the submitted `name` earns for the EXPRESSION rule, which a refusal about the
@@ -94,7 +93,7 @@ fn capacity_clause(value: &str) -> String {
 /// The clause the returned-values member earns from the check the SERVICE makes of it: the
 /// requirement alone, over the set that check states.
 const RETURN_VALUES_CLAUSE: &str = "Failed to satisfy constraint: Member must satisfy enum value \
-                                    set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
+                                    set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]";
 
 /// A `PutItem` request for `name`, carrying whatever extra members a row states.
 fn put(name: &str, extra: &Value) -> Value {
@@ -133,8 +132,7 @@ async fn a_malformed_table_name_earns_the_forms_clauses_before_the_report_member
                 .into_iter()
                 .chain([capacity_clause("Y")])
                 .collect(),
-        ),
-        (
+        ),        (
             "a name outside the expression beside a capacity member outside its set",
             "ab$cd",
             json!({"ReturnConsumedCapacity": "Y"}),

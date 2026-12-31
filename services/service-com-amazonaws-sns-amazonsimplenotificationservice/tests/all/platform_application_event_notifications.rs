@@ -10,8 +10,10 @@
 //! (`SetPlatformApplicationAttributesInput$Attributes`, the same map
 //! `CreatePlatformApplication` takes), so every lifecycle change an application's endpoints
 //! undergo publishes one notification to the topic the MATCHING attribute names — carrying that
-//! event's own `EventType` and the `EndpointArn` of the endpoint it is about — while an
-//! application naming no topic for the lifecycle that happened publishes nothing.
+//! event's own name under both members that name it (`EventType` and `Type`), the
+//! `EndpointArn` of the endpoint it is about, the application as its `Resource` and `SNS` as
+//! its `Service` — while an application naming no topic for the lifecycle that happened
+//! publishes nothing.
 //!
 //! The rows differ along what the rule generalises over: which lifecycle the call performs
 //! (register, write, remove), which attribute configures its topic, and whether a call that
@@ -161,7 +163,7 @@ async fn each_endpoint_lifecycle_publishes_to_the_topic_its_own_attribute_names(
         (
             "an attribute write",
             "EventEndpointUpdated",
-            "EndpointUpdate",
+            "EndpointUpdated",
             Lifecycle::Write,
         ),
         (
@@ -216,11 +218,20 @@ async fn each_endpoint_lifecycle_publishes_to_the_topic_its_own_attribute_names(
         let body = &delivered[0].0;
         let document: Value = serde_json::from_str(body)
             .unwrap_or_else(|error| panic!("case {case:?}: body is not JSON ({error}): {body}"));
+        // The event's name reaches the consumer under BOTH members that carry it, and the
+        // name is the configuring attribute's with its `Event` prefix dropped.
         assert_eq!(
-            document["EventType"].as_str(),
+            attribute.strip_prefix("Event"),
             Some(*event_type),
-            "case {case:?}: expected EventType {event_type:?}, got {document}"
+            "case {case:?}: expected {attribute} to configure the {event_type:?} event"
         );
+        for member in ["EventType", "Type"] {
+            assert_eq!(
+                document[member].as_str(),
+                Some(*event_type),
+                "case {case:?}: expected {member} {event_type:?}, got {document}"
+            );
+        }
         assert_eq!(
             document["EndpointArn"].as_str(),
             Some(endpoint.as_str()),
@@ -231,6 +242,11 @@ async fn each_endpoint_lifecycle_publishes_to_the_topic_its_own_attribute_names(
             Some(application.as_str()),
             "case {case:?}: expected the application {application:?} as the resource, got \
              {document}"
+        );
+        assert_eq!(
+            document["Service"].as_str(),
+            Some("SNS"),
+            "case {case:?}: expected the publishing service SNS, got {document}"
         );
     }
 }

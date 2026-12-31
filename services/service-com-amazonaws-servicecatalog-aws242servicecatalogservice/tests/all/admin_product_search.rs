@@ -509,9 +509,9 @@ async fn the_admin_search_refuses_what_it_cannot_serve() {
     );
 
     // A parameter the MODEL constrains — the `ProductViewSortBy` and `ProductSource` enums
-    // — is refused by the modelled constraint; one the model leaves open — the `Filters`
-    // map's keys, and a page token, which only this service can mint — is refused by the
-    // operation's own `InvalidParametersException`.
+    // — is refused by the modelled constraint; a `Filters` key the model leaves open is
+    // refused by the operation's own `InvalidParametersException`, and a page token, which
+    // only this service can mint, as a validation failure of that token.
     for (case, request, expected_code) in [
         (
             "a filter key the model does not admit",
@@ -521,7 +521,7 @@ async fn the_admin_search_refuses_what_it_cannot_serve() {
         (
             "a page token this service did not mint",
             json!({"PageToken": "not-a-token"}),
-            "InvalidParametersException",
+            "ValidationException",
         ),
         (
             "a filter key the model does not admit, within one portfolio",

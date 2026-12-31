@@ -14,9 +14,9 @@
 //! the bin: each was owed at its exit instant whether or not anybody called, and reporting an
 //! entry past it would disagree with `RestoreImageFromRecycleBin`, which refuses that same id.
 //! "Omit this parameter to list all of the AMIs that are in the Recycle Bin" (`ImageIds`): an
-//! id the request DOES name has to be an AMI the bin holds for this account, so one that is
-//! not is an error rather than an absent row — the one refusal every Recycle Bin lookup of an
-//! AMI answers ([`crate::state::require_recycled_image`]).
+//! id the request DOES name narrows the report to it, so a well-formed id with no entry behind
+//! it reports nothing, while a value that is no AMI id at all is refused for what it is — the
+//! one classification of an unresolvable image id ([`crate::state::unresolvable_image_id`]).
 //!
 //! Reporting the bin is a READ: nothing here writes but the deletions the clock already made
 //! due, so two calls answer the same.
@@ -156,13 +156,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             IMAGE_RECYCLE_BIN_MAX_REQUESTED_IDS, IMAGE_RECYCLE_BIN_PAGE_SIZE_RANGE,
-            decode_page_token, dry_run_operation, encode_page_token, invalid_pagination_token_for,
-            recycled_images, require_recycled_image, require_service_state,
+            RECYCLE_BIN_IMAGE_IDS_PARAMETER, RECYCLE_BIN_PAGE_SIZE_PARAMETER, decode_page_token,
+            dry_run_operation, encode_page_token, invalid_pagination_token_for,
+            invalid_parameter_combination_of, image_id_is_well_formed, recycled_images,
+            require_service_state, unresolvable_image_id,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it — an AMI is
         // named by id. The store is reached through the engine held on `self`.
         let _ = ctx;
+
+        // A page size and an explicit list of ids describe two different reports — "omit this
+        // parameter to list all of the AMIs that are in the Recycle Bin" (`ImageIds`) is what a
+        // page size pages over, while a request that NAMES its AMIs asks about exactly those —
+        // so the two cannot be sent together, and the pair is refused as a COMBINATION before
+        // either value is read. Answered first: which member is at fault is the pair itself, so
+        // a request carrying both learns that rather than something about one id's form.
+        if input.max_results.is_some() && input.image_ids.as_deref().is_some_and(|ids| !ids.is_empty())
+        {
+            return Err(invalid_parameter_combination_of(
+                RECYCLE_BIN_PAGE_SIZE_PARAMETER,
+                RECYCLE_BIN_IMAGE_IDS_PARAMETER,
+            ));
+        }
 
         // "You can specify up to 20 IDs in a single request" (`ImageIds`). The model declares
         // no `@length` for the list, so the handler is the only place that sentence can be
@@ -203,11 +219,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `RestoreImageFromRecycleBin`, which refuses that same id.
         store.materialize_due_transitions();
 
-        // An id the request named has to be an AMI the bin holds for this account: every id
-        // that does not resolve there is refused through the crate's one classification of an
-        // unresolvable Recycle Bin image id, whatever its shape.
+        // An id the request named is read as an AMI ID: a value that is no AMI id at all names
+        // nothing in any Recycle Bin, and is refused for what it is through the crate's one
+        // classification of an unresolvable image id. A WELL-FORMED id the bin holds no entry
+        // of this account for selects nothing instead — this operation REPORTS the bin narrowed
+        // to the ids the request named, so an id with no entry behind it leaves the report
+        // empty rather than refusing a caller that asked about several AMIs at once.
         for image_id in requested_ids {
-            require_recycled_image(&store, image_id)?;
+            if !image_id_is_well_formed(image_id) {
+                return Err(unresolvable_image_id(image_id));
+            }
         }
 
         // The bin is an ordered map, so walking the account's entries answers them in the

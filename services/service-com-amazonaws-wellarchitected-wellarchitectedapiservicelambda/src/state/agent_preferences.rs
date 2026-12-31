@@ -86,6 +86,19 @@ pub async fn caller_organization_id(
     answer.organization?.id
 }
 
+/// The characters an organization identifier's suffix is spelled in: AWS Organizations
+/// publishes an organization id as `^o-[a-z0-9]{10,32}$` (`smithy_query(query="shape",
+/// shape="OrganizationId")` of that service's model).
+///
+/// An organization id is its own namespace: it is NOT an account number, and a value that
+/// spelled one behind the `o-` prefix would read to a client correlating the two as though the
+/// organization were the account.
+const ORGANIZATION_ID_ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// How many of those characters one carries: the shortest suffix `OrganizationId`'s pattern
+/// admits, which is the width AWS Organizations hands an identifier out at.
+const ORGANIZATION_ID_SUFFIX_LEN: usize = 10;
+
 /// The organization this surface evaluates a caller against when AWS Organizations reports no
 /// organization for the account.
 ///
@@ -93,12 +106,29 @@ pub async fn caller_organization_id(
 /// from the caller's identity" (`smithy_query(query="doc",
 /// shape="CreateAgentOrganizationalProfile")`), so the organizational surface always has an
 /// organization it judges a caller against, and the only identity a request carries here is
-/// the account it is served for ([`::engine::emulator_account_id`]) — rendered in the
-/// published organization-id form (`o-` followed by the account's own characters) so a
-/// refusal quoting it reads as the organization identifier it is. Nothing is minted or
-/// stored: this is the identity the refusal names, never a record of AWS Organizations'.
+/// the account it is served for ([`::engine::emulator_account_id`]).
+///
+/// That identity is rendered as an organization identifier in the form AWS publishes for one
+/// ([`ORGANIZATION_ID_ALPHABET`]): the `o-` prefix and a suffix of
+/// [`ORGANIZATION_ID_SUFFIX_LEN`] characters of that class, taken from the digest of the
+/// account rather than from its digits, so the value reads as the organization identifier it
+/// is and not as the account behind a prefix. It is a FUNCTION of that account, so the same
+/// account is the same organization on every call and in every instance of this service.
+/// Nothing is minted or stored: this is the identity the refusal names, never a record of AWS
+/// Organizations'.
 pub fn inferred_organization_id() -> String {
-    format!("o-{}", ::engine::emulator_account_id())
+    use ::sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(::engine::emulator_account_id().as_bytes());
+    let suffix: String = digest
+        .iter()
+        .take(ORGANIZATION_ID_SUFFIX_LEN)
+        .map(|byte| {
+            let index = usize::from(*byte) % ORGANIZATION_ID_ALPHABET.len();
+            char::from(ORGANIZATION_ID_ALPHABET[index])
+        })
+        .collect();
+    format!("o-{suffix}")
 }
 
 /// How this service states that the caller may not act on the organization it belongs to:
@@ -254,12 +284,11 @@ mod tests {
                 Err(denied) => {
                     // Every refusal of the organizational surface names an organization: the
                     // one the account belongs to, or the one inferred from the caller's
-                    // identity where it belongs to none, spelled out here from the emulator's
-                    // one account constant rather than read back out of the code under test.
-                    let named = belongs_to.map_or_else(
-                        || format!("o-{}", ::engine::emulator_account_id()),
-                        str::to_string,
-                    );
+                    // identity where it belongs to none. The inferred id is not spelled out
+                    // here — its FORM is what the rule fixes, pinned by
+                    // `an_inferred_organization_id_is_in_the_published_form` below — so this
+                    // row states the sentence around whichever id the surface named.
+                    let named = belongs_to.map_or_else(inferred_organization_id, str::to_string);
                     let expected = format!("Caller is not authorized for organization {named}");
                     assert_eq!(
                         denied.message, expected,
@@ -268,6 +297,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The organization identifier this surface names where AWS Organizations holds no record
+    /// to read is one in the form that service publishes for an organization — `o-` followed
+    /// by ten characters of `[a-z0-9]`, the shortest suffix `OrganizationId`'s
+    /// `^o-[a-z0-9]{10,32}$` admits — and a FUNCTION of the account it is inferred from, so
+    /// two calls name one organization.
+    ///
+    /// The account number itself is not that identifier: an organization id and an account id
+    /// are two namespaces, and a value that spelled the account's digits behind the prefix
+    /// would read as the account rather than as the organization.
+    #[test]
+    fn an_inferred_organization_id_is_in_the_published_form() {
+        let inferred = inferred_organization_id();
+        let suffix = inferred.strip_prefix("o-").unwrap_or_else(|| {
+            panic!("case \"the prefix\": an organization id starts with 'o-', got {inferred:?}")
+        });
+        assert_eq!(
+            suffix.len(),
+            ORGANIZATION_ID_SUFFIX_LEN,
+            "case \"the width\": expected a suffix of {ORGANIZATION_ID_SUFFIX_LEN} characters, \
+             got {inferred:?}"
+        );
+        assert!(
+            suffix
+                .chars()
+                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
+            "case \"the class\": an organization id's suffix is spelled in [a-z0-9], got \
+             {inferred:?}"
+        );
+        assert_ne!(
+            suffix,
+            ::engine::emulator_account_id(),
+            "case \"not the account\": an organization id is not the account number behind a \
+             prefix, got {inferred:?}"
+        );
+        assert_eq!(
+            inferred,
+            inferred_organization_id(),
+            "case \"stability\": one account is one inferred organization on every call"
+        );
     }
 
     /// A preference nothing has written reports `DISABLED`, a write moves it, and the read

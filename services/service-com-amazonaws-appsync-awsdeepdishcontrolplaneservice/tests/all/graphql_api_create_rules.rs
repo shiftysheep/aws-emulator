@@ -406,21 +406,15 @@ async fn an_absent_or_unknown_member_value_is_refused_naming_the_member() {
         "case complete: expected the enhancedMetricsConfig back, got {created:?}"
     );
 
-    // The member AppSync states each by: it words these refusals with its own
-    // parameter names, which for `operationLevelMetricsConfig` is
-    // `operationLevelMetricConfig`.
+    // A member the configuration REQUIRES that the request did not carry never reaches the
+    // operation: the validation in front of it refuses the request, naming the member by the
+    // path it sits on.
     let members = [
-        ("resolverLevelMetricsBehavior", "resolverLevelMetricsBehavior"),
-        (
-            "dataSourceLevelMetricsBehavior",
-            "dataSourceLevelMetricsBehavior",
-        ),
-        (
-            "operationLevelMetricsConfig",
-            "operationLevelMetricConfig",
-        ),
+        "resolverLevelMetricsBehavior",
+        "dataSourceLevelMetricsBehavior",
+        "operationLevelMetricsConfig",
     ];
-    for (member, stated) in members {
+    for member in members {
         let mut config = complete.clone();
         config
             .as_object_mut()
@@ -444,8 +438,14 @@ async fn an_absent_or_unknown_member_value_is_refused_naming_the_member() {
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(format!("Invalid {stated} given.").as_str()),
-            "case without {member}: the refusal must name the member, got {body:?}"
+            Some(
+                format!(
+                    "1 validation error detected: Value at 'enhancedMetricsConfig.{member}' \
+                     failed to satisfy constraint: Member must not be null"
+                )
+                .as_str()
+            ),
+            "case without {member}: the clause must name the member, got {body:?}"
         );
     }
 

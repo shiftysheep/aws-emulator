@@ -46,12 +46,12 @@
 //! `roleArn` the filter is configured with, like every later delivery, so a role whose
 //! permissions do not let CloudWatch Logs write to the destination puts nothing on it — and a
 //! configuration no readable document allows that write to is refused with
-//! `InvalidParameterException` before anything is stored, carrying this service's own fixed
-//! sentence for the kind of stream the destination names
-//! ([`crate::state::subscription_delivery::undeliverable_under_role_message`]) — the same sentence
-//! every other test delivery it could not make carries, naming neither the principal the write was
-//! made as, nor the action a grant would have to cover, nor the destination resource, nor the
-//! account, however the role's policy set is spelled.
+//! `InvalidParameterException` before anything is stored, naming the record it could not deliver
+//! to that kind of stream and then the AUTHORIZATION FAILURE of the write
+//! ([`crate::state::subscription_delivery::undeliverable_under_role_message`]): the session the
+//! write was made as, the action the destination's own service authorizes it under, the
+//! destination resource, and which of IAM's rules withheld it — the grant being what a client goes
+//! and fixes.
 //! A destination whose STREAM could not take that record at all — one its own service reports it
 //! does not hold, or reports in any status other than the one it takes records in — is refused
 //! with this service's sentence about the stream, closed by what that service answered about the

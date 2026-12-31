@@ -269,7 +269,7 @@ fn a_monitored_db_instance_publishes_again_once_it_is_back_in_service() {
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 const CASE: &str = "a monitored postgres instance";
                 // Before anything is created, the group Amazon RDS publishes these documents
                 // into is not there at all, and it holds none of them: this is the state every

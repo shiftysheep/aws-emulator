@@ -101,8 +101,8 @@ pub const GATEWAY_ROUTE_ARN_INVALID_MESSAGE: &str = "The gateway route ARN is in
 
 /// `ResourceNotFoundException$message` for a well-formed `gatewayRouteArn` this account holds
 /// no gateway route under — "The specified resource wasn't found", worded for this resource the
-/// way this surface words the absence of the other relation it holds
-/// ([`super::GATEWAY_ASSOCIATION_NOT_FOUND_MESSAGE`]).
+/// way this service words every other missing resource of its own ("Cluster not found.",
+/// "Gateway not found.").
 pub const GATEWAY_ROUTE_NOT_FOUND_MESSAGE: &str = "Gateway route not found.";
 
 /// `GatewayRouteStatus` of a route that is there and carrying traffic —
@@ -253,7 +253,51 @@ fn connector_covers(connector: &GatewayConnector, access_type: &str) -> bool {
         .is_none_or(|wanted| wanted.iter().any(|named| named == access_type))
 }
 
+/// `InvalidParameterException$message` for a service whose gateway connector would carry ingress
+/// traffic over no gateway at all.
+///
+/// A connector "attaches an Amazon ECS service to a gateway ingress path", and the gateways whose
+/// paths a service's connector can be attached to are the ones its CLUSTER is associated with —
+/// "After a cluster is associated with a gateway, services in that cluster can use the gateway
+/// for ingress" — so a connector in a cluster no such gateway is associated with attaches the
+/// service to nothing. RECORDED behaviour: the call is refused rather than storing a service
+/// whose connector could never route. Fixed text, naming nothing the request carried: the
+/// condition is the CLUSTER's associations, which the request does not spell, and the one thing
+/// to do about it — as this surface's other precondition about those associations is worded
+/// ([`super::GATEWAY_HAS_CLUSTER_ASSOCIATIONS_MESSAGE`]).
+pub const UNASSOCIATED_GATEWAY_CONNECTOR_MESSAGE: &str =
+    "Cannot use a gateway connector in a cluster with no active gateway association. Associate a \
+     gateway with the cluster first.";
+
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// The refusal a service that declares `connectors` in the cluster `cluster_arn` names earns
+    /// when that cluster has no gateway ingress path for a connector to attach to at all, or
+    /// `None` when it has one — including the `None` of a service that declares no connector.
+    ///
+    /// A connector "attaches an Amazon ECS service to a gateway ingress path", and the paths a
+    /// service's connector can be attached to are the ones its CLUSTER is associated with ("After
+    /// a cluster is associated with a gateway, services in that cluster can use the gateway for
+    /// ingress") — so a connector in a cluster no gateway is associated with attaches the service
+    /// to nothing. Decided off the associations this store holds, so associating a gateway with
+    /// the cluster is what makes the same request serveable.
+    ///
+    /// The connector's own FILTERS are not asked about here: they select WHICH of the cluster's
+    /// ingress paths the connector applies to (`GatewayConnectorFilters$accessTypes`), so a
+    /// connector that applies to none of the paths the cluster happens to have today is a
+    /// connector holding no route rather than a request Amazon ECS will not serve — which is what
+    /// lets a service narrow its filters while its cluster's associations change under it.
+    pub fn unassociated_gateway_connector_refusal(
+        &self,
+        cluster_arn: &str,
+        connectors: &[GatewayConnector],
+    ) -> Option<&'static str> {
+        let associated = self
+            .gateways
+            .values()
+            .any(|gateway| gateway.cluster_associations.contains_key(cluster_arn));
+        (!connectors.is_empty() && !associated).then_some(UNASSOCIATED_GATEWAY_CONNECTOR_MESSAGE)
+    }
+
     /// The gateway route `arn` names together with the gateway that carries it, and `None` for
     /// an ARN this account holds no route under.
     ///

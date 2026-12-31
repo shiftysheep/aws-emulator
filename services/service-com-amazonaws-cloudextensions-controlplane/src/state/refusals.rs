@@ -92,6 +92,10 @@ pub const ACCOUNT_RESOURCE_TYPE: &str = "Account";
 /// update strategy to use when a new extension version is available."
 pub const UPDATE_STRATEGY_MANUAL: &str = "MANUAL";
 
+/// The `UpdateStrategy` value under which an entry adopts every later release its selector
+/// admits: "Automatically update to newer versions that match the versionSelector."
+pub const UPDATE_STRATEGY_AUTOMATIC: &str = "AUTOMATIC";
+
 /// The modelled `ResourceNotFoundException` for an identifier that names no resource of
 /// `resource_type`: the constant summary, the type that was not found, and "The identifier
 /// that was used in the lookup."

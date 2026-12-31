@@ -369,7 +369,7 @@ fn each_send_publishes_its_outcome_to_the_destinations_whose_event_types_cover_i
         .enable_all()
         .build()
         .expect("a current-thread runtime");
-    runtime.block_on(async {
+    crate::sized_thread::driving(&runtime, async {
         let router = build_router();
         for row in ROWS {
             let case = row.case;
@@ -508,7 +508,7 @@ fn a_dry_run_publishes_no_event_while_a_real_send_does() {
         .enable_all()
         .build()
         .expect("a current-thread runtime");
-    runtime.block_on(async {
+    crate::sized_thread::driving(&runtime, async {
         let router = build_router();
         let case = "a dry run and a real send to one configuration set";
         let set = "set-dry-run";

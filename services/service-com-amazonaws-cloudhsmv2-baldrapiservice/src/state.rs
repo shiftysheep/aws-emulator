@@ -8,12 +8,20 @@
 //!
 //! The network a cluster is placed in is NOT held here: a subnet is Amazon EC2's
 //! resource, so [`ec2_subnets`] resolves what a request names against the service
-//! that owns subnets and this module stores only what that answer said.
+//! that owns subnets and this module stores only what that answer said. A security group
+//! is EC2's resource too, so [`ec2_security_group`] creates the one a cluster reports in
+//! that same owner and this module stores only the id it answered with.
 //!
 //! [`settle`]: ComAmazonawsCloudhsmv2BaldrapiserviceState::settle
 
+mod ec2_security_group;
 mod ec2_subnets;
 
+pub use ec2_security_group::{
+    cluster_security_group_description, cluster_security_group_name,
+    provision_cluster_security_group, release_cluster_security_group, HSM_CLIENT_FIRST_PORT,
+    HSM_CLIENT_LAST_PORT,
+};
 pub use ec2_subnets::{
     common_vpc, resolve_requested_subnets, subnet_mapping_of, zone_named_twice, SubnetRecord,
 };
@@ -360,8 +368,10 @@ pub struct ClusterRecord {
     pub subnet_mapping: HashMap<String, String>,
     /// The VPC the subnets live in.
     pub vpc_id: String,
-    /// The cluster's security group.
-    pub security_group: String,
+    /// The security group the cluster's HSMs sit behind, as the service that OWNS security
+    /// groups minted it ([`ec2_security_group`]) — `None` for a cluster no group could be
+    /// created for, which reports none rather than an id EC2 never issued.
+    pub security_group: Option<String>,
     /// The cluster's backup policy.
     pub backup_policy: String,
     /// How long backups are retained.
@@ -411,7 +421,7 @@ impl ClusterRecord {
             // window.
             hsm_type_rollback_expiration: None,
             pre_co_password: self.pre_co_password.clone(),
-            security_group: Some(self.security_group.clone()),
+            security_group: self.security_group.clone(),
             source_backup_id: self.source_backup_id.clone(),
             state: Some(self.state.clone()),
             state_message: self.state_message.clone(),
@@ -675,12 +685,6 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
         let digest = self.digest("eni");
         format!("eni-{}", hex_body(&digest, 17))
     }
-
-    /// A fresh security-group id matching `^sg-[0-9a-fA-F]{8,17}$`.
-    pub fn mint_security_group(&mut self) -> String {
-        let digest = self.digest("sg");
-        format!("sg-{}", hex_body(&digest, 17))
-    }
 }
 
 /// The sentence CloudHSM refuses a request naming a resource it cannot find with.
@@ -856,7 +860,7 @@ mod deleted_clusters {
             create_timestamp: created,
             subnet_mapping: HashMap::new(),
             vpc_id: "vpc-0123456789abcdef0".to_string(),
-            security_group: "sg-0123456789abcdef0".to_string(),
+            security_group: Some("sg-0123456789abcdef0".to_string()),
             backup_policy: BACKUP_POLICY_DEFAULT.to_string(),
             backup_retention_policy: default_backup_retention_policy(),
             mode: DEFAULT_CLUSTER_MODE.to_string(),

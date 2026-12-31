@@ -804,13 +804,18 @@ async fn validation_errors_use_the_aws_validation_error_construction() {
         );
     }
 
-    // A map whose size broke its `@length` ceiling: the same construction, with the
-    // value left unquoted because it is not a scalar the message can render.
+    // A map whose size broke its `@length` ceiling: the same construction, with the value
+    // quoted as the ENTRIES the map holds and the clause stated at the member the tagging
+    // layer applies them from.
+    let submitted: Vec<(String, String)> = (0..=state::MAX_TAGS)
+        .map(|index| (format!("key-{index}"), "v".to_string()))
+        .collect();
     let too_many_tags = lattice
         .create_service(serde_json::json!({
             "name": "tag-ceiling",
-            "tags": (0..=state::MAX_TAGS)
-                .map(|index| (format!("key-{index}"), serde_json::json!("v")))
+            "tags": submitted
+                .iter()
+                .map(|(key, value)| (key.clone(), serde_json::json!(value)))
                 .collect::<serde_json::Map<String, serde_json::Value>>(),
         }))
         .await;
@@ -819,17 +824,37 @@ async fn validation_errors_use_the_aws_validation_error_construction() {
         "case tags past the ceiling: expected 400, got {} / {}",
         too_many_tags.status, too_many_tags.body
     );
-    let expected = format!(
-        "Value '{} entries' at 'tags' failed to satisfy constraint: Member must have length \
-         less than or equal to {}",
-        state::MAX_TAGS + 1,
+    let message = message_of("tags past the ceiling", &too_many_tags);
+    let requirement = format!(
+        "Member must have length less than or equal to {}",
         state::MAX_TAGS
     );
-    let message = message_of("tags past the ceiling", &too_many_tags);
-    assert_eq!(
-        message,
-        format!("1 validation error detected: {expected}"),
+    let opening = "1 validation error detected: Value '";
+    let closing = format!(
+        "' at '{}' failed to satisfy constraint: {requirement}",
+        state::TAG_APPLICATION_MEMBER
+    );
+    assert!(
+        message.starts_with(opening) && message.ends_with(&closing),
         "case tags past the ceiling: wrong validation message, got {message:?}"
+    );
+    let quoted = &message[opening.len()..message.len() - closing.len()];
+    assert!(
+        quoted.starts_with('{') && quoted.ends_with('}'),
+        "case tags past the ceiling: the map is quoted as its entries, got {quoted:?}"
+    );
+    let mut stated: Vec<&str> = quoted[1..quoted.len() - 1].split(", ").collect();
+    stated.sort_unstable();
+    let mut sent: Vec<String> = submitted
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    sent.sort_unstable();
+    assert_eq!(
+        stated,
+        sent.iter().map(String::as_str).collect::<Vec<&str>>(),
+        "case tags past the ceiling: the quoted map must carry every entry the request sent, \
+         got {quoted:?}"
     );
 
     // The same patterns ACCEPT what they allow, so the refusals above come from the

@@ -120,6 +120,12 @@ impl From<ListVersionsErrorModeled> for ListVersionsError {
     }
 }
 
+/// The operation whose action a workspace-scoped `ListVersions` additionally authorizes:
+/// the read of the workspace it names (`DescribeWorkspace`, "Displays information about one
+/// Amazon Managed Grafana workspace"), because the set such a call answers with is computed
+/// from that workspace's own record.
+const DESCRIBE_WORKSPACE_OPERATION: &str = "DescribeWorkspace";
+
 /// The `ListVersions` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -168,6 +174,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, &resource)
             .map_err(ListVersionsErrorModeled::AccessDeniedException)?;
+        // Naming a workspace makes this read a read OF that workspace: the set it answers
+        // with is computed from the version that workspace persists, so the request asks to
+        // be told something about the record as well as about the catalogue. Recorded
+        // behaviour: such a request additionally authorizes `grafana:DescribeWorkspace` on
+        // that workspace, so a principal without that grant is refused rather than told
+        // whether the id names a workspace at all. The decision is therefore taken BEFORE
+        // the record is resolved, from the ARN the request named.
+        if input.workspace_id.is_some() {
+            crate::service::authorization::authorize(
+                &*self.engine,
+                ctx,
+                DESCRIBE_WORKSPACE_OPERATION,
+                &resource,
+            )
+            .map_err(ListVersionsErrorModeled::AccessDeniedException)?;
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListVersionsErrorModeled::InternalServerException(
                 crate::state::ServerFault::StoreUnavailable.payload(),
@@ -175,19 +197,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The page size this call serves, by the rule every listing of this service
-        // shares (`crate::state::page_size`), bounded by this operation's own ceiling.
-        let page_size =
-            crate::state::page_size(input.max_results, crate::state::VERSION_PAGE_LIMIT);
-
-        // The token is the version the next page starts at, and every set this
-        // operation serves is a subset of the catalogue, so the only tokens it
-        // issues — and accepts — are catalogue versions, whichever set a call is
-        // scoped to. Anything else is a parameter value it cannot honour, which is
-        // what the modelled `ValidationException` reports. The decision is about the
-        // REQUEST alone — the catalogue is fixed, so it is the same whatever the
-        // store holds — so it is taken before any workspace is read, as it is in
-        // this service's other paginated reads (`crate::state::decimal_id_resume`).
+        // The token names the version the answer resumes at, and every set this operation
+        // serves is a subset of the catalogue, so the only tokens it accepts are catalogue
+        // versions, whichever set a call is scoped to. Anything else is a parameter value it
+        // cannot honour, which is what the modelled `ValidationException` reports. The
+        // decision is about the REQUEST alone — the catalogue is fixed, so it is the same
+        // whatever the store holds — so it is taken before any workspace is read, as it is
+        // in this service's other paginated reads (`crate::state::decimal_id_resume`).
         let resume_at = crate::state::catalog_version_resume(Self::NAME, input.next_token.as_deref())
             .map_err(ListVersionsErrorModeled::ValidationException)?;
 
@@ -216,26 +232,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // The page itself is cut by the rule every paginated read of this service shares
-        // (`crate::state::cut_page`): the set is laid out in `version_order`, the order
-        // this listing serves and the order its token names a position in, so the page
-        // resumes at the first served version AT OR AFTER the token — a page is still
-        // served when the version the token named has left the set between two pages,
-        // because the workspace was upgraded to it or past it meanwhile, and past the end
-        // of the set that is an empty last page — is cut at `page_size`, and owes the
-        // first unserved version as the next token.
-        let (page, next_token) = crate::state::cut_page(
-            &versions,
-            resume_at,
-            page_size,
-            |version| Some(crate::state::version_order(version)),
-            |version| (*version).clone(),
-            |version| (*version).clone(),
-        );
+        // Recorded behaviour: this read answers the WHOLE set it serves in one page and
+        // carries NO `nextToken`, whatever `maxResults` the request named — the member is
+        // modelled (`@paginated(pageSize: maxResults)`) and bounded by its own `@range`, so
+        // a value outside that range is still refused at the boundary, but a value inside it
+        // does not cut the answer. So `maxResults` is read and not applied, and the page is
+        // every version at or after the position the token named.
+        let page: Vec<String> = versions
+            .iter()
+            .filter(|version| match &resume_at {
+                None => true,
+                Some(resume) => &crate::state::version_order(version) >= resume,
+            })
+            .cloned()
+            .collect();
 
         Ok(ListVersionsOutput {
             grafana_versions: Some(page),
-            next_token,
+            // The whole set is served, so there is no position left for a later page to
+            // resume at: this read hands out no token at all.
+            next_token: None,
         })
     }
 }

@@ -16,7 +16,8 @@
 //! seller assigns it, and with the published no-topic value where its seller announces
 //! no changes for it. A published product is never dropped for want of one of its
 //! texts: `ProductDescription` is "a short description of the managed rule group" and
-//! is carried on every descriptor — the seller's own summary of that product, which is a
+//! is carried wherever a source available to the catalogue states it — the seller's own
+//! summary of that product, which is a
 //! DISTINCT text from the `ProductTitle` display name beside it. Members and their docs
 //! are the model's
 //! (`smithy_query(query="shape",shape="ManagedProductDescriptor")`).
@@ -207,13 +208,16 @@ async fn every_cited_sellers_listing_is_reported_with_its_whole_descriptor() {
 }
 
 /// Every product the catalogue publishes is reported, of either vendor family, each
-/// carrying a non-empty summary that is not its display name — and a Marketplace
-/// listing carrying the link to its product page, which a product of the Amazon Web
-/// Services Managed Rules family carries none of.
+/// carrying the summary its publisher states where a source states one — never its own
+/// display name standing in for one, and no member at all where none is stated — and a
+/// Marketplace listing carrying the link to its product page, which a product of the
+/// Amazon Web Services Managed Rules family carries none of.
 ///
 /// The rows are the WHOLE catalogue, one per published product, crossed with both
 /// scopes: they span every seller the catalogue publishes a listing for and the Amazon
-/// Web Services Managed Rules family, so no entry of either kind may be missing.
+/// Web Services Managed Rules family, so no entry of either kind may be missing, and
+/// the Marketplace rows span both a listing whose publisher's summary the catalogue
+/// states and one whose it does not.
 #[tokio::test]
 async fn every_published_product_is_reported_with_a_summary() {
     let listings = MARKETPLACE_MANAGED_PRODUCT_CATALOGUE;
@@ -221,7 +225,10 @@ async fn every_published_product_is_reported_with_a_summary() {
     // display name, so no listing's summary is its own title.
     let titled = listings
         .iter()
-        .filter(|listing| listing.product_description == listing.product_title)
+        .filter(|listing| {
+            listing.product_description.is_some()
+                && listing.product_description == listing.product_title
+        })
         .map(|listing| listing.managed_rule_set_name)
         .collect::<Vec<&str>>();
     assert!(
@@ -250,11 +257,11 @@ async fn every_published_product_is_reported_with_a_summary() {
             let Some(product) = product_of(&all, vendor, name) else {
                 panic!("case {case:?}: this seller's listing must be reported, got {all:?}");
             };
-            let summary = product["ProductDescription"].as_str().unwrap_or_default();
+            let summary = product["ProductDescription"].as_str();
             assert!(
-                !summary.is_empty() && summary.trim() == summary,
-                "case {case:?}: every descriptor carries the summary its product is \
-                 published with, got {product}"
+                summary.is_none_or(|summary| !summary.is_empty() && summary.trim() == summary),
+                "case {case:?}: a summary a descriptor carries is its product's own \
+                 published text, got {product}"
             );
             assert_eq!(
                 summary, listing.product_description,

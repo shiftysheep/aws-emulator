@@ -18,8 +18,9 @@
 //! Logs holds the delivered records — so the suite lives here, over ONE engine, exactly as
 //! `core/router/src/lib.rs` mounts them.
 //!
-//! What the sibling suite `elasticache_slow_log_delivery_to_cloudwatch_logs` pins is the
-//! RECORDING and the DELIVERY over the axes a parameter group and a configuration span. What
+//! What the ElastiCache crate's own `tests/all/slow_log_delivery_into_the_log_group.rs` and
+//! `tests/all/slow_log_delivery_only_where_configured.rs` pin is the RECORDING and the DELIVERY
+//! over the axes a parameter group and a configuration span. What
 //! this one adds, and all it is here for, is the one field only an in-VPC client can decide:
 //! the client's own address, asserted against the interface EC2 reports for the function
 //! rather than against any value this suite wrote.

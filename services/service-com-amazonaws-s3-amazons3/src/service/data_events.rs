@@ -742,7 +742,6 @@ pub fn serve_object_data_events<Eng: Send + Sync + 'static>(
     data_plane!(
         delete_object_tagging::DeleteObjectTagging,
         get_object_acl::GetObjectAcl,
-        get_object_attributes::GetObjectAttributes,
         get_object_legal_hold::GetObjectLegalHold,
         get_object_retention::GetObjectRetention,
         get_object_tagging::GetObjectTagging,
@@ -751,6 +750,33 @@ pub fn serve_object_data_events<Eng: Send + Sync + 'static>(
         put_object_legal_hold::PutObjectLegalHold,
         put_object_retention::PutObjectRetention,
     );
+
+    // The read of one object's ATTRIBUTES, served behind a DOOR for the reason the listing of
+    // its annotations is ([`super::front_door`]): the fields it is to report arrive in a
+    // REQUIRED header bound to a list over a published set, so the BOUNDARY is what refuses a
+    // value naming no field of that set — and S3's document for that refusal names the header
+    // and echoes what it carried (`super::refused_argument`), which only this service's own
+    // renderer can write. The door is INSIDE the recorder, exactly as the ACL write below, so
+    // one operation is still served once.
+    let object_attributes =
+        <crate::ops::get_object_attributes::GetObjectAttributes<Eng> as Operation>::NAME;
+    if let Some(kind) = recorded_class(object_attributes) {
+        table.add_operation(
+            object_attributes,
+            served_as_data_event(
+                recorder,
+                crate::ops::get_object_attributes::GetObjectAttributes::new(Arc::clone(engine)),
+                kind,
+                |audited| {
+                    ::service_common::front_door::FrontDoor::worded(
+                        audited,
+                        super::submitted_value_wording,
+                    )
+                    .wording_uri(super::uri_value_wording)
+                },
+            ),
+        );
+    }
 
     // The write of one object's ACL, served behind the wrapper that answers a request DOCUMENT
     // the published schema cannot READ ([`super::readable_document::ReadableDocument`]): what S3

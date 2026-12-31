@@ -231,6 +231,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The same ceiling the create holds a scaling target to: the tasks its counts ask the
+        // scheduler to place are held in this process, so a target past what this emulator runs
+        // is refused before the update changes anything
+        // ([`crate::state::express_scaling_target_ceiling_violation`]).
+        if let Some(message) =
+            crate::state::express_scaling_target_ceiling_violation(input.scaling_target.as_ref())
+        {
+            return Err(UpdateExpressGatewayServiceErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "The health check path must start with a forward slash and can include query
         // parameters."
         if let Some(path) = input
@@ -302,12 +317,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let current = stored.target_configuration().cloned();
 
+        // The same rule the create holds a caller-managed revision to: an update that moves
+        // the service onto one may only name a revision that publishes the service port
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::express_task_definition_refusal`]).
+        if let Some(message) = input
+            .task_definition_arn
+            .as_deref()
+            .and_then(|reference| guard.express_task_definition_refusal(&region, reference))
+        {
+            return Err(
+                UpdateExpressGatewayServiceErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let updated_at = crate::state::now();
         // The deployment this update starts, and the revision it rolls out, are minted
         // with the call that starts it.
         let current_deployment = guard.next_deployment_id();
         let service_revision_arn = guard.next_service_revision_arn(&region, &key.0, &key.1);
-        let configuration = requested.resolve(current.as_ref(), service_revision_arn, updated_at);
+        // The configuration the deployment rolls out, with the task definition it runs
+        // named: the caller's own, or the revision Amazon ECS registers for the container
+        // this update describes — held, like the create's, to the store's own ceiling on
+        // registered revisions, so repeated updates cannot grow the revision map without
+        // end.
+        let configuration = match guard.express_configuration(
+            &region,
+            &key.1,
+            &requested,
+            current.as_ref(),
+            service_revision_arn,
+            updated_at,
+        ) {
+            Ok(configuration) => configuration,
+            Err(message) => {
+                return Err(UpdateExpressGatewayServiceErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into())
+            }
+        };
 
         let Some(stored) = guard.express_gateway_services.get_mut(&key) else {
             return Err(unresolved().into());
@@ -315,16 +370,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "each service can have multiple active configurations, enabling blue-green
         // deployments and gradual rollouts": the revision being rolled out is active
         // beside the one it replaces, until the rollout falls due.
-        stored.configurations.insert(0, configuration);
+        stored.configurations.insert(0, configuration.clone());
         stored.configurations.truncate(
             crate::state::ExpressGatewayServiceRecord::MAX_ACTIVE_CONFIGURATIONS,
         );
-        stored.current_deployment = current_deployment;
+        stored.current_deployment = current_deployment.clone();
         stored.updated_at = updated_at;
         stored.rollout_due_at = Some(now + crate::state::TRANSITION_SPAN);
+        let view = stored.updated_view();
+
+        // The rollout itself happens on the ECS SERVICE this Express service is served by: the
+        // revision this update rolls out is a new deployment of that service, under the
+        // `CANARY` strategy an Express service deploys with
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::roll_express_backing_service`]).
+        guard.roll_express_backing_service(
+            &region,
+            &key,
+            &configuration,
+            &current_deployment,
+            updated_at,
+            now,
+        );
+        drop(guard);
+        // The steps the tasks this rollout placed need taken before their containers start,
+        // settled exactly as they are for a service a client updated.
+        crate::state::settle_task_launches(&*self.engine);
+        crate::state::publish_task_state_changes(ctx, &self.engine, &region);
 
         Ok(UpdateExpressGatewayServiceOutput {
-            service: Some(stored.updated_view()),
+            service: Some(view),
         })
     }
 }

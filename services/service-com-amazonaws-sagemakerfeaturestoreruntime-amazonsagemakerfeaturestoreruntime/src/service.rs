@@ -21,10 +21,12 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — EDITED HERE. The routing DECISION is still the model's: this
-//!   service serves the operation the generated table names, through a wrapper that lets a
-//!   refusal of a COLLECTION member state the collection the request carried, which the
-//!   `override_refusal` seam cannot do because it never sees the request. See "How a
-//!   clause on a LIST member states its value" below.
+//!   service serves the operation the generated table names, through a wrapper that states
+//!   the refusal of a request the model's own constraints reject — the clause a constraint
+//!   broken by a list's ELEMENTS earns, the value half each clause quotes, and the one
+//!   modelled expression the framework's boundary declares and does not apply — none of
+//!   which the `override_refusal` seam can state, because it never sees the request. See
+//!   [`stated_refusal`] and "How a clause on a LIST member states its value" below.
 //! - `override_refusal` — EDITED HERE. A request refused for violating a modelled
 //!   `@pattern` reports that pattern as the EXPRESSION a value has to satisfy, without
 //!   the `^`/`$` anchors the model spells it with. Everything else about the refusal —
@@ -54,15 +56,18 @@
 //! anchoring is how the model demands the whole value, not part of the expression a
 //! client shows a user or re-compiles to explain the rejection.
 //!
-//! So [`unanchored`] drops a whole-expression anchor pair from the REPORTED text only.
-//! The MATCH is untouched: the framework still checks the fully anchored pattern the
-//! model declares, so a value that would satisfy the expression only as a substring is
-//! still refused. The rule holds for every pattern-constrained member this service
+//! So [`unanchored`] drops a whole-expression anchor pair from the REPORTED text only, for a
+//! clause stated at a member the walk REPORTED. The MATCH is untouched: the framework still
+//! checks the fully anchored pattern the model declares, so a value that would satisfy the
+//! expression only as a substring is still refused. The rule holds for every
+//! pattern-constrained member this service
 //! models — `FeatureGroupNameOrArn` (the feature group name of all seven operations,
 //! whether it arrives as an `@httpLabel` or nested inside a batch entry), `FeatureName`,
 //! and `ValueAsString`, whose `.*` carries no anchors and is therefore reported exactly
 //! as declared — because the clause is rendered from the violation rather than from a
-//! per-operation string.
+//! per-operation string. The expression a clause NESTS inside a collection member's
+//! requirement set is quoted the other way the recordings show it
+//! ([`stated_refusal`]).
 //!
 //! Everything else stays the framework's, deliberately: the envelope and its violation
 //! count ([`aws_smithy_schema_server::constraints::envelope`]), the clause wording, the
@@ -77,25 +82,27 @@
 //!
 //! # How a clause on a LIST member states its value
 //!
-//! The same rule — a constraint message is BUILT FROM THE REQUEST — decides the VALUE
-//! half of a clause about a collection member: the value such a clause rejects is the
-//! collection itself, which AWS echoes rendered the way a list renders. The framework's
-//! validating walk has no rendering for a collection and stores its own summary of one
-//! (`<n> items`), which no caller ever sent, so that one clause is completed from the
-//! request through the tree's shared echo walk
-//! (`service_common::validation::refusing_violations_with_declared_echoes_over`) — see
-//! [`QuotingSubmittedCollections`], which exists because [`Service::override_refusal`] is
-//! handed the violations alone and never the request they were found in. Every other
-//! clause keeps the framework's own rendering, which already states the bytes the caller
-//! submitted.
+//! The same rule — a constraint message is BUILT FROM THE REQUEST — decides what a clause
+//! about a collection member states: AWS attributes a constraint broken by a list's ELEMENTS
+//! to the LIST member, quotes the collection itself rendered the way a list renders, and
+//! nests the element shape's whole requirement set in it. The framework's validating walk
+//! reports such a violation at the element and has no rendering for a collection at all,
+//! storing its own summary of one (`<n> items`), which no caller ever sent — so both halves
+//! are completed from the request in [`stated_refusal`], which [`QuotingSubmittedCollections`]
+//! reads because [`Service::override_refusal`] is handed the violations alone and never the
+//! request they were found in. Every other clause keeps the framework's own rendering.
 
-use service_common::validation::SubmittedEcho;
-use service_common::validation_message::quoting_the_submitted_collection;
 use smithy_server_runtime::{
     http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service, Violation,
     ViolationKind,
 };
 use std::sync::Arc;
+
+/// How this service states the refusal of a request that broke a modelled constraint: the
+/// clause a constraint broken by a list's ELEMENTS earns, the value half each clause quotes,
+/// and the one modelled expression the framework's boundary declares and does not apply.
+/// Read from [`QuotingSubmittedCollections`], the one place the request is still in hand.
+mod stated_refusal;
 
 /// The wire error code for a request refused before any handler ran: the framework's
 /// own code for a constraint violation, restated here because [`Refused`] replaces the
@@ -129,10 +136,19 @@ fn unanchored(pattern: &str) -> &str {
 /// `pattern` without its end anchor, or `None` when it carries none. A trailing `$`
 /// preceded by an ODD number of backslashes is escaped — a literal dollar sign inside
 /// the expression — so it is not an anchor.
-fn without_end_anchor(pattern: &str) -> Option<&str> {
+pub(crate) fn without_end_anchor(pattern: &str) -> Option<&str> {
     let body = pattern.strip_suffix('$')?;
     let escapes = body.len() - body.trim_end_matches('\\').len();
     (escapes % 2 == 0).then_some(body)
+}
+
+/// The `@pattern` rendering a clause stated at a member the walk REPORTED carries: the
+/// expression without the anchors the model spells it with ([`unanchored`]).
+///
+/// Taken as a function so the one rendering serves both the refusal this service states
+/// itself ([`stated_refusal`]) and the framework's own refusal channel ([`as_stated`]).
+fn as_this_service_quotes_it(pattern: &str) -> String {
+    unanchored(pattern).to_owned()
 }
 
 /// The same violation with a `@pattern` reported unanchored; every other class is
@@ -163,22 +179,24 @@ fn as_stated(violation: &Violation) -> Violation {
 /// than quoted short.
 const MAX_ECHO_POSITIONS: usize = 1024;
 
-/// One modelled operation, served so that a refusal of a `@length` on one of its
-/// COLLECTION members states the collection the caller submitted.
+/// One modelled operation, served so that a refusal of this request states what only the
+/// request can answer: the collection a clause about a COLLECTION member quotes, the value
+/// half the framework's walk elided, and a violation of the one modelled expression that
+/// walk declares and does not apply ([`stated_refusal`]).
 ///
 /// Why it exists: [`Service::override_refusal`] is handed the violations alone, never the
-/// request they were found in, so the one clause whose value the framework could not
-/// render cannot be completed there. Here the input can be re-read.
+/// request they were found in, so none of those three can be completed there. Here the input
+/// can be re-read.
 ///
-/// Nothing is re-implemented and no check is repeated in other words: the violations and
-/// the echoes come from the tree's shared collecting walk
-/// (`service_common::validation::refusing_violations_with_declared_echoes_over`, which
-/// runs the protocol's own deserializer and the framework's own `constraints::validate`
-/// and owns every bound on what one clause may quote), the restatement of a collection's
-/// clause from `service_common::validation_message`, the envelope and every other clause
-/// from the framework, and the status and the error body from the framework's refusal
-/// channel. A request this wrapper does not refuse is handed to the generated operation,
-/// which owns deserialize -> validate -> handle -> serialize and every modelled error.
+/// Nothing is re-implemented and no check is repeated in other words: the violations, the
+/// echoes and the collections come from the tree's shared collecting walk (which runs the
+/// protocol's own deserializer and the framework's own `constraints::validate` and owns
+/// every bound on what one clause may quote), the restoring rules and the grouping from
+/// `service_common::validation_message` and `service_common::quoted_refusals`, each clause
+/// and the envelope from the framework, and the status and the error body from the
+/// framework's refusal channel. A request this wrapper does not refuse is handed to the
+/// generated operation, which owns deserialize -> validate -> handle -> serialize and every
+/// modelled error.
 /// The cost is DELIBERATE: an accepted request's body is read twice, here and in the
 /// operation's own sequence, because the framework hands no already-built input to an
 /// operation.
@@ -204,27 +222,12 @@ where
         ctx: &'r smithy_server_runtime::OperationContext<'r>,
     ) -> smithy_server_runtime::BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
-            // The protocol is read, used and dropped inside this one statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
-            // below would make this future non-`Send`.
-            let refused: Vec<Violation> =
-                ::service_common::validation::refusing_violations_with_declared_echoes_over::<Op>(
-                    svc.definition().protocol(),
-                    req,
-                    MAX_ECHO_POSITIONS,
-                )
-                .into_iter()
-                .map(|(violation, echo)| stated_clause(violation, echo))
-                .collect();
-            if let Some(message) = aws_smithy_schema_server::constraints::envelope(&refused) {
-                return svc.definition().refusal_response(
-                    aws_smithy_schema_server::ProtocolError::Invalid(refused),
-                    Some(Refused {
-                        code: VALIDATION_EXCEPTION.to_string(),
-                        message,
-                    }),
-                    req,
-                );
+            // The whole refusal is decided — and the borrow of the definition it is rendered
+            // through taken and dropped — BEFORE the await below:
+            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across that await
+            // would make this future non-`Send`.
+            if let Some(response) = stated_refusal::refusal::<Op>(svc, req) {
+                return response;
             }
             self.operation.run(svc, req, ctx).await
         })
@@ -235,15 +238,6 @@ where
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }
-}
-
-/// One violation as this service states it: a `@pattern` requirement unanchored
-/// ([`as_stated`]) and a COLLECTION member's `@length` clause quoting the collection the
-/// request carried (`service_common::validation_message::quoting_the_submitted_collection`,
-/// the tree's one home for that restoring rule). Every other clause is the framework's,
-/// untouched.
-fn stated_clause(violation: Violation, echo: SubmittedEcho) -> Violation {
-    as_stated(&quoting_the_submitted_collection(violation, echo))
 }
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in

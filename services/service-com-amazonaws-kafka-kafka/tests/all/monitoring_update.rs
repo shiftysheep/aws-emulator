@@ -23,6 +23,8 @@
 //! starts from — whose own monitoring settings decide what the replacement
 //! changes.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
 // The service's own operation type and refusal wording, so the suite and the
@@ -34,7 +36,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    hold_until, pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Owed,
+    Reply, ACCOUNT, REGION,
 };
 
 /// The same version token with its last character rotated to another character
@@ -651,11 +654,15 @@ async fn a_monitoring_update_lands_once_the_clock_makes_it_due() {
 #[tokio::test]
 async fn update_monitoring_refuses_what_it_cannot_apply() {
     let emulator = Emulator::new();
-    let arn = emulator.create_ok(&ClusterRequest::named("refusals")).await;
+    let arn = emulator
+        .create_held_creating(&ClusterRequest::named("refusals"))
+        .await;
     let monitoring = json!("PER_BROKER");
 
     // A cluster still being provisioned has no settled configuration to update,
-    // whatever version the caller names.
+    // whatever version the caller names. The phase is held open by the instant the
+    // service stored for the activation, so the update is made inside it however
+    // long the read before it takes.
     let creating = described(&emulator, "creating", &arn).await;
     assert_eq!(
         member(&creating, "/state"),
@@ -681,7 +688,8 @@ async fn update_monitoring_refuses_what_it_cannot_apply() {
         reply.body
     );
 
-    sleep_past_activation();
+    hold_until(&emulator, Owed::ClusterActivation(&arn), Duration::ZERO);
+    poll_until_active(&emulator, &arn, "settled").await;
     let settled = described(&emulator, "settled", &arn).await;
     let version = member(&settled, "/currentVersion")
         .as_str()

@@ -4,8 +4,10 @@
 //!
 //! Reports the tags the resource its `resourceArn` names carries, read from that
 //! resource's own stored record: every key `TagResource` merged in and `UntagResource`
-//! has not removed, and an empty map for a resource nobody has tagged. An ARN that names
-//! no resource this account and Region holds is refused `ResourceNotFoundException`.
+//! has not removed, and an empty map for a resource nobody has tagged. A `resourceArn`
+//! that is no address of this service is refused as request validation before anything is
+//! read; one that addresses a resource this account and Region does not hold is refused
+//! the ARN-addressed `ResourceNotFoundException`, which reports the ARN asked about.
 //!
 //! Reporting only: the record is read, never written.
 //!
@@ -161,12 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let store = state.lock();
-        let Some(tags) = store.resource_tags(&input.resource_arn) else {
-            return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
-                st::tagged_resource_not_found(&input.resource_arn),
-            )
-            .into());
-        };
+        let tags = store.tagged_resource(&input.resource_arn)?;
 
         // A resource that exists has a tag set, even when it is empty: the member is
         // reported either way, so a caller can tell "no tags" from "no such resource"

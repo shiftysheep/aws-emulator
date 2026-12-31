@@ -36,7 +36,7 @@ pub mod extension_poll;
 pub mod flags;
 
 pub use cache::{CachedConfiguration, CachedProfile, JSON_CONTENT_TYPE};
-pub use extension_poll::POLL_INTERVAL;
+pub use extension_poll::{Unserved, POLL_INTERVAL};
 pub use flags::{
     CachedFlag, CachedVariant, Relation, ResolvedFlag, VariantRule, MAX_RULE_DEPTH,
 };

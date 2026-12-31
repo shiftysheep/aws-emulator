@@ -654,7 +654,7 @@ async fn only_a_caller_an_authority_in_force_reaches_is_served() {
             let expected = if case.contains("explicitly denies") {
                 format!(
                     "User: {caller_arn} is not authorized to perform: kms:{operation} on \
-                     resource: {key_arn} with an explicit deny in a resource-based policy"
+                     resource: {key_arn} with an explicit deny in a resource-based policy."
                 )
             } else {
                 denial(caller_arn, operation, key_arn)

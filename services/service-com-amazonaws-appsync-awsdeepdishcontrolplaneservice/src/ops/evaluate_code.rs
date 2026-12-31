@@ -115,8 +115,10 @@ use appsync_js::{
 /// use. Currently, the only allowed version is `1.0.0`"
 /// (`AppSyncRuntime$runtimeVersion`). The `name` member targets an enum, so a name other
 /// than `APPSYNC_JS` is already refused at the boundary; the version is a plain string, so
-/// this operation is where it is read.
-pub const APPSYNC_JS_RUNTIME_VERSION: &str = "1.0.0";
+/// it is read by each operation that takes the shape, against the one reading of it this
+/// service holds (`crate::state::SUPPORTED_RUNTIME_VERSION`, whose refusal the operations
+/// that STORE a definition state too).
+pub const APPSYNC_JS_RUNTIME_VERSION: &str = crate::state::SUPPORTED_RUNTIME_VERSION;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -309,8 +311,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The refusal text a `runtimeVersion` this operation cannot run with takes, and the one a
 /// request naming no `function` takes: both are AppSync's own fixed sentences, naming nothing
-/// of the request.
-const INVALID_RUNTIME_VERSION: &str = "Runtime version invalid.";
+/// of the request. The version's is the one every operation taking an `AppSyncRuntime` states
+/// (`crate::state::INVALID_RUNTIME_VERSION_MESSAGE`).
+const INVALID_RUNTIME_VERSION: &str = crate::state::INVALID_RUNTIME_VERSION_MESSAGE;
 /// See [`INVALID_RUNTIME_VERSION`].
 const MISSING_FUNCTION: &str = "Function must be provided";
 

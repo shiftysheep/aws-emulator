@@ -164,14 +164,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => match crate::state::decode_next_token(&token_key, token, listing) {
                 crate::state::PagePosition::ResumeAfter(seq) => Some(seq),
-                crate::state::PagePosition::OtherListing => {
+                // Both name no position in THIS listing, which is one refusal
+                // class and so one wording.
+                crate::state::PagePosition::OtherListing
+                | crate::state::PagePosition::Unissued => {
                     return Err(crate::scaffolded::Scaffolded::validation(
-                        crate::state::NEXT_TOKEN_OTHER_LISTING_MESSAGE,
-                    ))
-                }
-                crate::state::PagePosition::Unissued => {
-                    return Err(crate::scaffolded::Scaffolded::validation(
-                        crate::state::NEXT_TOKEN_UNISSUED_MESSAGE,
+                        crate::state::NEXT_TOKEN_INVALID_MESSAGE,
                     ))
                 }
             },

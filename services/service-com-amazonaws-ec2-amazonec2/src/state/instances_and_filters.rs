@@ -548,6 +548,51 @@ impl ComAmazonawsEc2Amazonec2State {
         Some(previous)
     }
 
+    /// Terminate the instance `instance_id` names as of `at` and carry that termination
+    /// THROUGH in the same call: the instance is `terminated` when this returns, and
+    /// everything the launch created with it — its primary network interface, the volumes
+    /// marked to go with it, the private address it held — has been released. Answers the
+    /// state it was in, `None` for an instance this store holds none of.
+    ///
+    /// For the machine of a SERVICE PROVIDER that manages compute on the account's behalf
+    /// ("the service provider that manages the instance", `Instance$Operator`), released
+    /// because the resource that machine was the capacity of has been deleted. The span
+    /// [`Self::begin_instance_termination_for`] leaves a termination sitting in is the span a
+    /// CALLER waits through for a machine it launched and asked to terminate; a machine the
+    /// account never launched, and never asked to end, owes that wait to nobody — so the
+    /// account's own network is free of it as the delete that released it answers, rather than
+    /// one span later, and the caller can take the subnet and the security groups it was
+    /// placed in away immediately.
+    ///
+    /// Written by the ONE termination writer beside this one and applied by the ONE sweep
+    /// that applies a due move ([`Self::materialize_due_transitions`]), so the record left
+    /// behind — the state, its reason, the resources the launch created with it — is in
+    /// nothing different from the one a termination the clock completed leaves. IDEMPOTENT on
+    /// the same terms: an instance already terminating keeps the transition it has and is
+    /// carried to `terminated` here.
+    pub fn complete_instance_termination_for(
+        &mut self,
+        instance_id: &str,
+        at: SystemTime,
+        reason_code: &str,
+        reason_message: &str,
+    ) -> Option<InstanceStateName> {
+        let previous =
+            self.begin_instance_termination_for(instance_id, at, reason_code, reason_message)?;
+        // The move the termination owes is due AT ONCE, which is what carrying it through
+        // means; the sweep below is then the ordinary one, so no second definition of what a
+        // completed termination does to the account exists.
+        if let Some(pending) = self
+            .instances
+            .get_mut(instance_id)
+            .and_then(|instance| instance.pending_transition.as_mut())
+        {
+            pending.due_at = Instant::now();
+        }
+        self.materialize_due_transitions();
+        Some(previous)
+    }
+
     /// Start the STOP of the instance `instance_id` names, as of `at`, with the `StateReason`
     /// the stop carries stated by the caller — and answer the state it was in beside whether
     /// this call is the one that MOVED it. `None` when this store holds no such instance.
@@ -804,6 +849,12 @@ impl ComAmazonawsEc2Amazonec2State {
         // move `CopyImage` left it owing fell due at its own instant whether or not anybody
         // called — the same contract as the `pending` VPC below.
         self.materialize_due_image_copies(now);
+        // The root volume replacement a task was started for is carried out at the instant its
+        // own `in-progress` state falls due — "the original volume is being detached and the
+        // replacement volume is being attached" — whether or not anybody called: the original
+        // volume comes off the instance and the replacement goes on in its place
+        // ([`crate::state::root_volume_replacements`]).
+        self.materialize_due_root_volume_replacements(now);
         // The primary private addresses the terminations that just COMPLETED release, taken
         // while the moves are applied so each is released exactly ONCE: an instance already
         // at `terminated` has no transition left to apply, so a later sweep collects nothing
@@ -1721,6 +1772,13 @@ impl ComAmazonawsEc2Amazonec2State {
         // [`Self::begin_transit_gateway_deletion`] gives: a deleted gateway is one
         // `DescribeTransitGateways` stops carrying.
         self.materialize_due_transit_gateway_deletions(now);
+        // And a route table a `DeleteTransitGatewayRouteTable` left `deleting` reached the
+        // terminal `deleted` at the instant that call recorded for it, with the routes,
+        // propagations and prefix list references held in it going — whether or not anybody
+        // called again ([`Self::begin_transit_gateway_route_table_deletion`]). The record
+        // itself stays, because `deleted` is a state the `TransitGatewayRouteTableState`
+        // catalog publishes for a table to be REPORTED in.
+        self.materialize_due_transit_gateway_route_table_deletions(now);
         // A change a `ModifyTransitGatewayAttachmentNatConfiguration` started on an
         // attachment's NAT configuration is applied by the gateway asynchronously, so the
         // transient `enabling`/`disabling` support state and the `pending`/`deleting` rules it
@@ -1890,9 +1948,12 @@ impl ComAmazonawsEc2Amazonec2State {
             // "The analysis end date" (`NetworkInsightsAccessScopeAnalysis$EndDate`): the
             // analysis ended when the move fell due, not when somebody next asked about it.
             record.view.end_date = Some(system_time_to_date_time(pending.at));
-            // "The status message": this analysis produced a result, so there is no failure
-            // to report; "the warning message" says so when the report is PARTIAL.
-            record.view.status_message = None;
+            // "The status message": an analysis that ran to its end states that outcome in
+            // this member ([`ACCESS_SCOPE_ANALYSIS_SUCCEEDED_MESSAGE`]) rather than leaving
+            // it out; "the warning message" beside it says so when the report is PARTIAL.
+            record.view.status_message =
+                (pending.to == ANALYSIS_STATUS_SUCCEEDED)
+                    .then(|| ACCESS_SCOPE_ANALYSIS_SUCCEEDED_MESSAGE.to_string());
             record.view.warning_message = outcome
                 .partial
                 .then(|| ACCESS_SCOPE_ANALYSIS_PARTIAL_WARNING.to_string());
@@ -1960,6 +2021,13 @@ impl ComAmazonawsEc2Amazonec2State {
                     // (`crate::state::reachability_trace`, which says which path that is).
                     record.view.network_path_found = trace.network_path_found;
                     record.view.forward_path_components = Some(trace.forward_path_components);
+                    // "The components in the path from destination to source"
+                    // (`$ReturnPathComponents`): the hops the REPLY crosses, which only a
+                    // packet that got through has — an analysis of a path nothing arrived on
+                    // reports no return path rather than an empty one.
+                    record.view.return_path_components =
+                        (!trace.return_path_components.is_empty())
+                            .then_some(trace.return_path_components);
                     record.view.explanations = Some(trace.explanations);
                     // "Potential intermediate components of a feasible path"
                     // (`$AlternatePathHints`): reported only where the trace named one — an

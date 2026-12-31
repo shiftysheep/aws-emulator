@@ -122,7 +122,13 @@ const ROWS: &[Row] = &[
         "99999999999999999999",
     ),
     // And differ for these.
-    ("a raw plus", "list-type=2&max-keys=1+1", "1+1"),
+    //
+    // A raw `+` is a SPACE in a query component — "the plus sign is interpreted as a space" in
+    // `application/x-www-form-urlencoded`, which is how the HTTP query binding reads a parameter
+    // — so the value this parameter carried is `1 1`, and that is the text the refusal echoes:
+    // the signature is taken over the query AS SENT, and the VALUE is read as the binding reads
+    // it.
+    ("a raw plus", "list-type=2&max-keys=1+1", "1 1"),
     ("a raw star", "list-type=2&max-keys=1*", "1*"),
     ("lower-case escape digits", "list-type=2&max-keys=%2f1", "/1"),
     (

@@ -48,8 +48,8 @@ use ::std::collections::BTreeMap;
 use ::serde_json::Value;
 
 use super::s3control_wire::{
-    declared_public_access_block, declared_text, ACCOUNT_ID_HEADER, BUCKET, BUCKET_ACCOUNT_ID,
-    S3_SIGNING_NAME, VERSION_PATH, XML_NAMESPACE,
+    declared_public_access_block, declared_text, tag_set_element, ACCOUNT_ID_HEADER, BUCKET,
+    BUCKET_ACCOUNT_ID, S3_SIGNING_NAME, VERSION_PATH, XML_NAMESPACE,
 };
 use super::{call_rest_xml_named, xml_element, Created, Readiness, Refusal, Removal};
 use crate::state::StoredResource;
@@ -136,9 +136,9 @@ pub(in crate::state) const MRAP_NAME: &str = "MrapName";
 const POLICY: &str = "Policy";
 
 /// `AWS::S3::StorageLensGroup`: the filter the group narrows objects by, which is
-/// `StorageLensGroup$Filter`, and the tag set the create takes beside it.
+/// `StorageLensGroup$Filter`. The tag set the create takes beside it is the member every
+/// taggable resource of this service states ([`super::s3control_wire::TAGS`]).
 const FILTER: &str = "Filter";
-const TAGS: &str = "Tags";
 
 /// `AWS::S3::AccessGrantsInstance`: the IAM Identity Center instance it is associated with,
 /// which is `CreateAccessGrantsInstance$IdentityCenterArn`.
@@ -679,21 +679,7 @@ fn list_element(member: &str) -> &str {
 /// ([`crate::state::provisioner::tags_of`]): a key the declaration states keeps the value that
 /// property gives it, and the three tags CloudFormation records are its own to set.
 fn tag_set(properties: &Value, propagated: &[(String, String)]) -> String {
-    let tags = crate::state::provisioner::tags_of(properties, propagated);
-    if tags.is_empty() {
-        return String::new();
-    }
-    let written: String = tags
-        .iter()
-        .map(|(key, value)| {
-            format!(
-                "<Tag>{}{}</Tag>",
-                super::xml_leaf("Key", key),
-                super::xml_leaf("Value", value)
-            )
-        })
-        .collect();
-    format!("<{TAGS}>{written}</{TAGS}>")
+    tag_set_element(&crate::state::provisioner::tags_of(properties, propagated))
 }
 
 /// What a create whose identifier S3 Control MINTED answered: the identity the resource is

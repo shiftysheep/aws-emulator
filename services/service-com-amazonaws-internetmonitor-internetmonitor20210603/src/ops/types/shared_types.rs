@@ -86,14 +86,10 @@ pub struct S3Config {
     pub log_delivery_status: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.internetmonitor#HealthEventsConfig")]
-#[derive(Debug, Clone, Default)]
-pub struct HealthEventsConfig {
-    pub availability_score_threshold: f64,
-    pub performance_score_threshold: f64,
-    pub availability_local_health_events_config: Option<LocalHealthEventsConfig>,
-    pub performance_local_health_events_config: Option<LocalHealthEventsConfig>,
-}
+// `HealthEventsConfig` lives in `health_events_config_types`, with its schema and codec
+// written out: its two thresholds carry a modelled `@default`, which the derive would
+// report on every response even for a monitor that carries no value for them. See that
+// module's docs.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.internetmonitor#LocalHealthEventsConfig")]
 #[derive(Debug, Clone, Default)]

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMessageTemplates
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMessageTemplates`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMessageTemplates::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -83,6 +74,24 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The modelled `ResourceNotFoundException` (HTTP 404), naming the resource the request
+/// addressed — the member the model provides for exactly that.
+fn not_found(message: &str, resource_name: &str) -> ListMessageTemplatesError {
+    ListMessageTemplatesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_name: Some(resource_name.to_string()),
+    })
+    .into()
+}
+
+/// The modelled `ValidationException` (HTTP 400).
+fn validation(message: &str) -> ListMessageTemplatesError {
+    ListMessageTemplatesErrorModeled::ValidationException(ValidationException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -154,18 +163,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMessageTemplates` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMessageTemplatesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMessageTemplates"))
+        // `ListMessageTemplates` reports the stored records and writes nothing, so a read
+        // cannot change what a later caller sees.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service.
+            crate::scaffolded::Scaffolded::not_implemented("ListMessageTemplates")
+        })?;
+        let store = state.lock();
+
+        // The listing is of ONE knowledge base, so the parent is resolved first: a knowledge
+        // base this account does not hold is not found rather than an empty page.
+        let Some(knowledge_base) = store.knowledge_base(&input.knowledge_base_id) else {
+            return Err(not_found(
+                crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
+                &input.knowledge_base_id,
+            ));
+        };
+        let knowledge_base_id = knowledge_base.knowledge_base_id.clone();
+
+        // A token this service did not mint, or one it minted for another sequence — any
+        // other listing, or this listing of another knowledge base — names no position in
+        // THIS listing, so it is refused rather than silently read as "from the beginning".
+        let sequence = crate::state::cursor_sequence(&[Self::NAME, &knowledge_base_id]);
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_cursor_in(&sequence, token)
+                    .ok_or_else(|| validation(crate::state::MESSAGE_NEXT_TOKEN_INVALID))?,
+            ),
+        };
+
+        // `maxResults` is modelled `range 1..100`, so the boundary validator refuses anything
+        // outside it before this handler runs. Refuse explicitly rather than defaulting, so a
+        // value this service cannot page with is never read as "the whole page".
+        let page_size = match input.max_results {
+            None => crate::state::DEFAULT_MAX_RESULTS,
+            Some(max) => usize::try_from(max)
+                .ok()
+                .filter(|size| *size > 0)
+                .ok_or_else(|| validation("maxResults: must be between 1 and 100."))?,
+        };
+
+        // The templates are ordered by id, and a continuation resumes at the first one at or
+        // after the cursor: a template deleted between two pages cannot invalidate a token
+        // already handed out. What is listed is the WORKING COPY of each template — the
+        // resource itself — with the version it has activated read off the versions it
+        // published, which is the one member of the summary the record does not carry.
+        let templates = store.message_templates_of(&knowledge_base_id);
+        let mut remaining = templates.into_iter().filter(|template| {
+            start_at
+                .as_ref()
+                .is_none_or(|from| &template.message_template_id >= from)
+        });
+        let message_template_summaries: Vec<MessageTemplateSummary> = remaining
+            .by_ref()
+            .take(page_size)
+            .map(|template| {
+                let active = store
+                    .active_message_template_version(&template.message_template_id)
+                    .map(|version| version.version_number);
+                template.to_summary(active)
+            })
+            .collect();
+        let next_token = remaining
+            .next()
+            .map(|template| {
+                crate::state::encode_cursor_in(&sequence, &template.message_template_id)
+            });
+
+        Ok(ListMessageTemplatesOutput {
+            message_template_summaries,
+            next_token,
+        })
     }
 }

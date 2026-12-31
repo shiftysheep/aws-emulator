@@ -1123,11 +1123,18 @@ pub fn no_resource_policy_message(principal: &str, action: &str, resource: &str)
 
 /// How AWS words an authorization failure a document explicitly denied, naming which kind
 /// of document denied it.
+///
+/// The sentence ENDS, with the full stop a sentence ends with: that is what the recorded KMS
+/// answer carries for a request a key policy explicitly denies, and it is also the stop the
+/// clause pointing at the decision's published authorization details opens with
+/// ([`::service_common::iam_authorization::authorization_details_pointer`]), which such an
+/// answer may go on with. Which DOCUMENT denied it is the only thing that varies between the
+/// authorities, so one sentence words all of them.
 #[must_use]
 fn explicit_deny_message(principal: &str, action: &str, resource: &str, document: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {action} on resource: {resource} \
-         with an explicit deny in {document}"
+         with an explicit deny in {document}."
     )
 }
 

@@ -166,11 +166,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // `Version` picks one version of the license. Only the version the record is
-        // at now exists until `CreateLicenseVersion` adds another, so any other
-        // version names nothing and is refused rather than answered with a
-        // different version's license. The requested value is not echoed: the
-        // member carries no modelled length.
+        // The ARN and the `Version` resolve as ONE identity: `Version` picks one
+        // version of the license, and only the version the record is at now exists
+        // until `CreateLicenseVersion` adds another. A pair that names no stored
+        // version therefore names no license, and is refused in the very sentence
+        // above — the one this service states for a license ARN that names no such
+        // license, over the ARN exactly as the request supplied it. Neither the
+        // version asked for nor the version the record is at is stated: the refusal
+        // says the identity names nothing, and discloses nothing about the record.
         let current_version = license.current_version();
         if input
             .version
@@ -179,9 +182,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(GetLicenseErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
-                    message: Some(format!(
-                        "the license '{}' has no such Version; its current version is '{current_version}'",
-                        license.arn
+                    message: Some(crate::state::invalid_license_arn_message(
+                        &input.license_arn,
                     )),
                 },
             )

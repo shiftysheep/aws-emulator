@@ -863,9 +863,10 @@ pub fn refusing_violations_with_echoes_over<O: Operation>(
 ///
 /// The ceiling is the one a LEAF value is quoted up to, and with it the bytes one message
 /// may restore. A COMPOSITE's rendering keeps this module's own ceiling
-/// ([`MAX_RESTORED_ECHO`]). Everything else is [`refusing_violations_with_echoes`]'s: the
-/// same collecting walk, the same violations, the same position count, the same structure
-/// and map forms.
+/// ([`MAX_RESTORED_ECHO`]); [`refusing_violations_with_echoes_over_rendering_up_to`] is the
+/// form that states that one too. Everything else is
+/// [`refusing_violations_with_echoes`]'s: the same collecting walk, the same violations, the
+/// same position count, the same structure and map forms.
 #[must_use]
 // Inlined: see the note on [`read_of`] — a per-operation copy of a body that only names the
 // operation's schema and input reader is a stack frame per operation and nothing else.
@@ -881,6 +882,50 @@ pub fn refusing_violations_with_echoes_quoting_up_to<O: Operation>(
         protocol,
         req,
         Echoes::RenderingsQuotingUpTo(max_echo),
+    )
+}
+
+/// [`refusing_violations_with_echoes_over`], with the ceiling ONE value's rendering is kept
+/// up to — a LEAF's and a COMPOSITE's alike — stated by the SERVICE rather than taken from
+/// [`MAX_RESTORED_ECHO`], and with the rendering of every value the model marks `@sensitive`
+/// WITHHELD.
+///
+/// The [`StructureForm::MembersSet`] counterpart of
+/// [`refusing_violations_with_declared_echoes_rendering_up_to`], and the ceiling is stated
+/// for the same reason: a service whose clauses quote the whole value a request carried has
+/// members whose declared maximum — or whose declared COLLECTION maximum, which decides how
+/// long the rendering of that collection can be — puts that value above the flat bound, and
+/// past that bound the framework's own elision or count summary would stand. The ceiling is
+/// read from those declared maxima, so it is a MODEL constant and no response is sized by the
+/// request.
+///
+/// The withholding is [`refusing_violations_withholding_sensitive`]'s, and a
+/// service that quotes a COLLECTION needs it: the framework already drops the value of a
+/// `@sensitive` LEAF as it records the violation, while a collection's own `@length` is
+/// checked on the member before the walk descends into it, so the collection a clause would
+/// quote is the one place such a value could still be disclosed. A composite holding one
+/// renders as nothing, so a clause about it keeps the framework's own count summary.
+///
+/// `max_positions` is [`refusing_violations_with_echoes_over`]'s, for the reason stated
+/// there: a composite renders only when every one of its children was walked. Everything
+/// else is that function's: the same collecting walk, the same violations, the same
+/// structure and map forms, the same per-message budget.
+#[must_use]
+// Inlined: see the note on [`read_of`] — a per-operation copy of a body that only names the
+// operation's schema and input reader is a stack frame per operation and nothing else.
+#[inline(always)]
+pub fn refusing_violations_with_echoes_over_rendering_up_to_withholding_sensitive<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_positions: usize,
+    max_render: usize,
+) -> Vec<(Violation, SubmittedEcho)> {
+    violations_echoed(
+        read_of::<O>(),
+        <O as Operation>::INPUT_SCHEMA,
+        protocol,
+        req,
+        Echoes::RenderingsOverRenderingUpToWithholdingSensitive(max_positions, max_render),
     )
 }
 
@@ -1351,6 +1396,43 @@ pub fn refusing_violations_with_printed_mapped_echoes_redacting_over<O: Operatio
     )
 }
 
+/// [`refusing_violations_with_printed_mapped_echoes_redacting_over`], with the ceiling one
+/// value a clause QUOTES is kept up to stated by the SERVICE instead of taken from this
+/// module's own [`MAX_RESTORED_ECHO`].
+///
+/// For a service whose recordings show a clause quoting a collection whose PRINTED form is
+/// longer than that: the rendering of a list is as long as the printed form of every entry
+/// in it, so a service whose recordings show the whole of such a list echoed states the
+/// ceiling its own wording needs. One ceiling covers both halves of that quoting — the
+/// composite's rendering as it is built, and the value one clause restores from it — because
+/// a rendering kept and then dropped by the second bound would state a count where the
+/// service's own recordings state the collection. It is a constant of that service, so the
+/// text one clause holds is still bounded by the service and never sized by the request:
+/// past the ceiling the framework's own count summary stands, exactly as it does under every
+/// other mode. Everything else is
+/// [`refusing_violations_with_printed_mapped_echoes_redacting_over`]'s: the same collecting
+/// walk, the same violations, the same printed structure form, the same `@sensitive` marker
+/// and the same per-MESSAGE budget.
+#[must_use]
+// Inlined: see the note on [`read_of`] — a per-operation copy of a body that only names the
+// operation's schema and input reader is a stack frame per operation and nothing else.
+#[inline(always)]
+pub fn refusing_violations_with_printed_mapped_echoes_redacting_quoting_up_to<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_positions: usize,
+    printed: PrintedMembers,
+    max_quoted: usize,
+) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
+    violations_echoed_with_collections(
+        read_of::<O>(),
+        <O as Operation>::INPUT_SCHEMA,
+        protocol,
+        req,
+        Echoes::PrintedMappedRenderingsRedactingQuotingUpTo(max_positions, printed, max_quoted),
+    )
+}
+
 /// The members one or more SHAPES are printed with inside a clause, in the order they are
 /// printed: one entry per shape, naming the shape and its printed member list.
 ///
@@ -1535,6 +1617,11 @@ pub(crate) enum Echoes {
     /// ([`refusing_violations_with_echoes_quoting_up_to`]) instead of
     /// [`MAX_RESTORED_ECHO`].
     RenderingsQuotingUpTo(usize),
+    /// As [`Self::RenderingsOver`], with the ceiling ONE value's rendering — a leaf's and a
+    /// composite's alike — is kept up to stated by the SERVICE, and every `@sensitive`
+    /// value's rendering withheld
+    /// ([`refusing_violations_with_echoes_over_rendering_up_to_withholding_sensitive`]).
+    RenderingsOverRenderingUpToWithholdingSensitive(usize, usize),
     /// As [`Self::Renderings`], with a MAP rendered as the entries it holds
     /// ([`refusing_violations_with_mapped_echoes`]).
     MappedRenderings,
@@ -1568,6 +1655,12 @@ pub(crate) enum Echoes {
     /// holds rather than reported as a value no clause states
     /// ([`refusing_violations_with_printed_mapped_echoes_redacting_over`]).
     PrintedMappedRenderingsRedactingOver(usize, PrintedMembers),
+    /// As [`Self::PrintedMappedRenderingsRedactingOver`], with the ceiling one value a
+    /// clause QUOTES is kept up to — one leaf's own text and one composite's whole
+    /// rendering alike — stated by the SERVICE
+    /// ([`refusing_violations_with_printed_mapped_echoes_redacting_quoting_up_to`]) instead
+    /// of [`MAX_RESTORED_ECHO`].
+    PrintedMappedRenderingsRedactingQuotingUpTo(usize, PrintedMembers, usize),
     /// As [`Self::DeclaredRenderingsOver`], with the ceiling ONE COMPOSITE's rendering is
     /// kept up to stated by the SERVICE
     /// ([`refusing_violations_with_declared_echoes_rendering_up_to`]) instead of
@@ -3726,16 +3819,32 @@ pub(crate) fn is_elision_of(stored: &str, submitted: &str) -> bool {
 /// full copy of a request's strings. A body the codec cannot read at all yields nothing:
 /// there is no input to read a member off.
 #[must_use]
+// Inlined: see the note on [`read_of`] — a per-operation copy of a body that only names the
+// operation's schema and input reader is a stack frame per operation and nothing else.
+#[inline(always)]
 pub fn submitted_request_leaves<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<(String, String)> {
-    let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
+    request_leaves_read(read_of::<O>(), O::INPUT_SCHEMA, protocol, req)
+}
+
+/// [`submitted_request_leaves`] with the per-operation read handed in, so this body — the
+/// deserializer it prepares, the read and the collecting walk — is compiled ONCE for every
+/// operation of every service rather than once per operation that asks for it.
+fn request_leaves_read(
+    read: ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<(String, String)> {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
         return Vec::new();
     };
-    let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
+    let built = read(&mut *deserializer);
     drop(deserializer);
-    read.map(|input| submitted_leaves(&input, O::INPUT_SCHEMA))
+    built
+        .map(|input| submitted_leaves(&*input, schema))
         .unwrap_or_default()
 }
 
@@ -3754,16 +3863,32 @@ pub fn submitted_request_leaves<O: Operation>(
 /// that could not collect the leaves in full included, so a clause can never state a list
 /// the caller did not send. A body the codec cannot read at all yields nothing.
 #[must_use]
+// Inlined: see the note on [`read_of`] — a per-operation copy of a body that only names the
+// operation's schema and input reader is a stack frame per operation and nothing else.
+#[inline(always)]
 pub fn submitted_request_lists<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> HashMap<String, String> {
-    let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
+    request_lists_read(read_of::<O>(), O::INPUT_SCHEMA, protocol, req)
+}
+
+/// [`submitted_request_lists`] with the per-operation read handed in, for the reason
+/// [`request_leaves_read`] states: one body for the whole workspace rather than one per
+/// operation.
+fn request_lists_read(
+    read: ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> HashMap<String, String> {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
         return HashMap::new();
     };
-    let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
+    let built = read(&mut *deserializer);
     drop(deserializer);
-    read.map(|input| submitted_lists(&input, O::INPUT_SCHEMA))
+    built
+        .map(|input| submitted_lists(&*input, schema))
         .unwrap_or_default()
 }
 
@@ -3784,16 +3909,32 @@ pub fn submitted_request_lists<O: Operation>(
 /// [`submitted_renderings`] states applies — nothing here is sized by the request. A body the
 /// codec cannot read at all yields nothing.
 #[must_use]
+// Inlined: see the note on [`read_of`] — a per-operation copy of a body that only names the
+// operation's schema and input reader is a stack frame per operation and nothing else.
+#[inline(always)]
 pub fn submitted_request_rendered_lists<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> HashMap<String, String> {
-    let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
+    request_rendered_lists_read(read_of::<O>(), O::INPUT_SCHEMA, protocol, req)
+}
+
+/// [`submitted_request_rendered_lists`] with the per-operation read handed in, for the reason
+/// [`request_leaves_read`] states: one body for the whole workspace rather than one per
+/// operation.
+fn request_rendered_lists_read(
+    read: ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> HashMap<String, String> {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
         return HashMap::new();
     };
-    let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
+    let built = read(&mut *deserializer);
     drop(deserializer);
-    read.map(|input| rendered_positions(submitted_renderings(&input, O::INPUT_SCHEMA)))
+    built
+        .map(|input| rendered_positions(submitted_renderings(&*input, schema)))
         .unwrap_or_default()
 }
 
@@ -3842,6 +3983,113 @@ pub fn submitted_lists(
     order
         .into_iter()
         .map(|list| (list.to_string(), rendered_list(&elements[list])))
+        .collect()
+}
+
+/// Every member position of `input` a clause can quote, keyed by the member path the
+/// validating walk reports it at, with a MAP rendered as the entries it holds in KEY order
+/// ([`rendered_map`]).
+///
+/// The MAP sibling of [`submitted_lists`], over the SAME walk and so the same path spelling.
+/// It exists for the clause the two have in common: a `@length` on a COLLECTION member is
+/// checked on the member, so the only rendering the framework's own walk has for it is the
+/// size it measured (`51 entries`, `3 items`), and a service whose recordings show that clause
+/// quoting the collection itself restores it from here rather than rebuilding the walk —
+/// including a service that hands the validating walk a member struct of its own rather than a
+/// generated operation's input, which is why this half takes the BUILT value and not an
+/// [`Operation`] ([`refusing_violations_with_mapped_echoes`] is the operation-shaped form of
+/// the same reading).
+///
+/// Key order because a map reaches a handler (and this walk) as the built input's own
+/// unordered map, so the order its entries were written in is not the order the request
+/// carried them in; which order the service being reproduced prints them in is a fact about
+/// THAT service's own renderer and is not recoverable here.
+///
+/// A position the walk produced no rendering for is left out, so a clause can tell "no
+/// rendering" from "rendered as nothing" ([`rendered_positions`]); only the COLLECTION
+/// positions are recorded ([`RecordedPositions::CollectionsOnly`]), which is the one kind of
+/// position such a clause asks about. Every bound this module states applies: at most
+/// [`MAX_RECORDED_LEAVES`] positions, one rendering up to [`MAX_RESTORED_ECHO`],
+/// [`MAX_RECORDED_RENDERED_BYTES`] of them together.
+#[must_use]
+pub fn submitted_rendered_collections(
+    input: &dyn SerializableStruct,
+    schema: &Schema,
+) -> HashMap<String, String> {
+    rendered_positions(renderings_in(
+        input,
+        schema,
+        MAX_RECORDED_LEAVES,
+        StructureForm::MembersSet,
+        MapForm::Entries,
+        MAX_RESTORED_ECHO,
+        MAX_RESTORED_ECHO,
+        SensitiveValues::Disclosed,
+        None,
+        None,
+        RecordedPositions::CollectionsOnly,
+    ))
+}
+
+/// One value of a request at a position whose model declares a `@pattern`: where the
+/// validating walk reports that position, the value the request carried there, the
+/// expression as the model wrote it, and whether a clause about it may quote the value.
+///
+/// What it is for: the positions an operation's input SCHEMA can name are its own members and
+/// the elements of a collection on one — a member schema carries its member's name and type
+/// rather than its target shape's members — so a requirement a service has to apply ITSELF at a
+/// member of a structure the body nests is out of reach of a walk over the schema. A walk of
+/// the BUILT VALUE reaches every one of them, however deep it sits, because the schema a codec
+/// writes each leaf against is that member's own
+/// ([`submitted_leaves_declaring_patterns`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternedLeaf {
+    /// The dotted member path the validating walk reports a violation at this position on.
+    pub path: String,
+    /// The value the request carried there, as the caller submitted it.
+    pub value: String,
+    /// The expression the model declares for the position, as the model wrote it.
+    pub pattern: &'static str,
+    /// Whether the model marks the position `@sensitive`, so a clause about it quotes no
+    /// value.
+    pub sensitive: bool,
+}
+
+/// Every string-rendered leaf of `input` whose position declares a `@pattern`, in walk order
+/// — the input's own members, the elements of a collection on one, and the members of every
+/// structure the body nests, at any depth.
+///
+/// The SIBLING of [`submitted_leaves`], over the SAME walk and so the same path spelling, with
+/// the expression the model declares at each position read off the schema that leaf was
+/// written against. For a service that has to apply a member's expression itself — because the
+/// reading its own validator applies is not the one the framework's boundary applies
+/// ([`crate::unapplied_patterns`]) — and whose model declares such a member below its inputs'
+/// own members.
+///
+/// The bounds [`submitted_leaves`] states apply unchanged: a leaf that walk does not collect
+/// is not reported here either.
+#[must_use]
+pub fn submitted_leaves_declaring_patterns(
+    input: &dyn SerializableStruct,
+    schema: &Schema,
+) -> Vec<PatternedLeaf> {
+    let mut walk = SubmittedValues {
+        max_value: Some(MAX_RESTORED_ECHO),
+        patterns: true,
+        ..SubmittedValues::default()
+    };
+    let _ = walk.write_struct(schema, input);
+    walk.patterned
+        .iter()
+        .filter_map(|&(at, pattern, sensitive)| {
+            let (path, value) = walk.leaves.get(at)?;
+            Some(PatternedLeaf {
+                path: path.clone(),
+                value: value.clone(),
+                pattern,
+                sensitive,
+            })
+        })
         .collect()
 }
 

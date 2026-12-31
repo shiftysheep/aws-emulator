@@ -33,8 +33,11 @@
 //! * the DOWNLOADER ([`downloaded`]) — the agent's installer is an object of a public bucket
 //!   AWS publishes it in ([`INSTALLER_BUCKET_PREFIX`]), which this emulator holds the identity
 //!   of ([`AGENT_INSTALLER_FILE`]); an address of any other host is one this guest cannot
-//!   reach, and the downloader reports that rather than inventing a document for it. Nothing
-//!   here opens a socket or resolves a name.
+//!   reach, and the downloader reports that rather than inventing a document for it. Its
+//!   command line is read by the ONE reading of this guest's two HTTP clients this workspace
+//!   has ([`::service_common::instance_metadata_service::Invocation::read_for`]), so a fetch of
+//!   the installer states what it saves exactly as any other fetch of the same client does.
+//!   Nothing here opens a socket or resolves a name.
 //! * the FILE-MODE program ([`mode_changed`]) — this machine's tree keys a file by its path
 //!   and holds no mode for it ([`::service_common::posix_shell_volume`]), so changing a mode
 //!   changes nothing it holds; what the command reports is still the difference between a path
@@ -46,6 +49,7 @@
 //! Nothing is started, installed or reported for an agent nothing installed, and nothing here
 //! starts a process or reaches a host path.
 
+use ::service_common::instance_metadata_service::{HttpClient, Invocation};
 use ::service_common::posix_shell_session::{ProgramFiles, ProgramOutcome, ProgramStreams};
 
 /// One agent a guest of this emulator can hold.
@@ -275,123 +279,69 @@ pub fn is_agent_installer_address(address: &str) -> bool {
 /// The status the downloader exits with when the transfer was made.
 const DOWNLOAD_SUCCEEDED: i32 = 0;
 
-/// The status `wget` exits with for an address it could not reach: "4   Network failure" (the
-/// GNU Wget manual's exit-status list), which is what a guest with no route to a host answers.
-const WGET_NETWORK_FAILURE: i32 = 4;
-
-/// The status `curl` exits with for the same: "6  Couldn't resolve host" (the curl manual's
-/// exit codes).
-const CURL_COULD_NOT_RESOLVE: i32 = 6;
-
 /// The name of the downloader the CodeDeploy agent's documented installation procedure uses.
-pub const DOWNLOAD_PROGRAM: &str = "wget";
+pub const DOWNLOAD_PROGRAM: &str = ::service_common::instance_metadata_service::DOWNLOADER_CLIENT;
 
 /// The name of the transfer program a guest of this platform ships, which the same procedure
 /// is also written with.
-pub const TRANSFER_PROGRAM: &str = "curl";
+pub const TRANSFER_PROGRAM: &str = ::service_common::instance_metadata_service::TRANSFER_CLIENT;
 
 /// The name of the program that changes a file's mode.
 pub const MODE_PROGRAM: &str = "chmod";
 
-/// One invocation of a downloader, as its words state it: the address it names and the path it
-/// was told to save it under.
-#[derive(Debug, Default)]
-struct Download {
-    /// The address the invocation names, empty where it named none.
-    address: String,
-    /// The path the answer is saved at, for an invocation that named one.
-    destination: Option<String>,
-    /// Whether the invocation asked for the address's own last segment as the destination
-    /// (`curl -O`).
-    remote_name: bool,
-}
-
-/// The options either downloader takes a VALUE for that this program reads: where to save what
-/// it fetched.
-const DESTINATION_OPTIONS: &[&str] = &["-O", "--output-document", "-o", "--output"];
-
-impl Download {
-    /// `arguments` as one invocation, or `None` for a form this program does not perform: an
-    /// option carrying a value it does not read, or more than one address.
-    ///
-    /// `remote_name_flag` is the valueless spelling of "save it under its own name", which
-    /// `curl` writes `-O` and `wget` does not have — so for `wget` the same word is the option
-    /// that CARRIES the destination.
-    fn read(arguments: &[String], remote_name_flag: bool) -> Option<Self> {
-        let mut download = Self::default();
-        let mut words = arguments.iter();
-        while let Some(word) = words.next() {
-            if !word.starts_with('-') {
-                if !download.address.is_empty() {
-                    return None;
-                }
-                download.address = word.clone();
-                continue;
-            }
-            if remote_name_flag && (word == "-O" || word == "--remote-name") {
-                download.remote_name = true;
-                continue;
-            }
-            let (option, value) = match word.starts_with("--").then(|| word.split_once('=')) {
-                Some(Some((option, value))) => (option.to_string(), Some(value.to_string())),
-                _ => (word.clone(), None),
-            };
-            if DESTINATION_OPTIONS.contains(&option.as_str()) {
-                download.destination = Some(match value {
-                    Some(value) => value,
-                    None => words.next()?.clone(),
-                });
-                continue;
-            }
-            // Every other option is one that changes how much the program says about itself or
-            // how long it would wait, neither of which changes what it fetched.
-        }
-        (!download.address.is_empty()).then_some(download)
-    }
-
-    /// The path what was fetched is saved at, as the machine's tree keys one: the destination
-    /// the invocation named, else the address's own last segment.
-    fn destination(&self) -> Option<String> {
-        let named = match &self.destination {
-            Some(named) => named.clone(),
-            None => saved_as(&self.address)?,
-        };
-        machine_path(&named)
-    }
-}
-
 /// What a downloader answers for `arguments`, or `None` for an invocation it performs nothing
 /// of — which the session reports as a command it could not run.
 ///
-/// `program` is the downloader the command named, which decides the status an address this
-/// guest cannot reach answers with and whether `-O` carries a path or asks for the address's
-/// own name. A fetch of the agent's installer writes that artifact at the path the invocation
-/// saves to; every other address is one nothing of this guest can reach, which is a failure of
-/// the transfer rather than a document.
+/// The command line is read by the ONE reading of these two clients this workspace has
+/// ([`::service_common::instance_metadata_service::Invocation::read_for`]), the same reading
+/// every other request a guest makes with them is read by
+/// ([`super::guest_http_client::fetched`]) — so an invocation states the same thing here as it
+/// does there, however it is written: an option's value joined to it or in the word after it,
+/// and the single-letter options GROUPED behind one `-` with the one that carries a value last
+/// (`curl -fsSo PATH`), which is the spelling the Utility Syntax Guidelines state and both
+/// clients take.
+///
+/// `program` is the client the command named, which decides the status an address this guest
+/// cannot reach answers with and whether `-O` carries a path or asks for the address's own
+/// name. A fetch of the agent's installer writes that artifact at the path the invocation saves
+/// to; every other address is one nothing of this guest can reach, which is a failure of the
+/// transfer rather than a document.
 #[must_use]
 pub fn downloaded(
     program: &str,
     arguments: &[String],
     files: &mut dyn ProgramFiles,
 ) -> Option<ProgramOutcome> {
-    let curl = program == TRANSFER_PROGRAM;
-    let download = Download::read(arguments, curl)?;
+    let client = HttpClient::invoked(program)?;
+    // The reading above refuses an invocation naming no address at all, so every invocation
+    // past it names one.
+    let invocation = Invocation::read_for(client, arguments)?;
     let unreachable = || {
         Some(ProgramOutcome {
-            status: if curl {
-                CURL_COULD_NOT_RESOLVE
-            } else {
-                WGET_NETWORK_FAILURE
-            },
+            status: client.could_not_resolve(),
             output: Vec::new(),
         })
     };
-    if !is_agent_installer_address(&download.address) {
+    if !is_agent_installer_address(&invocation.url) {
         return unreachable();
     }
-    // `curl` writes what it fetched to its own output unless it was told to save it, which is
-    // what `-O` and `-o` are for; `wget` saves it either way.
-    if curl && download.destination.is_none() && !download.remote_name {
+    // Where the invocation asked for what it fetched: the path it named, the address's own last
+    // segment, or — for an invocation that asked for neither, which `curl` answers on its own
+    // output — nowhere, which is where the document itself is written instead.
+    let named = match invocation.output.as_deref() {
+        Some(super::guest_http_client::STANDARD_OUTPUT) => None,
+        Some(named) => Some(named.to_string()),
+        None if invocation.remote_name => Some(saved_as(&invocation.url)?),
+        None => None,
+    };
+    let destination = match named {
+        // A destination the machine's tree names no path for is a form this program performs
+        // nothing of rather than a transfer it reports: the client opens that file before it
+        // fetches anything, and names no document it could not open one for.
+        Some(named) => Some(machine_path(&named)?),
+        None => None,
+    };
+    let Some(destination) = destination else {
         return Some(ProgramOutcome {
             status: DOWNLOAD_SUCCEEDED,
             output: AGENT_INSTALLER_FILE
@@ -399,10 +349,14 @@ pub fn downloaded(
                 .map(str::to_string)
                 .collect(),
         });
-    }
-    let destination = download.destination()?;
+    };
     if !files.write(&destination, AGENT_INSTALLER_FILE) {
-        return unreachable();
+        // A path the machine's tree would not take the document at is what that client reports
+        // as a write of its own it could not make.
+        return Some(ProgramOutcome {
+            status: client.write_error(),
+            output: Vec::new(),
+        });
     }
     Some(ProgramOutcome {
         status: DOWNLOAD_SUCCEEDED,
@@ -495,6 +449,25 @@ mod tests {
         }
     }
 
+    /// A tree that takes NO write, so the programs above can be asked what they answer for a
+    /// destination the machine's storage will not hold the document at.
+    #[derive(Debug, Default)]
+    struct FullTree;
+
+    impl ProgramFiles for FullTree {
+        fn read(&self, _path: &str) -> Option<String> {
+            None
+        }
+
+        fn write(&mut self, _path: &str, _contents: &str) -> bool {
+            false
+        }
+
+        fn remove(&mut self, _path: &str) -> bool {
+            false
+        }
+    }
+
     /// RULE: the agent's installer is the object its own bucket publishes, and no other
     /// address names it.
     #[test]
@@ -530,17 +503,21 @@ mod tests {
     }
 
     /// RULE: a downloader fetching the installer saves that artifact where the invocation
-    /// saves it, and an address this guest cannot reach writes nothing and fails.
+    /// saves it — whichever spelling the invocation states that in, the single-letter options
+    /// grouped behind one `-` with the one carrying the destination last included — and an
+    /// address this guest cannot reach writes nothing and fails.
     #[test]
     fn a_download_writes_the_artifact_it_fetched() {
         let installer = "https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install";
         /// One row: the program the case invokes, the words it invokes it with, the path the
-        /// fetched artifact is written at, and the status the program exits with.
+        /// fetched artifact is written at, whether the document itself is on the program's own
+        /// output, and the status the program exits with.
         struct Fetch {
             case: &'static str,
             program: &'static str,
             words: &'static [&'static str],
             written: Option<&'static str>,
+            on_output: bool,
             status: i32,
         }
         let rows: &[Fetch] = &[
@@ -549,6 +526,7 @@ mod tests {
                 program: DOWNLOAD_PROGRAM,
                 words: &["https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install"],
                 written: Some("install"),
+                on_output: false,
                 status: 0,
             },
             Fetch {
@@ -560,6 +538,30 @@ mod tests {
                     "https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install",
                 ],
                 written: Some("/tmp/agent-install"),
+                on_output: false,
+                status: 0,
+            },
+            Fetch {
+                case: "wget with its destination grouped behind its quiet flag",
+                program: DOWNLOAD_PROGRAM,
+                words: &[
+                    "-qO",
+                    "/tmp/agent-install",
+                    "https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install",
+                ],
+                written: Some("/tmp/agent-install"),
+                on_output: false,
+                status: 0,
+            },
+            Fetch {
+                case: "wget asked for the document on its own output",
+                program: DOWNLOAD_PROGRAM,
+                words: &[
+                    "-qO-",
+                    "https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install",
+                ],
+                written: None,
+                on_output: true,
                 status: 0,
             },
             Fetch {
@@ -570,6 +572,7 @@ mod tests {
                     "https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install",
                 ],
                 written: Some("install"),
+                on_output: false,
                 status: 0,
             },
             Fetch {
@@ -581,6 +584,49 @@ mod tests {
                     "https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install",
                 ],
                 written: Some("/tmp/install"),
+                on_output: false,
+                status: 0,
+            },
+            Fetch {
+                case: "curl with its destination grouped behind three other flags",
+                program: TRANSFER_PROGRAM,
+                words: &[
+                    "-fsSo",
+                    "/tmp/cd-install",
+                    "https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install",
+                ],
+                written: Some("/tmp/cd-install"),
+                on_output: false,
+                status: 0,
+            },
+            Fetch {
+                case: "curl with its destination joined to the grouped option",
+                program: TRANSFER_PROGRAM,
+                words: &[
+                    "-sLo/tmp/cd-install",
+                    "https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install",
+                ],
+                written: Some("/tmp/cd-install"),
+                on_output: false,
+                status: 0,
+            },
+            Fetch {
+                case: "curl naming its destination by the long option",
+                program: TRANSFER_PROGRAM,
+                words: &[
+                    "--output=/tmp/cd-install",
+                    "https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install",
+                ],
+                written: Some("/tmp/cd-install"),
+                on_output: false,
+                status: 0,
+            },
+            Fetch {
+                case: "curl naming the address alone, which writes the document itself",
+                program: TRANSFER_PROGRAM,
+                words: &["https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install"],
+                written: None,
+                on_output: true,
                 status: 0,
             },
             Fetch {
@@ -588,7 +634,16 @@ mod tests {
                 program: DOWNLOAD_PROGRAM,
                 words: &["https://example.invalid/latest/install"],
                 written: None,
-                status: WGET_NETWORK_FAILURE,
+                on_output: false,
+                status: HttpClient::Downloader.could_not_resolve(),
+            },
+            Fetch {
+                case: "an address this guest cannot reach, fetched with the other client",
+                program: TRANSFER_PROGRAM,
+                words: &["-fsSo", "/tmp/cd-install", "https://example.invalid/latest/install"],
+                written: None,
+                on_output: false,
+                status: HttpClient::Transfer.could_not_resolve(),
             },
         ];
         for Fetch {
@@ -596,6 +651,7 @@ mod tests {
             program,
             words,
             written,
+            on_output,
             status,
         } in rows
         {
@@ -621,6 +677,55 @@ mod tests {
                     tree.0
                 ),
             }
+            let document: Vec<String> = if *on_output {
+                AGENT_INSTALLER_FILE.lines().map(str::to_string).collect()
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                answered.output, document,
+                "case {case:?}: expected {document:?} on the program's own output, got {:?}",
+                answered.output
+            );
+        }
+        // A destination the machine's storage will not hold the document at is a write the
+        // client reports as one of its own it could not make, for either client.
+        for (option, client) in [
+            ("--output", HttpClient::Transfer),
+            ("--output-document", HttpClient::Downloader),
+        ] {
+            let case = format!("{} saving where the machine takes nothing", client.program());
+            let words = vec![
+                option.to_string(),
+                "/tmp/cd-install".to_string(),
+                installer.to_string(),
+            ];
+            let answered = downloaded(client.program(), &words, &mut FullTree)
+                .unwrap_or_else(|| panic!("case {case:?}: the program must answer"));
+            assert_eq!(
+                answered.status,
+                client.write_error(),
+                "case {case:?}: expected the status that client reports a write it could not \
+                 make with, got {}",
+                answered.status
+            );
+            assert!(
+                answered.output.is_empty(),
+                "case {case:?}: expected no document where nothing was written, got {:?}",
+                answered.output
+            );
+        }
+        // A destination naming no path at all is a form the program performs nothing of.
+        for (option, client) in [
+            ("--output", HttpClient::Transfer),
+            ("--output-document", HttpClient::Downloader),
+        ] {
+            let case = format!("{} saving under no name at all", client.program());
+            let words = vec![option.to_string(), String::new(), installer.to_string()];
+            assert!(
+                downloaded(client.program(), &words, &mut Tree::default()).is_none(),
+                "case {case:?}: expected an invocation naming no destination path to run nothing"
+            );
         }
         // The artifact the installer address serves is the one the installer program runs.
         let mut tree = Tree::default();

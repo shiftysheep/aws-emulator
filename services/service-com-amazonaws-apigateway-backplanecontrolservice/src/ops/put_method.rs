@@ -350,6 +350,25 @@ pub const METHOD_REQUEST_PATH_LOCATION: &str = "path";
 pub const METHOD_REQUEST_PARAMETER_LOCATIONS: &[&str] =
     &["querystring", METHOD_REQUEST_PATH_LOCATION, "header"];
 
+/// The method request's own BODY as a mapping expression names it WHOLE:
+/// `method.request.body`.
+///
+/// A parameter of the INTEGRATION request may be mapped from the client's body as well as from
+/// a parameter of the method — the body taken whole, or one field of it named by a JSON
+/// expression ([`METHOD_REQUEST_BODY_PREFIX`]) — which is how a backend header or query value
+/// carrying a field of the payload is written. It names no parameter of the method
+/// ([`is_method_request_parameter`]), so the method declares nothing for it: what it resolves
+/// to is read off the body the request carried, at every invocation
+/// (`crate::service::invoke::integration_mapping`).
+///
+/// Hand-written for the reason [`METHOD_REQUEST_PARAMETER_PREFIX`] is: the model types the map
+/// value as a bare `String` and declares no pattern for it.
+pub const METHOD_REQUEST_BODY_SOURCE: &str = "method.request.body";
+
+/// The same source naming ONE FIELD of that body, by the JSON expression after the member
+/// separator: `method.request.body.{JSON-expression}`; see [`METHOD_REQUEST_BODY_SOURCE`].
+pub const METHOD_REQUEST_BODY_PREFIX: &str = "method.request.body.";
+
 /// Whether `key` is a `method.request.{location}.{name}` mapping expression naming a
 /// parameter: the documented prefix, one of the documented locations, and a non-empty
 /// parameter name.

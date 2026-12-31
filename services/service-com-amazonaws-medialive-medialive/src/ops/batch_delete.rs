@@ -233,11 +233,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own and reported on its own, so the call itself answers 200 even when
         // every resource named in it was refused.
         let mut results = Results::default();
+        // The inputs this batch ACCEPTED the delete of: the outputs each of them owns on a
+        // MediaConnect flow go with the input, and that write is made with this store's lock
+        // released, so the ARNs are collected here and reconciled below.
+        let mut deleted_input_arns: Vec<String> = Vec::new();
         for id in input.channel_ids.unwrap_or_default() {
             results.push(delete_channel(&mut state, &id, now)?);
         }
         for id in input.input_ids.unwrap_or_default() {
-            results.push(delete_input(&mut state, &id, now)?);
+            // An input a MediaConnect ROUTER OUTPUT still feeds is in use, exactly as it is
+            // for `DeleteInput`: the connection is the output's to break, so this delete is
+            // refused while it stands. Asked of the service that OWNS the connection
+            // (`crate::state::router_connections`), which reads its own store and no other.
+            let connected = state
+                .inputs
+                .get(&id)
+                .map(|held| held.arn.clone())
+                .and_then(|arn| {
+                    crate::state::router_output_still_connected(&*self.engine, &arn)
+                });
+            let outcome = delete_input(&mut state, &id, now, connected)?;
+            if let Outcome::Successful(result) = &outcome {
+                if let Some(arn) = result.arn.clone() {
+                    deleted_input_arns.push(arn);
+                }
+            }
+            results.push(outcome);
         }
         for id in input.input_security_group_ids.unwrap_or_default() {
             results.push(delete_input_security_group(&mut state, &id)?);
@@ -245,7 +266,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for id in input.multiplex_ids.unwrap_or_default() {
             results.push(delete_multiplex(&mut state, &id, now)?);
         }
+        drop(state);
 
+        // Every input whose delete this batch accepted gives up the outputs it owned on the
+        // MediaConnect flows it named, through the one reconciliation `DeleteInput` goes
+        // through (`crate::state::media_connect_managed_outputs`) — so a batch delete and a
+        // single delete cannot leave different flows behind.
+        for arn in &deleted_input_arns {
+            crate::state::reconcile_managed_flow_outputs(&*self.engine, arn, &[]);
+        }
         Ok(BatchDeleteOutput {
             failed: Some(results.failed),
             successful: Some(results.successful),
@@ -288,14 +317,16 @@ fn delete_channel(
 }
 
 /// One input's delete, under exactly `DeleteInput`'s rule: an input a channel
-/// still attaches is a conflict, and any other is accepted — a repeated delete
-/// included, since the state it asks for is the one the input is already in or
-/// heading for. An accepted delete puts a detached input in `DELETING`, owing
+/// still attaches — or one a MediaConnect router output still feeds, which is
+/// what `connected` names — is a conflict, and any other is accepted — a repeated
+/// delete included, since the state it asks for is the one the input is already in
+/// or heading for. An accepted delete puts a detached input in `DELETING`, owing
 /// the terminal `DELETED` state the clock then makes due.
 fn delete_input(
     state: &mut State,
     id: &str,
     now: ::std::time::SystemTime,
+    connected: Option<String>,
 ) -> Result<Outcome, BatchDeleteError> {
     let Some(input) = state.inputs.get(id) else {
         return Ok(not_found("Input", id));
@@ -309,6 +340,15 @@ fn delete_input(
             Some(arn),
             failure_code::CONFLICT,
             crate::state::busy_input_message(id),
+        ));
+    }
+
+    if let Some(router_output_arn) = connected {
+        return Ok(refused(
+            id,
+            Some(arn),
+            failure_code::CONFLICT,
+            crate::state::connected_router_output_message(&router_output_arn),
         ));
     }
 

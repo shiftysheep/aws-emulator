@@ -171,9 +171,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // states it: an `instanceId` naming no instance of this account is refused by the
         // authorization step, before this instance's data lake is read at all — which is why
         // this operation models `AccessDeniedException` and no `ResourceNotFoundException`.
-        if let Some(message) =
-            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
-        {
+        // The sentence is the DATA LAKE's own, which is the API serving this route.
+        if let Some(message) = crate::service::instance_authorization::data_lake_instance_refusal(
+            &store,
+            &input.instance_id,
+        ) {
             return Err(ListDataLakeNamespacesErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: Some(message),

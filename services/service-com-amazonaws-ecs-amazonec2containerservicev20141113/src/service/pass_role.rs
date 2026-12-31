@@ -15,6 +15,11 @@
 //! * the role a service lets Amazon ECS call a load balancer with ("the name or full Amazon
 //!   Resource Name (ARN) of the IAM role that allows Amazon ECS to make calls to your load
 //!   balancer on your behalf", `CreateService$role`);
+//! * the role a service lets Amazon ECS shift its traffic between two target groups with ("the
+//!   IAM role that grants Amazon ECS permission to call the Elastic Load Balancing APIs for
+//!   you", `AdvancedConfiguration$roleArn`) and the one it lets Amazon ECS run a deployment
+//!   lifecycle hook under ("the IAM role that grants Amazon ECS permission to call Lambda
+//!   functions on your behalf", `DeploymentLifecycleHook$roleArn`);
 //! * and every INFRASTRUCTURE role Amazon ECS manages a resource of the account with — "the
 //!   Amazon ECS infrastructure IAM role that is used to manage your Amazon Web Services
 //!   infrastructure": a Managed Instances provider's capacity
@@ -224,8 +229,9 @@ fn references_of<Eng: Send + Sync + 'static>(
                 references
             }),
         // A service hands over the role Amazon ECS reaches its load balancer with, the
-        // infrastructure roles its volume and VPC Lattice configurations name, and the pair
-        // the revision its tasks run declares.
+        // infrastructure roles its volume and VPC Lattice configurations name, the roles its
+        // blue/green bindings and deployment lifecycle hooks name, and the pair the revision its
+        // tasks run declares.
         "CreateService" => {
             read_input::<CreateServiceInput>(protocol, CREATE_SERVICE_INPUT_SCHEMA, req)
                 .map_or_else(Vec::new, |input| {
@@ -239,13 +245,18 @@ fn references_of<Eng: Send + Sync + 'static>(
                         input.volume_configurations,
                         input.vpc_lattice_configurations,
                     ));
+                    managed.extend(deployment_managed_roles(
+                        input.load_balancers,
+                        input.deployment_configuration,
+                    ));
                     references.extend(managed_by(managed));
                     references
                 })
         }
-        // An update hands over the same infrastructure roles for the configurations it
-        // replaces, and the revision's pair when it moves the service onto one; it names no
-        // load-balancer role of its own.
+        // An update hands over the same infrastructure, blue/green and lifecycle-hook roles for
+        // the configurations it replaces, and the revision's pair when it moves the service onto
+        // one; it names no `role` of its own — the role a service registers its targets through
+        // is fixed when it is made.
         "UpdateService" => {
             read_input::<UpdateServiceInput>(protocol, UPDATE_SERVICE_INPUT_SCHEMA, req)
                 .map_or_else(Vec::new, |input| {
@@ -258,14 +269,25 @@ fn references_of<Eng: Send + Sync + 'static>(
                         input.volume_configurations,
                         input.vpc_lattice_configurations,
                     )));
+                    references.extend(managed_by(deployment_managed_roles(
+                        input.load_balancers,
+                        input.deployment_configuration,
+                    )));
                     references
                 })
         }
-        // A task set runs a revision of its own, so it hands over that revision's pair.
+        // A task set runs a revision of its own, so it hands over that revision's pair — and
+        // the role each of its own load-balancer bindings names for the traffic shift.
         "CreateTaskSet" => {
             read_input::<CreateTaskSetInput>(protocol, CREATE_TASK_SET_INPUT_SCHEMA, req)
                 .map_or_else(Vec::new, |input| {
-                    run_as(revision_roles(engine, region, Some(&input.task_definition)))
+                    let mut references =
+                        run_as(revision_roles(engine, region, Some(&input.task_definition)));
+                    references.extend(managed_by(deployment_managed_roles(
+                        input.load_balancers,
+                        None,
+                    )));
+                    references
                 })
         }
         // The role Amazon ECS manages a Managed Instances provider's capacity as.
@@ -389,6 +411,38 @@ fn service_infrastructure_roles(
                 .into_iter()
                 .take(MAX_PASSED_ROLES)
                 .map(|configuration| Some(configuration.role_arn)),
+        )
+        .collect()
+}
+
+/// The roles a service's own LOAD-BALANCER and DEPLOYMENT settings hand Amazon ECS: the one each
+/// `loadBalancers` entry's blue/green configuration names ("the IAM role that grants Amazon ECS
+/// permission to call the Elastic Load Balancing APIs for you", `AdvancedConfiguration$roleArn`),
+/// then the one each deployment lifecycle hook names ("the IAM role that grants Amazon ECS
+/// permission to call Lambda functions on your behalf", `DeploymentLifecycleHook$roleArn`).
+///
+/// Both are roles AMAZON ECS acts under rather than roles a task runs as — it shifts the traffic
+/// and invokes the hook's function itself — so they are handed to Amazon ECS, exactly as the
+/// load-balancer role of `CreateService$role` is. At most [`MAX_PASSED_ROLES`] entries of each
+/// list are read, so the work one request costs stays this service's figure rather than the
+/// length of a list a caller sent.
+fn deployment_managed_roles(
+    load_balancers: Option<Vec<LoadBalancer>>,
+    deployment: Option<DeploymentConfiguration>,
+) -> Vec<Option<String>> {
+    load_balancers
+        .unwrap_or_default()
+        .into_iter()
+        .take(MAX_PASSED_ROLES)
+        .filter_map(|balancer| balancer.advanced_configuration)
+        .map(|advanced| advanced.role_arn)
+        .chain(
+            deployment
+                .and_then(|configuration| configuration.lifecycle_hooks)
+                .unwrap_or_default()
+                .into_iter()
+                .take(MAX_PASSED_ROLES)
+                .map(|hook| hook.role_arn),
         )
         .collect()
 }
@@ -579,6 +633,111 @@ mod tests {
             MAX_PASSED_ROLES,
             "case \"a list longer than the bound\": expected {MAX_PASSED_ROLES} roles, got \
              {judged:?}"
+        );
+    }
+
+    /// One `loadBalancers` entry whose blue/green configuration names `role` — and one that
+    /// states no configuration at all when `role` is `None`.
+    fn binding(role: Option<&str>) -> LoadBalancer {
+        LoadBalancer {
+            target_group_arn: Some("a-group".to_string()),
+            advanced_configuration: role.map(|role| AdvancedConfiguration {
+                role_arn: Some(role.to_string()),
+                ..AdvancedConfiguration::default()
+            }),
+            ..LoadBalancer::default()
+        }
+    }
+
+    /// A deployment configuration whose lifecycle hooks name `roles`.
+    fn hooks(roles: &[&str]) -> DeploymentConfiguration {
+        DeploymentConfiguration {
+            lifecycle_hooks: Some(
+                roles
+                    .iter()
+                    .map(|role| DeploymentLifecycleHook {
+                        role_arn: Some((*role).to_string()),
+                        ..DeploymentLifecycleHook::default()
+                    })
+                    .collect(),
+            ),
+            ..DeploymentConfiguration::default()
+        }
+    }
+
+    /// One row of the deployment-settings table: the case, the bindings the request carries, the
+    /// deployment configuration it carries, and the references the two hand over.
+    type SettingsRow = (
+        &'static str,
+        Option<Vec<LoadBalancer>>,
+        Option<DeploymentConfiguration>,
+        Vec<&'static str>,
+    );
+
+    /// RULE: a service's own load-balancer and deployment settings hand over every role they
+    /// name — the traffic-shift role of each binding's blue/green configuration and the role of
+    /// each deployment lifecycle hook — and a setting that names none hands nothing over.
+    #[test]
+    fn a_services_deployment_settings_hand_over_the_roles_they_name() {
+        let rows: Vec<SettingsRow> = vec![
+            ("neither member stated", None, None, Vec::new()),
+            (
+                "a binding with no blue/green configuration",
+                Some(vec![binding(None)]),
+                None,
+                Vec::new(),
+            ),
+            (
+                "a binding whose blue/green configuration names one",
+                Some(vec![binding(Some("shift"))]),
+                None,
+                vec!["shift"],
+            ),
+            (
+                "a lifecycle hook naming one",
+                None,
+                Some(hooks(&["hook"])),
+                vec!["hook"],
+            ),
+            (
+                "both, the binding's first",
+                Some(vec![binding(Some("shift"))]),
+                Some(hooks(&["hook"])),
+                vec!["shift", "hook"],
+            ),
+            (
+                "a hook that names no role",
+                None,
+                Some(DeploymentConfiguration {
+                    lifecycle_hooks: Some(vec![DeploymentLifecycleHook::default()]),
+                    ..DeploymentConfiguration::default()
+                }),
+                Vec::new(),
+            ),
+        ];
+        for (case, load_balancers, deployment, expected) in rows {
+            let answered: Vec<String> = deployment_managed_roles(load_balancers, deployment)
+                .into_iter()
+                .flatten()
+                .collect();
+            let expected: Vec<String> = expected.into_iter().map(ToString::to_string).collect();
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+
+        // And each list is bounded by this service's own figure rather than by the length a
+        // caller sent.
+        let long: Vec<LoadBalancer> = (0..MAX_PASSED_ROLES * 3)
+            .map(|index| binding(Some(&format!("shift{index}"))))
+            .collect();
+        let answered = deployment_managed_roles(Some(long), None);
+        assert_eq!(
+            answered.len(),
+            MAX_PASSED_ROLES,
+            "case \"a list longer than the bound\": expected {MAX_PASSED_ROLES} references, got \
+             {answered:?}"
         );
     }
 }

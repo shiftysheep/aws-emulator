@@ -612,7 +612,7 @@ fn refusals() -> Vec<RefusalRow> {
                 p("TimeRange.1.EndWeekDay", "wednesday"),
                 p("TimeRange.1.EndHour", "8"),
             ],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a time range start hour one past the last hour of the day",

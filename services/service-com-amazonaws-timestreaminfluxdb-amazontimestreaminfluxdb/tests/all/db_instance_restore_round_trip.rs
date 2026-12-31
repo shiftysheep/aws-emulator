@@ -43,7 +43,9 @@ use service_com_amazonaws_timestreaminfluxdb_amazontimestreaminfluxdb as influxd
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_cluster_marketplace_subscription::assert_missing_subscription_refusal;
-use crate::db_instance_lifecycle::{call_in, ok, router, router_and_engine, ACCOUNT};
+use crate::db_instance_lifecycle::{
+    call_in, ok, router, router_and_engine, ACCOUNT, NOT_FOUND_STATUS,
+};
 use crate::influx_data_plane_round_trip::{address, basic, exchange, poll_health, stored_points};
 
 /// How long this suite waits for a clock-owed settle before giving up: far above the span
@@ -352,7 +354,7 @@ async fn delete_and_release(router: &MultiServiceRouter, case: &RoundTrip, round
     )
     .await;
     assert_eq!(
-        status, 404,
+        status, NOT_FOUND_STATUS,
         "case {label:?}: a deleted id must stop resolving at once, got {status} with {body}"
     );
     assert!(
@@ -966,7 +968,7 @@ async fn a_backup_restores_a_resource_after_its_source_is_deleted() {
     )
     .await;
     assert_eq!(
-        status, 404,
+        status, NOT_FOUND_STATUS,
         "case {case:?}: the source must be gone before the restore, got {status} with {gone}"
     );
 
@@ -1303,9 +1305,11 @@ async fn a_restore_refuses_a_backup_or_a_name_that_does_not_resolve() {
         RefusalCase {
             label: "a backup identifier nothing resolves",
             request: json!({ "name": "nowhere", "dbBackupId": unknown_backup }),
-            status: 404,
+            status: NOT_FOUND_STATUS,
             error: "ResourceNotFoundException",
-            message: Some(format!("DB backup {unknown_backup} not found")),
+            message: Some(format!(
+                "DbBackup {unknown_backup} not found for account {ACCOUNT}"
+            )),
         },
         RefusalCase {
             label: "a new resource under a name a live instance holds",
@@ -1325,7 +1329,7 @@ async fn a_restore_refuses_a_backup_or_a_name_that_does_not_resolve() {
                 "dbBackupId": &backup_id,
                 "restoreMode": "REPLACE_EXISTING",
             }),
-            status: 404,
+            status: NOT_FOUND_STATUS,
             error: "ResourceNotFoundException",
             message: Some(format!(
                 "The DbInstance with name [never-created], customer [{ACCOUNT}] does not \
@@ -1340,7 +1344,7 @@ async fn a_restore_refuses_a_backup_or_a_name_that_does_not_resolve() {
                 "restoreMode": "REPLACE_EXISTING",
                 "deploymentType": "MULTI_NODE_READ_REPLICAS",
             }),
-            status: 404,
+            status: NOT_FOUND_STATUS,
             error: "ResourceNotFoundException",
             message: Some(format!(
                 "The DbCluster with name [never-created], customer [{ACCOUNT}] does not \

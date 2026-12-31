@@ -282,14 +282,17 @@ pub struct UnprocessableEntity {
 }
 
 impl UnprocessableEntity {
-    /// A violation of ONE input member: `errors` is `{<wire name>: [<phrase>]}` and
-    /// the message is the member's name in snake case followed by the phrase.
+    /// A violation of ONE input member: `errors` is `{<member path>: [<phrase>]}` and the
+    /// message is that path in snake case followed by the phrase.
     ///
-    /// `member` is the member's WIRE name (its `@jsonName`, e.g. `packagingGroupId`),
-    /// which is what a client keys its per-field rendering on; the message spells the
-    /// same member in snake case (`packaging_group_id does not exist`). `phrase` is
-    /// the constraint that was violated, stated as a verb phrase about the member
-    /// (`does not exist`, `must not be empty`) and carrying no trailing period.
+    /// `member` is the path the REQUEST names the member by, which is what a client keys
+    /// its per-field rendering on: the top-level member under the name it travels on the
+    /// wire (its `@jsonName`, e.g. `packagingGroupId`), and each member below it under the
+    /// name the model declares (`authorization.SecretsRoleArn`), as
+    /// [`crate::state::constraint_violations`] states it. The message spells that same path
+    /// in snake case (`packaging_group_id does not exist`). `phrase` is the constraint that
+    /// was violated, stated as a verb phrase about the member (`does not exist`,
+    /// `is missing`) and carrying no trailing period.
     pub fn member(member: &str, phrase: impl Into<String>) -> Self {
         let phrase = phrase.into();
         Self {
@@ -317,12 +320,14 @@ impl UnprocessableEntity {
     ///
     /// A request's parameters are validated TOGETHER, and the `errors` map is
     /// per-attribute, so a caller that sent two invalid members is told about both
-    /// rather than fixing one to discover the other. Each entry is a member's WIRE
-    /// name (dotted for a nested member, `authorization.secretsRoleArn`) and the
-    /// constraint phrase it violated, worded exactly as [`Self::member`] words a
+    /// rather than fixing one to discover the other. Each entry is a member's own
+    /// request path (dotted for a nested member, `authorization.SecretsRoleArn`) and
+    /// the constraint phrase it violated, worded exactly as [`Self::member`] words a
     /// single one; the message states each attribution in turn, separated by `, `.
     /// With one violation this produces precisely what [`Self::member`] does, so a
-    /// client parses one form however many members were at fault.
+    /// client parses one form however many members were at fault. The same member may
+    /// appear twice — a member whose value broke two rules broke both — in which case
+    /// its `errors` entry carries both phrases in the order they are stated.
     pub fn members(violations: Vec<(String, String)>) -> Option<Self> {
         if violations.is_empty() {
             return None;
@@ -353,13 +358,19 @@ impl UnprocessableEntity {
     }
 }
 
-/// An input member's wire name (`packagingGroupId`) as the message spells it
-/// (`packaging_group_id`).
+/// An input member's path (`packagingGroupId`, `dashPackage.DashManifests[0].Profile`) as
+/// the message spells it (`packaging_group_id`, `dash_package.dash_manifests[0].profile`).
+///
+/// Each member of a dotted path is a word of its own, so the `.` between two of them is a
+/// word BOUNDARY: the member after it starts a new name and takes no leading `_`, whichever
+/// case the path spells it in. That is what lets one path serve both renderings — the
+/// `errors` key names each member as the request does, and the message names the same
+/// members in snake case.
 fn snake_case(member: &str) -> String {
     let mut out = String::with_capacity(member.len() + 4);
     for ch in member.chars() {
         if ch.is_ascii_uppercase() {
-            if !out.is_empty() {
+            if !out.is_empty() && !out.ends_with('.') {
                 out.push('_');
             }
             out.push(ch.to_ascii_lowercase());

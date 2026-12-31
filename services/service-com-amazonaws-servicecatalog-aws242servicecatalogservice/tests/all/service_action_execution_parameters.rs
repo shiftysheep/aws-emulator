@@ -610,7 +610,7 @@ async fn an_unresolved_resource_is_refused_with_the_modelled_not_found() {
         // The provisioned product is resolved first, so a row naming an unknown one is
         // refused for that whatever the action it names.
         let expected = match case.provisioned_product_id {
-            Some(id) => format!("Provisioned product not found: {id}"),
+            Some(id) => format!("ProvisionedProduct not found: {id}"),
             None => expected,
         };
 

@@ -14,10 +14,11 @@
 //! that matched them has answered, and a subscriber drains its whole slice in one look
 //! per ten messages however long a wait it names.**
 //!
-//! Why that is the axis worth its own suite: the sibling suites
-//! [`crate::events_bulk_fan_out_onto_a_holding_queue`] (the started binary),
+//! Why that is the axis worth its own suite: the owning crate's own
+//! `services/service-com-amazonaws-eventbridge-awsevents/tests/all/bulk_fan_out.rs` and the
+//! husks beside this file ([`crate::events_bulk_fan_out_onto_a_holding_queue`],
 //! [`crate::custom_bus_fan_out_across_matcher_families`] and
-//! [`crate::zz_bulk_profile`] (the assembled router) already pin WHICH events each of
+//! [`crate::zz_bulk_profile`]) already pin WHICH events each of
 //! the four matcher families selects, over a thousand-event workload, drained with
 //! SHORT polls — a verdict no wait is part of. None of them can see what a WATCHING
 //! consumer sees: an emulator that parked an available message until the span expired,

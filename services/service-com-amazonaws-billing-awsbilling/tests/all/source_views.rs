@@ -25,8 +25,8 @@ use serde_json::{json, Value};
 // `error_code` — already exists for the billing-view lifecycle suite, so this
 // module reuses it instead of building a second one.
 use crate::billing_views::{
-    call, emulator, emulator_with_engine, error_code, plant_source_views, ABSENT_ARN, ACCOUNT_ID,
-    PRIMARY_ARN,
+    call, emulator, emulator_with_engine, error_code, plant_source_views, setup_client_token,
+    ABSENT_ARN, ACCOUNT_ID, PRIMARY_ARN,
 };
 
 /// A pattern-valid `BillingViewArn` for a source view with resource id `id`.
@@ -120,7 +120,11 @@ async fn create_view(
     let (status, created) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": name, "sourceViews": source_views }),
+        &json!({
+            "name": name,
+            "sourceViews": source_views,
+            "clientToken": setup_client_token(&format!("{case}-{name}")),
+        }),
     )
     .await;
     assert_eq!(

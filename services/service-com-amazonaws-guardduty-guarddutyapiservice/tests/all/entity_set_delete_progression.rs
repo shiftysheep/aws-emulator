@@ -5,7 +5,7 @@
 //! `DeleteThreatEntitySet` / `DeleteTrustedEntitySet` read back through
 //! `GetThreatEntitySet` / `GetTrustedEntitySet`.
 //!
-//! `entity_set_delete_confirmation.rs` owns that the confirm-delete poll ENDS,
+//! `entity_set_delete_confirmation.rs` owns the confirm-delete read,
 //! `entity_set_delete_observability.rs` what the calls beside the read answer and
 //! `entity_set_delete_window.rs` the whole table of inputs the rule holds over; this
 //! suite owns the SEQUENCE one deleted id answers and the shape of the refusal that
@@ -18,18 +18,17 @@
 //! The rules under test, each asserted over a TABLE of inputs rather than over one
 //! call:
 //!
-//! 1. A delete is ACCEPTED when it is served and the deletion is then REPORTED: the
-//!    read of the id it named keeps answering 200 with a status the set's own enum
-//!    carries for a deletion, settles on the terminal `DELETED` and stays there,
-//!    whatever status the set was in when the delete arrived.
+//! 1. A delete TAKES THE SET AWAY when it is served: the
+//!    read of the id it named is refused with the family's absence from the very next
+//!    call and stays refused, whatever status the set was in when the delete arrived.
 //! 2. The set stops being one the detector HOLDS the instant the delete answers: the
 //!    listing stops naming it, and the update and a repeated delete answer the
 //!    family's absence refusal.
 //! 3. An id the detector holds no set for is refused with the entity sets' one absence
 //!    refusal, whatever put it out of reach — an id no create ever minted and an id
 //!    another detector minted — and on every
-//!    operation that carries one: the one client rejection this service answers,
-//!    carrying the family's one fixed
+//!    operation that carries one: the missing-resource class GuardDuty answers such an
+//!    id with, carrying the family's one fixed
 //!    sentence, which interpolates nothing from the request.
 
 use std::time::{Duration, Instant};
@@ -39,7 +38,7 @@ use serde_json::{json, Value};
 use crate::detector_lifecycle::{call, call_in, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may run before the emulator is considered to have left the deletion
@@ -278,7 +277,7 @@ const OTHER_REGION: &str = "eu-west-1";
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_delete_is_accepted_and_the_deletion_is_reported_when_it_is_served() {
+async fn a_delete_takes_the_set_away_when_it_is_served() {
     for family in &FAMILIES {
         for row in rows() {
             let case = format!("{}: {}", family.case, row.case);
@@ -313,24 +312,14 @@ async fn a_delete_is_accepted_and_the_deletion_is_reported_when_it_is_served() {
                 status, 200,
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
-            // Rule 1: the very next read REPORTS the deletion, whatever status the
+            // Rule 1: the very next read is the family's ABSENCE, whatever status the
             // delete arrived at.
             let (status, body) = family.get(&router, &detector_id, &set_id).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: the read straight after the delete must report the deletion, \
-                 got {status} {body:?}"
-            );
-            let reported = body["status"].as_str().unwrap_or_default();
-            assert!(
-                [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
-                "case {case:?}: expected {ENTITY_SET_DELETE_PENDING} or {ENTITY_SET_DELETED} \
-                 straight after the delete, got {body:?}"
-            );
-            assert_eq!(
-                body["name"], row.create["name"],
-                "case {case:?}: a record reporting its deletion still reports the stored name, \
-                 got {body:?}"
+            assert_entity_set_absent(
+                &format!("{case}: the read straight after the delete"),
+                status,
+                &body,
+                &set_id,
             );
             // Rule 2: the set stops being one the detector holds at once.
             let listing = family.listed(&router, &detector_id, case).await;
@@ -357,25 +346,16 @@ async fn a_delete_is_accepted_and_the_deletion_is_reported_when_it_is_served() {
                 &set_id,
             );
 
-            // Rule 1: the deletion reaches its terminal status, and a handful of
-            // further reads agree — what they report is the state the store is in and
-            // not one answer. Once the clock has taken the retained record away the id
-            // resolves to nothing, which ends the sequence.
-            family
-                .read_until_status(&router, &detector_id, &set_id, ENTITY_SET_DELETED, case)
-                .await;
+            // Rule 1: a handful of further reads agree — what they answer is the state
+            // the store is in and not one answer — so nothing walks the set back.
             for attempt in 1..=REPEATED_READS {
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                let read_case = format!("{case}: read {attempt} after the delete");
-                if status == 200 {
-                    assert_eq!(
-                        body["status"].as_str().unwrap_or_default(),
-                        ENTITY_SET_DELETED,
-                        "case {read_case:?}: {ENTITY_SET_DELETED} is terminal, got {body:?}"
-                    );
-                } else {
-                    assert_entity_set_absent(&read_case, status, &body, &set_id);
-                }
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
+                );
             }
         }
     }

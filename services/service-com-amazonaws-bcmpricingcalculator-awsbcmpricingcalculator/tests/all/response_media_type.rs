@@ -205,6 +205,23 @@ async fn every_routed_response_announces_its_announcers_media_type() {
             media_type: DISPATCHER_MEDIA_TYPE,
         },
         Case {
+            // A recorded witness: the pricing of a well-formed usage line.
+            label: "the dispatcher, a handler success: a priced usage line",
+            operation: "GetUsageLinesEstimatedCost",
+            body: json!({
+                "rateType": "BEFORE_DISCOUNTS",
+                "usage": [{
+                    "key": "k0",
+                    "serviceCode": "AmazonEC2",
+                    "usageType": "BoxUsage:m5.xlarge",
+                    "operation": "RunInstances",
+                    "amount": 1.0,
+                }],
+            }),
+            status: 200,
+            media_type: DISPATCHER_MEDIA_TYPE,
+        },
+        Case {
             // A recorded witness: the not-found read of a workload estimate.
             label: "the dispatcher, an error about stored state: a read of an absent estimate",
             operation: "GetWorkloadEstimate",
@@ -294,6 +311,23 @@ async fn every_routed_response_announces_its_announcers_media_type() {
             label: "the validator: a page size above the modelled range",
             operation: "ListWorkloadEstimates",
             body: json!({"maxResults": 26}),
+            status: 400,
+            media_type: PROTOCOL_MEDIA_TYPE,
+        },
+        Case {
+            // A recorded witness: the refusal of a usage amount below its modelled bound.
+            label: "the validator: a usage amount below the modelled range",
+            operation: "GetUsageLinesEstimatedCost",
+            body: json!({
+                "rateType": "BEFORE_DISCOUNTS",
+                "usage": [{
+                    "key": "k0",
+                    "serviceCode": "AmazonEC2",
+                    "usageType": "BoxUsage:m5.xlarge",
+                    "operation": "RunInstances",
+                    "amount": -1.0,
+                }],
+            }),
             status: 400,
             media_type: PROTOCOL_MEDIA_TYPE,
         },

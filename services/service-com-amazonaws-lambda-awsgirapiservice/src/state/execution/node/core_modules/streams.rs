@@ -117,6 +117,12 @@ function Readable(options) {
     this._queue = [];
     this._ended = false;
     this._flowing = false;
+    // Whether this stream is WAITING for its source to hand over the next value: set when
+    // `_read` is called and cleared by the `push` that answers it. A source that pushes
+    // nothing when asked is not asked again until it pushes something, which is what makes a
+    // source producing its values asynchronously work and what keeps the pull below from
+    // spinning ([`Readable.prototype._pull`]).
+    this._reading = false;
     this._options = options === undefined || options === null ? {} : options;
     if (typeof this._options.read === 'function') {
         this._read = this._options.read;
@@ -128,6 +134,7 @@ inherit(Readable, EventEmitter);
 Readable.prototype._read = function () { return undefined; };
 
 Readable.prototype.push = function (chunk) {
+    this._reading = false;
     if (chunk === null) {
         this._ended = true;
         this._drain();
@@ -138,6 +145,26 @@ Readable.prototype.push = function (chunk) {
     return true;
 };
 
+// Ask the source for more, which is what a readable stream does for as long as it is flowing
+// and has nothing queued: "when readable.push() is called, the data will be added" and
+// `_read` "will be called again after each call to this.push(dataChunk)". A source that
+// implements `_read` by pushing ONE value per call — the shape every node guide writes —
+// therefore runs to its end, rather than handing over the first value and stopping.
+Readable.prototype._pull = function () {
+    if (this._reading || this._ended || !this._flowing || this.destroyed) {
+        return;
+    }
+    this._reading = true;
+    var self = this;
+    // Asked for on a later turn, so a `push` made inside `_read` is not a call reentering it.
+    Promise.resolve().then(function () {
+        if (self._ended || self.destroyed) {
+            return;
+        }
+        self._read();
+    });
+};
+
 Readable.prototype._drain = function () {
     if (!this._flowing) {
         return;
@@ -145,17 +172,23 @@ Readable.prototype._drain = function () {
     while (this._queue.length > 0) {
         this.emit('data', this._queue.shift());
     }
-    if (this._ended && !this.readableEnded) {
-        this.readableEnded = true;
-        this.readable = false;
-        this.emit('end');
-        this.emit('close');
+    if (this._ended) {
+        if (!this.readableEnded) {
+            this.readableEnded = true;
+            this.readable = false;
+            this.emit('end');
+            this.emit('close');
+        }
+        return;
     }
+    this._pull();
 };
 
 Readable.prototype.read = function () {
-    if (this._queue.length === 0) {
+    if (this._queue.length === 0 && !this._ended) {
+        this._reading = true;
         this._read();
+        this._reading = false;
     }
     return this._queue.length === 0 ? null : this._queue.shift();
 };
@@ -174,10 +207,9 @@ Readable.prototype.resume = function () {
     }
     this._flowing = true;
     var self = this;
-    Promise.resolve().then(function () {
-        self._read();
-        self._drain();
-    });
+    // On a later turn, so a program that attaches its `end` listener after its `data` one
+    // still has both attached before the first value is emitted.
+    Promise.resolve().then(function () { self._drain(); });
     return this;
 };
 

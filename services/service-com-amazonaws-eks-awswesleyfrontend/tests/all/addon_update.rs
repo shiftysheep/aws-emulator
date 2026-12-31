@@ -1192,7 +1192,7 @@ async fn an_unanswerable_update_is_refused_and_writes_nothing() {
 
 #[tokio::test]
 async fn an_update_whose_change_can_no_longer_be_made_fails() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cluster = "addon-update-conflicting";
     active_cluster(&router, cluster).await;
     let before = active_addon(&router, cluster, &serde_json::json!({ "addonName": "vpc-cni" })).await;
@@ -1210,6 +1210,10 @@ async fn an_update_whose_change_can_no_longer_be_made_fails() {
     .await;
     assert_eq!(started.status, 200, "the update must start, got {started:?}");
     let id = update_id(&started);
+    // The update is HELD in flight, so the window it is applied in is DRIVEN rather
+    // than raced: the competing owner below takes the pair while the clock still owes
+    // that update its completion.
+    hold_addon_update(&engine, cluster, "vpc-cni", &id, crate::wire::not_yet_due());
 
     // Another owner takes the very pair the in-flight update asked for, BEFORE the
     // clock completes it — the one window in which the pair is free when the
@@ -1235,6 +1239,13 @@ async fn an_update_whose_change_can_no_longer_be_made_fails() {
         "the competing association must be created, got {taken:?}"
     );
 
+    hold_addon_update(
+        &engine,
+        cluster,
+        "vpc-cni",
+        &id,
+        std::time::SystemTime::now() - std::time::Duration::from_secs(1),
+    );
     wait_for_update(&router, cluster, "vpc-cni", &id).await;
 
     let completed = describe_update(&router, cluster, &id, "addonName=vpc-cni").await;
@@ -1357,11 +1368,13 @@ async fn an_update_whose_change_can_no_longer_be_made_fails() {
 
 #[tokio::test]
 async fn an_addon_that_is_not_active_cannot_take_an_update() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cluster = "addon-update-state";
     active_cluster(&router, cluster).await;
 
-    // No wait after the install, so the add-on is still `CREATING`.
+    // The install is HELD where it left the add-on — `CREATING` — so the refusal that
+    // status carries is read rather than raced
+    // ([`crate::addon_transitional_state::hold_addon_move`]).
     let created = create_addon(&router, cluster, &serde_json::json!({ "addonName": "vpc-cni" })).await;
     assert_eq!(created.status, 200, "setup CreateAddon: got {created:?}");
     assert_eq!(
@@ -1369,6 +1382,12 @@ async fn an_addon_that_is_not_active_cannot_take_an_update() {
         serde_json::json!("CREATING"),
         "setup: a new add-on is CREATING, got {:?}",
         created.addon()["status"]
+    );
+    crate::addon_transitional_state::hold_addon_move(
+        &engine,
+        cluster,
+        "vpc-cni",
+        crate::wire::not_yet_due(),
     );
 
     let refused = update_addon(

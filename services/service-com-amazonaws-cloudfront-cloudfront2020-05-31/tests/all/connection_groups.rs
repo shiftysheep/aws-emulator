@@ -56,7 +56,7 @@ use crate::distribution_tenant_lifecycle::{
     create_distribution_tenant, encode_label, managed_certificate_request,
     multi_tenant_distribution,
 };
-use crate::published_routing_endpoint::is_dns_name;
+use crate::published_routing_endpoint::is_a_published_routing_endpoint;
 use crate::response_headers_policy_lifecycle::{assert_absent, text};
 
 // ---------------------------------------------------------------------------
@@ -394,9 +394,9 @@ async fn each_create_persists_the_group_every_read_then_reports() {
             &answer.raw,
         );
         assert!(
-            is_dns_name(&routing_endpoint),
-            "case {case}: expected a routing endpoint written as the DNS name assigned to this \
-             group - the value a tenant's DNS record is pointed at - got {routing_endpoint:?}"
+            is_a_published_routing_endpoint(&routing_endpoint),
+            "case {case}: expected a routing endpoint a client of this emulator reaches the \
+             group at - the value a tenant's DNS record is pointed at - got {routing_endpoint:?}"
         );
         assert_eq!(
             text(group, "Enabled", case, "the created group", &answer.raw),

@@ -508,11 +508,18 @@ fn rated_api(quota_name: &str) -> Option<&str> {
 /// names the account and no Region. The window and the usage metric are the class's on
 /// EVERY row of the class, so only the sentence is listed here, and a row that is not
 /// listed must carry the class's.
-const OWN_SENTENCE_RATE_ROWS: &[(&str, &str)] = &[(
-    "L-C234EDB6",
-    "The maximum number of DisableInsightRules requests you can make per second in this \
-     account.",
-)];
+const OWN_SENTENCE_RATE_ROWS: &[(&str, &str)] = &[
+    (
+        "L-C234EDB6",
+        "The maximum number of DisableInsightRules requests you can make per second in this \
+         account.",
+    ),
+    (
+        "L-9FFA42D2",
+        "The maximum number of PutInsightRule requests you can make, per second in this \
+         account.",
+    ),
+];
 
 /// RULE: every row of a service's per-API request-rate class is derived from the
 /// operation it throttles — the one-second window, that operation's call count, and a

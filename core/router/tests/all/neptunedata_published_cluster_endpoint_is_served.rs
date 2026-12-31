@@ -213,7 +213,7 @@ fn a_connection_to_the_published_pair_is_accepted_and_answers_the_graph_api() {
                 .build()
                 .expect("a multi-thread runtime");
 
-            runtime.block_on(async move {
+            crate::sized_thread::driving(&runtime, async move {
                 let (base, _served) =
                     ::emulator_server::serve_on_ephemeral_port(router).await;
 

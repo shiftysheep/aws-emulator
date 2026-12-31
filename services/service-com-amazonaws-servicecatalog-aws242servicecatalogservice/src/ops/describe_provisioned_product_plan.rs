@@ -198,14 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 Some(position) => position,
                 None => {
-                    return Err(
-                        DescribeProvisionedProductPlanErrorModeled::InvalidParametersException(
-                            InvalidParametersException {
-                                message: Some("PageToken is not a valid page token.".to_string()),
-                            },
-                        )
-                        .into(),
-                    )
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::page_token_not_issued_message(token),
+                    ))
                 }
             },
             None => 0,

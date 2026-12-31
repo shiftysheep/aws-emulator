@@ -218,11 +218,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // action is refused and NO workspace is minted for the refused attempt. A create
         // addresses no workspace yet — it is what mints one — so it is judged against
         // the workspaces collection of the account.
-        crate::service::authorization::authorize(
+        //
+        // The TAGS this create passes travel with the decision: they fill the global tag
+        // families IAM publishes for a request that passes tags, so a grant conditioned on
+        // `aws:RequestTag/<key>` or `aws:TagKeys` — a tag-on-create guardrail, the standard
+        // way an account forces attribution tags — is decided here exactly as IAM decides
+        // it, including for a create that passes no tag at all.
+        let collection = crate::state::workspaces_arn(&crate::state::request_region(ctx.parts()));
+        let passed_tags: Vec<(String, String)> = input
+            .tags
+            .iter()
+            .flatten()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        // Applying tags AT CREATION TIME performs this service's own tagging action on the
+        // resource the tags land on, which AWS authorizes SEPARATELY from the create and
+        // ahead of it: a caller that may create a workspace but may not tag one is refused
+        // naming the TAGGING action, and nothing is minted. A create carrying no tag
+        // performs no tagging action and is not judged for one.
+        crate::service::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            &collection,
+            &passed_tags,
+        )
+        .map_err(CreateWorkspaceErrorModeled::AccessDeniedException)?;
+
+        crate::service::authorization::authorize_with_tags(
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::workspaces_arn(&crate::state::request_region(ctx.parts())),
+            &collection,
+            &passed_tags,
         )
         .map_err(CreateWorkspaceErrorModeled::AccessDeniedException)?;
 
@@ -250,33 +277,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
-        // `organizationRoleName` documents a cross-member rule of the same shape from
-        // the other direction: the member "can only be used with a workspace that has
-        // the permissionType set to CUSTOMER_MANAGED", so a create that would mint a
-        // workspace which is not customer managed carrying it is refused rather than
-        // stored for `DescribeWorkspace` to report. What it is judged against is the
-        // permission type the record this create leaves behind carries — the member the
-        // model makes required of every create — which is the same judgement
-        // `UpdateWorkspace`, the other writer of this record, makes on the record its
-        // own patch leaves behind, through the same construction.
-        if let Some(refusal) = crate::state::organization_role_name_not_permitted(
-            input.organization_role_name.as_deref(),
-            &input.permission_type,
-        ) {
-            return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
-        }
+        // `organizationRoleName` on THIS operation is "The name of an IAM role that already
+        // exists to use with Organizations to access Amazon Web Services data sources and
+        // notification channels in other accounts in an organization"
+        // (`smithy_query(query="doc",shape="CreateWorkspaceRequest",member="organizationRoleName")`),
+        // which states no condition on any other member: the sentence about `permissionType`
+        // that `UpdateWorkspaceRequest`'s copy of the member carries is not on this one — and is
+        // not refused there either, because the recorded behaviour is that the service stores
+        // the name instead (see `crate::ops::update_workspace`). So the create stores the name it
+        // is given whatever permission type it mints the workspace with, and nothing is judged
+        // about the pair here.
 
-        // `permissionType` states a cross-member rule of the same shape about the role a
-        // workspace it makes customer managed must hold: a create through this API "must
-        // also specify a workspaceRoleArn", which `workspaceRoleArn` itself words as a
-        // condition on the RECORD ("If this workspace has permissionType CUSTOMER_MANAGED,
-        // then this role is required"). So a create that would mint a customer-managed
-        // workspace holding no role is refused rather than stored for `DescribeWorkspace`
-        // to report it without one — the same judgement `UpdateWorkspace`, the other
-        // writer of this record, makes on the record its own patch leaves behind, through
-        // the same construction.
+        // `permissionType` states a cross-member rule about the role a workspace it makes
+        // customer managed must hold: a request that specifies `CUSTOMER_MANAGED` "must
+        // also specify a workspaceRoleArn". So a create that would mint a customer-managed
+        // workspace without naming a role is refused rather than stored for
+        // `DescribeWorkspace` to report it without one — the same judgement
+        // `UpdateWorkspace`, the other writer of this record, makes about the permission
+        // type ITS request specifies, through the same construction.
         if let Some(refusal) = crate::state::workspace_role_arn_required(
-            &input.permission_type,
+            Some(&input.permission_type),
             input.workspace_role_arn.as_deref(),
         ) {
             return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
@@ -335,25 +355,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        // The endpoint a workspace announces is an address THIS emulator answers on, read
-        // off the request being served (see `crate::state::announced_endpoint`).
-        let authority = crate::state::announced_authority(ctx);
+        // The endpoint a workspace announces is its own DNS name in the region this request
+        // was served in (see `crate::state::announced_endpoint`).
+        let region = crate::state::request_region(ctx.parts());
+        // What this create's `clientToken` would NAME, so a later presentation of the same
+        // token can be told apart as a retry of this very request or as a different one.
+        let fingerprint = crate::state::create_fingerprint(&input);
         let mut store = state.lock();
         // Release every workspace whose accepted deletion has fallen due: the instant it
         // fell due is when that workspace stopped occupying the store, whether or not
         // anybody called, so neither the client tokens below nor the quota count it.
         store.release_deleted(now);
 
-        // `@idempotencyToken`: the same token names the same workspace, so a
-        // retried create reports the first one rather than minting a second.
+        // `@idempotencyToken` on an `@idempotent` operation: the token NAMES one create.
+        // The same token with the SAME parameters is a retry of that create and is answered
+        // with the workspace it already made; the same token with DIFFERENT parameters asks
+        // for a second create under a name already spoken for, which is refused with the
+        // modelled `ConflictException` and mints nothing.
         let replayed = input
             .client_token
             .as_deref()
             .and_then(|token| store.idempotency_tokens.get(token).cloned());
-        if let Some(id) = replayed {
-            if let Some(workspace) = store.settled_mut(&id, now) {
+        if let Some(spent) = replayed {
+            if spent.fingerprint != fingerprint {
+                return Err(CreateWorkspaceErrorModeled::ConflictException(
+                    crate::state::duplicate_create_request(&spent.workspace_id),
+                )
+                .into());
+            }
+            if let Some(workspace) = store.settled_mut(&spent.workspace_id, now) {
                 return Ok(CreateWorkspaceOutput {
-                    workspace: workspace.to_description(&authority),
+                    workspace: workspace.to_description(&region),
                 });
             }
         }
@@ -443,10 +475,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             modified: now,
         };
 
-        let description = workspace.to_description(&authority);
+        let description = workspace.to_description(&region);
         store.workspaces.insert(id.clone(), workspace);
         if let Some(token) = input.client_token {
-            store.idempotency_tokens.insert(token, id);
+            store.idempotency_tokens.insert(
+                token,
+                crate::state::IdempotentCreate {
+                    workspace_id: id,
+                    fingerprint,
+                },
+            );
         }
 
         Ok(CreateWorkspaceOutput {

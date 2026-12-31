@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &input.custom_action_arn,
+            &crate::service::authorization::Asked::on(&input.custom_action_arn),
         )?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateCustomActionErrorModeled::InternalServiceError(InternalServiceError {

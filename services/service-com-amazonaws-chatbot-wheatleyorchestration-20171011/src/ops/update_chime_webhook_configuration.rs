@@ -10,8 +10,8 @@
 //! A PARTIAL write: every member but the ARN is optional, so a member the request omits
 //! names no new value and leaves the stored one exactly as it was, the way
 //! `UpdateSlackChannelConfiguration` treats its own optional members. The configuration's
-//! name, region and tags are not this operation's to move: the ARN fixes the first two and
-//! only the tagging operations write the third.
+//! name and tags are not this operation's to move: the ARN fixes the first and
+//! only the tagging operations write the second.
 //!
 //! An ARN the store holds no Chime webhook configuration under is refused with the modelled
 //! 404 `ResourceNotFoundException`, carrying the sentence a Chime webhook configuration's
@@ -182,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // An ARN fully qualifies the configuration, its region included (see
+        // An ARN fully qualifies the configuration (see
         // `crate::state::chime_webhook_configuration_arn`), so the lookup is by ARN alone
         // and the signing region does not enter into it.
         let record = store

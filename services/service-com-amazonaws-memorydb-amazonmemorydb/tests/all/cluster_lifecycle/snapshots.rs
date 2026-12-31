@@ -991,6 +991,125 @@ async fn snapshot_calls_are_refused_from_state() {
     );
 }
 
+/// The clauses every identifier refusal of this service ends with, spelled out here
+/// rather than read from the crate under test.
+const IDENTIFIER_RULE_CLAUSES: &str = "must begin with a letter; must contain only ASCII \
+                                       letters, digits, and hyphens; and must not end \
+                                       with a hyphen or contain two consecutive hyphens.";
+
+/// RULE: a resource NAME a request carries is held to this service's identifier rule
+/// BEFORE the name is resolved, so a value no name of that kind can ever be is refused as
+/// the parameter value it is instead of being reported as a resource that does not exist
+/// — for the cluster a snapshot is taken OF exactly as for the snapshot's own name.
+#[tokio::test]
+async fn a_snapshot_source_cluster_name_is_held_to_the_identifier_rule() {
+    let router = router();
+    let case = "a served source cluster";
+    available_cluster(
+        &router,
+        "source-cluster",
+        &[("ACLName", json!(OPEN_ACCESS))],
+        case,
+    )
+    .await;
+
+    let cluster_rule = format!("Cluster name specified is not a valid identifier. Identifiers {IDENTIFIER_RULE_CLAUSES}");
+    // The rows break the spelling clause one part at a time — they differ in WHICH part
+    // of the rule they break and where in the name it sits — and none of them names a
+    // cluster this store holds.
+    let malformed: &[(&str, String)] = &[
+        ("ending with a hyphen", "source-cluster-".to_string()),
+        ("ending with a hyphen alone", "trailing-".to_string()),
+        ("two consecutive hyphens", "double--hyphen".to_string()),
+        ("beginning with a digit", "9lives".to_string()),
+        ("beginning with a hyphen", "-leading".to_string()),
+        ("holding an underscore", "under_score".to_string()),
+        ("holding a dot", "dotted.name".to_string()),
+        ("holding a space", "two words".to_string()),
+    ];
+    for (index, (label, cluster_name)) in malformed.iter().enumerate() {
+        let case = format!("CreateSnapshot of a cluster name {label}");
+        let snapshot_name = format!("of-malformed-{index}");
+        let (status, body) = call(
+            &router,
+            "CreateSnapshot",
+            &json!({ "ClusterName": cluster_name, "SnapshotName": snapshot_name }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (FAULT_STATUS, "InvalidParameterValueException"),
+            "case {case:?}: a name no cluster can carry is a refused VALUE, not a missing \
+             cluster, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body, &case),
+            cluster_rule,
+            "case {case:?}: expected the service's identifier sentence, got {body}"
+        );
+        // Nothing was taken: the snapshot the refused call named is in no state at all.
+        let (status, body) = call(
+            &router,
+            "DescribeSnapshots",
+            &json!({ "SnapshotName": snapshot_name }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (FAULT_STATUS, "SnapshotNotFoundFault"),
+            "case {case:?}: a refused create must take no snapshot, got {status} with {body}"
+        );
+    }
+
+    // A name past the LENGTH ceiling breaks the other clause of the same rule, and is
+    // refused by it rather than by the lookup; one AT the ceiling passes the rule and
+    // reaches the lookup, which answers for it.
+    let case = "a source cluster name one past the length bound";
+    let (status, body) = call(
+        &router,
+        "CreateSnapshot",
+        &json!({
+            "ClusterName": format!("c{}", "l".repeat(MAX_NAME_LEN)),
+            "SnapshotName": "of-too-long",
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (FAULT_STATUS, "InvalidParameterValueException"),
+        "case {case:?}: expected the length clause of the rule, got {status} with {body}"
+    );
+    assert_eq!(
+        error_message(&body, case),
+        format!("Cluster name length must be less than {MAX_NAME_LEN}."),
+        "case {case:?}: expected the service's length sentence, got {body}"
+    );
+
+    // WELL-FORMED names reach the lookup: the same stems without the trailing hyphen are
+    // reported as clusters that are simply not there, and the one cluster that IS there
+    // is copied.
+    for well_formed in ["source-cluster-x", "trailing", "double-hyphen"] {
+        let case = format!("CreateSnapshot of the well-formed name {well_formed:?}");
+        let (status, body) = call(
+            &router,
+            "CreateSnapshot",
+            &json!({ "ClusterName": well_formed, "SnapshotName": format!("of-{well_formed}") }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (FAULT_STATUS, "ClusterNotFoundFault"),
+            "case {case:?}: a well-formed name reaches the lookup, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body, &case),
+            format!("Cluster not found: {well_formed}"),
+            "case {case:?}: expected the sentence naming the cluster asked for, got {body}"
+        );
+    }
+    snapshot_and_wait(&router, "source-cluster", "of-source-cluster", case).await;
+}
+
 /// RULE: deleting a snapshot takes it out of state — a later read of it is the modelled
 /// not-found fault, its tags go with it and its name is free again — and a snapshot that
 /// is not in its settled status is refused instead, persisting nothing.

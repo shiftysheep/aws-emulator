@@ -9,9 +9,11 @@
 //! The rule under test: `ListQuickSetupTypes` is the discovery call, so the catalog it
 //! publishes is the whole set of configuration types this service offers, ordered by
 //! `Type`, each entry reporting the newest version of that type's own published history —
-//! and what it publishes is what the write paths accept, so every type it lists can be
-//! created at the `LatestVersion` it advertises. A type the catalog does not list cannot
-//! be created at all; a version it does not publish for a type cannot be deployed.
+//! and what it publishes is what the write paths resolve a version against, so every type
+//! it lists can be created at the `LatestVersion` it advertises and a version it does not
+//! publish for a type cannot be deployed. The catalog is a DISCOVERY catalog and not an
+//! accepted-value set: the model constrains `ConfigurationDefinitionInput$Type` by its
+//! `@pattern` alone, so a type the catalog does not list is created like any other.
 //!
 //! The published rows are written out in [`PUBLISHED_CATALOG`] (which names its source),
 //! so this suite pins the catalog DATA as well as the RELATIONSHIP between the catalog and
@@ -386,11 +388,12 @@ async fn the_newest_published_version_of_each_type_bounds_what_a_definition_may_
     }
 }
 
-/// A type the catalog does not publish names no service-owned template, so a definition
-/// naming one is refused — including a value that is only a near-miss of a published
-/// type, which is what tells the membership check apart from a shape check.
+/// A type the catalog does not publish is NOT refused: the model constrains
+/// `ConfigurationDefinitionInput$Type` by its `@pattern` alone and declares no
+/// unknown-type error for it, so such a definition is created and read back carrying the
+/// type it named — including a value that is only a near-miss of a published type.
 #[tokio::test]
-async fn a_type_the_catalog_does_not_publish_cannot_be_created() {
+async fn a_type_the_catalog_does_not_publish_is_still_created() {
     let router = emulator();
     let published_type = QUICK_SETUP_TYPE_CATALOG
         .last()
@@ -413,6 +416,11 @@ async fn a_type_the_catalog_does_not_publish_cannot_be_created() {
     ];
 
     for (case, type_) in rows {
+        assert!(
+            quick_setup_type_entry(&type_).is_none(),
+            "case {case:?}: this row must name a type outside the published catalog, got \
+             {type_:?}"
+        );
         let (status, answer) = call(
             &router,
             "POST",
@@ -427,9 +435,40 @@ async fn a_type_the_catalog_does_not_publish_cannot_be_created() {
         )
         .await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: {type_:?} names no published type and must be refused, got \
+            status, 200,
+            "case {case:?}: {type_:?} names no published type, which is no refusal, got \
              {status} / {answer:?}"
+        );
+        let manager_arn = answer["ManagerArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create reports an ARN, got {answer:?}"))
+            .to_string();
+
+        // Read back through the listing: the definition the create stored reports the type
+        // the request named, so the manager really holds what it was created with.
+        let (status, listed) = call(
+            &router,
+            "POST",
+            "/listConfigurationManagers",
+            Some(&json!({})),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the listing must succeed, got {status} / {listed:?}"
+        );
+        let stored = listed["ConfigurationManagersList"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a list, got {listed:?}"))
+            .iter()
+            .find(|summary| summary["ManagerArn"].as_str() == Some(manager_arn.as_str()))
+            .unwrap_or_else(|| panic!("case {case:?}: the created manager must be listed"))
+            .clone();
+        assert_eq!(
+            stored["ConfigurationDefinitionSummaries"][0]["Type"].as_str(),
+            Some(type_.as_str()),
+            "case {case:?}: the stored definition must carry the type the create named, got \
+             {stored:?}"
         );
     }
 }

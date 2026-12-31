@@ -59,6 +59,11 @@ use std::collections::BTreeSet;
 /// these into its own modelled error.
 #[derive(Debug, Clone)]
 pub enum Refusal {
+    /// The request was larger than this service's HTTP front end reads, so nothing it
+    /// asked for was performed: HTTP 413, answered with that status as the error code
+    /// ([`crate::scaffolded::Scaffolded::content_length_exceeded`]) because the bound
+    /// belongs to the front end and no operation models an error shape for it.
+    ContentLengthExceeded(String),
     /// The request itself is wrong, in a way the model's own constraints do not express:
     /// HTTP 400 `ValidationException`, the class the API's validation layer answers.
     Validation(String),
@@ -88,7 +93,8 @@ impl Refusal {
     /// What to tell the caller.
     pub fn message(&self) -> String {
         match self {
-            Self::Validation(message)
+            Self::ContentLengthExceeded(message)
+            | Self::Validation(message)
             | Self::AccessDenied(message)
             | Self::HttpEndpointNotEnabled(message)
             | Self::DatabaseNotFound(message)
@@ -199,12 +205,54 @@ fn postgresql_catalog_error(database: &str) -> String {
 /// transaction store's own — the separation a client branches on.
 const INVALID_TRANSACTION_ID_MESSAGE: &str = "Invalid transaction ID";
 
+/// The largest HTTP request this API reads, in bytes.
+///
+/// "The maximum size of the HTTP request submitted through the Data API is 4 MiB. If the
+/// request exceeds this limit, the Data API returns an error and doesn't process the
+/// request" (`BatchExecuteStatement`'s own documentation, which `ExecuteStatement` states
+/// as well). It bounds the HTTP REQUEST rather than any one member, so it bounds every
+/// operation of this service alike and nothing about the request's members changes it.
+pub const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
+
+/// What the front end tells a caller whose request is over that bound: fixed text closing
+/// on the number of bytes it does read, which is the bound itself.
+pub fn content_length_exceeded_message(limit: u64) -> String {
+    format!("HTTP content length exceeded {limit} bytes.")
+}
+
+/// Refuse a request whose HTTP content length is over [`MAX_REQUEST_BYTES`].
+///
+/// The FIRST leg of the chain, ahead of the call's own shape: a request the front end will
+/// not read is resolved against nothing and performs nothing, so no statement of it runs
+/// and no row of it is written.
+///
+/// A request that declares no content length states no size, so there is nothing here to
+/// compare it against: it is left to the legs below, the way this chain leaves every
+/// question nothing answered.
+fn require_the_request_fits(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Result<(), Refusal> {
+    let declared = ctx
+        .parts()
+        .headers
+        .get(::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    match declared {
+        Some(length) if length > MAX_REQUEST_BYTES => Err(Refusal::ContentLengthExceeded(
+            content_length_exceeded_message(MAX_REQUEST_BYTES),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Admit one call, or report the first leg of the chain that refuses it.
 pub async fn admit<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     call: &Call<'_>,
 ) -> Result<Admitted, Refusal> {
+    require_the_request_fits(ctx)?;
     let addressed = require_shape(call)?;
     super::authorization::authorize(engine, ctx, call.operation, call.resource_arn)
         .map_err(Refusal::AccessDenied)?;
@@ -861,6 +909,19 @@ fn secret_not_found_message(secret_arn: &str) -> String {
 /// Another of that error's listed conditions: "The secret couldn't be decrypted."
 const SECRET_NOT_DECRYPTED_MESSAGE: &str = "The secret couldn't be decrypted.";
 
+/// The error code Secrets Manager answers an AUTHORIZATION failure with, which is a
+/// different thing from every condition the modelled `SecretsErrorException` lists: the
+/// secret is there and this caller may not read it.
+const SECRET_ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// What the Data API tells a caller whose secret its owner would not hand over: the fetch
+/// it could not make, closed by the OWNER's own reason for refusing it. Both parts come
+/// from the request and from the answer Secrets Manager gave — the `secretArn` the request
+/// carried and that service's own sentence — so nothing of the reason is written here.
+fn secret_fetch_refused_message(secret_arn: &str, reason: &str) -> String {
+    format!("Failed to fetch secret {secret_arn}: {reason}")
+}
+
 /// What the Data API tells a caller whose secret is not a JSON document.
 const SECRET_NOT_JSON_MESSAGE: &str = "The secret retrieved isn't valid JSON.";
 
@@ -904,10 +965,21 @@ async fn retrieve_credentials(
                 );
                 return Ok(None);
             }
-            // Secrets Manager ANSWERED, so the call is refused. Which of the modelled
-            // conditions it is: a value the owner could not open is the undecryptable
-            // one, and every other answered failure — an id it holds no secret for, a
-            // read it refused — is a secret this call could not be given.
+            // Secrets Manager ANSWERED, so the call is refused. WHICH refusal it is is the
+            // answer's own class: a read its owner was not ALLOWED to make is an
+            // authorization failure and nothing about the secret's existence, so it is
+            // reported as one — carrying the owner's reason, which is what tells a caller a
+            // denial it can lift from a secret that is gone.
+            if code.as_deref() == Some(SECRET_ACCESS_DENIED_CODE) {
+                return Err(Refusal::AccessDenied(secret_fetch_refused_message(
+                    secret_arn,
+                    error.message().unwrap_or_default(),
+                )));
+            }
+            // Of the conditions the modelled `SecretsErrorException` lists: a value the
+            // owner could not open is the undecryptable one, and every other answered
+            // failure — an id it holds no secret for, a read it could not serve — is a
+            // secret this call could not be given.
             let message = if code.as_deref() == Some(SECRET_DECRYPTION_FAILURE_CODE) {
                 SECRET_NOT_DECRYPTED_MESSAGE.to_string()
             } else {

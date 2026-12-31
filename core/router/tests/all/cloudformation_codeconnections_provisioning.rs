@@ -1250,8 +1250,8 @@ async fn a_refused_provider_type_fails_the_connection_and_rolls_the_stack_back()
         let reason = &failures[0];
         let opening = format!(
             "Resource handler returned message: \"1 validation error detected: Value '{provider}' \
-             at 'providerType' failed to satisfy constraint: Member must be one of: [GitLab, \
-             GitHub, GitLabSelfManaged, GitHubEnterpriseServer, Bitbucket] (Service: \
+             at 'providerType' failed to satisfy constraint: Member must be one of: \
+             [GitLab, GitHub, GitLabSelfManaged, GitHubEnterpriseServer, Bitbucket] (Service: \
              CodeStarConnections, Status Code: 400, Request ID: "
         );
         assert!(

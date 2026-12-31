@@ -25,9 +25,9 @@
 //! released (the pipeline was pointed at another configuration, the optional reference was
 //! dropped, the pipeline was deleted), why an ARN resolves to nothing (deleted, or stored in
 //! another Region than the endpoint the call reached) and which of this service's two
-//! missing-resource sentences each answer carries — each family's own READ, and the
-//! INFRASTRUCTURE configuration's own delete, quoting the ARN the request named,
-//! while the distribution configuration's own delete names the kind its ARN identifies.
+//! missing-resource sentences each answer carries — the INFRASTRUCTURE configuration's own READ
+//! and its own delete, quoting the ARN the request named,
+//! while the distribution configuration's own read and delete name the kind its ARN identifies.
 
 use std::sync::Arc;
 
@@ -247,17 +247,16 @@ fn resource_dependency_message(arn: &str) -> String {
     )
 }
 
-/// The missing-resource sentence a CONFIGURATION's own read carries, and the INFRASTRUCTURE
-/// configuration's own delete with it: the ARN the request named, quoted, naming
+/// The missing-resource sentence a CONFIGURATION's own read carries, of either family, and the
+/// infrastructure family's own delete with it: the ARN the request named, quoted, naming
 /// no kind.
 fn configuration_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
 /// The missing-resource sentence that names the kind the ARN identifies — what every lookup
-/// of this service carries except the two configuration families' own reads and the
-/// infrastructure configuration's own delete, the distribution configuration's own delete
-/// among them.
+/// of this service carries except a configuration's own read and the infrastructure
+/// configuration's own delete; the distribution configuration's own delete is one of them.
 fn required_resource_message(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }

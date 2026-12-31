@@ -7,28 +7,27 @@
 //! URL, for use in your JavaScript implementation" and `GetWebACLResponse$ApplicationIntegrationURL`
 //! "the URL to use in SDK integrations" — an address a client LOADS the integration FROM: a
 //! script element in a page, a build step that fetches the integration, a host allow-list
-//! entry something then loads from. AWS publishes it as
-//! `https://<id>.<region>.captcha-sdk.awswaf.com/<id>/`.
+//! entry something then loads from.
 //!
 //! That is two halves, and both are this module's:
 //!
 //! * WHAT the URL is. The member names WAF's own client application integration, which WAF
-//!   hosts per account and per Region under one published name: the account's integration id
-//!   as the leading DNS label, the Region the call was answered in, the zone the integration
-//!   is served in, and a path that repeats that same id and ends in the `/` a client appends
-//!   an entry point to ([`application_integration_url`], [`integration_path`]). A client
-//!   reads the member to BUILD the `<script src>` of the integration and to recover the
-//!   integration id from it — it splits the host on the published suffix and expects the
-//!   leading label and the path segment to be the same value — so the published form is the
-//!   form WAF publishes, not an address of whatever process answered the call.
+//!   hosts per account under one published name: the account's integration id as a path
+//!   segment, ending in the `/` a client appends an entry point to
+//!   ([`application_integration_url`], [`integration_path`]). AWS publishes two integrations
+//!   in two forms — the CAPTCHA integration with one copy of the id in its path and the
+//!   intelligent-threat SDK with two — and both forms are kept, because a client reads the
+//!   form to tell the CAPTCHA API from the SDK one ([`sdk_integration_url`]). The AUTHORITY is
+//!   an address of THIS EMULATOR ([`crate::service::requests::announced_base`]), because the
+//!   member exists to be FETCHED: a name in AWS's own zone resolves to the real service, or to
+//!   nothing at all, for every client of this emulator, so a URL composed on it could never
+//!   load the integration it names.
 //! * WHERE it is answered. The route that serves the integration claims the PATH this
 //!   module composes ([`addressed_integration`], [`crate::service::captcha_integration`])
-//!   at whatever authority a request reached this process at — the published integration
-//!   host for a client whose resolution points that name at this deployment, this emulator's
-//!   own endpoint for one that resolves nothing else — so the documents the published URL
-//!   names are served here either way. Nothing in this module dials, resolves or connects to
-//!   anything: the URL is text a caller reads, written into a response member and nowhere
-//!   else, and the documents it names are served here.
+//!   at whatever authority a request reached this process at, so the documents the
+//!   published URL names are served here. Nothing in this module dials, resolves or connects
+//!   to anything: the URL is text a caller reads, written into a response member and nowhere
+//!   else.
 //! * WHAT is served there. An address that answers nothing publishes no integration, so the
 //!   documents the plane answers with are here ([`integration_asset`], served by
 //!   [`crate::service::captcha_integration`]): the integration URL itself, which IS the
@@ -48,13 +47,14 @@
 
 use super::*;
 
-/// The label WAF serves the CAPTCHA and challenge JavaScript integration under, ahead of the
-/// zone its names live in: the middle of every integration host AWS publishes
-/// (`https://<id>.<region>.captcha-sdk.awswaf.com/<id>/`).
+/// The label WAF serves the CAPTCHA JavaScript integration under in the zone it publishes its
+/// own integration hosts in (`https://<id>.<region>.captcha-sdk.awswaf.com/<id>/`).
 ///
-/// The one part of the published authority that is neither the integration's own id nor the
-/// Region nor the zone the name sits in, so it is the fixed text
-/// [`application_integration_url`] writes between them.
+/// The NAME of the integration, and so part of the name the account's own integration id is
+/// derived from ([`captcha_integration_id`]), which is what keeps that id a property of the
+/// account rather than of any one request. The published URL itself is composed on an address
+/// of THIS EMULATOR ([`application_integration_url`]), because a client reads the member in
+/// order to FETCH the integration and nothing of AWS's own zone answers for this deployment.
 pub const CAPTCHA_SDK_LABEL: &str = "captcha-sdk";
 
 /// The DNS zone WAF publishes those names IN: the rightmost labels of every integration
@@ -120,42 +120,45 @@ pub fn captcha_integration_id() -> String {
     ::hex::encode(&digest[..CAPTCHA_INTEGRATION_ID_BYTES])
 }
 
-/// The scheme WAF publishes the integration under: the integration is loaded over TLS and the
-/// published URL is written with it, so it is fixed text of the form rather than a property of
-/// whatever endpoint a call reached.
-const INTEGRATION_SCHEME: &str = "https";
-
-/// The `ApplicationIntegrationURL` this account's clients load the JavaScript integration
-/// from, for a call answered in `region` (the Region whose namespace the call addresses,
-/// `crate::service::requests::namespace_region`).
+/// The `ApplicationIntegrationURL` this account's clients load the CAPTCHA JavaScript
+/// integration from, under `base` — the base URL this emulator announces its own addresses at
+/// for the call reporting it ([`crate::service::requests::announced_base`]).
 ///
 /// WAF hosts the integration per ACCOUNT and answers its URL whatever keys the account holds
 /// — a client reads the URL from a listing BEFORE it mints its first key — so the integration
-/// the URL names is the account's own on every call, and only the Region label follows the
-/// endpoint the call was answered at.
+/// the URL names is the account's own on every call.
 ///
-/// The published form is WAF's own, composed from its three parts and nothing else: the
-/// account's integration id as the leading DNS label ([`captcha_integration_id`]), the Region
-/// above, the domain the integration is served in (`captcha_sdk_domain`), and the integration
-/// PATH ([`integration_path`]) — which repeats that same id and ends in the `/` a client
-/// appends an entry point to. The id therefore appears twice and cannot differ between the two
-/// places, because both are rendered from the one reading of it; a client that splits the host
-/// on the published domain, or that reads the path segment, recovers the same integration id
-/// either way. The documents that URL names are served by this emulator at that same path
-/// ([`addressed_integration`], [`integration_asset`],
-/// [`crate::service::captcha_integration`]), at whatever authority a fetch reaches this
-/// process at.
+/// The form is the CAPTCHA one: the account's integration id as the single path segment
+/// ([`integration_path`]), ending in the `/` a client appends an entry point to. A client that
+/// reads that segment recovers the account's integration id, and the documents the URL names
+/// are served by this emulator at that same path ([`addressed_integration`],
+/// [`integration_asset`], [`crate::service::captcha_integration`]) — which is why the
+/// AUTHORITY is this emulator's own rather than a name in AWS's zone, which resolves to the
+/// real service or to nothing at all for every client of this emulator.
 ///
 /// The value is COMPOSED and never dialled. This module opens no socket, builds no client
 /// and resolves no name: the string it returns is reference data a caller reads — it flows
 /// into a response body and nowhere else.
-pub fn application_integration_url(region: &str) -> String {
-    format!(
-        "{INTEGRATION_SCHEME}://{id}.{region}.{domain}{path}",
-        id = captcha_integration_id(),
-        domain = captcha_sdk_domain(),
-        path = integration_path(),
-    )
+pub fn application_integration_url(base: &str) -> String {
+    published_integration_url(base, &integration_path())
+}
+
+/// The `ApplicationIntegrationURL` a web ACL running a qualifying managed rule group
+/// publishes: the SDK form of the same integration, under the same `base`.
+///
+/// `GetWebACLResponse$ApplicationIntegrationURL` is "the URL to use in SDK integrations with
+/// Amazon Web Services managed rule groups", which is the integration a page loads
+/// `challenge.js` from, and AWS publishes it carrying the integration id TWICE — the id that
+/// names the account's integration and the id of the integration's own path — where the
+/// CAPTCHA form carries it once. The two forms are what tells a client which integration it
+/// was handed, so both are composed here and both are served ([`addressed_integration`]).
+pub fn sdk_integration_url(base: &str) -> String {
+    published_integration_url(base, &sdk_integration_path())
+}
+
+/// The one composition behind both published forms: `path` under `base`.
+fn published_integration_url(base: &str, path: &str) -> String {
+    format!("{base}{path}", base = base.trim_end_matches('/'))
 }
 
 /// The request path this account's CAPTCHA integration is served at: the account's
@@ -169,17 +172,34 @@ pub fn integration_path() -> String {
     format!("/{}/", captcha_integration_id())
 }
 
+/// The request path the SDK form of the integration is served at: the account's integration
+/// id twice, ending in the same `/` ([`sdk_integration_url`]).
+pub fn sdk_integration_path() -> String {
+    let id = captcha_integration_id();
+    format!("/{id}/{id}/")
+}
+
 /// The entry point a request `uri` asks this account's integration for — the path BELOW
 /// [`integration_path`], empty for the integration URL itself — or `None` when the request
 /// addresses no integration of this account.
 ///
 /// The inverse of the composition above, read through the shared addressing module, so a URL
 /// this service published resolves back to the integration it names. The id segment is the
-/// account's own, so a path under any other first segment is not this plane's.
+/// account's own, so a path under any other first segment is not this plane's; a second
+/// segment carrying that same id is the SDK form of the one integration
+/// ([`sdk_integration_path`]), so both published forms resolve to the same entry points.
 pub fn addressed_integration(uri: &str) -> Option<&str> {
     let path = ::service_common::request_path(uri);
     let (segment, within) = ::service_common::data_plane_addressing::first_segment(path)?;
-    (segment == captcha_integration_id()).then(|| within.trim_start_matches('/'))
+    let id = captcha_integration_id();
+    if segment != id {
+        return None;
+    }
+    let within = match ::service_common::data_plane_addressing::first_segment(within) {
+        Some((repeated, under)) if repeated == id => under,
+        _ => within,
+    };
+    Some(within.trim_start_matches('/'))
 }
 
 /// One document the integration serves: what it is, and the bytes a client loads.
@@ -266,6 +286,13 @@ const INTEGRATION_INDEX: &str = "<!DOCTYPE html>\n\
 /// API answer: it exposes the token this document holds, the fetch that carries it, and the
 /// reading of the header the data plane stamps on a request it intercepted. It acquires no
 /// token, for the reason the module docs give.
+///
+/// It defines BOTH globals WAF's own client application integration defines, because one
+/// document serves both entry points: `AwsWafCaptcha`, which is what a page that loaded
+/// `jsapi.js` reads the CAPTCHA API through, and `AwsWafIntegration`, which is what a page
+/// that loaded `challenge.js` reads the challenge API through. The CAPTCHA API's own puzzle
+/// is not among them: nothing in this emulator renders or solves one, so asking for one is
+/// reported as the error it is rather than answered with a token WAF never issued.
 const INTEGRATION_CLIENT_SCRIPT: &str = r#"// The WAF client application integration served
 // for this account. It carries the WAF token a document holds and reads what the web ACL in
 // front of a protected resource answered; it issues no token of its own.
@@ -340,11 +367,31 @@ const INTEGRATION_CLIENT_SCRIPT: &str = r#"// The WAF client application integra
   };
 
   scope.AwsWafIntegration = integration;
+
+  // The CAPTCHA JavaScript API, which is what a page that loaded `jsapi.js` reads: the same
+  // token and fetch surface, plus the puzzle entry point the API documents. This deployment
+  // renders and solves no puzzle, so a page that asks for one is told so through the error
+  // callback it supplied rather than handed a token WAF never issued.
+  scope.AwsWafCaptcha = {
+    hasToken: integration.hasToken,
+    getToken: integration.getToken,
+    fetch: integration.fetch,
+    actionTaken: integration.actionTaken,
+    renderCaptcha: function (container, options) {
+      var settings = options || {};
+      var reason = new Error("this WAF integration serves no CAPTCHA puzzle");
+      if (typeof settings.onError === "function") {
+        settings.onError(reason);
+        return;
+      }
+      throw reason;
+    }
+  };
 })(typeof globalThis === "object" ? globalThis : this);
 "#;
 
 /// Whether `web_acl` uses the client-application JavaScript integration, which is what
-/// decides whether a read of it reports [`application_integration_url`].
+/// decides whether a read of it reports [`sdk_integration_url`].
 ///
 /// `GetWebACLResponse$ApplicationIntegrationURL` is "the URL to use in SDK integrations
 /// with Amazon Web Services managed rule groups … This is only populated if you are
@@ -355,11 +402,14 @@ const INTEGRATION_CLIENT_SCRIPT: &str = r#"// The WAF client application integra
 /// * it asks WAF to INJECT the JavaScript SDK into the responses of a protected resource
 ///   type (`AssociationConfig$ChallengeJavascriptSdkInjection`), which is the integration
 ///   carried out for the application rather than by it; or
-/// * one of its rules runs a managed rule group that integrates with the application —
-///   the intelligent-threat-mitigation groups, which acquire their tokens through that
-///   SDK ([`ManagedRuleGroupDescriptor::is_advanced_managed_rule_set`]), the group kind
-///   the member's own doc names (`AWSManagedRulesATPRuleSet`,
-///   `AWSManagedRulesACFPRuleSet`).
+/// * one of its rules runs a managed rule group in a configuration that QUALIFIES it for
+///   that SDK ([`qualifies_for_challenge_sdk_injection`]) — "your web ACL must also
+///   contain at least one of the following qualifying managed rule groups. WAF Bot
+///   Control qualifies only at the `TARGETED` inspection level, not at `COMMON`"
+///   (`…$ChallengeJavascriptSdkInjection`'s own doc). It is the one reading of which
+///   configurations run the client SDK's challenge, so a web ACL whose Bot Control runs
+///   at the common level publishes no integration URL: nothing in that configuration
+///   asks a page to load the SDK.
 ///
 /// The rule list is walked whole, nestings included ([`nested_statements`]), because a
 /// managed rule group reference may sit inside one.
@@ -387,100 +437,84 @@ pub fn uses_application_integration(web_acl: &WebACL) -> bool {
                 .managed_rule_group_statement
                 .as_ref()
         })
-        .any(|managed| integrates_with_the_application(&managed.vendor_name, &managed.name));
+        .any(qualifying_managed_rule_group);
     if managed_for_the_account {
         return true;
     }
-    let mut pending: Vec<&Statement> = web_acl
-        .rules
-        .iter()
-        .flatten()
-        .map(|rule| &rule.statement)
-        .collect();
-    while let Some(statement) = pending.pop() {
-        if statement
-            .managed_rule_group_statement
-            .as_deref()
-            .is_some_and(|managed| {
-                integrates_with_the_application(&managed.vendor_name, &managed.name)
-            })
-        {
-            return true;
-        }
-        pending.extend(nested_statements(statement));
-    }
-    false
-}
-
-/// Whether the managed rule group a `(VendorName, Name)` pair names is one that
-/// integrates with the protected application: a catalogued group that provides "an
-/// advanced set of protections, such as the … rule groups that are used for WAF
-/// intelligent threat mitigation"
-/// ([`ManagedRuleGroupDescriptor::is_advanced_managed_rule_set`]), which are the groups
-/// that acquire their tokens through the client application's SDK. A pair the catalogue
-/// holds no group for names nothing that could integrate.
-fn integrates_with_the_application(vendor_name: &str, name: &str) -> bool {
-    managed_rule_group(vendor_name, name).is_some_and(|group| group.is_advanced_managed_rule_set)
+    qualifies_for_challenge_sdk_injection(web_acl.rules.as_deref().unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// RULE: the `ApplicationIntegrationURL` this service publishes is WAF's own client
-    /// application integration address for the account and the Region the call was answered
-    /// in — the account's integration id as the leading DNS label, that Region, the domain
-    /// the integration is served in, and a path that repeats the same id and ends in `/`,
-    /// which is the path this service serves the integration at. So a client that splits the
-    /// host on the published domain and one that reads the path segment recover the same
-    /// integration id, and the documents that URL names are served here.
+    /// RULE: the `ApplicationIntegrationURL` this service publishes names the account's
+    /// client application integration at an address of THIS EMULATOR — the base the call
+    /// reporting it was answered at, and a path of the account's integration id ending in `/`,
+    /// carrying that id once for the CAPTCHA integration and twice for the SDK one. So a
+    /// client that reads the path recovers the account's integration id, and both published
+    /// forms are addresses this service answers at, which is what makes the member one a
+    /// client can load the integration from.
     ///
-    /// The rows differ along the only part a call decides, the Region: a Region of the
-    /// commercial partition, the one the global namespace is reached through, a Region of
-    /// another partition, and one of another continent. The id is the ACCOUNT's, so it does
-    /// not move between rows.
+    /// The rows differ along the only part a call decides, the base it was answered at: a
+    /// loopback address with a port, a name an operator serves this emulator under, one with
+    /// no port, and the base an emulator served on no port at all reports. The id is the
+    /// ACCOUNT's, so it does not move between rows.
     #[test]
-    fn the_published_integration_url_is_wafs_integration_address_for_the_region() {
+    fn the_published_integration_url_is_served_by_this_emulator() {
         let id = captcha_integration_id();
-        for (case, region) in [
-            ("a Region of the commercial partition", "us-west-2"),
-            ("the Region the global namespace is reached through", "us-east-1"),
-            ("a Region of another partition", "cn-north-1"),
-            ("a Region on another continent", "ap-southeast-3"),
+        for (case, base) in [
+            ("a loopback address with a port", "https://127.0.0.1:9297"),
+            ("a name an operator serves this emulator under", "https://waf.internal:8443"),
+            ("such a name on no port", "https://waf.internal"),
+            (
+                "an emulator served on no port at all",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+            ),
         ] {
-            let published = application_integration_url(region);
-            let expected = format!("https://{id}.{region}.captcha-sdk.awswaf.com/{id}/");
-            assert_eq!(
-                published, expected,
-                "case {case:?}: expected the integration published at {expected:?}, got \
-                 {published:?}"
-            );
-            // The two things a client reads the member FOR: the address it loads the
-            // integration from, and the integration id it recovers from both of the places
-            // the published form carries it.
-            let authority = published
-                .strip_prefix("https://")
-                .and_then(|rest| rest.split_once('/'))
-                .map(|(authority, _path)| authority)
-                .unwrap_or_default();
-            assert_eq!(
+            for (form, published, path) in [
                 (
-                    authority.strip_suffix(&format!(".{region}.captcha-sdk.awswaf.com")),
-                    published.strip_suffix(&format!("/{id}/")).is_some(),
+                    "the CAPTCHA integration",
+                    application_integration_url(base),
+                    format!("/{id}/"),
                 ),
-                (Some(id.as_str()), true),
-                "case {case:?}: the same integration id must be the leading label and the \
-                 path segment, got {published:?}"
-            );
-            // The path the URL carries is the one this service serves the integration at, so
-            // a fetch of that path — at the published host for a client whose resolution
-            // points it here, at this emulator's own endpoint for one that resolves nothing
-            // else — loads the integration.
-            assert!(
-                addressed_integration(&format!("{}jsapi.js", integration_path())).is_some(),
-                "case {case:?}: the path the URL carries must be the one this service \
-                 serves the integration at, got {published:?}"
-            );
+                (
+                    "the intelligent-threat SDK integration",
+                    sdk_integration_url(base),
+                    format!("/{id}/{id}/"),
+                ),
+            ] {
+                let expected = format!("{base}{path}");
+                assert_eq!(
+                    published, expected,
+                    "case {case:?} / {form:?}: expected the integration published at \
+                     {expected:?}, got {published:?}"
+                );
+                // A member a client FETCHES may not name AWS's own integration zone, which
+                // nothing of this emulator answers for.
+                assert!(
+                    !published.contains(CAPTCHA_SDK_ZONE),
+                    "case {case:?} / {form:?}: the published address must be one this \
+                     emulator answers on, got {published:?}"
+                );
+                // The path the URL carries is the one this service serves the integration
+                // at, so a fetch of either entry point under it loads the integration.
+                for entry_point in ["", "jsapi.js", "challenge.js"] {
+                    assert_eq!(
+                        addressed_integration(&format!("{path}{entry_point}")),
+                        Some(entry_point),
+                        "case {case:?} / {form:?}: the path the URL carries must be the one \
+                         this service serves the integration at, got {published:?}"
+                    );
+                }
+            }
         }
+        // A path under any other first segment is not this plane's.
+        assert_eq!(
+            addressed_integration("/not-the-integration/jsapi.js"),
+            None,
+            "case \"a path under another segment\": only the account's own integration id \
+             addresses this plane"
+        );
     }
 }

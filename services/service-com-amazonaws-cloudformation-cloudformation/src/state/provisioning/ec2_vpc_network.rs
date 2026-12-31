@@ -2235,6 +2235,364 @@ pub(super) async fn removal(
     }
 }
 
+/// The resource's configuration as Amazon EC2 reports it: the per-type read behind every
+/// reader of the live model of a resource of these types — drift detection's comparison, and
+/// every caller that needs what the owning service holds for the resource now.
+///
+/// Each arm is that service's own describe of the resource, addressed by the identifier it
+/// minted (the resource's physical id), read into the property vocabulary a declaration is
+/// written in exactly as the VPC and subnet arms of [`super::super::provisioner`] read theirs
+/// ([`crate::state::provisioner::ec2_reported_entry`]). `Ok(None)` is EC2 answering that it no
+/// longer holds the resource, which it says with a code ending in [`NOT_FOUND_SUFFIX`].
+///
+/// `ActualConfiguration::Unchecked` is the answer for a kind no read here serves: nothing was
+/// asked of any service for such a resource, which says nothing about it. The one kind in that
+/// class is the VPC ENDPOINT SERVICE, whose configuration is the service behind the endpoint
+/// rather than a resource EC2 describes under the id the stack holds it by.
+pub(in crate::state) async fn actual_configuration(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    physical_resource_id: &str,
+) -> Result<super::ActualConfiguration, Refusal> {
+    let reported = match kind {
+        Kind::RouteTable => {
+            describe_set(
+                ctx,
+                region,
+                "DescribeRouteTables",
+                "RouteTableId.1",
+                physical_resource_id,
+                "routeTableSet",
+            )
+            .await
+        }
+        Kind::InternetGateway => {
+            describe_set(
+                ctx,
+                region,
+                "DescribeInternetGateways",
+                "InternetGatewayId.1",
+                physical_resource_id,
+                "internetGatewaySet",
+            )
+            .await
+        }
+        Kind::VpnGateway => {
+            describe_set(
+                ctx,
+                region,
+                "DescribeVpnGateways",
+                "VpnGatewayId.1",
+                physical_resource_id,
+                "vpnGatewaySet",
+            )
+            .await
+        }
+        Kind::NatGateway => {
+            describe_set(
+                ctx,
+                region,
+                "DescribeNatGateways",
+                "NatGatewayId.1",
+                physical_resource_id,
+                "natGatewaySet",
+            )
+            .await
+        }
+        Kind::NetworkInterface => {
+            describe_set(
+                ctx,
+                region,
+                "DescribeNetworkInterfaces",
+                "NetworkInterfaceId.1",
+                physical_resource_id,
+                "networkInterfaceSet",
+            )
+            .await
+        }
+        Kind::VpcEndpoint => {
+            describe_set(
+                ctx,
+                region,
+                "DescribeVpcEndpoints",
+                "VpcEndpointId.1",
+                physical_resource_id,
+                "vpcEndpointSet",
+            )
+            .await
+        }
+        // An address is addressed by the public IP it answers to, which is what the resource
+        // publishes as its physical id.
+        Kind::ElasticIp => {
+            describe_set(
+                ctx,
+                region,
+                "DescribeAddresses",
+                "PublicIp.1",
+                physical_resource_id,
+                "addressesSet",
+            )
+            .await
+        }
+        // A ROUTE and an ASSOCIATION are resources OF a route table: EC2 publishes no read of
+        // one on its own, so each is read out of the table's own description — the route by the
+        // destination it carries, and the association by the id that service minted for it.
+        Kind::Route => describe_route(ctx, region, physical_resource_id).await,
+        Kind::SubnetRouteTableAssociation => {
+            describe_association(ctx, region, physical_resource_id).await
+        }
+        // An ATTACHMENT is a relation between a VPC and the gateway on it, which EC2 reports on
+        // the GATEWAY: the attachment's physical id names the kind of gateway and the VPC, so
+        // the read is of that VPC's attachments.
+        Kind::VpcGatewayAttachment => describe_attachment(ctx, region, physical_resource_id).await,
+        // An inline RULE of a security group is a resource of its own, which Amazon EC2 holds
+        // under the `sgr-…` id it minted for it: that id is what the stack publishes for the
+        // resource, and `DescribeSecurityGroupRules` is the read that answers for one.
+        Kind::SecurityGroupIngress | Kind::SecurityGroupEgress => {
+            describe_set(
+                ctx,
+                region,
+                "DescribeSecurityGroupRules",
+                "SecurityGroupRuleId.1",
+                physical_resource_id,
+                "securityGroupRuleSet",
+            )
+            .await
+        }
+        Kind::VpcEndpointService => return Ok(super::ActualConfiguration::Unchecked),
+    }?;
+    Ok(super::ActualConfiguration::read(reported))
+}
+
+/// One resource Amazon EC2 reports in a RESULT SET, read by the id it was created under: the
+/// scalar members of that set's entry, in the property vocabulary a declaration states them in.
+///
+/// The one read behind every arm of [`actual_configuration`] whose resource EC2 describes by
+/// its own id, so the arms state WHICH call and set a kind is read through rather than carrying
+/// a copy of the read.
+async fn describe_set(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    action: &str,
+    member: &str,
+    identifier: &str,
+    set: &str,
+) -> Result<Option<Value>, Refusal> {
+    let parameters = vec![(member.to_string(), identifier.to_string())];
+    match call_query(
+        ctx,
+        EC2_SIGNING_NAME,
+        region,
+        EC2_API_VERSION,
+        action,
+        &parameters,
+    )
+    .await
+    {
+        Ok(answered) => Ok(Some(Value::Object(
+            crate::state::provisioner::ec2_reported_entry(&answered, set),
+        ))),
+        Err(refusal) if refusal.code.ends_with(NOT_FOUND_SUFFIX) => Ok(None),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// The ROUTE `physical_resource_id` names, as Amazon EC2 reports it: the entry of its route
+/// table's own route set whose destination is the one the identifier carries.
+///
+/// The identifier is `<RouteTableId>|<destination>`
+/// ([`crate::state::template::ec2_route_identity`]), the pair every EC2 call on a route
+/// addresses one by, so the table is described and the route found inside it. A table EC2 no
+/// longer holds, and a table that no longer carries the route, both answer that the resource is
+/// gone.
+async fn describe_route(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Option<Value>, Refusal> {
+    let Some((route_table_id, destination)) = physical_resource_id.split_once(IDENTITY_SEPARATOR)
+    else {
+        return Ok(None);
+    };
+    let parameters = vec![("RouteTableId.1".to_string(), route_table_id.to_string())];
+    let answered = match call_query(
+        ctx,
+        EC2_SIGNING_NAME,
+        region,
+        EC2_API_VERSION,
+        "DescribeRouteTables",
+        &parameters,
+    )
+    .await
+    {
+        Ok(answered) => answered,
+        Err(refusal) if refusal.code.ends_with(NOT_FOUND_SUFFIX) => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    let Some(mut reported) = xml_entry_structures(&answered, "routeSet", SET_ENTRY)
+        .into_iter()
+        .find(|route| {
+            ROUTE_DESTINATION_MEMBERS.iter().any(|member| {
+                route.get(*member).and_then(Value::as_str) == Some(destination)
+            })
+        })
+        .map(reported_properties)
+    else {
+        return Ok(None);
+    };
+    // The table the route is in, which the identifier names and the route's own entry does not
+    // carry: it is the property a declaration of the type states the route's place by. Beside it
+    // the DESTINATION the identifier's second half is, under `CidrBlock` — the read-only property
+    // the type's `primaryIdentifier` points at together with the table, so the model carries both
+    // halves of the identifier the read was made with.
+    reported.insert(
+        "RouteTableId".to_string(),
+        Value::String(route_table_id.to_string()),
+    );
+    reported.insert(
+        "CidrBlock".to_string(),
+        Value::String(destination.to_string()),
+    );
+    Ok(Some(Value::Object(reported)))
+}
+
+/// The ASSOCIATION `physical_resource_id` names, as Amazon EC2 reports it: the entry of a route
+/// table's association set that service minted that id for.
+///
+/// EC2 publishes no read of one association, so the Region's route tables are described and the
+/// association looked for among them — one call, however many tables the Region holds. An
+/// association no table carries is one that was removed.
+async fn describe_association(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Option<Value>, Refusal> {
+    let answered = match call_query(
+        ctx,
+        EC2_SIGNING_NAME,
+        region,
+        EC2_API_VERSION,
+        "DescribeRouteTables",
+        &[],
+    )
+    .await
+    {
+        Ok(answered) => answered,
+        Err(refusal) if refusal.code.ends_with(NOT_FOUND_SUFFIX) => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    let held = answered
+        .match_indices(ASSOCIATION_SET)
+        .flat_map(|(start, _)| {
+            xml_entry_structures(&answered[start..], "associationSet", SET_ENTRY)
+        })
+        .find(|association| {
+            association
+                .get("routeTableAssociationId")
+                .and_then(Value::as_str)
+                == Some(physical_resource_id)
+        });
+    Ok(held.map(|association| Value::Object(reported_properties(association))))
+}
+
+/// The element one route table's associations are reported under, which a description of
+/// SEVERAL tables carries once per table — so the association looked for is searched from each
+/// of them rather than from the first.
+const ASSOCIATION_SET: &str = "<associationSet>";
+
+/// The ATTACHMENT `physical_resource_id` names, as Amazon EC2 reports it: the VPC the
+/// attachment's own identifier carries, with the gateway that is attached to it.
+///
+/// The identifier is `<kind>|<VpcId>`
+/// ([`crate::state::template::ec2_gateway_attachment_identity`]), so what is read is the VPC's
+/// attachments — the relation EC2 reports on the gateway itself. A VPC with no gateway of that
+/// kind attached is an attachment that is gone.
+async fn describe_attachment(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Option<Value>, Refusal> {
+    let Some((kind, vpc_id)) = physical_resource_id.split_once(IDENTITY_SEPARATOR) else {
+        return Ok(None);
+    };
+    let (action, set, property) = match kind {
+        INTERNET_GATEWAY_ATTACHMENT => (
+            "DescribeInternetGateways",
+            "internetGatewaySet",
+            "InternetGatewayId",
+        ),
+        VPN_GATEWAY_ATTACHMENT => ("DescribeVpnGateways", "vpnGatewaySet", "VpnGatewayId"),
+        _ => return Ok(None),
+    };
+    let answered = match call_query(
+        ctx,
+        EC2_SIGNING_NAME,
+        region,
+        EC2_API_VERSION,
+        action,
+        &[(
+            "Filter.1.Name".to_string(),
+            "attachment.vpc-id".to_string(),
+        ),
+        ("Filter.1.Value.1".to_string(), vpc_id.to_string())],
+    )
+    .await
+    {
+        Ok(answered) => answered,
+        Err(refusal) if refusal.code.ends_with(NOT_FOUND_SUFFIX) => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    // The gateway attached to that VPC, as the set reports it; a set with no entry for the VPC
+    // is an attachment nothing holds.
+    let gateway = crate::state::provisioner::ec2_reported_entry(&answered, set);
+    let Some(gateway_id) = gateway.get(property).and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let mut reported = ::serde_json::Map::new();
+    reported.insert("VpcId".to_string(), Value::String(vpc_id.to_string()));
+    reported.insert(
+        property.to_string(),
+        Value::String(gateway_id.to_string()),
+    );
+    Ok(Some(Value::Object(reported)))
+}
+
+/// One entry of an `ec2Query` result set in the property vocabulary a declaration is written
+/// in: the entry's scalar members with an upper-case initial, which is the transformation
+/// [`crate::state::provisioner::ec2_reported_entry`] makes for a whole structure.
+fn reported_properties(entry: ::serde_json::Map<String, Value>) -> ::serde_json::Map<String, Value> {
+    entry
+        .into_iter()
+        .map(|(member, value)| {
+            let mut characters = member.chars();
+            let named = match characters.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + characters.as_str(),
+                None => member,
+            };
+            (named, value)
+        })
+        .collect()
+}
+
+/// The members an `AWS::EC2::Route` states its DESTINATION under, as Amazon EC2 reports them on
+/// a route: the IPv4 and IPv6 blocks, and the prefix list a managed destination names.
+const ROUTE_DESTINATION_MEMBERS: &[&str] = &[
+    "destinationCidrBlock",
+    "destinationIpv6CidrBlock",
+    "destinationPrefixListId",
+];
+
+/// The character CloudFormation joins the parts of a COMPOSITE physical id with, which the
+/// identifier of a route and of a gateway attachment carries
+/// ([`crate::state::template::ec2_route_identity`]).
+const IDENTITY_SEPARATOR: char = '|';
+
+/// The two kinds of gateway a `AWS::EC2::VPCGatewayAttachment`'s identifier names, as
+/// [`crate::state::template::ec2_gateway_attachment_identity`] writes them.
+const INTERNET_GATEWAY_ATTACHMENT: &str = "IGW";
+const VPN_GATEWAY_ATTACHMENT: &str = "VGW";
+
 /// The state Amazon EC2 reports the NAT gateway `nat_gateway_id` in, or `None` for one it does
 /// not hold ([`NAT_GATEWAY_NOT_FOUND`]).
 ///

@@ -57,6 +57,15 @@ pub mod modelled_refusals;
 /// the expressions whose TEXT no engine of this tree compiles.
 pub mod modelled_patterns;
 
+/// Where a constraint broken by one ELEMENT of a list is stated, and what that clause nests.
+pub mod element_clauses;
+
+/// Which members of this model a request-validation refusal states NO value for.
+pub mod withheld_members;
+
+/// The ORDER this API states the field violations of one refusal in.
+pub mod stated_order;
+
 /// The one modelled value set this service does NOT apply on the wire: the schema type a
 /// listing filters by.
 pub mod unapplied_schema_type_set;

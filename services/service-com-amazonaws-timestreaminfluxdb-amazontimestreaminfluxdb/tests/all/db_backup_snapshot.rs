@@ -44,7 +44,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_timestreaminfluxdb_amazontimestreaminfluxdb as influxdb;
 
-use crate::db_instance_lifecycle::{call_in, ok, router_and_engine, ACCOUNT, REGION};
+use crate::db_instance_lifecycle::{
+    call_in, ok, router_and_engine, ACCOUNT, NOT_FOUND_STATUS, REGION,
+};
 
 /// A second Region, so the rules that are per-Region (the ARN's Region segment, the name
 /// uniqueness index) are asserted across two of them.
@@ -839,7 +841,7 @@ async fn a_create_naming_a_db_resource_this_account_holds_none_of_is_refused() {
         )
         .await;
         assert_eq!(
-            status, 404,
+            status, NOT_FOUND_STATUS,
             "case {resource_id:?}: a backup of a resource nothing holds must be refused, \
              got {status} with {body}"
         );
@@ -1013,8 +1015,9 @@ async fn get_db_backup_refuses_an_id_nothing_minted() {
         )
         .await;
         assert_eq!(
-            status, 404,
-            "case {label:?}: expected HTTP 404 for {identifier:?}, got {status} with {body}"
+            status, NOT_FOUND_STATUS,
+            "case {label:?}: expected HTTP {NOT_FOUND_STATUS} for {identifier:?}, got {status} \
+             with {body}"
         );
         assert_eq!(
             body["resourceId"].as_str(),

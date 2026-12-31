@@ -125,19 +125,19 @@ fn rows(key_id: &str) -> Vec<Row> {
         Row {
             // THE CONTRAST: a caller's own string whose text is exactly the summary an empty
             // blob earns, at a member whose floor its seven characters break. It is a value
-            // the request carried, so the clause quotes it — behind the expression clause
+            // the request carried, so the clause quotes it — ahead of the expression clause
             // that member's shape also earns ([`crate::service::stated_clause_order`]).
             case: "a cluster id whose text reads like an empty blob's summary",
             operation: "UpdateCustomKeyStore",
             request: json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": "0 bytes"}),
             clauses: vec![
+                quoting("0 bytes", "cloudHsmClusterId", &at_least(19)),
                 quoting(
                     "0 bytes",
                     "cloudHsmClusterId",
                     "Member must satisfy regular expression pattern: \
                      cluster-[2-7a-zA-Z]{11,16}",
                 ),
-                quoting("0 bytes", "cloudHsmClusterId", &at_least(19)),
             ],
         },
     ]

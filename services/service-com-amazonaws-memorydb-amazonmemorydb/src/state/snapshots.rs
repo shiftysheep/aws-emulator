@@ -378,7 +378,14 @@ pub fn snapshot_of_cluster(
             maintenance_window: cluster.maintenance_window.clone(),
             topic_arn: cluster.sns_topic_arn.clone(),
             port: cluster.port,
-            parameter_group_name: cluster.parameter_group_name.clone(),
+            // The group the source cluster RUNS WITH, which is the one it reports: a
+            // cluster created without a `ParameterGroupName` runs its engine release's
+            // `default.<family>` group, so the capture reads it through the same rule
+            // `Cluster$ParameterGroupName` is answered from.
+            parameter_group_name: cluster
+                .parameter_group_name
+                .clone()
+                .or_else(|| cluster.default_parameter_group_name()),
             subnet_group_name: cluster.subnet_group_name.clone(),
             vpc_id: new.vpc_id,
             snapshot_retention_limit: cluster.snapshot_retention_limit,

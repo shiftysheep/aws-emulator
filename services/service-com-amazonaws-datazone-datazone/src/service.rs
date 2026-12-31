@@ -256,15 +256,16 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
-        // The data portal a domain reports (`portalUrl`) is addressed by its PATH: the path
-        // this service itself minted, under the plane segment that is this service's alone,
-        // on whatever host the client reached this emulator at. A request for it may resolve
+        // The data portal a domain reports (`portalUrl`) is addressed by its HOST — the
+        // host this service itself published, naming the domain, the service and the Region
+        // over the address this emulator answers on — or by the plane PATH that reaches the
+        // same portal on this emulator's own endpoint. A request for it may resolve
         // no routing key of its own — a client holding a URL addresses it by address, which
         // names no service — so this claim is what decides that this service's model,
         // protocol and envelope answer it. It opens no surface: `can_handle` only selects the
         // service, and the router then authenticates the request against the schemes the
-        // operation it resolves declares, which for this path is the portal route's own SigV4
-        // ([`data_portal::DataPortalRoute::auth_schemes`]).
+        // operation it resolves declares, which for this address is the portal route's own
+        // SigV4 ([`data_portal::DataPortalRoute::auth_schemes`]).
         if data_portal::claimed(parts) {
             return true;
         }
@@ -287,7 +288,7 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // the `Action` form field on a query protocol, say — is reachable here.
         //
         // TAKEN for every request this service serves. The data portal a domain reports
-        // (`portalUrl`) addresses a path this service minted and no modelled operation names,
+        // (`portalUrl`) addresses a host this service minted and no modelled operation names,
         // so it is served by the route in [`data_portal`] — through this seam rather than the
         // routing-error one, because the router authenticates the operation it resolved here
         // before running it, which is what puts the stored domain that page renders behind the

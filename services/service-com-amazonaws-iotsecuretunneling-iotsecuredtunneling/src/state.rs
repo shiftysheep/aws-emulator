@@ -211,10 +211,131 @@ pub fn reserved_tag_key_message(member: &str, key: &str) -> String {
     )
 }
 
+/// The refusal message for a request that carried a tag collection with nothing
+/// in it.
+///
+/// `TagList` declares `@length(min: 1)` (`smithy_query(query="shape",
+/// shape="com.amazonaws.iotsecuretunneling#TagList")`), so a caller that names
+/// the member at all has to name a tag; AWS reports that fact in this sentence of
+/// its own rather than in the model's constraint envelope. A tag-KEY list is not
+/// this refusal: `TagKeyList` admits the empty list, so a removal that names no
+/// key removes none and is served.
+pub const EMPTY_TAG_LIST_MESSAGE: &str = "Tags cannot be empty list";
+
+/// Whether `key` holds no non-whitespace character at all — the empty key
+/// included, which holds none vacuously.
+///
+/// `TagKey`'s modelled grammar ADMITS such a key: its pattern's class carries the
+/// Unicode separator category (`smithy_query(query="shape",
+/// shape="com.amazonaws.iotsecuretunneling#TagKey")`), so a key of spaces is
+/// inside the model and still names no tag. Counted over `char`s, so every
+/// Unicode space the class admits is recognised and not just the ASCII one.
+pub fn is_whitespace_only_tag_key(key: &str) -> bool {
+    key.chars().all(char::is_whitespace)
+}
+
+/// Every key of `keys` that [`is_whitespace_only_tag_key`], in the order the
+/// request named them and each named once — what a handler checks before it
+/// writes, so a request naming one such key applies none of its keys.
+pub fn whitespace_only_tag_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut found: Vec<&'a str> = Vec::new();
+    for key in keys {
+        if is_whitespace_only_tag_key(key) && !found.contains(&key) {
+            found.push(key);
+        }
+    }
+    found
+}
+
+/// The refusal message for a REMOVAL that named the whitespace-only tag `keys`.
+///
+/// A tag key names the tag it selects, so a key with nothing but whitespace in it
+/// selects nothing; AWS refuses the whole request and reports the offending keys
+/// as the set they are. The keys come from the request, so the caller can fix it
+/// from the text alone. A WRITE reports the same fault over the whole tag it
+/// found it in ([`whitespace_only_tags_message`]), because a write carries a value
+/// beside each key.
+pub fn whitespace_only_tag_keys_message(keys: &[&str]) -> String {
+    format!(
+        "Whitespace-only tag keys are not allowed: {{{}}}",
+        keys.join(", ")
+    )
+}
+
+/// Whether `value` holds whitespace and nothing else.
+///
+/// The EMPTY value is not one: `TagValue` declares `@length(min: 0)`
+/// (`smithy_query(query="shape",
+/// shape="com.amazonaws.iotsecuretunneling#TagValue")`), so a tag with no value at
+/// all is a tag AWS stores, while a value made of spaces carries text that names
+/// nothing.
+pub fn is_whitespace_only_tag_value(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(char::is_whitespace)
+}
+
+/// Every `(key, value)` of a WRITE whose key or value is whitespace-only, in the
+/// order the request named them and each named once — what a handler checks
+/// before it writes, so a request carrying one such tag applies none of them.
+pub fn whitespace_only_tags<'a>(
+    tags: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<(&'a str, &'a str)> {
+    let mut found: Vec<(&'a str, &'a str)> = Vec::new();
+    for (key, value) in tags {
+        let offending = is_whitespace_only_tag_key(key) || is_whitespace_only_tag_value(value);
+        if offending && !found.contains(&(key, value)) {
+            found.push((key, value));
+        }
+    }
+    found
+}
+
+/// The refusal message for a WRITE that carried the whitespace-only `tags`.
+///
+/// A write names a key AND a value, and either half can carry nothing but
+/// whitespace, so the refusal names both halves of every tag it found the fault
+/// in — the key first, then the value, all inside the one set the sentence
+/// reports. The halves come from the request, so the caller can fix it from the
+/// text alone.
+pub fn whitespace_only_tags_message(tags: &[(&str, &str)]) -> String {
+    let halves: Vec<&str> = tags
+        .iter()
+        .flat_map(|(key, value)| [*key, *value])
+        .collect();
+    format!(
+        "Whitespace-only tag keys and values are not allowed: {{{}}}",
+        halves.join(", ")
+    )
+}
+
+/// The refusal message for a request whose destination configuration names a
+/// thing the service cannot address.
+///
+/// `DestinationConfig$thingName` is bounded by `ThingName`'s `@length` 1..128 and
+/// its `@pattern` (`smithy_query(query="shape",
+/// shape="com.amazonaws.iotsecuretunneling#ThingName")`), and AWS reports a value
+/// outside EITHER of them as the one fact it is — the destination names no thing
+/// this service can reach — in this sentence of its own rather than in the
+/// model's constraint envelope. The same grammar on `ListTunnels`' own
+/// `thingName` FILTER is not this refusal: a filter names a value to match
+/// records against rather than a destination to reach, and is reported in the
+/// envelope.
+pub const INVALID_THING_NAME_MESSAGE: &str = "Thing Name is not valid";
+
+/// The refusal message for a request whose destination configuration names no
+/// service at all.
+///
+/// `DestinationConfig$services` is `@required` and the `ServiceList` it targets
+/// carries `@length(min: 1)` (`smithy_query(query="shape",
+/// shape="com.amazonaws.iotsecuretunneling#DestinationConfig")`), so the absent
+/// member and the empty list are one fact about the request: the destination
+/// names no application for the tunnel to reach. AWS reports that fact in this
+/// sentence of its own rather than in the model's constraint envelope, so the
+/// sentence lives here beside this service's other refusals.
+pub const SERVICES_REQUIRED_MESSAGE: &str = "Services is required for Destination Config";
+
 /// The region an ARN carries when the request is unsigned and so names none.
 /// `emulator_arn`'s own documented default.
 pub const DEFAULT_REGION: &str = "us-east-1";
-
 /// The ARN service namespace of a tunnel: AWS IoT Secure Tunneling resources are
 /// addressed in the `iot` namespace (`arn:aws:iot:<region>:<account>:tunnel/<id>`),
 /// which is also the namespace its IAM actions live in. The model's
@@ -807,22 +928,6 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
 /// The type of resource a tunnel ARN names: `tunnel/<tunnelId>`.
 const TUNNEL_ARN_RESOURCE_TYPE: &str = "tunnel";
 
-/// `TunnelId`'s modelled `length` ceiling, from its pattern
-/// `^[a-zA-Z0-9_\-+=:]{1,128}$`.
-const MAX_TUNNEL_ID_LEN: usize = 128;
-
-/// Whether `candidate` is a value `TunnelId` admits, i.e. within its modelled
-/// pattern `^[a-zA-Z0-9_\-+=:]{1,128}$`.
-///
-/// The pattern's class is ASCII-only, so a byte walk decides it and the length
-/// bound counts the same units the pattern's `{1,128}` does.
-fn is_modelled_tunnel_id(candidate: &str) -> bool {
-    (1..=MAX_TUNNEL_ID_LEN).contains(&candidate.len())
-        && candidate.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'=' | b':')
-        })
-}
-
 /// The ARN of the tunnel `tunnel_id` in `region`.
 pub fn tunnel_arn(region: &str, tunnel_id: &str) -> String {
     ::engine::emulator_arn(
@@ -843,17 +948,26 @@ pub fn tunnel_arn(region: &str, tunnel_id: &str) -> String {
 /// caller-supplied-ARN parse — which decides the `arn` marker, the partition and
 /// the [`TUNNEL_ARN_SERVICE`] namespace a tunnel is addressed in, and reads the
 /// resource in both of the `<type>/<id>` and `<type>:<id>` forms AWS writes one
-/// in. On top of that parse come the two constraints a TUNNEL carries: it is a
+/// in. On top of that parse come the constraints a TUNNEL carries: it is a
 /// regional, account-owned resource, so neither of those fields may be empty and
-/// the Region has to be a Region LABEL rather than arbitrary text; and its id is
-/// one `TunnelId` admits ([`is_modelled_tunnel_id`]).
+/// the Region has to be a Region LABEL rather than arbitrary text, and the
+/// resource field has to name an id at all rather than the bare resource type.
+///
+/// WHAT the id's text is, is not a constraint: `TunnelId`'s modelled pattern
+/// bounds the `tunnelId` MEMBER an operation takes, while the resource field of a
+/// caller-supplied `resourceArn` is bounded only by `AmazonResourceName`'s own
+/// `@length` (`smithy_query(query="shape",
+/// shape="com.amazonaws.iotsecuretunneling#AmazonResourceName")`). So an ARN whose
+/// resource field carries text no `tunnelId` member would be accepted with still
+/// ADDRESSES that tunnel — it resolves to no record, and the refusal that follows
+/// names the resource the caller addressed rather than the address it wrote.
 pub fn tunnel_id_from_arn(arn: &str) -> Option<&str> {
     let parsed = ::service_common::arn::parse_of(arn, TUNNEL_ARN_SERVICE)?;
     if ::service_common::arn::region_label(parsed.region).is_none() || parsed.account.is_empty() {
         return None;
     }
     let tunnel_id = ::service_common::arn::resource_id_of_type(arn, TUNNEL_ARN_RESOURCE_TYPE)?;
-    is_modelled_tunnel_id(tunnel_id).then_some(tunnel_id)
+    (!tunnel_id.is_empty()).then_some(tunnel_id)
 }
 
 /// The ONE spelling of the tunnel ARN the caller-supplied `arn` addresses, or
@@ -1092,27 +1206,18 @@ pub fn decode_next_token(
     }
 }
 
-/// The refusal for a `nextToken` this service did not ISSUE.
+/// The refusal for a `nextToken` that names no position in the listing being
+/// served.
 ///
-/// Such a string names no position anywhere: the cursor a token carries is
-/// authenticated under a secret only this store holds ([`decode_next_token`]), so
-/// a value that is not one this store minted is a fault in the request's own
-/// input rather than a position to apply. The text names the member to fix and
-/// reproduces nothing of what arrived.
-pub const NEXT_TOKEN_UNISSUED_MESSAGE: &str = "nextToken is not a token this service issued";
-
-/// The refusal for a `nextToken` that was minted by a DIFFERENT listing than
-/// the one being served.
-///
-/// Such a token names a position in that other listing — another Region's
-/// endpoint, or another `thingName` filter — and so names none here, exactly as
-/// a string this service never minted does. The text names the two members a
-/// caller has to keep stable while paging, so the request can be fixed from it
-/// alone.
-pub const NEXT_TOKEN_OTHER_LISTING_MESSAGE: &str =
-    "nextToken was issued by a different listing: a page token resumes only the listing that \
-     issued it, which is the Region the request was served in together with the thingName that \
-     request filtered by";
+/// AWS words that refusal ONE way for the whole class, so this is the one text
+/// every unusable token earns: a string this store never minted (the cursor a
+/// token carries is authenticated under a secret only this store holds, see
+/// [`decode_next_token`]) and a token this store minted for a DIFFERENT listing —
+/// another Region's endpoint, or another `thingName` filter — which names a
+/// position there and none here. Both are a fault in the request's own input
+/// rather than a position to apply, and the text reproduces nothing of what
+/// arrived.
+pub const NEXT_TOKEN_INVALID_MESSAGE: &str = "Invalid NextToken specified";
 
 /// `max_lifetime_timeout_minutes` as a duration, for computing a tunnel's
 /// expiry.

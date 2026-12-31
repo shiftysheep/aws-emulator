@@ -1243,6 +1243,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // And a strategy that SHIFTS traffic needs the blue/green settings to be there at
+        // all, weighed — like the room above — on the configuration and the load-balancer
+        // list this update LEAVES the service with
+        // ([`crate::state::missing_advanced_configuration_violation`]).
+        let left_with = match input.deployment_configuration.clone() {
+            Some(configuration) => crate::state::merged_deployment_configuration(
+                &snapshot.deployment_configuration,
+                configuration,
+            ),
+            None => snapshot.deployment_configuration.clone(),
+        };
+        if let Some(message) = crate::state::missing_advanced_configuration_violation(
+            &left_with,
+            input
+                .load_balancers
+                .as_deref()
+                .unwrap_or(&snapshot.load_balancers),
+        ) {
+            return Err(UpdateServiceErrorModeled::ClientException(ClientException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         // And the platform version the service is left with has to be one published for
         // the operating system the revision it runs declares: the version the request
         // names, else the one the service already holds
@@ -1404,6 +1428,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(message),
                 },
             )
+            .into());
+        }
+
+        // And the connector attaches the service to the ingress path of a gateway its CLUSTER is
+        // associated with ("After a cluster is associated with a gateway, services in that
+        // cluster can use the gateway for ingress"), exactly as at create: an update that would
+        // leave the service holding a connector no associated gateway's path answers is refused
+        // and nothing of it is written
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::unassociated_gateway_connector_refusal`]).
+        if let Some(message) = guard
+            .unassociated_gateway_connector_refusal(&snapshot.cluster_arn, effective_connectors)
+        {
+            return Err(UpdateServiceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A Service Connect configuration this update names is held to the rules its own members
+        // state, exactly as at create: the `discoveryName` it asks Amazon ECS to create a Cloud
+        // Map service under, and the `portName` the traffic to it arrives on
+        // ([`crate::state::service_connect_configuration_violation`]). Judged on the
+        // configuration the REQUEST carries, against the revision this update leaves the service
+        // on: the rule is about the configuration being SUBMITTED, so an update that names no
+        // configuration submits no name to judge and leaves the one the service holds exactly as
+        // the call that wrote it left it.
+        if let Some(message) = crate::state::service_connect_configuration_violation(
+            definition.as_ref(),
+            input.service_connect_configuration.as_ref(),
+        ) {
+            return Err(UpdateServiceErrorModeled::ClientException(ClientException {
+                message: Some(message),
+            })
             .into());
         }
 

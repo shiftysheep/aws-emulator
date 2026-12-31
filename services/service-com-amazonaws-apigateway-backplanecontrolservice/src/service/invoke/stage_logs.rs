@@ -151,6 +151,17 @@ pub(super) struct Recorded {
     /// all — one the stage's cache answered without performing it, and one no integration could
     /// be performed for.
     pub(super) exchanged: Option<Exchanged>,
+    /// The DEPLOYMENT this request was SERVED OUT OF — the stage's own, or the canary's for a
+    /// request the canary served — and whether the canary served it, which are what
+    /// `$context.deploymentId` and `$context.isCanaryRequest` report about the call.
+    ///
+    /// Recorded where the release is DECIDED ([`super::canary_release`]), because the decision
+    /// is drawn per request: nothing a reader of the answer holds says which release produced
+    /// it. `None` for a request whose release was never decided, whose record names the
+    /// deployment the stage points at.
+    pub(super) served_deployment_id: Option<String>,
+    /// See [`Recorded::served_deployment_id`].
+    pub(super) canary_request: Option<bool>,
 }
 
 /// The payloads one request exchanged at the two transformation points of the method's
@@ -580,6 +591,14 @@ fn planned<Eng: Send + Sync + 'static>(
             stage: stage_name,
             resource_path: &reported_resource_path,
             resource_id,
+            // WHICH release served the request, as the serving itself decided it: a record
+            // of a request whose release was never decided names the deployment the stage
+            // points at ([`Recorded::served_deployment_id`]).
+            deployment_id: recorded
+                .served_deployment_id
+                .as_deref()
+                .unwrap_or(&stage.deployment_id),
+            canary: recorded.canary_request,
             // What the CLIENT addressed within the api, which `$context.path` reports
             // stage-qualified: a parameterised resource's template is `matched_path`, and the
             // path asked for is this.

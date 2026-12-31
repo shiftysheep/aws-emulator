@@ -287,11 +287,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The payload limit is 256KB. For larger payloads, for up to 1MB, use Invoke." The
         // whole request body IS that payload (`InvokeArgs` is this operation's
         // `@httpPayload`), so the ceiling is measured on the request before it is read as an
-        // input at all, and the refusal is this service's one answer to a request past the
-        // quota published for the operation it addresses: `413
-        // RequestEntityTooLargeException`, stating that quota and that operation
-        // (`crate::service::request_quota`). A request that reaches this handler is
-        // therefore already inside it.
+        // input at all, and the refusal states what a caller acts on: the size submitted, the
+        // invocation type whose quota it passed and that quota — `413
+        // RequestEntityTooLargeException` (`crate::service::request_quota`). A request that
+        // reaches this handler is therefore already inside it.
 
         // "The JSON that you want to provide to your Lambda function as input": a body
         // that is not JSON is refused with the modelled 400 carrying the parse diagnostic

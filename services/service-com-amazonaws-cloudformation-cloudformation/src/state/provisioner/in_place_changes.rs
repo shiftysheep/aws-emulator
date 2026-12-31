@@ -98,8 +98,12 @@ impl Provisioner {
                 event_endpoints::update_endpoint(ctx, region, resource, declared).await
             }
             // `PutParameter` is documented "Create or update a parameter in Parameter
-            // Store", and `Overwrite` is what makes the second of the two: the changed
-            // declaration reaches Systems Manager as a new version of the same parameter.
+            // Store", and `Overwrite` is what makes the second of the two: a changed
+            // declaration whose difference is a member that call carries reaches Systems
+            // Manager as a new version of the same parameter — while one whose whole
+            // difference is the `Tags` that call cannot carry at all reaches it through
+            // the tag plane alone, so it mints no version
+            // ([`network_and_delivery::update_parameter`]).
             Self::SsmParameter => update_parameter(ctx, region, resource, declared)
                 .await
                 .map(Some),
@@ -1250,6 +1254,23 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `UpdateApplication` is the one call that changes a Managed Service for Apache Flink
+            // application that already exists — "Managed Service for Apache Flink updates the
+            // ApplicationVersionId each time you update your application" — and it takes each
+            // configuration member at the member its own `*Update` structure spells it with, so a
+            // changed declaration of one is applied to the application the stack created, which
+            // keeps the ARN and the `CreateTimestamp` it was created with. Boxed, as the arms
+            // that reach a service through another of this emulator's own are. A SNAPSHOT has no
+            // update at all: it is the state of one run, so a changed declaration of one is
+            // reported as not applied.
+            Self::KinesisAnalyticsV2Resource(
+                kinesisanalyticsv2_applications::Resource::Application,
+            ) => {
+                Box::pin(update_kinesisanalyticsv2_application(
+                    ctx, region, resource, declared,
+                ))
+                .await
+            }
             // The single sign-on flag is the one property of either Directory Service
             // directory type a call of that service changes in place (`EnableSso` /
             // `DisableSso`); every other property is create-only, so a changed declaration of
@@ -2050,6 +2071,33 @@ impl Provisioner {
                 .await
                 .map(Some)
             }
+            // An APPLICATION's only mutable property is its tag set, which reaches CodeDeploy
+            // through that service's own tagging calls rather than through any update of the
+            // application itself, so a change that reaches here states no member of any call
+            // and the application keeps the id that service minted
+            // ([`codedeploy_in_place::update_codedeploy_application`]).
+            Self::CodeDeployApplication => Ok(Some(update_codedeploy_application())),
+            // A DEPLOYMENT GROUP has an `UpdateDeploymentGroup` of its own, which takes the
+            // group's identity beside every member its create takes — so a changed declaration
+            // is applied to the group the stack created rather than replacing it
+            // ([`codedeploy_in_place::update_codedeploy_deployment_group`]).
+            Self::CodeDeployDeploymentGroup => {
+                Box::pin(update_codedeploy_deployment_group(
+                    ctx, region, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
+            // The index's `Type` is `UpdateIndexType`, the view's filters and included
+            // properties are `UpdateView`, and the Region's default-view pointer is
+            // `AssociateDefaultView` again — each the one call of that service that changes the
+            // resource where it stands ([`resource_explorer`]). Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::ResourceExplorer(kind) => Box::pin(update_resource_explorer_resource(
+                ctx, region, kind, resource, declared,
+            ))
+            .await
+            .map(Some),
             _ => Ok(None),
         }
     }
@@ -2244,6 +2292,21 @@ impl Provisioner {
                 retag_codeartifact_package_group(ctx, region, resource, declared, propagated)
                     .await
             }
+            // An APPLICATION's and a DEPLOYMENT GROUP's tags are CodeDeploy's own
+            // `TagResource`/`UntagResource`: each create's `tags` list applies to the resource
+            // that call makes and to none that already exists, `UpdateApplication` takes
+            // nothing but a new name and `UpdateDeploymentGroup` carries no tag member at all —
+            // so this is where the set either is to end up carrying is reconciled, and a key a
+            // later deployment no longer declares comes off the live resource
+            // ([`codedeploy_in_place`]). The DEPLOYMENT CONFIGURATION publishes no `Tags`
+            // property, so nothing is asked of that service about one.
+            Self::CodeDeployApplication => {
+                retag_codedeploy_application(ctx, region, resource, declared, propagated).await
+            }
+            Self::CodeDeployDeploymentGroup => {
+                retag_codedeploy_deployment_group(ctx, region, resource, declared, propagated)
+                    .await
+            }
             // A portal product's tags are API Gateway v2's own `TagResource`/`UntagResource`:
             // `CreatePortalProduct`'s `tags` map applies to the product that call creates, and
             // `UpdatePortalProduct` carries no tag member at all, so this is where the set a
@@ -2303,6 +2366,18 @@ impl Provisioner {
             // set an application is to end up carrying is reconciled.
             Self::EmrServerlessApplication => {
                 retag_emr_serverless_application(ctx, region, resource, declared, propagated).await
+            }
+            // An application's and an enhanced snapshot's tags are Managed Service for Apache
+            // Flink's own `TagResource` and `UntagResource`, addressed by the ARN it minted:
+            // `CreateApplication`'s and `CreateSnapshot`'s `Tags` lists apply to the resource
+            // that call creates, and `UpdateApplication` carries no tags at all, so this is where
+            // the set the resource is to end up carrying is reconciled. Boxed, as the arms that
+            // reach a service through another of this emulator's own are.
+            Self::KinesisAnalyticsV2Resource(kind) => {
+                Box::pin(retag_kinesisanalyticsv2_resource(
+                    ctx, region, kind, resource, declared, propagated,
+                ))
+                .await
             }
             // A virtual cluster's tags are Amazon EMR on EKS' own `TagResource` and
             // `UntagResource`: `CreateVirtualCluster`'s `tags` map applies to the virtual cluster
@@ -2715,6 +2790,20 @@ impl Provisioner {
             // `ResourceArn` that service reports for it, which is the handle its tag plane takes.
             Self::DataBrewResource(kind) => {
                 Box::pin(retag_databrew_resource(
+                    ctx, region, kind, resource, declared, propagated,
+                ))
+                .await
+            }
+            // The index's and the view's tags are Resource Explorer's own `TagResource` and
+            // `UntagResource`, addressed by the ARN that service minted: `CreateIndex`'s and
+            // `CreateView`'s `Tags` maps apply to the resource each call makes and to none that
+            // already exists, and neither `UpdateIndexType` nor `UpdateView` carries a tag
+            // member at all — so this is where the set either is to end up carrying is
+            // reconciled ([`resource_explorer::retag_resource_explorer_resource`]). A
+            // default-view association publishes no `Tags` property, so nothing is asked about
+            // one.
+            Self::ResourceExplorer(kind) => {
+                Box::pin(retag_resource_explorer_resource(
                     ctx, region, kind, resource, declared, propagated,
                 ))
                 .await

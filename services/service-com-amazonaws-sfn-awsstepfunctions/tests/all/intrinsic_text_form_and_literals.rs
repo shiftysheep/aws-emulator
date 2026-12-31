@@ -270,59 +270,65 @@ fn digest_of(algorithm: &str, text: &str) -> String {
 }
 
 /// A `States.Format` TEMPLATE that is not a string is rendered as the JSON text of the
-/// value it carries, and the placeholder count is judged against THAT text: a call whose
-/// arguments are not one per bare `{}` in it is refused for the count rather than for the
-/// template's type.
+/// value it carries, and the template is then PARSED in that text: a call whose arguments
+/// are not one per bare `{}` in it is refused for the count, and one whose text leaves a
+/// `{` unclosed is refused for the template.
 ///
 /// The rows differ along the template value's type (number, flag, array, object, a string
 /// carrying a placeholder) and along whether the argument count matches the placeholders
 /// the rendered text carries.
 #[tokio::test]
 async fn a_format_template_that_is_not_a_string_renders_as_json_text() {
-    // (case, the template the document carries, the invocation, the rendered text or None
-    // where the row must fail for the placeholder count)
-    let cases: Vec<(&str, Value, &str, Option<&str>)> = vec![
+    /// What a call whose arguments are not one per placeholder is refused with.
+    const BY_COUNT: &str = "Invalid arguments in States.Format";
+    /// What a call whose template leaves a brace unclosed is refused with — an object's
+    /// JSON text opens one, so a template read from an object is such a template.
+    const BY_TEMPLATE: &str = "Invalid template in States.Format: matching '}' not found for '{'.";
+
+    // (case, the template the document carries, the invocation, the rendered text, or the
+    // clause the row must fail naming)
+    let cases: Vec<(&str, Value, &str, Result<&str, &str>)> = vec![
         (
             "a number template renders as its digits",
             json!(7),
             "States.Format($.template)",
-            Some("7"),
+            Ok("7"),
         ),
         (
             "a flag template",
             json!(true),
             "States.Format($.template)",
-            Some("true"),
+            Ok("true"),
         ),
         (
             "an array template renders as JSON text",
             json!([1, "t"]),
             "States.Format($.template)",
-            Some("[1,\"t\"]"),
+            Ok("[1,\"t\"]"),
         ),
         (
-            "an object template renders as JSON text",
+            "an object template opens a brace its text never closes",
             json!({ "line": 1 }),
             "States.Format($.template)",
-            Some("{\"line\":1}"),
+            Err(BY_TEMPLATE),
         ),
         (
             "a number template given an argument it has no placeholder for",
             json!(7),
             "States.Format($.template, $.template)",
-            None,
+            Err(BY_COUNT),
         ),
         (
             "an object template given an argument it has no placeholder for",
             json!({ "line": 1 }),
             "States.Format($.template, $.template)",
-            None,
+            Err(BY_TEMPLATE),
         ),
         (
             "a string template still renders its bare placeholders",
             json!("count: {}"),
             "States.Format($.template, $.template)",
-            Some("count: count: {}"),
+            Ok("count: count: {}"),
         ),
     ];
 
@@ -339,7 +345,7 @@ async fn a_format_template_that_is_not_a_string_renders_as_json_text() {
     let settled = settled_rows(&emulator, "format-template", &rows).await;
     for ((case, _, _, rendered), described) in cases.iter().zip(settled) {
         match rendered {
-            Some(text) => {
+            Ok(text) => {
                 let built = succeeded_member(case, &described);
                 assert_eq!(
                     built,
@@ -347,7 +353,7 @@ async fn a_format_template_that_is_not_a_string_renders_as_json_text() {
                     "case {case:?}: expected {text:?}, got {built}"
                 );
             }
-            None => failed_naming(case, &described, "Invalid arguments in States.Format"),
+            Err(clause) => failed_naming(case, &described, clause),
         }
     }
 }

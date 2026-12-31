@@ -169,6 +169,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => return Err(plan_not_found(&input.plan_id)),
             };
 
+            // `PlanId` is the one parameter this request carries beside its token, so a
+            // token already spent executing ANOTHER plan was spent on different parameters:
+            // that request is not this one and is refused as a bad parameter
+            // (`crate::state::TOKEN_PARAMETER_MISMATCH`), rather than carrying a second
+            // plan's changes out under a token that already stands for the first's.
+            if state.plan_executed_under_token(&input.idempotency_token, &input.plan_id, now) {
+                return Err(token_parameter_mismatch());
+            }
+
             // A plan is executed ONCE: "you can create one plan for each provisioned
             // product", and executing it carries its resource changes out. So a plan
             // something has already executed is in no state to be executed again — and
@@ -179,13 +188,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if execution.idempotency_token == input.idempotency_token {
                     if let Some(record) = state.records.get(&execution.record_id) {
                         // A repeat answers the response the request it repeats answered,
-                        // which is that record as that request reported it — the operation
-                        // the plan asked for, which the execution held on to
-                        // (`crate::state::PlanExecution::answered_record_type`).
-                        let mut detail = record.detail(now);
-                        detail.record_type = Some(execution.answered_record_type.clone());
+                        // which is that record as that request reported it — and the record
+                        // itself carries the operation the plan asked for, so no member of
+                        // the answer is restated here.
                         return Ok(ExecuteProvisionedProductPlanOutput {
-                            record_detail: Some(detail),
+                            record_detail: Some(record.detail(now)),
                         });
                     }
                 }
@@ -255,29 +262,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             // "Provisions or modifies a product based on the resource changes for the
-            // specified plan": an execution answers for the operation the plan asked for and
-            // the record it opens keeps the operation that is carried out on the provisioned
-            // product, and those are not the same word.
+            // specified plan": an execution carries out ONE operation on the provisioned
+            // product, and the record it opens is that operation's own record — a plan
+            // created for a provisioned product the account did not hold PROVISIONS that
+            // product ([`crate::state::RECORD_TYPE_PROVISION_PRODUCT`]), one created for a
+            // provisioned product it already holds MODIFIES it
+            // ([`crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT`]).
+            // `CreateProvisionedProductPlan` registers the provisioned product when the
+            // account holds none under the name the plan was created for
+            // ([`crate::state::ProvisionedProduct::plan_created`], which is what leaves it in
+            // `PLAN_IN_PROGRESS` until an execution settles it), so that flag is what says
+            // which of the two this execution is.
             //
-            // The record KEEPS the change ([`crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT`]):
-            // the provisioned product the planned change is applied to is already there by
-            // the time a plan can be executed, because `CreateProvisionedProductPlan`
-            // registers it when the account holds none under the name the plan was created
-            // for ([`crate::state::ProvisionedProduct::plan_created`], which is what leaves it
-            // in `PLAN_IN_PROGRESS` until an execution settles it). That is the type every
-            // READ of the record reports — `DescribeRecord` and `ListRecordHistory` alike.
-            //
-            // The ANSWER to this request states the operation the plan asked for instead: a
-            // plan created for a provisioned product the account did not hold provisions that
-            // product ([`crate::state::RECORD_TYPE_PROVISION_PRODUCT`]), and one created for a
-            // provisioned product it already holds modifies it. Recorded AWS behaviour: one
-            // flow records both words, one step apart — the execution of a plan for a product
-            // the account did not hold answers the provisioning, and the read of that same
-            // record answers the change.
-            let record_type = crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT;
-            let answered_record_type = match provisioned.plan_created {
+            // One record, one type: the response and every READ of the record —
+            // `DescribeRecord` and `ListRecordHistory` alike — report the same `RecordType`,
+            // because they all report the one stored record.
+            let record_type = match provisioned.plan_created {
                 true => crate::state::RECORD_TYPE_PROVISION_PRODUCT,
-                false => record_type,
+                false => crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT,
             };
             let provisioned_product_name = provisioned.name.clone();
             let provisioned_product_type = provisioned.r#type.clone();
@@ -317,6 +319,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 product_id: plan.product_id.clone(),
                 provisioning_artifact_id: plan.provisioning_artifact_id.clone(),
                 path_id: plan.path_id.clone(),
+                // The change is carried out in the Region the PLAN was created in, which
+                // is where the deployment it changes lives.
+                region: plan_region.clone(),
+                // What this execution leaves standing is not known yet: the change set is
+                // executed below, and the stack CloudFormation answers for is kept on this
+                // record then, beside the provisioned product's own
+                // (`crate::state::ComAmazonawsServicecatalogAws242servicecatalogserviceState::remember_deployment`).
+                deployment: None,
                 created_time: now,
                 // The operation this record describes is not instantaneous: the record is
                 // answered in the non-terminal status and the clock owes its completion,
@@ -337,10 +347,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // modifies the product; no self-service action was executed.
                 service_action: None,
             };
-            // The response reports the record this execution opened, with the operation the
-            // plan asked for in the `RecordType` position (above).
-            let mut record_detail = record.detail(now);
-            record_detail.record_type = Some(answered_record_type.to_string());
+            // The response reports the record this execution opened, exactly as every later
+            // read of that record reports it.
+            let record_detail = record.detail(now);
             state.remember_record(record);
 
             if let Some(provisioned) = state
@@ -362,7 +371,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stored.execution = Some(crate::state::PlanExecution {
                     record_id: record_id.clone(),
                     idempotency_token: input.idempotency_token.clone(),
-                    answered_record_type: answered_record_type.to_string(),
                     executed_at: now,
                 });
             }
@@ -391,13 +399,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // decided nothing, so it settles neither way.
         match crate::state::execute_change_set(&*self.engine, ctx, &plan_region, &executed).await {
             crate::state::LaunchOutcome::Deployed(stack_id) => {
-                if let Some(provisioned) = state
-                    .lock()
-                    .provisioned_products
-                    .get_mut(&provisioned_product_id)
-                {
-                    provisioned.stack_id = Some(stack_id);
-                }
+                // The stack the change left standing, kept on the provisioned product and
+                // on the record of this execution, which outlives it.
+                state.lock().remember_deployment(
+                    &provisioned_product_id,
+                    &record_id,
+                    crate::state::Deployment::Stack(stack_id),
+                );
             }
             crate::state::LaunchOutcome::Refused(failure) => {
                 ::tracing::debug!(
@@ -418,6 +426,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record_detail: Some(record_detail),
         })
     }
+}
+
+/// This operation's refusal of an idempotency token already spent executing another plan: a
+/// bad parameter — the token stands for a request naming a different plan — worded the one way
+/// every operation of this service words it ([`crate::state::TOKEN_PARAMETER_MISMATCH`]).
+fn token_parameter_mismatch() -> ExecuteProvisionedProductPlanError {
+    ExecuteProvisionedProductPlanErrorModeled::InvalidParametersException(
+        InvalidParametersException {
+            message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
+        },
+    )
+    .into()
 }
 
 /// This operation's not-found error for a plan id that resolves to no stored plan: the

@@ -498,6 +498,12 @@ pub use capacity_provider_sessions::*;
 mod deployed_agent;
 pub use deployed_agent::*;
 
+/// WHO the deployed agent runs as: [`agent_environment`], the session of the runtime's own
+/// execution role, the variables the runtime publishes it to the agent in, and the metadata
+/// endpoint the agent's own reads of it are answered at.
+mod agent_runtime_environment;
+pub use agent_runtime_environment::*;
+
 /// The invocation itself: the deployed agent's own code run in the one contained
 /// interpreter this workspace embeds, and the body it answered with.
 mod agent_runtime_run;

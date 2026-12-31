@@ -12,16 +12,15 @@
 //! The rule under test: the service holds an entity set from the create that minted it
 //! until the delete that takes it off the detector — and an id it holds no entity set
 //! for resolves to NOTHING — however the id came to name no set. So every one of those
-//! ways gets the one absence refusal both families share: the single client rejection
-//! this service answers, with the fixed sentence
+//! ways gets the one absence refusal both families share: the missing-resource class
+//! GuardDuty answers such an id with, with the fixed sentence
 //! `scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`, which names neither the member nor the
 //! value:
 //!
 //! * an id no create ever minted;
 //! * an id a create minted under ANOTHER detector, in this Region or in another;
-//! * an id whose delete has been accepted, for the DELETE a cleanup loop repeats — while
-//!   the READ goes on reporting that deletion through to its terminal status, which is
-//!   what a confirm-delete poll waits for;
+//! * an id whose set a delete has taken away, for the READ a confirm-delete poll
+//!   makes and for the DELETE a cleanup loop repeats alike;
 //! * an id whose set was deleted and then REPLACED by a new create, where the
 //!   replacement answers on its own id and the deleted one stays out of the
 //!   collection.
@@ -39,7 +38,7 @@ use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, call_in, enabled_detector, new_router, Router};
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_deleted};
+use crate::set_delete_terminality::assert_entity_set_absent;
 
 /// The Region the detector every case works against is created in.
 const REGION: &str = "us-east-1";
@@ -215,13 +214,9 @@ impl Family {
         assert_entity_set_absent(&format!("{case}: delete"), status, &body, set_id);
     }
 
-    /// Assert `set_id` names a set this detector no longer HOLDS: the delete a cleanup
-    /// loop repeats is refused the absence, while the read reports the deletion through
-    /// to its terminal status.
-    ///
-    /// The read is polled until that status, so a never-ending wait is reported as the
-    /// defect it is rather than read as a pass — and once the retained record has been
-    /// evicted the read is refused, which ends the wait too.
+    /// Assert `set_id` names a set this detector no longer HOLDS: the read and the
+    /// delete a cleanup loop repeats are both refused the absence, because the delete
+    /// took the set away rather than leaving a record behind to report.
     async fn assert_no_longer_held(
         &self,
         router: &Router,
@@ -229,16 +224,8 @@ impl Family {
         set_id: &str,
         case: &str,
     ) {
-        read_entity_set_until_deleted(
-            router,
-            detector_id,
-            self.segment,
-            set_id,
-            &format!("{case}: read"),
-        )
-        .await;
-        let (status, body) = self.delete_in(router, REGION, detector_id, set_id).await;
-        assert_entity_set_absent(&format!("{case}: delete"), status, &body, set_id);
+        self.assert_absent_to_both(router, detector_id, set_id, case)
+            .await;
     }
 }
 
@@ -435,9 +422,8 @@ async fn a_deleted_set_is_no_longer_held_and_its_replacement_is_a_resource_of_it
         }
     }
 
-    // The delete a client confirms the removal with is refused too, while the read
-    // reports the deletion — the replacement created above did not revive the id
-    // either.
+    // The read and the delete a client confirms the removal with are both refused —
+    // the replacement created above did not revive the id either.
     for (router, detector_id, family, set_id, case) in &awaiting_removal {
         family
             .assert_no_longer_held(router, detector_id, set_id, case)

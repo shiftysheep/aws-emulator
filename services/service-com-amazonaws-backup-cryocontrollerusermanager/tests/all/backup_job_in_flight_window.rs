@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A backup job has a LIFETIME: the start records work that is not done yet, and the window
-//! between the start and the completion the clock owes it is observable.
+//! A backup job that is STILL BEING PERFORMED reports the backup as unfinished, and the
+//! `RecoveryPointArn` it reserved addresses nothing yet.
 //!
-//! RULE under test: **a `StartBackupJob` that is accepted records a job whose terminal state is
-//! owed by the CLOCK at an instant strictly later than the start — never at the instant of the
-//! call — so the job is reported in a non-terminal `BackupJobState` with no progress and no
-//! completion instant until then, and the `RecoveryPointArn` the start reserved addresses no
-//! recovery point while the backup is in flight: every call naming it, the read and the delete
-//! alike, is refused 400 `ResourceNotFoundException` with the fixed sentence that condition
-//! carries, and the identical calls serve the point once the job has reached its terminal
-//! state.**
+//! RULE under test: **while the completion the clock owes a job is still ahead of it, the job is
+//! reported in a non-terminal `BackupJobState` with no progress and no completion instant, and
+//! the `RecoveryPointArn` the start reserved addresses no recovery point: every call naming it,
+//! the read and the delete alike, is refused 400 `ResourceNotFoundException` with the fixed
+//! sentence that condition carries, and the identical calls serve the point once the job has
+//! reached its terminal state.**
 //!
-//! What this suite pins that its siblings do not: the WINDOW ITSELF. The stored due instant of
-//! the job and of the point it is writing is read straight off the store, so the case proves the
-//! start left a span to be observed whatever the host's speed — a start that settled its job
-//! synchronously would leave the two instants equal and no poll, however quick, could ever see
-//! the job in flight. The behaviour INSIDE that window is then observed over the wire with the
-//! backup held open (`crate::vault_and_backup_job::hold_backup_in_flight`), so no case is
-//! decided by how fast the host runs.
+//! What this suite pins that its siblings do not: the behaviour INSIDE that window, and the
+//! instant a job's completion is recorded at — the instant the clock made it due, never the
+//! instant somebody happened to look. The window is observed over the wire with the backup held
+//! open (`crate::vault_and_backup_job::hold_backup_in_flight`), so no case is decided by how fast
+//! the host runs; that EVERY backup a start accepts has such a window — its completion is owed a
+//! span after the call that accepted it, never at that call's own instant — is
+//! `backup_job_completes_when_its_backup_is_taken.rs`'s subject.
 //!
 //! Member and value source: `smithy_query(query="shape", shape="BackupJobState")` -> `CREATED |
 //! PENDING | RUNNING | ABORTING | ABORTED | COMPLETED | FAILED | EXPIRED | PARTIAL`, and
@@ -201,22 +199,28 @@ async fn a_started_backup_is_in_flight_before_its_recovery_point_can_be_addresse
         let job_id = string_at(&started, "BackupJobId");
         let point_arn = string_at(&started, "RecoveryPointArn");
 
-        // THE WINDOW THE START LEFT, read off the store: the transition this job and the point
-        // it is writing are owed falls due AFTER the instant each was created at, so there is a
-        // span in which the backup is being taken. A start that settled its job synchronously
-        // would make these instants equal.
+        // WHAT THE START LEFT, read off the store: the start ACCEPTED the backup and answered
+        // with the job in flight, so the job and the point it is writing are owed their
+        // transition a span after that call answered — never at its own instant, which would
+        // leave a client no window to land a request in — and both are owed it on the one clock.
         let window = stored_window(&engine, &job_id);
         assert!(
             window.job_due_at > window.job_created_at,
-            "case {case:?}: the job's terminal state is owed after it was created, got \
-             created {:?} due {:?}",
+            "case {case:?}: the job's terminal state is owed a span after the start answered, \
+             got created {:?} due {:?}",
             window.job_created_at,
             window.job_due_at
         );
+        assert_eq!(
+            window.point_due_at, window.job_due_at,
+            "case {case:?}: the point the job is writing completes with it, got point due {:?} \
+             job due {:?}",
+            window.point_due_at, window.job_due_at
+        );
         assert!(
             window.point_due_at > window.point_created_at,
-            "case {case:?}: the point's completion is owed after it was created, got \
-             created {:?} due {:?}",
+            "case {case:?}: the point's completion is owed a span after the start answered, \
+             got created {:?} due {:?}",
             window.point_created_at,
             window.point_due_at
         );
@@ -225,7 +229,7 @@ async fn a_started_backup_is_in_flight_before_its_recovery_point_can_be_addresse
                 .job_completed_at
                 .is_none_or(|completed| completed == window.job_due_at),
             "case {case:?}: a job completes at the instant the clock made its completion due, \
-             never at the instant of the start, got {:?} for a job due at {:?}",
+             never at the instant somebody looked, got {:?} for a job due at {:?}",
             window.job_completed_at,
             window.job_due_at
         );

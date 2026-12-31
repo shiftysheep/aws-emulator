@@ -15,6 +15,11 @@
 //! each naming the key its own leg runs under — is served here and on `EncryptData` and
 //! `DecryptData` alike, and the two legs may name different members.
 //!
+//! What the two legs may not both name is `Symmetric`: a re-encryption pairs a symmetric
+//! key with a key of another scheme ("You can use an RSA key on either the incoming or the
+//! outgoing side, paired with a symmetric key on the other side"), so a move from one
+//! symmetric data-encryption key straight onto another is refused rather than performed.
+//!
 //! The dynamic `WrappedKey` form of either leg carries a key established for the one
 //! call, out of a TR-31 key block or an ECDH agreement, and nothing here establishes
 //! such a key yet — so that member alone answers 501.
@@ -222,6 +227,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Ok(cipher_text) = hex::decode(&input.cipher_text) else {
             return Err(invalid("CipherText must be hexadecimal.".to_string()));
         };
+        // A re-encryption moves a ciphertext BETWEEN key schemes: "You can use an RSA key
+        // on either the incoming or the outgoing side, paired with a symmetric key on the
+        // other side" (this operation's own documentation), and the same pairing is what a
+        // DUKPT leg is for. A move whose two legs both name `Symmetric` asks for a
+        // symmetric data-encryption key on both sides, which is not a pairing the valid-key
+        // table admits, so it is refused before either cipher runs — naming the INCOMING
+        // key, the one the ciphertext came in under.
+        if symmetric_on_both_legs(
+            &input.incoming_encryption_attributes,
+            &input.outgoing_encryption_attributes,
+        ) {
+            let incoming = crate::state::resolve_key(&*self.engine, &input.incoming_key_identifier)
+                .map_err(refused)?;
+            return Err(invalid(crate::state::invalid_key_usage(&incoming.key_arn)));
+        }
         // The plaintext exists only between these two calls: it is never answered, and
         // the ciphertext the caller gets back is the outgoing key's own.
         let decrypted = crate::state::data_encryption::transform(
@@ -251,6 +271,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cipher_text: hex::encode_upper(encrypted.data),
         })
     }
+}
+
+/// Whether both legs of a move name the `Symmetric` member of `ReEncryptionAttributes` —
+/// that is, whether the request asks to re-encrypt from a symmetric data-encryption key
+/// straight onto another one.
+///
+/// Read off the modelled union rather than off the two keys' own `KeyUsage`, because the
+/// union member is what says WHICH key each leg runs under: the `Dukpt` member names a base
+/// derivation key and `Asymmetric` a key pair, so a leg naming either is already a different
+/// scheme from the symmetric one.
+fn symmetric_on_both_legs(
+    incoming: &ReEncryptionAttributes,
+    outgoing: &ReEncryptionAttributes,
+) -> bool {
+    matches!(incoming, ReEncryptionAttributes::Symmetric(_))
+        && matches!(outgoing, ReEncryptionAttributes::Symmetric(_))
 }
 
 /// A request the calling principal's IAM policies do not allow: the modelled

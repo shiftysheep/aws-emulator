@@ -153,12 +153,31 @@ pub fn name_conflict_failure(conflicting: &NamedResource) -> super::StoredValida
 /// could be taken, and its collision is reported on the resource alone.
 pub fn name_conflict_of(resource: &StoredResource) -> Option<super::StoredValidationFailure> {
     template::name_property(&resource.resource_type, &resource.properties)?;
-    Some(name_conflict_failure(&NamedResource {
+    Some(name_conflict_failure(&named(resource)))
+}
+
+/// The identifier an already-exists report NAMES one RECORDED resource by
+/// ([`NamedResource::reported_identifier`]).
+///
+/// The ONE reading of that question for a resource the stack holds a record of, so the two
+/// reports a collision is made in cannot name the resource differently: the validation result
+/// the check records ([`name_conflict_of`]) and the HANDLER's own already-exists sentence for
+/// the same collision ([`super::provisioner::already_in_use`]) are about one resource, and for
+/// a type named by more than one property that is the parts of its identity joined rather than
+/// the physical id alone.
+pub fn reported_identifier(resource: &StoredResource) -> String {
+    named(resource).reported_identifier()
+}
+
+/// One recorded resource as this stage's candidate ([`NamedResource`]): the parts of it a
+/// report about its identifier is built from.
+fn named(resource: &StoredResource) -> NamedResource {
+    NamedResource {
         logical_id: resource.logical_id.clone(),
         resource_type: resource.resource_type.clone(),
         physical_resource_id: resource.physical_resource_id.clone(),
         properties: resource.properties.clone(),
-    }))
+    }
 }
 
 /// The converse sentence, for a resource that is NOT there: the UNIFORM not-found a resource
@@ -572,8 +591,17 @@ pub fn named_additions(
 /// models `EntityAlreadyExists`, so a parameter's or a role's name held by another stack is
 /// reported on the resource naming that stack. [`NO_ALREADY_EXISTS_REFUSAL`] carries the types
 /// whose creates model none.
+///
+/// Nor can it for a type whose resource this emulator records as living INSIDE A PARENT
+/// ([`super::primary_identifier::named_inside_a_parent`]): an already-exists report about such a
+/// resource names the parent beside its own name ([`NamedResource::reported_identifier`]), while
+/// that sentence names the physical NAME and nothing else — and such a name names no resource of
+/// the type, since two parents each hold one of it. There is therefore no resource of the
+/// holding stack that sentence could be reporting, and a name of such a type is this stage's to
+/// fail, before anything is provisioned, exactly as a name the OWNING SERVICE holds one under is.
 fn the_holding_stack_is_reportable(resource_type: &str) -> bool {
     !NO_ALREADY_EXISTS_REFUSAL.contains(&resource_type)
+        && !super::primary_identifier::named_inside_a_parent(resource_type)
 }
 
 /// The resource types whose owning service's CREATE models no already-exists error, so that a

@@ -373,6 +373,179 @@ async fn a_next_token_is_bound_to_the_filter_set_it_was_minted_under() {
     }
 }
 
+/// The whole listing read as TWO spellings of one question: the first page under
+/// `minting`, with one record on it, and the rest under `resuming`, which has to
+/// resume the token the first page handed back.
+///
+/// `maxResults` is deliberately different between the two calls: it is "the maximum
+/// number of results to return in one page", a property of the response and not of
+/// the query, so it never decides whether a token resumes.
+async fn resumed_across_spellings(
+    emulator: &Emulator,
+    case: &str,
+    minting: &Value,
+    resuming: &Value,
+) -> Vec<String> {
+    let mut first = minting.clone();
+    first["maxResults"] = json!(1);
+    let minted = emulator.ok(LIST, &first).await;
+    let mut seen = ids(&minted, "financialRecordSummaries");
+    let mut token = minted
+        .get("nextToken")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut pages = 1usize;
+    let held = emulator.held_records().len();
+    while let Some(next) = token {
+        let mut later = resuming.clone();
+        // The modelled maximum, so what remains of the listing arrives in one page.
+        later["maxResults"] = json!(100);
+        later["nextToken"] = json!(next);
+        let payload = emulator.ok(LIST, &later).await;
+        seen.extend(ids(&payload, "financialRecordSummaries"));
+        pages += 1;
+        assert!(
+            pages <= held + 1,
+            "case {case}: paging did not terminate after {pages} pages"
+        );
+        token = payload
+            .get("nextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+    }
+    seen
+}
+
+#[tokio::test]
+async fn a_next_token_resumes_the_same_question_however_its_members_are_spelled() {
+    let emulator = Emulator::new();
+    // The listing every case below pages: both record types, both settlement
+    // statuses, newest first — which is what a request naming neither optional
+    // member asks for.
+    let whole_listing = listed_ids(&emulator, &json!({ "types": BOTH_TYPES })).await;
+    assert!(
+        whole_listing.len() >= 3,
+        "case \"the whole listing\": the account must hold enough records to page, got {whole_listing:?}"
+    );
+    // The same set of types sent in the other order, which is the same set.
+    let mut reversed_types = BOTH_TYPES;
+    reversed_types.reverse();
+    // (case, the request the token is minted under, the request that resumes it).
+    // Every pair asks ONE question in two spellings: the model documents
+    // `settlementStatuses` absent as "records with both settlement statuses" and
+    // `sortOrder` absent as `DESCENDING`, and both list members are sets.
+    let cases: [(&str, Value, Value); 7] = [
+        (
+            "the statuses omitted, resumed naming both",
+            json!({ "types": BOTH_TYPES }),
+            json!({ "types": BOTH_TYPES, "settlementStatuses": ["OPEN", "CLOSED"] }),
+        ),
+        (
+            "the statuses naming both, resumed omitting them",
+            json!({ "types": BOTH_TYPES, "settlementStatuses": ["OPEN", "CLOSED"] }),
+            json!({ "types": BOTH_TYPES }),
+        ),
+        (
+            "the statuses naming both in the other order, resumed omitting them",
+            json!({ "types": BOTH_TYPES, "settlementStatuses": ["CLOSED", "OPEN"] }),
+            json!({ "types": BOTH_TYPES }),
+        ),
+        (
+            "the order omitted, resumed naming the documented default",
+            json!({ "types": BOTH_TYPES }),
+            json!({ "types": BOTH_TYPES, "sortOrder": "DESCENDING" }),
+        ),
+        (
+            "the order named, resumed omitting it",
+            json!({ "types": BOTH_TYPES, "sortOrder": "DESCENDING" }),
+            json!({ "types": BOTH_TYPES }),
+        ),
+        (
+            "every omitted member spelled out at once",
+            json!({ "types": BOTH_TYPES }),
+            json!({
+                "types": reversed_types,
+                "settlementStatuses": ["CLOSED", "OPEN"],
+                "sortBy": "ISSUED_AT",
+                "sortOrder": "DESCENDING",
+            }),
+        ),
+        (
+            "the type set sent in the other order",
+            json!({ "types": BOTH_TYPES }),
+            json!({ "types": reversed_types }),
+        ),
+    ];
+    for (case, minting, resuming) in cases {
+        let seen = resumed_across_spellings(&emulator, case, &minting, &resuming).await;
+        assert_eq!(
+            seen, whole_listing,
+            "case {case}: the token must resume the same listing, so paging across the two spellings must return {whole_listing:?}, got {seen:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_next_token_does_not_resume_a_question_that_selects_other_records() {
+    let emulator = Emulator::new();
+    // (case, the request the token is minted under, the request that names it).
+    // Each pair selects a DIFFERENT set of records or a different order, so the
+    // token names no position in the second listing.
+    let cases: [(&str, Value, Value); 5] = [
+        (
+            "minted for one status, resumed with the statuses omitted",
+            json!({ "types": BOTH_TYPES, "settlementStatuses": ["OPEN"] }),
+            json!({ "types": BOTH_TYPES }),
+        ),
+        (
+            "minted for one status, resumed naming both",
+            json!({ "types": BOTH_TYPES, "settlementStatuses": ["CLOSED"] }),
+            json!({ "types": BOTH_TYPES, "settlementStatuses": ["OPEN", "CLOSED"] }),
+        ),
+        (
+            "minted with the statuses omitted, resumed for one status",
+            json!({ "types": BOTH_TYPES }),
+            json!({ "types": BOTH_TYPES, "settlementStatuses": ["CLOSED"] }),
+        ),
+        (
+            "minted with the order omitted, resumed in the other order",
+            json!({ "types": BOTH_TYPES }),
+            json!({ "types": BOTH_TYPES, "sortOrder": "ASCENDING" }),
+        ),
+        (
+            "minted for both types, resumed for one of them",
+            json!({ "types": BOTH_TYPES }),
+            json!({ "types": ["INVOICE"] }),
+        ),
+    ];
+    for (case, minting, resuming) in cases {
+        let mut first = minting.clone();
+        first["maxResults"] = json!(1);
+        let minted = emulator
+            .ok(LIST, &first)
+            .await
+            .get("nextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                panic!("case {case}: a listing with records left hands back a nextToken")
+            });
+        let mut later = resuming.clone();
+        later["maxResults"] = json!(1);
+        later["nextToken"] = json!(minted);
+        let (status, payload) = emulator.call(LIST, &later).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: a token minted for another selection must be refused, got {status} with {payload}"
+        );
+        assert_eq!(
+            text(&payload, "reason"),
+            "INVALID_PAGINATION_TOKEN",
+            "case {case}: the model gives this refusal its own reason, got {payload}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_page_size_outside_the_modelled_range_is_refused() {
     let emulator = Emulator::new();

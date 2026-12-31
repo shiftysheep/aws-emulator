@@ -173,6 +173,24 @@ impl Emr {
         state::service_state(&*self.engine).expect("the emr-containers store is the engine's")
     }
 
+    /// Amazon EKS's store in that SAME engine — where a container cluster mounted beside
+    /// this service ([`Self::with_container_clusters`]) holds its Kubernetes objects.
+    ///
+    /// For the suites about the two halves of a registration that are the CLUSTER's
+    /// rather than this service's: the namespaces a registration is admitted against
+    /// (`crate::virtual_cluster_namespace_admission`) and the Job a submission creates
+    /// in one of them (`crate::job_submitter_pod`). Both are read through Amazon EKS's
+    /// own readers, so what a case asserts is what that service answers for its own
+    /// objects.
+    pub(crate) fn container_cluster_store(
+        &self,
+    ) -> engine::ServiceState<
+        service_com_amazonaws_eks_awswesleyfrontend::state::ComAmazonawsEksAwswesleyfrontendState,
+    > {
+        service_com_amazonaws_eks_awswesleyfrontend::state::service_state(&*self.engine)
+            .expect("the Amazon EKS store is the engine's")
+    }
+
     pub(crate) async fn send(&self, method: &str, path: &str, body: Option<Value>) -> Answer {
         self.send_in(REGION, method, path, body).await
     }

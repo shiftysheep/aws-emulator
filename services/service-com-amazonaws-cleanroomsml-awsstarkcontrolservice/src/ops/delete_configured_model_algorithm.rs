@@ -9,10 +9,14 @@
 //! `ResourceNotFoundException` (HTTP 404), worded the way every not-found refusal of this
 //! kind is ([`crate::state::resource_not_found`]).
 //!
-//! "You can't delete a configured model algorithm if there are any associated configured
-//! model algorithms in a collaboration": an algorithm an ASSOCIATION still points at is the
-//! modelled `ConflictException` (HTTP 409), which names the associations so the caller knows
-//! what to delete first, and the algorithm is left exactly as it was.
+//! An association that still NAMES the algorithm neither blocks the delete nor is changed by
+//! it: the delete answers 200, a later read of the algorithm is the kind's own not-found
+//! refusal, and the association survives unchanged — still carrying the ARN of an algorithm
+//! this endpoint no longer serves, and still reported by the reads that list it. What the
+//! documented sentence "You can't delete a configured model algorithm if there are any
+//! associated configured model algorithms in a collaboration" describes is not a refusal this
+//! call makes; the modelled `ConflictException` is reserved for a conflict this service really
+//! has.
 //!
 //! ## Shape of an operation
 //!
@@ -197,21 +201,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The associations that point at this algorithm are what must go first; they are
-        // named so the caller knows which, and the algorithm is left untouched.
-        let dependents = store.configured_model_algorithm_associations_depending_on(
-            &input.configured_model_algorithm_arn,
-        );
-        if !dependents.is_empty() {
-            return Err(DeleteConfiguredModelAlgorithmErrorModeled::ConflictException(
-                crate::state::dependency_conflict(
-                    &input.configured_model_algorithm_arn,
-                    &dependents,
-                ),
-            )
-            .into());
-        }
-
+        // Nothing else is asked: an association that still NAMES this algorithm does not
+        // hold the delete back and is not touched by it. The association is a record of the
+        // collaboration it was created in, which this delete says nothing about, so it
+        // survives the removal unchanged — its name, the algorithm ARN it carries and both
+        // its instants — and keeps being reported by the reads of that collaboration, now
+        // pointing at an algorithm this endpoint no longer serves. A caller tearing an
+        // estate down in dependency-free order is therefore not blocked here, and a second
+        // delete of the same ARN is the kind's own not-found refusal above.
         store
             .configured_model_algorithms
             .remove(&input.configured_model_algorithm_arn);

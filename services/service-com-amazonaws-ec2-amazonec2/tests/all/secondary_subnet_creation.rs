@@ -919,12 +919,12 @@ async fn the_request_members_are_each_refused_on_their_own_rule() {
     for (case, named, expected_code) in [
         (
             "a value that is not a secondary network id",
-            "secnet-00000000000000000".to_string(),
+            "sn-00000000000000000".to_string(),
             CODE_NETWORK_MALFORMED,
         ),
         (
             "a well-formed id the account holds no network for",
-            "secnet-0abcdef0123456789".to_string(),
+            "sn-0abcdef0123456789".to_string(),
             CODE_NETWORK_NOT_FOUND,
         ),
     ] {

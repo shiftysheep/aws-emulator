@@ -14,8 +14,9 @@ use crate::ops::types::{
     FirewallPolicy, FirewallPolicyError, FirewallPolicyMetadata, FirewallPolicyResponse,
     FirewallStatus, FlowFilter,
     FlowOperation, FlowOperationMetadata, LogDestinationConfig, LoggingConfiguration,
-    MatchAttributes, PerObjectStatus, PortRange, RuleGroup, RuleGroupMetadata, RuleGroupResponse,
-    SourceMetadata, StatelessRule, SubnetMapping, SummaryConfiguration, SyncState, Tag,
+    MatchAttributes, NatGatewayCreateMapping, PerObjectStatus, PortRange, ProxySettings, RuleGroup,
+    RuleGroupMetadata, RuleGroupResponse,
+    SourceMetadata, StatelessRule, SubnetMapping, SummaryConfiguration, SyncState, Tag, VpcEndpoint,
 };
 
 pub mod application_criteria;
@@ -24,6 +25,7 @@ pub mod firewall_endpoints;
 pub mod firewall_policies_v2;
 pub mod log_destinations;
 pub mod managed_rule_groups;
+pub mod nat_gateways;
 pub mod packet_inspection;
 pub mod peer_answers;
 pub mod policy_errors;
@@ -73,14 +75,19 @@ pub fn names_the_stored_firewall_type(firewall_type: Option<&str>) -> bool {
     firewall_type.is_none_or(|kind| kind == FIREWALL_TYPE_FIREWALL)
 }
 
-/// What a request asking to create or delete the NAT gateways of a firewall that
-/// is not a proxy mode firewall is refused with: the rule the model states on
-/// both members that take them ("you can't specify this for a firewall that
-/// isn't a proxy mode firewall", and "you can't specify `TRUE` for a firewall
-/// that isn't a proxy mode firewall"). It names neither the firewall nor the
-/// mappings the request carried.
+/// What a request asking this service to create the NAT gateways of a firewall
+/// that is not a proxy mode firewall is refused with.
+///
+/// The rule is the one the model states on the member ("you can't specify this
+/// for a firewall that isn't a proxy mode firewall",
+/// `AssociateSubnetsRequest$NatGatewayCreateMappings`); the WORDING is the
+/// service's own for this error class, which names the setting a firewall has to
+/// have been created with for the member to mean anything — the same setting the
+/// cascade-delete refusal names
+/// ([`nat_gateway_cascade_preserves_source_message`]). The whole sentence is
+/// fixed: it names neither the firewall nor the mappings the request carried.
 pub const NAT_GATEWAYS_NOT_PROXY_MODE_MESSAGE: &str =
-    "You can't specify this for a firewall that isn't a proxy mode firewall.";
+    "NatGatewayMappings can only be specified when NoSourcePreservation is true.";
 
 /// What a request asking to CASCADE-DELETE a firewall's NAT gateways is refused
 /// with when that firewall preserves the source IP address of its traffic.
@@ -1598,6 +1605,9 @@ pub fn new_sync_state(subnet_id: &str, instantiated: Option<String>) -> SyncStat
         // [`SyncStateRecord::placed_in_subnet`]).
         placed_in_subnet: false,
         attachment_status: ATTACHMENT_CREATING.to_string(),
+        // The NAT gateways of a proxy mode firewall's zone are attached by the operation that
+        // creates them, which is the only caller that has any ([`nat_gateways`]).
+        nat_gateway_attachments: Vec::new(),
     }
 }
 
@@ -2020,6 +2030,13 @@ pub struct SyncStateRecord {
     pub placed_in_subnet: bool,
     /// An `AttachmentStatus` member.
     pub attachment_status: String,
+    /// `SyncState.NatGatewayAttachments`: the NAT gateways a PROXY MODE firewall sends this
+    /// zone's inspected traffic out through, in the order the request that created them gave
+    /// them ([`nat_gateways`]).
+    ///
+    /// Empty for every firewall that is not a proxy mode one, which proxies through no NAT
+    /// gateway at all.
+    pub nat_gateway_attachments: Vec<nat_gateways::NatGatewayAttachmentRecord>,
 }
 
 impl SyncStateRecord {
@@ -2367,6 +2384,32 @@ pub fn last_mapping_message(subnet_ids: &[String]) -> String {
 /// VPC the request gave.
 pub const SUBNETS_NOT_IN_VPC_MESSAGE: &str = "Given subnet(s) is/are not from the given VPC";
 
+/// What a create that names a proxy mode member without naming the `VpcEndpoint`
+/// those members belong to is refused with.
+///
+/// `VpcEndpoint` is "the VPC and subnets for the endpoints of a proxy mode
+/// firewall. You use this in `CreateFirewall`. Network Firewall creates the
+/// firewall endpoints and the firewall's NAT gateways in this VPC", and the NAT
+/// gateway mappings, the proxy listeners and the transparent filtering scope are
+/// each documented as settings of such a firewall ("you can specify this only for
+/// a proxy mode firewall",
+/// `CreateFirewallRequest$TransparentFilteringNatScope`) — so a request carrying
+/// one of them and no `VpcEndpoint` asks for a firewall whose endpoints and NAT
+/// gateways have no VPC to go in. `InvalidRequestException` covers it: "you
+/// specified an unsupported parameter name or value".
+///
+/// Fixed text for this error class, naming the member the request has to add.
+pub const PROXY_MODE_VPC_ENDPOINT_MESSAGE: &str =
+    "VpcEndpoint is required to create a proxy mode firewall.";
+
+/// What a proxy mode create that ALSO names the VPC-attached placement members is
+/// refused with: a proxy mode firewall's VPC and subnets are the ones in its
+/// `VpcEndpoint`, so `VpcId` and `SubnetMappings` name a second placement the one
+/// firewall cannot have. Fixed text, naming the members instead of their values.
+pub const PROXY_MODE_PLACEMENT_MESSAGE: &str =
+    "VpcId and SubnetMappings can't be specified for a proxy mode firewall. Specify the VPC \
+     and subnets of a proxy mode firewall in VpcEndpoint.";
+
 /// What a request that would give one Availability Zone two firewall endpoints is
 /// refused with, naming the subnets that share the zone.
 ///
@@ -2466,6 +2509,34 @@ pub struct FirewallRecord {
     pub encryption_configuration: Option<EncryptionConfiguration>,
     /// `Firewall.EnabledAnalysisTypes`.
     pub enabled_analysis_types: Option<Vec<String>>,
+    /// `Firewall.VpcEndpoint`: "the VPC and subnets for the endpoints of a proxy
+    /// mode firewall".
+    ///
+    /// This is the member that makes a firewall a PROXY MODE one
+    /// ([`FirewallRecord::is_proxy_mode`]) — "Network Firewall creates the
+    /// firewall endpoints and the firewall's NAT gateways in this VPC"
+    /// (`VpcEndpoint`) — so it is `None` for every firewall created the
+    /// VPC-attached way, which names its VPC and subnets at the top level
+    /// instead.
+    pub vpc_endpoint: Option<VpcEndpoint>,
+    /// `Firewall.NatGatewayCreateMappings`: "the NAT gateways that you specified
+    /// for Network Firewall to create for a proxy mode firewall", as the create
+    /// request gave them. The gateways themselves are reported per Availability
+    /// Zone under [`SyncStateRecord::nat_gateway_attachments`], exactly as the
+    /// member's own documentation says to read them.
+    pub nat_gateway_create_mappings: Option<Vec<NatGatewayCreateMapping>>,
+    /// `Firewall.ProxySettings`: "the proxy settings of a proxy mode firewall: its
+    /// listeners and, if you specified them, your own `CertificateArn` and
+    /// `DomainName`".
+    pub proxy_settings: Option<ProxySettings>,
+    /// `Firewall.TransparentFilteringNatScope`: "how a proxy mode firewall handles
+    /// traffic that isn't sent to its proxy listener".
+    ///
+    /// A proxy mode firewall created without the member carries the default the
+    /// model documents for it ([`nat_gateways::NAT_SCOPE_ALL`]), because "if you
+    /// don't specify a value, the firewall uses `NAT_ALL`" — the setting is what
+    /// the firewall DOES, so it reads back as the behaviour the firewall has.
+    pub transparent_filtering_nat_scope: Option<String>,
     /// A `FirewallStatusValue` member.
     pub status: String,
     /// A `ConfigurationSyncState` member.
@@ -2507,6 +2578,19 @@ impl FirewallRecord {
         self.provisioning_since + FIREWALL_PROVISIONING_SPAN
     }
 
+    /// Whether this is a PROXY MODE firewall: one created with a `VpcEndpoint`,
+    /// "the VPC and subnets for the endpoints of a proxy mode firewall. You use
+    /// this in `CreateFirewall`" (`VpcEndpoint`).
+    ///
+    /// The one question every rule the model states about a proxy mode firewall's
+    /// NAT gateways is asked of: the members that create or cascade-delete those
+    /// gateways mean something only for such a firewall, and are refused for every
+    /// other ([`NAT_GATEWAYS_NOT_PROXY_MODE_MESSAGE`],
+    /// [`nat_gateway_cascade_preserves_source_message`]).
+    pub fn is_proxy_mode(&self) -> bool {
+        self.vpc_endpoint.is_some()
+    }
+
     /// Apply the status move the clock already made due, and say whether
     /// anything changed.
     ///
@@ -2528,12 +2612,35 @@ impl FirewallRecord {
                 sync_state.attachment_status = ATTACHMENT_READY.to_string();
                 moved = true;
             }
+            // A zone's NAT gateway attachment is `READY` once the gateway Amazon EC2 holds
+            // for it can process traffic, which is the one thing that status promises.
+            for attachment in &mut sync_state.nat_gateway_attachments {
+                if attachment.status == nat_gateways::NAT_GATEWAY_CREATING
+                    && attachment.in_service()
+                {
+                    attachment.status = nat_gateways::NAT_GATEWAY_READY.to_string();
+                    moved = true;
+                }
+            }
         }
-        let every_attachment_ready = self
-            .sync_states
-            .values()
-            .all(|sync_state| sync_state.attachment_status == ATTACHMENT_READY);
-        if every_attachment_ready {
+        // "A proxy mode firewall is `READY` when at least one Availability Zone's firewall
+        // endpoint and NAT gateway attachment are `READY`" (`SyncState$NatGatewayAttachments`),
+        // while a firewall whose zones carry endpoints alone is `READY` only when "the
+        // `Attachment` `Status` values for all of the configured subnets are `READY`"
+        // (`FirewallStatus$Status`).
+        let ready = if self.is_proxy_mode() {
+            self.sync_states.values().any(|sync_state| {
+                sync_state.attachment_status == ATTACHMENT_READY
+                    && sync_state.nat_gateway_attachments.iter().any(|attachment| {
+                        attachment.status == nat_gateways::NAT_GATEWAY_READY
+                    })
+            })
+        } else {
+            self.sync_states
+                .values()
+                .all(|sync_state| sync_state.attachment_status == ATTACHMENT_READY)
+        };
+        if ready {
             self.status = FIREWALL_READY.to_string();
             moved = true;
         }
@@ -2571,6 +2678,59 @@ impl FirewallRecord {
                 sync_state.placed_in_subnet = true;
             }
         }
+    }
+
+    /// The NAT gateways the clock owes their move into service — the ids to ask Amazon EC2
+    /// about ([`nat_gateways::settle_attachments`]).
+    ///
+    /// The NAT gateway half of [`FirewallRecord::attachments_awaiting_placement`], and the
+    /// same set: an attachment is in it while it is still [`nat_gateways::NAT_GATEWAY_CREATING`],
+    /// carries a gateway EC2 holds, has not been reported available yet, and its
+    /// [`FirewallRecord::ready_at`] has passed.
+    pub fn nat_gateways_awaiting_service(&self, now: SystemTime) -> Vec<String> {
+        if now < self.ready_at() {
+            return Vec::new();
+        }
+        self.sync_states
+            .values()
+            .flat_map(|sync_state| sync_state.nat_gateway_attachments.iter())
+            .filter(|attachment| {
+                attachment.status == nat_gateways::NAT_GATEWAY_CREATING
+                    && attachment.created_in_ec2
+                    && !attachment.available_in_ec2
+            })
+            .map(|attachment| attachment.nat_gateway_id.clone())
+            .collect()
+    }
+
+    /// Record that Amazon EC2 reports the NAT gateway `nat_gateway_id` able to process
+    /// traffic, which is what lets its attachment settle to
+    /// [`nat_gateways::NAT_GATEWAY_READY`].
+    pub fn nat_gateway_in_service(&mut self, nat_gateway_id: &str) {
+        for sync_state in self.sync_states.values_mut() {
+            for attachment in &mut sync_state.nat_gateway_attachments {
+                if attachment.nat_gateway_id == nat_gateway_id {
+                    attachment.available_in_ec2 = true;
+                }
+            }
+        }
+    }
+
+    /// The NAT gateways Amazon EC2 holds for this firewall — the ones a cascade delete asks
+    /// it to delete (see [`nat_gateways::NatGatewayAttachmentRecord::created_in_ec2`]).
+    ///
+    /// SORTED, the record keying its attachments by Availability Zone rather than in any
+    /// order, so two identical deletes ask about them the same way.
+    pub fn attached_nat_gateways(&self) -> Vec<String> {
+        let mut nat_gateway_ids: Vec<String> = self
+            .sync_states
+            .values()
+            .flat_map(|sync_state| sync_state.nat_gateway_attachments.iter())
+            .filter(|attachment| attachment.created_in_ec2)
+            .map(|attachment| attachment.nat_gateway_id.clone())
+            .collect();
+        nat_gateway_ids.sort();
+        nat_gateway_ids
     }
 
     /// Associate `requested` with this firewall, and answer the subnets that
@@ -2806,6 +2966,12 @@ impl FirewallRecord {
             tags: self.tags.clone(),
             encryption_configuration: self.encryption_configuration.clone(),
             enabled_analysis_types: self.enabled_analysis_types.clone(),
+            // The proxy mode members: what the firewall was created with, and absent
+            // altogether for a firewall that is not a proxy mode one.
+            vpc_endpoint: self.vpc_endpoint.clone(),
+            nat_gateway_create_mappings: self.nat_gateway_create_mappings.clone(),
+            proxy_settings: self.proxy_settings.clone(),
+            transparent_filtering_nat_scope: self.transparent_filtering_nat_scope.clone(),
             // `NumberOfAssociations` counts the `VpcEndpointAssociation`
             // resources that use this firewall. That resource is not implemented
             // (its operations still answer 501), so there is no count to report
@@ -2835,6 +3001,17 @@ impl FirewallRecord {
                         ..Attachment::default()
                     }),
                     config: Some(config),
+                    // "The NAT gateway that's attached to a proxy mode firewall in the
+                    // Availability Zone, and the status of the attachment": a zone of a
+                    // firewall that proxies through none carries no list at all.
+                    nat_gateway_attachments: (!endpoint.nat_gateway_attachments.is_empty())
+                        .then(|| {
+                            endpoint
+                                .nat_gateway_attachments
+                                .iter()
+                                .map(nat_gateways::NatGatewayAttachmentRecord::to_attachment)
+                                .collect()
+                        }),
                     ..SyncState::default()
                 };
                 (zone.clone(), sync_state)

@@ -286,7 +286,7 @@ async fn a_job_document_is_reported_in_the_view_the_request_selects() {
             before: Some(at_maximum.clone()),
         },
         DocumentCase {
-            case: "a job created from documentSource has no document here",
+            case: "a job created from documentSource, with no object store to read it from",
             job_id: "job-document-source",
             document: None,
             document_source: Some("https://s3.us-east-1.amazonaws.com/updates/payload.json"),

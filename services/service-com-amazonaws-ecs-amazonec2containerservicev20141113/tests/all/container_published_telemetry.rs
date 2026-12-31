@@ -24,10 +24,11 @@
 //! The rows differ along what the rule generalises over: WHICH form the publish names its
 //! observations in (one inline, two in a document), how many of them one call carries, WHICH
 //! command of the parameter group the read takes its setting with and which of the options every
-//! command takes it carries, and whether the task's containers hold a credential at all. The permission differential the same
-//! rule decides — a task role withholding one action being refused exactly that call, with X-Ray
-//! and IAM in it — is asserted in `core/router/tests/all/ecs_container_publishes_its_telemetry.rs`,
-//! which spans more services than this crate's suite mounts.
+//! command takes it carries, and whether the task's containers hold a credential at all. The
+//! permission differential the same rule decides — a task role withholding one action being
+//! refused exactly that call, with X-Ray and IAM in it — is asserted beside this suite, in
+//! `tests/all/task_role_action_differential.rs`, which mounts AWS X-Ray and AWS STS beside the
+//! services this suite mounts.
 //!
 //! Nothing here reaches into a state struct: the cluster, the revisions and the launches go
 //! through the ECS front door, the roles and their policies through IAM's own `CreateRole` and

@@ -63,7 +63,8 @@ use service_com_amazonaws_freetier_awsfreetierservice::state::{
 use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
 
 use crate::free_tier::{
-    call, error_code, harness, ok, text, ACTIVITIES_PAGE_SIZE_CEILING, MAX_VALUE_LENGTH,
+    call, error_code, harness, ok, text, vetted_router, ACTIVITIES_PAGE_SIZE_CEILING,
+    MAX_VALUE_LENGTH,
 };
 
 // The modelled `Value` constraints, from
@@ -2847,4 +2848,257 @@ async fn one_resolution_of_a_member_name_answers_every_fact_a_clause_states() {
         "case the well-formed comparison as a typed input: expected the handler to serve it, \
          got {answered:?}"
     );
+}
+
+/// Whether one refusal's `message` is wrapped in the envelope this service's own validation
+/// layer writes ([`stated_validation`]) or states its sentence alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Envelope {
+    /// Wrapped: the operation that states it is one whose refusals are recorded carrying
+    /// the envelope, and it states EVERY condition its handler checks through it.
+    Carried,
+    /// The sentence alone.
+    Absent,
+}
+
+/// The store a census row is driven against, established through this service's own
+/// operations rather than written by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Account {
+    /// The account as the emulator starts it: no vetted payment instrument and no plan
+    /// written yet.
+    AsStarted,
+    /// An account that has already left the one-off free window for the paid plan, so a
+    /// request to be put back onto the free plan reaches the closed-window condition.
+    OffTheFreeWindow,
+}
+
+/// Mount the service with `account`'s store.
+async fn account_router(account: Account) -> MultiServiceRouter {
+    match account {
+        Account::AsStarted => harness().0,
+        Account::OffTheFreeWindow => {
+            let router = vetted_router();
+            ok(
+                &router,
+                "UpgradeAccountPlan",
+                &json!({"accountPlanType": PLAN_TYPE_PAID}),
+            )
+            .await;
+            router
+        }
+    }
+}
+
+/// One row of the census: a request some handler of this service refuses, the account state
+/// it is made against, whether that operation's refusal carries the own-validation envelope,
+/// and the whole sentence where a public constant of this crate states it.
+struct CensusRow {
+    case: &'static str,
+    operation: &'static str,
+    account: Account,
+    body: Value,
+    envelope: Envelope,
+    stated: Option<String>,
+}
+
+/// Every refusal path this service words for itself, one row each: the conditions a handler
+/// checks that no constraint declares, and a modelled constraint each reader re-checks.
+///
+/// The rows differ along what the rule generalises over — the operation that states the
+/// refusal, the condition refused (a filter's root-operator arity, a match-option count, an
+/// unissued `nextToken`, a page size above a service-enforced ceiling, a closed one-off
+/// window, an unvetted payment instrument, a value outside a modelled enum, a value outside
+/// a modelled length), and whether the condition is the handler's own or a constraint the
+/// model declares — because the envelope is a property of neither the condition nor the
+/// constraint class but of the operation.
+fn census() -> Vec<CensusRow> {
+    vec![
+        CensusRow {
+            case: "GetFreeTierUsage refusing a filter that sets two root operators",
+            operation: "GetFreeTierUsage",
+            account: Account::AsStarted,
+            body: usage_request(json!({"And": [one_root()], "Not": one_root()})),
+            envelope: Envelope::Carried,
+            stated: None,
+        },
+        CensusRow {
+            case: "GetFreeTierUsage refusing a comparison carrying two match options",
+            operation: "GetFreeTierUsage",
+            account: Account::AsStarted,
+            body: usage_request(comparison(
+                "REGION",
+                &["us-east-1"],
+                &[EQUALITY_OPTION, "CONTAINS"],
+            )),
+            envelope: Envelope::Carried,
+            stated: None,
+        },
+        CensusRow {
+            case: "GetFreeTierUsage refusing a nextToken it never issued",
+            operation: "GetFreeTierUsage",
+            account: Account::AsStarted,
+            body: json!({"nextToken": "not-a-token-of-this-listing"}),
+            envelope: Envelope::Carried,
+            stated: Some(stated_validation(INVALID_NEXT_TOKEN)),
+        },
+        CensusRow {
+            case: "GetFreeTierUsage refusing a Key outside the modelled Dimension set",
+            operation: "GetFreeTierUsage",
+            account: Account::AsStarted,
+            body: usage_request(comparison(
+                "NO_SUCH_DIMENSION",
+                &["us-east-1"],
+                &[EQUALITY_OPTION],
+            )),
+            envelope: Envelope::Absent,
+            stated: None,
+        },
+        CensusRow {
+            case: "UpgradeAccountPlan refusing the one-off free window it already left",
+            operation: "UpgradeAccountPlan",
+            account: Account::OffTheFreeWindow,
+            body: json!({"accountPlanType": PLAN_TYPE_FREE}),
+            envelope: Envelope::Carried,
+            stated: None,
+        },
+        CensusRow {
+            case: "UpgradeAccountPlan refusing an account holding no vetted payment instrument",
+            operation: "UpgradeAccountPlan",
+            account: Account::AsStarted,
+            body: json!({"accountPlanType": PLAN_TYPE_PAID}),
+            envelope: Envelope::Absent,
+            stated: Some(PAYMENT_INSTRUMENT_VET_FAILURE.to_string()),
+        },
+        CensusRow {
+            case: "UpgradeAccountPlan refusing a plan type outside the modelled set",
+            operation: "UpgradeAccountPlan",
+            account: Account::AsStarted,
+            body: json!({"accountPlanType": "GOLD"}),
+            envelope: Envelope::Absent,
+            stated: None,
+        },
+        CensusRow {
+            case: "ListAccountActivities refusing a nextToken it never issued",
+            operation: "ListAccountActivities",
+            account: Account::AsStarted,
+            body: json!({"nextToken": "not-a-token-of-this-listing"}),
+            envelope: Envelope::Absent,
+            stated: Some(ACTIVITIES_INVALID_NEXT_TOKEN.to_string()),
+        },
+        CensusRow {
+            case: "ListAccountActivities refusing a page above the ceiling it serves",
+            operation: "ListAccountActivities",
+            account: Account::AsStarted,
+            body: json!({"maxResults": ACTIVITIES_PAGE_SIZE_CEILING + 1}),
+            envelope: Envelope::Absent,
+            stated: None,
+        },
+        CensusRow {
+            case: "GetAccountActivity refusing an id outside the modelled length",
+            operation: "GetAccountActivity",
+            account: Account::AsStarted,
+            body: json!({"activityId": "short"}),
+            envelope: Envelope::Absent,
+            stated: None,
+        },
+    ]
+}
+
+/// RULE: WHICH refusals carry this service's own validation envelope is a property of the
+/// OPERATION that states them, not of the condition refused — so an operation recorded
+/// carrying it states every condition its handler checks through it, while an operation
+/// recorded stating its sentence alone states the SAME condition unwrapped.
+///
+/// The census above is this crate's one place that claim is checked against the wire: every
+/// refusal path a handler words for itself is driven end to end, and each is required to
+/// carry the envelope or not as the operation it belongs to is recorded. The envelope's own
+/// spelling is read off [`stated_validation`] rather than written here, so the rule survives
+/// a change to the wrapper, and the two sets of operations are pinned as sets, so the table
+/// cannot pass by asserting one wording everywhere.
+#[tokio::test]
+async fn whether_a_refusal_carries_the_own_validation_envelope_is_the_operations_own() {
+    // How the envelope opens and closes, read off the writer by wrapping a sentence that is
+    // none of the service's own.
+    let probe = stated_validation("probe");
+    let (opens, closes) = probe
+        .split_once("probe")
+        .expect("the service's own envelope wraps the sentence it is handed");
+    assert!(
+        !opens.is_empty() && !closes.is_empty(),
+        "case the envelope itself: expected an envelope that both opens and closes, got \
+         {probe:?}"
+    );
+
+    for row in census() {
+        let router = account_router(row.account).await;
+        let actual = refusal_message(&router, row.case, row.operation, &row.body).await;
+        let carried = actual.starts_with(opens) && actual.ends_with(closes);
+        match row.envelope {
+            Envelope::Carried => assert!(
+                carried,
+                "case {}: expected the sentence wrapped in {opens:?}…{closes:?}, got {actual:?}",
+                row.case
+            ),
+            Envelope::Absent => assert!(
+                !carried,
+                "case {}: expected the sentence alone, got it wrapped in {opens:?}…{closes:?}: \
+                 {actual:?}",
+                row.case
+            ),
+        }
+        if let Some(stated) = &row.stated {
+            assert_eq!(
+                &actual, stated,
+                "case {}: expected {stated:?}, got {actual:?}",
+                row.case
+            );
+        }
+    }
+
+    // The census as sets: the envelope's callers are those two operations, and every
+    // operation that refuses a request — the two of them included — also states a sentence
+    // alone, so neither wording can be read off the service as a whole.
+    let by_envelope = |wanted: Envelope| -> Vec<&'static str> {
+        census()
+            .iter()
+            .filter(|row| row.envelope == wanted)
+            .map(|row| row.operation)
+            .collect::<std::collections::BTreeSet<&'static str>>()
+            .into_iter()
+            .collect()
+    };
+    let carried = by_envelope(Envelope::Carried);
+    assert_eq!(
+        carried,
+        vec!["GetFreeTierUsage", "UpgradeAccountPlan"],
+        "case the operations recorded carrying the envelope: got {carried:?}"
+    );
+    let alone = by_envelope(Envelope::Absent);
+    assert_eq!(
+        alone,
+        vec![
+            "GetAccountActivity",
+            "GetFreeTierUsage",
+            "ListAccountActivities",
+            "UpgradeAccountPlan"
+        ],
+        "case the operations that state a sentence alone: got {alone:?}"
+    );
+
+    // The positive control: every operation in the census serves a request that breaks none
+    // of these conditions, so a row above cannot pass merely because the operation refuses
+    // everything.
+    let router = account_router(Account::AsStarted).await;
+    for (operation, body) in [
+        ("GetFreeTierUsage", usage_request(one_root())),
+        ("ListAccountActivities", json!({})),
+        ("UpgradeAccountPlan", json!({"accountPlanType": PLAN_TYPE_FREE})),
+    ] {
+        let answered = ok(&router, operation, &body).await;
+        assert!(
+            answered.is_object(),
+            "case {operation} serving a well-formed request: expected an answer, got {answered}"
+        );
+    }
 }

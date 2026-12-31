@@ -509,11 +509,12 @@ async fn a_load_balancer_publishes_the_host_counts_of_every_target_group_it_rout
             unhealthy: 2.0,
         },
         Row {
-            case: "one address the account's inventory serves",
+            case: "one address the account's inventory holds with nothing serving the checked \
+                   port",
             name: "hc-served",
             routing: Routing::Rule(20),
-            healthy: 1.0,
-            unhealthy: 0.0,
+            healthy: 0.0,
+            unhealthy: 1.0,
         },
         Row {
             case: "a twin no listener references",
@@ -644,9 +645,17 @@ async fn a_load_balancer_publishes_the_host_counts_of_every_target_group_it_rout
             row.case
         );
         if row.unhealthy > 0.0 {
+            // The reason is the one the check FOUND: a probe sent where no interface of the
+            // account holds the address is left to time out, while a connection to a port of
+            // something that is there is refused.
+            let expected_reason = if row.name == "hc-served" {
+                "Target.FailedHealthChecks"
+            } else {
+                "Target.Timeout"
+            };
             for (state, reason, description) in &reported {
                 assert!(
-                    reason == "Target.Timeout" && !description.is_empty(),
+                    reason == expected_reason && !description.is_empty(),
                     "case {:?}: an unhealthy target carries the reason its check failed for \
                      and a description, got {state}/{reason}/{description:?}",
                     row.case

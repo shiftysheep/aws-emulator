@@ -7,8 +7,9 @@
 //! transient value of the modelled `DirectoryStage` enum and the stages after it are owed to
 //! the CLOCK rather than to any later call: the request is accepted
 //! ([`super::STAGE_REQUESTED`]), the directory's servers then come up
-//! ([`super::STAGE_CREATING`]) and only once they are up is it in service
-//! ([`super::STAGE_ACTIVE`]).
+//! ([`super::STAGE_CREATING`]), they are up and the directory is being brought into service
+//! ([`super::STAGE_CREATED`]) and only then is it in service ([`super::STAGE_ACTIVE`]) — the
+//! walk the modelled enum declares, `["Requested", "Creating", "Created", "Active", …]`.
 //!
 //! This module owns that walk, in one function with no state of its own ([`walk`]), so the
 //! rule is stated once:
@@ -19,8 +20,12 @@
 //! * the instant a stage was REACHED is the instant its step fell DUE — not the instant
 //!   somebody read the record — so every reader of a given stage is told the same instant,
 //!   and reading again (or reading late) moves neither the stage nor that instant;
-//! * only the two transient stages of THIS chain are walked, so a record no walk moves on
-//!   (a stage this service does not advance a directory out of) is left exactly as it is.
+//! * only the transient stages of THIS chain are walked, so a record no walk moves on
+//!   (a stage this service does not advance a directory out of) is left exactly as it is;
+//! * the legs divide the span the CHAIN owes ([`super::DIRECTORY_CREATE_CHAIN_SPAN`]) between
+//!   them, so the instant a create settles on `Active` is the chain's
+//!   ([`super::directory_active_at`]) and reporting one more stage of the walk does not push
+//!   it back.
 //!
 //! `DirectoryDescription$Stage` ("The current stage of the directory") and
 //! `DirectoryDescription$StageLastUpdatedDateTime` ("The date and time when the stage was
@@ -53,11 +58,12 @@ pub(crate) fn walk(
             return walked;
         }
         // The step each transient stage of the chain owes, and when the one after it falls
-        // due: the build window opens when the request is accepted, and the chain has run
-        // out once the servers are up.
+        // due: the build window opens when the request is accepted, the servers are up when
+        // that window closes, and the chain has run out once the directory is in service.
         let (reached, next_due) = match stage {
-            STAGE_REQUESTED => (STAGE_CREATING, Some(due + DIRECTORY_BUILD_SPAN)),
-            STAGE_CREATING => (STAGE_ACTIVE, None),
+            STAGE_REQUESTED => (STAGE_CREATING, Some(due + DIRECTORY_CREATING_SPAN)),
+            STAGE_CREATING => (STAGE_CREATED, Some(due + DIRECTORY_CREATED_SPAN)),
+            STAGE_CREATED => (STAGE_ACTIVE, None),
             _ => return walked,
         };
         walked = Some((reached, due, next_due));
@@ -77,15 +83,21 @@ mod tests {
     /// An arbitrary fixed point, so no case depends on when the test runs.
     const CREATED_AT: SystemTime = SystemTime::UNIX_EPOCH;
 
-    /// The two legs of the chain, as offsets from [`CREATED_AT`]: the request being accepted,
-    /// then that plus the window the servers come up in.
+    /// The legs of the chain, as offsets from [`CREATED_AT`]: the request being accepted,
+    /// then the window the servers come up in, then the directory being brought into service.
     fn requested_until() -> Duration {
         DIRECTORY_REQUESTED_SPAN
     }
 
+    /// The offset from [`CREATED_AT`] at which the servers are up and the directory is being
+    /// brought into service.
+    fn creating_until() -> Duration {
+        requested_until().saturating_add(DIRECTORY_CREATING_SPAN)
+    }
+
     /// The offset from [`CREATED_AT`] at which the whole chain has run out.
     fn chain_until() -> Duration {
-        DIRECTORY_REQUESTED_SPAN.saturating_add(DIRECTORY_BUILD_SPAN)
+        creating_until().saturating_add(DIRECTORY_CREATED_SPAN)
     }
 
     /// What a walk materialises, with its instants as offsets from the create: the stage
@@ -120,9 +132,9 @@ mod tests {
     fn a_step_is_reached_at_the_instant_it_fell_due_however_late_it_is_looked_at() {
         // The rows differ along the stage the record reports, whether its next step is due
         // yet, and how far past due the look is taken — including one taken before the first
-        // step, two taken exactly ON a step's due instant, and two taken long after the whole
-        // chain had run out.
-        let rows: [Row; 11] = [
+        // step, looks taken exactly ON each step's due instant, and two taken long after the
+        // whole chain had run out.
+        let rows: [Row; 15] = [
             Row {
                 case: "the create's own instant",
                 stage: STAGE_REQUESTED,
@@ -142,14 +154,28 @@ mod tests {
                 stage: STAGE_REQUESTED,
                 due_at: Some(requested_until()),
                 looked_at: requested_until(),
-                materialises: Some((STAGE_CREATING, requested_until(), Some(chain_until()))),
+                materialises: Some((STAGE_CREATING, requested_until(), Some(creating_until()))),
             },
             Row {
                 case: "inside the window the servers come up in",
                 stage: STAGE_REQUESTED,
                 due_at: Some(requested_until()),
-                looked_at: requested_until().saturating_add(DIRECTORY_BUILD_SPAN / 2),
-                materialises: Some((STAGE_CREATING, requested_until(), Some(chain_until()))),
+                looked_at: requested_until().saturating_add(DIRECTORY_CREATING_SPAN / 2),
+                materialises: Some((STAGE_CREATING, requested_until(), Some(creating_until()))),
+            },
+            Row {
+                case: "the instant the servers are up",
+                stage: STAGE_REQUESTED,
+                due_at: Some(requested_until()),
+                looked_at: creating_until(),
+                materialises: Some((STAGE_CREATED, creating_until(), Some(chain_until()))),
+            },
+            Row {
+                case: "inside the leg the directory is brought into service in",
+                stage: STAGE_REQUESTED,
+                due_at: Some(requested_until()),
+                looked_at: creating_until().saturating_add(DIRECTORY_CREATED_SPAN / 2),
+                materialises: Some((STAGE_CREATED, creating_until(), Some(chain_until()))),
             },
             Row {
                 case: "a first look taken after the whole chain had run out",
@@ -175,13 +201,27 @@ mod tests {
             Row {
                 case: "a record already in the build, still building",
                 stage: STAGE_CREATING,
-                due_at: Some(chain_until()),
-                looked_at: chain_until().saturating_sub(Duration::from_millis(1)),
+                due_at: Some(creating_until()),
+                looked_at: creating_until().saturating_sub(Duration::from_millis(1)),
                 materialises: None,
             },
             Row {
                 case: "a record already in the build, at its own due instant",
                 stage: STAGE_CREATING,
+                due_at: Some(creating_until()),
+                looked_at: creating_until(),
+                materialises: Some((STAGE_CREATED, creating_until(), Some(chain_until()))),
+            },
+            Row {
+                case: "a record whose servers are up, still not in service",
+                stage: STAGE_CREATED,
+                due_at: Some(chain_until()),
+                looked_at: chain_until().saturating_sub(Duration::from_millis(1)),
+                materialises: None,
+            },
+            Row {
+                case: "a record whose servers are up, at its own due instant",
+                stage: STAGE_CREATED,
                 due_at: Some(chain_until()),
                 looked_at: chain_until(),
                 materialises: Some((STAGE_ACTIVE, chain_until(), None)),
@@ -230,8 +270,9 @@ mod tests {
             ("the first step", requested_until()),
             (
                 "the build",
-                requested_until().saturating_add(DIRECTORY_BUILD_SPAN / 2),
+                requested_until().saturating_add(DIRECTORY_CREATING_SPAN / 2),
             ),
+            ("the servers coming up", creating_until()),
             ("the end of the chain", chain_until()),
             (
                 "long past the end of the chain",

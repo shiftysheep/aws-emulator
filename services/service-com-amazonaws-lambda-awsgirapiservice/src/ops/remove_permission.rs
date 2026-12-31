@@ -266,12 +266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A statement is addressed by its `StatementId`, so this removes at most one.
-        let before = policy.statements.len();
-        policy
-            .statements
-            .retain(|statement| statement.sid != input.statement_id);
-        if policy.statements.len() == before {
+        // A statement is addressed by its `StatementId`, so this removes at most one — out of
+        // the statements this policy holds structured or out of the document a
+        // `PutResourcePolicy` stored, which are one policy
+        // (`crate::state::PolicyRecord::remove_statement`).
+        if !policy.remove_statement(&input.statement_id) {
             return Err(RemovePermissionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
@@ -285,7 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A policy with no statements is no policy: the resource goes back to holding
         // none, which is what `GetPolicy`'s 404 reports.
-        if policy.statements.is_empty() {
+        if policy.statement_count() == 0 {
             record.policies.remove(&version);
         } else {
             policy.revision_id = crate::state::mint_revision_id();

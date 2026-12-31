@@ -190,6 +190,57 @@ fn assert_key_check_value(case: &str, kcv: &str) {
     );
 }
 
+/// How many hex characters a key check value carries under each modelled
+/// `KeyCheckValueAlgorithm`.
+///
+/// The three KEYED computations retain three bytes — `KeyCheckValueAlgorithm`'s own
+/// documentation says "retaining the 3 highest order bytes" for the TDES zero block and the
+/// AES CMAC and "taking the leftmost 3 bytes" for the HMAC hash — so each renders six hex
+/// characters. A check value reported under `SHA_1` is four bytes, which the service
+/// answers as eight uppercase hex characters. Both widths sit inside the modelled
+/// `KeyCheckValue` 4..16 length bound, so only this table tells them apart;
+/// `every_modelled_key_check_value_algorithm_has_a_width` pins it against the generated
+/// value list.
+const KEY_CHECK_VALUE_WIDTHS: &[(&str, usize)] = &[
+    ("ANSI_X9_24", 6),
+    ("CMAC", 6),
+    ("HMAC", 6),
+    ("SHA_1", 8),
+];
+
+/// Assert `kcv` is the check value `kcv_algorithm` answers: hexadecimal, inside the
+/// modelled length, and exactly as wide as [`KEY_CHECK_VALUE_WIDTHS`] says.
+fn assert_key_check_value_width(case: &str, kcv_algorithm: &str, kcv: &str) {
+    assert_key_check_value(case, kcv);
+    let width = KEY_CHECK_VALUE_WIDTHS
+        .iter()
+        .find(|(algorithm, _)| *algorithm == kcv_algorithm)
+        .map(|(_, width)| *width)
+        .unwrap_or_else(|| panic!("case {case}: no published width for {kcv_algorithm}"));
+    assert_eq!(
+        kcv.len(),
+        width,
+        "case {case}: expected a {kcv_algorithm} check value of {width} hex characters, got \
+         {kcv:?}"
+    );
+}
+
+/// The width table has to name every modelled `KeyCheckValueAlgorithm`, so an algorithm the
+/// model gains later cannot slip through with no width of its own.
+#[test]
+fn every_modelled_key_check_value_algorithm_has_a_width() {
+    let tabled: BTreeSet<&str> = KEY_CHECK_VALUE_WIDTHS
+        .iter()
+        .map(|(algorithm, _)| *algorithm)
+        .collect();
+    let modelled: BTreeSet<&str> = KEY_CHECK_VALUE_ALGORITHM_VALUES.iter().copied().collect();
+    assert_eq!(
+        tabled, modelled,
+        "the width table must name exactly the modelled KeyCheckValueAlgorithm values, got \
+         {tabled:?} against {modelled:?}"
+    );
+}
+
 /// One `CreateKey` request body for a symmetric or asymmetric key.
 fn create_key_body(row: &AlgorithmRow, extra: Value) -> Value {
     let mut body = json!({
@@ -374,7 +425,11 @@ async fn create_key_stores_every_modelled_algorithm_and_get_key_reports_it_back(
             "case {case}: CreateKey reused the ARN {arn}"
         );
 
-        assert_key_check_value(case, string(key, "KeyCheckValue"));
+        assert_key_check_value_width(
+            case,
+            row.default_kcv_algorithm,
+            string(key, "KeyCheckValue"),
+        );
         assert_eq!(
             string(key, "KeyCheckValueAlgorithm"),
             row.default_kcv_algorithm,
@@ -522,7 +577,7 @@ async fn key_check_value_algorithm_is_the_one_the_request_names_where_it_is_defi
                 *kcv_algorithm,
                 "case {case}: the stored KCV algorithm must be the one requested: {key}"
             );
-            assert_key_check_value(&case, string(key, "KeyCheckValue"));
+            assert_key_check_value_width(&case, kcv_algorithm, string(key, "KeyCheckValue"));
             // The stored value is reported identically by a later read.
             let arn = string(key, "KeyArn").to_string();
             let fetched = ok_call(&router, "GetKey", &json!({"KeyIdentifier": arn})).await;

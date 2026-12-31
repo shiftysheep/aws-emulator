@@ -20,6 +20,12 @@
 //!   ([`unwritable_dead_letter_target`]) — a customer learns the role is short of a grant
 //!   from the refusal.
 //!
+//! And before either of them, whether the value is an ADDRESS at all
+//! ([`unreadable_dead_letter_target`]): the target is an ARN Lambda READS to find the queue or
+//! topic, and the one value the member's `@pattern` admits that no reader can resolve — the
+//! empty string — is the value a caller sends to name NO target, so it is refused by the call
+//! that MINTS the configuration and keeps that meaning on the call that updates a stored one.
+//!
 //! A dead-letter target is a destination of the very kind an asynchronous-invocation
 //! configuration names, so neither WHICH kinds can be written nor what a write to one takes
 //! is restated here: this module names the target the configuration asks for and hands it to
@@ -136,6 +142,56 @@ fn fifo_target_kind(target: &str) -> Option<&'static str> {
 #[must_use]
 pub fn invalid_dead_letter_target_message(kind: &str) -> String {
     format!("Invalid dead letter queue ARN: {kind} is not supported for dead letter configuration")
+}
+
+/// What every ARN begins with, and so what Lambda's own ARN reader requires of a value it is
+/// handed ([`unparsable_dead_letter_target`]).
+const ARN_PREFIX: &str = "arn:";
+
+/// The sentence Lambda refuses a dead-letter target it could not READ AS AN ARN at all with:
+/// the lead-in, what an ARN has to start with, and then the value the request carried.
+///
+/// Fixed text up to the colon and the caller's own value after it — held to the ceiling every
+/// clause of this service quotes a value up to
+/// (`service_common::validation::quoted_echo_up_to`), so one request cannot draw an unbounded
+/// message — which for the one value the member's pattern admits and this reader refuses, the
+/// empty string, leaves the sentence ending at that colon and space.
+#[must_use]
+pub fn unreadable_dead_letter_target_message(target: &str) -> String {
+    format!(
+        "Invalid dead letter queue ARN: ARNs must start with '{ARN_PREFIX}': {}",
+        ::service_common::validation::quoted_echo_up_to(
+            target,
+            crate::service::LARGEST_QUOTED_VALUE_BYTES
+        )
+    )
+}
+
+/// The sentence Lambda refuses a `DeadLetterConfig` whose target it cannot READ AS AN ARN
+/// with — and `None` for a configuration naming a target that is one, and for one naming no
+/// target at all.
+///
+/// A dead-letter target is an ARN Lambda PARSES to find the queue or topic a failed
+/// invocation's event is written to, so a value that does not begin with [`ARN_PREFIX`] is no
+/// address at all and the reader refuses it before anything is persisted. The member's own
+/// `@pattern` already refuses every such value but ONE — the empty string, the second branch
+/// of `^(arn:…)|()$` — so this reader is what that one value meets, and it is the value a
+/// caller sends to name NO target.
+///
+/// Which is why it is asked only where there is no target to take away: an empty target states
+/// the target the resource would CARRY on a call that MINTS one, while on a call that updates
+/// a stored configuration it takes the stored target away
+/// ([`dead_letter_targets`] reads it that way for every other question asked of a stored
+/// configuration).
+///
+/// A READ of the request: it decides, and changes nothing. The caller refuses with the
+/// modelled `InvalidParameterValueException`.
+#[must_use]
+pub fn unreadable_dead_letter_target(
+    dead_letter_config: Option<&DeadLetterConfig>,
+) -> Option<String> {
+    let target = dead_letter_config.and_then(|config| config.target_arn.as_deref())?;
+    (!target.starts_with(ARN_PREFIX)).then(|| unreadable_dead_letter_target_message(target))
 }
 
 /// The sentence Lambda refuses a `DeadLetterConfig` with, because the policies in force on

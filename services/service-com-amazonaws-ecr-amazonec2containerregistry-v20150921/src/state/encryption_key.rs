@@ -64,10 +64,11 @@ pub const AWS_MANAGED_KEY_ALIAS: &str = "alias/aws/ecr";
 /// Whether `encryption` encrypts the repository's contents under a KMS key at all.
 ///
 /// Every encryption type but the Amazon S3-managed one is a KMS type — `KMS` encrypts "using
-/// server-side encryption with Key Management Service key stored in KMS" and `KMS_DSSE` the same
-/// "with two layers of encryption" — so the question is asked of the type that is NOT a KMS one
-/// rather than of a list of those that are, and a type the model widens the enum with later is
-/// read as a KMS type rather than silently as an Amazon S3-managed one.
+/// server-side encryption with Key Management Service key stored in KMS" — so the question is
+/// asked of the type that is NOT a KMS one rather than of a list of those that are, and a type
+/// the model widens the enum with later is read as a KMS type rather than silently as an Amazon
+/// S3-managed one. WHICH types a repository is created under at all is a separate question
+/// ([`super::repository_encryption_type_supported`]).
 #[must_use]
 pub fn under_a_kms_key(encryption: &crate::ops::types::EncryptionConfiguration) -> bool {
     encryption.encryption_type != super::S3_MANAGED_ENCRYPTION_TYPE

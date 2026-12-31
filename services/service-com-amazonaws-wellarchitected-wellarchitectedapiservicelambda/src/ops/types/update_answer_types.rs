@@ -12,12 +12,14 @@ use super::*;
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-wellarchitected-wellarchitectedapiservicelambda.json");
 
 // `WorkloadId` is a path label this operation RESOLVES; see the note in
-// `get_workload_types.rs`. `LensAlias`, `QuestionId` and the body members keep their
-// constraint traits, so `Notes`'s `@length` and the `Reason` enum set are still refused at
-// the boundary.
+// `get_workload_types.rs`. So is `QuestionId`, for the reason `get_answer_types.rs` gives:
+// the questions of a review are the lens's own content and the handler holds the value to
+// them, so a value that names no question of that lens is refused as that whatever its
+// length. `LensAlias` and the body members keep their constraint traits, so `Notes`'s
+// `@length` and the `Reason` enum set are still refused at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.wellarchitected#UpdateAnswerInput",
-    skip_validation = ["WorkloadId"]
+    skip_validation = ["WorkloadId", "QuestionId"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateAnswerInput {

@@ -569,9 +569,9 @@ async fn an_attendee_absent_from_a_live_meeting_is_permanently_refused() {
 /// `Message`.
 ///
 /// From the model: `BadRequestException`, `ForbiddenException`, `LimitExceededException`,
-/// `NotFoundException`, `ResourceNotFoundException` and `TooManyTagsException` each carry
+/// `NotFoundException` and `ResourceNotFoundException` each carry
 /// `Code`, `Message` and `RequestId`
-/// (`smithy_query(query="shape",shape="NotFoundException,BadRequestException,ForbiddenException,LimitExceededException,ResourceNotFoundException,TooManyTagsException",
+/// (`smithy_query(query="shape",shape="NotFoundException,BadRequestException,ForbiddenException,LimitExceededException,ResourceNotFoundException",
 /// model_path="services/service-com-amazonaws-chimesdkmeetings-chimemeetingssdkservice/smithy-model/com-amazonaws-chimesdkmeetings-chimemeetingssdkservice.json")`),
 /// the last documented "The request ID associated with the call responsible for the
 /// exception."
@@ -634,7 +634,7 @@ fn assert_each_names_its_own_call(named: &[(String, String)]) {
 ///
 /// The rows span the class the rule generalises over: the error SHAPE and its status (404
 /// `NotFoundException`, 403 `ForbiddenException`, 400 `BadRequestException`, 400
-/// `LimitExceededException`, 404 `ResourceNotFoundException`, 400 `TooManyTagsException` —
+/// `LimitExceededException`, 404 `ResourceNotFoundException` —
 /// every class a client call can provoke here; the sweep below covers the rest), WHICH
 /// operation refuses (a meeting reader, a batch create, a batch update, a transcription
 /// control, an attendee reader and two of the generic tagging routes), and WHY it refuses
@@ -730,7 +730,7 @@ async fn every_refusal_names_the_request_it_refused() {
     // The live meeting carrying exactly as many tags as one resource holds, so the tag row
     // below asks for one past that ceiling. One call cannot carry more: `TagList` declares
     // `@length(max: 50)`, so the boundary validator refuses a longer list before any handler
-    // reads it, and the modelled `TooManyTagsException` is what a call that would take the
+    // reads it, and the modelled `BadRequestException` is what a call that would take the
     // RESOURCE past the ceiling earns.
     let at_ceiling: Vec<Value> = (0..state::MAX_TAGS_PER_RESOURCE)
         .map(|n| json!({ "Key": format!("k{n:02}"), "Value": "v" }))
@@ -900,7 +900,7 @@ async fn every_refusal_names_the_request_it_refused() {
         (
             "TagResource past the tag ceiling of one resource".to_string(),
             400,
-            "TooManyTagsException",
+            "BadRequestException",
             emulator
                 .call(
                     "POST",
@@ -927,7 +927,7 @@ async fn every_refusal_names_the_request_it_refused() {
         .collect();
     assert_eq!(
         classes.len(),
-        6,
+        5,
         "the table must span every refusal class a client call reaches, got {classes:?}"
     );
     assert_each_names_its_own_call(&named);
@@ -1005,8 +1005,12 @@ fn every_refusal_payload_this_service_words_names_its_call() {
             state::tagged_resource_not_found(arn).request_id,
         ),
         (
-            "too_many_tags",
-            state::too_many_tags(arn, state::MAX_TAGS_PER_RESOURCE + 1).request_id,
+            "resultant_tag_set_too_large",
+            state::resultant_tag_set_too_large().request_id,
+        ),
+        (
+            "invalid_primary_meeting",
+            state::invalid_primary_meeting().request_id,
         ),
     ];
 

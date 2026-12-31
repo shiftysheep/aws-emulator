@@ -226,11 +226,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
         let page = &remaining[..remaining.len().min(page_size)];
 
-        // Every non-empty page answers a `NextMarker` — the name of its LAST summary,
-        // whether or not the page is full — and only the empty page that follows the
-        // last one carries none (`NextMarker` is `length 1..256`, and a page with no
-        // last name has no marker), which is what ends a paginator's loop.
-        let next_marker = page.last().map(|group| group.name.to_string());
+        // A page answers a `NextMarker` only while the catalogue holds groups AFTER it:
+        // "if the number of objects that are still available for retrieval exceeds the
+        // limit, WAF returns a `NextMarker` value in the response. To retrieve the next
+        // batch of objects, provide the marker from the prior call in your next request"
+        // (`NextMarker`'s own doc) — so the marker is the name of this page's LAST
+        // summary, and the page that exhausts the catalogue carries none, which is what
+        // ends a paging loop at the last page rather than one call later.
+        let next_marker = (remaining.len() > page.len())
+            .then(|| page.last().map(|group| group.name.to_string()))
+            .flatten();
         let managed_rule_groups = page
             .iter()
             .map(|group| ManagedRuleGroupSummary {

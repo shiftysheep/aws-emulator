@@ -72,9 +72,10 @@ fn store_tokens(engine: &engine::InMemoryEngine) -> PageTokens {
         .clone()
 }
 
-/// The scope `GetTables` binds the tokens of one database's listing to.
+/// The scope `GetTables` binds the tokens of one database's listing to: the catalog, the
+/// REGION whose Data Catalog holds it, and the database.
 fn table_scope(database: &str) -> String {
-    listing_scope("GetTables", &[ACCOUNT_ID, database])
+    listing_scope("GetTables", &[ACCOUNT_ID, REGION, database])
 }
 
 /// The scope `ListJobs` binds the tokens of one Region's listing to.
@@ -401,7 +402,7 @@ async fn get_tables_refuses_a_next_token_it_did_not_mint() {
             "a token minted for another catalog",
             encode_page_token(
                 &key,
-                &listing_scope("GetTables", &["210987654321", "logs_db"]),
+                &listing_scope("GetTables", &["210987654321", REGION, "logs_db"]),
                 "cloudfront_access_logs",
             ),
         ),

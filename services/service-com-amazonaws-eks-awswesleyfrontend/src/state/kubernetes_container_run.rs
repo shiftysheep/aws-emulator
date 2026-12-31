@@ -199,17 +199,18 @@ pub const MAX_CONTAINER_RUNS_PER_REQUEST: usize = 16;
 /// How long a container whose program states no time of its own RUNS for before the
 /// clock owes the pod the phase its containers' exit statuses decide.
 ///
-/// The move out of `Running` is a clock-owed step like every other one of this service,
-/// so it is owed a SPAN: a container RUNS for it, so it is the span of the moves this
-/// service owes a resource nothing else is waiting on ([`UPDATE_COMPLETION_DELAY`])
-/// rather than the shorter one of the moves a client drives a flow through
-/// ([`super::kubernetes_objects::POD_START_DELAY`]) — a client reads the pod it has just
-/// started and must find the
-/// phase a pod whose containers are running is in, and nothing waits on the container's
-/// program having finished. A program that states a time of its own
-/// ([`ShellSession::slept`]) runs for that time instead, which is longer. The due
+/// This is WORK the container does rather than a status a client is waiting to be
+/// handed, so it is NOT the span of the moves a client drives a flow through
+/// ([`PROMPT_MOVE_SPAN`], which the pod's own start is owed in,
+/// [`super::kubernetes_objects::POD_START_DELAY`]): nothing a caller polls for is owed
+/// at the end of it, and a client that reads the pod it has just started must find the
+/// phase a pod whose containers are RUNNING is in rather than one whose program has
+/// already ended. A program that states a time of its own ([`ShellSession::slept`]) runs
+/// for that time instead, which is longer. The length is CHOSEN: long enough that the
+/// running phase is what every caller reading while the program runs is told, short
+/// enough that a client waiting for the pod's terminal phase is not kept. The due
 /// instant is stored on the pod; nothing sleeps for it.
-pub const POD_CONTAINER_RUN_SPAN: Duration = UPDATE_COMPLETION_DELAY;
+pub const POD_CONTAINER_RUN_SPAN: Duration = Duration::from_millis(500);
 
 /// How many commands ONE container's program performs before the session performing it
 /// gives up on it.

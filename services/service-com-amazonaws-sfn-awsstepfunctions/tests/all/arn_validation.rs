@@ -292,11 +292,6 @@ async fn a_malformed_arn_reports_the_component_that_failed() {
             "arn::states".to_string(),
             "Invalid ARN partition: arn::states".to_string(),
         ),
-        (
-            "another service's ARN",
-            format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:arn-shape"),
-            "Invalid ARN service: lambda, expected states".to_string(),
-        ),
     ];
 
     // Every (operation, ARN member) pair an implemented operation reads.
@@ -332,8 +327,50 @@ async fn a_malformed_arn_reports_the_component_that_failed() {
 
     // And the rows whose diagnosis depends on the resource type the member reads:
     // (case, operation, member, ARN, diagnosis)
+    //
+    // ANOTHER SERVICE's ARN is one of them, because which component a reading reports
+    // is the first one THAT reading rejects: an execution is addressed by the resource
+    // type that names one, so a `function` ARN in an execution member is refused for its
+    // type, while every member that addresses a resource OF this service is refused for
+    // the service token.
     let prefix = format!("arn:aws:states:{REGION}:{ACCOUNT}");
+    let foreign = format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:arn-shape");
     let typed: Vec<(&str, &str, &str, String, String)> = vec![
+        (
+            "another service's ARN where a state machine ARN is required",
+            "StartExecution",
+            "stateMachineArn",
+            foreign.clone(),
+            "Service not valid in this context: lambda".to_string(),
+        ),
+        (
+            "another service's ARN where a taggable ARN is required",
+            "ListTagsForResource",
+            "resourceArn",
+            foreign.clone(),
+            "Service not valid in this context: lambda".to_string(),
+        ),
+        (
+            "another service's ARN where a map run ARN is required",
+            "DescribeMapRun",
+            "mapRunArn",
+            foreign.clone(),
+            "Service not valid in this context: lambda".to_string(),
+        ),
+        (
+            "another service's ARN where an execution ARN is required",
+            "DescribeExecution",
+            "executionArn",
+            foreign.clone(),
+            "Resource type not valid in this context: function".to_string(),
+        ),
+        (
+            "another service's ARN where an execution ARN is required",
+            "StopExecution",
+            "executionArn",
+            foreign,
+            "Resource type not valid in this context: function".to_string(),
+        ),
         (
             "an activity ARN where an execution ARN is required",
             "DescribeExecution",

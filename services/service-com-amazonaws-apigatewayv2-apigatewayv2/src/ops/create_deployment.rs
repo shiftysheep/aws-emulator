@@ -204,43 +204,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // itself released while serving no request. Weighed before anything is minted, so
         // the refused call leaves the api's deployments and stages exactly as they were,
         // and weighed for EVERY protocol — a route is what either protocol's data plane
-        // matches a request against, so neither has anything to deploy without one.
+        // matches a request against, so neither has anything to deploy without one. The
+        // SENTENCE is each protocol's own ([`no_routes_message`]).
         if api.routes.is_empty() {
             return Err(CreateDeploymentErrorModeled::BadRequestException(
                 BadRequestException {
-                    message: Some(NO_VALID_ROUTES_MESSAGE.to_string()),
+                    message: Some(no_routes_message(&api.protocol_type)),
                 },
             )
             .into());
         }
 
         // A deployment FREEZES the api's routes for a stage to serve, and a WEBSOCKET api
-        // serves a frame ONLY through the target of the route that matched it — there is no
-        // other backend path for a message — so a route of such an api that names no target
-        // could never be served, and the deployment that would publish it is refused.
-        // Weighed before anything is minted, so a refused deployment leaves the api's
-        // deployments and stages exactly as they were, and it names the route that cannot be
-        // served, by the id this service minted for it and the key it carries
-        // (`crate::state::undefined_route_target_message`). An HTTP api is not held to it:
-        // API Gateway deploys a route of one that names no integration and answers the
-        // request that matches it at the data plane.
-        if api.protocol_type == crate::state::WEBSOCKET_PROTOCOL_TYPE {
-            if let Some((route_id, route_key)) = api
-                .routes
-                .values()
-                .find(|route| route.target.as_deref().unwrap_or_default().is_empty())
-                .map(|route| (route.route_id.clone(), route.route_key.clone()))
-            {
-                return Err(CreateDeploymentErrorModeled::BadRequestException(
-                    BadRequestException {
-                        message: Some(crate::state::undefined_route_target_message(
-                            &route_id,
-                            &route_key,
-                        )),
-                    },
-                )
-                .into());
-            }
+        // DISPATCHES a message ONLY through the target of the route that message selected —
+        // there is no other backend path for a frame — so a route of such an api that a
+        // message could select and that names no target could never be served, and the
+        // deployment that would publish it is refused. Which routes that is, is the one
+        // reading of the requirement this service has
+        // (`crate::state::route_target_required_to_deploy`): the connection LIFECYCLE keys
+        // dispatch no message, so a `$connect` route carrying only an authorization — the
+        // documented way to gate a handshake without running an integration — deploys, and
+        // an HTTP api is held to no such requirement at all. Weighed before anything is
+        // minted, so a refused deployment leaves the api's deployments and stages exactly as
+        // they were, and it names the route that cannot be served, by the id this service
+        // minted for it and the key it carries
+        // (`crate::state::undefined_route_target_message`).
+        if let Some((route_id, route_key)) = api
+            .routes
+            .values()
+            .find(|route| {
+                crate::state::route_target_required_to_deploy(
+                    &api.protocol_type,
+                    &route.route_key,
+                ) && !crate::state::names_a_route_target(route.target.as_deref())
+            })
+            .map(|route| (route.route_id.clone(), route.route_key.clone()))
+        {
+            return Err(CreateDeploymentErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(crate::state::undefined_route_target_message(
+                        &route_id, &route_key,
+                    )),
+                },
+            )
+            .into());
         }
 
         // Bound the growth a caller drives: every call mints a NEW deployment, so
@@ -318,10 +325,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The sentence a deployment of an api that holds no route is refused with.
+/// The sentence a deployment of an api that holds no route is refused with, for an api of
+/// `protocol_type`.
 ///
-/// The whole sentence is this error class's fixed text: it names neither the api nor
-/// anything else taken from the request or the store, because the condition it reports is
-/// the same one for every api — there is no route to deploy.
-const NO_VALID_ROUTES_MESSAGE: &str =
+/// Each sentence is the whole fixed text of this error class for that protocol: neither names
+/// the api nor carries anything else taken from the request or the store, because the
+/// condition they report is the same one for every api of their protocol — there is no route
+/// to deploy. The two protocols word it differently, so the sentence is chosen by the
+/// protocol of the api being deployed and by nothing else.
+pub fn no_routes_message(protocol_type: &str) -> String {
+    if protocol_type == crate::state::WEBSOCKET_PROTOCOL_TYPE {
+        return AT_LEAST_ONE_ROUTE_MESSAGE.to_string();
+    }
+    NO_VALID_ROUTES_MESSAGE.to_string()
+}
+
+/// How a WEBSOCKET api's control plane words that refusal.
+pub const AT_LEAST_ONE_ROUTE_MESSAGE: &str =
+    "At least one route is required before deploying the Api.";
+
+/// How an HTTP api's control plane words it.
+pub const NO_VALID_ROUTES_MESSAGE: &str =
     "Unable to deploy API because no valid routes exist in this API";

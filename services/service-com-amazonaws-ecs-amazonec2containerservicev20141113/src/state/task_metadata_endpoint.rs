@@ -286,7 +286,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         document.insert("ContainerARN".to_string(), container.container_arn.clone().into());
         document.insert(
             "Labels".to_string(),
-            ::serde_json::Value::Object(container_labels(task, container)),
+            ::serde_json::Value::Object(container_labels(task, container, stored)),
         );
         // What the container is WANTED at and what it is reported at: the agent derives a
         // container's desired status from its task's (`Task$desiredStatus`), and the
@@ -374,12 +374,32 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     }
 }
 
-/// The LABELS the agent applies to a container it created, as the endpoint reports them.
+/// The LABELS one container CARRIES, as the endpoint reports them: the labels its own
+/// definition declared, and the labels the agent authored for the container it created.
+///
+/// `ContainerDefinition$dockerLabels` is "a key/value map of labels to ADD TO THE CONTAINER"
+/// which "maps to `Labels` in the docker container create command", so a label a definition
+/// declares is a label of the container the agent creates from it — reported by this endpoint
+/// beside the agent's own, under the one `Labels` member the container has. They are written
+/// FIRST, so a key the agent authors itself stands whatever a definition said: the agent's own
+/// labels state what the container IS, and the pair a definition declares is the caller's to
+/// name.
+///
+/// Labels are the CONTAINER's, not the task's: `stored` is the definition of this container
+/// alone, so a container of a task reads its own declared labels and none of a sibling's.
 fn container_labels(
     task: &TaskRecord,
     container: &ContainerRecord,
+    stored: Option<&ContainerDefinition>,
 ) -> ::serde_json::Map<String, ::serde_json::Value> {
     let mut labels = ::serde_json::Map::new();
+    for (key, value) in stored
+        .and_then(|stored| stored.docker_labels.as_ref())
+        .into_iter()
+        .flatten()
+    {
+        labels.insert(key.clone(), value.clone().into());
+    }
     labels.insert(CLUSTER_LABEL.to_string(), task.cluster_arn.clone().into());
     insert_text(&mut labels, CONTAINER_NAME_LABEL, container.name.clone());
     labels.insert(TASK_ARN_LABEL.to_string(), task.task_arn.clone().into());

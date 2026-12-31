@@ -238,16 +238,15 @@ impl<'a> GroupLookup<'a> {
             AlternateIdentifier::UniqueAttribute(attribute) => {
                 // SCIM attribute names are case-insensitive (RFC 7643 §2.1, "Attribute
                 // names are case insensitive"), so `displayname` names the same
-                // attribute as `displayName`; any OTHER path is one this operation does
-                // not resolve a group by.
+                // attribute as `displayName`; any OTHER path names an attribute this
+                // resource is not uniquely identified by, which is what the refusal
+                // states ([`crate::state::not_a_unique_attribute_message`]).
                 if !attribute
                     .attribute_path
                     .eq_ignore_ascii_case(GROUP_UNIQUE_ATTRIBUTE_PATH)
                 {
-                    return Err(invalid(format!(
-                        "AlternateIdentifier.UniqueAttribute.AttributePath must be \
-                         {GROUP_UNIQUE_ATTRIBUTE_PATH} for GetGroupId, got {:?}",
-                        attribute.attribute_path
+                    return Err(invalid(crate::state::not_a_unique_attribute_message(
+                        &attribute.attribute_path,
                     )));
                 }
                 // `DisplayName` is a string, so only a string value can match one. The

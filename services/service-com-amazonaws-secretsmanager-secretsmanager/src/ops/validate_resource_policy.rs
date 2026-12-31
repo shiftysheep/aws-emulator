@@ -211,11 +211,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A resource policy statement names the identities it applies to, and a
-        // document whose statements do not is refused, never reported on: a value under a
-        // principal type that this service cannot serve is the UNSUPPORTED principal — an
-        // identifier that reads as no principal of any account at all (a bare name, a
-        // half-written ARN) and one that reads as a principal of an account this emulator
-        // does not serve alike, as the recorded refusal of each shows.
+        // document whose statements do not is refused, never reported on. WHICH sentence
+        // depends on what the document failed to be: the wildcard names every principal
+        // only as the whole identifier, so an identifier that merely CARRIES a wildcard
+        // names neither every principal nor one, and the policy language reads no
+        // principal in it — a SYNTAX failure, the same sentence a document that is no
+        // policy document carries
+        // ([`crate::state::names_a_patterned_policy_principal`]).
+        if crate::state::names_a_patterned_policy_principal(&policy) {
+            return Err(
+                ValidateResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(crate::state::VALIDATE_SYNTAX_ERROR_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // An identifier that names an identity rather than a pattern, and names no identity
+        // this service can grant to or deny, is the UNSUPPORTED principal: one that names
+        // no account of any kind (a bare name, a half-written ARN) and one that names an
+        // identity of an account this emulator does not serve alike, as the recorded
+        // refusal of each shows.
         if crate::state::names_an_unusable_policy_principal(&policy) {
             return Err(
                 ValidateResourcePolicyErrorModeled::MalformedPolicyDocumentException(

@@ -83,12 +83,19 @@ const REPORTED_MEMBERS: [&str; 29] = [
     "tags",
 ];
 
-/// The members only the READ path reports: the two ad buffet modes.
+/// The members the WRITE's echo and the READ report that the list item does not: the two
+/// ad buffet modes.
 ///
-/// `GetPlaybackConfigurationResponse` is the one of the three shapes that declares
-/// them — the surface the recorded service reports them on — and they are declared in
-/// this service's own `smithy-model/` copy, the shipped slice carrying neither.
-pub(crate) const READ_ONLY_MEMBERS: [&str; 2] = ["LiveAdBuffetMode", "VodAdBuffetMode"];
+/// `PutPlaybackConfigurationResponse` and `GetPlaybackConfigurationResponse` declare them
+/// — the write's answer is the configuration it stored, so it reports what the read
+/// reports — and the `PlaybackConfiguration` list item declares neither. They are
+/// declared in this service's own `smithy-model/` copy, the shipped slice carrying
+/// neither.
+pub(crate) const AD_BUFFET_MODE_MEMBERS: [&str; 2] = ["LiveAdBuffetMode", "VodAdBuffetMode"];
+
+/// The one projection of a configuration that declares neither of
+/// [`AD_BUFFET_MODE_MEMBERS`].
+const LIST_ITEM_SOURCE: &str = "the list item";
 
 /// `PUT /configureLogs/playbackConfiguration` for one configuration.
 pub(crate) async fn configure_logs(emulator: &Emulator, name: &str, settings: &Value) -> Reply {
@@ -508,7 +515,7 @@ async fn every_read_reports_the_tag_map_and_only_members_the_model_declares() {
         let readings = [
             ("the write", &created.body),
             ("the read", &got.body),
-            ("the list item", &item),
+            (LIST_ITEM_SOURCE, &item),
         ];
         for (source, body) in readings {
             assert_eq!(
@@ -518,12 +525,12 @@ async fn every_read_reports_the_tag_map_and_only_members_the_model_declares() {
                 body.get("tags")
             );
             // A key the output shape does not declare is a member no client
-            // generated from the model can read, so no read reports one. The read
-            // path declares two members the write and the list item do not.
+            // generated from the model can read, so no read reports one. The write's
+            // echo and the read declare two members the list item does not.
             let mut declared: BTreeSet<String> =
                 REPORTED_MEMBERS.iter().map(|m| (*m).to_string()).collect();
-            if source == "the read" {
-                declared.extend(READ_ONLY_MEMBERS.iter().map(|m| (*m).to_string()));
+            if source != LIST_ITEM_SOURCE {
+                declared.extend(AD_BUFFET_MODE_MEMBERS.iter().map(|m| (*m).to_string()));
             }
             let undeclared: BTreeSet<String> = reported_keys(body)
                 .difference(&declared)
@@ -536,12 +543,12 @@ async fn every_read_reports_the_tag_map_and_only_members_the_model_declares() {
             );
         }
         // One stored configuration viewed through three shapes: the three readings
-        // report the same key set for every member they all declare, and the read
-        // path reports its own two beside them.
+        // report the same key set for every member they all declare, and the write's
+        // echo and the read report the two ad buffet modes beside them.
         let shared = |body: &Value| -> BTreeSet<String> {
             reported_keys(body)
                 .into_iter()
-                .filter(|key| !READ_ONLY_MEMBERS.contains(&key.as_str()))
+                .filter(|key| !AD_BUFFET_MODE_MEMBERS.contains(&key.as_str()))
                 .collect()
         };
         let keys = shared(readings[0].1);
@@ -554,11 +561,16 @@ async fn every_read_reports_the_tag_map_and_only_members_the_model_declares() {
                 shared(body)
             );
         }
-        for member in READ_ONLY_MEMBERS {
+        for member in AD_BUFFET_MODE_MEMBERS {
+            for (source, body) in [("the write", &created.body), ("the read", &got.body)] {
+                assert!(
+                    body.get(member).is_some_and(Value::is_string),
+                    "case {case:?}: expected {source} to report {member}, got {body:?}"
+                );
+            }
             assert!(
-                got.body.get(member).is_some_and(|value| value.is_string()),
-                "case {case:?}: expected the read to report {member}, got {:?}",
-                got.body
+                item.get(member).is_none(),
+                "case {case:?}: expected the list item to declare no {member}, got {item:?}"
             );
         }
     }

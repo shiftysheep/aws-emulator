@@ -416,7 +416,7 @@ fn a_cognito_jwt_authorizer_gates_a_deployed_http_api_route() {
                 .enable_time()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 // Signature verification belongs to the emulator, not to this check.

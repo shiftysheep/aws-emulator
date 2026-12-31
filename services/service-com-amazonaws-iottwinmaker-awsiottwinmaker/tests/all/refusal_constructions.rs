@@ -288,3 +288,144 @@ async fn a_conflicting_create_leaves_the_stored_resource_alone() {
         "the refused create must not have rewritten the entity, got {read:?}"
     );
 }
+
+/// One boundary case: the request that breaks a constraint the model declares,
+/// and the whole `ValidationException` message the refusal must state.
+struct Clause {
+    case: &'static str,
+    /// The response the request earned.
+    refused: Resp,
+    /// The message the refusal states, envelope and clause together.
+    stated: String,
+}
+
+/// RULE: a value outside a constraint the model declares is refused 400
+/// `ValidationException` with the framework's envelope over a clause that quotes
+/// the value the REQUEST carried — whole, however long it was — names the member
+/// the value was sent as, and states the requirement as this endpoint publishes
+/// it: a `@pattern` without the `^`…`$` pair a whole-value match is written
+/// inside, an enumerated type's values in the order its own table is walked, and
+/// a constraint broken by one ELEMENT of a list stated AT THE LIST, quoting the
+/// whole collection and nesting every requirement the element shape declares.
+///
+/// The rows differ along what the rule generalises over: WHICH operation and
+/// member carries the value, which CONSTRUCT the member sits in (a top-level
+/// member, a value nested under two maps, an element of a list reached through
+/// two maps), the CLASS of constraint it broke (`@pattern`, `@length`, an
+/// enumerated value set), and the SIZE of the value (one a message states inside
+/// the framework's own echo ceiling, and one past it). The bounds, patterns and
+/// value sets are the modelled ones
+/// (`smithy_query(query="shape", shape="Name,OrderByTime,PropertyNames")`).
+#[tokio::test]
+async fn a_value_outside_a_modelled_constraint_is_refused_in_the_published_clause() {
+    let emulator = Emulator::new();
+
+    // A `componentName` one character past the modelled maximum of 256: longer
+    // than the framework's own echo ceiling, so a clause quoting it whole is the
+    // half only the request can answer.
+    let over_long = "nameplate_".to_string() + &"n".repeat(247);
+    assert_eq!(over_long.chars().count(), 257);
+
+    let rows = vec![
+        Clause {
+            case: "an off-pattern targetComponentName nested under two maps",
+            refused: emulator
+                .create_entity(
+                    WORKSPACE,
+                    json!({
+                        "entityId": "outletEntity",
+                        "entityName": "outletEntity",
+                        "components": {"outlet": {
+                            "componentTypeId": "com.example.flow",
+                            "properties": {"feeds": {"value": {"relationshipValue": {
+                                "targetEntityId": "inlet",
+                                "targetComponentName": "inlet.port",
+                            }}}},
+                        }},
+                    }),
+                )
+                .await,
+            stated: "1 validation error detected: Value 'inlet.port' at 'components.outlet.member.\
+                     properties.feeds.member.value.relationshipValue.targetComponentName' failed \
+                     to satisfy constraint: Member must satisfy regular expression pattern: \
+                     [a-zA-Z_\\-0-9]+"
+                .to_string(),
+        },
+        Clause {
+            case: "a componentName one character past its modelled maximum",
+            refused: emulator
+                .get_property_value(
+                    WORKSPACE,
+                    json!({
+                        "entityId": "unit-1",
+                        "componentName": over_long,
+                        "selectedProperties": ["Reading"],
+                    }),
+                )
+                .await,
+            stated: format!(
+                "1 validation error detected: Value '{over_long}' at 'componentName' failed to \
+                 satisfy constraint: Member must have length less than or equal to 256"
+            ),
+        },
+        Clause {
+            case: "an orderByTime outside the enumerated type",
+            refused: emulator
+                .get_property_value_history(
+                    WORKSPACE,
+                    json!({
+                        "entityId": "unit-1",
+                        "componentName": "Sensor",
+                        "selectedProperties": ["Reading"],
+                        "startTime": "2026-03-01T07:00:00Z",
+                        "endTime": "2026-03-01T09:00:00Z",
+                        "orderByTime": "NEWEST_FIRST",
+                    }),
+                )
+                .await,
+            stated: "1 validation error detected: Value 'NEWEST_FIRST' at 'orderByTime' failed to \
+                     satisfy constraint: Member must satisfy enum value set: [DESCENDING, \
+                     ASCENDING]"
+                .to_string(),
+        },
+        Clause {
+            case: "an off-pattern element of a property group's propertyNames",
+            refused: emulator
+                .update_entity(
+                    WORKSPACE,
+                    "unit-1",
+                    json!({
+                        "componentUpdates": {"gauge": {"propertyGroupUpdates": {"readings": {
+                            "groupType": "TABULAR",
+                            "propertyNames": ["flow.rate"],
+                        }}}},
+                    }),
+                )
+                .await,
+            stated: "1 validation error detected: Value '[flow.rate]' at 'componentUpdates.gauge.\
+                     member.propertyGroupUpdates.readings.member.propertyNames' failed to satisfy \
+                     constraint: Member must satisfy constraint: [Member must have length less \
+                     than or equal to 256, Member must have length greater than or equal to 1, \
+                     Member must satisfy regular expression pattern: [a-zA-Z_\\-0-9]+]"
+                .to_string(),
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        assert_eq!(
+            (row.refused.status, row.refused.error_type.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: expected a 400 ValidationException, got {:?}",
+            row.refused
+        );
+        assert_eq!(
+            message(&row.refused),
+            row.stated,
+            "case {case:?}: expected {:?}, got {:?}",
+            row.stated,
+            row.refused
+        );
+    }
+}
+

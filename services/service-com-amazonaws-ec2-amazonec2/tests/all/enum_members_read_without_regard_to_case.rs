@@ -29,8 +29,9 @@ use super::ec2_query::{call, element, elements, error_code, error_message};
 const REGION: &str = "us-west-2";
 
 /// The code the boundary's constraint walk answers a value outside a declared enum catalog
-/// with, which is what a member read with the strict reading still earns.
-const BOUNDARY_ENUM_VIOLATION: &str = "ValidationError";
+/// with — EC2's own code for a parameter carrying a value it cannot use — which is what a member
+/// read with the strict reading still earns.
+const BOUNDARY_ENUM_VIOLATION: &str = "InvalidParameterValue";
 
 /// One `(name, value)` request member.
 fn p(name: &str, value: &str) -> (String, String) {

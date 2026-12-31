@@ -46,7 +46,6 @@
 use service_common::query_error_envelope::modeled_operation;
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
-
 /// How this service words a request the boundary validator refused. A submodule rather
 /// than a block in this file: it is the longest of the seams and it is driven by the
 /// MODEL (the constraint a value failed, the shapes a member targets), while everything
@@ -57,6 +56,19 @@ pub mod validation;
 /// the boundary validator raises before any handler runs. A submodule for the same reason
 /// [`validation`] is one — it is about the exception ENVELOPE rather than about routing.
 pub mod request_id;
+
+/// The request a refusal is about, carried to the one layer that words it: a clause about
+/// a COLLECTION member quotes the collection the caller sent, which the refusal the
+/// framework hands over does not carry. A submodule because it is about the request's
+/// VALUES rather than about routing or wording.
+pub mod refused_request;
+
+/// The wire error code every refused REQUEST of this service carries: the model's own
+/// `ValidationException`, whose `@httpError` is the 400 the protocol renders it at. Named
+/// once because two layers answer it — the framework's refusals, reworded by
+/// `override_refusal`, and the checks this service applies before them
+/// ([`ServedRequest`]).
+const VALIDATION_ERROR_CODE: &str = "ValidationException";
 
 /// The wire error code of the one error class this service answers with a status its
 /// model's `@httpError` does not state. The code itself is unchanged on the wire: it is
@@ -95,9 +107,67 @@ pub fn error_status(error_code: &str, modeled: u16) -> u16 {
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The wrapper every modelled request is served through, so every exception this
-    /// service answers names the request it failed — see [`request_id`]. Built once here
-    /// rather than per request, because `override_operation` hands back a borrow of it.
-    exceptions: request_id::ExceptionsNamingTheirRequest,
+    /// service answers names the request it failed — see [`request_id`] — and so the
+    /// refusal renderer can quote a collection member the request carried — see
+    /// [`refused_request`]. Built once here rather than per request, because
+    /// `override_operation` hands back a borrow of it.
+    exceptions: ServedRequest,
+}
+
+/// The one operation every modelled request of this service is served through: the
+/// framework's own sequence for the operation the routing table names, with the two things
+/// this service does around it — the CHECKS it applies itself, before that sequence's walk
+/// ([`crate::state::applied_violations`]), and the request id every exception names its
+/// request by ([`request_id`]). The request's own values stay reachable throughout, so a
+/// refusal can quote the collection member it is about ([`refused_request`]).
+///
+/// It holds no operation of its own and makes no routing decision: the operation it serves
+/// is the one the generated table named, and a request this service's own checks accept is
+/// served by that sequence unchanged.
+pub struct ServedRequest {
+    reported: request_id::ExceptionsNamingTheirRequest,
+}
+
+impl ErasedOperation for ServedRequest {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r smithy_server_runtime::OperationContext<'r>,
+    ) -> smithy_server_runtime::BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+        Box::pin(refused_request::serving(
+            refused_request::RequestValues::of(req),
+            async move {
+                // The constraints this service applies ITSELF: the ones the framework's
+                // walk cannot see, because the model's trait is wider than the expression
+                // this API applies or because no walk visits that part of a request at
+                // all. They are asked FIRST, so a request outside them is refused before
+                // anything is resolved — and worded by the one renderer that words every
+                // refusal of this service, reached through the same seam the framework
+                // reaches it through, so the two cannot drift.
+                let violations = refused_request::served_request(crate::state::applied_violations)
+                    .unwrap_or_default();
+                if let Some(message) = validation::applied_message(&violations) {
+                    let answer = svc.definition().refusal_response(
+                        ::aws_smithy_schema_server::ProtocolError::Invalid(violations),
+                        Some(Refused {
+                            code: VALIDATION_ERROR_CODE.to_string(),
+                            message,
+                        }),
+                        req,
+                    );
+                    return request_id::reported(answer);
+                }
+                self.reported.run(svc, req, ctx).await
+            },
+        ))
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // The modelled operation this is served through is what decides, so serving it
+        // through this wrapper cannot weaken its schemes.
+        self.reported.auth_schemes()
+    }
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -107,7 +177,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            exceptions: request_id::exceptions_naming_their_request(),
+            exceptions: ServedRequest {
+                reported: request_id::exceptions_naming_their_request(),
+            },
         }
     }
 }
@@ -185,7 +257,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return None;
         };
         Some(Refused {
-            code: "ValidationException".to_string(),
+            code: VALIDATION_ERROR_CODE.to_string(),
             message: validation::message(violations)?,
         })
     }

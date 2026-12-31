@@ -281,6 +281,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
+        // The configuration as Amazon EKS stores it: an entry that named no `resources`
+        // takes the one value the member supports, so what the cluster reports once this
+        // update completes always says what is encrypted
+        // ([`crate::state::normalized_encryption_config`], shared with `CreateCluster`).
+        let requested_encryption = state::normalized_encryption_config(&input.encryption_config);
+
         let sequence = guard.next_update_sequence();
         let id = state::new_update_id(sequence);
         let update = UpdateRecord {
@@ -293,12 +299,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // whose value is the requested configuration in the wire form it arrived in.
             params: vec![UpdateParam {
                 r#type: Some(UPDATE_PARAM_ENCRYPTION_CONFIG.to_string()),
-                value: Some(encryption_config_param(&input.encryption_config, &key_arn)),
+                value: Some(encryption_config_param(&requested_encryption, &key_arn)),
             }],
             client_request_token: replayed_token.map(str::to_owned),
             succeeds_at: Some(now + UPDATE_COMPLETION_DELAY),
             pending_config: Some(PendingClusterConfig {
-                encryption_config: Some(input.encryption_config.clone()),
+                encryption_config: Some(requested_encryption.clone()),
                 ..Default::default()
             }),
             // "This field is present only if any cancellation is attempted for the
@@ -325,6 +331,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so the association is not visible on the cluster the instant it is requested.
         record.status = STATUS_UPDATING.to_string();
         record.updates.insert(id, update);
+        // The cluster this authorization is taken on behalf of, read off the record while
+        // the guard is held; the write into AWS KMS below runs with none.
+        let cluster_arn = record.arn.clone();
+        drop(guard);
+
+        // The control plane will use the caller's KMS key for this cluster's Secrets from
+        // the moment this association completes — and it is this service, not the caller,
+        // that uses it — so the authorization for that use is taken on the key now, as the
+        // grant AWS KMS holds for this cluster ([`crate::state::settle_cluster_grant`]).
+        state::settle_cluster_grant(&*self.engine, &region, &cluster_arn, Some(&key_arn));
 
         Ok(AssociateEncryptionConfigOutput {
             update: Some(answer),
@@ -333,8 +349,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The requested configuration as an `UpdateParam$value`: the `encryptionConfig` list in
-/// the same JSON shape it arrived in, so a caller reading the update back sees what it
-/// asked for rather than a rendering of this service's internals.
+/// the JSON shape the cluster reports it in once the update completes, so a caller
+/// reading the update back sees the configuration being associated rather than a
+/// rendering of this service's internals.
 fn encryption_config_param(entries: &[EncryptionConfig], key_arn: &str) -> String {
     let resources = entries
         .first()

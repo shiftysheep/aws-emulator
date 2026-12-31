@@ -27,15 +27,30 @@
 //! STORED rather than waited for: nothing sleeps, and the status a reader reports is computed
 //! from the clock whenever it is asked for.
 //!
-//! What a dataset HOLDS is [`DatasetContents`], and it is counted rather than invented: the
-//! entries of a dataset created from a Ground Truth manifest are the JSON Lines of the object
-//! this emulator's own Amazon S3 serves, read and counted by [`super::dataset_source`], and a
-//! dataset created with no source at all holds nothing, so every one of its counts is zero.
+//! What a dataset HOLDS is [`DatasetContents`] — the entries themselves, in
+//! [`super::dataset_entries`] — and what it REPORTS about itself is counted off them rather
+//! than invented: the entries of a dataset created from a Ground Truth manifest are the JSON
+//! Lines of the object this emulator's own Amazon S3 serves, read by
+//! [`super::dataset_source`], and a dataset created with no source at all holds nothing, so
+//! every one of its counts is zero.
+//!
+//! CHANGING what it holds is asynchronous the same way creating it is — "UpdateDatasetEntries
+//! returns immediatly, but the dataset update might take a while to complete. Use
+//! DescribeDataset to check the current status. The dataset updated successfully if the value
+//! of Status is UPDATE_COMPLETE" (`smithy_query(query="doc",shape="UpdateDatasetEntries")`) —
+//! so an updated dataset is [`DATASET_STATUS_UPDATE_IN_PROGRESS`] and the clock moves it to
+//! [`DATASET_STATUS_UPDATE_COMPLETE`] one [`DATASET_UPDATE_SPAN`] later, off a stored instant
+//! that nothing waits for.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::ops::types::{DatasetDescription, DatasetMetadata, DatasetStats};
+use crate::ops::types::{DatasetDescription, DatasetMetadata};
+
+/// What a dataset holds, which is the entries themselves: one record for every image the
+/// dataset states something about. Re-exported here because it is what a [`Dataset`] carries,
+/// while the rule that makes a set of entries a set lives with the entries.
+pub use super::dataset_entries::DatasetContents;
 
 /// The two halves of a project's data, from the modelled `DatasetType` enum
 /// (`smithy_query(query="shape",shape="DatasetType")`): `[TRAIN, TEST]`.
@@ -56,6 +71,14 @@ pub const DATASET_STATUS_CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 /// after it is deleted, you get a `ResourceNotFoundException` exception"
 /// (`smithy_query(query="doc",shape="DeleteDataset")`).
 pub const DATASET_STATUS_DELETE_IN_PROGRESS: &str = "DELETE_IN_PROGRESS";
+
+/// The `DatasetStatus` a dataset whose entries are being CHANGED is in, and the one such a
+/// change finishes in, from the same enum: "UpdateDatasetEntries returns immediatly, but the
+/// dataset update might take a while to complete. Use DescribeDataset to check the current
+/// status. The dataset updated successfully if the value of Status is UPDATE_COMPLETE"
+/// (`smithy_query(query="doc",shape="UpdateDatasetEntries")`).
+pub const DATASET_STATUS_UPDATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
+pub const DATASET_STATUS_UPDATE_COMPLETE: &str = "UPDATE_COMPLETE";
 
 /// The `DatasetStatusMessageCode` of a dataset operation that went through, from the modelled
 /// `DatasetStatusMessageCode` enum (`[SUCCESS, SERVICE_ERROR, CLIENT_ERROR]`).
@@ -80,41 +103,19 @@ pub const DATASET_CREATION_SPAN: Duration = Duration::from_secs(3);
 /// status the documentation tells it to poll for.
 pub const DATASET_DELETION_SPAN: Duration = DATASET_CREATION_SPAN;
 
+/// How long after an `UpdateDatasetEntries` the dataset's update is complete.
+///
+/// The update is documented asynchronous the same way the create is — "the dataset update might
+/// take a while to complete" — so an updated dataset is reported
+/// [`DATASET_STATUS_UPDATE_IN_PROGRESS`] and [`DATASET_STATUS_UPDATE_COMPLETE`] from this span
+/// on. The span is this emulator's own choice of how long "a while" is, and it matches the
+/// create's for the same reason: a caller acting straight after the update must still see the
+/// transient status the documentation tells it to poll for.
+pub const DATASET_UPDATE_SPAN: Duration = DATASET_CREATION_SPAN;
+
 /// How many datasets one project can hold: one per entry of [`DATASET_TYPES`], which is what
 /// the create's own documentation says a project has.
 pub const MAX_DATASETS_PER_PROJECT: usize = DATASET_TYPES.len();
-
-/// What a dataset HOLDS, counted off the source it was created from.
-///
-/// The four counts are the members `DatasetStats` publishes ("the total number of images in the
-/// dataset that have labels", "the total number of images in the dataset", "the total number of
-/// labels declared in the dataset", "the total number of entries that contain at least one
-/// error"), and the LABELS are kept as the set of distinct names rather than as a number so
-/// that a dataset copied from another reports the same labels rather than a recount of nothing.
-#[derive(Debug, Clone, Default)]
-pub struct DatasetContents {
-    /// Every entry of the dataset that names an image, counted.
-    pub total_entries: u32,
-    /// Those of them that declare at least one label.
-    pub labeled_entries: u32,
-    /// Those entries the source declared that could not be read as entries at all.
-    pub error_entries: u32,
-    /// The distinct label names the entries declare, which is what `TotalLabels` counts.
-    pub labels: BTreeSet<String>,
-}
-
-impl DatasetContents {
-    /// These contents as the modelled `DatasetStats`: the four counts, each read off what the
-    /// dataset really holds.
-    pub fn modeled(&self) -> DatasetStats {
-        DatasetStats {
-            labeled_entries: Some(i32::try_from(self.labeled_entries).unwrap_or(i32::MAX)),
-            total_entries: Some(i32::try_from(self.total_entries).unwrap_or(i32::MAX)),
-            total_labels: Some(i32::try_from(self.labels.len()).unwrap_or(i32::MAX)),
-            error_entries: Some(i32::try_from(self.error_entries).unwrap_or(i32::MAX)),
-        }
-    }
-}
 
 /// One dataset recorded by `CreateDataset`: which half of its project's data it is, the ARN
 /// this service minted for it, when it was created, when the clock finishes creating it, and
@@ -126,6 +127,10 @@ pub struct Dataset {
     /// The `DatasetArn` this service minted; what every operation ON a dataset names it by.
     pub arn: String,
     pub creation_timestamp: SystemTime,
+    /// The instant of the last operation that CHANGED this dataset, which is what
+    /// `LastUpdatedTimestamp` reports: its creation until an `UpdateDatasetEntries` changes
+    /// what it holds.
+    pub last_updated_timestamp: SystemTime,
     /// The instant from which this dataset's creation is complete
     /// ([`DATASET_CREATION_SPAN`]). Stored rather than waited for: the status every reader
     /// reports is computed from it against the clock.
@@ -136,6 +141,11 @@ pub struct Dataset {
     /// dataset is one the account no longer has — and `None` while no call has asked for one.
     /// The instant is STORED rather than waited for, exactly as [`Self::created_at`] is.
     pub deleting_until: Option<SystemTime>,
+    /// When the change `UpdateDatasetEntries` started is complete — the instant from which this
+    /// dataset reports [`DATASET_STATUS_UPDATE_COMPLETE`] — and `None` while no call has asked
+    /// for one. The instant is STORED rather than waited for, exactly as [`Self::created_at`]
+    /// is.
+    pub updating_until: Option<SystemTime>,
     /// The tags the create attached to the dataset, and the set the operations that report and
     /// change a resource's tags work on when the ARN they are given is this dataset's.
     pub tags: BTreeMap<String, String>,
@@ -156,11 +166,24 @@ impl Dataset {
             dataset_type,
             arn,
             creation_timestamp,
+            last_updated_timestamp: creation_timestamp,
             created_at: creation_timestamp + DATASET_CREATION_SPAN,
             contents,
             deleting_until: None,
+            updating_until: None,
             tags,
         }
+    }
+
+    /// Record that `UpdateDatasetEntries` changed what this dataset holds at `now`, the change
+    /// being complete one [`DATASET_UPDATE_SPAN`] later.
+    ///
+    /// Unlike a deletion ([`Self::start_deletion`]), each update is an operation of its own:
+    /// a second one starts its own transition, so the dataset is reported as updating until the
+    /// LAST of them is due, and `LastUpdatedTimestamp` is the instant of that last change.
+    pub fn start_update(&mut self, now: SystemTime) {
+        self.last_updated_timestamp = now;
+        self.updating_until = Some(now + DATASET_UPDATE_SPAN);
     }
 
     /// Record that the deletion of this dataset started at `now`, due to be complete one
@@ -192,6 +215,16 @@ impl Dataset {
     pub fn status_at(&self, now: SystemTime) -> &'static str {
         if self.is_deleting() {
             DATASET_STATUS_DELETE_IN_PROGRESS
+        } else if let Some(until) = self.updating_until {
+            // "The status fields Status, StatusMessage, and StatusMessageCode reflect the LAST
+            // operation on the dataset" (`smithy_query(query="shape",
+            // shape="DatasetDescription")`), and a dataset that has been updated has had one
+            // since it was created.
+            if now >= until {
+                DATASET_STATUS_UPDATE_COMPLETE
+            } else {
+                DATASET_STATUS_UPDATE_IN_PROGRESS
+            }
         } else if now >= self.created_at {
             DATASET_STATUS_CREATE_COMPLETE
         } else {
@@ -199,23 +232,23 @@ impl Dataset {
         }
     }
 
-    /// The `StatusMessageCode` the dataset's last operation reports: its creation is the only
-    /// operation this service performs on one, and a recorded dataset is one whose creation
-    /// went through, so the code is the success one.
+    /// The `StatusMessageCode` the dataset's last operation reports: every operation this
+    /// service performs on a dataset either goes through or answers its caller an error, so a
+    /// recorded dataset is one whose last operation went through and the code is the success
+    /// one.
     pub fn status_message_code(&self) -> &'static str {
         DATASET_STATUS_MESSAGE_CODE_SUCCESS
     }
 
     /// This dataset as the modelled `DatasetDescription` `DescribeDataset` answers with.
     ///
-    /// `LastUpdatedTimestamp` is the dataset's creation instant: nothing has changed it since,
-    /// `UpdateDatasetEntries` being the one operation that would and still an unimplemented
-    /// 501.
+    /// `LastUpdatedTimestamp` is the instant of the last operation that changed the dataset,
+    /// which is its creation until an `UpdateDatasetEntries` changes what it holds.
     pub fn described_at(&self, now: SystemTime) -> DatasetDescription {
         DatasetDescription {
             creation_timestamp: Some(::aws_smithy_types::DateTime::from(self.creation_timestamp)),
             last_updated_timestamp: Some(::aws_smithy_types::DateTime::from(
-                self.creation_timestamp,
+                self.last_updated_timestamp,
             )),
             status: Some(self.status_at(now).to_string()),
             status_message: None,

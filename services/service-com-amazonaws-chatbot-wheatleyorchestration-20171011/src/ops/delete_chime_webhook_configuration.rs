@@ -3,8 +3,8 @@
 //! @op DeleteChimeWebhookConfiguration
 //! Implemented: removes the Amazon Chime webhook configuration stored under
 //! `ChatConfigurationArn`, so a later `DescribeChimeWebhookConfigurations` no longer reports
-//! it and the configuration name is free in its region again. The record owns its tags, so
-//! they are removed with it.
+//! it and the configuration name is free for this account again. The record owns its tags,
+//! so they are removed with it.
 //!
 //! An ARN the store holds no Chime webhook configuration under is refused with the modelled
 //! 404 `ResourceNotFoundException`, as the Slack channel configuration's delete answers its
@@ -155,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // An ARN fully qualifies the configuration, its region included (see
+        // An ARN fully qualifies the configuration (see
         // `crate::state::chime_webhook_configuration_arn`), so the lookup is by ARN alone
         // and the signing region does not enter into it. The record owns its tags, so
         // removing it removes them with it.

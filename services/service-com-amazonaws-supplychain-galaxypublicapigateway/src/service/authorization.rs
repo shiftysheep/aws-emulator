@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Whether IAM lets the CALLING principal perform a tagging action of this service — the
-//! decision `TagResource` and `ListTagsForResource` take before they touch a tag.
+//! decision every tagging operation of this service takes before it touches a tag: the tag
+//! write `TagResource`, the tag removal `UntagResource` and the tag read
+//! `ListTagsForResource`, which are exactly the handlers that call [`refusal`].
 //!
 //! RULE: a signed call is decided against the calling principal's identity-based IAM
 //! policies BEFORE the service acts on the request, so a principal no readable document

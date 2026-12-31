@@ -114,11 +114,11 @@
 //! handled and serialized past the walk instead, by the same three steps the framework's own
 //! sequence runs ([`unenforced_constraints`]).
 //!
-//! It is also where the CALLER's own permissions are judged: a cluster is a resource an IAM
-//! policy statement can be written about, so a request that names one is decided against that
-//! cluster before the operation runs, and a call a readable document in force on the caller
-//! explicitly DENIES is refused with this service's `AccessDeniedException`
-//! ([`request_authorization`]).
+//! It is also where the CALLER's own permissions are judged: a cluster and a Studio are
+//! resources an IAM policy statement can be written about, so a request that names one is
+//! decided against that resource before the operation runs, and a call the documents in force
+//! on the caller do not allow — or explicitly DENY — is refused with this service's
+//! `AccessDeniedException` ([`request_authorization`]).
 
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service, Violation,
@@ -660,13 +660,14 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
                     return response;
                 }
             }
-            // A cluster is a RESOURCE the caller's identity-based policies can be written
-            // about, so a request that names one is decided against that cluster — under the
-            // tags it holds — before the operation reads or writes anything: a call a
-            // readable document explicitly DENIES is refused here and changes nothing
+            // A cluster and a Studio are RESOURCES the caller's identity-based policies can
+            // be written about, so a request that names one — or the resource a create would
+            // mint — is decided against it, under the tags it holds and the values the call
+            // fixes, before the operation reads or writes anything: a call those documents do
+            // not allow is refused here and changes nothing
             // ([`request_authorization`]).
             if let Some(message) =
-                request_authorization::explicit_deny_refusal(&*self.engine, ctx, operation, req)
+                request_authorization::authorization_refusal(&*self.engine, ctx, operation, req)
             {
                 if let Some(response) = access_denied_refusal_response(svc, req, message) {
                     return response;

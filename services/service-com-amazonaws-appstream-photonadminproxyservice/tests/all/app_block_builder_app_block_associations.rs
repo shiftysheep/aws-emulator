@@ -41,6 +41,7 @@ use serde_json::{json, Value};
 
 use crate::refusal_messages::{
     not_found_sentence, pattern_violation_sentence, refusal, APP_BLOCK_ARN_PATTERN,
+    APP_BLOCK_NOT_FOUND_STATUS,
 };
 use crate::stack_fleet_lifecycle::{assert_error, Emulator};
 
@@ -404,7 +405,7 @@ async fn an_endpoint_this_account_does_not_hold_is_not_found() {
             case,
             "AssociateAppBlockBuilderAppBlock",
             json!({ "AppBlockBuilderName": "stored-builder", "AppBlockArn": arn }),
-            400,
+            APP_BLOCK_NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         )
         .await;
@@ -1181,7 +1182,7 @@ async fn disassociating_an_endpoint_this_account_does_not_hold_is_not_found() {
             case,
             "DisassociateAppBlockBuilderAppBlock",
             json!({ "AppBlockBuilderName": "stored-builder", "AppBlockArn": arn }),
-            400,
+            APP_BLOCK_NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         )
         .await;

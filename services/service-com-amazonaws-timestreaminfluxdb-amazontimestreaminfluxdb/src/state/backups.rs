@@ -330,14 +330,34 @@ pub fn db_backup_arn(region: &str, id: &str) -> String {
 /// resolves to no backup this account and Region holds — the one spelling of that
 /// sentence, so a read of a backup and a restore from one refuse the same miss alike.
 ///
-/// Its only variable part is the identifier the request asked for, which the `resourceId`
-/// the model marks required on `ResourceNotFoundException` carries as well.
+/// Its variable parts are the identifier the request asked for and the account the lookup
+/// was scoped to, both stated in the sentence as this service words a backup miss; the
+/// identifier is carried by the `resourceId` the model marks required on
+/// `ResourceNotFoundException` as well.
 #[must_use]
 pub fn db_backup_not_found(identifier: &str) -> crate::ops::types::ResourceNotFoundException {
     crate::ops::types::ResourceNotFoundException {
-        message: format!("DB backup {identifier} not found"),
+        message: format!(
+            "DbBackup {identifier} not found for account {}",
+            ::engine::emulator_account_id()
+        ),
         resource_id: identifier.to_string(),
         resource_type: RESOURCE_TYPE_DB_BACKUP.to_string(),
+    }
+}
+
+/// The refusal a call that backs up a DB resource gets when the `dbResourceId` it names
+/// resolves to neither a DB instance nor a DB cluster this account and Region holds.
+///
+/// Its only variable part is the identifier the request asked for, which the `resourceId`
+/// the model marks required carries as well, beside the resource type the member itself
+/// addresses ([`RESOURCE_TYPE_DB_RESOURCE`]).
+#[must_use]
+pub fn db_resource_not_found(identifier: &str) -> crate::ops::types::ResourceNotFoundException {
+    crate::ops::types::ResourceNotFoundException {
+        message: format!("DB Resource with identifier {identifier} does not exist"),
+        resource_id: identifier.to_string(),
+        resource_type: RESOURCE_TYPE_DB_RESOURCE.to_string(),
     }
 }
 

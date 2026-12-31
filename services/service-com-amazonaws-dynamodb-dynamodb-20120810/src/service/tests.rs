@@ -6,17 +6,19 @@
 use super::{
     checks_its_own_members, clause_forms, holds_table_name_to_its_form,
     masks_other_members_with_the_selector, masks_the_name_form,
-    reads_body_with_its_own_reader, served_clause_form, stated_enum_order,
+    reads_body_with_its_own_reader, reads_the_selector_before_value_sets, served_clause_form,
+    stated_enum_order,
     states_absent_member_as_clause, states_refusals_unaggregated,
     states_sentence_in_the_envelope,
     states_service_checked_clause_bare, states_the_selector_ceiling,
-    states_unusable_table_name_clause, ClauseForm,
+    states_unusable_table_name_clause, CheckedEnumClause, ClauseForm,
     ATTRIBUTES_TO_GET_MEMBER,
     BARE_CLAUSE_OPERATIONS,
     BODY_READER_OPERATIONS, CLAUSE_FORMS, ENVELOPED_SENTENCE_OPERATIONS,
     FORM_MASKED_BY_AN_ABSENCE,
     PUBLISHED_ENUM_ORDERS, SELECTOR_CEILING_OPERATIONS, SELECTOR_MASKS_OTHER_MEMBERS,
-    SELF_CHECKED_MEMBER_OPERATIONS,
+    SELECTOR_READ_BEFORE_VALUE_SETS,
+    SELF_CHECKED_MEMBER_OPERATIONS, SERVICE_CHECKED_ENUMS,
     TABLE_NAME_FORM_OPERATIONS, UNAGGREGATED_REFUSAL_OPERATIONS,
     UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS, VALIDATOR_NULL_CLAUSE_OPERATIONS,
 };
@@ -79,8 +81,7 @@ fn every_published_order_states_each_value_once() {
 }
 
 #[test]
-fn form_masked_by_an_absence_is_sorted() {
-    let mut sorted = FORM_MASKED_BY_AN_ABSENCE.to_vec();
+fn form_masked_by_an_absence_is_sorted() {    let mut sorted = FORM_MASKED_BY_AN_ABSENCE.to_vec();
     sorted.sort_unstable();
     assert_eq!(
         FORM_MASKED_BY_AN_ABSENCE,
@@ -100,6 +101,60 @@ fn form_masked_by_an_absence_is_sorted() {
             "case {operation:?}: expected the name form stated beside the absence"
         );
     }
+}
+
+#[test]
+fn selector_read_before_value_sets_is_sorted() {
+    let mut sorted = SELECTOR_READ_BEFORE_VALUE_SETS.to_vec();
+    sorted.sort_unstable();
+    assert_eq!(
+        SELECTOR_READ_BEFORE_VALUE_SETS,
+        sorted.as_slice(),
+        "case the selector-first list: expected it sorted for `binary_search`, got \
+         {SELECTOR_READ_BEFORE_VALUE_SETS:?}"
+    );
+    for operation in SELECTOR_READ_BEFORE_VALUE_SETS {
+        assert!(
+            reads_the_selector_before_value_sets(operation),
+            "case {operation:?}: expected the selector read before the value sets"
+        );
+    }
+    // The operations that count a value-set finding beside the name form's clauses instead: the
+    // keyed read and the two single-item writes the recordings state that way.
+    for operation in ["GetItem", "PutItem", "DeleteItem", "Scan"] {
+        assert!(
+            !reads_the_selector_before_value_sets(operation),
+            "case {operation:?}: expected the value set counted beside the name's clause"
+        );
+    }
+}
+
+/// The set the returned-values member's own check states in the clause that names the member
+/// path and the rejected value is the order this service PUBLISHES for that enum: one order, two
+/// readers, so a correction to the published row cannot leave this one behind.
+#[test]
+fn the_returned_values_check_states_the_published_order_in_the_value_echoing_form() {
+    let (_, sets, _) = SERVICE_CHECKED_ENUMS
+        .iter()
+        .find(|(member, _, _)| *member == "returnValues")
+        .expect("the returned-values member is one this service checks itself");
+    let stated = sets.stated_in(CheckedEnumClause::PathAndValue);
+    assert_eq!(
+        stated_enum_order(&owned(stated)),
+        owned(stated),
+        "case the returned-values set: expected the order this service publishes for that enum, \
+         got {stated:?}"
+    );
+    // And the requirement-alone form states the same VALUES, read out in an order of its own.
+    let mut alone = sets.stated_in(CheckedEnumClause::RequirementAlone).to_vec();
+    let mut echoed = stated.to_vec();
+    alone.sort_unstable();
+    echoed.sort_unstable();
+    assert_eq!(
+        alone, echoed,
+        "case the returned-values set: expected both forms to state the same values, got \
+         {alone:?} beside {echoed:?}"
+    );
 }
 
 #[test]

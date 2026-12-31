@@ -5,24 +5,22 @@
 //!
 //! # The rule
 //!
-//! The business glossaries, glossary terms, metadata form types, assets, asset types and
-//! attachments of this API are served by a CATALOG behind the API's front end, and a refusal
-//! of one of them is the BODY that catalog wrote: its own error document,
-//! `{"Message":"<sentence>"}` around the sentence it states
-//! ([`crate::state::catalog_refusal_document`]), and the document with no member at all,
-//! `{}`, for a refusal whose class is the whole statement and which therefore states no
-//! sentence.
+//! Every error shape these operations raise declares one `Message` member targeting a plain
+//! string, and that member carries the refusal's SENTENCE, as the renderer behind this front
+//! end wrote it ([`crate::state::form_type_not_found_message`] and the wordings beside it) —
+//! RECORDED: the text an SDK surfaces for a refusal of this surface is that sentence, nothing
+//! wrapping it and nothing re-serializing it into a document of its own.
 //!
-//! What the front end carries out to a client is the TEXT that answer states — the SENTENCE
-//! inside the catalog's document, and the document itself where the answer states no sentence
-//! at all — under a lowercase `message` member beside the modelled one. The lowercase member
-//! is the one an SDK reads a JSON error's text out of FIRST (botocore fills `Error.Message`
-//! from `body.get("message", body.get("Message", ""))`), so whatever it holds is the message
-//! every client is told this refusal states, and a client is told the sentence rather than the
-//! catalog's framing of it. The modelled `Message` keeps whatever the renderer behind the
-//! front end wrote there, which is per operation either that same document or the sentence
-//! alone (RECORDED; see [`crate::state::catalog_refusal_document`]), so the one text a client
-//! is told does not depend on which of the two forms an operation's own answer carries.
+//! What this front end carries out is therefore the sentence the answer already states, under a
+//! lowercase `message` member beside the modelled one. The lowercase member is the one an SDK
+//! reads a JSON error's text out of FIRST (botocore fills `Error.Message` from
+//! `body.get("message", body.get("Message", ""))`), so writing the same sentence there keeps
+//! the one text a client is told the text the refusal states.
+//!
+//! The one refusal of this catalog that states NO sentence — the attachment delete of a name
+//! the asset holds nothing under, whose error class is the whole statement — is carried out as
+//! the document stating nothing, `{}` ([`crate::state::empty_catalog_refusal_document`]),
+//! RECORDED: that refusal reaches an SDK as that document rather than as no text at all.
 //!
 //! # Which answers it owns
 //!
@@ -50,7 +48,7 @@
 use aws_smithy_runtime_api::http::Response as RtResponse;
 
 /// The operations whose refusals the front end serving the business-metadata surface carries
-/// the answered document of: the assets with their attachments and iterable forms, the asset
+/// the answered text of: the assets with their attachments and iterable forms, the asset
 /// types, the metadata form types, the business glossaries and their terms — the ONE list this
 /// service keeps of that surface's operations ([`super::METADATA_CATALOG_OPERATIONS`]), so
 /// the front end a refusal of the catalog travels out through and the dialect that refusal is
@@ -83,7 +81,7 @@ const MODELLED_ERROR_SHAPES: [&str; 8] = [
     "ThrottlingException",
 ];
 
-/// The member the catalog's answered document is carried in: the lowercase spelling of a JSON
+/// The member the catalog's answered text is carried in: the lowercase spelling of a JSON
 /// error's detail member, which no error shape of this model declares — the modelled one is
 /// [`MODELLED_DETAIL_MEMBER`] — and which an SDK reads before that one.
 const CARRIED_DETAIL_MEMBER: &str = "message";
@@ -103,7 +101,7 @@ pub(super) fn serves(operation: &str) -> bool {
 }
 
 /// `resp` as the front end serving this surface carries it: the TEXT the catalog behind it
-/// stated, reported under the lowercase `message` member of that same body.
+/// answered, reported under the lowercase `message` member of that same body.
 ///
 /// A success, a streamed body, a failure whose class is none of [`MODELLED_ERROR_SHAPES`] and a
 /// body that already carries that member are answered byte for byte as the renderer wrote them
@@ -120,15 +118,12 @@ pub(super) fn as_the_front_door_carries_it(resp: RtResponse) -> RtResponse {
 }
 
 /// The TEXT the front end carries out for the answer the catalog behind it wrote: the SENTENCE
-/// that answer states, and the catalog's document stating nothing
-/// ([`crate::state::empty_catalog_refusal_document`]) where the answer states no sentence at
-/// all, which is what a refusal whose class is the whole statement carries.
+/// that answer states, exactly as its own [`MODELLED_DETAIL_MEMBER`] states it, and the document
+/// stating nothing ([`crate::state::empty_catalog_refusal_document`]) where the answer states no
+/// sentence at all, which is what a refusal whose class is the whole statement carries.
 ///
-/// The sentence is the text of the answer's own [`MODELLED_DETAIL_MEMBER`], read out of that
-/// catalog's document where the renderer wrote the document there
-/// ([`crate::state::sentence_of_catalog_refusal`]) and taken as written where it wrote the
-/// sentence alone, so the one text a client is told is the same for either form and carrying
-/// one answer out twice carries it once.
+/// Nothing is wrapped around the sentence and nothing re-serializes it, so the text a client is
+/// told is the text the refusal states and carrying one answer out twice carries it once.
 ///
 /// A response the member is not written on at all — a success, a body that is not read back in
 /// memory, one that is not a JSON object, one whose class this surface does not model — is
@@ -147,8 +142,7 @@ fn stated_sentence(resp: &RtResponse) -> Option<String> {
         return None;
     }
     let document: ::serde_json::Value = ::serde_json::from_slice(resp.body().bytes()?).ok()?;
-    let stated = document.get(MODELLED_DETAIL_MEMBER)?.as_str()?;
-    Some(crate::state::sentence_of_catalog_refusal(stated))
+    Some(document.get(MODELLED_DETAIL_MEMBER)?.as_str()?.to_string())
 }
 
 #[cfg(test)]
@@ -176,17 +170,16 @@ mod tests {
     }
 
     /// RULE: a refusal the catalog behind the front end answered is carried out under the
-    /// lowercase `message` member as the TEXT that catalog stated — the sentence inside its
-    /// document, whichever of the two forms the renderer behind the front end put in the
-    /// modelled `Message` — while that modelled member stays exactly what the catalog answered.
+    /// lowercase `message` member as the SENTENCE that catalog stated in the modelled `Message`
+    /// — the text itself, with nothing wrapping it — while that modelled member stays exactly
+    /// what the catalog answered.
     ///
     /// Each row states the BODY the catalog behind the front end wrote; the body the
     /// renderer produced is that one inside the protocol's envelope, which is the
     /// discriminator beside it. The rows differ along what the rule generalises over: which
-    /// modelled class the refusal is, whether the catalog answered a document or a bare
-    /// sentence, what the sentence carries (a quote, a backslash, a brace — the characters a
-    /// JSON string has to escape), how many members the body holds, and the status the failure
-    /// is answered at.
+    /// modelled class the refusal is, what the sentence carries (a quote, a backslash, a brace
+    /// — the characters a JSON string has to escape), how many members the body holds, and the
+    /// status the failure is answered at.
     #[test]
     fn a_refusal_is_carried_out_as_the_sentence_the_catalog_stated() {
         // (case, status, the class, the sentence, the body the catalog behind the front end
@@ -197,22 +190,14 @@ mod tests {
                 400,
                 "EntityNotFoundException",
                 "Business glossary abc not found.",
-                serde_json::json!({
-                    "Message": crate::state::catalog_refusal_document(
-                        "Business glossary abc not found.",
-                    ),
-                }),
+                serde_json::json!({ "Message": "Business glossary abc not found." }),
             ),
             (
                 "a name already taken, whose sentence quotes it",
                 400,
                 "AlreadyExistsException",
                 "A glossary with name 'g' already exists.",
-                serde_json::json!({
-                    "Message": crate::state::catalog_refusal_document(
-                        "A glossary with name 'g' already exists.",
-                    ),
-                }),
+                serde_json::json!({ "Message": "A glossary with name 'g' already exists." }),
             ),
             (
                 "a clause quoting an expression, whose backslash a document escapes",
@@ -232,9 +217,7 @@ mod tests {
                 "Business glossary term t not found.",
                 serde_json::json!({
                     "FromFederationSource": false,
-                    "Message": crate::state::catalog_refusal_document(
-                        "Business glossary term t not found.",
-                    ),
+                    "Message": "Business glossary term t not found.",
                 }),
             ),
             (
@@ -242,9 +225,7 @@ mod tests {
                 400,
                 "EntityNotFoundException",
                 "Asset not found: a{b}",
-                serde_json::json!({
-                    "Message": crate::state::catalog_refusal_document("Asset not found: a{b}"),
-                }),
+                serde_json::json!({ "Message": "Asset not found: a{b}" }),
             ),
             (
                 "a server fault",
@@ -272,7 +253,7 @@ mod tests {
             assert_eq!(
                 carried,
                 Some(sentence),
-                "case {case:?}: expected the stated sentence {sentence:?}, got {document}"
+                "case {case:?}: expected the sentence {sentence:?}, got {document}"
             );
             assert_eq!(
                 document.get(MODELLED_DETAIL_MEMBER),
@@ -363,9 +344,9 @@ mod tests {
                 r#"{"__type":"NotImplemented","message":"not implemented in this emulator"}"#,
             ),
             (
-                "a body already carrying the member beside the catalog's document",
+                "a body already carrying the member beside the sentence",
                 400,
-                r#"{"__type":"EntityNotFoundException","Message":"{\"Message\":\"Business glossary abc not found.\"}","message":"Business glossary abc not found."}"#,
+                r#"{"__type":"EntityNotFoundException","Message":"Business glossary abc not found.","message":"Business glossary abc not found."}"#,
             ),
             (
                 "a body that is not a JSON object",

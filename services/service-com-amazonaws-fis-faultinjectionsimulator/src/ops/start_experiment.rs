@@ -505,6 +505,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // start.
         crate::state::experiment_logs::deliver(ctx, &region, deliveries).await;
 
+        // The state changes the settle inside the start materialised for a run already under
+        // way, published onto the account's default event bus — owed whether or not this call
+        // accepts the start, for the same reason the records above are
+        // ([`crate::state::experiment_events`]).
+        crate::state::experiment_events::announce_experiment_state_changes(&self.engine, ctx).await;
+
         // Only now is the refusal, if there was one, the caller's answer: the write this
         // call owed the destination has already happened.
         let experiment = outcome?;

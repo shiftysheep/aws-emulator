@@ -410,7 +410,11 @@ async fn a_managed_view_is_not_taggable_through_any_tagging_operation() {
     let (status, created) = call(
         &router,
         "CreateBillingView",
-        &json!({ "name": "taggable-view", "sourceViews": [PRIMARY_ARN] }),
+        &json!({
+            "name": "taggable-view",
+            "sourceViews": [PRIMARY_ARN],
+            "clientToken": "taggable-view",
+        }),
     )
     .await;
     assert_eq!(status, 200, "case \"control create\": got {status} {created:?}");

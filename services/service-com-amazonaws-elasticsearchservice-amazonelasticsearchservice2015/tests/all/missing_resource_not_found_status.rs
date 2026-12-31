@@ -14,7 +14,9 @@
 //! with the service's own fixed sentence (the service crate's
 //! `state::PACKAGE_NOT_FOUND_MESSAGE`) — which is the rule
 //! `super::package_not_found_refusal` holds over every operation that resolves a
-//! package, and why no package row is a case here.
+//! package, and why no package row is a case here. `AssociatePackage` is no row either,
+//! for the same kind of reason: it never resolves a domain as a resource, reporting the
+//! domain's package-feature precondition instead (`super::package_associations`).
 //!
 //! The rule is asserted over a TABLE, not over one call: every operation of this crate
 //! that resolves a domain by name, each HTTP method those routes use (GET, POST,
@@ -93,10 +95,7 @@ async fn create_package(router: &MultiServiceRouter, region: &str, name: &str) -
 }
 
 /// Every operation that resolves a DOMAIN by name, called for `domain`.
-///
-/// `package` is a package that exists, so the association row's refusal is about the
-/// domain rather than about the package.
-fn domain_calls(domain: &str, package: &str) -> Vec<Call> {
+fn domain_calls(domain: &str) -> Vec<Call> {
     vec![
         Call {
             operation: "DescribeElasticsearchDomain",
@@ -136,12 +135,6 @@ fn domain_calls(domain: &str, package: &str) -> Vec<Call> {
             path: format!("/2015-01-01/es/compatibleVersions?domainName={domain}"),
             body: None,
         },
-        Call {
-            operation: "AssociatePackage",
-            method: "POST",
-            path: format!("/2015-01-01/packages/associate/{package}/{domain}"),
-            body: None,
-        },
     ]
 }
 
@@ -176,7 +169,6 @@ async fn an_absent_resource_is_refused_with_http_404_on_every_operation() {
     // Resources that DO exist, so each refusal below is about the identifier the row
     // varies and not about an empty store.
     let present_domain = create_domain(&router, REGION, "present-domain").await;
-    let present_package = create_package(&router, REGION, "present-package").await;
     // Held by another Region's control plane, so absent in `REGION`.
     let elsewhere_domain = create_domain(&router, OTHER_REGION, "elsewhere-domain").await;
 
@@ -198,7 +190,7 @@ async fn an_absent_resource_is_refused_with_http_404_on_every_operation() {
             domain.len() >= 3 && domain.len() <= 28,
             "case {form:?}: {domain:?} is outside the modelled DomainName length 3..28"
         );
-        for call in domain_calls(domain, &present_package) {
+        for call in domain_calls(domain) {
             let label = format!("{} on an absent domain ({form})", call.operation);
             let answer = call_in(
                 &router,

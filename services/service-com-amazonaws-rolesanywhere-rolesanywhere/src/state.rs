@@ -60,7 +60,7 @@ use sha2::{Digest, Sha256};
 use crate::ops::types::{
     AttributeMapping, CrlDetail, MappingRule, NotificationSetting, NotificationSettingDetail,
     NotificationSettingKey, ProfileDetail, Source, SourceData, Tag, TipConfiguration,
-    TrustAnchorDetail, NOTIFICATION_EVENT_VALUES, TRUST_ANCHOR_TYPE_VALUES,
+    TrustAnchorDetail, NOTIFICATION_EVENT_VALUES,
 };
 
 /// The ARN service namespace (`OPERATIONS.md`: "ARN namespace: `rolesanywhere`").
@@ -146,6 +146,40 @@ pub const MAX_MAPPING_RULES_PER_CERTIFICATE_FIELD: usize = 1_000;
 pub const CERTIFICATE_BUNDLE_SOURCE_TYPE: &str = "CERTIFICATE_BUNDLE";
 /// See [`CERTIFICATE_BUNDLE_SOURCE_TYPE`].
 pub const ACM_PCA_SOURCE_TYPE: &str = "AWS_ACM_PCA";
+
+/// The `sourceType` values this service ADMITS, which is every value the model declares
+/// whose certificate data the model names a `SourceData` member for — the two above.
+///
+/// A trust anchor exists to authenticate a presented certificate against a certificate
+/// authority, so a source type carries an authority or it describes nothing: a bundle in
+/// `x509CertificateData`, or the private certificate authority `acmPcaArn` names. The
+/// third value `TrustAnchorType` declares (`smithy_query(query="shape",
+/// shape="TrustAnchorType,SourceData")`) is tied to neither member, so no source of that
+/// type names an authority at all and no trust anchor can be made from one; it is
+/// therefore refused as a value outside the member's admissible set, in the order every
+/// refusal of this service lists an enumerated type's values in
+/// ([`admitted_source_types`]).
+///
+/// Declared in the model's own order, so the listing order is derived rather than written.
+pub const ADMITTED_SOURCE_TYPES: &[&str] = &[ACM_PCA_SOURCE_TYPE, CERTIFICATE_BUNDLE_SOURCE_TYPE];
+
+/// The values [`ADMITTED_SOURCE_TYPES`] holds, in the order a refusal of this service lists
+/// an enumerated type's admissible values in — the order the front door's own table of them
+/// is walked (`crate::service::validation`), so one type reads identically whether the
+/// boundary or a handler refuses the value.
+pub fn admitted_source_types() -> Vec<&'static str> {
+    ::service_common::validation_message::hashed_enum_order(ADMITTED_SOURCE_TYPES)
+}
+
+/// The constraint clause a `sourceType` outside [`ADMITTED_SOURCE_TYPES`] is refused with:
+/// the values this service admits, worded the way every value-set refusal of this service
+/// is worded.
+pub fn source_type_value_set_constraint() -> String {
+    format!(
+        "Member must satisfy enum value set: [{}]",
+        admitted_source_types().join(", ")
+    )
+}
 
 /// One stored trust anchor. Every `TrustAnchorDetail` member this service can know
 /// about is persisted here; [`Self::to_detail`] is the only place a response is built
@@ -577,9 +611,10 @@ pub fn page_size(requested: Option<i32>) -> Option<usize> {
     usize::try_from(requested.min(MAX_PAGE_SIZE)).ok()
 }
 
-/// The wording a list operation refuses a non-positive `pageSize` with.
-pub fn non_positive_page_size_message() -> String {
-    validation_message(
+/// The wording a list operation refuses the non-positive `pageSize` `requested` with.
+pub fn non_positive_page_size_message(requested: i32) -> String {
+    validation_message_quoting(
+        &requested.to_string(),
         "pageSize",
         "Member must have value greater than or equal to 1",
     )
@@ -602,11 +637,38 @@ pub fn decode_next_token(token: &str) -> Option<String> {
 }
 
 /// The `message` a `ValidationException` carries for one member that failed one
-/// constraint, worded the way the boundary validator words its own refusals. Shared so
-/// every operation words a refusal identically.
+/// constraint and whose value has no text a clause can quote — a LIST or a STRUCTURE,
+/// which the boundary validator states the same way: the member, the requirement, and no
+/// value between them. Shared so every operation words such a refusal identically.
+///
+/// A member that DID carry a value is refused through [`validation_message_quoting`],
+/// which quotes it: the value is the only place a refusal reports the request's own input
+/// back, so a clause that has one states it.
 pub fn validation_message(member: &str, constraint: &str) -> String {
     format!(
         "1 validation error detected: Value at '{member}' failed to satisfy constraint: {constraint}"
+    )
+}
+
+/// The `message` a `ValidationException` carries for one member that failed one constraint,
+/// QUOTING the value the request carried at that member — the way the boundary validator
+/// words its own refusals (`aws_smithy_schema_server::constraints`'s `Violation::message`,
+/// reached through `crate::service::validation`), so a refusal a handler raises reads
+/// identically to one raised before the handler ran.
+///
+/// `value` is rendered as the service renders that member's value: a string as its own
+/// text, a number as its digits, a list as `[<element>, …]`
+/// (`::service_common::validation::rendered_list`). It is held to the same ceiling a
+/// restored clause is held to, so one request cannot draw a longer message through a
+/// handler than through the boundary walk.
+pub fn validation_message_quoting(value: &str, member: &str, constraint: &str) -> String {
+    let quoted = ::service_common::validation::quoted_echo_up_to(
+        value,
+        crate::service::submitted_collections::MAX_QUOTED_VALUE,
+    );
+    format!(
+        "1 validation error detected: Value '{quoted}' at '{member}' failed to satisfy \
+         constraint: {constraint}"
     )
 }
 
@@ -1200,10 +1262,13 @@ pub fn delete_attribute_mapping(
 /// at all is the service's own statement about the material it was handed.
 #[derive(Debug, Clone)]
 pub enum SourceRejection {
-    /// The member that failed, and the constraint it failed — rendered by
-    /// [`validation_message`], the way the boundary validator words its own refusals.
+    /// The member that failed, the value the request carried at it (`None` for a member
+    /// whose value has no text a clause quotes) and the constraint it failed — rendered by
+    /// [`validation_message_quoting`] / [`validation_message`], the way the boundary
+    /// validator words its own refusals.
     Member {
         member: &'static str,
+        value: Option<String>,
         constraint: String,
     },
     /// `x509CertificateData` that is not readable as PEM-encoded X.509 certificates.
@@ -1240,7 +1305,14 @@ impl TrustAnchorWrite {
 /// value and the other is about a read of another service that either answered or did not.
 pub fn source_rejection_message(rejection: &SourceRejection, write: TrustAnchorWrite) -> String {
     match rejection {
-        SourceRejection::Member { member, constraint } => validation_message(member, constraint),
+        SourceRejection::Member {
+            member,
+            value,
+            constraint,
+        } => match value {
+            Some(value) => validation_message_quoting(value, member, constraint),
+            None => validation_message(member, constraint),
+        },
         SourceRejection::BadCertificateData => {
             format!("Error {} TrustAnchor. Bad certificate data", write.action())
         }
@@ -1257,7 +1329,9 @@ pub fn source_rejection_message(rejection: &SourceRejection, write: TrustAnchorW
 /// `Source`'s own two members are optional even where the `Source` itself is
 /// `@required`, and the model names which certificate data member belongs to which
 /// `sourceType`, so a source that carries neither — or carries the data of the other
-/// type — describes no certificate authority at all. And `x509CertificateData` is "The
+/// type — describes no certificate authority at all. A `sourceType` outside the values
+/// this service admits ([`ADMITTED_SOURCE_TYPES`]) names none either: there is no
+/// certificate data such a source could carry. And `x509CertificateData` is "The
 /// PEM-encoded data for the certificate anchor"
 /// (`smithy_query(query="shape", shape="SourceData")`), so a value that does not read as
 /// PEM-encoded X.509 certificates names no authority either: it could authenticate no
@@ -1278,46 +1352,43 @@ pub fn source_rejection(source: &Source) -> Option<SourceRejection> {
         None => {
             return Some(SourceRejection::Member {
                 member: "source.sourceType",
+                value: None,
                 constraint: "Member must not be null".to_string(),
             })
         }
     };
-    if !TRUST_ANCHOR_TYPE_VALUES.contains(&source_type) {
+    if !ADMITTED_SOURCE_TYPES.contains(&source_type) {
         return Some(SourceRejection::Member {
             member: "source.sourceType",
-            constraint: format!(
-                "Member must satisfy enum value set: [{}]",
-                // The same order every refusal of this service lists an enumerated type's
-                // admissible values in (`crate::service::validation`), so one type reads
-                // identically whether the boundary or a handler refuses the value.
-                ::service_common::validation_message::hashed_enum_order(TRUST_ANCHOR_TYPE_VALUES)
-                    .join(", ")
-            ),
+            value: Some(source_type.to_string()),
+            constraint: source_type_value_set_constraint(),
         });
     }
     let Some(source_data) = source.source_data.as_ref() else {
         return Some(SourceRejection::Member {
             member: "source.sourceData",
+            value: None,
             constraint: "Member must not be null".to_string(),
         });
     };
+    // Every admitted type names the `SourceData` member its certificate data travels in, so
+    // the pairing is total: there is no admitted type a source can be paired with any member
+    // for.
     let expected_data_member = match source_type {
-        CERTIFICATE_BUNDLE_SOURCE_TYPE => Some("x509CertificateData"),
-        ACM_PCA_SOURCE_TYPE => Some("acmPcaArn"),
-        // `SELF_SIGNED_REPOSITORY` is the third modelled `sourceType` and the model ties
-        // neither `SourceData` member to it, so no pairing can be asserted for it and
-        // whatever the caller sent is stored as sent.
-        _ => None,
+        ACM_PCA_SOURCE_TYPE => "acmPcaArn",
+        _ => "x509CertificateData",
     };
     let actual_data_member = match source_data {
         SourceData::x509CertificateData(_) => "x509CertificateData",
         SourceData::acmPcaArn(_) => "acmPcaArn",
     };
-    if let Some(expected) = expected_data_member.filter(|member| *member != actual_data_member) {
+    if expected_data_member != actual_data_member {
         return Some(SourceRejection::Member {
             member: "source.sourceData",
+            // A `SourceData` is a union, which has no scalar rendering a clause quotes.
+            value: None,
             constraint: format!(
-                "Member must be {expected} for a trust anchor of type {source_type}"
+                "Member must be {expected_data_member} for a trust anchor of type {source_type}"
             ),
         });
     }
@@ -1344,13 +1415,13 @@ pub const ROLE_ARNS_NOT_UNIQUE_MESSAGE: &str =
     "All provided role ARNs should be unique across all Profiles.";
 
 /// The failure a `roleArns` list carries when one of its entries is not an IAM role ARN,
-/// as the `(member, constraint)` pair [`validation_message`] words a refusal from — or
-/// `None` when every entry is one.
+/// as the `(member, value, constraint)` triple [`validation_message_quoting`] words a
+/// refusal from — or `None` when every entry is one.
 ///
 /// A profile vends credentials for the roles it names, so every entry has to be an IAM
 /// role ARN. Shared, because every operation that accepts a `roleArns` list has to judge
 /// it the same way: a list one of them stores is a list the others accept.
-pub fn role_arns_rejection(role_arns: &[String]) -> Option<(String, &'static str)> {
+pub fn role_arns_rejection(role_arns: &[String]) -> Option<(String, &str, &'static str)> {
     role_arns
         .iter()
         .position(|role_arn| !is_iam_role_arn(role_arn))
@@ -1360,6 +1431,7 @@ pub fn role_arns_rejection(role_arns: &[String]) -> Option<(String, &'static str
                 // the element of a list its own constraint check refuses, so one list is
                 // addressed identically whichever check catches it.
                 format!("roleArns.{}.member", index + 1),
+                role_arns[index].as_str(),
                 "Member must be an IAM role ARN of the form \
                  arn:<partition>:iam::<account>:role/<name>",
             )

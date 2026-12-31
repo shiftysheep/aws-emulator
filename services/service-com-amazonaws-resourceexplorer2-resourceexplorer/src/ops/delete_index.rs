@@ -204,7 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // calling must not be able to postpone it.
         if index.state != crate::state::IndexLifecycle::Deleting {
             index.state = crate::state::IndexLifecycle::Deleting;
-            index.settles_at = Some(now + crate::state::INDEX_SETTLE_DELAY);
+            index.owe_transition(now);
             index.last_updated_at = now;
         }
         Ok(DeleteIndexOutput {

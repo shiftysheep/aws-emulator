@@ -167,10 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if state.has_event_integration_associations(&input.name) {
             return Err(DeleteEventIntegrationErrorModeled::InvalidRequestException(
                 InvalidRequestException {
-                    message: Some(format!(
-                        "The event integration {} still has associations and cannot be deleted.",
-                        input.name
-                    )),
+                    message: Some(crate::state::event_integration_still_associated(&input.name)),
                 },
             )
             .into());

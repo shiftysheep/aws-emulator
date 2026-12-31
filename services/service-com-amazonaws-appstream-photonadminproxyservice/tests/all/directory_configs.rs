@@ -147,15 +147,21 @@ fn directory_config_rows() -> Vec<(&'static str, Value)> {
 
 /// The members a stored object reports exactly as the request supplied them.
 ///
-/// `ServiceAccountCredentials` is among them: the modelled structure declares its
-/// `AccountPassword` `@required`, so the credentials cannot be reported without one and a
-/// reader handed the structure is handed the pair the request stated.
+/// `ServiceAccountCredentials` is NOT among them: the password a write states is a credential
+/// this service is given and no read hands back, so the structure a read reports carries the
+/// account NAME alone ([`assert_reports`] asserts that shape).
 const ECHOED_MEMBERS: &[&str] = &[
     "DirectoryName",
     "OrganizationalUnitDistinguishedNames",
-    "ServiceAccountCredentials",
     "CertificateBasedAuthProperties",
 ];
+
+/// The service account a read reports for the credentials `asked` stated: the account name
+/// alone, with no password member at all — not an empty one and not a masked one.
+fn reported_service_account(asked: &Value) -> Option<Value> {
+    let name = asked.get("ServiceAccountCredentials")?.get("AccountName")?;
+    Some(json!({ "AccountName": name }))
+}
 
 /// Assert the object a create or a read reports carries every member `asked` stated, and the
 /// instant the record was created.
@@ -167,6 +173,12 @@ fn assert_reports(case: &str, asked: &Value, reported: &Value) {
             "case {case:?}: expected {member} to be reported as it was supplied, got {reported}"
         );
     }
+    assert_eq!(
+        reported.get("ServiceAccountCredentials").cloned(),
+        reported_service_account(asked),
+        "case {case:?}: expected the service account to be reported as its name alone, got \
+         {reported}"
+    );
     assert!(
         reported.get("CreatedTime").is_some(),
         "case {case:?}: expected the object to report the instant it was created, got {reported}"
@@ -362,9 +374,16 @@ async fn an_update_applies_the_members_it_states_in_place() {
             "case {case:?}: expected the object to keep the instant it was created at"
         );
         for member in *changed {
+            // The service account a read reports is the account NAME alone, so what the
+            // update stated for it is compared under that projection rather than verbatim.
+            let expected = if *member == "ServiceAccountCredentials" {
+                reported_service_account(change)
+            } else {
+                change.get(*member).cloned()
+            };
             assert_eq!(
-                after.get(*member),
-                change.get(*member),
+                after.get(*member).cloned(),
+                expected,
                 "case {case:?}: expected {member} to carry what the update stated, got {after}"
             );
         }
@@ -376,6 +395,14 @@ async fn an_update_applies_the_members_it_states_in_place() {
                 after.get(*member),
                 before.get(*member),
                 "case {case:?}: expected {member} to be left as it stands, got {after}"
+            );
+        }
+        if !changed.contains(&"ServiceAccountCredentials") {
+            assert_eq!(
+                after.get("ServiceAccountCredentials"),
+                before.get("ServiceAccountCredentials"),
+                "case {case:?}: expected the service account to be left as it stands, got \
+                 {after}"
             );
         }
 

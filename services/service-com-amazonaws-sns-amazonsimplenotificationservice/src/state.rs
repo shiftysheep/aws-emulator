@@ -104,6 +104,9 @@ mod mobile_push;
 /// Whether the SUBSCRIPTION an attribute is written on gives that attribute anything to
 /// govern: the records and resources its value names.
 mod subscription_attribute_scope;
+/// The message ARCHIVE a FIFO topic keeps: what a publish puts into it, what the clock has
+/// run the retention out on, and what a replay reads back out of it.
+mod message_archive;
 pub use subscription_attribute_scope::*;
 pub use mobile_push::*;
 pub use arn_references::*;
@@ -2183,14 +2186,43 @@ pub fn attribute_json_parse_refusal(
 /// The sentence SNS refuses a NESTED filter policy scoped to the message attributes
 /// with: a message attribute is a flat name and value, so only a policy scoped to the
 /// message BODY matches a property inside a property.
-pub const NESTED_FILTER_POLICY_REFUSAL: &str =
-    "Invalid parameter: Filter policy scope MessageAttributes does not support nested \
-     filter policy";
+///
+/// A whole sentence of SNS's own rather than a clause about one attribute's value, so it is
+/// reported under the member the write arrived in and otherwise stands as it is
+/// ([`AttributeMember::whole_sentence_refusal`]): a document carried in the `Attributes` MAP
+/// of a `Subscribe` is told which member of the request holds the policy at fault, while one
+/// given the attribute BY NAME needs no such frame.
+pub const NESTED_FILTER_POLICY_SENTENCE: &str =
+    "Filter policy scope MessageAttributes does not support nested filter policy";
 
 /// Whether this filter policy NESTS: a member whose value is an object of further
 /// property names, rather than the list of values a property is matched against.
+///
+/// Nesting is a property of the WHOLE document rather than of its top level. `$or` is the
+/// one relationship the grammar names, and the branches it lists are policies of their own
+/// ([`filter_policy::OR_OPERATOR`]), so a property inside a branch is as nested as one at
+/// the root and is found by reading each branch as the policy it is. Everything else a
+/// property may hold is a condition list, whose operator objects are conditions rather than
+/// nested properties.
 fn filter_policy_is_nested(policy: &str) -> bool {
-    json_object(policy).is_some_and(|members| members.values().any(serde_json::Value::is_object))
+    json_object(policy).is_some_and(|members| policy_members_nest(&members))
+}
+
+/// The same question asked of one policy LEVEL's members: any member holding an object of
+/// further property names, or any branch of its `$or` relationship whose own members do.
+///
+/// The walk nests as deep as the document does, which the parse that produced it already
+/// bounds: the value was measured against the attribute ceiling before it was parsed, and
+/// `serde_json` refuses a document nested past its own recursion limit, so no accepted
+/// document reaches this deeper than that.
+fn policy_members_nest(members: &serde_json::Map<String, serde_json::Value>) -> bool {
+    members.iter().any(|(name, value)| match value {
+        serde_json::Value::Object(_) => true,
+        serde_json::Value::Array(branches) if name == filter_policy::OR_OPERATOR => branches
+            .iter()
+            .any(|branch| branch.as_object().is_some_and(policy_members_nest)),
+        _ => false,
+    })
 }
 
 /// Why the subscription attributes `attributes` would leave a record SNS cannot match
@@ -2203,13 +2235,16 @@ fn filter_policy_is_nested(policy: &str) -> bool {
 /// INSIDE a property is only meaningful against the message body. The pair is
 /// therefore judged on the map the write WOULD leave, whichever of the two members the
 /// request carried.
-pub fn filter_policy_pair_refusal(attributes: &HashMap<String, String>) -> Option<String> {
+pub fn filter_policy_pair_refusal(
+    attributes: &HashMap<String, String>,
+    member: AttributeMember,
+) -> Option<String> {
     let policy = attributes.get(FILTER_POLICY_ATTRIBUTE)?;
     let scope = attributes
         .get(FILTER_POLICY_SCOPE_ATTRIBUTE)
         .map_or(DEFAULT_FILTER_POLICY_SCOPE, String::as_str);
     (scope == DEFAULT_FILTER_POLICY_SCOPE && filter_policy_is_nested(policy))
-        .then(|| NESTED_FILTER_POLICY_REFUSAL.to_string())
+        .then(|| member.whole_sentence_refusal(NESTED_FILTER_POLICY_SENTENCE))
 }
 
 /// The attributes of a topic or a subscription whose value is a policy DOCUMENT: the
@@ -2857,8 +2892,10 @@ pub const JSON_MESSAGE_STRUCTURE: &str = "json";
 /// structure value SNS defines nothing for is SERVED, so the member's value is not a
 /// closed set this emulator may refuse outside of.
 ///
-/// ONE definition, shared by the message rules and the fan-out, so a body judged as
-/// structured is the body delivered as structured.
+/// ONE definition, shared by the fan-out and by the branch selection, so a body judged as
+/// structured is the body delivered as structured. Whether a publish DECLARED the structure
+/// at all — the question the parse rule asks, which reads the name without regard to case —
+/// is [`declares_json_message_structure`].
 pub fn is_json_message_structure(structure: &str) -> bool {
     structure == JSON_MESSAGE_STRUCTURE
 }
@@ -3073,10 +3110,12 @@ pub fn message_refusal(request: MessageRequest<'_>) -> Option<String> {
     // The one structure SNS defines for a message body is `json`, and the model
     // constrains the member to no value set at all (`messageStructure` is a plain
     // string): a value that names no structure SNS reads leaves the message ONE body for
-    // every protocol rather than failing the publish.
+    // every protocol rather than failing the publish. The name is read without regard to
+    // case here ([`declares_json_message_structure`]), because this stage judges whether
+    // the body IS the document the publish declared.
     if request
         .message_structure
-        .is_some_and(is_json_message_structure)
+        .is_some_and(declares_json_message_structure)
     {
         if !is_json_message_document(request.message) {
             return Some(JSON_MESSAGE_PARSE_REFUSAL.to_string());
@@ -4475,126 +4514,6 @@ impl ComAmazonawsSnsAmazonsimplenotificationserviceState {
     /// The payload bytes the delivery log currently retains, for a test or a diagnostic.
     pub fn retained_delivery_bytes(&self) -> usize {
         self.retained_delivery_bytes
-    }
-
-    /// Keep `message` in the message archive of `topic_arn`, after dropping what
-    /// `retention` has run out on, then bring the archive back within
-    /// [`MAX_ARCHIVED_MESSAGES_PER_TOPIC`] and [`MAX_ARCHIVED_BYTES`] by dropping its
-    /// oldest messages. This is the ONLY way to write `archive`.
-    ///
-    /// Only a topic that holds an [`ARCHIVE_POLICY_ATTRIBUTE`] archives, so the caller
-    /// decides whether to archive at all; `retention` is that policy's retention period
-    /// ([`TopicRecord::archive_retention`]), and dropping what it has run out on is a
-    /// write the CLOCK already owed — a message leaves the archive the moment its
-    /// retention period ends, whether or not anyone publishes or replays.
-    pub fn archive_message(
-        &mut self,
-        topic_arn: &str,
-        retention: Option<Duration>,
-        message: ::std::sync::Arc<PublishedMessage>,
-    ) {
-        if let Some(retention) = retention {
-            self.expire_archive(topic_arn, retention);
-        }
-        self.archived_bytes = self.archived_bytes.saturating_add(message.retained_bytes());
-        self.archive
-            .entry(topic_arn.to_string())
-            .or_default()
-            .push(message);
-        while self
-            .archive
-            .get(topic_arn)
-            .is_some_and(|held| held.len() > MAX_ARCHIVED_MESSAGES_PER_TOPIC)
-        {
-            self.drop_oldest_archived(topic_arn);
-        }
-        while self.archived_bytes > MAX_ARCHIVED_BYTES {
-            let Some(fullest) = self
-                .archive
-                .iter()
-                .max_by_key(|(_, held)| held.len())
-                .map(|(arn, _)| arn.clone())
-            else {
-                break;
-            };
-            self.drop_oldest_archived(&fullest);
-        }
-    }
-
-    /// Drop `topic_arn`'s oldest archived message, keeping the retained-byte count in
-    /// step with it.
-    fn drop_oldest_archived(&mut self, topic_arn: &str) {
-        let Some(held) = self.archive.get_mut(topic_arn) else {
-            return;
-        };
-        if held.is_empty() {
-            self.archive.remove(topic_arn);
-            return;
-        }
-        let dropped = held.remove(0);
-        if held.is_empty() {
-            self.archive.remove(topic_arn);
-        }
-        self.archived_bytes = self.archived_bytes.saturating_sub(dropped.retained_bytes());
-    }
-
-    /// Forget every archived message of `topic_arn` whose `retention` has run out: the
-    /// archive holds nothing older than the retention period its policy states.
-    pub fn expire_archive(&mut self, topic_arn: &str, retention: Duration) {
-        let Some(held) = self.archive.get_mut(topic_arn) else {
-            return;
-        };
-        let now = SystemTime::now();
-        let mut released = 0;
-        held.retain(|message| {
-            let kept = now
-                .duration_since(message.published_at)
-                .is_ok_and(|age| age < retention);
-            if !kept {
-                released += message.retained_bytes();
-            }
-            kept
-        });
-        if held.is_empty() {
-            self.archive.remove(topic_arn);
-        }
-        self.archived_bytes = self.archived_bytes.saturating_sub(released);
-    }
-
-    /// The archived messages of `topic_arn` inside the window `from ..= until` (`until`
-    /// of `None` being every message from `from` on), oldest publish first — which is
-    /// the order a replay redelivers them in.
-    pub fn archived_messages(
-        &self,
-        topic_arn: &str,
-        from: SystemTime,
-        until: Option<SystemTime>,
-    ) -> Vec<::std::sync::Arc<PublishedMessage>> {
-        self.archive
-            .get(topic_arn)
-            .into_iter()
-            .flatten()
-            .filter(|message| {
-                message.published_at >= from
-                    && until.is_none_or(|until| message.published_at <= until)
-            })
-            .map(::std::sync::Arc::clone)
-            .collect()
-    }
-
-    /// The payload bytes the message archives currently retain, for a test or a
-    /// diagnostic.
-    pub fn archived_bytes(&self) -> usize {
-        self.archived_bytes
-    }
-
-    /// Forget the whole message archive of `topic_arn` — the topic is gone, or it stopped
-    /// archiving, so there is nothing left to replay and the bytes it held are released.
-    pub fn forget_archive(&mut self, topic_arn: &str) {
-        if let Some(held) = self.archive.remove(topic_arn) {
-            let released: usize = held.iter().map(|message| message.retained_bytes()).sum();
-            self.archived_bytes = self.archived_bytes.saturating_sub(released);
-        }
     }
 
     /// The message an earlier publish under this deduplication key was accepted as, or

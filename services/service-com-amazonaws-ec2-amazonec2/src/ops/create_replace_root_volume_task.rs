@@ -339,6 +339,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let instance_zone = instance.placement_az.clone();
+        let instance_type = instance.instance_type.clone();
         // The AMI the replacement root volume is restored from: the one the request named,
         // or — for a restore "to the original root volume's launch state" — the AMI the
         // instance itself was launched from, which is where that launch state comes from.
@@ -349,6 +350,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that does not exist here.
         if let Some(image_id) = input.image_id.as_deref() {
             require_visible_image(&store, &region, image_id)?;
+            // "Restored from an AMI that has the same key characteristics as that of the
+            // instance" (`CreateReplaceRootVolumeTask`): the instance goes on running the
+            // machine code its root volume holds, so an AMI built for a processor
+            // architecture the instance's type does not have could never boot on it. Weighed
+            // through the ONE reading this crate has of which architectures a type runs, and
+            // worded as THIS operation words a parameter value it will not accept
+            // ([`crate::state::ComAmazonawsEc2Amazonec2State::replacement_architecture_mismatch`]),
+            // so a replacement cannot put a root volume on an instance that a launch would
+            // have refused — and asked BEFORE the first write, so a refused replacement starts
+            // no task at all.
+            if let Some(message) =
+                store.replacement_architecture_mismatch(image_id, &instance_type)
+            {
+                return Err(Scaffolded::invalid_parameter_value(message));
+            }
         }
         if let Some(snapshot_id) = input.snapshot_id.as_deref() {
             // "The specified snapshot must be a snapshot that you previously created"
@@ -474,7 +490,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .and_then(|image_id| store.image_root_snapshot_id_for_restore(image_id)),
                 };
                 store.insert_replace_root_volume_task(
-                    ReplaceRootVolumeTaskRecord::starting_now(view, started_at),
+                    ReplaceRootVolumeTaskRecord::starting_now(
+                        view,
+                        started_at,
+                        input.volume_id.clone(),
+                    ),
                     input.client_token.as_deref(),
                 )
             }

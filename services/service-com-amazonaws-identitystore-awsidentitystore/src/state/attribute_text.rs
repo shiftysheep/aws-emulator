@@ -12,18 +12,20 @@
 //! writes.
 //!
 //! The check is the FRAMEWORK's own constraint walk over a shadow member schema carrying
-//! the modelled traits ([`AttributeTextShape`]), and the refusal is worded by the same
-//! renderer that words a refused modelled string member
-//! ([`crate::service::validation::message`]). So a value a create of a member rejects an
+//! the modelled traits ([`AttributeTextShape`]), driven through the one place this crate
+//! applies a constraint the boundary did not ([`super::applied_constraints`]), and the
+//! refusal is worded by the same renderer that words a refused modelled string member
+//! ([`crate::service::validation::applied_message`]). So a value a create of a member
+//! rejects an
 //! update of that member rejects too, in the same clause, and a constraint class the
 //! framework learns to check cannot drift from the one the boundary applies.
 
 use ::std::sync::LazyLock;
 
-use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use ::aws_smithy_schema::{Schema, ShapeId, ShapeType, TraitMap};
-use ::aws_smithy_schema_server::constraints::{validate, LengthTrait, PatternTrait, Violation};
 use ::aws_smithy_types::Document;
+
+use super::applied_constraints::{constraint_traits, string_violations};
 
 /// This service's Smithy namespace, for the shadow member schemas below.
 const NAMESPACE: &str = "com.amazonaws.identitystore";
@@ -40,26 +42,28 @@ const USER_NAME_LENGTH: (Option<i64>, Option<i64>) = (Some(1), Some(128));
 /// (`smithy_query(query="shape",shape="SensitiveStringType,GroupDisplayName")`): the
 /// `UserName` class plus tab, newline, carriage return and the three space characters the
 /// model spells out literally, U+0020, U+00A0 (no-break space) and U+3000 (ideographic
-/// space), which are the only space characters the model's own text contains.
+/// space), which are the only space characters the model's own text contains — and the
+/// Unicode FORMAT category, which an ATTRIBUTE of a user or a group admits.
 ///
-/// The expression is the model's text CHARACTER FOR CHARACTER, because it is reported to
-/// the caller as the expression the service applies: the two spaces outside ASCII are
-/// written as `\u{..}` string escapes, which the compiler turns into those characters, and
-/// the class names keep the single backslash the model gives them.
+/// That one addition is the difference between the two layers this API checks text in, and
+/// it is this layer's: an attribute value carrying a format character (the zero-width
+/// joiner inside an emoji sequence, say) is STORED, while the same character in a modelled
+/// string member is refused at the request boundary, which applies the model's trait
+/// unchanged. Both layers QUOTE the class with the category in it, which is how this API
+/// reports the expression ([`crate::service::validation`] renders it).
+///
+/// Everything else is the model's text CHARACTER FOR CHARACTER: the two spaces outside
+/// ASCII are written as `\u{..}` string escapes, which the compiler turns into those
+/// characters, and the class names keep the single backslash the model gives them.
 const SENSITIVE_TEXT_PATTERN: &str =
-    "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r \u{a0}\u{3000}]+$";
+    "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\p{Cf}\\t\\n\\r \u{a0}\u{3000}]+$";
 
 /// The `@length` both sensitive text shapes declare: 1..1024 characters.
 const SENSITIVE_TEXT_LENGTH: (Option<i64>, Option<i64>) = (Some(1), Some(1024));
 
-/// One shape's `@length` and `@pattern`, as the constraint walk reads them off a member.
-fn constraint_traits(length: (Option<i64>, Option<i64>), pattern: &'static str) -> TraitMap {
-    let mut traits = TraitMap::new();
-    traits.insert(Box::new(LengthTrait::new(length.0, length.1)));
-    traits.insert(Box::new(PatternTrait::new(pattern)));
-    traits
-}
-
+/// One shape's `@length` and `@pattern`, as the constraint walk reads them off a member:
+/// [`super::applied_constraints`]'s, the one builder of a shadow member's traits.
+///
 /// `UserName`'s modelled constraints.
 static USER_NAME_TRAITS: LazyLock<TraitMap> =
     LazyLock::new(|| constraint_traits(USER_NAME_LENGTH, USER_NAME_PATTERN));
@@ -93,33 +97,6 @@ static M_SENSITIVE_TEXT: Schema = Schema::new_member(
     1,
 )
 .with_traits(&SENSITIVE_TEXT_TRAITS);
-
-/// The root of the shadow structure the constraint walk is driven over. Its member list is
-/// empty on purpose: the walk visits what [`AttributeText`] WRITES, and a root struct
-/// schema carries no member name so it contributes no path segment.
-static ATTRIBUTE_TEXT_SCHEMA: Schema = Schema::new_struct(
-    ShapeId::from_static(
-        "com.amazonaws.identitystore#AttributeText",
-        NAMESPACE,
-        "AttributeText",
-    ),
-    ShapeType::Structure,
-    &[],
-);
-
-/// One attribute value handed to the framework's constraint walk, written the way a codec
-/// writes a string member so the walk runs the same checks the request boundary does for a
-/// modelled string.
-struct AttributeText<'a> {
-    schema: &'static Schema,
-    text: &'a str,
-}
-
-impl SerializableStruct for AttributeText<'_> {
-    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        s.write_string(self.schema, self.text)
-    }
-}
 
 /// The modelled string shape the attribute an `AttributeOperation` writes targets, and so
 /// the constraint set its value must satisfy.
@@ -211,22 +188,10 @@ pub fn attribute_text_value(
 /// violation is recorded as one whose value is WITHHELD: the clause names the attribute and
 /// the constraint it failed and never echoes what was sent.
 fn constraint_message(text: &str, path: &str, shape: AttributeTextShape) -> Option<String> {
-    let violations: Vec<Violation> = validate(
-        &AttributeText {
-            schema: shape.member_schema(),
-            text,
-        },
-        &ATTRIBUTE_TEXT_SCHEMA,
-    )
-    .into_iter()
-    .map(|violation| Violation {
-        // The walk names the shadow member it was driven over; what the caller asked to
-        // change is the attribute its `AttributePath` named.
-        path: path.to_string(),
-        value: None,
-        sensitive: true,
-        ..violation
-    })
-    .collect();
-    crate::service::validation::message(&violations)
+    crate::service::validation::applied_message(&string_violations(
+        shape.member_schema(),
+        text,
+        path,
+        true,
+    ))
 }

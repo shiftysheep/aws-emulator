@@ -21,7 +21,12 @@
 //!
 //! A recommended action is produced by the analysis of an account's resources
 //! that its enrollment starts, so no request carries one: this handler only
-//! reads what the store holds, and it writes nothing.
+//! reads what the store holds, and the one write the call makes is the one that
+//! store already owed — the stored organization enrollment configurations
+//! brought up to date with the organization and the opt-ins as they stand
+//! ([`crate::state::ObservedOrganization::observe`]). That write was owed from
+//! the instant an account became affected, whoever called next, and it is
+//! idempotent, so one summary leaves the next caller the identical total.
 //!
 //! ## Shape of an operation
 //!

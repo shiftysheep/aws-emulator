@@ -318,6 +318,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The store's own work holds this service's lock and contains no await, so the
+        // guard cannot outlive it: a lock over state shared between requests must not be
+        // held across the dispatch and the announcement below.
+        let lambda_tasks = self.record_decisions(input, ctx)?;
+        // Off the response path, and with the store lock already given back: a Lambda task
+        // runs for as long as its function does, while the decider goes back to polling.
+        crate::state::dispatch_lambda_tasks(&self.engine, ctx.callback(), lambda_tasks);
+        // Every workflow-execution state change these decisions recorded — a run closed by
+        // a `CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`
+        // or `ContinueAsNewWorkflowExecution` decision, a child run a
+        // `StartChildWorkflowExecution` decision opened, and whatever the reaping above
+        // materialised — announced on the account's default event bus
+        // (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
+
+        Ok(RespondDecisionTaskCompletedOutput)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondDecisionTaskCompleted<Eng> {
+    /// Record this completion and every decision it carries, and answer the Lambda tasks a
+    /// `ScheduleLambdaFunction` decision asked this service to invoke.
+    ///
+    /// The whole of this operation's work on the store, and not `async`, because the
+    /// dispatch and the announcement the handler makes are awaits: this is the critical
+    /// section, and its end is where the store's guard is released.
+    fn record_decisions(
+        &self,
+        input: RespondDecisionTaskCompletedInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<Vec<crate::state::LambdaTask>, RespondDecisionTaskCompletedError> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RespondDecisionTaskCompletedErrorModeled::OperationNotPermittedFault(
                 OperationNotPermittedFault {
@@ -553,12 +584,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // Off the response path, and with the store lock already given back: a Lambda task
-        // runs for as long as its function does, while the decider goes back to polling.
-        drop(guard);
-        crate::state::dispatch_lambda_tasks(&self.engine, ctx.callback(), lambda_tasks);
-
-        Ok(RespondDecisionTaskCompletedOutput)
+        // Off the response path, and with the store lock given back when this function
+        // returns: the handler dispatches these tasks and announces what was recorded.
+        Ok(lambda_tasks)
     }
 }
 

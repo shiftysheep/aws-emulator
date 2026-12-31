@@ -9,9 +9,10 @@
 //! `ReceiptHandle` echoed, under the one `ErrorCode` of the four its member documents that is about
 //! the value it carried ("One of ResourceNotFoundException, InvalidArgumentException,
 //! ThrottlingException, or InternalFailureException",
-//! `smithy_query(query="shape",shape="UpdateQueueRecordsVisibilityErrorEntry")`), and in the ONE
-//! sentence this record surface words that fault with, whichever record path the operation
-//! addresses and however the value is written. Nothing of the batch AROUND the
+//! `smithy_query(query="shape",shape="UpdateQueueRecordsVisibilityErrorEntry")`), and in the
+//! sentence the FORM of its own value earns on these three batches — a value written entirely in
+//! the alphabet a receive hands a handle out in quoted back, every other value in one fixed
+//! sentence — whichever record path the operation addresses. Nothing of the batch AROUND the
 //! entry may enter it: not how many entries the batch carries, not which position the entry sits
 //! in, not how often its value repeats, and not what a sibling entry carried.
 //!
@@ -19,8 +20,8 @@
 //! ([`crate::queue_absence_wording`], [`crate::queue_visibility_handle_classes`]); this one draws the
 //! batches, so the invariant is checked over compositions nobody wrote down: any mixture of the
 //! written forms, in any order, with any value repeated, at any length the `Entries` member admits
-//! (`@length` 1..10). The oracle is the sentence the written suites use
-//! ([`crate::queue_absence_wording::UNISSUED_HANDLE_MESSAGE`]), so the two cannot disagree about
+//! (`@length` 1..10). The oracle is the one the written suites use
+//! ([`crate::queue_absence_wording::unresolvable_handle_message`]), so the two cannot disagree about
 //! what a value earns.
 //!
 //! The generator draws from a fixed seed, printed in every case, so a failure is reproduced by
@@ -29,7 +30,7 @@
 use serde_json::{json, Value};
 
 use crate::queue_absence_wording::{
-    active_queue, on_demand_stream, INVALID_ARGUMENT_EXCEPTION, UNISSUED_HANDLE_MESSAGE,
+    active_queue, on_demand_stream, unresolvable_handle_message, INVALID_ARGUMENT_EXCEPTION,
 };
 use crate::stream_tags::Emulator;
 
@@ -77,7 +78,7 @@ fn entry(operation: &str, handle: &str) -> Value {
 /// bounds its own member publishes — each published length bound, values carrying each
 /// character no encoded token does (a hyphen, a dot, a space, an underscore), a complete encoded
 /// token, an unterminated group of the same alphabet, a token of the very form a receive mints, and
-/// a value that is ITSELF the sentence, so a drawn case covers a value whose own text could
+/// a value that is ITSELF a sentence, so a drawn case covers a value whose own text could
 /// be mistaken for the template.
 fn drawn_value_pool() -> Vec<String> {
     vec![
@@ -139,8 +140,8 @@ fn drawn_batches(pool_size: usize) -> Vec<Vec<usize>> {
 }
 
 /// Whatever a drawn batch is composed of, every entry of it is reported in `Failed` inside a 200
-/// echoing its own handle, under `InvalidArgumentException`, and in the one sentence this record
-/// surface words that fault with — the same report the same value earns
+/// echoing its own handle, under `InvalidArgumentException`, and in the sentence the FORM of its own
+/// value earns — the same report the same value earns
 /// in a batch of one, in a batch of ten, in any position, and beside a sibling entry of the other
 /// written form.
 #[tokio::test]
@@ -179,7 +180,7 @@ async fn a_drawn_batch_reports_every_entry_from_its_own_handle() {
                     (
                         (*handle).to_string(),
                         INVALID_ARGUMENT_EXCEPTION.to_string(),
-                        UNISSUED_HANDLE_MESSAGE.to_string(),
+                        unresolvable_handle_message(operation, handle),
                     )
                 })
                 .collect();

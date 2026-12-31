@@ -294,6 +294,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cluster_arn = state::ResourceKind::Cluster.arn(&region, &cluster_id);
         let create_time = state::now_utc();
 
+        // The CUSTOMER MANAGED KEY this cluster is to be encrypted with, admitted BEFORE the
+        // record is minted and with the store NOT locked: `kmsKeyId` is a REFERENCE in any of
+        // the forms a key identifier takes, so the key behind it is KMS's to resolve, and a
+        // key KMS will not encrypt under is a cluster that could never encrypt its storage
+        // ([`state::customer_key`]). What the cluster RECORDS is the key's own ARN, and
+        // creating it takes the authorization on that key the cluster needs. A create that
+        // names no key uses the account's default key, which is not the account's key to
+        // resolve or to authorize on, so nothing is asked about it.
+        let mut kms_key_id = input.kms_key_id.clone();
+        let mut key_grants = Vec::new();
+        if let Some(identifier) = input.kms_key_id.as_deref() {
+            match state::customer_key::admit(
+                &*self.engine,
+                ctx,
+                &region,
+                identifier,
+                state::customer_key::GRANTS_PER_CLUSTER,
+            )
+            .await
+            {
+                state::customer_key::Admission::Admitted { key_arn, grants } => {
+                    kms_key_id = Some(key_arn);
+                    key_grants = grants;
+                }
+                // The key the request named cannot encrypt this cluster, so no cluster is
+                // minted, no socket is opened and no name is taken: what the caller is told is
+                // the answer KMS gave, in the class this service reports it under.
+                state::customer_key::Admission::Refused(refusal) => {
+                    return Err(match refusal {
+                        state::customer_key::Refusal::Unusable(message) => {
+                            CreateClusterErrorModeled::ValidationException(ValidationException {
+                                message,
+                            })
+                        }
+                        state::customer_key::Refusal::Unauthorized(message) => {
+                            CreateClusterErrorModeled::AccessDeniedException(
+                                AccessDeniedException { message },
+                            )
+                        }
+                    }
+                    .into());
+                }
+                // KMS established nothing about the key, so nothing is refused and the cluster
+                // records the reference the request carried.
+                state::customer_key::Admission::Unknown => {}
+            }
+        }
+
         // The cluster's DATA PLANE, opened BEFORE any record is written and with the store NOT
         // locked (opening a socket is asynchronous and this service holds its store across no
         // await): `clusterEndpoint` is the address a client afterwards dials with a MongoDB
@@ -317,6 +365,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // creates none: the alternative is a cluster whose required endpoint names an address
         // no MongoDB client could ever reach.
         let Some(plane) = opened else {
+            // A create that mints no cluster leaves no authorization on its key behind.
+            state::customer_key::retire(&*self.engine, ctx, &region, &key_grants).await;
             return Err(CreateClusterErrorModeled::InternalServerException(
                 InternalServerException {
                     message: state::DATA_PLANE_UNAVAILABLE.to_string(),
@@ -327,8 +377,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cluster_endpoint = plane.endpoint().to_string();
 
         // The record is minted and stored under this one guard, which is released with the
-        // block.
-        let cluster = {
+        // block. `Ok` is the cluster this call MINTED; `Err` is the answer it is served
+        // instead — the cluster a retry's own call minted, or a refusal — which mints none, so
+        // the authorization taken above is given back before that answer is returned, rather
+        // than being left on the key for a cluster this call did not create.
+        let minted: Result<Cluster, Result<CreateClusterOutput, CreateClusterError>> = {
             let mut guard = store.lock();
             // The lock was released while the socket was opened, which is exactly the span
             // a retry of this call arrives in — the SDK reuses the token when it never saw
@@ -341,62 +394,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(cluster) =
                 guard.replayed_cluster(Self::NAME, client_token.as_deref(), None)
             {
-                return Ok(CreateClusterOutput { cluster });
-            }
+                Err(Ok(CreateClusterOutput { cluster }))
             // The store lives for the life of the process and is reclaimed only by an
             // explicit delete, so the record count is capped.
-            state::ensure_cluster_capacity(guard.clusters.len())
-                .map_err(CreateClusterErrorModeled::ServiceQuotaExceededException)?;
-            if let Some(existing_arn) = guard.cluster_names.get(&cluster_name) {
-                return Err(CreateClusterErrorModeled::ConflictException(
+            } else if let Err(over_quota) = state::ensure_cluster_capacity(guard.clusters.len()) {
+                Err(Err(
+                    CreateClusterErrorModeled::ServiceQuotaExceededException(over_quota).into(),
+                ))
+            } else if let Some(existing_arn) = guard.cluster_names.get(&cluster_name) {
+                Err(Err(CreateClusterErrorModeled::ConflictException(
                     state::name_conflict(state::ResourceKind::Cluster, existing_arn),
                 )
-                .into());
+                .into()))
+            } else {
+                let record = state::ClusterRecord {
+                    cluster_name: cluster_name.clone(),
+                    cluster_arn: cluster_arn.clone(),
+                    // `register_minted_cluster` below starts the transition this mint owes the
+                    // cluster, which is what sets the status and how long it stays in flight.
+                    status: String::new(),
+                    change_in_flight_until: None,
+                    cluster_endpoint,
+                    create_time: create_time.clone(),
+                    admin_user_name: input.admin_user_name,
+                    admin_user_password: input.admin_user_password,
+                    auth_type: input.auth_type,
+                    shard_capacity: input.shard_capacity,
+                    shard_count: input.shard_count,
+                    shard_instance_count: input.shard_instance_count,
+                    vpc_security_group_ids: input.vpc_security_group_ids.unwrap_or_default(),
+                    subnet_ids: input.subnet_ids.unwrap_or_default(),
+                    preferred_maintenance_window: preferred_maintenance_window
+                        .unwrap_or_else(|| state::default_maintenance_window(&cluster_name)),
+                    preferred_backup_window: input.preferred_backup_window,
+                    backup_retention_period: input.backup_retention_period,
+                    kms_key_id: kms_key_id
+                        .unwrap_or_else(|| state::AWS_OWNED_KMS_KEY.to_string()),
+                    key_grants: key_grants.clone(),
+                    shards: state::shards_for(input.shard_count, &create_time, &[]),
+                    tags: input.tags.unwrap_or_default().into_iter().collect(),
+                    // Nothing is pending for a cluster the service has only just created: a
+                    // maintenance action becomes pending when the service schedules an update
+                    // for the cluster, which no request does.
+                    pending_maintenance_actions: Vec::new(),
+                };
+                // The three collections a minted cluster occupies are written together, by the
+                // one site that enumerates them: the name index, the record map and the socket
+                // map. It also starts the transition this mint owes the cluster, so the cluster
+                // this response carries reports CREATING and the next caller to look sees it
+                // settled.
+                let cluster = guard.register_minted_cluster(record, plane);
+                // The token this create was sent with is what a retry of it carries, so it is
+                // remembered against the cluster it minted. A create addresses no cluster of
+                // its own, so the record's key carries none either — the retry is looked up the
+                // same way this call was.
+                guard.remember_client_token(
+                    Self::NAME,
+                    client_token.as_deref(),
+                    None,
+                    &cluster_arn,
+                );
+                Ok(cluster)
             }
-
-            let record = state::ClusterRecord {
-                cluster_name: cluster_name.clone(),
-                cluster_arn: cluster_arn.clone(),
-                // `register_minted_cluster` below starts the transition this mint owes the
-                // cluster, which is what sets the status and how long it stays in flight.
-                status: String::new(),
-                change_in_flight_until: None,
-                cluster_endpoint,
-                create_time: create_time.clone(),
-                admin_user_name: input.admin_user_name,
-                admin_user_password: input.admin_user_password,
-                auth_type: input.auth_type,
-                shard_capacity: input.shard_capacity,
-                shard_count: input.shard_count,
-                shard_instance_count: input.shard_instance_count,
-                vpc_security_group_ids: input.vpc_security_group_ids.unwrap_or_default(),
-                subnet_ids: input.subnet_ids.unwrap_or_default(),
-                preferred_maintenance_window: preferred_maintenance_window
-                    .unwrap_or_else(|| state::default_maintenance_window(&cluster_name)),
-                preferred_backup_window: input.preferred_backup_window,
-                backup_retention_period: input.backup_retention_period,
-                kms_key_id: input
-                    .kms_key_id
-                    .unwrap_or_else(|| state::AWS_OWNED_KMS_KEY.to_string()),
-                shards: state::shards_for(input.shard_count, &create_time, &[]),
-                tags: input.tags.unwrap_or_default().into_iter().collect(),
-                // Nothing is pending for a cluster the service has only just created: a
-                // maintenance action becomes pending when the service schedules an update
-                // for the cluster, which no request does.
-                pending_maintenance_actions: Vec::new(),
-            };
-            // The three collections a minted cluster occupies are written together, by the
-            // one site that enumerates them: the name index, the record map and the socket
-            // map. It also starts the transition this mint owes the cluster, so the cluster
-            // this response carries reports CREATING and the next caller to look sees it
-            // settled.
-            let cluster = guard.register_minted_cluster(record, plane);
-            // The token this create was sent with is what a retry of it carries, so it is
-            // remembered against the cluster it minted. A create addresses no cluster of its
-            // own, so the record's key carries none either — the retry is looked up the same
-            // way this call was.
-            guard.remember_client_token(Self::NAME, client_token.as_deref(), None, &cluster_arn);
-            cluster
+        };
+        let cluster = match minted {
+            Ok(cluster) => cluster,
+            Err(served) => {
+                state::customer_key::retire(&*self.engine, ctx, &region, &key_grants).await;
+                return served;
+            }
         };
 
         Ok(CreateClusterOutput { cluster })

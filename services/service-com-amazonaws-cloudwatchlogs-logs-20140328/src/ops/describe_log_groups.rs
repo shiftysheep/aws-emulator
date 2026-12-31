@@ -398,10 +398,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 && name_search
                     .as_ref()
                     .is_none_or(|search| search.matches(&group.name))
-                && input
-                    .log_group_class
-                    .as_deref()
-                    .is_none_or(|class| group.log_group_class == class)
+                && input.log_group_class.as_deref().is_none_or(|class| {
+                    crate::state::log_group_class_filter_selects(class, &group.log_group_class)
+                })
                 && wanted
                     .as_ref()
                     .is_none_or(|names| names.contains(&group.name.as_str()))

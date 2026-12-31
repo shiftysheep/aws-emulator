@@ -27,6 +27,17 @@
 //! And a version PUBLISHED from such a configuration is a resource the provider has to take
 //! on, so it reports its own creation until the clock makes that due
 //! ([`super::FunctionVersionRecord::creating_due`]).
+//!
+//! # What a managed-instances function may be configured with
+//!
+//! The placement also narrows two members of the configuration that names it, and both are
+//! judged on the REQUEST — before the provider the placement references is resolved, because
+//! they are properties of the configuration asked for rather than of the resource it points at:
+//!
+//! * `MemorySize` reaches a FLOOR no other function is held to
+//!   ([`managed_instances_memory_floor_refusal`]);
+//! * `Runtime` has to be one whose execution environments the provider's compute runs
+//!   ([`managed_instances_runtime_refusal`]).
 
 use super::{CapacityProviderConfig, FunctionConfig};
 use crate::ops::types::LambdaManagedInstancesCapacityProviderConfig;
@@ -60,6 +71,154 @@ pub const DEFAULT_EXECUTION_ENVIRONMENT_MEMORY_GIB_PER_VCPU: f64 = 2.0;
 /// RECORDED from the same answers as
 /// [`DEFAULT_EXECUTION_ENVIRONMENT_MEMORY_GIB_PER_VCPU`].
 pub const DEFAULT_PER_EXECUTION_ENVIRONMENT_MAX_CONCURRENCY: i32 = 16;
+
+/// The smallest `MemorySize` a function running on Lambda Managed Instances may be configured
+/// with, in MB.
+///
+/// `MemorySize` is "the amount of memory available to your function at runtime", modelled
+/// `@range(min: 128, max: 32768)` (`smithy_query(query="shape", shape="MemorySize")`) and
+/// narrowed further by the account quota a function is held to
+/// ([`super::MAX_MEMORY_SIZE_MB`]) — both of which are ceilings. The execution environments of a
+/// managed-instances function run on the capacity provider's own compute, which is sized per
+/// vCPU rather than per environment, so such a function is held to a FLOOR as well: a value
+/// every other bound admits is still refused for one.
+///
+/// RECORDED behaviour: corpus `simparity-wire-aws-v1`, fixtures
+/// `lambda-create-function-absent-capacity-provider`,
+/// `lambda-create-function-absent-capacity-provider-memory-and-runtimes` and
+/// `lambda-create-function-absent-capacity-provider-memory-sizes-and-runtimes`, where a
+/// `CreateFunction` naming a placement and a smaller `MemorySize` is answered `400` with
+/// [`managed_instances_memory_floor_message`] — and answered it even though the placement names
+/// a provider the account does not hold, which is why the member is judged before the reference
+/// is resolved.
+pub const MIN_MANAGED_INSTANCES_MEMORY_SIZE_MB: i32 = 2048;
+
+/// The sentence a `MemorySize` below that floor is refused with: the member, and the floor a
+/// managed-instances function's memory has to reach.
+///
+/// Worded as this service words every other bound on the VALUE of a member
+/// (`super::configuration_quota_refusal`, whose `MemorySize` ceiling clause this stands beside),
+/// with the floor itself the one figure in it; nothing of the request is echoed, because what
+/// the caller has to change is the value it already sent.
+#[must_use]
+pub fn managed_instances_memory_floor_message() -> String {
+    format!(
+        "'MemorySize' value failed to satisfy constraint: Lambda Managed Instance functions \
+         must have memory size greater than or equal to {MIN_MANAGED_INSTANCES_MEMORY_SIZE_MB}"
+    )
+}
+
+/// The refusal a request that configures `capacity_provider_config` with `memory_size` owes
+/// when that memory is below the floor such a function is held to, and `None` otherwise.
+///
+/// `memory_size` is the value the REQUEST states for the member; a request that states none
+/// states no value for the constraint to be about, and leaves the function at the memory the
+/// member's own default gives it.
+#[must_use]
+pub fn managed_instances_memory_floor_refusal(
+    capacity_provider_config: Option<&CapacityProviderConfig>,
+    memory_size: Option<i32>,
+) -> Option<String> {
+    let under_the_floor = runs_on_managed_instances(capacity_provider_config)
+        && memory_size.is_some_and(|megabytes| megabytes < MIN_MANAGED_INSTANCES_MEMORY_SIZE_MB);
+    under_the_floor.then(managed_instances_memory_floor_message)
+}
+
+/// Lambda Managed Instances, as the refusal below names the feature a runtime either supports
+/// or does not: the compute `CapacityProviderConfig` places a function's execution environments
+/// on ("configuration for the capacity provider that manages compute resources for Lambda
+/// functions").
+pub const MANAGED_INSTANCES_FEATURE: &str = "Lambda Managed Instances";
+
+/// The VERSION each runtime family gains the managed-instances feature at: the identifier of the
+/// earliest release of that family whose execution environments Lambda Managed Instances runs.
+///
+/// The model declares no such list — `Runtime` is one flat enum
+/// (`smithy_query(query="shape", shape="Runtime")`) and nothing on `CapacityProviderConfig`
+/// narrows it — so where each family's support starts is RECORDED rather than derived, and the
+/// rule it is read by is the one AWS states per family: a family gains the feature at a release
+/// and keeps it from there on, so every LATER release of that family carries it too
+/// ([`runtime_supports_managed_instances`]) and a family no recording shows served carries it at
+/// no release at all.
+///
+/// RECORDED (corpus `simparity-wire-aws-v1`): `python3.13` from
+/// `create-function-timeout-ceiling-standard-and-managed-instances`, whose managed-instances
+/// function is created on it; `nodejs22.x` and `python3.14` from
+/// `lambda-create-function-absent-capacity-provider` and
+/// `lambda-create-function-absent-capacity-provider-memory-and-runtimes`, where a create on each
+/// is answered the provider's own not-found refusal — the answer a request that cleared every
+/// member constraint gets. The same fixtures record `python3.12` and `nodejs20.x` refused for the
+/// feature, which is what fixes each floor between the release below it and the release at it.
+const MANAGED_INSTANCES_RUNTIME_FLOORS: &[&str] = &["nodejs22.x", "python3.13"];
+
+/// The runtime family an identifier names and the version it carries inside it, or `None` when
+/// the identifier is not `<family><version>` at all.
+///
+/// A runtime identifier is a family name followed by its release, spelled as that family spells
+/// one (`python3.13`, `nodejs22.x`, `java21`), so the family is the leading run of letters and
+/// everything after it is the version. `None` for an identifier with no version run (`provided`,
+/// `custom`) and for one whose version carries anything but digits, `.` and the `x` a family
+/// writes for a minor it does not pin (`nodejs4.3-edge`, `provided.al2023`) — a value this rule
+/// cannot order against a floor, and so one no floor covers.
+fn runtime_family_and_version(runtime: &str) -> Option<(&str, Vec<u32>)> {
+    let boundary = runtime.find(|character: char| !character.is_ascii_alphabetic())?;
+    let (family, version) = runtime.split_at(boundary);
+    let mut components: Vec<u32> = Vec::new();
+    for component in version.split('.') {
+        // The `x` a family writes for a minor it does not pin orders below every pinned one.
+        match component {
+            "x" => components.push(0),
+            digits => components.push(digits.parse::<u32>().ok()?),
+        }
+    }
+    Some((family, components))
+}
+
+/// Whether `runtime` carries the managed-instances feature: its family has a floor
+/// ([`MANAGED_INSTANCES_RUNTIME_FLOORS`]) and its own version is at or above that floor.
+///
+/// A request that states NO runtime states none to judge — a container-image function brings its
+/// own, and "you do not need to specify the handler and runtime properties" for one — so it is
+/// not held to the rule.
+#[must_use]
+pub fn runtime_supports_managed_instances(runtime: Option<&str>) -> bool {
+    let Some(named) = runtime else {
+        return true;
+    };
+    let Some((family, version)) = runtime_family_and_version(named) else {
+        return false;
+    };
+    MANAGED_INSTANCES_RUNTIME_FLOORS
+        .iter()
+        .filter_map(|floor| runtime_family_and_version(floor))
+        .any(|(floor_family, floor_version)| floor_family == family && version >= floor_version)
+}
+
+/// The sentence a runtime that does not carry `feature` is refused with: the runtime the request
+/// named, and the feature it asked for on it.
+///
+/// Fixed text around those two, both of which the request carried; nothing is read out of any
+/// store, so it is stated before anything the request references is resolved.
+#[must_use]
+pub fn unsupported_feature_runtime_message(runtime: &str, feature: &str) -> String {
+    format!("Runtime Enum {runtime} does not support specified feature: {feature}")
+}
+
+/// The refusal a request that places `runtime` on `capacity_provider_config` owes when that
+/// runtime does not carry the managed-instances feature, and `None` when it does — and for every
+/// request that configures no placement at all.
+#[must_use]
+pub fn managed_instances_runtime_refusal(
+    capacity_provider_config: Option<&CapacityProviderConfig>,
+    runtime: Option<&str>,
+) -> Option<String> {
+    if !runs_on_managed_instances(capacity_provider_config)
+        || runtime_supports_managed_instances(runtime)
+    {
+        return None;
+    }
+    runtime.map(|named| unsupported_feature_runtime_message(named, MANAGED_INSTANCES_FEATURE))
+}
 
 /// The `CapacityProviderConfig` a function is PLACED under: the provider it names, with each
 /// optional member of the placement at the value it was configured with and at the
@@ -160,6 +319,188 @@ mod tests {
                     per_execution_environment_max_concurrency: concurrency,
                     execution_environment_memory_gi_b_per_v_cpu: memory,
                 },
+        }
+    }
+
+    /// RULE: a function placed on a capacity provider's managed instances is refused a
+    /// `MemorySize` below the floor such a function is held to, and a function Lambda places
+    /// itself is held to no floor beyond the member's own.
+    ///
+    /// The rows span what the rule generalises over: the PLACEMENT (one stated, none stated),
+    /// and the VALUE against the floor (the member's own modelled minimum, one below the floor,
+    /// the floor itself, one above it, the account quota's own ceiling, and no value at all).
+    #[test]
+    fn a_managed_instances_function_is_held_to_its_own_memory_floor() {
+        let on_provider = placement(None, None);
+        let floor = MIN_MANAGED_INSTANCES_MEMORY_SIZE_MB;
+        // (the case, the placement stated, the MemorySize stated, whether it is refused)
+        let rows: Vec<(&str, Option<&CapacityProviderConfig>, Option<i32>, bool)> = vec![
+            (
+                "a managed-instances function at the member's modelled minimum",
+                Some(&on_provider),
+                Some(128),
+                true,
+            ),
+            (
+                "a managed-instances function one MB below the floor",
+                Some(&on_provider),
+                Some(floor - 1),
+                true,
+            ),
+            (
+                "a managed-instances function at the floor",
+                Some(&on_provider),
+                Some(floor),
+                false,
+            ),
+            (
+                "a managed-instances function one MB above the floor",
+                Some(&on_provider),
+                Some(floor + 1),
+                false,
+            ),
+            (
+                "a managed-instances function at the account quota's ceiling",
+                Some(&on_provider),
+                Some(super::super::MAX_MEMORY_SIZE_MB),
+                false,
+            ),
+            (
+                "a managed-instances function stating no MemorySize at all",
+                Some(&on_provider),
+                None,
+                false,
+            ),
+            (
+                "a function Lambda places itself, at the member's modelled minimum",
+                None,
+                Some(128),
+                false,
+            ),
+            (
+                "a function Lambda places itself, one MB below the floor",
+                None,
+                Some(floor - 1),
+                false,
+            ),
+        ];
+        for (case, stated, memory_size, refused) in rows {
+            let answered = managed_instances_memory_floor_refusal(stated, memory_size);
+            assert_eq!(
+                answered.is_some(),
+                refused,
+                "case {case:?}: expected refused={refused}, got {answered:?}"
+            );
+            if let Some(message) = answered {
+                assert_eq!(
+                    message,
+                    format!(
+                        "'MemorySize' value failed to satisfy constraint: Lambda Managed \
+                         Instance functions must have memory size greater than or equal to \
+                         {floor}"
+                    ),
+                    "case {case:?}: expected the floor sentence, got {message:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a placement may only be configured with a runtime that carries the
+    /// managed-instances feature, and the refusal names that runtime and that feature.
+    ///
+    /// The rows span what the rule generalises over: the PLACEMENT (one stated, none stated) and
+    /// the RUNTIME (one the feature covers, ones it does not from three language families, and
+    /// no runtime at all — the container-image function, which states none).
+    #[test]
+    fn a_placement_is_refused_a_runtime_that_does_not_carry_the_feature() {
+        let on_provider = placement(None, None);
+        // (the case, the placement stated, the runtime stated, whether it is refused)
+        let rows: Vec<(&str, Option<&CapacityProviderConfig>, Option<&str>, bool)> = vec![
+            (
+                "a placement on a runtime the feature covers",
+                Some(&on_provider),
+                Some("python3.13"),
+                false,
+            ),
+            (
+                "a placement on a runtime of another family the feature covers",
+                Some(&on_provider),
+                Some("nodejs22.x"),
+                false,
+            ),
+            (
+                "a placement on a later release of a covered family",
+                Some(&on_provider),
+                Some("python3.14"),
+                false,
+            ),
+            (
+                "a placement on a release later than any this model declares, of a covered family",
+                Some(&on_provider),
+                Some("nodejs30.x"),
+                false,
+            ),
+            (
+                "a placement on an earlier python runtime",
+                Some(&on_provider),
+                Some("python3.12"),
+                true,
+            ),
+            (
+                "a placement on an earlier node runtime",
+                Some(&on_provider),
+                Some("nodejs20.x"),
+                true,
+            ),
+            (
+                "a placement on a family no recording shows served",
+                Some(&on_provider),
+                Some("java21"),
+                true,
+            ),
+            (
+                "a placement on a runtime that carries no version at all",
+                Some(&on_provider),
+                Some("provided"),
+                true,
+            ),
+            (
+                "a placement on an OS-only runtime",
+                Some(&on_provider),
+                Some("provided.al2023"),
+                true,
+            ),
+            (
+                "a placement on a container image, which states no runtime",
+                Some(&on_provider),
+                None,
+                false,
+            ),
+            (
+                "no placement, on a runtime the feature does not cover",
+                None,
+                Some("python3.12"),
+                false,
+            ),
+        ];
+        for (case, stated, runtime, refused) in rows {
+            let answered = managed_instances_runtime_refusal(stated, runtime);
+            assert_eq!(
+                answered.is_some(),
+                refused,
+                "case {case:?}: expected refused={refused}, got {answered:?}"
+            );
+            if let Some(message) = answered {
+                assert_eq!(
+                    message,
+                    format!(
+                        "Runtime Enum {} does not support specified feature: \
+                         {MANAGED_INSTANCES_FEATURE}",
+                        runtime.unwrap_or_default()
+                    ),
+                    "case {case:?}: expected the unsupported-feature sentence, got {message:?}"
+                );
+            }
         }
     }
 

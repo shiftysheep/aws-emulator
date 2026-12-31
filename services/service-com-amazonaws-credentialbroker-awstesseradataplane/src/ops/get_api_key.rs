@@ -166,14 +166,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // "The API key held by an API key credential provider": the key is read off a provider
         // of that KIND, which is what the provider's own record states, rather than inferred
-        // from whether some secret happens to be named.
-        let held = (provider.kind == crate::state::ProviderKind::ApiKey)
-            .then(|| provider.api_key.clone())
-            .flatten();
-        let Some(secret) = held else {
-            // The provider exists but holds no API key — it is a provider of another kind — so
-            // there is no key to retrieve for it.
-            return Err(api_key_not_found(&input.credential_provider_arn));
+        // from whether some secret happens to be named. The two ways that read comes up empty
+        // are two different states of the resolved provider, so each is reported as the state
+        // the record really holds and not as the other one.
+        let secret = match (provider.kind, provider.api_key.clone()) {
+            (crate::state::ProviderKind::ApiKey, Some(secret)) => secret,
+            // The provider IS an API key provider and its configuration names no secret for a
+            // key to be read from: what is absent is the KEY, not the provider's kind.
+            (crate::state::ProviderKind::ApiKey, None) => {
+                return Err(api_key_not_configured(&input.credential_provider_arn));
+            }
+            // A provider of another kind holds no API key at all, whatever else its record
+            // carries, so there is no such key to retrieve for it.
+            _ => return Err(not_an_api_key_provider(&input.credential_provider_arn)),
         };
 
         // "The broker reads the key from the AWS Secrets Manager secret the provider was
@@ -235,9 +240,30 @@ fn provider_not_found(credential_provider_arn: &str) -> GetApiKeyError {
 /// A provider that exists but is not an API key provider: there is no key held for it to
 /// retrieve, which is the same modelled 404 — the resource this operation addresses is the
 /// key, and no such key exists.
-fn api_key_not_found(credential_provider_arn: &str) -> GetApiKeyError {
+fn not_an_api_key_provider(credential_provider_arn: &str) -> GetApiKeyError {
+    api_key_not_found(
+        credential_provider_arn,
+        crate::state::not_an_api_key_provider_message(credential_provider_arn),
+    )
+}
+
+/// An API key provider whose configuration names no secret: the provider is there and is of
+/// this operation's own kind, so the same modelled 404 is answered about the key it holds
+/// none of rather than about the provider.
+fn api_key_not_configured(credential_provider_arn: &str) -> GetApiKeyError {
+    api_key_not_found(
+        credential_provider_arn,
+        crate::state::api_key_not_configured_message(credential_provider_arn),
+    )
+}
+
+/// The modelled 404 for a resolved provider holding no key for this call to retrieve: the
+/// key is the resource this operation addresses, and `message` states which of the provider's
+/// states left it absent. The identifier echoed is the provider from the request, because
+/// that is the resource the caller named.
+fn api_key_not_found(credential_provider_arn: &str, message: String) -> GetApiKeyError {
     GetApiKeyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: crate::state::api_key_not_found_message(credential_provider_arn),
+        message,
         resource_id: Some(credential_provider_arn.to_string()),
         resource_type: Some(crate::state::PROVIDER_RESOURCE_TYPE.to_string()),
     })

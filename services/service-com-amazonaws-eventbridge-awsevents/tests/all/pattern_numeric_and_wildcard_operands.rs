@@ -859,6 +859,86 @@ async fn a_numeric_term_does_not_consider_an_event_number_no_double_carries() {
     }
 }
 
+/// Equality over `numeric` compares the two numbers as the doubles they are
+/// read as: every spelling of one double is that double, and two distinct
+/// doubles are two numbers however close together they sit — there is no
+/// rounding and no reduced precision in the comparison.
+///
+/// The rows span the class: the spellings of zero (sign, fraction, exponent),
+/// the spellings of a fraction no finite binary expansion states exactly, the
+/// ADJACENT double on either side of it, values differing from the bound in the
+/// seventh and tenth decimal, and magnitudes down to the smallest double there
+/// is.
+#[tokio::test]
+async fn numeric_equality_separates_every_distinct_double() {
+    let router = emulator();
+
+    // (case, the bound the pattern writes, the number the event carries as its
+    //  own text, whether the comparison holds)
+    let rows: [(&str, &str, &str, bool); 16] = [
+        ("zero against zero", "0", "0", true),
+        ("zero against negative zero", "0", "-0", true),
+        ("zero against a negative zero fraction", "0", "-0.0", true),
+        ("zero against zero written with an exponent", "0", "0e5", true),
+        ("zero against a zero fraction", "0", "0.000", true),
+        ("zero against the smallest double there is", "0", "4.9e-324", false),
+        ("zero against a tiny negative double", "0", "-1e-300", false),
+        ("one tenth against one tenth", "0.1", "0.1", true),
+        (
+            "one tenth against the seventeen-digit spelling of the same double",
+            "0.1",
+            "0.10000000000000001",
+            true,
+        ),
+        (
+            "one tenth against one tenth written with an exponent",
+            "0.1",
+            "1e-1",
+            true,
+        ),
+        (
+            // The next double BELOW one tenth: a different number, however it
+            // rounds in decimal.
+            "one tenth against the next double below it",
+            "0.1",
+            "0.09999999999999999",
+            false,
+        ),
+        (
+            "one tenth against a neighbouring double above it",
+            "0.1",
+            "0.10000000000000002",
+            false,
+        ),
+        ("one tenth against a seventh-decimal neighbour", "0.1", "0.1000001", false),
+        ("one tenth against a tenth-decimal neighbour", "0.1", "0.1000000001", false),
+        ("one tenth against a far smaller double", "0.1", "1e-7", false),
+        ("one tenth against zero", "0.1", "0", false),
+    ];
+
+    for (case, bound, carried, matched) in rows {
+        let (pattern, _) = numeric_pattern(&format!("\"=\", {bound}"));
+        // The event's number is written as its own TEXT, so the digits the event
+        // carries are the row's own and not a rendering of them.
+        let event = envelope(
+            serde_json::from_str::<Value>(&format!("{{\"n\": {carried}}}"))
+                .expect("the row's event detail is JSON"),
+        );
+        let (status, body) = test_pattern(&router, &pattern, &event).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the pattern to be admitted, got {status} {body}"
+        );
+        let actual = body.get("Result").and_then(Value::as_bool);
+        assert_eq!(
+            actual,
+            Some(matched),
+            "case {case:?}: = {bound} against {carried}: expected Result {matched}, got \
+             {actual:?}"
+        );
+    }
+}
+
 /// One malformed-operand row: the case, the pattern as submitted, the reason
 /// the refusal states, and the prefix of the pattern the reader had consumed
 /// when it refused.
@@ -875,12 +955,16 @@ struct ListMemberRow {
 /// reader moved.
 ///
 /// The rows differ along which nested match type was handed the list, which
-/// kind of value the offending member is, and where in the list it sits.
+/// kind of value the offending member is, and where in the list it sits. A
+/// `wildcard` is not among them: a list it is handed is a form `anything-but`
+/// negates it in only where every member of the list is the text it compares
+/// with, so a member of another type is a verdict about the nested match type
+/// itself and is stated once (`anything_but_operand_forms`).
 #[tokio::test]
 async fn a_refusal_about_one_member_of_a_list_states_its_location_for_each_reader() {
     let router = emulator();
     let event = envelope(json!({ "s": "retail", "n": 1 }));
-    let rows: [ListMemberRow; 5] = [
+    let rows: [ListMemberRow; 4] = [
         ListMemberRow {
             case: "a number in the list a nested prefix was handed",
             pattern: r#"{"detail": {"s": [{"anything-but": {"prefix": ["a", 1]}}]}}"#,
@@ -892,12 +976,6 @@ async fn a_refusal_about_one_member_of_a_list_states_its_location_for_each_reade
             pattern: r#"{"detail": {"s": [{"anything-but": {"suffix": [true, "a"]}}]}}"#,
             reason: "prefix/suffix match pattern must be a string",
             read: r#"{"detail": {"s": [{"anything-but": {"suffix": [true"#,
-        },
-        ListMemberRow {
-            case: "a number in the list a nested wildcard was handed",
-            pattern: r#"{"detail": {"s": [{"anything-but": {"wildcard": ["a*", 5]}}]}}"#,
-            reason: "wildcard match pattern must be a string",
-            read: r#"{"detail": {"s": [{"anything-but": {"wildcard": ["a*", 5"#,
         },
         ListMemberRow {
             case: "null in the list a nested case-folding match type was handed",

@@ -63,8 +63,8 @@ const ATTRIBUTE_NAMES: [&str; 7] = [
 /// wants to span the list's length.
 ///
 /// Shared with the other suites in this target
-/// (`tests/all/entitlement_update_and_delete.rs`), so every suite builds the modelled
-/// attribute list the same way.
+/// (`tests/all/entitlement_update_and_delete.rs`, `tests/all/entitlement_attribute_size.rs`),
+/// so every suite builds the modelled attribute list the same way.
 pub(crate) fn attributes(count: usize) -> Value {
     Value::Array(
         ATTRIBUTE_NAMES
@@ -76,12 +76,25 @@ pub(crate) fn attributes(count: usize) -> Value {
     )
 }
 
+/// The ONE-attribute list an entitlement carries, matching on the `name_index`-th name of the
+/// catalog above.
+///
+/// An entitlement carries exactly one attribute
+/// (`tests/all/entitlement_attribute_size.rs` pins that rule), so a row varies the attribute
+/// it matches on rather than the number of them.
+pub(crate) fn one_attribute(name_index: usize) -> Value {
+    json!([{
+        "Name": ATTRIBUTE_NAMES[name_index % ATTRIBUTE_NAMES.len()],
+        "Value": format!("value-{name_index}"),
+    }])
+}
+
 /// `CreateEntitlement` request bodies spanning the class, minus the `StackName` each case
 /// fills in: the rows differ along the enum member's value (`AppVisibility` is one of
-/// `ALL` | `ASSOCIATED`), the number of attributes the list carries (`@length` 1..), the
-/// presence and the length of the optional description (`@length` 0..256) and the shape of
-/// the name (`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}$`) — every member and constraint from
-/// `smithy_query(query="operation", operation="CreateEntitlement")`.
+/// `ALL` | `ASSOCIATED`), WHICH attribute of the catalog the one attribute an entitlement
+/// carries matches on, the presence and the length of the optional description (`@length`
+/// 0..256) and the shape of the name (`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}$`) — every member
+/// and constraint from `smithy_query(query="operation", operation="CreateEntitlement")`.
 pub(crate) fn entitlement_rows() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -89,7 +102,7 @@ pub(crate) fn entitlement_rows() -> Vec<(&'static str, Value)> {
             json!({
                 "Name": "minimal",
                 "AppVisibility": "ALL",
-                "Attributes": attributes(1),
+                "Attributes": one_attribute(0),
             }),
         ),
         (
@@ -98,16 +111,16 @@ pub(crate) fn entitlement_rows() -> Vec<(&'static str, Value)> {
                 "Name": "selected",
                 "Description": "the finance applications",
                 "AppVisibility": "ASSOCIATED",
-                "Attributes": attributes(2),
+                "Attributes": one_attribute(1),
             }),
         ),
         (
-            "every attribute of the catalog",
+            "the last attribute of the catalog",
             json!({
                 "Name": "9entitlement_v1.2-beta",
                 "Description": "",
                 "AppVisibility": "ASSOCIATED",
-                "Attributes": attributes(ATTRIBUTE_NAMES.len()),
+                "Attributes": one_attribute(ATTRIBUTE_NAMES.len() - 1),
             }),
         ),
         (
@@ -118,7 +131,7 @@ pub(crate) fn entitlement_rows() -> Vec<(&'static str, Value)> {
                 "Name": format!("z{}", "9".repeat(100)),
                 "Description": "d".repeat(256),
                 "AppVisibility": "ALL",
-                "Attributes": attributes(3),
+                "Attributes": one_attribute(3),
             }),
         ),
     ]
@@ -444,7 +457,7 @@ async fn following_the_token_walks_every_entitlement_exactly_once() {
                     "Name": name,
                     "StackName": STACK,
                     "AppVisibility": app_visibility,
-                    "Attributes": attributes(index % ATTRIBUTE_NAMES.len() + 1),
+                    "Attributes": one_attribute(index),
                 }),
             )
             .await;

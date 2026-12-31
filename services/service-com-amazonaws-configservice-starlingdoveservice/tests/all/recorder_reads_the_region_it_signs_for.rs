@@ -253,6 +253,28 @@ impl Emulator {
             &json!({ "DeliveryChannel": { "s3BucketName": delivery } }),
         )
         .await;
+        // Amazon S3 refuses to remove a bucket that still holds an object, and
+        // `PutDeliveryChannel` leaves its writability probe in the bucket it takes, so the
+        // objects go first.
+        let held = self
+            .s3()
+            .list_objects_v2()
+            .bucket(delivery)
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("listing {delivery} must succeed, got {error:?}"));
+        for object in held.contents() {
+            let Some(key) = object.key() else {
+                continue;
+            };
+            self.s3()
+                .delete_object()
+                .bucket(delivery)
+                .key(key)
+                .send()
+                .await
+                .unwrap_or_else(|error| panic!("removing {key} must succeed, got {error:?}"));
+        }
         self.s3()
             .delete_bucket()
             .bucket(delivery)

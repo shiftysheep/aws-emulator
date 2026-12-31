@@ -253,9 +253,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // Both identifiers are modelled as either the bare id or the resource's ARN; one
-        // naming no persisted resource is 404, never a rule hung under nothing. A
-        // listener is a resource OF its service, so a listener stored under a different
-        // service is not reachable through this one.
+        // naming no persisted resource is 404, never a rule hung under nothing. The LISTENER
+        // the rule would hang under is resolved FIRST, on its own id — a listener id is
+        // unique across the account — so a request naming no listener at all is refused over
+        // that listener whatever its `serviceIdentifier` names (SOURCE: recorded AWS
+        // behaviour: a create naming an absent listener is refused over the listener).
+        let listener = crate::state::id_from_identifier(
+            &input.listener_identifier,
+            crate::state::PREFIX_LISTENER,
+        )
+        .and_then(|id| store.listeners.get(&id))
+        .cloned();
+        let Some(listener) = listener else {
+            return Err(not_found(
+                &input.listener_identifier,
+                crate::state::ResourceKind::Listener,
+            ));
+        };
         let Some(service_id) =
             crate::state::id_from_identifier(&input.service_identifier, crate::state::PREFIX_SERVICE)
                 .filter(|id| store.services.contains_key(id))
@@ -265,19 +279,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::ResourceKind::Service,
             ));
         };
-        let listener = crate::state::id_from_identifier(
-            &input.listener_identifier,
-            crate::state::PREFIX_LISTENER,
-        )
-        .and_then(|id| store.listeners.get(&id))
-        .filter(|listener| listener.service_id == service_id)
-        .cloned();
-        let Some(listener) = listener else {
+        // A listener is a resource OF its service, so one stored under a different service is
+        // not reachable through this one: it is that LISTENER the request could not find.
+        if listener.service_id != service_id {
             return Err(not_found(
                 &input.listener_identifier,
                 crate::state::ResourceKind::Listener,
             ));
-        };
+        }
 
         if let Err(violation) = crate::state::check_resource_name(
             crate::state::ResourceKind::Rule,
@@ -286,8 +295,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(invalid(violation));
         }
-        if let Err(violation) = crate::state::check_tag_count(input.tags.as_ref()) {
-            return Err(invalid(violation));
+        if let Err(exception) = crate::state::check_tag_count(input.tags.as_ref()) {
+            return Err(CreateRuleErrorModeled::ValidationException(exception).into());
         }
         if let Err(violation) = crate::state::check_rule_action(&input.action) {
             return Err(refused_by_rule(&violation));

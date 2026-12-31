@@ -48,9 +48,11 @@ use crate::ops::types::{
 mod ephemerides;
 mod contacts;
 mod dataflows;
+mod s3_access_check;
 use dataflows::*;
 pub use contacts::*;
 pub use ephemerides::*;
+pub use s3_access_check::*;
 
 /// Region used in minted ARNs when the request carries no usable SigV4 credential
 /// scope (an unsigned request still routes by endpoint host, so this is reachable).

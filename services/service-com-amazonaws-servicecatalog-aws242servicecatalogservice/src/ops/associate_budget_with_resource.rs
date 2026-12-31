@@ -134,6 +134,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The budget the request NAMES is AWS Budgets' record, not this service's, so
+        // whether such a budget exists is resolved against that service's own records for
+        // the caller's account before anything is recorded here. Taken first and its guard
+        // released before this service's store is locked, so no two stores are held at once.
+        let budget_name = input.budget_name;
+        let budget_resolves = crate::state::account_holds_budget(
+            &*self.engine,
+            &budget_name,
+            ::std::time::SystemTime::now(),
+        )
+        .ok_or_else(crate::state::state_unavailable)?;
+
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
         let mut state = state.lock();
@@ -143,12 +155,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // association — either kind, through the one lookup both live behind. An id no
         // portfolio and no product answers to names no resource that can carry a
         // budget, and the refusal names the kind that id identifies.
-        //
-        // The BUDGET itself is named, not looked up: a budget lives in AWS Budgets,
-        // which this operation's model gives this service no read of, so the
-        // association records the name the request gave and every reader reports that
-        // name back.
-        let budget_name = input.budget_name;
         let Some(associated) = state.resource_budget_names_mut(&input.resource_id) else {
             return Err(
                 AssociateBudgetWithResourceErrorModeled::ResourceNotFoundException(
@@ -161,6 +167,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // The resource is there, so the other half of the pair is what has to resolve: a
+        // budget name AWS Budgets holds no budget for is the same modelled
+        // `ResourceNotFoundException`, naming the budget it could not get, and the
+        // resource's budget list is left exactly as it was — an association to a budget
+        // that does not exist is a reference nothing backs.
+        if !budget_resolves {
+            return Err(
+                AssociateBudgetWithResourceErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::budget_not_found_message(&budget_name)),
+                    },
+                )
+                .into(),
+            );
+        }
 
         // A resource carries AT MOST ONE budget
         // ([`crate::state::MAX_BUDGETS_PER_RESOURCE`]), so a resource that already holds

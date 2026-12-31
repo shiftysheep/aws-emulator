@@ -337,18 +337,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             // The `tags` a create carries are written exactly as `TagResource` writes
-            // them, so they are held to the same rule: a key under the prefix AWS
-            // reserves for its own tags is not the caller's to write, and a key or
-            // value outside the character set both tag shapes' `@pattern` admits is
-            // not a tag this service can hold — so the request is refused before any
+            // them, so they are held to the same rule: a key or value outside the
+            // constraints `TagKey` and `TagValue` declare is not a tag this service
+            // can hold, and a key under the prefix AWS reserves for its own tags is
+            // not the caller's to write — so the request is refused before any
             // cluster is minted.
-            crate::state::validate_tag_character_set(
+            if let Err(invalid) = crate::state::validate_tag_map_constraints(
+                crate::state::TAGS_MEMBER,
                 input
                     .tags
                     .iter()
                     .flat_map(|tags| tags.iter())
-                    .flat_map(|(key, value)| [key.as_str(), value.as_str()]),
-            )?;
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+            ) {
+                return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
+            }
             if let Err(invalid) = crate::state::validate_tag_keys(
                 crate::state::TAGS_MEMBER,
                 input

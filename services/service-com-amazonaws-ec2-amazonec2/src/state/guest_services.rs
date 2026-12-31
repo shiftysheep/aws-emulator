@@ -383,6 +383,15 @@ pub struct GuestRuntime {
     /// secondary private address configured by hand one a client has to configure again after a
     /// restart.
     pub configured_addresses: BTreeMap<String, Vec<String>>,
+    /// The TUNABLE PARAMETERS of this boot's kernel, by the name the kernel publishes each at
+    /// — what `sysctl` set and what the file under `/proc/sys` then holds
+    /// ([`super::guest_kernel_parameters`]). A parameter no program of this boot set is not in
+    /// here at all: it holds the value the kernel starts it at.
+    ///
+    /// A fact of the BOOT, so it does not survive one ([`Self::restarted`]): "changes made
+    /// using `sysctl` are not persistent across reboots", which is why every documented
+    /// procedure that sets one also writes it into a configuration file.
+    pub kernel_parameters: BTreeMap<String, String>,
     /// The PATH MTU this boot's own programs DISCOVERED, by the address each was discovered
     /// for: what a packet too large for a link on the way was answered with, which is the MTU
     /// the kernel then holds in its route cache for that destination
@@ -453,6 +462,10 @@ impl GuestRuntime {
             // ... and so is what it DISCOVERED about the paths it sent on: a route cache does
             // not survive the boot it was filled in ([`Self::discovered_path_mtu`]).
             discovered_path_mtu: BTreeMap::new(),
+            // ... and the kernel parameters a program of the earlier boot set are back at the
+            // values the kernel starts them at: "changes made using `sysctl` are not persistent
+            // across reboots".
+            kernel_parameters: BTreeMap::new(),
         };
         for unit in &self.enabled {
             if let Some(package) = package_named(unit) {
@@ -1358,6 +1371,14 @@ pub fn installed_programs(
         Some(network) => ::service_common::posix_shell_session::layered(own, network),
         None => own,
     };
+    // ... and the one it reads and SETS the tunable parameters of its own kernel with
+    // ([`super::guest_kernel_parameters`]), which every machine has: it answers out of what
+    // this boot holds at the instant the program runs, asked after the programs above so
+    // nothing here can shadow one of them.
+    let own = ::service_common::posix_shell_session::layered(
+        own,
+        super::guest_kernel_parameters::kernel_parameter_programs(machine, services),
+    );
     // ... and the one it queries its own PACKAGE DATABASE with
     // ([`super::guest_cloudwatch_agent::package_query_programs`]), which answers out of what
     // this machine has installed at the instant the query runs, asked after the programs above
@@ -2627,9 +2648,8 @@ pub fn request_logged(
     answered: &GuestHttpResponse,
     at: ::std::time::SystemTime,
 ) -> Option<(String, String)> {
-    let file = server.request_log.clone()?;
-    let line = ::service_common::static_web_servers::request_log_line(
-        &server.program,
+    request_line_logged(
+        server,
         &::service_common::static_web_servers::AnsweredRequest {
             client,
             method,
@@ -2637,7 +2657,18 @@ pub fn request_logged(
             status: answered.status,
             at,
         },
-    )?;
+    )
+}
+
+/// [`request_logged`] for a caller that already holds the request as the line reads it — the ONE
+/// composition of that line, which both forms answer from.
+#[must_use]
+pub fn request_line_logged(
+    server: &GuestServer,
+    answered: &::service_common::static_web_servers::AnsweredRequest<'_>,
+) -> Option<(String, String)> {
+    let file = server.request_log.clone()?;
+    let line = ::service_common::static_web_servers::request_log_line(&server.program, answered)?;
     Some((file, line))
 }
 
@@ -2875,6 +2906,42 @@ impl ComAmazonawsEc2Amazonec2State {
             server,
             files: instance.guest_files.clone(),
         })
+    }
+
+    /// Record in the guest's OWN request log that the server of `instance_id` on `port` answered
+    /// `answered` — the request as the line that server logs about it reads it.
+    ///
+    /// A server logs a line for every request it answers, and the machine it logs on is the
+    /// machine that ANSWERED — so a request another service of this emulator forwarded to a
+    /// workload of this account is recorded in that workload's own log exactly as a request
+    /// carried to it across the account's network is
+    /// ([`super::guest_network_paths`]) and as one a program of the machine itself made
+    /// ([`super::guest_http_client`]). That is what lets a caller read back WHO reached a
+    /// machine's server: the address the connection came from is the line's first field.
+    ///
+    /// Writes nothing for a server whose request log this emulator holds nowhere, for one whose
+    /// own format this workspace does not read ([`request_line_logged`]), and for an instance
+    /// whose guest is not up.
+    pub fn record_instance_guest_request(
+        &mut self,
+        instance_id: &str,
+        port: i32,
+        answered: &::service_common::static_web_servers::AnsweredRequest<'_>,
+    ) {
+        let Some(server) = self
+            .serving_instance(instance_id)
+            .and_then(|instance| instance.guest_runtime.listening.get(&port).cloned())
+        else {
+            return;
+        };
+        let Some((file, line)) = request_line_logged(&server, answered) else {
+            return;
+        };
+        self.apply_guest_request_logs(&[super::guest_network_paths::GuestRequestLogged {
+            instance_id: instance_id.to_string(),
+            file,
+            line,
+        }]);
     }
 
     /// The instance whose own interface holds `address`, for a caller that reaches a workload

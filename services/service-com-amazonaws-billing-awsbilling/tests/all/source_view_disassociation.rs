@@ -32,7 +32,8 @@ use service_com_amazonaws_billing_awsbilling::ComAmazonawsBillingAwsbillingState
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::billing_views::{
-    call, emulator_with_engine, error_code, plant_source_views, ABSENT_ARN, ACCOUNT_ID, PRIMARY_ARN,
+    call, emulator_with_engine, error_code, plant_source_views, setup_client_token, ABSENT_ARN,
+    ACCOUNT_ID, PRIMARY_ARN,
 };
 use crate::rejection_fidelity::message;
 
@@ -166,7 +167,11 @@ pub(crate) async fn create_view(
     let (status, created) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": name, "sourceViews": held }),
+        &json!({
+            "name": name,
+            "sourceViews": held,
+            "clientToken": setup_client_token(&format!("{case}-{name}")),
+        }),
     )
     .await;
     assert_eq!(

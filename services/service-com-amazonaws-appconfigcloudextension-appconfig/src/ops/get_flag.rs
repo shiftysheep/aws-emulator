@@ -9,9 +9,10 @@
 //! `attributes` — and the answer for an empty context is exactly the flag's entry in the
 //! document `GetConfiguration` serves, because both come from one evaluation.
 //!
-//! A triple the Extension holds no configuration for, and a flag the cached profile does
-//! not configure, are the modelled `ValidationException`; neither is answered with an
-//! invented `enabled`.
+//! A triple the Extension holds no configuration for, a configuration whose content is
+//! not a flag document at all, and a flag the cached profile does not configure are each
+//! the modelled `ValidationException`, and each says which of the three it was; none is
+//! answered with an invented `enabled`.
 //!
 //! Nothing is written: this operation is `@readonly`.
 //!
@@ -155,13 +156,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `ctx` says which Region's AppConfig the Extension's poll reads; everything this
         // read answers with comes from the cache that poll fills.
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(GetFlagErrorModeled::InternalServerException(
-                super::types::cache_unreachable(),
-            )
-            .into());
-        };
-
         let key = crate::state::CacheKey::new(
             input.application.as_str(),
             input.environment.as_str(),
@@ -169,43 +163,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // The Extension's own poll of AWS AppConfig, brought up to whatever the clock has
         // already made due before the cache is read ([`crate::state::extension_poll`]) — the
-        // same poll `GetConfiguration` brings up, so the two reads answer from one cache.
-        crate::state::extension_poll::polled(
+        // same poll `GetConfiguration` goes through, so the two reads answer from one cache
+        // and refuse a triple it holds nothing for the same way.
+        let configuration = match crate::state::extension_poll::served(
             &*self.engine,
             &key,
             &::service_com_amazonaws_appconfig_amazonappconfig::state::request_region(ctx.parts()),
             ::std::time::SystemTime::now(),
-        );
+        ) {
+            Ok(configuration) => configuration,
+            Err(crate::state::Unserved::Missing { resource, message }) => {
+                tracing::debug!(
+                    operation = "GetFlag",
+                    outcome = "ValidationException",
+                    resource,
+                    "refused a read of a triple the Extension holds no configuration for"
+                );
+                return Err(GetFlagErrorModeled::ValidationException(
+                    super::types::unserved_configuration(resource, &message),
+                )
+                .into());
+            }
+            Err(crate::state::Unserved::Unreachable) => {
+                return Err(GetFlagErrorModeled::InternalServerException(
+                    super::types::cache_unreachable(),
+                )
+                .into());
+            }
+        };
+        // A configuration whose content is not a flag document holds no flag under ANY key,
+        // so there is no flag to read out of it at all — a different failure from a flag
+        // document that configures no flag under the key asked for, and one the client puts
+        // right by deploying a configuration type that supports flags.
+        if !configuration.holds_flags() {
+            tracing::debug!(
+                operation = "GetFlag",
+                outcome = "ValidationException",
+                configuration = key.configuration.as_str(),
+                flag = input.flag.as_str(),
+                "refused a flag read of a configuration that holds no flag document"
+            );
+            return Err(GetFlagErrorModeled::ValidationException(
+                super::types::flag_unreadable(&key.configuration, &input.flag),
+            )
+            .into());
+        }
         // A request that sent no context is evaluated against an EMPTY context rather
         // than skipping evaluation: a rule that reads a context key simply does not
         // match, which is what makes this answer the flag's own default and what the
         // rendered document is built from.
         let context = input.context.unwrap_or_default();
-        // One read of the cache under its own guard, released at the end of this
-        // statement: the flag is resolved into owned values and the store is left exactly
-        // as it was.
-        let resolution = {
-            let store = state.lock();
-            store
-                .configuration(&key)
-                .map(|configuration| configuration.resolved_flag(&input.flag, &context))
-        };
-        let Some(resolved) = resolution else {
-            tracing::debug!(
-                operation = "GetFlag",
-                outcome = "ValidationException",
-                "refused a read of a triple the Extension holds no configuration for"
-            );
-            return Err(GetFlagErrorModeled::ValidationException(
-                super::types::no_cached_configuration(
-                    &key.application,
-                    &key.environment,
-                    &key.configuration,
-                ),
-            )
-            .into());
-        };
-        let Some(resolved) = resolved else {
+        let Some(resolved) = configuration.resolved_flag(&input.flag, &context) else {
             tracing::debug!(
                 operation = "GetFlag",
                 outcome = "ValidationException",

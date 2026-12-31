@@ -4,8 +4,8 @@
 //! profile rather than copied into the entry when it was created.
 //!
 //! Several members a read reports about an entry are not the entry's own data: its
-//! extension's display name, the extension's `latestVersion`, the `resolvedVersion` its
-//! version policy selects, the `inherited` defaults in force for it, the
+//! extension's display name, the `latestVersion` the catalog publishes for it, the
+//! `resolvedVersion` that policy selects, the `inherited` defaults in force for it, the
 //! `effectiveSettings` that result from its settings and the extension's declared defaults,
 //! and the `interfaces` the extension serves with the base path the service assigns each.
 //! Each is derived HERE, once, so `CreateProfileEntry` and `GetProfileEntry` cannot answer
@@ -107,7 +107,8 @@ pub struct ProfileEntryView {
     /// Extensions Runtime runs."
     pub resolved_version: Option<String>,
     /// "The extension's latest released version, whether or not the entry's version policy
-    /// selects it."
+    /// selects it": the newest release the CATALOG publishes for the extension
+    /// ([`Extension::latest`]), which is what that member is about.
     pub latest_version: Option<String>,
     /// When the entry was created.
     pub created_at: ::aws_smithy_types::DateTime,

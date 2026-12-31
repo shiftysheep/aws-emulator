@@ -144,7 +144,8 @@ use crate::ops::types::{
     ECSExpressGatewayService, EphemeralStorage, ExpressGatewayContainer,
     ExpressGatewayScalingTarget, ExpressGatewayServiceConfiguration,
     ExpressGatewayServiceNetworkConfiguration, ExpressGatewayServiceStatus,
-    Failure, GatewayConnector, HealthCheck, HostVolumeProperties, KeyValuePair, LoadBalancer,
+    Failure, GatewayConnector, HealthCheck, HostVolumeProperties, IngressPathSummary,
+    KeyValuePair, LoadBalancer,
     ManagedAgent,
     ManagedInstancesProvider,
     ManagedScaling,
@@ -291,6 +292,12 @@ pub use service_connect_namespace_creates::*;
 mod service_connect_registry;
 pub use service_connect_registry::*;
 
+/// What a Service Connect configuration a request carries has to say for itself: the shape of the
+/// `discoveryName` it asks Amazon ECS to create a Cloud Map service under, and the port mapping
+/// its `portName` has to name.
+mod service_connect_validation;
+pub use service_connect_validation::*;
+
 /// The CPU and memory a container instance has left once the tasks on it are accounted
 /// for, and the placement that is held to it.
 mod instance_capacity;
@@ -330,6 +337,22 @@ pub use request_arn::{
 /// carries — and the projections each of them is reported through.
 mod service_records;
 pub use service_records::*;
+
+/// The task definition one configuration of an EXPRESS service runs: the revision Amazon ECS
+/// registers for a configuration that states a container, and what a revision the caller
+/// manages has to say for itself.
+mod express_task_definitions;
+pub use express_task_definitions::*;
+
+/// The ECS SERVICE an Express service is served by — the one Amazon ECS creates and manages for
+/// the client — and the entry point that service publishes.
+mod express_backing_services;
+pub use express_backing_services::*;
+
+/// The APPLICATION AUTO SCALING an Express service is scaled by: the scalable target Amazon ECS
+/// registers for it and the target-tracking policy it puts on that target.
+mod express_scaling;
+pub use express_scaling::*;
 
 /// What a REQUEST is refused for, and the wording of each refusal: the cross-field rules
 /// no model can express, the resource-not-found sentences, and the derived counters a
@@ -897,6 +920,27 @@ pub use task_definition_names::*;
 /// capacity provides nothing for them.
 mod fargate_features;
 pub use fargate_features::*;
+
+/// The features the capacity of the OTHER launch types provides nothing for — the external
+/// launch type's and the instances Amazon ECS provisions and operates — and the one feature
+/// only the latter serves.
+mod launch_type_features;
+pub use launch_type_features::*;
+
+/// What a task-definition volume mounting an AMAZON EFS FILE SYSTEM declares: the root
+/// directory Amazon ECS resolves for it, and the task role an IAM-authorized mount is made as.
+mod efs_volume_requirements;
+pub use efs_volume_requirements::*;
+
+/// The APP MESH PROXY a task definition declares, and the refusal a proxy of a kind Amazon ECS
+/// does not run earns.
+mod proxy_configuration;
+pub use proxy_configuration::*;
+
+/// The TRUSTED EXECUTION configuration a task definition is registered with, and the refusal an
+/// isolation Amazon ECS does not serve earns.
+mod trusted_execution;
+pub use trusted_execution::*;
 
 /// The GATEWAYS this account holds: the record a create wrote, the configuration it
 /// resolved out of the request, and the one projection every gateway read reports.
@@ -3281,6 +3325,11 @@ pub const DRAINING_INSTANCE_STOP_REASON: &str =
 /// member's doc: "Identifies whether an ECS Service is an Express Service managed by
 /// ECS, or managed by the customer. The valid values are ECS and CUSTOMER."
 pub const RESOURCE_MANAGEMENT_CUSTOMER: &str = "CUSTOMER";
+
+/// `resourceManagementType` of the service an EXPRESS service is served by, from that same
+/// member's doc: an "Express Service managed by ECS" rather than by the customer, which is
+/// what `CreateExpressGatewayService` creates for the Express service it stands up.
+pub const RESOURCE_MANAGEMENT_ECS: &str = "ECS";
 
 /// How many services this emulator holds, across every cluster. EMULATOR-CHOSEN, for
 /// the same reason as [`MAX_CLUSTERS`].

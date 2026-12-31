@@ -561,6 +561,16 @@ pub async fn run_batch_evaluation<Eng: Send + Sync + 'static>(
     let Some(state) = super::service_state(&*engine) else {
         return;
     };
+    // The job is told its run is OVER however this run ends, because that report is what lets it
+    // SETTLE ([`super::BatchEvaluationRecord::finished_at`]): the report is made from a value
+    // dropped at the end of the run, so a run that was given up at its ceiling, cancelled with
+    // the task carrying it, or ended by a panic in a step of it still reports — a run that ended
+    // without reporting would leave its job announcing work in progress that nothing is carrying
+    // out until the ceiling had passed on top of the span.
+    let _over = RunOver {
+        state: state.clone(),
+        batch_evaluation_id: batch_evaluation_id.clone(),
+    };
     let bounded = ::tokio::time::timeout(
         BATCH_EVALUATION_RUN_CEILING,
         carry_out(
@@ -581,18 +591,32 @@ pub async fn run_batch_evaluation<Eng: Send + Sync + 'static>(
              got through are left unevaluated",
         );
     }
-    // The run is over either way — it got through its sessions, found none to get through or was
-    // given up at its ceiling — so the job is told so and the slot it was registered in is given
-    // up: the job can SETTLE now that the work it was accepted for has really been carried out
-    // ([`super::BatchEvaluationRecord::finished_at`]), and nothing is left holding a handle to a
-    // task that has finished.
-    let over_at = ::std::time::SystemTime::now();
-    {
-        let mut store = state.lock();
-        if let Some(held) = store.batch_evaluations.get_mut(&batch_evaluation_id) {
-            held.record_run_finished(over_at);
+}
+
+/// Reports the run of one batch evaluation job as OVER when it is dropped — and gives up the
+/// slot the task carrying it was registered in, so nothing is left holding a handle to a task
+/// that has finished.
+///
+/// A DROP is what makes the report, rather than a statement at the end of the run, because every
+/// way a run can end has to make it: the run got through its sessions, found none to get through,
+/// was given up at [`BATCH_EVALUATION_RUN_CEILING`], was aborted with its task, or a step of it
+/// panicked. The job settles on that report beside the clock
+/// ([`super::BatchEvaluationRecord::finished_at`]), so a run that ended without making it would
+/// hold its job in `IN_PROGRESS` for as long as a run could still have been going.
+struct RunOver {
+    state: ::engine::ServiceState<super::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState>,
+    batch_evaluation_id: String,
+}
+
+impl Drop for RunOver {
+    fn drop(&mut self) {
+        let mut store = self.state.lock();
+        if let Some(held) = store.batch_evaluations.get_mut(&self.batch_evaluation_id) {
+            held.record_run_finished(::std::time::SystemTime::now());
         }
-        store.batch_evaluation_runs.remove(&batch_evaluation_id);
+        store
+            .batch_evaluation_runs
+            .remove(&self.batch_evaluation_id);
     }
 }
 
@@ -1012,6 +1036,7 @@ mod tests {
             None,
             None,
             ::std::time::SystemTime::UNIX_EPOCH,
+            "a test job".to_string(),
         )
     }
 

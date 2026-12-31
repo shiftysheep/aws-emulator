@@ -61,12 +61,53 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! # Every call this front door serves is audited
+//!
+//! A control-plane call of an account is a management event, so each operation is served
+//! through the audit recorder ([`management_events`]) and the call is recorded in the
+//! account's event history, where CloudTrail's `LookupEvents` reports it — a refused call as
+//! well as an accepted one. That is wired where the operations are built
+//! ([`management_events::audited_table`]), which is the routing table this service's
+//! definition answers with and the table the pre-dispatch sequence hands a request to, so no
+//! request can be served by a path that records nothing.
+//!
+//! # Naming the request a response answers
+//!
+//! Every response this front door sends names the request it answered, in the response header
+//! AWS reports that id in (`x-amzn-RequestId`) — a success, a modelled error and a refusal
+//! alike, each under a freshly minted id of its own. It is a property of the RESPONSE and not
+//! of any modelled shape: no output or error shape of this model declares it, so no handler
+//! can set it, and the framework's restJson1 renderers do not write it. A client reads it as
+//! the id of the call it made, which is what lets that call be named in a support case or
+//! joined to the audit record of it — the record carries that same value as its `requestID`.
+//!
+//! That rule is not stated here: `service_common::query_error_envelope` owns it for every
+//! emulated service, and this file only chooses the report this protocol takes (the header
+//! alone — restJson1 has no envelope element for the id) and wires it at the two layers every
+//! response passes through:
+//!
+//! * [`RequestIdReportingOperation::header`] composed around the pre-dispatch sequence, which
+//!   is what `override_operation` hands the router in place of each modelled operation, so
+//!   the report covers everything that sequence answers — a success, a modelled error, a
+//!   refusal it worded itself, and a constraint refusal raised while the operation was being
+//!   served (the audit recorder inside it names the request on an operation's own answer, and
+//!   records that same id);
+//! * [`RequestIdEnvelopeDefinition::header_only`], the definition wrapper
+//!   [`Service::definition`] hands back, which covers a response NO operation produced: a
+//!   routing failure, a transport failure detected up front, and a pre-dispatch
+//!   authentication refusal.
+//!
+//! Nothing else about a response changes: the status, the other headers and every byte of the
+//! body stay as the renderer wrote them.
 
 pub mod authorization;
 pub mod body_binding;
 pub mod cluster_oidc_provider;
 pub mod lenient_json;
 pub mod lenient_scalars;
+/// The record CloudTrail reports for every call this front door serves.
+pub mod management_events;
 pub mod off_enum_member_contract;
 pub mod page_size_sentence;
 pub mod page_token_ceiling;
@@ -78,6 +119,10 @@ pub mod resolve_conflicts_contract;
 pub mod tag_contract;
 
 use aws_smithy_schema::Schema;
+use service_common::audited_operation::AuditedDefinition;
+use service_common::query_error_envelope::{
+    RequestIdEnvelopeDefinition, RequestIdReportingOperation,
+};
 use smithy_server_runtime::{
     http, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Refusal, Refused,
     ServerHttpProtocol, Service,
@@ -123,7 +168,10 @@ pub fn read_input<T: DeserializableStruct>(
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, routing through this service's AUDITED operations and with its
+    /// framework-level error renderers wrapped so a response NO operation produced still
+    /// names the request it answers (see the module docs).
+    entry: RequestIdEnvelopeDefinition<AuditedDefinition<crate::ServiceDefinition<Eng>>>,
     /// The shared engine, as the seams that answer a request from OUTSIDE the modelled
     /// surface reach this emulator's stores: the two documents a cluster's OIDC provider
     /// publishes are served from the cluster record and the plane that signs its projected
@@ -136,8 +184,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// the service because [`Service::override_operation`] hands back a borrow of
     /// one of its own operations, and holding the shared engine because the
     /// authorization decision and the missing-cluster half of [`precedence`] are
-    /// answered from this emulator's stores.
-    pipeline: request_pipeline::RequestPipeline<Eng>,
+    /// answered from this emulator's stores. Composed inside the shared request-id
+    /// report, so whatever that sequence answers names the request it answered.
+    pipeline: RequestIdReportingOperation<request_pipeline::RequestPipeline<Eng>>,
     /// The codec the modelled sequence reads and writes this service's requests
     /// with: the model's own `restJson1`, reading a body the way this service
     /// reads one (see [`lenient_json`]). Held on the service because
@@ -151,9 +200,18 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // Every operation of this service is served through the audited table, so the record
+        // a call leaves is the same for all 70 of them (see
+        // [`management_events::audited_table`]).
+        let audited = management_events::audited_table(&engine);
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            pipeline: request_pipeline::RequestPipeline::new(Arc::clone(&engine)),
+            entry: RequestIdEnvelopeDefinition::header_only(AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                audited,
+            )),
+            pipeline: RequestIdReportingOperation::header(
+                request_pipeline::RequestPipeline::new(Arc::clone(&engine)),
+            ),
             protocol: lenient_json::LenientRestJson::new(),
             engine,
         }
@@ -172,7 +230,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.
-        // The router reads it through this one accessor. Do not edit the entry.
+        // The router reads it through this one accessor. Do not edit the entry: what is
+        // handed back is the shared `RequestIdEnvelopeDefinition` over the shared
+        // `AuditedDefinition`, which reads identity and protocol straight off that entry,
+        // routes through this service's audited operations, and names the request on the
+        // answers no operation produced (see the module docs).
         &self.entry
     }
 

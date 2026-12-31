@@ -50,6 +50,7 @@ use std::time::Duration;
 
 use service_com_amazonaws_s3_amazons3::state::{
     INVALID_RECORD_EXPIRATION_MESSAGE, METADATA_TABLE_ACTIVATION_DELAY,
+    TERSE_INVALID_REQUEST_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -630,18 +631,33 @@ async fn a_second_create_is_refused_and_leaves_the_stored_configuration_untouche
 async fn a_day_count_outside_the_published_range_is_refused_and_records_nothing() {
     let router = router();
 
-    // (case, the Days the journal table configuration names, whether it is inside the
-    // published range `7..=2147483647`).
-    let rows: [(&str, i32, bool); 6] = [
-        ("one day short of the minimum", 6, false),
-        ("the published minimum", 7, true),
-        ("no retention at all", 0, false),
-        ("a negative count", -1, false),
-        ("a year", 365, true),
-        ("the published maximum", 2_147_483_647, true),
+    // (case, the Days the journal table configuration names, the sentence a refusal carries —
+    // `None` for a count inside the published range `7..=2147483647`, which is served). A count
+    // BELOW ZERO states no span of days at all, which this create answers with the terse
+    // sentence it answers every document it cannot carry out with; every other unusable count is
+    // the member's own published sentence.
+    let rows: [(&str, i32, Option<&str>); 6] = [
+        (
+            "one day short of the minimum",
+            6,
+            Some(INVALID_RECORD_EXPIRATION_MESSAGE),
+        ),
+        ("the published minimum", 7, None),
+        (
+            "no retention at all",
+            0,
+            Some(INVALID_RECORD_EXPIRATION_MESSAGE),
+        ),
+        (
+            "a negative count",
+            -1,
+            Some(TERSE_INVALID_REQUEST_MESSAGE),
+        ),
+        ("a year", 365, None),
+        ("the published maximum", 2_147_483_647, None),
     ];
 
-    for (name, days, inside_the_range) in rows {
+    for (name, days, refused_with) in rows {
         let bucket = format!("metadata-days-{}", days.unsigned_abs());
         create_bucket(&router, &bucket, None, None).await;
         let body = format!(
@@ -653,7 +669,7 @@ async fn a_day_count_outside_the_published_range_is_refused_and_records_nothing(
         );
         let answer = create_metadata_configuration(&router, &bucket, &[], &body).await;
 
-        if inside_the_range {
+        let Some(sentence) = refused_with else {
             assert_eq!(
                 answer.status, 200,
                 "case {name:?}: {days} days is inside the published range, got {} with body \
@@ -662,7 +678,7 @@ async fn a_day_count_outside_the_published_range_is_refused_and_records_nothing(
                 String::from_utf8_lossy(&answer.body)
             );
             continue;
-        }
+        };
         assert_eq!(
             answer.status, 400,
             "case {name:?}: {days} days is outside the published range, got {} with body {:?}",
@@ -677,8 +693,8 @@ async fn a_day_count_outside_the_published_range_is_refused_and_records_nothing(
         );
         assert_eq!(
             answer.error_message(),
-            INVALID_RECORD_EXPIRATION_MESSAGE,
-            "case {name:?}: the refusal carries that class's fixed sentence, got {:?}",
+            sentence,
+            "case {name:?}: expected the sentence {sentence:?}, got {:?}",
             answer.error_message()
         );
         // Refused BEFORE anything is written, so the bucket still carries no configuration.

@@ -132,7 +132,30 @@ pub fn mint_client_certificate_pem(
     params.key_usages = CLIENT_CERTIFICATE_KEY_USAGES.to_vec();
     params.extended_key_usages = vec![::rcgen::ExtendedKeyUsagePurpose::ClientAuth];
     let issued = params.self_signed(key_pair).ok()?;
-    Some(encode_pem(CERTIFICATE_PEM_TAG, issued.der().as_ref()))
+    Some(published_pem(&encode_pem(
+        CERTIFICATE_PEM_TAG,
+        issued.der().as_ref(),
+    )))
+}
+
+/// The armour of a PUBLISHED certificate, as the surface carries it: the encapsulation
+/// boundaries and the base64 lines between them, SEPARATED by [`PEM_LINE_ENDING`] and ending
+/// AT the end boundary.
+///
+/// The ending is a line SEPARATOR here and not a line terminator: the document a reported
+/// `ClientCertificate$pemEncodedCertificate` carries ends with the last character of
+/// `-----END CERTIFICATE-----` and nothing after it, so a client that compares the member byte
+/// for byte, digests it to pin the certificate, or concatenates it into a truststore bundle
+/// reads exactly the bytes the service hands out. The coder for the format writes a terminator
+/// after every line including the last (RFC 7468 section 2 has the boundary followed by a line
+/// break), so that ONE terminator is taken off the published document here — the one place the
+/// material is produced. Exactly one: a coder that wrote another would leave a blank line in
+/// the block rather than have it silently absorbed.
+fn published_pem(encoded: &str) -> String {
+    encoded
+        .strip_suffix(PEM_LINE_ENDING_TEXT)
+        .unwrap_or(encoded)
+        .to_string()
 }
 
 /// What the key of a generated client certificate may be used for, as its `keyUsage`
@@ -195,15 +218,19 @@ const CERTIFICATE_PEM_TAG: &str = "CERTIFICATE";
 /// a private key.
 const PRIVATE_KEY_PEM_TAG: &str = "PRIVATE KEY";
 
-/// The line ending a generated certificate's PEM is written with: `CRLF`, the ending the
-/// encapsulation boundaries and every base64 line of a reported
-/// `ClientCertificate$pemEncodedCertificate` are terminated by — so the text begins with
-/// `-----BEGIN CERTIFICATE-----\r\n`, the form API Gateway publishes a generated client
-/// certificate's material in (RFC 7468 section 2 admits either ending, and this is the one the
-/// service writes). A client that parses the member byte for byte, or digests it to pin the
-/// certificate, reads the same bytes the service hands out rather than an armour of the host
-/// this emulator was compiled for.
+/// The line ending a generated certificate's PEM is written with: `CRLF`, the ending that
+/// SEPARATES the lines of a reported `ClientCertificate$pemEncodedCertificate` — the two
+/// encapsulation boundaries and every base64 line between them — so the text begins with
+/// `-----BEGIN CERTIFICATE-----\r\n` and ends at the end boundary ([`published_pem`]), the form
+/// API Gateway publishes a generated client certificate's material in (RFC 7468 section 2
+/// admits either ending, and this is the one the service writes). A client that parses the
+/// member byte for byte, or digests it to pin the certificate, reads the same bytes the service
+/// hands out rather than an armour of the host this emulator was compiled for.
 const PEM_LINE_ENDING: ::pem::LineEnding = ::pem::LineEnding::CRLF;
+
+/// [`PEM_LINE_ENDING`] as the text it writes, which is what separates the lines of the
+/// published document and what [`published_pem`] takes off its end.
+const PEM_LINE_ENDING_TEXT: &str = "\r\n";
 
 /// What `GenerateClientCertificate` answers when [`mint_client_certificate_pem`] issues no
 /// material.
@@ -460,15 +487,17 @@ mod tests {
         }
     }
 
-    /// The PEM encapsulation boundary a certificate's armour opens with (RFC 7468 section 5),
-    /// and the line ending that opening line — and every line after it — is terminated by.
+    /// The PEM encapsulation boundaries a certificate's armour opens and closes with (RFC 7468
+    /// section 5), and the line ending that SEPARATES the lines between them.
     const PEM_BEGIN_LINE: &str = "-----BEGIN CERTIFICATE-----";
+    const PEM_END_LINE: &str = "-----END CERTIFICATE-----";
     const PUBLISHED_LINE_ENDING: &str = "\r\n";
 
-    /// RULE: the PEM document a client certificate's material is published in is terminated by
-    /// CRLF on every line — the two encapsulation boundaries and each base64 line between them —
-    /// whatever material the block carries; the framing is a property of the surface rather than
-    /// of the certificate or of the host, and only the base64 body is per-certificate.
+    /// RULE: the PEM document a client certificate's material is published in separates its lines
+    /// — the two encapsulation boundaries and each base64 line between them — with CRLF and ENDS
+    /// at the end boundary, carrying no separator past it, whatever material the block carries;
+    /// the framing is a property of the surface rather than of the certificate or of the host,
+    /// and only the base64 body is per-certificate.
     ///
     /// Here at the MINT, which is where the ending is chosen ([`PEM_LINE_ENDING`]) and the only
     /// place the member is produced: the shape of the published block, line by line, is asserted
@@ -501,12 +530,19 @@ mod tests {
                  got {pem:?}"
             );
             // Every LF of the document is the second half of a CRLF: no line of the block — and
-            // the block is several, since the base64 body is wrapped — is terminated by a bare
+            // the block is several, since the base64 body is wrapped — is separated by a bare
             // one.
             assert_eq!(
                 pem.matches('\n').count(),
                 pem.matches(PUBLISHED_LINE_ENDING).count(),
-                "case {case}: expected every line terminated by a CRLF, got {pem:?}"
+                "case {case}: expected every line separated by a CRLF, got {pem:?}"
+            );
+            // And the document ends AT the end boundary: the separator stands between lines, so
+            // there is none past the last one.
+            assert!(
+                pem.ends_with(PEM_END_LINE),
+                "case {case}: expected the armour to end at {PEM_END_LINE:?} with no separator \
+                 after it, got {pem:?}"
             );
             // The framing is only framing: what sits between the boundaries is this record's own
             // certificate, which a real X.509 reader parses back out of the block.

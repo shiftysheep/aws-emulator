@@ -244,8 +244,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::ComAmazonawsMediaconnectMediaconnectState::flow_bridge_output_removal_rejection`).
         // Checked before anything is written, so a refused request leaves the flow exactly
         // as it was.
-        if let Some(detail) =
-            store.flow_bridge_output_removal_rejection(&input.flow_arn, &input.output_arn)
+        // An output carrying a MediaLive input's ARN is read the same way: it is the one that
+        // service added to this flow while it created the input that names the flow
+        // (`Output$MediaLiveInputArn` is "relevant only for outputs that were added by
+        // creating a MediaLive input"), and no request shape of this model configures one
+        // either, so the removal is refused and the caller clears the input instead (see
+        // `crate::state::ComAmazonawsMediaconnectMediaconnectState::flow_media_live_output_removal_rejection`).
+        if let Some(detail) = store
+            .flow_bridge_output_removal_rejection(&input.flow_arn, &input.output_arn)
+            .or_else(|| {
+                store.flow_media_live_output_removal_rejection(&input.flow_arn, &input.output_arn)
+            })
         {
             return Err(RemoveFlowOutputErrorModeled::BadRequestException(BadRequestException {
                 message: crate::state::bad_request_message(&detail),

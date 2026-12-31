@@ -57,6 +57,64 @@ pub const REQUIRED_ASSERTION_ENCRYPTION_MODE: &str = "Required";
 pub const ASSERTION_ENCRYPTION_REQUIRES_PRIVATE_KEY: &str =
     "Failed to set assertion encryption mode to Required because no private key is present.";
 
+/// The message IAM refuses a SAML provider write whose `AddPrivateKey` is not a private key
+/// it can decrypt assertions with.
+///
+/// Recorded behaviour, and entirely fixed text: the sentence names the member's SUBJECT and
+/// quotes nothing of what the request carried, which is the only form a refusal of a
+/// `@sensitive` member can take — echoing the value would put key material in a response.
+pub const INVALID_PRIVATE_KEY: &str = "Invalid private key.";
+
+/// The PEM labels RFC 7468 frames an unencrypted private key with (sections 10, 11 and 13),
+/// which are the labels this crate already reads an uploaded private key under
+/// (`crate::ops::upload_server_certificate`).
+///
+/// A key framed under any other label — `ENCRYPTED PRIVATE KEY` above all — is not a key the
+/// provider could decrypt an assertion with: its structure cannot be read without the
+/// passphrase it was sealed with, which no request carries.
+const UNENCRYPTED_PRIVATE_KEY_LABELS: &[&str] =
+    &["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"];
+
+/// The refusal of a value supplied in `AddPrivateKey` that is not a private key, and `None`
+/// for one that is.
+///
+/// "The private key must be a .pem file that uses AES-GCM or AES-CBC encryption algorithm to
+/// decrypt SAML assertions" (`CreateSAMLProvider$AddPrivateKey`): what the member takes is a
+/// PEM document framing an unencrypted private key, so the value is READ as one — the PEM
+/// framing and its base64 body through the same decoder this crate reads an uploaded server
+/// certificate's key with, and the structure the label names through that label's own type.
+/// A value the decoder cannot read is "an invalid … value … for an input parameter"
+/// (`InvalidInputException`), refused before anything is written so a refused call leaves the
+/// account as it was.
+///
+/// Nothing here derives, stores or reports any key material: the value is read for whether it
+/// is a key at all and dropped.
+///
+/// The rule belongs to the MEMBER rather than to one operation, so the create of a provider
+/// and the update that adds a key to one both ask it.
+///
+/// Args:
+///     add_private_key: the value the request supplied in `AddPrivateKey`, if any.
+///
+/// Returns:
+///     [`INVALID_PRIVATE_KEY`] for a value that is not a readable private key, or `None`.
+pub fn invalid_private_key_refusal(add_private_key: Option<&str>) -> Option<&'static str> {
+    let key = add_private_key?;
+    let Ok((label, document)) = ::pkcs8::SecretDocument::from_pem(key) else {
+        return Some(INVALID_PRIVATE_KEY);
+    };
+    if !UNENCRYPTED_PRIVATE_KEY_LABELS.contains(&label) {
+        return Some(INVALID_PRIVATE_KEY);
+    }
+    // The one label whose structure this crate names a type for: a PKCS#8 `PrivateKeyInfo`
+    // (RFC 5958). The other two frame the algorithm-specific structures the label itself
+    // names, which the decoder above already read as one ASN.1 document.
+    if label == "PRIVATE KEY" && ::pkcs8::PrivateKeyInfo::try_from(document.as_bytes()).is_err() {
+        return Some(INVALID_PRIVATE_KEY);
+    }
+    None
+}
+
 /// Whether a held identity provider is enabled for trusted identity propagation.
 ///
 /// Reported on every entry of `ListSAMLProviders` and `ListOpenIDConnectProviders`, so a

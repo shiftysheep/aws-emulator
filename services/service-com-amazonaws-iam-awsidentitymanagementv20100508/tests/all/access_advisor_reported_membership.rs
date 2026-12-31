@@ -75,7 +75,7 @@ const CONSECUTIVE_RUNS: &[&[&str]] = &[
         "chime",
         "cleanrooms",
     ],
-    &["dlm", "dms", "docdb-elastic", "drs"],
+    &["dlm", "dms", "drs", "ds"],
     &[
         "elastictranscoder",
         "elemental-appliances-software",

@@ -96,8 +96,10 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-wickr-wickradminapi.jso
 pub struct TagResourceOutput;
 
 impl TagResourceOutput {
-    // `with_http` carries this operation's modelled response status. Remove it and
-    // the status falls back to the protocol default, so a modelled 204 answers 200.
+    // `with_http` carries this operation's response status. The model states none — a
+    // `@http` trait without a `code` defaults to 200 — and the operation's output shape is
+    // `Unit`, so the write is acknowledged with the status a response that carries NO
+    // entity takes: 204 No Content, which is what the recorded wire answers.
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static("smithy.api#Unit", "smithy.api", "Unit"),
         ::aws_smithy_schema::ShapeType::Structure,
@@ -106,9 +108,16 @@ impl TagResourceOutput {
     .with_http(::aws_smithy_schema::traits::HttpTrait::new(
         "POST",
         "/tags/{arn}",
-        Some(200u16),
+        Some(NO_CONTENT_STATUS),
     ));
 }
+
+/// The status a write of this surface that answers with no entity at all takes.
+///
+/// Both tag writes answer `Unit`: there is nothing for a body to carry, so the
+/// acknowledgement is the no-content status rather than a 200 promising an entity a client
+/// would then try to read and validate.
+pub const NO_CONTENT_STATUS: u16 = 204u16;
 
 pub static TAG_RESOURCE_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema = &TagResourceOutput::SCHEMA;
 
@@ -177,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "TagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = TAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    const SUCCESS_STATUS: u16 = NO_CONTENT_STATUS;
 
     async fn handle(
         &self,

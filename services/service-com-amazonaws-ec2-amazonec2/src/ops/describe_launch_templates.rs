@@ -222,12 +222,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The token to request the next page of results"
         // (`DescribeLaunchTemplatesRequest$NextToken`) — anything this service did not mint
-        // is refused rather than read as a position.
+        // is refused rather than read as a position, in the sentence THIS read was recorded
+        // answering for a token it cannot resume from
+        // ([`crate::state::invalid_pagination_token_specified`], which states where the token
+        // came from and no part of it).
         let start_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 crate::state::decode_page_token(token)
-                    .ok_or_else(|| crate::state::invalid_pagination_token_for(token))?,
+                    .ok_or_else(crate::state::invalid_pagination_token_specified)?,
             ),
         };
 

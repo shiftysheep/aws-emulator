@@ -83,6 +83,9 @@ pub mod query_protocol;
 /// The answer to a request body this endpoint's JSON wire could not read at all.
 pub mod serialization_faults;
 
+/// What an attribute a send supplies with no type at all is read as, in either request form.
+pub mod absent_attribute_type;
+
 use management_events::AuditedDefinition;
 use query_protocol::{QueryServedApi, QueryServedDefinition};
 use smithy_server_runtime::{
@@ -643,7 +646,18 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryCompatibleErrors<Eng> 
                     .and_then(|key| definition.routing_table().get(key))
             };
             let response = match modelled {
-                Some(operation) => operation.run(svc, req, ctx).await,
+                Some(operation) => {
+                    // An attribute whose type the request states NOWHERE states the empty
+                    // type: absent and empty say the same thing about an attribute's type,
+                    // so the operation is handed the request that states it — and refuses
+                    // the attribute at fault, per entry where the call is a batch — instead
+                    // of the wire refusing the whole request for a member it could not read
+                    // ([`absent_attribute_type`]).
+                    let supplied =
+                        absent_attribute_type::with_the_absent_attribute_type_supplied(req);
+                    let read = supplied.as_ref().unwrap_or(req);
+                    operation.run(svc, read, ctx).await
+                }
                 // Unreachable through `override_operation`, which hands a request here
                 // only once the generated table has answered for its key; a request whose
                 // key the table does not name is the framework's own routing failure,

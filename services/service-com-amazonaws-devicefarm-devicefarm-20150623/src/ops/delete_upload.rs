@@ -156,23 +156,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The record leaves the store here, which is what makes a later read of this ARN
         // report the upload as missing; an ARN the store has no record for is refused
         // rather than reported as deleted. The guard is scoped so none is held across the
-        // await below.
-        {
+        // await below, and the released record is what names the object to release: the
+        // address of an upload's content is the upload's own project, ARN and file name.
+        let released = {
             let mut store = state.lock();
-            if store.uploads.remove(&input.arn).is_none() {
-                return Err(DeleteUploadErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::arn_not_found_message(
-                        crate::state::UPLOAD_RESOURCE_TYPE,
-                        &input.arn,
-                    )),
-                })
-                .into());
+            match store.uploads.remove(&input.arn) {
+                Some(released) => released,
+                None => {
+                    return Err(DeleteUploadErrorModeled::NotFoundException(NotFoundException {
+                        message: Some(crate::state::arn_not_found_message(
+                            crate::state::UPLOAD_RESOURCE_TYPE,
+                            &input.arn,
+                        )),
+                    })
+                    .into());
+                }
             }
-        }
+        };
 
         // The content an upload was reading its status off goes with the upload: a released
         // upload holds nothing.
-        crate::state::upload_content::release_upload_content(ctx, &input.arn).await;
+        crate::state::upload_content::release_upload_content(ctx, &released).await;
 
         Ok(DeleteUploadOutput {})
     }

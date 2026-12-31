@@ -10,12 +10,16 @@
 //!
 //! This operation UPDATES: a pair the store holds no rule for is a
 //! `ResourceNotFoundException`, not a create. The rules the model cannot express are the
-//! two `CreateConfiguredTableAnalysisRule` enforces on the policy it stores, because the
+//! ones `CreateConfiguredTableAnalysisRule` enforces on the policy it stores, because the
 //! new policy has to satisfy what any stored policy satisfies:
 //!
 //! * each member of the `ConfiguredTableAnalysisRulePolicyV1` union is the policy of
 //!   exactly one rule type, so a policy that is not the addressed type's is a
 //!   `ValidationException` (`crate::state::configured_table_analysis_rule_policy_type`);
+//! * a control a CUSTOM policy states about a query cannot be configured when
+//!   `allowedAnalyses` allows only jobs, which the model states itself, so such a
+//!   combination is a `ValidationException`
+//!   (`crate::state::control_barred_from_a_job_only_policy`);
 //! * the table's `allowedColumns` are "the columns of the underlying table that can be
 //!   used by collaborations or analysis rules", so a policy naming a column the stored
 //!   table does not expose is a `ValidationException`
@@ -241,6 +245,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 "must carry the policy of analysisRuleType {}",
                                 input.analysis_rule_type
                             ),
+                        }]),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The same job-only control rule the create keeps — the policy this update would
+        // store is read back by the same readers, so it has to satisfy the same combination
+        // rule (`crate::state::control_barred_from_a_job_only_policy`).
+        if let Some(control) = st::custom_controls_of_configured_table_policy(
+            &input.analysis_rule_policy,
+        )
+        .as_ref()
+        .and_then(st::control_barred_from_a_job_only_policy)
+        {
+            return Err(
+                UpdateConfiguredTableAnalysisRuleErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(st::control_barred_from_a_job_only_policy_message(control)),
+                        reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                        field_list: Some(vec![ValidationExceptionField {
+                            name: control.to_string(),
+                            message: st::control_barred_from_a_job_only_policy_message(control),
                         }]),
                     },
                 )

@@ -594,3 +594,130 @@ async fn the_accounts_own_credential_is_served() {
         .await;
     }
 }
+
+/// One refusable row: the operation's own name, and the body that breaks one of its modelled
+/// rules.
+type Refusable = (&'static str, fn() -> Value);
+
+/// A body that breaks a rule the MODEL declares on one member of each operation, paired with
+/// the operation it is sent to — the input a caller IAM allows is refused 400
+/// `ValidationException` for.
+///
+/// One per operation so the order of the two decisions is pinned for every one of them, and
+/// each breaks a different rule class (`@range` from either bound, `@length` from either
+/// bound) so no row depends on one member's shape.
+const REFUSABLE: &[Refusable] = &[
+    // `MaxAlternatives` is `@range 0..5`.
+    ("CalculateRoutes", || {
+        json!({ "Origin": START, "Destination": FINISH, "MaxAlternatives": 6 })
+    }),
+    // A `CountryCode` element is `@length 2..3`.
+    ("CalculateRouteMatrix", || {
+        json!({
+            "Origins": [{ "Position": START }],
+            "Destinations": [{ "Position": FINISH }],
+            "RoutingBoundary": { "Unbounded": true },
+            "Exclude": { "Countries": ["U"] },
+        })
+    }),
+    // `IsolineCarOptions.Occupancy` is `@range` with a minimum of 1.
+    ("CalculateIsolines", || {
+        json!({
+            "Origin": START,
+            "Thresholds": { "Time": [600] },
+            "TravelModeOptions": { "Car": { "Occupancy": 0 } },
+        })
+    }),
+    // `ServiceDuration` is `@range 0..4294967295`.
+    ("OptimizeWaypoints", || {
+        json!({
+            "Origin": START,
+            "Waypoints": [{ "Position": NEARBY }],
+            "DestinationOptions": { "ServiceDuration": 4294967296_i64 },
+        })
+    }),
+    // `Position` is `@length 2..2`.
+    ("SnapToRoads", || {
+        json!({
+            "TracePoints": [{ "Position": [-123.1, 49.28, 70.0] }, { "Position": NEARBY }]
+        })
+    }),
+];
+
+/// RULE: the authorization decision is taken BEFORE the request's own input is read, so a
+/// caller no readable statement allows is refused `AccessDeniedException` with HTTP 403 even
+/// when its body breaks a modelled constraint — the service does not judge, or report on, the
+/// input of a caller IAM never let in. The same body under a grant is refused 400
+/// `ValidationException`, which is what makes the 403 above an ordering fact rather than an
+/// accident of a body nothing refuses.
+#[tokio::test]
+async fn an_unauthorized_caller_is_refused_before_its_input_is_judged() {
+    let aws = Emulator::new();
+    let denied = assumed_role(&aws, "geo-routes-unauthorized", &[]).await;
+    let allowed = assumed_role(
+        &aws,
+        "geo-routes-authorized",
+        &[statement("Allow", &["geo-routes:*"], "*")],
+    )
+    .await;
+
+    for (name, body) in REFUSABLE {
+        let operation = OPERATIONS
+            .iter()
+            .find(|operation| operation.name == *name)
+            .unwrap_or_else(|| panic!("case {name:?}: the operation table names it"));
+        let body = body();
+
+        let (status, parsed) = aws
+            .call_as(&denied.access_key_id, operation.path, &body)
+            .await;
+        assert_eq!(
+            status, ACCESS_DENIED_STATUS,
+            "case {name:?}: a refusable body from an unauthorized caller is still the \
+             authorization refusal, got {status} with {parsed}"
+        );
+        let code = parsed["__type"]
+            .as_str()
+            .map(|named| named.split('#').next_back().unwrap_or(named).to_string());
+        assert_eq!(
+            code,
+            Some(ACCESS_DENIED.to_string()),
+            "case {name:?}: expected the {ACCESS_DENIED} code, got {parsed}"
+        );
+        assert_eq!(
+            parsed["message"].as_str(),
+            Some(denial(&denied.arn, operation.name, &provider_arn(REGION), false).as_str()),
+            "case {name:?}: expected IAM's own sentence, got {parsed}"
+        );
+        assert!(
+            parsed["fieldList"].is_null(),
+            "case {name:?}: an authorization refusal reports nothing about the input, got \
+             {parsed}"
+        );
+
+        let (status, parsed) = aws
+            .call_as(&allowed.access_key_id, operation.path, &body)
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: the same body under a grant is the modelled input refusal, got \
+             {status} with {parsed}"
+        );
+        assert_eq!(
+            parsed["__type"].as_str(),
+            Some("ValidationException"),
+            "case {name:?}: expected the ValidationException code, got {parsed}"
+        );
+        assert_eq!(
+            parsed["reason"].as_str(),
+            Some("FieldValidationFailed"),
+            "case {name:?}: expected the field-validation reason, got {parsed}"
+        );
+        assert!(
+            parsed["fieldList"]
+                .as_array()
+                .is_some_and(|fields| !fields.is_empty()),
+            "case {name:?}: the broken rule is enumerated in the fieldList, got {parsed}"
+        );
+    }
+}

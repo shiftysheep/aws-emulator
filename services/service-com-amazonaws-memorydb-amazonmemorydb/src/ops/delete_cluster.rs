@@ -173,7 +173,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal below is behind us.
         //
         // A cluster name is a case-insensitive identifier, so the name this request
-        // deletes is folded exactly as the store is keyed.
+        // deletes is folded exactly as the store is keyed — and it is held to the rule
+        // every name of this kind is held to BEFORE it is resolved, so a value no cluster
+        // name can ever be is refused as the parameter VALUE it is rather than reported as
+        // a cluster that happens to be missing.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::Cluster,
+            &input.cluster_name,
+        ) {
+            return Err(DeleteClusterErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         let cluster_name = crate::state::fold_name(&input.cluster_name);
         if !state.clusters.contains_key(&cluster_name) {
             return Err(DeleteClusterErrorModeled::ClusterNotFoundFault(

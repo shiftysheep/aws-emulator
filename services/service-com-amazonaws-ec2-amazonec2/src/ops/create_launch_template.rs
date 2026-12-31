@@ -278,6 +278,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // WHAT THE QUEUE COUNTS THIS TEMPLATE'S INTERFACES ASK FOR ARE, screened before anything is
+        // stored: an ENA queue count is a power of two, so a value that is no queue set at all
+        // could never be applied to any interface and is refused rather than stored — through the
+        // ONE reading of a template's counts
+        // ([`crate::state::validate_launch_template_ena_queue_counts`], which
+        // `CreateLaunchTemplateVersion` takes as well). What the CARD a count lands on holds it to
+        // is a fact of the instance, so the launch is what reads that.
+        crate::state::validate_launch_template_ena_queue_counts(&specified)?;
+
         // WHETHER THIS SERVICE CAN READ THE IMAGE THIS TEMPLATE NAMES, screened before anything
         // is stored: the member carries either an AMI id — a printed form whose long form
         // decodes to an identifier this service could have issued — or a Systems Manager

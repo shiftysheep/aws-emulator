@@ -11,8 +11,9 @@
 //! nothing is refused with the
 //! not-found error the model defines (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and its message quotes the
-//! ARN the request carried — the sentence's only variable part — and names no kind: "The resource
-//! ARN '<identifier>' was not found."
+//! ARN the request carried — the sentence's only variable part — naming no kind, as a read whose
+//! whole subject is one configuration's own ARN does: "The resource ARN '<identifier>' was not
+//! found."
 //! Nothing else of the request — the Region it was
 //! signed for, the client token, the number of target Regions the configuration had — reaches
 //! the sentence, and the refusal is unchanged however many times it is asked for, because a read
@@ -39,8 +40,8 @@ const REGION: &str = "us-west-2";
 const ACCOUNT: &str = "000000000000";
 
 /// The fixed text that opens the sentence a distribution configuration READ carries, up to
-/// the identifier it quotes: the route whose whole subject is one configuration's own ARN quotes
-/// that ARN and names no kind. Spelled out here rather
+/// the identifier it quotes: a read whose whole subject is one configuration's ARN quotes that
+/// ARN alone. Spelled out here rather
 /// than taken from
 /// the crate, so a reworded refusal fails.
 const TEMPLATE_HEAD: &str = "The resource ARN '";
@@ -189,8 +190,8 @@ fn entry(region: &str) -> Value {
     json!({ "region": region, "amiDistributionConfiguration": {} })
 }
 
-/// RULE: every read that resolves a distribution-configuration ARN to nothing quotes that ARN,
-/// the sentence's only variable part — whatever form
+/// RULE: every read that resolves a distribution-configuration ARN to nothing names the kind
+/// that ARN identifies and quotes the ARN, the sentence's only variable part — whatever form
 /// the ARN's name, Region and account field take.
 #[tokio::test]
 async fn the_missing_distribution_configuration_sentence_varies_only_in_the_arn() {

@@ -202,12 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         if let Some(arn) = missing_app_block {
-            return Err(UpdateApplicationErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::app_block_not_found_message(&arn)),
-                },
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::at_declared_status(
+                UpdateApplicationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::app_block_not_found_message(&arn)),
+                    },
+                ),
+            ));
         }
 
         // Every member the request carries replaces the stored field; a member the

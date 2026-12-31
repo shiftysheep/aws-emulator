@@ -192,7 +192,10 @@ async fn live_tail_is_opened_only_over_a_class_that_supports_it() {
             create["logGroupClass"] = json!(class);
         }
         logs.ok("CreateLogGroup", &create).await;
-        let request = json!({"logGroupIdentifiers": [group]});
+        // "Specify each log group by its ARN" (`StartLiveTailRequest$logGroupIdentifiers`), so
+        // the session names the group the way that member takes it.
+        let (_wildcard, group_arn) = logs.group_arns(&group).await;
+        let request = json!({"logGroupIdentifiers": [group_arn]});
         let case = format!("Live Tail over a {} class group", class.unwrap_or("default"));
 
         if class.is_none_or(|class| class == FULL_FEATURE_CLASS) {

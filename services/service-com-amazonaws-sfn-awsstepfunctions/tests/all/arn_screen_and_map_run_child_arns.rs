@@ -17,10 +17,11 @@
 //!    well shaped and only breaks a bound keeps the constraint refusal, the REGION it names
 //!    included: which region an ARN belongs to is asked once the request has reached the
 //!    handler — and so does a value carrying no ARN prefix at all, which is no ARN to
-//!    screen. Every OTHER ARN member of this service is subject to the constraint walk
-//!    first, so a value of it outside a modelled bound is reported by that bound even where
-//!    it is a malformed ARN, and its ARN is read by the handler once the walk lets the
-//!    request through;
+//!    screen. WHICH stage runs first is a property of the OPERATION: the describe of a
+//!    state machine reads its ARN first as well, while the operations that report their
+//!    bounds first — `ListExecutions` and `StartExecution` among them — report a value
+//!    outside a modelled bound by that bound even where it is a malformed ARN, and read
+//!    its ARN in the handler once the walk lets the request through;
 //! 2. a `Task` state's `Resource` of the AWS SDK integration family must name an API that
 //!    family publishes — a service AWS publishes an SDK under that name, an action spelled
 //!    as an SDK operation, and (for a service whose APIs the tree states) an action that
@@ -142,10 +143,13 @@ async fn an_arn_is_read_before_the_modelled_bound() {
             "Invalid Arn: 'Invalid ARN prefix: not-an-arn'".to_string(),
         ),
         (
+            // The execution reading judges the resource TYPE before the service, so an
+            // ARN of another service naming another service's resource type is refused
+            // for that type.
             "an over-long ARN of another service",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{long_name}"),
             INVALID_ARN,
-            "Invalid Arn: 'Invalid ARN service: lambda, expected states'".to_string(),
+            "Invalid Arn: 'Resource type not valid in this context: function'".to_string(),
         ),
         (
             // The region is NOT part of the screen: an ARN that is well SHAPED and names
@@ -213,12 +217,12 @@ async fn an_arn_is_read_before_the_modelled_bound() {
         }
     }
 
-    // And the counterpart on a `stateMachineArn`, which is no execution member: the
-    // constraint walk is what runs first there, so the same malformed-and-over-long ARN is
-    // reported by the bound it broke, while INSIDE the bound it reaches the handler's own
-    // reader and earns the ARN diagnosis.
+    // And the counterpart on the operations that report their BOUNDS first: the constraint
+    // walk is what runs there, so the same malformed-and-over-long ARN is reported by the
+    // bound it broke, while INSIDE the bound it reaches the handler's own reader and earns
+    // the ARN diagnosis.
     let empty_name = format!("{prefix}:stateMachine:");
-    for operation in ["DescribeStateMachine", "ListExecutions", "StartExecution"] {
+    for operation in ["ListExecutions", "StartExecution"] {
         let value = format!("{empty_name}{}", past_the_bound(&empty_name, ":"));
         let (status, body) = emulator
             .call(operation, &json!({ "stateMachineArn": &value }))
@@ -253,6 +257,30 @@ async fn an_arn_is_read_before_the_modelled_bound() {
              with body {body:?}"
         );
     }
+
+    // `DescribeStateMachine` takes the same member name and sits on the OTHER side of that
+    // split: it reads its ARN first, so a value that is an ARN earns the ARN diagnosis
+    // whatever bound it also breaks.
+    for value in [
+        format!("{empty_name}{}", past_the_bound(&empty_name, ":")),
+        format!("{empty_name}:"),
+    ] {
+        let (status, body) = emulator
+            .call("DescribeStateMachine", &json!({ "stateMachineArn": &value }))
+            .await;
+        let answered = error_code(&body);
+        let stated = message(&body);
+        assert_eq!(
+            (status, answered.as_str(), stated.as_str()),
+            (
+                400,
+                INVALID_ARN,
+                format!("Invalid Arn: 'Resource path not valid: {value}'").as_str()
+            ),
+            "case {value:?} on DescribeStateMachine: expected the ARN refusal, got {status} \
+             {answered} with body {body:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -261,13 +289,16 @@ async fn an_arn_is_read_before_the_modelled_bound() {
 
 /// A definition whose single `Task` state names `resource`.
 fn calling(resource: &str) -> String {
-    json!({
-        "StartAt": "StateName",
-        "States": {
-            "StateName": { "Type": "Task", "Resource": resource, "End": true },
-        },
-    })
-    .to_string()
+    calling_with(resource, json!({}))
+}
+
+/// The same, with the payload template the call's own API cannot be made without.
+fn calling_with(resource: &str, parameters: Value) -> String {
+    let mut state = json!({ "Type": "Task", "Resource": resource, "End": true });
+    if !parameters.as_object().is_some_and(serde_json::Map::is_empty) {
+        state["Parameters"] = parameters;
+    }
+    json!({ "StartAt": "StateName", "States": { "StateName": state } }).to_string()
 }
 
 /// The sentence a create states for a `Resource` whose AWS SDK pair names no API.
@@ -358,42 +389,48 @@ async fn a_task_resource_of_the_aws_sdk_family_must_name_an_api_of_it() {
         );
     }
 
-    // (case, a Resource the family does publish)
-    let accepted: Vec<(&str, &str)> = vec![
+    // (case, a Resource the family does publish, the request that call's API requires)
+    let accepted: Vec<(&str, &str, Value)> = vec![
         (
             "an action of a service whose APIs the tree states",
             "arn:aws:states:::aws-sdk:sqs:sendMessage",
+            json!({ "queueUrl": "https://sqs.us-west-2.amazonaws.com/000000000000/q", "messageBody": "hi" }),
         ),
         (
             "an action no request of this emulator's is bound for",
             "arn:aws:states:::aws-sdk:s3:getObjectTorrent",
+            json!({}),
         ),
         (
             "an action of a service the tree states no APIs for",
             "arn:aws:states:::aws-sdk:ecr:describeImages",
+            json!({}),
         ),
         (
             "an action of a service this emulator carries no model for",
             "arn:aws:states:::aws-sdk:qldb:listLedgers",
+            json!({}),
         ),
         (
             "an action with an integration pattern after it",
             "arn:aws:states:::aws-sdk:lambda:invoke.waitForTaskToken",
+            json!({ "functionName": "f" }),
         ),
         (
             "the optimized family, which names no AWS SDK service",
             "arn:aws:states:::dynamodb:putItem",
+            json!({ "TableName": "t", "Item": { "id": { "S": "1" } } }),
         ),
     ];
 
-    for (index, (case, resource)) in accepted.iter().enumerate() {
+    for (index, (case, resource, parameters)) in accepted.iter().enumerate() {
         let name = format!("sdk-accepted-{index}");
         let created = emulator
             .ok(
                 "CreateStateMachine",
                 &json!({
                     "name": &name,
-                    "definition": calling(resource),
+                    "definition": calling_with(resource, parameters.clone()),
                     "roleArn": ROLE_ARN,
                 }),
             )
@@ -413,7 +450,7 @@ async fn a_task_resource_of_the_aws_sdk_family_must_name_an_api_of_it() {
             .await;
         assert_eq!(
             string(&described, "definition"),
-            calling(resource),
+            calling_with(resource, parameters.clone()),
             "case {case:?}: the created definition reads back, got {described:?}"
         );
     }

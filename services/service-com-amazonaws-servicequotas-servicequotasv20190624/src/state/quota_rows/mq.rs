@@ -57,7 +57,44 @@ pub(in crate::state) fn mq_quotas() -> Vec<QuotaRow> {
             .fixed()
             .describe("The maximum number of security groups per broker."),
         // The steady RATE of the control plane, the sibling of the burst allowance above and
-        // likewise published as NOT adjustable.
-        quota("API rate limit", 15.0).code("L-D9C3728B").fixed(),
+        // likewise published as NOT adjustable, with the sentence the recorded listing states
+        // under its code: the same aggregate-API wording as the burst, which calls out that the
+        // limit does not apply to broker messaging APIs.
+        quota("API rate limit", 15.0)
+            .code("L-D9C3728B")
+            .fixed()
+            .describe(
+                "The API rate limit, aggregated per AWS account, across all Amazon MQ APIs to \
+                 maintain service bandwidth. This doesn't apply to ActiveMQ or RabbitMQ broker \
+                 messaging APIs. For example, Amazon MQ doesn't throttle the sending or \
+                 receiving of messages.",
+            ),
+        // The WIRE-LEVEL CONNECTIONS of one larger broker instance type, which this service
+        // publishes as adjustable, and the TAGS of one broker, published as a hard limit. Each
+        // row's name, limit and adjustability are the ones the recorded listing states for its
+        // code; neither sentence is among the data available here, so each carries the wording
+        // of its own CLASS — the larger-broker plane names the instance type its sourced
+        // sibling's sentence names, and the per-broker count takes the form of the
+        // security-group plane above (see the module header).
+        quota("Wire-level connections per larger broker", 2000.0)
+            .code("L-42B434B7")
+            .describe(
+                "The maximum number of wire-level connections per mq.m5.* instance type broker.",
+            ),
+        quota("Tags per broker", 50.0)
+            .code("L-014B4583")
+            .fixed()
+            .describe("The maximum number of tags per broker."),
+        // The destinations one RabbitMQ broker's metrics are published for, which this service
+        // publishes as a hard limit, at the name and limit the recorded listing states for its
+        // code and with this catalog's counted-plane wording around that plane, which is
+        // replaced the moment the sentence published under the code can be sourced.
+        quota("Destinations monitored in CloudWatch (RabbitMQ)", 500.0)
+            .code("L-2945EBE1")
+            .fixed()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("destinations monitored in CloudWatch")
+            )),
     ]
 }

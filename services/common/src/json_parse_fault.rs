@@ -111,7 +111,9 @@ pub fn character_at(document: &str, line: usize, column: usize) -> Option<char> 
 ///
 /// `None` covers every other fault — a document that ends early, a stray punctuation mark, a
 /// bare word where a member NAME belongs (which is a fault about the missing quote, not about
-/// the word) — each of which a caller reports in its own words.
+/// the word) — each of which a caller reports in its own words. A document that RAN OUT
+/// inside such a word is one of those: the services differ in whether they report it as the
+/// word or as the end of the input, so it is read on its own ([`truncated_token`]).
 #[must_use]
 pub fn unrecognized_token<'a>(
     document: &'a str,
@@ -120,7 +122,42 @@ pub fn unrecognized_token<'a>(
     if !expected_a_value(&cause(error)) {
         return None;
     }
-    let stopped_at = byte_offset(document, error.line(), error.column())?;
+    word_ending_at(document, byte_offset(document, error.line(), error.column())?)
+}
+
+/// The unquoted word a document RAN OUT inside, with the line and column that word begins
+/// at — or `None` when the parse ended on anything else.
+///
+/// A document that stops part-way through a literal ends ON a word, which a parser naming
+/// the word it could not recognise ([`unrecognized_token`]) names in those same words: the
+/// text was a token and the input simply stopped inside it. Which of the two a service
+/// reports it as is the SERVICE's own reading — one answers the word, another the end of the
+/// input and what was expected there ([`unexpected_input`]) — so the two readings are
+/// separate and a caller takes the one its own refusals are recorded carrying.
+///
+/// What a parse that ran out of input stopped at is the position one past the document's end
+/// ([`stopped_at`]), which is inside no word, so the word is read back from that end.
+///
+/// `None` covers every other end of input — a document that ends on punctuation, inside a
+/// string or inside a container, and one carrying nothing at all.
+#[must_use]
+pub fn truncated_token<'a>(
+    document: &'a str,
+    error: &serde_json::Error,
+) -> Option<(&'a str, usize, usize)> {
+    if !ran_out_of_value(&cause(error)) {
+        return None;
+    }
+    word_ending_at(document, document.len())
+}
+
+/// The unquoted word of `document` that ends at the byte offset `stopped_at`, with the line
+/// and the column it begins at; `None` where no word ends there.
+///
+/// The ONE reading both of the readings above are made of: the word is extended backwards
+/// from the position the parse reached — which may be a character or more into it — to where
+/// it starts, and then forwards to where it ends.
+fn word_ending_at(document: &str, stopped_at: usize) -> Option<(&str, usize, usize)> {
     if !document.is_char_boundary(stopped_at) {
         return None;
     }
@@ -146,6 +183,12 @@ pub fn unrecognized_token<'a>(
 /// was there, or what was there began a literal and then did not spell it.
 fn expected_a_value(cause: &str) -> bool {
     cause == "expected value" || cause == "expected ident"
+}
+
+/// Whether `cause` is a parse that ran out of input where a VALUE was being read — the fault
+/// a document that stops part-way through a literal carries.
+fn ran_out_of_value(cause: &str) -> bool {
+    cause == "EOF while parsing a value"
 }
 
 /// The words a JSON parser reads as a number only where it is configured to admit the
@@ -544,10 +587,12 @@ mod tests {
 
     /// The rows differ along what the reading generalises over: whether the fault is a word
     /// at all, how far into the word the parse got, where the word sits (the first value, a
-    /// member's value, a later line), and which other fault class the document carries.
+    /// member's value, a later line), and which other fault class the document carries —
+    /// including a document that ran out INSIDE a word, which is the reading beside this one
+    /// ([`truncated_token`]) rather than this one.
     #[test]
     fn the_word_a_parse_stopped_on_is_read_at_the_position_the_parser_reports() {
-        let rows: [WordRow; 11] = [
+        let rows: [WordRow; 14] = [
             // A word that begins a literal and then does not spell it: the parse is already
             // inside the word when it stops.
             ("a bare word of its own", "this-is-not-json", Some(("this", 1, 1))),
@@ -572,8 +617,16 @@ mod tests {
                 r#"{"event": tru}"#,
                 Some(("tru", 1, 11)),
             ),
+            // A document that ran out INSIDE the word is the other reading's.
+            ("a literal the document ran out inside", "nul", None),
+            (
+                "a member's value the document ran out inside",
+                r#"{"event": tru"#,
+                None,
+            ),
             // Faults that are not a word where a value belongs.
             ("a stray comma", r#"{"a": [1,, 2], "b": 3}"#, None),
+            ("a member whose value never came at all", r#"{"a":"#, None),
             ("a missing comma between members", r#"{"a": 1 "b": 2}"#, None),
             ("an unquoted member name", r#"{event: 1}"#, None),
             ("a document that ends early", "{", None),
@@ -583,6 +636,52 @@ mod tests {
         for (case, document, expected) in rows {
             let error = failure(document);
             let actual = unrecognized_token(document, &error);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?} (the parser stopped at \
+                 line {}, column {}: {})",
+                error.line(),
+                error.column(),
+                cause(&error)
+            );
+        }
+    }
+
+    /// The word a document RAN OUT inside is read back from that end, and every other end of
+    /// input names none.
+    ///
+    /// The rows differ along what the reading generalises over: where the word sits (the
+    /// whole document, a member's value, a later line), how much of the literal was written,
+    /// and which other way the document can run out (on punctuation, inside a string, inside
+    /// a container, carrying nothing at all) — plus a word the parse stopped ON rather than
+    /// ran out inside, which is the reading beside this one.
+    #[test]
+    fn the_word_a_document_ran_out_inside_is_read_back_from_its_end() {
+        let rows: [WordRow; 9] = [
+            ("a literal spelled short", "nul", Some(("nul", 1, 1))),
+            ("one character of a literal", "t", Some(("t", 1, 1))),
+            (
+                "a member's value spelled short",
+                r#"{"event": tru"#,
+                Some(("tru", 1, 11)),
+            ),
+            (
+                "a member's value on the second line",
+                "{\n  \"event\": fals",
+                Some(("fals", 2, 12)),
+            ),
+            // Every other way a document can run out names no word.
+            ("a member whose value never came", r#"{"a":"#, None),
+            ("an object left open", r#"{"a": 1"#, None),
+            ("a string left open", r#""open"#, None),
+            ("an empty document", "", None),
+            // And a word the parse stopped ON, which the other reading answers.
+            ("a literal spelled short before more text", r#"{"a": tru}"#, None),
+        ];
+
+        for (case, document, expected) in rows {
+            let error = failure(document);
+            let actual = truncated_token(document, &error);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?} (the parser stopped at \

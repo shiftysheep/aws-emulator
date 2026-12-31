@@ -705,6 +705,11 @@ const NOT_IMPLEMENTED: &str = "NotImplemented";
 /// ([`super::provisioning::logs_resources`]), so there is one spelling of that opener.
 pub(in crate::state) const INVALID_REQUEST_PROVIDED: &str = "Invalid request provided: ";
 
+/// How the `AWS::ResourceExplorer2::View` provider opens an invalid-request refusal: its own
+/// account of what it could not do, with the SDK's exception after it
+/// ([`Provisioner::handler_message`]).
+const COULD_NOT_CREATE_THE_VIEW: &str = "Could not create the view: ";
+
 /// How a resource provider built on the CloudFormation resource-provider plugin words a
 /// refusal it classifies as that plugin's NOT-FOUND failure: the plugin's own sentence, which
 /// names the resource that is not there by its CLOUDFORMATION TYPE and by the identifier the
@@ -2668,6 +2673,18 @@ pub(super) enum Provisioner {
     /// deletion, so the removal is held open the same way. Which resource it is travels with the
     /// variant ([`kinesis_video::Resource`]).
     KinesisVideoResource(kinesis_video::Resource),
+    /// `AWS::KinesisAnalyticsV2::Application` and `AWS::KinesisAnalyticsV2::Snapshot`: the
+    /// Managed Service for Apache Flink application `CreateApplication` makes under the name the
+    /// template states, `UpdateApplication` reconfigures and `DeleteApplication` removes, and
+    /// the enhanced snapshot of one that `CreateSnapshot` makes and `DeleteSnapshot` removes.
+    /// Each name IS the handle every call of that service on the resource takes, so it stays the
+    /// physical id the naming rules compute for the type, and neither type publishes an
+    /// attribute of its own. A created application is `READY`, so its creation is finished where
+    /// the create answers; a created snapshot is `CREATING` and carries no state until that
+    /// service reports it `READY`, so its creation is held open on that service's own report of
+    /// it. Which resource it is travels with the variant
+    /// ([`kinesisanalyticsv2_applications::Resource`]).
+    KinesisAnalyticsV2Resource(kinesisanalyticsv2_applications::Resource),
     /// `AWS::DLM::LifecyclePolicy`: the Amazon Data Lifecycle Manager lifecycle policy
     /// `CreateLifecyclePolicy` makes out of the configuration the declaration states,
     /// `UpdateLifecyclePolicy` reconfigures and `DeleteLifecyclePolicy` removes. That service
@@ -3042,6 +3059,16 @@ pub(super) enum Provisioner {
     /// reports for it. Which of the two the declaration is travels with the variant, the two
     /// sharing one set of arms ([`translate_resources::Resource`]).
     TranslateResource(translate_resources::Resource),
+    /// One of the three `AWS::ResourceExplorer2::*` types [`resource_explorer`] creates in
+    /// Amazon Web Services Resource Explorer: the Region's INDEX, which `CreateIndex` turns the
+    /// service on with and `UpdateIndexType` promotes, one VIEW of that index, which
+    /// `CreateView` makes and `UpdateView` changes, and the Region's DEFAULT-VIEW ASSOCIATION,
+    /// which `AssociateDefaultView` MOVES rather than creates. That service MINTS the index's
+    /// `Arn` and the view's `ViewArn` — each what the type's `Ref` returns and the handle every
+    /// later call on the resource takes — while an association publishes the PRINCIPAL the view
+    /// is the default for. Which of the three the declaration is travels with the variant, the
+    /// three sharing one set of arms ([`resource_explorer::Resource`]).
+    ResourceExplorer(resource_explorer::Resource),
 }
 
 // ---------------------------------------------------------------------------
@@ -3279,6 +3306,13 @@ pub(in crate::state) mod rbin_rules;
 /// rest of this service's state because the type names and the dispatch they key live beside
 /// the arms that provision the resources.
 pub(in crate::state) mod kinesis_video;
+/// The Managed Service for Apache Flink arms: the application an
+/// `AWS::KinesisAnalyticsV2::Application` declares and the enhanced snapshot an
+/// `AWS::KinesisAnalyticsV2::Snapshot` declares, each created in the service that owns it so a
+/// client's own `DescribeApplication`, `StartApplication`, `CreateSnapshot` and
+/// `DescribeSnapshot` resolve the name the stack publishes. Visible to the rest of this
+/// service's state because the type names live beside the arms that provision the resources.
+pub(in crate::state) mod kinesisanalyticsv2_applications;
 /// The other Amazon Kinesis Data Streams arms: the delivery channel an `AWS::Kinesis::Channel`
 /// declares, the consumer an `AWS::Kinesis::StreamConsumer` registers and the resource-based
 /// policy an `AWS::Kinesis::ResourcePolicy` attaches, each created in the service that owns it so
@@ -4139,6 +4173,16 @@ use kinesis_video::{
     update_kinesis_video_resource,
 };
 use kinesis_resources::*;
+// Selectively, so the module's own `Resource` discriminant stays spelled
+// `kinesisanalyticsv2_applications::Resource` at every use site rather than entering this
+// namespace.
+use kinesisanalyticsv2_applications::{
+    create_kinesisanalyticsv2_application, create_kinesisanalyticsv2_snapshot,
+    delete_kinesisanalyticsv2_application, delete_kinesisanalyticsv2_snapshot,
+    describe_kinesisanalyticsv2_resource, kinesisanalyticsv2_removal,
+    kinesisanalyticsv2_snapshot_readiness, retag_kinesisanalyticsv2_resource,
+    update_kinesisanalyticsv2_application,
+};
 use dlm_lifecycle_policies::*;
 use omics_run_groups::*;
 // Selectively, so the module's own `Resource` discriminant stays spelled
@@ -4290,6 +4334,20 @@ pub(in crate::state) mod translate_resources;
 use translate_resources::{
     create_translate_resource, delete_translate_resource, describe_translate_resource,
     translate_ready_attributes, translate_resource_readiness,
+};
+
+/// The Amazon Web Services Resource Explorer family — the Region's index, a view of it and the
+/// Region's default-view association a template declares — whose arms are
+/// [`resource_explorer`]'s. Visible to the rest of this service's state because all three
+/// types' own NAMES live there, beside the arms that provision them, and the catalogue of
+/// declarable types, the return-value catalogue and the naming rules key their entries for them
+/// by those names.
+pub(in crate::state) mod resource_explorer;
+use resource_explorer::{
+    create_resource_explorer_resource, delete_resource_explorer_resource,
+    describe_resource_explorer_resource, resource_explorer_readiness,
+    resource_explorer_ready_attributes, retag_resource_explorer_resource,
+    update_resource_explorer_resource,
 };
 
 /// The AWS End User Messaging SMS and Voice family — the configuration set, the opt-out
@@ -4558,6 +4616,13 @@ pub(in crate::state) use data_and_storage::{
     DESTINATION_BUCKET_NAME, LOGGING_CONFIGURATION, LOG_FILE_PREFIX, TARGET_OBJECT_KEY_FORMAT,
 };
 
+/// The CROSS-ORIGIN configuration an `AWS::S3::Bucket` declares, read by that same UPDATE half
+/// for the same reason: the create and a changed declaration send the SAME translated rule set,
+/// so the template's spelling is read in ONE place.
+pub(in crate::state) use data_and_storage::{
+    declared_cors_configuration, CORS_CONFIGURATION, CORS_RULES, CORS_RULE_ID,
+};
+
 /// The AWS Glue DataBrew family — the dataset, the recipe, the ruleset, the schedule, the
 /// project and the job a template declares — whose arms are [`databrew_resources`]'s. Visible
 /// to the rest of this service's state because all six types' own NAMES live there, beside the
@@ -4567,4 +4632,14 @@ pub(in crate::state) mod databrew_resources;
 use databrew_resources::{
     create_databrew_resource, delete_databrew_resource, describe_databrew_resource,
     retag_databrew_resource, update_databrew_resource,
+};
+
+/// Applying a CHANGED declaration to a CodeDeploy resource the stack already has, and
+/// reconciling the tags one carries — the in-place half of the three `AWS::CodeDeploy::*`
+/// types whose create, delete and read arms live beside the rest of the certificate and
+/// delivery families ([`network_and_delivery::certificates_and_dns`]).
+mod codedeploy_in_place;
+use codedeploy_in_place::{
+    retag_codedeploy_application, retag_codedeploy_deployment_group,
+    update_codedeploy_application, update_codedeploy_deployment_group,
 };

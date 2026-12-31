@@ -40,6 +40,11 @@ pub(super) struct ServedRelease {
     /// The stage variables in force for this request: the stage's own map, with the canary's
     /// `stageVariableOverrides` applied over it where the request was diverted to the canary.
     pub(super) stage_variables: BTreeMap<String, String>,
+    /// Whether this request was diverted to the stage's CANARY, which is what
+    /// `$context.isCanaryRequest` reports about it — and `None` for a stage that carries no
+    /// canary at all, which marks a request neither way because there is no canary for it to
+    /// have been served by.
+    pub(super) canary: Option<bool>,
     /// Whether this request may be answered from — and have its answer held in — the
     /// STAGE's cache. True for the base release, and for a canary only where
     /// `CanarySettings$useStageCache` says so ("whether the canary deployment uses the stage
@@ -58,13 +63,19 @@ pub(super) fn released(stage: &StageEntry, diverted: f64) -> ServedRelease {
     let base = ServedRelease {
         deployment_id: stage.deployment_id.clone(),
         stage_variables: stage.variables.clone().unwrap_or_default(),
+        canary: None,
         uses_stage_cache: true,
     };
     let Some(canary) = stage.canary_settings.as_ref() else {
         return base;
     };
     if diverted >= canary.percent_traffic {
-        return base;
+        // The stage HAS a canary and this request was not diverted to it, which is a request
+        // the canary did not serve rather than one no canary could have.
+        return ServedRelease {
+            canary: Some(false),
+            ..base
+        };
     }
     let mut stage_variables = base.stage_variables;
     for (name, value) in canary.stage_variable_overrides.iter().flatten() {
@@ -77,6 +88,7 @@ pub(super) fn released(stage: &StageEntry, diverted: f64) -> ServedRelease {
             .clone()
             .unwrap_or_else(|| stage.deployment_id.clone()),
         stage_variables,
+        canary: Some(true),
         uses_stage_cache: canary.use_stage_cache,
     }
 }

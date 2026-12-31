@@ -105,6 +105,11 @@ use crate::ops::types::{
 mod mpa;
 pub use mpa::*;
 
+/// The statuses a primary email update carries, driven over the record itself so
+/// each clock-owed transition is exercised at the instant it is owed at.
+#[cfg(test)]
+mod tests;
+
 /// The `AccountState` an account this emulator knows carries.
 ///
 /// `AccountState` is modelled `ACTIVE | CLOSED | PENDING_ACTIVATION | SUSPENDED`
@@ -453,7 +458,7 @@ pub fn seeded_primary_email_account_id(address: &str) -> Option<&str> {
 pub const MAX_ACCOUNTS: usize = 1_000;
 
 /// The `PrimaryEmailUpdateStatus` an update carries from the moment
-/// `StartPrimaryEmailUpdate` records it: `PENDING`, one of that enum's four
+/// `StartPrimaryEmailUpdate` records it: `PENDING`, one of that enum's five
 /// values (`PRIMARY_EMAIL_UPDATE_STATUS_VALUES` in `ops::types`).
 ///
 /// `PENDING` is not a status the CLOCK moves on: Account Management sends a
@@ -464,8 +469,10 @@ pub const MAX_ACCOUNTS: usize = 1_000;
 pub const PENDING_PRIMARY_EMAIL_UPDATE_STATUS: &str = "PENDING";
 
 /// The `PrimaryEmailUpdateStatus` an update carries from the moment
-/// `AcceptPrimaryEmailUpdate` confirms it: `ACCEPTED`, another of that enum's
-/// four values.
+/// `AcceptPrimaryEmailUpdate` confirms it on an account no approval team
+/// protects: `ACCEPTED`, another of that enum's five values — the acceptance of
+/// a protected account writes the approval-gated one instead
+/// ([`PENDING_APPROVAL_PRIMARY_EMAIL_UPDATE_STATUS`]).
 ///
 /// `ACCEPTED` is NOT terminal — the request has been accepted and the address
 /// change still has to be applied — so the clock owes the update its
@@ -658,7 +665,10 @@ impl AlternateContactType {
 /// The ONE statement of that rule — the counterpart of [`region_opt_target`]
 /// and [`validated_contact_information`] — so `PutAlternateContact`,
 /// `GetAlternateContact` and `DeleteAlternateContact` all decide through it,
-/// each keeping only the mapping into its own operation's error enum. Which
+/// each after the account-target rule, which is one decision taken whole before
+/// a handler decides anything of its own, and before the store is written, so a
+/// refused put stores nothing. Each caller keeps only the mapping into its own
+/// operation's error enum. Which
 /// values name a contact type, and which refusal every other value earns,
 /// changes here alone and cannot drift between the three operations.
 pub fn alternate_contact_type_target(

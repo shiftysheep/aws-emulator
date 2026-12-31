@@ -66,9 +66,8 @@ fn size_plane(code: &str, quota_name: &str, measured: &str, limit: f64, unit: &s
 /// available here states — are left to the default-quota-set gap rather than published
 /// under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the rest of that
 /// service's catalog: a code identifies ONE quota, so a row whose own published facts this
-/// catalog cannot cite is not published at all — which is why the DRAFT-version plane of a
-/// detector is published under no row: the name the recorded listing states under the code
-/// that plane is published with is not among the data available here.
+/// catalog cannot cite is not published at all — which is why the rows under the two codes
+/// that listing reports with no name of their own are published under no row.
 pub(in crate::state) fn frauddetector_quotas() -> Vec<QuotaRow> {
     vec![
         // The account's rule-engine planes: the outcomes a rule may return, the detectors
@@ -79,7 +78,11 @@ pub(in crate::state) fn frauddetector_quotas() -> Vec<QuotaRow> {
         // The VERSIONS of ONE model, counted on the model rather than on the account, and
         // the versions of ONE DETECTOR, counted on the detector.
         counted_plane("L-17F80A78", "Versions per model", 200.0),
-        counted_plane("L-10D6B82C", "Versions per detector", 100.0),
+        // The detector's version plane, whose published sentence names the DRAFT versions it
+        // counts rather than the plane the row's own name states, so the row carries that
+        // sentence rather than the counted class's form around its name.
+        counted_plane("L-10D6B82C", "Versions per detector", 100.0)
+            .describe("Maximum number of draft versions per detector."),
         counted_plane("L-4CB84A5D", "Rules per account", 5000.0),
         // The TRAINING planes: how many model trainings run at once for the whole account,
         // and how many run at once for ONE model. The account plane's sentence states the
@@ -92,16 +95,14 @@ pub(in crate::state) fn frauddetector_quotas() -> Vec<QuotaRow> {
             .describe("Maximum total number of concurrent training jobs per account."),
         counted_plane("L-46EB4650", "Concurrent training jobs per model", 1.0),
         // The PREDICTION rate: the requests of one operation a caller may make per second,
-        // at the limit a source available here states for this code, and published as
-        // ADJUSTABLE — the one row of this catalog that is, which is what that source states
-        // for it. This service publishes no SOURCED rate sentence, so the row carries its
-        // counted class's wording around the plane its own name states, marked here and
-        // replaced the moment its own sentence can be sourced (see the module header); the
-        // WINDOW AWS publishes the rate over is not among that data either, so the row
-        // publishes none rather than one named in this file.
+        // at the limit a source available here states for this code, published as ADJUSTABLE
+        // — the one row of this catalog that is, which is what that source states for it —
+        // and with the sentence it states under the code, which words the allowance as the
+        // API CALLS a caller may make. The WINDOW AWS publishes the rate over is not among
+        // that data, so the row publishes none rather than one named in this file.
         quota("Rate of GetPrediction requests", 200.0)
             .code("L-7D855745")
-            .describe("Maximum number of GetPrediction requests per second."),
+            .describe("Maximum number of GetPrediction API calls that you can make per second."),
         // The account's MODEL plane, and the models ONE detector version may hold.
         counted_plane("L-A499790A", "Models per account", 50.0),
         counted_plane(
@@ -126,5 +127,37 @@ pub(in crate::state) fn frauddetector_quotas() -> Vec<QuotaRow> {
             256.0,
             "Kilobytes",
         ),
+        // The DEPLOYED model versions and the account's EVENT TYPE plane: two more rows of
+        // the counted class, each published under the code, with the name and at the limit a
+        // source available here states for it.
+        counted_plane("L-2A06444E", "Deployed model versions", 5.0),
+        counted_plane("L-6952AC52", "EventType per account", 100.0),
+        // The Event Type statistics updates that run at once: a TOTAL concurrency of the
+        // account like the training-job row above, so it carries that class's sentence — the
+        // total worded before what is counted and the account named at the end — rather than
+        // the counted class's form around its own name, and it is published as adjustable.
+        quota(
+            "Total concurrent Event Type statistics update operations",
+            1.0,
+        )
+        .code("L-71AAD453")
+        .describe(
+            "Maximum total number of concurrent Event Type statistics update operations per \
+             account.",
+        ),
+        // The account's LIST plane, one more row of the counted class, published under the
+        // code and with the name a source available here states for it. Its own limit is not
+        // among that data, so it carries the figure this service publishes its other
+        // account-wide ENTITY plane at ([`ACCOUNT_ENTITY_LIMIT`], the sourced figure of the
+        // model plane above) rather than a number chosen here, and it is replaced the moment
+        // its own figure can be sourced (see the module header).
+        counted_plane("L-889822E1", "Lists per account", ACCOUNT_ENTITY_LIMIT),
     ]
 }
+
+/// The resources of ONE of this service's account-wide entity planes an account may hold.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this figure
+/// for the MODEL plane of the account, so it is the limit that class is published at rather
+/// than one row's own.
+const ACCOUNT_ENTITY_LIMIT: f64 = 50.0;

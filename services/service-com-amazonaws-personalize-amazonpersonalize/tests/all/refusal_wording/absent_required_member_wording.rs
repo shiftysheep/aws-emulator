@@ -21,14 +21,17 @@
 //! (`smithy_query(query="operation", operation="<Operation>")`), written out here rather than
 //! read from the handler, so a test asserting the emulator's own constant cannot pass itself.
 //!
-//! The last suites cover the one member of this family the MODEL leaves optional while the
-//! service requires it — the IAM service role a dataset import job reads its data under —
-//! whose absence is refused by that service's own sentence, before the dataset the request
-//! names is resolved.
+//! The last suites cover the members of this family the MODEL leaves optional while the
+//! service requires them — the IAM service role a dataset import job reads its data under,
+//! and each half of the dataset group's documented `roleArn`/`kmsKeyArn` pair — whose
+//! absence is refused by that service's own sentence for the missing half, before anything
+//! the request names is resolved.
 
 use serde_json::{json, Value};
 
-use crate::dataset_group_lifecycle::{error_code, error_message, Emulator, ACCOUNT, REGION};
+use crate::dataset_group_lifecycle::{
+    error_code, error_message, list_all, Emulator, ACCOUNT, REGION,
+};
 
 /// The status AWS answers an input-constraint refusal with.
 const REFUSED_STATUS: u16 = 400;
@@ -303,7 +306,7 @@ async fn an_import_job_naming_no_service_role_is_refused_before_the_dataset_is_r
     );
     let message = error_message(&answered);
     assert_eq!(
-        message, "Please provide a valid Role ARN",
+        message, MISSING_ROLE_MESSAGE,
         "case {case:?}: expected the role sentence, got {message:?}"
     );
 }
@@ -343,6 +346,205 @@ async fn an_import_job_that_names_a_service_role_is_judged_against_the_store() {
         message,
         format!("The given dataset does not exist: {arn}"),
         "case {case:?}: expected the dataset lookup's sentence, got {message:?}"
+    );
+}
+
+/// What this service answers a request that needs an IAM role and names none — the same
+/// sentence whether the role is the one a job reads its data under or the one a KMS key has
+/// to arrive with.
+///
+/// Written out here rather than read from `crate::state` for this file's reason: a test
+/// asserting the emulator's own constant would pass whatever that constant said.
+const MISSING_ROLE_MESSAGE: &str = "Please provide a valid Role ARN";
+
+/// The other direction of the dataset group's documented pair: a role named without the KMS
+/// key it is only valid alongside. Written out here for the same reason.
+const MISSING_KMS_KEY_MESSAGE: &str =
+    "Provide a non-empty value for kms key arn for the provided role.";
+
+/// A well-formed KMS key ARN, which `com.amazonaws.personalize#KmsKeyArn` admits: its
+/// expression (`^arn:aws.*:kms:.*:[0-9]{12}:key/`, from
+/// `smithy_query(query="shape", shape="KmsKeyArn")`) fixes neither the partition suffix nor
+/// the region, so a row may vary both.
+fn kms_key_arn(partition: &str, region: &str, key_id: &str) -> String {
+    format!("arn:{partition}:kms:{region}:{ACCOUNT}:key/{key_id}")
+}
+
+/// A role ARN in a named partition, which `com.amazonaws.personalize#RoleArn`'s expression
+/// (`^arn:([a-z\d-]+):iam::\d{12}:role/?[a-zA-Z_0-9+=,.@\-_/]+$`) admits alongside a path
+/// and the punctuation its last character class lists.
+fn partition_role_arn(partition: &str, path_and_name: &str) -> String {
+    format!("arn:{partition}:iam::{ACCOUNT}:role/{path_and_name}")
+}
+
+/// One row: a dataset-group create carrying exactly ONE half of the pair, never the other.
+struct PairingRow {
+    case: &'static str,
+    body: Value,
+    /// The ARN the request DID carry: the sentence may echo no part of it.
+    supplied: String,
+    expected: &'static str,
+}
+
+fn pairing_rows() -> Vec<PairingRow> {
+    let recorded_key = kms_key_arn("aws", REGION, "11111111-2222-3333-4444-555555555555");
+    let gov_key = kms_key_arn("aws-us-gov", "us-gov-west-1", "mrk-9f0e1d2c3b4a5968");
+    let cn_key = kms_key_arn("aws-cn", "cn-north-1", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9");
+    let plain_role = role_arn("PairingKeyAccess");
+    let path_role = partition_role_arn("aws", "service-role/PairingPathAccess");
+    let punctuated_role = partition_role_arn("aws-us-gov", "Pairing.Access+Role@example.com");
+    vec![
+        // The recorded case: a key with no role at all.
+        PairingRow {
+            case: "a key without a role",
+            body: json!({"name": "pairing-key-only", "kmsKeyArn": recorded_key.clone()}),
+            supplied: recorded_key,
+            expected: MISSING_ROLE_MESSAGE,
+        },
+        // The other recorded direction: a role with no key.
+        PairingRow {
+            case: "a role without a key",
+            body: json!({"name": "pairing-role-only", "roleArn": plain_role.clone()}),
+            supplied: plain_role,
+            expected: MISSING_KMS_KEY_MESSAGE,
+        },
+        // A key in another partition and region, on a DOMAIN group: neither the shape of
+        // the value nor the rest of the request changes the sentence.
+        PairingRow {
+            case: "a multi-Region key of another partition without a role, on a domain group",
+            body: json!({
+                "name": "pairing-gov-key-only",
+                "domain": "ECOMMERCE",
+                "kmsKeyArn": gov_key.clone(),
+            }),
+            supplied: gov_key,
+            expected: MISSING_ROLE_MESSAGE,
+        },
+        // A key in a third partition, on a create that also carries tags.
+        PairingRow {
+            case: "a key of a third partition without a role, on a tagged create",
+            body: json!({
+                "name": "pairing-cn-key-only",
+                "kmsKeyArn": cn_key.clone(),
+                "tags": [{"tagKey": "team", "tagValue": "pairing"}],
+            }),
+            supplied: cn_key,
+            expected: MISSING_ROLE_MESSAGE,
+        },
+        // A role carrying a PATH, on a domain group with tags.
+        PairingRow {
+            case: "a service role with a path, without a key",
+            body: json!({
+                "name": "pairing-path-role-only",
+                "domain": "VIDEO_ON_DEMAND",
+                "roleArn": path_role.clone(),
+                "tags": [{"tagKey": "team", "tagValue": "pairing"}],
+            }),
+            supplied: path_role,
+            expected: MISSING_KMS_KEY_MESSAGE,
+        },
+        // A role of another partition, named with the punctuation its expression admits.
+        PairingRow {
+            case: "a punctuated role of another partition, without a key",
+            body: json!({
+                "name": "pairing-punctuated-role-only",
+                "roleArn": punctuated_role.clone(),
+            }),
+            supplied: punctuated_role,
+            expected: MISSING_KMS_KEY_MESSAGE,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_dataset_group_naming_one_half_of_the_key_pair_reads_the_missing_half_s_sentence() {
+    let emulator = Emulator::new();
+
+    // `kmsKeyArn` and `roleArn` are documented as a pair in both directions ("If you
+    // specify a KMS key, you must also include an Identity and Access Management (IAM) role
+    // that has permission to access the key" — `smithy_query(query="doc",
+    // shape="CreateDatasetGroup")`; "Supplying an IAM role is only valid when also
+    // specifying a KMS key" — the same model's `CreateDatasetGroupRequest$roleArn`), and the
+    // model leaves BOTH optional, so each mis-pairing is refused by this service's own fixed
+    // sentence for the half the request left out rather than by the boundary's envelope.
+    for row in pairing_rows() {
+        let PairingRow {
+            case,
+            body,
+            supplied,
+            expected,
+        } = row;
+        let (status, answered) = emulator.call("CreateDatasetGroup", body).await;
+        assert_eq!(
+            status, REFUSED_STATUS,
+            "case {case:?}: expected HTTP {REFUSED_STATUS}, got {status} {answered:?}"
+        );
+        assert!(
+            error_code(&answered).contains("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {answered:?}"
+        );
+        let message = error_message(&answered);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(&supplied),
+            "case {case:?}: expected the sentence to echo nothing of {supplied:?}, got \
+             {message:?}"
+        );
+    }
+
+    // None of those refusals stored a group: the pairing is judged before anything is
+    // written.
+    let listed = list_all(&emulator, "ListDatasetGroups", "datasetGroups", None, None).await;
+    assert!(
+        listed.is_empty(),
+        "case \"after the refused pairings\": expected no dataset groups, got {listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_dataset_group_naming_both_halves_of_the_key_pair_is_created_with_them() {
+    let emulator = Emulator::new();
+
+    // The check is about the PAIR, not about either member: a create naming both is served,
+    // and both reach the group a later read reports.
+    let case = "a key and the role that accesses it";
+    let key = kms_key_arn("aws", REGION, "66666666-7777-8888-9999-aaaaaaaaaaaa");
+    let role = role_arn("PairingBothHalves");
+    let (status, created) = emulator
+        .call(
+            "CreateDatasetGroup",
+            json!({"name": "pairing-both-halves", "roleArn": role, "kmsKeyArn": key}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateDatasetGroup to answer 200, got {status} {created:?}"
+    );
+    let arn = created["datasetGroupArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a datasetGroupArn, got {created:?}"))
+        .to_string();
+
+    let (status, described) = emulator
+        .call("DescribeDatasetGroup", json!({"datasetGroupArn": arn}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeDatasetGroup to answer 200, got {status} {described:?}"
+    );
+    let group = &described["datasetGroup"];
+    assert_eq!(
+        group["roleArn"].as_str(),
+        Some(role.as_str()),
+        "case {case:?}: expected the created roleArn, got {group:?}"
+    );
+    assert_eq!(
+        group["kmsKeyArn"].as_str(),
+        Some(key.as_str()),
+        "case {case:?}: expected the created kmsKeyArn, got {group:?}"
     );
 }
 

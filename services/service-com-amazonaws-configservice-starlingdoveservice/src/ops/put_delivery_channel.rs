@@ -4,7 +4,8 @@
 //! Creates or updates THE delivery channel of this account and Region, persisting it
 //! in [`crate::state`] so `DescribeDeliveryChannels` reads the same record back — once the
 //! delivery it configures is one Config could make: into a bucket Amazon S3 holds, under
-//! the configuration recorder's own IAM role.
+//! the configuration recorder's own IAM role, and with the writability probe Config writes
+//! into that bucket accepted by it.
 //!
 //! Every precondition is judged BEFORE the store is written, so a put Config refuses
 //! leaves the channel this account already holds exactly as it was: a failed
@@ -309,6 +310,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
                 .into());
+            }
+
+            // Config establishes that it can deliver through the channel by WRITING the
+            // writability probe into that bucket, under the prefix the channel configures
+            // ([`crate::state::write_delivery_writability_probe`]): the channel is taken
+            // only once the destination has really taken an object from the delivery
+            // principal, so a channel that reports configured is one something can be
+            // delivered to. A write Amazon S3 itself withholds is the delivery the account
+            // does not permit — the same refusal class the authorization above raises, and
+            // worded after the same denied call — and it is raised BEFORE the store is
+            // written, so the channel this account already holds survives it. An answer
+            // that establishes nothing about the write grounds no refusal, exactly as an
+            // unread bucket policy does.
+            let probe = crate::state::write_delivery_writability_probe(
+                ctx.callback(),
+                &region,
+                bucket,
+                prefix,
+            )
+            .await;
+            if probe == crate::state::WritabilityProbe::Denied {
+                return Err(
+                    PutDeliveryChannelErrorModeled::InsufficientDeliveryPolicyException(
+                        InsufficientDeliveryPolicyException {
+                            message: Some(crate::state::insufficient_delivery_policy_message(
+                                bucket,
+                                crate::state::DeliveryCheck::ObjectWrite,
+                                prefix,
+                                role_arn.as_deref(),
+                            )),
+                        },
+                    )
+                    .into(),
+                );
             }
         }
 

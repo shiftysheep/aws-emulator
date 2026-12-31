@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListKeys
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListKeys`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListKeys::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the API key resources persisted in
+//! [`crate::state::ComAmazonawsLocationLocationserviceState::api_keys`], one entry per key
+//! in `KeyName` order, paginated with an opaque cursor, and filtered to the `Active` or the
+//! `Expired` keys when the request states a `Filter`. A key a delete retired is not
+//! reported. A pure read — it writes nothing. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -118,6 +115,19 @@ impl From<ListKeysErrorModeled> for ListKeysError {
     }
 }
 
+/// The input member a rejected pagination cursor is reported under.
+const NEXT_TOKEN_MEMBER: &str = "NextToken";
+
+/// This operation's channel for a member the request got wrong: the shape comes from
+/// [`crate::state::field_validation_exception`], which every operation shares; only the
+/// lift into this operation's own error enum is local.
+fn field_validation_failed(member: &str, why: String) -> ListKeysError {
+    ListKeysErrorModeled::ValidationException(crate::state::field_validation_exception(
+        member, why,
+    ))
+    .into()
+}
+
 /// The `ListKeys` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -154,18 +164,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListKeys` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListKeysErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListKeys"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListKeysErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // A cursor this service did not mint is refused rather than read as a key name: a
+        // client cannot be silently handed the wrong page.
+        let start = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::decode_next_token(crate::state::API_KEYS_CURSOR, token)
+                    .map_err(|why| field_validation_failed(NEXT_TOKEN_MEMBER, why))?,
+            ),
+            None => None,
+        };
+        let limit = crate::state::page_size(input.max_results);
+        // `ListKeysRequest$Filter`: "Optionally filter the list to only Active or Expired
+        // API keys" — which keys the listing reports at all, asked of the instant this
+        // request is answered at.
+        let status = input
+            .filter
+            .as_ref()
+            .and_then(|filter| filter.key_status.as_deref());
+        let now = crate::state::now_millis();
+
+        let store = state.lock();
+        let lower = match start.as_deref() {
+            Some(key) => ::std::ops::Bound::Included(key),
+            None => ::std::ops::Bound::Unbounded,
+        };
+
+        let mut entries = Vec::new();
+        let mut next_token = None;
+        for key in store
+            .api_keys
+            .range::<str, _>((lower, ::std::ops::Bound::Unbounded))
+            .map(|(_, key)| key)
+            .filter(|key| status.is_none_or(|status| key.has_key_status(status, now)))
+        {
+            if entries.len() == limit {
+                // One reportable key beyond the page: its name is the next page's
+                // inclusive start key.
+                next_token = Some(crate::state::encode_next_token(
+                    crate::state::API_KEYS_CURSOR,
+                    &key.name,
+                ));
+                break;
+            }
+            entries.push(ListKeysResponseEntry {
+                key_name: key.name.clone(),
+                description: key.description.clone(),
+                restrictions: key.restrictions.clone(),
+                create_time: crate::state::to_date_time(key.create_time),
+                // `ListKeysResponseEntry$ExpireTime` is required, so a key that never
+                // expires is reported at the instant every key read reports for one
+                // ([`crate::state::ApiKey::reported_expire_time`]).
+                expire_time: crate::state::to_date_time(key.reported_expire_time()),
+                update_time: crate::state::to_date_time(key.update_time),
+            });
+        }
+
+        Ok(ListKeysOutput {
+            entries,
+            next_token,
+        })
     }
 }

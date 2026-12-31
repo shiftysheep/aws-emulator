@@ -167,6 +167,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The id a request names the MEMBER by carries the constraints of the shape the
+        // modelled union's variant targets, which the boundary walk does not visit: a
+        // value outside them is a bad request rather than a member that is missing
+        // (`crate::state::member_id_message`).
+        if let Some(message) = crate::state::member_id_message(&input.member_id, "memberId") {
+            return Err(
+                ListGroupMembershipsForMemberErrorModeled::ValidationException(
+                    crate::state::validation(message),
+                )
+                .into(),
+            );
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListGroupMembershipsForMemberErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

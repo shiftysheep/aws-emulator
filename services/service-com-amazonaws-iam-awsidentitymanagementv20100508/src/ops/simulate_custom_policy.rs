@@ -287,7 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // scenario it declares carries the resources that scenario needs, and no axis of
         // the work it asks for is past its bound
         // (`crate::state::simulated_decisions::request_defect`).
-        if let Some(defect) = simulation::request_defect(&simulation::SimulationInput {
+        let simulated_request = simulation::SimulationInput {
             documents: &supplied,
             boundary: &boundary,
             organization_levels: &organization_levels,
@@ -296,7 +296,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             context_entries: input.context_entries.as_deref(),
             action_names: &input.action_names,
             resource_handling_option: input.resource_handling_option.as_deref(),
-        }) {
+        };
+        if let Some(defect) = simulation::request_defect(&simulated_request) {
             return Err(invalid_input(defect));
         }
         // "CallerArn is required if you include a ResourcePolicy so that the policy's

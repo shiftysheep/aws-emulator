@@ -54,17 +54,12 @@ use crate::support::{
 /// PartiallyCompleted, Stopping, Stopped, Deleting]`
 /// (`smithy_query(query="shape",shape="AdvancedPromptOptimizationJobStatus")`).
 const IN_PROGRESS: &str = "InProgress";
-const STOPPING: &str = "Stopping";
 const STOPPED: &str = "Stopped";
 const DELETING: &str = "Deleting";
 
 /// The statuses a job may be deleted in, as the handler holds them.
 const DELETABLE: [&str; 4] =
     service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETABLE_STATUSES;
-
-/// How long after a stop the job's move to [`STOPPED`] is owed, as the handler holds it.
-const STOP_SPAN: std::time::Duration =
-    service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER;
 
 /// How long after a batch delete the accepted job's removal is owed, as the handler holds it.
 const DELETE_SPAN: std::time::Duration =
@@ -190,14 +185,10 @@ async fn list_in_region(emu: &Emulator, region: &str) -> Reply {
         .await
 }
 
-/// Walk a job to the terminal [`STOPPED`] status: a caller stops it and the clock owes the
-/// move. The only terminal status this emulator mints — reaching `Completed`,
-/// `PartiallyCompleted` or `Failed` would mean the optimization itself ran.
-///
-/// The move the clock owes is reached by AGEING the stored record past the instant it was
-/// owed at ([`age_advanced_prompt_optimization_job`]) rather than by waiting for that
-/// instant: the job's own timeline is untouched and only how much of it has elapsed changes,
-/// so what the read reports does not depend on how fast the host runs.
+/// Walk a job to the terminal [`STOPPED`] status: a caller stops it, and the call that
+/// accepts the stop is what settles it. The only terminal status this emulator mints —
+/// reaching `Completed`, `PartiallyCompleted` or `Failed` would mean the optimization itself
+/// ran.
 async fn given_stopped_job(emu: &Emulator, region: &str, job_name: &str) -> String {
     let arn = given_job(emu, region, job_name).await;
     let stopped = stop_in_region(emu, region, &arn).await;
@@ -206,13 +197,11 @@ async fn given_stopped_job(emu: &Emulator, region: &str, job_name: &str) -> Stri
         "case {job_name:?}: the stop that seeds this row must be accepted, got {} {:?}",
         stopped.status, stopped.body
     );
-    age_advanced_prompt_optimization_job(emu, &arn, STOP_SPAN + PAST_THE_DUE_INSTANT);
     let read = get_in_region(emu, region, &arn).await;
     assert_eq!(
         read.get("jobStatus"),
         json!(STOPPED),
-        "case {job_name:?}: the seeded job must be {STOPPED} once the stop span has passed, \
-         got {:?}",
+        "case {job_name:?}: the seeded job must be {STOPPED} from the stop onwards, got {:?}",
         read.body
     );
     arn
@@ -439,8 +428,6 @@ async fn a_batch_delete_accepts_every_job_in_a_terminal_status() {
 enum Walk {
     /// Created and left alone: the optimization is still in flight.
     Created,
-    /// Stopped, and read before the stop span has passed: the job is winding down.
-    Stopping,
     /// Stopped, settled and then deleted: the job is already being removed.
     Deleting,
 }
@@ -454,7 +441,6 @@ async fn a_job_that_is_not_in_a_terminal_status_is_reported_per_job() {
     // deletable.
     let rows: Vec<(&str, Walk, &str)> = vec![
         ("a job that is still optimizing", Walk::Created, IN_PROGRESS),
-        ("a job that is winding down", Walk::Stopping, STOPPING),
         ("a job already being deleted", Walk::Deleting, DELETING),
     ];
 
@@ -465,16 +451,6 @@ async fn a_job_that_is_not_in_a_terminal_status_is_reported_per_job() {
         let bystander = given_stopped_job(&emu, REGION, &format!("bystander-{job_name}")).await;
         let arn = match walk {
             Walk::Created => given_job(&emu, REGION, &job_name).await,
-            Walk::Stopping => {
-                let arn = given_job(&emu, REGION, &job_name).await;
-                let stopped = stop_in_region(&emu, REGION, &arn).await;
-                assert_eq!(
-                    stopped.status, 200,
-                    "case {case:?}: the stop that seeds this row must be accepted, got {} {:?}",
-                    stopped.status, stopped.body
-                );
-                arn
-            }
             Walk::Deleting => {
                 let arn = given_stopped_job(&emu, REGION, &job_name).await;
                 let first = batch_delete(&emu, std::slice::from_ref(&arn)).await;

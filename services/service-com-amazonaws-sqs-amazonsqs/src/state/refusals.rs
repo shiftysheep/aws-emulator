@@ -398,44 +398,37 @@ pub enum AttributeRefusal {
 /// `create_only` attribute; `fifo` says whether the queue the map applies to is a FIFO
 /// queue, which is what makes the FIFO-only attributes applicable.
 ///
-/// A map carrying SEVERAL faulty attributes is refused for ONE of them, and WHICH one the two
-/// calls settle differently, because the two judge different things — the same split the rest of
-/// this validator already draws between them. Five classes of fault, named by what the value
-/// was held to:
+/// A map carrying SEVERAL faulty attributes is refused for ONE of them, picked by the CLASS the
+/// fault falls in and never by the order the request wrote its keys in — six classes, judged in
+/// the order [`value_fault_position`] and [`name_fault_position`] set out:
 ///
-/// 1. a value the attribute's published form does not admit AT ALL, the class Amazon SQS words
-///    as an unsupported one ([`AttributeFault::UnsupportedValue`]);
-/// 2. text the service could not READ as the attribute's form
+/// 1. a value the attribute's published value SET does not hold at all
+///    ([`AttributeFault::UnsupportedValue`]);
+/// 2. on a WRITE, text the service could not READ as the attribute's form
 ///    ([`AttributeFault::MalformedValue`]);
-/// 3. a NAME this call does not have for the queue it addresses ([`AttributeFault::Name`]);
-/// 4. a value it did read, which then fell outside a bound the attribute publishes
-///    ([`AttributeFault::OutOfBoundsValue`]);
-/// 5. the one change no queue admits, the queue-type designator on a queue that carries it
+/// 3. a value it read, standing ABOVE the largest that attribute takes
+///    ([`AttributeFault::AboveMaximumValue`]), beside a NAME this call does not have for the queue
+///    it addresses ([`AttributeFault::Name`]) — the one band two classes share, settled between
+///    the attribute names themselves: the unrecognised key is answered where it comes before every
+///    attribute standing there with it, and that attribute where it does not;
+/// 4. on a CREATE, the text of class 2, which that call judges after the value it could read;
+/// 5. a value it read, standing BELOW the smallest that attribute takes
+///    ([`AttributeFault::BelowMinimumValue`]);
+/// 6. the one change no queue admits, the queue-type designator on a queue that carries it
 ///    ([`AttributeFault::UnchangeableValue`]).
 ///
-/// * A CREATE judges the attribute SET it is about to build the queue from, so it judges the map
-///   as a whole: the classes are answered in the order above
-///   ([`created_fault_position`]) and, within one class, the attribute the `Attributes`
-///   documentation lists first ([`documented_position`]) — never the order the request's keys
-///   arrived in.
-/// * A WRITE to a queue that already exists judges the entries it is about to STORE, one after
-///   another in the order the REQUEST WROTE THEM ([`written_fault_position`]): an unrecognised
-///   name beside a refused value, and a document that is no document beside a number outside its
-///   range, are each answered for whichever of the two the request wrote first. Two classes
-///   stand outside that sequence — a value the published form does not admit at all is answered
-///   ahead of every entry, and the one change no queue admits once every other entry has been.
+/// Within ONE class the attribute the model lists first is the one answered
+/// ([`listed_position`]), and a map naming two attributes the call does not have is answered for
+/// the key the request wrote first.
 ///
-/// RECORDED, over pairs supplied in BOTH key orders: a write of one pair of faulty values is
-/// answered for one of them and the SAME pair written the other way round for the other, with no
-/// other difference between the two requests, while a create carrying two faulty values is
-/// answered for the same attribute whichever order it wrote them in. The VALUE classes themselves
-/// are ordered by how far the value is from being a value of that attribute at all: one the
-/// published FORM does not admit (outside a published value set, and a permission document in a
-/// format the attribute does not support — the two faults Amazon SQS words as unsupported) was
-/// never read, so there is nothing of it left to judge and it comes first; then text the service
-/// could not READ as the attribute's form, which it did try to; then a value that WAS read and
-/// fell outside a published bound; and last the one value that asks for a change no queue admits,
-/// which is unexceptionable in itself and is judged once the attributes it came with have been.
+/// RECORDED, over maps supplied in BOTH key orders: a create pairing an above-maximum number with
+/// a flag whose text is neither of its two words is answered for the NUMBER and a write pairing
+/// the two for the FLAG; a map pairing an unrecognised name with a number below the smallest its
+/// attribute takes is answered for the NAME on either call, and one pairing an unrecognised name
+/// with a document that is no document for the NAME on a create and for the DOCUMENT on a write;
+/// a map pairing an unrecognised name with an above-maximum number is answered for whichever of
+/// the two names comes first; and a value outside a published value set is answered ahead of every
+/// other entry.
 ///
 /// A name this call does not TAKE for the queue it addresses is an UNKNOWN attribute whichever
 /// rule put it out of reach ([`unknown_attribute_name`]): an attribute only
@@ -455,129 +448,167 @@ pub fn validate_attributes(
     on_create: bool,
     fifo: bool,
 ) -> Result<(), AttributeRefusal> {
-    let mut answered: Option<((usize, usize), AttributeRefusal)> = None;
-    for (index, (name, value)) in supplied.iter().enumerate() {
+    let band = name_fault_position(on_create);
+    let mut value_choice: Option<((usize, usize), AttributeRefusal)> = None;
+    let mut name_choice: Option<(&str, AttributeRefusal)> = None;
+    let mut band_first_name: Option<&str> = None;
+    for (name, value) in supplied.iter() {
         let Some((fault, refusal)) = attribute_refusal(name, value, on_create, fifo) else {
             continue;
         };
-        let rank = match on_create {
-            true => (created_fault_position(fault), documented_position(name)),
-            false => (written_fault_position(fault), index),
-        };
-        if answered.as_ref().is_none_or(|(held, _)| rank < *held) {
-            answered = Some((rank, refusal));
+        if matches!(fault, AttributeFault::Name) {
+            // RECORDED: a map naming two attributes this call does not have is answered for the
+            // one the request wrote FIRST — the one place the request's own sequence still
+            // decides, since the two stand in no published order — so the first is the one held,
+            // and the one the band ([`name_fault_position`]) is settled with.
+            name_choice.get_or_insert((name, refusal));
+            continue;
+        }
+        let position = value_fault_position(fault, on_create);
+        if position == band && band_first_name.is_none_or(|held| name.as_str() < held) {
+            band_first_name = Some(name);
+        }
+        let rank = (position, listed_position(name));
+        if value_choice.as_ref().is_none_or(|(held, _)| rank < *held) {
+            value_choice = Some((rank, refusal));
         }
     }
-    match answered {
-        Some((_, refusal)) => Err(refusal),
-        None => Ok(()),
+    match (value_choice, name_choice) {
+        (None, None) => Ok(()),
+        (Some((_, refusal)), None) => Err(refusal),
+        (None, Some((_, refusal))) => Err(refusal),
+        (Some(((position, _), value_refusal)), Some((unknown, name_refusal))) => {
+            let answer_name = match position.cmp(&band) {
+                ::core::cmp::Ordering::Less => false,
+                ::core::cmp::Ordering::Greater => true,
+                // Both stand in the band the two classes share: the unrecognised key is answered
+                // only where it comes before EVERY attribute standing there with it.
+                ::core::cmp::Ordering::Equal => {
+                    band_first_name.is_none_or(|first| unknown < first)
+                }
+            };
+            match answer_name {
+                true => Err(name_refusal),
+                false => Err(value_refusal),
+            }
+        }
     }
 }
 
-/// Every attribute the `Attributes` member's own documentation lists, in the order it lists
-/// them: the special request parameters first, then the dead-letter ones, the server-side
-/// encryption ones, the FIFO ones and the two high-throughput ones.
+/// Every queue attribute in the order this service's model lists the names a map may be keyed
+/// by, which is the order a map carrying two faults of ONE class is judged in
+/// ([`listed_position`]) — the members no call SETS (the ones only a read reports) left out,
+/// since no map is refused for one of those as a value.
 ///
-/// Source: `smithy_query(query="doc", shape="com.amazonaws.sqs#CreateQueueRequest",
-/// member="Attributes",
-/// model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`;
-/// `SetQueueAttributes`' own `Attributes` documentation lists the same attributes in the same
-/// order, minus the queue-type designator that call does not take.
-const DOCUMENTED_ATTRIBUTE_ORDER: &[&str] = &[
-    DELAY_SECONDS,
+/// Source: `smithy_query(query="shape", shape="com.amazonaws.sqs#QueueAttributeName",
+/// model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`.
+const LISTED_ATTRIBUTE_ORDER: &[&str] = &[
+    POLICY,
+    VISIBILITY_TIMEOUT,
     MAXIMUM_MESSAGE_SIZE,
     MESSAGE_RETENTION_PERIOD,
-    POLICY,
+    DELAY_SECONDS,
     RECEIVE_MESSAGE_WAIT_TIME_SECONDS,
-    VISIBILITY_TIMEOUT,
     REDRIVE_POLICY,
-    REDRIVE_ALLOW_POLICY,
-    encryption::KMS_MASTER_KEY_ID,
-    encryption::KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
-    encryption::SQS_MANAGED_SSE_ENABLED,
     FIFO_QUEUE_ATTRIBUTE,
     CONTENT_BASED_DEDUPLICATION,
+    encryption::KMS_MASTER_KEY_ID,
+    encryption::KMS_DATA_KEY_REUSE_PERIOD_SECONDS,
     DEDUPLICATION_SCOPE,
     FIFO_THROUGHPUT_LIMIT,
+    REDRIVE_ALLOW_POLICY,
+    encryption::SQS_MANAGED_SSE_ENABLED,
 ];
 
-/// Where `name` stands in the order the `Attributes` documentation lists its attributes
-/// ([`DOCUMENTED_ATTRIBUTE_ORDER`]), and past the end of that list for a name it does not list
-/// at all — a name no attribute of this service has.
+/// Where `name` stands in the order the model lists the queue attributes
+/// ([`LISTED_ATTRIBUTE_ORDER`]), and past the end of that list for a name it does not list.
 ///
-/// RECORDED: a CREATE carrying two faults of ONE class is refused for the attribute that list
-/// names FIRST — the delay ahead of the visibility timeout, the visibility timeout ahead of the
-/// SQS-owned encryption flag — in either key order, so for that call a published list, not the
-/// spelling of the name and not the request, is what orders the attributes it judges
-/// ([`validate_attributes`]).
-fn documented_position(name: &str) -> usize {
-    DOCUMENTED_ATTRIBUTE_ORDER
+/// RECORDED: a map carrying two faults of ONE class is refused for the attribute that list names
+/// FIRST — a create carrying three numbers each above the largest its attribute takes is answered
+/// for the visibility timeout, which the list names ahead of the delay and of the receive wait —
+/// in either key order, so a published list, not the request's sequence, orders the attributes a
+/// map is judged by ([`validate_attributes`]).
+fn listed_position(name: &str) -> usize {
+    LISTED_ATTRIBUTE_ORDER
         .iter()
-        .position(|documented| *documented == name)
-        .unwrap_or(DOCUMENTED_ATTRIBUTE_ORDER.len())
+        .position(|listed| *listed == name)
+        .unwrap_or(LISTED_ATTRIBUTE_ORDER.len())
 }
 
-/// Where a fault stands in the order a CREATE judges the classes in: a map carrying faults of
-/// several classes is refused for one of the first class that call judges.
+/// Where a VALUE fault stands in the order the call judges the classes in: a map carrying value
+/// faults of several classes is refused for one of the first class, and within one class for the
+/// attribute the model lists first ([`listed_position`]).
 ///
-/// RECORDED: a create pairing an unrecognised name with a recognised attribute whose value could
-/// not be READ is refused for the VALUE, and the same name paired with a value that was read and
-/// then found out of range is refused for the NAME — so for a create the unknown name sits
-/// between the two value classes, and two faults of ONE class are answered for the attribute the
-/// `Attributes` documentation lists first ([`documented_position`]), whichever order the request
-/// wrote its keys in. A create judges the attribute SET it is about to build the queue from,
-/// which is a judgement of the map as a whole rather than of the request's sequence.
-fn created_fault_position(fault: AttributeFault) -> usize {
+/// The two calls agree on the ends of the order and differ in the middle. A value the attribute's
+/// published value SET does not hold at all is answered ahead of every other entry, wherever in
+/// the map it was written: it is not a value of that attribute, so there is nothing of it left to
+/// judge. A value read and found BELOW the smallest the attribute takes is judged after everything
+/// else the map carried, and the one change no queue admits — unexceptionable in itself — last of
+/// all. Between them stand text the service could not READ as the attribute's form and a value it
+/// read and found ABOVE the largest that attribute takes, and RECORDED, in either key order: a
+/// CREATE pairing the two answers the value it READ, a WRITE to a queue that already exists the
+/// text it could not. A create judges the attribute SET it is about to build the queue from, where
+/// a value it could read is the one it got further with; a write judges the entries it is about to
+/// STORE, where text it never read is the one it got least far with.
+fn value_fault_position(fault: AttributeFault, on_create: bool) -> usize {
     match fault {
         AttributeFault::UnsupportedValue => 0,
-        AttributeFault::MalformedValue => 1,
-        AttributeFault::Name => 2,
-        AttributeFault::OutOfBoundsValue => 3,
+        AttributeFault::AboveMaximumValue => name_fault_position(on_create),
+        AttributeFault::MalformedValue => match on_create {
+            true => name_fault_position(true) + 1,
+            false => 1,
+        },
+        AttributeFault::BelowMinimumValue => 3,
         AttributeFault::UnchangeableValue => 4,
+        // A name fault is not a value fault: [`name_fault_position`] is where it stands, and
+        // [`validate_attributes`] settles it against the values standing there with it.
+        AttributeFault::Name => name_fault_position(on_create),
     }
 }
 
-/// Where a fault stands in the order a WRITE to an existing queue judges the classes in.
+/// Where a NAME this call does not have for the queue it addresses stands in that same order: in
+/// the band of a value read and found ABOVE the largest its attribute takes
+/// ([`value_fault_position`]) — the one class it neither outranks nor falls behind.
 ///
-/// RECORDED, over pairs supplied in BOTH key orders: a write is refused for the attribute the
-/// REQUEST WROTE FIRST — a document that is no document beside a number outside its range is
-/// answered for whichever of the two came first, and an unrecognised name beside a refused value
-/// likewise — so a write judges the entries it is about to STORE one after another, in the order
-/// they arrived. Two classes stand outside that sequence: a value the attribute's published form
-/// does not admit at all is answered ahead of every entry (it was never read as a value of that
-/// attribute), and the one change no queue admits is answered once every other entry has been.
-fn written_fault_position(fault: AttributeFault) -> usize {
-    match fault {
-        AttributeFault::UnsupportedValue => 0,
-        AttributeFault::MalformedValue
-        | AttributeFault::Name
-        | AttributeFault::OutOfBoundsValue => 1,
-        AttributeFault::UnchangeableValue => 2,
+/// RECORDED, over maps supplied in BOTH key orders: an unrecognised name is answered ahead of text
+/// no value of the attribute's form could be read in on a CREATE and behind it on a WRITE, and
+/// ahead of a value below the smallest its attribute takes on either call; and where it stands in
+/// the band, the unrecognised key is answered where it comes before EVERY attribute standing there
+/// with it and the attribute where it does not — a create pairing an above-maximum visibility
+/// timeout with a key sorting after it is answered for the timeout, and the same pairing with a key
+/// sorting before it for the key, each in either key order. The comparison is of the names as they
+/// are WRITTEN, so a key the request spells in lower case comes after every attribute name and the
+/// band is answered for the attribute ([`validate_attributes`] settles that band, with the key the
+/// request wrote first where it named more than one).
+fn name_fault_position(on_create: bool) -> usize {
+    match on_create {
+        true => 1,
+        false => 2,
     }
 }
 
-/// The classes of attribute fault a map can carry ([`created_fault_position`] and
-/// [`written_fault_position`] are the orders the two calls judge them in, and
-/// [`validate_attributes`] what records those orders).
+/// The classes of attribute fault a map can carry ([`value_fault_position`] and
+/// [`name_fault_position`] are the order they are judged in, and [`validate_attributes`] what
+/// records that order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttributeFault {
-    /// The map gave an attribute a value its published FORM does not admit at all: one outside
-    /// a published value set ([`ATTRIBUTE_VALUE_NOT_SUPPORTED`]), or a permission document in a
-    /// format the attribute does not support ([`REDRIVE_ALLOW_POLICY_FORMAT_REASON`]). Such a
-    /// value was never read as a value of that attribute, so there is nothing of it left to
-    /// judge.
+    /// The map gave an attribute a value its published value SET does not hold at all
+    /// ([`ATTRIBUTE_VALUE_NOT_SUPPORTED`]): a value that is not one of the attribute's own, so
+    /// there is nothing of it left to judge.
     UnsupportedValue,
     /// The map gave an attribute text the service could not READ as that attribute's form: a
-    /// number that is no number, a flag that is neither of its two words, a document that is no
-    /// document. It did try to read it, which is what sets this apart from
-    /// [`AttributeFault::UnsupportedValue`].
+    /// number that is no number, a number carrying a sign where the attribute counts from zero
+    /// up, a flag that is neither of its two words, a document that is no document.
     MalformedValue,
     /// The map named an attribute this call does not have for the queue it addresses.
     Name,
-    /// The map gave an attribute a value the service DID read, which then fell outside a bound
-    /// that attribute publishes — a published range, or the size an attribute carrying text of
-    /// any length is held to.
-    OutOfBoundsValue,
+    /// The map gave an attribute a value the service DID read, standing ABOVE the largest that
+    /// attribute takes — past the top of a published range, or past the size an attribute
+    /// carrying text of any length is held to.
+    AboveMaximumValue,
+    /// The map gave an attribute a value the service DID read, standing BELOW the smallest that
+    /// attribute takes.
+    BelowMinimumValue,
     /// The map gave an attribute a value asking for a change the queue does not admit at all,
     /// whatever the value ([`QUEUE_TYPE_NOT_MODIFIABLE`]): the designator of the queue's KIND,
     /// on a queue that carries it. The name is one that queue has and the value is
@@ -761,7 +792,7 @@ fn check_attribute_value(
     };
     if !bounded {
         return Some((
-            AttributeFault::OutOfBoundsValue,
+            AttributeFault::AboveMaximumValue,
             AttributeRefusal::Value(invalid_attribute_value(spec.name)),
         ));
     }
@@ -820,8 +851,18 @@ fn check_attribute_value(
         // the only thing that says what was wrong with it. A document this service does
         // not define member by member ("a valid Amazon Web Services policy") has no such
         // sentence and is refused by name alone.
+        //
+        // Every unreadable document falls in ONE class, whichever attribute carried it and
+        // whichever sentence it carries: RECORDED, a write pairing an unreadable queue policy
+        // with an unreadable redrive PERMISSION document is answered for the queue policy, the
+        // attribute the model lists first ([`listed_position`]). An earlier reading of the
+        // recordings put the permission document in the unsupported-value class, because the
+        // sentence it carries words its fault as an unsupported FORMAT; that reading answered
+        // the permission document ahead of the queue policy, which the recording above refuses.
+        // The wording of a fault is not its class: the class the service answers ahead of every
+        // entry is the one for a value outside a published value SET.
         AttributeKind::Json => (
-            document_fault(spec.name),
+            AttributeFault::MalformedValue,
             AttributeRefusal::Value(match document_form_reason(spec.name) {
                 Some(reason) => InvalidAttributeValue {
                     message: Some(invalid_value_message_with_reason(spec.name, reason)),
@@ -832,8 +873,8 @@ fn check_attribute_value(
         // Everything else — text that is no number at all, a value that is neither of a
         // boolean's two, a number outside the range its attribute publishes — is refused by the
         // attribute's name alone: what that attribute accepts is published with the attribute,
-        // not restated per call. WHICH class the fault falls in is whether the service could
-        // read the text as that attribute's form at all ([`value_form_fault`]).
+        // not restated per call. WHICH class the fault falls in is how far the service got with
+        // the text ([`value_form_fault`]).
         _ => (
             value_form_fault(spec, value),
             AttributeRefusal::Value(invalid_attribute_value(spec.name)),
@@ -841,37 +882,45 @@ fn check_attribute_value(
     })
 }
 
-/// Which class a value of `spec`'s own form falls in: one the service could not READ as that
-/// form ([`AttributeFault::MalformedValue`]) or one it read and found outside the bound the
-/// attribute publishes ([`AttributeFault::OutOfBoundsValue`]).
-fn value_form_fault(spec: &AttributeSpec, value: &str) -> AttributeFault {
-    match spec.kind {
-        AttributeKind::Integer { .. } if value.parse::<i64>().is_ok() => {
-            AttributeFault::OutOfBoundsValue
-        }
-        _ => AttributeFault::MalformedValue,
-    }
-}
-
-/// Which class a DOCUMENT attribute's unreadable value falls in.
+/// Which class a value of `spec`'s own numeric form falls in: text the service could not READ as
+/// that form ([`AttributeFault::MalformedValue`]), or a number it read standing above
+/// ([`AttributeFault::AboveMaximumValue`]) or below ([`AttributeFault::BelowMinimumValue`]) the
+/// bound the attribute publishes.
 ///
-/// RECORDED: a write naming BOTH redrive documents unreadably is refused for the PERMISSION
-/// document in either key order, so that one is answered ahead of the other rather than with it.
-/// It is the one document fault Amazon SQS words as an unsupported FORMAT
-/// ([`REDRIVE_ALLOW_POLICY_FORMAT_REASON`]) rather than as a document that is not the map the
-/// attribute documents — the same word it refuses a value outside a published value set with
-/// ([`ATTRIBUTE_VALUE_NOT_SUPPORTED`]) — and it is answered in that same class: either way the
-/// value is one the attribute's published FORM does not admit at all, so there is nothing of it
-/// left to judge.
-fn document_fault(attribute: &str) -> AttributeFault {
-    match attribute == REDRIVE_ALLOW_POLICY {
-        true => AttributeFault::UnsupportedValue,
-        false => AttributeFault::MalformedValue,
+/// Every numeric attribute of this service publishes a range of counts — of seconds, of bytes —
+/// and every one of those ranges counts from zero up, so the form such an attribute's text is read
+/// as is a plain sequence of digits: text carrying anything else is no reading of that form at
+/// all, a SIGN as much as a letter or a decimal point, and there is no number of that attribute
+/// left for a bound to be judged against. RECORDED: a write pairing an unrecognised name with a
+/// SIGNED number is answered for the value, where a write pairing an unrecognised name with a
+/// number of digits below the smallest the attribute takes is answered for the NAME
+/// ([`value_fault_position`] is that order). An attribute whose form is not numeric carries no
+/// bound of this kind, so its refused text is simply text that could not be read.
+fn value_form_fault(spec: &AttributeSpec, value: &str) -> AttributeFault {
+    let AttributeKind::Integer { min, max } = spec.kind else {
+        return AttributeFault::MalformedValue;
+    };
+    // A bound of a range that counts from zero up, as the digits a value of it is read as: a
+    // bound below zero is not one of those ranges, and reading it as zero leaves every value of
+    // such an attribute inside the range rather than inverting the two bands.
+    let (min, max) = (
+        u128::try_from(min).unwrap_or(0),
+        u128::try_from(max).unwrap_or(0),
+    );
+    match value.parse::<u128>() {
+        Ok(read) if read > max => AttributeFault::AboveMaximumValue,
+        Ok(read) if read < min => AttributeFault::BelowMinimumValue,
+        // Digits beyond the widest number this reads stand above every published maximum.
+        Err(_) if value.bytes().all(|digit| digit.is_ascii_digit()) && !value.is_empty() => {
+            AttributeFault::AboveMaximumValue
+        }
+        // A reading inside the published range is no fault of this class at all: this is only
+        // reached for a value some other rule refused, which is text this one did not read.
+        Ok(_) | Err(_) => AttributeFault::MalformedValue,
     }
 }
 
 /// The page size a request SUPPLIED for a listing, or `None` when it named none.
-///
 /// A page-size member of this service is boxed — it carries a value only when the caller
 /// set one — so a request asking for ZERO results names no page size at all: it is the
 /// request that sets none, which every listing answers with its own default page
@@ -939,6 +988,23 @@ pub fn no_changeable_message_batch_failure(
         }
         other => unresolvable_receipt_handle_batch_failure(other, parts),
     }
+}
+
+/// The `Code` and `Message` a batch entry fails with when it supplied NO value for the
+/// receipt handle it has to name.
+///
+/// A handle is what the entry had to supply and no handle is what it supplied, so the entry
+/// is reported under the class this API words every unusable handle with
+/// ([`RECEIPT_HANDLE_IS_INVALID_CODE`]) — the class a consumer branches on to drop or
+/// re-receive the message — carrying the sentence that names the parameter the entry did not
+/// carry ([`missing_parameter_message`]), which is the same sentence the single-message form
+/// of the call is refused with. The entry's place in the request is NOT part of it: the entry
+/// names itself by its own `Id`, which is what a batch result reports it under.
+pub fn absent_receipt_handle_batch_failure() -> (&'static str, Option<String>) {
+    (
+        RECEIPT_HANDLE_IS_INVALID_CODE,
+        Some(missing_parameter_message(RECEIPT_HANDLE_PARAMETER)),
+    )
 }
 
 /// The `Code` and `Message` a batch entry fails with when the receipt handle it names is one

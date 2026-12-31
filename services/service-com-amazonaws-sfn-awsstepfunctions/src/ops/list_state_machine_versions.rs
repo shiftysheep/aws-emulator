@@ -194,29 +194,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
 
         // "A qualified state machine ARN can either refer to a Distributed Map state
-        // defined within a state machine, a version ARN, or an alias ARN." This
-        // operation lists "versions for the specified state machine", so none of the
-        // three is an ARN whose versions it can list: a Distributed Map state is
-        // refused through the modelled `API_DOES_NOT_SUPPORT_LABELED_ARNS` reason, and
-        // a version or an alias is a resource that has no versions of its own.
+        // defined within a state machine, a version ARN, or an alias ARN." Of the
+        // three, only a Distributed Map state is refused — through the modelled
+        // `API_DOES_NOT_SUPPORT_LABELED_ARNS` reason. A version or an alias ARN names a
+        // reference no version was published under, so the listing of the versions
+        // stored under it is EMPTY and this operation answers that empty page: the
+        // listing reports what the store holds for the ARN the request named, and
+        // holding nothing for it is not a defect in the request
+        // (`stateMachineVersions` is `@required`, so the empty list is the answer).
         if parsed.label().is_some() {
             return Err(ListStateMachineVersionsErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(crate::state::LABELED_ARN_MESSAGE.to_string()),
                     reason: Some(crate::state::VALIDATION_REASON_LABELED_ARN.to_string()),
-                },
-            )
-            .into());
-        }
-        if parsed.qualifier.is_some() {
-            return Err(ListStateMachineVersionsErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(format!(
-                        "'{}' is a qualified ARN, naming a version or an alias, which has no \
-                         versions of its own",
-                        input.state_machine_arn
-                    )),
-                    reason: None,
                 },
             )
             .into());

@@ -214,6 +214,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::revoke_instance_invoke(ctx, &region, function_arn, &removed.id).await;
         }
 
+        // And an association of an Amazon AppIntegrations event integration existed because
+        // this instance was using that integration, so it goes with this one: the record that
+        // service holds and the EventBridge rule it runs on are both taken back out through the
+        // same seam the create made them with. That service's answer is not the caller's
+        // business either — the association here is removed whatever it says.
+        if let Some(event_association_id) = removed.event_integration_association_id.as_deref() {
+            crate::state::disassociate_event_integration(&*self.engine, ctx, event_association_id)
+                .await;
+        }
+
+        // And an association of an Amazon AppIntegrations APPLICATION existed because this
+        // instance was using that application, so it goes with this one too: the record that
+        // service holds is taken back out through the same seam the create made it with, which
+        // is what makes the application deletable again once no instance holds it.
+        if let Some(application_association_id) = removed.application_association_id.as_deref() {
+            crate::state::disassociate_application(&*self.engine, application_association_id);
+        }
+
         Ok(DeleteIntegrationAssociationOutput)
     }
 }

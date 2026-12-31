@@ -220,6 +220,11 @@ async fn an_update_writes_what_it_names_and_settles_at_the_terminal_status() {
         // the two documented forms addresses it.
         let mut request = row.update.clone();
         request["gateway"] = json!(arn);
+        // The role an accepted update carries, where the row names none of its own: this surface
+        // requires it of every update that asks a gateway to change.
+        if request.get("infrastructureRoleArn").is_none() {
+            request["infrastructureRoleArn"] = json!(infrastructure_role());
+        }
         let answered = ok(&router, "UpdateGateway", request, case).await;
         assert_eq!(
             (
@@ -352,6 +357,7 @@ async fn an_update_keeps_the_placement_the_create_named() {
         "UpdateGateway",
         json!({
             "gateway": name,
+            "infrastructureRoleArn": infrastructure_role(),
             "deletionProtection": true,
             "configuration": { "hostSharedAlb": { "maxAlbCount": 4 } },
         }),

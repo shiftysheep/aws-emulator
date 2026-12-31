@@ -43,25 +43,41 @@
 //! ComAmazonawsVpclatticeMercurycontrolplaneState::tags_of), [`add_tags`](
 //! ComAmazonawsVpclatticeMercurycontrolplaneState::add_tags), [`remove_tags`](
 //! ComAmazonawsVpclatticeMercurycontrolplaneState::remove_tags)).
+//!
+//! What a DOMAIN VERIFICATION holds, the TXT record challenge its owner is asked to publish
+//! and the status a read of it derives live in the `domain_verifications` child module, which
+//! the domain-verification operations share ([`DomainVerification`],
+//! [`domain_verification`](ComAmazonawsVpclatticeMercurycontrolplaneState::domain_verification),
+//! [`insert_domain_verification`](
+//! ComAmazonawsVpclatticeMercurycontrolplaneState::insert_domain_verification)).
 
 mod access_log_subscriptions;
 mod announced_dns;
 mod auth_policies;
 mod data_plane_addresses;
+mod domain_verifications;
 mod resource_access;
 mod tags;
 mod targets;
 mod vpc_associations;
 
 pub use access_log_subscriptions::{
-    destination_is_absent, destination_not_found_message, subscribed_resource,
-    AccessLogDestination, AccessLogSubscription, KIND_ACCESS_LOG_SUBSCRIPTION,
+    default_log_type, destination_is_absent, destination_not_found_message, subscribed_resource,
+    AccessLogDestination, AccessLogSubscription, DUPLICATE_SUBSCRIPTION_MESSAGE,
+    KIND_ACCESS_LOG_SUBSCRIPTION, LOG_TYPE_RESOURCE, LOG_TYPE_SERVICE,
     MAX_ACCESS_LOG_SUBSCRIPTIONS, PREFIX_ACCESS_LOG_SUBSCRIPTION, UNRESOLVED_SUBSCRIBED_KIND,
 };
 pub use announced_dns::{
     announced_dns_entry, announced_dns_host, announced_dns_hosts, service_label,
 };
 pub use data_plane_addresses::{published_listener_addresses, ListenerAddresses};
+pub use domain_verifications::{
+    domain_verification_delete_not_found, domain_verification_key, folded_domain_name,
+    mint_challenge_value, txt_record_name, DomainVerification,
+    DOMAIN_VERIFICATION_DELETE_MESSAGE_NAME, DOMAIN_VERIFICATION_QUOTA_CODE,
+    KIND_DOMAIN_VERIFICATION, MAX_DOMAIN_VERIFICATIONS, PREFIX_DOMAIN_VERIFICATION,
+    TXT_CHALLENGE_LABEL, VERIFICATION_STATUS_PENDING, VERIFICATION_STATUS_VERIFIED,
+};
 pub use auth_policies::{
     auth_policy_target, check_auth_policy_document, AuthPolicy, AUTH_POLICY_MEMBER,
     AUTH_POLICY_STATE_ACTIVE, AUTH_POLICY_STATE_INACTIVE, AUTH_TYPE_AWS_IAM,
@@ -89,7 +105,7 @@ pub use vpc_associations::ServiceNetworkVpcAssociation;
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use ::aws_smithy_schema_server::constraints::{envelope, Violation, ViolationKind};
+use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 
 use crate::ops::types::{
     ConflictException, ResourceNotFoundException, ValidationException, ValidationExceptionField,
@@ -182,11 +198,13 @@ pub enum ResourceKind {
     ResourceGateway,
     /// A service-network/resource association (`snra-…`).
     ResourceAssociation,
+    /// A domain verification (`dv-…`).
+    DomainVerification,
 }
 
 impl ResourceKind {
     /// How many kinds there are, so a per-kind cache can hold one slot each.
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 
     /// This kind's slot in a per-kind array ([`Self::COUNT`] wide).
     pub const fn slot(self) -> usize {
@@ -202,6 +220,7 @@ impl ResourceKind {
             Self::AccessLogSubscription => 8,
             Self::ResourceGateway => 9,
             Self::ResourceAssociation => 10,
+            Self::DomainVerification => 11,
         }
     }
 
@@ -220,6 +239,7 @@ impl ResourceKind {
             Self::AccessLogSubscription => KIND_ACCESS_LOG_SUBSCRIPTION,
             Self::ResourceGateway => KIND_RESOURCE_GATEWAY,
             Self::ResourceAssociation => KIND_RESOURCE_ASSOCIATION,
+            Self::DomainVerification => KIND_DOMAIN_VERIFICATION,
         }
     }
 
@@ -237,6 +257,7 @@ impl ResourceKind {
             Self::AccessLogSubscription => PREFIX_ACCESS_LOG_SUBSCRIPTION,
             Self::ResourceGateway => PREFIX_RESOURCE_GATEWAY,
             Self::ResourceAssociation => PREFIX_RESOURCE_ASSOCIATION,
+            Self::DomainVerification => PREFIX_DOMAIN_VERIFICATION,
         }
     }
 
@@ -263,6 +284,7 @@ impl ResourceKind {
             Self::AccessLogSubscription => "ACCESS_LOG_SUBSCRIPTION",
             Self::ResourceGateway => "RESOURCE_GATEWAY",
             Self::ResourceAssociation => "SERVICE_NETWORK_RESOURCE_ASSOCIATION",
+            Self::DomainVerification => "DOMAIN_VERIFICATION",
         }
     }
 
@@ -277,6 +299,11 @@ impl ResourceKind {
     /// listener takes the same rule the other three follow: the Smithy resource name,
     /// `com.amazonaws.vpclattice#Listener`. A listener RULE follows it too, over
     /// `com.amazonaws.vpclattice#Rule`.
+    ///
+    /// A DOMAIN VERIFICATION follows it too — a READ of one the account does not hold is
+    /// refused over `DomainVerification` — while the DELETE of one words its refusal its own
+    /// way ([`domain_verification_delete_not_found`]), as this service words a not-found
+    /// refusal per the PATH that raises it.
     pub const fn message_name(self) -> &'static str {
         match self {
             Self::ServiceNetwork => "ServiceNetwork",
@@ -289,6 +316,7 @@ impl ResourceKind {
             Self::AccessLogSubscription => "AccessLogSubscription",
             Self::ResourceGateway => "ResourceGateway",
             Self::ResourceAssociation => "ServiceNetworkResourceAssociation",
+            Self::DomainVerification => "DomainVerification",
         }
     }
 
@@ -308,6 +336,7 @@ impl ResourceKind {
             Self::AccessLogSubscription => "access log subscription",
             Self::ResourceGateway => "resource gateway",
             Self::ResourceAssociation => "service network resource association",
+            Self::DomainVerification => "domain verification",
         }
     }
 
@@ -358,11 +387,13 @@ impl ResourceKind {
             Self::ResourceConfiguration => Some(RESOURCE_CONFIGURATION_NAME_PATTERN),
             Self::ResourceGateway => Some(RESOURCE_GATEWAY_NAME_PATTERN),
             // Neither an association nor an access log subscription has a name: each is
-            // named by what it binds.
+            // named by what it binds. A domain verification is named by the DOMAIN it
+            // verifies, which the model constrains by length alone.
             Self::ServiceAssociation
             | Self::VpcAssociation
             | Self::AccessLogSubscription
-            | Self::ResourceAssociation => None,
+            | Self::ResourceAssociation
+            | Self::DomainVerification => None,
         }
     }
 }
@@ -402,6 +433,26 @@ pub const DEFAULT_SHARING_ENABLED: bool = true;
 /// boundary does not refuse for this service's `tags` member, and a caller must not be
 /// able to store more tags than AWS accepts.
 pub const MAX_TAGS: usize = 200;
+
+/// How many USER tags one resource of this service may end up carrying.
+///
+/// Beside the modelled `TagMap` ceiling above, AWS holds the tag set a write would leave on
+/// a resource to the per-resource user-tag quota and refuses a write past it with HTTP 400
+/// and [`RESULTANT_TAG_SET_MESSAGE`] (SOURCE: recorded AWS behaviour for this service). A
+/// user tag is one whose key the caller owns — a key under the `aws:` prefix is applied by
+/// AWS itself ([`AWS_TAG_PREFIX`]) and is not counted against the quota.
+pub const MAX_USER_TAGS: usize = 50;
+
+/// The key prefix AWS reserves for the tags IT applies, which therefore do not count as the
+/// caller's own ([`MAX_USER_TAGS`]).
+pub const AWS_TAG_PREFIX: &str = "aws:";
+
+/// How the service refuses a write that would leave a resource carrying more than
+/// [`MAX_USER_TAGS`] user tags: fixed text over the quota itself, naming neither the
+/// resource nor how many tags were submitted (SOURCE: recorded AWS behaviour, HTTP 400).
+pub fn resultant_tag_set_message() -> String {
+    format!("The resultant tag set must not have more than {MAX_USER_TAGS} user tags.")
+}
 
 /// How many service networks this emulator will hold for the account.
 ///
@@ -1000,9 +1051,33 @@ pub const DEFAULT_LAMBDA_EVENT_STRUCTURE_VERSION: &str = "V1";
 /// protocols are `HTTP` and `HTTPS`. The default is `HTTP`."
 pub const DEFAULT_HEALTH_CHECK_PROTOCOL: &str = "HTTP";
 
-/// The health-check `path` a config gets when it omits the member: "The default path is
-/// `/`."
+/// The health-check `path` a config gets when it states none: "The default path is `/`."
+///
+/// An EMPTY path states none: `HealthCheckPath`'s own `@pattern`
+/// (`(^/[a-zA-Z0-9@:%_+.~#?&/=-]*$|(^$))`) admits the empty string, which names no URI for a
+/// probe to be sent to, so the documented default stands in for it (SOURCE: recorded AWS
+/// behaviour — a health check set with an empty path reads back with `/`).
 pub const DEFAULT_HEALTH_CHECK_PATH: &str = "/";
+
+/// Whether health checking is on for a config that omits `enabled`.
+///
+/// The member's own documentation states no default ("Indicates whether health checking is
+/// enabled."), so this is recorded AWS behaviour: the health check a target group is
+/// created with reports health checking ON.
+pub const DEFAULT_HEALTH_CHECK_ENABLED: bool = true;
+
+/// The health-check `protocolVersion` a config gets when it omits the member: the version
+/// `TargetGroupConfig`'s own `protocolVersion` documents as the default for the traffic the
+/// targets are reached over ("The protocol version. The default is `HTTP1`"), which the
+/// recorded health check of a target group created without one carries too.
+pub const DEFAULT_HEALTH_CHECK_PROTOCOL_VERSION: &str = DEFAULT_TARGET_GROUP_PROTOCOL_VERSION;
+
+/// The `httpCode` of the `matcher` a config gets when it omits the member: the one response
+/// status a target has to answer a health check with to be counted successful.
+///
+/// The member documents no default ("The codes to use when checking for a successful
+/// response from a target"), so this is recorded AWS behaviour.
+pub const DEFAULT_HEALTH_CHECK_MATCHER: &str = "200";
 
 /// The ranges `HealthCheckConfig`'s own documentation states for its numeric members,
 /// each NARROWER than the member's modelled `@range`, as (member, minimum, maximum,
@@ -1355,28 +1430,39 @@ pub fn effective_target_port(group: &TargetGroup, sent: Option<i32>) -> Option<i
     sent.or(group.config.port)
 }
 
-/// The health check as it is PERSISTED: the caller's health check with every value its
-/// documentation defaults filled in (the last column of [`HEALTH_CHECK_RANGES`],
-/// [`DEFAULT_HEALTH_CHECK_PROTOCOL`] and [`DEFAULT_HEALTH_CHECK_PATH`]).
+/// The health check as it is PERSISTED: the caller's health check with every value the
+/// service applies filled in (the last column of [`HEALTH_CHECK_RANGES`],
+/// [`DEFAULT_HEALTH_CHECK_PROTOCOL`], [`DEFAULT_HEALTH_CHECK_PATH`],
+/// [`DEFAULT_HEALTH_CHECK_ENABLED`], [`DEFAULT_HEALTH_CHECK_PROTOCOL_VERSION`] and
+/// [`DEFAULT_HEALTH_CHECK_MATCHER`]).
 ///
-/// A member whose documentation states no default is left exactly as sent: `enabled`,
-/// `protocolVersion`, `matcher`, and `port`, whose documented default is "the port that
-/// a target receives traffic on" — a property of the target, not a value this service
+/// The one member left exactly as sent is `port`, whose documented default is "the port
+/// that a target receives traffic on" — a property of the target, not a value this service
 /// can fix at create time.
 pub fn normalized_health_check(
     health_check: &crate::ops::types::HealthCheckConfig,
 ) -> crate::ops::types::HealthCheckConfig {
     let mut normalized = health_check.clone();
+    normalized.enabled = Some(normalized.enabled.unwrap_or(DEFAULT_HEALTH_CHECK_ENABLED));
     normalized.protocol = Some(
         normalized
             .protocol
             .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_PROTOCOL.to_string()),
     );
+    normalized.protocol_version = Some(
+        normalized
+            .protocol_version
+            .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_PROTOCOL_VERSION.to_string()),
+    );
     normalized.path = Some(
         normalized
             .path
+            .filter(|path| !path.is_empty())
             .unwrap_or_else(|| DEFAULT_HEALTH_CHECK_PATH.to_string()),
     );
+    normalized.matcher = Some(normalized.matcher.unwrap_or_else(|| {
+        crate::ops::types::Matcher::httpCode(DEFAULT_HEALTH_CHECK_MATCHER.to_string())
+    }));
     let defaults = HEALTH_CHECK_RANGES.iter().map(|(_, _, _, default)| *default);
     let mut filled = [0_i32; 4];
     for ((slot, sent), default) in filled
@@ -1393,14 +1479,29 @@ pub fn normalized_health_check(
     normalized
 }
 
-/// The target-group config as it is PERSISTED: the caller's config with every value its
-/// documentation defaults filled in, for the members this `group_type` supports.
+/// The target-group config as it is PERSISTED: the caller's config with every value the
+/// service applies filled in, for the members this `group_type` supports.
 ///
 /// A default is NEVER filled in for a member the type does not support (see
 /// [`CONFIG_MEMBER_SUPPORT`]), so a `LAMBDA` target group reports no protocol version
 /// and an `INSTANCE` one no Lambda event-structure version. `port` takes the default its
 /// member documents for the protocol the targets are reached over
 /// ([`default_port_for`]), which is derivable only once a protocol is known.
+///
+/// Two of those values are the service's answer to a member the create left out ENTIRELY:
+///
+/// * `healthCheck` — a type that health-checks its targets
+///   ([`CONFIG_MEMBER_SUPPORT`]: `IP`, `INSTANCE`) is created with a health check whatever
+///   the request said, so the whole block is materialised from the defaults its members
+///   carry ([`normalized_health_check`]) rather than left absent, and a caller
+///   read-modify-writing the effective settings has them;
+/// * `ipAddressType` — the address family the targets are reached over, which
+///   `TargetGroupSummary`'s own `ipAddressType` documents for a target group generally
+///   ("This is an optional parameter. If not specified, the default is `IPV4`"), so it is
+///   filled in for every type whose targets are reached at an address at all
+///   ([`reaches_targets_over_ip`]). The member may only be SENT for an `IP` target group
+///   ([`check_target_group_config`]), which is a rule about the request, not about what the
+///   resource carries.
 pub fn normalized_target_group_config(
     group_type: &str,
     config: Option<&crate::ops::types::TargetGroupConfig>,
@@ -1413,7 +1514,7 @@ pub fn normalized_target_group_config(
                 .unwrap_or_else(|| DEFAULT_TARGET_GROUP_PROTOCOL_VERSION.to_string()),
         );
     }
-    if config_member_supported(group_type, "ipAddressType") {
+    if reaches_targets_over_ip(group_type) {
         config.ip_address_type = Some(
             config
                 .ip_address_type
@@ -1430,8 +1531,33 @@ pub fn normalized_target_group_config(
     if let Some(protocol) = config.protocol.clone() {
         config.port = config.port.or_else(|| default_port_for(&protocol));
     }
-    config.health_check = config.health_check.as_ref().map(normalized_health_check);
+    if config_supports_health_check(group_type) {
+        config.health_check = Some(normalized_health_check(
+            config.health_check.as_ref().unwrap_or(&Default::default()),
+        ));
+    }
     config
+}
+
+/// Whether a target group of `group_type` reaches its targets at an IP address, which is
+/// what makes an address family (`ipAddressType`) a property of the target group at all.
+///
+/// Every type but `LAMBDA` does: a Lambda target is a function this service INVOKES rather
+/// than an address it dials, which is why no `port`, `protocol` or `vpcIdentifier` is
+/// supported for one either ([`CONFIG_MEMBER_SUPPORT`]).
+pub fn reaches_targets_over_ip(group_type: &str) -> bool {
+    config_member_supported(group_type, "protocol")
+}
+
+/// Whether a target group of `group_type` health-checks its targets at all: "Health check
+/// configurations aren't used for target groups of type `LAMBDA` or `ALB`"
+/// (`HealthCheckConfig`'s own documentation, which [`CONFIG_MEMBER_SUPPORT`] carries).
+///
+/// Both the create's default block and the update's replacement are gated on it, so one
+/// target group cannot be given a health check by one path that the other says it has none
+/// of.
+pub fn config_supports_health_check(group_type: &str) -> bool {
+    config_member_supported(group_type, HEALTH_CHECK_MEMBER)
 }
 
 /// The default port of a listener speaking `protocol`, or `None` where the `port`
@@ -1669,6 +1795,11 @@ pub struct ComAmazonawsVpclatticeMercurycontrolplaneState {
     /// subscription of a deleted service network or service goes with it
     /// ([`ComAmazonawsVpclatticeMercurycontrolplaneState::remove_access_log_subscriptions_of`]).
     pub access_log_subscriptions: HashMap<String, AccessLogSubscription>,
+    /// Keyed by `dv-…` id. At most [`MAX_DOMAIN_VERIFICATIONS`] entries, each holding one
+    /// claim in `name_index` on the domain name it verifies, released by the delete that
+    /// removes the record
+    /// ([`ComAmazonawsVpclatticeMercurycontrolplaneState::remove_domain_verification`]).
+    pub domain_verifications: HashMap<String, DomainVerification>,
     /// `<operation>/<clientToken>` -> the id the first call created, so a retry with the
     /// same `@idempotencyToken` returns that resource instead of creating a second one.
     pub idempotency_tokens: IdempotencyTokens,
@@ -2112,6 +2243,7 @@ impl ComAmazonawsVpclatticeMercurycontrolplaneState {
             }
             ResourceKind::ResourceGateway => self.resource_gateways.contains_key(id),
             ResourceKind::ResourceAssociation => self.resource_associations.contains_key(id),
+            ResourceKind::DomainVerification => self.domain_verifications.contains_key(id),
         }
     }
 
@@ -2381,21 +2513,22 @@ pub const TARGET_GROUP_NAME_PATTERN: &str = r"^(?!tg-)(?![-])(?!.*[-]$)(?!.*[-]{
 pub const RESOURCE_CONFIGURATION_NAME_PATTERN: &str =
     r"^(?!rcfg-)(?![-])(?!.*[-]$)(?!.*[-]{2})[a-z0-9-]+$";
 
-/// The `@pattern`, with the whole-value anchors stripped, as a validation error reports
-/// it.
+/// The `@pattern` as a validation error reports it: the expression the WHOLE VALUE has to
+/// match.
 ///
-/// The recorded vpc-lattice validation messages quote the pattern's BODY —
-/// "Member must satisfy regular expression pattern: (?![-])…[a-z0-9-]+" — so the
-/// anchors are dropped before the clause is built. The whole value is matched either
-/// way, so they carry nothing for the caller.
+/// A Smithy `@pattern` is a FIND, which a model makes total by writing `^`/`$` around it, and
+/// the recorded vpc-lattice validation messages quote the TOTAL expression: an expression the
+/// model anchored is quoted without those anchors — "Member must satisfy regular expression
+/// pattern: vpce-[0-9a-f]{17}" — while one the model left open at both ends is quoted with the
+/// run of characters each open end admits spelled out (`[!-~]+` as `.*[!-~]+.*`).
 ///
 /// The rule itself is the shared one every service renders a `@pattern` requirement
-/// with (`service_common::validation::unanchored`), reached rather than restated here so
-/// a constraint a handler checks by hand quotes its pattern exactly as one the request
+/// with (`service_common::validation::whole_value_expression`), reached rather than restated
+/// here so a constraint a handler checks by hand quotes its pattern exactly as one the request
 /// boundary refuses does ([`crate::service`] renders the boundary's clauses through the
 /// same function).
 fn reported_pattern(pattern: &str) -> String {
-    ::service_common::validation::unanchored(pattern)
+    ::service_common::validation::whole_value_expression(pattern)
 }
 
 /// One member whose submitted value broke a constraint, as this service reports it.
@@ -2409,6 +2542,42 @@ pub type FieldViolation = Violation;
 /// The modelled `ValidationExceptionReason` for a member whose value failed validation
 /// (`smithy_query(query="shape",shape="ValidationExceptionReason")`).
 pub const VALIDATION_REASON_FIELD: &str = "fieldValidationFailed";
+
+/// How much of a refused value a clause of this service QUOTES.
+///
+/// SOURCE: recorded AWS behaviour — a refusal of a 2049-character member quotes the first 49
+/// characters of what was sent and marks the rest ([`QUOTED_VALUE_ELISION`]), rather than
+/// echoing a value as long as the request.
+pub const MAX_QUOTED_VALUE: usize = 49;
+
+/// What a clause of this service writes where the rest of an elided value would stand.
+///
+/// SOURCE: the same recorded refusals. It is NOT the framework's own marker, which names the
+/// submitted byte count (`... [<n> bytes]`); this service's wire states that the value was cut
+/// and nothing about its size.
+pub const QUOTED_VALUE_ELISION: &str = "... (truncated)";
+
+/// `value` as a clause of this service quotes it: itself when short, its first
+/// [`MAX_QUOTED_VALUE`] characters followed by [`QUOTED_VALUE_ELISION`] when not.
+///
+/// The CHECK is always made against the value the caller sent — this is the clause's
+/// rendering alone — and the elision itself is the shared, character-boundary-safe one
+/// (`service_common::validation::echo_elided_with`), so this service states only WHERE it cuts
+/// and WHAT it writes there.
+pub fn quoted_value(value: &str) -> String {
+    ::service_common::validation::echo_elided_with(value, MAX_QUOTED_VALUE, QUOTED_VALUE_ELISION)
+        .into_owned()
+}
+
+/// `violation` with the value its clause quotes held to what this service quotes
+/// ([`quoted_value`]); a violation that carries no value (an absent member, a `@sensitive`
+/// one) is handed back untouched.
+pub fn quoting_held_value(violation: FieldViolation) -> FieldViolation {
+    Violation {
+        value: violation.value.as_deref().map(quoted_value),
+        ..violation
+    }
+}
 
 /// AWS's `ValidationException` for members whose submitted values were refused.
 ///
@@ -2428,19 +2597,42 @@ pub fn validation_exception(violations: &[FieldViolation]) -> ValidationExceptio
         !violations.is_empty(),
         "a ValidationException has to report at least one violated member"
     );
-    ValidationException {
-        message: envelope(violations).unwrap_or_default(),
+    validation_exception_in(violations, ::service_common::validation_message::envelope_over)
+        .unwrap_or_default()
+}
+
+/// [`validation_exception`] with the ENVELOPE the clauses are counted in supplied by the
+/// caller, and `None` for no violation at all.
+///
+/// The one construction both layers that refuse an input member reach — a handler checking a
+/// constraint by hand ([`validation_exception`]) and the layer in front of every operation
+/// that restates what the request boundary refused
+/// ([`crate::service::request_validation`]) — so the `message`, the `reason` and the
+/// `fieldList` of a refusal are built in one place whichever layer found the fault, and each
+/// entry's own `message` IS the clause the envelope states for that violation.
+///
+/// The envelope is the caller's because it is the one part of the construction that differs
+/// between this service's operations; both forms are the shared tree's
+/// (`service_common::validation_message`).
+pub fn validation_exception_in(
+    violations: &[FieldViolation],
+    envelope: fn(&[String]) -> Option<String>,
+) -> Option<ValidationException> {
+    let clauses: Vec<String> = violations.iter().map(FieldViolation::message).collect();
+    Some(ValidationException {
+        message: envelope(&clauses)?,
         reason: VALIDATION_REASON_FIELD.to_string(),
         field_list: Some(
             violations
                 .iter()
-                .map(|violation| ValidationExceptionField {
+                .zip(clauses)
+                .map(|(violation, clause)| ValidationExceptionField {
                     name: violation.path.clone(),
-                    message: violation.message(),
+                    message: clause,
                 })
                 .collect(),
         ),
-    }
+    })
 }
 
 /// One value a documented SERVICE RULE refuses — a rule the model carries no constraint
@@ -2507,12 +2699,12 @@ pub fn check_resource_name(
     if compiled_pattern(kind).is_some_and(|compiled| compiled.is_match(name).unwrap_or(false)) {
         return Ok(());
     }
-    Err(Violation {
+    Err(quoting_held_value(Violation {
         path: member.to_string(),
         kind: ViolationKind::Pattern(reported_pattern(pattern)),
         value: Some(name.to_string()),
         sensitive: false,
-    })
+    }))
 }
 
 /// This kind's modelled name `@pattern`, compiled once per kind; `None` for a kind
@@ -2535,6 +2727,7 @@ fn compiled_pattern(kind: ResourceKind) -> Option<&'static ::fancy_regex::Regex>
         ::std::sync::OnceLock::new(),
         ::std::sync::OnceLock::new(),
         ::std::sync::OnceLock::new(),
+        ::std::sync::OnceLock::new(),
     ];
     let pattern = kind.name_pattern()?;
     Some(COMPILED[kind.slot()].get_or_init(|| {
@@ -2542,29 +2735,90 @@ fn compiled_pattern(kind: ResourceKind) -> Option<&'static ::fancy_regex::Regex>
     }))
 }
 
-/// Refuse a `tags` map larger than the modelled `TagMap` ceiling, as the violation the
-/// boundary would report for the same trait; `Ok(())` when it fits.
+/// The member a tag map's cardinality is reported at.
 ///
-/// A map's value is rendered as its entry count, the way the framework's own collection
-/// `@length` check renders one.
-pub fn check_tag_count(tags: Option<&HashMap<String, String>>) -> Result<(), FieldViolation> {
-    check_tag_total(tags.map_or(0, HashMap::len))
+/// A request sends the tags as `tags`, but the ceiling `TagMap` declares is applied by the
+/// layer that APPLIES them to the resource, which names its own member — so a refusal of too
+/// many tags names that member rather than the one the request wrote.
+///
+/// SOURCE: recorded AWS behaviour for this service (HTTP 400 over a `tags` map past its
+/// modelled maximum, with the clause stated at `addedTags`).
+pub const TAG_APPLICATION_MEMBER: &str = "addedTags";
+
+/// The input member whose cardinality [`TAG_APPLICATION_MEMBER`] is reported for: the member
+/// every input of this model carries a tag map at
+/// (`smithy_query(query="shape",shape="TagMap")`).
+pub const TAG_MEMBER: &str = "tags";
+
+/// Refuse a tag set the resource may not be left carrying, as AWS refuses one; `Ok(())`
+/// when it may.
+///
+/// TWO bounds, in the order AWS applies them, both answered as the modelled
+/// `ValidationException` (HTTP 400) this service states every refused input in:
+///
+/// * the modelled `TagMap` `@length` ceiling ([`MAX_TAGS`]), reported at
+///   [`TAG_APPLICATION_MEMBER`] over the entries the map holds, in the construction the
+///   framework owns for a modelled constraint;
+/// * the per-resource USER-tag quota ([`MAX_USER_TAGS`]), which is not a modelled trait at
+///   all and so is reported with the service rule's own sentence
+///   ([`resultant_tag_set_message`]) over that same member.
+///
+/// The entries are stated in the order a table keyed on each tag's own key is walked in,
+/// which is the order the layer holding them enumerates them
+/// (`service_common::submitted_collections::hashed_entry_order`) — the same order a refusal
+/// the request boundary found is restated in, so one map reads the same way whichever layer
+/// refused it.
+pub fn check_tag_count(
+    tags: Option<&HashMap<String, String>>,
+) -> Result<(), ValidationException> {
+    let held: Vec<(&str, &str)> = tags
+        .map(|tags| {
+            tags.iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    check_tag_set(&held)
 }
 
-/// Refuse `count` tags on one resource, as [`check_tag_count`] refuses an over-long
-/// `tags` map: the same member, the same modelled ceiling and the same rendering, so a
-/// create that sends too many tags at once and a tag call that would accumulate too many
-/// are refused in one voice.
-pub fn check_tag_total(count: usize) -> Result<(), FieldViolation> {
-    if count > MAX_TAGS {
-        return Err(Violation {
-            path: "tags".to_string(),
+/// [`check_tag_count`] over the tag set a write would LEAVE on a resource, for the caller
+/// that holds those entries as borrowed pairs — a tag write, which accumulates onto the tags
+/// the resource already carries.
+///
+/// The one check and the one refusal for both: a create that sends too many tags at once and
+/// a tag call that would accumulate too many are refused over the same member, with the same
+/// bounds, quoting the same map in the same order — so this service cannot state one
+/// member's cardinality two ways.
+pub fn check_tag_set(entries: &[(&str, &str)]) -> Result<(), ValidationException> {
+    if entries.len() > MAX_TAGS {
+        let stated = ::service_common::submitted_collections::hashed_entry_order(entries);
+        return Err(validation_exception(&[Violation {
+            path: TAG_APPLICATION_MEMBER.to_string(),
             kind: ViolationKind::MaxLength(MAX_TAGS as i64),
-            value: Some(format!("{count} entries")),
+            value: Some(::service_common::validation::rendered_map(&stated)),
             sensitive: false,
-        });
+        }]));
     }
-    Ok(())
+    check_user_tag_quota(entries)
+}
+
+/// Refuse a tag set holding more than [`MAX_USER_TAGS`] of the caller's OWN tags; `Ok(())`
+/// when it holds no more.
+///
+/// The quota counts the tags whose keys the CALLER owns: a key under the reserved
+/// [`AWS_TAG_PREFIX`] is applied by AWS itself and is not one of them.
+pub fn check_user_tag_quota(entries: &[(&str, &str)]) -> Result<(), ValidationException> {
+    let user_tags = entries
+        .iter()
+        .filter(|(key, _)| !key.starts_with(AWS_TAG_PREFIX))
+        .count();
+    if user_tags <= MAX_USER_TAGS {
+        return Ok(());
+    }
+    Err(service_rule_exception(&ServiceRuleViolation {
+        member: TAG_APPLICATION_MEMBER.to_string(),
+        message: resultant_tag_set_message(),
+    }))
 }
 
 /// Refuse a list of targets longer than the modelled `@length` ceiling of the member it

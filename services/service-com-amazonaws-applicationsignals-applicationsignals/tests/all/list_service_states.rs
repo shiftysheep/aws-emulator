@@ -925,41 +925,28 @@ async fn the_account_selector_selects_this_account_or_nothing() {
 }
 
 /// A time range that does not run forwards is refused with `ValidationException` (HTTP 400)
-/// naming BOTH instants, and both bounds are `@required`.
+/// and the one fixed sentence, which names NEITHER instant, and both bounds are `@required`.
 ///
 /// The rows differ along the relation between the bounds (inverted, equal) and the calendar
-/// date, so the stated rendering is pinned on instants whose weekday is independently known:
-/// epoch second 1000000000 is Sunday 2001-09-09 01:46:40 UTC, 946684800 Saturday 2000-01-01.
+/// date they fall on — epoch second 1000000000 is 2001-09-09 01:46:40 UTC, 946684800
+/// 2000-01-01 — so the sentence is pinned as the answer to every such period.
 #[tokio::test]
 async fn a_range_that_does_not_run_forwards_is_refused() {
+    // Fixed text: a refused period states the RELATION between its bounds and nothing of the
+    // instants the caller sent.
+    const ORDERING_REFUSAL: &str = "Start time cannot be later than the end time";
+
     let router = router();
     seed(&router).await;
 
     let cases = [
-        (
-            "inverted bounds",
-            1_788_660_000_i64,
-            1_788_650_000_i64,
-            "Invalid start time Sun Sep 06 02:00:00 UTC 2026 and end time \
-             Sat Sep 05 23:13:20 UTC 2026 provided: start time must be before end time",
-        ),
-        (
-            "equal bounds span no time",
-            1_000_000_000,
-            1_000_000_000,
-            "Invalid start time Sun Sep 09 01:46:40 UTC 2001 and end time \
-             Sun Sep 09 01:46:40 UTC 2001 provided: start time must be before end time",
-        ),
-        (
-            "inverted across a year boundary",
-            946_684_800,
-            946_598_400,
-            "Invalid start time Sat Jan 01 00:00:00 UTC 2000 and end time \
-             Fri Dec 31 00:00:00 UTC 1999 provided: start time must be before end time",
-        ),
+        ("inverted bounds", 1_788_660_000_i64, 1_788_650_000_i64),
+        ("equal bounds span no time", 1_000_000_000, 1_000_000_000),
+        ("inverted across a year boundary", 946_684_800, 946_598_400),
     ];
 
-    for (case, start, end, message) in cases {
+    for (case, start, end) in cases {
+        let message = ORDERING_REFUSAL;
         let (status, answer) =
             list_states(&router, json!({ "StartTime": start, "EndTime": end })).await;
         assert_eq!(

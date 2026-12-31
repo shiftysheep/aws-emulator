@@ -571,5 +571,10 @@ fn validate_input(input: &UpdateWorkflowInput) -> Result<(), ValidationException
     // membership of the values the model defines is the shared service rule
     // (`crate::state::check_engine_version`), judged exactly as `CreateWorkflow`
     // judges it and before any version is appended.
-    crate::state::check_engine_version(input.engine_version)
+    crate::state::check_engine_version(input.engine_version)?;
+    // Which NAMES the environment may carry is the member's own documented rule, judged by
+    // the shared service rule exactly as `CreateWorkflow` judges it
+    // (`crate::state::airflow_variables::check_environment_variables`), so a name one
+    // operation refuses is refused by both and no version freezes one.
+    crate::state::airflow_variables::check_environment_variables(input.environment.as_ref())
 }

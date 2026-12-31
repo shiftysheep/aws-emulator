@@ -212,6 +212,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The policy being deleted, kept for the fields it indexed: a dry run returns below
+        // without deleting anything, so nothing is retired for it.
+        let deleted: crate::state::AccountPolicyRecord = (*held).clone();
+
         // "If you specify true, CloudWatch Logs does not delete the policy and returns the
         // estimated impact in dryRunResult." The impact is what the log groups this policy
         // applies to would be left with: "the log groups that it applied to use their own
@@ -230,6 +234,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         store.account_policies.remove(&key);
+
+        // Every field the deleted policy named is one the groups it applied to were indexed by
+        // and are no longer ([`crate::state::retire_account_policy_field_indexes`]).
+        crate::state::retire_account_policy_field_indexes(
+            &mut store.log_groups,
+            &deleted,
+            None,
+            crate::state::now_ms(),
+        );
 
         Ok(DeleteAccountPolicyOutput {
             // "This field is returned only when the request specifies dryRun as true."

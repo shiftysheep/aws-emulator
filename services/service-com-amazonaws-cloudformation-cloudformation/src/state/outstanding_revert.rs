@@ -343,6 +343,27 @@ impl StoredStack {
             }
         }
     }
+
+    /// Record the resources a LATER PASS of the operation in flight asked an owning service to
+    /// change and had REFUSED, so the rollback that operation owes declares their previous
+    /// configuration again rather than reading the records and concluding there is nothing to
+    /// put back ([`provisioning::Materialised::part_changed`] records why a record is not
+    /// enough).
+    ///
+    /// The pass that applied the change is what knows the change was refused, whichever pass of
+    /// the operation it was — the group launching from a launch template version the same
+    /// update moved is deployed by the pass that resumes it — so each pass records its own
+    /// answer here, exactly as it records what it applied above. It touches only the plan the
+    /// operation in flight holds, for the same reason.
+    pub fn record_part_changed_by_a_later_pass(
+        &mut self,
+        part_changed: &::std::collections::BTreeSet<String>,
+    ) {
+        let Some(plan) = self.rollback_plan.as_mut() else {
+            return;
+        };
+        plan.part_changed.extend(part_changed.iter().cloned());
+    }
 }
 
 /// What the ROLLBACK of the UPDATE in flight would have to put back in the services that

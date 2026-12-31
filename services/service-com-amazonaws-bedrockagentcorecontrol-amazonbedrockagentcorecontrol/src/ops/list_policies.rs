@@ -156,26 +156,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListPoliciesErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the policy store is unavailable".to_string()),
             })
         })?;
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // A policy, or the engine holding it, whose deletion the clock has
-        // already made due is gone before this listing looks for it: the removal
-        // was owed at this instant whether or not anybody called, so the read
-        // materialises it rather than reporting a policy that no longer exists.
-        store.expire_deleted_policy_engines_and_policies(now);
+        // What the engine's key fences, read under its own guard, which is DROPPED before the
+        // cross-service call below: a lock is not held across an await.
+        let fenced = {
+            let mut store = state.lock();
+            // A policy, or the engine holding it, whose deletion the clock has
+            // already made due is gone before this listing looks for it: the removal
+            // was owed at this instant whether or not anybody called, so the read
+            // materialises it rather than reporting a policy that no longer exists.
+            store.expire_deleted_policy_engines_and_policies(now);
 
-        // The resource the PATH addresses is resolved before this operation judges
-        // any other value the request carries: a policy is addressed only THROUGH
-        // the engine that evaluates it, so a listing for an engine this account
-        // does not hold is the modelled 404 — never an empty page, which would say
-        // the engine is there and holds nothing, and never a refusal about some
-        // other part of the request.
+            // The resource the PATH addresses is resolved before this operation judges
+            // any other value the request carries: a policy is addressed only THROUGH
+            // the engine that evaluates it, so a listing for an engine this account
+            // does not hold is the modelled 404 — never an empty page, which would say
+            // the engine is there and holds nothing, and never a refusal about some
+            // other part of the request.
+            let engine = store
+                .policy_engines
+                .get(&input.policy_engine_id)
+                .ok_or_else(|| {
+                    ListPoliciesErrorModeled::ResourceNotFoundException(
+                        crate::state::policy_engine_not_found(&input.policy_engine_id),
+                    )
+                })?;
+            crate::state::policy_engine_key_fence(engine)
+        };
+
+        // A listed policy carries what the engine's CUSTOMER MANAGED key wraps, so this
+        // listing decrypts that material for the caller making it: a caller the key no longer
+        // admits is refused here — in the sentence this plane words that denial with, wrapped
+        // in what a listing adds to it — while `ListPolicySummaries`, whose rows carry nothing
+        // the key wraps, keeps being served (`crate::state::customer_managed_key`).
+        if crate::state::policy_engine_read_denial(&*self.engine, ctx, fenced)
+            .await
+            .is_some()
+        {
+            return Err(ListPoliciesErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(crate::state::listed_policies_key_denied_message()),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        // Read again under the guard that pages: the guard above was dropped for the call in
+        // between, so nothing promises the engine is still there.
+        store.expire_deleted_policy_engines_and_policies(now);
         let engine = store
             .policy_engines
             .get(&input.policy_engine_id)

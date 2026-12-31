@@ -246,6 +246,10 @@ impl ClusterObjects {
                 generation: super::kubernetes_workloads::FIRST_GENERATION,
                 metadata,
                 spec: replica_set_spec,
+                // A revision is written by the rollout that creates it, out of the
+                // Deployment it is a revision of, rather than applied by an add-on's
+                // own install ([`WorkloadObject::applied_spec`]).
+                applied_spec: None,
                 pods: BTreeSet::new(),
                 managed_by: managed_by.map(str::to_string),
                 // A revision is managed where the Deployment it is a revision of is

@@ -243,13 +243,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The log group the export reads is resolved FIRST: a group this account does not
         // hold is the more specific client error, and resolution must not mint a task id.
-        if !state.lock().log_groups.contains_key(&input.log_group_name) {
-            return Err(CreateExportTaskErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_message("log group")),
-                },
-            )
-            .into());
+        {
+            let store = state.lock();
+            let Some(group) = store.log_groups.get(&input.log_group_name) else {
+                return Err(CreateExportTaskErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message("log group")),
+                    },
+                )
+                .into());
+            };
+            // A log group's CLASS decides which features it supports, and exporting its stored
+            // events is outside the subset the classes other than Standard support ("Log
+            // classes", `CreateLogGroup$logGroupClass`): such a group's events are not read
+            // back out of CloudWatch Logs at all, so the export is refused with this service's
+            // one sentence for a feature the class does not support
+            // ([`crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]) and no task is
+            // recorded for it.
+            if group.log_group_class != crate::state::EXPORT_TASK_LOG_GROUP_CLASS {
+                return Err(CreateExportTaskError::validation(
+                    crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,
+                ));
+            }
         }
 
         // The window is `[from, to]` over EVENT TIMESTAMPS ("Events with a timestamp earlier

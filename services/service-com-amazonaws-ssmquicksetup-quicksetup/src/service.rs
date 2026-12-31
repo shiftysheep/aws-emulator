@@ -92,8 +92,10 @@
 //! every route rather than guessed at per operation — and a handler behind the front door
 //! may rely on having been reached only by a request that named its route.
 
+pub mod request_constraints;
 pub mod target_entitlement;
 
+use request_constraints::RequestConstraints;
 use target_entitlement::UnauthorizedTargetOperation;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -159,6 +161,24 @@ static UNAUTHORIZED_SCHEMA: Schema = Schema::new_struct(
 #[derive(Debug, Clone, Copy)]
 struct Unauthorized;
 
+/// Whether `req` presents NO SigV4 credential at all — neither the `Authorization` header a
+/// signing client writes nor the `X-Amz-*` query a presigned request carries.
+///
+/// The one thing about the request this reads is WHICH presentation it carries, through the
+/// emulator's one reading of that (`service_common::sigv4_presentation`): no credential
+/// value, no secret and no signature is read here, and nothing of the request is echoed
+/// back — the refusal it leads to is wholly fixed text.
+///
+/// Such a request names no caller to authorize, which this endpoint answers with
+/// [`UNAUTHORIZED_STATUS`] and [`UNAUTHORIZED_MESSAGE`] BEFORE the request's own input is
+/// parsed or judged: the credential decision is taken in front of the route's labels and
+/// its body, so a request lacking a usable credential never reaches the modelled constraint
+/// walk. It does not replace the emulator's own signature verification, which decides every
+/// credential that IS presented.
+fn presents_no_credential(req: &RtRequest) -> bool {
+    !::service_common::authentication_refusal::presented_credential(req).credential
+}
+
 impl SerializableStruct for Unauthorized {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
         s.write_string(&UNAUTHORIZED_MESSAGE_MEMBER, UNAUTHORIZED_MESSAGE)?;
@@ -190,9 +210,13 @@ pub(crate) fn unauthorized(svc: &dyn Service, req: &RtRequest) -> RtResponse {
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The refusal served for a request addressing a resource ARN the caller is not entitled
-    /// to. Held in a field, built once, because `override_operation` hands back a reference
-    /// to it.
+    /// to, and for one that presents no credential at all. Held in a field, built once,
+    /// because `override_operation` hands back a reference to it.
     unauthorized_target: UnauthorizedTargetOperation,
+    /// The layer that states every constraint refusal a request's INPUT earns, in one
+    /// counted envelope ([`request_constraints`]). Held in a field for the same reason, and
+    /// built once because its table of operations is per engine.
+    request_constraints: RequestConstraints,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -203,6 +227,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             unauthorized_target: UnauthorizedTargetOperation,
+            request_constraints: RequestConstraints::new::<::engine::InMemoryEngine>(),
         }
     }
 }
@@ -226,13 +251,31 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_operation(&self, req: &RtRequest) -> Option<&dyn ErasedOperation> {
-        // The one routing decision the model's route table cannot make: a request whose path
-        // label carries a resource ARN the caller is not entitled to — another account's, or a
-        // value that is no resource ARN of this service at all — is stopped by the front door
-        // (see [`target_entitlement`]) instead of being dispatched to the operation its route
-        // names. Every other request resolves through the generated routing table, which is
-        // this service's only other operation source.
-        target_entitlement::is_refused(req).then_some(&self.unauthorized_target as _)
+        // The front door answers two things about a request before the model's route table
+        // dispatches it, and both are decided here because both are decided AHEAD of the
+        // request's own input being parsed or judged:
+        //
+        // * a request that presents NO credential at all — neither of SigV4's two
+        //   presentations (`service_common::sigv4_presentation`) — names no caller to
+        //   authorize, so it is refused with the one sentence this layer states for
+        //   everything it refuses, before any member of it is read. A caller whose
+        //   credential problem was reported as a malformed path label would rewrite the
+        //   label and keep failing;
+        // * a request whose path label carries a resource ARN the caller is not entitled to
+        //   — another account's, or a value that is no resource ARN of this service at all
+        //   — is stopped by the same refusal (see [`target_entitlement`]) instead of being
+        //   dispatched to the operation its route names.
+        //
+        // Every other request is served by the layer that states its input's constraint
+        // refusals ([`request_constraints`]), which delegates to the generated routing
+        // table — this service's only other operation source — for every request it does
+        // not refuse.
+        if presents_no_credential(req) || target_entitlement::is_refused(req) {
+            return Some(&self.unauthorized_target as _);
+        }
+        self.request_constraints
+            .serves(&self.entry, req)
+            .then_some(&self.request_constraints as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -249,6 +292,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // model's pattern as written, so only the way the expression is quoted back
         // changes. The value half stays the framework's, which is what keeps a `@sensitive`
         // member's value out of the sentence.
+        //
+        // The same rendering is stated by the layer that words a refusal of a request's
+        // INPUT ([`request_constraints`]), so one expression cannot be quoted two ways.
         ::service_common::validation_message::aws_validation_refusal(refusal)
     }
 

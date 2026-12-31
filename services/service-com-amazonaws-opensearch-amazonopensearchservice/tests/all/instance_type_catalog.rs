@@ -52,6 +52,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     legacy_instance_type, published_instance_types, publishes_every_modelled_instance_type,
+    WITHDRAWN_MODELLED_INSTANCE_TYPES,
 };
 use service_common::submitted_collections::{map_entry_bucket, map_entry_table_buckets};
 
@@ -135,10 +136,13 @@ pub(crate) const WITHDRAWN_SIZES: [&str; 1] = [super::burstable_size_release_sco
 const DATA_ONLY_FAMILIES: [&str; 7] = ["i7i", "i8g", "i8ge", "oi2", "om2", "or1", "or2"];
 
 /// The families neither encryption at rest nor node-to-node encryption is available
-/// on, whatever the version.
+/// on, whatever the version: the burstable previous generation and the general-purpose and
+/// memory-optimized previous generations. The capability is published per FAMILY and not per
+/// hardware generation, so the storage-optimized previous generations (`i2`, `d2`) are
+/// published WITH the features.
 ///
 /// Shared with the sibling suites that state the same rule about one entry.
-pub(crate) const UNENCRYPTED_FAMILIES: [&str; 4] = ["m3", "r3", "i2", "t2"];
+pub(crate) const UNENCRYPTED_FAMILIES: [&str; 3] = ["m3", "r3", "t2"];
 
 /// The Elasticsearch release the features `InstanceTypeDetails$EncryptionEnabled`
 /// reports are offered from: the member is documented "whether encryption at rest and
@@ -316,7 +320,9 @@ fn size(instance_type: &str) -> &str {
 }
 
 /// Where one size sits among the published sizes, smallest first.
-fn size_rank(instance_type: &str) -> usize {
+///
+/// Shared with the sibling suites that read the order one bucket's entries are filled in.
+pub(crate) fn size_rank(instance_type: &str) -> usize {
     let size = size(instance_type);
     SIZES_SMALLEST_FIRST
         .iter()
@@ -337,27 +343,40 @@ pub(crate) const COORDINATOR_CEILING_SIZE: &str = "12xlarge";
 /// [`COORDINATOR_CEILING_SIZE`]: the ceiling is published per family, so a family whose
 /// recorded entry carries the role on a larger size publishes it there.
 ///
-/// Source of the row: the recorded listing of a current release carries the role on the
-/// `16xlarge` size of the memory-optimized Graviton3 family while carrying the two other
-/// hot-tier roles alone on the `16xlarge` size of the compute-optimized Intel family of the
-/// same fleet.
-pub(crate) const UNCAPPED_COORDINATOR_FAMILIES: [&str; 1] = ["r7g"];
+/// Source of the rows: the recorded listing of a current release carries the role on the
+/// `16xlarge` size of each coordinator-capable family of the GRAVITON3 generation while
+/// carrying the two other hot-tier roles alone on the `16xlarge` size of the Graviton4 and
+/// Intel families of the same fleet.
+pub(crate) const UNCAPPED_COORDINATOR_FAMILIES: [&str; 3] = ["c7g", "m7g", "r7g"];
+
+/// The SMALLEST size the catalog publishes the dedicated-coordinator role on: the recorded
+/// listings carry the two other hot-tier roles ALONE on the `medium` size of every
+/// coordinator-capable family offered in that size, and the role beside them from this size
+/// up.
+///
+/// Shared with the sibling suites that read an entry's roles back.
+pub(crate) const COORDINATOR_FLOOR_SIZE: &str = "large";
 
 /// Whether the catalog publishes the dedicated-coordinator role on `instance_type`'s SIZE
-/// — a size at or below [`COORDINATOR_CEILING_SIZE`] among the published sizes, or any size
-/// of a family whose own published ceiling is wider
-/// ([`UNCAPPED_COORDINATOR_FAMILIES`]).
+/// — a size at or above [`COORDINATOR_FLOOR_SIZE`] and at or below
+/// [`COORDINATOR_CEILING_SIZE`] among the published sizes, or any size of a family whose own
+/// published ceiling is wider ([`UNCAPPED_COORDINATOR_FAMILIES`]).
 ///
 /// Shared with the sibling suites that read an entry's roles back.
 pub(crate) fn coordinator_size(instance_type: &str) -> bool {
+    let rank_of = |size: &str| {
+        SIZES_SMALLEST_FIRST
+            .iter()
+            .position(|candidate| *candidate == size)
+            .expect("the published sizes carry the floor and the ceiling")
+    };
+    if size_rank(instance_type) < rank_of(COORDINATOR_FLOOR_SIZE) {
+        return false;
+    }
     if UNCAPPED_COORDINATOR_FAMILIES.contains(&family(instance_type)) {
         return true;
     }
-    let ceiling = SIZES_SMALLEST_FIRST
-        .iter()
-        .position(|candidate| *candidate == COORDINATOR_CEILING_SIZE)
-        .expect("the published sizes carry the ceiling");
-    size_rank(instance_type) <= ceiling
+    size_rank(instance_type) <= rank_of(COORDINATOR_CEILING_SIZE)
 }
 
 /// Which bucket of the table the CATALOG holds its entries in `instance_type` sits in: the
@@ -560,19 +579,29 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
         );
     }
 
-    // The modelled value set is a SUBSET of the published catalog: every type the model
-    // declares is published for the releases that offer its family, so no type the model
-    // names has been dropped along the way — which the service holds for itself too.
+    // The modelled value set is a SUBSET of the published catalog, bar the sizes the service
+    // has WITHDRAWN since the snapshot was taken: every other type the model declares is
+    // published for the releases that offer its family, so no type the model names has been
+    // dropped along the way by accident — which the service holds for itself too.
     assert!(
         publishes_every_modelled_instance_type(),
         "case the modelled value set: expected the catalog to publish every instance \
-         type the model declares"
+         type the model declares and the service still offers"
     );
     let mut published: BTreeSet<String> = BTreeSet::new();
     for version in VERSIONS {
         published.extend(instance_types(&whole_listing(&emulator, version, "").await));
     }
     for modelled in OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES {
+        if WITHDRAWN_MODELLED_INSTANCE_TYPES.contains(modelled) {
+            assert!(
+                !published.contains(*modelled),
+                "case {modelled}: expected a withdrawn modelled size to be published by no \
+                 release, got it among {} published types",
+                published.len()
+            );
+            continue;
+        }
         assert!(
             published.contains(*modelled),
             "case {modelled}: expected some release to offer every instance type the \
@@ -1062,11 +1091,15 @@ async fn anchored_entries_are_reported_exactly() {
                 "InstanceRole": ["data", "master"],
             }),
         ),
+        // The storage-optimized PREVIOUS generation, which the service publishes both
+        // encryption features for: the capability is published per FAMILY, and this family
+        // is not one of the three it withholds them from, so a release past the one they
+        // arrived in reports them on.
         (
             "Elasticsearch_7.10",
             json!({
                 "InstanceType": "i2.xlarge.search",
-                "EncryptionEnabled": false,
+                "EncryptionEnabled": true,
                 "CognitoEnabled": true,
                 "AppLogsEnabled": true,
                 "AdvancedSecurityEnabled": true,

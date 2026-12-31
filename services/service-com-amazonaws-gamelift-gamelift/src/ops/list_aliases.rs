@@ -176,8 +176,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.tick(::std::time::SystemTime::now());
 
-        // "Retrieves all aliases for this Amazon Web Services account. You can filter the
-        // result set by alias name and/or routing strategy type." Each filter the request
+        // The two filters this listing offers select by DIFFERENT properties of an alias, and
+        // the service lets a request state at most ONE of them: a listing is narrowed by alias
+        // name or by routing strategy type, never by both at once. The member docs describe the
+        // two filters as "and/or", but the service refuses the pair, so the rule is the one it
+        // applies. Taken on the request, before the store is read, so a request stating both is
+        // refused rather than silently served a listing narrowed by their conjunction.
+        if input.name.is_some() && input.routing_strategy_type.is_some() {
+            return Err(invalid(
+                "Only one of 'name' or 'routingStrategyType' attributes can be specified at the \
+                 same time when listing aliases."
+                    .to_string(),
+            ));
+        }
+
+        // "Retrieves all aliases for this Amazon Web Services account." Each filter the request
         // carries narrows the collection by that member of the STORED record; an absent
         // filter narrows nothing ("To retrieve all aliases, leave this parameter empty").
         // `RoutingStrategyType` is a modelled enum, so a value outside it is refused by
@@ -212,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.next_token.as_deref(),
         ) else {
             return Err(invalid(
-                "NextToken is not a pagination token this service issued.".to_string(),
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
             ));
         };
         Ok(ListAliasesOutput {

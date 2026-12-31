@@ -110,7 +110,14 @@ macro_rules! impl_source_location_view {
     };
 }
 
-impl_source_location_view!(CreateSourceLocationOutput, DescribeSourceLocationOutput);
+impl_source_location_view!(
+    CreateSourceLocationOutput,
+    DescribeSourceLocationOutput,
+    // The update answers with the record it left behind: the shape declares the
+    // create response's member set, so what a caller reads back from the update
+    // is what the following read reports.
+    UpdateSourceLocationOutput,
+);
 
 /// The list item, whose `Arn`, `HttpConfiguration` and `SourceLocationName` the
 /// model declares REQUIRED — every stored source location has all three, so they

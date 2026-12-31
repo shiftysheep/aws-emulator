@@ -169,19 +169,39 @@ pub(crate) fn declared<'a>(projection: &Projection, asked: &'a [&'a str]) -> Vec
 /// The request form for one operation, asking for `asked`: `(path, body)`, with no
 /// `AdditionalFeatures` member at all when nothing is asked for.
 pub(crate) fn request(operation: &str, place: &Place, asked: &[&str]) -> (String, Option<Value>) {
+    request_as(operation, place, asked, None)
+}
+
+/// [`request`], with the `IntendedUse` the request declares — the member that
+/// says whether the caller will persist the results, bound to the query string on
+/// the GET operation and to the body on the POST ones.
+pub(crate) fn request_as(
+    operation: &str,
+    place: &Place,
+    asked: &[&str],
+    intended_use: Option<&str>,
+) -> (String, Option<Value>) {
     let at = json!([place.position[0], place.position[1]]);
     let mut body = match operation {
         "GetPlace" => {
+            let mut parameters: Vec<String> = asked
+                .iter()
+                .map(|feature| format!("additional-features={feature}"))
+                .collect();
+            if let Some(intended_use) = intended_use {
+                parameters.push(format!("intended-use={intended_use}"));
+            }
             let mut path = format!("/v2/place/{}", place.place_id);
-            for (index, feature) in asked.iter().enumerate() {
-                let separator = if index == 0 { '?' } else { '&' };
-                path.push_str(&format!("{separator}additional-features={feature}"));
+            if !parameters.is_empty() {
+                path.push('?');
+                path.push_str(&parameters.join("&"));
             }
             return (path, None);
         }
         "SearchText" => json!({ "QueryText": place.title, "MaxResults": 100 }),
         "Geocode" => json!({ "QueryText": place.title, "MaxResults": 100 }),
         "Suggest" => json!({ "QueryText": place.title, "MaxResults": 100 }),
+        "Autocomplete" => json!({ "QueryText": place.title }),
         "SearchNearby" => json!({ "QueryPosition": at, "QueryRadius": 1, "MaxResults": 100 }),
         "ReverseGeocode" => json!({ "QueryPosition": at, "QueryRadius": 1, "MaxResults": 100 }),
         other => panic!("no request form for {other}"),
@@ -189,10 +209,14 @@ pub(crate) fn request(operation: &str, place: &Place, asked: &[&str]) -> (String
     if !asked.is_empty() {
         body["AdditionalFeatures"] = json!(asked);
     }
+    if let Some(intended_use) = intended_use {
+        body["IntendedUse"] = json!(intended_use);
+    }
     let path = match operation {
         "SearchText" => "/v2/search-text",
         "Geocode" => "/v2/geocode",
         "Suggest" => "/v2/suggest",
+        "Autocomplete" => "/v2/autocomplete",
         "SearchNearby" => "/v2/search-nearby",
         "ReverseGeocode" => "/v2/reverse-geocode",
         other => panic!("no request form for {other}"),

@@ -6,9 +6,10 @@
 //! RULES under test, each asserted over a table that spans what it generalises over:
 //!
 //! 1. A `ListCertificateDomainValidations` summary's requested configuration names the
-//!    challenge ARM of the domain's validation method and carries the evidence ACM
-//!    minted for it, as the configuration IN EFFECT does: for a
-//!    DNS-validated name the `DnsValidationChallenge` with the CNAME to publish
+//!    challenge ARM of the domain's validation method, and the record ACM creates for that
+//!    name is reported on the configuration IN EFFECT: for a DNS-validated name the
+//!    `DnsValidationChallenge`, empty while that configuration has only been requested and
+//!    then with the CNAME to publish
 //!    (`ValidationConfiguration$ValidationChallenge` — "for DNS validation, contains a
 //!    `DnsValidationChallenge` with the CNAME record to add"), which is the same record the
 //!    certificate's own detail reports at `CertificateDetail$DomainValidationOptions[*]
@@ -192,20 +193,25 @@ async fn a_dns_challenge_carries_the_cname_the_detail_publishes() {
 
         for name in *names {
             let row = format!("{case}/{name}");
-            let entry = described(&row, &detail, name);
-            let record = entry["ResourceRecord"].clone();
             let requested = summary(&router, &row, &arn, name).await
                 ["RequestedValidationConfiguration"]
                 .clone();
             assert_eq!(
                 requested["ValidationChallenge"],
-                json!({ "DnsValidationChallenge": { "ResourceRecord": record } }),
-                "case {row}: the requested configuration names the DNS arm the request stated \
-                 and carries the CNAME ACM minted for the name, got {requested}"
+                json!({ "DnsValidationChallenge": {} }),
+                "case {row}: the requested configuration names the DNS arm the request stated, \
+                 and reports no record while it is not the configuration in effect, got \
+                 {requested}"
             );
-            // Once that configuration is in effect it is reported too, carrying the same
-            // record.
-            put_validation_configurations_in_effect_now(&engine);
+        }
+
+        // Once that configuration is in effect it is reported too, and that is where the
+        // CNAME ACM minted for the name is reported.
+        put_validation_configurations_in_effect_now(&engine);
+        for name in *names {
+            let row = format!("{case}/{name}");
+            let entry = described(&row, &detail, name);
+            let record = entry["ResourceRecord"].clone();
             let configuration = summary(&router, &row, &arn, name).await
                 ["ActiveValidationConfiguration"]
                 .clone();

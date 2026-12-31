@@ -67,9 +67,10 @@ pub struct AccessLogSubscription {
     /// destination is another service's resource, so what this service reports is the handle
     /// the caller pointed it at.
     pub destination_arn: String,
-    /// `serviceNetworkLogType` as the create set it, and absent when the create sent none:
-    /// the member is optional on every response that models it and the model documents no
-    /// default, so nothing is invented for it here.
+    /// `serviceNetworkLogType` as the create set it, or the type the monitored resource's
+    /// own kind indicates when the create sent none ([`default_log_type`]): the member says
+    /// WHICH traffic the subscription delivers, which is settled by the resource it monitors,
+    /// so a stored subscription always has one for a read to report.
     pub service_network_log_type: Option<String>,
     pub tags: HashMap<String, String>,
     pub created_at: SystemTime,
@@ -91,6 +92,42 @@ pub const SUBSCRIBABLE_KINDS: [ResourceKind; 3] = [
 /// The kind an access-log refusal names when the submitted `resourceIdentifier` names no
 /// kind a subscription can monitor at all: the first kind that member enumerates.
 pub const UNRESOLVED_SUBSCRIBED_KIND: ResourceKind = SUBSCRIBABLE_KINDS[0];
+
+/// The `ServiceNetworkLogType` value for the traffic of Lattice SERVICES
+/// ("Indicates logs for Lattice services",
+/// `smithy_query(query="shape",shape="ServiceNetworkLogType")`).
+pub const LOG_TYPE_SERVICE: &str = "SERVICE";
+
+/// The `ServiceNetworkLogType` value for the traffic of Lattice RESOURCE CONFIGURATIONS
+/// ("Indicates logs for Lattice resource configurations", same source as
+/// [`LOG_TYPE_SERVICE`]).
+pub const LOG_TYPE_RESOURCE: &str = "RESOURCE";
+
+/// The log type a subscription on a resource of `kind` delivers when the create states
+/// none.
+///
+/// The member names WHICH traffic of the monitored resource is logged, and each value's own
+/// documentation says which resource that is — so the kind the `resourceIdentifier`
+/// resolved to settles it: a resource configuration's subscription carries the resource
+/// traffic, a service network's or a service's the service traffic. A create that states
+/// the member keeps what it stated.
+pub const fn default_log_type(kind: ResourceKind) -> &'static str {
+    match kind {
+        ResourceKind::ResourceConfiguration => LOG_TYPE_RESOURCE,
+        _ => LOG_TYPE_SERVICE,
+    }
+}
+
+/// How the service refuses a second subscription for one resource delivering to a
+/// destination of a type that resource is already subscribed to:
+/// `"An AccessLogSubscription with the same resourceId and destination type already
+/// exists."`
+///
+/// Entirely fixed text — it names neither the resource nor the destination (SOURCE:
+/// recorded AWS behaviour, a 409 `ConflictException` whose `resourceType` is the
+/// subscription's own kind).
+pub const DUPLICATE_SUBSCRIPTION_MESSAGE: &str =
+    "An AccessLogSubscription with the same resourceId and destination type already exists.";
 
 /// The kind and id a `resourceIdentifier` names, or `None` when it names no kind a
 /// subscription can monitor.
@@ -168,6 +205,16 @@ impl AccessLogDestination {
             _ => None,
         }
     }
+
+    /// Whether `other` is a destination of the same TYPE as this one — the same destination
+    /// SERVICE — whichever resource of it each names.
+    ///
+    /// What a subscription is unique by: one resource delivers to at most one destination
+    /// per type, so two log groups are the same type and a log group and a bucket are not.
+    #[must_use]
+    pub fn is_same_type_as(&self, other: &Self) -> bool {
+        ::std::mem::discriminant(self) == ::std::mem::discriminant(other)
+    }
 }
 
 /// Whether the service that OWNS `destination` answered that it holds no such resource.
@@ -239,6 +286,27 @@ impl ComAmazonawsVpclatticeMercurycontrolplaneState {
             .collect();
         found.sort_by_key(|subscription| subscription.sequence);
         found
+    }
+
+    /// The subscription this store already holds for `resource_id` whose destination is of
+    /// the SAME TYPE as `destination`, or `None` when it holds none.
+    ///
+    /// A resource is subscribed to a destination type at most once, so this is what a create
+    /// is refused over ([`DUPLICATE_SUBSCRIPTION_MESSAGE`]). The stored destination is read
+    /// back through the same reading the request's was ([`AccessLogDestination::of_arn`]), so
+    /// the two are compared as the destinations they name rather than as text; the earliest
+    /// such subscription is the one named, in the order a listing reports them.
+    pub fn access_log_subscription_to_destination_type(
+        &self,
+        resource_id: &str,
+        destination: &AccessLogDestination,
+    ) -> Option<&AccessLogSubscription> {
+        self.access_log_subscriptions_of(resource_id)
+            .into_iter()
+            .find(|subscription| {
+                AccessLogDestination::of_arn(&subscription.destination_arn)
+                    .is_some_and(|held| held.is_same_type_as(destination))
+            })
     }
 
     /// Take away every subscription monitoring `resource_id`, answering how many went.

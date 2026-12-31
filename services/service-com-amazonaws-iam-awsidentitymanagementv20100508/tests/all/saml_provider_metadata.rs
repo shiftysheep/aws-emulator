@@ -231,10 +231,11 @@ impl ProviderCase {
                 // decrypt one with — "the private key must be a .pem file that uses
                 // AES-GCM or AES-CBC encryption algorithm to decrypt SAML assertions"
                 // (`CreateSAMLProvider$AddPrivateKey`) — so a row choosing that mode
-                // uploads one, whose body only has to satisfy `privateKeyType`.
+                // uploads one, from the crate's one generator of a key in that form
+                // (`tests/all/saml_private_key_form.rs`).
                 params.push(param(
                     "AddPrivateKey",
-                    &format!("-----BEGIN PRIVATE KEY----- {} -----END PRIVATE KEY-----", self.name),
+                    &crate::saml_private_key_form::a_private_key(),
                 ));
             }
         }

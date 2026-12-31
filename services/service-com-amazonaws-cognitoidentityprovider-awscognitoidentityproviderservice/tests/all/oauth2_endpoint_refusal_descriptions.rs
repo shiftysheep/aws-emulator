@@ -5,15 +5,15 @@
 //!
 //! RULE under test: **each of these endpoints answers a refusal with the status, the `error`
 //! code and the fixed `error_description` AWS words for that class, and a
-//! `client_credentials` grant is issued for the scopes the request asks for that the app
-//! client may authorize — narrowed to that intersection rather than refused, carried in the
-//! token's own `scope` claim and not in the response body.**
+//! `client_credentials` grant is issued for the scopes the request asks for — every one of
+//! which the app client has to have been permitted, the whole request being refused otherwise
+//! — carried in the token's own `scope` claim and not in the response body.**
 //!
 //! The rows differ along which requirement the request failed (a grant stating no refresh
 //! token, a credential the pool does not accept, a bearer credential that is no token of this
 //! server's form, one issued without the scope claims are read under, and none at all) and
-//! along which scopes a grant asks for (none, one the client may authorize, one it may not,
-//! and both together).
+//! along which scopes a grant asks for (none, one the client may authorize, both of them, one
+//! outside them, and one outside them beside one inside).
 //!
 //! Every assertion names the case it asserts and reports the actual value.
 
@@ -244,12 +244,12 @@ async fn a_client_credentials_grant_is_issued_for_the_scopes_the_client_may_auth
             Some(defined.clone()),
         ),
         (
-            "a request asking for a defined scope beside an undefined one",
+            "a request asking for a permitted scope beside one outside them",
             Some(format!("{} {undefined}", defined[0])),
-            Some(vec![defined[0].clone()]),
+            None,
         ),
         (
-            "a request asking only for an undefined scope",
+            "a request asking only for a scope outside them",
             Some(undefined.clone()),
             None,
         ),
@@ -269,9 +269,9 @@ async fn a_client_credentials_grant_is_issued_for_the_scopes_the_client_may_auth
         let Some(granted) = granted else {
             assert_eq!(
                 (answered.status, body["error"].as_str()),
-                (400, Some("invalid_scope")),
-                "case {case:?}: a grant of no scope the client may authorize must be refused, \
-                 got {answered:?}"
+                (400, Some("invalid_grant")),
+                "case {case:?}: a grant naming a scope the client may not authorize must be \
+                 refused, got {answered:?}"
             );
             continue;
         };

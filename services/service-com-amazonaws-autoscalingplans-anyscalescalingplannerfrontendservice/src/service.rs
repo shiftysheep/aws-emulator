@@ -20,12 +20,13 @@
 //!   request's resolved route key against this service's signing name. Edit it
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
-//! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
-//! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//! - `override_operation` — EDITED HERE. Every request is served by the operation the
+//!   generated routing table names, behind the shared wrapper that lets a constraint clause
+//!   state the value the request carried ([`submitted_values`]). Nothing is re-routed.
+//! - `override_refusal` — EDITED HERE. How this service words a request the framework refused
+//!   before any handler ran: the order an enumerated type's admissible values are listed in
+//!   ([`enum_value_sets`]) and where a constraint broken by a list's ELEMENT is stated
+//!   ([`element_constraint_clauses`]). Everything else is the framework's own wording.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -40,8 +41,21 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+/// Whether IAM lets a request perform the action it asks for — the decision every
+/// operation of this service takes before it reads or writes anything.
+pub mod authorization;
+/// Where this service states a constraint one ELEMENT of a list broke, and what that clause
+/// says.
+pub mod element_constraint_clauses;
+/// The order this service lists an enumerated type's admissible values in when it refuses a
+/// value outside that type.
+pub mod enum_value_sets;
+/// Every modelled operation of this service, served so that a constraint clause states the
+/// value the request carried rather than the framework's elision or count summary of it.
+pub mod submitted_values;
+
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -52,6 +66,13 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same modelled operations the generated table holds, each served so that a
+    /// constraint clause that states a value states the one the REQUEST carried
+    /// ([`submitted_values`]). Keyed by the routing key the protocol resolves — the key the
+    /// generated table uses — and built from the SAME shared engine, so a wrapped operation
+    /// reads and writes the one store. Held on the service because
+    /// [`Service::override_operation`] hands back a borrow of `self`.
+    submitted_values: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -60,6 +81,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
+            submitted_values: submitted_values::operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -95,26 +117,34 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every request is served by the operation the generated table resolves for it —
+        // NOT a re-route: the key is the one that table's own protocol reads, and the
+        // operation it names is the one served, behind the shared quoted-refusals wrapper
+        // ([`submitted_values`]) so a constraint clause that states a value states the one
+        // the caller submitted rather than the framework's elision or count summary of it,
+        // and a constraint one ELEMENT of a list broke is stated at the list the caller sent.
+        // A key the model does not name resolves to `None` here exactly as it does in the
+        // generated table, so the router's routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.submitted_values.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared bound) so this service can state it
+        // the way the service it emulates states it, which no model records.
+        //
+        // ONE thing is this service's own here, and it is applied to every constrained member
+        // of every operation alike: the order an enumerated type's admissible values are
+        // listed in when a value outside that type is refused ([`enum_value_sets`]). Every
+        // other half of the answer — the code, the envelope, the member path, the value half
+        // and every requirement's wording — is the framework's own, read back through it.
+        //
+        // The GROUPING a constraint broken by a list's element earns is not stated from here:
+        // it quotes the collection that member held, which no violation carries, so the layer
+        // holding the request states it ([`submitted_values`] through
+        // [`element_constraint_clauses`], whose own grouping this seam shares).
+        element_constraint_clauses::as_stated(refusal, &|_| None)
     }
 
     fn override_routing_error(

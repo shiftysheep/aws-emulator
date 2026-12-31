@@ -813,10 +813,13 @@ async fn max_results_and_next_token_page_the_report_in_resource_id_order() {
                 page, sorted,
                 "case {case:?}: a page is reported in resource-id order, got {page:?}"
             );
+            let empty_page = page.is_empty();
             walked.extend(page);
             token = next_token(&case, &body);
             calls += 1;
-            if token.is_none() {
+            // Every 2xx answer of this report carries a token, so what ends the walk is the
+            // page that reports NOTHING rather than an absent token.
+            if empty_page || token.is_none() {
                 break;
             }
             assert!(
@@ -829,6 +832,75 @@ async fn max_results_and_next_token_page_the_report_in_resource_id_order() {
             "case {case:?}: the walk reports every blocking resource exactly once, in id order, \
              got {walked:?}"
         );
+    }
+}
+
+/// Every 2xx of this report carries a `nextToken`, including the page that reports NOTHING:
+/// what ends a walk is the empty page, not an absent token, and following that token again
+/// reports the same empty page rather than the report from its beginning.
+///
+/// The rows differ along what the rule generalises over: how much the report holds (nothing at
+/// all, and one resource) and which page size the walk asks for, at each published bound.
+#[tokio::test]
+async fn every_served_page_of_the_report_carries_a_token() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let empty_vpc = create_vpc("a VPC with nothing blocking", &router, "10.1.0.0/16").await;
+    let one_vpc = create_vpc("a VPC with one blocker", &router, "10.2.0.0/16").await;
+    let subnet_id = create_subnet("a VPC with one blocker", &router, &one_vpc, "10.2.1.0/24").await;
+    let blocking = launch(
+        "a type that cannot encrypt",
+        &router,
+        Some(&subnet_id),
+        "t2.micro",
+    )
+    .await;
+
+    for (case, vpc_id, expected) in [
+        ("a report holding nothing", empty_vpc, Vec::new()),
+        (
+            "a report holding one resource",
+            one_vpc,
+            vec![blocking.clone()],
+        ),
+    ] {
+        for page_size in [5, 1000] {
+            let row = format!("{case} at MaxResults={page_size}");
+            let params = vec![
+                param("VpcId", &vpc_id),
+                param("MaxResults", &page_size.to_string()),
+            ];
+            let (status, body) = report(&router, &params).await;
+            assert_eq!(status, 200, "case {row:?}: got {body}");
+            assert_eq!(
+                reported_ids(&row, &body),
+                expected,
+                "case {row:?}: expected the resources the VPC holds, got {body}"
+            );
+            let token = next_token(&row, &body).unwrap_or_else(|| {
+                panic!("case {row:?}: every served page of this report carries a token: {body}")
+            });
+
+            // Following it: the walk's last page reports nothing and names the end again, so a
+            // client reading it twice reads the same empty page rather than starting over.
+            let mut followed = token;
+            for pass in 1..=2 {
+                let params = vec![
+                    param("VpcId", &vpc_id),
+                    param("MaxResults", &page_size.to_string()),
+                    param("NextToken", &followed),
+                ];
+                let (status, body) = report(&router, &params).await;
+                assert_eq!(status, 200, "case {row:?} (pass {pass}): got {body}");
+                assert!(
+                    reported_ids(&row, &body).is_empty(),
+                    "case {row:?} (pass {pass}): the page past the report's end holds nothing, \
+                     got {body}"
+                );
+                followed = next_token(&row, &body).unwrap_or_else(|| {
+                    panic!("case {row:?} (pass {pass}): that page carries a token too: {body}")
+                });
+            }
+        }
     }
 }
 

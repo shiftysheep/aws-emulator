@@ -19,9 +19,11 @@
 //! Cases types a body declares and how deep in the estate it sits, whether the declaration
 //! states the optional properties of a template (its description, its status) at all, which
 //! related-item content the association carries, how many field values the case is created
-//! with, the template spelling (JSON with long-form intrinsics, YAML with the short-form tags)
-//! and which published return value an output reads (`Ref`, `Fn::GetAtt <Type>Arn`,
-//! `Fn::GetAtt <Type>Id`, `Fn::GetAtt DomainStatus`).
+//! with and WHICH of the two spellings its create takes each of them in (the `Fields` list, the
+//! type's own `Title`/`CustomerId`/`Status` properties, or one each way), the template spelling
+//! (JSON with long-form intrinsics, YAML with the short-form tags) and which published return
+//! value an output reads (`Ref`, `Fn::GetAtt <Type>Arn`, `Fn::GetAtt <Type>Id`,
+//! `Fn::GetAtt DomainStatus`).
 //!
 //! Nothing here waits a fixed time: a stack's transition is clock-owed, so every wait polls the
 //! condition until it holds or a generous deadline passes ([`poll_until`], [`settled_stack`]).
@@ -69,10 +71,12 @@ const CASES_RELATED_ITEM_TYPE: &str = "AWS::Cases::RelatedItem";
 const PROFILES_DOMAIN_TYPE: &str = "AWS::CustomerProfiles::Domain";
 
 /// The reserved system field every case must carry a value for ("The following fields are
-/// required when creating a case: ... title"), and the reserved field a case names the customer
-/// it is about in — both provisioned into every domain by that service itself.
+/// required when creating a case: ... title"), the reserved field a case names the customer it
+/// is about in, and the one it carries its status in — all three provisioned into every domain
+/// by that service itself.
 const TITLE_FIELD: &str = "title";
 const CUSTOMER_FIELD: &str = "customer_id";
+const STATUS_FIELD: &str = "status";
 
 /// Build the emulator with the three services this suite exercises, on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them: CloudFormation, the Amazon Connect Cases control plane
@@ -413,7 +417,13 @@ struct Expected {
     /// The case's title field value.
     title: &'static str,
     /// The customer field value the case carries, where the row writes one.
-    customer: Option<&'static str>,
+    customer: Option<String>,
+    /// The status field value the case carries, where the row writes one.
+    status: Option<&'static str>,
+    /// How the case's declaration STATES those values: `CreateCase` takes each of them in its
+    /// `Fields` list and as a member of its own beside it, so the type publishes both spellings
+    /// and a declaration may use either.
+    case_values: CaseValues,
     /// The `RelatedItemType` the association carries.
     related_item_type: &'static str,
     /// The content the association carries, under the type's own `Content` property.
@@ -439,6 +449,22 @@ struct Row {
     expected: Expected,
 }
 
+/// How a case's declaration states the values of the case's own system fields. `CreateCase`
+/// takes a case's title, the customer profile it is about and its status BOTH in its `fields`
+/// list and as members of its own beside it ("You can set the title here or as the `title` field
+/// in `fields`, but not both"), so the type publishes a `Fields` property and a `Title`, a
+/// `CustomerId` and a `Status` property, and a declaration states each value either way.
+#[derive(Clone, Copy)]
+enum CaseValues {
+    /// Every value in the `Fields` list.
+    InFields,
+    /// Every value as the type's own value property.
+    InProperties,
+    /// The title as the type's own property, the customer in the `Fields` list beside it — one
+    /// case, both spellings at once.
+    OneEachWay,
+}
+
 fn rows() -> Vec<Row> {
     vec![
         // The reported case: the Cases domain beside the Customer Profiles domain, then a
@@ -456,7 +482,9 @@ fn rows() -> Vec<Row> {
                 template_description: Some("the estate's intake template"),
                 template_status: "Active",
                 title: "a customer asked about an order",
-                customer: Some("cases-estate-profiles"),
+                customer: Some("cases-estate-profiles".to_string()),
+                status: None,
+                case_values: CaseValues::InFields,
                 related_item_type: "Comment",
                 related_item_content: json!({
                     "Comment": {"Body": "the agent called back", "ContentType": "Text/Plain"}
@@ -489,6 +517,8 @@ fn rows() -> Vec<Row> {
                 template_status: "Active",
                 title: "a customer reported a fault",
                 customer: None,
+                status: None,
+                case_values: CaseValues::InFields,
                 related_item_type: "Contact",
                 related_item_content: json!({
                     "Contact": {
@@ -498,6 +528,64 @@ fn rows() -> Vec<Row> {
                              66666666-7777-8888-9999-aaaaaaaaaaaa"
                         )
                     }
+                }),
+                case_tags: Value::Null,
+                performed_by: None,
+                reference_by_arn: true,
+            },
+        },
+        // The same estate with the case's own values stated as the PROPERTIES the type
+        // publishes beside its `Fields` list — its title, the Customer Profiles profile it is
+        // about and its status — which is the other way `CreateCase` takes each of them. JSON.
+        Row {
+            case: "the case's values as the type's own properties, JSON",
+            domains_stack: "cases-properties-domains",
+            estate_stack: "cases-properties-records",
+            expected: Expected {
+                domain_name: "cases-properties-domain",
+                profiles_domain_name: "cases-properties-profiles",
+                template_name: "cases-properties-template",
+                template_description: None,
+                template_status: "Active",
+                title: "a customer asked to return an item",
+                customer: Some(format!(
+                    "arn:aws:profile:{REGION}:{ACCOUNT_ID}:domains/cases-properties-profiles/\
+                     profiles/11111111222233334444555566667777"
+                )),
+                status: Some("Open"),
+                case_values: CaseValues::InProperties,
+                related_item_type: "Comment",
+                related_item_content: json!({
+                    "Comment": {"Body": "the return was authorised", "ContentType": "Text/Plain"}
+                }),
+                case_tags: Value::Null,
+                performed_by: None,
+                reference_by_arn: false,
+            },
+        },
+        // And the two spellings in ONE declaration: the title as the type's own property, the
+        // customer in the `Fields` list beside it. YAML, short-form tags.
+        Row {
+            case: "the title as a property and the customer in the Fields list, YAML",
+            domains_stack: "cases-mixed-domains",
+            estate_stack: "cases-mixed-records",
+            expected: Expected {
+                domain_name: "cases-mixed-domain",
+                profiles_domain_name: "cases-mixed-profiles",
+                template_name: "cases-mixed-template",
+                // The YAML body states no template description, as the other YAML row does not.
+                template_description: None,
+                template_status: "Active",
+                title: "a customer asked for a refund",
+                customer: Some(format!(
+                    "arn:aws:profile:{REGION}:{ACCOUNT_ID}:domains/cases-mixed-profiles/profiles/\
+                     88888888999900001111222233334444"
+                )),
+                status: None,
+                case_values: CaseValues::OneEachWay,
+                related_item_type: "Comment",
+                related_item_content: json!({
+                    "Comment": {"Body": "the refund was raised", "ContentType": "Text/Plain"}
                 }),
                 case_tags: Value::Null,
                 performed_by: None,
@@ -550,8 +638,14 @@ fn estate_template_json(expected: &Expected, domain_id: &str) -> String {
     let mut case_properties = json!({
         "DomainId": domain_id,
         "TemplateId": {"Fn::GetAtt": ["CaseTemplate", "TemplateId"]},
-        "Fields": case_fields(expected),
     });
+    let fields = case_fields(expected);
+    if !fields.is_empty() {
+        case_properties["Fields"] = Value::Array(fields);
+    }
+    for (property, value) in case_value_properties(expected) {
+        case_properties[property] = json!(value);
+    }
     if !expected.case_tags.is_null() {
         case_properties["Tags"] = expected.case_tags.clone();
     }
@@ -591,8 +685,18 @@ fn estate_template_json(expected: &Expected, domain_id: &str) -> String {
 fn estate_template_yaml(expected: &Expected, domain_id: &str) -> String {
     let content = serde_json::to_string(&expected.related_item_content)
         .expect("the related-item content serializes");
-    let fields = serde_json::to_string(&Value::Array(case_fields(expected)))
-        .expect("the case's field values serialize");
+    // The case's own properties, each on its own line under `Properties:` — the `Fields` list
+    // where this row states a value in it, and then the value properties it states beside it.
+    let mut case_values = String::new();
+    let fields = case_fields(expected);
+    if !fields.is_empty() {
+        let fields = serde_json::to_string(&Value::Array(fields))
+            .expect("the case's field values serialize");
+        case_values.push_str(&format!("      Fields: {fields}\n"));
+    }
+    for (property, value) in case_value_properties(expected) {
+        case_values.push_str(&format!("      {property}: {value}\n"));
+    }
     format!(
         "\
 Resources:
@@ -606,8 +710,7 @@ Resources:
     Properties:
       DomainId: {domain_id}
       TemplateId: !Ref CaseTemplate
-      Fields: {fields}
-  Note:
+{case_values}  Note:
     Type: {CASES_RELATED_ITEM_TYPE}
     Properties:
       DomainId: {domain_id}
@@ -632,20 +735,46 @@ Outputs:
     )
 }
 
-/// The field values the case is created with: the title every case must carry, and the customer
-/// the row writes where it writes one.
+/// The field values the case's declaration states in its `Fields` LIST: the title and the
+/// customer the row writes, less whichever of them it states as a value property instead.
 fn case_fields(expected: &Expected) -> Vec<Value> {
-    let mut fields = vec![json!({
-        "Id": TITLE_FIELD,
-        "Value": {"StringValue": expected.title},
-    })];
-    if let Some(customer) = expected.customer {
+    let mut fields = Vec::new();
+    if matches!(expected.case_values, CaseValues::InFields) {
         fields.push(json!({
-            "Id": CUSTOMER_FIELD,
-            "Value": {"StringValue": customer},
+            "Id": TITLE_FIELD,
+            "Value": {"StringValue": expected.title},
         }));
     }
+    if let Some(customer) = expected.customer.as_deref() {
+        if !matches!(expected.case_values, CaseValues::InProperties) {
+            fields.push(json!({
+                "Id": CUSTOMER_FIELD,
+                "Value": {"StringValue": customer},
+            }));
+        }
+    }
     fields
+}
+
+/// The values the case's declaration states as the type's own value PROPERTIES, as
+/// `(property, value)` pairs — the other half of [`case_fields`]: between them, every value the
+/// row expects the case to hold is stated exactly once.
+fn case_value_properties(expected: &Expected) -> Vec<(&'static str, String)> {
+    let mut properties = Vec::new();
+    match expected.case_values {
+        CaseValues::InFields => {}
+        CaseValues::InProperties => {
+            properties.push(("Title", expected.title.to_string()));
+            if let Some(customer) = expected.customer.clone() {
+                properties.push(("CustomerId", customer));
+            }
+        }
+        CaseValues::OneEachWay => properties.push(("Title", expected.title.to_string())),
+    }
+    if let Some(status) = expected.status {
+        properties.push(("Status", status.to_string()));
+    }
+    properties
 }
 
 /// The value of one field `GetCase` reported, by its id.
@@ -799,11 +928,16 @@ async fn a_deployed_cases_estate_is_held_by_amazon_connect_cases() {
             "case {case:?}: expected the template the declaration asked for, got {reported}"
         );
 
-        let asked: Vec<&str> = if expected.customer.is_some() {
-            vec![TITLE_FIELD, CUSTOMER_FIELD]
-        } else {
-            vec![TITLE_FIELD]
-        };
+        // The case is READ BACK through that service's own `GetCase`, asked for every field
+        // the declaration stated a value for however it stated it: a value written through the
+        // type's own property is a value of the same field as one written through `Fields`.
+        let mut asked: Vec<&str> = vec![TITLE_FIELD];
+        if expected.customer.is_some() {
+            asked.push(CUSTOMER_FIELD);
+        }
+        if expected.status.is_some() {
+            asked.push(STATUS_FIELD);
+        }
         let (status, reported) = get_cases_case(&router, &domain_id, &case_id, &asked).await;
         assert_eq!(
             status, 200,
@@ -823,8 +957,13 @@ async fn a_deployed_cases_estate_is_held_by_amazon_connect_cases() {
         );
         assert_eq!(
             reported_field(&reported, CUSTOMER_FIELD).as_deref(),
-            expected.customer,
+            expected.customer.as_deref(),
             "case {case:?}: expected the customer field the declaration wrote, got {reported}"
+        );
+        assert_eq!(
+            reported_field(&reported, STATUS_FIELD).as_deref(),
+            expected.status,
+            "case {case:?}: expected the status the declaration wrote, got {reported}"
         );
         // The tag set the declaration asked for is one that service holds for the case, under
         // the keys the declaration chose — `CreateCase`'s own `tags` member takes it — beside

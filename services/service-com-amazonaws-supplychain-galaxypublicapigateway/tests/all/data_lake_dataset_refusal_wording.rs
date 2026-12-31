@@ -537,19 +537,14 @@ async fn a_duplicate_dataset_create_carries_the_services_conflict_sentence() {
     }
 }
 
-/// The sentence the gateway refuses an instance-scoped call whose `instanceId` names no
+/// The sentence the DATA LAKE API refuses a call whose `instanceId` names no
 /// instance of this account with, written out HERE rather than read from the crate so a
 /// drift in the handlers' wording fails this suite instead of travelling with it.
 ///
-/// Its FIXED text is "Authorization Failed (Public). The instanceId " and " does not
-/// exist, or does not belong to the account "; its only variable parts are the `instanceId`
-/// the request addressed and the account the request was served for.
-fn authorization_failure_sentence(instance_id: &str) -> String {
-    format!(
-        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does \
-         not belong to the account {}",
-        engine::emulator_account_id()
-    )
+/// The WHOLE sentence is fixed: the data lake's denial names neither the `instanceId` the
+/// request addressed nor the account it was served for.
+fn authorization_failure_sentence() -> String {
+    "Access denied, instance not belong to account".to_string()
 }
 
 /// The error shape a refusal names in its body envelope.
@@ -669,7 +664,7 @@ async fn every_dataset_route_refuses_an_instance_this_account_does_not_hold() {
     ];
 
     for (instance_case, instance_id) in &unknown_instances {
-        let expected = authorization_failure_sentence(instance_id);
+        let expected = authorization_failure_sentence();
         for (triple_case, namespace, name) in &triples {
             for (route, method, path, request) in dataset_routes(instance_id, namespace, name) {
                 let case = format!("{route} / {instance_case} / {triple_case}");
@@ -746,7 +741,7 @@ async fn every_dataset_route_refuses_an_instance_this_account_does_not_hold() {
 async fn a_live_instance_reaches_the_dataset_familys_own_answers() {
     let emulator = Emulator::new();
     let instance_id = emulator.create_instance("live routes").await;
-    let refusal = authorization_failure_sentence(&instance_id);
+    let refusal = authorization_failure_sentence();
 
     // Each route that reports ONE dataset, addressed at a triple the data lake does not
     // hold under an instance this account holds: the family's own not-found sentence.
@@ -1077,7 +1072,7 @@ async fn a_dataset_update_decides_the_instance_before_the_dataset_and_writes_not
     ];
 
     for (instance_case, instance_id) in &unknown_instances {
-        let expected = authorization_failure_sentence(instance_id);
+        let expected = authorization_failure_sentence();
         for (triple_case, namespace, name) in &triples {
             for (body_case, request) in update_body_rows() {
                 let case =

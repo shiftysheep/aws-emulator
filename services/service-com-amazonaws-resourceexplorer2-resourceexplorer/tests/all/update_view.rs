@@ -676,3 +676,152 @@ async fn a_tag_filtered_search_needs_a_view_that_includes_tags() {
         "a view that includes tags reports them as a property, got {resource}"
     );
 }
+
+/// The fixed text of the refusal a view's filter string earns when it carries anything but
+/// filter prefixes with their operators; the offending term follows it.
+const INVALID_VIEW_FILTER_PREFIX: &str =
+    "The provided filter is not valid for the specified view. Invalid filter string: ";
+
+/// RULE: a view's `Filters.FilterString` takes only filter prefixes with their optional
+/// operators — the restriction both members that write it document — so a string carrying a
+/// free-form term is refused with HTTP 400 `ValidationException`, the refusal names that
+/// term, and the stored view is left exactly as it was.
+///
+/// The rows span what the rule generalises over: where the free-form term sits in the
+/// string (alone, after a filter, before one, between two), the form of the term (a bare
+/// keyword, a quoted-looking word, a negated keyword, a filter prefix with nothing after
+/// its colon, a prefix that is not a filter name at all), and the operation that writes the
+/// member — `UpdateView` and `CreateView` both, because both write the same member of the
+/// same stored view. The accepted rows are the forms the syntax does admit: a bare prefix
+/// pair, several of them, a negation, a `*` wildcard, a comma-separated value list, a value
+/// carrying colons of its own, and the empty string.
+#[tokio::test]
+async fn a_views_filter_string_takes_only_filter_prefixes() {
+    let emulator = Emulator::new();
+    let region = "us-east-1";
+    create_index(&emulator, region).await;
+    let created = create_view(
+        &emulator,
+        region,
+        json!({
+            "ViewName": "filter-syntax",
+            "Filters": { "FilterString": "service:sqs" },
+            "IncludedProperties": [{ "Name": "tags" }],
+        }),
+    )
+    .await;
+    let arn = view_arn(&created);
+
+    // (case, the filter string, the term the refusal must name)
+    let refused: &[(&str, &str, &str)] = &[
+        ("a bare keyword alone", "orders", "orders"),
+        (
+            "a keyword after a filter prefix",
+            "resourcetype:sqs:queue orders",
+            "orders",
+        ),
+        (
+            "a keyword before a filter prefix",
+            "orders resourcetype:sqs:queue",
+            "orders",
+        ),
+        (
+            "a keyword between two filter prefixes",
+            "service:sqs orders region:us-east-1",
+            "orders",
+        ),
+        ("a negated keyword", "service:sqs -orders", "-orders"),
+        (
+            "a filter prefix carrying no value",
+            "service:sqs resourcetype:",
+            "resourcetype:",
+        ),
+        (
+            "a prefix that is not a filter name",
+            "service:sqs owner:platform",
+            "owner:platform",
+        ),
+        (
+            "the first of several free-form terms",
+            "orders payments",
+            "orders",
+        ),
+    ];
+    for (case, filter_string, term) in refused {
+        // UpdateView: the view exists and must be left as it is.
+        let answer = emulator
+            .update_view(
+                region,
+                json!({ "ViewArn": arn, "Filters": { "FilterString": filter_string } }),
+            )
+            .await;
+        answer.failed(case, 400, "ValidationException");
+        assert_eq!(
+            answer.error_message(),
+            format!("{INVALID_VIEW_FILTER_PREFIX}{term}"),
+            "case {case:?}: the refusal names the free-form term, got {}",
+            answer.body
+        );
+        assert_eq!(
+            emulator.get_view(region, &arn, case).await,
+            created,
+            "case {case:?}: a refused update writes nothing"
+        );
+
+        // CreateView: the same member of the same stored view, refused the same way — and
+        // no view of that name is left behind.
+        let name = "filter-syntax-at-create";
+        let answer = emulator
+            .call(
+                region,
+                "CreateView",
+                json!({ "ViewName": name, "Filters": { "FilterString": filter_string } }),
+            )
+            .await;
+        answer.failed(case, 400, "ValidationException");
+        assert_eq!(
+            answer.error_message(),
+            format!("{INVALID_VIEW_FILTER_PREFIX}{term}"),
+            "case {case:?}: CreateView states the same rule, got {}",
+            answer.body
+        );
+        let listed = emulator.call(region, "ListViews", json!({})).await;
+        let views = listed.ok(case)["Views"].clone();
+        assert!(
+            !views.to_string().contains(name),
+            "case {case:?}: a refused create leaves no view behind, got {views}"
+        );
+    }
+
+    // Every form the syntax does admit is accepted, and is read back as stored.
+    let accepted = [
+        "service:sqs",
+        "service:sqs region:us-east-1",
+        "service:sqs -tag:stage=prod",
+        "region:us-east-*",
+        "region:eu-west-1,us-east-1",
+        "resourcetype:sqs:queue",
+        "tag:stage=prod,team=payments",
+        "",
+    ];
+    for wanted in accepted {
+        let case = format!("accepted filter {wanted:?}");
+        let answer = emulator
+            .update_view(
+                region,
+                json!({ "ViewArn": arn, "Filters": { "FilterString": wanted } }),
+            )
+            .await;
+        let view = answer.ok(&case)["View"].clone();
+        assert_eq!(
+            filter_string(&view),
+            Some(wanted.to_string()),
+            "case {case:?}: a filter the syntax admits is stored as written, got {view}"
+        );
+        assert_eq!(
+            emulator.get_view(region, &arn, &case).await,
+            view,
+            "case {case:?}: GetView reads back the filter the update stored"
+        );
+    }
+}

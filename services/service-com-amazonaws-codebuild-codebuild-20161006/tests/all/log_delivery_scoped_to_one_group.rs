@@ -23,7 +23,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::build_log_delivery::{
-    buildspec, codebuild, delivered_messages, json_call, project_body, role_stating, settled_build,
+    buildspec, codebuild, delivered_messages, json_call, logged_lines, project_body, role_stating,
+    settled_build,
 };
 use super::project_build_lifecycle::REGION;
 
@@ -204,7 +205,7 @@ async fn a_grant_scoped_to_another_group_withholds_the_delivery() {
             assert!(
                 messages
                     .as_ref()
-                    .is_some_and(|held| held.iter().any(|line| line == MARKER)),
+                    .is_some_and(|held| logged_lines(held).iter().any(|line| line == MARKER)),
                 "case {case:?}: expected {MARKER:?} among the events of \
                  {reported_group}/{reported_stream}, got {messages:?}"
             );
@@ -327,6 +328,7 @@ async fn the_stream_the_delivery_created_is_the_prefix_and_the_builds_uuid() {
     );
     let messages = delivered_messages(&router, group, &expected)
         .await
+        .map(|delivered| logged_lines(&delivered))
         .unwrap_or_else(|| panic!("case {case:?}: CloudWatch Logs must hold {group}/{expected}"));
     assert!(
         messages.iter().any(|line| line == MARKER),

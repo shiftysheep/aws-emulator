@@ -31,6 +31,14 @@
 //! system displays it in the list of `InvalidLabels`" — it is reported, not refused, and
 //! the labels beside it in the same request are still attached.
 //!
+//! Pointing a label at a version CHANGES which version a read by `name:label` resolves to, so
+//! each label this call really moved or newly attached is announced on the account's default
+//! EventBridge bus the way every other Parameter Store change is
+//! ([`crate::state::parameter_events::ParameterLabelChange`]), naming the label, the version
+//! that held it before the call and the one holding it after. A refused call, a call whose
+//! every label was reported invalid, and a label the labelled version already held changed
+//! nothing and announce nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -301,6 +309,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // WHEN this call makes its change, which is the instant the event it publishes is
+        // reported at.
+        let now = ::std::time::SystemTime::now();
+
         // The labels one call carries are a set: a label named twice names the one label,
         // so it is attached — or reported invalid — once. The order they were given in is
         // kept, which is the order the invalid ones among them are reported in.
@@ -317,64 +329,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let mut store = state.lock();
-        let Some(record) = store.parameter_mut(&region, query.name) else {
-            return Err(not_found().into());
-        };
+        // Everything this call WRITES is written with the store's lock held and nothing
+        // awaited; the block answers the version that was labelled and the changes the
+        // labelling made, so the guard is gone before the announcement below reaches another
+        // service (a target of a matching rule may call back into this one).
+        let (target, labelled) = {
+            let mut store = state.lock();
+            let Some(record) = store.parameter_mut(&region, query.name) else {
+                return Err(not_found().into());
+            };
 
-        // The version to label: the one the request names, or the newest the parameter
-        // carries when it names none. A record in the store always holds at least one
-        // version, so only a named version can fail to resolve.
-        let target = match input.parameter_version {
-            None => record.latest().map(|latest| latest.version),
-            Some(asked) => record
-                .versions
-                .iter()
-                .find(|held| held.version == asked)
-                .map(|held| held.version),
-        };
-        let Some(target) = target else {
-            return Err(LabelParameterVersionErrorModeled::ParameterVersionNotFound(
-                ParameterVersionNotFound {
-                    message: Some(crate::state::version_not_found_message(
-                        name,
-                        input.parameter_version.unwrap_or_default(),
-                    )),
-                },
-            )
-            .into());
-        };
-
-        // "A version of a parameter can have a maximum of 10 labels", counted on the
-        // version as it would stand after this call: a label the version already holds
-        // adds nothing to the count, while one moved in from another version does.
-        let held = record
-            .versions
-            .iter()
-            .find(|version| version.version == target)
-            .map(|version| version.labels.clone())
-            .unwrap_or_default();
-        let arriving = accepted
-            .iter()
-            .filter(|label| !held.contains(*label))
-            .count();
-        if held.len() + arriving > crate::state::MAX_LABELS_PER_VERSION {
-            return Err(
-                LabelParameterVersionErrorModeled::ParameterVersionLabelLimitExceeded(
-                    // Fixed text carrying the quota, and the instruction for getting
-                    // under it: the labels already on the version are the caller's own,
-                    // so the refusal names none of them.
-                    ParameterVersionLabelLimitExceeded {
-                        message: Some(crate::state::label_limit_message()),
+            // The version to label: the one the request names, or the newest the parameter
+            // carries when it names none. A record in the store always holds at least one
+            // version, so only a named version can fail to resolve.
+            let target = match input.parameter_version {
+                None => record.latest().map(|latest| latest.version),
+                Some(asked) => record
+                    .versions
+                    .iter()
+                    .find(|held| held.version == asked)
+                    .map(|held| held.version),
+            };
+            let Some(target) = target else {
+                return Err(LabelParameterVersionErrorModeled::ParameterVersionNotFound(
+                    ParameterVersionNotFound {
+                        message: Some(crate::state::version_not_found_message(
+                            name,
+                            input.parameter_version.unwrap_or_default(),
+                        )),
                     },
                 )
-                .into(),
-            );
-        }
+                .into());
+            };
 
-        for label in &accepted {
-            record.attach_label(target, label);
-        }
+            // "A version of a parameter can have a maximum of 10 labels", counted on the
+            // version as it would stand after this call: a label the version already holds
+            // adds nothing to the count, while one moved in from another version does.
+            let held = record
+                .versions
+                .iter()
+                .find(|version| version.version == target)
+                .map(|version| version.labels.clone())
+                .unwrap_or_default();
+            let arriving = accepted
+                .iter()
+                .filter(|label| !held.contains(*label))
+                .count();
+            if held.len() + arriving > crate::state::MAX_LABELS_PER_VERSION {
+                return Err(
+                    LabelParameterVersionErrorModeled::ParameterVersionLabelLimitExceeded(
+                        // Fixed text carrying the quota, and the instruction for getting
+                        // under it: the labels already on the version are the caller's own,
+                        // so the refusal names none of them.
+                        ParameterVersionLabelLimitExceeded {
+                            message: Some(crate::state::label_limit_message()),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            // The `Type` the LABELLED version carries, which is what a read resolving through
+            // this label reports for it: read off the record rather than off the request,
+            // which carries no type at all.
+            let type_ = record
+                .versions
+                .iter()
+                .find(|version| version.version == target)
+                .map(|version| version.type_.clone())
+                .unwrap_or_default();
+
+            // What this call CHANGED, read off the record as each label is attached: pointing
+            // a label at a version changes which version a read by `name:label` resolves to,
+            // so each label this call really moved or newly attached is one change Parameter
+            // Store announces — naming the version that held the label before it (none, for a
+            // label no version held) and the one holding it after.
+            let mut labelled: Vec<crate::state::parameter_events::ParameterLabelChange> =
+                Vec::with_capacity(accepted.len());
+            for label in &accepted {
+                let from_version = record
+                    .versions
+                    .iter()
+                    .find(|version| version.labels.contains(label))
+                    .map(|version| version.version);
+                record.attach_label(target, label);
+                // A label the labelled version ALREADY held stays where it was: which version
+                // a read by `name:label` resolves to is what it was before the call, so this
+                // label is no change and is announced as none.
+                if from_version == Some(target) {
+                    continue;
+                }
+                labelled.push(crate::state::parameter_events::ParameterLabelChange {
+                    name: record.name.clone(),
+                    type_: type_.clone(),
+                    label: label.clone(),
+                    from_version,
+                    to_version: target,
+                    at: now,
+                });
+            }
+
+            (target, labelled)
+        };
+
+        // The label call CHANGED which version a read by name resolves to, so Parameter Store
+        // publishes each change it made, with the store's lock released — EventBridge delivers
+        // the event to every rule that matches it, and a target of one may call back into this
+        // service. A call this operation refused, and one whose every label was reported
+        // invalid, changed nothing and publishes nothing.
+        crate::state::parameter_events::publish_label_changes(ctx.callback(), &region, &labelled)
+            .await;
 
         Ok(LabelParameterVersionOutput {
             // Reported even when empty, the way this service's other partitioning

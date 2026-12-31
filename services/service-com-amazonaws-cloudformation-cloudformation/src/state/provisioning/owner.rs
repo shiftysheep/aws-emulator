@@ -116,6 +116,12 @@ impl Owner {
             Self::RumAppMonitor => {
                 rum_app_monitor::create(ctx, region, resource, propagated).await
             }
+            // A connection alias and an IP access control group are each taggable: `Tags` is the
+            // tag list their creates take, so each carries the tags CloudFormation gives the
+            // resource beside its own ([`workspaces_resources::create`]).
+            Self::WorkSpacesResource(kind) => {
+                workspaces_resources::create(ctx, region, kind, resource, propagated).await
+            }
             // A THING carries no tags of its own: `AWS::IoT::Thing` publishes no `Tags`
             // property and AWS IoT's tagging calls address no thing, so CloudFormation
             // propagates none to it ([`iot_thing::create`]).
@@ -423,10 +429,12 @@ impl Owner {
             Self::IdentityStoreResource(kind) => {
                 identitystore_resources::create(ctx, region, kind, resource).await
             }
-            // An access point takes no tags on the way in: `CreateAccessPoint`'s own `Tags`
-            // list is the point's, and CloudFormation propagates none of the stack's tags to
-            // it ([`s3_access_point::create`]).
-            Self::S3AccessPoint => s3_access_point::create(ctx, region, resource).await,
+            // An access point IS taggable: `CreateAccessPoint`'s own `Tags` list is the
+            // point's, and the set a point is to carry is the declaration's beside the tags
+            // CloudFormation gives the resources it manages ([`s3_access_point::create`]).
+            Self::S3AccessPoint => {
+                s3_access_point::create(ctx, region, resource, propagated).await
+            }
             // A Storage Lens group and the three Access Grants resources are each taggable:
             // the `Tags` list their creates take is the `Tags` property each type publishes,
             // so the resource a stack creates carries the tags CloudFormation gives it beside
@@ -477,15 +485,46 @@ impl Owner {
     /// ([`super::StackProvenance::putting_back`]): a resource that is itself a STACK is judged
     /// against it, since a child that rolled its own failed update back is already in the
     /// configuration a put-back asks for ([`nested_stack::readiness`]).
+    ///
+    /// `awaited_operation` is the OPERATION of the owning service whose outcome ends this wait,
+    /// where the change was carried out as an operation of that service's own
+    /// ([`super::Stabilising::awaited_operation`]): a Lambda alias whose traffic shift a
+    /// CodeDeploy DEPLOYMENT is carrying out is ready when that deployment has succeeded, which
+    /// is a question about the deployment rather than about the alias
+    /// ([`codedeploy_alias_deployment::readiness`]). `None` for every other resource, and for an
+    /// alias CloudFormation moved itself.
     pub(super) async fn readiness(
         self,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         region: &str,
         physical_resource_id: &str,
         declared: Option<&Value>,
+        awaited_operation: Option<&str>,
         putting_back: bool,
     ) -> Result<Readiness, Refusal> {
         match self {
+            // An Auto Scaling group whose instances are being replaced by an instance REFRESH
+            // of the owning service is READY when that service reports the refresh over: the
+            // change this deployment asked for is that refresh, under the preferences the
+            // group's `UpdatePolicy` declared, so the stack reports the group updated only once
+            // the instances it asked to be replaced have been
+            // ([`crate::state::provisioner::compute_fleet::instance_refresh::readiness`]). A
+            // group changed with no refresh to wait for is ready as its own change answers,
+            // which the builtin arm below answers.
+            Self::Builtin(Provisioner::AutoScalingGroup) if awaited_operation.is_some() => {
+                let Some(refresh) = awaited_operation else {
+                    return Ok(Readiness::Ready);
+                };
+                Box::pin(
+                    crate::state::provisioner::compute_fleet::instance_refresh::readiness(
+                        ctx,
+                        region,
+                        physical_resource_id,
+                        refresh,
+                    ),
+                )
+                .await
+            }
             Self::Builtin(provisioner) => {
                 // Boxed for the reason [`Self::create`]'s arm records.
                 Box::pin(provisioner.readiness(ctx, region, physical_resource_id, declared)).await
@@ -508,8 +547,17 @@ impl Owner {
             Self::IamPolicy(_) => Ok(Readiness::Ready),
             // The alias is in force, and the version exists and can be invoked, the moment
             // the call that made it answers: both are snapshots of a function AWS Lambda
-            // already reports settled.
-            Self::LambdaAlias | Self::LambdaVersion => Ok(Readiness::Ready),
+            // already reports settled. An alias whose traffic shift a CodeDeploy DEPLOYMENT is
+            // carrying out is the exception: the change CloudFormation asked for is that
+            // deployment, so the resource is ready when CodeDeploy reports it succeeded
+            // ([`codedeploy_alias_deployment::readiness`]).
+            Self::LambdaAlias => match awaited_operation {
+                Some(deployment_id) => {
+                    codedeploy_alias_deployment::readiness(ctx, region, deployment_id).await
+                }
+                None => Ok(Readiness::Ready),
+            },
+            Self::LambdaVersion => Ok(Readiness::Ready),
             // `CreateEventSourceMapping` answers the mapping `Creating`, in which it reads
             // nothing from its event source, so this arm waits for AWS Lambda to report it in
             // the state its `Enabled` setting settles it in
@@ -565,6 +613,9 @@ impl Owner {
             // An APP MONITOR is in the terminal state RUM reports the moment its create
             // answers ([`rum_app_monitor::ready`]).
             Self::RumAppMonitor => Ok(rum_app_monitor::ready()),
+            // An alias and an IP access control group each EXIST from the moment their own
+            // create answers ([`workspaces_resources::readiness`]).
+            Self::WorkSpacesResource(_) => Ok(workspaces_resources::readiness()),
             // A thing EXISTS from the moment `CreateThing` answers ([`iot_thing::ready`]).
             Self::IotThing => Ok(iot_thing::ready()),
             // A rule is LIVE the moment `CreateTopicRule` answers
@@ -904,6 +955,9 @@ impl Owner {
             // An app monitor's `Id` is the one its own create answered, so there is nothing
             // left to read once it is up.
             Self::RumAppMonitor => Ok(BTreeMap::new()),
+            // Neither Amazon WorkSpaces type publishes an attribute its own create did not
+            // already answer ([`workspaces_resources::ready_attributes`]).
+            Self::WorkSpacesResource(_) => Ok(workspaces_resources::ready_attributes()),
             // A topic rule's `Arn` is the one its create read back from the service that
             // minted it, and a thing's `Arn` and `Id` are the ones `CreateThing` answered, so
             // there is nothing left to read once either is up.
@@ -1195,6 +1249,12 @@ impl Owner {
             // `DeleteAppMonitor` takes the monitor away as it answers too
             // ([`rum_app_monitor::removal`]).
             Self::RumAppMonitor => Ok(rum_app_monitor::removal()),
+            // `DeleteIpGroup` takes the group away as it answers; a connection alias is the one
+            // that has a removal to come out of, which that arm asks that service about
+            // ([`workspaces_resources::removal`]).
+            Self::WorkSpacesResource(kind) => {
+                workspaces_resources::removal(ctx, region, kind, physical_resource_id).await
+            }
             // `DeleteTopicRule` takes the rule away as it answers too
             // ([`iot_topic_rule::removal`]).
             Self::IotTopicRule => Ok(iot_topic_rule::removal()),
@@ -1543,10 +1603,13 @@ impl Owner {
             Self::IdentityStoreResource(kind) => {
                 identitystore_resources::update(ctx, region, kind, resource, declared).await
             }
-            // Every property of an access point is one `CreateAccessPoint` takes and no call of
-            // that service changes, so a changed declaration is reported as not applied and the
-            // algorithm above replaces the point instead.
-            Self::S3AccessPoint => Ok(None),
+            // Everything `CreateAccessPoint` fixed is create-only and replaces the point
+            // instead ([`crate::state::template::replacement_properties`] records them); its
+            // TAG SET is the one property a point that exists takes anew, and that travels
+            // through its own arm ([`s3_access_point::retag`]), so a declaration whose only
+            // change is its tags is applied in place and the point keeps its identity
+            // ([`s3_access_point::update`]).
+            Self::S3AccessPoint => s3_access_point::update(resource, declared),
             // Every property of these types is one its create takes and no call of that
             // service changes in place — a Multi-Region Access Point's buckets are the set it
             // was created over, an Access Grants location's scope and role are create-only,
@@ -1567,6 +1630,12 @@ impl Owner {
             // the monitor it addresses by name, so a changed declaration is applied in place
             // and the monitor keeps its identity, its id and its ARN
             // ([`rum_app_monitor::update`]).
+            // A GROUP takes its rules anew through `UpdateRulesOfIpGroup`, the one call that
+            // service publishes for changing a resource of this family; an ALIAS is the string it
+            // redirects and is replaced instead ([`workspaces_resources::update`]).
+            Self::WorkSpacesResource(kind) => {
+                workspaces_resources::update(ctx, region, kind, resource, declared).await
+            }
             Self::RumAppMonitor => rum_app_monitor::update(ctx, region, resource, declared)
                 .await
                 .map(Some),
@@ -1957,9 +2026,15 @@ impl Owner {
             // Neither identity-store type is taggable at all: neither publishes a tag property
             // and that API publishes no tagging call, so nothing is asked about their tags.
             Self::IdentityStoreResource(_) => Ok(()),
-            // CloudFormation propagates no tag to an access point, so nothing is asked about
-            // its tags.
-            Self::S3AccessPoint => Ok(()),
+            // The tags of an access point that already exists ARE reconciled: the create's
+            // `Tags` list applies to the point that call created and to no point that already
+            // exists, and no other call of that service about one carries a tag — so the set it
+            // is to end up carrying is reconciled through that service's own `TagResource` and
+            // `UntagResource` on the point's ARN ([`s3_access_point::retag`]).
+            Self::S3AccessPoint => {
+                s3_access_point::retag(ctx, region, resource, declared, propagated, applied_before)
+                    .await
+            }
             // The tags of a Storage Lens group and of the Access Grants resources that already
             // exist are reconciled by no arm here yet, and a Multi-Region Access Point and the
             // policy on one are not taggable at all, so nothing is asked about any of them.
@@ -2243,6 +2318,21 @@ impl Owner {
             // And so are a custom image's: `CreateImage`'s tag list applies to the image that
             // call creates, and that service's `AddTags`/`DeleteTags` are not asked here.
             Self::SageMakerImage => Ok(()),
+            // An alias and an IP access control group that already exist are reconciled through
+            // Amazon WorkSpaces' own `CreateTags`/`DeleteTags`, which address either by the
+            // identifier that service minted ([`workspaces_resources::retag`]).
+            Self::WorkSpacesResource(kind) => {
+                workspaces_resources::retag(
+                    ctx,
+                    region,
+                    kind,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                )
+                .await
+            }
         }
     }
 
@@ -2369,6 +2459,12 @@ impl Owner {
             // monitor with no snapshot invented for it, and a refusal of that delete fails the
             // resource ([`rum_app_monitor::delete`]).
             Self::RumAppMonitor => rum_app_monitor::delete(ctx, region, resource).await,
+            // Amazon WorkSpaces takes no snapshot of an alias or an IP access control group on
+            // the way out: there is no such call, so a `Snapshot` deletion policy on either type
+            // deletes the resource with no snapshot invented for it.
+            Self::WorkSpacesResource(kind) => {
+                workspaces_resources::delete(ctx, region, kind, resource).await
+            }
             // CloudFront takes no snapshot of a distribution or an origin access control on
             // the way out: there is no such call, so a `Snapshot` deletion policy on either
             // deletes the resource with no snapshot invented for it. A distribution is
@@ -2694,6 +2790,9 @@ impl Owner {
             Self::RumAppMonitor => {
                 rum_app_monitor::actual_configuration(ctx, region, resource).await?
             }
+            Self::WorkSpacesResource(kind) => {
+                workspaces_resources::actual_configuration(ctx, region, kind, resource).await?
+            }
             Self::IotTopicRule => {
                 iot_topic_rule::actual_configuration(ctx, region, resource).await?
             }
@@ -2707,18 +2806,30 @@ impl Owner {
             // the resource to be replaced, and Amazon ECS publishes no call that edits one —
             // so nothing of it can have drifted from its declaration.
             Self::EcsTaskDefinition => return Ok(ActualConfiguration::Unchecked),
+            // A ROUTE TABLE, a ROUTE, an ATTACHMENT and the other VPC-network resources are read
+            // back from Amazon EC2 itself, each by the identifier that service minted for it, so
+            // the live model of one this emulator provisioned is an answer every reader of a
+            // provisioned resource can be given ([`ec2_vpc_network::actual_configuration`],
+            // which states which kinds that service serves no such read for).
+            Self::Ec2VpcNetwork(kind) => {
+                return ec2_vpc_network::actual_configuration(
+                    ctx,
+                    region,
+                    kind,
+                    &resource.physical_resource_id,
+                )
+                .await
+            }
             // No read of these types' configuration is served here, so nothing is asked of
-            // any service for one: the VPC-network types' every property is part of their
-            // identity or of the call that made them, an INSTANCE's were all set by the
+            // any service for one: an INSTANCE's properties were all set by the
             // launch, and a SPOT FLEET's are the configuration its own request carried, so
-            // none has an arm that reports a configuration to compare.
+            // neither has an arm that reports a configuration to compare.
             // Nor of an IPAM, a scope or a pool: an IPAM's members are the ones `ModifyIpam`
             // takes and a scope's and a pool's are create-only, so none has an arm that
             // reports a configuration to compare.
             // Nor of a transit gateway, a route table of one or an attachment: every property
             // of each is a member of the call that made it, so none has one either.
-            Self::Ec2VpcNetwork(_)
-            | Self::Ec2Instance
+            Self::Ec2Instance
             | Self::Ec2SpotFleet
             | Self::Ec2Ipam(_)
             | Self::Ec2TransitGateway(_)
@@ -2946,6 +3057,8 @@ impl Owner {
             // CloudWatch RUM's resource provider reports that service's own message as it
             // came too.
             Self::RumAppMonitor => message.to_string(),
+            // Amazon WorkSpaces' resource providers report that service's own message as it came.
+            Self::WorkSpacesResource(_) => message.to_string(),
             // The two other AWS IoT providers report that service's own message as it came
             // too.
             Self::IotProvisioningResource(_) => message.to_string(),
@@ -3571,6 +3684,11 @@ pub(in crate::state) enum Owner {
     /// IAM Identity Center identity store: the group, and the membership that puts a member in
     /// one. Which of them it is travels with the owner, so the algorithm resolves the type once.
     IdentityStoreResource(identitystore_resources::Kind),
+    /// One of the two `AWS::WorkSpaces::*` types [`workspaces_resources`] creates in Amazon
+    /// WorkSpaces: the connection alias a client is redirected through, and the IP access
+    /// control group that bounds the addresses a user may reach a WorkSpace from. Which of them
+    /// it is travels with the owner, so the algorithm resolves the type once.
+    WorkSpacesResource(workspaces_resources::Kind),
 }
 
 /// The owner of a template resource type, or `None` for a type this emulator leaves
@@ -3769,6 +3887,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if resource_type == rum_app_monitor::RUM_APP_MONITOR {
         return Some(Owner::RumAppMonitor);
+    }
+    if let Some(kind) = workspaces_resources::kind_of(resource_type) {
+        return Some(Owner::WorkSpacesResource(kind));
     }
     provisioner_for(resource_type).map(Owner::Builtin)
 }

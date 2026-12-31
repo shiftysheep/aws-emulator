@@ -54,8 +54,8 @@ const CHECKSUM_ALGORITHM: &str = "SHA256";
 
 /// The path component the artifact key names the mapping STAGE with, and the extension the
 /// artifact document carries.
-const MAPPER_STAGE: &str = "mapper";
-const ARTIFACT_EXTENSION: &str = ".json";
+pub(crate) const MAPPER_STAGE: &str = "mapper";
+pub(crate) const ARTIFACT_EXTENSION: &str = ".json";
 
 /// A `CreateNetworkMigrationDefinition` body naming one source configuration per entry of
 /// `exports` — each the name of the source export object the definition points the mapping

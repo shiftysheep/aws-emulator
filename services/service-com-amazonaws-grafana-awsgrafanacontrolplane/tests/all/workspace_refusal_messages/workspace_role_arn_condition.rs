@@ -1,32 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHETHER A WORKSPACE RECORD CAN REACH THE STORE `CUSTOMER_MANAGED` AND HOLDING NO IAM
-//! ROLE, end to end over HTTP.
+//! WHETHER A REQUEST MAY SET `CUSTOMER_MANAGED` WITHOUT NAMING AN IAM ROLE, end to end over
+//! HTTP.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
 //! client takes.
 //!
-//! THE RULE UNDER TEST: `workspaceRoleArn` states the condition as one on the RECORD — "If
-//! this workspace has `permissionType` `CUSTOMER_MANAGED`, then this role is required"
-//! (`smithy_query(query="doc",shape="UpdateWorkspaceRequest",member="workspaceRoleArn")`) —
-//! and `permissionType` states it from the call's side, that a create through this API
-//! "must also specify a `workspaceRoleArn` for a role that you will manage for the
-//! workspace"
+//! THE RULE UNDER TEST: `permissionType` states the condition as one about the CALL — a
+//! request that specifies `CUSTOMER_MANAGED` "must also specify a `workspaceRoleArn` for a
+//! role that you will manage for the workspace"
 //! (`smithy_query(query="doc",shape="CreateWorkspaceRequest",member="permissionType")`). So
-//! EVERY writer of a workspace judges the pair against the permission type and the role its
-//! own request leaves behind — the ones it sets, or the ones already stored — refuses a
-//! request whose record the condition rules out with 400 `ValidationException` naming
-//! `workspaceRoleArn`, and writes nothing. A customer-managed workspace holding no role
-//! therefore never reaches the store for a read to report, whichever call was made.
+//! EVERY writer of a workspace judges the pair on what ITS OWN REQUEST carries: a request
+//! that sets that permission type without naming the role is refused with 400
+//! `ValidationException` naming `workspaceRoleArn`, in this service's own fixed sentence,
+//! and writes nothing — a role an earlier call stored is not the role this request states.
 //!
 //! The tables span what the rule generalises over: WHICH writer is called (the create and
-//! the update), where the deciding values come from (the request, or what an earlier call
-//! stored), the other members the request carries (the account access type and the
-//! organizational units that type needs, the Organizations role name, a name, a
-//! description, tags, a client token, both authentication providers, a pinned Grafana
-//! version), and the value the role carries (an ordinary role ARN and both published bounds
-//! of `IamRoleArn`'s own `@length(min: 1, max: 2048)`).
+//! the update), whether the record already holds a role, the other members the request
+//! carries (the account access type and the organizational units that type needs, the
+//! Organizations role name, a name, a description, tags, a client token, both authentication
+//! providers, a pinned Grafana version), and the value the role carries (an ordinary role
+//! ARN and both published bounds of `IamRoleArn`'s own `@length(min: 1, max: 2048)`).
 //!
 //! It is a CHILD module of `workspace_refusal_messages` rather than a suite of its own so
 //! that it shares that suite's `emulator`, `call` and `Answer`, and reads a refusal the
@@ -48,6 +43,11 @@ const VALIDATION_STATUS: u16 = 400;
 
 /// The member whose condition is under test, as the wire spells it.
 const MEMBER: &str = "workspaceRoleArn";
+
+/// The sentence this service states for that refusal: FIXED text, with no variable part —
+/// spelled out here rather than imported, so a wrong wording in the implementation fails.
+const ROLE_REQUIRED: &str =
+    "When the permissionType is CUSTOMER_MANAGED a Workspace Role ARN should be provided.";
 
 /// `IamRoleArn` is `@length(min: 1, max: 2048)` with no pattern
 /// (`smithy_query(query="shape",shape="IamRoleArn")`), so the shortest and the longest value
@@ -112,15 +112,15 @@ fn assert_refuses_the_member(case: &str, answer: &Answer) {
         named.iter().any(|name| name == MEMBER),
         "case {case:?}: the refusal must name {MEMBER} in its fieldList, got {named:?}"
     );
-    assert!(
-        answer.message().contains(MEMBER) && answer.message().contains(CUSTOMER_MANAGED),
-        "case {case:?}: the message must state the condition on {MEMBER} and \
-         {CUSTOMER_MANAGED}, got {:?}",
+    assert_eq!(
+        answer.message(),
+        ROLE_REQUIRED,
+        "case {case:?}: expected this service's own sentence for the condition, got {:?}",
         answer.message()
     );
 }
 
-/// The creates that would mint a customer-managed workspace holding no role: the record the
+/// The creates that would set `CUSTOMER_MANAGED` without naming a role: the request the
 /// condition rules out, reached through the create.
 fn creates_the_condition_rules_out() -> Vec<(&'static str, Value)> {
     vec![
@@ -176,8 +176,8 @@ fn creates_the_condition_rules_out() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// THE RULE on the create: a request that would mint a customer-managed workspace holding
-/// no role is refused, and mints nothing.
+/// THE RULE on the create: a request that sets `CUSTOMER_MANAGED` without naming a role is
+/// refused, and mints nothing.
 #[tokio::test]
 async fn create_workspace_refuses_a_customer_managed_workspace_with_no_role() {
     let router = emulator();
@@ -321,7 +321,9 @@ async fn neither_writer_stores_a_customer_managed_workspace_without_a_role() {
     assert_refuses_the_member("the create of the ruled-out record", &refused_create);
 
     // The update, on a workspace the create did mint holding no role: the permission type
-    // alone, and the permission type beside members the condition does not mention.
+    // alone, the permission type beside members the condition does not mention, and the
+    // permission type on a record that already holds a role, which this request still has
+    // to state.
     let id = active_workspace(&router, service_managed_create()).await;
     for (case, patch) in [
         (
@@ -336,6 +338,17 @@ async fn neither_writer_stores_a_customer_managed_workspace_without_a_role() {
         let refused = update(&router, &id, patch).await;
         assert_refuses_the_member(case, &refused);
     }
+
+    // A role an EARLIER call stored is not the role this request names, so the same refusal
+    // answers a record that already holds one.
+    let holding_a_role = active_workspace(&router, service_managed_with_role_create()).await;
+    let refused = update(
+        &router,
+        &holding_a_role,
+        json!({"permissionType": CUSTOMER_MANAGED}),
+    )
+    .await;
+    assert_refuses_the_member("the permission type against a stored role", &refused);
 
     // And the record is as the accepted create left it: not customer managed, holding no
     // role for a read to report.

@@ -17,8 +17,8 @@
 //! come from the shared home for boundary-refusal wording
 //! ([`service_common::validation_message`]) and from the framework behind it, so this
 //! service cannot word a constraint differently from the services that state the same
-//! sentence. Only the order inside an enum clause moves, and a refusal carrying no enum
-//! clause is left to the framework entirely.
+//! sentence. Only the order inside an enum clause moves; what the rest of a refusal says is
+//! [`super::stated_refusals`]'s, which applies this order before it states anything else.
 //!
 //! The order this module imposes is a property of an enumerated TYPE — the front door
 //! holds a table of that type's admissible values and this is the order that table is
@@ -29,43 +29,17 @@
 //! each other so neither reads as an oversight.
 
 use ::service_common::validation_message::in_hashed_enum_order;
-use ::smithy_server_runtime::{Refusal, Refused, Violation};
-
-/// The error code this service answers a request-shape refusal with.
-///
-/// It is the code the framework's own boundary names for one (this service's modelled
-/// `ValidationException`, HTTP 400), restated here because `override_refusal` replaces the
-/// code and the message together: a message without its matching code is worse than
-/// leaving both alone.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
+use ::smithy_server_runtime::Violation;
 
 /// One violation as THIS SERVICE states it: an enum value set listed in the order the
 /// table of the admissible values is walked.
 ///
-/// Every other violation kind comes back unchanged, which is what [`stated_refusal`] reads
-/// to decide whether to reword at all.
+/// Every other violation kind comes back unchanged, so a refusal carrying no enum clause
+/// loses nothing by passing through here; what the rest of such a refusal says is
+/// [`super::stated_refusals::as_stated`]'s, which applies this order before it states
+/// anything else.
 pub(crate) fn as_this_service_states_it(violation: &Violation) -> Violation {
     in_hashed_enum_order(violation)
-}
-
-/// How this service states a refusal the framework made before any handler ran, or `None`
-/// when it states that refusal exactly as the framework already does.
-///
-/// Only the value set inside an enum clause moves; the code and the envelope are the
-/// framework's, so a refusal this service does restate stays the same 400
-/// `ValidationException` a client branches on.
-pub(crate) fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
-    let Refusal::Invalid(violations) = refusal else {
-        return None;
-    };
-    let stated: Vec<Violation> = violations.iter().map(as_this_service_states_it).collect();
-    if stated == *violations {
-        return None;
-    }
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message: ::aws_smithy_schema_server::constraints::envelope(&stated)?,
-    })
 }
 
 #[cfg(test)]
@@ -119,35 +93,34 @@ mod tests {
         }
     }
 
-    /// A refusal that states no enum value set at all is declined whole, so the framework
-    /// words it — value, clause and envelope.
+    /// A violation that states no enum value set at all comes back exactly as the framework
+    /// handed it over: this module moves one order and nothing else.
     #[test]
-    fn a_refusal_stating_no_enum_value_set_is_declined() {
-        for (case, refusal) in [
+    fn a_violation_stating_no_enum_value_set_is_unchanged() {
+        for (case, violation) in [
             (
                 "a length bound",
-                Refusal::Invalid(vec![Violation {
+                Violation {
                     path: "functionName".to_string(),
                     kind: ViolationKind::MaxLength(256),
                     value: Some("x".repeat(257)),
                     sensitive: false,
-                }]),
+                },
             ),
             (
                 "an absent required member",
-                Refusal::Invalid(vec![Violation {
+                Violation {
                     path: "functionName".to_string(),
                     kind: ViolationKind::MissingRequiredMember,
                     value: None,
                     sensitive: false,
-                }]),
+                },
             ),
-            ("an unauthenticated caller", Refusal::Unauthenticated),
         ] {
-            let stated = stated_refusal(&refusal);
-            assert!(
-                stated.is_none(),
-                "case {case:?}: expected the framework's own wording, got {stated:?}"
+            let stated = as_this_service_states_it(&violation);
+            assert_eq!(
+                stated, violation,
+                "case {case:?}: expected the framework's own violation, got {stated:?}"
             );
         }
     }

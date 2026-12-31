@@ -26,6 +26,12 @@
 //! does exist and is simply not the caller's, so a client cannot tell a missing resource from
 //! one it may not reach.
 //!
+//! The same holds for a call that MOUNTS a layer version rather than addressing it as its own
+//! resource: an entry of a function's `Layers` is a read of that version
+//! ([`super::attached_layers`]), so a version of another account named there is decided the
+//! same way ([`authorize_layer_version_read`]) — and reporting it as a version that does not
+//! exist would tell the caller to publish a layer when what it needs is a permission on one.
+//!
 //! # What the refusal says
 //!
 //! The one sentence every service in this tree refuses a resource-policy decision with
@@ -164,13 +170,64 @@ pub fn authorize_layer_access<Eng: Send + Sync + 'static>(
     if addressed.account == ::engine::emulator_account_id() {
         return Ok(());
     }
-    let action = published_action(operation);
-    Err(AccessDeniedException::new(
-        iam::not_authorized_by_resource_policy(
-            &caller(engine, ctx).arn,
-            &action,
-            &addressed.arn(version_number),
-        ),
+    Err(foreign_layer_refusal(
+        engine,
+        ctx,
+        &addressed,
+        &published_action(operation),
+        version_number,
+    ))
+}
+
+/// Whether the caller may READ the layer version `layer_version_arn` names, for a call that
+/// MOUNTS it rather than addressing it as its own resource.
+///
+/// `layer_version_arn` is an entry of a function's `Layers` exactly as the request supplied it.
+/// Naming a layer version there is a read of that version (see
+/// [`super::attached_layers`]), so it is decided by the same rule as a read addressed at the
+/// version itself: a version of ANOTHER account is one whose permissions policy this endpoint
+/// does not hold, so nothing can have granted the caller the read and the 403 stands — under the
+/// layer-read action, whichever operation the list arrived on.
+///
+/// `Ok(())` for every layer version of the account this endpoint serves, for a layer Lambda
+/// itself provides and for an entry that names no layer version at all (which the reading of the
+/// member refuses as the malformed value it is, [`super::resolve_function_layers`]).
+pub fn authorize_layer_version_read<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    layer_version_arn: &str,
+) -> Result<(), AccessDeniedException> {
+    let Some(addressed) = addressed_layer(layer_version_arn) else {
+        return Ok(());
+    };
+    if addressed.account == ::engine::emulator_account_id() {
+        return Ok(());
+    }
+    Err(foreign_layer_refusal(
+        engine,
+        ctx,
+        &addressed,
+        GET_LAYER_VERSION_ACTION,
+        None,
+    ))
+}
+
+/// The 403 a call about a layer of ANOTHER account is refused with: the one sentence every
+/// resource-policy decision in this tree carries, naming the principal that signed, `action`,
+/// and the layer version `addressed` names at the version the call addressed.
+///
+/// Shared by both decisions above so the two cannot word one rule two ways.
+fn foreign_layer_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    addressed: &AddressedLayer<'_>,
+    action: &str,
+    version_number: Option<i64>,
+) -> AccessDeniedException {
+    AccessDeniedException::new(iam::not_authorized_by_resource_policy(
+        &caller(engine, ctx).arn,
+        action,
+        &addressed.arn(version_number),
     ))
 }
 

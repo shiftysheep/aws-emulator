@@ -189,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let Some(state) = crate::state::service_state(&*self.engine) else {
+        let Some(_state) = crate::state::service_state(&*self.engine) else {
             return Err(TagResourceErrorModeled::ServiceException(ServiceException {
                 r#type: None,
                 message: Some("Lambda state is not reachable on this engine".to_string()),
@@ -229,27 +229,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
-        let mut store = state.lock();
-        // The one tag map the store holds for the named resource — the same map
-        // `ListTags` reports and `CreateFunction` filled in, never a second copy.
-        let tags = crate::state::resolve_resource_tags(
-            &mut store,
+        // The one tag map the emulator holds for the named resource — the same map
+        // `ListTags` reports and `CreateFunction` filled in, never a second copy, and for a
+        // resource ANOTHER service owns the map that service holds
+        // (`crate::state::with_resource_tags`). The MERGE is the same rule whichever store
+        // answers (`crate::state::merge_tags`): every key the request names takes the value
+        // the request gives it, every other key the resource carries is left alone, and a
+        // merge the published limit does not admit writes nothing at all.
+        let merged = crate::state::with_resource_tags(
+            &*self.engine,
             &input.resource,
             &region,
             ::std::time::SystemTime::now(),
+            |tags| crate::state::merge_tags(tags, &input.tags),
         )
         .map_err(refusal)?;
-
-        // The resource's own tag count is what the published limit bounds, so what counts
-        // is the set the merge would LEAVE behind: a key the resource already carries is
-        // replaced rather than added.
-        let added = input
-            .tags
-            .keys()
-            .filter(|key| !tags.contains_key(key.as_str()))
-            .count();
-        let merged = tags.len().saturating_add(added);
-        if merged > crate::state::MAX_TAGS_PER_RESOURCE {
+        if !merged {
             return Err(TagResourceErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
                     r#type: None,
@@ -257,12 +252,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
-
-        // Merge: every key the request names takes the value the request gives it, and
-        // every other key the resource carries is left alone.
-        for (key, value) in &input.tags {
-            tags.insert(key.clone(), value.clone());
         }
 
         Ok(TagResourceOutput)

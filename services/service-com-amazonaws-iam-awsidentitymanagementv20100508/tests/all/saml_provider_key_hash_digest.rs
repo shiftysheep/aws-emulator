@@ -282,12 +282,10 @@ async fn one_metadata_document_always_reports_the_same_key_hashes() {
 // ---------------------------------------------------------------------------
 
 /// A private key body a create may upload: "the private key must be a .pem file"
-/// (`CreateSAMLProvider$AddPrivateKey`), whose pattern admits this ASCII body.
+/// (`CreateSAMLProvider$AddPrivateKey`), from the crate's one generator of a key in that form
+/// (`tests/all/saml_private_key_form.rs`).
 fn private_key_body() -> String {
-    format!(
-        "-----BEGIN PRIVATE KEY----- {} -----END PRIVATE KEY-----",
-        "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVph".repeat(8)
-    )
+    crate::saml_private_key_form::a_private_key()
 }
 
 /// RULE: every identifier IAM mints for `privateKeyIdType` is opaque — inside that type's

@@ -20,12 +20,16 @@
 //!   request's resolved route key against this service's signing name. Edit it
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
-//! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//! - `override_operation` — EDITED HERE. Every routable request is served through the
+//!   routing table exactly as it would have been, and a refusal the FRAMEWORK rendered
+//!   for it — one raised while reading and validating the request, before any handler
+//!   ran — is answered as this service's one modelled 400 instead of as an error type
+//!   its model does not declare. See [`modelled_refusal`].
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. It carries a code and a sentence, which is less than this
+//!   service's 400 requires, so the whole modelled shape is answered through
+//!   `override_operation` instead and this seam keeps the framework's code on purpose;
+//!   see the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -73,6 +77,10 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// What this service answers for a request the framework refused before any handler ran:
+/// its one modelled 400, rather than the error type the framework's own renderer names.
+mod modelled_refusal;
+
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
@@ -84,6 +92,10 @@ use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The wrapper every routable request is served through, so a refusal the framework
+    /// rendered carries this service's modelled `BadRequestException`. Held in a field,
+    /// built once, because `override_operation` hands back a borrow of it.
+    framework_refusals: ::service_common::restated_refusal::CompletedRefusalOperation,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -93,6 +105,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            framework_refusals: modelled_refusal::answering_framework_refusals(),
         }
     }
 }
@@ -227,24 +240,31 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every request the generated routing table can serve is served through the
+        // framework exactly as that table would, and a refusal the framework rendered for
+        // it is then answered as this service's one modelled 400 (see
+        // [`modelled_refusal`]). The routing stays the model's: a request the table cannot
+        // serve is declined here, so the router answers it as the unroutable request it is.
+        ::service_common::restated_refusal::routes(&self.entry, req)
+            .then_some(&self.framework_refusals as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
+        // required member, or a value outside a declared bound) to let this service
+        // reword it, and it can return only a code and a sentence — which is NOT what
+        // this service answers such a refusal with: `BadRequestException` declares `Code`
+        // and `Message` @required, so a body carrying a code and a `message` is not the
+        // error the model declares. The whole shape is answered instead, by the wrapper
+        // `override_operation` hands back ([`modelled_refusal`]), which replaces the body
+        // this seam's default wording produced.
+        //
+        // `None` is therefore deliberate rather than unedited: the framework's own code is
+        // what marks the body to replace, and it is the code the refusals this seam is
+        // never asked about (a body no codec could read) are rendered under too — so
+        // leaving it alone is what lets ONE wrapper answer every framework-rendered
+        // refusal as this service's modelled 400, including the ones that never reach
+        // here.
         let _ = refusal;
         None
     }

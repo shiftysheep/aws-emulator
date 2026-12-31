@@ -205,6 +205,33 @@ impl Authentication {
             ),
         ]
     }
+
+    /// The claims this authentication puts in an ACCESS token.
+    ///
+    /// "Amazon Cognito reports the name of the level that a user meets in the `acr`
+    /// token claim" (`AcrConfigurationType` in this service's model) — the claim of the
+    /// TOKENS a sign-in mints, not of one of them — so the level a sign-in met is
+    /// stated by its access token as well as by its identity token, which is what lets a
+    /// relying party authorizing on an access token tell one assurance level from
+    /// another. The methods themselves stay the identity token's: `amr` is an identity
+    /// token claim (OIDC Core 1.0 §2), while the level is what the pool REPORTS.
+    ///
+    /// A sign-in whose methods this service states none of meets no level, so its access
+    /// token states no claim rather than an empty one, exactly as its identity token
+    /// does.
+    #[must_use]
+    pub fn access_token_claims(
+        &self,
+        acr_configuration: &HashMap<String, AcrLevelConfigType>,
+    ) -> Vec<(String, ::serde_json::Value)> {
+        let Some(level) = self.level() else {
+            return Vec::new();
+        };
+        vec![(
+            "acr".to_string(),
+            ::serde_json::Value::String(reported_acr_value(acr_configuration, level)),
+        )]
+    }
 }
 
 /// The name `acr_configuration` reports ACR level `level` under: the pool's own name for

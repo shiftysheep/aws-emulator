@@ -1372,12 +1372,36 @@ pub const MAX_NEXT_TOKEN: usize = 16384;
 /// What names the list is the SELECTION, not the request's spelling of it. The sources are
 /// applied as a SET — a registration is selected when its source is one of those named —
 /// so two requests naming the same sources in another order, or naming one of them twice,
-/// select exactly the same list and must render alike: hence the canonical set below.
+/// select exactly the same list and must render alike: hence the canonical set below. A
+/// request naming NO source is the remaining spelling of a selection a request can also
+/// name outright, so what is rendered is the set it stands for ([`source_selection`]) and
+/// not the empty one it arrived as.
 ///
 /// Every component is LENGTH-PREFIXED, so no two different selections can render to the
 /// same signature.
 pub fn source_filter_signature(sources: &[String]) -> String {
-    length_prefixed(canonical_set(sources.iter().cloned()))
+    length_prefixed(source_selection(sources))
+}
+
+/// The sources a `SubscriptionProviderSources` member SELECTS, as the set they are applied
+/// as: the sources it names, or — when it names none, the member absent or its list empty —
+/// every source the model admits, which is the selection "no source named" stands for.
+///
+/// The one reading of that member in this crate, so the predicate that APPLIES the
+/// selection and the signature that RENDERS it into a cursor's list identity cannot
+/// disagree: a spelling that names no source and one that names the whole domain select the
+/// same registrations, so they must render alike and continue one walk, while a spelling
+/// naming a proper part of the domain selects another list and is refused that walk's
+/// cursor.
+pub fn source_selection(sources: &[String]) -> Vec<String> {
+    if sources.is_empty() {
+        return canonical_set(
+            crate::ops::types::SUBSCRIPTION_PROVIDER_SOURCE_VALUES
+                .iter()
+                .map(|source| (*source).to_string()),
+        );
+    }
+    canonical_set(sources.iter().cloned())
 }
 
 /// The same rendering for a `FilterList` selection, so the `Filters`-driven lists get

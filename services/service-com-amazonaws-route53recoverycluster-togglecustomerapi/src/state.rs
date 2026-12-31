@@ -682,6 +682,15 @@ pub const ROUTING_CONTROL_RESOURCE_TYPE: &str = "RoutingControl";
 /// The `ResourceNotFoundException$ResourceType` a control panel lookup reports.
 pub const CONTROL_PANEL_RESOURCE_TYPE: &str = "ControlPanel";
 
+/// What this API calls a safety rule when a refusal has to name the KIND of resource a
+/// member's ARN must address ([`crate::service::resource_arn::SAFETY_RULE`]).
+///
+/// No lookup of this API reports a safety rule as the resource that was not found — the
+/// rules a request names in `SafetyRulesToOverride` are left out of the rule evaluation
+/// rather than resolved — so unlike the two above it names a resource only in that refusal,
+/// in the same unspaced spelling the control plane models the resource under.
+pub const SAFETY_RULE_RESOURCE_TYPE: &str = "SafetyRule";
+
 /// The `ResourceNotFoundException$Message` for a `RoutingControlArn` that names no
 /// routing control.
 ///

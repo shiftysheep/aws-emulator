@@ -457,9 +457,9 @@ fn await_deployed(router: &Emulator, case: &str, id: &str) {
              {status:?} with {:?}",
             read.text()
         );
-        router
-            .runtime
-            .block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(&router.runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
     }
 }
 

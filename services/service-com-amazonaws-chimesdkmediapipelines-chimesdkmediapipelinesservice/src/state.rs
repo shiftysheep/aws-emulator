@@ -550,15 +550,16 @@ pub fn conflict(message: impl Into<String>) -> ConflictException {
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The provided NextToken is not recognized";
 
 /// The message a tagging call that would take a resource past
-/// [`MAX_TAGS_PER_RESOURCE`] tags is refused with; `requested` is how many tags the
-/// resource would have ended up with. This service's tagging operations model no
+/// [`MAX_TAGS_PER_RESOURCE`] tags is refused with. This service's tagging operations model no
 /// limit error, so the refusal is the modelled `BadRequestException` carrying this
 /// sentence.
-pub fn too_many_tags_message(resource_arn: &str, requested: usize) -> String {
-    format!(
-        "{requested} tags were requested for {resource_arn}, which is more than the maximum \
-         of {MAX_TAGS_PER_RESOURCE} tags per resource"
-    )
+///
+/// The family's one sentence for that refusal
+/// (`::service_common::chime_tags::resultant_tag_set_message`), read here with THIS model's
+/// tag ceiling: the generic tagging routes are served by whichever family member a request
+/// reached, so the refusal a resource earns has to be the same whichever one answered it.
+pub fn too_many_tags_message() -> String {
+    ::service_common::chime_tags::resultant_tag_set_message(MAX_TAGS_PER_RESOURCE)
 }
 
 /// The sentence a request that would write a tag key in the namespace the platform reserves

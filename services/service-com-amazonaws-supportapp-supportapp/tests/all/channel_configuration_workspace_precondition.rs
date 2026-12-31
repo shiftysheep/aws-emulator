@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The workspace precondition EVERY Slack channel configuration write enforces, and the
-//! miss the two writes that act on an existing configuration answer inside a workspace the
-//! account does hold.
+//! The workspace precondition the Slack channel configuration ADD enforces, and the miss the
+//! two writes that act on an existing configuration answer whatever the registry holds.
 //!
 //! A Slack channel configuration lives inside a Slack workspace registered to the
-//! account, so a request that adds, changes or removes one in a workspace this account has
-//! not registered is refused with the modelled `ConflictException` (409) — the condition
-//! `ConflictException`'s own documentation names first, over all three of those writes:
-//! "Add, update, or delete a Slack channel configuration before you add a Slack workspace
-//! to your Amazon Web Services account" (`smithy_query(query="doc",
-//! shape="ConflictException")`).
+//! account, so a request that ADDS one in a workspace this account has not registered is
+//! refused with the modelled `ConflictException` (409) — the condition
+//! `ConflictException`'s own documentation names first: "Add, update, or delete a Slack
+//! channel configuration before you add a Slack workspace to your Amazon Web Services
+//! account" (`smithy_query(query="doc", shape="ConflictException")`).
 //!
 //! `UpdateSlackChannelConfiguration` and `DeleteSlackChannelConfiguration` act on a
-//! configuration that must ALREADY EXIST, so INSIDE a workspace the account has registered
-//! a `(teamId, channelId)` pair it holds no configuration for is the modelled
-//! `ResourceNotFoundException` (404): that channel was never configured, which is a
-//! different thing to tell a caller than that the workspace itself was never added. That
-//! ordering is the subject of [`crate::channel_configuration_lookup_order`], while the rows
-//! here pin the answers side by side.
+//! configuration that must ALREADY EXIST, so each resolves the configuration the request
+//! IDENTIFIES — its whole `(teamId, channelId)` pair — and a pair this account holds no
+//! configuration for is the modelled `ResourceNotFoundException` (404): that channel was
+//! never configured, which is the same answer whether or not the workspace the pair names
+//! was ever added, since an account holding no such configuration has nothing to change or
+//! remove either way. That ordering is the subject of
+//! [`crate::channel_configuration_lookup_order`], while the rows here pin the answers side
+//! by side.
 //!
 //! The tests are tables whose rows differ along what the rule generalises over: which
 //! of the three writing operations is called (`CreateSlackChannelConfiguration`,
@@ -107,10 +107,14 @@ pub(crate) fn update_body(team_id: &str, channel_id: &str) -> Value {
 }
 
 /// Assert what each of the three channel-configuration writes answers for a
-/// `(team_id, channel_id)` pair whose workspace the account has not registered: each of
-/// them names a workspace the account has not added, which is the condition the documented
-/// conflict is worded over for "add, update, or delete", so all three draw it — there is no
-/// workspace to add a configuration to, and none to change or remove one in.
+/// `(team_id, channel_id)` pair whose workspace the account has not registered.
+///
+/// The ADD names a workspace the account has not added, which is the condition the
+/// documented conflict is worded over: there is no workspace to add a configuration to. The
+/// two writes that act on a configuration that must ALREADY EXIST resolve the configuration
+/// the request IDENTIFIES instead, so a pair this account holds none for is the resource
+/// miss — the same answer the pair draws inside a workspace the account HAS added, because
+/// an account holding no such configuration has nothing to change or remove either way.
 ///
 /// `pub(crate)` so the sibling suites drive the same three writes rather than each
 /// listing them.
@@ -125,14 +129,16 @@ pub(crate) async fn assert_writes_on_an_unregistered_workspace(
         team_id,
         &emulator.create(create_body(team_id, channel_id)).await,
     );
-    assert_workspace_conflict(
+    assert_channel_not_found(
         &format!("{label} / UpdateSlackChannelConfiguration"),
         team_id,
+        channel_id,
         &emulator.update(update_body(team_id, channel_id)).await,
     );
-    assert_workspace_conflict(
+    assert_channel_not_found(
         &format!("{label} / DeleteSlackChannelConfiguration"),
         team_id,
+        channel_id,
         &emulator.delete(team_id, channel_id).await,
     );
 }
@@ -150,12 +156,13 @@ pub(crate) fn team_ids() -> Vec<(&'static str, String)> {
 }
 
 #[tokio::test]
-async fn every_channel_configuration_write_needs_a_registered_workspace() {
+async fn adding_a_channel_configuration_needs_a_registered_workspace() {
     for (label, team_id) in team_ids() {
         let emulator = Emulator::new();
         let channel_id = "C01234A5BCD";
 
-        // Nothing is registered: none of the three writes has a workspace to act in.
+        // Nothing is registered: the add has no workspace to act in, and the two writes that
+        // act on an existing configuration find none to act on.
         assert_writes_on_an_unregistered_workspace(
             &emulator,
             &format!("{label}, empty registry"),
@@ -170,10 +177,9 @@ async fn every_channel_configuration_write_needs_a_registered_workspace() {
             "case {label:?}: a refused write must store nothing"
         );
 
-        // Registering the workspace the requests name is what satisfies the precondition
-        // all three share: the create is then accepted, while the two writes that need a
-        // configuration report the MISS for a channel that is not configured in it — the
-        // answer that is about the channel rather than about the workspace.
+        // Registering the workspace the requests name is what satisfies the precondition the
+        // add carries: the create is then accepted, while the two writes that need a
+        // configuration still report the MISS for a channel that is not configured in it.
         assert_eq!(
             emulator.register_workspace(&team_id).await.status,
             200,
@@ -300,12 +306,12 @@ async fn a_workspace_registered_for_another_team_does_not_satisfy_the_preconditi
 }
 
 #[tokio::test]
-async fn removing_the_workspace_makes_every_write_the_conflict_again() {
-    // The registry is read at every channel-configuration write, so a workspace the account
-    // REMOVES takes that precondition with it: adding, changing or removing a channel in it
-    // is the conflict again. The workspace delete took its configurations too, so
-    // registering it again leaves each of them the miss, whatever was configured before.
-    // Rows differ in the team id form and in how many channels the workspace held.
+async fn removing_the_workspace_makes_the_add_the_conflict_again() {
+    // The registry is read at every channel-configuration ADD, so a workspace the account
+    // REMOVES takes that precondition with it: adding a channel in it is the conflict again.
+    // The workspace delete took its configurations too, so changing or removing one of them
+    // is the resource miss, whatever was configured before, and registering the workspace
+    // again leaves each of them the miss.
     let rows: [(&str, String, &[&str]); 3] = [
         ("one channel", "T012ABCDEFG".to_string(), &["C01234A5BCD"]),
         (

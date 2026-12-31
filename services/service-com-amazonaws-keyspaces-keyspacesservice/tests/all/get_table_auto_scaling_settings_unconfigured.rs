@@ -15,6 +15,11 @@
 //!    state.
 //! 2. Reporting them is a read: two calls in a row answer the same body, and the table
 //!    `GetTable` reports is unchanged by them.
+//! 3. A table that HAS auto scaling settings is reported with BOTH of its capacities: the
+//!    ones a request configured as it configured them, and a capacity with no scalable
+//!    target as auto scaling turned off for it — the two capacities are configured
+//!    independently of each other, and "this optional parameter enables auto scaling for the
+//!    table if set to `false`" is the member that states which it is.
 
 use serde_json::{json, Value};
 
@@ -262,6 +267,160 @@ async fn a_table_without_auto_scaling_settings_is_reported_with_the_member_absen
              {table_again}",
             case.name
         );
+    }
+}
+
+/// RULE 3: both capacities are reported for a table that has auto scaling settings, whether
+/// the request configured that capacity or not.
+///
+/// The rows differ along which capacity the request configures, whether it turns auto
+/// scaling on or explicitly off for it, and how many of the two it names — with the
+/// contrast row at the end, a table with no settings at all, which carries no
+/// `autoScalingSpecification` for a capacity to be reported under.
+#[tokio::test]
+async fn a_table_with_auto_scaling_settings_reports_both_of_its_capacities() {
+    let provisioned = json!({
+        "throughputMode": "PROVISIONED",
+        "readCapacityUnits": 5,
+        "writeCapacityUnits": 5,
+    });
+    let off = json!({"autoScalingDisabled": true});
+
+    // (case, the autoScalingSpecification the create carries, the read side reported, the
+    // write side reported) — `None` for a report that carries no specification at all.
+    struct Row {
+        /// The case name, which is also the table's name.
+        case: &'static str,
+        /// The `autoScalingSpecification` the create carries, if any.
+        configured: Option<Value>,
+        /// The `readCapacityAutoScaling` the report must carry, if any.
+        read: Option<Value>,
+        /// The `writeCapacityAutoScaling` the report must carry, if any.
+        write: Option<Value>,
+    }
+
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "read_configured_write_untouched",
+            configured: Some(json!({"readCapacityAutoScaling": enabled(5, 50, 60.0)})),
+            read: Some(enabled(5, 50, 60.0)),
+            write: Some(off.clone()),
+        },
+        Row {
+            case: "write_configured_read_untouched",
+            configured: Some(json!({"writeCapacityAutoScaling": enabled(1, 3, 40.0)})),
+            read: Some(off.clone()),
+            write: Some(enabled(1, 3, 40.0)),
+        },
+        Row {
+            case: "both_configured",
+            configured: Some(json!({
+                "readCapacityAutoScaling": enabled(2, 20, 20.0),
+                "writeCapacityAutoScaling": enabled(3, 30, 90.0),
+            })),
+            read: Some(enabled(2, 20, 20.0)),
+            write: Some(enabled(3, 30, 90.0)),
+        },
+        Row {
+            case: "read_configured_write_explicitly_off",
+            configured: Some(json!({
+                "readCapacityAutoScaling": enabled(4, 40, 55.0),
+                "writeCapacityAutoScaling": off.clone(),
+            })),
+            read: Some(enabled(4, 40, 55.0)),
+            write: Some(off.clone()),
+        },
+        Row {
+            case: "no_settings_at_all",
+            configured: None,
+            read: None,
+            write: None,
+        },
+    ];
+
+    let emulator = Emulator::start();
+    let keyspace = "both_capacities_ks";
+    assert_ok(
+        "create the keyspace",
+        emulator
+            .call("CreateKeyspace", json!({"keyspaceName": keyspace}))
+            .await,
+    );
+    for row in &rows {
+        let case = row.case;
+        let mut request = json!({
+            "keyspaceName": keyspace,
+            "tableName": case,
+            "schemaDefinition": minimal_schema("pk"),
+            "capacitySpecification": provisioned.clone(),
+        });
+        if let Some(specification) = &row.configured {
+            request["autoScalingSpecification"] = specification.clone();
+        }
+        assert_ok(case, emulator.call("CreateTable", request).await);
+    }
+
+    // No wait: a table's auto scaling settings are its scalable targets, which the create
+    // registered before it answered, and this report is served whatever status the table is
+    // in — so there is no clock-owed transition for the rows below to wait on.
+
+    for row in &rows {
+        let case = row.case;
+        let report = assert_ok(
+            case,
+            emulator
+                .call(
+                    "GetTableAutoScalingSettings",
+                    json!({"keyspaceName": keyspace, "tableName": case}),
+                )
+                .await,
+        );
+        for (member, expected) in [
+            ("readCapacityAutoScaling", &row.read),
+            ("writeCapacityAutoScaling", &row.write),
+        ] {
+            let pointer = format!("/autoScalingSpecification/{member}");
+            let actual = report.pointer(&pointer);
+            match expected {
+                None => assert!(
+                    actual.is_none(),
+                    "case {case:?}: expected no {pointer}, got {report}"
+                ),
+                Some(expected) => {
+                    let actual = actual.unwrap_or_else(|| {
+                        panic!("case {case:?}: expected {pointer} to be reported, got {report}")
+                    });
+                    assert_eq!(
+                        actual["autoScalingDisabled"], expected["autoScalingDisabled"],
+                        "case {case:?}: expected {pointer} to report \
+                         autoScalingDisabled={}, got {actual}",
+                        expected["autoScalingDisabled"]
+                    );
+                    for bound in ["minimumUnits", "maximumUnits"] {
+                        assert_eq!(
+                            actual.get(bound).cloned().unwrap_or(Value::Null),
+                            expected.get(bound).cloned().unwrap_or(Value::Null),
+                            "case {case:?}: expected {pointer}/{bound} to be {}, got {actual}",
+                            expected.get(bound).cloned().unwrap_or(Value::Null)
+                        );
+                    }
+                    let target = "/scalingPolicy/targetTrackingScalingPolicyConfiguration/\
+                                  targetValue";
+                    assert_eq!(
+                        report
+                            .pointer(&format!("{pointer}{target}"))
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                        expected
+                            .pointer(target)
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                        "case {case:?}: expected {pointer}{target} to be {}, got {actual}",
+                        expected.pointer(target).cloned().unwrap_or(Value::Null)
+                    );
+                }
+            }
+        }
     }
 }
 

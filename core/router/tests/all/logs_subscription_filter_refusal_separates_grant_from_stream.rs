@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What `PutSubscriptionFilter` tells a client when the test delivery it validates a destination
-//! with could not be made: ONE sentence, whichever condition stopped it.
+//! with could not be made: the condition that stopped it, which is what the client goes and
+//! resolves.
 //!
 //! RULE: the put validates the wiring it is asked to configure by writing one test record to
 //! `destinationArn` under `roleArn` ("an IAM role that grants CloudWatch Logs permissions to
 //! deliver ingested log events to the destination stream"), and the refusal of a configuration that
-//! record could not be delivered for carries THIS SERVICE'S OWN FIXED TEXT: the delivery it could
-//! not make, closed by the state of that kind of stream to check. The same sentence stands whether
-//! a document in force JUDGED the write and withheld it — a statement that said no, or the role's
-//! identity-based policies covering the write nowhere, a role carrying none of them at all included
-//! — or no write was attempted at all, the role being one this service cannot assume. The service
-//! reports nothing of the decision behind the refusal: no session the write would have been made as,
-//! no action a grant would have to cover, no destination resource and no account, so nothing of the
-//! request and nothing of state reaches the message. Either refusal stores no filter and writes no
-//! record.
+//! record could not be delivered for states WHICH condition stopped it. A document in force JUDGED
+//! the write and withheld it — a statement that said no, or the role's identity-based policies
+//! covering the write nowhere, a role carrying none of them at all included — so the refusal names
+//! the delivery it could not make and the AUTHORIZATION FAILURE of that write: the session the role
+//! was acted as, the action a grant has to cover, the destination resource, and which of IAM's rules
+//! withheld it. Where NO write was attempted at all, the role being one this service cannot assume,
+//! there is no session and no document, so the refusal is this service's own fixed text instead: the
+//! delivery it could not make, closed by the state of that kind of stream to check. Either refusal
+//! stores no filter and writes no record.
 //! A
 //! configuration the write IS allowed for is stored, reported back, and the record reaches the
 //! stream.
 //!
-//! So a client reading one refusal is told what to look at — the destination — and is told nothing
-//! about the documents in force, which is what distinguishes this refusal from an authorization
-//! answer of the destination's own service.
+//! So a client reading one refusal is told what to look at — the grant it has to write, or the
+//! destination itself — rather than being sent to the same place for either.
 //!
 //! The rows differ along what the rule generalises over: whether the role states any permissions at
 //! all, how they are stated when it does (inline, or a managed policy attached to it), what they
@@ -36,9 +36,8 @@
 //! and the destination through the in-process callback, so a single-service router has neither to
 //! ask — which is why it lives here rather than in the CloudWatch Logs crate. The neighbouring
 //! `logs_subscription_filter_test_delivery_authorization.rs` grades WHICH configurations the rule
-//! serves and refuses and owns the harness and the wordings; this one grades that every refusal of
-//! such a delivery carries the one sentence, that it names nothing of the request or of state, and
-//! that a served one delivers.
+//! serves and refuses and owns the harness and the wordings; this one grades that each refusal of
+//! such a delivery carries the sentence of its own condition and that a served one delivers.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -57,9 +56,8 @@ const REGION: &str = "us-west-2";
 /// The class a put refuses a configuration whose test delivery could not be made with.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
-/// The name of the session a write to a subscription destination is made as. It is deliberately NOT
-/// part of the refusal this rule states — nothing of the write's identity is — which is what the
-/// assertions below check for. Stated here independently of the crate under test.
+/// The name of the session a write to a subscription destination is made as, which is the identity
+/// a refusal of that write names. Stated here independently of the crate under test.
 const DELIVERY_SESSION: &str = "CloudWatchLogsSubscriptionDelivery";
 
 /// The action a Kinesis data stream's own service authorizes the write of one record under, and
@@ -365,8 +363,7 @@ fn role_arn(name: &str) -> String {
 }
 
 /// The ARN of the session that role is acted as: the role's own name and the session this service
-/// opens to write a subscription destination. No refusal of this rule names it, which is what the
-/// assertions below check.
+/// opens to write a subscription destination, which is the principal a refusal of that write names.
 fn session_arn(name: &str) -> String {
     format!(
         "arn:aws:sts::{}:assumed-role/{name}/{DELIVERY_SESSION}",
@@ -382,11 +379,23 @@ fn group_of(name: &str) -> String {
     format!("/aws/emulator/{name}")
 }
 
-/// The whole refusal of a configuration whose test delivery could not be made, whatever stopped it:
-/// fixed text, naming no value of the request — the state of the stream is what a client is sent to
-/// check.
+/// The whole refusal of a configuration whose test delivery was never attempted, the role being one
+/// this service cannot assume: fixed text, naming no value of the request — the state of the stream
+/// is what a client is sent to check, there being no session and no document to report.
 const STREAM_STATE_REFUSAL: &str = "Could not deliver test message to specified Kinesis stream. \
                                     Check if the given Kinesis stream is in ACTIVE state.";
+
+/// The whole refusal of a configuration whose test delivery a document in force WITHHELD from the
+/// delivery role: the delivery it could not make, then the authorization failure of that write — the
+/// session, the action, the destination resource and `reason`, the rule that withheld it.
+fn withheld_write_refusal(name: &str, reason: &str) -> String {
+    format!(
+        "Could not deliver test message to specified Kinesis stream. User: {} is not authorized to \
+         perform: {PUT_RECORD} on resource: {} {reason}",
+        session_arn(name),
+        stream_arn(&stream_of(name)),
+    )
+}
 
 /// One in-window event timestamp: the ingestion window reaches 14 days back, so an hour ago is
 /// comfortably inside it.
@@ -406,24 +415,35 @@ fn an_hour_ago() -> i64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     /// The write was attempted under the role and the documents in force withheld it, `Rule` naming
-    /// which of them did. The refusal is the one fixed sentence either way, the service reporting
-    /// nothing of that decision.
+    /// which of them did — which is the clause the refusal closes with.
     WithheldWrite(Rule),
     /// No write was judged — the role is not one this service may assume, so none was attempted at
-    /// all — and the refusal is that same sentence.
+    /// all — and the refusal is the stream-state sentence, there being no session and no document
+    /// to name.
     Unjudged,
     /// The write is allowed: the filter is stored and the record reaches the stream.
     Served,
 }
 
-/// Which document withheld a write, which is a fact about the CASE and never about the refusal's
-/// wording.
+/// Which document withheld a write, which decides the clause the refusal closes with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rule {
     /// The default deny: the role's documents in force grant the write nowhere.
     NothingAllows,
     /// A statement of the role's own that says no about the write.
     ExplicitDeny,
+}
+
+impl Rule {
+    /// The clause AWS closes an identity-based refusal with for this rule.
+    fn clause(self) -> String {
+        match self {
+            Self::NothingAllows => {
+                format!("because no identity-based policy allows the {PUT_RECORD} action")
+            }
+            Self::ExplicitDeny => "with an explicit deny in an identity-based policy".to_string(),
+        }
+    }
 }
 
 /// One row: what IAM holds for the row's delivery role, and what the put that names it earns.
@@ -532,11 +552,12 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: every refusal of a test delivery this service could not make states its one fixed sentence
-/// and nothing of the decision behind it — whether a document in force withheld the write or no
-/// write was attempted at all — and a configuration the write is allowed for is stored and delivers.
+/// RULE: each refusal of a test delivery this service could not make states the condition that
+/// stopped it — the authorization failure of the write a document in force withheld, and the stream
+/// state to check where no write was attempted at all — and a configuration the write is allowed
+/// for is stored and delivers.
 #[tokio::test]
-async fn a_refusal_states_the_same_sentence_whatever_withheld_the_write() {
+async fn a_refusal_states_the_condition_that_stopped_the_write() {
     let aws = Emulator::new();
     let rows = rows();
 
@@ -682,34 +703,38 @@ async fn a_refusal_states_the_same_sentence_whatever_withheld_the_write() {
             continue;
         }
 
-        // Every refusal of a test delivery this service could not make carries its one fixed
-        // sentence, whether a document in force withheld the write or no write was attempted at all.
-        let expected = STREAM_STATE_REFUSAL;
+        // Each refusal carries the sentence of its own condition: the authorization failure of a
+        // write a document in force withheld, and the stream state where no write was attempted.
+        let expected = match row.outcome {
+            Outcome::Served => unreachable!("a served row is graded above"),
+            Outcome::WithheldWrite(rule) => withheld_write_refusal(row.name, &rule.clause()),
+            Outcome::Unjudged => STREAM_STATE_REFUSAL.to_string(),
+        };
         assert_eq!(
             status, 400,
             "case {case:?}: expected the put to be refused, got {status} {body}"
         );
         assert_eq!(
             (error_code(&body).as_str(), body["message"].as_str()),
-            (INVALID_PARAMETER, Some(expected)),
+            (INVALID_PARAMETER, Some(expected.as_str())),
             "case {case:?}: expected {INVALID_PARAMETER} {expected:?}, got {body}"
         );
-        // And it reports nothing of the decision behind it: not the session the write would have
-        // been made as, not the role, not the action a grant would have to cover, not the
-        // destination resource and not the account.
+        // A withheld write is reported as the write it was: the session it would have been made as,
+        // the action a grant has to cover and the destination resource. A refusal no write was
+        // judged for reports none of them, there being nothing to report.
         let message = body["message"].as_str().unwrap_or_default();
-        let account = engine::emulator_account_id();
-        for value in [
-            session_arn(row.name).as_str(),
-            row.name,
-            PUT_RECORD,
-            destination.as_str(),
-            account,
-        ] {
-            assert!(
-                !message.contains(value),
-                "case {case:?}: the refusal names nothing of the request or of state, but carries \
-                 {value:?}: {message:?}"
+        let named = [
+            session_arn(row.name),
+            PUT_RECORD.to_string(),
+            destination.clone(),
+        ];
+        for value in named {
+            let carries = message.contains(value.as_str());
+            assert_eq!(
+                carries,
+                row.outcome != Outcome::Unjudged,
+                "case {case:?}: the refusal of a judged write names {value:?} and one of an \
+                 unjudged write names none: {message:?}"
             );
         }
         let held = aws.held_filters(case, &group).await;

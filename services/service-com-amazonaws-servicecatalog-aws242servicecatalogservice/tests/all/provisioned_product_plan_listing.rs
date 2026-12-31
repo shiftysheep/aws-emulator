@@ -630,12 +630,12 @@ async fn a_listing_refuses_what_it_cannot_serve() {
         );
         assert_eq!(
             error_code(&refused),
-            "InvalidParametersException",
-            "case {case:?}: expected InvalidParametersException, got {refused}"
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {refused}"
         );
         assert_eq!(
             message(&refused),
-            "PageToken is not a valid page token.",
+            format!("{token} is not a valid NextToken."),
             "case {case:?}: expected the sentence every paged read in this service refuses a \
              foreign cursor with, got {refused}"
         );

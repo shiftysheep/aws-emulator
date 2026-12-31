@@ -145,6 +145,46 @@ pub const ATTRIBUTE_DOCKER_REMOTE_API_1_22: &str =
 /// capability exactly as every other agent-served feature of a revision does.
 pub const ATTRIBUTE_FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 
+/// The capability a container instance publishes when its agent can present a task's containers
+/// with an AMAZON EFS FILE SYSTEM (`ecs.capability.efs`) — what an `efsVolumeConfiguration`
+/// volume asks for ("This parameter is specified when you're using an Amazon Elastic File System
+/// file system for task storage"): the agent is what mounts the file system for the task, so
+/// only an instance publishing this can run a revision that declares such a volume.
+pub const ATTRIBUTE_EFS: &str = "ecs.capability.efs";
+
+/// The capability its agent publishes when it can set a mount up as more than a plain NFS mount —
+/// with its data encrypted in transit, through an Amazon EFS access point
+/// (`EFSAuthorizationConfig$accessPointId`) or as the task's own role
+/// (`EFSAuthorizationConfig$iam`, "whether to use the Amazon ECS task role defined in a task
+/// definition when mounting the Amazon EFS file system") — which is a second thing the agent has
+/// to be able to do beside mounting the file system at all
+/// ([`super::efs_mount_needs_authorization_support`]).
+pub const ATTRIBUTE_EFS_AUTH: &str = "ecs.capability.efsAuth";
+
+/// The Docker remote-API version a container instance needs to create a container over a volume
+/// the agent mounted for the task, as the agent publishes its API versions
+/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`). RECORDED pairing: a revision
+/// declaring an `efsVolumeConfiguration` volume carries this version, and one declaring none
+/// carries it for no other reason.
+pub const ATTRIBUTE_DOCKER_REMOTE_API_1_25: &str =
+    "com.amazonaws.ecs.capability.docker-remote-api.1.25";
+
+/// The capability a container instance publishes when its agent can SHARE one GPU between the
+/// containers that ask for it, through NVIDIA Multi-Process Service
+/// (`ecs.capability.gpu-sharing-mps`) — the one strategy `ResourceRequirement$sharingStrategy`
+/// models (`smithy_query(query="shape", shape="com.amazonaws.ecs#SharingStrategy")`:
+/// `nvidiaMps`), which that member's own doc serves "with tasks that run on Amazon EC2 instances
+/// or Amazon ECS Managed Instances". Only an instance whose agent runs that service can run
+/// such a container ([`super::shares_a_gpu`]).
+pub const ATTRIBUTE_GPU_SHARING_MPS: &str = "ecs.capability.gpu-sharing-mps";
+
+/// The capability a container instance publishes when its agent can redirect a task's network
+/// traffic through an APP MESH PROXY (`ecs.capability.aws-appmesh`) — what
+/// `TaskDefinition$proxyConfiguration` asks for ("The configuration details for the App Mesh
+/// proxy"), whose own doc states the agent and `ecs-init` versions a container instance needs
+/// "to use a proxy configuration". Only an instance publishing it can run such a revision.
+pub const ATTRIBUTE_APP_MESH: &str = "ecs.capability.aws-appmesh";
+
 /// Whether `parameters` asks for either of the two mount features the Docker remote API
 /// carries only from the version [`ATTRIBUTE_DOCKER_REMOTE_API_1_22`] names: a `tmpfs`
 /// mount, or a size for the container's `/dev/shm` volume
@@ -202,6 +242,19 @@ pub(super) fn container_required_attributes(
     has_execution_role: bool,
     out: &mut Vec<String>,
 ) {
+    // A container that SHARES a GPU with the other containers of its task needs the agent
+    // capability that service is served by ([`ATTRIBUTE_GPU_SHARING_MPS`]). The sharing
+    // STRATEGY is what asks for it ([`super::shares_a_gpu_requirement`]): a requirement that
+    // names none has "exclusive use of each GPU that Amazon ECS assigns to it", which the agent
+    // needs nothing extra for.
+    if container
+        .resource_requirements
+        .iter()
+        .flatten()
+        .any(shares_a_gpu_requirement)
+    {
+        require(out, ATTRIBUTE_GPU_SHARING_MPS.to_string());
+    }
     // A container the agent probes, and one whose start or stop waits on another
     // container of the task, each need the agent capability that feature is served by.
     if container.health_check.is_some() {
@@ -357,7 +410,14 @@ impl TaskDefinitionRecord {
     /// [`ATTRIBUTE_PRIVILEGED_CONTAINER`]; a `firelensConfiguration` needs the log-router
     /// capability of the router kind it names ([`ATTRIBUTE_FIRELENS_PREFIX`]); a container given
     /// a `hostname` of its own needs the runtime API version that carries that option
-    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_17`]); a
+    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_17`]); a container that SHARES a GPU with the other
+    /// containers of its task needs [`ATTRIBUTE_GPU_SHARING_MPS`]; a volume mounting an Amazon
+    /// EFS file system needs [`ATTRIBUTE_EFS`], the runtime API version such a mount is made at
+    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_25`]) and, where the agent has to set that mount up as
+    /// more than a plain NFS mount ([`super::efs_mount_needs_authorization_support`]),
+    /// [`ATTRIBUTE_EFS_AUTH`]; a `proxyConfiguration`
+    /// needs [`ATTRIBUTE_APP_MESH`] and the runtime API version the proxy's own user is set at;
+    /// a
     /// `linuxParameters` that mounts a `tmpfs` or sizes the container's `/dev/shm` needs
     /// the API version those mounts arrived in ([`ATTRIBUTE_DOCKER_REMOTE_API_1_22`]); a
     /// `taskRoleArn` needs [`ATTRIBUTE_TASK_IAM_ROLE`]; a container the agent PROBES
@@ -402,6 +462,21 @@ impl TaskDefinitionRecord {
         // The attributes a revision requires are the ones its containers' and its own
         // features need: nothing is required of a revision for the CAPACITY it may be placed
         // on, so no entry is added here for being run on a container instance at all.
+        // The VOLUMES come first of those: an Amazon EFS file system is mounted for the task by
+        // the agent itself ([`ATTRIBUTE_EFS`]), a mount the agent has to set up as more than a
+        // plain NFS mount — encrypted in transit, through an access point or made as the task's
+        // own role — needs the capability that serves one beside it ([`ATTRIBUTE_EFS_AUTH`]), and
+        // the container created over such a volume needs an
+        // instance speaking the runtime API version that mount is made at
+        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_25`]) — in the order a recorded revision carries
+        // them. A volume of any other kind asks the agent for nothing of the sort.
+        for configuration in efs_volume_configurations(&self.volumes) {
+            if efs_mount_needs_authorization_support(configuration) {
+                require(&mut names, ATTRIBUTE_EFS_AUTH.to_string());
+            }
+            require(&mut names, ATTRIBUTE_EFS.to_string());
+            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_25.to_string());
+        }
         // A revision that names a TASK role has the agent serve that role's credentials to
         // its containers, which is its own capability ([`ATTRIBUTE_TASK_IAM_ROLE`]) — so a
         // revision that names none requires nothing of the kind.
@@ -432,6 +507,18 @@ impl TaskDefinitionRecord {
             if self.runs_awsvpc() {
                 require(&mut names, ATTRIBUTE_TASK_ENI.to_string());
             }
+        }
+        // A revision whose task has its network traffic redirected through an App Mesh proxy
+        // needs the agent capability that configures one, behind the runtime API version the
+        // containers of such a task are created at: the proxy "ignores its own traffic" by the
+        // user id of its container (`ProxyConfiguration$properties`' `IgnoredUID` is "the user
+        // ID (UID) of the proxy container as defined by the `user` parameter in a container
+        // definition"), an option the container runtime's create call carries from the version
+        // [`ATTRIBUTE_DOCKER_REMOTE_API_1_17`] names. A revision carrying no proxy
+        // configuration needs neither.
+        if self.proxy_configuration.is_some() {
+            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_17.to_string());
+            require(&mut names, ATTRIBUTE_APP_MESH.to_string());
         }
         // The Docker remote-API version the startup-ordering feature and a container's own
         // probe are served by is derived LAST, after the task-level attributes, as a recorded

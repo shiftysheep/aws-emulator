@@ -1175,7 +1175,10 @@ pub const FUNCTION_NOT_FOUND_MESSAGE: &str = "Function not found.";
 ///   run the function against ([`function_version_refusal`]);
 /// * `functionVersion` "when using VTL and mapping templates, the functionVersion is
 ///   required" — a function that carries no `code` is defined in VTL, so it is the
-///   one that needs the template version.
+///   one that needs the template version;
+/// * `runtime` names "the version of the runtime to use", of which there is one
+///   ([`runtime_version_refusal`]) — read LAST, because a request whose `code`/`runtime`
+///   pair defines nothing is refused on the pair before the version it named is weighed.
 ///
 /// Shared by every operation that takes this member set (`CreateFunction` and
 /// `UpdateFunction`), so the two cannot disagree about which definitions are runnable.
@@ -1204,6 +1207,7 @@ pub fn function_definition_refusal(
         ),
         pair => code_runtime_refusal(pair.0, pair.1),
     }
+    .or_else(|| runtime_version_refusal(runtime))
 }
 
 /// The one `functionVersion` a function may be written against: "The version of the request
@@ -1285,6 +1289,33 @@ pub fn code_runtime_refusal(code: Option<&str>, runtime: Option<&AppSyncRuntime>
         (None, Some(_)) => Some(CODE_REQUIRED_MESSAGE.to_string()),
         (Some(_), Some(_)) | (None, None) => None,
     }
+}
+
+/// The one `runtimeVersion` a definition may name: `AppSyncRuntime$runtimeVersion` is "The
+/// version of the runtime to use. Currently, the only allowed version is 1.0.0"
+/// (`smithy_query(query="shape", shape="AppSyncRuntime")`), so it is the only version this
+/// service could run a definition's code under.
+pub const SUPPORTED_RUNTIME_VERSION: &str = "1.0.0";
+
+/// AppSync's text for a `runtime` whose `runtimeVersion` names a version it does not run:
+/// a fixed sentence stating the version as invalid, which echoes neither the rejected value
+/// nor the version that is allowed.
+pub const INVALID_RUNTIME_VERSION_MESSAGE: &str = "Runtime version invalid.";
+
+/// The refusal text for a `runtime` naming a version AppSync does not run, or `None` for a
+/// definition that names the one it does (and for one naming no runtime at all).
+///
+/// The rule is over the MEMBER rather than over one request's values: `AppSyncRuntime` is
+/// the same shape wherever it is carried, and its `runtimeVersion` has one allowed value
+/// ([`SUPPORTED_RUNTIME_VERSION`]), so a definition naming any other names a runtime
+/// nothing can run it under and is refused before anything is written. Shared by every
+/// operation that takes the shape — the resolver writes and the function writes alike, and
+/// the sandbox that EVALUATES code reads the same rule
+/// (`crate::ops::evaluate_code`) — so no two of them admit a different set of versions.
+pub fn runtime_version_refusal(runtime: Option<&AppSyncRuntime>) -> Option<String> {
+    let runtime = runtime?;
+    (runtime.runtime_version != SUPPORTED_RUNTIME_VERSION)
+        .then(|| INVALID_RUNTIME_VERSION_MESSAGE.to_string())
 }
 
 /// AppSync's text for a definition that supplies `code` and names no `runtime`: the engine
@@ -1585,7 +1616,7 @@ pub fn unconfigured_auth_mode<'a>(
 ///
 /// The wording of a CHANNEL NAMESPACE's own overrides
 /// ([`channel_namespace_auth_modes_refusal`]). The API's own configuration states the
-/// refusal differently — a fixed sentence naming the call the list authorizes
+/// refusal differently — a fixed sentence naming the authorization the list carries
 /// ([`invalid_event_config_auth_message`]) — because that is what the two surfaces'
 /// recordings show.
 pub fn unconfigured_auth_mode_message(member: &str, auth_type: &str) -> String {
@@ -1597,23 +1628,53 @@ pub fn unconfigured_auth_mode_message(member: &str, auth_type: &str) -> String {
 
 /// The text a `BadRequestException` (HTTP 400) carries for an `EventConfig` authorization
 /// mode list that names a type the API's own providers do not set up: a FIXED sentence
-/// naming the CALL that list authorizes — connecting, publishing or subscribing — and
-/// nothing of the request, so neither the member nor the rejected type is echoed.
+/// naming the AUTHORIZATION the list carries — the connect auth, the default publish auth
+/// or the default subscribe auth type — and nothing of the request, so neither the member
+/// nor the rejected type is echoed.
 ///
-/// AppSync states this one refusal for all three lists, distinguished only by the call:
-/// the recorded refusal of an Event API whose connect list names an unconfigured type
-/// reads `Event API configuration connect auth contains an invalid auth type.`, and the
-/// other two lists name their own call in its place — RECORDED for `connect` only, so a
-/// later recording of either of the other two is checked against this template and, if it
-/// words them differently, corrected on the one table that pairs a list with its call
-/// ([`event_config_refusal`]). The three calls, in the order the configuration is checked
-/// in, are `connect` (`connectionAuthModes`), `publish` (`defaultPublishAuthModes`) and
-/// `subscribe` (`defaultSubscribeAuthModes`) — the model's three mode lists
+/// AppSync states one refusal per list, and the three sentences are NOT symmetric: each
+/// names its own list in its own words, so the words are carried per list rather than
+/// derived from one name ([`EventConfigAuthList`]). The recorded refusals are
+/// `Event API configuration connect auth contains an invalid auth type.` for
+/// `connectionAuthModes`,
+/// `Event API configuration default publish auth contains an invalid auth type.` for
+/// `defaultPublishAuthModes` and
+/// `Event API configuration default subscribe auth type contains an invalid auth type.`
+/// for `defaultSubscribeAuthModes` — the model's three mode lists
 /// (`smithy_query(query="shape", shape="EventConfig")`), each "a list of valid
 /// authorization modes" for one call on the API.
-pub fn invalid_event_config_auth_message(call: &str) -> String {
-    format!("Event API configuration {call} auth contains an invalid auth type.")
+pub fn invalid_event_config_auth_message(authorization: &str) -> String {
+    format!("Event API configuration {authorization} contains an invalid auth type.")
 }
+
+/// One of the three authorization-mode lists an `EventConfig` carries, as the refusal of an
+/// unconfigured mode in it NAMES that list ([`invalid_event_config_auth_message`]).
+///
+/// The sentence's variable part is the whole phrase, because AppSync does not word the three
+/// alike: the connect list is named by its call alone, the default publish list by its
+/// "default publish auth" and the default subscribe list by its "default subscribe auth
+/// type". A list and the phrase its refusal names it by are kept together here so the two
+/// cannot drift apart.
+pub struct EventConfigAuthList {
+    /// How the refusal of a mode in this list names the authorization it carries.
+    pub authorization: &'static str,
+}
+
+/// The phrase the refusal of an unconfigured mode in `connectionAuthModes` names it by.
+pub const CONNECT_AUTH_LIST: EventConfigAuthList = EventConfigAuthList {
+    authorization: "connect auth",
+};
+
+/// The phrase the refusal of an unconfigured mode in `defaultPublishAuthModes` names it by.
+pub const DEFAULT_PUBLISH_AUTH_LIST: EventConfigAuthList = EventConfigAuthList {
+    authorization: "default publish auth",
+};
+
+/// The phrase the refusal of an unconfigured mode in `defaultSubscribeAuthModes` names it
+/// by.
+pub const DEFAULT_SUBSCRIBE_AUTH_LIST: EventConfigAuthList = EventConfigAuthList {
+    authorization: "default subscribe auth type",
+};
 
 /// The text a `BadRequestException` (HTTP 400) carries for an `EventConfig` authorization
 /// provider that repeats a way of authorizing the API the configuration already carries.
@@ -1648,7 +1709,7 @@ pub fn duplicate_event_auth_provider_message(auth_type: &str, position: usize) -
 /// * an OIDC provider is identified by its issuer, an absolute URL;
 /// * `connectionAuthModes`, `defaultPublishAuthModes` and `defaultSubscribeAuthModes`
 ///   are each "a list of VALID authorization modes", i.e. modes the API's own
-///   authorization providers set up — refused by the CALL the list authorizes
+///   authorization providers set up — refused by the AUTHORIZATION the list carries
 ///   ([`invalid_event_config_auth_message`]);
 /// * `logConfig.cloudWatchLogsRoleArn` is "The IAM service role that AppSync assumes to
 ///   publish CloudWatch Logs in your account", so it has to name a role AppSync could
@@ -1710,17 +1771,24 @@ pub fn event_config_refusal(event_config: &EventConfig) -> Option<String> {
         configured.insert(provider.auth_type.clone());
     }
 
-    // One table of the three `EventConfig` mode lists, each beside the CALL it
-    // authorizes ([`invalid_event_config_auth_message`]), in the order the configuration
-    // is checked in — so a list and the call its refusal names cannot drift apart.
+    // One table of the three `EventConfig` mode lists, each beside the AUTHORIZATION its
+    // refusal names it by ([`invalid_event_config_auth_message`]), in the order the
+    // configuration is checked in — so a list and the phrase its refusal names cannot drift
+    // apart.
     let mode_lists = [
-        ("connect", &event_config.connection_auth_modes),
-        ("publish", &event_config.default_publish_auth_modes),
-        ("subscribe", &event_config.default_subscribe_auth_modes),
+        (CONNECT_AUTH_LIST, &event_config.connection_auth_modes),
+        (
+            DEFAULT_PUBLISH_AUTH_LIST,
+            &event_config.default_publish_auth_modes,
+        ),
+        (
+            DEFAULT_SUBSCRIBE_AUTH_LIST,
+            &event_config.default_subscribe_auth_modes,
+        ),
     ];
-    for (call, modes) in mode_lists {
+    for (list, modes) in mode_lists {
         if unconfigured_auth_mode(modes, &configured).is_some() {
-            return Some(invalid_event_config_auth_message(call));
+            return Some(invalid_event_config_auth_message(list.authorization));
         }
     }
 

@@ -35,8 +35,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    assert_effective_topic_configs, pct, sleep_past_activation, ClusterRequest, Emulator, Reply,
-    ACCOUNT, REGION,
+    assert_effective_topic_configs, hold_until, pct, sleep_past_activation, ClusterRequest,
+    Emulator, Owed, Reply, HELD_WINDOW, ACCOUNT, REGION,
 };
 
 /// The cluster every row's topics live on: a provisioned cluster with enough
@@ -345,6 +345,13 @@ async fn an_accepted_update_changes_the_topic_every_reader_reports() {
         .await;
 
         let reply = update(&emulator, &cluster, case.topic, case.body()).await;
+        // The transition the accepted update left owed is HELD, so every read below
+        // is taken inside the `UPDATING` phase however fast the host runs.
+        hold_until(
+            &emulator,
+            Owed::TopicActivation(&cluster, case.topic),
+            HELD_WINDOW,
+        );
         assert_eq!(
             reply.status, 200,
             "case {}: expected UpdateTopic to return 200, got {} {}",
@@ -421,7 +428,11 @@ async fn an_accepted_update_changes_the_topic_every_reader_reports() {
 
         // Once the clock owes the topic its transition it is ACTIVE again, with
         // the change still in place.
-        sleep_past_topic_activation();
+        hold_until(
+            &emulator,
+            Owed::TopicActivation(&cluster, case.topic),
+            Duration::ZERO,
+        );
         let settled = describe_topic(&emulator, &cluster, case.topic).await;
         assert_eq!(
             (

@@ -33,7 +33,9 @@
 //! an authorization failure it can report nothing about the resource with — so
 //! the caller reads the same words whether it asked KMS itself or asked this
 //! service to. Its only variable part is the principal the request speaks for,
-//! which the caller is handed in.
+//! which the caller is handed in. An operation that words the absence of a key in
+//! a sentence of its OWN asks the question alone ([`names_no_key`]) and states
+//! that sentence instead.
 //!
 //! LOCKING: this takes the KMS store's guard, and asks for it with NO guard of
 //! this service's own store held. The work under it is one map lookup, and no
@@ -67,19 +69,68 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     principal: impl FnOnce() -> String,
     encryption: &super::BucketEncryption,
 ) -> Option<String> {
-    // Only the algorithm that takes a key carries one, which is the invariant
-    // the stored form already holds to: a configuration without one names no
-    // key for KMS to answer about.
-    let identifier = encryption.kms_key_arn.as_deref()?;
-    let kms = kms_store::service_state(engine)?;
-    let resolved = matches!(kms.lock().resolve(region, identifier), kms_store::KeyRef::Found(_));
-    if resolved {
+    if !names_no_key(engine, region, encryption) {
         return None;
     }
     Some(kms_store::unauthorized_resource_message(
         &principal(),
         KEY_RESOLUTION_ACTION,
     ))
+}
+
+/// Whether KMS resolves NO key for `encryption`'s `kmsKeyArn` at `region` — the
+/// question itself, for an operation that words the refusal in its own sentence
+/// rather than in KMS's.
+///
+/// `false` for a configuration that names no key at all, and for an engine
+/// carrying no KMS store beside this service: neither is evidence that a key is
+/// absent, so nothing is withheld on evidence that is not there.
+#[must_use]
+pub fn names_no_key<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    encryption: &super::BucketEncryption,
+) -> bool {
+    // Only the algorithm that takes a key carries one, which is the invariant
+    // the stored form already holds to: a configuration without one names no
+    // key for KMS to answer about.
+    let Some(identifier) = encryption.kms_key_arn.as_deref() else {
+        return false;
+    };
+    let Some(kms) = kms_store::service_state(engine) else {
+        return false;
+    };
+    let resolved = matches!(kms.lock().resolve(region, identifier), kms_store::KeyRef::Found(_));
+    !resolved
+}
+
+/// The vendor field a KMS key's ARN carries, which is what tells the Region in
+/// such an ARN from text in the same position of something else's.
+const KMS_VENDOR: &str = "kms";
+
+/// Whether `encryption`'s `kmsKeyArn` names a Region other than `region`, the one
+/// the request was made against.
+///
+/// A KMS key is a REGIONAL resource, so a key ARN whose Region field is not this
+/// endpoint's Region names a key this endpoint does not encrypt under at all — a
+/// different thing from an ARN of this Region that nothing minted a key for, and
+/// the two are worded differently by the operations that word them.
+///
+/// The field is compared AS SUBMITTED ([`::service_common::arn::Arn::region`],
+/// through the workspace's one reader of a caller-supplied ARN) rather than under
+/// the Region grammar [`::service_common::arn::region_of`] reads a label for: this
+/// asks only whether the key sits in this endpoint's Region, and nothing of the
+/// field reaches an endpoint URL, so text that is no Region label — a field left
+/// empty, or one longer than any Region name — is still a Region that is not this
+/// one. A value that is no KMS key ARN at all names no Region to compare, and
+/// what it does name is for the form and resolution rules to say.
+#[must_use]
+pub fn names_another_region(region: &str, encryption: &super::BucketEncryption) -> bool {
+    encryption
+        .kms_key_arn
+        .as_deref()
+        .and_then(|arn| ::service_common::arn::parse_of(arn, KMS_VENDOR))
+        .is_some_and(|key| key.region != region)
 }
 
 #[cfg(test)]
@@ -138,6 +189,78 @@ mod tests {
                         .as_str()
                 ),
                 "case {principal:?}: expected KMS's own sentence, got {refused:?}"
+            );
+        }
+    }
+
+    /// RULE: the Region question is about the key ARN's own Region FIELD against
+    /// the Region the request was made against — whatever text that field holds —
+    /// and a value naming no KMS key ARN at all names no Region to compare.
+    ///
+    /// The rows span what the rule generalises over: the same Region, another
+    /// Region of the partition, another partition's Region, a field left empty
+    /// (which the modelled pattern admits, `[-a-z0-9]*`), a field longer than any
+    /// Region name, and values that are no key ARN of KMS at all.
+    #[test]
+    fn a_key_of_another_region_is_told_from_one_of_this_region() {
+        // (case, the `kmsKeyArn` the configuration carries, whether it names
+        // another Region than `us-east-1`)
+        let rows: [(&str, &str, bool); 7] = [
+            (
+                "a key of the request's own Region",
+                "arn:aws:kms:us-east-1:000000000000:key/1234abcd",
+                false,
+            ),
+            (
+                "another Region of this partition",
+                "arn:aws:kms:eu-west-1:000000000000:key/1234abcd",
+                true,
+            ),
+            (
+                "another partition's Region",
+                "arn:aws-cn:kms:cn-north-1:000000000000:key/1234abcd",
+                true,
+            ),
+            (
+                "a Region field left empty",
+                "arn:aws:kms::000000000000:key/1234abcd",
+                true,
+            ),
+            (
+                "a Region field longer than any Region name",
+                "arn:aws:kms:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:000000000000:key/1234abcd",
+                true,
+            ),
+            ("no ARN at all", "not-a-kms-key-arn", false),
+            (
+                "an ARN of another vendor",
+                "arn:aws:s3tables:eu-west-1:000000000000:bucket/elsewhere",
+                false,
+            ),
+        ];
+        for (case, key, expected) in rows {
+            let encryption = super::super::BucketEncryption {
+                sse_algorithm: super::super::SseAlgorithm::AwsKms,
+                kms_key_arn: Some(key.to_string()),
+            };
+            let named = names_another_region("us-east-1", &encryption);
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected another Region to be {expected}, got {named}"
+            );
+        }
+
+        // A configuration naming no key names no Region either, whatever
+        // algorithm it carries.
+        for algorithm in super::super::SseAlgorithm::ALL {
+            let encryption = super::super::BucketEncryption {
+                sse_algorithm: *algorithm,
+                kms_key_arn: None,
+            };
+            assert!(
+                !names_another_region("us-east-1", &encryption),
+                "case {wire:?}: a configuration with no key names no Region",
+                wire = algorithm.as_wire()
             );
         }
     }

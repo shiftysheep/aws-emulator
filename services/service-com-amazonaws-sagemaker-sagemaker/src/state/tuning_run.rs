@@ -181,39 +181,7 @@ impl TuningRunResult {
     /// child has nothing to improve on, so it is never counted.
     #[must_use]
     pub fn objective_not_improving(&self) -> i32 {
-        let mut best: Option<f32> = None;
-        let mut not_improving: usize = 0;
-        for child in &self.children {
-            let evaluated = child
-                .final_hyper_parameter_tuning_job_objective_metric
-                .as_ref();
-            let Some(metric) = evaluated else {
-                not_improving += 1;
-                continue;
-            };
-            let minimize = metric.r#type.as_deref() != Some(TUNING_OBJECTIVE_MAXIMIZE);
-            let value = metric.value;
-            match best {
-                None => best = Some(value),
-                Some(incumbent) => {
-                    let margin = incumbent.abs() * OBJECTIVE_IMPROVEMENT_FRACTION;
-                    let improved = if minimize {
-                        value < incumbent - margin
-                    } else {
-                        value > incumbent + margin
-                    };
-                    if improved {
-                        best = Some(value);
-                    } else {
-                        not_improving += 1;
-                        if (minimize && value < incumbent) || (!minimize && value > incumbent) {
-                            best = Some(value);
-                        }
-                    }
-                }
-            }
-        }
-        i32::try_from(not_improving).unwrap_or(i32::MAX)
+        children_not_improving(&self.children)
     }
 
     /// Why the tuning job failed, when every child it launched failed: the reason the first of
@@ -457,6 +425,115 @@ pub const TUNING_COMPLETION_MAX_TRAINING_JOBS_REACHED: &str = "MaxNumberOfTraini
 pub fn tuning_job_completion_reason(status: &str, run: Option<&TuningRunResult>) -> Option<String> {
     (status == STATUS_COMPLETED && run.is_some())
         .then(|| TUNING_COMPLETION_MAX_TRAINING_JOBS_REACHED.to_string())
+}
+
+/// How many of `children` did not improve model performance over the ones launched before
+/// them, which is what [`TuningRunResult::objective_not_improving`] reports; see that method
+/// for the reading. Taken over a SLICE so the count can also be weighed over the children a
+/// still-running job has launched so far ([`tuning_completion_criteria_met`]).
+#[must_use]
+pub fn children_not_improving(children: &[HyperParameterTrainingJobSummary]) -> i32 {
+    let mut best: Option<f32> = None;
+    let mut not_improving: usize = 0;
+    for child in children {
+        let evaluated = child
+            .final_hyper_parameter_tuning_job_objective_metric
+            .as_ref();
+        let Some(metric) = evaluated else {
+            not_improving += 1;
+            continue;
+        };
+        let minimize = metric.r#type.as_deref() != Some(TUNING_OBJECTIVE_MAXIMIZE);
+        let value = metric.value;
+        match best {
+            None => best = Some(value),
+            Some(incumbent) => {
+                let margin = incumbent.abs() * OBJECTIVE_IMPROVEMENT_FRACTION;
+                let improved = if minimize {
+                    value < incumbent - margin
+                } else {
+                    value > incumbent + margin
+                };
+                if improved {
+                    best = Some(value);
+                } else {
+                    not_improving += 1;
+                    if (minimize && value < incumbent) || (!minimize && value > incumbent) {
+                        best = Some(value);
+                    }
+                }
+            }
+        }
+    }
+    i32::try_from(not_improving).unwrap_or(i32::MAX)
+}
+
+/// Whether the completion criteria the tuning job's configuration declares are ALREADY
+/// satisfied by the training jobs it has launched, in which case it launches no more of them.
+///
+/// "The job completion criteria" (`TuningJobCompletionCriteria`) are what ends the search
+/// before the budget `ResourceLimits$MaxNumberOfTrainingJobs` allows has been spent, so they
+/// are weighed over the trials that have been SCORED, in launch order:
+///
+/// * `TargetObjectiveMetricValue` — "the value of the objective metric" — is met once a trial's
+///   own `FinalHyperParameterTuningJobObjectiveMetric` is at least as good as it in the
+///   direction `HyperParameterTuningJobObjective$Type` asks for ("whether to minimize or
+///   maximize the objective metric"): at most the target under `Minimize`, at least it under
+///   `Maximize` ([`target_objective_reached`]);
+/// * `BestObjectiveNotImproving$MaxNumberOfTrainingJobsNotImproving` — "the number of training
+///   jobs that have failed to improve model performance by 1% or greater over prior training
+///   jobs as evaluated against an objective function" — is met once that many of the trials
+///   launched so far are counted as not improving ([`children_not_improving`]).
+///
+/// `ConvergenceDetected` asks for the job to end "once AMT has detected that the job has
+/// converged", and nothing here detects convergence ([`tuning_job_completion_details`] says so
+/// of the instant it would report), so it ends no job.
+#[must_use]
+pub fn tuning_completion_criteria_met(
+    criteria: Option<&crate::ops::types::TuningJobCompletionCriteria>,
+    children: &[HyperParameterTrainingJobSummary],
+) -> bool {
+    let Some(criteria) = criteria else {
+        return false;
+    };
+    if let Some(target) = criteria.target_objective_metric_value {
+        if children
+            .iter()
+            .any(|child| target_objective_reached(child, target))
+        {
+            return true;
+        }
+    }
+    let not_improving = criteria
+        .best_objective_not_improving
+        .as_ref()
+        .and_then(|flag| flag.max_number_of_training_jobs_not_improving);
+    if let Some(limit) = not_improving {
+        if limit > 0 && children_not_improving(children) >= limit {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether one trial's objective metric is at least as good as `target` in the direction the
+/// objective that trial was evaluated by asks for.
+///
+/// A trial that evaluated no objective metric reached no target: there is no value to compare,
+/// which is also the `Failed` `ObjectiveStatus` such a trial carries.
+#[must_use]
+pub fn target_objective_reached(child: &HyperParameterTrainingJobSummary, target: f32) -> bool {
+    let Some(metric) = child
+        .final_hyper_parameter_tuning_job_objective_metric
+        .as_ref()
+    else {
+        return false;
+    };
+    if metric.r#type.as_deref() == Some(TUNING_OBJECTIVE_MAXIMIZE) {
+        metric.value >= target
+    } else {
+        metric.value <= target
+    }
 }
 
 /// One training job a tuning job is about to launch: the request it is created with and the
@@ -1242,6 +1319,137 @@ mod tests {
                 categorical,
                 Some(vec!["gbtree".to_string()]),
                 "case {case:?}: a categorical range is left exactly as sent, got {categorical:?}"
+            );
+        }
+    }
+
+    /// RULE: the completion criteria a tuning job declares are met by the trials it has already
+    /// scored — a target objective value reached in the direction the objective asks for, or as
+    /// many trials not improving model performance as the criteria allow — and a job whose
+    /// criteria are met launches no further training job.
+    ///
+    /// The rows differ along which criterion is declared, the objective's direction, where the
+    /// trials' values sit against the target (past it, exactly on it, short of it), whether a
+    /// trial evaluated an objective metric at all, and how many trials have reported.
+    #[test]
+    fn the_completion_criteria_are_met_by_the_trials_already_scored() {
+        /// The criteria naming only a target objective value.
+        fn target(value: f32) -> crate::ops::types::TuningJobCompletionCriteria {
+            crate::ops::types::TuningJobCompletionCriteria {
+                target_objective_metric_value: Some(value),
+                ..crate::ops::types::TuningJobCompletionCriteria::default()
+            }
+        }
+        /// The criteria naming only how many trials may fail to improve.
+        fn not_improving(jobs: i32) -> crate::ops::types::TuningJobCompletionCriteria {
+            crate::ops::types::TuningJobCompletionCriteria {
+                best_objective_not_improving: Some(crate::ops::types::BestObjectiveNotImproving {
+                    max_number_of_training_jobs_not_improving: Some(jobs),
+                }),
+                ..crate::ops::types::TuningJobCompletionCriteria::default()
+            }
+        }
+
+        // (case, the criteria declared, the objective's direction, the trials' values, met)
+        type Row = (
+            &'static str,
+            Option<crate::ops::types::TuningJobCompletionCriteria>,
+            &'static str,
+            Vec<Option<f32>>,
+            bool,
+        );
+        let rows: [Row; 11] = [
+            (
+                "no criteria at all",
+                None,
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(0.1)],
+                false,
+            ),
+            (
+                "criteria naming none of the three",
+                Some(crate::ops::types::TuningJobCompletionCriteria::default()),
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(0.1)],
+                false,
+            ),
+            (
+                "minimize, the first trial is under the target",
+                Some(target(0.5)),
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(0.1)],
+                true,
+            ),
+            (
+                "minimize, exactly on the target",
+                Some(target(0.5)),
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(0.5)],
+                true,
+            ),
+            (
+                "minimize, every trial short of the target",
+                Some(target(0.5)),
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(0.9), Some(0.6)],
+                false,
+            ),
+            (
+                "minimize, a later trial reaches it",
+                Some(target(0.5)),
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(0.9), Some(0.4)],
+                true,
+            ),
+            (
+                "maximize, above the target",
+                Some(target(0.8)),
+                TUNING_OBJECTIVE_MAXIMIZE,
+                vec![Some(0.9)],
+                true,
+            ),
+            (
+                "maximize, below the target",
+                Some(target(0.8)),
+                TUNING_OBJECTIVE_MAXIMIZE,
+                vec![Some(0.1)],
+                false,
+            ),
+            (
+                "a trial that evaluated no objective metric reaches no target",
+                Some(target(0.5)),
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![None, None],
+                false,
+            ),
+            (
+                "as many trials not improving as the criteria allow",
+                // The model's own floor for this member is three
+                // (`MaxNumberOfTrainingJobsNotImproving`, `range min 3`).
+                Some(not_improving(3)),
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0)],
+                true,
+            ),
+            (
+                "fewer trials not improving than the criteria allow",
+                Some(not_improving(3)),
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(1.0), Some(2.0), Some(0.1)],
+                false,
+            ),
+        ];
+
+        for (case, criteria, direction, values, expected) in rows {
+            let children: Vec<HyperParameterTrainingJobSummary> = values
+                .into_iter()
+                .map(|value| evaluated(value, direction))
+                .collect();
+            let met = tuning_completion_criteria_met(criteria.as_ref(), &children);
+            assert_eq!(
+                met, expected,
+                "case {case:?}: expected the criteria to be {}, got {met} over {children:?}",
+                if expected { "met" } else { "unmet" }
             );
         }
     }

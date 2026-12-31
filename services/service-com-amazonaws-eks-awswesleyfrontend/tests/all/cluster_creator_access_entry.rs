@@ -11,9 +11,9 @@
 //! with the server-generated ARN and instants) and one cluster-scoped association of
 //! the `cluster-admin` access policy, both readable through the ordinary access-entry
 //! readers; a create that turns the flag off leaves the cluster with no entry of the
-//! creator's at all. Beside it sits the entry Amazon EKS provisions for its own
-//! service-linked role, which every cluster carries whatever the flag says and which
-//! is the subject of `tests/all/service_linked_role_access_entry.rs`.
+//! creator's at all. Beside it, on a cluster that relies ONLY on access entries,
+//! sits the entry Amazon EKS files for its own service-linked role, whatever the
+//! flag says — the subject of `tests/all/service_linked_role_access_entry.rs`.
 //!
 //! The rows span what the rule generalises over: how the flag is expressed (absent
 //! `accessConfig`, an `accessConfig` without the flag, the flag set either way) and
@@ -30,9 +30,9 @@
 //! body comes from `cluster_lifecycle`: no suite grows its own client.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    access_entry_authentication_mode_refusal, access_policy_arn,
+    access_entry_authentication_mode_refusal, access_policy_arn, eks_service_linked_role_arn,
     ACCESS_ENTRY_AUTHENTICATION_MODES, ACCESS_ENTRY_TYPE_STANDARD, ACCESS_SCOPE_TYPE_CLUSTER,
-    CLUSTER_ADMIN_ACCESS_POLICY_NAME,
+    API_ONLY_AUTHENTICATION_MODE, CLUSTER_ADMIN_ACCESS_POLICY_NAME,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -47,17 +47,22 @@ fn caller_arn() -> String {
     ::service_common::caller_principal::ambient_user_arn()
 }
 
-/// What a cluster serving the access-entry API holds BESIDE the entries the
-/// account's own calls filed: nothing — Amazon EKS files no entry of its own (see
-/// `tests/all/service_linked_role_access_entry.rs`).
-fn intrinsic_principals() -> Vec<String> {
-    Vec::new()
+/// What a cluster in `mode` holds BESIDE the entries the account's own calls filed:
+/// the entry Amazon EKS files for its own service-linked role when the cluster
+/// relies only on access entries, and nothing when it still authenticates through
+/// its `aws-auth` ConfigMap (see `tests/all/service_linked_role_access_entry.rs`).
+fn intrinsic_principals(mode: &str) -> Vec<String> {
+    if mode == API_ONLY_AUTHENTICATION_MODE {
+        vec![eks_service_linked_role_arn()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// `principals` as a listing reports them beside the cluster's intrinsic entries: the
 /// sorted principal-ARN order the listing walks its stored entries in.
-fn expected_listing(principals: &[String]) -> Vec<String> {
-    let mut expected = intrinsic_principals();
+fn expected_listing(mode: &str, principals: &[String]) -> Vec<String> {
+    let mut expected = intrinsic_principals(mode);
     expected.extend(principals.iter().cloned());
     expected.sort();
     expected
@@ -159,13 +164,18 @@ fn cluster_admin_policy_arn() -> String {
 
 /// Assert the whole bootstrap surface of `cluster`: the listing, the entry itself and
 /// its one association.
-async fn assert_bootstrap_entry(router: &MultiServiceRouter, case: &str, cluster: &str) {
+async fn assert_bootstrap_entry(
+    router: &MultiServiceRouter,
+    case: &str,
+    cluster: &str,
+    mode: &str,
+) {
     let principal = caller_arn();
 
     let listed = list_entries(router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, expected_listing(std::slice::from_ref(&principal))),
+        (200, expected_listing(mode, std::slice::from_ref(&principal))),
         "case {case:?}: the creating principal must be among the cluster's access entries, \
          got {listed:?}"
     );
@@ -245,13 +255,18 @@ async fn assert_bootstrap_entry(router: &MultiServiceRouter, case: &str, cluster
 }
 
 /// Assert `cluster` carries no access entry at all.
-async fn assert_no_bootstrap_entry(router: &MultiServiceRouter, case: &str, cluster: &str) {
+async fn assert_no_bootstrap_entry(
+    router: &MultiServiceRouter,
+    case: &str,
+    cluster: &str,
+    mode: &str,
+) {
     let principal = caller_arn();
 
     let listed = list_entries(router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, intrinsic_principals()),
+        (200, intrinsic_principals(mode)),
         "case {case:?}: a create that turns the flag off must leave no entry of the \
          creator's, got {listed:?}"
     );
@@ -384,9 +399,9 @@ async fn the_bootstrap_flag_decides_whether_the_creator_gets_an_access_entry() {
             continue;
         }
         if *expected {
-            assert_bootstrap_entry(&router, case, &cluster).await;
+            assert_bootstrap_entry(&router, case, &cluster, &mode).await;
         } else {
-            assert_no_bootstrap_entry(&router, case, &cluster).await;
+            assert_no_bootstrap_entry(&router, case, &cluster, &mode).await;
         }
     }
 }
@@ -484,7 +499,7 @@ async fn the_bootstrap_entry_is_an_access_entry_like_any_other() {
     let listed = list_entries(&router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, intrinsic_principals()),
+        (200, intrinsic_principals("API_AND_CONFIG_MAP")),
         "the cluster must hold no entry of the creator's once it is deleted, got {listed:?}"
     );
     let recreated = create_entry(&router, cluster, &principal).await;

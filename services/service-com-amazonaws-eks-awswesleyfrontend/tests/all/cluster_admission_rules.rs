@@ -1161,7 +1161,7 @@ async fn a_cluster_is_deleted_only_once_nothing_is_attached_to_it() {
 /// `cluster_delete_serialization`'s rule.
 #[tokio::test]
 async fn a_delete_resent_while_the_deletion_runs_is_answered_with_it() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cluster = "race-overlap";
     let created = create_cluster(&router, &minimal_request(cluster)).await;
     assert_eq!(created.status, 200, "setup: {created:?}");
@@ -1186,8 +1186,10 @@ async fn a_delete_resent_while_the_deletion_runs_is_answered_with_it() {
         "the accepted delete reports DELETING, got {first:?}"
     );
 
-    // That deletion is running, so the call that asks for it again gets it: the
-    // same cluster, the same ARN, the status that deletion put it in.
+    // That deletion is running — HELD where the delete left it
+    // ([`crate::wire::hold_cluster_deletion`]) — so the call that asks for it again gets
+    // it: the same cluster, the same ARN, the status that deletion put it in.
+    crate::wire::hold_cluster_deletion(&engine, REGION, cluster, crate::wire::not_yet_due());
     let resent = delete_cluster(&router, cluster).await;
     assert_eq!(
         resent.status, 200,

@@ -680,9 +680,9 @@ impl StoredRun {
                 test_result: None,
             }),
             timeline: Some(CanaryRunTimeline {
-                started: Some(self.started.into()),
-                completed: self.completed.map(Into::into),
-                metric_timestamp_for_run_and_retries: self.metric_timestamp.map(Into::into),
+                started: Some(to_date_time(self.started)),
+                completed: self.completed.map(to_date_time),
+                metric_timestamp_for_run_and_retries: self.metric_timestamp.map(to_date_time),
             }),
             artifact_s3_location: Some(self.artifact_s3_location.clone()),
             dry_run_config: self.dry_run_id.as_ref().map(|id| CanaryDryRunConfigOutput {
@@ -1028,10 +1028,10 @@ impl StoredCanary {
             state_reason_code: None,
         });
         canary.timeline = Some(CanaryTimeline {
-            created: Some(dry_run.started.into()),
-            last_modified: Some(dry_run.last_modified.into()),
-            last_started: Some(dry_run.started.into()),
-            last_stopped: dry_run.stopped.map(Into::into),
+            created: Some(to_date_time(dry_run.started)),
+            last_modified: Some(to_date_time(dry_run.last_modified)),
+            last_started: Some(to_date_time(dry_run.started)),
+            last_stopped: dry_run.stopped.map(to_date_time),
         });
         canary.dry_run_config = Some(self.dry_run_config_output(dry_run));
         canary
@@ -1110,10 +1110,10 @@ impl StoredCanary {
                 state_reason_code: self.state_reason_code.clone(),
             }),
             timeline: Some(CanaryTimeline {
-                created: Some(self.created.into()),
-                last_modified: Some(self.last_modified.into()),
-                last_started: self.last_started.map(Into::into),
-                last_stopped: self.last_stopped.map(Into::into),
+                created: Some(to_date_time(self.created)),
+                last_modified: Some(to_date_time(self.last_modified)),
+                last_started: self.last_started.map(to_date_time),
+                last_stopped: self.last_stopped.map(to_date_time),
             }),
             artifact_s3_location: Some(self.artifact_s3_location.clone()),
             engine_arn: Some(self.engine_arn.clone()),
@@ -1192,8 +1192,8 @@ impl StoredGroup {
             name: Some(self.name.clone()),
             arn: Some(self.arn()),
             tags: Some(to_tag_map(&self.tags)),
-            created_time: Some(self.created.into()),
-            last_modified_time: Some(self.last_modified.into()),
+            created_time: Some(to_date_time(self.created)),
+            last_modified_time: Some(to_date_time(self.last_modified)),
         }
     }
 
@@ -1380,6 +1380,27 @@ pub fn to_tag_map(tags: &BTreeMap<String, String>) -> HashMap<String, String> {
     tags.iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
+}
+
+/// Nanoseconds in one millisecond, the resolution [`to_date_time`] reports an instant at.
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;
+
+/// A stored instant as the wire timestamp a modelled `Timestamp` member carries.
+///
+/// The instant is truncated towards the epoch to whole milliseconds: a timestamp this
+/// service reports carries millisecond resolution, never the finer resolution of whatever
+/// clock the instant was read from. Every member that reports a stored instant — a
+/// canary's timeline, a run's timeline and a group's two timestamps, on a create, an
+/// update and a read alike — goes through here, so they all carry the same resolution and
+/// a create response and the read-back of the same record cannot disagree.
+pub fn to_date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {
+    let since_epoch = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(
+        i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
+        since_epoch.subsec_millis() * NANOS_PER_MILLISECOND,
+    )
 }
 
 /// How many tags one canary or group carries at once: "You can associate as many as 50

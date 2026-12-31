@@ -446,6 +446,18 @@ const POOL_EMAIL_CONFIGURATION_OPERATIONS: [&str; 2] = ["CreateUserPool", "Updat
 /// as the framework spells a nested member path.
 const EMAIL_SOURCE_ARN_MEMBER_PATH: &str = "emailConfiguration.sourceArn";
 
+/// The operations that carry a pool's `KeyConfiguration`
+/// (`smithy_query(query="operation",operation="CreateUserPool,UpdateUserPool")`, each carrying
+/// `KeyConfiguration` as a `KeyConfigurationType`). Amazon Cognito RESOLVES the key its
+/// `KmsKeyArn` names against the key service and reports what that lookup found
+/// ([`crate::state::pool_encryption_key`]), so a submitted value under the member's declared
+/// minimum that reads as an ARN is served through to that lookup (see [`served_despite`]).
+const POOL_KEY_CONFIGURATION_OPERATIONS: [&str; 2] = ["CreateUserPool", "UpdateUserPool"];
+
+/// The validation path of the member those operations name the pool's customer managed key in,
+/// as the framework spells a nested member path.
+const KMS_KEY_ARN_MEMBER_PATH: &str = "keyConfiguration.kmsKeyArn";
+
 /// One identifier member of one operation that Amazon Cognito RESOLVES against its stored
 /// resources rather than holding to the form the member's shape declares: see
 /// [`resolved_rather_than_refused`].
@@ -1002,6 +1014,26 @@ const ATTRIBUTE_NAME_PATTERN_MODELLED: &str = r"^[\p{L}\p{M}\p{S}\p{N}\p{P}\t\n\
 /// clause drops.
 const ATTRIBUTE_NAME_PATTERN_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 
+/// The expression `SmsVerificationMessageType` declares in this model, which every member
+/// carrying a pool's SMS MESSAGE template targets — the two the pool's configuration writes
+/// (`SmsVerificationMessage`, `SmsAuthenticationMessage`), the one inside its verification
+/// template (`VerificationMessageTemplateType$SmsMessage`) and the one inside its SMS MFA
+/// configuration (`SmsMfaConfigType$SmsAuthenticationMessage`);
+/// `smithy_query(query="shape",shape="SmsVerificationMessageType")`. The model writes it with
+/// no whole-value anchors, so the common rendering leaves it exactly as written.
+const SMS_MESSAGE_PATTERN_MODELLED: &str = r"\{####\}";
+
+/// The expression Amazon Cognito publishes for such a template: the code PLACEHOLDER with the
+/// run that spans newlines too written either side of it, which is the class its own validation
+/// layer holds a message template to — the same text this endpoint already states for the
+/// pool's invite-message template ([`invite_message_template`]), quoted as every `@pattern`
+/// clause of this endpoint quotes an expression, without whole-value anchors.
+///
+/// The two describe the same values: a template is admitted exactly when the placeholder is
+/// found in it, which is what the modelled text requires of it too, so this decides only what
+/// the message advertises.
+const SMS_MESSAGE_PATTERN_PUBLISHED: &str = r"(?s).*\{####\}(?s).*";
+
 /// The SHAPES of this model whose clause quotes an expression other than the text they
 /// declare, keyed by the DECLARED text — which is what a violation carries about the shape
 /// that refused the value, and which names exactly one shape wherever a row stands here.
@@ -1011,10 +1043,13 @@ const ATTRIBUTE_NAME_PATTERN_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 /// here instead, so every member that targets it — at any depth, in any operation, as a
 /// list's element as much as a structure's member — is rendered by the shape rather than by
 /// a list of the positions it appears at.
-const PATTERN_PUBLISHED_FOR_DECLARED: &[(&str, &str)] = &[(
-    ATTRIBUTE_NAME_PATTERN_MODELLED,
-    ATTRIBUTE_NAME_PATTERN_PUBLISHED,
-)];
+const PATTERN_PUBLISHED_FOR_DECLARED: &[(&str, &str)] = &[
+    (
+        ATTRIBUTE_NAME_PATTERN_MODELLED,
+        ATTRIBUTE_NAME_PATTERN_PUBLISHED,
+    ),
+    (SMS_MESSAGE_PATTERN_MODELLED, SMS_MESSAGE_PATTERN_PUBLISHED),
+];
 
 /// The expression this API PUBLISHES for the member at `path`, whose target shape declares
 /// `pattern`, or `None` where it publishes the declared text itself under one of the two
@@ -1837,6 +1872,20 @@ const NEXT_TOKEN_MEMBER_MODELLED: &str = "NextToken";
 /// reads it; a value that is no ARN at all names no identity whose Region could be read and
 /// keeps the constraint report, as do the member's declared length bounds, and a request that
 /// omits the member names no sender at all.
+///
+/// A twelfth is the `KmsKeyArn` a pool's `KeyConfiguration` names its customer managed key in
+/// ([`POOL_KEY_CONFIGURATION_OPERATIONS`], [`KMS_KEY_ARN_MEMBER_PATH`]): "the Amazon Resource
+/// Name (ARN) of the KMS key used for encryption" (that member in this service's model), so
+/// Amazon Cognito RESOLVES the key that value names before it stores the configuration and
+/// reports a key the Region does not hold as the key it is
+/// ([`crate::state::pool_encryption_key::key_absent_message`]) — a sentence naming the resource
+/// the service was asked about, where the constraint walk can only state the member position and
+/// the bound the value missed. So a value SHORTER than the member's declared minimum that still
+/// READS as an ARN ([`names_an_arn`]) is served through to the key lookup, which answers it; a
+/// value that is no ARN at all names no key to resolve, and so does a request that omits the
+/// member, which names no customer managed key. The member's declared EXPRESSION and its
+/// declared MAXIMUM keep the constraint walk's own clause, as the client secret's maximum does
+/// above.
 fn served_despite(operation: &str, violation: &Violation, echo: &SubmittedEcho) -> bool {
     satisfies_the_published_expression(violation, echo)
         || resolved_rather_than_refused(operation, violation)
@@ -1881,6 +1930,10 @@ fn served_despite(operation: &str, violation: &Violation, echo: &SubmittedEcho) 
         || (POOL_EMAIL_CONFIGURATION_OPERATIONS.contains(&operation)
             && violation.path == EMAIL_SOURCE_ARN_MEMBER_PATH
             && matches!(violation.kind, ViolationKind::Pattern(_))
+            && names_an_arn(echo))
+        || (POOL_KEY_CONFIGURATION_OPERATIONS.contains(&operation)
+            && violation.path == KMS_KEY_ARN_MEMBER_PATH
+            && matches!(violation.kind, ViolationKind::MinLength(_))
             && names_an_arn(echo))
 }
 
@@ -1951,26 +2004,61 @@ where
             <O::Input as DeserializableStruct>::deserialize(&mut *deserializer).ok()?
         };
         let answered = self.operation.handle(input, ctx).await;
-        let protocol = wire_protocol(svc);
+        // The two renderings are handed to ONE non-generic body as the trait object and the
+        // schema the serializer asks for, so the rendering and the framework's own fallback
+        // are compiled once for this service instead of once per operation.
         let rendered = match &answered {
-            Ok(output) => protocol.serialize_output(
-                output,
-                O::OUTPUT_SCHEMA,
-                O::NAME,
-                O::SUCCESS_STATUS,
-            ),
-            Err(error) => protocol.serialize_error(
+            Ok(output) => Rendering::Output(output, O::OUTPUT_SCHEMA, O::NAME, O::SUCCESS_STATUS),
+            Err(error) => Rendering::Error(
                 error.as_serializable(),
                 error.variant_schema(),
                 error.shape_name(),
                 error.http_status(),
             ),
         };
-        Some(
-            rendered
-                .unwrap_or_else(|failed| svc.definition().framework_error_response(failed, req)),
-        )
+        Some(serialized(svc, req, rendered))
     }
+}
+
+/// What a request this service SERVED past the framework's own sequence is rendered from:
+/// the output and the schema, name and status its success is serialized under, or the fault
+/// shape and the schema, name and status its refusal is.
+///
+/// Both arrive as the trait object the serializer takes plus the schema beside it, so the body
+/// that renders them ([`serialized`]) names no operation type.
+enum Rendering<'a> {
+    Output(
+        &'a dyn ::aws_smithy_schema::serde::SerializableStruct,
+        &'static ::aws_smithy_schema::Schema,
+        &'static str,
+        u16,
+    ),
+    Error(
+        &'a dyn ::aws_smithy_schema::serde::SerializableStruct,
+        &'a ::aws_smithy_schema::Schema,
+        &'a str,
+        u16,
+    ),
+}
+
+/// `rendering` as this service's own protocol writes it, with the framework's own rendering of
+/// a protocol failure where it cannot be written at all.
+///
+/// Split out of the per-operation body above: nothing here is about the input or output TYPE
+/// the answer was carried in, so one copy serves every operation of this service instead of one
+/// copy per operation — which is what keeps the compiled size of a binary linking this crate a
+/// count of its services rather than of their operations.
+fn serialized(svc: &dyn Service, req: &RtRequest, rendering: Rendering<'_>) -> RtResponse {
+    let protocol = wire_protocol(svc);
+    let written = match rendering {
+        Rendering::Output(output, schema, name, status) => {
+            protocol.serialize_output(output, schema, name, status)
+        }
+        Rendering::Error(detail, schema, name, status) => {
+            protocol.serialize_error(detail, schema, name, status)
+        }
+    };
+    written.unwrap_or_else(|failed| svc.definition().framework_error_response(failed, req))
 }
 
 /// The wire protocol a response of this service is rendered with: the one this service

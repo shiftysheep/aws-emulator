@@ -35,6 +35,13 @@
 //! ends `FAILED` carrying the reason rather than reporting a success nothing produced —
 //! the sibling `core/router` ID-mapping-run suite is the one that mounts the catalog and
 //! the object store and reaches `SUCCEEDED` with the table it wrote.
+//!
+//! The jobs listing is addressed on the workflow, so the rule about WHICH answer a
+//! missing workflow earns is covered here as well: the workflow the path names is
+//! resolved before any other part of the request is interpreted, so a workflow that does
+//! not exist is the missing workflow whatever `nextToken` the caller carried, and a
+//! token the modelled constraints admit is opaque continuation state on a workflow that
+//! does exist.
 
 use std::time::{Duration, Instant};
 
@@ -1142,13 +1149,19 @@ async fn a_workflow_with_a_job_in_progress_refuses_a_second_id_mapping_start() {
         "paging over the workflow's jobs must reach every run it holds, got {listed:?}"
     );
 
-    // A token this service never issued is refused rather than served as an arbitrary
-    // suffix of the collection.
-    let invalid = list_id_mapping_jobs(&emulator, name, "?nextToken=not%2Fa%2Btoken").await;
+    // A token this service never issued is OPAQUE continuation state rather than a
+    // validation error: the page resumes at the first `jobId` at or after it. This one
+    // sorts past every 32-hex-character job id, so the page it resumes at is empty.
+    let unissued = list_id_mapping_jobs(&emulator, name, "?nextToken=not%2Fa%2Btoken").await;
     assert_eq!(
-        (invalid.status, invalid.error_code.as_deref()),
-        (400, Some("ValidationException")),
-        "a token this service never issued must be refused, got {invalid:?}"
+        unissued.status, 200,
+        "a constraint-satisfying nextToken must be served, got {unissued:?}"
+    );
+    assert_eq!(
+        unissued.body["jobs"].as_array().map(Vec::len),
+        Some(0),
+        "no job id sorts at or after that token, so the page is empty, got {:?}",
+        unissued.body
     );
 }
 
@@ -1259,4 +1272,89 @@ async fn an_unknown_id_mapping_workflow_or_job_is_refused_with_resource_not_foun
         Some(0),
         "a recreated workflow holds no run at all"
     );
+}
+
+/// The `nextToken` forms a paging client legitimately sends, each satisfying the
+/// modelled `NextToken` (`length 1..1024`, `pattern ^[a-zA-Z_0-9-=+/]*$`) and none of
+/// them a token this emulator minted: the member's own length bounds, a token that
+/// sorts before every `jobId` this service mints (`^[a-f0-9]{32}$`), ones that sort
+/// past them all, and the opaque base64-ish form other AWS services mint. Each is sent
+/// as written, so every character here is one a query string carries verbatim.
+fn unissued_next_tokens() -> Vec<String> {
+    vec![
+        // The modelled length minimum and maximum.
+        "A".to_string(),
+        "A".repeat(1024),
+        // A token sorting BEFORE every lowercase-hex job id, so a resume from it on a
+        // workflow that exists serves the whole collection.
+        "0".to_string(),
+        // The underscore and hyphen the modelled pattern admits beyond a job id's own
+        // character class.
+        "a-b_c".to_string(),
+        "ZGVmZ2g".to_string(),
+    ]
+}
+
+#[tokio::test]
+async fn the_jobs_of_a_workflow_that_does_not_exist_are_the_missing_workflow_whatever_token_is_sent()
+{
+    let emulator = Emulator::new();
+    emulator.seed_schema_mapping("customers").await;
+    let present = "jobs-token-order";
+    given_runnable_workflow(&emulator, present, false).await;
+    let started = start_id_mapping_job(&emulator, present, None).await;
+    assert_eq!(
+        started.status, 200,
+        "setup: the workflow must have a run to list, got {started:?}"
+    );
+    let job_id = string_member(&started.body, "jobId");
+
+    // The workflow the PATH names is resolved before any other part of the request is
+    // interpreted: a workflow that does not exist is the missing workflow, whatever
+    // `nextToken` the caller carried beside it — a token's provenance is not what a
+    // missing resource is reported as.
+    for token in unissued_next_tokens() {
+        let case = format!("nextToken={token}");
+        let absent = list_id_mapping_jobs(
+            &emulator,
+            "never-created",
+            &format!("?nextToken={token}"),
+        )
+        .await;
+        assert_eq!(
+            (absent.status, absent.error_code.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {case:?}: expected the missing workflow, got {absent:?}"
+        );
+        assert_eq!(
+            string_member(&absent.body, "message"),
+            "Workflow not found.",
+            "case {case:?}: expected this operation's own refusal text, got {:?}",
+            absent.body
+        );
+
+        // And on a workflow that DOES exist the same token is opaque continuation
+        // state: the page is the jobs whose id sorts at or after it, never a refusal.
+        let served = list_id_mapping_jobs(&emulator, present, &format!("?nextToken={token}")).await;
+        assert_eq!(
+            served.status, 200,
+            "case {case:?}: a constraint-satisfying token must be served, got {served:?}"
+        );
+        let listed: Vec<String> = served.body["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|job| string_member(job, "jobId"))
+            .collect();
+        let expected: Vec<String> = if job_id.as_str() >= token.as_str() {
+            vec![job_id.clone()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: the page must be the jobs at or after the token, got {:?}",
+            served.body
+        );
+    }
 }

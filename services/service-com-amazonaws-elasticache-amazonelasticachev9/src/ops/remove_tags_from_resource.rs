@@ -344,8 +344,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         stored.retain(|(held, _)| !input.tag_keys.iter().any(|key| key == held));
         // `TagListMessage$TagList` is "a list of tags as key-value pairs": the tag set
         // the resource is LEFT with, read back out of the record this call just wrote.
+        let tag_list = crate::state::tag_list(stored);
+        // A replication group's tags are its member clusters' too, so the keys
+        // this call took off follow onto them; see
+        // `crate::state::ComAmazonawsElasticacheAmazonelasticachev9State::follow_removed_tag_keys`.
+        store.follow_removed_tag_keys(&input.resource_name, &input.tag_keys);
         Ok(RemoveTagsFromResourceOutput {
-            tag_list: Some(crate::state::tag_list(stored)),
+            tag_list: Some(tag_list),
         })
     }
 }

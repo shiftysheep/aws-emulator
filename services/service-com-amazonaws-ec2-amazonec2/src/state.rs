@@ -2530,6 +2530,12 @@ pub use launched_root_volumes::{
     block_device_mapping_bytes, root_block_device_bytes, template_block_device_mapping,
 };
 
+/// Carrying out the replacement a root volume replacement task was started for: the original
+/// root volume off the instance and the new one attached in its place, at the instant the
+/// task's own `in-progress` state falls due. In a module of its own, beside the launch's
+/// volumes.
+mod root_volume_replacements;
+
 /// The tags a LAUNCH asks for on the resources it CREATES, read per resource type, and the
 /// instance tags a launch-template VERSION declares — the readings every launch form shares.
 pub mod launch_resource_tags;
@@ -2556,6 +2562,13 @@ pub use launch_template_warnings::*;
 /// re-exported below.
 pub mod launch_template_parameters;
 pub use launch_template_parameters::*;
+
+/// How a LAUNCH overrides the launch parameters of the template it launches from: parameter by
+/// parameter, which is what makes a keyed list — the tag specifications, the block device
+/// mappings — merge by key rather than being replaced whole. Everything it declares is
+/// re-exported below.
+pub mod launch_template_overlay;
+pub use launch_template_overlay::*;
 
 /// What an `ImageId` of the `resolve:ssm:` form resolves to, asked of the service that OWNS
 /// Systems Manager parameters — the one resolution of such a value in this crate, which the
@@ -3290,6 +3303,12 @@ pub use guest_network_devices::*;
 pub mod guest_network_configuration;
 pub use guest_network_configuration::*;
 
+/// The TUNABLE PARAMETERS of that guest's kernel — the values published under `/proc/sys` and
+/// the `sysctl` utility a forwarding instance's own bootstrap script sets the IPv4 forwarding
+/// flag with. A SUBMODULE for the same reason [`image_usage_reports`] is one.
+pub mod guest_kernel_parameters;
+pub use guest_kernel_parameters::*;
+
 /// The AWS CLI an instance's guest provides — the `aws ec2 create-tags` a boot program records
 /// what it computed with, performed against this service's own resources as the instance's
 /// role. A SUBMODULE for the same reason [`image_usage_reports`] is one.
@@ -3881,6 +3900,11 @@ mod vpc_endpoint_service_private_dns_verification;
 /// `crate::state::endpoint_service_principal_type` like any primitive of this module.
 mod vpc_endpoint_service_permissions;
 mod volumes;
+/// What one EBS-volume `ClientToken` claimed: the members of a stored volume the request that
+/// minted it decided, and the sentence a volume COPY refuses a replay that does not match them
+/// with. Everything it declares is re-exported below, so a handler reaches it as
+/// `crate::state::RequestedVolume` like any other primitive of this module.
+mod volume_idempotency;
 /// Whether the KMS key an encrypted volume is to be created under will produce that
 /// volume's data key, asked of the service that owns the key. Everything it declares is
 /// re-exported below, so a handler reaches it as `crate::state::volume_key_refusal` like any
@@ -4056,6 +4080,7 @@ pub use multi_volume_snapshot_notifications::*;
 pub use image_state_notifications::*;
 pub use instance_state_notifications::*;
 pub use volumes::*;
+pub use volume_idempotency::*;
 pub use import_image_tasks_and_verified_access::*;
 pub use export_image_tasks::*;
 pub use verified_access_trust_provider_attachments::*;

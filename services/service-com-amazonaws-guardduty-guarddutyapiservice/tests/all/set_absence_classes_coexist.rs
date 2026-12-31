@@ -20,26 +20,26 @@
 //! 1. A delete takes away EXACTLY the record its own identifier names: the sets of the
 //!    sibling families are still readable afterwards, still report what their creates
 //!    stored, and are still named by their own listings.
-//! 2. What the delete leaves on the id it named is a RETAINED, readable record
-//!    reporting the delete member of the family's own status enum — the terminal one
-//!    for an uploaded list, whose removal is synchronous, and the pending one settling
-//!    to the terminal one for an entity set, whose removal the clock settles — still
-//!    reporting what the create stored, while a second delete of that id is the
-//!    family's own absence refusal.
-//! 3. Each family answers an id it holds no record for with ITS OWN fixed sentence, on
-//!    the same detector, in the same Region and for ids of the same form, in the one
-//!    client-error envelope every one of these operations declares (HTTP 400
-//!    `BadRequestException`). A client reading the sentence therefore learns which
+//! 2. What the delete leaves on the id it named is what its own family keeps: an
+//!    uploaded list retains a readable record reporting the delete member of its own
+//!    status enum, still reporting what the create stored, while an ENTITY SET is taken
+//!    away altogether, so its own read is the family's absence refusal — and on every
+//!    family a second delete of that id is that refusal.
+//! 3. Each family answers an id it holds no record for with ITS OWN fixed sentence and
+//!    its own class, on
+//!    the same detector, in the same Region and for ids of the same form: the uploaded
+//!    lists as this service's client rejection (HTTP 400 `BadRequestException`), the
+//!    entity sets as the missing resource (HTTP 404 `ResourceNotFoundException`). A
+//!    client reading the sentence therefore learns which
 //!    resource family it addressed, and an SDK can unmarshal every one of them.
 
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_absence_refusal, ABSENT_SET_ID};
+use crate::set_delete_terminality::{assert_absence_refusal, assert_entity_set_absent, ABSENT_SET_ID};
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, NO_SUCH_RESOURCE_MESSAGE,
-    THREAT_INTEL_SET_DELETED,
+    IP_SET_DELETED, NO_SUCH_RESOURCE_MESSAGE, THREAT_INTEL_SET_DELETED,
 };
 
 /// A second well-formed set id (32 lowercase hex characters, the form every id this
@@ -49,9 +49,8 @@ const UNMINTED_SET_ID: &str = "f0e1d2c3b4a5968778695a4b3c2d1e0f";
 
 /// What a family's own read answers on the id its delete has just taken: a RETAINED,
 /// readable record reporting one of these members of the family's own status enum, and
-/// still reporting what the create stored. A family whose removal is synchronous names
-/// one member; one whose removal the clock settles names the pending member and the
-/// terminal one, because the span may have come due before the read lands.
+/// still reporting what the create stored — or `None` for a family whose delete takes
+/// the set away altogether, whose read is then the family's absence refusal.
 #[derive(Clone, Copy)]
 struct AfterDelete(Option<&'static [&'static str]>);
 
@@ -69,6 +68,10 @@ struct Family {
     /// The one fixed sentence this family refuses an identifier it holds no record for
     /// with.
     absence_message: &'static str,
+    /// Whether this family reports that absence as the MISSING RESOURCE it is (HTTP 404
+    /// in the `ResourceNotFoundException` class) rather than as this service's client
+    /// rejection (HTTP 400).
+    absence_is_missing_resource: bool,
 }
 
 /// Every detector-scoped set family, so none of them can drift from the two rules
@@ -84,6 +87,7 @@ const FAMILIES: [Family; 4] = [
         format: "TXT",
         after_delete: AfterDelete(Some(&[IP_SET_DELETED])),
         absence_message: NO_SUCH_RESOURCE_MESSAGE,
+        absence_is_missing_resource: false,
     },
     Family {
         case: "threatintelset",
@@ -93,6 +97,7 @@ const FAMILIES: [Family; 4] = [
         format: "STIX",
         after_delete: AfterDelete(Some(&[THREAT_INTEL_SET_DELETED])),
         absence_message: NO_SUCH_RESOURCE_MESSAGE,
+        absence_is_missing_resource: false,
     },
     Family {
         case: "threatentityset",
@@ -100,8 +105,9 @@ const FAMILIES: [Family; 4] = [
         id_member: "threatEntitySetId",
         ids_member: "threatEntitySetIds",
         format: "PROOF_POINT",
-        after_delete: AfterDelete(Some(&[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED])),
+        after_delete: AfterDelete(None),
         absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
+        absence_is_missing_resource: true,
     },
     Family {
         case: "trustedentityset",
@@ -109,8 +115,9 @@ const FAMILIES: [Family; 4] = [
         id_member: "trustedEntitySetId",
         ids_member: "trustedEntitySetIds",
         format: "FIRE_EYE",
-        after_delete: AfterDelete(Some(&[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED])),
+        after_delete: AfterDelete(None),
         absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
+        absence_is_missing_resource: true,
     },
 ];
 
@@ -197,7 +204,11 @@ impl Family {
     /// Assert `status`/`body` is this family's own refusal of an id it holds no record
     /// for (rule 3).
     fn assert_absent(&self, case: &str, status: u16, body: &Value, id: &str) {
-        assert_absence_refusal(case, status, body, id, self.absence_message);
+        if self.absence_is_missing_resource {
+            assert_entity_set_absent(case, status, body, id);
+        } else {
+            assert_absence_refusal(case, status, body, id, self.absence_message);
+        }
     }
 
     /// Assert this family's set is still the one its create stored (rule 1).

@@ -22,7 +22,20 @@
 //!    write, the card's published ceiling on a launch.
 //! 3. A card hands its queues out of a POOL: the counts of the interfaces attached to one card
 //!    add up to at most the queues that card publishes, so an attach that would take the total
-//!    past it is refused until an interface is detached and gives its queues back.
+//!    past it is refused until an interface is detached and gives its queues back — and a LAUNCH
+//!    whose own interfaces would take one of its cards past that total is refused the same way,
+//!    each card bounded on its own and an interface that names no count taking the queues the card
+//!    gives one by default.
+//! 4. A type whose queue count is FIXED (`NetworkInfo$FlexibleEnaQueuesSupport` `unsupported`)
+//!    takes NO requested count at all: there is no configuration for a count to name, so a launch
+//!    or an attach that names one is refused whatever the count.
+//! 5. The queues an interface is given are configured on the device its instance boots with, so
+//!    the count of an ATTACHED interface is written only while that instance is STOPPED; a change
+//!    asked of a running instance is refused and writes nothing, and a RESIZE to a type whose card
+//!    hands one interface fewer queues than an attached one holds is refused too.
+//! 6. A launch TEMPLATE holds launch PARAMETERS rather than an instance, so a count it carries is
+//!    held to what a count IS (a power of two) while the figures of the card it would land on are
+//!    the reading of the LAUNCH that reads the template.
 //!
 //! The rows of each table differ along what its rule generalises over: the place of a size on
 //! its ladder (a narrow size, a size whose vCPUs are not a power of two, the size that holds
@@ -36,7 +49,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{
     self, POLL_INTERVAL, call, described_instance_type, element, error_code, error_message,
-    indexed, launch_interface, poll_deadline, reported_network_cards,
+    indexed, launch_interface, poll_deadline, poll_until_instance_state, reported_network_cards,
     required_instance_type_member,
 };
 use super::wire::{Param, param};
@@ -56,6 +69,16 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
 /// How EC2 words a queue count that is no queue set at all — fixed text, with no variable part.
 const NOT_A_POWER_OF_TWO: &str = "The ENA queue count specified must be a power of 2";
+
+/// How EC2 words a count asked for on a type whose queue count cannot be changed at all: fixed
+/// text, worded one way by a LAUNCH and the other by an ATTACHMENT write.
+const LAUNCH_TAKES_NO_QUEUE_COUNT: &str = "You cannot specify ENA queue counts if the instance \
+                                           type does not support flexible ENA queues";
+const ATTACH_TAKES_NO_QUEUE_COUNT: &str = "You can't specify ENA queue counts if the instance \
+                                           type does not support flexible ENA queues";
+
+/// The code EC2 answers when the state an instance is in does not admit the change asked for.
+const INCORRECT_INSTANCE_STATE: &str = "IncorrectInstanceState";
 
 /// One call that must be answered 200, as its body.
 async fn ok(case: &str, router: &MultiServiceRouter, action: &str, params: &[Param]) -> String {
@@ -506,6 +529,620 @@ async fn a_network_card_hands_its_queues_out_of_one_pool() {
         "case {case:?}: expected the attach to be served once {ceiling} queues were given back, \
          got {status} with body {body}"
     );
+}
+
+/// Rule 4: a type whose ENA queue count is FIXED takes no requested count at all — on the launch
+/// and on the attach alike, each in its own wording — while the same call without a count is
+/// served.
+///
+/// The rows are three families of three hardware generations whose adapters hand their interfaces
+/// a fixed number of queues, so what is asserted is the class of such types rather than one row of
+/// the catalog: each publishes `unsupported`, and the count the request names is a power of two
+/// well inside any ceiling, so the only thing wrong with it is the type it was asked of.
+#[tokio::test]
+async fn a_type_whose_queue_count_is_fixed_takes_no_requested_count() {
+    let (router, _engine) = ec2_query::emulator();
+    let subnet = default_subnet(&router).await;
+    for instance_type in ["c5a.large", "m7i.large", "t3.micro"] {
+        let case = instance_type;
+        let body = described_instance_type(case, &router, REGION, instance_type).await;
+        let flexible = required_instance_type_member(
+            case,
+            &body,
+            &["networkInfo", "flexibleEnaQueuesSupport"],
+        );
+        assert_eq!(
+            flexible, "unsupported",
+            "case {case:?}: this row stands for a type whose queue count is fixed, which reports \
+             flexibleEnaQueuesSupport \"unsupported\", got {flexible:?}"
+        );
+
+        // The LAUNCH: refused for the count, and no instance is minted for it.
+        let (status, body) = call(
+            &router,
+            REGION,
+            "RunInstances",
+            &[
+                vec![
+                    param("ImageId", AMI),
+                    param("InstanceType", instance_type),
+                    param("MinCount", "1"),
+                    param("MaxCount", "1"),
+                ],
+                launch_interface(
+                    1,
+                    &[
+                        ("DeviceIndex", "0"),
+                        ("SubnetId", &subnet),
+                        ("EnaQueueCount", "1"),
+                    ],
+                )
+                .into_iter()
+                .collect(),
+            ]
+            .concat(),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a launch naming a queue count to be refused, got {status} \
+             with body {body}"
+        );
+        let (code, message) = (error_code(&body), error_message(&body));
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER_VALUE, LAUNCH_TAKES_NO_QUEUE_COUNT),
+            "case {case:?}: expected the launch to be refused ({INVALID_PARAMETER_VALUE}, \
+             {LAUNCH_TAKES_NO_QUEUE_COUNT:?}), got ({code:?}, {message:?})"
+        );
+        assert!(
+            element(&body, "instanceId").is_none(),
+            "case {case:?}: a refused launch minted an instance: {body}"
+        );
+
+        // And the ATTACH, onto an instance of that type the launch does serve when no count is
+        // asked for: refused for the count in the attachment wording, served without one.
+        let instance = launch(case, &router, instance_type, &subnet).await;
+        let interface = create_interface(case, &router, &subnet).await;
+        let (status, body) = attach(&router, &interface, &instance, 1, Some(1)).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected an attach naming a queue count to be refused, got {status} \
+             with body {body}"
+        );
+        let (code, message) = (error_code(&body), error_message(&body));
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER_VALUE, ATTACH_TAKES_NO_QUEUE_COUNT),
+            "case {case:?}: expected the attach to be refused ({INVALID_PARAMETER_VALUE}, \
+             {ATTACH_TAKES_NO_QUEUE_COUNT:?}), got ({code:?}, {message:?})"
+        );
+        let (status, body) = attach(&router, &interface, &instance, 1, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the same attach without a queue count to be served, got \
+             {status} with body {body}"
+        );
+    }
+}
+
+/// Rule 3, on the LAUNCH: the counts of the interfaces a launch gives one network card add up to
+/// at most the queues that card publishes.
+///
+/// Every figure comes from what the type's own card publishes, so each row is held to its own
+/// card's total: interfaces at the card's per-interface ceiling are launched while the pool serves
+/// them, one more is refused with that total, and an interface that names NO count takes the
+/// queues the card gives one by default, which counts against the same pool. The rows differ along
+/// the figures themselves — a published row, a derived one, and a pool that is not a whole
+/// multiple of the per-interface ceiling.
+#[tokio::test]
+async fn the_queue_counts_of_a_launchs_interfaces_are_held_to_the_cards_pool() {
+    let (router, _engine) = ec2_query::emulator();
+    let subnet = default_subnet(&router).await;
+    for instance_type in ["m8id.4xlarge", "m8i.8xlarge", "m6i.16xlarge"] {
+        let case = instance_type;
+        let (default_queues, ceiling, pool) =
+            card_queue_figures(case, &router, instance_type).await;
+        let interfaces_on_card = card_interface_limit(case, &router, instance_type).await;
+        // Interfaces at the card's ceiling the pool serves, and the one past them this row is
+        // about.
+        let fits = pool / ceiling;
+        assert!(
+            fits >= 1 && fits < interfaces_on_card,
+            "case {case:?}: the published figures leave no room for this row (ceiling {ceiling}, \
+             pool {pool}, {interfaces_on_card} interfaces on the card)"
+        );
+        let exhausted = format!(
+            "The sum of ENA queue counts for all interfaces on network card 0 exceeds the \
+             maximum allowed value of {pool}"
+        );
+
+        // (case, the count each interface of the launch asks for) — `None` takes the card's
+        // default.
+        let at_the_pool: Vec<Option<i32>> = (0..fits).map(|_| Some(ceiling)).collect();
+        let one_interface_over: Vec<Option<i32>> =
+            (0..fits + 1).map(|_| Some(ceiling)).collect();
+        let with_a_default: Vec<Option<i32>> = at_the_pool
+            .iter()
+            .copied()
+            .chain([None])
+            .collect();
+        for (row, counts) in [
+            ("the interfaces the pool serves", at_the_pool),
+            ("one interface more than it serves", one_interface_over),
+            (
+                "the interfaces the pool serves and one that names no count",
+                with_a_default,
+            ),
+        ] {
+            let case = format!("{case}: {row}");
+            let asked: i32 = counts
+                .iter()
+                .map(|count| count.unwrap_or(default_queues))
+                .sum();
+            let mut params = vec![
+                param("ImageId", AMI),
+                param("InstanceType", instance_type),
+                param("MinCount", "1"),
+                param("MaxCount", "1"),
+            ];
+            for (position, count) in counts.iter().enumerate() {
+                let device_index = position.to_string();
+                let mut members = vec![
+                    ("DeviceIndex", device_index.as_str()),
+                    ("SubnetId", subnet.as_str()),
+                ];
+                let count = count.map(|count| count.to_string());
+                if let Some(count) = count.as_deref() {
+                    members.push(("EnaQueueCount", count));
+                }
+                params.extend(launch_interface(position + 1, &members));
+            }
+            let (status, body) = call(&router, REGION, "RunInstances", &params).await;
+            if asked > pool {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected a launch asking for {asked} of the card's {pool} \
+                     queues to be refused, got {status} with body {body}"
+                );
+                let (code, message) = (error_code(&body), error_message(&body));
+                assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    (INVALID_PARAMETER_VALUE, exhausted.as_str()),
+                    "case {case:?}: expected ({INVALID_PARAMETER_VALUE}, {exhausted:?}), got \
+                     ({code:?}, {message:?})"
+                );
+                assert!(
+                    element(&body, "instanceId").is_none(),
+                    "case {case:?}: a refused launch minted an instance: {body}"
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected a launch asking for {asked} of the card's {pool} queues \
+                 to be served, got {status} with body {body}"
+            );
+        }
+    }
+}
+
+/// Rule 5: the queue count of an ATTACHED interface is written only while its instance is
+/// STOPPED.
+///
+/// The change is asked of the same attachment three ways: on the running instance, where it is
+/// refused and writes nothing; on the stopped instance, where it is written and read back off the
+/// attachment; and on the stopped instance with counts the card cannot serve, which are still held
+/// to the card's own bounds.
+#[tokio::test]
+async fn an_attached_interfaces_queue_count_is_written_only_while_the_instance_is_stopped() {
+    let case = "the queue count of an attached interface";
+    let instance_type = "m8i.2xlarge";
+    let (router, _engine) = ec2_query::emulator();
+    let (_default_queues, ceiling, _pool) =
+        card_queue_figures(case, &router, instance_type).await;
+    let subnet = default_subnet(&router).await;
+    let instance = launch(case, &router, instance_type, &subnet).await;
+    let interface = create_interface(case, &router, &subnet).await;
+    let (status, body) = attach(&router, &interface, &instance, 1, None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the attach to be served, got {status} with body {body}"
+    );
+    let attachment = element(&body, "attachmentId")
+        .unwrap_or_else(|| panic!("case {case:?}: the attach reports its attachment: {body}"));
+    let change = |count: i32| -> Vec<Param> {
+        vec![
+            param("NetworkInterfaceId", &interface),
+            param("Attachment.AttachmentId", &attachment),
+            param("Attachment.EnaQueueCount", &count.to_string()),
+        ]
+    };
+
+    // On the RUNNING instance: refused for the state the change requires, and nothing written.
+    poll_until_instance_state(case, &router, REGION, &instance, "running").await;
+    let (status, body) = call(
+        &router,
+        REGION,
+        "ModifyNetworkInterfaceAttribute",
+        &change(ceiling),
+    )
+    .await;
+    let not_stopped = format!("The instance '{instance}' is not in the 'stopped' state.");
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the change to be refused while the instance runs, got {status} \
+         with body {body}"
+    );
+    let (code, message) = (error_code(&body), error_message(&body));
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INCORRECT_INSTANCE_STATE, not_stopped.as_str()),
+        "case {case:?}: expected ({INCORRECT_INSTANCE_STATE}, {not_stopped:?}), got ({code:?}, \
+         {message:?})"
+    );
+    let described = ok(
+        case,
+        &router,
+        "DescribeNetworkInterfaces",
+        &indexed("NetworkInterfaceId", &[interface.as_str()]),
+    )
+    .await;
+    assert!(
+        element(&described, "enaQueueCount").is_none(),
+        "case {case:?}: the refused change wrote a queue count onto the attachment: {described}"
+    );
+
+    // STOPPED: the same change is served, and the attachment reads it back.
+    ok(
+        case,
+        &router,
+        "StopInstances",
+        &indexed("InstanceId", &[instance.as_str()]),
+    )
+    .await;
+    poll_until_instance_state(case, &router, REGION, &instance, "stopped").await;
+    let (status, body) = call(
+        &router,
+        REGION,
+        "ModifyNetworkInterfaceAttribute",
+        &change(ceiling),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the change to be served once the instance was stopped, got \
+         {status} with body {body}"
+    );
+    let described = ok(
+        case,
+        &router,
+        "DescribeNetworkInterfaces",
+        &indexed("NetworkInterfaceId", &[interface.as_str()]),
+    )
+    .await;
+    assert_eq!(
+        element(&described, "enaQueueCount"),
+        Some(ceiling.to_string()),
+        "case {case:?}: the attachment must read the written count back: {described}"
+    );
+
+    // And a stopped instance is no reason to take a count the card cannot serve: the two bounds
+    // still hold, reported in the order an attachment write reports them.
+    let over_the_maximum = format!(
+        "The ENA queue count for an interface on network card 0 exceeds the maximum allowed \
+         value of {ceiling}"
+    );
+    for (row, count, expected) in [
+        ("a count that is no power of two", 3, NOT_A_POWER_OF_TWO),
+        (
+            "the power of two above the card's ceiling",
+            ceiling * 2,
+            over_the_maximum.as_str(),
+        ),
+    ] {
+        let case = format!("{case}: {row}");
+        let (status, body) = call(
+            &router,
+            REGION,
+            "ModifyNetworkInterfaceAttribute",
+            &change(count),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected {count} queues to be refused, got {status} with body {body}"
+        );
+        let (code, message) = (error_code(&body), error_message(&body));
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER_VALUE, expected),
+            "case {case:?}: expected ({INVALID_PARAMETER_VALUE}, {expected:?}), got ({code:?}, \
+             {message:?})"
+        );
+    }
+}
+
+/// Rule 6: a launch TEMPLATE holds launch PARAMETERS rather than an instance, so a queue count one
+/// of its interfaces carries is held to what a count IS — a power of two — and to nothing a card
+/// publishes; the card's own figures are read by the LAUNCH that reads the template.
+///
+/// The rows differ along what is wrong with the count: a value between two powers of two, a value
+/// that is no queue set at all, a power of two ABOVE the named type's published ceiling (stored,
+/// because that ceiling is the launch's reading — and the launch from it is then refused for it),
+/// and the count the card serves. The create and the version create are held to the same reading.
+#[tokio::test]
+async fn a_launch_templates_queue_count_is_held_to_the_shape_of_a_queue_set() {
+    let instance_type = "m8i.2xlarge";
+    let (router, _engine) = ec2_query::emulator();
+    let (_default_queues, ceiling, _pool) =
+        card_queue_figures("the template's type", &router, instance_type).await;
+    let subnet = default_subnet(&router).await;
+    let template_data = |name: &str, queues: i32| -> Vec<Param> {
+        vec![
+            param("LaunchTemplateName", name),
+            param("LaunchTemplateData.InstanceType", instance_type),
+            param("LaunchTemplateData.NetworkInterface.1.DeviceIndex", "0"),
+            param("LaunchTemplateData.NetworkInterface.1.SubnetId", &subnet),
+            param(
+                "LaunchTemplateData.NetworkInterface.1.EnaQueueCount",
+                &queues.to_string(),
+            ),
+        ]
+    };
+
+    // A template the VERSION rows add to: its own parameters name no queue count, so what each
+    // version is judged on is the count it carries itself.
+    let base = "ena-queue-base-template";
+    ok(
+        "the base template",
+        &router,
+        "CreateLaunchTemplate",
+        &[
+            param("LaunchTemplateName", base),
+            param("LaunchTemplateData.InstanceType", instance_type),
+            param("LaunchTemplateData.NetworkInterface.1.DeviceIndex", "0"),
+            param("LaunchTemplateData.NetworkInterface.1.SubnetId", &subnet),
+        ],
+    )
+    .await;
+
+    // (case, the count the template carries, the refusal the create must answer)
+    let rows: [(&str, i32, Option<&str>); 4] = [
+        (
+            "a count between two powers of two",
+            3,
+            Some(NOT_A_POWER_OF_TWO),
+        ),
+        ("a count of zero", 0, Some(NOT_A_POWER_OF_TWO)),
+        ("a power of two above the type's published ceiling", ceiling * 2, None),
+        ("the count the card serves", ceiling, None),
+    ];
+    for (row, queues, refusal) in rows {
+        let case = format!("a template carrying {row}");
+        let name = format!("ena-queue-template-{queues}");
+        let (status, body) = call(
+            &router,
+            REGION,
+            "CreateLaunchTemplate",
+            &template_data(&name, queues),
+        )
+        .await;
+        let Some(expected) = refusal else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the template to be created, got {status} with body \
+                 {body}"
+            );
+            let stored = ok(
+                &case,
+                &router,
+                "DescribeLaunchTemplateVersions",
+                &[param("LaunchTemplateName", &name)],
+            )
+            .await;
+            assert_eq!(
+                element(&stored, "enaQueueCount"),
+                Some(queues.to_string()),
+                "case {case:?}: the stored version must carry the count it was created with: \
+                 {stored}"
+            );
+            continue;
+        };
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the create to be refused, got {status} with body {body}"
+        );
+        let (code, message) = (error_code(&body), error_message(&body));
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER_VALUE, expected),
+            "case {case:?}: expected ({INVALID_PARAMETER_VALUE}, {expected:?}), got ({code:?}, \
+             {message:?})"
+        );
+        let held = ok(&case, &router, "DescribeLaunchTemplates", &[]).await;
+        assert!(
+            !held.contains(name.as_str()),
+            "case {case:?}: the refused create stored the template {name}: {held}"
+        );
+        // A VERSION of a template that already exists is held to the same reading.
+        let (status, body) = call(
+            &router,
+            REGION,
+            "CreateLaunchTemplateVersion",
+            &[
+                param("LaunchTemplateName", base),
+                param("LaunchTemplateData.NetworkInterface.1.DeviceIndex", "0"),
+                param(
+                    "LaunchTemplateData.NetworkInterface.1.EnaQueueCount",
+                    &queues.to_string(),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the version to be refused, got {status} with body {body}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the version to be refused {expected:?}, got {message:?}"
+        );
+    }
+
+    // And the ceiling the template's count passed is the LAUNCH's reading: a launch from the
+    // template that stored a count above it is refused for that card's published figure.
+    let case = "a launch from the template whose count is above the card's ceiling";
+    let (status, body) = call(
+        &router,
+        REGION,
+        "RunInstances",
+        &[
+            param("ImageId", AMI),
+            param("MinCount", "1"),
+            param("MaxCount", "1"),
+            param(
+                "LaunchTemplate.LaunchTemplateName",
+                &format!("ena-queue-template-{}", ceiling * 2),
+            ),
+        ],
+    )
+    .await;
+    let over_the_maximum = format!(
+        "The ENA queue count for an interface on network card 0 exceeds the maximum allowed \
+         value of {ceiling}"
+    );
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the launch to be refused, got {status} with body {body}"
+    );
+    let (code, message) = (error_code(&body), error_message(&body));
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER_VALUE, over_the_maximum.as_str()),
+        "case {case:?}: expected ({INVALID_PARAMETER_VALUE}, {over_the_maximum:?}), got \
+         ({code:?}, {message:?})"
+    );
+}
+
+/// Rule 7: the queues an attached interface was given are a configuration of the card the
+/// instance's TYPE publishes, so a RESIZE to a type whose card hands one interface fewer queues
+/// than an attached one holds is refused — and a resize to a type that can serve the count is made.
+///
+/// The rows differ along the target type's own published ceiling, each read from
+/// DescribeInstanceTypes rather than written here: a type whose ceiling is below the stored count,
+/// one whose ceiling is above it, and (the control) the count being one the attachment never named,
+/// which takes the new type's default and bounds nothing.
+#[tokio::test]
+async fn a_resize_below_an_attached_interfaces_queue_count_is_refused() {
+    let case = "a resize under an attached interface's queue count";
+    let instance_type = "m8i.8xlarge";
+    let (router, _engine) = ec2_query::emulator();
+    let (_default_queues, ceiling, _pool) = card_queue_figures(case, &router, instance_type).await;
+    let subnet = default_subnet(&router).await;
+    let instance = launch(case, &router, instance_type, &subnet).await;
+    let interface = create_interface(case, &router, &subnet).await;
+    let (status, body) = attach(&router, &interface, &instance, 1, Some(ceiling)).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the attach to be served, got {status} with body {body}"
+    );
+    // An instance type is written only on a stopped instance, which is where every row below asks
+    // for the change.
+    ok(
+        case,
+        &router,
+        "StopInstances",
+        &indexed("InstanceId", &[instance.as_str()]),
+    )
+    .await;
+    poll_until_instance_state(case, &router, REGION, &instance, "stopped").await;
+
+    // Narrower first, so the served row is the one that leaves the instance resized.
+    for target in ["m8i.large", "m8i.12xlarge"] {
+        let case = format!("{case}: to {target}");
+        let target_ceiling = card_queue_figures(&case, &router, target).await.1;
+        let (status, body) = call(
+            &router,
+            REGION,
+            "ModifyInstanceAttribute",
+            &[
+                param("InstanceId", &instance),
+                param("InstanceType.Value", target),
+            ],
+        )
+        .await;
+        if target_ceiling < ceiling {
+            let expected = format!(
+                "The ENA queue count configured for an interface on network card 0 exceeds the \
+                 maximum allowed value of {target_ceiling} for instance type '{target}'"
+            );
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected a resize to a card serving {target_ceiling} queues to be \
+                 refused while an interface holds {ceiling}, got {status} with body {body}"
+            );
+            let (code, message) = (error_code(&body), error_message(&body));
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER_VALUE, expected.as_str()),
+                "case {case:?}: expected ({INVALID_PARAMETER_VALUE}, {expected:?}), got \
+                 ({code:?}, {message:?})"
+            );
+            // Nothing was written: the instance still reports the type it was launched as.
+            let described = ok(
+                &case,
+                &router,
+                "DescribeInstances",
+                &indexed("InstanceId", &[instance.as_str()]),
+            )
+            .await;
+            assert_eq!(
+                element(&described, "instanceType"),
+                Some(instance_type.to_string()),
+                "case {case:?}: the refused resize wrote the instance type: {described}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected a resize to a card serving {target_ceiling} queues to be made \
+             while an interface holds {ceiling}, got {status} with body {body}"
+        );
+        let described = ok(
+            &case,
+            &router,
+            "DescribeInstances",
+            &indexed("InstanceId", &[instance.as_str()]),
+        )
+        .await;
+        assert_eq!(
+            element(&described, "instanceType"),
+            Some(target.to_string()),
+            "case {case:?}: the resize must be read back off the instance: {described}"
+        );
+    }
+}
+
+/// How many interfaces the first network card of `instance_type` may hold
+/// (`NetworkCardInfo$MaximumNetworkInterfaces`).
+async fn card_interface_limit(
+    case: &str,
+    router: &MultiServiceRouter,
+    instance_type: &str,
+) -> i32 {
+    let body = described_instance_type(case, router, REGION, instance_type).await;
+    let cards = reported_network_cards(case, &body);
+    let card = cards
+        .first()
+        .unwrap_or_else(|| panic!("case {case:?}: {instance_type} reports no network card"));
+    card.get("maximumNetworkInterfaces")
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: {instance_type} card 0 reports no maximumNetworkInterfaces")
+        })
+        .parse()
+        .unwrap_or_else(|_| panic!("case {case:?}: maximumNetworkInterfaces must be a number"))
 }
 
 /// The id of the attachment that holds `network_interface_id`.

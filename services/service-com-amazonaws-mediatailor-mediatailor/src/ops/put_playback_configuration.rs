@@ -221,7 +221,10 @@ use std::collections::{BTreeMap, HashMap};
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    request_region, tag_set_violation, PlaybackConfigurationRecord, PlaybackConfigurationView,
+    request_region, stored_ad_conditioning_configuration, stored_avail_suppression, stored_bumper,
+    stored_beaconing_configuration, stored_cdn_configuration,
+    stored_live_pre_roll_configuration, stored_manifest_processing_rules, tag_set_violation,
+    ConfigurationEndpoints, PlaybackConfigurationRecord, PlaybackConfigurationView,
     DEFAULT_AD_BUFFET_MODE,
 };
 
@@ -333,60 +336,6 @@ fn stored_size_violation(input: &PutPlaybackConfigurationInput) -> Option<String
     None
 }
 
-/// The per-configuration identifiers MediaTailor's generated playback endpoints
-/// carry: a host label and a path id, both derived from the configuration's ARN
-/// so they are stable for the life of the configuration and distinct between
-/// configurations. The lengths are the ones the documented endpoint form uses
-/// (a 28-character host label and a 40-character path id), and the two are
-/// hashed from domain-separated inputs so neither can be read off the other.
-fn endpoint_ids(arn: &str) -> (String, String) {
-    use sha2::{Digest, Sha256};
-    let digest = |input: String| hex::encode(Sha256::digest(input.as_bytes()));
-    let host_label = digest(format!("{arn}#endpoint-host"));
-    let path_id = digest(format!("{arn}#endpoint-path"));
-    (host_label[..28].to_string(), path_id[..40].to_string())
-}
-
-/// The endpoint prefixes the service derives for a configuration.
-struct Endpoints {
-    playback: String,
-    dual_stack_playback: String,
-    session_initialization: String,
-    dual_stack_session_initialization: String,
-    hls_manifest: String,
-    dual_stack_hls_manifest: String,
-    dash_manifest: String,
-    dual_stack_dash_manifest: String,
-}
-
-impl Endpoints {
-    /// Build every endpoint prefix for `name` in `region` from the stable ids of
-    /// `arn`.
-    ///
-    /// The single-stack host is the service's regional endpoint
-    /// (`mediatailor.<region>.amazonaws.com`); the dual-stack host is the
-    /// dual-stack endpoint the model declares for the `aws` partition
-    /// (`standardRegionalEndpoints.partitionSpecialCases.aws`:
-    /// `https://mediatailor.{region}.{dualStackDnsSuffix}`, whose suffix is
-    /// `api.aws`). The paths are the documented session (`/v1/session/..`), HLS
-    /// (`/v1/master/..`) and DASH (`/v1/dash/..`) prefixes.
-    fn derive(arn: &str, name: &str, region: &str) -> Self {
-        let (host_label, path_id) = endpoint_ids(arn);
-        let host = format!("https://{host_label}.mediatailor.{region}.amazonaws.com");
-        let dual_stack_host = format!("https://{host_label}.mediatailor.{region}.api.aws");
-        let path = |kind: &str| format!("/v1/{kind}/{path_id}/{name}/");
-        Self {
-            playback: host.clone(),
-            dual_stack_playback: dual_stack_host.clone(),
-            session_initialization: format!("{host}{}", path("session")),
-            dual_stack_session_initialization: format!("{dual_stack_host}{}", path("session")),
-            hls_manifest: format!("{host}{}", path("master")),
-            dual_stack_hls_manifest: format!("{dual_stack_host}{}", path("master")),
-            dash_manifest: format!("{host}{}", path("dash")),
-            dual_stack_dash_manifest: format!("{dual_stack_host}{}", path("dash")),
-        }
-    }
-}
 
 /// The `PutPlaybackConfiguration` operation.
 ///
@@ -502,7 +451,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             &format!("playbackConfiguration/{}", input.name),
         );
-        let endpoints = Endpoints::derive(&arn, &input.name, &region);
+        // WHERE this configuration's ad-insertion planes are announced: the one
+        // statement of it, which announces the address this emulator is reached
+        // on so a player can follow the prefixes it is handed.
+        let endpoints = ConfigurationEndpoints::announced(ctx, &arn, &input.name, &region);
 
         let mut store = state.lock();
 
@@ -575,8 +527,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .vod_ad_buffet_mode
                 .unwrap_or_else(|| DEFAULT_AD_BUFFET_MODE.to_string()),
             personalization_threshold_seconds: input.personalization_threshold_seconds,
-            cdn_configuration: input.cdn_configuration,
-            dash_configuration: Some(DashConfiguration {
+            cdn_configuration: stored_cdn_configuration(input.cdn_configuration),
+            dash_configuration: DashConfiguration {
                 manifest_endpoint_prefix: Some(endpoints.dash_manifest),
                 dual_stack_manifest_endpoint_prefix: Some(endpoints.dual_stack_dash_manifest),
                 mpd_location: input
@@ -589,23 +541,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .and_then(|dash| dash.origin_manifest_type.clone())
                     .or_else(|| Some(DEFAULT_ORIGIN_MANIFEST_TYPE.to_string())),
-            }),
-            hls_configuration: Some(HlsConfiguration {
+            },
+            hls_configuration: HlsConfiguration {
                 manifest_endpoint_prefix: Some(endpoints.hls_manifest),
                 dual_stack_manifest_endpoint_prefix: Some(endpoints.dual_stack_hls_manifest),
-            }),
-            manifest_processing_rules: input.manifest_processing_rules,
-            avail_suppression: input.avail_suppression,
-            bumper: input.bumper,
+            },
+            // Every container of the configuration is stored at the value this
+            // write named, or at the service's own for a container it named
+            // nothing for, so each later view of the configuration reports the
+            // EFFECTIVE setting rather than nothing.
+            manifest_processing_rules: stored_manifest_processing_rules(
+                input.manifest_processing_rules,
+            ),
+            avail_suppression: stored_avail_suppression(input.avail_suppression),
+            bumper: stored_bumper(input.bumper),
             configuration_aliases: input.configuration_aliases,
-            live_pre_roll_configuration: input.live_pre_roll_configuration,
-            ad_conditioning_configuration: input.ad_conditioning_configuration,
+            live_pre_roll_configuration: stored_live_pre_roll_configuration(
+                input.live_pre_roll_configuration,
+            ),
+            ad_conditioning_configuration: stored_ad_conditioning_configuration(
+                input.ad_conditioning_configuration,
+            ),
             ad_decision_server_configuration: input.ad_decision_server_configuration,
             yield_optimization_configuration: input.yield_optimization_configuration,
             function_mapping: input.function_mapping,
             ads_personalization_timeouts: input.ads_personalization_timeouts,
             ads_personalization_concurrency: input.ads_personalization_concurrency,
-            beaconing_configuration: input.beaconing_configuration,
+            beaconing_configuration: stored_beaconing_configuration(input.beaconing_configuration),
             log_configuration,
             playback_endpoint_prefix: endpoints.playback,
             dual_stack_playback_endpoint_prefix: endpoints.dual_stack_playback,

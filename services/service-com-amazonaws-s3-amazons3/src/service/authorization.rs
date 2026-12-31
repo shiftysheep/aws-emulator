@@ -763,8 +763,8 @@ fn models(key: &str, published: &[&str]) -> bool {
 ///
 /// TWO refusals, in this order, because they say different things about the request:
 ///
-/// * a value that is not an AWS account id at all — anything but the twelve decimal digits
-///   an account id carries ([`crate::state::is_account_id`]) — is a MALFORMED parameter,
+/// * a value that is not an AWS account id at all — anything but the twelve decimal digits an
+///   account id carries ([`crate::state::is_account_id`]) — is a MALFORMED parameter,
 ///   refused [`crate::state::INVALID_BUCKET_OWNER_CODE`] at 400 naming the rejected value,
 ///   before any owner is compared: nothing can be said about ownership from a value that
 ///   names no account;
@@ -809,6 +809,34 @@ pub fn expected_bucket_owner_refusal<E>(
             ACCESS_DENIED_MESSAGE,
         )
     })
+}
+
+/// Whether `value` COULD be the account id of a bucket a request reads FROM: an account id
+/// carries twelve characters ([`crate::state::ACCOUNT_ID_DIGITS`], counted the way
+/// [`crate::state::is_account_id`] counts them so "one character short" means the same thing
+/// for both headers), and that length is the whole of what the copies' SOURCE-owner assertion
+/// asks of the value's form.
+///
+/// That assertion is about ANOTHER account's bucket, so it fails CLOSED: a value that could be
+/// an account id is carried on to the ownership comparison
+/// ([`names_another_owner_of_a_resolved_bucket`]) and — when it is not that bucket's owner —
+/// refused `AccessDenied`, whatever characters it is spelled with, because a guard that
+/// reported the spelling of every value would tell a caller with no access to that bucket
+/// which of its guesses at the owner's id were well formed. A value that could not be an
+/// account id at all is a malformed PARAMETER, refused for the value the way the addressed
+/// bucket's own header is.
+///
+/// Recorded behaviour: a copy naming a twelve-character source owner that is no account id is
+/// answered `AccessDenied`, where the same parameter one character short is answered for the
+/// value.
+///
+/// The ADDRESSED bucket's header is judged by the stricter reading instead
+/// ([`expected_bucket_owner_refusal`]): that id is compared against an owner this emulator
+/// holds, and a value made of anything but an account id's own digits is reported as the
+/// malformed parameter it is.
+#[must_use]
+pub fn could_be_an_account_id(value: &str) -> bool {
+    value.len() == crate::state::ACCOUNT_ID_DIGITS
 }
 
 /// Whether `expected` names an account OTHER than the owner of the bucket a request

@@ -502,6 +502,23 @@ pub fn existing_iam_instance_profile_association<E>(instance_id: &str) -> Scaffo
     )
 }
 
+/// Refuse a swap over an association that is not the instance's ACTIVE one: HTTP 400
+/// [`INCORRECT_STATE`], naming the association the request asked about.
+///
+/// "Replaces an IAM instance profile for the specified RUNNING instance"
+/// (`ReplaceIamInstanceProfileAssociation`): what the swap changes is the role the instance's
+/// own credentials are served for while it runs, so there has to BE a running association to
+/// swap. An association whose instance is not running — one that has been stopped, is
+/// stopping, or is on its way out — is not the instance's active association, and EC2 says so
+/// in exactly those words, naming the association from the request and nothing else.
+pub fn inactive_iam_instance_profile_association<E>(association_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INCORRECT_STATE,
+        400,
+        format!("The association {association_id} is not the active association"),
+    )
+}
+
 /// The sentence EC2's parameter layer gives an `iamInstanceProfile.name` that names no
 /// instance profile it can use: the value the caller sent, the parameter it sent it as, and
 /// what is wrong with it.

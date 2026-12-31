@@ -434,8 +434,7 @@ async fn a_repeated_spelling_still_makes_the_request_one_that_includes_metadata(
             "one past the metadata maximum",
             MAX_NUM_RESULTS_WITH_METADATA + 1,
             Some(format!(
-                "Value at 'numResults' failed to satisfy constraint: Member must have value \
-                 less than or equal to {MAX_NUM_RESULTS_WITH_METADATA}"
+                "NumResults cannot be greater than {MAX_NUM_RESULTS_WITH_METADATA}"
             )),
         ),
     ] {

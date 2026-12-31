@@ -217,8 +217,7 @@ async fn the_write_path_and_the_forecast_path_agree_on_configuring_predictive_sc
                     "case {case:?}: expected the update to be accepted, got {status} with {body}"
                 );
             } else {
-                let expected =
-                    predictive_only_fragment(&format!("ScalingInstructions[0].{member}"));
+                let expected = predictive_only_fragment(member);
                 assert_eq!(
                     (status, error_code(&body)),
                     (400, "ValidationException"),
@@ -226,10 +225,10 @@ async fn the_write_path_and_the_forecast_path_agree_on_configuring_predictive_sc
                      with {body}"
                 );
                 let actual = error_message(&body);
-                assert!(
-                    actual.contains(&expected),
-                    "case {case:?}: expected a message containing {expected:?}, got \
-                     {actual:?}"
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected the whole message {expected:?} — the requirement, \
+                     with no member path before it — got {actual:?}"
                 );
 
                 // The same list is refused by the other write path, on a plan that holds
@@ -245,10 +244,9 @@ async fn the_write_path_and_the_forecast_path_agree_on_configuring_predictive_sc
                      with {body}"
                 );
                 let actual = error_message(&body);
-                assert!(
-                    actual.contains(&expected),
-                    "case {case:?}: expected a message containing {expected:?}, got \
-                     {actual:?}"
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: both write paths state the one sentence, got {actual:?}"
                 );
             }
         }

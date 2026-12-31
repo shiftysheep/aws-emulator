@@ -290,13 +290,17 @@ const ROWS: &[PublishedRow] = &[
         .period(1, "SECOND")
         .metered(call_count(OSM_USAGE, "ListMemories")),
     // outposts — the site plane of the account and the Outpost plane of ONE site, each with the
-    // sentence published under its own code.
+    // whole sentence published under its own code.
     published_row("outposts", "L-3D389D34", "Outpost sites", 100.0).describe(
         "The maximum number of Outpost sites that you can create in this account in the current \
-         region.",
+         region. An Outpost site is the customer-managed physical building where you power and \
+         attach your Outpost equipment to the network.",
     ),
-    published_row("outposts", "L-0B277C74", "Outposts per site", 10.0)
-        .describe("The maximum number of Outposts that you can create per site."),
+    published_row("outposts", "L-0B277C74", "Outposts per site", 10.0).describe(
+        "The maximum number of Outposts that you can create per site. AWS Outposts includes \
+         hardware and virtual resources known as Outposts. This quota limits your Outpost \
+         virtual resources.",
+    ),
 ];
 
 /// RULE: each of these codes answers the quota published UNDER IT, with every member AWS

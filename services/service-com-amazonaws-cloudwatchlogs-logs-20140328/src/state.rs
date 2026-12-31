@@ -2486,6 +2486,9 @@ pub struct LogGroupRecord {
     /// deleting the group takes it away. `DescribeIndexPolicies` reports this policy for
     /// the group ahead of any account-wide one ([`IndexPolicyRecord`]).
     pub index_policy: Option<IndexPolicyRecord>,
+    /// The field indexes this group was indexed by and is no longer, which
+    /// `DescribeFieldIndexes` reports as `INACTIVE` ([`InactiveFieldIndex`]).
+    pub inactive_field_indexes: Vec<InactiveFieldIndex>,
 }
 
 impl LogGroupRecord {
@@ -2515,6 +2518,7 @@ impl LogGroupRecord {
             data_sources: Vec::new(),
             syslog_configurations: BTreeMap::new(),
             index_policy: None,
+            inactive_field_indexes: Vec::new(),
         }
     }
 

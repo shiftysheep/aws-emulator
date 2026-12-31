@@ -501,7 +501,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InitiateAuth<Eng>
 
 
         let now = ::std::time::SystemTime::now();
-        let auth_parameters = input.auth_parameters.unwrap_or_default();
+        // The SHAPE of the request is judged before any entry of it is looked for: a
+        // request that never sent the `AuthParameters` member is reported by the service's
+        // own request validation for the member it found nothing at, and one that sent it
+        // EMPTY is reported for the parameters it holds none of — only a map that holds
+        // entries can have one of them named below
+        // ([`crate::state::missing_required_parameter_message`]), so a caller is never told
+        // to add a key to a container it did not send.
+        let auth_parameters = required_auth_parameters(input.auth_parameters)?;
         let client_metadata = SignInMetadata::of(input.client_metadata.as_ref());
         // The app client in the body names the pool, and is the client id the event a
         // trigger receives reports as its caller; `ClientMetadata` is the "input for any
@@ -2537,6 +2544,27 @@ fn user_not_confirmed() -> InitiateAuthError {
 /// worded two ways by two sign-in operations.
 fn missing_auth_parameter(parameter: &str) -> InitiateAuthError {
     invalid_parameter(crate::state::missing_required_parameter_message(parameter))
+}
+
+/// The `AuthParameters` map a sign-in carries its flow's parameters in, or the refusal of a
+/// request that carried no parameters for its flow at all.
+///
+/// Three request shapes, three findings, and they are not the same finding
+/// ([`crate::state::absent_auth_parameters`], the one reading both sign-in operations
+/// apply): a request that never sent the member is refused by the service's own request
+/// validation for the member it found nothing at; one that sent the member EMPTY carried
+/// the container and no parameter in it, so the refusal names the parameters themselves;
+/// and only a map that carries entries can have one of them named
+/// ([`missing_auth_parameter`]). A caller validating its request shape is told what it
+/// actually left out — the member, its contents, or one key — and never to add a key to a
+/// container it did not send.
+fn required_auth_parameters(
+    stated: Option<::std::collections::HashMap<String, String>>,
+) -> Result<::std::collections::HashMap<String, String>, InitiateAuthError> {
+    if let Some(absent) = crate::state::absent_auth_parameters(stated.as_ref()) {
+        return Err(invalid_parameter(absent.message()));
+    }
+    Ok(stated.unwrap_or_default())
 }
 
 /// This operation's refusal of a `SECRET_HASH` that is not the one the app client's

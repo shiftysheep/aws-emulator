@@ -3,8 +3,8 @@
 //! Which values of a request this service reads for itself, and how it refuses one outside
 //! a bound of its own — before the framework's boundary walk reaches the request.
 //!
-//! Two values of this API are not read, or not bounded, the way the generated schema binds
-//! them, so the framework either never sees the value, would refuse a value this service
+//! One value of this API is not read the way the generated schema binds it, so the
+//! framework either never sees the value, would refuse a value this service
 //! serves, or would word the refusal as the generic input-validation failure
 //! ([`crate::state::INVALID_REQUEST_BODY_MESSAGE`]) rather than as the operation's own
 //! modelled `ValidationException`:
@@ -21,18 +21,13 @@
 //!   parameter, so it is dropped here before the framework binds and bounds it
 //!   ([`PageSizeRule::unread`]).
 //!
-//! * **A monitor's health-event percentages.** Every threshold of `HealthEventsConfig` and
-//!   of the `LocalHealthEventsConfig` structures under it targets `Percentage`, and this
-//!   service stores one below the whole 100% ([`crate::state::stored_percentage`]) — a
-//!   bound inside the published range, which the framework's walk therefore cannot apply:
-//!   it measures a percentage against the range the model PUBLISHES
-//!   ([`crate::state::modelled_percentage`]) and refuses a value outside it as the
-//!   input-validation failure this service words with
-//!   [`crate::state::INVALID_REQUEST_BODY_MESSAGE`]. A value inside the published range that
-//!   this service will not store is refused here instead, for every operation whose body
-//!   carries that configuration (`CreateMonitor` and `UpdateMonitor`), stating the member,
-//!   the interval that member's values lie in and the rejected value
-//!   ([`crate::state::percentage_out_of_range_message`]).
+//! A monitor's health-event percentages are NOT refused here, although this service stores
+//! one below the whole 100% — a bound inside the published range, which the framework's walk
+//! therefore cannot apply. They are judged inside the handler of each operation whose body
+//! carries that configuration ([`crate::state::health_events_percentage_violation`]), because
+//! the resource a request is ADDRESSED to is resolved before the value of any body member is
+//! judged: refusing them here would answer an `UpdateMonitor` naming a monitor this endpoint
+//! holds no record of about a percentage instead of about that absence.
 //!
 //! What this module does NOT decide: the status and the envelope of the refusal, which stay
 //! with the framework's own refusal renderer (`refusal_response`), and the `code` member of
@@ -45,8 +40,7 @@ use ::aws_smithy_types::body::SdkBody;
 use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Refused, Service};
 
 /// The error code every refusal this module states carries: the modelled 400 of the
-/// operations it covers (`ListInternetEvents`, `CreateMonitor` and `UpdateMonitor` all
-/// declare `ValidationException`).
+/// operation it covers (`ListInternetEvents` declares `ValidationException`).
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// One listing's page size: the operation it belongs to, the query parameter this service
@@ -90,40 +84,6 @@ const PAGE_SIZE_RULES: &[PageSizeRule] = &[PageSizeRule {
     max: 100,
     message: crate::state::INVALID_MAX_RESULTS_MESSAGE,
 }];
-
-/// The member of a request body carrying a monitor's health-event configuration, as every
-/// operation that takes one names it
-/// (`smithy_query(query="operation",operation="CreateMonitor,UpdateMonitor")`).
-const HEALTH_EVENTS_CONFIG: &str = "HealthEventsConfig";
-
-/// The percentages `HealthEventsConfig` carries directly, each with how a refusal closes
-/// the interval of that member (`smithy_query(query="shape",shape="HealthEventsConfig")`).
-const CONFIG_PERCENTAGES: [(&str, char); 2] = [
-    (
-        "AvailabilityScoreThreshold",
-        crate::state::PERCENTAGE_MAX_EXCLUDED,
-    ),
-    (
-        "PerformanceScoreThreshold",
-        crate::state::PERCENTAGE_MAX_EXCLUDED,
-    ),
-];
-
-/// The local configurations `HealthEventsConfig` holds (same source), each carrying the
-/// percentages in [`LOCAL_PERCENTAGES`].
-const LOCAL_CONFIGS: [&str; 2] = [
-    "AvailabilityLocalHealthEventsConfig",
-    "PerformanceLocalHealthEventsConfig",
-];
-
-/// The percentages one `LocalHealthEventsConfig` carries, each with how a refusal closes the
-/// interval of that member: a health SCORE stops below the whole 100%, and the share of
-/// traffic an event needs is stated as reaching it
-/// (`smithy_query(query="shape",shape="LocalHealthEventsConfig")`).
-const LOCAL_PERCENTAGES: [(&str, char); 2] = [
-    ("HealthScoreThreshold", crate::state::PERCENTAGE_MAX_EXCLUDED),
-    ("MinTrafficImpact", crate::state::PERCENTAGE_MAX_INCLUDED),
-];
 
 /// The query string of `uri`, empty for a request carrying none.
 fn query_of(uri: &str) -> &str {
@@ -185,55 +145,6 @@ fn page_size_refusal(query: &str, operation: &str) -> Option<&'static str> {
     (!admitted).then_some(rule.message)
 }
 
-/// Whether a health-event percentage of `value` is one THIS layer refuses: a value the
-/// model's published range admits and this service will not store.
-///
-/// A value the published range itself does not admit is left to the framework's boundary
-/// walk, which refuses it as the input-validation failure this service words for that whole
-/// class (`crate::state::INVALID_REQUEST_BODY_MESSAGE`) — so one class of value is refused
-/// in one voice, and this layer states only the class the walk cannot reach.
-fn refused_percentage(value: f64) -> bool {
-    crate::state::modelled_percentage(value) && !crate::state::stored_percentage(value)
-}
-
-/// The sentence refusing the first health-event percentage `body` carries that this service
-/// will not store, or `None` when every percentage it carries is one this service stores —
-/// and for a body carrying no health-event configuration at all.
-///
-/// The configuration's own thresholds are measured before those of the local
-/// configurations under it, in the order the model declares them, so one request carrying
-/// several such values is refused on the first of them.
-fn percentage_refusal(body: &[u8]) -> Option<String> {
-    let document: ::serde_json::Value = ::serde_json::from_slice(body).ok()?;
-    let config = document.get(HEALTH_EVENTS_CONFIG)?;
-    for (member, closing) in CONFIG_PERCENTAGES {
-        if let Some(value) = config.get(member).and_then(::serde_json::Value::as_f64) {
-            if refused_percentage(value) {
-                return Some(crate::state::percentage_out_of_range_message(
-                    member, closing, value,
-                ));
-            }
-        }
-    }
-    for local in LOCAL_CONFIGS {
-        let Some(carried) = config.get(local) else {
-            continue;
-        };
-        for (member, closing) in LOCAL_PERCENTAGES {
-            if let Some(value) = carried.get(member).and_then(::serde_json::Value::as_f64) {
-                if refused_percentage(value) {
-                    return Some(crate::state::percentage_out_of_range_message(
-                        &format!("{local}.{member}"),
-                        closing,
-                        value,
-                    ));
-                }
-            }
-        }
-    }
-    None
-}
-
 /// This service's refusal of `req`, when it carries a value outside a bound this service
 /// enforces itself; `None` for every other request, which is served.
 ///
@@ -244,10 +155,7 @@ fn percentage_refusal(body: &[u8]) -> Option<String> {
 pub fn refusal(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
     let definition = svc.definition();
     let operation = definition.protocol().routing_key(req).ok()?;
-    let message = match page_size_refusal(query_of(req.uri()), operation) {
-        Some(sentence) => sentence.to_string(),
-        None => percentage_refusal(req.body().bytes()?)?,
-    };
+    let message = page_size_refusal(query_of(req.uri()), operation)?.to_string();
     Some(definition.refusal_response(
         ProtocolError::Invalid(Vec::new()),
         Some(Refused {
@@ -492,106 +400,18 @@ mod tests {
     /// RULE: a health-event percentage is refused here exactly when the range the model
     /// publishes admits it and this service will not store it, whichever member of the
     /// configuration carries it; the refusal names that member's path, the interval that
-    /// member's values lie in and the rejected value.
+    /// member's values lie in and the rejected value. It is the HANDLERS that apply it, so
+    /// this layer states nothing about a percentage at all.
     #[test]
-    fn every_health_event_percentage_is_measured_against_the_same_bounds() {
-        // Every member path the configuration carries a percentage under, including the
-        // ones no recorded request names, with how a refusal closes that member's interval.
-        let paths = [
-            ("AvailabilityScoreThreshold", None, ')'),
-            ("PerformanceScoreThreshold", None, ')'),
-            (
-                "HealthScoreThreshold",
-                Some("AvailabilityLocalHealthEventsConfig"),
-                ')',
-            ),
-            (
-                "MinTrafficImpact",
-                Some("AvailabilityLocalHealthEventsConfig"),
-                ']',
-            ),
-            (
-                "HealthScoreThreshold",
-                Some("PerformanceLocalHealthEventsConfig"),
-                ')',
-            ),
-            (
-                "MinTrafficImpact",
-                Some("PerformanceLocalHealthEventsConfig"),
-                ']',
-            ),
-        ];
-        // (the value, whether this layer refuses it)
-        let values = [
-            (0.0_f64, false),
-            (0.5, false),
-            (50.0, false),
-            (99.999, false),
-            (100.0, true),
-            // Outside the range the model publishes, so the framework's own walk refuses
-            // it and this layer states nothing about it.
-            (100.5, false),
-            (1000.0, false),
-            (-0.5, false),
-            (-100.0, false),
-        ];
-
-        for (member, local, closing) in paths {
-            for (value, refused) in values {
-                let config = match local {
-                    None => ::serde_json::json!({ member: value }),
-                    Some(local) => ::serde_json::json!({ local: { member: value } }),
-                };
-                let body = ::serde_json::json!({ "HealthEventsConfig": config }).to_string();
-                let case = format!(
-                    "{}{member}={value}",
-                    local.map(|l| format!("{l}.")).unwrap_or_default()
-                );
-                let actual = percentage_refusal(body.as_bytes());
-                assert_eq!(
-                    actual.is_some(),
-                    refused,
-                    "case {case:?}: expected refused={refused}, got {actual:?}"
-                );
-                if let Some(sentence) = actual {
-                    let path = match local {
-                        None => member.to_string(),
-                        Some(local) => format!("{local}.{member}"),
-                    };
-                    assert_eq!(
-                        sentence,
-                        format!(
-                            "{path} not within expected range [0.0; 100.0{closing}: {value:.6}"
-                        ),
-                        "case {case:?}: unexpected sentence"
-                    );
-                }
-            }
-        }
-    }
-
-    /// RULE: a body that carries no health-event configuration, or carries one with no
-    /// percentage at all, is not refused here.
-    #[test]
-    fn a_body_carrying_no_health_event_percentage_is_not_refused() {
-        for (case, body) in [
-            ("no body at all", String::new()),
-            ("another member", r#"{"MaxCityNetworksToMonitor":1}"#.to_string()),
-            (
-                "a configuration with no percentage",
-                r#"{"HealthEventsConfig":{"AvailabilityLocalHealthEventsConfig":{"Status":"ENABLED"}}}"#
-                    .to_string(),
-            ),
-            (
-                "a percentage that is not a number",
-                r#"{"HealthEventsConfig":{"AvailabilityScoreThreshold":"50"}}"#.to_string(),
-            ),
-            ("not JSON at all", "<HealthEventsConfig/>".to_string()),
+    fn a_health_event_percentage_is_not_refused_ahead_of_the_handler() {
+        for (case, query) in [
+            ("no page size at all", ""),
+            ("a page size this listing serves", "MaxResults=7"),
         ] {
-            let actual = percentage_refusal(body.as_bytes());
+            let refused = page_size_refusal(query, "UpdateMonitor");
             assert!(
-                actual.is_none(),
-                "case {case:?}: expected no refusal, got {actual:?}"
+                refused.is_none(),
+                "case {case:?}: this layer refuses nothing about UpdateMonitor, got {refused:?}"
             );
         }
     }

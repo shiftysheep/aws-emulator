@@ -32,7 +32,9 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_wickr_wickradminapi::state::{BOT_GONE_MESSAGE, USER_GONE_MESSAGE};
+use service_com_amazonaws_wickr_wickradminapi::state::{
+    BOT_GONE_MESSAGE, DEFAULT_SECURITY_GROUP_ID, USER_GONE_MESSAGE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `BadRequestError` (`@httpError(400)`).
@@ -145,7 +147,11 @@ async fn create_bot(router: &MultiServiceRouter, network_id: &str, username: &st
         router,
         "POST",
         &format!("/networks/{network_id}/bots"),
-        Some(json!({ "username": username, "groupId": "0", "challenge": CHALLENGE })),
+        Some(json!({
+            "username": username,
+            "groupId": DEFAULT_SECURITY_GROUP_ID,
+            "challenge": CHALLENGE,
+        })),
     )
     .await;
     assert!(
@@ -166,7 +172,7 @@ async fn create_user(router: &MultiServiceRouter, network_id: &str, username: &s
         router,
         "POST",
         &format!("/networks/{network_id}/users"),
-        Some(json!({ "users": [{ "username": username, "securityGroupIds": ["0"] }] })),
+        Some(json!({ "users": [{ "username": username, "securityGroupIds": [DEFAULT_SECURITY_GROUP_ID] }] })),
     )
     .await;
     assert!(
@@ -257,7 +263,10 @@ async fn an_id_label_outside_the_modelled_shape_is_the_services_own_refusal() {
             template: format!("/networks/{network_id}/bots/{{label}}"),
             member: "botId",
             gone_sentence: BOT_GONE_MESSAGE,
-            names_its_shape: true,
+            // A bot DELETE states that refusal the same way a bot read does: the resource
+            // both name is the bot, so both answer the one untyped gone-bot refusal
+            // `tests/all/bot_read_refusals.rs` pins.
+            names_its_shape: false,
             body: None,
         },
         LabelledOperation {
@@ -267,7 +276,7 @@ async fn an_id_label_outside_the_modelled_shape_is_the_services_own_refusal() {
             member: "botId",
             gone_sentence: BOT_GONE_MESSAGE,
             names_its_shape: true,
-            body: Some(json!({ "groupId": "0" })),
+            body: Some(json!({ "groupId": DEFAULT_SECURITY_GROUP_ID })),
         },
         LabelledOperation {
             operation: "GetUser",

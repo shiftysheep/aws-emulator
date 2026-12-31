@@ -71,12 +71,15 @@ pub mod tagging_target;
 /// `override_refusal` below states, for every constrained member of every operation.
 pub mod validation;
 
+/// The constraint set a refusal states at a COLLECTION member for a constraint one of its
+/// ELEMENTS broke — the set this service's own model declares for that element shape.
+mod element_constraints;
+
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext, Refusal,
-    Refused, ServerHttpProtocol, Service,
+    http, BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused,
+    ServerHttpProtocol, Service,
 };
 use std::collections::HashMap;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 pub mod date_time_timestamps;
@@ -177,9 +180,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) and leaves the words
         // to the service. This service states them the shared AWS way — the framework's
         // envelope, clauses, member paths and requirements — with the renderings
-        // [`validation`] owns: a `@pattern` quoted without its whole-value anchors, and
-        // no value at all in a clause whose requirement is the set of values the member
-        // admits or whose member the model marks `@sensitive`.
+        // [`validation`] owns: a `@pattern` quoted without its whole-value anchors, no
+        // value at all in any clause, a constraint one of a collection's ELEMENTS broke
+        // stated at the collection member with that element shape's whole set, and the
+        // clauses of one member stated expression-first.
         //
         // The code stays `ValidationException`, which is both the modelled client-input
         // error of this service and what the framework already answered, so nothing a
@@ -228,27 +232,44 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// One modelled operation, served behind the decision AWS takes in front of a handler:
 /// IAM's authorization of the action.
 ///
-/// It carries the operation TYPE — the input shape to read the request into and the input
-/// `Schema` to read each member's declared form off — and a handle on the ONE shared
-/// engine, which is what the authorization decision reads the caller's identity and its
-/// policies through ([`authorization`]). Every request it does not refuse is delegated to
-/// the one operation instance the generated routing table built from that same engine, so
-/// there is no second instance of any operation and no second store.
-struct Gated<Op, Eng> {
-    operation: PhantomData<fn() -> Op>,
+/// It carries what the serve path needs OF the operation — its name, and the one reading of
+/// the request that is generic over the operation's own input type, as a function pointer —
+/// and a handle on the ONE shared engine, which is what the authorization decision reads the
+/// caller's identity and its policies through ([`authorization`]). Every request it does not
+/// refuse is delegated to the one operation instance the generated routing table built from
+/// that same engine, so there is no second instance of any operation and no second store.
+///
+/// Generic over the ENGINE alone, the way the Bedrock control plane's own gate carries its
+/// operation readings: everything on this path but that one reading is the same code
+/// whichever operation is being served, so the body below is compiled ONCE instead of once
+/// per operation.
+struct Gated<Eng> {
+    /// `Op::NAME` — the action IAM judges, and the key the delegate is looked up under.
+    name: &'static str,
+    /// [`named_resource`] for that operation: the ARN the request names, read through the
+    /// operation's own input shape, which only its type can name.
+    named_resource: fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> Option<String>,
     engine: Arc<Eng>,
 }
 
-impl<Op, Eng> Gated<Op, Eng> {
-    fn new(engine: Arc<Eng>) -> Self {
+impl<Eng> Gated<Eng> {
+    fn new(
+        name: &'static str,
+        named_resource: fn(
+            &dyn ServerHttpProtocol,
+            &aws_smithy_runtime_api::http::Request,
+        ) -> Option<String>,
+        engine: Arc<Eng>,
+    ) -> Self {
         Self {
-            operation: PhantomData,
+            name,
+            named_resource,
             engine,
         }
     }
 }
 
-impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, Eng> {
+impl<Eng: Send + Sync + 'static> ErasedOperation for Gated<Eng> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -272,14 +293,14 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             // at the budget its module states, so a request whose `tags` list precedes
             // `resourceARN` could otherwise leave the target unread and be judged against
             // IAM's any-resource wildcard, which a policy scoped to one ARN does not match.
-            let named = named_resource::<Op>(svc.definition().protocol(), req)
+            let named = (self.named_resource)(svc.definition().protocol(), req)
                 .or_else(|| tagging_target::resource_arn_in_body(req));
             let resource = authorization::judged_resource(ctx, named, req.uri());
-            let denial = authorization::authorize(&*self.engine, ctx, Op::NAME, &resource).err();
+            let denial = authorization::authorize(&*self.engine, ctx, self.name, &resource).err();
             if let Some(denial) = denial {
                 return authorization::refusal_response(svc.definition().protocol(), &denial);
             }
-            match svc.definition().routing_table().get(Op::NAME) {
+            match svc.definition().routing_table().get(self.name) {
                 Some(operation) => operation.run(svc, req, ctx).await,
                 // Unreachable in practice: this wrapper is only reachable under the key the
                 // generated table registered. Answer the framework's own no-such-operation
@@ -303,9 +324,11 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
 /// Read from the operation's own input: the request is deserialized against `Op`'s input
 /// schema (so a member is placed by the model, not by where it happens to sit in the wire
 /// form) and every string the built input carries is collected by
-/// `service_common::validation::submitted_leaves`, the one walk in the tree that spells a
-/// member path the way the framework's constraint walk does. Nothing is read out of the
-/// STORE, which is what keeps the decision independent of whether that resource exists.
+/// `service_common::validation::submitted_request_leaves`, the one walk in the tree that
+/// spells a member path the way the framework's constraint walk does — and the one body
+/// behind it is compiled once for every operation of every service rather than once per
+/// operation. Nothing is read out of the STORE, which is what keeps the decision independent
+/// of whether that resource exists.
 ///
 /// `None` for a request that carries no such ARN, and for a body no codec can read — a
 /// failure the framework's own walk words. Whether the ARN it carries IS the resource the
@@ -320,11 +343,7 @@ fn named_resource<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Option<String> {
-    let mut deserializer = protocol.deserialize_input(req, Op::INPUT_SCHEMA).ok()?;
-    let read = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer);
-    drop(deserializer);
-    let input = read.ok()?;
-    service_common::validation::submitted_leaves(&input, Op::INPUT_SCHEMA)
+    service_common::validation::submitted_request_leaves::<Op>(protocol, req)
         .into_iter()
         .find(|(_path, value)| authorization::names_a_resource_of_this_service(value))
         .map(|(_path, value)| value)
@@ -336,7 +355,8 @@ fn named_resource<Op: Operation>(
 /// Every operation is listed, because the authorization decision is taken for every one of
 /// them: `AccessDeniedException` is a service-common error of this model, so no operation
 /// is left unjudged. Each entry names the operation TYPE, which is what carries the input
-/// shape and the input schema the ARN above is read through.
+/// shape the ARN above is read through — the entry keeps that reading as a function pointer
+/// and nothing else of the type, so the gate's own body is compiled once.
 fn gated_table<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
 ) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
@@ -346,8 +366,11 @@ fn gated_table<Eng: Send + Sync + 'static>(
             $(
                 wrappers.insert(
                     <$operation as Operation>::NAME,
-                    Box::new(Gated::<$operation, Eng>::new(Arc::clone(engine)))
-                        as Box<dyn ErasedOperation>,
+                    Box::new(Gated::<Eng>::new(
+                        <$operation as Operation>::NAME,
+                        named_resource::<$operation>,
+                        Arc::clone(engine),
+                    )) as Box<dyn ErasedOperation>,
                 );
             )*
         };

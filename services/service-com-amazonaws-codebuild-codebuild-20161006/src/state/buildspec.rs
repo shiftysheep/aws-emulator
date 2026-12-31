@@ -830,9 +830,10 @@ pub struct CommandRun {
     pub spec: Option<Buildspec>,
     /// The files the build's working tree holds now, as `(path, contents)` in path order.
     pub produced: Vec<(String, String)>,
-    /// What the build's commands WROTE, as the lines its log carries
-    /// ([`super::build_shell::BuildShell::written`]) — empty for a build whose commands never
-    /// ran.
+    /// The LOG this run wrote, in the order it produced it: the runner's own lines about the
+    /// phases it went through ([`super::build_log_lines`]) and, inside each phase, the line
+    /// naming every command it ran there with what that command wrote
+    /// ([`super::build_shell::BuildShell::take_written`]).
     pub written: Vec<String>,
     /// See [`BuildRun::exported_variables`].
     pub exported_variables: Option<Vec<ExportedEnvironmentVariable>>,
@@ -1266,6 +1267,16 @@ pub fn run_commands(
         empty_contexts(),
     ));
 
+    // The build's LOG starts where the build environment does: the phases before this one
+    // happen before there is anything to run them in, so the runner's own account of the
+    // build begins with the phase it is IN ([`super::build_log_lines`]). Every line below is
+    // written into this log in the order the build produced it — the runner's own lines
+    // around each phase, and what the commands of that phase wrote inside it.
+    let mut log = vec![super::build_log_lines::phase_is(
+        due_millis,
+        PHASE_DOWNLOAD_SOURCE,
+    )];
+
     let declared = declared_buildspec(build);
     let read = resolved_buildspec(declared, &seed.files);
     // Whatever the specification says, a build whose own SOURCE could not be obtained has
@@ -1279,6 +1290,15 @@ pub fn run_commands(
         Err(context) => {
             // The build could not be prepared from its source and its specification, so
             // no phase of it ran: it fails where CodeBuild reports that.
+            log.push(super::build_log_lines::phase_complete(
+                due_millis,
+                PHASE_DOWNLOAD_SOURCE,
+                BUILD_STATUS_FAILED,
+            ));
+            log.push(super::build_log_lines::phase_context(
+                due_millis,
+                Some(&context),
+            ));
             phases.push(finished_phase(
                 PHASE_DOWNLOAD_SOURCE,
                 BUILD_STATUS_FAILED,
@@ -1293,7 +1313,7 @@ pub fn run_commands(
                 aborted: false,
                 spec: None,
                 produced: Vec::new(),
-                written: Vec::new(),
+                written: log,
                 exported_variables: None,
                 ended_millis: due_millis,
             };
@@ -1306,12 +1326,22 @@ pub fn run_commands(
     let installed = match install_runtimes(&read.runtime_versions) {
         Ok(installed) => installed,
         Err(failure) => {
+            let context = runtime_install_context(&failure);
+            log.push(super::build_log_lines::phase_complete(
+                due_millis,
+                PHASE_DOWNLOAD_SOURCE,
+                BUILD_STATUS_FAILED,
+            ));
+            log.push(super::build_log_lines::phase_context(
+                due_millis,
+                Some(&context),
+            ));
             phases.push(finished_phase(
                 PHASE_DOWNLOAD_SOURCE,
                 BUILD_STATUS_FAILED,
                 due_millis,
                 due_millis,
-                Some(vec![runtime_install_context(&failure)]),
+                Some(vec![context]),
             ));
             return CommandRun {
                 failed: true,
@@ -1320,7 +1350,7 @@ pub fn run_commands(
                 aborted: false,
                 spec: None,
                 produced: Vec::new(),
-                written: Vec::new(),
+                written: log,
                 exported_variables: None,
                 ended_millis: due_millis,
             };
@@ -1328,6 +1358,12 @@ pub fn run_commands(
     };
     // The buildspec was obtained and read, and the source it runs on is in the working
     // tree, which is the work of this phase.
+    log.push(super::build_log_lines::phase_complete(
+        due_millis,
+        PHASE_DOWNLOAD_SOURCE,
+        BUILD_STATUS_SUCCEEDED,
+    ));
+    log.push(super::build_log_lines::phase_context(due_millis, None));
     phases.push(finished_phase(
         PHASE_DOWNLOAD_SOURCE,
         BUILD_STATUS_SUCCEEDED,
@@ -1371,6 +1407,11 @@ pub fn run_commands(
     let mut clock = BuildClock::new(build, due_millis);
     for declared in &read.phases {
         let phase_start_millis = clock.at_millis;
+        // The runner states the phase it ENTERED before that phase's first command runs.
+        log.push(super::build_log_lines::entering_phase(
+            phase_start_millis,
+            declared.phase_type,
+        ));
         let reported = match run_declared_phase(&mut shell, declared, &mut clock) {
             PhaseOutcome::Ran(reported) => reported,
             PhaseOutcome::TimedOut => {
@@ -1379,25 +1420,49 @@ pub fn run_commands(
                 // ends at the deadline, and the phases after it were never attempted.
                 failed = true;
                 aborted = true;
+                let context = timed_out_context(clock.timeout_minutes);
+                log.extend(shell.take_written());
+                log.push(super::build_log_lines::phase_complete(
+                    clock.at_millis,
+                    declared.phase_type,
+                    PHASE_STATUS_TIMED_OUT,
+                ));
+                log.push(super::build_log_lines::phase_context(
+                    clock.at_millis,
+                    Some(&context),
+                ));
                 phases.push(finished_phase(
                     declared.phase_type,
                     PHASE_STATUS_TIMED_OUT,
                     phase_start_millis,
                     clock.at_millis,
-                    Some(vec![timed_out_context(clock.timeout_minutes)]),
+                    Some(vec![context]),
                 ));
                 break;
             }
         };
         let phase_failed = reported.is_some();
         failed |= phase_failed;
+        let state = if phase_failed {
+            BUILD_STATUS_FAILED
+        } else {
+            BUILD_STATUS_SUCCEEDED
+        };
+        // What the commands of this phase wrote stands between the runner's line for the
+        // phase it entered and its line for the state that phase ended in.
+        log.extend(shell.take_written());
+        log.push(super::build_log_lines::phase_complete(
+            clock.at_millis,
+            declared.phase_type,
+            state,
+        ));
+        log.push(super::build_log_lines::phase_context(
+            clock.at_millis,
+            reported.as_ref(),
+        ));
         phases.push(finished_phase(
             declared.phase_type,
-            if phase_failed {
-                BUILD_STATUS_FAILED
-            } else {
-                BUILD_STATUS_SUCCEEDED
-            },
+            state,
             phase_start_millis,
             clock.at_millis,
             phase_contexts(reported),
@@ -1436,7 +1501,12 @@ pub fn run_commands(
             .into_iter()
             .map(|(path, contents)| (path.to_string(), contents.to_string()))
             .collect(),
-        written: shell.written(),
+        written: {
+            // Anything the session wrote after the last phase the build ran is the build's
+            // output too, so it is in the log as well.
+            log.extend(shell.take_written());
+            log
+        },
         exported_variables: exported_variables(&shell, &read),
         spec: Some(read),
         // Where the last phase that ran left the build's clock, which is where its own
@@ -1613,17 +1683,26 @@ struct TimedOut;
 /// timeout is decided on it BEFORE the command's status is read: a command still running at
 /// the deadline is one the build was ended in the middle of, so it answered nothing and the
 /// commands after it never started.
+///
+/// A command that did NOT exit successfully is one the runner writes a line of its own about,
+/// where that command answered ([`super::build_log_lines::command_failed`]): the build's log
+/// then says which command of the phase failed and what it answered, beside what the phase
+/// itself came to.
 fn run_command_block(
     shell: &mut BuildShell,
     commands: &[String],
     clock: &mut BuildClock,
 ) -> Result<Option<PhaseContext>, TimedOut> {
     for command in commands {
-        let status = shell.run(command);
+        let status = shell.run(command, clock.at_millis);
         if !clock.advance(shell) {
             return Err(TimedOut);
         }
         if status != 0 {
+            shell.keep_runner(
+                clock.at_millis,
+                &super::build_log_lines::command_failed_text(command, status),
+            );
             return Ok(Some(PhaseContext {
                 status_code: Some(COMMAND_EXECUTION_ERROR.to_string()),
                 message: Some(command_failure_message(command, status)),

@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-wellarchitected-wellarchitectedapiservicelambda.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.wellarchitected#DeleteLensShareInput")]
+// `skip_validation` names the `@httpLabel` this operation resolves the SHARE by: the share
+// plane does not turn that identifier's `@pattern("^[0-9a-f]{32}$")` into a request
+// rejection — a value outside the expression names no share and is reported as the share
+// that is not there (`crate::state::share_not_found`) — so the id is resolved rather than
+// gated on. Every other member of the input keeps its constraints.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.wellarchitected#DeleteLensShareInput",
+    skip_validation = ["ShareId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteLensShareInput {
     pub share_id: String,

@@ -1642,6 +1642,12 @@ pub async fn serve<Eng: Send + Sync + 'static>(
     // generated itself is served with no origin request made at all; and a run that produced
     // neither leaves the edge nothing to continue from ([`functions`]).
     let mut rewritten = None;
+    // The VIEWER PATH of the request the edge ends up making, when a function rewrote it: the
+    // path the re-plan read out of that request, which is the part of its URI that is the
+    // object asked for rather than the addressing that named the distribution. Carried because
+    // a page the configuration names is fetched by replacing exactly that part of the request
+    // the edge made ([`custom_errors`]), and the viewer's own path is no longer a part of it.
+    let mut rewritten_viewer_path: Option<String> = None;
     let mut function_answer = None;
     let running = edge_functions
         .as_ref()
@@ -1663,8 +1669,12 @@ pub async fn serve<Eng: Send + Sync + 'static>(
                         // keys on and asks the origin for is that request, and the enforcement
                         // in front of the cache is applied to it as it was to the viewer's own.
                         let store = state.lock();
-                        (_, plan) = plan_request(&store, &request, &cf_id, now, staging.as_deref());
+                        let replanned;
+                        (replanned, plan) =
+                            plan_request(&store, &request, &cf_id, now, staging.as_deref());
                         drop(store);
+                        rewritten_viewer_path =
+                            replanned.map(|replanned| replanned.viewer_path);
                         rewritten = Some(request);
                     }
                     None => function_answer = Some(refused_by_function(&cf_id)),
@@ -1715,8 +1725,12 @@ pub async fn serve<Eng: Send + Sync + 'static>(
                         // Planned again, for the request the function returned, exactly as a
                         // CloudFront function's rewrite is.
                         let store = state.lock();
-                        (_, plan) = plan_request(&store, &request, &cf_id, now, staging.as_deref());
+                        let replanned;
+                        (replanned, plan) =
+                            plan_request(&store, &request, &cf_id, now, staging.as_deref());
                         drop(store);
+                        rewritten_viewer_path =
+                            replanned.map(|replanned| replanned.viewer_path);
                         rewritten = Some(request);
                     }
                     None => function_answer = Some(refused_by_edge_function(&cf_id)),
@@ -1827,7 +1841,15 @@ pub async fn serve<Eng: Send + Sync + 'static>(
                 &custom_errors::Serving {
                     req,
                     cf_id: &cf_id,
-                    viewer_path: &served.viewer_path,
+                    // The viewer path OF THE REQUEST THE EDGE MADE: the page is fetched by
+                    // replacing that part of this request's URI, so a request a function
+                    // rewrote is read by the path the re-plan found in it rather than by the
+                    // one the viewer asked for — which that request no longer carries, and
+                    // whose removal would take the addressing that named the distribution
+                    // with it.
+                    viewer_path: rewritten_viewer_path
+                        .as_deref()
+                        .unwrap_or(&served.viewer_path),
                     now,
                     received,
                     staging: staging.as_deref(),

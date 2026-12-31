@@ -95,6 +95,8 @@ use smithy_server_runtime::{
     OperationContext, Refusal, ServerHttpProtocol, Service,
 };
 
+use crate::validation::Echoes;
+
 /// The most placeholder positions one pass may write while supplying the members earlier
 /// passes reported. A member whose target shape reaches itself, directly or through another
 /// shape, has no finite subtree, so the budget — and not the model — is what ends the fill.
@@ -137,17 +139,19 @@ pub struct Unstated {
 /// one request may spend here is bounded twice over — [`crate::validation::MAX_VIOLATIONS`]
 /// passes and [`MAX_REREAD_POSITIONS`] positions across all of them — so neither the number
 /// of re-reads nor their total size is chosen by the caller.
-pub async fn unstated_members<O: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-) -> Unstated {
+pub fn unstated_members<'r, O: Operation>(
+    protocol: &'r dyn ServerHttpProtocol,
+    req: &'r RtRequest,
+) -> impl ::std::future::Future<Output = Unstated> + 'r {
     // The LOOP is not generic in the operation: only the pass itself is (it builds `O::Input`
     // from `O::INPUT_SCHEMA`), and it travels as a function pointer. One body of the walk —
     // its state machine, its vectors and its yield point — is then compiled for the whole
     // workspace instead of one per operation of every service that reaches it, which is the
     // same saving the sibling `walked!` macro makes for the violation walk
-    // (`crate::validation`).
-    unstated_members_through(protocol, req, one_pass::<O>).await
+    // (`crate::validation`). This forwarder is deliberately NOT an `async fn`: an async fn
+    // generic in the operation would have a state machine of its own per operation, holding
+    // nothing but this call, so it hands the shared walk's future straight back instead.
+    unstated_members_through(protocol, req, one_pass::<O>)
 }
 
 /// The pass of [`unstated_members`] over one request, as the loop drives it: the operation's
@@ -835,11 +839,17 @@ fn joined(at: &str, segment: &str) -> String {
 /// alone, so the members behind the first absence cannot be found there. Every service that
 /// states every absence needs this same wrapping; this is that wrapper, once.
 ///
-/// Holds no operation and no engine: it carries the operation TYPE, which is all the two
-/// walks need (the input shape to read the request into and its `Schema` to validate
-/// against), beside the auth schemes the generated operation reports for itself. A request
+/// Holds no operation and no engine: it carries what the two walks need about the operation
+/// as VALUES — its routing key, the read that builds its input, that input's `Schema` and its
+/// pass — beside the auth schemes the generated operation reports for itself. A request
 /// nothing is hidden behind is delegated to the one operation instance the service's own
 /// routing table built, so there is no second instance of any operation and no second store.
+///
+/// ONE type for every operation rather than one per operation: what is per operation is the
+/// four values [`StatingEveryAbsence::new`] reads off it, so a binary linking every service of
+/// this workspace carries one `run`, one vtable and one state machine for this wrapper instead
+/// of one of each per wrapped operation (the note above
+/// [`crate::validation::MAX_VIOLATIONS`] states that rule).
 ///
 /// The cost is the one [`crate::front_door`] documents for its own placement: the collecting
 /// walk runs on EVERY request, so a request this wrapper does not refuse is read and walked
@@ -857,9 +867,17 @@ fn joined(at: &str, segment: &str) -> String {
 /// — a union set other than exactly once, which no violation can carry — attaches it as a
 /// [`FurtherRefusal`] ([`StatingEveryAbsence::serving_further`]), so the wiring stays here and
 /// only the sentence is the service's.
-pub struct StatingEveryAbsence<Op: Operation> {
-    /// The operation this wrapper stands in front of, carried as a type alone.
-    operation: std::marker::PhantomData<fn() -> Op>,
+pub struct StatingEveryAbsence {
+    /// The routing key the model names the operation by, which is the key its one generated
+    /// instance is filed under.
+    name: &'static str,
+    /// The read that builds that operation's input, as the function pointer this crate
+    /// instantiates once per input TYPE ([`crate::validation::read_input`] says why).
+    read: crate::validation::ReadInput,
+    /// The input shape the request is read into and validated against.
+    schema: &'static Schema,
+    /// One pass of the re-reading walk over that input ([`one_pass`]).
+    pass_of: OnePass,
     /// The auth schemes the GENERATED operation of this key reports, read off the service's
     /// own routing table when this wrapper was built and answered verbatim
     /// ([`ErasedOperation::auth_schemes`]), so standing in front of an operation cannot
@@ -894,20 +912,26 @@ enum Unserved {
     Answered(RtResponse),
 }
 
-impl<Op: Operation> StatingEveryAbsence<Op> {
-    /// The wrapper for `Op`, reading the auth schemes off the generated operation `served`
-    /// holds under this key.
+impl StatingEveryAbsence {
+    /// The wrapper for `Op`, reading what the walks need off that operation and its auth
+    /// schemes off the generated instance `served` holds under its key.
     #[must_use]
-    pub fn new(served: &dyn ErasedServiceDefinition) -> Self {
-        Self::stating(served, None)
+    pub fn new<Op: Operation>(served: &dyn ErasedServiceDefinition) -> Self {
+        Self::stating::<Op>(served, None)
     }
 
-    /// The wrapper for `Op`, with `further` answering what this walk finds beside the
-    /// absences.
+    /// The wrapper for the operation `reads` names, with `further` answering what this walk
+    /// finds beside the absences.
     #[must_use]
-    fn stating(served: &dyn ErasedServiceDefinition, further: Option<FurtherRefusal>) -> Self {
+    fn stating<Op: Operation>(
+        served: &dyn ErasedServiceDefinition,
+        further: Option<FurtherRefusal>,
+    ) -> Self {
         Self {
-            operation: std::marker::PhantomData,
+            name: Op::NAME,
+            read: crate::validation::read_of::<Op>(),
+            schema: <Op as Operation>::INPUT_SCHEMA,
+            pass_of: one_pass::<Op>,
             auth_schemes: served
                 .routing_table()
                 .get(Op::NAME)
@@ -920,11 +944,10 @@ impl<Op: Operation> StatingEveryAbsence<Op> {
     /// [`Operation::NAME`] — the model-derived key the generated table is keyed by, so a
     /// wrapped operation cannot be filed under a key the protocol never resolves.
     #[must_use]
-    pub fn serving(served: &dyn ErasedServiceDefinition) -> (&'static str, Box<dyn ErasedOperation>)
-    where
-        Op: 'static,
-    {
-        (Op::NAME, Box::new(Self::new(served)))
+    pub fn serving<Op: Operation>(
+        served: &dyn ErasedServiceDefinition,
+    ) -> (&'static str, Box<dyn ErasedOperation>) {
+        (Op::NAME, Box::new(Self::new::<Op>(served)))
     }
 
     /// [`serving`](Self::serving), with the service's own answer to what this walk finds
@@ -934,91 +957,72 @@ impl<Op: Operation> StatingEveryAbsence<Op> {
     /// answers about is registered without it and a request of it that breaks no rule is
     /// never read a second time.
     #[must_use]
-    pub fn serving_further(
+    pub fn serving_further<Op: Operation>(
         served: &dyn ErasedServiceDefinition,
         further: FurtherRefusal,
-    ) -> (&'static str, Box<dyn ErasedOperation>)
-    where
-        Op: 'static,
-    {
-        (Op::NAME, Box::new(Self::stating(served, Some(further))))
-    }
-
-    /// What this wrapper refuses `req` with, and `None` for every request the framework's own
-    /// sequence already states in full — including every one the service serves.
-    ///
-    /// The re-reading walk is asked ONLY where something can be hidden from the collecting
-    /// walk: exactly ONE absence, which is where a read that stopped at the first missing
-    /// member hides the rest ([`worth_walking_absences`]), and NO violation at all, where a
-    /// union's arity is what is left — and that second case is also the request the service
-    /// SERVES, so it is read again only for an operation whose own answer to that arity is
-    /// attached ([`FurtherRefusal`]).
-    async fn unserved(
-        protocol: &dyn ServerHttpProtocol,
-        req: &RtRequest,
-        further: Option<FurtherRefusal>,
-    ) -> Option<Unserved> {
-        let violations = crate::validation::refusing_violations::<Op>(protocol, req);
-        let walking = worth_walking_absences(&violations)
-            || (violations.is_empty() && further.is_some());
-        if !walking {
-            return None;
-        }
-        let unstated = unstated_members::<Op>(protocol, req).await;
-        let stated = stating_every_absence(violations.clone(), &unstated.omitted);
-        // Answered here only where this walk has something ELSE to say than the framework
-        // already said: more absences than the read reached, or the one it reached at the
-        // position every container it sits inside names. A request the two walks state alike
-        // is left to the framework's own sequence, which answers it in the same words.
-        if stated != violations {
-            return Some(Unserved::Absences(stated));
-        }
-        further
-            .and_then(|further| further(protocol, &unstated))
-            .map(Unserved::Answered)
+    ) -> (&'static str, Box<dyn ErasedOperation>) {
+        (
+            Op::NAME,
+            Box::new(Self::stating::<Op>(served, Some(further))),
+        )
     }
 }
 
-impl<Op: Operation> ErasedOperation for StatingEveryAbsence<Op> {
+/// What this wrapper refuses `req` with, and `None` for every request the framework's own
+/// sequence already states in full — including every one the service serves.
+///
+/// The re-reading walk is asked ONLY where something can be hidden from the collecting walk:
+/// exactly ONE absence, which is where a read that stopped at the first missing member hides
+/// the rest ([`worth_walking_absences`]), and NO violation at all, where a union's arity is
+/// what is left — and that second case is also the request the service SERVES, so it is read
+/// again only for an operation whose own answer to that arity is attached
+/// ([`FurtherRefusal`]).
+///
+/// Everything about the operation arrives as VALUES — its read, its input schema and its pass
+/// — so this body, and the state machine the `await` below compiles to, exist ONCE for the
+/// whole workspace rather than once per wrapped operation.
+async fn unserved_read(
+    read: crate::validation::ReadInput,
+    schema: &'static Schema,
+    pass_of: OnePass,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    further: Option<FurtherRefusal>,
+) -> Option<Unserved> {
+    let violations =
+        crate::validation::violations_read(read, schema, protocol, req, Echoes::Submitted)
+            .violations;
+    let walking =
+        worth_walking_absences(&violations) || (violations.is_empty() && further.is_some());
+    if !walking {
+        return None;
+    }
+    let unstated = unstated_members_through(protocol, req, pass_of).await;
+    let stated = stating_every_absence(violations.clone(), &unstated.omitted);
+    // Answered here only where this walk has something ELSE to say than the framework
+    // already said: more absences than the read reached, or the one it reached at the
+    // position every container it sits inside names. A request the two walks state alike
+    // is left to the framework's own sequence, which answers it in the same words.
+    if stated != violations {
+        return Some(Unserved::Absences(stated));
+    }
+    further
+        .and_then(|further| further(protocol, &unstated))
+        .map(Unserved::Answered)
+}
+
+impl ErasedOperation for StatingEveryAbsence {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            let protocol = svc.definition().wire_protocol(req).protocol();
-            match Self::unserved(protocol, req, self.further).await {
-                // Rendered exactly as the framework renders the refusal it would have given
-                // for one of these absences: the protocol's own envelope and status, over
-                // the code and message this service words its constraint clauses with.
-                Some(Unserved::Absences(violations)) => {
-                    return match svc.override_refusal(&Refusal::Invalid(violations.clone())) {
-                        Some(chosen) => {
-                            crate::front_door::worded_rejection(svc, req, violations, chosen)
-                        }
-                        None => svc.definition().refusal_response(
-                            ProtocolError::Invalid(violations),
-                            None,
-                            req,
-                        ),
-                    };
-                }
-                // The service answered this one whole, in its own envelope.
-                Some(Unserved::Answered(response)) => return response,
-                None => {}
-            }
-            // Nothing hidden here: the request is served by the generated operation, which
-            // owns deserialize -> validate -> handle -> serialize and every modelled error,
-            // over the same bytes.
-            match svc.definition().routing_table().get(Op::NAME) {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key the
-                // generated table registered. Answer the framework's own no-such-operation
-                // response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
-        })
+        // Everything about the operation was read off it when this wrapper was built, so the
+        // sequence below is [`stating_run`] over this one non-generic wrapper: ONE compiled
+        // state machine for every operation of every service rather than one per wrapped
+        // operation (the note above `crate::validation::MAX_VIOLATIONS` states that rule).
+        stating_run(self, svc, req, ctx)
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
@@ -1028,6 +1032,59 @@ impl<Op: Operation> ErasedOperation for StatingEveryAbsence<Op> {
         // built, since this method is handed no service to look it up through.
         self.auth_schemes
     }
+}
+
+/// What [`StatingEveryAbsence`] serves one request with: the refusal this walk found, or the
+/// generated operation under the wrapper's own routing key answering it.
+///
+/// One body for the whole workspace, which is why the wrapper arrives as the ONE non-generic
+/// type it is rather than as a type parameter's associated items.
+fn stating_run<'r>(
+    stating: &'r StatingEveryAbsence,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> BoxFuture<'r, RtResponse> {
+    let StatingEveryAbsence {
+        name,
+        read,
+        schema,
+        pass_of,
+        further,
+        ..
+    } = *stating;
+    Box::pin(async move {
+        let protocol = svc.definition().wire_protocol(req).protocol();
+        match unserved_read(read, schema, pass_of, protocol, req, further).await {
+            // Rendered exactly as the framework renders the refusal it would have given
+            // for one of these absences: the protocol's own envelope and status, over
+            // the code and message this service words its constraint clauses with.
+            Some(Unserved::Absences(violations)) => {
+                return match svc.override_refusal(&Refusal::Invalid(violations.clone())) {
+                    Some(chosen) => {
+                        crate::front_door::worded_rejection(svc, req, violations, chosen)
+                    }
+                    None => {
+                        svc.definition()
+                            .refusal_response(ProtocolError::Invalid(violations), None, req)
+                    }
+                };
+            }
+            // The service answered this one whole, in its own envelope.
+            Some(Unserved::Answered(response)) => return response,
+            None => {}
+        }
+        // Nothing hidden here: the request is served by the generated operation, which
+        // owns deserialize -> validate -> handle -> serialize and every modelled error,
+        // over the same bytes.
+        match svc.definition().routing_table().get(name) {
+            Some(operation) => operation.run(svc, req, ctx).await,
+            // Unreachable in practice: this wrapper is only reachable under the key the
+            // generated table registered. Answer the framework's own no-such-operation
+            // response rather than inventing one.
+            None => svc.definition().routing_error_response(req),
+        }
+    })
 }
 
 #[cfg(test)]

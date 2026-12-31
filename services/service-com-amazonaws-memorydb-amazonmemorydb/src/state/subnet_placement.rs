@@ -88,26 +88,28 @@ pub enum SubnetPlacement {
 }
 
 /// Why a subnet list cannot be stored, in the two classes this service answers differently:
-/// identifiers that name no subnet of the account ([`SubnetRefusal::Absent`]), and subnets
-/// this service will not place one group across ([`SubnetNotAllowedFault`]).
-///
-/// [`SubnetNotAllowedFault`]: crate::ops::types::SubnetNotAllowedFault
+/// identifiers that name no subnet of the account ([`SubnetRefusal::Absent`]), and a list
+/// whose subnets are not all in one VPC ([`SubnetRefusal::DifferentVpcs`]).
 #[derive(Debug, Clone)]
 pub enum SubnetRefusal {
     /// The identifiers Amazon EC2 holds no subnet for, in the order the request listed
     /// them. Answered with the modelled `InvalidParameterValueException` carrying
     /// [`super::absent_subnet_ids_message`].
     Absent(Vec<String>),
-    /// The sentence the modelled `SubnetNotAllowedFault` carries.
-    NotAllowed(String),
+    /// Two subnets of the request that Amazon EC2 reports in DIFFERENT VPCs. Answered with
+    /// the modelled `InvalidSubnet` carrying [`different_vpcs_message`].
+    DifferentVpcs(String, String),
 }
 
-/// The sentence this service states for subnets that are not all in one VPC: a subnet group
-/// designates subnets "for your clusters running in an Amazon Virtual Private Cloud (VPC)
-/// environment" — one VPC — so a list spanning two is a placement no cluster can be made
-/// in, which is what `SubnetNotAllowedFault` is modelled for.
-fn mixed_vpc_message() -> String {
-    "The requested subnets are not all in a common VPC.".to_string()
+/// The sentence this service states for two subnets that are not in one VPC.
+///
+/// A subnet group designates subnets "for your clusters running in an Amazon Virtual Private
+/// Cloud (VPC) environment" — ONE VPC — so a list spanning two names a placement no cluster
+/// can be made in, and the refusal names the two subnets that disagree so a caller can tell
+/// which member of the set is the offender. Fixed text around the two identifiers, which come
+/// from the request.
+pub fn different_vpcs_message(first: &str, other: &str) -> String {
+    format!("Subnets {first} and {other} are not in the same VPC.")
 }
 
 /// The `DescribeSubnets` filter that selects subnets BY ID (`subnet-id`, listed by that
@@ -174,6 +176,47 @@ async fn described(
     None
 }
 
+/// The network types the subnets `subnet_ids` names are addressed to carry RIGHT NOW, keyed by
+/// identifier, as the service that owns them reports it.
+///
+/// ONE read for every identifier asked about, so an answer carrying many groups costs one call
+/// into that service rather than one per group. An identifier that service holds no subnet for,
+/// or reports no address family of, is absent from the map rather than present with nothing:
+/// the caller keeps what it had stored for it, because a refusal and a reported member alike
+/// are grounded in what the owner answered and never assumed from silence.
+pub async fn current_subnet_network_types(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    subnet_ids: &[String],
+) -> ::std::collections::BTreeMap<String, Vec<String>> {
+    let mut current = ::std::collections::BTreeMap::new();
+    if subnet_ids.is_empty() {
+        return current;
+    }
+    if let SubnetPlacement::Resolved(placement) = resolve_subnets(ctx, region, subnet_ids).await {
+        for subnet in placement.subnets {
+            if !subnet.supported_network_types.is_empty() {
+                current.insert(subnet.identifier, subnet.supported_network_types);
+            }
+        }
+    }
+    current
+}
+
+/// Whether a subnet still HOLDS the IPv6 block one of its associations names, from the state
+/// Amazon EC2 reports for that association.
+///
+/// An association record stays in a subnet's set after the block is let go of, reporting the
+/// block and the state it ended in (`SubnetCidrBlockState$State` is one of `associating`,
+/// `associated`, `disassociating`, `disassociated`, `failing`, `failed`), so the BLOCK alone
+/// does not say the subnet is addressed in that family: only an association on its way in or
+/// already in gives a node placed there an address of it. An association EC2 reports no state
+/// for is taken as held, because the family is read off what that service answered and a
+/// missing state says nothing against it.
+fn holds_its_block(state: Option<&str>) -> bool {
+    state.is_none_or(|state| matches!(state, "associating" | "associated"))
+}
+
 /// Resolve the subnets `subnet_ids` names against Amazon EC2, for a request signed for
 /// `region`.
 ///
@@ -220,7 +263,9 @@ pub async fn resolve_subnets(
         return SubnetPlacement::Refused(SubnetRefusal::Absent(absent));
     }
     let mut subnets = Vec::with_capacity(subnet_ids.len());
-    let mut vpc_ids: Vec<String> = Vec::new();
+    // The VPC each resolved subnet is in, beside the identifier it was named by, so a list
+    // spanning two VPCs can name the two subnets that disagree.
+    let mut vpc_ids: Vec<(String, String)> = Vec::new();
     for subnet_id in subnet_ids {
         // Every identifier resolved: the ones EC2 reported no subnet for were refused just
         // above, so this skips nothing a group would have been stored without.
@@ -228,34 +273,46 @@ pub async fn resolve_subnets(
             continue;
         };
         if let Some(vpc_id) = found.vpc_id() {
-            if !vpc_ids.iter().any(|held| held == vpc_id) {
-                vpc_ids.push(vpc_id.to_string());
+            if !vpc_ids.iter().any(|(held, _)| held == vpc_id) {
+                vpc_ids.push((vpc_id.to_string(), subnet_id.clone()));
             }
         }
         subnets.push(StoredSubnet {
             identifier: subnet_id.clone(),
             availability_zone: found.availability_zone().map(str::to_string),
             // The address families EC2 reports blocks of for this subnet — its IPv4 block,
-            // and any IPv6 block associated with it — are what say which network types a
+            // and any IPv6 block the subnet still HOLDS — are what say which network types a
             // node placed in it can be reached at (see [`super::network_types`]), so they
             // are read off the owner's record like the zone above.
             supported_network_types: super::network_types::subnet_network_types(
                 found.cidr_block().is_some_and(|cidr| !cidr.is_empty()),
-                found.ipv6_cidr_block_association_set().iter().any(
-                    |association| {
+                found
+                    .ipv6_cidr_block_association_set()
+                    .iter()
+                    .any(|association| {
                         association
                             .ipv6_cidr_block()
                             .is_some_and(|cidr| !cidr.is_empty())
-                    },
-                ),
+                            && holds_its_block(
+                                association
+                                    .ipv6_cidr_block_state()
+                                    .and_then(|state| state.state())
+                                    .map(|state| state.as_str()),
+                            )
+                    }),
             ),
         });
     }
-    if vpc_ids.len() > 1 {
-        return SubnetPlacement::Refused(SubnetRefusal::NotAllowed(mixed_vpc_message()));
+    // The FIRST pair that disagrees: the first subnet of the request, and the first one EC2
+    // reports in another VPC than it — the two values the refusal names.
+    if let [(_, first), (_, other), ..] = vpc_ids.as_slice() {
+        return SubnetPlacement::Refused(SubnetRefusal::DifferentVpcs(
+            first.clone(),
+            other.clone(),
+        ));
     }
     SubnetPlacement::Resolved(Placement {
-        vpc_id: vpc_ids.into_iter().next(),
+        vpc_id: vpc_ids.into_iter().next().map(|(vpc_id, _)| vpc_id),
         subnets,
     })
 }

@@ -4,8 +4,10 @@
 //!
 //! Attaches the request's tags to the resource its `resourceArn` names: the tags are
 //! merged into that resource's own stored record — a key the resource already carries
-//! takes the new value — and the answer is the modelled empty output. An ARN that names
-//! no resource this account and Region holds is refused `ResourceNotFoundException`, and
+//! takes the new value — and the answer is the modelled empty output. A `resourceArn`
+//! that is no address of this service is refused as request validation, an ARN that
+//! addresses no resource this account and Region holds is refused the ARN-addressed
+//! `ResourceNotFoundException`, and
 //! a merge that would take the record past [`crate::state::MAX_TAGS_PER_RESOURCE`] tags
 //! is refused `ServiceQuotaExceededException` with the record left untouched.
 //!
@@ -170,6 +172,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state as st;
 
         let _ = ctx;
+        // A `tags` entry the modelled `RequestTagMap` does not admit is a fact about the
+        // REQUEST, so it is reported before the `resourceArn` is resolved: a caller that
+        // sent a malformed tag learns that, and not that the resource it addressed is
+        // missing ([`crate::state::check_request_tags`]).
+        st::check_request_tags(Some(&input.tags))?;
+
         let Some(state) = st::service_state(&*self.engine) else {
             return Err(TagResourceErrorModeled::InternalServerException(
                 InternalServerException {
@@ -180,12 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        let Some(tags) = store.resource_tags_mut(&input.resource_arn) else {
-            return Err(TagResourceErrorModeled::ResourceNotFoundException(
-                st::tagged_resource_not_found(&input.resource_arn),
-            )
-            .into());
-        };
+        let tags = store.tagged_resource_mut(&input.resource_arn)?;
 
         // What the merge would leave on the record: the keys it already carries plus the
         // ones this request introduces. Counted BEFORE anything is written, so a refused

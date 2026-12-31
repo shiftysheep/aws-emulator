@@ -3,12 +3,14 @@
 //! What the BRACKETED SET of a request-validation clause is a function of.
 //!
 //! The rule under test: a refusal of a value a modelled constraint rules out
-//! states the requirement read off the MODEL and not off the one value that
-//! failed, so the set a clause brackets is decided by the MEMBER alone —
+//! states what it states as a function of the MEMBER and not of the one value
+//! that failed —
 //!
-//! * a value outside an enumerated type is refused with that type's WHOLE value
-//!   set, listed in ascending order of the values themselves, whatever order the
-//!   model declares them in;
+//! * a value outside an enumerated type the service words no sentence of its own
+//!   for is refused with that type's WHOLE value set, listed in ascending order
+//!   of the values themselves, whatever order the model declares them in;
+//! * a value outside one it DOES word itself is refused with that one fixed
+//!   sentence, at every site that carries the member;
 //! * a value a constraint declared on a COLLECTION's element shape rules out is
 //!   refused at the collection member, with the element shape's WHOLE declared
 //!   constraint set.
@@ -31,7 +33,8 @@
 //!   values (`StorageClass::ALL`, `TableBucketType::ALL`, each documented as the
 //!   values of its `com.amazonaws.s3tables#` enum), sorted here rather than
 //!   written out, so a model revision that reorders or extends a type needs no
-//!   literal changed;
+//!   literal changed — and for the type the service words itself, the drawn rows
+//!   are what shows the one sentence is invariant over the value space;
 //! * the element set comes from the generated input schema of the operation that
 //!   carries the collection, read through the one shared layer that states such a
 //!   clause — and one assertion holds that reading to the bounds the model
@@ -64,6 +67,14 @@ const NAMESPACE: &str = "warehouse";
 /// which is what tells a client the request was refused for the SHAPE of a
 /// parameter rather than by a rule of the service.
 const PARAMETER_VALIDATION: &str = "ValidationException";
+
+/// The code a refusal the SERVICE words itself carries: the one client-input
+/// error this model declares.
+const SERVICE_REFUSAL: &str = "BadRequestException";
+
+/// The fixed sentence this service states a storage class outside the modelled
+/// set with, spelled out here rather than read from the crate.
+const INVALID_STORAGE_CLASS: &str = "The specified storage class is not valid.";
 
 /// The collection member of this service's inputs that carries a constraint
 /// declared on its ELEMENT shape: `UntagResource.tagKeys`, whose member targets
@@ -286,6 +297,36 @@ fn assert_enum_refusal(reply: &Reply, case: &str, sent: &str, member_path: &str,
     }
 }
 
+/// Assert `reply` is the refusal the SERVICE words itself, carrying `sentence`
+/// whole and nothing of what the request sent.
+fn assert_service_sentence(reply: &Reply, case: &str, sent: &str, sentence: &str) {
+    assert_eq!(
+        reply.status, 400,
+        "case {case:?}: expected status 400, got {status} {body}",
+        status = reply.status,
+        body = reply.body
+    );
+    assert_eq!(
+        reply.error_code.as_deref(),
+        Some(SERVICE_REFUSAL),
+        "case {case:?}: expected the service's own code, got {actual:?}",
+        actual = reply.error_code
+    );
+    let message = reply.message();
+    assert_eq!(
+        message, sentence,
+        "case {case:?}: expected the service's one fixed sentence, got {message:?}"
+    );
+    // One drawn value can be a word of the sentence itself, so only a value of
+    // three characters or more is held to quoting nothing.
+    if sent.chars().count() >= 3 {
+        assert!(
+            !message.contains(sent),
+            "case {case:?}: the refusal must quote no value, got {message:?}"
+        );
+    }
+}
+
 /// The whole sentence a refusal of a `tagKeys` element carries, read off the
 /// generated input schema of the operation that carries the list: the element
 /// shape's declared set, stated at the list member, inside the validator's
@@ -423,23 +464,30 @@ async fn an_enumerated_set_is_stated_whole_and_ascending_whatever_was_sent() {
         .map(|kind| kind.as_wire())
         .collect();
 
-    for (type_name, admitted, sites) in [
-        (
-            "StorageClass",
-            &storage_classes,
-            &[Site::BucketCreate, Site::StorageClassPut, Site::TableCreate][..],
-        ),
-        ("TableBucketType", &bucket_types, &[Site::BucketListing][..]),
-    ] {
-        for value in outside_the_set(&mut rng, admitted) {
-            for site in sites {
-                let case = format!(
-                    "seed {seed}: {type_name} {value:?} at {site}",
-                    site = site.label()
-                );
-                let refused = site.send(&emulator, &arn, &value).await;
-                assert_enum_refusal(&refused, &case, &value, site.member_path(), admitted);
-            }
+    // The enumerated type a request member targets that the service words no
+    // sentence of its own for: its clause states the type's whole value set, read
+    // off the model.
+    for value in outside_the_set(&mut rng, &bucket_types) {
+        let site = Site::BucketListing;
+        let case = format!(
+            "seed {seed}: TableBucketType {value:?} at {site}",
+            site = site.label()
+        );
+        let refused = site.send(&emulator, &arn, &value).await;
+        assert_enum_refusal(&refused, &case, &value, site.member_path(), &bucket_types);
+    }
+
+    // The other enumerated type a request member targets is one the SERVICE words
+    // itself: its refusal is that one fixed sentence, at each of the three sites
+    // that carry the member and whatever the value was spelled as.
+    for value in outside_the_set(&mut rng, &storage_classes) {
+        for site in [Site::BucketCreate, Site::StorageClassPut, Site::TableCreate] {
+            let case = format!(
+                "seed {seed}: StorageClass {value:?} at {site}",
+                site = site.label()
+            );
+            let refused = site.send(&emulator, &arn, &value).await;
+            assert_service_sentence(&refused, &case, &value, INVALID_STORAGE_CLASS);
         }
     }
 

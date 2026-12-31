@@ -36,16 +36,31 @@
 //! caller sent, bounded by the one echo every refusal of this crate quotes a request value
 //! through ([`super::echoed_resource_id`]).
 
+use crate::ops::describe_account_vpc_encryption_control::account_configuration::
+    EXCLUDABLE_RESOURCES;
 use crate::ops::types::{
-    AFFINITY_VALUES, AGGREGATION_STATUS_ENUM_VALUES, CAPACITY_UNIT_VALUES,
-    COPY_TAGS_FROM_SOURCE_VALUES, DNS_RECORD_IP_TYPE_VALUES, ENCRYPTION_SUPPORT_OPTION_VALUE_VALUES,
-    EVENT_TYPE_VALUES, FILTER_BY_DIMENSION_VALUES, FLEET_EVENT_TYPE_VALUES, HOST_TENANCY_VALUES,
-    HTTP_TOKENS_STATE_VALUES, INSTANCE_AUTO_RECOVERY_STATE_VALUES,
+    ACCELERATOR_MANUFACTURER_VALUES, ACCELERATOR_NAME_VALUES, ACCELERATOR_TYPE_VALUES,
+    AFFINITY_VALUES, AGGREGATION_STATUS_ENUM_VALUES, ARCHITECTURE_TYPE_VALUES,
+    AUTO_ACCEPT_SHARED_ASSOCIATIONS_VALUE_VALUES, AUTO_ACCEPT_SHARED_ATTACHMENTS_VALUE_VALUES,
+    BARE_METAL_VALUES, BURSTABLE_PERFORMANCE_VALUES, CAPACITY_UNIT_VALUES,
+    COPY_TAGS_FROM_SOURCE_VALUES, CPU_MANUFACTURER_VALUES,
+    DEFAULT_HTTP_TOKENS_ENFORCED_STATE_VALUES, DEFAULT_INSTANCE_METADATA_ENDPOINT_STATE_VALUES,
+    DEFAULT_INSTANCE_METADATA_TAGS_STATE_VALUES, DEFAULT_ROUTE_TABLE_ASSOCIATION_VALUE_VALUES,
+    DEFAULT_ROUTE_TABLE_PROPAGATION_VALUE_VALUES, DNS_RECORD_IP_TYPE_VALUES, DNS_SUPPORT_VALUE_VALUES,
+    ENCRYPTION_SUPPORT_OPTION_VALUE_VALUES, EVENT_TYPE_VALUES, FILTER_BY_DIMENSION_VALUES,
+    FLEET_EVENT_TYPE_VALUES, HOST_TENANCY_VALUES, HTTP_TOKENS_STATE_VALUES,
+    IGMPV2_SUPPORT_VALUE_VALUES, INSTANCE_AUTO_RECOVERY_STATE_VALUES, INSTANCE_GENERATION_VALUES,
     INSTANCE_METADATA_ENDPOINT_STATE_VALUES, INSTANCE_METADATA_PROTOCOL_STATE_VALUES,
-    INSTANCE_METADATA_TAGS_STATE_VALUES, IP_SCOPE_ENUM_VALUES, IP_VERSION_ENUM_VALUES,
-    LOCK_MODE_VALUES, MODIFY_AVAILABILITY_ZONE_OPT_IN_STATUS_VALUES, NETWORK_PROTOCOL_ENUM_VALUES,
-    PERMISSION_GROUP_VALUES, PLACEMENT_STRATEGY_VALUES, PROTOCOL_VALUES,
-    SECONDARY_NETWORK_TYPE_VALUES, SPREAD_LEVEL_VALUES, TENANCY_VALUES, VOLUME_TYPE_VALUES,
+    INSTANCE_METADATA_TAGS_STATE_VALUES, IP_ADDRESS_TYPE_VALUES, IP_SCOPE_ENUM_VALUES,
+    IP_VERSION_ENUM_VALUES, LOCAL_STORAGE_TYPE_VALUES, LOCAL_STORAGE_VALUES, LOCK_MODE_VALUES,
+    METADATA_DEFAULT_HTTP_TOKENS_STATE_VALUES, MODIFY_AVAILABILITY_ZONE_OPT_IN_STATUS_VALUES,
+    MULTICAST_SUPPORT_VALUE_VALUES, NETWORK_PROTOCOL_ENUM_VALUES, PERMISSION_GROUP_VALUES,
+    PLACEMENT_STRATEGY_VALUES, PROTOCOL_VALUES, REPORT_STATUS_TYPE_VALUES,
+    RESERVED_CAPACITY_ALLOCATION_STRATEGY_VALUES,
+    RULE_ACTION_VALUES, SECONDARY_NETWORK_TYPE_VALUES,
+    SECURITY_GROUP_REFERENCING_SUPPORT_VALUE_VALUES, SPREAD_LEVEL_VALUES,
+    STATIC_SOURCES_SUPPORT_VALUE_VALUES, TARGET_CAPACITY_UNIT_TYPE_VALUES, TENANCY_VALUES,
+    VIRTUALIZATION_TYPE_VALUES, VOLUME_TYPE_VALUES, VPN_ECMP_SUPPORT_VALUE_VALUES,
 };
 use crate::scaffolded::Scaffolded;
 
@@ -77,6 +92,11 @@ pub const AFFINITY_MEMBER: &str = "Affinity";
 /// The member an instance's automatic recovery behaviour is named by
 /// (`InstanceMaintenanceOptionsRequest$AutoRecovery` and the modify's own).
 pub const AUTO_RECOVERY_MEMBER: &str = "AutoRecovery";
+
+/// The member the health a caller REPORTS about an instance is named by
+/// (`ReportInstanceStatusRequest$Status`): "the status of all instances listed", one of the
+/// two words `ReportStatusType` publishes.
+pub const REPORT_STATUS_MEMBER: &str = "Status";
 
 /// The member the tenancy of the hardware a resource runs on is named by
 /// (`Placement$Tenancy`, `ModifyInstancePlacementRequest$Tenancy`).
@@ -262,16 +282,16 @@ pub fn exclusions_refusal_message() -> String {
 }
 
 /// How EC2 states an exclusion outside the catalog an ACCOUNT-WIDE member publishes: `Value
-/// (<value>) for parameter <member> is invalid. Valid values are <words>`.
+/// (<value>) for parameter <member> is invalid. Must be one of: <words>`.
 ///
-/// The account-wide configuration names each resource type with a member of its own
-/// (`ModifyAccountVpcEncryptionControlRequest`), and that refusal names the parameter and the
-/// value the request sent — unlike the per-VPC sentence above, which states the class.
-/// `member` is the member as the REQUEST spells it, so each operation's own spelling is named
-/// rather than one taken for the other.
+/// RECORDED for that surface. The account-wide configuration names each resource type with a
+/// member of its own (`ModifyAccountVpcEncryptionControlRequest`), and that refusal names the
+/// parameter, the value the request sent and the words the member takes — unlike the per-VPC
+/// sentence above, which states the class. `member` is the member as the REQUEST spells it, so
+/// each operation's own spelling is named rather than one taken for the other.
 pub fn exclusion_state_refusal_message(member: &str, value: &str) -> String {
     format!(
-        "Value ({value}) for parameter {member} is invalid. Valid values are \
+        "Value ({value}) for parameter {member} is invalid. Must be one of: \
          {EXCLUSION_STATE_OFFERED_WORDS}",
         value = echoed_resource_id(value),
     )
@@ -537,6 +557,308 @@ pub fn permission_group_refusal_message(value: &str) -> String {
 /// (`ModifyTransitGatewayOptions$EncryptionSupport` and the create's own options).
 pub const ENCRYPTION_SUPPORT_MEMBER: &str = "EncryptionSupport";
 
+/// The segment the constraint walk paths a LIST ELEMENT by, after the element's 1-based
+/// position (`aws_smithy_schema_server::constraints::path` spells an element
+/// `<list>.<position>.member`).
+const WALKED_LIST_ELEMENT_SEGMENT: &str = "member";
+
+/// The member a catalog violation names, as the API spells it, with a list ELEMENT's position
+/// taken out: `cpuManufacturers.1.member` is `CpuManufacturers`.
+///
+/// The walk paths an element of a list through its position and a fixed element segment
+/// ([`WALKED_LIST_ELEMENT_SEGMENT`]), neither of which names a member at all, so the LIST is the
+/// parameter a caller has to fix for a word one of its entries got wrong — which is how EC2 names
+/// it. Everything else is the path's last segment, as the member the model declares
+/// ([`super::parameter_member_name`]).
+pub fn catalog_member_name(path: &str) -> String {
+    let named = path
+        .rsplit('.')
+        .find(|segment| {
+            !segment.is_empty()
+                && *segment != WALKED_LIST_ELEMENT_SEGMENT
+                && !segment.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .unwrap_or(path);
+    super::parameter_member_name(named)
+}
+
+/// The member the strategy a fleet fills RESERVED capacity in is named by
+/// (`ReservedCapacityOptionsRequest$AllocationStrategy`).
+///
+/// The Spot and the On-Demand options of the same request name their own strategies by this
+/// member too, each publishing a catalog of its own, so the pair is what names this parameter —
+/// the way every refusal here is keyed.
+pub const RESERVED_CAPACITY_ALLOCATION_STRATEGY_MEMBER: &str = "AllocationStrategy";
+
+/// How EC2 states a reserved-capacity `AllocationStrategy` outside the catalog the member
+/// publishes: `AllocationStrategy must be "<word>"`.
+///
+/// The sentence states the member's ONE legal value in double quotes rather than a value set —
+/// "The only supported value is `prioritized`"
+/// (`ReservedCapacityOptionsRequest$AllocationStrategy`) — and echoes no part of the request at
+/// all. `catalog` is the member's own value set, which holds exactly that one word (this
+/// module's own test pins it), so the word comes from the model rather than from text written
+/// here.
+pub fn reserved_capacity_allocation_strategy_refusal_message(catalog: &[&str]) -> String {
+    format!(
+        "{RESERVED_CAPACITY_ALLOCATION_STRATEGY_MEMBER} must be \"{word}\"",
+        word = catalog.first().copied().unwrap_or_default(),
+    )
+}
+
+/// The member the UNIT a fleet's target capacity is measured in is named by
+/// (`TargetCapacitySpecificationRequest$TargetCapacityUnitType`, and the spot placement score
+/// read's own member).
+pub const TARGET_CAPACITY_UNIT_TYPE_MEMBER: &str = "TargetCapacityUnitType";
+
+/// The member the PROTOCOLS a packet header statement matches are named by
+/// (`PacketHeaderStatementRequest$Protocols`): the LIST form of the single protocol a
+/// Reachability Analyzer path is analyzed for ([`NETWORK_INSIGHTS_PROTOCOL_MEMBER`]), publishing
+/// the same catalog and refused in the same sentence — which names the protocol in the SINGULAR,
+/// because what it reports is the one entry the service could not read.
+pub const PACKET_HEADER_PROTOCOLS_MEMBER: &str = "Protocols";
+
+/// The members of an INSTANCE REQUIREMENTS specification that take their words from a catalog,
+/// each with the catalog it publishes and the words EC2's own sentence OFFERS for it: the members
+/// refused in ONE wording across that specification
+/// ([`instance_requirement_refusal_message`]).
+///
+/// The offered words are part of EC2's fixed text rather than a rendering of the catalog — the
+/// sentence states them in the order the MODEL declares the member's enum
+/// (`smithy_query(query="shape",shape="CpuManufacturer")` reports intel, amd,
+/// amazon-web-services then apple, which is the order the recorded refusal of that member
+/// states), and that is not the order codegen sorts the generated catalog into — so they are
+/// written out here and held to the member's own catalog by this module's own test.
+///
+/// The ARCHITECTURE and the VIRTUALIZATION type a request asks the catalog about are members of
+/// the REQUEST rather than of the requirements it carries
+/// (`smithy_query(query="operation",operation="GetInstanceTypesFromInstanceRequirements")`) and
+/// are refused in this same wording: the sentence belongs to the parameter class, which is why
+/// nothing here keys on the operation that carried the value.
+const INSTANCE_REQUIREMENT_MEMBERS: [(&str, &[&str], &str); 11] = [
+    (
+        "CpuManufacturers",
+        CPU_MANUFACTURER_VALUES,
+        "intel, amd, amazon-web-services, apple",
+    ),
+    (
+        "AcceleratorManufacturers",
+        ACCELERATOR_MANUFACTURER_VALUES,
+        "amazon-web-services, amd, nvidia, xilinx, habana",
+    ),
+    (
+        "AcceleratorTypes",
+        ACCELERATOR_TYPE_VALUES,
+        "gpu, fpga, inference, media",
+    ),
+    (
+        "AcceleratorNames",
+        ACCELERATOR_NAME_VALUES,
+        "a100, inferentia, k520, k80, m60, radeon-pro-v520, t4, vu9p, v100, a10g, h100, t4g, \
+         l40s, l4, gaudi-hl-205, inferentia2, trainium, trainium2, u30",
+    ),
+    ("BareMetal", BARE_METAL_VALUES, "included, required, excluded"),
+    (
+        "BurstablePerformance",
+        BURSTABLE_PERFORMANCE_VALUES,
+        "included, required, excluded",
+    ),
+    (
+        "InstanceGenerations",
+        INSTANCE_GENERATION_VALUES,
+        "current, previous",
+    ),
+    (
+        "LocalStorage",
+        LOCAL_STORAGE_VALUES,
+        "included, required, excluded",
+    ),
+    ("LocalStorageTypes", LOCAL_STORAGE_TYPE_VALUES, "hdd, ssd"),
+    (
+        "VirtualizationTypes",
+        VIRTUALIZATION_TYPE_VALUES,
+        "hvm, paravirtual",
+    ),
+    (
+        "ArchitectureTypes",
+        ARCHITECTURE_TYPE_VALUES,
+        "i386, x86_64, arm64, x86_64_mac, arm64_mac",
+    ),
+];
+
+/// How EC2 states a value outside the catalog one instance-requirement member publishes: `The
+/// value '<value>' for <Member> is not valid. Valid values: [<words>]`.
+///
+/// One wording for every word-valued member of that specification, with the member named as the
+/// API spells it, the words EC2 offers for it ([`INSTANCE_REQUIREMENT_MEMBERS`]) and the value
+/// the caller sent, bounded by the one echo every refusal of this crate quotes a request value
+/// through. A member carried as a LIST is named by the list, which is the parameter the caller
+/// has to fix ([`catalog_member_name`]).
+pub fn instance_requirement_refusal_message(member: &str, offered: &str, value: &str) -> String {
+    format!(
+        "The value '{value}' for {member} is not valid. Valid values: [{offered}]",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// The member the address families an endpoint answers on is named by
+/// (`CreateInstanceConnectEndpointRequest$IpAddressType`).
+pub const IP_ADDRESS_TYPE_MEMBER: &str = "IpAddressType";
+
+/// The address types EC2 OFFERS in the sentence below, in the order it offers them: the two
+/// single-family words first and the dual-stack one last.
+///
+/// Fixed text, like every other offered word list here ([`METADATA_OPTION_MEMBERS`] records the
+/// rule): that order is neither the one the model declares
+/// (`smithy_query(query="shape",shape="IpAddressType")` reports ipv4, dualstack then ipv6) nor
+/// the one codegen sorts the generated catalog into, so the words are written out and held to
+/// the member's own catalog by this module's own test.
+pub const IP_ADDRESS_TYPES_OFFERED: &str = "ipv4, ipv6, dualstack";
+
+/// How EC2 states an `IpAddressType` outside the catalog the member publishes: `The value for
+/// ipAddressType isn't valid. Valid values: ipv4, ipv6, dualstack`.
+///
+/// The sentence names the member as the WIRE spells it ([`parameter_path`]) and echoes no part
+/// of the request at all: it states the rule rather than the value that broke it.
+pub fn ip_address_type_refusal_message() -> String {
+    format!(
+        "The value for {member} isn't valid. Valid values: {IP_ADDRESS_TYPES_OFFERED}",
+        member = parameter_path(IP_ADDRESS_TYPE_MEMBER),
+    )
+}
+
+/// The member whether a token is enforced for the instance metadata service is named by on the
+/// ACCOUNT-WIDE defaults (`ModifyInstanceMetadataDefaultsRequest$HttpTokensEnforced`).
+pub const HTTP_TOKENS_ENFORCED_MEMBER: &str = "HttpTokensEnforced";
+
+/// The option members of the ACCOUNT-WIDE instance metadata defaults, each with the catalog it
+/// publishes and the words EC2's own sentence OFFERS for it: the members whose value that
+/// surface refuses in ONE wording ([`metadata_default_refusal_message`]).
+///
+/// These catalogs are WIDER than the per-instance options' ([`METADATA_OPTION_MEMBERS`]) — each
+/// carries a word for "no preference" the per-instance members do not — so an account default is
+/// a different parameter from the per-instance option of the same name, keyed on the pair the way
+/// every refusal here is, and refused in its own sentence.
+///
+/// The offered words are part of EC2's fixed text rather than a rendering of the catalog: AWS
+/// offers a state's words with the enabling one first, which is neither the order the model
+/// declares them in nor the order codegen sorts them into, so they are written out here and held
+/// to the member's own catalog by this module's own test.
+const METADATA_DEFAULT_MEMBERS: [(&str, &[&str], &str); 4] = [
+    (
+        HTTP_TOKENS_MEMBER,
+        METADATA_DEFAULT_HTTP_TOKENS_STATE_VALUES,
+        "\"optional\", \"required\", or \"no-preference\"",
+    ),
+    (
+        HTTP_ENDPOINT_MEMBER,
+        DEFAULT_INSTANCE_METADATA_ENDPOINT_STATE_VALUES,
+        "\"enabled\", \"disabled\", or \"no-preference\"",
+    ),
+    (
+        INSTANCE_METADATA_TAGS_MEMBER,
+        DEFAULT_INSTANCE_METADATA_TAGS_STATE_VALUES,
+        "\"enabled\", \"disabled\", or \"no-preference\"",
+    ),
+    (
+        HTTP_TOKENS_ENFORCED_MEMBER,
+        DEFAULT_HTTP_TOKENS_ENFORCED_STATE_VALUES,
+        "\"enabled\", \"disabled\", or \"no-preference\"",
+    ),
+];
+
+/// How EC2 states an account-wide metadata default outside the catalog its member publishes:
+/// `Invalid value for <Member>. Expected "<word>", "<word>", or "<word>".`
+///
+/// Fixed text apart from the member, which is named as the API spells it, and the words EC2
+/// offers for it ([`METADATA_DEFAULT_MEMBERS`]): no part of the request is echoed into it.
+pub fn metadata_default_refusal_message(member: &str, offered: &str) -> String {
+    format!("Invalid value for {member}. Expected {offered}.")
+}
+
+/// The option members of a TRANSIT GATEWAY and of its multicast domains, each with the catalog it
+/// publishes: the members whose value those surfaces refuse in ONE wording
+/// ([`transit_gateway_option_refusal_message`]).
+///
+/// Each says whether one capability of the gateway is turned on, and each publishes a catalog of
+/// its own holding the same two words (`smithy_query(query="shape",shape="DnsSupportValue")`), so
+/// the member is what tells them apart — other members of this model publish those two words
+/// too, which is why the pair is what keys the refusal here.
+const TRANSIT_GATEWAY_OPTION_MEMBERS: [(&str, &[&str]); 10] = [
+    (
+        "AutoAcceptSharedAttachments",
+        AUTO_ACCEPT_SHARED_ATTACHMENTS_VALUE_VALUES,
+    ),
+    (
+        "DefaultRouteTableAssociation",
+        DEFAULT_ROUTE_TABLE_ASSOCIATION_VALUE_VALUES,
+    ),
+    (
+        "DefaultRouteTablePropagation",
+        DEFAULT_ROUTE_TABLE_PROPAGATION_VALUE_VALUES,
+    ),
+    ("VpnEcmpSupport", VPN_ECMP_SUPPORT_VALUE_VALUES),
+    ("DnsSupport", DNS_SUPPORT_VALUE_VALUES),
+    (
+        "SecurityGroupReferencingSupport",
+        SECURITY_GROUP_REFERENCING_SUPPORT_VALUE_VALUES,
+    ),
+    ("MulticastSupport", MULTICAST_SUPPORT_VALUE_VALUES),
+    ("Igmpv2Support", IGMPV2_SUPPORT_VALUE_VALUES),
+    ("StaticSourcesSupport", STATIC_SOURCES_SUPPORT_VALUE_VALUES),
+    (
+        "AutoAcceptSharedAssociations",
+        AUTO_ACCEPT_SHARED_ASSOCIATIONS_VALUE_VALUES,
+    ),
+];
+
+/// How the transit gateway surface states an option outside the catalog its member publishes:
+/// `Value (<value>) for parameter <Member> is invalid.`
+///
+/// The sentence names the member as the API spells it — upper camel, as those options are
+/// declared — and the value the request sent, bounded by the one echo every refusal of this
+/// crate quotes a request value through. It states no value set at all.
+pub fn transit_gateway_option_refusal_message(member: &str, value: &str) -> String {
+    format!(
+        "Value ({value}) for parameter {member} is invalid.",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// The member the ACTION a network ACL entry takes on the traffic it matches is named by
+/// (`CreateNetworkAclEntryRequest$RuleAction`, and the replace's own).
+pub const RULE_ACTION_MEMBER: &str = "RuleAction";
+
+/// How EC2 states a `RuleAction` outside the catalog the member publishes: `Value (<value>) for
+/// parameter ruleAction is invalid. Not a valid action.`
+///
+/// The member is named as the WIRE spells it (`ruleAction`, the member's own
+/// [`parameter_path`]) and the value is the caller's own, bounded by the one echo every refusal
+/// of this crate quotes a request value through; the closing clause states what was wrong with
+/// it rather than the actions the member takes.
+pub fn rule_action_refusal_message(value: &str) -> String {
+    format!(
+        "Value ({value}) for parameter {member} is invalid. Not a valid action.",
+        value = echoed_resource_id(value),
+        member = parameter_path(RULE_ACTION_MEMBER),
+    )
+}
+
+/// The WIRE name an ACCOUNT-WIDE encryption-control configuration names `member`'s resource type
+/// by, or `None` when no resource type of that configuration is named by it.
+///
+/// Read off the one list of excludable resource types this crate holds
+/// (`crate::ops::describe_account_vpc_encryption_control::account_configuration`), so a resource
+/// type the model adds is named here too and the refusal carries the spelling the modify's own
+/// backstop carries.
+fn account_exclusion_member(member: &str) -> Option<&'static str> {
+    let wire = parameter_path(member);
+    EXCLUDABLE_RESOURCES
+        .iter()
+        .map(|resource| resource.request_member())
+        .find(|named| *named == wire)
+}
+
 /// Whether `member` publishing `catalog` is a parameter EC2 refuses under its own
 /// [`INVALID_PARAMETER_VALUE`] over AWS's OWN validation clause for the value.
 ///
@@ -595,12 +917,97 @@ pub fn member_catalog_refusal(
         ));
     }
 
+    // The ACCOUNT-WIDE instance metadata defaults, whose wider catalogs are a different
+    // parameter from the per-instance options above and are refused in their own wording, one
+    // for the whole option set.
+    if let Some((named, _published, offered)) = METADATA_DEFAULT_MEMBERS
+        .iter()
+        .find(|(named, published, _)| *named == member && is_modelled_catalog(catalog, published))
+    {
+        return Some((
+            INVALID_PARAMETER_VALUE,
+            metadata_default_refusal_message(named, offered),
+        ));
+    }
+
+    // The word-valued members of an instance requirements specification, refused in ONE wording
+    // across it — the same wording wherever that specification is carried, a fleet's launch
+    // template overrides included.
+    if let Some((named, _published, offered)) = INSTANCE_REQUIREMENT_MEMBERS
+        .iter()
+        .find(|(named, published, _)| *named == member && is_modelled_catalog(catalog, published))
+    {
+        return Some((
+            INVALID_PARAMETER_VALUE,
+            instance_requirement_refusal_message(named, offered, value),
+        ));
+    }
+
+    // The option members of a transit gateway and of its multicast domains, refused in ONE
+    // wording across those surfaces.
+    if let Some((named, _published)) = TRANSIT_GATEWAY_OPTION_MEMBERS
+        .iter()
+        .find(|(named, published)| *named == member && is_modelled_catalog(catalog, published))
+    {
+        return Some((
+            INVALID_PARAMETER_VALUE,
+            transit_gateway_option_refusal_message(named, value),
+        ));
+    }
+
     match member {
+        // The strategy a fleet fills RESERVED capacity in, whose catalog publishes one word:
+        // EC2 states that word rather than a value set, and names neither the value the
+        // request sent nor a reason.
+        RESERVED_CAPACITY_ALLOCATION_STRATEGY_MEMBER
+            if is_modelled_catalog(catalog, RESERVED_CAPACITY_ALLOCATION_STRATEGY_VALUES) =>
+        {
+            Some((
+                INVALID_PARAMETER_VALUE,
+                reserved_capacity_allocation_strategy_refusal_message(catalog),
+            ))
+        }
+        // The unit a target capacity is measured in, on a fleet and on the spot placement score
+        // read alike: EC2 refuses it in the sentence it words a value it cannot read for ONE
+        // member with ([`invalid_value_for_member_message`]), which is the sentence the members
+        // of a placement carry too.
+        TARGET_CAPACITY_UNIT_TYPE_MEMBER
+            if is_modelled_catalog(catalog, TARGET_CAPACITY_UNIT_TYPE_VALUES) =>
+        {
+            Some((
+                INVALID_PARAMETER_VALUE,
+                invalid_value_for_member_message(TARGET_CAPACITY_UNIT_TYPE_MEMBER, value),
+            ))
+        }
+        // The address families an endpoint answers on: EC2 states the types it accepts and
+        // echoes no part of the request.
+        IP_ADDRESS_TYPE_MEMBER if is_modelled_catalog(catalog, IP_ADDRESS_TYPE_VALUES) => {
+            Some((INVALID_PARAMETER_VALUE, ip_address_type_refusal_message()))
+        }
+        // The action a network ACL entry takes on the traffic it matches.
+        RULE_ACTION_MEMBER if is_modelled_catalog(catalog, RULE_ACTION_VALUES) => {
+            Some((INVALID_PARAMETER_VALUE, rule_action_refusal_message(value)))
+        }
+        // The protocols a packet header statement matches: the LIST form of the protocol a
+        // Reachability Analyzer path is analyzed for, refused in that surface's one sentence
+        // for a member whose value it cannot read — which names the protocol in the singular.
+        PACKET_HEADER_PROTOCOLS_MEMBER if is_modelled_catalog(catalog, PROTOCOL_VALUES) => Some((
+            INVALID_PARAMETER_VALUE,
+            super::network_insights_invalid_member_message(NETWORK_INSIGHTS_PROTOCOL_MEMBER, value),
+        )),
         AUTO_RECOVERY_MEMBER
             if is_modelled_catalog(catalog, INSTANCE_AUTO_RECOVERY_STATE_VALUES) =>
         {
             Some((INVALID_PARAMETER_VALUE, auto_recovery_refusal_message(value)))
         }
+        // The health a caller reports about an instance: a surface of the original EC2, which
+        // names its parameters the way the WIRE spells them, so the value it cannot read is
+        // stated for that spelling of the member in the sentence EC2's parameter layer words a
+        // value it cannot read for one member with.
+        REPORT_STATUS_MEMBER if is_modelled_catalog(catalog, REPORT_STATUS_TYPE_VALUES) => Some((
+            INVALID_PARAMETER_VALUE,
+            invalid_value_for_member_message(&parameter_path(REPORT_STATUS_MEMBER), value),
+        )),
         // The two tenancy catalogs of this model publish the same words, and a member named
         // `Tenancy` carries one of them whichever shape it sits on, so either spelling of the
         // catalog is the same parameter.
@@ -759,6 +1166,24 @@ pub fn member_catalog_refusal(
         {
             Some((INVALID_PARAMETER_VALUE, exclusions_refusal_message()))
         }
+        // The same exclusions on the ACCOUNT-WIDE configuration, where each resource type is
+        // named by a member of its own rather than by a suffixed one
+        // ([`account_exclusion_member`]): that surface states the parameter and the value the
+        // request sent, where the per-VPC one states the class, so each is refused in its own
+        // sentence under one code.
+        _ if account_exclusion_member(member).is_some()
+            && is_modelled_catalog(
+                catalog,
+                crate::ops::types::VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES,
+            ) =>
+        {
+            account_exclusion_member(member).map(|named| {
+                (
+                    INVALID_PARAMETER_VALUE,
+                    exclusion_state_refusal_message(named, value),
+                )
+            })
+        }
         _ => None,
     }
 }
@@ -790,7 +1215,104 @@ mod tests {
     #[test]
     fn each_recorded_member_is_refused_in_ec2s_own_words() {
         // (the member, its catalog, a value outside it, the code, the sentence)
-        let rows: [(&str, &[&str], &str, &str, &str); 26] = [
+        let rows: [(&str, &[&str], &str, &str, &str); 39] = [
+            (
+                RESERVED_CAPACITY_ALLOCATION_STRATEGY_MEMBER,
+                RESERVED_CAPACITY_ALLOCATION_STRATEGY_VALUES,
+                "lowest-price",
+                INVALID_PARAMETER_VALUE,
+                "AllocationStrategy must be \"prioritized\"",
+            ),
+            (
+                TARGET_CAPACITY_UNIT_TYPE_MEMBER,
+                TARGET_CAPACITY_UNIT_TYPE_VALUES,
+                "cores",
+                INVALID_PARAMETER_VALUE,
+                "Invalid value 'cores' for TargetCapacityUnitType.",
+            ),
+            (
+                PACKET_HEADER_PROTOCOLS_MEMBER,
+                PROTOCOL_VALUES,
+                "icmp",
+                INVALID_PARAMETER_VALUE,
+                "Protocol (icmp) is not valid",
+            ),
+            (
+                "CpuManufacturers",
+                CPU_MANUFACTURER_VALUES,
+                "arm",
+                INVALID_PARAMETER_VALUE,
+                "The value 'arm' for CpuManufacturers is not valid. Valid values: [intel, amd, \
+                 amazon-web-services, apple]",
+            ),
+            (
+                "LocalStorage",
+                LOCAL_STORAGE_VALUES,
+                "none",
+                INVALID_PARAMETER_VALUE,
+                "The value 'none' for LocalStorage is not valid. Valid values: [included, \
+                 required, excluded]",
+            ),
+            (
+                "VirtualizationTypes",
+                VIRTUALIZATION_TYPE_VALUES,
+                "pv",
+                INVALID_PARAMETER_VALUE,
+                "The value 'pv' for VirtualizationTypes is not valid. Valid values: [hvm, \
+                 paravirtual]",
+            ),
+            (
+                IP_ADDRESS_TYPE_MEMBER,
+                IP_ADDRESS_TYPE_VALUES,
+                "ipv5",
+                INVALID_PARAMETER_VALUE,
+                "The value for ipAddressType isn't valid. Valid values: ipv4, ipv6, dualstack",
+            ),
+            (
+                HTTP_ENDPOINT_MEMBER,
+                DEFAULT_INSTANCE_METADATA_ENDPOINT_STATE_VALUES,
+                "enable",
+                INVALID_PARAMETER_VALUE,
+                "Invalid value for HttpEndpoint. Expected \"enabled\", \"disabled\", or \
+                 \"no-preference\".",
+            ),
+            (
+                HTTP_TOKENS_MEMBER,
+                METADATA_DEFAULT_HTTP_TOKENS_STATE_VALUES,
+                "Required",
+                INVALID_PARAMETER_VALUE,
+                "Invalid value for HttpTokens. Expected \"optional\", \"required\", or \
+                 \"no-preference\".",
+            ),
+            (
+                "VpcLattice",
+                crate::ops::types::VPC_ENCRYPTION_CONTROL_EXCLUSION_STATE_INPUT_VALUES,
+                "exclude",
+                INVALID_PARAMETER_VALUE,
+                "Value (exclude) for parameter vpcLattice is invalid. Must be one of: enable, \
+                 disable",
+            ),
+            (
+                "Igmpv2Support",
+                IGMPV2_SUPPORT_VALUE_VALUES,
+                "enabled",
+                INVALID_PARAMETER_VALUE,
+                "Value (enabled) for parameter Igmpv2Support is invalid.",
+            ),
+            (
+                "DnsSupport",
+                DNS_SUPPORT_VALUE_VALUES,
+                "enabled",
+                INVALID_PARAMETER_VALUE,
+                "Value (enabled) for parameter DnsSupport is invalid.",
+            ),
+            (
+                RULE_ACTION_MEMBER,
+                RULE_ACTION_VALUES,
+                "reject",
+                INVALID_PARAMETER_VALUE,
+                "Value (reject) for parameter ruleAction is invalid. Not a valid action.",
+            ),
             (
                 HTTP_TOKENS_MEMBER,
                 HTTP_TOKENS_STATE_VALUES,
@@ -1017,12 +1539,12 @@ mod tests {
         );
         assert_eq!(
             member_catalog_refusal(
-                HTTP_TOKENS_MEMBER,
-                crate::ops::types::METADATA_DEFAULT_HTTP_TOKENS_STATE_VALUES,
-                "mandatory"
+                HTTP_TOKENS_ENFORCED_MEMBER,
+                INSTANCE_METADATA_ENDPOINT_STATE_VALUES,
+                "enable"
             ),
             None,
-            "the account-wide defaults publish a wider catalog, which is another parameter"
+            "an account-wide member carrying a per-instance catalog is another parameter"
         );
     }
 
@@ -1075,6 +1597,11 @@ mod tests {
             .iter()
             .map(|(member, catalog, offered)| (*member, *catalog, *offered, '\''))
             .collect();
+        rows.extend(
+            METADATA_DEFAULT_MEMBERS
+                .iter()
+                .map(|(member, catalog, offered)| (*member, *catalog, *offered, '"')),
+        );
         rows.push((
             AUTO_RECOVERY_MEMBER,
             INSTANCE_AUTO_RECOVERY_STATE_VALUES,
@@ -1155,6 +1682,16 @@ mod tests {
             DNS_RECORD_IP_TYPES_OFFERED,
         ));
         rows.push((LOCK_MODE_MEMBER, LOCK_MODE_VALUES, LOCK_MODE_OFFERED_WORDS));
+        rows.push((
+            IP_ADDRESS_TYPE_MEMBER,
+            IP_ADDRESS_TYPE_VALUES,
+            IP_ADDRESS_TYPES_OFFERED,
+        ));
+        rows.extend(
+            INSTANCE_REQUIREMENT_MEMBERS
+                .iter()
+                .map(|(member, catalog, offered)| (*member, *catalog, *offered)),
+        );
 
         for (member, catalog, offered) in rows {
             let stated: ::std::collections::BTreeSet<&str> = offered.split(", ").collect();
@@ -1165,6 +1702,64 @@ mod tests {
                  {catalog:?}"
             );
         }
+    }
+
+    /// The sentence that states a member's ONE legal value states it because the catalog holds
+    /// exactly one: a catalog that grew a second word fails here rather than leaving a sentence
+    /// that states one of two.
+    #[test]
+    fn the_reserved_capacity_strategy_catalog_publishes_one_word() {
+        assert_eq!(
+            RESERVED_CAPACITY_ALLOCATION_STRATEGY_VALUES.len(),
+            1,
+            "the sentence states one word, but the catalog publishes \
+             {RESERVED_CAPACITY_ALLOCATION_STRATEGY_VALUES:?}"
+        );
+    }
+
+    /// Which member a catalog violation names: the member itself, and for an entry of a LIST the
+    /// list it is an entry of — the parameter a caller has to fix.
+    #[test]
+    fn a_list_entrys_catalog_violation_names_the_list() {
+        // (the path the walk reports, the member it names)
+        let rows: [(&str, &str); 5] = [
+            ("ipAddressType", "IpAddressType"),
+            ("reservedCapacityOptions.allocationStrategy", "AllocationStrategy"),
+            ("instanceRequirements.cpuManufacturers.1.member", "CpuManufacturers"),
+            (
+                "matchPaths.1.member.destination.packetHeaderStatement.protocols.2.member",
+                "Protocols",
+            ),
+            ("architectureTypes.3.member", "ArchitectureTypes"),
+        ];
+
+        for (path, expected) in rows {
+            let named = catalog_member_name(path);
+            assert_eq!(
+                named, expected,
+                "case {path:?}: expected {expected:?}, got {named:?}"
+            );
+        }
+    }
+
+    /// Every member of the account-wide encryption control configuration is named here by the
+    /// spelling the WIRE uses, read off the one list of excludable resource types.
+    #[test]
+    fn every_account_exclusion_member_is_named_by_its_wire_spelling() {
+        for resource in EXCLUDABLE_RESOURCES {
+            let wire = resource.request_member();
+            let named = account_exclusion_member(&crate::state::parameter_member_name(wire));
+            assert_eq!(
+                named,
+                Some(wire),
+                "case {wire:?}: the member the API spells it as names no resource type"
+            );
+        }
+        assert_eq!(
+            account_exclusion_member("EgressOnlyInternetGatewayExclusion"),
+            None,
+            "a per-VPC exclusion member is not an account-wide one"
+        );
     }
 
     /// The two sentences that offer a SUBSET of the catalog their member publishes — the

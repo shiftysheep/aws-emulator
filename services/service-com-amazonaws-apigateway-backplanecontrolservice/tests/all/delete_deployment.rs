@@ -30,7 +30,9 @@
 //! `UpdateStage`), and every way the pair fails to name a stored deployment.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_apigateway_backplanecontrolservice::ops::delete_deployment::DEPLOYMENT_IN_USE;
+use service_com_amazonaws_apigateway_backplanecontrolservice::ops::delete_deployment::{
+    DEPLOYMENT_HELD_BY_A_CANARY, DEPLOYMENT_IN_USE,
+};
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
     DEPLOYMENT_ID_DOES_NOT_EXIST, MAX_STRING_CHARS, NO_SUCH_DEPLOYMENT,
 };
@@ -399,10 +401,22 @@ async fn a_deployment_a_stage_is_associated_with_is_refused_until_the_associatio
         let before = snapshot(&gateway, &api, &ids, case).await;
         let refused = delete_deployment(&gateway, &api, &target).await;
         assert_failure(&refused, 400, "BadRequestException", case);
+        // WHICH hold blocks the delete is what the sentence states: a stage pointing at the
+        // deployment itself has to be moved or deleted, while a deployment held only through
+        // a stage's canary names the canary settings the caller has to clear.
+        let held_directly = creates[*target_index].get("stageName").is_some()
+            || stages
+                .iter()
+                .any(|(_, serves, _)| serves == target_index);
+        let expected = if held_directly {
+            DEPLOYMENT_IN_USE
+        } else {
+            DEPLOYMENT_HELD_BY_A_CANARY
+        };
         assert_eq!(
             refused.body["message"].as_str(),
-            Some(DEPLOYMENT_IN_USE),
-            "case {case}: expected the documented refusal {DEPLOYMENT_IN_USE:?}, got {:?}",
+            Some(expected),
+            "case {case}: expected the documented refusal {expected:?}, got {:?}",
             refused.body["message"]
         );
         assert_unchanged(&gateway, &api, &before, case).await;

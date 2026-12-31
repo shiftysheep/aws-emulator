@@ -8,15 +8,24 @@
 //! request — the kind of resource that was looked up, the member that identified it, and
 //! the value the request carried there — as
 //! `<resource> with <identifier> <value> not found`. One template for every not-found
-//! path of the service, so only the RESOURCE each path names varies — the service names
-//! an `EventRule` one way when a read looks it up and another when a mutation does.
+//! path of the service, so only the RESOURCE each path names varies — and that resource
+//! is the KIND of resource, in the lower-case prose noun for it rather than the shape
+//! that models it, whichever operation looked it up.
+//!
+//! The TAG operations are the exception, and the second rule this suite pins: AWS fronts
+//! `TagResource`, `UntagResource` and `ListTagsForResource` with its shared
+//! resource-tagging plane, which answers an ARN it resolves no resource for in its own
+//! words — the wire code `NotFoundException` (HTTP 404) and the ONE fixed sentence
+//! `Resource was not found`, with nothing interpolated from the request. Both rules are
+//! held here, over the same table, so the two cannot be confused for one another.
 //!
 //! The table rows vary along what the rule generalises over: which resource is looked up
 //! (a NotificationHub keyed by Region, a NotificationConfiguration keyed by ARN, an
 //! EventRule keyed by its own deeper ARN), which member carries the identifier (`arn`,
 //! `notificationConfigurationArn`, `notificationHubRegion`), where that member travels
-//! (a URI label, a query parameter, a request body), and which HTTP method and operation
-//! the lookup belongs to. Every identifier used satisfies its own modelled `@pattern`, so
+//! (a URI label, a query parameter, a request body), which plane answers the lookup (the
+//! service's own reads, or the tagging plane), and which HTTP method and operation the
+//! lookup belongs to. Every identifier used satisfies its own modelled `@pattern`, so
 //! the refusal comes from the handler rather than from the boundary validator. Catalog
 //! source: `smithy_query(query="operation",operation="GetNotificationConfiguration,
 //! UpdateNotificationConfiguration,DeleteNotificationConfiguration,TagResource,
@@ -54,13 +63,30 @@ const UNREGISTERED_REGIONS: &[&str] = &["eu-west-1", "us-gov-east-1", "a-b-1"];
 const HUB: &str = "notification hub";
 /// `notification configuration`, how the same family names a NotificationConfiguration.
 const CONFIGURATION: &str = "notification configuration";
-/// `EventRule`, how the refusal of a MUTATION of an EventRule names the
-/// resource: not every path of this family names a resource the same way (see
-/// [`EVENT_RULE`]).
-const EVENT_RULE_MUTATED: &str = "EventRule";
-
-/// `event rule`, how the refusal of a READ of an EventRule names the resource.
+/// `event rule`, how the refusal of a lookup of an EventRule names the resource
+/// — the kind of resource, not the shape that models it, and the same label
+/// whether a read or a mutation did the lookup.
 const EVENT_RULE: &str = "event rule";
+
+/// The wire code and the whole message the shared resource-tagging plane refuses an ARN
+/// it resolves no resource for with. Source: the recorded answer of a tag read naming a
+/// well-formed configuration ARN the account does not hold, which is the pair this
+/// emulator answers from `crate::state`'s `TAGGED_RESOURCE_NOT_FOUND_CODE` /
+/// `TAGGED_RESOURCE_NOT_FOUND_MESSAGE`.
+const TAG_PLANE_NOT_FOUND_CODE: &str = "NotFoundException";
+const TAG_PLANE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
+/// The modelled shape this service's OWN reads refuse an absent resource with.
+const RESOURCE_NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+
+/// Which plane answers a lookup, and so which refusal it carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Plane {
+    /// One of this service's own resource reads or mutations.
+    Service,
+    /// One of the three operations AWS fronts with its shared resource-tagging plane.
+    Tagging,
+}
 
 /// One lookup of a resource that does not exist.
 struct Lookup {
@@ -74,9 +100,31 @@ struct Lookup {
     identifier: &'static str,
     /// The value the request carried at that member.
     value: &'static str,
+    /// Which plane answers the lookup.
+    plane: Plane,
 }
 
-/// The whole message a not-found refusal must state.
+impl Lookup {
+    /// The wire error code this lookup is refused with.
+    fn code(&self) -> &'static str {
+        match self.plane {
+            Plane::Service => RESOURCE_NOT_FOUND_CODE,
+            Plane::Tagging => TAG_PLANE_NOT_FOUND_CODE,
+        }
+    }
+
+    /// The whole message this lookup is refused with: built from the request by this
+    /// service's own reads, and the tagging plane's one fixed sentence by the tag
+    /// operations.
+    fn expected_message(&self) -> String {
+        match self.plane {
+            Plane::Service => not_found_message(self.resource, self.identifier, self.value),
+            Plane::Tagging => TAG_PLANE_NOT_FOUND_MESSAGE.to_string(),
+        }
+    }
+}
+
+/// The whole message a not-found refusal of one of this service's own reads must state.
 fn not_found_message(resource: &str, identifier: &str, value: &str) -> String {
     format!("{resource} with {identifier} {value} not found")
 }
@@ -94,6 +142,7 @@ fn lookups() -> Vec<Lookup> {
             resource: HUB,
             identifier: "region",
             value: region,
+            plane: Plane::Service,
         });
     }
 
@@ -108,6 +157,7 @@ fn lookups() -> Vec<Lookup> {
                 resource: CONFIGURATION,
                 identifier: "arn",
                 value: arn,
+                plane: Plane::Service,
             },
             Lookup {
                 case: "UpdateNotificationConfiguration on an unminted arn",
@@ -117,6 +167,7 @@ fn lookups() -> Vec<Lookup> {
                 resource: CONFIGURATION,
                 identifier: "arn",
                 value: arn,
+                plane: Plane::Service,
             },
             Lookup {
                 case: "DeleteNotificationConfiguration on an unminted arn",
@@ -126,6 +177,7 @@ fn lookups() -> Vec<Lookup> {
                 resource: CONFIGURATION,
                 identifier: "arn",
                 value: arn,
+                plane: Plane::Service,
             },
             Lookup {
                 case: "TagResource on an unminted arn",
@@ -135,6 +187,7 @@ fn lookups() -> Vec<Lookup> {
                 resource: CONFIGURATION,
                 identifier: "arn",
                 value: arn,
+                plane: Plane::Tagging,
             },
             Lookup {
                 case: "UntagResource on an unminted arn",
@@ -144,6 +197,7 @@ fn lookups() -> Vec<Lookup> {
                 resource: CONFIGURATION,
                 identifier: "arn",
                 value: arn,
+                plane: Plane::Tagging,
             },
             Lookup {
                 case: "ListTagsForResource on an unminted arn",
@@ -153,6 +207,7 @@ fn lookups() -> Vec<Lookup> {
                 resource: CONFIGURATION,
                 identifier: "arn",
                 value: arn,
+                plane: Plane::Tagging,
             },
             Lookup {
                 case: "ListChannels for an unminted configuration, named in a query member",
@@ -162,6 +217,7 @@ fn lookups() -> Vec<Lookup> {
                 resource: CONFIGURATION,
                 identifier: "arn",
                 value: arn,
+                plane: Plane::Service,
             },
             Lookup {
                 case: "CreateEventRule for an unminted configuration, named in the body",
@@ -176,6 +232,7 @@ fn lookups() -> Vec<Lookup> {
                 resource: CONFIGURATION,
                 identifier: "arn",
                 value: arn,
+                plane: Plane::Service,
             },
             Lookup {
                 case: "AssociateChannel with an unminted configuration, named in the body",
@@ -190,6 +247,7 @@ fn lookups() -> Vec<Lookup> {
                 resource: CONFIGURATION,
                 identifier: "arn",
                 value: arn,
+                plane: Plane::Service,
             },
         ]);
     }
@@ -202,27 +260,30 @@ fn lookups() -> Vec<Lookup> {
         resource: EVENT_RULE,
         identifier: "arn",
         value: UNMINTED_EVENT_RULE_ARN,
+        plane: Plane::Service,
     });
 
-    // The mutations of the same resource, which name it the way the service's
-    // own refusal of a mutation names it.
+    // The mutations of the same resource, which name it exactly as the read of it
+    // does: the label is the resource kind and not the path that looked it up.
     rows.push(Lookup {
         case: "DeleteEventRule on an unminted rule arn",
         method: "DELETE",
         uri: format!("/event-rules/{}", encode_path_label(UNMINTED_EVENT_RULE_ARN)),
         body: None,
-        resource: EVENT_RULE_MUTATED,
+        resource: EVENT_RULE,
         identifier: "arn",
         value: UNMINTED_EVENT_RULE_ARN,
+        plane: Plane::Service,
     });
     rows.push(Lookup {
         case: "UpdateEventRule on an unminted rule arn",
         method: "PUT",
         uri: format!("/event-rules/{}", encode_path_label(UNMINTED_EVENT_RULE_ARN)),
         body: Some(json!({ "regions": ["us-east-1"] })),
-        resource: EVENT_RULE_MUTATED,
+        resource: EVENT_RULE,
         identifier: "arn",
         value: UNMINTED_EVENT_RULE_ARN,
+        plane: Plane::Service,
     });
 
     rows
@@ -236,9 +297,11 @@ fn message(case: &str, response: &Value) -> String {
         .to_string()
 }
 
-/// RULE: a request naming a resource this service does not hold is refused with the
-/// modelled `ResourceNotFoundException` (HTTP 404) whose message names the resource, the
-/// member that identified it and the value the request carried there.
+/// RULE: a request naming a resource this service does not hold is refused at HTTP 404,
+/// with the modelled `ResourceNotFoundException` whose message names the resource, the
+/// member that identified it and the value the request carried there — and, for the three
+/// operations the shared resource-tagging plane fronts, with that plane's own
+/// `NotFoundException` and its one fixed sentence.
 #[tokio::test]
 async fn a_lookup_of_a_resource_that_does_not_exist_names_what_was_looked_up() {
     let emulator = Emulator::new();
@@ -250,12 +313,14 @@ async fn a_lookup_of_a_resource_that_does_not_exist_names_what_was_looked_up() {
             status, 404,
             "case {case:?}: an absent resource is refused with the modelled 404, got {refused:?}"
         );
+        let code = error_code(&refused);
         assert!(
-            error_code(&refused).contains("ResourceNotFoundException"),
-            "case {case:?}: that refusal is a ResourceNotFoundException, got {refused:?}"
+            code.contains(row.code()),
+            "case {case:?}: expected the code {:?}, got {refused:?}",
+            row.code()
         );
         let stated = message(&case, &refused);
-        let expected = not_found_message(row.resource, row.identifier, row.value);
+        let expected = row.expected_message();
         assert_eq!(
             stated, expected,
             "case {case:?}: expected message {expected:?}, got {stated:?}"

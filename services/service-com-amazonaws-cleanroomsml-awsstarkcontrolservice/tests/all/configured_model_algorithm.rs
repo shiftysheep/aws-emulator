@@ -27,6 +27,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+// Whether the container image a create names has to be in the registry, driven over a router
+// carrying Amazon ECR beside this service on one engine. A child module of this suite rather
+// than a suite of its own because this crate's `tests/all.rs` declares each suite by hand and
+// a fix may not edit that file.
+#[path = "configured_model_algorithm/training_image_resolution.rs"]
+mod training_image_resolution;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;

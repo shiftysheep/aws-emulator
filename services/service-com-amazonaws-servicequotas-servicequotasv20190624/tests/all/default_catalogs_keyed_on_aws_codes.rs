@@ -75,7 +75,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "dynamodb",
         service_name: "Amazon DynamoDB",
-        quota_count: 13,
+        quota_count: 16,
         withdrawn: &[
             "AccountLevelWriteThroughputLimit",
             "GlobalSecondaryIndexesPerTable",
@@ -84,7 +84,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "ebs",
         service_name: "Amazon Elastic Block Store (Amazon EBS)",
-        quota_count: 43,
+        quota_count: 46,
         withdrawn: &["SnapshotsPerRegion", "StorageForGeneralPurposeSSDGp3VolumesInTiB"],
     },
     Catalog {

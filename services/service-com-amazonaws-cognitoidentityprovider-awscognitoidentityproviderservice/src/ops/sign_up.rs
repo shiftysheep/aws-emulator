@@ -652,9 +652,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
         let mut attributes = crate::state::stored_attribute_values(pool, &requested_attributes);
         let missing = pool.unset_required_attributes(&attributes);
         if let Some(name) = missing.first() {
-            return Err(invalid_parameter(format!(
-                "Attributes did not conform to the schema: {name}: The attribute is required"
-            )));
+            // An attribute the pool's schema marks required and this registration
+            // carries no value for leaves an account the schema itself says is
+            // incomplete, so no user is created and the finding names the attribute by
+            // the namespaced path the pool's directory holds it under
+            // ([`crate::state::schema_required_attribute_message`]).
+            return Err(invalid_parameter(
+                crate::state::schema_required_attribute_message(name),
+            ));
         }
         // "The username of the user that you want to sign up. The value of this
         // parameter is typically a username, but can be any alias attribute in
@@ -770,6 +775,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
             software_token_key: None,
             pending_software_token_key: None,
             password_attempts: crate::state::PasswordAttempts::default(),
+            hourly_attempts: crate::state::HourlyAttempts::default(),
             web_authn_mfa_enabled: None,
             // The registration this call logs is appended once the user is
             // stored, so the history it starts out with is empty.

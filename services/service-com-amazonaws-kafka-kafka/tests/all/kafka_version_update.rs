@@ -28,6 +28,8 @@
 //! ARN, the kind of stale version, the cluster state and kind, and how many
 //! revisions the named configuration holds.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
     BAD_REQUEST_MESSAGE, CLUSTER_ARN_MEMBER, KAFKA_VERSION_ACTIVE,
@@ -37,8 +39,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    assert_cluster_state_refusal, pct, poll_until_active, sleep_past_activation, ClusterRequest,
-    ConfigurationRequest, Emulator, Reply, ACCOUNT, REGION,
+    assert_cluster_state_refusal, hold_until, pct, poll_until_active, sleep_past_activation,
+    ClusterRequest, ConfigurationRequest, Emulator, Owed, Reply, ACCOUNT, HELD_WINDOW, REGION,
 };
 
 /// `PUT /v1/clusters/{ClusterArn}/version` — the route this suite drives, with
@@ -319,7 +321,10 @@ async fn an_update_lands_the_target_version_once_the_clock_owes_it() {
 
         // The brokers are reinstalled by the operation the call filed, not where
         // the call stands: the caller's first read reports the cluster UPDATING
-        // under that operation, still running the version it is upgrading off.
+        // under that operation, still running the version it is upgrading off. The
+        // window is held open by the instant the service stored for it, so every
+        // read below is taken inside it however long the reads before it take.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), HELD_WINDOW);
         let rolling = emulator.describe(&arn).await;
         assert_eq!(
             rolling.at("/clusterInfo/state").as_str(),
@@ -395,6 +400,9 @@ async fn an_update_lands_the_target_version_once_the_clock_owes_it() {
             operation.at("/clusterOperationInfo/targetClusterInfo/kafkaVersion")
         );
 
+        // The window ENDS once the operation is due, which the next read
+        // materialises.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), Duration::ZERO);
         poll_until_active(&emulator, &arn, case).await;
         let after = emulator.describe(&arn).await;
         assert_eq!(
@@ -750,9 +758,11 @@ async fn a_stale_version_or_an_unupdatable_cluster_is_refused() {
         after.body
     );
 
-    // A cluster still being provisioned has no settled software to update.
+    // A cluster still being provisioned has no settled software to update. The
+    // phase is held open by the instant the service stored for the activation, so
+    // the update is made inside it however long the read before it takes.
     let creating = emulator
-        .create_ok(&ClusterRequest {
+        .create_held_creating(&ClusterRequest {
             kafka_version: "3.8.x",
             ..ClusterRequest::named("still-creating")
         })
@@ -768,7 +778,12 @@ async fn a_stale_version_or_an_unupdatable_cluster_is_refused() {
     // The refusal is about the STATE the cluster is in, which the service words in
     // one sentence naming the states a change is accepted from.
     assert_cluster_state_refusal(&reply, "creating");
-    sleep_past_activation();
+    hold_until(
+        &emulator,
+        Owed::ClusterActivation(&creating),
+        Duration::ZERO,
+    );
+    poll_until_active(&emulator, &creating, "creating").await;
     assert_eq!(
         reported_kafka_version(&emulator, &creating).await,
         "3.8.x",

@@ -252,20 +252,16 @@ struct Expected {
 }
 
 impl Expected {
-    /// The gateway a request that names nothing but the action and the type gets: no
-    /// Availability Zone, no tags, and the ASN default `CreateVpnGatewayRequest$AmazonSideAsn`
-    /// publishes, which this crate holds in one place.
+    /// The gateway a request that names nothing but the action and the type gets: no tags, and
+    /// the ASN default `CreateVpnGatewayRequest$AmazonSideAsn` publishes, which this crate holds
+    /// in one place. No Availability Zone either — a virtual private gateway is regional, so a
+    /// gateway reports none whatever the request named for it.
     fn defaults() -> Self {
         Self {
             availability_zone: None,
             amazon_side_asn: ec2::state::DEFAULT_AMAZON_SIDE_ASN.to_string(),
             tags: Vec::new(),
         }
-    }
-
-    fn with_zone(mut self, zone: &str) -> Self {
-        self.availability_zone = Some(zone.to_string());
-        self
     }
 
     fn with_asn(mut self, asn: i64) -> Self {
@@ -337,12 +333,12 @@ async fn create_vpn_gateway_stores_the_request_and_round_trips_through_describe(
         (
             "the Region's first Availability Zone",
             vec![param("AvailabilityZone", &zone_name(0))],
-            Expected::defaults().with_zone(&zone_name(0)),
+            Expected::defaults(),
         ),
         (
             "another Availability Zone of the same Region",
             vec![param("AvailabilityZone", &zone_name(2))],
-            Expected::defaults().with_zone(&zone_name(2)),
+            Expected::defaults(),
         ),
         (
             "the 16-bit ASN range's floor",
@@ -384,7 +380,6 @@ async fn create_vpn_gateway_stores_the_request_and_round_trips_through_describe(
                 params
             },
             Expected::defaults()
-                .with_zone(&zone_name(1))
                 .with_asn(65_000)
                 .with_tags(&[("Name", "beta"), ("Tier", "edge"), ("Owner", "TeamA")]),
         ),
@@ -780,12 +775,12 @@ async fn describe_vpn_gateways_narrows_by_id_and_by_every_documented_filter() {
             all.clone(),
         ),
         (
-            "availability-zone",
+            "availability-zone, which no gateway reports one of",
             filters(&[("availability-zone", &[zone_name(0).as_str()])]),
-            vec![first.clone()],
+            Vec::new(),
         ),
         (
-            "availability-zone, which the second gateway carries none of",
+            "availability-zone, naming another zone of the Region",
             filters(&[("availability-zone", &[zone_name(2).as_str()])]),
             Vec::new(),
         ),

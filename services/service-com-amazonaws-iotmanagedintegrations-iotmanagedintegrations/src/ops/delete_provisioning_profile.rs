@@ -2,6 +2,11 @@
 
 //! @op DeleteProvisioningProfile
 //!
+//! Removes the provisioning profile `Identifier` names from `crate::state`'s
+//! `provisioning_profiles` store, after resolving the account's provisioning configuration
+//! record for the request's region — the record profiles hang off, which a region's first
+//! create writes.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -192,6 +197,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
+
+        // The account's PROVISIONING ACCOUNT CONFIGURATION record is resolved before the
+        // profile the request addressed: provisioning profiles hang off that account-level
+        // record, so an account that has never set provisioning up in this region is told
+        // WHICH record is missing — the configuration, not the profile
+        // (`crate::state::provisioning_account_configuration_not_found`). A region whose
+        // first profile has been created holds that record from then on, so from that call
+        // on an identifier nothing holds states the profile's own absence instead.
+        if !store.has_provisioning_account_configuration(&region) {
+            drop(store);
+            audit(&akid, &region, "not-found");
+            return Err(
+                DeleteProvisioningProfileErrorModeled::ResourceNotFoundException(
+                    crate::state::provisioning_account_configuration_not_found(),
+                )
+                .into(),
+            );
+        }
 
         // A provisioning profile is regional, as every resource of this service is: only the
         // region that created it resolves — and deletes — it.

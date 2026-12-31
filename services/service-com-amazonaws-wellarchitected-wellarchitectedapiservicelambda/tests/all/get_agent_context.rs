@@ -30,13 +30,13 @@
 //! one `assert_not_found` of `super::workload_harness`, and the profile the contexts hang
 //! off is minted by `super::agent_goals::profile_arn_of`.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::agent_contexts::{
     assert_summary_matches, context_rows, create_context, get_context, id_of, summary,
 };
 use super::agent_goals::{absent_profile_arn, profile_arn_of};
-use super::workload_harness::{assert_not_found, member, Answer, Client};
+use super::workload_harness::{assert_not_found, Answer, Client};
 
 /// `ResourceNotFoundException$ResourceType` for a context of an agent profile, as this
 /// service names it. `ExceptionResourceType` is a free-form string
@@ -80,18 +80,6 @@ fn assert_context_not_found(answer: &Answer, profile_arn: &str, id: &str, case: 
         &format!("{profile_arn}.{id}"),
         &format!("context with ID {id} in an agent profile with ARN {profile_arn}"),
     );
-}
-
-/// Whether `message` names `member_name` as a MEMBER rather than as a fragment of another
-/// word: the short member names these labels carry (`id`) occur inside words a refusal
-/// may well use ("invalid"), so the name has to stand on its own.
-fn names_member(message: &str, member_name: &str) -> bool {
-    let is_word_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    message.match_indices(member_name).any(|(at, _)| {
-        let before = message[..at].chars().next_back();
-        let after = message[at + member_name.len()..].chars().next();
-        before.is_none_or(|c| !is_word_char(c)) && after.is_none_or(|c| !is_word_char(c))
-    })
 }
 
 /// The same `UUID` with its last hex digit moved on, so the value differs from the stored
@@ -373,20 +361,25 @@ async fn a_malformed_context_path_identifier_is_refused_as_a_validation_exceptio
             answer.error_code, "ValidationException",
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
-        assert!(
-            names_member(member(&answer, "Message"), member_name),
+        // This surface states one DIAGNOSTIC per offending member: the sentence states the
+        // class of the failure and carries nothing from the request, and the member whose
+        // value broke its published expression is the one `Fields` entry.
+        assert_eq!(
+            (
+                answer.body.get("Message"),
+                answer.body.get("Reason"),
+                answer.body.get("Fields"),
+            ),
+            (
+                Some(&json!("One or more fields failed validation")),
+                Some(&json!("FIELD_VALIDATION_FAILED")),
+                Some(&json!([{
+                    "Name": member_name,
+                    "Message": "Value does not match the required format",
+                }])),
+            ),
             "case {case:?}: the refusal must name the member {member_name:?} on its own, \
              got {answer:?}"
-        );
-        // A label value refused while the request is still being read as a shape is not
-        // classified: `Reason` and `Fields` describe a rule the service ran over a
-        // request it could read, and no rule ran here — the envelope
-        // `super::review_template_lens_review_reads` pins for the same class.
-        assert_eq!(
-            (answer.body.get("Reason"), answer.body.get("Fields")),
-            (None, None),
-            "case {case:?}: a label outside its shape's constraints carries the Message \
-             alone, got {answer:?}"
         );
     }
 

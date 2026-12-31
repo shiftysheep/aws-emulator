@@ -60,7 +60,7 @@ const ACTION: &str = "CreateTransitGatewayVpcAttachment";
 const BOUNDARY_MISSING_MEMBER: &str = "MissingParameter";
 
 /// The code that same validator refuses a value outside a modelled enum with.
-const BOUNDARY_ENUM_VIOLATION: &str = "ValidationError";
+const BOUNDARY_ENUM_VIOLATION: &str = "InvalidParameterValue";
 
 /// A well-formed EC2 id suffix — 17 lowercase hex digits — that nothing in this store mints,
 /// so an id built from it is well formed and names no resource.
@@ -842,7 +842,7 @@ async fn the_create_refuses_a_parent_it_cannot_attach() {
             param("TagSpecifications.1.Tag.1.Value", "attachment"),
         ],
         code: INVALID_PARAMETER_VALUE.to_string(),
-        message: format!("'vpc' is not a valid resource type for tagging on {ACTION}"),
+        message: "'vpc' is not a valid taggable resource type for this operation.".to_string(),
     });
 
     let before = fixture.stored_attachments();

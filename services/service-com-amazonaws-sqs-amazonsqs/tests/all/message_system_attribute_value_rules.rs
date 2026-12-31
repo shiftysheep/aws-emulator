@@ -19,11 +19,18 @@
 //! logical types, bare and with a custom label, and one that is no type of this API), WHICH
 //! rule the value breaks (absent, empty, in the field another type names, not a number, past
 //! the published precision, past the published magnitude, holding a character the API does
-//! not admit, carrying a reserved list member), and the OPERATION the attribute arrives on —
+//! not admit), and the OPERATION the attribute arrives on —
 //! `SendMessage`, where the sentence lands in the answer's `message`, and one entry of
 //! `SendMessageBatch`, where it lands in that entry's `Message`. The last test drives the
 //! same cast rule through both attribute maps and several attribute names, so neither the
 //! map's wording nor the name can be fixed text.
+//!
+//! Two faults of a system attribute's value are NOT rows here, because they are not refusals
+//! of a value this class words: a value carried in one of the two list members the shape
+//! reserves for future use is the operation not supporting list values at all
+//! ([`super::attribute_list_values`]), and a `DataType` the request states nowhere or states
+//! empty is refused for the type it does not carry
+//! ([`super::attribute_type_and_value_count`]).
 
 use serde_json::{json, Value};
 
@@ -170,18 +177,6 @@ fn rows() -> Vec<(&'static str, Value, String)> {
                 "Message system attribute '{NAME}' value contains invalid binary character \
                  '#x0'. You must use only the following supported characters: #x9 | #xA | \
                  #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]."
-            ),
-        ),
-        (
-            "a value carried in a member the shape reserves for future use",
-            json!({
-                "DataType": "String",
-                "StringValue": TRACE_HEADER,
-                "StringListValues": [],
-            }),
-            format!(
-                "Message system attribute '{NAME}' carries StringListValues, which is not \
-                 implemented and is reserved for future use."
             ),
         ),
     ]

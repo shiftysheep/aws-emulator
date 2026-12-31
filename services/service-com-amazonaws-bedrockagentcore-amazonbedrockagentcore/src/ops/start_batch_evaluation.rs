@@ -14,7 +14,8 @@
 //! documents a limit on — a result group under this service's own reserved namespace, a
 //! metrics namespace under the one AWS keeps for itself, a group named beside the destination
 //! it does not apply under — is REFUSED here rather than started, as is a data source that
-//! names its log groups both ways or neither.
+//! names its log groups both ways or neither, one whose time range does not run forwards, and
+//! per-session metadata past the length its own list declares.
 //!
 //! The response is 202 Accepted, so the job is `PENDING` and runs through the rest of
 //! its lifecycle on the clock ([`crate::state::BatchEvaluationRecord::status_as_of`]) —
@@ -35,9 +36,13 @@
 //! dataset run without what the model documents must accompany it.
 //!
 //! `clientToken` is an `@idempotencyToken`, so a replayed token answers with the job it
-//! already started rather than starting a second one. Two starts that carry no token, or
-//! different ones, are two jobs even when they name the same `batchEvaluationName`: each
-//! gets its own `batchEvaluationId`.
+//! already started rather than starting a second one. A token identifies ONE request, so it is
+//! the job's own REQUEST a replay is judged against
+//! ([`crate::state::batch_evaluation_request_fingerprint`]): the same token beside the same
+//! payload is that replay, and the same token beside any other payload is a second request,
+//! which is refused rather than answered with a job it did not ask for. Two starts that carry no
+//! token, or different ones, are two jobs even when they name the same `batchEvaluationName`:
+//! each gets its own `batchEvaluationId`.
 //!
 //! ## Shape of an operation
 //!
@@ -220,6 +225,21 @@ fn refused(member: &str, message: String) -> StartBatchEvaluationErrorModeled {
     })
 }
 
+/// Refuse a start whose `clientToken` already started a job from ANOTHER request.
+///
+/// A spent token carrying another request is a conflict with the job that token already started,
+/// not malformed input: the token names an existing resource and this request asks for a
+/// different one, which is the state conflict `ConflictException` (409) is modelled for on this
+/// operation — so no member is named, because the parameter at fault is not what has to change
+/// ([`crate::state::batch_evaluation_client_token_mismatch_message`]).
+fn spent_token(client_token: &str) -> StartBatchEvaluationErrorModeled {
+    StartBatchEvaluationErrorModeled::ConflictException(ConflictException {
+        message: Some(crate::state::batch_evaluation_client_token_mismatch_message(
+            client_token,
+        )),
+    })
+}
+
 /// Refuse a start whose `kmsKeyArn` names a key this job may not be started under.
 ///
 /// WHOSE permission is missing is what the answer differs by ([`crate::state::KeyUnusable`]). A
@@ -300,6 +320,91 @@ fn output_destination_limits(
         }
     }
     Ok(())
+}
+
+/// The most per-session metadata entries one start may carry: `EvaluationMetadata`'s
+/// `sessionMetadata` targets `SessionMetadataList`, a `@length(max: 500)` list (source:
+/// smithy_query query="shape" shape="EvaluationMetadata,SessionMetadataList").
+const MAX_SESSION_METADATA: i64 = 500;
+
+/// Hold the list this request carries INSIDE a union member to the `@length` bound the model
+/// declares for it.
+///
+/// A constraint of a member the framework's validating walk reads is refused ahead of this
+/// handler, but that walk reads a constraint off the member schema codegen attached the trait
+/// to, and a UNION member's schema carries none — so a list a union member carries reaches the
+/// handler unmeasured, whatever the model declares for it. `evaluationMetadata` is a union whose
+/// one member is such a list, so this operation measures it itself, in the words the boundary
+/// states the same violation in ([`outside_modelled_length`]) and before any job is started.
+fn session_metadata_within_bound(
+    input: &StartBatchEvaluationInput,
+) -> Result<(), StartBatchEvaluationErrorModeled> {
+    let Some(EvaluationMetadata::sessionMetadata(entries)) = input.evaluation_metadata.as_ref()
+    else {
+        return Ok(());
+    };
+    if i64::try_from(entries.len()).unwrap_or(i64::MAX) <= MAX_SESSION_METADATA {
+        return Ok(());
+    }
+    Err(outside_modelled_length(
+        SESSION_METADATA_MEMBER,
+        ::smithy_server_runtime::ViolationKind::MaxLength(MAX_SESSION_METADATA),
+    ))
+}
+
+/// The `evaluationMetadata.sessionMetadata` member path a refusal names.
+const SESSION_METADATA_MEMBER: &str = "evaluationMetadata.sessionMetadata";
+
+/// The refusal of a member outside a `@length` bound the model declares for it, worded by the
+/// one place this service states a broken requirement
+/// ([`crate::service::validation::stated_envelope`]) — so one bound does not read two ways
+/// depending on which layer measured the value, and a COLLECTION's refusal names the member path
+/// and the requirement with no count of a caller's own in it.
+fn outside_modelled_length(
+    member: &str,
+    broken: ::smithy_server_runtime::ViolationKind,
+) -> StartBatchEvaluationErrorModeled {
+    refused(
+        member,
+        crate::service::validation::stated_envelope(&[::smithy_server_runtime::Violation {
+            path: member.to_string(),
+            kind: broken,
+            value: None,
+            sensitive: false,
+        }]),
+    )
+}
+
+/// The `timeRange` member path a refusal of the range names.
+const TIME_RANGE_MEMBER: &str = "timeRange";
+
+/// How the TIME RANGE a data source selects its sessions by has to run: a range selects
+/// "sessions with activity at or after" its `startTime` and "sessions with activity before" its
+/// `endTime` (source: smithy_query query="shape" shape="SessionFilterConfig"), so one whose
+/// start is not before its end selects no session at all and no job is started for it
+/// ([`crate::state::time_range_runs_forwards`]).
+///
+/// BOTH data sources are held to it — the one that reads log groups and the one that reads an
+/// online evaluation configuration — because the range is the same shape on both and selects
+/// sessions the same way; a source that carries no range, or only one side of one, bounds
+/// nothing and is held to nothing.
+fn time_range_runs_forwards(
+    input: &StartBatchEvaluationInput,
+) -> Result<(), StartBatchEvaluationErrorModeled> {
+    let stated = match &input.data_source_config {
+        DataSourceConfig::cloudWatchLogs(source) => source
+            .filter_config
+            .as_ref()
+            .and_then(|filter| filter.time_range.as_ref()),
+        DataSourceConfig::onlineEvaluationConfigSource(source) => source.time_range.as_ref(),
+    };
+    match stated {
+        Some(range) if !crate::state::time_range_runs_forwards(range) => Err(refused(
+            TIME_RANGE_MEMBER,
+            crate::state::BATCH_EVALUATION_TIME_RANGE_ORDER_MESSAGE.to_string(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// How a `cloudWatchLogs` data source may name the log groups its traces are read from:
@@ -476,20 +581,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `clientToken` is an `@idempotencyToken` whose documented effect is that a token
         // matching an earlier request is ignored rather than refused: answer with the job
-        // that token already started, so no second job is started.
+        // that token already started, so no second job is started. A token coming back beside
+        // ANOTHER request is not that earlier request at all, so it cannot be answered with
+        // that job and is refused as the spent token it is rather than starting a second one.
         //
         // The store is read inside a block of its own: the dataset run and the job's key are
         // resolved against the services that own them, so no guard of this plane's store is
         // held while either is read.
+        let request_fingerprint = crate::state::batch_evaluation_request_fingerprint(&input);
         if let Some(token) = input.client_token.as_deref() {
             let replayed = {
                 let store = state.lock();
-                store
-                    .batch_evaluation_for_token(token)
-                    .map(|started| started_output(started, ::std::time::SystemTime::now()))
+                store.batch_evaluation_for_token(token).map(|started| {
+                    if started.was_started_with(&request_fingerprint) {
+                        Ok(started_output(started, ::std::time::SystemTime::now()))
+                    } else {
+                        Err(spent_token(token))
+                    }
+                })
             };
-            if let Some(output) = replayed {
-                return Ok(output);
+            if let Some(answered) = replayed {
+                return answered.map_err(Into::into);
             }
         }
 
@@ -500,6 +612,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // accepts, so a request that breaks one is refused rather than started as a job whose
         // configuration AWS would not take.
         data_source_log_groups(&input)?;
+        time_range_runs_forwards(&input)?;
+        session_metadata_within_bound(&input)?;
         output_destination_limits(&input)?;
 
         // The dataset run this job will carry out, SETTLED at the instant it starts: the
@@ -555,6 +669,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.tags.clone(),
             input.kms_key_arn.clone(),
             created_at,
+            request_fingerprint,
         );
         // The customer managed key this job would encrypt its data under is judged BEFORE the
         // job is stored, by the service that owns the key: the data key the job's data is

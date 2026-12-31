@@ -23,7 +23,7 @@
 //! the output location the submission named ([`job_output`]) before that outcome is
 //! reported.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
@@ -46,9 +46,9 @@ pub mod job_events;
 pub mod job_output;
 
 use crate::ops::types::{
-    AssetProcessingConfiguration, Blueprint, DataAutomationConfiguration, EncryptionConfiguration,
-    InternalServerException, NotificationConfiguration, ResourceNotFoundException, Tag,
-    TimestampSegment, VideoSegmentConfiguration,
+    AccessDeniedException, AssetProcessingConfiguration, Blueprint, DataAutomationConfiguration,
+    EncryptionConfiguration, InternalServerException, NotificationConfiguration,
+    ResourceNotFoundException, Tag, TimestampSegment, ValidationException, VideoSegmentConfiguration,
 };
 
 /// The region every ARN this service mints falls back to when the request carries no
@@ -83,9 +83,23 @@ pub const CREATED_FOR: Duration = Duration::from_millis(300);
 /// own span inside the 250–750 ms window.
 pub const IN_PROGRESS_FOR: Duration = Duration::from_millis(300);
 
-/// The modelled `TagList` bound (`@length(min: 0, max: 200)`): the most tags one
-/// resource can carry.
+/// The modelled `TagList` bound (`@length(min: 0, max: 200)`): the most elements the
+/// list of tags one request carries may hold, which the framework's boundary walk
+/// enforces on the member itself.
+///
+/// It is NOT the ceiling on the tag set a request leaves behind: that is the smaller
+/// [`MAX_USER_TAGS`], which no Smithy trait can state because it is a bound on the
+/// RESULTANT set rather than on one request's list.
 pub const MAX_TAGS: usize = 200;
+
+/// The most USER tags the tag set a request would leave on one resource may hold.
+///
+/// AWS's tagging front end applies this ceiling to every resource it tags, and the
+/// service's own model cannot state it: it bounds the set a request RESULTS in — the tags
+/// already stored merged with the ones submitted — rather than the length of any one
+/// member. So it is applied here, by every operation that can grow a resource's tag set
+/// ([`resultant_tag_set_refusal`]).
+pub const MAX_USER_TAGS: usize = 50;
 
 /// The modelled `TagKey` pattern, verbatim (`smithy_query` shape `TagKey`).
 ///
@@ -305,6 +319,40 @@ pub fn malformed_tag_key_refusal(tag_keys: &[String]) -> Option<String> {
     malformed_tag_key_refusal_at(tag_keys.iter().map(String::as_str), tag_keys_member_path)
 }
 
+/// Why a request whose resultant tag set would hold more than [`MAX_USER_TAGS`] user tags
+/// is refused.
+///
+/// The sentence the tagging front end answers with, which carries NOTHING from the request
+/// or from state: not the resource, not the keys, not how many were submitted. Only the
+/// ceiling itself is filled in, from the constant that is also what the gate applies, so
+/// the limit a caller is told cannot drift from the limit it was held to.
+pub fn resultant_tag_set_message() -> String {
+    format!(
+        "Error processing tags: The resultant tag set must not have more than \
+         {MAX_USER_TAGS} user tags."
+    )
+}
+
+/// The refusal the tag set a request would RESULT in earns, or `None` when that set is
+/// within [`MAX_USER_TAGS`].
+///
+/// `resultant_keys` is every key the resource would carry once the request were applied:
+/// the submitted keys for an operation that mints a resource with tags, the stored keys
+/// merged with the submitted ones for an operation that edits them. Counted as a SET,
+/// because a key repeated in one request, or one that overwrites a stored tag, is still
+/// one tag and grows the resultant set by nothing.
+///
+/// Single-homed here, beside the tag-key rule, because every operation that can grow a
+/// resource's tag set is held to the same ceiling and the refusal has to read identically
+/// whichever one of them a caller asked — and it is applied BEFORE anything is minted or
+/// stored, so a refused request leaves the resource, and the store, exactly as they were.
+pub fn resultant_tag_set_refusal<'a>(
+    resultant_keys: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let distinct: BTreeSet<&str> = resultant_keys.into_iter().collect();
+    (distinct.len() > MAX_USER_TAGS).then(resultant_tag_set_message)
+}
+
 /// Why a submission that names neither a data-automation project nor an inline blueprint
 /// is refused.
 ///
@@ -372,13 +420,20 @@ fn names_account_owned_resource(arn: &str) -> bool {
 
 /// Why a submission naming a data-automation project no such account holds is refused.
 ///
+/// AWS's own sentence for that refusal, which is entirely fixed text: it echoes neither
+/// the submitted ARN nor anything from state, and it tells the caller only to verify the
+/// ARN — because the refusal deliberately does not distinguish a project that is absent
+/// from one the caller may not use ([`unresolved_reference_refusal`]).
+pub const PROJECT_NOT_FOUND_MESSAGE: &str =
+    "Data automation project does not exist, please verify the ARN and try again.";
+
+/// Why a submission naming a blueprint no such account holds is refused.
+///
 /// Worded as this service words the sibling refusal for the one resource it owns itself
 /// ([`INVOCATION_NOT_FOUND_MESSAGE`]): the resource kind and the member that names it,
-/// with the caller's ARN NOT echoed back.
-pub const PROJECT_NOT_FOUND_MESSAGE: &str = "Data Automation Project ARN not found.";
-
-/// Why a submission naming a blueprint no such account holds is refused — the same
-/// wording rule as [`PROJECT_NOT_FOUND_MESSAGE`], for the other referenced resource.
+/// with the caller's ARN NOT echoed back. NO RECORDING covers this half of the rule —
+/// unlike [`PROJECT_NOT_FOUND_MESSAGE`], which is AWS's own sentence — so a later one
+/// showing how AWS words it settles the wording, and would change only this constant.
 pub const BLUEPRINT_NOT_FOUND_MESSAGE: &str = "Blueprint ARN not found.";
 
 /// The refusal a submission's REFERENCED resources earn, or `None` when every one of them
@@ -389,9 +444,24 @@ pub const BLUEPRINT_NOT_FOUND_MESSAGE: &str = "Blueprint ARN not found.";
 /// resources belong to the data-automation build-time service, which has to be read
 /// before a job can start — the project's output configuration, or the blueprint's
 /// schema, IS the extraction the job performs — so a reference that resolves to nothing
-/// describes no job. The model gives this operation no `ResourceNotFoundException`, so
-/// the refusal is its `ValidationException` (HTTP 400), raised before anything is minted
-/// and so leaving no record behind.
+/// describes no job. Either refusal is raised before anything is minted, and so leaves no
+/// record behind.
+///
+/// The two references are refused in DIFFERENT classes, and the project's is the
+/// load-bearing one. A project reference that resolves to nothing answers the ACCESS-DENIED
+/// class — `AccessDeniedException`, with the client-error status this service's wire
+/// carries for it (HTTP 400, [`crate::scaffolded::Scaffolded::ClientError`], rather than the
+/// 403 its shape's advisory `@httpError` declares) — because that one answer covers both a
+/// project that does not exist and a project the caller may not use: splitting the absent
+/// case out into a validation error would turn the refusal into an oracle for which project
+/// ids an account holds. A blueprint reference keeps the `ValidationException` (HTTP 400)
+/// this service has always answered it with; no recording covers that half.
+///
+/// `access_denied` and `validation` are the calling operation's own error variants — the
+/// shapes themselves are the generated structs every operation here shares, so the variant
+/// constructors are all that differ between callers, and EVERYTHING else about either
+/// refusal (the shape, the sentence, the status decision) lives here once, the way
+/// [`unknown_invocation_refusal`] holds the refusal of an ARN naming nothing.
 ///
 /// Resolution reads the owning service's own store through its public
 /// `state::service_state`, the way a sibling crate reads another service's state
@@ -409,11 +479,13 @@ pub const BLUEPRINT_NOT_FOUND_MESSAGE: &str = "Blueprint ARN not found.";
 /// all, which is only the case for an engine kind this emulator does not mount; on the
 /// shared in-memory engine the store is always readable, and an empty one resolves
 /// nothing, so every account-owned reference is refused until something creates it.
-pub fn unresolved_reference_refusal<Eng: Send + Sync + 'static>(
+pub fn unresolved_reference_refusal<Eng: Send + Sync + 'static, E>(
     engine: &Eng,
     data_automation_configuration: Option<&DataAutomationConfiguration>,
     blueprints: Option<&[Blueprint]>,
-) -> Option<&'static str> {
+    access_denied: impl FnOnce(AccessDeniedException) -> E,
+    validation: impl FnOnce(ValidationException) -> E,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
     let control_plane = build_time::service_state(engine)?;
     let store = control_plane.lock();
 
@@ -422,7 +494,11 @@ pub fn unresolved_reference_refusal<Eng: Send + Sync + 'static>(
         .filter(|arn| names_account_owned_resource(arn))
         .is_some_and(|arn| !store.projects.contains_key(arn));
     if unknown_project {
-        return Some(PROJECT_NOT_FOUND_MESSAGE);
+        return Some(crate::scaffolded::Scaffolded::client_error(access_denied(
+            AccessDeniedException {
+                message: Some(PROJECT_NOT_FOUND_MESSAGE.to_string()),
+            },
+        )));
     }
 
     let unknown_blueprint = blueprints.unwrap_or_default().iter().any(|blueprint| {
@@ -430,7 +506,11 @@ pub fn unresolved_reference_refusal<Eng: Send + Sync + 'static>(
             && !store.blueprints.contains_key(&blueprint.blueprint_arn)
     });
     if unknown_blueprint {
-        return Some(BLUEPRINT_NOT_FOUND_MESSAGE);
+        return Some(crate::scaffolded::Scaffolded::Modeled(validation(
+            ValidationException {
+                message: Some(BLUEPRINT_NOT_FOUND_MESSAGE.to_string()),
+            },
+        )));
     }
 
     None
@@ -514,23 +594,6 @@ pub fn unknown_invocation_refusal<E>(
     }))
 }
 
-/// What this service answers when a tag edit would take one invocation past [`MAX_TAGS`]
-/// — the message behind `ServiceQuotaExceededException` for `TagResource`.
-///
-/// AWS's own wording for this error class, which is ENTIRELY fixed text: it names no
-/// resource, no count and no limit, so there is no variable part to fill and nothing the
-/// caller sent can reach it. The quota is cumulative per resource, so one sentence covers
-/// both halves of it — a single request carrying too many tags, and a request whose tags
-/// would take the resource past the bound.
-pub const TAG_QUOTA_MESSAGE: &str = "The number of the provided tags is beyond the limit, \
-                                     or the number of total tags you are trying to attach \
-                                     to the specified resource exceeds the limit.";
-
-/// [`TAG_QUOTA_MESSAGE`], as the owned `String` the modelled error member holds.
-pub fn tag_quota_message() -> String {
-    TAG_QUOTA_MESSAGE.to_string()
-}
-
 /// The account field of an ARN that marks a resource AWS itself owns rather than one an
 /// account created — see [`SERVICE_OWNED_ACCOUNT`], which this is the authorization side
 /// of: an AWS-owned profile belongs to no account, so no caller is foreign to it.
@@ -576,9 +639,8 @@ pub fn cross_account_profile_refusal(data_automation_profile_arn: &str) -> Optio
 /// behind `ServiceQuotaExceededException` for the two invoke operations.
 ///
 /// Carries only [`MAX_INVOCATIONS`], this service's own constant, and NOTHING taken from
-/// the request. NO RECORDING covers this refusal — the bound itself is the emulator's —
-/// so unlike [`TAG_QUOTA_MESSAGE`], whose wording is AWS's own for that error class, this
-/// sentence is the service's own and states the bound it enforces.
+/// the request. NO RECORDING covers this refusal — the bound itself is the emulator's — so
+/// the sentence is the service's own and states the bound it enforces.
 pub fn invocation_quota_message() -> String {
     format!("Cannot have more than {MAX_INVOCATIONS} data automation invocations in progress")
 }

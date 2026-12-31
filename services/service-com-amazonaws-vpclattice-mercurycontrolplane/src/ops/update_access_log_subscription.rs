@@ -207,6 +207,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(not_found(&input.access_log_subscription_identifier));
         };
+        // ONE subscription per resource per destination TYPE, the same rule the create is
+        // held to: an update that would move this subscription onto a type the resource it
+        // monitors already delivers to through ANOTHER subscription is refused, rather than
+        // leaving the resource with two deliveries of one type.
+        let monitored = store
+            .access_log_subscriptions
+            .get(&id)
+            .map(|subscription| subscription.resource_id.clone())
+            .unwrap_or_default();
+        if let Some(existing) = store
+            .access_log_subscription_to_destination_type(&monitored, &destination)
+            .filter(|existing| existing.id != id)
+        {
+            return Err(UpdateAccessLogSubscriptionErrorModeled::ConflictException(
+                crate::state::conflict(
+                    crate::state::ResourceKind::AccessLogSubscription,
+                    &existing.id,
+                    crate::state::DUPLICATE_SUBSCRIPTION_MESSAGE.to_string(),
+                ),
+            )
+            .into());
+        }
         let now = std::time::SystemTime::now();
         let Some(subscription) = store.access_log_subscriptions.get_mut(&id) else {
             return Err(not_found(&input.access_log_subscription_identifier));

@@ -212,6 +212,32 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
                 "write",
                 "for a table or global secondary index",
             )),
+        // The BULK-PUT planes of the account, each published under the code, with the name
+        // and at the limit the recorded listing states for it: how many objects ONE
+        // `BulkPutItems` call may carry, and how much data one of them may carry on a
+        // performance tier. The sentence published under either is not among the data
+        // available here, so each carries its own published NAME read as a statement of the
+        // bound it states, closed on the Developer Guide clause this service closes every row
+        // with ([`see_developer_guide`]) — this catalog's rendering of the row's own name
+        // rather than a limit or a rule stated here, replaced the moment the row's own
+        // sentence can be sourced.
+        quota("Maximum number of objects per BulkPutItems operation", 50_000.0)
+            .code("L-B0A68893")
+            .describe(&format!(
+                "The maximum number of objects per BulkPutItems operation. {}",
+                see_developer_guide("Limits", "limits-api")
+            )),
+        quota(
+            "Maximum BulkPutItems data size (Standard performance tier)",
+            100.0,
+        )
+        .code("L-B32F4AF0")
+        .unit("Gigabytes")
+        .describe(&format!(
+            "The maximum BulkPutItems data size, in GB, for a table in the standard \
+             performance tier. {}",
+            see_developer_guide("Limits", "limits-api")
+        )),
         // The LOWER bound of that same window, the other half of the pair, published under
         // the code the recorded listing states for it and likewise as not adjustable.
         quota("Minimum Incremental Export period window", 15.0)
@@ -278,5 +304,18 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
                 "The maximum number of tables that can be created per region. {}",
                 see_developer_guide("ServiceQuotas", "limits-tables")
             )),
+        // The `BulkPutItems` calls the account may have running at once on the ACCELERATED
+        // performance tier, published under the code and at the limit the recorded listing
+        // states for it, beside the data-size plane of the standard tier above.
+        quota(
+            "Concurrent BulkPutItems operations (Accelerated performance tier)",
+            5.0,
+        )
+        .code("L-FBBCE3E7")
+        .describe(&format!(
+            "The maximum number of concurrent BulkPutItems operations for a table in the \
+             accelerated performance tier. {}",
+            see_developer_guide("Limits", "limits-api")
+        )),
     ]
 }

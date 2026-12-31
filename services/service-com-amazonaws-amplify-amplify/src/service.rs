@@ -170,6 +170,34 @@ fn in_stated_value_order(refusal: &Refusal) -> Refusal {
     Refusal::Invalid(violations.iter().map(in_this_services_order).collect())
 }
 
+/// The `@pattern` expressions this service publishes EXACTLY as the model declares them,
+/// anchors included.
+///
+/// Source: the refusals recorded for this service. A `@pattern` clause quotes the expression
+/// the service publishes for the member's SHAPE, and this one API publishes both forms — the
+/// expression inside the whole-value pair for most of its shapes (`AppId` is stated
+/// `d[a-z0-9]+`), and the model's own text for the ones listed here. Which form a shape takes
+/// cannot be read off the text, since both are written `^…$` in the model, so it is reference
+/// data about the shape; keyed by the EXPRESSION, because what is published belongs to the
+/// shape and so holds for every member targeting it, in any operation and in whatever binding
+/// carried the value.
+const PUBLISHED_AS_DECLARED: &[&str] = &[crate::state::STACK_ARN_PATTERN];
+
+/// How this service quotes the expression a `@pattern` violation names: the model's own text
+/// for the expressions it publishes as declared, and that text without the whole-value anchor
+/// pair for every other.
+///
+/// The READING of the pair and the keying by expression are both `service-common`'s, called
+/// rather than restated, so every service recorded stating both forms shares one of them and
+/// only its own rows live in its own crate. The CHECK always uses the model's pattern as
+/// written, so this only changes how the expression is quoted back.
+fn stated_pattern(regex: &str) -> String {
+    ::service_common::validation::unanchored_unless_published_as_declared(
+        regex,
+        PUBLISHED_AS_DECLARED,
+    )
+}
+
 /// The enumerated value sets this service states in an order the model does not declare,
 /// each written in the order its own refusals state it.
 ///
@@ -688,16 +716,20 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // AWS answers that class as the `ValidationException` envelope the framework
         // already renders, with one difference in how a requirement is QUOTED: a
         // `@pattern` is stated WITHOUT the anchors a whole-value expression wraps it in,
-        // so a client that re-applies the reported expression gets the one AWS reports.
-        // That rendering is shared by every service on a JSON protocol, so it lives in
-        // `service-common` rather than here; the CHECK still uses the model's pattern as
-        // written, and the code, the status, the envelope, the member paths and every
-        // other requirement stay the framework's.
+        // except for the expressions this service publishes exactly as the model declares
+        // them ([`PUBLISHED_AS_DECLARED`]), so a client that re-applies the reported
+        // expression gets the one AWS reports. That rendering is shared by every service
+        // on a JSON protocol, so it lives in `service-common` rather than here; the CHECK
+        // still uses the model's pattern as written, and the code, the status, the
+        // envelope, the member paths and every other requirement stay the framework's.
         //
         // What this service chooses beyond that is the ORDER an enumerated value set is
         // stated in ([`in_stated_value_order`]), which is not the order the model
         // declares it in.
-        ::service_common::aws_validation_refusal(&in_stated_value_order(refusal))
+        ::service_common::validation_message::aws_validation_refusal_with(
+            &in_stated_value_order(refusal),
+            stated_pattern,
+        )
     }
 
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {

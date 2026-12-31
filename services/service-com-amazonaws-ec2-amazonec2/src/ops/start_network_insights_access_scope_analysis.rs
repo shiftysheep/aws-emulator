@@ -188,9 +188,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered with the analysis the first request started. "Do not reuse a client token
         // with different requests, unless the requests are identical"
         // (`IdempotentParameterMismatch`), and what makes two of these requests different is
-        // the scope they analyze — the tags are the only other member, and they name no
-        // other resource. Refused before the DryRun check below, because a dry run of a
-        // request that would have been refused is refused with that reason.
+        // the scope they analyze and the tags they assign — the two members the request itself
+        // carries. The tags compared are the ones each REQUEST named
+        // (`NetworkInsightsAccessScopeAnalysisRecord::requested_tags`) rather than the ones the
+        // analysis reports, which are its scope's. Refused before the DryRun check below,
+        // because a dry run of a request that would have been refused is refused with that
+        // reason.
         if let Some(analysis_id) = replayed.as_deref() {
             let analyzed_before = store
                 .network_insights_access_scope_analyses
@@ -199,6 +202,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if analyzed_before
                 .is_some_and(|scope_id| scope_id != input.network_insights_access_scope_id)
             {
+                return Err(state::network_insights_idempotent_parameter_mismatch());
+            }
+            let tagged_before = store
+                .network_insights_access_scope_analyses
+                .get(analysis_id)
+                .map(|record| record.requested_tags.clone())
+                .unwrap_or_default();
+            if !state::same_tags(&tagged_before, &tags) {
                 return Err(state::network_insights_idempotent_parameter_mismatch());
             }
         }

@@ -962,8 +962,8 @@ async fn an_evaluator_a_running_evaluation_uses_is_locked_for_modification() {
 
 /// `includedData` is what a read reports: `ALL_DATA` — the default — returns the full
 /// evaluator including its instructions and rating scale, `METADATA_ONLY` returns its
-/// metadata and model configuration without them, and the stored evaluator is unchanged by
-/// either read.
+/// metadata and model configuration and carries NEITHER of those members at all, and the
+/// stored evaluator is unchanged by either read.
 #[tokio::test]
 async fn metadata_only_withholds_the_instructions_and_the_rating_scale() {
     let router = router();
@@ -984,27 +984,23 @@ async fn metadata_only_withholds_the_instructions_and_the_rating_scale() {
     let id = text(&created, "evaluatorId");
     let model_config = &config["llmAsAJudge"]["modelConfig"];
 
-    // (case, the includedData the read asks for, the instructions it reports, the rating
-    //  scale it reports)
-    let rows: [(&str, Option<&str>, &str, Value); 3] = [
+    // One row: the case, the includedData the read asks for, the instructions it reports and
+    // the rating scale it reports — `None` for a member a projection does not report at all.
+    type Row = (&'static str, Option<&'static str>, Option<&'static str>, Option<Value>);
+    let rows: [Row; 3] = [
         (
             "no includedData, which is ALL_DATA",
             None,
-            "Rate the withheld answer given {context}.",
-            config["llmAsAJudge"]["ratingScale"].clone(),
+            Some("Rate the withheld answer given {context}."),
+            Some(config["llmAsAJudge"]["ratingScale"].clone()),
         ),
         (
             "ALL_DATA",
             Some("ALL_DATA"),
-            "Rate the withheld answer given {context}.",
-            config["llmAsAJudge"]["ratingScale"].clone(),
+            Some("Rate the withheld answer given {context}."),
+            Some(config["llmAsAJudge"]["ratingScale"].clone()),
         ),
-        (
-            "METADATA_ONLY",
-            Some("METADATA_ONLY"),
-            "",
-            json!({"numerical": []}),
-        ),
+        ("METADATA_ONLY", Some("METADATA_ONLY"), None, None),
     ];
 
     for (case, included_data, instructions, rating_scale) in rows {
@@ -1017,14 +1013,16 @@ async fn metadata_only_withholds_the_instructions_and_the_rating_scale() {
             "case {case:?}: expected HTTP 200, got {status} ({fetched})"
         );
         let read = &fetched["evaluatorConfig"]["llmAsAJudge"];
+        // A projection that withholds a member reports it NOT AT ALL: a client reads an
+        // absent member rather than an empty one.
         assert_eq!(
             read.get("instructions"),
-            Some(&json!(instructions)),
+            instructions.map(|text| json!(text)).as_ref(),
             "case {case:?}: got {fetched}"
         );
         assert_eq!(
             read.get("ratingScale"),
-            Some(&rating_scale),
+            rating_scale.as_ref(),
             "case {case:?}: got {fetched}"
         );
         // The model configuration is metadata: every read reports it in full.

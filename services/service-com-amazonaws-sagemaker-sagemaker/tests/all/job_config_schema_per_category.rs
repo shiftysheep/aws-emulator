@@ -357,15 +357,17 @@ async fn a_pair_the_service_publishes_no_schema_under_is_not_found() {
     }
 }
 
-/// RULE: the schema a caller is told to validate a document against states exactly the
-/// requirements the create applies to that document and claims none it does not — so the
-/// verdict a client reaches locally against the published schema is the verdict `CreateJob`
-/// reaches. Those requirements are about the document as a WHOLE (it has to be a JSON
-/// object) and about its TOP-LEVEL properties (which have to be there, and whether another
-/// is allowed); a property's own value is never looked at, so the published schema
-/// constrains none.
+/// RULE: the schema a caller is told to validate a document against is the service's own
+/// document for that pair — it DESCRIBES every configuration section it names (the section's
+/// type and the members it carries, with their types), so a client validating locally reaches
+/// a verdict about a section's content — and the claims it makes about the document's TOP
+/// LEVEL are exactly the ones `CreateJob` applies: the document has to be a JSON object, it
+/// has to carry the properties the schema's `required` names, and it may carry another only
+/// where its `additionalProperties` allows one. A section's own value is judged by the client
+/// against the published subschema, not by the create.
 #[tokio::test]
-async fn the_published_schema_claims_only_the_requirements_the_create_applies() {
+async fn the_published_schema_describes_each_section_and_claims_the_top_level_the_create_applies()
+{
     let emulator = Emulator::new();
 
     // The pair each category publishes first, with the properties its schema requires.
@@ -380,24 +382,43 @@ async fn the_published_schema_claims_only_the_requirements_the_create_applies() 
         published.push((category, version, required));
     }
 
-    // The published schema claims nothing about a property's own value: each property is
-    // the empty schema, which admits whatever that property's real grammar admits.
+    // Every section the schema names is described: its own type, and the members it nests —
+    // under `properties` for a section that is an object, under its items' `properties` for
+    // one that is a list of entries — each with a type of its own.
     for (category, version, required) in &published {
         let schema = reported_schema(&emulator, category, version).await;
         for property in required {
-            assert_eq!(
-                schema["properties"][property],
-                json!({}),
-                "case {category:?}/{version}: the schema must claim no constraint on \
-                 {property:?}'s own value, got {schema}"
+            let case = format!("{category}/{version}: {property}");
+            let section = &schema["properties"][property];
+            assert!(
+                section.get("type").is_some(),
+                "case {case:?}: expected the section to declare its type, got {section}"
             );
+            let members = section
+                .get("properties")
+                .or_else(|| section.get("items").and_then(|items| items.get("properties")))
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected the section's members to be described, got {section}")
+                });
+            assert!(
+                !members.is_empty(),
+                "case {case:?}: expected at least one described member, got {section}"
+            );
+            for (member, declared) in members {
+                assert!(
+                    declared.get("type").is_some(),
+                    "case {case:?}/{member}: expected the member to declare its type, got \
+                     {declared}"
+                );
+            }
         }
     }
 
     // Rows differ along the JSON kind every required property's value takes: a
     // configuration carries an object for one setting and a LIST for a set of inputs, and a
-    // hand-written document can hold a scalar or a null. The create looks at none of them,
-    // so every row is accepted — and the schema the caller validated against says so.
+    // hand-written document can hold a scalar or a null. The create judges the document's top
+    // level, so every row is accepted whatever a section holds.
     let value_kinds: [(&str, Value); 7] = [
         ("an empty object", json!({})),
         ("a populated object", json!({ "S3OutputPath": "s3://scorer-bucket/out/" })),
@@ -427,7 +448,7 @@ async fn the_published_schema_claims_only_the_requirements_the_create_applies() 
                 .await;
             assert_eq!(
                 status, 200,
-                "case {case:?}: the create constrains no property's value, so it must accept \
+                "case {case:?}: the create judges the document's top level, so it must accept \
                  this document, got {status} with {created}"
             );
         }

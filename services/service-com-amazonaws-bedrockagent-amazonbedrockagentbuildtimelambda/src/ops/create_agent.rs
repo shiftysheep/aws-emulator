@@ -168,7 +168,10 @@ pub enum CreateAgentErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::create_agent::CreateAgentError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateAgentError = crate::scaffolded::Scaffolded<CreateAgentErrorModeled>;
+/// Widened by [`crate::state::Refusable`] so this operation can also answer the refusal this
+/// service words itself for a `customerEncryptionKeyArn` naming a key no data key can be drawn
+/// under (`crate::state::wire_refusals`).
+pub type CreateAgentError = crate::state::Refusable<CreateAgentErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -176,7 +179,7 @@ pub type CreateAgentError = crate::scaffolded::Scaffolded<CreateAgentErrorModele
 /// this operation is implemented.
 impl From<CreateAgentErrorModeled> for CreateAgentError {
     fn from(modeled: CreateAgentErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::Refusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -226,6 +229,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let region = crate::state::request_region(ctx.parts());
+
+        // `agentResourceRoleArn` is optional, and a request that supplies one
+        // hands Amazon Bedrock that role: the IAM action `iam:PassRole` performed
+        // on that ROLE, a permission of the CALLER separate from the permission to
+        // make this call. A principal the account's documents do not allow to lend
+        // it out is refused before anything is resolved or written; a request that
+        // names no role hands nothing over and is decided by nothing here
+        // (`crate::service::authorization::pass_role_denial`).
+        if let Some(message) = input.agent_resource_role_arn.as_deref().and_then(|role_arn| {
+            crate::service::authorization::pass_role_denial(&*self.engine, ctx, role_arn)
+        }) {
+            return Err(CreateAgentErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // An agent names the key its own material is encrypted under, so the agent can only be
+        // created if that key can really seal it: the data key is DRAWN from the key before
+        // anything is written (`crate::state::customer_managed_key`), and a key the key service
+        // will not draw one under refuses the create. Asked with no guard of this service's
+        // store held, and before any record is written.
+        if crate::state::customer_managed_key::key_cannot_be_used(
+            &*self.engine,
+            ctx,
+            &region,
+            input.customer_encryption_key_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(crate::state::WireRefusal::key_cannot_be_used().into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
         state.materialise_due_transitions(now);

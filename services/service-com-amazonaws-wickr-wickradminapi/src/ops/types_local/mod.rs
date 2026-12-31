@@ -2,15 +2,17 @@
 
 //! The declaration of this service's HAND-AUTHORED type modules.
 //!
-//! WHY THIS MODULE EXISTS. Two of this crate's type modules are written by hand rather than
-//! rendered from the model snapshot, because each declares a response member this service
-//! answers with and the snapshot does not declare — which the
+//! WHY THIS MODULE EXISTS. Several of this crate's type modules are written by hand rather
+//! than rendered from the model snapshot, because each declares a response member this
+//! service answers with and the snapshot does not declare — which the
 //! `#[smithy_macros::smithy(shape = ...)]` derive cannot express, since it admits exactly
 //! the model's member list:
 //!
 //! * [`network_record_wire`] — the `Network` a listing reports and the `ListNetworks`
 //!   answer around it;
-//! * [`create_network_wire`] — the `CreateNetwork` answer.
+//! * [`create_network_wire`] — the `CreateNetwork` answer;
+//! * [`security_group_settings_wire`] — one security group's settings;
+//! * [`security_group_wire`] — the security group around them and the answers reporting one.
 //!
 //! What cannot live in `types/mod.rs` is their DECLARATION. That file carries `@generated`:
 //! a model update rewrites it from the model and lists exactly the modules the generator
@@ -35,7 +37,21 @@ pub mod network_record_wire;
 #[path = "../types/create_network_wire.rs"]
 pub mod create_network_wire;
 
+/// One security group's settings, with the whole family of members the snapshot does not
+/// declare — on the settings themselves and on three of their sub-documents.
+#[path = "../types/security_group_settings_wire.rs"]
+pub mod security_group_settings_wire;
+
+/// The security group those settings belong to, and the four answers that report one, which
+/// have to name the hand-written settings rather than the rendered ones.
+#[path = "../types/security_group_wire.rs"]
+pub mod security_group_wire;
+
 #[allow(unused_imports)]
 pub use create_network_wire::*;
 #[allow(unused_imports)]
 pub use network_record_wire::*;
+#[allow(unused_imports)]
+pub use security_group_settings_wire::*;
+#[allow(unused_imports)]
+pub use security_group_wire::*;

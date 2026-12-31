@@ -3,12 +3,12 @@
 //! End-to-end wire tests for WHICH sentence each operation that resolves a HyperPod
 //! cluster identifier states for one unresolvable identifier.
 //!
-//! RULE: the sentence a cluster-not-found refusal carries belongs to the OPERATION that
-//! answered, and SageMaker words the fact two ways: for the ARN form, the cluster's own report
-//! and the node-volume attachment name the class that answers for it in front of the condition,
-//! while the delete, the node inventory and the node batches state the condition alone — so one
-//! identifier this account holds no cluster for reads as exactly one of those two sentences
-//! from every operation, never as a third. The NAME form, by contrast, reaches the control
+//! RULE: every operation that resolves a HyperPod cluster identifier words one unresolvable
+//! identifier the SAME way. For the ARN form that is the fixed condition, with no exception
+//! class in front of it — the cluster's own report, the delete, the node inventory, the node
+//! batches and the node-volume attachment alike — so one identifier this account holds no
+//! cluster for reads as exactly that one sentence from every operation, never as a second.
+//! The NAME form reaches the control
 //! plane's directory from every one of them alike, which names the identifier the request
 //! carried. Under the one modelled not-found code these operations declare (`ResourceNotFound`,
 //! HTTP 400: smithy_query query="operation"
@@ -17,13 +17,13 @@
 //!
 //! Why it matters on the wire: SageMaker answers every missing subject of this plane with the
 //! one code `ResourceNotFound`, so a client tells "no such cluster" from "no such node" by the
-//! MESSAGE — an equality test, a substring test for the class, or a split on `": "`. A wording
+//! MESSAGE — an equality test, or a substring test. A wording
 //! an operation invents for itself makes that test depend on which call happened to notice the
 //! cluster was gone, so a caller that retries a flow through a
 //! second operation reads the identical condition as an unclassified not-found.
 //!
-//! These rows assert the INVARIANT — each operation states the sentence it owes and the node arm
-//! differs — where the
+//! These rows assert the INVARIANT — every operation states the one sentence it owes and the
+//! node arm differs — where the
 //! sibling `cluster_lookup_refusal_sentence` suite owns the wording tables, the request bodies
 //! and the shared assertion. Rows differ along the identifier's form (ARN and name), along the
 //! parts of the ARN its pattern leaves free (partition, Region, account, cluster id) and along
@@ -39,8 +39,7 @@ use std::collections::BTreeSet;
 use serde_json::json;
 
 use crate::cluster_lookup_refusal_sentence::{
-    arn_cluster_sentence, cluster_operations, ARN_CLUSTER_NOT_FOUND,
-    CLASS_PREFIXED_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
+    arn_cluster_sentence, cluster_operations, ARN_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
 };
 use crate::hyperpod_cluster_node_replacement::in_service_cluster;
 use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator, ACCOUNT};
@@ -78,8 +77,7 @@ async fn sentences_for(emulator: &Emulator, case: &str, identifier: &str) -> Vec
 }
 
 /// THE RULE for the ARN form: every operation handed an ARN this account holds no cluster for
-/// states the sentence it owes — one of the service's two wordings of that fact, and never the
-/// node lookup's.
+/// states the one sentence SageMaker words that fact in, and never the node lookup's.
 #[tokio::test]
 async fn every_operation_agrees_on_the_arn_lookups_sentence() {
     let emulator = Emulator::new();
@@ -126,12 +124,10 @@ async fn every_operation_agrees_on_the_arn_lookups_sentence() {
             .iter()
             .map(|(_, sentence)| sentence.as_str())
             .collect();
-        assert!(
-            distinct.is_subset(&BTreeSet::from([
-                ARN_CLUSTER_NOT_FOUND,
-                CLASS_PREFIXED_CLUSTER_NOT_FOUND,
-            ])),
-            "case {case:?}: the fact is worded in those two sentences and no other, got \
+        assert_eq!(
+            distinct,
+            BTreeSet::from([ARN_CLUSTER_NOT_FOUND]),
+            "case {case:?}: the fact is worded in that one sentence and no other, got \
              {reported:?}"
         );
         assert!(
@@ -157,7 +153,7 @@ async fn every_operation_agrees_on_the_arn_lookups_sentence() {
          {status} with {refused}"
     );
     assert_ne!(
-        reported, CLASS_PREFIXED_CLUSTER_NOT_FOUND,
+        reported, ARN_CLUSTER_NOT_FOUND,
         "case the node half: the two conditions of one request must read apart, got {reported:?}"
     );
 

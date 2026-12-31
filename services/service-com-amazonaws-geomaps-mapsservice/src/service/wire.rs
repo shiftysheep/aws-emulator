@@ -14,8 +14,9 @@
 //! What identifies such a response is the OPERATION that produced it
 //! ([`OBJECT_DELIVERED_OPERATIONS`]): those two hand back an object of the asset
 //! bucket, while everything this service COMPUTES from the request — a style
-//! descriptor, a tile, a static map — carries no object headers. Either way a
-//! response announces the media type of the document it carries.
+//! descriptor, a tile, a static map — carries no object headers. A delivered
+//! object is announced under the store's own object media type, where a
+//! computed document is announced as the format it was rendered in.
 //!
 //! The model cannot say this: `GetGlyphsResponse` and `GetSpritesResponse` bind
 //! only `Content-Type`, `Cache-Control` and `ETag`
@@ -38,7 +39,7 @@ use aws_smithy_runtime_api::http::{Request, Response};
 use aws_smithy_schema::serde::{SerializableStruct, ShapeDeserializer};
 use aws_smithy_schema::{Schema, ShapeId};
 use aws_smithy_schema_server::protocol::{ProtocolError, ServerProtocol};
-use aws_smithy_schema_server::{insert_response_headers, RestJsonServerProtocol};
+use aws_smithy_schema_server::{insert_response_headers, RestJsonServerProtocol, RestXmlServerProtocol};
 use sha2::{Digest as _, Sha256};
 
 /// The operations that serve a stored object of the asset bucket.
@@ -67,6 +68,12 @@ const VERSION_ID_BYTES: usize = 16;
 /// asset.
 pub struct AssetDeliveryRestJson<Eng> {
     inner: RestJsonServerProtocol,
+    /// The envelope the published static-asset store states its OWN failures
+    /// in: a bare `<Error>` root with `Code`, the error's members and the
+    /// request-correlation elements, as `application/xml`. An absent asset is
+    /// the store's refusal, not the API's, so it is not answered in the API's
+    /// JSON envelope.
+    asset_errors: RestXmlServerProtocol,
     /// The shared engine, for the asset-delivery record in this service's
     /// state: the encryption algorithm reported is catalog data, not a constant
     /// of this module.
@@ -86,6 +93,10 @@ impl<Eng> AssetDeliveryRestJson<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             inner: RestJsonServerProtocol::new(&[]),
+            // `noErrorWrapping`: the object store's envelope is a bare
+            // `<Error>` root, not the `<ErrorResponse>` wrapper Smithy's
+            // restXml defaults to.
+            asset_errors: RestXmlServerProtocol::new(&[]).with_no_error_wrapping(true),
             engine,
         }
     }
@@ -120,6 +131,18 @@ impl<Eng: Send + Sync + 'static> AssetDeliveryRestJson<Eng> {
             ],
         )?;
         Ok(response)
+    }
+
+    /// The cache directive the published static-asset store answers with, read
+    /// from the asset-delivery record rather than written here.
+    ///
+    /// `None` when the engine carries no maps catalog (unreachable in this
+    /// emulator), in which case a response is left exactly as the model
+    /// describes it rather than carrying an invented directive.
+    fn asset_cache_control(&self) -> Option<String> {
+        let state = crate::state::service_state(&*self.engine)?;
+        let directive = state.lock().asset_delivery.cache_control.clone();
+        Some(directive)
     }
 }
 
@@ -200,8 +223,30 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for AssetDeliveryRestJson<Eng> {
         http_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
         // A refused request served no object, so it carries no object headers.
-        self.inner
-            .serialize_error(error, error_schema, error_code, http_status)
+        // It can still be the STORE's own refusal rather than the API's, and a
+        // refusal of an asset route is cacheable for as long as the asset it
+        // addresses: both are decided by the error's own schema, which
+        // `crate::scaffolded` sets per variant.
+        //
+        // An absent object is answered in the store's XML envelope.
+        if std::ptr::eq(error_schema, &crate::scaffolded::NO_SUCH_KEY_SCHEMA) {
+            let mut response =
+                self.asset_errors
+                    .serialize_error(error, error_schema, error_code, http_status)?;
+            if let Some(directive) = self.asset_cache_control() {
+                insert_response_headers(&mut response, [("cache-control".to_string(), directive)])?;
+            }
+            return Ok(response);
+        }
+        let mut response = self
+            .inner
+            .serialize_error(error, error_schema, error_code, http_status)?;
+        if std::ptr::eq(error_schema, &crate::scaffolded::ASSET_REFUSAL_SCHEMA) {
+            if let Some(directive) = self.asset_cache_control() {
+                insert_response_headers(&mut response, [("cache-control".to_string(), directive)])?;
+            }
+        }
+        Ok(response)
     }
 
     fn serialize_event_stream_message(

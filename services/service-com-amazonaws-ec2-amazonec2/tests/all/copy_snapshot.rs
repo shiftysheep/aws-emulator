@@ -947,7 +947,7 @@ async fn a_request_that_cannot_be_served_is_refused_with_ec2s_own_code() {
             "a tag specification naming a resource this call does not create",
             vec![p("TagSpecification.1.ResourceType", "volume")],
             "InvalidParameterValue",
-            "'volume' is not a valid resource type for tagging on CopySnapshot".to_string(),
+            "'volume' is not a valid taggable resource type for this operation.".to_string(),
         ),
     ];
 

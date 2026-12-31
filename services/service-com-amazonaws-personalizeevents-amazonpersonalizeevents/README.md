@@ -116,10 +116,19 @@ comes from `CreateEventTracker` — or, for an Action interactions dataset, from
 operations serve only a target that is in this crate's registry and refuse anything
 else: a metadata put answers `InvalidInputException` (400) with the fixed field-level
 message `Invalid datasetArn` for a `datasetArn` that resolves to no dataset, and the
-event streams refuse an unresolvable `trackingId`. A `datasetArn` resolving to a dataset
+event streams refuse an unresolvable `trackingId`. A `datasetArn` naming a dataset
 of a type the operation does not write is the same status and error class with its own
 message: `PutActions` names the submitted dataset and the `ACTIONS` type it ingests,
 while `PutItems` and `PutUsers` state the field-level message there too.
+
+A metadata put answers in the order of what each question is about. What the submitted
+ARN NAMES comes first, since the string itself answers it. Then the submitted RECORDS:
+each must carry a `properties` map, and that map must read as one — a record carrying
+none is `InvalidInputException` (400) with `<Item|User|Action> properties needs to be
+specified.`, a value that is not JSON with `Invalid JSON for <item|user|action>
+properties.` and JSON that is not an object with `Invalid JSON object for
+<item|user|action> properties.`. Only then is the ARN resolved against the registry, and
+the dataset's busy state (`ResourceInUseException`, 409) answered last.
 
 The registry is seeded through the two seam methods on the state struct:
 

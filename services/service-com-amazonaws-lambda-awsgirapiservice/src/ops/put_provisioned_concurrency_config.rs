@@ -13,6 +13,11 @@
 //! unpublished version — which is neither an alias nor a published version — is refused
 //! with the modelled 400.
 //!
+//! The CAPACITY, though, belongs to the version the qualifier resolves to, so two
+//! configurations of the same function cannot name one version's environments and an alias
+//! that routes across two versions names none: both are refused off the function's own record
+//! rather than stored (`crate::state::function_record::provisioned_qualifier`).
+//!
 //! The allocation is not instant: `Status` is "the status of the allocation process", so
 //! this call stores the configuration `IN_PROGRESS` with nothing allocated yet and the
 //! move to `READY` is owed by the clock (see
@@ -260,6 +265,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::PROVISIONED_CONCURRENCY_FEATURE,
             ) {
                 return Err(invalid_parameter(message));
+            }
+
+            // Provisioned concurrency keeps initialised environments of ONE version warm, so
+            // an alias that SPLITS its invocations between two versions names no single
+            // version's environments and carries no allocation at all — the modelled 400,
+            // naming the alias (`FunctionRecord::weighted_alias_provisioned_refusal`).
+            if let Some(message) = record.weighted_alias_provisioned_refusal(&qualifier) {
+                return Err(invalid_parameter(message));
+            }
+
+            // ... and the capacity belongs to the version the qualifier RESOLVES to, so a
+            // version and an alias to it name the same environments: a call that would
+            // provision a version another qualifier already provisions is refused as the
+            // CONFLICT with that allocation that it is, naming the qualifier holding it
+            // (`FunctionRecord::overlapping_provisioned_concurrency_refusal`), rather than
+            // double-booking one version's capacity.
+            if let Some(message) = record.overlapping_provisioned_concurrency_refusal(&qualifier) {
+                return Err(resource_conflict(message));
             }
 
             // Provisioned concurrency keeps initialised environments of a version warm,

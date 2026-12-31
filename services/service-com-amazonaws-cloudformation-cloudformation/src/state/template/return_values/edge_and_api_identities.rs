@@ -405,10 +405,11 @@ pub(crate) const CLOUDFRONT_ID_BODY_LEN: usize = 13;
 /// emulator's own API Gateway service mints one in).
 pub(crate) const APIGATEWAY_ID_LEN: usize = 10;
 
-/// How many lowercase hexadecimal characters an Amazon S3 canonical user id carries: 64,
-/// the width S3 writes one in (and the width this emulator's CloudFront service mints the
-/// canonical user id of an origin access identity in).
-pub(crate) const S3_CANONICAL_USER_ID_HEX_CHARS: usize = 64;
+/// How many lowercase hexadecimal characters the canonical user id of a CloudFront ORIGIN
+/// ACCESS IDENTITY carries: 96, the width this emulator's CloudFront service mints one in
+/// (`service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::S3_CANONICAL_USER_ID_LEN`),
+/// which is wider than the 64 an account's own canonical user id is written in.
+pub(crate) const S3_CANONICAL_USER_ID_HEX_CHARS: usize = 96;
 
 /// The salts the identifiers above are derived under — one per identifier, so two ids of
 /// ONE resource are never the same digits (see [`derived_digits`]).

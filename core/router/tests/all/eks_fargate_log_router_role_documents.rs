@@ -410,7 +410,9 @@ fn streams_until_one(
         if !held.is_empty() {
             return held;
         }
-        runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
         held = streams_of(router, runtime, group);
     }
     held
@@ -431,7 +433,9 @@ fn events_until(
         if held.len() >= count {
             return held;
         }
-        runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
         held = events_of(router, runtime, group, stream);
     }
     held
@@ -809,7 +813,9 @@ fn started_pod_status(runtime: &tokio::runtime::Runtime, endpoint: &str, row: &R
         if read.body["status"]["phase"] != json!("Pending") {
             return read.body["status"].clone();
         }
-        runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
     }
     panic!(
         "case {:?}: the pod never left the phase a pod nothing has started is in",

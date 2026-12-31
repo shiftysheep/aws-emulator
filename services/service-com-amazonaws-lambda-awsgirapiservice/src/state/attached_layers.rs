@@ -17,7 +17,10 @@
 //!    ([`authorize_attached_layers`]) — so a principal allowed to deploy functions can still
 //!    only mount the layers its policies let it read, and a call naming one it may not read is
 //!    refused before anything is created or replaced. Without it a function is a way to read
-//!    any layer version of the account, whatever the policies say.
+//!    any layer version of the account, whatever the policies say. A version of ANOTHER account
+//!    is part of that same read: this endpoint holds no permissions policy for one, so the
+//!    layer surface's cross-account rule refuses it
+//!    ([`super::layer_authorization::authorize_layer_version_read`]).
 //! 2. **the condition key the attachment publishes.** Which layers a function may mount is a
 //!    control a policy writer binds at the IAM layer, so the grant of the operation itself can
 //!    be narrowed to approved layer versions; for that to hold, the versions the request names
@@ -101,6 +104,12 @@ pub fn attached_layer_conditions(layers: &[String]) -> Vec<(String, String)> {
 /// layer version the caller may not read, and every caller that decision does not bound is
 /// served here too.
 ///
+/// A version of ANOTHER ACCOUNT is decided on top of that, by the layer surface's own
+/// cross-account rule ([`super::layer_authorization::authorize_layer_version_read`]): this
+/// endpoint holds one account's layers, so it holds no permissions policy that could have
+/// granted the caller the read, and the refusal says exactly that rather than reporting a
+/// version that is simply not this account's as one that does not exist.
+///
 /// An entry that is no layer version ARN at all names no resource to be judged about, and is
 /// left to the reading of the member that refuses it as the malformed value it is
 /// ([`super::resolve_function_layers`]).
@@ -125,6 +134,7 @@ pub fn authorize_attached_layers<Eng: Send + Sync + 'static>(
             &[],
             &[],
         )?;
+        super::layer_authorization::authorize_layer_version_read(engine, ctx, &arn)?;
     }
     Ok(())
 }

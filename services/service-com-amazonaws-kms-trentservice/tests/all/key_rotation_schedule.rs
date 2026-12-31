@@ -474,17 +474,21 @@ async fn configuring_rotation_is_refused_outside_an_enabled_symmetric_kms_key() 
     let router = router();
     let account = engine::emulator_account_id();
 
-    // Rows: a key this operation is not valid for, and the error that reports it.
-    let kinds: [(&str, Value); 7] = [
-        ("an HMAC_256 key", json!({"KeySpec": "HMAC_256", "KeyUsage": "GENERATE_VERIFY_MAC"})),
-        ("an RSA_2048 encryption key", json!({"KeySpec": "RSA_2048", "KeyUsage": "ENCRYPT_DECRYPT"})),
-        ("an RSA_4096 signing key", json!({"KeySpec": "RSA_4096", "KeyUsage": "SIGN_VERIFY"})),
-        ("an ECC_NIST_P256 signing key", json!({"KeySpec": "ECC_NIST_P256", "KeyUsage": "SIGN_VERIFY"})),
-        ("an ECC_NIST_P384 key-agreement key", json!({"KeySpec": "ECC_NIST_P384", "KeyUsage": "KEY_AGREEMENT"})),
-        ("an SM2 signing key", json!({"KeySpec": "SM2", "KeyUsage": "SIGN_VERIFY"})),
-        ("a key with no key material of its own", json!({"Origin": "EXTERNAL"})),
+    // Rows: a key this operation is not valid for, and the error that reports it. The
+    // third field is the `Origin` of the key's material when that is not KMS's own, which
+    // is what the refusal then NAMES: a key whose kind cannot rotate is refused with the
+    // error code alone, while a key of a rotatable kind whose material KMS did not
+    // generate is refused with a sentence naming that key and its origin.
+    let kinds: [(&str, Value, Option<&str>); 7] = [
+        ("an HMAC_256 key", json!({"KeySpec": "HMAC_256", "KeyUsage": "GENERATE_VERIFY_MAC"}), None),
+        ("an RSA_2048 encryption key", json!({"KeySpec": "RSA_2048", "KeyUsage": "ENCRYPT_DECRYPT"}), None),
+        ("an RSA_4096 signing key", json!({"KeySpec": "RSA_4096", "KeyUsage": "SIGN_VERIFY"}), None),
+        ("an ECC_NIST_P256 signing key", json!({"KeySpec": "ECC_NIST_P256", "KeyUsage": "SIGN_VERIFY"}), None),
+        ("an ECC_NIST_P384 key-agreement key", json!({"KeySpec": "ECC_NIST_P384", "KeyUsage": "KEY_AGREEMENT"}), None),
+        ("an SM2 signing key", json!({"KeySpec": "SM2", "KeyUsage": "SIGN_VERIFY"}), None),
+        ("a key with no key material of its own", json!({"Origin": "EXTERNAL"}), Some("EXTERNAL")),
     ];
-    for (described, request) in kinds {
+    for (described, request, origin) in kinds {
         let created = create_key(&router, &request).await;
         let key_id = text(described, &created, "KeyId");
         let arn = text(described, &created, "Arn");
@@ -501,7 +505,18 @@ async fn configuring_rotation_is_refused_outside_an_enabled_symmetric_kms_key() 
                 code, "UnsupportedOperationException",
                 "case {case:?}: expected UnsupportedOperationException, got {code:?} in {payload}"
             );
-            assert_no_message(&case, &payload);
+            match origin {
+                None => assert_no_message(&case, &payload),
+                Some(origin) => {
+                    let expected = format!("{arn} origin is {origin} which is not valid for \
+                                            this operation.");
+                    let message = payload["message"].as_str().unwrap_or_default();
+                    assert_eq!(
+                        message, expected,
+                        "case {case:?}: expected {expected:?}, got {message:?}"
+                    );
+                }
+            }
             assert_unscheduled(&case, &rotation_status(&router, &key_id).await, &arn);
         }
         let after = describe(&router, &key_id).await;

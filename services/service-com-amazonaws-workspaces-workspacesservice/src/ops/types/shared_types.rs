@@ -241,12 +241,14 @@ pub struct OperatingSystem {
     pub r#type: Option<String>,
 }
 
-// `WorkspaceProperties` is NOT declared here. AWS answers with one member the
-// model snapshot this module is rendered against does not declare, so the shape is
-// declared once, from the overlay model beside the snapshot, in
-// `workspace_properties_types.rs` (see `smithy-model/LOCAL-ADDITIONS.md`). Only a
-// re-export stands here, so every module rendered against the snapshot still
-// resolves the type through `types/mod.rs`.
+// `WorkspaceProperties` is declared ONCE for this crate, in
+// `src/ops/types/workspace_properties_types.rs`, against the overlay model beside the
+// snapshot: AWS answers with a member the snapshot does not declare, so a rendering of
+// the shape against the snapshot alone cannot carry it, and the rendering a refresh
+// writes here — from both models together — cannot compile in this module, whose own
+// model is the snapshot (`smithy-model/LOCAL-ADDITIONS.md`). The declaration is
+// re-exported in its place, so every module rendered from the snapshot still resolves
+// the shape through `types/mod.rs` and the crate has ONE such type.
 pub use crate::service::types_local::workspace_properties_types::WorkspaceProperties;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#GlobalAcceleratorForWorkSpace")]
@@ -254,6 +256,12 @@ pub use crate::service::types_local::workspace_properties_types::WorkspaceProper
 pub struct GlobalAcceleratorForWorkSpace {
     pub mode: String,
     pub preferred_protocol: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#IamProperties")]
+#[derive(Debug, Clone, Default)]
+pub struct IamProperties {
+    pub workspace_iam_role_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#Workspace")]
@@ -274,6 +282,7 @@ pub struct Workspace {
     pub user_volume_encryption_enabled: Option<bool>,
     pub root_volume_encryption_enabled: Option<bool>,
     pub workspace_name: Option<String>,
+    pub iam_properties: Option<IamProperties>,
     pub workspace_properties: Option<WorkspaceProperties>,
     pub modification_states: Option<Vec<ModificationState>>,
     pub related_workspaces: Option<Vec<RelatedWorkspaceProperties>>,
@@ -723,6 +732,10 @@ pub const DEDICATED_TENANCY_SUPPORT_RESULT_ENUM_VALUES: &[&str] = &["DISABLED", 
 
 /// The values `DeletableCertificateBasedAuthProperty` accepts on the wire.
 pub const DELETABLE_CERTIFICATE_BASED_AUTH_PROPERTY_VALUES: &[&str] = &["CERTIFICATE_BASED_AUTH_PROPERTIES_CERTIFICATE_AUTHORITY_ARN"];
+
+
+/// The values `DeletableIamProperty` accepts on the wire.
+pub const DELETABLE_IAM_PROPERTY_VALUES: &[&str] = &["WORKSPACE_IAM_ROLE_ARN"];
 
 
 /// The values `DeletableSamlProperty` accepts on the wire.

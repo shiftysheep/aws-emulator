@@ -236,7 +236,7 @@ fn state_without_delta(state: &Value) -> Value {
 #[test]
 fn the_pushed_delta_is_the_whole_unreported_desired_state_at_each_update() {
     on_the_emulator("iot-shadow-delta-recomputed", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             for row in rows() {
                 let case = row.case;

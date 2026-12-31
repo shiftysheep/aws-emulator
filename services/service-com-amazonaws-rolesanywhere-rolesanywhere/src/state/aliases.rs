@@ -33,8 +33,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    region_in_arn, validation_message, ComAmazonawsRolesanywhereRolesanywhereState, CrlRecord,
-    ProfileRecord, TrustAnchorRecord, ARN_NAMESPACE, DEFAULT_REGION,
+    region_in_arn, validation_message_quoting, ComAmazonawsRolesanywhereRolesanywhereState,
+    CrlRecord, ProfileRecord, TrustAnchorRecord, ARN_NAMESPACE, DEFAULT_REGION,
 };
 
 /// A kind of resource of this service that carries an id, an ARN and an alias of its own.
@@ -169,13 +169,15 @@ pub fn alias_write(submitted: Option<&str>, taken: &BTreeSet<&str>) -> Result<Al
         return Ok(AliasWrite::Remove);
     }
     if !is_alias_name(submitted) {
-        return Err(validation_message(
+        return Err(validation_message_quoting(
+            submitted,
             ALIAS_NAME_MEMBER,
             &format!("Member must satisfy regular expression pattern: {ALIAS_NAME_PATTERN}"),
         ));
     }
     if is_reserved_alias_name(submitted) {
-        return Err(validation_message(
+        return Err(validation_message_quoting(
+            submitted,
             ALIAS_NAME_MEMBER,
             &format!("Member must not begin with the reserved prefix {RESERVED_ALIAS_PREFIX}"),
         ));

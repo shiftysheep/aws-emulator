@@ -19,7 +19,7 @@
 
 use super::{
     BillingView, ComAmazonawsBillingAwsbillingState, BILLING_VIEW_RESOURCE_TYPE,
-    MANAGED_VIEW_NOT_TAGGABLE, RESOURCE_NOT_FOUND_MESSAGE, VALIDATION_REASON_FIELD,
+    MANAGED_VIEW_NOT_TAGGABLE, RESOURCE_NOT_FOUND_MESSAGE, VALIDATION_REASON_OTHER,
 };
 use crate::ops::types::{
     ResourceNotFoundException, ValidationException, ValidationExceptionField,
@@ -41,12 +41,44 @@ pub enum TaggingRefusal {
     Absent(ResourceNotFoundException),
 }
 
+/// The sentence that refuses a removal naming no tag key at all.
+///
+/// FIXED for this error class: it interpolates nothing — not the ARN, not a
+/// count — so the refusal reads the same for every request that carries an
+/// empty list.
+const EMPTY_TAG_KEY_LIST: &str = "List of tag keys can't be empty";
+
+/// The modeled `ValidationException` payload (HTTP 400) that refuses a removal
+/// whose `resourceTagKeys` list is empty.
+///
+/// A removal acts on the keys the request names, so a list with no keys asks
+/// for nothing the operation can do: it is a defect in the REQUEST, decided
+/// before the ARN is resolved or the caller is placed, which is why the handler
+/// answers it first. The refusal carries no `fieldList`: it is the service's own
+/// rule about the list as a whole rather than a clause the modelled-constraint
+/// walk in `crate::service` states about one member's value, and the member it
+/// is about is named in the sentence.
+pub fn empty_tag_key_list() -> ValidationException {
+    ValidationException {
+        message: EMPTY_TAG_KEY_LIST.to_string(),
+        reason: VALIDATION_REASON_OTHER.to_string(),
+        field_list: None,
+    }
+}
+
 /// The modeled `ValidationException` payload (HTTP 400) that refuses a tagging
 /// call against a view AWS manages, over the member that carried the ARN.
+///
+/// The `reason` is the modeled `other`: this refusal is a SEMANTIC one about the
+/// resource the ARN addresses — a view whose tags are the service's own — and
+/// not a member that fell outside a declared constraint, which is what
+/// `fieldValidationFailed` names. A client branches on `reason` to tell "fix the
+/// field" from "this resource cannot be operated on", so the two cannot share
+/// one value.
 fn managed_view_not_taggable() -> ValidationException {
     ValidationException {
         message: MANAGED_VIEW_NOT_TAGGABLE.to_string(),
-        reason: VALIDATION_REASON_FIELD.to_string(),
+        reason: VALIDATION_REASON_OTHER.to_string(),
         field_list: Some(vec![ValidationExceptionField {
             name: TAGGING_RESOURCE_ARN_MEMBER.to_string(),
             message: MANAGED_VIEW_NOT_TAGGABLE.to_string(),

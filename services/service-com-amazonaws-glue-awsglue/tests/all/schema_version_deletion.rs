@@ -452,6 +452,105 @@ fn reported_version_numbers(answered: &Value) -> Vec<i64> {
         .unwrap_or_default()
 }
 
+/// The `ErrorDetails$ErrorCode` every per-version entry carries for a version number the span
+/// named that the schema set holds no version under: the class says the thing the entry's own
+/// `VersionNumber` names was not found, which is a verdict on ONE version and not on the schema
+/// set the `SchemaId` resolved to. Written out here rather than read from the crate so this
+/// suite pins it.
+const VERSION_MISS_CODE: &str = "ResourceNotFoundException";
+
+/// The whole `ErrorDetails$ErrorMessage` of such an entry: fixed text naming nothing of the
+/// request — not the version, not the schema set and not the registry — because the entry
+/// already states which version it is about in its own `VersionNumber`.
+const VERSION_MISS_MESSAGE: &str = "Version number not found";
+
+/// Every per-version entry a served delete reports is the SAME record whichever version number
+/// earned it and however the request addressed the schema set: the entry names the version in
+/// `VersionNumber` and states the miss in `ErrorDetails`, with no detail of the request in the
+/// text.
+///
+/// The rows differ along what the rule generalises over: how many versions the span names and
+/// in what form (one number, a range, a range that overlaps the versions held and one that
+/// overlaps none of them, a span at the widest one call may name), where the absent numbers sit
+/// relative to the history, and whether the `SchemaId` addresses the set by name or by this
+/// endpoint's ARN.
+#[tokio::test]
+async fn every_absent_version_is_reported_with_the_one_per_version_miss_record() {
+    let local_arn =
+        format!("arn:aws:glue:us-east-1:{ACCOUNT_ID}:schema/{DEFAULT_REGISTRY_NAME}/{SCHEMA}");
+
+    // (case, the `SchemaId` member, the `Versions` value, the version numbers the answer must
+    // report an entry for)
+    let rows: Vec<(&str, Value, String, Vec<i64>)> = vec![
+        (
+            "one number the set holds no version under",
+            json!({ "SchemaName": SCHEMA }),
+            "9".to_string(),
+            vec![9],
+        ),
+        (
+            "a range half inside the history",
+            json!({ "SchemaName": SCHEMA }),
+            "4-9".to_string(),
+            (7..=9).collect(),
+        ),
+        (
+            "a range entirely past the history",
+            json!({ "SchemaName": SCHEMA }),
+            "20-24".to_string(),
+            (20..=24).collect(),
+        ),
+        (
+            // 25 versions is the widest span one call may name, so the row sits on that bound.
+            "the widest span one call may name",
+            json!({ "SchemaName": SCHEMA }),
+            "30-54".to_string(),
+            (30..=54).collect(),
+        ),
+        (
+            "addressed by this endpoint's ARN",
+            json!({ "SchemaArn": local_arn }),
+            "11-13".to_string(),
+            (11..=13).collect(),
+        ),
+    ];
+
+    for (case, schema_id, versions, absent) in rows {
+        let (router, _engine) = emulator_holding(SEEDED_VERSIONS, NO_SCHEMA_VERSION);
+        let answered = ok(
+            &router,
+            "DeleteSchemaVersions",
+            &json!({ "SchemaId": schema_id, "Versions": versions }),
+        )
+        .await;
+        assert_eq!(
+            reported_version_numbers(&answered),
+            absent,
+            "case {case:?}: expected one entry per version the span named that the set holds \
+             none of ({absent:?}), got {answered}"
+        );
+        let entries = answered["SchemaVersionErrors"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for entry in &entries {
+            let number = entry["VersionNumber"].as_i64();
+            assert_eq!(
+                entry["ErrorDetails"]["ErrorCode"].as_str(),
+                Some(VERSION_MISS_CODE),
+                "case {case:?}: the entry for version {number:?} must report ErrorCode \
+                 {VERSION_MISS_CODE:?}, got {entry}"
+            );
+            assert_eq!(
+                entry["ErrorDetails"]["ErrorMessage"].as_str(),
+                Some(VERSION_MISS_MESSAGE),
+                "case {case:?}: the entry for version {number:?} must report ErrorMessage \
+                 {VERSION_MISS_MESSAGE:?}, got {entry}"
+            );
+        }
+    }
+}
+
 /// A span that reaches the schema set's check-pointed version refuses the WHOLE request and
 /// deletes nothing — "you have to remove the checkpoint first using the
 /// DeleteSchemaCheckpoint API before using this API" — with the operation's own

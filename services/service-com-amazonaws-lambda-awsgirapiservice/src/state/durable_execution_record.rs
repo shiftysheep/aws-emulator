@@ -7,6 +7,15 @@
 //! between its statuses, live together in one file; every name it defines is re-exported by
 //! the module root, so a handler still reaches it as `crate::state::…`.
 
+/// What ONE listing of these records SELECTS — the start-time window it has to describe, and
+/// the selection a `Marker` of it belongs to — lives in [`listing`]; see the module's own
+/// header. Its items are re-exported here and by the module root, so a handler names them as
+/// `crate::state::…`.
+pub mod listing;
+pub use listing::{
+    durable_execution_window_refusal, DurableExecutionListing, DURABLE_EXECUTION_WINDOW_MESSAGE,
+};
+
 use super::*;
 
 /// One durable execution of a function.

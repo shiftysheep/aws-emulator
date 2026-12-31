@@ -285,6 +285,81 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     Ok(())
 }
 
+/// Who a request speaks for, as the resource-based policy of ANOTHER service would name it,
+/// together with what this request's own identity-based documents permit.
+///
+/// The same resolution [`authorize`] decides this service's own actions from, reported for the
+/// one question a handler asks about a resource this service does not own: whether the
+/// permissions in force admit the call this service would make for the request (the export
+/// destination of a workflow definition, [`crate::state::export_config`]) — that resource's own
+/// policy, and the caller's own documents, which is what makes a call this service performs FOR
+/// the caller one the caller has to hold the permission for.
+#[derive(Debug, Clone)]
+pub struct RequestPrincipal {
+    /// The principal's ARN, as `sts:GetCallerIdentity` reports it — what a refusal names.
+    pub arn: String,
+    /// Every spelling of that principal a `Principal` element may name it by: the session ARN
+    /// STS reports, and the ARN of the IAM role behind an assumed-role session.
+    pub spellings: Vec<String>,
+    /// The identity-based documents in force on the principal, the boundary that caps them and
+    /// whether nothing readable can bound it — the pieces [`RequestPrincipal::may`] decides a
+    /// call of ANOTHER service from, held privately so one reading of them serves every caller.
+    identity: Caller,
+}
+
+impl RequestPrincipal {
+    /// What the identity-based documents in force on this request say about `action` on
+    /// `resource` — a call of another service this one would make FOR the caller.
+    ///
+    /// `None` is nothing ESTABLISHED about those documents: the account's own published
+    /// credential, which holds no IAM policies, and a principal carrying an attachment this
+    /// emulator cannot read, both of which leave the question to whatever else is in force (see
+    /// the module docs). Otherwise what IAM's one evaluation of those documents says
+    /// ([`::service_common::iam_authorization`]), capped by the permissions boundary: "a
+    /// permissions boundary sets the maximum permissions that an identity-based policy can
+    /// grant", so a grant the boundary does not also allow is not a permission the principal
+    /// has.
+    #[must_use]
+    pub fn may(&self, action: &str, resource: &str) -> Option<Decision> {
+        let request = iam::Request::new(action, resource, &self.spellings);
+        let said = iam::identity_decision(&self.identity.documents, &request);
+        if said == Decision::Denied {
+            return Some(Decision::Denied);
+        }
+        if self.identity.identity_is_unbounded() {
+            return None;
+        }
+        let Some(boundary) = &self.identity.boundary else {
+            return Some(said);
+        };
+        Some(
+            match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
+                Decision::Denied => Decision::Denied,
+                Decision::Allowed => said,
+                Decision::NotStated => Decision::NotStated,
+            },
+        )
+    }
+}
+
+/// The principal this request speaks for ([`RequestPrincipal`]).
+///
+/// Resolved through the same stores [`authorize`] reads, so one request is judged under one
+/// identity wherever this service asks about it. Call it with NO guard of this service's store
+/// held: the STS and IAM stores it reads are never reached while that guard is taken.
+#[must_use]
+pub fn request_principal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> RequestPrincipal {
+    let caller = caller(engine, ctx);
+    RequestPrincipal {
+        arn: caller.arn.clone(),
+        spellings: caller.principals.clone(),
+        identity: caller,
+    }
+}
+
 /// The refusal IAM states an authorization failure with: who was refused, which action, on
 /// which resource, and which of IAM's rules refused it. Every value in it comes from the
 /// request and from the stored policies — the principal from the credential the request

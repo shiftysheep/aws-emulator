@@ -12,6 +12,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::SystemTime;
 
+/// The Amazon AppIntegrations DataIntegration an external knowledge base's source names,
+/// and what a create carrying a reference to one AppIntegrations does not hold is refused
+/// with. Its own file, because it is this service's one hop into another service's store.
+pub mod app_integrations_source;
+
 use crate::ops::types::{
     AssistantAssociationData, AssistantAssociationOutputData, AssistantAssociationSummary,
     AssistantData, AssistantIntegrationConfiguration, AssistantSummary,

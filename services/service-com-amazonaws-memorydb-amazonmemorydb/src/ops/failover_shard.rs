@@ -170,6 +170,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let region = crate::state::request_region(ctx);
+        // THE IDENTIFIER'S RULE FIRST: `ClusterName` selects the cluster this call acts
+        // on, so a value no cluster name can ever be is refused as the parameter VALUE it
+        // is — in the one sentence every name of this kind is refused by — rather than
+        // reported as a cluster that happens to be missing.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::Cluster,
+            &input.cluster_name,
+        ) {
+            return Err(FailoverShardErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // Both names are folded the way the stores are keyed, so a request spelled in
         // mixed case fails over the same shard of the same cluster.
         let cluster_name = crate::state::fold_name(&input.cluster_name);

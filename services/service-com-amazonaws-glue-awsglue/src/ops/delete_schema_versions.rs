@@ -21,8 +21,9 @@
 //! check-pointed version ("you have to remove the checkpoint first using the
 //! DeleteSchemaCheckpoint API"), and one that names the schema set's first version ("the
 //! first schema version can only be deleted by the DeleteSchema API"). A named version
-//! the schema set does not hold is not an error: it is already absent, so the delete is
-//! idempotent over it.
+//! the schema set does not hold does not refuse the REQUEST — the delete is idempotent over
+//! it — but it is reported IN BAND: one `SchemaVersionErrors` entry per such version, stating
+//! the class of that one version's fault and nothing of the request.
 //!
 //! ## Shape of an operation
 //!
@@ -300,20 +301,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 absent
                     .into_iter()
                     .map(|version_number| SchemaVersionErrorItem {
+                        // The entry's own `VersionNumber` is what states WHICH version this
+                        // error is about, so the details beside it name nothing of the request:
+                        // the code is the class of the fault and the message states it
+                        // ([`VERSION_MISS_ERROR_CODE`], [`VERSION_MISS_ERROR_MESSAGE`]).
                         version_number: Some(version_number),
                         error_details: Some(ErrorDetails {
                             error_code: Some(VERSION_MISS_ERROR_CODE.to_string()),
-                            // The same sentence a READ of a version the set does not hold
-                            // answers, over the ADDRESS this item is about: the schema set the
-                            // request named, member for member, and the version number of this
-                            // entry ([`crate::state::schema_version_miss`]).
-                            error_message: Some(crate::state::schema_version_miss(
-                                &input.schema_id,
-                                &SchemaVersionNumber {
-                                    latest_version: false,
-                                    version_number: Some(version_number),
-                                },
-                            )),
+                            error_message: Some(VERSION_MISS_ERROR_MESSAGE.to_string()),
                         }),
                     })
                     .collect(),
@@ -344,10 +339,21 @@ fn versions_fault_message(fault: crate::state::VersionSpanFault) -> String {
     }
 }
 
-/// The `ErrorCode` a per-version entry reports a version the schema set does not hold under:
-/// the catalog's own absent-entity code, which is the class a request addressing a version it
-/// holds none of earns wherever this API answers one.
-const VERSION_MISS_ERROR_CODE: &str = "EntityNotFoundException";
+/// The `ErrorCode` a per-version entry reports a version the schema set does not hold under.
+///
+/// RECORDED: the per-version record states that the thing the entry's `VersionNumber` names was
+/// not found — it is a verdict on ONE version of the span, not on the schema set the request
+/// resolved, which is why it is NOT the catalog's entity-miss code that this operation's own
+/// `EntityNotFoundException` carries when the `SchemaId` itself resolves to nothing.
+const VERSION_MISS_ERROR_CODE: &str = "ResourceNotFoundException";
+
+/// The `ErrorMessage` that accompanies [`VERSION_MISS_ERROR_CODE`].
+///
+/// RECORDED CONSTANT, and the whole message: the entry already carries the version number it is
+/// about in its own `VersionNumber` member, so the sentence states the fault and names nothing
+/// of the request — neither the version, nor the schema set, nor the registry — and every such
+/// entry therefore reads alike whichever span named it.
+const VERSION_MISS_ERROR_MESSAGE: &str = "Version number not found";
 
 /// The most versions ONE call may name.
 ///

@@ -26,14 +26,19 @@
 //! Where the two differ is where those boundaries fall AND which of the periods they lay an
 //! evaluation grades:
 //!
-//! * an ALIGNED grid grades the periods that have CLOSED, and only those: the aligned period the
-//!   clock is in is still being published into, so nothing of it is aggregated into a datapoint
-//!   until its own boundary has passed, and the chain from a publish to the state it decides
-//!   cannot complete inside the period it grades;
-//! * a ROLLING grid's range advances with the evaluation instant ([`rolling_range_end`]), so the
-//!   period it ends in is graded as it stands — the window a client chooses "when you need the
-//!   fastest detection", whose range reaches the newest measurement there is rather than the
-//!   newest calendar boundary that has passed.
+//! * an ALIGNED grid lays its periods on the clock boundaries the alarm's period repeats at, so
+//!   the newest it grades is the newest of THOSE that has closed;
+//! * a ROLLING grid lays its periods back from the end the clock has carried its range to
+//!   ([`rolling_range_end`]), which moves a storage granule at a time rather than a period at a
+//!   time, so the newest period it grades is the one closing at the newest granule boundary the
+//!   clock has PASSED — the window a client chooses "when you need the fastest detection", whose
+//!   newest closed period reaches a breach up to a period sooner than an aligned grid's does.
+//!
+//! NEITHER grid grades a period the clock is still inside: such a period is still being published
+//! into, so nothing of it is aggregated into a datapoint until its own boundary has passed and an
+//! evaluation can conclude nothing of it — neither that it held nothing, nor that what it holds
+//! now is what it will hold. Every period an evaluation grades therefore ends at or before the
+//! instant that evaluation ran.
 //!
 //! ([`EvaluationGrid::newest_graded_period`] is the one reading of both.)
 //!
@@ -200,11 +205,13 @@ impl EvaluationGrid {
     ///   the period's own boundary has passed, so an evaluation can conclude nothing of it —
     ///   neither that it held nothing, nor that what it holds now is what it will hold;
     /// * a ROLLING grid grades the period that ends where its range ends ([`rolling_range_end`]),
-    ///   which is the period the evaluation instant itself falls in. A sliding window "advances
-    ///   each time the alarm is evaluated, forming a rolling time window" (`SlidingWindow`) and is
-    ///   what a client chooses "when you need the fastest detection": its range is not waiting for
-    ///   a calendar boundary to pass, so a datapoint published into the period the clock is in is
-    ///   graded by the next evaluation rather than by the one after that period's boundary.
+    ///   which is the newest period that has closed on boundaries counted back from the newest
+    ///   storage granule the clock has passed. A sliding window "advances each time the alarm is
+    ///   evaluated, forming a rolling time window" (`SlidingWindow`) and is what a client chooses
+    ///   "when you need the fastest detection": its boundaries do not wait for a calendar boundary
+    ///   of the alarm's own period, so its newest closed period reaches a breach up to a period
+    ///   sooner than an aligned grid's does. The period the evaluation instant itself falls in is
+    ///   graded by neither grid: it is still being published into.
     #[must_use]
     pub fn newest_graded_period(self, now_secs: f64, period: f64) -> f64 {
         if self.aligned {
@@ -279,9 +286,10 @@ impl EvaluationGrid {
     ///
     /// For an ALIGNED grid, however long the period the clock is in has been open, since nothing
     /// of that period is graded yet: nothing at the boundary, and almost a whole period just
-    /// before the next one. A ROLLING range lags that instant by nothing at all — it advances with
-    /// it ([`rolling_range_end`]) — so such an alarm's evaluation range reaches back exactly the
-    /// span the look-back and the storage granularity ask for.
+    /// before the next one. A ROLLING range lags it by however long the storage GRANULE the clock
+    /// is in has been open — under a minute, and nothing at all at that granule's own boundary —
+    /// since its boundaries are counted back from the start of that granule
+    /// ([`rolling_range_end`]) rather than from a boundary of the alarm's own period.
     #[must_use]
     pub fn lag_secs(self, now_secs: f64, period: f64) -> f64 {
         (now_secs - self.range_end(now_secs, period)).max(0.0)
@@ -302,19 +310,27 @@ impl EvaluationGrid {
 /// datapoint is aggregated into ([`REGULAR_RESOLUTION_SECS`]), or the alarm's own period where
 /// that is finer, which is the granularity a high-resolution series is folded at. A range ending
 /// between two of those instants would open its span at a boundary no series this store holds has
-/// a value at. So the end is the end of the granule the clock is IN: that granule is the one the
-/// newest datapoint of the series was aggregated into, and a range stopping at its start would
-/// leave the newest measurement for a later evaluation — exactly the wait a sliding window exists
-/// to avoid.
+/// a value at.
 ///
-/// The end therefore MOVES with the clock, a granule at a time, and the boundaries counted back
-/// from it move with it — which is what makes a rolling range reach back across the boundary the
-/// alarm's period repeats at, and what tells it apart from an aligned one. Where the period is no
-/// wider than that granularity — a one-minute or high-resolution alarm — this end is a multiple of
-/// the period itself, so such an alarm's grid is exactly the one its metric is aggregated into.
+/// So the end is the newest of those boundaries the clock has PASSED — the START of the granule
+/// the clock is in. The granule the clock is in is still being published into: "CloudWatch
+/// aggregates all data points with time stamps that fall within each one-hour period", and that
+/// aggregation is not in until the granule's own boundary has passed, so a range reaching into it
+/// would grade a window that has not closed — neither its absence of data nor the data it holds
+/// now is what it will hold. Every period an evaluation grades therefore ends at or before the
+/// instant the evaluation ran.
+///
+/// The end still MOVES with the clock, a granule at a time, and the boundaries counted back from
+/// it move with it — which is what makes a rolling range reach back across the boundary the
+/// alarm's period repeats at, and what tells it apart from an aligned one: the newest period a
+/// sliding window grades ends wherever the clock last carried it rather than at the newest
+/// calendar boundary of the alarm's own period, which is the "fastest detection" such a window
+/// exists for. Where the period is no wider than that granularity — a one-minute or
+/// high-resolution alarm — this end is a multiple of the period itself, so such an alarm's grid is
+/// exactly the one its metric is aggregated into.
 fn rolling_range_end(now_secs: f64, period: f64) -> f64 {
     let granularity = period.clamp(1.0, REGULAR_RESOLUTION_SECS);
-    (now_secs / granularity).floor() * granularity + granularity
+    (now_secs / granularity).floor() * granularity
 }
 
 /// The zone an ALIGNED window lays its boundaries on the clock of.
@@ -400,4 +416,160 @@ fn fixed_offset_secs(named: &str) -> Option<f64> {
     let offset = named.strip_prefix(OFFSET_PREFIX).unwrap_or(named);
     let secs = offset.parse::<FixedOffset>().ok()?.local_minus_utc();
     (secs % OFFSET_STEP_SECS == 0).then(|| f64::from(secs))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The grid's own rule, read off instants chosen here rather than off the wall clock: which
+    //! period a ROLLING range ends with. The end-to-end half — what an alarm then reports — is
+    //! `tests/all/rolling_evaluation_grades_closed_periods.rs` and its neighbours.
+
+    use super::*;
+
+    /// The instant every row below is measured from: a whole number of weeks past the epoch, so it
+    /// is a boundary of every period width an alarm may carry and the offsets in the table read as
+    /// the phase into the period they are.
+    const BASE_SECS: f64 = 1_800_000_000.0;
+
+    /// One row: the alarm's period, how far into the grid the evaluation runs, and how far past
+    /// [`BASE_SECS`] the range it reads therefore ENDS — worked out from the storage granule that
+    /// end moves in (the minute, or the period itself where that is finer) rather than from the
+    /// arithmetic under test.
+    struct Row {
+        case: &'static str,
+        period: f64,
+        phase_secs: f64,
+        ends_at_offset: f64,
+    }
+
+    /// The table: one row per shape the rule generalises over — the width of the period against the
+    /// granule its series is read at, and where in that granule the evaluation runs.
+    const ROWS: &[Row] = &[
+        Row {
+            case: "a ten-second period evaluated on its own boundary",
+            period: 10.0,
+            phase_secs: 0.0,
+            ends_at_offset: 0.0,
+        },
+        Row {
+            case: "a ten-second period evaluated a second into a granule",
+            period: 10.0,
+            phase_secs: 1.0,
+            ends_at_offset: 0.0,
+        },
+        Row {
+            case: "a ten-second period evaluated just short of the next granule",
+            period: 10.0,
+            phase_secs: 9.9,
+            ends_at_offset: 0.0,
+        },
+        Row {
+            case: "a ten-second period evaluated one granule on",
+            period: 10.0,
+            phase_secs: 10.0,
+            ends_at_offset: 10.0,
+        },
+        Row {
+            case: "a twenty-second period two granules and a half on",
+            period: 20.0,
+            phase_secs: 50.0,
+            ends_at_offset: 40.0,
+        },
+        Row {
+            case: "a thirty-second period just short of its second granule",
+            period: 30.0,
+            phase_secs: 59.0,
+            ends_at_offset: 30.0,
+        },
+        Row {
+            case: "a one-minute period evaluated on the minute",
+            period: 60.0,
+            phase_secs: 0.0,
+            ends_at_offset: 0.0,
+        },
+        Row {
+            case: "a one-minute period evaluated just short of the next minute",
+            period: 60.0,
+            phase_secs: 59.9,
+            ends_at_offset: 0.0,
+        },
+        Row {
+            case: "a five-minute period a minute and a second into its range",
+            period: 300.0,
+            phase_secs: 61.0,
+            ends_at_offset: 60.0,
+        },
+        Row {
+            case: "a five-minute period just short of its own boundary",
+            period: 300.0,
+            phase_secs: 299.0,
+            ends_at_offset: 240.0,
+        },
+        Row {
+            case: "an hour-long period two minutes and five seconds in",
+            period: 3_600.0,
+            phase_secs: 125.0,
+            ends_at_offset: 120.0,
+        },
+        Row {
+            case: "an hour-long period just short of the next hour",
+            period: 3_600.0,
+            phase_secs: 3_599.0,
+            ends_at_offset: 3_540.0,
+        },
+    ];
+
+    /// RULE: a rolling range ends at the newest boundary of the granule its series is read at that
+    /// the evaluation instant has PASSED, so the newest period it grades has CLOSED — its end is at
+    /// or before that instant — while the period the clock is in is graded by nothing.
+    #[test]
+    fn a_rolling_range_ends_with_the_newest_period_that_has_closed() {
+        let grid = EvaluationGrid::rolling();
+        for row in ROWS {
+            let case = row.case;
+            let now = BASE_SECS + row.phase_secs;
+            let expected_end = BASE_SECS + row.ends_at_offset;
+            let end = grid.range_end(now, row.period);
+            assert!(
+                (end - expected_end).abs() < f64::EPSILON,
+                "case {case:?}: expected the range to end at {expected_end}, got {end}"
+            );
+            assert!(
+                end <= now,
+                "case {case:?}: every period a range grades has closed, so its end must be at or \
+                 before the evaluation instant {now}, got {end}"
+            );
+            let newest_start = grid.window_start(now, 0, row.period);
+            assert!(
+                (newest_start - (end - row.period)).abs() < f64::EPSILON,
+                "case {case:?}: the newest graded period opens one period of {} seconds before the \
+                 range's end ({end}), got {newest_start}",
+                row.period
+            );
+            assert_eq!(
+                grid.periods_back(now, end, row.period),
+                None,
+                "case {case:?}: the period opening at the range's end ({end}) is the one the clock \
+                 is in, which this evaluation does not grade"
+            );
+            assert_eq!(
+                grid.periods_back(now, newest_start, row.period),
+                Some(0),
+                "case {case:?}: the period opening at {newest_start} is the newest this evaluation \
+                 grades"
+            );
+            assert_eq!(
+                grid.periods_back(now, newest_start - row.period, row.period),
+                Some(1),
+                "case {case:?}: the period before it is one period back"
+            );
+            let lag = grid.lag_secs(now, row.period);
+            assert!(
+                (lag - (now - end)).abs() < f64::EPSILON && lag < row.period.clamp(1.0, 60.0),
+                "case {case:?}: a rolling range lags the evaluation instant by however long the \
+                 granule it is in has been open ({}), got {lag}",
+                now - end
+            );
+        }
+    }
 }

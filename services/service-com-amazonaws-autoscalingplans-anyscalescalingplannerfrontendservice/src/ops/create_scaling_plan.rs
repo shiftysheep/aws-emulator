@@ -149,7 +149,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything the request names, so a caller whose identity-based policies do
+        // not allow this action is refused with `AccessDeniedException` and the call
+        // performs nothing — no plan is stored and no policy installed
+        // (`crate::service::authorization`).
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME)
+            .map_err(|denied| crate::scaffolded::Scaffolded::access_denied(denied.message()))?;
         // The region the plan's policies are installed in, read off this request's own
         // credential scope before the store is touched.
         let region = crate::state::application_auto_scaling::request_region(ctx.parts());
@@ -186,9 +192,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(validation)?;
 
             if state.scaling_plans.contains_key(&input.scaling_plan_name) {
-                return Err(validation(format!(
-                    "A scaling plan named '{}' already exists",
-                    input.scaling_plan_name
+                return Err(validation(crate::state::duplicate_plan_name_message(
+                    &input.scaling_plan_name,
                 )));
             }
 

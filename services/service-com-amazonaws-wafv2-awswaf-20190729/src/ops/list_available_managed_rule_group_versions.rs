@@ -262,10 +262,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
         let page = &remaining[..remaining.len().min(page_size)];
 
-        // Every non-empty page answers a `NextMarker` — the name of its LAST version,
-        // whether or not the page is full — and only the empty page that follows the
-        // last one carries none (`NextMarker` is `length 1..256`, and a page with no
-        // last name has no marker), which is what ends a paginator's loop.
+        // WAF answers every non-empty page with a `NextMarker`: the name of the LAST
+        // version on the page even when nothing follows it, so a client resumes from it
+        // and learns it reached the end from the empty page that follows — which is what
+        // every other listing of this service answers too. `NextMarker` is
+        // `length 1..256`, so a page with no last version — an empty one — carries no
+        // marker, which is also what ends the paginator's loop.
         let next_marker = page.last().map(|release| release.name.to_string());
         let versions = page
             .iter()

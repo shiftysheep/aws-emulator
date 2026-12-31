@@ -171,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        let authority = crate::state::announced_authority(ctx);
+        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
         let Some(workspace) = store.settled_mut(&input.workspace_id, now) else {
             return Err(DisassociateLicenseErrorModeled::ResourceNotFoundException(
@@ -200,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         Ok(DisassociateLicenseOutput {
-            workspace: workspace.to_description(&authority),
+            workspace: workspace.to_description(&region),
         })
     }
 }

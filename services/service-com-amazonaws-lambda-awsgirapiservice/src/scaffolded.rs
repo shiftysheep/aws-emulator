@@ -247,6 +247,75 @@ impl SerializableStruct for AccessDeniedException {
     }
 }
 
+/// The `Message` member of the synthetic `RequestEntityTooLargeException` error shape.
+///
+/// Named `Message` for the reason [`ACCESS_DENIED_MESSAGE`] is: it is how every error
+/// structure this service models spells it, and how AWS's own recorded body for this refusal
+/// carries its sentence.
+static REQUEST_ENTITY_TOO_LARGE_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#RequestEntityTooLargeException$Message",
+        "smithy.framework",
+        "Message",
+    ),
+    ShapeType::String,
+    "Message",
+    0,
+)
+.with_xml_name("Message")
+.with_json_name("Message");
+
+/// Schema for the synthetic `RequestEntityTooLargeException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the others: the code AWS's
+/// answer to an oversize request names on the wire is not the name of a shape this model
+/// declares — the model declares `RequestTooLargeException`, `@httpError(413)`, and binds it
+/// to the invocation alone — so there is no modelled shape to use here and the synthetic one
+/// must not collide with a modelled name.
+pub static REQUEST_ENTITY_TOO_LARGE_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#RequestEntityTooLargeException",
+        "smithy.framework",
+        "RequestEntityTooLargeException",
+    ),
+    ShapeType::Structure,
+    &[&REQUEST_ENTITY_TOO_LARGE_MESSAGE],
+);
+
+/// The payload of a `RequestEntityTooLargeException`: which ceiling the request passed.
+#[derive(Debug, Clone)]
+pub struct RequestEntityTooLargeException {
+    pub message: String,
+}
+
+impl RequestEntityTooLargeException {
+    /// A size refusal carrying `message`.
+    ///
+    /// The wording belongs to the ceiling that was passed — see
+    /// [`crate::state::direct_upload_size_refusal`], which is where this service states the
+    /// one a handler answers.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for RequestEntityTooLargeException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RequestEntityTooLargeException: {}", self.message)
+    }
+}
+
+impl std::error::Error for RequestEntityTooLargeException {}
+
+impl SerializableStruct for RequestEntityTooLargeException {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&REQUEST_ENTITY_TOO_LARGE_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -262,6 +331,16 @@ pub enum Scaffolded<E> {
     /// declares `AccessDeniedException` at all, yet the service answers one for a call
     /// whose resource is outside the surface the operation serves.
     AccessDenied(AccessDeniedException),
+    /// What the request CARRIED is past a size ceiling it is held to. Renders as HTTP 413
+    /// with the error code `RequestEntityTooLargeException` — the status the model's own
+    /// `RequestTooLargeException` declares, under the code AWS's answer names on the wire,
+    /// which is the pair every size refusal of this service carries
+    /// (`crate::service::request_quota` answers the same one for a request past the quota of
+    /// the operation it addresses, before any handler runs).
+    ///
+    /// It cannot be reached through a modeled error list either: no operation that accepts an
+    /// archive inline declares a 413 at all.
+    RequestEntityTooLarge(RequestEntityTooLargeException),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
     ///
@@ -308,12 +387,21 @@ impl<E> From<AccessDeniedException> for Scaffolded<E> {
     }
 }
 
+/// Lets `?` lift a size refusal — raised in [`crate::state`], which names no operation — into
+/// ANY operation's error channel, exactly as the authorization refusal above is.
+impl<E> From<RequestEntityTooLargeException> for Scaffolded<E> {
+    fn from(too_large: RequestEntityTooLargeException) -> Self {
+        Self::RequestEntityTooLarge(too_large)
+    }
+}
+
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotImplemented(e) => std::fmt::Display::fmt(e, f),
             Self::Modeled(e) => std::fmt::Display::fmt(e, f),
             Self::AccessDenied(e) => std::fmt::Display::fmt(e, f),
+            Self::RequestEntityTooLarge(e) => std::fmt::Display::fmt(e, f),
             Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
         }
     }
@@ -327,6 +415,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
             Self::AccessDenied(e) => e.source(),
+            Self::RequestEntityTooLarge(e) => e.source(),
             Self::ValidationException(e) => e.source(),
         }
     }
@@ -342,6 +431,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
             Self::AccessDenied(e) => e,
+            Self::RequestEntityTooLarge(e) => e,
             Self::ValidationException(e) => e,
         }
     }
@@ -351,6 +441,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
             Self::AccessDenied(_) => &ACCESS_DENIED_EXCEPTION_SCHEMA,
+            Self::RequestEntityTooLarge(_) => &REQUEST_ENTITY_TOO_LARGE_SCHEMA,
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
         }
     }
@@ -364,6 +455,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
             Self::AccessDenied(_) => "AccessDeniedException",
+            Self::RequestEntityTooLarge(_) => "RequestEntityTooLargeException",
             Self::ValidationException(_) => "ValidationException",
         }
     }
@@ -379,6 +471,10 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // The status an authorization refusal carries: the caller is authenticated,
             // and refused on what it asked for.
             Self::AccessDenied(_) => 403,
+            // The status the model's own `RequestTooLargeException` declares
+            // (`@httpError(413)`): what the request carried is too big to accept in one
+            // call.
+            Self::RequestEntityTooLarge(_) => 413,
             Self::ValidationException(_) => 400,
         }
     }
@@ -392,6 +488,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.query_error_code(),
             // Same reason: the synthetic shapes carry no `awsQueryError` trait.
             Self::AccessDenied(_) => None,
+            Self::RequestEntityTooLarge(_) => None,
             Self::ValidationException(_) => None,
         }
     }

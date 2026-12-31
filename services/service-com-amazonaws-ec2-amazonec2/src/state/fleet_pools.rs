@@ -53,6 +53,16 @@ pub struct ResolvedFleetPool {
     /// "The maximum price per unit hour that you are willing to pay for a Spot Instance"
     /// (`$MaxPrice`).
     pub max_price: Option<String>,
+    /// Why NO instance of this pool can be launched, when the launch it describes is one this
+    /// account cannot make at all: the error code and the sentence EC2 reports for it.
+    ///
+    /// A fleet is a request for capacity across several pools, so a pool that cannot launch is
+    /// not a refusal of the whole request: "information about the instances that could not be
+    /// launched by the fleet" (`CreateFleetResult$Errors`) is what EC2 answers for it, beside
+    /// the instances the other pools did launch. The pool therefore places nothing
+    /// ([`plan_fleet_placements`]) and is reported as an error
+    /// ([`ComAmazonawsEc2Amazonec2State::fleet_launch_errors`]).
+    pub unlaunchable: Option<(String, String)>,
     /// What the fleet reports about the pool.
     pub view: LaunchTemplateAndOverridesResponse,
 }
@@ -282,6 +292,24 @@ pub fn fleet_template_pools<E>(
                      no AMI to launch from"
                 )));
             };
+            // "Alternatively, you can specify a Systems Manager parameter … The Systems Manager
+            // parameter will resolve to an AMI ID on launch"
+            // (`RequestLaunchTemplateData$ImageId`): a pool whose AMI is named by a
+            // `resolve:ssm:` reference launches from the AMI that reference names, so the
+            // reference is RESOLVED here rather than looked up as an AMI id — which no
+            // reference is — through the one reading of such a reference this crate has
+            // ([`resolved_image_alias_id`]). The pools are resolved under this store's lock, so
+            // no other service is asked from here and the reference is read against the
+            // published parameter catalog this service itself projects
+            // ([`AliasResolution::Unknown`], which is the answer every reader gets when no
+            // Parameter Store was asked); a reference nothing publishes is refused in the words
+            // every reader of an unresolvable reference is refused with.
+            let image_id = match ssm_image_alias_parameter(&image_id) {
+                Some(reference) => {
+                    resolved_image_alias_id(store, reference, AliasResolution::Unknown)?
+                }
+                None => image_id,
+            };
             require_visible_image(store, region, &image_id)?;
 
             // "If this value is not specified, the default is 1" (`$WeightedCapacity`). A
@@ -368,6 +396,21 @@ pub fn fleet_template_pools<E>(
             if let Some(refusal) = unplaceable_instance_type(launch.instance_type.as_deref()) {
                 return Err(refusal);
             }
+            // "Specify an instance type and an AMI that have matching architectures": an AMI
+            // built for another processor architecture cannot boot on this pool's instance type,
+            // so NO instance of this pool can be launched — which a fleet reports per pool
+            // rather than refusing the whole request, because the fleet's other pools can still
+            // place its capacity. The reason is read through the one place this crate weighs an
+            // AMI's architecture against an instance type
+            // ([`ComAmazonawsEc2Amazonec2State::launch_architecture_mismatch`]), so a fleet and
+            // a launch naming the same pair answer the same sentence.
+            let unlaunchable = launch
+                .instance_type
+                .as_deref()
+                .and_then(|instance_type| {
+                    store.launch_architecture_mismatch(&image_id, instance_type)
+                })
+                .map(|message| (INVALID_PARAMETER_VALUE.to_string(), message));
             // A configuration that gave no overrides reports none: the pool IS the template
             // version, so there is nothing an override replaced in it.
             let reported_override = over.is_some().then(|| override_view.clone());
@@ -380,6 +423,7 @@ pub fn fleet_template_pools<E>(
                 weighted_capacity,
                 priority,
                 max_price,
+                unlaunchable,
                 view: LaunchTemplateAndOverridesResponse {
                     launch_template_specification: Some(template_view.clone()),
                     overrides: reported_override,
@@ -429,6 +473,7 @@ pub fn fleet_pool_placements(
                 lifecycle: lifecycle.to_string(),
                 weighted_capacity: pool.weighted_capacity,
                 planned: count,
+                unlaunchable: pool.unlaunchable.clone(),
             },
             count,
         })
@@ -501,7 +546,16 @@ pub fn plan_fleet_placements(plan: &FleetCapacityPlan<'_>) -> Vec<FleetPoolPlace
     // The On-Demand pools first, in the order the On-Demand allocation strategy puts them in.
     let prioritized =
         plan.on_demand_allocation_strategy == FLEET_ON_DEMAND_ALLOCATION_STRATEGY_PRIORITIZED;
-    let mut on_demand_pools: Vec<&ResolvedFleetPool> = plan.pools.iter().collect();
+    // A pool that can launch NOTHING takes no part in the allocation: its capacity would never
+    // be placed, so allocating any of the target to it would leave the fleet short of capacity
+    // the other pools could have provided. It is carried into the placement below with no
+    // instances, because the fleet still REPORTS it ([`ResolvedFleetPool::unlaunchable`]).
+    let launchable: Vec<&ResolvedFleetPool> = plan
+        .pools
+        .iter()
+        .filter(|pool| pool.unlaunchable.is_none())
+        .collect();
+    let mut on_demand_pools: Vec<&ResolvedFleetPool> = launchable.clone();
     if prioritized {
         on_demand_pools.sort_by(|left, right| {
             left.priority
@@ -515,7 +569,7 @@ pub fn plan_fleet_placements(plan: &FleetCapacityPlan<'_>) -> Vec<FleetPoolPlace
         .spot_options
         .instance_pools_to_use_count
         .and_then(|count| usize::try_from(count).ok());
-    let every_spot_pool: Vec<&ResolvedFleetPool> = plan.pools.iter().collect();
+    let every_spot_pool: Vec<&ResolvedFleetPool> = launchable.clone();
     let drawn_from = if single_pool {
         1
     } else {
@@ -585,7 +639,32 @@ pub fn plan_fleet_placements(plan: &FleetCapacityPlan<'_>) -> Vec<FleetPoolPlace
     }
     // A pool that places nothing is not a pool the placement has: the instances name their
     // pool by index ([`FleetInstanceRecord::pool`]), so only the pools that place capacity are
-    // answered.
-    pools.retain(|pool| pool.count > 0);
+    // answered — beside the pools that could launch NOTHING, which the fleet reports as the
+    // launches it could not make ([`ComAmazonawsEc2Amazonec2State::fleet_launch_errors`]) and
+    // which are therefore kept with no instances of their own.
+    for pool in plan.pools.iter().filter(|pool| pool.unlaunchable.is_some()) {
+        pools.push(FleetPoolPlacement {
+            launch: pool.launch.clone(),
+            launch_tags: pool.launch_tags.clone(),
+            weighted_capacity: pool.weighted_capacity,
+            priority: pool.priority,
+            max_price: pool.max_price.clone(),
+            view: FleetPoolView {
+                launch_template_and_overrides: Some(pool.view.clone()),
+                // The capacity type the fleet is placing, which is the lifecycle the launches
+                // this pool could not make would have had.
+                lifecycle: if plan.on_demand_capacity > 0.0 {
+                    INSTANCE_LIFECYCLE_ON_DEMAND.to_string()
+                } else {
+                    INSTANCE_LIFECYCLE_SPOT.to_string()
+                },
+                weighted_capacity: pool.weighted_capacity,
+                planned: 0,
+                unlaunchable: pool.unlaunchable.clone(),
+            },
+            count: 0,
+        });
+    }
+    pools.retain(|pool| pool.count > 0 || pool.view.unlaunchable.is_some());
     pools
 }

@@ -46,11 +46,11 @@ use crate::ops::types::LogConfiguration;
 use super::*;
 
 /// The `logConfiguration` option naming the log group the driver writes to.
-const OPTION_LOG_GROUP: &str = "awslogs-group";
+pub(super) const OPTION_LOG_GROUP: &str = "awslogs-group";
 
 /// The option naming the Region the group lives in; the launch's own Region when the
 /// configuration names none.
-const OPTION_LOG_REGION: &str = "awslogs-region";
+pub(super) const OPTION_LOG_REGION: &str = "awslogs-region";
 
 /// The option naming the prefix of the stream each container's output goes to, and the one
 /// option of this driver a revision that REQUIRES Fargate has to carry

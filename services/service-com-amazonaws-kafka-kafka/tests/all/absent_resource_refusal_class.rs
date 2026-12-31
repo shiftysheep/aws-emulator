@@ -10,13 +10,13 @@
 //! 1. A call on a cluster of the caller's OWN account rests on that caller's own
 //!    identity-based documents, which are in force whether or not the cluster exists,
 //!    so a cluster ARN this endpoint resolves nothing under is reported as the
-//!    absence it is — whichever part of the cluster the call acts on, the connectivity
-//!    its clients reach it over included. The one call this does not cover is the one
-//!    whose own modelled error set declares no not-found refusal to report an absence
-//!    with (`RejectClientVpcConnection`, the management of a client connection made
-//!    over a cluster's multi-VPC private half): the grant for it can rest only on a
+//!    absence it is — whichever part of the cluster the call acts on. The calls this
+//!    does not cover are the two over the surface clients CONNECT TO a cluster over —
+//!    its configuration (`UpdateConnectivity`) and the management of a client
+//!    connection made over its multi-VPC private half
+//!    (`RejectClientVpcConnection`): the grant for those can rest on a
 //!    document attached to the target cluster, which a cluster this endpoint holds no
-//!    record of carries none of, so it reaches no grant and is refused by the IAM
+//!    record of carries none of, so they reach no grant and are refused by the IAM
 //!    layer (HTTP 403, `AccessDeniedException`, the sentence naming the calling
 //!    principal, the action and the ARN as submitted, closing on the clause for a
 //!    decision no resource-based policy allowed).
@@ -60,11 +60,9 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The whole message the REPLICATOR surface states that condition with: the
-/// service's SAME fixed sentence, stated behind the `Invalid parameter <member>: `
-/// framing the replication plane names a parameter at fault with — the member
-/// travelling in `invalidParameter` beside it.
-const REPLICATOR_NOT_FOUND: &str =
-    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
+/// service's SAME fixed sentence, whole, the member at fault travelling in
+/// `invalidParameter` alone.
+const REPLICATOR_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The status and wire code an authorization refusal carries.
 const ACCESS_DENIED_STATUS: u16 = 403;
@@ -143,10 +141,10 @@ fn assert_reaches_no_grant(reply: &Reply, case: &str, action: &str, target: &str
 }
 
 /// One cluster-scoped call: the operation, how the model binds it under the cluster
-/// path label, the body it carries, and whether the only document that could grant it
-/// is one attached to the TARGET cluster — which is also the call whose model declares
-/// no not-found refusal — so that an unresolvable target reaches no grant instead of
-/// being reported absent.
+/// path label, the body it carries, and whether the grant for it can rest on a
+/// document attached to the TARGET cluster — the surface such a document is attached
+/// for being the one clients connect to the cluster over — so that an unresolvable
+/// target reaches no grant instead of being reported absent.
 struct ClusterCall {
     operation: &'static str,
     method: &'static str,
@@ -168,10 +166,11 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
             })),
-            // It reconfigures a cluster of the caller's own account, which that
-            // caller's own identity-based documents are in force over whether or not
-            // the cluster exists, and its model declares the not-found refusal.
-            granted_only_by_the_targets_own_document: false,
+            // It reconfigures the surface clients CONNECT TO the cluster over, its
+            // multi-VPC private half included — the surface a cluster's own
+            // resource-based policy is attached for — so the document that can grant
+            // it lives ON the target cluster, which an absent target carries none of.
+            granted_only_by_the_targets_own_document: true,
         },
         ClusterCall {
             operation: "RejectClientVpcConnection",

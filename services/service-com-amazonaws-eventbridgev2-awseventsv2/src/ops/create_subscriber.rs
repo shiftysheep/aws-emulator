@@ -237,11 +237,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
 
+        // Who this request speaks for, and what the policies in force on that
+        // principal allow it to do ([`crate::state::authorization`]). Resolved
+        // HERE, before this service's store is taken, because it reads the IAM
+        // and STS stores; the decision itself is taken under the lock below,
+        // against the ARN this create is about to mint.
+        let caller = crate::state::authorization::caller(&*self.engine, ctx);
+
         // The store's lock is taken for the create alone and released with this
         // statement, because the deliveries that follow are calls into other
         // services of this same emulator, which reach those services' own
         // stores.
-        let created = create(&mut store.lock(), &input, now)?;
+        let created = create(&mut store.lock(), &caller, &input, now)?;
 
         // What the new subscriber is already owed: a subscriber whose
         // `StartingPosition` puts it inside the bus's retained log has that
@@ -273,6 +280,22 @@ fn requested_run_state(
     })
 }
 
+/// The Region the subscriber a create asks for is created in: the Region FIELD
+/// of the `EventBusArn` the request names, which is the Region of the bus the
+/// subscriber hangs off and the one its own ARN therefore carries.
+///
+/// Read through the crate's one ARN parse ([`::service_common::arn::parse`]), so
+/// this handler splits a caller's ARN the way every other reader of one in this
+/// crate does. A value that parse cannot read is no ARN of any bus, so the
+/// create is refused for the bus it names a moment later; the Region falls back
+/// to the service's default so the resource the decision is taken against is
+/// still a well-formed ARN.
+fn requested_region(event_bus_arn: &str) -> String {
+    ::service_common::arn::parse(event_bus_arn)
+        .map(|parsed| parsed.region.to_string())
+        .unwrap_or_else(|| crate::state::DEFAULT_REGION.to_string())
+}
+
 /// What one create leaves behind: the response it answers, and the backlog the
 /// new subscriber's starting position already owes it.
 struct Created {
@@ -289,6 +312,7 @@ struct Created {
 /// with the lock released.
 fn create(
     state: &mut crate::state::ComAmazonawsEventbridgev2Awseventsv2State,
+    caller: &crate::state::authorization::Caller,
     input: &CreateSubscriberInput,
     now: ::std::time::SystemTime,
 ) -> Result<Created, CreateSubscriberError> {
@@ -334,6 +358,34 @@ fn create(
 
     state.settle_lifecycles(now);
 
+    // The Region the subscriber is created in: a subscriber belongs to the Region
+    // of the bus it is created on, and that Region is a FIELD of the
+    // `EventBusArn` the request carries (the modelled pattern pins it), so it is
+    // known from the request alone — before the bus it names is resolved. A bus
+    // is held under its whole ARN, so this is the Region of the bus every later
+    // read of it reports.
+    let region = requested_region(&input.event_bus_arn);
+
+    // The subscriber this create would mint, named as THIS SERVICE holds a
+    // subscriber: `subscriber/<name>/<id>`, in that Region, with the id segment
+    // minted from the store's own counter so no two subscribers can share one.
+    let arn = crate::state::subscriber_arn(
+        &region,
+        &input.name,
+        &crate::state::new_subscriber_id(state.next_id_seed(), now),
+    );
+
+    // Whether IAM lets this caller create THAT subscriber. AWS decides
+    // authorization ahead of the service looking up the resource a request names,
+    // so the decision is taken here — before the bus is resolved, before the
+    // store is searched for a replay or a name collision and before the
+    // registry's own bound — which is what leaves a caller the policies in force
+    // do not permit knowing nothing about this account's buses or subscribers,
+    // and nothing minted for it.
+    caller
+        .may(OPERATION_NAME, &arn)
+        .map_err(CreateSubscriberErrorModeled::AccessDeniedException)?;
+
     // The bus the subscriber is created on has to exist, and "The bus must
     // be ACTIVE": a bus that is still provisioning or on its way out cannot
     // take on a new subscriber.
@@ -352,7 +404,6 @@ fn create(
         .into());
     }
     let bus_arn = bus.arn.clone();
-    let region = bus.region.clone();
 
     // Where on the bus's log this subscriber begins: the end of it for
     // `LATEST`, the point its `PointInTimeConfiguration` names for
@@ -470,13 +521,6 @@ fn create(
         .into());
     }
 
-    // The ARN's id segment is minted from the store's own counter, so no
-    // two subscribers can share one.
-    let arn = crate::state::subscriber_arn(
-        &region,
-        &input.name,
-        &crate::state::new_subscriber_id(state.next_id_seed(), now),
-    );
     let mut subscriber = crate::state::Subscriber {
         arn: arn.clone(),
         name: input.name.clone(),

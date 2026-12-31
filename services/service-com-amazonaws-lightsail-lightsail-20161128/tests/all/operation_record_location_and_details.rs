@@ -370,32 +370,14 @@ fn entry_of_type(case: &str, entries: &[Value], operation_type: &str) -> Value {
 }
 
 /// What every entry of `row` details, as the call that wrote it decides: the
-/// record's OWN name where the call's work is about that record, the STORE the
-/// object-storage plane serves the bucket from where that plane served the call,
-/// and the empty string where the call had no second party at all.
-///
-/// The store handle is the one minted for the bucket's record, named through the
-/// shared helper (`crate::bucket_store_identity::bucket_store_handle`) off the
-/// record the read reports, while the bucket is still there.
-async fn expected_detail(emulator: &Emulator, row: &Row) -> String {
+/// record's OWN name where the call's work is about that record, and the empty
+/// string where the call had no second party at all — which is every call that
+/// acts on the one bucket its entry names.
+fn expected_detail(row: &Row) -> String {
     if row.kind.details_itself() {
         return row.name.to_string();
     }
-    if !row.kind.is_object_storage() {
-        return String::new();
-    }
-    let case = row.case;
-    let listed = emulator
-        .ok_at(
-            None,
-            Some(row.kind.region()),
-            "GetBuckets",
-            json!({"bucketName": row.name}),
-        )
-        .await;
-    crate::bucket_store_identity::bucket_store_handle(&listed["buckets"][0]).unwrap_or_else(|| {
-        panic!("case {case}: expected a bucket record to read the store handle off, got {listed:?}")
-    })
+    String::new()
 }
 
 /// Assert the `location` of `record` is the one `row`'s resource lives at.
@@ -499,16 +481,16 @@ async fn every_record_names_the_zones_its_resource_lives_in() {
 // ---------------------------------------------------------------------------
 
 /// RULE: every log entry reports `operationDetails` — the empty string where its
-/// call acted with no second party, the STORE the object-storage plane serves a
-/// bucket from on the calls it serves — and the object-storage entries alone
-/// also report `errorCode` and `errorDetails`, empty while nothing has failed.
+/// call acted with no second party, which is every call that acts on the one
+/// resource its entry names — and the object-storage entries alone also report
+/// `errorCode` and `errorDetails`, empty while nothing has failed.
 #[tokio::test]
 async fn every_entry_reports_the_detail_of_what_its_call_acted_with() {
     for row in ROWS {
         let emulator = Emulator::new();
         let case = row.case;
         let entries = create(&emulator, row).await;
-        let detail = expected_detail(&emulator, row).await;
+        let detail = expected_detail(row);
         for entry in &entries {
             assert_served_members(case, row, entry, &detail);
         }

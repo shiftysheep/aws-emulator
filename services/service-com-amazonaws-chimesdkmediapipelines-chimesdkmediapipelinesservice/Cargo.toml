@@ -47,6 +47,11 @@ sha2 = { workspace = true }
 # and it lives here rather than in the router's test binary, which stands at the link-size
 # ceiling the merge gate enforces.
 service-com-amazonaws-chimesdkmeetings-chimemeetingssdkservice = { workspace = true }
+# The OBJECT STORE a concatenation sink names, mounted beside this service in the suite that
+# drives `CreateMediaConcatenationPipeline`'s sink resolution: the create asks that store for
+# the bucket's policy, so the suite needs the real service to answer — and it lives here for
+# the reason the meetings dependency above does.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 
 [lints]
 workspace = true

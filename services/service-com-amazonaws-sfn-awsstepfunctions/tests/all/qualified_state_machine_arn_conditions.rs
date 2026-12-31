@@ -11,8 +11,9 @@
 //!    the version it names — a READ of it, and the asynchronous START of an execution
 //!    through it — states the version's own condition, `State Machine Version Does Not
 //!    Exist: '<the ARN as submitted>'`; an alias name is not a version, so an ARN naming
-//!    an alias the store holds nothing for reaches nothing but the state machine and
-//!    states `State Machine Does Not Exist: '<the ARN as submitted>'`;
+//!    an alias reaches nothing but the state machine on an operation that resolves an
+//!    alias (`State Machine Does Not Exist: '<the ARN as submitted>'`) and is refused for
+//!    the ARN itself on the READ, whose only qualified form is the version;
 //! 2. a LISTING is the one reading of such an ARN that is not about the record it
 //!    resolves to: it reports the executions ATTRIBUTED to the reference, so a version
 //!    or alias the store holds nothing for answers an empty page rather than a refusal
@@ -116,15 +117,16 @@ async fn a_start_through_a_dangling_reference_states_the_resource_it_names() {
 
 /// A READ of such a reference is ABOUT the reference it names: a version-qualified ARN
 /// the store holds no version for is the VERSION answering for nothing, while an alias
-/// name no alias was created under is still the state machine's own condition — this
-/// operation resolves no alias, so the ARN reaches nothing but the state machine.
+/// name is no version reference this read takes at all — the only qualified form it reads
+/// is the version — so such an ARN is refused for the ARN before any record is consulted.
 #[tokio::test]
 async fn a_read_of_a_dangling_reference_names_the_reference() {
     let emulator = Emulator::new();
     let (_machine, deleted, never_published, never_created) =
         machine_with_dangling_references(&emulator).await;
 
-    // The rows differ along the qualifier's kind, which is what decides the condition.
+    // The rows differ along the version number's kind, which is what decides the
+    // condition.
     let cases = [
         (
             "a version whose version was deleted",
@@ -135,11 +137,6 @@ async fn a_read_of_a_dangling_reference_names_the_reference() {
             "a version number never published",
             &never_published,
             STATE_MACHINE_VERSION_DOES_NOT_EXIST,
-        ),
-        (
-            "an alias name no alias was created under",
-            &never_created,
-            STATE_MACHINE_DOES_NOT_EXIST,
         ),
     ];
     for (case, arn, condition) in cases {
@@ -160,6 +157,32 @@ async fn a_read_of_a_dangling_reference_names_the_reference() {
             "case {case:?}: expected the message {expected:?}, got {body:?}"
         );
     }
+
+    // And the alias-qualified ARN beside them: no version is named by it, so the read is
+    // refused for the ARN rather than for a resource it never looked up.
+    let (status, body) = emulator
+        .call(
+            "DescribeStateMachine",
+            &json!({ "stateMachineArn": &never_created }),
+        )
+        .await;
+    let code = error_code(&body);
+    assert_eq!(
+        (status, code.as_str(), body.get("message").and_then(Value::as_str)),
+        (
+            400,
+            "InvalidArn",
+            Some(
+                format!(
+                    "Invalid State Machine version ARN was specified for the resource: \
+                     {never_created}"
+                )
+                .as_str()
+            )
+        ),
+        "an alias-qualified ARN must be refused for the ARN, got {status} {code} with body \
+         {body:?}"
+    );
 }
 
 /// `ListExecutions` scoped to a qualified ARN reports the executions attributed to that

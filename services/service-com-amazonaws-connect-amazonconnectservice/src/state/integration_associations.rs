@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use crate::ops::types::{InvalidRequestException, IntegrationAssociationSummary};
+use crate::ops::types::IntegrationAssociationSummary;
 
 use super::{tags_out, to_date_time, InstanceRecord};
 
@@ -47,6 +47,14 @@ pub const EVENT_INTEGRATION_TYPE: &str = "EVENT";
 /// the model spells them
 /// (`smithy_query(query="operation",operation="CreateIntegrationAssociation")`), for a
 /// refusal that names the member it is about.
+///
+/// Only a VALUE outside a member's own catalog earns such a refusal. The three members of an
+/// external application are each OPTIONAL in the model, and their documentation ("only
+/// required for the EVENT integration type") says where a member APPLIES rather than stating
+/// a constraint — an `EVENT` association that identifies its source by `SourceType` alone,
+/// or names an event integration that is no external application at all, carries none of the
+/// other two — so none of them is required of a request under any integration type, and each
+/// that did arrive is stored as it arrived ([`IntegrationAssociationRecord`]).
 pub const INTEGRATION_TYPE_PARAMETER: &str = "IntegrationType";
 /// See [`INTEGRATION_TYPE_PARAMETER`].
 pub const SOURCE_TYPE_PARAMETER: &str = "SourceType";
@@ -64,57 +72,6 @@ const INTEGRATION_ASSOCIATION_SEGMENT: &str = "integration-association";
 /// inside an instance derives its own.
 pub fn integration_association_arn(instance_arn: &str, association_id: &str) -> String {
     format!("{instance_arn}/{INTEGRATION_ASSOCIATION_SEGMENT}/{association_id}")
-}
-
-/// Which member an `EVENT` integration's request left out, or `None` when the request
-/// carries everything the type it names requires.
-///
-/// `SourceApplicationName`, `SourceApplicationUrl` and `SourceType` are each documented as
-/// "only required for the EVENT integration type"
-/// (`smithy_query(query="doc",shape="CreateIntegrationAssociationRequest",member="SourceApplicationName")`),
-/// so the requirement is a rule of the TYPE rather than of the member: for that one type
-/// all three have to be there, and for every other type none of them does. The members are
-/// checked in the order the model lists them, so one request earns one refusal.
-pub fn missing_event_member(
-    integration_type: &str,
-    source_application_url: Option<&str>,
-    source_application_name: Option<&str>,
-    source_type: Option<&str>,
-) -> Option<&'static str> {
-    if integration_type != EVENT_INTEGRATION_TYPE {
-        return None;
-    }
-    [
-        (SOURCE_APPLICATION_URL_PARAMETER, source_application_url),
-        (SOURCE_APPLICATION_NAME_PARAMETER, source_application_name),
-        (SOURCE_TYPE_PARAMETER, source_type),
-    ]
-    .into_iter()
-    .find_map(|(member, value)| {
-        value
-            .filter(|value| !value.trim().is_empty())
-            .is_none()
-            .then_some(member)
-    })
-}
-
-/// Connect's refusal for a request that leaves out a member the `IntegrationType` it names
-/// requires: the modelled `InvalidRequestException` (HTTP 400) naming that member and that
-/// type.
-///
-/// The sentence states the rule the model documents ([`missing_event_member`]); its two
-/// variable parts are the member the request left out and the integration type it asked
-/// for, both spelled as the model spells them.
-pub fn member_required_for_integration_type(
-    member: &str,
-    integration_type: &str,
-) -> InvalidRequestException {
-    InvalidRequestException {
-        message: Some(format!(
-            "{member} is required for the {integration_type} integration type"
-        )),
-        reason: None,
-    }
 }
 
 /// One stored integration association: exactly what the create described, plus the
@@ -137,6 +94,20 @@ pub struct IntegrationAssociationRecord {
     pub source_application_url: Option<String>,
     /// The data source's type, for the type that carries one.
     pub source_type: Option<String>,
+    /// The identifier Amazon AppIntegrations minted for the association of the EVENT
+    /// integration this association points at, when it is one that service holds
+    /// ([`super::associate_event_integration`]) — the handle the delete takes that
+    /// association, and the EventBridge rule it runs on, back out with. `None` for an
+    /// association whose target is of any other kind, and for an event integration this
+    /// emulator's AppIntegrations holds no record of.
+    pub event_integration_association_id: Option<String>,
+    /// The identifier Amazon AppIntegrations minted for the association of the APPLICATION
+    /// this association points at ([`super::associate_application`]) — the handle the delete
+    /// takes that association back out with. `None` for an association whose target is of any
+    /// other kind; an association whose target IS an application and that service holds none
+    /// of is never stored at all, because the ARN is resolved there before anything is minted
+    /// here.
+    pub application_association_id: Option<String>,
     /// The tags the create stored on the association, which the tagging plane reads and
     /// writes through the association's ARN (`super::tagging`).
     pub tags: BTreeMap<String, String>,
@@ -264,7 +235,7 @@ mod tests {
     }
 
     /// One request's integration type and the three members of an external application it
-    /// carries, with the member the rule must name as missing.
+    /// carries, each either sent or left out.
     #[derive(Debug, Clone, Copy)]
     struct Row {
         case: &'static str,
@@ -272,65 +243,55 @@ mod tests {
         url: Option<&'static str>,
         name: Option<&'static str>,
         source_type: Option<&'static str>,
-        missing: Option<&'static str>,
     }
 
-    /// The three members of an external application are required for the `EVENT` type and
-    /// for no other, and the member a refusal names is the first one the model lists that
-    /// the request left out.
+    /// RULE: the three members of an external application are OPTIONAL for every integration
+    /// type, the `EVENT` type included, so an association stores and reports exactly the
+    /// subset of them its request carried — a member nothing sent is reported as absent
+    /// rather than as a value this service made up for it.
+    ///
+    /// The rows span the subsets the rule generalises over: all three, each one alone, and
+    /// none of them, under `EVENT` and under another type.
     #[test]
-    fn the_event_type_requires_the_external_applications_members() {
+    fn an_association_reports_the_external_application_members_its_request_carried() {
         const URL: Option<&str> = Some("https://example.com/app");
         const NAME: Option<&str> = Some("app");
         const SOURCE: Option<&str> = Some("SALESFORCE");
         let rows = [
             Row {
                 case: "EVENT, all three",
-                integration_type: "EVENT",
+                integration_type: EVENT_INTEGRATION_TYPE,
                 url: URL,
                 name: NAME,
                 source_type: SOURCE,
-                missing: None,
             },
             Row {
-                case: "EVENT, no url",
-                integration_type: "EVENT",
+                case: "EVENT, the source type alone",
+                integration_type: EVENT_INTEGRATION_TYPE,
+                url: None,
+                name: None,
+                source_type: Some("CASES"),
+            },
+            Row {
+                case: "EVENT, the external application's name alone",
+                integration_type: EVENT_INTEGRATION_TYPE,
                 url: None,
                 name: NAME,
-                source_type: SOURCE,
-                missing: Some(SOURCE_APPLICATION_URL_PARAMETER),
+                source_type: None,
             },
             Row {
-                case: "EVENT, no name",
-                integration_type: "EVENT",
+                case: "EVENT, the external application's URL alone",
+                integration_type: EVENT_INTEGRATION_TYPE,
                 url: URL,
                 name: None,
-                source_type: SOURCE,
-                missing: Some(SOURCE_APPLICATION_NAME_PARAMETER),
-            },
-            Row {
-                case: "EVENT, no source type",
-                integration_type: "EVENT",
-                url: URL,
-                name: NAME,
                 source_type: None,
-                missing: Some(SOURCE_TYPE_PARAMETER),
-            },
-            Row {
-                case: "EVENT, a blank name",
-                integration_type: "EVENT",
-                url: URL,
-                name: Some("   "),
-                source_type: SOURCE,
-                missing: Some(SOURCE_APPLICATION_NAME_PARAMETER),
             },
             Row {
                 case: "EVENT, none of them",
-                integration_type: "EVENT",
+                integration_type: EVENT_INTEGRATION_TYPE,
                 url: None,
                 name: None,
                 source_type: None,
-                missing: Some(SOURCE_APPLICATION_URL_PARAMETER),
             },
             Row {
                 case: "VOICE_ID, none of them",
@@ -338,15 +299,6 @@ mod tests {
                 url: None,
                 name: None,
                 source_type: None,
-                missing: None,
-            },
-            Row {
-                case: "MESSAGE_PROCESSOR, none of them",
-                integration_type: "MESSAGE_PROCESSOR",
-                url: None,
-                name: None,
-                source_type: None,
-                missing: None,
             },
             Row {
                 case: "CASES_DOMAIN, all three",
@@ -354,36 +306,40 @@ mod tests {
                 url: URL,
                 name: NAME,
                 source_type: SOURCE,
-                missing: None,
             },
         ];
         for row in rows {
-            let actual = missing_event_member(
-                row.integration_type,
-                row.url,
-                row.name,
-                row.source_type,
-            );
+            let record = IntegrationAssociationRecord {
+                id: "11111111-2222-3333-4444-555555555555".to_string(),
+                arn: "arn:aws:connect:us-east-1:000000000000:instance/i/integration-association/a"
+                    .to_string(),
+                instance_id: "i".to_string(),
+                integration_type: row.integration_type.to_string(),
+                integration_arn: "arn:aws:app-integrations:us-east-1:000000000000:\
+                                  event-integration/orders"
+                    .to_string(),
+                source_application_name: row.name.map(ToString::to_string),
+                source_application_url: row.url.map(ToString::to_string),
+                source_type: row.source_type.map(ToString::to_string),
+                event_integration_association_id: None,
+                application_association_id: None,
+                tags: BTreeMap::new(),
+                last_modified_time: SystemTime::UNIX_EPOCH,
+                last_modified_region: "us-east-1".to_string(),
+            };
+            let summary = record.to_summary();
             assert_eq!(
-                actual, row.missing,
-                "case {:?}: expected {:?}, got {actual:?}",
-                row.case, row.missing
+                (
+                    summary.source_application_url.as_deref(),
+                    summary.source_application_name.as_deref(),
+                    summary.source_type.as_deref(),
+                ),
+                (row.url, row.name, row.source_type),
+                "case {:?}: expected the members the request carried, got {summary:?}",
+                row.case
             );
         }
     }
-
-    /// The refusal names the member the request left out and the type that requires it.
-    #[test]
-    fn the_refusal_names_the_member_and_the_type() {
-        let actual = member_required_for_integration_type(
-            SOURCE_APPLICATION_NAME_PARAMETER,
-            EVENT_INTEGRATION_TYPE,
-        )
-        .message;
-        assert_eq!(
-            actual.as_deref(),
-            Some("SourceApplicationName is required for the EVENT integration type"),
-            "got {actual:?}"
-        );
-    }
 }
+
+

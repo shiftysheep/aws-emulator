@@ -90,6 +90,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
+use aws_smithy_schema_server::constraints::ViolationKind;
 use sha2::{Digest, Sha256};
 use smithy_server_runtime::Violation;
 
@@ -3184,7 +3185,11 @@ pub fn constraint_violation_exception(violations: &[Violation]) -> Option<Valida
 /// the value is known here, so the echo is removed by name rather than by parsing the
 /// sentence. A clause that does not start with the echo (an absent member's `Value null`,
 /// or a wording the framework changes) is kept exactly as the framework rendered it.
+///
+/// The requirement half is rendered from the violation [`as_stated`] restates it, so a
+/// `@pattern` is quoted the way this service quotes one.
 fn clause_without_rejected_value(violation: &Violation) -> String {
+    let violation = &as_stated(violation);
     let rendered = violation.message();
     let Some(shown) = violation.value.as_deref() else {
         return rendered;
@@ -3192,6 +3197,29 @@ fn clause_without_rejected_value(violation: &Violation) -> String {
     match rendered.strip_prefix(&format!("Value '{shown}' at ")) {
         Some(rest) => format!("Value at {rest}"),
         None => rendered,
+    }
+}
+
+/// One violation as this service STATES it, which differs from the model's own text in one
+/// place: a `@pattern` is quoted WITHOUT the `^`…`$` pair the model wraps the expression in.
+///
+/// The pair is how Smithy turns a find into a whole-value match; the expression a refusal
+/// advertises is the one a caller's value has to satisfy, so a client that lifts it out of
+/// the message and re-validates locally gets the expression this service publishes rather
+/// than the model's wrapping of it. The rule is the workspace's one reading of that
+/// wrapping ([`::service_common::validation::unanchored`]) and holds for EVERY `@pattern`
+/// of this service, whichever member and whichever operation carries it. The CHECK is
+/// always the model's pattern as written — only this rendering drops the pair.
+///
+/// Everything else about the violation is the framework's: the path, the echoed value and
+/// every other requirement it words.
+fn as_stated(violation: &Violation) -> Violation {
+    let ViolationKind::Pattern(expression) = &violation.kind else {
+        return violation.clone();
+    };
+    Violation {
+        kind: ViolationKind::Pattern(::service_common::validation::unanchored(expression)),
+        ..violation.clone()
     }
 }
 

@@ -148,11 +148,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Unique, case-sensitive identifier that you provide to ensure the idempotency of
         // the request" (`ClientToken`), held to the published constraint every client token
-        // of this crate is held to ([`state::MAX_CLIENT_TOKEN_CHARS`]). Nothing is stored
-        // for it, and nothing needs to be: this delete is already idempotent in the network
-        // it names — the record keeps the due instant the first call gave it — so a repeat
-        // reports that same deletion without a token map to keep, and no caller-chosen
-        // bytes are added to the store.
+        // of this crate is held to ([`state::MAX_CLIENT_TOKEN_CHARS`]). The token NAMES the
+        // one delete it made: a repeat of it answers that delete again rather than being
+        // refused for the state the first one put the network in, which is what makes the
+        // call idempotent for a caller that retries it.
         if input
             .client_token
             .as_ref()
@@ -175,6 +174,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a no-op: a caller has to be able to tell the deletion it performed from one it
         // did not, and a typo from a resource that is gone.
         state::require_known_secondary_network(&store, &input.secondary_network_id)?;
+
+        // Idempotency: one token names the one delete it made, so a REPLAY of it answers that
+        // network as the store now holds it and refuses nothing — the deletion the first call
+        // started keeps its own clock, so what the replay reports is that deletion, further
+        // along. A token reused for a DIFFERENT network is not that request, which EC2 answers
+        // `IdempotentParameterMismatch` for rather than deleting a second network.
+        let replayed = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.secondary_network_delete_client_tokens.get(token).cloned());
+        if let Some(deleted_before) = replayed {
+            if deleted_before != input.secondary_network_id {
+                // The same code and sentence the create of this resource answers an
+                // idempotency conflict with
+                // ([`state::secondary_network_idempotent_parameter_mismatch`]), naming the
+                // token the request itself carried.
+                return Err(state::secondary_network_idempotent_parameter_mismatch(
+                    input.client_token.as_deref().unwrap_or_default(),
+                ));
+            }
+            if input.dry_run == Some(true) {
+                return Err(state::dry_run_operation());
+            }
+            let now = Instant::now();
+            return store
+                .secondary_networks
+                .get(&deleted_before)
+                .map(|record| DeleteSecondaryNetworkOutput {
+                    secondary_network: Some(record.view_at(now)),
+                    client_token: input.client_token.clone(),
+                })
+                .ok_or_else(|| {
+                    state::internal_error(format!(
+                        "a client token names secondary network '{deleted_before}', which is \
+                         not stored"
+                    ))
+                });
+        }
 
         let now = Instant::now();
         // A delete acts on a network that is THERE to delete: once a delete has been accepted
@@ -254,6 +291,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DescribeSecondaryNetworks` will see rather than the request object. "Only
         // returned if a client token was provided in the request"
         // (`DeleteSecondaryNetworkResult$ClientToken`).
+        if let Some(token) = input.client_token.clone() {
+            // The token's own bytes are charged against the store's budget, so nothing a
+            // caller chose the length of is stored uncharged.
+            store.add_stored_bytes(token.len());
+            store
+                .secondary_network_delete_client_tokens
+                .insert(token, input.secondary_network_id.clone());
+        }
         Ok(DeleteSecondaryNetworkOutput {
             secondary_network: Some(secondary_network),
             client_token: input.client_token,

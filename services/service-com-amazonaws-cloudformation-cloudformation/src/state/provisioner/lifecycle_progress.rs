@@ -86,6 +86,20 @@ impl Provisioner {
             Self::KinesisStream => {
                 kinesis_stream_readiness(ctx, region, physical_resource_id).await
             }
+            // "This operation is asynchronous. The response returns the snapshot ARN with the
+            // CREATING status" (`CreateSnapshot`), and the snapshot holds no state until it is
+            // `READY` — "the value is 0 until the snapshot status is READY"
+            // (`SnapshotInfoDetails$SnapshotSizeInBytes`) — so the resource's creation is
+            // finished once that service reports it there. A created APPLICATION is returned
+            // `READY`, so its own creation is finished where the create answered.
+            Self::KinesisAnalyticsV2Resource(kinesisanalyticsv2_applications::Resource::Snapshot) => {
+                Box::pin(kinesisanalyticsv2_snapshot_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // "Upon receiving the request, Amazon Kinesis Data Streams returns immediately with
             // the channel in the CREATING state" (`CreateChannel`), in which the channel
             // delivers nothing, so the resource's creation is finished once that service
@@ -922,6 +936,22 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateIndex` answers the index `CREATING` — "Resource Explorer is creating the
+            // index" — and a promotion to `AGGREGATOR` answers it `UPDATING`, so the resource is
+            // held open until that service reports it `ACTIVE`
+            // ([`super::resource_explorer::resource_explorer_readiness`]). A view and a
+            // default-view association report no state at all and are usable as their calls
+            // answer, which that arm answers without asking anything. Boxed, as the arms that
+            // reach a service through another of this emulator's own are.
+            Self::ResourceExplorer(kind) => {
+                Box::pin(resource_explorer_readiness(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -1454,6 +1484,21 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The `IndexState` an index publishes is the one its create answered (`CREATING`) or
+            // a promotion answered (`UPDATING`) until that service has finished the work behind
+            // it, so the attribute is read off its own report of the index once it reports the
+            // index settled ([`super::resource_explorer::resource_explorer_ready_attributes`]).
+            // Boxed, as the arms that reach a service through another of this emulator's own
+            // are.
+            Self::ResourceExplorer(kind) => {
+                Box::pin(resource_explorer_ready_attributes(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(BTreeMap::new()),
         }
     }
@@ -1503,6 +1548,19 @@ impl Provisioner {
             // deletion is finished once that service no longer holds it.
             Self::KinesisStream => {
                 kinesis_stream_removal(ctx, region, physical_resource_id).await
+            }
+            // `DeleteApplication` "halts application execution and deletes the application" and
+            // `DeleteSnapshot` leaves the snapshot `DELETING`, so either resource can still be
+            // there when its delete answers and the deletion is finished once that service no
+            // longer holds it.
+            Self::KinesisAnalyticsV2Resource(kind) => {
+                Box::pin(kinesisanalyticsv2_removal(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
             }
             // `DeleteKnowledgeBase` answers 202 with the knowledge base `DELETING` — "the
             // knowledge base is being deleted" — so it is still there when the delete

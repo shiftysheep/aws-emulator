@@ -345,7 +345,7 @@ fn a_forecast_is_issued_only_from_the_load_metrics_published_history() {
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 router.set_request_authentication(false);

@@ -25,12 +25,20 @@
 //! disassociated, or associated with a different resource). The expected message of every
 //! row is built from that row's own request and the ids the emulator minted, never from a
 //! literal captured from one run.
+//!
+//! Every budget name a row associates is created in AWS Budgets first, on the same shared
+//! engine: the budget an association names is that service's own record, and these rows are
+//! about the PAIR, so the budget half is one the account really holds
+//! (`tests/all/budget_existence_in_budgets.rs` is the suite about that half).
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::harness::{call, create_portfolio, create_product, emulator, error_code, message};
+use crate::harness::{
+    call, create_budget, create_portfolio, create_product, emulator_with_budgets, error_code,
+    message,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The kind of resource a row hangs its associations off. `ResourceId` is "the resource
@@ -59,6 +67,14 @@ fn budget_names() -> Vec<(&'static str, String)> {
         ("longest name", format!("budget-{}", "x".repeat(93))),
         ("non-ascii name", "予算-プラットフォーム".to_string()),
     ]
+}
+
+/// Create every budget the rows name in AWS Budgets, so each association below is made with
+/// a budget the account holds.
+async fn seed_budgets(router: &MultiServiceRouter) {
+    for (_, budget) in budget_names() {
+        create_budget(router, &budget).await;
+    }
 }
 
 /// Seed one resource of `kind` and answer the id the emulator minted for it.
@@ -150,7 +166,8 @@ async fn assert_pair_not_found(
 
 #[tokio::test]
 async fn a_pair_the_store_does_not_hold_is_refused_whatever_the_budget_name() {
-    let router = emulator();
+    let router = emulator_with_budgets();
+    seed_budgets(&router).await;
 
     for (kind, token) in [
         (ResourceKind::Portfolio, "msgp"),
@@ -212,7 +229,8 @@ async fn a_pair_the_store_does_not_hold_is_refused_whatever_the_budget_name() {
 
 #[tokio::test]
 async fn a_further_association_is_the_duplicate_named_on_its_resource() {
-    let router = emulator();
+    let router = emulator_with_budgets();
+    seed_budgets(&router).await;
 
     for (kind, token) in [
         (ResourceKind::Portfolio, "dupp"),
@@ -273,10 +291,11 @@ async fn a_further_association_is_the_duplicate_named_on_its_resource() {
 
 #[tokio::test]
 async fn the_duplicate_refusal_names_the_resource_from_the_request() {
-    let router = emulator();
+    let router = emulator_with_budgets();
     // One budget name reaching two resources: the same pair refused on each resource names
     // THAT resource, so the one variable part comes from the request.
     let budget = "monthly-cloud-spend";
+    create_budget(&router, budget).await;
     let portfolio_id = seed_resource(&router, ResourceKind::Portfolio, "twop").await;
     let product_id = seed_resource(&router, ResourceKind::Product, "twor").await;
 

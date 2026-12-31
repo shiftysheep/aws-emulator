@@ -841,13 +841,20 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
     OfficialLens {
         alias: "iot",
         name: "IoT Lens",
-        version: AUTHORED_CONTENT_REVISION,
+        // The day AWS publishes the IoT lens at — the lens's own published version.
+        version: "2023-11-26",
         first_published: None,
-        // Neither the instants nor the text AWS's lens catalog publishes for this lens are
-        // among the data this catalog holds, so its row reports neither.
+        // The instants AWS's lens catalog publishes for this lens are not among the data this
+        // catalog holds, so its row reports neither.
         published_at: None,
         revised_at: None,
-        description: None,
+        // The text AWS's lens catalog publishes about this lens, as the recorded response of
+        // the published library carries it: it describes the WORKLOADS the lens is about, in
+        // AWS's own wording, rather than spelling the catalog's short form over the subject
+        // its `LensName` names.
+        description: Some(
+            "Best practices for managing your Internet of Things (IoT) workloads in AWS.",
+        ),
         content_release: None,
         questions: IOT_LENS_QUESTIONS,
     },

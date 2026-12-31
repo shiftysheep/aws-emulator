@@ -5,9 +5,10 @@
 //! Reports the one internet event the request names, from the feed [`crate::state`] holds
 //! (see `crate::state::seed_internet_events`): an internet event is an observation the
 //! service makes of the public internet, shown on one global outages map to every account,
-//! so this `@readonly` operation resolves the `EventId` against that store and refuses an
-//! id it does not hold with the modelled `ValidationException` (HTTP 400) rather than
-//! inventing an event. `EventStatus` is derived from `EndedAt` by the record itself, so
+//! so this `@readonly` operation resolves the `EventId` against that store and reports an
+//! id it does not hold as the lookup miss it is — `ResourceNotFoundException` (HTTP 404),
+//! widened in through `extra_errors` below — rather than inventing an event.
+//! `EventStatus` is derived from `EndedAt` by the record itself, so
 //! this report and `ListInternetEvents`' summary of the same event cannot disagree.
 //!
 //! ## Shape of an operation
@@ -81,6 +82,8 @@
 //! * `AccessDeniedException` (HTTP 403) — You don't have sufficient permission to perform
 //!   this action.
 //! * `InternalServerException` (HTTP 500) — An internal error occurred.
+//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see
+//!   below): the request specifies a resource that doesn't exist.
 //! * `ThrottlingException` (HTTP 429) — The request was denied due to request throttling.
 //! * `ValidationException` (HTTP 400) — Invalid request.
 
@@ -98,11 +101,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-internetmonitor-interne
 // here — hence the `GetInternetEventError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.internetmonitor#GetInternetEvent")]
+//
+// `ResourceNotFoundException` is widened in through `extra_errors`: this SERVICE models it
+// ("The request specifies a resource that doesn't exist", HTTP 404) and it is the shape a
+// read of an event the feed does not hold answers with — a lookup miss, not a malformed
+// request, which the generic client-input error cannot express.
+#[smithy_macros::operation_error(
+    "com.amazonaws.internetmonitor#GetInternetEvent",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum GetInternetEventErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
 }
@@ -170,15 +182,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller sees is unchanged by this call.
         let store = state.lock();
 
-        // An `EventId` the feed does not hold names no internet event, which is the same
-        // refusal this service answers for any resource id it cannot resolve, worded by the
-        // one rule in `crate::state` and naming the event's own resource path.
+        // The `EventId` satisfied the constraints its member publishes (the framework's
+        // boundary walk ran before this handler), so a feed that holds no event for it has
+        // MISSED rather than been handed something malformed: the terminal shape for that
+        // is this service's 404, worded by the one rule in `crate::state`.
         let Some(event) = store.internet_events.get(&input.event_id) else {
-            return Err(GetInternetEventErrorModeled::ValidationException(ValidationException {
-                message: Some(crate::state::invalid_resource_id_message(
-                    &crate::state::internet_event_resource_path(&input.event_id),
-                )),
-            })
+            return Err(GetInternetEventErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::internet_event_not_found_message(
+                        &input.event_id,
+                    )),
+                },
+            )
             .into());
         };
 

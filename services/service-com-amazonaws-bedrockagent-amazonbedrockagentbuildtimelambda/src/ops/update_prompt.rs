@@ -136,7 +136,10 @@ pub enum UpdatePromptErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::update_prompt::UpdatePromptError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type UpdatePromptError = crate::scaffolded::Scaffolded<UpdatePromptErrorModeled>;
+/// Widened by [`crate::state::Refusable`] so this operation can also answer the refusal this
+/// service words itself for a `customerEncryptionKeyArn` naming a key no data key can be drawn
+/// under (`crate::state::wire_refusals`).
+pub type UpdatePromptError = crate::state::Refusable<UpdatePromptErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -144,7 +147,7 @@ pub type UpdatePromptError = crate::scaffolded::Scaffolded<UpdatePromptErrorMode
 /// this operation is implemented.
 impl From<UpdatePromptErrorModeled> for UpdatePromptError {
     fn from(modeled: UpdatePromptErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::Refusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -184,7 +187,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdatePromptErrorModeled::InternalServerException(
                 InternalServerException {
@@ -237,6 +239,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // An update RE-POINTS the prompt at the key the request names, so that key is
+        // exercised exactly as a create exercises one: the data key the prompt's material would
+        // be sealed under is DRAWN from it before anything is written
+        // (`crate::state::customer_managed_key`), and a key the key service will not draw one
+        // under refuses the update, leaving the prompt on the key it already had. Asked with no
+        // guard of this service's store held.
+        if crate::state::customer_managed_key::key_cannot_be_used(
+            &*self.engine,
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            input.customer_encryption_key_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(crate::state::WireRefusal::key_cannot_be_used().into());
         }
 
         let now = ::std::time::SystemTime::now();

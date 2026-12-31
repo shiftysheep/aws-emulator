@@ -214,22 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `skip_validation` in `super::types::create_configured_table_association_types`):
         // a value outside the declared bound is a member-value fault, so it keeps the
         // 400 the boundary would have answered, in the boundary's own wording.
-        if let Some(message) = role_arn_length_refusal(&input.role_arn) {
+        if let Some(refusal) = role_arn_length_refusal(&input.role_arn) {
             return Err(
-                CreateConfiguredTableAssociationErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(message),
-                        reason: Some(st::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string()),
-                        field_list: Some(vec![ValidationExceptionField {
-                            name: ROLE_ARN_MEMBER.to_string(),
-                            message: format!(
-                                "must be between {} and {} characters long",
-                                ROLE_ARN_LENGTH.0, ROLE_ARN_LENGTH.1
-                            ),
-                        }]),
-                    },
-                )
-                .into(),
+                CreateConfiguredTableAssociationErrorModeled::ValidationException(refusal).into(),
             );
         }
 
@@ -472,14 +459,22 @@ static ROLE_ARN_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     .with_traits(&ROLE_ARN_TRAITS)
 });
 
-/// The message refusing `role_arn` for its LENGTH, or `None` when it satisfies the
-/// modelled bound.
+/// The refusal `role_arn` earns for its LENGTH, or `None` when it satisfies the modelled
+/// bound.
 ///
-/// Rendered by the same envelope the boundary uses, so a member-value refusal this
-/// operation words itself cannot drift from the boundary's wording for every other member.
-fn role_arn_length_refusal(role_arn: &str) -> Option<String> {
+/// Stated by the same body the request BOUNDARY states every constraint refusal of this
+/// service with (`crate::service::modelled_refusals::handler_constraint_refusal`), so a
+/// member this operation checks itself is refused in the one envelope — "The following
+/// request parameter is invalid: ", the framework's own clause naming the member, the value
+/// it carried and the bound it broke, and the full stop — and carries the same `reason` and
+/// `fieldList` beside it. The refusal cannot drift from the boundary's wording for every
+/// other member, because it is not worded here at all.
+fn role_arn_length_refusal(role_arn: &str) -> Option<ValidationException> {
     let mut validator = ValidatingSerializer::new();
     // Infallible: the validator accumulates violations instead of failing.
     let _ = validator.write_string(&ROLE_ARN_SCHEMA, role_arn);
-    ::aws_smithy_schema_server::envelope(&validator.into_violations())
+    crate::service::modelled_refusals::handler_constraint_refusal(
+        validator.into_violations(),
+        role_arn,
+    )
 }

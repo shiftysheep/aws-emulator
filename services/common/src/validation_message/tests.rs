@@ -19,7 +19,7 @@ use super::{
     enum_value_bucket,
     enum_value_not_found,
     envelope_over, float_value_text, handed_enum_table_buckets, hashed_enum_order,
-    in_float_value_rendering,
+    in_declared_bound_rendering, in_float_value_rendering,
     in_hashed_enum_order, in_length_bounds_first_order, in_length_ceiling_first_order,
     in_member_path_order,
     in_pattern_first_order, in_stated_enum_order,
@@ -711,6 +711,194 @@ fn only_a_floating_point_members_clause_is_requoted() {
         "expected an integral member's clause untouched, got {:?}",
         untouched.message()
     );
+}
+
+/// A model whose one operation bounds a `double` with a whole-numbered minimum, an
+/// `integer` with whole-numbered ends, and a `double` nested in a list of structures — the
+/// three cases the rendering has to tell apart, and the shapes of them a rule keyed to the
+/// member's TYPE or to the bound's magnitude would get wrong.
+const BOUNDED_MODEL: &str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "example#Price": {
+            "type": "operation",
+            "input": { "target": "example#PriceRequest" }
+        },
+        "example#PriceRequest": {
+            "type": "structure",
+            "members": {
+                "amount": { "target": "example#Amount" },
+                "maxResults": { "target": "example#MaxResults" },
+                "share": { "target": "example#Share" },
+                "name": { "target": "smithy.api#String" },
+                "usage": { "target": "example#Lines" }
+            }
+        },
+        "example#Lines": { "type": "list", "member": { "target": "example#Line" } },
+        "example#Line": {
+            "type": "structure",
+            "members": { "amount": { "target": "example#Amount" } }
+        },
+        "example#Amount": {
+            "type": "double",
+            "traits": { "smithy.api#range": { "min": 0.0 } }
+        },
+        "example#Share": {
+            "type": "double",
+            "traits": { "smithy.api#range": { "min": 0.01, "max": 100.0 } }
+        },
+        "example#MaxResults": {
+            "type": "integer",
+            "traits": { "smithy.api#range": { "min": 1, "max": 25 } }
+        },
+        "example#Store": {
+            "type": "operation",
+            "input": { "target": "example#StoreRequest" }
+        },
+        "example#StoreRequest": {
+            "type": "structure",
+            "members": { "amount": { "target": "smithy.api#Double" } }
+        }
+    }
+}"#;
+
+/// RULE: a `@range` bound is stated as the MODEL declares it — the decimal written at the
+/// member, at whatever depth the member sits — and every other violation is untouched.
+///
+/// The rows span what the rule generalises over: which end of the range was missed, a
+/// fractional and a whole-numbered declaration, an integral member, a member nested under a
+/// list of structures, a member the model places no range at, a path the model does not
+/// place at all, and a bound that is not the member's.
+#[test]
+fn a_range_bound_is_stated_as_the_model_declares_it() {
+    let modelled = crate::member_path::ModelledPaths::from_model(BOUNDED_MODEL);
+    // (case, the path the walk reports, the violation's kind, the bound a clause states)
+    let rows: [(&str, &str, ViolationKind, &str); 8] = [
+        (
+            "a double's whole-numbered minimum",
+            "amount",
+            ViolationKind::MinValue("0".to_owned()),
+            "0.0",
+        ),
+        (
+            "the same member under a list of structures",
+            "usage.1.member.amount",
+            ViolationKind::MinValue("0".to_owned()),
+            "0.0",
+        ),
+        (
+            "a double's fractional minimum, already spelled as declared",
+            "share",
+            ViolationKind::MinValue("0.01".to_owned()),
+            "0.01",
+        ),
+        (
+            "a double's whole-numbered maximum",
+            "share",
+            ViolationKind::MaxValue("100".to_owned()),
+            "100.0",
+        ),
+        (
+            "an integral member's minimum",
+            "maxResults",
+            ViolationKind::MinValue("1".to_owned()),
+            "1",
+        ),
+        (
+            "an integral member's maximum",
+            "maxResults",
+            ViolationKind::MaxValue("25".to_owned()),
+            "25",
+        ),
+        (
+            "a bound that is not the member's",
+            "amount",
+            ViolationKind::MinValue("7".to_owned()),
+            "7",
+        ),
+        (
+            "a path the model places no bounded member at",
+            "name",
+            ViolationKind::MinValue("3".to_owned()),
+            "3",
+        ),
+    ];
+    for (case, path, kind, expected) in rows {
+        let stated =
+            in_declared_bound_rendering(&violation(path, kind, "-1"), &modelled, Some("Price"));
+        let actual = match stated.kind {
+            ViolationKind::MinValue(bound) | ViolationKind::MaxValue(bound) => bound,
+            other => panic!("case {case:?}: expected a range violation, got {other:?}"),
+        };
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the clause to state {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+/// RULE: a path two operations name at members the model bounds differently is read under
+/// the operation that was refused; with no operation at hand the whole model is read, which
+/// decides a path one shape places.
+#[test]
+fn a_bound_is_read_under_the_operation_that_was_refused() {
+    let modelled = crate::member_path::ModelledPaths::from_model(BOUNDED_MODEL);
+    // (case, the operation the refusal names, the path, the kind, the bound a clause states)
+    let rows: [(&str, Option<&str>, &str, ViolationKind, &str); 3] = [
+        (
+            "the operation whose member is bounded",
+            Some("Price"),
+            "amount",
+            ViolationKind::MinValue("0".to_owned()),
+            "0.0",
+        ),
+        (
+            "the operation whose member of that name is unbounded",
+            Some("Store"),
+            "amount",
+            ViolationKind::MinValue("0".to_owned()),
+            "0",
+        ),
+        (
+            "no operation at hand, at a path one shape places",
+            None,
+            "share",
+            ViolationKind::MaxValue("100".to_owned()),
+            "100.0",
+        ),
+    ];
+    for (case, operation, path, kind, expected) in rows {
+        let stated = violation(path, kind, "-1");
+        let actual = match in_declared_bound_rendering(&stated, &modelled, operation).kind {
+            ViolationKind::MinValue(bound) | ViolationKind::MaxValue(bound) => bound,
+            other => panic!("case {case:?}: expected a range violation, got {other:?}"),
+        };
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the clause to state {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+/// RULE: a violation of another class carries no bound, so nothing about it moves.
+#[test]
+fn a_violation_carrying_no_bound_is_untouched_by_the_bound_rendering() {
+    let modelled = crate::member_path::ModelledPaths::from_model(BOUNDED_MODEL);
+    for kind in [
+        ViolationKind::MissingRequiredMember,
+        ViolationKind::MinLength(1),
+        ViolationKind::Pattern("^[a-z]+$".to_owned()),
+    ] {
+        let stated = violation("amount", kind, "-1");
+        let actual = in_declared_bound_rendering(&stated, &modelled, Some("Price"));
+        assert_eq!(
+            actual.message(),
+            stated.message(),
+            "case {:?}: expected the clause unchanged, got {:?}",
+            stated.kind,
+            actual.message()
+        );
+    }
 }
 
 /// RULE: a refusal about a map's KEY is the framework's envelope over a clause that

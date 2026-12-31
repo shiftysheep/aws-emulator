@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::domain_lifecycle::{error_code, Emulator};
 use super::instance_type_catalog::{
-    catalog_bucket, coordinator_size, family, instance_types, roles, whole_listing,
+    catalog_bucket, coordinator_size, family, instance_types, roles, size_rank, whole_listing,
     COORDINATOR_CEILING_SIZE,
 };
 use super::instance_type_limits::{describe_limits, storage_type_names};
@@ -346,9 +346,8 @@ async fn a_family_the_service_does_not_publish_names_no_instance_type() {
 }
 
 /// RULE: two entries one bucket of the table holds are read in the order the catalog was
-/// ENTERED into it — family by family in the order the service ADDED them, a family's
-/// generation being what dates it — so a bucket holding an older family beside a newer one
-/// lists the older one first.
+/// ENTERED into it — the catalog's sizes smallest first, and the families of one size by
+/// name — so a bucket holding a smaller size beside a larger one lists the smaller one first.
 #[tokio::test]
 async fn one_buckets_entries_are_read_in_the_order_the_catalog_was_entered() {
     let emulator = Emulator::new();
@@ -373,15 +372,14 @@ async fn one_buckets_entries_are_read_in_the_order_the_catalog_was_entered() {
             }
             shared_buckets += 1;
             for pair in held.windows(2) {
-                let (before, after) = (family(&pair[0]), family(&pair[1]));
                 assert!(
-                    entered_rank(before) <= entered_rank(after),
+                    entered_rank(&pair[0]) <= entered_rank(&pair[1]),
                     "case {release}: expected bucket {bucket} read in the order the catalog \
-                     was entered, got the {before} family's {} before the {after} family's {}",
+                     was entered, got {} before {}",
                     pair[0],
                     pair[1]
                 );
-                if before != after {
+                if family(&pair[0]) != family(&pair[1]) {
                     crossings += 1;
                 }
             }
@@ -396,16 +394,16 @@ async fn one_buckets_entries_are_read_in_the_order_the_catalog_was_entered() {
     );
 }
 
-/// Where one family sits in the order the catalog was entered into the table: its
-/// GENERATION, which is the number its name carries and what dates the family, and its name
-/// to separate two families of one generation.
-fn entered_rank(family: &str) -> (u32, String) {
-    let generation = family
-        .chars()
-        .skip_while(|character| !character.is_ascii_digit())
-        .take_while(char::is_ascii_digit)
-        .fold(0, |generation, digit| {
-            generation * 10 + digit.to_digit(10).unwrap_or_default()
-        });
-    (generation, family.to_owned())
+/// Where one instance type sits in the order the catalog was entered into the table: its
+/// SIZE on the published size ladder, which is what the entries of one bucket are read by,
+/// and its family's name to separate two types of one size.
+///
+/// Source of the rule: the recorded listing of a release reads a bucket holding four entries
+/// with the three `2xlarge` ones ahead of the `24xlarge` one, so the catalog is entered size
+/// by size rather than family by family.
+fn entered_rank(instance_type: &str) -> (usize, String) {
+    (
+        size_rank(instance_type),
+        family(instance_type).to_owned(),
+    )
 }

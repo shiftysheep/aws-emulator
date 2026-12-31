@@ -913,13 +913,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // call has already settled (see above).
             health_issues,
             install_outcome,
-            // `resolveConflicts` decides what happens to a SELF-MANAGED copy of the
-            // add-on already running on the cluster; this emulator runs no Kubernetes,
-            // so there is never a self-managed copy to resolve against, and the member
-            // is not part of what an `Addon` reports. A value outside the modelled
+            // "How to resolve field value conflicts for an Amazon EKS add-on if
+            // you've changed a value from the Amazon EKS default value"
+            // (`CreateAddonRequest$resolveConflicts`): the question is about the
+            // add-on's SOFTWARE in the cluster, so the value is stored on the record
+            // and read where that software is reconciled
+            // ([`state::kubernetes_workloads::ManagedWorkload::overwrites_client_changes`]).
+            // It is not part of what an `Addon` reports. A value outside the modelled
             // enum never reaches here: it is refused before dispatch, once the cluster
             // has been resolved, in this service's own wording
             // (`crate::service::precedence`, `crate::service::resolve_conflicts_contract`).
+            resolve_conflicts: input.resolve_conflicts.clone(),
         };
 
         // The associations this install created are already in the store, so the

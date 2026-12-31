@@ -16,11 +16,11 @@
 //! ([`super::LoadBalancerEndpoint::dialled_authority`]), which is where its traffic is taken
 //! here.
 //!
-//! A load balancer of this emulator publishes TWO values for one client to resolve, and BOTH
-//! stand for those same nodes ([`published_values`]): the NAME Elastic Load Balancing's own form
-//! gives it ([`super::LoadBalancer::published_host`]) and the VALUE the control plane really
-//! handed the client as `DNSName`, which is that name ahead of the port of the socket this
-//! emulator serves the load balancer at ([`super::LoadBalancer::dns_name`],
+//! A load balancer of this emulator publishes TWO values for one client to resolve or dial, and
+//! BOTH stand for those same nodes ([`published_values`]): the NAME Elastic Load Balancing's own
+//! form gives it ([`super::LoadBalancer::published_host`]) and the ADDRESS the control plane
+//! really handed the client as `DNSName`, which is the `host:port` of the socket this emulator
+//! serves the load balancer at ([`super::LoadBalancer::dns_name`],
 //! [`super::load_balancer_endpoint`], which states why the port travels in it). The published
 //! value is the one a client — a Route 53 alias record set naming this load balancer among them —
 //! was HANDED, so it has to resolve to the load balancer it was handed for rather than to the
@@ -243,10 +243,10 @@ fn normalized(name: &str) -> String {
 ///
 /// A client of this emulator is handed TWO values for one load balancer and BOTH name it: the
 /// NAME Elastic Load Balancing's own form gives it ([`super::LoadBalancer::published_host`]), and
-/// the VALUE the control plane published as its `DNSName` ([`super::LoadBalancer::dns_name`]),
-/// which is that name ahead of the port of the socket this emulator serves it at. `DNSName` is
-/// "the DNS name of the load balancer" — the one value a Classic client is handed and then
-/// RESOLVES — so the value really handed out stands for this load balancer's nodes exactly as the
+/// the ADDRESS the control plane published as its `DNSName` ([`super::LoadBalancer::dns_name`]),
+/// the `host:port` of the socket this emulator serves it at. `DNSName` is
+/// "the DNS name of the load balancer" — the one value a Classic client is handed — so the value
+/// really handed out stands for this load balancer's nodes exactly as the
 /// name kept beside it does, and a client that resolves what it was given is answered the
 /// addresses of the load balancer it was given it for. A value carrying a port is one a client
 /// was handed whole, so it is matched as it stands and nothing sits under it.

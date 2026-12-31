@@ -23,14 +23,10 @@
 
 use ::smithy_server_runtime::{Violation, ViolationKind};
 
-/// The error code a request body this service could not read is refused with. It is not a
-/// shape of this service's model: the refusal comes from the frontend that reads the body,
-/// ahead of the modelled operation, so it names no modelled error.
-pub const INVALID_REQUEST_EXCEPTION: &str = "InvalidRequestException";
-
-/// What the service answers such a request: entirely fixed text, with nothing of the
-/// request interpolated — no member, no value, no bound.
-pub const INVALID_REQUEST_BODY: &str = "Invalid request body";
+/// The code and the sentence a request body this service could not read is refused with, from
+/// the one place this service states them ([`super::body_door`]): the refusal this module
+/// places is one cause of that one answer, so it cannot word it differently.
+pub use super::body_door::{INVALID_REQUEST_BODY, INVALID_REQUEST_EXCEPTION};
 
 /// The input member whose over-length refusal this service answers itself, as the restJson1
 /// boundary names it. Every operation of this service that takes a client token names it

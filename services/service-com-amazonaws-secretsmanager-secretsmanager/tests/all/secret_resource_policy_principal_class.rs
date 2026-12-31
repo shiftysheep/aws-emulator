@@ -7,15 +7,19 @@
 //! The rule under test: a document whose statement names, under the principal type that
 //! names an identity by account, an identifier that is no principal of any account — a bare
 //! name, a half-written ARN, a number that is no account id — is refused for the PRINCIPAL
-//! it names, and a document the policy language cannot read at all — including a statement
-//! that names no principal whatsoever — is refused for the document's SYNTAX; both channels
-//! state the same sentence for the same document, and a refused attach stores nothing.
+//! it names; a document the policy language cannot read at all — a statement that names no
+//! principal whatsoever, and one that names a principal by a PATTERN rather than by an
+//! identity, the wildcard standing for every principal only as the whole identifier — is
+//! refused for the document's SYNTAX; both channels state the same sentence for the same
+//! document, and a refused attach stores nothing.
 //!
 //! The rows span the form the unusable identifier is written in (a bare string, a value
 //! under the principal type, one identifier among usable ones), which element names it
-//! (`Principal` and its complement), which statement of the document carries it, and the
-//! ways a text is no policy document at all — with a document naming an identity of this
-//! account as the row that is refused by neither channel.
+//! (`Principal` and its complement), which statement of the document carries it, where a
+//! wildcard sits in a patterned identifier (the account field, a resource name, inside a
+//! name, as the whole identifier), and the ways a text is no policy document at all — with
+//! a document naming an identity of this account as the row that is refused by neither
+//! channel.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_secretsmanager_secretsmanager::state::{
@@ -155,6 +159,79 @@ async fn a_principal_that_names_no_account_is_refused_for_the_principal_on_both_
             })
             .to_string(),
             unsupported,
+        ),
+        (
+            // The wildcard names EVERY principal, and does so only as the whole identifier:
+            // "you cannot use a wildcard to match part of a principal name or ARN" (the IAM
+            // User Guide's `Principal` element), so an identifier that merely carries one
+            // names neither every principal nor one — the SYNTAX class rather than the
+            // principal one.
+            "an ARN whose account field is the wildcard",
+            document("Principal", "Allow", json!({"AWS": "arn:aws:iam::*:root"})),
+            syntax,
+        ),
+        (
+            "an ARN whose resource name is the wildcard",
+            document(
+                "Principal",
+                "Allow",
+                json!({"AWS": format!("arn:aws:iam::{account}:role/*")}),
+            ),
+            syntax,
+        ),
+        (
+            "a wildcard inside the resource name of an ARN",
+            document(
+                "Principal",
+                "Allow",
+                json!({"AWS": format!("arn:aws:iam::{account}:role/app-*-reader")}),
+            ),
+            syntax,
+        ),
+        (
+            "the single-character wildcard inside the resource name of an ARN",
+            document(
+                "Principal",
+                "Allow",
+                json!({"AWS": format!("arn:aws:iam::{account}:role/reade?")}),
+            ),
+            syntax,
+        ),
+        (
+            "an account id written as a pattern",
+            document("Principal", "Allow", json!({"AWS": "0000*"})),
+            syntax,
+        ),
+        (
+            "a service principal written as a pattern",
+            document("Principal", "Allow", json!({"Service": "*.amazonaws.com"})),
+            syntax,
+        ),
+        (
+            "a patterned identifier beside one that names an identity",
+            document(
+                "Principal",
+                "Allow",
+                json!({"AWS": [&root, "arn:aws:iam::*:root"]}),
+            ),
+            syntax,
+        ),
+        (
+            "a patterned identifier under the principal complement",
+            document("NotPrincipal", "Deny", json!({"AWS": "arn:aws:iam::*:root"})),
+            syntax,
+        ),
+        (
+            // The wildcard as the WHOLE identifier names every principal, which is a
+            // document both channels read — under the type and without it alike.
+            "the wildcard as the whole identifier under the account type",
+            document("Principal", "Allow", json!({"AWS": "*"})),
+            Expected::Read,
+        ),
+        (
+            "the wildcard as the whole untyped identifier",
+            document("Principal", "Allow", json!("*")),
+            Expected::Read,
         ),
         (
             // No principal element at all: the document describes no grant the policy

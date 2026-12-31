@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateRecommender
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateRecommender`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateRecommender::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -113,6 +104,20 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state as runtime;
+
+use crate::state::pipeline::{
+    already_exists_message, catalog_limit_reached_message, due_after, limit_reached_message, recipe,
+    unsupported_recipe_message, MAX_RETAINED_CATALOG_ENTRIES,
+};
+use crate::state::recommenders::{
+    custom_dataset_group_message, effective_config, not_a_use_case_message, recipe_of_another_domain_message,
+    recommender_arn, use_case_of_recipe, RecommenderRecord,
+};
+use crate::state::{resource_not_found_message, training, MissingResource, MAX_RECOMMENDERS};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -184,20 +189,214 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateRecommender` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateRecommenderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateRecommender"))
+        // See `create_campaign.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel. It is also the only
+        // engine on which the inference registry below is unreachable, so every later step
+        // can count on reaching it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateRecommender",
+            ));
+        };
+        let now = SystemTime::now();
+
+        let mut state = state.lock();
+
+        // "The Amazon Resource Name (ARN) of the destination domain dataset group for the
+        // recommender": the recommender is created IN a group that exists.
+        let Some(group) = state.dataset_groups.get(&input.dataset_group_arn) else {
+            return Err(not_found(
+                MissingResource::DatasetGroup,
+                &input.dataset_group_arn,
+            ));
+        };
+        // "You create recommenders for a Domain dataset group" (`CreateRecommender` doc): a
+        // group created without a domain is a Custom dataset group, which holds solutions
+        // and campaigns instead.
+        let Some(group_domain) = group.domain.clone() else {
+            return Err(invalid_input(custom_dataset_group_message(
+                &input.dataset_group_arn,
+            )));
+        };
+        // The recommender is minted in the region of the group it is created in, so every
+        // resource of one Domain dataset group carries one region whichever region this
+        // request was signed for.
+        let region = group.region.clone();
+        let group_active_at = group.active_at;
+
+        // The dataset group's own state, which the service settles BEFORE the parameters of
+        // the deployment it is asked for: a recommender recommends from the records of the
+        // group it is created in, so a group nothing has been loaded into takes no
+        // recommender whatever recipe the request names. The refusal is the service's fixed
+        // sentence for that precondition, the same one every create resting on a group's
+        // records answers ([`crate::state::holds_records`]).
+        if !crate::state::group_holds_records(&*self.engine, &state, &input.dataset_group_arn) {
+            return Err(invalid_input(crate::state::GROUP_RECORDS_REQUIRED_MESSAGE));
+        }
+
+        // The RECIPE the recommender is created for. An ARN that names none of the recipes
+        // the service publishes is an invalid value for `recipeArn` — a recipe is not a
+        // resource an account creates — and is refused the way every resolution of one is.
+        let Some(entry) = recipe(&input.recipe_arn) else {
+            return Err(invalid_input(unsupported_recipe_message(&input.recipe_arn)));
+        };
+        // "For a recommender, a recipe is a Domain dataset group use case. Only Domain
+        // dataset group use cases can be used to create a recommender"
+        // (`CreateRecommender$recipeArn`), so a recipe a custom solution trains with is no
+        // recipe a recommender can be created for. The use case it IS decides which input a
+        // `GetRecommendations` against this recommender requires
+        // ([`crate::state::recommenders::USE_CASE_OF_RECIPE`]).
+        let (Some(recipe_domain), Some(use_case)) =
+            (entry.domain, use_case_of_recipe(&input.recipe_arn))
+        else {
+            return Err(invalid_input(not_a_use_case_message(&input.recipe_arn)));
+        };
+        // A use case belongs to ONE domain, and the group's domain is what decides which
+        // use cases it takes, so a use case of the other domain is not among them.
+        if recipe_domain != group_domain {
+            return Err(invalid_input(recipe_of_another_domain_message(
+                &input.recipe_arn,
+                recipe_domain,
+                &group_domain,
+            )));
+        }
+
+        let arn = recommender_arn(&region, &input.name);
+
+        if state.recommenders.contains_key(&arn) {
+            return Err(
+                CreateRecommenderErrorModeled::ResourceAlreadyExistsException(
+                    ResourceAlreadyExistsException {
+                        message: Some(already_exists_message("recommender", &input.name)),
+                    },
+                )
+                .into(),
+            );
+        }
+        if state.recommenders.len() >= MAX_RECOMMENDERS {
+            return Err(CreateRecommenderErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(limit_reached_message("recommenders", MAX_RECOMMENDERS)),
+                },
+            )
+            .into());
+        }
+
+        // FIT: the catalog is read from the records the dataset group actually holds — the
+        // bulk rows an import job stored and the records the ingestion data plane took —
+        // exactly as a solution version's training reads them. Both stores are read under
+        // the documented lock order (this service's store first, the ingestion registry
+        // second).
+        let trained = match crate::state::ingestion_registry(&*self.engine) {
+            Some(ingestion) => {
+                let ingested = ingestion.lock();
+                training::train(&state, &input.dataset_group_arn, Some(&ingested))
+            }
+            None => training::train(&state, &input.dataset_group_arn, None),
+        };
+        // A deployed recommender keeps a COPY of that catalog in the inference registry, so
+        // what the engine retains is measured here before anything is registered and a
+        // create past this check allocates nothing. A recommender registers ITEMS alone
+        // (`runtime::Recommender`), so its own cost is the item count, counted beside the
+        // catalogs the campaigns of this store retain.
+        let catalog_entries = trained.items.len();
+        let retained: usize = state
+            .campaigns
+            .values()
+            .map(|campaign| campaign.catalog_entries)
+            .chain(
+                state
+                    .recommenders
+                    .values()
+                    .map(|recommender| recommender.catalog_entries),
+            )
+            .sum();
+        if retained.saturating_add(catalog_entries) > MAX_RETAINED_CATALOG_ENTRIES {
+            return Err(CreateRecommenderErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(catalog_limit_reached_message("recommender")),
+                },
+            )
+            .into());
+        }
+
+        let recommender_config = effective_config(input.recommender_config.as_ref());
+        // "Whether metadata with recommendations is enabled for the recommender. If
+        // enabled, you can specify the columns from your Items dataset in your request for
+        // recommendations" (`RecommenderConfig$enableMetadataWithRecommendations`).
+        let metadata_enabled = recommender_config
+            .enable_metadata_with_recommendations
+            .unwrap_or(false);
+        let active_at = due_after(now, group_active_at);
+        // DEPLOY: the inference registry is seeded BEFORE the recommender is recorded here,
+        // so a recommender this control plane reports is always one the data plane can
+        // serve. It carries the catalog this create fitted and the same due instant, so
+        // what `DescribeRecommender` reports ACTIVE is what the runtime serves.
+        let mut recommender = runtime::Recommender::new(&arn, &input.name, use_case, trained.items)
+            .active_from(active_at)
+            .fitted_to(&input.dataset_group_arn, now);
+        if metadata_enabled {
+            recommender = recommender.with_metadata_enabled();
+        }
+        // The engine is the shared in-memory one (the mount check above) and the use case is
+        // one the registry knows (the resolution above), so the only way the seam declines
+        // is an ARN the registry already holds.
+        if !runtime::register_recommender(&*self.engine, recommender) {
+            return Err(
+                CreateRecommenderErrorModeled::ResourceAlreadyExistsException(
+                    ResourceAlreadyExistsException {
+                        message: Some(already_exists_message("recommender", &input.name)),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        state.recommenders.insert(
+            arn.clone(),
+            RecommenderRecord {
+                name: input.name.clone(),
+                recommender_arn: arn.clone(),
+                dataset_group_arn: input.dataset_group_arn.clone(),
+                recipe_arn: input.recipe_arn.clone(),
+                region,
+                recommender_config,
+                catalog_entries,
+                creation_date_time: now,
+                last_updated_date_time: now,
+                // The fitting above has already happened, so the recommender's terminal
+                // status is due at this instant (`crate::state::CREATE_SPAN`), and never
+                // before the dataset group it recommends from is due.
+                active_at,
+                tags: input.tags.clone().unwrap_or_default(),
+            },
+        );
+
+        Ok(CreateRecommenderOutput {
+            recommender_arn: Some(arn),
+        })
     }
 }
+
+/// This operation's modelled `InvalidInputException`, carrying `message`.
+fn invalid_input(message: impl Into<String>) -> CreateRecommenderError {
+    CreateRecommenderErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// This operation's modelled `ResourceNotFoundException` for an ARN this service holds no
+/// resource of that kind for, worded the way every lookup of that kind words it.
+fn not_found(resource: MissingResource, arn: &str) -> CreateRecommenderError {
+    CreateRecommenderErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(resource_not_found_message(resource, arn)),
+    })
+    .into()
+}
+
+#[cfg(test)]
+#[path = "create_recommender/recommenders_of_a_domain_dataset_group.rs"]
+mod recommenders_of_a_domain_dataset_group;

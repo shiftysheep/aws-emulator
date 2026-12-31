@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The channel create-and-read slice, end to end over HTTP.
+//! The channel create-update-and-read slice, end to end over HTTP.
 //!
 //! Every assertion here goes through the router: a request is built, dispatched
 //! to the mounted service, and the JSON response read back — so what is checked
@@ -9,13 +9,16 @@
 //! The rule under test is the one the slice implements: a channel is a resource
 //! persisted under its `ChannelName`, so `CreateChannel` mints it ONCE — with
 //! the ARN, the per-output playback URLs, the creation and last-modified
-//! instants and the `STOPPED` state the service derives — and `DescribeChannel`
-//! reports that same stored record member for member, while a second create
-//! under a name the account already holds is refused and changes nothing. The
-//! table spans the class of channels: both playback modes, every tier
-//! (including the defaulted one), one and several outputs, the HLS/DASH/both
-//! playlist forms, audiences present and absent, time-shift at each published
-//! bound, tag counts from none to several, and several forms of name.
+//! instants and the `STOPPED` state the service derives — `DescribeChannel`
+//! reports that same stored record member for member, and an accepted
+//! `UpdateChannel` REPLACES the updatable members every later read reports,
+//! while a second create under a name the account already holds is refused and
+//! changes nothing. The table spans the class of channels: both playback modes,
+//! every tier (including the defaulted one), one and several outputs, the
+//! HLS/DASH/both playlist forms, audiences present and absent, time-shift at
+//! each published bound, tag counts from none to several, and several forms of
+//! name; the update table spans each part of a stored channel an update
+//! replaces.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -196,6 +199,17 @@ impl Emulator {
     pub(crate) async fn describe(&self, name: &str) -> Reply {
         self.request("GET", &format!("/channel/{}", encode(name)), None)
             .await
+    }
+
+    /// `UpdateChannel`: `ChannelName` is the `@httpLabel`, every other member
+    /// travels in the body (`PUT /channel/{ChannelName}`).
+    pub(crate) async fn update(&self, name: &str, request: &Value) -> Reply {
+        self.request(
+            "PUT",
+            &format!("/channel/{}", encode(name)),
+            Some(request.clone()),
+        )
+        .await
     }
 
     /// `DeleteChannel`: `ChannelName` is the `@httpLabel` and the operation
@@ -797,5 +811,285 @@ async fn a_channels_tags_are_one_set_whichever_surface_wrote_them() {
         RESOURCE_NOT_FOUND_MESSAGE,
         "expected the tagging routes' own not-found sentence, got {:?}",
         absent.message()
+    );
+}
+
+/// The channel each row of [`update_table`] is created as, and the update that
+/// replaces its updatable members. Each row changes a different part of the
+/// stored channel: the playlist settings of its outputs, how many outputs it
+/// has, the audiences defined in it, its time-shifted viewing configuration and
+/// its filler slate — and the last row carries nothing but the outputs the model
+/// requires, so it also covers an update that drops every optional member.
+fn update_table() -> Vec<(&'static str, Value, Value)> {
+    vec![
+        (
+            "a wider manifest window on the one output",
+            json!({
+                "PlaybackMode": "LOOP",
+                "Outputs": [{
+                    "ManifestName": "index",
+                    "SourceGroup": "default",
+                    "HlsPlaylistSettings": { "ManifestWindowSeconds": 30 },
+                }],
+            }),
+            json!({
+                "Outputs": [{
+                    "ManifestName": "index",
+                    "SourceGroup": "default",
+                    "HlsPlaylistSettings": { "ManifestWindowSeconds": 60 },
+                }],
+            }),
+        ),
+        (
+            "a second output and a new audience set",
+            json!({
+                "PlaybackMode": "LOOP",
+                "Outputs": [{ "ManifestName": "index", "SourceGroup": "default" }],
+                "Audiences": ["en"],
+            }),
+            json!({
+                "Outputs": [
+                    { "ManifestName": "index", "SourceGroup": "default" },
+                    {
+                        "ManifestName": "dash",
+                        "SourceGroup": "group-b",
+                        "DashPlaylistSettings": { "ManifestWindowSeconds": 120 },
+                    },
+                ],
+                "Audiences": ["fr", "de"],
+            }),
+        ),
+        (
+            "time-shifted viewing moved to the published maximum",
+            json!({
+                "PlaybackMode": "LOOP",
+                "Outputs": [{ "ManifestName": "index", "SourceGroup": "default" }],
+                "TimeShiftConfiguration": { "MaxTimeDelaySeconds": MIN_TIME_SHIFT_SECONDS },
+            }),
+            json!({
+                "Outputs": [{ "ManifestName": "index", "SourceGroup": "default" }],
+                "TimeShiftConfiguration": { "MaxTimeDelaySeconds": MAX_TIME_SHIFT_SECONDS },
+            }),
+        ),
+        (
+            "a LINEAR channel's filler slate replaced",
+            json!({
+                "PlaybackMode": "LINEAR",
+                "FillerSlate": {
+                    "SourceLocationName": "slate-location",
+                    "VodSourceName": "first-slate",
+                },
+                "Outputs": [{ "ManifestName": "main", "SourceGroup": "group-a" }],
+            }),
+            json!({
+                "FillerSlate": {
+                    "SourceLocationName": "slate-location",
+                    "VodSourceName": "second-slate",
+                },
+                "Outputs": [{ "ManifestName": "main", "SourceGroup": "group-a" }],
+            }),
+        ),
+        (
+            "an update carrying nothing but the required outputs",
+            json!({
+                "PlaybackMode": "LOOP",
+                "Outputs": [
+                    { "ManifestName": "index", "SourceGroup": "default" },
+                    { "ManifestName": "second", "SourceGroup": "default" },
+                ],
+                "Audiences": ["en", "fr"],
+                "TimeShiftConfiguration": { "MaxTimeDelaySeconds": 60 },
+            }),
+            json!({ "Outputs": [{ "ManifestName": "only", "SourceGroup": "default" }] }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_accepted_channel_update_is_what_every_later_read_reports() {
+    for (case, create_request, update_request) in update_table() {
+        let emulator = Emulator::new();
+        let name = "updated-channel";
+        let created = emulator.create(name, &create_request).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected the channel under test to be created, got {} {:?}",
+            created.status, created.body
+        );
+
+        let updated = emulator.update(name, &update_request).await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case:?}: expected the update to be accepted, got {} {:?}",
+            updated.status, updated.body
+        );
+
+        // The update REPLACES the updatable members: each one is what the
+        // request carried, and one it omitted leaves the channel without it.
+        let described = emulator.describe(name).await;
+        assert_eq!(
+            described.status, 200,
+            "case {case:?}: expected the read to report the updated channel, got {} {:?}",
+            described.status, described.body
+        );
+        for member in ["FillerSlate", "TimeShiftConfiguration"] {
+            let submitted = update_request.get(member).cloned();
+            assert_eq!(
+                described.body.get(member).cloned(),
+                submitted,
+                "case {case:?}: expected DescribeChannel to report {member} as the update \
+                 submitted it, got {:?}",
+                described.body.get(member)
+            );
+        }
+        let submitted_audiences = update_request
+            .get("Audiences")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        assert_eq!(
+            described.get("/Audiences"),
+            &submitted_audiences,
+            "case {case:?}: expected DescribeChannel to report the audiences the update defined, \
+             got {:?}",
+            described.get("/Audiences")
+        );
+
+        // Each submitted output is reported with the members it carried and the
+        // playlist settings it is STORED with, and no output of the channel the
+        // update replaced survives.
+        let submitted_outputs = update_request["Outputs"]
+            .as_array()
+            .expect("the row lists outputs");
+        let reported = described
+            .get("/Outputs")
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            reported.len(),
+            submitted_outputs.len(),
+            "case {case:?}: expected {} outputs after the update, got {:?}",
+            submitted_outputs.len(),
+            described.get("/Outputs")
+        );
+        for (index, submitted) in submitted_outputs.iter().enumerate() {
+            let output = &reported[index];
+            for member in ["ManifestName", "SourceGroup", "DashPlaylistSettings"] {
+                assert_eq!(
+                    output.get(member),
+                    submitted.get(member),
+                    "case {case:?}: expected output {index} member {member} to be reported as \
+                     the update submitted it, got {:?}",
+                    output.get(member)
+                );
+            }
+            assert_eq!(
+                output.get("HlsPlaylistSettings").cloned(),
+                expected_hls_playlist_settings(submitted.get("HlsPlaylistSettings")),
+                "case {case:?}: expected output {index} HlsPlaylistSettings to be reported as \
+                 stored, got {:?}",
+                output.get("HlsPlaylistSettings")
+            );
+            // The playback URL is derived from the channel and the output's own
+            // manifest, so a replaced output is announced under its own name.
+            let manifest = submitted["ManifestName"].as_str().expect("a manifest name");
+            assert!(
+                output["PlaybackUrl"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(&format!("/{name}/{manifest}.")),
+                "case {case:?}: expected output {index} to be announced under its own manifest, \
+                 got {:?}",
+                output.get("PlaybackUrl")
+            );
+        }
+
+        // What the channel IS does not change: the same ARN, playback mode,
+        // tier, state and creation instant. The last-modified instant moves,
+        // which is what the member says, and both stay whole-second epoch
+        // values.
+        for member in ["Arn", "ChannelName", "PlaybackMode", "Tier", "ChannelState", "CreationTime"]
+        {
+            assert_eq!(
+                described.body.get(member),
+                created.body.get(member),
+                "case {case:?}: expected the update to leave {member} alone, got {:?}",
+                described.body.get(member)
+            );
+        }
+        let created_at = created.get("/CreationTime").as_f64().unwrap_or_default();
+        let modified_at = described
+            .get("/LastModifiedTime")
+            .as_f64()
+            .unwrap_or_default();
+        assert!(
+            modified_at > created_at && modified_at.fract() == 0.0,
+            "case {case:?}: expected the update to move LastModifiedTime past CreationTime as a \
+             whole number of seconds, got {modified_at} and {created_at}"
+        );
+
+        // The update answers with the record it stored, so what the caller read
+        // back from it is what the following read reports.
+        for (member, value) in updated.body.as_object().expect("an update response object") {
+            assert_eq!(
+                described.body.get(member),
+                Some(value),
+                "case {case:?}: expected DescribeChannel to report {member} as UpdateChannel did \
+                 ({value:?}), got {:?}",
+                described.body.get(member)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_channel_update_the_service_cannot_store_is_refused_and_changes_nothing() {
+    let emulator = Emulator::new();
+    let name = "refused-update";
+    let create_request = json!({
+        "PlaybackMode": "LINEAR",
+        "FillerSlate": { "SourceLocationName": "slate-location", "VodSourceName": "slate" },
+        "Outputs": [{ "ManifestName": "index", "SourceGroup": "default" }],
+    });
+    assert_eq!(
+        emulator.create(name, &create_request).await.status,
+        200,
+        "the channel under test must be created"
+    );
+    let stored = emulator.describe(name).await.body;
+
+    // The update is held to the same rule the create is, so each body the create
+    // refuses the update refuses too — stated against the channel's own stored
+    // playback mode, which is what decides whether a filler slate is required.
+    for (case, request) in refused_requests() {
+        let refused = emulator.update(name, &request).await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str()),
+            (400, "BadRequestException"),
+            "case {case:?}: expected the update to be refused, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            emulator.describe(name).await.body,
+            stored,
+            "case {case:?}: expected the refused update to leave the stored channel alone"
+        );
+    }
+
+    // A name the account holds no channel under is not a bad request: the
+    // update addresses a channel that is simply absent.
+    let missing = emulator
+        .update(
+            "absent",
+            &json!({ "Outputs": [{ "ManifestName": "index", "SourceGroup": "default" }] }),
+        )
+        .await;
+    assert_eq!(
+        (missing.status, missing.error_code.as_str(), missing.message()),
+        (NOT_FOUND_STATUS, NOT_FOUND_CODE, CHANNEL_NOT_FOUND_MESSAGE.to_string()),
+        "expected an update of an absent channel to be refused as not found, got {} {:?}",
+        missing.status,
+        missing.body
     );
 }

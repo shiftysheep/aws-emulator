@@ -340,10 +340,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A service environment serves ONE quota-management job queue, so an update may not
-        // attach this queue to an environment ANOTHER queue already holds — the same rule the
-        // create applies, read against the queue this request reconfigures, whose own
-        // attachment is not a second one.
+        // Only ONE job queue may MANAGE a service environment by dividing its capacity into
+        // quota shares, so an update may not order an environment such a queue already holds —
+        // the same rule the create applies, read against the queue this request reconfigures,
+        // whose own attachment is not a second one.
         if let Some(entries) = service_environment_order.as_deref() {
             if let Some(detail) =
                 state.service_environment_attached_elsewhere(entries, Some(&name))

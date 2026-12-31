@@ -13,18 +13,19 @@
 //! Items dataset has to carry — is the same statement about the same request member, so it
 //! is stated the same way.
 //!
-//! ONE requirement of this service is stated in a sentence of its own: how many entries
-//! `inputList` may carry, which the service answers as "Length of '<member>' cannot be
-//! greater than <max>" — the sentence the real service words that class in. It withholds
-//! the value exactly as a clause does, and the rows below name which of the two dialects
-//! each member's refusal carries.
+//! The requirements this plane measures against a CEILING OF ITS OWN — one the model does
+//! not carry at all — are stated in a sentence of its own instead: how many entries
+//! `inputList` may carry ("Length of '<member>' cannot be greater than <max>") and how many
+//! results `numResults` may ask for ("NumResults cannot be greater than <max>"), the sentences
+//! the real service words that class in. Each withholds the value exactly as a clause does,
+//! and the rows below name which of the two dialects each refusal carries.
 //!
-//! So one member cannot come back two ways, and two members measured against one documented
-//! bound cannot either: `numResults` below the `@range` minimum the model carries,
-//! `numResults` past the documented maximum it does not, and the `inputList` the sibling
-//! operation measures against that very maximum all name the member they are about and
-//! state nothing of the value, and a client that lifts the sentence out of the message
-//! reads one dialect per member whichever side of the boundary refused it.
+//! So the dialect follows the REQUIREMENT and not the member: a constraint the model carries
+//! comes back as the clause wherever it was checked, and a ceiling the model does not carry
+//! comes back as the plane's sentence — `numResults` below the `@range` minimum the model
+//! carries is the clause, `numResults` past the documented maximum it does not is the
+//! sentence, and the `inputList` the sibling operation measures against that very maximum is
+//! the sentence too. All of them name what they are about and state nothing of the value.
 //!
 //! The envelope is a separate choice and is NOT this rule: a boundary refusal carries AWS's
 //! `N validation error(s) detected: ` count in front of its clauses, so a row asserts the
@@ -105,9 +106,14 @@ fn clause(member: &str, requirement: &str) -> String {
     format!("Value at '{member}' failed to satisfy constraint: {requirement}")
 }
 
-/// The framework's requirement sentence for a numeric bound, as a clause states it.
-fn at_most(bound: usize) -> String {
-    format!("Member must have value less than or equal to {bound}")
+/// The whole sentence a refusal of `numResults` past the ceiling that applied states: AWS's
+/// own wording for how many results it will compute, naming the member as the shape spells it
+/// and the ceiling that applied, and no value the request sent.
+///
+/// `NumResults` is modelled `@range(min: 0)` with no maximum, so the ceiling is a SERVICE rule
+/// rather than a modelled constraint and is not stated as a constraint clause.
+fn num_results_past(max: usize) -> String {
+    format!("NumResults cannot be greater than {max}")
 }
 
 /// The member whose maximum this service states in its own sentence rather than as a
@@ -121,17 +127,29 @@ fn list_past(max: usize) -> String {
     format!("Length of '{INPUT_LIST_MEMBER}' cannot be greater than {max}")
 }
 
-/// What a refusal about `member` has to END with: the constraint-violation clause for every
-/// member this service measures, and the list sentence for [`INPUT_LIST_MEMBER`], whose
-/// `requirement` is that whole sentence.
-fn expected_tail(member: &str, requirement: &str) -> String {
-    if member == INPUT_LIST_MEMBER {
-        return requirement.to_string();
-    }
-    clause(member, requirement)
+/// Which of the two sentences a refusal carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    /// The constraint-violation clause, `Value at '<path>' failed to satisfy constraint:
+    /// <requirement>` — what a constraint the MODEL carries is refused in, whichever side of
+    /// the boundary checked it.
+    Clause,
+    /// This plane's own sentence for a ceiling the model does not carry, which the row states
+    /// whole.
+    PlaneSentence,
 }
 
-/// The same sentence for a bound from below.
+/// What a refusal about `member` has to END with: the constraint-violation clause for a
+/// modelled requirement, and the whole sentence for a ceiling stated in the plane's own words.
+fn expected_tail(dialect: Dialect, member: &str, requirement: &str) -> String {
+    match dialect {
+        Dialect::Clause => clause(member, requirement),
+        Dialect::PlaneSentence => requirement.to_string(),
+    }
+}
+
+/// The framework's requirement sentence for a numeric bound from below, as a clause states
+/// it.
 fn at_least(bound: usize) -> String {
     format!("Member must have value greater than or equal to {bound}")
 }
@@ -161,6 +179,8 @@ struct Clause {
     body: Value,
     member: &'static str,
     requirement: String,
+    /// Which of the two sentences this refusal carries.
+    dialect: Dialect,
     code: &'static str,
     submitted: Vec<String>,
 }
@@ -183,6 +203,7 @@ fn rows() -> Vec<Clause> {
     vec![
         Clause {
             case: "numResults below the minimum the model carries",
+            dialect: Dialect::Clause,
             route: RECOMMENDATIONS,
             body: json!({ "campaignArn": CAMPAIGN_USER, "userId": "user-1", "numResults": -1 }),
             member: "numResults",
@@ -192,6 +213,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "numResults far below the minimum the model carries, on another operation",
+            dialect: Dialect::Clause,
             route: ACTION_RECOMMENDATIONS,
             body: json!({ "campaignArn": CAMPAIGN_ACTIONS, "userId": "user-1", "numResults": -501 }),
             member: "numResults",
@@ -201,6 +223,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "numResults one past the documented maximum",
+            dialect: Dialect::PlaneSentence,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -208,12 +231,13 @@ fn rows() -> Vec<Clause> {
                 "numResults": MAX_NUM_RESULTS + 1,
             }),
             member: "numResults",
-            requirement: at_most(MAX_NUM_RESULTS),
+            requirement: num_results_past(MAX_NUM_RESULTS),
             code: HANDLER,
             submitted: vec![(MAX_NUM_RESULTS + 1).to_string()],
         },
         Clause {
             case: "numResults far past the documented maximum",
+            dialect: Dialect::PlaneSentence,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -221,12 +245,13 @@ fn rows() -> Vec<Clause> {
                 "numResults": MAX_NUM_RESULTS * 3,
             }),
             member: "numResults",
-            requirement: at_most(MAX_NUM_RESULTS),
+            requirement: num_results_past(MAX_NUM_RESULTS),
             code: HANDLER,
             submitted: vec![(MAX_NUM_RESULTS * 3).to_string()],
         },
         Clause {
             case: "numResults past the lower maximum a metadata request gets",
+            dialect: Dialect::PlaneSentence,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -235,12 +260,13 @@ fn rows() -> Vec<Clause> {
                 "metadataColumns": { METADATA_DATASET_ITEMS: [COLUMN_GENRE] },
             }),
             member: "numResults",
-            requirement: at_most(MAX_NUM_RESULTS_WITH_METADATA),
+            requirement: num_results_past(MAX_NUM_RESULTS_WITH_METADATA),
             code: HANDLER,
             submitted: vec![(MAX_NUM_RESULTS_WITH_METADATA + 1).to_string()],
         },
         Clause {
             case: "numResults past the documented maximum of another operation",
+            dialect: Dialect::PlaneSentence,
             route: ACTION_RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_ACTIONS,
@@ -248,12 +274,13 @@ fn rows() -> Vec<Clause> {
                 "numResults": MAX_NUM_ACTION_RESULTS + 1,
             }),
             member: "numResults",
-            requirement: at_most(MAX_NUM_ACTION_RESULTS),
+            requirement: num_results_past(MAX_NUM_ACTION_RESULTS),
             code: HANDLER,
             submitted: vec![(MAX_NUM_ACTION_RESULTS + 1).to_string()],
         },
         Clause {
             case: "inputList one entry past the documented maximum",
+            dialect: Dialect::PlaneSentence,
             route: PERSONALIZE_RANKING,
             body: json!({
                 "campaignArn": CAMPAIGN_RANKING,
@@ -267,6 +294,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "inputList several entries past the documented maximum",
+            dialect: Dialect::PlaneSentence,
             route: PERSONALIZE_RANKING,
             body: json!({
                 "campaignArn": CAMPAIGN_RANKING,
@@ -280,6 +308,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "inputList past the lower maximum a metadata request gets",
+            dialect: Dialect::PlaneSentence,
             route: PERSONALIZE_RANKING,
             body: json!({
                 "campaignArn": CAMPAIGN_RANKING,
@@ -294,6 +323,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "a metadataColumns key naming another dataset type",
+            dialect: Dialect::Clause,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -307,6 +337,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "a metadataColumns key that is the documented word in another case",
+            dialect: Dialect::Clause,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -320,6 +351,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "a metadataColumns key naming another dataset type, on another operation",
+            dialect: Dialect::Clause,
             route: PERSONALIZE_RANKING,
             body: json!({
                 "campaignArn": CAMPAIGN_RANKING,
@@ -334,6 +366,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "one metadataColumns column past the documented cap",
+            dialect: Dialect::Clause,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -351,6 +384,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "several metadataColumns columns past the documented cap, on another operation",
+            dialect: Dialect::Clause,
             route: PERSONALIZE_RANKING,
             body: json!({
                 "campaignArn": CAMPAIGN_RANKING,
@@ -369,6 +403,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "a promotion the request gave no name for",
+            dialect: Dialect::Clause,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -384,6 +419,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "a promotion the request gave no percentPromotedItems for",
+            dialect: Dialect::Clause,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -399,6 +435,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "a promotion the request gave no filterArn for",
+            dialect: Dialect::Clause,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -412,6 +449,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "a metadataColumns column the resolved Items dataset does not carry",
+            dialect: Dialect::Clause,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -425,6 +463,7 @@ fn rows() -> Vec<Clause> {
         },
         Clause {
             case: "a metadataColumns list mixing an admitted column with one the dataset lacks",
+            dialect: Dialect::Clause,
             route: RECOMMENDATIONS,
             body: json!({
                 "campaignArn": CAMPAIGN_USER,
@@ -457,7 +496,7 @@ async fn every_constraint_clause_names_the_member_and_the_requirement_and_echoes
             row.case,
             row.code
         );
-        let expected = expected_tail(row.member, &row.requirement);
+        let expected = expected_tail(row.dialect, row.member, &row.requirement);
         assert!(
             refusal.message.ends_with(&expected),
             "case {}: expected a clause {expected:?}, got {:?}",
@@ -482,12 +521,13 @@ async fn every_constraint_clause_names_the_member_and_the_requirement_and_echoes
 }
 
 #[tokio::test]
-async fn one_member_is_answered_in_one_dialect_on_both_sides_of_the_boundary() {
-    // The same member, under two requirements settled in two places: the `@range` minimum
-    // the model carries, which the request's own validation pass answers, and the documented
-    // maximum it does not, which the handler answers. Both clauses name that member and
-    // state no value, so the only thing that differs between them is the requirement — which
-    // is what a client that lifts the clause out of the message reads.
+async fn one_member_states_each_of_its_two_requirement_classes_in_its_own_dialect() {
+    // The same member, under two requirements settled in two places: the `@range` minimum the
+    // model carries, which the request's own validation pass answers as the constraint clause,
+    // and the result ceiling the model does NOT carry, which the handler answers in this
+    // plane's own sentence. A client that lifts either out of the message is told a
+    // requirement the service really applies — the clause quotes a modelled constraint and the
+    // sentence states a service rule — and neither states a byte of the value.
     let emulator = seeded();
 
     let rows: [(&str, &str, Value, String); 2] = [
@@ -495,22 +535,25 @@ async fn one_member_is_answered_in_one_dialect_on_both_sides_of_the_boundary() {
             "GetRecommendations",
             RECOMMENDATIONS,
             json!({ "campaignArn": CAMPAIGN_USER, "userId": "user-1" }),
-            at_most(MAX_NUM_RESULTS),
+            num_results_past(MAX_NUM_RESULTS),
         ),
         (
             "GetActionRecommendations",
             ACTION_RECOMMENDATIONS,
             json!({ "campaignArn": CAMPAIGN_ACTIONS, "userId": "user-1" }),
-            at_most(MAX_NUM_ACTION_RESULTS),
+            num_results_past(MAX_NUM_ACTION_RESULTS),
         ),
     ];
 
     for (case, route, base, past_the_maximum) in rows {
-        let mut messages: Vec<String> = Vec::new();
-        for (described, requested, requirement) in [
-            ("below the modelled minimum", -1_i64, at_least(0)),
+        for (described, requested, expected) in [
             (
-                "past the documented maximum",
+                "below the modelled minimum",
+                -1_i64,
+                clause("numResults", &at_least(0)),
+            ),
+            (
+                "past the service ceiling",
                 MAX_NUM_RESULTS as i64 * 4,
                 past_the_maximum.clone(),
             ),
@@ -518,10 +561,9 @@ async fn one_member_is_answered_in_one_dialect_on_both_sides_of_the_boundary() {
             let mut body = base.clone();
             body["numResults"] = json!(requested);
             let refusal = emulator.refusal(route, body).await;
-            let expected = clause("numResults", &requirement);
             assert!(
                 refusal.message.ends_with(&expected),
-                "case {case} {described}: expected a clause {expected:?}, got {:?}",
+                "case {case} {described}: expected the refusal to end with {expected:?}, got {:?}",
                 refusal.message
             );
             assert!(
@@ -530,25 +572,17 @@ async fn one_member_is_answered_in_one_dialect_on_both_sides_of_the_boundary() {
                  got {:?}",
                 refusal.message
             );
-            messages.push(refusal.message);
-        }
-        let template = clause("numResults", "");
-        for message in &messages {
-            assert!(
-                message.contains(&template),
-                "case {case}: every clause about this member reads {template:?}, got {message:?}"
-            );
         }
     }
 }
 
 /// The sentence the member `member` of a metadata-bounded operation is refused with past
-/// `max`: the clause for a count of results, and AWS's list sentence for the list of items
-/// to rerank ([`list_past`]).
+/// `max`: this plane's own ceiling sentence for each of them ([`num_results_past`],
+/// [`list_past`]), neither of which is a constraint clause.
 fn bounded_requirement(member: &str, max: usize) -> String {
     match member {
         INPUT_LIST_MEMBER => list_past(max),
-        _ => clause(member, &at_most(max)),
+        _ => num_results_past(max),
     }
 }
 
@@ -571,9 +605,10 @@ async fn every_metadata_bounded_member_states_its_documented_maximum_in_one_dial
     // recommendations, the maximum is 50. Otherwise, the maximum is 500." — and each
     // metadata-bounded operation measures its own member against it: `GetRecommendations`
     // the number of results it would compute, `GetPersonalizedRanking` the number of entries
-    // it would rerank. Over both operations, both maxima and several sizes past each, the
-    // refusal is that member's constraint clause and nothing else: the member path, the
-    // requirement its bound states, and no byte of what the request sent.
+    // it would rerank. Neither bound is one the model carries, so over both operations, both
+    // maxima and several sizes past each, the refusal is this plane's own ceiling sentence and
+    // nothing else: what it is about, the maximum that applied, and no byte of what the
+    // request sent.
     let emulator = seeded();
 
     for (case, route, campaign, member) in [

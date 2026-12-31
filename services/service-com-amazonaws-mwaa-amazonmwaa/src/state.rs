@@ -350,12 +350,45 @@ pub const UPDATE_SOURCE_API: &str = "UpdateEnvironment";
 ///
 /// The model constrains `AirflowVersion` only by `@length(1, 32)` and `^[0-9a-z.]+$`, so
 /// the VALUE SET is a business rule the handlers enforce rather than one the boundary
-/// validator can. The set is the member's own doc, in the order it lists them: "Valid
-/// values: 2.7.2, 2.8.1, 2.9.2, 2.10.1, 2.10.3, 2.11.0, and 3.0.6."
-/// (`smithy_query(query="doc", shape="UpdateEnvironmentInput", member="AirflowVersion")`).
-pub const SUPPORTED_AIRFLOW_VERSIONS: [&str; 7] = [
-    "2.7.2", "2.8.1", "2.9.2", "2.10.1", "2.10.3", "2.11.0", "3.0.6",
+/// validator can. The member's own doc lists the releases it was written for, in the order
+/// it lists them: "Valid values: 2.7.2, 2.8.1, 2.9.2, 2.10.1, 2.10.3, 2.11.0, and 3.0.6."
+/// (`smithy_query(query="doc", shape="UpdateEnvironmentInput", member="AirflowVersion")`);
+/// the service also runs [`TEAMS_MIN_AIRFLOW_VERSION`], the release Apache Airflow
+/// multi-team support needs, which a create that names it is admitted on — so an
+/// environment can declare the `Teams` that release's floor governs at all.
+pub const SUPPORTED_AIRFLOW_VERSIONS: [&str; 8] = [
+    "2.7.2",
+    "2.8.1",
+    "2.9.2",
+    "2.10.1",
+    "2.10.3",
+    "2.11.0",
+    "3.0.6",
+    TEAMS_MIN_AIRFLOW_VERSION,
 ];
+
+/// Every Apache Airflow version Amazon MWAA once ran an environment on and has since taken
+/// out of support, oldest first.
+///
+/// A release MWAA has retired is refused exactly like one it never ran — the model carries
+/// no version lifecycle either way — but with its OWN sentence
+/// ([`deprecated_airflow_version_message`]) rather than the one for a value that names no
+/// release the service knows: "this release was withdrawn, move to a newer one" and "this is
+/// not a release at all" ask the caller for different corrections, so the two refusals are
+/// distinguishable. The set is the releases MWAA published before those in
+/// [`SUPPORTED_AIRFLOW_VERSIONS`], from the *Apache Airflow versions on Amazon Managed
+/// Workflows for Apache Airflow* page the `AirflowVersion` doc points at.
+pub const DEPRECATED_AIRFLOW_VERSIONS: [&str; 6] =
+    ["1.10.12", "2.0.2", "2.2.2", "2.4.3", "2.5.1", "2.6.3"];
+
+/// The oldest Apache Airflow release an environment that configures `Teams` runs on.
+///
+/// Apache Airflow multi-team support is offered from one release onwards, so an environment
+/// that declares teams on an older release describes something the service does not run and
+/// is refused ([`teams_airflow_version_floor_message`]). The model couples `Teams` to no
+/// version at all, so the floor is a business rule [`EnvironmentSpec::validate`] enforces
+/// rather than one the boundary validator can.
+pub const TEAMS_MIN_AIRFLOW_VERSION: &str = "3.3.1";
 
 /// The Apache Airflow version a create that names none gets. The `AirflowVersion` doc:
 /// "If no value is specified, it defaults to the latest version." — the latest being the
@@ -886,24 +919,22 @@ impl EnvironmentSpec {
     /// `Ok(())` or the sentence the refusal carries — the caller turns it into its own
     /// operation's modelled `ValidationException` (HTTP 400).
     pub fn validate(&self) -> Result<(), String> {
-        for (member, value, valid) in [
-            (
-                "AirflowVersion",
-                self.airflow_version.as_str(),
-                SUPPORTED_AIRFLOW_VERSIONS.as_slice(),
-            ),
-            (
-                "EnvironmentClass",
-                self.environment_class.as_str(),
-                ENVIRONMENT_CLASSES.as_slice(),
-            ),
-        ] {
-            if !valid.contains(&value) {
-                return Err(format!(
-                    "{value} is not a supported {member}. Valid values: {}.",
-                    valid.join(", ")
-                ));
-            }
+        // The two members whose accepted VALUES are a business rule rather than a modelled
+        // enum, each refused with the sentence the service words for that member. A release
+        // the service once ran and has retired gets the sentence for a withdrawn release
+        // instead, so a caller can tell a version to move off from a value that names no
+        // release at all.
+        if !SUPPORTED_AIRFLOW_VERSIONS.contains(&self.airflow_version.as_str()) {
+            return Err(
+                if DEPRECATED_AIRFLOW_VERSIONS.contains(&self.airflow_version.as_str()) {
+                    deprecated_airflow_version_message(&self.airflow_version)
+                } else {
+                    invalid_airflow_version_message(&self.airflow_version)
+                },
+            );
+        }
+        if !ENVIRONMENT_CLASSES.contains(&self.environment_class.as_str()) {
+            return Err(invalid_environment_class_message(&self.environment_class));
         }
         // A value whose own doc makes it available only from a given Apache Airflow release
         // is accepted only on an environment running that release or a later one: on an
@@ -935,47 +966,36 @@ impl EnvironmentSpec {
         // class, so a request that moves the class is judged by the range of the class it
         // moves to. (`MinWorkers` / `MaxWorkers` are not in this table: their docs fix no
         // such range, and their only per-member bound is the modelled `@range(min: 1)` the
-        // boundary validator already enforces.)
+        // boundary validator already enforces.) Each row names the UNIT it counts, which is
+        // what the refusal is worded from.
         let accepted = unit_count_range(&self.environment_class);
-        for (member, value) in [
-            ("Schedulers", self.schedulers),
-            ("MinWebservers", self.min_webservers),
-            ("MaxWebservers", self.max_webservers),
+        for (unit, value) in [
+            (SCHEDULER_UNIT, self.schedulers),
+            (WEBSERVER_UNIT, self.min_webservers),
+            (WEBSERVER_UNIT, self.max_webservers),
         ] {
             if !accepted.contains(&value) {
-                let (floor, ceiling) = (accepted.start(), accepted.end());
-                let valid = if floor == ceiling {
-                    floor.to_string()
-                } else {
-                    format!("{floor} to {ceiling}")
-                };
-                return Err(format!(
-                    "{value} is not a valid {member} for an environment of class {}. \
-                     Valid values: {valid}.",
-                    self.environment_class
+                return Err(unit_count_message(
+                    unit,
+                    &self.environment_class,
+                    &accepted,
+                    value,
                 ));
             }
         }
         // A floor above its own ceiling describes a fleet that cannot be provisioned. The
-        // wording states the violated rule, as the service's own refusal does.
-        for (floor_member, floor, ceiling_member, ceiling) in [
+        // wording states the violated rule, as the service's own refusal does: the minimum
+        // of the unit counted against the maximum of the same unit.
+        for (unit, floor, ceiling) in [
+            (WORKER_UNIT_PLURAL, self.min_workers, self.max_workers),
             (
-                "MinWorkers",
-                self.min_workers,
-                "MaxWorkers",
-                self.max_workers,
-            ),
-            (
-                "MinWebservers",
+                WEBSERVER_UNIT_PLURAL,
                 self.min_webservers,
-                "MaxWebservers",
                 self.max_webservers,
             ),
         ] {
             if floor > ceiling {
-                return Err(format!(
-                    "{floor_member} must be less than or equal to {ceiling_member}."
-                ));
+                return Err(fleet_floor_above_ceiling_message(unit));
             }
         }
         // Apache Airflow multi-team support names its teams after Identity Center groups:
@@ -991,6 +1011,17 @@ impl EnvironmentSpec {
                 .is_none_or(|configured| !configured.names_instance())
         {
             return Err(teams_without_identity_center_message());
+        }
+        // Apache Airflow multi-team support needs a release that offers it: an environment
+        // that declares teams on an older release describes a configuration the service
+        // does not run. Judged on the RESOLVED version, so a request that moves the version
+        // is judged by the version it moves to, and before any reference the configuration
+        // holds is resolved against the service that owns it, so the refusal names the rule
+        // the request actually broke.
+        if !self.teams.is_empty()
+            && !airflow_version_at_least(&self.airflow_version, TEAMS_MIN_AIRFLOW_VERSION)
+        {
+            return Err(teams_airflow_version_floor_message(&self.airflow_version));
         }
         // `TeamMap` is `@length(1, 20)` and the `Teams` doc states the same count, but an
         // update MERGES the teams it adds onto the ones already configured, so the count
@@ -1056,7 +1087,17 @@ impl EnvironmentSpec {
                 if bucket_arn == other_bucket_arn
                     && (path.starts_with(*other_path) || other_path.starts_with(*path))
                 {
-                    return Some(overlapping_dag_folders_message(described, other_described));
+                    // The pair is named most specific first: of two overlapping prefixes
+                    // the longer one is the folder nested INSIDE the other, which is the
+                    // one the caller has to move. Two folders at the same path are at the
+                    // same depth, so they keep the order the folders are compared in (the
+                    // environment's own folder, then each team's by team name).
+                    let (first, second) = if other_path.len() > path.len() {
+                        (other_described, described)
+                    } else {
+                        (described, other_described)
+                    };
+                    return Some(overlapping_dag_folders_message(first, second));
                 }
             }
         }
@@ -1064,28 +1105,47 @@ impl EnvironmentSpec {
     }
 }
 
-/// The environment's own (global) DAG folder, as a refusal names it: the member at fault,
-/// the path it is at and the bucket that path is in.
+/// The scope a DAG folder that is the environment's OWN folder belongs to, as a refusal
+/// names it: the global scope every team's scope is distinguished from.
+pub const GLOBAL_DAG_SCOPE: &str = "global";
+
+/// The environment's own (global) DAG folder, as a refusal names it: where the folder is,
+/// and the scope it belongs to.
 #[must_use]
 pub fn environment_dag_folder(bucket_arn: &str, path: &str) -> String {
-    format!("the environment's DagS3Path {path} in {bucket_arn}")
+    dag_folder_location(bucket_arn, path, GLOBAL_DAG_SCOPE)
 }
 
-/// One team's DAG folder, as a refusal names it — see [`environment_dag_folder`], plus the
-/// team whose folder it is.
+/// One team's DAG folder, as a refusal names it — see [`environment_dag_folder`]; the scope
+/// is the team whose folder it is.
 #[must_use]
 pub fn team_dag_folder(team: &str, bucket_arn: &str, path: &str) -> String {
-    format!("team {team}'s DagS3Path {path} in {bucket_arn}")
+    dag_folder_location(bucket_arn, path, team)
 }
 
-/// Why a configuration whose DAG folders overlap cannot be provisioned, worded from the
-/// two folders that overlap. See [`EnvironmentSpec::overlapping_dag_folders`].
+/// One DAG folder as a refusal renders it: the Amazon S3 URI of the folder, and the scope it
+/// belongs to beside it.
+///
+/// An `S3BucketArn` carries the bucket name as its whole resource field, so the URI is built
+/// from the name the ARN names; a value that is no such ARN is the boundary validator's to
+/// refuse, so it is rendered as the caller wrote it rather than silently emptied.
+fn dag_folder_location(bucket_arn: &str, path: &str, scope: &str) -> String {
+    let bucket = ::service_common::arn::parse_of(bucket_arn, "s3")
+        .map(|arn| arn.resource)
+        .filter(|resource| !resource.is_empty())
+        .unwrap_or(bucket_arn);
+    format!("s3://{bucket}/{path} ({scope})")
+}
+
+/// Why a configuration whose DAG folders overlap cannot be provisioned: the rule, and then
+/// the two folders that overlap, each as [`dag_folder_location`] renders it. See
+/// [`EnvironmentSpec::overlapping_dag_folders`].
 #[must_use]
 pub fn overlapping_dag_folders_message(first: &str, second: &str) -> String {
     format!(
-        "DAG folders cannot overlap, and {first} overlaps {second}. A team's folder cannot \
-         be inside the environment's folder or inside another team's folder, and the \
-         environment's folder cannot be inside a team's folder."
+        "Each SourceBucket/DAGS3Path must be not a substring of any other \
+         SourceBucket/DAGS3Path (there must be no overlap between Dags in global and teams \
+         scope). Overlapping paths: {first}, {second}"
     )
 }
 
@@ -1093,9 +1153,101 @@ pub fn overlapping_dag_folders_message(first: &str, second: &str) -> String {
 /// Identity Center. See [`EnvironmentSpec::validate`].
 #[must_use]
 pub fn teams_without_identity_center_message() -> String {
-    "Teams cannot be configured for an environment that has no IdentityCenterConfiguration. \
-     Configure IAM Identity Center for the environment before you add teams."
+    "Teams require IAM Identity Center integration to be configured on the environment"
         .to_string()
+}
+
+/// Why an environment that declares teams cannot run the release it asked for: the release
+/// teams need ([`TEAMS_MIN_AIRFLOW_VERSION`]), and the one the configuration would run.
+#[must_use]
+pub fn teams_airflow_version_floor_message(airflow_version: &str) -> String {
+    format!(
+        "Airflow version must be at least {TEAMS_MIN_AIRFLOW_VERSION} while teams are \
+         defined on the environment. Requested version: {airflow_version}."
+    )
+}
+
+/// Why a release the service does not run cannot be provisioned: the release the request
+/// asked for, and where the releases it does run are published. See
+/// [`SUPPORTED_AIRFLOW_VERSIONS`] — the set itself is NOT in the sentence, so the releases
+/// this build runs are not part of the message contract.
+#[must_use]
+pub fn invalid_airflow_version_message(airflow_version: &str) -> String {
+    format!(
+        "The Airflow version is invalid: {airflow_version}. Please refer to AWS \
+         documentation for the supported versions."
+    )
+}
+
+/// Why a release the service has taken out of support cannot be provisioned — the refusal
+/// that tells a caller the release it asked for was WITHDRAWN rather than never offered.
+/// See [`DEPRECATED_AIRFLOW_VERSIONS`].
+#[must_use]
+pub fn deprecated_airflow_version_message(airflow_version: &str) -> String {
+    format!(
+        "The Airflow version has been deprecated: {airflow_version}. Please refer to AWS \
+         documentation for the supported versions."
+    )
+}
+
+/// Why a class the service does not run cannot be provisioned: the class the request asked
+/// for, and where the classes it does run are published. See [`ENVIRONMENT_CLASSES`].
+///
+/// The sentence runs the class value straight into the next word with no space after the
+/// period, as the service words it; that is the fixed text, not a typo to tidy.
+#[must_use]
+pub fn invalid_environment_class_message(environment_class: &str) -> String {
+    format!(
+        "The environment class is invalid: {environment_class}.Please refer to AWS \
+         documentation for the supported classes."
+    )
+}
+
+/// The unit `Schedulers` counts, as a refusal names it. See [`unit_count_message`].
+pub const SCHEDULER_UNIT: &str = "scheduler";
+
+/// The unit `MinWebservers` / `MaxWebservers` count, as a refusal names it.
+pub const WEBSERVER_UNIT: &str = "web server";
+
+/// The unit `MinWebservers` / `MaxWebservers` bound each other over, as a refusal names it.
+/// See [`fleet_floor_above_ceiling_message`].
+pub const WEBSERVER_UNIT_PLURAL: &str = "web servers";
+
+/// The unit `MinWorkers` / `MaxWorkers` bound each other over — see
+/// [`WEBSERVER_UNIT_PLURAL`].
+pub const WORKER_UNIT_PLURAL: &str = "workers";
+
+/// Why a count of a service-scaled unit that lies outside the range of the environment's
+/// class cannot be provisioned: the unit counted, the class whose range it missed, and the
+/// bound it missed — the single count a class that runs exactly one of the unit accepts, the
+/// count just below the floor for a count under the range, and the count just above the
+/// ceiling for one over it. See [`unit_count_range`].
+#[must_use]
+pub fn unit_count_message(
+    unit: &str,
+    environment_class: &str,
+    accepted: &RangeInclusive<i32>,
+    value: i32,
+) -> String {
+    let (floor, ceiling) = (*accepted.start(), *accepted.end());
+    let bound = if floor == ceiling {
+        format!("must be {floor}")
+    } else if value < floor {
+        format!("must be greater than {}", floor - 1)
+    } else {
+        format!("must be less than {}", ceiling + 1)
+    };
+    format!("The {unit} count for environment class {environment_class} {bound}.")
+}
+
+/// Why a fleet whose floor is above its own ceiling cannot be provisioned, worded from the
+/// unit the pair counts. See [`EnvironmentSpec::validate`].
+#[must_use]
+pub fn fleet_floor_above_ceiling_message(unit: &str) -> String {
+    format!(
+        "The minimum number of {unit} you specify must be less than, or equal to, the \
+         maximum."
+    )
 }
 
 /// Why a configuration holding `count` teams cannot be provisioned: the count the request

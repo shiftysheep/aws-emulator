@@ -8,9 +8,10 @@
 //! action isn't supported in this Region", client, HTTP 400) to a caller signed for a Region
 //! that publishes none — such a caller never reached this API there at all. Its
 //! account-global control action, the registry-catalog write that rebrands the account's
-//! single public registry, is performed at the primary front door alone
+//! single public registry, and the legs of an image push, are performed at the primary front
+//! door alone
 //! ([`crate::state::API_REGION`], [`crate::state::REGION_SCOPED_OPERATIONS`]), so even the
-//! other published Region is refused that one. A request a Region does not perform is
+//! other published Region is refused those. A request a Region does not perform is
 //! REFUSED before anything of it is read: before its input is validated against the model,
 //! before the IAM decision, and before any handler resolves the registry, the repository or
 //! the upload it names.

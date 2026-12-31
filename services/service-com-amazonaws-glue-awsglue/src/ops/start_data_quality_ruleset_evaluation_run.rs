@@ -327,7 +327,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::messages::DATA_QUALITY_DATA_SOURCE_NOT_FOUND.to_string(),
                 ));
             };
-            crate::state::DataQualityEvaluationPlan { rulesets, table }
+            crate::state::DataQualityEvaluationPlan {
+                rulesets,
+                table,
+                // What this dataset's statistics already hold, read under the SAME guard the
+                // rulesets and the table were: a rule asking whether a measurement is an
+                // anomaly is decided against the datapoints the runs before this one
+                // recorded, and never against this run's own.
+                history: store.data_quality_statistic_spans(&primary_table),
+            }
         };
 
         // The run is PERFORMED here, with no store guard held: it reads the objects behind

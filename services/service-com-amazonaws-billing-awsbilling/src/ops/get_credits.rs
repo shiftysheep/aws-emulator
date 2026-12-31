@@ -235,13 +235,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "When the caller is the management account of a consolidated billing
         // family and payerAccountFlag is true, the response aggregates credits
         // across the entire family. Otherwise, the response includes only credits
-        // owned by the account specified in accountId." Both branches are keyed on
+        // owned by the account specified in accountId." The WIDENING is keyed on
         // WHO IS CALLING, never on the account the request asks about: the flag
         // aggregates for a caller that pays the family's bill, whichever member of
-        // it `accountId` names, and is inert for any other caller. The widening
-        // reaches the FAMILY — the accounts whose bills that caller pays — and no
-        // further, so a credit owned by an account outside it is reported to
-        // nobody.
+        // it `accountId` names, and is inert for any other caller. It reaches the
+        // FAMILY — the accounts whose bills that caller pays — and no further, so
+        // an aggregated answer never carries the credits of an account outside it.
+        // Without the widening the other sentence governs and ownership alone
+        // decides: the answer is exactly the credits `accountId` owns, whatever
+        // the store records about that account's place in the family.
         let family_payer = input
             .payer_account_flag
             .unwrap_or(false)

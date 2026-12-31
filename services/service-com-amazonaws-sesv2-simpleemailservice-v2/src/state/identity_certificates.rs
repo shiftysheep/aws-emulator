@@ -6,7 +6,9 @@
 //! `AssociateEmailIdentityCertificate` takes the ARN of a Certificate Manager
 //! certificate, and SES then "prepares the certificate for use": whether that
 //! preparation can succeed is a fact about the CERTIFICATE, which lives in Certificate
-//! Manager's own store rather than in this one. So it is read from that store, in this
+//! Manager's own store rather than in this one, together with a fact about the MAILBOX it
+//! would sign for, which lives in this one ([`certificate_preparation_can_complete`]). So
+//! the first is read from that store, in this
 //! one shared engine, rather than from a copy here — the engine keys state by TYPE, so a
 //! copy of its own here would be invisible to the holder and a certificate the holder has
 //! would address nothing. The same holds of the certificate's validity, which a report of
@@ -47,6 +49,42 @@ pub fn acm_certificates<Eng: Send + Sync + 'static>(
     ::service_com_amazonaws_acm_certificatemanager::state::service_state(engine)
 }
 
+/// Whether SES can PREPARE the certificate `certificate_arn` names to sign the messages
+/// sent from `from_address`, which is what the status an association is created in says:
+/// `PROVISIONING` on its way to `ACTIVE` where the preparation can complete, and the
+/// terminal `FAILED` — "the certificate couldn't be prepared for use, or the certificate
+/// has expired" — where it cannot.
+///
+/// A preparation stands on TWO things, one about the certificate and one about the
+/// mailbox it would sign for, and both have to hold:
+///
+/// * the certificate can be signed with at all, as the service that HOLDS it says
+///   ([`certificate_can_sign`]);
+/// * this account may send mail from that address at all
+///   ([`account_can_send_from`]) — an S/MIME certificate is prepared so that SES "can add
+///   an S/MIME signature to messages that you send from the associated address", and an
+///   address the account may send no message from is one no message to sign is ever sent
+///   from, so there is nothing to prepare the certificate for. The mailbox stands on the
+///   same verified identity every other sender of this surface does, so an address under a
+///   verified domain identity is prepared for while one whose identity is still being
+///   verified is not.
+///
+/// Read at the instant the preparation STARTS, which is the call that creates the
+/// association ([`IdentityCertificateRecord::new`]): the preparation is work SES does on
+/// the state it finds then, so a later read reports where that work ended rather than
+/// re-deciding it.
+pub fn certificate_preparation_can_complete<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &ComAmazonawsSesv2SimpleemailserviceV2State,
+    region: &str,
+    from_address: &str,
+    certificate_arn: &str,
+    now: SystemTime,
+) -> bool {
+    account_can_send_from(store, region, from_address)
+        && certificate_can_sign(engine, certificate_arn, now)
+}
+
 /// Whether the certificate `certificate_arn` names can be used to SIGN a message at
 /// `now`, as the service that holds that certificate says.
 ///
@@ -64,9 +102,10 @@ pub fn acm_certificates<Eng: Send + Sync + 'static>(
 ///   such extension is restricted to no purpose and so may
 ///   ([`certificate_permits_email_protection`]).
 ///
-/// Together they are exactly the condition the modelled `FAILED` association status
-/// covers: "the certificate couldn't be prepared for use, or the certificate has
-/// expired".
+/// Together they are what the CERTIFICATE contributes to the preparation of an
+/// association ([`certificate_preparation_can_complete`]), whose failure the modelled
+/// `FAILED` status covers: "the certificate couldn't be prepared for use, or the
+/// certificate has expired".
 ///
 /// WHICH authority signed the certificate is NOT among them: the operation takes the ARN
 /// of a certificate the account holds and models nothing about its issuer, so a

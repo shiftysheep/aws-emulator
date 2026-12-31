@@ -188,6 +188,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This operation reads no request metadata (a connector's ARN was built from the
         // signed region when it was created); the engine comes from `self`.
         let _ = ctx;
+
+        // The validator in front of this operation judges the request's PARAMETERS before
+        // the service sees it, and the secret an SFTP connector authenticates with is named
+        // by the ARN of that secret (`state::connector_user_secret`): a value outside that
+        // class is refused here, before the connector it addresses is even resolved.
+        // The validator in front of this operation judges the request's PARAMETERS before
+        // the service sees it, and the secret an SFTP connector authenticates with is named
+        // by the ARN of that secret (`state::connector_user_secret`): a value outside that
+        // class is refused here, before the connector it addresses is even resolved.
+        if let Some(message) = st::user_secret_arn_refusal(input.sftp_config.as_ref()) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let state = st::service_state(&*self.engine).ok_or_else(|| {
             UpdateConnectorErrorModeled::InternalServiceError(InternalServiceError {
                 message: "the transfer service state is unavailable".to_string(),

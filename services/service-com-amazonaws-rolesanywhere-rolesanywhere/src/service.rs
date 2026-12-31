@@ -52,9 +52,9 @@
 //! X.509 signature are verified is in [`x509_signature`].
 
 pub mod create_session;
-/// The half of a constraint refusal [`validation`] cannot state — the LIST a clause about
-/// a list member is about; see the module's own header.
-mod submitted_collections;
+/// The half of a constraint refusal [`validation`] cannot state — the VALUE a clause
+/// quotes; see the module's own header.
+pub(crate) mod submitted_collections;
 pub mod validation;
 pub mod x509_signature;
 
@@ -75,12 +75,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// operations, and it owns the shared engine so every answer is computed from the same
     /// store the control-plane handlers write.
     sessions: create_session::NativeCreateSession<Eng>,
-    /// The modelled operations whose constraint clauses quote the list the request carried
+    /// The modelled operations whose constraint clauses quote the value the request carried
     /// ([`submitted_collections`]), each the operation the generated table names for the
     /// same key and built from the SAME shared engine. Held on the service because
     /// [`Service::override_operation`] hands the router a BORROW of one of its own
     /// operations.
-    quoting_submitted_lists: OperationRoutingTable,
+    quoting_submitted_values: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -90,7 +90,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             sessions: create_session::NativeCreateSession::new(Arc::clone(&engine)),
-            quoting_submitted_lists: submitted_collections::quoting_submitted_lists(&engine),
+            quoting_submitted_values: submitted_collections::quoting_submitted_values(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -134,15 +134,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return Some(&self.sessions);
         }
         // NOT a re-route: the operation served here is the one the generated routing table
-        // names for this request, wrapped so that a constraint clause about a list member
-        // states the list the request carried (see [`submitted_collections`]). The routing
+        // names for this request, wrapped so that a constraint clause states the value the
+        // request carried (see [`submitted_collections`]). The routing
         // DECISION stays the model's — the key is resolved by this service's own protocol,
         // the one the generated table is read with too — and a key that table does not
         // hold declines here, leaving the generated table and the router's routing-error
         // path unchanged. The wrapper declares the wrapped operation's own auth schemes,
         // so nothing about signing changes.
         let key = self.entry.protocol().routing_key(req).ok()?;
-        self.quoting_submitted_lists.get(key)
+        self.quoting_submitted_values.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

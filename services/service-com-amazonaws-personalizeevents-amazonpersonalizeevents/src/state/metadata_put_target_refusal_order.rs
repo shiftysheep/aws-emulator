@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which of a metadata put's refusals of its `datasetArn` comes first, over the wire.
+//! Which of a metadata put's refusals comes first, over the wire.
 //!
-//! RULE: a metadata put asks its `datasetArn` two questions whose answers no later moment
-//! changes — does it resolve, and does it resolve to a dataset of the type this operation
-//! serves — and both are answered BEFORE the dataset's transient busy state, so a put a
-//! dataset of another type can never serve is refused as the input fault it is
-//! (`InvalidInputException`, 400, worded by the operation carrying the records) even while
-//! that dataset is in use, rather than with the retryable `ResourceInUseException` (409).
-//! A dataset of the MATCHING type that is in use still answers 409: being busy is the one
-//! fault a later call can get past.
+//! RULE: a metadata put answers in the order of what each question is about. What the
+//! submitted `datasetArn` NAMES comes first, because the string alone answers it: a dataset
+//! ARN states the dataset's type in its own resource, so an ARN naming a type the put does
+//! not serve is refused `InvalidInputException` (400, worded by the operation carrying the
+//! records) whether or not any dataset is registered for it and whether or not that dataset
+//! is in use. The RECORDS it was handed come next, since what a record carries is a question
+//! about the record alone. Only then is the ARN resolved against this store, and the
+//! dataset's transient busy state answered last of all: being busy is the one fault a later
+//! call can get past, so it never displaces a fault no retry could clear.
 //!
 //! The suite drives the three puts through the production router, so what it asserts is
 //! what a client sees — the status, the `x-amzn-errortype` and the `message` — and reads
@@ -169,9 +170,43 @@ const PUTS: [Put; 3] = [
 ];
 
 impl Put {
-    /// A minimal one-record body for this put.
+    /// A minimal one-record body for this put: a record carrying a `properties` map, which
+    /// is what every metadata record must carry
+    /// ([`crate::state::MetadataKind::missing_properties_message`]), so the call reaches
+    /// the question about its TARGET rather than being refused for its record.
     fn body(&self, dataset_arn: &str, id: &str) -> Value {
-        json!({ "datasetArn": dataset_arn, self.collection: [{ self.id_member: id }] })
+        json!({
+            "datasetArn": dataset_arn,
+            self.collection: [{ self.id_member: id, "properties": ORDINARY_PROPERTIES }],
+        })
+    }
+
+    /// A batch of `size` records for this put, of which the one at index `without` carries
+    /// no `properties` member. An index no record of the batch is at leaves every record
+    /// carrying its map.
+    fn batch_body(&self, dataset_arn: &str, size: usize, without: usize) -> Value {
+        let records: Vec<Value> = (0..size)
+            .map(|index| {
+                let mut record = json!({ self.id_member: format!("record-{index}") });
+                if index != without {
+                    record["properties"] = json!(ORDINARY_PROPERTIES);
+                }
+                record
+            })
+            .collect();
+        json!({ "datasetArn": dataset_arn, self.collection: records })
+    }
+
+    /// What this put answers for a record carrying no `properties` map: a sentence naming
+    /// the record TYPE it carries, written out here independently of the service's own
+    /// helper so a drift in that helper fails this suite.
+    fn missing_properties_message(&self) -> String {
+        let record_shape = match self.kind {
+            MetadataKind::Items => "Item",
+            MetadataKind::Users => "User",
+            MetadataKind::Actions => "Action",
+        };
+        format!("{record_shape} properties needs to be specified.")
     }
 
     /// The type of dataset this put serves, upper-cased the way a dataset ARN's last
@@ -196,6 +231,10 @@ impl Put {
 /// What a metadata put answers for a `datasetArn` that resolves to no dataset: the input
 /// member's name prefixed with `Invalid `, with nothing from the request in it.
 const INVALID_DATASET_ARN: &str = "Invalid datasetArn";
+
+/// A `properties` map that is a JSON object and names no column of a dataset registered
+/// without a schema, so a record carrying it is judged only by the questions a row is about.
+const ORDINARY_PROPERTIES: &str = r#"{"numberOfRatings":"12"}"#;
 
 /// A Personalize dataset ARN naming `segment` as its type: the resource of a dataset ARN is
 /// `dataset/<dataset group name>/<DATASET_TYPE>`.
@@ -350,5 +389,210 @@ async fn an_unresolvable_arn_and_a_ready_dataset_answer_as_before() {
             "case {case:?}: expected exactly the record it carried, got {:?}",
             emulator.stored_ids(&ready, put.kind)
         );
+    }
+}
+
+/// The state a row's `datasetArn` is in while the records it carries are judged — every
+/// answer a metadata put's target can earn, so a row can ask the record question against
+/// each of them.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    /// Nothing is registered for the ARN at all.
+    Unregistered,
+    /// A dataset of a published type this put does not serve. The ARN itself NAMES that
+    /// type, which is the one question asked before the records.
+    AnotherType,
+    /// A dataset of the put's own type, marked in use by whoever holds it.
+    OwnTypeInUse,
+    /// A dataset of the put's own type, ready to take records.
+    OwnTypeReady,
+}
+
+const TARGETS: [Target; 4] = [
+    Target::Unregistered,
+    Target::AnotherType,
+    Target::OwnTypeInUse,
+    Target::OwnTypeReady,
+];
+
+impl Target {
+    /// Put the store into this state for `put` and answer the ARN a row addresses it by.
+    fn seed(self, emulator: &Emulator, put: &Put, group: &str) -> String {
+        let segment = match self {
+            Target::AnotherType => segments_the_put_cannot_serve(put)
+                .into_iter()
+                .next()
+                .expect("every put has a type it does not serve"),
+            _ => put.own_segment(),
+        };
+        let arn = dataset_arn("aws", "us-east-1", "123456789012", group, &segment);
+        match self {
+            Target::Unregistered => {}
+            Target::AnotherType | Target::OwnTypeReady => emulator.seed_dataset(&arn, false),
+            Target::OwnTypeInUse => emulator.seed_dataset(&arn, true),
+        }
+        arn
+    }
+}
+
+/// RULE: a metadata put judges the records it was handed BEFORE it resolves its
+/// `datasetArn` against this store, so a batch holding a record that carries no
+/// `properties` map is refused `InvalidInputException` (400) with the record-level sentence
+/// of the operation that carried it — whatever the ARN resolves to, and whatever state that
+/// dataset is in — and none of the batch is stored. The one question asked ahead of the
+/// records is the one the submitted ARN answers by itself: an ARN naming a dataset of a type
+/// the put cannot serve is refused for the ARN, since no record could make that call
+/// servable.
+///
+/// The rows are a table: every operation, against every state its target can be in, with the
+/// batch's size and the position of the record missing its map varied, since neither is what
+/// the rule turns on.
+#[tokio::test]
+async fn a_record_carrying_no_properties_is_refused_before_the_dataset_arn_is_resolved() {
+    // (batch size, the index of the one record carrying no `properties`). `UserList` /
+    // `ItemList` / `ActionList` are @length 1..10, so ten is a full batch.
+    let shapes: [(usize, usize); 5] = [(1, 0), (2, 0), (2, 1), (3, 1), (10, 9)];
+    let emulator = Emulator::new();
+
+    for put in &PUTS {
+        for target in TARGETS {
+            for (size, without) in shapes {
+                let group = format!("no-properties-{:?}-{size}-{without}", target)
+                    .to_ascii_lowercase()
+                    + "-"
+                    + put.collection;
+                let arn = target.seed(&emulator, put, &group);
+
+                let case = format!(
+                    "{} with record {without} of {size} carrying no properties, against a \
+                     {target:?} dataset",
+                    put.route
+                );
+                let reply = emulator
+                    .post(put.route, &put.batch_body(&arn, size, without))
+                    .await;
+                assert_refused(&case, &reply, 400, "InvalidInputException");
+                // The ARN names a type this put cannot serve in exactly one of these rows,
+                // and that question is asked before the records.
+                let expected = match target {
+                    Target::AnotherType => put.type_mismatch_message(&arn),
+                    _ => put.missing_properties_message(),
+                };
+                assert_eq!(
+                    reply.message(),
+                    expected,
+                    "case {case:?}: expected the message {expected:?}, got {:?}",
+                    reply.message()
+                );
+                assert_eq!(
+                    emulator.stored_ids(&arn, put.kind),
+                    Vec::<String>::new(),
+                    "case {case:?}: a refused put must store nothing, got {:?}",
+                    emulator.stored_ids(&arn, put.kind)
+                );
+            }
+        }
+    }
+}
+
+/// RULE, from the other side: once every record of the batch carries its map, the SAME
+/// request earns the answer its target is owed — the field-level refusal of an ARN that
+/// resolves to nothing, the type-mismatch refusal of a dataset of another type, 409 for an
+/// in-use dataset of its own type, and 200 with the batch stored for a ready one — so
+/// judging the records first takes none of those answers away.
+#[tokio::test]
+async fn a_batch_whose_records_all_carry_properties_earns_the_answer_of_its_target() {
+    let emulator = Emulator::new();
+
+    for put in &PUTS {
+        for target in TARGETS {
+            let group =
+                format!("with-properties-{target:?}-{}", put.collection).to_ascii_lowercase();
+            let arn = target.seed(&emulator, put, &group);
+            let case = format!("{} into a {target:?} dataset", put.route);
+            // A batch of two, both carrying a map: `batch_body` leaves out the record at
+            // `without`, and no record of this batch is at index two.
+            let reply = emulator.post(put.route, &put.batch_body(&arn, 2, 2)).await;
+
+            let stored = emulator.stored_ids(&arn, put.kind);
+            match target {
+                Target::Unregistered => {
+                    assert_refused(&case, &reply, 400, "InvalidInputException");
+                    assert_eq!(
+                        reply.message(),
+                        INVALID_DATASET_ARN,
+                        "case {case:?}: expected the message {INVALID_DATASET_ARN:?}, got {:?}",
+                        reply.message()
+                    );
+                }
+                Target::AnotherType => {
+                    assert_refused(&case, &reply, 400, "InvalidInputException");
+                    let expected = put.type_mismatch_message(&arn);
+                    assert_eq!(
+                        reply.message(),
+                        expected,
+                        "case {case:?}: expected the message {expected:?}, got {:?}",
+                        reply.message()
+                    );
+                }
+                Target::OwnTypeInUse => {
+                    assert_refused(&case, &reply, 409, "ResourceInUseException");
+                }
+                Target::OwnTypeReady => {
+                    assert_eq!(
+                        reply.status, 200,
+                        "case {case:?}: expected HTTP 200, got {} / {:?} {:?}",
+                        reply.status, reply.error_type, reply.body
+                    );
+                    assert_eq!(
+                        stored,
+                        vec!["record-0".to_string(), "record-1".to_string()],
+                        "case {case:?}: expected both records it carried, got {stored:?}"
+                    );
+                    continue;
+                }
+            }
+            assert_eq!(
+                stored,
+                Vec::<String>::new(),
+                "case {case:?}: a refused put must store nothing, got {stored:?}"
+            );
+        }
+    }
+}
+
+/// RULE, the sharp end of asking the ARN's own question first: an ARN naming a type the put
+/// does not serve earns the type refusal even when NO dataset is registered for it, because
+/// the type is in the string the caller submitted and no reading of this store changes it.
+///
+/// The rows span every segment the put cannot serve — each other published type in both
+/// casings, plus segments naming no published type at all — and the records carry their
+/// maps, so nothing but the ARN can be what is refused.
+#[tokio::test]
+async fn an_unregistered_arn_of_another_type_is_refused_for_the_type_it_names() {
+    let emulator = Emulator::new();
+
+    for put in &PUTS {
+        for segment in segments_the_put_cannot_serve(put) {
+            let group = format!("unregistered-wrong-{}-{segment}", put.collection);
+            let arn = dataset_arn("aws", "us-east-1", "123456789012", &group, &segment);
+
+            let case = format!("{} into an UNREGISTERED {segment:?} dataset {arn:?}", put.route);
+            let reply = emulator.post(put.route, &put.body(&arn, "record-1")).await;
+            assert_refused(&case, &reply, 400, "InvalidInputException");
+            let expected = put.type_mismatch_message(&arn);
+            assert_eq!(
+                reply.message(),
+                expected,
+                "case {case:?}: expected the message {expected:?}, got {:?}",
+                reply.message()
+            );
+            assert_eq!(
+                emulator.stored_ids(&arn, put.kind),
+                Vec::<String>::new(),
+                "case {case:?}: a refused put must store nothing, got {:?}",
+                emulator.stored_ids(&arn, put.kind)
+            );
+        }
     }
 }

@@ -66,9 +66,10 @@ pub const REQUEST_ATTRIBUTES: [&str; 7] = [
     "llm.prompts",
 ];
 
-/// The members a span states the LOG RECORDS attached to it under: OpenTelemetry's `events`, and
-/// the two spellings an exporter that carries a span's log events beside it writes.
-pub const EVENT_MEMBERS: [&str; 3] = ["events", "logs", "logEvents"];
+/// The members a span states the LOG RECORDS attached to it under: OpenTelemetry's `events`, the
+/// `logRecords` the OTLP/JSON encoding names a scope's log records under (`ScopeLogs$logRecords`),
+/// and the two further spellings an exporter that carries a span's log events beside it writes.
+pub const EVENT_MEMBERS: [&str; 4] = ["events", "logRecords", "logs", "logEvents"];
 
 /// The members one log record states its own name under.
 pub const EVENT_NAME_MEMBERS: [&str; 3] = ["name", "eventName", "event.name"];

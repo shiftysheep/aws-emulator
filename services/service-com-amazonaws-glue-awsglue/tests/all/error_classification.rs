@@ -1045,8 +1045,8 @@ async fn a_duplicate_trigger_create_is_a_mismatch_only_when_the_definition_diffe
 // ---------------------------------------------------------------------------
 
 /// `GetAssetType` for an identifier this catalog defines no asset type under is
-/// `EntityNotFoundException` whose `Message` is the CATALOG's own refusal body around the
-/// sentence naming that identifier — the document `{"Message":"<sentence>"}`, the way every
+/// `EntityNotFoundException` whose `Message` is the CATALOG's own SENTENCE naming that
+/// identifier — the text itself, with nothing wrapping it, the way every
 /// refusal of this surface about an entity is put on the wire.
 ///
 /// The rows differ along how the identifier misses: never defined, the name of an asset type
@@ -1104,23 +1104,17 @@ async fn the_asset_type_miss_names_the_identifier_in_a_sentence() {
         let message = error_message(&body);
         let sentence = format!("Asset type {identifier} not found.");
         assert_eq!(
-            message,
-            crate::wire::catalog_refusal_document(&sentence),
+            message, sentence,
             "case {case}: unexpected refusal wording, got {body}"
         );
-        // The document states the sentence itself, which is the text a client is told.
-        let stated = serde_json::from_str::<Value>(&message)
-            .ok()
-            .and_then(|parsed| {
-                parsed
-                    .get("Message")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            });
-        assert_eq!(
-            stated,
-            Some(sentence.clone()),
-            "case {case}: expected the sentence {sentence:?}, got {stated:?} in {message}"
+        // The member states the sentence itself and not a document around it, which is the
+        // text a client is told.
+        assert!(
+            serde_json::from_str::<Value>(&message)
+                .ok()
+                .filter(Value::is_object)
+                .is_none(),
+            "case {case}: expected the sentence {sentence:?}, got the document {message:?}"
         );
     }
 

@@ -36,10 +36,12 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
-    NO_DEFAULT_ENTRY_REFUSAL, RAW_MESSAGE_DELIVERY_PROTOCOLS,
+    JSON_MESSAGE_PARSE_REFUSAL, NO_DEFAULT_ENTRY_REFUSAL, RAW_MESSAGE_DELIVERY_PROTOCOLS,
 };
 
-use super::sqs_subscription_delivery::{drain, element, emulator, given_queue, sns as sns_call};
+use super::sqs_subscription_delivery::{
+    drain, element, emulator, given_queue, sns as sns_call, sns_call as sns_answer,
+};
 use super::subscription_attributes::{read, subscribe};
 use super::topics_subscriptions_publish::{attribute_map, Sns};
 
@@ -651,6 +653,118 @@ async fn a_structured_message_delivers_the_branch_its_protocol_selects() {
             envelope["Message"],
             json!(expected),
             "case {case:?}: the envelope must carry the branch body, got {envelope}"
+        );
+    }
+}
+
+/// A publish DECLARES the json structure whatever case it spells the value in, so the body
+/// has to be the document that structure names — while the per-protocol branch is SELECTED
+/// only for the documented spelling ("Valid value: `json`",
+/// `PublishInput$MessageStructure` doc), leaving a body declared in any other case ONE
+/// message for every protocol.
+///
+/// The rows differ along the case the structure is spelled in and the FORM of the body
+/// published under it, which is what the rule generalises over; a value naming no structure
+/// at all (`xml`) is the row that shows the parse rule is not applied to every value.
+#[tokio::test]
+async fn the_json_structure_is_declared_in_any_case_and_selects_branches_only_as_written() {
+    let emulator = emulator();
+    let topic = element(
+        &sns_call(&emulator, "CreateTopic", &[("Name", "declared-structure")]).await,
+        "TopicArn",
+    );
+    let (queue_url, queue_arn) = given_queue(&emulator, "declared-structure-queue").await;
+    let subscription = element(
+        &sns_call(
+            &emulator,
+            "Subscribe",
+            &[
+                ("TopicArn", &topic),
+                ("Protocol", "sqs"),
+                ("Endpoint", &queue_arn),
+            ],
+        )
+        .await,
+        "SubscriptionArn",
+    );
+    sns_call(
+        &emulator,
+        "SetSubscriptionAttributes",
+        &[
+            ("SubscriptionArn", &subscription),
+            ("AttributeName", "RawMessageDelivery"),
+            ("AttributeValue", "true"),
+        ],
+    )
+    .await;
+
+    // The rows: (case, the `MessageStructure` published under, the published body, the body
+    // the subscriber receives — `None` where the publish is refused for not parsing as the
+    // structure it declared).
+    let branches = r#"{"default":"d","sqs":"q"}"#;
+    let text = "not a json document";
+    let cases: &[(&str, &str, &str, Option<&str>)] = &[
+        ("the documented spelling over text", "json", text, None),
+        ("upper case over text", "JSON", text, None),
+        ("mixed case over text", "Json", text, None),
+        // A JSON document that is not the OBJECT of branches the structure names does not
+        // parse as that structure either, in whichever case it was declared.
+        ("the documented spelling over a list", "json", r#"["d"]"#, None),
+        ("upper case over a list", "JSON", r#"["d"]"#, None),
+        ("upper case over a bare string", "JSON", r#""d""#, None),
+        // A value naming NO structure SNS reads leaves the same text one message for every
+        // protocol: nothing is parsed out of it and nothing refuses it.
+        ("a structure SNS defines nothing for", "xml", text, Some(text)),
+        // …and the branch SELECTION takes the documented spelling alone, so a document
+        // declared in another case is delivered as it was published.
+        ("the documented spelling over branches", "json", branches, Some("q")),
+        ("upper case over branches", "JSON", branches, Some(branches)),
+        ("mixed case over branches", "Json", branches, Some(branches)),
+    ];
+
+    for (case, structure, message, served) in cases {
+        let (status, body) = sns_answer(
+            &emulator,
+            "Publish",
+            &[
+                ("TopicArn", &topic),
+                ("Message", message),
+                ("MessageStructure", structure),
+            ],
+        )
+        .await;
+        let Some(expected) = served else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the publish to be refused, got {status} / {body}"
+            );
+            assert_eq!(
+                element(&body, "Code"),
+                "InvalidParameter",
+                "case {case:?}: expected the InvalidParameter code, got {body}"
+            );
+            assert_eq!(
+                element(&body, "Message"),
+                JSON_MESSAGE_PARSE_REFUSAL,
+                "case {case:?}: expected the sentence {JSON_MESSAGE_PARSE_REFUSAL:?}, got {body}"
+            );
+            let delivered = drain(&emulator, &queue_url).await;
+            assert!(
+                delivered.is_empty(),
+                "case {case:?}: a refused publish must deliver nothing, got {delivered:?}"
+            );
+            continue;
+        };
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the publish to be served, got {status} / {body}"
+        );
+        let delivered = drain(&emulator, &queue_url).await;
+        let bodies: Vec<&str> = delivered.iter().map(|(body, _)| body.as_str()).collect();
+        assert_eq!(
+            bodies,
+            vec![*expected],
+            "case {case:?}: expected the subscriber to receive {expected:?}, got {bodies:?}"
         );
     }
 }

@@ -31,7 +31,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use service_com_amazonaws_acmpca_acmprivateca::ops::types::REVOCATION_REASON_VALUES;
 use service_com_amazonaws_acmpca_acmprivateca::state::crl_reason_code;
-use sha2::Digest;
 use x509_cert::crl::CertificateList;
 use x509_cert::der::asn1::{Any, OctetString};
 use x509_cert::der::{Decode, DecodePem};
@@ -222,8 +221,8 @@ fn certificate_extension(certificate: &Certificate, oid: &str) -> Option<Vec<u8>
 }
 
 /// The identifier of the key `certificate` holds: the one it publishes as its subject key
-/// identifier (RFC 5280 section 4.2.1.2), else the leftmost 160 bits of the SHA-256 digest
-/// over its `subjectPublicKey` (method 1 of RFC 7093 section 2), computed here from the
+/// identifier (RFC 5280 section 4.2.1.2), else the 160-bit digest of its `subjectPublicKey`
+/// BIT STRING value that method (1) of that section derives, computed here from the
 /// certificate rather than read off anything the service wrote.
 fn key_identifier_of(certificate: &Certificate, case: &str) -> Vec<u8> {
     match certificate_extension(certificate, SUBJECT_KEY_IDENTIFIER_OID) {
@@ -233,14 +232,16 @@ fn key_identifier_of(certificate: &Certificate, case: &str) -> Vec<u8> {
             })
             .as_bytes()
             .to_vec(),
-        None => sha2::Sha256::digest(
+        None => aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
             certificate
                 .tbs_certificate
                 .subject_public_key_info
                 .subject_public_key
                 .raw_bytes(),
-        )[..20]
-            .to_vec(),
+        )
+        .as_ref()
+        .to_vec(),
     }
 }
 

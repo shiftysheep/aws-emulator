@@ -26,9 +26,18 @@
 //! the modelled `AccessDeniedException`), and the body is judged against the model's own
 //! constraints (refused as the modelled `InvalidRequestException` with the body validator's
 //! finding list). So an input that reaches `handle` names a resolvable instance, comes from a
-//! caller IAM permits and satisfies every modelled constraint — and the only refusals left to
-//! this handler are the ones about STORED state: no session for the pair, and a `NextToken`
-//! this service did not mint for it.
+//! caller IAM permits and satisfies every modelled constraint that Contact Lens applies — and
+//! the only refusals left to this handler are the ones about STORED state: no session for the
+//! pair, and a `NextToken` this service did not mint for it.
+//!
+//! ONE modelled constraint is NOT applied there, so a value breaking it does reach `handle`:
+//! the maximum number of entries a condition list of the `ListFilter` carries
+//! (`crate::service::unapplied_condition_list_cap`). What bounds the work such a filter drives
+//! is that module's own ceiling on how many conditions one request may carry into evaluation,
+//! together with the model's `MaxResults` (`@range(max: 100)`) on the page and the filter being
+//! evaluated once per DISTINCT rule the page's categories name rather than once per category
+//! (see [`Admissions`]) — so the page's cost is the conditions times those distinct rules, each
+//! factor bounded by a constant rather than by the size of a request.
 //!
 //! ## Shape of an operation
 //!
@@ -160,6 +169,12 @@ const RESOURCE_NOT_FOUND_MESSAGE: &str = "Real-time contact analysis not found."
 
 /// The service's `ResourceNotFoundException` (HTTP 404), carrying
 /// [`RESOURCE_NOT_FOUND_MESSAGE`] and no other member.
+///
+/// No other MODELLED member: the shape declares `Message` alone
+/// (`smithy_query(query="shape",shape="ResourceNotFoundException")`). What this service's
+/// not-found answer carries beside the sentence on the wire — the numeric status, the error
+/// shape's name and the resource the request addressed — belongs to the error ENVELOPE and is
+/// written where the request is still in hand (`crate::service::not_found_envelope`).
 fn not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(RESOURCE_NOT_FOUND_MESSAGE.to_string()),
@@ -300,29 +315,62 @@ impl Rules<'_> {
     }
 }
 
-/// `categories` as this request may view it: the matched categories whose rule meets
-/// `condition`, and the details of those same categories.
-fn admitted_categories(
-    categories: &Categories,
-    condition: &Condition<'_>,
-    rules: &Rules<'_>,
-) -> Categories {
-    let admits = |details: Option<&CategoryDetails>| {
-        condition_met(condition, rules.tags_of(details))
-    };
+/// Whether the filter admits one matched category, decided ONCE per rule for the whole page.
+///
+/// The verdict is a function of the request's condition and the tags on the rule the category
+/// names, and neither changes while a page is built, so two categories naming one rule have one
+/// verdict. Keeping it is what makes the page's cost the conditions times the DISTINCT rules it
+/// names, rather than the conditions times every category of every segment.
+struct Admissions<'request> {
+    /// The one condition the request's filter names.
+    condition: &'request Condition<'request>,
+    /// How a category's rule is resolved to the tags that condition is evaluated against.
+    rules: Rules<'request>,
+    /// The verdict already reached for a rule, by the identifier the category names it by.
+    verdicts: ::std::collections::HashMap<String, bool>,
+    /// The verdict for a category that names NO rule — one verdict for all of them, since the
+    /// condition is then evaluated against no tags at all.
+    without_a_rule: Option<bool>,
+}
+
+impl Admissions<'_> {
+    /// Whether the category whose details are `details` is one this request may view.
+    fn admits(&mut self, details: Option<&CategoryDetails>) -> bool {
+        let Some(rule) = details.and_then(|details| details.rule_id.as_deref()) else {
+            if let Some(known) = self.without_a_rule {
+                return known;
+            }
+            let verdict = condition_met(self.condition, None);
+            self.without_a_rule = Some(verdict);
+            return verdict;
+        };
+        if let Some(known) = self.verdicts.get(rule) {
+            return *known;
+        }
+        let verdict = condition_met(self.condition, self.rules.tags_of(details));
+        self.verdicts.insert(rule.to_string(), verdict);
+        verdict
+    }
+}
+
+/// `categories` as this request may view it: the matched categories whose rule meets the
+/// request's condition, and the details of those same categories.
+fn admitted_categories(categories: &Categories, admissions: &mut Admissions<'_>) -> Categories {
+    let matched_categories = categories
+        .matched_categories
+        .iter()
+        .filter(|name| admissions.admits(categories.matched_details.get(*name)))
+        .cloned()
+        .collect();
+    let matched_details = categories
+        .matched_details
+        .iter()
+        .filter(|(_, details)| admissions.admits(Some(details)))
+        .map(|(name, details)| (name.clone(), details.clone()))
+        .collect();
     Categories {
-        matched_categories: categories
-            .matched_categories
-            .iter()
-            .filter(|name| admits(categories.matched_details.get(*name)))
-            .cloned()
-            .collect(),
-        matched_details: categories
-            .matched_details
-            .iter()
-            .filter(|(_, details)| admits(Some(details)))
-            .map(|(name, details)| (name.clone(), details.clone()))
-            .collect(),
+        matched_categories,
+        matched_details,
         // The filter decides WHICH matched categories a caller may view and nothing
         // else, so every other member of the stored value — `InteractionStage`, the
         // stage of the contact the matches occurred in — is carried through exactly as
@@ -335,20 +383,19 @@ fn admitted_categories(
 /// of.
 ///
 /// A segment that carries no `Categories` is about no category, so a category filter
-/// leaves it as stored. One that does carries only the categories `condition` admits; a
+/// leaves it as stored. One that does carries only the categories the condition admits; a
 /// category segment the filter admits nothing of is not returned at all, unless the
 /// segment also carries an analysis the filter says nothing about (a transcript, a
 /// post-contact summary, extracted information, an automated interaction summary), which
 /// stays.
 fn visible_segment(
     segment: &RealtimeContactAnalysisSegment,
-    condition: &Condition<'_>,
-    rules: &Rules<'_>,
+    admissions: &mut Admissions<'_>,
 ) -> Option<RealtimeContactAnalysisSegment> {
     let Some(categories) = segment.categories.as_ref() else {
         return Some(segment.clone());
     };
-    let admitted = admitted_categories(categories, condition, rules);
+    let admitted = admitted_categories(categories, admissions);
     let nothing_admitted =
         admitted.matched_categories.is_empty() && admitted.matched_details.is_empty();
     let visible = RealtimeContactAnalysisSegment {
@@ -491,12 +538,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // anything of the segment there, so the cursor stays an index into the STORED
         // list: a filtered read pages over the same positions an unfiltered one does, and
         // no segment is handed out twice or skipped.
-        // How a matched category's rule is resolved while this page is built: the rules
-        // of the instance the request named.
-        let rules = Rules {
-            state: &state,
-            instance_id: &input.instance_id,
-        };
+        // How the filter is evaluated while this page is built: against the rules of the
+        // instance the request named, and ONCE per distinct rule for the whole page.
+        let mut admissions = condition.as_ref().map(|condition| Admissions {
+            condition,
+            rules: Rules {
+                state: &state,
+                instance_id: &input.instance_id,
+            },
+            verdicts: ::std::collections::HashMap::new(),
+            without_a_rule: None,
+        });
         let mut segments: Vec<RealtimeContactAnalysisSegment> = Vec::new();
         let mut end = start;
         for segment in &session.segments[start..] {
@@ -504,10 +556,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 break;
             }
             end += 1;
-            match condition.as_ref() {
+            match admissions.as_mut() {
                 None => segments.push(segment.clone()),
-                Some(condition) => {
-                    if let Some(visible) = visible_segment(segment, condition, &rules) {
+                Some(admissions) => {
+                    if let Some(visible) = visible_segment(segment, admissions) {
                         segments.push(visible);
                     }
                 }

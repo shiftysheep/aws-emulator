@@ -717,10 +717,10 @@ pub const PLAN_ADDRESSED_OPERATIONS: [&str; 18] = [
 /// handler or through [`ExecutionMiss::message`]. A change to this sentence is a change
 /// to every operation that set names.
 ///
-/// Each of them answers it with the status its own response carries: the one
-/// `ResourceNotFoundException`'s `@httpError` names, except the Region-scoped
-/// (`...InRegion`) reads, which answer the same shape and the same message at
-/// [`IN_REGION_NOT_FOUND_STATUS`] instead.
+/// Each of them answers it with the status its own response carries: the READS of a plan
+/// ([`PLAN_READ_OPERATIONS`]) answer it at [`PLAN_READ_NOT_FOUND_STATUS`], and every other
+/// one at the status `ResourceNotFoundException`'s `@httpError` names
+/// ([`MODELLED_NOT_FOUND_STATUS`]).
 pub fn plan_not_found_message(arn: &str) -> String {
     format!("Plan not found for ARN: {arn}")
 }
@@ -766,16 +766,56 @@ pub fn no_ongoing_execution_message(plan_arn: &str) -> String {
     format!("There is no active execution ongoing for plan {plan_arn}")
 }
 
-/// The HTTP status a Region-scoped (`...InRegion`) read answers a plan `arn` it cannot
-/// resolve from the Region the call reached with.
+/// The HTTP status a READ of a plan answers an `arn` it resolves no plan from.
 ///
-/// `ResourceNotFoundException` carries `@httpError 404`, and 404 is what the
-/// Region-agnostic reads of a plan answer with. The recorded responses of this service's
-/// Region-scoped reads carry that same shape, `__type` and message at HTTP 400: from one
-/// Region's endpoint an ARN that names no plan available there is answered as a plain
-/// client error. Only the status is the service's own — everything on the wire stays the
-/// modelled shape's.
-pub const IN_REGION_NOT_FOUND_STATUS: u16 = 400;
+/// `ResourceNotFoundException` carries `@httpError 404`, and that is the status this
+/// service's recorded responses carry for a refusal of an id addressed WITHIN a plan (an
+/// `executionId` the plan never issued), and for the operations that write a plan. The
+/// recorded responses of its plan READS carry the same shape, the same `__type` and the
+/// same message at HTTP 400 instead: asking a reporting operation about a plan that is not
+/// there is answered as a plain client error. Only the status is the service's own —
+/// everything on the wire stays the modelled shape's.
+pub const PLAN_READ_NOT_FOUND_STATUS: u16 = 400;
+
+/// The HTTP status `ResourceNotFoundException`'s `@httpError` names
+/// (`smithy_query(query="shape", shape="ResourceNotFoundException", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`),
+/// which is what every plan-addressed operation that is not a plan READ answers an
+/// unresolvable ARN at.
+pub const MODELLED_NOT_FOUND_STATUS: u16 = 404;
+
+/// The operations of [`PLAN_ADDRESSED_OPERATIONS`] that READ the plan their ARN names, and
+/// so answer an ARN they resolve no plan from at [`PLAN_READ_NOT_FOUND_STATUS`].
+///
+/// The set is read off the model
+/// (`smithy_query(query="operation", operation="<Operation>", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`):
+/// a plan-addressed operation belongs to it when it is `@readonly` — it reports the plan
+/// and changes nothing — and its input addresses nothing WITHIN the plan, i.e. carries no
+/// `executionId`. `GetPlanExecution` and `ListPlanExecutionEvents` are the two `@readonly`
+/// operations the second half leaves out: their subject is one execution of the plan, and
+/// a refusal of either id they carry is recorded at [`MODELLED_NOT_FOUND_STATUS`].
+pub const PLAN_READ_OPERATIONS: [&str; 7] = [
+    "GetPlan",
+    "GetPlanEvaluationStatus",
+    "GetPlanInRegion",
+    "ListPlanExecutions",
+    "ListRoute53HealthChecks",
+    "ListRoute53HealthChecksInRegion",
+    "ListTagsForResource",
+];
+
+/// The HTTP status `operation` answers a plan ARN it resolves no plan from with: the plan
+/// READ's status for the operations [`PLAN_READ_OPERATIONS`] names, and the modelled one
+/// for every other plan-addressed operation.
+///
+/// One function so the rule holds for the whole set ([`PLAN_ADDRESSED_OPERATIONS`]) from
+/// one place rather than per handler.
+pub fn plan_not_found_status(operation: &str) -> u16 {
+    if PLAN_READ_OPERATIONS.contains(&operation) {
+        PLAN_READ_NOT_FOUND_STATUS
+    } else {
+        MODELLED_NOT_FOUND_STATUS
+    }
+}
 
 /// A Region switch plan as this emulator persists it: the modelled resource plus the
 /// bookkeeping that is not part of the `Plan` shape.
@@ -1924,7 +1964,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     ///
     /// One function so every Region-scoped read resolves its argument the same way. Both
     /// `None` cases are one refusal — from that Region's endpoint there is no such plan —
-    /// so both answer [`plan_not_found_message`] at [`IN_REGION_NOT_FOUND_STATUS`].
+    /// so both answer [`plan_not_found_message`] at [`PLAN_READ_NOT_FOUND_STATUS`].
     pub fn plan_available_in_region(&self, arn: &str, region: &str) -> Option<&StoredPlan> {
         self.plans
             .get(arn)

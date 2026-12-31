@@ -32,7 +32,7 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::{
 };
 
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
-use crate::minted_value_echo::assert_support_code_publishes_no_name;
+use crate::minted_value_echo::assert_support_code_names_the_service_account;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -373,16 +373,13 @@ async fn a_created_bucket_reports_the_request_and_the_members_the_service_assign
             .unwrap_or_else(|| panic!("case {case}: expected a supportCode, got {bucket:?}"));
         assert_eq!(
             support_code,
-            state::support_code(&state::backing_bucket_store_id(arn_id)),
+            state::support_code(row.name),
             "case {case}: the support code must name the store this bucket is served from, \
              got {support_code:?}"
         );
-        // And it publishes nothing of the name the caller chose. Stated through
-        // the shared helper, because the code's payload is a digest drawn per
-        // process: searching it for a name the digest's own alphabet spells
-        // answers whichever digest this run drew, so the absence is asserted the
-        // ways that hold for every digest (`minted_value_echo.rs`).
-        assert_support_code_publishes_no_name(case, support_code, row.name);
+        // And it opens with the account the SERVICE holds that store in rather
+        // than the account the call was signed for (`minted_value_echo.rs`).
+        assert_support_code_names_the_service_account(case, support_code);
         assert_eq!(
             bucket["url"].as_str(),
             Some(announced_url(ENDPOINT_HOST, row.name).as_str()),

@@ -350,8 +350,9 @@ async fn the_absence_refusal_is_bounded_by_the_rules_either_side_of_it() {
     let other_link_arn = create_link_ok(&router, &sink_arn, OTHER_AKID, REGION).await;
 
     // A property that is PRESENT but outside a modelled bound is not an absent
-    // property: it is the service's own modelled parameter error, so one request can
-    // never earn the front end's code for a rule the service reports.
+    // property: the layer that validates the body states a finding about the VALUE it
+    // was sent, so one request can never earn the absent-property finding for a value
+    // it did carry.
     let present_but_invalid: Vec<(&str, &str, Value, &str)> = vec![
         (
             "an empty LabelTemplate, one character below the modelled minimum",
@@ -361,7 +362,7 @@ async fn the_absence_refusal_is_bounded_by_the_rules_either_side_of_it() {
                 "ResourceTypes": [RESOURCE_TYPES[0]],
                 "SinkIdentifier": sink_arn.clone(),
             }),
-            "InvalidParameterException",
+            "string \"\" is too short (length: 0, required minimum: 1)",
         ),
         (
             "an empty ResourceTypes, one short of the modelled minimum",
@@ -371,7 +372,7 @@ async fn the_absence_refusal_is_bounded_by_the_rules_either_side_of_it() {
                 "ResourceTypes": [],
                 "SinkIdentifier": sink_arn.clone(),
             }),
-            "InvalidParameterException",
+            "array is too short: must have at least 1 elements but instance has 0 elements",
         ),
         (
             "a ResourceTypes naming one type twice",
@@ -380,21 +381,27 @@ async fn the_absence_refusal_is_bounded_by_the_rules_either_side_of_it() {
                 "Identifier": link_arn.clone(),
                 "ResourceTypes": [RESOURCE_TYPES[0], RESOURCE_TYPES[0]],
             }),
-            "InvalidParameterException",
+            "array must not contain duplicate elements",
         ),
         (
             "a MaxResults below the modelled range",
             "/ListAttachedLinks",
             json!({ "SinkIdentifier": sink_arn.clone(), "MaxResults": 0 }),
-            "InvalidParameterException",
+            "numeric instance is lower than the required minimum (minimum: 1, found: 0), \
+             format attribute \"int32\" not supported",
         ),
     ];
-    for (case, uri, body, expected_code) in &present_but_invalid {
+    for (case, uri, body, finding) in &present_but_invalid {
         let (status, refused) = call(&router, uri, body, REGION).await;
         assert_eq!(
             (status, error_code(&refused).as_str()),
-            (400, *expected_code),
-            "case {case:?}: expected 400 {expected_code}, got {status} {refused:?}"
+            (400, "BadRequestException"),
+            "case {case:?}: expected 400 BadRequestException, got {status} {refused:?}"
+        );
+        assert_eq!(
+            refusal_message(&refused),
+            format!("Invalid request body: [{finding}]"),
+            "case {case:?}: expected the finding about the value, got {refused:?}"
         );
     }
 

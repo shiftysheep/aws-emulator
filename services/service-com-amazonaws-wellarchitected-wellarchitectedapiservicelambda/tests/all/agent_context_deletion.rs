@@ -33,11 +33,11 @@
 use serde_json::Value;
 
 use super::agent_contexts::{
-    assert_summary_matches, context_rows, create_context, get_context, id_of, items, list_contexts,
-    summary,
+    assert_context_profile_missing, assert_summary_matches, context_rows, create_context,
+    get_context, id_of, items, list_contexts, names_member, summary,
 };
 use super::agent_goals::{absent_profile_arn, profile_arn_of};
-use super::workload_harness::{assert_not_found, encode_path_segment, member, Answer, Client};
+use super::workload_harness::{assert_not_found, encode_path_segment, Answer, Client};
 
 /// `DELETE /api/v1/agent-profiles/{profileArn}/contexts/{id}`: both labels are non-greedy
 /// `@httpLabel`s, so each travels percent-encoded in one path segment, exactly as an SDK
@@ -274,7 +274,7 @@ async fn an_unresolvable_or_malformed_identifier_is_refused_and_removes_nothing(
             "case {case:?}: the row must not name the profile that exists"
         );
         let answer = delete_context(&client, &arn, &present).await;
-        assert_not_found(case, &answer, "AGENT_PROFILE", &arn, &format!("agent profile with ARN {arn}"));
+        assert_context_profile_missing(case, &answer, &arn);
     }
 
     // Well-formed `UUID`s that name no context of this profile.
@@ -339,7 +339,7 @@ async fn an_unresolvable_or_malformed_identifier_is_refused_and_removes_nothing(
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
         assert!(
-            member(&answer, "Message").contains("profileArn"),
+            names_member(&answer, "profileArn"),
             "case {case:?}: the refusal must name the member, got {answer:?}"
         );
     }
@@ -372,7 +372,7 @@ async fn an_unresolvable_or_malformed_identifier_is_refused_and_removes_nothing(
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
         assert!(
-            member(&answer, "Message").contains("id"),
+            names_member(&answer, "id"),
             "case {case:?}: the refusal must name the member, got {answer:?}"
         );
     }

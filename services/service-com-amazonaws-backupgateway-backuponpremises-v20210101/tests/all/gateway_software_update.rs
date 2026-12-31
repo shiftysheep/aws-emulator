@@ -14,8 +14,9 @@
 //! it and no read moves it along. Triggering it again is the same update, nothing else on
 //! the record moves but the `LastSeenTime` every trigger stamps — the trigger is a call the
 //! appliance answered — and no other gateway's appliance is touched. A well-formed
-//! `GatewayArn` the store holds no gateway under is refused with the modelled
-//! `ResourceNotFoundException` (HTTP 400, `ErrorCode` `GatewayNotFound`) and a request
+//! `GatewayArn` the store holds no gateway under is refused with the common
+//! `ValidationException` (HTTP 400, `ErrorCode` `InvalidParameter`), the answer AWS is
+//! recorded giving this trigger for such an ARN, and a request
 //! outside the modelled constraints
 //! with `ValidationException` (HTTP 400), with nothing written either way.
 //!
@@ -576,13 +577,14 @@ async fn triggering_the_update_again_is_one_update() {
     );
 }
 
-/// A well-formed `GatewayArn` the store holds no gateway under is refused with the modelled
-/// `ResourceNotFoundException` — HTTP 400 carrying `ErrorCode` `GatewayNotFound` and the
-/// fixed sentence this service states for a missing gateway, the way every other gateway
-/// operation of this service refuses one —
+/// A well-formed `GatewayArn` the store holds no gateway under is refused with the common
+/// `ValidationException` — HTTP 400 carrying `ErrorCode` `InvalidParameter` and the fixed
+/// sentence this service states for a request it will not act on, which is the answer AWS is
+/// recorded giving this trigger for such an ARN
+/// (`gateway_arn_refusal_depends_on_what_it_names`) —
 /// whatever the ARN's partition, resource type, id or length, and nothing is written for it.
 #[tokio::test]
-async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
+async fn an_arn_with_no_stored_gateway_is_refused_as_an_invalid_request() {
     let engine = build_engine();
     let router = build_router(&engine);
 
@@ -631,9 +633,9 @@ async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
         let expected = if arn.contains(":gateway/") {
             (
                 400,
-                Some("ResourceNotFoundException"),
-                Some("GatewayNotFound"),
-                Some("The specified gateway was not found."),
+                Some("ValidationException"),
+                Some("InvalidParameter"),
+                Some("The specified request contains invalid parameters."),
             )
         } else {
             (
@@ -677,8 +679,12 @@ async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
     );
     let gone = trigger(&router, &live).await;
     assert_eq!(
-        (gone.status, gone.code.as_deref()),
-        (400, Some("ResourceNotFoundException")),
+        (
+            gone.status,
+            gone.code.as_deref(),
+            gone.str_at("/ErrorCode")
+        ),
+        (400, Some("ValidationException"), Some("InvalidParameter")),
         "a deleted gateway must be refused like one that never existed, got {} {:?}",
         gone.status,
         gone.body

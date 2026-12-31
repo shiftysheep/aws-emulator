@@ -7,13 +7,23 @@
 //! Removal is keyed by key alone, so a key the resource does not carry is nothing
 //! to remove rather than a failure: the call answers 200 and the resource ends up
 //! holding exactly the keys the request did not name, whether it is the first such
-//! request or a replay of one.
+//! request or a replay of one. A request that names NO key asks for nothing this
+//! operation can do, so it is refused with `ValidationException` (400) — decided
+//! from the request alone, ahead of the account boundary and the `resourceArn`
+//! lookup, so a caller that sent no keys is told its request is malformed rather
+//! than that the resource is gone.
 //!
 //! Taggability is a property of the resource, so this write draws the same two
 //! lines `TagResource` and `ListTagsForResource` do: a managed billing view is
 //! refused with the modeled `ValidationException` (400) and an ARN naming no
 //! stored resource with `ResourceNotFoundException` (404). Both refusals remove
 //! nothing.
+//!
+//! What the request itself has to look like is decided BEFORE any of that: a
+//! removal that names no key at all is refused with the modeled
+//! `ValidationException` (400), whether or not the `resourceArn` resolves, so a
+//! caller that sent an empty list is told its call is malformed rather than that
+//! the resource does not exist.
 //!
 //! The caller-account boundary is decided before either refusal, as it is for
 //! every operation that identifies a billing view by ARN: an ARN whose embedded
@@ -129,6 +139,26 @@ pub struct UntagResource<Eng> {
     engine: ::std::sync::Arc<Eng>,
 }
 
+/// The rule about this request's own SHAPE the model cannot state: a removal
+/// acts on the tag keys the request names, so a `resourceTagKeys` list with no
+/// keys in it — which `ResourceTagKeyList` (`@length` 0..200) admits — asks for
+/// nothing this operation can do.
+///
+/// Reached from two places, which is why it is a function of the input alone:
+/// the request-validation layer in front of this operation
+/// (`crate::service::ConstraintRefusals`), which decides it beside the modelled
+/// constraints and answers it in the envelope a refused request is answered in,
+/// and the handler below, so the rule holds for a caller reaching the handler by
+/// any other path. Either way it is decided before the `resourceArn` is resolved
+/// and before the caller is placed, so a request naming no keys is refused as
+/// malformed rather than told the resource it names does not exist.
+pub fn shape_refusal(input: &UntagResourceInput) -> Option<ValidationException> {
+    input
+        .resource_tag_keys
+        .is_empty()
+        .then(crate::state::empty_tag_key_list)
+}
+
 impl<Eng> UntagResource<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
@@ -158,7 +188,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The modeled constraints (`resourceArn` pattern, `resourceTagKeys`
         // 0..200 and each key's own length) are refused by the boundary validator
         // before this runs.
-        // The account boundary comes first, as it does for every operation that
+        //
+        // What is left of the request's own shape is decided HERE, ahead of
+        // every gate that asks something about the caller or the store: this
+        // call removes the keys the request names, so a request that names none
+        // asks for nothing at all and is refused as malformed — whoever sent it
+        // and whatever the ARN resolves to. The predicate is `shape_refusal`
+        // above, the one the request-validation layer in front of this operation
+        // decides as well, and the sentence it carries is FIXED for this error
+        // class (`crate::state::empty_tag_key_list`): it names neither the ARN
+        // nor anything else the request carried.
+        if let Some(refusal) = shape_refusal(&input) {
+            return Err(UntagResourceErrorModeled::ValidationException(refusal).into());
+        }
+        // The account boundary comes next, as it does for every operation that
         // identifies a billing view by ARN: a well-formed ARN outside the
         // caller's own account is refused before the store is consulted, so the
         // answer never depends on what another account holds.

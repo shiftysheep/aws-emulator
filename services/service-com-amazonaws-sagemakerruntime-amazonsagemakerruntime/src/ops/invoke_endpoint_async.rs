@@ -27,13 +27,16 @@
 //!
 //! ## What becomes of a queued submission
 //!
-//! Accepting the submission is work this service really does, so the 202 is honest; the
-//! INFERENCE is not, because a SageMaker model is a customer-provided container image and
-//! this emulator runs none. So the queued record leaves `InProgress` for the modelled
-//! failure state once its outcome falls due, carrying
-//! [`crate::state::NO_INFERENCE_CONTAINER`] as the reason, and nothing is ever written to
-//! the reported `OutputLocation` — never a `Completed` claiming an output object that
-//! does not exist.
+//! Accepting the submission is work this service really does, so the 202 is honest; the 202 is
+//! an ACCEPTANCE rather than a completion, so the work it was accepted for is carried out too
+//! ([`crate::state::async_inference`]): the payload the submission named is read — the object
+//! its `InputLocation` addresses, or the inline `Body` — the model deployed behind the
+//! endpoint is applied to those exact bytes through the same serving step a real-time
+//! invocation of that endpoint takes, and the response object is written at the reported
+//! `OutputLocation` once the clock makes the submission's outcome due. Where nothing answered
+//! it — the payload could not be read, or the model did not serve it — the failure object is
+//! written at the reported `FailureLocation` instead and the record reports that reason;
+//! never a `Completed` claiming an output object nothing wrote.
 //!
 //! ## Shape of an operation
 //!
@@ -244,9 +247,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         // Everything the clock already owes this service's own store is materialised
-        // before this request reads or extends it: a queued submission whose outcome was
-        // due has it whether or not anybody submitted another one.
-        log.lock().settle_async_invocations(now);
+        // before this request reads or extends it: a queued submission whose object was due
+        // has it written whether or not anybody submitted another one.
+        crate::state::async_inference::settle_due_async_invocations(
+            &*self.engine,
+            ctx.callback(),
+            &sagemaker::state::request_region(ctx),
+            now,
+        )
+        .await;
         // "Endpoints are scoped to an individual account" (`InvokeEndpoint`'s model doc),
         // and this emulator serves the one account every emulated resource belongs to.
         let account = ::engine::EMULATOR_ACCOUNT_ID;
@@ -302,9 +311,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that names no input source at all, or two, is refused for that whether or not the
         // account hosts the endpoint, and the refusal names the rule rather than the
         // endpoint. The two halves of the disjunction are separate refusals because they
-        // are separate mistakes — nothing to send, and nothing to choose between.
-        match (input.input_location.as_deref(), inline_body) {
-            (Some(_), None) | (None, Some(_)) => {}
+        // are separate mistakes — nothing to send, and nothing to choose between. The one
+        // source a well-formed submission carries is BOUND here, so the work below is handed
+        // the source this decided rather than a second reading of the same two members.
+        let source = match (input.input_location.as_deref(), inline_body) {
+            (Some(location), None) => {
+                crate::state::async_inference::InputSource::Referenced(location)
+            }
+            (None, Some(body)) => crate::state::async_inference::InputSource::Inline(body),
             (Some(_), Some(_)) => {
                 return Err(refuse(
                     crate::state::InvocationOutcome::InputAmbiguous,
@@ -317,7 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "One of Body or InputLocation is required".to_string(),
                 ))
             }
-        }
+        };
 
         // The inline source's SIZE is part of choosing it: "The inline payload can be up to
         // 128,000 bytes" is stated on the member itself
@@ -413,14 +427,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // One value of the store's monotonic submission sequence, taken in ONE locked call: it
+        // is this store's own identity of the record the submission is about to become — the
+        // `InferenceId` is the caller's and the model makes it no unique key — and it is also
+        // what a GENERATED id is mixed from, so two submissions never share either.
+        let sequence = log.lock().next_submission_sequence();
         // "Amazon SageMaker AI will generate an identifier for you if none is specified."
         // A generated one is minted by the workspace's shared mixer over this submission's
-        // endpoint, instant and the store's monotonic submission sequence — taken and
-        // advanced in one locked call — so two submissions never share an id.
+        // endpoint, instant and that sequence, so two submissions never share an id.
         let inference_id = match input.inference_id.clone() {
             Some(id) => id,
             None => {
-                let sequence = log.lock().next_submission_sequence();
                 let since_epoch = now
                     .duration_since(::std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -448,19 +465,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // `FailureLocation` is reported only when the endpoint configures a failure path:
         // the member is optional, and inventing a location nothing is configured to write
-        // to would send the caller looking for an object that cannot appear.
+        // to would send the caller looking for an object that cannot appear. It carries the
+        // request's own extension and filename exactly as the output location does — both
+        // members name BOTH sides of one submission's placement.
         let failure_location = facts
             .async_output
             .as_ref()
             .and_then(|paths| paths.s3_failure_path.as_deref())
-            .map(|path| failure_location(path, &inference_id));
+            .map(|path| {
+                failure_location(
+                    path,
+                    input.s3_output_path_extension.as_deref(),
+                    input.filename.as_deref(),
+                    &inference_id,
+                )
+            });
 
-        // The record keeps WHERE the result will be, not a result: no container ran the
-        // inference, so its outcome is the modelled failure state once it falls due (see
-        // `crate::state::AsyncInvocation::settle`), and nothing is written to the reported
-        // output location.
+        // The 202 is an ACCEPTANCE, not a completion, so the work the submission was accepted
+        // for is carried out here and the object it produces is written at the reported
+        // location once the clock makes the submission's outcome due
+        // (`crate::state::async_inference`): the payload the submission named is read, the
+        // model deployed behind the endpoint is applied to those exact bytes — the same
+        // serving step a real-time invocation of this endpoint takes — and the response (or
+        // the failure, where nothing answered) is what the queued record then owes.
+        let region = sagemaker::state::request_region(ctx);
+        let product = crate::state::async_inference::perform(
+            &*self.engine,
+            ctx,
+            &region,
+            &crate::state::async_inference::Submission {
+                endpoint_name: &input.endpoint_name,
+                input: source,
+                content_type: input.content_type.as_deref(),
+                accept: input.accept.as_deref(),
+                inference_id: &inference_id,
+            },
+            now,
+        )
+        .await;
+
+        // The record keeps WHERE the result will be and WHAT it will be, and the object is
+        // written at that location once the outcome falls due — never a `Completed` claiming
+        // an output object nothing wrote.
+        let outcome_due_at = now
+            // `checked_add`, so no stored duration can panic inside a handler.
+            .checked_add(crate::state::ASYNC_OUTCOME_DUE_AFTER)
+            .unwrap_or(now);
         log.lock()
             .queue_async_invocation(crate::state::AsyncInvocation {
+                sequence,
                 inference_id: inference_id.clone(),
                 endpoint_name: input.endpoint_name.clone(),
                 input_location: input.input_location.clone(),
@@ -473,16 +526,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 invocation_timeout_seconds: input.invocation_timeout_seconds,
                 status: crate::state::AsyncInvocationStatus::InProgress,
                 failure_reason: None,
+                product: Some(product),
                 submitted_at: now,
-                // `checked_add`, so no stored duration can panic inside a handler.
-                outcome_due_at: now
-                    .checked_add(crate::state::ASYNC_OUTCOME_DUE_AFTER)
-                    .unwrap_or(now),
+                outcome_due_at,
             });
         record(
             crate::state::InvocationOutcome::Queued,
             Some(inference_id.clone()),
         );
+        // The object falls due whether or not anybody calls this service again, so the store's
+        // one delivery pump waits for the clock rather than for the next request: a client that
+        // submits and then polls Amazon S3 alone still finds it there.
+        crate::state::async_inference::drive_async_deliveries(&self.engine, ctx.callback(), &region);
 
         Ok(InvokeEndpointAsyncOutput {
             inference_id: Some(inference_id),
@@ -561,12 +616,20 @@ fn filename_is_modelled(filename: &str) -> bool {
 }
 
 /// Where the failure payload of one async invocation is stored: the endpoint's configured
-/// `S3FailurePath` plus the inference id's error object — the same derivation every
-/// SageMaker plane that accepts an asynchronous submission reports one from
-/// (`service_common::sagemaker_async_inference_output`).
-fn failure_location(s3_failure_path: &str, inference_id: &str) -> String {
+/// `S3FailurePath`, the request's `S3OutputPathExtension` and the object named by `Filename`
+/// or by the inference id — the same derivation, and the same ONE copy of it, the response
+/// object is placed by (`service_common::sagemaker_async_inference_output`), because the two
+/// members name BOTH sides of one submission's placement.
+fn failure_location(
+    s3_failure_path: &str,
+    extension: Option<&str>,
+    filename: Option<&str>,
+    inference_id: &str,
+) -> String {
     ::service_common::sagemaker_async_inference_output::failure_location(
         s3_failure_path,
+        extension,
+        filename,
         inference_id,
     )
 }

@@ -94,7 +94,7 @@ fn finding(
     match kind {
         // The node's own JSON type beside every type the schema admits.
         ::boon::ErrorKind::Type { got, want } => words::instance_type_mismatch(
-            &got.to_string(),
+            instance_type_name(&got.to_string(), node),
             &want
                 .iter()
                 .map(|admitted| admitted.to_string())
@@ -160,6 +160,28 @@ fn finding(
         ::boon::ErrorKind::MaxProperties { got, want } => {
             words::too_many_properties(*got, bound(*want))
         }
+        // ... and the mirror of it, for an object carrying fewer than the schema requires.
+        ::boon::ErrorKind::MinProperties { got, want } => {
+            words::too_few_properties(*got, bound(*want))
+        }
+        // An object carrying properties the schema admits no place for — the members no
+        // declared property and no `patternProperties` expression covers, which is what
+        // `additionalProperties` refuses — named as the instance carried them.
+        ::boon::ErrorKind::AdditionalProperties { got } => words::properties_not_allowed(got),
+        // An instance that satisfied a schema its own schema EXCLUDES: the rule is the match
+        // itself, so the finding reports that and nothing about the value.
+        ::boon::ErrorKind::Not => words::instance_matched_excluded_schema(),
+        // A property whose presence the schema makes OTHER properties a requirement of, with
+        // one of them left out: the property that carries the requirement, the properties its
+        // schema requires — read off the stored schema, since the report carries only what is
+        // missing ([`required_dependencies`]) — and the ones the instance is missing.
+        ::boon::ErrorKind::Dependency { prop, missing } => words::missing_property_dependencies(
+            prop,
+            &required_dependencies(schema_url, prop, check).unwrap_or_else(|| {
+                missing.iter().map(|name| (*name).to_string()).collect()
+            }),
+            missing,
+        ),
         // A CHOICE the node did not satisfy exactly once: how many of the alternatives it
         // satisfied, of how many the schema offers. Neither count is in the report — the
         // evaluation names the first two alternatives that matched and stops there — so both
@@ -205,6 +227,53 @@ fn one_of_counts(
     let resolved = check.one_of_outcome(schema_pointer(schema_url), node);
     choices.insert(decided, resolved);
     resolved
+}
+
+/// The type a finding names the instance's own value by: `reported` as the evaluation reports
+/// it, except for a NUMBER the instance carried with no fractional part at all, which is the
+/// `integer` of JSON Schema's type vocabulary.
+///
+/// The vocabulary a finding states a type in distinguishes `integer` from `number`, and the
+/// distinction is a property of the VALUE — "an integer … a number with a zero fractional part"
+/// — so a payload carrying `3` is of type `integer` where one carrying `3.5` is of type
+/// `number`. The evaluation reports the two as one type, so the value the finding is about
+/// decides it: a number written with no fractional part or exponent at all is the integral one.
+fn instance_type_name<'a>(reported: &'a str, node: Option<&::serde_json::Value>) -> &'a str {
+    const NUMBER: &str = "number";
+    const INTEGER: &str = "integer";
+    let integral = node.is_some_and(|value| value.is_i64() || value.is_u64());
+    if reported == NUMBER && integral {
+        return INTEGER;
+    }
+    reported
+}
+
+/// The properties the stored schema makes a REQUIREMENT of the property `property` — the
+/// entry its `dependencies` keyword holds for that property — in the order the schema
+/// declares them, or `None` where the stored schema holds no such list.
+///
+/// The evaluation's report carries only what the instance is MISSING, while the finding states
+/// the whole requirement beside it, so the requirement is read off the same schema document the
+/// payload was validated against ([`PendingBodyCheck`]). `schema_url` is the schema node the
+/// rule was declared on, as the report names it — the object schema that carries the keyword —
+/// so the entry is the one that rule was decided from.
+fn required_dependencies(
+    schema_url: &str,
+    property: &str,
+    check: &PendingBodyCheck,
+) -> Option<Vec<String>> {
+    let document: ::serde_json::Value = ::serde_json::from_str(check.schema_text()).ok()?;
+    let pointer = format!("{}/dependencies", schema_pointer(schema_url));
+    let declared = document.pointer(&pointer)?.get(property)?.as_array()?;
+    Some(
+        declared
+            .iter()
+            .map(|name| match name.as_str() {
+                Some(text) => text.to_string(),
+                None => name.to_string(),
+            })
+            .collect(),
+    )
 }
 
 /// The JSON pointer into the stored schema that `schema_url` names: a schema node is reported

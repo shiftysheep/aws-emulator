@@ -83,6 +83,13 @@ pub const ACCESS_SCOPE_ANALYSIS_PARTIAL_WARNING: &str =
     "This analysis reports the matching paths it evaluated: the scope asked about more \
      paths, more packets or more resources to pass through than one analysis evaluates.";
 
+/// "The status message" (`NetworkInsightsAccessScopeAnalysis$StatusMessage`) of an analysis
+/// that RAN TO ITS END: AWS states the outcome in that member rather than leaving it out, so
+/// an analysis in the `succeeded` status reports this fixed sentence. It says nothing about
+/// what was found — the findings and `FindingsFound` do that — only that the analysis itself
+/// succeeded, which is why the text carries no value of the request or of the store.
+pub const ACCESS_SCOPE_ANALYSIS_SUCCEEDED_MESSAGE: &str = "The analysis succeeded.";
+
 /// The `FindingsFound` enum's `true` member: the analysis found at least one path matching
 /// the scope.
 pub const FINDINGS_FOUND_TRUE: &str = "true";

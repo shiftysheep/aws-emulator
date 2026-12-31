@@ -41,10 +41,19 @@
 //!
 //! That seam is handed the violations and nothing else, so it can neither see which members
 //! the request CARRIED (which the second kind of finding needs) nor answer in the modelled
-//! shape's own body. [`modelled_refusal`] therefore states the refusal where the request is
+//! shape's own body. [`judged`] therefore states the refusal where the request is
 //! still in hand — `super::front_door`, the layer every request passes — and `super`'s
 //! `override_refusal` words what the framework still renders from these same helpers, so
 //! the two paths cannot disagree.
+//!
+//! # A requirement that is not stated at all
+//!
+//! One modelled requirement is not applied on the wire by this service and so is never a
+//! finding of this list: the MAXIMUM number of entries a condition list of a
+//! `CategoriesAttributeFilter` carries ([`super::unapplied_condition_list_cap`], which states
+//! that rule and the recorded behaviour behind it). Every refusal here is worded over the
+//! APPLIED violations alone ([`applied_requirements`]), and a request whose only violation is
+//! that bound is not refused at all — [`judged`] answers it [`BodyStage::PastTheWalk`].
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::aws_smithy_schema::{Schema, ShapeType};
@@ -67,31 +76,79 @@ pub(super) const INVALID_REQUEST_STATUS: u16 = 400;
 /// a literal of this crate's own.
 const MAX_VIOLATIONS: usize = ::service_common::validation::MAX_VIOLATIONS;
 
-/// The response this service answers a request it refuses before `O`'s handler runs, or
-/// `None` when the request reaches that handler.
+/// What the body stage decided about one request: the three ways a request leaves it.
 ///
-/// `None` also when the modelled error cannot be serialized, which leaves the framework's
-/// own refusal path to answer — worded by `super`'s `override_refusal` from these same
-/// helpers — rather than answering a 400 with nothing in it.
-pub(super) fn modelled_refusal<O: Operation>(
+/// Its own type rather than an `Option`, because the requirement this service does NOT apply
+/// ([`super::unapplied_condition_list_cap`]) puts a THIRD outcome beside "refused" and "left
+/// to the framework's own sequence": a request the walk would refuse for that bound alone is
+/// served past the walk, since no handler can admit a value the walk rejects.
+pub(super) enum BodyStage {
+    /// Refused here, in this service's own dialect. BOXED, because a response is far larger
+    /// than the two decisions that carry nothing at all.
+    Refused(Box<RtResponse>),
+    /// Left to the framework's own deserialize -> validate -> handle -> serialize sequence,
+    /// which is every ordinary request.
+    TheFrameworksWalk,
+    /// Served past that walk: everything it found is the requirement this service does not
+    /// apply.
+    PastTheWalk,
+}
+
+/// How `req` leaves the body stage of `O`.
+///
+/// The violations come from the framework's OWN machinery — the protocol's deserializer and
+/// `constraints::validate` over the built input, with each clause's value echo restored to
+/// the bytes the caller sent — so this cannot find a different violation set from the walk
+/// that runs behind the delegate. ONE walk answers both halves of the judgement, because a
+/// refusal is worded over the APPLIED violations alone while the decision to serve past the
+/// walk is about the others: the shared predicate
+/// ([`::service_common::past_the_walk::only_unapplied_requirements`]) answers the second half
+/// from a walk of its own, and asking it here would read every request twice.
+///
+/// A request whose modelled error cannot be serialized is left to the framework's own refusal
+/// path — worded by `super`'s `override_refusal` from these same helpers — rather than
+/// answered as a 400 with nothing in it.
+pub(super) fn judged<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     members: Option<&::serde_json::Map<String, ::serde_json::Value>>,
-) -> Option<RtResponse> {
-    // The framework's OWN machinery — the protocol's deserializer and
-    // `constraints::validate` over the built input, with each clause's value echo restored
-    // to the bytes the caller sent — so this cannot find a different violation set from the
-    // walk that runs behind the delegate.
+) -> BodyStage {
     let violations = ::service_common::validation::refusing_violations::<O>(protocol, req);
-    let refused = refusal_for(&violations, O::INPUT_SCHEMA, members)?;
-    protocol
-        .serialize_error(
-            &refused,
-            &crate::ops::types::SCHEMA_INVALID_REQUEST_EXCEPTION,
-            INVALID_REQUEST_CODE,
-            INVALID_REQUEST_STATUS,
-        )
-        .ok()
+    // A walk that filled its collecting bound may have stopped before a requirement this
+    // service DOES apply, so a set at that bound is never read as "nothing enforceable": it
+    // goes to the framework's sequence, which refuses it. The fail-safe direction.
+    let at_the_collecting_bound = violations.len() >= MAX_VIOLATIONS;
+    let applied = applied_requirements(&violations);
+    // The requirement is unapplied for a filter this service evaluates at all: past its own
+    // ceiling on the conditions one request carries
+    // ([`super::unapplied_condition_list_cap::within_the_evaluated_ceiling`]) the modelled
+    // clause stands, so relaxing that maximum moves the clamp rather than removing it.
+    let evaluated = super::unapplied_condition_list_cap::within_the_evaluated_ceiling(members);
+    if applied.is_empty() && !violations.is_empty() && !at_the_collecting_bound && evaluated {
+        return BodyStage::PastTheWalk;
+    }
+    let stated = if applied.is_empty() {
+        // Nothing this service applies was found, so what refused the request is its OWN
+        // ceiling: the clause states the bound the request was measured against rather than
+        // the modelled maximum it was not
+        // ([`super::unapplied_condition_list_cap::stated_over_the_ceiling`]).
+        super::unapplied_condition_list_cap::stated_over_the_ceiling(&violations)
+    } else {
+        applied
+    };
+    match refusal_for(&stated, O::INPUT_SCHEMA, members).and_then(|refused| {
+        protocol
+            .serialize_error(
+                &refused,
+                &crate::ops::types::SCHEMA_INVALID_REQUEST_EXCEPTION,
+                INVALID_REQUEST_CODE,
+                INVALID_REQUEST_STATUS,
+            )
+            .ok()
+    }) {
+        Some(response) => BodyStage::Refused(Box::new(response)),
+        None => BodyStage::TheFrameworksWalk,
+    }
 }
 
 /// `violations` as the modelled `InvalidRequestException`, or `None` when there is nothing
@@ -113,12 +170,40 @@ fn refusal_for(
 /// `None` only for an empty violation set, which is not a refusal. The request is not at
 /// hand here (the seam is given the violations alone), so the findings are the violated
 /// members' alone — the ones that decide whether the request is refused at all.
+///
+/// The findings are the APPLIED violations' ([`applied_requirements`]), as every refusal of
+/// this service is worded, so the two paths cannot state different requirements for one
+/// request.
 pub(super) fn refused_for(violations: &[Violation], input_schema: &Schema) -> Option<Refused> {
-    let findings = findings_for(violations, input_schema, None)?;
+    let applied = applied_requirements(violations);
+    let stated = if applied.is_empty() {
+        // As [`judged`]: what refused such a request is this service's own ceiling, so the
+        // clause states that bound rather than the modelled maximum.
+        super::unapplied_condition_list_cap::stated_over_the_ceiling(violations)
+    } else {
+        applied
+    };
+    let findings = findings_for(&stated, input_schema, None)?;
     Some(Refused {
         code: INVALID_REQUEST_CODE.to_string(),
         message: envelope(&findings),
     })
+}
+
+/// `violations` without the requirement this service does not apply
+/// ([`super::unapplied_condition_list_cap`]) — the set every refusal of this service is
+/// worded over, so no refusal states a requirement Contact Lens does not apply.
+///
+/// EMPTY where every violation is that requirement, which the callers answer each in their
+/// own way: [`judged`] serves such a request past the walk, while the framework's own refusal
+/// path (which reaches [`refused_for`] only once the walk has filled its collecting bound, so
+/// the set is not known to be complete) states what the walk found rather than nothing at all.
+fn applied_requirements(violations: &[Violation]) -> Vec<Violation> {
+    violations
+        .iter()
+        .filter(|violation| !super::unapplied_condition_list_cap::is_unapplied(violation))
+        .cloned()
+        .collect()
 }
 
 /// The whole message: the fixed text that layer puts in front of its findings, and the
@@ -266,6 +351,10 @@ fn finding_for(violation: &Violation, member: &str) -> String {
         }
         ViolationKind::MinValue(min) => message::numeric_below_minimum(value, min),
         ViolationKind::MaxValue(max) => message::numeric_above_maximum(value, max),
+        // The value the caller submitted, then every value the enumerated type admits, in the
+        // order the MODEL declares them — which is the order the walk carries, so the finding
+        // lists the type as its definition reads.
+        ViolationKind::EnumValue(permitted) => message::enum_value_not_found(value, permitted),
         _ => violation.message(),
     }
 }
@@ -301,7 +390,21 @@ mod tests {
     #[test]
     fn every_clause_class_is_stated_as_a_finding() {
         // (case, violation, the finding expected inside the brackets)
-        let rows: [(&str, Violation, &str); 6] = [
+        let rows: [(&str, Violation, &str); 7] = [
+            (
+                // Stated at the member the enumerated type is declared on, which is nested
+                // inside the filter rather than a member of the input itself.
+                "a value outside an enumerated type's value set",
+                violation(
+                    "listFilter.categoriesAttributeFilter.tagCondition.comparisonType",
+                    ViolationKind::EnumValue(vec![
+                        "EQUALS".to_string(),
+                        "NOT_EQUALS".to_string(),
+                    ]),
+                    Some("CONTAINS"),
+                ),
+                r#"instance value ("CONTAINS") not found in enum (possible values: ["EQUALS","NOT_EQUALS"])"#,
+            ),
             (
                 "a pattern violation",
                 violation("contactId", ViolationKind::Pattern("\\S".to_string()), Some("   ")),
@@ -500,11 +603,9 @@ mod tests {
     /// so the synthetic `ValidationException` can never reach the wire for this service.
     #[test]
     fn an_unworded_clause_class_is_still_the_modelled_refusal() {
-        let unworded = violation(
-            "contactId",
-            ViolationKind::EnumValue(vec!["TRANSCRIPT".to_string()]),
-            Some("nope"),
-        );
+        // `@uniqueItems`, which this model declares on no shape, so the walk has no wording
+        // of this service's for it.
+        let unworded = violation("contactId", ViolationKind::UniqueItems, Some("nope"));
         let refused = refused_for(std::slice::from_ref(&unworded), input_schema())
             .expect("an unworded class is still a refusal");
         assert_eq!(

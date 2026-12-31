@@ -126,6 +126,38 @@ pub fn url_object_address(url: &str) -> Option<(String, String)> {
     (!key.is_empty() && crate::s3_bucket_name::is_well_formed(&bucket)).then_some((bucket, key))
 }
 
+/// [`url_object_address`], plus the object an endpoint URL addressed to THIS EMULATOR's own
+/// front door names.
+///
+/// The emulator serves every service at one endpoint, so a bucket travels in the PATH there
+/// (`crate::s3_client` configures the hop path-style) and the host is the emulator's own rather
+/// than an Amazon S3 one — which [`url_object_address`] answers `None` for, correctly, because
+/// no Amazon S3 endpoint host names that object. A member that admits an object's HTTPS URL
+/// reads it through this instead, so a caller that wrote the URL its own client would fetch the
+/// object at reaches the object this emulator holds.
+///
+/// Here rather than in a service crate for the reason the module header states: this is the ONE
+/// reading of such a value. The host is only ever read FOR the bucket and then dropped — every
+/// call about the object goes over the in-process hop, whose address comes from the Region alone
+/// — so no part of a caller's URL is ever a destination.
+#[must_use]
+pub fn served_url_object_address(url: &str) -> Option<(String, String)> {
+    if let Some(address) = url_object_address(url) {
+        return Some(address);
+    }
+    let parsed = ::url::Url::parse(url.trim()).ok()?;
+    if !ENDPOINT_SCHEMES.contains(&parsed.scheme()) {
+        return None;
+    }
+    // Path-style, as the emulator's own front door addresses a bucket: the first segment is the
+    // bucket and the rest of the path is the key, read by the same key rule every endpoint URL
+    // keeps ([`decoded_key`]).
+    let path = decoded_key(parsed.path().trim_start_matches('/'));
+    let (bucket, key) = path.split_once('/')?;
+    (!key.is_empty() && crate::s3_bucket_name::is_well_formed(bucket))
+        .then(|| (bucket.to_string(), key.to_string()))
+}
+
 /// What separates a URI's scheme from its authority.
 const SCHEME_SEPARATOR: &str = "://";
 
@@ -580,6 +612,65 @@ mod tests {
         for (case, url, expected) in rows {
             let expected = expected.map(|(bucket, key)| (bucket.to_string(), key.to_string()));
             let actual = url_object_address(url);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({url}): expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a member read through [`served_url_object_address`] names the same object in every
+    /// spelling above, and names one in the spelling an endpoint of THIS EMULATOR carries too —
+    /// a path-style URL whose host is the emulator's own front door rather than an Amazon S3
+    /// host.
+    ///
+    /// The rows span the hosts that are no Amazon S3 endpoint (a loopback address with a port, a
+    /// name, a name with a port) and, beside them, the values that name no object however the
+    /// host is read.
+    #[test]
+    fn an_object_url_at_this_emulators_own_endpoint_names_the_object_in_its_path() {
+        let rows: &[UrlRow] = &[
+            (
+                "a loopback endpoint with a port",
+                "https://127.0.0.1:9297/bda-samples/in/one.mp4",
+                Some(("bda-samples", "in/one.mp4")),
+            ),
+            (
+                "a named endpoint of this emulator",
+                "https://emulator.local/bda-samples/in/one.mp4",
+                Some(("bda-samples", "in/one.mp4")),
+            ),
+            (
+                "an escaped path at such an endpoint",
+                "http://localhost:9297/bda-samples/in%2Fone%20two.mp4",
+                Some(("bda-samples", "in/one two.mp4")),
+            ),
+            (
+                "an s3 URI, which reads exactly as it does without the endpoint spelling",
+                "s3://bda-samples/in/one%20two.mp4",
+                Some(("bda-samples", "in/one%20two.mp4")),
+            ),
+            (
+                "a virtual-hosted Amazon S3 URL, likewise",
+                "https://bda-samples.s3.us-west-2.amazonaws.com/in/one.mp4",
+                Some(("bda-samples", "in/one.mp4")),
+            ),
+            (
+                "a first path segment that is no bucket name",
+                "https://127.0.0.1:9297/BDA-Samples/in/one.mp4",
+                None,
+            ),
+            (
+                "an endpoint URL naming a bucket and nothing under it",
+                "https://127.0.0.1:9297/bda-samples",
+                None,
+            ),
+            ("no scheme at all", "127.0.0.1:9297/bda-samples/a.mp4", None),
+            ("no URL at all", "", None),
+        ];
+        for (case, url, expected) in rows {
+            let expected = expected.map(|(bucket, key)| (bucket.to_string(), key.to_string()));
+            let actual = served_url_object_address(url);
             assert_eq!(
                 actual, expected,
                 "case {case:?} ({url}): expected {expected:?}, got {actual:?}"

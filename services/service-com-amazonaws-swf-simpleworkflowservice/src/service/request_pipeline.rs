@@ -8,7 +8,9 @@
 //! action on the domain the request addresses is refused `AccessDeniedException` whatever
 //! else is right or wrong about the request, and nothing it asked for is read or written —
 //! and only then does the service judge the request itself. A request the gate permits is
-//! served by the generated operation exactly as it always was.
+//! served by the generated operation, behind the wrapper that restores the value a
+//! constraint clause quotes (`super::submitted_values`) and otherwise exactly as it always
+//! was.
 //!
 //! It is ONE [`ErasedOperation`] rather than a decision taken in
 //! [`smithy_server_runtime::Service::override_operation`], because that seam is handed no
@@ -26,7 +28,8 @@ use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer
 use ::aws_smithy_schema::{Schema, ShapeId, ShapeType};
 use ::aws_smithy_schema_server::ProtocolError;
 use ::smithy_server_runtime::{
-    BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, Refused, Service,
+    BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, OperationRoutingTable,
+    Refused, Service,
 };
 
 use super::authorization::{Denial, ACCESS_DENIED_CODE, ACCESS_DENIED_STATUS};
@@ -84,13 +87,18 @@ impl SerializableStruct for AccessDeniedException {
 /// stores of that engine — never a store of its own.
 pub struct RequestPipeline<Eng> {
     engine: Arc<Eng>,
+    /// The modelled operations this layer hands a permitted request to: the same ones the
+    /// generated routing table holds, each served behind the wrapper that restores the value
+    /// a constraint clause quotes (`super::submitted_values`). A key this table does not
+    /// hold falls back to the generated table, so a request can never reach nothing.
+    operations: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> RequestPipeline<Eng> {
     /// Build the sequence from the shared engine — the same one every operation of this
-    /// service is constructed from.
-    pub fn new(engine: Arc<Eng>) -> Self {
-        Self { engine }
+    /// service is constructed from — and the operations it hands a permitted request to.
+    pub fn new(engine: Arc<Eng>, operations: OperationRoutingTable) -> Self {
+        Self { engine, operations }
     }
 }
 
@@ -123,7 +131,11 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
                         let body = req.body().bytes().unwrap_or_default();
                         match super::authorization::decide(&*self.engine, ctx, key, body) {
                             Some(denied) => Ok(access_denied_response(definition, req, &denied)),
-                            None => match definition.routing_table().get(key) {
+                            None => match self
+                                .operations
+                                .get(key)
+                                .or_else(|| definition.routing_table().get(key))
+                            {
                                 Some(operation) => Err(operation),
                                 None => Ok(definition.routing_error_response(req)),
                             },

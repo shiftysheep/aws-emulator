@@ -36,7 +36,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::ops::types::AUTHENTICATION_TYPE_VALUES;
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
-    user_arn, StoredUser, ACCESS_CONTROL_PAGE_SIZE_WINDOW,
+    access_string_minimum_engine_version, user_arn, StoredUser, ACCESS_CONTROL_PAGE_SIZE_WINDOW,
 };
 use service_com_amazonaws_memorydb_amazonmemorydb::{
     ComAmazonawsMemorydbAmazonmemorydbState, EmulatedService,
@@ -127,6 +127,12 @@ impl Harness {
                     name: user.name.to_string(),
                     status: user.status.to_string(),
                     access_string: user.access_string.to_string(),
+                    // The engine release that string requires, through the one rule every
+                    // write path of an access string records it with.
+                    access_string_engine_version: access_string_minimum_engine_version(
+                        user.access_string,
+                    )
+                    .to_string(),
                     authentication_type: user.authentication_type.to_string(),
                     password_count: user.password_count,
                     // A seeded user's credentials are not under test here: no session

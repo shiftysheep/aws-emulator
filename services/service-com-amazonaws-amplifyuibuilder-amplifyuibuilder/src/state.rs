@@ -442,6 +442,32 @@ const PAGE_TOKEN_SCOPE_WIDTH: usize = 8;
 /// record and to no token the service issued.
 pub const FIRST_CURSOR: u64 = 1;
 
+/// The characters the drawn part of an entity id is written in: the digits and
+/// both cases of the Latin letters.
+///
+/// The model's `Uuid` shape is a bare string with no `@pattern` and no `@length`
+/// (`smithy_query(query="shape",shape="Uuid")`), so the id's spelling is this
+/// service's own: a short opaque identifier in that alphabet rather than a UUID.
+/// Truncated out of a digest it is OPAQUE, not unguessable, so nothing may
+/// authenticate on it.
+const ENTITY_ID_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/// How many characters of [`ENTITY_ID_ALPHABET`] follow an entity id's prefix.
+const ENTITY_ID_BODY: usize = 18;
+
+/// The prefix a component id is minted under, and the prefix a codegen job id
+/// shares with it ([`CODEGEN_JOB_ID_PREFIX`]).
+const COMPONENT_ID_PREFIX: &str = "c-";
+
+/// The prefix a codegen job id is minted under — a component's.
+const CODEGEN_JOB_ID_PREFIX: &str = COMPONENT_ID_PREFIX;
+
+/// The prefix a form id is minted under.
+const FORM_ID_PREFIX: &str = "f-";
+
+/// The prefix a theme id is minted under.
+const THEME_ID_PREFIX: &str = "t-";
+
 /// Which Amplify app and backend environment a component belongs to: the two
 /// `@httpLabel` members that, with the id, name a component.
 pub type EnvironmentKey = (String, String);
@@ -527,7 +553,7 @@ impl ClientTokens {
 pub struct StoredComponent {
     pub app_id: String,
     pub environment_name: String,
-    /// `Component$id` targets `Uuid`; minted by
+    /// The entity id this service minted for the component, by
     /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_component_id`].
     pub id: String,
     pub name: String,
@@ -621,7 +647,7 @@ impl StoredComponent {
 pub struct StoredCodegenJob {
     pub app_id: String,
     pub environment_name: String,
-    /// `CodegenJob$id` targets `Uuid`; minted by
+    /// The entity id this service minted for the job, by
     /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_codegen_job_id`].
     pub id: String,
     /// The job configuration `StartCodegenJobData` supplied, held as given:
@@ -772,7 +798,7 @@ impl StoredCodegenJob {
 pub struct StoredForm {
     pub app_id: String,
     pub environment_name: String,
-    /// `Form$id` targets `Uuid`; minted by
+    /// The entity id this service minted for the form, by
     /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_form_id`].
     pub id: String,
     /// The first of the nine form-data members; see the note on the struct for
@@ -864,7 +890,7 @@ impl StoredForm {
 pub struct StoredTheme {
     pub app_id: String,
     pub environment_name: String,
-    /// `Theme$id` targets `Uuid`; minted by
+    /// The entity id this service minted for the theme, by
     /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_theme_id`].
     pub id: String,
     pub name: String,
@@ -1296,11 +1322,17 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         total_records(&self.forms)
     }
 
-    /// Mint an unused component id. `Component$id` targets `Uuid`, so the id is
-    /// laid out as a version 4 UUID; [`Self::mint_unused_id`] skips an id already
+    /// Mint an unused component id, laid out as this service's entity id
+    /// ([`ENTITY_ID_BODY`]) under the component kind's prefix
+    /// ([`COMPONENT_ID_PREFIX`]); [`Self::mint_unused_id`] skips an id already
     /// taken in that environment.
     pub fn mint_component_id(&mut self, key: &EnvironmentKey) -> String {
-        self.mint_unused_id(key, |store| &store.components, |component| &component.id)
+        self.mint_unused_id(
+            COMPONENT_ID_PREFIX,
+            key,
+            |store| &store.components,
+            |component| &component.id,
+        )
     }
 
     /// Materialise the codegen-job status transitions the clock has already made
@@ -1434,18 +1466,23 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         total_records(&self.codegen_jobs)
     }
 
-    /// Mint an unused codegen job id. `CodegenJob$id` targets `Uuid`, so the id is
-    /// laid out as a version 4 UUID; [`Self::mint_unused_id`] skips an id already
-    /// taken in that environment.
+    /// Mint an unused codegen job id, laid out like a component's and under the
+    /// same prefix ([`CODEGEN_JOB_ID_PREFIX`]); [`Self::mint_unused_id`] skips an
+    /// id already taken in that environment.
     pub fn mint_codegen_job_id(&mut self, key: &EnvironmentKey) -> String {
-        self.mint_unused_id(key, |store| &store.codegen_jobs, |job| &job.id)
+        self.mint_unused_id(
+            CODEGEN_JOB_ID_PREFIX,
+            key,
+            |store| &store.codegen_jobs,
+            |job| &job.id,
+        )
     }
 
-    /// Mint an unused form id. `Form$id` targets `Uuid`, so the id is laid out
-    /// as a version 4 UUID; [`Self::mint_unused_id`] skips an id already taken in
-    /// that environment.
+    /// Mint an unused form id, laid out as this service's entity id under the
+    /// form kind's prefix ([`FORM_ID_PREFIX`]); [`Self::mint_unused_id`] skips an
+    /// id already taken in that environment.
     pub fn mint_form_id(&mut self, key: &EnvironmentKey) -> String {
-        self.mint_unused_id(key, |store| &store.forms, |form| &form.id)
+        self.mint_unused_id(FORM_ID_PREFIX, key, |store| &store.forms, |form| &form.id)
     }
 
     /// The themes stored for one app environment, in creation order.
@@ -1553,11 +1590,11 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         total_records(&self.themes)
     }
 
-    /// Mint an unused theme id. `Theme$id` targets `Uuid`, like a component's,
-    /// so the id is laid out the same way; [`Self::mint_unused_id`] skips an id
+    /// Mint an unused theme id, laid out like a component's and under the theme
+    /// kind's prefix ([`THEME_ID_PREFIX`]); [`Self::mint_unused_id`] skips an id
     /// already taken in that environment.
     pub fn mint_theme_id(&mut self, key: &EnvironmentKey) -> String {
-        self.mint_unused_id(key, |store| &store.themes, |theme| &theme.id)
+        self.mint_unused_id(THEME_ID_PREFIX, key, |store| &store.themes, |theme| &theme.id)
     }
 
     /// Materialise the expiry the clock has ALREADY made due: forget every token
@@ -1707,26 +1744,28 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// An id no record of its kind holds in the app environment addressed: draw a
-    /// candidate from [`Self::next_uuid`], and draw again while a record of that
-    /// kind in that (appId, environmentName) already carries it.
+    /// candidate from [`Self::next_entity_id`] under the kind's `prefix`, and draw
+    /// again while a record of that kind in that (appId, environmentName) already
+    /// carries it.
     ///
     /// The one place the minting rule lives: every resource of this service that
     /// is addressed by (appId, environmentName, id) mints its id the same way, so
     /// the per-kind methods above ([`Self::mint_component_id`] and its
-    /// counterparts) differ only in which collection they search and where the
-    /// record carries its id — the same shape [`classify_id_miss`],
-    /// [`record_named`] and [`remove_record`] factor the sibling rules into.
-    /// `collections` reads the
+    /// counterparts) differ only in the prefix they mint under, which collection
+    /// they search and where the record carries its id — the same shape
+    /// [`classify_id_miss`], [`record_named`] and [`remove_record`] factor the
+    /// sibling rules into. `collections` reads the
     /// kind's collection out of the store, because the candidate is drawn from the
     /// store itself between the checks.
     fn mint_unused_id<T>(
         &mut self,
+        prefix: &str,
         key: &EnvironmentKey,
         collections: impl Fn(&Self) -> &HashMap<EnvironmentKey, Vec<T>>,
         record_id: impl Fn(&T) -> &str,
     ) -> String {
         loop {
-            let id = self.next_uuid();
+            let id = self.next_entity_id(prefix);
             if collections(self)
                 .get(key)
                 .is_none_or(|records| records.iter().all(|record| record_id(record) != id))
@@ -1736,23 +1775,22 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         }
     }
 
-    /// One candidate id: a version 4 UUID whose 122 free bits are the leading
-    /// bits of a SHA-256 digest over this store's seed, a counter and the clock.
+    /// One candidate id: the kind's `prefix` followed by [`ENTITY_ID_BODY`]
+    /// characters of [`ENTITY_ID_ALPHABET`], each drawn from one byte of a SHA-256
+    /// digest over this store's seed, a counter and the clock.
     ///
-    /// Shared by every `Uuid` this service mints — a component id and a codegen
+    /// Shared by every entity id this service mints — a component id and a codegen
     /// job id are drawn from the same counter, so two resources of one run never
     /// collide. The seed is drawn from the operating system once per store, so ids
     /// are not predictable from one run to the next; the counter and the clock
     /// make two ids of one run differ even on a seed collision. `sha2` does the
-    /// hashing, so this only composes the bytes the id is minted FROM: their
-    /// layout as a UUID — the version and variant bits and the group boundaries
-    /// — belongs to [`::service_common::uuid_from_random_bytes`], the one
-    /// rendering of sixteen opaque bytes as a UUID this project holds, so no
-    /// second copy of those masks can drift into emitting something a client's
-    /// UUID parser rejects. Every resource this service mints an id for draws
+    /// hashing, so this only maps the digest's bytes onto the alphabet; that
+    /// mapping is the whole layout, which is why it lives HERE once rather than in
+    /// each per-kind minter, where a second copy would drift into a different
+    /// length or alphabet. Every resource this service mints an id for draws
     /// from this one counter, so two resources cannot be handed the same id
     /// either.
-    fn next_uuid(&mut self) -> String {
+    fn next_entity_id(&mut self, prefix: &str) -> String {
         use sha2::{Digest, Sha256};
 
         let seed = *self.id_seed.get_or_insert_with(os_seed);
@@ -1767,9 +1805,10 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         digest.update(nanos.to_le_bytes());
         let digest = digest.finalize();
 
-        let mut bytes = [0u8; 16];
-        bytes.copy_from_slice(&digest[..16]);
-        ::service_common::uuid_from_random_bytes(bytes)
+        let body = digest.iter().take(ENTITY_ID_BODY).map(|byte| {
+            char::from(ENTITY_ID_ALPHABET[usize::from(*byte) % ENTITY_ID_ALPHABET.len()])
+        });
+        prefix.chars().chain(body).collect()
     }
 }
 

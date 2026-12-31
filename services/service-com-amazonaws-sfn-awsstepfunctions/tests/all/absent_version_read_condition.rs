@@ -13,8 +13,9 @@
 //! nothing — `State Machine Version Does Not Exist: '<the ARN as submitted>'` — and the
 //! asynchronous start of an execution through such an ARN, which starts that version,
 //! names the version too. Every form of the ARN that names no version at all — an
-//! unqualified ARN, and a qualifier that is an alias NAME — carries the state machine's
-//! own condition.
+//! unqualified ARN — carries the state machine's own condition, while a qualifier that is
+//! an alias NAME is no version reference this read takes at all, so the read is refused
+//! for the ARN while the asynchronous START resolves the alias.
 //!
 //! The rows span what the rule generalises over: which version number the ARN carries,
 //! how that version came to be absent (deleted, never published, or belonging to a state
@@ -153,16 +154,6 @@ async fn the_condition_names_the_resource_the_arn_identifies() {
             "State Machine Version Does Not Exist",
         ),
         (
-            // An ALIAS name is a qualifier this read resolves no record for, so the
-            // ARN reaches nothing but the state machine: the version condition does
-            // not spread to it.
-            "an alias name no alias was created under",
-            "DescribeStateMachine",
-            json!({ "stateMachineArn": format!("{machine}:no-such-alias") }),
-            format!("{machine}:no-such-alias"),
-            "State Machine Does Not Exist",
-        ),
-        (
             "an unqualified ARN that names nothing",
             "DescribeStateMachine",
             json!({ "stateMachineArn": &absent_machine }),
@@ -198,6 +189,34 @@ async fn the_condition_names_the_resource_the_arn_identifies() {
     for (case, operation, body, arn, condition) in &rows {
         assert_condition(&emulator, case, operation, body, arn, condition).await;
     }
+
+    // The form this READ does not resolve at all: a qualifier that is an alias NAME is no
+    // version reference, and the only qualified form this read takes is the version — so
+    // it is refused for the ARN before any record is consulted, and carries no resource
+    // condition. A START through the same ARN DOES resolve the alias, which is the row
+    // above: the same qualifier, two readings.
+    let alias_qualified = format!("{machine}:no-such-alias");
+    let (status, answered) = describe(&emulator, &alias_qualified).await;
+    assert_eq!(
+        (
+            status,
+            error_code(&answered),
+            answered.get("message").and_then(Value::as_str)
+        ),
+        (
+            400,
+            "InvalidArn".to_string(),
+            Some(
+                format!(
+                    "Invalid State Machine version ARN was specified for the resource: \
+                     {alias_qualified}"
+                )
+                .as_str()
+            )
+        ),
+        "an alias-qualified ARN must be refused for the ARN, got {status} with body \
+         {answered:?}"
+    );
 
     // The positive control: the version that IS published still describes, so none of
     // the rows above are an operation that refuses everything.

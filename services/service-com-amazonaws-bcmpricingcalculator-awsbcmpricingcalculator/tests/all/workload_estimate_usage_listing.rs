@@ -225,8 +225,14 @@ fn entry(line: &Line) -> Value {
 ///
 /// The lines are seeded in batches of three, so the order the list reports is exercised
 /// ACROSS calls rather than only within one.
+///
+/// Each seeded estimate is given a name of its own: a workload-estimate name selects at
+/// most one live estimate of the account, so a suite seeding two of them cannot ask for
+/// one name twice.
 async fn seed(emulator: &Emulator, count: usize) -> (String, Vec<Value>) {
-    let estimate = create_estimate(emulator, "usage-listing").await;
+    static SEEDED: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
+    let ordinal = SEEDED.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);
+    let estimate = create_estimate(emulator, &format!("usage-listing-{ordinal}")).await;
     let mut created: Vec<Value> = Vec::new();
     for chunk in LINES[..count].chunks(3) {
         let entries: Vec<Value> = chunk.iter().map(entry).collect();

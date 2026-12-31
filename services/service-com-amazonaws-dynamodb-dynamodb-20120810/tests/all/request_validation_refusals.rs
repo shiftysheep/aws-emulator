@@ -1384,9 +1384,9 @@ async fn an_expected_entry_states_what_it_expects() {
 
     // Each row: the case, the entry, the clause the service states — `None` where
     // the entry states a condition the service can decide — and whether that clause is COUNTED in
-    // this write's `<N> validation error(s) detected: ` envelope: a clause about the COMPARISON an
-    // entry names is, and so is one about an entry that states NO expectation at all, while one
-    // about an expectation the entry DOES state is stated bare
+    // this write's `<N> validation error(s) detected: ` envelope: every clause about an entry of
+    // the map is — the COMPARISON it names, the expectation it states and an entry that states no
+    // expectation at all alike
     // ([`crate::legacy_expected_shape_envelope`] owns that rule).
     let rows: Vec<(&str, Value, Option<&str>, bool)> = vec![
         (
@@ -1399,13 +1399,13 @@ async fn an_expected_entry_states_what_it_expects() {
             "Exists true with no Value",
             json!({"Exists": true}),
             Some("Value must be provided when Exists is true for Attribute: attr"),
-            false,
+            true,
         ),
         (
             "Value beside Exists false",
             json!({"Value": {"N": "1"}, "Exists": false}),
             Some("Value cannot be used when Exists is false for Attribute: attr"),
-            false,
+            true,
         ),
         (
             "Exists beside a ComparisonOperator",

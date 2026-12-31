@@ -66,6 +66,8 @@ const PRONUNCIATIONS: &[(&str, &[Transcription])] = &[
     ("California", &[("ˌkæləˈfɔːɹnjə", "en", true)]),
     ("New York", &[("njuː ˈjɔːɹk", "en", true)]),
     ("Texas", &[("ˈtɛksəs", "en", true)]),
+    ("Colorado", &[("ˌkɒləˈɹɑːdoʊ", "en", true)]),
+    ("Oregon", &[("ˈɔːɹɪɡən", "en", true)]),
     (
         "Ile-de-France",
         &[("il də fʁɑ̃s", "fr", true), ("iːl də ˈfɹɑːns", "en", false)],
@@ -82,9 +84,29 @@ const PRONUNCIATIONS: &[(&str, &[Transcription])] = &[
     ),
     ("Lamar", &[("ləˈmɑːɹ", "en", true)]),
     ("Lamar County", &[("ləˈmɑːɹ ˈkaʊnti", "en", true)]),
+    ("Thurston", &[("ˈθɜːɹstən", "en", true)]),
+    ("Thurston County", &[("ˈθɜːɹstən ˈkaʊnti", "en", true)]),
+    ("Pierce", &[("pɪəɹs", "en", true)]),
+    ("Pierce County", &[("pɪəɹs ˈkaʊnti", "en", true)]),
+    ("Multnomah", &[("mʌltˈnoʊmə", "en", true)]),
+    ("Multnomah County", &[("mʌltˈnoʊmə ˈkaʊnti", "en", true)]),
+    (
+        "Los Angeles County",
+        &[("lɔs ˈændʒələs ˈkaʊnti", "en", true)],
+    ),
+    // Spokane is both the city and the county around it, and Denver a consolidated
+    // city and county, so one recorded name answers for the locality and for the
+    // sub-region that carries it.
+    ("Spokane County", &[("spoʊˈkæn ˈkaʊnti", "en", true)]),
     // --- Localities ------------------------------------------------------
     ("Seattle", &[("siˈætəl", "en", true)]),
     ("San Francisco", &[("ˌsæn fɹənˈsɪskoʊ", "en", true)]),
+    ("Olympia", &[("oʊˈlɪmpiə", "en", true)]),
+    ("Spokane", &[("spoʊˈkæn", "en", true)]),
+    ("Tacoma", &[("təˈkoʊmə", "en", true)]),
+    ("Denver", &[("ˈdɛnvəɹ", "en", true)]),
+    ("Portland", &[("ˈpɔːɹtlənd", "en", true)]),
+    ("Los Angeles", &[("lɔs ˈændʒələs", "en", true)]),
     (
         "Paris",
         &[("paʁi", "fr", true), ("ˈpæɹɪs", "en", false)],
@@ -280,5 +302,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every ADMINISTRATIVE name the catalog's English- and French-written
+    /// entries report is a name the catalog records a pronunciation of.
+    ///
+    /// A pronunciation belongs to a name rather than to a place, so the
+    /// administrative hierarchy an address names — its country, its region, the
+    /// sub-region under both the bare name the component reports and the display
+    /// name administrative naming reports ([`AddressRecord::sub_region_display`]),
+    /// and its locality — is shared by every place inside it and recorded once.
+    /// A settlement the catalog holds whose names it records none of answers the
+    /// `Phonemes` feature with nothing for them, which is the gap this table
+    /// closes; the entries over the disputed territory are the documented
+    /// exception, told apart by the country they are in rather than by name.
+    #[test]
+    fn every_administrative_name_the_catalog_reports_is_recorded() {
+        /// The countries whose names this catalog records pronunciations for, by
+        /// `Address$Country$Code3`.
+        const PRONOUNCED_COUNTRIES: [&str; 2] = ["USA", "FRA"];
+
+        let state = ComAmazonawsGeoplacesPlacesserviceState::default();
+        let mut checked = 0_usize;
+        for place in &state.places {
+            let address = &place.address;
+            if !PRONOUNCED_COUNTRIES.contains(&address.country_code3.as_str()) {
+                continue;
+            }
+            for (component, name) in [
+                ("Country", address.country_name.clone()),
+                ("Region", address.region_name.clone()),
+                ("SubRegion", address.sub_region_name.clone()),
+                ("SubRegion (administrative)", address.sub_region_display()),
+                ("Locality", address.locality.clone()),
+            ] {
+                if name.trim().is_empty() {
+                    continue;
+                }
+                assert!(
+                    transcriptions_of(&name).is_some(),
+                    "case {:?}/{component}: expected the catalog to record how {name:?} \
+                     is pronounced, got none",
+                    place.title
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked > 0,
+            "expected the catalog to report administrative names to check, got none"
+        );
     }
 }

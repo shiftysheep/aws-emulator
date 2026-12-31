@@ -20,11 +20,21 @@
 //!    `InvalidRequestException` (HTTP 400) carrying the body validator's finding list —
 //!    `Invalid request body: [<finding>, <finding>]`, what is WRONG with the request ahead of
 //!    what the validator does not implement about the members nothing is wrong with — and
-//!    never a `ValidationException`, which this service's model does not declare.
+//!    never a `ValidationException`, which this service's model does not declare;
+//! 4. the MAXIMUM number of entries a condition list of a `CategoriesAttributeFilter` carries
+//!    is NOT one of those constraints: it is a documentation bound, so a request breaking only
+//!    it reaches the contact lookup, and a request breaking it beside a requirement this
+//!    service does apply is refused for that requirement alone — while relaxing it MOVES the
+//!    clamp to this service's own ceiling on how many conditions one request carries into
+//!    evaluation, past which a filter is refused;
+//! 5. a not-found answer carries the three members this service's error envelope states beside
+//!    the sentence — the numeric status, the error shape's own name, and the instance and
+//!    contact the request addressed.
 //!
 //! The tables span what each rule generalises over: the form, case and length of the
 //! identifier; which member breaks which clause class; whether the request carries
-//! `MaxResults` and which value; and which policy is in force on which kind of principal.
+//! `MaxResults` and which value; which policy is in force on which kind of principal; and
+//! which condition list of the filter is over its maximum, at which depth and by how much.
 
 use std::sync::Arc;
 
@@ -1016,5 +1026,422 @@ async fn the_refusal_does_not_report_whether_the_session_exists() {
              got {:?}",
             reply.message()
         );
+    }
+}
+
+/// A `TagCondition` naming `key` with `value`, as a request carries one.
+fn tag_condition(key: &str, value: &str) -> Value {
+    json!({ "TagKey": key, "TagValue": value })
+}
+
+/// `count` tag conditions, each naming a distinct key.
+fn tag_conditions(count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| tag_condition(&format!("team-{index}"), "support"))
+            .collect(),
+    )
+}
+
+/// `count` or-conditions, each carrying one tag condition of its own.
+fn or_conditions(count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| {
+                json!({
+                    "TagConditions": [tag_condition(&format!("team-{index}"), "support")]
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The request of [`request`] carrying `filter` as its `ListFilter`.
+fn filtered(instance: &str, contact: &str, filter: Value) -> Value {
+    let mut body = request(instance, Some(contact), None);
+    body["ListFilter"] = filter;
+    body
+}
+
+/// A `ListFilter` whose `CategoriesAttributeFilter` is `condition`.
+fn categories_filter(condition: Value) -> Value {
+    json!({ "CategoriesAttributeFilter": condition })
+}
+
+/// RULE: a not-found answer of this service is a FOUR-member document — the sentence, the
+/// numeric HTTP status the answer is carried on, the error shape's own name, and the resource
+/// the request addressed, named `InstanceId: <InstanceId> and ContactId: <ContactId>` from the
+/// identifiers the request itself carried.
+///
+/// The rows span what the rule interpolates: the FORM and the length of each identifier.
+#[tokio::test]
+async fn a_not_found_answer_states_the_services_whole_error_envelope() {
+    let emulator = Emulator::new();
+    // The one session this instance holds, so the pairs below are every OTHER pair.
+    emulator.seed(INSTANCE, CONTACT);
+    // (case, the InstanceId named, the ContactId named)
+    let rows: [(&str, String, String); 4] = [
+        (
+            "two guids",
+            INSTANCE.to_string(),
+            "0d1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d".to_string(),
+        ),
+        (
+            "the instance's own arn",
+            format!(
+                "arn:aws:connect:{REGION}:{}:instance/{INSTANCE}",
+                ::engine::emulator_account_id()
+            ),
+            CONTACT.to_string(),
+        ),
+        (
+            "a one-character contact id",
+            INSTANCE.to_string(),
+            "c".to_string(),
+        ),
+        (
+            // `ContactId` is `@length(min: 1, max: 256)`, so this is the longest one a
+            // request may carry.
+            "a contact id at the modelled maximum length",
+            INSTANCE.to_string(),
+            "c".repeat(256),
+        ),
+    ];
+
+    for (case, instance, contact) in rows {
+        let reply = emulator
+            .list(ACCOUNT_KEY, &request(&instance, Some(&contact), None))
+            .await;
+        assert_eq!(
+            (reply.status, reply.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected 404 ResourceNotFoundException, got {} {:?} with {:?}",
+            reply.status,
+            reply.error_code,
+            reply.body
+        );
+        assert_eq!(
+            reply.message(),
+            NOT_FOUND_MESSAGE,
+            "case {case:?}: expected the fixed sentence, got {:?}",
+            reply.message()
+        );
+        assert_eq!(
+            reply.body.get("statusCode"),
+            Some(&json!(404)),
+            "case {case:?}: expected the status as a number, got {:?}",
+            reply.body
+        );
+        assert_eq!(
+            reply.body.get("type").and_then(Value::as_str),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected the error shape's own name, got {:?}",
+            reply.body
+        );
+        assert_eq!(
+            reply.body.get("resourceId").and_then(Value::as_str),
+            Some(format!("InstanceId: {instance} and ContactId: {contact}").as_str()),
+            "case {case:?}: expected the addressed resource, got {:?}",
+            reply.body
+        );
+    }
+}
+
+/// RULE: the MAXIMUM number of entries a condition list of a `CategoriesAttributeFilter` may
+/// carry is a documentation bound and not a server-side check — a request that breaks only that
+/// bound reaches the contact lookup, and is answered by what the lookup finds rather than
+/// refused.
+///
+/// The rows span what the rule generalises over: WHICH condition list is over its maximum, how
+/// deeply it is nested, how far over the maximum it is, and how many of them are over at once.
+/// Each is driven twice: against the contact that HAS a session, and against one that does not.
+#[tokio::test]
+async fn a_condition_list_over_its_modelled_maximum_reaches_the_lookup() {
+    let emulator = Emulator::new();
+    emulator.seed(INSTANCE, CONTACT);
+    // (case, the `ListFilter` the request carries)
+    let rows: [(&str, Value); 5] = [
+        (
+            "one past the maximum number of or-conditions",
+            categories_filter(json!({ "OrConditions": or_conditions(26) })),
+        ),
+        (
+            "four times the maximum number of or-conditions",
+            categories_filter(json!({ "OrConditions": or_conditions(100) })),
+        ),
+        (
+            "an and-condition over the maximum number of tag conditions",
+            categories_filter(json!({ "AndCondition": { "TagConditions": tag_conditions(26) } })),
+        ),
+        (
+            "an or-condition element over the maximum number of tag conditions",
+            categories_filter(
+                json!({ "OrConditions": [{ "TagConditions": tag_conditions(26) }] }),
+            ),
+        ),
+        (
+            "several condition lists of the filter over their maximum at once",
+            categories_filter(json!({
+                "OrConditions": Value::Array(
+                    (0..26)
+                        .map(|index| {
+                            // The first three elements carry a tag-condition list over its own
+                            // maximum as well, so four lists are over at once.
+                            json!({ "TagConditions": tag_conditions(if index < 3 { 26 } else { 1 }) })
+                        })
+                        .collect(),
+                )
+            })),
+        ),
+    ];
+
+    for (case, filter) in rows {
+        let served = emulator
+            .list(ACCOUNT_KEY, &filtered(INSTANCE, CONTACT, filter.clone()))
+            .await;
+        assert_eq!(
+            served.status, 200,
+            "case {case:?}: expected the session to be reported, got {} {:?} with {:?}",
+            served.status, served.error_code, served.body
+        );
+        assert!(
+            served.body.get("Segments").is_some(),
+            "case {case:?}: expected the reported page, got {:?}",
+            served.body
+        );
+
+        // The same filter against a contact with no session: the lookup's own refusal, which
+        // is only reachable once the request has passed the body stage.
+        let unknown = "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d";
+        let refused = emulator
+            .list(ACCOUNT_KEY, &filtered(INSTANCE, unknown, filter))
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected the lookup's own refusal, got {} {:?} with {:?}",
+            refused.status,
+            refused.error_code,
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            NOT_FOUND_MESSAGE,
+            "case {case:?}: expected the fixed sentence, got {:?}",
+            refused.message()
+        );
+    }
+}
+
+/// RULE: a request that breaks a requirement this service DOES apply beside an over-long
+/// condition list is refused for the applied requirement ALONE — the finding list states no
+/// complaint about the list's length.
+///
+/// The rows span the clause classes a condition can break — a length minimum, a length maximum
+/// and an enumerated value set — each stated at a different depth of the filter.
+#[tokio::test]
+async fn a_refusal_beside_an_over_long_condition_list_states_the_applied_requirement_alone() {
+    let emulator = Emulator::new();
+    emulator.seed(INSTANCE, CONTACT);
+    let over_long_key = "k".repeat(129);
+    // (case, the `ListFilter` the request carries, the whole finding list expected)
+    let rows: [(&str, Value, String); 3] = [
+        (
+            "an empty tag key beside an over-long or-conditions list",
+            categories_filter(json!({
+                "OrConditions": Value::Array(
+                    std::iter::once(json!({ "TagConditions": [tag_condition("", "support")] }))
+                        .chain((1..26).map(|_| json!({ "TagConditions": tag_conditions(1) })))
+                        .collect(),
+                )
+            })),
+            r#"Invalid request body: [string "" is too short (length: 0, required minimum: 1)]"#
+                .to_string(),
+        ),
+        (
+            "a tag key over its maximum beside an over-long tag-condition list",
+            categories_filter(json!({
+                "AndCondition": {
+                    "TagConditions": Value::Array(
+                        std::iter::once(tag_condition(&over_long_key, "support"))
+                            .chain((1..26).map(|index| {
+                                tag_condition(&format!("team-{index}"), "support")
+                            }))
+                            .collect(),
+                    )
+                }
+            })),
+            format!(
+                r#"Invalid request body: [string "{over_long_key}" is too long (length: 129, maximum allowed: 128)]"#
+            ),
+        ),
+        (
+            "a comparison type outside its value set beside an over-long or-conditions list",
+            categories_filter(json!({
+                "OrConditions": Value::Array(
+                    std::iter::once(json!({
+                        "TagConditions": [{
+                            "TagKey": "team-0",
+                            "TagValue": "support",
+                            "ComparisonType": "CONTAINS",
+                        }]
+                    }))
+                    .chain((1..26).map(|_| json!({ "TagConditions": tag_conditions(1) })))
+                    .collect(),
+                )
+            })),
+            concat!(
+                r#"Invalid request body: [instance value ("CONTAINS") not found in enum "#,
+                r#"(possible values: ["EQUALS","NOT_EQUALS"])]"#
+            )
+            .to_string(),
+        ),
+    ];
+
+    for (case, filter, expected) in rows {
+        let reply = emulator
+            .list(ACCOUNT_KEY, &filtered(INSTANCE, CONTACT, filter))
+            .await;
+        assert_eq!(
+            (reply.status, reply.error_code.as_str()),
+            (400, "InvalidRequestException"),
+            "case {case:?}: expected 400 InvalidRequestException, got {} {:?} with {:?}",
+            reply.status,
+            reply.error_code,
+            reply.body
+        );
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reply.message()
+        );
+        assert_no_segments(case, &reply);
+    }
+}
+
+/// RULE: a `TagComparisonType` outside the value set the model declares is refused with the
+/// finding that names the submitted value and every value the type admits, while each declared
+/// value is served.
+///
+/// The declared set is `EQUALS` and `NOT_EQUALS`
+/// (`smithy_query(query="shape",shape="TagComparisonType")`); the rows span a value outside it,
+/// a declared value in the wrong case, the empty string, and both declared values.
+#[tokio::test]
+async fn a_comparison_type_outside_the_declared_set_is_refused_with_the_whole_set() {
+    let emulator = Emulator::new();
+    emulator.seed(INSTANCE, CONTACT);
+    // (case, the ComparisonType the condition names, whether the model declares it)
+    let rows: [(&str, &str, bool); 5] = [
+        ("a comparison the type does not declare", "CONTAINS", false),
+        ("a declared value in lower case", "equals", false),
+        ("the empty string", "", false),
+        ("the equality comparison", "EQUALS", true),
+        ("the negated comparison", "NOT_EQUALS", true),
+    ];
+
+    for (case, comparison, declared) in rows {
+        let filter = categories_filter(json!({
+            "TagCondition": {
+                "TagKey": "team-0",
+                "TagValue": "support",
+                "ComparisonType": comparison,
+            }
+        }));
+        let reply = emulator
+            .list(ACCOUNT_KEY, &filtered(INSTANCE, CONTACT, filter))
+            .await;
+        if declared {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: expected the session to be reported, got {} {:?} with {:?}",
+                reply.status, reply.error_code, reply.body
+            );
+            continue;
+        }
+        assert_eq!(
+            (reply.status, reply.error_code.as_str()),
+            (400, "InvalidRequestException"),
+            "case {case:?}: expected 400 InvalidRequestException, got {} {:?} with {:?}",
+            reply.status,
+            reply.error_code,
+            reply.body
+        );
+        let expected = format!(
+            r#"Invalid request body: [instance value ("{comparison}") not found in enum (possible values: ["EQUALS","NOT_EQUALS"])]"#
+        );
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reply.message()
+        );
+    }
+}
+
+/// RULE: relaxing the modelled condition-list maximum MOVES the clamp rather than removing it —
+/// a filter past this service's own ceiling on how many conditions one request carries into
+/// evaluation is refused, so the work a filter drives stays bounded.
+///
+/// The rows span each side of that ceiling and how the entries are spread over the filter's
+/// lists. The ceiling itself is `crate::service`'s, so the rows are expressed as "far past" and
+/// "comfortably within" rather than as its exact value.
+#[tokio::test]
+async fn a_filter_past_the_services_own_ceiling_is_refused() {
+    let emulator = Emulator::new();
+    emulator.seed(INSTANCE, CONTACT);
+    // (case, the `ListFilter`, whether the filter is evaluated at all)
+    let rows: [(&str, Value, bool); 4] = [
+        (
+            "a filter comfortably within the ceiling",
+            categories_filter(json!({ "OrConditions": or_conditions(26) })),
+            true,
+        ),
+        (
+            "or-conditions far past the ceiling",
+            categories_filter(json!({ "OrConditions": or_conditions(4096) })),
+            false,
+        ),
+        (
+            "the nested tag conditions of one or-condition far past it",
+            categories_filter(
+                json!({ "OrConditions": [{ "TagConditions": tag_conditions(4096) }] }),
+            ),
+            false,
+        ),
+        (
+            "an and-condition's tag conditions far past it",
+            categories_filter(json!({ "AndCondition": { "TagConditions": tag_conditions(4096) } })),
+            false,
+        ),
+    ];
+
+    for (case, filter, evaluated) in rows {
+        let reply = emulator
+            .list(ACCOUNT_KEY, &filtered(INSTANCE, CONTACT, filter))
+            .await;
+        let expected = if evaluated { 200 } else { 400 };
+        assert_eq!(
+            reply.status, expected,
+            "case {case:?}: expected HTTP {expected}, got {} {:?}",
+            reply.status, reply.error_code
+        );
+        if !evaluated {
+            assert_eq!(
+                reply.error_code, "InvalidRequestException",
+                "case {case:?}: expected the modelled refusal, got {:?} with {:?}",
+                reply.error_code, reply.body
+            );
+            // The refusal states the bound the request was measured against — this service's
+            // own ceiling — and not the modelled maximum it was not.
+            assert_eq!(
+                reply.message(),
+                r#"Invalid request body: [string "4096 items" is too long (length: 10, maximum allowed: 256)]"#,
+                "case {case:?}: expected the clause to state the ceiling that refused it, got \
+                 {:?}",
+                reply.message()
+            );
+            assert_no_segments(case, &reply);
+        }
     }
 }

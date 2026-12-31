@@ -500,6 +500,24 @@ pub(super) const NAMESPACE_HEALTH_REPORTING: &str =
 /// runs on an environment's instances authorizes its reports.
 pub(super) const OPTION_ENHANCED_HEALTH_AUTH_ENABLED: &str = "EnhancedHealthAuthEnabled";
 
+/// The option of that namespace holding the document the health agent reports
+/// against — "the health check rules and the metrics published to CloudWatch",
+/// which the service generates for the agent it runs rather than taking from a
+/// caller.
+pub(super) const OPTION_HEALTH_CONFIG_DOCUMENT: &str = "ConfigDocument";
+
+/// The option naming the role Elastic Beanstalk runs an environment's MANAGED
+/// platform updates under — the service-linked role the service itself assumes
+/// for them.
+pub(super) const OPTION_MANAGED_UPDATES_ROLE: &str = "ServiceRoleForManagedUpdates";
+
+/// The option of [`NAMESPACE_EC2_INSTANCES`] giving "the minimum number of
+/// On-Demand Instances that your Auto Scaling group provisions before
+/// considering Spot Instances": the On-Demand base of the group the SERVICE
+/// provisions, which stands whether or not a configuration buys Spot capacity at
+/// all.
+pub(super) const OPTION_SPOT_FLEET_ON_DEMAND_BASE: &str = "SpotFleetOnDemandBase";
+
 /// The namespace holding the options that say how an environment's instances are
 /// LAUNCHED, as the published option reference names it.
 pub(super) const NAMESPACE_CONTROL: &str = "aws:elasticbeanstalk:control";
@@ -800,12 +818,17 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         "Time",
     )
     .with_values(&["Health", "Immutable", "Time"]),
-    // aws:ec2:instances — the instance types the group may launch.
+    // aws:ec2:instances — the instance types the group may launch, and the Spot
+    // purchase it makes. A platform version puts NO value behind the Spot
+    // purchase options: the capacity a group buys is the one the configuration
+    // asks for, so every one of them — whether the group buys Spot capacity at
+    // all included — is in force at no value until a configuration states it,
+    // the same way the instance types it may launch are.
     ConfigurationOption::new(
         "aws:ec2:instances",
         "EnableSpot",
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
-        "false",
+        "",
     )
     .boolean(),
     ConfigurationOption::new(
@@ -1022,7 +1045,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     .with_regex(PREFERRED_START_TIME_PATTERN, "DayOfWeekAndTime"),
     ConfigurationOption::new(
         NAMESPACE_MANAGED_ACTIONS,
-        "ServiceRoleForManagedUpdates",
+        OPTION_MANAGED_UPDATES_ROLE,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     )
@@ -1227,7 +1250,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     ),
     ConfigurationOption::new(
         "aws:ec2:instances",
-        "SpotFleetOnDemandBase",
+        OPTION_SPOT_FLEET_ON_DEMAND_BASE,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     ),
@@ -1263,7 +1286,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     ),
     ConfigurationOption::new(
         NAMESPACE_HEALTH_REPORTING,
-        "ConfigDocument",
+        OPTION_HEALTH_CONFIG_DOCUMENT,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     ),
@@ -2879,13 +2902,17 @@ pub fn resolved_option_setting_details(
 /// image the platform version boots its instances from, the Availability
 /// Zones its Auto Scaling group spans, the security groups the load balancer
 /// it provisions is reached through, the check that balancer makes on an
-/// instance and the authorization of the health agent the platform runs on
-/// those instances are the service's to resolve, so the layer behind their value
-/// is the service even where the published catalogue states no fixed default for
-/// them — the image is a different one per platform version and region, the
-/// zones are the ones the account has, and the balancer, its group, its health
-/// check and the health agent are resources this service creates and runs for
-/// the environment.
+/// instance, the authorization of the health agent the platform runs on those
+/// instances and the document that agent reports against, the role the service
+/// runs an environment's managed platform updates under, and the On-Demand base
+/// of the Auto Scaling group it provisions are the service's to resolve, so the
+/// layer behind their value is the service even where the published catalogue
+/// states no fixed default for them — the image is a different one per platform
+/// version and region, the zones are the ones the account has, the role is the
+/// service-linked one the service itself assumes, the base is the capacity that
+/// group runs On-Demand whatever Spot capacity a configuration asks for beyond
+/// it, and the balancer, its group, its health check and the health agent are
+/// resources this service creates and runs for the environment.
 ///
 /// Every OTHER option the catalogue publishes no default for stays owed to no
 /// layer until a caller sets it: it names a resource of the caller's own (a
@@ -2905,6 +2932,9 @@ const SERVICE_RESOLVED_OPTIONS: &[(&str, &str)] = &[
         NAMESPACE_HEALTH_REPORTING,
         OPTION_ENHANCED_HEALTH_AUTH_ENABLED,
     ),
+    (NAMESPACE_HEALTH_REPORTING, OPTION_HEALTH_CONFIG_DOCUMENT),
+    (NAMESPACE_MANAGED_ACTIONS, OPTION_MANAGED_UPDATES_ROLE),
+    (NAMESPACE_EC2_INSTANCES, OPTION_SPOT_FLEET_ON_DEMAND_BASE),
 ];
 
 /// Whether the option `(namespace, option_name)` is one of those — see

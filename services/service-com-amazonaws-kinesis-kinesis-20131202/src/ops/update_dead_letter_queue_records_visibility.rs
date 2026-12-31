@@ -254,16 +254,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             receipt_handle: handle,
                         });
                     }
-                    // The sentences the record surface states an unusable handle in, one place
-                    // for the whole surface
-                    // ([`crate::state::record_entry_failure_message`]): the one sentence a value
-                    // this queue never issued a handle under earns, however it is written, and
-                    // a handle whose record
+                    // The sentences the visibility updates and the restore state an unusable
+                    // handle in, one place for the three
+                    // ([`crate::state::record_entry_failure_message`]): the sentence the FORM of
+                    // the value the entry carried earns for a handle this queue holds no record
+                    // under, and the other for a handle whose record
                     // this queue is still delivering on its receive path. The entry reports the
                     // handle it carried beside the sentence.
                     crate::state::VisibilityChange::HandleNotValid => {
                         let message = crate::state::record_entry_failure_message(
                             crate::state::RecordEntry::HandleNotValid,
+                            &handle,
                         );
                         failed.push(UpdateDeadLetterQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,
@@ -290,6 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::VisibilityChange::OnTheOtherPath(on) => {
                         let message = crate::state::record_entry_failure_message(
                             crate::state::RecordEntry::OnTheOtherPath(on),
+                            &handle,
                         );
                         failed.push(UpdateDeadLetterQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,

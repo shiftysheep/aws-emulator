@@ -368,6 +368,36 @@ const DECLARED_REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
     // generated for a stack — so that name is the one property a model of the type cannot be
     // without.
     ("AWS::CloudFormation::Stack", &["StackName"]),
+    // The two CloudFormation HOOK resource types: a resource of either ACTIVATES a Hook, and
+    // what it takes to activate one is the type name the Hook answers to (`Alias`), the role
+    // CloudFormation runs its handler under, what a refusal of a target does to the operation,
+    // whether the Hook is invoked at all, which of a stack operation's targets it is invoked
+    // against, and the HANDLER its verdict comes from — the Guard rule set at `RuleLocation`
+    // for one, the function at `LambdaFunction` for the other. The reference publishes every
+    // one of them with "Required: Yes", and none of them is something CloudFormation picks for
+    // a Hook.
+    (
+        "AWS::CloudFormation::GuardHook",
+        &[
+            "Alias",
+            "ExecutionRole",
+            "FailureMode",
+            "HookStatus",
+            "RuleLocation",
+            "TargetOperations",
+        ],
+    ),
+    (
+        "AWS::CloudFormation::LambdaHook",
+        &[
+            "Alias",
+            "ExecutionRole",
+            "FailureMode",
+            "HookStatus",
+            "LambdaFunction",
+            "TargetOperations",
+        ],
+    ),
     // `AWS::CloudFormation::StackSet`: the reference publishes `PermissionModel` ("describes
     // how the IAM roles required for stack set operations are created") and `StackSetName`
     // with "Required: Yes" — a stack set is created under that name and operated through the
@@ -598,6 +628,23 @@ const DECLARED_IDENTIFIERS: &[(&str, DeclaredIdentifiers)] = &[
         "AWS::AppConfig::HostedConfigurationVersion",
         DeclaredIdentifiers {
             primary: &["ApplicationId", "ConfigurationProfileId", "VersionNumber"],
+            additional: &[],
+        },
+    ),
+    (
+        "AWS::CloudFormation::GuardHook",
+        DeclaredIdentifiers {
+            // A Hook is addressed by the registry ARN of the type name it was activated under:
+            // its schema points `primaryIdentifier` at the read-only `/properties/HookArn`, so
+            // no desired state carries it and CloudFormation assigns it from the alias.
+            primary: &["HookArn"],
+            additional: &[],
+        },
+    ),
+    (
+        "AWS::CloudFormation::LambdaHook",
+        DeclaredIdentifiers {
+            primary: &["HookArn"],
             additional: &[],
         },
     ),

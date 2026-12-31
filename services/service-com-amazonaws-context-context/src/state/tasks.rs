@@ -259,7 +259,7 @@ impl StoredTask {
         self.starts_at = None;
         self.finishes_at = None;
         self.cancels_at = Some(at + STATUS_SETTLE_AFTER);
-        self.updated_at = at;
+        self.updated_at = write_instant(at, self.updated_at);
     }
 
     /// The work has stopped: the status `TaskStatus` describes as "The task was

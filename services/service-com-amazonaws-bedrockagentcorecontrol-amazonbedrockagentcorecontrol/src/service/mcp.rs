@@ -680,13 +680,19 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                                     &gateway.region,
                                     &gateway.role_arn,
                                     &call,
+                                    &intercepted.interceptor_headers,
                                 )
                                 .await;
                                 stage_call_result(answer)
                             }
                             ResolvedCall::OpenApi(call) => {
-                                let answer =
-                                    open_api_schema::invoke(&*self.engine, ctx, &call).await;
+                                let answer = open_api_schema::invoke(
+                                    &*self.engine,
+                                    ctx,
+                                    &call,
+                                    &intercepted.interceptor_headers,
+                                )
+                                .await;
                                 api_call_result(answer)
                             }
                             ResolvedCall::Connector(call) => {
@@ -696,6 +702,7 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                                     &gateway.region,
                                     &gateway.role_arn,
                                     &call,
+                                    &intercepted.interceptor_headers,
                                 )
                                 .await;
                                 connector_call_result(
@@ -3023,5 +3030,64 @@ mod tests {
              - Missing required field(s): 'left', 'right'",
             "case \"two missing members\": got {message:?}"
         );
+    }
+
+    /// RULE: a gateway endpoint HOST addresses the gateway its leading label names, in either
+    /// zone such a host leads back to this process in — the zone AWS publishes the endpoint in
+    /// and the zone RFC 6761 reserves for the loopback interface, which is where a client that
+    /// rewrote the documented name so that it resolves here writes it — and in no other zone,
+    /// whatever port it was dialled at.
+    #[test]
+    fn a_gateway_endpoint_host_addresses_its_gateway_in_either_zone_it_is_served_under() {
+        const GATEWAY: &str = "testgw-0123456789";
+        let endpoint = |zone: &str| format!("{GATEWAY}.gateway.bedrock-agentcore.us-west-2.{zone}");
+        // (case, the host a client addressed, the gateway and Region it names)
+        //
+        // The rows span what the rule generalises over: the zone the name is written in, the
+        // port the client dialled, and hosts of the same shape that name no gateway endpoint of
+        // this emulator at all.
+        /// One row: the case, the host a client addressed, and the `(gatewayId, region)` that
+        /// host names — `None` for a host naming no gateway endpoint of this emulator.
+        type Row<'r> = (&'r str, String, Option<(&'r str, &'r str)>);
+        let rows: Vec<Row<'_>> = vec![
+            (
+                "the zone AWS publishes the endpoint in",
+                endpoint("amazonaws.com"),
+                Some((GATEWAY, "us-west-2")),
+            ),
+            (
+                "the loopback zone, dialled at this emulator's own port",
+                format!("{}:9297", endpoint("localhost")),
+                Some((GATEWAY, "us-west-2")),
+            ),
+            (
+                "the loopback zone, written in the case a client sent",
+                endpoint("LOCALHOST"),
+                Some((GATEWAY, "us-west-2")),
+            ),
+            ("a zone only somebody else's resolver places here", endpoint("example.test"), None),
+            ("the endpoint zone with no gateway label", "gateway.bedrock-agentcore.us-west-2.amazonaws.com".to_string(), None),
+            ("a host that ends at the Region", format!("{GATEWAY}.gateway.bedrock-agentcore.us-west-2"), None),
+            ("this service's own control-plane endpoint", "bedrock-agentcore-control.us-west-2.amazonaws.com".to_string(), None),
+            ("an address of this emulator's own", "127.0.0.1:9297".to_string(), None),
+        ];
+        for (case, host, named) in rows {
+            let read = state::gateway_endpoint_identity(&host);
+            assert_eq!(
+                read, named,
+                "case {case:?}: reading {host:?} as a gateway endpoint host gave {read:?}, \
+                 expected {named:?}"
+            );
+            // And what the surface CLAIMS follows that same reading, so every host it answers
+            // for is one it is handed.
+            let mut req = unsigned_request(&host, state::GATEWAY_MCP_PATH, "{}");
+            req.headers_mut()
+                .insert("authorization", "AWS4-HMAC-SHA256 Credential=x".to_string());
+            assert_eq!(
+                addresses_gateway_endpoint(&req),
+                named.is_some(),
+                "case {case:?}: the surface must claim exactly the hosts it reads a gateway off"
+            );
+        }
     }
 }

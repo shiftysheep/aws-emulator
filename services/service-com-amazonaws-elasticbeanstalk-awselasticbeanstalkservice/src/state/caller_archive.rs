@@ -8,10 +8,17 @@
 //! that archive CONTAINS to reach the verdict it reports (the pre-processing a
 //! version settles in, the build a platform version settles in). The read
 //! itself is the same read for both, so it is written ONCE here: the archive is
-//! fetched over the in-process callback, held inside [`MAX_ARCHIVE_BYTES`], and
-//! handed to the caller as bytes to interpret — [`super::version_processing`]
-//! validates a source bundle's manifest and configuration files,
-//! [`super::platform_build`] a platform definition's manifest.
+//! fetched over the in-process callback, held inside [`MAX_ARCHIVE_BYTES`] and
+//! inside [`MAX_ARCHIVE_READ_SPAN`], and handed to the caller as bytes to
+//! interpret — [`super::version_processing`] validates a source bundle's manifest
+//! and configuration files, [`super::platform_build`] a platform definition's
+//! manifest.
+//!
+//! The read is on the path of the create's own ANSWER, so it is bounded in TIME
+//! as well as in bytes: a create reaches its verdict by reading the archive, and
+//! a read that never concludes is a create that never answers and a declared
+//! resource that never reaches a terminal status. Both bounds end the read with
+//! no verdict rather than with a verdict nothing reached.
 //!
 //! The read is a read: it changes nothing a later caller sees, in this service's
 //! store or in object storage. Exactly one `GetObject` per request, no loop,
@@ -30,6 +37,48 @@ use super::*;
 /// at all, which is why nothing is reported as validated for it either — a
 /// verdict is only ever reached by reading the files it is about.
 pub const MAX_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
+
+/// How long ONE read of a caller-named archive may take, start to finish — the
+/// bound in TIME beside [`MAX_ARCHIVE_BYTES`]'s bound in bytes.
+///
+/// A create that builds a resource FROM an archive reaches its verdict by
+/// reading that archive while it is served, so the read is on the path of the
+/// answer: a read that never hands the last byte over is a create that never
+/// answers, and a resource a client declared through it that never reaches a
+/// terminal status. The client this service reads with is deliberately given no
+/// retry, no timeout and no stalled-stream watch — the transport is in process
+/// ([`s3_client`]) — so the bound is HERE, where the read is performed, and a
+/// read that passes it is treated as one that learned nothing about the object
+/// ([`DownloadedArchive::NotRead`]): the create concludes, reporting no verdict
+/// it did not reach.
+///
+/// CHOSEN: far longer than an in-process hand-over of at most
+/// [`MAX_ARCHIVE_BYTES`] takes, and far shorter than any client's own patience,
+/// so it ends only a read that was not going to finish.
+pub const MAX_ARCHIVE_READ_SPAN: Duration = Duration::from_secs(10);
+
+/// The instant one read of a caller-named archive has to have concluded by:
+/// [`MAX_ARCHIVE_READ_SPAN`] from now.
+///
+/// Taken ONCE per read and carried through every await that read is made of, so
+/// what is bounded is the whole read rather than each of its parts — a stream
+/// that hands over one byte per await is inside every per-chunk bound and past
+/// this one.
+pub(super) fn archive_read_deadline() -> ::tokio::time::Instant {
+    ::tokio::time::Instant::now() + MAX_ARCHIVE_READ_SPAN
+}
+
+/// Await `work`, giving it until `deadline` — `None` for work that had not
+/// concluded by then.
+///
+/// The ONE place the bound above is applied, so the existence check and the
+/// download of the same archive cannot be bounded differently.
+pub(super) async fn concluded_by<F: ::std::future::Future>(
+    deadline: ::tokio::time::Instant,
+    work: F,
+) -> Option<F::Output> {
+    ::tokio::time::timeout_at(deadline, work).await.ok()
+}
 
 /// How many bytes of text this emulator parses out of ONE archive, in total —
 /// the second bound on caller content, applied to what is DECOMPRESSED so a
@@ -144,7 +193,8 @@ pub enum DownloadedArchive {
     NotReadable,
     /// NOTHING was read, and nothing about the caller's archive was learned:
     /// the location names no object at all, the archive is past
-    /// [`MAX_ARCHIVE_BYTES`], or object storage answered something that says
+    /// [`MAX_ARCHIVE_BYTES`], the read did not conclude inside
+    /// [`MAX_ARCHIVE_READ_SPAN`], or object storage answered something that says
     /// nothing about the object (an emulator assembled without object storage
     /// answers the router's own `UnknownService`, a transport failure answers
     /// nothing). An operation that reaches a verdict by reading reports none
@@ -173,13 +223,29 @@ pub async fn download_caller_archive(
     if bucket.is_empty() || key.is_empty() {
         return DownloadedArchive::NotRead;
     }
-    let read = match s3_client(ctx, region)
-        .get_object()
-        .bucket(bucket)
-        .key(key)
-        .send()
-        .await
-    {
+    // The whole read — the call and every chunk of the body below — has to have
+    // concluded by this instant ([`MAX_ARCHIVE_READ_SPAN`]).
+    let deadline = archive_read_deadline();
+    let answered = concluded_by(
+        deadline,
+        s3_client(ctx, region)
+            .get_object()
+            .bucket(bucket)
+            .key(key)
+            .send(),
+    )
+    .await;
+    let Some(answered) = answered else {
+        ::tracing::warn!(
+            bucket,
+            key,
+            subject,
+            "the Amazon S3 read of a caller-named archive did not conclude inside the span this \
+             emulator reads one in, so nothing was read from it",
+        );
+        return DownloadedArchive::NotRead;
+    };
+    let read = match answered {
         Ok(read) => read,
         Err(failure) => {
             let status = failure
@@ -225,7 +291,18 @@ pub async fn download_caller_archive(
     let mut body = read.body;
     let mut bytes: Vec<u8> = Vec::new();
     loop {
-        let chunk = match body.next().await {
+        let handed = concluded_by(deadline, body.next()).await;
+        let Some(handed) = handed else {
+            ::tracing::warn!(
+                bucket,
+                key,
+                subject,
+                "a caller-named archive was still being handed over when the span this emulator \
+                 reads one in ran out, so nothing was read from it",
+            );
+            return DownloadedArchive::NotRead;
+        };
+        let chunk = match handed {
             // The object has been handed over in full, within the bound.
             None => break,
             Some(Ok(chunk)) => chunk,
@@ -298,5 +375,90 @@ pub fn archive_entry_text<R: ::std::io::Read>(
     match String::from_utf8(text) {
         Ok(text) => ArchiveEntryText::Text(text),
         Err(_) => ArchiveEntryText::NotText,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One shape of read, stated as how long the work takes against the span one
+    /// read of a caller-named archive is given.
+    struct Row {
+        case: &'static str,
+        /// How long the work takes, `None` for work that never concludes at all —
+        /// the stalled hand-over no byte bound says anything about.
+        takes: Option<Duration>,
+        /// Whether the read is expected to have CONCLUDED, which is what decides
+        /// whether the create reading the archive reaches a verdict or reports
+        /// none.
+        concludes: bool,
+    }
+
+    /// RULE: a read of a caller-named archive concludes, whatever the hand-over
+    /// does — work inside [`MAX_ARCHIVE_READ_SPAN`] is handed back, and work that
+    /// is still going at that instant is ended with nothing, never waited on.
+    ///
+    /// The rows span what the rule generalises over: how long the work takes
+    /// against the span, at the span's own edges and past them, and the work that
+    /// never finishes. Time is DRIVEN here rather than waited out — the test runs
+    /// on a paused clock, so no row sleeps and nothing depends on how fast the
+    /// host is.
+    #[tokio::test(start_paused = true)]
+    async fn every_read_of_a_caller_named_archive_concludes() {
+        let rows = [
+            Row {
+                case: "work that is already done",
+                takes: Some(Duration::ZERO),
+                concludes: true,
+            },
+            Row {
+                case: "work that concludes just inside the span",
+                takes: Some(MAX_ARCHIVE_READ_SPAN - Duration::from_millis(1)),
+                concludes: true,
+            },
+            Row {
+                case: "work that concludes just past the span",
+                takes: Some(MAX_ARCHIVE_READ_SPAN + Duration::from_millis(1)),
+                concludes: false,
+            },
+            Row {
+                case: "work that concludes long past the span",
+                takes: Some(MAX_ARCHIVE_READ_SPAN * 10),
+                concludes: false,
+            },
+            Row {
+                case: "a hand-over that never concludes",
+                takes: None,
+                concludes: false,
+            },
+        ];
+
+        for row in rows {
+            let case = row.case;
+            let deadline = archive_read_deadline();
+            let handed = match row.takes {
+                Some(takes) => {
+                    concluded_by(deadline, async move {
+                        ::tokio::time::sleep(takes).await;
+                        "the archive"
+                    })
+                    .await
+                }
+                None => {
+                    concluded_by(deadline, async {
+                        ::std::future::pending::<()>().await;
+                        "the archive"
+                    })
+                    .await
+                }
+            };
+            assert_eq!(
+                handed.is_some(),
+                row.concludes,
+                "case {case:?}: expected the read to be handed back {:?}, got {handed:?}",
+                row.concludes
+            );
+        }
     }
 }

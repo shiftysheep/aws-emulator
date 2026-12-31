@@ -1786,7 +1786,14 @@ fn code_hook_event(
     response_content_type: &str,
     request_attributes: Option<&HashMap<String, String>>,
 ) -> Result<Value, CodeHookFailed> {
-    let session_state = struct_json("sessionState", &SessionState::SCHEMA, &turn.session_state)?;
+    let session_state = struct_json(
+        "sessionState",
+        &SessionState::SCHEMA,
+        // The slot map a function reads NAMES the member each slot's value is in,
+        // `Scalar` beside a single value included, which is the one form of a slot
+        // that differs from what the API reports ([`nlu::with_event_shapes`]).
+        &nlu::with_event_shapes(&turn.session_state),
+    )?;
     let mut event = json!({
         "messageVersion": MESSAGE_VERSION,
         "invocationSource": invocation_source,
@@ -3006,10 +3013,14 @@ mod tests {
                 ..SessionState::default()
             };
 
-            let written_event = struct_json("sessionState", &SessionState::SCHEMA, &state)
-                .unwrap_or_else(|error| {
-                    panic!("case {case:?}: the event's session state must be written: {error:?}")
-                });
+            let written_event = struct_json(
+                "sessionState",
+                &SessionState::SCHEMA,
+                &nlu::with_event_shapes(&state),
+            )
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: the event's session state must be written: {error:?}")
+            });
             let entry = written_event
                 .pointer("/intent/slots/Craft")
                 .unwrap_or_else(|| {

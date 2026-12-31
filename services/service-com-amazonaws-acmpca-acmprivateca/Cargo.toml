@@ -34,8 +34,9 @@ num-bigint = "0.4"
 # out (GetCertificateAuthorityCsr, GetCertificate).
 x509-cert = "0.2"
 # Mints the key pair a private CA signs with (CreateCertificateAuthority) and makes the
-# signatures its certification request, its issued certificates and its CRLs carry. Already
-# linked into this emulator by `emulator-server`, which uses it for its own TLS provider.
+# signatures its certification request, its issued certificates and its CRLs carry, and
+# computes the key-identifier digest those certificates publish. Already linked into this
+# emulator by `emulator-server`, which uses it for its own TLS provider.
 aws-lc-rs = "1.19"
 # Enforces the PEM shape the certificate members of this service's requests are published
 # with, as the regular expression the refusal quotes.

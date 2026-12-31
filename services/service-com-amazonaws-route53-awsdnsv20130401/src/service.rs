@@ -125,6 +125,10 @@ pub mod quoted_values;
 /// every call it serves, and the routing table those audited operations are served from.
 pub mod management_events;
 
+/// HOW this front door writes a floating-point member of a response: as the decimal AWS's XML
+/// wire carries, which keeps a fractional part whatever the value.
+pub mod decimal_floats;
+
 /// Whether THIS endpoint authenticated the request it is serving, by verifying the signature
 /// over the bytes its signed headers arrived with — the one class of request whose canonical
 /// form the emulator's own verifier cannot build as the sender did.

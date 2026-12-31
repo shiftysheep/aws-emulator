@@ -226,24 +226,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The canned ACL this write names has to be one a BUCKET accepts. WHICH value the
-        // header carries is a statement the REQUEST ITSELF makes — a value outside the
-        // accepted set names no ACL at all, and the set is spelled exactly, so a value
-        // differing from an accepted one in its case alone is outside it — so it is answered
-        // as the request is read, before anything about the bucket it addressed, exactly as
-        // every other write that takes this header answers it (`crate::ops::create_bucket`,
-        // `crate::ops::put_object`). The value is judged in this handler rather than at the
-        // boundary because the refusal carries members of its own — see
-        // [`crate::service::wire::rejected_canned_acl`], which is where the request's own
-        // header is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is
-        // the envelope S3 answers it with. The set is the BUCKET canned ACLs
+        // The canned ACL this write names has to be one a BUCKET accepts — a value outside
+        // the accepted set names no ACL at all, and the set is spelled exactly, so a value
+        // differing from an accepted one in its case alone is outside it. The value is judged
+        // in this handler rather than at the boundary because the refusal carries members of
+        // its own — see [`crate::service::wire::rejected_canned_acl`], which is where the
+        // request's own header is read, and
+        // `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the envelope S3
+        // answers it with. The set is the BUCKET canned ACLs
         // ([`crate::state::is_bucket_canned_acl`]), read off this operation's own member.
-        if let Some(value) = crate::service::wire::rejected_canned_acl(
+        //
+        // READ here and answered below: the value is a statement about the ACL this request
+        // names, and a bucket whose Object Ownership setting disables ACLs is answered about
+        // the BUCKET before any of those statements ("requests to set ACLs or update ACLs fail
+        // and return the AccessControlListNotSupported error code", this operation's own
+        // documentation).
+        let unaccepted_canned = crate::service::wire::rejected_canned_acl(
             ctx.parts(),
             super::types::PUT_BUCKET_ACL_INPUT_SCHEMA,
-        ) {
-            return Err(invalid_canned_acl(value));
-        }
+        )
+        .map(str::to_string);
 
         // An ACCEPTED value the member's own enum does not publish — the bucket row of the
         // published table the enum omits — is withheld from the codec with every other
@@ -329,10 +331,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // — is answered as the request is read and before anything about the bucket; every
         // other one is about WHO the ACL names, which a bucket taking no ACLs at all has
         // nothing to say about, so it is held until after the gate below.
-        let judged = requested_grants(&input).and_then(|grants| {
-            crate::state::validate_acl_grants(&grants, &bucket.region).map_err(refusal)?;
-            Ok(grants)
-        });
+        //
+        // A canned value OUTSIDE the set this surface accepts names no ACL at all, so there is
+        // nothing to expand into grants and nothing for the rules below to judge: its refusal
+        // takes the place of the ACL this request names and is answered where every other
+        // statement about WHAT the ACL names is — after the gate the bucket's Object Ownership
+        // setting puts on the call, since a bucket that takes no ACL at all has nothing to say
+        // about which value one would have been named by.
+        let judged = match unaccepted_canned.as_deref() {
+            Some(value) => Err(invalid_canned_acl(value)),
+            None => requested_grants(&input).and_then(|grants| {
+                crate::state::validate_acl_grants(&grants, &bucket.region).map_err(refusal)?;
+                Ok(grants)
+            }),
+        };
         let requested = match judged {
             Err(stated) if crate::service::object_write::is_acl_statement_refusal(&stated) => {
                 return Err(stated)

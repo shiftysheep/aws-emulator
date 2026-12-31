@@ -378,16 +378,29 @@ impl ResolvedFlag {
     /// This flag's entry in the document `GetConfiguration` serves: its `enabled`
     /// switch plus the attribute values in force, keyed by attribute key — the shape a
     /// feature flag client reads `document[flagKey].enabled` and the flag's attribute
-    /// values straight off.
+    /// values straight off — and, for a flag whose served value came from a NAMED variant,
+    /// that variant's name under [`VARIANT_KEY`].
+    ///
+    /// The variant is part of the served value rather than of the flag's attributes, so a
+    /// client reading the whole profile in one call can tell which variant produced a
+    /// flag's value, exactly as the per-flag read reports it in `variant` — including for a
+    /// variant that serves the flag as OFF, which carries no attribute values at all. A
+    /// flag no variant matched carries no such key, which is what a flag with no variants
+    /// always renders as.
     ///
     /// In that flat entry [`ENABLED_KEY`] is the flag's own switch, so the switch is
     /// written LAST and an attribute authored under that name cannot displace it: a
     /// client reading `document[flagKey].enabled` is told whether the flag is on, which
-    /// is what the other read reports too.
+    /// is what the other read reports too. [`VARIANT_KEY`] needs no such guard: an
+    /// attribute key is held to `FlagAttributeKey`'s expression
+    /// ([`FLAG_ATTRIBUTE_KEY_PATTERN`]), which admits no leading underscore.
     pub fn document_entry(&self) -> Value {
         let mut entry = serde_json::Map::new();
         for (key, value) in &self.attributes {
             entry.insert(key.clone(), attribute_json(value));
+        }
+        if let Some(variant) = &self.variant {
+            entry.insert(VARIANT_KEY.to_string(), Value::String(variant.clone()));
         }
         entry.insert(ENABLED_KEY.to_string(), Value::Bool(self.enabled));
         Value::Object(entry)
@@ -396,6 +409,10 @@ impl ResolvedFlag {
 
 /// The key a flag's own switch is served under in the rendered document.
 pub const ENABLED_KEY: &str = "enabled";
+
+/// The key the name of the variant a flag's served value came from is served under in the
+/// rendered document; see [`ResolvedFlag::document_entry`].
+pub const VARIANT_KEY: &str = "_variant";
 
 /// One attribute value as JSON, by the union member that is set.
 ///

@@ -127,17 +127,21 @@ const PUBLISHED_ROWS: &[PublishedRow] = &[
         created_at: Some("2024-06-27T16:11:09Z"),
         updated_at: Some("2024-06-27T16:11:09Z"),
     },
-    // A lens carried at this catalog's own content revision, whose published text and
-    // instants it holds neither of: all three members are absent.
+    // A lens whose published text this emulator holds while its publication instants are not
+    // among the data it holds: the three members are independent, so the description is
+    // reported and both instants are absent.
     PublishedRow {
-        case: "nothing-published-held",
+        case: "text-held-instants-not",
         alias: "iot",
-        description: None,
+        description: Some(
+            "Best practices for managing your Internet of Things (IoT) workloads in AWS.",
+        ),
         created_at: None,
         updated_at: None,
     },
-    // ...and one carried at a version AWS publishes, to show the absence follows from the
-    // data the row holds rather than from where its version came from.
+    // ...and a lens whose published text this emulator does not hold either, so all three
+    // members are absent: the absence follows from the data the row holds rather than from
+    // where its version came from.
     PublishedRow {
         case: "own-version-but-nothing-else-held",
         alias: "serverless",

@@ -283,10 +283,12 @@ pub use snapshots::*;
 pub use sns_topics::*;
 
 pub use blue_green::{
-    blue_green_deployment_identifier_of, blue_green_deployment_not_found_message,
+    blue_green_deployment_arn, blue_green_deployment_identifier_of,
+    blue_green_deployment_id_tag, blue_green_deployment_not_found_message,
     check_blue_green_deployment_identifier, green_identifier,
     mint_blue_green_deployment_identifier, switched_over_blue_identifier,
-    BlueGreenDeploymentRecord, BLUE_GREEN_DEPLOYMENT_QUOTA_PER_REGION,
+    BlueGreenDeploymentRecord, BLUE_GREEN_DEPLOYMENT_ID_TAG_KEY,
+    BLUE_GREEN_DEPLOYMENT_QUOTA_PER_REGION,
     BLUE_GREEN_IDENTIFIER_PREFIX, BLUE_GREEN_STATUS_AVAILABLE, BLUE_GREEN_STATUS_DELETING,
     BLUE_GREEN_STATUS_PROVISIONING, BLUE_GREEN_STATUS_SWITCHOVER_COMPLETED,
     BLUE_GREEN_STATUS_SWITCHOVER_IN_PROGRESS,
@@ -507,6 +509,10 @@ pub mod maintenance_window;
 // and the window those settings are applied in.
 mod instance_modification;
 pub use instance_modification::*;
+// The same for a DB CLUSTER: what a modification the caller did not ask to apply immediately
+// stages on it, and the window those settings are applied in.
+mod cluster_modification;
+pub use cluster_modification::*;
 // Promoting a secondary DB cluster of a global database to be its primary: the one rule the
 // failover and the switchover of a global database both perform.
 mod global_cluster_promotion;
@@ -3101,6 +3107,13 @@ pub struct DbSubnetGroupRecord {
     /// is not mounted in), in which case the group reports the VPC its region resolves into
     /// ([`region_vpc_id`]) rather than claiming a VPC EC2 never named.
     pub vpc_id: Option<String>,
+    /// The subnets among [`Self::subnet_ids`] the owner of subnets reported an IPv6 CIDR BLOCK
+    /// on when the group was created or last modified: the dual-stack subnets of the group,
+    /// which is what decides the network types it supports
+    /// ([`Self::supported_network_types`]).
+    ///
+    /// Empty where EC2 reported an IPv6 block on none of them, and where it was never asked.
+    pub ipv6_subnet_ids: BTreeSet<String>,
     pub tags: Vec<Tag>,
 }
 
@@ -3122,6 +3135,7 @@ impl DbSubnetGroupRecord {
             subnet_ids: Vec::new(),
             subnet_zones: BTreeMap::new(),
             vpc_id: None,
+            ipv6_subnet_ids: BTreeSet::new(),
             tags: Vec::new(),
         }
     }
@@ -3136,8 +3150,48 @@ impl DbSubnetGroupRecord {
         )
     }
 
+    /// Whether EVERY subnet of this group is a dual-stack subnet, as the owner of subnets
+    /// reported them when the group was created or last modified
+    /// ([`Self::ipv6_subnet_ids`]) — the fact `SupportedNetworkTypes` is read from.
+    ///
+    /// A group holding no subnet at all is not dual-stack: there is no subnet carrying an IPv6
+    /// block to make it one.
+    pub fn is_dual_stack(&self) -> bool {
+        !self.subnet_ids.is_empty()
+            && self
+                .subnet_ids
+                .iter()
+                .all(|subnet_id| self.ipv6_subnet_ids.contains(subnet_id))
+    }
+
+    /// `SupportedNetworkTypes`: "the network type of the DB subnet group", "IPV4 | DUAL".
+    ///
+    /// Read from the group's own subnets, as the stored records of them stand
+    /// ([`Self::is_dual_stack`]); [`Self::supported_network_types_of`] is the same reading taken
+    /// from what the owner of subnets says NOW.
+    pub fn supported_network_types(&self) -> Vec<String> {
+        supported_network_types_of(self.is_dual_stack())
+    }
+
+    /// Whether a resource placed in this group can run `network_type`: whether the type is one
+    /// of the group's own ([`Self::supported_network_types`]), matched without case as every
+    /// other published name this service resolves is.
+    pub fn supports_network_type(&self, network_type: &str) -> bool {
+        supports_network_type_of(&self.supported_network_types(), network_type)
+    }
+
     /// Project the stored record onto the modelled `DBSubnetGroup` output shape.
     pub fn to_wire(&self) -> DBSubnetGroup {
+        self.to_wire_supporting(self.supported_network_types())
+    }
+
+    /// The same projection with the network types stated by the caller — what the report of the
+    /// groups themselves answers with, having asked the owner of subnets which of this group's
+    /// subnets carry an IPv6 CIDR block RIGHT NOW ([`supported_network_types_of`]): the address
+    /// families of a subnet are that owner's fact and it can associate one after the group was
+    /// created, so the group reports the types its subnets carry now rather than the ones they
+    /// carried when it was written.
+    pub fn to_wire_supporting(&self, supported_network_types: Vec<String>) -> DBSubnetGroup {
         DBSubnetGroup {
             db_subnet_group_name: Some(self.name.clone()),
             db_subnet_group_description: Some(self.description.clone()),
@@ -3179,12 +3233,7 @@ impl DbSubnetGroupRecord {
                     .clone()
                     .unwrap_or_else(|| region_vpc_id(&self.region)),
             ),
-            supported_network_types: Some(
-                SUBNET_GROUP_NETWORK_TYPES
-                    .iter()
-                    .map(|network_type| (*network_type).to_string())
-                    .collect(),
-            ),
+            supported_network_types: Some(supported_network_types),
         }
     }
 }
@@ -4206,9 +4255,67 @@ pub fn cluster_placement_zones(region: &str) -> Vec<String> {
 ///
 /// Source: `DBSubnetGroup$SupportedNetworkTypes` — "Valid values: IPV4 | DUAL … A
 /// DBSubnetGroup can support only the IPv4 protocol or the IPv4 and the IPv6 protocols
-/// (DUAL)." A group supports `DUAL` only where its subnets carry an IPv6 CIDR, and the
-/// subnets this service resolves carry none, so every group it holds supports IPv4.
+/// (DUAL)." Every group supports IPv4; one supports `DUAL` only where its subnets carry an
+/// IPv6 CIDR block, which is a fact of the service that OWNS subnets
+/// ([`supported_network_types_of`]).
 pub const SUBNET_GROUP_NETWORK_TYPES: [&str; 1] = ["IPV4"];
+
+/// The network type a DB subnet group supports BESIDE IPv4 where its subnets are addressed in
+/// IPv6 as well: `DUAL`, "the IPv4 and the IPv6 protocols".
+pub const SUBNET_GROUP_DUAL_NETWORK_TYPE: &str = "DUAL";
+
+/// `SupportedNetworkTypes` for a DB subnet group whose subnets are all dual-stack or not: the
+/// IPv4 protocol every group supports, and `DUAL` beside it for a group whose every subnet
+/// carries an IPv6 CIDR block — "if you specify IPV6 or DUAL, the VPC and all subnets must have
+/// an IPv6 CIDR block".
+///
+/// The ONE reading of the question, whether it is taken from the subnets a group has stored
+/// ([`DbSubnetGroupRecord::supported_network_types`]) or from what the owner of subnets reports
+/// about them now, so what the group REPORTS and what a modification to a network type is held
+/// to cannot disagree.
+pub fn supported_network_types_of(every_subnet_is_dual_stack: bool) -> Vec<String> {
+    let mut supported: Vec<String> = SUBNET_GROUP_NETWORK_TYPES
+        .iter()
+        .map(|network_type| (*network_type).to_string())
+        .collect();
+    if every_subnet_is_dual_stack {
+        supported.push(SUBNET_GROUP_DUAL_NETWORK_TYPE.to_string());
+    }
+    supported
+}
+
+/// Whether `supported` — a list [`supported_network_types_of`] produced — carries
+/// `network_type`, matched without case as every other published name this service resolves is.
+pub fn supports_network_type_of(supported: &[String], network_type: &str) -> bool {
+    supported
+        .iter()
+        .any(|carried| carried.eq_ignore_ascii_case(network_type))
+}
+
+/// What a modification to a network type the resource's DB subnet group does not support is
+/// refused with (the modelled `NetworkTypeNotSupported`).
+///
+/// `DBCluster$NetworkType` and `DBInstance$NetworkType` are "determined by the `DBSubnetGroup`
+/// specified" for the resource, and that group "can support only the IPv4 protocol or the IPv4
+/// and the IPv6 protocols (`DUAL`)" — so a move to a type the group does not carry is a
+/// modification the network cannot take.
+///
+/// The sentence names the GROUP that blocks it, the network type the request asked for and the
+/// types that group does support, all read from the stored records: a caller fixes the request —
+/// or the subnet group — from the text alone. The supported types are rendered as the list the
+/// group reports them in, in brackets.
+pub fn network_type_not_supported_message(
+    db_subnet_group_name: &str,
+    requested_network_type: &str,
+    supported: &[String],
+) -> String {
+    format!(
+        "The requested DB subnet group {db_subnet_group_name} isn't compatible with the \
+         modification to {requested_network_type} network type. The supported network types for \
+         the DB subnet group are: [{}].",
+        supported.join(", ")
+    )
+}
 
 /// The `VpcSecurityGroups` membership list a cluster or an instance in `region` reports for
 /// the security groups `ids` names.

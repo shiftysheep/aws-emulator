@@ -260,6 +260,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn refused(refusal: crate::state::preconditions::Refusal) -> BatchExecuteStatementError {
     let message = Some(refusal.message());
     match refusal {
+        crate::state::preconditions::Refusal::ContentLengthExceeded(message) => {
+            return crate::scaffolded::Scaffolded::content_length_exceeded(message)
+        }
         crate::state::preconditions::Refusal::Validation(message) => {
             return crate::scaffolded::Scaffolded::validation(message)
         }
@@ -421,18 +424,15 @@ fn execute_batch(
         }
         None => match transaction_id {
             Some(transaction_id) => {
-                let ran =
-                    cluster.run_batch_in_transaction(transaction_id, &mut budget, &input.sql, &runs);
-                // A statement of the batch that the engine refused aborts the transaction it
-                // ran in, exactly as a single statement does.
-                if ran
-                    .as_ref()
-                    .err()
-                    .is_some_and(crate::state::SqlError::terminates_a_transaction)
-                {
-                    cluster.abort_transaction(transaction_id);
-                }
-                ran?
+                // ONE unit of work inside the caller's transaction: the batch runs within
+                // its own nested unit, which the engine undoes whole when a statement of
+                // it fails (`crate::state::Database::run_batch_within`). So a refused
+                // batch lands none of its parameter sets and leaves the transaction
+                // exactly as it was before the batch — holding its earlier writes and
+                // still accepting statements — rather than terminating it the way a
+                // single failed statement of the transaction does. The caller's own
+                // `RollbackTransaction` is what discards those earlier writes.
+                cluster.run_batch_in_transaction(transaction_id, &mut budget, &input.sql, &runs)?
             }
             None => cluster.run_batch_committed(
                 &crate::state::database_key(input.database.as_ref()),

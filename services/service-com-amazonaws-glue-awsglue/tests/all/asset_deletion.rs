@@ -23,7 +23,7 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_document, emulator, error_code, error_message, ok, written_as_reported,
+    call, emulator, error_code, error_message, ok, written_as_reported,
 };
 
 /// The longest `Identifier` the model accepts: "len 1..1087" on `AssetId`
@@ -98,12 +98,11 @@ async fn assert_asset_misses(router: &MultiServiceRouter, case: &str, identifier
         error_code(&body).contains("EntityNotFoundException"),
         "case {case}: expected EntityNotFoundException for {identifier:?}, got {body}"
     );
-    // The refusal's `Message` member, pinned exactly: this surface carries the catalog's own
-    // refusal body around the sentence in that member, with the identifier from the request as
-    // its one variable part.
+    // The refusal's `Message` member, pinned exactly: this surface carries the SENTENCE itself
+    // in that member, with the identifier from the request as its one variable part.
     assert_eq!(
         error_message(&body),
-        catalog_refusal_document(&format!("Asset not found: {identifier}")),
+        format!("Asset not found: {identifier}"),
         "case {case}: expected the asset surface's own miss wording, got {body}"
     );
 }

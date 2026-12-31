@@ -160,7 +160,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // IAM first, on the custom action the request names.
-        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, &input.resource)?;
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::Asked::on(&input.resource),
+        )?;
 
         // The resource-scoped authorization decision, on an ARN the boundary already found
         // well formed: an ARN outside the form this account's custom actions are minted

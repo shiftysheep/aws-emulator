@@ -875,6 +875,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         let replication_role =
             crate::state::replication::role_access(&*self.engine, ctx, &input.bucket).await;
 
+        // WHETHER THE POLICIES IN FORCE LEAVE THIS WRITE TO THIS CALLER, asked BEFORE anything
+        // about the object's encryption key is resolved. Authorization is decided over the
+        // REQUEST and the documents in force on it, so nothing a key store answers can change
+        // it — and a request no authority leaves to its caller is refused for the caller,
+        // whatever the key the object would have been encrypted under: "an explicit deny in any
+        // policy overrides any allow" ([`crate::service::request_authorization`] carries IAM's
+        // order), and a refusal naming a key would say a configuration is broken where nothing
+        // is wrong with it. A signed request is authorized per action against the documents in
+        // force on the principal it signed for and against the bucket's own policy, which is a
+        // RESOURCE-BASED policy and so is in force on this write too: a write needs an
+        // `s3:PutObject` grant from one of them — which is what makes a policy that requires an
+        // encryption header, or any other condition over the request's own members, mandatory
+        // rather than advisory. The context is the request's own
+        // ([`crate::service::authorization::ObjectWriteContext`]), so a clause over one of
+        // those members is decided by what THIS request carried: the encryption header as
+        // sent, never the bucket default resolved below, since the policy is about the
+        // request. Judged before anything is stored, so a refused write leaves whatever was
+        // at the key exactly as it was.
+        //
+        // The bucket's own policy and tags are copied out under a guard taken and released
+        // here, and the decision itself is taken with no guard held: it reads the IAM and STS
+        // stores through the shared engine. A bucket this emulator does not hold has no policy
+        // in force on it and is answered by the write below, where its absence is.
+        let addressed_bucket = {
+            let store = state.lock();
+            store.bucket(&input.bucket).map(|bucket| {
+                (
+                    bucket.policy.clone(),
+                    crate::service::request_authorization::AddressedTags::of(bucket),
+                )
+            })
+        };
+        let write_context = crate::service::authorization::ObjectWriteContext {
+            acl: input.acl.as_deref(),
+            storage_class: input.storage_class.as_deref(),
+            server_side_encryption: input.server_side_encryption.as_deref(),
+            kms_key_id: input.ssekms_key_id.as_deref(),
+            sse_customer_algorithm: input.sse_customer_algorithm.as_deref(),
+            // The conditional-write preconditions this request carried, which a policy that
+            // makes overwrite protection mandatory is written over: such a clause is decided
+            // by whether THIS request carried the header, so a write naming neither answers
+            // both keys as absent.
+            if_match: input.if_match.as_deref(),
+            if_none_match: input.if_none_match.as_deref(),
+            ..crate::service::authorization::ObjectWriteContext::default()
+        };
+        if let Some((policy, addressed_tags)) = addressed_bucket.as_ref() {
+            if let Some(message) = crate::service::request_authorization::denial(
+                &caller,
+                policy.as_deref(),
+                addressed_tags,
+                PUT_OBJECT_ACTION,
+                &crate::state::object_arn(&input.bucket, &input.key),
+                &write_context.conditions(),
+            ) {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    ACCESS_DENIED_CODE,
+                    ACCESS_DENIED_STATUS,
+                    message,
+                ));
+            }
+        }
+
         // And so is the KEY this write's SSE-KMS encryption is performed under, for the same
         // reason: it is resolved against KMS's own store, and no request may hold this
         // service's guard while it reaches another service's store through the shared engine.
@@ -1075,47 +1138,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             encryption
         };
 
-        // WHO is asking, before the write commits. A signed request is authorized per action
-        // against the documents in force on the principal it signed for and against the
-        // bucket's own policy, which is a RESOURCE-BASED policy and so is in force on this
-        // write too ([`crate::service::request_authorization`] carries IAM's order): a write
-        // needs an `s3:PutObject` grant from one of them, and "an explicit deny in any policy
-        // overrides any allow" — which is what makes a policy that requires an encryption
-        // header, or any other condition over the request's own members, mandatory rather
-        // than advisory. The context is the request's own
-        // ([`crate::service::authorization::ObjectWriteContext`]), so a clause over one of
-        // those members is decided by what THIS request carried: the encryption header as
-        // sent, never the bucket default resolved above, since the policy is about the
-        // request. Judged before anything is stored, so a refused write leaves whatever was
-        // at the key exactly as it was.
-        let write_context = crate::service::authorization::ObjectWriteContext {
-            acl: input.acl.as_deref(),
-            storage_class: input.storage_class.as_deref(),
-            server_side_encryption: input.server_side_encryption.as_deref(),
-            kms_key_id: input.ssekms_key_id.as_deref(),
-            sse_customer_algorithm: input.sse_customer_algorithm.as_deref(),
-            // The conditional-write preconditions this request carried, which a policy that
-            // makes overwrite protection mandatory is written over: such a clause is decided
-            // by whether THIS request carried the header, so a write naming neither answers
-            // both keys as absent.
-            if_match: input.if_match.as_deref(),
-            if_none_match: input.if_none_match.as_deref(),
-            ..crate::service::authorization::ObjectWriteContext::default()
-        };
-        if let Some(message) = crate::service::request_authorization::denial(
-            &caller,
-            bucket_record.policy.as_deref(),
-            &crate::service::request_authorization::AddressedTags::of(bucket_record),
-            PUT_OBJECT_ACTION,
-            &crate::state::object_arn(&input.bucket, &input.key),
-            &write_context.conditions(),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                ACCESS_DENIED_CODE,
-                ACCESS_DENIED_STATUS,
-                message,
-            ));
-        }
+        // Whether the policies in force leave this write to this caller was decided above,
+        // before the key the object would be encrypted under was resolved against KMS: the
+        // decision is about the REQUEST, so nothing read since can change it.
 
         // And whether the bucket SERVES the encryption type this write asks for at all: a
         // bucket whose default encryption configuration blocks uploads that supply their own

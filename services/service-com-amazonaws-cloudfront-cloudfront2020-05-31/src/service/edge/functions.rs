@@ -452,7 +452,7 @@ async fn returned_event(associated: &Associated, event_type: &str, object: Strin
                 None
             }
         },
-        FunctionOutcome::Failed(message) => {
+        FunctionOutcome::Failed(message) | FunctionOutcome::Fault(message) => {
             ::tracing::warn!(
                 function = %associated.arn,
                 event_type = %event_type,

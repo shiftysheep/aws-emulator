@@ -83,6 +83,12 @@ mod refusal_wording;
 /// violations the boundary walk found.
 pub mod dimension_keys;
 
+/// The modelled `@pattern` the boundary walk declares and cannot apply, applied. Kept beside
+/// [`dimension_keys`] because it is the other judgement that runs over the request's own
+/// leaves rather than over the violations that walk found, and for the same reason: the
+/// member it is about sits at any depth of a filter expression.
+mod unapplied_patterns;
+
 /// The request-DESERIALIZATION layer `override_operation` runs in front of every
 /// operation: a value the modelled member it is bound to cannot be READ from is the
 /// protocol's serialization failure rather than a constraint refusal, so it is answered
@@ -95,9 +101,9 @@ mod unreadable_values;
 mod served_operation;
 
 pub use refusal_wording::{
-    missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, GRANULARITY_REFUSAL,
-    GROUP_DEFINITION_TYPE_REFUSAL, MISSING_METRICS_REFUSAL, MISSING_TIME_PERIOD_REFUSAL,
-    TAG_CHARACTER_SET_REFUSAL,
+    missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, EMPTY_TAG_KEY_REFUSAL,
+    GRANULARITY_REFUSAL, GROUP_DEFINITION_TYPE_REFUSAL, MISSING_METRICS_REFUSAL,
+    MISSING_TIME_PERIOD_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
 };
 
 /// The `com-amazonaws-costexplorer-awsinsightsindexservice` emulated service: the generated [`ServiceDefinition`] plus
@@ -220,14 +226,29 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// or `override_refusal`, the input it already built — which
 /// `services/common/src/validation.rs` records as the core seam this re-read exists only
 /// until.
-struct StatedPerOperation<O> {
-    operation: O,
+/// How ONE operation's refusal is read from the request, held as the one function pointer
+/// that is per operation.
+///
+/// The wrapper below is NOT generic over the operation: the deciding in its `run` is the
+/// SERVICE's, identical for every operation it serves, so it is one compiled body holding
+/// this pointer rather than a copy per operation — a binary that links every service of this
+/// workspace carries one copy of each generic body per operation of every service.
+type StateRefusal =
+    fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>, Refused)>;
+
+struct StatedPerOperation {
+    operation: Box<dyn ErasedOperation>,
+    state: StateRefusal,
 }
 
-impl<O> StatedPerOperation<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+impl StatedPerOperation {
+    /// Wrap one operation, already constructed from the shared engine, beside the statement
+    /// of a refusal read against its own input.
+    fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
+        Self {
+            operation: Box::new(operation),
+            state: stated_refusal::<O>,
+        }
     }
 }
 
@@ -285,6 +306,12 @@ fn stated_from_the_request(
     // states no more clauses than the walk itself stops at.
     let room = ::service_common::validation::MAX_VIOLATIONS.saturating_sub(echoed.len());
     echoed.extend(dimension_keys::violations_in(leaves, room));
+    // The other judgement over those same leaves: the one modelled `@pattern` of this model
+    // the boundary walk DECLARES and cannot compile, so a value outside it would otherwise
+    // reach a handler and be refused there in another error class
+    // ([`unapplied_patterns`]). Held to the room the refusal has left for the same reason.
+    let room = ::service_common::validation::MAX_VIOLATIONS.saturating_sub(echoed.len());
+    echoed.extend(unapplied_patterns::violations_in(leaves, room));
     let violations: Vec<Violation> = echoed
         .iter()
         .map(|(violation, _)| violation.clone())
@@ -293,10 +320,7 @@ fn stated_from_the_request(
     Some((violations, stated))
 }
 
-impl<O> ErasedOperation for StatedPerOperation<O>
-where
-    O: Operation + ErasedOperation,
-{
+impl ErasedOperation for StatedPerOperation {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -307,7 +331,7 @@ where
             // The definition is read, used and dropped inside each statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
             // below would make this future non-`Send`.
-            let refused = stated_refusal::<O>(svc.definition().protocol(), req);
+            let refused = (self.state)(svc.definition().protocol(), req);
             if let Some((violations, stated)) = refused {
                 return svc
                     .definition()

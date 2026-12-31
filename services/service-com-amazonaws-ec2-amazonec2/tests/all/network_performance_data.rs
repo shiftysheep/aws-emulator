@@ -976,13 +976,13 @@ async fn an_unanswerable_request_is_refused() {
             "an aggregation period outside the modelled enum".to_string(),
             with(&well_formed, "Period", "ten-minutes"),
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a period that differs only in case".to_string(),
             with(&well_formed, "Period", "Five-Minutes"),
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a page that would hold no result".to_string(),
@@ -1104,14 +1104,14 @@ async fn an_unanswerable_request_is_refused() {
     // member is missing, so the handler refuses it with EC2's own `MissingParameter`, while
     // an enum member's empty value is outside its enum and so is refused by the
     // modelled-constraint walk first — with EC2's `InvalidParameter` for the two catalogs
-    // this surface validates through the request-parameter layer, and the boundary's own code
-    // for the rest.
+    // this surface validates through the request-parameter layer, and EC2's
+    // `InvalidParameterValue` for the rest.
     for (member, empty_code) in [
         ("Source", "MissingParameter"),
         ("Destination", "MissingParameter"),
         ("Metric", "InvalidParameter"),
         ("Statistic", "InvalidParameter"),
-        ("Period", "ValidationError"),
+        ("Period", "InvalidParameterValue"),
     ] {
         cases.push((
             format!("a query carrying no {member}"),

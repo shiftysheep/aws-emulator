@@ -69,8 +69,10 @@ pub const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
 
 /// What the build agent writes into the log before it RUNS one command line, in front of the
 /// command as the buildspec wrote it: a build's log is the agent's own account of the build,
-/// and this is the line that says which command the output after it came from. Worded as the
-/// agent's other lines are ([`super::build_run`] delivers those too).
+/// and this is the line that says which command the output after it came from. It is a line
+/// the agent wrote ITSELF, so it is framed the way the agent's other lines are
+/// ([`super::build_log_lines`]) — which is what tells it apart from the output of the command
+/// it names.
 const RUNNING_COMMAND: &str = "Running command ";
 
 /// WHERE a build's input source is unpacked and its commands run: the primary source
@@ -155,9 +157,14 @@ pub(super) struct BuildShell {
     /// The paths the build's IMAGE presents in the environment's filesystem, which the
     /// build itself did not produce.
     image_paths: Vec<String>,
-    /// The build's LOG as it has been written so far: the agent's line for each command
-    /// this shell ran, each followed by what that command wrote ([`BuildShell::written`]).
+    /// The build's LOG as it has been written since the run last took it: the agent's line
+    /// for each command this shell ran, each followed by what that command wrote
+    /// ([`BuildShell::take_written`]).
     log: Vec<String>,
+    /// How many lines this shell has kept over the whole build, which is what
+    /// [`MAX_LOG_LINES`] bounds: the run TAKES the lines of each phase as that phase ends, so
+    /// what [`BuildShell::log`] holds is only the phase in hand.
+    kept: usize,
     /// How many of the session's output and error lines are in [`BuildShell::log`] already,
     /// so each command contributes the lines IT wrote and no line is kept twice.
     kept_output: usize,
@@ -219,6 +226,7 @@ impl BuildShell {
             session,
             image_paths: Vec::new(),
             log: Vec::new(),
+            kept: 0,
             kept_output: 0,
             kept_errors: 0,
         };
@@ -290,18 +298,34 @@ impl BuildShell {
     /// ([`RUNNING_COMMAND`]), and then the lines that command itself wrote, so the log reads
     /// as the account of the run it is: a client reading it sees which command each line came
     /// from, and sees the command a build ended on even when that command wrote nothing.
-    pub(super) fn run(&mut self, line: &str) -> i32 {
-        self.keep(format!("{RUNNING_COMMAND}{line}"));
+    ///
+    /// `at_millis` is where the build's clock stands as the command starts, which is the
+    /// instant the agent's line for it carries ([`super::build_log_lines::runner_line`]).
+    pub(super) fn run(&mut self, line: &str, at_millis: i64) -> i32 {
+        self.keep(super::build_log_lines::runner_line(
+            at_millis,
+            &format!("{RUNNING_COMMAND}{line}"),
+        ));
         let status = self.session.run(line);
         self.keep_written();
         status
+    }
+
+    /// Keep one line the build's RUNNER wrote about the command that just ran, framed the way
+    /// the runner's lines are ([`super::build_log_lines::runner_line`]).
+    ///
+    /// Kept HERE rather than beside the phase's own lines because it belongs between what that
+    /// command wrote and the end of the phase it ran in: it is the runner's account of that
+    /// command, not of the phase.
+    pub(super) fn keep_runner(&mut self, at_millis: i64, text: &str) {
+        self.keep(super::build_log_lines::runner_line(at_millis, text));
     }
 
     /// Keep one line of the build's log, bounded the way the session bounds what a command
     /// wrote ([`MAX_LOG_LINES`], [`MAX_LOG_LINE_BYTES`]): past the count a line is not kept,
     /// and a longer line is truncated rather than dropped.
     fn keep(&mut self, line: String) {
-        if self.log.len() >= MAX_LOG_LINES {
+        if self.kept >= MAX_LOG_LINES {
             return;
         }
         let kept = if line.len() > MAX_LOG_LINE_BYTES {
@@ -314,6 +338,7 @@ impl BuildShell {
         } else {
             line
         };
+        self.kept += 1;
         self.log.push(kept);
     }
 
@@ -336,15 +361,20 @@ impl BuildShell {
         }
     }
 
-    /// What this build's LOG carries: the agent's line for each command the build ran, each
-    /// followed by what that command wrote on either of its streams.
+    /// TAKE what this build's log has carried since the last call: the agent's line for each
+    /// command the build ran, each followed by what that command wrote on either of its
+    /// streams.
     ///
     /// The session keeps the two streams apart (a diagnostic is not what a redirection takes
     /// or a substitution captures), and a log carries both, so the delivery joins them here.
-    pub(super) fn written(&mut self) -> Vec<String> {
+    ///
+    /// Taken rather than read, because the run writes the runner's own phase lines AROUND
+    /// these: it takes the lines of each phase as that phase ends, so the log it assembles
+    /// reads in the order the build produced it.
+    pub(super) fn take_written(&mut self) -> Vec<String> {
         // Anything the session wrote while no command of this build was running is still
         // the build's output, so it is kept too.
         self.keep_written();
-        self.log.clone()
+        ::std::mem::take(&mut self.log)
     }
 }

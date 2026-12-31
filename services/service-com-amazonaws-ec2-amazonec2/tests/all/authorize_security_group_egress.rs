@@ -1201,10 +1201,12 @@ async fn a_request_the_service_cannot_satisfy_is_refused_and_adds_nothing() {
             status: 400,
         },
         Case {
+            // A rule that states no protocol states no rule, which EC2 classes as the
+            // protocol's VALUE being wrong rather than as a parameter the request left out.
             name: "a permission with no protocol",
             params: vec![param("IpPermissions.1.IpRanges.1.CidrIp", "10.0.0.0/8")],
             names_group: false,
-            code: ec2::state::MISSING_PARAMETER,
+            code: ec2::state::INVALID_PARAMETER_VALUE,
             status: 400,
         },
         Case {

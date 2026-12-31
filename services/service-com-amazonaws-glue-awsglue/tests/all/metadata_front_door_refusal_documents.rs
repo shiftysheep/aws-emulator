@@ -15,11 +15,9 @@
 //! ([`crate::wire::carried_catalog_answer`] holds both forms). An SDK reads a JSON error's text
 //! out of the lowercase member first (botocore fills `Error.Message` from `body.get("message",
 //! body.get("Message", ""))`), so whatever that member holds is the message every client is
-//! told this refusal states — which is why it holds the sentence and not the catalog's document
-//! around it. The modelled `Message` keeps what the renderer behind the front end wrote there:
-//! that document on the operations whose recordings show it and the sentence alone on the
-//! ones whose recordings show the text ([`crate::wire::catalog_refusal_message`] holds that
-//! per-operation reading). A refusal the front end words ITSELF (a value outside a
+//! told this refusal states — which is why it holds the sentence and not a document around it.
+//! The modelled `Message` beside it states that same sentence, whichever operation of the
+//! surface answered. A refusal the front end words ITSELF (a value outside a
 //! modelled bound) carries its sentence in the member that renderer wrote it in.
 //!
 //! RULE 2 — a value outside a member's modelled bound is the FRONT END's own refusal, and it
@@ -40,7 +38,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, carried_catalog_answer, catalog_refusal_message, constraint_message, emulator,
+    call, carried_catalog_answer, constraint_message, emulator,
     error_code, error_message, ok,
 };
 
@@ -74,14 +72,10 @@ struct RefusalRow {
     sentence: Option<String>,
 }
 
-/// The classes the catalog behind the front end answers ABOUT AN ENTITY, whose modelled
-/// `Message` carries that catalog's own refusal body around the sentence.
-const ENTITY_ERRORS: [&str; 2] = ["AlreadyExistsException", "EntityNotFoundException"];
-
-/// RULE 1: every refusal of this surface reaches a client as the whole DOCUMENT the catalog
-/// behind the front end answered — carried in the lowercase `message` that front end adds,
+/// RULE 1: every refusal of this surface reaches a client as the SENTENCE the catalog
+/// behind the front end stated — carried in the lowercase `message` that front end adds,
 /// because that member is the one an SDK reports as the error's message — while the modelled
-/// `Message` keeps what the renderer behind it wrote.
+/// `Message` states that same sentence.
 ///
 /// The rows differ along the operation that states the refusal (reads, updates, creates and a
 /// delete), along the kind of entity it is about (a glossary, a glossary term, a
@@ -89,7 +83,7 @@ const ENTITY_ERRORS: [&str; 2] = ["AlreadyExistsException", "EntityNotFoundExcep
 /// not exist, a name already taken, a name outside what the surface admits, and a refusal
 /// that states nothing at all).
 #[tokio::test]
-async fn every_business_metadata_refusal_is_carried_out_as_the_answered_document() {
+async fn every_business_metadata_refusal_is_carried_out_as_the_stated_sentence() {
     let router = emulator();
 
     // The records the collision rows below collide with, and the asset the attachment row
@@ -244,18 +238,12 @@ async fn every_business_metadata_refusal_is_carried_out_as_the_answered_document
         );
         let expected_answer = match &row.sentence {
             Some(sentence) => {
-                // A class about an entity is the catalog's own answer, whose modelled member
-                // carries the document it wrote; every other class is the front end's own
-                // wording.
-                let expected = if ENTITY_ERRORS.contains(&row.error) {
-                    catalog_refusal_message(row.operation, sentence)
-                } else {
-                    sentence.clone()
-                };
+                // Whichever class the refusal is — the catalog's own answer or the front end's
+                // own wording — the modelled member states the sentence itself.
                 assert_eq!(
                     error_message(&body),
-                    expected,
-                    "case {}: expected the modelled Message to carry {expected:?}, got {body}",
+                    *sentence,
+                    "case {}: expected the modelled Message to carry {sentence:?}, got {body}",
                     row.case
                 );
                 carried_catalog_answer(Some(sentence))

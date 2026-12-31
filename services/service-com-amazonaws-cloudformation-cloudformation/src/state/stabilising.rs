@@ -80,6 +80,26 @@ pub const CREATE_STABILISATION_WINDOW: Duration = super::MAX_HELD_WAIT;
 /// holding the operation for ever.
 pub const REMOVAL_STABILISATION_WINDOW: Duration = super::MAX_HELD_WAIT;
 
+/// The longest it holds ONE resource's change open waiting for an OPERATION of the owning
+/// service to finish ([`StabilisationBarrier::awaited_operation`]).
+///
+/// Such an operation runs for a span the CALLER's own configuration asked for, which is why it
+/// is not held to the ceiling above: a CodeDeploy deployment moving a Lambda alias shifts the
+/// traffic in the increments its deployment configuration states, and the wait between them is
+/// stated in MINUTES (`canaryInterval` is "the number of minutes between the first and second
+/// traffic shifts of a TimeBasedCanary deployment" and `linearInterval` "the number of minutes
+/// between each incremental traffic shift"), a duration that service documents and keeps at the
+/// value it was asked for. CloudFormation holds the resource for the whole of that window —
+/// that window is the entire point of configuring one — so the wait has to outlast the most
+/// patient shift a configuration can ask for: of the configurations CodeDeploy predefines for
+/// the Lambda compute platform, `CodeDeployDefault.LambdaLinear10PercentEvery10Minutes` is that
+/// one, moving a tenth of the traffic every ten minutes, so its last increment falls ninety
+/// minutes after its first.
+///
+/// It is still a ceiling: an operation nothing ever settles fails the resource rather than
+/// holding the stack for ever.
+pub const OPERATION_STABILISATION_WINDOW: Duration = Duration::from_secs(90 * 60);
+
 /// Which answer from the owning service a barrier is waiting for.
 ///
 /// The answers are asked of different APIs of that service and mean opposite things, so the
@@ -178,6 +198,12 @@ pub struct StabilisationBarrier {
     /// The answer the provider PUT to that request's `ResponseURL`, once it has
     /// ([`super::ComAmazonawsCloudformationCloudformationState::record_provider_response`]).
     pub provider_response: Option<ProviderResponse>,
+    /// The OPERATION of the owning service whose outcome ends this wait, where the change the
+    /// deployment asked for is carried out as an operation of that service's own
+    /// ([`super::provisioning::Stabilising::awaited_operation`]): the CodeDeploy deployment
+    /// moving a Lambda alias. `None` for every other resource, whose wait is that service's
+    /// answer about the resource itself.
+    pub awaited_operation: Option<String>,
     /// The instant a pass CLAIMED the creation this barrier is WITHHOLDING
     /// ([`Awaited::Deferred`]), or `None` while none has.
     ///
@@ -229,6 +255,7 @@ impl StabilisationBarrier {
             released_at: None,
             provider_request: pending.provider_request.clone(),
             provider_response: None,
+            awaited_operation: pending.awaited_operation.clone(),
             resumed_at: None,
             putting_back,
         }
@@ -296,7 +323,12 @@ impl StabilisationBarrier {
         let window = match self.awaited {
             // A change the owning service has accepted is waited out for as long as a
             // creation is: both wait for that service to report the resource in the state it
-            // serves traffic in.
+            // serves traffic in. A change that service is carrying out as an OPERATION of its
+            // own runs for the span the caller's configuration asked for, which is the window
+            // such a wait is held for instead ([`OPERATION_STABILISATION_WINDOW`]).
+            Awaited::Ready | Awaited::Updated if self.awaited_operation.is_some() => {
+                OPERATION_STABILISATION_WINDOW
+            }
             Awaited::Ready | Awaited::Updated => CREATE_STABILISATION_WINDOW,
             // A creation that has not started yet is held for the same window a started one
             // is — but that window is not CHECKED while the resource is still waiting for

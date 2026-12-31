@@ -9,8 +9,8 @@
 //! served chunk is the fragment's archived document with that metadata written
 //! into it — the frames and the track declarations the producer ingested,
 //! unchanged, plus the three tags a client maps chunks back to fragments by. A
-//! timestamp tag states epoch milliseconds, the unit the live chunks of the same
-//! stream state their `AWS_KINESISVIDEO_*` timestamps in.
+//! timestamp tag states epoch seconds with three decimal places, the unit and the
+//! resolution `ListFragments` reports the same fragment's instants at.
 //!
 //! Every case here drives the real router through
 //! [`super::seeded`]'s archive, so what is asserted is what a client's demuxer
@@ -25,20 +25,17 @@ use webm_iterable::matroska_spec::{Master, MatroskaSpec};
 use webm_iterable::WebmIterator;
 
 use super::{
-    content_type, fragment_number, media, media_units, producer_secs, seeded, server_secs, Harness,
-    STREAM,
+    body_json, content_type, fragment_number, media, media_units, producer_secs, seeded,
+    server_secs, Harness, STREAM, T0_SECS,
 };
 
-/// The three tag names the payload documentation states the returned chunks
-/// include, spelled as it spells them
-/// (`smithy_query(query="doc",shape="GetMediaForFragmentListOutput",member="Payload")`:
-/// "AWS_KINESISVIDEO_FRAGMENT_NUMBER - Fragment number returned in the chunk.",
-/// "AWS_KINESISVIDEO_SERVER_SIDE_TIMESTAMP - Server-side timestamp of the
-/// fragment.", "AWS_KINESISVIDEO_PRODUCER_SIDE_TIMESTAMP - Producer-side
-/// timestamp of the fragment.").
+/// The three tag names a served chunk carries its fragment's metadata under: the
+/// fragment number, the server-side instant and the producer-side instant, under
+/// the names a Kinesis Video Streams reader client reads them by — the same three
+/// the live media plane of one stream frames its own chunks with.
 const FRAGMENT_NUMBER_TAG: &str = "AWS_KINESISVIDEO_FRAGMENT_NUMBER";
-const SERVER_SIDE_TIMESTAMP_TAG: &str = "AWS_KINESISVIDEO_SERVER_SIDE_TIMESTAMP";
-const PRODUCER_SIDE_TIMESTAMP_TAG: &str = "AWS_KINESISVIDEO_PRODUCER_SIDE_TIMESTAMP";
+const SERVER_TIMESTAMP_TAG: &str = "AWS_KINESISVIDEO_SERVER_TIMESTAMP";
+const PRODUCER_TIMESTAMP_TAG: &str = "AWS_KINESISVIDEO_PRODUCER_TIMESTAMP";
 
 /// How many metadata tags one served chunk carries.
 const TAGS_PER_CHUNK: usize = 3;
@@ -115,19 +112,26 @@ fn walk(case: &str, payload: &[u8]) -> Served {
     seen
 }
 
+/// `millis` since the epoch as a timestamp tag states it: epoch seconds with
+/// three decimal places, the millisecond the archive recorded.
+fn epoch_seconds_text(millis: i64) -> String {
+    let sign = if millis < 0 { "-" } else { "" };
+    let magnitude = millis.unsigned_abs();
+    format!("{sign}{}.{:03}", magnitude / 1_000, magnitude % 1_000)
+}
+
 /// The metadata the `index`-th seeded fragment's chunk must carry: its number and
-/// its two recorded instants, each as the epoch milliseconds the archive stamped
-/// it at.
+/// its two recorded instants, each as the epoch seconds the archive stamped it at.
 fn expected_tags(index: u64) -> Vec<(String, String)> {
     vec![
         (FRAGMENT_NUMBER_TAG.to_string(), fragment_number(index)),
         (
-            SERVER_SIDE_TIMESTAMP_TAG.to_string(),
-            (server_secs(index) * 1_000).to_string(),
+            SERVER_TIMESTAMP_TAG.to_string(),
+            epoch_seconds_text(server_secs(index) * 1_000),
         ),
         (
-            PRODUCER_SIDE_TIMESTAMP_TAG.to_string(),
-            (producer_secs(index) * 1_000).to_string(),
+            PRODUCER_TIMESTAMP_TAG.to_string(),
+            epoch_seconds_text(producer_secs(index) * 1_000),
         ),
     ]
 }
@@ -268,22 +272,29 @@ async fn the_metadata_timestamps_are_the_archives_own_recorded_instants() {
     // rule generalises over the instant, so the rows differ in whether the
     // recorded value has a sub-second part, and in how far from the epoch it is.
     let cases: Vec<(&str, i64, i64, &str, &str)> = vec![
-        ("the epoch itself", 0, 0, "0", "0"),
-        ("a sub-second instant", 123, 1_500, "123", "1500"),
-        ("a whole second", 7_000, 8_000, "7000", "8000"),
+        ("the epoch itself", 0, 0, "0.000", "0.000"),
+        ("a sub-second instant", 123, 1_500, "0.123", "1.500"),
+        ("a whole second", 7_000, 8_000, "7.000", "8.000"),
         (
             "an instant with milliseconds",
             1_761_000_000_123,
             1_761_000_060_987,
-            "1761000000123",
-            "1761000060987",
+            "1761000000.123",
+            "1761000060.987",
         ),
         (
             "an instant far ahead of it",
             4_102_444_800_001,
             4_102_444_800_999,
-            "4102444800001",
-            "4102444800999",
+            "4102444800.001",
+            "4102444800.999",
+        ),
+        (
+            "an instant before the epoch",
+            -1_500,
+            -500,
+            "-1.500",
+            "-0.500",
         ),
     ];
 
@@ -306,14 +317,8 @@ async fn the_metadata_timestamps_are_the_archives_own_recorded_instants() {
         let seen = walk(case, &payload);
         let expected = vec![
             (FRAGMENT_NUMBER_TAG.to_string(), number),
-            (
-                SERVER_SIDE_TIMESTAMP_TAG.to_string(),
-                server_text.to_string(),
-            ),
-            (
-                PRODUCER_SIDE_TIMESTAMP_TAG.to_string(),
-                producer_text.to_string(),
-            ),
+            (SERVER_TIMESTAMP_TAG.to_string(), server_text.to_string()),
+            (PRODUCER_TIMESTAMP_TAG.to_string(), producer_text.to_string()),
         ];
         assert_eq!(
             seen.tags, expected,
@@ -321,6 +326,133 @@ async fn the_metadata_timestamps_are_the_archives_own_recorded_instants() {
             seen.tags
         );
     }
+}
+
+/// The epoch seconds `ListFragments` reported in `member` of one fragment, to the
+/// three decimal places a timestamp tag states — the form a client compares the
+/// two views of one archive record in.
+fn reported_seconds(case: &str, fragment: &serde_json::Value, member: &str) -> String {
+    let seconds = fragment[member].as_f64().unwrap_or_else(|| {
+        panic!("case {case}: expected {member} as epoch seconds, got {fragment:?}")
+    });
+    format!("{seconds:.3}")
+}
+
+/// RULE: the instants a served chunk's timestamp tags state are the instants
+/// `ListFragments` reports for that same fragment number — one archived record
+/// read two ways, so the two views cannot drift.
+#[tokio::test]
+async fn the_chunk_timestamp_tags_state_the_instants_list_fragments_reports() {
+    let harness = seeded();
+    let case = "the fragments the archive reports";
+    // (case, producer millis, server millis) — the rows differ in where each
+    // instant falls inside its second, which is what the rendering generalises
+    // over: whole seconds, a sub-second part a decimal fraction of a second
+    // cannot hold exactly, and a part at either end of the millisecond range.
+    let rows: Vec<(&str, i64, i64)> = vec![
+        (
+            "whole seconds",
+            (T0_SECS + 500) * 1_000,
+            (T0_SECS + 560) * 1_000,
+        ),
+        (
+            "a sub-second part a decimal fraction cannot hold exactly",
+            (T0_SECS + 501) * 1_000 + 484,
+            (T0_SECS + 561) * 1_000 + 7,
+        ),
+        (
+            "the first and the last millisecond of a second",
+            (T0_SECS + 502) * 1_000 + 1,
+            (T0_SECS + 562) * 1_000 + 999,
+        ),
+    ];
+
+    let mut numbers: Vec<String> = Vec::new();
+    for (row, (row_case, producer_millis, server_millis)) in rows.iter().enumerate() {
+        let number = fragment_number(120 + row as u64);
+        seed(
+            &harness,
+            row_case,
+            StoredFragment::new(
+                number.clone(),
+                from_epoch_millis(*producer_millis),
+                from_epoch_millis(*server_millis),
+                2_000,
+                media(0),
+            ),
+        );
+        numbers.push(number);
+    }
+
+    // What the archive REPORTS for exactly those fragments, over a window that
+    // holds them and none of the stream's other media.
+    let listed = harness
+        .post(
+            "/listFragments",
+            &serde_json::json!({
+                "StreamName": STREAM,
+                "FragmentSelector": {
+                    "FragmentSelectorType": "PRODUCER_TIMESTAMP",
+                    "TimestampRange": {
+                        "StartTimestamp": T0_SECS + 499,
+                        "EndTimestamp": T0_SECS + 510,
+                    },
+                },
+            }),
+        )
+        .await;
+    assert_eq!(
+        listed.status().as_u16(),
+        200,
+        "case {case}: expected HTTP 200, got {} with body {:?}",
+        listed.status(),
+        String::from_utf8_lossy(listed.body())
+    );
+    let reported = body_json(&listed);
+    let fragments = reported["Fragments"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let listed_numbers: Vec<String> = fragments
+        .iter()
+        .map(|fragment| {
+            fragment["FragmentNumber"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        listed_numbers, numbers,
+        "case {case}: expected the archive to report {numbers:?}, got {listed_numbers:?}"
+    );
+
+    // And the chunks served for them carry those same instants, fragment for
+    // fragment, in the order the request named them.
+    let payload = served(&harness, case, &numbers).await;
+    let seen = walk(case, &payload);
+    let expected: Vec<(String, String)> = fragments
+        .iter()
+        .zip(numbers.iter())
+        .flat_map(|(fragment, number)| {
+            vec![
+                (FRAGMENT_NUMBER_TAG.to_string(), number.clone()),
+                (
+                    SERVER_TIMESTAMP_TAG.to_string(),
+                    reported_seconds(case, fragment, "ServerTimestamp"),
+                ),
+                (
+                    PRODUCER_TIMESTAMP_TAG.to_string(),
+                    reported_seconds(case, fragment, "ProducerTimestamp"),
+                ),
+            ]
+        })
+        .collect();
+    assert_eq!(
+        seen.tags, expected,
+        "case {case}: expected the instants the archive reports, got {:?}",
+        seen.tags
+    );
 }
 
 /// RULE: the metadata of a chunk is the metadata of the fragment it is served
@@ -365,12 +497,12 @@ async fn a_chunk_already_carrying_the_metadata_is_served_with_one_set_of_it() {
         vec![
             (FRAGMENT_NUMBER_TAG.to_string(), number),
             (
-                SERVER_SIDE_TIMESTAMP_TAG.to_string(),
-                "1761000560750".to_string()
+                SERVER_TIMESTAMP_TAG.to_string(),
+                "1761000560.750".to_string()
             ),
             (
-                PRODUCER_SIDE_TIMESTAMP_TAG.to_string(),
-                "1761000500250".to_string()
+                PRODUCER_TIMESTAMP_TAG.to_string(),
+                "1761000500.250".to_string()
             ),
         ],
         "case {case}: expected the metadata of the fragment it was served for, got {:?}",
@@ -467,8 +599,8 @@ async fn a_producers_own_tags_survive_beside_the_services_metadata() {
         ProducerTagRow {
             case: "a group of nothing but stale service tags",
             written: vec![
-                (SERVER_SIDE_TIMESTAMP_TAG, "1"),
-                (PRODUCER_SIDE_TIMESTAMP_TAG, "2"),
+                (SERVER_TIMESTAMP_TAG, "1"),
+                (PRODUCER_TIMESTAMP_TAG, "2"),
             ],
             kept: Vec::new(),
         },
@@ -498,12 +630,12 @@ async fn a_producers_own_tags_survive_beside_the_services_metadata() {
         expected.extend([
             (FRAGMENT_NUMBER_TAG.to_string(), number),
             (
-                SERVER_SIDE_TIMESTAMP_TAG.to_string(),
-                "1761001060250".to_string(),
+                SERVER_TIMESTAMP_TAG.to_string(),
+                "1761001060.250".to_string(),
             ),
             (
-                PRODUCER_SIDE_TIMESTAMP_TAG.to_string(),
-                "1761001000500".to_string(),
+                PRODUCER_TIMESTAMP_TAG.to_string(),
+                "1761001000.500".to_string(),
             ),
         ]);
         assert_eq!(

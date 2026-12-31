@@ -231,9 +231,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Which task is started follows the request's own members and this service's state,
-        // so nothing about the request's metadata is read.
-        let _ = ctx;
         let now = ::std::time::SystemTime::now();
 
         // Every rule the model states in prose is checked before anything is minted or
@@ -367,6 +364,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
         instance.task_contacts.insert(contact_id.clone(), record);
+        drop(store);
+
+        // "Initiates a flow to start a new task contact": the contact is then RUN through the
+        // flow this start named — every action of it executes against this contact, and what
+        // the flow sets on the contact is what a later read of it reports
+        // ([`crate::state::run_contact_flow`]). The run proceeds on its own, because this call
+        // answers with the identifier of the contact it started rather than with the flow's
+        // outcome.
+        crate::state::start_contact_flow_run(&self.engine, ctx, &input.instance_id, &contact_id);
 
         Ok(StartTaskContactOutput {
             contact_id: Some(contact_id),

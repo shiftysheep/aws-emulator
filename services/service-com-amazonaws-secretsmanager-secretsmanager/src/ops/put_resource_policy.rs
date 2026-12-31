@@ -258,9 +258,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // And its statements have to name principals this service can grant to or deny: an
-        // identifier that is no principal of any account — a bare role name, a
-        // half-written ARN — is a principal this service does not support, and the
+        // And its statements have to name their principals by an identity rather than by a
+        // pattern: the wildcard names every principal only as the whole identifier, so one
+        // that merely carries a wildcard is read as no principal at all and the document is
+        // refused for its SYNTAX rather than for the principal it names
+        // ([`crate::state::names_a_patterned_policy_principal`]) — the same sentence the
+        // validating channel states for the same condition.
+        if crate::state::names_a_patterned_policy_principal(&policy) {
+            return Err(
+                PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(crate::state::MALFORMED_POLICY_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // And the identifiers those elements name have to be principals this service can
+        // grant to or deny: an identifier that is no principal of any account — a bare role
+        // name, a half-written ARN — is a principal this service does not support, and the
         // document carrying it is refused under the sentence for that condition rather
         // than attached ([`crate::state::names_an_unusable_policy_principal`]; a principal
         // in ANOTHER account is attached instead, because sharing the secret with one is

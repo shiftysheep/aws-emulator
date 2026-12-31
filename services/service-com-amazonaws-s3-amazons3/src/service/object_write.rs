@@ -552,16 +552,20 @@ pub struct AskedEncryption {
 /// A request that breaks several of these rules at once earns exactly one refusal, and WHICH is
 /// fixed (recorded responses):
 ///
-/// 1. the CUSTOMER-PROVIDED key it supplied (`state::requested_customer_key` holds the order its
-///    own three members are judged in) — the secret S3 is asked to encrypt with is answered for
-///    before anything the S3-managed members say, so a set supplying no usable key is told so
-///    whatever else the request carried;
+/// 1. the FORM of the CUSTOMER-PROVIDED key it supplied (`state::supplied_customer_key` holds
+///    the order its own three members are judged in) — the secret S3 is asked to encrypt with is
+///    answered for before anything the S3-managed members say, so a set supplying no usable key
+///    is told so whatever else the request carried;
 /// 2. the encryption CONTEXT's own encoding: "a Base64-encoded string holding a UTF-8 encoded
 ///    JSON of additional encryption context key-value pairs"
 ///    (`PutObjectRequest$SSEKMSEncryptionContext`) — anything else is a value KMS could never be
 ///    handed, which is answered for the VALUE before the combination it was sent in;
 /// 3. a member only SSE-KMS has, stated without an SSE-KMS algorithm ([`kms_only_member_refusal`]);
-/// 4. and last the algorithm itself, where it names a method S3 does not implement
+/// 4. the VALUES that key's members carry — the integrity check its digest exists for and whether
+///    its algorithm is one S3 serves (`state::SuppliedCustomerKey::checked`) — after 3, because a
+///    write whose key is missing its digest BESIDE a KMS-only member is told to make the header
+///    carry an SSE-KMS value rather than about a digest of its own key (recorded response);
+/// 5. and last the algorithm itself, where it names a method S3 does not implement
 ///    ([`unsupported_encryption_method`]) — after 3, because a request naming such a value
 ///    BESIDE a KMS-only member is told to make the header carry an SSE-KMS value rather than
 ///    that the value it sent is unsupported (recorded response).
@@ -585,7 +589,7 @@ pub fn asked_encryption<E>(
         ..stated
     }
     .stated();
-    let customer_key = state::requested_customer_key(
+    let supplied = state::supplied_customer_key(
         stated.customer_algorithm,
         stated.customer_key,
         stated.customer_key_md5,
@@ -606,6 +610,10 @@ pub fn asked_encryption<E>(
     if let Some(refusal) = kms_only_member_refusal(&managed) {
         return Err(refusal);
     }
+    let customer_key = supplied
+        .map(state::SuppliedCustomerKey::checked)
+        .transpose()
+        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
     if let Some(algorithm) = stated
         .algorithm
         .filter(|algorithm| !crate::ops::types::SERVER_SIDE_ENCRYPTION_VALUES.contains(algorithm))

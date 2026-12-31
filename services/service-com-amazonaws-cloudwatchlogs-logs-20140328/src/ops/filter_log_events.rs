@@ -269,9 +269,17 @@ impl Scan {
                 .filter_pattern
                 .clone()
                 .unwrap_or_else(|| resumed.map(|scan| scan.filter_pattern.clone()).unwrap_or_default()),
-            forward: input
-                .start_from_head
-                .unwrap_or_else(|| resumed.is_none_or(|scan| scan.forward)),
+            // The DIRECTION belongs to the enumeration the token was minted for, so a
+            // continuation keeps the direction of its first page whatever its own
+            // `startFromHead` says: the token carries a position in ONE walk over the selected
+            // events, which only that walk's direction can be resumed in. A request that mints
+            // a token takes the direction it names, defaulting to the one the member documents
+            // ("If the value is true, the earliest log events are returned first [...] The
+            // default value is true").
+            forward: match resumed {
+                Some(scan) => scan.forward,
+                None => input.start_from_head.unwrap_or(true),
+            },
         }
     }
 

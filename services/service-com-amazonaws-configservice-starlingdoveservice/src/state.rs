@@ -2934,6 +2934,12 @@ pub use snapshot_delivery::*;
 pub mod delivery_authorization;
 pub use delivery_authorization::*;
 
+// The object Config WRITES into that bucket before it takes the channel — the writability
+// probe — lives in `state/delivery_probe.rs`, re-exported here like the modules above so a
+// handler reaches its names as `crate::state::<name>`.
+pub mod delivery_probe;
+pub use delivery_probe::*;
+
 // What a RECORDED configuration item is STREAMED as — the change notification the delivery
 // channel publishes to its Amazon SNS topic, carrying the item and the diff from the item
 // it replaced — lives in `state/change_notification.rs`, re-exported here like the modules
@@ -3162,15 +3168,17 @@ pub fn mint_conformance_pack_id() -> String {
 const CONFORMANCE_PACK_ID_CHARS: usize = 9;
 
 /// The `configSnapshotId` of a configuration-snapshot delivery scheduled in this
-/// emulator: sixteen opaque base-36 characters, the same shape this service's other
-/// server-assigned ids take (see [`mint_recorder_id`]). The model constrains
-/// `DeliverConfigSnapshotResponse$configSnapshotId` to a plain `String`, so the only
-/// requirement is that it identifies one snapshot.
+/// emulator: a canonical hyphenated uuid, written the one way every uuid this crate
+/// reports is written ([`uuid_id`], [`UUID_GROUPS`]).
 ///
-/// DRAWN ([`opaque_id`]) rather than derived from how many snapshots have been
-/// delivered.
+/// The model constrains `DeliverConfigSnapshotResponse$configSnapshotId` to a plain
+/// `String`, so its TEXT is recorded behaviour: Config hands back a lowercase 8-4-4-4-12
+/// uuid, and the delivered snapshot object's key carries that same id — so a client that
+/// parses the id, or locates the delivered object by it, reads the form AWS publishes.
+///
+/// DRAWN ([`uuid_id`]) rather than derived from how many snapshots have been delivered.
 pub fn mint_config_snapshot_id() -> String {
-    opaque_id(RECORDER_ID_CHARS)
+    uuid_id()
 }
 
 /// The DNS suffix every Amazon Web Services service principal ends with, which is

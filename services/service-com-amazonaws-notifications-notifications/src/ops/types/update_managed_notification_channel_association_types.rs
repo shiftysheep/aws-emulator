@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-notifications-notifications.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.notifications#UpdateManagedNotificationChannelAssociationRequest")]
+// `ManagedNotificationChannelIdentifier` admits one account-contact keyword more than the
+// model snapshot declares, so THIS input is declared from the overlay model beside the
+// snapshot (`smithy-model/LOCAL-ADDITIONS.md`). Everything else about the declaration — the
+// member list, the targets, the `@required` markings, the schema the boundary walk validates
+// against — is generated exactly as it is for a shape declared from the snapshot.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.notifications#UpdateManagedNotificationChannelAssociationRequest",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateManagedNotificationChannelAssociationInput {
     pub managed_notification_configuration_arn: String,

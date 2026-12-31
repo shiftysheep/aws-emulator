@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopAdvancedPromptOptimizationJob
-//! Stops one stored advanced prompt optimization job: it moves the job
-//! `ops/create_advanced_prompt_optimization_job.rs` minted to `Stopping` and records when
-//! the clock owes it `Stopped`, which
-//! `ops/get_advanced_prompt_optimization_job.rs` then reports. This is the ONLY file to
+//! Stops one stored advanced prompt optimization job: the wind-down is performed by this
+//! call, so the job `ops/create_advanced_prompt_optimization_job.rs` minted reaches the
+//! terminal `Stopped` here — no optimization of it is in flight between two calls, so a stop
+//! has nothing left to carry out asynchronously — and
+//! `ops/get_advanced_prompt_optimization_job.rs` then reports it. This is the ONLY file to
 //! touch for this operation.
 //!
 //! "Stops an advanced prompt optimization job that is in progress"
@@ -194,8 +195,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Stopping is asynchronous, so the job is reported `Stopping` from here onwards and
-        // the clock owes it the terminal status.
+        // Stopping is performed by this call: the job has wound down by the time this
+        // answers, so it is reported in the terminal status from here onwards.
         job.stop(now);
         Ok(StopAdvancedPromptOptimizationJobOutput {})
     }

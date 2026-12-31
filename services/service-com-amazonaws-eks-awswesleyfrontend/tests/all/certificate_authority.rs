@@ -28,7 +28,10 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, encode_label, read_until, Answer};
+use crate::wire::{
+    already_due, call, emulator, emulator_with_engine, encode_label, hold_cluster_activation,
+    hold_cluster_creating, hold_every_owed_move, not_yet_due, read_until, Answer,
+};
 
 /// The region every request in this suite is signed for, except where a case
 /// deliberately uses another one.
@@ -577,7 +580,7 @@ async fn the_certificate_authority_eks_provisions_with_a_cluster_is_the_signer()
 
 #[tokio::test]
 async fn an_appended_authority_distributes_once_the_clock_owes_it() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cases = [("first cluster", "dist-a"), ("second cluster", "dist-b")];
 
     for (case, cluster) in cases {
@@ -625,8 +628,10 @@ async fn an_appended_authority_distributes_once_the_clock_owes_it() {
             appended.body["certificateAuthority"]["distributionStatus"]
         );
 
-        // A caller MUTATING straight after the append still finds the cluster under
-        // the update that distribution IS: the window it runs in is never zero.
+        // A caller MUTATING while the clock still owes the distribution finds the cluster
+        // under the update that distribution IS. The window is DRIVEN rather than raced
+        // ([`hold_every_owed_move`]).
+        hold_every_owed_move(&engine, REGION, not_yet_due());
         let refused = append_authority(&router, REGION, cluster, Some("token-second")).await;
         assert_eq!(
             (refused.status, refused.error_type.as_deref()),
@@ -639,6 +644,9 @@ async fn an_appended_authority_distributes_once_the_clock_owes_it() {
         appended_ids.push((case, cluster, id, token, update_id));
     }
 
+    // And the clock is driven past the instant each of those moves was owed at, so the
+    // reads below find them made.
+    hold_every_owed_move(&engine, REGION, already_due());
     for (case, cluster, id, token, update_id) in &appended_ids {
         let described = read_until(
             case,
@@ -726,7 +734,7 @@ async fn an_appended_authority_distributes_once_the_clock_owes_it() {
 
 #[tokio::test]
 async fn a_cluster_holds_at_most_the_documented_number_of_authorities() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cases = [("one cluster", "ceiling-a"), ("another", "ceiling-b")];
 
     for (case, cluster) in cases {
@@ -757,7 +765,9 @@ async fn a_cluster_holds_at_most_the_documented_number_of_authorities() {
                 &answer.body["certificateAuthority"]["id"],
             ));
 
-            // While that update runs the cluster takes no other: one at a time.
+            // While that update runs the cluster takes no other: one at a time. The
+            // window is DRIVEN rather than raced ([`hold_every_owed_move`]).
+            hold_every_owed_move(&engine, REGION, not_yet_due());
             let during = append_authority(&router, REGION, cluster, Some("tok-concurrent")).await;
             assert_eq!(
                 during.status, 409,
@@ -769,7 +779,7 @@ async fn a_cluster_holds_at_most_the_documented_number_of_authorities() {
                 Some("ResourceInUseException"),
                 "case {case:?}: expected ResourceInUseException, got {during:?}"
             );
-            settle(CA_DISTRIBUTION_DELAY).await;
+            hold_every_owed_move(&engine, REGION, already_due());
         }
 
         let past = append_authority(&router, REGION, cluster, Some("tok-past-ceiling")).await;
@@ -1041,7 +1051,7 @@ async fn unknown_clusters_and_authorities_are_not_found() {
 
 #[tokio::test]
 async fn a_cluster_that_is_not_active_refuses_the_append() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cases = [("one cluster", "settling-ca-a"), ("another", "settling-ca-b")];
 
     for (case, cluster) in cases {
@@ -1056,6 +1066,9 @@ async fn a_cluster_that_is_not_active_refuses_the_append() {
             "case {case:?}: a brand new cluster is CREATING, got {:?}",
             created.body["cluster"]["status"]
         );
+        // The cluster is HELD where the create left it, so the state error of that
+        // span is read rather than raced ([`hold_cluster_creating`]).
+        hold_cluster_creating(&engine, REGION, cluster);
 
         // The transient state is observable, so its state error is too.
         let refused = append_authority(&router, REGION, cluster, Some("tok-creating")).await;
@@ -1070,7 +1083,16 @@ async fn a_cluster_that_is_not_active_refuses_the_append() {
         );
     }
 
-    settle(CLUSTER_ACTIVATION_DELAY).await;
+    // And the clock is driven PAST the instant each cluster was owed `ACTIVE` at, so
+    // the next call materialises that move.
+    for (_, cluster) in cases {
+        hold_cluster_activation(
+            &engine,
+            REGION,
+            cluster,
+            std::time::SystemTime::now() - Duration::from_secs(1),
+        );
+    }
 
     for (case, cluster) in cases {
         // Once the clock has made the cluster ACTIVE the same call is accepted — and

@@ -237,9 +237,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stage.to_string(),
                 tested.code.clone(),
                 tested.to_summary(&function.name, &function.id, &function.arn),
+                // WHICH runtime the stored configuration names, which decides the language
+                // version its code is read in and the globals the run is prepared with — read
+                // from the stage that is being tested, as its code is.
+                crate::state::FunctionEnvironment::of_connection(&tested.config),
             )
         };
-        let (stage, code, connection_function_summary) = prepared;
+        let (stage, code, connection_function_summary, environment) = prepared;
 
         // "The connection object" is the connection the code is run over: the service puts
         // it in scope for that code, so a payload that is not a JSON object describes no
@@ -259,7 +263,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bound the runtime module declares, on a blocking thread. The connection is put in
         // scope for that code, and the decision it takes on it is what the run
         // produced.
-        let run = crate::state::run_connection_function(code, connection_object).await;
+        let run =
+            crate::state::run_connection_function(code, connection_object, environment).await;
         let compute_utilization = run.compute_utilization();
 
         // One record per invocation: which connection function and stage ran and what the run
@@ -277,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it ([`crate::state::FunctionOutcome::reported`]): a result carries BOTH the object
         // the run produced and the error message it reported, so a client reading either member
         // finds it on every test that is answered at all.
-        let reported = match run.outcome.reported() {
+        let reported = match run.reported() {
             Ok(reported) => reported,
             // The run did not happen at all, so there is no result to report and nothing is
             // known about the code: the test produced no result, which is the modelled
@@ -311,9 +316,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // reported no error.
                 connection_function_error_message: Some(reported.error_message),
                 // "The connection function output" — the DECISION the code took about the
-                // connection: the connection status it set and the custom log data it was
-                // taken with, and the empty JSON object for a run that took no decision at
-                // all.
+                // connection: the connection status it set and the custom log data it
+                // attached to that connection, which is reported whether or not a decision
+                // followed it.
                 connection_function_output: Some(reported.output),
             }),
         })
@@ -343,6 +348,7 @@ fn outcome_kind(outcome: &crate::state::FunctionOutcome) -> &'static str {
     match outcome {
         crate::state::FunctionOutcome::Returned(_) => "decided about the connection",
         crate::state::FunctionOutcome::Failed(_) => "failed",
+        crate::state::FunctionOutcome::Fault(_) => "stopped by the runtime",
         crate::state::FunctionOutcome::Unanswered => "decided nothing",
         crate::state::FunctionOutcome::Unavailable(_) => "not run",
     }

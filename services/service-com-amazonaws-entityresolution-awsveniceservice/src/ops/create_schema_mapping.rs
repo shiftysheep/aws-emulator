@@ -210,7 +210,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The list-wide rules the model cannot express are decided BEFORE the store is
         // touched, so a refused create leaves it exactly as it was and no schema this
-        // service holds is one AWS would have refused.
+        // service holds is one AWS would have refused. A tag key outside `TagKey`'s
+        // modelled `@length` is refused the same way, and for the same reason: the
+        // validating walk ahead of this handler reports every modelled constraint except
+        // the ones a map's KEY shape declares ([`crate::state::tag_key_refusal`]).
+        if let Some(message) = input
+            .tags
+            .as_ref()
+            .and_then(|tags| crate::state::tag_key_refusal(crate::state::TAGS_MEMBER, tags))
+        {
+            return Err(CreateSchemaMappingErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         if let Some(message) =
             crate::state::unique_id_cardinality_defect(&input.mapped_input_fields)
         {

@@ -50,16 +50,18 @@ const NOT_FOUND: (u16, &str) = (404, "NotFoundException");
 const ACCEPTED: u16 = 202;
 
 /// One packaging format of `CreatePackagingConfiguration`: the wire name of its package
-/// block, the wire name of the `required` manifest list inside it, how the refusal's
-/// message spells that list's path, and the parent-manifest file extension that
+/// block, the wire name of the `required` manifest list inside it, the name the model
+/// declares that list under (which is how a refusal keys a member below the block), how the
+/// refusal's message spells that list's path, and the parent-manifest file extension that
 /// format's `EgressEndpoint$Url` carries.
 ///
-/// The first three columns come from the model (the `jsonName`s of the four package
-/// blocks and of their manifest lists); the extension is the manifest kind each format
-/// publishes (HLS and CMAF an HLS playlist, DASH an MPD, MSS a server manifest).
+/// The first four columns come from the model (the `jsonName`s of the four package blocks,
+/// and the names and `jsonName`s of their manifest lists); the extension is the manifest kind
+/// each format publishes (HLS and CMAF an HLS playlist, DASH an MPD, MSS a server manifest).
 struct Format {
     block: &'static str,
     list: &'static str,
+    declared_list: &'static str,
     message_path: &'static str,
     suffix: &'static str,
 }
@@ -69,34 +71,39 @@ const FORMATS: [Format; 4] = [
     Format {
         block: "hlsPackage",
         list: "hlsManifests",
+        declared_list: "HlsManifests",
         message_path: "hls_package.hls_manifests",
         suffix: "m3u8",
     },
     Format {
         block: "dashPackage",
         list: "dashManifests",
+        declared_list: "DashManifests",
         message_path: "dash_package.dash_manifests",
         suffix: "mpd",
     },
     Format {
         block: "cmafPackage",
         list: "hlsManifests",
+        declared_list: "HlsManifests",
         message_path: "cmaf_package.hls_manifests",
         suffix: "m3u8",
     },
     Format {
         block: "mssPackage",
         list: "mssManifests",
+        declared_list: "MssManifests",
         message_path: "mss_package.mss_manifests",
         suffix: "ism/Manifest",
     },
 ];
 
 impl Format {
-    /// The wire path the refusal attributes itself to: the list's name under the block
-    /// it arrived in.
+    /// The path the refusal attributes itself to: the list under the block it arrived in,
+    /// the block under the name it travels on the wire and the list under the name the
+    /// model declares it with.
     fn member(&self) -> String {
-        format!("{}.{}", self.block, self.list)
+        format!("{}.{}", self.block, self.declared_list)
     }
 
     /// A `CreatePackagingConfiguration` body for `id` in `group` carrying this format's

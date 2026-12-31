@@ -318,17 +318,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
         }
 
-        // A regular expression a rule carries has to BE a regular expression, by the
-        // same judgement the pattern-set path makes: the modelled constraints on a
-        // `RegexString` bound its length only, so an expression that does not parse is
-        // refused here, before any rule is stored, and the refusal names it.
-        if let Some(pattern) =
-            crate::state::unparseable_rule_regex(input.rules.as_deref().unwrap_or_default())
+        // A regular expression a rule carries has to be one WAF HOLDS and can inspect
+        // requests with: the per-pattern character quota bounds how long it may be, and
+        // an expression that does not parse is refused here — the modelled constraints on
+        // a `RegexString` bound its length only — before any rule is stored
+        // (`crate::state::rule_regex_refusal`).
+        if let Some(refusal) =
+            crate::state::rule_regex_refusal(input.rules.as_deref().unwrap_or_default())
         {
-            return Err(CreateWebACLErrorModeled::WAFInvalidParameterException(
-                crate::state::invalid_regex_exception(crate::state::FIELD_STATEMENT, pattern),
-            )
-            .into());
+            return Err(refusal
+                .refuse(
+                    CreateWebACLErrorModeled::WAFLimitsExceededException,
+                    CreateWebACLErrorModeled::WAFInvalidParameterException,
+                )
+                .into());
         }
 
         // A `ChallengeConfig` is "available at the web ACL level and in each rule",
@@ -404,10 +407,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
-        // A data protection names the request component it protects, and the three field
-        // types that address ONE key of a component name WHICH key in `FieldKeys`: a
-        // protection of one of those types that names no key protects nothing at all, so
-        // the create is refused rather than storing a configuration that redacts nothing
+        // A `FieldToProtect` names the request component to protect and, where that
+        // component is protected entry by entry, the keys to protect in it: the pair is
+        // read together, so a whole-component field carrying keys and a per-entry field
+        // carrying none are both refused rather than storing a configuration that redacts
+        // nothing or one WAF has no concept of
         // (`crate::state::data_protection_refusal`).
         if let Some(refusal) =
             crate::state::data_protection_refusal(input.data_protection_config.as_ref())

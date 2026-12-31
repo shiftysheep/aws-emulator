@@ -347,8 +347,8 @@ async fn both_vendor_families_are_reported_as_managed_products() {
                 panic!("case {case:?}: the seller's listing must be reported, got {response}");
             };
             // The listing's own text, in the seller's published words: its title and
-            // the one-line summary its seller publishes it with, both carried by
-            // every entry of the catalogue.
+            // the one-line summary its seller publishes it with, each carried by the
+            // entries the catalogue states it for and left out of the rest.
             assert_eq!(
                 product["ProductTitle"],
                 json!(product_title),

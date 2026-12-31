@@ -31,17 +31,16 @@
 //! mounted in `core/router/tests/all/ds_create_hybrid_ad_from_its_assessment_and_secret.rs`.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_directoryservice_directoryservice_20150416::state;
-use service_com_amazonaws_directoryservice_directoryservice_20150416::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::directory_lifecycle::PAST_ONE_SPAN;
 use crate::harness::{
-    call, delete_directory_and_wait, ok, poll_until_in_service, refused, service, string,
+    call, delete_directory_and_wait, ok, poll_until_in_service, refused, service,
+    service_with_its_store, string,
 };
 
 /// A password satisfying the modelled `Password` pattern, so the `CreateDirectory`
@@ -1181,25 +1180,14 @@ const ABSENT_ASSESSMENT_IDS: [&str; 3] = [
 const SECRET_ARN: &str =
     "arn:aws:secretsmanager:us-east-1:000000000000:secret:hybrid-ad-service-account-AbCdEf";
 
-/// This service and the engine it holds its records in, which is [`service`] plus a handle on
-/// that engine.
+/// Why the rows below reach for [`service_with_its_store`] rather than [`service`]:
+/// `CreateHybridAD` requires an assessment in the `SUCCESS` status, and NO operation of this
+/// service produces one — an assessment "checks compatibility and connectivity of the
+/// self-managed AD environment", a run this emulator cannot perform, so every assessment it
+/// starts settles `FAILED` (the transition rows above pin that). So the record is seeded
+/// through the service's own store and its own id minting, which needs a handle on the engine,
+/// and every assertion about the create is then read back over the wire.
 ///
-/// Needed for the rows below that create a hybrid directory: `CreateHybridAD` requires an
-/// assessment in the `SUCCESS` status, and NO operation of this service produces one — an
-/// assessment "checks compatibility and connectivity of the self-managed AD environment", a
-/// run this emulator cannot perform, so every assessment it starts settles `FAILED` (the
-/// transition rows above pin that). So the record is seeded through the service's own store
-/// and its own id minting, and every assertion about the create is then read back over the
-/// wire.
-fn service_with_its_store() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // These rows exercise handler behaviour, not request signing.
-    router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    (router, engine)
-}
-
 /// Seed a SUCCESSFUL assessment of one self-managed environment and answer its id.
 ///
 /// `dns_name` is the domain the assessment validated — `None` for a record that validated

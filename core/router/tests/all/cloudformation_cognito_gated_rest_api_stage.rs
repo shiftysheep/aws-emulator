@@ -497,7 +497,7 @@ fn a_template_deployed_user_pool_gated_stage_serves_its_integration() {
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
                 let mut router = aws_emulator_router::build_router(engine);
                 // Signature verification belongs to the emulator, not to this check.

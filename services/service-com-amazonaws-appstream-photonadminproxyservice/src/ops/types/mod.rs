@@ -71,6 +71,10 @@ pub mod describe_theme_for_stack_types;
 pub mod describe_usage_report_subscriptions_types;
 pub mod describe_user_stack_associations_types;
 pub mod describe_users_types;
+/// `DirectoryConfig`, declared by hand rather than through the derive: a READ of one reports
+/// the service account's name alone, where the modelled structure the two writes take carries
+/// the password too (see the module's own documentation).
+pub mod directory_config_wire;
 pub mod disable_user_types;
 pub mod disassociate_app_block_builder_app_block_types;
 pub mod disassociate_application_fleet_types;
@@ -229,6 +233,8 @@ pub use describe_usage_report_subscriptions_types::*;
 pub use describe_user_stack_associations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_users_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use directory_config_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disable_user_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -34,7 +34,6 @@ use std::time::SystemTime;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     ComAmazonawsEksAwswesleyfrontendState, CLUSTER_ACTIVATION_DELAY, OWED_MOVE_SETTLEMENT_WINDOW,
-    UPDATE_COMPLETION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -516,7 +515,7 @@ async fn an_operation_that_starts_an_update_is_refused_on_the_clusters_in_flight
 
 #[tokio::test]
 async fn the_in_flight_refusal_names_the_cluster_and_its_update_not_the_authority() {
-    let (router, _engine) = emulator_with_engine();
+    let (router, engine) = emulator_with_engine();
     const CLUSTER: &str = "conc-rotation";
 
     let created = create_cluster(&router, REGION, CLUSTER).await;
@@ -537,6 +536,9 @@ async fn the_in_flight_refusal_names_the_cluster_and_its_update_not_the_authorit
         "certificateAuthority.id",
         &appended.body["certificateAuthority"]["id"],
     );
+    // The append's own update is HELD in flight, so the activation below meets the
+    // cluster's concurrency gate ([`crate::wire::hold_every_owed_move`]).
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
 
     let refused = perform(
         &router,
@@ -577,8 +579,8 @@ async fn the_in_flight_refusal_names_the_cluster_and_its_update_not_the_authorit
     );
 
     // Once that update is done the cluster is idle, and the activation the gate was
-    // holding back is accepted.
-    settle(UPDATE_COMPLETION_DELAY).await;
+    // holding back is accepted: the clock is driven past the instant it was owed at.
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
     let activated = perform(
         &router,
         CLUSTER,

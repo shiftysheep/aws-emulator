@@ -190,6 +190,12 @@ pub(crate) async fn created_file_system_id(
 }
 
 /// `CreateAccessPoint` under `file_system_id`.
+///
+/// A create names the token it is idempotent under
+/// (`service_com_amazonaws_s3files_s3files::ops::create_access_point::CLIENT_TOKEN_REQUIRED_MESSAGE`),
+/// so a caller that states none here is given a fresh one: every call is a distinct create,
+/// as it was before the requirement, while a caller that states its own token drives the
+/// idempotency the token exists for.
 pub(crate) async fn create_access_point(
     router: &MultiServiceRouter,
     file_system_id: &str,
@@ -201,7 +207,21 @@ pub(crate) async fn create_access_point(
             request[key] = value.clone();
         }
     }
+    if request.get("clientToken").is_none() {
+        request["clientToken"] = json!(next_client_token());
+    }
     call(router, "PUT", "/access-points", Some(request)).await
+}
+
+/// A client token no other call in this process uses, for a caller that states none of its
+/// own: the counter makes each create its own, so two creates under one file system are two
+/// access points rather than one replayed twice.
+pub(crate) fn next_client_token() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        "harness-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// The same body with `keys` dropped, so two answers can be compared on everything the
@@ -784,18 +804,25 @@ async fn a_created_access_point_is_persisted_and_read_back_member_for_member() {
         );
     }
 
-    // A create carrying no `clientToken` still answers the required member, with the
-    // token the service recorded the creation under.
-    let untokened = create_access_point(&router, &file_system_id, json!({})).await;
+    // A create carrying a `clientToken` answers the required member with the token the
+    // service recorded the creation under; one carrying NONE is refused for the token, which
+    // `refusal_precedence` exercises over the file systems a create can address.
+    let tokened = create_access_point(
+        &router,
+        &file_system_id,
+        json!({ "clientToken": "read-back-token" }),
+    )
+    .await;
     assert_eq!(
-        untokened.status, 200,
-        "case \"no clientToken\": expected 200, got {} / {:?}",
-        untokened.status, untokened.body
+        tokened.status, 200,
+        "case \"a stated clientToken\": expected 200, got {} / {:?}",
+        tokened.status, tokened.body
     );
-    assert!(
-        !untokened.text("clientToken").is_empty(),
-        "case \"no clientToken\": clientToken is @required on the response, got {:?}",
-        untokened.body
+    assert_eq!(
+        tokened.text("clientToken"),
+        "read-back-token",
+        "case \"a stated clientToken\": the response reports the token the create named, got {:?}",
+        tokened.body
     );
 }
 

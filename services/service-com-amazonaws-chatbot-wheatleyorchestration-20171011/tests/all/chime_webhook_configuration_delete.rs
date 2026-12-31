@@ -6,10 +6,10 @@
 //!
 //! The rule every assertion here is about: a delete REMOVES the Amazon Chime webhook
 //! configuration from the store, so a later describe no longer reports it — by ARN or
-//! unfiltered — the record's tags go with it, and the configuration name is free in its
-//! region again. A configuration is addressed by its ARN, which carries its region, so the
+//! unfiltered — the record's tags go with it, and the configuration name is free for the
+//! account again. A configuration is account-scoped and addressed by its ARN, so the
 //! delete reaches it from a request signed for any region and leaves every other
-//! configuration (including the same name in another region) alone; and an ARN the store
+//! configuration alone; and an ARN the store
 //! holds no Chime webhook configuration under is refused with the modelled 404
 //! `ResourceNotFoundException` naming that ARN, having removed nothing.
 //!
@@ -35,8 +35,14 @@ const LIST_TAGS_PATH: &str = "/list-tags-for-resource";
 /// The modelled error an ARN the store holds no configuration under is refused with.
 const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 
-/// A chat configuration's ARN carries the region it was created in
+/// A chat configuration is account-scoped, so its ARN carries an EMPTY region segment
 /// (`state::chime_webhook_configuration_arn`).
+fn expected_arn(configuration_name: &str) -> String {
+    format!("arn:aws:chatbot::{ACCOUNT}:chat-configuration/chime-webhook/{configuration_name}")
+}
+
+/// A region-QUALIFIED chat-configuration ARN: a well-formed `ChatConfigurationArn` this
+/// service never mints, because a chat configuration is account-scoped.
 fn arn_in_region(region: &str, configuration_name: &str) -> String {
     format!(
         "arn:aws:chatbot:{region}:{ACCOUNT}:chat-configuration/chime-webhook/{configuration_name}"
@@ -156,13 +162,13 @@ async fn deleting_a_configuration_removes_it_and_leaves_every_other_one_alone() 
         let arn = create_ok(&emulator, &case.create).await;
         assert_eq!(
             arn,
-            arn_in_region(REGION, &case.configuration_name),
-            "case {:?}: the create must mint the region-qualified ARN, got {arn}",
+            expected_arn(&case.configuration_name),
+            "case {:?}: the create must mint the account-scoped ARN, got {arn}",
             case.label
         );
 
-        // A bystander in this region and the SAME name in another region: a delete is
-        // addressed by ARN, so neither may go with it.
+        // A bystander configuration: a delete is addressed by ARN, so it may not go with
+        // the deleted one.
         let bystander = create_ok(
             &emulator,
             &json!({
@@ -174,12 +180,14 @@ async fn deleting_a_configuration_removes_it_and_leaves_every_other_one_alone() 
             }),
         )
         .await;
+        // The SAME name signed for another region is the SAME configuration, so that
+        // create collides with the one already stored.
         let elsewhere = emulator
             .call_in_region(OTHER_REGION, CREATE_PATH, &case.create)
             .await;
         assert_eq!(
-            elsewhere.status, 200,
-            "case {:?}: the same name in {OTHER_REGION} is another configuration, got {} with {}",
+            elsewhere.status, 409,
+            "case {:?}: the same name in {OTHER_REGION} is the same configuration, got {} with {}",
             case.label, elsewhere.status, elsewhere.body
         );
 
@@ -205,20 +213,27 @@ async fn deleting_a_configuration_removes_it_and_leaves_every_other_one_alone() 
                 .map(|configuration| configuration["ChatConfigurationArn"].clone())
                 .collect::<Vec<_>>(),
             vec![json!(bystander)],
-            "case {:?}: only the bystander may remain in {REGION}, got {remaining:?}",
+            "case {:?}: only the bystander may remain, got {remaining:?}",
             case.label
         );
 
-        // The same name in the other region is a different configuration, so it stands.
+        // The account's configurations are the same answer whichever region asks, so the
+        // bystander — and nothing else — stands there too.
         let elsewhere = emulator
             .call_in_region(OTHER_REGION, DESCRIBE_PATH, &json!({}))
             .await;
         assert_eq!(
-            elsewhere.body["WebhookConfigurations"]
-                .as_array()
-                .map(Vec::len),
-            Some(1),
-            "case {:?}: the configuration in {OTHER_REGION} must stand, got {}",
+            elsewhere.body["WebhookConfigurations"],
+            json!([{
+                "ChatConfigurationArn": bystander,
+                "ConfigurationName": "bystander",
+                "WebhookDescription": "Room/bystander",
+                "IamRoleArn": IAM_ROLE_ARN,
+                "SnsTopicArns": [],
+                "Tags": [],
+                "State": "ENABLED",
+            }]),
+            "case {:?}: a describe signed for {OTHER_REGION} answers the same account, got {}",
             case.label,
             elsewhere.body
         );
@@ -293,7 +308,7 @@ async fn a_delete_is_addressed_by_arn_alone_whatever_region_it_is_signed_for() {
     let case = &delete_cases()[0];
     let arn = create_ok(&emulator, &case.create).await;
 
-    // The ARN carries the configuration's region, so a request signed for another region
+    // A chat configuration is account-scoped, so a request signed for another region
     // reaches it just the same.
     let deleted = emulator
         .call_in_region(
@@ -304,14 +319,14 @@ async fn a_delete_is_addressed_by_arn_alone_whatever_region_it_is_signed_for() {
         .await;
     assert_eq!(
         deleted.status, 200,
-        "a delete signed for {OTHER_REGION} must reach the configuration in {REGION}, got {} \
-         with {}",
+        "a delete signed for {OTHER_REGION} must reach the configuration created in {REGION}, \
+         got {} with {}",
         deleted.status, deleted.body
     );
     assert_eq!(
         describe(&emulator, &json!({})).await,
         Vec::<Value>::new(),
-        "the configuration must be gone from its own region's describe"
+        "the configuration must be gone from the account's describe"
     );
 }
 
@@ -328,16 +343,16 @@ async fn deleting_an_arn_the_store_holds_no_chime_configuration_under_is_not_fou
     let unknown = [
         (
             "a name nothing was created under",
-            arn_in_region(REGION, "absent"),
+            expected_arn("absent"),
         ),
         (
-            "the created name in another region",
+            "the created name spelled with a region segment",
             arn_in_region(OTHER_REGION, &case.configuration_name),
         ),
         (
             "a Slack channel configuration's ARN",
             format!(
-                "arn:aws:chatbot:{REGION}:{ACCOUNT}:chat-configuration/slack-channel/{}",
+                "arn:aws:chatbot::{ACCOUNT}:chat-configuration/slack-channel/{}",
                 case.configuration_name
             ),
         ),

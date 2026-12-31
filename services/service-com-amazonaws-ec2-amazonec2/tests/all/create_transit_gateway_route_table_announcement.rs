@@ -641,8 +641,8 @@ fn refusals() -> Vec<Refusal> {
             status: 400,
             code: INVALID_PARAMETER_VALUE,
             message: Some(
-                "'transit-gateway-route-table' is not a valid resource type for tagging on \
-                 CreateTransitGatewayRouteTableAnnouncement",
+                "'transit-gateway-route-table' is not a valid taggable resource type for this \
+                 operation.",
             ),
         },
         Refusal {

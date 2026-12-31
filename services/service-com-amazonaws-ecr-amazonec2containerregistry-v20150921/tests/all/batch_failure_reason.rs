@@ -57,10 +57,10 @@ const MISSING_LAYER_DIGEST_REASON: &str = "Invalid request parameters: layer dig
 const MISSING_DIGEST_AND_TAG_REASON: &str =
     "Invalid request parameters: both tag and digest cannot be null";
 /// The reason reported for an `imageIds` entry whose `imageDigest` is not a content
-/// digest. The regex it states is the model's own digest pattern (`LayerDigest`,
-/// `^[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+$`).
+/// digest. The regex it states is the bounded expression ECR states for an image digest:
+/// an algorithm token of at most 20 characters and hex of at most 128.
 const INVALID_IMAGE_DIGEST_REASON: &str = "Invalid request parameters: image digest should \
-     satisfy the regex '[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+'";
+     satisfy the regex '[a-zA-Z0-9-_+.]{1,20}:[a-fA-F0-9]{1,128}'";
 /// The reason reported for an `imageIds` entry nothing in the repository answers to.
 const IMAGE_NOT_FOUND_REASON: &str = "Requested image not found";
 /// The reason reported for an `imageIds` entry whose two members name different images.

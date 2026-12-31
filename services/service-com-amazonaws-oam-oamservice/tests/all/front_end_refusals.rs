@@ -645,8 +645,8 @@ async fn list_attached_links_decides_authorization_before_it_judges_the_identifi
     );
 
     // And the members the pre-handler walk still judges are judged: `MaxResults`
-    // outside its modelled range is this operation's own parameter refusal, on an
-    // identifier the decision above admits.
+    // outside its modelled range is a rule of the request body's schema, refused by the
+    // layer that validates it, on an identifier the decision above admits.
     for (case, max_results) in [("below the minimum", 0), ("past the maximum", 1001)] {
         let (status, refused) = call(
             &router,
@@ -657,8 +657,8 @@ async fn list_attached_links_decides_authorization_before_it_judges_the_identifi
         .await;
         assert_eq!(
             (status, error_code(&refused).as_str()),
-            (400, "InvalidParameterException"),
-            "case {case:?}: expected 400 InvalidParameterException, got {status} {refused:?}"
+            (400, "BadRequestException"),
+            "case {case:?}: expected 400 BadRequestException, got {status} {refused:?}"
         );
     }
     // A page size inside the range still pages the one link.

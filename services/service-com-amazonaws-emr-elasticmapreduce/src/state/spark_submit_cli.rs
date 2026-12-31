@@ -204,16 +204,23 @@ pub fn step_spark_submit<Eng: Send + Sync + 'static>(
     // And WHERE the statements its session submits are planned and run: the cluster's Hive
     // metastore and the data its tables point at, read as the role the step runs as.
     let access = access.map(|access| {
-        access.running_statements_on(Some(::std::sync::Arc::new(spark_session_sql(
-            engine,
-            metastore_is_the_catalog,
-            metastore_is_the_catalog
-                .then(|| objects.as_ref().map(StepObjectCli::renewed))
-                .flatten(),
-            work_role_arn
-                .as_deref()
-                .and_then(|role_arn| step_catalog_access(ctx, region, role_arn, &step_id)),
-        ))))
+        access.running_statements_on(Some(::std::sync::Arc::new(
+            spark_session_sql(
+                engine,
+                metastore_is_the_catalog,
+                metastore_is_the_catalog
+                    .then(|| objects.as_ref().map(StepObjectCli::renewed))
+                    .flatten(),
+                work_role_arn
+                    .as_deref()
+                    .and_then(|role_arn| step_catalog_access(ctx, region, role_arn, &step_id)),
+            )
+            // The principal a VIEW such a session defines runs as is that same role. Nothing is
+            // resolved about what Lake Formation governs for this submitter: the command line is
+            // performed on a thread of its own with no call of this emulator pending, and nothing
+            // known about the grants withholds nothing.
+            .governed_by(work_role_arn.clone(), region, None, None),
+        )))
     });
     StepSparkSubmit {
         step_id,
@@ -353,12 +360,15 @@ impl StepSparkSubmit {
             .name(SUBMISSION_THREAD_NAME.to_string())
             .stack_size(APPLICATION_STACK_BYTES)
             .spawn(move || {
+                let identifiers = [
+                    (CLUSTER_DIMENSION, cluster_id.as_str()),
+                    (STEP_DIMENSION, step_id.as_str()),
+                ];
                 let modules = spark_runtime_modules(
                     Some(&version),
                     &settings,
                     DataQualitySite {
-                        cluster_id: &cluster_id,
-                        step_id: &step_id,
+                        identifiers: &identifiers,
                     },
                 );
                 let handler = application_entry_handler();

@@ -105,17 +105,14 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     // a reader of what the identity it is attached to may do reports it as a grant that
     // cannot be read ([`PrincipalPolicies::uncarried`]) rather than inventing a document
     // for it. The entries so marked below are the ones an attachment names and no
-    // decision is taken from.
-    //
-    // The entries added below for the same reason are the ones a client of this emulator
-    // ATTACHES: the service-access families AWS publishes at the account root (a service's
-    // full-access policy and its read-only counterpart), the deployment grants a toolkit
-    // provisions its own roles from, and the policies this emulator's other control planes
-    // hand a caller as a recommendation. SOURCE for every one of them: the AWS Managed
-    // Policy Reference (the per-service pages of the IAM User Guide), which publishes each at
-    // the path and under the friendly name carried here. Their documents are grants this
-    // project has not read, so each carries none, and their ids, version numbers and instants
-    // stand for the FORM AWS publishes them in, as the rule above has it.
+    // decision is taken from: the service-access families AWS publishes at the account root
+    // (a service's full-access policy and its read-only counterpart), the deployment grants
+    // a toolkit provisions its own roles from, and the policies this emulator's other
+    // control planes hand a caller as a recommendation. SOURCE for every one of them: the
+    // AWS Managed Policy Reference (the per-service pages of the IAM User Guide), which
+    // publishes each at the path and under the friendly name carried here. Their ids,
+    // version numbers and instants stand for the FORM AWS publishes them in, as the rule
+    // above has it.
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSBackupFullAccess",
@@ -413,14 +410,16 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     // every action and every resource. It is the only grant a principal can carry whose
     // whole point is that the principal may do NOTHING, so the document has to be held
     // here — an attachment whose document this emulator cannot read is a grant it cannot
-    // judge, and reading this one as unknown would serve exactly the calls it forbids.
+    // judge, and reading this one as unknown would serve exactly the calls it forbids. Its
+    // id, its version and both of its instants are AWS's own, read from a read of it: AWS has
+    // revised it once, so it is published at its SECOND version and its instants are two.
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSDenyAll",
-        policy_id: "ANPAIX3YKGWMV2PMTPNHL",
-        default_version_id: "v1",
-        published: "2019-05-01T19:18:31Z",
-        revised: "2019-05-01T19:18:31Z",
+        policy_id: "ANPAZKAPJZG4P43IUQ5E5",
+        default_version_id: "v2",
+        published: "2019-05-01T22:36:14Z",
+        revised: "2023-12-18T16:42:05Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}"#),
     },
@@ -786,17 +785,15 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     // a principal that runs queries, notebooks and Spark sessions carries, and the policy a
     // client attaches to the role it provisions for them before it calls Athena at all.
     //
-    // Its id, the version it is published at and the instant it was published are AWS's own,
-    // read from a read of this policy; the instant that version was published at has not been
-    // read, so `revised` alone still stands for the FORM AWS publishes it in, as the rule
-    // above has it. Its document is a grant this project has not read, so it carries none.
+    // Its id, the version it is published at and both of its instants are AWS's own, read
+    // from a read of this policy. Its document is a grant this project has not read.
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonAthenaFullAccess",
         policy_id: "ANPAIPJMLMD4C7RYZ6XCK",
         default_version_id: "v16",
         published: "2016-11-30T16:46:01Z",
-        revised: "2024-09-16T22:50:18Z",
+        revised: "2026-11-26T00:07:07Z",
         is_attachable: true,
         document: None,
     },
@@ -1921,11 +1918,15 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The version AWS publishes this policy at is its own datum, read from a read of it, and a
+    // read asked for that version has to resolve. The instant that version was published and
+    // its document have NOT been read, so the instant below is the last one read for this
+    // policy and stands for the form, as the rule above has it; it is not that version's.
     AwsManagedPolicy {
         path: "/",
         policy_name: "CloudWatchReadOnlyAccess",
         policy_id: "ANPA3QZJVMWTKLPHR9YN7",
-        default_version_id: "v5",
+        default_version_id: "v29",
         published: "2015-02-06T18:40:41Z",
         revised: "2023-05-11T20:18:35Z",
         is_attachable: true,
@@ -2052,10 +2053,9 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     // the same grant in the form the IAM action grammar already has for "an action of
     // every service": the read verb families AWS's document is built out of, each over
     // the whole namespace position, beside the two policy-simulation actions AWS's names
-    // outside those families. A reader of this document therefore sees the services a
-    // read-only principal can reach as AWS's document puts them in reach — every one —
-    // rather than the handful a hand-written namespace list named. The policy's identity
-    // — its path, name, ARN and attachability — is AWS's.
+    // outside those families — so a reader sees every service a read-only principal can
+    // reach rather than the handful a hand-written namespace list named. The policy's
+    // identity — its path, name, ARN and attachability — is AWS's.
     AwsManagedPolicy {
         path: "/",
         policy_name: "ReadOnlyAccess",

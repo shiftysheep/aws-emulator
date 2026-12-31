@@ -135,7 +135,7 @@ pub struct ResourceRecordSet {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#GeoLocation")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GeoLocation {
     pub continent_code: Option<String>,
     pub country_code: Option<String>,
@@ -157,14 +157,14 @@ pub struct AliasTarget {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#CidrRoutingConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CidrRoutingConfig {
     pub collection_id: String,
     pub location_name: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#GeoProximityLocation")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GeoProximityLocation {
     pub aws_region: Option<String>,
     pub local_zone_group: Option<String>,
@@ -173,14 +173,14 @@ pub struct GeoProximityLocation {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#Coordinates")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Coordinates {
     pub latitude: String,
     pub longitude: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#AZAffinity")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AZAffinity {
     pub location_type: Option<String>,
     pub location_id: Option<String>,

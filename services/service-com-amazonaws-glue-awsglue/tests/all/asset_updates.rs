@@ -32,7 +32,7 @@ use service_com_amazonaws_glue_awsglue::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_catalog_form, call, catalog_refusal_document, emulator, emulator_on, error_code,
+    assert_catalog_form, call, emulator, emulator_on, error_code,
     error_message, ok, written_as_reported,
 };
 
@@ -694,12 +694,11 @@ async fn updating_an_asset_the_store_does_not_hold_is_refused() {
                  {identifier:?}, got {body}"
             );
             // The refusal's `Message` member, pinned exactly: this surface carries the
-            // catalog's own refusal body around the sentence in that member, with the
-            // identifier from the request as its one variable part — the same body `GetAsset`
-            // words the same miss with.
+            // SENTENCE itself in that member, with the identifier from the request as its one
+            // variable part — the same wording `GetAsset` words the same miss with.
             assert_eq!(
                 error_message(&body),
-                catalog_refusal_document(&format!("Asset not found: {identifier}")),
+                format!("Asset not found: {identifier}"),
                 "case {case} with {members_case}: unexpected refusal wording for \
                  {identifier:?}, got {body}"
             );

@@ -582,14 +582,37 @@ fn plan(
             let extensions = extensions(value, path)?;
             PlannedChange::new(move |user| user.extensions = extensions)
         }
-        // Every other path is one an update does not own: the attributes the service
-        // mints or an identity provider owns, a path into a multi-valued attribute, and
-        // anything that is not an attribute of a user at all. AWS refuses each with one
-        // message built from the path it was given, which `crate::state` states once
-        // for both update operations.
-        _ => return Err(crate::state::unsupported_attribute_path_message(path)),
+        // Every other path is one an update does not own. Which refusal it earns depends on
+        // whether the USER has that attribute at all: one the resource declares but an
+        // update cannot write ([`IMMUTABLE_USER_ATTRIBUTES`]) is refused for the update it
+        // asks for, and a path the schema has no attribute for — a path into a multi-valued
+        // attribute, or a name no attribute has — as the unknown path it is. Both sentences
+        // are built from the requested path, which `crate::state` states once for both
+        // update operations.
+        _ => {
+            return Err(crate::state::attribute_path_refusal_message(
+                path,
+                IMMUTABLE_USER_ATTRIBUTES,
+            ))
+        }
     })
 }
+
+/// The attributes a user HAS that an update cannot change: `DescribeUser` reports every one
+/// of them (`smithy_query(query="operation",operation="DescribeUser")`), and each is either
+/// an identifier of the user, a value this service maintains itself, or one the identity
+/// provider owns rather than the caller.
+const IMMUTABLE_USER_ATTRIBUTES: &[&str] = &[
+    "identityStoreId",
+    "userId",
+    "userArn",
+    "revision",
+    "externalIds",
+    "createdAt",
+    "createdBy",
+    "updatedAt",
+    "updatedBy",
+];
 
 /// The change setting one string attribute of a user to the value `value` carries, read
 /// through `shape` — the modelled string shape of the member being written, so its

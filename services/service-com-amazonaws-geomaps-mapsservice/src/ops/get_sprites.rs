@@ -11,9 +11,15 @@
 //! rectangles, so the index always describes the sheet it is paired with. Both
 //! are served as STORED objects of the asset bucket, so both carry that
 //! bucket's object headers — see `crate::service::wire` — and both are
-//! delivered under that bucket's generic object media type
-//! ([`crate::state::AssetDeliveryRecord::object_content_type`]) rather than
-//! under the format of the document inside them.
+//! delivered under the one media type that store states for an object of it
+//! ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]): the requested `FileName`
+//! selects which of the two documents the body is — the PNG sheet or the JSON
+//! index, as `GetSpritesResponse$Blob` documents — not how the store hands it
+//! back.
+//!
+//! The same store decides a MISS: the four path labels address one object of it,
+//! so a key it holds no object at is answered with the store's own 404
+//! `NoSuchKey` envelope naming that key, not with an API validation failure.
 //!
 //! ## Shape of an operation
 //!
@@ -159,50 +165,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented("GetSprites"));
         };
 
-        let Some(style) = MapStyleKind::from_wire(&input.style) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Style must be one of {}",
-                MAP_STYLE_VALUES.join(" | ")
-            )));
-        };
-        let Some(scheme) = ColorSchemeKind::from_wire(&input.color_scheme) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "ColorScheme must be one of {}",
-                COLOR_SCHEME_VALUES.join(" | ")
-            )));
-        };
-        let Some(variant) = VariantKind::from_wire(&input.variant) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Variant must be one of {}",
-                VARIANT_VALUES.join(" | ")
-            )));
+        // A sprite file is an OBJECT of the published static-asset store, and
+        // the request's four path members are the object's key. Whichever of
+        // them the store holds no object for — a style, a colour scheme or a
+        // variant it does not publish, or a file name that is neither of the
+        // sheet's two paired files — the answer is the store's own refusal for
+        // a key it holds nothing at, naming that key.
+        let key = assets::sprite_object_key(
+            &input.style,
+            &input.color_scheme,
+            &input.variant,
+            &input.file_name,
+        );
+        let missing = || crate::scaffolded::Scaffolded::no_such_key(key.clone());
+
+        let (Some(style), Some(scheme), Some(variant)) = (
+            MapStyleKind::from_wire(&input.style),
+            ColorSchemeKind::from_wire(&input.color_scheme),
+            VariantKind::from_wire(&input.variant),
+        ) else {
+            return Err(missing());
         };
         // The modeled `FileName` pattern admits only `sprites[@2x].png` and
-        // `sprites[@2x].json`, so the name decides both which of the sheet's
-        // two paired files is served and at which pixel ratio.
+        // `sprites[@2x].json`, so the name decides which document is served —
+        // and with it the media type announced — as well as the pixel ratio.
         let Some(file) = assets::sprite_file(&input.file_name) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "FileName must be one of sprites.png, sprites@2x.png, sprites.json or \
-                 sprites@2x.json, got `{}`",
-                input.file_name
-            )));
+            return Err(missing());
         };
 
         let (sheet, delivered_as) = {
             let catalog = state.lock();
             let Some(sheet) = catalog.sprites.get(&(style, scheme, variant)) else {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "no sprite sheet is published for {}/{}/{}",
-                    style.as_wire(),
-                    scheme.as_wire(),
-                    variant.as_wire()
-                )));
+                return Err(missing());
             };
             // Read the record and release the catalog: scaling the stored
             // sheet, drawing it and encoding it read nothing further from
-            // state. The media type is read in the same pass: a sprite file is
-            // an object of the asset bucket, so it is announced under that
-            // bucket's object media type.
+            // state. The media type comes from the same read: a sprite file is
+            // an object of the published static-asset store, and the store
+            // states the one media type it delivers its objects under.
             (
                 sheet.clone(),
                 catalog.asset_delivery.object_content_type.clone(),
@@ -210,20 +210,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let layout = assets::layout_sprites(&sheet, file.pixel_ratio);
-        let body = match file.kind {
-            assets::SpriteFileKind::Sheet => assets::render_sprite_sheet(&layout),
-            assets::SpriteFileKind::Index => assets::sprite_index_json(&layout),
+        let body = if file.kind.is_sheet() {
+            assets::render_sprite_sheet(&layout)
+        } else {
+            assets::sprite_index_json(&layout)
         };
 
         Ok(GetSpritesOutput {
             e_tag: Some(assets::etag(&body)),
             // `ContentType` is the "header that represents the format of the
-            // response", and the model pins no value for it: both files of a
-            // sheet are stored objects of the asset bucket, so either is
-            // announced under that bucket's generic object media type, whatever
-            // document the requested `FileName` names. The format itself stays
-            // in the body — the PNG signature for the sheet, the JSON object
-            // for the index.
+            // response", and the model pins no value for it. Both of a sheet's
+            // paired files are STORED objects of the published static-asset
+            // store, which hands an object back as the byte stream it holds
+            // under its own generic object media type, so the `FileName` chose
+            // which document the body is and not how it is delivered.
             content_type: Some(delivered_as),
             cache_control: Some(sheet.cache_control.clone()),
             blob: Some(body),

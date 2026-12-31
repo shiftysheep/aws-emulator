@@ -256,7 +256,7 @@ async fn every_not_found_carries_only_the_request_derived_message() {
 
     // Rows span every operation on these paths that resolves an identifier, both
     // identifier forms, and the message templates: an image lookup, a MicroVM lookup
-    // (named by the id the request carried, or by the fixed token for a label that
+    // (named by the id the request carried, or by the fixed token for a value that
     // addresses no MicroVM of this API — `microvm_not_found_identifier_forms` owns that
     // rule), and `RunMicrovm`'s active-version resolution. An IMAGE identifier that
     // is neither an id this account holds nor a well-formed ARN is refused instead
@@ -286,11 +286,11 @@ async fn every_not_found_carries_only_the_request_derived_message() {
             "MicroVM not found: microvm-00000000-0000-0000-0000-000000000000".to_string(),
         ),
         (
-            "auth token for a label this API holds no MicroVM under",
+            "auth token for a value that addresses no MicroVM of this API",
             "POST",
             "/2025-09-09/microvms/no-such-microvm/auth-token".to_string(),
             Some(token_body.clone()),
-            "MicroVM not found: no-such-microvm".to_string(),
+            "MicroVM not found: <invalid-microvm-id>".to_string(),
         ),
         (
             "run from an image that does not exist",

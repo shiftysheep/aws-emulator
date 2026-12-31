@@ -54,7 +54,8 @@ use std::time::{Duration, SystemTime};
 use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_ssoadmin_swbexternalservice::ops::types::{
-    DescribeInstanceOutput, InstanceMetadata, INSTANCE_STATUS_VALUES,
+    Application, DescribeApplicationOutput, DescribeInstanceOutput, InstanceMetadata,
+    PortalOptions, INSTANCE_STATUS_VALUES,
 };
 use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 use smithy_server_runtime::MultiServiceRouter;
@@ -327,22 +328,36 @@ const OVERLAY: &str = include_str!(concat!(
     "/smithy-model/local-additions.json"
 ));
 
-/// The shapes a local type is declared from, each with the one member the overlay adds to
-/// the snapshot's own: the instance VIEW's lifecycle structure, the envelope the
-/// single-instance read repeats that view in, and the catalog entry the provider read
-/// repeats beside its flat members.
-const RESTATED_WITH_LOCAL_MEMBERS: &[(&str, &str)] = &[
-    ("com.amazonaws.ssoadmin#InstanceMetadata", "State"),
-    ("com.amazonaws.ssoadmin#DescribeInstanceResponse", "Instance"),
+/// The shapes a local type is declared from, each with the members the overlay adds to the
+/// snapshot's own: the instance VIEW's lifecycle structure, the envelope the
+/// single-instance read repeats that view in and the instance property served beside it, the
+/// catalog entry the provider read repeats beside its flat members, the application VIEW's
+/// assignment configuration, the envelope the single-application read repeats that view in,
+/// and the boolean form of an application's portal visibility.
+const RESTATED_WITH_LOCAL_MEMBERS: &[(&str, &[&str])] = &[
+    ("com.amazonaws.ssoadmin#InstanceMetadata", &["State"]),
+    (
+        "com.amazonaws.ssoadmin#DescribeInstanceResponse",
+        &["Instance", "SimplifiedTrustedIdentityPropagationEnabled"],
+    ),
     (
         "com.amazonaws.ssoadmin#DescribeApplicationProviderResponse",
-        "ApplicationProvider",
+        &["ApplicationProvider"],
     ),
+    ("com.amazonaws.ssoadmin#Application", &["AssignmentConfig"]),
+    (
+        "com.amazonaws.ssoadmin#DescribeApplicationResponse",
+        &["Application"],
+    ),
+    ("com.amazonaws.ssoadmin#PortalOptions", &["Visible"]),
 ];
 
 /// The shapes the overlay ADDS outright, which the snapshot declares nowhere: the
-/// structure the local member carries.
-const LOCAL_SHAPES: &[&str] = &["com.amazonaws.ssoadmin#InstanceState"];
+/// structures the local members carry.
+const LOCAL_SHAPES: &[&str] = &[
+    "com.amazonaws.ssoadmin#InstanceState",
+    "com.amazonaws.ssoadmin#AssignmentConfig",
+];
 
 /// The `shapes` object of one model document.
 fn model_shapes(document: &str) -> Value {
@@ -397,13 +412,13 @@ fn traits_of(declaration: &Value) -> Value {
     }
 }
 
-/// The local member the overlay adds to `shape_id`, or `None` for a shape it restates only
-/// so another one can target it.
-fn local_member_of(shape_id: &str) -> Option<&'static str> {
+/// The local members the overlay adds to `shape_id` — empty for a shape it restates only so
+/// another one can target it.
+fn local_members_of(shape_id: &str) -> &'static [&'static str] {
     RESTATED_WITH_LOCAL_MEMBERS
         .iter()
         .find(|(shape, _)| *shape == shape_id)
-        .map(|(_, member)| *member)
+        .map_or(&[][..], |(_, members)| *members)
 }
 
 /// The member names the overlay declares for one of its shapes, in the order it states
@@ -419,8 +434,8 @@ fn overlay_members(shape_id: &str) -> Vec<String> {
 
 /// THE RULE on the MODEL the unmodelled member is declared from: the overlay restates what
 /// the snapshot declares EXACTLY — the same type, the same constraint traits, the same
-/// member targets, the same enum values — and adds only the two members this service
-/// answers with that the snapshot declares nowhere. Those restatements are what the
+/// member targets, the same enum values — and adds only the members this service answers
+/// with that the snapshot declares nowhere. Those restatements are what the
 /// framework's validating walk enforces for the shapes declared from them, so a bound
 /// dropped, mistyped or renamed there would silently loosen what the service admits or
 /// change what it serves, with no single value on the wire looking wrong.
@@ -481,7 +496,7 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
         let modelled_members = modelled["members"].as_object().cloned().unwrap_or_default();
         let declared_members = declared["members"].as_object().cloned().unwrap_or_default();
         for (member, restated_member) in &declared_members {
-            if Some(member.as_str()) == local_member_of(case) {
+            if local_members_of(case).contains(&member.as_str()) {
                 continue;
             }
             assert_eq!(
@@ -492,53 +507,50 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
             );
         }
 
-        match local_member_of(case) {
-            // A shape a local type is declared from restates EVERY member the snapshot
-            // declares — a member left out would be dropped from the wire — and adds the
-            // one local member and no other.
-            Some(local) => {
-                let dropped: Vec<&String> = modelled_members
-                    .keys()
-                    .filter(|member| !declared_members.contains_key(*member))
-                    .collect();
-                assert!(
-                    dropped.is_empty(),
-                    "case {case}: every modelled member must be restated, dropped \
-                     {dropped:?}"
-                );
-                let added: Vec<&str> = declared_members
-                    .keys()
-                    .filter(|member| !modelled_members.contains_key(*member))
-                    .map(String::as_str)
-                    .collect();
-                assert_eq!(
-                    added,
-                    vec![local],
-                    "case {case}: expected the one local member, added {added:?}"
-                );
-            }
+        let locals = local_members_of(case);
+        if locals.is_empty() {
             // A shape restated only so the members above can target it is restated as far
             // as codegen reads it — its type and its own traits, which the assertions
             // above compared — and declares no member of its own beside the ones the
             // snapshot declares.
-            None => {
-                let added: Vec<&str> = declared_members
-                    .keys()
-                    .filter(|member| !modelled_members.contains_key(*member))
-                    .map(String::as_str)
-                    .collect();
-                assert!(
-                    added.is_empty(),
-                    "case {case}: a shape restated to be targeted may add no member, \
-                     added {added:?}"
-                );
-            }
+            let added: Vec<&str> = declared_members
+                .keys()
+                .filter(|member| !modelled_members.contains_key(*member))
+                .map(String::as_str)
+                .collect();
+            assert!(
+                added.is_empty(),
+                "case {case}: a shape restated to be targeted may add no member, \
+                 added {added:?}"
+            );
+        } else {
+            // A shape a local type is declared from restates EVERY member the snapshot
+            // declares — a member left out would be dropped from the wire — and adds the
+            // local members and no other.
+            let dropped: Vec<&String> = modelled_members
+                .keys()
+                .filter(|member| !declared_members.contains_key(*member))
+                .collect();
+            assert!(
+                dropped.is_empty(),
+                "case {case}: every modelled member must be restated, dropped {dropped:?}"
+            );
+            let added: Vec<&str> = declared_members
+                .keys()
+                .filter(|member| !modelled_members.contains_key(*member))
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                added,
+                locals.to_vec(),
+                "case {case}: expected the local members {locals:?}, added {added:?}"
+            );
         }
     }
 
     // Every shape a local type is declared from is restated by the overlay, and the
     // snapshot still declares none of the local members.
-    for (shape_id, local) in RESTATED_WITH_LOCAL_MEMBERS {
+    for (shape_id, locals) in RESTATED_WITH_LOCAL_MEMBERS {
         assert!(
             restated.contains_key(*shape_id),
             "case {shape_id}: the overlay must restate the shape its local type is \
@@ -548,11 +560,13 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
             .as_object()
             .cloned()
             .unwrap_or_default();
-        assert!(
-            !modelled_members.contains_key(*local),
-            "case {shape_id}: the snapshot now declares {local}, so the local declaration \
-             should give way to the modelled member"
-        );
+        for local in *locals {
+            assert!(
+                !modelled_members.contains_key(*local),
+                "case {shape_id}: the snapshot now declares {local}, so the local \
+                 declaration should give way to the modelled member"
+            );
+        }
     }
 }
 
@@ -570,7 +584,7 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
 #[test]
 fn the_generated_shapes_carry_every_member_the_snapshot_declares() {
     let snapshot = model_shapes(SNAPSHOT);
-    let rows: [(&str, &::aws_smithy_schema::Schema); 2] = [
+    let rows: [(&str, &::aws_smithy_schema::Schema); 5] = [
         (
             "com.amazonaws.ssoadmin#DescribeInstanceResponse",
             &DescribeInstanceOutput::SCHEMA,
@@ -579,18 +593,30 @@ fn the_generated_shapes_carry_every_member_the_snapshot_declares() {
             "com.amazonaws.ssoadmin#InstanceMetadata",
             &InstanceMetadata::SCHEMA,
         ),
+        (
+            "com.amazonaws.ssoadmin#DescribeApplicationResponse",
+            &DescribeApplicationOutput::SCHEMA,
+        ),
+        ("com.amazonaws.ssoadmin#Application", &Application::SCHEMA),
+        (
+            "com.amazonaws.ssoadmin#PortalOptions",
+            &PortalOptions::SCHEMA,
+        ),
     ];
 
     for (shape_id, schema) in rows {
         let case = shape_id;
-        let local = local_member_of(shape_id)
-            .unwrap_or_else(|| panic!("case {case}: the overlay adds a member to this shape"));
+        let locals = local_members_of(shape_id);
+        assert!(
+            !locals.is_empty(),
+            "case {case}: the overlay adds a member to this shape"
+        );
         let expected: BTreeSet<String> = snapshot[shape_id]["members"]
             .as_object()
             .unwrap_or_else(|| panic!("case {case}: the snapshot declares no members for it"))
             .keys()
             .cloned()
-            .chain([local.to_string()])
+            .chain(locals.iter().map(|local| (*local).to_string()))
             .collect();
         let generated: BTreeSet<String> = schema
             .members()
@@ -605,7 +631,7 @@ fn the_generated_shapes_carry_every_member_the_snapshot_declares() {
         assert_eq!(
             generated, expected,
             "case {case}: the generated shape must carry every member the snapshot declares \
-             and the one local member, got {generated:?}"
+             and the local members, got {generated:?}"
         );
     }
 }

@@ -34,7 +34,7 @@
 //!   later caller sees.
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
-use crate::harness::{params, unescape_xml, Emulator, Reply, PAST_TRANSITION, REGION};
+use crate::harness::{params, poll_until, unescape_xml, Emulator, Reply, REGION};
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 /// The account id every generated emulator presents, which every ARN it mints carries.
@@ -288,7 +288,8 @@ async fn create_resource(
         ),
         "snapshot" => {
             // A snapshot is taken of a cluster that is `available`, so the source
-            // cluster comes first and the clock is given its transition span.
+            // cluster comes first and is reached by LOOKING AGAIN at its status
+            // rather than by waiting out the span the clock owes it.
             let source = format!("{name}-source");
             let created = emulator
                 .call(
@@ -304,7 +305,16 @@ async fn create_resource(
                 "case {name:?}: the source cluster must be created, got {} {}",
                 created.status, created.body
             );
-            std::thread::sleep(PAST_TRANSITION);
+            poll_until(
+                emulator,
+                REGION,
+                name,
+                "the source cluster settling at available",
+                "DescribeCacheClusters",
+                &params(&[("CacheClusterId", source.as_str())]),
+                |reply| reply.text("CacheClusterStatus") == Some(state::STATUS_AVAILABLE),
+            )
+            .await;
             (
                 "CreateSnapshot",
                 params(&[("SnapshotName", name), ("CacheClusterId", &source)]),
@@ -339,10 +349,13 @@ async fn create_resource(
         ),
         "globalreplicationgroup" => {
             // A Global datastore is built around a replication group that is
-            // `available`, so that primary comes first and the clock is given
-            // its transition span. The datastore's own id is the region's
-            // prefix and this name, which is why every later call in the case
-            // names it by the ARN the create answered with.
+            // `available`, so that primary comes first and is reached by LOOKING
+            // AGAIN at its status rather than by waiting out the span the clock
+            // owes it. The datastore's own id is the region's prefix and this
+            // name, which is why every later call in the case names it by the ARN
+            // the create answered with. A datastore is not offered on the
+            // burstable node families, so the primary runs a node type that
+            // carries one.
             let primary = format!("{name}-primary");
             let created = emulator
                 .call(
@@ -350,7 +363,7 @@ async fn create_resource(
                     &params(&[
                         ("ReplicationGroupId", primary.as_str()),
                         ("ReplicationGroupDescription", "the tagging suite"),
-                        ("CacheNodeType", "cache.t3.micro"),
+                        ("CacheNodeType", "cache.m5.large"),
                     ]),
                 )
                 .await;
@@ -359,7 +372,16 @@ async fn create_resource(
                 "case {name:?}: the primary must be created, got {} {}",
                 created.status, created.body
             );
-            std::thread::sleep(PAST_TRANSITION);
+            poll_until(
+                emulator,
+                REGION,
+                name,
+                "the primary settling at available",
+                "DescribeReplicationGroups",
+                &params(&[("ReplicationGroupId", primary.as_str())]),
+                |reply| reply.text("ReplicationGroup/Status") == Some(state::STATUS_AVAILABLE),
+            )
+            .await;
             (
                 "CreateGlobalReplicationGroup",
                 params(&[

@@ -11,7 +11,7 @@
 //!
 //! | what it changes in the map | operations |
 //! |---|---|
-//! | the meeting record itself | `CreateMeeting` and `CreateMeetingWithAttendees` insert one ([`create_meeting`]); `DeleteMeeting` removes one, with everything nested in it ([`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::forget_meeting`]) |
+//! | the meeting record itself | `CreateMeeting` and `CreateMeetingWithAttendees` insert one ([`create_meeting`]); `DeleteMeeting` removes one, with everything nested in it and every REPLICA attached to it ([`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::forget_meeting_and_replicas`]) |
 //! | the attendees nested under a meeting | `CreateAttendee`, `BatchCreateAttendee` and `CreateMeetingWithAttendees` insert them ([`admit_attendees`]); `DeleteAttendee` removes one; `UpdateAttendeeCapabilities` and `BatchUpdateAttendeeCapabilitiesExcept` assign `Attendee.Capabilities` |
 //! | the transcription in force for a meeting | `StartMeetingTranscription` and `StopMeetingTranscription` write [`StoredMeeting::transcription`] |
 //! | nothing — these only READ it | `GetMeeting`, `GetAttendee` and `ListAttendees` project what is stored (the single-attendee routes resolve their pair through [`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::addressed_attendee`], which writes nothing); `TagResource`, `UntagResource` and `ListTagsForResource` read whether the `ResourceARN` addresses a meeting at all ([`tagging_address_refusal`]), of which the first two then write the tag directory below and the third writes nothing at all; and the media plane (`crate::service::media_plane`) resolves a dialled address against it |
@@ -58,12 +58,12 @@ use crate::ops::types::{
     Attendee, AttendeeCapabilities, BadRequestException, CreateAttendeeError2,
     CreateAttendeeRequestItem, ForbiddenException, LimitExceededException, MediaPlacement, Meeting,
     MeetingFeaturesConfiguration, NotFoundException, NotificationsConfiguration,
-    ResourceNotFoundException, ServiceFailureException, Tag, TooManyTagsException,
-    TranscriptionConfiguration,
+    ResourceNotFoundException, ServiceFailureException, Tag, TranscriptionConfiguration,
 };
 
 /// The addresses a meeting's `MediaPlacement` announces, which every projection of a
-/// meeting composes for the request that reads it.
+/// meeting composes on this emulator's one published endpoint base, whichever request
+/// reads it.
 mod media_endpoints;
 pub use media_endpoints::*;
 
@@ -86,6 +86,11 @@ pub use attendee_admission::*;
 /// meeting share.
 mod meeting_creation;
 pub use meeting_creation::*;
+
+/// WHICH meeting a `PrimaryMeetingId` may name, and what becomes of the replicas attached to
+/// a meeting when that meeting is deleted.
+mod media_replication;
+pub use media_replication::*;
 
 /// WHICH Regions a meeting may be created in — the closed list the model documents on
 /// `MediaRegion`, which the two operations that create a meeting share.
@@ -598,19 +603,27 @@ pub fn tagged_resource_not_found_with_code(
     }
 }
 
-/// `TooManyTagsException`'s payload for a tagging call that would take a resource past
-/// [`MAX_TAGS_PER_RESOURCE`] tags; `requested` is how many tags the resource would have
-/// ended up with.
-pub fn too_many_tags(resource_arn: &str, requested: usize) -> TooManyTagsException {
-    TooManyTagsException {
-        code: Some("TooManyTags".to_string()),
-        message: Some(format!(
-            "{requested} tags were requested for {resource_arn}, which is more than the \
-             maximum of {MAX_TAGS_PER_RESOURCE} tags per resource"
-        )),
-        request_id: refusal_request_id(),
-        resource_name: Some(resource_arn.to_string()),
-    }
+/// How a tagging call that would leave one resource holding more than
+/// [`MAX_TAGS_PER_RESOURCE`] tags is worded.
+///
+/// The family's one sentence for that refusal
+/// (`::service_common::chime_tags::resultant_tag_set_message`), read here with THIS model's
+/// tag ceiling: the generic tagging routes are served by whichever family member a request
+/// reached, so the refusal a resource earns has to be the same whichever one answered it.
+pub fn too_many_tags_message() -> String {
+    ::service_common::chime_tags::resultant_tag_set_message(MAX_TAGS_PER_RESOURCE)
+}
+
+/// The payload a tagging call that would take a resource past [`MAX_TAGS_PER_RESOURCE`] tags
+/// earns.
+///
+/// The modelled `BadRequestException` (HTTP 400, "The input parameters don't match the
+/// service's restrictions"): the ceiling is a restriction on the `Tags` the request carries
+/// measured against the pairs the resource already holds, so the pairs are the input that does
+/// not match. One function so every route that writes a caller's tag pairs words that refusal
+/// identically.
+pub fn resultant_tag_set_too_large() -> BadRequestException {
+    bad_request(too_many_tags_message())
 }
 
 /// Which operation created a meeting, and so which operation's `ClientRequestToken`
@@ -645,9 +658,11 @@ pub enum MeetingCreateCall {
 #[derive(Debug, Clone)]
 pub struct StoredMeeting {
     /// The meeting record as stored, which every reader returns with its
-    /// `MediaPlacement` composed for the reading request ([`Self::announced_meeting`]):
-    /// the stored record carries no endpoints, because an address is only an address for
-    /// the caller it is announced to.
+    /// `MediaPlacement` composed at projection time ([`Self::announced_meeting`]): the
+    /// stored record carries no endpoints, because the address this emulator answers on is
+    /// a property of the deployment rather than of the meeting — and composing it on that
+    /// one published base ([`announced_authority`]) is what makes every reader of one
+    /// meeting report one set.
     pub meeting: Meeting,
     /// The attendees of this meeting, keyed by `AttendeeId`.
     pub attendees: BTreeMap<String, Attendee>,
@@ -907,15 +922,29 @@ impl ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState {
     /// The id itself is remembered as ENDED, which is what lets every later reader of it
     /// report the meeting's outcome instead of an unknown id.
     pub fn forget_meeting(&mut self, meeting_id: &str) -> Option<StoredMeeting> {
-        let removed = self.meetings.remove(meeting_id)?;
-        self.meeting_by_client_request_token
-            .remove(&(removed.created_by, removed.client_request_token.clone()));
+        let removed = self.drop_meeting_record(meeting_id)?;
         if !self.has_ended(meeting_id) {
             self.ended_meetings.push_back(meeting_id.to_string());
             while self.ended_meetings.len() > MAX_ENDED_MEETINGS {
                 self.ended_meetings.pop_front();
             }
         }
+        Some(removed)
+    }
+
+    /// Drop a meeting's record and the idempotency entry naming it, stating NOTHING about why
+    /// it is gone: the record of meetings that ENDED is not written here.
+    ///
+    /// It is [`Self::forget_meeting`] without that record, for the one removal that is not a
+    /// meeting ending on its own account — a replica removed because the primary whose media
+    /// it replicates was deleted
+    /// ([`Self::forget_meeting_and_replicas`]), which no call of the client's named.
+    ///
+    /// Answers the removed record, or `None` when no meeting had that id.
+    fn drop_meeting_record(&mut self, meeting_id: &str) -> Option<StoredMeeting> {
+        let removed = self.meetings.remove(meeting_id)?;
+        self.meeting_by_client_request_token
+            .remove(&(removed.created_by, removed.client_request_token.clone()));
         Some(removed)
     }
 

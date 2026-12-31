@@ -185,7 +185,8 @@ type BranchRow = (
 /// holds, and — when none holds and it declares no `Default` — on to the step declared after
 /// it. The step it did not reach never runs. The rows differ along which choice holds,
 /// whether the branch declares a `Default`, and which of the two following steps the walk
-/// therefore reaches.
+/// therefore reaches; each row's statuses are in the order a read reports them, which is the
+/// order the walk STARTED the steps in with the step it never reached after those.
 #[tokio::test]
 async fn a_branch_whose_choices_do_not_hold_falls_through_to_the_next_declared_step() {
     let (router, engine) = router_with_engine();
@@ -204,13 +205,13 @@ async fn a_branch_whose_choices_do_not_hold_falls_through_to_the_next_declared_s
             "the second holding choice, with a Default declared",
             "BranchWithDefault",
             "right",
-            [("decide", "Success"), ("left", "Pending"), ("right", "Success")],
+            [("decide", "Success"), ("right", "Success"), ("left", "Pending")],
         ),
         (
             "no choice holds, with a Default declared",
             "BranchWithDefault",
             "neither",
-            [("decide", "Success"), ("left", "Pending"), ("right", "Success")],
+            [("decide", "Success"), ("right", "Success"), ("left", "Pending")],
         ),
         (
             "a holding choice, with no Default declared",
@@ -222,7 +223,7 @@ async fn a_branch_whose_choices_do_not_hold_falls_through_to_the_next_declared_s
             "the second holding choice, with no Default declared",
             "BranchWithoutDefault",
             "right",
-            [("decide", "Success"), ("left", "Pending"), ("right", "Success")],
+            [("decide", "Success"), ("right", "Success"), ("left", "Pending")],
         ),
         (
             "no choice holds and no Default is declared",

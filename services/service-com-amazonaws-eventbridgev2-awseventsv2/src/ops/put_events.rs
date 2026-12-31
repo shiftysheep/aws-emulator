@@ -73,6 +73,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// `AccessDeniedException`, which this service lists as a common error of every
+// operation, is declared in `crate::service::types_local`.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 // The one `DeduplicationType` the model declares, stated once for every slice
 // of this service that deduplicates a publish.
 use crate::state::CONTENT_BASED_DEDUPLICATION;
@@ -88,9 +92,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-eventbridgev2-awsevents
 // here — hence the `PutEventsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.eventbridgev2#PutEvents")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.eventbridgev2#PutEvents",
+    // `AccessDeniedException` is a COMMON error of this service rather than one
+    // listed on this operation, and it is the modelled answer for a publish onto a
+    // bus whose customer managed key the authorities over it withhold from this
+    // caller (`crate::state::event_bus_key_access`).
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum PutEventsErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InternalException(InternalException),
     InvalidStateException(InvalidStateException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -154,6 +166,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
+
+        // A bus encrypted under a customer managed key has every event on it sealed
+        // under that key, so a producer the authorities over that key withhold it
+        // from publishes nothing: the refusal is taken before the log is touched, so
+        // no entry is stored and none is delivered
+        // (`crate::state::event_bus_key_access`). The guard is released with this
+        // statement, because the decision reaches the key service's own store.
+        if crate::state::event_bus_key_access::publication_withheld(
+            &*self.engine,
+            ctx,
+            &store,
+            &input.event_bus_arn,
+        ) {
+            return Err(PutEventsErrorModeled::AccessDeniedException(
+                crate::state::event_bus_key_access::kms_access_denied(),
+            )
+            .into());
+        }
 
         // The store's lock is taken for the publish alone and released with this
         // statement, because the deliveries that follow are calls into other

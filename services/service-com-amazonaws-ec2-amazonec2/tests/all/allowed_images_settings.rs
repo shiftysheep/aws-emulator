@@ -821,10 +821,10 @@ async fn a_value_the_docs_do_not_allow_is_refused_and_stores_nothing() {
 
     let rows: Vec<RefusalRow> = vec![
         // `AllowedImagesSettingsEnabledState` is a modelled enum, so the request walk
-        // refuses a value outside it BEFORE the handler runs — with the boundary's own code
-        // for a value outside a declared constraint. The handler keeps its own
-        // `InvalidParameterValue` path for the same case, so no unknown state can ever be
-        // stored even if the boundary stops checking.
+        // refuses a value outside it BEFORE the handler runs — under EC2's own code for a
+        // parameter carrying a value it cannot use, which is what the handler's own path for
+        // the same case answers too, so no unknown state can ever be stored even if the
+        // boundary stops checking.
         (
             "a state only a disable can reach",
             "EnableAllowedImagesSettings",
@@ -833,14 +833,14 @@ async fn a_value_the_docs_do_not_allow_is_refused_and_stores_nothing() {
                 ALLOWED_IMAGES_SETTINGS_DISABLED,
             )],
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a state the enum does not have",
             "EnableAllowedImagesSettings",
             vec![p("AllowedImagesSettingsState", "audit")],
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "one criterion past the documented maximum",

@@ -2932,21 +2932,23 @@ pub fn service_arn(region: &str, cluster_name: &str, service_name: &str) -> Stri
     )
 }
 
-/// The ARN a task set STORES for the service it exists in:
-/// `arn:aws:ecs:<region>:<account>:service/<name>`.
+/// The ARN a task set a CALLER created STORES for the service it exists in:
+/// `arn:aws:ecs:<region>:<account>:service/<name>`, the cluster-less form.
 ///
 /// Recorded behavior only. `TaskSet$serviceArn` is documented as nothing more than "The
-/// Amazon Resource Name (ARN) of the service the task set exists in", and the recorded reads
-/// that report a task set a CALLER created on its own (`DescribeTaskSets`, and the task sets
-/// a service's own `DeleteService` answer projects) carry the service ARN WITHOUT the cluster
-/// qualification their sibling `taskSetArn` and `clusterArn` carry — while the create's own
-/// answer and `DescribeServices`' projection carry the service's own ARN ([`service_arn`],
-/// applied where each of those is built), as does the task set Amazon ECS mints for a service
-/// itself
+/// Amazon Resource Name (ARN) of the service the task set exists in", and the recorded
+/// answers that report a task set a CALLER created on its own — `DescribeTaskSets`, the task
+/// sets a service's own `DeleteService` answer projects, and the promotion
+/// `UpdateServicePrimaryTaskSet` makes — carry the service ARN WITHOUT the cluster
+/// qualification their sibling `taskSetArn` and `clusterArn` carry, which is the value the
+/// record stores. The answers that project a task set as part of the SERVICE's own record
+/// (the create, and `DescribeServices`' projection) carry the service's own ARN
+/// ([`service_arn`], applied where each of those is built), as does the task set Amazon ECS
+/// mints for a service itself
 /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::add_controller_task_set`]).
 /// That is why a task set stores the ARN it reports rather than deriving it from the
 /// service's own.
-pub fn task_set_service_arn(region: &str, service_name: &str) -> String {
+pub fn unqualified_service_arn(region: &str, service_name: &str) -> String {
     ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("service/{service_name}"))
 }
 
@@ -3950,6 +3952,17 @@ pub fn load_balancer_binding_port_violation(
     None
 }
 
+/// The sentence a GATEWAY CONNECTOR naming no `portMappings` entry of the revision a service
+/// deploys earns: the fixed text names the member and carries the value the request sent, which
+/// is the only thing about it the caller can correct.
+///
+/// The Service Connect configuration states the same rule about its own `portName` and words it
+/// its own way ([`super::service_connect_port_name_message`]) — each surface's recorded sentence,
+/// read off the one question both ask ([`declares_port_mapping_named`]).
+pub fn port_name_not_declared_message(port_name: &str) -> String {
+    format!("portName '{port_name}' not found in task definition portMappings")
+}
+
 /// The refusal a `gatewayConnectors` list earns when a connector names a port the service's
 /// task definition does not publish, or `None` when every connector's `portName` is one a
 /// `portMappings` entry of that revision carries.
@@ -3957,10 +3970,9 @@ pub fn load_balancer_binding_port_violation(
 /// `GatewayConnector$portName` is "the name of the service port that the gateway routes
 /// ingress traffic to", and a port is named in exactly one place — `PortMapping$name` of the
 /// revision the service deploys — so a connector naming something no mapping of it carries
-/// addresses no port of the service at all. The fixed text names the member and carries the
-/// value the request sent, which is the only thing about it the caller can correct. A
-/// revision this store has not resolved (a service whose stored revision is gone) publishes
-/// no names to judge the list against, so nothing is refused for it.
+/// addresses no port of the service at all ([`port_name_not_declared_message`]). A revision
+/// this store has not resolved (a service whose stored revision is gone) publishes no names to
+/// judge the list against, so nothing is refused for it.
 pub fn gateway_connector_port_violation(
     definition: Option<&TaskDefinitionRecord>,
     connectors: &[GatewayConnector],
@@ -3970,9 +3982,7 @@ pub fn gateway_connector_port_violation(
         .iter()
         .map(|connector| connector.port_name.as_str())
         .find(|port_name| !declares_port_mapping_named(definition, port_name))
-        .map(|port_name| {
-            format!("portName '{port_name}' not found in task definition portMappings")
-        })
+        .map(port_name_not_declared_message)
 }
 
 /// Whether `definition` publishes a `portMappings` entry NAMED `name`, across every
@@ -3982,7 +3992,7 @@ pub fn gateway_connector_port_violation(
 /// `serviceConnectConfiguration` and the `vpcLatticeConfigurations` of a service", so what a
 /// configuration of the service addresses a mapping by is the name, whether the mapping
 /// publishes a single `containerPort` or a `containerPortRange`.
-fn declares_port_mapping_named(definition: &TaskDefinitionRecord, name: &str) -> bool {
+pub(super) fn declares_port_mapping_named(definition: &TaskDefinitionRecord, name: &str) -> bool {
     let wanted = name.trim();
     definition
         .container_definitions

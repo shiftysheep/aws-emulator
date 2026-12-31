@@ -61,6 +61,22 @@ pub fn default_password_requirements() -> crate::ops::types::PasswordRequirement
     }
 }
 
+/// The pattern form of `requirements`: the same policy, stated as the regular
+/// expression a client can measure a candidate password against before sending
+/// it.
+///
+/// DERIVED from the stored numbers rather than stored beside them, so it cannot
+/// drift from the policy a password is actually measured against
+/// ([`password_meets_requirements`]). It states the minimum LENGTH the policy
+/// sets — the one requirement every policy of this API carries — the four class
+/// counts being reported as their own numbers next to it.
+#[must_use]
+pub fn password_requirements_regex(
+    requirements: &crate::ops::types::PasswordRequirements,
+) -> String {
+    format!("^.{{{},}}", requirements.min_length.unwrap_or(0))
+}
+
 /// How many characters of `password` belong to each class a policy counts.
 ///
 /// Every member of `PasswordRequirements` counts CHARACTERS, so the length is

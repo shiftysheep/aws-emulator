@@ -385,7 +385,7 @@ fn a_mapped_path_of_a_custom_domain_name_is_served_at_every_address_it_is_reache
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let served_planes = Arc::clone(&engine);
                 let mut router = build_router(engine);

@@ -164,17 +164,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Tags live ON the configuration record, so the arn has to name one: an
         // arn the store does not hold has no tag set to remove from, whatever
-        // its shape.
-        let record = store.configurations.get_mut(&input.arn).ok_or_else(|| {
-            UntagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::not_found_message(
-                    crate::state::CONFIGURATION_RESOURCE_LABEL,
-                    crate::state::ARN_IDENTIFIER_LABEL,
-                    &input.arn,
-                ),
-                resource_id: input.arn.clone(),
-            })
-        })?;
+        // its shape. The refusal is the shared tagging plane's own, which is the
+        // code and the sentence this operation's recorded answer carries
+        // ([`crate::state::TAGGED_RESOURCE_NOT_FOUND_CODE`]).
+        let record = store
+            .configurations
+            .get_mut(&input.arn)
+            .ok_or_else(crate::state::tagged_resource_not_found)?;
 
         // The request states which keys must be gone, so a key the record never
         // carried needs no removal and no error — and no other key is touched.

@@ -395,15 +395,15 @@ impl RuntimeSessionRecord {
     }
 }
 
-/// The session's filesystem after a call that worked over the part of it rooted at `root`:
-/// what that call LEFT there, beside the entries outside it, which the call neither saw nor
+/// The session's filesystem after a call that worked over the parts of it rooted at `roots`:
+/// what that call LEFT there, beside the entries outside them, which the call neither saw nor
 /// could write.
 ///
 /// A command of a session works over the whole filesystem, while an invocation delivered to
-/// the agent sees the one writable directory the runtime gives the deployed code
-/// ([`super::run_agent`]), so what a call wrote is authoritative for the paths it could reach
-/// and for no others — which is what keeps a file written under another path from being
-/// dropped by the next invocation.
+/// the agent sees the writable directory the runtime gives the deployed code and the
+/// filesystems the deployment mounts into it ([`super::run_agent`]), so what a call wrote is
+/// authoritative for the paths it could reach and for no others — which is what keeps a file
+/// written under another path from being dropped by the next invocation.
 ///
 /// The result is held to what one session's filesystem may hold
 /// ([`MAX_COMMAND_FILES`], [`MAX_COMMAND_FILE_BYTES`], [`MAX_COMMAND_TREE_BYTES`]), because
@@ -411,10 +411,14 @@ impl RuntimeSessionRecord {
 /// and the entries are taken in path order until the count or the total is reached.
 pub(crate) fn session_files_after(
     held: &BTreeMap<String, String>,
-    root: &str,
+    roots: &[String],
     left: BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    let under_root = |path: &str| path == root || path.starts_with(&format!("{root}/"));
+    let under_root = |path: &str| {
+        roots
+            .iter()
+            .any(|root| path == root || path.starts_with(&format!("{root}/")))
+    };
     let kept = held
         .iter()
         .filter(|(path, _)| !under_root(path))

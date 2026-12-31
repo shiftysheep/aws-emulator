@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The environment ONE workflow run executes with: the variables its version's
+//! `Environment` froze, the Apache Airflow variables its tasks look up, and which names a
+//! request may put in that map at all.
+//!
+//! `Environment` "contains the environment variables that tasks in a workflow use during
+//! execution" and `Environment$Variables` is "a map of environment variable names to
+//! values. Your workflow tasks use these variables while they run"
+//! (`smithy_query(query="shape", shape="Environment")`). Two different things follow from
+//! that, and both are served here.
+//!
+//! # Which names the map may carry
+//!
+//! "Names that start with `AWS_` or `AIRFLOW__` are reserved. You can use the following
+//! Apache Airflow secrets backend settings, which are exceptions" — the three the member's
+//! own documentation lists ([`SECRETS_BACKEND_KEY`], [`SECRETS_BACKEND_KWARGS_KEY`] and the
+//! [`SECRETS_BACKEND_KWARG_PREFIX`] family). A request naming any other reserved key asks
+//! for a configuration the service does not deploy, so it is refused with the modelled
+//! `ValidationException` and nothing is created or appended
+//! ([`check_environment_variables`]), by every operation that accepts the member.
+//!
+//! # What the variables DO while a run executes
+//!
+//! A task's declared command line is the program its execution performs
+//! ([`super::declared_runtime`]), so the variables the version froze are the ENVIRONMENT
+//! that program is given: a command reading `$NAME` reads the value the map holds under
+//! `NAME`.
+//!
+//! An Apache Airflow task also reaches a VARIABLE through its command's own template
+//! (`{{ var.value.<name> }}`), which is rendered by a Jinja engine ([`rendered_command`])
+//! rather than by anything that reads the template language here, and where a run's workers
+//! are configured with a secrets backend that name is looked up in the store the backend
+//! names. The one this service serves is Secrets Manager
+//! ([`SECRETS_MANAGER_BACKEND_CLASS`]): the lookup is a `GetSecretValue` for the secret the
+//! backend's `variables_prefix` and `sep` address ([`SecretsBackend::secret_id_of`]), made
+//! per run over the in-process callback into this same emulator, so a value that changes
+//! between two runs reaches the second one with no update of the workflow. A name the
+//! backend's `variables_lookup_pattern` excludes is not asked for at all, and a lookup the
+//! store answers nothing for falls back to the value the version's own `Environment` carries
+//! for that name — the order Apache Airflow resolves a variable in.
+//!
+//! Nothing is invented: a value is one Secrets Manager served or one the caller's own
+//! `Environment` carries, and a name neither answers is left in the command exactly as the
+//! definition wrote it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ops::types::{Environment, ValidationException, ValidationExceptionField};
+
+/// `AIRFLOW__WORKERS__SECRETS_BACKEND` — "the secrets backend class that workers use", the
+/// first of the three reserved-prefix exceptions `Environment$Variables` documents.
+pub const SECRETS_BACKEND_KEY: &str = "AIRFLOW__WORKERS__SECRETS_BACKEND";
+
+/// `AIRFLOW__WORKERS__SECRETS_BACKEND_KWARGS` — "the keyword arguments for the secrets
+/// backend, as a JSON string".
+pub const SECRETS_BACKEND_KWARGS_KEY: &str = "AIRFLOW__WORKERS__SECRETS_BACKEND_KWARGS";
+
+/// `AIRFLOW__WORKERS__SECRETS_BACKEND_KWARG__*` — "names with this prefix, for additional
+/// secrets backend configuration": each such name supplies ONE keyword argument, the name
+/// after the prefix.
+pub const SECRETS_BACKEND_KWARG_PREFIX: &str = "AIRFLOW__WORKERS__SECRETS_BACKEND_KWARG__";
+
+/// The prefixes `Environment$Variables` reserves: "names that start with `AWS_` or
+/// `AIRFLOW__` are reserved".
+const RESERVED_NAME_PREFIXES: &[&str] = &["AWS_", "AIRFLOW__"];
+
+/// The names the service reserves beside those prefixes, as its refusal lists them.
+///
+/// Recorded behaviour: a `CreateWorkflow` carrying a reserved key is refused with a
+/// `ValidationException` whose sentence states this list verbatim, so the list is the
+/// refusal's own fixed text and the names in it are what the service holds back for the
+/// run environment it builds itself.
+pub const RESERVED_VARIABLE_NAMES: &[&str] = &[
+    "PYTHONPATH",
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "AIRFLOW_HOME",
+    "PYTHONUNBUFFERED",
+    "LC_CTYPE",
+    "OVERDRIVE__CMK__CUSTOMER_KMS_KEY_ARN",
+    "OVERDRIVE__CMK__WORKFLOW_ARN",
+    "OVERDRIVE__CMK__CUSTOMER_ACCOUNT",
+];
+
+/// The secrets backend class this service RESOLVES a variable through: the Apache Airflow
+/// Amazon provider's Secrets Manager backend, which is the store this emulator holds
+/// secrets in.
+pub const SECRETS_MANAGER_BACKEND_CLASS: &str =
+    "airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend";
+
+/// The keyword argument naming where in Secrets Manager the backend looks a VARIABLE up,
+/// and the prefix Apache Airflow's own backend defaults it to.
+const VARIABLES_PREFIX_KWARG: &str = "variables_prefix";
+const DEFAULT_VARIABLES_PREFIX: &str = "airflow/variables";
+
+/// The keyword argument naming what goes between the prefix and the variable name, and the
+/// separator the backend defaults it to.
+const SEPARATOR_KWARG: &str = "sep";
+const DEFAULT_SEPARATOR: &str = "/";
+
+/// The keyword argument naming which variables are looked up in the store at all: a name
+/// the pattern does not match is never asked for.
+const VARIABLES_LOOKUP_PATTERN_KWARG: &str = "variables_lookup_pattern";
+
+/// How large the automaton compiled from that pattern may be.
+///
+/// The ceiling is the emulator's own: the pattern is caller-supplied, so what compiling it
+/// may hold is bounded as well as what it matches. It is set well past any pattern naming a
+/// prefix or a handful of alternatives.
+const MAX_LOOKUP_PATTERN_PROGRAM_BYTES: usize = 64 * 1024;
+
+/// How many distinct variable names ONE run resolves through the backend.
+///
+/// The ceiling is the emulator's own, not a published service limit: a run's lookups are
+/// driven by a caller-supplied definition, and each one is a call into another service, so
+/// what one definition can ask for is bounded. It is set well past the handful of variables
+/// a task's command line reads.
+pub const MAX_RESOLVED_VARIABLES: usize = 64;
+
+/// How many bytes of ONE resolved value a run carries into its tasks' commands. A longer
+/// value is cut to fit on a character boundary rather than dropped, so what the store
+/// served still reaches the command.
+pub const MAX_RESOLVED_VALUE_BYTES: usize = 4 * 1024;
+
+/// The opening and closing delimiters of a template expression in a task's command.
+/// The prefix an Apache Airflow worker reads a variable from its ENVIRONMENT under, which is
+/// the name the variable itself has, uppercased.
+const AIRFLOW_VAR_PREFIX: &str = "AIRFLOW_VAR_";
+
+/// What the refusal of a reserved variable name is keyed by: the wire path of the member
+/// the offending names arrived in.
+pub const ENVIRONMENT_VARIABLES_MEMBER: &str = "Environment.Variables";
+
+/// Whether `name` is one of the names `Environment$Variables` reserves.
+///
+/// The three secrets backend settings the member documents as exceptions are NOT reserved,
+/// however they are spelled relative to the prefixes: that is what the exception means.
+pub fn is_reserved_variable_name(name: &str) -> bool {
+    if name == SECRETS_BACKEND_KEY
+        || name == SECRETS_BACKEND_KWARGS_KEY
+        || name.starts_with(SECRETS_BACKEND_KWARG_PREFIX)
+    {
+        return false;
+    }
+    RESERVED_VARIABLE_NAMES.contains(&name)
+        || RESERVED_NAME_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// Refuse an `Environment` whose `Variables` name a key this service reserves.
+///
+/// What the refusal STATES is the condition it refuses on: the offending names, taken from
+/// the request, and then the rule itself — the reserved prefixes, the secrets backend
+/// exception, and the names reserved beside the prefixes. The names are listed in one
+/// total order, because the map they came in is unordered on the wire and two reads of one
+/// request must state the same sentence.
+///
+/// Judged by every operation that ACCEPTS the member, before anything is minted or
+/// appended, so a refused request leaves the store exactly as it was.
+pub fn check_environment_variables(
+    environment: Option<&Environment>,
+) -> Result<(), ValidationException> {
+    let refused: Vec<&str> = environment
+        .and_then(|environment| environment.variables.as_ref())
+        .map(|variables| {
+            let mut names: Vec<&str> = variables
+                .keys()
+                .map(String::as_str)
+                .filter(|name| is_reserved_variable_name(name))
+                .collect();
+            names.sort_unstable();
+            names
+        })
+        .unwrap_or_default();
+    if refused.is_empty() {
+        return Ok(());
+    }
+    let message = reserved_keys_message(&refused);
+    Err(ValidationException {
+        message: message.clone(),
+        reason: super::REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: ENVIRONMENT_VARIABLES_MEMBER.to_string(),
+            message,
+        }]),
+    })
+}
+
+/// The sentence a reserved variable name is refused with: the names the request carried,
+/// then the rule, both bracketed the way the service states them.
+fn reserved_keys_message(refused: &[&str]) -> String {
+    format!(
+        "Environment contains reserved keys: [{}]. Keys starting with 'AWS_' or 'AIRFLOW__' \
+         are reserved, except for secrets backend configuration. The following keys are also \
+         reserved: [{}].",
+        refused.join(", "),
+        RESERVED_VARIABLE_NAMES.join(", ")
+    )
+}
+
+/// The environment ONE run executes with: the variables its version froze and the Apache
+/// Airflow variables resolved for this run.
+#[derive(Debug, Clone, Default)]
+pub struct RunEnvironment {
+    /// `Environment$Variables` as the run's version froze them — the environment each of
+    /// its tasks' programs is given.
+    variables: BTreeMap<String, String>,
+    /// What the configured secrets backend served for each variable name this run's tasks
+    /// look up. Empty for a run whose version configures no backend this service resolves,
+    /// and for one whose lookups the store answered nothing for.
+    resolved: BTreeMap<String, String>,
+}
+
+impl RunEnvironment {
+    /// The environment a version's `Environment` alone describes: the variables it froze,
+    /// with nothing resolved through a backend.
+    pub fn of(environment: Option<&Environment>) -> Self {
+        Self {
+            variables: environment_variables(environment),
+            resolved: BTreeMap::new(),
+        }
+    }
+
+    /// The environment each task's program is given.
+    pub fn variables(&self) -> &BTreeMap<String, String> {
+        &self.variables
+    }
+
+    /// The value every Apache Airflow variable this run can read has, keyed by the name a
+    /// template reads it under: what the secrets backend served, over what this version's own
+    /// `Environment` carries for that name — under the name itself, which is the spelling a
+    /// recorded run falls back to (a recorded workflow carries each looked-up name as an
+    /// `Environment.Variables` entry and its task reads that value once Secrets Manager holds
+    /// none), and under the [`AIRFLOW_VAR_PREFIX`] spelling an Apache Airflow worker reads a
+    /// variable from its environment by.
+    pub fn variable_values(&self) -> BTreeMap<String, String> {
+        let mut values: BTreeMap<String, String> = BTreeMap::new();
+        for (name, value) in &self.variables {
+            if let Some(variable) = name.strip_prefix(AIRFLOW_VAR_PREFIX) {
+                values.insert(variable.to_string(), value.clone());
+                values.insert(variable.to_lowercase(), value.clone());
+            }
+            values.insert(name.clone(), value.clone());
+        }
+        // What the backend served is the variable's value; the environment is the FALLBACK.
+        values.extend(
+            self.resolved
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+        values
+    }
+
+    /// Record what the backend served for `name`, cut to [`MAX_RESOLVED_VALUE_BYTES`].
+    fn record(&mut self, name: &str, value: &str) {
+        if self.resolved.len() >= MAX_RESOLVED_VARIABLES {
+            return;
+        }
+        self.resolved
+            .insert(name.to_string(), clipped(value).to_string());
+    }
+}
+
+/// `value`, cut to [`MAX_RESOLVED_VALUE_BYTES`] on a character boundary.
+fn clipped(value: &str) -> &str {
+    if value.len() <= MAX_RESOLVED_VALUE_BYTES {
+        return value;
+    }
+    let mut end = MAX_RESOLVED_VALUE_BYTES;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+/// `Environment$Variables` as a map in one total order, so what a run's tasks are given is
+/// the same whichever order the request's own map iterates in.
+fn environment_variables(environment: Option<&Environment>) -> BTreeMap<String, String> {
+    environment
+        .and_then(|environment| environment.variables.as_ref())
+        .map(|variables| {
+            variables
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The secrets backend a run's workers are configured with: where in Secrets Manager a
+/// variable is looked up, and which names are looked up at all.
+#[derive(Debug, Clone)]
+pub struct SecretsBackend {
+    /// `variables_prefix`: what the secret a variable lookup reads is addressed under.
+    variables_prefix: String,
+    /// `sep`: what goes between that prefix and the variable's own name.
+    separator: String,
+    /// `variables_lookup_pattern`: the names that are looked up in the store at all, and
+    /// `None` when the configuration names no pattern, in which case every name is.
+    lookup_pattern: Option<::regex::Regex>,
+}
+
+impl SecretsBackend {
+    /// The secret id the variable `name` is looked up under, and `None` for a name this
+    /// backend's `variables_lookup_pattern` excludes — which is never asked for.
+    pub fn secret_id_of(&self, name: &str) -> Option<String> {
+        if self
+            .lookup_pattern
+            .as_ref()
+            .is_some_and(|pattern| !pattern.is_match(name))
+        {
+            return None;
+        }
+        if self.variables_prefix.is_empty() {
+            return Some(name.to_string());
+        }
+        Some(format!(
+            "{}{}{name}",
+            self.variables_prefix, self.separator
+        ))
+    }
+}
+
+/// The secrets backend the variables `variables` configure, and `None` when they configure
+/// none this service resolves a variable through.
+pub fn configured_backend(variables: &BTreeMap<String, String>) -> Option<SecretsBackend> {
+    let class = variables.get(SECRETS_BACKEND_KEY)?;
+    if class != SECRETS_MANAGER_BACKEND_CLASS {
+        return None;
+    }
+    let kwargs = backend_kwargs(variables);
+    let lookup_pattern = kwargs
+        .get(VARIABLES_LOOKUP_PATTERN_KWARG)
+        .and_then(|pattern| {
+            // The pattern is a value of the request's own map, so what it may COMPILE to is
+            // bounded here as well as in length by the member's own `@length`: the engine is
+            // held to a compiled size, and a pattern past it configures no lookup filter
+            // rather than a large automaton.
+            ::regex::RegexBuilder::new(pattern)
+                .size_limit(MAX_LOOKUP_PATTERN_PROGRAM_BYTES)
+                .build()
+                .ok()
+        });
+    Some(SecretsBackend {
+        variables_prefix: kwargs
+            .get(VARIABLES_PREFIX_KWARG)
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_VARIABLES_PREFIX.to_string()),
+        separator: kwargs
+            .get(SEPARATOR_KWARG)
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_SEPARATOR.to_string()),
+        lookup_pattern,
+    })
+}
+
+/// The keyword arguments the configuration hands the backend: the JSON document
+/// [`SECRETS_BACKEND_KWARGS_KEY`] carries, plus one argument per
+/// [`SECRETS_BACKEND_KWARG_PREFIX`] name, which the member documents as the way to supply
+/// "additional secrets backend configuration".
+///
+/// Only the string-valued members of the document are read: every argument this service
+/// acts on names a prefix, a separator or a pattern.
+fn backend_kwargs(variables: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut kwargs: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(document) = variables.get(SECRETS_BACKEND_KWARGS_KEY) {
+        if let Ok(::serde_json::Value::Object(members)) =
+            ::serde_json::from_str::<::serde_json::Value>(document)
+        {
+            for (name, value) in members {
+                if let Some(text) = value.as_str() {
+                    kwargs.insert(name, text.to_string());
+                }
+            }
+        }
+    }
+    for (name, value) in variables {
+        if let Some(argument) = name.strip_prefix(SECRETS_BACKEND_KWARG_PREFIX) {
+            kwargs.insert(argument.to_lowercase(), value.clone());
+        }
+    }
+    kwargs
+}
+
+/// The variable names the commands of `definition`'s tasks look up, in one total order.
+///
+/// What a run has to resolve before it executes: a name no command names is never asked
+/// for, so a definition that reads no variable makes no call at all.
+pub fn referenced_variable_names(definition: Option<&str>) -> BTreeSet<String> {
+    let Some(definition) = definition else {
+        return BTreeSet::new();
+    };
+    let mut names = BTreeSet::new();
+    for task in super::workflow_definition::declared_tasks(definition).tasks {
+        let Some(command) = task.command.as_deref() else {
+            continue;
+        };
+        for name in looked_up_names(command) {
+            if names.len() >= MAX_RESOLVED_VARIABLES {
+                return names;
+            }
+            names.insert(name);
+        }
+    }
+    names
+}
+
+/// The Apache Airflow variable names the template `command` looks up, read off the
+/// ENGINE's own token stream rather than by reading the template language a second time:
+/// the forms a template names a variable with are `var.value.<name>`,
+/// `var.value['<name>']` and `var.value.get('<name>', …)`, each of which is the `var` and
+/// `value` identifiers followed by the name.
+///
+/// A template the tokenizer cannot read at all names nothing here; the render below reports
+/// what the engine makes of it.
+fn looked_up_names(command: &str) -> Vec<String> {
+    use ::minijinja::machinery::{tokenize, Token};
+
+    let mut names = Vec::new();
+    // How far into `var` `.` `value` the stream has come, so the name that FOLLOWS that
+    // expression is the one a lookup names.
+    let mut at_variable = 0usize;
+    let mut tokens = tokenize(command, false, Default::default(), Default::default());
+    while let Some(Ok((token, _span))) = tokens.next() {
+        at_variable = match (at_variable, &token) {
+            (0, Token::Ident("var")) => 1,
+            (1, Token::Dot) => 2,
+            (2, Token::Ident("value")) => 3,
+            // The attribute form names the variable with the identifier after the dot; the
+            // accessor form names it with the first string argument of `get`.
+            (3, Token::Dot) => 4,
+            (4, Token::Ident("get")) => 5,
+            (4, Token::Ident(name)) => {
+                names.push((*name).to_string());
+                0
+            }
+            // The subscript form names it with the string inside the brackets, and so does
+            // the accessor's first argument.
+            (3, Token::BracketOpen) | (5, Token::ParenOpen) => 6,
+            (6, Token::Str(name)) => {
+                names.push(name.to_string());
+                0
+            }
+            // A `var` that is not this expression, or an expression that is not a lookup:
+            // nothing is named, and the walk starts looking again.
+            (_, Token::Ident("var")) => 1,
+            _ => 0,
+        };
+        if names.len() >= MAX_RESOLVED_VARIABLES {
+            break;
+        }
+    }
+    names
+}
+
+/// How many steps ONE render of a task's command may take.
+///
+/// The budget is the emulator's own ceiling, not a published service limit: a command is
+/// caller-supplied and the engine's own fuel is what bounds a template that would otherwise
+/// render without end. It is set well past the handful of substitutions a command line makes.
+const RENDER_FUEL: u64 = 10_000;
+
+/// How deep one render follows a template's own nesting, for the same reason.
+const RENDER_RECURSION_LIMIT: usize = 16;
+
+/// How many bytes ONE rendered command may come to: the program a task declares, with the
+/// values its template substituted. A render past it is not the command the task declares, so
+/// the command is kept as the definition wrote it.
+const MAX_RENDERED_COMMAND_BYTES: usize = 64 * 1024;
+
+/// `command` as THIS run renders it: the Apache Airflow template a task's declared command is,
+/// rendered over the variables this run resolved ([`RunEnvironment`]).
+///
+/// An Apache Airflow task's fields are Jinja templates, so the rendering is a Jinja engine's
+/// ([`::minijinja`]) rather than something scanned out of the text: every form a template reads
+/// a variable with — the attribute, the subscript, the accessor and the filters over them — is
+/// the engine's, under this module's own step, depth and size bounds, with nothing of the
+/// engine's own surface registered beyond the variables themselves.
+///
+/// A template the engine cannot render — one that is not a template at all (a command line's
+/// own braces), or one naming anything this service does not resolve — leaves the command
+/// EXACTLY as the definition wrote it: a command is never given a value this service did not
+/// read.
+pub fn rendered_command(command: &str, environment: &RunEnvironment) -> String {
+    // The engine with its own builtin filters and tests, which an Apache Airflow template
+    // renders through (`default`, the one a template states its own value for an unheld name
+    // with, is one of them), and nothing of this service's own registered beside them.
+    let mut engine = ::minijinja::Environment::new();
+    // A command line is text a shell reads, so nothing is escaped on its way out, and a name
+    // this service does not hold a value for is not rendered as nothing: it fails the render,
+    // which keeps the command as written.
+    engine.set_auto_escape_callback(|_name| ::minijinja::AutoEscape::None);
+    engine.set_undefined_behavior(::minijinja::UndefinedBehavior::Strict);
+    engine.set_fuel(Some(RENDER_FUEL));
+    engine.set_recursion_limit(RENDER_RECURSION_LIMIT);
+    let Ok(template) = engine.template_from_str(command) else {
+        return command.to_string();
+    };
+    // `var.value` is how an Apache Airflow template reads a variable, so the resolved
+    // variables are handed over under that name and nothing else is.
+    let variables = ::minijinja::Value::from_object(AirflowVariables(environment.variable_values()));
+    let context = ::minijinja::context! {
+        var => ::minijinja::context! { value => variables },
+    };
+    match template.render(context) {
+        Ok(rendered) if rendered.len() <= MAX_RENDERED_COMMAND_BYTES => rendered,
+        _ => command.to_string(),
+    }
+}
+
+/// The Apache Airflow variables a run resolved, as a template reads them: `var.value.<name>`
+/// and `var.value['<name>']` read the value that name has, and `var.value.get('<name>', …)`
+/// reads it with the value the template itself states for a name the run holds none for —
+/// the accessor an Apache Airflow template defaults a variable through.
+///
+/// Nothing else is reachable through it: a name the run holds no value for is UNDEFINED, which
+/// is what keeps a command the service cannot render whole as the definition wrote it.
+#[derive(Debug)]
+struct AirflowVariables(BTreeMap<String, String>);
+
+impl ::minijinja::value::Object for AirflowVariables {
+    fn get_value(self: &::std::sync::Arc<Self>, key: &::minijinja::Value) -> Option<::minijinja::Value> {
+        let name = key.as_str()?;
+        self.0
+            .get(name)
+            .map(|value| ::minijinja::Value::from(value.as_str()))
+    }
+
+    fn call_method(
+        self: &::std::sync::Arc<Self>,
+        _state: &::minijinja::State<'_, '_>,
+        method: &str,
+        args: &[::minijinja::Value],
+    ) -> Result<::minijinja::Value, ::minijinja::Error> {
+        if method != ACCESSOR_METHOD {
+            return Err(::minijinja::Error::from(
+                ::minijinja::ErrorKind::UnknownMethod,
+            ));
+        }
+        let (name, stated): (&str, Option<::minijinja::Value>) =
+            ::minijinja::value::from_args(args)?;
+        Ok(self
+            .0
+            .get(name)
+            .map(|value| ::minijinja::Value::from(value.as_str()))
+            .or(stated)
+            .unwrap_or_default())
+    }
+}
+
+/// The one method the variables answer: the accessor an Apache Airflow template reads a
+/// variable through when it states its own value for a name nothing holds.
+const ACCESSOR_METHOD: &str = "get";
+
+/// The environment ONE run of the version described by `environment` and `definition`
+/// executes with: the variables that version froze, plus what the secrets backend it
+/// configures serves for each variable its tasks look up.
+///
+/// Resolved PER RUN, which is what makes a value that changed in the store since the last
+/// run reach this one with no update of the workflow: a version freezes the configuration
+/// of the backend, never the values read through it.
+///
+/// Each lookup is a `GetSecretValue` for the secret the backend addresses that name under,
+/// made over the in-process callback into this same emulator — the framework's documented
+/// seam for calling another emulated service — so the value a run's tasks see is the one
+/// that service serves, and a name it serves nothing for keeps the value the version's own
+/// `Environment` carries. Call it with NO store of this service held: it awaits.
+pub async fn resolve_run_environment(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    environment: Option<&Environment>,
+    definition: Option<&str>,
+) -> RunEnvironment {
+    let mut resolved = RunEnvironment::of(environment);
+    let Some(backend) = configured_backend(resolved.variables()) else {
+        return resolved;
+    };
+    let names = referenced_variable_names(definition);
+    if names.is_empty() {
+        return resolved;
+    }
+    let client = secrets_manager_client(ctx, region);
+    for name in names {
+        // A name the backend's own lookup pattern excludes is not asked for at all.
+        let Some(secret_id) = backend.secret_id_of(&name) else {
+            continue;
+        };
+        match client.get_secret_value().secret_id(&secret_id).send().await {
+            // "SecretString: the decrypted secret value, if the secret value was
+            // originally provided as a string" — a variable is a string, so a version
+            // holding only binary bytes holds no value for one.
+            Ok(answer) => {
+                if let Some(text) = answer.secret_string() {
+                    resolved.record(&name, text);
+                }
+            }
+            // The store ANSWERED that it holds no such secret, refused the read, or was
+            // not there to ask: none of them is a value, so the lookup falls back to what
+            // this version's own `Environment` carries for that name.
+            Err(error) => {
+                ::tracing::debug!(
+                    secret_id = %secret_id,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "no secret value was served for an Airflow variable lookup"
+                );
+            }
+        }
+    }
+    resolved
+}
+
+/// A Secrets Manager client over the in-process callback into this same emulator, at the
+/// endpoint of the REQUEST's own Region — a secret is identified within one Region, and a
+/// workflow reads the secrets of the endpoint it was created through.
+///
+/// Built exactly as this crate's other cross-service client is
+/// (`super::workflow_definition`): no network client is configured, there is nothing to
+/// retry, time out or watch for a stalled stream, and the call is signed with the
+/// emulator's own credentials.
+fn secrets_manager_client(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> ::aws_sdk_secretsmanager::Client {
+    let config = ::aws_sdk_secretsmanager::Config::builder()
+        .behavior_version(::aws_sdk_secretsmanager::config::BehaviorVersion::latest())
+        .region(::aws_sdk_secretsmanager::config::Region::new(
+            region.to_string(),
+        ))
+        .endpoint_url(format!("https://secretsmanager.{region}.amazonaws.com"))
+        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .http_client(ctx.callback().http_client())
+        .retry_config(::aws_sdk_secretsmanager::config::retry::RetryConfig::disabled())
+        .timeout_config(::aws_sdk_secretsmanager::config::timeout::TimeoutConfig::disabled())
+        .identity_cache(::aws_sdk_secretsmanager::config::IdentityCache::no_cache())
+        .stalled_stream_protection(
+            ::aws_sdk_secretsmanager::config::StalledStreamProtectionConfig::disabled(),
+        )
+        .build();
+    ::aws_sdk_secretsmanager::Client::from_conf(config)
+}
+
+#[cfg(test)]
+mod tests;

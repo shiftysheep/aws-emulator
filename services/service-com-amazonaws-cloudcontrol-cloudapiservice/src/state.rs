@@ -2808,6 +2808,11 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     ("AWS::AppConfig::HostedConfigurationVersion", &["VersionNumber"]),
     ("AWS::Scheduler::ScheduleGroup", &["Arn", "CreationDate", "LastModificationDate", "State"]),
     ("AWS::CloudFormation::Stack", &["StackId", "ChangeSetId", "CreationTime", "Description", "LastUpdateTime", "Outputs", "ParentId", "RootId", "StackStatus", "StackStatusReason"]),
+    // The two CloudFormation HOOK resource types: the ARN of the ACTIVATED Hook, which
+    // CloudFormation mints from the type-name alias the model states and no desired state
+    // supplies ([`native::cloudformation_hooks`]).
+    ("AWS::CloudFormation::GuardHook", &["HookArn"]),
+    ("AWS::CloudFormation::LambdaHook", &["HookArn"]),
     ("AWS::CloudWatch::Alarm", &["Arn"]),
     ("AWS::DynamoDB::Table", &["Arn", "StreamArn"]),
     ("AWS::EC2::KeyPair", &["KeyPairId", "KeyFingerprint"]),

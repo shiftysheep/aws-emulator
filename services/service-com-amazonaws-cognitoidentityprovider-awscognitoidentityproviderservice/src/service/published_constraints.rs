@@ -34,10 +34,11 @@
 //! outside the published expression quotes, and whether the publication also stands in for the
 //! modelled check. Where it does not, the modelled `@pattern` decides the request and a value
 //! the published expression admits earns the modelled text in its clause
-//! ([`super::pattern_as_stated`]). The self-service password reset is not one of those: it is
-//! recorded answering a hyphen-bearing app client id with the app-client lookup it performs —
-//! reporting the username and the client id as no combination this pool holds — rather than
-//! refusing it for its form.
+//! ([`super::pattern_as_stated`]). The self-service password reset is one of those: a client id
+//! the hyphen-admitting class it quotes admits and the modelled `@pattern` refuses is recorded
+//! REFUSED by that reset, as an invalid parameter whose clause quotes the MODELLED text — so on
+//! that operation the publication is the text a value outside it earns, and the modelled class
+//! is still what decides the request.
 //!
 //! So the expression a clause advertises is always the one that refused the value.
 //!
@@ -111,10 +112,11 @@ const ATTRIBUTE_NAME_CLASS_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 /// quotes this class and the self-service password reset's refusal of a value carrying a full
 /// stop quotes it too, and the operations that resolve an app client of a named pool are
 /// recorded answering a HYPHEN-bearing client id with that lookup rather than refusing it as
-/// malformed — the reset among them, which answers a hyphen-bearing client id with the
-/// app-client lookup it performs. The operations that hold the member to the
-/// modelled class throughout have no row, and a read of one app client is among those: it
-/// refuses a client id outside the modelled class quoting `[\w+]+`.
+/// malformed. The reset is NOT among those: it is recorded refusing a hyphen-bearing client id
+/// as an invalid parameter, with the clause quoting the modelled class, so for that operation
+/// this is the text a value outside it earns and nothing more. The operations that hold the
+/// member to the modelled class throughout have no row, and a read of one app client is among
+/// those: it refuses a client id outside the modelled class quoting `[\w+]+`.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
 /// The character class Amazon Cognito publishes, and holds a member to, in the NAME an app
@@ -219,14 +221,15 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         value_withheld: true,
     },
     // The self-service password reset, whose recorded refusal of a client id carrying a full
-    // stop quotes the hyphen-admitting class — and which is recorded ANSWERING a hyphen-bearing
-    // client id with the app-client lookup it performs, reporting that the username and client
-    // id name no combination this pool holds, rather than refusing it for its form.
+    // stop quotes the hyphen-admitting class — while a client id carrying a HYPHEN, which that
+    // class admits and the modelled one refuses, is recorded refused by this same operation with
+    // the clause quoting the MODELLED class. So the publication is the text alone here: the
+    // modelled expression is the grammar this reset holds the member to, ahead of any lookup.
     PublishedExpression {
         operation: "ForgotPassword",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        observed_serving_the_wider_class: true,
+        observed_serving_the_wider_class: false,
         value_withheld: true,
     },
     // The operations that resolve an app client of a NAMED pool and are recorded answering a
@@ -825,11 +828,11 @@ mod tests {
                 Some(super::CLIENT_ID_CLASS_PUBLISHED),
             ),
             (
-                "a client id that class admits, which the reset answers from its own lookup",
+                "a client id that class admits, which the reset refuses by the modelled class",
                 "ForgotPassword",
                 "clientId",
                 Some("4fj2n8-p0xw6t3c"),
-                Some(super::CLIENT_ID_CLASS_PUBLISHED),
+                None,
             ),
             (
                 "a client id of the reset whose value the renderers hold back",
@@ -1039,15 +1042,15 @@ mod tests {
 
         // An app client id the published class admits is served past the modelled pattern on
         // every operation whose publication DECIDES the request — the administrative sign-in
-        // and the self-service password reset among them — while an operation publishing
-        // nothing of its own holds the member to the modelled text.
+        // among them — while an operation publishing nothing of its own, and one publishing the
+        // TEXT alone (the self-service password reset), hold the member to the modelled text.
         let hyphenated = SubmittedEcho::Rendered("4fj2n8-p0xw6t3c".to_string());
         let client_id = violation(
             "clientId",
             ViolationKind::Pattern(r"^[\w+]+$".to_string()),
         );
         for (operation, served) in [
-            ("ForgotPassword", true),
+            ("ForgotPassword", false),
             ("AdminInitiateAuth", true),
             ("DescribeUserPoolClient", false),
         ] {

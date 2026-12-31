@@ -217,8 +217,9 @@ fn request_body(name: &str) -> Value {
     })
 }
 
-/// Assert one refusal: the modelled `ConflictException`, naming the operation and the name
-/// it was asked for.
+/// Assert one refusal: the modelled `ConflictException`, worded as Amazon Bedrock words a
+/// name that is already taken — the resource type, the requested name, and nothing of the
+/// operation.
 fn assert_conflict(case: &str, operation: &str, name: &str, refused: &Answer) {
     assert_eq!(
         refused.status, 409,
@@ -230,10 +231,11 @@ fn assert_conflict(case: &str, operation: &str, name: &str, refused: &Answer) {
         "case {case}: expected the modelled ConflictException, got {refused:?}"
     );
     let message = refused.string(&["message"]);
-    assert!(
-        message.contains(operation) && message.contains(name),
-        "case {case}: expected the refusal to name the operation and the name it was asked \
-         for, got {message:?}"
+    assert_eq!(
+        message,
+        format!("KnowledgeBase with name {name} already exists."),
+        "case {case}: expected the refusal Amazon Bedrock words for a name already in use, \
+         got {message:?}"
     );
 }
 

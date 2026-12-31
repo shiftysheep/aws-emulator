@@ -6,18 +6,18 @@
 //! serialization and the handlers — so what is asserted is what a signed AWS SDK request
 //! observes.
 //!
-//! RULE: which missing-resource sentence a CONFIGURATION's own read carries is a fact of that
-//! ROUTE: either configuration family's own read
-//! (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`,
-//! each taking one required `@httpQuery` ARN and resolving nothing else) —
-//! reports an ARN the calling Region resolves nothing for with the error this service models
-//! for a resource it does not hold (`ResourceNotFoundException`, HTTP 404,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), quoting the ARN the
-//! request carried and naming no kind — "The resource ARN '<arn>' was not found." — while every
-//! route that resolves either configuration as a REFERENCE held by another subject, a mutation
-//! of one or a tagging write on it among them, reports it as the
-//! required resource it is, naming the kind its ARN identifies, "The following required
-//! resource '<Kind>' cannot be found: '<arn>'."
+//! RULE: which missing-resource sentence a CONFIGURATION's own read carries is a fact of the
+//! RESOURCE it reports missing, not of the route: a DISTRIBUTION configuration an ARN resolves
+//! nothing for is reported, by every route that resolves one — its own read
+//! (`smithy_query(query="operation",operation="GetDistributionConfiguration")`, taking one
+//! required `@httpQuery` ARN and resolving nothing else) beside its update, its delete and the
+//! references other subjects hold — as the required resource it is, under the error this
+//! service models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404,
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), naming the kind its ARN
+//! identifies: "The following required resource '<Kind>' cannot be found: '<arn>'." The sibling
+//! INFRASTRUCTURE configuration's own read quotes the ARN the request carried and names no
+//! kind — "The resource ARN '<arn>' was not found." — the sentence recorded for that family's
+//! own read.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names, why
 //! the ARN resolves to nothing (nothing ever created it, it was created and deleted, its name
@@ -171,7 +171,8 @@ async fn assert_reported_missing(
 struct Family {
     label: &'static str,
     /// The sentence this family's own READ carries for an ARN it cannot resolve — a fact of
-    /// that route, recorded per family rather than derived from the request's shape.
+    /// the resource reported missing, recorded per family rather than derived from the
+    /// request's shape.
     read_sentence: fn(&str) -> String,
     /// The resource type an ARN of this family carries, as the modelled ARN patterns spell it
     /// (`smithy_query(query="shape",shape="DistributionConfigurationArn,InfrastructureConfigurationArn")`).
@@ -208,8 +209,8 @@ fn infrastructure_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }
 
-/// The DISTRIBUTION configuration's own read quotes the ARN alone too, as the route whose whole
-/// subject is that one ARN.
+/// The DISTRIBUTION configuration's own read quotes the ARN alone too: the sentence a read
+/// whose whole subject is one configuration's ARN carries, whichever family it belongs to.
 fn distribution_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }
@@ -359,8 +360,8 @@ async fn a_configuration_read_reports_an_unresolvable_arn_in_its_familys_sentenc
 }
 
 /// RULE's boundary: the SAME absent ARN sent through a call that MUTATES a distribution
-/// configuration names the kind that ARN identifies, so the sentence follows the route and not
-/// the resource type.
+/// configuration is reported in that one sentence too, so what the sentence follows is the
+/// resource reported missing and not the route.
 #[tokio::test]
 async fn a_call_that_mutates_a_configuration_names_the_kind_its_arn_identifies() {
     let router = emulator();

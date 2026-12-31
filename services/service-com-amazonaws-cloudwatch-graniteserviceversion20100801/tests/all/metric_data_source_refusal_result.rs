@@ -21,7 +21,9 @@
 //! The rows differ along what the rule generalises over: the `Id` the request gave the query,
 //! whether the request asked for a `Label` of its own, whether the call stands alone or inside a
 //! larger expression, and HOW the invocation comes to be refused (a connector granting the data
-//! source nothing at all, and one whose grant is scoped to another account). The GRANTED
+//! source nothing at all, one whose grant is scoped to another account, and a name the account
+//! holds no function under at all — a call that reached no function either way, which is why one
+//! answer serves all three). The GRANTED
 //! connector is read in the same request as the control: its result carries the label its series
 //! was served under, so a refused result's missing label is that query's own answer and not the
 //! whole request's.
@@ -93,6 +95,9 @@ enum Grant {
     /// The grant AWS has a client scope to the account whose CloudWatch reads the source, naming
     /// ANOTHER account — so the statement is decided, and decided against this read.
     ScopedElsewhere,
+    /// No FUNCTION at all: the call names something this account holds no function under, so
+    /// nothing was there to invoke.
+    NoFunction,
 }
 
 /// One row: the query it sends, and how its connector refuses the invocation.
@@ -187,12 +192,29 @@ async fn a_refused_data_source_result_names_its_query_and_says_access_was_denied
             wrapped: true,
             grant: Grant::ScopedElsewhere,
         },
+        Row {
+            case: "a call naming no function this account holds",
+            id: "q1",
+            label: None,
+            wrapped: false,
+            grant: Grant::NoFunction,
+        },
+        Row {
+            case: "a call naming no function this account holds, inside a larger expression",
+            id: "absent",
+            label: Some("orders per minute"),
+            wrapped: true,
+            grant: Grant::NoFunction,
+        },
     ];
 
     for row in rows {
         let function = match row.grant {
             Grant::Nothing => ungranted,
             Grant::ScopedElsewhere => elsewhere,
+            // A name nothing was ever created under: no CreateFunction is made for it, so the
+            // invocation reaches no function.
+            Grant::NoFunction => "refusal-connector-absent",
         };
         let call = format!("LAMBDA('{function}', 'series')");
         let expression = if row.wrapped {

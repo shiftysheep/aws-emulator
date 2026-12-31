@@ -21,6 +21,11 @@ smithy-macros = { workspace = true }
 # the emulator's own in-process transport, before the channel is stored
 # (`src/ops/create_channel.rs`, `src/ops/update_channel.rs`).
 service-common = { path = "../common" }
+# The MediaConnect Router output connected to one of this service's router inputs is
+# MediaConnect's own resource: the connection is made and broken on that side, so a read of an
+# input asks that service's store for it rather than keeping a copy here
+# (`src/state/router_connections.rs`).
+service-com-amazonaws-mediaconnect-mediaconnect = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
 smithy-server-runtime = { workspace = true }

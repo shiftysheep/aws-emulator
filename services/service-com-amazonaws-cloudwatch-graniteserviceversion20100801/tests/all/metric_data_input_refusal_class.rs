@@ -128,6 +128,14 @@ async fn every_input_refusal_carries_the_validation_class_and_the_sentence_of_it
             "The parameter MaxDatapoints must be greater than 0.\n".to_string(),
         ),
         (
+            "a budget past the datapoints one page answers with",
+            request(
+                json!([query("m1", &json!({}))]),
+                &json!({"MaxDatapoints": 100_801}),
+            ),
+            "The parameter MaxDatapoints must be less than or equal to 100,800.\n".to_string(),
+        ),
+        (
             "a sub-minute period outside the high-resolution set",
             request(json!([query("m1", &with_period(7))]), &json!({})),
             "The parameter MetricDataQueries.member.1.MetricStat.Period must be a value in the \

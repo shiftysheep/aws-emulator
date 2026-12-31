@@ -633,12 +633,13 @@ fn service_principal_call<Eng: Send + Sync + 'static>(
 /// the REASON it withheld the permission otherwise, which the caller words its own refusal
 /// with.
 ///
-/// The ONE evaluation both gates above go through, so the API action and the function-URL
-/// action are decided on the same documents in the same order: a `Deny` in either kind of
-/// document refuses, a grant in either suffices, and a permissions boundary caps what an
-/// identity-based grant gives. `context`/`published` are the condition keys the asking
-/// request publishes a value for, empty for an operation that publishes none.
-fn permits<Eng: Send + Sync + 'static>(
+/// The ONE evaluation every gate of this service goes through, so the API action, the
+/// control-plane action and the function-URL action are decided on the same documents in the
+/// same order: a `Deny` in either kind of document refuses, a grant in either suffices, and a
+/// permissions boundary caps what an identity-based grant gives. `context`/`published` are the
+/// condition keys the asking request publishes a value for, empty for an operation that
+/// publishes none.
+pub(crate) fn permits<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
@@ -652,7 +653,29 @@ fn permits<Eng: Send + Sync + 'static>(
     // was signed with fixes: a call a function's code made carries that function's ARN, which is
     // what a grant narrowed to one function of a shared execution role turns on
     // (`crate::state::source_function_credentials`).
-    let context = &crate::state::decision_context(engine, ctx, context)[..];
+    let context = crate::state::decision_context(engine, ctx, context);
+    decide(
+        &caller,
+        action,
+        resource,
+        function_policy,
+        &context,
+        published,
+    )
+}
+
+/// The decision itself, over a principal already read and a context already completed:
+/// separated from the reading above so it is a pure function of the documents, the action, the
+/// resource and the request's condition context — and so both gates are tested against the one
+/// evaluation they share.
+pub(crate) fn decide(
+    caller: &Caller,
+    action: &str,
+    resource: &str,
+    function_policy: Option<&str>,
+    context: &[(String, String)],
+    published: &[&str],
+) -> Result<(), String> {
     let refusal =
         |reason: &str| Err(not_authorized(&caller.arn, action, resource, reason));
     // The principal spellings travel with the request because that is what a statement's

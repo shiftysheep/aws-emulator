@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     seed_launch_path, call, create_constraint, create_portfolio, create_product,
-    emulator, error_code, tag_map,
+    emulator, error_code, message, tag_map,
 };
 
 /// One portfolio a case seeds.
@@ -571,8 +571,13 @@ async fn a_bad_token_and_an_unknown_product_take_their_own_refusals() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidParametersException",
+            "ValidationException",
             "case {case:?}: unexpected error in {body}"
+        );
+        assert_eq!(
+            message(&body),
+            format!("{token} is not a valid NextToken."),
+            "case {case:?}: expected the unissued-token sentence, got {body}"
         );
     }
 

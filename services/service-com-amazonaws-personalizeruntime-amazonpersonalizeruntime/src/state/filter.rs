@@ -429,15 +429,15 @@ pub fn bindable_parameter(name: &str) -> bool {
 ///
 /// The requirement halves are the shared renderings this tree states every constraint
 /// through, so this sentence cannot drift from the one the boundary states for the same
-/// key shape — including the expression quoted without the anchors a whole-value pattern
-/// is written with.
+/// key shape — including the expression quoted the one way this service quotes an
+/// expression ([`crate::state::quoted_pattern`]).
 fn unbindable_parameter(name: &str) -> String {
     format!(
         "filter expression names the parameter ${name}, which no filterValues key can \
          carry: {}, and must have length less than or equal to {PARAMETER_NAME_MAX_LENGTH}",
         ::service_common::validation_message::must_match_pattern(
             "a parameter name",
-            &::service_common::validation::unanchored(PARAMETER_NAME_PATTERN)
+            &crate::state::quoted_pattern(PARAMETER_NAME_PATTERN)
         )
     )
 }

@@ -264,7 +264,7 @@ impl From<CalculateRoutesErrorModeled> for CalculateRoutesError {
 fn invalid(member: &str, message: String) -> CalculateRoutesError {
     CalculateRoutesErrorModeled::ValidationException(ValidationException {
         message: message.clone(),
-        reason: "FieldValidationFailed".to_string(),
+        reason: crate::state::REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: vec![ValidationExceptionField {
             name: member.to_string(),
             message,
@@ -829,6 +829,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &declared,
         )
         .map_err(|(member, message)| invalid(&member, message))?;
+        // A truck's dimensions are bounded by the MEMBERS that carry them rather than by
+        // the wide `DimensionCentimeters` they target, so the service boundary passes a
+        // value outside them and this handler is where that bound is applied — before any
+        // route is computed ([`state::member_bounds::check_truck_dimensions`]).
+        if let Some(truck) = input
+            .travel_mode_options
+            .as_ref()
+            .and_then(|options| options.truck.as_ref())
+        {
+            state::member_bounds::check_truck_dimensions(state::member_bounds::TruckDimensionsCm {
+                height: truck.height,
+                height_above_first_axle: Some(truck.height_above_first_axle),
+                length: truck.length,
+                width: truck.width,
+            })
+            .map_err(|(member, message)| invalid(&member, message))?;
+        }
         // WHO the route is costed for: the selected mode, at the speed its own option block
         // states for it ([`stated_traveller`]).
         let traveller = stated_traveller(travel_mode, input.travel_mode_options.as_ref())?;

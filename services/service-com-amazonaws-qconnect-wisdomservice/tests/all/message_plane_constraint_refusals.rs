@@ -376,8 +376,9 @@ async fn a_body_value_of_these_operations_is_refused_by_the_service_itself() {
 /// and not nested inside a structure or a union — whichever layer answers it: the layer
 /// ahead of the handlers states no value at all, and the service's own clause reports the
 /// member and the requirement and withholds the bytes. A member the model does NOT mark is
-/// echoed back by that clause, under the framework's own bound on how much of one value a
-/// message carries.
+/// echoed back by that clause as the request carried it, WHOLE: an AWS constraint clause
+/// quotes the value that broke the constraint however long it was, so the caller comparing
+/// the echo against what it sent finds its own value in it.
 #[tokio::test]
 async fn a_sensitive_member_is_refused_without_its_value() {
     let router = router();
@@ -431,8 +432,7 @@ async fn a_sensitive_member_is_refused_without_its_value() {
              ({parsed})"
         );
         // Whether the submitted value may be quoted at all: a withheld member states none of
-        // it, and an echoed one is bounded by the framework rather than by the request, so
-        // neither carries the whole run the caller sent.
+        // it, and an echoed one is quoted as the request carried it, whole.
         let submitted = match case {
             "Retrieve's @sensitive retrievalQuery" => &long_query,
             "SendMessage's @sensitive text value, nested inside a structure and a union" => {
@@ -447,10 +447,11 @@ async fn a_sensitive_member_is_refused_without_its_value() {
             "case {case:?}: expected the message to carry the submitted value: \
              {echoes_value}, got {message:?}"
         );
-        assert!(
-            !message.contains(submitted.as_str()),
-            "case {case:?}: the refusal must not carry the whole submitted value, got a \
-             message of {} characters",
+        assert_eq!(
+            message.contains(submitted.as_str()),
+            echoes_value,
+            "case {case:?}: expected the clause to quote the whole submitted value: \
+             {echoes_value}, got a message of {} characters",
             message.chars().count()
         );
     }

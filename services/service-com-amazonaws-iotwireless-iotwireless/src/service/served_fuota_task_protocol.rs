@@ -101,8 +101,16 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
 ///
 /// A `static` so the reference that seam returns outlives the call, and one value for the
 /// whole process because the wrapper holds nothing per service but that one function.
+///
+/// It puts the COLLECTIONS the request carried in scope for the refusal seam, which the
+/// framework hands the violations alone: a clause about a collection member states the
+/// collection the request carried, and the validating walk records only how large it was
+/// ([`super::submitted_collections`], [`super::refusal_wording`]).
 pub static SERVED_RESPONSE: RestatedRefusalOperation =
-    RestatedRefusalOperation::new(with_served_response);
+    RestatedRefusalOperation::reading_collections(
+        with_served_response,
+        super::submitted_collections::submitted_collections,
+    );
 
 /// `resp` as this service answers it, for a response to `req`, with `withheld` the words
 /// `Service::override_refusal` stated for the stack that withholds the rejected value.

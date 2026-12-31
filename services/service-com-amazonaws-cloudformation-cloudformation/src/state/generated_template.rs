@@ -212,6 +212,94 @@ pub struct GeneratedResource {
     /// `primaryIdentifier` out of a published schema for), so the member is reported absent
     /// rather than under a property name nothing stands behind.
     pub resource_identifier: BTreeMap<String, String>,
+    /// The resource's own MODEL, as the generation read it off the resource that exists:
+    /// the properties a declaration of the type states, which is what the rendered template
+    /// declares the resource with ([`modelled_properties`]).
+    ///
+    /// EMPTY for a resource whose model this emulator cannot read — a type nothing here
+    /// models, and an identifier that resolves to no resource — and the rendered template
+    /// then declares the resource with what the record does know about it, its
+    /// primary-identifier pairs.
+    pub properties: Map<String, Value>,
+}
+
+/// The MODEL of the resource one row of a generated template stands for: the properties a
+/// declaration of its type states, read off the resource that exists.
+///
+/// A generated template is "a template from existing resources", so the resource it declares
+/// is declared with the configuration that resource IS IN — the same model this emulator's
+/// own read of the resource reports, projected into the property vocabulary a template is
+/// written in. Without it a generated resource carries only what identifies it, and a
+/// template whose resource states no configuration is one nothing can be deployed from: for a
+/// stack, the name it answers to lives in `StackName`, so a generated stack resource without
+/// it names no stack at all.
+///
+/// `AWS::CloudFormation::Stack` is the type this service itself holds the resources of, so its
+/// model is read here, from this store, under the lock the generation is driven under. Every
+/// other type's resources live in the service that owns them, which this read does not call:
+/// such a row reports no model, which is what the EMPTY map says.
+pub fn modelled_properties(
+    store: &crate::state::ComAmazonawsCloudformationCloudformationState,
+    region: &str,
+    resource: &GeneratedResource,
+) -> Map<String, Value> {
+    if resource.resource_type != crate::state::STACK_RESOURCE_TYPE {
+        return Map::new();
+    }
+    // The resource is addressed by what the request named it by — the stack id its
+    // `ResourceIdentifier` carries — so the model is read for the stack that reference
+    // resolves to, and a reference no stack of this Region answers to models nothing.
+    let Some(stack) = resource
+        .resource_identifier
+        .values()
+        .find_map(|reference| store.resolve(region, reference))
+    else {
+        return Map::new();
+    };
+    let mut properties = Map::new();
+    properties.insert(
+        "StackName".to_string(),
+        Value::String(stack.stack_name.clone()),
+    );
+    // The document the stack was DEPLOYED FROM, which is the one a read of its template
+    // answers at the `Original` stage ([`crate::state::served_stack_template`]) — a stack that
+    // carries no document anywhere states none.
+    if let Some(served) = store.served_stack_template(region, stack) {
+        properties.insert(
+            "TemplateBody".to_string(),
+            Value::String(crate::state::stored_template_body(&served.original)),
+        );
+    }
+    let tags: Vec<Value> = stack
+        .tags
+        .iter()
+        .map(|tag| {
+            Value::Object(Map::from_iter([
+                ("Key".to_string(), Value::String(tag.key.clone())),
+                ("Value".to_string(), Value::String(tag.value.clone())),
+            ]))
+        })
+        .collect();
+    if !tags.is_empty() {
+        properties.insert("Tags".to_string(), Value::Array(tags));
+    }
+    // The two flags a read of the stack reports, read through the same two readers that read
+    // answers them from — the flag the request that last deployed onto the stack STATED, and
+    // the protection in force on the root of the stack's own hierarchy — so the template a
+    // generation renders and a read of the stack cannot disagree about either.
+    properties.insert(
+        "DisableRollback".to_string(),
+        Value::Bool(stack.stated_disable_rollback()),
+    );
+    properties.insert(
+        "EnableTerminationProtection".to_string(),
+        Value::Bool(
+            store
+                .nesting_in(region)
+                .termination_protection_in_force(stack),
+        ),
+    );
+    properties
 }
 
 /// The template the last COMPLETE generation of one record produced: the resources it
@@ -448,21 +536,24 @@ impl StoredGeneratedTemplate {
                     declared.insert(attribute.to_string(), Value::String(value.to_string()));
                 }
             }
-            // The properties of the resource that the record knows: the primary-identifier
-            // pairs it was identified by ("the key is the name of one of the primary
-            // identifiers for the resource", which is a property of the resource). A
+            // The properties of the resource that the record knows: the MODEL the generation
+            // read off the resource that exists ([`modelled_properties`]), over the
+            // primary-identifier pairs it was identified by ("the key is the name of one of the
+            // primary identifiers for the resource", which is a property of the resource). A
             // resource the record holds no property of declares none rather than an empty
             // map.
-            if !resource.resource_identifier.is_empty() {
+            let mut declared_properties: Map<String, Value> = resource
+                .resource_identifier
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect();
+            for (property, value) in &resource.properties {
+                declared_properties.insert(property.clone(), value.clone());
+            }
+            if !declared_properties.is_empty() {
                 declared.insert(
                     "Properties".to_string(),
-                    Value::Object(
-                        resource
-                            .resource_identifier
-                            .iter()
-                            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-                            .collect(),
-                    ),
+                    Value::Object(declared_properties),
                 );
             }
             resources.insert(logical_id, Value::Object(declared));

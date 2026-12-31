@@ -229,12 +229,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.signing_key_algorithm != crate::state::TR34_SIGNING_KEY_ALGORITHM {
             return Err(GetParametersForExportErrorModeled::ValidationException(
                 ValidationException {
-                    // The refusal is worded as `SigningKeyAlgorithm`'s own
-                    // documentation states the rule, naming the one algorithm from the
-                    // constant that enforces it so the two cannot drift.
-                    message: Some(format!(
-                        "{} is the only signing key algorithm allowed",
-                        crate::state::TR34_SIGNING_KEY_ALGORITHM
+                    // An algorithm this operation does not support is refused by naming
+                    // the member that carried it, the value the REQUEST carried and this
+                    // operation — the one sentence both directions of the exchange word a
+                    // refused algorithm with (`crate::state::algorithm_not_valid_for`), so
+                    // the caller learns which input was wrong.
+                    message: Some(crate::state::algorithm_not_valid_for(
+                        "SigningKeyAlgorithm",
+                        &input.signing_key_algorithm,
+                        Self::NAME,
                     )),
                 },
             )

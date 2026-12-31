@@ -842,11 +842,16 @@ async fn a_request_outside_the_documented_rules_is_refused_and_persists_nothing(
             "case {case:?}: expected a 400 ValidationException, got {status} {body:?}"
         );
         // A refusal this handler words itself names the member it is about,
-        // both in the message and in the modeled `fieldList`.
+        // both in the message and in the modeled `fieldList`. The refusal of an
+        // unusable `nextToken` is the one the paginated reads share
+        // (`state::PAGE_TOKEN_REFUSAL`): a fixed sentence that names no member,
+        // because a pagination token is opaque, while its `fieldList` entry
+        // still names the member that carried it.
         if let Some(member) = member {
             let message = body["message"].as_str().unwrap_or_default();
             assert!(
-                message.contains(member),
+                message.contains(member)
+                    || message == service_com_amazonaws_billing_awsbilling::state::PAGE_TOKEN_REFUSAL,
                 "case {case:?}: the message must name {member:?}, got {message:?}"
             );
             assert_eq!(

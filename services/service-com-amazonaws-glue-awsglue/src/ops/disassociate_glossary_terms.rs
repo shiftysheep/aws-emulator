@@ -263,12 +263,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DisassociateGlossaryTermsErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
                         // The same miss the asset's own reader answers, worded the one way the
-                        // catalog's asset surface words it. RECORDED: this operation's refusal
-                        // carries that wording as the SENTENCE alone, where the asset's own
-                        // reader carries the catalog's refusal document around it
-                        // ([`crate::state::catalog_refusal_document`] names which operations
-                        // answer which way).
-                        message: Some(crate::state::asset_not_found_sentence(
+                        // catalog's asset surface words it — the SENTENCE the refusal states,
+                        // which is the whole of the modelled `Message`
+                        // ([`crate::state::asset_not_found_message`]).
+                        message: Some(crate::state::asset_not_found_message(
                             &input.asset_identifier,
                         )),
                         from_federation_source: None,
@@ -326,7 +324,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DisassociateGlossaryTermsErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
-                        message: Some(crate::state::asset_not_found_sentence(
+                        message: Some(crate::state::asset_not_found_message(
                             &input.asset_identifier,
                         )),
                         from_federation_source: None,

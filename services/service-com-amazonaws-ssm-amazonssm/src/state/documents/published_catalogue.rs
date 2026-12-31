@@ -103,10 +103,14 @@ const EBS_SNAPSHOT: Option<&str> = Some("/AWS::EC2::Snapshot");
 const CATALOGUE_PUBLISHED_MILLIS: u64 = 1_451_606_400_000;
 
 /// A catalogue entry whose body this crate AUTHORS: the name, the type, the body const, the
-/// publication date the catalogue holds for it ([`CATALOGUE_PUBLISHED_MILLIS`] where the
-/// recorded catalogue pins none), and the target type the catalogue names (or `None`).
+/// date the catalogue holds for the DOCUMENT ([`CATALOGUE_PUBLISHED_MILLIS`] where the
+/// recorded catalogue pins none), the target type the catalogue names (or `None`), and — in
+/// the six-argument form — the versions Amazon publishes of it.
 macro_rules! authored {
     ($name:expr, $type:expr, $content:expr, $millis:expr, $target:expr) => {
+        authored!($name, $type, $content, $millis, $target, &[])
+    };
+    ($name:expr, $type:expr, $content:expr, $millis:expr, $target:expr, $versions:expr) => {
         PublishedDocument {
             name: $name,
             document_type: $type,
@@ -114,8 +118,25 @@ macro_rules! authored {
             body: PublishedBody::Authored,
             created_date_millis: $millis,
             target_type: $target,
-            versions: &[],
+            versions: $versions,
         }
+    };
+}
+
+/// The ONE version a catalogue entry publishes, dated by the instant Amazon published THAT
+/// revision — which is not the instant the document was created wherever Amazon has revised
+/// the document since ([`PublishedDocument::created_date_millis`]).
+///
+/// Systems Manager revises a managed document in place: the document keeps the version number
+/// it was first published under while the revision carries its own date, so an entry whose
+/// revision date the recorded catalogue pins declares it here and keeps the document's own
+/// date beside it.
+macro_rules! revision {
+    ($millis:expr) => {
+        &[PublishedVersion {
+            version: FIRST_DOCUMENT_VERSION,
+            created_date_millis: $millis,
+        }]
     };
 }
 
@@ -436,12 +457,18 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         1_564_011_832_472,
         None
     ),
+    // The documents below carry a REVISION date beside the document's own: the recorded
+    // catalogue pins the instant Amazon last published each of them, which is younger than the
+    // document it revises, so the revision's date rides on the version ([`revision!`]) and the
+    // document keeps the date the catalogue holds for it — the declared stand-in wherever the
+    // recorded catalogue pins no creation date of its own.
     authored!(
         patch_runs::RUN_PATCH_BASELINE_DOCUMENT,
         COMMAND,
         patch_runs::RUN_PATCH_BASELINE,
-        1_794_961_519_313,
-        EC2_INSTANCE
+        CATALOGUE_PUBLISHED_MILLIS,
+        EC2_INSTANCE,
+        revision!(1_794_961_519_313)
     ),
     authored!(
         "AWS-ConfigureAWSPackage",
@@ -468,8 +495,9 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-InstallWindowsUpdates",
         COMMAND,
         published_command_documents::INSTALL_WINDOWS_UPDATES,
-        1_781_017_685_843,
-        None
+        CATALOGUE_PUBLISHED_MILLIS,
+        None,
+        revision!(1_781_017_685_843)
     ),
     authored!(
         "AWS-FindWindowsUpdates",
@@ -506,12 +534,16 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         1_503_695_808_461,
         None
     ),
+    // The one entry the recorded catalogue pins BOTH dates of: the document was created in
+    // 2019 and Amazon last revised it in 2025, which is why one stored instant cannot serve
+    // the listing and the version listing at once.
     authored!(
         "AWS-ApplyAnsiblePlaybooks",
         COMMAND,
         published_command_documents::APPLY_ANSIBLE_PLAYBOOKS,
-        1_758_834_443_390,
-        None
+        1_568_312_907_315,
+        None,
+        revision!(1_758_834_443_390)
     ),
     authored!(
         "AWS-ConfigureCloudWatch",
@@ -524,8 +556,9 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-RunInspecChecks",
         COMMAND,
         published_command_documents::RUN_INSPEC_CHECKS,
-        1_758_834_488_387,
-        None
+        CATALOGUE_PUBLISHED_MILLIS,
+        None,
+        revision!(1_758_834_488_387)
     ),
     // The session documents Session Manager starts a session with: the ones the recorded
     // catalogue pins a date for carry that date.
@@ -569,8 +602,9 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-StartEC2Instance",
         AUTOMATION,
         published_automation_runbooks::START_EC2_INSTANCE,
-        1_782_421_644_712,
-        EC2_INSTANCE
+        CATALOGUE_PUBLISHED_MILLIS,
+        EC2_INSTANCE,
+        revision!(1_782_421_644_712)
     ),
     authored!(
         "AWS-StopEC2Instance",
@@ -618,15 +652,17 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-UpdateLinuxAmi",
         AUTOMATION,
         published_automation_runbooks::UPDATE_LINUX_AMI,
-        1_775_747_623_945,
-        None
+        CATALOGUE_PUBLISHED_MILLIS,
+        None,
+        revision!(1_775_747_623_945)
     ),
     authored!(
         "AWS-PatchInstanceWithRollback",
         AUTOMATION,
         published_automation_runbooks::PATCH_INSTANCE_WITH_ROLLBACK,
-        1_761_232_679_723,
-        EC2_INSTANCE
+        CATALOGUE_PUBLISHED_MILLIS,
+        EC2_INSTANCE,
+        revision!(1_761_232_679_723)
     ),
     authored!(
         "AWS-ResizeInstance",
@@ -663,15 +699,25 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         1_678_809_869_689,
         &[]
     ),
-    runbook!("AWS-ArchiveS3BucketToIntelligentTiering", S3_BUCKET),
+    // The entries the recorded catalogue reports as authored in YAML carry a stand-in written
+    // in that format ([`yaml_runbook!`]), per document rather than per family: Amazon authored
+    // these runbooks in YAML and their neighbours of the same family in JSON.
+    // `AWS-ArchiveS3BucketToIntelligentTiering`'s publication date is one the recorded
+    // catalogue pins too.
+    yaml_runbook!(
+        "AWS-ArchiveS3BucketToIntelligentTiering",
+        S3_BUCKET,
+        1_701_968_842_777,
+        &[]
+    ),
     runbook!("AWS-AttachEBSVolume", EBS_VOLUME),
-    runbook!("AWS-AttachExcludeConditionToS3DenyPolicies"),
-    runbook!("AWS-AttachIAMToInstance", EC2_INSTANCE),
-    runbook!("AWS-BulkDeleteAssociation"),
-    runbook!("AWS-BulkEditOpsItems"),
+    yaml_runbook!("AWS-AttachExcludeConditionToS3DenyPolicies"),
+    yaml_runbook!("AWS-AttachIAMToInstance", EC2_INSTANCE),
+    yaml_runbook!("AWS-BulkDeleteAssociation"),
+    yaml_runbook!("AWS-BulkEditOpsItems"),
     runbook!("AWS-BulkResolveOpsItems"),
     runbook!("AWS-ChangeDDBRWCapacityMode"),
-    runbook!("AWS-CloseSecurityGroup"),
+    yaml_runbook!("AWS-CloseSecurityGroup"),
     runbook!("AWS-ConfigureCloudTrailLogging"),
     runbook!("AWS-ConfigureCloudWatchOnEC2Instance", EC2_INSTANCE),
     runbook!("AWS-ConfigureMaintenanceWindows"),
@@ -1937,6 +1983,9 @@ const PUBLISHED_DOCUMENT_CATEGORIES: &[(&str, &[&str])] = &[
     // recorded catalogue pins: managing the volumes a node runs on manages that node.
     ("AWS-ArchiveEBSVolumeSnapshots", &[INSTANCE_MANAGEMENT]),
     ("AWS-AttachEBSVolume", &[INSTANCE_MANAGEMENT]),
+    // Attaching an instance profile to a managed node is managing that node, which is the
+    // classification the recorded catalogue publishes it under.
+    ("AWS-AttachIAMToInstance", &[INSTANCE_MANAGEMENT]),
     // The runbooks that act on the IMAGES and SNAPSHOTS a managed node is captured in —
     // taking an image or a snapshot of one, deleting a snapshot of one, or refreshing a
     // Linux image from the node it launches — which manage that node the same way the two

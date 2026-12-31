@@ -211,8 +211,8 @@ fn drawn_references() -> Vec<DrawnReference> {
 }
 
 /// Assert `reply` reported the absence the rule calls for: the status and class the model
-/// gives the shape, the service's one sentence behind this surface's own `Invalid parameter
-/// <member>: ` framing as the WHOLE message, and `member` named in `invalidParameter` too.
+/// gives the shape, the service's one sentence as the WHOLE message, and `member` named in
+/// `invalidParameter`.
 fn assert_absent(reply: &Reply, case: &str, member: &str, framed: bool) {
     let expected = if framed {
         format!("{PARAMETER_FAULT_FRAMING} {member}: {ABSENT_SENTENCE}")
@@ -233,8 +233,8 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, framed: bool) {
         reply.body
     );
     assert!(
-        reply.error_message().ends_with(ABSENT_SENTENCE),
-        "case {case}: expected the service's absence sentence behind the \
+        !reply.error_message().starts_with(PARAMETER_FAULT_FRAMING),
+        "case {case}: expected the service's absence sentence whole, with no \
          {PARAMETER_FAULT_FRAMING:?} framing, got {:?}",
         reply.error_message()
     );
@@ -264,7 +264,7 @@ async fn a_drawn_replicator_reference_that_resolves_to_nothing_names_the_member_
             for (operation, method, uri) in reference.requests(&arn) {
                 let case = format!("{drawn_case} / {operation} at {endpoint}");
                 let reply = emulator.call_in(endpoint, method, &uri, None).await;
-                assert_absent(&reply, &case, REPLICATOR_ARN_MEMBER, true);
+                assert_absent(&reply, &case, REPLICATOR_ARN_MEMBER, false);
             }
             // The EDGE of the rule, on a reference of the same form: a cluster-keyed reader
             // resolves every MSK resource ARN as the cluster reference it was handed, and

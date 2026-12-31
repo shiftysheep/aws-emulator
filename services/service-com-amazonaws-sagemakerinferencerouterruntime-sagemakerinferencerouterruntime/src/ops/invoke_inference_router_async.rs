@@ -389,9 +389,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `FailureLocation` is reported only where the routing target specifies a failure
         // path: the member is optional, and inventing a location nothing is configured to
         // write to would send the caller looking for an object that cannot appear.
+        // `FailureLocation` carries the request's own path extension and object name too:
+        // both members name BOTH sides of one submission's placement, so the error object is
+        // the failure path, that extension and that name with the failure suffix after it.
         let failure_location = facts.s3_failure_path.as_deref().map(|path| {
             ::service_common::sagemaker_async_inference_output::failure_location(
                 path,
+                input.s3_output_path_extension.as_deref(),
+                input.filename.as_deref(),
                 &inference_id,
             )
         });

@@ -82,6 +82,10 @@ automod = { workspace = true }
 # finished job run publishes its log artifacts there — what the assembled emulator does —
 # and reads them back through the object store's own `ListObjectsV2` / `GetObject`.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# ... and the AWS Glue Data Catalog beside it, for the suite that drives the SQL a job run's
+# Spark session submits: that catalog IS the session's Hive metastore, so the views a
+# statement defines are read back through Glue's own `GetTable`.
+service-com-amazonaws-glue-awsglue = { workspace = true }
 # ... and CloudWatch Logs beside it, for the other destination a monitoring configuration
 # names: the suite reads the delivered records back through `GetLogEvents`.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }

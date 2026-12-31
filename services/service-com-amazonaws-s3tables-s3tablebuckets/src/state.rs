@@ -1720,9 +1720,15 @@ pub fn stored_encryption(
 /// The stored form of a `storageClassConfiguration`, or the reason the request is
 /// refused: one of the modeled storage classes, or the request names a class
 /// this service has no storage for.
+///
+/// The refusal is the one FIXED sentence this service words that member's class
+/// with ([`INVALID_STORAGE_CLASS_MESSAGE`]) — the same sentence the boundary's own
+/// refusal of a value outside the modelled set carries ([`crate::service`]), so
+/// one member is refused one way however the value failed and nothing of the
+/// request comes back.
 pub fn stored_storage_class(storage_class: &str) -> Result<StorageClass, String> {
     StorageClass::from_wire(storage_class)
-        .ok_or_else(|| format!("The storage class {storage_class} is not supported."))
+        .ok_or_else(|| INVALID_STORAGE_CLASS_MESSAGE.to_string())
 }
 
 /// The region this request is for: the one its SigV4 credential scope names,
@@ -2094,6 +2100,44 @@ pub const INVALID_SSE_ALGORITHM_MESSAGE: &str = "The specified SSE algorithm is 
 pub const INVALID_KMS_KEY_ARN_MESSAGE: &str =
     "The specified KMS key ARN is invalid. Only key ARN format \
      'arn:<partition>:kms:<region>:<account-id>:key/<key-id>' is supported.";
+
+/// How this service states a KMS key ARN of the one form it encrypts under that
+/// names no key at all — a key the account does not hold in the Region the
+/// request was made against. FIXED text, as [`INVALID_KMS_KEY_ARN_MESSAGE`]: it
+/// states that no such key stands behind the ARN, and takes nothing from the
+/// request.
+///
+/// It is a DIFFERENT class from the sentence above: that one answers a value that
+/// is no key ARN of this form, while this one answers a value of the form whose
+/// key nothing minted — so a caller is told whether to correct the ARN's spelling
+/// or to create (or re-point at) the key.
+pub const KMS_KEY_ARN_NOT_FOUND_MESSAGE: &str = "The specified KMS key ARN does not exist.";
+
+/// How this service states a KMS key ARN naming a Region other than the one the
+/// request was made against: a KMS key is a regional resource, and a table is
+/// encrypted by the endpoint that serves it, so a key of another Region is one
+/// this service does not encrypt under at all rather than one it cannot find.
+/// FIXED text — it names the class and takes neither Region from the request.
+pub const CROSS_REGION_KMS_KEY_MESSAGE: &str = "Cross region KMS keys are not supported.";
+
+/// How this service states a storage class it has no storage for — the
+/// `storageClass` member of every `storageClassConfiguration`, which the model
+/// targets at the `StorageClass` enum. FIXED text, as
+/// [`INVALID_SSE_ALGORITHM_MESSAGE`]: it names the CLASS of the failure and
+/// neither echoes the value nor lists the classes this service does store in.
+pub const INVALID_STORAGE_CLASS_MESSAGE: &str = "The specified storage class is not valid.";
+
+/// How this service states a create or a rename that names no table at all — a
+/// `name` member carrying the empty string, which is the one value the modelled
+/// `TableName` (`@length(1, 255)`, `@pattern(^[0-9a-z_]*$)`) rules out for
+/// carrying NO name rather than an unacceptable one. FIXED text, and it carries
+/// no closing period, as the recorded sentence for this class does not.
+///
+/// It is a different class from [`INVALID_TABLE_NAME_MESSAGE`]: that one answers
+/// a name that was supplied and will not do, this one a name that was not
+/// supplied, so a caller is not told to correct the characters of a name it never
+/// sent.
+pub const TABLE_NAME_NOT_SPECIFIED_MESSAGE: &str = "A table name is not specified";
 
 /// How this service states a compaction strategy that orders a table's records
 /// by its sort order, asked for on a table whose metadata carries no sort

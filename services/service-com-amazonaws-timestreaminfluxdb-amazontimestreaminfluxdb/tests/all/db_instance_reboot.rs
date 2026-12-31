@@ -11,7 +11,8 @@
 //! state — naming the identifier the request asked for and the account that owns the
 //! record, and neither the status it is in nor the status a restart needs — and the record
 //! is left exactly as it was; an `identifier` that resolves to no live instance is refused
-//! with HTTP 404 `ResourceNotFoundException`.
+//! with the client-error status this service answers a missing resource at and
+//! `ResourceNotFoundException`.
 //!
 //! Every status name asserted here is a member of the modelled `Status` enum
 //! (`smithy_query(query="shape", shape="Status")`), and the member set the reboot answer
@@ -38,7 +39,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_timestreaminfluxdb_amazontimestreaminfluxdb as influxdb;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::db_instance_lifecycle::{call_in, ok, router, router_and_engine, REGION};
+use crate::db_instance_lifecycle::{call_in, ok, router, router_and_engine, NOT_FOUND_STATUS, REGION};
 
 /// Hold the instance `id` in the transient status it is in, by moving the instant the
 /// clock owes its settle far beyond the end of this test.
@@ -512,7 +513,7 @@ async fn a_reboot_is_refused_while_the_instance_is_in_a_transient_status() {
 #[tokio::test]
 async fn a_reboot_of_an_identifier_that_resolves_to_nothing_is_not_found() {
     let router = router();
-    // A live instance exists, so a 404 is about resolution and not about empty state.
+    // A live instance exists, so the refusal is about resolution and not about empty state.
     let live = ok(
         "setup",
         call_in(
@@ -568,8 +569,8 @@ async fn a_reboot_of_an_identifier_that_resolves_to_nothing_is_not_found() {
         )
         .await;
         assert_eq!(
-            status, 404,
-            "case {label:?}: expected HTTP 404, got {status} with {body}"
+            status, NOT_FOUND_STATUS,
+            "case {label:?}: expected HTTP {NOT_FOUND_STATUS}, got {status} with {body}"
         );
         assert!(
             body["__type"]
@@ -612,7 +613,7 @@ async fn a_reboot_of_an_identifier_that_resolves_to_nothing_is_not_found() {
     assert_eq!(
         live_still_there["id"].as_str(),
         Some(live_id.as_str()),
-        "a 404 on another identifier must not disturb a live record, got \
+        "a refusal on another identifier must not disturb a live record, got \
          {live_still_there}"
     );
 }

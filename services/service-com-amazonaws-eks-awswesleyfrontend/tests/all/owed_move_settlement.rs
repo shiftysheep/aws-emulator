@@ -531,14 +531,17 @@ async fn an_accepted_move_is_reported_transient_and_settles_once_the_clock_owes_
 }
 
 // ---------------------------------------------------------------------------
-// RULE (the other half): a MUTATION sent straight after the accepting call still
-// meets the transient record — the window the move runs in is never zero, so the
-// state gates that status carries are reachable.
+// RULE (the other half): a MUTATION that arrives while the clock still owes the move
+// meets the transient record — the move is owed at a strictly later instant than the call
+// that accepted it, so the state gates that status carries stand for the whole of that
+// span. The span is DRIVEN here rather than raced
+// ([`crate::wire::hold_cluster_creating`]): every move of this service falls due inside
+// the gap before the accepting caller's next request.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_mutation_straight_after_the_accepting_call_still_meets_the_transient_record() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     // Rows: the mutation sent straight after an accepting call, and the status the
     // refusal it earns reports. They differ along WHICH move is still running (a
@@ -549,6 +552,7 @@ async fn a_mutation_straight_after_the_accepting_call_still_meets_the_transient_
         created.status, 200,
         "case \"a cluster being created\": setup CreateCluster, got {created:?}"
     );
+    crate::wire::hold_cluster_creating(&engine, REGION, "transient-create");
     let refused = append_authority(&router, REGION, "transient-create", None).await;
     assert_eq!(
         (refused.status, error_code(&refused).as_str()),
@@ -571,7 +575,17 @@ async fn a_mutation_straight_after_the_accepting_call_still_meets_the_transient_
         (200, &serde_json::json!("DELETING")),
         "case \"a cluster being deleted\": the accepted delete reports DELETING, got {deleted:?}"
     );
-    let retaken = create_cluster(&router, &cluster_request("transient-delete")).await;
+    let retaken = {
+        // The deletion is HELD where the delete left it, so the taken name is read
+        // rather than raced ([`crate::wire::hold_cluster_deletion`]).
+        crate::wire::hold_cluster_deletion(
+            &engine,
+            REGION,
+            "transient-delete",
+            crate::wire::not_yet_due(),
+        );
+        create_cluster(&router, &cluster_request("transient-delete")).await
+    };
     assert_eq!(
         (retaken.status, error_code(&retaken).as_str()),
         (409, "ResourceInUseException"),
@@ -580,6 +594,12 @@ async fn a_mutation_straight_after_the_accepting_call_still_meets_the_transient_
     );
 
     // And once the clock has finished the deletion the name answers absent.
+    crate::wire::hold_cluster_deletion(
+        &engine,
+        REGION,
+        "transient-delete",
+        crate::wire::already_due(),
+    );
     let gone = read_until(
         "a cluster being deleted",
         "the accepted deletion to finish",

@@ -75,12 +75,12 @@ mod step_functions;
 pub const CATEGORY_APPROVAL: &str = "Approval";
 
 /// The `ActionCategory` values whose S3 provider this engine performs.
-const CATEGORY_SOURCE: &str = "Source";
+pub(super) const CATEGORY_SOURCE: &str = "Source";
 /// See [`CATEGORY_SOURCE`].
 const CATEGORY_DEPLOY: &str = "Deploy";
 
 /// The `provider` of the action types this engine performs through S3.
-const PROVIDER_S3: &str = "S3";
+pub(super) const PROVIDER_S3: &str = "S3";
 
 /// The `provider` of a source action whose revisions live in a CodeCommit repository.
 const PROVIDER_CODE_COMMIT: &str = "CodeCommit";
@@ -859,6 +859,35 @@ fn step_stage(
                 record.stages[stage].actions[**index].status.as_deref() == Some(ACTION_FAILED)
             });
             if let Some(index) = failed {
+                // A stage whose declaration asks for a failure to be RETRIED does not end
+                // here: the service re-runs the actions the declaration names — only the
+                // failed ones, or every action of the stage — and the stage goes on
+                // running. One automatic attempt per run of the stage
+                // ([`super::execution::MAX_AUTOMATIC_STAGE_RETRIES`]), so a re-run that
+                // fails again IS the stage's outcome and the next attempt is a caller's to
+                // ask for.
+                if record.stages[stage].auto_retry_attempts
+                    < super::execution::MAX_AUTOMATIC_STAGE_RETRIES
+                {
+                    if let Some(all_actions) =
+                        super::execution::automatic_retry_scope(context.declaration, &record.stages[stage])
+                    {
+                        let run = &mut record.stages[stage];
+                        // The same re-run a caller's retry performs, so an attempt the
+                        // service made and one a caller asked for leave the stage in the
+                        // same shape: the actions start from scratch and the attempts they
+                        // replace stay in the history.
+                        run.retry(all_actions, now);
+                        run.auto_retry_attempts = run.auto_retry_attempts.saturating_add(1);
+                        run.latest_retry_trigger =
+                            Some(super::execution::RETRY_TRIGGER_AUTOMATED.to_string());
+                        run.status = Some(STAGE_IN_PROGRESS.to_string());
+                        record.last_update_time = now;
+                        // The re-run actions become due a span from now, like every other
+                        // step of this engine.
+                        return None;
+                    }
+                }
                 let action = &record.stages[stage].actions[*index];
                 let summary = format!(
                     "action {} in stage {} failed: {}",

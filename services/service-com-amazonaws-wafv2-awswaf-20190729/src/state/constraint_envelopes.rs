@@ -320,6 +320,18 @@ pub fn rendered_map(entries: &[(String, String)]) -> String {
     format!("{{{}}}", rendered.join(", "))
 }
 
+/// A LIST member's value as a refusal renders one: `[<element>, …]`, and `[]` for a
+/// list with no elements.
+///
+/// Delegates to the shared rendering every emulated service quotes a list-valued member
+/// with ([`::service_common::validation::rendered_list`]), so a clause this service words
+/// cannot spell a list differently from one restored from the framework's own walk; this
+/// form takes the owned elements a rendering of a structure's members builds.
+pub fn rendered_list(elements: &[String]) -> String {
+    let elements: Vec<&str> = elements.iter().map(String::as_str).collect();
+    ::service_common::validation::rendered_list(&elements)
+}
+
 /// A STRUCTURE as a validation clause renders one:
 /// `<ShapeName>(<member>=<value>, …)`, where a member the request left out renders
 /// as `null`.

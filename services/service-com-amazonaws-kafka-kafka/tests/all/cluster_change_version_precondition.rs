@@ -35,7 +35,7 @@
 //! rather than built from the service's own constants, so this suite pins the
 //! wording instead of agreeing with whatever the code says.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -43,7 +43,9 @@ use serde_json::{json, Value};
 // the table below can claim a shape the service would happily read.
 use service_com_amazonaws_kafka_kafka::state::is_current_version_token;
 
-use crate::kafka_harness::{pct, poll_until_active, ClusterRequest, Emulator, Reply};
+use crate::kafka_harness::{
+    hold_until, pct, poll_until_active, ClusterRequest, Emulator, Owed, Reply,
+};
 
 /// How Amazon MSK refuses a call that changes a cluster which is not in a state
 /// that call is accepted from: fixed text end to end, including the space before
@@ -227,9 +229,11 @@ async fn a_change_quoting_the_version_a_creating_cluster_holds_is_refused_on_its
         let case = format!("{}/still provisioning", update.operation);
         // A cluster of its own per row, read and then called straight away: the
         // state this half of the rule is about is the one a cluster is in before
-        // the clock owes it ACTIVE.
+        // the clock owes it ACTIVE, held open by the instant the service stored
+        // for that activation so the call below is made inside it however long the
+        // read before it takes.
         let arn = emulator
-            .create_ok(&ClusterRequest::named(&format!(
+            .create_held_creating(&ClusterRequest::named(&format!(
                 "creating-{}",
                 update.operation.to_lowercase()
             )))
@@ -243,7 +247,9 @@ async fn a_change_quoting_the_version_a_creating_cluster_holds_is_refused_on_its
         assert_refusal(&refused, &case, STATE_REFUSAL, CLUSTER_MEMBER, &version);
 
         // The refusal started nothing and spent nothing: the cluster settles on
-        // its own, at the version it was already at.
+        // its own, at the version it was already at, once the activation it was
+        // held before is due.
+        hold_until(&emulator, Owed::ClusterActivation(&arn), Duration::ZERO);
         let settled = poll_until_active(&emulator, &arn, &case).await;
         assert_eq!(
             settled, version,
@@ -275,15 +281,6 @@ fn unreadable_versions() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-/// How long the loop below keeps looking for a cluster the clock has not settled
-/// yet before it calls a row a failure: far longer than the span the service owes
-/// that transition, so the deadline says nothing about how fast the host runs.
-const UNSETTLED_CLUSTER_DEADLINE: Duration = Duration::from_secs(60);
-
-/// And how many clusters it stands up looking for one, so a row whose condition
-/// can never hold fails on a handful of attempts rather than on the deadline.
-const UNSETTLED_CLUSTER_ATTEMPTS: u32 = 8;
-
 /// RULE, over both halves: the PARAMETER class pre-empts them. A quoted value that
 /// is not a version token this service issues names no version of this cluster or
 /// of any other, so every operation of the family refuses it as an invalid
@@ -313,88 +310,78 @@ async fn an_unreadable_version_pre_empts_the_state_gate_of_every_operation() {
         let (shape, unreadable) = shapes[row % shapes.len()];
         let case = format!("{}/{shape}", update.operation);
         // The state half of this row needs a cluster the clock has not settled
-        // yet. A cluster that settled first is no witness of it, so the row
-        // looks again with a new one until one is still unsettled when its own
-        // version is quoted, or the bounds above are reached.
-        let deadline = Instant::now() + UNSETTLED_CLUSTER_DEADLINE;
-        let mut attempt = 0u32;
-        loop {
-            attempt += 1;
-            let arn = emulator
-                .create_ok(&ClusterRequest::named(&format!(
-                    "unreadable-{}-{row}-{attempt}",
-                    update.operation.to_lowercase()
-                )))
-                .await;
-            let (state, version) = reported(&emulator, &arn, &case).await;
+        // yet, so the row HOLDS that cluster's activation: the instant the service
+        // stored for it is moved ahead, which keeps the phase observable for as
+        // many calls as the row takes, however fast the host runs.
+        let arn = emulator
+            .create_held_creating(&ClusterRequest::named(&format!(
+                "unreadable-{}-{row}",
+                update.operation.to_lowercase()
+            )))
+            .await;
+        let (state, version) = reported(&emulator, &arn, &case).await;
+        assert_eq!(
+            state, "CREATING",
+            "case {case}: a cluster whose activation is held is reported CREATING, got {state}"
+        );
 
-            // The parameter class is decided from the request alone, so nothing
-            // about the cluster — its kind, its version, the state it is in —
-            // takes part in it.
-            let unreadable_reply = update.call(&emulator, &arn, unreadable).await;
-            assert_refusal(
-                &unreadable_reply,
-                &format!("{case}/a version this service cannot read"),
-                PARAMETER_REFUSAL,
-                VERSION_MEMBER,
-                unreadable,
-            );
+        // The parameter class is decided from the request alone, so nothing
+        // about the cluster — its kind, its version, the state it is in —
+        // takes part in it.
+        let unreadable_reply = update.call(&emulator, &arn, unreadable).await;
+        assert_refusal(
+            &unreadable_reply,
+            &format!("{case}/a version this service cannot read"),
+            PARAMETER_REFUSAL,
+            VERSION_MEMBER,
+            unreadable,
+        );
 
-            // The same request, quoting the version the cluster IS at, is the one
-            // the state gate answers.
-            let own_reply = update.call(&emulator, &arn, &version).await;
-            if own_reply.status == 200 {
-                assert!(
-                    attempt < UNSETTLED_CLUSTER_ATTEMPTS && Instant::now() < deadline,
-                    "case {case}: no freshly created cluster was still unsettled when its own \
-                     version was quoted, in {attempt} attempt(s)"
-                );
-                continue;
-            }
-            assert_eq!(
-                state, "CREATING",
-                "case {case}: a cluster that refuses a change on its state was read as CREATING, \
-                 got {state}"
-            );
-            assert_refusal(
-                &own_reply,
-                &format!("{case}/the version the cluster is at"),
-                STATE_REFUSAL,
-                CLUSTER_MEMBER,
-                &version,
-            );
+        // The same request, quoting the version the cluster IS at, is the one
+        // the state gate answers.
+        let own_reply = update.call(&emulator, &arn, &version).await;
+        assert_refusal(
+            &own_reply,
+            &format!("{case}/the version the cluster is at"),
+            STATE_REFUSAL,
+            CLUSTER_MEMBER,
+            &version,
+        );
 
-            // Both sentences are fixed text: neither carries the state the cluster
-            // happens to be in, nor the ARN the request addressed it by.
-            for (label, message) in [
-                (
-                    "a version this service cannot read",
-                    unreadable_reply.error_message(),
-                ),
-                ("the version the cluster is at", own_reply.error_message()),
-            ] {
-                assert!(
-                    !message.contains(state.as_str()) && !message.contains(arn.as_str()),
-                    "case {case}/{label}: the refusal must carry neither the cluster's state \
-                     {state:?} nor its ARN {arn:?}, got {message:?}"
-                );
-            }
-
-            // And neither refusal started anything: the cluster is still at the
-            // version it was at, with no operation of its own in flight.
-            let after = emulator.describe(&arn).await;
-            assert_eq!(
-                (
-                    after.at("/clusterInfo/currentVersion").as_str(),
-                    after.at("/clusterInfo/activeOperationArn"),
-                ),
-                (Some(version.as_str()), &Value::Null),
-                "case {case}: a refused change must leave the cluster at its version with no \
-                 operation in flight, got {}",
-                after.body
+        // Both sentences are fixed text: neither carries the state the cluster
+        // happens to be in, nor the ARN the request addressed it by.
+        for (label, message) in [
+            (
+                "a version this service cannot read",
+                unreadable_reply.error_message(),
+            ),
+            ("the version the cluster is at", own_reply.error_message()),
+        ] {
+            assert!(
+                !message.contains(state.as_str()) && !message.contains(arn.as_str()),
+                "case {case}/{label}: the refusal must carry neither the cluster's state \
+                 {state:?} nor its ARN {arn:?}, got {message:?}"
             );
-            break;
         }
+
+        // And neither refusal started anything: the cluster is still at the
+        // version it was at, with no operation of its own in flight.
+        let after = emulator.describe(&arn).await;
+        assert_eq!(
+            (
+                after.at("/clusterInfo/currentVersion").as_str(),
+                after.at("/clusterInfo/activeOperationArn"),
+            ),
+            (Some(version.as_str()), &Value::Null),
+            "case {case}: a refused change must leave the cluster at its version with no \
+             operation in flight, got {}",
+            after.body
+        );
+
+        // And the phase ENDS: the same call is answered on the state only while
+        // the activation is still ahead.
+        hold_until(&emulator, Owed::ClusterActivation(&arn), Duration::ZERO);
+        poll_until_active(&emulator, &arn, &case).await;
     }
 }
 

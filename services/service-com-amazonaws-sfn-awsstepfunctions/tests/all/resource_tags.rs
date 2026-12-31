@@ -585,7 +585,7 @@ async fn an_unusable_arn_reports_the_condition_it_failed() {
         (
             "another service's ARN",
             format!("arn:aws:sqs:{REGION}:{ACCOUNT}:a-queue"),
-            "Invalid Arn: 'Invalid ARN service: sqs, expected states'".to_string(),
+            "Invalid Arn: 'Service not valid in this context: sqs'".to_string(),
         ),
         (
             "an execution ARN, which a tagging call does not accept",

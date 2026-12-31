@@ -42,6 +42,7 @@
 
 pub mod authorization;
 pub mod request_pipeline;
+mod submitted_values;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -68,9 +69,13 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The same modelled operations the generated table holds, each built from this same
+        // shared engine and served behind the wrapper that restores the value a constraint
+        // clause quotes ([`submitted_values`]).
+        let quoting_submitted_values = submitted_values::operations(&engine);
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            pipeline: request_pipeline::RequestPipeline::new(engine),
+            pipeline: request_pipeline::RequestPipeline::new(engine, quoting_submitted_values),
         }
     }
 }
@@ -135,8 +140,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // for the rest. Replace BOTH the code and the message: a client branches
         // on the code, so a message without its matching code is worse than
         // leaving both alone.
-        let _ = refusal;
-        None
+        //
+        // EDITED HERE: this service's clause states the member and the requirement ALONE at
+        // a member carrying a caller's own execution payload, and quotes the submitted value
+        // at every other member ([`submitted_values`], which also holds the other half of
+        // that rule — the value this seam is never handed). The code travels with the
+        // message, and every requirement, member path and the envelope around them stay the
+        // framework's.
+        submitted_values::refused(refusal)
     }
 
     fn override_routing_error(

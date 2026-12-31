@@ -173,6 +173,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // THE IDENTIFIER'S RULE FIRST, when the request named a cluster at all: a value no
+        // cluster name can ever be is refused as the parameter VALUE it is, in the one
+        // sentence every name of this kind is refused by, rather than reported as a
+        // cluster that happens to be missing.
+        if let Some(message) = input.cluster_name.as_deref().and_then(|name| {
+            crate::state::resource_name_rejection(crate::state::ResourceKind::Cluster, name)
+        }) {
+            return Err(DescribeClustersErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // A cluster name is a case-insensitive identifier, so the name this request
         // asks about is folded exactly as the store is keyed.
         let cluster_name = input.cluster_name.as_deref().map(crate::state::fold_name);

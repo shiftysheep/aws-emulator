@@ -670,16 +670,15 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
     create_active_table(&router, "Bounded", &[("pk", "HASH", "S")]).await;
     create_active_table(&router, "Bounded2", &[("pk", "HASH", "S")]).await;
 
-    // The member path the request validator builds down to ONE ENTRY's collection, which the
-    // clause about a list OUTSIDE its bound names — the map as the model spells it on the wire,
-    // the caller's key, and the `member` segment.
-    let member = "RequestItems";
+    // The member path the request validator builds for the map, which the clause about a list
+    // OUTSIDE the bound its values are held to names — the lowerCamel path of the map itself,
+    // because the bound is declared on its VALUE SHAPE.
     // The bound the model declares for the list one table is given
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#WriteRequests")` gives
     // @length min 1 max 25, and `BatchWriteItemRequestMap` the same for its entries).
     let (least, most) = (1usize, 25usize);
-    // The requirement a clause states for a list outside that bound: the ONE end of it the list
-    // left, stated at the entry that carried the list.
+    // The requirement set a clause states for a list outside that bound: the whole set a value
+    // must satisfy, the maximum first, stated at the map that held the list.
     let below = format!("Member must have length greater than or equal to {least}");
     let above = format!("Member must have length less than or equal to {most}");
 
@@ -698,20 +697,20 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         (
             "a map whose one table was given no request",
             json!({"Bounded": []}),
-            Some(Refusal::Clauses(vec![("Bounded", false)])),
+            Some(Refusal::ValueBound),
         ),
         (
             "a map whose two tables were both given no request",
             json!({"Bounded": [], "Bounded2": []}),
-            Some(Refusal::Clauses(vec![("Bounded", false), ("Bounded2", false)])),
+            Some(Refusal::ValueBound),
         ),
         (
             // One entry inside the value bound and one below it: the bound is on EVERY
             // value of the map, so the entry that broke it is refused beside one that did
-            // not — and the clause names the entry that broke it.
+            // not — and the clause names the MAP and quotes the whole of it.
             "a map whose second table was given no request",
             json!({"Bounded": write_requests(1), "Bounded2": []}),
-            Some(Refusal::Clauses(vec![("Bounded2", false)])),
+            Some(Refusal::ValueBound),
         ),
         (
             "one request for one table, at the bound's minimum",
@@ -731,12 +730,12 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         (
             "one request past the bound for one table",
             json!({"Bounded": write_requests(most + 1)}),
-            Some(Refusal::Clauses(vec![("Bounded", true)])),
+            Some(Refusal::ValueBound),
         ),
         (
             "half again past the bound for one table",
             json!({"Bounded": write_requests(most + most / 2)}),
-            Some(Refusal::Clauses(vec![("Bounded", true)])),
+            Some(Refusal::ValueBound),
         ),
         (
             // Every list inside its own bound, and the operations summed past the call's
@@ -775,21 +774,14 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         );
         let stated = message(&answered);
         match refusal {
-            Refusal::Clauses(entries) => {
-                let clauses: Vec<String> = entries
-                    .iter()
-                    .map(|(table, past_the_maximum)| {
-                        let requirement = if *past_the_maximum { &above } else { &below };
-                        format!(
-                            "Value at '{member}.{table}.member' failed to satisfy constraint: \
-                             {requirement}"
-                        )
-                    })
-                    .collect();
-                let expected = match clauses.len() {
-                    1 => format!("1 validation error detected: {}", clauses[0]),
-                    n => format!("{n} validation errors detected: {}", clauses.join("; ")),
-                };
+            Refusal::ValueBound => {
+                // The map's own value constraint: one clause at the map member, with the
+                // submitted map quoted and the value shape's whole declared set.
+                let quoted = crate::coral_value_rendering::write_request_items(&request_items);
+                let expected = format!(
+                    "1 validation error detected: Value '{quoted}' at 'requestItems' failed to \
+                     satisfy constraint: Map value must satisfy constraint: [{above}, {below}]"
+                );
                 assert_eq!(
                     stated, expected,
                     "case {case:?}: expected {expected:?}, got {stated:?}"
@@ -805,10 +797,10 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
 
 /// What a refused batched write's message must be.
 enum Refusal {
-    /// One clause per entry whose list is outside the bound, each named by the table the entry
-    /// was held under and by WHICH end of the bound that list left (`true` for a list past the
-    /// maximum): the refusal a list outside that bound earns, at either end of it.
-    Clauses(Vec<(&'static str, bool)>),
+    /// ONE clause about the MAP, quoting it and stating the whole set its VALUES must satisfy:
+    /// the refusal a list outside that bound earns, at either end of it and however many of the
+    /// map's entries left it.
+    ValueBound,
     /// The whole message, fixed text: the call's own aggregate ceiling, which names no
     /// member and echoes nothing of the request.
     Whole(&'static str),
@@ -824,34 +816,6 @@ const AGGREGATE_CEILING_MESSAGE: &str = "Too many items requested for the BatchW
 /// in, naming that parameter and the operation and echoing nothing of the request.
 const REQUEST_ITEMS_REQUIRED_MESSAGE: &str =
     "The requestItems parameter is required for BatchWriteItem";
-
-/// The attribute-value frame the refusals of that member render a value in: every field of
-/// the service's own attribute value object, in its order, `field` carrying `value` and
-/// every other unset.
-///
-/// The field list is the one the recorded refusals of the batched and transactional
-/// members state (`issues/things-that-now-work/20261023T142648Z-dynamodb-transactgetitems-\
-/// and-transactwriteitems-cap-validation-messages-diverge-from.md` quotes it in full); six
-/// of the fields belong to no member this service's model declares
-/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")` gives
-/// `S N B SS NS BS M L NULL BOOL`), so nothing a request sends can fill one.
-fn frame(field: &str, value: &str) -> String {
-    const FIELDS: [&str; 16] = [
-        "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
-        "dOUBLESET", "m", "l", "nULL", "bOOL",
-    ];
-    let rendered: Vec<String> = FIELDS
-        .iter()
-        .map(|declared| {
-            if *declared == field {
-                format!("{declared}={value}")
-            } else {
-                format!("{declared}=null")
-            }
-        })
-        .collect();
-    format!("AttributeValue({})", rendered.join(", "))
-}
 
 /// An attribute value nested `depth` maps deep, as the JSON a request sends.
 fn nested_value(depth: usize) -> Value {
@@ -870,7 +834,8 @@ async fn a_refused_request_map_renders_the_values_the_request_nested() {
 
     // A map one of whose KEYS names no table at all, carrying a value the
     // request nested a map inside a list inside a map: the clause about the map's KEYS
-    // quotes the map, so the clause states the whole structure, each level in the same frame.
+    // quotes the map as the JSON the request carried, so the clause states the whole structure,
+    // each level as it was sent.
     let requests = json!([{"PutRequest": {"Item": {
         "pk": {"S": "nested"},
         "doc": {"M": {"inner": {"L": [{"S": "a"}, {"NULL": true}]}}},
@@ -888,13 +853,9 @@ async fn a_refused_request_map_renders_the_values_the_request_nested() {
         "case a nested value under a key that names no table: expected 400 \
          ValidationException, got {status} with {answered}"
     );
-    let elements = format!("[{}, {}]", frame("s", "a"), frame("nULL", "true"));
-    let expected = format!(
-        "doc={}",
-        frame("m", &format!("{{inner={}}}", frame("l", &elements)))
-    );
+    let expected = r#""doc":{"M":{"inner":{"L":[{"S":"a"},{"NULL":true}]}}}"#;
     assert!(
-        stated.contains(&expected),
+        stated.contains(expected),
         "case a nested value under a key that names no table: expected the clause to state \
          {expected:?}, got {stated:?}"
     );

@@ -32,7 +32,9 @@
 use serde_json::{json, Value};
 
 use crate::pipe_bring_up::settled;
-use crate::pipe_lifecycle::{call, create, describe, minimal_body, router, Reply, REGION};
+use crate::pipe_lifecycle::{
+    call, call_raw_text, create, describe, minimal_body, reply_of, router, Reply, REGION,
+};
 use crate::pipe_tagging::{encode, pipe_arn, tag};
 use crate::pipe_update::create_body;
 
@@ -367,6 +369,33 @@ const MIN_ENDPOINT_ID: usize = 1;
 const MAX_DETAIL_TYPE: usize = 128;
 const MAX_SOURCE: usize = 1600;
 
+/// The modelled `@pattern` of `JsonPath`, the shape of the `Time` member of the same
+/// target-parameters structure, and the `@length` maxima of the two members a row below pairs
+/// it with. Source:
+/// `smithy_query(query="shape",shape="JsonPath,ArnOrJsonPath")` and the `CreatePipe` input
+/// over
+/// `services/service-com-amazonaws-pipes-pipes/smithy-model/com-amazonaws-pipes-pipes.json`
+/// — `JsonPath` `@length(1, 256)`, `ArnOrJsonPath` `@length(1, 1600)` (the element shape of
+/// `EventBridgeEventResourceList`), `OptionalArn` `@length(0, 1600)` (`Enrichment`).
+const JSON_PATH_PATTERN: &str = r"^\$(\.[\w/_-]+(\[(\d+|\*)\])*)*$";
+const RESOURCE_PATTERN: &str = r"^arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9\-]+):([a-z]{2,4}((-gov)|(-de)|(-iso([a-z]?)))?-[a-z]+(-\d{1})?)?:(\d{12})?:(.+)|(\$(\.[\w/_-]+(\[(\d+|\*)\])*)*)$";
+const MAX_RESOURCE: usize = 1600;
+const MIN_RESOURCE: usize = 1;
+const MAX_ENRICHMENT: usize = 1600;
+
+/// A value the expression above does not admit: a path that does not open on the event's root.
+const BAD_PATH: &str = "x";
+
+/// The published minimum of every `BatchSize` member, from the `LimitMax10000` shape they
+/// target (`@range(min: 1, max: 10000)`).
+const MIN_BATCH_SIZE: i64 = 1;
+
+/// The finding the body-schema validator states for a number under the minimum of the `@range`
+/// its member's shape declares: the bound as the model writes it and the number as it was sent.
+fn below_minimum(found: &str, min: i64) -> String {
+    format!("numeric instance is lower than the required minimum (minimum: {min}, found: {found})")
+}
+
 /// The finding the body-schema validator states for a string past its `@length` maximum.
 fn too_long(value: &str, max: usize) -> String {
     format!(
@@ -402,20 +431,27 @@ struct ManyBroken {
 }
 
 /// RULE: a request that breaks SEVERAL modelled constraints is refused with one finding per
-/// constraint inside the one pair of brackets, and the findings are listed by CLASS: every
-/// value under a `@length` minimum first, then every value outside its `@pattern`, then every
-/// value over a `@length` maximum — the same order whether the classes are broken by one
-/// value or by different members of the request.
+/// constraint inside the one pair of brackets, stated VALUE BY VALUE — every finding about one
+/// value together — with the values in the order of the strictest bound each of them broke: a
+/// value past a `@length` maximum, then one outside its `@pattern`, then one only under a
+/// `@length` minimum. Within ONE value, which can break several of those at once, the findings
+/// are the minimum it is under, then the expression it is outside, then the maximum it is
+/// past.
 ///
 /// The rows differ along which member carries the value and so which expression and which
 /// bound (an ARN member bounded at 1600 characters, an endpoint id bounded at 50, a detail
-/// type bounded at 128, the source member bounded at 1600), along where in the body the member
-/// sits (two structures down in the log configuration, two down in the target parameters, at
-/// the top level), along which classes one value breaks (a minimum and an expression, an
-/// expression and a maximum), along how far past the bound the value is, and along whether
-/// the broken classes belong to one member or to two.
+/// type bounded at 128, the source member bounded at 1600, a list's elements bounded at 1600),
+/// along where in the body the member sits (two structures down in the log configuration, two
+/// down in the target parameters, an element of a list two down, at the top level), along which
+/// classes one value breaks (a minimum and an expression, an expression and a maximum), along
+/// how far past the bound the value is, and along whether the broken classes belong to one
+/// member or to two — and, where they belong to two, along which bound each of the two broke,
+/// so the same pair of members is stated in one order where the entry is over its maximum and
+/// in the other where it is under its minimum. That two values of EQUAL rank are stated in the
+/// order the walk takes them rather than in the order the body does is pinned by
+/// [`the_findings_of_one_refusal_do_not_follow_the_order_the_body_states_the_values`].
 #[tokio::test]
-async fn the_findings_of_one_refusal_are_listed_by_constraint_class() {
+async fn the_findings_of_one_refusal_follow_the_order_the_walk_reaches_the_values() {
     let log_group_arn = format!(
         "arn:aws:logs:::log-group:{}",
         "g".repeat(MAX_LOG_GROUP_ARN + 1 - "arn:aws:logs:::log-group:".len())
@@ -424,6 +460,14 @@ async fn the_findings_of_one_refusal_are_listed_by_constraint_class() {
     let far_past_endpoint_id = "endpoint".repeat(MAX_ENDPOINT_ID);
     let long_source = "orders".repeat(MAX_SOURCE);
     let long_detail_type = "d".repeat(MAX_DETAIL_TYPE + 1);
+    let long_resource = format!(
+        "arn:aws:sqs:us-west-2:000000000000:{}",
+        "q".repeat(MAX_RESOURCE + 1 - "arn:aws:sqs:us-west-2:000000000000:".len())
+    );
+    let long_enrichment = format!(
+        "arn:aws:lambda:us-west-2:000000000000:function:{}",
+        "f".repeat(MAX_ENRICHMENT + 1 - "arn:aws:lambda:us-west-2:000000000000:function:".len())
+    );
 
     let rows = vec![
         ManyBroken {
@@ -475,18 +519,19 @@ async fn the_findings_of_one_refusal_are_listed_by_constraint_class() {
             ],
         },
         ManyBroken {
-            // TWO members, each breaking a different class: the order holds across them, so
-            // the minimum one member is under is stated before the maximum the other is over.
+            // TWO members of one structure, each breaking a different class: the maximum the
+            // detail type is over outranks the minimum the endpoint id is under, so it is
+            // stated first and the endpoint id's own two findings follow together.
             case: "endpointidunderitsminimumbesidealongdetailtype",
             source: SOURCE_SQS.to_string(),
             body: json!({"TargetParameters": {"EventBridgeEventBusParameters": {
-                "EndpointId": "",
                 "DetailType": long_detail_type,
+                "EndpointId": "",
             }}}),
             findings: vec![
+                too_long(&long_detail_type, MAX_DETAIL_TYPE),
                 too_short("", MIN_ENDPOINT_ID),
                 no_match(ENDPOINT_ID_PATTERN, ""),
-                too_long(&long_detail_type, MAX_DETAIL_TYPE),
             ],
         },
         ManyBroken {
@@ -496,6 +541,95 @@ async fn the_findings_of_one_refusal_are_listed_by_constraint_class() {
             findings: vec![
                 no_match(ARN_OR_URL_PATTERN, &long_source),
                 too_long(&long_source, MAX_SOURCE),
+            ],
+        },
+        ManyBroken {
+            // TWO members of one structure, the one past its maximum and the other outside
+            // its expression: the maximum outranks the expression.
+            case: "longdetailtypebesideabadtimepath",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"TargetParameters": {"EventBridgeEventBusParameters": {
+                "DetailType": long_detail_type,
+                "Time": BAD_PATH,
+            }}}),
+            findings: vec![
+                too_long(&long_detail_type, MAX_DETAIL_TYPE),
+                no_match(JSON_PATH_PATTERN, BAD_PATH),
+            ],
+        },
+        ManyBroken {
+            // The same, with the value past its maximum an ELEMENT of a list two structures
+            // down: where in the body a value sits decides nothing about where its finding is
+            // stated.
+            case: "longresourceentrybesideabadtimepath",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"TargetParameters": {"EventBridgeEventBusParameters": {
+                "Resources": [long_resource],
+                "Time": BAD_PATH,
+            }}}),
+            findings: vec![
+                too_long(&long_resource, MAX_RESOURCE),
+                no_match(JSON_PATH_PATTERN, BAD_PATH),
+            ],
+        },
+        ManyBroken {
+            // Across TOP-LEVEL members: the enrichment past its maximum and the path inside
+            // the target parameters outside its expression, the maximum first.
+            case: "longenrichmentbesideabadtimepath",
+            source: SOURCE_SQS.to_string(),
+            body: json!({
+                "Enrichment": long_enrichment,
+                "TargetParameters": {"EventBridgeEventBusParameters": {"Time": BAD_PATH}},
+            }),
+            findings: vec![
+                too_long(&long_enrichment, MAX_ENRICHMENT),
+                no_match(JSON_PATH_PATTERN, BAD_PATH),
+            ],
+        },
+        ManyBroken {
+            // Across TWO target-parameter structures: the entry past its maximum is stated
+            // before the path outside its expression, wherever in the body each of them sits.
+            case: "badtimestamppathbesidealongresourceentry",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"TargetParameters": {
+                "CloudWatchLogsParameters": {"Timestamp": BAD_PATH},
+                "EventBridgeEventBusParameters": {"Resources": [long_resource.clone()]},
+            }}),
+            findings: vec![
+                too_long(&long_resource, MAX_RESOURCE),
+                no_match(JSON_PATH_PATTERN, BAD_PATH),
+            ],
+        },
+        ManyBroken {
+            // An EMPTY entry of that same list — under its minimum and outside its expression
+            // both — is stated AFTER the path outside its expression, where the over-long
+            // entry of the rows above is stated before it: the strictest bound each value
+            // broke is what ranks the two values.
+            case: "emptyresourceentrybesideabadtimepath",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"TargetParameters": {"EventBridgeEventBusParameters": {
+                "Resources": [""],
+                "Time": BAD_PATH,
+            }}}),
+            findings: vec![
+                no_match(JSON_PATH_PATTERN, BAD_PATH),
+                too_short("", MIN_RESOURCE),
+                no_match(RESOURCE_PATTERN, ""),
+            ],
+        },
+        ManyBroken {
+            // A NUMBER outside its `@range` beside a value outside its expression: the number
+            // is stated first, as a value past a length maximum is — a bound broken by a
+            // number ranks with a maximum and not with an expression.
+            case: "batchsizeunderitsminimumbesideabadtimepath",
+            source: SOURCE_SQS.to_string(),
+            body: json!({
+                "SourceParameters": {"SqsQueueParameters": {"BatchSize": 0}},
+                "TargetParameters": {"EventBridgeEventBusParameters": {"Time": BAD_PATH}},
+            }),
+            findings: vec![
+                below_minimum("0", MIN_BATCH_SIZE),
+                no_match(JSON_PATH_PATTERN, BAD_PATH),
             ],
         },
     ];
@@ -547,6 +681,62 @@ async fn the_findings_of_one_refusal_are_listed_by_constraint_class() {
         body["KmsKeyIdentifier"] = json!(value);
         let refused = create(&router, case, body).await;
         assert_refused(case, &refused, &format!("[{}]", findings.join(", ")));
+    }
+}
+
+/// RULE: two values the class of their findings ranks ALIKE are stated in the order the walk
+/// takes them — the members of one object by NAME — and not in the order the body happens to
+/// state them: the same two values are reported in the same order whichever of them the
+/// document declares first.
+///
+/// The two bodies carry exactly the same members, the same values and the same broken rule —
+/// a detail type and an event-resource entry, each past its own `@length` maximum, so neither
+/// outranks the other — and differ ONLY in which of the two the document declares first. The
+/// body is sent as TEXT, because the order a JSON value is written back in is the build's
+/// rather than this suite's (see `pipe_lifecycle::call_raw_text`).
+#[tokio::test]
+async fn the_findings_of_one_refusal_do_not_follow_the_order_the_body_states_the_values() {
+    let long_detail_type = "d".repeat(MAX_DETAIL_TYPE + 1);
+    let long_resource = format!(
+        "arn:aws:sqs:us-west-2:000000000000:{}",
+        "q".repeat(MAX_RESOURCE + 1 - "arn:aws:sqs:us-west-2:000000000000:".len())
+    );
+    // `detailType` before `resources`, whichever order the body states them in.
+    let findings = [
+        too_long(&long_detail_type, MAX_DETAIL_TYPE),
+        too_long(&long_resource, MAX_RESOURCE),
+    ];
+    let body = |first: &str, second: &str| {
+        format!(
+            r#"{{"Source":"{SOURCE_SQS}","Target":"{TARGET_LAMBDA}",
+                "RoleArn":"{ROLE}","TargetParameters":{{
+                "EventBridgeEventBusParameters":{{{first},{second}}}}}}}"#
+        )
+    };
+    let detail_type = format!(r#""DetailType":"{long_detail_type}""#);
+    let resources = format!(r#""Resources":["{long_resource}"]"#);
+
+    for (case, sent) in [
+        ("detailtypestatedfirst", body(&detail_type, &resources)),
+        ("resourcesstatedfirst", body(&resources, &detail_type)),
+    ] {
+        let router = router();
+        let refused = reply_of(
+            call_raw_text(
+                &router,
+                "POST",
+                &format!("/v1/pipes/{case}"),
+                Some(&sent),
+                REGION,
+            )
+            .await,
+        );
+        assert_refused(case, &refused, &format!("[{}]", findings.join(", ")));
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
     }
 }
 
@@ -1667,5 +1857,181 @@ async fn an_enum_finding_is_the_same_whichever_operation_carried_the_member() {
             (200, (*state).to_string()),
             "case {name:?}: the accepted state must read back, got {described:?}"
         );
+    }
+}
+
+/// A secret ARN every alternative of every union this model declares admits: `SecretManagerArn`
+/// asks for the ARN of a Secrets Manager secret
+/// (`smithy_query(query="shape",shape="SecretManagerArn")`, `@pattern` and
+/// `@length(min: 1, max: 1600)`), which is what each alternative carries.
+const SECRET: &str = "arn:aws:secretsmanager:us-west-2:000000000000:secret:broker";
+
+/// One row of the credentials table: a source whose parameters carry credentials, the member
+/// its kind of source is configured by, the members that source type's own shape requires
+/// beside them, how many alternatives the union at that position declares and the alternatives
+/// it declares.
+struct Credentials {
+    case: &'static str,
+    source: &'static str,
+    member: &'static str,
+    required: Value,
+    alternatives: &'static [&'static str],
+}
+
+/// Every source whose parameters carry credentials, with the union each of them carries.
+///
+/// Source: the members of `PipeSourceParameters` in
+/// `smithy-model/com-amazonaws-pipes-pipes.json` — an Amazon MQ broker's credentials are the
+/// one-alternative `MQBrokerAccessCredentials`, an Amazon MSK cluster's the two-alternative
+/// `MSKAccessCredentials` and a self-managed Kafka cluster's the four-alternative
+/// `SelfManagedKafkaAccessConfigurationCredentials` — each beside the `@required` members of
+/// its own source-parameters shape.
+fn credentials_rows() -> Vec<Credentials> {
+    vec![
+        Credentials {
+            case: "activemqbroker",
+            source: "arn:aws:mq:us-west-2:000000000000:broker:orders:b-1",
+            member: "ActiveMQBrokerParameters",
+            required: json!({"QueueName": "orders"}),
+            alternatives: &["BasicAuth"],
+        },
+        Credentials {
+            case: "rabbitmqbroker",
+            source: "arn:aws:mq:us-west-2:000000000000:broker:orders:b-2",
+            member: "RabbitMQBrokerParameters",
+            required: json!({"QueueName": "orders"}),
+            alternatives: &["BasicAuth"],
+        },
+        Credentials {
+            case: "managedstreamingkafka",
+            source: "arn:aws:kafka:us-west-2:000000000000:cluster/orders/1",
+            member: "ManagedStreamingKafkaParameters",
+            required: json!({"TopicName": "orders"}),
+            alternatives: &["SaslScram512Auth", "ClientCertificateTlsAuth"],
+        },
+        Credentials {
+            case: "selfmanagedkafka",
+            source: "smk://broker.example:9092",
+            member: "SelfManagedKafkaParameters",
+            required: json!({"TopicName": "orders"}),
+            alternatives: &[
+                "BasicAuth",
+                "SaslScram512Auth",
+                "SaslScram256Auth",
+                "ClientCertificateTlsAuth",
+            ],
+        },
+    ]
+}
+
+/// The clause the body-schema validator states for a value that is none of the alternatives a
+/// union declares, written out here rather than read off the crate: the fixed sentence of the
+/// class with the count of alternatives the value was matched against.
+fn no_alternative_matched(alternatives: usize) -> String {
+    format!("[instance failed to match exactly one schema (matched 0 out of {alternatives})]")
+}
+
+/// The `CreatePipe` body of one credentials row, carrying `credentials` under the source's own
+/// parameters.
+fn credentials_body(row: &Credentials, credentials: Value) -> Value {
+    let mut parameters = row.required.clone();
+    parameters["Credentials"] = credentials;
+    json!({
+        "Source": row.source,
+        "Target": TARGET_LAMBDA,
+        "RoleArn": ROLE,
+        "DesiredState": "STOPPED",
+        "SourceParameters": {row.member: parameters},
+    })
+}
+
+/// RULE: a value at a member the model types as a UNION has to be exactly one of the
+/// alternatives that union declares — an object naming ONE of them and carrying a value that
+/// alternative's own shape admits — and a value that is none of them is refused 400
+/// `ValidationException` with the clause the body-schema validator states for a choice, naming
+/// how many alternatives the value was matched against, storing no pipe.
+///
+/// The rows span every union-valued position of a pipe's configuration (`credentials_rows`, so
+/// every kind of source whose parameters carry credentials and all three of the unions they
+/// carry, with one, two and four alternatives) crossed with every way a value can be none of
+/// them: an alternative carrying text that is no secret ARN, one carrying an empty value, one
+/// carrying a value past the published maximum, an object naming no alternative at all, one
+/// naming two at once, and one naming a member the union does not declare.
+#[tokio::test]
+async fn credentials_that_are_no_alternative_of_their_union_are_refused() {
+    let past_the_maximum = format!("{SECRET}{}", "s".repeat(1601 - SECRET.len()));
+    for row in credentials_rows() {
+        let names = row.alternatives[0];
+        // (what the case reads by, the credentials the request carries)
+        let mut refused: Vec<(String, Value)> = vec![
+            (
+                format!("{}textthatisnoarn", row.case),
+                json!({ names: "not-an-arn" }),
+            ),
+            (format!("{}anemptyvalue", row.case), json!({ names: "" })),
+            (
+                format!("{}pastthepublishedmaximum", row.case),
+                json!({ names: past_the_maximum }),
+            ),
+            (format!("{}noalternativeatall", row.case), json!({})),
+            (
+                format!("{}anundeclaredalternative", row.case),
+                json!({"NoSuchAuth": SECRET}),
+            ),
+        ];
+        // A union declaring ONE alternative has no second one to name beside it.
+        if let [first, second, ..] = row.alternatives {
+            refused.push((
+                format!("{}twoalternativesatonce", row.case),
+                json!({ *first: SECRET, *second: SECRET }),
+            ));
+        }
+
+        for (case, credentials) in refused {
+            let router = router();
+            let answered = create(&router, &case, credentials_body(&row, credentials)).await;
+            assert_refused(
+                &case,
+                &answered,
+                &no_alternative_matched(row.alternatives.len()),
+            );
+            let described = describe(&router, &case).await;
+            assert_eq!(
+                described.status, 404,
+                "case {case:?}: a refused CreatePipe must have stored no pipe, got \
+                 {described:?}"
+            );
+        }
+    }
+}
+
+/// RULE: the converse — credentials that ARE one alternative are accepted and read back as they
+/// were written, for every union-valued position and every alternative each union declares.
+#[tokio::test]
+async fn credentials_that_are_one_alternative_are_accepted_and_read_back() {
+    for row in credentials_rows() {
+        for alternative in row.alternatives {
+            let case = format!("{}{alternative}", row.case);
+            let router = router();
+            let accepted = create(
+                &router,
+                &case,
+                credentials_body(&row, json!({ *alternative: SECRET })),
+            )
+            .await;
+            assert_eq!(
+                accepted.status, 200,
+                "case {case:?}: credentials naming one alternative must be accepted, got \
+                 {accepted:?}"
+            );
+            let described = settled(&router, &case, &case).await;
+            assert_eq!(
+                described.member("SourceParameters")[row.member]["Credentials"],
+                json!({ *alternative: SECRET }),
+                "case {case:?}: a read must report the credentials as they were written, got \
+                 {:?}",
+                described.member("SourceParameters")
+            );
+        }
     }
 }

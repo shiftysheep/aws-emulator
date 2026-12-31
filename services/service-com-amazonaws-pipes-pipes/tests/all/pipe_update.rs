@@ -884,9 +884,12 @@ struct Override {
 /// `SourceParameters` whole — the stored object is rebuilt from the one the request carries,
 /// so every optional member that object leaves out is back at its system-default value and a
 /// read reports it no more — while a member of `SourceParameters` the request does not name
-/// at all is left exactly as the pipe holds it. Only the members
+/// at all is left exactly as the pipe holds it. The members
 /// `UpdatePipeSourceParameters` cannot express (a stream's starting position, a queue or
-/// topic name, a consumer group id) are carried over, because no request can restate them.
+/// topic name, a consumer group id) are carried over, because no request can restate them —
+/// and the `BatchSize`, which is no bound a write leaves unset but the size the pipe is
+/// POLLED under at every instant of its life, so a write that names none leaves the size in
+/// force standing (`the_batch_size_in_force_is_the_one_the_last_write_to_name_one_named`).
 ///
 /// The rows differ along what that rule generalises over: the source type (a queue, both
 /// stream types, both broker members, both Kafka members), which member the update states and
@@ -912,13 +915,15 @@ async fn update_pipe_overrides_the_source_parameter_object_it_names_as_one() {
             reported: json!({"SqsQueueParameters": {"BatchSize": 4}}),
         },
         Override {
-            case: "queue-window-stated-batch-size-back-to-the-default",
+            case: "queue-window-stated-batch-size-in-force-stands",
             source: SOURCE_SQS,
             created: json!({"SqsQueueParameters": {"BatchSize": 4}}),
             sent: json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 30}}),
-            // The batch size the create stated is a member this object leaves out, so the
-            // pipe is polled under the size the service supplies again.
-            reported: json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 30}}),
+            // The batch size is the size the queue is POLLED under rather than a bound this
+            // object leaves unset, so the one the create stated stands.
+            reported: json!({
+                "SqsQueueParameters": {"BatchSize": 4, "MaximumBatchingWindowInSeconds": 30},
+            }),
         },
         Override {
             case: "queue-parameters-sent-empty",
@@ -927,9 +932,9 @@ async fn update_pipe_overrides_the_source_parameter_object_it_names_as_one() {
                 "SqsQueueParameters": {"BatchSize": 2, "MaximumBatchingWindowInSeconds": 6},
             }),
             // An object that states no member at all is still the object the update writes,
-            // so every member of it goes back to its default.
+            // so every bound of it goes back to its default and the size in force stands.
             sent: json!({"SqsQueueParameters": {}}),
-            reported: json!({"SqsQueueParameters": {}}),
+            reported: json!({"SqsQueueParameters": {"BatchSize": 2}}),
         },
         Override {
             case: "queue-parameters-not-mentioned-at-all",
@@ -971,13 +976,15 @@ async fn update_pipe_overrides_the_source_parameter_object_it_names_as_one() {
                 },
             }),
             sent: json!({"KinesisStreamParameters": {"MaximumBatchingWindowInSeconds": 7}}),
-            // The one member the request states is the whole object it writes: every member
-            // the update shape can express but says nothing about — numbers and an enum alike
+            // The one member the request states is the whole object it writes: every bound the
+            // update shape can express but says nothing about — numbers and an enum alike
             // — is back at its default. `StartingPosition`, which the update shape cannot
-            // express, keeps the value the create stated.
+            // express, keeps the value the create stated, and so does the size the stream is
+            // polled under.
             reported: json!({
                 "KinesisStreamParameters": {
                     "StartingPosition": "LATEST",
+                    "BatchSize": 5,
                     "MaximumBatchingWindowInSeconds": 7,
                 },
             }),
@@ -993,11 +1000,12 @@ async fn update_pipe_overrides_the_source_parameter_object_it_names_as_one() {
                 },
             }),
             // A nested structure the request says nothing about is dropped like any other
-            // member of the object it writes.
+            // setting of the object it writes.
             sent: json!({"KinesisStreamParameters": {"ParallelizationFactor": 3}}),
             reported: json!({
                 "KinesisStreamParameters": {
                     "StartingPosition": "TRIM_HORIZON",
+                    "BatchSize": 2,
                     "ParallelizationFactor": 3,
                 },
             }),
@@ -1059,7 +1067,7 @@ async fn update_pipe_overrides_the_source_parameter_object_it_names_as_one() {
             }),
         },
         Override {
-            case: "rabbit-mq-broker-credentials-stated-batch-size-dropped",
+            case: "rabbit-mq-broker-credentials-stated-batch-size-kept",
             source: SOURCE_RABBIT_MQ,
             created: json!({
                 "RabbitMQBrokerParameters": {
@@ -1084,7 +1092,7 @@ async fn update_pipe_overrides_the_source_parameter_object_it_names_as_one() {
                 },
             }),
             // The queue and the virtual host are create-only, so they are carried over; the
-            // batch size is a member this object leaves out, so it is dropped.
+            // size the broker is read under stands, as it does for every source.
             reported: json!({
                 "RabbitMQBrokerParameters": {
                     "Credentials": {
@@ -1093,6 +1101,7 @@ async fn update_pipe_overrides_the_source_parameter_object_it_names_as_one() {
                     },
                     "QueueName": "orders",
                     "VirtualHost": "prod",
+                    "BatchSize": 3,
                     "MaximumBatchingWindowInSeconds": 9,
                 },
             }),
@@ -1142,14 +1151,15 @@ async fn update_pipe_overrides_the_source_parameter_object_it_names_as_one() {
             }),
             sent: json!({"SelfManagedKafkaParameters": {"MaximumBatchingWindowInSeconds": 12}}),
             // The topic, the starting position, the extra bootstrap servers and the consumer
-            // group are create-only, so they are carried over; the batch size and the
-            // credentials are members this object leaves out, so both are dropped.
+            // group are create-only, so they are carried over, and so is the size the topic is
+            // read under; the credentials are a member this object leaves out, so they go.
             reported: json!({
                 "SelfManagedKafkaParameters": {
                     "TopicName": "orders",
                     "StartingPosition": "LATEST",
                     "AdditionalBootstrapServers": ["b-2.broker.example.com:9092"],
                     "ConsumerGroupID": "group-1",
+                    "BatchSize": 3,
                     "MaximumBatchingWindowInSeconds": 12,
                 },
             }),
@@ -1424,36 +1434,38 @@ struct InForce {
     batch_size: i64,
 }
 
-/// RULE: the `BatchSize` a pipe polls its source with is the one the LAST write of that
-/// parameters object stated — an update whose object restates it moves it, and an update
-/// whose object leaves it out puts the service's default back in force, because that object
-/// is written whole; a pipe no write ever stated one for is polled under, and reports, that
-/// same default.
+/// RULE: the `BatchSize` a pipe polls its source with is the one the LAST write to NAME one
+/// named — an update whose object restates it moves it, and an update whose object leaves it
+/// out leaves the size in force standing, because a pipe polls in batches of some size at
+/// every instant of its life and no write asks for that size to be unset; a pipe no write ever
+/// named a size for is polled under, and reports, the service's own number.
 ///
-/// The rows differ along what the rule generalises over: the source type (a queue, a stream
-/// whose parameters carry members no update can restate), whether a size was ever configured,
-/// how many updates that do not restate it follow (one, two), whether the update's object
-/// carries another member at all, and whether a later update states a new size (including one
-/// at the member's published minimum).
+/// The rows differ along what the rule generalises over: the source type (a queue, both stream
+/// types whose parameters carry members no update can restate, a broker and a Kafka cluster
+/// whose parameters carry credentials), whether a size was ever configured, how many updates
+/// that do not restate it follow (one, two), whether the update's object carries another member
+/// at all, and whether a later update states a new size (including one at the member's
+/// published minimum).
 ///
 /// SOURCE of the bounds: `PipeSourceSqsQueueParameters$BatchSize` targets `LimitMax10000`,
 /// `@range(min: 1, max: 10000)`, in `smithy-model/com-amazonaws-pipes-pipes.json`.
 #[tokio::test]
-async fn the_batch_size_in_force_is_the_one_the_last_write_of_the_object_stated() {
-    // The `BatchSize` a QUEUE source polls with when no request ever stated one, written out
+async fn the_batch_size_in_force_is_the_one_the_last_write_to_name_one_named() {
+    // The `BatchSize` a pipe polls with when no request ever stated one, written out
     // here rather than imported from the crate, so this row fails if the service's number
     // changes: it is RECORDED, from a read of an Amazon SQS-sourced pipe created with no
-    // `SourceParameters` at all.
+    // `SourceParameters` at all whose target is handed a whole batch per delivery (`TARGET_A`,
+    // a Lambda function, is) — ten records per batch.
     let default_batch_size: i64 = 10;
 
     let cases = vec![
         InForce {
-            case: "queue-window-only-drops-the-created-size",
+            case: "queue-window-only-keeps-the-created-size",
             source: SOURCE_SQS,
             created: json!({"SqsQueueParameters": {"BatchSize": 4}}),
             updates: vec![json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 7}})],
             member: "SqsQueueParameters",
-            batch_size: default_batch_size,
+            batch_size: 4,
         },
         InForce {
             case: "queue-two-updates-that-never-restate-the-size",
@@ -1464,7 +1476,7 @@ async fn the_batch_size_in_force_is_the_one_the_last_write_of_the_object_stated(
                 json!({"SqsQueueParameters": {}}),
             ],
             member: "SqsQueueParameters",
-            batch_size: default_batch_size,
+            batch_size: 6,
         },
         InForce {
             case: "queue-a-later-update-states-the-published-minimum",
@@ -1486,14 +1498,14 @@ async fn the_batch_size_in_force_is_the_one_the_last_write_of_the_object_stated(
             batch_size: default_batch_size,
         },
         InForce {
-            case: "stream-parallelization-factor-only-drops-the-created-size",
+            case: "stream-parallelization-factor-only-keeps-the-created-size",
             source: SOURCE_KINESIS,
             created: json!({
                 "KinesisStreamParameters": {"StartingPosition": "TRIM_HORIZON", "BatchSize": 1},
             }),
             updates: vec![json!({"KinesisStreamParameters": {"ParallelizationFactor": 2}})],
             member: "KinesisStreamParameters",
-            batch_size: default_batch_size,
+            batch_size: 1,
         },
         InForce {
             case: "stream-a-later-update-states-another-size",
@@ -1507,6 +1519,56 @@ async fn the_batch_size_in_force_is_the_one_the_last_write_of_the_object_stated(
             ],
             member: "KinesisStreamParameters",
             batch_size: 25,
+        },
+        InForce {
+            case: "dynamodb-stream-retry-bound-only-keeps-the-created-size",
+            source: SOURCE_DYNAMODB,
+            created: json!({
+                "DynamoDBStreamParameters": {"StartingPosition": "LATEST", "BatchSize": 3},
+            }),
+            updates: vec![json!({"DynamoDBStreamParameters": {"MaximumRetryAttempts": 2}})],
+            member: "DynamoDBStreamParameters",
+            batch_size: 3,
+        },
+        InForce {
+            case: "active-mq-credentials-only-keep-the-created-size",
+            source: SOURCE_ACTIVE_MQ,
+            created: json!({
+                "ActiveMQBrokerParameters": {
+                    "Credentials": {
+                        "BasicAuth":
+                            "arn:aws:secretsmanager:us-west-2:000000000000:secret:mq-abc",
+                    },
+                    "QueueName": "orders",
+                    "BatchSize": 7,
+                },
+            }),
+            updates: vec![json!({
+                "ActiveMQBrokerParameters": {
+                    "Credentials": {
+                        "BasicAuth":
+                            "arn:aws:secretsmanager:us-west-2:000000000000:secret:mq-def",
+                    },
+                },
+            })],
+            member: "ActiveMQBrokerParameters",
+            batch_size: 7,
+        },
+        InForce {
+            case: "managed-streaming-kafka-window-only-keeps-the-created-size",
+            source: SOURCE_MSK,
+            created: json!({
+                "ManagedStreamingKafkaParameters": {
+                    "TopicName": "orders",
+                    "StartingPosition": "LATEST",
+                    "BatchSize": 500,
+                },
+            }),
+            updates: vec![json!({
+                "ManagedStreamingKafkaParameters": {"MaximumBatchingWindowInSeconds": 5},
+            })],
+            member: "ManagedStreamingKafkaParameters",
+            batch_size: 500,
         },
     ];
 
@@ -1569,12 +1631,15 @@ struct ClearedBound {
     steps: Vec<(Value, Value)>,
 }
 
-/// RULE: the only way to clear an optional member of a service-specific source-parameters
+/// RULE: the only way to clear an optional BOUND of a service-specific source-parameters
 /// object is to send that object WITHOUT it, because the API has no "unset" member — the
-/// object is written whole, so an update that omits the member puts it back at its
+/// object is written whole, so an update that omits the bound puts it back at its
 /// system-default value and a read reports it no more, while an update that states it
 /// (including at a published bound) installs exactly that value. An update that names no
-/// source-parameters object at all leaves the stored object untouched.
+/// source-parameters object at all leaves the stored object untouched. The `BatchSize` is no
+/// such bound — it is the size the source is POLLED under, which a write never unsets — so it
+/// stands through an update that names it not
+/// (`the_batch_size_in_force_is_the_one_the_last_write_to_name_one_named`).
 ///
 /// The rows differ along what the rule generalises over: the source type (a queue, a stream),
 /// which bound is set and cleared (a retry limit, a record-age limit, a batching window), the
@@ -1722,12 +1787,15 @@ async fn an_optional_source_bound_is_cleared_by_an_update_that_omits_it() {
                     }),
                 ),
                 (
-                    // The published minimum of the window, stated: nothing but the batch size
-                    // is dropped here.
+                    // The published minimum of the window, stated: the size the queue is
+                    // polled under stands, so nothing at all is dropped here.
                     json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 0}}),
                     json!({
                         "FilterCriteria": pattern.clone(),
-                        "SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 0},
+                        "SqsQueueParameters": {
+                            "BatchSize": 4,
+                            "MaximumBatchingWindowInSeconds": 0,
+                        },
                     }),
                 ),
                 (

@@ -243,6 +243,17 @@ pub fn call(path: &[String], args: &[Json]) -> Result<Answer, String> {
         ))),
         // "Returns a 128-bit randomly generated UUID."
         ["autoId"] => value(Json::String(::uuid::Uuid::new_v4().to_string())),
+        // The two SORTABLE identifiers the library mints, each carrying the instant it was
+        // minted in: a 27-character base62 KSUID and a 26-character Crockford base32 ULID.
+        // Minted by the one implementation of each this crate holds
+        // (`crate::ops::evaluate_code::appsync_js::minted_ids`), which is what the APPSYNC_JS
+        // half of the library answers with too.
+        ["autoKsuid"] => value(Json::String(
+            crate::ops::evaluate_code::appsync_js::minted_ids::auto_ksuid(),
+        )),
+        ["autoUlid"] => value(Json::String(
+            crate::ops::evaluate_code::appsync_js::minted_ids::auto_ulid(),
+        )),
         // The null and emptiness tests.
         ["isNull"] => value(Json::Bool(argument(0).is_null())),
         ["isNotNull"] => value(Json::Bool(!argument(0).is_null())),
@@ -403,9 +414,27 @@ fn is_empty(value: &Json) -> bool {
     }
 }
 
-/// `subject` with every character a JavaScript string literal cannot carry escaped, which
-/// is what the JSON renderer of a string does — the same escapes, over the same alphabet.
+/// `subject` with every character a JavaScript string literal cannot carry verbatim escaped:
+/// the two QUOTES a literal may be written in, the forward SLASH a script's closing tag
+/// would otherwise end the script at, and the BACKSLASH that introduces an escape, each
+/// written behind a backslash of its own; every control character is written as the escape
+/// JSON writes it as.
+///
+/// The function exists so a resolver may embed text inside a JavaScript string literal, so
+/// what it escapes is what such a literal cannot hold: the single quote and the forward
+/// slash are escaped beside the double quote even though a JSON renderer leaves them alone,
+/// which is why the JSON rendering ([`json_escaped`]) is only the control-character half of
+/// this.
 fn escaped(subject: &str) -> String {
+    json_escaped(subject)
+        .replace('\'', "\\'")
+        .replace('/', "\\/")
+}
+
+/// `subject` as the JSON renderer of a string writes it, without the quotation marks around
+/// it: the double quote, the backslash and every control character escaped, and nothing
+/// else touched.
+fn json_escaped(subject: &str) -> String {
     let quoted = Json::String(subject.to_string()).to_string();
     quoted
         .strip_prefix('"')

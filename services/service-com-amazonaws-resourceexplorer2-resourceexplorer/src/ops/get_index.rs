@@ -6,15 +6,17 @@
 //! type, lifecycle state, timestamps and tags — out of `crate::state`, and the modelled
 //! `ResourceNotFoundException` (HTTP 404) for a Region that holds no index.
 //!
-//! This is the operation a client polls to learn when a freshly created index is usable,
-//! so it reports the index in WHATEVER state the store holds it in, including the
-//! non-terminal `CREATING` and `DELETING`: a caller waiting for `ACTIVE` has to be able
-//! to see the state it is waiting out.
+//! This is the operation a client polls to learn when a freshly created index is usable.
+//! It reports the index in WHATEVER state the store holds it in, including the
+//! non-terminal `DELETING` and `UPDATING`, which the model's `IndexState` names: a caller
+//! waiting one of those out has to be able to see it.
 //!
-//! Reporting: the only thing this handler writes is the index lifecycle transition the
-//! clock had already made due ([`crate::state::ComAmazonawsResourceexplorer2ResourceexplorerState::settle`]),
-//! which was owed at this instant whether or not anybody called. Polling therefore never
-//! moves an index on by itself.
+//! Reporting: the only thing this handler writes is the index lifecycle transition that is
+//! already DUE ([`crate::state::ComAmazonawsResourceexplorer2ResourceexplorerState::settle`]),
+//! which was owed whether or not anybody called — for a freshly created index, from the
+//! moment `CreateIndex` answered `CREATING`, which is the transient that call reports. So
+//! the first poll after a create is answered the index the creation settled into, and
+//! polling moves nothing on by itself: each call is answered the state it found.
 //!
 //! `ReplicatingFrom`/`ReplicatingTo` are computed from the account's other indexes: an
 //! `AGGREGATOR` index reports the Regions that replicate into it, a `LOCAL` index the
@@ -234,11 +236,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(index) = guard.present_index(&region) else {
             return Err(GetIndexErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    // The crate's wording for this modelled refusal, keyed on what the
-                    // request named: this operation names a Region rather than an ARN,
-                    // because the index of "the Region in which you invoke the operation"
-                    // is what it reports.
-                    message: Some(format!("Index not found in Region {region}")),
+                    // RECORDED BEHAVIOUR: this refusal carries entirely FIXED text, with no
+                    // variable part at all — not the Region the request was signed for
+                    // ([`crate::state::NO_INDEX_MESSAGE`]). A client that bootstraps an index
+                    // matches exactly this (code, message) pair to tell "no index has ever
+                    // existed" from a genuine lookup failure, so the wording is the contract.
+                    message: Some(crate::state::NO_INDEX_MESSAGE.to_string()),
                 },
             )
             .into());

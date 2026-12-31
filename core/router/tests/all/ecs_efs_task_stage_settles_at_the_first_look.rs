@@ -623,6 +623,11 @@ async fn every_stage_is_settled_at_the_first_look_that_reports_it() {
                 "cpu": "256",
                 "memory": "512",
                 "executionRoleArn": role_arn,
+                // A volume mounted with `EFSAuthorizationConfig$iam` turned on is mounted AS the
+                // task role, which the revision has to define for the registration to be
+                // accepted. This account's IAM holds no role under the ARN, so nothing about
+                // what the mount may do is withheld on its account.
+                "taskRoleArn": "arn:aws:iam::000000000000:role/efsMountTaskRole",
                 "requiresCompatibilities": ["FARGATE"],
                 "volumes": [{
                     "name": "shared",

@@ -71,7 +71,8 @@
 //! * `AccessDeniedException` (HTTP 403) — You do not have sufficient access to perform this
 //!   action. HTTP Status Code: 403
 //! * `ResourceNotFoundException` (HTTP 404) — The specified resource was not found. HTTP
-//!   Status Code: 404
+//!   Status Code: 404. This read of a plan answers it at
+//!   [`crate::state::PLAN_READ_NOT_FOUND_STATUS`] instead — see the error channel below.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -106,7 +107,13 @@ pub enum ListPlanExecutionsErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::list_plan_executions::ListPlanExecutionsError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type ListPlanExecutionsError = crate::scaffolded::Scaffolded<ListPlanExecutionsErrorModeled>;
+///
+/// The wrapper is [`crate::service::refusal_status::RefusalAtStatus`], the channel the
+/// reads of a plan share: this operation answers one refusal — a `planArn` it resolves no
+/// plan from — at a status of this service's own, and everything else at the status the
+/// model gives its shape.
+pub type ListPlanExecutionsError =
+    crate::service::refusal_status::RefusalAtStatus<ListPlanExecutionsErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -114,7 +121,7 @@ pub type ListPlanExecutionsError = crate::scaffolded::Scaffolded<ListPlanExecuti
 /// this operation is implemented.
 impl From<ListPlanExecutionsErrorModeled> for ListPlanExecutionsError {
     fn from(modeled: ListPlanExecutionsErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -188,12 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         let Some(plan) = store.plans.get(&input.plan_arn) else {
-            return Err(ListPlanExecutionsErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::plan_not_found_message(&input.plan_arn),
-                },
-            )
-            .into());
+            // The modelled shape, `__type` and sentence, at the status this service
+            // answers a plan read's unresolvable ARN with.
+            return Err(ListPlanExecutionsError::plan_not_found(
+                ListPlanExecutionsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::plan_not_found_message(&input.plan_arn),
+                    },
+                ),
+            ));
         };
 
         // The plan's execution log is oldest first, so reading it backwards reports the

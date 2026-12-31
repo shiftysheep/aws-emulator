@@ -4,25 +4,84 @@
 
 use super::*;
 
+/// The sentence AWS Elemental MediaConnect words a published REGION plane with, for a row
+/// whose own sentence no source available here states.
+///
+/// SOURCE for the class: the three sentences the recorded default-quota listing of this
+/// service code states — the flows, the router network interfaces and the standard-type
+/// destination endpoints of a Region — which all word the quota as the maximum number of the
+/// plane that can be CREATED in the Region. The two one-word plane rows carry that sentence in
+/// the lower-cased, spaced form of their own name and close it without a full stop, which is
+/// the form a row worded from this class takes.
+///
+/// Such a sentence is a choice of this catalog rather than a published fact (see the module
+/// header of [`super`]), so it is marked at every row that carries it and replaced the moment
+/// that row's own sentence can be sourced.
+fn region_plane_sentence(counted: &str) -> String {
+    format!("The maximum number of {counted} that you can create in an AWS region")
+}
+
 /// AWS Elemental MediaConnect's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `mediaconnect` service code, which
 /// states the `QuotaCode` each quota is published under, the name AWS words it with, its
-/// limit and its adjustability.
+/// limit, its adjustability and the sentence it is described by.
 ///
 /// Every row is published under the `L-` code AWS mints for it. The rest of that listing's
 /// codes name no quota whose published name and limit are among the data available here, so
-/// they are left to the default-quota-set gap rather than bound to a fact guessed at here;
-/// and no row publishes a `Description`, because the sentence this service words its quotas
-/// with is not among that data either (see the module header of [`super`]).
+/// they are left to the default-quota-set gap rather than bound to a fact guessed at here
+/// (see the module header of [`super`]).
 pub(in crate::state) fn mediaconnect_quotas() -> Vec<QuotaRow> {
     vec![
-        // The flows of the account, which the recorded listing publishes as adjustable.
-        quota("Flows", 20.0).code("L-A99016A8"),
+        // The flows of the account, which the recorded listing publishes as adjustable, with
+        // the sentence it states under this code: this plane is worded by the Region each flow
+        // is created in.
+        quota("Flows", 20.0)
+            .code("L-A99016A8")
+            .describe("The maximum number of flows that you can create in each AWS Region."),
         // Two planes this service names as one word apiece, each at the limit the recorded
-        // listing states for its own code: the router network interfaces, and the
-        // standard-type destination endpoints.
-        quota("RouterNetworkInterfaces", 10.0).code("L-6C50CD26"),
-        quota("StandardTypeDestinationEndpoints", 1000.0).code("L-1D9B2049"),
+        // listing states for its own code and with the sentence it states under that code: the
+        // router network interfaces, and the standard-type destination endpoints.
+        quota("RouterNetworkInterfaces", 10.0)
+            .code("L-6C50CD26")
+            .describe(&region_plane_sentence("router network interfaces")),
+        quota("StandardTypeDestinationEndpoints", 1000.0)
+            .code("L-1D9B2049")
+            .describe(&region_plane_sentence(
+                "standard type destination endpoints",
+            )),
+        // The MediaLive channel inputs of the router type, and the router outputs: two further
+        // one-word planes of the ROUTER surface, each at the limit the recorded listing states
+        // for its own code and the first of them published as adjustable.
+        // UNSOURCED MEMBER: neither row's own sentence is stated by any source available here,
+        // so each carries the sentence of its own class ([`region_plane_sentence`]).
+        quota("MediaConnectRouterTypeMediaLiveChannelInputs", 50.0)
+            .code("L-25EA13F4")
+            .describe(&region_plane_sentence(
+                "MediaConnect router type MediaLive channel inputs",
+            )),
+        quota("RouterOutputs", 20.0)
+            .code("L-58DF4801")
+            .describe(&region_plane_sentence("router outputs")),
+        // The entitlements of the account, which the recorded listing publishes as NOT
+        // adjustable: an entitlement is granted to another account rather than provisioned, so
+        // no increase can be requested for it. It is counted on ONE flow, like the output plane
+        // below it.
+        // UNSOURCED MEMBER: the sentence of this row is stated by no source available here, so
+        // it carries the per-flow wording of its own class.
+        quota("Entitlements", 50.0)
+            .code("L-F1F62F5D")
+            .fixed()
+            .describe("The maximum number of entitlements that you can create in each flow."),
+        // The outputs of ONE flow, the plane the recorded listing names under this code, at the
+        // limit that listing states for it and published as NOT adjustable like the per-flow
+        // plane above.
+        // UNSOURCED MEMBER: that listing states neither this row's sentence nor the exact
+        // wording of its name, so the row carries the one-word form this service names its
+        // other per-flow plane with and the sentence of that class.
+        quota("Outputs", 50.0)
+            .code("L-CB77E87E")
+            .fixed()
+            .describe("The maximum number of outputs that you can create in each flow."),
     ]
 }

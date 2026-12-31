@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-costexplorer-awsinsightsindexservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.costexplorer#GetCostCategoriesRequest")]
+// `SearchString`'s published clause admits the length this service refuses a term AT: the
+// member publishes `@length(0, 1024)` while a term of exactly 1024 characters is refused
+// (`crate::state::search_terms`). `skip_validation` drops only this member's constraint
+// traits — its `@pattern` admits every character, so the length clause is all that is
+// dropped — so the SERVICE judges the term and one member takes ONE refusal however far past
+// the bound a term reaches; every other member of this shape is still validated at the
+// boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.costexplorer#GetCostCategoriesRequest",
+    skip_validation = ["SearchString"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetCostCategoriesInput {
     pub search_string: Option<String>,

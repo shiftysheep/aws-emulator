@@ -160,9 +160,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ResourceArn`'s presence and its `^arn:(\w|-)+:oam:.+:.+:.+` pattern, every
         // tag key's and value's length, and `Tags`' own 0..50 entry count are modelled
         // constraints: the centralized walk has already refused anything outside them
-        // before this body runs. What is left for this handler is the rules the model
-        // cannot state — the namespace a tag key may not be in, and the cap on what
-        // the RESOURCE ends up holding.
+        // before this body runs, the entry count with the very sentence this handler
+        // states for the cap below (`crate::service::schema_findings`). What is left
+        // for this handler is the rules the model cannot state — the namespace a tag
+        // key may not be in, and the cap on what the RESOURCE ends up holding, which is
+        // the one a request inside the modelled entry count can still break.
         //
         // A tag key in the namespace AWS reserves for its own tags is not a key a
         // customer may set, and that is a fact of the REQUEST: it is judged before the

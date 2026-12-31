@@ -221,13 +221,9 @@ async fn the_default_version_can_be_pinned_by_a_web_acl_rule() {
             .to_string();
         let case = format!("{}@{default}", group.name);
         let acl_name = format!("default-version-{index}");
-        let statement = json!({
-            "ManagedRuleGroupStatement": {
-                "VendorName": group.vendor_name,
-                "Name": group.name,
-                "Version": &default,
-            }
-        });
+        let mut statement =
+            crate::managed_rule_groups::managed_statement(group.vendor_name, group.name);
+        statement["ManagedRuleGroupStatement"]["Version"] = json!(&default);
         let rules = json!([{
             "Name": "managed",
             "Priority": 0,

@@ -225,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    same member `@required`, and the boundary refuses an absent one there — so for
         //    this one operation the requirement is the service's own sentence.
         if input.role_arn.is_none() {
-            return Err(invalid_input(MISSING_ROLE_ARN_MESSAGE));
+            return Err(invalid_input(crate::state::MISSING_ROLE_ARN_MESSAGE));
         }
 
         // 1. What the REQUEST alone settles: the data location has to name storage this
@@ -391,10 +391,6 @@ fn taken(
     }
     None
 }
-
-/// What this service answers a submission that names no service role for the import: the
-/// whole sentence is the class's fixed text, naming nothing of the request.
-const MISSING_ROLE_ARN_MESSAGE: &str = "Please provide a valid Role ARN";
 
 /// This operation's modelled `InvalidInputException`, carrying `message`.
 fn invalid_input(message: impl Into<String>) -> CreateDatasetImportJobError {

@@ -489,6 +489,40 @@ const PUBLISHED_ENUM_VALUE_SETS: &service_common::validation_message::StatedEnum
     ],
 )];
 
+/// The enum value set this service NAMES at one MEMBER, where the set its refusal lists is
+/// not the values that member admits at all, as `(member path, the set it names)` rows.
+///
+/// [`PUBLISHED_ENUM_VALUE_SETS`] is the other half of the same question and cannot carry
+/// these: that table states the set a TYPE is published with, so it is matched by the
+/// declared values and holds every one of them — the service grew the type and the sentence
+/// lists more than the model declares. A row here states the literal a refusal of ONE MEMBER
+/// was recorded naming, which lists neither more nor fewer of the member's values but other
+/// text entirely, so it is keyed by the member path the clause is stated at and nothing is
+/// derived from it.
+///
+/// Which values the member ADMITS is untouched either way: a value the schema does not
+/// declare is refused by the framework's own check, and one it declares is accepted, whatever
+/// this table lists.
+const STATED_MEMBER_ENUM_VALUE_SETS: &[(&str, &[&str])] = &[(
+    // `TracingConfig$Mode` targets com.amazonaws.lambda#TracingMode (`Active | PassThrough`),
+    // and the refusal of a value outside it names the set below instead — neither mode, and
+    // nothing the model or this service could derive. Source: the answer the corpus unit
+    // `lambda.create-function-tracing-mode-outside-enum-rejected` carries for a
+    // `TracingConfig$Mode` outside the value set. The member is spelled the same by every
+    // operation that nests that structure, so the one row states them all.
+    "tracingConfig.mode",
+    &["event"],
+)];
+
+/// The value set this service states at the member path `member`, or `None` for every member
+/// whose clause lists the values the member admits ([`reported_enum_order`]).
+fn stated_member_enum_value_set(member: &str) -> Option<Vec<String>> {
+    STATED_MEMBER_ENUM_VALUE_SETS
+        .iter()
+        .find(|(path, _)| *path == member)
+        .map(|(_, stated)| stated.iter().map(|value| (*value).to_string()).collect())
+}
+
 /// `allowed` in the order this service reports that enum in, or in the order the model
 /// declares it (the order it arrived in) when there is no recorded order for it — the
 /// only order there is evidence for.
@@ -862,48 +896,140 @@ fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
-    let (walked, mut collections) =
-        service_common::validation::refusing_violations_with_lists_withholding_sensitive_quoting_up_to::<O>(
-            protocol,
-            req,
-            LARGEST_QUOTED_VALUE_BYTES,
-        );
-    let unapplied =
-        service_common::unapplied_patterns::unapplied_violations_over_whole_values_under::<O>(
-            protocol,
-            req,
-            // The structures this model's writes NEST, which no input schema names
-            // ([`validation::NESTED_BODY_SHAPES`]): a member of one carries its modelled
-            // expression exactly as a top-level member does.
-            validation::NESTED_BODY_SHAPES,
-            // The one expression of this model a LAYER of this service judges end to end,
-            // because that layer reaches a member of a nested structure and this walk reaches
-            // only what an input schema names (see [`crate::state::arn_member_form`]).
-            |pattern| pattern == crate::state::ARN_OR_EMPTY_PATTERN,
-        );
+    stated_refusal_reading(
+        &RefusalReads {
+            name: O::NAME,
+            schema: O::INPUT_SCHEMA,
+            walked: walked_violations::<O>,
+            unapplied: unapplied_violations::<O>,
+            unaccounted: unaccounted_violations::<O>,
+            lists: service_common::validation::submitted_request_lists::<O>,
+            quoting: submitted_collections::quoting_the_submitted_lists::<O>,
+        },
+        protocol,
+        req,
+    )
+}
+
+/// The collections one refusal of this service may quote, keyed by the member path the clause
+/// about each is stated at: a list or a map the request carried, rendered as the value AWS
+/// states at that member.
+type RenderedCollections = ::std::collections::HashMap<String, String>;
+
+/// The shared collecting walk for ONE operation, with the lists it rebuilt beside the
+/// violations ([`RefusalReads::walked`]).
+type WalkedViolations =
+    fn(&dyn ServerHttpProtocol, &RtRequest) -> (Vec<Violation>, RenderedCollections);
+
+/// A walk of ONE operation's request that answers violations alone
+/// ([`RefusalReads::unapplied`], [`RefusalReads::unaccounted`]).
+type ViolationsOf = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
+
+/// The read of ONE operation's own collections ([`RefusalReads::lists`]).
+type CollectionsOf = fn(&dyn ServerHttpProtocol, &RtRequest) -> RenderedCollections;
+
+/// The restoration of the lists ONE operation's clauses quote ([`RefusalReads::quoting`]).
+type QuotingLists = fn(&dyn ServerHttpProtocol, &RtRequest, Vec<Violation>) -> Vec<Violation>;
+
+/// What reading a refusal of ONE operation's input needs off that operation's own TYPE, taken
+/// as plain values: the operation's name and input schema, and the four walks for it as
+/// function pointers.
+///
+/// Why: the ORDER those reads are taken in, and everything decided about what they return, is
+/// the same for every operation of this service, while a body compiled per operation is paid
+/// once per operation in every binary this service is linked into — and a binary linking every
+/// service of this workspace has to stay small enough to link. The walks themselves already
+/// keep one body each for the whole workspace (`service_common::validation::read_of`); this
+/// keeps the deciding around them one body too.
+struct RefusalReads {
+    /// The operation, as the model names it ([`Operation::NAME`]).
+    name: &'static str,
+    /// Its input schema ([`Operation::INPUT_SCHEMA`]).
+    schema: &'static ::aws_smithy_schema::Schema,
+    /// The shared collecting walk for it, with the lists it rebuilt beside the violations.
+    walked: WalkedViolations,
+    /// The modelled expressions neither engine applied, judged over whole values.
+    unapplied: ViolationsOf,
+    /// The values outside the class this service's validator holds an OPEN expression to.
+    unaccounted: ViolationsOf,
+    /// The request's own lists of scalars, keyed by the member path a clause is stated at.
+    lists: CollectionsOf,
+    /// The clauses about a list of STRUCTURES, with that list quoted into them.
+    quoting: QuotingLists,
+}
+
+/// The shared collecting walk for `O`, quoting up to this service's own ceiling.
+fn walked_violations<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> (Vec<Violation>, RenderedCollections) {
+    service_common::validation::refusing_violations_with_lists_withholding_sensitive_quoting_up_to::<O>(
+        protocol,
+        req,
+        LARGEST_QUOTED_VALUE_BYTES,
+    )
+}
+
+/// The modelled expressions neither engine applied to `O`'s request, judged over whole values.
+fn unapplied_violations<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    service_common::unapplied_patterns::unapplied_violations_over_whole_values_under::<O>(
+        protocol,
+        req,
+        // The structures this model's writes NEST, which no input schema names
+        // ([`validation::NESTED_BODY_SHAPES`]): a member of one carries its modelled
+        // expression exactly as a top-level member does.
+        validation::NESTED_BODY_SHAPES,
+        // The one expression of this model a LAYER of this service judges end to end,
+        // because that layer reaches a member of a nested structure and this walk reaches
+        // only what an input schema names (see [`crate::state::arn_member_form`]).
+        |pattern| pattern == crate::state::ARN_OR_EMPTY_PATTERN,
+    )
+}
+
+/// The values of `O`'s request outside the class this service's validator holds a member with
+/// an OPEN expression to, which neither engine applies: such a member is one of a single line
+/// ([`applied_patterns`]). The violation quotes the member's DECLARED expression, so a clause
+/// reads exactly like one the walk itself stated, and the echo collected beside it is dropped
+/// here — every clause of this service quotes the value the violation already carries.
+fn unaccounted_violations<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    service_common::unapplied_patterns::violations_outside_the_applied_class::<O>(
+        protocol,
+        req,
+        applied_patterns::applied_class,
+        validation::NESTED_BODY_SHAPES,
+    )
+    .into_iter()
+    .map(|(violation, _echo)| violation)
+    .collect()
+}
+
+/// [`stated_refusal`] for a caller holding those reads as VALUES, and the one body of that
+/// reading: the same walks in the same order, with nothing in this body about the operation's
+/// own type.
+fn stated_refusal_reading(
+    reads: &RefusalReads,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Option<(Vec<Violation>, Refused)> {
+    let (walked, mut collections) = (reads.walked)(protocol, req);
+    let unapplied = (reads.unapplied)(protocol, req);
     let violations = service_common::unapplied_patterns::stated_together_keeping_clause_order(
-        O::INPUT_SCHEMA,
+        reads.schema,
         walked,
         unapplied,
     );
-    // And the CLASS this service's validator holds a member with an OPEN expression to, which
-    // neither engine applies: such a member is one of a single line ([`applied_patterns`]). The
-    // violation it reports quotes the member's DECLARED expression, so a clause reads exactly
-    // like one the walk itself stated, and the echo collected beside it is not read again —
-    // every clause of this service quotes the value the violation already carries.
-    let unaccounted: Vec<Violation> =
-        service_common::unapplied_patterns::violations_outside_the_applied_class::<O>(
-            protocol,
-            req,
-            applied_patterns::applied_class,
-            validation::NESTED_BODY_SHAPES,
-        )
-        .into_iter()
-        .map(|(violation, _echo)| violation)
-        .collect();
+    // And the CLASS this service's validator holds a member with an OPEN expression to
+    // ([`unaccounted_violations`]).
+    let unaccounted = (reads.unaccounted)(protocol, req);
     let stated_a_class = !unaccounted.is_empty();
     let violations = service_common::unapplied_patterns::stated_together_keeping_clause_order(
-        O::INPUT_SCHEMA,
+        reads.schema,
         violations,
         unaccounted,
     );
@@ -915,9 +1041,7 @@ fn stated_refusal<O: Operation>(
     // when such a clause is in the refusal at all, so a request refused by the walk alone pays
     // for no second reading, and the walk's own renderings stand wherever it has one.
     if stated_a_class {
-        for (member, rendered) in
-            service_common::validation::submitted_request_lists::<O>(protocol, req)
-        {
+        for (member, rendered) in (reads.lists)(protocol, req) {
             collections.entry(member).or_insert(rendered);
         }
     }
@@ -925,14 +1049,13 @@ fn stated_refusal<O: Operation>(
     // above rebuilds only from a list of SCALARS: a list of STRUCTURES is rendered here, so
     // one clause does not state the member and the bound with no value at all
     // ([`submitted_collections`]).
-    let violations =
-        submitted_collections::quoting_the_submitted_lists::<O>(protocol, req, violations);
+    let violations = (reads.quoting)(protocol, req, violations);
     // And a clause about a MAP member's own `@length` quotes the map the request carried,
     // which the walk has no text rendering for and reports its own `<n> entries` summary of
     // ([`validation::quoting_the_submitted_maps`]).
     let violations = validation::quoting_the_submitted_maps(req, violations);
     collections.extend(validation::submitted_maps(req, &violations));
-    let stated = stated_violations(Some(O::NAME), &violations, &collections)?;
+    let stated = stated_violations(Some(reads.name), &violations, &collections)?;
     Some((violations, stated))
 }
 
@@ -990,12 +1113,21 @@ fn stated_violations(
         .enumerate()
         .map(|(position, violation)| {
             let stated = match &violation.kind {
-                ViolationKind::EnumValue(allowed) => Violation {
-                    path: grouped_onto_its_collection(&violation.path, position),
-                    kind: ViolationKind::EnumValue(reported_enum_order(allowed)),
-                    value: violation.value.clone(),
-                    sensitive: violation.sensitive,
-                },
+                ViolationKind::EnumValue(allowed) => {
+                    let member = grouped_onto_its_collection(&violation.path, position);
+                    // The set this service NAMES at that member, where its refusal was
+                    // recorded naming one the member's own values do not make up
+                    // ([`STATED_MEMBER_ENUM_VALUE_SETS`]) — and everywhere else the member's
+                    // own values, in the order this service reports that enum in.
+                    let listed = stated_member_enum_value_set(&member)
+                        .unwrap_or_else(|| reported_enum_order(allowed));
+                    Violation {
+                        path: member,
+                        kind: ViolationKind::EnumValue(listed),
+                        value: violation.value.clone(),
+                        sensitive: violation.sensitive,
+                    }
+                }
                 _ => Violation {
                     path: grouped_onto_its_collection(&violation.path, position),
                     ..violation.clone()
@@ -1383,6 +1515,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // download object reaches the plane, which decides the method itself: a read is
         // served and anything else is refused as a method, rather than falling through to
         // the router's answer for an unrouted request.
+        //
+        // WHO may fetch it is settled before the plane runs, and not by this claim: the
+        // plane overrides no `auth_schemes`, so the emulator's front door holds the fetch to
+        // the credential the announced URL carries — the location is PRESIGNED
+        // ([`crate::state::download_location`]) and the emulator verifies every request
+        // signature itself, so the signature, its expiry and the method and path it was
+        // minted for are checked there and a fetch carrying none is refused with the object
+        // store's own `<Error>` document ([`download_refusal`]). The address below therefore
+        // decides only WHICH object a verified fetch names, never whether it is served
+        // ([`Downloads`] states the same rule beside the plane itself, and
+        // `tests/all/download_plane_presign_verification.rs` pins it on the wire).
         if addresses_download_object(req) {
             return Some(&self.downloads as &dyn ErasedOperation);
         }
@@ -1723,6 +1866,61 @@ mod tests {
             assert_eq!(
                 reported, expected,
                 "case {declared:?}: expected the published set {expected:?}, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE applied to [`STATED_MEMBER_ENUM_VALUE_SETS`]: the set a clause lists is the one
+    /// recorded for the MEMBER it is stated at, and every other member's clause lists the
+    /// values that member admits.
+    ///
+    /// Stated over the renderer both refusal paths go through, so what is pinned is the
+    /// sentence a caller reads and not just the table.
+    #[test]
+    fn a_member_with_a_recorded_value_set_states_it_and_no_other_member_does() {
+        // (case, the member path the clause is stated at, the values the schema presented,
+        //  the set the clause must list)
+        let rows: &[(&str, &str, &[&str], &str)] = &[
+            (
+                "the member whose set was recorded",
+                "tracingConfig.mode",
+                &["Active", "PassThrough"],
+                "event",
+            ),
+            (
+                // The same enum at a member no row names keeps the values it admits, so the
+                // row is keyed by the member and not by the type.
+                "another member targeting the same values",
+                "mode",
+                &["Active", "PassThrough"],
+                "Active, PassThrough",
+            ),
+            (
+                // And a member of another enum entirely is untouched.
+                "a member of another enum",
+                "loggingConfig.applicationLogLevel",
+                &["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"],
+                "FATAL, TRACE, WARN, ERROR, INFO, DEBUG",
+            ),
+        ];
+        for (case, member, presented, listed) in rows {
+            let violation = Violation {
+                path: (*member).to_string(),
+                kind: ViolationKind::EnumValue(
+                    presented.iter().map(|value| (*value).to_string()).collect(),
+                ),
+                value: Some("Passthrough".to_string()),
+                sensitive: false,
+            };
+            let refused = stated_request_refusal("CreateFunction", &[violation]);
+            let message = refused.map(|refused| refused.message).unwrap_or_default();
+            let expected = format!(
+                "1 validation error detected: Value 'Passthrough' at '{member}' failed to \
+                 satisfy constraint: Member must satisfy enum value set: [{listed}]"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
         }
     }

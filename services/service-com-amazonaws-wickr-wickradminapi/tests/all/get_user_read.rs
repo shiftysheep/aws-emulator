@@ -26,7 +26,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_wickr_wickradminapi::state::USER_GONE_MESSAGE;
+use service_com_amazonaws_wickr_wickradminapi::state::{DEFAULT_SECURITY_GROUP_ID, USER_GONE_MESSAGE};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `ResourceNotFoundError` (`@httpError 404`).
@@ -133,10 +133,10 @@ async fn a_created_user_reads_back_through_the_single_read() {
                 "username": "ada@example.com",
                 "firstName": "Ada",
                 "lastName": "Lovelace",
-                "securityGroupIds": ["0"],
+                "securityGroupIds": [DEFAULT_SECURITY_GROUP_ID],
             },
-            { "username": "grace@example.com", "firstName": "Grace", "securityGroupIds": ["0"] },
-            { "username": "plain@example.com", "securityGroupIds": ["0"] },
+            { "username": "grace@example.com", "firstName": "Grace", "securityGroupIds": [DEFAULT_SECURITY_GROUP_ID] },
+            { "username": "plain@example.com", "securityGroupIds": [DEFAULT_SECURITY_GROUP_ID] },
         ]),
     )
     .await;
@@ -214,13 +214,13 @@ async fn a_user_this_store_cannot_resolve_is_refused_as_that_user() {
     let mine = create_users(
         &router,
         &network_id,
-        json!([{ "username": "mine@example.com", "securityGroupIds": ["0"] }]),
+        json!([{ "username": "mine@example.com", "securityGroupIds": [DEFAULT_SECURITY_GROUP_ID] }]),
     )
     .await;
     let theirs = create_users(
         &router,
         &neighbour,
-        json!([{ "username": "theirs@example.com", "securityGroupIds": ["0"] }]),
+        json!([{ "username": "theirs@example.com", "securityGroupIds": [DEFAULT_SECURITY_GROUP_ID] }]),
     )
     .await;
     let my_user = mine[0]["userId"].as_str().expect("a created userId").to_string();
@@ -233,7 +233,7 @@ async fn a_user_this_store_cannot_resolve_is_refused_as_that_user() {
     let doomed_users = create_users(
         &router,
         &doomed,
-        json!([{ "username": "doomed@example.com", "securityGroupIds": ["0"] }]),
+        json!([{ "username": "doomed@example.com", "securityGroupIds": [DEFAULT_SECURITY_GROUP_ID] }]),
     )
     .await;
     let doomed_user = doomed_users[0]["userId"]

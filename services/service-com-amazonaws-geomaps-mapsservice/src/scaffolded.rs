@@ -177,6 +177,97 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The `Message` member of the static-asset store's `NoSuchKey` error.
+static NO_SUCH_KEY_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#NoSuchKey$Message",
+        "smithy.framework",
+        "Message",
+    ),
+    ShapeType::String,
+    "Message",
+    0,
+)
+.with_xml_name("Message");
+
+/// The `Key` member: the object path the request addressed.
+static NO_SUCH_KEY_KEY: Schema = Schema::new_member(
+    ShapeId::from_static("smithy.framework#NoSuchKey$Key", "smithy.framework", "Key"),
+    ShapeType::String,
+    "Key",
+    1,
+)
+.with_xml_name("Key");
+
+/// Schema for the static-asset store's `NoSuchKey` error.
+///
+/// In the `smithy.framework` namespace for the same reason as the two synthetic
+/// shapes above: an object store's own error is not in this service's API model,
+/// so it must not collide with a modeled shape. The wire layer recognises a
+/// refusal of this shape by this static's address and renders it in the object
+/// store's XML envelope; see `crate::service::wire`.
+pub static NO_SUCH_KEY_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static("smithy.framework#NoSuchKey", "smithy.framework", "NoSuchKey"),
+    ShapeType::Structure,
+    &[&NO_SUCH_KEY_MESSAGE, &NO_SUCH_KEY_KEY],
+);
+
+/// The wire error code of an absent static-asset object, and the one sentence
+/// the store states for it.
+pub const NO_SUCH_KEY_CODE: &str = "NoSuchKey";
+
+/// What the static-asset store answers for a key it holds no object at: the
+/// store's fixed sentence plus the object path the request addressed.
+#[derive(Debug, Clone)]
+pub struct NoSuchKey {
+    pub message: String,
+    pub key: String,
+}
+
+impl NoSuchKey {
+    /// The refusal for `key`. The sentence is the store's own and carries no
+    /// request data; everything about the request is in the key.
+    pub fn at(key: impl Into<String>) -> Self {
+        Self {
+            message: "The specified key does not exist.".to_string(),
+            key: key.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for NoSuchKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NoSuchKey: {} ({})", self.message, self.key)
+    }
+}
+
+impl std::error::Error for NoSuchKey {}
+
+impl SerializableStruct for NoSuchKey {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&NO_SUCH_KEY_MESSAGE, self.message.as_str())?;
+        s.write_string(&NO_SUCH_KEY_KEY, self.key.as_str())?;
+        Ok(())
+    }
+}
+
+/// Schema for a modeled failure of a route that serves a PUBLISHED STATIC
+/// ASSET.
+///
+/// A marker, not a shape of its own: the error it wraps serializes through its
+/// OWN member schemas, so this carries no members and only tells the wire layer
+/// which responses the asset store's cache directive belongs on — a directive
+/// no modeled error member can carry, because neither response shape binds one.
+pub static ASSET_REFUSAL_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#AssetRouteRefusal",
+        "smithy.framework",
+        "AssetRouteRefusal",
+    ),
+    ShapeType::Structure,
+    &[],
+);
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -196,6 +287,14 @@ pub enum Scaffolded<E> {
     /// `MalformedQueryString` rather than `ValidationException`, so a client
     /// matching on the error code there sees two codes for one logical failure.
     ValidationException(ValidationException),
+    /// A modeled failure of a route that serves a PUBLISHED STATIC ASSET,
+    /// answered with the asset store's own cache directive beside the modeled
+    /// envelope. Renders exactly like [`Self::Modeled`] otherwise — same
+    /// status, same code, same members.
+    AssetRefusal(E),
+    /// The published static-asset store holds no object at the key the request
+    /// addressed. Renders as the store's own HTTP 404 XML envelope.
+    NoSuchKey(NoSuchKey),
 }
 
 impl<E> Scaffolded<E> {
@@ -221,6 +320,15 @@ impl<E> Scaffolded<E> {
     pub fn validation(message: impl Into<String>) -> Self {
         Self::ValidationException(ValidationException::new(message))
     }
+
+    /// Refuse a read of the published static-asset store that addressed a key
+    /// the store holds no object at: HTTP 404 in the store's own XML envelope.
+    ///
+    /// `key` is the object path the request addressed, built from the request's
+    /// own path members — it is the one thing in the envelope that varies.
+    pub fn no_such_key(key: impl Into<String>) -> Self {
+        Self::NoSuchKey(NoSuchKey::at(key))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -229,6 +337,8 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::NotImplemented(e) => write!(f, "{e}"),
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
+            Self::AssetRefusal(e) => write!(f, "{e}"),
+            Self::NoSuchKey(e) => write!(f, "{e}"),
         }
     }
 }
@@ -241,6 +351,8 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
+            Self::AssetRefusal(e) => e.source(),
+            Self::NoSuchKey(e) => e.source(),
         }
     }
 }
@@ -255,6 +367,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
+            Self::AssetRefusal(e) => e.as_serializable(),
+            Self::NoSuchKey(e) => e,
         }
     }
 
@@ -263,6 +377,10 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
+            // The marker the wire layer reads: the wrapped error still
+            // serializes through its own member schemas.
+            Self::AssetRefusal(_) => &ASSET_REFUSAL_SCHEMA,
+            Self::NoSuchKey(_) => &NO_SUCH_KEY_SCHEMA,
         }
     }
 
@@ -275,6 +393,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
+            Self::AssetRefusal(e) => e.shape_name(),
+            Self::NoSuchKey(_) => NO_SUCH_KEY_CODE,
         }
     }
 
@@ -287,6 +407,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
+            Self::AssetRefusal(e) => e.http_status(),
+            // The status the object store answers a key it holds nothing at.
+            Self::NoSuchKey(_) => 404,
         }
     }
 
@@ -299,6 +422,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
+            Self::AssetRefusal(e) => e.query_error_code(),
+            Self::NoSuchKey(_) => None,
         }
     }
 }

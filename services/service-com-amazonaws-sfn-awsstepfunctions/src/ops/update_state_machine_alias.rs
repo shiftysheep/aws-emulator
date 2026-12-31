@@ -170,7 +170,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ARN is judged BEFORE the store is consulted, exactly as the describe
         // judges it: text that is not an alias ARN of this service in the endpoint's
         // region is a defect in the REQUEST, which `InvalidArn` reports, and not an
-        // alias that is absent.
+        // alias that is absent. The sentence this operation states for an ARN that is
+        // no alias reference is its own recorded one
+        // (`crate::state::invalid_alias_arn_message`).
         let endpoint_region = crate::state::request_region(ctx.parts());
         // The ARN names the state machine the alias qualifies as well as the alias
         // name, and which of the two the store cannot resolve is what the refusal
@@ -178,6 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (named_state_machine_arn, _) = match crate::state::read_state_machine_alias_arn(
             &input.state_machine_alias_arn,
             &endpoint_region,
+            crate::state::invalid_alias_arn_message,
         ) {
             Ok(named) => named,
             Err(message) => {

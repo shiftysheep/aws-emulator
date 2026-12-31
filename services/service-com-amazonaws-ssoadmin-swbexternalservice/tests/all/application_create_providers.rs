@@ -644,8 +644,14 @@ async fn the_identity_center_origin_is_refused_on_an_application_of_an_oauth_pro
             Some("DISABLED"),
             "case {id:?}: the describe must report the stored Status, got {described}"
         );
+        // Every member the request's portal options carried, as the describe reports them.
+        // The describe carries one member more — `Visible`, the boolean form of the stored
+        // `Visibility` every reported application carries beside it — which no request sets.
+        let mut expected_portal_options = request["PortalOptions"].clone();
+        expected_portal_options["Visible"] =
+            json!(expected_portal_options["Visibility"] == json!("ENABLED"));
         assert_eq!(
-            described["PortalOptions"], request["PortalOptions"],
+            described["PortalOptions"], expected_portal_options,
             "case {id:?}: the describe must report the stored portal options, got {described}"
         );
         assert!(

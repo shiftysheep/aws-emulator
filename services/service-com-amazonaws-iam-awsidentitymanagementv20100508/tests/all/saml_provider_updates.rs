@@ -52,16 +52,12 @@ const FIXTURE_ENTITY_ID: &str = "https://idp.example.com/saml";
 /// member it cannot carry alone.
 const FIXTURE_TAG: (&str, &str) = ("owner", "federation");
 
-/// A `.pem`-shaped private key body: "the private key must be a .pem file"
-/// (`UpdateSAMLProvider$AddPrivateKey`), whose `privateKeyType` is len 1..16384 with
-/// pattern `^[\u0009\u000A\u000D\u0020-\u00FF]+$` (`smithy_query(query="operation",
-/// operation="UpdateSAMLProvider")`) — satisfied by this ASCII text. `seed` makes each
-/// upload's material its own, so no row can pass by the material being identical.
-fn private_key_material(seed: &str) -> String {
-    format!(
-        "-----BEGIN PRIVATE KEY-----\n{seed}{}\n-----END PRIVATE KEY-----",
-        "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVph".repeat(8)
-    )
+/// A `.pem` private key body: "the private key must be a .pem file"
+/// (`UpdateSAMLProvider$AddPrivateKey`), from the crate's one generator of a key in that form
+/// (`tests/all/saml_private_key_form.rs`, where what counts as one is under test). Each call
+/// generates its own key, so no row can pass by the material being identical.
+fn private_key_material() -> String {
+    crate::saml_private_key_form::a_private_key()
 }
 
 /// The tag set every fixture provider is expected to keep reporting.
@@ -90,7 +86,7 @@ async fn create_provider(
         params.push(param("AssertionEncryptionMode", mode));
     }
     if with_key {
-        params.push(param("AddPrivateKey", &private_key_material("created")));
+        params.push(param("AddPrivateKey", &private_key_material()));
     }
     let (status, body) = call(router, "CreateSAMLProvider", &borrowed(&params)).await;
     assert_eq!(
@@ -397,7 +393,7 @@ async fn an_update_applies_the_members_it_supplies_and_leaves_the_rest_held() {
             params.push(param("AssertionEncryptionMode", mode));
         }
         if case.add_key {
-            params.push(param("AddPrivateKey", &private_key_material("rotated")));
+            params.push(param("AddPrivateKey", &private_key_material()));
         }
         let removed = if case.remove_held_key {
             let held = before
@@ -544,7 +540,7 @@ async fn an_upload_past_the_private_key_bound_is_refused_and_stores_nothing() {
     for slot in 1..=MAX_PRIVATE_KEYS_PER_SAML_PROVIDER {
         let params = vec![
             param("SAMLProviderArn", &arn),
-            param("AddPrivateKey", &private_key_material(&format!("slot{slot}"))),
+            param("AddPrivateKey", &private_key_material()),
         ];
         let (status, body) = update_provider(&router, &params).await;
         assert_eq!(
@@ -564,7 +560,7 @@ async fn an_upload_past_the_private_key_bound_is_refused_and_stores_nothing() {
     let filled = reported(&router, case, &arn).await;
     let params = vec![
         param("SAMLProviderArn", &arn),
-        param("AddPrivateKey", &private_key_material("overflow")),
+        param("AddPrivateKey", &private_key_material()),
     ];
     let (status, body) = update_provider(&router, &params).await;
     assert_eq!(
@@ -587,7 +583,7 @@ async fn an_upload_past_the_private_key_bound_is_refused_and_stores_nothing() {
     let rotated_out = filled.key_ids[0].clone();
     let params = vec![
         param("SAMLProviderArn", &arn),
-        param("AddPrivateKey", &private_key_material("rotation")),
+        param("AddPrivateKey", &private_key_material()),
         param("RemovePrivateKey", &rotated_out),
     ];
     let (status, body) = update_provider(&router, &params).await;
@@ -645,7 +641,7 @@ async fn updating_an_absent_provider_is_not_found_and_a_non_arn_is_invalid() {
         let params = vec![
             param("SAMLProviderArn", &arn),
             param("SAMLMetadataDocument", &document),
-            param("AddPrivateKey", &private_key_material("absent")),
+            param("AddPrivateKey", &private_key_material()),
         ];
         let (status, body) = update_provider(&router, &params).await;
         assert_eq!(
@@ -760,7 +756,7 @@ async fn updating_a_deleted_provider_is_refused_as_absent() {
         ),
         (
             "a key upload",
-            vec![param("AddPrivateKey", &private_key_material("deleted"))],
+            vec![param("AddPrivateKey", &private_key_material())],
         ),
         (
             "a key removal",
@@ -771,7 +767,7 @@ async fn updating_a_deleted_provider_is_refused_as_absent() {
             vec![
                 param("SAMLMetadataDocument", &document),
                 param("AssertionEncryptionMode", "Allowed"),
-                param("AddPrivateKey", &private_key_material("deleted-all")),
+                param("AddPrivateKey", &private_key_material()),
                 param("RemovePrivateKey", &"B".repeat(32)),
             ],
         ),
@@ -894,7 +890,7 @@ async fn removing_a_key_the_provider_does_not_hold_is_refused_and_changes_nothin
             let params = vec![
                 param("SAMLProviderArn", &arn),
                 param("RemovePrivateKey", key_id),
-                param("AddPrivateKey", &private_key_material("unheld")),
+                param("AddPrivateKey", &private_key_material()),
                 param("AssertionEncryptionMode", "Required"),
             ];
             let (status, body) = update_provider(&router, &params).await;

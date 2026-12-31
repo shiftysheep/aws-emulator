@@ -320,6 +320,12 @@ fn too_long(member: &str, max: usize) -> String {
 }
 
 /// The clause naming a member that fell outside its modelled pattern.
+///
+/// `pattern` is the expression this endpoint PUBLISHES, which is the model's
+/// expression without the `^`…`$` pair a whole-value match is written inside —
+/// the pair is dropped only where the expression carries one at BOTH ends, so an
+/// expression anchored at one end alone, or inside its own groups, is published
+/// exactly as the model writes it.
 fn off_pattern(member: &str, pattern: &str) -> String {
     format!(
         "at '{member}' failed to satisfy constraint: Member must satisfy regular expression \
@@ -396,7 +402,7 @@ async fn a_value_outside_its_modelled_bound_is_refused_and_stores_nothing() {
             json!({"description": "never stored"}),
             off_pattern(
                 "workspaceId",
-                r"^[a-zA-Z_0-9][a-zA-Z_\-0-9]*[a-zA-Z0-9]+$",
+                r"[a-zA-Z_0-9][a-zA-Z_\-0-9]*[a-zA-Z0-9]+",
             ),
         ),
     ];

@@ -246,6 +246,53 @@ pub fn broker_count_zone_violation(target: i32, zones: usize) -> Option<String> 
     (zones > 0 && target % zones != 0).then(|| BROKER_COUNT_ZONE_MULTIPLE_MESSAGE.to_string())
 }
 
+/// The input member a create names the cluster's broker count in, as the wire
+/// spells it (`CreateClusterRequest$NumberOfBrokerNodes` and
+/// `ProvisionedRequest$NumberOfBrokerNodes` carry the same `jsonName`) — what a
+/// refusal of that value reports as the parameter at fault.
+pub const BROKER_COUNT_MEMBER: &str = "numberOfBrokerNodes";
+
+/// Why `target` is a broker count NO placement could lay out — the member at fault
+/// and the sentence stating it — or `None` when some placement could.
+///
+/// A cluster's brokers are spread evenly over the Availability Zones its client
+/// subnets span ([`broker_count_zone_violation`]), so what a count has to be
+/// admitted against is the PLACEMENT; a count below one broker is the one value no
+/// placement can make a layout of, since there is nothing to spread, and Amazon MSK
+/// refuses it from the request alone \u2014 before it resolves the subnets \u2014 with the
+/// layout sentence above, naming this member in
+/// `BadRequestException$InvalidParameter` rather than reporting a body it could not
+/// read ([`super::INVALID_REQUEST_BODY_MESSAGE`], which names no member). Both
+/// creates model the count as `__integerMin1Max15` (`@range` min 1, max
+/// [`super::MAX_BROKER_NODES_PER_CLUSTER`]), whose floor this states; the member
+/// carries `skip_validation` in `crate::ops::types` so that the modelled walk, which
+/// can name no member and runs before the placement is resolved, does not answer it
+/// first.
+pub fn broker_count_floor_violation(target: i32) -> Option<(&'static str, String)> {
+    (target < 1).then(|| {
+        (
+            BROKER_COUNT_MEMBER,
+            BROKER_COUNT_ZONE_MULTIPLE_MESSAGE.to_string(),
+        )
+    })
+}
+
+/// Why `target` is more brokers than one cluster may hold, or `None` when it is not.
+///
+/// The ceiling of the window both creates model the count by
+/// ([`super::MAX_BROKER_NODES_PER_CLUSTER`]), which is also what bounds the broker
+/// list a registered cluster holds. Unlike the floor it is asked AFTER the
+/// placement has been resolved, because a count above it is still a count a
+/// placement could have spread: a create that is wrong about both is answered about
+/// the placement it names, which is what this service's recorded answers for an
+/// out-of-window count show. The sentence is the layout one above, this being the
+/// same member's rule; CHOSEN for this direction, no recorded refusal of an
+/// in-placement count above the ceiling being available.
+pub fn broker_count_ceiling_violation(target: i32) -> Option<String> {
+    (target > super::MAX_BROKER_NODES_PER_CLUSTER)
+        .then(|| BROKER_COUNT_ZONE_MULTIPLE_MESSAGE.to_string())
+}
+
 /// What Amazon MSK answers a request that asks for FEWER brokers than the cluster
 /// holds.
 ///

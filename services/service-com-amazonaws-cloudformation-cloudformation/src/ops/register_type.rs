@@ -39,7 +39,10 @@
 //! in your account" — an extension whose handlers CloudFormation holds no code for is not
 //! available for use at all ([`carries_the_handler_artifact`]). A MODULE is the one kind with
 //! no handlers to hold code for: it is a package of template fragments CloudFormation splices
-//! into a template, so its package carries none and none is required of it.
+//! into a template, so its package carries none and none is required of it — and, for the same
+//! reason, the version a module's registration records carries nothing that describes an
+//! invocation of handlers: no execution role for CloudFormation to assume when invoking one, no
+//! logging configuration for one's logs, and no provisioning behaviour read from one.
 //!
 //! Registration is ASYNCHRONOUS: the request is answered with a registration token, and the
 //! request itself is a record of its own ([`crate::state::registry::StoredTypeRegistration`])
@@ -421,14 +424,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ARN of the IAM role for CloudFormation to assume when invoking the extension",
         // and the logging configuration the registration was given, both recorded on the
         // version it registered — where `DescribeType` reports them.
-        version.execution_role_arn = input.execution_role_arn.clone();
-        version.logging_config = input
-            .logging_config
-            .as_ref()
-            .map(|logging| registry::StoredLoggingConfig {
-                log_role_arn: logging.log_role_arn.clone(),
-                log_group_name: logging.log_group_name.clone(),
-            });
+        //
+        // Both describe an INVOCATION of the extension's handlers — the role assumed to invoke
+        // them, and where the logs of those invocations go — so a kind CloudFormation invokes no
+        // handler of carries neither ([`registry::invokes_handlers`]): a module's version holds
+        // no execution role and no logging configuration however the registration spelled them,
+        // exactly as it holds no provisioning behaviour.
+        if registry::invokes_handlers(&type_kind) {
+            version.execution_role_arn = input.execution_role_arn.clone();
+            version.logging_config =
+                input
+                    .logging_config
+                    .as_ref()
+                    .map(|logging| registry::StoredLoggingConfig {
+                        log_role_arn: logging.log_role_arn.clone(),
+                        log_group_name: logging.log_group_name.clone(),
+                    });
+        }
         // Bounded by the same quota the refusal above states: a record keeps no more versions
         // than an account may have registered, the oldest reclaimed first, so the deregistered
         // versions of one record cannot grow without limit either.
@@ -473,15 +485,12 @@ struct PackageContents {
 /// Which kinds of extension are RUN by handlers, so a package of one has to carry the code
 /// those handlers are invoked from.
 ///
-/// A resource type is provisioned by its handlers ("for resource type extensions, the
-/// provisioning behavior of the resource type", read from the handlers the schema declares)
-/// and a Hook is invoked on a stack operation, so both are code CloudFormation runs. A MODULE
-/// is not: "for modules, `company_or_organization::service::type::MODULE`"
-/// (`RegisterTypeInput$TypeName`) names a package of template fragments CloudFormation splices
-/// into a template, with no handlers at all — which is why a module's version carries no
-/// provisioning behaviour either.
+/// The one reading of that question this service holds ([`registry::invokes_handlers`], whose
+/// own documentation states why a module is the kind with no handlers at all), so the code a
+/// package must carry and the invocation settings a version records cannot disagree about which
+/// extensions CloudFormation runs handlers of.
 fn handlers_are_required(type_kind: &str) -> bool {
-    type_kind == registry::registry_type::RESOURCE || type_kind == registry::registry_type::HOOK
+    registry::invokes_handlers(type_kind)
 }
 
 /// Whether one archive entry is the HANDLER ARTIFACT of an extension project package — the

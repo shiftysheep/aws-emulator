@@ -55,15 +55,6 @@ use std::sync::Arc;
 /// together).
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// The framework's own ceiling on the value a refusal echoes
-/// (`MAX_ECHOED_VALUE` in `aws_smithy_schema_server::constraints`, which is
-/// private): a longer value reaches this seam ALREADY elided to
-/// `<prefix>... [<n> bytes]`, so the echoed string is neither the input string
-/// nor a value whose length can be stated. A clause that would have to state
-/// one of those declines (see [`length_clause`]), and an elided value is
-/// exactly the echo that is strictly longer than the cap.
-const ECHOED_VALUE_CAP: usize = 256;
-
 /// One `@pattern` violation as Account states it: the violated ECMA-262 expression
 /// and the input string that did not match it, and nothing else — no member name,
 /// no path, no count. Account validates a request against the JSON-Schema form of
@@ -168,12 +159,21 @@ pub(crate) fn constraint_refusal_message(violations: &[Violation]) -> Option<Str
     refusal_message(violations)
 }
 
-/// One `@length` MAXIMUM violation as Account states it: the subject, its own
-/// length and the maximum the constraint admits — `string "<value>" is too long
-/// (length: <len>, maximum allowed: <max>)` — in the same JSON-Schema voice as
-/// [`pattern_clause`], naming neither the member nor its path. Every element of
-/// it is derived from the request and the modelled bound, so the clause is a
-/// rule and not a recorded constant.
+/// How one of the two `@length` findings is worded: the subject, the length it
+/// was measured at and the bound it missed.
+type LengthFinding = fn(&str, usize, i64) -> String;
+
+/// One `@length` violation as Account states it: the subject, its own length and
+/// the bound the constraint admits — `string "<value>" is too long (length:
+/// <len>, maximum allowed: <max>)` past the maximum and `string "<value>" is too
+/// short (length: <len>, required minimum: <min>)` below the minimum — in the
+/// same JSON-Schema voice as [`pattern_clause`], naming neither the member nor
+/// its path. Every element of it is derived from the request and the modelled
+/// bound, so the clause is a rule and not a recorded constant.
+///
+/// Two templates, because being below the minimum and being above the maximum
+/// are two findings; the bound each states is the one the model declares for
+/// that member, exactly as [`range_clause`] states a `@range` bound.
 ///
 /// `length` is the length the `@length` trait itself counts, which for a string
 /// is its CHARACTER count, not its byte count.
@@ -188,23 +188,53 @@ pub(crate) fn constraint_refusal_message(violations: &[Violation]) -> Option<Str
 /// indistinguishable from a string one, so the wording is kept to what the model
 /// actually holds.
 ///
-/// `None` for anything that is not a `@length` maximum violation — a `@length`
-/// MINIMUM included: this service has no recorded phrasing for being too short,
-/// and the framework's wording is better than an invented sentence. Also `None`
-/// when the echoed value was elided past [`ECHOED_VALUE_CAP`], because then
-/// neither the subject nor its length is the caller's.
+/// `None` for anything that is not a `@length` violation, and `None` for an
+/// echo that is an ELISION of the submitted value rather than the value itself
+/// — a prefix plus the marker naming its byte count, which
+/// `service_common::validation::named_byte_count` reads — because then neither
+/// the subject nor its length is the caller's.
 fn length_clause(violation: &Violation) -> Option<String> {
-    let ViolationKind::MaxLength(max) = &violation.kind else {
-        return None;
+    // The sentence the broken bound is stated with, and the bound itself: the
+    // framework records whichever bound the value missed, and `@length` reports
+    // at most one of them for a value.
+    let (state, bound): (LengthFinding, i64) = match &violation.kind {
+        ViolationKind::MinLength(min) => {
+            (service_common::validation_message::string_too_short, *min)
+        }
+        ViolationKind::MaxLength(max) => {
+            (service_common::validation_message::string_too_long, *max)
+        }
+        _ => return None,
     };
     let value = violation.value.as_deref()?;
-    if value.len() > ECHOED_VALUE_CAP {
+    if service_common::validation::named_byte_count(value).is_some() {
         return None;
     }
-    let length = value.chars().count();
-    Some(service_common::validation_message::string_too_long(
-        value, length, *max,
-    ))
+    Some(state(value, value.chars().count(), bound))
+}
+
+/// Where the finding for one violated constraint sits among the findings of ONE
+/// request: Account's validator holds them by the JSON-Schema keyword each finding
+/// states — the keywords of the schema the request was read against — and states
+/// the keyword groups in the order below, `maxLength`, `minLength`, `maximum`,
+/// `minimum`, `pattern`, then `required`.
+///
+/// An explicit position rather than the spelling of the keyword, so adding or
+/// renaming one cannot silently reorder a message.
+///
+/// Last for a violation class this service words no finding for; such a refusal
+/// declines whole ([`refusal_message`]), so the position it would be stated at is
+/// never read.
+fn finding_position(kind: &ViolationKind) -> u8 {
+    match kind {
+        ViolationKind::MaxLength(_) => 0,
+        ViolationKind::MinLength(_) => 1,
+        ViolationKind::MaxValue(_) => 2,
+        ViolationKind::MinValue(_) => 3,
+        ViolationKind::Pattern(_) => 4,
+        ViolationKind::MissingRequiredMember => 5,
+        _ => u8::MAX,
+    }
 }
 
 /// The reason Account states for ONE violation, or `None` for a violation class
@@ -218,11 +248,24 @@ fn refusal_clause(violation: &Violation) -> Option<String> {
 
 /// The `ValidationException` message for a refusal every one of whose violations
 /// Account words itself: the bracketed list of the findings, one per violated
-/// member, in the order the validating walk found them.
+/// constraint.
 ///
 /// The brackets are the list itself — a single violation reads
 /// `[ECMA 262 regex "..." does not match input string "..."]` — so a request that
 /// violates two constraints states both reasons inside the one pair of brackets.
+///
+/// The findings are stated in the order Account's validator holds them, which is
+/// NOT the order the validating walk found them in: they are grouped by the
+/// schema keyword each states ([`finding_position`]) rather than by the member
+/// they came from, and within one keyword they are ordered by the finding itself.
+/// So a request whose one member is both too short and outside its expression, and
+/// whose other member is outside its own expression, states the length finding
+/// first and then BOTH expression findings — the two members' expression findings
+/// together, not each member's findings together. The GROUPING is what a refusal
+/// stating a length finding between two members' expression findings shows; the
+/// order WITHIN one keyword is read off the same refusal, where the two expression
+/// findings are stated in the order their expressions sort in rather than the order
+/// their members are declared in.
 ///
 /// `None` declines the refusal: either it holds no violation at all, or at least
 /// one of them is of a class this service has no wording for (see
@@ -232,10 +275,14 @@ fn refusal_message(violations: &[Violation]) -> Option<String> {
     if violations.is_empty() {
         return None;
     }
-    let clauses: Vec<String> = violations
+    let mut held: Vec<(u8, String)> = violations
         .iter()
-        .map(refusal_clause)
+        .map(|violation| {
+            refusal_clause(violation).map(|clause| (finding_position(&violation.kind), clause))
+        })
         .collect::<Option<Vec<_>>>()?;
+    held.sort();
+    let clauses: Vec<String> = held.into_iter().map(|(_, clause)| clause).collect();
     Some(service_common::validation_message::bracketed_findings(
         &clauses,
     ))
@@ -315,8 +362,27 @@ impl EmulatedService<::engine::InMemoryEngine> {
     }
 }
 
+/// The COLLECTING half of one operation's refusal, held as the one function pointer
+/// that is per operation: the shared walk over that operation's own input reader and
+/// schema (`service_common::validation::refusing_violations_with_echoes`), which
+/// reads the request once and pairs every violation with how a clause can state the
+/// value it is about.
+type CollectRefusing =
+    fn(
+        &dyn ServerHttpProtocol,
+        &RtRequest,
+    ) -> Vec<(Violation, service_common::validation::SubmittedEcho)>;
+
 /// One modelled operation, served so that a refused request is stated the way Account
 /// states it — the violated expression or bound and THE INPUT STRING that broke it.
+///
+/// NOT generic over the operation: the deciding below is the SERVICE's, identical for
+/// every operation it serves, so it is one compiled body holding the one thing that is
+/// per operation — that operation's collecting walk, as a function pointer — rather
+/// than a copy per operation. The shared wrapper
+/// `service_common::quoted_refusals::QuotedRefusals` holds its modes as values for the
+/// same reason: a binary that links every service of this workspace carries one copy of
+/// each generic body per operation of every service.
 ///
 /// Nothing else is re-implemented. A request this wrapper does not refuse is handed to the
 /// generated [`ErasedOperation::run`], which owns deserialize -> validate -> handle ->
@@ -329,37 +395,82 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// a member the model marks `@sensitive` (an email address is one) as it records the
 /// violation. `override_refusal` is handed the violations alone, so by then the input
 /// string is gone; the shared collecting walk here re-reads the request and restores it
-/// (`service_common::validation_message::quoting_the_whole_submitted_value`). A refusal
+/// ([`quoting_the_submitted_value`]). A refusal
 /// that still reaches `override_refusal` — one raised for an operation this table does not
-/// hold — is worded by the SAME two clause builders, so the two paths cannot differ.
-struct StatedPerOperation<O> {
-    operation: O,
+/// hold — is worded by the SAME clause builders, so the two paths cannot differ.
+struct StatedPerOperation {
+    operation: Box<dyn ErasedOperation>,
+    collect: CollectRefusing,
 }
 
-impl<O> StatedPerOperation<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+impl StatedPerOperation {
+    /// Wrap one operation, already constructed from the shared engine, beside the
+    /// collecting walk of its own input.
+    fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
+        Self {
+            operation: Box::new(operation),
+            collect: service_common::validation::refusing_violations_with_echoes::<O>,
+        }
     }
 }
 
-/// Account's wording for every modelled constraint `req` breaks, for the operation `O`, or
-/// `None` when it breaks none — or when one of them is of a class this service has no
-/// wording for, which keeps the framework's whole message exactly as
-/// [`refusal_message`] decides for the other path.
-fn stated_refusal<O: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
+/// `violation` with the value half of its clause restored to the WHOLE value the
+/// caller submitted — including a value the validating walk WITHHELD because the
+/// member is `@sensitive`.
+///
+/// Account's findings quote the subject: the input string an expression did not
+/// match, the string a bound found too short or too long. Every constrained
+/// member of this service's model is `@sensitive`, so a finding restored only as
+/// far as the framework's own echo ceiling would state a prefix plus the marker
+/// naming the rest for any value past it — wire text AWS never emits, and neither
+/// the submitted value nor a string whose length can be stated. The whole value
+/// is what the echo holds (`refusing_violations_with_echoes` collects it under
+/// `service_common::validation::MAX_RESTORED_ECHO`, the shared ceiling on what one
+/// message may quote), so the clause is restored from it.
+///
+/// A violation the echo bounds declined to render keeps whatever the shared
+/// restoration makes of it, which for a value the walk withheld is the framework's
+/// own redacted clause.
+fn quoting_the_submitted_value(
+    violation: Violation,
+    echo: &service_common::validation::SubmittedEcho,
+) -> Violation {
+    let service_common::validation::SubmittedEcho::Rendered(submitted) = echo else {
+        return service_common::validation_message::quoting_the_whole_submitted_value(
+            violation, echo,
+        );
+    };
+    if !violation.sensitive {
+        return service_common::validation_message::quoting_the_whole_submitted_value(
+            violation, echo,
+        );
+    }
+    Violation {
+        value: Some(submitted.clone()),
+        // The value is restored on purpose, so the clause states it: a value a
+        // finding quotes is not one the walk withheld.
+        sensitive: false,
+        ..violation
+    }
+}
+
+/// Account's wording for every modelled constraint the violations in `collected` report, or
+/// `None` when they report none — or when one of them is of a class this service has no
+/// wording for, which keeps the framework's whole message exactly as [`refusal_message`]
+/// decides for the other path.
+///
+/// Over violations ALREADY collected, so nothing here names the operation they were found
+/// in: the deciding is the service's and is one compiled body, while the collecting is the
+/// one function pointer [`StatedPerOperation`] holds per operation. A binary that links
+/// every service of this workspace carries one copy of each generic body per operation, so
+/// a per-operation copy of work that does not name the operation is code it does not need.
+fn stated_over(
+    collected: Vec<(Violation, service_common::validation::SubmittedEcho)>,
 ) -> Option<(Vec<Violation>, Refused)> {
-    let violations: Vec<Violation> =
-        service_common::validation::refusing_violations_with_echoes::<O>(protocol, req)
-            .into_iter()
-            .map(|(violation, echo)| {
-                service_common::validation_message::quoting_the_whole_submitted_value(
-                    violation, &echo,
-                )
-            })
-            .collect();
+    let violations: Vec<Violation> = collected
+        .into_iter()
+        .map(|(violation, echo)| quoting_the_submitted_value(violation, &echo))
+        .collect();
     let message = refusal_message(&violations)?;
     Some((
         violations,
@@ -370,10 +481,7 @@ fn stated_refusal<O: Operation>(
     ))
 }
 
-impl<O> ErasedOperation for StatedPerOperation<O>
-where
-    O: Operation + ErasedOperation,
-{
+impl ErasedOperation for StatedPerOperation {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -384,7 +492,7 @@ where
             // The definition is read, used and dropped inside each statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
             // below would make this future non-`Send`.
-            let refused = stated_refusal::<O>(svc.definition().protocol(), req);
+            let refused = stated_over((self.collect)(svc.definition().protocol(), req));
             if let Some((violations, stated)) = refused {
                 return svc.definition().refusal_response(
                     ProtocolError::Invalid(violations),
@@ -459,8 +567,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // - a `@pattern` violation as the violated ECMA-262 expression and the
         //   input string that failed it;
-        // - a `@length` MAXIMUM violation as the subject, its own length and the
-        //   maximum admitted;
+        // - a `@length` violation as the subject, its own length and the bound
+        //   it missed, one template per bound;
         // - an ABSENT `@required` member as the object missing a property its
         //   schema requires, naming that property as the model declares it;
         // - a `@range` violation as the bound the number is outside of and the
@@ -469,9 +577,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The code stays the modeled `ValidationException` (HTTP 400), which is
         // what the framework would have answered; only the wording changes.
         //
-        // Every other refusal — a `@length` minimum, an enum value, an
-        // authentication failure — keeps the framework's wording: nothing records
-        // how this service phrases those.
+        // Every other refusal — an enum value, an authentication failure —
+        // keeps the framework's wording: nothing records how this service
+        // phrases those.
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),

@@ -229,12 +229,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The modelled `TagMap` ceiling, which the boundary does not refuse here.
-        if let Err(violation) = crate::state::check_tag_count(input.tags.as_ref()) {
+        if let Err(exception) = crate::state::check_tag_count(input.tags.as_ref()) {
             return Err(
-                CreateServiceNetworkServiceAssociationErrorModeled::ValidationException(
-                    crate::state::validation_exception(&[violation]),
-                )
-                .into(),
+                CreateServiceNetworkServiceAssociationErrorModeled::ValidationException(exception)
+                    .into(),
             );
         }
 

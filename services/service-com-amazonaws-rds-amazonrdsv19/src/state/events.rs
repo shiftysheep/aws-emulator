@@ -177,12 +177,19 @@ pub const DB_SNAPSHOT_DELETED: LifecycleEvent = LifecycleEvent {
     message: "Manual snapshot deleted",
 };
 
-/// A DB cluster was created (`CreateDBCluster`).
+/// A DB cluster was created (`CreateDBCluster`, and the restores that provision a cluster
+/// record of their own).
+///
+/// The message is the sentence a subscriber really receives for this change, as the service
+/// words it — RECORDED behaviour, the published table carrying only a clipped summary of this
+/// row. A notification's `Event Message` and the `Event$Message` of the row `DescribeEvents`
+/// reports are the only place a consumer reads WHAT happened, so a matcher written against
+/// the service's own wording misses a sentence this emulator shortened.
 pub const DB_CLUSTER_CREATED: LifecycleEvent = LifecycleEvent {
     source_type: "db-cluster",
     event_id: "RDS-EVENT-0170",
     category: "creation",
-    message: "DB cluster created",
+    message: "DB cluster created as a new cluster",
 };
 
 /// A DB cluster was deleted (`DeleteDBCluster`).

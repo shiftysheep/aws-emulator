@@ -87,7 +87,7 @@ fn full_create_body(name: &str) -> serde_json::Value {
         "LoggingConfiguration": {"LogGroupName": "/aws/mwaa-serverless/v1"},
         "EngineVersion": 1,
         "NetworkConfiguration": {"SecurityGroupIds": ["sg-1"], "SubnetIds": ["subnet-1"]},
-        "Environment": {"Variables": {"AIRFLOW_HOME": "/usr/local/airflow",
+        "Environment": {"Variables": {"WORKFLOW_HOME": "/usr/local/airflow",
                                       "retries": "2"}},
         "Tags": {"team": "data"},
         "TriggerMode": "SCHEDULED",

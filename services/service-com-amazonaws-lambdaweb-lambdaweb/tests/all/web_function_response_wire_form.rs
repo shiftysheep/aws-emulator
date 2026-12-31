@@ -23,10 +23,10 @@
 //! `rev-` and a short alphanumeric suffix, and the `revisionArn` is derived from that same
 //! value, so the id a response reports and the id its ARN ends in are one.
 //!
-//! RULE, for an endpoint's published name: `domainName` is "the domain name assigned to the
+//! RULE, for an endpoint's published address: `domainName` is "the domain name assigned to the
 //! endpoint" (source: `smithy_query(query="shape", shape="DomainName")`), which a client reads
-//! off the endpoint, resolves and dials — so it is a value of that shape, a DNS host name this
-//! emulator publishes that endpoint under and answers it at.
+//! off the endpoint and DIALS — so it is the one address this emulator answers that endpoint
+//! at, the `host:port` of its own listener.
 //!
 //! Everything is read off the wire, and the rows span what each rule generalises over: which
 //! of the three operations reports the envelope, whether the create carries a revision, an
@@ -162,7 +162,7 @@ fn assert_function_instants(object: &Value, case: &str) {
 /// every operation that reports one; a never-updated function's `updatedAt` is its
 /// `createdAt`; a create reports the settled state and the reason that matches it; a
 /// revision's id is of this API's own family and its ARN is derived from that same id; and
-/// an endpoint's `domainName` is a DNS name the model admits.
+/// an endpoint's `domainName` is an address this emulator answers it at.
 #[tokio::test]
 async fn the_web_function_envelope_carries_the_modelled_wire_forms() {
     let emulator = Emulator::new();
@@ -256,8 +256,8 @@ async fn the_web_function_envelope_carries_the_modelled_wire_forms() {
                 .to_string();
             assert!(
                 is_a_published_endpoint_domain(&domain_name),
-                "case {case:?}: expected a domainName this emulator publishes the endpoint \
-                 under, got {domain_name:?}"
+                "case {case:?}: expected a domainName of the modelled form this emulator \
+                 answers the endpoint under, got {domain_name:?}"
             );
             let served = endpoint
                 .get("revisionWeights")

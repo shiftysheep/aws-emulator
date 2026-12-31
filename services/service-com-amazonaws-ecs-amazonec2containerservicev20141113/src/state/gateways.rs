@@ -142,10 +142,9 @@ pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 /// status of another resource, a misspelling or a status of a newer or older enum learns which
 /// value the listing could not read rather than being served a page filtered by the rest.
 ///
-/// The GATEWAY and the GATEWAY-ROUTE listings read their filters this way. The gateway-cluster
-/// ASSOCIATION listing is recorded answering such a value with the page the rest of its filter
-/// selects instead (`crate::ops::list_gateway_cluster_associations`), so it holds its filter to
-/// no set at all — which is why the set is handed in rather than read off the operation here.
+/// The GATEWAY, the GATEWAY-ROUTE and the gateway-cluster ASSOCIATION listings all read their
+/// filters this way, each over the set its own member publishes — which is why the set is handed
+/// in rather than read off the operation here.
 pub fn gateway_status_filter_violation<'a>(
     requested: &'a [String],
     published: &[&str],
@@ -348,6 +347,46 @@ pub const GATEWAY_NAME_REQUIRED_MESSAGE: &str = "GatewayName must be provided.";
 /// with the member this operation hands its role over through. Fixed text: the member at
 /// fault is what the caller has to fill in, and it carried nothing to quote back.
 pub const INFRASTRUCTURE_ROLE_BLANK_MESSAGE: &str = "InfrastructureRoleArn can not be blank.";
+
+/// `InvalidParameterException$message` for an `UpdateGateway` whose `infrastructureRoleArn`
+/// hands Amazon ECS no role: the member absent from the request, and the member present naming
+/// no role at all.
+///
+/// The role is what Amazon ECS manages the gateway's infrastructure as, and an UPDATE states the
+/// configuration the gateway runs from here ("the changes are applied to each load balancer the
+/// gateway manages") — so the role that work is carried out under is a member such a request has
+/// to carry, exactly as the create does ("required" on `CreateGatewayRequest`). RECORDED wording
+/// of this surface: ONE sentence for both conditions, the member as the model spells it and the
+/// two ways it can fail to name a role, naming nothing of the request and ending without a
+/// period.
+pub const INFRASTRUCTURE_ROLE_REQUIRED_MESSAGE: &str =
+    "infrastructureRoleArn is required and cannot be blank";
+
+/// The refusal an `UpdateGateway`'s `infrastructureRoleArn` earns, or `None` when the request
+/// hands over a role.
+///
+/// Both conditions earn the one sentence this surface publishes for them
+/// ([`INFRASTRUCTURE_ROLE_REQUIRED_MESSAGE`]): the member absent from a request that asks a
+/// gateway to change, and the member present naming no role at all.
+pub fn update_gateway_role_violation(role: Option<&str>) -> Option<&'static str> {
+    role.map(str::trim)
+        .filter(|named| !named.is_empty())
+        .is_none()
+        .then_some(INFRASTRUCTURE_ROLE_REQUIRED_MESSAGE)
+}
+
+/// `InvalidParameterException$message` for a gateway request whose `configuration` names no
+/// variant of the configuration union at all — a `configuration` present and carrying nothing
+/// the union declares.
+///
+/// RECORDED wording: the member path down to the ONE variant this model declares
+/// ([`GATEWAY_CONFIGURATION_VARIANT`]) and the gateway type that variant configures, which is
+/// the only type Amazon ECS serves. A request that leaves the member out entirely asks for
+/// something else and is answered by what that operation publishes for the absent member
+/// (`crate::service::refusal_wording::gateways`).
+pub const GATEWAY_CONFIGURATION_VARIANT_REQUIRED_MESSAGE: &str =
+    "configuration.hostSharedAlb is required; HOST_SHARED_ALB is the only supported \
+     configuration type";
 
 /// `InvalidParameterException$message` for a listener a gateway cannot serve: the model states
 /// the rule as one sentence on `HostSharedAlbConfiguration$port`, so the refusal is that

@@ -17,12 +17,15 @@
 //!
 //! RULE 2 — which refusal a cluster-scoped call earns for a well-formed cluster ARN
 //! this endpoint holds no cluster for follows WHOSE document could grant it. A call on
-//! a cluster of the caller's OWN account rests on that caller's own identity-based
+//! any part of a cluster of the caller's OWN account but the surface clients CONNECT
+//! TO it over rests on that caller's own identity-based
 //! documents, which hold whether or not the cluster exists, so it reports the absence
-//! as the absence it is — whichever part of the cluster it acts on, the surface
-//! clients CONNECT TO it over included. An ARN of ANOTHER account names a resource
-//! this endpoint can hold neither a record nor a policy of, so such a call reaches no
-//! grant and is refused HTTP 403 `AccessDeniedException` with the sentence AWS words a
+//! as the absence it is. The configuration of that connection surface is granted by a
+//! document attached to the cluster instead, which a cluster this endpoint holds no
+//! record of carries none of, so it reaches no grant; and so does any call over an ARN
+//! of ANOTHER account, which names a resource
+//! this endpoint can hold neither a record nor a policy of. Both are refused HTTP 403
+//! `AccessDeniedException` with the sentence AWS words a
 //! decision no resource-based policy allowed.
 //!
 //! RULE 3 — a reference that resolves to NO resource is one condition across this
@@ -56,10 +59,8 @@ use crate::kafka_harness::{
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The whole message the REPLICATOR surface states that same condition with: the sentence
-/// above, behind the `Invalid parameter <member>: ` framing the replication plane names a
-/// parameter at fault with — `invalidParameter` naming the same member beside it.
-const REPLICATOR_NOT_FOUND: &str =
-    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
+/// above, whole — `invalidParameter` naming the member at fault beside it.
+const REPLICATOR_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The status and wire code an authorization refusal carries.
 const ACCESS_DENIED_STATUS: u16 = 403;
@@ -349,14 +350,15 @@ fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &s
     );
 }
 
-/// RULE 2: a mutation of a cluster's client-connectivity surface reports a well-formed
-/// cluster ARN of the caller's own account that this endpoint holds no cluster for as
-/// the absence it is — whichever way it comes to hold none and whatever the body
-/// carries — exactly as a mutation of the cluster's BROKERS and the cluster's own
-/// reader do, while the same call over an ARN of ANOTHER account reaches no grant; the
-/// cluster this endpoint DOES hold has the same call accepted.
+/// RULE 2: a mutation of a cluster's client-connectivity surface reaches no grant for a
+/// well-formed cluster ARN that this endpoint holds no cluster for — whichever way it
+/// comes to hold none, whatever the body carries and whichever account the ARN names —
+/// because the document that can grant such a call lives ON the target cluster, while a
+/// mutation of the cluster's BROKERS and the cluster's own reader, which rest on the
+/// caller's own documents, report that same ARN as the absence it is; the cluster this
+/// endpoint DOES hold has the connectivity call accepted.
 #[tokio::test]
-async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
+async fn a_connectivity_mutation_of_an_absent_cluster_reaches_no_grant() {
     let emulator = Emulator::new();
     // A cluster this endpoint really holds: the version the rows quote is one a
     // request could otherwise be accepted at, and the control at the end is served
@@ -457,21 +459,20 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
     for (target_case, target, region) in &targets {
         // An ARN of another ACCOUNT names a resource this endpoint can hold neither a
         // record nor a policy of, so every call over it reaches no grant instead of
-        // being told what the registry holds.
+        // being told what the registry holds — which is what the connectivity surface
+        // answers an absent target of the caller's OWN account as well, the document
+        // that could grant such a call living on the cluster.
         let foreign = *target_case == "another-account";
         for (body_case, body) in &bodies {
             let reply = update_connectivity_in(&emulator, region, target, body).await;
             let case = format!("{target_case}/{body_case}");
-            if foreign {
-                assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", target);
-            } else {
-                assert_reported_absent(&reply, &case, "clusterArn", target, RESOURCE_NOT_FOUND);
-            }
+            assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", target);
         }
 
         // The other end of the generalisation: a call on the cluster's BROKERS, and the
-        // cluster's own reader, rest on the same documents, so the same target is
-        // reported absent there in the same words.
+        // cluster's own reader, rest on the CALLER's own documents, which hold whether or
+        // not the cluster is there, so the same target of this account is reported absent
+        // there.
         for (operation, suffix, body) in [
             (
                 "UpdateStorage",

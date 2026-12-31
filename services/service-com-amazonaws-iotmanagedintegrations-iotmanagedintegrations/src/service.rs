@@ -625,12 +625,23 @@ fn orders_the_same_set(one: &[&str], other: &[&str]) -> bool {
 /// outside their constraints. Each clause is now touched exactly once, so the wording is
 /// linear in what the walk collected (which the framework also caps, at 100 violations
 /// and 256 echoed characters each) on a path every operation reaches before its handler.
+///
+/// The ORDER is this service's too: a member whose value broke BOTH the expression it had
+/// to match and a bound on that value is stated with the EXPRESSION first — the expression
+/// is the shape of the value and every other requirement is a bound on it — while the
+/// members themselves stay where the walk found them
+/// (`service_common::validation_message::in_pattern_first_order`, the tree's one reading of
+/// that order). Recorded on this service for a `CreateManagedThing` whose
+/// `CapabilityReport`'s `version` was outside both its `@pattern` and its `@length` floor:
+/// the pattern clause is stated before the floor clause. Only the order is decided here;
+/// each clause stays the one [`clause`] renders.
 fn stated(violations: &[Violation]) -> Option<String> {
-    match violations {
+    let listed = ::service_common::validation_message::in_pattern_first_order(violations);
+    match listed.as_slice() {
         [] => None,
         [only] => Some(format!("1 validation error detected: {}", clause(only))),
         many => {
-            let clauses: Vec<String> = many.iter().map(clause).collect();
+            let clauses: Vec<String> = many.iter().map(|violation| clause(violation)).collect();
             Some(format!(
                 "{} validation errors detected: {}",
                 many.len(),

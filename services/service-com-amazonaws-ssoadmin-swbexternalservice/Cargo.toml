@@ -37,6 +37,9 @@ service-common = { path = "../common" }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one `mod <name>;` per `tests/all/<name>.rs` from `tests/all/main.rs`, so a new
+# integration suite is picked up by being a file in that directory.
+automod = { workspace = true }
 # IAM Identity Center's own identity store, mounted BESIDE this service on one engine by the
 # cross-service unit suite in `src/state/identity_store_principals/`: the principal an
 # assignment names is a record of that service, so only an assembly holding both can assert

@@ -209,6 +209,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A tag key in the reserved `aws:` namespace is no customer's to set, whichever
+        // operation writes it ([`crate::state::reserved_tags`]), so an index cannot be
+        // created carrying a key `TagResource` would refuse to add to it. The reservation is
+        // a rule about a CALLER's request: the `aws:cloudformation:*` records a provisioning
+        // service keeps about the resources it creates arrive on the in-process path no client
+        // can send on (`crate::state::reserved_tags::tag_key_origin`).
+        if let Some(tags) = input.tags.as_ref() {
+            if crate::state::reserved_tags::holds_reserved_tag_key(
+                tags.keys(),
+                crate::state::reserved_tags::tag_key_origin(ctx),
+            ) {
+                return Err(CreateIndexErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::reserved_tags::RESERVED_TAG_KEY_MESSAGE.to_string(),
+                    field_list: None,
+                })
+                .into());
+            }
+        }
+
         // `ClientToken` is an @idempotencyToken: replaying the token that created this
         // Region's index returns that index instead of creating a second one. A record
         // left behind by a finished deletion is not an index the Region holds, so a

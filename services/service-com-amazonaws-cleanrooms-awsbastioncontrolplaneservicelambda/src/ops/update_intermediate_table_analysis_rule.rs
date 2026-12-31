@@ -259,6 +259,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The same job-only control rule the create keeps: the policy this update would store
+        // is read back by the same readers, so it has to satisfy the same combination rule
+        // (`crate::state::control_barred_from_a_job_only_policy`).
+        if let Some(control) = st::custom_controls_of_intermediate_table_policy(
+            &input.analysis_rule_policy,
+        )
+        .as_ref()
+        .and_then(st::control_barred_from_a_job_only_policy)
+        {
+            return Err(
+                UpdateIntermediateTableAnalysisRuleErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(st::control_barred_from_a_job_only_policy_message(control)),
+                        reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                        field_list: Some(vec![ValidationExceptionField {
+                            name: control.to_string(),
+                            message: st::control_barred_from_a_job_only_policy_message(control),
+                        }]),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // This operation "updates the analysis rule policy for an intermediate table", so it
         // REPLACES the policy of the rule its pair addresses and mints none: a pair the store
         // holds no rule for names nothing, and the refusal names that pair, exactly as the read

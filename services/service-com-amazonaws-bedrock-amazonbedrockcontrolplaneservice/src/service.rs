@@ -128,8 +128,8 @@ use service_common::query_error_envelope::{
     RequestIdEnvelopeDefinition, RequestIdReportingOperation,
 };
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
-    OperationContext, Refusal, Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
+    Refusal, Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
 };
 
 /// The error code this service answers a refused ARN with: the modelled
@@ -319,8 +319,8 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         let key = self.entry.protocol().routing_key(req).ok()?;
         // The three tagging paths this service binds are bound identically by
         // `bedrock-data-automation`, and the family's claim rule gives the whole segment to
-        // this service — so a tagging request whose `resourceARN` names one of THAT
-        // service's resources is served out of that model here, which is the first seam
+        // this service — so a tagging request the endpoint host or the `resourceARN` in its
+        // body places with THAT model is served out of it here, which is the first seam
         // handed the body the ARN lives in (see [`data_automation_tagging`]). Every other
         // request, tagging or not, is this service's own.
         if self.data_automation_tagging.inner().serves(key, req) {
@@ -690,20 +690,17 @@ impl OperationReadings {
 /// constraint walk reports it at — the ONE deserialization of the input both ARN readings are
 /// taken from ([`request_arns`]).
 ///
+/// The shared walk (`service_common::validation::submitted_request_leaves`), so the member
+/// path a reading names is spelled the way the constraint walk spells it and the body behind
+/// the read is compiled once for every operation of every service rather than once per
+/// operation.
+///
 /// Empty for a body no codec can read, which is a failure the framework's own walk words.
 fn submitted_leaves_of<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Leaves {
-    let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
-        return Vec::new();
-    };
-    let read = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer);
-    drop(deserializer);
-    let Ok(input) = read else {
-        return Vec::new();
-    };
-    service_common::validation::submitted_leaves(&input, Op::INPUT_SCHEMA)
+    ::service_common::validation::submitted_request_leaves::<Op>(protocol, req)
 }
 
 /// The modelled input violations `Op`'s own constraints produce for this request, with the

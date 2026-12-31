@@ -572,13 +572,18 @@ async fn an_identifier_past_the_documented_name_bound_is_refused_as_a_malformed_
                     "case {case}: expected ValidationException, got {:?}",
                     reply.body
                 );
-                let bound = if member_name == "endpointName" {
-                    ENDPOINT_NAME_MAX_CHARS
+                // `functionName` is the member a client addresses a function by in either
+                // form, so a value outside the name rule is neither a name nor an ARN and the
+                // service states that one sentence for it; `endpointName` states the sentence
+                // that names the member and its bound.
+                let expected = if member_name == "endpointName" {
+                    format!(
+                        "Member must have length less than or equal to \
+                         {ENDPOINT_NAME_MAX_CHARS}: {member_name}"
+                    )
                 } else {
-                    FUNCTION_NAME_MAX_CHARS
+                    format!("Invalid function name or ARN '{function}'")
                 };
-                let expected =
-                    format!("Member must have length less than or equal to {bound}: {member_name}");
                 assert_eq!(
                     reply.string("message").as_deref(),
                     Some(expected.as_str()),

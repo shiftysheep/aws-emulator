@@ -14,6 +14,11 @@
 //! uncompressed and a compressed one, a Redshift destination) and along the encryption a
 //! create asks for (none, a service-owned CMK, a customer managed one).
 //!
+//! Each row's creation is HELD for the read that is about the state a create LEAVES, and
+//! owed again for the reads that settle it: the span the emulator owes a create is shorter
+//! than the call a client reads the stream back with (`state::CREATION_SETTLE_DELAY`), so
+//! nothing here is asserted about how fast the host ran.
+//!
 //! What this pins that the span suite beside it does not: that the convergence needs NO
 //! call other than the read itself — the settled state is not owed to a write, a put or a
 //! second control-plane call — and that the members a readiness wait reads off the settled
@@ -274,10 +279,10 @@ async fn reads_alone_settle_a_just_created_stream() {
     let emulator = Emulator::new();
     let cases = readiness_cases();
 
-    // Every row is created, and read back once, before any row is waited on: the creates
-    // are one call each, so each row's first read lands inside the span its own create
-    // opened, and the rows then share ONE clock-owed CREATING -> ACTIVE span instead of
-    // spending one apiece.
+    // Every row is created, and read back once while its creation is HELD, before any row
+    // is waited on: the emulator settles a create sooner than a client can read the stream
+    // back (`state::CREATION_SETTLE_DELAY`), so a row that is about the state a create
+    // LEAVES holds it there instead of racing for it.
     for case in &cases {
         let mut request = case.create.clone();
         request["DeliveryStreamName"] = json!(case.stream);
@@ -287,6 +292,7 @@ async fn reads_alone_settle_a_just_created_stream() {
             "case {:?}: create got {status} {created:?}",
             case.case
         );
+        emulator.hold_creation(case.stream);
 
         // "This is an asynchronous operation that immediately returns. The initial status
         // of the Firehose stream is CREATING."
@@ -295,15 +301,15 @@ async fn reads_alone_settle_a_just_created_stream() {
         assert_eq!(
             reported,
             &json!("CREATING"),
-            "case {:?}: the first read of a just-created stream reports it creating, got \
-             {reported:?}",
+            "case {:?}: a read taken while the create is still in flight reports it \
+             creating, got {reported:?}",
             case.case
         );
         let sse = at(&body, ENCRYPTION_STATUS_PATH);
         assert_eq!(
             sse,
             &json!(case.encryption.0),
-            "case {:?}: the first read reports the encryption the create asked for as \
+            "case {:?}: that read reports the encryption the create asked for as \
              {:?}, got {sse:?}",
             case.case,
             case.encryption.0
@@ -311,6 +317,9 @@ async fn reads_alone_settle_a_just_created_stream() {
     }
 
     for case in &cases {
+        // The held creation is owed again, and from here the client's ONLY call is the
+        // read itself.
+        emulator.release_creation(case.stream);
         let settled = awaited(&emulator, case.stream, case.case, case.encryption.1).await;
         let description = &settled["DeliveryStreamDescription"];
 

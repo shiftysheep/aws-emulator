@@ -20,7 +20,9 @@ use service_com_amazonaws_controlcatalog_controlcatalog::state::ComAmazonawsCont
 use service_com_amazonaws_controlcatalog_controlcatalog::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
+use crate::controlcatalog_published_asset_library::{
+    serves_no_common_control_set, serves_no_objective_set,
+};
 
 /// A SigV4 `Authorization` header whose credential scope names this service: that
 /// scope is how the router picks the service which claims a request. The signature
@@ -502,8 +504,10 @@ async fn objectives_are_narrowed_to_the_domain_they_belong_to() {
         // Page size 1, so the filter and the pagination cursor are exercised together.
         let filtered = drain(&emulator, "/objectives", "Objectives", Some(1), &body).await;
         assert!(
-            !filtered.is_empty(),
-            "case domain {arn}: every seeded domain has objectives under it"
+            filtered.is_empty() == serves_no_objective_set(arn),
+            "case domain {arn}: every seeded domain has objectives under it, except the ones \
+             `controlcatalog_published_asset_library`'s census names, got {} rows",
+            filtered.len()
         );
         for objective in &filtered {
             assert_eq!(

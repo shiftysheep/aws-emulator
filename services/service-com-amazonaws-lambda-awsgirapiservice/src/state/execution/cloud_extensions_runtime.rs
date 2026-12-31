@@ -212,6 +212,7 @@ mod tests {
             architecture: "x86_64".to_string(),
             restored_from_a_snapshot: false,
             layers,
+            variables: ::std::collections::BTreeMap::new(),
         })
     }
 

@@ -26,7 +26,9 @@
 
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use service_com_amazonaws_observabilityadmin_observabilityadmin::state::is_minted_resource_id;
+use service_com_amazonaws_observabilityadmin_observabilityadmin::state::{
+    is_minted_resource_id, reserved_tag_key_message, RESERVED_TAG_KEY_PREFIX,
+};
 
 use crate::telemetry_rules::{call, emulator, error_code, Emulator, ACCOUNT};
 
@@ -2384,7 +2386,7 @@ async fn a_tag_listing_of_an_unheld_resource_is_the_modelled_not_found() {
         (
             "an enrichment no start stored",
             arn_of("telemetry-enrichments/e0123456"),
-            "Telemetry enrichment not found".to_string(),
+            "The specified telemetry enrichment does not exist.".to_string(),
             Some("TelemetryEnrichment"),
         ),
         (
@@ -2515,18 +2517,20 @@ async fn a_create_past_the_modelled_tag_maximum_stores_nothing_to_list() {
 ///
 /// The rows are the key classes `TagKey`'s own `@length` (1..128) and `@pattern`
 /// (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`, from
-/// `smithy_query(query="shape",shape="TagKey")`) admit: a plain word, the `aws:` prefix
-/// AWS reserves elsewhere (which this service's model excludes not at all), colons, the
-/// punctuation the pattern lists, a non-ASCII key, and the longest key the pattern's own
-/// bound allows. Each is written on BOTH paths a tag reaches a resource by — the
-/// create's own `Tags` and `TagResource` — and read back through the listing.
+/// `smithy_query(query="shape",shape="TagKey")`) admit AND a caller may write: a plain
+/// word, two keys that stop just short of the namespace AWS keeps for its own tags
+/// (`a_caller_write_of_a_reserved_tag_key_is_refused_and_changes_nothing` pins that
+/// namespace), colons, the punctuation the pattern lists, a non-ASCII key, and the longest
+/// key the pattern's own bound allows. Each is written on BOTH paths a tag reaches a
+/// resource by — the create's own `Tags` and `TagResource` — and read back through the
+/// listing.
 #[tokio::test]
 async fn a_tag_key_survives_verbatim_on_every_write_path() {
     let longest = "k".repeat(128);
     let keys: [(&str, &str); 7] = [
         ("a plain key", "env"),
-        ("the prefix AWS reserves elsewhere", "aws:tag:domain"),
-        ("the bare reserved prefix", "aws:"),
+        ("a longer word opening with the reserved prefix's letters", "awsome:tag:domain"),
+        ("the reserved prefix's letters without its colon", "aws"),
         ("colons throughout", "a:b:c"),
         ("the punctuation the pattern admits", "dots.and-dashes_1/slash@at=+"),
         ("a non-ASCII key", "équipe:coût"),
@@ -2630,29 +2634,33 @@ type TaggedKind = (
     Option<(&'static str, &'static str, &'static str)>,
 );
 
-/// The reserved-looking `aws:` key class survives on EVERY resource kind the tagging
-/// operations document by name, through every write and out of every reader.
+/// A colon-rich key that stops short of the reserved namespace survives on EVERY resource
+/// kind the tagging operations document by name, through every write and out of every
+/// reader.
 ///
 /// `ListTagsForResource`, `TagResource` and `UntagResource` document "telemetry rule
 /// resources and telemetry pipeline resources", and `TagKey`'s `@pattern`
 /// (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`, `smithy_query(query="shape",shape="TagKey")`)
-/// admits `:` at any position, so `aws:tag:<name>` is a well-formed key for either. The
-/// sequence per kind is the one a client runs: a create carrying one such key, a
+/// admits `:` at any position, so `awsome:tag:<name>` is a well-formed key for either —
+/// and, opening with the reserved prefix's letters but not with the prefix itself, it is
+/// the caller's own to write (the namespace itself is pinned by
+/// `a_caller_write_of_a_reserved_tag_key_is_refused_and_changes_nothing`). The sequence
+/// per kind is the one a client runs: a create carrying one such key, a
 /// `TagResource` adding a second beside a plain one, the whole map read back — through the
 /// listing and, where the resource's own read projects a tag map
 /// (`GetTelemetryPipeline`'s `Pipeline$Tags`; `GetTelemetryRule` models none), through
 /// that too, so the readers cannot drift from the one stored map — then an
-/// `UntagResource` of the reserved-prefix key, which takes that key and leaves the rest.
+/// `UntagResource` of the colon-rich key, which takes that key and leaves the rest.
 #[tokio::test]
-async fn a_reserved_prefix_key_survives_on_every_kind_the_tagging_surface_names() {
+async fn a_colon_rich_key_survives_on_every_kind_the_tagging_surface_names() {
     let kinds: [TaggedKind; 2] = [
         (
             "a telemetry rule",
             "/CreateTelemetryRule",
             json!({
-                "RuleName": "reserved-prefix-rule",
+                "RuleName": "colon-rich-rule",
                 "Rule": { "TelemetryType": "Logs" },
-                "Tags": { "aws:tag:domain": "prod" },
+                "Tags": { "awsome:tag:domain": "prod" },
             }),
             "/RuleArn",
             None,
@@ -2661,9 +2669,9 @@ async fn a_reserved_prefix_key_survives_on_every_kind_the_tagging_surface_names(
             "a telemetry pipeline",
             "/CreateTelemetryPipeline",
             json!({
-                "Name": "reserved-prefix-pipeline",
+                "Name": "colon-rich-pipeline",
                 "Configuration": { "Body": PIPELINE_BODY },
-                "Tags": { "aws:tag:domain": "prod" },
+                "Tags": { "awsome:tag:domain": "prod" },
             }),
             "/Arn",
             Some(("/GetTelemetryPipeline", "PipelineIdentifier", "/Pipeline/Tags")),
@@ -2687,13 +2695,13 @@ async fn a_reserved_prefix_key_survives_on_every_kind_the_tagging_surface_names(
             "case {case:?}: expected the create to report the ARN at {arn_pointer}, got {created:?}"
         );
 
-        // A second reserved-prefix key arrives through the write path, beside a plain one,
-        // so one write carries keys of both classes at once.
+        // A second colon-rich key arrives through the write path, beside a plain one, so
+        // one write carries keys of both classes at once.
         let (status, written) = tag(
             &emulator,
             HOME_REGION,
             &arn,
-            &json!({ "aws:tag:tier": "1", "purpose": "probe" }),
+            &json!({ "awsome:tag:tier": "1", "purpose": "probe" }),
         )
         .await;
         assert_eq!(
@@ -2702,8 +2710,8 @@ async fn a_reserved_prefix_key_survives_on_every_kind_the_tagging_surface_names(
         );
 
         let whole = json!({
-            "aws:tag:domain": "prod",
-            "aws:tag:tier": "1",
+            "awsome:tag:domain": "prod",
+            "awsome:tag:tier": "1",
             "purpose": "probe",
         });
         let mut readers: Vec<(&str, Option<Value>)> = vec![(
@@ -2732,9 +2740,9 @@ async fn a_reserved_prefix_key_survives_on_every_kind_the_tagging_surface_names(
             );
         }
 
-        // The removal takes the reserved-prefix key it names and nothing else.
+        // The removal takes the colon-rich key it names and nothing else.
         let (status, removed) =
-            untag(&emulator, HOME_REGION, &arn, &json!(["aws:tag:domain"])).await;
+            untag(&emulator, HOME_REGION, &arn, &json!(["awsome:tag:domain"])).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected UntagResource to answer 200, got {status} {removed:?}"
@@ -2742,7 +2750,7 @@ async fn a_reserved_prefix_key_survives_on_every_kind_the_tagging_surface_names(
         let (_, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
         assert_eq!(
             listed.get("Tags"),
-            Some(&json!({ "aws:tag:tier": "1", "purpose": "probe" })),
+            Some(&json!({ "awsome:tag:tier": "1", "purpose": "probe" })),
             "case {case:?}: expected the removal to have taken only the key it named, got \
              {listed:?}"
         );
@@ -2803,9 +2811,9 @@ fn tag_write_sequence() -> Vec<(&'static str, Write, Value)> {
         ),
         (
             "several keys at once, one of them carrying the empty value",
-            Write::Tag(json!({ "aws:tag:domain": "prod", "tier": "" })),
+            Write::Tag(json!({ "awsome:tag:domain": "prod", "tier": "" })),
             json!({
-                "aws:tag:domain": "prod",
+                "awsome:tag:domain": "prod",
                 "env": "prod",
                 "owner": "observability-admin",
                 "purpose": "probe",
@@ -2816,7 +2824,7 @@ fn tag_write_sequence() -> Vec<(&'static str, Write, Value)> {
             "a removal drops the key it names and leaves the rest",
             Write::Untag(json!(["owner"])),
             json!({
-                "aws:tag:domain": "prod",
+                "awsome:tag:domain": "prod",
                 "env": "prod",
                 "purpose": "probe",
                 "tier": "",
@@ -2826,7 +2834,7 @@ fn tag_write_sequence() -> Vec<(&'static str, Write, Value)> {
             "a removal of a key the resource does not carry changes nothing",
             Write::Untag(json!(["never-attached"])),
             json!({
-                "aws:tag:domain": "prod",
+                "awsome:tag:domain": "prod",
                 "env": "prod",
                 "purpose": "probe",
                 "tier": "",
@@ -2835,11 +2843,11 @@ fn tag_write_sequence() -> Vec<(&'static str, Write, Value)> {
         (
             "a removal of several keys at once",
             Write::Untag(json!(["env", "purpose"])),
-            json!({ "aws:tag:domain": "prod", "tier": "" }),
+            json!({ "awsome:tag:domain": "prod", "tier": "" }),
         ),
         (
             "a removal of the last keys leaves an empty map",
-            Write::Untag(json!(["aws:tag:domain", "tier"])),
+            Write::Untag(json!(["awsome:tag:domain", "tier"])),
             json!({}),
         ),
     ]
@@ -3146,4 +3154,174 @@ async fn a_tag_write_past_the_per_resource_maximum_is_refused_and_stores_nothing
         (50, Some(&json!("1"))),
         "case \"the freed key is taken\": expected the new key on 50 tags, got {listed:?}"
     );
+}
+
+// =============================================================================
+// Rule 10 — the tag-key namespace AWS keeps for its own tags is closed to a
+// caller's writes
+// =============================================================================
+
+/// Keys of the namespace AWS keeps for the tags it sets itself, as a caller might submit
+/// them.
+///
+/// The rows differ along what the rule generalises over: the prefix alone, a key one
+/// segment under it, a deeper key, and the prefix spelled in another letter case. The
+/// prefix is read from the crate's own `RESERVED_TAG_KEY_PREFIX` rather than respelled
+/// here, so the rows cannot drift from the rule.
+fn reserved_tag_keys() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "the reserved prefix alone",
+            RESERVED_TAG_KEY_PREFIX.to_string(),
+        ),
+        (
+            "a key one segment under the reserved prefix",
+            format!("{RESERVED_TAG_KEY_PREFIX}owner"),
+        ),
+        (
+            "a deeper key under the reserved prefix",
+            format!("{RESERVED_TAG_KEY_PREFIX}tag:domain"),
+        ),
+        (
+            "the reserved prefix in upper case",
+            format!("{}owner", RESERVED_TAG_KEY_PREFIX.to_uppercase()),
+        ),
+    ]
+}
+
+/// A tag key in the namespace AWS keeps for its own tags is not a caller's to set or to
+/// remove: every caller-facing tag write that carries one is refused WHOLE with the
+/// modelled 400 `ValidationException` and the fixed sentence naming that prefix, and the
+/// addressed resource's tag set — and, for a create, the store itself — is left exactly as
+/// it was.
+///
+/// Driven on every resource kind this service tags, through every caller-facing write the
+/// service has: the create's own `Tags`, `TagResource`'s map and `UntagResource`'s key
+/// list. A key that only resembles the prefix stays the caller's own to write, which is
+/// what keeps the rule the namespace rule rather than a ban on the letters.
+#[tokio::test]
+async fn a_caller_write_of_a_reserved_tag_key_is_refused_and_changes_nothing() {
+    let expected_message = reserved_tag_key_message();
+
+    for resource in tagged_resources() {
+        // One emulator per resource kind: two of these resources are the account's one per
+        // regional endpoint, so each create needs an endpoint holding none.
+        let emulator = emulator();
+
+        // The create's own `Tags`: refused whole, and nothing of the resource is stored —
+        // which the clean create below proves by succeeding on an endpoint the refused one
+        // would have occupied.
+        let mut refused_request = resource.request.clone();
+        refused_request["Tags"] =
+            json!({ format!("{RESERVED_TAG_KEY_PREFIX}owner"): "platform", "env": "probe" });
+        let (status, refused) =
+            call(&emulator, HOME_REGION, resource.create_uri, &refused_request).await;
+        let case = format!("a create of {} carrying a reserved key", resource.case);
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 ValidationException, got {status} \
+             {refused:?}"
+        );
+        assert_eq!(
+            refused.get("Message").and_then(Value::as_str),
+            Some(expected_message.as_str()),
+            "case {case:?}: expected the message {expected_message:?}, got {refused:?}"
+        );
+
+        let mut request = resource.request.clone();
+        request["Tags"] = created_tags();
+        let (status, created) = call(&emulator, HOME_REGION, resource.create_uri, &request).await;
+        assert_eq!(
+            status, resource.created_status,
+            "case {case:?}: expected the refused create to have stored nothing, so the clean \
+             create answers {}, got {status} {created:?}",
+            resource.created_status
+        );
+        let arn = created
+            .pointer(resource.arn_pointer)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !arn.is_empty(),
+            "case {case:?}: expected the create to report the resource's ARN at {}, got \
+             {created:?}",
+            resource.arn_pointer
+        );
+
+        for (key_case, key) in reserved_tag_keys() {
+            // `TagResource`: the reserved key travels beside a key the caller may write,
+            // and neither is applied.
+            let (status, refused) = tag(
+                &emulator,
+                HOME_REGION,
+                &arn,
+                &json!({ key.clone(): "platform", "purpose": "probe" }),
+            )
+            .await;
+            let case = format!("TagResource of {} with {key_case}", resource.case);
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (400, "ValidationException"),
+                "case {case:?} ({key:?}): expected the modelled 400 ValidationException, got \
+                 {status} {refused:?}"
+            );
+            assert_eq!(
+                refused.get("Message").and_then(Value::as_str),
+                Some(expected_message.as_str()),
+                "case {case:?} ({key:?}): expected the message {expected_message:?}, got \
+                 {refused:?}"
+            );
+
+            // `UntagResource`: naming the reserved key refuses the removal whole, so the
+            // key the caller may remove stays on the resource too.
+            let (status, refused) =
+                untag(&emulator, HOME_REGION, &arn, &json!([key.clone(), "env"])).await;
+            let case = format!("UntagResource of {} with {key_case}", resource.case);
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (400, "ValidationException"),
+                "case {case:?} ({key:?}): expected the modelled 400 ValidationException, got \
+                 {status} {refused:?}"
+            );
+            assert_eq!(
+                refused.get("Message").and_then(Value::as_str),
+                Some(expected_message.as_str()),
+                "case {case:?} ({key:?}): expected the message {expected_message:?}, got \
+                 {refused:?}"
+            );
+
+            let (status, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+            assert_eq!(
+                (status, listed.get("Tags")),
+                (200, Some(&created_tags())),
+                "case {case:?} ({key:?}): expected the refused writes to have changed nothing, \
+                 got {status} {listed:?}"
+            );
+        }
+
+        // A key that only resembles the reserved prefix is the caller's own to write, so
+        // the rule is about the namespace and not about the letters that open it.
+        let lookalike = format!("{}ome:owner", RESERVED_TAG_KEY_PREFIX.trim_end_matches(':'));
+        let (status, written) = tag(
+            &emulator,
+            HOME_REGION,
+            &arn,
+            &json!({ lookalike.clone(): "platform" }),
+        )
+        .await;
+        let case = format!("TagResource of {} with a lookalike key", resource.case);
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({lookalike:?}): expected the write to be accepted, got {status} \
+             {written:?}"
+        );
+        let (_, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+        assert_eq!(
+            listed.pointer("/Tags").and_then(|tags| tags.get(&lookalike)),
+            Some(&json!("platform")),
+            "case {case:?} ({lookalike:?}): expected it reported verbatim, got {listed:?}"
+        );
+    }
 }

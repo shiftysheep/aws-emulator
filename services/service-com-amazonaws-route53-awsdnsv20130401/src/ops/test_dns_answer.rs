@@ -179,6 +179,11 @@ const FAILOVER_PRIMARY: &str = "PRIMARY";
 /// set."
 const FAILOVER_SECONDARY: &str = "SECONDARY";
 
+/// The `AZAffinityLocationType` of the record EVERY query matches: "`Global`:
+/// All locations" (`AZAffinity$LocationType`), the one a query Route 53 cannot
+/// place in an Availability Zone is answered from ([`az_affinity_member`]).
+const AZ_AFFINITY_LOCATION_GLOBAL: &str = "Global";
+
 /// The `RRType` whose record data is an IPv4 address.
 ///
 /// `RRType`'s own value set names the types a record set may carry; `A` is the
@@ -602,6 +607,9 @@ fn weighted_member<'a>(group: &[&'a ResourceRecordSet]) -> Option<&'a ResourceRe
 /// * geoproximity — the member whose place is NEAREST the querier, bias applied
 ///   ([`geo_proximity::nearest_member`]), where the querier is at the published
 ///   location of the Region the query came from;
+/// * AZ affinity — the member for the location the query came from, which for a
+///   query no Availability Zone is reported for is the `Global` member alone,
+///   and NO member at all when the group holds none ([`az_affinity_member`]);
 /// * a group that carries no policy member at all, and a geoproximity group
 ///   neither the querier nor any member of which can be placed — the first record
 ///   set at that name and type, since a group with no rule to apply has nothing to
@@ -679,6 +687,15 @@ pub(crate) fn answering_members<'a>(
         if let Some(nearest) = geo_proximity::nearest_member(group, querier) {
             return one(Some(nearest));
         }
+    }
+    // AZ AFFINITY: the record for the location the query is placed in, which — no
+    // query here being placed in an Availability Zone at all — is the `Global`
+    // record alone, and NO record when the group holds none
+    // ([`az_affinity_member`]). Decided here rather than falling through to the
+    // first member below, because a group that matches no record of the query's
+    // location answers nothing.
+    if group.iter().any(|record| record.az_affinity.is_some()) {
+        return one(az_affinity_member(group));
     }
     one(group.first().copied())
 }
@@ -883,6 +900,47 @@ fn multivalue_members<'a>(group: &[&'a ResourceRecordSet]) -> Vec<&'a ResourceRe
         .into_iter()
         .filter_map(|position| group.get(position).copied())
         .collect()
+}
+
+/// The member of an AZ-AFFINITY group this query is answered from, and NO member
+/// when the group holds none the query matches.
+///
+/// `AZAffinity`'s own documentation decides it: "A query matches a location when
+/// Route 53 VPC Resolver reports that the query came from an Availability Zone
+/// (AZ) in that location. If Route 53 doesn't know which AZ a query came from,
+/// the query matches only the record for the `Global` location type" — and
+/// `LocationType` closes with what follows for a group that holds no such
+/// record: "We recommend that you create a record for the `Global` location type
+/// so that every query gets an answer. Route 53 responds with it when a query
+/// matches no more specific record… Without a `Global` record, Route 53 returns
+/// a 'no answer' response to queries that don't match any other record."
+///
+/// WHICH Availability Zone a query came from is the VPC Resolver's to report,
+/// and no query that reaches these zones carries one: neither a DNS message —
+/// whose EDNS(0) client subnet states an address, not a zone of a Region — nor
+/// the checking tool's inputs name an Availability Zone, and the Resolver data
+/// plane answers out of the zones without placing its querier in one
+/// ([`crate::state::group_answer`]). So every query here is one Route 53 "doesn't
+/// know which AZ [it] came from": it matches the `Global` record of the group
+/// alone, and a group holding none answers nothing — which, at a name the zone
+/// does hold record sets at, is the zone's own negative answer rather than a
+/// record of a location the query was never placed in.
+///
+/// The group's own order decides between several `Global` members, as it does
+/// for every other policy answered from one member.
+fn az_affinity_member<'a>(group: &[&'a ResourceRecordSet]) -> Option<&'a ResourceRecordSet> {
+    group
+        .iter()
+        .copied()
+        .find(|record| matches_every_query(record.az_affinity.as_ref()))
+}
+
+/// Whether an AZ-affinity location is the one EVERY query matches: the `Global`
+/// location type, "All locations" (`AZAffinity$LocationType`).
+fn matches_every_query(location: Option<&AZAffinity>) -> bool {
+    location.is_some_and(|location| {
+        location.location_type.as_deref() == Some(AZ_AFFINITY_LOCATION_GLOBAL)
+    })
 }
 
 /// The member of a FAILOVER group this query is answered from.

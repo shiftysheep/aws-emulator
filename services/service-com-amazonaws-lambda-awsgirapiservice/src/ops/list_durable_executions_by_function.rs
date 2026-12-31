@@ -13,8 +13,14 @@
 //! ([`crate::state::DURABLE_EXECUTION_ALIAS_QUALIFIER_MESSAGE`]); each of
 //! `DurableExecutionName`, `Statuses`, `StartedAfter` and `StartedBefore` narrows the
 //! set; `ReverseOrder` picks the direction of the start-time order the remainder is
-//! reported in; and `MaxItems`/`Marker` cut that order into pages whose marker is the ARN
-//! of the last execution the previous page reported.
+//! reported in; and `MaxItems`/`Marker` cut that order into pages whose marker is a token
+//! this store minted for the position the previous page ended on AND the selection it was
+//! issued under, so a marker replayed under another order or another filter names no place to
+//! continue from (see [`crate::state::DurableExecutionListing`]).
+//!
+//! A `StartedBefore` that is not after `StartedAfter` describes no window at all and is
+//! refused `InvalidParameterValueException` before anything is looked up
+//! ([`crate::state::durable_execution_window_refusal`]).
 //!
 //! Not every combination of those filters is one the listing expresses: `DurableExecutionName`
 //! selects the ONE execution a function holds under that name, so pairing it with a `Statuses`
@@ -246,6 +252,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "Filter executions that started after this timestamp" / "before this timestamp": a
+        // request naming both describes the SPAN between them, and a `StartedBefore` that is
+        // not after `StartedAfter` describes none at all — no execution's start can satisfy
+        // both halves — so it is refused as the parameter violation it is, before anything is
+        // looked up, rather than answered with the empty page that pair would select
+        // (`crate::state::durable_execution_window_refusal`).
+        if let Some(message) =
+            crate::state::durable_execution_window_refusal(input.started_after, input.started_before)
+        {
+            return Err(invalid_parameter(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListDurableExecutionsByFunctionErrorModeled::ServiceException(
                 ServiceException {
@@ -278,6 +296,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
         let mut store = state.lock();
+        // Taken off the store before the record it reports is borrowed: `PageTokenKey` is
+        // `Copy`, so this page's own marker is minted under the one key this store drew at
+        // construction.
+        let page_token_key = store.page_token_key;
 
         // "The name or ARN of the Lambda function": the executions listed are those of
         // the one function the name resolves to, resolved exactly the way every other
@@ -306,6 +328,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An alias names the version it invokes, so filtering by an alias filters by
         // that version — the version the execution was started against.
         let version_filter = named_qualifier.is_some().then_some(version);
+
+        // WHICH executions this request selects, and in which direction: everything a `Marker`
+        // of this listing has to have been issued under to continue it
+        // (`crate::state::DurableExecutionListing`).
+        let listing = crate::state::DurableExecutionListing {
+            reverse_order: input.reverse_order.unwrap_or(false),
+            name: input.durable_execution_name.as_deref(),
+            statuses: input.statuses.as_deref(),
+            version: version_filter.as_deref(),
+            started_after: input.started_after.map(|at| at.as_secs_f64()),
+            started_before: input.started_before.map(|at| at.as_secs_f64()),
+        };
 
         // Every execution the function holds that satisfies each filter the request
         // named. The filters are independent, so an execution is reported only when it
@@ -368,14 +402,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Pagination token from a previous request to continue retrieving results": the
-        // marker is the ARN of the last execution the previous page reported, so this
-        // page starts at the one ordered directly after it. A value that names no
-        // execution in this order names no place to continue from.
+        // marker carries the position the previous page ended on and the SELECTION it was
+        // issued under, so this page starts at the execution ordered directly after that
+        // position — and a token minted for another order or another filter names no place in
+        // THIS order to continue from, as does a value this store never minted at all.
         let start = match input.marker.as_deref() {
             Some(marker) => {
+                let cursor = listing.cursor(&page_token_key, marker).ok_or_else(|| {
+                    invalid_parameter(crate::state::INVALID_DURABLE_MARKER_MESSAGE.to_string())
+                })?;
                 entries
                     .iter()
-                    .position(|(arn, _)| arn == marker)
+                    .position(|(arn, _)| *arn == cursor)
                     .ok_or_else(|| {
                         invalid_parameter(
                             crate::state::INVALID_DURABLE_MARKER_MESSAGE.to_string(),
@@ -398,13 +436,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .collect(),
             ),
             // "Pagination token for retrieving additional results. Present only if there
-            // are more results available" — so it is absent on the last page, and it is
-            // the ARN of the last execution THIS page reported, which is what the next
-            // page continues after.
+            // are more results available" — so it is absent on the last page, and it carries
+            // the position THIS page ended on beside the selection it was issued under, which
+            // is what the next page of this same listing continues after.
             next_marker: page
                 .last()
                 .filter(|_| truncated)
-                .map(|(arn, _)| arn.clone()),
+                .map(|(arn, _)| listing.marker(&page_token_key, arn)),
         })
     }
 }

@@ -27,16 +27,12 @@
 //! stored record is left as it stands, which is what keeps the members this operation
 //! ANSWERS with inside the same shapes' declared constraints.
 //!
-//! A Slack channel configuration lives INSIDE a Slack workspace this account has added, so
-//! the workspace the request names is resolved in the account's registry BEFORE the
-//! configuration the request identifies: a `teamId` the registry does not hold is the
-//! modelled `ConflictException` (409), the condition that error's own documentation names
-//! first — "Add, update, or delete a Slack channel configuration before you add a Slack
-//! workspace to your Amazon Web Services account" — over this updating write among the
-//! three. Inside a workspace the account HAS added, a `(teamId, channelId)` pair it holds no
-//! configuration for is the modelled `ResourceNotFoundException` (404): there is nothing to
-//! change. See
-//! [`crate::state::ComAmazonawsSupportappSupportappState::unregistered_workspace_conflict`].
+//! This call acts on a configuration that must ALREADY EXIST, so what it resolves is the
+//! configuration the request IDENTIFIES — its whole `(teamId, channelId)` pair — and a pair
+//! this account holds no configuration for is the modelled `ResourceNotFoundException`
+//! (404): there is nothing to change, and whether the workspace that pair names is one the
+//! account has added decides nothing about it. See
+//! [`crate::state::ComAmazonawsSupportappSupportappState::channel_configuration`].
 //!
 //! ## Shape of an operation
 //!
@@ -282,28 +278,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
 
-        // The precondition `ConflictException` documents over every channel-configuration
-        // write, this updating one among them: "Add, update, or delete a Slack channel
-        // configuration before you add a Slack workspace to your Amazon Web Services
-        // account." A configuration lives inside a workspace the account has added, so the
-        // workspace the request names is resolved in the registry before the configuration
-        // the request identifies — a `teamId` the registry does not hold names no workspace
-        // this account could change a channel configuration in. Checked after the input
-        // rules above, because a request that does not satisfy the model's own constraints
-        // is refused before any account state is consulted, and read through the state
-        // module's rule
-        // ([`crate::state::ComAmazonawsSupportappSupportappState::unregistered_workspace_conflict`]),
-        // the one the other two writes settle this precondition with.
-        if let Some(message) = store.unregistered_workspace_conflict(&input.team_id) {
-            return Err(UpdateSlackChannelConfigurationErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
-
-        // Inside that workspace the configuration the request IDENTIFIES is resolved, and a
+        // The configuration the request IDENTIFIES is what this call resolves, and a
         // pair this account holds none for is the modelled `ResourceNotFoundException` —
         // "the specified resource is missing or doesn't exist, such as an account alias,
         // Slack channel configuration, or Slack workspace configuration": there is no

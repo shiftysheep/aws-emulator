@@ -203,15 +203,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A regular expression a rule carries has to BE a regular expression, exactly
-        // as on the save path: rules WAF would not run cannot be priced, so an
-        // expression that does not parse is refused here too. No audit record, because
-        // this call changes nothing.
-        if let Some(pattern) = crate::state::unparseable_rule_regex(&input.rules) {
-            return Err(CheckCapacityErrorModeled::WAFInvalidParameterException(
-                crate::state::invalid_regex_exception(crate::state::FIELD_STATEMENT, pattern),
-            )
-            .into());
+        // A regular expression a rule carries has to be one WAF holds and can inspect
+        // requests with, exactly as on the save path: rules WAF would not store cannot be
+        // priced, so the per-pattern character quota and the parse are judged here too
+        // (`crate::state::rule_regex_refusal`). No audit record, because this call changes
+        // nothing.
+        if let Some(refusal) = crate::state::rule_regex_refusal(&input.rules) {
+            return Err(refusal
+                .refuse(
+                    CheckCapacityErrorModeled::WAFLimitsExceededException,
+                    CheckCapacityErrorModeled::WAFInvalidParameterException,
+                )
+                .into());
         }
 
         // These are "the rules you want to use in a RuleGroup or WebACL", so a rule's

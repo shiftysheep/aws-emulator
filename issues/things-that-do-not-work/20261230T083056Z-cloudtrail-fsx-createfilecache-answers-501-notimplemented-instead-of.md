@@ -1,0 +1,42 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudtrail__fsx.create-file-cache-on-a-missing-subnet-is-audited-with-its-refusal-rejected
+Issue-Key: cloudtrail__fsx.create-file-cache-on-a-missing-subnet-is-audited-with-its-refusal-rejected|run#20|AssertionError|assert code == "InvalidNetworkSettings", f"CreateFileCache in a missing subnet gave {code!r}"
+Issue-Finder-Service: com.amazonaws.fsx#AWSSimbaAPIService_v20180301
+Issue-Trace-Services: com.amazonaws.cloudtrail#CloudTrail_20131101 com.amazonaws.fsx#AWSSimbaAPIService_v20180301
+Issue-Commit: a2805296a96847da53615721f5c643de65271d95
+
+# cloudtrail__fsx: CreateFileCache answers 501 NotImplemented instead of refusing a non-existent subnet with InvalidNetworkSettings (and so logs no CloudTrail event for the refusal)
+
+> _Note: this issue was identified against the code base at commit `a2805296a96847da53615721f5c643de65271d95`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateFileCache
+
+## Description
+Cause 1 of 1: FSx `CreateFileCache` is still an unimplemented scaffold stub, so every call — including one AWS refuses on input grounds — comes back as a 501 `NotImplemented` and nothing is recorded for it in CloudTrail event history. (Failing check: cloudtrail__fsx.create-file-cache-on-a-missing-subnet-is-audited-with-its-refusal-rejected. Note: the suite did NOT mark this check ALREADY FILED and no open issue names CreateFileCache — the only FSx stub issue on file, 20261229T114633Z-fsx-describestoragevirtualmachines-stub.md, covers DescribeStorageVirtualMachines, a different operation.)
+
+AWS: `CreateFileCache` is a modeled, control-plane mutating operation. Smithy: CreateFileCache input requires FileCacheType (enum, only LUSTRE), FileCacheTypeVersion (@length 1..20, pattern ^[0-9](.[0-9]*)*$), StorageCapacity (@range 0..2147483647) and SubnetIds (list, @length 0..50; AWS accepts exactly one subnet id); it models the errors BadRequest, IncompatibleParameterError, InternalServerError, InvalidNetworkSettings, InvalidPerUnitStorageThroughput, MissingFileCacheConfiguration and ServiceLimitExceeded. When SubnetIds names a subnet that does not exist, AWS refuses with HTTP 400 and error code `InvalidNetworkSettings` (Smithy: com.amazonaws.fsx#InvalidNetworkSettings, errorKind client, httpError 400, documented as "One or more network settings specified in the request are invalid", with members Message/InvalidSubnetId). The Message for this error class is the fixed text `The subnet ID '<subnet-id>' does not exist` — the fixed parts are `The subnet ID '` / `' does not exist`, and the only variable part is the subnet id taken verbatim from the request's SubnetIds entry (the recording's concrete `subnet-...` value is just one filling of that template, never part of it). Because the operation is not read-only, FSx also emits a CloudTrail event for the attempt even though it was refused (per the FSx File Cache CloudTrail logging reference): eventSource `fsx.amazonaws.com`, eventName `CreateFileCache`, `readOnly` false, `errorCode` equal to the API error code and `errorMessage` equal to the API error message, `requestParameters` carrying the submitted `fileCacheType` and `subnetIds`, and `recipientAccountId` equal to the calling account. No cache resource is created, so a subsequent DescribeFileCaches shows no cache in that subnet.
+
+Emulator: the call returns HTTP 501 with error code `NotImplemented`. Replay output: `AssertionError: CreateFileCache in a missing subnet gave 'NotImplemented'`. The handler services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/src/ops/create_file_cache.rs still carries the `SCAFFOLDED, NOT IMPLEMENTED` marker and its `handle` body returns `Err(crate::scaffolded::Scaffolded::not_implemented("CreateFileCache"))` unconditionally — the request is never inspected, so neither the valid-input success path nor the InvalidNetworkSettings refusal path exists. With no refusal produced, no CreateFileCache audit event is emitted either, so the CloudTrail half of the check (errorCode/errorMessage/readOnly/requestParameters on the recorded event) can never be reached.
+
+Why: a client that creates an Amazon File Cache cannot create one at all, and a client that validates its network configuration gets the wrong signal. `NotImplemented` is a 501 server-side code: botocore surfaces it as a non-retryable server fault rather than the modeled 400 client error, so error handling branching on `InvalidNetworkSettings` (or on any of the other six modeled errors) never fires, and code that distinguishes "my subnet is wrong, fix the input" from "the service is broken, retry or page someone" takes the wrong branch. Audit-driven tooling that reconciles refused mutations from CloudTrail event history sees the attempt simply missing.
+
+Fix: implement the operation's handler and its input validation in services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/src/ops/create_file_cache.rs (the file's own header states it is the only file to touch for this operation): resolve each id in SubnetIds against the emulator's network state and, when one is absent, return the modeled `InvalidNetworkSettings` (HTTP 400) with the message template above and `InvalidSubnetId` set to the offending id, instead of `Scaffolded::not_implemented`; on success mint the cache in this service's state with lifecycle CREATING and return it. The mutation must also be recorded on the FSx audit path that feeds CloudTrail event history, with readOnly=false and with errorCode/errorMessage populated from the refusal, so a refused attempt is auditable. Delete the SCAFFOLDED marker line once done.
+
+Traces: cloudtrail__fsx.create-file-cache-on-a-missing-subnet-is-audited-with-its-refusal-rejected; stub handler at services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/src/ops/create_file_cache.rs lines 4-6 (marker) and 222 (`not_implemented` return).
+
+## Evidence
+Expected (AWS): CreateFileCache with SubnetIds=['<subnet-id that does not exist>'] -> HTTP 400, Error.Code `InvalidNetworkSettings`, Error.Message `The subnet ID '<subnet-id>' does not exist` (fixed text `The subnet ID '` + the request's subnet id + `' does not exist`), no cache created, and a CloudTrail event with eventSource=fsx.amazonaws.com, eventName=CreateFileCache, readOnly=false, errorCode=InvalidNetworkSettings, errorMessage equal to that message, requestParameters.fileCacheType=LUSTRE, requestParameters.subnetIds=[the requested subnet id], recipientAccountId=the calling account.
+
+Actual (emulator): HTTP 501, Error.Code `NotImplemented`. Replay assertion: `assert code == "InvalidNetworkSettings", f"CreateFileCache in a missing subnet gave {code!r}"` -> `AssertionError: CreateFileCache in a missing subnet gave 'NotImplemented'`. The check never reaches its message assertion (`message == f"The subnet ID '{subnet}' does not exist"`) or any of the CloudTrail event assertions. Source: create_file_cache.rs `handle` returns `Err(crate::scaffolded::Scaffolded::not_implemented("CreateFileCache"))` for every request.
+
+## Steps to Reproduce
+1. Boot the emulator and point an fsx client at it.
+2. Create an owned LUSTRE file system (CreateFileSystem, StorageCapacity=1200, LustreConfiguration.DeploymentType=SCRATCH_2) in a real subnet of the run's network, so the account has state. TagResource/UntagResource on its ResourceARN both succeed.
+3. Call CreateFileCache with ClientRequestToken=<token>, FileCacheType='LUSTRE', FileCacheTypeVersion='2.12', StorageCapacity=1200, SubnetIds=['subnet-<17 hex chars that match no existing subnet>'], LustreConfiguration={PerUnitStorageThroughput:1000, DeploymentType:'CACHE_1', MetadataConfiguration:{StorageCapacity:2400}}, Tags=[{Key:'sim2real',Value:<token>}].
+4. Observe the response: the emulator raises ClientError with Error.Code 'NotImplemented' (HTTP 501). AWS raises 'InvalidNetworkSettings' (HTTP 400) with Message "The subnet ID '<the subnet id sent in step 3>' does not exist".
+5. Look the attempt up in CloudTrail event history by EventName='CreateFileCache' and match on the request id from step 3: AWS has an event with readOnly=false and errorCode/errorMessage set to the refusal; the emulator has none.
+
+Replay the check directly: cloudtrail__fsx.create-file-cache-on-a-missing-subnet-is-audited-with-its-refusal-rejected

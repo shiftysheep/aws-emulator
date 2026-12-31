@@ -12,7 +12,8 @@
 //! [`super::cloudfront_dialled_edge_scheme_publishes_its_series`] reads: that one published
 //! address answers a viewer on either scheme, `dial_as_a_viewer` opening the encrypted
 //! connection against the one certificate this emulator's listeners present. The listener's
-//! encrypted half itself is read by [`super::acm_issued_certificate_serves_an_https_listener`].
+//! encrypted half itself is read by the crate that owns the listener, in
+//! `services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/tests/all/tls_terminating_listener_presents_the_acm_leaf.rs`.
 //! So no row of it is unasserted: what it added over the two was the estate standing behind the
 //! encrypted half rather than any rule of its own.
 //!

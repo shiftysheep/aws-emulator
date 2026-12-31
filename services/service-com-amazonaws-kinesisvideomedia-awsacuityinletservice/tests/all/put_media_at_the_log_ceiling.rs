@@ -537,21 +537,23 @@ async fn the_fragment_an_ingest_just_stored_survives_the_count_ceiling() {
         );
         // The cursor handed out before the eviction resumes with the chunks its client has
         // not been handed: the fragments the log still holds that this stream numbered after
-        // the chunk which carried the cursor. A session is a contiguous run of the log to its
-        // end, so it starts at the LOWEST index of those — the arriving fragment's own, where
-        // that capture landed behind the cursor — and is answered in fragment-number order.
-        let at = numbers
+        // the chunk which carried the cursor, answered in fragment-number order — the
+        // arriving fragment among them, wherever its capture instant placed it in the log.
+        let mut expected_resumed: Vec<String> = numbers
             .iter()
-            .position(|number| value_of(number) > value_of(&handed_with))
-            .unwrap_or(numbers.len());
-        let run_numbers: Vec<String> = numbers[at..].to_vec();
-        let expected_resumed: Vec<String> = in_fragment_number_order(&run_numbers)
-            .iter()
-            .map(|offset| run_numbers[*offset].clone())
+            .filter(|number| value_of(number) > value_of(&handed_with))
+            .cloned()
             .collect();
-        let answered_run: Vec<Vec<u8>> = in_fragment_number_order(&run_numbers)
+        expected_resumed.sort_by_key(|number| value_of(number));
+        let answered_run: Vec<Vec<u8>> = expected_resumed
             .iter()
-            .map(|offset| chunks_after[at + *offset].clone())
+            .map(|number| {
+                let at = numbers
+                    .iter()
+                    .position(|held| held == number)
+                    .unwrap_or_default();
+                chunks_after[at].clone()
+            })
             .collect();
         let resumed_numbers: Vec<String> = delivered(case, resumed.body(), &answered_run)
             .into_iter()
@@ -579,9 +581,10 @@ async fn the_fragment_an_ingest_just_stored_survives_the_count_ceiling() {
     }
 }
 
-/// One fragment number as a value, for this suite's own comparison of the numbering.
-fn value_of(number: &str) -> u128 {
-    number.parse().unwrap_or(u128::MAX)
+/// The position in its stream's numbering that the fragment number `number` states, which is
+/// the order one stream's numbers rise in.
+fn value_of(number: &str) -> u64 {
+    media::state::fragment_position_in(number).unwrap_or(u64::MAX)
 }
 
 /// RULE: the same at the BYTES ceiling — the eviction makes room for the write that

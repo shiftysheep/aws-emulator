@@ -291,7 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`store.cluster_not_found`), and no node is replaced.
         let Some(cluster) = store.cluster_by_name_or_arn_mut(&cluster_name) else {
             return Err(BatchReplaceClusterNodesErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(store.cluster_not_found(Self::NAME, &cluster_name)),
+                message: Some(store.cluster_not_found(&cluster_name)),
             })
             .into());
         };

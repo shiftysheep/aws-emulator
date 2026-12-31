@@ -145,14 +145,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing was ever created under and a name a delete has already removed are both
         // unusable rather than merely unlisted, and are refused identically.
         let Some(app_block) = state.app_blocks.get(&input.name) else {
-            return Err(DeleteAppBlockErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::app_block_not_found_message(
-                        &crate::state::app_block_arn(&region, &input.name),
-                    )),
-                },
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::at_declared_status(
+                DeleteAppBlockErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::app_block_not_found_message(
+                            &crate::state::app_block_arn(&region, &input.name),
+                        )),
+                    },
+                ),
+            ));
         };
 
         // "Applications are associated with an app block that contains the application

@@ -158,6 +158,19 @@ fn refused_rows() -> Vec<RefusedRow> {
             .concat(),
             "AssociatePublicIpAddress",
         ),
+        (
+            // A client that passes `GetLaunchTemplateData`'s whole OUTPUT as the launch
+            // parameters states them one level too deep: the launch parameters declare no
+            // member of their own name, so the request is refused for that parameter rather
+            // than served, and rather than read as launch parameters that name nothing.
+            "the launch parameters wrapped in a second parameter of their own name",
+            "CreateLaunchTemplate",
+            vec![
+                p("LaunchTemplateName", "launch-parameters-wrapped"),
+                p("LaunchTemplateData.LaunchTemplateData.ImageId", SOME_AMI),
+            ],
+            "LaunchTemplateData",
+        ),
     ]
 }
 

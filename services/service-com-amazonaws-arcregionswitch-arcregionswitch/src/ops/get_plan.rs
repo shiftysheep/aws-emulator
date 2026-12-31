@@ -4,7 +4,8 @@
 //!
 //! A pure read: projects the stored plan record back as the modelled `Plan`, including
 //! the server-owned `owner`, `version` and `updatedAt`. An ARN no plan is stored under
-//! answers the modelled `ResourceNotFoundException` (HTTP 404).
+//! answers the modelled `ResourceNotFoundException`, at the status this service answers a
+//! plan READ's unresolvable ARN with ([`crate::state::PLAN_READ_NOT_FOUND_STATUS`]).
 //!
 //! ## Reaching this service's state
 //!
@@ -43,7 +44,8 @@
 //! ## Errors
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — The specified resource was not found. HTTP
-//!   Status Code: 404
+//!   Status Code: 404. This read of a plan answers it at
+//!   [`crate::state::PLAN_READ_NOT_FOUND_STATUS`] instead — see the error channel below.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -75,7 +77,12 @@ pub enum GetPlanErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::get_plan::GetPlanError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type GetPlanError = crate::scaffolded::Scaffolded<GetPlanErrorModeled>;
+///
+/// The wrapper is [`crate::service::refusal_status::RefusalAtStatus`], the channel the
+/// reads of a plan share: this operation answers one refusal — an `arn` it resolves no
+/// plan from — at a status of this service's own, and everything else at the status the
+/// model gives its shape.
+pub type GetPlanError = crate::service::refusal_status::RefusalAtStatus<GetPlanErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -83,7 +90,7 @@ pub type GetPlanError = crate::scaffolded::Scaffolded<GetPlanErrorModeled>;
 /// this operation is implemented.
 impl From<GetPlanErrorModeled> for GetPlanError {
     fn from(modeled: GetPlanErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -140,12 +147,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::settle_due(&state, ctx.callback(), now).await;
         let store = state.lock();
         let Some(record) = store.plans.get(&input.arn) else {
-            return Err(GetPlanErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
+            // The modelled shape, `__type` and sentence, at the status this service
+            // answers a plan read's unresolvable ARN with.
+            return Err(GetPlanError::plan_not_found(
+                GetPlanErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: crate::state::plan_not_found_message(&input.arn),
-                },
-            )
-            .into());
+                }),
+            ));
         };
         Ok(GetPlanOutput {
             plan: Some(record.as_plan()),

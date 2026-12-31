@@ -47,9 +47,9 @@ async fn created(emulator: &Emulator, name: &str, definition: &Value) -> (u16, S
 }
 
 /// The refusal message a definition carrying the one problem `detail` at `location` is
-/// stated by.
-fn refusal(detail: &str, location: &str) -> String {
-    format!("{INVALID_STATE_MACHINE_DEFINITION}: '{SCHEMA_VALIDATION_FAILED}: {detail} at {location}'")
+/// stated by, reported under `code`.
+fn refusal(code: &str, detail: &str, location: &str) -> String {
+    format!("{INVALID_STATE_MACHINE_DEFINITION}: '{code}: {detail} at {location}'")
 }
 
 /// A definition whose states are `states`, starting at `start`.
@@ -68,15 +68,19 @@ fn choosing(rules: Value) -> Value {
     )
 }
 
-/// Every position × rule the table spans: the case, the definition, the detail the
-/// refusal states and the block it is located at.
+/// Every position × rule the table spans: the case, the definition, the code the refusal
+/// states it under, the detail it states and the place it is located at.
 ///
 /// The rows differ along the POSITION the block is written at (a state's own, the second
 /// of two `Catch` catchers, the first and the second rule of a `Choice` state) and along
-/// WHICH of the two rules the block breaks (a name the language does not admit, a member
-/// read from the state's data holding no path) — so the table is the rule and not one
-/// position.
-fn rows() -> Vec<(&'static str, Value, String, String)> {
+/// WHICH of the rules the block breaks (a name the language does not admit, a name it
+/// RESERVES — which is reported at the state, under its own code — a member read from the
+/// state's data holding no path) — so the table is the rule and not one position.
+fn rows() -> Vec<(&'static str, Value, &'static str, String, String)> {
+    /// What a refusal says about a name the language reserves, which is a name already
+    /// bound rather than a name written wrongly.
+    const RESERVED_VARIABLE_NAME: &str = "RESERVED_VARIABLE_NAME";
+
     let bad_name = |name: &str| {
         format!("Invalid variable name '{name}': the variable name contains invalid characters.")
     };
@@ -93,6 +97,7 @@ fn rows() -> Vec<(&'static str, Value, String, String)> {
                 "S",
                 json!({ "S": { "Type": "Pass", "Assign": { "my-total": 1 }, "End": true } }),
             ),
+            SCHEMA_VALIDATION_FAILED,
             bad_name("my-total"),
             "/States/S/Assign".to_string(),
         ),
@@ -102,6 +107,7 @@ fn rows() -> Vec<(&'static str, Value, String, String)> {
                 "S",
                 json!({ "S": { "Type": "Pass", "Assign": { "total.$": "seven" }, "End": true } }),
             ),
+            SCHEMA_VALIDATION_FAILED,
             bad_reference("total.$"),
             "/States/S/Assign".to_string(),
         ),
@@ -122,6 +128,7 @@ fn rows() -> Vec<(&'static str, Value, String, String)> {
                     "Done": { "Type": "Succeed" },
                 }),
             ),
+            SCHEMA_VALIDATION_FAILED,
             bad_name("1st"),
             "/States/T/Catch[1]/Assign".to_string(),
         ),
@@ -146,6 +153,7 @@ fn rows() -> Vec<(&'static str, Value, String, String)> {
                     "Done": { "Type": "Succeed" },
                 }),
             ),
+            SCHEMA_VALIDATION_FAILED,
             bad_reference("why.$"),
             "/States/T/Catch[1]/Assign".to_string(),
         ),
@@ -159,10 +167,14 @@ fn rows() -> Vec<(&'static str, Value, String, String)> {
                     "Next": "Done",
                 },
             ])),
+            SCHEMA_VALIDATION_FAILED,
             bad_name("my total"),
             "/States/Route/Choices[0]/Assign".to_string(),
         ),
         (
+            // A RESERVED name is told from the names above: it is well formed and
+            // already bound, so the service reports it under its own code and at the
+            // STATE that assigns it rather than at the block the key was written in.
             "the second Choice rule's block naming the reserved context object",
             choosing(json!([
                 { "Variable": "$.n", "NumericGreaterThan": 0, "Next": "Done" },
@@ -173,8 +185,9 @@ fn rows() -> Vec<(&'static str, Value, String, String)> {
                     "Next": "Done",
                 },
             ])),
-            bad_name("states"),
-            "/States/Route/Choices[1]/Assign".to_string(),
+            RESERVED_VARIABLE_NAME,
+            "Cannot assign to reserved variable '$states'.".to_string(),
+            "/States/Route".to_string(),
         ),
         (
             "a Choice rule's block reading a member from no path",
@@ -186,6 +199,7 @@ fn rows() -> Vec<(&'static str, Value, String, String)> {
                     "Next": "Done",
                 },
             ])),
+            SCHEMA_VALIDATION_FAILED,
             bad_reference("picked.$"),
             "/States/Route/Choices[0]/Assign".to_string(),
         ),
@@ -199,6 +213,7 @@ fn rows() -> Vec<(&'static str, Value, String, String)> {
                     "Next": "Done",
                 },
             ])),
+            SCHEMA_VALIDATION_FAILED,
             "'Assign' must be a JSON object of variables".to_string(),
             "/States/Route/Choices[0]/Assign".to_string(),
         ),
@@ -210,15 +225,16 @@ fn rows() -> Vec<(&'static str, Value, String, String)> {
 #[tokio::test]
 async fn every_position_the_language_declares_assignments_at_is_judged() {
     let emulator = Emulator::new();
-    for (index, (case, definition, detail, location)) in rows().iter().enumerate() {
-        let (status, code, message) =
+    for (index, (case, definition, code, detail, location)) in rows().iter().enumerate() {
+        let (status, code_answered, message) =
             created(&emulator, &format!("assign-block-{index}"), definition).await;
         assert_eq!(
-            (status, code.as_str()),
+            (status, code_answered.as_str()),
             (400, "InvalidDefinition"),
-            "case {case:?}: expected 400 InvalidDefinition, got {status} {code} with {message:?}"
+            "case {case:?}: expected 400 InvalidDefinition, got {status} {code_answered} with \
+             {message:?}"
         );
-        let expected = refusal(detail, location);
+        let expected = refusal(code, detail, location);
         assert_eq!(
             &message, &expected,
             "case {case:?}: expected the message {expected:?}, got {message:?}"
@@ -232,7 +248,7 @@ async fn every_position_the_language_declares_assignments_at_is_judged() {
 #[tokio::test]
 async fn a_validation_fails_for_every_one_of_those_blocks() {
     let emulator = Emulator::new();
-    for (case, definition, detail, location) in rows() {
+    for (case, definition, code, detail, location) in rows() {
         let body = json!({ "definition": definition.to_string() });
         let answered = validate(&emulator, case, &body).await;
         assert_eq!(
@@ -258,13 +274,8 @@ async fn a_validation_fails_for_every_one_of_those_blocks() {
             })
             .collect();
         assert!(
-            reported.contains(&(
-                SCHEMA_VALIDATION_FAILED.to_string(),
-                location.clone(),
-                detail.clone(),
-            )),
-            "case {case:?}: expected {SCHEMA_VALIDATION_FAILED} {detail:?} at {location:?}, got \
-             {reported:?}"
+            reported.contains(&(code.to_string(), location.clone(), detail.clone())),
+            "case {case:?}: expected {code} {detail:?} at {location:?}, got {reported:?}"
         );
     }
 }

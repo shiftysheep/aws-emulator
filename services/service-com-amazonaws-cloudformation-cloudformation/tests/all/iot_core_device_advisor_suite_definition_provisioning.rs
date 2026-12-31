@@ -431,15 +431,14 @@ fn published(case: &str, described: &str, key: &str) -> String {
         .unwrap_or_else(|| panic!("case {case:?}: no {key} output in {described}"))
 }
 
-/// Whether `id` is spelled as the `UUID` that service draws for a suite definition: the
-/// canonical `8-4-4-4-12` hexadecimal form, which is inside the member's own `@length 12..36`.
-fn is_minted_uuid(id: &str) -> bool {
-    let groups: Vec<&str> = id.split('-').collect();
-    groups.len() == 5
-        && groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|group| group.chars().all(|c| c.is_ascii_hexdigit()))
+/// Whether `id` is spelled as the identifier that service draws for a suite definition:
+/// twelve lower-case alphanumeric characters, the length floor of the member's own
+/// `@length 12..36` (`smithy_query(query="shape",shape="UUID")` in that service's model).
+fn is_minted_suite_definition_id(id: &str) -> bool {
+    id.chars().count() == 12
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
 }
 
 /// THE RULE, the positive direction: every suite the stack reports as created is a record that
@@ -455,7 +454,7 @@ async fn a_deployed_stack_publishes_the_suite_the_owning_service_created() {
         for declared in &row.suites {
             let id = published(case, &described, declared.ref_output);
             assert!(
-                is_minted_uuid(&id),
+                is_minted_suite_definition_id(&id),
                 "case {case:?}: expected the published handle to be a suite definition id that \
                  service draws, got {id:?}"
             );

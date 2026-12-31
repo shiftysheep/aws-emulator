@@ -513,7 +513,33 @@ async fn bring_up(emulator: &Emulator, case: &str, tag: &str) {
         )
         .await;
     // The delivery bucket is removed again before recording starts, so the only buckets the
-    // recorder records are the ones this test creates for the rules to evaluate.
+    // recorder records are the ones this test creates for the rules to evaluate. The
+    // writability probe `PutDeliveryChannel` wrote into it is deleted first: Amazon S3
+    // refuses to remove a bucket that still holds an object.
+    let held = emulator
+        .s3()
+        .list_objects_v2()
+        .bucket(&delivery_bucket)
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: listing the delivery bucket must succeed, got {error:?}")
+        });
+    for object in held.contents() {
+        let Some(key) = object.key() else {
+            continue;
+        };
+        emulator
+            .s3()
+            .delete_object()
+            .bucket(&delivery_bucket)
+            .key(key)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: removing {key} must succeed, got {error:?}")
+            });
+    }
     emulator
         .s3()
         .delete_bucket()

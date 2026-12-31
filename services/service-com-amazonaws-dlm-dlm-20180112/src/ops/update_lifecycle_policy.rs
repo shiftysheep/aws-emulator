@@ -441,6 +441,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And, as at create, the other sentence read off a member only some
+        // policies may state: a script set says what to do when the PRE script
+        // fails only if it runs one ("This parameter is supported only if you
+        // run a pre script. If you run a post script only, omit this
+        // parameter"). Judged per script set and before the first write, so a
+        // refused update leaves the stored policy exactly as it was.
+        if let Some(refusal) =
+            crate::state::script_stage_parameter_violation(input.policy_details.as_ref())
+        {
+            return Err(
+                UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // And, as at create, the other sentences about that same destination:
         // the allowed destinations "depend on the location of the targeted
         // resources", so a schedule of the replacement configuration may create

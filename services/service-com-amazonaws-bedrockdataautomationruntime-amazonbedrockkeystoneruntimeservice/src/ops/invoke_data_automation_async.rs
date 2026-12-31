@@ -26,8 +26,10 @@
 //! The resources a submission REFERENCES are a different matter. The data-automation
 //! project and the blueprints it names belong to the build-time service, which IS
 //! emulated in this workspace, and a job cannot start without reading them — so they are
-//! RESOLVED against that service's store (`crate::state::unresolved_reference_refusal`)
-//! and a reference that resolves to nothing is refused with the modelled
+//! RESOLVED against that service's store (`crate::state::unresolved_reference_refusal`).
+//! A project reference that resolves to nothing is refused with `AccessDeniedException`
+//! at HTTP 400, the one answer that covers both an absent project and one the caller may
+//! not use; an unresolved blueprint reference is refused with the modelled
 //! `ValidationException`.
 //!
 //! ## Notification
@@ -261,25 +263,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // What to extract is named by REFERENCE: a data-automation project, or inline
-        // blueprints, that the build-time service owns. The job's work IS that project's
-        // output configuration (or that blueprint's schema), so a reference resolving to
-        // nothing describes no job: it is refused with this operation's own modelled
-        // `ValidationException` (HTTP 400) — the model gives it no
-        // `ResourceNotFoundException` — before anything is minted. See
-        // `crate::state::unresolved_reference_refusal`, which the synchronous
-        // `InvokeDataAutomation` calls too.
-        if let Some(message) = crate::state::unresolved_reference_refusal(
-            &*self.engine,
-            input.data_automation_configuration.as_ref(),
-            input.blueprints.as_deref(),
+        // The tag set this submission would leave on the minted resource is held to the
+        // tagging front end's ceiling on a RESULTANT user-tag set, which no Smithy trait
+        // can state — the modelled `TagList` bound the boundary walk applies is the
+        // separate, larger limit on the list the request carries. Refused with the
+        // operation's own modelled `ValidationException` (HTTP 400) before anything is
+        // minted, so an over-tagged submission leaves no job behind. See
+        // `crate::state::resultant_tag_set_refusal`, which `TagResource` calls too.
+        if let Some(message) = crate::state::resultant_tag_set_refusal(
+            input
+                .tags
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|tag| tag.key.as_str()),
         ) {
             return Err(InvokeDataAutomationAsyncErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(message.to_string()),
+                    message: Some(message),
                 },
             )
             .into());
+        }
+
+        // What to extract is named by REFERENCE: a data-automation project, or inline
+        // blueprints, that the build-time service owns. The job's work IS that project's
+        // output configuration (or that blueprint's schema), so a reference resolving to
+        // nothing describes no job and is refused before anything is minted. WHICH
+        // refusal — the access-denied class for an unresolved project, so the answer is
+        // no oracle for which project ids the account holds, and the validation class for
+        // an unresolved blueprint — is decided in
+        // `crate::state::unresolved_reference_refusal`, which the synchronous
+        // `InvokeDataAutomation` calls too; this handler supplies only its own error
+        // variants.
+        if let Some(refusal) = crate::state::unresolved_reference_refusal(
+            &*self.engine,
+            input.data_automation_configuration.as_ref(),
+            input.blueprints.as_deref(),
+            InvokeDataAutomationAsyncErrorModeled::AccessDeniedException,
+            InvokeDataAutomationAsyncErrorModeled::ValidationException,
+        ) {
+            return Err(refusal);
         }
 
         // Reached through the store's own reach-or-refuse step, so this operation and its

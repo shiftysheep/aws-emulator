@@ -166,6 +166,16 @@ pub struct FunctionUrlEndpoint {
     /// The engine-wide record of which service answers at [`Self::authority`], withdrawn when
     /// this handle is dropped.
     published: Option<::service_common::published_data_planes::PublishedPlanes>,
+    /// The engine-wide record of the plane an IN-PROCESS client reaches when it dials this
+    /// address ([`::service_common::dialable_data_planes`]), withdrawn with the handle for the
+    /// same reason.
+    ///
+    /// A function URL is "a dedicated HTTP(S) endpoint" a client FETCHES, and a running handler
+    /// is one such client: a handler holding the URL opens its own socket to the address it was
+    /// announced on ([`crate::state::execution::guest_socket`]), which is a connection this
+    /// process has to be able to serve. Without this record the address answers a client
+    /// outside this process and nothing inside it.
+    _dialable: Option<::service_common::dialable_data_planes::OpenedPlanes>,
     /// The AUTHORITY this URL was ANNOUNCED at, once the create that opened this socket has
     /// resolved it ([`FunctionUrlEndpoint::also_answers_at`]): recorded engine-wide beside
     /// [`Self::authority`] and withdrawn with it, because it is a second address the same
@@ -290,13 +300,15 @@ pub async fn open_function_url_endpoint<Eng: Send + Sync + 'static>(
     // Opened through the tree's ONE native-handler type
     // (`service_common::native_plane::open_tcp_plaintext`), so the connection-serving stack
     // the core builds around a handler is compiled once for the whole workspace.
+    //
+    // The handler is held beside the listener because the SAME one serves the connections an
+    // in-process client opens to this address ([`FunctionUrlEndpoint::_dialable`]).
+    let handed_over = ::std::sync::Arc::new(handler);
+    let serving = ::std::sync::Arc::clone(&handed_over);
     let opened = ::tokio::spawn(async move {
-        ::service_common::native_plane::open_tcp_plaintext(
-            &listeners,
-            ::std::sync::Arc::new(handler),
-        )
-        .await
-        .ok()
+        ::service_common::native_plane::open_tcp_plaintext(&listeners, serving)
+            .await
+            .ok()
     })
     .await;
     let listener = opened.ok().flatten()?;
@@ -308,10 +320,22 @@ pub async fn open_function_url_endpoint<Eng: Send + Sync + 'static>(
     if let Some(published) = &published {
         published.publish(&authority, crate::ROUTE_KEY);
     }
+    // ... and what an IN-PROCESS client reaches when it dials that same address: the same
+    // handler, so a connection a running handler opens to the URL it holds meets the front door
+    // every other client of the URL meets.
+    let dialable =
+        ::service_common::dialable_data_planes::DialablePlanes::of(shared).map(|planes| {
+            let plane = ::service_common::dialable_data_planes::served_in_process(
+                ::std::sync::Arc::clone(&handed_over),
+                None,
+            );
+            planes.opening([authority.clone()], crate::ROUTE_KEY, &plane)
+        });
     Some(FunctionUrlEndpoint {
         authority,
         url_id: url_id.to_string(),
         published,
+        _dialable: dialable,
         announced: None,
         _listener: listener,
     })

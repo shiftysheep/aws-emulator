@@ -237,6 +237,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Whether this service places its own tasks is read while its record is in hand; the
+        // promotion itself answers out of the task-set record alone.
+
         // A service whose own scheduler places its tasks (`ECS`) holds no task set at all, so
         // there is none for this call to make primary: the one sentence the task-set surface
         // publishes for that condition
@@ -294,7 +297,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // This operation carries no `include` member, and `DescribeTaskSets$include` is
         // what asks for a task set's tags ("If this field is omitted, tags aren't
-        // included"), so the promoted task set is reported without them.
+        // included"), so the promoted task set is reported without them — and every other
+        // member is the stored record's, `TaskSet$serviceArn` included
+        // ([`crate::state::TaskSetRecord::service_arn`]): the promotion reports the task set
+        // it changed as the store holds it rather than re-deriving a member of it from the
+        // service, so the value it answers with is the one `DescribeTaskSets` reads back.
         let view = guard.task_set_view(&promoted, crate::state::TaskSetFields::default());
         Ok(UpdateServicePrimaryTaskSetOutput {
             task_set: Some(view),

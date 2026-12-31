@@ -30,6 +30,10 @@ mod bucket_website;
 /// publishes for it, as a concern of its own beside the other sub-resources.
 mod bucket_acceleration;
 
+/// The CROSS-ORIGIN configuration that same type declares, whose translation out of the
+/// template's spelling into Amazon S3's own rule set is a concern of its own.
+mod bucket_cors;
+
 /// The SERVER ACCESS LOGGING that same type declares, whose translation out of the template's
 /// spelling into Amazon S3's own logging status is a concern of its own.
 mod bucket_logging;
@@ -105,6 +109,9 @@ pub(in crate::state) use bucket_replication::{
 pub(in crate::state) use bucket_website::{declared_website_configuration, WEBSITE_CONFIGURATION};
 pub(in crate::state) use bucket_acceleration::{
     declared_accelerate_configuration, ACCELERATE_CONFIGURATION,
+};
+pub(in crate::state) use bucket_cors::{
+    declared_cors_configuration, CORS_CONFIGURATION, CORS_RULES, CORS_RULE_ID,
 };
 pub(in crate::state) use bucket_logging::{
     declared_logging_status, DESTINATION_BUCKET_NAME, LOGGING_CONFIGURATION, LOG_FILE_PREFIX,
@@ -2601,7 +2608,8 @@ pub(super) const NO_SUCH_BUCKET: &str = "NoSuchBucket";
 /// static-website configuration — so a stack that declares an index document deploys a bucket
 /// whose website configuration reads back rather than one the website endpoint serves nothing
 /// for. `AccelerateConfiguration` is a `PutBucketAccelerateConfiguration`
-/// ([`declared_accelerate_configuration`]) and `LoggingConfiguration` a `PutBucketLogging`
+/// ([`declared_accelerate_configuration`]), `CorsConfiguration` a `PutBucketCors`
+/// ([`declared_cors_configuration`]) and `LoggingConfiguration` a `PutBucketLogging`
 /// ([`declared_logging_status`]), each the one call that service publishes for the state the
 /// property names, so a bucket a template accelerates or asks access logs of really carries
 /// that state afterwards.
@@ -2928,6 +2936,22 @@ async fn configure_bucket(
                 .put_bucket_accelerate_configuration()
                 .bucket(bucket)
                 .accelerate_configuration(configuration)
+                .send(),
+        )
+        .await
+        .map_err(|error| s3_refusal_of(&error))?;
+    }
+    // "CorsConfiguration — describes the cross-origin access configuration for objects in an
+    // Amazon S3 bucket" (this type's own property): the whole rule set is ONE `PutBucketCors`,
+    // the call Amazon S3 publishes for it ("sets the `cors` configuration for your bucket"), so
+    // a bucket a template declares cross-origin rules for really carries them afterwards —
+    // which is what `GetBucketCors` reports and what a preflight request is answered by.
+    if let Some(configuration) = declared_cors_configuration(&resource.properties)? {
+        Box::pin(
+            client
+                .put_bucket_cors()
+                .bucket(bucket)
+                .cors_configuration(configuration)
                 .send(),
         )
         .await

@@ -704,9 +704,11 @@ async fn a_name_the_instance_already_holds_is_the_modelled_conflict() {
     };
 
     // A name is unique WITHIN its instance: the same name in another instance is another
-    // resource, and the rows differ along how the name is reused.
+    // resource, and the rows differ along how the name is reused. Neither name is the one the
+    // instance's own provisioned profile already holds, so each row's FIRST create is the
+    // create that takes the name.
     for (case, name) in [
-        ("a plain name", "Basic Routing Profile"),
+        ("a plain name", "Overflow Routing"),
         ("a name with punctuation", "Tier-1 / Overflow"),
     ] {
         let first = connect

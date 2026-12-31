@@ -318,7 +318,7 @@ impl StoredConnection {
     pub fn begin_deletion(&mut self, now: SystemTime) {
         self.status = STATUS_DELETING.to_string();
         self.deletion_due = Some(now + STATUS_SETTLE_AFTER);
-        self.updated_at = now;
+        self.updated_at = write_instant(now, self.updated_at);
         // Nothing else is owed on a record that is being removed: the transition a
         // pending status was waiting for will never be reported.
         self.settles_at = None;
@@ -872,18 +872,62 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsContextContextState>)
 }
 
-/// A stored instant as the modelled `Timestamp`: the instant the store holds, encoded as
-/// the protocol's own epoch timestamp, sub-second part and all.
+/// The finest sub-second part an instant this service PUBLISHES carries: a thousandth of
+/// a second.
 ///
-/// The instant is reported at the resolution it was TAKEN at rather than rounded down to
-/// the second it fell in, because `updatedAt` is "when the resource last changed" and
-/// "equal to createdAt until the first update": a write that happens in the same second as
-/// the one before it still moves the resource on, so an instant reported without its
-/// sub-second part would report two different changes as one and make the member's own
-/// ordering unreadable. Every reader of a `Timestamp` member decodes it against the
-/// modelled shape, so the resolution is the clock's and not the reader's.
+/// The clock a handler reads is far finer than that, and the store keeps whatever it read
+/// so two writes can be told apart; this is the resolution the reading is PUBLISHED at —
+/// the one every instant of this API is quoted to, whichever member carries it.
+const PUBLISHED_INSTANT: Duration = Duration::from_millis(1);
+
+/// `at` as the whole number of [`PUBLISHED_INSTANT`]s since the epoch it falls in.
+///
+/// Every instant this service holds is a reading of the wall clock, or one derived from a
+/// reading by a span of seconds, so it sits inside the window an `i64` of milliseconds
+/// covers — roughly 292 million years either side of the epoch. The two ends are therefore
+/// unreachable, and an instant outside the window is clamped to the nearest end rather than
+/// wrapping to an instant somewhere else entirely.
+fn published_millis(at: SystemTime) -> i64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// A stored instant as the modelled `Timestamp`: the instant the store holds, quoted at
+/// the resolution this API publishes an instant at.
+///
+/// Every instant of this service — a resource's `createdAt` and `updatedAt`, the instant a
+/// version was published at, a task's or a change set's own stamps — reaches the wire
+/// through here, so the resolution is one property of the API rather than a choice each
+/// projection makes. The sub-second part is KEPT rather than rounded down to the second the
+/// instant fell in, because `updatedAt` is "when the resource last changed" and "equal to
+/// createdAt until the first update": an instant quoted to the second alone would report
+/// two changes a second apart as one, so a reader could not order them.
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
+    ::aws_smithy_types::DateTime::from_millis(published_millis(at))
+}
+
+/// The instant a write that happened at `at` stamps on a record whose reported instant
+/// already stands at `held`.
+///
+/// The clock's own reading — except where that reading does not fall past the instant the
+/// record already carries AS IT IS PUBLISHED. `updatedAt` is "when the resource last
+/// changed", so a caller that writes a resource and reads it back has to see the write, and
+/// two calls can land inside one published instant however the host is loaded. The later
+/// write is then stamped at the next instant the published form can express, so what a read
+/// reports is the ORDER of the writes rather than the resolution of the clock.
+///
+/// The reading itself is kept whole rather than truncated here, so the store orders two
+/// records by the instants their writes really happened at, and only the publication of an
+/// instant ([`timestamp`]) quotes it.
+pub fn write_instant(at: SystemTime, held: SystemTime) -> SystemTime {
+    at.max(published_instant(held) + PUBLISHED_INSTANT)
+}
+
+/// `at` as the instant [`timestamp`] publishes it as: the whole [`PUBLISHED_INSTANT`] it
+/// falls in, which is what a later write has to be published PAST.
+fn published_instant(at: SystemTime) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(published_millis(at)).unwrap_or(0))
 }
 
 /// The region this request was signed for, defaulting to [`DEFAULT_REGION`].

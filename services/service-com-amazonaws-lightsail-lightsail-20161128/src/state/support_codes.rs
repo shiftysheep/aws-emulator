@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The codes this service PUBLISHES for the AWS resources that back a customer's
-//! Lightsail resources: the support code every record reports, and the handle the
-//! object-storage plane holds a bucket's store under.
+//! Lightsail resources: the support code every record reports.
 //!
 //! A support code is the pair of values the service's own support team looks a
 //! record up by — the account the service holds the backing resource in and the
-//! identifier the service that runs that resource knows it by — and the store
-//! handle is the name that plane holds the store under. What identifies a
+//! identifier the service that runs that resource knows it by. What identifies a
 //! Lightsail record to a CALLER — the
 //! account the call was signed for, the record's own id in its ARN — is reported
 //! by the members that carry those, and never composed into one of these codes.
@@ -23,16 +21,12 @@ const BACKING_RESOURCE_LABEL: &[u8] = b"lightsail-support-code";
 /// ([`backing_account_id`]).
 const BACKING_ACCOUNT_LABEL: &[u8] = b"lightsail-backing-account";
 
-/// How many decimal digits an AWS account number carries: 12.
-const ACCOUNT_DIGITS: usize = 12;
-
 /// How many hexadecimal characters an AWS resource id carries after its type
 /// prefix: 17, the long-id form (`vol-0123456789abcdef0`).
 const BACKING_RESOURCE_ID_HEX: usize = 17;
 
-/// The type prefix the object-storage plane's own name for a store carries
-/// ([`backing_bucket_store_id`]).
-const BUCKET_STORE_PREFIX: &str = "bucket";
+/// How many decimal digits an AWS account number carries: 12.
+const ACCOUNT_DIGITS: usize = 12;
 
 /// The support code a resource reports: "The support code. Include this code in
 /// your email to support when you have questions about an instance or another
@@ -51,13 +45,19 @@ const BUCKET_STORE_PREFIX: &str = "bucket";
 /// look up.
 ///
 /// `backing` is that identifier: an AWS resource id where the backing resource
-/// has one ([`backing_volume_id`] and its siblings), the handle the
-/// object-storage plane holds a bucket's store under
-/// ([`backing_bucket_store_id`]), and otherwise the value the backing service
-/// addresses the resource BY — the key pair's name for an EC2 key pair, the
-/// address itself for a reserved public address, the name a managed resource is
-/// held under. One resource therefore reports one code for its whole lifetime and
-/// no two resources share one.
+/// has one ([`backing_volume_id`] and its siblings), and otherwise the value the
+/// backing service addresses the resource BY — the key pair's name for an EC2
+/// key pair, the bucket's name for the object store an object endpoint serves
+/// under that name, the address itself for a reserved public address, the name a
+/// managed resource is held under. One resource therefore reports one code for
+/// its whole lifetime and no two resources share one.
+///
+/// Where that identifier is a NAME, the namespace that name addresses the
+/// backing resource in is what keeps codes apart: a key pair name addresses one
+/// pair of the account, and a bucket name addresses one store in the one object
+/// namespace its endpoint serves (which is why a create of a name already taken
+/// there is refused). Two records that resolve to the same backing resource are
+/// therefore the same resource, and they report the same code.
 ///
 /// Whichever of those it is, it is an address in the service that RUNS the
 /// resource, and so a value of that service's own form — a type-prefixed resource
@@ -272,23 +272,4 @@ fn managed_resource_digest_hex(namespace: &str, id: &str, characters: usize) -> 
     hasher.update(id.as_bytes());
     let hex = hex::encode(hasher.finalize());
     hex.chars().take(characters).collect()
-}
-
-/// The handle the object-storage plane holds a Lightsail bucket's store under, in
-/// the service's own account.
-///
-/// A bucket's store is NOT addressed by the name the caller gave the bucket: that
-/// name is the bucket's address in the Lightsail control plane and in the object
-/// endpoint a client signs its object requests to, while the store behind it is
-/// one the service holds under a name of its own — one the plane keyed to the
-/// bucket when it provisioned the store, in the same type-prefixed form every
-/// other backing resource of this service is addressed by
-/// ([`backing_resource_id`]) and in none of the forms a digest or a minted record
-/// id is written in.
-///
-/// That handle is what the entries of the calls that plane serves DETAIL, and
-/// what the bucket's support code names, so neither member publishes the name the
-/// caller gave the bucket.
-pub fn backing_bucket_store_id(id: &str) -> String {
-    backing_resource_id(BUCKET_STORE_PREFIX, id)
 }

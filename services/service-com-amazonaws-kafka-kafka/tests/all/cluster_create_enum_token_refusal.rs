@@ -15,8 +15,9 @@
 //!
 //! The one exception is a member whose own rule this service states and answers —
 //! `ConnectivityInfo$NetworkType`, which a create admits one value of — where that
-//! rule's own refusal is the answer whatever the submitted token is; the last case
-//! below pins that boundary.
+//! rule's own refusal is the answer for every token that NAMES a network type of
+//! this service, in whatever case, and the modelled walk's invalid-body refusal the
+//! answer for a token that names none; the last case below pins that boundary.
 //!
 //! The rows differ along what the rule generalises over: the operation called (the
 //! V1 create and the V2 create's provisioned body, whose IAM actions differ), which
@@ -33,6 +34,12 @@ use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 use service_com_amazonaws_kafka_kafka::state::CREATE_NETWORK_TYPE_MESSAGE;
 
 use crate::kafka_harness::Emulator;
+
+/// The sentence this service answers a body it could not read as the operation's
+/// shape with, which is what a token naming no network type at all earns. Written
+/// out here rather than read from the service, so a drift in its own constant fails
+/// this suite.
+const INVALID_REQUEST_BODY_MESSAGE: &str = "Invalid request body";
 
 /// The resource an authorization decision taken over no resource names.
 const ANY_RESOURCE: &str = "*";
@@ -262,15 +269,26 @@ async fn an_enum_token_the_model_does_not_name_is_refused_as_unauthorized() {
 }
 
 /// RULE, at the boundary: a member whose own rule this service states keeps that
-/// rule's refusal — the network type a create brings a cluster up on is answered
-/// with the sentence stating it, naming the member, whether or not the submitted
-/// token is one the enum names.
+/// rule's refusal — a token NAMING a network type this service knows, in whatever
+/// case, is answered with the sentence stating which one a create brings a cluster
+/// up on, naming the member — while a token naming no network type at all is the
+/// unreadable body it is, which names no member.
 #[tokio::test]
 async fn a_member_with_its_own_rule_keeps_that_rules_refusal() {
     let emulator = Emulator::new();
-    // The other value the enum names, two values it names nowhere, and a legal
-    // value in the wrong case.
-    for token in ["DUAL", "IPV6", "ipv4", ""] {
+    // The other value the enum names, that value and the admitted one in the wrong
+    // case, a token the enum names nowhere, and the empty string. The enum's value
+    // set is `service_com_amazonaws_kafka_kafka::ops::types::NETWORK_TYPE_VALUES`
+    // (`smithy_query(query="shape",shape="com.amazonaws.kafka#NetworkType")` ->
+    // [IPV4, DUAL]).
+    let rows: [(&str, &str, Option<&str>); 5] = [
+        ("DUAL", CREATE_NETWORK_TYPE_MESSAGE, Some("networkType")),
+        ("dual", CREATE_NETWORK_TYPE_MESSAGE, Some("networkType")),
+        ("ipv4", CREATE_NETWORK_TYPE_MESSAGE, Some("networkType")),
+        ("IPV6", INVALID_REQUEST_BODY_MESSAGE, None),
+        ("", INVALID_REQUEST_BODY_MESSAGE, None),
+    ];
+    for (token, expected, parameter) in rows {
         for create in [Create::V1, Create::V2] {
             let case = format!("{:?}/networkType={token:?}", create);
             let reply = emulator
@@ -290,19 +308,15 @@ async fn a_member_with_its_own_rule_keeps_that_rules_refusal() {
                     reply.error_code(),
                     reply.error_message().to_string()
                 ),
-                (
-                    400,
-                    "BadRequestException",
-                    CREATE_NETWORK_TYPE_MESSAGE.to_string()
-                ),
-                "case {case}: expected the network-type rule's own refusal, got {} {}",
+                (400, "BadRequestException", expected.to_string()),
+                "case {case}: expected {expected:?}, got {} {}",
                 reply.status,
                 reply.body
             );
             assert_eq!(
                 reply.at("/invalidParameter").as_str(),
-                Some("networkType"),
-                "case {case}: that refusal names the member at fault, got {}",
+                parameter,
+                "case {case}: that refusal names {parameter:?} at fault, got {}",
                 reply.body
             );
         }

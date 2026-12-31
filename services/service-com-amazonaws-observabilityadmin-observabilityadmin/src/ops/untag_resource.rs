@@ -7,6 +7,11 @@
 //! (`crate::state::tagging`), so the map a later `ListTagsForResource` reports is exactly
 //! the keys this removal left on that resource's own record.
 //!
+//! A key in the namespace AWS keeps for the tags it sets itself
+//! (`crate::state::RESERVED_TAG_KEY_PREFIX`) is not a caller's to remove any more than it
+//! is a caller's to set, so a request naming one is refused WHOLE before any key of it is
+//! taken off.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -173,7 +178,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ResourceARN`'s presence, its 1..1011 length and its `^arn:aws…` pattern, and
         // the `TagKeys` list's presence, its 1..50 length and each key's own length and
         // pattern, are modelled, so the centralized request walk has already refused
-        // anything outside them before this body runs.
+        // anything outside them before this body runs. What the model cannot carry is WHO
+        // a key belongs to: a key in the namespace AWS keeps for the tags it sets itself
+        // is not a caller's to remove, and the whole request is refused for it before any
+        // resource is resolved or any key taken off
+        // (`crate::state::reserved_tag_key_rejection`).
+        let region = crate::state::request_region(ctx.parts());
+        // The presented access-key id is an identifier, never a secret: it is what the
+        // audit records below attribute this state-changing call to.
+        let principal = ::emulator_server::extract_akid(&ctx.parts().headers);
+
+        if let Some(refusal) = crate::state::reserved_tag_key_rejection(
+            &mut input.tag_keys.iter().map(String::as_str),
+        ) {
+            ::tracing::info!(
+                target: "audit",
+                operation = Self::NAME,
+                outcome = "refused",
+                principal = %principal,
+                region = %region,
+                resource = %input.resource_arn,
+                "refused a resource tag removal naming a reserved tag key"
+            );
+            return Err(UntagResourceErrorModeled::ValidationException(refusal).into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UntagResourceErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the resource store is unavailable".to_string()),
@@ -181,10 +210,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let region = crate::state::request_region(ctx.parts());
-        // The presented access-key id is an identifier, never a secret: it is what the
-        // audit record below attributes this state-changing call to.
-        let principal = ::emulator_server::extract_akid(&ctx.parts().headers);
         let now = crate::state::now_epoch_millis();
 
         let mut store = state.lock();

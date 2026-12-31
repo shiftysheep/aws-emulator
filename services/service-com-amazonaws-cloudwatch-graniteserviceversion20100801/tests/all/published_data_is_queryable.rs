@@ -20,10 +20,12 @@
 //!    because its start reaches past where every tier ends.
 //! 2. **A namespace is refused only for the space AWS reserves for its own services'
 //!    metrics.** The modelled `@pattern "^[^:]"` on `Namespace`
-//!    (`smithy_query(query="shape",shape="Namespace")`) is not a constraint the service
-//!    applies: a publish into a namespace beginning with any other character is accepted, and
-//!    the series it created is then listed and read back. Only the reserved `AWS/` prefix is
-//!    refused (`PutMetricDataInput$Namespace`).
+//!    (`smithy_query(query="shape",shape="Namespace")`) is not a constraint the write applies: a
+//!    publish into a namespace beginning with any other character is accepted, and the series it
+//!    created is then listed and aggregated. Only the reserved `AWS/` prefix is
+//!    refused (`PutMetricDataInput$Namespace`). The RETRIEVING read is the one operation that does
+//!    hold a query's namespace to that pattern, which is the asymmetry
+//!    [`crate::metric_data_namespace_pattern`] tables.
 //!
 //! Both rules are asserted through BOTH readers: `GetMetricStatistics`, which aggregates one
 //! metric into period windows, and `GetMetricData`, which answers a query array — one store,
@@ -273,19 +275,24 @@ async fn a_namespace_is_refused_only_for_the_space_aws_reserves() {
     // either case. The reserved prefix is `PutMetricDataInput$Namespace`'s ("you should not
     // specify a namespace that begins with AWS/").
     //
-    // (case, the namespace, whether a publish into it is accepted)
-    let rows: Vec<(&str, &str, bool)> = vec![
-        ("a plain custom namespace", "Probe/Namespaces", true),
-        ("a namespace beginning with a colon", ":probe-namespaces", true),
-        ("a namespace carrying a colon inside it", "probe:namespaces", true),
-        ("a namespace that is only a colon", ":", true),
-        ("a namespace with a space in it", "probe namespaces", true),
-        ("the reserved space", "AWS/ES", false),
-        ("the reserved space in another case", "aws/es", false),
-        ("a namespace that merely mentions the reserved space", "my-AWS/ES", true),
+    // The RETRIEVING read is the one operation that holds a query's namespace to the member's own
+    // `@pattern "^[^:]"`, so a namespace beginning with a colon is published, listed and
+    // aggregated here and refused there (`crate::metric_data_namespace_pattern` tables that
+    // asymmetry).
+    //
+    // (case, the namespace, whether a publish into it is accepted, whether a query may name it)
+    let rows: Vec<(&str, &str, bool, bool)> = vec![
+        ("a plain custom namespace", "Probe/Namespaces", true, true),
+        ("a namespace beginning with a colon", ":probe-namespaces", true, false),
+        ("a namespace carrying a colon inside it", "probe:namespaces", true, true),
+        ("a namespace that is only a colon", ":", true, false),
+        ("a namespace with a space in it", "probe namespaces", true, true),
+        ("the reserved space", "AWS/ES", false, false),
+        ("the reserved space in another case", "aws/es", false, false),
+        ("a namespace that merely mentions the reserved space", "my-AWS/ES", true, true),
     ];
 
-    for (index, (case, namespace, accepted)) in rows.into_iter().enumerate() {
+    for (index, (case, namespace, accepted, retrievable)) in rows.into_iter().enumerate() {
         // A fresh emulator per row, so what a row reads back is what that row published.
         let router = build_router();
         let metric = format!("Published{index}");
@@ -342,12 +349,28 @@ async fn a_namespace_is_refused_only_for_the_space_aws_reserves() {
             "case {case:?}: expected the published datapoint back, got {points:?} from \
              {statistics}"
         );
-        let data = ok(
+        let data = call(
             &router,
             "GetMetricData",
             &data_request(namespace, &metric, start, end, 60),
         )
         .await;
+        if !retrievable {
+            assert_eq!(
+                data.0, 400,
+                "case {case:?}: expected the retrieving read to refuse the namespace, got {} with \
+                 {}",
+                data.0, data.1
+            );
+            assert_eq!(
+                error_code(&data.1),
+                "ValidationException",
+                "case {case:?}: expected the request-validation class, got {}",
+                data.1
+            );
+            continue;
+        }
+        let data = data.1;
         let (timestamps, values) = series(&data);
         assert_eq!(
             timestamps.len(),

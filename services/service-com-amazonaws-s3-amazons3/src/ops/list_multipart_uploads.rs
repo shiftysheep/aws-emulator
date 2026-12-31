@@ -294,6 +294,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // "Sets the maximum number of multipart uploads, from 1 to 1,000, to return in the
+        // response body" (`ListMultipartUploadsRequest$MaxUploads`), bounded by what one
+        // page may carry: "The ListMultipartUploads operation returns a maximum of 1,000
+        // multipart uploads in the response. The limit of 1,000 multipart uploads is also
+        // the default value" (this operation's own documentation). TEXT that states no
+        // integer of that member's own type states no count at all, which S3 refuses naming
+        // the parameter and the rule the text broke
+        // ([`crate::state::not_an_integer_argument_message`]) with the text as sent beside it
+        // — read off the request's own query, that text being withheld from the codec whose
+        // own report of it is a sentence about Rust types
+        // (`crate::service::wire::rejected_integer_argument` states the rule).
+        //
+        // Judged BEFORE the encoding method below, the order every listing of this service
+        // judges that pair in ([`crate::ops::list_objects_v2`] states it): a listing carrying
+        // an unusable page bound beside an unusable encoding type is refused for the page
+        // bound, so a caller fixing what the refusal names gets past it.
+        if let Some(value) = crate::service::wire::rejected_integer_argument(
+            ctx.parts(),
+            super::types::LIST_MULTIPART_UPLOADS_INPUT_SCHEMA,
+            crate::state::MAX_UPLOADS_ARGUMENT,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::MAX_UPLOADS_ARGUMENT,
+                Some(&value),
+                crate::state::not_an_integer_argument_message(crate::state::MAX_UPLOADS_ARGUMENT),
+            ));
+        }
+
+        // A negative value is not
+        // a count at all, which is `InvalidArgument` (400) — the code every other listing
+        // here answers an out-of-range page size with, under the sentence this service states
+        // for every integer argument outside its published bounds
+        // ([`crate::state::integer_argument_bounds_message`]) and with the
+        // `<ArgumentName>` / `<ArgumentValue>` pair naming the parameter and the count asked
+        // for, which is where the refused VALUE travels rather than appended to the sentence.
+        let max_uploads = match input.max_uploads {
+            Some(requested) if requested < 0 => {
+                return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                    crate::state::MAX_UPLOADS_ARGUMENT,
+                    Some(&requested.to_string()),
+                    crate::state::integer_argument_bounds_message(
+                        crate::state::MAX_UPLOADS_ARGUMENT,
+                        &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
+                    ),
+                ))
+            }
+            Some(requested) => requested.min(MAX_UPLOADS_PER_PAGE),
+            None => MAX_UPLOADS_PER_PAGE,
+        };
+        let page_limit = usize::try_from(max_uploads).unwrap_or(0);
+
         // `encoding-type` names the ONE value the model's `EncodingType` enum declares
         // (`url`), and the boundary refuses anything else before this handler runs; this
         // guard is what keeps a listing from answering 200 with its keys written verbatim
@@ -335,52 +386,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::INVALID_UPLOAD_ID_MARKER_MESSAGE,
             ));
         }
-
-        // "Sets the maximum number of multipart uploads, from 1 to 1,000, to return in the
-        // response body" (`ListMultipartUploadsRequest$MaxUploads`), bounded by what one
-        // page may carry: "The ListMultipartUploads operation returns a maximum of 1,000
-        // multipart uploads in the response. The limit of 1,000 multipart uploads is also
-        // the default value" (this operation's own documentation). TEXT that states no
-        // integer of that member's own type states no count at all, which S3 refuses naming
-        // the parameter and the rule the text broke
-        // ([`crate::state::not_an_integer_argument_message`]) with the text as sent beside it
-        // — read off the request's own query, that text being withheld from the codec whose
-        // own report of it is a sentence about Rust types
-        // (`crate::service::wire::rejected_integer_argument` states the rule).
-        if let Some(value) = crate::service::wire::rejected_integer_argument(
-            ctx.parts(),
-            super::types::LIST_MULTIPART_UPLOADS_INPUT_SCHEMA,
-            crate::state::MAX_UPLOADS_ARGUMENT,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                crate::state::MAX_UPLOADS_ARGUMENT,
-                Some(&value),
-                crate::state::not_an_integer_argument_message(crate::state::MAX_UPLOADS_ARGUMENT),
-            ));
-        }
-
-        // A negative value is not
-        // a count at all, which is `InvalidArgument` (400) — the code every other listing
-        // here answers an out-of-range page size with, under the sentence this service states
-        // for every integer argument outside its published bounds
-        // ([`crate::state::integer_argument_bounds_message`]) and with the
-        // `<ArgumentName>` / `<ArgumentValue>` pair naming the parameter and the count asked
-        // for, which is where the refused VALUE travels rather than appended to the sentence.
-        let max_uploads = match input.max_uploads {
-            Some(requested) if requested < 0 => {
-                return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                    crate::state::MAX_UPLOADS_ARGUMENT,
-                    Some(&requested.to_string()),
-                    crate::state::integer_argument_bounds_message(
-                        crate::state::MAX_UPLOADS_ARGUMENT,
-                        &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
-                    ),
-                ))
-            }
-            Some(requested) => requested.min(MAX_UPLOADS_PER_PAGE),
-            None => MAX_UPLOADS_PER_PAGE,
-        };
-        let page_limit = usize::try_from(max_uploads).unwrap_or(0);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::unmodeled(

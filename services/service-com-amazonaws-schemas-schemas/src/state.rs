@@ -3837,12 +3837,13 @@ pub fn is_keyword_indexed(written: SystemTime, now: SystemTime) -> bool {
 /// The most named schemas one inferred document may carry — one per object position
 /// the sample shows, plus the root.
 ///
-/// The model bounds the sample itself: `Events` is `@length(min: 1, max: 10)` and an
+/// The model describes the sample itself: `Events` is `@length(min: 1, max: 10)` and an
 /// entry is `@length(min: 1, max: 100000)`
 /// (`smithy_query(query="shape", shape="__listOfGetDiscoveredSchemaVersionItemInput")`),
-/// so the framework refuses more than a megabyte of sampled events before any handler
-/// runs. What that does NOT bound is how many distinct OBJECTS a sample of that size
-/// describes — a bare `{"m":{}}` is a dozen bytes — and each one becomes a named schema
+/// about a megabyte of sampled events — a description of the supported sample rather
+/// than a gate the request is refused at, so what holds the sample's SIZE down is
+/// [`MAX_SAMPLED_EVENT_BYTES`]. What neither bounds is how many distinct OBJECTS a
+/// sample describes — a bare `{"m":{}}` is a dozen bytes — and each one becomes a named schema
 /// the document holds, names and writes. A thousand distinct shapes in one sample is
 /// already past anything a schema a client generates code from describes.
 ///
@@ -3860,6 +3861,54 @@ pub fn too_many_inferred_schemas(named: usize) -> BadRequestException {
          carries at most {MAX_INFERRED_SCHEMAS}."
     ))
 }
+
+/// How many bytes of sampled events one discovery reads.
+///
+/// Every entry of the sample is parsed and unified in memory before a document is
+/// written, so the sample is the one thing a discovery request sizes — and the model's
+/// bounds on it describe the supported sample rather than gate the request (see
+/// `crate::ops::get_discovered_schema`), which leaves this as the ceiling the parse
+/// walk is held under. Eight mebibytes is far above the roughly one megabyte the
+/// documented sample holds, so every sample the service is asked to infer from is
+/// inside it, and a request past it is refused before its first event is read.
+///
+/// Refused past the cap with `BadRequestException` (HTTP 400), for the same reason
+/// [`MAX_INFERRED_SCHEMAS`] is: the request cannot be served as asked, so no retry of
+/// it will succeed. The emulator's own bound, not a published AWS limit.
+pub const MAX_SAMPLED_EVENT_BYTES: usize = 8 * 1024 * 1024;
+
+/// How many bytes of sampled events `events` holds, saturating rather than wrapping on
+/// a total no allocation could have held in the first place.
+pub fn sampled_event_bytes(events: &[String]) -> usize {
+    events
+        .iter()
+        .fold(0usize, |total, event| total.saturating_add(event.len()))
+}
+
+/// Refuse a sample larger than one discovery reads. Names the bound and how large the
+/// sample sent is — never the sample itself, which is the caller's data.
+pub fn sample_too_large(sent: usize) -> BadRequestException {
+    bad_request(format!(
+        "Events hold {sent} bytes of sampled events, but one discovery infers from at \
+         most {MAX_SAMPLED_EVENT_BYTES}."
+    ))
+}
+
+/// Refuse a discovery request that carries no event to infer from.
+///
+/// The sample is the whole input of a discovery: with no event in it there is nothing
+/// to describe, so the request cannot be served as sent. The service's sentence for a
+/// request it will not act on as sent is a CONSTANT — it names neither the member nor
+/// a bound, and there is nothing request-derived to put in it. So it is [`malformed_request`],
+/// the one constructor of that refusal, rather than a second one beside it.
+pub fn empty_event_sample() -> BadRequestException {
+    malformed_request()
+}
+
+/// The one sentence this service words a request it will not act on as sent with,
+/// where it names nothing about the request. Held beside [`CODE_MALFORMED_REQUEST`]'s
+/// other users so no refusal of this class can spell it differently.
+pub const MALFORMED_REQUEST_MESSAGE: &str = "Malformed request.";
 
 /// The page size to serve a request whose `Limit` member is `limit`.
 ///
@@ -3994,6 +4043,24 @@ pub fn bad_request(message: impl Into<String>) -> BadRequestException {
         code: CODE_MALFORMED_REQUEST.to_string(),
         message: message.into(),
     }
+}
+
+/// The refusal of a request this service will not read as sent: the modelled 400 with
+/// [`CODE_MALFORMED_REQUEST`] and [`MALFORMED_REQUEST_MESSAGE`].
+///
+/// Recorded behaviour: every refusal of a member outside a bound the model declares —
+/// a `Description` past `__stringMin0Max256`, a `ClientTokenId` past
+/// `__stringMin0Max36`, an `Events` list shorter than its minimum — answers that one
+/// sentence, with nothing request-derived in it: the caller already holds what it sent,
+/// and a sentence that quoted it back would echo an idempotency token into the error
+/// text.
+///
+/// `BadRequestException` is the ONLY 400 the model binds to any operation of this
+/// service (`smithy_query(query="operation",operation="CreateDiscoverer")` and every
+/// other operation's `errors`), so it is what a request refused before a handler runs is
+/// answered with as well — see `crate::service` for where that refusal is stated.
+pub fn malformed_request() -> BadRequestException {
+    bad_request(MALFORMED_REQUEST_MESSAGE)
 }
 
 /// A `ForbiddenException`. `Code` is [`CODE_FORBIDDEN`].
@@ -4133,13 +4200,14 @@ pub fn discoverer_already_exists(discoverer_id: &str) -> ConflictException {
 ///
 /// A discoverer discovers schemas from an event source IDENTIFIED BY ITS ARN, so a
 /// value that is not an ARN names no source. The model bounds only the length
-/// (`__stringMin20Max1600`), so the form is the handler's to refuse. Names the member
-/// and what it must carry, never the value.
+/// (`__stringMin20Max1600`), so the form is the handler's to refuse.
+///
+/// The sentence is a CONSTANT, as [`MALFORMED_REQUEST_MESSAGE`] is: it states the
+/// requirement the value failed and nothing else — no ARN grammar, and never the
+/// rejected value, which the caller already holds. The member is named as the service
+/// words it in prose ("Source ARN"), not by its Smithy member name.
 pub fn source_arn_not_an_arn() -> BadRequestException {
-    bad_request(
-        "SourceArn must be the ARN of the event source to discover schemas from, \
-         in the form arn:<partition>:<service>:<region>:<account>:<resource>.",
-    )
+    bad_request("Source ARN must be a valid ARN.")
 }
 
 /// Whether `candidate` is an ARN: the `arn` scheme and the six colon-separated fields
@@ -4164,8 +4232,7 @@ pub fn is_arn(candidate: &str) -> bool {
 /// A tagging operation acts on the resource its ARN IDENTIFIES, so a value that is not
 /// an ARN, or is an ARN of another service or of no resource type this service has,
 /// names no resource anywhere and is refused on its form. Names the member and what it
-/// must carry, never the value — as [`source_arn_not_an_arn`] does for the other ARN
-/// member this service takes.
+/// must carry, never the value.
 pub fn resource_arn_not_a_resource_arn() -> BadRequestException {
     bad_request(format!(
         "ResourceArn must be the ARN of a {ARN_SERVICE} registry, schema or discoverer, \

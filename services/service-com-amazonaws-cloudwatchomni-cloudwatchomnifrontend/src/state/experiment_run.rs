@@ -185,9 +185,10 @@ pub struct ReportedRun {
     /// `ExperimentRunDetails$caseRecordsWritten` — "The number of case records written,
     /// across every attempt and revision", counted as the records go into the log stream.
     pub case_records_written: i32,
-    /// `ExperimentRunDetails$checks` — "The result of checking each of the rule's gates",
-    /// decided when the run ended. Held rather than recomputed because a check against a
-    /// control is a reading of that control at the moment the run ended.
+    /// `ExperimentRunDetails$checks` — "The result of checking each of the rule's gates", as
+    /// they read when the run ENDED. Held rather than recomputed because a check against a
+    /// control is a reading of that control at the moment the run ended; a run still open
+    /// reports the reading its gates take right now.
     pub checks: Vec<VerdictCheck>,
     /// `ExperimentRunDetails$updatedAt` — "The time when the run was last updated". Absent
     /// only for a run nothing has written since it was created, which reports its creation
@@ -291,6 +292,12 @@ pub fn experiment_run_details(
 ) -> ExperimentRunDetails {
     let summary = &run.summary;
     let detail = &run.detail;
+    // A gate bounded against the run's control reads that control run, the one the run resolved
+    // when it was created.
+    let control = summary
+        .control_run_id
+        .as_ref()
+        .and_then(|control_run_id| experiment.runs.get(control_run_id));
     ExperimentRunDetails {
         experiment_id: experiment.experiment_id.clone(),
         run_id: summary.run_id.clone(),
@@ -323,7 +330,14 @@ pub fn experiment_run_details(
         verdict: summary.verdict.clone(),
         verdict_reason_code: summary.verdict_reason_code.clone(),
         verdict_reason: summary.verdict_reason.clone(),
-        checks: (!detail.checks.is_empty()).then(|| detail.checks.clone()),
+        // "The result of checking each of the rule's gates": a run that has ENDED reports the
+        // checks it ended with, so a gate read against a control is the reading taken at that
+        // moment; a run still open reports what its gates read over the cases it holds so far.
+        checks: if run.is_active() {
+            super::run_checks(run, control)
+        } else {
+            (!detail.checks.is_empty()).then(|| detail.checks.clone())
+        },
         created_at: summary.created_at,
         started_at: Some(run.started_at),
         completed_at: summary.completed_at,

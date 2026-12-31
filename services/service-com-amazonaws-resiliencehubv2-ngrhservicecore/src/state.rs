@@ -42,6 +42,11 @@
 //! `CreateServiceFunctionResources` may associate with one of its functions — asking the
 //! component that owns each one rather than taking a caller's word for it.
 //!
+//! [`eks_input_sources`] asks the same kind of question BEFORE such a source is written:
+//! whether the service's invoker role is admitted to the Amazon EKS cluster a
+//! `CreateInputSource` names, which Amazon EKS — the component that owns the cluster —
+//! answers.
+//!
 //! [`service_tests`] holds the `Test` records a service holds — the tests
 //! `CreateTest` configures from this store's test-template catalog and `GetTest` reads back
 //! (a test lives inside its service's record, so deleting the service takes its tests with
@@ -51,6 +56,10 @@
 //! `PutTestSources` writes them and `ListTestSources` reports them — together with the
 //! permission a success-criteria source requires of the service's invoker role before one is
 //! written.
+//!
+//! [`parameter_values`] holds the FORM the values of one of those parameters take, where the
+//! template publishes one, so the create and the update of a test hold a configuration's
+//! values to one reading of it.
 //!
 //! [`test_template_catalog`] holds the templates this service PUBLISHES — each row's fault
 //! actions and parameter schema, as the service publishes them — and
@@ -98,9 +107,11 @@ mod conflicts;
 mod custom_test_templates;
 pub mod discovered_resources;
 mod effective_policy;
+mod eks_input_sources;
 mod input_sources;
 mod invoker_role;
 mod not_found;
+mod parameter_values;
 mod policies;
 mod scoring;
 mod service_events;
@@ -148,19 +159,25 @@ pub use custom_test_templates::{
 pub use discovered_resources::{
     DiscoveredResource, Discovery, DiscoverySource, MAX_RESOURCES_PER_SERVICE_FUNCTION,
 };
+pub use eks_input_sources::{
+    cluster_access_denied_message, cluster_access_refusal, discovered_cluster_arn,
+};
 pub use input_sources::{
     mint_input_source_id, InputSourceCollection, InputSourceRecord, INPUT_SOURCE_TYPE_CFN_STACK,
     INPUT_SOURCE_TYPE_DESIGN_FILE, INPUT_SOURCE_TYPE_EKS, INPUT_SOURCE_TYPE_TAGS,
     INPUT_SOURCE_TYPE_TERRAFORM, MAX_INPUT_SOURCES_PER_SERVICE,
     MAX_ORPHANED_INPUT_SOURCE_SERVICES,
 };
-pub use invoker_role::{invoker_role_rejection, unassumable_message, SERVICE_PRINCIPAL};
+pub use invoker_role::{
+    invoker_role_principal_arn, invoker_role_rejection, unassumable_message, SERVICE_PRINCIPAL,
+};
 pub use not_found::{
     arn_resource_id, input_source_not_found, not_found_message, refusal_resource_id,
     resource_not_found, service_function_not_found, INPUT_SOURCE_RESOURCE_TYPE,
     POLICY_RESOURCE_TYPE, SERVICE_FUNCTION_RESOURCE_TYPE, SERVICE_RESOURCE_TYPE,
     SYSTEM_RESOURCE_TYPE,
 };
+pub use parameter_values::{ParameterValueGrammar, INVALID_DEPENDENCY_MESSAGE};
 pub use scoring::{
     band_for, default_scoring_configuration, resilience_score, score_thresholds_rejection,
     signal_settings, ScoringConfigurationRecord, ServiceScoreEventRecord, SignalSettings,

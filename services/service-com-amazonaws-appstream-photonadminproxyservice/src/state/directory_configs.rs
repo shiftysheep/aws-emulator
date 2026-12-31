@@ -16,7 +16,10 @@
 //! resource still joins through would leave that resource unable to join the domain, so such
 //! a delete is refused ([`super::ComAmazonawsAppstreamPhotonadminproxyserviceState::directory_config_is_in_use`]).
 
-use crate::ops::types::{CertificateBasedAuthProperties, DirectoryConfig, ServiceAccountCredentials};
+use crate::ops::types::{
+    CertificateBasedAuthProperties, DirectoryConfig, ReportedServiceAccountCredentials,
+    ServiceAccountCredentials,
+};
 
 /// The words AWS's refusal sentences use for a Directory Config object, the `<kind>` slot of
 /// [`super::resource_not_found_message`] and [`super::resource_already_exists_message`].
@@ -100,17 +103,20 @@ impl ::std::fmt::Debug for DirectoryConfigRecord {
 impl DirectoryConfigRecord {
     /// Render the stored record as the modelled `DirectoryConfig` every reader returns.
     ///
-    /// The service account travels as it was supplied: the modelled
-    /// `ServiceAccountCredentials` structure declares its `AccountPassword` `@required`, so
-    /// the credentials cannot be reported without one, and a reader that is handed the
-    /// structure at all is handed the pair the request stated.
+    /// The service account travels as the account NAME alone: the password a write states is
+    /// a credential this service is GIVEN, and no read of the object hands it back — the
+    /// member is absent from the answer rather than present and empty or masked
+    /// ([`crate::ops::types::ReportedServiceAccountCredentials`]).
     pub fn to_directory_config(&self) -> DirectoryConfig {
         DirectoryConfig {
             directory_name: self.directory_name.clone(),
             organizational_unit_distinguished_names: Some(
                 self.organizational_unit_distinguished_names.clone(),
             ),
-            service_account_credentials: self.service_account_credentials.clone(),
+            service_account_credentials: self
+                .service_account_credentials
+                .as_ref()
+                .map(ReportedServiceAccountCredentials::of),
             created_time: Some(self.created_time),
             certificate_based_auth_properties: self.certificate_based_auth_properties.clone(),
         }

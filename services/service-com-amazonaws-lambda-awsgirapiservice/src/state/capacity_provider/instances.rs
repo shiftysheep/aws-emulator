@@ -184,6 +184,15 @@ pub fn launch_managed_instances<Eng: Send + Sync + 'static>(
 /// writer, the one every path that terminates an instance goes through, so a released machine is
 /// indistinguishable from one `TerminateInstances` stopped; what that record looks like, and
 /// that a termination is idempotent, stay that service's rule to state.
+///
+/// The release is CARRIED THROUGH in this call
+/// ([`ec2::ComAmazonawsEc2Amazonec2State::complete_instance_termination_for`]) rather than left
+/// sitting in the span a caller-asked termination waits out: these machines are this service's,
+/// placed in the caller's own subnet and carrying the caller's own security groups, and the
+/// caller — who never launched them and is not the one terminating them — must be able to take
+/// that network away as soon as the provider holding it is gone. So nothing of the provider's
+/// compute holds a subnet, a security group or an address of the account once the delete that
+/// released it has answered.
 pub fn terminate_managed_instances<Eng: Send + Sync + 'static>(
     engine: &Eng,
     instance_ids: &[String],
@@ -200,7 +209,12 @@ pub fn terminate_managed_instances<Eng: Send + Sync + 'static>(
         .iter()
         .filter(|instance_id| {
             store
-                .begin_instance_termination(instance_id, now)
+                .complete_instance_termination_for(
+                    instance_id,
+                    now,
+                    ec2::INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN,
+                    ec2::INSTANCE_STATE_REASON_MESSAGE_USER_INITIATED_SHUTDOWN,
+                )
                 .is_some_and(|previous| !previous.is_terminating())
         })
         .count()

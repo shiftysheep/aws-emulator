@@ -179,12 +179,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Disassociating a registry record that has no association succeeds": the record's
         // public identifier is released either way, so the answer does not depend on
-        // whether there was one to remove. The association store is keyed by the record's
-        // ARN, so one removal is all of it.
-        state.associations.remove(&input.record_arn);
-        // The tokens that named the association are of no use to anybody now: a replay of
-        // the call that created it associates the record afresh.
-        state.forget_idempotency_under(&input.record_arn);
+        // whether there was one to remove. The association store is keyed by the ARN the
+        // STORED record carries, so the request's ARN is resolved to that record first
+        // ([`crate::state::stored_record_arn`]) — exactly as the create resolved it — and
+        // one removal under the key it hands back is all of it.
+        if let Some(record_arn) = state.stored_record_arn(&input.record_arn) {
+            state.associations.remove(&record_arn);
+            // What this call removes is the ASSOCIATION, not the record it was keyed by: the
+            // record is still there, so what the call that created the RECORD answered is
+            // still an answer this service served and a replay of its `@idempotencyToken` is
+            // still a replay. Only the association's own binding is of no use to anybody now,
+            // so only the answers remembered under the operation that created it are
+            // forgotten.
+            state.forget_idempotency_of(
+                <super::associate_publisher::AssociatePublisher<Eng> as smithy_server_runtime::Operation>::NAME,
+                &record_arn,
+            );
+        }
 
         Ok(DisassociatePublisherOutput)
     }

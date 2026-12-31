@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDomainVerification
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDomainVerification`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Deletes one stored domain verification, so the domain can be verified again and a later
+//! read of the verification reports that it is not there.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDomainVerification::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -138,29 +133,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "DeleteDomainVerification";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_DOMAIN_VERIFICATION_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_DOMAIN_VERIFICATION_OUTPUT_SCHEMA;
-    /// `DeleteDomainVerificationResponse` models NO member, so a success here would carry
-    /// nothing for a client to read: the no-content success, as on every other route of
-    /// this service whose output structure is empty. This handler has no success path yet,
-    /// so the status is declared for the one it will have.
-    const SUCCESS_STATUS: u16 = 204u16;
+    /// `DeleteDomainVerificationResponse` models NO member, so a success here carries
+    /// nothing for a client to read — but the model declares `@http(code: 200)` on THIS
+    /// delete, unlike the 204 its siblings declare
+    /// (`smithy_query(query="operation",operation="DeleteDomainVerification")`), so the
+    /// status is the one the model states for this route.
+    const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
         &self,
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDomainVerification` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDomainVerificationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDomainVerification"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteDomainVerificationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the vpc-lattice state store is unavailable".to_string(),
+                        retry_after_seconds: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+        let Some(id) = store
+            .domain_verification(&input.domain_verification_identifier)
+            .map(|verification| verification.id.clone())
+        else {
+            // The DELETE path words this refusal its own way; see
+            // `crate::state::domain_verification_delete_not_found`.
+            return Err(
+                DeleteDomainVerificationErrorModeled::ResourceNotFoundException(
+                    crate::state::domain_verification_delete_not_found(
+                        &input.domain_verification_identifier,
+                    ),
+                )
+                .into(),
+            );
+        };
+        // The one removal path, which also releases the domain name this verification held,
+        // so the domain can be verified again.
+        store.remove_domain_verification(&id);
+        // The model gives this response no members; the status is the whole answer.
+        Ok(DeleteDomainVerificationOutput {})
     }
 }

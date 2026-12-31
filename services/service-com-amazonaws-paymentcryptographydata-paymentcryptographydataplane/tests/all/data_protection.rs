@@ -88,6 +88,15 @@ mod as2805_kek_validation;
 #[path = "data_protection/card_data_families.rs"]
 mod card_data_families;
 
+/// Which KEY each family of card data is computed under, over the same helpers.
+#[path = "data_protection/card_data_keys.rs"]
+mod card_data_keys;
+
+/// How an asymmetric decryption that recovered no plaintext is stated, over the same
+/// helpers.
+#[path = "data_protection/asymmetric_decrypt_failure.rs"]
+mod asymmetric_decrypt_failure;
+
 /// What the PIN data operations require of the inputs a PIN block is built from, over the
 /// same emulator and the same PIN helpers.
 #[path = "data_protection/pin_block_inputs.rs"]
@@ -3844,14 +3853,6 @@ async fn re_encrypt_data_moves_a_ciphertext_from_one_key_to_another() {
             plain_text_bytes: 16,
         },
         ReEncryptRow {
-            case: "one symmetric key onto another of a different cipher",
-            incoming: network.arn.clone(),
-            incoming_attributes: symmetric_tdes.clone(),
-            outgoing: acquirer.clone(),
-            outgoing_attributes: symmetric_aes.clone(),
-            plain_text_bytes: 16,
-        },
-        ReEncryptRow {
             case: "an asymmetric ciphertext onto a symmetric key",
             incoming: pair.arn.clone(),
             incoming_attributes: asymmetric.clone(),
@@ -3946,6 +3947,56 @@ async fn re_encrypt_data_moves_a_ciphertext_from_one_key_to_another() {
             string(&decrypted, "PlainText"),
             plain_text,
             "case {case:?}: a decrypt under the outgoing key must recover the plaintext"
+        );
+    }
+
+    // A move whose two legs BOTH name the symmetric scheme asks for a symmetric data
+    // encryption key on either side, which is not a pairing this operation admits — so it
+    // is refused naming the incoming key, whichever symmetric ciphers the two keys work in.
+    let symmetric_pairs: Vec<(&str, &Key, Value, &Key, Value)> = vec![
+        (
+            "one symmetric key onto another of a different cipher",
+            &network,
+            symmetric_tdes.clone(),
+            &acquirer,
+            symmetric_aes.clone(),
+        ),
+        (
+            "one symmetric key onto another of the same cipher",
+            &network,
+            symmetric_tdes.clone(),
+            &network,
+            symmetric_tdes.clone(),
+        ),
+    ];
+    for (case, incoming, incoming_attributes, outgoing, outgoing_attributes) in symmetric_pairs {
+        let encrypted = ok_data(
+            &router,
+            &encrypt_uri(&incoming.arn),
+            &json!({"PlainText": hex_data(16), "EncryptionAttributes": incoming_attributes}),
+        )
+        .await;
+        let (status, parsed) = data(
+            &router,
+            &reencrypt_uri(&incoming.arn),
+            &json!({
+                "OutgoingKeyIdentifier": outgoing.arn,
+                "CipherText": string(&encrypted, "CipherText"),
+                "IncomingEncryptionAttributes": incoming_attributes,
+                "OutgoingEncryptionAttributes": outgoing_attributes,
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&parsed).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected a 400 ValidationException, got {status} {parsed}"
+        );
+        assert_eq!(
+            error_message(&parsed),
+            invalid_key_usage(&incoming.arn),
+            "case {case:?}: expected the one key-usage sentence over the INCOMING key, \
+             got {parsed}"
         );
     }
 }

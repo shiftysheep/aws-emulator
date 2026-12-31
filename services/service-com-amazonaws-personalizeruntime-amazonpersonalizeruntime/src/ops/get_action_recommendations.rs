@@ -205,6 +205,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    a resource: the value the caller sent measured against the bound it has to
         //    satisfy.
         //
+        //    FIRST, the modelled constraints on the request's MAP entries the boundary walk
+        //    does not measure: a map's KEY, which that walk captures as a path segment and
+        //    never checks ([`crate::state::map_key_clause`]). They are constraints of the
+        //    MODEL, so they are answered in the boundary's own envelope and code and ahead of
+        //    every rule this handler measures — a key the model does not admit is a malformed
+        //    request whatever campaign it names. This operation takes one map, its
+        //    `filterValues`.
+        if let Some(message) = registry::map_key_refusal(&[registry::map_key_clause(
+            registry::FILTER_VALUES_PATH,
+            input.filter_values.as_ref(),
+        )]) {
+            return Err(GetActionRecommendationsError::validation(message));
+        }
+        //
         //    How many results to compute is the value the caller sent against the
         //    documented maximum ("The default is 5. The maximum is 100."), both facts
         //    about the request — so it is answered first, exactly as the boundary answers

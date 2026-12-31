@@ -27,6 +27,8 @@
 //! runs one, the kind of unresolvable reference, the kind of ARN, the kind of
 //! stale version, and the cluster's state and kind.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
     BAD_REQUEST_MESSAGE, CLUSTER_ARN_MEMBER, OPERATION_STATE_COMPLETE, OPERATION_STATE_IN_PROGRESS,
@@ -35,9 +37,9 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    assert_cluster_state_refusal, assert_configuration_arn_resolves_to_nothing, pct,
-    poll_until_active, sleep_past_activation, ClusterRequest, ConfigurationRequest, Emulator, Reply,
-    ACCOUNT, REGION,
+    assert_cluster_state_refusal, assert_configuration_arn_resolves_to_nothing, hold_until, pct,
+    poll_until_active, sleep_past_activation, ClusterRequest, ConfigurationRequest, Emulator, Owed,
+    Reply, ACCOUNT, HELD_WINDOW, REGION,
 };
 
 /// `PUT /v1/clusters/{ClusterArn}/configuration` — the route this suite drives,
@@ -208,7 +210,10 @@ async fn an_update_lands_the_named_revision_once_the_clock_owes_it() {
         // The change comes due with the operation the call filed, not with the
         // call: a reader in between sees the cluster UPDATING under that operation,
         // still running the configuration it had — while the VERSION the accepted
-        // update generated is already the one a further change must quote.
+        // update generated is already the one a further change must quote. The
+        // window is held open by the instant the service stored for it, so every
+        // read below is taken inside it however long the reads before it take.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), HELD_WINDOW);
         let rolling = emulator.describe(&arn).await;
         assert_eq!(
             (
@@ -275,6 +280,9 @@ async fn an_update_lands_the_named_revision_once_the_clock_owes_it() {
             operation.at("/clusterOperationInfo/sourceClusterInfo")
         );
 
+        // The window ENDS once the operation is due, which the next read
+        // materialises.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), Duration::ZERO);
         poll_until_active(&emulator, &arn, case).await;
         let after = emulator.describe(&arn).await;
         assert_eq!(
@@ -660,8 +668,10 @@ async fn a_stale_version_or_an_unupdatable_cluster_is_refused() {
     );
 
     // A cluster still being provisioned has no settled configuration to update.
+    // The phase is held open by the instant the service stored for the activation,
+    // so the update is made inside it however long the read before it takes.
     let creating = emulator
-        .create_ok(&ClusterRequest::named("still-creating"))
+        .create_held_creating(&ClusterRequest::named("still-creating"))
         .await;
     let creating_version = current_version(&emulator, &creating).await;
     let reply = apply_revision(
@@ -675,7 +685,12 @@ async fn a_stale_version_or_an_unupdatable_cluster_is_refused() {
     // The refusal is about the STATE the cluster is in, which the service words in
     // one sentence naming the states a change is accepted from.
     assert_cluster_state_refusal(&reply, "creating");
-    sleep_past_activation();
+    hold_until(
+        &emulator,
+        Owed::ClusterActivation(&creating),
+        Duration::ZERO,
+    );
+    poll_until_active(&emulator, &creating, "creating").await;
     assert_eq!(
         reported_configuration(&emulator, &creating).await,
         (None, None),

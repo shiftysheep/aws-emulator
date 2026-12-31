@@ -28,7 +28,7 @@ use crate::ops::types::{
     AccessControlAttribute, AccountAssignment, AccountAssignmentForPrincipal,
     AccountAssignmentOperationStatus,
     AccountAssignmentOperationStatusMetadata, Application, ApplicationAssignment,
-    ApplicationProvider, AttachedManagedPolicy, AuthenticationMethod,
+    ApplicationProvider, AssignmentConfig, AttachedManagedPolicy, AuthenticationMethod,
     CustomerManagedPolicyReference, DisplayData, EncryptionConfigurationDetails, Grant,
     InstanceAccessControlAttributeConfiguration, InstanceMetadata, InstanceState,
     PermissionSet, PermissionSetProvisioningStatus, PermissionSetProvisioningStatusMetadata,
@@ -59,6 +59,18 @@ pub use tag_requests::*;
 /// stays the path both of them share.
 mod sign_in_options;
 pub use sign_in_options::*;
+
+/// The access portal options an application's record holds. Re-exported, so
+/// `crate::state::portal_options_record` stays the path the create that stores them asks it
+/// through.
+mod portal_options;
+pub use portal_options::*;
+
+/// The resolution every `Date` member this service reports is rendered at. Re-exported, so
+/// `crate::state::reported_date` stays the path every projection of a stored instant asks it
+/// through.
+mod reported_dates;
+pub use reported_dates::*;
 
 /// Where the published catalog addresses the portal icon of an application-provider catalog
 /// entry. Re-exported, so `crate::state::published_icon_url` and friends stay the paths the two
@@ -1476,11 +1488,15 @@ impl Region {
     }
 
     /// This Region as the modeled `RegionMetadata` shape.
+    ///
+    /// `AddedDate` is reported at the resolution the service publishes a `Date` at
+    /// ([`reported_date`]); the record keeps the instant the call that added the Region
+    /// stamped.
     pub fn to_shape(&self) -> RegionMetadata {
         RegionMetadata {
             region_name: Some(self.region_name.clone()),
             status: Some(self.status.clone()),
-            added_date: Some(self.added_date),
+            added_date: Some(reported_date(self.added_date)),
             is_primary_region: self.is_primary_region,
         }
     }
@@ -1514,6 +1530,15 @@ pub struct Instance {
     /// than decided per read. `InstanceMetadata` (what `ListInstances` projects) carries
     /// no such member, so only `DescribeInstance` reports it.
     pub permission_sets_enabled: bool,
+    /// Whether this instance propagates a trusted identity the SIMPLIFIED way, as the
+    /// `SimplifiedTrustedIdentityPropagationEnabled` member of a reported instance says.
+    ///
+    /// Held per instance for the same reason as [`Self::permission_sets_enabled`]: it is a
+    /// property of the instance, not of the read. No operation of this service's surface
+    /// takes it — `CreateInstance` carries no member for it and `UpdateInstance`'s input
+    /// declares none either — so an instance this service enables starts with the
+    /// simplification OFF and nothing here turns it on.
+    pub simplified_trusted_identity_propagation_enabled: bool,
     /// The encryption configuration this instance's data at rest is encrypted under.
     /// Never absent: an instance is encrypted from the moment it exists, under the
     /// Amazon Web Services owned key default
@@ -1591,6 +1616,9 @@ impl Instance {
             // What this KIND of instance starts with; `UpdateInstance` can enable
             // permission sets on an instance that starts without them.
             permission_sets_enabled: instance_type.permission_sets_enabled(),
+            // No operation of this service takes the trusted-identity-propagation
+            // simplification, so an instance this service enables starts without it.
+            simplified_trusted_identity_propagation_enabled: false,
             // An instance is encrypted at rest from the moment it exists, and
             // `CreateInstance` takes no encryption configuration to say otherwise, so it
             // starts under the Amazon Web Services owned key default; `UpdateInstance`
@@ -1800,7 +1828,7 @@ impl Instance {
             identity_store_arn: Some(self.identity_store_arn.clone()),
             owner_account_id: Some(self.owner_account_id.clone()),
             name: self.name.clone(),
-            created_date: Some(self.created_date),
+            created_date: Some(reported_date(self.created_date)),
             status: Some(self.status.clone()),
             status_reason: None,
             primary_region: Some(self.primary_region.clone()),
@@ -2277,7 +2305,7 @@ impl PermissionSetRecord {
             name: Some(self.name.clone()),
             permission_set_arn: Some(self.permission_set_arn.clone()),
             description: self.description.clone(),
-            created_date: Some(self.created_date),
+            created_date: Some(reported_date(self.created_date)),
             session_duration: self.session_duration.clone(),
             relay_state: self.relay_state.clone(),
         }
@@ -2520,6 +2548,12 @@ impl ApplicationRecord {
     /// exactly when the record holds one; everything else is always stored and always
     /// reported. Nothing the create was given beyond the modelled members (its `Tags`,
     /// its `ClientToken`) belongs to this view.
+    ///
+    /// `AssignmentConfig` is the application's ASSIGNMENT configuration — the same stored
+    /// `AssignmentRequired` [`Self::assignment_required`] holds and
+    /// `GetApplicationAssignmentConfiguration` reports — so an application a
+    /// `PutApplicationAssignmentConfiguration` reconfigured is reported with the value that
+    /// put stored, and the two reads of one configuration cannot disagree.
     pub fn to_shape(&self) -> Application {
         Application {
             application_arn: Some(self.application_arn.clone()),
@@ -2531,8 +2565,11 @@ impl ApplicationRecord {
             status: Some(self.status.clone()),
             portal_options: Some(self.portal_options.clone()),
             description: self.description.clone(),
-            created_date: Some(self.created_date),
+            created_date: Some(reported_date(self.created_date)),
             created_from: Some(self.created_from.clone()),
+            assignment_config: Some(AssignmentConfig {
+                assignment_required: Some(self.assignment_required),
+            }),
         }
     }
 
@@ -2677,7 +2714,7 @@ impl AssignmentOperationRecord {
         AccountAssignmentOperationStatusMetadata {
             status: Some(self.status(now).to_string()),
             request_id: Some(self.request_id.clone()),
-            created_date: Some(self.created_date),
+            created_date: Some(reported_date(self.created_date)),
         }
     }
 
@@ -2694,7 +2731,7 @@ impl AssignmentOperationRecord {
             permission_set_arn: Some(self.permission_set_arn.clone()),
             principal_type: Some(self.principal_type.clone()),
             principal_id: Some(self.principal_id.clone()),
-            created_date: Some(self.created_date),
+            created_date: Some(reported_date(self.created_date)),
         }
     }
 
@@ -2711,7 +2748,7 @@ impl AssignmentOperationRecord {
         AccountAssignmentOperationStatus {
             status: Some(self.status(now).to_string()),
             request_id: Some(self.request_id.clone()),
-            created_date: Some(self.created_date),
+            created_date: Some(reported_date(self.created_date)),
             failure_reason: None,
             target_id: None,
             target_type: None,
@@ -2796,7 +2833,7 @@ impl PermissionSetProvisioningRecord {
             account_id: self.account_id.clone(),
             permission_set_arn: Some(self.permission_set_arn.clone()),
             failure_reason: self.failure_reason.clone(),
-            created_date: Some(self.created_date),
+            created_date: Some(reported_date(self.created_date)),
         }
     }
 
@@ -2812,7 +2849,7 @@ impl PermissionSetProvisioningRecord {
         PermissionSetProvisioningStatusMetadata {
             status: Some(self.status(now).to_string()),
             request_id: Some(self.request_id.clone()),
-            created_date: Some(self.created_date),
+            created_date: Some(reported_date(self.created_date)),
         }
     }
 

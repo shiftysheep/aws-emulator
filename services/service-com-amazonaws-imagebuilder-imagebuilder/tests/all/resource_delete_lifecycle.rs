@@ -248,8 +248,8 @@ fn required_resource_message(resource_type: &str, arn: &str) -> String {
     format!("The following required resource '{resource_type}' cannot be found: '{arn}'.")
 }
 
-/// The not-found report a CONFIGURATION's own read carries, quoting the
-/// ARN the request named, which the infrastructure family's own delete words the same way.
+/// The not-found report the INFRASTRUCTURE configuration's own read carries, quoting the
+/// ARN the request named, which that family's own delete words the same way.
 fn configuration_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -403,8 +403,8 @@ struct Dependent {
     /// The report a READ answers once it is gone.
     missing: String,
     /// The report a REPEAT DELETE answers once it is gone: the read's own sentence for every
-    /// kind but the distribution configuration, whose delete names the kind its ARN identifies
-    /// where its read quotes the ARN alone.
+    /// kind, the infrastructure configuration quoting its ARN alone on both routes and every
+    /// other kind naming the kind its ARN identifies on both.
     missing_on_delete: String,}
 
 #[tokio::test]

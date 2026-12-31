@@ -199,20 +199,46 @@ pub fn install_builtin_modules(ctx: &Ctx<'_>) -> Result<(), String> {
 /// The built-in module `name`, or nothing for a specifier naming none — which is what makes
 /// `require` refuse that specifier by name.
 ///
-/// The module is this crate's own source, evaluated in the run's engine: no path is opened and
-/// no text of the caller's reaches it. The `crypto` module's host computations are set as
-/// globals immediately before its source is evaluated, and that source captures and DELETES
-/// them, so the running code reaches them only through the module's own closures.
+/// The module is this crate's own source, or the source this emulator keeps once for every
+/// service that runs guest JavaScript, evaluated in the run's engine: no path is opened and no
+/// text of the caller's reaches it. The `crypto` module's host computations, and the text
+/// codings the shared byte container's seam is bound to, are set as globals immediately before
+/// the source that needs them is evaluated, and that source captures and DELETES them, so the
+/// running code reaches them only through the module's own closures.
+///
+/// The codings seam is served whatever the runtime, because it is the CONTAINER's own and
+/// carries nothing but the hex and base64 both runtimes' `crypto` module already answers with;
+/// what the later runtime alone provides is the container itself, as a global
+/// ([`super::function_buffer::install_buffer`]).
 fn built_module<'js>(ctx: Ctx<'js>, name: String) -> ::rquickjs::Result<Option<Value<'js>>> {
-    let source = match name.as_str() {
+    match name.as_str() {
         CRYPTO_MODULE => {
             install_digest_computations(&ctx)?;
-            CRYPTO_SOURCE
+            ctx.eval::<Value<'js>, _>(CRYPTO_SOURCE).map(Some)
         }
-        QUERYSTRING_MODULE => QUERYSTRING_SOURCE,
-        _ => return Ok(None),
-    };
-    ctx.eval::<Value<'js>, _>(source).map(Some)
+        QUERYSTRING_MODULE => ctx.eval::<Value<'js>, _>(QUERYSTRING_SOURCE).map(Some),
+        // The seam the shared byte container requires its two text codings through.
+        super::function_buffer::TEXT_CODINGS_MODULE => {
+            super::function_buffer::install_text_codings(&ctx)?;
+            ctx.eval::<Value<'js>, _>(core_module_source(
+                super::function_buffer::CODINGS_SOURCE,
+            ))
+            .map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// A module written the way a CORE module is written — its body assigning to `exports` — as the
+/// expression that evaluates it and answers what it exported.
+///
+/// The shared sources this emulator keeps for every service that runs guest JavaScript are
+/// written in that form, so they are evaluated in it rather than rewritten here.
+pub(super) fn core_module_source(source: &str) -> String {
+    format!(
+        "(function () {{\nconst module = {{ exports: {{}} }};\nconst exports = module.exports;\n\
+         {source}\nreturn module.exports;\n}})()"
+    )
 }
 
 /// Hand the `crypto` module's host computations to the engine, as the globals
@@ -307,13 +333,17 @@ const CRYPTO_SOURCE: &str = r#"
     delete globalThis.__cfHostEncodeDigest;
 
     // The algorithm named, as this runtime spells it. A name it does not provide is refused
-    // here, where the hash object is created, rather than when a digest is asked for.
+    // here, where the hash object is created, rather than when a digest is asked for — as the
+    // kind of failure an unsupported algorithm is, naming the algorithm that was asked for.
+    var unsupported = function (named) {
+        return new TypeError('not supported algorithm: "' + String(named) + '"');
+    };
     var algorithmOf = function (named) {
         var wanted = String(named).toLowerCase();
         for (var index = 0; index < algorithms.length; index += 1) {
             if (algorithms[index] === wanted) { return algorithms[index]; }
         }
-        throw new Error("Digest method not supported");
+        throw unsupported(named);
     };
 
     // The bytes one `update` hands over: a string under the encoding the call names, or the
@@ -360,7 +390,7 @@ const CRYPTO_SOURCE: &str = r#"
         if (this.done) { throw new Error("Digest already called"); }
         this.done = true;
         var computed = hostDigest(this.algorithm, this.parts);
-        if (computed === undefined) { throw new Error("Digest method not supported"); }
+        if (computed === undefined) { throw unsupported(this.algorithm); }
         return encodedDigest(computed, encoding);
     };
 
@@ -379,7 +409,7 @@ const CRYPTO_SOURCE: &str = r#"
         if (this.done) { throw new Error("Digest already called"); }
         this.done = true;
         var computed = hostKeyedDigest(this.algorithm, this.key, this.parts);
-        if (computed === undefined) { throw new Error("Digest method not supported"); }
+        if (computed === undefined) { throw unsupported(this.algorithm); }
         return encodedDigest(computed, encoding);
     };
 

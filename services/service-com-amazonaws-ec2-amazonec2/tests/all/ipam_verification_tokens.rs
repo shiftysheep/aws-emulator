@@ -27,6 +27,9 @@
 //! * a delete answers the token in the transient state the catalog carries and TAKES it, so the
 //!   id resolves to nothing from then on — a second delete, and a describe, each report it
 //!   absent — and a token cannot outlive the IPAM that created it;
+//! * a minted token's `NotAfter` is ONE PUBLISHED VALIDITY after the instant it was created,
+//!   whichever IPAM created it and whatever else the request carried, and the `Status` a read
+//!   reports is derived from that instant rather than stored beside it;
 //! * a dry run of any of the three reports that outcome and changes nothing.
 //!
 //! Each table row is a distinct input along what those rules generalise over: how many tags the
@@ -47,8 +50,9 @@ use ec2::state::{
     IPAM_VERIFICATION_TOKEN_ID_KIND, IPAM_VERIFICATION_TOKEN_ID_PREFIX,
     IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE,
     IPAM_VERIFICATION_TOKEN_STATE_CREATE_IN_PROGRESS,
-    IPAM_VERIFICATION_TOKEN_STATE_DELETE_IN_PROGRESS, IPAM_VERIFICATION_TOKEN_STATUS_VALID,
-    IPAM_VERIFICATION_TOKEN_VALIDITY, RESOURCE_TYPE_IPAM_EXTERNAL_RESOURCE_VERIFICATION_TOKEN,
+    IPAM_VERIFICATION_TOKEN_STATE_DELETE_IN_PROGRESS, IPAM_VERIFICATION_TOKEN_STATUS_EXPIRED,
+    IPAM_VERIFICATION_TOKEN_STATUS_VALID,
+    RESOURCE_TYPE_IPAM_EXTERNAL_RESOURCE_VERIFICATION_TOKEN,
     TRANSITION_DELAY, id_not_found_message, invalid_id_message,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -383,11 +387,16 @@ fn the_asserted_words_are_the_models_own() {
              {IPAM_EXTERNAL_RESOURCE_VERIFICATION_TOKEN_STATE_VALUES:?}"
         );
     }
-    assert!(
-        TOKEN_STATE_VALUES.contains(&IPAM_VERIFICATION_TOKEN_STATUS_VALID),
-        "expected {IPAM_VERIFICATION_TOKEN_STATUS_VALID:?} to be a member of the modelled \
-         TokenState catalog, which carries {TOKEN_STATE_VALUES:?}"
-    );
+    for status in [
+        IPAM_VERIFICATION_TOKEN_STATUS_VALID,
+        IPAM_VERIFICATION_TOKEN_STATUS_EXPIRED,
+    ] {
+        assert!(
+            TOKEN_STATE_VALUES.contains(&status),
+            "expected {status:?} to be a member of the modelled TokenState catalog, which \
+             carries {TOKEN_STATE_VALUES:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -536,8 +545,10 @@ async fn create_stores_the_token_the_request_describes() {
              got {value:?}"
         );
 
-        // The expiration: one validity span from the mint, which is far enough out that no
-        // assertion here depends on how fast the host runs.
+        // The expiration: one PUBLISHED validity span from the mint, stated independently of
+        // the service's own constant ([`PUBLISHED_TOKEN_VALIDITY`]), so no assertion in this
+        // file agrees with a wrong span by construction. The span is far enough out that
+        // nothing here depends on how fast the host runs.
         let not_after = token
             .not_after
             .clone()
@@ -545,13 +556,13 @@ async fn create_stores_the_token_the_request_describes() {
         let expires_at = as_timestamp(&not_after).unwrap_or_else(|| {
             panic!("case {case:?}: the expiration must be a timestamp, got {not_after:?}")
         });
-        let now = ::aws_smithy_types::DateTime::from(SystemTime::now()).as_secs_f64();
-        let validity = IPAM_VERIFICATION_TOKEN_VALIDITY.as_secs_f64();
-        let slack = Duration::from_secs(3600).as_secs_f64();
+        let now = instant_of(SystemTime::now());
+        let validity = PUBLISHED_TOKEN_VALIDITY.as_secs_f64();
+        let slack = validity_slack().as_secs_f64();
         assert!(
             expires_at > now + validity - slack && expires_at < now + validity + slack,
-            "case {case:?}: expected an expiration about {validity}s out, got {expires_at} \
-             against {now}"
+            "case {case:?}: expected an expiration one published validity ({validity}s) out, \
+             got {expires_at} against {now}"
         );
 
         // What the request decided, carried through.
@@ -1132,4 +1143,205 @@ async fn a_dry_run_reports_the_outcome_and_changes_nothing() {
         vec![without_state(&minted)],
         "expected the one token the mint stored, unchanged, got {body}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// How long a minted token's value stays usable
+// ---------------------------------------------------------------------------
+
+/// The span between a mint and the `NotAfter` it reports, WRITTEN OUT here rather than read off
+/// the service's own constant.
+///
+/// "Token expiration" is all the model says of the member
+/// (`smithy_query(query="doc",shape="IpamExternalResourceVerificationToken",member="NotAfter")`),
+/// so the span is runtime behaviour: a token AWS mints stops being presentable fourteen days
+/// after it was created, the validity the Amazon VPC IPAM guide publishes for an external
+/// resource verification token. Stating it independently is what makes the assertion below a
+/// check of the LIFETIME rather than of whatever span the implementation happens to hold — the
+/// sibling assertion in `create_stores_the_token_the_request_describes` compares against the
+/// service's own constant, so it agrees with a wrong span by construction.
+const PUBLISHED_TOKEN_VALIDITY: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// How far the reported expiration may lie outside the bracket the create was made inside.
+///
+/// The create is bracketed by two readings of this host's clock, so the only slack the rule
+/// itself needs is what a timestamp loses to rendering. This is far larger than that and far
+/// SMALLER than any other span this emulator could plausibly hold — half the published validity
+/// is days out — so an assertion that passes here is about the published lifetime and never
+/// about how fast the host runs.
+fn validity_slack() -> Duration {
+    Duration::from_secs(5 * 60)
+}
+
+/// One row of the lifetime table: the IPAM the mint names and what the request carries beside
+/// it, which is everything the rule generalises over.
+struct LifetimeCase {
+    /// What names this row in an assertion.
+    case: &'static str,
+    /// Which of the two IPAMs the row mints against — a token's lifetime is the service's, not
+    /// a fact of the IPAM it was created by.
+    second_ipam: bool,
+    /// The tags the request names, if any.
+    tags: Vec<(&'static str, &'static str)>,
+    /// The `ClientToken` the request carries, if any.
+    client_token: Option<&'static str>,
+}
+
+/// RULE: every token this service mints reports a `NotAfter` ONE PUBLISHED VALIDITY after the
+/// instant it was created ([`PUBLISHED_TOKEN_VALIDITY`]), whichever IPAM created it and whatever
+/// else the request carried — and the `Status` a read reports is DERIVED from that instant:
+/// `valid` while it is still ahead, `expired` from it onwards.
+///
+/// Why a client cares: a client that re-verifies an externally advertised resource schedules the
+/// next verification off this member, so a token whose expiration is a different span from the
+/// create has it plan its renewal against a deadline the real service does not hold.
+#[tokio::test]
+async fn a_minted_token_expires_one_published_validity_after_the_create() {
+    let (router, engine) = super::ec2_query::emulator();
+    let ipam = create_ipam("the lifetime table's first IPAM", &router).await;
+    let other = create_ipam("the lifetime table's second IPAM", &router).await;
+
+    let cases = vec![
+        LifetimeCase {
+            case: "a bare mint",
+            second_ipam: false,
+            tags: Vec::new(),
+            client_token: None,
+        },
+        LifetimeCase {
+            case: "a second mint of the same IPAM",
+            second_ipam: false,
+            tags: vec![("Env", "test")],
+            client_token: None,
+        },
+        LifetimeCase {
+            case: "a mint of another IPAM",
+            second_ipam: true,
+            tags: Vec::new(),
+            client_token: None,
+        },
+        LifetimeCase {
+            case: "a mint naming a client token",
+            second_ipam: true,
+            tags: vec![("Env", "test"), ("Team", "network")],
+            client_token: Some("lifetime-client-token"),
+        },
+    ];
+
+    // The id and the expiration of every token minted below, so the replay and the status
+    // boundary read them back rather than minting again.
+    let mut minted: Vec<(String, f64)> = Vec::new();
+    for row in &cases {
+        let case = row.case;
+        let ipam_id = if row.second_ipam { &other.id } else { &ipam.id };
+        let mut params = vec![param("IpamId", ipam_id)];
+        params.extend(tag_params(&row.tags));
+        if let Some(client_token) = row.client_token {
+            params.push(param("ClientToken", client_token));
+        }
+        // The create is BRACKETED: the instant the token was created lies between these two
+        // readings, so the expiration is judged against the span and not against a date.
+        let before = SystemTime::now();
+        let body = ok(case, &router, CREATE, &params).await;
+        let after = SystemTime::now();
+        let token = reported_token(case, &body);
+        let id = token_id(case, &token);
+        let reported = token
+            .not_after
+            .clone()
+            .unwrap_or_else(|| panic!("case {case:?}: the token carries no expiration: {token:?}"));
+        let expires_at = as_timestamp(&reported).unwrap_or_else(|| {
+            panic!("case {case:?}: the expiration must be a timestamp, got {reported:?}")
+        });
+        let earliest =
+            instant_of(before + PUBLISHED_TOKEN_VALIDITY) - validity_slack().as_secs_f64();
+        let latest = instant_of(after + PUBLISHED_TOKEN_VALIDITY) + validity_slack().as_secs_f64();
+        assert!(
+            (earliest..=latest).contains(&expires_at),
+            "case {case:?}: expected an expiration one published validity \
+             ({PUBLISHED_TOKEN_VALIDITY:?}) after the create, so within [{earliest}, {latest}], \
+             got {expires_at} ({reported:?})"
+        );
+        minted.push((id, expires_at));
+    }
+
+    // A REPLAY of the client token answers the token that `ClientToken` already minted, so it
+    // reports that token's own expiration rather than a fresh validity dated from the replay.
+    let replayed_case = "a replay of the client token";
+    let at = cases
+        .iter()
+        .position(|row| row.client_token.is_some())
+        .unwrap_or_else(|| panic!("case {replayed_case:?}: the table must carry a client token"));
+    let row = &cases[at];
+    let client_token = row
+        .client_token
+        .unwrap_or_else(|| panic!("case {replayed_case:?}: that row must carry a client token"));
+    let ipam_id = if row.second_ipam { &other.id } else { &ipam.id };
+    let mut params = vec![param("IpamId", ipam_id)];
+    params.extend(tag_params(&row.tags));
+    params.push(param("ClientToken", client_token));
+    let body = ok(replayed_case, &router, CREATE, &params).await;
+    let replayed = reported_token(replayed_case, &body);
+    let (client_token_id, client_token_expiry) = minted
+        .get(at)
+        .cloned()
+        .unwrap_or_else(|| panic!("case {replayed_case:?}: the table minted no token"));
+    assert_eq!(
+        token_id(replayed_case, &replayed),
+        client_token_id,
+        "case {replayed_case:?}: one client token names the one token it minted, got {replayed:?}"
+    );
+    let replayed_expiry = replayed
+        .not_after
+        .as_deref()
+        .and_then(as_timestamp)
+        .unwrap_or_else(|| panic!("case {replayed_case:?}: no expiration on {replayed:?}"));
+    assert!(
+        (replayed_expiry - client_token_expiry).abs() < 1.0,
+        "case {replayed_case:?}: expected the expiration the mint gave that token \
+         ({client_token_expiry}), got {replayed_expiry}"
+    );
+
+    // ... and the STATUS is derived from that instant rather than stored beside it: a token
+    // whose expiration has passed is `expired`, and one whose expiration is still ahead is
+    // `valid` — asserted by DATING the stored instant rather than by waiting for one to pass.
+    let (expiring_id, _) = minted
+        .first()
+        .cloned()
+        .unwrap_or_else(|| panic!("the table minted no token"));
+    {
+        let state = ec2::state::service_state(&*engine).expect("the EC2 store");
+        let mut store = state.lock();
+        let token = store
+            .ipam_verification_tokens
+            .get_mut(&expiring_id)
+            .unwrap_or_else(|| panic!("the store must hold the token {expiring_id}"));
+        token.not_after = Some(::aws_smithy_types::DateTime::from(
+            SystemTime::now() - Duration::from_secs(1),
+        ));
+    }
+    for (case, id, wanted) in [
+        (
+            "a token whose expiration has passed",
+            expiring_id.clone(),
+            IPAM_VERIFICATION_TOKEN_STATUS_EXPIRED,
+        ),
+        (
+            "a token whose expiration is still ahead",
+            client_token_id,
+            IPAM_VERIFICATION_TOKEN_STATUS_VALID,
+        ),
+    ] {
+        let token = describe_one(case, &router, &id).await;
+        assert_eq!(
+            token.status.as_deref(),
+            Some(wanted),
+            "case {case:?}: expected the status its expiration implies, got {token:?}"
+        );
+    }
+}
+
+/// `at` as the number of seconds a reported timestamp is compared in.
+fn instant_of(at: SystemTime) -> f64 {
+    ::aws_smithy_types::DateTime::from(at).as_secs_f64()
 }

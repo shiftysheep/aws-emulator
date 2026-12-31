@@ -1677,14 +1677,16 @@ mod describe_launch_template_versions {
         let refusals: Vec<RefusalRow> = vec![
             ("no template and no version", Vec::new(), "MissingParameter"),
             (
+                // A version NUMBER is a value this parameter cannot take across the account,
+                // which EC2 answers for the VALUE rather than for a combination of members.
                 "a number, which names no version across the account",
                 indexed("LaunchTemplateVersion", &["1"]),
-                "InvalidParameterCombination",
+                "InvalidParameterValue",
             ),
             (
                 "a number beside an alias",
                 indexed("LaunchTemplateVersion", &["$Latest", "2"]),
-                "InvalidParameterCombination",
+                "InvalidParameterValue",
             ),
         ];
         for (case, params, expected) in refusals {

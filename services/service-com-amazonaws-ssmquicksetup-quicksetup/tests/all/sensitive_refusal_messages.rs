@@ -26,7 +26,7 @@
 //! operation the request reaches, the sensitive key's casing and tail, the sensitive
 //! value's length and punctuation, how many entries one request carries, and — on the
 //! echoing side — the kind of value a non-sensitive member refuses (a tag key, a
-//! configuration type, a configuration version, an account id, a role ARN).
+//! configuration version, an account id, a role ARN).
 
 use std::collections::BTreeMap;
 
@@ -291,15 +291,20 @@ async fn a_non_sensitive_member_refusal_names_the_refused_value() {
         &answer,
     );
 
-    // A configuration type the catalog does not publish.
+    // A deployment target this service cannot serve: an account id of the wrong form, on
+    // the non-sensitive parameter map.
     let mut definition = published_definition();
-    definition["Type"] = json!("AWSQuickSetupType-NoSuchTemplate");
-    let case = "an unpublished configuration type";
+    definition["Parameters"] = json!({
+        "TargetAccounts": "12345",
+        "TargetRegions": "us-east-1",
+    });
+    let case = "a malformed deployment account id";
     let (status, answer) = create_definition(&router, definition, None).await;
-    let message = assert_validation_refusal(case, "ConfigurationDefinitions.Type", status, &answer);
+    let message =
+        assert_validation_refusal(case, "ConfigurationDefinitions.Parameters", status, &answer);
     assert!(
-        message.contains("'AWSQuickSetupType-NoSuchTemplate'"),
-        "case {case:?}: the refusal must name the refused type, got {message:?}"
+        message.contains("'12345'"),
+        "case {case:?}: the refusal must name the refused account id, got {message:?}"
     );
 
     // A configuration version the published type does not offer.

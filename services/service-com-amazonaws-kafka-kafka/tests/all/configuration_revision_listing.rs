@@ -20,7 +20,7 @@
 
 use serde_json::Value;
 
-use super::kafka_harness::{pct, Emulator, Reply, REGION};
+use super::kafka_harness::{assert_configuration_reference_is_gone, pct, Emulator, Reply, REGION};
 
 /// The page size `ListConfigurationRevisions` may be asked for, from the `range`
 /// on the model's `MaxResults` shape (1..100,
@@ -416,48 +416,34 @@ async fn a_next_token_this_listing_did_not_mint_is_refused() {
 }
 
 /// RULE: the configuration is named by ARN, so an `Arn` that resolves to no
-/// configuration of this endpoint's region is refused HTTP 400
-/// `BadRequestException` — whether it is not an MSK configuration ARN at all or
-/// a well-formed one nothing holds — never an empty page.
+/// configuration of this endpoint's region leaves this listing with no history to
+/// serve — whether it is not an MSK configuration ARN at all or a well-formed one
+/// nothing holds — and it reports that configuration as a MISSING RESOURCE (HTTP
+/// 404 `NotFoundException`, the service's fixed not-found sentence), never an
+/// empty page.
 #[tokio::test]
 async fn an_unknown_or_malformed_arn_is_refused() {
     let emulator = Emulator::new();
     let (arn, descriptions) = configuration_with_updates(&emulator, "present", 2).await;
 
-    // Rows spanning the refusal classes: not an ARN at all, an ARN of another
-    // service, an MSK ARN of another resource type, a configuration ARN missing
-    // its id segment, and a well-formed configuration ARN nothing holds.
-    let candidates: Vec<(&str, u16, &str)> = vec![
-        ("not-an-arn", 400, "BadRequestException"),
-        (
-            "arn:aws:s3:::configuration/present/abc-1",
-            400,
-            "BadRequestException",
-        ),
-        (
-            "arn:aws:kafka:us-west-2:000000000000:cluster/present/abc-1",
-            400,
-            "BadRequestException",
-        ),
-        (
-            "arn:aws:kafka:us-west-2:000000000000:configuration/present",
-            400,
-            "BadRequestException",
-        ),
-        (
-            "arn:aws:kafka:us-west-2:000000000000:configuration/absent/0e7b1f9a-1",
-            400,
-            "BadRequestException",
-        ),
+    // Rows spanning the ways an `Arn` resolves to nothing: not an ARN at all, an
+    // ARN of another service, an MSK ARN of another resource type, a
+    // configuration ARN missing its id segment, and a well-formed configuration
+    // ARN nothing holds.
+    let candidates: Vec<&str> = vec![
+        "not-an-arn",
+        "arn:aws:s3:::configuration/present/abc-1",
+        "arn:aws:kafka:us-west-2:000000000000:cluster/present/abc-1",
+        "arn:aws:kafka:us-west-2:000000000000:configuration/present",
+        "arn:aws:kafka:us-west-2:000000000000:configuration/absent/0e7b1f9a-1",
     ];
-    for (candidate, status, code) in &candidates {
+    for candidate in &candidates {
         let reply = list(&emulator, candidate, "").await;
-        assert_eq!(
-            (reply.status, reply.error_code()),
-            (*status, *code),
-            "case arn={candidate:?}: expected {status} {code}, got {} {}",
-            reply.status,
-            reply.body
+        assert_configuration_reference_is_gone(
+            &reply,
+            &format!("arn={candidate:?}"),
+            candidate,
+            REGION,
         );
     }
 

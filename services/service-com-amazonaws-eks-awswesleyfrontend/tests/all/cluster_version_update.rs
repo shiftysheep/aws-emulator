@@ -37,7 +37,8 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, emulator_with_engine, encode_label, error_code, hold_cluster_update, read_until, Answer,
+    call, emulator_with_engine, encode_label, error_code, hold_cluster_creating,
+    hold_cluster_update, not_yet_due, read_until, Answer,
 };
 
 const REGION: &str = "us-west-2";
@@ -735,12 +736,22 @@ async fn only_a_cluster_whose_state_can_take_a_version_update_takes_one() {
         first.status, 200,
         "setup: expected the first update of state-in-flight to be accepted, got {first:?}"
     );
+    // That update is HELD in flight: the row that reads a cluster with one running
+    // drives the clock rather than racing the span it completes in.
+    hold_cluster_update(
+        &engine,
+        REGION,
+        "state-in-flight",
+        &update_id_of(&first),
+        not_yet_due(),
+    );
 
     // A connected cluster, which has no Amazon EKS control plane at all.
     register_cluster(&router, "state-connected").await;
-    // A cluster the clock has not carried to ACTIVE yet: created last and asked
-    // immediately, so the request lands inside its activation window.
+    // A cluster the clock has not carried to ACTIVE yet, HELD there so the request
+    // under test lands inside its activation window.
     create_cluster(&router, "state-creating", Some(&newest)).await;
+    hold_cluster_creating(&engine, REGION, "state-creating");
 
     let rows: Vec<(&str, &str, u16, &str)> = vec![
         (
@@ -836,6 +847,9 @@ async fn a_retried_request_is_answered_with_the_update_it_already_started() {
             first.status, 200,
             "case {case:?}: expected 200 from the first call, got {first:?}"
         );
+        // The update is HELD in flight, so the second call below is judged against the
+        // cluster that is still taking it ([`crate::wire::hold_every_owed_move`]).
+        crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
 
         let mut retry_body = serde_json::json!({ "version": previous });
         if let Some(token) = second_token {

@@ -17,16 +17,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
-
-/// Comfortably past `crate::state::INDEX_SETTLE_DELAY`, so an index left in `CREATING`
-/// or `DELETING` is certain to have settled by the next call.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
 
 /// One emulator: the service mounted on a router over a single shared engine.
 struct Emulator {
@@ -265,21 +261,25 @@ fn own_arn(region: &str, resource: &str) -> String {
 /// every state of the index lifecycle, and the modelled 404 when the Region has none.
 ///
 /// The rows span Regions so the answer is shown to be keyed on the request's Region
-/// rather than on one value, and each Region is polled before it has an index, in
-/// `CREATING`, in `ACTIVE`, in `DELETING` and after the deletion has settled.
+/// rather than on one value, and each Region is polled before it has an index, after the
+/// create (whose own answer carried `CREATING`, so the read that follows it reports the
+/// index the creation settled into), in `DELETING` and after the deletion has settled.
 #[tokio::test]
 async fn get_index_reports_the_region_index_in_every_state_it_can_be_in() {
     let emulator = Emulator::new();
     let regions = ["us-east-1", "eu-west-1", "ap-southeast-2"];
 
     // A Region with no index: the modelled ResourceNotFoundException, not a 501 and not
-    // an empty success.
+    // an empty success. The sentence is entirely FIXED — recorded behaviour carries no
+    // variable part in it at all, not even the Region the request was signed for — and a
+    // client that bootstraps an index matches exactly this (code, message) pair.
     for region in regions {
         let answer = emulator.get_index(region).await;
         answer.failed(&format!("{region} before CreateIndex"), 404, "ResourceNotFoundException");
-        assert!(
-            answer.error_message().contains(region),
-            "case {region:?}: the refusal must name the Region it found no index in, got {:?}",
+        assert_eq!(
+            answer.error_message(),
+            service_com_amazonaws_resourceexplorer2_resourceexplorer::state::NO_INDEX_MESSAGE,
+            "case {region:?}: expected the fixed no-index sentence, got {:?}",
             answer.error_message()
         );
     }
@@ -302,8 +302,9 @@ async fn get_index_reports_the_region_index_in_every_state_it_can_be_in() {
         );
         assert_eq!(
             body["State"].as_str(),
-            Some("CREATING"),
-            "case {case:?}: an index that has not settled is still CREATING, got {body}"
+            Some("ACTIVE"),
+            "case {case:?}: the create's own answer carried CREATING, so the first read \
+             after it reports the index the creation settled into, got {body}"
         );
         assert_eq!(
             body["Type"].as_str(),
@@ -314,10 +315,9 @@ async fn get_index_reports_the_region_index_in_every_state_it_can_be_in() {
             body["CreatedAt"], created_at,
             "case {case:?}: GetIndex reports the instant CreateIndex recorded, got {body}"
         );
-        assert_eq!(
+        assert_ne!(
             body["LastUpdatedAt"], created_at,
-            "case {case:?}: an index that has not changed since it was created was last \
-             updated then, got {body}"
+            "case {case:?}: coming up ACTIVE is an update to the index, got {body}"
         );
         assert_eq!(
             answer.tags(&case),
@@ -342,17 +342,14 @@ async fn get_index_reports_the_region_index_in_every_state_it_can_be_in() {
         }
     }
 
-    // The clock owes each index its ACTIVE state; nothing had to poll for that to be due.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // Each index is ACTIVE for the read that follows its create: the creating call's own
+    // answer carried the transient, so the poll a client makes next is answered the state
+    // the creation settled into. Looked at again until it holds rather than after a span of
+    // clock, so a loaded host cannot change the answer.
     for (region, (_, created_at)) in regions.iter().zip(&arns) {
-        let case = format!("{region} after the settle span");
-        let answer = emulator.get_index(region).await;
+        let case = format!("{region} once the creation has settled");
+        let answer = get_index_until_state(&emulator, region, "ACTIVE", &case).await;
         let body = answer.ok(&case);
-        assert_eq!(
-            body["State"].as_str(),
-            Some("ACTIVE"),
-            "case {case:?}: a settled index is ACTIVE"
-        );
         assert_eq!(
             body["CreatedAt"], *created_at,
             "case {case:?}: the creation instant never changes, got {body}"
@@ -362,7 +359,6 @@ async fn get_index_reports_the_region_index_in_every_state_it_can_be_in() {
             "case {case:?}: coming up ACTIVE is an update to the index, got {body}"
         );
     }
-
     // DeleteIndex puts the index in DELETING, which GetIndex reports, and once that has
     // settled the Region holds no index again.
     for (region, (arn, created_at)) in regions.iter().zip(&arns) {
@@ -387,13 +383,66 @@ async fn get_index_reports_the_region_index_in_every_state_it_can_be_in() {
             "case {case:?}: the creation instant never changes, got {body}"
         );
     }
-    tokio::time::sleep(PAST_SETTLE).await;
+    // The deletion's own window is on the clock, so the Region is looked at again until it
+    // holds no index — the CONDITION the deletion settles into, never a span of wall clock.
     for region in regions {
-        emulator.get_index(region).await.failed(
-            &format!("{region} after the deletion settled"),
-            404,
-            "ResourceNotFoundException",
+        let case = format!("{region} once the deletion has settled");
+        get_index_until_status(&emulator, region, 404, &case)
+            .await
+            .failed(&case, 404, "ResourceNotFoundException");
+    }
+}
+
+/// How long a wait in this suite may take before it is called a failure: generous next to
+/// the index settle span, so a loaded or a fast host reaches the same verdict.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// `GetIndex` for `region`, looked at again until it answers the HTTP `status`, or until
+/// [`SETTLE_DEADLINE`] passes.
+///
+/// The loop waits for the CONDITION rather than for a span of clock: nothing here depends on
+/// how fast the host runs, and the wait ends the moment the state the test is about is the
+/// state the store holds.
+async fn get_index_until_status(
+    emulator: &Emulator,
+    region: &str,
+    status: u16,
+    case: &str,
+) -> Answer {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let answer = emulator.get_index(region).await;
+        if answer.status == status {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: GetIndex never answered HTTP {status}; last read answered {} \
+             with body {}",
+            answer.status,
+            answer.body
         );
+        tokio::task::yield_now().await;
+    }
+}
+
+/// `GetIndex` for `region`, looked at again until it reports `state`, or until
+/// [`SETTLE_DEADLINE`] passes. The same condition-driven wait as above.
+async fn get_index_until_state(emulator: &Emulator, region: &str, state: &str, case: &str) -> Answer {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let answer = emulator.get_index(region).await;
+        if answer.body["State"].as_str() == Some(state) {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: GetIndex never reported {state}; last read answered {} with \
+             body {}",
+            answer.status,
+            answer.body
+        );
+        tokio::task::yield_now().await;
     }
 }
 
@@ -1056,4 +1105,155 @@ async fn tag_writes_leave_one_audit_record_each_and_no_tag_content() {
         reads.is_empty(),
         "case \"the read\": a reporting operation emits no audit record, captured {reads:?}"
     );
+}
+
+/// The tag-key namespace Amazon Web Services reserves for itself, and the sentence a
+/// request that sets one is refused with — fixed text, carrying nothing of the request.
+const RESERVED_TAG_KEY_MESSAGE: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+
+/// RULE: a request that would set a tag key in the reserved `aws:` namespace (compared
+/// without regard to case) is refused, and NONE of its tags is written.
+///
+/// The rows span what the rule generalises over: the casing of the reserved prefix, what
+/// follows it, whether the reserved key arrives alone or beside a key that is perfectly
+/// legal, and which resource the tags are addressed to (a view and an index, which the one
+/// tagging route serves). Keys that merely contain or resemble the prefix are accepted, so
+/// the refusal is shown to be about the namespace and not about the member.
+#[tokio::test]
+async fn a_tag_key_in_the_reserved_namespace_is_refused_before_any_tag_is_written() {
+    let emulator = Emulator::new();
+    let region = "us-east-1";
+    let (index_arn, _) = create_index(&emulator, region, &tag_map(&[])).await;
+    let view_arn = create_view(&emulator, region, "reserved-keys").await;
+
+    // (case, the tags the request carries)
+    let refused: Vec<(&str, BTreeMap<String, String>)> = vec![
+        ("the reserved prefix as written", tag_map(&[("aws:team", "billing")])),
+        ("the reserved prefix in capitals", tag_map(&[("AWS:team", "billing")])),
+        ("the reserved prefix in mixed case", tag_map(&[("aWs:Team", "billing")])),
+        ("the reserved prefix with nothing after it", tag_map(&[("aws:", "billing")])),
+        (
+            "a reserved key beside a legal one",
+            tag_map(&[("aws:team", "billing"), ("stage", "beta")]),
+        ),
+        (
+            "a reserved key beside another reserved one",
+            tag_map(&[("aws:team", "billing"), ("AWS:cost-centre", "42")]),
+        ),
+    ];
+    for arn in [&view_arn, &index_arn] {
+        let before = emulator.list_tags(region, arn).await.tags("before");
+        for (form, tags) in &refused {
+            let case = format!("{form} on {arn}");
+            let answer = emulator.tag(region, arn, tags).await;
+            answer.failed(&case, 400, "BadRequestException");
+            assert_eq!(
+                answer.error_message(),
+                RESERVED_TAG_KEY_MESSAGE,
+                "case {case:?}: the refusal states the reserved-namespace rule, got {}",
+                answer.body
+            );
+            assert_eq!(
+                emulator.list_tags(region, arn).await.tags(&case),
+                before,
+                "case {case:?}: a refused request writes none of its tags"
+            );
+        }
+    }
+
+    // Keys that only resemble the namespace are accepted, and are read back.
+    let allowed = tag_map(&[
+        ("aws", "yes"),
+        ("aws-team", "billing"),
+        ("awsteam", "billing"),
+        ("team:aws:", "billing"),
+        ("stage", "beta"),
+    ]);
+    emulator
+        .tag(region, &view_arn, &allowed)
+        .await
+        .ok("keys outside the reserved namespace");
+    assert_eq!(
+        emulator.list_tags(region, &view_arn).await.tags("accepted"),
+        allowed,
+        "a key that merely resembles the reserved namespace is a key a customer may set"
+    );
+
+    // The same rule bounds the operations that create a resource WITH tags, so a resource
+    // can never come into existence carrying a key `TagResource` would refuse to add.
+    for (case, operation, body) in [
+        (
+            "CreateView with a reserved tag key",
+            "CreateView",
+            json!({ "ViewName": "reserved-at-create", "Tags": { "aws:team": "billing" } }),
+        ),
+        (
+            "CreateIndex with a reserved tag key",
+            "CreateIndex",
+            json!({ "ClientToken": "reserved-at-create", "Tags": { "AWS:team": "billing" } }),
+        ),
+    ] {
+        let answer = emulator.call("eu-west-1", operation, body).await;
+        answer.failed(case, 400, "ValidationException");
+        assert_eq!(
+            answer.error_message(),
+            RESERVED_TAG_KEY_MESSAGE,
+            "case {case:?}: the create states the same rule, got {}",
+            answer.body
+        );
+    }
+}
+
+/// RULE: the index a create left `CREATING` reaches `ACTIVE` for the client that polls it —
+/// the creating call's own answer carries the transient, and the call a client makes next
+/// is answered the state the creation settled into, so the documented create-then-poll
+/// sequence terminates whatever interval the client polls at.
+///
+/// The rows span Regions, so the convergence is shown to be a property of the lifecycle and
+/// not of one Region, and each Region's poll reads the state WITHOUT waiting for anything:
+/// a client that polls as fast as it can get answers must still be answered `ACTIVE`.
+#[tokio::test]
+async fn a_created_index_is_active_for_the_first_client_that_polls_it() {
+    let emulator = Emulator::new();
+
+    for region in ["us-east-1", "eu-west-1", "ap-southeast-2"] {
+        let created = emulator
+            .call(
+                region,
+                "CreateIndex",
+                json!({ "ClientToken": format!("poll-{region}") }),
+            )
+            .await;
+        let body = created.ok(region);
+        assert_eq!(
+            body["State"].as_str(),
+            Some("CREATING"),
+            "case {region:?}: the creating call answers with the transient state, got {body}"
+        );
+
+        // The poll a client makes next, with nothing waited out in between.
+        let polled = emulator.get_index(region).await;
+        let state = polled.ok(region)["State"].as_str().map(str::to_string);
+        assert_eq!(
+            state.as_deref(),
+            Some("ACTIVE"),
+            "case {region:?}: the first poll after the create must report the index usable, \
+             got {}",
+            polled.body
+        );
+
+        // And it stays there: the state a poll reported is not a state a later poll
+        // moves on from.
+        for look in 0..3 {
+            let again = emulator.get_index(region).await;
+            assert_eq!(
+                again.ok(region)["State"].as_str(),
+                Some("ACTIVE"),
+                "case {region:?}: poll {look} after the index settled must still report it \
+                 usable, got {}",
+                again.body
+            );
+        }
+    }
 }

@@ -21,7 +21,8 @@
 //!    be null`;
 //! 3. the REQUIREMENT an entry states is the one the envelope's clause for that violation
 //!    states, so the structured half and the prose half cannot word one constraint two
-//!    ways;
+//!    ways, and the entries stand in the order the clauses do — within one member the
+//!    `@pattern` first (`src/service/stated_violations.rs`);
 //! 4. no entry message carries a member path (`at '<path>'`), because its `name` does.
 //!
 //! The rows span what the rule generalises over: the constraint class (pattern, length
@@ -196,11 +197,11 @@ fn cases() -> Vec<Case> {
             operation: "GetWorkloadEstimate",
             request: json!({ "identifier": "0f9e8d7c" }),
             fields: vec![
+                Field::present("identifier", pattern_requirement(RESOURCE_ID_PATTERN)),
                 Field::present(
                     "identifier",
                     "Member must have length greater than or equal to 36".to_string(),
                 ),
-                Field::present("identifier", pattern_requirement(RESOURCE_ID_PATTERN)),
             ],
         },
         Case {
@@ -246,11 +247,11 @@ fn cases() -> Vec<Case> {
             operation: "CreateWorkloadEstimate",
             request: json!({ "name": over_long_name_with_space }),
             fields: vec![
+                Field::present("name", pattern_requirement(NAME_PATTERN)),
                 Field::present(
                     "name",
                     "Member must have length less than or equal to 64".to_string(),
                 ),
-                Field::present("name", pattern_requirement(NAME_PATTERN)),
             ],
         },
         Case {
@@ -400,7 +401,7 @@ async fn the_entry_message_does_not_depend_on_the_submitted_value() {
         ("zzz ... [7 bytes]", vec![&pattern]),
         (WITHHELD, vec![&pattern]),
         (long.as_str(), vec![&too_long]),
-        (long_and_outside.as_str(), vec![&too_long, &pattern]),
+        (long_and_outside.as_str(), vec![&pattern, &too_long]),
     ];
 
     let emulator = Emulator::new();

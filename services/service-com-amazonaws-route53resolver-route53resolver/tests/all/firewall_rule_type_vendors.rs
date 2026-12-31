@@ -117,14 +117,26 @@ const PUBLISHED_FEEDS: &[(&str, &str, &str, &str)] = &[
     (
         "Palo Alto Networks",
         "prod-mc6bdgaeu2tfm",
-        "PANW_PHISHING_DOMAINS",
-        "Palo Alto Networks - Phishing Domains",
+        "PANW_HIJACKED_DOMAINS",
+        "Palo Alto Networks - Hijacked Domains",
     ),
     (
         "Palo Alto Networks",
         "prod-mc6bdgaeu2tfm",
         "PANW_MALWARE_DOMAINS",
         "Palo Alto Networks - Malware Domains",
+    ),
+    (
+        "Palo Alto Networks",
+        "prod-mc6bdgaeu2tfm",
+        "PANW_PHISHING_DOMAINS",
+        "Palo Alto Networks - Phishing Domains",
+    ),
+    (
+        "Palo Alto Networks",
+        "prod-mc6bdgaeu2tfm",
+        "PANW_COMMAND_AND_CONTROL_DOMAINS",
+        "Palo Alto Networks - Command and Control Domains",
     ),
 ];
 

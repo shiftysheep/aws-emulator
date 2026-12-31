@@ -30,7 +30,10 @@
 //! cluster of the broker category the body's instance type names
 //! ([`crate::state::create_kafka_version_violation`]) and its
 //! `BrokerNodeGroupInfo$InstanceType` against the broker types the service offers
-//! ([`crate::state::create_instance_type_violation`]) before anything is minted.
+//! ([`crate::state::create_instance_type_violation`]) before anything is minted —
+//! both AFTER the broker node group's own placement has been admitted, because a
+//! create that is wrong about both the group and what would run on it is answered
+//! about the group it would place the brokers in.
 //!
 //! A serverless body also says how clients are admitted, and MSK Serverless admits
 //! them through SASL/IAM alone, so a body that does not turn that scheme on —
@@ -54,8 +57,11 @@
 //! is minted: a subnet the account does not have is a `BadRequestException` and no
 //! cluster record is written. That same answer says which Availability Zones a
 //! placement spans, which is what a provisioned body's `NumberOfBrokerNodes` has to
-//! divide by ([`crate::state::broker_count_zone_violation`]). That resolution is
-//! this handler's LAST refusal, though: every
+//! divide by ([`crate::state::broker_count_zone_violation`]); a count outside the
+//! window the model bounds it by is answered as that same layout refusal from the
+//! request alone ([`crate::state::broker_count_range_violation`]). That resolution
+//! is where this handler's refusals about the broker SOFTWARE and HARDWARE are
+//! taken after, though: every
 //! decision this service takes from the request and from its own registry — the
 //! name conflict included — is taken first, so a create MSK refuses on its own
 //! terms is never answered out of what another service reports.
@@ -325,7 +331,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ClusterBody::Serverless(serverless),
                 ];
                 return Err(
-                    match named.iter().all(|block| block.violation().is_none()) {
+                    match named.iter().all(|block| {
+                        block.violation().is_none()
+                            && block.broker_count_ceiling_violation().is_none()
+                            && block.broker_software_violation().is_none()
+                    }) {
                         true => one_cluster_type(),
                         false => invalid_request_body(),
                     },
@@ -407,7 +417,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .and_then(|count| {
                             crate::state::broker_count_zone_violation(count, zones.len())
                         })
-                        .map(|reason| ("numberOfBrokerNodes", reason))
+                        .map(|reason| (crate::state::BROKER_COUNT_MEMBER, reason))
                     {
                         return Err(bad_request(parameter, reason));
                     }
@@ -415,6 +425,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::network::PlacementSubnets::Resolved(None)
                 | crate::state::network::PlacementSubnets::Unknown => {}
             }
+        }
+
+        // The other end of the broker-count window, asked once the placements above
+        // have been admitted: more brokers than one cluster may hold is still a count
+        // a placement could have spread, so a create wrong about both is answered
+        // about the placement it names and only then about the count. Asked whether
+        // or not the zones are known, so no cluster is registered with a broker list
+        // past that ceiling.
+        if let Some((parameter, reason)) = body.broker_count_ceiling_violation() {
+            return Err(bad_request(parameter, reason));
+        }
+
+        // The broker SOFTWARE and HARDWARE the block names, judged AFTER the broker
+        // node group's own placement has been admitted: a create that is wrong about
+        // both the group and what would run on it is answered about the group it
+        // would place the brokers in, which is the order `CreateCluster` holds its
+        // own provisioned body to as well.
+        if let Some((parameter, reason)) = body.broker_software_violation() {
+            return Err(bad_request(parameter, reason));
         }
 
         // The network interfaces a cluster is reached through are created inside the
@@ -570,13 +599,18 @@ enum ClusterBody {
 }
 
 impl ClusterBody {
-    /// Why this body could not describe a cluster — the member at fault and what
-    /// is wrong with it — or `None` when it is usable.
+    /// Why this body could not describe a cluster, from the REQUEST alone — the
+    /// member at fault and what is wrong with it — or `None` when nothing of the
+    /// request itself refuses it.
     ///
     /// These are the request values that SIZE what the registry then holds and
     /// every later read of it, so they are checked here rather than trusted: the
     /// broker count the broker list is built from, and the lengths of the
     /// caller-supplied VPC lists a serverless cluster stores.
+    ///
+    /// The broker SOFTWARE and HARDWARE a provisioned block names are judged after
+    /// its placement instead ([`Self::broker_software_violation`]), so they are not
+    /// part of this answer.
     fn violation(&self) -> Option<(&'static str, String)> {
         match self {
             Self::Provisioned(request) => {
@@ -591,25 +625,6 @@ impl ClusterBody {
                 ) {
                     return Some(violation);
                 }
-                // The Apache Kafka version is the broker software the cluster
-                // would run, so a version the service does not offer a new cluster
-                // of this broker category describes no cluster it would build.
-                // Answered from the request alone, and before the subnets are
-                // resolved.
-                if let Some(reason) = crate::state::create_kafka_version_violation(
-                    &request.kafka_version,
-                    &request.broker_node_group_info.instance_type,
-                ) {
-                    return Some((crate::state::KAFKA_VERSION_MEMBER, reason));
-                }
-                // The brokers run on hardware the service offers, so an instance
-                // type outside its catalogue names no broker the cluster could be
-                // built from.
-                if let Some(reason) = crate::state::create_instance_type_violation(
-                    &request.broker_node_group_info.instance_type,
-                ) {
-                    return Some((crate::state::INSTANCE_TYPE_MEMBER, reason));
-                }
                 // The client subnets place one broker interface per Availability
                 // Zone, so the same subnet twice names no second zone.
                 if let Some(reason) = crate::state::duplicate_placement_violation(
@@ -617,22 +632,12 @@ impl ClusterBody {
                 ) {
                     return Some(("brokerNodeGroupInfo", reason));
                 }
-                // The model's own 1..15 range refuses an out-of-range value at the
-                // boundary; it is checked again here because it is a request value
-                // that sizes the broker list.
-                (request.number_of_broker_nodes < 1
-                    || request.number_of_broker_nodes
-                        > crate::state::MAX_BROKER_NODES_PER_CLUSTER)
-                    .then(|| {
-                        (
-                            "numberOfBrokerNodes",
-                            format!(
-                                "NumberOfBrokerNodes must be between 1 and {}, not {}.",
-                                crate::state::MAX_BROKER_NODES_PER_CLUSTER,
-                                request.number_of_broker_nodes
-                            ),
-                        )
-                    })
+                // The window's FLOOR, which is a count no placement could lay out:
+                // there is nothing to spread over the Availability Zones the client
+                // subnets span, so it is answered from the request alone and before
+                // those subnets are resolved
+                // ([`crate::state::broker_count_floor_violation`]).
+                crate::state::broker_count_floor_violation(request.number_of_broker_nodes)
             }
             Self::Serverless(request) => {
                 // MSK Serverless admits a client only through SASL/IAM, so a body
@@ -698,6 +703,52 @@ impl ClusterBody {
                 None
             }
         }
+    }
+
+    /// Why this body asks for more brokers than one cluster may hold — the member at
+    /// fault and the sentence stating it — or `None` when it does not.
+    ///
+    /// Separate from [`Self::violation`] because of WHEN it is asked: the ceiling of
+    /// the broker-count window is asked once the placement has been admitted
+    /// ([`crate::state::broker_count_ceiling_violation`]), where its floor is
+    /// answered from the request alone. A serverless body asks for no brokers of its
+    /// own — MSK Serverless runs them itself — so it carries no count to bound.
+    fn broker_count_ceiling_violation(&self) -> Option<(&'static str, String)> {
+        let Self::Provisioned(request) = self else {
+            return None;
+        };
+        crate::state::broker_count_ceiling_violation(request.number_of_broker_nodes)
+            .map(|reason| (crate::state::BROKER_COUNT_MEMBER, reason))
+    }
+
+    /// Why the broker SOFTWARE and HARDWARE this body asks to run on its brokers
+    /// describe no cluster the service would build — the member at fault and the
+    /// sentence stating it — or `None` when they do.
+    ///
+    /// Separate from [`Self::violation`] because of WHEN it is asked: the broker
+    /// node group's own placement is admitted first, so a create that is wrong
+    /// about both the group and the software is answered about the group
+    /// ([`crate::state::network::resolve_placement_subnets`]), which is the order
+    /// `CreateCluster` holds its own provisioned body to. A serverless body asks
+    /// for neither — MSK Serverless runs the brokers itself — so it has none of
+    /// this to answer.
+    fn broker_software_violation(&self) -> Option<(&'static str, String)> {
+        let Self::Provisioned(request) = self else {
+            return None;
+        };
+        // The Apache Kafka version is the broker software the cluster would run, so
+        // a version the service does not offer a new cluster of this broker
+        // category describes no cluster it would build.
+        if let Some(reason) = crate::state::create_kafka_version_violation(
+            &request.kafka_version,
+            &request.broker_node_group_info.instance_type,
+        ) {
+            return Some((crate::state::KAFKA_VERSION_MEMBER, reason));
+        }
+        // The brokers run on hardware the service offers, so an instance type
+        // outside its catalogue names no broker the cluster could be built from.
+        crate::state::create_instance_type_violation(&request.broker_node_group_info.instance_type)
+            .map(|reason| (crate::state::INSTANCE_TYPE_MEMBER, reason))
     }
 
     /// The subnet lists this body would place the cluster in, each with the member

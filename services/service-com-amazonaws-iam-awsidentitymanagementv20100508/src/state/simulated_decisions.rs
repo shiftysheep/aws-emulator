@@ -163,8 +163,9 @@ pub const ACTION_MISSING_NAMES: &str = "The action is invalid since it is missin
 /// "By specifying the type of simulation to run, you enable the policy simulator to
 /// enforce the presence of the required resources to ensure reliable simulation results.
 /// If your simulation does not match one of the following scenarios, then you can omit
-/// this parameter" — so the admissible values are the scenarios the member documents,
-/// and each is served only once the resources that scenario lists are named. The
+/// this parameter" — so each scenario here is served only once the resources it lists are
+/// named, while a value naming none of them declares no scenario and enforces nothing: the
+/// member states no value set at all, only its length ([`request_defect`]). The
 /// scenarios and their resources are the member's own
 /// (`smithy_query(query="doc",shape="SimulateCustomPolicyRequest",member="ResourceHandlingOption")`),
 /// each resource written as the TYPE segment of its ARN, which is how a request names
@@ -211,6 +212,19 @@ const SIMULATION_SCENARIOS: &[(&str, &[&str])] = &[
 /// `ResourceOwner` names an account by when it names one bare rather than as the
 /// account's root ARN.
 const ACCOUNT_ID_DIGITS: usize = 12;
+
+/// How many characters ONE service control policy document a simulation is handed may
+/// carry.
+///
+/// A service control policy is capped far below an identity-based policy document: the
+/// member takes `policyDocumentType` (length 1..131,072,
+/// `smithy_query(query="shape",shape="SimulationPolicyListType")`), which is the ceiling
+/// for the identity-based documents the same shape carries, while the maximum size the
+/// service states for a service control policy is this — so a document within the modelled
+/// length can still be past the size an SCP may have, and the simulator refuses it rather
+/// than deciding from a document no organization could hold
+/// ([`service_control_policy_too_large`]).
+const MAX_SERVICE_CONTROL_POLICY_CHARACTERS: usize = 10_240;
 
 /// What one simulation request supplies, as the shared admission below reads it.
 ///
@@ -268,6 +282,23 @@ pub fn request_defect(request: &SimulationInput<'_>) -> Option<String> {
     for document in documents {
         if let Some(defect) = super::policy_document_defect(document) {
             return Some(defect.message().to_string());
+        }
+    }
+    // "A list of SCP documents that apply at this level of the Organizations hierarchy"
+    // (`OrderedOrganizationPolicyType$ServiceControlPolicyInputList`): a service control
+    // policy is capped by the size the service states for one
+    // ([`MAX_SERVICE_CONTROL_POLICY_CHARACTERS`]), which is far below the modelled length of
+    // the policy document shape the member carries — so a document within that length can
+    // still be past the size an SCP may have, and the simulation is refused rather than
+    // decided from a document no organization could hold. The refusal names WHERE the
+    // document sits: the level inside the hierarchy the request supplied and the document
+    // inside that level's list, each counted from one, because both members are lists and
+    // the caller has to be told which of their documents was rejected.
+    for (level, documents) in (1..).zip(request.organization_levels) {
+        for (position, document) in (1..).zip(documents) {
+            if document.chars().count() > MAX_SERVICE_CONTROL_POLICY_CHARACTERS {
+                return Some(service_control_policy_too_large(level, position));
+            }
         }
     }
     // "A resource-based policy to include in the simulation provided as a string"
@@ -398,19 +429,19 @@ pub fn request_defect(request: &SimulationInput<'_>) -> Option<String> {
         }
     }
 
-    // The scenario a request declares is one of the ones the member publishes, and it is
-    // run only once the resources that scenario needs are named — the enforcement the
-    // member exists to ask for ([`SIMULATION_SCENARIOS`]).
-    if let Some(scenario) = request.resource_handling_option {
-        let Some((_, required)) = SIMULATION_SCENARIOS
-            .iter()
-            .find(|(published, _)| *published == scenario)
-        else {
-            return Some(format!(
-                "Invalid value for ResourceHandlingOption: {scenario} is not a \
-                 simulation scenario"
-            ));
-        };
+    // The scenario a request declares is run only once the resources that scenario needs
+    // are named — the enforcement the member exists to ask for ([`SIMULATION_SCENARIOS`]).
+    // The member itself declares no value SET and no pattern, only its length
+    // (`ResourceHandlingOptionType`, len 1..64,
+    // `smithy_query(query="shape",shape="ResourceHandlingOptionType")`): "if your
+    // simulation does not match one of the following scenarios, then you can omit this
+    // parameter", so a value naming none of the published scenarios declares no scenario,
+    // requires no resource of its own and is simulated as a request that declared none —
+    // never refused for being outside a set the service publishes nowhere.
+    if let Some((scenario, required)) = request
+        .resource_handling_option
+        .and_then(published_scenario)
+    {
         if let Some(missing) = required.iter().find(|kind| {
             !request
                 .resource_arns
@@ -424,6 +455,28 @@ pub fn request_defect(request: &SimulationInput<'_>) -> Option<String> {
         }
     }
     None
+}
+
+/// The published simulation scenario `declared` names, together with the resources that
+/// scenario requires, or `None` for a value that names none of them ([`SIMULATION_SCENARIOS`]).
+fn published_scenario(declared: &str) -> Option<(&'static str, &'static [&'static str])> {
+    SIMULATION_SCENARIOS
+        .iter()
+        .find(|(published, _)| *published == declared)
+        .map(|(published, required)| (*published, *required))
+}
+
+/// What a simulation answers for a service control policy document past the size the
+/// service states for one ([`MAX_SERVICE_CONTROL_POLICY_CHARACTERS`]): the sentence IAM
+/// words that refusal in, naming the position of the Organizations level inside
+/// `OrderedOrganizationPolicyInputList` and of the document inside that level's
+/// `ServiceControlPolicyInputList` — each counted from one, the way every position this
+/// service reports inside a list member is — together with the size limit itself.
+fn service_control_policy_too_large(level: usize, position: usize) -> String {
+    format!(
+        "Service control policy at organization {level}, policy {position} exceeds the \
+         maximum size of {MAX_SERVICE_CONTROL_POLICY_CHARACTERS} characters."
+    )
 }
 
 /// Where the page a request asks for begins: the POSITION its marker names, or the start

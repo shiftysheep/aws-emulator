@@ -11,10 +11,15 @@
 //! submission and update instants, the attested value and how it is
 //! distributed) beside the two facts the contract's recorded terms carry about
 //! what was attested — the investment summary's name and the attested
-//! outcome's description. This is a pure read: it writes nothing, and nothing
-//! of the clock is owed an attestation, which waits for an executive's
-//! approval rather than for time to pass, so a later caller sees exactly what
-//! it saw.
+//! outcome's description. A reporting operation, and the one thing it writes is
+//! what the clock already owed: an attestation whose executive approval or
+//! review has fallen due carries what that step left it, and one whose
+//! requested cancellation has taken effect is `CANCELLED`
+//! ([`crate::state::ComAmazonawsBillingAwsbillingState::settle_due_attestations`]),
+//! each of which happened whether or not this read took place — and this read
+//! is the one surface an attestation's status is observable on, so it reports
+//! them. Nothing else is written, so two callers reading at one instant see one
+//! answer and no attestation is moved on by being read.
 //!
 //! A contract and its investment terms are negotiated with Amazon Web Services
 //! outside this API, so the account's own agreements and the awards written into
@@ -267,14 +272,7 @@ fn resume_key(
         )),
         _ => Err(
             ListContractualInvestmentAttestationsErrorModeled::ValidationException(
-                ValidationException {
-                    message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
-                    reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: NEXT_TOKEN_FIELD.to_string(),
-                        message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
-                    }]),
-                },
+                crate::state::unusable_page_token(),
             )
             .into(),
         ),

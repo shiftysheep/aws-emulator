@@ -12,6 +12,9 @@ engine = { workspace = true }
 # violations of one request, read with the framework's own deserializer and constraint
 # validation (`service_common::validation::refusing_violations`).
 service-common = { path = "../common" }
+# Carries this service's own Smithy model into the build as one compressed stream, which
+# `service::stated_violations` reads a member's declared `@range` bound off.
+smithy-model-embed = { path = "../smithy-model-embed" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
@@ -34,6 +37,8 @@ hex = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Writes that compressed copy of the model out of the shipped file.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [lints]
 workspace = true

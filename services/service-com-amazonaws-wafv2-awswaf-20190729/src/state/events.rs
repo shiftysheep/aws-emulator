@@ -652,18 +652,68 @@ pub fn reported_window(
     Ok((from, to))
 }
 
+/// The sentence a request naming one event filter TWICE is refused with: fixed lead text
+/// and the repeated name, spelled the way WAF spells a filter key in this sentence
+/// ([`event_filter_name_spelling`]).
+///
+/// The only variable part is the name, which comes from the request's own list.
+pub fn duplicate_event_filter_message(name: &str) -> String {
+    format!(
+        "Duplicate event filter name: {}",
+        event_filter_name_spelling(name)
+    )
+}
+
+/// An `EventFilterKey` as WAF spells it in prose: the enum token's words joined in
+/// PascalCase, so `EVENT_CATEGORY` reads `EventCategory`.
+///
+/// The enum declares its values as the upper-snake tokens a request writes
+/// (`smithy_query(query="shape",shape="EventFilterKey")`), and the recorded refusal
+/// quotes the same key as the name of the field it is — one rule for every value of the
+/// enum rather than a table of two.
+pub fn event_filter_name_spelling(name: &str) -> String {
+    name.split('_')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut characters = word.chars();
+            match characters.next() {
+                Some(first) => {
+                    first.to_uppercase().collect::<String>() + &characters.as_str().to_lowercase()
+                }
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
 /// `Ok(())` when every `EventFilter` the request carries names a value this query serves,
 /// else the refusal WAF answers.
 ///
-/// One rule, on the one filter key whose values are a closed set: `EVENT_CATEGORY` "-
-/// Filter by event category. The only supported filter value is API_SECURITY"
-/// (`EventFilter$Name`, and `EventCategory` declares that single value), so a request
-/// asking for any other category asks for events WAF does not serve through these queries
-/// and is told so rather than answered with the silence of an empty page. `RESOURCE_ARN`
-/// carries no such set — "the filter values are the ARNs of the protected resources", any
-/// of which may simply have no events — so it narrows rather than refuses.
+/// Two rules over the list:
+///
+/// * a NAME may appear once. A filter list is a set of conditions, one per field, that an
+///   event has to satisfy ([`matches_event_filters`]), so a name written twice asks two
+///   questions about one field and WAF refuses the query rather than dropping one of them
+///   or answering the intersection: a client that meant to widen a filter adds values to
+///   it instead ([`duplicate_event_filter_message`]).
+/// * one rule on the one filter key whose values are a closed set: `EVENT_CATEGORY` "-
+///   Filter by event category. The only supported filter value is API_SECURITY"
+///   (`EventFilter$Name`, and `EventCategory` declares that single value), so a request
+///   asking for any other category asks for events WAF does not serve through these
+///   queries and is told so rather than answered with the silence of an empty page.
+///   `RESOURCE_ARN` carries no such set — "the filter values are the ARNs of the protected
+///   resources", any of which may simply have no events — so it narrows rather than
+///   refuses.
 pub fn judge_event_filters(filters: &[EventFilter]) -> Result<(), WAFInvalidParameterException> {
-    for filter in filters {
+    for (position, filter) in filters.iter().enumerate() {
+        if filters[..position]
+            .iter()
+            .any(|earlier| earlier.name == filter.name)
+        {
+            return Err(event_query_rule_exception(&duplicate_event_filter_message(
+                &filter.name,
+            )));
+        }
         if filter.name != EVENT_FILTER_EVENT_CATEGORY {
             continue;
         }

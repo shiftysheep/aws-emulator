@@ -20,7 +20,7 @@ use crate::ops::types::{
     CreatePolicyOutput, CreatePolicyInformationProviderConfiguration, DeletePolicyEngineOutput,
     DeletePolicyOutput, GetPolicyEngineOutput, GetPolicyEngineSummaryOutput, GetPolicyOutput,
     GetPolicySummaryOutput, Policy,
-    PolicyDefinition, PolicyEngine, PolicyInformationProviderConfiguration,
+    PolicyDefinition, PolicyEngine, PolicyEngineSummary, PolicyInformationProviderConfiguration,
     PolicyInformationProviderCredentialProvider, PolicySummary, ResourceNotFoundException,
     UpdatePolicyEngineOutput, UpdatePolicyOutput, UpdatedDescription,
     UpdatedPolicyInformationProviderConfiguration, ValidationException,
@@ -340,9 +340,38 @@ pub fn policy_wildcard_resource(resource_type: &str) -> ValidationException {
     }
 }
 
+/// The modelled validation error for a policy statement the Cedar language cannot
+/// parse, in the words AWS answers it with: the fixed head, and then one line per
+/// error the parser reported.
+///
+/// The head is fixed for the class; the lines after it are the parser's own account
+/// of what is wrong with the statement the caller sent, which is the only part of
+/// the sentence that can depend on the statement — a caller repairs the text by
+/// reading them. `reason` says a field failed validation (the `definition` the
+/// request carried is what has to change) and there is no `fieldList`: no value
+/// broke a MODELLED constraint, which is what that list reports.
+pub fn policy_statement_unparseable(stated: &[String]) -> ValidationException {
+    let listed: String = stated
+        .iter()
+        .map(|error| format!("\n* {error}"))
+        .collect();
+    ValidationException {
+        message: format!(
+            "When parsing the policy statement, the following errors occurred:{listed}"
+        ),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
 /// The refusal a policy `definition` owes when the Cedar statement it carries
-/// leaves the RESOURCE position unconstrained, or `None` when every statement in
-/// it constrains that position.
+/// cannot be read as a policy at all, or leaves the RESOURCE position
+/// unconstrained — and `None` when the statement parses and every statement in it
+/// constrains that position.
+///
+/// A statement the Cedar language cannot PARSE is refused before anything else is
+/// asked of it: nothing can be stored, evaluated or analysed, so the caller is told
+/// what the parser found ([`policy_statement_unparseable`]).
 ///
 /// A Cedar statement's scope states what the policy decides about in three
 /// positions, and a position written as the bare variable matches every entity
@@ -369,14 +398,31 @@ pub fn policy_wildcard_resource(resource_type: &str) -> ValidationException {
 /// language of its own — "temporal conditions and information providers such as
 /// guardrails" (`smithy_query doc shape=PolicyDefinition member=policy`) — whose
 /// statements are not Cedar policies, and the generated-asset member carries no
-/// statement at all ([`definition_statement`]). A Cedar text this parser cannot
-/// parse is left to the service's own analyzer: this guard refuses the one thing
-/// it can see, a parsed statement with a wildcard resource.
+/// statement at all ([`definition_statement`]).
 pub fn policy_definition_defect(definition: &PolicyDefinition) -> Option<ValidationException> {
     let PolicyDefinition::Cedar(cedar) = definition else {
         return None;
     };
-    let parsed = cedar_policy::PolicySet::from_str(&cedar.statement).ok()?;
+    let parsed = match cedar_policy::PolicySet::from_str(&cedar.statement) {
+        Ok(parsed) => parsed,
+        // A statement the language itself cannot read is no policy at all: there is
+        // nothing to store, nothing to evaluate and no finding an analyzer could
+        // soften, so it is refused whichever `PolicyValidationMode` the request asked
+        // for, carrying the parser's own account of what is wrong with it
+        // ([`policy_statement_unparseable`]).
+        Err(errors) => {
+            // The parser's own account, one line per error it reported: its rendering
+            // separates them by lines, and each becomes one line of the sentence.
+            let stated: Vec<String> = errors
+                .to_string()
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect();
+            return Some(policy_statement_unparseable(&stated));
+        }
+    };
     let wildcard_resource = parsed.policies().any(|policy| {
         matches!(
             policy.resource_constraint(),
@@ -802,6 +848,28 @@ impl PolicyEngineRecord {
         }
     }
 
+    /// This engine as a `ListPolicyEngineSummaries` row: the METADATA-ONLY projection of a
+    /// listing, which reports "resource identifiers, status, and timestamps for each policy
+    /// engine, but does not include descriptions or status reasons"
+    /// (`smithy_query doc shape=ListPolicyEngineSummaries`).
+    ///
+    /// `PolicyEngineSummary` declares the same members `GetPolicyEngineSummaryResponse` does
+    /// (`smithy_query shape=PolicyEngineSummary`), so a summary listing's rows are rendered off
+    /// the summary read of the same engine: a row that reported a member differently from the
+    /// summary read of that engine would be a difference no stored state justifies.
+    pub fn summary_entry(&self, now: SystemTime) -> PolicyEngineSummary {
+        let summary = self.summary_output(now);
+        PolicyEngineSummary {
+            policy_engine_id: summary.policy_engine_id,
+            name: summary.name,
+            created_at: summary.created_at,
+            updated_at: summary.updated_at,
+            policy_engine_arn: summary.policy_engine_arn,
+            status: summary.status,
+            encryption_key_arn: summary.encryption_key_arn,
+        }
+    }
+
     /// This engine as `GetPolicyEngine`'s response envelope — the same members
     /// [`Self::create_output`] renders, read off the same record.
     pub fn get_output(
@@ -1212,5 +1280,130 @@ impl PolicyRecord {
             description: created.description,
             status_reasons: created.status_reasons,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::ops::types::{CedarPolicy, PolicyStatement};
+
+    /// A Cedar definition carrying `statement`.
+    fn cedar(statement: &str) -> PolicyDefinition {
+        PolicyDefinition::Cedar(CedarPolicy {
+            statement: statement.to_string(),
+        })
+    }
+
+    /// RULE: a policy definition is refused when the statement it carries is not a policy the
+    /// Cedar language can read at all, and when a statement it CAN read leaves the resource
+    /// position unconstrained; every other statement is accepted.
+    ///
+    /// The rows differ along what the rule generalises over: how the text fails to parse
+    /// (a scope left open, a keyword the language does not have, an empty tail), how the
+    /// resource position is constrained (by type, by entity, `in`, or not at all), how many
+    /// statements the text carries, and which member of the union the definition is.
+    #[test]
+    fn a_definition_is_refused_when_its_statement_cannot_be_read_or_decides_about_everything() {
+        let parse_head = "When parsing the policy statement, the following errors occurred:";
+        let wildcard = policy_wildcard_resource(POLICY_RESOURCE_ENTITY_TYPE).message;
+        let rows: Vec<(&str, PolicyDefinition, Option<&str>)> = vec![
+            (
+                "a scope left open",
+                cedar("permit(principal, action, resource is AgentCore::Gateway"),
+                Some(parse_head),
+            ),
+            (
+                "a keyword the language does not have",
+                cedar("allow(principal, action, resource is AgentCore::Gateway);"),
+                Some(parse_head),
+            ),
+            (
+                "a second statement that cannot be read",
+                cedar(
+                    "permit(principal, action, resource is AgentCore::Gateway);\npermit(principal",
+                ),
+                Some(parse_head),
+            ),
+            (
+                "a resource position left as the bare variable",
+                cedar("permit(principal, action, resource);"),
+                Some(wildcard.as_str()),
+            ),
+            (
+                "a resource constrained to the type",
+                cedar("permit(principal, action, resource is AgentCore::Gateway);"),
+                None,
+            ),
+            (
+                "a resource named outright",
+                cedar(
+                    "permit(principal, action, resource == AgentCore::Gateway::\"gw-0123456789\");",
+                ),
+                None,
+            ),
+            (
+                "two statements, both constrained",
+                cedar(
+                    "permit(principal, action, resource is AgentCore::Gateway);\nforbid(principal, action, resource in AgentCore::Gateway::\"gw-0123456789\");",
+                ),
+                None,
+            ),
+            (
+                "a statement of the other language",
+                PolicyDefinition::Policy(PolicyStatement {
+                    statement: "permit(principal".to_string(),
+                }),
+                None,
+            ),
+        ];
+        for (case, definition, expected) in rows {
+            let refusal = policy_definition_defect(&definition);
+            match expected {
+                None => assert!(
+                    refusal.is_none(),
+                    "case {case:?}: expected the definition to be accepted, got {refusal:?}"
+                ),
+                Some(expected) => {
+                    let refusal = refusal
+                        .unwrap_or_else(|| panic!("case {case:?}: expected the definition to be refused"));
+                    assert!(
+                        refusal.message.starts_with(expected),
+                        "case {case:?}: expected a message opening {expected:?}, got {:?}",
+                        refusal.message
+                    );
+                    assert_eq!(
+                        refusal.reason,
+                        VALIDATION_REASON_FIELD_VALIDATION_FAILED,
+                        "case {case:?}: a refused definition is a member that failed validation"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: the sentence a statement the language cannot read is refused with is the fixed
+    /// head followed by one line per error the parser reported, each opening with `* ` — and
+    /// a statement whose scope is left open reports the parser's own account of a text that
+    /// ends too early.
+    #[test]
+    fn an_unreadable_statement_reports_what_the_parser_found() {
+        let refused = policy_definition_defect(&cedar(
+            "permit(principal, action, resource is AgentCore::Gateway",
+        ))
+        .expect("an unclosed scope is refused");
+        assert_eq!(
+            refused.message,
+            "When parsing the policy statement, the following errors occurred:\n* unexpected end \
+             of input",
+            "expected the parse refusal AWS words, got {:?}",
+            refused.message
+        );
+        assert!(
+            refused.field_list.is_none(),
+            "no modelled constraint was broken, so nothing is reported per field, got {:?}",
+            refused.field_list
+        );
     }
 }

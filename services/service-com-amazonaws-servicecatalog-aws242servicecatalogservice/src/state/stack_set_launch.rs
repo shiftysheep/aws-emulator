@@ -25,7 +25,8 @@ use crate::ops::types::{ProvisioningPreferences, RecordOutput, StackInstance};
 use super::cloudformation::{
     answered_launch, create_launch_stack, delete_launch_stack, error_message,
     in_process_cloudformation, launch_outputs, launch_template, Launch, LaunchFailure,
-    LaunchOutcome, TemplateReference, TemplateSource,
+    LaunchOutcome, TemplateReference, TemplateSource, STACK_ARN_OUTPUT,
+    STACK_ARN_OUTPUT_DESCRIPTION,
 };
 use super::ComAmazonawsServicecatalogAws242servicecatalogserviceState as CatalogState;
 
@@ -572,6 +573,29 @@ pub fn deployment_outputs<'a, 'ctx: 'a>(
             description: Some(STACK_SET_ARN_OUTPUT_DESCRIPTION.to_string()),
         }])
     })
+}
+
+/// The entry a DEPLOYMENT itself is reported under, among "the outputs for the product
+/// created as the result of a request": the stack a launch stood up or an import adopted
+/// ([`STACK_ARN_OUTPUT`]), or the stack set a `STACKSET` launch rolled the product out
+/// through ([`STACK_SET_ARN_OUTPUT`]), each described by the service's own fixed sentence
+/// for it.
+///
+/// The value is the handle CloudFormation addresses the deployment by, which is what was
+/// recorded when it was stood up: this is what a reader reports for a deployment
+/// CloudFormation will no longer answer for, since the request produced it whether or not
+/// it is still standing — what cannot be reported then is the outputs its TEMPLATE
+/// declared, which only CloudFormation holds.
+pub fn deployment_output(deployment: &Deployment) -> RecordOutput {
+    let (key, description) = match deployment {
+        Deployment::Stack(_) => (STACK_ARN_OUTPUT, STACK_ARN_OUTPUT_DESCRIPTION),
+        Deployment::StackSet(_) => (STACK_SET_ARN_OUTPUT, STACK_SET_ARN_OUTPUT_DESCRIPTION),
+    };
+    RecordOutput {
+        output_key: Some(key.to_string()),
+        output_value: Some(deployment.handle().to_string()),
+        description: Some(description.to_string()),
+    }
 }
 
 /// The stack INSTANCES of the stack set `stack_set` names, as

@@ -52,8 +52,10 @@ const DOMAIN_NAME: &str = "reported-path.example.com";
 /// the front door, so such a client carries the host it cannot resolve in the path instead.
 const OWN_ENDPOINT: &str = "127.0.0.1:9297";
 
-/// The DOMAIN of that endpoint, which is [`OWN_ENDPOINT`] without the port the client dialled.
-const OWN_ENDPOINT_HOST: &str = "127.0.0.1";
+/// The AUTHORITY of that endpoint, which is what a call addressed at it reports as its own
+/// domain: the host AND the port the client dialled, because that authority is what the
+/// request was made to.
+const OWN_ENDPOINT_HOST: &str = OWN_ENDPOINT;
 
 /// The reserved path segment that names a data plane of this emulator ahead of the host a
 /// client could not resolve.
@@ -322,7 +324,7 @@ async fn a_call_reports_the_path_it_was_asked_for_at_the_endpoint_it_reached() {
         );
         // And the ENDPOINT the request addressed is what the call reports it arrived at: the
         // custom domain name for a request that arrived on one, whichever address its client
-        // dialled, and the host the client addressed otherwise, with no port in it.
+        // dialled, and the authority the client addressed otherwise, port and all.
         let expected = match row.addressing {
             Addressing::CustomDomain | Addressing::CarriedCustomDomain => DOMAIN_NAME.to_string(),
             Addressing::OwnInvokeHost => invoke_host(&api),

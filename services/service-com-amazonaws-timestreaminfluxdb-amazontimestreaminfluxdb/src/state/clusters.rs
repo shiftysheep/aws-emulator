@@ -57,6 +57,24 @@ pub const DEPLOYMENT_TYPE_SINGLE_AZ: &str = "SINGLE_AZ";
 /// `crate::ops::types::RESOURCE_TYPE_VALUES` (the modelled `ResourceType` enum).
 pub const RESOURCE_TYPE_DB_CLUSTER: &str = "DB_CLUSTER";
 
+/// The refusal every call aimed at a single DB cluster gets when the `dbClusterId` it
+/// names resolves to no cluster this account and Region holds.
+///
+/// The sentence is the whole fixed text this service answers a DB-cluster lookup miss
+/// with: like the DB-instance and parameter-group ones beside it
+/// (`super::db_instance_not_found`, `super::db_parameter_group_not_found`) it names no id,
+/// no name and no time, so nothing in it is interpolated from the request or from state.
+/// The identifier the request asked for is reported in the `resourceId` member the model
+/// marks required on `ResourceNotFoundException`, beside the cluster resource type.
+#[must_use]
+pub fn db_cluster_not_found(identifier: &str) -> crate::ops::types::ResourceNotFoundException {
+    crate::ops::types::ResourceNotFoundException {
+        message: "The DB cluster with cluster id does not exist".to_string(),
+        resource_id: identifier.to_string(),
+        resource_type: RESOURCE_TYPE_DB_CLUSTER.to_string(),
+    }
+}
+
 /// The engines a DB parameter group's parameters configure, each one a member of
 /// `crate::ops::types::ENGINE_TYPE_VALUES` (the modelled `EngineType` enum).
 pub const ENGINE_TYPE_INFLUXDB_V2: &str = "INFLUXDB_V2";

@@ -46,13 +46,19 @@
 //!
 //! ## What one request may ask for
 //!
-//! The sample itself is bounded by the MODEL: `Events` is `@length(min: 1, max: 10)`
-//! and an entry `@length(min: 1, max: 100000)`, so the framework refuses more than a
-//! megabyte of sampled events before this handler runs. What the model does not bound is
-//! how many distinct OBJECTS a sample of that size describes, and each one becomes a
-//! named schema the document holds — so `crate::state::MAX_INFERRED_SCHEMAS` caps that,
-//! refused with `BadRequestException` before the document is written. Within those
-//! bounds the whole inference is linear in the sample and allocates one name per schema.
+//! The `@length` bounds the model writes on the sample — `Events` `@length(min: 1,
+//! max: 10)` and an entry `@length(min: 1, max: 100000)` — document the sample the
+//! service supports; they are not a gate the request is refused at, so the member
+//! carries `skip_validation` (see `super::types::GetDiscoveredSchemaInput`) and a
+//! sample at or past either maximum is inferred from and answered. What this handler
+//! refuses is a sample it cannot infer from: one with no event in it at all, an entry
+//! that is not a readable JSON event, and — since each distinct object becomes a named
+//! schema the document holds, which the model bounds nowhere — a sample describing more
+//! than `crate::state::MAX_INFERRED_SCHEMAS` of them, all with
+//! `BadRequestException` before the document is written. The whole inference is linear
+//! in the sample and allocates one name per schema, and how much sample one request may
+//! ask it to read is `crate::state::MAX_SAMPLED_EVENT_BYTES`, checked before the first
+//! event is parsed.
 //!
 //! ## Shape of an operation
 //!
@@ -765,12 +771,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
+        // A discovery is a function of its sample, so a request carrying no event
+        // names nothing to describe and cannot be served as sent. The model's bounds
+        // on the sample are not a request gate (see the module docs), so this — and
+        // not the boundary walk — is where a sample with no event in it is refused.
+        if input.events.is_empty() {
+            return Err(GetDiscoveredSchemaErrorModeled::BadRequestException(
+                crate::state::empty_event_sample(),
+            )
+            .into());
+        }
+
+        // How large the sample is, measured BEFORE a byte of it is parsed: every entry
+        // is read and unified in memory, so the size of the sample is the size of the
+        // work below, and `crate::state::MAX_SAMPLED_EVENT_BYTES` is what holds it down
+        // now that the model's description of the sample is not a gate.
+        let sampled_bytes = crate::state::sampled_event_bytes(&input.events);
+        if sampled_bytes > crate::state::MAX_SAMPLED_EVENT_BYTES {
+            return Err(GetDiscoveredSchemaErrorModeled::BadRequestException(
+                crate::state::sample_too_large(sampled_bytes),
+            )
+            .into());
+        }
+
         // Unify the whole sample into one description, then render it once: the
         // events describe the same position, so this is the same join the elements
-        // of an array go through. The sample's size is the model's bound (ten entries
-        // of at most 100000 bytes), enforced before this handler runs.
+        // of an array go through. The sample is taken as given: a batch past the
+        // documented ten events, or an entry past the documented 100000 bytes, is
+        // inferred from like any other.
         let mut root = Observed::of(Kind::Unconstrained);
         for (index, event) in input.events.iter().enumerate() {
+            // The sample is the caller's, and so is how much of this loop there is to
+            // run, so each event is read from a fresh turn: a request whose caller has
+            // gone away, or whose deadline has passed, is dropped between two events
+            // instead of after the last one.
+            ::tokio::task::yield_now().await;
             // `serde_json` refuses an event that is not JSON — including one nested
             // deeper than its own limit — so nothing unbounded reaches the walk.
             // The refusal's message is built from the request: it names the INDEX of

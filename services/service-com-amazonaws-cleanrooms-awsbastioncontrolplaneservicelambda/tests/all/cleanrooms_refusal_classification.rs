@@ -414,10 +414,24 @@ async fn a_membership_lookup_refusal_names_the_id_and_the_caller_account() {
 // Rule 4: a modelled input constraint is refused in the modelled `ValidationException`
 // ---------------------------------------------------------------------------------------
 
-/// The FIXED opening of this API's "invalid request parameter" message. What sits between
-/// it and the closing period is built from the request: the value each offending member
-/// held, where that member sits, and the rule it broke.
+/// The FIXED opening of this API's "invalid request parameter" message, for a refusal
+/// reporting ONE field violation. What sits between it and the closing period is built from
+/// the request: the value the offending member held, where that member sits, and the rule it
+/// broke.
 const INVALID_PARAMETER_OPENING: &str = "The following request parameter is invalid: ";
+
+/// The fixed opening of that message for a refusal reporting SEVERAL field violations: the
+/// plural sentence, whose clauses are a bracketed, comma-joined list.
+const INVALID_PARAMETERS_OPENING: &str = "The following request parameters are invalid: [";
+
+/// The whole sentence a refusal reporting `clauses` states: the singular form for one field
+/// violation and the plural, bracketed form for more than one.
+fn invalid_parameter_sentence(clauses: &[&str]) -> String {
+    match clauses {
+        [only] => format!("{INVALID_PARAMETER_OPENING}{only}."),
+        several => format!("{INVALID_PARAMETERS_OPENING}{}].", several.join(", ")),
+    }
+}
 
 /// The one `ValidationExceptionReason` that names an input field (model shape
 /// `ValidationExceptionReason`: FIELD_VALIDATION_FAILED | INVALID_CONFIGURATION |
@@ -755,14 +769,15 @@ async fn a_modelled_constraint_refusal_carries_the_reason_the_field_list_and_the
         );
 
         // And the message is those same sentences inside this API's envelope: the fixed
-        // opening, the clauses the body itself reports, and the closing period.
+        // opening, the clauses the body itself reports in the order it reports them, and the
+        // close — the plural, bracketed form once more than one field violation is reported.
         let clauses: Vec<&str> = reported
             .iter()
             .map(|(_, message)| message.as_str())
             .collect();
         assert_eq!(
             error_message(&body),
-            format!("{INVALID_PARAMETER_OPENING}{}.", clauses.join("; ")),
+            invalid_parameter_sentence(&clauses),
             "case {:?}: the message must state every clause inside the fixed envelope, got {:?}",
             case.label,
             error_message(&body)
@@ -1024,7 +1039,7 @@ async fn a_constraint_clause_states_the_requirement_this_api_publishes() {
         );
         assert_eq!(
             error_message(&body),
-            format!("{INVALID_PARAMETER_OPENING}{}.", case.clause()),
+            invalid_parameter_sentence(&[&case.clause()]),
             "case {:?}: the message must state that clause inside the fixed envelope, got {:?}",
             case.label,
             error_message(&body)

@@ -173,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read here rather than held on the record: the object stored at the published
         // locator is what the upload was asked about, and the outcome of reading it was owed
         // at this instant whether or not anybody asked. Nothing is written for the read.
-        let stored = crate::state::upload_content::stored_upload_content(ctx, &record.arn).await;
+        let stored = crate::state::upload_content::stored_upload_content(ctx, &record).await;
         let processing = crate::state::upload_content::reported_processing(
             &record.r#type,
             &stored,

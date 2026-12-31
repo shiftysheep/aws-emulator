@@ -16,11 +16,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-wellarchitected-wellarc
 // milestone of the workload, which `ops::get_answer` looks up and answers the modelled
 // 404 `ResourceNotFoundException` for when the workload recorded none under it — the same
 // lookup `GetMilestone` resolves the number through, so the boundary validator must not
-// refuse the number's `@range` with a 400 first. `LensAlias` and `QuestionId` keep their
-// constraint traits, so their `@length` is still refused at the boundary.
+// refuse the number's `@range` with a 400 first. `QuestionId` is RESOLVED the same way: the
+// questions of a review are the lens's own content and the handler holds the value to them
+// (`crate::service::lens_content_validation::no_question`), so a value that names no
+// question of that lens is refused as that whatever its length, rather than as the member's
+// `@length` for one value of it and as an unknown question for another. `LensAlias` keeps
+// its constraint traits.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.wellarchitected#GetAnswerInput",
-    skip_validation = ["WorkloadId", "MilestoneNumber"]
+    skip_validation = ["WorkloadId", "MilestoneNumber", "QuestionId"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct GetAnswerInput {

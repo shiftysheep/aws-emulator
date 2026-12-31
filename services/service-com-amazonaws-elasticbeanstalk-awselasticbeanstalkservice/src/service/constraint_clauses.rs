@@ -62,8 +62,6 @@
 //! The expression is applied only by the operations whose input shape carries an
 //! application name, which is read off that shape rather than listed here.
 
-use std::sync::Arc;
-
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::constraints::path;
@@ -75,8 +73,8 @@ use service_common::validation_message::{
     in_pattern_first_order, quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
-    ServerHttpProtocol, Service, Violation, ViolationKind,
+    BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, ServerHttpProtocol,
+    Service, Violation, ViolationKind,
 };
 
 /// The expression every APPLICATION NAME this service is handed has to match, which the
@@ -275,16 +273,22 @@ pub(super) fn refusal(
 /// function pointers: nothing this wrapper does is about which type carried the request,
 /// so it is ONE type and its body is compiled once rather than once for each of this
 /// service's operations.
-struct StatedConstraintClauses {
+pub(super) struct StatedConstraintClauses {
     operation: Box<dyn ErasedOperation>,
     served: ServedOperation,
 }
 
 impl StatedConstraintClauses {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new<Op: Operation + ErasedOperation + 'static>(operation: Op) -> Self {
+    /// Wrap one operation, already constructed from the shared engine and already behind
+    /// the audit recorder.
+    ///
+    /// `Op` is the modelled operation whose input the request is read against, named
+    /// explicitly because `operation` arrives erased: the audit wrapper around it is an
+    /// [`ErasedOperation`] and no longer an [`Operation`], so the input shape has to be
+    /// named rather than inferred.
+    fn over<Op: Operation>(operation: Box<dyn ErasedOperation>) -> Self {
         Self {
-            operation: Box::new(operation),
+            operation,
             served: ServedOperation::of::<Op>(),
         }
     }
@@ -316,105 +320,23 @@ impl ErasedOperation for StatedConstraintClauses {
     }
 }
 
-/// Serve one already-constructed operation behind the wrapper, filed under the operation's
-/// own [`Operation::NAME`] — the model-derived key the generated routing table uses, so a
-/// wrapped operation cannot land under a key the protocol never resolves.
-fn serve<O: Operation + ErasedOperation + 'static>(table: &mut OperationRoutingTable, operation: O) {
-    table.add_operation(O::NAME, Box::new(StatedConstraintClauses::new(operation)));
-}
-
-/// File each named operation, constructed from the shared engine, through [`serve`].
-macro_rules! stating_constraint_clauses {
-    (
-        $table:expr, $engine:expr,
-        $( $module:ident :: $operation:ident ),* $(,)?
-    ) => {{
-        $(
-            serve(
-                $table,
-                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-            );
-        )*
-    }};
-}
-
-/// Every modelled operation of this service, each constructed from the shared engine and
-/// served behind the wrapper above.
+/// Serve `operation` — already constructed, and already behind the audit recorder — with
+/// every constraint clause of its refusals stated the way this module's header describes.
 ///
-/// A COMPLETE table: the generated routing table stays the fallback (see
-/// [`crate::service::query_error_envelope`]), so an operation this list does not name is
-/// still served — unwrapped — rather than unreachable.
-pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
-    let mut table = OperationRoutingTable::new();
-    stating_constraint_clauses!(
-        &mut table, engine,
-        abort_environment_update::AbortEnvironmentUpdate,
-        apply_environment_managed_action::ApplyEnvironmentManagedAction,
-        associate_environment_operations_role::AssociateEnvironmentOperationsRole,
-        check_dns_availability::CheckDNSAvailability,
-        compose_environments::ComposeEnvironments,
-        create_application::CreateApplication,
-        create_application_version::CreateApplicationVersion,
-        create_configuration_template::CreateConfigurationTemplate,
-        create_environment::CreateEnvironment,
-        create_platform_version::CreatePlatformVersion,
-        create_storage_location::CreateStorageLocation,
-        delete_application::DeleteApplication,
-        delete_application_version::DeleteApplicationVersion,
-        delete_configuration_template::DeleteConfigurationTemplate,
-        delete_environment_configuration::DeleteEnvironmentConfiguration,
-        delete_platform_version::DeletePlatformVersion,
-        describe_account_attributes::DescribeAccountAttributes,
-        describe_application_versions::DescribeApplicationVersions,
-        describe_applications::DescribeApplications,
-        describe_configuration_options::DescribeConfigurationOptions,
-        describe_configuration_settings::DescribeConfigurationSettings,
-        describe_environment_health::DescribeEnvironmentHealth,
-        describe_environment_managed_action_history::DescribeEnvironmentManagedActionHistory,
-        describe_environment_managed_actions::DescribeEnvironmentManagedActions,
-        describe_environment_resources::DescribeEnvironmentResources,
-        describe_environments::DescribeEnvironments,
-        describe_events::DescribeEvents,
-        describe_instances_health::DescribeInstancesHealth,
-        describe_platform_version::DescribePlatformVersion,
-        disassociate_environment_operations_role::DisassociateEnvironmentOperationsRole,
-        list_available_solution_stacks::ListAvailableSolutionStacks,
-        list_platform_branches::ListPlatformBranches,
-        list_platform_versions::ListPlatformVersions,
-        list_tags_for_resource::ListTagsForResource,
-        rebuild_environment::RebuildEnvironment,
-        restart_app_server::RestartAppServer,
-        swap_environment_cnam_es::SwapEnvironmentCNAMEs,
-        terminate_environment::TerminateEnvironment,
-        update_application::UpdateApplication,
-        update_application_resource_lifecycle::UpdateApplicationResourceLifecycle,
-        update_application_version::UpdateApplicationVersion,
-        update_configuration_template::UpdateConfigurationTemplate,
-        update_environment::UpdateEnvironment,
-        update_tags_for_resource::UpdateTagsForResource,
-        validate_configuration_settings::ValidateConfigurationSettings,
-    );
-    // The two operations whose request names a KIND of environment information are served
-    // through the layer that stands in FRONT of the framework's constraint walk, because
-    // the value set of the enumerated type that member targets is the one modelled
-    // requirement this service does not apply on the wire
-    // ([`super::unapplied_environment_info_type`]). Everything else about their refusals is
-    // the wrapper above, which that layer serves every other request of theirs through.
-    super::unapplied_environment_info_type::serve(
-        &mut table,
-        crate::ops::request_environment_info::RequestEnvironmentInfo::new(Arc::clone(engine)),
-    );
-    super::unapplied_environment_info_type::serve(
-        &mut table,
-        crate::ops::retrieve_environment_info::RetrieveEnvironmentInfo::new(Arc::clone(engine)),
-    );
-    table
+/// What [`crate::service::management_events::audited_table`] wraps each of its rows in, so
+/// the clause-stating layer this service served every modelled operation through is the same
+/// one and is filed in one place.
+pub(super) fn stating_the_clauses<Op: Operation>(
+    operation: Box<dyn ErasedOperation>,
+) -> StatedConstraintClauses {
+    StatedConstraintClauses::over::<Op>(operation)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use smithy_server_runtime::ViolationKind;
+    use std::sync::Arc;
 
     /// This service's own Smithy model, as the shape map a member's target is read from.
     fn model() -> ::serde_json::Value {
@@ -428,8 +350,10 @@ mod tests {
     const APPLICATION_NAME_SHAPE: &str = "com.amazonaws.elasticbeanstalk#ApplicationName";
 
     /// Every operation the service shape BINDS, read off the model rather than written
-    /// out here, so the table above cannot drift from it: an operation left out of the
-    /// table fails this test instead of silently falling back to the generated one.
+    /// out here, so the table this service routes from
+    /// ([`crate::service::management_events::audited_table`], which serves every row behind
+    /// the wrapper this module owns) cannot drift from it: an operation left out of that
+    /// table is a request this service could not serve at all, and fails this test.
     #[test]
     fn every_modelled_operation_is_served_behind_the_wrapper() {
         let model = model();
@@ -448,7 +372,7 @@ mod tests {
             .filter_map(|target| target.split('#').next_back())
             .map(::std::string::ToString::to_string)
             .collect();
-        let table = table(&Arc::new(()));
+        let table = crate::service::management_events::audited_table(&Arc::new(()));
         assert!(
             modelled.len() > 40,
             "expected the model to bind this service's whole surface, got {} operation(s)",

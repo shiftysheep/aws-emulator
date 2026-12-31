@@ -98,6 +98,10 @@ pub mod lens_content_validation;
 /// with — the one form every response of this service carries, success or failure.
 pub mod error_type_locator;
 
+/// What this service answers from the REQUEST LINE alone, before a request is dispatched to
+/// the operation its URI names.
+pub mod front_door;
+
 /// The DOWNLOAD of one Organizational Report's data artifact — the presigned address
 /// `GetAgentOrganizationalReportData` hands out, which the model binds no operation to.
 pub mod organizational_report_data;
@@ -380,11 +384,29 @@ fn modelled_validation_table<Eng: Send + Sync + 'static>() -> OperationTables {
 
 /// Register one operation in both of [`OperationTables`]: its modelled-refusal wrapper, and
 /// the route its `@http` binding publishes.
+///
+/// Only the WRAPPER depends on the operation's type; filling the tables does not, so that
+/// half is handed to [`registered`] and compiled ONCE for the whole service rather than once
+/// per operation — this service binds 112 of them, and the map insert and the vector push are
+/// the same code for every one.
 fn register<Op: Operation>(tables: &mut OperationTables) {
-    tables
-        .refusals
-        .insert(Op::NAME, Box::new(ModelledValidation::<Op>::new()));
-    tables.routes.push((Op::NAME, Op::INPUT_SCHEMA));
+    registered(
+        tables,
+        Op::NAME,
+        Op::INPUT_SCHEMA,
+        Box::new(ModelledValidation::<Op>::new()),
+    );
+}
+
+/// The type-independent half of [`register`].
+fn registered(
+    tables: &mut OperationTables,
+    name: &'static str,
+    input_schema: &'static Schema,
+    refusal: Box<dyn ErasedOperation>,
+) {
+    tables.refusals.insert(name, refusal);
+    tables.routes.push((name, input_schema));
 }
 
 impl Service for EmulatedService<::engine::InMemoryEngine> {
@@ -409,6 +431,13 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // A request whose PATH is longer than the front door serves is answered from the
+        // request line alone ([`front_door`]), before it is dispatched to the operation its
+        // URI names: that length is decided before anything is parsed out of the path, so
+        // no route and no handler of this service sees such a request.
+        if front_door::over_long_request_target(req.uri()) {
+            return Some(&front_door::UriTooLongRoute as &dyn ErasedOperation);
+        }
         // The DOWNLOAD of an Organizational Report's data artifact, which the generated table
         // cannot serve: the model binds no operation to that path, because the artifact is
         // what a `GetAgentOrganizationalReportDataResponse` member points at rather than an
@@ -459,10 +488,13 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // modeled operation — neither `override_operation` nor the generated
         // routing table resolved it. Returning `None` renders the protocol-correct
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
-        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
-        // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501).
+        //
+        // ONE such request is answered by this service rather than by the entry: one whose
+        // PATH is longer than the front door serves ([`front_door`]). That length is
+        // decided before any route is looked at, so the door cannot be shut for the routes
+        // the model binds and open for a method it does not.
+        front_door::over_long_request_target(req.uri()).then(front_door::uri_too_long_response)
     }
 
     fn override_framework_error(
@@ -630,15 +662,30 @@ fn modelled_refusal<Op: Operation>(
     let mut deserializer = protocol.deserialize_input(req, Op::INPUT_SCHEMA).ok()?;
     match <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
         Ok(input) => refusal_for(&input, Op::INPUT_SCHEMA, Op::NAME),
+        Err(error) => unread_refusal(&error, Op::INPUT_SCHEMA),
+    }
+}
+
+/// How this service states a request it could not READ as the operation's input shape, or
+/// `None` for a codec failure it does not reword.
+///
+/// Reached from the one function that depends on the operation's type and compiled ONCE for
+/// the whole service, for the reason [`register`] gives: nothing about judging a failed read
+/// depends on the shape the read was into.
+fn unread_refusal(
+    error: &aws_smithy_schema::serde::SerdeError,
+    input_schema: &'static Schema,
+) -> Option<crate::ops::types::ValidationException> {
+    match error {
         // A member the shape requires is absent. It is found while READING the
         // request — the layer that reads it reports the PROPERTY the object does not
         // carry, not a per-member field finding — so the answer is the schema report
         // for a request that could not be read as its shape requires.
-        Err(aws_smithy_schema::serde::SerdeError::MissingMember { member_name }) => {
-            Some(absent_member_refusal(&member_name, Op::INPUT_SCHEMA))
+        aws_smithy_schema::serde::SerdeError::MissingMember { member_name } => {
+            Some(absent_member_refusal(member_name, input_schema))
         }
         // Any other codec failure is not a refusal this service rewords.
-        Err(_) => None,
+        _ => None,
     }
 }
 
@@ -679,10 +726,12 @@ fn refusal_for(
 ) -> Option<crate::ops::types::ValidationException> {
     let violations = constraints::validate(input, input_schema);
     if violations.is_empty() {
-        // A page size the model admits but this operation does not serve breaks no
-        // constraint trait, so it is measured here, against the same bounds the refusal of
-        // an out-of-range value states.
-        return narrowed_page_size_refusal(input, input_schema, operation);
+        // A page size the model admits but this operation does not serve, and a FILTER value
+        // its enumerated type admits but the filter does not accept, break no constraint
+        // trait: both are measured here, against the same published bounds and the same
+        // published value set the refusal of a value outside them states.
+        return narrowed_page_size_refusal(input, input_schema, operation)
+            .or_else(|| unaccepted_filter_refusal(input, input_schema, operation));
     }
     let violations = with_submitted_values_but_the_withheld(violations, input, input_schema);
     Some(constraint_refusal(&violations, input_schema, operation))
@@ -887,6 +936,9 @@ fn constraint_refusal(
     if let Some(exception) = required_enumerated_member_refusal(violations, input_schema) {
         return exception;
     }
+    if let Some(exception) = published_filter_refusal(violations, input_schema, operation) {
+        return exception;
+    }
     if let Some(fields) = enumerated_type_fields(violations, input_schema) {
         return crate::state::field_validation_exception(&fields);
     }
@@ -920,6 +972,18 @@ const PER_FIELD_DIAGNOSTIC_ROUTES: &[&str] = &[
     "/api/v1/agent-organizational-profiles",
     "/api/v1/agent-organizational-reports",
     "/api/v1/agent-preferences",
+    // The CONTEXT surface of an agent profile: its recorded refusal of a `content` member
+    // outside its `@pattern` and of one past its `@length` is this envelope, so every class
+    // that surface refuses states one diagnostic per offending member. The URI is the one
+    // the model binds the context routes to, placeholder and all, so the routes BENEATH it
+    // (one context by id) are covered with it.
+    "/api/v1/agent-profiles/{profileArn}/contexts",
+    // The GENERATION surface of an agent profile: its recorded refusal of a `scope` member
+    // whose value the model's enumerated type does not admit is this envelope.
+    "/api/v1/agent-profiles/{profileArn}/generations",
+    // The ITEMS of an agent recommendation: its recorded refusal of a page size outside the
+    // range the member publishes is this envelope.
+    "/api/v1/agent-recommendations/{recommendationArn}/items",
 ];
 
 /// Whether the operation `input_schema` belongs to is on one of
@@ -936,7 +1000,11 @@ fn states_per_field_diagnostics(input_schema: &Schema) -> bool {
 }
 
 /// The diagnostic a member whose value does not satisfy its `@pattern` carries.
-const FORMAT_FIELD_DIAGNOSTIC: &str = "Value does not match the required format";
+///
+/// `pub(crate)` because a HANDLER words the same finding for a `@pattern` the boundary
+/// validator cannot apply — an expression with a look-around, which that engine cannot
+/// compile — and the two must read alike.
+pub(crate) const FORMAT_FIELD_DIAGNOSTIC: &str = "Value does not match the required format";
 
 /// The diagnostic a member whose value is shorter than its `@length` minimum carries. A
 /// `@length` bounds a string's characters and a list's or a map's entries alike, so one
@@ -959,6 +1027,23 @@ pub(crate) const NOT_PERMITTED_FIELD_DIAGNOSTIC: &str = "Value is not a permitte
 /// `pub(crate)` for the reason [`NOT_PERMITTED_FIELD_DIAGNOSTIC`] gives.
 pub(crate) const REQUIRED_FIELD_DIAGNOSTIC: &str = "Field is required";
 
+/// The diagnostic a member whose value is below its `@range` minimum carries.
+const BELOW_MINIMUM_FIELD_DIAGNOSTIC: &str = "Value is below the minimum";
+
+/// The diagnostic a member whose value is above its `@range` maximum carries — the other
+/// bound of the one trait [`BELOW_MINIMUM_FIELD_DIAGNOSTIC`] states.
+const ABOVE_MAXIMUM_FIELD_DIAGNOSTIC: &str = "Value is above the maximum";
+
+/// The diagnostic a member one of whose COLLECTION's values the member does not admit
+/// carries.
+///
+/// A finding about a value inside a collection is reported against the collection member
+/// itself ([`per_field_finding`]), which is a statement about the value that member carried
+/// and not about the rule one element broke — so it states neither the element's position nor
+/// its constraint class. `pub(crate)` because a HANDLER words the same finding for an element
+/// whose `@pattern` the boundary validator cannot apply, and the two must read alike.
+pub(crate) const INVALID_VALUE_FIELD_DIAGNOSTIC: &str = "Value is invalid";
+
 /// The diagnostic the class of constraint `kind` names states, or `None` for a class these
 /// surfaces publish no diagnostic for.
 ///
@@ -970,6 +1055,8 @@ fn constraint_diagnostic(kind: &ViolationKind) -> Option<&'static str> {
         ViolationKind::Pattern(_) => Some(FORMAT_FIELD_DIAGNOSTIC),
         ViolationKind::MinLength(_) => Some(TOO_SHORT_FIELD_DIAGNOSTIC),
         ViolationKind::MaxLength(_) => Some(TOO_LONG_FIELD_DIAGNOSTIC),
+        ViolationKind::MinValue(_) => Some(BELOW_MINIMUM_FIELD_DIAGNOSTIC),
+        ViolationKind::MaxValue(_) => Some(ABOVE_MAXIMUM_FIELD_DIAGNOSTIC),
         ViolationKind::EnumValue(_) => Some(NOT_PERMITTED_FIELD_DIAGNOSTIC),
         _ => None,
     }
@@ -984,11 +1071,13 @@ fn constraint_diagnostic(kind: &ViolationKind) -> Option<&'static str> {
 /// `Fields$Name` is "the field name for which validation failed", and a field a caller can
 /// FIX is a position in the request rather than a container somewhere inside which something
 /// went wrong: a request may carry up to as many elements as a list's `@length` admits, so a
-/// finding naming only the container cannot tell one offending element from another, nor
-/// which member of an element was at fault. Only the first segment is re-spelled — the walk
-/// writes it lowerCamel, and the model's own spelling is what a caller sent — while every
-/// later segment is the walk's, which is where the element position and the member names
-/// come from.
+/// finding naming only the container cannot tell which MEMBER of an element was at fault.
+/// Only the first segment is re-spelled — the walk writes it lowerCamel, and the model's own
+/// spelling is what a caller sent — while every later segment is the walk's, which is where
+/// the element position and the member names come from.
+///
+/// A value that IS an element of a LIST — with no member of its own below it — is attributed
+/// to the list member instead ([`per_field_finding`]).
 fn addressed_member(path: &str, input_schema: &Schema) -> Option<String> {
     let declared = top_level_member(path, input_schema).and_then(Schema::member_name)?;
     Some(match path.split_once('.') {
@@ -1000,10 +1089,10 @@ fn addressed_member(path: &str, input_schema: &Schema) -> Option<String> {
 /// The `(member, diagnostic)` findings a per-field surface reports for `violations`, or
 /// `None` when the operation `input_schema` belongs to is not one of those surfaces.
 ///
-/// ONE entry per offending member, named as [`addressed_member`] names it — the whole path
-/// to the value, so two elements of one list that each broke a rule are two findings and a
-/// member reported twice is one. The first finding about a path is the one it keeps, so the
-/// entries are in the order the walk found them.
+/// ONE entry per offending member, named as [`per_field_finding`] names it, so a member
+/// reported twice is one finding and two elements of one collection are one finding about
+/// that collection. The first finding about a name is the one it keeps, so the entries are in
+/// the order the walk found them.
 ///
 /// ALL OR NOTHING, for the reason [`schema_findings`] gives: a refusal stated half as a
 /// field diagnostic and half as the rule that was broken sends a client looking in `Fields`
@@ -1018,10 +1107,7 @@ fn per_field_diagnostics(
     }
     let findings: Vec<(String, String)> = violations
         .iter()
-        .map(|violation| {
-            let name = addressed_member(&violation.path, input_schema)?;
-            Some((name, constraint_diagnostic(&violation.kind)?.to_string()))
-        })
+        .map(|violation| per_field_finding(violation, input_schema))
         .collect::<Option<Vec<_>>>()?;
     // Membership is tested against a set rather than by scanning the entries already kept: a
     // request list the caller sized contributes one finding per offending element, so a scan
@@ -1035,6 +1121,67 @@ fn per_field_diagnostics(
             .collect(),
     )
 }
+
+/// The `(field, diagnostic)` one violation is reported as on a per-field surface, or `None`
+/// when its class publishes no diagnostic.
+///
+/// A value a LIST carries is reported against the list member the request sent rather than
+/// against the element: the element has no member of its own to name, so what the caller is
+/// told is which member carried a value it does not admit
+/// ([`INVALID_VALUE_FIELD_DIAGNOSTIC`]) — the element's position and the rule it broke are
+/// not stated. Every other value is reported against the member the walk reached, with the
+/// diagnostic of the class it broke.
+///
+/// DELIBERATELY FOR EVERY CLASS an element can break, not only the enumerated one the
+/// recordings cover: the finding is a statement about the member, and a layer that does not
+/// name the element cannot name the element's constraint either — so an element's own
+/// `@length` or `@pattern` is stated the same way, and so is a class this surface publishes no
+/// diagnostic for, which therefore no longer makes the whole refusal fall through to the
+/// per-class wording ([`per_field_diagnostics`] is all-or-nothing). A member of a STRUCTURE
+/// inside a collection is NOT an element: it is a member a caller can name on its own, so it
+/// keeps its whole path and its class diagnostic.
+fn per_field_finding(violation: &Violation, input_schema: &Schema) -> Option<(String, String)> {
+    let addressed = addressed_member(&violation.path, input_schema)?;
+    match list_of_element(&addressed) {
+        Some(list) => Some((list.to_string(), INVALID_VALUE_FIELD_DIAGNOSTIC.to_string())),
+        None => Some((
+            addressed,
+            constraint_diagnostic(&violation.kind)?.to_string(),
+        )),
+    }
+}
+
+/// The list member `addressed` names an ELEMENT of, or `None` when it names anything else — a
+/// member of the input, a member of a nested structure, or a member of a structure INSIDE a
+/// collection.
+///
+/// The validating walk spells a list element as the list, the element's 1-based POSITION and
+/// then the step into the element, so a path that ends at that step with a position before it
+/// addresses the element itself. The position is required to be a number: a MAP entry is
+/// spelled with the caller's own KEY in that place, which may itself carry a `.`, so a map's
+/// value keeps the walk's path — which names that key, something a caller can fix — rather
+/// than being cut at a separator the key supplied. A list OF LISTS is unwound to the
+/// OUTERMOST list, so no finding names a position at any depth.
+fn list_of_element(addressed: &str) -> Option<&str> {
+    let mut holder = element_holder(addressed)?;
+    while let Some(outer) = element_holder(holder) {
+        holder = outer;
+    }
+    Some(holder)
+}
+
+/// The collection `addressed` is one element step inside, or `None` when it is not an element.
+fn element_holder(addressed: &str) -> Option<&str> {
+    let (above, position) = addressed
+        .strip_suffix(COLLECTION_STEP_SUFFIX)?
+        .rsplit_once('.')?;
+    let numbered = !position.is_empty() && position.bytes().all(|byte| byte.is_ascii_digit());
+    numbered.then_some(above)
+}
+
+/// The step the validating walk takes from a collection into an element it holds, after the
+/// element's position (`aws_smithy_schema_server::constraints::path::element`).
+const COLLECTION_STEP_SUFFIX: &str = ".member";
 
 /// The expression this service admits the characters of a NAME by, as the model writes it
 /// (`smithy_query(query="operation", operation="ListShareInvitations")`, member
@@ -1195,11 +1342,17 @@ fn schema_finding(violation: &Violation, input_schema: &Schema) -> Option<String
         ViolationKind::EnumValue(permitted) => Some(
             service_common::validation_message::enum_value_not_found(value, permitted),
         ),
-        // The expression the member declares, as the model writes it, and the string the
-        // caller submitted. `@pattern` applies to a string shape, so a pattern finding
-        // always describes one at whatever depth it was found.
+        // The expression the member declares, quoted the way this service quotes one —
+        // without the anchors the model wrote around it
+        // ([`service_common::validation::unanchored`], the one home for that rendering) — and
+        // the string the caller submitted. `@pattern` applies to a string shape, so a pattern
+        // finding always describes one at whatever depth it was found. The CHECK is the
+        // framework's and runs the expression as written; only this rendering drops the pair.
         ViolationKind::Pattern(pattern) => Some(
-            service_common::validation_message::pattern_mismatch(pattern, value),
+            service_common::validation_message::pattern_mismatch(
+                &service_common::validation::unanchored(pattern),
+                value,
+            ),
         ),
         // `@length` counts a STRING's characters here. `@length` also bounds a list or a
         // map, which that layer reports as the collection it is rather than as a string,
@@ -1304,6 +1457,161 @@ const ENUMERATED_TYPES_OUTSIDE_THE_BODY: &[(&str, &[&str])] = &[
         crate::ops::types::REMEDIATION_TYPE_VALUES,
     ),
 ];
+
+/// How the layer that PUBLISHES the values a filter accepts answers a value outside them.
+#[derive(Clone, Copy)]
+enum FilterRefusal {
+    /// That layer's whole refusal nested inside `Message`, its finding repeated in the inner
+    /// message ([`crate::state::nested_field_validation_exception`]).
+    NestedFinding,
+    /// That layer's whole refusal nested inside `Message`, whose inner message states the
+    /// CLASS of the failure alone and leaves the accepted values to the field
+    /// ([`crate::state::nested_fields_failed_exception`]).
+    NestedClass,
+}
+
+/// One enumerated query-string FILTER whose accepted values this service publishes when it
+/// refuses a value.
+struct PublishedFilter {
+    /// The operation the filter narrows a read of.
+    operation: &'static str,
+    /// The request parameter the value arrives in, as the model declares it — the subject of
+    /// the sentence, because it is what a caller sent and has to fix.
+    parameter: &'static str,
+    /// The field the finding is reported under: the field the layer that measured the value
+    /// names it by, which is not always the request parameter.
+    field: &'static str,
+    /// The values that filter accepts, in the order the service lists them.
+    accepted: &'static [&'static str],
+    /// The envelope that layer answers in.
+    envelope: FilterRefusal,
+}
+
+/// Every such filter, with the values it accepts and the envelope its refusal carries.
+///
+/// The accepted set is the SERVICE's rather than the modelled value set of the type the
+/// parameter is parsed into: the share plane's status filter does not accept every
+/// `ShareStatus` the model declares, and neither list is in the order the model declares its
+/// values, so each is stated here as the published list it is rather than derived from the
+/// type.
+///
+/// SOURCE: the recorded refusals of `ListLenses$LensStatus` (nested, the finding repeated in
+/// the inner message) and of `ListLensShares$Status` (nested, the class sentence inside, the
+/// finding reported under the lens-status field that layer names it by). Every OTHER
+/// enumerated parameter this service binds outside its body is refused naming the TYPE it was
+/// parsed into ([`enumerated_type_fields`]): no recording shows an accepted set published for
+/// one, so none is invented here — the same reason [`SHARE_PLANE_PAGE_SIZES`] leaves a read
+/// out.
+const PUBLISHED_FILTERS: &[PublishedFilter] = &[
+    PublishedFilter {
+        operation: "ListLenses",
+        parameter: "LensStatus",
+        field: "LensStatus",
+        accepted: &["ALL", "PUBLISHED", "DRAFT"],
+        envelope: FilterRefusal::NestedFinding,
+    },
+    PublishedFilter {
+        operation: "ListLensShares",
+        parameter: "Status",
+        field: "LensStatus",
+        accepted: &[
+            "PENDING",
+            "EXPIRED",
+            "ACCEPTED",
+            "REJECTED",
+            "ASSOCIATING",
+            "ASSOCIATED",
+            "FAILED",
+        ],
+        envelope: FilterRefusal::NestedClass,
+    },
+];
+
+/// How this service states a value outside the set a filter of [`PUBLISHED_FILTERS`] accepts,
+/// or `None` for any other refusal.
+///
+/// Stated for one violation only, and only for a value bound OUTSIDE the body, for the reason
+/// [`named_value_refusal`] gives: a request that breaks another rule as well is answered by
+/// the layer that covers both rather than half in each voice.
+fn published_filter_refusal(
+    violations: &[Violation],
+    input_schema: &Schema,
+    operation: &str,
+) -> Option<crate::ops::types::ValidationException> {
+    let [violation] = violations else {
+        return None;
+    };
+    if !matches!(violation.kind, ViolationKind::EnumValue(_))
+        || service_common::front_door::binds_to_body(input_schema, &violation.path)
+    {
+        return None;
+    }
+    let name = top_level_member(&violation.path, input_schema)?.member_name()?;
+    Some(filter_refusal(published_filter(operation, name)?))
+}
+
+/// How this service states a FILTER value the model's own enumerated type admits but the
+/// operation does not ACCEPT, or `None` when the request's filters are ones that operation
+/// accepts (or it carries none).
+///
+/// A filter of [`PUBLISHED_FILTERS`] accepts the values it publishes, which for the share
+/// plane's status filter is fewer than its type declares: a value the type admits and the
+/// filter does not selects no share state this read reports, so it is refused with the same
+/// sentence as a value the type itself does not admit — one wording for the one rule, whether
+/// the value failed the type or the filter.
+///
+/// The value is read off the SAME built input the validating walk measured
+/// ([`service_common::validation::submitted_renderings`], the one place a request is
+/// re-read), so the filter is held to the value the request carried.
+fn unaccepted_filter_refusal(
+    input: &dyn aws_smithy_schema::serde::SerializableStruct,
+    input_schema: &Schema,
+    operation: &str,
+) -> Option<crate::ops::types::ValidationException> {
+    // Nothing is re-read for an operation that publishes no accepted set, which is every
+    // operation but the two below: the renderings are taken only once a filter of this
+    // operation's is there to hold a value to, the way [`narrowed_page_size_refusal`] takes
+    // them only once the operation has a narrowed page. The slice is walked twice rather than
+    // collected, so a request that reaches here allocates nothing for the lookup.
+    let published = || {
+        PUBLISHED_FILTERS
+            .iter()
+            .filter(|filter| filter.operation == operation)
+    };
+    published().next()?;
+    let renderings = service_common::validation::submitted_renderings(input, input_schema);
+    published().find_map(|filter| {
+        let path = lower_camel(filter.parameter);
+        let sent = renderings
+            .iter()
+            .find(|(leaf, _)| *leaf == path)?
+            .1
+            .as_deref()?;
+        (!filter.accepted.contains(&sent)).then(|| filter_refusal(filter))
+    })
+}
+
+/// The filter `operation` publishes an accepted set for under the parameter `parameter`, if
+/// it publishes one.
+fn published_filter(operation: &str, parameter: &str) -> Option<&'static PublishedFilter> {
+    PUBLISHED_FILTERS
+        .iter()
+        .find(|filter| filter.operation == operation && filter.parameter == parameter)
+}
+
+/// The refusal `filter` answers a value it does not accept with: the sentence naming the
+/// parameter and the values it accepts, in the envelope that layer answers.
+fn filter_refusal(filter: &PublishedFilter) -> crate::ops::types::ValidationException {
+    let detail = crate::state::invalid_filter_sentence(filter.parameter, filter.accepted);
+    match filter.envelope {
+        FilterRefusal::NestedFinding => {
+            crate::state::nested_field_validation_exception(&[(filter.field.to_string(), detail)])
+        }
+        FilterRefusal::NestedClass => {
+            crate::state::nested_fields_failed_exception(filter.field, detail)
+        }
+    }
+}
 
 /// The `(field, message)` findings for the values bound OUTSIDE the body that are outside
 /// the set their enumerated type admits, or `None` when the refusal holds anything else.

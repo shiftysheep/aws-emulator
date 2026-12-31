@@ -192,8 +192,10 @@ pub async fn resolved_image_alias(
 ///
 /// `resolution` is what the service that OWNS parameters answered
 /// ([`resolved_image_alias`], called with no lock of this store held).
-/// [`AliasResolution::Unknown`] is "no Systems Manager answered", so the reference is resolved
-/// against the published image catalog this service itself projects into that store
+/// [`AliasResolution::Unknown`] is "no Systems Manager answered" and
+/// [`AliasResolution::Unresolved`] is "that store holds no such parameter"; neither is evidence
+/// about a parameter AWS itself publishes, so both resolve the reference against the published
+/// image catalog this service itself projects into that store
 /// ([`ComAmazonawsEc2Amazonec2State::public_ssm_parameter_image_ids`]) — a published name
 /// resolves either way, and nothing is refused on evidence this emulator does not have beyond
 /// its own catalog.
@@ -206,13 +208,20 @@ pub fn resolved_image_alias_id<E>(
 ) -> Result<String, Scaffolded<E>> {
     match resolution {
         AliasResolution::Value(value) => Ok(value),
-        AliasResolution::Unresolved => Err(invalid_ssm_image_aliases([reference])),
         // The parameter IS there and resolves to something; what it is not is a parameter
         // declared to hold an AMI id, which is a different thing from a reference nothing
         // resolves and earns its own sentence
         // ([`unsupported_image_parameter_data_type`]).
         AliasResolution::UnsupportedDataType => Err(unsupported_image_parameter_data_type()),
-        AliasResolution::Unknown => store
+        // "Nothing of that name at this endpoint" and "no Systems Manager answered" are the
+        // same evidence about a parameter AWS itself PUBLISHES: the `/aws/service/` names
+        // belong to no account and no account's Parameter Store holds them, so a store that
+        // answered for the account says nothing about them. Both are therefore resolved against
+        // the published image catalog this service itself projects into that store
+        // ([`ComAmazonawsEc2Amazonec2State::public_ssm_parameter_image_ids`]), and a reference
+        // neither of them knows is the one that is refused — HTTP 400 `SsmInvalidParameter`
+        // naming the reference the request wrote.
+        AliasResolution::Unresolved | AliasResolution::Unknown => store
             .public_ssm_parameter_image_ids(::engine::emulator_account_id())
             .remove(reference)
             .ok_or_else(|| invalid_ssm_image_aliases([reference])),

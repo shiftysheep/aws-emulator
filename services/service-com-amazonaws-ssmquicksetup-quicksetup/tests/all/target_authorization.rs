@@ -8,9 +8,11 @@
 //! what a signed AWS SDK request observes.
 //!
 //! The rule under test has two halves. The ARN a route carries as a path label names the
-//! ACCOUNT that owns the resource, so the layer in front of this service decides from the ARN
+//! ACCOUNT that owns the resource and the RESOURCE itself, so the layer in front of this
+//! service decides from the ARN
 //! alone whether the caller may address that resource: an ARN of this service in the account
-//! the request is signed for goes through, and anything else — another account's ARN, or a
+//! the request is signed for, naming a resource the route addresses, goes through, and
+//! anything else — another account's ARN, or a
 //! value that is no resource ARN of this service at all — is refused by the front door with
 //! HTTP 401, the `UnauthorizedException` wire code and the one fixed sentence `Unauthorized`,
 //! before any handler and before the modelled constraint walk. Whether a resource ANSWERS to
@@ -523,10 +525,10 @@ const FOREIGN_TARGETS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Label values of this account — so the caller IS entitled to them — that the modelled
-/// `ManagerArn` pattern does NOT admit, so the routes that bind it refuse them as malformed
-/// input, while the tag plane, whose `ResourceArn` carries no `@pattern` and no `@length`,
-/// resolves them like any other ARN naming nothing.
+/// Label values of this account whose resource part names NO resource this service mints, so
+/// the front door refuses them on the routes labelled with a manager's ARN, while the tag
+/// plane — whose `ResourceArn` names any resource of this service and carries no `@pattern`
+/// and no `@length` — resolves them like any other ARN naming nothing.
 const MALFORMED_LABELS: &[(&str, &str)] = &[
     (
         "this service's ARN namespace with no uuid after the resource type",
@@ -539,6 +541,10 @@ const MALFORMED_LABELS: &[(&str, &str)] = &[
     (
         "a resource type this service does not mint",
         "arn:aws:ssm-quicksetup:us-west-2:000000000000:configuration/11111111-2222-3333-4444-555555555555",
+    ),
+    (
+        "a manager id that is no uuid at all",
+        "arn:aws:ssm-quicksetup:us-west-2:000000000000:configuration-manager/manager-one",
     ),
 ];
 
@@ -674,11 +680,19 @@ async fn a_target_the_caller_is_not_entitled_to_is_refused_by_the_front_door() {
     );
 }
 
+/// A label of this account naming a manager this service COULD have minted — so the caller is
+/// entitled to it — that the modelled `ManagerArn` pattern still does not admit: the pattern
+/// states the `aws` partition, which a sibling partition is not.
+const ENTITLED_UNPATTERNED_LABEL: &str =
+    "arn:aws-cn:ssm-quicksetup:cn-north-1:000000000000:configuration-manager/11111111-2222-3333-4444-555555555555";
+
 /// Behind the front door nothing else stands in front of the handlers: a label the caller IS
 /// entitled to is judged by the constraint the model states for the member it binds to — a
 /// value outside the `ManagerArn` pattern is the walk's `400 ValidationException` on the
-/// routes that bind it, while the tag plane — whose `ResourceArn` carries no `@pattern` and no
-/// `@length` — admits any value the route matches and answers the modelled 404 for it.
+/// routes that bind it. A label naming no resource this service mints never gets that far: it
+/// is the front door's own refusal on those routes, while the tag plane — whose `ResourceArn`
+/// names any resource of this service — admits any value the route matches and answers the
+/// modelled 404 for it.
 #[tokio::test]
 async fn a_malformed_label_is_judged_by_the_constraint_the_model_states() {
     let router = emulator();
@@ -689,7 +703,7 @@ async fn a_malformed_label_is_judged_by_the_constraint_the_model_states() {
             let case = format!("{operation} on {target_case}");
             let (status, answer) =
                 call_naming(&router, operation, target, SOME_DEFINITION_ID).await;
-            assert_validation(&case, status, &answer);
+            assert_unauthorized(&case, status, &answer);
         }
         for operation in TAG_PLANE_OPERATIONS {
             let case = format!("{operation} on {target_case}");
@@ -697,6 +711,18 @@ async fn a_malformed_label_is_judged_by_the_constraint_the_model_states() {
                 call_naming(&router, operation, target, SOME_DEFINITION_ID).await;
             assert_not_found(&case, operation, target, status, &answer);
         }
+    }
+
+    for operation in PATTERNED_LABEL_OPERATIONS {
+        let case = format!("{operation} on an entitled label outside the modelled pattern");
+        let (status, answer) = call_naming(
+            &router,
+            operation,
+            ENTITLED_UNPATTERNED_LABEL,
+            SOME_DEFINITION_ID,
+        )
+        .await;
+        assert_validation(&case, status, &answer);
     }
 
     // The stored manager is reached through those same routes, so the refusals above were

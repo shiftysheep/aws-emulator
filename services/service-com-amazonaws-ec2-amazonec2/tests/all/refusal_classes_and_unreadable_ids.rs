@@ -565,7 +565,7 @@ async fn an_enum_value_ec2_reads_without_regard_to_case_is_served() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationError",
+            "InvalidParameterValue",
             "case {outside:?}: a value outside the catalog must be refused for the VALUE, got \
              body {body}"
         );
@@ -582,7 +582,7 @@ async fn an_enum_value_ec2_reads_without_regard_to_case_is_served() {
     .await;
     assert_eq!(
         (status, error_code(&body).as_str()),
-        (REFUSAL, "ValidationError"),
+        (REFUSAL, "InvalidParameterValue"),
         "a member-cased value of a member read by its declared spelling must still be \
          refused, got {status} with body {body}"
     );

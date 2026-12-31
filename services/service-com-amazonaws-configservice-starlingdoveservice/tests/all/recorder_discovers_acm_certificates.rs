@@ -219,6 +219,15 @@ struct Held {
 /// configuration document carries. Every one is created through ACM's own API and nowhere
 /// else; the domains are registrable names, so each request enters validation rather than
 /// failing for a name nobody can hold.
+///
+/// The algorithms are the ones ACM ISSUES a requested certificate under — "algorithms
+/// supported for an ACM certificate request include: RSA_2048, EC_prime256v1, EC_secp384r1
+/// … Other listed algorithms are for imported certificates only"
+/// (`smithy_query(query="doc", shape="com.amazonaws.acm#RequestCertificateRequest",
+/// member="KeyAlgorithm")`) — so the rows span one RSA size and both curves rather than a
+/// longer RSA key no request can be issued under. The verdict for a longer RSA key is
+/// pinned where the check itself is, over the key algorithm alone
+/// (`state::recording`'s unit rows).
 async fn one_of_each(emulator: &Emulator) -> Vec<Held> {
     let rows: [(&'static str, &'static str, &'static str, &'static str); 3] = [
         (
@@ -228,10 +237,10 @@ async fn one_of_each(emulator: &Emulator) -> Vec<Held> {
             COMPLIANT,
         ),
         (
-            "a 3072-bit RSA certificate",
-            "RSA_3072",
-            "rsa-3072.config-recorded-certificates.com",
-            COMPLIANT,
+            "an elliptic-curve certificate on another curve",
+            "EC_secp384r1",
+            "ec-p384.config-recorded-certificates.com",
+            NOT_APPLICABLE,
         ),
         (
             "an elliptic-curve certificate",

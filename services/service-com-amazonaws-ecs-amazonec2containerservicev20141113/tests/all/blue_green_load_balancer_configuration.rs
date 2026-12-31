@@ -539,3 +539,102 @@ async fn a_traffic_shifting_percentage_is_held_to_its_published_range() {
         }
     }
 }
+
+/// RULE 1, the configuration itself: a deployment strategy that SHIFTS traffic needs those
+/// blue/green settings to be there at all, so a `loadBalancers` entry carrying no
+/// `advancedConfiguration` is refused under such a strategy and creates nothing — while the
+/// rolling update, which replaces the service's tasks behind the one group each entry names,
+/// needs none of it.
+///
+/// The rows span what the rule generalises over: each strategy of the model's
+/// `DeploymentStrategy` enum (the three that shift traffic and the rolling one that does
+/// not), against an entry that carries the configuration and one that carries none.
+#[tokio::test]
+async fn a_traffic_shifting_strategy_needs_the_blue_green_settings_to_be_stated() {
+    let router = emulator();
+    let cluster = "bg-missing";
+    ok(
+        &router,
+        "CreateCluster",
+        json!({ "clusterName": cluster }),
+        "the cluster every row creates its service in",
+    )
+    .await;
+    let blue = create_target_group(&router, "bg-missing-blue", "ip", "the production group").await;
+    let green =
+        create_target_group(&router, "bg-missing-green", "ip", "the alternate group").await;
+    let definition =
+        register_definition(&router, "bg-missing-family", "awsvpc", "the revision").await;
+
+    // Each row: the case, the deployment configuration, whether the entry carries the
+    // blue/green settings, and whether the create must be refused.
+    let rows: &[(&str, Value, bool, bool)] = &[
+        (
+            "a blue/green service whose entry carries no advanced configuration",
+            json!({ "strategy": "BLUE_GREEN", "bakeTimeInMinutes": 1 }),
+            false,
+            true,
+        ),
+        (
+            "a linear service whose entry carries no advanced configuration",
+            json!({ "strategy": "LINEAR", "linearConfiguration": { "stepPercent": 25.0 } }),
+            false,
+            true,
+        ),
+        (
+            "a canary service whose entry carries no advanced configuration",
+            json!({ "strategy": "CANARY", "canaryConfiguration": { "canaryPercent": 10.0 } }),
+            false,
+            true,
+        ),
+        (
+            "a rolling service whose entry carries no advanced configuration",
+            json!({ "strategy": "ROLLING" }),
+            false,
+            false,
+        ),
+        (
+            "a linear service whose entry carries it",
+            json!({ "strategy": "LINEAR", "linearConfiguration": { "stepPercent": 25.0 } }),
+            true,
+            false,
+        ),
+    ];
+
+    for (index, (case, configuration, carries, refused)) in rows.iter().enumerate() {
+        let name = format!("bg-missing-svc-{index}");
+        // An entry carrying NOTHING of the blue/green settings, against one that carries
+        // them in full.
+        let entries = if *carries {
+            entry(&blue, Some(&green), Some(ROLE_ARN))
+        } else {
+            json!([{ "targetGroupArn": blue, "containerName": "web", "containerPort": 80 }])
+        };
+        let request = with_configuration(
+            create_body(cluster, &name, &definition, "awsvpc", entries),
+            configuration.clone(),
+        );
+        if *refused {
+            let (code, stated) = refusal(&router, "CreateService", request, case).await;
+            assert_eq!(
+                code, "ClientException",
+                "case {case:?}: expected the modelled ClientException, got {code} with \
+                 {stated:?}"
+            );
+            assert_eq!(
+                stated, "advancedConfiguration field is required for all load balancers.",
+                "case {case:?}: unexpected refusal sentence"
+            );
+            assert!(
+                !service_exists(&router, cluster, &name, case).await,
+                "case {case:?}: the refused create must store no service"
+            );
+        } else {
+            ok(&router, "CreateService", request, case).await;
+            assert!(
+                service_exists(&router, cluster, &name, case).await,
+                "case {case:?}: the served create must store its service"
+            );
+        }
+    }
+}

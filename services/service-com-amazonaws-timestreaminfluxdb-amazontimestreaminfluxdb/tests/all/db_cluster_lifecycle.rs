@@ -24,7 +24,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_timestreaminfluxdb_amazontimestreaminfluxdb as influxdb;
 
-use crate::db_instance_lifecycle::{call, call_in, ok, router_and_engine, ACCOUNT, REGION};
+use crate::db_instance_lifecycle::{
+    call, call_in, ok, router_and_engine, ACCOUNT, NOT_FOUND_STATUS, REGION,
+};
 
 /// How long this suite waits for a clock-owed settle before giving up: far above the span
 /// this service settles a transient status after, so a loaded host cannot fail a test that
@@ -1034,8 +1036,8 @@ async fn a_create_naming_a_db_parameter_group_nothing_resolves_is_refused() {
         body["dbParameterGroupIdentifier"] = json!(&identifier);
         let (status, answer) = call(&router, "CreateDbCluster", body).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected HTTP 404, got {status} with {answer}"
+            status, NOT_FOUND_STATUS,
+            "case {case:?}: expected HTTP {NOT_FOUND_STATUS}, got {status} with {answer}"
         );
         assert!(
             answer["__type"]
@@ -1104,8 +1106,15 @@ async fn getting_a_cluster_id_nothing_created_is_not_found() {
         let (status, body) = call(&router, "GetDbCluster", json!({ "dbClusterId": &identifier }))
             .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected HTTP 404, got {status} with {body}"
+            status, NOT_FOUND_STATUS,
+            "case {case:?}: expected HTTP {NOT_FOUND_STATUS}, got {status} with {body}"
+        );
+        // The sentence is fixed text for this class: the same for every cluster miss, with
+        // no part of it taken from the id that was asked for.
+        assert_eq!(
+            body["message"].as_str(),
+            Some("The DB cluster with cluster id does not exist"),
+            "case {case:?}: expected the fixed cluster lookup-miss message, got {body}"
         );
         assert_eq!(
             body["resourceType"].as_str(),

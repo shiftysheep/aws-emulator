@@ -35,14 +35,15 @@
 //!   <value>.`, the sentence that parameter's resource is named by
 //!   ([`crate::state::arn_parameter_message`])
 //! * any other parameter of the request — `Invalid parameter value <value> for
-//!   <member>`
-//! * a member INSIDE a nested structure, which is no parameter of the request and so
-//!   has no per-parameter sentence — the model's own constraint report,
-//!   `1 validation error detected: Value '<value>' at '<member path>' failed to
-//!   satisfy constraint: <requirement>`
-//! * a COLLECTION outside its published `@length` — the same report, over the
-//!   collection the request carried, rendered as `[<element>, …]` for a list and
-//!   `{<key>=<value>, …}` for a map
+//!   <member>`, whatever the DEPTH the refused value sits at: a member inside a
+//!   structure, a list element or a map entry the request carried is named by the
+//!   full path the framework's walk spells for it (a list index plus the collection
+//!   step plus the member name), and the sentence is the same one
+//! * a COLLECTION outside its published `@length` — the model's own constraint
+//!   report, `1 validation error detected: Value '<value>' at '<member path>'
+//!   failed to satisfy constraint: <requirement>`, over the collection the request
+//!   carried, rendered as `[<element>, …]` for a list and `{<key>=<value>, …}` for
+//!   a map
 //!
 //! Each is fixed text around the member's own wire name and the value the request
 //! carried.
@@ -91,12 +92,6 @@ const INVALID_PARAMETER_VALUE_EXCEPTION: &str = "InvalidParameterValueException"
 /// `InvalidParameterValueException`'s modelled `@httpError`
 /// (`smithy_query(query="shape",shape="InvalidParameterValueException")`).
 const INVALID_PARAMETER_VALUE_STATUS: u16 = 400;
-
-/// The separator the framework's walk spells a step into a nested member with
-/// (`aws_smithy_schema_server::constraints::path::join`), so a path carrying one
-/// names a member of a structure the request holds rather than a parameter of the
-/// request itself.
-const PATH_STEP: char = '.';
 
 /// Which refusals an operation's own model lets this service state.
 #[derive(Clone, Copy, Debug)]
@@ -151,8 +146,10 @@ fn constraint_report(violation: &Violation) -> String {
 /// off that input's own schema — the member list the framework's path speller spells
 /// the clause's path from — so no clause is classified by the text of its value.
 ///
-/// A nested member keeps the framework's own reading: such a path carries a
-/// [`PATH_STEP`] and names no member of the input itself.
+/// Every collection this service's model BOUNDS is a member of an operation's input
+/// itself (`smithy_query(query="shape",shape="AllowedOperationList,MaxSize3StringList")`,
+/// the model's two `@length`-bearing collections), so reading the input's own members
+/// places every clause a collection's own `@length` can raise.
 fn collection_member(input_schema: &Schema, path: &str) -> bool {
     input_schema.members().iter().any(|member| {
         member.member_name().is_some_and(|name| {
@@ -268,12 +265,11 @@ fn stated_violation(
     if let Some(sentence) = crate::state::arn_parameter_message(&violation.path, value) {
         return Some(sentence);
     }
-    // A member of a structure the request holds is no parameter of the request, so
-    // this service has no per-parameter sentence for it and the model's own report is
-    // what names it.
-    if violation.path.contains(PATH_STEP) {
-        return Some(constraint_report(violation));
-    }
+    // Every other refused value is stated as the parameter it arrived at, at whatever
+    // depth: the path the walk spelled for it names that member in full — nested
+    // steps, list index and collection step included — and the sentence is the same
+    // whether the member sits at the request's own surface or inside a structure,
+    // list or map it carried.
     Some(invalid_value_message(&violation.path, value))
 }
 

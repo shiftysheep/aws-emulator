@@ -2,9 +2,14 @@
 
 //! End-to-end tests for ONE rule: a well-formed ARN of this service that names no record
 //! the store holds is refused for the KIND of resource that is missing, and that refusal —
-//! the HTTP status, the `ErrorCode` member and the sentence — is the same whichever
-//! operation resolved it, because the refusal is chosen for the condition and not per
-//! operation.
+//! the HTTP status, the `ErrorCode` member and the sentence — is the same for every
+//! operation that reports the resource missing, because what a refusal states is chosen for
+//! the CONDITION rather than reworded per operation.
+//!
+//! WHICH operations report the resource missing, rather than refusing the whole request, is
+//! a recorded fact per operation that the sibling suite
+//! `gateway_arn_refusal_depends_on_what_it_names` holds both halves of; this suite is about
+//! what the operations of the first group state.
 //!
 //! The kind of resource that is missing is decided by what the operation resolves: an
 //! operation that resolves exactly one resource type is missing THAT resource, and the
@@ -20,7 +25,10 @@
 //! reusing the harness of `gateway_lifecycle`, so what is asserted is the wire behaviour.
 //!
 //! The tables below span the class the rule generalises over: every operation of this
-//! service that resolves a `gateway/<id>` ARN crossed with ARNs that differ in how they
+//! service that resolves a `gateway/<id>` ARN AND reports the resource missing for one that
+//! names nothing — the two whose recordings refuse the REQUEST instead are the sibling suite
+//! `gateway_arn_refusal_depends_on_what_it_names`'s half — crossed with ARNs that differ in
+//! how they
 //! came to name nothing (never created, created and deleted), in partition, in id, in
 //! resource-type segment and in length, including each published bound of the modelled
 //! `GatewayArn` (`@length(min: 50, max: 180)`,
@@ -120,18 +128,22 @@ fn expected_for_server_arn(arn: &str) -> Refusal {
     }
 }
 
-/// Every operation of this service that resolves a `gateway/<id>` ARN on its own, with a
-/// request body that satisfies every OTHER modelled constraint — so the only thing left for
-/// the handler to refuse is that the ARN names no gateway.
+/// Every operation of this service that resolves a `gateway/<id>` ARN on its own AND reports
+/// the resource missing for one that names nothing, with a request body that satisfies every
+/// OTHER modelled constraint — so the only thing left for the handler to refuse is that the
+/// ARN names no gateway.
+///
+/// `GetGateway` and `UpdateGatewaySoftwareNow` resolve one too and are deliberately absent:
+/// their recordings show AWS refusing the REQUEST for an ARN it holds no gateway under rather
+/// than reporting the resource missing, which is a fact per operation that the sibling suite
+/// `gateway_arn_refusal_depends_on_what_it_names` holds both halves of.
 fn gateway_requests(arn: &str) -> Vec<(&'static str, Value)> {
     vec![
-        ("GetGateway", json!({ "GatewayArn": arn })),
         ("DeleteGateway", json!({ "GatewayArn": arn })),
         (
             "UpdateGatewayInformation",
             json!({ "GatewayArn": arn, "GatewayDisplayName": "renamed" }),
         ),
-        ("UpdateGatewaySoftwareNow", json!({ "GatewayArn": arn })),
         (
             "PutMaintenanceStartTime",
             json!({ "GatewayArn": arn, "HourOfDay": 3, "MinuteOfHour": 30 }),
@@ -317,8 +329,14 @@ async fn the_operation_that_models_no_resource_not_found_states_the_same_refusal
         );
 
         // And it really is the same answer the operations that declare the shape give for
-        // the same ARN.
-        let read = call(&router, "GetGateway", &json!({ "GatewayArn": arn })).await;
+        // the same ARN — asked of a read whose recordings report the resource missing, which
+        // `GetGateway`'s do not ([`gateway_requests`]).
+        let read = call(
+            &router,
+            "GetBandwidthRateLimitSchedule",
+            &json!({ "GatewayArn": arn }),
+        )
+        .await;
         assert_eq!(
             refusal_of(&refused),
             refusal_of(&read),

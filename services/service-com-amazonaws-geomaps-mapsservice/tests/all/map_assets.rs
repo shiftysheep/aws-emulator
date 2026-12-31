@@ -21,8 +21,9 @@
 //!   computed body under its own catalog record's type — and its `Cache-Control`
 //!   and `PricingBucket` come from the catalog in engine state, not from the
 //!   handler;
-//! * an address the catalog does not carry is a `ResourceNotFoundException`,
-//!   and a parameter outside a documented rule is a `ValidationException`.
+//! * an address the catalog does not carry and a parameter outside a documented
+//!   rule are both `ValidationException`s; the refusal envelope itself is pinned
+//!   by `refusal_envelope.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -122,11 +123,11 @@ pub(crate) fn header(response: &http::Response<Bytes>, name: &str) -> String {
         .to_string()
 }
 
-/// The media type a STORED asset of the asset bucket is served with: one value
-/// for every object the bucket hands back, whichever document it is. Read from
-/// the catalog rather than written out here; the spelling itself is pinned by
-/// `asset_media_types.rs`.
-pub(crate) fn stored_asset_media_type(emulator: &Emulator) -> String {
+/// The media type the published static-asset store delivers every object of it
+/// under — a glyph range and either of a sheet's two paired files alike. Read
+/// from the catalog rather than written out here; the spelling itself is pinned
+/// by `asset_media_types.rs`.
+pub(crate) fn asset_object_media_type(emulator: &Emulator) -> String {
     let catalog = emulator.catalog();
     let media_type = catalog.lock().asset_delivery.object_content_type.clone();
     media_type
@@ -148,14 +149,16 @@ pub(crate) fn glyph_address(stack: &str, start: u32, end: u32) -> String {
     )
 }
 
-/// The media type the asset at `path` is delivered under. Every stored asset
-/// shares it, so the address only has to BE one of the asset routes.
+/// The media type the asset at `path` is delivered under: every object of the
+/// published static-asset store is handed back under that store's own object
+/// media type, which is the rule `asset_media_types.rs` pins — the glyph range
+/// and both of a sheet's paired files alike.
 fn expected_asset_media_type(emulator: &Emulator, path: &str) -> String {
     debug_assert!(
         path.starts_with("/v2/glyphs/") || path.contains("/sprites/"),
         "case {path:?}: not an asset route"
     );
-    stored_asset_media_type(emulator)
+    asset_object_media_type(emulator)
 }
 
 /// The wire error code of a failed response: restJson1 carries it in
@@ -249,7 +252,7 @@ fn png_pixel(width: u32, rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
 }
 
 /// Decode a JPEG into `(width, height, rgb)`.
-fn decode_jpeg(case: &str, bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+pub(crate) fn decode_jpeg(case: &str, bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let mut decoder = zune_jpeg::JpegDecoder::new(bytes);
     let pixels = decoder
         .decode()
@@ -1172,14 +1175,16 @@ async fn additional_features_add_their_own_tile_layers() {
     }
 }
 
-/// An address the catalog does not carry is a `ResourceNotFoundException`, and
-/// a coordinate outside the tileset's own grid is a `ValidationException`.
+/// An address the catalog does not carry and a coordinate outside the tileset's
+/// own grid are both `ValidationException`s: `Tileset` is a closed set, so an
+/// unlisted name is a field that cannot be satisfied rather than a resource that
+/// might appear later.
 #[tokio::test]
 async fn tile_addresses_outside_the_catalog_are_refused() {
     let emulator = Emulator::new();
     // Row = (path, expected status, expected error code).
     let cases: [(&str, u16, &str); 9] = [
-        ("/v2/tiles/no-such-tileset/3/4/5", 404, "ResourceNotFoundException"),
+        ("/v2/tiles/no-such-tileset/3/4/5", 400, "ValidationException"),
         ("/v2/tiles/vector.basemap/999/0/0", 400, "ValidationException"),
         ("/v2/tiles/vector.basemap/18/0/0", 400, "ValidationException"),
         ("/v2/tiles/raster.dem/15/0/0", 400, "ValidationException"),
@@ -1261,13 +1266,13 @@ async fn the_sprite_index_describes_the_sheet_it_is_paired_with() {
                 assert_ok(&case, &index);
                 assert_eq!(
                     header(&sheet, "content-type"),
-                    stored_asset_media_type(&emulator),
-                    "case {case:?}: the sheet reports the asset bucket's object media type"
+                    asset_object_media_type(&emulator),
+                    "case {case:?}: the sheet is delivered under the store's object media type"
                 );
                 assert_eq!(
                     header(&index, "content-type"),
-                    stored_asset_media_type(&emulator),
-                    "case {case:?}: the index reports the asset bucket's object media type"
+                    asset_object_media_type(&emulator),
+                    "case {case:?}: the index is delivered under the store's object media type"
                 );
                 assert_eq!(
                     header(&sheet, "etag"),
@@ -1366,9 +1371,8 @@ async fn glyph_ranges_decode_for_every_stack_and_range() {
             assert_ok(&case, &response);
             assert_eq!(
                 header(&response, "content-type"),
-                stored_asset_media_type(&emulator),
-                "case {case:?}: a glyph range is delivered under the asset bucket's object \
-                 media type"
+                asset_object_media_type(&emulator),
+                "case {case:?}: a glyph range is delivered under the store's object media type"
             );
             assert_eq!(
                 header(&response, "etag"),
@@ -1487,13 +1491,14 @@ async fn misaligned_glyph_ranges_are_refused() {
 
 /// Every documented way of framing a static map renders an image of the
 /// requested size, in the catalog's media type, with the required pricing
-/// bucket — and a repeat of the same request is byte-identical.
+/// bucket, and a repeat of the same request is byte-identical.
 #[tokio::test]
 async fn static_maps_render_every_documented_framing() {
     let emulator = Emulator::new();
     // Rows: each framing form, each file name (pixel ratio), and the styling
-    // knobs that change the render.
-    let cases: [(&str, u32, u32, u32); 7] = [
+    // knobs that change the render — including both overlay notations, whose
+    // geometry is drawn on the image the row asks for.
+    let cases: [(&str, u32, u32, u32); 8] = [
         ("/v2/static/map?width=600&height=400&center=-123.1,49.3&zoom=10", 600, 400, 1),
         ("/v2/static/map?width=256&height=256&center=0,0&radius=5000", 256, 256, 1),
         (
@@ -1517,6 +1522,12 @@ async fn static_maps_render_every_documented_framing() {
         ),
         (
             "/v2/static/map?width=400&height=400&center=-0.12,51.5&zoom=9&geojson-overlay=%7B%22type%22%3A%22Point%22%2C%22coordinates%22%3A%5B-0.12%2C51.5%5D%7D",
+            400,
+            400,
+            1,
+        ),
+        (
+            "/v2/static/map?width=400&height=400&center=-122.41,37.8&zoom=14&compact-overlay=line%3A-122.407653%2C37.798557%2C-122.413291%2C37.802443%3Bcolor%3D%2523DD0000%3Bwidth%3D7%7Cpoint%3A-122.40572%2C37.80004%3Blabel%3DFog%20Hill%20Market",
             400,
             400,
             1,
@@ -1551,7 +1562,7 @@ async fn static_maps_render_every_documented_framing() {
             "case {path:?}: the ETag must hash the body served"
         );
 
-        let (decoded_width, decoded_height, _) = decode_png(path, response.body());
+        let (decoded_width, decoded_height, _) = decode_jpeg(path, response.body());
         assert_eq!(
             (decoded_width, decoded_height),
             (width * ratio, height * ratio),
@@ -1857,7 +1868,9 @@ async fn responses_follow_the_catalog_in_engine_state() {
     for (path, status) in [
         ("/v2/tiles/vector.custom/1/0/0", 400),
         ("/v2/tiles/vector.custom/5/0/0", 400),
-        ("/v2/tiles/vector.traffic/3/1/1", 404),
+        // Removed from the catalog, so its name is no longer one of the
+        // published tilesets: a field the request cannot satisfy.
+        ("/v2/tiles/vector.traffic/3/1/1", 400),
     ] {
         let response = emulator.get(path).await;
         assert_eq!(
@@ -1985,8 +1998,8 @@ fn stored_asset_paths() -> Vec<String> {
 
 /// A stored asset is served out of the object store, so every one of them —
 /// every glyph range and every sprite file — carries the delivery headers of the
-/// object version it was read from, and is delivered under the asset bucket's
-/// object media type.
+/// object version it was read from, beside the media type of the document it
+/// carries.
 ///
 /// The version id identifies the stored content: it is the same on a repeat read
 /// of one asset, the same for two assets whose bytes are the same, and different
@@ -2006,7 +2019,7 @@ async fn stored_assets_carry_the_object_store_delivery_headers() {
         assert_eq!(
             header(&response, "content-type"),
             expected_asset_media_type(&emulator, &path),
-            "case {path:?}: a stored asset reports the asset bucket's object media type, \
+            "case {path:?}: a stored asset reports the media type of the document it carries, \
              got {:?}",
             header(&response, "content-type")
         );
@@ -3422,12 +3435,17 @@ type PlatePerColourScheme = (&'static str, (u32, u32), (u32, u32));
 /// tallest icon of the row) and twenty-one squares at the two widths this family
 /// publishes — a regulatory sign is drawn art exactly as a route plate is, so
 /// it is reported at its own rectangle and not at the family's square either.
+/// Last the number plates of the rectangle family and the SADC plate, which the
+/// index reports beyond those runs: a plate wider than the family's box, the
+/// widest `-long` drawing of one, a plate SHORTER than the family's box, the
+/// widest and shortest `-xlong` drawing, and a plate taller than it is drawn
+/// wide.
 /// Source: the `sprites.json` index the Maps asset endpoint publishes for a
 /// sheet (the icon catalog `GetSprites`' own model documentation points at).
 #[tokio::test]
 async fn a_plate_is_reported_at_the_footprint_its_own_sheet_publishes() {
     let emulator = Emulator::new();
-    let plates: [PlatePerColourScheme; 37] = [
+    let plates: [PlatePerColourScheme; 42] = [
         ("shield-US-Hwy-1-2", (20, 20), (22, 22)),
         ("shield-US-Hwy-3", (24, 20), (26, 22)),
         ("shield-US-state", (25, 21), (25, 21)),
@@ -3469,6 +3487,11 @@ async fn a_plate_is_reported_at_the_footprint_its_own_sheet_publishes() {
         ("shield-hgv-height_restriction_usa", (34, 34), (34, 34)),
         ("shield-hgv-speed_limit", (30, 30), (30, 30)),
         ("shield-hgv-width_restriction_usa", (34, 34), (34, 34)),
+        ("shield-rectangle-blue", (30, 20), (30, 20)),
+        ("shield-rectangle-blue-long", (57, 20), (57, 20)),
+        ("shield-rectangle-jp", (24, 18), (24, 18)),
+        ("shield-rectangle-white-xlong", (74, 16), (74, 16)),
+        ("shield-sadc", (24, 19), (24, 19)),
     ];
 
     for style in MapStyleKind::ALL {

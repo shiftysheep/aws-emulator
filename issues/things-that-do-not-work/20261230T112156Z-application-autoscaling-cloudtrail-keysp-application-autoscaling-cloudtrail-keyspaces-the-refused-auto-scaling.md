@@ -1,0 +1,43 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: application-autoscaling__cloudtrail__keyspaces.refused-autoscaling-disable-is-logged-with-its-access-denied-rejected
+Issue-Key: application-autoscaling__cloudtrail__keyspaces.refused-autoscaling-disable-is-logged-with-its-access-denied-rejected|run#47|Timeout|time.sleep(pause)
+Issue-Finder-Service: com.amazonaws.keyspaces#KeyspacesService
+Issue-Trace-Services: com.amazonaws.applicationautoscaling#AnyScaleFrontendService com.amazonaws.cloudtrail#CloudTrail_20131101 com.amazonaws.keyspaces#KeyspacesService
+Issue-Commit: 6ad3be46a44a0c6bd2694636639ff6bdb541d676
+
+# application-autoscaling__cloudtrail__keyspaces: the refused auto-scaling-disable audit differential reaches no verdict — the check is killed by the 60 s budget with no cassandra.amazonaws.com AlterTable/DeregisterScalableTarget record observable
+
+> _Note: this issue was identified against the code base at commit `6ad3be46a44a0c6bd2694636639ff6bdb541d676`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+UpdateTable
+
+## Description
+Cause 1 of 1: the cross-service scenario 'a Keyspaces auto-scaling disable refused for a missing application-autoscaling permission, and its CloudTrail audit' never converges — the check makes no progress to a verdict and is killed by the harness after 60 s. Failing check id: application-autoscaling__cloudtrail__keyspaces.refused-autoscaling-disable-is-logged-with-its-access-denied-rejected.
+
+AWS: Smithy (com.amazonaws.keyspaces#KeyspacesService): UpdateTable takes keyspaceName + tableName (both required, @length 1-48, pattern ^[a-zA-Z0-9][a-zA-Z0-9_]{0,47}$) and autoScalingSpecification, and models AccessDeniedException with httpError 403. Recorded behavior: a session principal whose only inline policy is Allow cassandra:* (its Keyspaces permission proven in effect by a prior successful GetTable with the same credentials) calling UpdateTable with autoScalingSpecification.writeCapacityAutoScaling.autoScalingDisabled=true is refused with HTTP 403 / AccessDeniedException and the message `User <caller-arn> has no application-autoscaling:DescribeScalableTargets permission on table <tableName> or any of its parents.` — fixed text `User `, ` has no application-autoscaling:DescribeScalableTargets permission on table `, ` or any of its parents.`; the variable parts are the caller's assumed-role session ARN (from the request's credentials) and the request's tableName. The registered scalable target survives that refusal. Within a short delivery lag CloudTrail LookupEvents then holds, for that table, an AlterTable record from eventSource cassandra.amazonaws.com carrying errorCode `AccessDenied` and that same errorMessage, attributed to the denied session's ARN; and after the permitted twin's disable succeeds, DeregisterScalableTarget records for resourceId keyspace/<ks>/table/<tb> attributed to the permitted session's ARN with invokedBy `cassandra.<region>.amazonaws.com`.
+
+Emulator: the scenario never settles. The check creates the keyspace and PROVISIONED table with writeCapacityAutoScaling, waits for ACTIVE and for the write scalable target, assumes the denied and permitted roles, grades the refusal, and then polls CloudTrail LookupEvents for the AlterTable and DeregisterScalableTarget records (its own poll deadline is at least 60 s). No step completes the scenario: the replay reports only `Check timed out after 60.0s` with no verdict, so the emulator produced neither the settled audit state the poll waits for nor any earlier terminal answer. Consistent with the already-open keyspaces audit gap (20261229T131840Z-cloudtrail-keyspaces-no-cassandra-amazonaws-com-audit-record.md), no cassandra.amazonaws.com record is observable for these calls, so the poll can never settle.
+
+Why: an auditing client gets no record at all of a denied Keyspaces auto-scaling control-plane attempt, and no record of the Application Auto Scaling deregistration Keyspaces performs on the caller's behalf. Compliance tooling that reconciles refusals against event history sees an empty history and concludes nothing was attempted, and any caller that waits for these records waits forever rather than receiving an answer.
+
+Fix: the Keyspaces control-plane audit emitter (emit an AlterTable event for UpdateTable from eventSource cassandra.amazonaws.com, carrying errorCode `AccessDenied` and the refusal's errorMessage when the call is refused, attributed to the calling session's ARN), the Application Auto Scaling audit emitter for the DeregisterScalableTarget Keyspaces issues on the caller's behalf (userIdentity = the calling session, invokedBy = cassandra.<region>.amazonaws.com), and whatever in the UpdateTable auto-scaling-disable path prevents the scenario from reaching a terminal state inside the budget.
+
+Related but not covering this: open issue 20261229T131840Z-application-autoscaling-cloudtrail-keysp-application-autoscaling-cloudtrail-keyspaces-an-auto-scaling-disable.md records the earlier failure of this same check at the refusal assertion (the disable was applied with HTTP 200); the check now fails differently, by timing out with no verdict, so the audit side of the scenario is still unreached. Also related: 20261229T131840Z-cloudtrail-keyspaces-no-cassandra-amazonaws-com-audit-record.md and 20261108T081736Z-autoscaling-cloudtrail-auto-scaling-control-plane-calls-are-never-auditable.md.
+
+Traces: application-autoscaling__cloudtrail__keyspaces.refused-autoscaling-disable-is-logged-with-its-access-denied-rejected.
+
+## Evidence
+Expected: after the denied session's UpdateTable(autoScalingSpecification.writeCapacityAutoScaling.autoScalingDisabled=true) is refused with 403 AccessDeniedException / `User <assumed-role-session-arn> has no application-autoscaling:DescribeScalableTargets permission on table <tableName> or any of its parents.`, CloudTrail LookupEvents(EventName=AlterTable) returns a record with eventSource `cassandra.amazonaws.com`, errorCode `AccessDenied` and that errorMessage under the denied session's ARN; and LookupEvents(EventName=DeregisterScalableTarget) returns records for resourceId `keyspace/<ks>/table/<tb>` under the permitted session's ARN with invokedBy `cassandra.<region>.amazonaws.com`. The check then asserts and finishes.
+
+Actual: `Check timed out after 60.0s` — the check produced no verdict at all. The audit poll (whose own deadline is at least 60 s and which backs off to 30 s between polls) never observed a settled state: no AlterTable record attributed to the denied session and no DeregisterScalableTarget record for the resource id were available, so the scenario was killed before any assertion ran. Per-run values in the message (the generated keyspace/table names, the account id, the assumed-role session name) are not part of the requirement; the status, error code and the fixed message text are.
+
+## Steps to Reproduce
+1. keyspaces: CreateKeyspace, then CreateTable with capacitySpecification THROUGHPUT_MODE=PROVISIONED (read 1 / write 1) and autoScalingSpecification.writeCapacityAutoScaling {autoScalingDisabled:false, minimumUnits:1, maximumUnits:2, targetTrackingScalingPolicyConfiguration.targetValue 55.0}. Wait for GetTable status ACTIVE.
+2. application-autoscaling: poll DescribeScalableTargets(ServiceNamespace='cassandra', ResourceIds=['keyspace/<ks>/table/<tb>']) until it reports cassandra:table:WriteCapacityUnits.
+3. iam/sts: create role A with inline policy Allow cassandra:* and role B with Allow cassandra:* + application-autoscaling:* + the cloudwatch alarm actions; assume both. Confirm GetTable succeeds with A's credentials.
+4. With A's credentials call UpdateTable(keyspaceName, tableName, autoScalingSpecification={writeCapacityAutoScaling:{autoScalingDisabled:true}}); expect 403 AccessDeniedException with the documented message and the scalable target still registered.
+5. With B's credentials make the same call; wait for the write dimension to be deregistered.
+6. Poll cloudtrail LookupEvents(LookupAttributes=[{EventName: 'AlterTable'}], StartTime=<before step 1>) and LookupEvents(EventName='DeregisterScalableTarget') for the table/resource id. Expected: an AlterTable record from cassandra.amazonaws.com with errorCode 'AccessDenied' under A's session ARN, plus DeregisterScalableTarget records under B's session ARN with invokedBy cassandra.<region>.amazonaws.com. Observed: the poll never settles and the check is killed at 60 s with no verdict.

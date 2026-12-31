@@ -487,6 +487,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &work_group,
                 )));
             }
+            // WHICH ENGINE a workgroup runs decides whether a submission may pin ONE
+            // query to an engine version of its own: the override is a request that THIS
+            // workgroup run the query on that version, so a workgroup whose own engine
+            // version is the Spark line Athena runs sessions and calculations on runs no
+            // such query, and the submission is refused here rather than accepted and
+            // minted as an execution that could never run on the engine it asked for (see
+            // `crate::state::engine_version_override_refusal`). The value AUTO is excluded
+            // for every workgroup and is judged above, out of the request alone.
+            if let Some(refusal) = crate::state::engine_version_override_refusal(
+                input.engine_version.as_deref(),
+                group.as_ref(),
+            ) {
+                return Err(invalid_request(refusal));
+            }
+            // WHERE a workgroup keeps its results decides whether a submission may carry a
+            // results setting of its own at all: a workgroup holding them in Athena-owned
+            // storage and a client-side `ResultConfiguration` name different storage for
+            // one query's results, so the two cannot be set together and such a submission
+            // is refused rather than resolved against one of them (see
+            // `crate::state::managed_query_results_conflict`).
+            if let Some(refusal) = crate::state::managed_query_results_conflict(
+                input.result_configuration.as_ref(),
+                group.as_ref(),
+            ) {
+                return Err(invalid_request(refusal));
+            }
             // Nowhere to write the results is a refusal, not a query that runs: "If
             // none of them is set, Athena issues an error that no output location is
             // provided." A workgroup that keeps its results in Athena's own storage is

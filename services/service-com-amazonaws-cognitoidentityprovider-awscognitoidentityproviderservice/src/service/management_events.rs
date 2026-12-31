@@ -438,10 +438,7 @@ impl<O: Operation, Eng: Send + Sync + 'static> Operation for ReportingTheAddress
         // Resolved BEFORE the handler as well, against the state the call arrived at: a
         // call that REMOVES the user it addresses leaves nothing to resolve afterwards, and
         // the record of such a call still names the user it acted on.
-        let resolve = |(user_pool_id, username): &(String, String)| {
-            stored_sub(&*self.engine, user_pool_id, username)
-        };
-        let held_before = addressed.as_ref().and_then(resolve);
+        let held_before = stored_sub_of(&*self.engine, addressed.as_ref());
         let outcome = self.operation.handle(input, ctx).await;
         // And AFTER it, against the state the call leaves behind: the user a create just
         // made is a user the pool holds, and the name a request used resolves the same way
@@ -449,11 +446,35 @@ impl<O: Operation, Eng: Send + Sync + 'static> Operation for ReportingTheAddress
         // it or by a sign-in name of the pool). The state after the call wins where it
         // resolves the user, so the id reported is the one the pool answers its readers
         // with now.
-        let held_after = addressed.as_ref().and_then(resolve);
-        if let Some(sub) = held_after.or(held_before) {
-            report_additional_event_data(::serde_json::json!({ RECORDED_SUB: sub }));
-        }
+        let held_after = stored_sub_of(&*self.engine, addressed.as_ref());
+        report_the_addressed_sub(held_after.or(held_before));
         outcome
+    }
+}
+
+/// The `sub` the pool holds for the user `addressed` names, or `None` where the request
+/// addressed no single user of a pool or this engine holds none.
+///
+/// Split out of the per-operation body above: it names the ENGINE type and no operation type,
+/// so one copy of it serves every operation this service serves audited instead of one copy
+/// per operation — which is what keeps the compiled size of a binary linking this crate a
+/// count of its services rather than of their operations.
+fn stored_sub_of<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    addressed: Option<&(String, String)>,
+) -> Option<String> {
+    let (user_pool_id, username) = addressed?;
+    stored_sub(engine, user_pool_id, username)
+}
+
+/// Report `sub` as the id the call's own record names the user it acted on by, and report
+/// nothing where there is none.
+///
+/// Split out for the reason [`stored_sub_of`] is, and it names no type at all: the document a
+/// record carries this in is built here rather than once per operation.
+fn report_the_addressed_sub(sub: Option<String>) {
+    if let Some(sub) = sub {
+        report_additional_event_data(::serde_json::json!({ RECORDED_SUB: sub }));
     }
 }
 

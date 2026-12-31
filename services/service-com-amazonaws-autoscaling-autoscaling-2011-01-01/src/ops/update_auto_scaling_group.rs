@@ -395,6 +395,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refusal);
         }
+        // A price protection threshold the requirements state is a percentage over an
+        // identified price, so a threshold of zero admits no instance type at all: the bound
+        // the model does not state is taken here, on the request, exactly as the create takes
+        // it.
+        if let Some(refusal) = crate::state::group_configuration::price_protection_error(
+            input.mixed_instances_policy.as_ref(),
+        ) {
+            return Err(refusal);
+        }
         if let Some(refusal) = crate::state::group_configuration::override_instance_type_error(
             input.mixed_instances_policy.as_ref(),
         ) {

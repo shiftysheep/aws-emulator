@@ -174,7 +174,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let now = ::std::time::SystemTime::now();
+        // The clock the clock-owed transitions are materialised against: resolved to the
+        // millisecond, as the timestamps this service reports are (`crate::state::now`).
+        let now = crate::state::now();
         let mut store = state.lock();
         let run = store
             .run_mut(&input.suite_definition_id, &input.suite_run_id, now)

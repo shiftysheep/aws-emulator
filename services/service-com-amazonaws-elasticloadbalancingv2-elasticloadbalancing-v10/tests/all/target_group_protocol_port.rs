@@ -33,10 +33,10 @@ use crate::target_group_attributes_and_modification::unescaped;
 use crate::wire::{action, call, p, router, Reply};
 
 /// The awsQuery code a pairing of members no target group can hold is refused with
-/// (`InvalidConfigurationRequestException`), the code a target the group cannot carry is
-/// refused with (`InvalidTargetException`), and the status both are answered under.
+/// (`InvalidConfigurationRequestException`), the code this service answers input the request
+/// has to fix with, and the status both are answered under.
 const INVALID_CONFIGURATION: &str = "InvalidConfigurationRequest";
-const INVALID_TARGET: &str = "InvalidTarget";
+const VALIDATION_ERROR: &str = "ValidationError";
 const REFUSED_STATUS: u16 = 400;
 
 /// The code a read of a target group nothing holds is refused with, which is what says a
@@ -134,6 +134,12 @@ fn wrong_port(protocol: &str, port: &str) -> String {
     format!("Port must be {port} for {protocol} target groups.")
 }
 
+/// The sentence a REGISTRATION on such a port is refused with: the same two values, in the
+/// wording that names the TARGETS of such a target group.
+fn wrong_target_port(protocol: &str, port: &str) -> String {
+    format!("Port must be {port} for targets on a {protocol} target group.")
+}
+
 /// Ask `CreateTargetGroup` for a group called `name` carrying `protocol` on `port`.
 async fn create(router: &MultiServiceRouter, name: &str, protocol: &str, port: &str) -> Reply {
     let mut form = action("CreateTargetGroup");
@@ -211,7 +217,8 @@ async fn a_target_group_takes_only_a_port_its_protocol_supports() {
 
 /// Every registration of a target group's own protocol is held to the same port: the group's
 /// port is what a target takes by default, an override to that port is accepted, and an
-/// override to any other port is refused the modelled `InvalidTarget` — and registers nothing.
+/// override to any other port is refused as input the request has to fix (`ValidationError`) —
+/// and registers nothing.
 #[tokio::test]
 async fn a_registration_takes_only_a_port_the_groups_protocol_supports() {
     let router = router();
@@ -263,8 +270,8 @@ async fn a_registration_takes_only_a_port_the_groups_protocol_supports() {
         } else {
             assert_eq!(
                 (registered.status, registered.error_code().as_str()),
-                (REFUSED_STATUS, INVALID_TARGET),
-                "case {case:?}: expected {REFUSED_STATUS} {INVALID_TARGET}, got {} body {}",
+                (REFUSED_STATUS, VALIDATION_ERROR),
+                "case {case:?}: expected {REFUSED_STATUS} {VALIDATION_ERROR}, got {} body {}",
                 registered.status,
                 registered.body
             );
@@ -272,7 +279,7 @@ async fn a_registration_takes_only_a_port_the_groups_protocol_supports() {
                 .text("Message")
                 .map(|text| unescaped(&text))
                 .unwrap_or_else(|| panic!("case {case:?}: no message in {}", registered.body));
-            let expected = wrong_port(FIXED_PORT_PROTOCOL, FIXED_PORT);
+            let expected = wrong_target_port(FIXED_PORT_PROTOCOL, FIXED_PORT);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"

@@ -151,6 +151,17 @@ const PUBLISHED: &[PublishedFacts] = &[
         update_date: "2015-02-06T18:41:07Z",
         description: Some("Provides full access to Amazon SQS via the AWS Management Console."),
     },
+    // Revised once since AWS published it, so it stands at its SECOND version and its two
+    // instants are two instants — and described in the shortest sentence of the table.
+    PublishedFacts {
+        path: "/",
+        policy_name: "AWSDenyAll",
+        policy_id: "ANPAZKAPJZG4P43IUQ5E5",
+        default_version_id: "v2",
+        create_date: "2019-05-01T22:36:14Z",
+        update_date: "2023-12-18T16:42:05Z",
+        description: Some("Deny all access."),
+    },
     // Revised dozens of times over, so its version number is far past the handful the rest
     // of the table carries.
     PublishedFacts {
@@ -207,6 +218,17 @@ const PUBLISHED: &[PublishedFacts] = &[
         update_date: "2015-04-09T15:03:43Z",
         description: Some("Provides write permissions to CloudWatch Logs."),
     },
+    // A policy whose revision is recent while its publication is a decade old, so the two
+    // instants are decades apart.
+    PublishedFacts {
+        path: "/",
+        policy_name: "AmazonAthenaFullAccess",
+        policy_id: "ANPAIPJMLMD4C7RYZ6XCK",
+        default_version_id: "v16",
+        create_date: "2016-11-30T16:46:01Z",
+        update_date: "2026-11-26T00:07:07Z",
+        description: Some(ATHENA_DESCRIPTION),
+    },
 ];
 
 /// Catalog policies whose published DESCRIPTION this project has not read, spanning both
@@ -224,23 +246,40 @@ const ATHENA_DESCRIPTION: &str = "Provide full access to Amazon Athena and scope
                                   the dependencies needed to enable querying, writing \
                                   results, and data management.";
 
-/// `(path, name, PolicyId, DefaultVersionId, CreateDate, Description)` for a policy whose id,
-/// published version, publication instant and description have been read from AWS and whose
-/// REVISION instant has not.
+/// What AWS publishes for a policy whose id, published version and publication instant have
+/// been read from AWS and whose REVISION instant has not — its description read or not.
 ///
 /// SOURCE: a read of the policy itself, which is what settles a catalog datum the model says
-/// nothing about. The rule is the table above's — a read reports the policy's own published
-/// values — and these are the members of it that have been read for this policy; its
+/// nothing about. The rule is [`PublishedFacts`]' — a read reports the policy's own published
+/// values — and these are the members of it that have been read for such a policy; its
 /// `UpdateDate` is asserted only for the invariant every entry holds to (a revision no earlier
 /// than the publication), because an instant that has not been read is not a value to pin.
-const PUBLISHED_WITHOUT_READ_REVISION: &[(&str, &str, &str, &str, &str, &str)] = &[(
-    "/",
-    "AmazonAthenaFullAccess",
-    "ANPAIPJMLMD4C7RYZ6XCK",
-    "v16",
-    "2016-11-30T16:46:01Z",
-    ATHENA_DESCRIPTION,
-)];
+struct FactsWithoutReadRevision {
+    /// The path AWS files the policy under, beginning and ending with `/`.
+    path: &'static str,
+    /// The friendly name AWS publishes it under.
+    policy_name: &'static str,
+    /// `Policy$PolicyId` as AWS publishes it.
+    policy_id: &'static str,
+    /// `Policy$DefaultVersionId` as AWS publishes it.
+    default_version_id: &'static str,
+    /// `Policy$CreateDate` as AWS publishes it.
+    create_date: &'static str,
+    /// `Policy$Description` as AWS publishes it, or `None` for a policy whose description this
+    /// project has not read.
+    description: Option<&'static str>,
+}
+
+/// The policies read that far: the CloudWatch read-only grant, whose published version number
+/// runs to two digits while the instant that version was published has not been read.
+const PUBLISHED_WITHOUT_READ_REVISION: &[FactsWithoutReadRevision] = &[FactsWithoutReadRevision {
+    path: "/",
+    policy_name: "CloudWatchReadOnlyAccess",
+    policy_id: "ANPA3QZJVMWTKLPHR9YN7",
+    default_version_id: "v29",
+    create_date: "2015-02-06T18:40:41Z",
+    description: None,
+}];
 
 /// The ARN AWS publishes a managed policy under: `arn:aws:iam::aws:policy<path><name>`.
 fn published_arn(path: &str, policy_name: &str) -> String {
@@ -373,10 +412,8 @@ async fn a_policy_with_no_carried_description_reports_none() {
 async fn a_published_policy_reports_every_value_read_for_it() {
     let router = router();
 
-    for (path, policy_name, policy_id, default_version_id, create_date, description) in
-        PUBLISHED_WITHOUT_READ_REVISION
-    {
-        let arn = published_arn(path, policy_name);
+    for facts in PUBLISHED_WITHOUT_READ_REVISION {
+        let arn = published_arn(facts.path, facts.policy_name);
         let case = arn.clone();
         assert!(
             state::aws_managed_policy(&arn).is_some(),
@@ -394,10 +431,10 @@ async fn a_published_policy_reports_every_value_read_for_it() {
             reported_text.as_deref(),
         );
         let expected = (
-            *policy_id,
-            *default_version_id,
-            *create_date,
-            Some(*description),
+            facts.policy_id,
+            facts.default_version_id,
+            facts.create_date,
+            facts.description,
         );
         assert_eq!(
             actual, expected,
@@ -416,13 +453,17 @@ async fn a_published_policy_reports_every_value_read_for_it() {
         let (status, version) = call(
             &router,
             "GetPolicyVersion",
-            &[("PolicyArn", arn.as_str()), ("VersionId", default_version_id)],
+            &[
+                ("PolicyArn", arn.as_str()),
+                ("VersionId", facts.default_version_id),
+            ],
         )
         .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: GetPolicyVersion must serve the version GetPolicy named \
-             ({default_version_id}), got {status}: {version}"
+            "case {case:?}: GetPolicyVersion must serve the version GetPolicy named ({}), got \
+             {status}: {version}",
+            facts.default_version_id
         );
         assert_eq!(
             element(&version, "IsDefaultVersion"),

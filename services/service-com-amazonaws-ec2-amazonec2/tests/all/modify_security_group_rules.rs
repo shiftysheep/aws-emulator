@@ -1098,6 +1098,8 @@ async fn a_modification_the_service_refuses_writes_nothing() {
             code: "InvalidParameterValue",
         },
         Refusal {
+            // A rule that states no protocol is refused for the protocol's VALUE, the way the
+            // authorize that reads the same member refuses one.
             name: "a rule naming no protocol",
             group_id: None,
             entries: |fixture| {
@@ -1110,7 +1112,7 @@ async fn a_modification_the_service_refuses_writes_nothing() {
                     None,
                 )
             },
-            code: "MissingParameter",
+            code: "InvalidParameterValue",
         },
         Refusal {
             name: "a protocol no rule may carry",

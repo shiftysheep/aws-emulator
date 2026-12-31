@@ -48,6 +48,11 @@
 //! `ConfigurationValidationException`
 //! and `InternalFailure`. See
 //! [`Scaffolded::Service`].
+//!
+//! Each of those failures has TWO names — the fault SHAPE the shared Query request framework
+//! raises, and the legacy `awsQueryError` code its envelope carries — exactly as a modelled
+//! error of this service does, and a record of the call in the account's event history names
+//! the shape where the caller read the code ([`recorded_fault`]).
 
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
@@ -223,6 +228,12 @@ pub static SERVICE_ERROR_SCHEMA: Schema = Schema::new_struct(
 /// wrapper already carries the errors a model does not declare.
 pub const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
+/// The FAULT SHAPE [`INVALID_PARAMETER_VALUE`] is the legacy query code of — the name that
+/// identifies this failure wherever the shape rather than its wire code is named, a record of
+/// the call in event history above all. See [`framework_fault`] for where the pairing is read
+/// off.
+pub const INVALID_PARAMETER_VALUE_FAULT: &str = "InvalidParameterValueException";
+
 /// `InvalidParameterCombination`: the values the request supplied cannot be used
 /// TOGETHER — the parameter is well formed on its own, but what it names cannot be
 /// reconciled with the rest of the request.
@@ -232,6 +243,10 @@ pub const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// pairs with the version cannot be downloaded from Amazon S3. Like the codes around
 /// it, the model declares no error shape for it.
 pub const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
+
+/// The FAULT SHAPE [`INVALID_PARAMETER_COMBINATION`] is the legacy query code of. See
+/// [`framework_fault`].
+pub const INVALID_PARAMETER_COMBINATION_FAULT: &str = "InvalidParameterCombinationException";
 
 /// `ValidationError`: the request itself does not satisfy the rules the MODEL
 /// declares — a value outside an enumerated set, outside a `@length` or `@range`
@@ -266,6 +281,11 @@ pub const MISSING_REQUIRED_PARAMETER: &str = "MissingRequiredParameter";
 /// the two above it is a service-level error with no shape in the model.
 pub const MISSING_PARAMETER: &str = "MissingParameter";
 
+/// The FAULT SHAPE both [`MISSING_PARAMETER`] and [`MISSING_REQUIRED_PARAMETER`] are legacy
+/// query codes of: the framework models ONE fault for an absent parameter, and the two codes
+/// are the two spellings its services answer it under. See [`framework_fault`].
+pub const MISSING_PARAMETER_FAULT: &str = "MissingRequiredParameterException";
+
 /// `InternalFailure`: the request failed for a reason internal to the emulator —
 /// the one 5xx of the awsQuery family's service-level errors. Reached only when
 /// the per-service store cannot be resolved, which cannot happen behind the
@@ -296,13 +316,75 @@ pub const ACCESS_DENIED: &str = "AccessDenied";
 /// no error shape for it.
 pub const CONFIGURATION_VALIDATION_EXCEPTION: &str = "ConfigurationValidationException";
 
+/// The text the account's event history carries for a refusal of one of the shared framework's
+/// own client faults, in place of the sentence the caller read: those faults are not shapes of
+/// THIS API, so this control plane hands CloudTrail no message of theirs and the record carries
+/// the fixed text instead. OBSERVED, as AWS words it, on a recorded refusal of an operation
+/// addressing an environment the account does not hold.
+pub const UNREPORTED_FAULT_MESSAGE: &str = "An unknown error occurred";
+
+/// The error SHAPE of the shared Query request framework the wire error code `code` is the
+/// `awsQueryError` code of, or `None` for a code that is its own fault's own name.
+///
+/// The two spellings differ for exactly the service-level errors above, the ones this service's
+/// model declares no shape for: the framework models each of them as a shape whose name ends in
+/// `Exception` and carries the shorter legacy spelling as its `awsQueryError` code. The pairing
+/// is the MODEL's and not a name assembled here — it is read off the Query service of this
+/// workspace that DOES declare those shapes, where
+/// `smithy_query(query="shape",shape="InvalidParameterValueException,InvalidParameterCombinationException,MissingRequiredParameterException")`
+/// on Amazon CloudWatch's model reports the `awsQueryError` codes `InvalidParameterValue`,
+/// `InvalidParameterCombination` and `MissingParameter` for those three shapes in that order;
+/// the framework models ONE fault for an absent parameter, which is why both spellings this
+/// service answers that case under ([`MISSING_PARAMETER`] and [`MISSING_REQUIRED_PARAMETER`])
+/// name it.
+///
+/// `None` for every other code, each of which already names its own fault: a code that carries
+/// the `Exception` a shape's name ends in ([`CONFIGURATION_VALIDATION_EXCEPTION`]), the
+/// framework's own 5xx ([`INTERNAL_FAILURE`]), the denial the authorization layer answers —
+/// not a fault of this API at all ([`ACCESS_DENIED`]) — and every error shape this model DOES
+/// declare, each of which carries an `awsQueryError` code equal to its own name
+/// (`smithy_query(query="operation",operation="ListTagsForResource")` reports
+/// `ResourceNotFoundException` under the code `ResourceNotFoundException`). The one code left
+/// out is the request-validation [`VALIDATION_ERROR`]: this service answers that refusal ahead
+/// of dispatch (`crate::service::Service::override_refusal`), where no fault of a handler's
+/// error channel is read at all.
+fn framework_fault(code: &str) -> Option<&'static str> {
+    match code {
+        INVALID_PARAMETER_VALUE => Some(INVALID_PARAMETER_VALUE_FAULT),
+        INVALID_PARAMETER_COMBINATION => Some(INVALID_PARAMETER_COMBINATION_FAULT),
+        MISSING_PARAMETER | MISSING_REQUIRED_PARAMETER => Some(MISSING_PARAMETER_FAULT),
+        _ => None,
+    }
+}
+
+/// How the account's event history REPORTS a refusal this service answered with the wire error
+/// code `code` and the sentence `answered`: the name of the FAULT it raised, and the message its
+/// record carries.
+///
+/// A record names a refusal by the fault's own name rather than by the legacy code the awsQuery
+/// envelope carries, and reports the message that fault reports. For a fault of the shared
+/// request framework ([`framework_fault`]) neither is the caller's: the fault is no shape of
+/// this API, so its record names the framework's shape and carries
+/// [`UNREPORTED_FAULT_MESSAGE`]. Every other refusal — a fault this model declares, and the
+/// authorization layer's denial — is reported as the caller read it: its code is already its
+/// own name, and its sentence is the one it answered.
+#[must_use]
+pub fn recorded_fault<'a>(code: &'a str, answered: &'a str) -> (&'a str, &'a str) {
+    match framework_fault(code) {
+        Some(shape) => (shape, UNREPORTED_FAULT_MESSAGE),
+        None => (code, answered),
+    }
+}
+
 /// The payload of a query client error: the code a client branches on, the status
 /// it is returned with, and the message explaining what to fix.
 #[derive(Debug, Clone)]
 pub struct ServiceError {
     /// The wire error code — [`INVALID_PARAMETER_VALUE`],
     /// [`MISSING_REQUIRED_PARAMETER`], [`MISSING_PARAMETER`] or
-    /// [`INTERNAL_FAILURE`].
+    /// [`INTERNAL_FAILURE`]. The FAULT this code names — the error shape the shared Query
+    /// request framework raises, which is how the failure is identified wherever the shape
+    /// rather than its wire code is named — is [`framework_fault`]'s.
     /// `'static` because [`OperationError::shape_name`] returns a `&'static str`.
     pub code: &'static str,
     /// The HTTP status the code is returned with (400 for both of the above).

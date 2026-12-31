@@ -275,6 +275,48 @@ impl InterceptedRequest {
     }
 }
 
+/// Set on `builder` every header a REQUEST interceptor set on the transformed gateway
+/// request ([`InterceptedRequest::apply`]), which is what a target reached by an HTTP
+/// REQUEST observes them as: an interceptor that mints, rewrites or forwards a credential
+/// for the target hands it over in a header, so the request the gateway then makes carries
+/// it.
+///
+/// They are SET rather than appended, so a header the interceptor rewrote replaces the value
+/// the call itself declared for it rather than travelling beside it. The one reading of that
+/// hand-over, for every target shape a gateway reaches over a request — a forwarded
+/// passthrough call ([`super::passthrough`]), a REST API stage
+/// ([`super::rest_api_stage`]), an operation of an OpenAPI schema
+/// ([`super::open_api_schema`]) and a connector's operation ([`super::connector`]) — so no
+/// leg of the gateway can drift from the others on what the interceptor handed the target.
+///
+/// A header an interceptor stated that NO HTTP REQUEST CAN CARRY — a name or a value outside
+/// what a field may hold — is an output the gateway cannot apply: the value is left on the
+/// builder, which then renders no request, and the call is answered as the invalid interceptor
+/// response it is (`super::invalid_interceptor_response`). A value that is no string at all
+/// states no field value, so nothing is set for it and the rest of the headers still are.
+pub fn set_interceptor_headers(
+    builder: ::http::request::Builder,
+    headers: &Map<String, Value>,
+) -> ::http::request::Builder {
+    let mut builder = builder;
+    for (name, value) in headers {
+        let Some(value) = value.as_str() else { continue };
+        match (
+            ::http::HeaderName::try_from(name.as_str()),
+            ::http::HeaderValue::from_str(value),
+        ) {
+            (Ok(name), Ok(value)) => {
+                if let Some(carried) = builder.headers_mut() {
+                    carried.insert(name, value);
+                }
+            }
+            // Handed to the builder as stated, which is what records the failure on it.
+            _ => builder = builder.header(name.as_str(), value),
+        }
+    }
+    builder
+}
+
 /// A body as the raw request carries it: a string body is those bytes, and every other
 /// document the JSON it is written as.
 fn body_text(body: &Value) -> String {
@@ -576,8 +618,17 @@ fn read_output(flavour: Flavour, payload: &[u8]) -> Intercepted {
 
 /// The first of `members` the output's call object states, or `None` where it states none of
 /// them.
+///
+/// A member stated as NULL states NOTHING: "a member the output leaves out asks for nothing",
+/// and a function that writes the member with no value in it has left it out just the same —
+/// which is what a function answering ONE shape for both halves of the contract does with the
+/// half it is not answering. Reading such a member as stated would make an output that asks
+/// for nothing short-circuit the call it was handed.
 fn stated_member<'o>(served: &'o Value, members: &[&str]) -> Option<&'o Value> {
-    members.iter().find_map(|member| served.get(member))
+    members
+        .iter()
+        .filter_map(|member| served.get(member))
+        .find(|stated| !stated.is_null())
 }
 
 /// The range an HTTP status code lies in, which is what a status an interceptor states has

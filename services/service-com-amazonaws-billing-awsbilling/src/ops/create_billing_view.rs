@@ -12,11 +12,18 @@
 //! request it recorded ([`crate::state::BillingViewCreation`]). What a token
 //! remembers lives exactly as long as the view it named: the delete that
 //! removes that view reclaims the record with it, so the token is free for a
-//! create of its own afterwards. A caller that is not the management
+//! create of its own afterwards. The token is REQUIRED: a request that carries
+//! none — in the body or in the header the member is bound to — is refused with
+//! `ValidationException` (400) naming the missing field, since a create whose
+//! request no token remembers can be neither replayed nor told from a retry.
+//!
+//! Which caller may send the request is decided AFTER the request itself is: a
+//! caller that is not the management
 //! account of the organization AWS Organizations holds — read from that
 //! service's own store, so an account becomes one by creating an organization
 //! there — is refused with `ValidationException` (400) before anything is
-//! stored.
+//! stored, but a malformed request reads the refusal its own defect earns
+//! whoever sent it.
 //!
 //! The view is minted OVER the billing views `sourceViews` names, so each of
 //! them must be a view this account has — the stored views and the projected
@@ -214,6 +221,31 @@ fn client_token_made_another_view(arn: &str) -> CreateBillingViewError {
 const CLIENT_TOKEN_REUSED_MESSAGE: &str =
     "The clientToken in the request was already used to create a different billing view.";
 
+/// The request member that carries this create's idempotency token.
+const CLIENT_TOKEN_MEMBER: &str = "clientToken";
+
+/// Refuse a request that carries no value for a member this operation requires,
+/// in the modeled `ValidationException` shape (HTTP 400) it declares.
+///
+/// The sentence is FIXED for this error class but for the member it names, which
+/// is the member of the request that was missing — so a caller learns WHICH
+/// field to add rather than only that one is absent. It carries no `fieldList`:
+/// the service's own required-field check reports the member in the sentence,
+/// where the modelled-constraint walk in `crate::service` reports it as a
+/// `fieldList` entry beside a clause.
+fn missing_required_field(member: &str) -> CreateBillingViewError {
+    CreateBillingViewErrorModeled::ValidationException(ValidationException {
+        message: format!("{MISSING_REQUIRED_FIELD}{member}"),
+        reason: crate::state::VALIDATION_REASON_OTHER.to_string(),
+        field_list: None,
+    })
+    .into()
+}
+
+/// The fixed half of [`missing_required_field`]'s sentence; the member name
+/// completes it.
+const MISSING_REQUIRED_FIELD: &str = "Missing required field ";
+
 /// Refuse a request member as invalid, in the modeled `ValidationException`
 /// shape (HTTP 400) this operation declares.
 fn invalid_field(member: &str, why: &str) -> CreateBillingViewError {
@@ -258,6 +290,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `sourceViews` 1..10, `resourceTags` 0..200, the `clientToken` pattern)
         // is refused by the boundary validator before this runs, so reaching
         // here means the input satisfies all of them.
+        //
+        // What the model cannot state about the request is checked HERE, ahead
+        // of every gate that asks something about the caller or the store: the
+        // service decides whether the request is well formed before it decides
+        // whether this caller may send it, so a malformed request is answered as
+        // malformed whoever sent it, and a caller that fixes nothing but its
+        // account still gets the same refusal.
+
+        // `clientToken` is modeled `@httpHeader("X-Amzn-Client-Token")`, but this
+        // service speaks awsJson1_0, where HTTP bindings are inert and the member
+        // travels in the body. Read the body member first and fall back to the
+        // header, so a client sending either one is idempotent.
+        //
+        // This create REQUIRES one: the model marks the member
+        // `@idempotencyToken` rather than `@required` — which is what makes an
+        // SDK fill it in — so a request that reaches the service without one is
+        // refused as missing the field rather than minting a view no token
+        // remembers. The boundary validator has already refused a token outside
+        // the modelled `ClientToken` pattern, so what is left to decide here is
+        // only whether the request carried one at all.
+        let client_token = input
+            .client_token
+            .clone()
+            .or_else(|| {
+                ctx.parts()
+                    .headers
+                    .get("x-amzn-client-token")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string)
+            })
+            .ok_or_else(|| missing_required_field(CLIENT_TOKEN_MEMBER))?;
+
+        // The relation between the two bounds of the data filter's `timeRange`
+        // is a rule about the request alone — see
+        // `crate::state::check_data_filter_expression` — so it is decided
+        // before the store is locked, and a filter that selects no instant
+        // mints no view.
+        if let Some(expression) = &input.data_filter_expression {
+            crate::state::check_data_filter_expression(expression)
+                .map_err(|why| invalid_field("dataFilterExpression", why))?;
+        }
+
+        // The view is minted with the tag set the request asks for, so the
+        // request's list is collected through the one rule every writer of a tag
+        // set shares: a key given twice is refused with the modeled
+        // `ValidationException` (400) rather than letting arrival order decide
+        // which of the two values the view ends up carrying. A rule about the
+        // request's own list, so it is decided here with the rest of them,
+        // before any state is read or written: the refusal mints no ARN, stores
+        // no view and records no idempotency token.
+        let tags = crate::state::requested_tag_set(input.resource_tags.as_deref().unwrap_or(&[]))
+            .map_err(|why| invalid_field("resourceTags", &why))?;
+
+        // A view's source list is the SET of views it draws from, so the
+        // request's list is collected through the one rule every writer of that
+        // field shares (`crate::state::add_source_views`): a source named twice
+        // is one association, exactly as it is for the association that adds a
+        // source later. Otherwise the stored record would hold the same ARN
+        // twice and every read derived from it — `sourceViewCount`, the paged
+        // source listing, the per-view source bound — would report one
+        // association as two. Collected here, before the token is consulted, so
+        // the set is also what a replay's parameters are compared as.
+        let mut source_views: Vec<String> = Vec::with_capacity(input.source_views.len());
+        crate::state::add_source_views(&mut source_views, input.source_views);
+
         // Creating a `CUSTOM` billing view is an organization-management-account
         // action: a caller that is not the management account of an organization
         // is refused with the modeled `ValidationException` (400),
@@ -282,16 +379,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The relation between the two bounds of the data filter's `timeRange`
-        // is a rule about the request alone — see
-        // `crate::state::check_data_filter_expression` — so it is decided
-        // before the store is locked, and a filter that selects no instant
-        // mints no view.
-        if let Some(expression) = &input.data_filter_expression {
-            crate::state::check_data_filter_expression(expression)
-                .map_err(|why| invalid_field("dataFilterExpression", why))?;
-        }
-
         // The `BILLING_GROUP` views this account has are Billing Conductor's
         // billing groups seen from this plane, read off that service's store
         // before this one is locked, exactly as every other ARN-addressed path
@@ -304,40 +391,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let mut state = state.lock();
-
-        // The view is minted with the tag set the request asks for, so the
-        // request's list is collected through the one rule every writer of a tag
-        // set shares: a key given twice is refused with the modeled
-        // `ValidationException` (400) rather than letting arrival order decide
-        // which of the two values the view ends up carrying. Decided before any
-        // state is read or written, so the refusal mints no ARN, stores no view
-        // and records no idempotency token.
-        let tags = crate::state::requested_tag_set(input.resource_tags.as_deref().unwrap_or(&[]))
-            .map_err(|why| invalid_field("resourceTags", &why))?;
-
-        // `clientToken` is modeled `@httpHeader("X-Amzn-Client-Token")`, but this
-        // service speaks awsJson1_0, where HTTP bindings are inert and the member
-        // travels in the body. Read the body member first and fall back to the
-        // header, so a client sending either one is idempotent.
-        let client_token = input.client_token.clone().or_else(|| {
-            ctx.parts()
-                .headers
-                .get("x-amzn-client-token")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string)
-        });
-
-        // A view's source list is the SET of views it draws from, so the
-        // request's list is collected through the one rule every writer of that
-        // field shares (`crate::state::add_source_views`): a source named twice
-        // is one association, exactly as it is for the association that adds a
-        // source later. Otherwise the stored record would hold the same ARN
-        // twice and every read derived from it — `sourceViewCount`, the paged
-        // source listing, the per-view source bound — would report one
-        // association as two. Collected here, before the token is consulted, so
-        // the set is also what a replay's parameters are compared as.
-        let mut source_views: Vec<String> = Vec::with_capacity(input.source_views.len());
-        crate::state::add_source_views(&mut source_views, input.source_views);
 
         // A `clientToken` names the REQUEST it was sent with, not just its
         // outcome: "if the original request completes successfully, any
@@ -355,10 +408,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // here names a view this store holds; the membership is still checked,
         // and a token whose view is gone names no request any more — the call
         // goes on to be the create it is, under its own new ARN.
-        if let Some(made) = client_token
-            .as_deref()
-            .and_then(|token| state.billing_view_creation_of_token(token))
-        {
+        if let Some(made) = state.billing_view_creation_of_token(&client_token) {
             if !made.was_made_by(
                 &input.name,
                 input.description.as_deref(),
@@ -451,18 +501,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: view.tags.clone(),
         };
         state.billing_views.insert(arn.clone(), view);
-        if let Some(token) = client_token {
-            let remembered = state.record_billing_view_creation(token, creation);
-            // The capacity guard above decided this predicate under the same
-            // lock, so the record this create made must have been kept.
-            // Asserted in a debug build, where a test sees the invariant break;
-            // a release build answers the request rather than panicking.
-            debug_assert!(
-                remembered,
-                "a store with room for another view must keep the record of the create that \
-                 minted it"
-            );
-        }
+        let remembered = state.record_billing_view_creation(client_token, creation);
+        // The capacity guard above decided this predicate under the same
+        // lock, so the record this create made must have been kept.
+        // Asserted in a debug build, where a test sees the invariant break;
+        // a release build answers the request rather than panicking.
+        debug_assert!(
+            remembered,
+            "a store with room for another view must keep the record of the create that \
+             minted it"
+        );
 
         Ok(CreateBillingViewOutput {
             arn,

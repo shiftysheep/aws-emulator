@@ -145,6 +145,11 @@ impl Emulator {
         // SigV4 credential scope below, which is also where an ARN's region comes from.
         router.set_request_authentication(false);
         router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        // An EXTERNAL knowledge base's source names a DataIntegration Amazon
+        // AppIntegrations owns, and `CreateKnowledgeBase` resolves it with that service, so
+        // the fixture every such case is built on exists in that service's own store (see
+        // [`crate::app_integrations_data_integration`]).
+        crate::app_integrations_data_integration::seed(&engine, REGION);
         Self { router, engine }
     }
 
@@ -687,9 +692,8 @@ async fn which_media_types_a_knowledge_base_takes_an_upload_of_follows_from_its_
                 "knowledgeBaseType": kind,
                 "sourceConfiguration": {
                     "appIntegrations": {
-                        "appIntegrationArn": format!(
-                            "arn:aws:app-integrations:{REGION}:111122223333:event-integration/x"
-                        ),
+                        "appIntegrationArn":
+                            crate::app_integrations_data_integration::seeded_arn(REGION),
                     },
                 },
             }),

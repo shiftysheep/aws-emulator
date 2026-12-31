@@ -150,6 +150,9 @@ impl From<TagResourceErrorModeled> for TagResourceError {
     }
 }
 
+/// The member a constraint clause names this write's tag map by, as the request spells it.
+const TAGS_MEMBER: &str = "tags";
+
 /// The `TagResource` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -186,6 +189,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A tag key outside the modelled `TagKey` is refused before the store is touched: no
+        // walk ahead of this handler reports a map's KEY, so the key shape is applied here
+        // (`crate::state::map_key_constraints`), on this write path exactly as on the
+        // function create's, and AHEAD of the service's own tag-namespace rule below for the
+        // reason that create states: what a key may BE is the model's answer.
+        if let Some(message) = crate::state::tag_key_constraint_refusal(TAGS_MEMBER, &input.tags) {
+            return Err(
+                TagResourceErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
+        }
+
         // The reserved key namespace, checked over the WHOLE key set before the
         // store is touched: a request carrying one reserved key among valid ones
         // applies none of them.

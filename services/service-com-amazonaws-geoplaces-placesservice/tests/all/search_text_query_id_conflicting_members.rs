@@ -56,9 +56,6 @@ const UNISSUED_ID: &str = "NOTANIDTHISSERVICEEVERISSUED";
 /// The refusal an id this service never issued carries.
 const INVALID_ID: &str = "'QueryId' must be a valid ID.";
 
-/// The reason a cursor or an id this service cannot read is refused with.
-const REASON_CANNOT_PARSE: &str = "CannotParse";
-
 /// The sentence this service words a two-member exclusivity with: the pair the
 /// request broke, the id first because it is the member the rule is stated about.
 pub(crate) fn only_one_of(member: &str) -> String {
@@ -269,8 +266,8 @@ async fn the_members_an_id_does_not_admit_are_each_reported_beside_it() {
                 assert_member_refusal(&case, &call, "QueryId", INVALID_ID);
                 assert_eq!(
                     text(&call.json(), "reason"),
-                    REASON_CANNOT_PARSE,
-                    "case {case}: expected reason {REASON_CANNOT_PARSE:?}, got {:?}",
+                    REASON_FIELD_VALIDATION_FAILED,
+                    "case {case}: expected reason {REASON_FIELD_VALIDATION_FAILED:?}, got {:?}",
                     text(&call.json(), "reason")
                 );
             }
@@ -285,8 +282,8 @@ async fn the_members_an_id_does_not_admit_are_each_reported_beside_it() {
     assert_member_refusal("unissued-id-alone", &call, "QueryId", INVALID_ID);
     assert_eq!(
         text(&call.json(), "reason"),
-        REASON_CANNOT_PARSE,
-        "case unissued-id-alone: expected reason {REASON_CANNOT_PARSE:?}, got {:?}",
+        REASON_FIELD_VALIDATION_FAILED,
+        "case unissued-id-alone: expected reason {REASON_FIELD_VALIDATION_FAILED:?}, got {:?}",
         text(&call.json(), "reason")
     );
 }

@@ -6,24 +6,19 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! ## `namespace` is kept off the boundary walk
+//! ## `namespace` is judged by the boundary walk
 //!
-//! The input below declares `skip_validation = ["namespace"]`, for the reason given on
-//! [`GetDataLakeDatasetInput`]: the label names a namespace INSIDE the addressed instance,
-//! so the handler holds it to its modelled constraint — same clause, same member path — once
-//! it has authorized that instance ([`crate::service::instance_authorization`]).
-//! `instanceId`, `nextToken` and `maxResults` keep their traits and are still refused at the
-//! boundary.
+//! The input below declares no `skip_validation`: the DATA LAKE API judges every modelled
+//! constraint of the request, the `namespace` label included, before the addressed instance
+//! is authorized ([`crate::service::instance_authorization`]). `instanceId`, `nextToken` and
+//! `maxResults` are judged there with it.
 #![allow(unused_imports)]
 
 use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json");
 
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.supplychain#ListDataLakeDatasetsRequest",
-    skip_validation = ["namespace"]
-)]
+#[smithy_macros::smithy(shape = "com.amazonaws.supplychain#ListDataLakeDatasetsRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct ListDataLakeDatasetsInput {
     pub instance_id: String,

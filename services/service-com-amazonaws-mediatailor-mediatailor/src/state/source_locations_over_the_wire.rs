@@ -14,17 +14,27 @@
 //! location is a resource persisted under its `SourceLocationName`, so
 //! `CreateSourceLocation` mints it ONCE — with the ARN and the two instants the
 //! service derives — `DescribeSourceLocation` and `ListSourceLocations` report
-//! that same stored record member for member until `DeleteSourceLocation`
-//! removes it, the listing walks the stored source locations in name order and
-//! pages them with a token this service issued, and a request the stored record
-//! cannot be built from is refused and stores nothing.
+//! that same stored record member for member, an accepted
+//! `UpdateSourceLocation` REPLACES the configuration every later read reports,
+//! the listing walks the stored source locations in name order and pages them
+//! with a token this service issued, and a request the stored record cannot be
+//! built from is refused and stores nothing.
+//!
+//! A source location is also the CONTAINER its sources are addressed through, so
+//! the same rule covers them: a VOD source and a live source are persisted under
+//! the pair of identifiers that addresses each one, their reads report what their
+//! writes stored, and `DeleteSourceLocation` is held back while the location
+//! still contains one — removing it would leave those sources addressable through
+//! nothing.
 //!
 //! The tables span the class the rule generalises over: a source location with
 //! nothing but the required host configuration, each value of `AccessType`, a
 //! default segment delivery configuration, one and several segment delivery
 //! configurations, tag sets from none to several, and several forms of name;
-//! crossed with every page size from one item to the published maximum, and with
-//! each way a request can fail to describe a storable source location.
+//! crossed with every page size from one item to the published maximum, with each
+//! way a request can fail to describe a storable source location, with each part
+//! of a stored configuration an update replaces, and with both source kinds over
+//! several HTTP package configurations.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -223,6 +233,63 @@ impl Emulator {
         self.request("GET", &format!("/tags/{}", encode(arn)), None)
             .await
     }
+
+    /// `CreateVodSource` / `CreateLiveSource`: both identifiers are
+    /// `@httpLabel`s and every other member travels in the body
+    /// (`POST /sourceLocation/{SourceLocationName}/<kind>/{<Kind>Name}`).
+    async fn create_source(
+        &self,
+        kind: &str,
+        source_location: &str,
+        name: &str,
+        body: &Value,
+    ) -> Reply {
+        self.request("POST", &source_uri(kind, source_location, name), Some(body.clone()))
+            .await
+    }
+
+    async fn describe_source(&self, kind: &str, source_location: &str, name: &str) -> Reply {
+        self.request("GET", &source_uri(kind, source_location, name), None)
+            .await
+    }
+
+    async fn update_source(
+        &self,
+        kind: &str,
+        source_location: &str,
+        name: &str,
+        body: &Value,
+    ) -> Reply {
+        self.request("PUT", &source_uri(kind, source_location, name), Some(body.clone()))
+            .await
+    }
+
+    async fn delete_source(&self, kind: &str, source_location: &str, name: &str) -> Reply {
+        self.request("DELETE", &source_uri(kind, source_location, name), None)
+            .await
+    }
+
+    /// `UpdateSourceLocation`: `SourceLocationName` is the `@httpLabel`, every
+    /// other member travels in the body
+    /// (`PUT /sourceLocation/{SourceLocationName}`).
+    async fn update(&self, name: &str, body: &Value) -> Reply {
+        self.request(
+            "PUT",
+            &format!("/sourceLocation/{}", encode(name)),
+            Some(body.clone()),
+        )
+        .await
+    }
+}
+
+/// The URI one source of `kind` inside `source_location` is addressed at: the
+/// container, the kind's own path segment, then the source's own name.
+fn source_uri(kind: &str, source_location: &str, name: &str) -> String {
+    format!(
+        "/sourceLocation/{}/{kind}/{}",
+        encode(source_location),
+        encode(name)
+    )
 }
 
 /// Percent-encode a value bound to a URI path segment or query parameter, the
@@ -851,4 +918,549 @@ async fn a_name_the_account_holds_no_source_location_under_is_refused_by_the_rea
         vec![stored.name.clone()],
         "expected the stored source location to survive every read of another name"
     );
+}
+
+/// The two kinds of source a source location contains, each named the way the
+/// routes and the wire shapes name it: the path segment its routes address it
+/// under, the member every response names the source by, and the word the
+/// service's delete refusal calls one
+/// (`smithy_query(query="operation",operation="CreateVodSource,CreateLiveSource")`).
+const SOURCE_KINDS: &[(&str, &str, &str)] = &[
+    ("vodSource", "VodSourceName", "Vod-source"),
+    ("liveSource", "LiveSourceName", "Live-source"),
+];
+
+/// The HTTP package configurations a source is fetched through, as the table
+/// spans them: one configuration, both streaming protocols, and a relative path.
+/// `Type`'s values are the model's own ("Supported values are HLS and DASH",
+/// `smithy_query(query="shape",shape="HttpPackageConfiguration")`).
+fn package_configurations() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "one HLS package",
+            json!([{ "Path": "/index.m3u8", "SourceGroup": "default", "Type": "HLS" }]),
+        ),
+        (
+            "an HLS and a DASH package",
+            json!([
+                { "Path": "/hls/index.m3u8", "SourceGroup": "group-a", "Type": "HLS" },
+                { "Path": "/dash/index.mpd", "SourceGroup": "group-b", "Type": "DASH" },
+            ]),
+        ),
+        (
+            "a path with no leading separator",
+            json!([{ "Path": "relative/index.m3u8", "SourceGroup": "g", "Type": "DASH" }]),
+        ),
+    ]
+}
+
+/// The sentence a source route answers a pair of names the account holds no
+/// source of that kind under with: the service's own fixed text around the
+/// source location the request addressed and the shape name of the kind.
+fn expected_source_not_found_message(shape: &str, source_location: &str) -> String {
+    format!(
+        "Your request can't be completed because the specified {shape} does not exist for \
+         SourceLocation: {source_location}. Create a {shape} with this name or correct the name \
+         in your request and try again."
+    )
+}
+
+/// Every instant a MediaTailor response reports is an epoch-seconds member
+/// (`__timestampUnix` with `@timestampFormat("epoch-seconds")`), so the value on
+/// the wire is a whole number of seconds: a JSON number with no fractional part.
+fn assert_whole_seconds(case: &str, call: &str, reply: &Reply, pointer: &str) {
+    let reported = reply.get(pointer);
+    let seconds = reported.as_f64();
+    assert!(
+        seconds.is_some_and(|seconds| seconds > 0.0 && seconds.fract() == 0.0),
+        "case {case:?}: expected {call} to report {pointer} as a whole number of seconds, got \
+         {reported:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_source_location_update_is_what_every_later_read_reports() {
+    // Each row replaces a different part of the stored configuration: the host
+    // the content is fetched from, the authentication used to reach it, the
+    // segment delivery servers, and the members an update that omits them
+    // leaves the source location without.
+    let rows: Vec<(&str, Value, Value)> = vec![
+        (
+            "a new host base URL",
+            json!({ "HttpConfiguration": { "BaseUrl": "https://example.com" } }),
+            json!({ "HttpConfiguration": { "BaseUrl": "https://example.org" } }),
+        ),
+        (
+            "an access configuration added to a source location created without one",
+            json!({ "HttpConfiguration": { "BaseUrl": "https://origin.example.com" } }),
+            json!({
+                "HttpConfiguration": { "BaseUrl": "https://origin.example.com/v2" },
+                "AccessConfiguration": { "AccessType": "S3_SIGV4" },
+            }),
+        ),
+        (
+            "segment delivery configurations replaced by a different set",
+            json!({
+                "HttpConfiguration": { "BaseUrl": "https://origin.example.com" },
+                "DefaultSegmentDeliveryConfiguration": { "BaseUrl": "https://cdn.example.com" },
+                "SegmentDeliveryConfigurations": [
+                    { "Name": "primary", "BaseUrl": "https://cdn.example.com/primary" },
+                ],
+            }),
+            json!({
+                "HttpConfiguration": { "BaseUrl": "https://origin.example.org" },
+                "DefaultSegmentDeliveryConfiguration": { "BaseUrl": "https://cdn2.example.com" },
+                "SegmentDeliveryConfigurations": [
+                    { "Name": "one", "BaseUrl": "https://cdn2.example.com/one" },
+                    { "Name": "two", "BaseUrl": "/relative" },
+                ],
+            }),
+        ),
+        (
+            "an update that carries nothing but the required host configuration",
+            json!({
+                "HttpConfiguration": { "BaseUrl": "https://origin.example.com" },
+                "AccessConfiguration": { "AccessType": "SECRETS_MANAGER_ACCESS_TOKEN" },
+                "SegmentDeliveryConfigurations": [
+                    { "Name": "primary", "BaseUrl": "https://cdn.example.com/primary" },
+                ],
+            }),
+            json!({ "HttpConfiguration": { "BaseUrl": "https://origin.example.net" } }),
+        ),
+    ];
+
+    for (case, create_body, update_body) in rows {
+        let emulator = Emulator::new();
+        let name = "updated-location";
+        let created = emulator.create(name, &create_body).await;
+        assert_eq!(
+            created.status, OK_STATUS,
+            "case {case:?}: expected the source location under test to be created, got {} {:?}",
+            created.status, created.body
+        );
+
+        let updated = emulator.update(name, &update_body).await;
+        assert_eq!(
+            updated.status, OK_STATUS,
+            "case {case:?}: expected the update to be accepted, got {} {:?}",
+            updated.status, updated.body
+        );
+
+        // What the update answered and what the following read reports are the
+        // same stored record: every updatable member is the one the update
+        // carried, and a member it omitted leaves the source location without
+        // one.
+        let described = emulator.describe(name).await;
+        for member in ECHOED_MEMBERS {
+            let submitted = update_body.pointer(member).cloned().unwrap_or(Value::Null);
+            assert_eq!(
+                updated.get(member),
+                &submitted,
+                "case {case:?}: expected the update to answer {member} as it was submitted, got \
+                 {:?}",
+                updated.get(member)
+            );
+            assert_eq!(
+                described.get(member),
+                &submitted,
+                "case {case:?}: expected DescribeSourceLocation to report {member} as the update \
+                 submitted it, got {:?}",
+                described.get(member)
+            );
+        }
+
+        // What the source location IS does not change: the same name, the same
+        // ARN and the same creation instant. The last-modified instant does —
+        // that is what the member says — so it is later than the creation one.
+        assert_eq!(
+            (described.string("/SourceLocationName"), described.string("/Arn")),
+            (name.to_string(), expected_arn(name)),
+            "case {case:?}: expected the update to leave the identity of the source location \
+             alone, got {:?}",
+            described.body
+        );
+        assert_eq!(
+            described.get("/CreationTime"),
+            created.get("/CreationTime"),
+            "case {case:?}: expected the creation instant to survive the update, got {:?}",
+            described.get("/CreationTime")
+        );
+        let created_at = created.get("/CreationTime").as_f64().unwrap_or_default();
+        let modified_at = described.get("/LastModifiedTime").as_f64().unwrap_or_default();
+        assert!(
+            modified_at > created_at,
+            "case {case:?}: expected the update to move LastModifiedTime past CreationTime, got \
+             {modified_at} and {created_at}"
+        );
+        for (call, reply) in [
+            ("CreateSourceLocation", &created),
+            ("UpdateSourceLocation", &updated),
+            ("DescribeSourceLocation", &described),
+        ] {
+            assert_whole_seconds(case, call, reply, "/CreationTime");
+            assert_whole_seconds(case, call, reply, "/LastModifiedTime");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_update_the_service_cannot_store_is_refused_and_changes_nothing() {
+    let emulator = Emulator::new();
+    let name = "refused-update";
+    let stored = json!({ "HttpConfiguration": { "BaseUrl": "https://example.com" } });
+    let created = emulator.create(name, &stored).await;
+    assert_eq!(
+        created.status, OK_STATUS,
+        "expected the source location under test to be created, got {} {:?}",
+        created.status, created.body
+    );
+
+    // The update is held to the same rule the create is, so every body the
+    // create refuses the update refuses too — and the stored source location is
+    // left exactly as it was.
+    for (case, body) in refused_bodies() {
+        let refused = emulator.update(name, &body).await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str()),
+            (BAD_REQUEST_STATUS, BAD_REQUEST_CODE),
+            "case {case:?}: expected the update to be refused, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            emulator.describe(name).await.body,
+            created.body,
+            "case {case:?}: expected the refused update to leave the stored record alone"
+        );
+    }
+
+    // A name the account holds no source location under is not a bad request:
+    // the update addresses a resource that is simply absent.
+    let missing = emulator.update("absent", &stored).await;
+    assert_eq!(
+        (missing.status, missing.error_code.as_str(), missing.message()),
+        (
+            NOT_FOUND_STATUS,
+            NOT_FOUND_CODE,
+            expected_not_found_message("absent")
+        ),
+        "expected an update of an absent source location to be refused as not found, got {} {:?}",
+        missing.status,
+        missing.body
+    );
+}
+
+#[tokio::test]
+async fn a_created_source_is_reported_by_the_read_until_it_is_deleted() {
+    for (kind, name_member, _) in SOURCE_KINDS {
+        for (case, configurations) in package_configurations() {
+            let case = format!("{kind} with {case}");
+            let emulator = Emulator::new();
+            let location = "sources-location";
+            assert_eq!(
+                emulator
+                    .create(
+                        location,
+                        &json!({ "HttpConfiguration": { "BaseUrl": "https://example.com" } })
+                    )
+                    .await
+                    .status,
+                OK_STATUS,
+                "case {case:?}: expected the container of the source to be created"
+            );
+
+            let source_name = "source-under-test";
+            let created = emulator
+                .create_source(
+                    kind,
+                    location,
+                    source_name,
+                    &json!({
+                        "HttpPackageConfigurations": configurations,
+                        "tags": { "Env": "dev" },
+                    }),
+                )
+                .await;
+            assert_eq!(
+                created.status, OK_STATUS,
+                "case {case:?}: expected the source to be created, got {} {:?}",
+                created.status, created.body
+            );
+            assert_eq!(
+                (
+                    created.string(&format!("/{name_member}")),
+                    created.string("/SourceLocationName"),
+                    created.string("/Arn"),
+                    created.get("/HttpPackageConfigurations").clone(),
+                    created.get("/tags").clone(),
+                ),
+                (
+                    source_name.to_string(),
+                    location.to_string(),
+                    format!("arn:aws:mediatailor:{REGION}:{ACCOUNT}:{kind}/{location}/{source_name}"),
+                    configurations.clone(),
+                    json!({ "Env": "dev" }),
+                ),
+                "case {case:?}: expected the create to answer the stored source, got {:?}",
+                created.body
+            );
+            assert_whole_seconds(&case, "the create", &created, "/CreationTime");
+            assert_whole_seconds(&case, "the create", &created, "/LastModifiedTime");
+
+            // The read reports the same stored record the create minted.
+            let described = emulator.describe_source(kind, location, source_name).await;
+            assert_eq!(
+                described.status, OK_STATUS,
+                "case {case:?}: expected the read to report the source, got {} {:?}",
+                described.status, described.body
+            );
+            for member in ["/HttpPackageConfigurations", "/Arn", "/CreationTime", "/tags"] {
+                assert_eq!(
+                    described.get(member),
+                    created.get(member),
+                    "case {case:?}: expected the read to report {member} as the create stored it, \
+                     got {:?}",
+                    described.get(member)
+                );
+            }
+
+            // The update REPLACES the packages the source is fetched through,
+            // and the following read reports the submitted set.
+            let replacement =
+                json!([{ "Path": "/replaced.m3u8", "SourceGroup": "replaced", "Type": "HLS" }]);
+            let updated = emulator
+                .update_source(
+                    kind,
+                    location,
+                    source_name,
+                    &json!({ "HttpPackageConfigurations": replacement }),
+                )
+                .await;
+            assert_eq!(
+                (updated.status, updated.get("/HttpPackageConfigurations").clone()),
+                (OK_STATUS, replacement.clone()),
+                "case {case:?}: expected the update to answer the stored source, got {} {:?}",
+                updated.status,
+                updated.body
+            );
+            assert_eq!(
+                emulator
+                    .describe_source(kind, location, source_name)
+                    .await
+                    .get("/HttpPackageConfigurations"),
+                &replacement,
+                "case {case:?}: expected the read to report the updated packages"
+            );
+
+            // And the delete removes it: the read of it is then refused in the
+            // service's own words, and its ARN addresses nothing.
+            let arn = created.string("/Arn");
+            assert_eq!(
+                emulator.delete_source(kind, location, source_name).await.status,
+                OK_STATUS,
+                "case {case:?}: expected the source to be deletable"
+            );
+            let missing = emulator.describe_source(kind, location, source_name).await;
+            assert_eq!(
+                (missing.status, missing.error_code.as_str(), missing.message()),
+                (
+                    NOT_FOUND_STATUS,
+                    NOT_FOUND_CODE,
+                    expected_source_not_found_message(
+                        name_member.trim_end_matches("Name"),
+                        location
+                    )
+                ),
+                "case {case:?}: expected the deleted source to be reported as not found, got {} \
+                 {:?}",
+                missing.status,
+                missing.body
+            );
+            assert_eq!(
+                emulator.list_tags(&arn).await.status,
+                NOT_FOUND_STATUS,
+                "case {case:?}: expected the deleted source's ARN to address nothing"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_source_location_that_still_contains_a_source_is_held_back_from_deletion() {
+    for (kind, _, referring) in SOURCE_KINDS {
+        let emulator = Emulator::new();
+        let location = "held-back-location";
+        assert_eq!(
+            emulator
+                .create(
+                    location,
+                    &json!({ "HttpConfiguration": { "BaseUrl": "https://example.com" } })
+                )
+                .await
+                .status,
+            OK_STATUS,
+            "case {kind:?}: expected the container of the source to be created"
+        );
+        let source_name = "child-source";
+        assert_eq!(
+            emulator
+                .create_source(
+                    kind,
+                    location,
+                    source_name,
+                    &json!({
+                        "HttpPackageConfigurations": [
+                            { "Path": "/index.m3u8", "SourceGroup": "default", "Type": "HLS" },
+                        ],
+                    }),
+                )
+                .await
+                .status,
+            OK_STATUS,
+            "case {kind:?}: expected the source the delete is held back by to be created"
+        );
+
+        // The delete is refused while the source location still contains the
+        // source: the service states which kind of source refers to it and what
+        // to delete first.
+        let refused = emulator.delete(location).await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str(), refused.message()),
+            (
+                BAD_REQUEST_STATUS,
+                BAD_REQUEST_CODE,
+                format!(
+                    "SourceLocation: {location} delete failed. There is at least one {referring} \
+                     referring this SourceLocation. Please delete any such {referring}s and try \
+                     again."
+                )
+            ),
+            "case {kind:?}: expected the delete to be held back, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+
+        // Nothing was removed: both the source location and the source it
+        // contains are still there.
+        assert_eq!(
+            emulator.describe(location).await.status,
+            OK_STATUS,
+            "case {kind:?}: expected the refused delete to leave the source location stored"
+        );
+        assert_eq!(
+            emulator
+                .describe_source(kind, location, source_name)
+                .await
+                .status,
+            OK_STATUS,
+            "case {kind:?}: expected the refused delete to leave the source stored"
+        );
+
+        // Once the source is gone, nothing holds the source location back.
+        assert_eq!(
+            emulator.delete_source(kind, location, source_name).await.status,
+            OK_STATUS,
+            "case {kind:?}: expected the source to be deletable"
+        );
+        assert_eq!(
+            emulator.delete(location).await.status,
+            OK_STATUS,
+            "case {kind:?}: expected the released source location to be deletable"
+        );
+        assert_eq!(
+            emulator.describe(location).await.status,
+            NOT_FOUND_STATUS,
+            "case {kind:?}: expected the deleted source location to be gone"
+        );
+    }
+
+    // A source location that contains sources of BOTH kinds is held back by
+    // either one, so it is deletable only once every source under it is gone.
+    let emulator = Emulator::new();
+    let location = "two-kinds";
+    assert_eq!(
+        emulator
+            .create(
+                location,
+                &json!({ "HttpConfiguration": { "BaseUrl": "https://example.com" } })
+            )
+            .await
+            .status,
+        OK_STATUS,
+        "expected the container of the sources to be created"
+    );
+    for (kind, _, _) in SOURCE_KINDS {
+        assert_eq!(
+            emulator
+                .create_source(
+                    kind,
+                    location,
+                    "child",
+                    &json!({
+                        "HttpPackageConfigurations": [
+                            { "Path": "/index.m3u8", "SourceGroup": "default", "Type": "HLS" },
+                        ],
+                    }),
+                )
+                .await
+                .status,
+            OK_STATUS,
+            "expected the {kind} to be created"
+        );
+    }
+    for (kind, _, _) in SOURCE_KINDS {
+        assert_eq!(
+            emulator.delete(location).await.status,
+            BAD_REQUEST_STATUS,
+            "expected the source location to be held back while a source is left under it"
+        );
+        assert_eq!(
+            emulator.delete_source(kind, location, "child").await.status,
+            OK_STATUS,
+            "expected the {kind} to be deletable"
+        );
+    }
+    assert_eq!(
+        emulator.delete(location).await.status,
+        OK_STATUS,
+        "expected the source location with nothing left under it to be deletable"
+    );
+}
+
+#[tokio::test]
+async fn a_source_addressed_through_a_source_location_the_account_does_not_hold_is_refused() {
+    let emulator = Emulator::new();
+    let configurations = json!({
+        "HttpPackageConfigurations": [
+            { "Path": "/index.m3u8", "SourceGroup": "default", "Type": "HLS" },
+        ],
+    });
+
+    // A source is addressed THROUGH its container, so a container the account
+    // does not hold addresses nothing to create a source in, and nothing is
+    // stored under it.
+    for (kind, _, _) in SOURCE_KINDS {
+        let refused = emulator
+            .create_source(kind, "no-such-location", "orphan", &configurations)
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str(), refused.message()),
+            (
+                NOT_FOUND_STATUS,
+                NOT_FOUND_CODE,
+                expected_not_found_message("no-such-location")
+            ),
+            "case {kind:?}: expected the create to be refused as not found, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            emulator
+                .describe_source(kind, "no-such-location", "orphan")
+                .await
+                .status,
+            NOT_FOUND_STATUS,
+            "case {kind:?}: expected the refused create to store nothing"
+        );
+    }
 }

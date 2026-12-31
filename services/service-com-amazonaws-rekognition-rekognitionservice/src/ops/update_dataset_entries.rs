@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDatasetEntries
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDatasetEntries`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDatasetEntries::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds or replaces the entries of an Amazon Rekognition Custom Labels dataset: each JSON Line
+//! of `Changes` is matched to the stored entry about the same image by its `source-ref` and
+//! replaces it, or is added beside them when the dataset holds no entry about that image. What
+//! the dataset then holds is what `DescribeDataset` counts, so nothing here is answered without
+//! being persisted first.
 //!
 //! ## Shape of an operation
 //!
@@ -99,6 +95,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Every modelled error this handler answers with is built through this trait, so each
+// one carries its `Code` member beside its `Message`.
+use crate::state::modeled_error::ModeledError;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -174,18 +174,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDatasetEntries` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDatasetEntriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDatasetEntries"))
+        let _ = ctx;
+
+        // The changes are JSON Lines in the Amazon SageMaker Ground Truth form, read by the one
+        // reading of an entry this service has, so a line says the same thing here as it does
+        // in the manifest a `CreateDataset` is given. The blob's own size ceiling is modelled
+        // (`GroundTruthBlob`, `length 1..5242880`) and so is refused before this handler runs.
+        let updates = crate::state::dataset_entries::read_lines(&String::from_utf8_lossy(
+            &input.changes.ground_truth,
+        ));
+
+        // An entry longer than the modelled `DatasetEntry` admits is not one a dataset can hold
+        // or a read could report, so the change is refused as the violated constraint it is
+        // rather than recorded in a form nothing can answer with.
+        if updates
+            .iter()
+            .any(|entry| entry.line.len() > crate::state::dataset_entries::MAX_ENTRY_BYTES)
+        {
+            return Err(UpdateDatasetEntriesErrorModeled::InvalidParameterException(
+                crate::state::modeled_error::invalid_parameters(),
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateDatasetEntriesErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+        let mut state = state.lock();
+
+        // A deletion asked for earlier becomes a deletion done at the instant the clock owes
+        // it, so the records past that instant go before the request's ARN is resolved: the
+        // ARN of a dataset this account no longer has names nothing to change.
+        let now = ::std::time::SystemTime::now();
+        state.forget_deleted_projects(now);
+        state.forget_deleted_datasets(now);
+
+        // The dataset is named by ARN, and an ARN that is not one of this account's datasets
+        // names no dataset to update.
+        let dataset = state
+            .dataset_by_arn_mut(&input.dataset_arn)
+            .ok_or_else(|| {
+                UpdateDatasetEntriesErrorModeled::ResourceNotFoundException(
+                    crate::state::modeled_error::dataset_arn_not_found(&input.dataset_arn),
+                )
+            })?;
+
+        // A dataset whose deletion is under way is being used by an operation of its own and is
+        // about to be one this account no longer has, so the change is refused and the dataset
+        // is left exactly as it was.
+        if dataset.is_deleting() {
+            return Err(UpdateDatasetEntriesErrorModeled::ResourceInUseException(
+                crate::state::modeled_error::dataset_is_not_ready_to_update(dataset.status_at(now)),
+            )
+            .into());
+        }
+
+        // What the change WOULD leave the dataset holding, judged against the store's capacity
+        // before anything is committed: the store is held in memory, so past that capacity the
+        // change is refused with the modelled limit error rather than allowed to grow the
+        // process without limit, and a refused request stores nothing.
+        let updated = dataset.contents.applied(updates);
+        if updated.total_entries() > crate::state::dataset_entries::MAX_ENTRIES_PER_DATASET {
+            return Err(UpdateDatasetEntriesErrorModeled::LimitExceededException(
+                LimitExceededException::with_message(format!(
+                    "The maximum number of entries ({}) for a dataset has been reached",
+                    crate::state::dataset_entries::MAX_ENTRIES_PER_DATASET
+                )),
+            )
+            .into());
+        }
+
+        // The change is recorded, and the dataset reports the operation the clock is still
+        // completing: "UpdateDatasetEntries returns immediatly, but the dataset update might
+        // take a while to complete. Use DescribeDataset to check the current status. The
+        // dataset updated successfully if the value of Status is UPDATE_COMPLETE."
+        dataset.contents = updated;
+        dataset.start_update(now);
+
+        Ok(UpdateDatasetEntriesOutput {})
     }
 }

@@ -760,7 +760,7 @@ where
 #[test]
 fn a_crawl_publishes_a_table_only_for_a_target_its_role_may_read() {
     on_the_emulator("xsvc-crawl-boundary", |emulator, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(runtime, async {
             let bucket = "glue-crawl-boundary";
             emulator.create_bucket("setup", bucket).await;
 
@@ -844,7 +844,7 @@ fn a_crawl_publishes_a_table_only_for_a_target_its_role_may_read() {
 #[test]
 fn granting_the_withheld_read_lets_the_same_crawler_publish_its_table() {
     on_the_emulator("xsvc-crawl-regrant", |emulator, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(runtime, async {
             let case = "a role granted the read between two crawls of one crawler";
             let bucket = "glue-crawl-regrant";
             let label = "regranted";
@@ -928,7 +928,7 @@ struct DeliveryRow {
 #[test]
 fn a_finished_crawl_reaches_the_targets_of_every_rule_matching_its_state_change() {
     on_the_emulator("xsvc-crawl-event", |emulator, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(runtime, async {
             let case = "a crawl that read its target";
             let bucket = "glue-crawl-events";
             let label = "catalogued";

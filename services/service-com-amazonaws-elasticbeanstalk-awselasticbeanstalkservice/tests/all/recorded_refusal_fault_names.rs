@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! WHICH name event history carries for a refusal of this service, beside the code the caller
+//! was answered with.
+//!
+//! RULE: a record's `errorCode` is the name of the FAULT the service raised, which is not
+//! always the legacy awsQuery `<Code>` its envelope carries — a fault of the request framework
+//! the Query APIs share is a shape whose name ends in `Exception` and whose `awsQueryError`
+//! code is the shorter legacy spelling, so the caller reads the code and the record reports the
+//! shape — while a fault this service's OWN model declares is propagated unchanged, because
+//! every error shape of it carries an `awsQueryError.code` equal to its own name. The
+//! `errorMessage` follows the same split: a framework fault is no shape of this API, so this
+//! control plane hands CloudTrail no message of its own for one and the record carries the fixed
+//! text AWS words it with, where a fault the model declares records the very sentence the caller
+//! was answered with.
+//!
+//! The pairing of the two spellings is read off the model of the Query service of this
+//! workspace that DOES declare those framework shapes: `InvalidParameterValueException`,
+//! `InvalidParameterCombinationException` and `MissingRequiredParameterException` carry the
+//! `awsQueryError` codes `InvalidParameterValue`, `InvalidParameterCombination` and
+//! `MissingParameter` respectively
+//! (`smithy_query(query="shape",shape="InvalidParameterValueException,InvalidParameterCombinationException,MissingRequiredParameterException")`
+//! on Amazon CloudWatch's model). This service's own modelled faults are read off its own model
+//! (`smithy_query(query="operation",operation="ListTagsForResource")` declares
+//! `ResourceNotFoundException` with the `awsQueryError` code `ResourceNotFoundException` and
+//! `ResourceTypeNotSupportedException` with its own name likewise).
+//!
+//! The rows span what the rule generalises over: every class of refusal this service answers
+//! that the two spellings differ for, each raised by a different kind of statement about the
+//! request (a resource that is not there, two members that cannot be used together, a selector
+//! the request left out) and reached through more than one operation and both kinds of call,
+//! closed by the modelled faults whose record carries the very code the caller read.
+//!
+//! Every call goes over the wire through the shared harness exactly as a client's would, and
+//! the records are read back out of the SHARED log in the engine the service was mounted on:
+//! the one store CloudTrail's `LookupEvents` reports.
+
+use serde_json::Value;
+use service_common::management_events::{ManagementEvent, ManagementEventLog};
+
+use crate::harness::{Emulator, TEST_REGION};
+use crate::lifecycle::account;
+
+/// An environment name no call of this suite creates, for the rows whose call the handler
+/// refuses for the environment it names. Four characters at least, as `EnvironmentName`'s own
+/// `@length 4..40` requires, so the request reaches the handler.
+const GHOST_ENVIRONMENT: &str = "faulted-ghost";
+
+/// The text a record carries in place of the sentence the caller read, for a fault of the shared
+/// request framework: spelled here independently of the crate under test.
+const UNREPORTED: &str = "An unknown error occurred";
+
+/// One refused call under test: what it asks for, the code its CALLER reads, and the fault name
+/// its record carries.
+struct Refused {
+    case: &'static str,
+    /// The `Action` the call names, which is the record's `eventName`.
+    action: &'static str,
+    params: Vec<(&'static str, String)>,
+    /// The event's `readOnly`: the operation's own property, whatever the call answered.
+    read_only: bool,
+    /// The `<Code>` of the error envelope the caller is answered with.
+    answered_code: &'static str,
+    /// The `errorCode` the record carries — the fault shape's own name.
+    recorded_code: &'static str,
+    /// The `errorMessage` the record carries: the fixed text for a fault of the shared request
+    /// framework, which is no shape of this API, and `None` where it is the caller's own
+    /// sentence.
+    recorded_message: Option<&'static str>,
+}
+
+/// One row's parameters, owned so a table can mix literals with values built per run.
+fn owned(params: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+    params
+        .iter()
+        .map(|(name, value)| (*name, (*value).to_string()))
+        .collect()
+}
+
+/// The ARN of an Elastic Beanstalk resource of this account and Region, as a caller submits
+/// one.
+fn beanstalk_arn(resource: &str) -> String {
+    format!(
+        "arn:aws:elasticbeanstalk:{TEST_REGION}:{}:{resource}",
+        account()
+    )
+}
+
+/// Every record the shared log holds, oldest first.
+fn recorded(aws: &Emulator) -> Vec<ManagementEvent> {
+    let log = aws.engine().state::<ManagementEventLog>();
+    let guard = log.lock();
+    guard.iter().cloned().collect()
+}
+
+/// RULE: event history names a refusal by the FAULT the service raised — the shape name, which
+/// for the Query request framework's faults is the legacy code the caller read plus the
+/// `Exception` its shape carries, and the code itself for a fault this model declares — with
+/// the message that fault reports: the fixed text for a framework fault, whose shape is none of
+/// this API's, and the caller's own sentence for a fault the model declares.
+#[tokio::test]
+async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
+    let aws = Emulator::new();
+
+    let rows = vec![
+        Refused {
+            case: "a write naming an environment the account does not hold",
+            action: "UpdateEnvironment",
+            params: owned(&[("EnvironmentName", GHOST_ENVIRONMENT)]),
+            read_only: false,
+            answered_code: "InvalidParameterValue",
+            recorded_code: "InvalidParameterValueException",
+            recorded_message: Some(UNREPORTED),
+        },
+        Refused {
+            case: "a write naming a release and a configuration in one call",
+            action: "UpdateEnvironment",
+            params: owned(&[
+                ("EnvironmentName", GHOST_ENVIRONMENT),
+                ("VersionLabel", "v1"),
+                ("TemplateName", "a-template"),
+            ]),
+            read_only: false,
+            answered_code: "InvalidParameterCombination",
+            recorded_code: "InvalidParameterCombinationException",
+            recorded_message: Some(UNREPORTED),
+        },
+        Refused {
+            case: "a write naming neither environment selector",
+            action: "UpdateEnvironment",
+            params: Vec::new(),
+            read_only: false,
+            answered_code: "MissingRequiredParameter",
+            recorded_code: "MissingRequiredParameterException",
+            recorded_message: Some(UNREPORTED),
+        },
+        Refused {
+            case: "a read naming neither environment selector",
+            action: "DescribeEnvironmentHealth",
+            params: Vec::new(),
+            read_only: true,
+            answered_code: "MissingParameter",
+            recorded_code: "MissingRequiredParameterException",
+            recorded_message: Some(UNREPORTED),
+        },
+        Refused {
+            case: "a read of the tags of an application nothing resolves",
+            action: "ListTagsForResource",
+            params: vec![("ResourceArn", beanstalk_arn("application/never-created"))],
+            read_only: true,
+            answered_code: "ResourceNotFoundException",
+            recorded_code: "ResourceNotFoundException",
+            // A fault this model declares: the record carries the sentence the caller read.
+            recorded_message: None,
+        },
+        Refused {
+            case: "a read of the tags of a resource type this service does not tag",
+            action: "ListTagsForResource",
+            params: vec![(
+                "ResourceArn",
+                beanstalk_arn("solutionstack/64bit Amazon Linux 2 v5.8.0 running Node.js 18"),
+            )],
+            read_only: true,
+            answered_code: "ResourceTypeNotSupportedException",
+            recorded_code: "ResourceTypeNotSupportedException",
+            recorded_message: None,
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let before = recorded(&aws).len();
+        let params: Vec<(&str, &str)> = row
+            .params
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let answer = aws.call(row.action, &params).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {} with body {}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            row.answered_code,
+            "case {case:?}: expected the caller to read <Code>{}, got {}",
+            row.answered_code,
+            answer.body
+        );
+
+        let after = recorded(&aws);
+        assert_eq!(
+            after.len(),
+            before + 1,
+            "case {case:?}: expected the refused call to append exactly one management event, \
+             got {} new record(s)",
+            after.len() - before
+        );
+        let record = after
+            .last()
+            .expect("the log holds the record just appended")
+            .to_cloudtrail_event_json();
+        assert_eq!(
+            record["eventName"],
+            Value::String(row.action.to_string()),
+            "case {case:?}: expected eventName {:?}, got {record}",
+            row.action
+        );
+        assert_eq!(
+            record["readOnly"],
+            Value::Bool(row.read_only),
+            "case {case:?}: expected readOnly {}, got {record}",
+            row.read_only
+        );
+        assert_eq!(
+            record["errorCode"],
+            Value::String(row.recorded_code.to_string()),
+            "case {case:?}: expected errorCode {:?}, got {record}",
+            row.recorded_code
+        );
+        let expected_message = row
+            .recorded_message
+            .map_or_else(|| answer.error_message(), str::to_string);
+        assert_eq!(
+            record["errorMessage"],
+            Value::String(expected_message.clone()),
+            "case {case:?}: expected errorMessage {expected_message:?}, got {record}"
+        );
+    }
+}

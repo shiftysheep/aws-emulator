@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_controlcatalog_controlcatalog::state::ComAmazonawsControlcatalogControlcatalogState as Catalog;
 
 use crate::control_catalog::{by_arn, drain, error_code, Emulator};
-use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
+use crate::controlcatalog_published_asset_library::serves_no_child_set;
 use crate::validation_messages::message_of;
 
 /// The sentence that heads what this service answers a filter it does not accept with, on
@@ -189,9 +189,9 @@ async fn an_accepted_single_entry_filter_narrows_both_lists_the_same_way() {
                 let listed =
                     drain(&emulator, filter.route, filter.items_key, Some(2), &body).await;
                 assert!(
-                    listed.is_empty() == serves_no_common_control_set(parent),
+                    listed.is_empty() == serves_no_child_set(parent),
                     "case {case:?}: every published {} has items under it, except the \
-                     objective `controlcatalog_published_asset_library`'s census names, got \
+                     parents `controlcatalog_published_asset_library`'s censuses name, got \
                      {} rows",
                     filter.kind,
                     listed.len()

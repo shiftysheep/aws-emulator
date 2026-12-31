@@ -177,22 +177,23 @@ fn refused_documents() -> Vec<(String, String, String)> {
     }
 
     // The companion class: a value of one field makes other fields mandatory, and the
-    // clause names EVERY member that value asks for — not the first one missing — and the
-    // values of the deciding field that ask for them.
+    // clause names EVERY member that value asks for — not the first one missing — with a verb
+    // agreeing with how many it names, the value the REQUEST submitted (that one value alone),
+    // and the object or field that value was submitted on.
     for (label, document, clause) in [
         (
             "SSE-KMS with no AwsKmsKey",
             at_rest(json!({
                 "S3EncryptionConfiguration": { "EncryptionMode": "SSE-KMS" }
             })),
-            "AwsKmsKey are required for 'SSE-KMS' or 'CSE-KMS' EncryptionMode.",
+            "AwsKmsKey is required for 'SSE-KMS' EncryptionMode.",
         ),
         (
             "CSE-KMS with no AwsKmsKey",
             at_rest(json!({
                 "S3EncryptionConfiguration": { "EncryptionMode": "CSE-KMS" }
             })),
-            "AwsKmsKey are required for 'SSE-KMS' or 'CSE-KMS' EncryptionMode.",
+            "AwsKmsKey is required for 'CSE-KMS' EncryptionMode.",
         ),
         (
             "CSE-Custom with no EncryptionKeyProviderClass",
@@ -229,7 +230,7 @@ fn refused_documents() -> Vec<(String, String, String)> {
             at_rest(json!({
                 "LocalDiskEncryptionConfiguration": { "EncryptionKeyProviderType": "AwsKms" }
             })),
-            "AwsKmsKey are required for 'AwsKms' EncryptionKeyProviderType.",
+            "AwsKmsKey is required for 'AwsKms' LocalDiskEncryptionConfiguration.",
         ),
         (
             "a local disk Custom provider with no EncryptionKeyProviderClass",
@@ -240,12 +241,12 @@ fn refused_documents() -> Vec<(String, String, String)> {
                 }
             })),
             "S3Object and EncryptionKeyProviderClass are required for 'Custom' \
-             EncryptionKeyProviderType.",
+             LocalDiskEncryptionConfiguration.",
         ),
         (
             "a PEM certificate provider with no S3Object",
             in_transit(json!({ "CertificateProviderType": "PEM" })),
-            "S3Object are required for 'PEM' or 'Custom' CertificateProviderType.",
+            "S3Object is required for 'PEM' TLSCertificateConfiguration.",
         ),
         (
             "a Custom certificate provider with no CertificateProviderClass",
@@ -254,7 +255,7 @@ fn refused_documents() -> Vec<(String, String, String)> {
                 "S3Object": "s3://my-bucket/my-certs.zip",
             })),
             "S3Object and CertificateProviderClass are required for 'Custom' \
-             CertificateProviderType.",
+             TLSCertificateConfiguration.",
         ),
     ] {
         rows.push((label.to_string(), document, clause.to_string()));

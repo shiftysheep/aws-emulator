@@ -741,7 +741,7 @@ async fn refuses_a_request_it_cannot_answer() {
             json!({ "billingMonth": MARCH, "nextToken": "notatokenwemade" }),
             400,
             "ValidationException",
-            "nextToken is not a token this service issued",
+            "The provided token is invalid.",
         ),
         (
             "a billingMonth outside the modeled pattern",

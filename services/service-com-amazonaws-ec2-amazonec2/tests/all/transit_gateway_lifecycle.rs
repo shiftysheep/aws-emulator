@@ -571,13 +571,14 @@ async fn create_transit_gateway_refuses_a_value_outside_a_published_range_or_enu
             vec![param("Options.DnsSupport", "enabled")],
             // Refused by the boundary validator, which reads the model's own enum: the
             // member is a `DnsSupportValue`, so a value outside it never reaches the
-            // handler, and the code is the boundary's rather than the handler's.
-            "ValidationError",
+            // handler, and the refusal carries EC2's own code for a parameter whose value the
+            // service cannot use.
+            ec2::state::INVALID_PARAMETER_VALUE,
         ),
         (
             "a value no option enum has, on another member",
             vec![param("Options.MulticastSupport", "yes")],
-            "ValidationError",
+            ec2::state::INVALID_PARAMETER_VALUE,
         ),
         (
             "a tag specification for another resource type",

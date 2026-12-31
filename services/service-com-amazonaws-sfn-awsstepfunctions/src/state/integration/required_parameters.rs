@@ -37,8 +37,15 @@ pub struct RequiredParameters {
     /// The operation the integration's action names, as the invoked model spells it
     /// ([`Call::operation`]).
     pub operation: &'static str,
-    /// Every member of that operation's input the model marks `required`, in the order
-    /// the model declares them — which is the order a refusal lists the missing ones in.
+    /// Every member of that operation's input the model marks `required`, in the order a
+    /// refusal lists the missing ones in.
+    ///
+    /// That ORDER is the service's own, and is neither derived from the invoked model nor
+    /// from the members' names: an item read is refused for `Key` before `TableName`,
+    /// where the model declares `TableName` first, while a queue send is refused for
+    /// `QueueUrl` before `MessageBody`, which their names order the other way round. So
+    /// an entry records the order its refusal was recorded in, and the invoked model's
+    /// own declaration order stands for an integration no refusal has been recorded for.
     pub members: &'static [&'static str],
 }
 
@@ -56,7 +63,9 @@ pub struct RequiredParameters {
 /// model_path="services/service-com-amazonaws-dynamodb-dynamodb-20120810/smithy-model/
 /// com-amazonaws-dynamodb-dynamodb-20120810.json")`: each of the four requires
 /// `TableName`, the write of an item requires the `Item` it writes, and the three that
-/// address one item by its key require that `Key`. AWS Lambda's invocation is stated from
+/// address one item by its key require that `Key` — which those three are refused for
+/// FIRST, as the write is refused for its `Item` first, the order their recorded refusals
+/// state. AWS Lambda's invocation is stated from
 /// `smithy_query(query="operation",operation="Invoke",
 /// model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/
 /// com-amazonaws-lambda-awsgirapiservice.json")`: the `FunctionName` it invokes. Amazon
@@ -75,26 +84,39 @@ pub struct RequiredParameters {
 /// operation="StartExecution",model_path="services/
 /// service-com-amazonaws-sfn-awsstepfunctions/smithy-model/
 /// com-amazonaws-sfn-awsstepfunctions.json")`: the `stateMachineArn` it starts.
+///
+/// The three START calls of the run-a-job integrations are read the same way. AWS Glue's
+/// job run from `smithy_query(query="operation",operation="StartJobRun",
+/// model_path="services/service-com-amazonaws-glue-awsglue/smithy-model/
+/// com-amazonaws-glue-awsglue.json")`: the `JobName` it runs. Amazon Athena's query from
+/// `smithy_query(query="operation",operation="StartQueryExecution",
+/// model_path="services/service-com-amazonaws-athena-amazonathena/smithy-model/
+/// com-amazonaws-athena-amazonathena.json")`: the `QueryString` it runs. And AWS Backup's
+/// job from `smithy_query(query="operation",operation="StartBackupJob",
+/// model_path="services/service-com-amazonaws-backup-cryocontrollerusermanager/
+/// smithy-model/com-amazonaws-backup-cryocontrollerusermanager.json")`: the
+/// `BackupVaultName` it stores the backup in, the `ResourceArn` it backs up and the
+/// `IamRoleArn` it runs as.
 pub const REQUIRED_PARAMETERS: &[RequiredParameters] = &[
     RequiredParameters {
         namespace: "dynamodb",
         operation: "PutItem",
-        members: &["TableName", "Item"],
+        members: &["Item", "TableName"],
     },
     RequiredParameters {
         namespace: "dynamodb",
         operation: "GetItem",
-        members: &["TableName", "Key"],
+        members: &["Key", "TableName"],
     },
     RequiredParameters {
         namespace: "dynamodb",
         operation: "UpdateItem",
-        members: &["TableName", "Key"],
+        members: &["Key", "TableName"],
     },
     RequiredParameters {
         namespace: "dynamodb",
         operation: "DeleteItem",
-        members: &["TableName", "Key"],
+        members: &["Key", "TableName"],
     },
     RequiredParameters {
         namespace: "lambda",
@@ -120,6 +142,21 @@ pub const REQUIRED_PARAMETERS: &[RequiredParameters] = &[
         namespace: "states",
         operation: "StartExecution",
         members: &["stateMachineArn"],
+    },
+    RequiredParameters {
+        namespace: "glue",
+        operation: "StartJobRun",
+        members: &["JobName"],
+    },
+    RequiredParameters {
+        namespace: "athena",
+        operation: "StartQueryExecution",
+        members: &["QueryString"],
+    },
+    RequiredParameters {
+        namespace: "backup",
+        operation: "StartBackupJob",
+        members: &["BackupVaultName", "ResourceArn", "IamRoleArn"],
     },
 ];
 

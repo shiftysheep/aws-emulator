@@ -64,6 +64,9 @@ struct SecretRow {
     connection_type: &'static str,
     /// Whether the catalog records that a create of this connector names the secret.
     required: bool,
+    /// What the published form states of the value, which the catalog records per kind of
+    /// connector.
+    validation: &'static str,
 }
 
 /// One row per way a connection's source is reached, because the form of the stored secret
@@ -76,39 +79,49 @@ const SECRET_ROWS: &[SecretRow] = &[
         case: "a SaaS source authorized through its provider's authorization server",
         connection_type: "ADOBEANALYTICS",
         required: true,
+        validation: SECRETS_MANAGER_ARN_VALIDATION,
     },
     SecretRow {
         case: "a SaaS source read with the token its provider issues",
         connection_type: "CIRCLECI",
         required: true,
+        validation: SECRETS_MANAGER_ARN_VALIDATION,
     },
     SecretRow {
         case: "a SaaS source whose row records nothing of the secret",
         connection_type: "FRESHSALES",
         required: false,
+        validation: SECRETS_MANAGER_ARN_VALIDATION,
     },
     SecretRow {
         case: "a relational engine reached over JDBC",
         connection_type: "MYSQL",
         required: false,
+        validation: SECRETS_MANAGER_ARN_VALIDATION,
     },
     SecretRow {
-        // The other document store of the catalog, whose row records no form of the secret:
-        // `MONGODB`'s records one of its own, which its own row publishes over this one.
-        case: "a document store reached by one URL",
-        connection_type: "DOCUMENTDB",
+        // A document store whose row records no form of the secret: the rows of the two stores
+        // reached by one connection string each record one of their own, which their own rows
+        // publish over this one.
+        case: "a document store reached with its own API token",
+        connection_type: "AZURECOSMOS",
         required: false,
+        validation: SECRETS_MANAGER_ARN_VALIDATION,
     },
     SecretRow {
+        // The one kind of connector whose own form states what every ARN-valued property of such
+        // a document states ([`IAM_ARN_VALIDATION`]), published beside the pattern that kind
+        // records: the value it admits is a secret's own ARN just the same.
         case: "a connector published by the protocol it speaks",
         connection_type: "TYPEFORM",
         required: false,
+        validation: IAM_ARN_VALIDATION,
     },
 ];
 
-/// The stored secret states the form of a SECRET's own ARN wherever the document reports it, and
-/// the published pattern admits exactly that: a secret of the service that holds secrets, and no
-/// role of the account.
+/// The stored secret is published with the form its kind of connector records, and the published
+/// pattern admits exactly the value that property holds wherever the document reports it: a secret
+/// of the service that holds secrets, and no role of the account.
 #[tokio::test]
 async fn the_stored_secret_states_the_form_of_a_secrets_manager_arn() {
     let router = emulator();
@@ -132,9 +145,9 @@ async fn the_stored_secret_states_the_form_of_a_secrets_manager_arn() {
         );
         assert_eq!(
             validation.get("Description").and_then(Value::as_str),
-            Some(SECRETS_MANAGER_ARN_VALIDATION),
-            "case {case:?}: expected the form stated as {SECRETS_MANAGER_ARN_VALIDATION:?}, got \
-             {validation}"
+            Some(row.validation),
+            "case {case:?}: expected the form stated as {:?}, got {validation}",
+            row.validation
         );
         let patterns = string_list(validation, "Patterns");
         let published = Regex::new(&patterns[0]).unwrap_or_else(|error| {

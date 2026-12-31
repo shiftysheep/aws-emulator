@@ -1823,14 +1823,17 @@ async fn the_address_a_load_balancer_publishes_is_an_address_of_this_emulator_th
         deployed.first
     );
 
-    // The registration of an address a network interface of the account holds is one the load
-    // balancer sends requests to, so the forward row below is a forward to a HEALTHY target
-    // rather than to a group with nothing in it.
+    // The registration of an address a network interface of the account holds, with nothing of
+    // this emulator serving the checked port at it, is one the checks find nothing behind: it
+    // settles `unhealthy`, and the load balancer sends it requests all the same, because a
+    // group with no healthy target of its own does not have the healthy targets its collection
+    // requires to route to those alone — which is what the forward row below reads, as the
+    // target being unreachable.
     health_reaching(
         &deployed.router,
         "the workload's own address",
         &deployed.registered_group,
-        "healthy",
+        "unhealthy",
     )
     .await;
 

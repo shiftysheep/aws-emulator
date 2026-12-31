@@ -5,6 +5,12 @@
 //! under the service the request names, carrying the `ResourceConfiguration` the call
 //! supplied and a freshly minted `inputSourceId`.
 //!
+//! A source discovers from a resource another service owns, and discovery runs under the IAM
+//! role the service's `permissionModel` names, so a configuration naming an Amazon EKS cluster
+//! that role is not admitted to is refused `AccessDeniedException` (HTTP 403) before anything
+//! is written — the component that owns the cluster answers that question
+//! (`crate::state::eks_input_sources`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -158,33 +164,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
-        let mut store = state.lock();
 
         let service_arn = input.service_arn;
 
-        // An input source is created FOR a service, so the parent must exist before
-        // anything is stored: a `serviceArn` naming no service is a 404, not a source with
-        // no parent. The sources themselves live beside the service records, keyed by this
-        // ARN, so they survive the service — but only a live service can be created for.
+        // An input source is created FOR a service, so the parent must exist before anything
+        // is stored: a `serviceArn` naming no service is a 404, not a source with no parent.
+        // The sources themselves live beside the service records, keyed by this ARN, so they
+        // survive the service — but only a live service can be created for. Resolved in a
+        // scope of its own, because the access check below asks another component over the
+        // in-process callback, which no store guard is held across; what that check needs of
+        // the service — the invoker role its discovery would run under — is read here.
+        let invoker_role_name = {
+            let store = state.lock();
+            if !store.services.contains_key(&service_arn) {
+                return Err(service_not_found(&service_arn).into());
+            }
+            // `clientToken` is an @idempotencyToken: a repeat of the same call returns the
+            // input source the first one created rather than creating a second one, so it is
+            // answered before anything else is asked about this call.
+            if let Some(replayed) =
+                store.replayed_input_source(&service_arn, input.client_token.as_deref())
+            {
+                return Ok(CreateInputSourceOutput {
+                    service_arn,
+                    input_source_id: replayed,
+                });
+            }
+            store
+                .services
+                .get(&service_arn)
+                .and_then(|service| service.permission_model.as_ref())
+                .map(|model| model.invoker_role_name.clone())
+        };
+
+        // What the source would DISCOVER FROM belongs to another service, and discovery runs
+        // under the invoker role: a cluster that role is not admitted to is a source no
+        // discovery could ever read, so the component that owns the cluster is asked before
+        // anything is minted or written (see `crate::state::eks_input_sources`). An answer that
+        // reports on nothing — no such component in this process, a cluster whose access it
+        // does not decide — refuses nothing.
+        if let Some(refusal) = crate::state::cluster_access_refusal(
+            ctx,
+            &*self.engine,
+            &input.resource_configuration,
+            invoker_role_name.as_deref(),
+        )
+        .await
+        {
+            return Err(CreateInputSourceErrorModeled::AccessDeniedException(refusal).into());
+        }
+
+        let mut store = state.lock();
+
+        // The service was there when this request started and is resolved again now: nothing
+        // is stored under a service deleted while the cluster was being resolved, and a twin
+        // of this very call that committed meanwhile is answered with the source it created
+        // rather than with a second one.
         if !store.services.contains_key(&service_arn) {
             return Err(service_not_found(&service_arn).into());
         }
-        let held = store.input_sources_for(&service_arn);
-
-        // `clientToken` is an @idempotencyToken: a repeat of the same call returns the
-        // input source the first one created rather than creating a second one.
-        if let Some(replayed) = input
-            .client_token
-            .as_deref()
-            .and_then(|token| held.and_then(|sources| sources.idempotency.get(token)))
-            .cloned()
-            .filter(|id| held.is_some_and(|sources| sources.sources.contains_key(id)))
+        if let Some(replayed) =
+            store.replayed_input_source(&service_arn, input.client_token.as_deref())
         {
             return Ok(CreateInputSourceOutput {
                 service_arn,
                 input_source_id: replayed,
             });
         }
+        let held = store.input_sources_for(&service_arn);
 
         // The store is BOUNDED before it is written: every create grows this ARN's
         // collection by one entry carrying caller-supplied payload, so a caller that

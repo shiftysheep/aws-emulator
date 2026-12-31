@@ -15,10 +15,12 @@
 //!   the identity reports every association it holds, each with the address it applies
 //!   to, the certificate it names and the status it currently carries;
 //! * where the preparation of an association ENDS is what the service that holds the
-//!   certificate says about it: `ACTIVE` for a certificate it holds that has been issued,
-//!   is still valid and may be used to protect email — whoever signed it, its own subject
-//!   included — and `FAILED` for one it does not hold at all or holds in a state that
-//!   cannot sign;
+//!   certificate says about it together with the authority this account holds to send
+//!   from the address it applies to: `ACTIVE` for a certificate the holder has issued,
+//!   that is still valid and may be used to protect email — whoever signed it, its own
+//!   subject included — applied to an address the account may send from, and `FAILED` for
+//!   a certificate the holder does not hold at all or holds in a state that cannot sign,
+//!   and for an address no verified identity of the account authorises;
 //! * a report of an association states the VALIDITY of the certificate it names, read from
 //!   the service that holds that certificate, and states NONE where SES prepared no
 //!   certificate behind the association, whatever status that association now carries;
@@ -39,7 +41,9 @@
 //!
 //! The tables below span what those rules generalise over: the kind of identity (address,
 //! domain), the form of `FromAddress` (absent, the identity itself, a differently cased
-//! spelling of it, an address in the domain, an address in a subdomain), what Certificate
+//! spelling of it, an address in the domain, an address in a subdomain), where the
+//! identity's own verification stands (asked for, completed, failed) and whether another
+//! identity of the account covers the address, what Certificate
 //! Manager holds for the ARN the request names (nothing, a certificate it issued for TLS,
 //! an imported certificate that may protect email, one that may not, one that asserts no
 //! key purpose at all, one whose validity has run out, one that is not issued yet, one
@@ -60,7 +64,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_sesv2_simpleemailservice_v2::ops::types::IDENTITY_CERTIFICATE_STATUS_VALUES;
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::{
     identity_arn, identity_key, ComAmazonawsSesv2SimpleemailserviceV2State, IdentityCertificateRecord,
-    CERTIFICATE_SETTLE, MAX_CERTIFICATES_PER_IDENTITY,
+    SesStatus, CERTIFICATE_SETTLE, MAX_CERTIFICATES_PER_IDENTITY,
 };
 use service_com_amazonaws_sesv2_simpleemailservice_v2::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -286,13 +290,55 @@ impl Ses {
         }
     }
 
+    /// Create `identity` and record the account's verification of it as COMPLETE.
+    ///
+    /// The preparation of an association reads TWO things, and one of them is whether this
+    /// account may send mail from the address the certificate applies to — so every case
+    /// that expects a certificate to be prepared stands on a verified identity, and the
+    /// create and the verification go together here. A case that is ABOUT an identity the
+    /// account may not send from creates it with [`Ses::create_unverified_identity`] and
+    /// states the verification itself ([`Ses::record_verification`]).
     async fn create_identity(&self, identity: &str) -> Reply {
+        let created = self.create_unverified_identity(identity).await;
+        if created.status == 200 {
+            self.record_verification(identity, SesStatus::Success);
+        }
+        created
+    }
+
+    /// Create `identity` and leave its verification exactly where `CreateEmailIdentity`
+    /// leaves it: asked for, and not complete.
+    async fn create_unverified_identity(&self, identity: &str) -> Reply {
         self.call(
             "POST",
             "/v2/email/identities",
             Some(json!({ "EmailIdentity": identity })),
         )
         .await
+    }
+
+    /// Record where `identity`'s own verification stands, as the account reaching that
+    /// state leaves the record.
+    ///
+    /// A domain identity is verified by the records its owner publishes in DNS, which the
+    /// cross-service suite drives; a case here states the OUTCOME of that process directly
+    /// so it can ask what a preparation does under each of them. A verification still
+    /// running is also pushed out of this case's own lifetime, so nothing the clock owes it
+    /// can complete it while the case runs.
+    fn record_verification(&self, identity: &str, status: SesStatus) {
+        let state = self
+            .engine
+            .state::<ComAmazonawsSesv2SimpleemailserviceV2State>();
+        let mut store = state.lock();
+        let record = store
+            .identities
+            .get_mut(&identity_key(identity))
+            .unwrap_or_else(|| panic!("case {identity:?}: the identity must exist in the store"));
+        record.verification_status = status;
+        record.verified_for_sending = status == SesStatus::Success;
+        if status == SesStatus::Pending {
+            record.verification_due_at = SystemTime::now() + Duration::from_secs(3600);
+        }
     }
 
     async fn get_identity(&self, identity: &str) -> Reply {
@@ -2119,6 +2165,198 @@ async fn the_preparation_of_an_association_ends_where_the_certificate_allows() {
             settles_into,
             "case {case:?}: expected {settles_into} to be the status it stays in, got {:?}",
             again.body
+        );
+    }
+}
+
+/// One row of the sender table: the identities to create and where each one's own
+/// verification stands, the identity the association is made on, the address the
+/// certificate applies to, and the status the association then settles into.
+struct Sender {
+    case: &'static str,
+    /// Each identity to create, with the verification to record on it, in the order they
+    /// are created — a covering domain identity before the address it covers.
+    creates: &'static [(&'static str, SesStatus)],
+    /// The `EmailIdentity` the association names.
+    identity: &'static str,
+    /// The `FromAddress` the certificate applies to.
+    from_address: &'static str,
+    /// The modelled `IdentityCertificateStatus` the preparation ends in.
+    settles_into: &'static str,
+}
+
+/// The rows span what the sender side of the rule generalises over: the kind of identity
+/// the association is made on, where that identity's OWN verification stands (completed,
+/// still running, failed, never started), whether the address is the identity itself, one
+/// in its domain or one in a subdomain of it, and whether another identity of the account
+/// covers the address — a verified domain identity authorises every mailbox under it, so
+/// an address identity still being verified under one is a sender the account may send
+/// from, while one under a domain that is itself still being verified is not.
+///
+/// The statuses are the ones `VerificationStatus` declares for an identity
+/// (`smithy_query(query="shape", shape="com.amazonaws.sesv2#VerificationStatus")` lists
+/// `PENDING`, `SUCCESS`, `FAILED`, `TEMPORARY_FAILURE` and `NOT_STARTED`).
+fn sender_cases() -> Vec<Sender> {
+    vec![
+        Sender {
+            case: "an address identity the account has verified",
+            creates: &[("sender@example.com", SesStatus::Success)],
+            identity: "sender@example.com",
+            from_address: "sender@example.com",
+            settles_into: "ACTIVE",
+        },
+        Sender {
+            case: "an address identity whose verification is still running",
+            creates: &[("sender@example.com", SesStatus::Pending)],
+            identity: "sender@example.com",
+            from_address: "sender@example.com",
+            settles_into: "FAILED",
+        },
+        Sender {
+            case: "an address identity whose verification failed",
+            creates: &[("sender@example.com", SesStatus::Failed)],
+            identity: "sender@example.com",
+            from_address: "sender@example.com",
+            settles_into: "FAILED",
+        },
+        Sender {
+            case: "an address identity whose verification was never started",
+            creates: &[("sender@example.com", SesStatus::NotStarted)],
+            identity: "sender@example.com",
+            from_address: "sender@example.com",
+            settles_into: "FAILED",
+        },
+        Sender {
+            case: "a verified domain identity, for an address in that domain",
+            creates: &[("example.com", SesStatus::Success)],
+            identity: "example.com",
+            from_address: "sender@example.com",
+            settles_into: "ACTIVE",
+        },
+        Sender {
+            case: "a verified domain identity, for an address in a subdomain of it",
+            creates: &[("example.com", SesStatus::Success)],
+            identity: "example.com",
+            from_address: "sender@mail.example.com",
+            settles_into: "ACTIVE",
+        },
+        Sender {
+            case: "a domain identity whose verification is still running",
+            creates: &[("example.com", SesStatus::Pending)],
+            identity: "example.com",
+            from_address: "sender@example.com",
+            settles_into: "FAILED",
+        },
+        Sender {
+            case: "an address identity still being verified under a verified domain identity",
+            creates: &[
+                ("example.com", SesStatus::Success),
+                ("sender@example.com", SesStatus::Pending),
+            ],
+            identity: "sender@example.com",
+            from_address: "sender@example.com",
+            settles_into: "ACTIVE",
+        },
+        Sender {
+            case: "an address identity under a domain identity that is also still being verified",
+            creates: &[
+                ("example.com", SesStatus::Pending),
+                ("sender@example.com", SesStatus::Pending),
+            ],
+            identity: "sender@example.com",
+            from_address: "sender@example.com",
+            settles_into: "FAILED",
+        },
+    ]
+}
+
+/// RULE: a certificate is prepared so that SES "can add an S/MIME signature to messages
+/// that you send from the associated address", so the preparation can complete only where
+/// this account may actually send from that address — the authority a verified identity of
+/// the account covering the mailbox holds — and an association made for an address no such
+/// identity authorises ends in the terminal `FAILED`, with no certificate behind it whose
+/// validity could be stated.
+#[tokio::test]
+async fn the_preparation_of_an_association_ends_where_the_sender_allows() {
+    for Sender {
+        case,
+        creates,
+        identity,
+        from_address,
+        settles_into,
+    } in sender_cases()
+    {
+        let ses = Ses::new();
+        for (name, verification) in creates {
+            let created = ses.create_unverified_identity(name).await;
+            assert_eq!(
+                created.status, 200,
+                "case {case:?}: expected {name:?} to be created, got {} {:?}",
+                created.status, created.body
+            );
+            ses.record_verification(name, *verification);
+        }
+
+        // The CERTIFICATE side of the preparation holds in every row — one the holder
+        // really holds, issued, still valid and asserting the `emailProtection` purpose —
+        // so what the rows vary is the sender alone.
+        let arn = ses.signing_certificate(case).await;
+        let associated = ses
+            .associate(json!({
+                "EmailIdentity": identity,
+                "FromAddress": from_address,
+                "CertificateArn": arn,
+            }))
+            .await;
+        assert_eq!(
+            associated.status, 200,
+            "case {case:?}: expected the association to be accepted, got {} {:?}",
+            associated.status, associated.body
+        );
+
+        // A preparation there is something to make has a span to run in; one there is
+        // nothing to make reads its terminal status straight away.
+        ses.hold_certificate(identity, from_address);
+        let starts_in = if settles_into == "ACTIVE" {
+            "PROVISIONING"
+        } else {
+            settles_into
+        };
+        let first_read = ses
+            .list_certificates(json!({ "EmailIdentity": identity }))
+            .await;
+        assert_eq!(
+            member(&first_read.certificates()[0], "Status"),
+            starts_in,
+            "case {case:?}: expected a fresh association to be {starts_in}, got {:?}",
+            first_read.body
+        );
+
+        ses.due_certificate(identity, from_address);
+        let settled = ses
+            .list_certificates(json!({ "EmailIdentity": identity }))
+            .await;
+        let certificate = &settled.certificates()[0];
+        assert_eq!(
+            member(certificate, "Status"),
+            settles_into,
+            "case {case:?}: expected the preparation to end in {settles_into}, got {:?}",
+            settled.body
+        );
+        assert_eq!(
+            member(certificate, "FromAddress"),
+            from_address,
+            "case {case:?}: expected the association to report the address it applies to, got \
+             {certificate:?}"
+        );
+        // "The timestamp after which the certificate is no longer valid" is an instant of
+        // the certificate SES prepared, so it is stated for a prepared one and for no
+        // other.
+        assert_eq!(
+            certificate.get("CertificateExpiryTime").is_some(),
+            settles_into == "ACTIVE",
+            "case {case:?}: expected the expiry to be stated only where a certificate was \
+             prepared, got {certificate:?}"
         );
     }
 }

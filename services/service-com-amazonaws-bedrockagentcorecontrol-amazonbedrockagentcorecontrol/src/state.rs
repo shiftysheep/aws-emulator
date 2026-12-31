@@ -1655,6 +1655,11 @@ pub mod configuration_bundle_encryption;
 /// puts a caller-supplied key through. Re-exported, so a handler names `crate::state::…`
 /// for it exactly as it does for the records themselves.
 pub mod customer_managed_key;
+/// How each resource family of this control plane WORDS a refusal of the customer managed
+/// key a request named: the class it answers in and the sentence it states, one function
+/// per family, over the facts the one gate above answers with. Re-exported, so a handler
+/// names `crate::state::…` for it exactly as it does for the gate itself.
+pub mod key_refusal_wording;
 /// The KMS grant a policy engine encrypted under a customer managed key holds on that
 /// key, and its retirement when the engine goes. Re-exported, so a handler names
 /// `crate::state::…` for it exactly as it does for the engine record it is about.
@@ -1713,6 +1718,7 @@ pub use memories::*;
 pub use component_configurations::*;
 pub use configuration_bundle_encryption::*;
 pub use customer_managed_key::*;
+pub use key_refusal_wording::*;
 pub use policy_engine_key_grants::*;
 pub use gateway_lifecycle::*;
 pub use wire_timestamps::*;
@@ -3997,12 +4003,24 @@ pub fn gateway_endpoint_host(region: &str, gateway_id: &str) -> String {
 /// names, and one that composed the host itself out of the gateway's id and
 /// Region, reaches the record behind it. Any port the client dialled is not part
 /// of the address.
+///
+/// Read in EITHER zone such a host leads back to this process in
+/// ([`serves_gateway_endpoint_zone`]), as the sibling endpoint plane of this tree
+/// reads its own host
+/// (`service_com_amazonaws_apigatewayv2_apigatewayv2::state::serves_execute_api_zone`):
+/// the zone AWS publishes the endpoint in, and the zone RFC 6761 reserves for the
+/// loopback interface, which is where a client that rewrote the documented name so
+/// that it resolves to this process writes it.
 pub fn gateway_endpoint_identity(host: &str) -> Option<(&str, &str)> {
-    let host = host.split(':').next().unwrap_or(host);
+    let host = ::service_common::data_plane_addressing::host_only(host);
     let (gateway_id, rest) = host.split_once('.')?;
-    let region = rest
+    // The Region label, and behind it the zone the name is served in.
+    let (region, zone) = rest
         .strip_prefix(&format!("{GATEWAY_HOST_LABEL}.{ARN_SERVICE}."))?
-        .strip_suffix(&format!(".{ENDPOINT_DNS_SUFFIX}"))?;
+        .split_once('.')?;
+    if !serves_gateway_endpoint_zone(zone) {
+        return None;
+    }
     // Both labels are minted by this service — a `GatewayId`
     // (`^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$`) and the Region of the request
     // that created the gateway — so a label outside that grammar addresses no
@@ -4014,6 +4032,24 @@ pub fn gateway_endpoint_identity(host: &str) -> Option<(&str, &str)> {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     };
     (label(gateway_id) && label(region)).then_some((gateway_id, region))
+}
+
+/// Whether `zone` is a zone a gateway's own endpoint host is SERVED under here: the
+/// zone AWS publishes that endpoint in ([`ENDPOINT_DNS_SUFFIX`]), and the loopback
+/// zone RFC 6761 reserves for the interface the core binds its listeners on
+/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`), which is where a client
+/// that rewrote the documented name so that it resolves to this process writes it.
+///
+/// The two zones a name of this form can only lead back to: AWS answers for one and
+/// nobody else may, and the other is reserved against resolution anywhere but the
+/// loopback interface, so no resolver somebody else controls can point either at this
+/// machine. A name in any other zone is one only such a resolver could place here,
+/// which is the rebinding a `Host` allowlist exists to refuse, so this admits none.
+///
+/// A DNS name is case-insensitive (RFC 4343), so the comparison is.
+pub fn serves_gateway_endpoint_zone(zone: &str) -> bool {
+    zone.eq_ignore_ascii_case(ENDPOINT_DNS_SUFFIX)
+        || zone.eq_ignore_ascii_case(::service_common::data_plane_addressing::LOOPBACK_ZONE)
 }
 
 /// The fixed sub-path a gateway's MCP JSON-RPC surface is reached at, under the
@@ -4077,7 +4113,9 @@ pub const GATEWAY_PLANE_SEGMENT: &str = "bedrock-agentcore-gateway";
 ///   (`https://127.0.0.1:9297/_aws/bedrock-agentcore-gateway/{gatewayId}/mcp`). A
 ///   URL an operation hands a client to dial later has to lead back to this
 ///   emulator, and the only host such a client resolves is the one it is already
-///   talking to, so the gateway is named in the PATH;
+///   talking to — a name MINTED in front of that address resolves nowhere, and one
+///   minted in the zone AWS publishes its own endpoints in resolves away from this
+///   process — so the gateway is named in the PATH;
 /// * the gateway's own endpoint host ([`gateway_url`]) for a request that
 ///   addressed one of AWS's own hosts on an emulator served on no port at all:
 ///   there is no own address to publish in its place, and the data plane claims
@@ -4089,9 +4127,11 @@ pub const GATEWAY_PLANE_SEGMENT: &str = "bedrock-agentcore-gateway";
 /// which address a published URL carries.
 ///
 /// Every address the gateway is ANSWERED at is read back by the data plane: this
-/// one, the gateway's own endpoint host, and — for a client that composed a
-/// resource's own path onto the ORIGIN of the URL above, where that origin carries
-/// no gateway — this emulator's endpoint with that resource path alone
+/// one, the gateway's own endpoint host — in the zone AWS publishes it in and in
+/// any other zone that host's identifying labels are served under
+/// ([`gateway_endpoint_identity`]) — and, for a client that composed a resource's
+/// own path onto the ORIGIN of the URL above, where that origin carries no gateway,
+/// this emulator's endpoint with that resource path alone
 /// (`crate::service::mcp::gateway_publishing_target_path`,
 /// `crate::service::mcp::inference`).
 pub fn published_gateway_url(

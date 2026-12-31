@@ -213,7 +213,9 @@ fn asg_ok(
 
 /// Wait one [`POLL`] on `runtime`, which drives the emulator's own scheduled work.
 fn waited(runtime: &tokio::runtime::Runtime) {
-    runtime.block_on(async { tokio::time::sleep(POLL).await });
+    crate::sized_thread::driving(runtime, async {
+        tokio::time::sleep(POLL).await;
+    });
 }
 
 /// One registration as `DescribeTargetHealth` reports it, read inside the member that carries it

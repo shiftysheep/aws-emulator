@@ -100,7 +100,9 @@ use crate::certificate_authority_deletion::delete_authority;
 use crate::cluster_lifecycle::{
     access_entry_cluster_request, create, delete, describe, minimal_request, REGION,
 };
-use crate::wire::{call, emulator, encode_label, error_code, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, error_code, hold_cluster_creating, Answer,
+};
 
 /// How long a clock-owed cluster move is given before the suite calls it a failure.
 /// Generous on purpose: what is asserted is the state a call reaches, never how fast
@@ -973,7 +975,7 @@ async fn a_duplicate_access_entry_principal_is_refused_with_the_in_use_sentence(
 async fn an_update_of_a_cluster_that_is_not_active_is_refused_in_one_fixed_sentence() {
     // AWS's own sentence — see the note in the suite above on why it is written out.
     const EXPECTED: &str = "Cluster is currently not in Active State, so it cannot be updated";
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     // Rows differ along the member the update asks to change, over three of the kinds
     // `UpdateClusterConfig` takes (`smithy_query query="operation"
@@ -1005,6 +1007,9 @@ async fn an_update_of_a_cluster_that_is_not_active_is_refused_in_one_fixed_sente
             created.status, 200,
             "case {case:?}: setup CreateCluster expected 200, got {created:?}"
         );
+        // The cluster is held where the create left it — still being created — so the
+        // refusal under test is read rather than raced ([`hold_cluster_creating`]).
+        hold_cluster_creating(&engine, REGION, &cluster);
         let refused = update_config(&router, &cluster, body).await;
         assert_not_updatable(case, &refused, &cluster, EXPECTED);
     }
@@ -1020,6 +1025,7 @@ async fn an_update_of_a_cluster_that_is_not_active_is_refused_in_one_fixed_sente
         created.status, 200,
         "case {case:?}: setup CreateCluster expected 200, got {created:?}"
     );
+    hold_cluster_creating(&engine, REGION, SHAPED);
     let refused = update_config(
         &router,
         SHAPED,

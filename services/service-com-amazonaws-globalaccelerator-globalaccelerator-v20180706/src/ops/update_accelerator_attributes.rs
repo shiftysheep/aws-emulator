@@ -154,8 +154,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation needs none of it.
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 UpdateAcceleratorAttributesErrorModeled::InternalServiceErrorException(
@@ -167,35 +165,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        let mut store = state.lock();
-        // The attributes belong to the accelerator, so an ARN the store does not hold
-        // is the accelerator that "doesn't exist" (`AcceleratorNotFoundException`) —
-        // unless it names a custom routing accelerator, whose attributes the Custom
-        // Routing APIs update.
-        if !store.accelerators.contains_key(&input.accelerator_arn) {
-            let message = store
-                .custom_routing_accelerator_crossing(&input.accelerator_arn)
-                .unwrap_or_else(|| {
-                    crate::state::accelerator_not_found_message(&input.accelerator_arn)
-                });
-            return Err(
-                UpdateAcceleratorAttributesErrorModeled::AcceleratorNotFoundException(
-                    AcceleratorNotFoundException {
-                        message: Some(message),
-                    },
-                )
-                .into(),
-            );
-        }
-
-        // An update carries only the members it changes, the rule
-        // `StoredAcceleratorAttributes::apply_update` states. The mutation is applied to
-        // a COPY, so the refusal below cannot leave half an update in the store.
-        let mut attributes = store
-            .accelerator_attributes
-            .get(&input.accelerator_arn)
-            .cloned()
-            .unwrap_or_default();
+        let mut attributes = {
+            let store = state.lock();
+            // The attributes belong to the accelerator, so an ARN the store does not hold
+            // is the accelerator that "doesn't exist" (`AcceleratorNotFoundException`) —
+            // unless it names a custom routing accelerator, whose attributes the Custom
+            // Routing APIs update.
+            if !store.accelerators.contains_key(&input.accelerator_arn) {
+                let message = store
+                    .custom_routing_accelerator_crossing(&input.accelerator_arn)
+                    .unwrap_or_else(|| {
+                        crate::state::accelerator_not_found_message(&input.accelerator_arn)
+                    });
+                return Err(
+                    UpdateAcceleratorAttributesErrorModeled::AcceleratorNotFoundException(
+                        AcceleratorNotFoundException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // An update carries only the members it changes, the rule
+            // `StoredAcceleratorAttributes::apply_update` states. The mutation is applied to
+            // a COPY, so a refusal below cannot leave half an update in the store — and the
+            // guard is released with it, because resolving the destination AWAITS.
+            store
+                .accelerator_attributes
+                .get(&input.accelerator_arn)
+                .cloned()
+                .unwrap_or_default()
+        };
         attributes.apply_update(
             input.flow_logs_enabled,
             input.flow_logs_s3_bucket,
@@ -208,11 +208,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // "The bucket must exist" (`UpdateAcceleratorAttributes$FlowLogsS3Bucket`): a
+        // destination Amazon S3 holds nothing under — or holds for another owner — can receive
+        // no record, so it is refused here rather than stored as the place the records go. The
+        // object store is asked over the emulator's own IN-PROCESS transport, which is why the
+        // request's context travels with the question (`crate::state::flow_logs_destination`
+        // states what that hop is and is not): no socket is opened, no name is resolved, nothing
+        // outside this process is reachable from it, and nothing of the caller's request — its
+        // `Authorization` header least of all — is forwarded.
+        if crate::state::destination_is_unusable(ctx, &attributes).await {
+            return Err(
+                UpdateAcceleratorAttributesErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(
+                            crate::state::FLOW_LOGS_DESTINATION_UNUSABLE_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
 
         let updated = attributes.to_wire();
-        store
-            .accelerator_attributes
-            .insert(input.accelerator_arn, attributes);
+        {
+            let mut store = state.lock();
+            // The accelerator is read again with the guard the write is made under: the
+            // resolution above released it, so a record deleted meanwhile is not one this
+            // update may put attributes back for.
+            if !store.accelerators.contains_key(&input.accelerator_arn) {
+                return Err(
+                    UpdateAcceleratorAttributesErrorModeled::AcceleratorNotFoundException(
+                        AcceleratorNotFoundException {
+                            message: Some(crate::state::accelerator_not_found_message(
+                                &input.accelerator_arn,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            store
+                .accelerator_attributes
+                .insert(input.accelerator_arn.clone(), attributes.clone());
+        }
+        // ... and the destination the stored configuration names is left carrying the
+        // permissions the delivery writes its records under, which is what a client auditing
+        // that bucket's policy reads back. The policy belongs to this emulator's OWN object
+        // store and is amended over the same in-process transport the resolution above used.
+        crate::state::delivery_granted(ctx, &input.accelerator_arn, &attributes).await;
 
         Ok(UpdateAcceleratorAttributesOutput {
             accelerator_attributes: Some(updated),

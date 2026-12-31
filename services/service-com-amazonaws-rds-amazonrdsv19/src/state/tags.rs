@@ -53,7 +53,7 @@ pub enum TaggedKind {
     GlobalCluster,
     /// `shard-group` — a DB shard group.
     DbShardGroup,
-    /// `blue-green-deployment` — a blue/green deployment.
+    /// `deployment` — a blue/green deployment.
     BlueGreenDeployment,
     /// `integration` — a zero-ETL integration.
     Integration,
@@ -83,7 +83,7 @@ impl TaggedKind {
             "es" => Self::EventSubscription,
             "global-cluster" => Self::GlobalCluster,
             "shard-group" => Self::DbShardGroup,
-            "blue-green-deployment" => Self::BlueGreenDeployment,
+            "deployment" => Self::BlueGreenDeployment,
             "integration" => Self::Integration,
             "db-proxy" => Self::DbProxy,
             "tenant-database" => Self::TenantDatabase,
@@ -130,7 +130,7 @@ impl TaggedKind {
 pub const TAGGABLE_ARN_RESOURCE_TYPES: &str = "db, cluster, snapshot, cluster-snapshot, \
                                                cluster-endpoint, pg, cluster-pg, og, subgrp, \
                                                secgrp, es, global-cluster, shard-group, \
-                                               blue-green-deployment, integration, db-proxy, \
+                                               deployment, integration, db-proxy, \
                                                tenant-database, cev";
 
 /// The stored resource a `ResourceName` resolved to: which family it belongs to, and its
@@ -615,6 +615,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                 .map(|r| &mut r.tags),
         }
     }
+
 }
 
 /// What this front door answers a value that is no usable Amazon RDS resource ARN at all —

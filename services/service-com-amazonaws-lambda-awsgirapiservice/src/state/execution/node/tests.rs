@@ -88,6 +88,55 @@ fn ran_against(
     clock: &Clock,
     case: &str,
 ) -> Finished {
+    ran_on_release(
+        DEFAULT_RELEASE,
+        entries,
+        handler,
+        event,
+        environment,
+        budget,
+        clock,
+        case,
+    )
+}
+
+/// The managed release line every row that does not state one of its own runs on.
+const DEFAULT_RELEASE: &str = "nodejs22.x";
+
+/// [`ran_with`] on the managed release line `runtime`, which is what a row about the HANDLER
+/// CONTRACT states: the line decides which of the non-async forms the runtime carries.
+fn ran_on(
+    runtime: &str,
+    entries: &[(&str, &str)],
+    handler: &str,
+    event: Option<&str>,
+    environment: &BTreeMap<String, String>,
+) -> Finished {
+    ran_on_release(
+        runtime,
+        entries,
+        handler,
+        event,
+        environment,
+        budget(),
+        &Clock::still(),
+        "a run against a clock that stands still",
+    )
+}
+
+/// [`ran_against`] with the release line the run names stated.
+#[allow(clippy::too_many_arguments)]
+fn ran_on_release(
+    runtime: &str,
+    entries: &[(&str, &str)],
+    handler: &str,
+    event: Option<&str>,
+    environment: &BTreeMap<String, String>,
+    budget: Budget,
+    clock: &Clock,
+    case: &str,
+) -> Finished {
+    let runtime = runtime.to_string();
     let modules: Vec<PackageModule> = entries
         .iter()
         .map(|(path, source)| PackageModule {
@@ -107,7 +156,7 @@ fn ran_against(
                 &Run {
                     modules: &modules,
                     handler: &handler,
-                    runtime: "nodejs22.x",
+                    runtime: &runtime,
                     architecture: "x86_64",
                     environment: &environment,
                     event: event.as_deref(),
@@ -582,24 +631,33 @@ fn no_host_module_or_path_resolves_for_a_run() {
 /// importable all the same, and what is refused is the CALL that needs the capability — in
 /// the platform's own failure, through that entry point's own channel.
 ///
-/// The rows are the three calls of `net` and `tls` that would hold a socket, which this
-/// engine reaches the host through nothing to open: each reports the number a system call
-/// that is not there answers with, and nothing is reported as connected, accepted or sent.
+/// LISTENING is that capability: nothing accepts a connection in this execution environment,
+/// so a `listen` reports the number a system call that is not there answers with. A client
+/// CONNECTION is not refused that way — it is carried by the host seam
+/// ([`super::super::guest_socket`]) — so a run given no seam at all is answered as a run with
+/// no network to reach anything over, which is what the two client rows assert.
 #[test]
 fn a_call_that_would_hold_a_socket_is_refused() {
-    // Each row: the case, and the call the handler makes on the module it imported.
-    let cases: &[(&str, &str)] = &[
+    // Each row: the case, the call the handler makes on the module it imported, and the code
+    // the failure carries.
+    let cases: &[(&str, &str, &str)] = &[
         (
             "a client connection",
             "require('net').connect(443, 'example.com')",
+            "ENETDOWN",
         ),
         (
             "a secure client connection",
             "require('tls').connect(443, 'example.com')",
+            "ENETDOWN",
         ),
-        ("a listening server", "require('net').createServer().listen(8080)"),
+        (
+            "a listening server",
+            "require('net').createServer().listen(8080)",
+            "ENOSYS",
+        ),
     ];
-    for (case, call) in cases {
+    for (case, call, code) in cases {
         let source = format!(
             "exports.handler = async () => new Promise((resolve) => {{ const held = \
                  {call}; held.on('error', (error) => resolve({{ code: error.code, syscall: \
@@ -608,8 +666,8 @@ fn a_call_that_would_hold_a_socket_is_refused() {
         let finished = ran(&source, "index.handler", None);
         match &finished.completion {
             Completion::Returned(payload) => assert!(
-                payload.contains("\"ENOSYS\""),
-                "case {case}: expected the call to be refused with ENOSYS, got {payload}"
+                payload.contains(&format!("\"{code}\"")),
+                "case {case}: expected the call to be refused with {code}, got {payload}"
             ),
             other => panic!("case {case}: expected the refusal to be reported, got {other:?}"),
         }
@@ -2425,4 +2483,1142 @@ fn a_documented_core_module_binding_is_importable_by_name() {
         "an undocumented binding",
         undocumented.completion
     );
+}
+
+/// RULE: a readable stream is PULLED — `_read` is called again after each value its source
+/// pushes — so a source that hands over one value per call runs to its end and the stream's
+/// `end` is emitted.
+///
+/// The rows differ along how the program takes what the source produces: the event, the
+/// asynchronous iteration over it, and the pipe into a sink. Each row's source is the shape
+/// every node guide writes, one `push` per `_read`, which is what the pull model is for.
+#[test]
+fn a_readable_source_is_pulled_until_it_ends() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "a source taken by the data event",
+            r#"
+const util = require('util');
+const stream = require('stream');
+function Counter(options) { stream.Readable.call(this, options); this.left = 3; }
+util.inherits(Counter, stream.Readable);
+Counter.prototype._read = function () {
+    if (this.left === 0) { this.push(null); return; }
+    this.left -= 1;
+    this.push(String(this.left));
+};
+exports.handler = async () => {
+    const seen = [];
+    const held = new Counter();
+    await new Promise((resolve, reject) => {
+        held.on('data', (chunk) => seen.push(String(chunk)));
+        held.on('end', resolve);
+        held.on('error', reject);
+    });
+    return { seen };
+};
+"#,
+            r#"{"seen":["2","1","0"]}"#,
+        ),
+        (
+            "a source taken by asynchronous iteration",
+            r#"
+const util = require('util');
+const stream = require('stream');
+function Counter(options) { stream.Readable.call(this, options); this.left = 2; }
+util.inherits(Counter, stream.Readable);
+Counter.prototype._read = function () {
+    if (this.left === 0) { this.push(null); return; }
+    this.left -= 1;
+    this.push('x' + String(this.left));
+};
+exports.handler = async () => {
+    const seen = [];
+    for await (const chunk of new Counter()) { seen.push(String(chunk)); }
+    return { seen };
+};
+"#,
+            r#"{"seen":["x1","x0"]}"#,
+        ),
+        (
+            "a source piped into a sink",
+            r#"
+const util = require('util');
+const stream = require('stream');
+function Counter(options) { stream.Readable.call(this, options); this.left = 4; }
+util.inherits(Counter, stream.Readable);
+Counter.prototype._read = function () {
+    if (this.left === 0) { this.push(null); return; }
+    this.left -= 1;
+    this.push(String(this.left));
+};
+exports.handler = async () => {
+    const written = [];
+    const sink = new stream.Writable({
+        write(chunk, encoding, done) { written.push(String(chunk)); done(); }
+    });
+    await new Promise((resolve, reject) => {
+        sink.on('finish', resolve);
+        sink.on('error', reject);
+        new Counter().pipe(sink);
+    });
+    return { written };
+};
+"#,
+            r#"{"written":["3","2","1","0"]}"#,
+        ),
+        (
+            // The control: a source that pushes NOTHING when asked is not asked again until
+            // something is pushed, so a stream waiting on its source is not a spin.
+            "a source that pushes its values on a later turn",
+            r#"
+const stream = require('stream');
+exports.handler = async () => {
+    const seen = [];
+    const held = new stream.Readable();
+    let asked = 0;
+    held._read = function () {
+        asked += 1;
+        if (asked > 1) { return; }
+        Promise.resolve().then(() => { held.push('one'); held.push('two'); held.push(null); });
+    };
+    await new Promise((resolve, reject) => {
+        held.on('data', (chunk) => seen.push(String(chunk)));
+        held.on('end', resolve);
+        held.on('error', reject);
+    });
+    return { seen };
+};
+"#,
+            r#"{"seen":["one","two"]}"#,
+        ),
+    ];
+    for (case, source, expected) in cases {
+        let finished = ran(source, "index.handler", None);
+        let actual = returned(&finished, case);
+        let wanted: ::serde_json::Value =
+            ::serde_json::from_str(expected).expect("the expected JSON");
+        assert_eq!(
+            actual, wanted,
+            "case {case}: expected {wanted}, got {actual}"
+        );
+    }
+}
+
+/// What a run came to, as the class and the message it reports — or a panic naming what it
+/// came to instead.
+fn raised_as(finished: &Finished, case: &str) -> (String, String) {
+    match &finished.completion {
+        Completion::Raised {
+            error_type,
+            error_message,
+            ..
+        } => (error_type.clone(), error_message.clone()),
+        other => panic!("case {case:?}: expected a raised error, got {other:?}"),
+    }
+}
+
+/// One row of the handler-signature table: the case, the release line, the package's entries
+/// and the class and message a refusal reports — `None` for a signature the line serves.
+type SignatureCase<'a> = (
+    &'a str,
+    &'a str,
+    &'a [(&'a str, &'a str)],
+    Option<(&'a str, &'a str)>,
+);
+
+/// A release line that has REMOVED the callback contract refuses a handler WRITTEN against it
+/// — one declaring the callback as its third parameter — rather than calling it: the refusal
+/// states that the support is gone and that the handler has to be rewritten, and it is the
+/// same whatever the handler would have done with the callback.
+///
+/// One row per form the signature is written in (CommonJS and ES module, arrow and function,
+/// a handler that declares more parameters still), per release line, and per signature the
+/// line does serve — a handler that returns its answer, and a response-streaming one, whose
+/// third parameter is the context rather than a callback.
+#[test]
+fn a_release_line_that_removed_the_callback_contract_refuses_a_callback_handler() {
+    let refused = Some((
+        "Runtime.CallbackHandlerDeprecated",
+        "ERROR: AWS Lambda has removed support for callback-based function handlers starting \
+         with Node.js 24. You need to modify this function to use a supported handler \
+         signature to use Node.js 24 or later. For more information see \
+         https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html.",
+    ));
+    let cases: &[SignatureCase<'_>] = &[
+        (
+            "an arrow handler declaring the callback, on a line that removed it",
+            "nodejs24.x",
+            &[(
+                "index.js",
+                "exports.handler = (event, context, callback) => \
+                 callback(null, { product: event.x * event.y });",
+            )],
+            refused,
+        ),
+        (
+            "an ES module handler declaring the callback, on a line that removed it",
+            "nodejs24.x",
+            &[(
+                "index.mjs",
+                "export const handler = (event, context, callback) => \
+                 callback(null, { ok: true });\n",
+            )],
+            refused,
+        ),
+        (
+            "a function handler declaring the callback and never calling it",
+            "nodejs24.x",
+            &[(
+                "index.js",
+                "exports.handler = function (event, context, callback) { return; };",
+            )],
+            refused,
+        ),
+        (
+            "a handler declaring a fourth parameter beside the callback",
+            "nodejs24.x",
+            &[(
+                "index.js",
+                "exports.handler = function (event, context, callback, extra) { \
+                 callback(null, {}); };",
+            )],
+            refused,
+        ),
+        (
+            "the same signature on a line that still carries the callback",
+            "nodejs20.x",
+            &[(
+                "index.js",
+                "exports.handler = (event, context, callback) => \
+                 callback(null, { via: 'callback' });",
+            )],
+            None,
+        ),
+        (
+            "a handler that returns its answer, on the line that removed the callback",
+            "nodejs24.x",
+            &[(
+                "index.js",
+                "exports.handler = async (event) => ({ via: 'return' });",
+            )],
+            None,
+        ),
+        (
+            // Such a handler is called with the stream BETWEEN the event and the context, so
+            // its third parameter is the context and the signature is not a callback one.
+            "a response-streaming handler of three parameters",
+            "nodejs24.x",
+            &[(
+                "index.js",
+                "exports.handler = awslambda.streamifyResponse(\
+                 async (event, responseStream, context) => { \
+                 responseStream.write('streamed'); responseStream.end(); });",
+            )],
+            None,
+        ),
+    ];
+    for (case, runtime, entries, refusal) in cases {
+        let finished = ran_on(runtime, entries, "index.handler", None, &BTreeMap::new());
+        let Some((owed_type, owed_message)) = refusal else {
+            assert!(
+                !matches!(finished.completion, Completion::Raised { .. }),
+                "case {case:?}: a signature the line serves must run, got {:?}",
+                finished.completion
+            );
+            continue;
+        };
+        let (error_type, error_message) = raised_as(&finished, case);
+        assert_eq!(
+            (error_type.as_str(), error_message.as_str()),
+            (*owed_type, *owed_message),
+            "case {case:?}: expected the refusal {owed_type}/{owed_message}, got \
+             {error_type}/{error_message}"
+        );
+    }
+}
+
+/// A call of a member an object does not carry names the EXPRESSION the call was written as in
+/// front of the failure, whatever the member and whatever module system the file is in: the
+/// completion methods a release line that dropped the non-async contract no longer puts on the
+/// context are such members, and so is any other.
+///
+/// One row per member called, per module system the caller is written in, and per line of the
+/// file the call is written on.
+#[test]
+fn a_call_of_a_member_that_is_not_there_names_the_expression_it_was_written_as() {
+    // (the case, the handler's file, its source, the message owed)
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "context.succeed from a CommonJS handler",
+            "index.js",
+            "exports.handler = async (event, context) => { context.succeed({ ok: true }); };",
+            "context.succeed is not a function",
+        ),
+        (
+            "context.done from a CommonJS handler",
+            "index.js",
+            "exports.handler = async (event, context) => { context.done(null, {}); };",
+            "context.done is not a function",
+        ),
+        (
+            "context.fail from a CommonJS handler, handed an error it constructs",
+            "index.js",
+            "exports.handler = async (event, context) => { context.fail(new Error('x')); };",
+            "context.fail is not a function",
+        ),
+        (
+            "context.succeed awaited, which is how the engine names the list and not the call",
+            "index.mjs",
+            "export const handler = async (event, context) => {\n    await context.succeed({});\n};\n",
+            "context.succeed is not a function",
+        ),
+        (
+            "context.done handed an object literal, from an ES module handler",
+            "index.mjs",
+            "export const handler = async (event, context) => {\n\
+             \x20   context.done(null, { ok: true, deep: { nested: [1, 2] } });\n};\n",
+            "context.done is not a function",
+        ),
+        (
+            "context.succeed from an ES module handler",
+            "index.mjs",
+            "export const handler = async (event, context) => { context.succeed({}); };\n",
+            "context.succeed is not a function",
+        ),
+        (
+            "context.done from an ES module handler, called on its second line",
+            "index.mjs",
+            "export const handler = async (event, context) => {\n    context.done(null, {});\n};\n",
+            "context.done is not a function",
+        ),
+        (
+            "a member of the event, which no runtime puts there either",
+            "index.mjs",
+            "export const handler = async (event) => event.notThere();\n",
+            "event.notThere is not a function",
+        ),
+    ];
+    for (case, file, source, owed) in cases {
+        let finished = ran_on(
+            "nodejs24.x",
+            &[(file, source)],
+            "index.handler",
+            None,
+            &BTreeMap::new(),
+        );
+        let (error_type, error_message) = raised_as(&finished, case);
+        assert_eq!(
+            (error_type.as_str(), error_message.as_str()),
+            ("TypeError", *owed),
+            "case {case:?}: expected TypeError/{owed}, got {error_type}/{error_message}"
+        );
+    }
+}
+
+/// One row of the named-import table: the case, the entries beside the handler, the specifier
+/// the import writes, the name it asks for, and the refusal owed.
+type ImportCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str, String);
+
+/// A name an imported COMMONJS module does not bind is refused the way a node runtime words
+/// that refusal for a CommonJS module: such a module states no exports, so the names an
+/// `import { name } from` of one binds are read off its source, and a name no reading of the
+/// source can find is reported as the limit it is — naming the module as the import WROTE it
+/// and the default import that always works. A module the loader links as an ES module states
+/// its exports, so a name missing from one is reported as the missing export it is.
+///
+/// One row per way the name is unstated, per form the specifier is written in, and per kind of
+/// module the import names.
+#[test]
+fn a_named_import_a_commonjs_module_does_not_bind_is_refused_as_node_words_it() {
+    /// The refusal a node runtime words for a name a COMMONJS module does not bind.
+    fn commonjs_refusal(name: &str, specifier: &str) -> String {
+        format!(
+            "Named export '{name}' not found. The requested module '{specifier}' is a CommonJS \
+             module, which may not support all module.exports as named exports.\nCommonJS \
+             modules can always be imported via the default export, for example using:\n\n\
+             import pkg from '{specifier}';\nconst {{ {name} }} = pkg;\n"
+        )
+    }
+    /// And the one it words for a module that STATES its exports.
+    fn module_refusal(name: &str, specifier: &str) -> String {
+        format!("The requested module '{specifier}' does not provide an export named '{name}'")
+    }
+    // (the case, the entries beside the handler, the specifier, the name imported, the refusal)
+    let cases: &[ImportCase<'_>] = &[
+        (
+            "a bare dependency whose export is copied from another object",
+            &[(
+                "node_modules/cjs-opaque/index.js",
+                "module.exports = Object.assign({}, { greet: () => 'hi' });\n",
+            )],
+            "cjs-opaque",
+            "greet",
+            commonjs_refusal("greet", "cjs-opaque"),
+        ),
+        (
+            "a bare dependency whose export is a key it computes while it runs",
+            &[(
+                "node_modules/cjs-opaque/index.js",
+                "var name = 'hid' + 'den';\nexports[name] = function () { return 'x'; };\n",
+            )],
+            "cjs-opaque",
+            "hidden",
+            commonjs_refusal("hidden", "cjs-opaque"),
+        ),
+        (
+            "a CommonJS file imported by a relative path",
+            &[(
+                "beside.cjs",
+                "Object.assign(exports, { opaque: function () { return 'x'; } });\n",
+            )],
+            "./beside.cjs",
+            "opaque",
+            commonjs_refusal("opaque", "./beside.cjs"),
+        ),
+        (
+            "a name no CommonJS dependency mentions at all",
+            &[(
+                "node_modules/cjs-opaque/index.js",
+                "exports.present = function () { return 'x'; };\n",
+            )],
+            "cjs-opaque",
+            "absent",
+            commonjs_refusal("absent", "cjs-opaque"),
+        ),
+        (
+            "a core module, whose exports the runtime states",
+            &[],
+            "node:util",
+            "aNameNoCoreModuleExports",
+            module_refusal("aNameNoCoreModuleExports", "node:util"),
+        ),
+    ];
+    for (case, extra, specifier, imported, owed) in cases {
+        let dependent =
+            format!("import {{ {imported} }} from '{specifier}';\nexport const read = {imported};\n");
+        let mut entries: Vec<(&str, &str)> = vec![
+            ("index.mjs", IMPORTING_HANDLER),
+            ("dependent.mjs", dependent.as_str()),
+        ];
+        entries.extend_from_slice(extra);
+        let finished = ran_on(
+            "nodejs22.x",
+            &entries,
+            "index.handler",
+            None,
+            &BTreeMap::new(),
+        );
+        let actual = returned(&finished, case);
+        assert_eq!(
+            actual,
+            ::serde_json::json!({ "name": "SyntaxError", "message": owed }),
+            "case {case:?}: expected the refusal {owed:?}, got {actual}"
+        );
+    }
+
+    // And the control: a module that only MENTIONS such an import — in a comment and in a
+    // template literal, where no statement is stated — binds nothing from it and is linked,
+    // because the names a module binds are the ones its statements bind.
+    const MENTIONING: &str = "// import { greet } from 'cjs-opaque';\n\
+         /*\nimport { greet } from 'cjs-opaque';\n*/\n\
+         export const read = () => `\nimport { greet } from 'cjs-opaque';\n`;\n";
+    let finished = ran_on(
+        "nodejs22.x",
+        &[
+            ("index.mjs", IMPORTING_HANDLER),
+            ("dependent.mjs", MENTIONING),
+            (
+                "node_modules/cjs-opaque/index.js",
+                "module.exports = Object.assign({}, { greet: () => 'hi' });\n",
+            ),
+        ],
+        "index.handler",
+        None,
+        &BTreeMap::new(),
+    );
+    let actual = returned(&finished, "an import named only in a comment and a template");
+    assert_eq!(
+        actual,
+        ::serde_json::json!({ "linked": "function" }),
+        "case {:?}: expected the module to link, got {actual}",
+        "an import named only in a comment and a template"
+    );
+}
+
+/// The handler the named-import rows run: it imports the module whose own import is the one
+/// under test, and reports the class and the message that import failed with — or, where the
+/// import links, that the module's export is there.
+const IMPORTING_HANDLER: &str = "export const handler = async () => {\n\
+     \x20   try {\n\
+     \x20       const held = await import('./dependent.mjs');\n\
+     \x20       return { linked: typeof held.read };\n\
+     \x20   } catch (error) {\n\
+     \x20       return { name: error.name, message: error.message };\n\
+     \x20   }\n\
+     };\n";
+
+/// A `require` of a file the module system states is an ES MODULE loads that module and
+/// answers its NAMESPACE, where the function's own `NODE_OPTIONS` asks for such a require to be
+/// served; a runtime that was not asked refuses the call instead, because a module is not a
+/// script the CommonJS loader compiles.
+///
+/// One row per what makes the file a module (its suffix, the nearest manifest's `type`), per
+/// what the requiring code reads off it (a named export, the default, the namespace itself),
+/// and per whether the option was given.
+#[test]
+fn a_require_of_an_es_module_is_served_where_the_function_asked_for_it() {
+    /// The module the rows require, stating a named export and a default.
+    const SHAPES: &str = "export function perimeter(side) { return 4 * side; }\n\
+         export default { kind: 'shapes' };\n";
+    // (the case, the entries, the answer owed)
+    let cases: &[ModuleCase<'_>] = &[
+        (
+            "a .mjs file required for a named export",
+            &[
+                (
+                    "index.js",
+                    "const shapes = require('./shapes.mjs');\n\
+                     exports.handler = async (event) => ({ perimeter: shapes.perimeter(5) });\n",
+                ),
+                ("shapes.mjs", SHAPES),
+            ],
+            r#"{"perimeter":20}"#,
+        ),
+        (
+            "the namespace a require of one answers with",
+            &[
+                (
+                    "index.js",
+                    "const shapes = require('./shapes.mjs');\n\
+                     exports.handler = async () => ({ kind: shapes.default.kind, \
+                     named: typeof shapes.perimeter });\n",
+                ),
+                ("shapes.mjs", SHAPES),
+            ],
+            r#"{"kind":"shapes","named":"function"}"#,
+        ),
+        (
+            "a .js file a manifest declares to be a module",
+            &[
+                (
+                    "index.cjs",
+                    "const shapes = require('./module/shapes.js');\n\
+                     exports.handler = async () => ({ perimeter: shapes.perimeter(3) });\n",
+                ),
+                ("module/package.json", "{ \"type\": \"module\" }"),
+                ("module/shapes.js", SHAPES),
+            ],
+            r#"{"perimeter":12}"#,
+        ),
+        (
+            "the one module instance, reached by both a require and an import",
+            &[
+                (
+                    "index.js",
+                    "const counter = require('./counter.mjs');\n\
+                     exports.handler = async () => {\n\
+                     counter.bump();\n\
+                     const imported = await import('./counter.mjs');\n\
+                     imported.bump();\n\
+                     return { count: counter.count() };\n\
+                     };\n",
+                ),
+                (
+                    "counter.mjs",
+                    "let seen = 0;\nexport function bump() { seen += 1; }\n\
+                     export function count() { return seen; }\n",
+                ),
+            ],
+            r#"{"count":2}"#,
+        ),
+    ];
+    let mut asked = BTreeMap::new();
+    asked.insert(
+        "NODE_OPTIONS".to_string(),
+        "--experimental-require-module".to_string(),
+    );
+    for (case, entries, expected) in cases {
+        let finished = ran_on("nodejs24.x", entries, "index.handler", None, &asked);
+        let actual = returned(&finished, case);
+        let wanted: ::serde_json::Value =
+            ::serde_json::from_str(expected).expect("the expected JSON");
+        assert_eq!(
+            actual, wanted,
+            "case {case:?}: expected {wanted}, got {actual}"
+        );
+    }
+
+    // And the control: the same package, with the option the function did not give. The call
+    // is refused naming the module, the file it was made in and the import that does load one.
+    let unasked: &[(&str, &str)] = &[
+        (
+            "index.js",
+            "const shapes = require('./shapes.mjs');\n\
+             exports.handler = async () => ({ perimeter: shapes.perimeter(5) });\n",
+        ),
+        ("shapes.mjs", SHAPES),
+    ];
+    let finished = ran_on(
+        "nodejs24.x",
+        unasked,
+        "index.handler",
+        None,
+        &BTreeMap::new(),
+    );
+    let (error_type, error_message) = raised_as(&finished, "no option");
+    assert_eq!(
+        (error_type.as_str(), error_message.as_str()),
+        (
+            "Error",
+            "require() of ES Module /var/task/shapes.mjs from /var/task/index.js not \
+             supported.\nInstead change the require of /var/task/shapes.mjs to a dynamic \
+             import() which is available in all CommonJS modules."
+        ),
+        "case {:?}: expected the refusal node words for a require of a module, got \
+         {error_type}/{error_message}",
+        "a require of an ES module the function did not ask to be served"
+    );
+}
+
+/// RULE: a program that installs `Error.prepareStackTrace` is handed the error's frames as
+/// CALL SITES carrying every reading a node runtime defines on one, and a program that saves
+/// the property and puts it back installs the same hook again rather than a wrapper around it.
+#[test]
+fn a_prepared_stack_hands_over_whole_call_sites() {
+    let source = r#"
+const READINGS = ['getThis', 'getTypeName', 'getFunction', 'getFunctionName',
+    'getMethodName', 'getFileName', 'getLineNumber', 'getColumnNumber', 'getEvalOrigin',
+    'isToplevel', 'isEval', 'isNative', 'isConstructor', 'isAsync', 'isPromiseAll',
+    'getPromiseIndex', 'getScriptNameOrSourceURL', 'toString'];
+
+const framesOf = () => {
+    try {
+        function inner() { throw new Error('boom'); }
+        inner();
+    } catch (error) { return error.stack; }
+    return null;
+};
+
+exports.handler = async () => {
+    Error.prepareStackTrace = function (error, frames) { return frames; };
+    let read = null;
+    let restored = null;
+    try {
+        read = framesOf();
+        // Saved and put back, which is what a program that installs a hook of its own around
+        // another one does: the frames must still be whole.
+        const held = Error.prepareStackTrace;
+        Error.prepareStackTrace = held;
+        restored = framesOf();
+    } finally { Error.prepareStackTrace = undefined; }
+    const describe = (frames) => {
+        const first = Array.isArray(frames) && frames.length > 0 ? frames[0] : null;
+        return {
+            structured: Array.isArray(frames),
+            missing: first === null
+                ? READINGS
+                : READINGS.filter((name) => typeof first[name] !== 'function'),
+            // Every reading is CALLED, so a frame answering one with a failure is not
+            // reported as a frame that carries it.
+            called: first === null ? null : READINGS.map((name) => typeof first[name]()).length,
+            named: first === null ? null : first.getFunctionName(),
+            line: first === null ? null : typeof first.getLineNumber(),
+            text: first === null ? null : typeof String(first)
+        };
+    };
+    return { read: describe(read), restored: describe(restored) };
+};
+"#;
+    let finished = ran(source, "index.handler", None);
+    let answered = returned(&finished, "a prepared stack");
+    for taken in ["read", "restored"] {
+        let held = &answered[taken];
+        assert_eq!(
+            held["structured"],
+            ::serde_json::json!(true),
+            "case {taken:?}: expected the frames as objects, got {answered}"
+        );
+        assert_eq!(
+            held["missing"],
+            ::serde_json::json!([]),
+            "case {taken:?}: every reading a node call site carries must be there, got \
+             {answered}"
+        );
+        assert_eq!(
+            held["called"],
+            ::serde_json::json!(18),
+            "case {taken:?}: every reading must answer when called, got {answered}"
+        );
+        assert_eq!(
+            held["named"],
+            ::serde_json::json!("inner"),
+            "case {taken:?}: the innermost frame is the function that threw, got {answered}"
+        );
+        assert_eq!(
+            held["line"],
+            ::serde_json::json!("number"),
+            "case {taken:?}: a frame states the line it is at, got {answered}"
+        );
+        assert_eq!(
+            held["text"],
+            ::serde_json::json!("string"),
+            "case {taken:?}: a frame writes itself as the line of a stack, got {answered}"
+        );
+    }
+}
+
+/// RULE: a formatter asked for a locale this runtime carries data for RESOLVES to that locale
+/// and renders with that locale's own conventions — its grouping and decimal separators, the
+/// order its numeric date writes its fields in, the symbol it writes a currency with and the
+/// fraction digits that currency carries, whether the number is read whole or part by part —
+/// and `supportedLocalesOf` reports every requested locale the data covers.
+///
+/// The rows differ along the locale, which is what the rule generalises over: the default one,
+/// a locale whose currency has no minor unit and whose date is written year first, two whose
+/// separators are the other way round, one whose currency symbol follows the amount, one whose
+/// integer groups are not all three digits, a tag naming no region of its own, and a tag naming
+/// a region the catalog does not carry — which resolves to the default rather than being
+/// rendered under another region's conventions. The last rows are locales no part of the defect
+/// cited.
+#[test]
+fn a_formatter_renders_the_locale_it_was_asked_for() {
+    /// One row: the locale asked for, the currency, and what that locale's own conventions
+    /// write — the resolved tag, the grouped amount, the currency amount, the numeric date,
+    /// and the parts the currency amount is made of.
+    struct Row {
+        locale: &'static str,
+        currency: &'static str,
+        resolved: &'static str,
+        grouped: &'static str,
+        amount: &'static str,
+        dated: &'static str,
+        parts: ::serde_json::Value,
+        supported: bool,
+    }
+    let cases: &[Row] = &[
+        Row {
+            locale: "en-US",
+            currency: "USD",
+            resolved: "en-US",
+            grouped: "1,234,567.89",
+            amount: "$1,234.00",
+            dated: "1/2/2026",
+            parts: ::serde_json::json!([
+                ["currency", "$"],
+                ["integer", "1"],
+                ["group", ","],
+                ["integer", "234"],
+                ["decimal", "."],
+                ["fraction", "00"]
+            ]),
+            supported: true,
+        },
+        Row {
+            locale: "ja-JP",
+            currency: "JPY",
+            resolved: "ja-JP",
+            grouped: "1,234,567.89",
+            amount: "￥1,234",
+            dated: "2026/1/2",
+            parts: ::serde_json::json!([
+                ["currency", "￥"],
+                ["integer", "1"],
+                ["group", ","],
+                ["integer", "234"]
+            ]),
+            supported: true,
+        },
+        Row {
+            locale: "de-DE",
+            currency: "EUR",
+            resolved: "de-DE",
+            grouped: "1.234.567,89",
+            amount: "1.234,00\u{a0}€",
+            dated: "2.1.2026",
+            parts: ::serde_json::json!([
+                ["integer", "1"],
+                ["group", "."],
+                ["integer", "234"],
+                ["decimal", ","],
+                ["fraction", "00"],
+                ["literal", "\u{a0}"],
+                ["currency", "€"]
+            ]),
+            supported: true,
+        },
+        Row {
+            locale: "fr-FR",
+            currency: "EUR",
+            resolved: "fr-FR",
+            grouped: "1\u{202f}234\u{202f}567,89",
+            amount: "1\u{202f}234,00\u{a0}€",
+            dated: "2/1/2026",
+            parts: ::serde_json::json!([
+                ["integer", "1"],
+                ["group", "\u{202f}"],
+                ["integer", "234"],
+                ["decimal", ","],
+                ["fraction", "00"],
+                ["literal", "\u{a0}"],
+                ["currency", "€"]
+            ]),
+            supported: true,
+        },
+        Row {
+            locale: "pt-BR",
+            currency: "BRL",
+            resolved: "pt-BR",
+            grouped: "1.234.567,89",
+            amount: "R$\u{a0}1.234,00",
+            dated: "2/1/2026",
+            parts: ::serde_json::json!([
+                ["currency", "R$"],
+                ["literal", "\u{a0}"],
+                ["integer", "1"],
+                ["group", "."],
+                ["integer", "234"],
+                ["decimal", ","],
+                ["fraction", "00"]
+            ]),
+            supported: true,
+        },
+        Row {
+            locale: "en-IN",
+            currency: "INR",
+            resolved: "en-IN",
+            grouped: "12,34,567.89",
+            amount: "₹1,234.00",
+            dated: "2/1/2026",
+            parts: ::serde_json::json!([
+                ["currency", "₹"],
+                ["integer", "1"],
+                ["group", ","],
+                ["integer", "234"],
+                ["decimal", "."],
+                ["fraction", "00"]
+            ]),
+            supported: true,
+        },
+        // A tag naming no region of its own is answered by the catalog's locale of that
+        // language, and resolves to the tag that was asked for.
+        Row {
+            locale: "ja",
+            currency: "JPY",
+            resolved: "ja",
+            grouped: "1,234,567.89",
+            amount: "￥1,234",
+            dated: "2026/1/2",
+            parts: ::serde_json::json!([
+                ["currency", "￥"],
+                ["integer", "1"],
+                ["group", ","],
+                ["integer", "234"]
+            ]),
+            supported: true,
+        },
+        // ... and a tag naming a REGION the catalog does not carry resolves to the default
+        // rather than to another region of its language, and is not reported as supported.
+        Row {
+            locale: "en-AU",
+            currency: "AUD",
+            resolved: "en-US",
+            grouped: "1,234,567.89",
+            amount: "A$1,234.00",
+            dated: "1/2/2026",
+            parts: ::serde_json::json!([
+                ["currency", "A$"],
+                ["integer", "1"],
+                ["group", ","],
+                ["integer", "234"],
+                ["decimal", "."],
+                ["fraction", "00"]
+            ]),
+            supported: false,
+        },
+    ];
+    for row in cases {
+        let Row {
+            locale,
+            currency,
+            resolved,
+            grouped,
+            amount,
+            dated,
+            parts,
+            supported,
+        } = row;
+        let source = format!(
+            "exports.handler = async () => ({{\n\
+                 resolved: new Intl.NumberFormat('{locale}').resolvedOptions().locale,\n\
+                 grouped: new Intl.NumberFormat('{locale}').format(1234567.89),\n\
+                 amount: new Intl.NumberFormat('{locale}', {{ style: 'currency', \
+                     currency: '{currency}' }}).format(1234),\n\
+                 parts: new Intl.NumberFormat('{locale}', {{ style: 'currency', \
+                     currency: '{currency}' }}).formatToParts(1234)\n\
+                     .map((part) => [part.type, part.value]),\n\
+                 dated: new Intl.DateTimeFormat('{locale}', {{ timeZone: 'UTC' }})\n\
+                     .format(new Date('2026-01-02T03:04:05Z')),\n\
+                 supported: Intl.NumberFormat.supportedLocalesOf(['{locale}', 'zz-ZZ'])\n\
+             }});"
+        );
+        let finished = ran(&source, "index.handler", None);
+        let answered = returned(&finished, locale);
+        assert_eq!(
+            answered["resolved"],
+            ::serde_json::json!(resolved),
+            "case {locale:?}: expected the request to resolve to {resolved:?}, got {answered}"
+        );
+        assert_eq!(
+            answered["grouped"],
+            ::serde_json::json!(grouped),
+            "case {locale:?}: expected {grouped:?}, got {answered}"
+        );
+        assert_eq!(
+            answered["amount"],
+            ::serde_json::json!(amount),
+            "case {locale:?}: expected {amount:?}, got {answered}"
+        );
+        assert_eq!(
+            &answered["parts"], parts,
+            "case {locale:?}: expected the amount's own parts {parts}, got {answered}"
+        );
+        assert_eq!(
+            answered["dated"],
+            ::serde_json::json!(dated),
+            "case {locale:?}: expected {dated:?}, got {answered}"
+        );
+        assert_eq!(
+            answered["supported"],
+            if *supported {
+                ::serde_json::json!([locale])
+            } else {
+                ::serde_json::json!([])
+            },
+            "case {locale:?}: expected the locale the data covers and no other, got {answered}"
+        );
+    }
+}
+
+/// RULE: the `crypto` core module GENERATES an asymmetric key pair and signs and verifies with
+/// it, so a handler doing signing or verification with the core module alone runs: the pair's
+/// two halves are the encodings the node interface publishes them in, a signature over a
+/// message verifies under the public half, and one over another message does not.
+///
+/// The rows differ along the kind of pair, which is what the rule generalises over: the
+/// Edwards curve, whose scheme hashes the message within itself, and two prime curves, whose
+/// signature is made over a digest.
+#[test]
+fn the_crypto_module_generates_a_key_pair_and_signs_with_it() {
+    const PROBE: &str = r#"
+const crypto = require('crypto');
+
+exports.handler = async (event) => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync(event.type, event.options);
+    const digest = event.digest === '' ? null : event.digest;
+    const signature = crypto.sign(digest, Buffer.from(event.message, 'utf8'), privateKey);
+    const exported = publicKey.export({ type: 'spki', format: 'pem' });
+    return {
+        keyType: privateKey.asymmetricKeyType,
+        halves: [privateKey.type, publicKey.type],
+        pem: exported.indexOf('-----BEGIN PUBLIC KEY-----') === 0,
+        der: Buffer.isBuffer(publicKey.export({ type: 'spki', format: 'der' })),
+        signed: signature.length > 0,
+        verified: crypto.verify(digest, Buffer.from(event.message, 'utf8'), publicKey,
+            signature),
+        other: crypto.verify(digest, Buffer.from('another message entirely', 'utf8'),
+            publicKey, signature),
+        // The streaming interface over the same computation signs and verifies the same way.
+        streamed: crypto.createVerify(event.digest === '' ? 'sha256' : event.digest)
+            .update(Buffer.from(event.message, 'utf8'))
+            .verify(publicKey, crypto.createSign(event.digest === '' ? 'sha256' : event.digest)
+                .update(Buffer.from(event.message, 'utf8'))
+                .sign(privateKey)),
+        // The pair's own halves, read back from the TEXT they were exported as: a key the
+        // handler brought is the key the library parses, in both encodings.
+        imported: crypto.createPrivateKey(privateKey.export({ type: 'pkcs8', format: 'pem' }))
+            .export({ type: 'pkcs8', format: 'der' })
+            .equals(privateKey.export({ type: 'pkcs8', format: 'der' })),
+        importedType: crypto.createPublicKey(exported).asymmetricKeyType,
+        // The public half is derived from the private one by the library that implements the
+        // algorithm, so the pair's own public half is what a caller derives.
+        derived: crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'pem' })
+            === exported
+    };
+};
+"#;
+    // Each row: the key type, the options the call carries, the digest a signature is made
+    // over, and the kind the pair reports itself as.
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("ed25519", "{}", "", "ed25519"),
+        ("ec", r#"{"namedCurve":"prime256v1"}"#, "sha256", "ec"),
+        ("ec", r#"{"namedCurve":"secp384r1"}"#, "sha384", "ec"),
+    ];
+    for (kind, options, digest, named) in cases {
+        let event = format!(
+            r#"{{"type":"{kind}","options":{options},"digest":"{digest}",
+                 "message":"the message this run signed"}}"#
+        );
+        let finished = ran(PROBE, "index.handler", Some(&event));
+        let case = format!("{kind} {options}");
+        let answered = returned(&finished, &case);
+        for (reading, expected) in [
+            ("keyType", ::serde_json::json!(named)),
+            ("halves", ::serde_json::json!(["private", "public"])),
+            ("pem", ::serde_json::json!(true)),
+            ("der", ::serde_json::json!(true)),
+            ("signed", ::serde_json::json!(true)),
+            ("verified", ::serde_json::json!(true)),
+            ("other", ::serde_json::json!(false)),
+            ("streamed", ::serde_json::json!(true)),
+            ("imported", ::serde_json::json!(true)),
+            ("importedType", ::serde_json::json!(named)),
+            ("derived", ::serde_json::json!(true)),
+        ] {
+            assert_eq!(
+                answered[reading], expected,
+                "case {case}/{reading}: expected {expected}, got {answered}"
+            );
+        }
+    }
+}
+
+/// RULE: the `Temporal` global is defined by the release lines whose own Node build defines
+/// it, and a handler on such a line reaches its calendar arithmetic — a date moved across a
+/// month boundary, a field outside its month clamped under `constrain` and refused under
+/// `reject`. A line that defines no such global has the name undefined.
+#[test]
+fn the_temporal_global_is_what_the_release_line_defines() {
+    const PROBE: &str = r#"
+exports.handler = async () => {
+    if (typeof Temporal === 'undefined') {
+        return { defined: false };
+    }
+    const impossible = (overflow) => {
+        try {
+            return Temporal.PlainDate.from({ year: 2026, month: 2, day: 30 }, { overflow })
+                .toString();
+        } catch (error) { return error.name; }
+    };
+    const lastOfFebruary = Temporal.PlainDate.from({ year: 2026, month: 2, day: 30 },
+        { overflow: 'constrain' });
+    return {
+        defined: true,
+        acrossAMonth: Temporal.PlainDate.from('2026-01-31').add({ days: 1 }).toString(),
+        acrossAYear: Temporal.PlainDate.from('2026-12-31').add({ days: 1 }).toString(),
+        constrained: impossible('constrain'),
+        rejected: impossible('reject'),
+        lastDayPlusOne: lastOfFebruary.add({ days: 1 }).toString(),
+        monthsOn: Temporal.PlainDate.from('2026-01-31').add({ months: 1 }).toString(),
+        daysInMonth: Temporal.PlainDate.from('2028-02-01').daysInMonth,
+        dayOfWeek: Temporal.PlainDate.from('2026-01-02').dayOfWeek,
+        duration: Temporal.Duration.from({ hours: 1, minutes: 30 }).toString(),
+        total: Temporal.Duration.from({ hours: 1, minutes: 30 }).total('minutes'),
+        instant: Temporal.Instant.from('2026-01-02T03:04:05Z').epochMilliseconds,
+        dateTime: Temporal.PlainDateTime.from('2026-01-02T23:30:00')
+            .add({ minutes: 45 }).toString(),
+        zone: typeof Temporal.Now.timeZoneId()
+    };
+};
+"#;
+    // Each row: the `Runtime` identifier, and whether that line's own build defines the global.
+    let cases: &[(&str, bool)] = &[
+        ("nodejs18.x", false),
+        ("nodejs20.x", false),
+        ("nodejs22.x", false),
+        ("nodejs24.x", false),
+        ("nodejs26.x", true),
+    ];
+    for (runtime, defined) in cases {
+        let finished = ran_on(
+            runtime,
+            &[("index.js", PROBE)],
+            "index.handler",
+            None,
+            &BTreeMap::new(),
+        );
+        let answered = returned(&finished, runtime);
+        assert_eq!(
+            answered["defined"],
+            ::serde_json::json!(defined),
+            "case {runtime:?}: expected the global to be defined: {defined}, got {answered}"
+        );
+        if !defined {
+            continue;
+        }
+        // Each reading: what the arithmetic answers, which is the calendar's own answer.
+        let readings: &[(&str, ::serde_json::Value)] = &[
+            ("acrossAMonth", ::serde_json::json!("2026-02-01")),
+            ("acrossAYear", ::serde_json::json!("2027-01-01")),
+            ("constrained", ::serde_json::json!("2026-02-28")),
+            ("rejected", ::serde_json::json!("RangeError")),
+            ("lastDayPlusOne", ::serde_json::json!("2026-03-01")),
+            ("monthsOn", ::serde_json::json!("2026-02-28")),
+            ("daysInMonth", ::serde_json::json!(29)),
+            ("dayOfWeek", ::serde_json::json!(5)),
+            ("duration", ::serde_json::json!("PT1H30M")),
+            ("total", ::serde_json::json!(90)),
+            ("instant", ::serde_json::json!(1_767_323_045_000_i64)),
+            ("dateTime", ::serde_json::json!("2026-01-03T00:15:00")),
+            ("zone", ::serde_json::json!("string")),
+        ];
+        for (named, expected) in readings {
+            assert_eq!(
+                &answered[*named], expected,
+                "case {runtime:?}/{named}: expected {expected}, got {answered}"
+            );
+        }
+    }
+}
+
+/// The LEGACY `url.resolve` is reference resolution over URI references: a target that states
+/// a path of its own is merged onto the base's DIRECTORY — everything up to the last separator
+/// of the base's path — so a base that states no path at all contributes nothing to merge onto
+/// and the target is the whole of the answer, relative exactly as it was written. Only a base
+/// that states an AUTHORITY roots the path it carries.
+///
+/// The rows differ along what the base states (nothing, a root, a relative path, an absolute
+/// path, an authority) and what the target states (a path, a fragment, a walk out of the
+/// base's directory, an absolute path of its own) — the pairs a handler joining paths writes.
+#[test]
+fn the_legacy_url_resolve_merges_a_relative_reference_onto_the_bases_directory() {
+    // (the base, the target, the reference they resolve to)
+    let pairs: &[(&str, &str, &str)] = &[
+        ("", "x", "x"),
+        ("/", "#/definitions/a", "/#/definitions/a"),
+        ("/schema", "#a", "/schema#a"),
+        ("/a/b", "../c", "/c"),
+        ("a/b", "c", "a/c"),
+        ("a", "b", "b"),
+        ("", "/x", "/x"),
+        ("/one/two/three", "four", "/one/two/four"),
+        ("http://example.com", "x", "http://example.com/x"),
+        ("http://example.com/a/b", "c", "http://example.com/a/c"),
+        ("http://example.com/a/b", "/c", "http://example.com/c"),
+    ];
+    let event = ::serde_json::json!({
+        "pairs": pairs
+            .iter()
+            .map(|(base, target, _)| ::serde_json::json!([base, target]))
+            .collect::<Vec<_>>()
+    })
+    .to_string();
+    let finished = ran(
+        "exports.handler = async (event) => \
+         event.pairs.map(([base, target]) => require('url').resolve(base, target));",
+        "index.handler",
+        Some(&event),
+    );
+    let actual = returned(&finished, "the legacy url.resolve");
+    let resolved = actual
+        .as_array()
+        .unwrap_or_else(|| panic!("expected one answer per pair, got {actual}"));
+    for (index, (base, target, expected)) in pairs.iter().enumerate() {
+        assert_eq!(
+            resolved.get(index),
+            Some(&::serde_json::json!(expected)),
+            "case {base:?} + {target:?}: expected {expected:?}, got {:?}",
+            resolved.get(index)
+        );
+    }
 }

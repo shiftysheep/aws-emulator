@@ -518,7 +518,7 @@ async fn an_afi_round_trips_through_reset_and_delete() {
                 p("FpgaImageId", &fpga_image_id),
                 p("Attribute", "description"),
             ],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
     ];
     for (case, params, expected_code) in attribute_rows {

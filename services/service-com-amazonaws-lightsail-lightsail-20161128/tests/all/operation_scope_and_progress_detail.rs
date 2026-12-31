@@ -200,7 +200,7 @@ const BUCKET_ROWS: &[BucketRow] = &[
 
 /// RULE: no entry of the object-storage plane reports the bucket name its own
 /// `resourceName` already carries as its detail — a call that acts on the bucket
-/// details the store that plane served it from, and the two that act on one of
+/// alone has no second party and details nothing, and the two that act on one of
 /// its access keys name the call — and the log holds what each call answered.
 #[tokio::test]
 async fn a_bucket_plane_entry_never_details_the_bucket_its_entry_already_names() {
@@ -215,13 +215,7 @@ async fn a_bucket_plane_entry_never_details_the_bucket_its_entry_already_names()
                 json!({"bucketName": row.name, "bundleId": row.bundle_id}),
             )
             .await;
-        // The store the plane serves this bucket from: the handle it minted for
-        // the bucket's record, named through the shared helper.
-        let store = crate::bucket_store_identity::bucket_store_handle(&created["bucket"])
-            .unwrap_or_else(|| {
-                panic!("case {case}: expected a bucket record to read the store handle off, got {created:?}")
-            });
-        assert_detail(&emulator, case, &only_entry(case, &created), &store, row.name).await;
+        assert_detail(&emulator, case, &only_entry(case, &created), "", row.name).await;
 
         let key = emulator
             .ok_at(
@@ -269,7 +263,7 @@ async fn a_bucket_plane_entry_never_details_the_bucket_its_entry_already_names()
                 json!({"bucketName": row.name}),
             )
             .await;
-        assert_detail(&emulator, case, &only_entry(case, &deleted), &store, row.name).await;
+        assert_detail(&emulator, case, &only_entry(case, &deleted), "", row.name).await;
     }
 }
 

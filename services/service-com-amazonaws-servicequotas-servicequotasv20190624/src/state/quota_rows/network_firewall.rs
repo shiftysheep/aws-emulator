@@ -49,8 +49,47 @@ pub(in crate::state) fn network_firewall_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum number of firewalls that can use the same firewall policy.",
             ),
-        // The resource-filter plane and the TLS configuration plane of the account.
-        quota("Resource filters", 50.0).code("L-DBC1A782"),
-        quota("TLS configurations", 20.0).code("L-801F8132"),
+        // The resource-filter plane and the TLS configuration plane of the account, each with
+        // the sentence the recorded listing states under its code: this service's
+        // per-account-per-Region wording around the plane the row counts.
+        quota("Resource filters", 50.0)
+            .code("L-DBC1A782")
+            .describe("The maximum number of resource filters per account per Region."),
+        quota("TLS configurations", 20.0)
+            .code("L-801F8132")
+            .describe("The maximum number of TLS configurations per account per Region."),
+        // The VPC ENDPOINT ASSOCIATIONS of one Availability Zone of one firewall, which this
+        // service publishes as NOT adjustable, at the name and limit the recorded listing
+        // states for its code. Its own sentence is not among the data available here, so it
+        // carries this service's per-parent wording — the form of the TLS-inspection plane of a
+        // policy above — around the plane its own name states (see the module header of
+        // [`super`]).
+        quota("VPC endpoint associations per Availability Zone per Firewall", 50.0)
+            .code("L-5BF9763F")
+            .fixed()
+            .describe(
+                "The maximum number of VPC endpoint associations per Availability Zone per \
+                 firewall.",
+            ),
+        // The CHARACTER LENGTH of one Suricata rule: a size of the same rule text the
+        // rules-string plane above measures, so it carries that class's adjustability (a hard
+        // limit) and its measured wording, stated in the unit this row counts in.
+        quota("Suricata rule character length", 8192.0)
+            .code("L-A364946C")
+            .fixed()
+            .describe(
+                "The maximum size of a Suricata-compatible rule, in characters.",
+            ),
+        // The third SHARING plane: how many firewall policies may reference one TLS inspection
+        // configuration, published at the same limit and with the same class sentence as the
+        // rule-group and policy sharing planes above, around the resource this row is shared
+        // on.
+        quota("Number of policies using a TLS inspection configuration", 1000.0)
+            .code("L-4BA822BD")
+            .fixed()
+            .describe(
+                "The maximum number of firewall policies that can use the same TLS inspection \
+                 configuration.",
+            ),
     ]
 }

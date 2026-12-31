@@ -1472,7 +1472,7 @@ async fn each_operation_words_an_unknown_network_interface_its_own_way() {
         "CreateNetworkInterfacePermission",
         &[
             param("NetworkInterfaceId", &held),
-            param("AwsAccountId", "111122223333"),
+            param("AwsAccountId", engine::emulator_account_id()),
             param("Permission", "INSTANCE-ATTACH"),
         ],
     )

@@ -775,52 +775,45 @@ async fn every_tag_operation_refuses_an_arn_that_addresses_no_resource() {
     // deleted, another Region's and another account's ARN for a name that IS held here,
     // a resource type this service holds none of, and an ARN with no resource type at
     // all.
-    let rows: Vec<(&str, String, &str, &str)> = vec![
+    let rows: Vec<(&str, String, &str)> = vec![
         (
             "a stack name nothing holds",
             resource_arn("stack", "absent"),
             "stack",
-            "absent",
         ),
         (
             "a fleet name nothing holds",
             resource_arn("fleet", "absent"),
             "fleet",
-            "absent",
         ),
         (
             "a stack that was deleted",
             resource_arn("stack", "deleted"),
             "stack",
-            "deleted",
         ),
         (
             "another Region's ARN for a stack this Region holds",
             format!("arn:aws:appstream:eu-west-1:{ACCOUNT}:stack/stored"),
             "stack",
-            "stored",
         ),
         (
             "another account's ARN for a stack this account holds",
             "arn:aws:appstream:us-east-1:123456789012:fleet/stored".to_string(),
             "fleet",
-            "stored",
         ),
         (
             "a resource type this service holds none of",
             resource_arn("image-builder", "builder"),
             "image builder",
-            "builder",
         ),
         (
             "an ARN with no resource type",
             "arn:aws:s3:::a-bucket".to_string(),
             "resource",
-            "a-bucket",
         ),
     ];
 
-    for (label, arn, kind, name) in rows {
+    for (label, arn, kind) in rows {
         for (operation, request) in [
             (
                 "TagResource",
@@ -847,7 +840,7 @@ async fn every_tag_operation_refuses_an_arn_that_addresses_no_resource() {
             .await;
             assert_eq!(
                 message,
-                not_found_sentence(kind, name),
+                not_found_sentence(kind, &arn),
                 "case {case:?}: the refusal must name the resource that was searched \
                  for, got {message:?}"
             );

@@ -34,7 +34,7 @@
 //! sees.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_iotmanagedintegrations_iotmanagedintegrations::ops::types::DISCOVERY_TYPE_VALUES;
@@ -59,6 +59,14 @@ const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 /// The wire error codes the model's `@httpError` shapes are rendered under.
 const VALIDATION: &str = "ValidationException";
 const NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// How often a loop waiting for the clock to finish a job looks again, and how long it keeps
+/// looking: the deadline is many times the span the clock owes a job
+/// ([`DEVICE_DISCOVERY_DURATION`]), so a loaded host still reaches the due instant well
+/// inside it, and the loop ends as soon as the CONDITION holds rather than after a fixed
+/// wait.
+const FINISH_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const FINISH_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The modelled `MaxResults` range of `ListDiscoveredDevices`
 /// (`smithy_query(query="operation",operation="ListDiscoveredDevices")` -> range 1..1000).
@@ -534,19 +542,37 @@ async fn a_started_job_is_running_until_the_clock_finishes_it() {
 async fn an_identifier_no_job_was_allocated_under_is_the_modelled_not_found() {
     let router = emulator();
 
+    // A controller this region holds and one another region holds: a start resolves its
+    // `ControllerIdentifier`, and neither hub has a device attached, so each job finds
+    // nothing.
+    let here = thing(
+        &router,
+        "a controller of this region",
+        json!({"ParentControllerId": "none"}),
+    )
+    .await;
+    let there = thing_in(
+        &router,
+        "eu-central-1",
+        "a controller of eu-central-1",
+        json!({"ParentControllerId": "none"}),
+        json!({}),
+    )
+    .await;
+
     // A job started through another region's endpoint, to address from this one, and one of
     // this region's own that found nothing.
     let elsewhere = start_in(
         &router,
         "eu-central-1",
         "eu-central-1 job",
-        json!({"DiscoveryType": "ZWAVE", "ControllerIdentifier": "nosuchcontroller"}),
+        json!({"DiscoveryType": "ZWAVE", "ControllerIdentifier": there}),
     )
     .await;
     let empty = start(
         &router,
         "a job with nothing on its surface",
-        json!({"DiscoveryType": "ZWAVE", "ControllerIdentifier": "nosuchcontroller"}),
+        json!({"DiscoveryType": "ZWAVE", "ControllerIdentifier": here}),
     )
     .await;
 
@@ -876,7 +902,15 @@ async fn a_cloud_discovery_reports_the_devices_of_the_account_association_it_nam
         ),
         (
             "a controller named on a cloud discovery",
-            json!({"DiscoveryType": "CLOUD", "ControllerIdentifier": "nosuchcontroller"}),
+            json!({
+                "DiscoveryType": "CLOUD",
+                "ControllerIdentifier": thing(
+                    &router,
+                    "an unattached controller",
+                    json!({"ParentControllerId": "none"}),
+                )
+                .await,
+            }),
         ),
     ] {
         let job = start(&router, case, body).await;
@@ -891,23 +925,39 @@ async fn a_cloud_discovery_reports_the_devices_of_the_account_association_it_nam
 async fn a_list_of_the_jobs_reports_this_region_s_jobs_with_their_status() {
     let router = emulator();
 
-    // One job per discovery type, started in a known order.
+    // One job per discovery type, started in a known order, each naming a controller this
+    // region holds — a start resolves that reference — and an account association it does
+    // not, which is a surface nothing is attached to rather than a refusal.
+    let controller = thing(
+        &router,
+        "the listed jobs' controller",
+        json!({"ParentControllerId": "none"}),
+    )
+    .await;
     let mut started: Vec<(&str, String)> = Vec::new();
     for discovery_type in DISCOVERY_TYPE_VALUES {
         let id = start(
             &router,
             discovery_type,
-            surface(discovery_type, "nosuchcontroller", "nosuchassociation"),
+            surface(discovery_type, &controller, "nosuchassociation"),
         )
         .await;
         started.push((discovery_type, id));
     }
     // And one in another region, which this region's list must not report.
+    let there = thing_in(
+        &router,
+        "eu-central-1",
+        "a controller of eu-central-1",
+        json!({"ParentControllerId": "none"}),
+        json!({}),
+    )
+    .await;
     let elsewhere = start_in(
         &router,
         "eu-central-1",
         "eu-central-1 job",
-        json!({"DiscoveryType": "ZWAVE", "ControllerIdentifier": "nosuchcontroller"}),
+        json!({"DiscoveryType": "ZWAVE", "ControllerIdentifier": there}),
     )
     .await;
 
@@ -1001,16 +1051,24 @@ async fn a_list_of_the_jobs_reports_this_region_s_jobs_with_their_status() {
     );
 
     // Past the due instant the same jobs report as succeeded, so the filters follow the
-    // clock rather than a stored status.
-    tokio::time::sleep(DEVICE_DISCOVERY_DURATION + Duration::from_millis(100)).await;
-    let succeeded = call_in(
-        &router,
-        REGION,
-        "GET",
-        &format!("/device-discoveries?StatusFilter={DEVICE_DISCOVERY_STATUS_SUCCEEDED}"),
-        None,
-    )
-    .await;
+    // clock rather than a stored status. The wait is for that CONDITION: the filtered list is
+    // read again until it holds every job, or until a deadline generous enough for any host
+    // passes.
+    let give_up_at = Instant::now() + FINISH_DEADLINE;
+    let succeeded = loop {
+        let succeeded = call_in(
+            &router,
+            REGION,
+            "GET",
+            &format!("/device-discoveries?StatusFilter={DEVICE_DISCOVERY_STATUS_SUCCEEDED}"),
+            None,
+        )
+        .await;
+        if succeeded.items().len() == started.len() || Instant::now() >= give_up_at {
+            break succeeded;
+        }
+        tokio::time::sleep(FINISH_POLL_INTERVAL).await;
+    };
     assert_eq!(
         succeeded.items().len(),
         started.len(),

@@ -137,8 +137,17 @@ const MISSING_EXECUTION_FILTER: &str = "Must provide a StateMachine ARN or MapRu
 /// so it is served only for the `mapRunArn` selector. The sentence is fixed text: the
 /// two members that cannot hold together are named in the service's own words, with
 /// nothing read from the request.
-const REDRIVE_FILTER_WITH_STATE_MACHINE: &str =
+pub(crate) const REDRIVE_FILTER_WITH_STATE_MACHINE: &str =
     "RedriveFilter cannot be applied to ListExecutions call with StateMachine ARN";
+
+/// What this operation answers a request that names BOTH selectors.
+///
+/// A listing is scoped to one resource — "all executions related to a state machine by
+/// specifying a state machine Amazon Resource Name (ARN), or those related to a Map Run by
+/// specifying a Map Run ARN" — so the two members cannot hold together, and the sentence
+/// names the two that cannot, with nothing read from the request.
+pub(crate) const BOTH_EXECUTION_FILTERS: &str =
+    "stateMachineArn and mapRunArn must not both be supplied";
 
 /// What this operation answers a request that scopes a listing to a state machine and
 /// asks for the executions a Map Run has yet to redrive.
@@ -340,9 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (Some(_), Some(_)) => {
                 return Err(ListExecutionsErrorModeled::ValidationException(
                     ValidationException {
-                        message: Some(
-                            "stateMachineArn and mapRunArn must not both be supplied".to_string(),
-                        ),
+                        message: Some(BOTH_EXECUTION_FILTERS.to_string()),
                         reason: None,
                     },
                 )

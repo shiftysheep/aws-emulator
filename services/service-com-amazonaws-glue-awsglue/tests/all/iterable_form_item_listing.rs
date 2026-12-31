@@ -43,7 +43,7 @@ use service_com_amazonaws_glue_awsglue::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, carried_catalog_answer, catalog_refusal_document, constraint_message, emulator,
+    call, carried_catalog_answer, constraint_message, emulator,
     emulator_on, error_code,
     error_message, ok, written_as_reported, ACCOUNT_ID, REGION,
 };
@@ -217,15 +217,10 @@ fn reported_token(body: &Value) -> Option<String> {
 }
 
 /// Assert `status` and `body` are the refusal `code` the CATALOG behind this surface answered,
-/// carrying `sentence` in the lowercase `message` an SDK reads a refusal's text from first and
-/// `stated` as the whole of the modelled `Message` beside it.
-///
-/// `stated` differs per WORDING, not per operation of this surface: a refusal about the ASSET
-/// carries the catalog's own error document around its sentence, while the refusals this
-/// surface words for the form and for a continuation token carry the sentence alone — exactly
-/// as the attachment write and the attachment delete answer the same two refusals of the same
-/// target.
-fn assert_refusal(case: &str, status: u16, body: &Value, code: &str, stated: &str, sentence: &str) {
+/// carrying `sentence` both in the lowercase `message` an SDK reads a refusal's text from first
+/// and as the whole of the modelled `Message` beside it — the one wording, with nothing wrapping
+/// it, whichever class the refusal is and whichever of this surface's targets it is about.
+fn assert_refusal(case: &str, status: u16, body: &Value, code: &str, sentence: &str) {
     assert_eq!(
         status, 400,
         "case {case}: a refusal of this surface is answered at 400, got {status} with {body}"
@@ -236,14 +231,13 @@ fn assert_refusal(case: &str, status: u16, body: &Value, code: &str, stated: &st
     );
     assert_eq!(
         error_message(body),
-        stated,
+        sentence,
         "case {case}: expected the surface's own wording, got {body}"
     );
     assert_eq!(
         constraint_message(body),
         carried_catalog_answer(Some(sentence)),
-        "case {case}: the answer an SDK reads first must be the document the catalog wrote \
-         around {sentence:?}, got {body}"
+        "case {case}: the answer an SDK reads first must be the sentence {sentence:?}, got {body}"
     );
 }
 
@@ -630,7 +624,6 @@ async fn a_token_this_store_did_not_issue_for_this_listing_is_refused() {
             &body,
             "InvalidInputException",
             MALFORMED_TOKEN,
-            MALFORMED_TOKEN,
         );
     }
 
@@ -699,7 +692,6 @@ async fn an_identifier_holding_no_asset_is_the_surfaces_own_miss() {
             status,
             &body,
             "EntityNotFoundException",
-            &catalog_refusal_document(&sentence),
             &sentence,
         );
     }
@@ -723,7 +715,6 @@ async fn an_empty_identifier_states_the_members_requirement() {
             &body,
             "InvalidInputException",
             ASSET_IDENTIFIER_REQUIRED,
-            ASSET_IDENTIFIER_REQUIRED,
         );
     }
 
@@ -735,7 +726,6 @@ async fn an_empty_identifier_states_the_members_requirement() {
         status,
         &body,
         "EntityNotFoundException",
-        &catalog_refusal_document("Asset not found: a"),
         "Asset not found: a",
     );
 }
@@ -851,7 +841,6 @@ async fn the_form_the_asset_carries_decides_what_is_enumerated() {
             &body,
             "InvalidInputException",
             &sentence,
-            &sentence,
         );
     }
 
@@ -864,7 +853,6 @@ async fn the_form_the_asset_carries_decides_what_is_enumerated() {
         status,
         &body,
         "EntityNotFoundException",
-        &catalog_refusal_document(sentence),
         sentence,
     );
 }

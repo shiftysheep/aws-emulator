@@ -9,18 +9,19 @@
 //!
 //! The rule under test, asserted over a TABLE spanning the pattern-constrained members of
 //! several operations rather than one row: the requirement a constraint violation states
-//! for a `@pattern` quotes the expression WITHOUT the whole-value anchors the model writes
-//! around it — the leading `^` and the trailing `$`, and only when both ends carry one —
-//! while the match itself is still made against the model's pattern as written, so a value
-//! that merely CONTAINS a match is still refused.
+//! for a `@pattern` quotes the expression the WHOLE VALUE has to match — the model's own
+//! expression without the whole-value anchors it writes around it, and, where the model
+//! leaves an end OPEN (a Smithy `@pattern` is a find), with the run of characters that end
+//! admits spelled out — while the match itself is still made against the model's pattern as
+//! written, so a value that merely CONTAINS a match is still refused.
 //!
 //! The rows differ along what that rule generalises over: which operation and which
 //! member carries the constraint, where the member is bound (a URI label or the request
 //! body), whether the member is refused before any handler runs or by the handler's own
 //! check, and the FORM of the modelled expression — a plain anchored pattern, an anchored
 //! alternation, an alternation whose own branches carry anchors of their own (which keeps
-//! them), and a pattern the model writes with no anchors at all (which is quoted
-//! verbatim).
+//! them), and a pattern the model writes with no anchors at all (whose two open ends are
+//! spelled out).
 
 use crate::vpclattice_service_slice::{message_of, Lattice};
 
@@ -48,10 +49,13 @@ const SERVICE_NETWORK_IDENTIFIER_PATTERN: &str =
 /// SOURCE: `smithy_query(query="shape",shape="ListenerIdentifier")`.
 const LISTENER_IDENTIFIER_PATTERN: &str = r"((listener-[0-9a-z]{17})|(^arn:[a-z0-9\-]+:vpc-lattice:[a-zA-Z0-9\-]+:\d{12}:service/svc-[0-9a-z]{17}/listener/listener-[0-9a-z]{17}$))";
 
-/// `ClientToken`'s modelled `@pattern`, which the model writes with NO anchors: there is
-/// no pair to drop, so it is quoted exactly as the model declares it.
-/// SOURCE: `smithy_query(query="shape",shape="ClientToken")`.
-const CLIENT_TOKEN_PATTERN: &str = "[!-~]+";
+/// `ClientToken`'s modelled `@pattern`, which the model writes with NO anchors: a Smithy
+/// `@pattern` is a FIND, so each open end admits any run of characters, and the whole-value
+/// expression a refusal quotes spells that run out at both ends.
+///
+/// SOURCE: `smithy_query(query="shape",shape="ClientToken")` declares `[!-~]+`; the recorded
+/// refusal of a `clientToken` outside it quotes `.*[!-~]+.*`.
+const CLIENT_TOKEN_PATTERN: &str = ".*[!-~]+.*";
 
 /// `ServiceName`'s modelled `@pattern`, which `CreateService.name` targets — the one
 /// pattern class this service has to check inside the handler, because the boundary's

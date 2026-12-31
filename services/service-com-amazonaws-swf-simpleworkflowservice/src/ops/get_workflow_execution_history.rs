@@ -145,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetWorkflowExecutionHistoryErrorModeled::OperationNotPermittedFault(
@@ -156,83 +156,96 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now = crate::state::now();
-        let mut guard = state.lock();
-        // The service's own start-to-close reaping of abandoned executions is
-        // materialised first, so a history read of an unattended run reports the
-        // WorkflowExecutionTimedOut event the clock already owed it.
-        guard.materialise_due_timeouts_in(&input.domain, now);
-        // An `UnknownResourceFault` message names the resource the REQUEST asked for.
-        // This operation addresses one execution, so the execution is what the fault
-        // names — in the `WorkflowExecution=[workflowId=.., runId=..]` form every
-        // execution-scoped operation of this service uses — whether the lookup missed
-        // because the domain holds no such run or because this service holds no such
-        // domain. The domain the lookup was scoped to is never part of that clause.
-        let unknown_execution = || {
-            GetWorkflowExecutionHistoryErrorModeled::UnknownResourceFault(UnknownResourceFault {
-                message: Some(crate::state::unknown_execution_message(
-                    &input.execution.workflow_id,
-                    &input.execution.run_id,
-                )),
-            })
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        let (events, next_page_token) = {
+            let mut guard = state.lock();
+            // The service's own start-to-close reaping of abandoned executions is
+            // materialised first, so a history read of an unattended run reports the
+            // WorkflowExecutionTimedOut event the clock already owed it.
+            guard.materialise_due_timeouts_in(&input.domain, now);
+            // An `UnknownResourceFault` message names the resource the REQUEST asked for.
+            // This operation addresses one execution, so the execution is what the fault
+            // names — in the `WorkflowExecution=[workflowId=.., runId=..]` form every
+            // execution-scoped operation of this service uses — whether the lookup missed
+            // because the domain holds no such run or because this service holds no such
+            // domain. The domain the lookup was scoped to is never part of that clause.
+            let unknown_execution = || {
+                GetWorkflowExecutionHistoryErrorModeled::UnknownResourceFault(
+                    UnknownResourceFault {
+                        message: Some(crate::state::unknown_execution_message(
+                            &input.execution.workflow_id,
+                            &input.execution.run_id,
+                        )),
+                    },
+                )
+            };
+            let domain = guard
+                .domains
+                .get_mut(&input.domain)
+                .ok_or_else(unknown_execution)?;
+
+            // A decision task handed to a decider and not completed within its own
+            // `startToCloseTimeout` times out — recording `DecisionTaskTimedOut` and a
+            // replacement `DecisionTaskScheduled` — at the instant that duration ran out,
+            // whether or not anybody calls. Reading the history materialises what the clock
+            // already made due, so the log this answer pages is the one the service owed at
+            // this instant; nothing else is written and no task is handed out.
+            domain.expire_due_decision_tasks(now);
+
+            let execution = domain
+                .executions
+                .get(&(
+                    input.execution.workflow_id.clone(),
+                    input.execution.run_id.clone(),
+                ))
+                .ok_or_else(unknown_execution)?;
+
+            // `maximumPageSize` defaults to 0 ("not specified"), which means the whole
+            // history up to the modelled page maximum. The modelled `PageSize` range
+            // (0..1000) is enforced by the boundary validator before this handler runs, so
+            // a value above the maximum never reaches here; the clamp is the internal
+            // safety bound that keeps one response bounded regardless.
+            let page_size = match usize::try_from(input.maximum_page_size) {
+                Ok(size) if size > 0 => size.min(crate::state::MAX_HISTORY_PAGE_SIZE),
+                _ => crate::state::MAX_HISTORY_PAGE_SIZE,
+            };
+
+            let resume_after = match crate::state::non_empty(&input.next_page_token) {
+                Some(token) => Some(
+                    crate::state::decode_history_page_token(&token, input.reverse_order)
+                        .map_err(crate::scaffolded::Scaffolded::validation)?,
+                ),
+                None => None,
+            };
+
+            // `reverseOrder` reverses the stored (oldest-first) log, so paging walks the
+            // same events in the opposite direction — never a different set. The paging
+            // itself is the rule both history readers share, so it lives in `state`.
+            let (page, more) = crate::state::history_page(
+                &execution.history,
+                input.reverse_order,
+                page_size,
+                resume_after,
+            )
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+            let events: Vec<HistoryEvent> = page.iter().map(|record| record.event()).collect();
+            let next_page_token = page.last().filter(|_| more).map(|last| {
+                // The token names the last event of THIS page, so `last()` is what the
+                // cursor is built from — no index arithmetic to underflow.
+                crate::state::encode_history_page_token(input.reverse_order, last.event_id)
+            });
+            (events, next_page_token)
         };
-        let domain = guard
-            .domains
-            .get_mut(&input.domain)
-            .ok_or_else(unknown_execution)?;
-
-        // A decision task handed to a decider and not completed within its own
-        // `startToCloseTimeout` times out — recording `DecisionTaskTimedOut` and a
-        // replacement `DecisionTaskScheduled` — at the instant that duration ran out,
-        // whether or not anybody calls. Reading the history materialises what the clock
-        // already made due, so the log this answer pages is the one the service owed at
-        // this instant; nothing else is written and no task is handed out.
-        domain.expire_due_decision_tasks(now);
-
-        let execution = domain
-            .executions
-            .get(&(
-                input.execution.workflow_id.clone(),
-                input.execution.run_id.clone(),
-            ))
-            .ok_or_else(unknown_execution)?;
-
-        // `maximumPageSize` defaults to 0 ("not specified"), which means the whole
-        // history up to the modelled page maximum. The modelled `PageSize` range
-        // (0..1000) is enforced by the boundary validator before this handler runs, so
-        // a value above the maximum never reaches here; the clamp is the internal
-        // safety bound that keeps one response bounded regardless.
-        let page_size = match usize::try_from(input.maximum_page_size) {
-            Ok(size) if size > 0 => size.min(crate::state::MAX_HISTORY_PAGE_SIZE),
-            _ => crate::state::MAX_HISTORY_PAGE_SIZE,
-        };
-
-        let resume_after = match crate::state::non_empty(&input.next_page_token) {
-            Some(token) => Some(
-                crate::state::decode_history_page_token(&token, input.reverse_order)
-                    .map_err(crate::scaffolded::Scaffolded::validation)?,
-            ),
-            None => None,
-        };
-
-        // `reverseOrder` reverses the stored (oldest-first) log, so paging walks the
-        // same events in the opposite direction — never a different set. The paging
-        // itself is the rule both history readers share, so it lives in `state`.
-        let (page, more) = crate::state::history_page(
-            &execution.history,
-            input.reverse_order,
-            page_size,
-            resume_after,
-        )
-        .map_err(crate::scaffolded::Scaffolded::validation)?;
-        let events: Vec<HistoryEvent> = page.iter().map(|record| record.event()).collect();
+        // A close the reaping above materialised is a workflow-execution state change like
+        // any other, owed at its own instant whether or not anybody called: announcing it
+        // is part of materialising it (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
 
         Ok(GetWorkflowExecutionHistoryOutput {
             events,
-            // The token names the last event of THIS page, so `last()` is what the
-            // cursor is built from — no index arithmetic to underflow.
-            next_page_token: page.last().filter(|_| more).map(|last| {
-                crate::state::encode_history_page_token(input.reverse_order, last.event_id)
-            }),
+            next_page_token,
         })
     }
 }

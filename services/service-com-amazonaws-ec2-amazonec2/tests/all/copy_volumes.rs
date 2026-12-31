@@ -16,7 +16,8 @@
 //!    type — the same catalogs `CreateVolume` is held to — and the copy's encryption follows
 //!    the source: an encrypted source is always copied encrypted;
 //! 4. the CLOCK, not a caller, moves the copy from `creating` to `available`, and one
-//!    `ClientToken` names one copy.
+//!    `ClientToken` names one copy — a replay carrying a different request is refused with
+//!    `IdempotentParameterMismatch` instead of being answered with that copy.
 //!
 //! Each table row is a distinct input along what the rule generalises over — the source's
 //! type and size, the copy's type at each published size bound and one past it, the zone
@@ -24,7 +25,9 @@
 //! is the specification. The helpers a created volume is asserted with are reused from
 //! [`super::volume_lifecycle`] rather than restated here.
 
-use service_com_amazonaws_ec2_amazonec2::state::VOLUME_SIZE_RANGES;
+use service_com_amazonaws_ec2_amazonec2::state::{
+    COPY_VOLUMES_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE, VOLUME_SIZE_RANGES,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{call, element, elements, error_code, error_message, indexed};
@@ -935,8 +938,10 @@ async fn a_copy_is_creating_until_the_clock_makes_it_available() {
 }
 
 /// RULE 4: "Unique, case-sensitive identifier that you provide to ensure the idempotency of
-/// the request" (`CopyVolumesRequest$ClientToken`) — a replay with the same token reports
-/// the copy that token already named and creates nothing; a different token copies again.
+/// the request" (`CopyVolumesRequest$ClientToken`) — a replay with the same token and the SAME
+/// request reports the copy that token already named and copies nothing, a replay carrying a
+/// DIFFERENT request is refused with `IdempotentParameterMismatch` rather than answered with
+/// that copy, and a different token copies again.
 #[tokio::test]
 async fn one_client_token_names_one_copy() {
     let router = emulator();
@@ -951,7 +956,7 @@ async fn one_client_token_names_one_copy() {
         .await;
         let second = copy(
             &router,
-            &copy_params(&source_id, vec![p("ClientToken", token), p("Size", "80")]),
+            &copy_params(&source_id, vec![p("ClientToken", token)]),
         )
         .await;
         assert_eq!(
@@ -971,12 +976,37 @@ async fn one_client_token_names_one_copy() {
             first.1,
             second.1
         );
-        // The replay reports the STORED copy, not the parameters it was replayed with.
+        // The replay reports the STORED copy, not a request object.
         assert_eq!(
             element(&second.1, "size").as_deref(),
             Some("40"),
             "case {token:?}: expected the replay to report the stored size, got {}",
             second.1
+        );
+
+        // The same token with a DIFFERENT request is not that request: it is refused rather
+        // than answered with the copy the first request made. The whole class of conflicting
+        // replays is the subject of [`super::client_token_request_identity`]; this row keeps
+        // THIS operation's own cover honest about which answer a changed parameter gets.
+        let (status, body) = copy(
+            &router,
+            &copy_params(&source_id, vec![p("ClientToken", token), p("Size", "80")]),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {token:?}: a copy of another size under a spent token is refused, got \
+             {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "IdempotentParameterMismatch",
+            "case {token:?}: expected IdempotentParameterMismatch, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            COPY_VOLUMES_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE,
+            "case {token:?}: expected the sentence the copy words that class with, got {body}"
         );
         minted.push(element(&first.1, "volumeId").unwrap_or_default());
     }

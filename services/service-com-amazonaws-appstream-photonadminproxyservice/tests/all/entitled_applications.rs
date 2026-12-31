@@ -353,8 +353,8 @@ async fn an_identifier_that_addresses_no_application_is_refused_as_not_found() {
 
     // Rows: the two forms an identifier takes, each addressing no application of this
     // account — a name nothing was created under, a stored name in another case, and the
-    // ARN form of both. The ARN rows are refused under the kind and name the ARN carries,
-    // the bare rows under the name the request asked for.
+    // ARN form of both. Each row is refused naming the identifier the request supplied: the
+    // ARN rows the whole ARN, under the kind that ARN carries, the bare rows the name.
     let stored_arn = applications[0].arn.clone();
     let stored_name = applications[0].name.clone();
     let arn_of = |name: &str| stored_arn.replace(&stored_name, name);
@@ -363,7 +363,7 @@ async fn an_identifier_that_addresses_no_application_is_refused_as_not_found() {
         .flat_map(|name| {
             [
                 ((*name).to_string(), (*name).to_string()),
-                (arn_of(name), (*name).to_string()),
+                (arn_of(name), arn_of(name)),
             ]
         })
         .collect();

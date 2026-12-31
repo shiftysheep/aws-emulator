@@ -630,10 +630,10 @@ async fn a_pattern_refusal_states_the_constraint_without_its_anchors() {
             r"arn:aws[a-z\-]*:iam::[0-9]{12}:role/?[a-zA-Z_0-9+=,.@\-_/]+",
         ),
     ];
-    // (`codeArtifact$uri` carries the same `^[^\s]+$` pattern, but it is a member of a
-    // UNION and the framework's boundary validator does not walk into a union's
-    // members, so no refusal to state is produced there; that gap is the framework's,
-    // not this service's wording.)
+    // (`codeArtifact$uri` carries the same `^[^\s]+$` pattern through a member of a
+    // UNION, whose constraints the validating walk reaches because that union's member
+    // schema carries them (`ops/types/shared_types.rs`); `tagging_error_shape_form`
+    // owns the clauses that member is refused with.)
 
     for (index, (case, path, extra, value, pattern)) in rows.into_iter().enumerate() {
         let name = format!("pattern-row-{index}");

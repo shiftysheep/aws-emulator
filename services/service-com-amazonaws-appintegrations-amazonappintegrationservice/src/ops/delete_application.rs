@@ -181,7 +181,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so an unqualified delete of an associated application is refused, as the
         // `InvalidRequestException` this operation models — the same shape
         // `DeleteDataIntegration` keeps its own "delete only what nothing depends on"
-        // rule in.
+        // rule in, and worded through the one template this service refuses such a delete
+        // with (`crate::state::application_still_associated`), with the application's own
+        // stored name as its only variable part.
         if !input.force && state.has_application_associations(&id) {
             ::tracing::info!(
                 operation = Self::NAME,
@@ -189,11 +191,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 outcome = "still_associated",
                 "refused a DeleteApplication"
             );
+            let name = state
+                .applications
+                .get(&id)
+                .map(|record| record.name.clone())
+                .unwrap_or_default();
             return Err(DeleteApplicationErrorModeled::InvalidRequestException(
                 InvalidRequestException {
-                    message: Some(format!(
-                        "The application {id} still has associations and cannot be deleted."
-                    )),
+                    message: Some(crate::state::application_still_associated(&name)),
                 },
             )
             .into());

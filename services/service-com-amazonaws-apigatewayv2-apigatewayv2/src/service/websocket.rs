@@ -790,12 +790,13 @@ fn seam_transport<Eng: Send + Sync + 'static>(
 /// they do not refuse.
 ///
 /// What the records refuse is a `$connect` route that can serve the connection request no
-/// reply at all: one targeting no integration, and one bound to an integration that invokes no
-/// backend to decide the connection with — see [`dispatch::admission`]. A route that fronts a
-/// BACKEND is not refused here: the decision is that backend's, and giving the gateway's
-/// configuration-fault status to a configuration API Gateway serves would make a correctly
-/// configured Lambda-backed `$connect` indistinguishable from one this endpoint cannot serve
-/// at all.
+/// reply at all: one naming a target that resolves to no integration, and one bound to an
+/// integration that invokes no backend to decide the connection with — see
+/// [`dispatch::admission`]. A route that fronts a BACKEND is not refused here: the decision is
+/// that backend's, and giving the gateway's configuration-fault status to a configuration API
+/// Gateway serves would make a correctly configured Lambda-backed `$connect` indistinguishable
+/// from one this endpoint cannot serve at all. Neither is a route that names NO target: it
+/// dispatches the connection request to nothing, so its own authorization is the whole gate.
 fn refused_by_the_records(offered: &OfferedHandshake) -> Option<RtResponse> {
     match &offered.admission {
         dispatch::Admission::Refused(reason) => {
@@ -1164,7 +1165,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
             caller_identity,
         },
         authorizer,
-        connect: integration::select_route_key(
+        connect: integration::select_lifecycle_route(
             &deployment.configuration,
             dispatch::CONNECT_ROUTE_KEY,
         ),
@@ -1227,8 +1228,8 @@ async fn refused_by_the_decision(
             return Some(refused(status, &message));
         }
     }
-    // No `$connect` route: there is nothing to refuse the connection, and no integration was
-    // sent the connection request.
+    // No `$connect` route, or one that dispatches the connection request to nothing: there is
+    // nothing to refuse the connection, and no integration was sent the connection request.
     let connect = offered.connect?;
     match integration::perform(
         callback,

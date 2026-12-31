@@ -63,19 +63,15 @@
 //! for every service whose model binds a timestamp to the query string.
 
 use service_common::query_timestamps::QueryTimestampForms;
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
-};
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 // What the query-timestamp routing table below needs, on its own `use` so this set and
 // the service's own above are edited on separate lines.
 use smithy_server_runtime::OperationRoutingTable;
 use std::sync::Arc;
 
-/// The error code this service answers an input-constraint violation with: the modelled
-/// `ValidationException` (`smithy_query(shape="ValidationException")`: `@error client`,
-/// `@httpError 400`), which is also the code the framework would have chosen — restated
-/// here because `override_refusal` replaces the code and the message together.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
+/// Where a constraint one of a COLLECTION's members broke is stated, and how every clause of
+/// this service's `ValidationException` is worded.
+mod collection_constraints;
 
 /// The routes this service's generated table cannot name an operation for when a `@required`
 /// `@httpQuery` member is absent from the request, as `(method, path, operation)`.
@@ -128,61 +124,6 @@ fn request_path(uri: &str) -> &str {
         "" => "/",
         trimmed => trimmed,
     }
-}
-
-/// Render one constraint violation the way this service states it: the member path and the
-/// requirement it violated, and NOTHING of the value that was rejected.
-///
-/// `None` for a violation class this service has no wording for, which lets
-/// [`constraint_envelope`] decline the whole refusal and keep the framework's wording
-/// rather than invent a sentence ([`ViolationKind`] is `#[non_exhaustive]`).
-fn constraint_clause(violation: &Violation) -> Option<String> {
-    let requirement = match &violation.kind {
-        // An absent member is stated as the null it was, by the one builder that words it.
-        ViolationKind::MissingRequiredMember => {
-            return Some(crate::state::absent_member_clause(&violation.path))
-        }
-        ViolationKind::MinLength(min) => {
-            format!("Member must have length greater than or equal to {min}")
-        }
-        ViolationKind::MaxLength(max) => {
-            format!("Member must have length less than or equal to {max}")
-        }
-        ViolationKind::MinValue(min) => {
-            format!("Member must have value greater than or equal to {min}")
-        }
-        ViolationKind::MaxValue(max) => {
-            format!("Member must have value less than or equal to {max}")
-        }
-        // The requirement reported is the expression itself, without the `^` / `$` the
-        // model spells it with: the constraint stated is the expression a value must
-        // satisfy, not the anchoring the model uses to make the match total.
-        ViolationKind::Pattern(pattern) => format!(
-            "Member must satisfy regular expression pattern: {}",
-            crate::state::unanchored(pattern)
-        ),
-        ViolationKind::EnumValue(allowed) => {
-            format!("Member must satisfy enum value set: [{}]", allowed.join(", "))
-        }
-        ViolationKind::UniqueItems => "Member must have unique values".to_string(),
-        _ => return None,
-    };
-    Some(crate::state::constraint_clause(&violation.path, &requirement))
-}
-
-/// The `ValidationException` message for a refusal: the AWS envelope
-/// (`N validation error(s) detected: `) over one clause per violation, joined by `; `.
-///
-/// `None` declines the whole refusal — see [`constraint_clause`].
-fn constraint_envelope(violations: &[Violation]) -> Option<String> {
-    let clauses: Vec<String> = violations
-        .iter()
-        .map(constraint_clause)
-        .collect::<Option<Vec<_>>>()?;
-    if clauses.is_empty() {
-        return None;
-    }
-    Some(crate::state::validation_envelope(&clauses))
 }
 
 /// The `com-amazonaws-applicationsignals-applicationsignals` emulated service: the generated [`ServiceDefinition`] plus
@@ -317,13 +258,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // (HTTP 400), which is what the framework would have answered — only the wording
         // changes.
         //
+        // A constraint one of a COLLECTION's members broke is stated at the collection member,
+        // over the whole set its elements or values have to satisfy
+        // ([`collection_constraints`]).
+        //
         // An authentication refusal keeps the framework's wording: it is not an
         // input-constraint failure.
         match refusal {
-            Refusal::Invalid(violations) => Some(Refused {
-                code: VALIDATION_EXCEPTION.to_string(),
-                message: constraint_envelope(violations)?,
-            }),
+            Refusal::Invalid(_) => collection_constraints::stated_refusal(refusal),
             _ => None,
         }
     }

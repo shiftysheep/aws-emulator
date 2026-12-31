@@ -91,6 +91,13 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The group this answer carries reports settings members the model does not declare, so
+// both the answer and the group are the hand-written shapes rather than the rendered ones;
+// naming them explicitly shadows the rendered `CreateSecurityGroupOutput` and
+// `SecurityGroup` the glob above brings in.
+use crate::service::types_local::security_group_wire::{
+    CreateSecurityGroupOutput, CREATE_SECURITY_GROUP_OUTPUT_SCHEMA,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -158,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "CreateSecurityGroup";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_SECURITY_GROUP_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_SECURITY_GROUP_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = CREATE_SECURITY_GROUP_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -171,14 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Neither settings rule is expressible as a constraint trait, so no boundary
         // check can have refused the request: a setting the service will not accept is
-        // refused here, naming the member and stating why.
-        if let Some((field, reason)) =
-            crate::state::security_group_settings_problem(&input.security_group_settings)
-        {
-            return Err(CreateSecurityGroupErrorModeled::ValidationError(
-                crate::state::field_validation_error(field, &reason),
-            )
-            .into());
+        // refused here, naming the member and stating why. The settings are judged as
+        // the group would carry them, which is the same rule `UpdateSecurityGroup`
+        // holds an updated group to.
+        let settings =
+            crate::state::requested_security_group_settings(&input.security_group_settings);
+        if let Some(problem) = crate::state::security_group_settings_problem(&settings) {
+            return Err(settings_refused(problem));
         }
 
         let now = crate::state::now_epoch_secs();
@@ -226,9 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.name,
                 // Only the group a network is created with is its default one.
                 is_default: false,
-                settings: crate::state::requested_security_group_settings(
-                    &input.security_group_settings,
-                ),
+                settings,
                 modified_at: now,
             },
             input.client_token.as_deref(),
@@ -245,6 +249,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             security_group: store.security_group_view(&input.network_id, stored),
         })
     }
+}
+
+/// How a settings configuration this service will not accept is refused: the
+/// class is the rule's own ([`crate::state::SecurityGroupSettingsProblem`]) — a
+/// value the API does not admit for a member is the bad-request class, and a
+/// configuration whose members contradict each other is the field-level
+/// validation class — so a create and an update refuse one configuration the same
+/// way.
+fn settings_refused(
+    problem: crate::state::SecurityGroupSettingsProblem,
+) -> CreateSecurityGroupError {
+    if problem.is_bad_request() {
+        return CreateSecurityGroupErrorModeled::BadRequestError(BadRequestError {
+            message: Some(problem.message()),
+        })
+        .into();
+    }
+    CreateSecurityGroupErrorModeled::ValidationError(problem.validation_error()).into()
 }
 
 /// The modelled server error for a store this service cannot reach — the one

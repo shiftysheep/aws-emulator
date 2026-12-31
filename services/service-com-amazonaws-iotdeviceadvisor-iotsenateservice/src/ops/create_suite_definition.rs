@@ -182,13 +182,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        let now = ::std::time::SystemTime::now();
+        // The ROLE each device under test is reached under: a suite definition is stored to
+        // be RUN under it, so a device naming a role Device Advisor cannot assume is refused
+        // and nothing is stored. The question is IAM's and is asked over the in-process hop
+        // to it, with no store guard held; see `crate::state::device_role`.
+        if let Some(violation) = crate::state::device_role_violation(ctx, &region, &config).await {
+            return Err(trail.refused(
+                CreateSuiteDefinitionErrorModeled::ValidationException(ValidationException {
+                    message: Some(violation),
+                })
+                .into(),
+            ));
+        }
+
+        // The token is kept by this store as the key a retry is recognised by, and the
+        // service does not bound its length, so the store's own occupancy ceiling does
+        // (`crate::state::occupancy`).
+        if let Some(violation) = input.client_token.as_deref().and_then(|token| {
+            crate::state::oversized_value_violation(
+                "clientToken",
+                token,
+                crate::state::MAX_STORED_CLIENT_TOKEN_LENGTH,
+            )
+        }) {
+            return Err(trail.refused(
+                CreateSuiteDefinitionErrorModeled::ValidationException(ValidationException {
+                    message: Some(violation),
+                })
+                .into(),
+            ));
+        }
+
+        // What a TAG the request names has to satisfy. The tag map carries
+        // `skip_validation` (see `crate::ops::types::create_suite_definition_types`), so the
+        // rules Device Advisor applies to a tag set are applied here: each entry's KEY,
+        // which no boundary walk can reach, each entry's VALUE, and how many entries the
+        // resource ends up holding. The FLOOR a tag value's shape publishes is not among
+        // them — an empty value is stored — see `crate::state::tag_set`.
+        let named_tags: ::std::collections::BTreeMap<String, String> =
+            input.tags.unwrap_or_default().into_iter().collect();
+        if let Some(violation) =
+            crate::state::tag_violation(crate::state::TAG_MAP_MEMBER, &named_tags)
+        {
+            return Err(trail.refused(
+                CreateSuiteDefinitionErrorModeled::ValidationException(ValidationException {
+                    message: Some(violation),
+                })
+                .into(),
+            ));
+        }
+        if named_tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(trail.refused(
+                CreateSuiteDefinitionErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::tag_quota_message()),
+                })
+                .into(),
+            ));
+        }
+
+        // The clock this service stamps a record with: resolved to the millisecond, as the
+        // timestamps it reports are (`crate::state::now`).
+        let now = crate::state::now();
         // What the store keeps is the RESOLVED configuration: the optional members a caller
         // left out are stored with the values the suite will run with, so every later read
         // answers them. See `crate::state::resolved_configuration`.
         let config = crate::state::resolved_configuration(config);
-        let tags: ::std::collections::BTreeMap<String, String> =
-            input.tags.unwrap_or_default().into_iter().collect();
+        let tags = named_tags;
         let fingerprint = crate::state::create_request_fingerprint(&region, &config, &tags);
         let mut store = state.lock();
 
@@ -239,7 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        let id = crate::state::new_uuid();
+        let id = crate::state::new_resource_id();
         let arn = crate::state::arn(&region, &format!("suitedefinition/{id}"));
         let first_version = crate::state::version_label(1);
 

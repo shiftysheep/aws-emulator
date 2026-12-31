@@ -3,8 +3,10 @@
 //! @op DeleteSourceLocation
 //! Implemented: removes the source location named by `SourceLocationName` from
 //! [`crate::state`], with everything keyed to it, and succeeds for a name the account
-//! holds no source location under (the call is `@idempotent`). This is the ONLY file to
-//! touch for this operation.
+//! holds no source location under (the call is `@idempotent`). A source location that
+//! still CONTAINS a source is held back instead: it is the container its sources are
+//! addressed through, so removing it would leave them addressable through nothing.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -134,6 +136,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
+
+        // A source location is the container its sources are addressed through:
+        // MediaTailor refuses to delete one that still contains a source, so a
+        // caller cannot orphan them. Checked BEFORE anything is removed, so a
+        // refused delete leaves the source location and its sources exactly as
+        // they were.
+        if let Some(violation) =
+            store.source_location_delete_violation(&input.source_location_name)
+        {
+            return Err(crate::scaffolded::Scaffolded::bad_request(violation));
+        }
+
         // The resource's tags go with the resource: they are keyed by its ARN,
         // so leaving them behind would hand the next source location created
         // under the same name the deleted one's tags, and would leave the tag
@@ -148,6 +162,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resource that no longer exists would be held against an ARN
             // addressing nothing.
             store.alerts.remove(&record.arn);
+            // Nothing held the source location back, so it contained no source;
+            // this releases whatever a container of none still keys, so no entry
+            // of the source stores survives the container they are addressed
+            // through.
+            store.remove_sources_in(&input.source_location_name);
         }
 
         Ok(DeleteSourceLocationOutput {})

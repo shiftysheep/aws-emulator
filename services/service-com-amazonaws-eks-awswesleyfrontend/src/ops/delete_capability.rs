@@ -207,6 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is no longer owed to anybody.
         record.active_at = None;
         record.modified_at = now;
+        // And the cluster access its role was granted goes with it: the grant follows
+        // the capability
+        // ([`crate::state::ComAmazonawsEksAwswesleyfrontendState::reconcile_capability_access_entries`]).
+        guard.reconcile_capability_access_entries(now);
 
         Ok(DeleteCapabilityOutput {
             capability: Some(record.to_capability()),

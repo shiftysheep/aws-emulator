@@ -33,7 +33,7 @@
 use serde_json::{json, Value};
 
 use super::delivery_stream_lifecycle::{
-    error_code, s3_configuration, Emulator, BUCKET_ARN, PAST_THE_TRANSITION, ROLE_ARN,
+    error_code, s3_configuration, Emulator, BUCKET_ARN, ROLE_ARN,
 };
 // `error_message` lives beside `error_code` in the lifecycle suite, so every suite in this
 // test crate reads a refusal the same way rather than carrying its own copy. It is
@@ -782,7 +782,7 @@ async fn a_put_to_a_stream_that_is_not_active_names_the_stream_and_the_account()
         for put in &puts {
             let (case, operation) = (put.case, put.operation);
             let stream = format!("{name}-{operation}");
-            emulator.create_stream(&stream, None).await;
+            emulator.create_stream_in_flight(&stream).await;
             let (status, refused) = emulator.call(operation, (put.request)(&stream)).await;
             assert_eq!(status, 400, "case {case:?} of {stream:?}: got {refused:?}");
             assert_eq!(
@@ -799,12 +799,13 @@ async fn a_put_to_a_stream_that_is_not_active_names_the_stream_and_the_account()
         }
     }
 
-    // The same stream takes data once the creation span has passed, so the refusal was
-    // the state and not the name.
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // The same stream takes data once the creation it was owed has settled, so the refusal
+    // was the state and not the name.
     for put in &puts {
         let (case, operation) = (put.case, put.operation);
         let stream = format!("creating-put-{operation}");
+        emulator.release_creation(&stream);
+        emulator.await_active(&stream).await;
         let (status, accepted) = emulator.call(operation, (put.request)(&stream)).await;
         assert_eq!(
             status, 200,
@@ -822,7 +823,7 @@ async fn a_delete_the_state_blocks_names_the_stream_the_account_and_that_state()
     // stream that is in the CREATING state" — the state that blocks the delete is what
     // the message states, whatever it is.
     for name in ["creating-one", "creating.two"] {
-        emulator.create_stream(name, None).await;
+        emulator.create_stream_in_flight(name).await;
         let (status, refused) = emulator
             .call(
                 "DeleteDeliveryStream",

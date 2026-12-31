@@ -12,8 +12,9 @@
 //!   arrived in: two requests that select the same elements by the same comparisons — an
 //!   absent `Filter$Operator` and the equality it stands for, a set of values or of
 //!   filters or of sources in another order or with a repeat, an absent and an empty
-//!   selection — continue ONE walk, while a request meaning another selection is refused
-//!   the cursor.
+//!   selection, and a selection that names no source against one naming every source the
+//!   model admits (which is what naming none selects) — continue ONE walk, while a request
+//!   meaning another selection is refused the cursor.
 //!
 //! All three paged lists of this service share ONE cursor path
 //! (`crate::state::paginate`), so each row below drives it through a different one of them:
@@ -32,6 +33,7 @@ use serde_json::{json, Value};
 use crate::harness::{
     call, enable_discovery, harness, seed_discovered_instance, seed_provider, Harness, Reply,
 };
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::ops::types::SUBSCRIPTION_PROVIDER_SOURCE_VALUES;
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
     provider_id, AUTHENTICATOR_BYTES, DiscoveredInstanceRecord, PageTokenKey,
 };
@@ -475,6 +477,20 @@ fn one_selection_two_spellings() -> Vec<(&'static str, &'static Listing, Value, 
             providers,
             json!({}),
             json!({ "SubscriptionProviderSources": [] }),
+        ),
+        (
+            // The remaining spelling of the same selection: naming no source selects every
+            // source, which a request can also name outright.
+            "an absent source list and every source named",
+            providers,
+            json!({}),
+            json!({ "SubscriptionProviderSources": SUBSCRIPTION_PROVIDER_SOURCE_VALUES }),
+        ),
+        (
+            "an empty source list and every source named",
+            providers,
+            json!({ "SubscriptionProviderSources": [] }),
+            json!({ "SubscriptionProviderSources": SUBSCRIPTION_PROVIDER_SOURCE_VALUES }),
         ),
     ]
 }

@@ -46,7 +46,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::ops::describe_account_vpc_encryption_control::account_configuration::{
-    EXCLUDABLE_RESOURCES, ExcludableResource, Exclusion, exclusion_state_input,
+    EXCLUDABLE_RESOURCES, EXCLUSION_DISABLED, ExcludableResource, Exclusion, exclusion_state_input,
 };
 use crate::ops::types::{
     Tag, VPC_ENCRYPTION_CONTROL_MODE_VALUES, Vpc, VpcEncryptionControl,
@@ -491,44 +491,70 @@ impl VpcEncryptionControlRecord {
             // (`VpcEncryptionControl$StateMessage`): how the configuration's last move went,
             // through the one reading of that pairing ([`state_message`]).
             state_message: Some(state_message(state).to_string()),
-            resource_exclusions: Some(VpcEncryptionControlExclusions {
-                internet_gateway: Some(self.exclusion_at(ExcludableResource::InternetGateway, now)),
-                egress_only_internet_gateway: Some(
-                    self.exclusion_at(ExcludableResource::EgressOnlyInternetGateway, now),
-                ),
-                nat_gateway: Some(self.exclusion_at(ExcludableResource::NatGateway, now)),
-                virtual_private_gateway: Some(
-                    self.exclusion_at(ExcludableResource::VirtualPrivateGateway, now),
-                ),
-                vpc_peering: Some(self.exclusion_at(ExcludableResource::VpcPeering, now)),
-                lambda: Some(self.exclusion_at(ExcludableResource::Lambda, now)),
-                vpc_lattice: Some(self.exclusion_at(ExcludableResource::VpcLattice, now)),
-                elastic_file_system: Some(
-                    self.exclusion_at(ExcludableResource::ElasticFileSystem, now),
-                ),
-                global_accelerator: Some(
-                    self.exclusion_at(ExcludableResource::GlobalAccelerator, now),
-                ),
-                api_gateway_v2: Some(self.exclusion_at(ExcludableResource::ApiGatewayV2, now)),
-            }),
+            resource_exclusions: self.resource_exclusions_at(now),
             tags: Some(self.tags.clone()),
         }
     }
 
+    /// "The resource exclusions for the VPC Encryption Control configuration"
+    /// (`VpcEncryptionControl$ResourceExclusions`), or `None` for a configuration that excludes
+    /// nothing.
+    ///
+    /// An exclusion is what has been taken OUT of what encryption in transit is enforced for, so
+    /// what this reports is what has been taken out: a resource type the configuration excludes,
+    /// or whose move into or out of being excluded is still owed, carries its own member, and one
+    /// that is simply inside enforcement — where every resource type of a fresh configuration
+    /// sits — carries none. A configuration with nothing taken out therefore reports the member
+    /// absent rather than ten entries saying nothing is excluded, which is what tells a caller
+    /// testing for the member that no exclusion is configured.
+    fn resource_exclusions_at(&self, now: Instant) -> Option<VpcEncryptionControlExclusions> {
+        let mut reported = VpcEncryptionControlExclusions::default();
+        let mut excludes_anything = false;
+        for resource in EXCLUDABLE_RESOURCES {
+            let Some(exclusion) = self.exclusion_at(resource, now) else {
+                continue;
+            };
+            excludes_anything = true;
+            match resource {
+                ExcludableResource::InternetGateway => reported.internet_gateway = Some(exclusion),
+                ExcludableResource::EgressOnlyInternetGateway => {
+                    reported.egress_only_internet_gateway = Some(exclusion);
+                }
+                ExcludableResource::NatGateway => reported.nat_gateway = Some(exclusion),
+                ExcludableResource::VirtualPrivateGateway => {
+                    reported.virtual_private_gateway = Some(exclusion);
+                }
+                ExcludableResource::VpcPeering => reported.vpc_peering = Some(exclusion),
+                ExcludableResource::Lambda => reported.lambda = Some(exclusion),
+                ExcludableResource::VpcLattice => reported.vpc_lattice = Some(exclusion),
+                ExcludableResource::ElasticFileSystem => {
+                    reported.elastic_file_system = Some(exclusion);
+                }
+                ExcludableResource::GlobalAccelerator => {
+                    reported.global_accelerator = Some(exclusion);
+                }
+                ExcludableResource::ApiGatewayV2 => reported.api_gateway_v2 = Some(exclusion),
+            }
+        }
+        excludes_anything.then_some(reported)
+    }
+
     /// The modelled exclusion of `resource` as of `now`, through the one reading of the
     /// `VpcEncryptionControlExclusionState` catalog this surface shares
-    /// ([`Exclusion::state_at`]).
+    /// ([`Exclusion::state_at`]) — and `None` for a resource type this configuration has not
+    /// taken out of enforcement at all, which has no exclusion to report.
     fn exclusion_at(
         &self,
         resource: ExcludableResource,
         now: Instant,
-    ) -> VpcEncryptionControlExclusion {
-        VpcEncryptionControlExclusion {
-            state: Some(self.exclusions[resource.index()].state_at(now).to_string()),
+    ) -> Option<VpcEncryptionControlExclusion> {
+        let state = self.exclusions[resource.index()].state_at(now);
+        (state != EXCLUSION_DISABLED).then(|| VpcEncryptionControlExclusion {
+            state: Some(state.to_string()),
             // The same reading as `VpcEncryptionControl$StateMessage` above: an exclusion
             // reaches only the states of its own move, so there is nothing additional to say.
             state_message: None,
-        }
+        })
     }
 
     /// Apply `patch` and answer the configuration as it then stands as of `now`.

@@ -59,31 +59,68 @@ pub(in crate::state) fn iotevents_quotas() -> Vec<QuotaRow> {
             .code("L-C031B6B8")
             .describe("The maximum number of inputs for this account."),
         // The STATE VARIABLES one detector model DEFINITION may declare: a plane of the
-        // model rather than of the account, so the row carries the form this service words a
-        // model plane with (`L-0B548925`, what is allowed IN a detector model) around what
-        // its own name counts, and it is replaced the moment its own sentence can be sourced
-        // (see the module header).
+        // model rather than of the account, published with the sentence a source available
+        // here states under its code, which names the DEFINITION the variables are declared
+        // in rather than the model alone.
         quota("State variables per detector model definition", 50.0)
             .code("L-46EA5101")
-            .describe("The maximum number of state variables allowed in a detector model."),
-        // The TRIGGER EXPRESSIONS plane and the ALARM message rate, each at the limit a
-        // source available here states for its code. Neither plane's own sentence is among
-        // that data and neither is a plane this service's sourced sentences word — one is
-        // counted on no plane those sentences name, the other is a RATE this service
-        // publishes no sourced row of — so both publish none rather than a wording chosen
-        // here. The WINDOW the message rate is published over is not among that data either,
-        // so the row publishes none rather than one named in this file.
-        quota("Trigger expressions", 20.0).code("L-BE1D061A"),
-        quota("Maximum messages per alarm per second", 10.0).code("L-C4A5E0B8"),
+            .describe("The maximum number of state variables in a detector model definition."),
+        // The TRIGGER EXPRESSIONS plane and the ALARM message rate, each published under the
+        // code, at the limit and with the sentence a source available here states for it: the
+        // trigger plane's sentence carries no closing stop, and the message rate is published
+        // as a HARD limit — `Adjustable` is the member a client decides whether an increase
+        // can be asked for at all by, so each row publishes it as that source states it. The
+        // WINDOW the message rate is published over is not among that data, so the row
+        // publishes none rather than one named in this file.
+        quota("Trigger expressions", 20.0)
+            .code("L-BE1D061A")
+            .describe("The maximum number of trigger expressions per state"),
+        quota("Maximum messages per alarm per second", 10.0)
+            .code("L-C4A5E0B8")
+            .fixed()
+            .describe("The maximum number of messages sent in 1 second to an alarm."),
         // The shortest timer a detector model may set, which this service publishes MEASURED
-        // in seconds and as a limit that cannot be raised.
+        // in seconds, and as a quota that CAN be raised with the sentence a source available
+        // here states under its code.
         //
         // SOURCE: the "Quotas" chapter of the AWS IoT Events Developer Guide, whose timer
-        // row states that a timer's duration is at least this many seconds and that the
-        // limit is fixed.
+        // row states that a timer's duration is at least this many seconds, and the recorded
+        // default-quota listing of this code for its adjustability and its sentence.
         quota("Minimum timer duration", 60.0)
             .code("L-D86BAB00")
             .unit("Seconds")
-            .fixed(),
+            .describe(
+                "The smallest duration a detector model timer can be set (in seconds).",
+            ),
+        // The detector model VERSIONS of the account, one more plane of the account at the
+        // limit a source available here states under its code, described by the form this
+        // service words an account plane with.
+        quota("Detector model versions", 500.0)
+            .code("L-1B3BA3EE")
+            .describe("The maximum number of Detector model versions for this account."),
+        // The ACTIONS one alarm model may take, and the detector models counted on ONE INPUT:
+        // two planes of a resource rather than of the account, each published under the code
+        // and with the name a source available here states for it; the detector-model plane is
+        // published as a HARD limit, which is what that source states for it. Neither plane's
+        // own sentence is among that data, so each carries the form this service words a plane
+        // of one MODEL with (`L-0B548925`, what is allowed IN a detector model) around what its
+        // own name counts; the detector-model plane's own limit is not among that data either,
+        // so it carries the figure this service publishes its detector-model plane at
+        // ([`DETECTOR_MODELS`]) rather than a number chosen here, and each is replaced the
+        // moment its own fact can be sourced (see the module header).
+        quota("Maximum actions per alarm model", 10.0)
+            .code("L-EB687A61")
+            .describe("The maximum number of actions allowed in an alarm model."),
+        quota("Detector models per input", DETECTOR_MODELS)
+            .code("L-17157277")
+            .fixed()
+            .describe("The maximum number of Detector models allowed per input."),
     ]
 }
+
+/// The detector models one plane of this service may hold.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this figure
+/// for the detector-model plane of the ACCOUNT (`L-279A67DA`), so it is the figure this
+/// service publishes a detector-model plane at rather than one row's own limit.
+const DETECTOR_MODELS: f64 = 50.0;

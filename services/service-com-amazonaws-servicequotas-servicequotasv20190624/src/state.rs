@@ -4017,6 +4017,16 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         service("outposts", "AWS Outposts", outposts_quotas()),
         service("panorama", "AWS Panorama", panorama_quotas()),
         service(
+            "payment-cryptography",
+            "AWS Payment Cryptography",
+            payment_cryptography_quotas(),
+        ),
+        service(
+            "pca-connector-ad",
+            "Private CA Connector for Active Directory",
+            pca_connector_ad_quotas(),
+        ),
+        service(
             "notifications-contacts",
             "AWS User Notifications Contacts",
             // The VALUE is the per-account email-contact quota AWS publishes for this
@@ -4181,6 +4191,20 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             ],
         ),
         service(
+            // The INCIDENT MANAGER plane of Systems Manager, a service code of its own beside
+            // `ssm` with a catalog of its own.
+            "ssm-incidents",
+            "AWS Systems Manager Incident Manager",
+            ssm_incidents_quotas(),
+        ),
+        service(
+            // The QUICKSETUP plane of Systems Manager, a service code of its own beside `ssm`
+            // with a catalog of its own.
+            "ssm-quicksetup",
+            "AWS Systems Manager - Quicksetup",
+            ssm_quicksetup_quotas(),
+        ),
+        service(
             "sso",
             "AWS IAM Identity Center (successor to AWS Single Sign-On)",
             sso_quotas(),
@@ -4231,6 +4255,13 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         ),
         service("vpc-lattice", "VPC Lattice", vpc_lattice_quotas()),
         service("wafv2", "AWS WAF", wafv2_quotas()),
+        service(
+            // The service code Connect AI agent publishes its quotas under, which is not its
+            // product name: a code is published as AWS states it.
+            "wisdom",
+            "Connect AI agent",
+            wisdom_quotas(),
+        ),
         service(
             "workmail",
             "Amazon WorkMail",

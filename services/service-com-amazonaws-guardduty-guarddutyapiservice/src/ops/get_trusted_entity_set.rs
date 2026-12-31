@@ -6,14 +6,11 @@
 //! outside the alphabet the member is constrained to is refused with the
 //! constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no record — one no create minted and one minted under another
-//! detector — is refused with the family's own
-//! absence wording under the one client-error class this operation models
-//! ([`crate::state::entity_set_not_found`]), never a hollow 200. A set whose
-//! `DeleteTrustedEntitySet` has been ACCEPTED is NOT that absence: the delete takes the
-//! set out of the detector's holdings — its update and a second delete are refused — while
-//! this read goes on reporting the deletion itself, `DELETE_PENDING` settling to the
-//! terminal `DELETED`, until the clock takes the record away.
+//! that names no set the detector holds — one no create minted, one minted under
+//! another detector and one a `DeleteTrustedEntitySet` has taken away — is refused
+//! with the family's own
+//! absence wording in the missing-resource class
+//! ([`crate::state::entity_set_not_found`]), never a hollow 200.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -89,8 +86,9 @@
 //! ## Errors
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object. The envelope
-//!   every client rejection this operation answers is carried in, an entity-set id
-//!   that resolves to no record included ([`crate::state::entity_set_not_found`]).
+//!   the client rejections this operation answers about the REQUEST are carried in; an
+//!   entity-set id that resolves to no set the detector holds is a missing resource
+//!   instead ([`crate::state::entity_set_not_found`]).
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
 
 #[allow(unused_imports)]
@@ -111,8 +109,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // The list is the model's own: `BadRequestException` (`httpError` 400) and
 // `InternalServerErrorException` (`httpError` 500)
 // (`smithy_query(operation="GetTrustedEntitySet")`). An entity-set id that resolves
-// to no record is refused under the client one, which is the envelope an SDK can
-// unmarshal for this call.
+// to no set the detector holds is answered outside that list, in the service's own
+// `ResourceNotFoundException` class ([`crate::state::entity_set_not_found`]), which
+// is what GuardDuty answers such an id with.
 #[smithy_macros::operation_error("com.amazonaws.guardduty#GetTrustedEntitySet")]
 #[derive(Debug)]
 pub enum GetTrustedEntitySetErrorModeled {
@@ -200,26 +199,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         // What the CLOCK already owed each of this detector's sets, materialised
-        // before the id is resolved: the status change a transition was due, and the
-        // removal of a record whose deletion has by now ENDED. Each was due at its own
-        // instant whether or not anybody called, so this shows no caller a store a
-        // later reader would not have seen.
+        // before the id is resolved: the status change a transition was due, which was
+        // due at that instant whether or not anybody called, so this shows no caller a
+        // store a later reader would not have seen.
         detector.settle_trusted_entity_sets(now);
-        // An id the detector holds no record for is one absence however it came to name
-        // no set: a value no create minted, one minted under another detector, and one
-        // whose retained deleted record the clock has by now taken away.
-        //
-        // A record whose delete has been ACCEPTED is NOT that absence: the delete is
-        // asynchronous, and `Status` is `@required` with `DELETE_PENDING` and `DELETED`
-        // among its members, so the deletion is REPORTED here while it runs rather than
-        // denied — exactly as the sibling uploaded-list reads report theirs. Only the
-        // WRITES treat it as a set the detector no longer holds
-        // ([`crate::state::EntitySetRecord::is_deleting`]).
+        // An id the detector holds no set for is one absence however it came to name
+        // nothing: a value no create minted, one minted under another detector, and one
+        // whose set a delete has taken away.
         let Some(set) = detector.trusted_entity_sets.get(&input.trusted_entity_set_id) else {
             // The one refusal BOTH entity-set families word an id that resolves to
             // nothing with ([`crate::state::entity_set_not_found`]) — which names
-            // neither the member nor the value — under the single client-error class
-            // this operation's own `errors` list declares.
+            // neither the member nor the value.
             return Err(crate::state::entity_set_not_found());
         };
 

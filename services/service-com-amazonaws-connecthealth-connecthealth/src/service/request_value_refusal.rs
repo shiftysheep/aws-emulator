@@ -24,18 +24,23 @@
 //! patient-insights runtime host, applied here to the other planes recorded stating it.
 //!
 //! The planes served this way are named where they are served
-//! ([`crate::service::EmulatedService::new`]): the dataset surface of the regional control
-//! plane (`/domains/{domainId}/datasets…`) and the medical-coding operations of the runtime
-//! host (`/domain/{domainId}/medical-coding-job…`, `/domain/{domainId}/feedback`). Every
-//! other plane keeps the wording its own recordings show — the subscription and domain
-//! listings state the framework's value-echoing clause for a page size outside its bound,
-//! and the patient-insights pair states the collapse its own door carries.
+//! ([`crate::service::EmulatedService::new`]): the domain CREATE of the regional control plane
+//! (`POST /domain`, every member of which is bound to the request body), the dataset surface
+//! of that same plane (`/domains/{domainId}/datasets…`) and the medical-coding operations of
+//! the runtime host (`/domain/{domainId}/medical-coding-job…`, `/domain/{domainId}/feedback`).
+//! Every other plane keeps the wording its own recordings show — the subscription and domain
+//! listings state the framework's value-echoing clause for a page size outside its bound, and
+//! the patient-insights pair states the collapse its own door carries.
 //!
-//! One member is never worded here: the `domainId` every operation of this service is scoped
-//! by, which this service states in a sentence of ITS OWN
+//! Two members are never worded here. One is the `domainId` every operation of this service is
+//! scoped by, which this service states in a sentence of ITS OWN
 //! ([`crate::service::domain_id_refusal`]) wherever it is refused. A refusal naming it is
 //! declined whole, so the layer behind the door states that sentence instead of this clause
-//! quoting half of it.
+//! quoting half of it. The other is the `tags` map the domain create carries: an entry this
+//! service does not accept is refused by the one check every operation that accepts a `TagMap`
+//! shares ([`crate::service::tag_bounds::accepted_entries`]), in that check's own sentence
+//! naming the constraint the entry broke, so a refusal naming that member is declined for the
+//! same reason.
 
 use ::aws_smithy_schema_server::{envelope, Violation, ViolationKind};
 use ::service_common::validation::SubmittedEcho;
@@ -51,6 +56,11 @@ const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 /// how a violation path spells it, since a path names a member in lowerCamel
 /// (`vendor/smithy-schema-server/src/constraints.rs`, `path::member`).
 const DOMAIN_ID_MEMBER: &str = "domainId";
+
+/// The TAG MAP member of the one operation served this way that accepts one, spelled the way
+/// this service already spells it ([`crate::service::tag_bounds::TAG_MAP_MEMBER`]) rather than
+/// a second copy of the name.
+const TAG_MAP_MEMBER: &str = super::tag_bounds::TAG_MAP_MEMBER;
 
 /// `kind` as the requirement it states about the WHOLE value.
 ///
@@ -70,14 +80,20 @@ fn stated_over_the_whole_value(kind: &ViolationKind) -> ViolationKind {
     }
 }
 
-/// Whether `violation` names the one member this service words a refusal of itself
-/// ([`crate::service::domain_id_refusal`]).
-fn names_the_domain_id(violation: &Violation) -> bool {
+/// Whether `violation` names `member` — the member a violation path OPENS with, since a path
+/// names the outermost member first and a nested one after a `.`.
+fn names_the_member(violation: &Violation, member: &str) -> bool {
     violation
         .path
         .split('.')
         .next()
-        .is_some_and(|member| member == DOMAIN_ID_MEMBER)
+        .is_some_and(|named| named == member)
+}
+
+/// Whether `violation` names the one member this service words a refusal of itself
+/// ([`crate::service::domain_id_refusal`]).
+fn names_the_domain_id(violation: &Violation) -> bool {
+    names_the_member(violation, DOMAIN_ID_MEMBER)
 }
 
 /// How these planes word a refusal of a value the request carries OUTSIDE its body: the
@@ -112,8 +128,20 @@ pub fn request_line_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Re
 /// Every class of body refusal is worded the same way, including an absent `@required`
 /// member: the sentence states nothing about the body a request carried, so there is nothing
 /// per-class for it to say.
+///
+/// One member is declined whole, for the reason the `domainId` of [`request_line_refusal`] is:
+/// a `tags` ENTRY this service does not accept is refused by the one check every operation that
+/// accepts a `TagMap` shares ([`crate::service::tag_bounds::accepted_entries`]), in that
+/// check's own sentence naming the constraint the entry broke — so the entry rule is stated the
+/// same way whichever operation carried the map, and this sentence does not pre-empt it.
 #[must_use]
 pub fn body_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
+    if refused
+        .iter()
+        .any(|(violation, _)| names_the_member(violation, TAG_MAP_MEMBER))
+    {
+        return None;
+    }
     (!refused.is_empty()).then(|| Refused {
         code: VALIDATION_EXCEPTION_CODE.to_string(),
         message: super::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE.to_string(),
@@ -319,5 +347,41 @@ mod tests {
             body_refusal(&[]).is_none(),
             "case \"no violation at all\": expected nothing stated"
         );
+    }
+
+    /// RULE: a body refusal naming the TAG MAP is left to the one entry check every operation
+    /// that accepts a `TagMap` shares, whether it names that member alone, a nested path under
+    /// it, or that member beside another.
+    #[test]
+    fn a_tag_map_refusal_is_left_to_the_shared_entry_check() {
+        let rows: Vec<(&str, Vec<(Violation, SubmittedEcho)>)> = vec![
+            (
+                "the map alone",
+                vec![violation("tags", ViolationKind::MaxLength(256), Some("v"))],
+            ),
+            (
+                "a nested path under the map",
+                vec![violation(
+                    "tags.value",
+                    ViolationKind::MaxLength(256),
+                    Some("v"),
+                )],
+            ),
+            (
+                "the map beside another member",
+                vec![
+                    violation("tags", ViolationKind::MaxLength(256), Some("v")),
+                    violation("name", ViolationKind::MaxLength(64), Some("n")),
+                ],
+            ),
+        ];
+        for (case, refused) in &rows {
+            let stated = body_refusal(refused);
+            assert!(
+                stated.is_none(),
+                "case {case:?}: expected the refusal left to the layers behind the door, got \
+                 {stated:?}"
+            );
+        }
     }
 }

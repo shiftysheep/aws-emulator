@@ -306,6 +306,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // An attribute carrying one of the two list members its shape reserves for future use
+        // asks this operation for something it does not do at all
+        // (`sqs::carries_attribute_list_values`). That is not a fault in one entry's VALUE,
+        // which fails that entry alone below — it says the operation does not carry message
+        // attribute list values, so it is one of the whole-request refusals and nothing of the
+        // batch is enqueued, exactly as `SendMessage` answers the same attribute.
+        let list_valued = input.entries.iter().any(|entry| {
+            sqs::carries_attribute_list_values(
+                entry.message_attributes.iter().flat_map(|map| map.values()),
+            ) || sqs::carries_attribute_list_values(
+                entry
+                    .message_system_attributes
+                    .iter()
+                    .flat_map(|map| map.values()),
+            )
+        });
+        if list_valued {
+            return Err(SendMessageBatchErrorModeled::UnsupportedOperation(
+                UnsupportedOperation {
+                    message: Some(sqs::attribute_list_values_message(Self::NAME)),
+                },
+            )
+            .into());
+        }
+
         // The request is one AWS would act on, so now the queue's encryption key is asked
         // about — once, because every entry goes to ONE queue: a queue encrypted with a
         // customer managed key needs KMS to generate the data key its messages are sealed

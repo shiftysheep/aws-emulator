@@ -25,6 +25,11 @@
 //! ONE validation error about one member, whatever an element or value got wrong and however
 //! many of them got it wrong.
 //!
+//! Whether the requirements are NESTED at all is a property of the collection, and one no
+//! model records: for a few list members AWS states the element's single requirement as the
+//! clause's whole requirement, with no nested list and no presence clause
+//! ([`FLAT_ELEMENT_CLAUSE_MEMBERS`], one recorded row per such member).
+//!
 //! # What is this service's and what is not
 //!
 //! Only the nested REQUIREMENT is stated here. The envelope, the member path, the value half
@@ -163,12 +168,53 @@ pub(crate) fn element_set(collection: &str) -> Option<String> {
         .rsplit_once('.')
         .map_or(collection, |(_, member)| member);
     let declared = element_constraint_set(LIST_MEMBER_SHAPES, member)?;
+    // A member whose clause AWS states FLAT states the one requirement its elements have and
+    // nothing around it ([`FLAT_ELEMENT_CLAUSE_MEMBERS`]). Every such member's element shape
+    // declares exactly ONE requirement — the recorded clause carries one and there is no
+    // evidence for how a second would be stated flat — so a row whose element shape comes to
+    // declare more falls back to the nested set rather than inventing a form, and says so in a
+    // debug build.
+    if states_a_flat_element_clause(member) {
+        debug_assert_eq!(
+            declared.len(),
+            1,
+            "a member stated flat declares one element requirement, and {member:?} declares \
+             {declared:?}"
+        );
+        if let [only] = declared.as_slice() {
+            return Some(stated_requirement(only.clone()));
+        }
+    }
     let mut requirements: Vec<String> = declared.into_iter().map(stated_requirement).collect();
     // No list this model declares is `@sparse`, so an element has to be there at all, and
     // the set states that beside the constraints its shape declares. The sentence is the
     // framework's own for an absent member, so the set spells no requirement of its own.
     requirements.push(requirement(ViolationKind::MissingRequiredMember));
     Some(element_set_requirement(&requirements))
+}
+
+/// The LIST members whose clause AWS states as the element's own requirement FLAT — no
+/// nested constraint list, and no presence requirement beside it — each named by the last
+/// segment of the member path a clause about it is stated at.
+///
+/// WHETHER the requirements of a list's elements are nested is a property of the LIST, and
+/// one no model records: two lists of this service's input surface whose elements are
+/// enumerated are refused in the two forms, so neither form can be derived from the shapes.
+/// Each row is therefore RECORDED from an AWS answer, and names the corpus unit it was
+/// recorded from; every list not named here keeps the nested set this module's header states,
+/// which is the only form there is evidence for.
+const FLAT_ELEMENT_CLAUSE_MEMBERS: &[&str] = &[
+    // `PublishLayerVersion$CompatibleRuntimes`, whose elements target the `Runtime` enum
+    // (`smithy_query(query="shape", shape="CompatibleRuntimes")`), is refused with the
+    // element's enum value set as the clause's whole requirement. Source: the answer the
+    // corpus unit `lambda.publish-layer-version-unknown-compatible-runtime-rejected` carries
+    // for an element outside that enum.
+    "compatibleRuntimes",
+];
+
+/// Whether `member` is one of [`FLAT_ELEMENT_CLAUSE_MEMBERS`].
+fn states_a_flat_element_clause(member: &str) -> bool {
+    FLAT_ELEMENT_CLAUSE_MEMBERS.contains(&member)
 }
 
 /// One requirement of an element shape, as this service states it: the sentence is the
@@ -552,6 +598,42 @@ mod tests {
                 "case {collection:?}: expected {expected:?}, got {stated:?}"
             );
         }
+    }
+
+    /// RULE: a member of [`FLAT_ELEMENT_CLAUSE_MEMBERS`] states its elements' single
+    /// requirement as the clause's whole requirement — no nesting, and no presence clause —
+    /// while every other member of the same operation's input keeps the nested set.
+    ///
+    /// The value set itself is the element shape's own and is pinned on the wire in
+    /// `tests/all/collection_element_refusals.rs`; what is pinned here is the FORM, over the
+    /// member recorded in that form and over a member of the same surface that is not.
+    #[test]
+    fn a_member_recorded_flat_states_its_elements_requirement_alone() {
+        let flat = element_set("compatibleRuntimes").unwrap_or_default();
+        assert!(
+            flat.starts_with("Member must satisfy enum value set: [") && flat.ends_with(']'),
+            "expected the element's own requirement alone, got {flat:?}"
+        );
+        for around in [
+            "Member must satisfy constraint: [",
+            &requirement(ViolationKind::MissingRequiredMember),
+        ] {
+            assert!(
+                !flat.contains(around),
+                "expected no {around:?} around the flat requirement, got {flat:?}"
+            );
+        }
+        // The same reading of the same shapes states every other member's set nested, so the
+        // row is the exception and not the rule.
+        let nested = element_set("architectures").unwrap_or_default();
+        assert!(
+            nested.starts_with("Member must satisfy constraint: [")
+                && nested.ends_with(&format!(
+                    "{}]",
+                    requirement(ViolationKind::MissingRequiredMember)
+                )),
+            "expected the nested set for a member stated in the other form, got {nested:?}"
+        );
     }
 
     /// RULE: a MAP member's nested set is the value shape's whole declared set, each

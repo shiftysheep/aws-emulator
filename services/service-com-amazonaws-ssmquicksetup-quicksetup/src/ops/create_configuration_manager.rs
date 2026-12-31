@@ -118,12 +118,13 @@ impl From<CreateConfigurationManagerErrorModeled> for CreateConfigurationManager
 ///
 /// `ConfigurationDefinitionsInputList` is `@required` but carries no modelled length,
 /// so an EMPTY list reaches the handler: a configuration manager is the deployment of
-/// its definitions, so one with none to deploy is refused. Each definition's `Type`
-/// must name a configuration type this service offers, because that is what selects
-/// the service-owned template the definition deploys
-/// (`crate::state::quick_setup_type_rejection`); its `TypeVersion` is resolved against
-/// that same catalog in the handler, once the type is known to be published
-/// (`crate::state::resolve_type_version`). The deployment targets a definition's
+/// its definitions, so one with none to deploy is refused. A definition's `Type` is NOT
+/// judged here: the model constrains it by its `@pattern` alone, declares no "unknown
+/// type" error for it, and recorded behaviour shows a definition naming a type outside
+/// the published catalog accepted — so what a definition is judged on is the parameters
+/// it provides. Its `TypeVersion` is resolved in the handler against the versions its
+/// own type publishes (`crate::state::resolve_type_version`). The deployment targets a
+/// definition's
 /// parameters name must be servable, because each targeted account and Region pair
 /// becomes a stored configuration, and it must provide every parameter the table
 /// documented for its own `Type` requires of it, because the definition deploys that
@@ -140,9 +141,9 @@ impl From<CreateConfigurationManagerErrorModeled> for CreateConfigurationManager
 ///
 /// The `IAMRoleArn` form of `LocalDeploymentAdministrationRoleArn` is NOT one of these:
 /// it is a VALUE CONSTRAINT on a member — one the model states as an `@arnReference`
-/// rather than as a `@pattern` the boundary could enforce — so it is restated in the
-/// boundary layer's own words and shape instead ([`role_arn_rejection`]), and ahead of
-/// every rule here.
+/// rather than as a `@pattern` the boundary could enforce — so it is applied where every
+/// other constraint on a member's value is, in front of this handler and counted in the
+/// same envelope ([`crate::service::request_constraints`]).
 fn definitions_rejection(input: &CreateConfigurationManagerInput) -> Option<String> {
     if input.configuration_definitions.is_empty() {
         return Some(crate::state::NO_CONFIGURATION_DEFINITIONS_MESSAGE.to_string());
@@ -166,20 +167,6 @@ fn definitions_rejection(input: &CreateConfigurationManagerInput) -> Option<Stri
                     "ConfigurationDefinitions.Parameters",
                     definition.parameters.len(),
                     crate::state::MAX_PARAMETERS,
-                )
-            })
-    })
-    .or_else(|| {
-        // `Type` resolves a service-owned template, so only a type this service
-        // publishes can be deployed; the catalog `ListQuickSetupTypes` answers is the
-        // accepted set, and `crate::state` is the one place that rule lives.
-        input
-            .configuration_definitions
-            .iter()
-            .find_map(|definition| {
-                crate::state::quick_setup_type_rejection(
-                    "ConfigurationDefinitions.Type",
-                    &definition.r#type,
                 )
             })
     })
@@ -242,40 +229,6 @@ fn definitions_rejection(input: &CreateConfigurationManagerInput) -> Option<Stri
     })
 }
 
-/// Why a definition's `LocalDeploymentAdministrationRoleArn` is unacceptable, or `None`
-/// when every definition this create carries names a role ARN of the form that member's
-/// shape requires.
-///
-/// `LocalDeploymentAdministrationRoleArn` is an `IAMRoleArn`, whose `@arnReference` to
-/// `AWS::IAM::Role` the model states with no `@pattern` to enforce it;
-/// `crate::state::iam_role_arn_rejection` is the one place that rule lives, shared with
-/// every other `IAMRoleArn` member of this service, and it states the refusal in the
-/// boundary layer's own envelope — so the member is named by its VALIDATION PATH, which
-/// for a member of a list element carries that element's 1-based position and the
-/// collection step (`aws_smithy_schema_server::constraints::path`), exactly as the
-/// centralized walk spells the path of a modelled constraint on the same member.
-fn role_arn_rejection(input: &CreateConfigurationManagerInput) -> Option<String> {
-    input
-        .configuration_definitions
-        .iter()
-        .enumerate()
-        .filter_map(|(index, definition)| {
-            definition
-                .local_deployment_administration_role_arn
-                .as_deref()
-                .map(|arn| (index, arn))
-        })
-        .find_map(|(index, arn)| {
-            crate::state::iam_role_arn_rejection(
-                &format!(
-                    "configurationDefinitions.{}.member.localDeploymentAdministrationRoleArn",
-                    index + 1
-                ),
-                arn,
-            )
-        })
-}
-
 /// The `CreateConfigurationManager` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -333,7 +286,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // centralized walk has already refused anything outside them with a 400
         // `ValidationException` before this body runs. What is checked here is what the
         // model cannot say: that the list carries at least one definition, that every
-        // `Type` names a configuration type this service actually offers, and that no
+        // definition provides the parameters its deployment needs, and that no
         // caller-sized collection the model gives no length may grow the store without
         // bound.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -350,18 +303,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // parameters name, which the check below requires it to name.
         let region = crate::state::request_region(ctx.parts());
         let account = ::engine::emulator_account_id().to_string();
-
-        // A restatement of a VALUE CONSTRAINT travels in the shape the boundary layer
-        // states every other one of this endpoint's in — whose single member is the
-        // lowercase `message` such a refusal carries — rather than in this service's own
-        // modelled `ValidationException`, which carries the sentences of the service's
-        // OWN rules below. It is asked FIRST, for the same reason: a constraint on a
-        // member's value is judged where every other constraint of this endpoint is, ahead
-        // of the service's own rules — which is also the order `UpdateConfigurationDefinition`
-        // asks the two in, so the two write paths answer one request alike.
-        if let Some(why) = role_arn_rejection(&input) {
-            return Err(crate::scaffolded::Scaffolded::validation(why));
-        }
 
         if let Some(why) = definitions_rejection(&input) {
             return Err(CreateConfigurationManagerErrorModeled::ValidationException(
@@ -393,11 +334,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A definition's `TypeVersion` names one shipped revision of the
         // service-owned template its `Type` deploys, so it is resolved against the
-        // published catalog the way the type itself is: a version the type publishes
-        // (or the `LATEST` alias, or none at all) resolves to the published version
-        // the definition is deployed at, and anything else is refused. Resolved for
-        // every definition BEFORE the store lock is taken, so a create naming one
-        // unpublished version stores nothing at all.
+        // published catalog: a version the type publishes (or the `LATEST` alias, or
+        // none at all) resolves to the published version the definition is deployed
+        // at. Resolved for every definition BEFORE the store lock is taken.
         let resolved_versions = match input
             .configuration_definitions
             .iter()

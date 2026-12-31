@@ -14,8 +14,8 @@
 //! An `arn` no plan is stored under, and a stored plan the Region the call reached is not
 //! one of, are one refusal — from that Region there is no such plan to report — answered
 //! with the modelled `ResourceNotFoundException` and its message at
-//! [`crate::state::IN_REGION_NOT_FOUND_STATUS`], the status this service answers a
-//! Region-scoped read's unresolvable `arn` with.
+//! [`crate::state::PLAN_READ_NOT_FOUND_STATUS`], the status this service answers a plan
+//! read's unresolvable `arn` with.
 //!
 //! Nothing Region-specific lives in the `Plan` shape itself (every member of it is a
 //! property of the global plan — its ARN carries an empty Region segment), so the
@@ -62,7 +62,7 @@
 //!   action. HTTP Status Code: 403
 //! * `ResourceNotFoundException` (HTTP 404) — The specified resource was not found. HTTP
 //!   Status Code: 404. This Region-scoped read answers it at
-//!   [`crate::state::IN_REGION_NOT_FOUND_STATUS`] instead — see the error channel below.
+//!   [`crate::state::PLAN_READ_NOT_FOUND_STATUS`] instead — see the error channel below.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -95,91 +95,12 @@ pub enum GetPlanInRegionErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::get_plan_in_region::GetPlanInRegionError`).
 ///
-/// Two variants, because the status is not always the one the model gives the shape:
-/// [`Self::Scaffolded`] is the usual channel (a modelled error, the 501, or a refusal the
-/// model cannot express), rendered exactly as every other operation renders it, and
-/// [`Self::AtStatus`] is a modelled error this service answers at a status of its own —
-/// the shape, its `__type` and its message stay the modelled ones.
-#[derive(Debug)]
-pub enum GetPlanInRegionError {
-    /// A modelled error, the scaffold 501, or a handler refusal, at the status the model
-    /// gives its shape.
-    Scaffolded(crate::scaffolded::Scaffolded<GetPlanInRegionErrorModeled>),
-    /// A modelled error at the HTTP status THIS service answers it with.
-    AtStatus(GetPlanInRegionErrorModeled, u16),
-}
-
-impl GetPlanInRegionError {
-    /// The refusal of an `arn` this read cannot resolve a plan from, in the Region the
-    /// call reached: the modelled `ResourceNotFoundException` and its message, at
-    /// [`crate::state::IN_REGION_NOT_FOUND_STATUS`].
-    pub fn not_resolvable_in_region(arn: &str) -> Self {
-        Self::AtStatus(
-            GetPlanInRegionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::plan_not_found_message(arn),
-            }),
-            crate::state::IN_REGION_NOT_FOUND_STATUS,
-        )
-    }
-}
-
-impl ::std::fmt::Display for GetPlanInRegionError {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match self {
-            Self::Scaffolded(error) => write!(f, "{error}"),
-            Self::AtStatus(error, _) => write!(f, "{error}"),
-        }
-    }
-}
-
-impl ::std::error::Error for GetPlanInRegionError {
-    fn source(&self) -> Option<&(dyn ::std::error::Error + 'static)> {
-        match self {
-            Self::Scaffolded(error) => error.source(),
-            Self::AtStatus(error, _) => error.source(),
-        }
-    }
-}
-
-/// Every method delegates to the modelled error the active variant carries, so the wire
-/// shape, the error code and the message are the model's in both variants; only
-/// [`Self::AtStatus`] answers a status of the service's own.
-impl smithy_server_runtime::OperationError for GetPlanInRegionError {
-    fn as_serializable(&self) -> &dyn ::aws_smithy_schema::serde::SerializableStruct {
-        match self {
-            Self::Scaffolded(error) => error.as_serializable(),
-            Self::AtStatus(error, _) => error.as_serializable(),
-        }
-    }
-
-    fn variant_schema(&self) -> &'static ::aws_smithy_schema::Schema {
-        match self {
-            Self::Scaffolded(error) => error.variant_schema(),
-            Self::AtStatus(error, _) => error.variant_schema(),
-        }
-    }
-
-    fn shape_name(&self) -> &'static str {
-        match self {
-            Self::Scaffolded(error) => error.shape_name(),
-            Self::AtStatus(error, _) => error.shape_name(),
-        }
-    }
-
-    fn http_status(&self) -> u16 {
-        match self {
-            Self::Scaffolded(error) => error.http_status(),
-            Self::AtStatus(_, status) => *status,
-        }
-    }
-
-    fn query_error_code(&self) -> Option<&'static str> {
-        match self {
-            Self::Scaffolded(error) => error.query_error_code(),
-            Self::AtStatus(error, _) => error.query_error_code(),
-        }
-    }
-}
+/// The wrapper is [`crate::service::refusal_status::RefusalAtStatus`], the channel the
+/// reads of a plan share: this operation answers one refusal — an `arn` it resolves no
+/// plan from, in the Region the call reached — at a status of this service's own, and
+/// everything else at the status the model gives its shape.
+pub type GetPlanInRegionError =
+    crate::service::refusal_status::RefusalAtStatus<GetPlanInRegionErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -261,7 +182,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One resolution step for the whole Region-scoped read: an `arn` no plan is
         // stored under and a stored plan this Region is not one of are the same refusal.
         let Some(record) = store.plan_available_in_region(&input.arn, &region) else {
-            return Err(GetPlanInRegionError::not_resolvable_in_region(&input.arn));
+            // The modelled shape, `__type` and sentence, at the status this service
+            // answers a plan read's unresolvable ARN with.
+            return Err(GetPlanInRegionError::plan_not_found(
+                GetPlanInRegionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::plan_not_found_message(&input.arn),
+                }),
+            ));
         };
         Ok(GetPlanInRegionOutput {
             plan: Some(record.as_plan()),

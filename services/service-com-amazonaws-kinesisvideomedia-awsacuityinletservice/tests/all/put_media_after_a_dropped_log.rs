@@ -27,7 +27,7 @@ use service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader as archived_
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::get_media::split_payload;
+use crate::get_media::{issued_fragment_number, split_payload};
 use crate::put_media_ingest::{cluster, ingest_headers, Container};
 
 /// The region every request in this suite is signed for.
@@ -301,10 +301,11 @@ fn session(first_millis: u64, count: usize, marker: u8) -> Container {
     )
 }
 
-/// The decimal fragment numbers `count` fragments minted from `first` carry.
-fn numbers(first: u64, count: usize) -> Vec<String> {
+/// The fragment numbers the stream `arn` names issues for `count` fragments minted from the
+/// position `first`.
+fn numbers(arn: &str, first: u64, count: usize) -> Vec<String> {
     (0..count)
-        .map(|at| (first + at as u64).to_string())
+        .map(|at| issued_fragment_number(arn, first + at as u64))
         .collect()
 }
 
@@ -383,9 +384,9 @@ async fn media_produced_after_a_dropped_log_continues_the_streams_fragment_numbe
         let before_numbers = persisted_fragment_numbers(case, &first);
         assert_eq!(
             before_numbers,
-            numbers(1, row.before),
+            numbers(&arn, 1, row.before),
             "case {case:?}: expected the first session's fragments {:?}, got {before_numbers:?}",
-            numbers(1, row.before)
+            numbers(&arn, 1, row.before)
         );
 
         // Produce to further streams until this store's ceiling drops this stream's log.
@@ -436,7 +437,7 @@ async fn media_produced_after_a_dropped_log_continues_the_streams_fragment_numbe
             text(&second)
         );
         let after_numbers = persisted_fragment_numbers(case, &second);
-        let expected_after = numbers(row.before as u64 + 1, row.after);
+        let expected_after = numbers(&arn, row.before as u64 + 1, row.after);
         assert_eq!(
             after_numbers, expected_after,
             "case {case:?}: expected the fragments after the drop to carry \
@@ -552,8 +553,9 @@ async fn the_received_fragment_number_survives_a_dropped_log() {
             .expect("a registered stream reports the number its next fragment takes")
     };
     assert_eq!(
-        reported, "3",
-        "case \"after the drop\": expected the stream's numbering to stand at 3, \
+        reported,
+        issued_fragment_number(&arn, 3),
+        "case \"after the drop\": expected the stream's numbering to stand at position 3, \
          got {reported:?}"
     );
     assert!(

@@ -526,10 +526,11 @@ async fn max_results_is_honoured_inside_the_modelled_range() {
     }
 }
 
-/// A `nextToken` that is a catalog key resumes the scan at that key; one this service
-/// never minted is refused with a 400 `ValidationException`.
+/// A `nextToken` is OPAQUE continuation state: a catalog key resumes the scan at that
+/// key, and a token this service never minted resumes at the first key at or after it
+/// rather than being refused for its provenance.
 #[tokio::test]
-async fn next_token_resumes_at_a_catalog_key_and_refuses_anything_else() {
+async fn next_token_resumes_at_the_catalog_key_at_or_after_it() {
     let emulator = Emulator::new();
     let listed = summaries("the whole catalog", &list(&emulator, REGION, "").await);
     let all_keys = keys(&listed);
@@ -547,8 +548,10 @@ async fn next_token_resumes_at_a_catalog_key_and_refuses_anything_else() {
         );
     }
 
-    // A token this service never issued is refused, including ones the modelled
-    // `NextToken` pattern (`^[a-zA-Z_0-9-=+/]*$`) itself admits.
+    // A token this service never issued — including ones the modelled `NextToken`
+    // pattern (`^[a-zA-Z_0-9-=+/]*$`) admits that are no catalog key at all — is read
+    // the same way: the page is the suffix of the catalog from the first key at or
+    // after it, and nothing about where the token came from is refused.
     for token in [
         "liveramp",
         "liveramp/assignment/EXTRA",
@@ -558,15 +561,20 @@ async fn next_token_resumes_at_a_catalog_key_and_refuses_anything_else() {
     ] {
         let reply = list(&emulator, REGION, &format!("?nextToken={token}")).await;
         assert_eq!(
-            reply.status, 400,
-            "case {token:?}: a token this service never issued must be refused, got {reply:?}"
+            reply.status, 200,
+            "case {token:?}: a constraint-satisfying token must be served, got {reply:?}"
         );
-        assert!(
-            reply
-                .error_code
-                .as_deref()
-                .is_some_and(|code| code.contains("ValidationException")),
-            "case {token:?}: the refusal is a ValidationException, got {reply:?}"
+        let resumed = summaries(token, &reply);
+        let suffix: Vec<String> = all_keys
+            .iter()
+            .filter(|key| key.as_str() >= token)
+            .cloned()
+            .collect();
+        assert_eq!(
+            keys(&resumed),
+            suffix,
+            "case {token:?}: the page must be the catalog from the first key at or after \
+             the token, got {resumed:?}"
         );
     }
 }

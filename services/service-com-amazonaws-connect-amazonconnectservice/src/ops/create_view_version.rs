@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateViewVersion
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateViewVersion`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED. Publishes the working copy of a view as its next version — "versions are
+//! immutable and monotonically increasing", and a working copy identical to the newest
+//! published version publishes nothing and answers that version
+//! ([`crate::state::ViewRecord::publish`]).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateViewVersion::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Everything reported is the stored record: the version number is the count of versions the
+//! view holds and the content is the one the view was created or updated with.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +166,99 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateViewVersion` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateViewVersionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateViewVersion"))
+        let _ = ctx;
+        // The path label is judged BEFORE any state is resolved, by the one rule every
+        // operation whose addressed resource lives inside an instance applies
+        // (`crate::state::instance_label_refusal`).
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(CreateViewVersionErrorModeled::InvalidRequestException(refusal).into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(instance) = store.instances.get_mut(&input.instance_id) else {
+            return Err(not_found());
+        };
+        // "Both ViewArn and ViewId can be used": the label is read by the one reader of a
+        // view's identifier (`crate::state::view_label_target`), so every operation of this
+        // plane resolves the same forms.
+        let Some((view_id, _)) = crate::state::view_label_target(&input.view_id) else {
+            return Err(not_found());
+        };
+        let view_id = view_id.to_string();
+        let Some(view) = instance.views.get_mut(&view_id) else {
+            return Err(not_found());
+        };
+
+        // "An error is displayed if the supplied ViewContentSha256 is different from the
+        // ViewContentSha256 of the $LATEST alias": the checksum states which published content
+        // the caller believes it is publishing over, so one that names another content — or
+        // any content at all on a view nothing has published — refuses the publish, and
+        // nothing is written. The parameter is optional, so a request carrying none publishes
+        // whatever the view holds.
+        if let Some(expected) = input.view_content_sha256.as_deref() {
+            let published = view
+                .content_for(crate::state::ViewContentView::Latest)
+                .map(|(content, _)| content.sha256());
+            if published.as_deref() != Some(expected) {
+                return Err(CreateViewVersionErrorModeled::InvalidParameterException(
+                    crate::state::invalid_parameter(VIEW_CONTENT_SHA256_PARAMETER),
+                )
+                .into());
+            }
+        }
+
+        // The store is bounded: a version is immutable and kept for the life of its view, so a
+        // publish that would grow this view's version list past the quota is refused rather
+        // than served, exactly as the create of a view refuses one past the instance's.
+        if !view.has_version_room() {
+            return Err(CreateViewVersionErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(crate::state::LIMIT_EXCEEDED_MESSAGE.to_string()),
+                    // The modelled `Reason` is a union of the attached-file reasons
+                    // (`smithy_query(query="shape",shape="ServiceQuotaExceededExceptionReason")`),
+                    // none of which is about a view, so this refusal states none.
+                    reason: None,
+                },
+            )
+            .into());
+        }
+
+        view.publish(input.version_description, now)
+            .and_then(|version| view.to_view(crate::state::ViewContentView::Version(version)))
+            .map(|view| CreateViewVersionOutput { view: Some(view) })
+            .ok_or_else(nothing_published)
     }
+}
+
+/// The member the expected checksum travels in, as the model spells it
+/// (`smithy_query(query="operation",operation="CreateViewVersion")` -> `ViewContentSha256`):
+/// what a refusal of that member names.
+const VIEW_CONTENT_SHA256_PARAMETER: &str = "ViewContentSha256";
+
+/// The modelled `InvalidRequestException` (HTTP 400) a publish of a view that has published no
+/// content at all is refused with: a version is a snapshot of the `$LATEST` alias, so a view
+/// whose content has only ever been SAVED has nothing for this call to publish, and the
+/// request is the one this service cannot act on ([`crate::state::invalid_request`]).
+fn nothing_published() -> CreateViewVersionError {
+    CreateViewVersionErrorModeled::InvalidRequestException(crate::state::invalid_request()).into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an identifier that resolved to no
+/// instance or no view of it is refused with: this service's fixed not-found sentence, as
+/// every operation whose addressed resource lives INSIDE an instance words it
+/// ([`crate::state::resource_not_found`]).
+fn not_found() -> CreateViewVersionError {
+    CreateViewVersionErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        .into()
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for an engine that does not carry this
+/// service's store at all.
+fn store_unavailable() -> CreateViewVersionError {
+    CreateViewVersionErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
 }

@@ -20,6 +20,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_arcregionswitch_arcregionswitch::state;
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
 use crate::plan_lifecycle::{call, error_code, error_message, router, ACCOUNT};
@@ -179,14 +180,17 @@ async fn an_unreachable_store_is_a_server_fault_for_every_operation() {
 
 /// RULE, the other way round: the 500 is about the store and nothing else — on an engine
 /// that DOES carry this service's store, the same requests are judged on their own merits,
-/// so a plan nothing holds is the client's 404 rather than a server fault.
+/// so a plan nothing holds is the client's not-found refusal rather than a server fault.
 #[tokio::test]
 async fn a_reachable_store_answers_the_same_requests_on_their_own_merits() {
     let router = router();
     let plan = plan_arn();
-    // Operations that address a plan by ARN. The Region-scoped reads are left out: this
-    // service answers a plan absent from the Region the call reached at its own status,
-    // which tests/all/in_region_unresolvable_plan.rs pins.
+    // Operations that address a plan by ARN, each with the status its own class answers
+    // the refusal at: the READS of a plan at the status this service answers a plan read's
+    // unresolvable ARN with, the read addressed at an execution at the status the error
+    // shape's `@httpError` names. The Region-scoped reads are left out: which ARNs they
+    // resolve depends on the Region the call reached, which
+    // tests/all/in_region_unresolvable_plan.rs pins.
     let rows: Vec<(&str, Value)> = vec![
         ("GetPlanEvaluationStatus", json!({"planArn": plan})),
         ("GetPlan", json!({"arn": plan})),
@@ -199,9 +203,10 @@ async fn a_reachable_store_answers_the_same_requests_on_their_own_merits() {
     ];
     for (operation, request) in rows {
         let (status, body) = call(&router, operation, &request).await;
+        let expected = state::plan_not_found_status(operation);
         assert_eq!(
-            status, 404,
-            "case {operation:?}: expected 404, got {status} with {body}"
+            status, expected,
+            "case {operation:?}: expected {expected}, got {status} with {body}"
         );
         let code = error_code(&body);
         assert_eq!(

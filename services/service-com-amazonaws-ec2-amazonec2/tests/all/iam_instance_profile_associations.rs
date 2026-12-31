@@ -1344,19 +1344,24 @@ async fn seeded_association_ids(
 }
 
 #[tokio::test]
-async fn the_describe_holds_max_results_to_its_published_range() {
+async fn the_describe_holds_max_results_to_the_window_it_serves() {
     // The rows span the range the model publishes for this operation's page size —
     // `DescribeIamInstanceProfileAssociationsMaxResults`, range 5..1000
     // (`smithy_query(query="shape",shape="DescribeIamInstanceProfileAssociationsMaxResults")`)
     // — at each published bound, inside it, one past each bound, and at two values no page
     // size can take. `inside` is whether the value is one the operation admits.
+    //
+    // The service behind this read holds a request to NEITHER end of that published range: a page
+    // size outside it is answered with the nearest page the read pages with rather than refused
+    // (`crate::served_page_sizes` holds that whole rule), so the rows past each bound are served
+    // too. A value that is no page size at all — a negative one — is still refused.
     let rows: [(&str, &str, bool); 7] = [
-        ("one below the published minimum", "4", false),
+        ("one below the published minimum", "4", true),
         ("the published minimum", "5", true),
         ("inside the published range", "640", true),
         ("the published maximum", "1000", true),
-        ("one above the published maximum", "1001", false),
-        ("a page of none", "0", false),
+        ("one above the published maximum", "1001", true),
+        ("a page of none", "0", true),
         ("a negative page size", "-1", false),
     ];
 
@@ -1372,7 +1377,7 @@ async fn the_describe_holds_max_results_to_its_published_range() {
         if inside {
             assert_eq!(
                 status, 200,
-                "case {case:?}: MaxResults={max_results} is inside the published range, got \
+                "case {case:?}: MaxResults={max_results} is a page size this read serves, got \
                  {status}: {body}"
             );
             assert_eq!(
@@ -1390,7 +1395,7 @@ async fn the_describe_holds_max_results_to_its_published_range() {
         } else {
             assert_eq!(
                 status, 400,
-                "case {case:?}: MaxResults={max_results} is outside the published range, got \
+                "case {case:?}: MaxResults={max_results} is no page size this read serves, got \
                  {status}: {body}"
             );
             assert_eq!(

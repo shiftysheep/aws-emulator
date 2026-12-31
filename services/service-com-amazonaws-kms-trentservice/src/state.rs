@@ -68,6 +68,7 @@ mod key_agreement;
 mod key_identifier_scope;
 mod key_policy_quota;
 mod macs;
+mod ml_dsa;
 mod ml_kem;
 mod multi_region;
 mod pagination;
@@ -90,6 +91,7 @@ pub use key_agreement::*;
 pub use key_identifier_scope::*;
 pub use key_policy_quota::*;
 pub use macs::*;
+pub use ml_dsa::*;
 pub use ml_kem::*;
 pub use multi_region::*;
 pub use pagination::*;
@@ -230,6 +232,16 @@ pub const ORIGIN_AWS_KMS: &str = "AWS_KMS";
 /// no key material (for imported key material), set this value to EXTERNAL"
 /// (`smithy_query(query="doc",shape="CreateKeyRequest",member="Origin")`).
 pub const ORIGIN_EXTERNAL: &str = "EXTERNAL";
+
+/// The `OriginType` of a key whose key material lives in the CloudHSM cluster behind an
+/// CloudHSM custom key store: "for a KMS key in an CloudHSM key store, the value is
+/// AWS_CLOUDHSM" (`smithy_query(query="shape",shape="OriginType")`, whose declared values
+/// these constants name).
+pub const ORIGIN_AWS_CLOUDHSM: &str = "AWS_CLOUDHSM";
+
+/// The `OriginType` of a key whose key material is an external key in the external key
+/// manager behind an external key store's proxy. See [`ORIGIN_AWS_CLOUDHSM`].
+pub const ORIGIN_EXTERNAL_KEY_STORE: &str = "EXTERNAL_KEY_STORE";
 
 /// The `KeyManagerType` of a key the customer created, as opposed to an
 /// AWS managed key, from `smithy_query(shape="KeyManagerType")`.
@@ -2735,6 +2747,11 @@ impl Cmk {
         if let Some(pair) = self.material.ml_kem() {
             return pair.public_key_spki();
         }
+        // A post-quantum signing key's public half is the verification key of the pair this
+        // store holds, read from that pair the same way.
+        if let Some(pair) = self.material.ml_dsa() {
+            return pair.public_key_spki();
+        }
         public_key_spki(&self.key_spec, self.material.private_key_pkcs8()?)
     }
 
@@ -3486,7 +3503,9 @@ pub enum RotationConfigRefusal {
     /// operation", carrying the `message` KMS words that refusal with.
     ///
     /// A key whose KIND cannot rotate is refused with the error code ALONE
-    /// ([`unsupported_rotation_message`]); a key that is a member of a multi-Region
+    /// ([`unsupported_rotation_message`]); a key whose key material did not come from KMS
+    /// is refused with the sentence [`invalid_origin_message`] builds, which names the key
+    /// and the origin that is not valid here; and a key that is a member of a multi-Region
     /// set and is not the member the property belongs on is refused with the sentence
     /// [`multi_region_replica_message`] builds, which names the key and the operation
     /// so the caller knows which key to call instead.
@@ -3523,6 +3542,20 @@ pub fn multi_region_replica_message(key_arn: &str, operation: &str) -> String {
     format!("{key_arn} is a multi-region replica key which is not valid for {operation}.")
 }
 
+/// How KMS words its refusal of a request aimed at a key whose key material does not come
+/// from KMS, for an operation that only a key KMS generated the material of is valid for:
+/// the key's own ARN, the origin of its material, and that this origin is not valid here.
+///
+/// The variable parts are the key's ARN and its `Origin`, both read from the key record,
+/// so the sentence names the key that was refused and WHY — which is what distinguishes
+/// this refusal from the one a key whose KIND cannot perform the operation earns, which
+/// carries the error code alone ([`unsupported_rotation_message`]). One function for the
+/// whole service, so no two operations word it differently.
+#[must_use]
+pub fn invalid_origin_message(key_arn: &str, origin: &str) -> String {
+    format!("{key_arn} origin is {origin} which is not valid for this operation.")
+}
+
 /// Whether `key` is one whose automatic key rotation schedule a caller may set or
 /// clear, and which refusal reports it when it is not.
 ///
@@ -3551,10 +3584,20 @@ pub fn check_rotation_configurable(
     // origin of its material, never from one spec's name: an asymmetric key and an
     // HMAC key are not symmetric encryption keys, and a key whose material did not
     // come from KMS is a key with imported key material.
-    if !key.is_symmetric_encryption() || key.origin != ORIGIN_AWS_KMS {
+    //
+    // The two are DIFFERENT refusals on the wire, because they are different facts about
+    // the key: a key whose KIND cannot rotate carries no message at all, while a key of
+    // the right kind whose material did not come from KMS is refused with the sentence
+    // naming that key and the origin its material has ([`invalid_origin_message`]).
+    if !key.is_symmetric_encryption() {
         return Err(RotationConfigRefusal::Unsupported(
             unsupported_rotation_message(),
         ));
+    }
+    if key.origin != ORIGIN_AWS_KMS {
+        return Err(RotationConfigRefusal::Unsupported(Some(
+            invalid_origin_message(&key.arn, &key.origin),
+        )));
     }
 
     // "The KMS key that you use for this operation must be in a compatible key
@@ -3674,7 +3717,9 @@ impl KeySpecProfile {
         match self.material {
             MaterialKind::Aes256 => "symmetric",
             MaterialKind::Hmac(_) => "HMAC",
-            MaterialKind::KeyPair | MaterialKind::MlKemKeyPair => "asymmetric",
+            MaterialKind::KeyPair | MaterialKind::MlKemKeyPair | MaterialKind::MlDsaKeyPair => {
+                "asymmetric"
+            }
         }
     }
 }
@@ -3696,6 +3741,11 @@ pub enum MaterialKind {
     /// [`MlKemKeyPair::generate`]). Held apart from [`Self::KeyPair`] because its
     /// private half is the mechanism's own key object rather than a PKCS#8 encoding.
     MlKemKeyPair,
+    /// An ML-DSA key pair, of the parameter set the spec names (see
+    /// [`MlDsaKeyPair::generate`]). Held apart from [`Self::KeyPair`] for the same reason
+    /// the key-encapsulation pair is: its private half is the signature scheme's own key
+    /// object rather than a PKCS#8 encoding.
+    MlDsaKeyPair,
 }
 
 impl MaterialKind {
@@ -3708,7 +3758,7 @@ impl MaterialKind {
         match self {
             Self::Aes256 => Some(MATERIAL_LEN),
             Self::Hmac(len) => Some(*len),
-            Self::KeyPair | Self::MlKemKeyPair => None,
+            Self::KeyPair | Self::MlKemKeyPair | Self::MlDsaKeyPair => None,
         }
     }
 }
@@ -3762,6 +3812,13 @@ pub enum KeyMaterial {
     /// key it was replicated from, which is what makes a ciphertext encapsulated in one
     /// Region decapsulate in another.
     MlKem(::std::sync::Arc<MlKemKeyPair>),
+    /// The ML-DSA key pair of a post-quantum SIGNING KMS key, held as the signature
+    /// scheme's own key objects ([`MlDsaKeyPair`]) rather than as bytes, so the private
+    /// half cannot be handed out: the only way out of it is the public verification key.
+    ///
+    /// Behind an `Arc` for the same reason the key-encapsulation pair is: a multi-Region
+    /// replica key holds the SAME pair as the primary key it was replicated from.
+    MlDsa(::std::sync::Arc<MlDsaKeyPair>),
     /// No key material, because the caller asked for a key with none: "To create a
     /// KMS key with no key material (for imported key material), set this value to
     /// EXTERNAL"
@@ -3795,6 +3852,7 @@ impl KeyMaterial {
             | Self::KeyPairNotGenerated
             | Self::PrivateKeyPkcs8(_)
             | Self::MlKem(_)
+            | Self::MlDsa(_)
             | Self::AwaitingImport => None,
         }
     }
@@ -3809,6 +3867,7 @@ impl KeyMaterial {
             | Self::Hmac(_)
             | Self::KeyPairNotGenerated
             | Self::MlKem(_)
+            | Self::MlDsa(_)
             | Self::AwaitingImport => None,
         }
     }
@@ -3823,6 +3882,21 @@ impl KeyMaterial {
             | Self::Hmac(_)
             | Self::KeyPairNotGenerated
             | Self::PrivateKeyPkcs8(_)
+            | Self::MlDsa(_)
+            | Self::AwaitingImport => None,
+        }
+    }
+
+    /// The ML-DSA key pair behind a post-quantum signing KMS key, or `None` for material of
+    /// any other kind — the one seam the public-key download reaches that pair through.
+    pub fn ml_dsa(&self) -> Option<&MlDsaKeyPair> {
+        match self {
+            Self::MlDsa(pair) => Some(pair),
+            Self::Aes256(_)
+            | Self::Hmac(_)
+            | Self::KeyPairNotGenerated
+            | Self::PrivateKeyPkcs8(_)
+            | Self::MlKem(_)
             | Self::AwaitingImport => None,
         }
     }
@@ -3842,6 +3916,8 @@ impl KeyMaterial {
             // Derived from the pair's PUBLIC half, so the private key is fed to nothing
             // but the mechanism itself.
             Self::MlKem(pair) => return pair.digest(),
+            // The same, for the signature scheme's own key objects.
+            Self::MlDsa(pair) => return pair.digest(),
             Self::KeyPairNotGenerated | Self::AwaitingImport => return None,
         };
         Some(sha256_hex(&[b"kms-key-material\0", kind, b"\0", bytes]))
@@ -3860,7 +3936,9 @@ impl KeyMaterial {
         match kind {
             MaterialKind::Aes256 => Some(Self::Aes256(bytes.try_into().ok()?)),
             MaterialKind::Hmac(_) => Some(Self::Hmac(bytes.to_vec())),
-            MaterialKind::KeyPair | MaterialKind::MlKemKeyPair => None,
+            MaterialKind::KeyPair | MaterialKind::MlKemKeyPair | MaterialKind::MlDsaKeyPair => {
+                None
+            }
         }
     }
 }
@@ -3875,6 +3953,30 @@ fn sha256_hex(parts: &[&[u8]]) -> String {
         hasher.update(part);
     }
     hex::encode(hasher.finalize())
+}
+
+/// A DER-encoded X.509 `SubjectPublicKeyInfo` naming the algorithm `object_identifier`,
+/// with no parameters, around the raw public key `raw_key`.
+///
+/// It is the encoding a POST-QUANTUM public key of this service is downloaded in: the
+/// libraries that implement those mechanisms export the key itself and no DER around it,
+/// so the structure is composed here — once, from the maintained SPKI crate, for both
+/// families ([`MlKemKeyPair::public_key_spki`] and [`MlDsaKeyPair::public_key_spki`]) —
+/// rather than laid out as bytes or written twice.
+///
+/// `None` means the identifier is not an object identifier, or the structure could not be
+/// encoded.
+pub(crate) fn public_key_spki_der(object_identifier: &str, raw_key: &[u8]) -> Option<Vec<u8>> {
+    use ::spki::der::Encode;
+
+    let spki = ::spki::SubjectPublicKeyInfoOwned {
+        algorithm: ::spki::AlgorithmIdentifierOwned {
+            oid: ::spki::ObjectIdentifier::new(object_identifier).ok()?,
+            parameters: None,
+        },
+        subject_public_key: ::spki::der::asn1::BitString::from_bytes(raw_key).ok()?,
+    };
+    spki.to_der().ok()
 }
 
 /// Key material a caller IMPORTED into an ASYMMETRIC KMS key of `key_spec`: the private
@@ -4154,6 +4256,11 @@ pub fn mint_material(profile: &KeySpecProfile) -> Option<KeyMaterial> {
         MaterialKind::MlKemKeyPair => Some(KeyMaterial::MlKem(::std::sync::Arc::new(
             MlKemKeyPair::generate(profile.key_spec)?,
         ))),
+        // The key pair of a post-quantum signing key, whose private half likewise stays
+        // inside the signature scheme's own key objects.
+        MaterialKind::MlDsaKeyPair => Some(KeyMaterial::MlDsa(::std::sync::Arc::new(
+            MlDsaKeyPair::generate(profile.key_spec)?,
+        ))),
     }
 }
 
@@ -4355,33 +4462,34 @@ const KEY_SPEC_PROFILES: &[KeySpecProfile] = &[
         material: MaterialKind::KeyPair,
     },
     // Asymmetric ML-DSA key pairs (signing and verification), which share the one
-    // ML-DSA signing algorithm the model declares.
+    // ML-DSA signing algorithm the model declares; the parameter set is the one the
+    // spec's own name gives.
     KeySpecProfile {
-        key_spec: "ML_DSA_44",
+        key_spec: KEY_SPEC_ML_DSA_44,
         encryption_algorithms: NONE,
         signing_algorithms: &["ML_DSA_SHAKE_256"],
         mac_algorithms: NONE,
         key_agreement_algorithms: NONE,
         encapsulation_algorithms: NONE,
-        material: MaterialKind::KeyPair,
+        material: MaterialKind::MlDsaKeyPair,
     },
     KeySpecProfile {
-        key_spec: "ML_DSA_65",
+        key_spec: KEY_SPEC_ML_DSA_65,
         encryption_algorithms: NONE,
         signing_algorithms: &["ML_DSA_SHAKE_256"],
         mac_algorithms: NONE,
         key_agreement_algorithms: NONE,
         encapsulation_algorithms: NONE,
-        material: MaterialKind::KeyPair,
+        material: MaterialKind::MlDsaKeyPair,
     },
     KeySpecProfile {
-        key_spec: "ML_DSA_87",
+        key_spec: KEY_SPEC_ML_DSA_87,
         encryption_algorithms: NONE,
         signing_algorithms: &["ML_DSA_SHAKE_256"],
         mac_algorithms: NONE,
         key_agreement_algorithms: NONE,
         encapsulation_algorithms: NONE,
-        material: MaterialKind::KeyPair,
+        material: MaterialKind::MlDsaKeyPair,
     },
     // "SM2 key pairs (encryption and decryption -or- signing and verification -or-
     // deriving shared secrets)".

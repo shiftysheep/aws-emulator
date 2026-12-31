@@ -53,6 +53,49 @@ pub const THRESHOLD_MATCH_OPTION: &str = "GREATER_THAN_OR_EQUAL";
 /// 10,000,000,000 in string format."
 pub const THRESHOLD_VALUE_MAX: f64 = 10_000_000_000.0;
 
+/// The `Expression` selectors a `ThresholdExpression` supports, in the order a refusal that
+/// lists them states them.
+///
+/// From `AnomalySubscription$ThresholdExpression`: "This supports dimensions and nested
+/// expressions. … The supported nested expression types are AND and OR." Every other
+/// selector of `Expression` — `Not`, `Tags`, `CostCategories`, `ProductAttributes` — selects
+/// costs rather than an anomaly's impact, so none of them is a threshold.
+pub const THRESHOLD_EXPRESSION_SELECTORS: &[&str] = &["And", "Or", "Dimensions"];
+
+/// How a refusal NAMES an `Expression` selector the surface reading it does not support.
+///
+/// The selector is named as the service's own expression reader knows it, which is the
+/// member's name for the selectors `Expression` has always carried and
+/// [`UNNAMED_SELECTOR`] for `ProductAttributes` — the one this model documents as understood
+/// by only a few operations ("The following operations support this filter: …"), which the
+/// threshold reader does not know at all.
+const NAMED_EXPRESSION_SELECTORS: &[(&str, &str)] = &[
+    ("Not", "Not"),
+    ("Tags", "Tags"),
+    ("CostCategories", "CostCategories"),
+    ("ProductAttributes", UNNAMED_SELECTOR),
+];
+
+/// What a refusal calls a selector the service's expression reader does not know.
+const UNNAMED_SELECTOR: &str = "Unknown";
+
+/// What Cost Explorer answers an `Expression` that selects on a member the surface reading it
+/// does not support: the selector it was handed, as that reader names it
+/// ([`NAMED_EXPRESSION_SELECTORS`]), and the selectors the surface DOES support.
+///
+/// `supported` is that surface's own selector list, so the same sentence serves every surface
+/// of this model that reads an `Expression` more narrowly than the shape declares it.
+pub fn unsupported_expression_refusal(selector: &str, supported: &[&str]) -> String {
+    let named = NAMED_EXPRESSION_SELECTORS
+        .iter()
+        .find_map(|(member, named)| (*member == selector).then_some(*named))
+        .unwrap_or(UNNAMED_SELECTOR);
+    format!(
+        "{named} expression is not allowed, allowed expression(s): {}",
+        supported.join(", ")
+    )
+}
+
 /// How deep a `ThresholdExpression`'s `And`/`Or` nesting may go.
 ///
 /// The model documents no depth, so the bound is CHOSEN: it stops caller-supplied nesting
@@ -161,17 +204,16 @@ fn validate_threshold_expression(expression: &Expression, depth: usize) -> Resul
              And or Or"
         ));
     }
-    for (member, present) in [
+    for (selector, present) in [
         ("Not", expression.not.is_some()),
         ("Tags", expression.tags.is_some()),
         ("CostCategories", expression.cost_categories.is_some()),
         ("ProductAttributes", expression.product_attributes.is_some()),
     ] {
         if present {
-            return Err(format!(
-                "ThresholdExpression does not support {member}; it supports Dimensions on \
-                 {}, nested under And or Or",
-                THRESHOLD_DIMENSIONS.join(" or ")
+            return Err(unsupported_expression_refusal(
+                selector,
+                THRESHOLD_EXPRESSION_SELECTORS,
             ));
         }
     }

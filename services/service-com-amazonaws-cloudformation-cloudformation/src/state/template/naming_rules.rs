@@ -1671,6 +1671,17 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
+        // Amazon WorkSpaces' `CreateIpGroup` takes the group's own name as its `GroupName`
+        // member, so `AWS::WorkSpaces::WorkspaceIpGroup` publishes `GroupName`, where the type's
+        // last segment is `WorkspaceIpGroup`: neither `WorkspaceIpGroupName` nor `Name` finds it.
+        // The name is what that create is MADE under — the identity in force afterwards is the
+        // `GroupId` that service minted
+        // ([`crate::state::provisioning::workspaces_resources`]) — and it is the value that
+        // service holds its own uniqueness rule over, so a declaration stating it asks for the
+        // group of that name.
+        crate::state::provisioning::workspaces_resources::WORKSPACES_IP_GROUP => {
+            Some(crate::state::provisioning::workspaces_resources::GROUP_NAME_PROPERTY)
+        }
         // An ACM ACME ENDPOINT is named by the `AcmeEndpointArn` its declaration may state:
         // that ARN is the endpoint's PRIMARY IDENTIFIER — the handle `DescribeAcmeEndpoint`,
         // `UpdateAcmeEndpoint` and `DeleteAcmeEndpoint` each address one by — and no other

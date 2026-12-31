@@ -24,7 +24,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::billing_views::{
-    call, error_code, set_organization_management_account, ACCOUNT_ID, PRIMARY_ARN,
+    call, error_code, set_organization_management_account, setup_client_token, ACCOUNT_ID,
+    PRIMARY_ARN,
 };
 
 /// An account outside the one this emulator serves: a principal that needs a
@@ -104,7 +105,11 @@ async fn create_view(router: &MultiServiceRouter, case: &str, name: &str) -> Str
     let (status, body) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": name, "sourceViews": [PRIMARY_ARN] }),
+        &json!({
+            "name": name,
+            "sourceViews": [PRIMARY_ARN],
+            "clientToken": setup_client_token(&format!("{case}-{name}")),
+        }),
     )
     .await;
     assert_eq!(

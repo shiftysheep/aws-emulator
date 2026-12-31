@@ -178,30 +178,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The gateway authorizes an instance-scoped call against the instance BEFORE it
         // looks the addressed resource up, asked through the module that states the rule:
         // an `instanceId` naming no instance of this account is an authorization failure
-        // rather than a not-found.
-        if let Some(message) =
-            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
-        {
+        // rather than a not-found. It is asked AFTER the modelled constraints of the request,
+        // the `name` label included: on this API the boundary walk judges that label, so a
+        // name outside its shape takes nothing out of the store (see
+        // [`crate::service::instance_authorization`]). The sentence is the DATA LAKE's own,
+        // which is the API serving this route.
+        if let Some(message) = crate::service::instance_authorization::data_lake_instance_refusal(
+            &store,
+            &input.instance_id,
+        ) {
             return Err(DeleteDataLakeNamespaceErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
-
-        // Inside an authorized instance, the namespace NAME is held to its own modelled
-        // constraint — the same clause the boundary walk states for every other member,
-        // stated here because this label is judged AFTER the authorization above (see
-        // [`crate::service::instance_authorization`]). It precedes the removal, so a name
-        // outside its shape takes nothing out of the store.
-        if let Some(message) = crate::service::instance_authorization::resource_name_refusal(
-            &crate::service::instance_authorization::DATA_LAKE_NAMESPACE_NAME,
-            "name",
-            &input.name,
-        ) {
-            return Err(DeleteDataLakeNamespaceErrorModeled::ValidationException(
-                ValidationException {
                     message: Some(message),
                 },
             )

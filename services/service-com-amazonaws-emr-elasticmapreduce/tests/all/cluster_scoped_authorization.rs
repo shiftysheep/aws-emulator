@@ -29,6 +29,13 @@
 //! them: the role and its policy are IAM's records, the session is the token service's, and
 //! the decision about each Amazon EMR call is Amazon EMR's. Every cluster, every policy and
 //! every read of a group goes over the wire.
+//!
+//! That fixture — the three services on one engine, the roles a launch names, the cluster they
+//! launch, and the assumed-role session a document is put on — is `pub(crate)`, because the
+//! suite that drives the same rule over the Studio surface and the role hand-over
+//! (`crate::studio_least_privilege_authorization`) decides its callers the same way: the
+//! fixtures of this crate's tests are one binary, so one reading of each serves both rather
+//! than a copy each.
 
 use std::sync::Arc;
 
@@ -39,7 +46,7 @@ use crate::job_flow_lifecycle::at;
 use crate::step_input_read_authorization::{form_encoded, iam_ok};
 
 /// The Region every request here is signed for, and the one every cluster ARN below names.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The access-key id standing for the account's own published credential: neither the token
 /// service nor IAM holds a record for it, so it resolves to the account's ambient identity,
@@ -79,19 +86,19 @@ const TERMINATE_ACTION: &str = "elasticmapreduce:TerminateJobFlows";
 
 /// A principal a call is signed as: the access key id it presents, and the ARN a refusal must
 /// blame it by — what `sts:GetCallerIdentity` reports for that key.
-struct Principal {
-    access_key_id: String,
-    arn: String,
+pub(crate) struct Principal {
+    pub(crate) access_key_id: String,
+    pub(crate) arn: String,
 }
 
 /// Amazon EMR beside the IAM and token services its callers are made with, all on ONE shared
 /// engine.
-struct Emulator {
-    router: MultiServiceRouter,
+pub(crate) struct Emulator {
+    pub(crate) router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Nothing here signs: the `Authorization` header carries only the credential scope,
@@ -114,7 +121,12 @@ impl Emulator {
     }
 
     /// One `awsJson1_1` Amazon EMR call signed with `access_key_id` in the credential scope.
-    async fn emr_as(&self, access_key_id: &str, operation: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn emr_as(
+        &self,
+        access_key_id: &str,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value) {
         let host = format!("elasticmapreduce.{REGION}.amazonaws.com");
         let request = ::http::Request::builder()
             .method("POST")
@@ -144,7 +156,7 @@ impl Emulator {
     }
 
     /// One Amazon EMR call made with the account's own credential that must be served.
-    async fn emr_ok(&self, operation: &str, body: Value) -> Value {
+    pub(crate) async fn emr_ok(&self, operation: &str, body: Value) -> Value {
         let (status, answered) = self.emr_as(ACCOUNT_KEY, operation, body).await;
         assert_eq!(
             status, 200,
@@ -218,7 +230,7 @@ fn xml_element(document: &str, name: &str) -> Option<String> {
 
 /// The ARN a cluster of this account carries in [`REGION`], which is the value every read of
 /// the cluster reports and the resource a policy scoping an action to it names.
-fn cluster_arn(cluster_id: &str) -> String {
+pub(crate) fn cluster_arn(cluster_id: &str) -> String {
     format!(
         "arn:aws:elasticmapreduce:{REGION}:{}:cluster/{cluster_id}",
         engine::emulator_account_id()
@@ -253,7 +265,7 @@ fn resource_tag_clause(key: &str, value: &str) -> Value {
 
 /// The instance profile and the service role every launch of this suite names, written in IAM
 /// the way a client writes them.
-async fn given_launch_roles(aws: &Emulator) {
+pub(crate) async fn given_launch_roles(aws: &Emulator) {
     let ec2_trust = json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -313,7 +325,7 @@ async fn given_launch_roles(aws: &Emulator) {
 
 /// A cluster carrying the guard tag and a TASK group of [`TASK_COUNT`] nodes, answering its id
 /// and the id of that group.
-async fn given_cluster(aws: &Emulator, name: &str) -> (String, String) {
+pub(crate) async fn given_cluster(aws: &Emulator, name: &str) -> (String, String) {
     let launched = aws
         .emr_ok(
             "RunJobFlow",
@@ -366,7 +378,11 @@ async fn given_cluster(aws: &Emulator, name: &str) -> (String, String) {
 
 /// Create the role `role_name` carrying `document` as its one inline policy, assume it, and
 /// answer the session's access key id with the session ARN a refusal must name.
-async fn assumed_role(aws: &Emulator, role_name: &str, document: String) -> Principal {
+pub(crate) async fn assumed_role(
+    aws: &Emulator,
+    role_name: &str,
+    document: String,
+) -> Principal {
     let account = engine::emulator_account_id();
     let trust = json!({
         "Version": "2012-10-17",
@@ -482,7 +498,7 @@ async fn restored(aws: &Emulator, case: &str, cluster_id: &str, group_id: &str) 
 }
 
 /// The awsJson1_1 error code, without the namespace the envelope may prefix.
-fn error_code(payload: &Value) -> String {
+pub(crate) fn error_code(payload: &Value) -> String {
     at(payload, &["__type"])
         .as_str()
         .unwrap_or_default()
@@ -493,7 +509,7 @@ fn error_code(payload: &Value) -> String {
 }
 
 /// The error message, whichever casing the envelope carries it under.
-fn error_message(payload: &Value) -> String {
+pub(crate) fn error_message(payload: &Value) -> String {
     at(payload, &["Message"])
         .as_str()
         .or_else(|| at(payload, &["message"]).as_str())

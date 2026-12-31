@@ -16,6 +16,10 @@
 //! * `StartWorkspaces` / `StopWorkspaces` / `TerminateWorkspaces` move the persisted
 //!   state, and report anything they cannot change per item in `FailedRequests` under a
 //!   200, never as a top-level error.
+//! * `ModifyWorkspaceIamProperties` associates an IAM role with the resource its
+//!   `ResourceId` names and removes it again: a WorkSpace's own role, which
+//!   `DescribeWorkspaces` reports and which a create can ask for, or the default role of
+//!   a directory, which is the directory's and leaves every WorkSpace's own role alone.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,12 +29,15 @@ use service_com_amazonaws_workspaces_workspacesservice::ops::types::{
     WorkspaceRequest, WORKSPACE_CATEGORY_VALUES,
 };
 use service_com_amazonaws_workspaces_workspacesservice::state::{
-    service_state, DEFAULT_RECYCLE_MODE, DEFAULT_RUNNING_MODE, ERROR_CODE_WORKSPACE_INVALID_STATE,
-    ERROR_CODE_WORKSPACE_NOT_FOUND, MAX_STORED_WORKSPACES, MESSAGE_WORKSPACE_NOT_FOUND,
-    TRANSITION_DELAY, WORKSPACE_CATEGORY_PERSONAL,
+    service_state, DEFAULT_RECYCLE_MODE, DEFAULT_RUNNING_MODE, DELETABLE_IAM_PROPERTY_ROLE_ARN,
+    ERROR_CODE_WORKSPACE_INVALID_STATE, ERROR_CODE_WORKSPACE_NOT_FOUND, MAX_STORED_WORKSPACES,
+    MESSAGE_DIRECTORY_NOT_FOUND, MESSAGE_WORKSPACE_NOT_FOUND, TRANSITION_DELAY,
+    WORKSPACE_CATEGORY_PERSONAL,
 };
 use service_com_amazonaws_workspaces_workspacesservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::account_links::error_code;
 
 /// A router with only this service mounted, together with the engine it shares, so a
 /// case that needs a pre-populated store can reach the same state the handlers see.
@@ -1118,4 +1125,425 @@ async fn every_reported_workspace_carries_the_category_it_was_created_with() {
             "case {request:?}: a settled WorkSpace reports the same category, got {described:?}"
         );
     }
+}
+
+// --- the IAM role a WorkSpace and a directory carry --------------------------------
+
+/// The IAM role ARNs the cases below associate, each with the way it varies.
+///
+/// Every one is a value the model's `ARN` admits — from
+/// `smithy_query(query="shape", shape="ARN")`, whose pattern ends in a resource part of
+/// `[A-Za-z0-9][A-Za-z0-9:_/+=,@.\-]{0,1023}` — and they differ along partition, IAM
+/// path, name and the punctuation a role name may carry, so no assertion here depends on
+/// one spelling of a role.
+fn iam_role_arn_table() -> Vec<(&'static str, String)> {
+    let account = engine::emulator_account_id();
+    vec![
+        (
+            "a role at the root of the IAM path",
+            format!("arn:aws:iam::{account}:role/WorkSpacesSessionRole"),
+        ),
+        (
+            "a role reached through an IAM path",
+            format!("arn:aws:iam::{account}:role/workspaces/team-a/SessionRole"),
+        ),
+        (
+            "a role in another partition",
+            format!("arn:aws-us-gov:iam::{account}:role/GovWorkSpacesRole"),
+        ),
+        (
+            "a role whose name spans the punctuation the pattern admits",
+            format!("arn:aws:iam::{account}:role/role_name.with+parts=1,2@3-4"),
+        ),
+    ]
+}
+
+/// Associate `role_arn` with the resource `resource_id` names, or remove the role it
+/// holds when `role_arn` is `None`, asserting the call was accepted.
+///
+/// The two requests are the two the operation documents: `WorkspaceIamRoleArn` names
+/// "the ARN of the IAM role to associate", and `WORKSPACE_IAM_ROLE_ARN` in
+/// `PropertiesToDelete` is how a role is removed instead of replaced.
+async fn modify_iam_role(
+    router: &MultiServiceRouter,
+    resource_id: &str,
+    role_arn: Option<&str>,
+) -> Value {
+    let request = match role_arn {
+        Some(arn) => json!({ "ResourceId": resource_id, "WorkspaceIamRoleArn": arn }),
+        None => json!({
+            "ResourceId": resource_id,
+            "PropertiesToDelete": [DELETABLE_IAM_PROPERTY_ROLE_ARN],
+        }),
+    };
+    let (status, body) = call(router, "ModifyWorkspaceIamProperties", &request).await;
+    assert_eq!(
+        status, 200,
+        "case {request:?}: ModifyWorkspaceIamProperties must answer 200, body {body:?}"
+    );
+    assert!(
+        body == Value::Null || body.as_object().is_some_and(|members| members.is_empty()),
+        "case {request:?}: ModifyWorkspaceIamPropertiesResult models no members, body {body:?}"
+    );
+    request
+}
+
+/// The role `DescribeWorkspaces` reports for `workspace_id`, if the WorkSpace has one of
+/// its own.
+///
+/// `None` means the `IamProperties` member is ABSENT, which is what the model documents
+/// for a WorkSpace with no role of its own, as opposed to a member reported empty.
+async fn described_iam_role(router: &MultiServiceRouter, workspace_id: &str) -> Option<String> {
+    let workspace = describe_one(router, workspace_id).await;
+    match workspace.get("IamProperties") {
+        None | Some(Value::Null) => None,
+        Some(properties) => Some(
+            properties["WorkspaceIamRoleArn"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {workspace_id}: IamProperties carries the role ARN, got {properties:?}")
+                })
+                .to_string(),
+        ),
+    }
+}
+
+/// The DEFAULT role stored for the directory `directory_id` names.
+///
+/// Read from the store the handlers share rather than over the wire, because the one
+/// operation that reports it (`DescribeWorkspaceDirectories`, through
+/// `WorkspaceDirectory$IamProperties`) is still a scaffold stub.
+fn stored_directory_role(
+    engine: &Arc<engine::InMemoryEngine>,
+    directory_id: &str,
+) -> Option<String> {
+    let state = service_state(&**engine).expect("the WorkSpaces state store");
+    let guard = state.lock();
+    guard
+        .directory(directory_id)
+        .unwrap_or_else(|| panic!("case {directory_id}: the directory is registered"))
+        .iam_role_arn
+        .clone()
+}
+
+/// A create request for one WorkSpace of the IAM cases, carrying `role_arn` as the role
+/// the WorkSpace is to have of its own when one is named.
+fn iam_create_request(directory_id: &str, user_name: &str, role_arn: Option<&str>) -> Value {
+    let mut request = json!({
+        "DirectoryId": directory_id,
+        "UserName": user_name,
+        "BundleId": "wsb-amznstandard",
+    });
+    if let Some(arn) = role_arn {
+        request["IamProperties"] = json!({ "WorkspaceIamRoleArn": arn });
+    }
+    request
+}
+
+/// A WorkSpace's OWN role, over the set of roles a request can name: asked for at create,
+/// replaced, removed, and set again on a WorkSpace that holds none — each read back
+/// through `DescribeWorkspaces`.
+#[tokio::test]
+async fn a_workspaces_own_iam_role_is_set_replaced_removed_and_reported() {
+    let (router, _engine) = emulator_with_engine();
+    let directory_id = "d-1234567890";
+    register_directory(&router, directory_id).await;
+
+    let roles = iam_role_arn_table();
+    for (index, (how, role_arn)) in roles.iter().enumerate() {
+        // Created WITH a role of its own: "the IAM role to associate with the
+        // WorkSpace", so the WorkSpace holds it from the create onwards.
+        let workspace_id = create_one(
+            &router,
+            &iam_create_request(
+                directory_id,
+                &format!("iam-user-{index}"),
+                Some(role_arn.as_str()),
+            ),
+        )
+        .await;
+        let reported = described_iam_role(&router, &workspace_id).await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(role_arn.as_str()),
+            "case {how:?}: the created WorkSpace reports the role the create asked for, \
+             got {reported:?}"
+        );
+
+        // Replaced: a role named for a resource that already holds one takes its place,
+        // and only one role is ever reported.
+        let replacement = &roles[(index + 1) % roles.len()].1;
+        modify_iam_role(&router, &workspace_id, Some(replacement.as_str())).await;
+        let reported = described_iam_role(&router, &workspace_id).await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(replacement.as_str()),
+            "case {how:?}: a role associated over an existing one replaces it, got {reported:?}"
+        );
+
+        // Removed: the member goes ABSENT rather than reporting an empty role, and a
+        // second removal is accepted and leaves the WorkSpace without one.
+        for round in ["removed", "removed again"] {
+            modify_iam_role(&router, &workspace_id, None).await;
+            let reported = described_iam_role(&router, &workspace_id).await;
+            assert_eq!(
+                reported, None,
+                "case {how:?} ({round}): a WorkSpace with no role of its own reports no \
+                 IamProperties, got {reported:?}"
+            );
+        }
+
+        // ... and a role can be associated again with a WorkSpace that holds none.
+        modify_iam_role(&router, &workspace_id, Some(role_arn.as_str())).await;
+        let reported = described_iam_role(&router, &workspace_id).await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(role_arn.as_str()),
+            "case {how:?}: a role associated after a removal is reported, got {reported:?}"
+        );
+    }
+
+    // A create that omits the member leaves the WorkSpace without a role of its own:
+    // "omit this member to have the WorkSpace use the default role of its directory".
+    let bare = create_one(
+        &router,
+        &iam_create_request(directory_id, "iam-user-none", None),
+    )
+    .await;
+    let reported = described_iam_role(&router, &bare).await;
+    assert_eq!(
+        reported, None,
+        "case \"a create naming no IamProperties\": the WorkSpace has no role of its own, \
+         got {reported:?}"
+    );
+}
+
+/// A DIRECTORY's default role, over both identifier forms a directory carries: it is
+/// stored on the directory and changes no WorkSpace's own role.
+#[tokio::test]
+async fn a_directory_default_iam_role_is_stored_apart_from_a_workspaces_own_role() {
+    let (router, engine) = emulator_with_engine();
+    let roles = iam_role_arn_table();
+    let own_role = roles[0].1.as_str();
+    let default_role = roles[2].1.as_str();
+
+    // Both forms the model's `DirectoryId` admits
+    // (`^(d-[0-9a-f]{8,63}$)|(wsd-[0-9a-z]{8,63}$)$`), so the rule is not keyed to one.
+    for (index, directory_id) in ["d-00000000cd", "wsd-abcdef0124"].iter().enumerate() {
+        register_directory(&router, directory_id).await;
+        let with_own = create_one(
+            &router,
+            &iam_create_request(directory_id, &format!("own-{index}"), Some(own_role)),
+        )
+        .await;
+        let without_own = create_one(
+            &router,
+            &iam_create_request(directory_id, &format!("default-{index}"), None),
+        )
+        .await;
+
+        modify_iam_role(&router, directory_id, Some(default_role)).await;
+
+        // What the change wrote: the directory's own default role.
+        let stored = stored_directory_role(&engine, directory_id);
+        assert_eq!(
+            stored.as_deref(),
+            Some(default_role),
+            "case {directory_id}: the directory holds the default role that was set, \
+             got {stored:?}"
+        );
+        // What it did NOT write: either WorkSpace's own role. The directory's default is
+        // reported by the directory, and `Workspace$IamProperties` "is absent when the
+        // WorkSpace has no role of its own".
+        let reported = described_iam_role(&router, &with_own).await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(own_role),
+            "case {directory_id}: a WorkSpace with a role of its own keeps it, got {reported:?}"
+        );
+        let reported = described_iam_role(&router, &without_own).await;
+        assert_eq!(
+            reported, None,
+            "case {directory_id}: a WorkSpace with no role of its own reports none rather \
+             than the directory's default, got {reported:?}"
+        );
+
+        // Removing the directory's default takes it off the directory and, again, leaves
+        // the WorkSpaces' own roles alone.
+        modify_iam_role(&router, directory_id, None).await;
+        let stored = stored_directory_role(&engine, directory_id);
+        assert_eq!(
+            stored, None,
+            "case {directory_id}: the removed default role is gone, got {stored:?}"
+        );
+        let reported = described_iam_role(&router, &with_own).await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(own_role),
+            "case {directory_id}: removing the directory default leaves a WorkSpace's own \
+             role, got {reported:?}"
+        );
+    }
+}
+
+/// Every IAM-role change this service cannot apply: an identifier naming no resource of
+/// its class, and a request that asks for no change or for two at once. None of them
+/// writes anything.
+#[tokio::test]
+async fn an_iam_role_change_this_service_cannot_apply_is_refused() {
+    let (router, engine) = emulator_with_engine();
+    let directory_id = "d-1234567890";
+    register_directory(&router, directory_id).await;
+    let role_arn = iam_role_arn_table()[0].1.clone();
+
+    // A WorkSpace holding a role that no case below names: every refusal is about the
+    // request, and the role it holds is what proves nothing was written.
+    let bystander = create_one(
+        &router,
+        &iam_create_request(directory_id, "iam-bystander", Some(role_arn.as_str())),
+    )
+    .await;
+
+    // A WorkSpace whose termination the clock already owes is no longer a resource a
+    // role can be set on.
+    let doomed = create_one(
+        &router,
+        &iam_create_request(directory_id, "iam-doomed", None),
+    )
+    .await;
+    let (status, body) = call(
+        &router,
+        "TerminateWorkspaces",
+        &json!({ "TerminateWorkspaceRequests": [{ "WorkspaceId": &doomed }] }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"terminating a WorkSpace\": must answer 200, body {body:?}"
+    );
+    settle(&engine);
+
+    // (case, request, error code, the sentence the refusal carries)
+    let mut rows: Vec<(String, Value, &str, Option<&str>)> = Vec::new();
+    // An identifier of each class, in the shortest and the longest form its pattern
+    // admits: `WorkspaceIamResourceId` is
+    // `^(d-[0-9a-f]{8,63}|wsd-[0-9a-z]{8,63}|ws-[0-9a-z]{8,63})$`.
+    let classes: [(&str, &str, &str, &str); 3] = [
+        ("a WorkSpace", "ws-", "z", MESSAGE_WORKSPACE_NOT_FOUND),
+        ("a directory", "d-", "f", MESSAGE_DIRECTORY_NOT_FOUND),
+        (
+            "a WorkSpaces-identified directory",
+            "wsd-",
+            "z",
+            MESSAGE_DIRECTORY_NOT_FOUND,
+        ),
+    ];
+    for (class, prefix, longest, message) in classes {
+        for (form, suffix) in [
+            ("the shortest id its pattern admits", "00000000".to_string()),
+            ("the longest id its pattern admits", longest.repeat(63)),
+        ] {
+            let resource_id = format!("{prefix}{suffix}");
+            rows.push((
+                format!("associating a role with {class}, {form}, that is not stored"),
+                json!({ "ResourceId": &resource_id, "WorkspaceIamRoleArn": &role_arn }),
+                "ResourceNotFoundException",
+                Some(message),
+            ));
+            rows.push((
+                format!("removing the role of {class}, {form}, that is not stored"),
+                json!({
+                    "ResourceId": &resource_id,
+                    "PropertiesToDelete": [DELETABLE_IAM_PROPERTY_ROLE_ARN],
+                }),
+                "ResourceNotFoundException",
+                Some(message),
+            ));
+        }
+    }
+    rows.push((
+        "associating a role with a WorkSpace already terminated".to_string(),
+        json!({ "ResourceId": &doomed, "WorkspaceIamRoleArn": &role_arn }),
+        "ResourceNotFoundException",
+        Some(MESSAGE_WORKSPACE_NOT_FOUND),
+    ));
+    // A modify carries the change it asks for: naming neither member asks for none, and
+    // naming both asks to associate a role and remove it in one request — the member doc
+    // says to "omit this member when you are removing the role with PropertiesToDelete".
+    rows.push((
+        "a request naming neither the role to associate nor the property to remove"
+            .to_string(),
+        json!({ "ResourceId": &bystander }),
+        "InvalidParameterValuesException",
+        None,
+    ));
+    rows.push((
+        "a request whose PropertiesToDelete is empty".to_string(),
+        json!({ "ResourceId": &bystander, "PropertiesToDelete": [] }),
+        "InvalidParameterValuesException",
+        None,
+    ));
+    rows.push((
+        "a request naming a role to associate and the property to remove".to_string(),
+        json!({
+            "ResourceId": &bystander,
+            "WorkspaceIamRoleArn": &role_arn,
+            "PropertiesToDelete": [DELETABLE_IAM_PROPERTY_ROLE_ARN],
+        }),
+        "InvalidParameterValuesException",
+        None,
+    ));
+
+    for (case, request, expected_code, expected_message) in &rows {
+        let (status, body) = call(&router, "ModifyWorkspaceIamProperties", request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: the refusal is an HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            &error_code(&body),
+            expected_code,
+            "case {case:?}: expected a {expected_code}, got {body}"
+        );
+        let message = body["message"]
+            .as_str()
+            .or_else(|| body["Message"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        match expected_message {
+            // A not-found refusal carries the class's own fixed sentence, and the
+            // identifier the caller sent travels in the shape's `ResourceId` member.
+            Some(expected) => {
+                assert_eq!(
+                    &message, expected,
+                    "case {case:?}: expected the sentence {expected:?}, got {message:?}"
+                );
+                assert_eq!(
+                    body["ResourceId"].as_str(),
+                    request["ResourceId"].as_str(),
+                    "case {case:?}: the refusal reports the ResourceId it was asked about, \
+                     got {body}"
+                );
+            }
+            // A combination refusal names the members it is about, so a client can tell
+            // which one to change.
+            None => {
+                for member in ["WorkspaceIamRoleArn", "PropertiesToDelete"] {
+                    assert!(
+                        message.contains(member),
+                        "case {case:?}: the refusal names {member}, got {message:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Nothing any refused request named was written: the bystander still holds the role
+    // it was created with.
+    let reported = described_iam_role(&router, &bystander).await;
+    assert_eq!(
+        reported.as_deref(),
+        Some(role_arn.as_str()),
+        "case \"after every refusal\": the stored role is untouched, got {reported:?}"
+    );
 }

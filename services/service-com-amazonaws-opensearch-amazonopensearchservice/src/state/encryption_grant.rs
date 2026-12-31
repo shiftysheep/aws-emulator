@@ -280,7 +280,7 @@ fn described(key: &kms_store::Cmk) -> EncryptingKey {
 
 /// The [`GRANT_OPERATIONS`] the key `key` supports, read with KMS's own rule for what a
 /// grant on a key may permit
-/// (`service_com_amazonaws_kms_trentservice::state::grant_operation_refusal`) rather than a
+/// (`service_com_amazonaws_kms_trentservice::state::supports_grant_operation`) rather than a
 /// second account of key material here — "you cannot create a grant … for an asymmetric KMS
 /// key that allows the GenerateDataKey operation"
 /// (`smithy_query(query="doc",shape="CreateGrantRequest",member="Operations")`), so an
@@ -288,7 +288,7 @@ fn described(key: &kms_store::Cmk) -> EncryptingKey {
 fn permitted_operations(key: &kms_store::Cmk) -> Vec<String> {
     GRANT_OPERATIONS
         .iter()
-        .filter(|operation| kms_store::grant_operation_refusal(key, operation).is_none())
+        .filter(|operation| kms_store::supports_grant_operation(key, operation))
         .map(|operation| (*operation).to_string())
         .collect()
 }

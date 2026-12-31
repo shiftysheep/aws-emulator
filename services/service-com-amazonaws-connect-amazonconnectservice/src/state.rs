@@ -115,11 +115,10 @@ pub use media_processing::{
 /// everything else here.
 mod integration_associations;
 pub use integration_associations::{
-    integration_association_arn, member_required_for_integration_type, missing_event_member,
-    IntegrationAssociationFilters, IntegrationAssociationRecord, EVENT_INTEGRATION_TYPE,
-    INTEGRATION_ASSOCIATIONS_PER_INSTANCE_QUOTA, INTEGRATION_TYPE_PARAMETER,
-    LIST_INTEGRATION_ASSOCIATIONS_DEFAULT_PAGE_SIZE, SOURCE_APPLICATION_NAME_PARAMETER,
-    SOURCE_APPLICATION_URL_PARAMETER, SOURCE_TYPE_PARAMETER,
+    integration_association_arn, IntegrationAssociationFilters, IntegrationAssociationRecord,
+    EVENT_INTEGRATION_TYPE, INTEGRATION_ASSOCIATIONS_PER_INSTANCE_QUOTA,
+    INTEGRATION_TYPE_PARAMETER, LIST_INTEGRATION_ASSOCIATIONS_DEFAULT_PAGE_SIZE,
+    SOURCE_APPLICATION_NAME_PARAMETER, SOURCE_APPLICATION_URL_PARAMETER, SOURCE_TYPE_PARAMETER,
 };
 
 /// What an association's integration ARN points AT, and what associating it takes in the
@@ -131,6 +130,26 @@ pub use integration_target::{
     function_answer, function_region, grant_instance_invoke, integration_function,
     revoke_instance_invoke, FunctionAnswer, CONNECT_SERVICE_PRINCIPAL,
     GET_FUNCTION_CONFIGURATION_ACTION, INTEGRATION_FUNCTION_ACTIONS, INVOKE_FUNCTION_ACTION,
+};
+
+/// The other target an association's integration ARN points at: the Amazon AppIntegrations
+/// event integration an `EVENT` association names, and the association of it this instance's
+/// use is in that service. Its own file for the same reason the one above is, and it is
+/// re-exported so a handler reaches it through `crate::state` like everything else here.
+mod event_integration_target;
+pub use event_integration_target::{
+    associate_event_integration, disassociate_event_integration, integration_event_integration,
+    CLIENT_ASSOCIATION_INSTANCE_ID_KEY,
+};
+
+/// The third target an association's integration ARN points at: the Amazon AppIntegrations
+/// APPLICATION an `APPLICATION` association names, which that service RESOLVES before this one
+/// associates anything. Its own file for the same reason the two above are, and it is
+/// re-exported so a handler reaches it through `crate::state` like everything else here.
+mod application_target;
+pub use application_target::{
+    associate_application, disassociate_application, integration_application,
+    integration_arn_not_validated, ApplicationAnswer, APP_INTEGRATIONS_SERVICE_NAME,
 };
 
 /// The AWS KMS grant an instance's encrypted storage configuration holds on the customer
@@ -220,11 +239,37 @@ pub use contact_flow_content::{
 /// contact's queue reaches it through that record.
 mod flow_routing;
 
+/// The flow DOCUMENT read as the program a contact runs through — its actions, their
+/// transitions and the references their parameters resolve against: one concern of its own, so
+/// its own file.
+mod contact_flow_program;
+
+/// The Customer Profiles blocks of a flow: the domain the instance is integrated with, and the
+/// calls those blocks make into it. Its own file because it is one concern of its own — one
+/// service's hop — reached by the runtime that walks a flow rather than by a handler.
+mod customer_profiles_blocks;
+
+/// RUNNING a contact through the flow it was started on: one concern of its own, so its own
+/// file, re-exported so the starts that run a contact through a flow reach it through
+/// `crate::state` like everything else here.
+mod contact_flow_execution;
+pub use contact_flow_execution::start_contact_flow_run;
+
 /// A flow's metadata and the one rule both of its mutations follow: one concern of its own,
 /// so its own file, re-exported so a handler reaches it through `crate::state` like
 /// everything else here.
 mod contact_flow_metadata;
 pub use contact_flow_metadata::{ContactFlowMetadata, ContactFlowMetadataRefusal};
+
+/// The VIEWS of an instance — the record a create writes, the content each qualifier resolves
+/// to and the projection a reader reports: one concern of its own, so its own file,
+/// re-exported so a handler reaches it through `crate::state` like everything else here.
+mod views;
+pub use views::{
+    view_arn, view_label_target, ViewContentRecord, ViewContentView, ViewRecord,
+    VIEWS_PER_INSTANCE_QUOTA, VIEW_LATEST_QUALIFIER, VIEW_SAVED_QUALIFIER, VIEW_STATUS_PUBLISHED,
+    VIEW_STATUS_SAVED, VIEW_TYPE_CUSTOMER_MANAGED,
+};
 
 /// The form a phone-number member must have, and why this service checks it rather
 /// than the request boundary: one concern of its own, so its own file, re-exported so
@@ -412,8 +457,11 @@ pub use quick_connects::{
 mod routing_profiles;
 pub use routing_profiles::{
     concurrency_outside_channel_range, RoutingProfileRecord, CHANNEL_CONCURRENCY_RANGES,
-    DEFAULT_AGENT_AVAILABILITY_TIMER, ROUTING_PROFILES_PER_INSTANCE_QUOTA,
-    ROUTING_PROFILE_SEGMENT,
+    DEFAULT_AGENT_AVAILABILITY_TIMER, DEFAULT_ROUTING_PROFILE_CHANNEL,
+    DEFAULT_ROUTING_PROFILE_CONCURRENCY, DEFAULT_ROUTING_PROFILE_DELAY,
+    DEFAULT_ROUTING_PROFILE_DESCRIPTION, DEFAULT_ROUTING_PROFILE_NAME,
+    DEFAULT_ROUTING_PROFILE_PRIORITY, LIST_ROUTING_PROFILES_DEFAULT_PAGE_SIZE,
+    ROUTING_PROFILES_PER_INSTANCE_QUOTA, ROUTING_PROFILE_SEGMENT,
 };
 
 /// The security profiles an instance holds and the projection a read of one reports: one
@@ -423,9 +471,11 @@ mod security_profiles;
 pub use security_profiles::{
     applied_granular_access_control, associated_security_profile_ids, entity_arn_is_of_type,
     unsupported_hierarchy_restricted_resource, SecurityProfileRecord,
-    AI_AGENT_ASSOCIATIONS_PER_INSTANCE_QUOTA, ENTITY_TYPE_AI_AGENT, ENTITY_TYPE_USER,
-    HIERARCHY_RESTRICTED_RESOURCE_NAMES, SECURITY_PROFILES_PER_INSTANCE_QUOTA,
-    SECURITY_PROFILE_SEGMENT, SECURITY_PROFILE_TYPE_CUSTOMER_MANAGED,
+    AI_AGENT_ASSOCIATIONS_PER_INSTANCE_QUOTA, DEFAULT_SECURITY_PROFILE_NAMES,
+    ENTITY_TYPE_AI_AGENT, ENTITY_TYPE_USER, HIERARCHY_RESTRICTED_RESOURCE_NAMES,
+    LIST_SECURITY_PROFILES_DEFAULT_PAGE_SIZE, SECURITY_PROFILES_PER_INSTANCE_QUOTA,
+    SECURITY_PROFILE_SEGMENT, SECURITY_PROFILE_TYPE_AWS_MANAGED,
+    SECURITY_PROFILE_TYPE_CUSTOMER_MANAGED,
 };
 
 /// The user accounts (agents) an instance holds, the rule the identity members of a create are
@@ -1507,6 +1557,10 @@ pub struct InstanceRecord {
     /// This instance's flows, keyed by flow id. Bounded by
     /// [`CONTACT_FLOWS_PER_INSTANCE_QUOTA`].
     pub contact_flows: BTreeMap<String, ContactFlowRecord>,
+    /// This instance's views, keyed by view id — the record `CreateView` writes, which a Show
+    /// view flow block then shows to a chat's customer ([`ViewRecord`]). Bounded by
+    /// [`VIEWS_PER_INSTANCE_QUOTA`].
+    pub views: BTreeMap<String, ViewRecord>,
     /// This instance's hours of operation, keyed by hours-of-operation id. The queues
     /// of the instance name one of these through their `HoursOfOperationId`, which is
     /// why the default queue's hours live here rather than beside it. Bounded by
@@ -1658,6 +1712,7 @@ impl InstanceRecord {
             tags: BTreeMap::new(),
             queues: BTreeMap::new(),
             contact_flows: BTreeMap::new(),
+            views: BTreeMap::new(),
             hours_of_operations: BTreeMap::new(),
             chat_contacts: BTreeMap::new(),
             task_contacts: BTreeMap::new(),
@@ -2432,12 +2487,17 @@ pub fn hours_of_operation_arn(instance_arn: &str, hours_of_operation_id: &str) -
 
 /// Provision the resources a new instance is born with, into the instance `instance_id`
 /// of `store`: the default contact flows ([`DEFAULT_CONTACT_FLOWS`]), the default
-/// `STANDARD` queue(s) ([`DEFAULT_QUEUE_NAMES`]) and the default hours of operation
-/// ([`DEFAULT_HOURS_OF_OPERATION_NAME`]) those queues are attached to.
+/// `STANDARD` queue(s) ([`DEFAULT_QUEUE_NAMES`]), the default hours of operation
+/// ([`DEFAULT_HOURS_OF_OPERATION_NAME`]) those queues are attached to, the default routing
+/// profile ([`DEFAULT_ROUTING_PROFILE_NAME`]) that takes the default queue's contacts, and
+/// the managed security profiles the instance is provisioned with
+/// ([`DEFAULT_SECURITY_PROFILE_NAMES`]).
 ///
 /// Every default resource is minted and stored exactly like a client-created one — a
 /// fresh id, the instance-scoped ARN built from it, `now` as its modification instant —
-/// so `DescribeQueue`, `ListQueues`, `DescribeContactFlow` and `ListContactFlows` all
+/// so `DescribeQueue`, `ListQueues`, `DescribeContactFlow`, `ListContactFlows`,
+/// `DescribeRoutingProfile`, `ListRoutingProfiles`,
+/// `DescribeSecurityProfile` and `ListSecurityProfiles` all
 /// answer for them from storage, and deleting any of them (or the instance) drops them.
 /// Called only by `CreateInstance`: a read never provisions anything.
 pub fn seed_instance_defaults(
@@ -2456,6 +2516,11 @@ pub fn seed_instance_defaults(
         .iter()
         .map(|_| store.mint_resource_id())
         .collect();
+    let security_profile_ids: Vec<String> = DEFAULT_SECURITY_PROFILE_NAMES
+        .iter()
+        .map(|_| store.mint_resource_id())
+        .collect();
+    let routing_profile_id = store.mint_resource_id();
 
     let Some(instance) = store.instances.get_mut(instance_id) else {
         return;
@@ -2503,6 +2568,22 @@ pub fn seed_instance_defaults(
         );
     }
 
+    // The routing profile a new instance is born with takes its contacts from the default
+    // queue the loop above provisioned, so it is stored after them and names the first of
+    // them as the queue a contact its agents place goes out on.
+    if let Some(default_queue_id) = queue_ids.first() {
+        instance.routing_profiles.insert(
+            routing_profile_id.clone(),
+            RoutingProfileRecord::instance_default(
+                routing_profile_id.clone(),
+                format!("{instance_arn}/{ROUTING_PROFILE_SEGMENT}/{routing_profile_id}"),
+                default_queue_id.clone(),
+                now,
+                region.clone(),
+            ),
+        );
+    }
+
     for (default, id) in DEFAULT_CONTACT_FLOWS.iter().zip(&flow_ids) {
         instance.contact_flows.insert(
             id.clone(),
@@ -2523,6 +2604,22 @@ pub fn seed_instance_defaults(
                 last_modified_time: now,
                 last_modified_region: region.clone(),
             },
+        );
+    }
+
+    for (name, id) in DEFAULT_SECURITY_PROFILE_NAMES
+        .iter()
+        .zip(&security_profile_ids)
+    {
+        instance.security_profiles.insert(
+            id.clone(),
+            SecurityProfileRecord::aws_managed(
+                id.clone(),
+                format!("{instance_arn}/{SECURITY_PROFILE_SEGMENT}/{id}"),
+                name,
+                now,
+                region.clone(),
+            ),
         );
     }
 }
@@ -2751,8 +2848,21 @@ pub fn tags_out(tags: &BTreeMap<String, String>) -> Option<HashMap<String, Strin
 /// while the resources [`tags_out`] serves omit it. Which projection a read uses is a
 /// property of the resource being read, stated once on that resource's own record.
 pub fn tags_present(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
+    map_present(tags)
+}
+
+/// [`map_out`]'s other half, for a member a read reports WHATEVER the resource carries: the
+/// map as stored, and an empty map when it holds nothing.
+///
+/// Which of the two a read uses follows from what that read's own output says its member is.
+/// A member that IS the set — `GetContactAttributesResponse$Attributes` is the whole of that
+/// operation's output, so the answer for a contact that has no attributes yet is the empty
+/// map rather than a body with no member in it — is reported through this one; a member
+/// standing beside the resource's own facts is reported through [`map_out`].
+pub fn map_present<V: Clone>(stored: &BTreeMap<String, V>) -> Option<HashMap<String, V>> {
     Some(
-        tags.iter()
+        stored
+            .iter()
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     )

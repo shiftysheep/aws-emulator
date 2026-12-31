@@ -39,7 +39,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    call, emulator, ok, refused, string, vpc_arn, MISSING_STORE, NOT_FOUND, STORE,
+};
 
 /// An account id that is NOT this emulator's, for the ARN form that names another
 /// account's store (the modelled pattern admits any 12-digit account).
@@ -931,7 +933,10 @@ async fn configuring_an_identity_store_records_no_identity_store() {
             "a store nothing has written to, one allowed VPC",
             "d-00000000a1".to_string(),
             "d-00000000a1".to_string(),
-            json!({ "VpceAccessRequired": false, "ApiRestrictSourceVpcs": ["vpc-01234567"] }),
+            json!({
+                "VpceAccessRequired": false,
+                "ApiRestrictSourceVpcs": [vpc_arn("vpc-01234567")],
+            }),
         ),
         (
             "that same store written as its ARN, two allowed IP ranges",
@@ -948,7 +953,7 @@ async fn configuring_an_identity_store_records_no_identity_store() {
             "d-00000000b2".to_string(),
             json!({
                 "VpceAccessRequired": true,
-                "ApiRestrictSourceVpcs": ["vpc-0123456789abcdef0"],
+                "ApiRestrictSourceVpcs": [vpc_arn("vpc-0123456789abcdef0")],
                 "ApiAllowSourceIps": ["203.0.113.0/24"],
                 "ScimAllowSourceIps": ["2001:db8::/32"],
             }),
@@ -1113,7 +1118,7 @@ async fn the_number_of_configured_identity_stores_is_bounded() {
                 "IdentityStoreId": store,
                 "NetworkConfiguration": {
                     "VpceAccessRequired": index % 2 == 0,
-                    "ApiRestrictSourceVpcs": [format!("vpc-{index:08x}")],
+                    "ApiRestrictSourceVpcs": [vpc_arn(&format!("vpc-{index:08x}"))],
                 },
             }),
             &case,

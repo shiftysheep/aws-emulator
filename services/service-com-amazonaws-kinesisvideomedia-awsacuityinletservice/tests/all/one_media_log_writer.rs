@@ -31,7 +31,7 @@ use bytes::Bytes;
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness};
-use crate::get_media::split_payload;
+use crate::get_media::{issued_fragment_number, split_payload};
 use crate::put_media_ingest::{cluster, ingest_headers, Container};
 
 /// The region every request in this suite is signed for.
@@ -147,6 +147,12 @@ fn next_number(harness: &Harness, arn: &str) -> u64 {
         .log_by_arn(arn)
         .map(|log| log.next_fragment_number)
         .unwrap_or_default()
+}
+
+/// The position in its stream's numbering that the fragment number `number` states, which
+/// is the order one stream's numbers rise in.
+fn position_in(number: &str) -> u64 {
+    media::state::fragment_position_in(number).unwrap_or(u64::MAX)
 }
 
 /// Which producer entry point a case's media is written through.
@@ -342,7 +348,9 @@ async fn one_write_is_one_numbered_chunk_whichever_entry_point_took_it() {
             let numbered: Vec<(String, u64)> = received
                 .iter()
                 .enumerate()
-                .map(|(write, instant)| ((write + 1).to_string(), *instant))
+                .map(|(write, instant)| {
+                    (issued_fragment_number(&arn, write as u64 + 1), *instant)
+                })
                 .collect();
 
             write_sessions(&harness, entry, &stream, &sessions, 1).await;
@@ -355,7 +363,7 @@ async fn one_write_is_one_numbered_chunk_whichever_entry_point_took_it() {
                 .iter()
                 .map(|(number, instant, _)| (number.clone(), *instant))
                 .collect();
-            stored_by_number.sort_by_key(|(number, _)| number.parse::<u128>().unwrap_or(u128::MAX));
+            stored_by_number.sort_by_key(|(number, _)| position_in(number));
             assert_eq!(
                 stored_by_number, numbered,
                 "case {case:?}: expected the stream to hold {numbered:?} (fragment number, \
@@ -380,9 +388,7 @@ async fn one_write_is_one_numbered_chunk_whichever_entry_point_took_it() {
                 .collect();
             let mut expected_order = numbered.clone();
             if entry == Entry::IngestPlane {
-                expected_order.sort_by_key(|(number, instant)| {
-                    (*instant, number.parse::<u128>().unwrap_or(u128::MAX))
-                });
+                expected_order.sort_by_key(|(number, instant)| (*instant, position_in(number)));
             }
             assert_eq!(
                 log_order, expected_order,
@@ -464,7 +470,9 @@ async fn a_produced_write_bounds_the_log_the_as_given_write_leaves_as_written() 
     write_sessions(&harness, Entry::Store, stream, &seeds, 1).await;
     let stored = held(&harness, &arn);
     let numbers: Vec<String> = stored.iter().map(|(number, _, _)| number.clone()).collect();
-    let expected: Vec<String> = (1..=seeded).map(|number| number.to_string()).collect();
+    let expected: Vec<String> = (1..=seeded as u64)
+        .map(|number| issued_fragment_number(&arn, number))
+        .collect();
     assert_eq!(
         numbers, expected,
         "case \"seeded past the ceiling\": expected the log to hold every fragment written as \
@@ -487,8 +495,8 @@ async fn a_produced_write_bounds_the_log_the_as_given_write_leaves_as_written() 
     );
     let kept: Vec<String> = bounded.iter().map(|(number, _, _)| number.clone()).collect();
     let total = seeded + 1;
-    let expected_kept: Vec<String> = (total - ceiling + 1..=total)
-        .map(|number| number.to_string())
+    let expected_kept: Vec<String> = ((total - ceiling + 1) as u64..=total as u64)
+        .map(|number| issued_fragment_number(&arn, number))
         .collect();
     assert_eq!(
         kept, expected_kept,

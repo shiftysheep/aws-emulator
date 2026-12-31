@@ -3,10 +3,9 @@
 //! WHERE the line runs between a resume token a read can resume from and one it cannot.
 //!
 //! RULE: a refusal of an `ExclusiveStartKey` that is no key of the schema being paged states the
-//! fixed invalid-token lead-in followed by the reason clause the KEY SCHEMA states for a key that
-//! is not the one it declares
+//! fixed invalid-token sentence ALONE, with no reason clause behind it
 //!
-//! > "The provided starting key is invalid: The provided key element does not match the schema"
+//! > "The provided starting key is invalid"
 //!
 //! however the token differs from that schema: one naming an attribute
 //! that schema declares no key for (a spare attribute beside the key included), one SHORT of an
@@ -40,8 +39,9 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// held to.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause the key schema states for a key that is not the one it declares, which stands
-/// behind that lead-in as the REASON the token is no key of the schema being paged.
+/// The clause the key schema states for a key that is not the one it declares, which a
+/// `Key`-shaped member earns and this refusal must NOT carry: the sentence above is the whole
+/// message, so no row may find this text in it.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The table of ONE key attribute (`pk`, declared `S`).
@@ -128,10 +128,10 @@ struct Row {
 }
 
 impl Row {
-    /// The whole message `operation` states for this token: the invalid-token lead-in over the
-    /// schema's own mismatch clause.
+    /// The whole message `operation` states for this token: the fixed invalid-token sentence,
+    /// with nothing behind it.
     fn stated_by(&self, _operation: &str) -> String {
-        format!("{START_KEY_INVALID}: {KEY_SCHEMA_MISMATCH}")
+        START_KEY_INVALID.to_string()
     }
 }
 
@@ -255,7 +255,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn a_token_that_is_no_key_of_the_paged_schema_states_the_mismatch_reason() {
+async fn a_token_that_is_no_key_of_the_paged_schema_states_the_fixed_sentence_alone() {
     let router = seeded().await;
 
     for row in rows() {
@@ -289,7 +289,14 @@ async fn a_token_that_is_no_key_of_the_paged_schema_states_the_mismatch_reason()
                     (400, "ValidationException", expected.as_str()),
                     "case {case:?}: expected the refusal {expected:?}, got {status} with {body}"
                 );
-                // The message is fixed text for the class: nothing the token named reaches it.
+                // The message is fixed text for the class: nothing the token named reaches it,
+                // and neither does the reason the key schema states for a key it does not
+                // declare.
+                assert!(
+                    !answered.contains(KEY_SCHEMA_MISMATCH),
+                    "case {case:?}: the refusal must not state {KEY_SCHEMA_MISMATCH:?}, got \
+                     {answered:?}"
+                );
                 for named in ["pk", "sk", "gpk", "spare", "other", INDEX] {
                     assert!(
                         !answered.contains(named),

@@ -57,7 +57,7 @@ use crate::router_input_restart::{union, union_member};
 use crate::router_input_start::{
     assert_window_shape, day_of_week, now_secs, time_of_day, SECONDS_PER_DAY, SECONDS_PER_HOUR,
 };
-use crate::router_output_stop::{settle_router_output_in, stored_state};
+use crate::router_output_stop::{disconnect_router_output, settle_router_output_in, stored_state};
 use crate::router_outputs::{
     create_router_output, minted_configuration_targets, standard_with_protocol,
     ConfigurationTargets, MEDIALIVE_INPUT_ARN, ROLE_ARN, SECRET_ARN,
@@ -717,8 +717,11 @@ async fn a_start_is_refused_while_another_state_change_is_in_flight() {
         );
 
         // A router output on its way OUT is not one a start can act on, whatever state it
-        // is reported in.
+        // is reported in. The connection the configuration carries is broken first, because a
+        // connected output is not deletable at all
+        // (`mc::router_output_delete_connection_rejection`).
         tokio::time::sleep(past_transition_span()).await;
+        disconnect_router_output(&emulator, &arn);
         let (status, _, deleted) = delete_router_output(&emulator, &arn).await;
         assert_eq!(
             (status, state_of(&deleted)),

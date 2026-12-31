@@ -23,6 +23,12 @@
 //! What the targets RESOLVED to refuses nothing: criteria that describe no resource of this
 //! Region describe none, so such a start runs an execution that fans out over no value at all.
 //!
+//! The same exception carries the ALARM precondition: the alarms an `AlarmConfiguration` names
+//! are polled before the automation is started, and a start whose alarms do not admit it is
+//! refused with them and the states they polled at
+//! ([`crate::state::automation::alarm_watch::non_compliant_alarms`]), whichever form the start
+//! took — nothing is created for it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -243,6 +249,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // WHO this start speaks for, resolved BEFORE this service's store is locked: the
         // identity stores are never reached while this one's guard is held.
         let executed_by = crate::state::identity_authorization::caller_arn(&*self.engine, ctx);
+        // And what the CloudWatch alarms this start's own `AlarmConfiguration` names read as,
+        // polled BEFORE this service's store is locked for the same reason: the alarm's state
+        // belongs to CloudWatch, and that store is never reached while this one's guard is held
+        // (`crate::state::automation::alarm_watch`). The REFUSAL it earns is taken below, in the
+        // order the start's own faults are taken in.
+        let non_compliant_alarms = crate::state::automation::alarm_watch::non_compliant_alarms(
+            &*self.engine,
+            input.alarm_configuration.as_ref(),
+        );
         let mut store = state.lock();
 
         // "This can be a public document or a custom document. To run a shared document
@@ -330,6 +345,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &named,
         ) {
             return Err(invalid_parameters(why).into());
+        }
+
+        // "The CloudWatch alarm you want to apply to your automation" (`AlarmConfiguration`):
+        // the state of every alarm it names is polled BEFORE the automation is started, and a
+        // start its alarms do not admit is refused with the alarms it named and the states they
+        // polled at (`crate::state::automation::alarm_watch::non_compliant_alarms_message`) —
+        // an alarm read in its alarming state whatever `IgnorePollAlarmFailure` says, and a
+        // reference no alarm status could be retrieved for unless that member says to carry on.
+        // The precondition is the START's, not one branch's: it is taken here, above every mint
+        // and every insert, so a refused start leaves the runbook with no execution at all —
+        // neither the one that walks the runbook itself nor the children a rate-controlled start
+        // would fan out over.
+        if !non_compliant_alarms.is_empty() {
+            return Err(invalid_parameters(
+                crate::state::automation::alarm_watch::non_compliant_alarms_message(
+                    &non_compliant_alarms,
+                ),
+            )
+            .into());
         }
 
         // The steps the runbook declares, read out of the content of the version this

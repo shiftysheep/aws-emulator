@@ -263,7 +263,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        let now = ::std::time::SystemTime::now();
+        // The clock this service stamps a record with: resolved to the millisecond, as the
+        // timestamps it reports are (`crate::state::now`).
+        let now = crate::state::now();
         let mut store = state.lock();
 
         // The ONE resource this start runs: the definition the path names, at the version
@@ -353,7 +355,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request's own region.
         let scope = crate::state::ArnScope::of(&definition_arn);
         let run_region = scope.map_or(region.as_str(), |scope| scope.region());
-        let id = crate::state::new_uuid();
+        let id = crate::state::new_resource_id();
         let resource = format!("suiterun/{}/{id}", input.suite_definition_id);
         let arn = scope.map_or_else(
             || crate::state::arn(run_region, &resource),

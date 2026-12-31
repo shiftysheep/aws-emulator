@@ -30,9 +30,9 @@
 //! The rows span three collections of three different element identities — a minted resource
 //! id (`GetRestApis`), a caller-chosen name (`GetModels`) and a composite
 //! location (`GetDocumentationParts`) — crossed with the page sizes the `limit` member
-//! publishes, each published bound and one past each. The account's API KEYS are walked by an
-//! OPAQUE cursor rather than by an element's own identity, so the same envelope is asserted for
-//! them in `crate::api_key_collection_cursor`.
+//! publishes, each published bound and one past each. The account's API KEYS are walked by that
+//! same reading, and the envelope is asserted for them in
+//! `crate::api_key_collection_cursor`.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::{

@@ -213,7 +213,10 @@ pub(crate) async fn sqs_ok(
 }
 
 /// `value` as a form body carries it.
-fn form_encode(value: &str) -> String {
+///
+/// `pub(crate)` so a suite that drives IAM or the token service over awsQuery
+/// builds its body with this one encoder rather than a copy of it.
+pub(crate) fn form_encode(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {
         match byte {
@@ -304,7 +307,10 @@ async fn iam_ok(
 }
 
 /// The text of the first `<tag>` of an XML body.
-fn xml_text(xml: &str, tag: &str) -> Option<String> {
+///
+/// `pub(crate)` for the same reason as [`form_encode`]: one reader of an
+/// awsQuery answer for every suite in this target.
+pub(crate) fn xml_text(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = xml.find(&open)? + open.len();

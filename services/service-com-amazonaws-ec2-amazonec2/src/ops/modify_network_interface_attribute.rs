@@ -588,13 +588,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(state::invalid_attachment_id_not_found(attachment_id));
                 }
                 // And the count asked for has to be one the CARD this interface sits on can
-                // serve: a power of two, and no more than the queues that card publishes for one
+                // serve: a power of two, no more than the queues that card publishes for one
                 // interface ("the maximum number of the ENA queues for each interface",
-                // `NetworkCardInfo$MaximumEnaQueueCountPerInterface`), read off the instance
+                // `NetworkCardInfo$MaximumEnaQueueCountPerInterface`) and no more than the pool
+                // that card still has beside its other interfaces, read off the instance
                 // the attachment holds this interface on through the ONE check of a requested
                 // count ([`state::validate_ena_queue_count`], which the attach itself and the
                 // launch ask too), in the order an ATTACHMENT write reports the two in — this
-                // operation writes the queue count of an attachment the attach made.
+                // operation writes the queue count of an attachment the attach made. A count the
+                // card could serve is then held to the instance's lifecycle STATE below.
                 if let Some(count) = changes.ena_queue_count {
                     if let Some((instance_id, network_card_index)) = store
                         .network_interface_attachment(network_interface_id)
@@ -616,6 +618,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             count,
                             state::EnaQueueCountReading::CountShape,
                         )?;
+                        // And the card has to HOLD those queues beside the ones its other
+                        // interfaces hold: "the maximum number of the ENA queues"
+                        // (`NetworkCardInfo$MaximumEnaQueueCount`) is the pool the card hands out,
+                        // and this interface gives its own queues back before it takes the new
+                        // count, so what the count is held to is the card's total less what every
+                        // OTHER interface attached to it holds.
+                        if let Some(pool) =
+                            state::ena_queue_pool_per_card(&instance_type, network_card_index)
+                        {
+                            let held = store.ena_queues_held_on_network_card_excluding(
+                                &instance_id,
+                                &instance_type,
+                                network_card_index,
+                                network_interface_id,
+                            );
+                            if held.saturating_add(count) > pool {
+                                return Err(state::ena_queue_pool_exhausted(
+                                    network_card_index,
+                                    pool,
+                                ));
+                            }
+                        }
+                    }
+                }
+                // The queues an interface is given are configured on the DEVICE its instance boots
+                // with, so an interface attached to a RUNNING instance cannot have them changed
+                // until that instance is stopped — whether the change names a count of its own or
+                // puts the attachment back on the card's default, both being a change to the queues
+                // the device would boot with. Refused in the sentence this crate words a setting
+                // that can only be written in one lifecycle state with
+                // ([`crate::scaffolded::Scaffolded::incorrect_instance_state_requires`]), naming
+                // the state the change requires; an attachment whose instance has gone has no
+                // device to configure either.
+                if ena_queue_count.is_some() {
+                    if let Some(instance_id) = store
+                        .network_interface_attachment(network_interface_id)
+                        .and_then(|attachment| attachment.instance_id.clone())
+                    {
+                        let stopped = store
+                            .instances
+                            .get(&instance_id)
+                            .is_some_and(|instance| {
+                                instance.state == state::InstanceStateName::Stopped
+                            });
+                        if !stopped {
+                            return Err(
+                                crate::scaffolded::Scaffolded::incorrect_instance_state_requires(
+                                    &instance_id,
+                                    state::InstanceStateName::Stopped.as_str(),
+                                ),
+                            );
+                        }
                     }
                 }
                 Change::Attachment {

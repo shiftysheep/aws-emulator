@@ -369,8 +369,9 @@ struct SecretRow {
 /// One row per thing a connector's row records about the stored secret: one recording its own
 /// label, requirement and form, and two recording none of the three — a connector the catalog
 /// publishes as a REST integration and one it catalogues itself. Whichever of the three a row
-/// records, the FORM is the one the stored secret carries wherever the document reports it: the
-/// ARN of a secret of the service that holds it.
+/// records, the value the form admits is the same one wherever the document reports it — the ARN
+/// of a secret of the service that holds it — while what the form STATES of that value is
+/// recorded per kind of connector beside the label.
 const SECRET_ROWS: &[SecretRow] = &[
     SecretRow {
         case: "a row recording its own label, requirement and form",
@@ -384,7 +385,7 @@ const SECRET_ROWS: &[SecretRow] = &[
         connection_type: "TYPEFORM",
         display_name: "AWS Secret",
         required: false,
-        validation: "Entry must be in SecretsManager ARN format",
+        validation: "Entry must be in IAM ARN format",
     },
     SecretRow {
         case: "a connector the catalog catalogues itself, whose row records none of the three",
@@ -557,16 +558,18 @@ async fn the_oauth2_members_a_connectors_row_records_are_published_for_it() {
         oauth2["AuthorizationCodeUrl"]
     );
 
-    // A connector whose row records no access type publishes none, and no prompt of its own.
+    // A connector whose row records no access type publishes none, and is prompted for with the
+    // consent every authorization server that records no prompt of its own is asked for.
     let read = describe(&router, "GITLAB").await;
     let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
     assert!(
         oauth2.get("AccessType").is_none(),
         "case GITLAB: a row recording no access type publishes none, got {oauth2}"
     );
-    assert!(
-        oauth2["Prompt"].get("DefaultValue").is_none(),
-        "case GITLAB: a row recording no prompt publishes none, got {}",
+    assert_eq!(
+        oauth2["Prompt"].get("DefaultValue").and_then(Value::as_str),
+        Some("consent"),
+        "case GITLAB: a row recording no prompt of its own asks for the user's consent, got {}",
         oauth2["Prompt"]
     );
 }

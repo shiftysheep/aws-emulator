@@ -33,15 +33,17 @@
 //! number or a sentence nothing produced, because a rating is what an EVALUATOR produces
 //! and no judge model runs in this emulator.
 //!
-//! Which code applies is decided by COMPLETENESS first. The spans a request submits are the
-//! session's span data, and a span carries its own log event only when it records what
-//! happened inside it: the input it was given, the output it answered with, or the tool it
-//! called — stated as a span attribute in either of the conventions this operation reads,
-//! or as a log record attached to the span ([`REQUEST_ATTRIBUTES`],
-//! [`RESPONSE_ATTRIBUTES`], [`TOOL_NAME_ATTRIBUTES`], [`EVENT_MEMBERS`]). One submitted
-//! span that records none of them leaves the SESSION's span data incomplete, so every
-//! result of the request reports that one span as the span whose log event is missing
-//! ([`LOG_EVENT_MISSING_CODE`]), whichever trace each result is about. A unit whose span
+//! Which code applies is decided by COMPLETENESS first, over the span data the UNIT a result
+//! is about is rated over — the spans that belong to that unit: the one span a span-level unit
+//! names, the spans of the trace a trace-level unit is about, and every span of the session for
+//! a session-level one. The spans a request submits are the session's span data, and a span
+//! carries its own log event only when it records what happened inside it: the input it was
+//! given, the output it answered with, or the tool it called — stated as a span attribute in
+//! either of the conventions this operation reads, or as a log record attached to the span
+//! ([`REQUEST_ATTRIBUTES`], [`RESPONSE_ATTRIBUTES`], [`TOOL_NAME_ATTRIBUTES`],
+//! [`EVENT_MEMBERS`]). A unit one of whose own spans records none of them reports that span as
+//! the one whose log event is missing ([`LOG_EVENT_MISSING_CODE`]), and a unit whose own spans
+//! each carry theirs is not reported for a sibling unit's sake. A unit whose span
 //! data is complete reports instead that nothing judged it ([`NO_JUDGE_MODEL_CODE`]). The
 //! ground truth a request supplies is read for the contexts it addresses and for the
 //! uniqueness rule above, and nothing is compared against it.
@@ -288,7 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut evaluation_results = Vec::with_capacity(units.len());
         for unit in &units {
             evaluation_results.push(match &evaluator.lambda {
-                None => reported(unit, &evaluator, &spans),
+                None => reported(unit, &evaluator),
                 Some(function) => {
                     let payload = code_evaluator_payload(
                         &evaluator,
@@ -1797,17 +1799,17 @@ fn invalid_response_message(answered: &::serde_json::Value) -> String {
     format!("Invalid Lambda response: {}", missing.join(", "))
 }
 
-/// The span of the SUBMITTED session span data whose log event is missing: the first one,
-/// in trace order, that records nothing of what happened inside it.
+/// The span of the span data a result reports as missing its log event: the first one, in trace
+/// order, that records nothing of what happened inside it.
 ///
-/// The check is over the WHOLE submitted set, not over one unit's spans. The spans a
-/// request submits are the session's span data — which is what the refusal is about — so
-/// one span that arrived without its log event leaves that data incomplete for every unit
-/// the request asks to have evaluated, and every result names that one span, whichever
-/// trace the result itself is about.
-fn incomplete_span(spans: &[TraceSpan]) -> Option<&TraceSpan> {
+/// WHICH spans are looked at is the caller's choice, because it follows the unit the result is
+/// about ([`reported`]): a unit is rated over the spans that belong to IT, so those are the spans
+/// whose log events have to be there.
+fn incomplete_span<'a>(
+    spans: impl IntoIterator<Item = &'a TraceSpan>,
+) -> Option<&'a TraceSpan> {
     spans
-        .iter()
+        .into_iter()
         .find(|span| !span.content.carries_log_event())
 }
 
@@ -1845,22 +1847,20 @@ fn within_error_message_limit(message: String) -> String {
 /// One unit's result where the evaluator is one the SERVICE scores: the reason it carries
 /// no rating.
 ///
-/// The completeness of the submitted span data is decided first and over the whole
-/// submitted set ([`incomplete_span`]): one span that arrived without its log event leaves
-/// the session's span data incomplete, so every result of that request reports that span. A
-/// unit the submitted spans carry NOTHING for is reported the same way, about the context
-/// it was asked about. A unit whose span data IS complete carries no rating either, because
-/// a rating is an evaluator's output and no judge model runs here
-/// ([`NO_JUDGE_MODEL_CODE`]) — the three cases differ only in which code and sentence say
-/// why.
-fn reported(
-    unit: &Unit<'_>,
-    evaluator: &ResolvedEvaluator,
-    spans: &[TraceSpan],
-) -> EvaluationResultContent {
-    // One span of the submitted session span data arrived without its log event: every
-    // result says which span it was and what to resubmit.
-    if let Some(span) = incomplete_span(spans) {
+/// The completeness of the span data the unit is RATED OVER is decided first, and the spans it is
+/// rated over are the ones that belong to IT ([`Unit::spans`]): the one span a span-level unit
+/// names, the spans of the trace a trace-level unit is about, and every span of the session for a
+/// session-level unit. So a unit whose own spans each carry their log event is never reported for
+/// a sibling unit that arrived without one, and a unit that is missing one reports its OWN span —
+/// which is the span a client has to resubmit for that unit. A unit the submitted spans carry
+/// NOTHING for is reported the same way, about the context it was asked about. A unit whose span
+/// data IS complete carries no rating either, because a rating is an evaluator's output and no
+/// judge model runs here ([`NO_JUDGE_MODEL_CODE`]) — the three cases differ only in which code and
+/// sentence say why.
+fn reported(unit: &Unit<'_>, evaluator: &ResolvedEvaluator) -> EvaluationResultContent {
+    // A span of the data this unit is rated over arrived without its log event: the result says
+    // which span it was and what to resubmit.
+    if let Some(span) = incomplete_span(unit.spans.iter().copied()) {
         return unrated_result(
             unit,
             evaluator,

@@ -7,8 +7,8 @@
 //! truncates the page, emitting an opaque `NextToken` that resumes the scan. A caller
 //! that names no `MaxResults` still gets a page bounded by
 //! [`crate::state::MAX_PAGE_SIZE`], so no single response carries the whole store. Chat
-//! configurations are regional: the answer holds only the ones living in the region the
-//! request is addressed to.
+//! configurations are account-scoped: the answer holds the account's configurations
+//! whichever region the request is signed for.
 //!
 //! This is a reporting operation: it only reads the store.
 //!
@@ -99,13 +99,13 @@ fn encode_next_token(last_arn: &str) -> String {
 }
 
 /// The ARN a `NextToken` resumes after, or `None` when the token is not one this
-/// service issued for `region`: a cursor is always one of that region's chat
-/// configuration ARNs, so anything else — unparseable, not UTF-8, or a string a caller
-/// made up — names no position in the scan.
-fn decode_next_token(token: &str, region: &str) -> Option<String> {
+/// service issued: a cursor is always one of this account's chat configuration ARNs, so
+/// anything else — unparseable, not UTF-8, or a string a caller made up — names no
+/// position in the scan.
+fn decode_next_token(token: &str) -> Option<String> {
     let cursor = String::from_utf8(::aws_smithy_types::base64::decode(token).ok()?).ok()?;
     cursor
-        .starts_with(&crate::state::slack_channel_configuration_arn_prefix(region))
+        .starts_with(&crate::state::slack_channel_configuration_arn_prefix())
         .then_some(cursor)
 }
 
@@ -177,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeSlackChannelConfigurationsErrorModeled::DescribeSlackChannelConfigurationsException(
@@ -187,14 +187,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // Chat configurations are regional, so a listing answers only the ones that
-        // live in the region the request is addressed to.
-        let region = crate::state::request_region(ctx.parts());
-
-        // A token the service did not issue for this region cannot name a position in
-        // the scan.
+        // A token the service did not issue cannot name a position in the scan.
         let resume_after = match input.next_token.as_deref() {
-            Some(token) => Some(decode_next_token(token, &region).ok_or_else(|| {
+            Some(token) => Some(decode_next_token(token).ok_or_else(|| {
                 DescribeSlackChannelConfigurationsErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         message: Some(
@@ -218,9 +213,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let matching = store
             .slack_channel_configurations
             .iter()
-            // Only this region's configurations: a chat configuration belongs to the
-            // region its ARN names.
-            .filter(|(_, record)| record.region == region)
             // `ChatConfigurationArn` is a filter, not a lookup: an ARN the store does
             // not hold simply matches nothing.
             .filter(|(arn, _)| {

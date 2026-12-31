@@ -18,6 +18,13 @@
 //! that form — is refused 400 `ValidationException` rather than answered with
 //! every benefit's keys.
 //!
+//! A `nextToken` this walk cannot resume from is refused 400
+//! `ValidationException` with the one sentence every paginated read of this
+//! service states for that class ([`crate::state::unusable_page_token`]),
+//! carried by the envelope and by the `fieldList` entry naming the member
+//! alike, and echoing nothing of the token: it is opaque, so there is nothing
+//! in it for a caller to correct.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -253,14 +260,9 @@ fn cut_point(
             &format!("the pagination token was issued for another {names}"),
         )),
         crate::state::ScopedPageToken::Unusable => Err(
-            GetBillingPreferencesErrorModeled::ValidationException(ValidationException {
-                message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
-                reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
-                field_list: Some(vec![ValidationExceptionField {
-                    name: "nextToken".to_string(),
-                    message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
-                }]),
-            })
+            GetBillingPreferencesErrorModeled::ValidationException(
+                crate::state::unusable_page_token(),
+            )
             .into(),
         ),
     }

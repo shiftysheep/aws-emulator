@@ -9,23 +9,23 @@
 //! dispatched by the multi-service router, so the modelled-constraint walk and
 //! the handlers are exercised rather than bypassed.
 //!
-//! The rule under test: a member documented as a base64-encoded key carries the
-//! key's base64 alone, so an OpenSSH consumer puts the algorithm name and one
-//! space in front of the value and has the key's whole public-key LINE — the
-//! value itself is the line's key column and nothing has to be stripped off it.
+//! The rule under test: the member carries the key's whole OpenSSH public-key
+//! LINE, so an OpenSSH consumer reads the value as it stands — nothing has to be
+//! put in front of it and nothing stripped off it — and a field that carries the
+//! algorithm apart from the key takes that line's key column.
 //!
 //! The consumers each row's value is put through:
 //!
-//! * a `.pub` file's contents, which is that line and the line ending a file
+//! * a `.pub` file's contents, which is that value and the line ending a file
 //!   carries;
-//! * an `authorized_keys` entry, which is that same line with the options an
+//! * an `authorized_keys` entry, which is that same value with the options an
 //!   entry may carry before it;
 //! * the key's own encoder: the text that key's encoder writes for it is the
-//!   algorithm name and the reported value, so the value is this key's material
-//!   rather than an unrelated blob;
+//!   reported value, so the value is this key's material rather than an
+//!   unrelated blob;
 //! * a `known_hosts`-style field, where the algorithm travels in a column of its
-//!   own: the reported value IS the key material such a field takes, which is how
-//!   this service reports an instance's SSH host key.
+//!   own: the value's key column IS the key material such a field takes, which is
+//!   how this service reports an instance's SSH host key.
 //!
 //! The rows differ along what the rule generalises over: which call reports the
 //! key, the Region the call is made in — including the one a request carrying no
@@ -134,11 +134,10 @@ impl Row {
     }
 }
 
-/// RULE: a reported public half is the key column of that key's OpenSSH line, so
-/// every consumer of those text formats reads the key once the algorithm name
-/// stands in front of the value — as a `.pub` file's contents, as an
-/// `authorized_keys` entry, as the text the key's own encoder writes, and, as it
-/// stands, as a field whose algorithm travels apart from the key.
+/// RULE: a reported public half IS that key's OpenSSH line, so every consumer of
+/// those text formats reads the value as it stands — as a `.pub` file's contents,
+/// as an `authorized_keys` entry, as the text the key's own encoder writes — and
+/// its key column is what a field whose algorithm travels apart takes.
 #[tokio::test]
 async fn a_reported_public_key_is_read_by_an_openssh_consumer() {
     for row in ROWS {
@@ -153,9 +152,9 @@ async fn a_reported_public_key_is_read_by_an_openssh_consumer() {
             // The rendering, checked where that rule lives, which also answers
             // the key the value carries.
             let key = assert_reported_ssh_public_key(case, reported);
-            // The line an OpenSSH consumer builds from the member: the algorithm
-            // the modelled member documents, one space and the reported key.
-            let line = format!("{SSH_RSA} {reported}");
+            // The line an OpenSSH consumer reads is the member's own value: the
+            // algorithm the modelled member documents, one space and the key.
+            let line = reported.as_str();
 
             // A `.pub` file: that line and the line ending a file carries. The
             // key read out of the file is the one the response reported.
@@ -179,9 +178,9 @@ async fn a_reported_public_key_is_read_by_an_openssh_consumer() {
                 "case {case}: expected the entry's key to be the reported key, got {entry:?}"
             );
 
-            // The key type the consumer puts in front is the one the KEY
-            // reports, read off the key rather than assumed, so the label and
-            // the blob behind it agree.
+            // The key type the value opens with is the one the KEY reports, read
+            // off the key rather than assumed, so the label and the blob behind
+            // it agree.
             assert_eq!(
                 key.algorithm().as_str(),
                 SSH_RSA,

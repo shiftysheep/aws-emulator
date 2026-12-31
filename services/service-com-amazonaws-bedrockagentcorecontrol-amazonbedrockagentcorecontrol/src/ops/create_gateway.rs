@@ -308,9 +308,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // conditioned on what KMS says that key is — a key that is not there, one of a kind
         // no data key can be drawn from and one in a state that admits no cryptographic use
         // are each refused before the gateway exists — and on the authorities in force on it
-        // for this caller (`crate::state::customer_managed_key`).
+        // for this caller (`crate::state::customer_managed_key`). This family relays KMS's
+        // OWN reason for a key KMS itself would not perform the operation with, as the
+        // access denial, so an operator holding several keys reads which key was refused and
+        // why (`crate::state::gateway_key_refusal`).
         if let Some(kms_key_arn) = input.kms_key_arn.as_deref() {
-            if let Some(refusal) = crate::state::key_refusal(
+            if let Some(refused) = crate::state::key_fault(
                 &*self.engine,
                 ctx,
                 &region,
@@ -323,7 +326,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .await
             {
-                return Err(match refusal {
+                return Err(match crate::state::gateway_key_refusal(&refused) {
                     crate::state::KeyRefusal::Validation(refused) => {
                         CreateGatewayErrorModeled::ValidationException(refused)
                     }

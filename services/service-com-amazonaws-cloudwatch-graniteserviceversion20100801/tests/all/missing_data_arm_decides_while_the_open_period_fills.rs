@@ -9,7 +9,8 @@
 //! evaluation it is owed (`breaching` "treated as breaching the threshold", `notBreaching`
 //! "treated as being within the threshold"), while the two that substitute nothing leave it where
 //! it stands (`ignore`, under which "the current alarm state is maintained", and the default
-//! `missing`). Either way the first evaluation whose range REACHES a published datapoint decides
+//! `missing`). Either way the first evaluation whose range REACHES a published datapoint — the
+//! first one after the period that datapoint was stamped in has CLOSED — decides
 //! over that datapoint, and the explanation the alarm then reports names it — even where that
 //! evaluation computes the state the arm had already put the alarm in.**
 //!
@@ -70,9 +71,10 @@ const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 
 /// How long a row waits for the verdict over its published datapoint, and how often it looks.
 ///
-/// The wait covers the evaluation the publish makes due, with room to spare: a row that never
+/// The wait covers the close of the period the datapoint was stamped in — one period of the
+/// widest row at most — and the evaluation that follows it, with room to spare: a row that never
 /// grades the datapoint fails on what it last read instead of hanging.
-const GRADED_WITHIN: Duration = Duration::from_secs(150);
+const GRADED_WITHIN: Duration = Duration::from_secs(90);
 /// See [`GRADED_WITHIN`].
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
@@ -176,7 +178,7 @@ fn dimensions(index: usize) -> Value {
 const HIGH_RESOLUTION: i64 = 1;
 
 /// Publish the row's one datapoint, stamped at the instant of the call — inside the period the
-/// clock is in, which a sliding window's range advances into.
+/// clock is in, which no evaluation grades until that period closes.
 async fn publish(router: &MultiServiceRouter, row: &Row, index: usize) {
     ok(
         router,
@@ -305,12 +307,14 @@ async fn the_missing_data_arm_decides_until_a_datapoint_is_published_into_the_op
         );
     }
 
-    // Each row now publishes one datapoint into the period the clock is in.
+    // Each row now publishes one datapoint into the period the clock is in, which no evaluation
+    // grades until that period's boundary has passed.
     for (index, row) in ROWS.iter().enumerate() {
         publish(&router, row, index).await;
     }
 
-    // The evaluation that reaches that datapoint takes the arm's verdict over: every row's state is
+    // The evaluation that reaches that datapoint, once its period has closed, takes the arm's
+    // verdict over: every row's state is
     // the one over the datapoint, explained by a record that names it — including the row whose arm
     // had already put it in that same state, where only the record tells the two apart.
     for (row, name) in ROWS.iter().zip(&names) {

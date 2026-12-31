@@ -68,6 +68,10 @@ mod authorization;
 /// declares.
 mod published_patterns;
 
+/// The structures a request body of this service carries BELOW the input's own members, whose
+/// members carry expressions of their own.
+mod nested_body_shapes;
+
 /// The `com-amazonaws-applicationautoscaling-anyscalefrontendservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -360,8 +364,15 @@ where
                 // there as satisfied, so the requirement the model states for such a member
                 // would otherwise reach no request at all
                 // ([`service_common::unapplied_patterns`]).
-                let unapplied =
-                    service_common::unapplied_patterns::unapplied_violations::<O>(protocol, req);
+                // Over the input's own members AND the members of the structures its body nests
+                // under them, which a walk over the input schema alone cannot name
+                // ([`nested_body_shapes`]): a metric a policy tracks is described several levels
+                // down inside those structures, and each of its members carries the expression
+                // its own shape declares exactly as a top-level member does.
+                let nested = nested_body_shapes::of(O::NAME);
+                let unapplied = service_common::unapplied_patterns::unapplied_violations_under::<O>(
+                    protocol, req, nested,
+                );
                 // And the expression neither engine READS, applied as the class it names
                 // ([`applied_class`]).
                 let outside: Vec<constraints::Violation> =
@@ -369,7 +380,7 @@ where
                         protocol,
                         req,
                         applied_class,
-                        &[],
+                        nested,
                     )
                     .into_iter()
                     .map(|(violation, _echo)| violation)

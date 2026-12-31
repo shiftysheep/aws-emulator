@@ -134,6 +134,18 @@ pub struct PublishedBuild {
     /// package built against a release nothing runs could be associated with no
     /// domain.
     pub engine_version: &'static str,
+    /// `PackageDetails$PackageDescription` — the description the catalog publishes
+    /// WITH THIS PACKAGE, carried verbatim.
+    ///
+    /// Stated per BUILD rather than per plugin, because a description is "a
+    /// user-specified description of the package" and a build IS one package: the
+    /// catalog publishes one description per package, which for one plugin is a short
+    /// line naming the plugin version the package carries and the engine release it
+    /// targets and for another is the vendor's whole published text, so two packages of
+    /// one plugin carry whatever the catalog states for each. The PLUGIN's own
+    /// description is a different member ([`PublishedPackage::description`], reported as
+    /// `PluginProperties$Description`), so neither is re-used for the other.
+    pub description: &'static str,
     /// `PackageDetails$PackageID` — the id the catalog publishes this build under.
     ///
     /// STATED rather than computed: an id a client reads here is the one it stores or
@@ -184,10 +196,13 @@ pub struct PublishedPackage {
     /// which is what a ZIP plugin package installs. It satisfies that member's own
     /// constraints (`@length(3, 256)`, `@pattern("^[a-z][a-z0-9\\-]+$")`).
     pub name: &'static str,
-    /// `PackageDetails$PackageDescription` and `PluginProperties$Description` — the
-    /// plugin's own published description, carried VERBATIM as its vendor publishes it
-    /// rather than summarised or re-worded here: both members report the one text, so a
-    /// client that renders either reads what the catalog publishes.
+    /// `PluginProperties$Description` — the PLUGIN's own published description, carried
+    /// VERBATIM as its vendor publishes it rather than summarised or re-worded here.
+    ///
+    /// It describes the software, so it is the plugin's and is reported for every
+    /// revision of every build of it; what a PACKAGE is described by is the description
+    /// the catalog publishes with that package ([`PublishedBuild::description`]), which
+    /// is a different member of a different shape and is not derived from this one.
     pub description: &'static str,
     /// `PluginProperties$ClassName` — "the name of the class to load", the plugin's
     /// entry point in the engine.
@@ -217,6 +232,16 @@ pub struct PublishedPackage {
     pub builds: &'static [PublishedBuild],
 }
 
+/// `PackageDetails$PackageDescription` and `PluginProperties$Description` for the name
+/// screening analyzer: this vendor publishes the one text for its plugin and for every
+/// package of it, so the row below and each of its builds state it once rather than two
+/// copies of one paragraph.
+const BABEL_STREET_MATCH_DESCRIPTION: &str =
+    "Babel Street Match Plugin for OpenSearch is an AI-powered solution for high-stakes name \
+     screening that accurately matches names, organizations, addresses, and dates in over 24 \
+     languages, enhancing security operations and regulatory compliance while reducing false \
+     positives and increasing operational efficiency.";
+
 /// The plugins this service vends, in name order.
 ///
 /// Each row is a plugin a client cannot get any other way: licensed third-party
@@ -229,11 +254,7 @@ pub struct PublishedPackage {
 pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
     PublishedPackage {
         name: "babel-street-match",
-        description: "Babel Street Match Plugin for OpenSearch is an AI-powered solution for \
-                      high-stakes name screening that accurately matches names, organizations, \
-                      addresses, and dates in over 24 languages, enhancing security operations \
-                      and regulatory compliance while reducing false positives and increasing \
-                      operational efficiency.",
+        description: BABEL_STREET_MATCH_DESCRIPTION,
         class_name: "com.basistech.rni.os.plugin.RNIPlugin",
         publisher: PACKAGE_PUBLISHER_BABEL_STREET,
         license_filepath: Some("bt_root/rlp/rlp/licenses/rlp-license.xml"),
@@ -241,6 +262,7 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
         builds: &[
             PublishedBuild {
                 engine_version: "OpenSearch_2.17",
+                description: BABEL_STREET_MATCH_DESCRIPTION,
                 package_id: "pkg-10b3c5c4ab016794431c100a4963d8d1e07e3673",
                 versions: &[
                     PublishedVersion {
@@ -259,6 +281,7 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
             },
             PublishedBuild {
                 engine_version: "OpenSearch_2.19",
+                description: BABEL_STREET_MATCH_DESCRIPTION,
                 package_id: "pkg-5b5c525545bcdf69b2f42299a6734c6bb940801f",
                 versions: &[PublishedVersion {
                     published_at: 1_784_891_705_548,
@@ -279,38 +302,109 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
         publisher: PACKAGE_PUBLISHER_TITANIAM,
         license_filepath: Some("titaniam/lockbox/licenses/lockbox-license.xml"),
         configuration_requirement: REQUIREMENT_LEVEL_REQUIRED,
-        builds: &[PublishedBuild {
-            engine_version: "OpenSearch_2.13",
-            package_id: "pkg-68d12e77b00ef8112efef0da958e9ae1893578b8",
-            versions: &[
-                PublishedVersion {
-                    published_at: 1_730_976_856_148,
-                    plugin_version: "1.4.4_6",
-                    uncompressed_size_in_bytes: 268_173_312,
-                    commit_message: None,
-                },
-                PublishedVersion {
-                    published_at: 1_733_926_466_924,
-                    plugin_version: "1.4.5_7",
-                    uncompressed_size_in_bytes: 269_844_480,
-                    commit_message: Some(
-                        "Version 1.4.5 of the plugin deprecates the index.codec setting",
-                    ),
-                },
-                PublishedVersion {
-                    published_at: 1_744_287_437_187,
-                    plugin_version: "1.5.7_26",
-                    uncompressed_size_in_bytes: 281_604_096,
-                    commit_message: None,
-                },
-                PublishedVersion {
-                    published_at: 1_746_783_209_179,
-                    plugin_version: "1.5.8_28",
-                    uncompressed_size_in_bytes: 282_122_240,
-                    commit_message: None,
-                },
-            ],
-        }],
+        // This vendor describes each PACKAGE by the plugin version it carries and the
+        // engine release it targets, so each build below publishes its own description
+        // and no two of them share one.
+        builds: &[
+            PublishedBuild {
+                // The release this package is built for is the one its published
+                // description names, so the two cannot disagree about which engine a
+                // client would install it on.
+                engine_version: "OpenSearch_2.15",
+                description: "Updated version 1.5.8 of Opensearch 2.15 plugin",
+                package_id: "pkg-68d12e77b00ef8112efef0da958e9ae1893578b8",
+                versions: &[
+                    PublishedVersion {
+                        published_at: 1_730_976_856_148,
+                        plugin_version: "1.4.4_6",
+                        uncompressed_size_in_bytes: 268_173_312,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_733_926_466_924,
+                        plugin_version: "1.4.5_7",
+                        uncompressed_size_in_bytes: 269_844_480,
+                        commit_message: Some(
+                            "Version 1.4.5 of the plugin deprecates the index.codec setting",
+                        ),
+                    },
+                    PublishedVersion {
+                        published_at: 1_744_287_437_187,
+                        plugin_version: "1.5.7_26",
+                        uncompressed_size_in_bytes: 281_604_096,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_746_783_209_179,
+                        plugin_version: "1.5.8_28",
+                        uncompressed_size_in_bytes: 282_122_240,
+                        commit_message: None,
+                    },
+                ],
+            },
+            PublishedBuild {
+                engine_version: "OpenSearch_2.17",
+                description: "Updated version 1.5.8 of Opensearch 2.17 plugin",
+                package_id: "pkg-6bfe2e781e6b9efb63288ea2b94bc11995ce82f1",
+                versions: &[
+                    PublishedVersion {
+                        published_at: 1_738_753_322_693,
+                        plugin_version: "1.5.4_17",
+                        uncompressed_size_in_bytes: 275_349_504,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_744_292_369_130,
+                        plugin_version: "1.5.7_26",
+                        uncompressed_size_in_bytes: 281_604_096,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_746_689_964_889,
+                        plugin_version: "1.5.8_28",
+                        uncompressed_size_in_bytes: 282_122_240,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_746_770_652_489,
+                        plugin_version: "1.5.8_28",
+                        uncompressed_size_in_bytes: 282_122_240,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_746_770_953_205,
+                        plugin_version: "1.5.8_28",
+                        uncompressed_size_in_bytes: 282_122_240,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_746_784_732_147,
+                        plugin_version: "1.5.8_28",
+                        uncompressed_size_in_bytes: 282_122_240,
+                        commit_message: None,
+                    },
+                ],
+            },
+            PublishedBuild {
+                engine_version: "OpenSearch_3.1",
+                description: "Lockbox plugin for OpenSearch 3.1 - version 1.7.3",
+                package_id: "pkg-a01c882a3242235db350b07818ec320274ddfbc3",
+                versions: &[
+                    PublishedVersion {
+                        published_at: 1_752_041_273_604,
+                        plugin_version: "1.7.2_31",
+                        uncompressed_size_in_bytes: 297_828_352,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_757_396_118_925,
+                        plugin_version: "1.7.3_33",
+                        uncompressed_size_in_bytes: 298_942_464,
+                        commit_message: None,
+                    },
+                ],
+            },
+        ],
     },
 ];
 
@@ -441,7 +535,10 @@ impl PublishedPackage {
             package_id: build.package_id.to_string(),
             package_name: self.name.to_string(),
             package_type: PACKAGE_TYPE_ZIP_PLUGIN.to_string(),
-            description: Some(self.description.to_string()),
+            // The description the catalog publishes with THIS package, not the
+            // plugin's own text: the two are different members of different shapes
+            // ([`PublishedBuild::description`]).
+            description: Some(build.description.to_string()),
             source: PackageSource::default(),
             status: PACKAGE_STATUS_AVAILABLE.to_string(),
             owed: None,
@@ -517,7 +614,8 @@ pub fn published_package(package_id: &str) -> Option<Package> {
 
 /// Whether the catalog publishes a well-formed set of builds: every build names a
 /// release the service offers at all ([`offers_engine_version`]) — a package built
-/// against a release nothing runs could be associated with no domain — no plugin states
+/// against a release nothing runs could be associated with no domain — and publishes a
+/// description of its own; no plugin states
 /// two builds for one release, each build publishes at least its first content version,
 /// every version it publishes states a plugin version and a positive unpacked size —
 /// which is what every read of that version reports — and its instants increase with
@@ -537,6 +635,7 @@ pub fn catalog_publishes_published_releases() -> bool {
                 .all(|pair| upgrade_rank(pair[0]) < upgrade_rank(pair[1]))
             && published.builds.iter().all(|build| {
                 offers_engine_version(build.engine_version)
+                    && !build.description.is_empty()
                     && !build.versions.is_empty()
                     && build.versions.iter().all(|version| {
                         !version.plugin_version.is_empty()
@@ -590,6 +689,7 @@ mod tests {
         builds: &[
             PublishedBuild {
                 engine_version: "OpenSearch_2.17",
+                description: "the description this build is published with",
                 package_id: "pkg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 versions: &[PublishedVersion {
                     published_at: 1_600_000_000_001,
@@ -600,6 +700,7 @@ mod tests {
             },
             PublishedBuild {
                 engine_version: "Elasticsearch_7.10",
+                description: "a second build's own description, which is not the first's",
                 package_id: "pkg-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 versions: &[
                     PublishedVersion {
@@ -618,6 +719,7 @@ mod tests {
             },
             PublishedBuild {
                 engine_version: "OpenSearch_2.11",
+                description: "a third build's own description",
                 package_id: "pkg-cccccccccccccccccccccccccccccccccccccccc",
                 versions: &[
                     PublishedVersion {
@@ -791,6 +893,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// RULE: the description a package record reports is the one ITS BUILD publishes,
+    /// never the plugin's own text, and two packages of one plugin carry the
+    /// description each of them states.
+    ///
+    /// Driven over every build of [`ROWS`] (three builds, each with a description of its
+    /// own, none of them the plugin's) and over every build the catalog really
+    /// publishes, so the rule holds on rows this test states and on the published ones
+    /// alike.
+    #[test]
+    fn a_package_is_described_by_the_description_its_build_publishes() {
+        let rows = ::std::iter::once(&ROWS).chain(PUBLISHED_PACKAGES.iter());
+        for row in rows {
+            for build in row.builds {
+                let case = format!("{} for {}", row.name, build.engine_version);
+                let record = row
+                    .record(build.engine_version)
+                    .unwrap_or_else(|| panic!("case {case}: the row states a build here"));
+
+                assert_eq!(
+                    record.description.as_deref(),
+                    Some(build.description),
+                    "case {case}: expected the description the build publishes, got {:?}",
+                    record.description
+                );
+                // The plugin's own text is reported for the plugin, which is a
+                // different member: a build that publishes another description must
+                // not have it served as the package's.
+                for version in &record.versions {
+                    assert_eq!(
+                        version
+                            .plugin_properties
+                            .as_ref()
+                            .and_then(|properties| properties.description.clone())
+                            .as_deref(),
+                        Some(row.description),
+                        "case {case}: expected the plugin's own description on every version"
+                    );
+                }
+            }
+        }
+
+        // The rows the test states describe each package differently, so the equality
+        // above is not two copies of one text agreeing with itself.
+        let descriptions: BTreeSet<&str> =
+            ROWS.builds.iter().map(|build| build.description).collect();
+        assert_eq!(
+            descriptions.len(),
+            ROWS.builds.len(),
+            "the stated rows must describe each of their packages differently, got \
+             {descriptions:?}"
+        );
+        assert!(
+            !descriptions.contains(ROWS.description),
+            "no stated build may publish the plugin's own description, got {descriptions:?}"
+        );
     }
 
     /// RULE: a plugin's releases are reported oldest first by upgrade rank, whatever

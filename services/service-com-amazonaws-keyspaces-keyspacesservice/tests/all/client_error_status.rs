@@ -8,8 +8,9 @@
 //! The rules under test, each exercised over a SET of inputs rather than one example:
 //!
 //! 1. On this RPC service's wire the error TYPE in the body discriminates a failure, not
-//!    the transport status: EVERY client-side exception travels with the protocol's own
-//!    client-error status (`scaffolded::CLIENT_ERROR_STATUS`), whatever per-shape
+//!    the transport status: every client-side exception the service itself answers travels
+//!    with the protocol's own client-error status (`scaffolded::CLIENT_ERROR_STATUS`),
+//!    whatever per-shape
 //!    `@httpError` the model annotates that exception with. So the rows below span the
 //!    exception shapes this service models with a 4xx `@httpError`
 //!    (`ConflictException` 409, `ResourceNotFoundException` 404,
@@ -18,7 +19,11 @@
 //!    ServiceQuotaExceededException,AccessDeniedException,ValidationException",\
 //!    model_path="services/service-com-amazonaws-keyspaces-keyspacesservice/smithy-model/\
 //!    com-amazonaws-keyspaces-keyspacesservice.json")`), the operations that answer them,
-//!    and both the handler path and the boundary validator's own refusal.
+//!    and both the handler path and the boundary validator's own refusal. The AUTHORIZATION
+//!    refusal is the one exception to the collapse — it is decided ahead of the service
+//!    looking at the resource and keeps its own `scaffolded::ACCESS_DENIED_STATUS`, which is
+//!    pinned where that decision lives
+//!    (`state::auto_scaling_authorization`).
 //! 2. A refusal sentence is the service's own fixed template plus the names the REQUEST
 //!    supplied — with nothing taken from the caller's credential scope — one template per
 //!    fault, so the operation that DROPS a resource has its own (pinned in
@@ -260,13 +265,15 @@ async fn every_modelled_client_exception_travels_with_the_protocols_client_error
 }
 
 /// RULE 1, on the mapping itself: a client error's status collapses onto this protocol's
-/// own, and every other status — a server fault, the scaffold channel's 501 — is left
-/// alone, so a retry classifier can still tell a server fault from a client one.
+/// own, the authorization refusal keeps the 403 its recorded responses carry, and every
+/// other status — a server fault, the scaffold channel's 501 — is left alone, so a retry
+/// classifier can still tell a server fault from a client one.
 #[test]
 fn the_client_error_statuses_collapse_and_every_other_status_is_left_alone() {
-    // The 4xx column holds every client `@httpError` this service's model carries, plus
-    // the ends of the class, so the rule is a range and not a list of shapes.
-    for client_status in [400u16, 402, 403, 404, 409, 429, 499] {
+    // The 4xx column holds every client `@httpError` this service's model carries whose
+    // status the wire collapses, plus the ends of the class, so the rule is a range and not
+    // a list of shapes.
+    for client_status in [400u16, 402, 404, 409, 429, 499] {
         let got = scaffolded::wire_status(client_status);
         assert_eq!(
             got,
@@ -275,6 +282,13 @@ fn the_client_error_statuses_collapse_and_every_other_status_is_left_alone() {
             scaffolded::CLIENT_ERROR_STATUS
         );
     }
+    let denied = scaffolded::wire_status(scaffolded::ACCESS_DENIED_STATUS);
+    assert_eq!(
+        denied,
+        scaffolded::ACCESS_DENIED_STATUS,
+        "case {}: the authorization refusal keeps its own status, got {denied}",
+        scaffolded::ACCESS_DENIED_STATUS
+    );
     for untouched in [200u16, 301, 500, 501, 503] {
         let got = scaffolded::wire_status(untouched);
         assert_eq!(

@@ -50,7 +50,11 @@ fn past_transition_span() -> Duration {
 /// UpdateRouterOutput binds its `Arn` member to the URI
 /// (`smithy_query(query="operation",operation="UpdateRouterOutput")`:
 /// `PUT /v1/routerOutput/{Arn}`).
-async fn update_router_output(
+///
+/// `pub(crate)` because the disconnecting update is the call that breaks a router output's
+/// connection, which `tests/all/router_output_connection_guard.rs` reaches a delete through:
+/// one spelling of the call for both suites.
+pub(crate) async fn update_router_output(
     emulator: &Emulator,
     arn: &str,
     body: Value,

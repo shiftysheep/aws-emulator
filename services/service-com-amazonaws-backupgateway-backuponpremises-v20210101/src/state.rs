@@ -77,7 +77,13 @@
 //! so the AWS tags a client writes on a machine ([`StoredVirtualMachine::tags`], which
 //! are not the VMware tags its inventory reported) live on the record beside the rest of
 //! it, and a resource a read of this service resolves is one the tagging operations
-//! resolve too.
+//! resolve too. Nothing REMOVES a machine on its own either — no operation of this model
+//! deletes one — so the one event that takes a record out of here is the deletion of the
+//! hypervisor whose inventory it is part of
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::remove_hypervisor`], reached
+//! by `DeleteHypervisor`): a machine is a machine ON a hypervisor, so its inventory goes
+//! with it, the AWS tags a client wrote on those machines included, and every operation
+//! above reports none for them afterwards.
 //!
 //! WHICH machines an inventory holds is this emulator's own answer ([`synced_inventory`]):
 //! it stands in for the on-premises hypervisor as much as for the service, and has no
@@ -358,16 +364,20 @@ pub const HYPERVISOR_NOT_FOUND_MESSAGE: &str = "The hypervisor is not found.";
 /// states it. See [`MissingResource::Gateway`].
 ///
 /// Read like [`HYPERVISOR_NOT_FOUND`]: it is `ResourceNotFoundException$ErrorCode` — "a
-/// description of which resource wasn't found" — for every operation of this service that
-/// resolves a gateway ARN in order to READ, WRITE or act on the gateway it names, the one
-/// whose model declares that shape nowhere included, so one condition is named one way and
-/// answered in one shape.
+/// description of which resource wasn't found" — for the operations of this service whose
+/// recordings show AWS REPORTING THE RESOURCE MISSING for a gateway ARN it holds no record
+/// under, the one whose model declares that shape nowhere included, so that condition is
+/// named one way and answered in one shape wherever it is reported.
 ///
-/// An operation that resolves such an ARN as one PARAMETER of something the caller asked
-/// this service to judge, rather than as the resource the call is about, refuses the whole
-/// request instead ([`invalid_request_parameters`], stated at [`INVALID_PARAMETER`]) — so
-/// this is the answer of the operations that act on the gateway, not of every member that
-/// carries a gateway ARN.
+/// WHICH operations those are is a recorded fact per operation, not a property of the
+/// member: a gateway ARN that resolves to nothing is refused with the answer AWS is recorded
+/// giving THAT operation, and this service's two answers for it are this one and
+/// [`invalid_request_parameters`] (stated at [`INVALID_PARAMETER`]), which names the request
+/// invalid instead and says nothing about any resource. The second answer is what the
+/// recordings show for `GetGateway` and `UpdateGatewaySoftwareNow`, and for the operation
+/// whose gateway ARN is one PARAMETER of something the caller asked this service to judge
+/// (`TestHypervisorConfiguration`, whose whole request is the configuration under test).
+/// Every other operation that acts on the gateway an ARN names answers this one.
 pub const GATEWAY_NOT_FOUND: &str = "GatewayNotFound";
 
 /// See [`GATEWAY_NOT_FOUND`]: the sentence AWS states for that refusal, entirely fixed
@@ -392,25 +402,33 @@ pub const VIRTUAL_MACHINE_NOT_FOUND_MESSAGE: &str = "The virtual machine is not 
 /// `ValidationException$ErrorCode` for a request whose parameters this service will not act
 /// on, and the sentence that states it.
 ///
-/// `TestHypervisorConfiguration` "tests your hypervisor configuration to validate that
-/// backup gateway can connect with the hypervisor and its resources"
-/// (`smithy_query(query="operation",operation="TestHypervisorConfiguration")`): the whole
-/// request is the configuration under test, so a `GatewayArn` that names no gateway makes
-/// the REQUEST invalid rather than naming a resource the caller asked to read — AWS
-/// answers it with the common `ValidationException` and this code rather than resolving the
-/// ARN. `ValidationException$ErrorCode` is documented "A description of what caused the
-/// validation error" (`smithy_query(query="shape",shape="ValidationException")`).
+/// `ValidationException$ErrorCode` is documented "A description of what caused the
+/// validation error" (`smithy_query(query="shape",shape="ValidationException")`), and this is
+/// the code AWS is recorded carrying in it for a request it refuses as a whole rather than
+/// reporting a resource it looked for and missed. Three operations of this service answer it
+/// for a `GatewayArn` that names no gateway this store holds:
 ///
-/// That operation's members are the only ones of this service carried as parameters of
-/// something the caller asked it to judge, so this is the one condition answered this way
-/// and [`MissingResource::Gateway`] is the answer everywhere a gateway ARN names the
-/// resource the call is about. Its `Username` / `Password` are parameters of the same
-/// configuration: a pair that is not the one the hypervisor the host resolves to was
-/// imported or updated with ([`StoredHypervisor::accepts_credentials`]) is a configuration
-/// backup gateway cannot connect with, so the request is refused here too rather than
-/// reported as a connection that was made. The refusal itself is composed in one place
-/// ([`invalid_request_parameters`]), and `tests/all/gateway_arn_refusal_depends_on_what_it_names.rs`
-/// pins both halves against each other.
+/// * `TestHypervisorConfiguration` "tests your hypervisor configuration to validate that
+///   backup gateway can connect with the hypervisor and its resources"
+///   (`smithy_query(query="operation",operation="TestHypervisorConfiguration")`): the whole
+///   request is the configuration under test, so an ARN naming no gateway makes the REQUEST
+///   invalid rather than naming a resource the caller asked to read. Its `Username` /
+///   `Password` are parameters of the same configuration: a pair that is not the one the
+///   hypervisor the host resolves to was imported or updated with
+///   ([`StoredHypervisor::accepts_credentials`]) is a configuration backup gateway cannot
+///   connect with, so the request is refused here too rather than reported as a connection
+///   that was made.
+/// * `GetGateway` and `UpdateGatewaySoftwareNow`, whose recordings show AWS refusing a
+///   well-formed gateway ARN it holds no record under this way — the request carries invalid
+///   parameters — where the recordings of the operations that act on the gateway report the
+///   resource missing ([`GATEWAY_NOT_FOUND`]). The model declares `ResourceNotFoundException`
+///   on both and this service's common `ValidationException` applies to both, and it says
+///   which of the two an absent gateway takes nowhere, so the answer is the recorded one per
+///   operation.
+///
+/// The refusal itself is composed in one place ([`invalid_request_parameters`]), and
+/// `tests/all/gateway_arn_refusal_depends_on_what_it_names.rs` pins which operation answers
+/// which.
 pub const INVALID_PARAMETER: &str = "InvalidParameter";
 
 /// See [`INVALID_PARAMETER`]: the sentence AWS states for that refusal, entirely fixed
@@ -2623,7 +2641,11 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// The machines of its inventory go with it: a [`StoredVirtualMachine`] is a machine
     /// ON a hypervisor, so once the hypervisor is gone the service holds no inventory for
     /// it and `ListVirtualMachines` reports none — rather than machines whose
-    /// `HypervisorId` names nothing.
+    /// `HypervisorId` names nothing. The AWS tags a client wrote on those machines go with
+    /// them, because a tag lives ON the record it was written to
+    /// ([`StoredVirtualMachine::tags`]): nothing this store holds carries them afterwards,
+    /// and the inventory a later import of the same host reports is that NEW record's own
+    /// ([`synced_inventory`]), minted under fresh ARNs with no tags on them.
     ///
     /// The ASSOCIATION a gateway holds to it does NOT go with it: the link is a fact about
     /// the GATEWAY ([`Self::associate_gateway_to_server`]), which stays its own resource,
@@ -3962,15 +3984,16 @@ pub enum MissingResource {
     /// [`MintedResource::missing`]: the ARN names a hypervisor in both cases, and only the
     /// record says which of the two is missing.
     PropertyMappings,
-    /// A `gateway/<id>` ARN with no gateway behind it.
+    /// A `gateway/<id>` ARN with no gateway behind it, for the operations whose recordings
+    /// show AWS reporting the resource missing.
     ///
-    /// Named directly by every operation that resolves a gateway in order to read, write or
-    /// act on it; the tagging operations, which take any of this service's resources in one
-    /// member, reach it through the kind their `ResourceARN` named
-    /// ([`MintedResource::missing`]). An operation whose `GatewayArn` is one parameter of
-    /// something it was asked to judge instead refuses the whole request
-    /// ([`invalid_request_parameters`]), so it never reaches this arm — the reason is
-    /// written out at [`INVALID_PARAMETER`].
+    /// Named directly by the operations that act on the gateway an ARN names; the tagging
+    /// operations, which take any of this service's resources in one member, reach it through
+    /// the kind their `ResourceARN` named ([`MintedResource::missing`]). Which operations
+    /// those are is a recorded fact per operation and not a property of the member: the
+    /// operations whose recordings show the REQUEST refused instead answer
+    /// [`invalid_request_parameters`] and never reach this arm — the reason and the three of
+    /// them are written out at [`INVALID_PARAMETER`].
     Gateway,
     /// A `vm/<id>` ARN naming no virtual machine this service reports, reached the same
     /// two ways [`Self::Gateway`] is.
@@ -4043,12 +4066,11 @@ impl MissingResource {
 /// The one place that refusal is composed, as [`MissingResource::refusal`] is the one place
 /// a missing resource's is and [`resolve_resource_arn`] the one place an unidentifiable
 /// ARN's is — so the condition has a single home here rather than a branch written out in
-/// the handler that reaches it. It is reached where a resource ARN the request carries is
-/// one PARAMETER of something the caller asked this service to judge rather than the
-/// resource the call is about: an ARN of that kind resolving to no record makes the REQUEST
-/// one this service will not act on. Every operation that resolves an ARN in order to read,
-/// write or act on the record it names answers a missing resource instead
-/// ([`MissingResource`]), which is the answer across this service.
+/// the handler that reaches it. It is reached from the operations whose recordings show AWS
+/// refusing a resource ARN that resolves to no record this way — as a request it will not act
+/// on, rather than as a resource it looked for and missed — which the three of them, and why
+/// each answers it, are written out at [`INVALID_PARAMETER`] for. The operations whose
+/// recordings report the resource missing answer [`MissingResource`] instead.
 ///
 /// The sentence states no member and echoes no value, so nothing of the request comes back
 /// in it.

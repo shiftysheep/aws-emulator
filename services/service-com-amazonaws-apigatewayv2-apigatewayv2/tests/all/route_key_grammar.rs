@@ -475,7 +475,7 @@ async fn a_quick_create_route_key_is_held_to_the_same_grammar_and_stored_the_sam
 }
 
 #[tokio::test]
-async fn a_websocket_deployment_requires_every_route_it_captures_to_name_a_target() {
+async fn a_websocket_deployment_requires_every_message_route_it_captures_to_name_a_target() {
     let emulator = emulator();
     let case = "a WEBSOCKET api with one untargeted route";
     let api_id = create_api(&emulator, case, WEBSOCKET_PROTOCOL_TYPE, "deployable-host").await;

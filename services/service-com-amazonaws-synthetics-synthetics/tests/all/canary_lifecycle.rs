@@ -2235,4 +2235,133 @@ async fn an_update_from_a_dry_run_applies_the_configuration_it_exercised() {
     }
 }
 
+/// The most fractional digits an epoch-seconds timestamp this service reports is written
+/// with: three, one whole millisecond. `Timestamp` members of a `restJson1` service go on
+/// the wire as epoch seconds, and the resolution reported there is the millisecond.
+///
+/// `pub(crate)` because every suite that asserts a reported instant
+/// (`group_lifecycle`) asserts this one bound.
+pub(crate) const MAX_FRACTIONAL_DIGITS: usize = 3;
+
+/// How many fractional digits `rendered` — an epoch-seconds timestamp as it is written —
+/// carries.
+pub(crate) fn fractional_digits(rendered: &str) -> usize {
+    rendered
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
+}
+
+/// Assert that `reported`, the JSON number a response carries at `member`, is written with
+/// at most millisecond resolution.
+pub(crate) fn assert_millisecond_resolution(case: &str, member: &str, reported: &Value) {
+    let Value::Number(number) = reported else {
+        panic!("case {case}: expected a number at {member}, got {reported:?}");
+    };
+    // `serde_json` writes a number back in the shortest form that denotes it, so this is
+    // the decimal a client reading the member sees.
+    let rendered = number.to_string();
+    let digits = fractional_digits(&rendered);
+    assert!(
+        digits <= MAX_FRACTIONAL_DIGITS,
+        "case {case}: expected {member} to carry at most millisecond resolution \
+         ({MAX_FRACTIONAL_DIGITS} fractional digits), got {rendered} with {digits}"
+    );
+}
+
+/// RULE: every instant this service reports in a modelled `Timestamp` member is written as
+/// epoch seconds of at most millisecond resolution, whatever the resolution of the clock
+/// the instant was read from — on the response that mints the record, on every later read
+/// of it, and on the records a later call derives from it.
+///
+/// The canary side of that rule: a canary's own timeline, the timeline of a run it
+/// performs, and the agreement between the create response and the read-back.
+#[tokio::test]
+async fn reported_canary_instants_carry_at_most_millisecond_resolution() {
+    let aws = Synthetics::new("us-east-1");
+    // Four canaries rather than one: each create is a separate reading of the clock, so the
+    // rows span the sub-millisecond remainders a clock produces rather than asserting the
+    // rule at one instant.
+    for name in [
+        "instant-resolution-a",
+        "instant-resolution-b",
+        "instant-resolution-c",
+        "instant-resolution-d",
+    ] {
+        let created = aws.create(create_body(name)).await;
+        assert_eq!(
+            created.status, 200,
+            "case {name}/create: expected 200, got {} ({:?})",
+            created.status, created.body
+        );
+        for member in ["Created", "LastModified"] {
+            assert_millisecond_resolution(
+                &format!("{name}/create-canary"),
+                &format!("Canary.Timeline.{member}"),
+                created.at(&format!("Canary.Timeline.{member}")),
+            );
+        }
+
+        // The read-back reports the very value that was stored: the projection does not
+        // widen what the create reported.
+        let ready = poll_until(
+            &format!("{name}/ready"),
+            || aws.get(name),
+            |answer| answer.at("Canary.Status.State").as_str() == Some("READY"),
+        )
+        .await;
+        for member in ["Created", "LastModified"] {
+            let path = format!("Canary.Timeline.{member}");
+            assert_millisecond_resolution(&format!("{name}/get-canary"), &path, ready.at(&path));
+        }
+        assert_eq!(
+            ready.at("Canary.Timeline.Created"),
+            created.at("Canary.Timeline.Created"),
+            "case {name}/get-canary: expected the created instant to read back unchanged, \
+             got {:?}",
+            ready.at("Canary.Timeline.Created")
+        );
+
+        // A run has a timeline of its own, stamped by a later call, and reported the same
+        // way.
+        let started = aws.start(name).await;
+        assert_eq!(
+            started.status, 200,
+            "case {name}/start: expected 200, got {} ({:?})",
+            started.status, started.body
+        );
+        let listed = poll_until(
+            &format!("{name}/runs"),
+            || aws.runs(name, json!({})),
+            |answer| {
+                answer
+                    .at("CanaryRuns")
+                    .as_array()
+                    .is_some_and(|runs| !runs.is_empty())
+            },
+        )
+        .await;
+        let runs = listed
+            .at("CanaryRuns")
+            .as_array()
+            .unwrap_or_else(|| panic!("case {name}/runs: expected a CanaryRuns array"))
+            .clone();
+        assert_millisecond_resolution(
+            &format!("{name}/get-canary-runs"),
+            "CanaryRuns[0].Timeline.Started",
+            &runs[0]["Timeline"]["Started"],
+        );
+        // The canary's own timeline is restamped by the start, and that instant is reported
+        // at the same resolution as the one the create stamped.
+        let running = aws.get(name).await;
+        for member in ["LastModified", "LastStarted"] {
+            let path = format!("Canary.Timeline.{member}");
+            assert_millisecond_resolution(
+                &format!("{name}/after-start"),
+                &path,
+                running.at(&path),
+            );
+        }
+    }
+}
+
 

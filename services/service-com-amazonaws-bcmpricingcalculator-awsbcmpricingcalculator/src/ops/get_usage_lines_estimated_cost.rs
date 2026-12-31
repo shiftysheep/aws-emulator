@@ -26,8 +26,10 @@
 //!
 //! The usage this emulator's price list publishes no rate for — an unknown usage type, a
 //! usage type under an operation it carries no rate under, a location it publishes no
-//! rate at — is reported as `NOT_FOUND` rather than with an invented number, exactly as
-//! a stored usage line of such usage carries no cost.
+//! rate at — is reported as `BAD_REQUEST`, with the one sentence this service reports
+//! unmatched usage with (`crate::state::UNMATCHED_USAGE_MESSAGE`), rather than with an
+//! invented number: the three dimensions name no usage this service prices, which is the
+//! caller's input to correct.
 //!
 //! The `rateType` the request names is accepted as given and echoed, and every rate type
 //! is quoted from the same published on-demand rates: the account this emulator answers
@@ -161,29 +163,20 @@ impl From<GetUsageLinesEstimatedCostErrorModeled> for GetUsageLinesEstimatedCost
     }
 }
 
-/// The `GetUsageLinesEstimatedCostErrorCode` a line this emulator's price list carries no
-/// rate for is reported under: the published rate for the usage it describes is not
-/// there to be read. One of the values the model declares for that enum (smithy_query:
-/// `shape="GetUsageLinesEstimatedCostErrorCode"` → `BAD_REQUEST | NOT_FOUND | CONFLICT |
-/// INTERNAL_SERVER_ERROR`).
-const ERROR_CODE_NOT_FOUND: &str = "NOT_FOUND";
+/// The `GetUsageLinesEstimatedCostErrorCode` a line naming usage this service's price
+/// list carries no rate for is reported under: the three dimensions it was asked for name
+/// no usage that can be priced, so the entry is input for the caller to correct rather
+/// than a resource that might appear later. One of the values the model declares for that
+/// enum (smithy_query: `shape="GetUsageLinesEstimatedCostErrorCode"` → `BAD_REQUEST |
+/// NOT_FOUND | CONFLICT | INTERNAL_SERVER_ERROR`), and the one the batch operations of
+/// this service already report unmatched usage under.
+const ERROR_CODE_BAD_REQUEST: &str = "BAD_REQUEST";
 
 /// The `GetUsageLinesEstimatedCostErrorCode` a line whose `key` repeats an earlier line's
 /// is reported under: two lines of one request claiming one key clash with each other,
 /// which is none of the other three values that enum declares. It is the value the batch
 /// operations of this service already report a repeated `key` under.
 const ERROR_CODE_CONFLICT: &str = "CONFLICT";
-
-/// The reason a usage line this emulator's price list publishes no rate for is reported
-/// with: the three dimensions a rate is keyed by, read off the line that was asked about,
-/// so the caller is told which usage was not priced.
-fn unpriced_reason(line: &GetUsageLinesEstimatedCostInput2) -> String {
-    format!(
-        "A price was not found for serviceCode {}, usageType {} and operation {}. Check \
-         the usage line and try again.",
-        line.service_code, line.usage_type, line.operation
-    )
-}
 
 /// The `errors` entry for `line`, under `error_code` and `error_message`.
 ///
@@ -303,10 +296,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 line.amount,
             );
             let Some(cost) = pricing.cost else {
+                // The one sentence this service reports usage it publishes no rate for
+                // with, whichever operation was asked: it reads nothing off the request,
+                // because the entry already echoes the three dimensions it was asked for.
                 errors.push(error_for(
                     line,
-                    ERROR_CODE_NOT_FOUND,
-                    unpriced_reason(line),
+                    ERROR_CODE_BAD_REQUEST,
+                    crate::state::UNMATCHED_USAGE_MESSAGE.to_string(),
                 ));
                 continue;
             };

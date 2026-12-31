@@ -254,10 +254,13 @@ fn arn_not_found_message(resource_arn: &str) -> String {
     format!("The item doesn't exist. arn: {resource_arn} ; aborting.")
 }
 
-/// The wording a refusal of one member against one constraint carries.
-fn validation_message(member: &str, constraint: &str) -> String {
+/// The wording a refusal of one member against one constraint carries, with the value the
+/// request carried at that member quoted — the one place a refusal reports the request's
+/// own input back.
+fn validation_message(value: &str, member: &str, constraint: &str) -> String {
     format!(
-        "1 validation error detected: Value at '{member}' failed to satisfy constraint: {constraint}"
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: {constraint}"
     )
 }
 
@@ -803,7 +806,11 @@ async fn update_profile_refuses_values_outside_the_published_constraints() {
         (
             "role-arn-with-a-non-numeric-account".to_string(),
             json!({"roleArns": ["arn:aws:iam::ACCOUNT:role/Name"]}),
-            Some(validation_message("roleArns.1.member", ROLE_ARN_CONSTRAINT)),
+            Some(validation_message(
+                "arn:aws:iam::ACCOUNT:role/Name",
+                "roleArns.1.member",
+                ROLE_ARN_CONSTRAINT,
+            )),
         ),
         (
             "role-arn-naming-another-service".to_string(),
@@ -871,7 +878,11 @@ async fn the_create_and_the_update_judge_role_arns_identically() {
         (
             "non-numeric-account",
             vec!["arn:aws:iam::ACCOUNT:role/Name".to_string()],
-            Some(validation_message("roleArns.1.member", ROLE_ARN_CONSTRAINT)),
+            Some(validation_message(
+                "arn:aws:iam::ACCOUNT:role/Name",
+                "roleArns.1.member",
+                ROLE_ARN_CONSTRAINT,
+            )),
         ),
         (
             "another-service",
@@ -882,7 +893,11 @@ async fn the_create_and_the_update_judge_role_arns_identically() {
         (
             "role-with-no-name",
             vec![format!("arn:aws:iam::{ACCOUNT}:role/")],
-            Some(validation_message("roleArns.1.member", ROLE_ARN_CONSTRAINT)),
+            Some(validation_message(
+                &format!("arn:aws:iam::{ACCOUNT}:role/"),
+                "roleArns.1.member",
+                ROLE_ARN_CONSTRAINT,
+            )),
         ),
         (
             "third-entry-offends",
@@ -891,7 +906,11 @@ async fn the_create_and_the_update_judge_role_arns_identically() {
                 role_arn("Two"),
                 "arn:aws:iam::ACCOUNT:role/Third".to_string(),
             ],
-            Some(validation_message("roleArns.3.member", ROLE_ARN_CONSTRAINT)),
+            Some(validation_message(
+                "arn:aws:iam::ACCOUNT:role/Third",
+                "roleArns.3.member",
+                ROLE_ARN_CONSTRAINT,
+            )),
         ),
     ];
 

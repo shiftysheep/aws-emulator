@@ -28,6 +28,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mailmanager_mailmanagersvc::scaffolded;
 use service_com_amazonaws_mailmanager_mailmanagersvc::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -291,8 +292,9 @@ async fn an_unknown_relay_id_is_refused_as_not_found() {
                 .call(operation, json!({ "RelayId": relay_id.clone() }))
                 .await;
             assert_eq!(
-                status, 404,
-                "case {case:?}: expected {operation} to answer 404, got {status} {out:?}"
+                status,
+                scaffolded::RESOURCE_NOT_FOUND_STATUS,
+                "case {case:?}: expected {operation} to refuse the id, got {status} {out:?}"
             );
             assert_eq!(
                 error_code(&out),
@@ -618,8 +620,9 @@ async fn the_tag_read_refuses_an_arn_this_service_holds_nothing_under() {
             )
             .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected the tag read to answer 404, got {status} {out:?}"
+            status,
+            scaffolded::RESOURCE_NOT_FOUND_STATUS,
+            "case {case:?}: expected the tag read to refuse the ARN, got {status} {out:?}"
         );
         assert_eq!(
             error_code(&out),
@@ -688,7 +691,8 @@ async fn deleting_a_rule_set_or_a_traffic_policy_removes_it_from_its_own_read() 
         .call("GetRuleSet", json!({ "RuleSetId": rule_set_id.clone() }))
         .await;
     assert_eq!(
-        status, 404,
+        status,
+        scaffolded::RESOURCE_NOT_FOUND_STATUS,
         "expected GetRuleSet to refuse a deleted rule set, got {status} {out:?}"
     );
     assert_eq!(
@@ -725,7 +729,8 @@ async fn deleting_a_rule_set_or_a_traffic_policy_removes_it_from_its_own_read() 
             )
             .await;
         assert_eq!(
-            status, 404,
+            status,
+            scaffolded::RESOURCE_NOT_FOUND_STATUS,
             "expected {operation} to refuse a deleted traffic policy, got {status} {out:?}"
         );
         assert_eq!(

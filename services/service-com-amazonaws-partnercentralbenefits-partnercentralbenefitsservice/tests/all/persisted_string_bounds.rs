@@ -22,14 +22,25 @@
 //! it, at the minimum and below it), the character width of the value (ASCII and
 //! multi-byte, since a `@length` counts characters) and — for a value supplied as a list
 //! element — which element of the list carries it.
+//!
+//! The second rule under test, which is the UNIT the first is counted in: a length this
+//! service enforces counts CHARACTERS, as the centralized walk counts a `@length` on a
+//! string, so a value the bound admits is stored whatever the UTF-8 width of its
+//! characters and what one record then holds for it is at most four times the bound in
+//! BYTES — the relation the stored record's own accounting states. A recall's
+//! `ClientToken` is where the two units can be told apart: it is the one `ClientToken` of
+//! this service the model constrains neither with a `@length` nor with an ASCII
+//! `@pattern` (every other one carries `^[!-~]{1,64}$` or `^[a-zA-Z0-9-]{1,64}$`, which
+//! admits printable ASCII only and so makes characters and bytes the same number), and
+//! the handler is its enforcement point.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
-    member_validation_exception, MAX_ASSOCIATED_RESOURCE_ARN_LEN, MAX_CLIENT_TOKEN_LEN,
-    MAX_STATUS_REASON_LEN, MIN_STATUS_REASON_LEN, STATUS_IN_REVIEW, STATUS_PENDING_SUBMISSION,
-    VALIDATION_REASON_FIELD,
+    member_validation_exception, service_state, MAX_ASSOCIATED_RESOURCE_ARN_LEN,
+    MAX_CLIENT_TOKEN_LEN, MAX_STATUS_REASON_LEN, MIN_CLIENT_TOKEN_LEN, MIN_STATUS_REASON_LEN,
+    STATUS_IN_REVIEW, STATUS_PENDING_SUBMISSION, VALIDATION_REASON_FIELD,
 };
 
 use crate::benefit_application_lifecycle::{error_code, text, Harness, CATALOG};
@@ -748,4 +759,219 @@ async fn the_refusal_of_an_over_long_arn_names_the_collection_member() {
             "case {case:?}: every ARN inside the bound must be stored, got {stored:?}"
         );
     }
+}
+
+/// The most bytes one stored token weighs while its character count stays inside the
+/// published bound: a character costs at most four bytes in UTF-8, which is the relation
+/// the record's accounting of `MAX_CLIENT_TOKEN_LEN` states.
+const UTF8_BYTES_PER_CHARACTER: usize = 4;
+
+/// (case, one character of that width) — one, two, three and four UTF-8 bytes, so a given
+/// character count weighs 1x, 2x, 3x and 4x as many bytes.
+const TOKEN_WIDTHS: [(&str, &str); 4] = [
+    ("one-byte", "t"),
+    ("two-byte", "é"),
+    ("three-byte", "\u{30ad}"),
+    ("four-byte", "\u{1d11e}"),
+];
+
+/// The `ClientToken` the store holds for the recall of `identifier`, read from the record
+/// itself: no read of this API reports the token, so the record is the only place what it
+/// holds can be counted.
+fn stored_recall_token(harness: &Harness, case: &str, identifier: &str) -> Option<String> {
+    let state = service_state(&**harness.engine())
+        .expect("the in-memory engine carries this service's state");
+    let store = state.lock();
+    let application = store
+        .application(CATALOG, identifier)
+        .unwrap_or_else(|| panic!("case {case:?}: {identifier:?} names no stored application"));
+    application
+        .recall_client_token
+        .as_ref()
+        .map(|spent| spent.client_token.clone())
+}
+
+/// Assert the record of `identifier` holds `token` verbatim, within the accounting the
+/// store states for it: its characters within the published bound, and its bytes within
+/// four times that bound.
+fn assert_token_within_the_accounting(
+    harness: &Harness,
+    case: &str,
+    identifier: &str,
+    token: &str,
+) {
+    let stored = stored_recall_token(harness, case, identifier)
+        .unwrap_or_else(|| panic!("case {case:?}: the accepted recall stored no token"));
+    assert_eq!(
+        stored, token,
+        "case {case:?}: expected the token stored verbatim, got {stored:?}"
+    );
+    assert!(
+        stored.chars().count() <= MAX_CLIENT_TOKEN_LEN,
+        "case {case:?}: expected at most {MAX_CLIENT_TOKEN_LEN} characters stored, got {}",
+        stored.chars().count()
+    );
+    assert!(
+        stored.len() <= UTF8_BYTES_PER_CHARACTER * MAX_CLIENT_TOKEN_LEN,
+        "case {case:?}: expected at most {} bytes stored, got {}",
+        UTF8_BYTES_PER_CHARACTER * MAX_CLIENT_TOKEN_LEN,
+        stored.len()
+    );
+}
+
+/// The bound on the token a recall persists counts CHARACTERS, not bytes: a token whose
+/// character count the published bound admits is accepted and kept verbatim in every
+/// character width alike — so what the record holds for it can weigh up to four times the
+/// bound in bytes, which is what the store's accounting of that bound states — and one
+/// character past the bound is refused with the length requirement, leaving the record
+/// with no token at all.
+///
+/// The rows span the character WIDTH of the token (one, two, three and four bytes per
+/// character) and its length relative to each published bound (the shortest token, one
+/// character short of the longest, the longest, one past it).
+#[tokio::test]
+async fn the_stored_recall_token_bound_counts_characters_not_bytes() {
+    let harness = Harness::new();
+    let reason = "the partner withdrew the application";
+
+    let counts: [usize; 4] = [
+        MIN_CLIENT_TOKEN_LEN,
+        MAX_CLIENT_TOKEN_LEN - 1,
+        MAX_CLIENT_TOKEN_LEN,
+        MAX_CLIENT_TOKEN_LEN + 1,
+    ];
+
+    let mut row = 0usize;
+    for (width, unit) in TOKEN_WIDTHS {
+        for characters in counts {
+            let case = format!("{width}, {characters} characters");
+            let token = repeat(unit, characters);
+            assert_eq!(
+                token.chars().count(),
+                characters,
+                "case {case:?}: the row must build {characters} characters, got {token:?}"
+            );
+            let expected_bytes = unit.len() * characters;
+            assert_eq!(
+                token.len(),
+                expected_bytes,
+                "case {case:?}: expected a token of {expected_bytes} bytes, got {}",
+                token.len()
+            );
+
+            let id = recallable(&harness, &case, &format!("tok-token-unit-{row}")).await;
+            let before = harness.get_in(&case, CATALOG, &id).await;
+            let body = recall_body(CATALOG, &id, reason, Some(&token));
+            let (status, out) = harness.call("RecallBenefitApplication", &body).await;
+
+            if characters <= MAX_CLIENT_TOKEN_LEN {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a token within the bound must be accepted, \
+                     got {status} {out:?}"
+                );
+                let after = harness.get_in(&case, CATALOG, &id).await;
+                assert_eq!(
+                    after["Status"],
+                    json!(STATUS_PENDING_SUBMISSION),
+                    "case {case:?}: the recall must return the application to draft, \
+                     got {after:?}"
+                );
+                assert_token_within_the_accounting(&harness, &case, &id, &token);
+
+                // The record keeps the token as sent, so a retry carrying exactly those
+                // characters is recognised as the same request and changes nothing.
+                harness
+                    .ok(&format!("{case}, replayed"), "RecallBenefitApplication", &body)
+                    .await;
+                let replayed = harness.get_in(&case, CATALOG, &id).await;
+                assert_eq!(
+                    replayed, after,
+                    "case {case:?}: replaying the accepted token must change nothing, \
+                     got {replayed:?}"
+                );
+            } else {
+                assert_member_refusal(
+                    &case,
+                    status,
+                    &out,
+                    "clientToken",
+                    &too_long(MAX_CLIENT_TOKEN_LEN),
+                );
+                let after = harness.get_in(&case, CATALOG, &id).await;
+                assert_eq!(
+                    after, before,
+                    "case {case:?}: a refused recall must change nothing, got {after:?}"
+                );
+                assert_eq!(
+                    stored_recall_token(&harness, &case, &id),
+                    None,
+                    "case {case:?}: a refused recall must store no token"
+                );
+            }
+
+            row += 1;
+        }
+    }
+}
+
+/// The bound is per CHARACTER and not per script: a token of exactly the longest length
+/// mixing all four UTF-8 widths is accepted and kept verbatim — weighing more bytes than
+/// the bound names, within the four-times-the-characters the store's accounting allows for
+/// — while one character more is past the bound however few bytes that character weighs.
+#[tokio::test]
+async fn a_mixed_width_recall_token_is_bounded_by_its_characters() {
+    let harness = Harness::new();
+    let reason = "the partner withdrew the application";
+
+    let token: String = TOKEN_WIDTHS
+        .iter()
+        .map(|(_, unit)| *unit)
+        .cycle()
+        .take(MAX_CLIENT_TOKEN_LEN)
+        .collect();
+    let case = format!("mixed widths, {MAX_CLIENT_TOKEN_LEN} characters");
+    assert_eq!(
+        token.chars().count(),
+        MAX_CLIENT_TOKEN_LEN,
+        "case {case:?}: the token must hold {MAX_CLIENT_TOKEN_LEN} characters, got {token:?}"
+    );
+    assert!(
+        token.len() > MAX_CLIENT_TOKEN_LEN,
+        "case {case:?}: a mixed-width token must weigh more bytes than characters, got {}",
+        token.len()
+    );
+
+    let id = recallable(&harness, &case, "tok-token-unit-mixed").await;
+    harness
+        .ok(
+            &case,
+            "RecallBenefitApplication",
+            &recall_body(CATALOG, &id, reason, Some(&token)),
+        )
+        .await;
+    assert_token_within_the_accounting(&harness, &case, &id, &token);
+
+    // One character more is past the bound whatever that character weighs: the one
+    // appended here is a single ASCII byte.
+    let other = recallable(&harness, &case, "tok-token-unit-mixed-past").await;
+    let past = format!("{token}t");
+    let (status, out) = harness
+        .call(
+            "RecallBenefitApplication",
+            &recall_body(CATALOG, &other, reason, Some(&past)),
+        )
+        .await;
+    assert_member_refusal(
+        &case,
+        status,
+        &out,
+        "clientToken",
+        &too_long(MAX_CLIENT_TOKEN_LEN),
+    );
+    assert_eq!(
+        stored_recall_token(&harness, &case, &other),
+        None,
+        "case {case:?}: a refused recall must store no token"
+    );
 }

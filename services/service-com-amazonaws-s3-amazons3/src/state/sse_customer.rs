@@ -387,6 +387,21 @@ impl PresentedCustomerKey {
             Some(_) => self.checked(),
         }
     }
+
+    /// That same check, made WITHOUT consuming the parameters: a digest the request stated has to
+    /// be the digest of the key it carried, and a request stating none asks for no check here.
+    ///
+    /// What a READ of a stored object makes of its own members before the address is resolved
+    /// ([`read_customer_key`]): the check is over the two values the REQUEST carried and needs
+    /// nothing of the object, so it is answered whatever that address holds (recorded response).
+    fn stated_digest_checked(&self) -> Result<(), CustomerKeyRejection> {
+        match self.stated_md5.as_deref() {
+            Some(stated) if stated != self.computed_md5 => {
+                Err(CustomerKeyRejection::DigestMismatch)
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The three members as the request STATED them — each present only when it carries a value,
@@ -492,6 +507,36 @@ pub fn presented_customer_key(
     Ok(Some(presented))
 }
 
+/// The SSE-C parameters a READ of a stored object presents, with everything about them that is a
+/// statement about the REQUEST judged: the form of the three members
+/// ([`presented_customer_key`]) and the integrity check the digest member exists for, made over
+/// the two values the request carried ([`PresentedCustomerKey::stated_digest_checked`]).
+///
+/// What `GetObject`, `HeadObject` and `GetObjectAttributes` read their own members by, BEFORE
+/// the address they name is resolved: none of these questions is about the object, so each is
+/// answered whatever that address holds — a digest that is not the digest of the key beside it
+/// is refused for the request even where the key the read names nothing at (recorded response).
+/// What is left for the version the address resolves to is whether the parameters apply to it at
+/// all, whether a digest is required for it, and whether the key is the one it was sealed with
+/// ([`checked_against`]).
+///
+/// The copy's own `x-amz-copy-source-` members are read by [`presented_customer_key`] instead:
+/// their digest is a check that travels with the comparison against the SOURCE object
+/// ([`PresentedCustomerKey::with_any_stated_digest`]), so a copy carrying one that does not
+/// match is answered about a source that is not there (recorded response).
+pub fn read_customer_key(
+    algorithm: Option<&str>,
+    key: Option<&str>,
+    key_md5: Option<&str>,
+    managed: ManagedEncryptionAsk<'_>,
+) -> Result<Option<PresentedCustomerKey>, CustomerKeyRejection> {
+    let presented = presented_customer_key(algorithm, key, key_md5, managed)?;
+    if let Some(presented) = presented.as_ref() {
+        presented.stated_digest_checked()?;
+    }
+    Ok(presented)
+}
+
 /// The key BYTES the member `key` carries, or `None` for text that is no key the algorithm
 /// takes.
 ///
@@ -516,26 +561,73 @@ fn decoded_key(key: &str) -> Option<Vec<u8>> {
 ///
 /// The order is the one S3 answers a WRITE whose members break two of these rules at once in:
 /// the KEY first — the secret the request asks S3 to encrypt with — then the ALGORITHM it has to
-/// name for that key to be for anything, then the integrity check on the key, since the digest
-/// member is what S3 answers back and records about the object being stored, so a write that
-/// states none is told about it before anything is said about the VALUE the algorithm header
-/// carried (recorded response), then whether that value is one S3 serves, and last the
-/// S3-managed encryption such a write may not also ask for.
+/// name for that key to be for anything, then the S3-MANAGED encryption such a write may not also
+/// ask for, since a request naming two encryption methods has named no one encryption the object
+/// could be stored under and is told to drop one of them before anything is said about the
+/// members of the key it brought (recorded response), then the integrity check on the key, since
+/// the digest member is what S3 answers back and records about the object being stored, so a
+/// write that states none is told about it before anything is said about the VALUE the algorithm
+/// header carried (recorded response), and last whether that value is one S3 serves.
 pub fn requested_customer_key(
     algorithm: Option<&str>,
     key: Option<&str>,
     key_md5: Option<&str>,
     managed: ManagedEncryptionAsk<'_>,
 ) -> Result<Option<CustomerKey>, CustomerKeyRejection> {
+    supplied_customer_key(algorithm, key, key_md5, managed)?
+        .map(SuppliedCustomerKey::checked)
+        .transpose()
+}
+
+/// The first half of that reading: what a write's three members say about the REQUEST on their
+/// own — the secret it supplies, the algorithm it names for that secret, and the S3-managed
+/// method it may not also name — with the integrity check of the digest and the VALUE of the
+/// algorithm still to make ([`SuppliedCustomerKey::checked`]).
+///
+/// The halves are apart because the write's OTHER encryption members are answered for BETWEEN
+/// them: a member only SSE-KMS has, stated without an SSE-KMS algorithm, is answered before the
+/// digest this key is missing (recorded response), since what the caller has to do is make
+/// `x-amz-server-side-encryption` carry an SSE-KMS value and the key it brought says nothing
+/// about that ([`crate::service::object_write::asked_encryption`] holds the whole order).
+pub fn supplied_customer_key(
+    algorithm: Option<&str>,
+    key: Option<&str>,
+    key_md5: Option<&str>,
+    managed: ManagedEncryptionAsk<'_>,
+) -> Result<Option<SuppliedCustomerKey>, CustomerKeyRejection> {
     let Some((algorithm, key, key_md5)) = stated_members(algorithm, key, key_md5) else {
         return Ok(None);
     };
     let presented = presented_key(key, key_md5)?;
     let algorithm = named_algorithm(algorithm)?;
-    let checked = presented.checked()?;
-    served_algorithm(algorithm)?;
     no_managed_method(managed)?;
-    Ok(Some(checked))
+    Ok(Some(SuppliedCustomerKey {
+        presented,
+        algorithm: algorithm.to_string(),
+    }))
+}
+
+/// The key a WRITE supplies, with its members' own form judged ([`supplied_customer_key`]) and
+/// the two questions that are about the VALUES they carry still to answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuppliedCustomerKey {
+    /// The key and the digest the request stated for it.
+    presented: PresentedCustomerKey,
+    /// The algorithm the request named that key for, as it named it.
+    algorithm: String,
+}
+
+impl SuppliedCustomerKey {
+    /// The key, once the two questions about those values have been answered: the integrity
+    /// check `x-amz-server-side-encryption-customer-key-MD5` exists for
+    /// ([`PresentedCustomerKey::checked`]) and whether the algorithm the request named is one S3
+    /// serves a customer-provided key under — in that order, which is the order S3 answers a
+    /// write that got both wrong in (recorded response).
+    pub fn checked(self) -> Result<CustomerKey, CustomerKeyRejection> {
+        let key = self.presented.checked()?;
+        served_algorithm(&self.algorithm)?;
+        Ok(key)
+    }
 }
 
 /// The base64 MD5 of the key bytes `key` — the form

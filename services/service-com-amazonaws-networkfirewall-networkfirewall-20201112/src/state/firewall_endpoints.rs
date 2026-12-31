@@ -887,7 +887,7 @@ pub async fn remove(
 /// one place this tree states that grammar) instead of being interpolated as given: a value
 /// carrying a host or path delimiter would name an authority the caller chose rather than the
 /// peer service this emulator asks.
-fn ec2_client(
+pub(super) fn ec2_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_ec2::Client> {

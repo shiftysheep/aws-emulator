@@ -115,10 +115,10 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
              got {observed}"
         );
 
-        // The write the read's own answer asks for. The account has provisioned
-        // nothing for this limit, so that write is its first provisioning and is
-        // stored for this limit alone, moving no other limit's rate, however many
-        // others already hold one.
+        // The write the read's own answer asks for. The account holds no rate for
+        // this limit yet, so the write provisions the rate the read reported \u2014
+        // leaving the limit publishing just what it published, and moving no other
+        // limit's rate, however many others already hold one.
         assert_stored(
             &router,
             &format!("{case} (the write-back)"),
@@ -126,16 +126,15 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
             observed,
         )
         .await;
-        let mut after_write = provisioned.clone();
-        after_write.push((category, observed));
         assert_account(
             &router,
             &format!("{case} (after the write-back was stored)"),
-            &after_write,
+            &provisioned,
         )
         .await;
 
-        // And repeating it is refused for this limit, while every
+        // And repeating it provisions nothing and is refused for this limit alone,
+        // while every
         // other limit of the account still stands where its own history left it.
         assert_refused_as_no_op(
             &router,
@@ -148,7 +147,7 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
         assert_account(
             &router,
             &format!("{case} (after the repeat was refused)"),
-            &after_write,
+            &provisioned,
         )
         .await;
 

@@ -61,10 +61,13 @@
 //!   answered for what cannot be read in it ([`super::integer_parameters`],
 //!   [`super::blob_parameters`], screened before [`reading_an_input_that_declares_the_flag`]
 //!   records the input as one whose probe can be answered);
-//! * a value of the request's OWN members that this service words the refusal of ITSELF,
-//!   which is the service's own request validation rather than a rule of the model: the
-//!   service reads that value to decide whether the request could have succeeded at all, so it
-//!   is refused ahead of the verdict ([`refused_by_this_services_own_validation`]).
+//! * a value of the request's OWN members that this service words the refusal of ITSELF and that
+//!   is held to no catalog the model declares, which is the service's own request validation
+//!   rather than a rule of the model: the service reads that value to decide whether the request
+//!   could have succeeded at all, so it is refused ahead of the verdict
+//!   ([`refused_by_this_services_own_validation`]) — and the same value held to a CATALOG, for
+//!   the operations recorded reading their own members' catalogs first
+//!   ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]).
 //!
 //! And so does every value of an operation that answers the probe only once it has READ the
 //! request's own values ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]): where
@@ -128,18 +131,24 @@ pub const OPERATIONS_WHOSE_HANDLER_ANSWERS_NOT_IMPLEMENTED: &[&str] = &[
     "UnassignPrivateIpAddresses",
 ];
 
-/// The operations whose probe is answered only after the request's own VALUES have been read,
-/// so a value outside the rules the model declares is refused for that value whether or not the
-/// flag is set.
+/// The operations whose probe is answered only after the values the request states for ITS OWN
+/// members have been read against the catalogs those members publish, so such a value is refused
+/// for the value whether or not the flag is set.
 ///
 /// Where the probe stands among an operation's checks is a fact of that operation, recorded per
-/// operation — and no operation of this service is recorded answering the flag behind a rule the
-/// MODEL alone imposes. What stands in front of the verdict is keyed on the VALUE rather than on
-/// the operation: a value this service validates ITSELF
-/// ([`refused_by_this_services_own_validation`]) and the service checks a handler makes, which
-/// a framework refusal never reaches. So the list is empty and stays that way until an operation
-/// is recorded refusing a probe for a value held only to the model's own rules.
-pub const OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES: &[&str] = &[];
+/// operation. A LAUNCH is one of the two recorded reading its own members' catalogs first — the
+/// type an instance is placed as, its metadata options, its maintenance options, its placement —
+/// which is what `tests/all/run_instances_probe_follows_the_requests_own_values.rs` and
+/// `tests/all/run_instances_values_refused_before_the_dry_run_verdict.rs` pin; the create of a
+/// Reachability Analyzer PATH is the other, which reads the protocol it would analyze for
+/// (`tests/all/create_network_insights_path.rs`). Every other operation answers the probe in
+/// front of a value held to a catalog, which `tests/all/dry_run_precedes_modelled_value_rules.rs`
+/// pins — the ACCESS SCOPE beside the path among them. Only a value whose refusal this service
+/// words for the PARAMETER is held in front of the verdict here
+/// ([`Probed::refused_against_the_requests_own_catalog_value`]): a value held only to the model's
+/// rule is one no operation reads before the flag.
+pub const OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES: &[&str] =
+    &["CreateNetworkInsightsPath", "RunInstances"];
 
 /// Whether `request` sets the `DryRun` flag.
 ///
@@ -220,6 +229,11 @@ struct Probed {
     /// The framework refused the call against a rule the model declares for a value the
     /// request stated.
     refused_against_a_value: bool,
+    /// That refusal was of a value of one of the REQUEST'S OWN members, held to a CATALOG the
+    /// model declares, and whose refusal this service words for the parameter itself — the one
+    /// refusal an operation is recorded reading before it answers the flag
+    /// ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]).
+    refused_against_the_requests_own_catalog_value: bool,
 }
 
 thread_local! {
@@ -237,7 +251,13 @@ thread_local! {
     /// anything is dispatched, so an empty slot — which is what every call the framework did
     /// not refuse reads — answers the refusal exactly as it was answered before, never from
     /// another call's request.
-    static PROBED: Cell<Probed> = const { Cell::new(Probed { probeable: false, refused_against_a_value: false }) };
+    static PROBED: Cell<Probed> = const {
+        Cell::new(Probed {
+            probeable: false,
+            refused_against_a_value: false,
+            refused_against_the_requests_own_catalog_value: false,
+        })
+    };
 }
 
 /// Forget whatever this thread may still know about another call's flag, before a call is
@@ -270,9 +290,10 @@ pub fn reading_an_input_that_declares_the_flag(input_schema: &Schema) {
 ///
 /// Called from the one seam the framework asks this service to word such a refusal at
 /// ([`super::EmulatedService::override_refusal`]), with `worded_by_this_service` saying whether
-/// this service has EC2's own code and sentence for that refusal
-/// ([`super::parameter_refusals::ec2_refusal`]): what the verdict stands in front of is a rule
-/// the MODEL alone imposes, so a value this service validates ITSELF is not one of them.
+/// this service has EC2's own code and sentence for THAT PARAMETER
+/// ([`super::parameter_refusals::refusal_worded_for_the_parameter`]): what the verdict stands in
+/// front of is a rule the MODEL alone imposes, so a value this service validates ITSELF is not
+/// one of them.
 ///
 /// A member the request states NO value for is not one of them ([`is_a_stated_value`]), and a
 /// refusal that names one at all is that member's: a request the model's own rules find
@@ -284,31 +305,46 @@ pub(super) fn refused_against_a_modelled_value(
     if violations.is_empty() || !violations.iter().all(is_a_stated_value) {
         return;
     }
-    // A value this SERVICE validates is not one of them: the verdict stands in front of a
-    // refusal the MODEL alone imposes, and a member the service reads against a catalog or a
-    // rule of its own is refused by the service's own request validation, which is answered
-    // before the flag.
-    if refused_by_this_services_own_validation(violations, worded_by_this_service) {
+    let the_requests_own_value =
+        refused_by_this_services_own_validation(violations, worded_by_this_service);
+    // A value this SERVICE reads for itself is not one of them where the rule it broke is not a
+    // catalog the model declares: a member the service holds to a rule of its own — the page size
+    // a report would page with — is refused by the service's own request validation, which is
+    // answered before the flag on every operation.
+    if the_requests_own_value && !violations.iter().any(is_held_to_a_declared_catalog) {
         return;
     }
     PROBED.with(|slot| {
         let mut held = slot.get();
         held.refused_against_a_value = true;
+        // A value of one of the request's own members, held to a catalog the model declares and
+        // worded for the parameter: the one refusal an operation can be recorded reading before
+        // it answers the flag, which the verdict's own gate decides per operation
+        // ([`verdict_for_a_refused_probe`]).
+        held.refused_against_the_requests_own_catalog_value = the_requests_own_value;
         slot.set(held);
     });
 }
 
+/// Whether `violation` is about a value held to a CATALOG the model declares.
+fn is_held_to_a_declared_catalog(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::EnumValue(_))
+}
+
 /// Whether `violations` describe a refusal this SERVICE makes rather than one the model alone
-/// imposes: it has EC2's own code and sentence for it (`worded_by_this_service`) AND the value
-/// at fault is one of the REQUEST'S OWN ([`names_one_of_the_requests_own_values`]).
+/// imposes: it has EC2's own code and sentence for THAT PARAMETER (`worded_by_this_service`) AND
+/// the value at fault is one of the REQUEST'S OWN ([`names_one_of_the_requests_own_values`]).
 ///
-/// Both halves are needed. A value held only to the model's rules answers the framework's own
-/// clause, and the service reads nothing of it before the flag — so a probe carrying one is
-/// answered the verdict. And a value the service DOES word a refusal for is still only read
-/// where the request itself states it: a value of a SPECIFICATION the call would have stored
-/// (a Fleet's launch-template overrides, a Spot Fleet's launch specifications) is a value of
-/// the record the call would write, which the flag's answer stands in front of exactly as it
-/// stands in front of every other value the request carries.
+/// Both halves are needed. A value held only to the model's rules answers AWS's own clause, and
+/// the service reads nothing of it before the flag — so a probe carrying one is answered the
+/// verdict, whatever CODE the refusal carries
+/// (`super::parameter_refusals::refusal_worded_for_the_parameter` is what says whether the
+/// PARAMETER's own refusal is recorded, rather than which code its class answers). And a value
+/// the service DOES word a refusal for is still only read where the request itself states it: a
+/// value of a SPECIFICATION the call would have stored (a Fleet's launch-template overrides, a
+/// Spot Fleet's launch specifications) is a value of the record the call would write, which the
+/// flag's answer stands in front of exactly as it stands in front of every other value the
+/// request carries.
 fn refused_by_this_services_own_validation(
     violations: &[Violation],
     worded_by_this_service: bool,
@@ -342,8 +378,9 @@ fn is_a_stated_value(violation: &Violation) -> bool {
 /// The verdict EC2 gives a `DryRun` request the framework refused against a rule the MODEL
 /// declares for a value the request stated, or `None` when the request does not set the flag,
 /// when its input declares no such member, when `operation` answers the probe only once it has
-/// read those values ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]), or when the
-/// framework refused it for anything else.
+/// read the values its own members state against their catalogs
+/// ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]), or when the framework refused it
+/// for anything else.
 ///
 /// The flag is answered without the request being made, so those values are never reached: a
 /// probe carrying one outside its enum catalog, its `@range`, its `@length` or its `@pattern`
@@ -354,7 +391,8 @@ pub fn verdict_for_a_refused_probe(request: &RtRequest, operation: &str) -> Opti
     let probed = PROBED.with(Cell::get);
     if !probed.probeable
         || !probed.refused_against_a_value
-        || OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES.contains(&operation)
+        || (probed.refused_against_the_requests_own_catalog_value
+            && OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES.contains(&operation))
         || !requested(request)
     {
         return None;

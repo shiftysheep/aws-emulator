@@ -232,7 +232,11 @@ async fn walks(
     let (status, created) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": "page-token-codec", "sourceViews": sources }),
+        &json!({
+            "name": "page-token-codec",
+            "sourceViews": sources,
+            "clientToken": "page-token-codec",
+        }),
     )
     .await;
     assert_eq!(
@@ -371,14 +375,15 @@ async fn a_token_spelling_the_shared_codec_rejects_is_refused_the_same_way_by_ev
                 !refused["message"].as_str().unwrap_or_default().is_empty(),
                 "case {case:?}: expected a refusal message, got {refused:?}"
             );
-            // `cannotParse` is the `ValidationExceptionReason` value for input the
-            // service cannot read back (the enum declares `unknownOperation`,
-            // `cannotParse`, `fieldValidationFailed` and `other`), and the
-            // `fieldList` entry names the member that carried it.
+            // `fieldValidationFailed` is the `ValidationExceptionReason` value
+            // for a refusal that names the offending request member (the enum
+            // declares `unknownOperation`, `cannotParse`,
+            // `fieldValidationFailed` and `other`), and the `fieldList` entry
+            // names the member that carried it.
             assert_eq!(
                 refused["reason"].as_str(),
-                Some("cannotParse"),
-                "case {case:?}: expected the reason for input that cannot be read back, \
+                Some("fieldValidationFailed"),
+                "case {case:?}: expected the reason of a refusal naming a member, \
                  got {refused:?}"
             );
             assert_eq!(

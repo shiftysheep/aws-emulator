@@ -6,7 +6,9 @@
 //! The rule: `TaskDefinition$volumes` reports each volume as the registration declared
 //! it, structure for structure — a nested configuration whose own members were all left
 //! out stays PRESENT as an empty object, and a volume that declared no configuration at
-//! all reads back as the bind-mount host volume Amazon ECS defaults it to. `Volume`'s
+//! all reads back as the bind-mount host volume Amazon ECS defaults it to; the one member
+//! of a configuration that carries a documented default of its own, an Amazon EFS mount's
+//! `rootDirectory`, is reported resolved. `Volume`'s
 //! doc: each entry "may only specify a `name` and one of either `configuredAtLaunch`,
 //! `dockerVolumeConfiguration`, `efsVolumeConfiguration`, `s3filesVolumeConfiguration`,
 //! `fsxWindowsFileServerVolumeConfiguration`, or `host`. If an empty volume configuration
@@ -129,7 +131,11 @@ fn rows() -> Vec<Row> {
             ]),
         },
         Row {
-            // An EFS volume carries its own configuration, so it is not defaulted either.
+            // An EFS volume carries its own configuration, so no host volume is defaulted onto
+            // it — but the ONE member of that configuration with a documented default of its own
+            // is resolved: `EFSVolumeConfiguration$rootDirectory`, "If this parameter is omitted,
+            // the root of the Amazon EFS volume will be used. Specifying `/` will have the same
+            // effect as omitting this parameter", which the stored revision carries as `/`.
             case: "an efs volume configuration",
             declared: Some(json!([{
                 "name": "shared",
@@ -137,7 +143,27 @@ fn rows() -> Vec<Row> {
             }])),
             expected: json!([{
                 "name": "shared",
-                "efsVolumeConfiguration": { "fileSystemId": "fs-0123456789abcdef0" },
+                "efsVolumeConfiguration": {
+                    "fileSystemId": "fs-0123456789abcdef0",
+                    "rootDirectory": "/",
+                },
+            }]),
+        },
+        Row {
+            case: "an efs volume configuration naming a subtree of the file system",
+            declared: Some(json!([{
+                "name": "shared",
+                "efsVolumeConfiguration": {
+                    "fileSystemId": "fs-0123456789abcdef0",
+                    "rootDirectory": "/payloads",
+                },
+            }])),
+            expected: json!([{
+                "name": "shared",
+                "efsVolumeConfiguration": {
+                    "fileSystemId": "fs-0123456789abcdef0",
+                    "rootDirectory": "/payloads",
+                },
             }]),
         },
         Row {

@@ -19,6 +19,9 @@
 //!   names no resource, a tag with no key, a key the resource does not carry, a merge
 //!   past the per-resource tag quota, a key list longer than that quota — changes
 //!   NOTHING, and the next `ListTags` proves it;
+//! * the per-resource tag quota belongs to the RESOURCE: every create that accepts
+//!   `Tags` refuses a request carrying more than the quota with the same modelled fault
+//!   and creates nothing;
 //! * a tag set belongs to ONE resource: an ARN that resolves to no resource of this
 //!   store is that resource kind's modelled not-found fault, an ARN that is not a MemoryDB resource
 //!   ARN at all is the modelled 400 `InvalidARNFault`, an ARN whose Region or account is
@@ -45,10 +48,19 @@ const REGION: &str = "us-west-2";
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
 /// The most tags one resource may carry, mirrored from
-/// `crate::state::MAX_TAGS_PER_RESOURCE`: `TagList` is `@length(min: 0, max: 200)`
-/// (`smithy_query query="shape" shape="TagList"`) and is the shape a resource's whole
-/// tag set is reported in. Exercised AT the bound and one past it.
-const MAX_TAGS_PER_RESOURCE: usize = 200;
+/// `crate::state::MAX_TAGS_PER_RESOURCE`: MemoryDB's documented tag restrictions
+/// ("Tagging your MemoryDB resources", Tag restrictions) allow 50 tags per resource.
+/// Exercised AT the bound and one past it.
+const MAX_TAGS_PER_RESOURCE: usize = 50;
+
+/// The longest `Tags` list ONE request may carry: `TagList` is
+/// `@length(min: 0, max: 200)` (`smithy_query query="shape" shape="TagList"`), which the
+/// boundary validator enforces — a different bound from the per-resource quota above.
+const MAX_TAGS_PER_REQUEST: usize = 200;
+
+/// The sentence the modelled `TagQuotaPerResourceExceeded` carries — fixed text, spelled
+/// out here rather than read from the crate under test.
+const TAG_QUOTA_MESSAGE: &str = "You have exceeded the number of tags per resource.";
 
 /// An access string that is valid for every user the suite creates (MemoryDB's
 /// "full access" string: enabled, all keys, all channels, all commands).
@@ -699,16 +711,17 @@ async fn a_refused_mutation_leaves_every_tag_where_it_was() {
     }
 }
 
-/// A resource carries at most `TagList`'s 200 tags: a merge that would push it past
-/// that is the modelled quota fault and stores nothing, while a merge that only
-/// overwrites keys the resource already has is accepted AT the bound.
+/// A resource carries at most [`MAX_TAGS_PER_RESOURCE`] tags: a merge that would push it
+/// past that is the modelled quota fault and stores nothing, while a merge that only
+/// overwrites keys the resource already has is accepted AT the bound, and a slot freed by
+/// `UntagResource` takes a new key again.
 #[tokio::test]
 async fn a_merge_past_the_tag_quota_is_refused_and_stores_nothing() {
     let router = router();
     let resource_arn = create(&router, "cluster", "quota", None).await;
 
-    // AT the bound: `TagList` permits 200 tags in one request, and 200 is also the most
-    // a resource may hold, so this is the largest merge that can be accepted.
+    // AT the bound: the most tags a resource may hold, sent in one request (which
+    // `TagList`'s own `@length` admits, since the quota is the smaller of the two).
     let full: Vec<(String, Option<String>)> = (0..MAX_TAGS_PER_RESOURCE)
         .map(|index| (format!("key-{index:03}"), Some(format!("value-{index}"))))
         .collect();
@@ -717,7 +730,7 @@ async fn a_merge_past_the_tag_quota_is_refused_and_stores_nothing() {
             .map(|(key, value)| json!({ "Key": key, "Value": value }))
             .collect(),
     );
-    let case = "200 tags at once";
+    let case = "the whole quota at once";
     let answered = ok(
         &router,
         "TagResource",
@@ -759,14 +772,14 @@ async fn a_merge_past_the_tag_quota_is_refused_and_stores_nothing() {
         "case {case:?}: the overwritten key must carry the new value, got {answered:?}"
     );
 
-    // ONE PAST the bound: a new key would make 201.
+    // ONE PAST the bound: a new key would take the resource over the quota.
     let case = "one tag past the bound";
     let (status, refused) = call(
         &router,
         "TagResource",
         &json!({
             "ResourceArn": resource_arn,
-            "Tags": [{ "Key": "key-200", "Value": "too-many" }],
+            "Tags": [{ "Key": "key-over", "Value": "too-many" }],
         }),
     )
     .await;
@@ -779,13 +792,18 @@ async fn a_merge_past_the_tag_quota_is_refused_and_stores_nothing() {
         code, "TagQuotaPerResourceExceeded",
         "case {case:?}: expected the modelled quota fault, got {code} with {refused}"
     );
+    assert_eq!(
+        refused["message"],
+        json!(TAG_QUOTA_MESSAGE),
+        "case {case:?}: expected the service's quota sentence, got {refused}"
+    );
 
     // A request one past `TagList`'s own `@length` bound is refused too, by the
     // boundary validator rather than by the handler — either way with a 4xx and no
     // change to the stored tags.
-    let case = "201 tags in one request";
+    let case = "one request past TagList's @length bound";
     let oversized = Value::Array(
-        (0..=MAX_TAGS_PER_RESOURCE)
+        (0..=MAX_TAGS_PER_REQUEST)
             .map(|index| json!({ "Key": format!("over-{index:03}"), "Value": "x" }))
             .collect(),
     );
@@ -814,6 +832,109 @@ async fn a_merge_past_the_tag_quota_is_refused_and_stores_nothing() {
         left.iter().all(|(key, _)| key.starts_with("key-")),
         "case {case:?}: no refused key may be on the resource, got {left:?}"
     );
+
+    // A slot FREED by `UntagResource` takes a new key again: the quota is about the set
+    // the resource is left with, not about how many keys it was ever given.
+    let case = "a key added once a slot is free";
+    ok(
+        &router,
+        "UntagResource",
+        &json!({ "ResourceArn": resource_arn, "TagKeys": ["key-000"] }),
+        case,
+    )
+    .await;
+    let answered = ok(
+        &router,
+        "TagResource",
+        &json!({
+            "ResourceArn": resource_arn,
+            "Tags": [{ "Key": "key-over", "Value": "now-it-fits" }],
+        }),
+        case,
+    )
+    .await;
+    let answered = tag_list(&answered, case);
+    assert_eq!(
+        answered.len(),
+        MAX_TAGS_PER_RESOURCE,
+        "case {case:?}: the freed slot must take the new key, got {answered:?}"
+    );
+    assert!(
+        answered
+            .iter()
+            .any(|(key, value)| key == "key-over" && value.as_deref() == Some("now-it-fits")),
+        "case {case:?}: expected the new key on the resource, got {answered:?}"
+    );
+}
+
+/// The quota is the RESOURCE's, not one operation's: every create that accepts `Tags`
+/// refuses a request carrying more than [`MAX_TAGS_PER_RESOURCE`] of them with the same
+/// modelled fault and sentence, creates nothing, and accepts a request AT the bound.
+#[tokio::test]
+async fn a_create_past_the_tag_quota_is_refused_and_creates_nothing() {
+    let router = router();
+    // (label, how many tags the create carries, whether it is accepted) — at the bound,
+    // one past it, and far past it.
+    let rows: &[(&str, usize, bool)] = &[
+        ("at the quota", MAX_TAGS_PER_RESOURCE, true),
+        ("one past the quota", MAX_TAGS_PER_RESOURCE + 1, false),
+        ("far past the quota", MAX_TAGS_PER_RESOURCE * 2, false),
+    ];
+    for kind in creatable_kinds() {
+        for (index, (label, count, accepted)) in rows.iter().enumerate() {
+            let case = format!("{} / {label}", kind.resource_type);
+            let name = format!("{}-tagquota-{index}", kind.resource_type);
+            let tags = Value::Array(
+                (0..*count)
+                    .map(|tag| json!({ "Key": format!("key-{tag:03}"), "Value": "v" }))
+                    .collect(),
+            );
+            let (operation, body) =
+                create_request(&router, kind.resource_type, &name, Some(&tags)).await;
+            let (status, answered) = call(&router, operation, &body).await;
+            if *accepted {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a create AT the quota must be served, got {status} with \
+                     {answered}"
+                );
+                let held = list_tags(&router, &arn(kind.resource_type, &name), &case).await;
+                assert_eq!(
+                    held.len(),
+                    *count,
+                    "case {case:?}: the resource must carry every tag the create gave it, \
+                     got {} of them",
+                    held.len()
+                );
+                continue;
+            }
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "TagQuotaPerResourceExceeded"),
+                "case {case:?}: expected the modelled quota fault, got {status} with \
+                 {answered}"
+            );
+            assert_eq!(
+                answered["message"],
+                json!(TAG_QUOTA_MESSAGE),
+                "case {case:?}: expected the service's quota sentence, got {answered}"
+            );
+            // Nothing was created: the ARN the refused create would have minted resolves
+            // to no resource at all.
+            let (status, answered) = call(
+                &router,
+                "ListTags",
+                &json!({ "ResourceArn": arn(kind.resource_type, &name) }),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, kind.not_found),
+                "case {case:?}: a refused create must persist nothing, got {status} with \
+                 {answered}"
+            );
+        }
+    }
 }
 
 /// An ARN that names no resource of this store is that resource kind's modelled

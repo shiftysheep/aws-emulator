@@ -677,12 +677,12 @@ pub fn append_checkpoint(
             });
         }
         EVENT_TYPE_WAIT_CANCELLED => {
-            // `WaitCancelledDetails$Error` is "details about why the wait operation was
-            // cancelled" and is optional, so a cancellation that carried no error reports
-            // none rather than an empty envelope.
-            event.wait_cancelled_details = Some(WaitCancelledDetails {
-                error: checkpoint.error.is_some().then(failure),
-            });
+            // A CANCELLED wait is not a FAILED one: the error a cancellation carried says why
+            // the operation was cut off, and the event that records the cut-off carries no
+            // error of its own, so what a reader of the history sees for a cancelled wait is a
+            // cancellation rather than a failure-shaped body. `WaitCancelledDetails$Error` is
+            // optional, so the details are the empty object they are.
+            event.wait_cancelled_details = Some(WaitCancelledDetails { error: None });
         }
         EVENT_TYPE_CONTEXT_STARTED => {
             event.context_started_details = Some(ContextStartedDetails {});
@@ -765,6 +765,98 @@ pub fn append_checkpoint(
     }
     execution.history.push(event);
     true
+}
+
+/// Where one OPERATION of an execution stands, as its own history events leave it.
+///
+/// An operation is OPEN from the event that started it until the event that ended it: the
+/// model's `EventType` carries one event per thing that happens to one operation
+/// ([`Checkpoint::event_type`]), so the latest event an operation's id carries is where that
+/// operation stands. An id the history holds no event for is an operation the execution does
+/// not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationState {
+    /// Its latest event STARTED it, so it is still running: a close of it is the event that
+    /// ends it, and a second start of it would start an operation that already exists.
+    Open,
+    /// Its latest event was a failed ATTEMPT with another to come, so the operation has
+    /// neither ended nor a run in flight: the attempt that follows it may both begin and end
+    /// it. It is the state a read of the execution reports as `PENDING`
+    /// ([`crate::ops::get_durable_execution_state`]).
+    Retrying,
+    /// Its latest event ENDED it — it succeeded, failed with no attempt left, was cancelled,
+    /// timed out or was stopped — so there is nothing left to close.
+    Closed,
+}
+
+/// Where the history `event` leaves the operation it belongs to, and `None` for an event that is
+/// of no one operation's lifecycle.
+///
+/// One pair of `OperationType` and `OperationAction` names one event
+/// ([`Checkpoint::event_type`]): the START of each type is the event that opens it, and every
+/// other outcome the model carries for that type — the success, the failure, the cancellation,
+/// the timeout and the stop — is an event that ends it. The ONE event that ends nothing is a
+/// failed ATTEMPT of a step with another attempt to come: `RetryDetails$NextAttemptDelaySeconds`
+/// is "the delay before the next attempt", so such a step is waiting for that attempt rather
+/// than finished — the same reading every report of an operation takes of it
+/// (`crate::ops::get_durable_execution_state`, where it is the `PENDING` status), and the shape a
+/// retried step really has here is the attempts of ONE operation under one id.
+///
+/// The EXECUTION's own events are not here: an execution's lifecycle is its own
+/// ([`super::durable_pause`]) rather than one operation's.
+#[must_use]
+fn event_leaves_operation(event: &Event) -> Option<OperationState> {
+    match event.event_type.as_deref()? {
+        EVENT_TYPE_STEP_STARTED
+        | EVENT_TYPE_WAIT_STARTED
+        | EVENT_TYPE_CONTEXT_STARTED
+        | EVENT_TYPE_CHAINED_INVOKE_STARTED
+        | EVENT_TYPE_CALLBACK_STARTED => Some(OperationState::Open),
+        EVENT_TYPE_STEP_FAILED => Some(
+            match event.step_failed_details.as_ref().is_some_and(|details| {
+                details
+                    .retry_details
+                    .next_attempt_delay_seconds
+                    .is_some_and(|seconds| seconds >= 0)
+            }) {
+                true => OperationState::Retrying,
+                false => OperationState::Closed,
+            },
+        ),
+        EVENT_TYPE_STEP_SUCCEEDED
+        | EVENT_TYPE_WAIT_SUCCEEDED
+        | EVENT_TYPE_WAIT_CANCELLED
+        | EVENT_TYPE_CONTEXT_SUCCEEDED
+        | EVENT_TYPE_CONTEXT_FAILED
+        | EVENT_TYPE_CHAINED_INVOKE_SUCCEEDED
+        | EVENT_TYPE_CHAINED_INVOKE_FAILED
+        | EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT
+        | EVENT_TYPE_CHAINED_INVOKE_STOPPED
+        | EVENT_TYPE_CALLBACK_SUCCEEDED
+        | EVENT_TYPE_CALLBACK_FAILED
+        | EVENT_TYPE_CALLBACK_TIMED_OUT => Some(OperationState::Closed),
+        _ => None,
+    }
+}
+
+/// Where the operation `id` of `execution` stands, and `None` for an id this execution holds
+/// no operation under.
+///
+/// Read off the execution's own HISTORY — the one record of what happened to each operation —
+/// so the state a checkpoint is judged against is the state every reader of the execution
+/// reports ([`crate::ops::get_durable_execution_state::operations_of`] folds the same events).
+#[must_use]
+pub fn operation_state(execution: &DurableExecutionRecord, id: &str) -> Option<OperationState> {
+    let mut state = None;
+    for event in &execution.history {
+        if event.id.as_deref() != Some(id) {
+            continue;
+        }
+        if let Some(left) = event_leaves_operation(event) {
+            state = Some(left);
+        }
+    }
+    state
 }
 
 /// The journal one RUN of a durable function writes its checkpoints into: the handle on the

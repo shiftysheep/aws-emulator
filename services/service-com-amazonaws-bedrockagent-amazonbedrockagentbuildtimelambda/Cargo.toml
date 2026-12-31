@@ -51,6 +51,10 @@ service-com-amazonaws-opensearchserverless-opensearchserverless = { workspace = 
 # with through the token service's own accessors, so it sees exactly what
 # `sts:GetCallerIdentity` would answer.
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# `aws-sdk-kms`: a flow, prompt, agent or retrieval instruction written under a customer managed
+# key is encrypted with a data key drawn from that key, which this service draws with a real
+# `GenerateDataKey` over the in-process hop (`src/state/customer_managed_key.rs`).
+aws-sdk-kms = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -67,6 +71,10 @@ hex = { workspace = true }
 # missing-resource wording suite
 # (`tests/all/retrieval_instruction_not_found_message_names_the_requested_id.rs`).
 proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
+# The key service the customer-managed-key suite mounts beside this one, so the key a write
+# names is one that service itself holds
+# (`tests/all/customer_managed_key_use.rs`).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [lints]
 workspace = true

@@ -625,7 +625,7 @@ async fn a_next_token_this_read_did_not_issue_is_refused() {
         );
         assert_eq!(
             message(&body),
-            "nextToken is not a token this service issued",
+            "The provided token is invalid.",
             "case {case:?}: expected the refusal of a token this service did not issue, got {body}"
         );
         assert_eq!(

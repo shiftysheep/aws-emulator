@@ -14,8 +14,9 @@
 //! * an enumerated member's clause lists the values the front door publishes for that type,
 //!   which may hold FEWER than the model declares, and the values the member ADMITS are still
 //!   the model's (`crate::service::enum_value_sets`);
-//! * the clauses about ONE member state the BOUND the value broke before the expression that
-//!   bound measures it for, whichever bound it was
+//! * the clauses about ONE member are stated in that MEMBER's own order — the BOUND the value
+//!   broke before the expression at the members whose refusals carry it that way, whichever
+//!   bound it was, and the expression before both bounds at every other member
 //!   (`crate::service::stated_clause_order`);
 //! * a member this service enforces the presence of, though the model leaves it optional, is
 //!   refused in the same aggregate envelope with the `Member must not be null` clause
@@ -66,7 +67,7 @@ async fn a_pattern_clause_quotes_the_expression_the_shape_publishes() {
     // (case, the operation, the request, the member, the value, the expression quoted)
     // Every expression is the one its shape declares (`smithy_query(query="shape",
     // shape="BackingKeyIdType,RegionType,XksProxyUriEndpointType,PrincipalIdType,\
-    // CloudHsmClusterIdType,PolicyNameType,AliasNameType")`).
+    // XksKeyIdType,CloudHsmClusterIdType,PolicyNameType,AliasNameType")`).
     let rows: Vec<(&str, &str, Value, &str, String, &str)> = vec![
         (
             "a key material id outside the hex class it is published with",
@@ -119,6 +120,17 @@ async fn a_pattern_clause_quotes_the_expression_the_shape_publishes() {
             "aliasName",
             "alias/two words".to_string(),
             "^[a-zA-Z0-9:/_-]+$",
+        ),
+        (
+            // Another shape published WITH its anchors, at a member only a key create
+            // carries: the external key an external key store's proxy holds.
+            "an external key id carrying a character no external key id holds",
+            "CreateKey",
+            json!({"Origin": "EXTERNAL_KEY_STORE", "CustomKeyStoreId": STORE_ID,
+                   "XksKeyId": "external key/1"}),
+            "xksKeyId",
+            "external key/1".to_string(),
+            "^[a-zA-Z0-9-_.]+$",
         ),
         (
             // Published WITHOUT the pair: the contrast row, so the rendering is shown to be
@@ -286,28 +298,28 @@ async fn a_bound_and_an_expression_are_stated_in_the_members_own_order() {
             ],
         ),
         (
-            "an empty new store name: the published class, then the floor",
+            "an empty new store name: the floor, then the published class",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": ""}),
             vec![
-                pattern_clause("", "newCustomKeyStoreName", "[ -~]+"),
                 length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
+                pattern_clause("", "newCustomKeyStoreName", "[ -~]+"),
             ],
         ),
         (
-            "a cluster id past its maximum: the modelled expression, then the ceiling",
+            "a cluster id past its maximum: the ceiling, then the modelled expression",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": &long_cluster_id}),
             vec![
-                pattern_clause(
-                    &long_cluster_id,
-                    "cloudHsmClusterId",
-                    "cluster-[2-7a-zA-Z]{11,16}",
-                ),
                 length_clause(
                     &long_cluster_id,
                     "cloudHsmClusterId",
                     "length less than or equal to 24",
+                ),
+                pattern_clause(
+                    &long_cluster_id,
+                    "cloudHsmClusterId",
+                    "cluster-[2-7a-zA-Z]{11,16}",
                 ),
             ],
         ),

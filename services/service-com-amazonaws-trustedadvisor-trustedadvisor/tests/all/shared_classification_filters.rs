@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end cover for the ONE classification predicate every list of this
-//! service that models `pillar` / `awsService` / `source` selects with — the
-//! check catalog (`ListChecks`), the account-level recommendation listing
+//! service that models `pillar` / `awsService` / `source` selects with, over the
+//! three reads that model all three of those filters — the check catalog
+//! (`ListChecks`), the account-level recommendation listing
 //! (`ListRecommendations`) and the organization-level one
 //! (`ListOrganizationRecommendations`) — driven over HTTP through the same
 //! `MultiServiceRouter` the emulator serves with.
+//!
+//! `ListRecommendationsForResource` selects with that same predicate too: it
+//! models the `pillar` of the three and reaches these tests through the
+//! recommendation listings' own filter struct. Which reads select with the
+//! predicate is enumerated once, above it in `src/state.rs`; that read is driven
+//! against its sibling reads by `tests/all/list_filter_predicates.rs`, which is
+//! why the table below stays the three reads that carry the whole filter set.
 //!
 //! The rule, over a TABLE of filter combinations rather than one call per
 //! operation: `pillar` and `awsService` are MEMBERSHIP tests over the lists the

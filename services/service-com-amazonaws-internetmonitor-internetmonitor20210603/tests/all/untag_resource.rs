@@ -15,6 +15,7 @@
 //! `crate::monitor_lifecycle` and is reused here rather than copied.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_internetmonitor_internetmonitor20210603::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE;
 
 use crate::monitor_lifecycle::{call, create_monitor, emulator, expected_arn, label, REGION};
 
@@ -339,17 +340,50 @@ async fn untag_resource_refuses_an_arn_no_monitor_carries() {
         ("a monitor that was deleted", doomed),
     ];
 
+    // RULE: every tagging operation words an ARN that resolves to nothing with one fixed
+    // sentence, naming neither the ARN nor anything else from the request or from state —
+    // so the rows below span the three operations as well as the ARNs.
     for (case, arn) in cases {
-        let (status, response) = call(&router, "DELETE", &untag_path(&arn, &["Env"]), None).await;
-        assert_eq!(
-            status, 404,
-            "case {case}: UntagResource expected 404, got {status} with {response}"
-        );
-        assert_eq!(
-            response["message"],
-            json!(format!("No resource found with the ARN {arn}.")),
-            "case {case}: expected a NotFoundException naming the ARN, got {response}"
-        );
+        for (operation, method, path, body) in [
+            (
+                "UntagResource",
+                "DELETE",
+                untag_path(&arn, &["Env"]),
+                None,
+            ),
+            ("ListTagsForResource", "GET", tags_path(&arn), None),
+            (
+                "TagResource",
+                "POST",
+                tags_path(&arn),
+                Some(json!({ "Tags": { "Env": "prod" } })),
+            ),
+        ] {
+            let (status, response) = call(&router, method, &path, body).await;
+            assert_eq!(
+                status, 404,
+                "case {case} / {operation}: expected 404, got {status} with {response}"
+            );
+            assert_eq!(
+                response["code"],
+                json!("NotFoundException"),
+                "case {case} / {operation}: expected NotFoundException, got {response}"
+            );
+            assert_eq!(
+                response["message"],
+                json!(TAGGED_RESOURCE_NOT_FOUND_MESSAGE),
+                "case {case} / {operation}: expected the fixed not-found sentence, got \
+                 {response}"
+            );
+            assert!(
+                !response["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(&arn),
+                "case {case} / {operation}: the request's ARN must not be echoed, got \
+                 {response}"
+            );
+        }
     }
 }
 

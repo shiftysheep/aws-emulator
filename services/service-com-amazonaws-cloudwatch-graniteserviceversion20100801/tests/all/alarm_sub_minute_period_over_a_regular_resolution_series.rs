@@ -27,9 +27,12 @@
 //! `smithy_query(query="operation", operation="PutMetricAlarm")` and
 //! `smithy_query(query="doc", shape="MetricDatum", member="StorageResolution")`.
 
-use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 
-use crate::harness::{build_router, ok, wait_for_evaluation};
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use crate::harness::{build_router, ok, wait_for_period_room, LOOK_INTERVAL};
 
 /// The namespace and metric every row of the table watches.
 const NAMESPACE: &str = "Custom/RegularResolutionSubMinuteAlarm";
@@ -53,6 +56,28 @@ const EVALUATION_PERIODS: i64 = 3;
 
 /// A minute, in seconds: the granularity every reading below is spaced by.
 const MINUTE_SECS: f64 = 60.0;
+
+/// How much of the minute the table anchors in has to be left when it anchors.
+///
+/// Every reading is stamped relative to the newest minute that had CLOSED when the table was
+/// anchored ([`newest_closed_minute`]), while the range an evaluation grades is counted back from
+/// the window the clock has carried it to: once the clock crosses into the next minute, every
+/// reading is one minute further back than it was placed, and the oldest of the ones a row's alarm
+/// has to grade falls out of that range. So the table asks for enough of the minute to publish its
+/// series, declare its alarms and read every verdict inside the minute it anchored in — many times
+/// what that work takes, rather than a budget the host's speed could exhaust.
+const ANCHOR_ROOM_SECS: f64 = 30.0;
+
+/// How long a row looks for the verdict its alarm is owed before giving up on it.
+///
+/// An alarm's first evaluation becomes due a span after the write that configured it
+/// (`crate::state::alarm_evaluation::WRITE_EVALUATION_DELAY_SECS`, which
+/// `harness::PAST_EVALUATION_DELAY` is measured from), and this deadline is many times that span:
+/// a row waits for the STATE rather than for a span to pass, so nothing it asserts depends on how
+/// fast the host ran, and a row whose alarm never reaches its verdict fails on the document it last
+/// read instead of hanging. It is also well under the room the table anchored with, so a row that
+/// does run out of it reports on the minute the table placed its readings in.
+const GRADED_WAIT: Duration = Duration::from_secs(15);
 
 /// One row of the table.
 struct Row {
@@ -159,9 +184,53 @@ fn newest_closed_minute() -> f64 {
     (now / MINUTE_SECS).floor() * MINUTE_SECS - MINUTE_SECS
 }
 
+/// The document `DescribeAlarms` answers for `row`'s alarm, which is that alarm alone.
+async fn reported(router: &MultiServiceRouter, row: &Row) -> Value {
+    let answered = ok(
+        router,
+        "DescribeAlarms",
+        &json!({ "AlarmNames": [row.key], "AlarmTypes": ["MetricAlarm"] }),
+    )
+    .await;
+    let alarms = answered["MetricAlarms"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        alarms.len(),
+        1,
+        "case {:?}: expected exactly the alarm {:?}, got {answered}",
+        row.case,
+        row.key
+    );
+    alarms.into_iter().next().unwrap_or(Value::Null)
+}
+
+/// Look at `row`'s alarm until it reports the state the row expects, and answer the document it
+/// then read.
+///
+/// A wait on the CONDITION, with the generous deadline above: the first evaluation of an alarm
+/// becomes due a moment after the write that configured it ("the alarm state is immediately set to
+/// INSUFFICIENT_DATA. The alarm is then evaluated and its state is set appropriately",
+/// `PutMetricAlarm`), and a row asks for the state that evaluation owes rather than for the span it
+/// is owed in.
+async fn until_graded(router: &MultiServiceRouter, row: &Row) -> Value {
+    let deadline = Instant::now() + GRADED_WAIT;
+    loop {
+        let alarm = reported(router, row).await;
+        if alarm["StateValue"].as_str() == Some(row.state) || Instant::now() >= deadline {
+            return alarm;
+        }
+        tokio::time::sleep(LOOK_INTERVAL).await;
+    }
+}
+
 #[tokio::test]
 async fn a_sub_minute_alarm_grades_the_regular_resolution_datapoints_the_series_holds() {
     let router = build_router();
+    // The whole table is anchored in ONE minute and read inside it, so the windows every row's
+    // readings were placed in are the windows its alarm's evaluation still counts back over.
+    wait_for_period_room(MINUTE_SECS, ANCHOR_ROOM_SECS).await;
     let newest = newest_closed_minute();
     for row in ROWS {
         // The series: one reading per minute, published with NO `StorageResolution`, which is
@@ -207,12 +276,6 @@ async fn a_sub_minute_alarm_grades_the_regular_resolution_datapoints_the_series_
         ok(&router, "PutMetricAlarm", &alarm).await;
     }
 
-    // The first evaluation of an alarm becomes due a moment after the write that configured it
-    // ("the alarm state is immediately set to INSUFFICIENT_DATA. The alarm is then evaluated and
-    // its state is set appropriately", `PutMetricAlarm`), so the states below are read once every
-    // one of those is due.
-    wait_for_evaluation();
-
     for row in ROWS {
         // The series really holds one datapoint per minute — the granularity a regular-resolution
         // series is stored at — which is what the alarm below has to grade.
@@ -239,24 +302,7 @@ async fn a_sub_minute_alarm_grades_the_regular_resolution_datapoints_the_series_
             row.case
         );
 
-        let answered = ok(
-            &router,
-            "DescribeAlarms",
-            &json!({ "AlarmNames": [row.key], "AlarmTypes": ["MetricAlarm"] }),
-        )
-        .await;
-        let alarms = answered["MetricAlarms"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(
-            alarms.len(),
-            1,
-            "case {:?}: expected exactly the alarm {:?}, got {answered}",
-            row.case,
-            row.key
-        );
-        let alarm = alarms.into_iter().next().unwrap_or(Value::Null);
+        let alarm = until_graded(&router, row).await;
         assert_eq!(
             alarm["StateValue"].as_str(),
             Some(row.state),

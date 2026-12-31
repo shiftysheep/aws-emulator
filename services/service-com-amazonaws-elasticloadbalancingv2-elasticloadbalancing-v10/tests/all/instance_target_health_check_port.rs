@@ -123,10 +123,14 @@ const MODULE_PORT: &str = "8080";
 const UNSERVED_PORT: &str = "9090";
 
 /// The `(State, Reason)` pair a reachable registration reaches — "if the target state is
-/// healthy, a reason code is not provided" — and the one a registration nothing answers for
-/// settles on.
+/// healthy, a reason code is not provided" — and the one a registration whose guest REFUSES
+/// the connection settles on: a machine that is up, holding no server on the port the check
+/// connects to, answers it with an error rather than leaving it without an answer —
+/// "`Target.FailedHealthChecks` - The load balancer received an error while establishing a
+/// connection to the target or the target response was malformed"
+/// (`smithy_query(query="doc",shape="TargetHealth",member="Reason")`).
 const HEALTHY: (&str, &str) = ("healthy", "");
-const UNHEALTHY: (&str, &str) = ("unhealthy", "Target.Timeout");
+const UNHEALTHY: (&str, &str) = ("unhealthy", "Target.FailedHealthChecks");
 
 /// The `TargetHealthReasonEnum` values `TargetHealth$Reason` documents for `initial`: "if the
 /// target state is initial, the reason code can be Elb.RegistrationInProgress or

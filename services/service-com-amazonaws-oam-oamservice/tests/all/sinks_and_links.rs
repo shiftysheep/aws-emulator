@@ -36,6 +36,11 @@ pub(crate) const AKID: &str = "AKIDOAMTEST1";
 /// it.
 pub(crate) const MONITORING_AKID: &str = "AKIDOAMSINKOWNER";
 
+/// The constant message every paginated operation of this service answers an unusable
+/// pagination token with, as `src/state.rs`'s `INVALID_PAGINATION_TOKEN_MESSAGE` states
+/// it: a fixed string that names nothing from the request.
+pub(crate) const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token";
+
 /// Every value the modelled `ResourceType` enum declares, in the model's own order.
 ///
 /// From `smithy_query(query="shape",shape="ResourceType")` — the same catalog the
@@ -700,9 +705,11 @@ async fn create_link_refuses_a_request_it_cannot_store() {
     let unknown_sink = "22222222-3333-4444-5555-666666666666";
 
     // Each row is a request the service cannot store, with the code it is refused
-    // with: the modelled 400 this operation declares for a value outside a bound, and
-    // the request front end's own code for the rules of the BODY — an element outside
-    // the modelled `ResourceType` enum, and a required property the body omits.
+    // with: the rules of the BODY's own schema — an element outside the modelled
+    // `ResourceType` enum, a value outside a modelled bound, a required property the
+    // body omits — are the validating layer's code, and a request that satisfies every
+    // one of them and still cannot be served is the modelled parameter error this
+    // operation declares.
     let cases: &[(&str, Value, &str)] = &[
         (
             "a resource type the model does not declare",
@@ -738,7 +745,7 @@ async fn create_link_refuses_a_request_it_cannot_store() {
                 "ResourceTypes": [],
                 "SinkIdentifier": sink_arn.clone(),
             }),
-            "InvalidParameterException",
+            "BadRequestException",
         ),
         (
             "a LabelTemplate one character past the modelled maximum",
@@ -747,7 +754,7 @@ async fn create_link_refuses_a_request_it_cannot_store() {
                 "ResourceTypes": ["AWS::CloudWatch::Metric"],
                 "SinkIdentifier": sink_arn.clone(),
             }),
-            "InvalidParameterException",
+            "BadRequestException",
         ),
         (
             "an empty LabelTemplate, one character below the modelled minimum",
@@ -756,7 +763,7 @@ async fn create_link_refuses_a_request_it_cannot_store() {
                 "ResourceTypes": ["AWS::CloudWatch::Metric"],
                 "SinkIdentifier": sink_arn.clone(),
             }),
-            "InvalidParameterException",
+            "BadRequestException",
         ),
         (
             "no LabelTemplate",
@@ -985,19 +992,29 @@ async fn list_attached_links_pages_over_the_stored_links() {
             "a NextToken this operation never issued",
             json!({ "SinkIdentifier": sink_arn.clone(), "NextToken": "not-a-token" }),
             400,
-            "InvalidParameterException",
+            "ValidationException",
+        ),
+        (
+            "a base64-shaped NextToken, with a page size beside it",
+            json!({
+                "SinkIdentifier": sink_arn.clone(),
+                "MaxResults": 1,
+                "NextToken": "c2ltMnJlYWwtdG9rZW4tbmV2ZXItaXNzdWVk",
+            }),
+            400,
+            "ValidationException",
         ),
         (
             "MaxResults one below the modelled minimum",
             json!({ "SinkIdentifier": sink_arn.clone(), "MaxResults": 0 }),
             400,
-            "InvalidParameterException",
+            "BadRequestException",
         ),
         (
             "MaxResults one past the modelled maximum",
             json!({ "SinkIdentifier": sink_arn.clone(), "MaxResults": 1001 }),
             400,
-            "InvalidParameterException",
+            "BadRequestException",
         ),
         (
             "no SinkIdentifier",
@@ -1245,8 +1262,13 @@ async fn a_page_token_resumes_only_the_enumeration_it_was_issued_for() {
     );
     assert_eq!(
         error_code(&got),
-        "InvalidParameterException",
+        "ValidationException",
         "another sink's token: got {got:?}"
+    );
+    assert_eq!(
+        field("another sink's token", &got, "message"),
+        INVALID_PAGINATION_TOKEN,
+        "another sink's token: expected the constant token message, got {got:?}"
     );
 }
 

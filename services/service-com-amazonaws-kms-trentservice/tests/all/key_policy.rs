@@ -458,8 +458,11 @@ async fn a_fresh_key_serves_the_policy_create_key_attached() {
 ///
 /// The rows differ in HOW the document fails: it is not JSON at all, it is JSON of the
 /// wrong kind, its `Statement` is missing, empty or of the wrong kind, a statement is
-/// not an object, a statement's `Effect` is missing or not one of the two values, and a
-/// statement names no principal in any of the forms a `Principal` element takes.
+/// not an object, a statement's `Effect` is missing or not one of the two values, a
+/// statement names no principal in any of the forms a `Principal` element takes, and a
+/// statement declares a VALUE the policy language cannot read — a version, a member name,
+/// an action, a condition key, a resource or a condition clause outside what the language
+/// defines.
 #[tokio::test]
 async fn a_malformed_key_policy_is_refused_and_changes_nothing() {
     let router = router();
@@ -542,6 +545,58 @@ async fn a_malformed_key_policy_is_refused_and_changes_nothing() {
                                   "Principal": {"AWS": root},
                                   "Action": "kms:*"},
                                  {"Effect": "Deny", "Action": "kms:Decrypt"}]})
+            .to_string(),
+        ),
+        // The VALUES a document's elements declare are read against the policy language
+        // too: a version the language does not define, a member name it does not define
+        // at either level, an action or condition key prefaced by no vendor, a resource
+        // named neither by an ARN nor by the wildcard, and a condition clause whose
+        // comparison is not a block of keys.
+        (
+            "a policy version the language does not define",
+            json!({"Version": "2012-10-18",
+                   "Statement": [{"Effect": "Allow", "Principal": {"AWS": root},
+                                  "Action": "kms:*", "Resource": "*"}]})
+            .to_string(),
+        ),
+        (
+            "a top-level element the language does not define",
+            json!({"Version": "2012-10-17", "Principal": {"AWS": root},
+                   "Statement": [{"Effect": "Allow", "Principal": {"AWS": root},
+                                  "Action": "kms:*", "Resource": "*"}]})
+            .to_string(),
+        ),
+        (
+            "a statement element the language does not define",
+            json!({"Statement": [{"Effect": "Allow", "Principal": {"AWS": root},
+                                  "Action": "kms:*", "Resource": "*",
+                                  "Conditions": {}}]})
+            .to_string(),
+        ),
+        (
+            "an action prefaced by no vendor",
+            json!({"Statement": [{"Effect": "Allow", "Principal": {"AWS": root},
+                                  "Action": "Decrypt", "Resource": "*"}]})
+            .to_string(),
+        ),
+        (
+            "a condition key prefaced by no vendor",
+            json!({"Statement": [{"Effect": "Allow", "Principal": {"AWS": root},
+                                  "Action": "kms:*", "Resource": "*",
+                                  "Condition": {"StringEquals": {"ViaService": "s3"}}}]})
+            .to_string(),
+        ),
+        (
+            "a resource that is neither an ARN nor the wildcard",
+            json!({"Statement": [{"Effect": "Allow", "Principal": {"AWS": root},
+                                  "Action": "kms:*", "Resource": "this-key"}]})
+            .to_string(),
+        ),
+        (
+            "a condition clause comparing no block of keys",
+            json!({"Statement": [{"Effect": "Allow", "Principal": {"AWS": root},
+                                  "Action": "kms:*", "Resource": "*",
+                                  "Condition": {"StringEquals": "aws:SecureTransport"}}]})
             .to_string(),
         ),
     ];

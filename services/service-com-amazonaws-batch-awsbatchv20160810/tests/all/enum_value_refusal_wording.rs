@@ -18,7 +18,10 @@
 //! did), the enum's size, the case of its values, whether the member is top-level, inside a
 //! nested structure, inside a list, or inside a structure inside a list inside a list, and
 //! — per row — the FORM of the rejected value. The members Batch words with its generic
-//! sentence instead are the subject of `enum_membership_refusals`.
+//! sentence instead are the subject of `enum_membership_refusals`, and the one member whose
+//! refusal a SUBMIT states BARE — a container override's resource-requirement type — is the
+//! subject of `submit_job_refusal_envelopes`, which walks the same value forms through that
+//! operation's own envelope.
 
 use serde_json::{json, Value};
 
@@ -397,22 +400,6 @@ fn worded_members() -> Vec<WordedMember> {
                             },
                         }],
                     },
-                })
-            },
-            detail: |value| format!("{value} is not a supported type for resourceRequirement."),
-            allowed: RESOURCE_TYPES,
-            declared: shared_types::RESOURCE_TYPE_VALUES,
-        },
-        WordedMember {
-            label: "SubmitJob containerOverrides.resourceRequirements type",
-            reads_any_case: false,
-            uri: "/v1/submitjob",
-            body: |value| {
-                json!({
-                    "jobName": "j-worded",
-                    "jobQueue": "jq-worded",
-                    "jobDefinition": "jd-worded",
-                    "containerOverrides": {"resourceRequirements": resource_requirements(value)},
                 })
             },
             detail: |value| format!("{value} is not a supported type for resourceRequirement."),

@@ -33,8 +33,13 @@ use crate::stack_lifecycle::{
 
 /// The `TransitGatewayAssociationState` an association in force is reported in, and the
 /// `TransitGatewayPropagationState` a propagation in force is.
-const ASSOCIATED: &str = "associated";
-const ENABLED: &str = "enabled";
+///
+/// Shared with the suite that carries the same rule over an UPDATE that drops a binding
+/// (`transit_gateway_routing_bindings_dropped_by_an_update.rs`), so the two cannot disagree
+/// about which state a binding in force is reported in.
+pub(crate) const ASSOCIATED: &str = "associated";
+/// See [`ASSOCIATED`].
+pub(crate) const ENABLED: &str = "enabled";
 
 /// A stack whose association and propagation are both on ONE custom route table, whose
 /// attachment is spelled `AWS::EC2::TransitGatewayAttachment`, and which reads the two ids each
@@ -133,10 +138,12 @@ fn published(case: &str, body: &str, key: &str) -> String {
 /// service's own report of one carries it: the `<state>` of the one entry the filtered report
 /// holds, or `None` for a pair it reports no binding between.
 ///
-/// The ONE read of a binding in this suite, so the create assertions and the teardown
-/// assertions ask that service the same question: the report is given the route table and
-/// filtered to the attachment, which is how a client reads one binding back.
-async fn reported_binding(
+/// The ONE read of a binding in this crate's suites, so the create assertions, the teardown
+/// assertions and the update assertions of
+/// `transit_gateway_routing_bindings_dropped_by_an_update.rs` ask that service the same
+/// question: the report is given the route table and filtered to the attachment, which is how a
+/// client reads one binding back.
+pub(crate) async fn reported_binding(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
     action: &str,

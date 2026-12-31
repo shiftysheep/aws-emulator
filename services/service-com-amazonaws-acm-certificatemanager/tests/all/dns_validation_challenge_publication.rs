@@ -5,13 +5,14 @@
 //! (`POST /`, `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
 //! RULE under test: the CNAME a DNS-validated name is proved by is ONE record reported by
-//! every surface that describes that name — the certificate's own detail, at
-//! `DomainValidationOptions[*].ResourceRecord`, from the first read after the call that
-//! minted the validation, and the `DNS` arm of each validation configuration the summary
-//! reports, `DnsValidationChallenge$ResourceRecord`, the requested one from that same first
-//! read and the one IN EFFECT from the instant the configuration the request asked for
-//! becomes it — while the validation goes on standing at `PENDING_VALIDATION`. So a client
-//! reading any of those surfaces is handed the same CNAME, and they cannot disagree about it.
+//! every surface that describes that name while ACM is validating it — the certificate's own
+//! detail, at `DomainValidationOptions[*].ResourceRecord`, from the first read after the call
+//! that minted the validation, and the `DNS` arm of the validation configuration the summary
+//! reports as being IN EFFECT, `DnsValidationChallenge$ResourceRecord`, from the instant the
+//! configuration the request asked for becomes it — while the validation goes on standing at
+//! `PENDING_VALIDATION`. A configuration that has only been REQUESTED names that arm and
+//! reports no record in it. So a client reading any surface that reports the record is handed
+//! the same CNAME, and they cannot disagree about it.
 //!
 //! The rows span what the rule generalises over: the form of each covered name (apex,
 //! subdomain, deep label, wildcard), how many names one certificate covers, how the method
@@ -65,9 +66,8 @@ fn configuration(case: &str, list: &[Value], domain: &str, member: &str) -> Valu
 }
 
 /// The `DnsValidationChallenge` the configuration IN EFFECT publishes for `domain`, from a
-/// whole list — asserting on the way that the configuration merely REQUESTED names the same
-/// arm and carries the same record, since a challenge states what the caller must publish
-/// whichever configuration reports it.
+/// whole list — asserting on the way that the configuration the request ASKED for, having
+/// become the one in effect, names the same arm and reports the same record in it.
 fn dns_challenge(case: &str, list: &[Value], domain: &str) -> Value {
     let requested = configuration(case, list, domain, CONFIGURATION_MEMBER);
     let active = configuration(case, list, domain, ACTIVE_CONFIGURATION_MEMBER)
@@ -198,7 +198,8 @@ fn publication_cases() -> Vec<PublicationCase<'static>> {
 /// validation still standing at `PENDING_VALIDATION`; the certificate's own detail publishes
 /// the CNAME ACM created with the challenge from the FIRST read after the call that minted
 /// the validation, and the configuration in effect publishes that same record from the
-/// instant it is in effect.
+/// instant it is in effect — while a configuration that has only been requested reports that
+/// arm empty.
 #[tokio::test]
 async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
     for (case, body, names) in publication_cases() {
@@ -210,10 +211,9 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
         hold_pending_validations(&engine);
 
         // The certificate's own detail carries every name's record on the FIRST read,
-        // before any configuration is in effect — and so does the challenge of the
-        // configuration the request ASKED for, which is the only configuration reported
-        // that early, so a client driving validation from this operation alone reaches the
-        // CNAME without waiting for anything.
+        // before any configuration is in effect — which is where a client reaches the CNAME
+        // that early, because the configuration the request ASKED for is the only one
+        // reported then and it names the DNS arm with no record in it.
         let described = described_validations(&router, &arn).await;
         let (requested_only, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         for name in names {
@@ -228,10 +228,10 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
                 CONFIGURATION_MEMBER,
             );
             assert_eq!(
-                &requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
-                &entry["ResourceRecord"],
-                "case {case}/{name}/first read: the requested configuration carries the record \
-                 the detail publishes for the name, got {requested}"
+                requested["ValidationChallenge"],
+                json!({ "DnsValidationChallenge": {} }),
+                "case {case}/{name}/first read: the configuration has only been requested, so \
+                 it names the DNS arm and reports no record in it, got {requested}"
             );
             assert!(
                 configuration(

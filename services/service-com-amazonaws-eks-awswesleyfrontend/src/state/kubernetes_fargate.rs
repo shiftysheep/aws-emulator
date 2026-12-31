@@ -168,6 +168,23 @@ impl FargateNode {
                 effect: KUBERNETES_TAINT_EFFECT_NO_SCHEDULE.to_string(),
             }],
             dedicated: true,
+            // The labels this node reports that say nothing about where it is: a
+            // pod placed here is placed by the PROFILE that selected it
+            // ([`ClusterCapacity::fargate_for`]) rather than by the node-label
+            // filter, and Fargate capacity carries no zone or instance type at all
+            // ([`Self::to_json`]).
+            labels: [
+                ("kubernetes.io/hostname", self.name.as_str()),
+                ("kubernetes.io/os", FARGATE_OPERATING_SYSTEM),
+                ("kubernetes.io/arch", FARGATE_ARCHITECTURE),
+                ("beta.kubernetes.io/os", FARGATE_OPERATING_SYSTEM),
+                ("beta.kubernetes.io/arch", FARGATE_ARCHITECTURE),
+                (FARGATE_COMPUTE_TYPE_LABEL, FARGATE_COMPUTE_TYPE),
+                (FARGATE_PROFILE_LABEL, self.profile_name.as_str()),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect(),
         }
     }
 
@@ -263,18 +280,18 @@ impl ClusterCapacity {
         self.nodes.iter().any(|node| node.name == name)
     }
 
-    /// The shared node the scheduler places a pod with these tolerations on: the
-    /// node it NAMED when it named one the cluster holds, else the first node that
-    /// admits the pod.
+    /// The shared node the scheduler places a pod with these placement requirements
+    /// on: the node it NAMED when it named one the cluster holds, else the first
+    /// node that admits the pod.
     #[must_use]
     pub fn node_for(
         &self,
         requested_node: Option<&str>,
-        tolerations: &super::kubernetes_nodes::PodTolerations,
+        placement: &super::kubernetes_nodes::PodPlacement,
     ) -> Option<&ClusterNode> {
         match requested_node {
             Some(named) => self.shared_nodes().find(|node| node.name == named),
-            None => self.shared_nodes().find(|node| node.admits(tolerations)),
+            None => self.shared_nodes().find(|node| node.admits(placement)),
         }
     }
 
@@ -284,9 +301,9 @@ impl ClusterCapacity {
     #[must_use]
     pub fn unschedulable_sentence(
         &self,
-        tolerations: &super::kubernetes_nodes::PodTolerations,
+        placement: &super::kubernetes_nodes::PodPlacement,
     ) -> String {
-        super::kubernetes_nodes::unschedulable_sentence(&self.nodes, tolerations)
+        super::kubernetes_nodes::unschedulable_sentence(&self.nodes, placement)
     }
 
     /// The profile whose capacity takes a pod of `namespace` carrying `labels`, and

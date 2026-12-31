@@ -54,6 +54,18 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
     {
         return names;
     }
+    // Resource Explorer's three types: the Region's index publishes the ARN that service minted
+    // — which is this resource's physical id — and the state it reports the index in, a view
+    // publishes the `ViewArn` that service minted, and a default-view association the principal
+    // the view is the default for. Resolved ahead of the table for the reason the families above
+    // it are.
+    if let Some(names) =
+        crate::state::provisioner::resource_explorer::resource_explorer_attribute_names(
+            resource_type,
+        )
+    {
+        return names;
+    }
     match resource_type {
         // The newer Lake Formation permission type publishes the two halves of its composite
         // primary identifier, and nothing else: the principal the grant was made to and the
@@ -1115,6 +1127,16 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         }
         "AWS::BedrockAgentCore::WorkloadIdentity" => &["Name", "WorkloadIdentityArn"],
         "AWS::RUM::AppMonitor" => &["Id"],
+        // An Amazon WorkSpaces connection alias publishes the identifier that service minted for
+        // it beside the state it reports the alias in, and an IP access control group the ARN its
+        // `Ref` returns beside the `GroupId` inside it; both catalogues live beside the arms that
+        // read them off each create's own answer.
+        crate::state::provisioning::workspaces_resources::WORKSPACES_CONNECTION_ALIAS => {
+            crate::state::provisioning::workspaces_resources::WORKSPACES_CONNECTION_ALIAS_ATTRIBUTES
+        }
+        crate::state::provisioning::workspaces_resources::WORKSPACES_IP_GROUP => {
+            crate::state::provisioning::workspaces_resources::WORKSPACES_IP_GROUP_ATTRIBUTES
+        }
         "AWS::CloudWatch::Alarm" => &["Arn"],
         crate::state::provisioner::cloudwatch_composite_alarms::CLOUDWATCH_COMPOSITE_ALARM => {
             &["Arn"]
@@ -1155,6 +1177,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         crate::state::provisioner::appstream_estate::APPSTREAM_ENTITLEMENT => {
             &["CreatedTime", "LastModifiedTime"]
         }
+        // A USER publishes the ARN Amazon AppStream 2.0 built for the pool identity — the same
+        // string that service's own `DescribeUsers` answers for the user. Its `Ref` is the
+        // `(UserName, AuthenticationType)` pair it is keyed by, so the ARN is a value the user
+        // HAS rather than the handle it is addressed by.
+        crate::state::provisioner::appstream_estate::APPSTREAM_USER => &["Arn"],
         CLOUDFRONT_RESPONSE_HEADERS_POLICY => &["Id", "LastModifiedTime"],
         // A function publishes the ARN a cache behaviour names it by — under the two spellings
         // the type carries it — and the stage it is in.

@@ -283,16 +283,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The quota is checked on the MERGED set, before it is stored: re-tagging a key
         // the resource already has adds no tag, so only a merge that really would push
         // the resource past the quota is refused — and refusing it leaves the stored
-        // tags untouched.
-        if merged.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+        // tags untouched. The rule is the one every create that accepts `Tags` reads.
+        if let Some(message) = crate::state::tag_quota_rejection(merged.len()) {
             return Err(TagResourceErrorModeled::TagQuotaPerResourceExceeded(
                 TagQuotaPerResourceExceeded {
-                    message: Some(format!(
-                        "Adding these tags would give {resource_arn} {} tags, more than the \
-                         maximum of {} tags per resource.",
-                        merged.len(),
-                        crate::state::MAX_TAGS_PER_RESOURCE
-                    )),
+                    message: Some(message),
                 },
             )
             .into());

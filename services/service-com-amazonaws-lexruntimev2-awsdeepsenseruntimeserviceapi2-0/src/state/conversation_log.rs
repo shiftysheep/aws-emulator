@@ -27,8 +27,14 @@
 //! slot values in conversation logs", so a slot the bot marked obfuscated is
 //! masked in the LOGGED copy while the turn, its response and the event handed to
 //! a code hook carry the value in clear.
+//!
+//! The turn a record describes is the one the CALL answered, so the record also
+//! names the API operation that carried it and reports the attributes that
+//! request sent ([`LoggedTurn`]): a client holds one conversation through more
+//! than one of the runtime's doors and tags its turns to tell them apart, and the
+//! logged copy of a turn says which call it was and what it was tagged with.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
@@ -164,6 +170,25 @@ fn destination(
     })
 }
 
+/// The TURN a record is of, as the call that took it describes it.
+///
+/// The three facts beside the turn itself are the call's, not the session's: which
+/// operation carried it, what was said on it, and the attributes that request sent
+/// — so one struct carries what the record says about the call and the handlers of
+/// both doors hand over the same shape.
+#[derive(Debug, Clone, Copy)]
+pub struct LoggedTurn<'a> {
+    /// The API operation the turn was taken through, which the record names it by.
+    pub operation: &'a str,
+    /// What was said on the turn, before the obfuscation rule rewrites it.
+    pub transcript: &'a str,
+    /// The attributes the REQUEST carried, which the turn reports where no code
+    /// hook answered with a map of its own ([`reported_request_attributes`]).
+    pub request_attributes: Option<&'a HashMap<String, String>>,
+    /// The turn as it was answered.
+    pub turn: &'a Turn,
+}
+
 /// APPEND this turn's record to every destination the addressed alias configures.
 ///
 /// Call it with no state guard held: it awaits the writes. A turn whose alias
@@ -175,13 +200,12 @@ pub async fn log_turn<Eng: Send + Sync + 'static>(
     key: &SessionKey,
     model: &BotLocaleModel,
     now: SystemTime,
-    transcript: &str,
-    turn: &Turn,
+    logged: LoggedTurn<'_>,
 ) {
     let Some(logging) = text_logging(engine, &key.bot_id, &key.bot_alias_id) else {
         return;
     };
-    let Some(record) = record(key, model, &logging, now, transcript, turn) else {
+    let Some(record) = record(key, model, &logging, now, logged) else {
         ::tracing::warn!(
             session_id = %key.session_id,
             "this turn could not be written as a conversation log record, so none was \
@@ -246,9 +270,9 @@ fn record(
     model: &BotLocaleModel,
     logging: &TextLogging,
     now: SystemTime,
-    transcript: &str,
-    turn: &Turn,
+    logged: LoggedTurn<'_>,
 ) -> Option<Value> {
+    let turn = logged.turn;
     let mut session_state = struct_json("sessionState", &SessionState::SCHEMA, &turn.session_state)
         .ok()?;
     let mut interpretations = list_json("interpretations", &turn.interpretations).ok()?;
@@ -267,7 +291,7 @@ fn record(
     // ONE rewrite of the transcript for every value every obfuscated slot of the
     // turn holds, so the words the user said are masked once and no mask this put
     // in is scanned for again.
-    let transcript = masked_transcript(transcript, &said);
+    let transcript = masked_transcript(logged.transcript, &said);
     Some(json!({
         "messageVersion": MESSAGE_VERSION,
         "bot": {
@@ -279,10 +303,27 @@ fn record(
             "version": logging.bot_version,
         },
         "sessionId": turn.session_id,
+        // The API operation this turn was taken through, which a reader of the
+        // group tells one kind of turn from another by: one conversation can be
+        // held partly in text and partly in speech, and the record says which call
+        // carried each turn of it.
+        "operationName": logged.operation,
         "inputTranscript": transcript,
         "inputMode": INPUT_MODE_TEXT,
         "interpretations": interpretations,
         "sessionState": session_state,
+        // The attributes the turn was given — "request-specific information
+        // passed between the client application and Amazon Lex V2"
+        // (`requestAttributes`) — as the turn itself reports them
+        // ([`reported_request_attributes`]): the record describes the whole turn,
+        // so a client that tags its turns with an attribute reads that tag off
+        // the logged copy of the turn it belongs to. They carry no slot value, so
+        // the obfuscation rule reaches them nowhere — the same reason it reaches
+        // no message below.
+        "requestAttributes": reported_request_attributes(
+            turn.request_attributes.as_ref(),
+            logged.request_attributes,
+        ),
         // What the bot SAID on this turn — "a list of messages last sent to the
         // user" — which is the bot's half of the conversation the record is of:
         // a log that held only what the user said would not describe the turn.
@@ -296,6 +337,31 @@ fn record(
         "missedUtterance": missed_utterance(model, turn),
         "timestamp": timestamp(now),
     }))
+}
+
+/// The request attributes the turn REPORTS, which are the ones the logged copy of
+/// it carries: `answered` is what a code hook of the turn replied with and `sent`
+/// what the request itself carried.
+///
+/// "The attributes sent in the request" is what a turn answers with, unless a code
+/// hook of that turn replaced them with a map of its own
+/// ([`super::Turn::request_attributes`]) — in which case those are the attributes
+/// the turn reports and so the ones its record describes, because the log and the
+/// response cannot describe one turn two ways. A turn that carried none reports
+/// the empty map, exactly as its response does.
+fn reported_request_attributes(
+    answered: Option<&HashMap<String, String>>,
+    sent: Option<&HashMap<String, String>>,
+) -> BTreeMap<String, String> {
+    answered
+        .or(sent)
+        .map(|attributes| {
+            attributes
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The names of the slots of this turn's intent whose values are obscured in the
@@ -524,11 +590,90 @@ fn mask_value(entry: &mut Value, mask: &str) {
 
 #[cfg(test)]
 mod tests {
-    //! The masking itself, over the shapes a slot value is reported under; the
-    //! delivery is driven end to end against the CloudWatch Logs this emulator
-    //! mounts in `core/router/tests/all/lexv2_runtime_conversation_text_logs.rs`.
+    //! The masking itself, over the shapes a slot value is reported under, and
+    //! which request attributes a record reports; the delivery is driven end to
+    //! end against the CloudWatch Logs this emulator mounts in
+    //! `core/router/tests/all/lexv2_runtime_conversation_text_logs.rs` and the
+    //! suite beside it.
 
     use super::*;
+
+    /// A map of request attributes, as a request or a code hook's reply carries
+    /// one.
+    fn attributes(entries: &[(&str, &str)]) -> HashMap<String, String> {
+        entries
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    /// One row of [`a_record_reports_the_attributes_the_turn_reports`]: the case,
+    /// what a code hook of the turn answered with, what the request sent, and the
+    /// map the record owes. `None` is "supplied no map at all".
+    type AttributeRow = (
+        &'static str,
+        Option<Vec<(&'static str, &'static str)>>,
+        Option<Vec<(&'static str, &'static str)>>,
+        Vec<(&'static str, &'static str)>,
+    );
+
+    /// RULE: the logged copy of a turn reports the attributes THE TURN reports —
+    /// the map a code hook of it replied with, else the one the request carried,
+    /// and the empty map where there was neither.
+    ///
+    /// The rows span what the rule generalises over: which side supplied a map
+    /// (neither, the request, the hook, both), and how many entries it holds
+    /// (none, one, several).
+    #[test]
+    fn a_record_reports_the_attributes_the_turn_reports() {
+        let rows: [AttributeRow; 6] = [
+            ("neither side supplied one", None, None, vec![]),
+            (
+                "the request alone, one entry",
+                None,
+                Some(vec![("probe", "turn-1")]),
+                vec![("probe", "turn-1")],
+            ),
+            (
+                "the request alone, several entries",
+                None,
+                Some(vec![("probe", "turn-2"), ("channel", "web")]),
+                vec![("probe", "turn-2"), ("channel", "web")],
+            ),
+            (
+                "the request alone, the empty map",
+                None,
+                Some(vec![]),
+                vec![],
+            ),
+            (
+                "a hook replaced what the request sent",
+                Some(vec![("issued", "t-9")]),
+                Some(vec![("probe", "turn-3")]),
+                vec![("issued", "t-9")],
+            ),
+            (
+                "a hook erased what the request sent",
+                Some(vec![]),
+                Some(vec![("probe", "turn-4")]),
+                vec![],
+            ),
+        ];
+
+        for (case, answered, sent, owed) in rows {
+            let answered = answered.map(|entries| attributes(&entries));
+            let sent = sent.map(|entries| attributes(&entries));
+            let reported = reported_request_attributes(answered.as_ref(), sent.as_ref());
+            let owed: BTreeMap<String, String> = owed
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect();
+            assert_eq!(
+                reported, owed,
+                "case {case:?}: expected the record to report {owed:?}, got {reported:?}"
+            );
+        }
+    }
 
     #[test]
     fn an_obfuscated_slot_is_masked_wherever_the_turn_reports_it() {

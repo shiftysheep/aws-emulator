@@ -241,7 +241,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = channel.moderation_refusal(&input.chime_bearer, administers) {
             return Err(forbidden(refusal));
         }
-        // The channel owns its messages, so removing the record removes them with it.
+        // The channel owns its messages, so removing the record removes them with it —
+        // and with them the record of every `ChannelFlowCallback` addressed to this channel,
+        // which is answerable only while the channel is
+        // (`crate::state::MAX_FLOW_CALLBACK_IDEMPOTENCY_RECORDS_PER_CHANNEL`).
         // The `CreateChannel` idempotency records are deliberately left alone: each one
         // is the recorded outcome of a request, not a property of the live channel, so a
         // replay of that request keeps answering with what it first returned. Those

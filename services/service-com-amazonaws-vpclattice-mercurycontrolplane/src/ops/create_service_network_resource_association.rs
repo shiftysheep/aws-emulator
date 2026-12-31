@@ -202,12 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = std::time::SystemTime::now();
 
         // The modelled `TagMap` ceiling, which the boundary does not refuse here.
-        if let Err(violation) = crate::state::check_tag_count(input.tags.as_ref()) {
+        if let Err(exception) = crate::state::check_tag_count(input.tags.as_ref()) {
             return Err(
-                CreateServiceNetworkResourceAssociationErrorModeled::ValidationException(
-                    crate::state::validation_exception(&[violation]),
-                )
-                .into(),
+                CreateServiceNetworkResourceAssociationErrorModeled::ValidationException(exception)
+                    .into(),
             );
         }
 

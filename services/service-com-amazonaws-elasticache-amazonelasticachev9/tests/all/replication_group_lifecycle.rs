@@ -12,8 +12,6 @@
 //! port, zone placement, keyspace partition, page size), and a single
 //! `CreateReplicationGroup` call is only one row.
 
-use service_com_amazonaws_elasticache_amazonelasticachev9::state;
-
 use crate::harness::{
     assert_own_endpoint, hold_pending_changes, is_own_host, params,
     poll_replication_group_available, poll_until, release_pending_changes, Emulator, RefusalCase,
@@ -428,56 +426,65 @@ async fn a_created_replication_group_is_read_back_from_persisted_state() {
                 reader.unwrap_or_default(),
                 described.text("NodeGroup/ReaderEndpoint/Port"),
             );
+            // WHICH member each role endpoint leads to is the PAIR it publishes: every member is
+            // served by a socket of its own, which the core binds on the one interface, so two
+            // members of one group differ in the port that socket was assigned.
+            let writer_pair = (
+                primary_endpoint,
+                described.text("NodeGroup/PrimaryEndpoint/Port"),
+            );
+            let reader_pair = (reader, described.text("NodeGroup/ReaderEndpoint/Port"));
             if case.members.len() > 1 {
                 assert_ne!(
-                    reader, primary_endpoint,
+                    reader_pair, writer_pair,
                     "case {case:?}: a shard with a replica reads at another member's endpoint \
-                     than it writes at, got {reader:?}"
+                     than it writes at, got {reader_pair:?}"
                 );
             } else {
                 // A shard with no replica still publishes a reader endpoint —
                 // where its reads are served from is the member holding the
                 // primary role.
                 assert_eq!(
-                    reader, primary_endpoint,
-                    "case {case:?}: a shard with no replica reads where it writes, got {reader:?}"
+                    reader_pair, writer_pair,
+                    "case {case:?}: a shard with no replica reads where it writes, got \
+                     {reader_pair:?}"
                 );
             }
         }
 
-        // Every port reported anywhere in the group is the port the group's ENGINE
-        // accepts connections on — "the port number on which each member of the
-        // replication group accepts connections": the `Port` the create named, or
-        // the engine's own default where it named none — reported identically
-        // wherever an endpoint of the group appears.
+        // Every port reported anywhere in the group is a port the socket serving the endpoint
+        // that carries it answers on: `Endpoint$Port` is "the port number that the cache engine
+        // is listening on", and for a cache this emulator serves that is the port the core
+        // assigned the socket serving it. The `Port` the create named stays on the record, where
+        // the security-group rules guarding the group are read against it.
         let ports = described.all("Port");
-        let engine_port = case
-            .extra
-            .iter()
-            .find(|(member, _)| *member == "Port")
-            .map(|(_, port)| (*port).to_string())
-            .unwrap_or_else(|| state::default_port(case.engine).to_string());
         assert!(
-            !ports.is_empty() && ports.iter().all(|port| *port == engine_port),
-            "case {case:?}: every endpoint must carry the port the group's engine accepts \
-             connections on ({engine_port}), got {ports:?}"
+            !ports.is_empty()
+                && ports
+                    .iter()
+                    .all(|port| port.parse::<u16>().is_ok_and(|port| port > 0)),
+            "case {case:?}: every endpoint must carry the port the socket serving it answers on, \
+             got {ports:?}"
         );
-        // WHICH backend each endpoint leads to is the ADDRESS: a cluster mode
+        // WHICH backend each endpoint leads to is the PAIR: a cluster mode
         // ENABLED group is reached at its configuration endpoint alone, so one
-        // address is reported; a cluster mode disabled one reports a primary and a
-        // reader endpoint per member, which is one address each.
-        let addresses: std::collections::BTreeSet<&str> =
-            described.all("Address").into_iter().collect();
+        // pair is reported; a cluster mode disabled one reports a primary and a
+        // reader endpoint per member, which is one pair each.
+        let pairs: std::collections::BTreeSet<(&str, &str)> = described
+            .all("Address")
+            .into_iter()
+            .zip(described.all("Port"))
+            .collect();
         let expected_endpoints = if case.cluster_enabled {
             1
         } else {
             case.members.len()
         };
         assert_eq!(
-            addresses.len(),
+            pairs.len(),
             expected_endpoints,
-            "case {case:?}: the group is reached at {expected_endpoints} address(es), got \
-             {addresses:?}"
+            "case {case:?}: the group is reached at {expected_endpoints} pair(s), got \
+             {pairs:?}"
         );
 
         // The create response and the describe response must agree on every
@@ -1162,7 +1169,7 @@ async fn a_member_cluster_carries_the_groups_encryption_settings() {
     // using Redis OSS"), in-transit encryption to "false", and the in-transit
     // encryption MODE is reported by every resource that encrypts in transit:
     // the mode the request named, or the one the service resolves for it.
-    let cases: [EncryptionCase; 5] = [
+    let cases: [EncryptionCase; 6] = [
         ("enc-default-rg", &[], "false", "false", None),
         (
             "enc-valkey-rg",
@@ -1183,6 +1190,19 @@ async fn a_member_cluster_carries_the_groups_encryption_settings() {
             &[
                 ("TransitEncryptionEnabled", "true"),
                 ("TransitEncryptionMode", "preferred"),
+            ],
+            "false",
+            "true",
+            Some("preferred"),
+        ),
+        (
+            "enc-token-rg",
+            &[
+                ("TransitEncryptionEnabled", "true"),
+                // "Transit encryption preferred is not supported with access control
+                // enabled clusters", so a password goes with the mode that admits no
+                // clear-text connection.
+                ("TransitEncryptionMode", "required"),
                 // "AuthToken can be specified only on replication groups where
                 // TransitEncryptionEnabled is true", and it must be at least 16
                 // printable ASCII characters.
@@ -1190,7 +1210,7 @@ async fn a_member_cluster_carries_the_groups_encryption_settings() {
             ],
             "false",
             "true",
-            Some("preferred"),
+            Some("required"),
         ),
         (
             "enc-kms-rg",

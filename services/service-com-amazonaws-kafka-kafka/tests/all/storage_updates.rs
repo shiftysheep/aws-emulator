@@ -26,8 +26,8 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_kafka_kafka::state::OPERATION_STATE_IN_PROGRESS;
 
 use crate::kafka_harness::{
-    pct, poll_until_active, poll_until_deleted, sleep_past_activation, ClusterRequest, Emulator,
-    Reply, ACCOUNT, REGION,
+    hold_until, pct, poll_until_active, poll_until_deleted, sleep_past_activation, ClusterRequest,
+    Emulator, Owed, Reply, HELD_WINDOW, ACCOUNT, REGION,
 };
 
 /// The wire values this suite expects, written out rather than imported from the
@@ -296,7 +296,10 @@ async fn an_accepted_storage_update_lands_on_the_cluster() {
 
         // The FIRST read after the accepted update: the cluster is UPDATING under
         // the operation the call filed, at the storage it still runs, and at the
-        // new version the acceptance generated.
+        // new version the acceptance generated. The transition that update left owed
+        // is HELD, so the reads below are taken inside the phase however fast the
+        // host runs.
+        hold_until(&emulator, Owed::ClusterUpdate(arn), HELD_WINDOW);
         let during = describe_ok(&emulator, row.name, arn).await;
         assert_eq!(
             during.at("/clusterInfo/state").as_str(),
@@ -425,6 +428,7 @@ async fn an_accepted_storage_update_lands_on_the_cluster() {
     // And the CLOCK lands each change: the same values are what every LATER reader
     // of each record sees.
     for ((row, arn), (operation_arn, version_before)) in rows.iter().zip(&arns).zip(&started) {
+        hold_until(&emulator, Owed::ClusterUpdate(arn), std::time::Duration::ZERO);
         poll_until_active(&emulator, arn, row.name).await;
         let after = describe_ok(&emulator, row.name, arn).await;
         assert_eq!(

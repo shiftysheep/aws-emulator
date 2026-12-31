@@ -235,6 +235,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         let now = ::std::time::SystemTime::now();
+        // The identifier this create would mint, reserved before anything is judged
+        // so the key the bus asks for is judged — and later sealed — under the ARN
+        // the bus itself will carry. A seed that goes unused costs nothing but the
+        // counter advancing (`next_id_seed`). The guard is released with this
+        // statement: the authorization below reaches other services' stores.
+        let arn = {
+            let mut state = store.lock();
+            crate::state::event_bus_arn(
+                &region,
+                &input.name,
+                &crate::state::new_bus_id(state.next_id_seed(), now),
+            )
+        };
+        // The key the bus asks for is one its own events will be sealed under and
+        // OPENED under, so a caller the authorities over that key do not let open it
+        // is refused the bus rather than handed one it could never read from
+        // (`crate::state::event_bus_key_access`). Asked before the store is taken,
+        // for the same reason the lookup above is, and decided by KMS itself.
+        let requested_key =
+            crate::state::requested_key_identifier(input.encryption_configuration.as_ref());
+        if let Some(identifier) = requested_key.as_deref() {
+            if crate::state::event_bus_key_access::withheld_from_caller(
+                &*self.engine,
+                ctx,
+                &region,
+                &arn,
+                &[crate::state::event_bus_key_access::KeyUse {
+                    identifier,
+                    operation: crate::state::event_bus_key_access::DECRYPT_OPERATION,
+                }],
+            ) {
+                return Err(CreateEventBusErrorModeled::AccessDeniedException(
+                    crate::state::event_bus_key_access::kms_access_denied(),
+                )
+                .into());
+            }
+        }
 
         let mut state = store.lock();
         state.settle_lifecycles(now);
@@ -303,18 +340,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let arn = crate::state::event_bus_arn(
-            &region,
-            &input.name,
-            &crate::state::new_bus_id(state.next_id_seed(), now),
-        );
         let bus = crate::state::EventBus {
             arn: arn.clone(),
             name: input.name.clone(),
             account_id: ::engine::emulator_account_id().to_string(),
-            region,
+            region: region.clone(),
             description: crate::state::stored_description(input.description.as_deref()),
-            encryption_configuration: input.encryption_configuration.clone(),
+            // A configuration naming no key asks for the Amazon Web Services owned
+            // key, which is a bus with no customer managed key at all
+            // (`crate::state::stored_encryption_configuration`).
+            encryption_configuration: crate::state::stored_encryption_configuration(
+                input.encryption_configuration.as_ref(),
+            ),
             // A bus always has an effective retention period, so an
             // unspecified one takes the service default here, where the bus is
             // stored, and every read of it reports what the bus holds.
@@ -339,6 +376,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // written by `PutResourcePolicy`, never by a create.
             resource_policies: ::std::collections::BTreeMap::new(),
             client_token: input.client_token.clone(),
+            // The data key a bus on a customer managed key seals its events with is
+            // minted under that key once the bus is stored, below.
+            data_key: None,
             transition_due_at: Some(crate::state::lifecycle_due(now)),
             next_sequence_number: 1,
         };
@@ -347,10 +387,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record a later retry is matched against, so there is nothing else to
         // write here.
         state.event_buses.insert(arn.clone(), bus);
-        let stored = state
-            .bus(&arn)
-            .expect("the bus just inserted is in the store");
-        Ok(created_response(stored, now))
+        let response = {
+            let stored = state
+                .bus(&arn)
+                .expect("the bus just inserted is in the store");
+            created_response(stored, now)
+        };
+        // The guard is released before the key is reached: a bus on a customer
+        // managed key has its data key minted under that key in the KEY service's
+        // own store, which is taken with no store of this service locked
+        // (`crate::state::event_bus_key_access`).
+        drop(state);
+        if let Some(identifier) = requested_key.as_deref() {
+            crate::state::event_bus_key_access::put_key_in_force(
+                &*self.engine,
+                &store,
+                &region,
+                &arn,
+                identifier,
+            );
+        }
+        Ok(response)
     }
 }
 
@@ -364,7 +421,7 @@ fn created_response(
         event_bus_arn: Some(bus.arn.clone()),
         name: Some(bus.name.clone()),
         description: bus.description.clone(),
-        encryption_configuration: bus.encryption_configuration.clone(),
+        encryption_configuration: bus.reported_encryption_configuration(),
         storage_configuration: Some(bus.storage_configuration_output(now)),
         state: Some(bus.state.wire_value().to_string()),
         state_reason: bus.state_reason.clone(),
@@ -378,14 +435,13 @@ fn created_response(
 /// value, so an omitted member and a present-but-empty one are not the same
 /// request.
 fn matches_stored(bus: &crate::state::EventBus, input: &CreateEventBusInput) -> bool {
-    let stored_kms = bus
-        .encryption_configuration
-        .as_ref()
-        .map(|config| config.kms_key_identifier.clone());
-    let requested_kms = input
-        .encryption_configuration
-        .as_ref()
-        .map(|config| config.kms_key_identifier.clone());
+    let stored_kms = bus.encryption_key_identifier();
+    // Compared as the key the bus is ENCRYPTED UNDER on both sides: a request
+    // naming no key, and one carrying an empty configuration, both ask for the
+    // Amazon Web Services owned key, so a replay of either is the replay the client
+    // token promises (`crate::state::stored_encryption_configuration`).
+    let requested_kms =
+        crate::state::requested_key_identifier(input.encryption_configuration.as_ref());
     // Compared as the EFFECTIVE retention period on both sides: a request that
     // names none asks for the same bus as one naming the default, so a replay of
     // either is the replay the client token promises.

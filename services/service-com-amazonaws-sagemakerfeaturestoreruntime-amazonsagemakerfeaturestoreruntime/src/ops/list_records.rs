@@ -3,7 +3,8 @@
 //! @op ListRecords
 //! IMPLEMENTED: this operation enumerates the record identifiers the feature group's
 //! OnlineStore holds in [`crate::state`], one page at a time: soft-deleted records are
-//! excluded unless the caller asks for them, the page is truncated to `MaxResults`, and
+//! excluded unless the caller asks for them, the page is truncated to `MaxResults` — or
+//! to [`crate::state::DEFAULT_LIST_PAGE_SIZE`] where the request names none — and
 //! `NextToken` carries the cursor the next page resumes at, encoded by
 //! [`crate::state::page_cursor`] inside the maximum the model declares for that member
 //! however long the identifier it resumes at. The `FeatureGroupName` is
@@ -225,8 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let include_soft_deleted = input.include_soft_deleted_records.unwrap_or(false);
         // `MaxResults` caps the page; with none named the page holds at most
-        // `DEFAULT_LIST_PAGE_SIZE` (the model's own published maximum for MaxResults),
-        // so a minimal request never returns a response linear in the whole store. A
+        // `DEFAULT_LIST_PAGE_SIZE`, the service's own default for an unbounded listing. A
         // page of zero is never served: it would answer an empty page beside a
         // `NextToken` and loop a paginating client forever.
         let page_size = input

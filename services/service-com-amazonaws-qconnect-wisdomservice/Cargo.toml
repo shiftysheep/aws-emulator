@@ -26,6 +26,10 @@ tracing = { workspace = true }
 # `service-common` carries the workspace's ONE rendering of a `@pattern` as the service
 # publishes it, which this crate's constraint-violation messages state.
 service-common = { path = "../common" }
+# Amazon AppIntegrations OWNS the DataIntegration a knowledge base's `appIntegrations`
+# source names, so `CreateKnowledgeBase` resolves that reference through that service's own
+# read-only seam (`state::app_integrations_source`) before it stores one.
+service-com-amazonaws-appintegrations-amazonappintegrationservice = { workspace = true }
 # The digest the opaque `assistantId`/`sessionId` mint spreads the store's own sequence
 # number over, and the hex codec that renders it (and the opaque list cursor).
 sha2 = { workspace = true }

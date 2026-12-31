@@ -328,12 +328,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .method_arn();
 
         let mut log = ExecutionLog::started();
-        log.line(format!(
-            "Authorizer: {id}, type: {kind}, identity source: {source}",
-            id = authorizer.id,
-            kind = authorizer.r#type,
-            source = authorizer.identity_source.as_deref().unwrap_or("none"),
-        ));
         log.line(format!("Method request path: {request_path}"));
         // Stated whatever the simulated request carried, through the one rendering of a
         // parameter map the sibling `TestInvokeMethod` states one with: a request that named
@@ -531,7 +525,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The open identity claims … returned from the Cognito Your User Pool configured
             // for the API": the member is a user-pool authorizer's own, so it is served only
             // where such an authorizer accepted an identity token and is absent for every
-            // authorizer that evaluates none.
+            // authorizer that evaluates none. `MapOfStringToString`, so each claim is reported
+            // as the text that map's values are
+            // (`crate::service::invoke::method_authorization::published_claims`).
             claims: simulation
                 .claims
                 .map(|claims| claims.into_iter().collect::<HashMap<String, String>>()),

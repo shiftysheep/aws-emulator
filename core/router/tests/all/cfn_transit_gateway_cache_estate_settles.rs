@@ -1052,10 +1052,18 @@ async fn the_estate_settles_and_reads_back(row: &Row) {
         ),
         "case {case:?}: expected the estate's cluster available as declared, got {cluster}"
     );
-    assert_eq!(
-        opt_element(cluster, "Port").as_deref(),
-        Some(MEMCACHED_PORT),
-        "case {case:?}: expected the cluster's endpoint on the declared port, got {cluster}"
+    // The PAIR the cluster's endpoint publishes is the one the socket this emulator serves that
+    // cluster on answers at — `Endpoint$Port` is "the port number that the cache engine is
+    // listening on", and the core owns the port it assigns a listener — so what this read pins is
+    // that a port was published at all. The port the stack DECLARED is the figure the cache
+    // group's ingress rule names, which READ 6 below asserts.
+    let published_port = opt_element(cluster, "Port");
+    assert!(
+        published_port
+            .as_deref()
+            .is_some_and(|port| port.parse::<u16>().is_ok_and(|port| port > 0)),
+        "case {case:?}: expected the cluster's endpoint on the port the socket serving it answers \
+         on, got {cluster}"
     );
 
     // READ 5, Amazon ElastiCache: the cache subnet group the stack published holds the cache

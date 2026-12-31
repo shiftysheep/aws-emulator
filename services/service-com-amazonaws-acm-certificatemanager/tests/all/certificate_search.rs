@@ -121,11 +121,11 @@ fn fixture_requests() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
-            "failed-rsa4096",
+            "failed-ec384",
             json!({
                 "DomainName": "gamma.service.example.test",
                 "SubjectAlternativeNames": ["api.gamma.service.example.test", "edge.example.test"],
-                "KeyAlgorithm": "RSA_4096",
+                "KeyAlgorithm": "EC_secp384r1",
                 "ValidationMethod": "HTTP",
                 "Options": { "Export": "ENABLED" },
             }),
@@ -266,7 +266,7 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
         "issued-rsa2048",
         "issued-ec-cloudfront",
         "issued-wildcard-rsa1024",
-        "failed-rsa4096",
+        "failed-ec384",
     ];
     let beta = stored
         .iter()
@@ -291,7 +291,7 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
         (
             "Status FAILED",
             json!({ "Filter": { "AcmCertificateMetadataFilter": { "Status": "FAILED" } } }),
-            vec!["failed-rsa4096"],
+            vec!["failed-ec384"],
         ),
         (
             "Status no record is in",
@@ -306,7 +306,7 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
             // `CertificateDetail$CertificateAuthorityArn` docs).
             "Type AMAZON_ISSUED",
             json!({ "Filter": { "AcmCertificateMetadataFilter": { "Type": "AMAZON_ISSUED" } } }),
-            vec!["failed-rsa4096"],
+            vec!["failed-ec384"],
         ),
         (
             "Type PRIVATE",
@@ -326,12 +326,12 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
         (
             "ValidationMethod HTTP",
             json!({ "Filter": { "AcmCertificateMetadataFilter": { "ValidationMethod": "HTTP" } } }),
-            vec!["failed-rsa4096"],
+            vec!["failed-ec384"],
         ),
         (
             "ExportOption ENABLED",
             json!({ "Filter": { "AcmCertificateMetadataFilter": { "ExportOption": "ENABLED" } } }),
-            vec!["failed-rsa4096"],
+            vec!["failed-ec384"],
         ),
         (
             "ExportOption DISABLED, the value a request naming none gets",
@@ -403,8 +403,8 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
             vec!["issued-wildcard-rsa1024"],
         ),
         (
-            "KeyAlgorithm EC_secp521r1, which no record carries",
-            json!({ "Filter": { "X509AttributeFilter": { "KeyAlgorithm": "EC_secp521r1" } } }),
+            "KeyAlgorithm RSA_4096, which no record carries",
+            json!({ "Filter": { "X509AttributeFilter": { "KeyAlgorithm": "RSA_4096" } } }),
             vec![],
         ),
         (
@@ -450,7 +450,7 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
         (
             "Subject CommonName CONTAINS a label",
             json!({ "Filter": { "X509AttributeFilter": { "Subject": { "CommonName": { "Value": "service.example", "ComparisonOperator": "CONTAINS" } } } } }),
-            vec!["failed-rsa4096"],
+            vec!["failed-ec384"],
         ),
         (
             "Subject CommonName CONTAINS a suffix every fixture shares",
@@ -460,7 +460,7 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
         (
             "SubjectAlternativeName DnsName EQUALS a SAN",
             json!({ "Filter": { "X509AttributeFilter": { "SubjectAlternativeName": { "DnsName": { "Value": "edge.example.test", "ComparisonOperator": "EQUALS" } } } } }),
-            vec!["failed-rsa4096"],
+            vec!["failed-ec384"],
         ),
         (
             "SubjectAlternativeName DnsName EQUALS the domain name, which is also a SAN",
@@ -470,7 +470,7 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
         (
             "SubjectAlternativeName DnsName CONTAINS",
             json!({ "Filter": { "X509AttributeFilter": { "SubjectAlternativeName": { "DnsName": { "Value": "api.", "ComparisonOperator": "CONTAINS" } } } } }),
-            vec!["failed-rsa4096"],
+            vec!["failed-ec384"],
         ),
         (
             "NotAfter inside the validity window of every issued certificate",
@@ -520,7 +520,7 @@ async fn logical_operators_combine_the_leaf_filters() {
 
     let issued_status = json!({ "Filter": { "AcmCertificateMetadataFilter": { "Status": "ISSUED" } } });
     let rsa2048 = json!({ "Filter": { "X509AttributeFilter": { "KeyAlgorithm": "RSA_2048" } } });
-    let rsa4096 = json!({ "Filter": { "X509AttributeFilter": { "KeyAlgorithm": "RSA_4096" } } });
+    let ec384 = json!({ "Filter": { "X509AttributeFilter": { "KeyAlgorithm": "EC_secp384r1" } } });
     let dns = json!({ "Filter": { "AcmCertificateMetadataFilter": { "ValidationMethod": "DNS" } } });
 
     let cases: Vec<(&str, Value, Vec<&str>)> = vec![
@@ -540,18 +540,18 @@ async fn logical_operators_combine_the_leaf_filters() {
         ),
         (
             "And of two nothing satisfies",
-            json!({ "And": [issued_status.clone(), rsa4096.clone()] }),
+            json!({ "And": [issued_status.clone(), ec384.clone()] }),
             vec![],
         ),
         (
             "Or of two disjoint leaves",
-            json!({ "Or": [rsa2048.clone(), rsa4096.clone()] }),
-            vec!["issued-rsa2048", "failed-rsa4096"],
+            json!({ "Or": [rsa2048.clone(), ec384.clone()] }),
+            vec!["issued-rsa2048", "failed-ec384"],
         ),
         (
             "Not of a leaf",
             json!({ "Not": issued_status.clone() }),
-            vec!["failed-rsa4096"],
+            vec!["failed-ec384"],
         ),
         (
             "Not of a Not is the leaf again",
@@ -573,10 +573,10 @@ async fn logical_operators_combine_the_leaf_filters() {
             json!({
                 "Or": [
                     { "And": [issued_status.clone(), rsa2048.clone()] },
-                    rsa4096.clone(),
+                    ec384.clone(),
                 ]
             }),
-            vec!["issued-rsa2048", "failed-rsa4096"],
+            vec!["issued-rsa2048", "failed-ec384"],
         ),
     ];
 

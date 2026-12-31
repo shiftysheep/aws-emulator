@@ -3,22 +3,20 @@
 //! The CLAIM SET of the OpenID Connect token this service vends, over the same
 //! `MultiServiceRouter` the production router builds.
 //!
-//! RULE: a vended token is the issuer's signed STATEMENT about the identity it was minted
-//! for, so the claims it carries are exactly the ones this issuer asserts and no others:
-//! `iss` (the service's own issuer), `aud` (the identity pool), `sub` (the identity), `amr`
-//! (what authenticated it), the validity window `iat`/`exp`, and — for an issue that carries
-//! principal tags — the tags claim those tags travel in. Nothing is added beside
-//! them — in particular no per-CALL identifier (RFC 7519 §4.1.7's `jti`), because the token
-//! is distinguished by what it asserts and not by a discriminator minted next to it. Two
-//! consequences, both asserted below:
+//! RULE: a vended token is the issuer's signed STATEMENT about ONE ISSUANCE for one
+//! identity, so the claims it carries are exactly the ones this issuer asserts and no
+//! others: `iss` (the service's own issuer), `aud` (the identity pool), `sub` (the identity),
+//! `amr` (what authenticated it), the validity window `iat`/`exp`, the issuance's own
+//! identifier `jti` (RFC 7519 §4.1.7) and — for an issue that carries principal tags — the
+//! tags claim those tags travel in. Nothing is added beside them. Two consequences, both
+//! asserted below:
 //!
 //! * the claim NAMES of a vended token are that set exactly, whichever operation minted it,
 //!   whatever the request named beside the identity (a longer `Logins` map, a `TokenDuration`)
 //!   and whichever Region's key signed it — with the tags claim present exactly for an issue
 //!   that asked for `PrincipalTags`; and
-//! * two issuances for one identity are the SAME token exactly while they state the same
-//!   window, and differ exactly when the window has moved — an issuance carries no value that
-//!   makes it distinct from another statement of the same claims.
+//! * two issuances for one identity are two tokens, each naming itself: asking twice answers
+//!   a different value whether or not the window the two state has moved.
 //!
 //! Why it matters: every consumer of such a token reads its claim set — a role trust policy's
 //! conditions over the published claims, a verifier checking `iss`/`aud`/`exp`, a client that
@@ -35,10 +33,10 @@ use crate::developer_identity_tokens::{assert_signed_header, jws_header_and_clai
 use crate::identity_pool_flow::Emulator;
 
 /// The claim names a token this service vends carries, and the only ones: the registered
-/// claims of RFC 7519 §4.1 this issuer asserts (`iss`, `aud`, `sub`, `exp`, `iat`) beside the
-/// `amr` authentication-methods reference. Spelled out here, sorted, so the wire-visible set
-/// is pinned by the test rather than read back out of the code under test.
-const CLAIM_NAMES: &[&str] = &["amr", "aud", "exp", "iat", "iss"];
+/// claims of RFC 7519 §4.1 this issuer asserts (`iss`, `aud`, `sub`, `exp`, `iat`, `jti`)
+/// beside the `amr` authentication-methods reference. Spelled out here, sorted, so the
+/// wire-visible set is pinned by the test rather than read back out of the code under test.
+const CLAIM_NAMES: &[&str] = &["amr", "aud", "exp", "iat", "iss", "jti"];
 
 /// The claim the PRINCIPAL TAGS of an issue travel in, which a token minted for a call that
 /// asked for none does not carry at all. The AWS-namespaced name, spelled out for the same
@@ -198,8 +196,8 @@ fn claim_names(case: &str, claims: &Value) -> Vec<String> {
     names
 }
 
-/// RULE: every vended token states the issuer's claims about one identity and NO other member
-/// — no `jti`, no claim echoing what the request named beside the identity.
+/// RULE: every vended token states the issuer's claims about one identity and one issuance of
+/// it, and NO other member — no claim echoing what the request named beside the identity.
 ///
 /// The rows differ along what the rule generalises over: the operation that mints the token,
 /// how many logins the call presents, the `TokenDuration` asked for (absent, and each
@@ -316,14 +314,14 @@ async fn a_vended_token_states_the_issuers_claims_and_no_other_member() {
     }
 }
 
-/// RULE: an issuance carries nothing that distinguishes it from another statement of the same
-/// claims, so asking twice for one identity answers the SAME token exactly while the window
-/// it states has not moved — and a different one exactly when it has.
+/// RULE: an issuance NAMES ITSELF, so asking twice for one identity answers two different
+/// tokens — whether or not the window the two state has moved — while everything else they
+/// state about that identity is the same.
 ///
 /// The rows differ along the operation that mints the token and the Region it is minted in,
 /// the two things a second issuance of one identity can vary by.
 #[tokio::test]
-async fn two_issuances_of_one_identity_are_the_same_token_while_they_state_one_window() {
+async fn two_issuances_of_one_identity_are_two_tokens_each_naming_itself() {
     let emulator = Emulator::new();
 
     for (index, (region, mint)) in [
@@ -370,15 +368,30 @@ async fn two_issuances_of_one_identity_are_the_same_token_while_they_state_one_w
 
         let (_, first_claims) = jws_header_and_claims(&case, &first);
         let (_, second_claims) = jws_header_and_claims(&case, &second);
-        let same_window = (&first_claims["iat"], &first_claims["exp"])
-            == (&second_claims["iat"], &second_claims["exp"]);
+        assert_ne!(
+            first, second,
+            "case {case:?}: expected two issuances to be two tokens, got {first:?} twice"
+        );
+        assert_ne!(
+            first_claims["jti"], second_claims["jti"],
+            "case {case:?}: expected each issuance to name itself, got {second_claims} after \
+             {first_claims}"
+        );
         assert_eq!(
-            first == second,
-            same_window,
-            "case {case:?}: expected the same token exactly while the window is the same, got \
-             window {:?} then {:?} for {first:?} then {second:?}",
-            (&first_claims["iat"], &first_claims["exp"]),
-            (&second_claims["iat"], &second_claims["exp"])
+            (
+                &second_claims["iss"],
+                &second_claims["aud"],
+                &second_claims[SUBJECT_CLAIM],
+                &second_claims["amr"]
+            ),
+            (
+                &first_claims["iss"],
+                &first_claims["aud"],
+                &first_claims[SUBJECT_CLAIM],
+                &first_claims["amr"]
+            ),
+            "case {case:?}: expected a re-issue to state the same identity, got {second_claims} \
+             after {first_claims}"
         );
         assert_eq!(
             claim_names(&case, &second_claims),

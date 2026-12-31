@@ -534,7 +534,9 @@ impl Denial {
             Self::NoIdentityPolicy => format!(
                 "{head} because no identity-based policy allows the {DECRYPT_ACTION} action"
             ),
-            Self::ExplicitDeny => format!("{head} with an explicit deny in a resource-based policy"),
+            Self::ExplicitDeny => {
+                format!("{head} with an explicit deny in a resource-based policy.")
+            }
         }
     }
 }

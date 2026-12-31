@@ -342,11 +342,7 @@ fn age(emu: &Emulator, arn: &str, by: Duration) {
         .unwrap_or_else(|| panic!("the store must hold the created job {arn}"));
     job.created_at -= by;
     job.last_modified_at -= by;
-    for due in [
-        &mut job.completed_due_at,
-        &mut job.stopped_due_at,
-        &mut job.deleted_due_at,
-    ] {
+    for due in [&mut job.completed_due_at, &mut job.deleted_due_at] {
         if let Some(instant) = due.as_mut() {
             *instant -= by;
         }
@@ -1797,7 +1793,7 @@ async fn a_job_with_no_run_to_perform_is_reported_by_the_span_the_clock_owes_it(
     );
     // Because the job is still running, the answers that only a running job has are
     // reachable: "Stops an evaluation job that is current being created or running", so a
-    // stop of THIS job is admitted and walks it to `Stopping`.
+    // stop of THIS job is admitted and settles it in `Stopped`.
     let stopped = emu
         .bedrock(
             "POST",
@@ -1814,8 +1810,8 @@ async fn a_job_with_no_run_to_perform_is_reported_by_the_span_the_clock_owes_it(
     let stopping = read_job(&emu, &arn).await;
     assert_eq!(
         stopping.text("status"),
-        "Stopping",
-        "case {case:?}: a stop moves a running job to Stopping, got {:?}",
+        "Stopped",
+        "case {case:?}: a stop settles a running job in Stopped, got {:?}",
         stopping.get("status")
     );
 }

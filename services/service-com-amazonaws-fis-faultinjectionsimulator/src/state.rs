@@ -102,6 +102,14 @@
 //! them, with no store guard held: see [`experiment_logs`] for what a record says, when it
 //! falls due and why nothing is logged for work this emulator did not carry out.
 //!
+//! Those same transitions also make this service an event SOURCE: every state an experiment
+//! moves into is PUBLISHED onto the account's default EventBridge bus, so a rule patterned on
+//! FIS's state changes delivers the transition to its targets and a client reacts to a run
+//! without polling this service at all. The event is produced where the move is recorded,
+//! parked on the experiment ([`ExperimentRecord::pending_state_change_events`]) and published
+//! with no store guard held — see [`experiment_events`] for what the event carries and who
+//! publishes it.
+//!
 //! A template may also carry TARGET ACCOUNT CONFIGURATIONS, one per account id, which
 //! `UpdateTargetAccountConfiguration` changes in place. A configuration names one account
 //! and the role FIS assumes in it, so the two have to agree: the role has to belong to
@@ -175,6 +183,9 @@ pub mod action_progress;
 /// The API faults a RUNNING experiment imposes on another service's API, published where
 /// that service reads them ([`api_fault_injection`]).
 pub mod api_fault_injection;
+/// The EventBridge events an experiment's own state changes are published as
+/// ([`experiment_events`]).
+pub mod experiment_events;
 pub mod experiment_logs;
 /// The granularity every instant this service reports is projected at
 /// ([`reported_time`]).
@@ -1659,6 +1670,16 @@ pub struct ExperimentRecord {
     /// them however many drains it took. A record the outbox bound drops is not parked,
     /// so it takes no number: the keys stay dense.
     pub log_records_produced: usize,
+    /// The state-change events this run's own transitions have produced and not yet
+    /// published onto the account's default event bus ([`experiment_events`]).
+    ///
+    /// Produced by the one place a status change is recorded
+    /// ([`ExperimentRecord::record_state_change`]) whatever the experiment's logging
+    /// configuration is — an event is published for every experiment, while a log record is
+    /// only produced for a run with somewhere to deliver it — bounded by
+    /// [`experiment_events::MAX_PENDING_STATE_CHANGE_EVENTS`], and drained by
+    /// [`ComAmazonawsFisFaultinjectionsimulatorState::take_pending_state_change_events`].
+    pub pending_state_change_events: Vec<experiment_events::ExperimentStateChange>,
 }
 
 impl ExperimentRecord {
@@ -1804,6 +1825,7 @@ impl ExperimentRecord {
             outcome,
             pending_log_records: Vec::new(),
             log_records_produced: 0,
+            pending_state_change_events: Vec::new(),
         };
         // The run has begun, so its first records — the start and what the start resolved —
         // are true as of `now` and are produced here rather than by whoever looks next.
@@ -2015,6 +2037,7 @@ impl ExperimentRecord {
                     self.end_run(due);
                 }
                 ExperimentStatus::Initiating => {
+                    let previous = self.reported_state();
                     self.status = ExperimentStatus::Running;
                     self.reason = RUNNING_REASON.to_string();
                     // The run started when the transition fell due, so what is left of it
@@ -2029,14 +2052,15 @@ impl ExperimentRecord {
                     // place of a panic that every later read of the same record would take
                     // again.
                     self.transition_due = Some(due.checked_add(self.run_span).unwrap_or(due));
-                    self.log_state_change(due);
+                    self.record_state_change(previous, due);
                 }
                 ExperimentStatus::Running => self.end_run(due),
                 ExperimentStatus::Stopping => {
+                    let previous = self.reported_state();
                     self.status = ExperimentStatus::Stopped;
                     self.end_time = Some(due);
                     self.transition_due = None;
-                    self.log_state_change(due);
+                    self.record_state_change(previous, due);
                 }
                 ExperimentStatus::Stopped
                 | ExperimentStatus::Completed
@@ -2064,6 +2088,7 @@ impl ExperimentRecord {
     /// terminal status here, so what a reader is told about the end of a run cannot depend
     /// on which transition materialised it.
     fn end_run(&mut self, due: SystemTime) {
+        let previous = self.reported_state();
         match &self.outcome {
             ExperimentOutcome::Completed => {
                 self.status = ExperimentStatus::Completed;
@@ -2082,7 +2107,7 @@ impl ExperimentRecord {
         // look.
         self.end_time = Some(due);
         self.transition_due = None;
-        self.log_state_change(due);
+        self.record_state_change(previous, due);
     }
 
     /// Start the move to `stopped`, due [`TRANSITION_DELAY`] from `now`.
@@ -2100,10 +2125,11 @@ impl ExperimentRecord {
         if self.status == ExperimentStatus::Stopping || self.status.is_terminal() {
             return;
         }
+        let previous = self.reported_state();
         self.status = ExperimentStatus::Stopping;
         self.reason = reason.to_string();
         self.transition_due = Some(now + TRANSITION_DELAY);
-        self.log_state_change(now);
+        self.record_state_change(previous, now);
     }
 
     /// The bucket and key this experiment's report is written to, or `None` when its

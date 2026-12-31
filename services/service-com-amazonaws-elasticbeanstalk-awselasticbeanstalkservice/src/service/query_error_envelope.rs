@@ -27,8 +27,10 @@
 //!   value outside a declared bound or outside an enum's declared set — through
 //!   [`RequestIdEnvelopeOperation`], the operation wrapper this service hands back from
 //!   `Service::override_operation` (which is also where the environment notifications one
-//!   call's events owe are published, for the reason given on it, and where each modelled
-//!   operation is served behind [`crate::service::constraint_clauses`]);
+//!   call's events owe are published, for the reason given on it; the operation it
+//!   delegates to is the one this service's own definition names, which is the AUDITED row
+//!   for it — the operation behind the recorder and behind the layer that states its
+//!   constraint clauses, see [`crate::service::management_events`]);
 //! * a routing failure (an `Action` naming no modelled operation), a transport failure
 //!   and a pre-dispatch refusal, through [`ElasticBeanstalkDefinition`], the definition
 //!   this service hands back from `Service::definition`.
@@ -52,6 +54,7 @@
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_types::body::SdkBody;
+use service_common::audited_operation::AuditedDefinition;
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, OperationRoutingTable,
     ServerHttpProtocol, Service, ServiceIdentity,
@@ -136,19 +139,17 @@ pub fn with_request_id(mut resp: RtResponse) -> RtResponse {
     resp
 }
 
-/// The modelled operation this request is served by: the one this service serves behind
-/// the wrapper it owns when that table holds it ([`crate::service::constraint_clauses`]),
-/// else the one the service's routing table names — or `None` when the request names no
-/// modelled operation.
+/// The modelled operation this request is served by: the one the service's routing table
+/// names — which is the AUDITED table this service's definition answers with
+/// ([`ElasticBeanstalkDefinition`], whose rows each serve the operation behind the layer
+/// that states its constraint clauses) — or `None` when the request names no modelled
+/// operation.
 fn modeled_operation<'s>(
-    served: &'s OperationRoutingTable,
     svc: &'s dyn Service,
     req: &RtRequest,
 ) -> Option<&'s dyn ErasedOperation> {
     let key = svc.definition().protocol().routing_key(req).ok()?;
-    served
-        .get(key)
-        .or_else(|| svc.definition().routing_table().get(key))
+    svc.definition().routing_table().get(key)
 }
 
 /// Serves a modelled operation through the framework exactly as the routing table would,
@@ -171,20 +172,12 @@ pub struct RequestIdEnvelopeOperation<Eng: Send + Sync + 'static> {
     /// The shared engine this service's store lives in — the one the notifications are
     /// taken from. Held rather than reached through `svc`, which is engine-erased.
     engine: std::sync::Arc<Eng>,
-    /// The operations this service serves behind the wrapper it owns, built once from the
-    /// shared engine ([`crate::service::constraint_clauses::table`]): every modelled
-    /// operation, with the constraint clauses of its refusals stated the way AWS states
-    /// one.
-    served: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> RequestIdEnvelopeOperation<Eng> {
     /// Build the wrapper over the shared engine, as `EmulatedService::new` does.
     pub fn new(engine: std::sync::Arc<Eng>) -> Self {
-        Self {
-            served: crate::service::constraint_clauses::table(&engine),
-            engine,
-        }
+        Self { engine }
     }
 }
 
@@ -196,7 +189,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            let answered = match modeled_operation(&self.served, svc, req) {
+            let answered = match modeled_operation(svc, req) {
                 // The document is held to the one resolution this service reports an
                 // instant at before the envelope element is added: both are properties of
                 // the RESPONSE rather than of any one operation, and neither reads what
@@ -253,14 +246,19 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
     }
 }
 
-/// This service's model-derived half, with the framework-level error renderers wrapped so
-/// a routing failure, a transport failure and a pre-dispatch refusal answer in the same
-/// envelope every other error does.
+/// This service's model-derived half, routing through its AUDITED operations and with the
+/// framework-level error renderers wrapped so a routing failure, a transport failure and a
+/// pre-dispatch refusal answer in the same envelope every other error does.
 ///
 /// Identity, the routing table and the protocol come from the generated
-/// [`crate::ServiceDefinition`] untouched — nothing model-derived is restated here.
+/// [`crate::ServiceDefinition`] untouched — nothing model-derived is restated here. The one
+/// thing the nested [`AuditedDefinition`] answers differently is that routing table: it
+/// hands back the audited one ([`crate::service::management_events::audited_table`]), whose
+/// keys are the same modelled operation names and whose rows record the call they serve, so
+/// every layer that resolves an operation for a request — the router itself and the envelope
+/// wrapper above — reaches a path that records it.
 pub struct ElasticBeanstalkDefinition<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    entry: AuditedDefinition<crate::ServiceDefinition<Eng>>,
 }
 
 impl<Eng: Send + Sync + 'static> ElasticBeanstalkDefinition<Eng> {
@@ -268,7 +266,12 @@ impl<Eng: Send + Sync + 'static> ElasticBeanstalkDefinition<Eng> {
     /// into every operation.
     pub fn new(engine: std::sync::Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: AuditedDefinition::new(
+                crate::ServiceDefinition::new(std::sync::Arc::clone(&engine)),
+                // Every modelled operation, each constructed from this same shared engine
+                // and served behind the audit recorder.
+                crate::service::management_events::audited_table(&engine),
+            ),
         }
     }
 

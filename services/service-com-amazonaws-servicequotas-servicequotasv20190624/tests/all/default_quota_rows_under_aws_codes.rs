@@ -620,8 +620,9 @@ const RATE_ROWS_WORDED_THEIR_OWN_WAY: &[(&str, &str, &str)] = &[
     (
         "rds",
         "L-ECDFB241",
-        "The maximum number of Data API requests per second to an Aurora Serverless v1 DB \
-         cluster.",
+        "The maximum number of requests to the Data API per second allowed for this account in \
+         the current AWS Region. This quota only applies to Amazon Aurora Serverless v1 \
+         clusters.",
     ),
 ];
 

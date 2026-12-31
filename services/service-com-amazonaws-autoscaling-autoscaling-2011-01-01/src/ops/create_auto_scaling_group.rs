@@ -540,6 +540,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refusal);
         }
+        // A price protection threshold the requirements state is a percentage over an
+        // identified price, so a threshold of zero admits no instance type at all: the bound
+        // the model does not state is taken here, on the request, before anything is stored.
+        if let Some(refusal) = crate::state::group_configuration::price_protection_error(
+            input.mixed_instances_policy.as_ref(),
+        ) {
+            return Err(refusal);
+        }
         if let Some(refusal) = crate::state::group_configuration::override_instance_type_error(
             input.mixed_instances_policy.as_ref(),
         ) {
@@ -575,6 +583,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own members: the policy and the hooks it configures.
         if let Some(refusal) = crate::state::group_configuration::instance_lifecycle_policy_error(
             input.instance_lifecycle_policy.as_ref(),
+            input.lifecycle_hook_specification_list.as_deref(),
+        ) {
+            return Err(refusal);
+        }
+        // And the metadata a specification carries is held to the length the service stores it
+        // at, so the payload a hook delivers and reads back is the one that was submitted.
+        if let Some(refusal) = crate::state::group_configuration::lifecycle_hook_metadata_error(
             input.lifecycle_hook_specification_list.as_deref(),
         ) {
             return Err(refusal);

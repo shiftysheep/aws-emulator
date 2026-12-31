@@ -128,14 +128,19 @@ pub(super) fn stored(
 
 /// What `action` shows in place of `value`.
 ///
-/// `DataProtectionAction` declares exactly two values: the one-way hash, "example:
-/// `ade099751dEXAMPLEHASH2ea9f3393f80dd5d3bEXAMPLEHASH966ae0d3cd5a1e`" — a digest of the
-/// value rendered as the 64 hexadecimal characters that example is long, so one value
-/// always shows the same hash and the value cannot be read back out of it — and the
-/// substitution, which is the fixed token the same documentation publishes.
+/// `DataProtectionAction` declares exactly two values: the one-way hash — the SHA-256
+/// digest of the value, shown as the 44 characters the standard base64 alphabet renders
+/// its 32 bytes in (43 characters and the one `=` that pads them), so one value always
+/// shows the same hash, the value cannot be read back out of it, and a client that
+/// stores, compares or groups samples by the shown token reads a token of that one
+/// width and alphabet — and the substitution, which is the fixed token the same
+/// documentation publishes.
 fn protected_value(action: &str, value: &[u8]) -> String {
     if action == HASH_ACTION {
-        return ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(value));
+        return ::base64::Engine::encode(
+            &::base64::engine::general_purpose::STANDARD,
+            <::sha2::Sha256 as ::sha2::Digest>::digest(value),
+        );
     }
     SUBSTITUTION_VALUE.to_string()
 }
@@ -334,13 +339,13 @@ mod tests {
                 .map(|(_, value)| value.as_str())
                 .collect();
             if *action == HASH_ACTION {
-                // The digest is the value's, so it is asserted as a 64-character
-                // hexadecimal rendering that is not the value rather than as one literal.
+                // The digest is the value's, so it is asserted as the 44-character base64
+                // rendering of 32 digest bytes that is not the value rather than as one
+                // literal.
                 assert!(
-                    values[0].len() == 64
-                        && values[0].chars().all(|digit| digit.is_ascii_hexdigit())
-                        && values[0] != "sent-value",
-                    "case {case:?}: expected a 64-character one-way hash, got {:?}",
+                    hashed_digest_bytes(values[0]) == Some(32) && values[0] != "sent-value",
+                    "case {case:?}: expected the 44-character base64 of a 32-byte one-way \
+                     hash, got {:?}",
                     values[0]
                 );
             } else {
@@ -371,6 +376,18 @@ mod tests {
         }
     }
 
+    /// How many bytes the shown token `shown` is the base64 of, or `None` when it is not
+    /// a padded base64 blob of that width at all: the two things a client reading the
+    /// token does with it — read its width, and decode it.
+    fn hashed_digest_bytes(shown: &str) -> Option<usize> {
+        (shown.len() == 44)
+            .then(|| {
+                ::base64::Engine::decode(&::base64::engine::general_purpose::STANDARD, shown).ok()
+            })
+            .flatten()
+            .map(|bytes| bytes.len())
+    }
+
     /// One value always hashes to the same digest, and two values never to one digest, so
     /// a reader can tell two protected values apart without being able to read either.
     #[test]
@@ -387,9 +404,10 @@ mod tests {
             "case two values: expected different digests, got {one:?} for both"
         );
         assert_eq!(
-            one.len(),
-            64,
-            "case the digest width: expected 64 hexadecimal characters, got {one:?}"
+            hashed_digest_bytes(&one),
+            Some(32),
+            "case the digest width: expected the 44-character base64 of 32 bytes, got \
+             {one:?}"
         );
     }
 

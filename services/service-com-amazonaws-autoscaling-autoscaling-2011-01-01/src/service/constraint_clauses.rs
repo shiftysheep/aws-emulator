@@ -68,7 +68,7 @@
 //! the element sets are to be read off. [`StatedConstraintClauses`] is the layer that has
 //! all three: a per-operation wrapper, which re-reads the request through the framework's
 //! OWN deserializer and constraint walk
-//! ([`service_common::validation::refusing_violations_with_mapped_echoes`], which owns every
+//! ([`service_common::validation::refusing_violations_with_mapped_echoes_over`], which owns every
 //! bound on what one clause may quote), so it cannot find a different set of violations from
 //! the walk behind it. A request it does not refuse is handed to the operation untouched, so
 //! the framework still owns the whole deserialize -> validate -> handle -> serialize
@@ -110,7 +110,7 @@ use service_common::unapplied_patterns::{
     stated_together, unapplied_violations_under, NestedBodyShapes,
 };
 use service_common::validation::{
-    element_member_path, list_of_element, refusing_violations_with_mapped_echoes, unanchored,
+    element_member_path, list_of_element, refusing_violations_with_mapped_echoes_over, unanchored,
     SubmittedEcho,
 };
 use service_common::validation_message::{
@@ -226,6 +226,19 @@ pub(crate) fn refused(violations: &[Violation]) -> Option<Refused> {
     stated(violations, &[], &|_| None)
 }
 
+/// The member POSITIONS the collecting walk may visit while rendering the value a clause
+/// quotes, stated by this service rather than taken from the shared walk's own default.
+///
+/// A COLLECTION renders only when EVERY one of its children was walked, so the ceiling has to
+/// cover the largest collection this MODEL admits plus the element a refused request carries
+/// past it: `ExcludedInstanceTypes` and `AllowedInstanceTypes` each declare `@length` max 400
+/// over a string element (`smithy_query(query="shape",shape="ExcludedInstanceTypes")`), so a
+/// request carrying one element past that maximum occupies `401 + 1` positions, and the
+/// members a group-configuring request carries beside such a list occupy the rest. Rounded up
+/// to leave that room. A MODEL constant, not a request-sized one: past it the shared walk
+/// keeps the framework's own count summary, which is the fail-safe direction.
+const MAX_RENDERED_POSITIONS: usize = 1024;
+
 /// How this layer reads one request: the shared collecting walk, bound to ONE operation's
 /// input schema.
 ///
@@ -242,6 +255,18 @@ type Collect = fn(
     Vec<(Violation, SubmittedEcho)>,
     HashMap<String, String>,
 );
+
+/// The shared collecting walk over [`MAX_RENDERED_POSITIONS`] positions, as a body that names
+/// only `O`'s schema and input reader — the one place this service's ceiling is handed to it.
+fn collecting_over<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> (
+    Vec<(Violation, SubmittedEcho)>,
+    HashMap<String, String>,
+) {
+    refusing_violations_with_mapped_echoes_over::<O>(protocol, req, MAX_RENDERED_POSITIONS)
+}
 
 /// How this layer reads one request for the expressions the framework's own walk DECLARES and
 /// cannot APPLY, bound to ONE operation's input schema.
@@ -333,7 +358,7 @@ impl ServedOperation {
         Self {
             name: O::NAME,
             input_schema: O::INPUT_SCHEMA,
-            collect: refusing_violations_with_mapped_echoes::<O>,
+            collect: collecting_over::<O>,
             unapplied: unapplied_violations_under::<O>,
         }
     }
@@ -344,7 +369,7 @@ impl ServedOperation {
 /// operation behind this wrapper.
 ///
 /// The violations and the lists come from one walk over one built input
-/// ([`refusing_violations_with_mapped_echoes`]), so the request's body is read once here
+/// ([`collecting_over`]), so the request's body is read once here
 /// however many clauses the refusal states — and the expressions that walk DECLARES and
 /// cannot APPLY are collected beside them ([`unapplied_violations_under`], over the input's
 /// own members and the members of the structures a body nests ([`NESTED_BODY_SHAPES`])), so a

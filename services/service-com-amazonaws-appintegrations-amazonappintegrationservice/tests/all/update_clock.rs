@@ -6,11 +6,25 @@
 //! the record, timestamp included, as it was.
 //!
 //! Each case drives the operations over the wire through the same [`MultiServiceRouter`]
-//! the production emulator mounts (see `harness.rs`). No output of
-//! `UpdateDataIntegrationAssociation`, `UpdateDataIntegration` or
-//! `UpdateEventIntegration` models a timestamp, so the clock itself is read from the
-//! store the router serves from — every value that IS on the wire (the stored
-//! configuration a listing reports) is still read off the wire.
+//! the production emulator mounts (see `harness.rs`), one row per update path this
+//! service publishes: `UpdateDataIntegrationAssociation`, `UpdateDataIntegration`,
+//! `UpdateEventIntegration` and `UpdateApplication`.
+//!
+//! Where the clock is on the wire it is asserted on the wire: `GetApplication` models
+//! `CreatedTime`, `LastModifiedTime` and `LastModifiedRegion`, so the application row
+//! reads all three out of the response. Neither those three other updates nor any read
+//! of the resources they update models a timestamp at all (model:
+//! `smithy_query(query="operation",
+//! operation="GetDataIntegration,GetEventIntegration,ListDataIntegrationAssociations")`),
+//! so for them the clock itself is read from the store the router serves from — every
+//! value that IS on the wire (the stored configuration a listing reports) is still read
+//! off the wire.
+//!
+//! The application is also the only update path that moves a SECOND member with the
+//! clock — `LastModifiedRegion`, the region of the call that last changed the record —
+//! so its row pins that member by the same rule; the wider region table (which region a
+//! read reports, for region names of every published form) lives in
+//! `application_updates.rs`, and the two tag writes in `tag_write_clock.rs`.
 //!
 //! The tests are tables: the rows differ along what the rule generalises over — which
 //! member of the configuration differs (the mode, a required nested member, an optional
@@ -637,6 +651,399 @@ async fn an_event_integration_update_moves_the_record_clock_only_when_its_descri
             reported, expected_description,
             "case {case:?}: expected the repeated update to leave the reported Description \
              at {expected_description:?}, got {reported:?}"
+        );
+    }
+}
+
+/// The region every row's first update is made in — never the region its create was made
+/// in, so a `LastModifiedRegion` a read reports as this one can only have come from the
+/// call that changed the record.
+const UPDATING_REGION: &str = "eu-west-1";
+
+/// The region every row's REPEATED update is made in: a third region, so a repeat that
+/// wrongly counted as a change would report this one.
+const REPEATING_REGION: &str = "ap-south-1";
+
+/// `InitializationTimeout` is `range 1..600000` (model: `smithy_query(query="operation",
+/// operation="UpdateApplication")`).
+const INITIALIZATION_TIMEOUT_MIN: i64 = 1;
+
+/// The application every row of the application table patches, created in [`REGION`].
+///
+/// Every updatable member already carries a non-empty value, so a row can re-send
+/// exactly what is stored as readily as it can replace it; the suite keeps its own
+/// fixture for the same reason it keeps one per resource above — the rows here are about
+/// the clock, not about which value a read reports.
+fn stored_application(name: &str, namespace: &str) -> Value {
+    json!({
+        "Name": name,
+        "Namespace": namespace,
+        "Description": "the description the create stored",
+        "ApplicationSourceConfig": {
+            "ExternalUrlConfig": {
+                "AccessUrl": "https://example.com/created",
+                "ApprovedOrigins": ["https://a.example.com", "https://b.example.com"],
+            }
+        },
+        "Subscriptions": [{ "Event": "Contact::Created", "Description": "new contacts" }],
+        "Publications": [{ "Event": "App::Ready", "Schema": "{}", "Description": "ready" }],
+        "Permissions": ["User.Details.View", "Contact.Details.View"],
+        "IsService": true,
+        "InitializationTimeout": 30_000,
+        "ApplicationConfig": { "ContactHandling": { "Scope": "CROSS_CONTACTS" } },
+        "IframeConfig": {
+            "Allow": ["microphone", "camera"],
+            "Sandbox": ["allow-forms", "allow-scripts"],
+        },
+        "ApplicationType": "STANDARD",
+        "AuthConfig": {
+            "AuthType": "CONNECT_JWT",
+            "AudienceOverride": "https://audience.example.com",
+        },
+    })
+}
+
+/// `CreateApplication` in `region`, answering the `Id` it minted.
+async fn create_application(emulator: &Emulator, region: &str, body: Value) -> String {
+    let reply = emulator
+        .send("POST", "/applications", region, Some(body))
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "CreateApplication must succeed so a case has an application, got {} / {}",
+        reply.status, reply.body
+    );
+    reply.string("Id").expect("the create reported an Id")
+}
+
+/// `UpdateApplication` on `id`, made in `region`.
+async fn update_application(
+    emulator: &Emulator,
+    region: &str,
+    id: &str,
+    body: &Value,
+) -> Reply {
+    emulator
+        .send(
+            "PATCH",
+            &format!("/applications/{}", encode_label(id)),
+            region,
+            Some(body.clone()),
+        )
+        .await
+}
+
+/// The clock `GetApplication` reports for `id`, read off the wire: the epoch seconds of
+/// `CreatedTime` and `LastModifiedTime` beside the `LastModifiedRegion` the record
+/// carries. The read is made in [`REGION`] for every row, so none of the three can come
+/// from the region the reading call was made in.
+async fn application_clock(emulator: &Emulator, case: &str, id: &str) -> (f64, f64, String) {
+    let reply = emulator
+        .send(
+            "GET",
+            &format!("/applications/{}", encode_label(id)),
+            REGION,
+            None,
+        )
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: GetApplication must succeed, got {} / {}",
+        reply.status, reply.body
+    );
+    let number = |member: &str| {
+        reply
+            .field(member)
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a numeric {member}, got body {}", reply.body)
+            })
+    };
+    let region = reply.string("LastModifiedRegion").unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a LastModifiedRegion, got body {}",
+            reply.body
+        )
+    });
+    (number("CreatedTime"), number("LastModifiedTime"), region)
+}
+
+/// Every row of the application table: a label, the body the PATCH carries, and whether
+/// that request changes the application [`stored_application`] created.
+///
+/// The members come from the model (`smithy_query(query="operation",
+/// operation="UpdateApplication")`), and the rows differ along everything the rule
+/// generalises over for this surface: which updatable member the request carries, what
+/// kind of member it is (a string, a boolean, a number at its published bound, a list, a
+/// nested configuration), whether the value sent equals the one already stored — down to
+/// the ORDER of a list and the presence of an optional nested member — and a request
+/// that carries no updatable member at all.
+fn application_rows() -> Vec<(&'static str, Value, bool)> {
+    vec![
+        ("no updatable member at all", json!({}), false),
+        (
+            "the stored name re-sent",
+            json!({ "Name": "clock-app" }),
+            false,
+        ),
+        (
+            "the stored description re-sent",
+            json!({ "Description": "the description the create stored" }),
+            false,
+        ),
+        (
+            "the stored permissions re-sent in the stored order",
+            json!({ "Permissions": ["User.Details.View", "Contact.Details.View"] }),
+            false,
+        ),
+        (
+            "the stored source config re-sent whole",
+            json!({
+                "ApplicationSourceConfig": {
+                    "ExternalUrlConfig": {
+                        "AccessUrl": "https://example.com/created",
+                        "ApprovedOrigins": ["https://a.example.com", "https://b.example.com"],
+                    }
+                }
+            }),
+            false,
+        ),
+        (
+            "the stored iframe config re-sent whole",
+            json!({
+                "IframeConfig": {
+                    "Allow": ["microphone", "camera"],
+                    "Sandbox": ["allow-forms", "allow-scripts"],
+                }
+            }),
+            false,
+        ),
+        (
+            "the stored auth config re-sent whole",
+            json!({
+                "AuthConfig": {
+                    "AuthType": "CONNECT_JWT",
+                    "AudienceOverride": "https://audience.example.com",
+                }
+            }),
+            false,
+        ),
+        (
+            "the stored application config re-sent",
+            json!({ "ApplicationConfig": { "ContactHandling": { "Scope": "CROSS_CONTACTS" } } }),
+            false,
+        ),
+        (
+            "the stored service flag re-sent",
+            json!({ "IsService": true }),
+            false,
+        ),
+        (
+            "the stored timeout re-sent",
+            json!({ "InitializationTimeout": 30_000 }),
+            false,
+        ),
+        (
+            "the stored type re-sent",
+            json!({ "ApplicationType": "STANDARD" }),
+            false,
+        ),
+        (
+            "every stored member re-sent at once",
+            json!({
+                "Name": "clock-app",
+                "Description": "the description the create stored",
+                "ApplicationSourceConfig": {
+                    "ExternalUrlConfig": {
+                        "AccessUrl": "https://example.com/created",
+                        "ApprovedOrigins": ["https://a.example.com", "https://b.example.com"],
+                    }
+                },
+                "Subscriptions": [{ "Event": "Contact::Created", "Description": "new contacts" }],
+                "Publications": [{ "Event": "App::Ready", "Schema": "{}", "Description": "ready" }],
+                "Permissions": ["User.Details.View", "Contact.Details.View"],
+                "IsService": true,
+                "InitializationTimeout": 30_000,
+                "ApplicationConfig": { "ContactHandling": { "Scope": "CROSS_CONTACTS" } },
+                "IframeConfig": {
+                    "Allow": ["microphone", "camera"],
+                    "Sandbox": ["allow-forms", "allow-scripts"],
+                },
+                "ApplicationType": "STANDARD",
+                "AuthConfig": {
+                    "AuthType": "CONNECT_JWT",
+                    "AudienceOverride": "https://audience.example.com",
+                },
+            }),
+            false,
+        ),
+        (
+            "a different description",
+            json!({ "Description": "the description the update stored" }),
+            true,
+        ),
+        (
+            "a description emptied",
+            json!({ "Description": "" }),
+            true,
+        ),
+        (
+            "a rename",
+            json!({ "Name": "clock-app renamed" }),
+            true,
+        ),
+        (
+            "the stored permissions in another order",
+            json!({ "Permissions": ["Contact.Details.View", "User.Details.View"] }),
+            true,
+        ),
+        (
+            "one permission added",
+            json!({
+                "Permissions": [
+                    "User.Details.View",
+                    "Contact.Details.View",
+                    "Contact.CustomerName.View",
+                ]
+            }),
+            true,
+        ),
+        (
+            "the permissions emptied",
+            json!({ "Permissions": [] }),
+            true,
+        ),
+        (
+            "both deprecated lists emptied",
+            json!({ "Subscriptions": [], "Publications": [] }),
+            true,
+        ),
+        (
+            "the source config re-sent without its optional nested member",
+            json!({
+                "ApplicationSourceConfig": {
+                    "ExternalUrlConfig": { "AccessUrl": "https://example.com/created" }
+                }
+            }),
+            true,
+        ),
+        (
+            "the iframe config replaced with fewer entries",
+            json!({ "IframeConfig": { "Allow": ["geolocation"] } }),
+            true,
+        ),
+        (
+            "the timeout moved to its published lower bound",
+            json!({ "InitializationTimeout": INITIALIZATION_TIMEOUT_MIN }),
+            true,
+        ),
+        (
+            "the timeout moved to its published upper bound",
+            json!({ "InitializationTimeout": 600_000 }),
+            true,
+        ),
+        (
+            "the service flag cleared",
+            json!({ "IsService": false }),
+            true,
+        ),
+        (
+            "the type moved to one only a caller names",
+            json!({ "ApplicationType": "MCP_SERVER" }),
+            true,
+        ),
+        (
+            "the audience override dropped from the auth config",
+            json!({ "AuthConfig": { "AuthType": "CONNECT_JWT" } }),
+            true,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_application_update_moves_the_record_clock_and_region_only_when_a_member_changed() {
+    for (index, (case, body, expected_to_move)) in application_rows().into_iter().enumerate() {
+        // A fresh store per row, so the (Namespace, Name) pair a row renames onto, or
+        // re-sends, is nobody else's.
+        let emulator = Emulator::new();
+        let id = create_application(
+            &emulator,
+            REGION,
+            stored_application("clock-app", &format!("clock-ns-{index}")),
+        )
+        .await;
+
+        let (created, baseline, baseline_region) = application_clock(&emulator, case, &id).await;
+        assert_eq!(
+            baseline, created,
+            "case {case:?}: a freshly created application must report one instant for both \
+             of its times, got CreatedTime {created} and LastModifiedTime {baseline}"
+        );
+        assert_eq!(
+            baseline_region, REGION,
+            "case {case:?}: a freshly created application was last modified where it was \
+             created, expected {REGION}, got {baseline_region:?}"
+        );
+
+        let reply = update_application(&emulator, UPDATING_REGION, &id, &body).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: the update is accepted, got {} / {}",
+            reply.status, reply.body
+        );
+
+        let (created_after, after, region_after) = application_clock(&emulator, case, &id).await;
+        if expected_to_move {
+            assert!(
+                after > baseline,
+                "case {case:?}: expected LastModifiedTime past {baseline}, got {after}"
+            );
+            assert_eq!(
+                region_after, UPDATING_REGION,
+                "case {case:?}: expected LastModifiedRegion to be the updating call's \
+                 region {UPDATING_REGION}, got {region_after:?}"
+            );
+        } else {
+            assert_eq!(
+                after, baseline,
+                "case {case:?}: expected LastModifiedTime to stay at {baseline}, got {after}"
+            );
+            assert_eq!(
+                region_after, REGION,
+                "case {case:?}: an update that changed nothing must leave \
+                 LastModifiedRegion at {REGION}, got {region_after:?}"
+            );
+        }
+        assert_eq!(
+            created_after, created,
+            "case {case:?}: no update may move CreatedTime from {created}, got {created_after}"
+        );
+
+        // The same request once more is now the no-op one whatever it was the first
+        // time, so both the clock and the region stay where the first one left them —
+        // even though this call is made in a third region.
+        let reply = update_application(&emulator, REPEATING_REGION, &id, &body).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: the repeated update is accepted, got {} / {}",
+            reply.status, reply.body
+        );
+        let (created_after_repeat, after_repeat, region_after_repeat) =
+            application_clock(&emulator, case, &id).await;
+        assert_eq!(
+            after_repeat, after,
+            "case {case:?}: repeating the update that already landed must leave \
+             LastModifiedTime at {after}, got {after_repeat}"
+        );
+        assert_eq!(
+            region_after_repeat, region_after,
+            "case {case:?}: repeating the update that already landed must leave \
+             LastModifiedRegion at {region_after:?}, got {region_after_repeat:?}"
+        );
+        assert_eq!(
+            created_after_repeat, created,
+            "case {case:?}: no update may move CreatedTime from {created}, got \
+             {created_after_repeat}"
         );
     }
 }

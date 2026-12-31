@@ -1077,6 +1077,143 @@ async fn no_listed_target_carries_a_target_type_outside_the_documented_set() {
 }
 
 // ---------------------------------------------------------------------------------------
+// The same rule's ECHO: how much of the submitted type the refusal may quote.
+// ---------------------------------------------------------------------------------------
+
+/// What a refusal may QUOTE of a value a request carried: the value itself while it fits the
+/// one ceiling this tree quotes a submitted value under, and past it a prefix of exactly that
+/// many bytes followed by the marker naming the whole value's byte count.
+///
+/// The ceiling is read off the shared constant that states it, and the rendering is written
+/// out here rather than taken from the helper that produces it, so the assertion is about
+/// what the wire carries rather than about which function built it. Every type the rows below
+/// submit is a run of letters — `TargetType`'s `@pattern` admits nothing else — so a prefix
+/// of that many bytes is a prefix of that many characters.
+fn quoted_under_the_ceiling(value: &str) -> String {
+    let ceiling = service_common::validation::MAX_RESTORED_ECHO;
+    if value.len() <= ceiling {
+        return value.to_string();
+    }
+    format!("{}... [{} bytes]", &value[..ceiling], value.len())
+}
+
+/// RULE (the same refusal, on what it QUOTES): the text naming the unpublished type holds
+/// that submitted type to the one ceiling this service quotes a request's value under, so no
+/// caller can size a response body through a member nothing ahead of the handler bounds.
+///
+/// `Target$TargetType` declares `^[A-Za-z]+$` and no `@length`
+/// (`smithy_query(query="shape",shape="TargetType")`), so the boundary walk admits a run of
+/// letters of any size and this refusal is the only thing that can hold it — unlike
+/// `Target$TargetAddress`, which the model bounds at 320 bytes. The rows differ along the
+/// SIZE of the submitted type (a short word, one exactly at the ceiling, one a single byte
+/// past it, and one far past it), crossed with each of the three paths that take a target
+/// type from a caller; and each refused call is checked to have stored nothing.
+#[tokio::test]
+async fn an_unpublished_target_type_is_quoted_under_the_one_ceiling_on_every_path() {
+    let ceiling = service_common::validation::MAX_RESTORED_ECHO;
+    // Each is a run of letters outside the documented set, so the modelled pattern accepts
+    // it and only the service's own restriction can refuse it.
+    let sizes: [(&str, String); 4] = [
+        ("a short unpublished word", "Pelican".to_string()),
+        ("a type exactly at the ceiling", "P".repeat(ceiling)),
+        ("a type one byte past the ceiling", "P".repeat(ceiling + 1)),
+        ("a type far past the ceiling", "P".repeat(4 * ceiling)),
+    ];
+
+    let emulator = Emulator::new();
+    let resource = "arn:aws:codecommit:us-east-1:123456789012:EchoCeilingRepo";
+    let held = target_address("SNS", "echo-held");
+    let created = emulator
+        .ok(
+            "seed",
+            "/createNotificationRule",
+            &targeted_body("echo-ceiling", resource, json!([target("SNS", &held)])),
+        )
+        .await;
+    let arn = string(&created, "Arn");
+    let seeded = vec![(held.clone(), "SNS".to_string())];
+
+    for (index, (size_case, submitted)) in sizes.iter().enumerate() {
+        let address = target_address("SNS", &format!("echo-{index}"));
+        let fresh = format!("arn:aws:codecommit:us-east-1:123456789012:EchoRepo{index}");
+        // Every path that takes a target type from a caller, each carrying this row's value.
+        let calls: [(&str, Value); 3] = [
+            (
+                "/createNotificationRule",
+                targeted_body(
+                    &format!("echo-create-{index}"),
+                    &fresh,
+                    json!([target(submitted, &address)]),
+                ),
+            ),
+            (
+                "/subscribe",
+                json!({ "Arn": arn, "Target": target(submitted, &address) }),
+            ),
+            (
+                "/updateNotificationRule",
+                json!({ "Arn": arn, "Targets": [target(submitted, &address)] }),
+            ),
+        ];
+
+        for (path, request) in calls {
+            let case = format!("{size_case} on {path}");
+            let (status, answered) = emulator.post(path, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} with a {} byte body",
+                answered.to_string().len()
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ValidationException",
+                "case {case:?}: got {}",
+                error_code(&answered)
+            );
+            let stated = message(&answered);
+            let expected = unpublished_target_type(&quoted_under_the_ceiling(submitted));
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected a {} byte message quoting the submitted type under \
+                 the ceiling, got one of {} bytes",
+                expected.len(),
+                stated.len()
+            );
+            if submitted.len() > ceiling {
+                assert!(
+                    !stated.contains(submitted.as_str()),
+                    "case {case:?}: the message must not carry the whole submitted type, got \
+                     {} bytes for a type of {} bytes",
+                    stated.len(),
+                    submitted.len()
+                );
+                assert!(
+                    stated.contains("... ["),
+                    "case {case:?}: expected the quote to be marked as an elision, got a \
+                     message of {} bytes",
+                    stated.len()
+                );
+            }
+        }
+
+        // And none of the three refused calls stored anything: no rule for the resource the
+        // create named, and the seeded rule still holds exactly the subscription it was
+        // created with.
+        assert_eq!(
+            rules_for(&emulator, &fresh).await,
+            0,
+            "case {size_case:?}: a refused create must store nothing"
+        );
+        let holding = held_subscriptions(&emulator, size_case, &arn).await;
+        assert_eq!(
+            holding, seeded,
+            "case {size_case:?}: a refused subscribe and update must leave the stored \
+             subscriptions alone, got {holding:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // The census: the WHOLE set of unmodelled rules the create path applies, one row each.
 // ---------------------------------------------------------------------------------------
 

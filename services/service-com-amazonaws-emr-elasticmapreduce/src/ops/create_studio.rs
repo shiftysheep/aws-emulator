@@ -23,7 +23,9 @@
 //! create naming one of them without the other is refused as well
 //! ([`crate::state::idp_login_members_pair`]), and the Studio's `ServiceRole` has to be able
 //! to read the `DefaultS3Location` it backs its Workspaces up to
-//! ([`crate::state::studio_s3_location_unreadable`]).
+//! ([`crate::state::studio_s3_location_unreadable`]) and to use the `EncryptionKeyArn` those
+//! backups are encrypted under, which AWS KMS has to hold and to report in a state that
+//! admits cryptographic use ([`crate::state::studio_encryption_key`]).
 //!
 //! ## Shape of an operation
 //!
@@ -221,8 +223,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            auth_mode, is_ec2_resource_id, is_s3_location, MAX_STUDIOS, MAX_STUDIO_SUBNETS,
-            SUBNET_IDS_MEMBER, VPC_ID_MEMBER,
+            auth_mode, is_ec2_resource_id, is_s3_location, MAX_STUDIOS, SUBNET_IDS_MEMBER,
+            VPC_ID_MEMBER,
         };
 
         let now = ::std::time::SystemTime::now();
@@ -284,11 +286,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "A list of subnet IDs to associate with the Amazon EMR Studio. A Studio can
-        // have a maximum of 5 subnets." (`CreateStudio$SubnetIds` doc.)
-        if input.subnet_ids.is_empty() || input.subnet_ids.len() > MAX_STUDIO_SUBNETS {
-            return Err(refuse(format!(
-                "SubnetIds carries {} subnets; a Studio has 1 to {MAX_STUDIO_SUBNETS} subnets",
-                input.subnet_ids.len()
+        // have a maximum of 5 subnets." (`CreateStudio$SubnetIds` doc.) A list past that
+        // bound is refused with the Studio backend's own sentence for the class, which is
+        // the one this service states wherever subnets are associated with a Studio
+        // ([`crate::state::studio_subnets_over_the_maximum`]).
+        if let Some(message) = crate::state::studio_subnets_over_the_maximum(&input.subnet_ids) {
+            return Err(refuse(message));
+        }
+        // "Studio users can create a Workspace in any of the specified subnets"
+        // (same doc): a list naming NO subnet names none its Workspaces could run in, so
+        // the member resolves to nothing usable and earns that member's own refusal, the
+        // same one an entry naming no subnet of the Studio's VPC earns.
+        if input.subnet_ids.is_empty() {
+            return Err(refuse(crate::state::invalid_network_member_message(
+                SUBNET_IDS_MEMBER,
             )));
         }
         if !is_ec2_resource_id("vpc", &input.vpc_id) {
@@ -369,6 +380,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refuse(message));
         }
 
+        // The key the Studio encrypts those backups WITH is resolved the same way, in the
+        // service that owns it: AWS KMS has to hold a key the identifier resolves to, that key
+        // has to be in a state KMS would perform a cryptographic operation in, and the role the
+        // Studio assumes has to be allowed to use it — otherwise the Studio could never write a
+        // Workspace file, so nothing is created ([`crate::state::studio_encryption_key`]).
+        if let Some(encryption_key_arn) =
+            crate::state::named_encryption_key(input.encryption_key_arn.as_deref())
+        {
+            if let Some(message) =
+                crate::state::unresolved_encryption_key(ctx, &region, encryption_key_arn).await
+            {
+                return Err(refuse(message));
+            }
+            if let Some(message) = crate::state::encryption_key_unusable_by_service_role(
+                ctx,
+                &region,
+                &input.service_role,
+                encryption_key_arn,
+            )
+            .await
+            {
+                return Err(refuse(message));
+            }
+        }
+
         // Then the network objects the Studio's Workspaces run in and carry: the VPC the
         // Studio is in, and then the subnets inside it — "the subnets must belong to the
         // VPC specified by VpcId" (`CreateStudio$SubnetIds` doc), so a subnet Amazon EC2
@@ -445,7 +481,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             idc_instance_arn: input.idc_instance_arn,
             trusted_identity_propagation_enabled: input.trusted_identity_propagation_enabled,
             idc_user_assignment: input.idc_user_assignment,
-            encryption_key_arn: input.encryption_key_arn,
+            // A blank value names no key rather than a key of its own
+            // ([`crate::state::named_encryption_key`]), so a Studio carries the member only
+            // where the request NAMED a key — the same reading the update takes of it.
+            encryption_key_arn: crate::state::named_encryption_key(
+                input.encryption_key_arn.as_deref(),
+            )
+            .map(str::to_string),
         };
 
         // What is answered is what was stored, so a caller sees exactly what a later

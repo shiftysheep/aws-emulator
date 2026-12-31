@@ -245,7 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_none()
         {
             return Err(DeleteTemplateShareErrorModeled::ResourceNotFoundException(
-                crate::state::template_share_not_found(&input.template_arn, &input.share_id),
+                crate::state::share_not_found(&input.share_id),
             )
             .into());
         }

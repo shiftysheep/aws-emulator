@@ -179,16 +179,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         let Some(app_block) = state.app_block_by_arn(&input.app_block_arn) else {
-            return Err(
+            return Err(crate::scaffolded::Scaffolded::at_declared_status(
                 AssociateAppBlockBuilderAppBlockErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: Some(crate::state::app_block_not_found_message(
                             &input.app_block_arn,
                         )),
                     },
-                )
-                .into(),
-            );
+                ),
+            )
+            .into());
         };
         let packaging_type = app_block.packaging_type.clone();
 

@@ -98,6 +98,7 @@ mod sixth_generation_graviton_nvme_rows;
 mod sixth_generation_graviton_rows;
 mod sixth_generation_intel_compute_rows;
 mod sixth_generation_intel_memory_nvme_rows;
+mod sixth_generation_intel_memory_rows;
 mod storage_optimized_graviton_rows;
 mod xen_high_memory_rows;
 mod xen_storage_optimized_rows;
@@ -1611,7 +1612,9 @@ const EIGHT_SOCKET_MINIMUM_CORES: i32 = 16;
 /// with no local store, and the eighth generation Intel general purpose family with local NVMe
 /// devices, and the general purpose family on that newest AWS Graviton hardware with no local
 /// store, and the general purpose family with local NVMe devices on that same hardware, and the
-/// sixth generation Intel memory optimized family with local NVMe devices.
+/// sixth generation Intel memory optimized family with local NVMe devices, and the sixth
+/// generation Intel memory optimized family with no local store, whose rows carry the adapter of
+/// the host those two share.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -1686,6 +1689,7 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     newest_generation_graviton_general_purpose_rows::NEWEST_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
     newest_generation_graviton_storage_general_purpose_rows::NEWEST_GENERATION_GRAVITON_STORAGE_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
     sixth_generation_intel_memory_nvme_rows::SIXTH_GENERATION_INTEL_MEMORY_NVME_INSTANCE_TYPE_FACTS,
+    sixth_generation_intel_memory_rows::SIXTH_GENERATION_INTEL_MEMORY_INSTANCE_TYPE_FACTS,
 ];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

@@ -34,10 +34,9 @@
 //! sentence: the bracketed list states the values the type admits SORTED,
 //! whatever order the model declares them in, and the order belongs to the
 //! enumerated TYPE rather than to the member, the operation, the depth or the
-//! request that carried the value. The rows for it span two of this model's types
-//! (each declared in an order that is NOT its sorted one), the three operations
-//! that carry one of them in the same nested structure, a query member for the
-//! other, a resource the call addresses and one nothing created, and the
+//! request that carried the value. The rows for it carry the one enumerated type
+//! of this model the service words no sentence of its own for — declared in an
+//! order that is NOT its sorted one — on a query member of a listing, in the
 //! spellings a refused value arrives in; a test of its own reads the set off the
 //! service's own message and holds it to the sorted order of the model's
 //! declaration rather than to a literal.
@@ -49,7 +48,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{encode, expected_bucket_arn, query_string, Emulator};
+use crate::harness::{expected_bucket_arn, query_string, Emulator};
 use crate::table_record_expiration::{create_table, mark_managed};
 
 /// The region every case works in.
@@ -71,26 +70,21 @@ const IAM_ROLE_PATTERN: &str = "arn:.+:iam::[0-9]{12}:role/.+";
 /// something else.
 const ROLE: &str = "arn:aws:iam::000000000000:role/s3tables-replication";
 
-/// The bracketed set a clause about a `StorageClass` member lists: the values
-/// that type admits, SORTED. The model declares them `STANDARD`,
-/// `INTELLIGENT_TIERING` (`smithy_query(query="shape", shape="StorageClass")`),
-/// so the order below is the one this service states the set in and not the
-/// declaration's.
-const STORAGE_CLASS_SET: &str = "[INTELLIGENT_TIERING, STANDARD]";
-
-/// The same for `TableBucketType` — the second type this model declares in an
-/// order of its own (`customer`, `aws`, by
-/// `smithy_query(query="shape", shape="TableBucketType")`), and the one carried
-/// by a QUERY member rather than inside a body.
+/// The bracketed set a clause about a `TableBucketType` member lists: the values
+/// that type admits, SORTED. The model declares them `customer`, `aws`
+/// (`smithy_query(query="shape", shape="TableBucketType")`), so the order below
+/// is the one this service states the set in and not the declaration's — and it
+/// is carried by a QUERY member rather than inside a body.
 const TABLE_BUCKET_TYPE_SET: &str = "[aws, customer]";
 
-/// `StorageClass`'s values in the order the MODEL declares them, for the test
+/// `TableBucketType`'s values in the order the MODEL declares them, for the test
 /// that holds a stated set to the sorted order of the declaration rather than to
 /// a literal.
-const STORAGE_CLASS_DECLARED: [&str; 2] = ["STANDARD", "INTELLIGENT_TIERING"];
-
-/// `TableBucketType`'s values, the same way.
 const TABLE_BUCKET_TYPE_DECLARED: [&str; 2] = ["customer", "aws"];
+
+/// `StorageClass`'s declared values, for the rows that put each admitted class
+/// and read it back.
+const STORAGE_CLASS_DECLARED: [&str; 2] = ["STANDARD", "INTELLIGENT_TIERING"];
 
 /// The requirement an enum constraint states over `value_set`.
 fn enum_requirement(value_set: &str) -> String {
@@ -99,7 +93,10 @@ fn enum_requirement(value_set: &str) -> String {
 
 /// The spellings of a value outside `StorageClass` a caller can send: a name no
 /// storage class carries, an admitted value in the wrong case, a name of another
-/// service's storage tier, and the empty string.
+/// service's storage tier, and the empty string. The refusal they draw is the
+/// SERVICE's own fixed sentence rather than this validator's envelope (which
+/// `constraint_refusals.rs` and `create_table_parameter_refusals.rs` pin), so
+/// they are here only for the rows that show such a refusal has no effect.
 const REFUSED_STORAGE_CLASSES: [&str; 5] = [
     "ULTRA_FAST_TIER",
     "NOT_A_REAL_STORAGE_CLASS",
@@ -248,73 +245,10 @@ fn cases(bucket: &str, table_arn: &str) -> Vec<Case> {
         });
     }
 
-    // An enumerated set, on the one member of this model three operations carry
-    // the same nested structure for: the storage class a table bucket's tables
-    // are stored in. The constraint belongs to the MEMBER, so the clause does not
-    // move with the operation — a create that names the class, a create of a
-    // table in that bucket, and the put that sets the bucket's default all state
-    // the same member path and the same set, in the order this service states it
-    // in ([`STORAGE_CLASS_SET`]).
-    for class in REFUSED_STORAGE_CLASSES {
-        cases.push(Case {
-            label: format!("a bucket create naming the storage class {class:?}"),
-            method: "PUT",
-            path: "/buckets".to_string(),
-            body: Some(json!({
-                "name": "parameter-validation-class",
-                "storageClassConfiguration": { "storageClass": class },
-            })),
-            member_path: "storageClassConfiguration.storageClass",
-            requirement: enum_requirement(STORAGE_CLASS_SET),
-            sent: vec![class.to_string()],
-        });
-        cases.push(Case {
-            label: format!("a put of the storage class {class:?}"),
-            method: "PUT",
-            path: format!("/buckets/{}/storage-class", encode(bucket)),
-            body: Some(json!({
-                "storageClassConfiguration": { "storageClass": class },
-            })),
-            member_path: "storageClassConfiguration.storageClass",
-            requirement: enum_requirement(STORAGE_CLASS_SET),
-            sent: vec![class.to_string()],
-        });
-        cases.push(Case {
-            label: format!("a table create naming the storage class {class:?}"),
-            method: "PUT",
-            path: format!("/tables/{}/resident", encode(bucket)),
-            body: Some(json!({
-                "name": "paramvalidation",
-                "format": "ICEBERG",
-                "storageClassConfiguration": { "storageClass": class },
-            })),
-            member_path: "storageClassConfiguration.storageClass",
-            requirement: enum_requirement(STORAGE_CLASS_SET),
-            sent: vec![class.to_string()],
-        });
-    }
-
-    // The same put addressed to a bucket the store does not hold: the value is
-    // refused for its shape before anything is looked up, so the clause is the
-    // one above rather than the modelled not-found.
-    cases.push(Case {
-        label: "a put of a storage class on a bucket nothing created".to_string(),
-        method: "PUT",
-        path: format!(
-            "/buckets/{}/storage-class",
-            encode(&expected_bucket_arn(REGION, "parameter-validation-absent"))
-        ),
-        body: Some(json!({
-            "storageClassConfiguration": { "storageClass": "ULTRA_FAST_TIER" },
-        })),
-        member_path: "storageClassConfiguration.storageClass",
-        requirement: enum_requirement(STORAGE_CLASS_SET),
-        sent: vec!["ULTRA_FAST_TIER".to_string()],
-    });
-
-    // A SECOND enumerated type, carried as a query member of a list rather than
-    // inside a body, and declared in an order of its own as well: the type a
-    // listing filters table buckets by.
+    // An enumerated set, on a member carried as a QUERY parameter of a listing:
+    // the type a listing filters table buckets by. The constraint belongs to the
+    // MEMBER, so the clause states that member's path and the type's whole value
+    // set, in the order this service states it in ([`TABLE_BUCKET_TYPE_SET`]).
     for bucket_type in REFUSED_BUCKET_TYPES {
         cases.push(Case {
             label: format!("a listing filtered by the bucket type {bucket_type:?}"),
@@ -596,13 +530,11 @@ async fn an_enumerated_types_value_set_is_stated_sorted_whatever_carried_it() {
     // was spelled and whichever operation, member depth or addressed resource
     // carried it.
     for case in cases(&bucket, &table_arn) {
-        let Some(expected_set) = [
-            (STORAGE_CLASS_SET, &STORAGE_CLASS_DECLARED),
-            (TABLE_BUCKET_TYPE_SET, &TABLE_BUCKET_TYPE_DECLARED),
-        ]
-        .into_iter()
-        .find(|(set, _)| case.requirement.ends_with(set))
-        .map(|(_, declared)| sorted(declared)) else {
+        let Some(expected_set) = [(TABLE_BUCKET_TYPE_SET, &TABLE_BUCKET_TYPE_DECLARED)]
+            .into_iter()
+            .find(|(set, _)| case.requirement.ends_with(set))
+            .map(|(_, declared)| sorted(declared))
+        else {
             // A row about another constraint class: the orders below are only
             // about an enumerated type's value set.
             continue;

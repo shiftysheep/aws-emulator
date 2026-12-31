@@ -50,6 +50,12 @@
 
 use super::*;
 
+/// The INSTANCE REFRESH an update of an Auto Scaling group starts, for a group whose
+/// declaration asks for one with an `AutoScalingInstanceRefresh` `UpdatePolicy`
+/// ([`instance_refresh`]). Reached by the deployment walk, which is where an update policy is
+/// acted on.
+pub(in crate::state) mod instance_refresh;
+
 /// The metrics one declaration asks a group to collect, as the SET it is
 /// ([`CollectedMetrics`]).
 use std::collections::BTreeSet;

@@ -756,7 +756,7 @@ fn the_assembled_router_answers_each_row_out_of_the_service_that_owns_it() {
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 // Signature verification belongs to the emulator, not to this check: these

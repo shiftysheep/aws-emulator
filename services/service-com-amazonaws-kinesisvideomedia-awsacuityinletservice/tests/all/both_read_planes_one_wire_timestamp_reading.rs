@@ -105,8 +105,8 @@ fn ingest(harness: &Harness, case: &str, stream: &str, number: usize, stamp_mill
         )
         .unwrap_or_else(|| panic!("case {case:?}: a registered stream must take media"));
     assert_eq!(
-        minted,
-        number.to_string(),
+        media::state::fragment_position_in(&minted),
+        Some(number as u64),
         "case {case:?}: fragment numbers are minted in receive order, got {minted:?}"
     );
 }
@@ -246,7 +246,7 @@ async fn both_read_planes_read_one_wire_timestamp_as_one_millisecond() {
         let case = row.case;
         let harness = harness_with_the_archive_plane();
         let name = format!("one-wire-timestamp-{index}");
-        harness.create_stream(&name).await;
+        let arn = harness.create_stream(&name).await;
         // The archive serves a stream only while the control-plane registry holds it
         // active, so the read waits for that status the way a client does.
         harness.wait_until_active(&name).await;
@@ -263,9 +263,14 @@ async fn both_read_planes_read_one_wire_timestamp_as_one_millisecond() {
         // The fragments stamped at or after the named millisecond — what each plane has to
         // answer — and the answer of a plane that read the wire number down to the previous
         // millisecond instead.
-        let expected: Vec<String> = ["2", "3"].iter().map(ToString::to_string).collect();
-        let a_millisecond_early: Vec<String> =
-            ["1", "2", "3"].iter().map(ToString::to_string).collect();
+        let expected: Vec<String> = [2u64, 3]
+            .iter()
+            .map(|position| media::state::fragment_number_text(&arn, *position))
+            .collect();
+        let a_millisecond_early: Vec<String> = [1u64, 2, 3]
+            .iter()
+            .map(|position| media::state::fragment_number_text(&arn, *position))
+            .collect();
         let wire = as_epoch_seconds(instant);
 
         for selector_type in ["PRODUCER_TIMESTAMP", "SERVER_TIMESTAMP"] {
@@ -323,13 +328,16 @@ async fn a_wire_timestamp_outside_the_millisecond_space_is_refused_by_the_select
 {
     let harness = harness_with_the_archive_plane();
     let name = "wire-timestamp-out-of-range";
-    harness.create_stream(name).await;
+    let arn = harness.create_stream(name).await;
     harness.wait_until_active(name).await;
     let addressing = serde_json::json!({ "StreamName": name });
     for (held, stamp) in [BASE_MILLIS, BASE_MILLIS + 1_000].into_iter().enumerate() {
         ingest(&harness, "out of range", name, held + 1, stamp);
     }
-    let held: Vec<String> = ["1", "2"].iter().map(ToString::to_string).collect();
+    let held: Vec<String> = [1u64, 2]
+        .iter()
+        .map(|position| media::state::fragment_number_text(&arn, *position))
+        .collect();
 
     for (value_case, value) in [
         (

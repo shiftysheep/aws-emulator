@@ -18,8 +18,9 @@
 //! stored and no instance launched.
 //!
 //! RULE 3: those machines ARE the provider's capacity, so deleting the provider releases them —
-//! `DescribeInstances` reports them on their way out rather than running for a provider the
-//! account no longer holds.
+//! `DescribeInstances` reports them `terminated` when the delete answers, rather than running for
+//! a provider the account no longer holds, and they occupy the caller's subnet no longer (the
+//! teardown that follows is `tests/all/capacity_provider_network_teardown.rs`).
 //!
 //! Every VPC and subnet below is minted by Amazon EC2 ITSELF through its own
 //! `CreateVpc`/`CreateSubnet`/`CreateSecurityGroup`, and every instance, volume and interface is
@@ -129,7 +130,11 @@ fn create_body(
 
 /// Every instance Amazon EC2 holds in the subnet `subnet_id`, read through its own
 /// `DescribeInstances`.
-async fn instances_in(
+///
+/// `pub(crate)` because the suite over tearing that network down
+/// (`tests/all/capacity_provider_network_teardown.rs`) asks the same question of the same
+/// service, rather than keeping a second copy of this read.
+pub(crate) async fn instances_in(
     ec2: &aws_sdk_ec2::Client,
     case: &str,
     subnet_id: &str,
@@ -537,7 +542,8 @@ async fn a_create_naming_a_subnet_the_account_does_not_have_is_refused() {
     );
 }
 
-/// RULE 3: the machines a provider holds go with it, so deleting the provider releases them.
+/// RULE 3: the machines a provider holds go with it, so deleting the provider releases them, and
+/// the release is complete when the delete answers.
 #[tokio::test]
 async fn deleting_a_provider_releases_the_machines_it_held() {
     let case = "a provider holding one machine";
@@ -572,6 +578,10 @@ async fn deleting_a_provider_releases_the_machines_it_held() {
         1,
         "case {case:?}: expected one machine before the delete, got {held:?}"
     );
+    let held_id = held[0]
+        .instance_id()
+        .unwrap_or_else(|| panic!("case {case:?}: EC2 reports an id for the machine"))
+        .to_string();
 
     let deleted = delete_provider(&router, "released").await;
     assert_eq!(
@@ -581,14 +591,23 @@ async fn deleting_a_provider_releases_the_machines_it_held() {
         deleted.status,
         message(&deleted)
     );
-    let released = instances_in(&ec2, case, &net.subnet_ids[0]).await;
-    assert_eq!(
-        released.len(),
-        1,
-        "case {case:?}: expected the released machine to still be reported, got {released:?}"
-    );
-    let states: Vec<String> = released
+    // The release is carried through by the delete, so the machine is `terminated` when the
+    // call answers: it is still reported, addressed by its own id, and it occupies the subnet it
+    // was launched in no longer — "the ID of the subnet" a terminated instance reports being
+    // none, which is what keeps it out of a `subnet-id` filtered enumeration.
+    let described = ec2
+        .describe_instances()
+        .instance_ids(&held_id)
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: EC2 must report the released machine: {error:?}")
+        });
+    let states: Vec<String> = described
+        .reservations()
         .iter()
+        .flat_map(|reservation| reservation.instances())
+        .filter(|instance| instance.instance_id() == Some(held_id.as_str()))
         .filter_map(|instance| {
             instance
                 .state()
@@ -597,15 +616,14 @@ async fn deleting_a_provider_releases_the_machines_it_held() {
         })
         .collect();
     assert_eq!(
-        states.len(),
-        released.len(),
-        "case {case:?}: expected every released machine to report a state, got {states:?}"
+        states,
+        vec!["terminated".to_string()],
+        "case {case:?}: expected the released machine {held_id} to be terminated, got {states:?}"
     );
+    let occupying = instances_in(&ec2, case, &net.subnet_ids[0]).await;
     assert!(
-        states
-            .iter()
-            .all(|state| state == "shutting-down" || state == "terminated"),
-        "case {case:?}: expected every machine of the deleted provider to be on its way out, got \
-         {states:?}"
+        occupying.is_empty(),
+        "case {case:?}: expected the released machine to occupy {} no longer, got {occupying:?}",
+        net.subnet_ids[0]
     );
 }

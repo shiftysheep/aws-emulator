@@ -80,10 +80,13 @@ pub const MAX_FEATURES_PER_RECORD: usize = 1_000;
 
 /// The page size `ListRecords` uses when the caller names no `MaxResults`.
 ///
-/// The model constrains `MaxResults` to `range 1..100`, so 100 is the largest page the
-/// API lets a caller ask for; using it as the default keeps a response from being linear
-/// in the whole store.
-pub const DEFAULT_LIST_PAGE_SIZE: usize = 100;
+/// `MaxResults` is modelled `range 1..100`, not required and with no modelled default, so
+/// what an absent one means is the service's own: Feature Store pages an unbounded listing
+/// at TEN identifiers, exactly as `MaxResults: 10` does — over more identifiers than that
+/// the first page holds ten and carries a `NextToken`. Reading it as "no limit" would hand a
+/// client that omitted the member a response linear in the whole store and exercise no
+/// pagination at all.
+pub const DEFAULT_LIST_PAGE_SIZE: usize = 10;
 
 /// Per-service state for com-amazonaws-sagemakerfeaturestoreruntime-amazonsagemakerfeaturestoreruntime. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
@@ -944,7 +947,16 @@ fn event_time_order(event_time_secs: Option<f64>) -> f64 {
 const EARLIEST_STATABLE_SECS: f64 = -62_135_596_800.0;
 const LATEST_STATABLE_SECS: f64 = 253_402_300_799.0;
 
-/// `secs` as the ISO-8601 string an `ExpiresAt` carries.
+/// `secs` as the ISO-8601 string an `ExpiresAt` carries: UTC, with exactly three
+/// fractional-second digits.
+///
+/// `ExpiresAt` is modelled a plain string with no `@timestampFormat`, so how the instant is
+/// written is the service's own: Feature Store writes it at MILLISECOND precision, with the
+/// fraction always present — an instant on the second closes `.000Z` — which is the width a
+/// client parsing it with a fixed ISO-8601-with-milliseconds format reads. The rendering is
+/// the tree's one millisecond rendering
+/// ([`::service_common::date_time_json::FractionalSeconds::Milliseconds`]), so the date-time
+/// half of it cannot drift from every other instant this emulator writes.
 ///
 /// `None` for an instant outside the window a timestamp can state
 /// ([`EARLIEST_STATABLE_SECS`] to [`LATEST_STATABLE_SECS`]), which is checked BEFORE any
@@ -958,7 +970,10 @@ fn iso8601(secs: f64) -> Option<String> {
     if !(EARLIEST_STATABLE_SECS..=LATEST_STATABLE_SECS).contains(&secs) {
         return None;
     }
-    DateTime::from_secs_f64(secs).fmt(Format::DateTime).ok()
+    ::service_common::date_time_json::date_time_text_with(
+        &DateTime::from_secs_f64(secs),
+        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+    )
 }
 
 /// `EventTime + TtlDuration` as the TWO spellings a record holds one expiry in: the
@@ -1207,6 +1222,91 @@ pub fn targets_online_store(target_stores: Option<&Vec<String>>) -> bool {
 /// into the offline store of a group that has one.
 pub fn targets_offline_store(target_stores: Option<&Vec<String>>) -> bool {
     target_stores.is_none_or(|stores| stores.iter().any(|store| store == "OfflineStore"))
+}
+
+/// The stores a feature group WAS CREATED WITH, as a `TargetStores` list names them: the
+/// OnlineStore when its definition enables one, and the OfflineStore when the control plane
+/// configured a location for it.
+///
+/// The definition the control plane recorded is the only statement of which stores a group
+/// has, so every rule about a requested store reads them from here rather than from the
+/// records this plane happens to hold.
+fn enabled_stores(
+    definition: &::service_common::feature_store_groups::FeatureGroupRecord,
+) -> Vec<&'static str> {
+    let mut enabled = Vec::with_capacity(2);
+    if definition.online_store_enabled {
+        enabled.push("OnlineStore");
+    }
+    if definition.offline_store.is_some() {
+        enabled.push("OfflineStore");
+    }
+    enabled
+}
+
+/// The refusal a write earns for naming a store its feature group was not created with, or
+/// `None` when every store the request names is one that group has (an absent list names
+/// only the stores the group uses, so it always does).
+///
+/// "A list of stores to which you're adding the record. By default, Feature Store adds the
+/// record to all of the stores that you're using for the FeatureGroup"
+/// (`BatchWriteRecordEntry$TargetStores`): a store the group is not using is not a store a
+/// record can be added to, so naming one is invalid input rather than a write that lands
+/// nowhere. The message states the stores the request PROVIDED, so a caller sees the list it
+/// sent back; which of them is not enabled is read off the group's definition
+/// ([`enabled_stores`]).
+pub fn disabled_target_stores_refusal(
+    definition: &::service_common::feature_store_groups::FeatureGroupRecord,
+    target_stores: Option<&Vec<String>>,
+) -> Option<String> {
+    let requested = target_stores?;
+    let enabled = enabled_stores(definition);
+    if requested
+        .iter()
+        .all(|store| enabled.contains(&store.as_str()))
+    {
+        return None;
+    }
+    let provided: Vec<&str> = requested.iter().map(String::as_str).collect();
+    Some(format!(
+        "Validation Error: Provided TargetStores: {} aren't enabled.",
+        ::service_common::validation::rendered_list(&provided)
+    ))
+}
+
+/// The record identifier a posted record states, read through the group's own
+/// `RecordIdentifierFeatureName` — `None` for a record that states no value for it, or
+/// states one this plane cannot read as a single value.
+///
+/// The same reading [`prepare_record`] makes of the same two helpers
+/// ([`held_feature_values`] and [`held_scalar_feature`]), so the identity a rule about a
+/// batch reads off an entry is the identity the write of that entry stores it under.
+pub fn posted_record_identifier<'r>(
+    definition: &::service_common::feature_store_groups::FeatureGroupRecord,
+    record: &'r [crate::ops::types::FeatureValue],
+) -> Option<&'r str> {
+    let held = held_feature_values(record);
+    match held_scalar_feature(&held, &definition.record_identifier_feature_name) {
+        ScalarFeature::Value(value) => Some(value),
+        ScalarFeature::Absent | ScalarFeature::Unreadable => None,
+    }
+}
+
+/// How a BATCH write refuses a request whose `Entries` write the SAME record identifier to
+/// one feature group twice.
+///
+/// Each entry of a batch "specifies the FeatureGroup, the record data" and is a full
+/// over-write of the record its identifier names, so two entries for one identifier of one
+/// group state two different records for one row: the request is refused whole and no entry
+/// of it is written, rather than one of the two silently winning. `identifier` is the
+/// repeated value and `group_as_named` the feature group as the request spells it, both
+/// taken from the request.
+pub fn duplicate_record_identifier(identifier: &str, group_as_named: &str) -> String {
+    format!(
+        "Validation Error: Duplicate record identifier '{identifier}' found in feature group \
+         '{group_as_named}'. Each record within a feature group must have a unique record \
+         identifier."
+    )
 }
 
 /// Wall-clock now, in epoch seconds, for the TTL comparison.

@@ -15,11 +15,13 @@
 //!    records none of them is the one whose log event is missing, and a request holding one
 //!    is reported `LogEventMissingException`; a request whose span data is complete reports
 //!    that nothing judged it instead.
-//! 2. The spans a request submits are the SESSION's span data, so ONE span that arrived
-//!    without its log event leaves that data incomplete for the whole request: every result
-//!    reports that one span — with the fixed sentence, its own id and its own name —
-//!    whichever trace the result itself is about, and each result still reports its own
-//!    context.
+//! 2. A unit is rated over the spans that belong to IT, so a trace-level unit reports the span
+//!    of its OWN trace that arrived without its log event — with the fixed sentence, that span's
+//!    id and its name — and a trace whose spans each carry theirs is not reported for another
+//!    trace's sake. Each result still reports its own context.
+//! 3. The same holds a level down: a unit that names ONE span — a turn, a tool call — is rated
+//!    over that span alone, so its result reports a missing log event only when that span records
+//!    nothing of what happened inside it.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator serves
 //! with, so what is asserted is the body a client parses.
@@ -334,126 +336,212 @@ async fn a_span_carries_its_log_event_in_every_form_its_content_arrives_in() {
     }
 }
 
-/// Rule 2: one span without its log event leaves EVERY result of the request reporting that
-/// one span, whichever trace each result is about — and each result still reports its own
-/// context.
+/// Rule 2: a trace-level unit is rated over the spans of ITS OWN trace, so each result reports
+/// the span of its own trace that arrived without its log event — and a trace whose spans each
+/// carry theirs is not reported for the other trace's sake.
+///
+/// The rows differ along which of the two traces is complete (each on its own, both, and
+/// neither), so what is covered is the per-trace scope rather than one arrangement that happens
+/// to work. Each result is also checked to report its own context.
 #[tokio::test]
-async fn one_span_without_its_log_event_is_named_by_every_result() {
+async fn each_trace_reports_the_span_of_its_own_trace_that_is_missing_its_log_event() {
     let router = emulator();
 
-    // The session holds two traces: one whose spans each record what happened inside them,
-    // and one whose single span records nothing. Both are targeted, so one result is
-    // answered per trace.
-    let complete_trace = vec![
-        span(
-            SPAN_A1,
-            TRACE_A,
-            1,
-            "execute_tool order_lookup",
-            json!({"attributes": otlp_attributes(&[
-                ("session.id", SESSION),
-                ("gen_ai.tool.name", "order_lookup"),
-            ])}),
-        ),
-        span(
-            SPAN_A2,
-            TRACE_A,
-            2,
-            SPAN_NAME,
-            json!({"attributes": otlp_attributes(&[
-                ("session.id", SESSION),
-                ("gen_ai.completion", RECORDED_ANSWER),
-            ])}),
-        ),
+    // One span of each trace records what happened inside it or not, as the row says: trace A's
+    // first span always records the tool it called, so what a row changes is the span whose log
+    // event decides each trace.
+    let session_spans = |a_carries: bool, b_carries: bool| -> Vec<Value> {
+        let mut attributes_of_a = json!({"attributes": otlp_attributes(&[
+            ("session.id", SESSION),
+            ("gen_ai.completion", RECORDED_ANSWER),
+        ])});
+        if !a_carries {
+            attributes_of_a = json!({"attributes": otlp_attributes(&[("session.id", SESSION)])});
+        }
+        let mut attributes_of_b = json!({"attributes": otlp_attributes(&[("session.id", SESSION)])});
+        if b_carries {
+            attributes_of_b["events"] = json!([record_with_body("gen_ai.choice", RECORDED_ANSWER)]);
+        }
+        vec![
+            span(
+                SPAN_A1,
+                TRACE_A,
+                1,
+                "execute_tool order_lookup",
+                json!({"attributes": otlp_attributes(&[
+                    ("session.id", SESSION),
+                    ("gen_ai.tool.name", "order_lookup"),
+                ])}),
+            ),
+            span(SPAN_A2, TRACE_A, 2, SPAN_NAME, attributes_of_a),
+            span(SPAN_B1, TRACE_B, 3, "invoke_agent ReturnsDesk", attributes_of_b),
+        ]
+    };
+
+    // (case, whether trace A's answering span carries its log event, whether trace B's does)
+    let rows: [(&str, bool, bool); 4] = [
+        ("a complete trace beside an incomplete one", true, false),
+        ("an incomplete trace beside a complete one", false, true),
+        ("two incomplete traces", false, false),
+        ("two complete traces", true, true),
     ];
-    let incomplete = span(
-        SPAN_B1,
-        TRACE_B,
-        3,
-        "invoke_agent ReturnsDesk",
-        json!({"attributes": otlp_attributes(&[("session.id", SESSION)])}),
-    );
 
-    let mut spans = complete_trace.clone();
-    spans.push(incomplete);
-    let (status, answered) = evaluate(
-        &router,
-        request(
-            spans,
-            Some(json!({"traceIds": [TRACE_A, TRACE_B]})),
-            vec![reference(RECORDED_ANSWER)],
-        ),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "expected HTTP 200, got {status} with {answered:?}"
-    );
-    let answered_results = results(&answered);
-    assert_eq!(
-        answered_results.len(),
-        2,
-        "expected one result per targeted trace, got {answered:?}"
-    );
-    for (at, trace_id) in [TRACE_A, TRACE_B].iter().enumerate() {
-        let result = &answered_results[at];
-        let context = member(result, "context")
-            .get("spanContext")
-            .cloned()
-            .unwrap_or(Value::Null);
+    for (case, a_carries, b_carries) in rows {
+        let (status, answered) = evaluate(
+            &router,
+            request(
+                session_spans(a_carries, b_carries),
+                Some(json!({"traceIds": [TRACE_A, TRACE_B]})),
+                vec![reference(RECORDED_ANSWER)],
+            ),
+        )
+        .await;
         assert_eq!(
-            text(&context, "traceId"),
-            *trace_id,
-            "result {at} must report the trace it is about, got {result:?}"
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {answered:?}"
         );
+        let answered_results = results(&answered);
         assert_eq!(
-            text(result, "errorCode"),
-            LOG_EVENTS_MISSING,
-            "result {at}: incomplete session span data is reported for every result, got \
-             {result:?}"
+            answered_results.len(),
+            2,
+            "case {case:?}: expected one result per targeted trace, got {answered:?}"
         );
-        assert_eq!(
-            text(result, "errorMessage"),
-            incomplete_span_message(SPAN_B1, "invoke_agent ReturnsDesk"),
-            "result {at} must name the span that is missing its log event, got {result:?}"
-        );
+
+        // (the trace the result is about, whether it is complete, the span it reports when it is
+        // not, and that span's own name)
+        let traces: [(&str, bool, &str, &str); 2] = [
+            (TRACE_A, a_carries, SPAN_A2, SPAN_NAME),
+            (TRACE_B, b_carries, SPAN_B1, "invoke_agent ReturnsDesk"),
+        ];
+        for (at, (trace_id, complete, span_id, span_name)) in traces.iter().enumerate() {
+            let result = &answered_results[at];
+            assert_unrated(case, result);
+            let context = member(result, "context")
+                .get("spanContext")
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert_eq!(
+                text(&context, "traceId"),
+                *trace_id,
+                "case {case:?}: result {at} must report the trace it is about, got {result:?}"
+            );
+            if *complete {
+                assert_eq!(
+                    text(result, "errorCode"),
+                    NO_JUDGE_MODEL,
+                    "case {case:?}: the spans of trace {trace_id} each carry their log event, so \
+                     nothing of what it is rated over is missing, got {result:?}"
+                );
+                continue;
+            }
+            assert_eq!(
+                text(result, "errorCode"),
+                LOG_EVENTS_MISSING,
+                "case {case:?}: result {at} is about a trace missing a log event, got {result:?}"
+            );
+            assert_eq!(
+                text(result, "errorMessage"),
+                incomplete_span_message(span_id, span_name),
+                "case {case:?}: result {at} must name the span of its OWN trace that is missing \
+                 its log event, got {result:?}"
+            );
+        }
     }
+}
 
-    // The control: with every submitted span recording its own content, no result reports a
-    // missing log event at all.
-    let mut spans = complete_trace;
-    spans.push(span(
-        SPAN_B1,
-        TRACE_B,
-        3,
-        "invoke_agent ReturnsDesk",
-        json!({
-            "attributes": otlp_attributes(&[("session.id", SESSION)]),
-            "events": [record_with_body("gen_ai.choice", RECORDED_ANSWER)],
-        }),
-    ));
-    let (status, answered) = evaluate(
-        &router,
-        request(
-            spans,
-            Some(json!({"traceIds": [TRACE_A, TRACE_B]})),
-            vec![reference(RECORDED_ANSWER)],
-        ),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "expected HTTP 200 from the control, got {status} with {answered:?}"
-    );
-    for (at, result) in results(&answered).iter().enumerate() {
-        let case = format!("complete-span-data-result-{at}");
-        assert_unrated(&case, result);
+/// Rule 3: a unit that names ONE span is rated over that span alone, so a complete turn beside
+/// an incomplete sibling of the same session is not reported for the sibling's sake.
+///
+/// The rows span the four ways two targeted turns of one session can arrive — the complete one
+/// first, the complete one second, both incomplete and both complete — so what is covered is the
+/// per-unit scope itself rather than one arrangement that happens to work.
+#[tokio::test]
+async fn a_targeted_span_is_reported_for_its_own_log_event_alone() {
+    let router = emulator();
+
+    // (case, whether the first turn carries its log event, whether the second does)
+    let rows: [(&str, bool, bool); 4] = [
+        ("a complete turn beside an incomplete one", true, false),
+        ("an incomplete turn beside a complete one", false, true),
+        ("two incomplete turns", false, false),
+        ("two complete turns", true, true),
+    ];
+
+    for (case, first_carries, second_carries) in rows {
+        // (the span the turn is, what it is called, whether its log event arrived with it)
+        let turns: [(&str, &str, bool); 2] = [
+            (SPAN_A1, SPAN_NAME, first_carries),
+            (SPAN_A2, "invoke_agent ReturnsDesk", second_carries),
+        ];
+        let spans: Vec<Value> = turns
+            .iter()
+            .enumerate()
+            .map(|(at, (span_id, name, carries))| {
+                let mut extra = json!({"attributes": otlp_attributes(&[("session.id", SESSION)])});
+                if *carries {
+                    extra["events"] = json!([record_with_body("gen_ai.choice", RECORDED_ANSWER)]);
+                }
+                span(span_id, TRACE_A, 1 + at as u64, name, extra)
+            })
+            .collect();
+
+        let (status, answered) = evaluate(
+            &router,
+            request(
+                spans,
+                Some(json!({"spanIds": [SPAN_A1, SPAN_A2]})),
+                vec![reference(RECORDED_ANSWER)],
+            ),
+        )
+        .await;
         assert_eq!(
-            text(result, "errorCode"),
-            NO_JUDGE_MODEL,
-            "case {case:?}: complete span data leaves nothing to report as missing, got \
-             {result:?}"
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {answered:?}"
         );
+        let answered_results = results(&answered);
+        assert_eq!(
+            answered_results.len(),
+            turns.len(),
+            "case {case:?}: expected one result per targeted turn, got {answered:?}"
+        );
+
+        for (at, (span_id, name, carries)) in turns.iter().enumerate() {
+            let result = &answered_results[at];
+            assert_unrated(case, result);
+            let context = member(result, "context")
+                .get("spanContext")
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert_eq!(
+                text(&context, "spanId"),
+                *span_id,
+                "case {case:?}: result {at} must report the turn it is about, got {result:?}"
+            );
+            if *carries {
+                assert_eq!(
+                    text(result, "errorCode"),
+                    NO_JUDGE_MODEL,
+                    "case {case:?}: the turn {span_id} records its own content, so nothing of the \
+                     span data it is rated over is missing, got {result:?}"
+                );
+                assert!(
+                    !text(result, "errorMessage").contains("missing a corresponding log event"),
+                    "case {case:?}: the turn {span_id} is complete, got {result:?}"
+                );
+                continue;
+            }
+            assert_eq!(
+                text(result, "errorCode"),
+                LOG_EVENTS_MISSING,
+                "case {case:?}: the turn {span_id} arrived without its log event, got {result:?}"
+            );
+            assert_eq!(
+                text(result, "errorMessage"),
+                incomplete_span_message(span_id, name),
+                "case {case:?}: result {at} must name its own span as the one missing its log \
+                 event, got {result:?}"
+            );
+        }
     }
 }
 

@@ -162,9 +162,169 @@ pub fn resource_requirement_violation(requirements: &[ResourceRequirement]) -> O
         if requirement.sharing_strategy.is_some() && kind != RESOURCE_TYPE_GPU {
             return Some(SHARING_STRATEGY_GPU_ONLY_MESSAGE.to_string());
         }
+        // And a GPU requirement states ONE of the two ways of asking for devices: "specify either
+        // `value` or `sharingStrategy`, but not both" ([`GPU_REQUEST_BOTH_MESSAGE`]).
+        if shares_a_gpu_requirement(requirement) && states_an_amount(requirement) {
+            return Some(GPU_REQUEST_BOTH_MESSAGE.to_string());
+        }
         let value = requirement.value.as_deref().filter(|value| !value.is_empty())?;
         (!admits(value)).then(|| resource_requirement_value_message(kind, expected))
     })
+}
+
+/// `ClientException$message` for a task whose containers do not all REQUEST their GPUs the same
+/// way.
+///
+/// `ResourceRequirement$sharingStrategy`: "For a GPU resource requirement, specify either `value`
+/// or `sharingStrategy`, but not both. If you don't specify a sharing strategy, the container has
+/// exclusive use of each GPU that Amazon ECS assigns to it. The containers in a task that request
+/// GPUs must all use the same option." The devices are assigned to the TASK, so one container
+/// holding a GPU exclusively while another shares one asks the agent for two incompatible
+/// assignments of the same devices.
+///
+/// RECORDED wording: the fixed sentence names the two members a task may not mix and nothing of
+/// the request — neither the containers that mixed them nor the values they carried.
+pub const GPU_REQUEST_MIX_MESSAGE: &str = "Invalid GPU resource configuration. A task cannot mix \
+                                           'value' and 'sharingStrategy' across containers.";
+
+/// `ClientException$message` for ONE GPU requirement that asks for devices both ways at once.
+///
+/// `ResourceRequirement$sharingStrategy`: "For a GPU resource requirement, specify either `value`
+/// or `sharingStrategy`, but not both" — the amount reserves whole devices for the container's
+/// exclusive use while the strategy asks for a share of one, so an entry stating both asks for
+/// two different assignments of the same devices.
+///
+/// RECORDED wording: the fixed sentence names the two members and nothing of the request.
+pub const GPU_REQUEST_BOTH_MESSAGE: &str = "Invalid GPU resource configuration. Only one of \
+                                            'value' or 'sharingStrategy' can be specified.";
+
+/// Whether a GPU requirement asks for devices of its OWN — a `value` naming an amount, which is
+/// "the number of physical `GPUs` the Amazon ECS container agent reserves for the container" and
+/// gives the container "exclusive use of each GPU". A requirement that states no amount asks for
+/// none ([`resource_requirement_violation`] passes such an entry over), and one that names a
+/// sharing strategy is asking the other way.
+fn reserves_gpus_exclusively(requirement: &ResourceRequirement) -> bool {
+    requirement.r#type == RESOURCE_TYPE_GPU
+        && requirement.sharing_strategy.is_none()
+        && states_an_amount(requirement)
+}
+
+/// Whether a requirement STATES an amount at all: a member spelling nothing states none, which is
+/// the reading every rule about this member takes of it (the model gives `value` a default of the
+/// empty string, so a request that omitted it carries one).
+fn states_an_amount(requirement: &ResourceRequirement) -> bool {
+    requirement
+        .value
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+/// Whether a GPU requirement asks for a SHARE of a device — a sharing strategy, whichever one it
+/// names. The ONE reading of that member in this crate: the capability such a container needs of
+/// the instance it is placed on ([`TaskDefinitionRecord::requires_attributes`]) and the launch
+/// types that container's task was validated against ([`super::shares_a_gpu`]) are both read
+/// through it.
+pub fn shares_a_gpu_requirement(requirement: &ResourceRequirement) -> bool {
+    requirement.r#type == RESOURCE_TYPE_GPU && requirement.sharing_strategy.is_some()
+}
+
+/// The refusal a registration earns for requesting GPUs BOTH ways across its containers, or
+/// `None` when the containers that request GPUs all request them the same way (and when at most
+/// one of them requests any).
+///
+/// Read over the WHOLE container list, since the rule is about the task rather than about one
+/// container: a list where some entry reserves devices exclusively and some other entry shares
+/// one earns [`GPU_REQUEST_MIX_MESSAGE`], whichever positions the two sit at and whether they
+/// sit on one container or on two.
+pub fn gpu_request_mix_violation(containers: &[ContainerDefinition]) -> Option<&'static str> {
+    let requirements = || {
+        containers
+            .iter()
+            .flat_map(|container| container.resource_requirements.iter().flatten())
+    };
+    let exclusive = requirements().any(reserves_gpus_exclusively);
+    let shared = requirements().any(shares_a_gpu_requirement);
+    (exclusive && shared).then_some(GPU_REQUEST_MIX_MESSAGE)
+}
+
+/// ONE member of a GPU SHARING strategy whose value is bounded: the segment a validation path
+/// ends with, the name the refusal states it under, and the requirement that member's own
+/// `@range` trait holds it to.
+type GpuSharingBound = (&'static str, &'static str, GpuSharingRequirement);
+
+/// The requirement a bounded member of a GPU sharing allocation is held to, as the refusal STATES
+/// it — each carrying the bound the member's own `@range` trait declares, so the sentence cannot
+/// drift from the limit the request was refused by.
+#[derive(Debug, Clone, Copy)]
+enum GpuSharingRequirement {
+    /// The member's range states BOTH bounds, and the sentence names them.
+    Between(i64, i64),
+    /// The member's range states a minimum of `1` and no maximum — a positive whole number — and
+    /// the sentence names the unit the member counts in.
+    PositiveCountOf(&'static str),
+}
+
+impl GpuSharingRequirement {
+    /// The clause the refusal states this requirement in. RECORDED wording for each form.
+    fn stated(self) -> String {
+        match self {
+            Self::Between(min, max) => format!("must be between {min} and {max}"),
+            Self::PositiveCountOf(unit) => format!("must be a positive integer ({unit})"),
+        }
+    }
+}
+
+/// The member a validation path steps into an NVIDIA Multi-Process Service allocation at, which
+/// is also the name the refusal states that allocation's members under: the one member
+/// `SharingStrategy` declares (`smithy_query(query="shape",
+/// shape="com.amazonaws.ecs#SharingStrategy")`).
+const NVIDIA_MPS_MEMBER: &str = "nvidiaMps";
+
+/// The bounded members of that allocation, with the ranges the model declares for them
+/// (`smithy_query(query="shape", shape="com.amazonaws.ecs#NvidiaMpsAllocation")`:
+/// `maxComputePercent` is `1`-`100`, and `memory` \u2014 "the amount of GPU memory, in MiB, to
+/// allocate to the container" \u2014 has a minimum of `1` and no maximum).
+///
+/// The model's own `@range` is what REFUSES the value; this states the same bound in the
+/// sentence, so the two are held together by a registration at each published bound and one past
+/// it (the crate's `task_definition_feature_capacity_and_capabilities` suite): a bound that
+/// drifted from the trait would show up there as a registration refused at a value the member
+/// admits, or served at one it does not.
+const GPU_SHARING_BOUNDS: [GpuSharingBound; 2] = [
+    (
+        "maxComputePercent",
+        "nvidiaMps.maxComputePercent",
+        GpuSharingRequirement::Between(1, 100),
+    ),
+    (
+        "memory",
+        "nvidiaMps.memory",
+        GpuSharingRequirement::PositiveCountOf("MiB"),
+    ),
+];
+
+/// `ClientException$message` for a member of a GPU sharing strategy whose value is outside the
+/// range that member declares, or `None` when `member_path` names no such member.
+///
+/// RECORDED behaviour of `RegisterTaskDefinition`: Amazon ECS words the condition about the
+/// SHARING CONFIGURATION — the member named under the allocation it belongs to, and the
+/// requirement it is held to — rather than in the model's generic clause, and carries nothing of
+/// the value the request sent.
+pub fn gpu_sharing_range_message(member_path: &str) -> Option<String> {
+    let steps: Vec<&str> = member_path.split('.').collect();
+    if !steps.contains(&NVIDIA_MPS_MEMBER) {
+        return None;
+    }
+    let member = member_named(member_path);
+    GPU_SHARING_BOUNDS
+        .into_iter()
+        .find(|(segment, _, _)| *segment == member)
+        .map(|(_, named, requirement)| {
+            format!(
+                "Invalid GPU sharing configuration. {named} {}.",
+                requirement.stated()
+            )
+        })
 }
 
 /// Whether one container RESERVES Neuron devices — a `resourceRequirements` entry of type
@@ -324,7 +484,9 @@ mod tests {
     }
 
     /// RULE: a sharing strategy belongs to the one kind of resource that is SHARED, so an entry
-    /// of any other kind carrying one is refused.
+    /// of any other kind carrying one is refused — and a GPU entry that states the AMOUNT beside
+    /// the strategy asks for devices both ways, which the member documents as the one thing it
+    /// may not do ("specify either `value` or `sharingStrategy`, but not both").
     #[test]
     fn a_sharing_strategy_belongs_to_a_gpu_alone() {
         use crate::ops::types::{NvidiaMpsAllocation, SharingStrategy};
@@ -344,8 +506,12 @@ mod tests {
         for kind in RESOURCE_TYPE_VALUES {
             for shared in [false, true] {
                 let answer = resource_requirement_violation(&[sharing(kind, shared)]);
-                let refused = shared && *kind != RESOURCE_TYPE_GPU;
-                let expected = refused.then(|| SHARING_STRATEGY_GPU_ONLY_MESSAGE.to_string());
+                let expected = match (shared, *kind == RESOURCE_TYPE_GPU) {
+                    (false, _) => None,
+                    (true, false) => Some(SHARING_STRATEGY_GPU_ONLY_MESSAGE.to_string()),
+                    // Every row states an amount, so a GPU row that shares states both.
+                    (true, true) => Some(GPU_REQUEST_BOTH_MESSAGE.to_string()),
+                };
                 assert_eq!(
                     answer, expected,
                     "case {kind} sharing {shared}: expected {expected:?}, got {answer:?}"

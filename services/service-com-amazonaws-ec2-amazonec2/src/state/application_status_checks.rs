@@ -534,6 +534,46 @@ fn http_status_code(text: &str) -> Option<u16> {
         .flatten()
 }
 
+/// Whether `matcher` carries a RANGE of two status codes written the wrong way round — the one
+/// half of the matcher's rule that is about the ORDER of two readable values rather than about
+/// the form of the text.
+///
+/// Named so the refusal can state the rule the value actually broke: "For a range, the first
+/// value must be less than the second value"
+/// (`CreateApplicationStatusCheckRequest$StatusCodeMatcher`) is a different mistake from a
+/// matcher that is no list of status codes at all, and a caller fixes the two differently.
+pub fn names_a_reversed_status_code_range(matcher: &str) -> bool {
+    matcher.split(',').any(|entry| match entry.split_once('-') {
+        Some((low, high)) => matches!(
+            (http_status_code(low), http_status_code(high)),
+            (Some(low), Some(high)) if low >= high
+        ),
+        None => false,
+    })
+}
+
+/// Refuse a `StatusCodeMatcher` this service cannot use, in the sentence that states the rule
+/// the value broke: HTTP 400 `InvalidParameterValue`, naming the value the request sent.
+///
+/// The ONE place that refusal is worded, so the create and the modify cannot state one rule
+/// differently. A range written the wrong way round
+/// ([`names_a_reversed_status_code_range`]) is stated in the member's own sentence for that
+/// rule; anything else is a value that is no comma-separated list of status codes and ranges,
+/// which is stated as that.
+pub fn status_code_matcher_refusal<E>(matcher: &str) -> Scaffolded<E> {
+    if names_a_reversed_status_code_range(matcher) {
+        return Scaffolded::invalid_parameter_value(format!(
+            "Invalid value '{matcher}' for statusCodeMatcher. For a range, the first value \
+             must be less than the second value."
+        ));
+    }
+    Scaffolded::invalid_parameter_value(format!(
+        "Invalid value '{matcher}' for statusCodeMatcher. It must be a comma-separated list of \
+         HTTP status codes or ranges, and the first value of a range must be less than the \
+         second"
+    ))
+}
+
 /// The caller-chosen bytes one stored application status check holds: its tags, its path, its
 /// status code matcher, the subnet and security group ids of its health check paths, and the
 /// `ClientToken` the token map keeps for it. Everything else on the record — the id, the

@@ -4,9 +4,11 @@
 //!
 //! It drove a bulk fan-out on the assembled router to profile which events each subscriber
 //! sees. The partition it was opened for is stated and read back by
-//! `events_custom_bus_fan_out_drained_by_long_polling_subscribers.rs` and
-//! `events_bulk_fan_out_onto_a_holding_queue.rs`, whose own headers name this file as the
-//! profile beside them; both stay.
+//! `events_custom_bus_fan_out_drained_by_long_polling_subscribers.rs`, which stays, and over the
+//! same thousand-event workload by the owning crate's
+//! `services/service-com-amazonaws-eventbridge-awsevents/tests/all/bulk_fan_out.rs`;
+//! `events_bulk_fan_out_onto_a_holding_queue.rs` beside it is a husk for the same reason as this
+//! file.
 //!
 //! Why it is empty rather than deleted: this one test target links every service crate of the
 //! workspace, and the x86-64 release refuses to link a binary whose code reaches further than

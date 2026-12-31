@@ -154,16 +154,20 @@ impl WorkloadIdentityProviderRecord {
     /// (`WorkloadIdentityOutboundSigners`), neither of which a provider that roots no
     /// identifier at a domain has. What it reports once it holds some is
     /// [`WorkloadIdentityOutboundSigningKeys::reported`], published under the provider's own
-    /// issuer root ([`workload_identity_oidc_issuer_uri`]), so a client reads back an address
-    /// it can reach rather than one of the real service's. `endpoint` is the address this
-    /// request was served at (`ctx.endpoint()`).
+    /// issuer root ([`workload_identity_oidc_issuer_uri`]), rooted at the address THIS request
+    /// reached this emulator at ([`workload_identity_published_base`]), so a client reads back
+    /// an address it can reach rather than one of the real service's or one of a front door it
+    /// is not behind.
     #[must_use]
     pub fn reported_outbound_signers(
         &self,
-        endpoint: &str,
+        ctx: &::smithy_server_runtime::OperationContext<'_>,
     ) -> Option<WorkloadIdentityOutboundSigners> {
         let keys = self.outbound_signing_keys.as_ref()?;
-        let issuer = workload_identity_oidc_issuer_uri(endpoint, &self.provider_id);
+        let issuer = workload_identity_oidc_issuer_uri(
+            &workload_identity_published_base(ctx),
+            &self.provider_id,
+        );
         Some(keys.reported(self.create_date, &issuer))
     }
 

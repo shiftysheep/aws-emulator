@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateViewContent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateViewContent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED. Replaces the content of a view — "the $SAVED alias' content will always be
+//! updated, but the $LATEST alias' content will only be updated if Status is PUBLISHED"
+//! ([`crate::state::ViewRecord::write_content`]).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateViewContent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Everything reported is the stored record: the content is the one the request submitted and
+//! the checksum is derived from it.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +167,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateViewContent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateViewContentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateViewContent"))
+        let _ = ctx;
+        // The path label is judged BEFORE any state is resolved, by the one rule every
+        // operation whose addressed resource lives inside an instance applies
+        // (`crate::state::instance_label_refusal`).
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(UpdateViewContentErrorModeled::InvalidRequestException(refusal).into());
+        }
+
+        // "It performs content validation if Status is set to SAVED and performs full content
+        // validation if Status is PUBLISHED. An error is returned if validation fails." The one
+        // rule a content is held to is the one the status itself states, the same rule the
+        // create of a view applies: a view that is PUBLISHED is a view something renders, and a
+        // content carrying no template renders nothing.
+        let content = crate::state::ViewContentRecord::submitted(
+            input.content.template.clone(),
+            input.content.actions.clone(),
+        );
+        if input.status == crate::state::VIEW_STATUS_PUBLISHED
+            && content
+                .template
+                .as_deref()
+                .is_none_or(|template| template.trim().is_empty())
+        {
+            return Err(UpdateViewContentErrorModeled::InvalidParameterException(
+                crate::state::invalid_parameter(CONTENT_PARAMETER),
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(instance) = store.instances.get_mut(&input.instance_id) else {
+            return Err(not_found());
+        };
+        // The identifier can be "supplied as a ViewId or ARN" and can carry a qualifier, both
+        // read by the one reader of a view's identifier.
+        let Some((view_id, _)) = crate::state::view_label_target(&input.view_id) else {
+            return Err(not_found());
+        };
+        let view_id = view_id.to_string();
+        let Some(view) = instance.views.get_mut(&view_id) else {
+            return Err(not_found());
+        };
+
+        let written = view.write_content(content, &input.status, now);
+        Ok(UpdateViewContentOutput {
+            view: view.to_view(written),
+        })
     }
+}
+
+/// The member the submitted content travels in, as the model spells it
+/// (`smithy_query(query="operation",operation="UpdateViewContent")` -> `Content`): what a
+/// refusal of that member names.
+const CONTENT_PARAMETER: &str = "Content";
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an identifier that resolved to no
+/// instance or no view of it is refused with: this service's fixed not-found sentence, as
+/// every operation whose addressed resource lives INSIDE an instance words it
+/// ([`crate::state::resource_not_found`]).
+fn not_found() -> UpdateViewContentError {
+    UpdateViewContentErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        .into()
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for an engine that does not carry this
+/// service's store at all.
+fn store_unavailable() -> UpdateViewContentError {
+    UpdateViewContentErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
 }

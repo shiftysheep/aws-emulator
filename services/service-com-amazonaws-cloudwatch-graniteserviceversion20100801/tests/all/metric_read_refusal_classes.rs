@@ -16,10 +16,11 @@
 //!   fault;
 //! * the two readers of a metric's datapoints refuse a `Period` that names no span of time as
 //!   that same parameter-value fault, against the bound a span has to be above;
-//! * a read whose range begins exactly where it ends is refused by the request-validation layer
-//!   (the class the whole SHAPE of a request is judged under), and so is one whose range runs
-//!   backwards on the reader that declares no parameter fault — stated as the order the two
-//!   members have to be in, where the reader that declares one answers that fault instead;
+//! * a read whose range holds no instant — one that begins exactly where it ends, and one that
+//!   runs backwards — is refused for the requirement between its two members in the reader's OWN
+//!   class: the reader that declares a parameter fault answers it, in CloudWatch's sentence for
+//!   the order the two members have to be in, and the reader that declares none keeps the
+//!   request-validation class, terminator and all;
 //! * the ALARM-HISTORY read refuses a date range that runs backwards as the parameter-value
 //!   fault, naming both instants the request carried;
 //! * the metric DATA read's refusals are the request-validation layer's throughout, so a
@@ -278,7 +279,7 @@ async fn a_period_that_names_no_span_of_time_is_refused_against_the_bound_it_bro
 }
 
 #[tokio::test]
-async fn a_range_that_begins_where_it_ends_is_refused_by_the_shape_of_the_request() {
+async fn a_range_that_holds_no_instant_is_refused_in_each_readers_own_class() {
     let router = build_router();
     let now = now_secs().floor();
     // (case, the instant both bounds carry): the rows differ along WHERE the window sits —
@@ -291,44 +292,57 @@ async fn a_range_that_begins_where_it_ends_is_refused_by_the_shape_of_the_reques
     ];
 
     for (case, instant) in instants {
-        for (reader, request) in [
+        // A window that holds no instant at all is refused for the requirement between the two
+        // members — an end that does not come after its start — and WHICH CLASS states it is a
+        // property of the reader: the aggregating read declares this service's parameter faults
+        // and answers one of them in CloudWatch's own sentence for the order of the two, while the
+        // retrieving read declares none (`GetMetricData` models `InvalidNextToken` alone) and
+        // keeps the request-validation class for every refusal about its input, terminator and
+        // all. Each reader states ONE sentence for that requirement, whether the window begins
+        // exactly where it ends or runs backwards.
+        for (reader, request, code, legacy, message) in [
             (
                 "GetMetricStatistics",
                 window_statistics_request(instant, instant),
+                PARAMETER_VALUE,
+                PARAMETER_VALUE_CODE,
+                "The parameter StartTime must be less than the parameter EndTime.",
             ),
-            ("GetMetricData", window_data_request(instant, instant)),
+            (
+                "GetMetricData",
+                window_data_request(instant, instant),
+                VALIDATION,
+                VALIDATION_CODE,
+                "The parameter StartTime must not equal parameter EndTime.\n",
+            ),
         ] {
             let (status, headers, body) = call_in_query_mode(&router, reader, &request).await;
             assert_eq!(
                 status, 400,
                 "case {case:?} on {reader}: expected HTTP 400, got {status} with {body}"
             );
-            let code = error_code(&body);
+            let answered = error_code(&body);
             assert_eq!(
-                code, VALIDATION,
-                "case {case:?} on {reader}: expected {VALIDATION}, got {code:?} in {body}"
+                answered, code,
+                "case {case:?} on {reader}: expected {code}, got {answered:?} in {body}"
             );
-            let message = error_message(&body);
+            let stated = error_message(&body);
             assert_eq!(
-                message, "The parameter StartTime must not equal parameter EndTime.\n",
-                "case {case:?} on {reader}: expected the request-validation sentence, got \
-                 {message:?}"
+                stated, message,
+                "case {case:?} on {reader}: expected this reader's own sentence, got {stated:?}"
             );
             let reported = headers
                 .get(QUERY_ERROR_HEADER)
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or_default();
             assert_eq!(
-                reported, VALIDATION_CODE,
-                "case {case:?} on {reader}: expected the legacy validation code, got {reported:?}"
+                reported, legacy,
+                "case {case:?} on {reader}: expected the legacy code {legacy}, got {reported:?}"
             );
         }
 
-        // A window that runs BACKWARDS is the other sentence: the order the two members have to
-        // be in. WHICH CLASS states it is a property of the reader — the aggregating read
-        // declares this service's parameter faults and answers one of them, while the retrieving
-        // read declares none (`GetMetricData` models `InvalidNextToken` alone) and keeps the
-        // request-validation class for every refusal about its input, terminator and all.
+        // A window that runs BACKWARDS is the same requirement, so each reader states the same
+        // sentence for it as above.
         for (reader, request, code, message) in [
             (
                 "GetMetricStatistics",

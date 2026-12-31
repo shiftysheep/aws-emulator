@@ -499,6 +499,38 @@ pub const DATA_PROTECTION_LOG_GROUP_CLASS: &str = "STANDARD";
 /// CloudWatch Logs Insights instead.
 pub const EVENT_SEARCH_LOG_GROUP_CLASS: &str = "STANDARD";
 
+/// The one log group class whose stored events an EXPORT TASK reads; see
+/// [`METRIC_FILTER_LOG_GROUP_CLASS`] for where the rule comes from — exporting stored events to
+/// Amazon S3 is likewise outside the subset the classes other than Standard support, and the
+/// recorded refusal of an export from a Delivery-class group carries that same sentence
+/// ([`LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]).
+pub const EXPORT_TASK_LOG_GROUP_CLASS: &str = "STANDARD";
+
+/// The two spellings of the `LogGroupClass` enum that name ONE log class, from the class
+/// filter's own documentation: "If you specify either `INFREQUENT_ACCESS` or `ESSENTIALS`, the
+/// results include log groups in both the Infrequent Access and Essentials log classes"
+/// (`smithy_query(query="doc",shape="DescribeLogGroupsRequest",member="logGroupClass")`).
+///
+/// Spelled as the model's `LogGroupClass` spells them
+/// ([`crate::ops::types::LOG_GROUP_CLASS_VALUES`]). A log group still REPORTS the spelling it
+/// was created under; what these join is the SELECTION a class filter makes
+/// ([`log_group_class_filter_selects`]).
+pub const JOINED_LOG_GROUP_CLASSES: [&str; 2] = ["INFREQUENT_ACCESS", "ESSENTIALS"];
+
+/// Whether a `logGroupClass` filter selects a log group of the class `class`.
+///
+/// A filter selects the class it names, and every spelling that names the same class
+/// ([`JOINED_LOG_GROUP_CLASSES`]) — so a listing filtered by either of the joined spellings
+/// reports the groups created under both. The ONE place that question is answered, so the
+/// listings that take the filter cannot come to answer it differently.
+#[must_use]
+pub fn log_group_class_filter_selects(filter: &str, class: &str) -> bool {
+    if filter == class {
+        return true;
+    }
+    JOINED_LOG_GROUP_CLASSES.contains(&filter) && JOINED_LOG_GROUP_CLASSES.contains(&class)
+}
+
 /// How CloudWatch Logs refuses a call that asks for a feature the log group's CLASS does not
 /// support: the service's fixed sentence for the class, which carries nothing of the request.
 ///
@@ -609,6 +641,30 @@ pub const MAX_INDEX_POLICY_FIELDS: usize = 20;
 /// How long one indexed field's name can be, from the same quota list: "Each field name
 /// can include as many as 100 characters."
 pub const MAX_INDEX_FIELD_NAME_CHARS: usize = 100;
+
+/// THE EMULATOR'S OWN CEILING on how many fields ONE log group keeps a record of having been
+/// indexed by and no longer being indexed by
+/// ([`crate::state::LogGroupRecord::inactive_field_indexes`]), not an AWS quota: each field
+/// index policy a caller puts can name [`MAX_INDEX_POLICY_FIELDS`] fields of its own, and a
+/// put that drops every one of them for fresh names would otherwise leave a record of each
+/// for as long as the group lives. The MOST RECENTLY retired are the ones kept, so the cut
+/// falls on the fields that stopped being indexed longest ago.
+pub const MAX_INACTIVE_FIELD_INDEXES: usize = 100;
+
+/// THE EMULATOR'S OWN CEILING on how many log groups ONE account-level field index policy
+/// change records a retired field for, not an AWS quota: such a change applies to every log
+/// group the policy selects, which an account may hold [`MAX_LOG_GROUPS`] of, and the walk
+/// runs under the store's guard. The groups are taken in the order the store holds them, so
+/// the cut falls on the names that sort last.
+pub const MAX_GROUPS_RETIRED_PER_POLICY_CHANGE: usize = 1_000;
+
+/// THE EMULATOR'S OWN CEILING on how many field indexes ONE `DescribeFieldIndexes` answer
+/// carries, not an AWS quota: one request names as many as 100 log groups, each reporting the
+/// fields its policy names, the fields it no longer indexes
+/// ([`MAX_INACTIVE_FIELD_INDEXES`]) and the generated ones. The entries are reported in the
+/// order they are keyed by, so the cut falls on the identifiers and field names that sort
+/// last.
+pub const MAX_REPORTED_FIELD_INDEXES: usize = 1_000;
 
 /// The scope an account-level policy carries when the put naming it specified none, from
 /// `PutAccountPolicy$scope`: "Currently the only valid value for this parameter is ALL,

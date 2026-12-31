@@ -73,10 +73,8 @@ fn source_configuration(kind: &str) -> Option<Value> {
     match kind {
         "EXTERNAL" => Some(json!({
             "appIntegrations": {
-                "appIntegrationArn": format!(
-                    "arn:aws:app-integrations:{REGION}:{account}:data-integration/kb-source",
-                    account = engine::EMULATOR_ACCOUNT_ID
-                )
+                "appIntegrationArn":
+                    crate::app_integrations_data_integration::seeded_arn(REGION)
             }
         })),
         "MANAGED" => Some(json!({

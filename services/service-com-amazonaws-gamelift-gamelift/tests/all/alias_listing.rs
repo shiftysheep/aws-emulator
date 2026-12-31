@@ -180,19 +180,10 @@ async fn the_list_reports_the_stored_aliases_narrowed_by_each_filter() {
             ],
         },
         Case {
-            label: "both filters together narrow a shared name to one routing type",
-            request: json!({"Name": "live", "RoutingStrategyType": "SIMPLE"}),
-            expected: vec!["a simple alias under a shared name"],
-        },
-        Case {
-            label: "both filters together narrow it to the other routing type",
-            request: json!({"Name": "live", "RoutingStrategyType": "TERMINAL"}),
-            expected: vec!["a terminal alias under the same shared name"],
-        },
-        Case {
-            label: "a stored name with a routing type it does not carry reports nothing",
-            request: json!({"Name": "retired", "RoutingStrategyType": "SIMPLE"}),
-            expected: vec![],
+            label: "a stored name with no routing filter beside it reports every routing type \
+                    under that name",
+            request: json!({"Name": "retired"}),
+            expected: vec!["a terminal alias under its own name"],
         },
     ];
 

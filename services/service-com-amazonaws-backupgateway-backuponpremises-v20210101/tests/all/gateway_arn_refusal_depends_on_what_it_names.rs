@@ -1,28 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for ONE rule: a well-formed `gateway/<id>` ARN of this endpoint that
-//! names no gateway the store holds is refused for WHAT THE MEMBER THAT CARRIED IT IS, and
-//! for nothing else.
+//! names no gateway the store holds is refused with the answer AWS is recorded giving THAT
+//! OPERATION, and this service has exactly two.
 //!
-//! * Where the ARN names the resource the call reads, writes or acts on, the gateway is a
-//!   resource the operation looked for and missed: the modelled `ResourceNotFoundException`
-//!   at HTTP 400 with `ErrorCode` `GatewayNotFound` and the fixed sentence for that kind —
-//!   the same answer whichever operation resolved it, the tagging operations that take any
-//!   of this service's resources in one member included.
-//! * Where the ARN is one PARAMETER of something the caller asked this service to judge —
-//!   `TestHypervisorConfiguration`, whose whole request is the configuration under test —
-//!   the ARN resolving to nothing makes the REQUEST one this service will not act on: the
-//!   common `ValidationException` at HTTP 400 with `ErrorCode` `InvalidParameter` and the
-//!   fixed sentence for that condition.
+//! * Where the operation's recordings report the resource the call acts on as missing, the
+//!   answer is the modelled `ResourceNotFoundException` at HTTP 400 with `ErrorCode`
+//!   `GatewayNotFound` and the fixed sentence for that kind — the same answer for every
+//!   operation of that group, the tagging operations that take any of this service's
+//!   resources in one member included.
+//! * Where they refuse the REQUEST instead — the read of a gateway, the trigger of its
+//!   appliance software update, and the configuration test whose whole request is the
+//!   configuration under test — the answer is the common `ValidationException` at HTTP 400
+//!   with `ErrorCode` `InvalidParameter` and the fixed sentence for that condition. The model
+//!   declares `ResourceNotFoundException` on the first two and this service's common
+//!   `ValidationException` on all three, and says which of the two an absent gateway takes
+//!   nowhere, so which group an operation belongs to is a recorded fact per operation rather
+//!   than a property of the member ([`REFUSING_THE_REQUEST`]).
 //!
-//! So the two answers are never swapped: no operation that acts on the gateway re-tells a
-//! missing resource as an invalid parameter, and the connection test is not routed through
-//! the missing-gateway refusal the rest of the service gives. That is the half a reader of
-//! `crate::state` could get wrong, because the missing-resource refusal is what every
-//! operation that RESOLVES a gateway in order to act on it answers with.
+//! So the two answers are never swapped: no operation of either group answers the other
+//! group's refusal, whatever the ARN names. That is the half a reader of `crate::state` could
+//! get wrong, because the missing-resource refusal is what most of this service's operations
+//! answer.
 //!
-//! The exception belongs to the MEMBER and not to the operation: the same connection test
-//! answers the service's missing-hypervisor refusal for the end of the configuration it
+//! Neither answer is one an operation gives whatever the store holds: the same connection
+//! test answers the service's missing-hypervisor refusal for the end of the configuration it
 //! resolves as a resource, and both refusals are facts of the STORE, so the very same calls
 //! succeed once the records they needed exist.
 //!
@@ -165,13 +167,31 @@ fn requests_carrying_a_gateway_arn(arn: &str, server: &str) -> Vec<(&'static str
     ]
 }
 
+/// The operations of this service that refuse the whole REQUEST for a gateway ARN naming no
+/// gateway, rather than reporting the resource missing — the recorded fact per operation the
+/// module doc states, shared with the sibling suites that hold the same split.
+///
+/// `TestHypervisorConfiguration`'s whole request is the configuration under test; `GetGateway`
+/// and `UpdateGatewaySoftwareNow` are the two the recordings show AWS refusing the request
+/// for.
+pub(crate) const REFUSING_THE_REQUEST: [&str; 3] = [
+    "GetGateway",
+    "TestHypervisorConfiguration",
+    "UpdateGatewaySoftwareNow",
+];
+
+/// Whether `operation` answers the request refusal rather than the missing-resource one.
+pub(crate) fn refuses_the_request(operation: &str) -> bool {
+    REFUSING_THE_REQUEST.contains(&operation)
+}
+
 /// The ONE operation whose gateway ARN is a parameter of the configuration it was asked to
 /// test rather than the resource the call is about.
 const CONFIGURATION_UNDER_TEST: &str = "TestHypervisorConfiguration";
 
 /// The answer each operation above must give for an ARN that names no gateway.
 fn expected_for(operation: &str) -> Refusal {
-    if operation == CONFIGURATION_UNDER_TEST {
+    if refuses_the_request(operation) {
         invalid_parameters()
     } else {
         not_found(GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE)
@@ -217,10 +237,10 @@ async fn gateway_arns_naming_nothing(router: &MultiServiceRouter) -> Vec<(String
     ]
 }
 
-/// RULE: the refusal for a gateway ARN that names nothing is chosen by what the member that
-/// carried it is — the resource the call acts on, or one parameter of a configuration under
-/// test — so it is the same for every operation of the first kind and the request refusal
-/// for the one operation of the second.
+/// RULE: the refusal for a gateway ARN that names nothing is the one AWS is recorded giving
+/// that operation — the resource reported missing, or the request refused — so it is the same
+/// for every operation of the first group and the request refusal for every operation of the
+/// second.
 #[tokio::test]
 async fn a_gateway_arn_naming_nothing_is_refused_for_what_its_member_is() {
     let engine = build_engine();
@@ -245,8 +265,8 @@ async fn a_gateway_arn_naming_nothing_is_refused_for_what_its_member_is() {
             assert_eq!(
                 answer,
                 expected_for(operation),
-                "case {case:?}: {operation} must answer the refusal its member's role \
-                 decides, got {answer:?}"
+                "case {case:?}: {operation} must answer the refusal its own recordings \
+                 state, got {answer:?}"
             );
             // The sentence is AWS's fixed text for the condition, so the ARN the caller
             // sent — a request value — may not appear in it.
@@ -260,19 +280,18 @@ async fn a_gateway_arn_naming_nothing_is_refused_for_what_its_member_is() {
 
         // Stated as the invariant too, so a wording or shape change that drifts in only
         // SOME of the operations fails here even if the rows above were updated with it: one
-        // answer for the operations that act on the gateway, and exactly one operation —
-        // the one whose whole request is the configuration under test — refusing the
-        // request instead.
+        // answer for the operations whose recordings report the resource missing, and the
+        // request refusal for exactly the operations whose recordings show that one.
         let acting: BTreeSet<&Refusal> = answers
             .iter()
-            .filter(|(operation, _)| *operation != CONFIGURATION_UNDER_TEST)
+            .filter(|(operation, _)| !refuses_the_request(operation))
             .map(|(_, answer)| answer)
             .collect();
         assert_eq!(
             acting.len(),
             1,
-            "case {case:?}: every operation that acts on the gateway must answer one \
-             condition one way, got {acting:?}"
+            "case {case:?}: every operation that reports the resource missing must answer \
+             one condition one way, got {acting:?}"
         );
         let refusing_the_request: BTreeSet<&str> = answers
             .iter()
@@ -281,9 +300,9 @@ async fn a_gateway_arn_naming_nothing_is_refused_for_what_its_member_is() {
             .collect();
         assert_eq!(
             refusing_the_request,
-            BTreeSet::from([CONFIGURATION_UNDER_TEST]),
-            "case {case:?}: only the operation whose request is the configuration under \
-             test may refuse the request itself, got {refusing_the_request:?}"
+            BTreeSet::from(REFUSING_THE_REQUEST),
+            "case {case:?}: only the operations whose recordings refuse the request may \
+             answer it that way, got {refusing_the_request:?}"
         );
     }
 
@@ -390,5 +409,75 @@ async fn the_connection_test_still_states_a_missing_resource_for_the_end_it_reso
         served.status, 200,
         "the same call must pass once the gateway it named exists, got {} {:?}",
         served.status, served.body
+    );
+}
+
+/// The request refusal of the two operations whose RECORDINGS state it — the read of a
+/// gateway and the trigger of its appliance software update — is a fact of the STORE and not
+/// an answer either gives whatever it holds: the very same call is served while the gateway
+/// exists and refused as an invalid request once it does not.
+///
+/// The rows span what the rule generalises over on that axis: how a gateway ARN came to name
+/// nothing — created and then deleted, which is the one form the store itself produces, and
+/// never created at all — crossed with both operations, so neither is shown to refuse only
+/// one way of naming nothing.
+#[tokio::test]
+async fn the_request_refusal_of_those_two_operations_is_a_fact_of_the_store() {
+    let engine = build_engine();
+    let router = build_router(&engine);
+
+    // The two operations' requests, which carry the gateway ARN and nothing else.
+    type Body = fn(&str) -> Value;
+    let requests: [(&str, Body); 2] = [
+        ("GetGateway", |arn| json!({ "GatewayArn": arn })),
+        ("UpdateGatewaySoftwareNow", |arn| {
+            json!({ "GatewayArn": arn })
+        }),
+    ];
+
+    for (operation, body) in requests {
+        // While the gateway exists the very same call is served.
+        let live = create(&router, "gw-fact-of-the-store").await;
+        let served = call(&router, operation, &body(&live)).await;
+        assert_eq!(
+            served.status, 200,
+            "case {operation}: a gateway this store holds must be served, got {} {:?}",
+            served.status, served.body
+        );
+
+        let removed = call(&router, "DeleteGateway", &json!({ "GatewayArn": live.clone() })).await;
+        assert_eq!(
+            removed.status, 200,
+            "case {operation}: DeleteGateway must answer 200 before its ARN names nothing, \
+             got {} {:?}",
+            removed.status, removed.body
+        );
+
+        for (case, arn) in [
+            ("the gateway it was just served for, now deleted", live),
+            ("a gateway that was never created", never_created_arn()),
+        ] {
+            let refused = call(&router, operation, &body(&arn)).await;
+            let answer = refusal_of(&refused);
+            assert_eq!(
+                answer,
+                invalid_parameters(),
+                "case {operation} on {case:?}: the request must be refused as the recordings \
+                 of this operation state, got {answer:?}"
+            );
+            assert!(
+                !answer.message.contains(arn.as_str()),
+                "case {operation} on {case:?}: the sentence is fixed text, so it must not \
+                 echo the ARN the request carried, got {answer:?}"
+            );
+        }
+    }
+
+    // No refusal above wrote: every gateway created here was deleted by this test and
+    // nothing else reached the store.
+    assert_eq!(
+        gateway_count(&engine),
+        0,
+        "neither a served call nor a refused one may leave a record behind"
     );
 }

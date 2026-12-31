@@ -25,6 +25,7 @@ use ::service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontro
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::{
     self as package, PackageModule, ReadBudget,
 };
+use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::python::MountedStorage;
 
 use control_plane::ops::types::{AgentRuntimeArtifact, Code, FilesystemConfiguration, S3Location};
 
@@ -60,6 +61,10 @@ pub struct DeployedAgent {
     pub entry_point: Vec<String>,
     /// The environment the deployed code runs with, as the runtime version configures it.
     pub environment: BTreeMap<String, String>,
+    /// `AgentRuntimeVersion$roleArn`: the EXECUTION ROLE the agent runs as, which is the
+    /// identity every AWS call the deployed code makes is made by
+    /// ([`super::agent_environment`]).
+    pub role_arn: String,
     /// The `capacityProviderId` of the capacity provider this version runs its sessions on
     /// (`AgentRuntimeVersion$capacityProviderConfiguration`), or `None` for a version that
     /// runs on the compute AgentCore manages without one — which is what decides whether an
@@ -76,6 +81,18 @@ pub struct DeployedAgent {
     /// A configured filesystem is part of the runtime's own filesystem, so these directories
     /// are there for anything running in it whether or not a call has written under them yet.
     pub mount_paths: Vec<String>,
+    /// The CAPACITY PROVIDER VOLUMES this version mounts, as `(volumeName, mountPath)` in the
+    /// order the deployment lists them: "this references a persistent volume by its logical
+    /// name, as defined in the capacity provider's list of volumes" (source: smithy_query
+    /// query="shape" shape="CapacityProviderVolumeConfiguration" on the control plane's
+    /// model).
+    ///
+    /// They are the mounts the service PROVISIONS storage of the account's own for — "the
+    /// service creates persistent volumes when a session first launches"
+    /// (`EbsVolumeConfiguration`) — so an invocation that establishes a session on such a
+    /// runtime provisions one Amazon EBS volume per entry
+    /// ([`super::provision_capacity_provider_session`]).
+    pub capacity_provider_volumes: Vec<(String, String)>,
 }
 
 /// Where every filesystem `version` is configured with is mounted.
@@ -91,6 +108,77 @@ fn configured_mount_paths(version: &control_plane::state::AgentRuntimeVersionRec
             FilesystemConfiguration::s3BucketMount(bucket) => bucket.mount_path.clone(),
         })
         .filter(|path| !path.is_empty())
+        .collect()
+}
+
+/// The capacity provider volumes `version` mounts, as `(volumeName, mountPath)`
+/// ([`DeployedAgent::capacity_provider_volumes`]).
+fn configured_volume_mounts(
+    version: &control_plane::state::AgentRuntimeVersionRecord,
+) -> Vec<(String, String)> {
+    version
+        .filesystem_configurations
+        .iter()
+        .filter_map(|configuration| match configuration {
+            FilesystemConfiguration::capacityProviderVolume(volume) => {
+                Some((volume.volume_name.clone(), volume.mount_path.clone()))
+            }
+            _ => None,
+        })
+        .filter(|(name, path)| !name.is_empty() && !path.is_empty())
+        .collect()
+}
+
+/// The filesystems `deployed` mounts into the runtime, as the execution environment serving an
+/// invocation mounts them: each at its own `mountPath`, as large as the storage behind it.
+///
+/// `volumes` are the PERSISTENT VOLUMES the session was provisioned, as `(volume name, size in
+/// bytes)` read off the volumes Amazon EBS really holds
+/// ([`super::provision_capacity_provider_session`]), so a mount of one reports the size of the
+/// volume the account holds rather than a figure composed here. A filesystem whose own size
+/// nothing states — the session storage AgentCore manages, a mount of another service's
+/// namespace — is as large as what one invocation of the agent may hold at all
+/// ([`super::agent_run_budget`]), which is this emulator's own bound on the storage such a
+/// filesystem is served out of.
+///
+/// A mount of ANOTHER SERVICE's namespace (`s3FilesAccessPoint`, `s3BucketMount`,
+/// `efsAccessPoint`) is mounted EMPTY: what such a mount holds is the objects or the files that
+/// service holds, and this plane reads none of them — so what the agent finds there is what the
+/// session itself has written under it, and nothing is claimed about the namespace behind it.
+/// Serving one of those mounts out of its owning component is a capability of its own, filed as
+/// the issue for whichever of them a client reads.
+///
+/// A `capacityProviderVolume` whose volume the account does NOT hold is mounted nowhere at all:
+/// the storage behind that mount point is the volume, so a path served in its place would be a
+/// filesystem nothing stands behind — the agent then finds no such directory, exactly as it
+/// finds none for a filesystem the deployment configured none of.
+#[must_use]
+pub fn agent_mounts(deployed: &DeployedAgent, volumes: &[(String, u64)]) -> Vec<MountedStorage> {
+    deployed
+        .mount_paths
+        .iter()
+        .filter_map(|mount_path| {
+            let volume_name = deployed
+                .capacity_provider_volumes
+                .iter()
+                .find(|(_, path)| path == mount_path)
+                .map(|(volume_name, _)| volume_name);
+            let size_bytes = match volume_name {
+                // A mount of a persistent volume is as large as the volume the account holds,
+                // and is no mount at all where it holds none.
+                Some(volume_name) => {
+                    volumes
+                        .iter()
+                        .find(|(named, _)| named == volume_name)
+                        .map(|(_, size_bytes)| *size_bytes)?
+                }
+                None => super::agent_run_budget().ephemeral_bytes,
+            };
+            Some(MountedStorage {
+                path: mount_path.clone(),
+                size_bytes,
+            })
+        })
         .collect()
 }
 
@@ -141,8 +229,10 @@ pub fn deployed_agent<Eng: Send + Sync + 'static>(
                 runtime: configuration.runtime.clone(),
                 entry_point: configuration.entry_point.clone(),
                 environment: version.environment_variables.clone(),
+                role_arn: version.role_arn.clone(),
                 capacity_provider_id: version.capacity_provider_id().map(str::to_string),
                 mount_paths: configured_mount_paths(version),
+                capacity_provider_volumes: configured_volume_mounts(version),
             })
         }
         AgentRuntimeArtifact::containerConfiguration(configuration) => {

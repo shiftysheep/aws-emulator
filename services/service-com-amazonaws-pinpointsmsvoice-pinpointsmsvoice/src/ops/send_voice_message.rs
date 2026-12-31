@@ -187,13 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // There is no message without a recipient, and `DestinationPhoneNumber`'s shape is
         // `NonEmptyString`, so a blank or absent destination is a parameter this service's
-        // validation cannot use. `OriginationPhoneNumber` targets that same shape but is
-        // optional, so binding nothing is served (the request simply names no origination
-        // number) while a blank value is refused like any other unusable one. Each value
-        // is recorded EXACTLY as sent — trimming is only how blankness is detected.
-        let destination = input
-            .destination_phone_number
-            .filter(|number| super::types::member_form::is_non_empty_string(number));
+        // validation cannot use — the one reading `member_form::needed_member` states for
+        // every member this service needs a value for. `OriginationPhoneNumber` targets that
+        // same shape but is optional, so binding nothing is served (the request simply names
+        // no origination number) while a blank value is refused like any other unusable one,
+        // which is that module's other reader. Each value is recorded EXACTLY as sent —
+        // trimming is only how blankness is detected.
+        let destination = super::types::member_form::needed_member(
+            input.destination_phone_number,
+            super::types::member_form::is_non_empty_string,
+        );
 
         // `VoiceMessageContent` holds one message body of one kind: exactly one of
         // `PlainTextMessage`, `SSMLMessage` and `CallInstructionsMessage`. None of them
@@ -233,10 +236,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // phone numbers — and under the member name the model gives it, which is the
             // same `Text` in all three bodies.
             unusable_text.map(|why| ("Text", why)),
-            destination.is_none().then_some((
-                "DestinationPhoneNumber",
-                super::types::refusal_wording::Unusable::Unreadable,
-            )),
+            destination
+                .as_ref()
+                .err()
+                .map(|why| ("DestinationPhoneNumber", *why)),
             super::types::member_form::unusable_optional_member(
                 input.origination_phone_number.as_deref(),
                 super::types::member_form::is_non_empty_string,
@@ -248,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .collect();
 
         let destination = match destination {
-            Some(number) if unusable.is_empty() => number,
+            Ok(number) if unusable.is_empty() => number,
             // Any of those parameters unusable: ONE refusal, reporting every one of them.
             _ => {
                 let message = super::types::refusal_wording::unusable_parameters(&unusable)

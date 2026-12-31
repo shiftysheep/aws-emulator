@@ -421,6 +421,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A new entry has no associated access policies: each one is written by
             // an `AssociateAccessPolicy` call.
             associated_policies: BTreeMap::new(),
+            // The caller filed this entry itself, so it is not the grant Amazon EKS
+            // keeps for a capability's role
+            // ([`crate::state::AccessEntryRecord::capability_owner`]).
+            capability_owner: None,
         };
 
         let access_entry = record.to_access_entry();

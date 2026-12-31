@@ -1957,9 +1957,13 @@ const ABSENT_RESOURCE_ID: &str = "a1b2c3d4-5678-90ab-cdef-eeeeeeee1111";
 /// 400 the request could have earned.
 #[derive(Debug, Clone, Copy)]
 enum Expected {
-    /// The sentence AWS builds from an `AttributePath` an update does not own
+    /// The sentence AWS builds from an `AttributePath` naming no attribute the resource has
     /// (`identitystore::state::unsupported_attribute_path_message`).
     UnsupportedPath(&'static str),
+    /// The sentence AWS builds from an `AttributePath` naming an attribute the resource HAS
+    /// but an update cannot change
+    /// (`identitystore::state::immutable_attribute_path_message`).
+    ImmutablePath(&'static str),
     /// A value-level refusal, which names the attribute path whose value it read.
     PathIsNamed(&'static str),
     /// The reserved-name rule, which states the rule and echoes nothing a caller sent
@@ -1976,6 +1980,14 @@ impl Expected {
                 assert_eq!(
                     message, sentence,
                     "case {case:?}: expected the refusal of the path {path:?}, got {message:?}"
+                );
+            }
+            Self::ImmutablePath(path) => {
+                let sentence = identitystore::state::immutable_attribute_path_message(path);
+                assert_eq!(
+                    message, sentence,
+                    "case {case:?}: expected the refusal of an update of {path:?}, got \
+                     {message:?}"
                 );
             }
             Self::PathIsNamed(path) => assert!(
@@ -2016,7 +2028,7 @@ fn request_only_invalid_operations() -> Vec<(&'static str, Value, Expected)> {
         (
             "a path the service mints",
             set("revision", json!("7")),
-            Expected::UnsupportedPath("revision"),
+            Expected::ImmutablePath("revision"),
         ),
         (
             "a number where a string belongs",
@@ -2239,20 +2251,22 @@ async fn an_operation_this_service_cannot_apply_is_refused_before_any_identifier
 /// The two operations that take the IDENTICAL `AttributeOperation` input answer one
 /// request-only refusal the same way.
 ///
-/// The rule: the refusal an `AttributePath` neither resource owns earns is resolved from
-/// the request alone, so `UpdateUser` and `UpdateGroup` both answer it — with the one
-/// sentence AWS builds from the requested path — against an id no create minted.
+/// The rule: the refusal an `AttributePath` neither resource lets an update write earns is
+/// resolved from the request alone, so `UpdateUser` and `UpdateGroup` both answer it — with
+/// the one sentence AWS builds from the requested path, for the class that path falls in —
+/// against an id no create minted.
 #[tokio::test]
 async fn both_update_operations_refuse_an_unowned_path_against_an_id_no_create_minted() {
     let router = emulator();
-    // Paths NEITHER a user nor a group has: an attribute of no resource, a path into a
-    // multi-valued attribute, the service-minted revision and the provider-issued
-    // external ids.
-    for path in [
-        "nosuchattribute",
-        "emails.value",
-        "revision",
-        "externalIds",
+    // `true` where BOTH resources declare the attribute and let no update change it — the
+    // service-minted revision and the provider-issued external ids — against paths neither
+    // resource has at all: an attribute of no resource, and a path into a multi-valued
+    // attribute.
+    for (path, declared) in [
+        ("nosuchattribute", false),
+        ("emails.value", false),
+        ("revision", true),
+        ("externalIds", true),
     ] {
         let mut messages = Vec::new();
         for (operation, identifier_member) in
@@ -2268,7 +2282,10 @@ async fn both_update_operations_refuse_an_unowned_path_against_an_id_no_create_m
                 refused(&router, operation, body, 400, "ValidationException", &case).await;
             messages.push(error_message(&refusal));
         }
-        let sentence = identitystore::state::unsupported_attribute_path_message(path);
+        let sentence = match declared {
+            true => identitystore::state::immutable_attribute_path_message(path),
+            false => identitystore::state::unsupported_attribute_path_message(path),
+        };
         for message in &messages {
             assert_eq!(
                 *message, sentence,
@@ -3582,5 +3599,172 @@ async fn a_container_inside_the_modelled_entry_count_is_accepted_at_every_door()
             let described = describe(&router, &user, case).await;
             assert_member(&described, member, value, case);
         }
+    }
+}
+
+/// One path a request may name, and whether the resource DECLARES that attribute.
+///
+/// `declared` is `true` where the resource HAS the attribute and no update may change it,
+/// so the refusal is about the UPDATE rather than about the path being unknown.
+struct PathClassCase {
+    case: &'static str,
+    path: &'static str,
+    declared: bool,
+}
+
+/// The sentence this service refuses `path` with, given whether the resource declares it.
+fn path_class_sentence(path: &str, declared: bool) -> String {
+    match declared {
+        true => identitystore::state::immutable_attribute_path_message(path),
+        false => identitystore::state::unsupported_attribute_path_message(path),
+    }
+}
+
+/// RULE: an `AttributePath` naming an attribute the resource DECLARES but an update cannot
+/// change — an identifier, a value this service maintains, or one the identity provider owns
+/// — is refused for the UPDATE it asks for ("Updates for AttributePath: <path> is not
+/// supported"); one naming no attribute of that resource at all is refused as the unknown
+/// path it is ("Invalid Attribute Path: <path> does not support in schema"). Which
+/// attributes a resource has is what `DescribeUser` / `DescribeGroup` report
+/// (`smithy_query(query="operation",operation="DescribeUser,DescribeGroup")`).
+///
+/// The rows span both classes for each of the two operations that take `Operations`, over
+/// paths the issue did not cite (a user's `updatedBy`, a sub-path of an attribute it does
+/// have, a user attribute asked of a group), in either case of the first letter; and nothing
+/// a refused request asked for is applied.
+#[tokio::test]
+async fn an_unappliable_path_is_refused_in_the_class_that_path_falls_in() {
+    let router = emulator();
+    let seed = "attribute path classes";
+    let user = create_user(&router, json!({ "UserName": user_name(seed, 0) }), seed).await;
+    let before = describe(&router, &user, seed).await;
+
+    for PathClassCase {
+        case,
+        path,
+        declared,
+    } in [
+        PathClassCase {
+            case: "the user's own id",
+            path: "userId",
+            declared: true,
+        },
+        PathClassCase {
+            case: "the same attribute spelled with a capital",
+            path: "UserId",
+            declared: true,
+        },
+        PathClassCase {
+            case: "an audit member the service stamps",
+            path: "updatedBy",
+            declared: true,
+        },
+        PathClassCase {
+            case: "the external ids the identity provider owns",
+            path: "externalIds",
+            declared: true,
+        },
+        PathClassCase {
+            case: "a sub-path of an attribute the user does have",
+            path: "timezone.offset",
+            declared: false,
+        },
+        PathClassCase {
+            case: "an attribute no user has",
+            path: "favouriteColour",
+            declared: false,
+        },
+    ] {
+        let refusal = refused(
+            &router,
+            "UpdateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserId": user.clone(),
+                "Operations": [{ "AttributePath": path, "AttributeValue": "x" }],
+            }),
+            400,
+            "ValidationException",
+            case,
+        )
+        .await;
+        assert_eq!(
+            error_message(&refusal),
+            path_class_sentence(path, declared),
+            "case {case:?}: expected the sentence of the path's own class, got {refusal}"
+        );
+        assert_eq!(
+            describe(&router, &user, case).await,
+            before,
+            "case {case:?}: expected the refused update to change nothing"
+        );
+    }
+
+    // The group side of the same rule, against the resource whose attributes differ.
+    let created = ok(
+        &router,
+        "CreateGroup",
+        json!({ "IdentityStoreId": STORE, "DisplayName": "attribute-path-classes" }),
+        seed,
+    )
+    .await;
+    let group = string(&created, "GroupId", seed);
+    let describe_group = json!({ "IdentityStoreId": STORE, "GroupId": group.clone() });
+    let before = ok(&router, "DescribeGroup", describe_group.clone(), seed).await;
+
+    for PathClassCase {
+        case,
+        path,
+        declared,
+    } in [
+        PathClassCase {
+            case: "the group's own id",
+            path: "groupId",
+            declared: true,
+        },
+        PathClassCase {
+            case: "an audit member the service stamps",
+            path: "updatedAt",
+            declared: true,
+        },
+        PathClassCase {
+            case: "the store the group lives in",
+            path: "identityStoreId",
+            declared: true,
+        },
+        PathClassCase {
+            case: "a user attribute a group does not have",
+            path: "nickName",
+            declared: false,
+        },
+        PathClassCase {
+            case: "an attribute no group has",
+            path: "favouriteColour",
+            declared: false,
+        },
+    ] {
+        let refusal = refused(
+            &router,
+            "UpdateGroup",
+            json!({
+                "IdentityStoreId": STORE,
+                "GroupId": group.clone(),
+                "Operations": [{ "AttributePath": path, "AttributeValue": "x" }],
+            }),
+            400,
+            "ValidationException",
+            case,
+        )
+        .await;
+        assert_eq!(
+            error_message(&refusal),
+            path_class_sentence(path, declared),
+            "case {case:?}: expected the sentence of the path's own class, got {refusal}"
+        );
+        assert_eq!(
+            ok(&router, "DescribeGroup", describe_group.clone(), case).await,
+            before,
+            "case {case:?}: expected the refused update to change nothing"
+        );
     }
 }

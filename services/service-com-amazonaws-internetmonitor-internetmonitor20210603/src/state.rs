@@ -241,7 +241,10 @@ pub struct MonitorRecord {
     /// empty configuration rather than no configuration at all, so `GetMonitor` reports
     /// the structure whether or not a call has filled it in.
     pub internet_measurements_log_delivery: InternetMeasurementsLogDelivery,
-    /// `HealthEventsConfig`.
+    /// `HealthEventsConfig`, as the call that stored it carried it: a monitor nothing has
+    /// configured carries no configuration at all, and a configuration carries only the
+    /// members its own call named, so what a read reports is the configuration this record
+    /// holds and never a member the caller never set.
     pub health_events_config: Option<HealthEventsConfig>,
 }
 
@@ -868,8 +871,8 @@ pub fn internet_event_arn(event_id: &str) -> String {
 }
 
 /// The resource path an internet event is identified by: the resource half of
-/// [`internet_event_arn`], and what [`invalid_resource_id_message`] names it with, so the
-/// ARN and the refusal that names the same event cannot spell it differently.
+/// [`internet_event_arn`]. It is an ARN segment and nothing else — no message of this
+/// service states it, because the resource-key form is not part of the API.
 pub fn internet_event_resource_path(event_id: &str) -> String {
     format!("internet-event/{event_id}")
 }
@@ -988,6 +991,16 @@ pub const INVALID_TIME_WINDOW_MESSAGE: &str = "Invalid time window specified";
 /// [`crate::service::addressed_monitor`].
 pub const INVALID_MONITOR_NAME_MESSAGE: &str = "Monitor name contains invalid characters";
 
+/// The message this service words an internet event's id whose characters fall outside the
+/// set the model's `InternetEventId` pattern declares with, carried by the modelled
+/// `ValidationException` (HTTP 400).
+///
+/// Fixed text, like [`INVALID_MONITOR_NAME_MESSAGE`], and lower-cased as Internet Monitor
+/// words this one: it states the class of the failure — the id carries a character an event
+/// id cannot — and interpolates neither the rejected id, nor the pattern, nor a member
+/// name. Where it applies is [`crate::service::addressed_internet_event`].
+pub const INVALID_INTERNET_EVENT_ID_MESSAGE: &str = "invalid internet event id";
+
 /// The message `ListInternetEvents` words a page size outside the range its own page-size
 /// member publishes with, carried by the modelled `ValidationException` (HTTP 400).
 ///
@@ -1055,6 +1068,88 @@ pub fn percentage_out_of_range_message(member_path: &str, closing: char, value: 
     )
 }
 
+/// The sentence refusing the first health-event percentage `config` carries that this
+/// service will not store, or `None` when every percentage it carries is one this service
+/// stores.
+///
+/// ONE walk of the configuration for every operation whose body carries one
+/// (`CreateMonitor`, `UpdateMonitor`), so the two cannot measure the same member
+/// differently. The configuration's own thresholds are measured before those of the local
+/// configurations under it, in the order the model declares them, so a request carrying
+/// several such values is refused on the first of them
+/// (`smithy_query(query="shape",shape="HealthEventsConfig,LocalHealthEventsConfig")`).
+///
+/// A value the PUBLISHED range does not admit never reaches here: the framework's boundary
+/// walk refuses it ahead of the handler as the input-validation failure this service words
+/// with [`INVALID_REQUEST_BODY_MESSAGE`], so what is left to measure is the narrower bound
+/// this service stores by ([`stored_percentage`]).
+///
+/// It is judged INSIDE the handler, after the operation has resolved the resource its
+/// request addresses: the resource a request is addressed to is resolved before the VALUE of
+/// any body member is judged, so a request naming a monitor this endpoint holds no record of
+/// is answered as that absence whatever its body carries.
+pub fn health_events_percentage_violation(
+    config: &crate::ops::types::HealthEventsConfig,
+) -> Option<String> {
+    let refused = |value: f64| modelled_percentage(value) && !stored_percentage(value);
+    // A threshold the configuration does not carry has no value to measure: the member is
+    // unset, which is not a percentage this walk judges.
+    let thresholds: [(&str, Option<f64>, char); 2] = [
+        (
+            "AvailabilityScoreThreshold",
+            config.availability_score_threshold,
+            PERCENTAGE_MAX_EXCLUDED,
+        ),
+        (
+            "PerformanceScoreThreshold",
+            config.performance_score_threshold,
+            PERCENTAGE_MAX_EXCLUDED,
+        ),
+    ];
+    for (member, carried, closing) in thresholds {
+        if let Some(value) = carried.filter(|value| refused(*value)) {
+            return Some(percentage_out_of_range_message(member, closing, value));
+        }
+    }
+    let locals: [(&str, Option<&crate::ops::types::LocalHealthEventsConfig>); 2] = [
+        (
+            "AvailabilityLocalHealthEventsConfig",
+            config.availability_local_health_events_config.as_ref(),
+        ),
+        (
+            "PerformanceLocalHealthEventsConfig",
+            config.performance_local_health_events_config.as_ref(),
+        ),
+    ];
+    for (name, carried) in locals {
+        let Some(carried) = carried else {
+            continue;
+        };
+        let members: [(&str, f64, char); 2] = [
+            (
+                "HealthScoreThreshold",
+                carried.health_score_threshold,
+                PERCENTAGE_MAX_EXCLUDED,
+            ),
+            (
+                "MinTrafficImpact",
+                carried.min_traffic_impact,
+                PERCENTAGE_MAX_INCLUDED,
+            ),
+        ];
+        for (member, value, closing) in members {
+            if refused(value) {
+                return Some(percentage_out_of_range_message(
+                    &format!("{name}.{member}"),
+                    closing,
+                    value,
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Refuse a time window whose start instant lies after its end instant, which selects no
 /// instant at all.
 ///
@@ -1080,12 +1175,38 @@ pub fn ordered_time_window(start: Option<f64>, end: Option<f64>) -> Result<(), V
 /// account (`health-event/<MonitorName>/<EventId>` for a health event,
 /// `monitor/<MonitorName>` for a monitor).
 ///
-/// One rule for every operation whose addressed resource is NOT the monitor the request
-/// names — one reached through a monitor, or an internet event
-/// ([`internet_event_resource_path`]) — so they cannot word the same refusal differently.
+/// One rule for every operation whose addressed resource is a child of the monitor the
+/// request reaches it through, so they cannot word the same refusal differently. An
+/// INTERNET event is not such a resource — it belongs to no account and is reached through
+/// no monitor — so a lookup that misses one is the not-found condition
+/// [`internet_event_not_found_message`] words, not this one.
 pub fn invalid_resource_id_message(resource_path: &str) -> String {
     format!("resourceID is invalid: {resource_path}")
 }
+
+/// The message a read of ONE internet event the feed does not hold is refused with,
+/// carried by the modelled `ResourceNotFoundException` (HTTP 404): fixed text naming the
+/// member the request addressed the event by, plus the `EventId` the request carried
+/// verbatim.
+///
+/// An internet event is a global observation of the public internet, not a resource an
+/// account holds, so a well-formed `EventId` (`InternetEventId`, `@pattern`
+/// `^[a-zA-Z0-9-]+$`) the feed holds no event for names nothing rather than being
+/// malformed: the lookup MISSES, which is the not-found condition this service's 404
+/// shape reports, and the id can become resolvable as the feed moves on.
+pub fn internet_event_not_found_message(event_id: &str) -> String {
+    format!("No item found for eventId={event_id}")
+}
+
+/// The message the tag plane words an ARN that resolves to no resource of this service
+/// with, carried by the modelled `NotFoundException` (HTTP 404).
+///
+/// Fixed text, like [`INVALID_REQUEST_BODY_MESSAGE`]: the tag plane states the class of
+/// the failure — the resource the ARN names is not there — and interpolates neither the
+/// ARN, nor the monitor's name, nor anything else from the request or from state. One rule
+/// for every tagging operation (`ListTagsForResource`, `TagResource`, `UntagResource`), so
+/// none of them can word the same refusal differently.
+pub const TAGGED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 
 /// The resource path a monitor is identified by inside an account: the resource half of
 /// [`monitor_arn`], and what [`monitor_not_found_message`] and
@@ -1146,4 +1267,180 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsInternetmonitorInternetmonitor20210603State>)
+}
+
+#[cfg(test)]
+mod health_event_percentages {
+    use super::*;
+    use crate::ops::types::{HealthEventsConfig, LocalHealthEventsConfig};
+
+    /// Where in the configuration one row puts the percentage under test.
+    #[derive(Clone, Copy, Debug)]
+    enum Carrier {
+        AvailabilityScoreThreshold,
+        PerformanceScoreThreshold,
+        AvailabilityLocalHealthScore,
+        AvailabilityLocalMinTrafficImpact,
+        PerformanceLocalHealthScore,
+        PerformanceLocalMinTrafficImpact,
+    }
+
+    impl Carrier {
+        /// The member path a refusal names for this carrier.
+        fn path(self) -> &'static str {
+            match self {
+                Self::AvailabilityScoreThreshold => "AvailabilityScoreThreshold",
+                Self::PerformanceScoreThreshold => "PerformanceScoreThreshold",
+                Self::AvailabilityLocalHealthScore => {
+                    "AvailabilityLocalHealthEventsConfig.HealthScoreThreshold"
+                }
+                Self::AvailabilityLocalMinTrafficImpact => {
+                    "AvailabilityLocalHealthEventsConfig.MinTrafficImpact"
+                }
+                Self::PerformanceLocalHealthScore => {
+                    "PerformanceLocalHealthEventsConfig.HealthScoreThreshold"
+                }
+                Self::PerformanceLocalMinTrafficImpact => {
+                    "PerformanceLocalHealthEventsConfig.MinTrafficImpact"
+                }
+            }
+        }
+
+        /// How a refusal closes this member's interval: a health SCORE stops below the whole
+        /// 100%, and the share of traffic a local event needs is stated as reaching it.
+        fn closing(self) -> char {
+            match self {
+                Self::AvailabilityLocalMinTrafficImpact | Self::PerformanceLocalMinTrafficImpact => {
+                    PERCENTAGE_MAX_INCLUDED
+                }
+                _ => PERCENTAGE_MAX_EXCLUDED,
+            }
+        }
+
+        /// A configuration carrying `value` under this carrier and nothing else.
+        fn config(self, value: f64) -> HealthEventsConfig {
+            let local = |score: f64, impact: f64| LocalHealthEventsConfig {
+                status: None,
+                health_score_threshold: score,
+                min_traffic_impact: impact,
+            };
+            let mut config = HealthEventsConfig::default();
+            match self {
+                Self::AvailabilityScoreThreshold => {
+                    config.availability_score_threshold = Some(value);
+                }
+                Self::PerformanceScoreThreshold => {
+                    config.performance_score_threshold = Some(value);
+                }
+                Self::AvailabilityLocalHealthScore => {
+                    config.availability_local_health_events_config = Some(local(value, 0.0));
+                }
+                Self::AvailabilityLocalMinTrafficImpact => {
+                    config.availability_local_health_events_config = Some(local(0.0, value));
+                }
+                Self::PerformanceLocalHealthScore => {
+                    config.performance_local_health_events_config = Some(local(value, 0.0));
+                }
+                Self::PerformanceLocalMinTrafficImpact => {
+                    config.performance_local_health_events_config = Some(local(0.0, value));
+                }
+            }
+            config
+        }
+    }
+
+    /// Every member of the configuration that carries a percentage, including the ones no
+    /// recorded request names
+    /// (`smithy_query(query="shape",shape="HealthEventsConfig,LocalHealthEventsConfig")`).
+    const EVERY_CARRIER: [Carrier; 6] = [
+        Carrier::AvailabilityScoreThreshold,
+        Carrier::PerformanceScoreThreshold,
+        Carrier::AvailabilityLocalHealthScore,
+        Carrier::AvailabilityLocalMinTrafficImpact,
+        Carrier::PerformanceLocalHealthScore,
+        Carrier::PerformanceLocalMinTrafficImpact,
+    ];
+
+    /// RULE: one walk refuses a health-event percentage exactly when the range the model
+    /// publishes admits it and this service will not store it, whichever member carries it,
+    /// and the sentence names that member's path, the interval its values lie in and the
+    /// rejected value.
+    ///
+    /// The rows span both bounds of the published range, values inside it, the first value
+    /// this service will not store and values outside the published range (which the
+    /// framework's own walk refuses ahead of the handler, so this walk states nothing about
+    /// them).
+    #[test]
+    fn every_health_event_percentage_is_measured_against_the_same_bounds() {
+        // (the value, whether this walk refuses it)
+        let values = [
+            (PERCENTAGE_MIN, false),
+            (0.5_f64, false),
+            (50.0, false),
+            (99.999, false),
+            (PERCENTAGE_MAX, true),
+            (100.5, false),
+            (1000.0, false),
+            (-0.5, false),
+            (-100.0, false),
+        ];
+
+        for carrier in EVERY_CARRIER {
+            for (value, refused) in values {
+                let case = format!("{}={value}", carrier.path());
+                let actual = health_events_percentage_violation(&carrier.config(value));
+                assert_eq!(
+                    actual.is_some(),
+                    refused,
+                    "case {case:?}: expected refused={refused}, got {actual:?}"
+                );
+                if let Some(sentence) = actual {
+                    let expected = percentage_out_of_range_message(
+                        carrier.path(),
+                        carrier.closing(),
+                        value,
+                    );
+                    assert_eq!(
+                        sentence, expected,
+                        "case {case:?}: expected {expected:?}, got {sentence:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: a configuration whose every percentage is one this service stores is not
+    /// refused, and one carrying several it will not store is refused on the FIRST of them,
+    /// in the order the model declares the members.
+    #[test]
+    fn a_stored_configuration_passes_and_the_first_refused_member_answers() {
+        let nothing = health_events_percentage_violation(&HealthEventsConfig::default());
+        assert!(
+            nothing.is_none(),
+            "case \"a configuration carrying no percentage at all\": expected no refusal, got \
+             {nothing:?}"
+        );
+
+        let mut both = Carrier::AvailabilityScoreThreshold.config(PERCENTAGE_MAX);
+        both.performance_score_threshold = Some(PERCENTAGE_MAX);
+        both.performance_local_health_events_config = Some(LocalHealthEventsConfig {
+            status: None,
+            health_score_threshold: PERCENTAGE_MAX,
+            min_traffic_impact: PERCENTAGE_MAX,
+        });
+        let first = health_events_percentage_violation(&both);
+        assert_eq!(
+            first.as_deref(),
+            Some(
+                percentage_out_of_range_message(
+                    Carrier::AvailabilityScoreThreshold.path(),
+                    PERCENTAGE_MAX_EXCLUDED,
+                    PERCENTAGE_MAX,
+                )
+                .as_str()
+            ),
+            "case \"several refused members\": expected the first the model declares, got \
+             {first:?}"
+        );
+    }
 }

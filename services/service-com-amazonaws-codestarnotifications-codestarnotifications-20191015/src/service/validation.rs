@@ -57,9 +57,12 @@
 //!
 //! That ceiling is the one thing of this module every OTHER text of this service shares: a
 //! sentence a handler words about a value the request carried — an authorization refusal, an
-//! absent resource, an absent rule, a refused page token (`crate::state`) — quotes the same
-//! member of the same request, so it asks [`quoted_submitted_value`] too, and no request can
-//! draw a longer message out of this service through a handler than through the walk.
+//! absent resource, an absent rule, a refused page token, a target type the service does not
+//! publish, the per-region rule bound (`crate::state`) — quotes the same member of the same
+//! request, so it asks [`quoted_submitted_value`] too, and no request can draw a longer
+//! message out of this service through a handler than through the walk. A member the model
+//! bounds by a `@pattern` alone, with no `@length`, is where that matters: the walk admits a
+//! value of any size, so the sentence is the only thing holding it.
 //!
 //! A violation class this module has no wording for declines the WHOLE refusal (`None`),
 //! which keeps the framework's own sentence rather than inventing one: [`ViolationKind`]
@@ -158,10 +161,11 @@ fn envelope(violations: &[Violation]) -> Option<String> {
 /// The ONE place this service states that ceiling, so every text it answers a caller with
 /// holds what it quotes of one submitted value to the same figure: the clause this module
 /// words for a member the boundary walk no longer judges ([`pattern_refusal`]), and the
-/// sentences a HANDLER words about the same member ([`crate::state`]) — an authorization
-/// refusal, an absent resource, an absent rule, a refused page token. Otherwise one request
-/// draws a longer body out of this service through a handler than through the walk, and two
-/// answers to one and the same submitted value report it differently.
+/// sentences a HANDLER words about a value of its own ([`crate::state`]) — an authorization
+/// refusal, an absent resource, an absent rule, a refused page token, a target type the
+/// service does not publish, the per-region rule bound. Otherwise one request draws a longer
+/// body out of this service through a handler than through the walk, and two answers to one
+/// and the same submitted value report it differently.
 ///
 /// The CHECK is always made against the value as submitted; only what the sentence carries
 /// is held.

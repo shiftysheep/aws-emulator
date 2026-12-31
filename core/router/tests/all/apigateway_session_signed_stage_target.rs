@@ -562,7 +562,7 @@ fn a_session_signed_invoke_the_gate_admits_is_served_its_proxy_integrations_run(
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 router.set_request_authentication(false);
@@ -745,7 +745,7 @@ fn a_session_signed_stage_invoke_is_decided_about_the_method_its_target_selects(
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
 

@@ -100,26 +100,39 @@ fn refusal(field: &str, meant: Option<&str>) -> String {
 /// either, and is reported without a member to suggest.
 /// The member sets are the invoked models' own, each read by the `smithy_query` the table
 /// stating them names (`state::integration::ADMITTED_PARAMETERS`).
+///
+/// Every template carries the members its call cannot be made without beside the mistyped
+/// field: a template that OWES a member is reported for that member alone
+/// (`crate::integration_required_parameters`), so a field this rule is about is reported
+/// only for a request that is otherwise one the call could be made with.
 fn unsupported() -> Vec<(&'static str, &'static str, Value, &'static str, Option<&'static str>)> {
     vec![
         (
             "a dropped character in a queue send's body",
             "arn:aws:states:::sqs:sendMessage",
-            json!({ "QueueUrl": "https://example.invalid/q", "MessageBdy": "hi" }),
+            json!({
+                "QueueUrl": "https://example.invalid/q",
+                "MessageBody": "hi",
+                "MessageBdy": "hi",
+            }),
             "MessageBdy",
             Some("MessageBody"),
         ),
         (
             "an added character in a queue send's destination",
             "arn:aws:states:::sqs:sendMessage",
-            json!({ "QueueUrll": "https://example.invalid/q", "MessageBody": "hi" }),
+            json!({
+                "QueueUrl": "https://example.invalid/q",
+                "QueueUrll": "https://example.invalid/q",
+                "MessageBody": "hi",
+            }),
             "QueueUrll",
             Some("QueueUrl"),
         ),
         (
             "a substituted character in a function invocation's name",
             "arn:aws:states:::lambda:invoke",
-            json!({ "FunctionNane": "greet", "Payload": {} }),
+            json!({ "FunctionName": "greet", "FunctionNane": "greet", "Payload": {} }),
             "FunctionNane",
             Some("FunctionName"),
         ),
@@ -133,21 +146,25 @@ fn unsupported() -> Vec<(&'static str, &'static str, Value, &'static str, Option
         (
             "the case of a character inside a publish's message",
             "arn:aws:states:::sns:publish",
-            json!({ "TopicArn": "arn:aws:sns:us-west-2:000000000000:news", "MEssage": "hi" }),
+            json!({
+                "TopicArn": "arn:aws:sns:us-west-2:000000000000:news",
+                "Message": "hi",
+                "MEssage": "hi",
+            }),
             "MEssage",
             Some("Message"),
         ),
         (
             "a dropped character in an item write's table",
             "arn:aws:states:::dynamodb:putItem",
-            json!({ "TabeName": "orders", "Item": {} }),
+            json!({ "TableName": "orders", "TabeName": "orders", "Item": {} }),
             "TabeName",
             Some("TableName"),
         ),
         (
             "a misspelling through the AWS SDK integration family",
             "arn:aws:states:::aws-sdk:dynamodb:putItem",
-            json!({ "TableName": "orders", "Itm": {} }),
+            json!({ "TableName": "orders", "Item": {}, "Itm": {} }),
             "Itm",
             Some("Item"),
         ),
@@ -155,6 +172,7 @@ fn unsupported() -> Vec<(&'static str, &'static str, Value, &'static str, Option
             "a misspelling of a nested execution's own member",
             "arn:aws:states:::states:startExecution",
             json!({
+                "StateMachineArn": "arn:aws:states:us-west-2:000000000000:stateMachine:child",
                 "StateMachineArnn": "arn:aws:states:us-west-2:000000000000:stateMachine:child",
                 "Input": {},
             }),
@@ -164,7 +182,7 @@ fn unsupported() -> Vec<(&'static str, &'static str, Value, &'static str, Option
         (
             "a misspelling of an event publication's entries",
             "arn:aws:states:::events:putEvents",
-            json!({ "Entires": [] }),
+            json!({ "Entries": [], "Entires": [] }),
             "Entires",
             Some("Entries"),
         ),
@@ -188,11 +206,10 @@ fn unsupported() -> Vec<(&'static str, &'static str, Value, &'static str, Option
 /// Every such field is refused where the definition is submitted, naming the member it
 /// was meant to be where it is a near miss of one.
 ///
-/// A row whose field drops a member the invoked operation REQUIRES earns a second subject
-/// for the member the request then owes, which is the other half of the same rule
-/// (`state::integration::REQUIRED_PARAMETERS`), so the subject this rule states is
-/// asserted inside the message and the whole message is pinned for a row that earns it
-/// alone.
+/// Every row's template carries the members its call cannot be made without, because a
+/// request that OWES one is reported for that member alone
+/// (`crate::integration_required_parameters`); the subject this rule states is asserted
+/// inside the message, and the whole message is pinned below for one misspelling alone.
 #[tokio::test]
 async fn a_field_naming_no_member_of_the_invoked_api_is_refused() {
     let emulator = Emulator::new();
@@ -229,6 +246,66 @@ async fn a_field_naming_no_member_of_the_invoked_api_is_refused() {
     assert_eq!(
         message, expected,
         "case \"one misspelling alone\": expected the message {expected:?}, got {message:?}"
+    );
+}
+
+/// A field naming no member of the call is reported only once the request carries every
+/// member that call cannot be made without: a template that OWES one is reported for the
+/// member it owes and for nothing else.
+///
+/// The two rows are the same misspelling of a REQUIRED member, in the template that then
+/// owes it and in the template that also writes the member correctly — the two sides of
+/// the rule, over one field.
+#[tokio::test]
+async fn a_field_naming_no_member_waits_for_the_members_the_call_owes() {
+    let emulator = Emulator::new();
+    let location = format!("/States/{STATE}/Parameters");
+    let owes = format!(
+        "{SCHEMA_VALIDATION_FAILED}: The field 'MessageBody' is required but was missing at \
+         {location}"
+    );
+
+    // The send's body is misspelled, so the request owes it: that member is the whole
+    // refusal, and the field that named no member of the send is not reported.
+    let definition = calling(
+        "arn:aws:states:::sqs:sendMessage",
+        json!({ "QueueUrl": "https://example.invalid/q", "MessageBdy": "hi" }),
+    );
+    let (status, code, message) = created(&emulator, "owed-before-unsupported", &definition).await;
+    let expected = format!("{INVALID_STATE_MACHINE_DEFINITION}: '{owes}'");
+    assert_eq!(
+        (status, code.as_str()),
+        (400, "InvalidDefinition"),
+        "case \"a misspelled required member\": expected 400 InvalidDefinition, got {status} \
+         {code} with {message:?}"
+    );
+    assert_eq!(
+        message, expected,
+        "case \"a misspelled required member\": expected {expected:?}, got {message:?}"
+    );
+
+    // The same field, beside the member written correctly: the request owes nothing, so
+    // the field that names no member of the send is what is reported.
+    let definition = calling(
+        "arn:aws:states:::sqs:sendMessage",
+        json!({
+            "QueueUrl": "https://example.invalid/q",
+            "MessageBody": "hi",
+            "MessageBdy": "hi",
+        }),
+    );
+    let (status, code, message) = created(&emulator, "unsupported-once-nothing-owed", &definition).await;
+    let expected = refusal("MessageBdy", Some("MessageBody"));
+    assert_eq!(
+        (status, code.as_str()),
+        (400, "InvalidDefinition"),
+        "case \"the same field beside the member it misspells\": expected 400 InvalidDefinition, \
+         got {status} {code} with {message:?}"
+    );
+    assert_eq!(
+        message, expected,
+        "case \"the same field beside the member it misspells\": expected {expected:?}, got \
+         {message:?}"
     );
 }
 

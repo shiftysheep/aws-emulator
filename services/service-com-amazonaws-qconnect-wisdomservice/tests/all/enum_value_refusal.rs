@@ -62,10 +62,6 @@ const ID: &str = "11111111-1111-1111-1111-111111111111";
 /// `range 1..100` and `ListKnowledgeBases`' `nextToken` is `len 1..4096`
 /// (`smithy_query(query="operation",operation="CreateAssistant,ListAssistants,ListKnowledgeBases")`).
 const NAME_MAX: usize = 255;
-/// `CreateQuickResponse`'s own `name` bound, which is NOT `Name`'s:
-/// `QuickResponseName` is `len 1..100`
-/// (`smithy_query(query="operation",operation="CreateQuickResponse")`).
-const QUICK_RESPONSE_NAME_MAX: usize = 100;
 const MAX_RESULTS_MIN: i64 = 1;
 const MAX_RESULTS_MAX: i64 = 100;
 const NEXT_TOKEN_MAX: usize = 4096;
@@ -323,22 +319,21 @@ async fn a_body_value_outside_a_modelled_enum_is_refused_by_the_layer_ahead_of_t
 ///
 /// The rows differ along what the rule generalises over: which bound is broken (a maximum
 /// and a minimum), the member's position (the request's top level, and nested inside a
-/// union and a structure), and the operation (implemented and still scaffolded).
+/// union and a structure), and the operation.
 #[tokio::test]
 async fn a_body_value_outside_a_modelled_length_bound_is_refused_by_the_same_layer() {
     let router = router();
 
     // The bounds are the model's own
     // (`smithy_query(query="operation",operation="CreateAssistant,CreateKnowledgeBase,CreateSession")`
-    // and `smithy_query(query="shape",shape="ClientToken,QuickResponseName,Tags,AppIntegrationsConfiguration")`:
-    // `Name` is `len 1..255`, `ClientToken` `len 1..4096`, `QuickResponseName`
-    // `len 1..100`, a `Tags` value `len 1..256` and `appIntegrationArn` `len 1..2048`).
-    // Every row breaks a `@length` bound and NOTHING else: `ClientToken`,
-    // `QuickResponseName` and a tag value carry no `@pattern` at all, and the two over-long
-    // values satisfy the `@pattern` of the member they sit at, so each row is a pure length
-    // refusal rather than a mixed one (which the controls below cover).
+    // and `smithy_query(query="shape",shape="ClientToken,Tags,AppIntegrationsConfiguration")`:
+    // `Name` is `len 1..255`, `ClientToken` `len 1..4096`, a `Tags` value `len 1..256` and
+    // `appIntegrationArn` `len 1..2048`).
+    // Every row breaks a `@length` bound and NOTHING else: `ClientToken` and a tag value
+    // carry no `@pattern` at all, and the two over-long values satisfy the `@pattern` of the
+    // member they sit at, so each row is a pure length refusal rather than a mixed one
+    // (which the controls below cover).
     let over_long_name = "x".repeat(NAME_MAX + 1);
-    let over_long_quick_response_name = "x".repeat(QUICK_RESPONSE_NAME_MAX + 1);
     let over_long_arn = format!(
         "arn:aws:appintegrations:{REGION}:123456789012:data-integration/{}",
         "a".repeat(APP_INTEGRATION_ARN_MAX)
@@ -359,6 +354,11 @@ async fn a_body_value_outside_a_modelled_length_bound_is_refused_by_the_same_lay
             vec!["clientToken".to_string()],
         ),
         (
+            // A tag value under the `Tags` value MINIMUM: the bound the resource-tagging
+            // layer holds a tag value to admits it, so this refusal is the body
+            // validator's. A value past the MAXIMUM is that layer's own, stated at the
+            // member it names the tags a request adds
+            // (`tests/all/tag_value_and_quick_response_refusals.rs`).
             "CreateAssistant with a tag value under the Tags value minimum (nested in a map)",
             "POST",
             "/assistants".to_string(),
@@ -385,26 +385,6 @@ async fn a_body_value_outside_a_modelled_length_bound_is_refused_by_the_same_lay
                 "sourceConfiguration.appIntegrations.appIntegrationArn".to_string(),
             ],
         ),
-        (
-            "CreateQuickResponse (scaffolded) with a name under its own Name minimum",
-            "POST",
-            format!("/knowledgeBases/{ID}/quickResponses"),
-            Some(json!({"name": "", "content": {"content": "hello"}})),
-            vec!["at 'name'".to_string()],
-        ),
-        (
-            "CreateQuickResponse (scaffolded) with a name past its own Name maximum",
-            "POST",
-            format!("/knowledgeBases/{ID}/quickResponses"),
-            Some(json!({
-                "name": over_long_quick_response_name.clone(),
-                "content": {"content": "hello"}
-            })),
-            vec![
-                over_long_quick_response_name.clone(),
-                QUICK_RESPONSE_NAME_MAX.to_string(),
-            ],
-        ),
     ];
 
     assert_refused(&router, rows).await;
@@ -412,9 +392,9 @@ async fn a_body_value_outside_a_modelled_length_bound_is_refused_by_the_same_lay
 
 /// RULE: a refused value cannot forge the error envelope around it, whichever layer
 /// refuses it — the body layer states nothing of the value at all, and the service's own
-/// refusal quotes it only as the clause's value half, under the framework's ceiling on how
-/// much of one value a message states — and a request breaking SEVERAL constraints is
-/// stated as that many validation errors, one clause each.
+/// refusal quotes it only as the clause's value half, as the request carried it and bounded
+/// by the shared ceiling on how much of one value a message states — and a request breaking
+/// SEVERAL constraints is stated as that many validation errors, one clause each.
 #[tokio::test]
 async fn a_refused_value_cannot_forge_the_error_envelope() {
     let router = router();
@@ -442,9 +422,10 @@ async fn a_refused_value_cannot_forge_the_error_envelope() {
          request, got {parsed}"
     );
 
-    // An over-long value carrying the same metacharacters is quoted back under the
-    // framework's own ceiling on how much of one value a message states, so the request
-    // cannot choose the response's length either.
+    // An over-long value carrying the same metacharacters is quoted back as the clause's
+    // value half — an AWS constraint clause states the value that broke the constraint as the
+    // request carried it — and the metacharacters are ESCAPED rather than interpreted, so the
+    // request cannot write a member of the envelope.
     let long_spoof = spoof.repeat(NAME_MAX);
     let (status, code, parsed) = call(
         &router,
@@ -467,8 +448,14 @@ async fn a_refused_value_cannot_forge_the_error_envelope() {
         message.contains(&format!(
             "at 'name' failed to satisfy constraint: Member must have length less than or \
              equal to {NAME_MAX}"
-        )) && !message.contains(long_spoof.as_str()),
-        "case {case:?}: expected the bounded length clause for 'name', got {message:?}"
+        )) && message.contains(long_spoof.as_str()),
+        "case {case:?}: expected the length clause for 'name' quoting the whole value, got \
+         {message:?}"
+    );
+    assert!(
+        parsed.get("Spoofed").is_none()
+            && parsed.get("__type").and_then(Value::as_str) != Some("Spoofed"),
+        "case {case:?}: the refused value may not forge a member of the envelope, got {parsed}"
     );
 
     // Two constraints broken by one request: two clauses, under the envelope's own plural

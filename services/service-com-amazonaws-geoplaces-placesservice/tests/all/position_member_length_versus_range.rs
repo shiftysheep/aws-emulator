@@ -49,16 +49,19 @@ fn field_names(call: &Call) -> Vec<String> {
 /// The sentence the service words the modelled `@length 2..2` with, for a list that
 /// is too SHORT and for one that is too long.
 fn length_rule(member: &str, bound: &str) -> String {
-    format!("'{member}' must have a length of at {bound} {POSITION_LENGTH}")
+    format!("'{member}' must have length at {bound} {POSITION_LENGTH}")
 }
 
-/// The sentence the service words the WGS 84 coordinate rule with: the member at
-/// fault followed by the range each of its two doubles had to be in.
-fn coordinate_rule(member: &str) -> String {
-    format!(
-        "'{member}' must be in World Geodetic System (WGS 84) format: longitude \
-         within [-180, 180] and latitude within [-90, 90]"
-    )
+/// The sentence the service words the COORDINATE rule with: the element at fault,
+/// named by its position in the pair, and the two degrees bounding the axis it
+/// carries (a longitude first, a latitude second).
+fn coordinate_rule(member: &str, index: usize) -> String {
+    let (low, high) = if index.is_multiple_of(2) {
+        (-180, 180)
+    } else {
+        (-90, 90)
+    };
+    format!("'{member}[{index}]' must be between {low} and {high}.")
 }
 
 /// Every request member a caller-supplied `Position` arrives on, at every operation
@@ -194,20 +197,20 @@ async fn a_position_of_the_wrong_length_is_told_the_length_rule() {
 #[tokio::test]
 async fn a_position_of_the_modelled_length_outside_the_range_is_told_the_coordinate_rule() {
     let emulator = Emulator::new();
-    for (case, pair) in [
-        ("longitude-past-east", json!([180.000_001, 10.0])),
-        ("longitude-past-west", json!([-180.000_001, 10.0])),
-        ("latitude-past-north", json!([10.0, 90.000_001])),
-        ("latitude-past-south", json!([10.0, -90.000_001])),
-        ("longitude-a-whole-turn-out", json!([1.0e9, 10.0])),
-        ("both-far-out", json!([-500.0, -500.0])),
-        ("not-a-number", json!(["NaN", 10.0])),
-        ("infinite-latitude", json!([10.0, "Infinity"])),
+    for (case, pair, index) in [
+        ("longitude-past-east", json!([180.000_001, 10.0]), 0),
+        ("longitude-past-west", json!([-180.000_001, 10.0]), 0),
+        ("latitude-past-north", json!([10.0, 90.000_001]), 1),
+        ("latitude-past-south", json!([10.0, -90.000_001]), 1),
+        ("longitude-a-whole-turn-out", json!([1.0e9, 10.0]), 0),
+        ("both-far-out", json!([-500.0, -500.0]), 0),
+        ("not-a-number", json!(["NaN", 10.0]), 0),
+        ("infinite-latitude", json!([10.0, "Infinity"]), 1),
     ] {
         for (member, path, body) in position_requests(&pair) {
             let case = format!("{case}-{member}-{}", path.trim_start_matches("/v2/"));
             let call = emulator.post(path, &body).await;
-            let expected = coordinate_rule(member);
+            let expected = coordinate_rule(member, index);
             assert_refused_with(&case, &call, member, &expected);
             for bound in ["least", "most"] {
                 assert_ne!(

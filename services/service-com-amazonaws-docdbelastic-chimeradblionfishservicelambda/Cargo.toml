@@ -38,11 +38,19 @@ bson = "2"
 # The calendar behind the documented `applyOn` date form: whether a year/month/day names a
 # date that exists (leap years included) is what `NaiveDate` decides.
 chrono = { version = "0.4", default-features = false }
+# `aws-sdk-kms`: a cluster encrypted with a customer managed key has that key RESOLVED by KMS,
+# is refused when KMS will not encrypt under it, and holds a KMS grant on it while it exists
+# (`src/state/customer_key.rs`). The calls go over the framework's in-process callback.
+aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# The key service mounted BESIDE this one over a single engine in the customer-key suite, so
+# this service's in-process callback reaches a real KMS: a cluster's key is resolved, judged
+# and granted on there (`tests/all/cluster_customer_key_in_kms.rs`).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # `tokio::time::sleep` in the lifecycle suite waits out a clock-owed transition; the data-plane
 # suite dials the cluster's own socket (`net`) and speaks the wire on it (`io-util`).
 tokio = { workspace = true, features = ["time", "net", "io-util"] }

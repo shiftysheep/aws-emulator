@@ -213,6 +213,29 @@ pub fn parameter_group_engine_mismatch_message(group_engine: &str, engine: &str)
     format!("{group_engine} parameter group is not applicable to engine {engine}")
 }
 
+/// How ElastiCache words a request whose cache parameter group belongs to
+/// another FAMILY than the one the engine version it asks for belongs to:
+/// `Expected a parameter group of family <expected> but found one of family
+/// <found>`.
+///
+/// A family covers one engine version line, and a group's parameters are that
+/// line's, so a group of another family carries settings the version the request
+/// named does not have. The variable parts are the family the request's engine
+/// and engine version belong to and the family the named group is of; the rest
+/// is fixed text, with no trailing stop.
+/// ([`crate::state::parameter_group_family`] is that selection.)
+pub fn parameter_group_family_mismatch_message(expected: &str, found: &str) -> String {
+    format!("Expected a parameter group of family {expected} but found one of family {found}")
+}
+
+/// How ElastiCache refuses a cluster mode enabled replication group whose named
+/// cache parameter group does not turn cluster mode on: cluster mode is that
+/// group's `cluster-enabled` parameter, so a group holding any other value for
+/// it cannot run one. Wholly fixed text, naming neither the group nor the value
+/// it holds.
+pub const CLUSTER_ENABLED_MUST_BE_YES_MESSAGE: &str =
+    "The cluster-enabled parameter must also be set to 'yes'.";
+
 /// `version` as the `(major, minor)` pair a family line is compared against, so
 /// a parameter's `MinimumEngineVersion` ("2.6.13", "6.2.6") and a family's line
 /// are ordered by the same rule. A part that is not a number counts as 0, which
@@ -1280,6 +1303,60 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         "0-",
         true,
         "2.8.6",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    ParameterRow(
+        "replica-ignore-maxmemory",
+        "yes",
+        // The published description of the parameter, verbatim.
+        "Determines if replica ignores maxmemory setting by not evicting items independent from \
+         the master",
+        "string",
+        "yes,no",
+        // Whether a replica evicts on its own account is the SERVICE's to run
+        // the engine with, the way the output-buffer bounds a replica is held to
+        // are, so the published table reports the row with its value and its
+        // default and reports it as a parameter a customer does not modify.
+        false,
+        // The release the published catalog first carries the setting in: the
+        // engine gained it with the generation that renamed its replica
+        // terminology, so no line below that generation publishes a row for it
+        // under either spelling.
+        "5.0.0",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    ParameterRow(
+        "replica-lazy-flush",
+        "no",
+        // The published description of the parameter, verbatim: one of the
+        // engine's lazyfree rows, worded the way the `lazyfree-lazy-*` rows
+        // above it are and naming the sync a replica flushes for.
+        "Perform an asynchronous flushDB during replica sync",
+        "string",
+        "yes,no",
+        true,
+        "5.0.0",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    // The lazyfree row above under the spelling the engine used before the
+    // replica rename, published by the lines whose engine release spells it that
+    // way. The engine has flushed a replica's keyspace in the background since
+    // the generation that introduced its lazyfree settings, so the lines from
+    // that generation up to the rename publish the setting here and the lines
+    // above the rename publish it as the `replica` row above (see
+    // [`WITHDRAWN_PARAMETERS`]). The published wording is the same row's, worded
+    // with the engine's own pre-rename term.
+    ParameterRow(
+        "slave-lazy-flush",
+        "no",
+        "Perform an asynchronous flushDB during slave sync",
+        "string",
+        "yes,no",
+        true,
+        "4.0.9",
         CHANGE_TYPE_IMMEDIATE,
         false,
     ),
@@ -2573,7 +2650,8 @@ pub const MAX_PARAMETERS_PER_REQUEST: usize = 20;
 ///     publish the listpack rows and the lines below them the ziplist rows;
 ///   * Redis OSS 5.0 renamed the engine's REPLICA terminology, so the settings
 ///     naming a replica — the three output-buffer bounds a replica is held to,
-///     the write quorum's pair and the read-only-write disconnect — are
+///     the write quorum's pair, the read-only-write disconnect and the lazyfree
+///     flush a replica performs while it syncs — are
 ///     published under their `replica` spelling by the lines from 5.0 on and
 ///     under their `slave` spelling by the lines below it, which is why the
 ///     older lines publish those settings rather than nothing at all.
@@ -2597,6 +2675,7 @@ pub const WITHDRAWN_PARAMETERS: &[(&str, &str)] = &[
     ("close-on-slave-write", "5.0.0"),
     ("min-slaves-max-lag", "5.0.0"),
     ("min-slaves-to-write", "5.0.0"),
+    ("slave-lazy-flush", "5.0.0"),
     ("list-max-ziplist-entries", "3.2.4"),
     ("list-max-ziplist-value", "3.2.4"),
     ("list-max-ziplist-size", "7.0.0"),

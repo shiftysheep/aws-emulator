@@ -134,6 +134,9 @@ mod audited_resources;
 /// principal of this account at all.
 mod data_plane_credential;
 mod element_clauses;
+/// The class this service's own validator APPLIES to a POLICY DOCUMENT, which the expression
+/// the model declares for one is wider than and the request-boundary walk cannot find.
+pub(crate) mod published_document_class;
 #[cfg(test)]
 mod quoted_submitted_values;
 mod refusal_clauses;
@@ -262,6 +265,83 @@ fn self_taken_sentence(violation: &Violation) -> Option<String> {
     }
 }
 
+/// Whether `violation` is about the BOUND its member declares — a value outside its
+/// `@length` or its `@range` — rather than about the FORM the value takes.
+fn states_a_bound(violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::MinLength(_)
+            | ViolationKind::MaxLength(_)
+            | ViolationKind::MinValue(_)
+            | ViolationKind::MaxValue(_)
+    )
+}
+
+/// `violations` with every clause about the FORM of a value whose member's BOUND the same
+/// request broke dropped: IAM takes a member's bound BEFORE the form its value has to take,
+/// so a value outside both is stated as the bound alone.
+///
+/// The recorded refusal of a zero-length value for a member whose shape declares both a
+/// minimum length and a character class is the LENGTH clause by itself — the envelope counts
+/// one validation error, not the two constraints the value broke — because a value with no
+/// characters is refused before anything is asked about which characters it may carry. The
+/// rule is per MEMBER: a clause about another member of the same request states a
+/// requirement this one says nothing about, so it is left where it is.
+///
+/// The members whose refusal states a clause for EVERY constraint the value broke are the
+/// exception, and they are named per member beside the service's other per-member readings of
+/// a refusal ([`crate::state::states_every_broken_constraint`]): both clauses survive, and the
+/// one about the FORM is stated before the one about the bound
+/// ([`states_the_form_before_the_bound`]).
+///
+/// This orders the clauses the model-level WALK states. Which layer takes a member at all is
+/// the question before it ([`self_taken_sentence`]): a member IAM takes ITSELF answers that
+/// member's one fixed sentence for its whole published form, a form every such expression
+/// requires at least one character to satisfy, so no bound is stated beside it.
+fn states_the_bound_before_the_form(violations: Vec<Violation>) -> Vec<Violation> {
+    let bounded: Vec<String> = violations
+        .iter()
+        .filter(|violation| states_a_bound(violation))
+        .map(|violation| violation.path.clone())
+        .collect();
+    let kept: Vec<Violation> = violations
+        .into_iter()
+        .filter(|violation| {
+            states_a_bound(violation)
+                || !bounded.contains(&violation.path)
+                || crate::state::states_every_broken_constraint(&violation.path)
+        })
+        .collect();
+    states_the_form_before_the_bound(kept)
+}
+
+/// `violations` with the clauses of a member whose refusal states EVERY constraint its value
+/// broke put in the order IAM states them: the FORM its value has to take, then the member's
+/// own BOUND.
+///
+/// The reordering is WITHIN one member — the members keep the order the walk reported the
+/// first clause about each of them in — so a clause about another member of the same request
+/// stays where the walk put it.
+fn states_the_form_before_the_bound(mut violations: Vec<Violation>) -> Vec<Violation> {
+    let mut members: Vec<String> = Vec::new();
+    for violation in &violations {
+        if !members.contains(&violation.path) {
+            members.push(violation.path.clone());
+        }
+    }
+    violations.sort_by_key(|violation| {
+        (
+            members
+                .iter()
+                .position(|path| *path == violation.path)
+                .unwrap_or(members.len()),
+            crate::state::states_every_broken_constraint(&violation.path)
+                && states_a_bound(violation),
+        )
+    });
+    violations
+}
+
 /// A refusal stated as IAM states it, or `None` when there was nothing to state.
 ///
 /// IAM takes a request's values in TWO layers, and the recorded refusals show both: the
@@ -278,11 +358,15 @@ fn self_taken_sentence(violation: &Violation) -> Option<String> {
 /// - a request that broke none of them is answered by that same walk over all of its
 ///   violations.
 ///
+/// Within that walk the clauses are ordered as IAM takes the constraints: a member's BOUND
+/// before the FORM its value has to take ([`states_the_bound_before_the_form`]), so a value
+/// outside both is stated as the bound alone.
+///
 /// The envelope is the framework's, rendered over the clauses this service states for the
 /// walk's violations ([`refusal_clauses::stated_clause`]) through the shared reader of that
 /// envelope's own count word and separator
 /// ([`::service_common::validation_message::envelope_over`]), so neither is spelled here.
-fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
+pub(crate) fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
     let (self_taken, modeled): (Vec<Violation>, Vec<Violation>) = violations
         .iter()
         .cloned()
@@ -301,6 +385,7 @@ fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
                 .any(|stated| stated.path == violation.path)
         })
         .collect();
+    let modeled = states_the_bound_before_the_form(modeled);
     if modeled.is_empty() {
         // One sentence, so a request that broke two self-taken members is answered with
         // the first of them in the order the walk reported them.

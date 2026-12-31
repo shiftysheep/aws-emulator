@@ -5,14 +5,19 @@
 //! body, description and instant that revision was stored with.
 //!
 //! The pair this operation is asked for — an `Arn` and one `Revision` of it —
-//! either resolves to a stored revision or is the configuration family's one
-//! unresolvable-reference `BadRequestException`
+//! either resolves to a stored revision or is refused as the reference it is. A
+//! `Revision` number the configuration never issued, and an `Arn` of THIS
+//! endpoint's region that is merely absent from the ARN-keyed store (malformed,
+//! never minted, deleted while the name it held is still free), are the
+//! configuration family's one unresolvable-reference `BadRequestException`
 //! ([`crate::state::configuration_arn_not_found`]), the same refusal the delete
-//! and the other configuration readers answer. It is that one refusal whether
-//! the `Arn` resolves to no configuration of THIS endpoint's region (malformed,
-//! absent, already deleted) or the configuration it resolves to holds no revision
-//! of the number asked for: neither reference resolves, so neither is reported as
-//! the missing resource the other resource families answer with.
+//! and the other configuration readers answer: neither half of the reference
+//! resolves, so neither is reported as the missing resource the other resource
+//! families answer with. Only once the NAME the `Arn` held belongs to a NEWER
+//! configuration does that ARN name a resource that was REPLACED, which is the
+//! service's missing-resource answer (`NotFoundException`, 404) through the
+//! family's one selection
+//! ([`crate::state::unresolvable_configuration_reference`]).
 //!
 //! WHICH region the `Arn` names is read first, through the family's one reading of
 //! it ([`crate::state::configuration_arn`]): a revision of a configuration of
@@ -202,21 +207,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // revisions it stored, so this read reports them until the clock owes
         // the configuration's removal.
         let state = state.lock();
-        // ONE condition, one refusal: the `Arn` and `Revision` this request
-        // carries name one stored revision or they name nothing, and naming
-        // nothing is the configuration family's unresolvable-reference bad
-        // request. It covers every way the pair fails to resolve — an `Arn` that
-        // is malformed, never minted, deleted and gone or another region's, and
-        // a revision number an existing configuration never issued, whether it
-        // is
-        // past its history or below the 1 a create stores — so no caller can
-        // tell which half of the reference was wrong, and a revision this
-        // endpoint does not hold is never reported as the missing resource the
-        // other resource families answer with.
-        let revision = state
-            .configuration_in(&region, &input.arn, now)
-            .and_then(|configuration| configuration.revision(input.revision));
-        let Some(revision) = revision else {
+        // The `Arn` and `Revision` this request carries name one stored revision
+        // or they name nothing. An `Arn` that resolves to no configuration of
+        // this endpoint's region is refused as the reference it is — the
+        // family's unresolvable-reference bad request while the ARN is merely
+        // absent, and the missing-resource answer once the name it held belongs
+        // to a NEWER configuration
+        // ([`crate::state::unresolvable_configuration_reference`]).
+        let Some(configuration) = state.configuration_in(&region, &input.arn, now) else {
+            use crate::state::configuration_arn::ArnRegionRefusal;
+            return Err(match crate::state::unresolvable_configuration_reference(
+                state.configuration_arn_superseded(&region, &input.arn, now),
+            ) {
+                ArnRegionRefusal::NotFound(error) => {
+                    DescribeConfigurationRevisionErrorModeled::NotFoundException(error)
+                }
+                ArnRegionRefusal::BadRequest(error) => {
+                    DescribeConfigurationRevisionErrorModeled::BadRequestException(error)
+                }
+            }
+            .into());
+        };
+        // The configuration resolved, so what is left is the revision NUMBER:
+        // one an existing configuration never issued — past its history or
+        // below the 1 a create stores — resolves to no revision, which is the
+        // family's unresolvable-reference bad request, so no caller can tell
+        // which half of the reference was wrong and a revision this endpoint
+        // does not hold is never reported as a missing resource.
+        let Some(revision) = configuration.revision(input.revision) else {
             return Err(DescribeConfigurationRevisionErrorModeled::BadRequestException(
                 crate::state::configuration_arn_not_found(),
             )

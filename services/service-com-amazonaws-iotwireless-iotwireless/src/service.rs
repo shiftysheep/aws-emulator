@@ -67,6 +67,7 @@ pub mod refusal_wording;
 pub mod served_fuota_task_protocol;
 pub mod served_output_members;
 pub mod served_queued_message_priority;
+pub mod submitted_collections;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,

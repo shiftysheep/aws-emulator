@@ -41,24 +41,56 @@
 //! does not quote the rejected VALUE back at the caller — it names the member and the
 //! constraint it broke, which is what the recorded refusals carry.
 //!
-//! Several clauses come in the REVERSE of the order the model declares the members they
-//! name, which is the reverse of the order the framework's validating walk finds them in
-//! (that walk follows the input shape's member declaration order). Recorded behaviour of
-//! the live service, which no model records: a `ListTagsForResource` carrying a malformed
-//! `ResourceArn` and a malformed `InstanceArn` — declared `InstanceArn`, `ResourceArn` in
-//! that order — is refused with the `resourceArn` clause first. The same accumulation
-//! shows in other recorded AWS services (`directoryservicedata` `ListGroupMembers`,
-//! declared `Realm` before `MemberRealm`, answers the `memberRealm` clause first), so it
-//! is a property of how the validator accumulates failures rather than of one operation,
-//! and it is stated once, here, for every operation of this service.
+//! A constraint broken by one ELEMENT of a LIST is the one violation this service does not
+//! report where the framework found it: the clause names the member the LIST sat at, with no
+//! position in the path, and requires the element shape's WHOLE declared constraint set
+//! nested inside `Member must satisfy constraint: [ … ]` — so one offending collection is ONE
+//! clause about one member, however many of its elements, or of one element's constraints,
+//! broke. Which members those are, and what their elements require, is read off the model in
+//! [`element_sets`].
+//!
+//! Several clauses are ordered by the MEMBER they name, in the order the input shape
+//! declares those members — which is the order the framework's validating walk finds them
+//! in — and a member that broke several constraints at once states its `@pattern` clause
+//! before the rest. That order is the fleet's, so it is taken from
+//! `service_common::validation_message::in_pattern_first_order` rather than written again
+//! here. A request carrying a value past a member's maximum length states that length
+//! alone: no `@pattern` clause is stated beside a maximum-length one, for that member or
+//! for any other, because such a request's expressions are not evaluated at all. A value
+//! short of a member's MINIMUM length is still matched against the pattern, so it states
+//! both clauses. A collection whose ELEMENT broke a constraint stands outside that
+//! selection either way: its clause states the element shape's whole set, expressions
+//! included, so such a violation neither suppresses another clause nor is suppressed by
+//! one. Recorded behaviour of the live service, which no model records, and stated once,
+//! here, for every operation of this service, because it is a property of how the validator
+//! accumulates and reports failures rather than of one operation.
+//!
+//! An earlier reading of this module had the clauses in the REVERSE of the declaration
+//! order, read off ONE recorded `ListTagsForResource` refusal naming two malformed ARNs.
+//! Recorded refusals of five more operations put the clauses in declaration order —
+//! including two naming two different members each, one of them nested — so the reversal
+//! was a misreading of that single refusal (whose two clauses the same request can also
+//! produce in the order the caller wrote the members in), and declaration order is what
+//! this module states. The claim about another service's validator went with it: nothing
+//! here speaks for a service this crate does not serve.
+//!
+//! The accepted values inside an enum clause are published as a SET, in ascending order
+//! whatever order the model declares them in — the fleet's reading again
+//! (`service_common::validation_message::in_sorted_enum_order`).
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use aws_smithy_types::body::SdkBody;
 use serde_json::Value;
+use service_common::validation_message::{
+    in_pattern_first_order, in_sorted_enum_order, requirement,
+};
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
 };
+use std::collections::BTreeSet;
+
+mod element_sets;
 
 /// The error code this service answers a constraint refusal with: its own modelled
 /// `ValidationException`, which the model declares with `@httpError 400`. Restated here
@@ -95,9 +127,27 @@ pub fn refused(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    // Reversed: the live service reports the clause of the LAST-declared refused member
-    // first (see the module docs), and the walk hands them over in declaration order.
-    let clauses: Vec<String> = violations.iter().rev().map(clause).collect();
+    // The order this service states them in — the members as the input shape declares them,
+    // a member's `@pattern` clause before its others — is the tree's one reading of that
+    // order, over the violations this service states at all ([`pattern_checked_violations`]).
+    let pattern_checked = pattern_checked_violations(violations);
+    let mut clauses: Vec<String> = Vec::new();
+    // One offending COLLECTION is ONE validation error: every element of it, and every
+    // constraint one element broke, earns the same clause about the member it sat at
+    // ([`element_sets`]), so that clause is stated once. Kept by the MEMBER it is about
+    // rather than by the rendered clause, so two violations of two different members can
+    // never collapse into one however their paths are spelled.
+    let mut stated_collections: BTreeSet<&str> = BTreeSet::new();
+    for violation in in_pattern_first_order(&pattern_checked) {
+        match element_sets::stated_at(&violation.path) {
+            Some((collection, set)) => {
+                if stated_collections.insert(collection) {
+                    clauses.push(stated_clause(collection, &set));
+                }
+            }
+            None => clauses.push(stated_clause(&violation.path, &requirement_of(violation))),
+        }
+    }
     if clauses.is_empty() {
         return None;
     }
@@ -107,13 +157,57 @@ pub fn refused(refusal: &Refusal) -> Option<Refused> {
     })
 }
 
-/// One violation as this service states it.
-fn clause(violation: &Violation) -> String {
+/// Whether `violation` is a `@pattern` failure.
+fn is_pattern(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::Pattern(_))
+}
+
+/// The violations this service STATES, out of the ones the walk found: a request carrying
+/// a value past its member's maximum length is stated on LENGTH alone — no `@pattern`
+/// clause is stated beside a maximum-length one, for that member or for any other, because
+/// the expressions are not evaluated for such a request.
+///
+/// A value short of its MINIMUM length is pattern-checked as usual, so both clauses are
+/// stated for it. Recorded behaviour of the live service, which no model records, and a
+/// property of its validator rather than of one operation — which is why it is stated once,
+/// here, for every operation of this service.
+///
+/// A violation stated at a COLLECTION member rather than at its own path ([`element_sets`])
+/// is outside this selection in both directions: that clause states the element shape's
+/// whole declared set, expressions included, so it neither suppresses another member's
+/// `@pattern` clause nor loses its own to one. The ORDER the survivors are stated in is the
+/// fleet's ([`in_pattern_first_order`]), not this service's.
+fn pattern_checked_violations(violations: &[Violation]) -> Vec<Violation> {
+    let at_own_path = |violation: &Violation| element_sets::stated_at(&violation.path).is_none();
+    let over_long = violations
+        .iter()
+        .any(|v| matches!(v.kind, ViolationKind::MaxLength(_)) && at_own_path(v));
+    violations
+        .iter()
+        .filter(|v| !(over_long && is_pattern(v) && at_own_path(v)))
+        .cloned()
+        .collect()
+}
+
+/// One clause: the member half this service names, and the requirement that member's value
+/// had to satisfy.
+fn stated_clause(member: &str, requirement: &str) -> String {
     format!(
-        "Value of input '{}'{CONSTRAINT_MARKER}{}",
-        stated_path(&violation.path),
-        requirement_of(violation)
+        "Value of input '{}'{CONSTRAINT_MARKER}{requirement}",
+        stated_path(member)
     )
+}
+
+/// One violation as this service states it.
+///
+/// A constraint one ELEMENT of a list broke is stated at the member the LIST sat at, over the
+/// element shape's whole declared set ([`element_sets`]); every other violation is stated at
+/// its own path, over the one constraint it broke.
+fn clause(violation: &Violation) -> String {
+    match element_sets::stated_at(&violation.path) {
+        Some((collection, set)) => stated_clause(collection, &set),
+        None => stated_clause(&violation.path, &requirement_of(violation)),
+    }
 }
 
 /// The clause this service states for a value past the maximum of a `@range`, for a
@@ -182,6 +276,17 @@ fn trailing_backslashes(text: &str) -> usize {
     text.chars().rev().take_while(|c| *c == '\\').count()
 }
 
+/// The requirement sentence a `@pattern` earns: the framework's own wording (through the
+/// shared home, which takes it out of the framework's own clause rather than re-spelling it)
+/// over the expression as this service publishes it ([`unanchored`]).
+///
+/// The ONE place this service decides that rendering, so the requirement stated for a refused
+/// member and the same requirement nested in a collection's constraint set ([`element_sets`])
+/// cannot be worded differently.
+fn pattern_requirement(pattern: &str) -> String {
+    requirement(ViolationKind::Pattern(unanchored(pattern).to_owned()))
+}
+
 /// The requirement half of a clause: what the value had to satisfy.
 ///
 /// Every constraint keeps the framework's own requirement wording, so a constraint class
@@ -195,14 +300,14 @@ fn trailing_backslashes(text: &str) -> usize {
 /// "the whole value", not part of the expression the service publishes.
 fn requirement_of(violation: &Violation) -> String {
     if let ViolationKind::Pattern(pattern) = &violation.kind {
-        return format!(
-            "Member must satisfy regular expression pattern: {}",
-            unanchored(pattern)
-        );
+        return pattern_requirement(pattern);
     }
+    // The accepted values of an enum are published as a SET, which this service lists in
+    // ascending order whatever order the model declares them in — the fleet's one reading
+    // of that order, taken from where it lives.
     let valueless = Violation {
         value: None,
-        ..violation.clone()
+        ..in_sorted_enum_order(violation)
     };
     let rendered = valueless.message();
     match rendered.rsplit_once(CONSTRAINT_MARKER) {
@@ -410,6 +515,8 @@ mod tests {
                  value greater than or equal to 1",
             ),
             (
+                // The accepted values are published as a SET, in ascending order — the
+                // model declares `USER` before `GROUP`.
                 "an enum value set",
                 violation(
                     "principalType",
@@ -417,7 +524,7 @@ mod tests {
                     Some("ROBOT"),
                 ),
                 "Value of input 'principalType' failed to satisfy constraint: Member must \
-                 satisfy enum value set: [USER, GROUP]",
+                 satisfy enum value set: [GROUP, USER]",
             ),
             (
                 "a nested member, named by its own path",
@@ -462,12 +569,279 @@ mod tests {
         }
     }
 
-    /// Several clauses are joined by `"; "` in the reverse of the order the walk reports
-    /// them — the last-declared refused member first, whatever the constraint classes are.
+    /// The `TagKey` constraint set, as the model declares it on the element of `TagKeyList`
+    /// (`smithy_query(query="shape",shape="TagKeyList")`), nested as a clause states it.
+    const TAG_KEY_ELEMENT_SET: &str = r"Member must satisfy constraint: [Member must have length less than or equal to 128, Member must have length greater than or equal to 1, Member must satisfy regular expression pattern: ([\p{L}\p{Z}\p{N}_.:/=+\-@]*)]";
+
+    /// The `FirstOrThirdPartyApplicationArnType` set, off the element of `ApplicationArnList`
+    /// (`smithy_query(query="shape",shape="ApplicationArnList")`).
+    const APPLICATION_ARN_ELEMENT_SET: &str = r"Member must satisfy constraint: [Member must have length less than or equal to 1224, Member must have length greater than or equal to 10, Member must satisfy regular expression pattern: arn:aws(-[a-z]{1,5}){0,3}:[a-z0-9-]+:[a-z0-9-*]*:[0-9]{12}:[-a-zA-Z0-9./:_*]+]";
+
+    /// The `VpcArn` set, off the element of `VpcArnList`
+    /// (`smithy_query(query="shape",shape="VpcArnList")`).
+    const VPC_ARN_ELEMENT_SET: &str = r"Member must satisfy constraint: [Member must have length less than or equal to 128, Member must have length greater than or equal to 43, Member must satisfy regular expression pattern: arn:aws(-[a-z]{1,5}){0,3}:ec2:[a-z0-9-]+:[0-9]{12}:vpc/vpc-([0-9a-f]){8}(([0-9a-f]){9})?]";
+
+    /// The `AccessControlAttributeValueSource` set, off the element of
+    /// `AccessControlAttributeValueSourceList`
+    /// (`smithy_query(query="shape",shape="AccessControlAttributeValueSourceList")`). Its
+    /// `@length` declares a minimum of `0`, which the set states like any other.
+    const ATTRIBUTE_SOURCE_ELEMENT_SET: &str = r#"Member must satisfy constraint: [Member must have length less than or equal to 256, Member must have length greater than or equal to 0, Member must satisfy regular expression pattern: [\p{L}\p{Z}\p{N}_.:\/=+\-@\[\]\{\}\$\\"]*]"#;
+
+    /// The `ScopeTarget` set, off the element of `ScopeTargets`
+    /// (`smithy_query(query="shape",shape="ScopeTargets")`) — a member no recorded refusal
+    /// of this family named.
+    const SCOPE_TARGET_ELEMENT_SET: &str = r"Member must satisfy constraint: [Member must have length less than or equal to 100, Member must have length greater than or equal to 1, Member must satisfy regular expression pattern: arn:aws(-[a-z]{1,5}){0,3}:sso::(\d{12}:application/(sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}|:instance/(sso)?ins-[a-zA-Z0-9-.]{16})]";
+
+    /// The `TokenIssuerAudience` set, off the element of `TokenIssuerAudiences`
+    /// (`smithy_query(query="shape",shape="TokenIssuerAudiences")`) — an element shape that
+    /// declares a `@length` and no `@pattern`, so the set states the two bounds alone.
+    const TOKEN_ISSUER_AUDIENCE_ELEMENT_SET: &str = "Member must satisfy constraint: [Member \
+         must have length less than or equal to 512, Member must have length greater than or \
+         equal to 1]";
+
+    /// A constraint one ELEMENT of a list broke is stated at the member the LIST sat at, over
+    /// the element shape's WHOLE declared set — whatever the element's position, whichever of
+    /// its constraints the walk reported, and at any depth.
     #[test]
-    fn several_clauses_are_joined_in_reverse_declaration_order() {
-        // The walk reports violations in the input shape's member declaration order; each
-        // row is one such sequence, with the members the message must name in order.
+    fn a_constraint_an_element_broke_is_stated_at_the_collection_member() {
+        // (case, the violation the walk reports, the member the clause must name, the set it
+        // must require)
+        let rows: Vec<(&str, Violation, &str, &str)> = vec![
+            (
+                "a tag key outside its expression",
+                violation(
+                    "tagKeys.1.member",
+                    ViolationKind::Pattern(
+                        r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$".to_owned(),
+                    ),
+                    Some("bad key!"),
+                ),
+                "tagKeys",
+                TAG_KEY_ELEMENT_SET,
+            ),
+            (
+                // A LATER element, refused on ANOTHER constraint of the same set: the clause
+                // is the same one, because it is about the member and not about the element.
+                "a tag key past its maximum length, at the seventh position",
+                violation(
+                    "tagKeys.7.member",
+                    ViolationKind::MaxLength(128),
+                    Some("x".repeat(129).as_str()),
+                ),
+                "tagKeys",
+                TAG_KEY_ELEMENT_SET,
+            ),
+            (
+                "an excluded application ARN outside its expression",
+                violation(
+                    "networkConfiguration.excludeApplicationArns.1.member",
+                    ViolationKind::Pattern(
+                        r"^arn:aws(-[a-z]{1,5}){0,3}:[a-z0-9-]+:[a-z0-9-*]*:[0-9]{12}:[-a-zA-Z0-9./:_*]+$"
+                            .to_owned(),
+                    ),
+                    Some("not-an-arn"),
+                ),
+                "networkConfiguration.excludeApplicationArns",
+                APPLICATION_ARN_ELEMENT_SET,
+            ),
+            (
+                "an excluded application ARN below its minimum length",
+                violation(
+                    "networkConfiguration.excludeApplicationArns.2.member",
+                    ViolationKind::MinLength(10),
+                    Some("arn"),
+                ),
+                "networkConfiguration.excludeApplicationArns",
+                APPLICATION_ARN_ELEMENT_SET,
+            ),
+            (
+                // A sibling member of the same nested structure, which no recorded refusal
+                // named: the rule is the member's, not one operation's.
+                "a restricted source VPC outside its expression",
+                violation(
+                    "networkConfiguration.restrictSourceVpcs.1.member",
+                    ViolationKind::Pattern(r"^arn:aws:ec2:.*$".to_owned()),
+                    Some("vpc-1"),
+                ),
+                "networkConfiguration.restrictSourceVpcs",
+                VPC_ARN_ELEMENT_SET,
+            ),
+            (
+                // The element of a list nested inside the element of ANOTHER list: only the
+                // leaf's own position and collection step leave the path.
+                "an attribute value source outside its expression",
+                violation(
+                    "instanceAccessControlAttributeConfiguration.accessControlAttributes.1.member.value.source.1.member",
+                    ViolationKind::Pattern(r#"^[\p{L}\p{Z}\p{N}_.:\/=+\-@\[\]\{\}\$\\"]*$"#.to_owned()),
+                    Some("bad source!"),
+                ),
+                "instanceAccessControlAttributeConfiguration.accessControlAttributes.1.member.value.source",
+                ATTRIBUTE_SOURCE_ELEMENT_SET,
+            ),
+            (
+                "an access-scope target outside its expression",
+                violation(
+                    "authorizedTargets.1.member",
+                    ViolationKind::Pattern(r"^arn:aws:sso::.*$".to_owned()),
+                    Some("not-an-arn"),
+                ),
+                "authorizedTargets",
+                SCOPE_TARGET_ELEMENT_SET,
+            ),
+            (
+                "an authorized audience past its maximum length",
+                violation(
+                    "grant.jwtBearer.authorizedTokenIssuers.1.member.authorizedAudiences.1.member",
+                    ViolationKind::MaxLength(512),
+                    Some("x"),
+                ),
+                "grant.jwtBearer.authorizedTokenIssuers.1.member.authorizedAudiences",
+                TOKEN_ISSUER_AUDIENCE_ELEMENT_SET,
+            ),
+        ];
+
+        for (case, violation, member, set) in rows {
+            let expected = format!("Value of input '{member}' failed to satisfy constraint: {set}");
+            let stated = stated(vec![violation]).message;
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            let named = stated
+                .trim_start_matches("Value of input '")
+                .split('\'')
+                .next()
+                .unwrap_or_default();
+            assert!(
+                !named.ends_with(".member"),
+                "case {case:?}: the clause must name the collection, not an element of it, \
+                 got {named:?}"
+            );
+        }
+    }
+
+    /// One offending collection is ONE clause: two elements of it, and two constraints of one
+    /// element, are stated once, while another member's clause is stated beside it.
+    #[test]
+    fn one_offending_collection_is_one_clause() {
+        let tag_keys = |position: usize, kind: ViolationKind| {
+            violation(&format!("tagKeys.{position}.member"), kind, Some("x"))
+        };
+        let rows: Vec<(&str, Vec<Violation>, Vec<String>)> = vec![
+            (
+                "two offending elements of one list",
+                vec![
+                    tag_keys(1, ViolationKind::MaxLength(128)),
+                    tag_keys(2, ViolationKind::MaxLength(128)),
+                ],
+                vec![format!(
+                    "Value of input 'tagKeys' failed to satisfy constraint: {TAG_KEY_ELEMENT_SET}"
+                )],
+            ),
+            (
+                "two constraints broken by one element",
+                vec![
+                    tag_keys(1, ViolationKind::MaxLength(128)),
+                    tag_keys(
+                        1,
+                        ViolationKind::Pattern(r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$".to_owned()),
+                    ),
+                ],
+                vec![format!(
+                    "Value of input 'tagKeys' failed to satisfy constraint: {TAG_KEY_ELEMENT_SET}"
+                )],
+            ),
+            (
+                "an offending element beside another refused member",
+                vec![
+                    violation(
+                        "resourceArn",
+                        ViolationKind::Pattern(r"^arn:aws:sso::.*$".to_owned()),
+                        Some("not-an-arn"),
+                    ),
+                    tag_keys(1, ViolationKind::MaxLength(128)),
+                ],
+                vec![
+                    "Value of input 'resourceArn' failed to satisfy constraint: Member must \
+                     satisfy regular expression pattern: arn:aws:sso::.*"
+                        .to_owned(),
+                    format!(
+                        "Value of input 'tagKeys' failed to satisfy constraint: \
+                         {TAG_KEY_ELEMENT_SET}"
+                    ),
+                ],
+            ),
+        ];
+
+        for (case, walked, expected) in rows {
+            let message = stated(walked).message;
+            assert_eq!(
+                message,
+                expected.join(CLAUSE_JOINER),
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// A violation that is NOT a scalar list element's keeps its own path and the one
+    /// constraint it broke: a member inside a structure element, a constraint on the
+    /// collection ITSELF, and an element of a list whose element shape declares nothing.
+    #[test]
+    fn a_violation_that_is_not_an_elements_keeps_its_own_clause() {
+        // (case, the violation, the clause it must be stated as)
+        let rows: Vec<(&str, Violation, &str)> = vec![
+            (
+                "a member inside a structure element",
+                violation("tags.1.member.key", ViolationKind::MinLength(1), Some("")),
+                "Value of input 'tags.1.member.key' failed to satisfy constraint: Member must \
+                 have length greater than or equal to 1",
+            ),
+            (
+                "a constraint on the collection itself",
+                violation("tagKeys", ViolationKind::MaxLength(75), Some("76 items")),
+                "Value of input 'tagKeys' failed to satisfy constraint: Member must have \
+                 length less than or equal to 75",
+            ),
+            (
+                // `RedirectUris` targets `URI`, which declares no constraint of its own, so
+                // there is no set to state and the element keeps its own clause.
+                "an element of a list whose element shape declares nothing",
+                violation(
+                    "grant.authorizationCode.redirectUris.1.member",
+                    ViolationKind::MissingRequiredMember,
+                    None,
+                ),
+                "Value of input 'grant.authorizationCode.redirectUris.1.member' failed to \
+                 satisfy constraint: Member must not be null",
+            ),
+            (
+                // A member no shape of this model declares: nothing is known about its
+                // elements, so nothing is stated at it.
+                "an element of a collection this model does not declare",
+                violation("forged.1.member", ViolationKind::MinLength(1), Some("")),
+                "Value of input 'forged.1.member' failed to satisfy constraint: Member must \
+                 have length greater than or equal to 1",
+            ),
+        ];
+
+        for (case, violation, expected) in rows {
+            let stated = stated(vec![violation]).message;
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// Several clauses are joined by `"; "`, ordered by the member they name in the order
+    /// the input shape declares those members (the order the walk reports them in), with a
+    /// member's `@pattern` clause before its others — and no `@pattern` clause at all
+    /// beside a maximum-length one.
+    #[test]
+    fn several_clauses_are_ordered_by_member_declaration_then_pattern_first() {
+        // The walk reports violations in the input shape's member declaration order, a
+        // member's length bound before its pattern; each row is one such sequence, with
+        // the clauses the message must state, in order, as `<member>:<class>`.
         let rows: Vec<(&str, Vec<Violation>, &str)> = vec![
             (
                 "two malformed ARNs, as ListTagsForResource declares them",
@@ -483,20 +857,69 @@ mod tests {
                         Some("not-an-arn"),
                     ),
                 ],
-                "resourceArn|instanceArn",
+                "instanceArn:pattern|resourceArn:pattern",
             ),
             (
                 "three members of mixed constraint classes",
                 vec![
                     violation("instanceArn", ViolationKind::MissingRequiredMember, None),
-                    violation("name", ViolationKind::MaxLength(32), Some("x")),
+                    violation("name", ViolationKind::MinLength(1), Some("")),
                     violation(
                         "maxResults",
                         ViolationKind::MaxValue("100".to_owned()),
                         Some("1000"),
                     ),
                 ],
-                "maxResults|name|instanceArn",
+                "instanceArn:null|name:minLength|maxResults:maxValue",
+            ),
+            (
+                // One member, two constraints: the pattern is stated first, whichever
+                // order the walk found them in.
+                "a value shorter than its minimum AND outside its pattern",
+                vec![
+                    violation("instanceArn", ViolationKind::MinLength(10), Some("arn:aws:s")),
+                    violation(
+                        "instanceArn",
+                        ViolationKind::Pattern(INSTANCE_ARN_PATTERN.to_owned()),
+                        Some("arn:aws:s"),
+                    ),
+                ],
+                "instanceArn:pattern|instanceArn:minLength",
+            ),
+            (
+                // Past the MAXIMUM: the expressions are not evaluated for such a request,
+                // so the length is the only thing stated about this member.
+                "a value longer than its maximum AND outside its pattern",
+                vec![
+                    violation("instanceArn", ViolationKind::MaxLength(1224), Some("x")),
+                    violation(
+                        "instanceArn",
+                        ViolationKind::Pattern(INSTANCE_ARN_PATTERN.to_owned()),
+                        Some("x"),
+                    ),
+                ],
+                "instanceArn:maxLength",
+            ),
+            (
+                // …and not for ANOTHER member of the same request either.
+                "one member past its maximum beside another outside its pattern",
+                vec![
+                    violation(
+                        "instanceArn",
+                        ViolationKind::Pattern(INSTANCE_ARN_PATTERN.to_owned()),
+                        Some("not-an-arn"),
+                    ),
+                    violation("inlinePolicy", ViolationKind::MaxLength(32768), Some("x")),
+                ],
+                "inlinePolicy:maxLength",
+            ),
+            (
+                "two members past their maximum, which keep both clauses",
+                vec![
+                    violation("name", ViolationKind::MaxLength(255), Some("x")),
+                    violation("tags.1.member.key", ViolationKind::MaxLength(128), Some("y")),
+                ],
+                "name:maxLength|tags.1.member.key:maxLength",
             ),
             (
                 "one member only",
@@ -505,26 +928,95 @@ mod tests {
                     ViolationKind::MissingRequiredMember,
                     None,
                 )],
-                "resourceArn",
+                "resourceArn:null",
             ),
         ];
 
         for (case, walked, expected) in rows {
             let message = stated(walked).message;
-            let named: Vec<&str> = message
-                .split(CLAUSE_JOINER)
-                .map(|clause| {
-                    clause
-                        .trim_start_matches("Value of input '")
-                        .split('\'')
-                        .next()
-                        .unwrap_or_default()
-                })
-                .collect();
+            let named: Vec<String> = message.split(CLAUSE_JOINER).map(clause_summary).collect();
             assert_eq!(
                 named.join("|"),
                 expected,
-                "case {case:?}: expected the clauses to name {expected:?}, got {message:?}"
+                "case {case:?}: expected the clauses to state {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// One clause as `<member>:<constraint class>`, read back off the wording.
+    fn clause_summary(clause: &str) -> String {
+        let member = clause
+            .trim_start_matches("Value of input '")
+            .split('\'')
+            .next()
+            .unwrap_or_default();
+        let class = match clause.rsplit_once(CONSTRAINT_MARKER).map(|(_, r)| r) {
+            Some(r) if r.contains("regular expression pattern") => "pattern",
+            Some(r) if r.contains("length less than") => "maxLength",
+            Some(r) if r.contains("length greater than") => "minLength",
+            Some(r) if r.contains("value less than") => "maxValue",
+            Some(r) if r.contains("value greater than") => "minValue",
+            Some(r) if r.contains("enum value set") => "enum",
+            Some(r) if r.contains("unique values") => "unique",
+            Some(r) if r.contains("must not be null") => "null",
+            _ => "?",
+        };
+        format!("{member}:{class}")
+    }
+
+    /// The accepted values inside an enum clause are published as a SET, in ascending
+    /// order — over every enum this model puts on an input member, whatever order it
+    /// declares them in
+    /// (`smithy_query(query="shape",shape="ProvisioningStatus,PrincipalType,StatusValues,ProvisionTargetType",model_path="services/service-com-amazonaws-ssoadmin-swbexternalservice/smithy-model/com-amazonaws-ssoadmin-swbexternalservice.json")`).
+    #[test]
+    fn an_enum_value_set_is_published_in_ascending_order() {
+        // (case, the member, the values as the model declares them, the set as stated)
+        let rows: [(&str, &str, &[&str], &str); 4] = [
+            (
+                "a two-value set the model declares out of order",
+                "provisioningStatus",
+                &[
+                    "LATEST_PERMISSION_SET_PROVISIONED",
+                    "LATEST_PERMISSION_SET_NOT_PROVISIONED",
+                ],
+                "[LATEST_PERMISSION_SET_NOT_PROVISIONED, LATEST_PERMISSION_SET_PROVISIONED]",
+            ),
+            (
+                "the principal types",
+                "principalType",
+                &["USER", "GROUP"],
+                "[GROUP, USER]",
+            ),
+            (
+                "a three-value set",
+                "filter.status",
+                &["IN_PROGRESS", "FAILED", "SUCCEEDED"],
+                "[FAILED, IN_PROGRESS, SUCCEEDED]",
+            ),
+            (
+                // Already ascending: the set is stated exactly as declared.
+                "a set the model already declares in order",
+                "targetType",
+                &["ALL_PROVISIONED_ACCOUNTS", "AWS_ACCOUNT"],
+                "[ALL_PROVISIONED_ACCOUNTS, AWS_ACCOUNT]",
+            ),
+        ];
+
+        for (case, member, declared, expected) in rows {
+            let values: Vec<String> = declared.iter().map(|v| (*v).to_owned()).collect();
+            let message = stated(vec![violation(
+                member,
+                ViolationKind::EnumValue(values),
+                Some("NOT_A_MEMBER"),
+            )])
+            .message;
+            let set = message
+                .rsplit("enum value set: ")
+                .next()
+                .unwrap_or_default();
+            assert_eq!(
+                set, expected,
+                "case {case:?}: expected the set {expected:?}, got {set:?}"
             );
         }
     }

@@ -9,13 +9,18 @@
 //! does not own: the opt-in Compute Optimizer records, which that service's
 //! `UpdateEnrollmentStatus` is the only call that writes.
 //!
-//! The same fact is what the account listing REPORTS over: `ListAccounts` "[l]ists
-//! the accounts in your organization that are enrolled in Compute Optimizer and
-//! whether they have enabled Automation"
-//! (`smithy_query(query="doc",shape="ListAccounts")`), so the accounts it reports
-//! are the ones recorded here and the Automation enrollment of each is what its
-//! `status` says
-//! ([`super::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::accounts_in_order`]).
+//! The same fact is ONE of the two the account listing reports over:
+//! `ListAccounts` "[l]ists the accounts in your organization that are enrolled in
+//! Compute Optimizer and whether they have enabled Automation"
+//! (`smithy_query(query="doc",shape="ListAccounts")`), so an account recorded
+//! here is reported and the Automation enrollment it holds is what that row's
+//! `status` says — BESIDE every account this service's own enrollment store holds
+//! an entry for, an entry written only by enabling Automation for the account or
+//! associating it. The reported set is therefore the UNION of the two stores, and
+//! an account neither of them records is reported by nothing. That set is
+//! decided in ONE place, whose doc states it
+//! ([`super::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::accounts_in_order`]);
+//! nothing here narrows it.
 //!
 //! This module is therefore the seam that asks THAT service's store over the one
 //! shared engine, the way the organization hierarchy is read from the
@@ -93,8 +98,10 @@ impl ComputeOptimizerOptIns {
     }
 
     /// Every account this snapshot holds an opt-in for, in ascending account id
-    /// order — the accounts the account listing reports, whatever this service's
-    /// own enrollment store holds for each of them.
+    /// order — ONE of the two sources the account listing's reported set is the
+    /// union of, never that set itself: an account this service's own enrollment
+    /// store holds an entry for is reported whether or not it is here
+    /// ([`super::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::accounts_in_order`]).
     pub fn iter_in_order(&self) -> impl Iterator<Item = &str> {
         self.opted_in.keys().map(String::as_str)
     }

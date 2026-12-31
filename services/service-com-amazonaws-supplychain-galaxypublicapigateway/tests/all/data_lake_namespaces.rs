@@ -351,13 +351,12 @@ fn expected_arn(instance_id: &str, name: &str) -> String {
     )
 }
 
-/// How the gateway refuses a call whose `instanceId` names no instance of this account.
-fn expected_authorization_failure(instance_id: &str) -> String {
-    format!(
-        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does not \
-         belong to the account {}",
-        engine::emulator_account_id()
-    )
+/// How the DATA LAKE API refuses a call whose `instanceId` names no instance of this
+/// account: its own fixed denial sentence, which interpolates neither the instance nor the
+/// account. Written out here rather than read from the crate, so a drift in the sentence the
+/// handler answers fails this suite instead of travelling with it.
+fn expected_authorization_failure() -> String {
+    "Access denied, instance not belong to account".to_string()
 }
 
 /// RULE: the create persists one namespace under its instance and name, and answers from
@@ -754,7 +753,7 @@ async fn a_call_naming_an_unknown_instance_is_refused_by_authorization() {
                 "AccessDeniedException",
                 "case {case:?}: expected an AccessDeniedException envelope, got {body}"
             );
-            let expected = expected_authorization_failure(instance_id);
+            let expected = expected_authorization_failure();
             assert_eq!(
                 error_message(&case, &body),
                 expected,
@@ -1363,7 +1362,7 @@ async fn an_update_naming_an_unknown_instance_is_refused_by_authorization() {
             "AccessDeniedException",
             "case {instance_id:?}: expected an AccessDeniedException envelope, got {body}"
         );
-        let expected = expected_authorization_failure(instance_id);
+        let expected = expected_authorization_failure();
         assert_eq!(
             error_message(instance_id, &body),
             expected,
@@ -1499,7 +1498,7 @@ async fn a_pre_defined_namespace_reads_back_as_a_namespace_of_its_instance() {
             status, 403,
             "case {case:?}: expected 403, got {status} with {body}"
         );
-        let expected = expected_authorization_failure(unknown);
+        let expected = expected_authorization_failure();
         assert_eq!(
             error_message(&case, &body),
             expected,

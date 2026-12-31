@@ -186,15 +186,19 @@ fn ota_task_configuration_body(n: usize) -> Value {
     json!({"Name": format!("ota config {n}")})
 }
 
-/// `StartDeviceDiscovery` (POST `/device-discoveries`): a hub discovery names the controller
-/// whose network it searches.
-fn device_discovery_body(n: usize) -> Value {
+/// `StartDeviceDiscovery` (POST `/device-discoveries`): a CLOUD discovery, which names no
+/// resource of this store at all.
+///
+/// A HUB discovery's `ControllerIdentifier` is RESOLVED against the managed-thing store
+/// before a job is started, and what this suite varies is the identifier the start MINTS
+/// rather than the surface the job searches (`tests/all/device_discovery_lifecycle.rs` owns
+/// that), so these rows name no surface.
+fn device_discovery_body(_n: usize) -> Value {
     json!({
         // One of `DiscoveryType`
-        // (`smithy_query(query="shape",shape="DiscoveryType")`); the hub protocols name a
-        // controller.
-        "DiscoveryType": "ZWAVE",
-        "ControllerIdentifier": format!("controller{n}"),
+        // (`smithy_query(query="shape",shape="DiscoveryType")`); the cloud types search a
+        // third-party cloud rather than a hub's own network.
+        "DiscoveryType": "CLOUD",
     })
 }
 
@@ -1542,18 +1546,25 @@ async fn a_read_echoes_the_identifier_of_the_resource_it_refers_to() {
     }
 }
 
-/// The `@length` maximum of `CredentialLockerId` and of `ManagedThingId`
-/// (`smithy_query(query="shape",shape="CredentialLockerId,ManagedThingId")` -> len 1..64):
-/// the longest value [`echoed_references`] supplies, so an echo that truncated at the
-/// modelled bound reports fewer characters than the request named.
+/// The longest value [`echoed_references`] supplies: the `@length` maximum of
+/// `AccountAssociationId` (`smithy_query(query="shape",shape="AccountAssociationId,
+/// SmartHomeResourceId")` -> len 1..64 and len 1..200), which is inside the wider
+/// `SmartHomeResourceId` bound as well, so an echo that truncated at either modelled bound
+/// reports fewer characters than the request named.
 const LONGEST_REFERENCE: usize = 64;
 
 /// One reference member this service stores as the request named it, with the values its
 /// modelled shape admits.
 ///
-/// These are the references `tests/all/referenced_resource_validation.rs` states are not
-/// resolved before being stored — nothing can be shown about them — so the value a create
-/// supplies here is free to span the whole modelled shape.
+/// These are the references NOTHING is resolved about before they are stored — neither
+/// operation models a `ResourceNotFoundException` for the referenced resource at all
+/// (`CreateEventLogConfiguration`), or this service refuses nothing for a surface its own
+/// store does not hold (`StartDeviceDiscovery`'s `AccountAssociationId`, as
+/// `tests/all/device_discovery_lifecycle.rs` states) — so the value a create supplies here is
+/// free to span the whole modelled shape. A reference this service DOES resolve
+/// (`CreateManagedThing`'s `CredentialLockerId`, `StartDeviceDiscovery`'s
+/// `ControllerIdentifier`) can only be an identifier this service minted, and
+/// [`references`] above is where those are echoed back.
 struct EchoedReference {
     case: &'static str,
     /// The collection route the referring resource is created at and read under.
@@ -1572,24 +1583,26 @@ struct EchoedReference {
     values: fn() -> Vec<String>,
 }
 
-/// `CredentialLockerId` is `^[a-zA-Z0-9]*$`, len 1..64: one character, digits only, mixed
-/// case, and the full modelled width.
-fn credential_locker_reference_values() -> Vec<String> {
+/// `SmartHomeResourceId` is `^[a-zA-Z0-9+*]*$`, len 1..200: one character, digits only, mixed
+/// case, the two punctuation characters the pattern admits beyond the alphanumerics, and the
+/// width [`LONGEST_REFERENCE`] bounds this suite at.
+fn log_target_reference_values() -> Vec<String> {
     vec![
         "A".to_string(),
         "0123456789".to_string(),
         "MiXeDcAsE0".to_string(),
+        "plus0+star*".to_string(),
         "b".repeat(LONGEST_REFERENCE),
     ]
 }
 
-/// `ManagedThingId` is `^[a-zA-Z0-9:_-]*$`, len 1..64: the same spread, plus a value using
-/// every punctuation character the pattern admits beyond the alphanumerics.
-fn managed_thing_reference_values() -> Vec<String> {
+/// `AccountAssociationId` is `^[0-9a-zA-Z]+$`, len 1..64: the same spread within the
+/// characters that pattern admits, up to the full modelled width.
+fn account_association_reference_values() -> Vec<String> {
     vec![
         "c".to_string(),
         "9876543210".to_string(),
-        "Hub:Zone_1-North".to_string(),
+        "MiXeDcAsE9".to_string(),
         "d".repeat(LONGEST_REFERENCE),
     ]
 }
@@ -1598,22 +1611,22 @@ fn managed_thing_reference_values() -> Vec<String> {
 fn echoed_references() -> Vec<EchoedReference> {
     vec![
         EchoedReference {
-            case: "GetManagedThing.CredentialLockerId",
-            route: "/managed-things",
+            case: "GetEventLogConfiguration.ResourceId",
+            route: "/event-log-configurations",
             id_member: "Id",
-            reference_member: "CredentialLockerId",
-            pattern: "^[a-zA-Z0-9]*$",
-            body: managed_thing_with_locker,
-            values: credential_locker_reference_values,
+            reference_member: "ResourceId",
+            pattern: "^[a-zA-Z0-9+*]*$",
+            body: event_log_configuration_for_locker,
+            values: log_target_reference_values,
         },
         EchoedReference {
-            case: "GetDeviceDiscovery.ControllerId",
+            case: "GetDeviceDiscovery.AccountAssociationId",
             route: "/device-discoveries",
             id_member: "Id",
-            reference_member: "ControllerId",
-            pattern: "^[a-zA-Z0-9:_-]*$",
-            body: device_discovery_for_controller,
-            values: managed_thing_reference_values,
+            reference_member: "AccountAssociationId",
+            pattern: "^[0-9a-zA-Z]+$",
+            body: device_discovery_for_association,
+            values: account_association_reference_values,
         },
     ]
 }

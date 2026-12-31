@@ -119,12 +119,12 @@ pub use tracking_filter::{
 mod value_sets;
 pub use value_sets::{documented_value_set_refusal, validate_documented_value_set};
 
-/// The API key resources of this account, kept beside this module because the three key
+/// The API key resources of this account, kept beside this module because the key
 /// operations all reach the same per-account map and report a key the same way.
 mod api_keys;
 pub use api_keys::{
-    api_key_arn, mint_api_key_value, ApiKey, API_KEY_ARN_PATH, API_KEY_RESOURCE, MAX_API_KEYS,
-    NO_EXPIRY_INSTANT,
+    api_key_arn, mint_api_key_value, ApiKey, API_KEYS_CURSOR, API_KEY_ARN_PATH, API_KEY_RESOURCE,
+    API_KEY_STATUS_ACTIVE, API_KEY_STATUS_EXPIRED, MAX_API_KEYS, NO_EXPIRY_INSTANT,
 };
 
 /// Whether the customer managed KMS key a create names is one KMS resolves, kept beside

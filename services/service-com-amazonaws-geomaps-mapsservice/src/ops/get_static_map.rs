@@ -15,10 +15,9 @@
 //! `CropLabels` decides whether a label that does not fit inside the frame is
 //! left off the image (`crate::state::labels`).
 //!
-//! `CompactOverlay` is the one deferred knob that asks for geometry to be
-//! DRAWN in a syntax this emulator does not parse, so it is refused with the
-//! modeled `ValidationException` rather than answered with an image that
-//! silently omits it.
+//! `CompactOverlay` draws geometry on the image in AWS's own compact overlay
+//! syntax (`crate::state::assets::parse_compact_overlay`): the geometries it
+//! names are drawn the same way a `GeoJsonOverlay`'s are.
 //!
 //! ## Shape of an operation
 //!
@@ -163,6 +162,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::assets::{self, Envelope, FieldFault, Position, StaticMapView};
+use crate::service::validation;
 use crate::state::ColorSchemeKind;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -284,13 +284,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "map" => 1,
             "map@2x" => 2,
             _ => {
-                return Err(refuse(FieldFault::new(
+                return Err(refuse(validation::field_validation_failed(
                     "FileName",
-                    "FieldValidationFailed",
-                    format!(
-                        "FileName must be map or map@2x, got `{}`",
-                        input.file_name
-                    ),
+                    validation::pattern("FileName", FILE_NAME_PATTERN),
                 )))
             }
         };
@@ -370,7 +366,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // `Zoom` is a finite zoom level (the model bounds it to 0..=20).
+        // `Zoom` is a finite zoom level: a NaN compares false against every
+        // bound, so neither the modeled `@range` at the boundary nor the rule
+        // below would catch one, and a map cannot be framed at it.
         if zoom.is_some_and(|zoom| !zoom.is_finite()) {
             return Err(refuse(FieldFault::new(
                 "Zoom",
@@ -378,12 +376,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Zoom must be a finite zoom level",
             )));
         }
+        // `Zoom`'s modeled `@range` is enforced at the boundary; what this
+        // handler adds is that its minimum is EXCLUSIVE — a zoom of 0 frames the
+        // whole world at one tile and renders no map, so the service refuses the
+        // value its own range admits.
+        if zoom.is_some_and(|zoom| zoom <= MIN_ZOOM) {
+            return Err(refuse(validation::field_validation_failed(
+                "Zoom",
+                validation::greater_than_zero("Zoom"),
+            )));
+        }
         // `Radius` is documented as taking "any value >= 1" metres.
         if radius.is_some_and(|radius| radius < 1) {
-            return Err(refuse(FieldFault::new(
+            return Err(refuse(validation::field_validation_failed(
                 "Radius",
-                "FieldValidationFailed",
-                "Radius must be at least 1 metre",
+                validation::at_least("Radius", 1),
             )));
         }
         // `Center` "requires that either zoom or radius is set".
@@ -438,13 +445,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let Some(style) = assets::static_map_style(input.style.as_deref()) else {
-            return Err(refuse(FieldFault::new(
+            return Err(refuse(validation::field_validation_failed(
                 "Style",
-                "FieldValidationFailed",
-                format!(
-                    "Style must be one of {}",
-                    STATIC_MAP_STYLE_VALUES.join(" | ")
-                ),
+                validation::enumerated_value("Style", "StaticMapStyle"),
             )));
         };
         let scheme = match input.color_scheme.as_deref() {
@@ -452,62 +455,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(value) => match ColorSchemeKind::from_wire(value) {
                 Some(scheme) => scheme,
                 None => {
-                    return Err(refuse(FieldFault::new(
+                    return Err(refuse(validation::field_validation_failed(
                         "ColorScheme",
-                        "FieldValidationFailed",
-                        format!(
-                            "ColorScheme must be one of {}",
-                            COLOR_SCHEME_VALUES.join(" | ")
-                        ),
+                        validation::enumerated_value("ColorScheme", "ColorScheme"),
                     )))
                 }
             },
         };
-        // The remaining enum-valued knobs: a value outside the model's set is
-        // refused rather than quietly read as the default it is not.
-        for (name, value, allowed) in [
-            ("LabelSize", input.label_size.as_deref(), LABEL_SIZE_VALUES),
-            (
-                "PointsOfInterests",
-                input.points_of_interests.as_deref(),
-                MAP_FEATURE_MODE_VALUES,
-            ),
-            (
-                "ScaleBarUnit",
-                input.scale_bar_unit.as_deref(),
-                SCALE_BAR_UNIT_VALUES,
-            ),
-        ] {
-            if let Some(value) = value {
-                if !allowed.contains(&value) {
-                    return Err(refuse(FieldFault::new(
-                        name,
-                        "FieldValidationFailed",
-                        format!("{name} must be one of {}", allowed.join(" | ")),
-                    )));
-                }
-            }
-        }
 
-        let overlay = input
+        // Both overlay members draw geometry on the image, each in its own
+        // notation; the shapes they name are drawn alike.
+        let mut overlay = input
             .geo_json_overlay
             .as_deref()
             .map(assets::parse_geojson_overlay)
             .transpose()
             .map_err(refuse)?
             .unwrap_or_default();
-        // `CompactOverlay` asks for geometry to be DRAWN, in AWS's own compact
-        // overlay syntax. This emulator renders the GeoJSON overlay and not
-        // that syntax, so the request is refused rather than answered with an
-        // image that silently leaves the overlay out — an absent overlay must
-        // not be indistinguishable from a drawn one.
-        if input.compact_overlay.is_some() {
-            return Err(refuse(FieldFault::new(
-                "CompactOverlay",
-                "Other",
-                "CompactOverlay is not supported by this emulator; pass the same \
-                 geometry as GeoJsonOverlay",
-            )));
+        if let Some(compact) = input.compact_overlay.as_deref() {
+            overlay.extend(assets::parse_compact_overlay(compact).map_err(refuse)?);
         }
 
         // Read the catalog, then release it: the render is the expensive part
@@ -614,6 +580,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// `GetStaticMapRequest$FileName`'s modeled `@pattern`, read with
+/// `smithy_query(query="operation", operation="GetStaticMap")`. The `@2x`
+/// suffix is a device pixel ratio, not a file extension.
+const FILE_NAME_PATTERN: &str = "^map(@2x)?$";
+
 /// The `Width`/`Height` bounds the model declares: `range { min: 64, max: 1400 }`
 /// on `GetStaticMapRequest$Width` and `$Height`.
 ///
@@ -664,21 +635,34 @@ const MAX_BOUNDED_POSITIONS: usize = 1250;
 const MAX_BOUNDED_POSITIONS_CHARS: usize = 5000;
 const MAX_BOUNDING_BOX_CHARS: usize = 100;
 
+/// `GetStaticMapRequest$Zoom`'s modeled `@range` minimum, from the same call
+/// (`"Zoom": { ..., "range": {"min": 0, "max": 20} }`).
+///
+/// The boundary enforces the range itself; what this operation adds is that the
+/// minimum is EXCLUSIVE — a zoom of 0 frames the whole world at one tile and
+/// renders no map, so the service refuses the value its own range admits.
+const MIN_ZOOM: f64 = 0.0;
+
 /// One image side, within the modeled range.
+///
+/// The boundary enforces the same range; this handler keeps its own check
+/// because these two values SIZE THE ALLOCATION the image is drawn into, so the
+/// bound the render runs under is this code's own. Both state the one grammar.
 fn checked_side(name: &str, value: i32) -> Result<u32, FieldFault> {
-    if !(MIN_IMAGE_SIDE..=MAX_IMAGE_SIDE).contains(&value) {
-        return Err(FieldFault::new(
+    if value < MIN_IMAGE_SIDE {
+        return Err(validation::field_validation_failed(
             name,
-            "FieldValidationFailed",
-            format!("{name} must be within {MIN_IMAGE_SIDE}..={MAX_IMAGE_SIDE} pixels"),
+            validation::at_least(name, MIN_IMAGE_SIDE),
+        ));
+    }
+    if value > MAX_IMAGE_SIDE {
+        return Err(validation::field_validation_failed(
+            name,
+            validation::at_most(name, MAX_IMAGE_SIDE),
         ));
     }
     u32::try_from(value).map_err(|_| {
-        FieldFault::new(
-            name,
-            "FieldValidationFailed",
-            format!("{name} must be a positive pixel count"),
-        )
+        validation::field_validation_failed(name, validation::at_least(name, MIN_IMAGE_SIDE))
     })
 }
 
@@ -687,19 +671,20 @@ fn checked_side(name: &str, value: i32) -> Result<u32, FieldFault> {
 fn checked_padding(value: i32, width: u32, height: u32) -> Result<u32, FieldFault> {
     let documented_max = i32::try_from(width.min(height) / 4).unwrap_or(MAX_PADDING);
     let maximum = MAX_PADDING.min(documented_max);
-    if !(0..=maximum).contains(&value) {
-        return Err(FieldFault::new(
+    if value < 0 {
+        return Err(validation::field_validation_failed(
             "Padding",
-            "FieldValidationFailed",
-            format!("Padding must be within 0..={maximum} for this image size"),
+            validation::at_least("Padding", 0),
+        ));
+    }
+    if value > maximum {
+        return Err(validation::field_validation_failed(
+            "Padding",
+            validation::at_most("Padding", maximum),
         ));
     }
     u32::try_from(value).map_err(|_| {
-        FieldFault::new(
-            "Padding",
-            "FieldValidationFailed",
-            "Padding must not be negative",
-        )
+        validation::field_validation_failed("Padding", validation::at_least("Padding", 0))
     })
 }
 

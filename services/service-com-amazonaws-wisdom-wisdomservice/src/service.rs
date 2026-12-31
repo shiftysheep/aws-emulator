@@ -79,6 +79,10 @@ pub mod body_door;
 /// call says.
 pub mod content_route;
 
+/// What the TAGS a request carries have to satisfy, and how the resource-tagging layer in
+/// front of this endpoint states a refusal of one whose value is past its bound.
+pub mod tag_entry_bounds;
+
 /// How this endpoint states the authentication layer's refusal of a request following one of
 /// the URLs it hands out.
 mod plane_refusal;

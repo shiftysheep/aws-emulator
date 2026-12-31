@@ -19,7 +19,10 @@
 //! * `AuthSessionValidity` is "the duration, in minutes, of that session token"
 //!   with `range 3..15`
 //!   (`smithy_query(query="doc",shape="UserPoolClientType",member="AuthSessionValidity")`),
-//!   so an app client that names none holds the minimum of that range.
+//!   so an app client that names none holds the minimum of that range. It is the
+//!   one member an UPDATE that names none does not put back to that default: the
+//!   app client keeps the challenge-session window it was configured with
+//!   (`app_client_challenge_window_on_update.rs` asserts that rule over a table).
 //! * `TokenValidityUnits` holds "a separate token validity unit to each type of
 //!   token" (`smithy_query(query="shape",shape="TokenValidityUnitsType")`: the
 //!   members `AccessToken`, `IdToken` and `RefreshToken`, each a `TimeUnitsType`
@@ -347,16 +350,20 @@ async fn every_app_client_read_carries_the_server_applied_validity_configuration
 async fn an_update_that_names_no_validity_member_restores_the_server_applied_defaults() {
     let router = router();
     let user_pool_id = created_pool(&router, "validity-reset-pool").await;
-    // The defaults an app client that configures none of these members holds.
-    let defaults = ValidityCase {
-        case: "the server-applied defaults",
-        members: json!({}),
-        refresh_token_validity: DEFAULT_REFRESH_TOKEN_VALIDITY,
-        auth_session_validity: DEFAULT_AUTH_SESSION_VALIDITY,
-        token_validity_units: json!({}),
-    };
 
     for (index, row) in validity_cases().iter().enumerate() {
+        // The configuration an app client holds after an update that names none
+        // of these members: the token validities and their units go back to the
+        // defaults every app client that configures none holds, while the
+        // CHALLENGE-session window stays the one this app client was configured
+        // with (`app_client_challenge_window_on_update.rs`).
+        let defaults = ValidityCase {
+            case: "the server-applied defaults",
+            members: json!({}),
+            refresh_token_validity: DEFAULT_REFRESH_TOKEN_VALIDITY,
+            auth_session_validity: row.auth_session_validity,
+            token_validity_units: json!({}),
+        };
         let client_name = format!("reset-client-{index}");
         let created = ok(
             &router,
@@ -375,7 +382,8 @@ async fn an_update_that_names_no_validity_member_restores_the_server_applied_def
 
         // "If you don't provide a value for an attribute, Amazon Cognito sets it
         // to its default value" (`UpdateUserPoolClient`), so an update that names
-        // none of these members puts every one of them back to its default.
+        // none of these members puts the token validities and their units back to
+        // their defaults.
         let updated = ok(
             &router,
             "UpdateUserPoolClient",

@@ -16,16 +16,18 @@
 //! member this service's model declares to carry one of its own resource ARNs — the set the
 //! sibling `regional_single_resource_scope` reads off the model on disk, which this suite
 //! reuses rather than listing a second time — less the one member that only filters a
-//! listing, less the two members that answer an ARN naming no record with a refusal of their
-//! OWN, before the shared constructor is reached. Those two are
+//! listing, less the members that answer an ARN naming no record with a refusal of their
+//! OWN, before the shared constructor is reached. Those are
 //! `StartVirtualMachinesMetadataSync`'s `HypervisorArn`, refused for the property mappings
-//! the sync needs whether the ARN names a record or nothing, and
-//! `TestHypervisorConfiguration`'s `GatewayArn`, which is one parameter of the configuration
-//! under test rather than the resource the call acts on; both are driven by
+//! the sync needs whether the ARN names a record or nothing, and the three `GatewayArn`s
+//! whose operations refuse the REQUEST for an ARN naming no gateway —
+//! `TestHypervisorConfiguration`'s, one parameter of the configuration under test, and
+//! `GetGateway`'s and `UpdateGatewaySoftwareNow`'s, whose recordings show that answer
+//! (`gateway_arn_refusal_depends_on_what_it_names`); all are driven by
 //! `the_arn_members_outside_the_shared_refusal_answer_their_own`, which asserts the answer
 //! each states instead and that it is not this one. So the division between the class and its
 //! exceptions is checked rather than carried by a count: an ARN member the model gains, and
-//! one of those two that starts or stops answering its own way, fails here. The hypervisor
+//! one of those that starts or stops answering its own way, fails here. The hypervisor
 //! the configuration test resolves by HOST does reach the shared constructor, and
 //! `a_hypervisor_named_by_host_takes_the_same_refusal` is where that is driven.
 //!
@@ -166,21 +168,19 @@ fn mappings_role_arn() -> String {
     )
 }
 
-/// Every operation that resolves a GATEWAY on its own, each with a body that satisfies every
-/// OTHER modelled constraint — so the only thing left for the handler to refuse is that the
-/// ARN names no gateway.
+/// Every operation that resolves a GATEWAY on its own AND reports the resource missing for
+/// one that names nothing, each with a body that satisfies every OTHER modelled constraint —
+/// so the only thing left for the handler to refuse is that the ARN names no gateway.
 ///
 /// `live_server` is a hypervisor this store really holds, so the association's gateway end is
 /// the one end left to refuse.
 fn gateway_resolving_requests(arn: &str, live_server: &str) -> Vec<(&'static str, Value)> {
     vec![
-        ("GetGateway", json!({ "GatewayArn": arn })),
         ("DeleteGateway", json!({ "GatewayArn": arn })),
         (
             "UpdateGatewayInformation",
             json!({ "GatewayArn": arn, "GatewayDisplayName": "renamed" }),
         ),
-        ("UpdateGatewaySoftwareNow", json!({ "GatewayArn": arn })),
         (
             "PutMaintenanceStartTime",
             json!({ "GatewayArn": arn, "HourOfDay": 3, "MinuteOfHour": 30 }),
@@ -355,15 +355,15 @@ struct OwnAnswer {
 /// names and nothing else.
 const UNCONFIGURED_HOST: &str = "203.0.113.210";
 
-/// The two members of the class that answer their own refusal first, and why each does.
+/// The members of the class that answer their own refusal first, and why each does.
 ///
-/// Neither can be in the first table: the shared constructor is never reached for an ARN
-/// naming no record, so a row of either in that table would assert the wrong answer. What
+/// None can be in the first table: the shared constructor is never reached for an ARN
+/// naming no record, so a row of any of them in that table would assert the wrong answer. What
 /// each DOES answer is pinned in detail by a suite of its own
 /// (`metadata_sync_requires_property_mappings`,
 /// `gateway_arn_refusal_depends_on_what_it_names`); here they are driven to show that the
 /// class the census spans is exactly the rest.
-const OUTSIDE_THE_SHARED_REFUSAL: [OwnAnswer; 2] = [
+const OUTSIDE_THE_SHARED_REFUSAL: [OwnAnswer; 4] = [
     OwnAnswer {
         operation: "StartVirtualMachinesMetadataSync",
         member: "HypervisorArn",
@@ -376,7 +376,21 @@ const OUTSIDE_THE_SHARED_REFUSAL: [OwnAnswer; 2] = [
         member: "GatewayArn",
         instead: "the parameters of the configuration it was asked to judge",
         body: |arn| json!({ "GatewayArn": arn, "Host": UNCONFIGURED_HOST }),
-        expected: expected_of_a_configuration_test,
+        expected: expected_of_a_refused_request,
+    },
+    OwnAnswer {
+        operation: "GetGateway",
+        member: "GatewayArn",
+        instead: "the parameters of the request, which its recordings refuse as a whole",
+        body: |arn| json!({ "GatewayArn": arn }),
+        expected: expected_of_a_refused_request,
+    },
+    OwnAnswer {
+        operation: "UpdateGatewaySoftwareNow",
+        member: "GatewayArn",
+        instead: "the parameters of the request, which its recordings refuse as a whole",
+        body: |arn| json!({ "GatewayArn": arn }),
+        expected: expected_of_a_refused_request,
     },
 ];
 
@@ -409,11 +423,11 @@ fn expected_of_a_sync(arn: &str) -> Refusal {
     }
 }
 
-/// What a configuration test whose `GatewayArn` names no gateway is refused with: the request
-/// refusal where the ARN names a gateway, and the invalid-resource-ARN answer where the ARN
-/// names another kind of resource, which the shared gate decides before the configuration is
-/// judged at all.
-fn expected_of_a_configuration_test(arn: &str) -> Refusal {
+/// What an operation that refuses the whole REQUEST for a `GatewayArn` naming no gateway is
+/// refused with: the request refusal where the ARN names a gateway, and the
+/// invalid-resource-ARN answer where the ARN names another kind of resource, which the shared
+/// gate decides before the request's own parameters are judged at all.
+fn expected_of_a_refused_request(arn: &str) -> Refusal {
     if arn.contains(&format!(":{GATEWAY_TYPE}/")) {
         invalid_request_parameters()
     } else {
@@ -647,10 +661,10 @@ fn the_shared_table_drives(operation: &str, member: &str) -> bool {
         })
 }
 
-/// Where the class the census spans STOPS: the two ARN members this service answers an ARN
+/// Where the class the census spans STOPS: the ARN members this service answers an ARN
 /// naming no record its own way for, before the shared constructor is reached — the sync's
-/// property-mappings precondition, and the gateway ARN that is one parameter of the
-/// configuration a test was asked to judge. Each is a member the model declares, each is
+/// property-mappings precondition, and the three gateway ARNs whose operations refuse the
+/// request itself. Each is a member the model declares, each is
 /// absent from the table above, and each must state its own answer and NOT the shared
 /// refusal — so their absence is a fact this suite checks rather than a gap a count hides.
 ///

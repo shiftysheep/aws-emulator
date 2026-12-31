@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How a read of ONE bot answers a bot it cannot report, driven over HTTP against one
-//! running emulator.
+//! How the two operations that name ONE bot answer a bot they cannot report, driven over HTTP
+//! against one running emulator.
 //!
 //! The rules under test:
 //!
-//! * `GetBot` is `GET /networks/{networkId}/bots/{botId}` and the resource it reports on is
-//!   the BOT the request named, so a `botId` this store holds no bot for under that
+//! * `GetBot` is `GET /networks/{networkId}/bots/{botId}` and `DeleteBot` is the `DELETE` on
+//!   the same path; the resource either reports on is the BOT the request named, so a `botId`
+//!   this store holds no bot for under that
 //!   `networkId` is refused as that bot — whether no bot of the network ever carried the
-//!   id, the id names a bot of a DIFFERENT network, or the network that held it has been
-//!   deleted and its bots went with it. The parent network never stands in for it:
+//!   id, the id names a bot of a DIFFERENT network, the network that held it has been
+//!   deleted and its bots went with it, or that very bot has already been deleted. The
+//!   parent network never stands in for it:
 //!   `ResourceNotFoundError` is "a network, user, bot, security group, or other resource
 //!   that doesn't exist or has been deleted" and its `message` is "a message identifying
 //!   which resource was not found" (`smithy_query(query="shape",shape="ResourceNotFoundError")`),
-//!   so the sentence a bot read states is this API's fixed gone-BOT sentence.
+//!   so the sentence a bot operation states is this API's fixed gone-BOT sentence.
 //! * That one refusal names its error SHAPE nowhere: HTTP 404 with the sentence and no
 //!   `x-amzn-errortype` header and no discriminator member in the body, so a client
 //!   classifies it by status. Everything else this service refuses still names its shape —
@@ -211,6 +213,17 @@ async fn get_bot(router: &MultiServiceRouter, network_id: &str, bot_id: &str) ->
     .await
 }
 
+/// Delete one bot.
+async fn delete_bot(router: &MultiServiceRouter, network_id: &str, bot_id: &str) -> Answer {
+    call(
+        router,
+        "DELETE",
+        &format!("/networks/{network_id}/bots/{bot_id}"),
+        None,
+    )
+    .await
+}
+
 /// Delete one network and wait out the deletion the way a client does: by asking for the
 /// network until the read is refused.
 ///
@@ -309,52 +322,61 @@ async fn a_bot_a_read_cannot_resolve_is_refused_as_that_bot_and_names_no_error_s
     );
 
     // (case, the networkId asked under, the botId asked for)
-    let rows: Vec<(&str, String, String)> = vec![
+    let rows: Vec<(String, String, String)> = vec![
         (
-            "a botId no bot of the network ever carried",
+            "a botId no bot of the network ever carried".to_string(),
             live.clone(),
             "999999".to_string(),
         ),
         (
-            "the shortest botId the model allows",
+            "the shortest botId the model allows".to_string(),
             live.clone(),
             "0".to_string(),
         ),
         (
-            "the longest botId the model allows",
+            "the longest botId the model allows".to_string(),
             live.clone(),
             "9999999999".to_string(),
         ),
         (
-            "a botId that names a bot of another network",
+            "a botId that names a bot of another network".to_string(),
             live.clone(),
             other_bot.clone(),
         ),
         (
-            "the bot of a network that has been deleted",
+            "the bot of a network that has been deleted".to_string(),
             doomed.clone(),
             doomed_bot.clone(),
         ),
         (
-            "a bot of a deleted network read under a live one",
+            "a bot of a deleted network read under a live one".to_string(),
             live.clone(),
             doomed_bot.clone(),
         ),
         (
-            "a networkId this store never minted",
+            "a networkId this store never minted".to_string(),
             unminted_network.to_string(),
             live_bot.clone(),
         ),
         (
-            "a bot of a network that never existed",
+            "a bot of a network that never existed".to_string(),
             unminted_network.to_string(),
             "1".to_string(),
         ),
     ];
 
+    // The same question, asked by the operation that DELETES one bot: the resource a bot
+    // delete reports on is the bot the request named too, so a bot it cannot resolve is
+    // refused in the very same form. None of these rows names a bot that is there, so
+    // nothing is removed by asking.
+    for (case, network_id, bot_id) in &rows {
+        let answer = delete_bot(&router, network_id, bot_id).await;
+        assert_gone_bot(&format!("{case} (deleted)"), &answer, network_id, bot_id);
+    }
+
     for (case, network_id, bot_id) in rows {
         let answer = get_bot(&router, &network_id, &bot_id).await;
-        assert_gone_bot(case, &answer, &network_id, &bot_id);
+        assert_gone_bot(&case, &answer, &network_id, &bot_id);
     }
 
     // The bots that ARE there are still reported, so the refusals above follow the bot the
@@ -382,6 +404,25 @@ async fn a_bot_a_read_cannot_resolve_is_refused_as_that_bot_and_names_no_error_s
             answer.body
         );
     }
+
+    // A bot that is there is DELETED rather than refused, and the second delete of that
+    // same id is the gone-bot refusal: the refusal follows the bot's state, not the shape
+    // of the id.
+    let answer = delete_bot(&router, &live, &live_bot).await;
+    assert!(
+        (200..300).contains(&answer.status),
+        "case \"the live network's bot deleted\": expected a success, got {} with {}",
+        answer.status,
+        answer.body
+    );
+    for case in ["deleted twice", "read after the delete"] {
+        let answer = if case == "deleted twice" {
+            delete_bot(&router, &live, &live_bot).await
+        } else {
+            get_bot(&router, &live, &live_bot).await
+        };
+        assert_gone_bot(case, &answer, &live, &live_bot);
+    }
 }
 
 /// A read inside a deleted network reports the BOT, while a read OF that network reports
@@ -405,6 +446,8 @@ async fn a_cascade_is_reported_at_the_resource_the_request_named() {
         ("the second bot the network held", &second_bot),
     ] {
         let answer = get_bot(&router, &gone, bot_id).await;
+        assert_gone_bot(case, &answer, &gone, bot_id);
+        let answer = delete_bot(&router, &gone, bot_id).await;
         assert_gone_bot(case, &answer, &gone, bot_id);
     }
 

@@ -22,7 +22,7 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    b64, call, contains, create_key, describe, ok, refused, router, text, unb64, wrap, REGION,
+    b64, contains, create_key, describe, ok, refused, router, text, unb64, wrap, REGION,
 };
 
 /// One row of the spec table: an asymmetric `KeySpec`, the `KeyUsage` the key is
@@ -83,9 +83,10 @@ const OID_SM2: &[u8] = &[0x06, 0x08, 0x2A, 0x81, 0x1C, 0xCF, 0x55, 0x01, 0x82, 0
 /// (`smithy_query(query="shape",shape="GetPublicKeyResponse")`), so the deprecated member
 /// mirrors it for every spec.
 ///
-/// The ML-DSA specs are deliberately NOT here: no library in this workspace produces an
-/// ML-DSA key pair, so such a key holds no private key to publish the public half of —
-/// see [`ml_dsa_keys_have_no_published_public_key`].
+/// The ML-DSA specs are not here but in [`ml_dsa_keys_publish_their_verification_key`]:
+/// their rows differ in what the published key IS — the raw verification key of a FIPS 204
+/// parameter set rather than a key of an elliptic curve or an RSA modulus — so they are
+/// asserted through that parameter set's own implementation.
 const SPEC_CASES: &[SpecCase] = &[
     SpecCase {
         key_spec: "RSA_2048",
@@ -686,31 +687,133 @@ async fn get_public_key_refuses_every_key_that_has_no_public_half() {
     );
 }
 
-/// Rule, continued: an ML-DSA KMS key is real, but no library in this workspace produces
-/// an ML-DSA key pair, so the key holds no private key and the download says it is not
-/// implemented rather than publishing a key nothing holds the private half of.
+/// Rule, continued: an ML-DSA KMS key publishes the VERIFICATION key of the key pair it
+/// holds, in the same X.509 `SubjectPublicKeyInfo` every other public key of this service
+/// is downloaded in — the algorithm named by the identifier registered for that parameter
+/// set, and the key itself the raw verification key FIPS 204 encodes.
+///
+/// A row per `ML_DSA_*` `KeySpec` (`smithy_query(query="shape",shape="KeySpec")`), which is
+/// what the rule generalises over: the parameter set decides the identifier and the size of
+/// the key and nothing else about the surface changes with it. That the published bytes ARE
+/// a verification key of that set is checked through the implementation of the set — the
+/// key is decoded and encoded again and must come back byte for byte — rather than against
+/// a key written here.
 #[tokio::test]
-async fn ml_dsa_keys_have_no_published_public_key() {
+async fn ml_dsa_keys_publish_their_verification_key() {
     let router = router();
 
-    // Every ML-DSA `KeySpec` of `smithy_query(query="shape",shape="KeySpec")`.
-    for key_spec in ["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"] {
+    // (KeySpec, the DER object identifier the structure names, the round trip of that
+    // parameter set). The identifiers are the NIST Computer Security Objects Register's
+    // `id-ml-dsa-44`, `-65` and `-87`, under the `2.16.840.1.101.3.4.3` arc.
+    let rows: [MlDsaRow; 3] = [
+        ("ML_DSA_44", OID_ML_DSA_44, ml_dsa_round_trip::<ml_dsa::MlDsa44>),
+        ("ML_DSA_65", OID_ML_DSA_65, ml_dsa_round_trip::<ml_dsa::MlDsa65>),
+        ("ML_DSA_87", OID_ML_DSA_87, ml_dsa_round_trip::<ml_dsa::MlDsa87>),
+    ];
+
+    for (key_spec, object_identifier, round_trip) in rows {
+        let case = key_spec;
         let metadata = create_key(
             &router,
             &json!({"KeySpec": key_spec, "KeyUsage": "SIGN_VERIFY"}),
         )
         .await;
-        let key_id = text(key_spec, &metadata, "KeyId");
-        let (status, payload) = call(
+        let key_id = text(case, &metadata, "KeyId");
+        let key_arn = text(case, &metadata, "Arn");
+
+        let answer = public_key_of(&router, &key_id).await;
+        assert_eq!(
+            (
+                answer["KeyId"].as_str().unwrap_or_default(),
+                answer["KeySpec"].as_str().unwrap_or_default(),
+                answer["CustomerMasterKeySpec"].as_str().unwrap_or_default(),
+                answer["KeyUsage"].as_str().unwrap_or_default(),
+            ),
+            (key_arn.as_str(), key_spec, key_spec, "SIGN_VERIFY"),
+            "case {case}: expected the key's own ARN, spec and usage, got {answer}"
+        );
+        assert_eq!(
+            answer["SigningAlgorithms"],
+            json!(["ML_DSA_SHAKE_256"]),
+            "case {case}: expected the one ML-DSA signing algorithm, got {answer}"
+        );
+
+        let public_key = unb64(case, &answer, "PublicKey");
+        assert!(
+            (1..=MAX_PUBLIC_KEY_LEN).contains(&public_key.len()),
+            "case {case}: expected a PublicKey within the modelled 1..{MAX_PUBLIC_KEY_LEN} \
+             bytes, got {}",
+            public_key.len()
+        );
+        assert!(
+            contains(&public_key, object_identifier),
+            "case {case}: expected the published key to carry the object identifier \
+             {object_identifier:02X?}, got {public_key:02X?}"
+        );
+
+        // The structure's key is the raw verification key of this parameter set: its own
+        // implementation decodes it and encodes it again to exactly these bytes.
+        let raw = {
+            use spki::der::Decode as _;
+            let info = spki::SubjectPublicKeyInfoRef::from_der(&public_key).unwrap_or_else(
+                |error| panic!("case {case}: not a SubjectPublicKeyInfo: {error}"),
+            );
+            info.subject_public_key.raw_bytes().to_vec()
+        };
+        assert_eq!(
+            round_trip(case, &raw),
+            raw,
+            "case {case}: the published key must be a verification key of this parameter \
+             set, got {} bytes",
+            raw.len()
+        );
+
+        // Reading it is a report: the same bytes come back however the key is named and
+        // however often it is asked.
+        for identifier in [key_id.as_str(), key_arn.as_str()] {
+            let again = public_key_of(&router, identifier).await;
+            assert_eq!(
+                unb64(case, &again, "PublicKey"),
+                public_key,
+                "case {case}: the public key of {identifier} must not change between reads"
+            );
+        }
+
+        // The key pair belongs to the KEY: another key of the same spec has another one.
+        let other = create_key(
             &router,
-            REGION,
-            "GetPublicKey",
-            &json!({"KeyId": key_id}),
+            &json!({"KeySpec": key_spec, "KeyUsage": "SIGN_VERIFY"}),
         )
         .await;
-        assert_eq!(
-            status, 501,
-            "case {key_spec}: expected HTTP 501, got {status} with {payload}"
+        let other_key_id = text(case, &other, "KeyId");
+        let other_public_key =
+            unb64(case, &public_key_of(&router, &other_key_id).await, "PublicKey");
+        assert_ne!(
+            other_public_key, public_key,
+            "case {case}: two keys of one spec must not share a key pair"
         );
     }
+}
+
+/// One row of the ML-DSA table: the `KeySpec`, the DER object identifier the published
+/// structure names, and the round trip of that parameter set ([`ml_dsa_round_trip`]).
+type MlDsaRow = (&'static str, &'static [u8], fn(&str, &[u8]) -> Vec<u8>);
+
+/// `id-ml-dsa-44`, 2.16.840.1.101.3.4.3.17.
+const OID_ML_DSA_44: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11];
+/// `id-ml-dsa-65`, 2.16.840.1.101.3.4.3.18.
+const OID_ML_DSA_65: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12];
+/// `id-ml-dsa-87`, 2.16.840.1.101.3.4.3.19.
+const OID_ML_DSA_87: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13];
+
+/// `raw` decoded as a verification key of the parameter set `P` and encoded again, which
+/// answers exactly `raw` only for a verification key of that set.
+fn ml_dsa_round_trip<P: ml_dsa::MlDsaParams>(case: &str, raw: &[u8]) -> Vec<u8> {
+    let encoded = ml_dsa::EncodedVerifyingKey::<P>::try_from(raw).unwrap_or_else(|_| {
+        panic!(
+            "case {case}: expected a verification key of this parameter set, got {} bytes",
+            raw.len()
+        )
+    });
+    ml_dsa::VerifyingKey::<P>::decode(&encoded).encode().to_vec()
 }

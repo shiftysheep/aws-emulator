@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::suite_lifecycle::{run_configuration, thing_arn, Answer, Emulator, ROLE_ARN};
+use crate::suite_lifecycle::{
+    assert_epoch_seconds, run_configuration, thing_arn, Answer, Emulator, ROLE_ARN,
+};
 
 /// How long a poll loop keeps looking before it gives up — generous on purpose: what is
 /// under test is the stamps a run reports, never how fast the host gets there.
@@ -224,6 +226,11 @@ async fn a_stopped_run_reports_the_start_stamp_it_left_the_queue_with() {
             "case {case:?}: expected startTime no later than endTime, got {start_time:?} \
              and {end_time:?}"
         );
+        // Both stamps are projections of the run's own instants, so both carry the
+        // resolution an AWS service clock reports.
+        for member in ["startTime", "endTime"] {
+            assert_epoch_seconds(case, member, after.member(member));
+        }
         if let Some(already_stamped) = start_before_stop {
             assert_eq!(
                 start_time,

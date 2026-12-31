@@ -7,9 +7,12 @@
 //!
 //! > A create of an Event API is served from this service's own state — every request the
 //! > model admits is answered `200` with the `api` the call persisted, and every request it
-//! > refuses carries one of the error shapes `CreateApi` declares, at that shape's modelled
-//! > status. The emulator's unimplemented channel (`501`, `NotImplemented`) is not among
-//! > them, so no request of either class can be answered with it.
+//! > refuses is refused at a modelled status: one of the error shapes `CreateApi` declares
+//! > for a configuration the service rejects, and the input-validation layer's own
+//! > `ValidationException` (400) for a request that omits a member of the input SHAPE and so
+//! > never reaches the operation. The emulator's unimplemented channel (`501`,
+//! > `NotImplemented`) is not among them, so no request of either class can be answered with
+//! > it.
 //!
 //! Three suites assert it, each over a TABLE that spans what the rule generalises over:
 //!
@@ -17,10 +20,11 @@
 //!    modelled pattern, both bounds of `TagMap`'s modelled size, and an `ownerContact`
 //!    present or absent — each answered `200` and reported identically by BOTH readers of
 //!    the record (`GetApi` and `ListApis`);
-//! 2. the refused creates — an absent required member at the top level and nested, a name
-//!    outside the modelled length or pattern, a tag map past its modelled size, and the two
-//!    authorization-configuration refusals — each at a modelled status, carrying a
-//!    non-empty error code that is not the scaffold's, and persisting nothing;
+//! 2. the refused creates — an absent required member at the top level and nested (refused
+//!    by the validation in front of the operation), a name outside the modelled length or
+//!    pattern, a tag map past its modelled size, and the two authorization-configuration
+//!    refusals — each at a modelled status, carrying a non-empty error code that is not the
+//!    scaffold's, and persisting nothing;
 //! 3. the service quota — creates up to the per-Region cap are admitted, the one past it is
 //!    the modelled `ServiceQuotaExceededException` (402), and the store still holds exactly
 //!    the APIs that were created.
@@ -66,10 +70,18 @@ const MODELLED_ERROR_STATUSES: &[u16] = &[400, 401, 402, 409, 500];
 const SCAFFOLD_CODE: &str = "NotImplemented";
 const SCAFFOLD_STATUS: u16 = 501;
 
-/// AppSync's own refusal for a member the model rules out outright, as this service words
-/// it (`service::member_refusal`).
-fn invalid_member_message(member: &str) -> String {
-    format!("Invalid {member} given.")
+/// The input-validation layer's own refusal for a member the operation requires that the
+/// request did not carry (`service::absent_member_refusal`): a request omitting a member of
+/// the input SHAPE never reaches the operation, so it is refused with the generic
+/// `ValidationException` and the constraint sentence naming that member's path.
+const ABSENT_MEMBER_CODE: &str = "ValidationException";
+
+/// That layer's sentence for the member at `path`.
+fn absent_member_message(path: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{path}' failed to satisfy constraint: Member \
+         must not be null"
+    )
 }
 
 /// An `eventConfig` set up through one `API_KEY` provider, which every authorization mode
@@ -289,7 +301,9 @@ struct RefusedRow {
 fn refused_rows() -> Vec<RefusedRow> {
     let mut rows = Vec::new();
 
-    // An absent required member, at the top level and nested one level down.
+    // An absent required member, at the top level and nested one level down. Both are
+    // refused by the input validation in front of the operation, which names the member's
+    // own path.
     for member in ["name", "eventConfig"] {
         let mut body = create_body("Events_absent");
         body.as_object_mut()
@@ -299,8 +313,8 @@ fn refused_rows() -> Vec<RefusedRow> {
             case: format!("the required member {member} absent"),
             body,
             status: 400,
-            error_type: Some("BadRequestException"),
-            message: Some(invalid_member_message(member)),
+            error_type: Some(ABSENT_MEMBER_CODE),
+            message: Some(absent_member_message(member)),
         });
     }
     for member in [
@@ -318,8 +332,8 @@ fn refused_rows() -> Vec<RefusedRow> {
             case: format!("the required eventConfig member {member} absent"),
             body,
             status: 400,
-            error_type: Some("BadRequestException"),
-            message: Some(invalid_member_message(member)),
+            error_type: Some(ABSENT_MEMBER_CODE),
+            message: Some(absent_member_message(&format!("eventConfig.{member}"))),
         });
     }
 

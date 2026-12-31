@@ -185,6 +185,10 @@ async fn invoke(
         user_id: None,
         invoked_arn: RUNTIME_ARN,
         environment: &environment,
+        // A runtime that configures no filesystem mounts none, and nothing minted a session of
+        // an execution role for this run.
+        mounts: &[],
+        given: &agentcore::state::AgentEnvironment::default(),
         // The session this run is the only call of, so its filesystem holds nothing yet.
         files: &files,
         // ...and nothing was delivered to its agent before this run.

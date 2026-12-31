@@ -655,7 +655,7 @@ fn a_lambda_invoke_job_runs_its_function_over_every_manifest_entry() {
                 .build()
                 .expect("a multi-thread runtime");
 
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let role_arn = given_estate(&router).await;
 
                 for (at, row) in rows().iter().enumerate() {

@@ -29,14 +29,14 @@
 //! This operation models exactly four errors
 //! (`smithy_query(query="operation",operation="DeleteCommandExecution")`:
 //! `ConflictException`, `InternalServerException`, `ThrottlingException`,
-//! `ValidationException`), so no answer of it is a not-found: an ARN of this account naming a
-//! device this account holds nothing of
-//! ([`crate::state::command_execution_device`]) holds no execution either, and an id the
+//! `ValidationException`), so no answer of it is a not-found: an ARN naming a device outside
+//! this account ([`crate::state::command_execution_target`]) holds no execution of the caller
+//! either, and an id the
 //! named device holds nothing under names no execution of it, so EITHER leaves nothing to
 //! delete and the delete is the idempotent success — HTTP 200 with the empty body the model
 //! declares — rather than an error the model does not declare. The registry alone is no part
 //! of that reading, so an execution a start left for a target the registry does not hold is
-//! removable like any other.
+//! removable like any other, and so is a device nothing was ever stored for.
 //!
 //! ## Shape of an operation
 //!
@@ -208,23 +208,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `targetArn` is "The Amazon Resource Number (ARN) of the target device for
         // which you want to delete command executions": WHICH device it names is read off
-        // the ARN and what this account HOLDS of that device
-        // ([`crate::state::command_execution_device`]).
+        // the ARN alone ([`crate::state::command_execution_target`]), never off what this
+        // account happens to hold under that name.
         // A value that is no ARN at all is the modelled 400 naming the member; an ARN that
-        // names no device this account holds anything of names no execution of it either, and
+        // names a device outside this account names no execution of it either, and
         // this operation models no error for a resource it does not find, so there is nothing
         // to delete and the empty success is the answer. Whether the named device holds the
         // named execution is the execution store's answer below, answered the same way.
-        let thing_name =
-            match crate::state::command_execution_device(&*self.engine, &input.target_arn) {
-                Ok(thing_name) => thing_name,
-                Err(crate::state::CommandExecutionTargetRefusal::Malformed) => {
-                    return Err(malformed_target());
-                }
-                Err(crate::state::CommandExecutionTargetRefusal::NotInAccount) => {
-                    return Ok(DeleteCommandExecutionOutput {});
-                }
-            };
+        let thing_name = match crate::state::command_execution_target(&input.target_arn) {
+            Ok(thing_name) => thing_name,
+            Err(crate::state::CommandExecutionTargetRefusal::Malformed) => {
+                return Err(malformed_target());
+            }
+            Err(crate::state::CommandExecutionTargetRefusal::NotInAccount) => {
+                return Ok(DeleteCommandExecutionOutput {});
+            }
+        };
 
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
 

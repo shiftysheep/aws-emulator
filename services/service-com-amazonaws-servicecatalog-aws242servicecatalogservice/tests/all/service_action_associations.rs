@@ -446,8 +446,14 @@ async fn a_page_token_this_service_did_not_mint_is_refused() {
         );
         assert_eq!(
             error_code(&refused),
-            "InvalidParametersException",
-            "case {case:?}: expected InvalidParametersException, got {refused}"
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {refused}"
+        );
+        assert_eq!(
+            message(&refused),
+            format!("{page_token} is not a valid NextToken."),
+            "case {case:?}: expected the sentence every paged read of this service refuses an \
+             unissued token with, got {refused}"
         );
     }
 }

@@ -219,6 +219,36 @@ async fn a_create_refuses_a_fifo_dead_letter_target_and_stores_nothing() {
         let function = format!("dlq-fifo-create-{index}");
         let answer = create_function_with(&router, &function, row.target).await;
 
+        // The empty target the member's pattern admits names no queue at all, and a CREATE has
+        // no stored target for it to take away: the create reads it as an ARN and refuses it
+        // for the address it is not, which is a rule of its own
+        // (`create_function_arn_reader_refusals.rs` owns it). It is no FIFO target, so this
+        // suite only pins that the create does not SERVE it, and stores nothing.
+        if row.target == Some("") {
+            assert_eq!(
+                answer.status,
+                400,
+                "case {case:?}: expected the create to refuse the empty target, got {} {}",
+                answer.status,
+                answer.text()
+            );
+            let reading = call(
+                &router,
+                "GET",
+                &format!("{FUNCTIONS_URI}/{function}"),
+                &Value::Null,
+            )
+            .await;
+            assert_eq!(
+                reading.status,
+                404,
+                "case {case:?}: a refused create must store no function, got {} {}",
+                reading.status,
+                reading.text()
+            );
+            continue;
+        }
+
         if let Some(kind) = row.refused_kind {
             let target = row.target.expect("a refused row names a target");
             assert_refused(case, "CreateFunction", &answer, kind, target);

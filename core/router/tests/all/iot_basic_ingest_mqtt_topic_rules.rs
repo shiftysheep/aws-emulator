@@ -756,7 +756,7 @@ where
 #[test]
 fn a_devices_publication_runs_the_topic_rules_and_basic_ingest_bypasses_the_subscribers() {
     on_the_emulator("iot-basic-ingest", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             // The target of every action, and the role it is performed under.
             let queue_url = sqs(&router, "CreateQueue", &json!({ "QueueName": QUEUE }))
                 .await["QueueUrl"]

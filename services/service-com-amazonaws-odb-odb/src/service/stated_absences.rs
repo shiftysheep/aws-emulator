@@ -44,9 +44,9 @@ pub(super) fn absence_table<Eng: Send + Sync + 'static>(
     macro_rules! register {
         ($($module:ident :: $operation:ident),+ $(,)?) => {
             $({
-                let (key, door) = StatingEveryAbsence::<
+                let (key, door) = StatingEveryAbsence::serving::<
                     crate::ops::$module::$operation<Eng>,
-                >::serving(served);
+                >(served);
                 wrapped.insert(key, door);
             })+
         };

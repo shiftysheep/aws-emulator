@@ -1008,7 +1008,7 @@ async fn the_listing_is_of_one_pair_and_refuses_what_resolves_to_nothing() {
             json!({ "nextToken": "not-a-token-this-service-issued" }),
             400,
             "ValidationException",
-            "nextToken is not a token this service issued",
+            "Request has invalid NextToken.",
         ),
     ];
     for (case, library_arn, page, status, code, message) in refusals {

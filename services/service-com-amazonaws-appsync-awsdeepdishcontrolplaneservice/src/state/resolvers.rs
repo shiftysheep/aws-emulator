@@ -319,7 +319,11 @@ pub fn pipeline_functions_limit_message() -> String {
 ///   [`super::code_runtime_refusal`] states for every operation that takes the two;
 /// * a `runtime` and a mapping template are two definitions of one resolver, so they
 ///   cannot both be supplied ([`super::runtime_templates_refusal`], the same rule the
-///   function writes carry), and that is decided before the pair rule above.
+///   function writes carry), and that is decided before the pair rule above;
+/// * a `runtime` names "the version of the runtime to use", of which there is one
+///   ([`super::runtime_version_refusal`]) — read LAST, because a request whose `code`/
+///   `runtime` pair defines nothing is refused on the pair before the version it named is
+///   weighed.
 ///
 /// Whether the resolver states the QUERY it runs is decided where the data source it names
 /// is in hand ([`request_template_refusal`]), because the backend is what says whether
@@ -352,6 +356,7 @@ pub fn resolver_definition_refusal(
         response_mapping_template,
     )
     .or_else(|| super::code_runtime_refusal(code, runtime))
+    .or_else(|| super::runtime_version_refusal(runtime))
 }
 
 /// The `DataSourceType` AppSync invokes DIRECTLY, with a request it renders itself rather

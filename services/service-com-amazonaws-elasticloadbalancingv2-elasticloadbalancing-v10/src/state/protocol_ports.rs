@@ -45,18 +45,41 @@ pub fn protocol_fixed_port(protocol: &str) -> Option<i32> {
 /// requested configuration is not valid" class, because each value is admitted on its own and
 /// it is the combination that no target group can hold.
 pub fn check_protocol_port(protocol: Option<&str>, port: Option<i32>) -> Result<(), Refusal> {
-    let (Some(protocol), Some(port)) = (protocol, port) else {
+    let Some((protocol, supported)) = unsupported_port(protocol, port) else {
         return Ok(());
     };
-    let Some(supported) = protocol_fixed_port(protocol) else {
-        return Ok(());
-    };
-    if port == supported {
-        return Ok(());
-    }
     Err(Refusal::Configuration(protocol_port_message(
         protocol, supported,
     )))
+}
+
+/// The same rule for the port one REGISTRATION states for a target of such a group: "the port
+/// on which the target is listening. If the target group protocol is GENEVE, the supported port
+/// is 6081" (`TargetDescription$Port`).
+///
+/// The rule is the same pairing, and what it is refused with is not: a registration is judged
+/// as input the request has to fix — the whole batch is refused and no target of it is
+/// registered — in a sentence about the TARGETS of such a group rather than about the group
+/// itself ([`registered_protocol_port_message`]). Recorded behaviour for both parts.
+pub fn check_registered_protocol_port(
+    protocol: Option<&str>,
+    port: Option<i32>,
+) -> Result<(), Refusal> {
+    let Some((protocol, supported)) = unsupported_port(protocol, port) else {
+        return Ok(());
+    };
+    Err(Refusal::Validation(registered_protocol_port_message(
+        protocol, supported,
+    )))
+}
+
+/// The protocol the request carried and the ONE port it supports, for a pairing no target group
+/// of that protocol can hold — and `None` for every pairing that holds, a request that states
+/// no protocol or no port included.
+fn unsupported_port(protocol: Option<&str>, port: Option<i32>) -> Option<(&str, i32)> {
+    let (protocol, port) = (protocol?, port?);
+    let supported = protocol_fixed_port(protocol)?;
+    (port != supported).then_some((protocol, supported))
 }
 
 /// The sentence Elastic Load Balancing refuses such a pairing with: the port the protocol
@@ -64,4 +87,11 @@ pub fn check_protocol_port(protocol: Option<&str>, port: Option<i32>) -> Result<
 /// it — what the caller has to fix is stated as the port it must use.
 pub fn protocol_port_message(protocol: &str, port: i32) -> String {
     format!("Port must be {port} for {protocol} target groups.")
+}
+
+/// How the same rule is worded for the port a REGISTRATION states: the sentence is about the
+/// TARGETS of such a target group, since what the caller has to fix is the port it registered
+/// the target on ([`check_registered_protocol_port`]).
+pub fn registered_protocol_port_message(protocol: &str, port: i32) -> String {
+    format!("Port must be {port} for targets on a {protocol} target group.")
 }

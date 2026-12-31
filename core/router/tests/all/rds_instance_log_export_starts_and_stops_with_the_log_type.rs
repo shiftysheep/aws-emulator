@@ -547,7 +547,7 @@ fn a_disabled_export_moves_no_stream_and_the_estate_a_client_built_tears_down() 
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 const CASE: &str = "an instance whose export is turned off under a session";
                 group_logging_every_statement(&router, CASE).await;
                 let (address, port) = available_instance(&router, CASE).await;
@@ -772,7 +772,7 @@ fn an_instances_engine_log_reaches_its_group_exactly_while_the_type_is_enabled()
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 const CASE: &str = "a postgres instance exporting its server log";
                 group_logging_every_statement(&router, CASE).await;
                 let (address, port) = available_instance(&router, CASE).await;

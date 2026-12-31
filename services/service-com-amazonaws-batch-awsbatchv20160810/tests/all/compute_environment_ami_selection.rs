@@ -107,8 +107,10 @@ async fn an_image_type_is_stored_whatever_its_length() {
     // (case, the value the entry carries, the compute type of the environment carrying it). The
     // lengths are the modelled minimum, one short of the modelled maximum, the maximum itself,
     // one past it and far past it; two rows carry non-ASCII text, whose characters and bytes
-    // differ in number, and the rows are split across both compute types a selection can arrive
-    // on.
+    // differ in number, and the rows are split across the compute types an AMI selection can
+    // arrive on — the Fargate types take no `ec2Configuration` at all
+    // (`state::fargate_inapplicable_compute_resource_detail`), so they are no rows of this
+    // table.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "a documented image type",
@@ -123,17 +125,17 @@ async fn an_image_type_is_stored_whatever_its_length() {
         (
             "one character short of the modelled maximum",
             "B".repeat(MODELLED_IMAGE_TYPE_MAX - 1),
-            "FARGATE",
+            "SPOT",
         ),
         (
             "exactly the modelled maximum",
             "C".repeat(MODELLED_IMAGE_TYPE_MAX),
-            "FARGATE",
+            "SPOT",
         ),
         (
             "one character past the modelled maximum",
             "D".repeat(MODELLED_IMAGE_TYPE_MAX + 1),
-            "FARGATE",
+            "SPOT",
         ),
         (
             "far past the modelled maximum",
@@ -148,7 +150,7 @@ async fn an_image_type_is_stored_whatever_its_length() {
         (
             "non-ASCII text past the modelled maximum in bytes alone",
             "✦".repeat(MODELLED_IMAGE_TYPE_MAX / 2),
-            "FARGATE",
+            "SPOT",
         ),
     ];
 

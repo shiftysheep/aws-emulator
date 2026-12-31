@@ -1070,10 +1070,7 @@ fn the_catalog_of_addressed_members_is_the_model_s_own() {
 /// type.
 ///
 /// So an operation added to the model with no row fails here rather than silently leaving
-/// that call judged against the both-wildcards ARN, and the catalog of the ownership check
-/// (`service::identity_authorization::OWNERSHIP_CHECKED`) is read back beside it: every
-/// operation it names is one the model binds, and each is about a state machine's aliases
-/// or versions.
+/// that call judged against the both-wildcards ARN.
 #[test]
 fn the_catalog_of_api_resource_types_is_the_model_s_own() {
     let source = std::fs::read_to_string(MODEL_PATH).unwrap_or_else(|error| {
@@ -1130,25 +1127,6 @@ fn the_catalog_of_api_resource_types_is_the_model_s_own() {
         identity_authorization::API_RESOURCE_TYPE.len(),
         bound.len()
     );
-    // Every ownership-checked operation is one the model binds, and each is about a state
-    // machine's aliases or versions — which is what makes the account part of the reference
-    // it names.
-    for operation in identity_authorization::OWNERSHIP_CHECKED {
-        assert!(
-            bound.iter().any(|named| named == operation),
-            "case {operation:?}: the ownership check names an operation this model does not \
-             bind"
-        );
-        assert!(
-            operation.contains("Alias") || operation.contains("Version"),
-            "case {operation:?}: the ownership check is about a state machine's aliases and \
-             versions, which this operation's name does not name"
-        );
-        assert!(
-            identity_authorization::ownership_checked(operation, "not-an-arn"),
-            "case {operation:?}: expected the catalog's own operation to be ownership-checked"
-        );
-    }
 }
 
 /// How long a poll below waits for a condition this service owes — a task queued on an

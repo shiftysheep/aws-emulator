@@ -49,8 +49,10 @@ const HANDLER: &str = "lambda_function.lambda_handler";
 const FUNCTION_TIMEOUT: u64 = 60;
 
 /// The `DurableConfig$ExecutionTimeout` the PARENT runs under, in seconds: far longer than
-/// anything a row waits for, so the parent's own execution never times out.
-const PARENT_EXECUTION_TIMEOUT: u64 = 3_600;
+/// anything a row waits for, so the parent's own execution never times out, and inside the span
+/// one invocation of a function may run — a version whose execution may outlast that span takes
+/// asynchronous invocations only, and the parent here is invoked synchronously.
+const PARENT_EXECUTION_TIMEOUT: u64 = 900;
 
 /// The `ExecutionTimeout` the child of the timing-out row runs under, in seconds — the limit
 /// that row tests, so it is the one span that is tight; every other span here leaves generous

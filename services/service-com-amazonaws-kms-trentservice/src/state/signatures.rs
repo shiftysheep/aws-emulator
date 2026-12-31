@@ -48,7 +48,6 @@ pub const SIGNING_ALGORITHM_ED25519_PH_SHA_512: &str = "ED25519_PH_SHA_512";
 /// The `SigningAlgorithmSpec` of ML-DSA, the one algorithm whose message may be an
 /// external μ. See [`SIGNING_ALGORITHM_ED25519_SHA_512`].
 pub const SIGNING_ALGORITHM_ML_DSA_SHAKE_256: &str = "ML_DSA_SHAKE_256";
-
 /// The hash a `SigningAlgorithmSpec` hashes the message with, which is stated in the
 /// algorithm's own name: "signing algorithms that end in SHA_256 use the SHA_256
 /// hashing algorithm", and the same for SHA_384 and SHA_512
@@ -355,8 +354,9 @@ pub fn signature_matches(
 /// names its own curve, so the parameters a signature is checked with are the key's own
 /// rather than the ones a request asked for. `None` for a pairing no library reachable
 /// from here verifies THIS way — SM2DSA, which [`sign_message`] likewise produces no
-/// signature with; ML-DSA, whose key pair this service does not hold; and the prehashed
-/// Ed25519 scheme, which [`signature_matches`] checks through the library that
+/// signature with; ML-DSA, whose key pair this store holds
+/// ([`MlDsaKeyPair`]) but whose signature scheme no operation drives yet; and the
+/// prehashed Ed25519 scheme, which [`signature_matches`] checks through the library that
 /// implements it before it asks here.
 fn verification_algorithm(
     key_spec: &str,

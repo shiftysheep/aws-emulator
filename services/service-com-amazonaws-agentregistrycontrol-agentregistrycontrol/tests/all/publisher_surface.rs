@@ -2519,6 +2519,192 @@ async fn renaming_an_associated_record_frees_its_identifier_and_is_held_to_their
     );
 }
 
+/// `arn` with one of its colon-separated fields replaced, so a row below can address one
+/// record by another ARN of the shape `RegistryRecordArn` admits (pattern
+/// `^arn:aws(-[^:]+)?:agent-registry:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/[a-zA-Z0-9]{12}$`,
+/// `smithy_query(query="shape", shape="RegistryRecordArn")`): field 1 is the partition and
+/// field 3 the region. The resource part carries no `:`, so the split stops before it.
+fn with_arn_field(arn: &str, field: usize, value: &str) -> String {
+    let mut fields: Vec<&str> = arn.splitn(6, ':').collect();
+    assert_eq!(
+        fields.len(),
+        6,
+        "case {:?}: a registry record ARN carries six fields, got {arn:?}",
+        "the ARN the row rewrites"
+    );
+    fields[field] = value;
+    fields.join(":")
+}
+
+/// One row of the addressing table below: how the record's ARN is spelled in the requests
+/// that act on its association, and the decision recorded through that spelling.
+struct Addressed {
+    row: &'static str,
+    record: &'static str,
+    /// The addressing form, built from the ARN the record's own create answered.
+    spell: fn(&str) -> String,
+    decision: &'static str,
+    reason: &'static str,
+}
+
+#[tokio::test]
+async fn an_associations_decision_and_release_reach_the_association_the_create_made() {
+    // An association is addressed by the ARN of the registry record it binds, and one record
+    // is named by every ARN `RegistryRecordArn` admits for it, while the association is held
+    // under the ARN the stored record carries. So the create, the decision and the release
+    // resolve one request's ARN to one association: whichever admitted form a row spells,
+    // the decision lands on the association the create made and the release removes it.
+    //
+    // The rows differ along the ARN field the spelling varies in — none, the region (at two
+    // lengths), the partition (at two of the ones the pattern admits) — and along the
+    // decision recorded through it.
+    let case = "association addressing";
+    let router = router();
+    let registry_id = ready_registry(&router, case, "association-addressing").await;
+    let publisher = active_publisher(&router, case, "addressing.example").await;
+
+    let rows = vec![
+        Addressed {
+            row: "the ARN the record's own create answered",
+            record: "addressed-as-created",
+            spell: |arn| arn.to_string(),
+            decision: "APPROVED",
+            reason: "meets the catalogue bar",
+        },
+        Addressed {
+            row: "another well-formed region",
+            record: "addressed-in-another-region",
+            spell: |arn| with_arn_field(arn, 3, "us-east-1"),
+            decision: "REJECTED",
+            reason: "fails the catalogue bar",
+        },
+        Addressed {
+            row: "a longer region",
+            record: "addressed-in-a-longer-region",
+            spell: |arn| with_arn_field(arn, 3, "ap-southeast-4"),
+            decision: "APPROVED",
+            reason: "reviewed by the catalogue team",
+        },
+        Addressed {
+            row: "another partition",
+            record: "addressed-in-another-partition",
+            spell: |arn| with_arn_field(arn, 1, "aws-us-gov"),
+            decision: "REJECTED",
+            reason: "withdrawn by the publisher",
+        },
+        Addressed {
+            row: "a partition of another length",
+            record: "addressed-in-a-short-partition",
+            spell: |arn| with_arn_field(arn, 1, "aws-cn"),
+            decision: "APPROVED",
+            reason: "re-reviewed after an edit",
+        },
+    ];
+
+    for Addressed {
+        row,
+        record,
+        spell,
+        decision,
+        reason,
+    } in rows
+    {
+        let record_arn = approved_record(&router, case, &registry_id, record, "MCP").await;
+        let addressed = spell(&record_arn);
+
+        let associated = call(
+            &router,
+            "POST",
+            "/associations",
+            Some(json!({ "recordArn": addressed, "publisherArn": publisher })),
+        )
+        .await;
+        assert_eq!(
+            (associated.status, associated.str_field("recordArn")),
+            (201, record_arn.as_str()),
+            "case {row:?}: the association for {addressed:?} is created and answers the ARN the \
+             stored record carries, got {} {:?} with {:?}",
+            associated.status,
+            associated.code,
+            associated.body
+        );
+
+        // The decision reaches the association that create made, rather than a 403 for an
+        // association nobody holds.
+        let decided = call(
+            &router,
+            "PATCH",
+            &format!("/associations/{addressed}"),
+            Some(json!({ "approvalStatus": decision, "approvalStatusReason": reason })),
+        )
+        .await;
+        assert_eq!(
+            decided.status, 200,
+            "case {row:?}: a decision addressed as {addressed:?} answers 200, got {} {:?} with \
+             {:?}",
+            decided.status, decided.code, decided.body
+        );
+        let held = listed_associations(&router, row, None).await;
+        let mine: Vec<&Value> = held
+            .iter()
+            .filter(|item| item["recordArn"].as_str() == Some(record_arn.as_str()))
+            .collect();
+        assert_eq!(
+            mine.len(),
+            1,
+            "case {row:?}: the record holds the one association the create made, got {held:?}"
+        );
+        assert_eq!(
+            (
+                mine[0]["status"].as_str().unwrap_or_default(),
+                mine[0]["statusReason"].as_str()
+            ),
+            (decision, Some(reason)),
+            "case {row:?}: the association reports the decision recorded through {addressed:?}, \
+             got {:?}",
+            mine[0]
+        );
+
+        // And the release reaches it too: it is gone from the listing, and the record is free
+        // to be associated afresh rather than answering 409 after a 204.
+        let released = call(
+            &router,
+            "DELETE",
+            &format!("/associations/{addressed}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            released.status, 204,
+            "case {row:?}: a release addressed as {addressed:?} answers 204, got {} {:?} with {:?}",
+            released.status, released.code, released.body
+        );
+        let held = listed_associations(&router, row, None).await;
+        assert!(
+            !held
+                .iter()
+                .any(|item| item["recordArn"].as_str() == Some(record_arn.as_str())),
+            "case {row:?}: the released association is gone from the listing, got {held:?}"
+        );
+        let again = call(
+            &router,
+            "POST",
+            "/associations",
+            Some(json!({ "recordArn": addressed, "publisherArn": publisher })),
+        )
+        .await;
+        assert_eq!(
+            (again.status, again.str_field("status")),
+            (201, "PENDING_APPROVAL"),
+            "case {row:?}: the record whose association was released is associated afresh, got {} \
+             {:?} with {:?}",
+            again.status,
+            again.code,
+            again.body
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_decision_on_an_association_this_account_does_not_hold_is_denied_opaquely() {
     // "If the caller has no publisher association for the registry record, the request fails

@@ -186,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let Some(state) = crate::state::service_state(&*self.engine) else {
+        let Some(_state) = crate::state::service_state(&*self.engine) else {
             return Err(UntagResourceErrorModeled::ServiceException(ServiceException {
                 r#type: None,
                 message: Some("Lambda state is not reachable on this engine".to_string()),
@@ -207,23 +207,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_tags());
         }
 
-        let mut store = state.lock();
-        // The one tag map the store holds for the named resource — the same map
-        // `TagResource` writes and `ListTags` reports, never a second copy.
-        let tags = crate::state::resolve_resource_tags(
-            &mut store,
-            &input.resource,
-            &region,
-            ::std::time::SystemTime::now(),
-        )
-        .map_err(refusal)?;
-
+        // The one tag map the emulator holds for the named resource — the same map
+        // `TagResource` writes and `ListTags` reports, never a second copy, and for a resource
+        // ANOTHER service owns the map that service holds
+        // (`crate::state::with_resource_tags`).
+        //
         // Remove exactly the keys the request lists. A key the resource does not carry
         // leaves the set as it is: there is nothing to remove, and the request asked for
         // nothing else.
-        for key in &input.tag_keys {
-            tags.remove(key);
-        }
+        crate::state::with_resource_tags(
+            &*self.engine,
+            &input.resource,
+            &region,
+            ::std::time::SystemTime::now(),
+            |tags| {
+                for key in &input.tag_keys {
+                    tags.remove(key);
+                }
+            },
+        )
+        .map_err(refusal)?;
 
         Ok(UntagResourceOutput)
     }

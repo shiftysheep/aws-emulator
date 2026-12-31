@@ -22,10 +22,10 @@
 //! The rows span what the rule generalises over: WHICH identifier names the fragment that
 //! is gone (a fragment number and a continuation token), WHERE in the run of fragments that
 //! are gone it sits (the stream's first, the last one dropped, one between them), the
-//! boundary just inside what the log still holds, the ways an identifier names nothing on
-//! the stream at all (below the numbers the stream minted, past them, another spelling of
-//! one of them, a token of another log, arbitrary text), and both identifier forms the
-//! request addresses the stream with.
+//! boundary just inside what the log still holds, a number of the stream past every fragment
+//! it has, the ways an identifier names nothing on the stream at all (a value that is no
+//! fragment number, another spelling of one, a token of another log, arbitrary text), and
+//! both identifier forms the request addresses the stream with.
 //!
 //! Every answer is read over the wire through the router the production emulator mounts;
 //! the fragments are seeded through the ingest plane's own state writer
@@ -61,11 +61,11 @@ const ERROR_ID_TAG: &str = "AWS_KINESISVIDEO_ERROR_ID";
 const FRAGMENT_NOT_FOUND_DESCRIPTION: &str = "Requested fragment is not found";
 const FRAGMENT_NOT_FOUND_ID: &str = "4000";
 
-/// The sentence a fragment number that names nothing on the stream is refused with, from
-/// the suite that owns that wording ([`crate::fragment_number_refusal_wording`]): the other
-/// channel, so a row of each table shows which channel a request lands in.
-fn invalid_fragment_numbers_sentence(fragment_number: &str) -> String {
-    format!("Fragment numbers are invalid : [{fragment_number}]")
+/// The sentence a value that is no fragment number at all is refused with, from the suite
+/// that owns that wording ([`crate::fragment_number_refusal_wording`]): the other channel, so
+/// a row of each table shows which channel a request lands in.
+fn invalid_version_sentence(value: &str) -> String {
+    format!("Invalid version :  {value}")
 }
 
 /// The epoch instant the seeded capture instants are laid out from.
@@ -190,7 +190,10 @@ async fn a_session_stopped_by_a_missing_fragment_reports_the_documented_error_ta
         .last()
         .cloned()
         .expect("the overflowing seed minted fragment numbers");
-    let past_the_newest = (newest_held.parse::<u64>().expect("a decimal number") + 1).to_string();
+    let past_the_newest = media::state::fragment_number_text(
+        &arn,
+        media::state::fragment_position_in(&newest_held).unwrap_or_default() + 1,
+    );
 
     // A cursor minted for a chunk that has since been dropped names a fragment of the
     // stream that is gone; the cursor minted for the chunk at the drop boundary still names
@@ -226,19 +229,19 @@ async fn a_session_stopped_by_a_missing_fragment_reports_the_documented_error_ta
             Expected::StoppedSession,
         ),
         (
-            "a fragment number below every number the stream minted".to_string(),
+            "a value that is no fragment number at all".to_string(),
             fragment_number_selector("0"),
-            Expected::Refused(invalid_fragment_numbers_sentence("0")),
+            Expected::Refused(invalid_version_sentence("0")),
         ),
         (
-            "a fragment number one past the stream's newest".to_string(),
+            "a fragment number of this stream one past its newest".to_string(),
             fragment_number_selector(&past_the_newest),
-            Expected::Refused(invalid_fragment_numbers_sentence(&past_the_newest)),
+            Expected::StoppedSession,
         ),
         (
             "another spelling of a fragment number that was dropped".to_string(),
             fragment_number_selector(&format!("0{}", dropped_numbers[0])),
-            Expected::Refused(invalid_fragment_numbers_sentence(&format!(
+            Expected::Refused(invalid_version_sentence(&format!(
                 "0{}",
                 dropped_numbers[0]
             ))),

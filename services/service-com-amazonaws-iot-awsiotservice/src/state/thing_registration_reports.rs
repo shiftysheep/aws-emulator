@@ -314,30 +314,59 @@ pub fn report_links(
 
 /// One link: the object's own Amazon S3 address, presigned against the base URL this emulator
 /// is reached on.
-///
-/// Signed through the framework's URL signer, which is what makes the link both a presigned
-/// one and one this emulator answers: it signs for the emulator's current base URL, so the
-/// host it names is the host the caller reached this emulator on rather than a host only AWS
-/// serves, and the object's bucket and key travel in the PATH, the way a path-style Amazon S3
-/// URL carries them.
 fn report_link(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     bucket: &str,
     key: &str,
 ) -> String {
+    presigned_object_url(ctx, bucket, key, None, None, REPORT_URL_EXPIRY)
+}
+
+/// The ONE pre-signed Amazon S3 OBJECT URL this service mints, for every link it hands a
+/// caller or a device: a bulk-registration report object ([`report_link`]), the firmware
+/// image an OTA job document sends a device to (`super::ota_updates`), and the object a job
+/// document's `${aws:iot:s3-presigned-url…}` placeholder names
+/// (`super::job_document`).
+///
+/// Signed through the framework's URL signer, which is what makes the link both a presigned
+/// one and one this emulator answers: it signs for the emulator's current base URL, so the
+/// host it names is the host the caller reached this emulator on rather than a host only AWS
+/// serves, and the object's bucket and key travel in the PATH, the way a path-style Amazon S3
+/// URL carries them. `region` is the Region to sign for when the caller has one — the Region
+/// the resource was created in — and `None` signs for the Region of the request being served.
+/// `version` is carried as the `versionId` query Amazon S3 reads a pinned version from, and
+/// only when the caller pins one.
+///
+/// Stated once so the three links cannot drift in what they sign for, what answers them, or
+/// what they fall back to.
+pub(crate) fn presigned_object_url(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    bucket: &str,
+    key: &str,
+    region: Option<&str>,
+    version: Option<&str>,
+    valid_for: Duration,
+) -> String {
     let path = format!("/{bucket}/{key}");
-    let request = ::smithy_server_runtime::SignedUrlRequest::new(
+    let mut request = ::smithy_server_runtime::SignedUrlRequest::new(
         ::smithy_server_runtime::http::Method::GET,
         S3_SIGNING_NAME,
         &path,
     );
-    match ctx.url_signer().sign(request, REPORT_URL_EXPIRY) {
+    if let Some(region) = region {
+        request = request.region(region);
+    }
+    if let Some(version) = version {
+        request = request.query("versionId", version);
+    }
+    match ctx.url_signer().sign(request, valid_for) {
         Ok(signed) => signed.as_str().to_string(),
         // Nothing about a stored bucket, a stored key or this emulator's own endpoint makes a
-        // request unsignable, so this is unreachable in practice; the object is still held at
-        // that address, so the address is what is reported rather than no link at all. The
-        // endpoint is `scheme://host[:port]` with no path of its own, and a trailing separator
-        // is dropped so the object's path is the only one the link carries.
+        // request unsignable, and both the span and the Region are narrowed before they get
+        // here, so this is unreachable in practice; the object is still held at that address,
+        // so the address is what is reported rather than no link at all. The endpoint is
+        // `scheme://host[:port]` with no path of its own, and a trailing separator is dropped
+        // so the object's path is the only one the link carries.
         Err(_) => format!("{}{path}", ctx.endpoint().as_str().trim_end_matches('/')),
     }
 }

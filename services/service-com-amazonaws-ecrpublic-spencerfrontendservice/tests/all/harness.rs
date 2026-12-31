@@ -67,11 +67,31 @@ pub async fn given_layer(
     blob: &[u8],
     case: &str,
 ) -> String {
+    given_layer_in(router, None, repository, blob, case).await
+}
+
+/// The same, for the repository `repository` names in the registry TIER `tier`.
+///
+/// Every layer operation carries the optional `repositoryType` that selects which
+/// repository of a name the call acts on, and a request naming none acts in the default
+/// tier, so a suite filling a premium repository names that tier here and one filling the
+/// default tier names none — the same three-call upload either way, so no suite keeps a
+/// second copy of it.
+pub async fn given_layer_in(
+    router: &MultiServiceRouter,
+    tier: Option<&str>,
+    repository: &str,
+    blob: &[u8],
+    case: &str,
+) -> String {
     let digest = layer_digest(blob);
     let report = ok(
         router,
         "BatchCheckLayerAvailability",
-        json!({"repositoryName": repository, "layerDigests": [digest.clone()]}),
+        in_tier(
+            json!({"repositoryName": repository, "layerDigests": [digest.clone()]}),
+            tier,
+        ),
         case,
     )
     .await;
@@ -82,7 +102,7 @@ pub async fn given_layer(
     let initiated = ok(
         router,
         "InitiateLayerUpload",
-        json!({"repositoryName": repository}),
+        in_tier(json!({"repositoryName": repository}), tier),
         case,
     )
     .await;
@@ -91,29 +111,44 @@ pub async fn given_layer(
     ok(
         router,
         "UploadLayerPart",
-        json!({
-            "repositoryName": repository,
-            "uploadId": upload_id,
-            "partFirstByte": 0,
-            "partLastByte": last_byte,
-            // awsJson1_1 carries a blob as base64 of its bytes.
-            "layerPartBlob": aws_smithy_types::base64::encode(blob),
-        }),
+        in_tier(
+            json!({
+                "repositoryName": repository,
+                "uploadId": upload_id,
+                "partFirstByte": 0,
+                "partLastByte": last_byte,
+                // awsJson1_1 carries a blob as base64 of its bytes.
+                "layerPartBlob": aws_smithy_types::base64::encode(blob),
+            }),
+            tier,
+        ),
         case,
     )
     .await;
     ok(
         router,
         "CompleteLayerUpload",
-        json!({
-            "repositoryName": repository,
-            "uploadId": upload_id,
-            "layerDigests": [digest.clone()],
-        }),
+        in_tier(
+            json!({
+                "repositoryName": repository,
+                "uploadId": upload_id,
+                "layerDigests": [digest.clone()],
+            }),
+            tier,
+        ),
         case,
     )
     .await;
     digest
+}
+
+/// `body` carrying the tier member when a request names a tier, and exactly as it stands
+/// when it names none — the request a client that never mentions the member sends.
+fn in_tier(mut body: Value, tier: Option<&str>) -> Value {
+    if let Some(tier) = tier {
+        body["repositoryType"] = json!(tier);
+    }
+    body
 }
 
 /// Upload every blob `manifest` names whose bytes this target minted through
@@ -123,6 +158,19 @@ pub async fn given_layer(
 /// never uploaded.
 pub async fn given_manifest_blobs(
     router: &MultiServiceRouter,
+    repository: &str,
+    manifest: &str,
+    case: &str,
+) {
+    given_manifest_blobs_in(router, None, repository, manifest, case).await;
+}
+
+/// The same, for the repository `repository` names in the registry TIER `tier`: a manifest
+/// is committed over the blobs ITS OWN repository holds, so the blobs go into the tier the
+/// push that follows names ([`given_layer_in`]).
+pub async fn given_manifest_blobs_in(
+    router: &MultiServiceRouter,
+    tier: Option<&str>,
     repository: &str,
     manifest: &str,
     case: &str,
@@ -137,7 +185,7 @@ pub async fn given_manifest_blobs(
             .get(&digest)
             .cloned();
         if let Some(body) = body {
-            given_layer(router, repository, &body, case).await;
+            given_layer_in(router, tier, repository, &body, case).await;
         }
     }
 }

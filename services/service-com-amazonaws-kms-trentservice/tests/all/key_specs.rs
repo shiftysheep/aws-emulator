@@ -788,8 +788,8 @@ async fn cryptographic_operations_over_a_non_symmetric_key_are_never_fabricated(
         &json!({"KeySpec": "HMAC_256", "KeyUsage": "GENERATE_VERIFY_MAC"}),
     )
     .await;
-    // An ML-DSA key pair is the one signing key pair no library in this workspace
-    // generates, so the KMS key is real and holds no private half to sign with.
+    // An ML-DSA key pair is real key material this store holds, but no operation drives
+    // the signature scheme over it yet, so the key holds no private half to SIGN with.
     let ml_dsa = create_key(
         &router,
         &json!({"KeySpec": "ML_DSA_44", "KeyUsage": "SIGN_VERIFY"}),
@@ -822,7 +822,7 @@ async fn cryptographic_operations_over_a_non_symmetric_key_are_never_fabricated(
             "InvalidKeyUsageException",
         ),
         (
-            "Sign with a key pair this emulator does not generate",
+            "Sign with a key pair this emulator does not sign with",
             "Sign",
             json!({"KeyId": ml_dsa["KeyId"], "Message": plaintext,
                    "SigningAlgorithm": "ML_DSA_SHAKE_256"}),

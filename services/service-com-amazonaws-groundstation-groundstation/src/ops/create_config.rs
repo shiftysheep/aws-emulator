@@ -183,6 +183,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateConfigErrorModeled::InvalidParameterException(refusal).into());
         }
 
+        // Locating the bucket is not the same as being able to RECORD into it, so the
+        // destination's write is established the way Ground Station establishes it: an empty
+        // object is stored under the config's own key prefix, with the prefix's template keys
+        // expanded, and a write the permissions in force withhold refuses the config instead —
+        // leaving no object under that prefix and no config in the store. Awaited with the
+        // store UNLOCKED, like the resolution above.
+        if let Some(refusal) =
+            crate::state::recording_write_refusal(ctx, &region, &input.config_data).await
+        {
+            return Err(CreateConfigErrorModeled::InvalidParameterException(refusal).into());
+        }
+
         let mut guard = state.lock();
 
         // The config's type is not a request member: it is whichever member of the

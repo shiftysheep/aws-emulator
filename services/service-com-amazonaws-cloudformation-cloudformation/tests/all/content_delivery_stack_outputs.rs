@@ -47,8 +47,10 @@ const CLOUDFRONT_ID_BODY: usize = 13;
 const APIGATEWAY_ID_LEN: usize = 10;
 const APIGATEWAY_SUB_RESOURCE_ID_LEN: usize = 6;
 
-/// How many lowercase hexadecimal characters an Amazon S3 canonical user id carries.
-const CANONICAL_USER_ID_LEN: usize = 64;
+/// How many lowercase hexadecimal characters the canonical user id of a CloudFront ORIGIN
+/// ACCESS IDENTITY carries — the width the CloudFront service mints one in, which is wider
+/// than the 64 an account's own canonical user id is written in.
+const CANONICAL_USER_ID_LEN: usize = 96;
 
 /// Whether `value` is an identifier of the shape CloudFront assigns one in: `E` and
 /// [`CLOUDFRONT_ID_BODY`] more characters of the alphabet that service mints one from —
@@ -334,7 +336,7 @@ fn cases() -> Vec<Case> {
                 ),
                 (
                     "OaiCanonicalUser",
-                    form("64 lowercase hexadecimal characters", |value| {
+                    form("96 lowercase hexadecimal characters", |value| {
                         is_lower_hex(value, CANONICAL_USER_ID_LEN)
                     }),
                 ),

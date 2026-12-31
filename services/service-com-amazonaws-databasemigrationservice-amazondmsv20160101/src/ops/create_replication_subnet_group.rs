@@ -216,8 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A request that names no subnet covers no Availability Zone at all, which is the
         // coverage refusal below rather than a resolution failure: there is nothing to
-        // resolve. No recording covers an empty list, so this follows the coverage rule
-        // the operation documents rather than inventing a second refusal for it.
+        // resolve.
         if input.subnet_ids.is_empty() {
             return Err(not_enough_zones(ctx, &region, 0).await);
         }
@@ -226,60 +225,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // EC2 before anything is persisted — that read is also where the VPC and each
         // subnet's Availability Zone come from, which the group reports.
         let placed = crate::state::placed_subnets(ctx, &region, &input.subnet_ids).await;
-        let (vpc_id, subnets) = match placed {
-            crate::state::PlacedSubnets::InOneVpc { vpc_id, subnets } => (vpc_id, subnets),
-            // EC2's own wording for an id no subnet of the account carries, reported
-            // under the error DMS models for an unusable subnet.
-            crate::state::PlacedSubnets::Absent(subnet_id) => {
-                return Err(CreateReplicationSubnetGroupErrorModeled::InvalidSubnet(
-                    InvalidSubnet {
-                        message: Some(format!("The subnet ID '{subnet_id}' does not exist")),
-                    },
-                )
-                .into());
-            }
-            // A replication subnet group belongs to ONE VPC — it is what a replication
-            // instance placed in the group is attached to, and the group reports a single
-            // `VpcId` — so subnets spread over several is not a group DMS can hold.
-            crate::state::PlacedSubnets::AcrossVpcs(vpc_ids) => {
-                return Err(CreateReplicationSubnetGroupErrorModeled::InvalidSubnet(
-                    InvalidSubnet {
-                        message: Some(format!(
-                            "The subnets provided must all belong to one VPC, and these \
-                             belong to {}",
-                            vpc_ids.join(", ")
-                        )),
-                    },
-                )
-                .into());
-            }
-            crate::state::PlacedSubnets::Unresolved => {
-                return Err(CreateReplicationSubnetGroupErrorModeled::InvalidSubnet(
-                    InvalidSubnet {
-                        message: Some(
-                            "The subnets provided could not be resolved: this emulator holds \
-                             no Amazon EC2 network to place a replication subnet group in"
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into());
-            }
-        };
+        // Which lists make up a group at all is the one reading both operations that take a
+        // `SubnetIds` list share: every id has to name a subnet of the account, and those
+        // subnets have to lie in ONE VPC, which is the VPC the group is reported under. DMS
+        // reports a list it cannot build a group out of as a parameter value it cannot use
+        // rather than under the `InvalidSubnet` its model also declares.
+        let (vpc_id, subnets) =
+            match crate::state::placed_in_one_vpc(placed, &input.subnet_ids, None) {
+                Ok(placed) => placed,
+                Err(message) => {
+                    return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+                }
+            };
 
         // "The VPC needs to have at least one subnet in at least two availability zones
         // in the Amazon Web Services Region, otherwise the service will throw a
-        // ReplicationSubnetGroupDoesNotCoverEnoughAZs exception" (this operation's doc).
-        // The coverage is the number of DISTINCT zones the named subnets sit in, so two
-        // subnets of one zone do not cover two.
-        let mut covered: Vec<&str> = Vec::new();
-        for subnet in &subnets {
-            if !covered.contains(&subnet.availability_zone.as_str()) {
-                covered.push(&subnet.availability_zone);
-            }
-        }
-        if covered.len() < crate::state::MIN_SUBNET_GROUP_AVAILABILITY_ZONES {
-            return Err(not_enough_zones(ctx, &region, covered.len()).await);
+        // ReplicationSubnetGroupDoesNotCoverEnoughAZs exception" (this operation's doc),
+        // read over the zones EC2 placed the named subnets in.
+        if let Some(covered) = crate::state::insufficient_zone_coverage(&subnets) {
+            return Err(not_enough_zones(ctx, &region, covered).await);
         }
 
         let now = ::std::time::SystemTime::now();
@@ -356,10 +320,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The refusal a subnet list covering `covered` Availability Zones gets when DMS requires
 /// more.
 ///
-/// The message's fixed text is DMS's for this error class; its variable parts are the
-/// minimum the operation documents, the coverage the REQUEST achieved, and the zones the
-/// Region has — the last read from the service that owns them, because those are the zones
-/// a caller can add a subnet in.
+/// The sentence is the one every operation that takes a `SubnetIds` list reports
+/// ([`crate::state::not_enough_zones_message`]); the zones it names are read from the
+/// service that owns them, because those are the zones a caller can add a subnet in.
 async fn not_enough_zones(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -368,15 +331,7 @@ async fn not_enough_zones(
     let zones = crate::state::region_availability_zones(ctx, region).await;
     CreateReplicationSubnetGroupErrorModeled::ReplicationSubnetGroupDoesNotCoverEnoughAZs(
         ReplicationSubnetGroupDoesNotCoverEnoughAZs {
-            message: Some(format!(
-                "Replication Subnet Group doesn't meet availability zone coverage requirement. \
-                 Please create a subnet group containing subnets to cover at least {} \
-                 availability zones using the DMS console or CLI commands \
-                 create-replication-subnet-group or modify-replication-subnet-group. Current AZ \
-                 coverage: {covered}. Valid availability zones are: [{}]",
-                crate::state::MIN_SUBNET_GROUP_AVAILABILITY_ZONES,
-                zones.join(", ")
-            )),
+            message: Some(crate::state::not_enough_zones_message(covered, &zones)),
         },
     )
     .into()

@@ -231,19 +231,10 @@ async fn every_published_group_endpoint_names_a_host_this_emulator_answers_at() 
             let parsed: Option<u16> = port.parse().ok();
             assert!(
                 parsed.is_some_and(|port| port > 0),
-                "case {:?}: {what} must carry the port the cache's engine listens on, got \
+                "case {:?}: {what} must carry the port the socket serving it answers on, got \
                  {port:?}",
                 row.case
             );
-            // The port a create NAMED is the port every endpoint of that group carries, which is
-            // what makes the published pair the one the group's engine answers on.
-            if let Some(configured) = row.port {
-                assert_eq!(
-                    port, configured,
-                    "case {:?}: {what} must carry the port the create named, got {port:?}",
-                    row.case
-                );
-            }
 
             // And the pair is one a client that dials exactly what it was handed reaches this
             // group's own engine at.

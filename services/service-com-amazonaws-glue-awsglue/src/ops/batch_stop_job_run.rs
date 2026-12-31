@@ -161,9 +161,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with `length 1..25`, so an absent, empty or over-long one is refused at the
         // boundary: reaching here, the only question is which of the named runs this job
         // holds and which of those can still be stopped.
-        let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
+        // ONE instant, read WHERE THE STORE IS HELD: the states the clock already owed these
+        // runs and the stops this call submits are of the same moment. Taking the guard waits
+        // for every other call of this service, so an instant read before the acquisition
+        // describes a store this call has not reached yet — a run the clock had already
+        // finished meanwhile would be seen as still in flight, take a stop, and so leave the
+        // terminal state it had already reached.
+        let now = ::std::time::SystemTime::now();
         let mut submissions: Vec<BatchStopJobRunSuccessfulSubmission> = Vec::new();
         let mut errors: Vec<BatchStopJobRunError2> = Vec::new();
 

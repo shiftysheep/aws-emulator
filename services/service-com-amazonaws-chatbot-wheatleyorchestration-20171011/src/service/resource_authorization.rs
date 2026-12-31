@@ -136,7 +136,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ResourceAuthorizationGate<E
                         &*self.engine,
                         ctx,
                         self.operation_name(),
-                        &resource,
+                        &crate::service::authorization::Asked::on(&resource),
                     ) {
                         Err(denied) => self.access_denied(denied),
                         Ok(()) => self.unauthorized(),

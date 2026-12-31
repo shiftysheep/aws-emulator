@@ -9,10 +9,11 @@
 //! distance fields at that record's metrics (see
 //! [`crate::state::glyph_pbf`]). A range
 //! is served as a STORED object of the asset bucket, so it carries that
-//! bucket's object headers — see `crate::service::wire` — and is delivered
-//! under that bucket's generic object media type
-//! ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]) rather than under the format of
-//! the protobuf inside it.
+//! bucket's object headers — see `crate::service::wire` — and it is delivered
+//! under the one media type that store states for an object of it
+//! ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]): `GetGlyphsResponse$Blob` is
+//! "The Glyph, as a binary blob", and the store hands an object back as the
+//! byte stream it holds rather than re-typing it per document.
 //!
 //! ## Shape of an operation
 //!
@@ -165,8 +166,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // measured with, and a stack it knows none of is measured with the
         // catalog's fallback metrics, because this operation models no
         // error to refuse it with. The media type comes from the same read:
-        // a glyph range is an object of the asset bucket, so it is announced
-        // under that bucket's object media type
+        // a glyph range is an object of the published static-asset store, and
+        // the store states the one media type it delivers its objects under
         // ([`crate::state::AssetDeliveryRecord::object_content_type`]).
         let (font, delivered_as) = {
             let catalog = state.lock();
@@ -177,17 +178,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .find_map(|name| catalog.fonts.get(name))
                 .unwrap_or(&catalog.fallback_font)
                 .clone();
-            (font, catalog.asset_delivery.object_content_type.clone())
+            (
+                font,
+                catalog.asset_delivery.object_content_type.clone(),
+            )
         };
 
         let body = assets::glyph_range_bytes(&font, &input.font_stack, start, end);
         Ok(GetGlyphsOutput {
             e_tag: Some(assets::etag(&body)),
             // `ContentType` is the "header that represents the format of the
-            // response", and the model pins no value for it: a glyph range is
-            // a stored object of the asset bucket, so it is announced under
-            // that bucket's generic object media type. The protobuf itself
-            // stays discoverable from the body.
+            // response", and the model pins no value for it: this response
+            // hands back a STORED object of the asset store, which delivers an
+            // object as the byte stream it holds under its own generic object
+            // media type.
             content_type: Some(delivered_as),
             cache_control: Some(font.cache_control.clone()),
             blob: Some(body),

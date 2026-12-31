@@ -172,9 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID of the route table" the reference is deleted from: a route table this
         // account does not hold has no routes to take one out of, which is a different answer
         // from "that table holds no such route" below.
-        if !store
-            .transit_gateway_route_tables
-            .contains_key(&input.transit_gateway_route_table_id)
+        if !store.holds_transit_gateway_route_table_in_service(&input.transit_gateway_route_table_id)
         {
             return Err(state::invalid_transit_gateway_route_table_id_not_found(
                 &input.transit_gateway_route_table_id,

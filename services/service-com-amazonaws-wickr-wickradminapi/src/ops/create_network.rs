@@ -217,13 +217,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let network_arn = ::engine::emulator_arn("wickr", &region, &format!("network/{network_id}"));
-        // The tag set the network comes into being with: the entry the service sets itself
-        // from that network's own ARN, and over it the pairs the request asked to apply
-        // "to the network when it is created" (`CreateNetworkRequest$tags`) — so a request
-        // naming no tag creates the network with the service-set entry alone, and a request
-        // naming a key keeps that key's value, this API publishing no reserved tag key.
-        let mut tags = crate::state::service_set_network_tags(&network_arn);
-        tags.extend(input.tags.unwrap_or_default());
+        // The tag set the network comes into being with: the pairs the request asked to
+        // apply "to the network when it is created" (`CreateNetworkRequest$tags`) and
+        // nothing else — the service sets no tag of its own, the network's ARN being
+        // reported as `networkArn` rather than as an entry inside its tags.
+        let tags = crate::state::created_network_tags(input.tags);
         let record = crate::state::NetworkRecord {
             network_id: network_id.clone(),
             network_name: input.network_name,
@@ -254,16 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     is_default: true,
                     // The group comes into being with the network and nothing has
                     // changed it since, so that is the instant it was last modified
-                    // at; and it carries no setting value until something sets one,
-                    // beyond the password policy every group imposes on the accounts
-                    // created under it.
+                    // at; and it carries the settings every group of this API comes
+                    // into being with, the default group included.
                     modified_at: created_at,
-                    settings: crate::ops::types::SecurityGroupSettings {
-                        password_requirements: Some(
-                            crate::state::default_password_requirements(),
-                        ),
-                        ..Default::default()
-                    },
+                    settings: crate::state::default_security_group_settings(),
                 },
             )]
             .into_iter()

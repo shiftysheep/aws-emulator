@@ -32,7 +32,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use service_com_amazonaws_iotsecuretunneling_iotsecuredtunneling::state::{
     encode_next_token, service_state, PageTokenKey, TunnelListing, AUTHENTICATOR_BYTES,
-    NEXT_TOKEN_OTHER_LISTING_MESSAGE, NEXT_TOKEN_UNISSUED_MESSAGE,
+    NEXT_TOKEN_INVALID_MESSAGE,
 };
 use service_com_amazonaws_iotsecuretunneling_iotsecuredtunneling::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -302,7 +302,7 @@ async fn list_tunnels_refuses_every_non_canonical_next_token() {
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(NEXT_TOKEN_UNISSUED_MESSAGE),
+            Some(NEXT_TOKEN_INVALID_MESSAGE),
             "case {label:?} ({candidate:?}): expected this service's one wording for a token it \
              did not issue, answered {:?}",
             body["message"]
@@ -444,7 +444,7 @@ async fn list_tunnels_refuses_a_token_this_store_did_not_authenticate() {
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(NEXT_TOKEN_UNISSUED_MESSAGE),
+            Some(NEXT_TOKEN_INVALID_MESSAGE),
             "case {case:?} ({candidate:?}): expected this service's one wording for a token it \
              did not issue, answered {:?}",
             body["message"]
@@ -480,7 +480,7 @@ async fn list_tunnels_refuses_a_token_this_store_did_not_authenticate() {
     );
     assert_eq!(
         body["message"].as_str(),
-        Some(NEXT_TOKEN_OTHER_LISTING_MESSAGE),
+        Some(NEXT_TOKEN_INVALID_MESSAGE),
         "case \"this store's secret over another listing's scope\": expected the wording for a \
          token of another listing, answered {:?}",
         body["message"]

@@ -121,16 +121,14 @@ where
     Ok(shared_secret.raw_secret_bytes().to_vec())
 }
 
-/// How a request is refused when the public key it submits is not one the named key pair
-/// agrees with ([`KeyAgreementRefusal::PeerPublicKey`]).
+/// The `message` a request is refused with when the public key it submits is not one the
+/// named key pair agrees with ([`KeyAgreementRefusal::PeerPublicKey`]): NONE.
 ///
-/// The message states the requirement the submitted bytes fail: the encoding the member
-/// is documented to carry, and the curve the key pair is on — "both key pairs must be on
-/// the same elliptic curve" (`smithy_query(query="doc",shape="DeriveSharedSecret")`) —
-/// with the key's own spec read from the key.
-pub fn invalid_peer_public_key_message(key_spec: &str) -> String {
-    format!(
-        "The public key must be a DER-encoded X.509 public key (SubjectPublicKeyInfo) on \
-         the same elliptic curve as the KMS key, whose KeySpec is {key_spec}."
-    )
-}
+/// KMS refuses a peer public key it cannot agree with — bytes that are no
+/// `SubjectPublicKeyInfo`, a public key of another kind of key pair, an elliptic curve
+/// public key on another curve, a point that is not on the curve — with the error code
+/// alone, so no text is manufactured for it. What the submitted bytes had to be is the
+/// `PublicKey` member's own documentation, which the caller reads there rather than off
+/// the refusal; the reason this particular request was refused is stated in a comment at
+/// the check that refuses it, not on the wire.
+pub const INVALID_PEER_PUBLIC_KEY_MESSAGE: &str = "";

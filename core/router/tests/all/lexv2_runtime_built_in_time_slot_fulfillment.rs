@@ -518,10 +518,13 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
         );
 
         // ROUND TRIP: the value is the conversation's, so the turn and a read of
-        // the session report the same one.
+        // the session report the same one. The event NAMES the member it is in
+        // (`"shape": "Scalar"`, which is the form a function reads) while the API
+        // reports that `value` alone, so the value is what the two forms share.
         assert_eq!(
-            answered["sessionState"]["intent"]["slots"][SLOT], echoed,
-            "case {case:?}: the turn must report the slot the hook was handed, got {answered}"
+            answered["sessionState"]["intent"]["slots"][SLOT],
+            json!({ "value": handed.clone() }),
+            "case {case:?}: the turn must report the value the hook was handed, got {answered}"
         );
         let read = dispatch(&router, "GET", &fixture.session_path(&session), "").await;
         assert_eq!(
@@ -530,7 +533,8 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
             read.status, read.error_code, read.raw_body
         );
         assert_eq!(
-            read.body["sessionState"]["intent"]["slots"][SLOT], echoed,
+            read.body["sessionState"]["intent"]["slots"][SLOT],
+            json!({ "value": handed.clone() }),
             "case {case:?}: GetSession must report the value the turn stored, got {}",
             read.body
         );
@@ -661,8 +665,11 @@ async fn the_dialog_pass_is_handed_a_determined_value_only_where_the_words_name_
              slot holds, got {answered}"
         );
         assert_eq!(
-            answered["sessionState"]["intent"]["slots"][SLOT], handed,
-            "case {case:?}: the turn must report the slot the hook was handed, got {answered}"
+            answered["sessionState"]["intent"]["slots"][SLOT],
+            json!({ "value": value.clone() }),
+            "case {case:?}: the turn must report the value the hook was handed, which it \
+             carries in `value` alone where the event names that member beside it, got \
+             {answered}"
         );
     }
 }

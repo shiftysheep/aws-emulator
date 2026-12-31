@@ -219,6 +219,40 @@ impl ProfileStatistic {
     }
 }
 
+/// How many datapoints a statistic's history has to hold before a model trained over it
+/// predicts a span a new measurement can be judged against
+/// ([`ComAmazonawsGlueAwsglueState::data_quality_statistic_spans`]).
+///
+/// TWO, and CHOSEN rather than published: the span is the predicted value either side of the
+/// widest deviation the training set holds, and a set of one datapoint holds no deviation at
+/// all — a model trained on it would predict only the single value it saw, so every later
+/// measurement that differed from it by anything would be an anomaly. A statistic measured
+/// once therefore has no span, and the first measurement of a dataset is an anomaly beside
+/// nothing.
+pub const MIN_ANOMALY_DATAPOINTS: usize = 2;
+
+/// What the model trained over the datapoints `trained_on` predicts: the value it expects the
+/// statistic to measure, and the bounds a datapoint outside which is an anomaly.
+///
+/// The ONE computation of that model in this crate, so what `GetDataQualityModelResult` reports
+/// and what a `DetectAnomalies` rule is judged against cannot drift apart: the predicted value
+/// is the training set's mean and the bounds are that mean either side of the widest deviation
+/// from it the set holds — so every datapoint the model was trained on lies inside the bounds
+/// it predicts, and one further out than any of them does not. An EMPTY set has nothing to
+/// train on, and predicts the span of no width at the origin; every caller decides for itself
+/// what to do with a set that small ([`MIN_ANOMALY_DATAPOINTS`]).
+fn trained_prediction(trained_on: &[f64]) -> (f64, f64, f64) {
+    if trained_on.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let predicted = trained_on.iter().sum::<f64>() / trained_on.len() as f64;
+    let deviation = trained_on
+        .iter()
+        .map(|value| (value - predicted).abs())
+        .fold(0.0_f64, f64::max);
+    (predicted, predicted - deviation, predicted + deviation)
+}
+
 /// One stored data quality profile: the measurements ONE finished evaluation run took of its
 /// dataset, and the training the model over them is in.
 #[derive(Debug, Clone)]
@@ -482,25 +516,63 @@ impl ComAmazonawsGlueAwsglueState {
         if trained_on.is_empty() {
             return Vec::new();
         }
-        let predicted_value = trained_on.iter().sum::<f64>() / trained_on.len() as f64;
-        let deviation = trained_on
-            .iter()
-            .map(|value| (value - predicted_value).abs())
-            .fold(0.0_f64, f64::max);
+        let (predicted_value, lower_bound, upper_bound) = trained_prediction(&trained_on);
         datapoints
             .iter()
             .filter_map(|profile| {
                 let statistic = profile.statistic(statistic_id)?;
                 Some(DataQualityModel {
                     predicted_value,
-                    lower_bound: predicted_value - deviation,
-                    upper_bound: predicted_value + deviation,
+                    lower_bound,
+                    upper_bound,
                     actual_value: statistic.value,
                     date: profile.recorded_on,
                     inclusion_annotation: self
                         .data_quality_statistic_annotation(&profile.id, statistic_id)
                         .map(|(value, _)| value),
                 })
+            })
+            .collect()
+    }
+
+    /// What the datapoints this account already holds for the dataset `table` predict of a
+    /// NEW measurement of each of its statistics: the span the model trained over that
+    /// statistic's history predicts a datapoint inside, under the name the measurements are
+    /// recorded by ([`DqdlStatisticBounds`]).
+    ///
+    /// The same model the statistic's own reads report ([`Self::data_quality_model_result`]):
+    /// the training set is the datapoints a client has not annotated out of it, the predicted
+    /// value is their mean and the span is that mean either side of the widest deviation from
+    /// it the set holds. A statistic whose training set holds FEWER THAN
+    /// [`MIN_ANOMALY_DATAPOINTS`] datapoints is left out, so no measurement of it is judged
+    /// against a model that saw too little to predict a span at all.
+    pub fn data_quality_statistic_spans(&self, table: &EvaluatedTable) -> DqdlStatisticBounds {
+        let mut history: ::std::collections::BTreeMap<String, Vec<f64>> =
+            ::std::collections::BTreeMap::new();
+        for profile in self
+            .data_quality_profiles
+            .iter()
+            .filter(|profile| profile.table.addresses_same_table(table))
+        {
+            for statistic in &profile.statistics {
+                if !self.data_quality_statistic_is_trained_on(&profile.id, &statistic.statistic_id)
+                {
+                    continue;
+                }
+                history
+                    .entry(statistic.name.clone())
+                    .or_default()
+                    .push(statistic.value);
+            }
+        }
+        history
+            .into_iter()
+            .filter_map(|(name, values)| {
+                if values.len() < MIN_ANOMALY_DATAPOINTS {
+                    return None;
+                }
+                let (_, lower, upper) = trained_prediction(&values);
+                Some((name, (lower, upper)))
             })
             .collect()
     }

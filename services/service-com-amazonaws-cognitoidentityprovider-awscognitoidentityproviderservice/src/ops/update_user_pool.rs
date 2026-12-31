@@ -330,6 +330,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .flat_map(|tags| tags.keys().map(String::as_str)),
         ) {
+            // `UserPoolTags` REPLACES the pool's tag set as a whole, and the
+            // replacement happens BEFORE the keys the new set carries are judged:
+            // every entry the pool holds that the new set does not assign the
+            // same value to is removed first, and the assignment of the new set
+            // is what this refusal then withholds. So the pool a refused write
+            // leaves behind holds exactly the entries BOTH sets share, and no
+            // value the refused set carried is assigned.
+            //
+            // This is the refusal of WHO may assign a key — the set is a set a
+            // caller may not assign — so it is made on the set being assigned,
+            // after the removal. The three refusals below are of the request's
+            // own VALUES: the characters a key or a value may carry, how many
+            // entries the member admits and how long a key may be are constraints
+            // of the member itself, which the validating walk in front of this
+            // operation would have refused had it read a map's keys
+            // ([`crate::state::tag_key_defect`]), so such a request carries no
+            // tag set to replace anything with and the pool keeps what it holds.
+            if let Some(requested) = input.user_pool_tags.as_ref() {
+                if let Some(pool) = state.lock().pool_mut(&input.user_pool_id) {
+                    pool.tags
+                        .retain(|key, value| requested.get(key) == Some(&*value));
+                    // The pool's tags changed, so its last-modified instant
+                    // advances; its creation instant does not.
+                    pool.last_modified_date = now;
+                }
+            }
             return Err(invalid_parameter(refusal.to_string()));
         }
         // Amazon Web Services keeps one character set for the tags of every
@@ -430,6 +456,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The stored one is read here, before any of them, and the pool it names
         // is looked up again under the write guard below.
         let requested_sms_configuration = input.sms_configuration;
+        // The ACR level names this update asks for, read before the defaults are
+        // filled in: what a request ASKS FOR is a name of its own
+        // ([`crate::state::configures_acr_level_names`]), which is what the
+        // feature-plan gate below reads, while what the pool STORES is every
+        // level named ([`crate::state::effective_acr_configuration`]).
+        let requested_acr_configuration = input.acr_configuration;
         let sms_configuration = match requested_sms_configuration.clone() {
             Some(requested) => Some(requested),
             None => state
@@ -544,6 +576,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .pool(&input.user_pool_id)
             .map(|pool| (pool.mfa_configuration.clone(), pool.user_pool_tier.clone()));
         let stored_mfa_configuration = stored_pool.as_ref().map(|(mode, _)| mode.as_str());
+        // Whether this request asks for a PLAN CHANGE: a plan it names that the
+        // pool is not already on is a change of the pool's feature plan, which is
+        // what decides the error class of a plan refusal below. A request that
+        // names the plan the pool already holds asks for no change, exactly as
+        // one that names no plan at all.
+        let changes_the_plan = input.user_pool_tier.as_deref().is_some_and(|named| {
+            stored_pool
+                .as_ref()
+                .is_some_and(|(_, plan)| plan.as_str() != named)
+        });
         // The feature plan this update leaves the pool on, which is what the
         // plan gate below judges the configuration against: the plan the
         // request NAMES, or the plan the pool already holds when it names none
@@ -656,6 +698,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_parameter(message));
         }
+        // The `From` address a pool's messages appear to come from is "either the
+        // sender's email address or the sender's name with their email address"
+        // (`EmailConfigurationType.From` in this service's model), so a value
+        // naming no address at all is refused as the invalid address it is —
+        // ahead of the rules about the sending ACCOUNT below, because what is
+        // wrong with such a value is the value itself
+        // ([`crate::state::from_address_refusal`], the same reading
+        // `CreateUserPool` applies to the same member).
+        if let Some(message) = crate::state::from_address_refusal(input.email_configuration.as_ref())
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
         // The BUILT-IN sending account takes neither a `From` address nor an
         // Amazon SES configuration set, so an update naming it beside either is
         // refused rather than stored
@@ -707,7 +761,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The policy this update leaves the pool with: the one the request
         // carried, or the one the pool already holds where it carried none.
-        let policies = requested_policies.unwrap_or_else(|| pool.policies.clone());
+        let policies = requested_policies
+            .clone()
+            .unwrap_or_else(|| pool.policies.clone());
 
         // A pool configuration member whose feature plan the pool is not on is
         // refused with the same rule the create path applies, judged on the plan
@@ -719,8 +775,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(&policies),
             input.user_pool_add_ons.as_ref(),
             Some(&lambda_config),
+            requested_acr_configuration.as_ref(),
         ) {
-            return Err(feature_unavailable_in_tier(message));
+            // WHICH refusal: the model gives a plan CHANGE one of its own —
+            // `TierChangeNotAllowedException` "is thrown when you've attempted to
+            // change your feature plan but the operation isn't permitted" (this
+            // service's model) — so a request that MOVES the pool to a plan which
+            // does not serve its configuration is refused as the plan change it
+            // attempted. A request that leaves the pool on the plan it is already
+            // on is refused as the unavailable feature it configured there. The
+            // same sentence either way, since what has to be disabled for that
+            // plan is the same.
+            return Err(if changes_the_plan {
+                tier_change_not_allowed(message)
+            } else {
+                feature_unavailable_in_tier(message)
+            });
+        }
+
+        // One ACR level name names ONE level, "including default names"
+        // (`AcrLevelConfigType.AcrValue` in this service's model), so an update
+        // whose stored configuration would carry one name on two levels
+        // describes assurance levels nothing could tell apart and is refused
+        // before the first member is written
+        // ([`crate::state::duplicate_acr_values`], the same question
+        // `CreateUserPool` asks of the same member).
+        let acr_configuration =
+            crate::state::effective_acr_configuration(requested_acr_configuration);
+        if crate::state::duplicate_acr_values(&acr_configuration) {
+            return Err(invalid_parameter(
+                crate::state::DUPLICATE_ACR_VALUES_MESSAGE.to_string(),
+            ));
+        }
+        // A pool invokes its triggers in its OWN Region, so an update naming a
+        // function anywhere else would leave a trigger no stage of this pool
+        // could ever invoke, and is refused before the first member is written
+        // ([`crate::state::cross_region_trigger_refusal`], the same question
+        // `CreateUserPool` asks of the same member). The Region judged is the
+        // POOL's own, which is where its triggers run.
+        if let Some(message) =
+            crate::state::cross_region_trigger_refusal(&pool.region, Some(&lambda_config))
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+        // "If you omit this parameter, Amazon Cognito uses the same Region as
+        // your user pool. You can also set this parameter to your user pool's
+        // Region explicitly. Amazon Cognito rejects any other value with an
+        // `InvalidParameterException`" (`EumsSmsConfigurationType.Region` in
+        // this service's model): a configuration naming another Region names
+        // resources this pool could never call, so it is refused before the
+        // first member is written and the stored configuration is left exactly
+        // as it was ([`crate::state::eums_region_refusal`], the same question
+        // `CreateUserPool` asks of the same member).
+        if let Some(message) =
+            crate::state::eums_region_refusal(&pool.region, sms_configuration.as_ref())
+        {
+            return Err(invalid_parameter(message));
         }
 
         // `PoolName` is "the updated name of your user pool" and a pool must carry a
@@ -786,8 +896,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         pool.key_configuration = key_configuration;
         pool.issuer_configuration =
             crate::state::effective_issuer_configuration(input.issuer_configuration);
-        pool.acr_configuration =
-            crate::state::effective_acr_configuration(input.acr_configuration);
+        pool.acr_configuration = acr_configuration;
         // `DcrConfiguration` is one of the two members an absent value does NOT
         // reset: "If you omit this parameter, Amazon Cognito keeps the existing
         // configuration. If you include it, Amazon Cognito replaces the existing
@@ -862,6 +971,19 @@ fn feature_unavailable_in_tier(message: String) -> UpdateUserPoolError {
             message: Some(message),
         },
     )
+    .into()
+}
+
+/// This operation's `TierChangeNotAllowedException` for a PLAN CHANGE the pool's
+/// own configuration does not permit: "this exception is thrown when you've
+/// attempted to change your feature plan but the operation isn't permitted"
+/// (this service's model). It carries the same sentence the feature refusal
+/// does, since what has to be disabled for the plan the request asked for is the
+/// same either way.
+fn tier_change_not_allowed(message: String) -> UpdateUserPoolError {
+    UpdateUserPoolErrorModeled::TierChangeNotAllowedException(TierChangeNotAllowedException {
+        message: Some(message),
+    })
     .into()
 }
 

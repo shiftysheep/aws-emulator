@@ -28,9 +28,12 @@ use crate::identity_provider_subscriptions::{
 };
 
 /// The sentence a refused cursor is reported with, spelled out here rather than read from
-/// the production constant so a change to it fails a test instead of silently changing
-/// what this suite accepts.
-const INVALID_TOKEN_MESSAGE: &str = "NextToken is not a valid pagination token";
+/// the production helper so a change to it fails a test instead of silently changing what
+/// this suite accepts: the fixed text, then the rejected token exactly as the request
+/// spelled it, then the terminating full stop. The token is the only part that varies.
+fn invalid_token_message(token: &str) -> String {
+    format!("Invalid value for NextToken: {token}.")
+}
 
 /// One paginated list to exercise: the operation's route, the request that selects the
 /// list, and the output member that carries a page.
@@ -168,14 +171,8 @@ enum Respell {
 fn respell(genuine: &str, how: Respell) -> String {
     match how {
         Respell::OffsetPrefix(prefix) => {
-            let decoded = ::hex::decode(genuine).expect("a minted cursor is hex");
-            let decoded = String::from_utf8(decoded).expect("a minted cursor is text");
-            // The offset is the tail after the LAST separator, so a list identity that
-            // itself contains one (an ARN, say) is kept whole.
-            let (kind, offset) = decoded
-                .rsplit_once(':')
-                .expect("a minted cursor names a list and an offset");
-            ::hex::encode(format!("{kind}:{prefix}{offset}"))
+            let (_, offset) = decoded_cursor(genuine);
+            respell_offset(genuine, &format!("{prefix}{offset}"))
         }
         Respell::UpperCaseEnvelope => genuine.to_uppercase(),
         Respell::MixedCaseEnvelope => {
@@ -192,6 +189,27 @@ fn respell(genuine: &str, how: Respell) -> String {
             respelled
         }
     }
+}
+
+/// The list identity and the position a cursor this service handed out names, as a client
+/// reads them back out of the envelope.
+///
+/// The position is the tail after the LAST separator, so a list identity that itself
+/// contains one (an ARN, say) is kept whole.
+fn decoded_cursor(genuine: &str) -> (String, String) {
+    let decoded = ::hex::decode(genuine).expect("a minted cursor is hex");
+    let decoded = String::from_utf8(decoded).expect("a minted cursor is text");
+    let (kind, offset) = decoded
+        .rsplit_once(':')
+        .expect("a minted cursor names a list and an offset");
+    (kind.to_string(), offset.to_string())
+}
+
+/// The envelope a page of the SAME list as `genuine` would hand out for position `offset`,
+/// spelled exactly the way the minter spells one.
+fn respell_offset(genuine: &str, offset: &str) -> String {
+    let (kind, _) = decoded_cursor(genuine);
+    ::hex::encode(format!("{kind}:{offset}"))
 }
 
 const RESPELLINGS: &[(&str, Respell)] = &[
@@ -251,8 +269,9 @@ async fn a_cursor_spelled_in_a_way_no_page_handed_out_is_refused() {
             );
             assert_eq!(
                 reply.message(),
-                Some(INVALID_TOKEN_MESSAGE),
-                "case {case:?}: expected the invalid-cursor sentence, got {reply:?}"
+                Some(invalid_token_message(&fabricated).as_str()),
+                "case {case:?}: expected the invalid-cursor sentence naming {fabricated:?}, \
+                 got {reply:?}"
             );
         }
 
@@ -294,16 +313,9 @@ async fn every_cursor_the_service_hands_out_is_canonical_and_walks_the_list() {
             let Some(cursor) = token.as_deref() else {
                 break;
             };
-            let decoded = ::hex::decode(cursor)
-                .unwrap_or_else(|_| panic!("case {:?}: {cursor:?} is not hex", list.case));
-            let decoded = String::from_utf8(decoded)
-                .unwrap_or_else(|_| panic!("case {:?}: {cursor:?} is not text", list.case));
-            let (_, offset) = decoded.rsplit_once(':').unwrap_or_else(|| {
-                panic!(
-                    "case {:?}: {decoded:?} names no list and offset",
-                    list.case
-                )
-            });
+            // Read back through the suite's ONE cursor decoder, so a spelling this walk
+            // accepts and the fabricated rows above build from cannot drift apart.
+            let (_, offset) = decoded_cursor(cursor);
             let parsed: usize = offset
                 .parse()
                 .unwrap_or_else(|_| panic!("case {:?}: {offset:?} is no offset", list.case));
@@ -329,6 +341,236 @@ async fn every_cursor_the_service_hands_out_is_canonical_and_walks_the_list() {
             seen, all,
             "case {:?}: paging must walk every element exactly once, in list order",
             list.case
+        );
+    }
+}
+
+/// How a rejected `NextToken` value differs from a cursor this list handed out, one row
+/// per REASON the value is not one — the classes a client can arrive at a refused cursor
+/// by, rather than one recorded value.
+#[derive(Debug, Clone, Copy)]
+enum Rejected {
+    /// Not the hex envelope a cursor is spelled in at all.
+    NotAToken(&'static str),
+    /// A hex envelope whose bytes are not text.
+    NotText,
+    /// Hex text that names no list and no position.
+    NoPosition(&'static str),
+    /// A canonical cursor of a list that is not this one.
+    AnotherList(&'static str),
+    /// A canonical cursor of THIS list at a position past its end — the spelling a page
+    /// of this list would have handed out, for a position no page of it reached.
+    PastTheEnd(usize),
+    /// A re-spelling of this list's own genuine cursor.
+    Respelled(Respell),
+}
+
+impl Rejected {
+    /// The value a client sends, built from `genuine` (a cursor this list did hand out) for
+    /// the rows that are about this list's own spelling.
+    fn token(self, genuine: &str) -> String {
+        match self {
+            Rejected::NotAToken(value) => value.to_string(),
+            // 0xff is no UTF-8 sequence, so the envelope decodes to bytes that are not text.
+            Rejected::NotText => ::hex::encode([0xffu8]),
+            Rejected::NoPosition(value) => ::hex::encode(value),
+            Rejected::AnotherList(kind) => ::hex::encode(format!("{kind}:0")),
+            Rejected::PastTheEnd(offset) => respell_offset(genuine, &offset.to_string()),
+            Rejected::Respelled(how) => respell(genuine, how),
+        }
+    }
+}
+
+const REJECTED: &[(&str, Rejected)] = &[
+    (
+        "a value that is no cursor envelope",
+        Rejected::NotAToken("not-a-token"),
+    ),
+    (
+        "a value a client could have url-escaped",
+        Rejected::NotAToken("page%202"),
+    ),
+    ("an envelope whose bytes are not text", Rejected::NotText),
+    (
+        "an envelope naming no position",
+        Rejected::NoPosition("nothing-of-the-sort"),
+    ),
+    (
+        "a cursor of a list this service does not keep",
+        Rejected::AnotherList("other"),
+    ),
+    (
+        "a cursor of this service's instance list",
+        Rejected::AnotherList("instances/"),
+    ),
+    (
+        "this list's own spelling at a position past its end",
+        Rejected::PastTheEnd(9_999),
+    ),
+    (
+        "this list's own cursor with a signed offset",
+        Rejected::Respelled(Respell::OffsetPrefix("+")),
+    ),
+    (
+        "this list's own cursor upper-cased",
+        Rejected::Respelled(Respell::UpperCaseEnvelope),
+    ),
+];
+
+/// The license server endpoint list of an account, on a harness of its own: the endpoints
+/// are created for registrations of their own, which the provider rows [`seed`] writes
+/// would collide with.
+async fn endpoint_list(h: &Harness) -> List {
+    crate::license_server_endpoints::seed(h).await;
+    List {
+        case: "the license server endpoint list",
+        // `ListLicenseServerEndpoints` is bound to POST
+        // /license-server/ListLicenseServerEndpoints (smithy_query: operation
+        // ListLicenseServerEndpoints, http.uri).
+        path: "/license-server/ListLicenseServerEndpoints",
+        body: json!({}),
+        member: "LicenseServerEndpoints",
+    }
+}
+
+/// RULE: a `NextToken` this service did not hand out for the list being read is refused as
+/// a `ValidationException` (HTTP 400) whose message names the rejected value exactly as the
+/// request spelled it — one wording for every reason the value is not a cursor of this
+/// list, and for every list operation of the service.
+#[tokio::test]
+async fn a_refused_cursor_names_the_value_the_request_sent() {
+    let h = harness();
+    seed(&h).await;
+    for list in lists() {
+        refusals_name_the_token(&h, &list).await;
+    }
+
+    // The list operation this rule was read off, beside the identity-provider and
+    // subscription ones: the refusal is the paging layer's, so it is the same for each.
+    let endpoints = harness();
+    let list = endpoint_list(&endpoints).await;
+    refusals_name_the_token(&endpoints, &list).await;
+}
+
+/// Send every [`REJECTED`] value to `list` and assert the one refusal each gets.
+async fn refusals_name_the_token(h: &Harness, list: &List) {
+    let first = list.page(h, Some(1), None).await;
+    let genuine = first.ok(list.case)["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {:?}: a truncated page carries a NextToken", list.case))
+        .to_string();
+
+    for (reason, rejected) in REJECTED {
+        let case = format!("{} sent {reason}", list.case);
+        let token = rejected.token(&genuine);
+        assert_ne!(
+            token, genuine,
+            "case {case:?}: the rejected value must differ from the minted cursor"
+        );
+        let reply = list.page(h, Some(1), Some(&token)).await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: expected a 400 refusal, got {reply:?}"
+        );
+        assert_eq!(
+            reply.error_type.as_deref(),
+            Some("ValidationException"),
+            "case {case:?}: expected ValidationException, got {reply:?}"
+        );
+        assert_eq!(
+            reply.message(),
+            Some(invalid_token_message(&token).as_str()),
+            "case {case:?}: the refusal must name {token:?}, got {reply:?}"
+        );
+    }
+}
+
+/// The page sizes a client reads a list at: the service's own (`MaxResults` omitted), the
+/// smallest the member allows, one that divides some of the lists evenly and one past every
+/// list's length. `ListLicenseServerEndpoints` bounds `MaxResults` by @range(min: 1,
+/// max: 100) (smithy_query: operation ListLicenseServerEndpoints), so every row is inside
+/// the published range of the narrowest member of the family.
+const PAGE_SIZES: &[(&str, Option<i32>)] = &[
+    ("no MaxResults at all", None),
+    ("MaxResults 1", Some(1)),
+    ("MaxResults 2", Some(2)),
+    ("MaxResults 100", Some(100)),
+];
+
+/// RULE: following the cursor a page hands out reaches, in a bounded number of calls, a
+/// page that carries none — the last page of a selection reports no `NextToken`, whatever
+/// page size the request names and whether it names one at all, so a client that pages to
+/// exhaustion terminates.
+#[tokio::test]
+async fn following_the_cursor_reaches_a_page_without_one() {
+    let h = harness();
+    seed(&h).await;
+    let (_, product) = REGISTRATIONS[0];
+    // What each list of `lists()` holds, counted from the seed rather than from a reply, so
+    // the walks are compared against what was registered and subscribed.
+    let expected = [
+        REGISTRATIONS.len(),
+        REGISTRATIONS
+            .iter()
+            .filter(|(_, row_product)| *row_product == product)
+            .count(),
+        SUBSCRIBERS.len(),
+    ];
+    for (list, held) in lists().iter().zip(expected) {
+        the_walk_ends(&h, list, held).await;
+    }
+
+    let endpoints = harness();
+    let list = endpoint_list(&endpoints).await;
+    the_walk_ends(
+        &endpoints,
+        &list,
+        crate::license_server_endpoints::ENDPOINTS.len(),
+    )
+    .await;
+}
+
+/// Walk `list` to exhaustion at every [`PAGE_SIZES`] row, asserting each walk ends and
+/// reports the whole list — `held` elements, the number seeded — exactly once.
+async fn the_walk_ends(h: &Harness, list: &List, held: usize) {
+    let all = list.items(&list.page(h, None, None).await, list.case);
+    assert_eq!(
+        all.len(),
+        held,
+        "case {:?}: the list must report the {held} element(s) seeded for it, got {all:?}",
+        list.case
+    );
+
+    for (sizing, max_results) in PAGE_SIZES {
+        let case = format!("{} read at {sizing}", list.case);
+        // One call per element is the most a page size of one can need; the margin leaves
+        // room for a page size that serves fewer elements than it is allowed to without
+        // making an endless walk look like a finished one.
+        let budget = all.len() + 5;
+        let mut seen: Vec<Value> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut calls = 0;
+        loop {
+            let reply = list.page(h, *max_results, token.as_deref()).await;
+            calls += 1;
+            seen.extend(list.items(&reply, &case));
+            token = reply.ok(&case)["NextToken"].as_str().map(str::to_string);
+            if token.is_none() {
+                break;
+            }
+            assert!(
+                calls < budget,
+                "case {case:?}: paging to exhaustion must end, still handed {token:?} \
+                 after {calls} call(s) over {} element(s)",
+                all.len()
+            );
+        }
+        assert_eq!(
+            seen,
+            all,
+            "case {case:?}: the walk must report every element exactly once, in list order, \
+             got {} element(s) in {calls} call(s)",
+            seen.len()
         );
     }
 }

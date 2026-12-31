@@ -44,6 +44,7 @@ const AZ_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: true,
         default_value: None,
         max_values: Some(1),
+        value_grammar: None,
     },
     TestTemplateParameterSpec {
         name: "duration",
@@ -52,6 +53,7 @@ const AZ_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: false,
         default_value: Some("30"),
         max_values: Some(1),
+        value_grammar: None,
     },
 ];
 
@@ -71,6 +73,7 @@ const DEPENDENCY_VALIDATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: false,
         default_value: None,
         max_values: Some(40),
+        value_grammar: Some(ParameterValueGrammar::DependencyTarget),
     },
     TestTemplateParameterSpec {
         name: "duration",
@@ -79,6 +82,7 @@ const DEPENDENCY_VALIDATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: false,
         default_value: Some("30"),
         max_values: Some(1),
+        value_grammar: None,
     },
     TestTemplateParameterSpec {
         name: "region",
@@ -87,6 +91,7 @@ const DEPENDENCY_VALIDATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: true,
         default_value: None,
         max_values: Some(1),
+        value_grammar: None,
     },
 ];
 
@@ -107,6 +112,7 @@ const MULTI_REGION_ISOLATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: false,
         default_value: None,
         max_values: Some(40),
+        value_grammar: Some(ParameterValueGrammar::DependencyTarget),
     },
     TestTemplateParameterSpec {
         name: "destinationRegion",
@@ -115,6 +121,7 @@ const MULTI_REGION_ISOLATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: true,
         default_value: None,
         max_values: Some(1),
+        value_grammar: None,
     },
     TestTemplateParameterSpec {
         name: "duration",
@@ -123,6 +130,7 @@ const MULTI_REGION_ISOLATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: false,
         default_value: Some("180"),
         max_values: Some(1),
+        value_grammar: None,
     },
     TestTemplateParameterSpec {
         name: "isolatedRegion",
@@ -131,6 +139,7 @@ const MULTI_REGION_ISOLATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: true,
         default_value: None,
         max_values: Some(1),
+        value_grammar: None,
     },
 ];
 
@@ -151,6 +160,7 @@ const MULTI_REGION_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: false,
         default_value: None,
         max_values: Some(20),
+        value_grammar: Some(ParameterValueGrammar::DependencyTarget),
     },
     TestTemplateParameterSpec {
         name: "duration",
@@ -159,6 +169,7 @@ const MULTI_REGION_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: false,
         default_value: Some("30"),
         max_values: Some(1),
+        value_grammar: None,
     },
     TestTemplateParameterSpec {
         name: "impairedRegion",
@@ -167,6 +178,7 @@ const MULTI_REGION_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: true,
         default_value: None,
         max_values: Some(1),
+        value_grammar: None,
     },
     TestTemplateParameterSpec {
         name: "recoveryRegion",
@@ -175,6 +187,7 @@ const MULTI_REGION_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: true,
         default_value: None,
         max_values: Some(1),
+        value_grammar: None,
     },
     TestTemplateParameterSpec {
         name: "regionSwitchPlan",
@@ -183,6 +196,7 @@ const MULTI_REGION_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
         required: false,
         default_value: None,
         max_values: Some(1),
+        value_grammar: None,
     },
 ];
 

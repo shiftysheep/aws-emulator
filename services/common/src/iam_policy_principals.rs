@@ -55,10 +55,14 @@ pub const EVERY_PRINCIPAL: &str = "*";
 /// principal types — are [`PRINCIPAL_TYPES`].
 pub const PRINCIPAL_STATEMENT_ELEMENTS: [&str; 2] = ["Principal", "NotPrincipal"];
 
-/// The characters a canonical user id is written with, and how many: "the canonical user ID
-/// is a 64-character obfuscated identifier" of the Amazon S3 user guide, written as
-/// alphanumerics.
-const CANONICAL_USER_ID_LEN: usize = 64;
+/// The characters a canonical user id is written with, and the widths one is written in: "the
+/// canonical user ID is a 64-character obfuscated identifier" of the Amazon S3 user guide for
+/// an ACCOUNT's own, and the wider id CloudFront mints for an ORIGIN ACCESS IDENTITY
+/// (`service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::S3_CANONICAL_USER_ID_LEN`),
+/// which a bucket policy naming that identity carries just as readily. Both are written as
+/// alphanumerics, and the policy language publishes no width of its own, so a value of either
+/// width names a canonical user and one of any other width names nobody.
+const CANONICAL_USER_ID_LENS: [usize; 2] = [64, 96];
 
 /// The resource types of the IAM identity-provider ARNs a `Federated` principal names a
 /// provider by: a SAML provider and an OIDC provider, each followed by the provider's name.
@@ -117,7 +121,8 @@ fn unreadable_principal_of(element: &::serde_json::Value) -> Option<String> {
 /// * `Federated` — an identity provider: a SAML or OIDC provider of an account by its IAM
 ///   ARN, or a web-identity provider by the host (and, for an OIDC issuer, the path) it is
 ///   published under.
-/// * `CanonicalUser` — a canonical user id: [`CANONICAL_USER_ID_LEN`] alphanumerics.
+/// * `CanonicalUser` — a canonical user id: alphanumerics, of one of the widths a canonical
+///   user id is written in ([`CANONICAL_USER_ID_LENS`]).
 ///
 /// A type the language does not define has no forms, so nothing names a principal under it.
 #[must_use]
@@ -131,7 +136,7 @@ pub fn names_a_principal(principal_type: &str, value: &str) -> bool {
         "Service" => is_host(value),
         "Federated" => is_provider_arn(value) || is_provider_url(value),
         "CanonicalUser" => {
-            value.len() == CANONICAL_USER_ID_LEN
+            CANONICAL_USER_ID_LENS.contains(&value.len())
                 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
         }
         _ => false,
@@ -405,7 +410,7 @@ mod tests {
     /// types at once), the identity an ARN names, and HOW a value misses its type's forms.
     #[test]
     fn a_value_outside_its_types_forms_is_the_one_reported() {
-        let rows: [(&str, ::serde_json::Value, Option<&str>); 24] = [
+        let rows: [(&str, ::serde_json::Value, Option<&str>); 27] = [
             ("the bare wildcard", ::serde_json::json!("*"), None),
             (
                 "the wildcard under the AWS type",
@@ -463,8 +468,13 @@ mod tests {
                 None,
             ),
             (
-                "a canonical user id",
-                ::serde_json::json!({"CanonicalUser": "a".repeat(CANONICAL_USER_ID_LEN)}),
+                "a canonical user id of an account's own width",
+                ::serde_json::json!({"CanonicalUser": "a".repeat(CANONICAL_USER_ID_LENS[0])}),
+                None,
+            ),
+            (
+                "a canonical user id of the width an origin access identity's carries",
+                ::serde_json::json!({"CanonicalUser": "a".repeat(CANONICAL_USER_ID_LENS[1])}),
                 None,
             ),
             (
@@ -523,9 +533,19 @@ mod tests {
                 Some("arn:aws:iam::123456789012:role/corp"),
             ),
             (
-                "a canonical user id of the wrong length",
-                ::serde_json::json!({"CanonicalUser": "a".repeat(CANONICAL_USER_ID_LEN - 1)}),
-                Some(&"a".repeat(CANONICAL_USER_ID_LEN - 1)),
+                "a canonical user id one character short of the narrower width",
+                ::serde_json::json!({"CanonicalUser": "a".repeat(CANONICAL_USER_ID_LENS[0] - 1)}),
+                Some(&"a".repeat(CANONICAL_USER_ID_LENS[0] - 1)),
+            ),
+            (
+                "a canonical user id of a width between the two",
+                ::serde_json::json!({"CanonicalUser": "a".repeat(CANONICAL_USER_ID_LENS[1] - 1)}),
+                Some(&"a".repeat(CANONICAL_USER_ID_LENS[1] - 1)),
+            ),
+            (
+                "a canonical user id one character past the wider width",
+                ::serde_json::json!({"CanonicalUser": "a".repeat(CANONICAL_USER_ID_LENS[1] + 1)}),
+                Some(&"a".repeat(CANONICAL_USER_ID_LENS[1] + 1)),
             ),
             (
                 "a principal type the language does not define",

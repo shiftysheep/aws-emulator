@@ -889,6 +889,30 @@ pub fn health_check_config_problem(config: &HealthCheckConfig) -> Option<String>
 pub const DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE: &str =
     "Calculated health checks must not have duplicate child health check IDs.";
 
+/// The refusal text a configuration naming child health checks the account does
+/// not hold is answered with (`InvalidInput`, HTTP 400).
+///
+/// The fixed half states WHAT is wrong — the ids named resolve to no health check
+/// of this account, whether one was never created or was created and deleted — and
+/// the variable half is the list of ids the REQUEST named and this store could not
+/// resolve, in the order the request named them, so a caller can see which of the
+/// ids it got wrong. Nothing from this service's state enters the sentence. The ONE
+/// wording for the fault, shared by the create that stores a child list and the
+/// update that replaces one, so a list the create refuses is refused in the same
+/// terms by the update.
+///
+/// The service's answer to a request naming SEVERAL unresolvable ids is not
+/// recorded — the refusal this was written from names one — so the separator
+/// between them is the ordinary one for a list inside a sentence; a recording of a
+/// request naming several corrects it here, without the rest of the sentence being
+/// derived again.
+pub fn unresolved_child_health_checks_message(unresolved: &[String]) -> String {
+    format!(
+        "Invalid parameter : Child health check IDs do not exist or are deleted: {}",
+        unresolved.join(", ")
+    )
+}
+
 /// Whether `config` names one child health check more than once.
 ///
 /// `ChildHealthChecks` is the set of health checks a CALCULATED check adds up:
@@ -897,7 +921,7 @@ pub const DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE: &str =
 /// HealthThreshold" (`HealthCheckConfig$Type`), so an id named twice would be
 /// counted twice and one endpoint's health would carry a threshold meant for
 /// several. The ONE predicate every operation that persists a configuration asks,
-/// beside [`crate::state::Route53State::missing_child_health_check`], so a list
+/// beside [`crate::state::Route53State::unresolved_child_health_checks`], so a list
 /// the create refuses is not one an update can leave behind. A configuration of
 /// any other type names no children, so there is nothing to compare.
 pub fn repeats_a_child_health_check(config: &HealthCheckConfig) -> bool {

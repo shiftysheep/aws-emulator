@@ -846,6 +846,70 @@ pub fn only_one_parameter_may_be_specified<E>(parameters: &[&str]) -> Scaffolded
     ))
 }
 
+/// Refuse a request that named NONE of a set of members of which one has to be given: HTTP
+/// 400 [`INVALID_PARAMETER`], with the fixed text `One of `, the members named in turn and
+/// separated by ` or `, then ` must be specified.`
+///
+/// The counterpart of [`only_one_parameter_may_be_specified`] for the other half of a
+/// one-of rule — nothing given rather than two things given — and the class EC2 answers it
+/// under: the request is not about a member's VALUE (nothing was sent), nor about a pair that
+/// conflicts, so the code is the bare parameter one. The members are named as the asking
+/// operation's own refusal names them.
+pub fn one_parameter_must_be_specified<E>(parameters: &[&str]) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        format!("One of {} must be specified.", parameters.join(" or ")),
+    )
+}
+
+/// The same rule as [`one_parameter_must_be_specified`] in the OTHER sentence and code EC2
+/// answers it with: HTTP 400 `InvalidParameterCombination` and the fixed text `Exactly one of
+/// `, the members, then ` must be specified.`
+///
+/// Beside it rather than replacing it, for the reason
+/// [`parameters_may_not_be_specified_together`] gives its own pair: WHICH wording an
+/// operation answers is a fact of that operation, recorded with it.
+pub fn exactly_one_parameter_must_be_specified<E>(parameters: &[&str]) -> Scaffolded<E> {
+    invalid_parameter_combination(format!(
+        "Exactly one of {} must be specified.",
+        parameters.join(" or ")
+    ))
+}
+
+/// Refuse a request that named more than one of such a set, in the sentence that goes with
+/// [`one_parameter_must_be_specified`]: HTTP 400 `InvalidParameterCombination` with the fixed
+/// text `Only one of `, the members, then ` can be specified.`
+///
+/// One rule stated two ways round, by the operations that word it that way: the set is the
+/// same set the nothing-given refusal lists, so a caller is told the same alternative whether
+/// it sent none of them or two.
+pub fn only_one_parameter_can_be_specified<E>(parameters: &[&str]) -> Scaffolded<E> {
+    invalid_parameter_combination(format!(
+        "Only one of {} can be specified.",
+        parameters.join(" or ")
+    ))
+}
+
+/// Refuse two parameters that cannot be given in one request, in the THIRD sentence EC2 words
+/// that rule with: the fixed `Invalid parameter combination: You can't include both "<first>"
+/// and "<second>" in the same call. Remove either "<first>" or "<second>", and try again.`
+///
+/// Beside the two sentences above rather than replacing them, for the reason
+/// [`parameters_may_not_be_specified_together`] gives: WHICH of them an operation answers is a
+/// fact of that operation, recorded per operation. Two things set this one apart — it states
+/// what the caller is to DO about the pair, and the code is EC2's generic
+/// [`INVALID_REQUEST`] rather than the parameter-combination one, because what is refused is
+/// the request's shape rather than one member's value. Each caller names the two parameters as
+/// its own refusal spells them, which for the reports that answer this sentence is the form the
+/// CLI spells them in ([`RECYCLE_BIN_PAGE_SIZE_PARAMETER`] and its sibling).
+pub fn invalid_parameter_combination_of<E>(first: &str, second: &str) -> Scaffolded<E> {
+    crate::state::invalid_request(format!(
+        "Invalid parameter combination: You can't include both \"{first}\" and \"{second}\" \
+         in the same call. Remove either \"{first}\" or \"{second}\", and try again."
+    ))
+}
+
 /// Refuse a create that would take the store past [`MAX_VPCS`]: HTTP 400
 /// `VpcLimitExceeded`.
 pub fn vpc_limit_exceeded<E>() -> Scaffolded<E> {
@@ -1004,13 +1068,15 @@ pub const IMAGE_TAGGABLE_RESOURCE: &str = "image";
 /// documented default stands for both.
 pub const REGISTERED_IMAGE_DEFAULT_ARCHITECTURE: &str = "i386";
 
-/// The virtualization type an AMI is registered with when the request names none:
-/// "Default: `paravirtual`" (`RegisterImageRequest$VirtualizationType`), which is
-/// [`IMAGE_VIRTUALIZATION_TYPE_PARAVIRTUAL`]. The published catalog's own default is
-/// `hvm` ([`ImageSpec::default`]), because that is what Amazon publishes today; this is
-/// what the REQUEST means by leaving the member out.
-pub const REGISTERED_IMAGE_DEFAULT_VIRTUALIZATION_TYPE: &str =
-    IMAGE_VIRTUALIZATION_TYPE_PARAVIRTUAL;
+/// The virtualization type an AMI is registered with when the request names none.
+///
+/// RECORDED: `hvm` — a register that names no `VirtualizationType` answers an AMI whose
+/// `virtualizationType` is `hvm`, which is also what the published catalog carries
+/// ([`ImageSpec::default`]) and the only virtualization EC2 offers instances of today. The
+/// member's own doc still says "Default: `paravirtual`"
+/// (`RegisterImageRequest$VirtualizationType`), which the service's recorded answer does not
+/// bear out, so the recorded value is what a request leaving the member out means.
+pub const REGISTERED_IMAGE_DEFAULT_VIRTUALIZATION_TYPE: &str = IMAGE_VIRTUALIZATION_TYPE_HVM;
 
 /// The code EC2 answers for an AMI name outside the published name constraints.
 pub const INVALID_AMI_NAME_MALFORMED: &str = "InvalidAMIName.Malformed";
@@ -1723,6 +1789,17 @@ pub struct ImageSpec {
     /// Region, or an owner that belongs to no organization. "Amazon EC2 doesn't add it to AMIs
     /// that already exist", so nothing writes it onto a stored image afterwards.
     pub owner_organization_paths: Option<Vec<crate::ops::types::OwnerOrganizationPath>>,
+    /// "The watermarks attached to the AMI" (`Image$ImageWatermarks`), for an image created
+    /// as a DERIVATIVE of one that already carried some.
+    ///
+    /// "Watermarks are inherited by derivative images created with `CopyImage`"
+    /// (`AttachImageWatermark`), and every member of an inherited watermark names the image the
+    /// watermark was ORIGINALLY attached to (`ImageWatermark$SourceImageId`,
+    /// `$SourceImageRegion`, `$SourceImageCreationTime`), so the rows are carried across
+    /// unchanged rather than re-derived for the derivative. An image created from no such
+    /// parent carries none until something attaches one
+    /// ([`crate::ops::attach_image_watermark`]).
+    pub image_watermarks: Vec<crate::ops::types::ImageWatermark>,
 }
 
 /// An EBS-backed Linux machine image of the calling account, created now and available:
@@ -1778,6 +1855,9 @@ impl Default for ImageSpec {
             // The catalog Amazon publishes, which every Region holds (see the field's own
             // docs); a writer storing an image a REQUEST asked for names its Region.
             region: None,
+            // No watermark is attached until something attaches one, and only a derivative of
+            // an image that carried some inherits any (see the field's own docs).
+            image_watermarks: Vec::new(),
         }
     }
 }
@@ -1849,6 +1929,11 @@ pub fn image_payload_bytes(spec: &ImageSpec) -> usize {
         .saturating_add(optional(spec.tpm_support.as_ref()))
         .saturating_add(optional(spec.image_location.as_ref()))
         .saturating_add(optional(spec.uefi_data.as_ref()))
+        // The watermarks a derivative inherits: each row's key is the caller-chosen name the
+        // attach retained on the parent, and the derivative holds a copy of its own.
+        .saturating_add(spec.image_watermarks.iter().fold(0usize, |total, watermark| {
+            total.saturating_add(optional(watermark.watermark_key.as_ref()))
+        }))
         // The parent link a copy records: the source AMI's id and the Region it lives in.
         .saturating_add(optional(spec.source_image_id.as_ref()))
         .saturating_add(optional(spec.source_image_region.as_ref()))
@@ -1925,6 +2010,35 @@ pub fn restored_device_is_encrypted(snapshot_encrypted: Option<bool>) -> bool {
     snapshot_encrypted.unwrap_or(false)
 }
 
+/// The KMS key an Amazon EBS device restored from a snapshot is protected by: the one the
+/// request named, and otherwise — for an ENCRYPTED device — the key that snapshot is itself
+/// encrypted under.
+///
+/// "Volumes that are created from encrypted snapshots are also automatically encrypted"
+/// (`CreateSnapshot`), and the key such a volume is encrypted under is the snapshot's unless
+/// the request names another one: `Volume$KmsKeyId` is "the ARN of the KMS key that was used
+/// to protect the volume encryption key for the volume" and `Snapshot$KmsKeyId` the same of
+/// "the parent volume", so the reference is carried through as the snapshot holds it. A device
+/// that is not encrypted at all is protected by no key, and an encrypted device whose snapshot
+/// names none is encrypted under the account's default EBS key, which this emulator holds no
+/// record of and so reports as no key.
+///
+/// The ONE reading of that question, shared by every path that creates a volume from a
+/// snapshot — a caller's own `CreateVolume` and the volumes a LAUNCH creates for the devices
+/// its block device mapping names — so a volume restored from one snapshot cannot report two
+/// different keys depending on which path created it. It is the sibling of
+/// [`restored_device_is_encrypted`], which answers the state the same way.
+pub fn restored_device_kms_key(
+    requested_key: Option<&str>,
+    snapshot_key: Option<&str>,
+    encrypted: bool,
+) -> Option<String> {
+    requested_key
+        .or(snapshot_key)
+        .filter(|_| encrypted)
+        .map(str::to_string)
+}
+
 impl ComAmazonawsEc2Amazonec2State {
     /// Report the encryption state of every Amazon EBS device `mappings` describes, taking it
     /// from the snapshot that device restores from where whatever wrote the mapping named
@@ -1988,6 +2102,9 @@ impl ComAmazonawsEc2Amazonec2State {
         let payload_bytes = image_payload_bytes(&spec);
         let image_id = self.mint_image_id();
         let ebs_backed = spec.root_device_type == IMAGE_ROOT_DEVICE_TYPE_EBS;
+        // Which facilities the image OFFERS follows its virtualization, which is what offers
+        // them: enhanced networking is an HVM facility.
+        let hvm = spec.virtualization_type == IMAGE_VIRTUALIZATION_TYPE_HVM;
         // A snapshot is minted only for an image this module DERIVES the root mapping of:
         // the mappings a register supplied name the caller's own snapshots, so there is
         // nothing to mint for them.
@@ -2068,7 +2185,20 @@ impl ComAmazonawsEc2Amazonec2State {
             name: Some(spec.name.clone()),
             root_device_name: Some(spec.root_device_name),
             root_device_type: Some(spec.root_device_type),
-            sriov_net_support: spec.sriov_net_support,
+            // "Set to `simple` to enable enhanced networking with the Intel 82599 Virtual
+            // Function interface … This option is supported only for HVM AMIs"
+            // (`RegisterImageRequest$SriovNetSupport`): the facility is one an HVM machine
+            // image OFFERS rather than one a register turns on — "there is no way to disable
+            // sriovNetSupport at this time" — so every HVM image reports it enabled whether or
+            // not the writer asked for it, and a paravirtual one reports only what its writer
+            // named, that virtualization offering no such interface. Decided HERE, in the one
+            // writer of an image, so a registered image, a created one and a copy cannot
+            // report the same virtualization differently.
+            sriov_net_support: if hvm {
+                Some(IMAGE_SRIOV_NET_SUPPORT_SIMPLE.to_string())
+            } else {
+                spec.sriov_net_support
+            },
             // "The reason for the state change" (`Image$StateReason`): an image that
             // never left `available` has had no state change to report.
             state_reason: None,
@@ -2121,8 +2251,11 @@ impl ComAmazonawsEc2Amazonec2State {
                 // name as it lies in that namespace and the parameter name itself stays what
                 // Parameter Store resolves it by.
                 .map(super::reported_public_ssm_parameter_name),
-            // No watermark is attached until something attaches one.
-            image_watermarks: Some(Vec::new()),
+            // "Watermarks are inherited by derivative images created with CopyImage"
+            // (`AttachImageWatermark`): the rows the writer carried over from the image this
+            // one was derived from, and none at all for an image derived from no such parent —
+            // nothing is attached until something attaches it.
+            image_watermarks: Some(spec.image_watermarks),
             // An image whose owner published no instance-type specification is
             // compatible with every instance type its architecture offers.
             instance_type_specification: None,
@@ -2346,6 +2479,37 @@ impl ComAmazonawsEc2Amazonec2State {
     /// `None` when the two agree, when this store holds no image under that id, and when the
     /// image it holds declares no architecture: a refusal is grounded in what the store holds.
     pub fn launch_architecture_mismatch(
+        &self,
+        image_id: &str,
+        instance_type: &str,
+    ) -> Option<String> {
+        let image_architecture = self.images.get(image_id)?.architecture.as_deref()?;
+        architecture_mismatch_message(image_architecture, instance_type)
+    }
+
+    /// Why the root volume of the instance `instance_id` cannot be RESTORED FROM the AMI
+    /// `image_id` — or `None` when the two agree, which is the replacement EC2 makes.
+    ///
+    /// "Replaces the EBS-backed root volume … with a new volume that is … restored from an AMI
+    /// that has the same key characteristics as that of the instance"
+    /// (`CreateReplaceRootVolumeTask`): the instance goes on running the machine code its root
+    /// volume holds, so an image built for a processor architecture the instance does not have
+    /// could never boot on it. The agreement itself is the ONE reading this crate has of which
+    /// architectures an instance's type runs ([`instance_type_runs_architecture`], which the
+    /// launch of an instance asks too), so a replacement cannot put a root volume on an
+    /// instance that a launch would have refused.
+    ///
+    /// The SENTENCE is the one EC2 words that DISAGREEMENT with wherever it arises
+    /// ([`architecture_mismatch_message`], the crate's one statement of this error class): it
+    /// is Amazon EC2's own recorded text for an AMI whose architecture an instance type does
+    /// not run, which Auto Scaling relays verbatim when a launch template carries such a pair —
+    /// the sentence belongs to the condition rather than to one operation, so this reading and
+    /// [`Self::launch_architecture_mismatch`] answer with it alike and the architectures in it
+    /// are taken from the image this store holds and from the instance's own type.
+    ///
+    /// `None` when this store holds no image under that id and when the image declares no
+    /// architecture: a refusal is grounded in what the store holds.
+    pub fn replacement_architecture_mismatch(
         &self,
         image_id: &str,
         instance_type: &str,

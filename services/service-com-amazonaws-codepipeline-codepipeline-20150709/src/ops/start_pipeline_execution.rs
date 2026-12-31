@@ -188,6 +188,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its value pins, so they are kept as given and consulted both by the resolution
         // below and by the action whose source they override.
         let source_overrides = input.source_revisions.clone().unwrap_or_default();
+        // An override is only the caller's to state where the DECLARATION permits it: the
+        // Amazon S3 source provider gates an object-key override behind the opt-in its
+        // action's configuration carries
+        // (`crate::state::source_revision_overrides`). The gate is applied to the
+        // declaration before a revision is resolved and before any execution record is
+        // minted, so a refused start starts nothing and the pipeline's executions are
+        // unchanged.
+        if let Some(message) = declaration
+            .as_ref()
+            .and_then(|declaration| {
+                crate::state::source_revision_overrides::override_refusal(
+                    declaration,
+                    &source_overrides,
+                )
+            })
+        {
+            return Err(
+                StartPipelineExecutionErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
         let started_revisions = match &declaration {
             Some(declaration) => {
                 crate::state::driver::resolved_source_revisions(

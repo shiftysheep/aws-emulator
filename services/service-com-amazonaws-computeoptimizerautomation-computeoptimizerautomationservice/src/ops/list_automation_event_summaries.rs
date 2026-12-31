@@ -399,8 +399,11 @@ fn invalid_parameter(message: String) -> ListAutomationEventSummariesError {
 }
 
 /// The modelled 400 for a `nextToken` this operation did not issue: one that
-/// decodes to no cursor at all, or one naming a position the sequence of groups
-/// this listing pages does not reach.
+/// decodes to no cursor at all, or one that names no group — so it resumes by a
+/// count off the front rather than after a status — and names a position the
+/// sequence of groups this listing pages ends before. A cursor naming a group is
+/// served the groups sorting after it instead, even once that group has lost its
+/// last event.
 fn unissued_token() -> ListAutomationEventSummariesError {
     invalid_parameter(crate::state::constraint_report(
         "nextToken",

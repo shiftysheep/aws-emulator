@@ -105,9 +105,11 @@
 //! reason: [`resource_summary`] is the projection both resource lists report,
 //! [`organization_resource_summary`] is that projection with the two members the
 //! organization view is modelled to carry differently, and [`ResourceFilters`]
-//! is the `status` / `exclusionStatus` / `regionCode` predicate both reads cut
-//! their rows on — each stated once, so no account-level and organization-level
-//! view of one resource can disagree.
+//! is the `status` / `exclusionStatus` / `regionCode` predicate those reads cut
+//! their rows on — and the one `ListRecommendationsForResource` cuts the
+//! flagged-resource half of its own rows on, over the `status` of those three it
+//! models — each stated once, so no view of one resource can disagree with
+//! another about reporting or selecting it.
 //!
 //! The four levels' READ of one stored recommendation lives here for the same
 //! reason: [`recommendation_summary`] is the projection all four recommendation
@@ -124,16 +126,23 @@
 //! those filters contribute, read off either entry type through
 //! [`RecommendationFilterable`] — so the account-level and the
 //! organization-level listing cannot select differently on the members the two
-//! entry types carry identically.
+//! entry types carry identically. `ListRecommendationsForResource` selects the
+//! recommendation half of each of its (recommendation, flagged resource) rows
+//! with that same predicate, over the two of those filters it models — `pillar`,
+//! and the check equality it models as `checkArn` rather than `checkIdentifier`
+//! — so the per-resource listing cannot select differently from the listings
+//! either.
 //!
 //! The CATALOG's listing shares three of those filters: `pillar`, `awsService`
 //! and `source` are modelled under the same names on `ListChecks` and select
 //! over members the stored [`Check`] carries just as either recommendation
-//! does, so [`ClassificationFilters`] states those three tests once for all
-//! three listings — read off an entry through [`Check::classification`] and
+//! does, so [`ClassificationFilters`] states those three tests once for every
+//! read of this service that models any of them — read off an entry through
+//! [`Check::classification`] and
 //! [`RecommendationClassification::classification`] — and
 //! [`RecommendationFilters`] layers on it the filters only a recommendation
-//! listing models.
+//! listing models, which is also how the `pillar` of
+//! `ListRecommendationsForResource` reaches these tests.
 //!
 //! The same ownership test ([`is_foreign_resource`]) SCOPES the account-level
 //! views: [`recommendations`](ComAmazonawsTrustedadvisorTrustedadvisorState::recommendations)
@@ -1273,14 +1282,21 @@ pub fn organization_resource_summary(
     }
 }
 
-/// The resource filters BOTH resource lists cut their rows on, as one read's
-/// request states them: `status`, `exclusionStatus` and `regionCode`, each
-/// `None` when the request named it not at all.
+/// The resource filters every read of this service that selects a stored
+/// resource cuts its rows on, as one read's request states them: `status`,
+/// `exclusionStatus` and `regionCode`, each `None` when the request named it not
+/// at all.
 ///
-/// The three are modelled identically on the two operations and select over the
-/// resource's own stored members, so the predicate is stated once — by
-/// [`Self::keeps`] — and the cursor scope the filters contribute once, by
-/// [`Self::scope`]. `ListOrganizationRecommendationResources` layers its extra
+/// The three are modelled identically on `ListRecommendationResources` and
+/// `ListOrganizationRecommendationResources` and select over the resource's own
+/// stored members, so the predicate is stated once — by [`Self::keeps`] — and
+/// the cursor scope the filters contribute once, by [`Self::scope`].
+/// `ListRecommendationsForResource` is the third read that selects with it: it
+/// applies this predicate to the flagged-resource half of each of its
+/// (recommendation, flagged resource) rows, over the one of these filters it
+/// models (`status`), leaving the other two `None`, which keeps every resource —
+/// so a stored resource is never kept by one read and cut by another.
+/// `ListOrganizationRecommendationResources` layers its extra
 /// `affectedAccountId` test on top of this one; it has no account-level
 /// counterpart, because an account-level list reports one account's resources.
 #[derive(Debug, Clone, Copy)]
@@ -1384,8 +1400,8 @@ pub struct Classification<'entry> {
     pub source: &'entry str,
 }
 
-/// The three classification filters the check catalog and BOTH recommendation
-/// listings cut their rows on, as one read's request states them: `pillar`,
+/// The three classification filters every read of this service that models any
+/// of them cuts its rows on, as one read's request states them: `pillar`,
 /// `awsService` and `source`, each `None` when the request named it not at all.
 ///
 /// The three are modelled under those names on `ListChecks`,
@@ -1395,7 +1411,10 @@ pub struct Classification<'entry> {
 /// by [`Self::scope`], as [`ResourceFilters`] already states the resource
 /// lists'. [`RecommendationFilters`] layers the filters only a recommendation
 /// listing models on top of this one and reaches it through
-/// [`RecommendationFilters::classification_filters`]; the catalog models these
+/// [`RecommendationFilters::classification_filters`], which is also how the
+/// fourth read that selects with these tests reaches them:
+/// `ListRecommendationsForResource` models the `pillar` of the three and applies
+/// it to the recommendation behind each of its rows. The catalog models these
 /// three alone.
 #[derive(Debug, Clone, Copy)]
 pub struct ClassificationFilters<'request> {
@@ -1476,8 +1495,9 @@ pub struct RecommendationClassification<'entry> {
 impl<'entry> RecommendationClassification<'entry> {
     /// The three of these members the `pillar` / `awsService` / `source`
     /// filters read — the ones the catalog's [`Check`] carries identically — so
-    /// a recommendation listing selects on them through the ONE predicate
-    /// those three tests are stated by ([`ClassificationFilters::keeps`]).
+    /// a read of a stored recommendation selects on them through the ONE
+    /// predicate those three tests are stated by
+    /// ([`ClassificationFilters::keeps`]).
     pub fn classification(&self) -> Classification<'entry> {
         Classification {
             pillars: self.pillars,
@@ -1491,12 +1511,12 @@ impl<'entry> RecommendationClassification<'entry> {
 /// account-level [`RecommendationEntry`] and the organization-level
 /// [`OrganizationRecommendationEntry`].
 ///
-/// The two listings model the same eight filters over members the two entry
-/// types carry identically, so they apply ONE rule to two kinds of entry. This
-/// is the seam that lets that rule be stated once — by
-/// [`RecommendationFilters`] — instead of once per operation, where the
-/// account-level and the organization-level listing could drift apart on the
-/// same members.
+/// Every read that selects a stored recommendation models its filters over
+/// members the two entry types carry identically, so they apply ONE rule to two
+/// kinds of entry. This is the seam that lets that rule be stated once — by
+/// [`RecommendationFilters`], which is where the reads that select with it are
+/// enumerated — instead of once per operation, where two reads of the same
+/// members could drift apart on them.
 pub trait RecommendationFilterable {
     /// The members a listing's filters read, borrowed.
     fn classification(&self) -> RecommendationClassification<'_>;
@@ -1530,16 +1550,22 @@ impl RecommendationFilterable for OrganizationRecommendationEntry {
     }
 }
 
-/// The filters BOTH recommendation listings cut their rows on, as one read's
-/// request states them: `type`, `status`, `pillar`, `awsService`, `source`,
-/// `checkIdentifier` and the two `lastUpdatedAt` bounds, each `None` when the
-/// request named it not at all.
+/// The filters every read of this service that selects a stored recommendation
+/// cuts its rows on, as one read's request states them: `type`, `status`,
+/// `pillar`, `awsService`, `source`, `checkIdentifier` and the two
+/// `lastUpdatedAt` bounds, each `None` when the request named it not at all.
 ///
-/// The eight are modelled identically on the two operations and select over
-/// members both entry types carry, so the predicate is stated once — by
-/// [`Self::keeps`] — and the cursor scope the filters contribute once, by
-/// [`Self::scope`], as [`ResourceFilters`] already states the resource lists'.
-/// `ListRecommendations` layers its extra ownership test
+/// The eight are modelled identically on `ListRecommendations` and
+/// `ListOrganizationRecommendations` and select over members both entry types
+/// carry, so the predicate is stated once — by [`Self::keeps`] — and the cursor
+/// scope the filters contribute once, by [`Self::scope`], as
+/// [`ResourceFilters`] already states the resource lists'.
+/// `ListRecommendationsForResource` is the third read that selects with it: it
+/// applies this predicate to the recommendation behind each of its
+/// (recommendation, flagged resource) rows, over the two of these filters it
+/// models — `pillar`, and the check equality it models as `checkArn` rather than
+/// `checkIdentifier` — leaving the rest `None`, which keeps every
+/// recommendation. `ListRecommendations` layers its extra ownership test
 /// ([`is_foreign_resource`]) on top of this one; it has no organization-level
 /// counterpart, because the organization listing is the cross-account view.
 #[derive(Debug, Clone, Copy)]
@@ -2010,9 +2036,18 @@ fn metadata_column<'a>(check: &'a Check, heading: &str) -> Option<&'a str> {
 /// The page size used when a request names no `maxResults`.
 ///
 /// AWS documents no default for these operations, so this is a choice: 100,
-/// which is inside every page-size range the service models (`maxResults` is
-/// `1..200` on `ListChecks`/`ListRecommendations` and `1..5000` on
-/// `ListRecommendationResources`).
+/// which is inside every page-size range the service models. What binds is the
+/// SMALLEST maximum any paginated read declares, because every range starts at
+/// 1 — so a value at or under that smallest maximum is inside all of them. Over
+/// the seven reads that take this default, the model declares three distinct
+/// ranges: `maxResults` is `1..200` on `ListChecks`, `ListRecommendations`,
+/// `ListOrganizationRecommendations`,
+/// `ListOrganizationRecommendationAccounts` and
+/// `ListOrganizationRecommendationResources` (the binding bound), `1..600` on
+/// `ListRecommendationsForResource` and `1..5000` on
+/// `ListRecommendationResources`. Source: each operation's own `maxResults`
+/// member in `smithy-model/`; the bounds are exercised per read in
+/// `tests/all/default_page_size.rs`.
 pub const DEFAULT_PAGE_SIZE: usize = 100;
 
 /// One page of a paginated read.

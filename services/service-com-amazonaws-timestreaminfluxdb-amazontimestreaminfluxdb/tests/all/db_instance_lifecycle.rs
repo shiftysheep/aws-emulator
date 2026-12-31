@@ -34,6 +34,15 @@ pub(crate) const REGION: &str = "us-west-2";
 /// The account segment every emulated ARN carries.
 pub(crate) const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
+/// The HTTP status this service answers a resource that does not exist at.
+///
+/// 400, not the `@httpError(404)` the modelled `ResourceNotFoundException` declares: that
+/// trait is an HTTP BINDING, and this service's `awsJson1_0` front end binds nothing of an
+/// operation to the transport, so the status it answers the class at is its own
+/// (`crate::influxdb::scaffolded::RESOURCE_NOT_FOUND_STATUS`). The suites read it from
+/// here so every one of them states the class the same way.
+pub(crate) const NOT_FOUND_STATUS: u16 = 400;
+
 /// Members that `CreateDbInstanceInput` and `CreateDbInstanceOutput` BOTH model, from
 /// `smithy_query(query="operation", operation="CreateDbInstance")`. A value the request
 /// supplies for one of these must come back from the stored record unchanged.
@@ -719,7 +728,7 @@ async fn a_duplicate_name_conflicts_and_the_name_is_free_again_after_delete() {
 #[tokio::test]
 async fn an_unknown_identifier_is_not_found_on_every_operation_that_resolves_one() {
     let router = router();
-    // A live instance exists, so a 404 is about resolution and not about empty state.
+    // A live instance exists, so the refusal is about resolution and not about empty state.
     let live = ok(
         "setup",
         call(&router, "CreateDbInstance", minimal_create("live-one")).await,
@@ -737,8 +746,8 @@ async fn an_unknown_identifier_is_not_found_on_every_operation_that_resolves_one
             )
             .await;
             assert_eq!(
-                status, 404,
-                "case {case:?}: expected HTTP 404, got {status} with {body}"
+                status, NOT_FOUND_STATUS,
+                "case {case:?}: expected HTTP {NOT_FOUND_STATUS}, got {status} with {body}"
             );
             assert!(
                 body["__type"]
@@ -763,7 +772,7 @@ async fn an_unknown_identifier_is_not_found_on_every_operation_that_resolves_one
     assert_eq!(
         id_of("the live instance survives", &still_there),
         live_id,
-        "a 404 on another identifier must not disturb a live record"
+        "a refusal on another identifier must not disturb a live record"
     );
 }
 
@@ -984,7 +993,7 @@ async fn delete_removes_the_instance_from_every_read_path() {
 
         let (status, body) = call(&router, "GetDbInstance", json!({ "identifier": id })).await;
         assert_eq!(
-            status, 404,
+            status, NOT_FOUND_STATUS,
             "case {case:?}: a deleted instance must not resolve, got {status} with {body}"
         );
 

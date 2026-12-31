@@ -7,16 +7,15 @@
 //! `X-Amz-Target: AmazonSSM.<Operation>` and an `awsJson1_1` body — and reads the execution back
 //! through `GetAutomationExecution` and `DescribeAutomationExecutions`.
 //!
-//! The rule under test: the spans this emulator carries ahead of the host's clock are the ones
-//! the execution is waiting for ITSELF — the pickup it owes a start (`automation::PICKUP_DELAY`),
-//! the end of the wait an `aws:sleep` asks for and the close of the window a step's own
-//! `timeoutSeconds` gives it — as far ahead as that clock reaches
-//! (`automation::OWN_CLOCK_HORIZON`), so the first read reports the outcome those instants
-//! already decided (`automation::AutomationExecutionRecord::materialize_due`). A wait PAST that
-//! horizon is not carried: the execution is left standing at the step, `InProgress`, which is
-//! what leaves it there for a caller to stop, signal or read it standing there
-//! (`crate::automation_stop`). A step waiting for ANOTHER party keeps the execution `Waiting`
-//! however short its instant.
+//! The rule under test: the ONE span this emulator carries ahead of the host's clock is the
+//! pickup it owes a start (`automation::PICKUP_DELAY`), a span this emulator invented for a
+//! transition the real service makes without one — so the first read already reports the walk
+//! released by that pickup (`automation::AutomationExecutionRecord::materialize_due`). Every
+//! span the RUNBOOK declared is reached on the host's clock instead: the wait an `aws:sleep`
+//! asks for and the window a step's own `timeoutSeconds` gives it keep their value, so the
+//! first read reports the execution standing at that step, `InProgress`, which is what leaves
+//! it there for a caller to stop, signal or read it standing there (`crate::automation_stop`).
+//! A step waiting for ANOTHER party keeps the execution `Waiting` however short its instant.
 //!
 //! The rows span what the rule generalises over: the length of the wait (none at all, seconds,
 //! tens of seconds, minutes), whether the step declares a window and whether the wait would
@@ -63,15 +62,15 @@ fn runbook_name(prefix: &str, case: &str) -> String {
     )
 }
 
-/// RULE: the first read reports what the service's own clock already owed — the step's wait seen
-/// out and the step's own window applied, where the instant that decides the step falls inside
-/// the span that clock carries — while a wait past that span leaves the execution `InProgress`
-/// standing at the step, and a step waiting for another party leaves it `Waiting`.
+/// RULE: the first read reports what the service's own clock already owed — the pickup it owes
+/// a start, and the walk that pickup released — while every span the runbook's own steps
+/// declare is still to be waited out on the host's clock, so an execution inside one of them is
+/// `InProgress` standing at that step and one waiting for another party is `Waiting`.
 ///
 /// The rows differ along what the step waits for: a wait inside its window, a wait past its
 /// window, a wait at the edge of it, a wait of no span at all, a wait with no window to outlive,
-/// a runbook of several waits in a row, a wait of minutes past the clock's own span, and a step
-/// waiting for a caller's signal.
+/// a runbook of several waits in a row, a wait of minutes, and a step waiting for a caller's
+/// signal.
 #[tokio::test]
 async fn the_first_read_reports_what_the_services_own_clock_already_owed() {
     let (router, _engine) = router_with_engine();
@@ -81,23 +80,21 @@ async fn the_first_read_reports_what_the_services_own_clock_already_owed() {
         (
             "a wait that finishes inside its window",
             sleeping_runbook("PT1S", Some(10)),
-            "Success",
-            "Success",
+            "InProgress",
+            "InProgress",
         ),
         (
-            // The window closes before the wait is due, so that is the instant the clock is
-            // carried to and the step outlived its window there.
+            // The window has not closed either, so the step is still standing inside both.
             "a wait that outlives its window",
             sleeping_runbook("PT90S", Some(10)),
-            "TimedOut",
-            "TimedOut",
+            "InProgress",
+            "InProgress",
         ),
         (
-            // The wait is due as the window closes, so the step did not outlive it.
             "a wait at the edge of its window",
             sleeping_runbook("PT10S", Some(10)),
-            "Success",
-            "Success",
+            "InProgress",
+            "InProgress",
         ),
         (
             "a wait of no span at all",
@@ -108,11 +105,12 @@ async fn the_first_read_reports_what_the_services_own_clock_already_owed() {
         (
             "a wait with no window to outlive",
             sleeping_runbook("PT45S", None),
-            "Success",
-            "Success",
+            "InProgress",
+            "InProgress",
         ),
         (
-            // Carried one step at a time: each wait is the instant the walk stands at next.
+            // The walk stands at the FIRST of them: the waits after it are the steps it has
+            // not reached.
             "waits one after another",
             json!({
                 "schemaVersion": "0.3",
@@ -122,8 +120,8 @@ async fn the_first_read_reports_what_the_services_own_clock_already_owed() {
                     {"name": "after", "action": "aws:sleep", "inputs": {"Duration": "PT30S"}},
                 ],
             }),
-            "Success",
-            "Success",
+            "InProgress",
+            "InProgress",
         ),
         (
             "waits of no span one after another",
@@ -139,8 +137,7 @@ async fn the_first_read_reports_what_the_services_own_clock_already_owed() {
             "Success",
         ),
         (
-            // Past the span the service's own clock carries, so the execution is left standing
-            // at the step with its window still open.
+            // Minutes of waiting, standing at the step with its window still open.
             "a wait of minutes",
             sleeping_runbook("PT10M", Some(1_200)),
             "InProgress",

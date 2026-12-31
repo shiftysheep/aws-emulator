@@ -277,11 +277,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Each submitted expression has to BE a regular expression, exactly as at
-        // create: judged after the set and its token are resolved but BEFORE anything
-        // is written, so a refused update leaves the stored list and the stored token
-        // as they were.
-        if let Some(pattern) = crate::state::unparseable_regex(&input.regular_expression_list) {
+        // Each submitted expression has to be one WAF holds and can inspect requests
+        // with, exactly as at create (`crate::state::regex_list_refusal`): judged after
+        // the set and its token are resolved but BEFORE anything is written, so a refused
+        // update leaves the stored list and the stored token as they were.
+        if let Some(refusal) = crate::state::regex_list_refusal(
+            &input.regular_expression_list,
+            crate::state::FIELD_REGEX_PATTERN_SET,
+        ) {
             crate::state::audit(
                 "UpdateRegexPatternSet",
                 &input.scope,
@@ -289,13 +292,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.id,
                 "WAFInvalidParameterException",
             );
-            return Err(UpdateRegexPatternSetErrorModeled::WAFInvalidParameterException(
-                crate::state::invalid_regex_exception(
-                    crate::state::FIELD_REGEX_PATTERN_SET,
-                    pattern,
-                ),
-            )
-            .into());
+            return Err(refusal
+                .refuse(
+                    UpdateRegexPatternSetErrorModeled::WAFLimitsExceededException,
+                    UpdateRegexPatternSetErrorModeled::WAFInvalidParameterException,
+                )
+                .into());
         }
 
         // "This operation completely replaces the mutable specifications that you

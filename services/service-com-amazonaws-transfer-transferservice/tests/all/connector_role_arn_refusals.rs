@@ -70,7 +70,7 @@ fn role_under_a_path(characters: usize) -> String {
 fn connector_with(member: &str, value: &str) -> Value {
     json!({
         "Url": "sftp://partner.example.com",
-        "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+        "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
         "AccessRole": ROLE,
         member: value,
     })
@@ -186,7 +186,7 @@ async fn a_role_arn_outside_the_applied_form_is_a_parameter_refusal() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
             }),
         )
         .await;
@@ -286,7 +286,7 @@ async fn a_role_arn_outside_the_applied_form_is_a_parameter_refusal() {
             "CreateConnector",
             json!({
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
                 "AccessRole": "transfer-s3",
                 "LoggingRole": "transfer-logs",
             }),
@@ -353,7 +353,7 @@ async fn a_role_arn_no_role_could_carry_is_the_services_own_refusal() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
             }),
         )
         .await;

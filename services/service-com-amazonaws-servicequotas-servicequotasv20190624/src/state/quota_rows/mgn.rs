@@ -63,5 +63,24 @@ pub(in crate::state) fn mgn_quotas() -> Vec<QuotaRow> {
         // likewise not stated here, so it carries the flag this service publishes its wave
         // and active-resource classes at.
         mgn_plane("L-9FD6E875", "Max active waves", 200.0).fixed(),
+        // The ACTIVE source servers of the account, which this service publishes as adjustable
+        // — the one plane of this catalog an increase can be asked for — and the source servers
+        // of ONE application, published as a hard limit. Both names and limits are the ones the
+        // recorded listing states for their codes, and this service publishes each name as the
+        // quota's own sentence.
+        mgn_plane("L-9A599620", "Max Active Source Servers", 150.0),
+        mgn_plane("L-90A3F9F5", "Max source servers per application", 200.0).fixed(),
+        // The NSX GATEWAY policy rules of one network migration definition, the sibling of the
+        // security policy rules above and published as adjustable like it; the applications of
+        // ONE wave, which carries the adjustability this service publishes its application class
+        // at (the flag its active-application row states); and the target FSx file systems of
+        // the account, which the recorded listing publishes as adjustable.
+        mgn_plane(
+            "L-13A5D930",
+            "Max NSX gateway policy rules per network migration definition",
+            2500.0,
+        ),
+        mgn_plane("L-CBE9E36A", "Max applications per wave", 1000.0).fixed(),
+        mgn_plane("L-DC1BBA2A", "Max target FSx file systems per account", 5.0),
     ]
 }

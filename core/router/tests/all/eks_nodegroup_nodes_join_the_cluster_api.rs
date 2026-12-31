@@ -635,11 +635,21 @@ fn an_active_node_groups_instances_are_ready_nodes_and_block_the_clusters_delete
                     },
                     |answer| answer.status == 404,
                 );
-                let released = autoscaling(
-                    &router,
+                // The Auto Scaling group behind it is released by the service that OWNS
+                // it, on that service's own clock, so the release is looked for again
+                // rather than read once.
+                let released = read_until(
                     &runtime,
-                    "DescribeAutoScalingGroups",
-                    &[("AutoScalingGroupNames.member.1", group_name.as_str())],
+                    "the deleted node group's Auto Scaling group to be released",
+                    || {
+                        autoscaling(
+                            &router,
+                            &runtime,
+                            "DescribeAutoScalingGroups",
+                            &[("AutoScalingGroupNames.member.1", group_name.as_str())],
+                        )
+                    },
+                    |answer| opt_element(&answer.text, "AutoScalingGroupName").is_none(),
                 );
                 assert_eq!(
                     opt_element(&released.text, "AutoScalingGroupName"),

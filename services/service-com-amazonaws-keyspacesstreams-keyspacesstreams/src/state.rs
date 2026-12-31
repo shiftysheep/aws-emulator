@@ -500,6 +500,23 @@ fn stream_resource_path(keyspace_name: &str, table_name: &str, stream_label: &st
     )
 }
 
+/// The ARN of the TABLE a stream follows:
+/// `arn:aws:cassandra:<region>:<account>:/keyspace/<keyspace>/table/<table>`.
+///
+/// The same vendor and the same resource segments a stream's own ARN is written from
+/// ([`stream_resource_path`]), minus the stream segment — which is what makes the table a
+/// record names and the table a stream's ARN names the same resource. The sibling control
+/// plane (`service-com-amazonaws-keyspaces-keyspacesservice`) writes a table's ARN in exactly
+/// this form, so a reader joining the two sees one identifier for one table.
+#[must_use]
+pub fn table_arn(region: &str, keyspace_name: &str, table_name: &str) -> String {
+    ::engine::emulator_arn(
+        STREAM_ARN_VENDOR,
+        region,
+        &format!("/{KEYSPACE_SEGMENT}/{keyspace_name}/{TABLE_SEGMENT}/{table_name}"),
+    )
+}
+
 /// Whether `value` is syntactically the ARN of a Keyspaces table's stream: a well-formed
 /// ARN, in the Keyspaces vendor's namespace, whose resource names a keyspace, a table of it
 /// and a stream of that table.

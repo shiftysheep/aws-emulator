@@ -24,7 +24,7 @@
 //! store ([`crate::state::provision_build_upload_bucket`]).
 
 use std::collections::HashMap;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     GameServerGroup, GameServerGroupAutoScalingPolicy, InstanceDefinition,
@@ -385,6 +385,26 @@ const GAME_SERVER_GROUP_DIMENSION: &str = "GameServerGroupName";
 /// `GameServerGroup$StatusReason` (`NonZeroAndMaxString`, len 1..1024).
 const MAX_STATUS_REASON_LENGTH: usize = 1024;
 
+/// How long this service waits for ONE call into the service that owns Auto Scaling groups to
+/// answer, before it treats that call as unanswered.
+///
+/// The call is served in-process, so an answer that is coming at all arrives in milliseconds:
+/// this bound is generous for every one of them, and is here so that a peer which does not
+/// answer settles the group in `ERROR` with a reason instead of holding the caller's own call
+/// open for as long as it takes. The chosen span is this service's, not a duration either model
+/// states. The SDK client cannot be given the bound itself — its timeout layer needs an async
+/// sleep implementation this in-process client is not configured with — so each call is bounded
+/// where it is awaited.
+const PEER_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a call into that service reports when it does not answer within [`PEER_CALL_TIMEOUT`].
+fn unanswered_peer_detail() -> String {
+    format!(
+        "Amazon EC2 Auto Scaling did not answer within {} seconds",
+        PEER_CALL_TIMEOUT.as_secs()
+    )
+}
+
 /// CREATE the Auto Scaling group this game server group is linked to, and answer the ARN the
 /// service that owns it minted — or the reason it could not be created, which is what the
 /// group settles into `ERROR` with.
@@ -430,12 +450,23 @@ pub async fn provision_auto_scaling_group(
             ::service_common::aws_availability_zones::availability_zones(spec.region),
         )),
     };
-    if let Err(error) = created.send().await {
-        return Err(failure_reason(&format!(
-            "the Auto Scaling group {} could not be created: {}",
-            spec.group_name,
-            service_error_detail(&error)
-        )));
+    let answered = ::tokio::time::timeout(PEER_CALL_TIMEOUT, created.send()).await;
+    match answered {
+        Ok(Err(error)) => {
+            return Err(failure_reason(&format!(
+                "the Auto Scaling group {} could not be created: {}",
+                spec.group_name,
+                service_error_detail(&error)
+            )))
+        }
+        Err(_unanswered) => {
+            return Err(failure_reason(&format!(
+                "the Auto Scaling group {} could not be created: {}",
+                spec.group_name,
+                unanswered_peer_detail()
+            )))
+        }
+        Ok(Ok(_)) => {}
     }
 
     // "These settings are used to add an Auto Scaling policy when creating the corresponding
@@ -451,29 +482,50 @@ pub async fn provision_auto_scaling_group(
         if let Some(warmup) = policy.estimated_instance_warmup {
             put = put.estimated_instance_warmup(warmup);
         }
-        if let Err(error) = put.send().await {
-            return Err(failure_reason(&format!(
-                "the scaling policy of the Auto Scaling group {} could not be created: {}",
-                spec.group_name,
-                service_error_detail(&error)
-            )));
+        let answered = ::tokio::time::timeout(PEER_CALL_TIMEOUT, put.send()).await;
+        match answered {
+            Ok(Err(error)) => {
+                return Err(failure_reason(&format!(
+                    "the scaling policy of the Auto Scaling group {} could not be created: {}",
+                    spec.group_name,
+                    service_error_detail(&error)
+                )))
+            }
+            Err(_unanswered) => {
+                return Err(failure_reason(&format!(
+                    "the scaling policy of the Auto Scaling group {} could not be created: {}",
+                    spec.group_name,
+                    unanswered_peer_detail()
+                )))
+            }
+            Ok(Ok(_)) => {}
         }
     }
 
     // The identifier the game server group reports for its Auto Scaling group is the one that
     // service minted, read back from its own report of the group.
-    let described = autoscaling
-        .describe_auto_scaling_groups()
-        .auto_scaling_group_names(spec.group_name)
-        .send()
-        .await
-        .map_err(|error| {
-            failure_reason(&format!(
-                "the Auto Scaling group {} could not be read back: {}",
-                spec.group_name,
-                service_error_detail(&error)
-            ))
-        })?;
+    let described = ::tokio::time::timeout(
+        PEER_CALL_TIMEOUT,
+        autoscaling
+            .describe_auto_scaling_groups()
+            .auto_scaling_group_names(spec.group_name)
+            .send(),
+    )
+    .await
+    .map_err(|_unanswered| {
+        failure_reason(&format!(
+            "the Auto Scaling group {} could not be read back: {}",
+            spec.group_name,
+            unanswered_peer_detail()
+        ))
+    })?
+    .map_err(|error| {
+        failure_reason(&format!(
+            "the Auto Scaling group {} could not be read back: {}",
+            spec.group_name,
+            service_error_detail(&error)
+        ))
+    })?;
     described
         .auto_scaling_groups
         .into_iter()
@@ -513,19 +565,28 @@ pub async fn release_auto_scaling_group(
             "{region} is not a Region Amazon EC2 Auto Scaling is reachable in"
         )));
     };
-    autoscaling_client(ctx, &endpoint, region)
-        .delete_auto_scaling_group()
-        .auto_scaling_group_name(group_name)
-        .force_delete(true)
-        .send()
-        .await
-        .map(|_| ())
-        .map_err(|error| {
-            failure_reason(&format!(
-                "the Auto Scaling group {group_name} could not be deleted: {}",
-                service_error_detail(&error)
-            ))
-        })
+    ::tokio::time::timeout(
+        PEER_CALL_TIMEOUT,
+        autoscaling_client(ctx, &endpoint, region)
+            .delete_auto_scaling_group()
+            .auto_scaling_group_name(group_name)
+            .force_delete(true)
+            .send(),
+    )
+    .await
+    .map_err(|_unanswered| {
+        failure_reason(&format!(
+            "the Auto Scaling group {group_name} could not be deleted: {}",
+            unanswered_peer_detail()
+        ))
+    })?
+    .map(|_| ())
+    .map_err(|error| {
+        failure_reason(&format!(
+            "the Auto Scaling group {group_name} could not be deleted: {}",
+            service_error_detail(&error)
+        ))
+    })
 }
 
 /// `PutScalingPolicyType$PolicyType` for the target-tracking policy FleetIQ puts on the group:
@@ -644,10 +705,12 @@ fn peer_endpoint(region: &str) -> Option<String> {
 /// in-process callback into this same emulator — the framework's documented seam for calling
 /// another emulated service.
 ///
-/// The transport is in-process, so there is nothing to retry, time out or watch for a stalled
-/// stream — each of those would need a sleep implementation this client is not given — and the
-/// credentials the callback hands over are used directly rather than cached. Those credentials
-/// are the emulator's own: the caller's `Authorization` header is never forwarded.
+/// The transport is in-process, so there is nothing to retry or watch for a stalled stream, and
+/// the credentials the callback hands over are used directly rather than cached. Its timeout
+/// layer is left off for the same reason the retry layer is — it would need an async sleep
+/// implementation this client is not given — so each call this module makes is bounded where it
+/// is awaited instead ([`PEER_CALL_TIMEOUT`]). Those credentials are the emulator's own: the
+/// caller's `Authorization` header is never forwarded.
 fn autoscaling_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     endpoint: &str,

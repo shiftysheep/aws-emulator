@@ -30,8 +30,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::ops::types::{
-    AzureTelemetrySourceConfigurationOutput, TelemetrySourceConfigurationInput,
-    TelemetrySourceConfigurationOutput, ThirdPartyTelemetryEnrichmentSummary,
+    AzureTelemetrySourceConfigurationOutput, ResourceNotFoundException,
+    TelemetrySourceConfigurationInput, TelemetrySourceConfigurationOutput,
+    ThirdPartyTelemetryEnrichmentSummary,
 };
 
 /// The resource portion an enrichment's ARN carries before its id, so an ARN reads
@@ -57,8 +58,10 @@ pub const ENRICHMENT_RESOURCE_TYPE: &str = "TelemetryEnrichment";
 pub const ENRICHMENT_NAME_RESOURCE_TYPE: &str = "Name";
 
 /// The `ResourceNotFoundException` message for a request naming an enrichment no
-/// record answers: fixed text, with no part of the request in it.
-pub const ENRICHMENT_NOT_FOUND_MESSAGE: &str = "Telemetry enrichment not found";
+/// record answers: the whole sentence is fixed text naming the RESOURCE KIND that was
+/// not found, with no part of the request in it — the identifier the request carried
+/// travels as `ResourceId`, the member modelled for it.
+pub const ENRICHMENT_NOT_FOUND_MESSAGE: &str = "The specified telemetry enrichment does not exist.";
 
 /// The `ConflictException` message for a start whose enrichment name is already in use
 /// in the region the request was signed for. Fixed text naming the INPUT MEMBER whose
@@ -208,6 +211,23 @@ pub fn third_party_enrichment_arn(region: &str, id: &str) -> String {
         region,
         &format!("{ENRICHMENT_ARN_RESOURCE_PREFIX}{id}"),
     )
+}
+
+/// The `ResourceNotFoundException` an enrichment operation answers for a
+/// `TelemetryEnrichmentIdentifier` no record answers: the fixed sentence
+/// ([`ENRICHMENT_NOT_FOUND_MESSAGE`]), the identifier the request carried as
+/// `ResourceId` — the member modelled for it — and the resource's own API name as
+/// `ResourceType`.
+///
+/// It is built here so the read and the stop cannot word one refusal of the same
+/// absent resource differently from the other; each lifts it into its own operation's
+/// error enum.
+pub fn third_party_enrichment_not_found(identifier: String) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(ENRICHMENT_NOT_FOUND_MESSAGE.to_string()),
+        resource_id: Some(identifier),
+        resource_type: Some(ENRICHMENT_RESOURCE_TYPE.to_string()),
+    }
 }
 
 /// A newly minted enrichment id.

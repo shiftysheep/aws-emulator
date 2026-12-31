@@ -21,7 +21,19 @@
 //! record is written. That same answer says which Availability Zones the placement
 //! spans, and MSK gives each of them the same number of brokers, so a
 //! `NumberOfBrokerNodes` that is not a multiple of that count describes a layout the
-//! service could not build ([`crate::state::broker_count_zone_violation`]).
+//! service could not build ([`crate::state::broker_count_zone_violation`]). A count
+//! outside the window the model bounds it by describes no layout either, and is
+//! answered as the layout refusal it is — the same sentence, naming the member at
+//! fault ([`crate::state::broker_count_range_violation`]), from the request alone and
+//! ahead of the modelled walk's own range check, which names no member.
+//!
+//! `BrokerNodeGroupInfo$ConnectivityInfo$NetworkType` is the network layer the
+//! cluster is brought up on, and this create brings one up on exactly one of them:
+//! a value the member's own enum names that a create does not bring a cluster up on
+//! is refused about that member ([`crate::state::create_connectivity_violation`]),
+//! while a value the enum does not name is a body this create could not read and is
+//! answered as that by the modelled walk — the invalid-body sentence, naming no
+//! member — which is what MSK answers such a value with here.
 //!
 //! `KafkaVersion` names the broker software the cluster runs, which is one of the
 //! versions this service still offers a NEW cluster of the broker category the
@@ -230,30 +242,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The cluster is brought up on the network type the broker-access
         // configuration asks for, and a create brings one up on exactly one of
         // them: a body asking for the other describes a cluster this create does
-        // not build, whatever else the request says. Answered from the request
-        // alone, by the rule `CreateClusterV2`'s provisioned body is held to as
-        // well.
+        // not build, whatever else the request says. Only a value the member's own
+        // enum NAMES reaches this handler — the modelled walk answers every other as
+        // the body it could not read, naming no member, which is what MSK answers
+        // such a value on this create with — so the refusal here is the member's own
+        // ([`crate::state::create_connectivity_violation`]).
         if let Some((parameter, reason)) = crate::state::create_connectivity_violation(
             input.broker_node_group_info.connectivity_info.as_ref(),
         ) {
             return Err(bad_request(parameter, reason));
         }
 
-        // A broker count outside the modelled range must never reach the
-        // registry: a request value is what sizes the broker list, so the
-        // ceiling is checked here as well as by the boundary validator. Checked
-        // BEFORE the state lock is taken: it depends on the request alone, so the
-        // registry mutex is held only for the state-dependent work below.
-        if input.number_of_broker_nodes < 1
-            || input.number_of_broker_nodes > crate::state::MAX_BROKER_NODES_PER_CLUSTER
+        // A broker count BELOW the window names no layout whatever placement the
+        // request carries — there is nothing to spread over the Availability Zones
+        // the client subnets span — so it is refused here, from the request alone
+        // and before those subnets are resolved
+        // ([`crate::state::broker_count_floor_violation`]). Checked BEFORE the state
+        // lock is taken: it depends on the request alone, so the registry mutex is
+        // held only for the state-dependent work below.
+        if let Some((parameter, reason)) =
+            crate::state::broker_count_floor_violation(input.number_of_broker_nodes)
         {
-            return Err(bad_request(
-                "numberOfBrokerNodes",
-                format!(
-                    "NumberOfBrokerNodes must be between 1 and {}, not {}.",
-                    crate::state::MAX_BROKER_NODES_PER_CLUSTER, input.number_of_broker_nodes
-                ),
-            ));
+            return Err(bad_request(parameter, reason));
         }
 
         // The client subnets place one broker interface per Availability Zone, so
@@ -332,11 +342,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.number_of_broker_nodes,
                     zones.len(),
                 ) {
-                    return Err(bad_request("numberOfBrokerNodes", reason));
+                    return Err(bad_request(crate::state::BROKER_COUNT_MEMBER, reason));
                 }
             }
             crate::state::network::PlacementSubnets::Resolved(None)
             | crate::state::network::PlacementSubnets::Unknown => {}
+        }
+
+        // The other end of the window, asked once the placement above has been
+        // admitted: more brokers than one cluster may hold is still a count a
+        // placement could have spread, so a create that is wrong about both is
+        // answered about the placement it names and only then about the count
+        // ([`crate::state::broker_count_ceiling_violation`]). It is asked whether or
+        // not the zones are known, so no cluster is ever registered with a broker
+        // list past that ceiling.
+        if let Some(reason) =
+            crate::state::broker_count_ceiling_violation(input.number_of_broker_nodes)
+        {
+            return Err(bad_request(crate::state::BROKER_COUNT_MEMBER, reason));
         }
 
         // The Apache Kafka version is the broker software the cluster would run, so

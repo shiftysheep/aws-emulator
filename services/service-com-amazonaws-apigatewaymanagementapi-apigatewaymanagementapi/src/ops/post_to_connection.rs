@@ -264,8 +264,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // window; see `crate::state::Connection::push_delivered` for why the retained
         // payloads are capped rather than accumulated.
         connection.push_delivered(input.data);
-        // Data flowed to the connection, so this is the moment it was last active.
-        connection.last_active_at = ::std::time::SystemTime::now();
+        // Data flowed on the connection, so this is the moment it was last active — through
+        // the one writer of that field, which never moves it backwards
+        // (`crate::state::Connection::mark_active`).
+        connection.mark_active(::std::time::SystemTime::now());
 
         Ok(PostToConnectionOutput)
     }

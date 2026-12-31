@@ -162,7 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CountOpenWorkflowExecutionsErrorModeled::OperationNotPermittedFault(
@@ -187,54 +187,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         let swept_at = crate::state::now();
-        let mut guard = state.lock();
-        // The count is taken only after the service's own start-to-close reaping is
-        // materialised, so a run whose budget the clock already spent is not counted as
-        // open.
-        guard.materialise_due_timeouts_in(&input.domain, swept_at);
-        // This operation is documented as an eventually consistent, best-effort REPORT
-        // over the domain's visibility store ("The results are best effort and may not
-        // exactly reflect recent updates and changes"), and the recorded AWS answer for
-        // a domain name that was never registered is a successful count of zero, not
-        // the modelled `UnknownResourceFault` (corpus unit
-        // `swf.count-open-executions-unknown-domain-returns-zero`). A name with no
-        // stored domain therefore holds no matching runs, and reporting that must not
-        // create the domain: callers that DO address a resource (DescribeDomain,
-        // StartWorkflowExecution) keep answering `UnknownResourceFault` for it.
-        //
-        // A domain's registration status does not gate the count either: deprecating a
-        // domain stops new registrations and starts in it, while its executions stay
-        // visible.
-        let matched = guard
-            .domains
-            .get(&input.domain)
-            .map(|domain| {
-                domain
-                    .executions
-                    .values()
-                    .filter(|execution| {
-                        // OPEN only: a run that has closed is counted by
-                        // `CountClosedWorkflowExecutions` instead.
-                        execution.is_open()
-                            && crate::state::within_time_window(
-                                execution.start_timestamp,
-                                &input.start_time_filter,
-                            )
-                            && crate::state::execution_matches_filters(
-                                execution,
-                                input.execution_filter.as_ref(),
-                                input.type_filter.as_ref(),
-                                input.tag_filter.as_ref(),
-                            )
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        let matched = {
+            let mut guard = state.lock();
+            // The count is taken only after the service's own start-to-close reaping is
+            // materialised, so a run whose budget the clock already spent is not counted as
+            // open.
+            guard.materialise_due_timeouts_in(&input.domain, swept_at);
+            // This operation is documented as an eventually consistent, best-effort REPORT
+            // over the domain's visibility store ("The results are best effort and may not
+            // exactly reflect recent updates and changes"), and the recorded AWS answer for
+            // a domain name that was never registered is a successful count of zero, not
+            // the modelled `UnknownResourceFault` (corpus unit
+            // `swf.count-open-executions-unknown-domain-returns-zero`). A name with no
+            // stored domain therefore holds no matching runs, and reporting that must not
+            // create the domain: callers that DO address a resource (DescribeDomain,
+            // StartWorkflowExecution) keep answering `UnknownResourceFault` for it.
+            //
+            // A domain's registration status does not gate the count either: deprecating a
+            // domain stops new registrations and starts in it, while its executions stay
+            // visible.
+            guard
+                .domains
+                .get(&input.domain)
+                .map(|domain| {
+                    domain
+                        .executions
+                        .values()
+                        .filter(|execution| {
+                            // OPEN only: a run that has closed is counted by
+                            // `CountClosedWorkflowExecutions` instead.
+                            execution.is_open()
+                                && crate::state::within_time_window(
+                                    execution.start_timestamp,
+                                    &input.start_time_filter,
+                                )
+                                && crate::state::execution_matches_filters(
+                                    execution,
+                                    input.execution_filter.as_ref(),
+                                    input.type_filter.as_ref(),
+                                    input.tag_filter.as_ref(),
+                                )
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        };
 
         // `truncated` reports a count clipped to the most this API answers with; one
         // domain holds fewer executions than that cap, so it stays false.
         let truncated = matched > crate::state::MAX_REPORTED_EXECUTION_COUNT;
         let reported = matched.min(crate::state::MAX_REPORTED_EXECUTION_COUNT);
+        // A close the reaping above materialised is a workflow-execution state change like
+        // any other, owed at its own instant whether or not anybody called: announcing it
+        // is part of materialising it (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
+
         Ok(CountOpenWorkflowExecutionsOutput {
             count: i32::try_from(reported).unwrap_or(i32::MAX),
             truncated,

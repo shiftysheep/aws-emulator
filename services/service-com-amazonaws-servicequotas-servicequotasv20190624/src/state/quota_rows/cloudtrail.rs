@@ -83,7 +83,19 @@ fn api_throttle(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
 /// and `ListPublicKeys` throttles the first three displaced are published under the codes
 /// those bindings vacated, and the `StartDashboardRefresh` throttle the channel plane
 /// displaced under the code that plane vacated.
+///
+/// It states three more bindings of this class and one more plane: the `ListQueries` throttle
+/// is published under `L-D0872747` and the `UpdateEventDataStore` one under `L-82338BB4` \u2014
+/// each with the `Resource` usage dimension naming that same API \u2014 and the EVENT DATA STORE
+/// plane of the Region under `L-FAC66D2D` ([`cloudtrail_quotas`]). The `StartQuery`,
+/// `ListDashboards` and `RemoveTags` throttles those three bindings displaced are published
+/// under the codes they vacated and are marked where they are built.
 const API_THROTTLES: &[(&str, &str, f64)] = &[
+    // UNSOURCED BINDING: no source names the API `L-08352D4A` throttles — the EVENT DATA
+    // STORE plane it had carried is published under `L-FAC66D2D` — so it carries the throttle
+    // that binding displaced, at the rate this class is published at, rather than resolving to
+    // nothing.
+    ("L-08352D4A", "RemoveTags", 10.0),
     // UNSOURCED BINDING: no source names the API `L-08F66A51` throttles — the `AddTags`
     // throttle it had carried is published under `L-0DE8FCE1` — so it carries the throttle
     // that binding displaced rather than resolving to nothing.
@@ -145,7 +157,7 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-7A3F9D4B", "GetChannel", 10.0),
     ("L-8191F390", "GetTrailStatus", 10.0),
     ("L-81CCF560", "ListChannels", 10.0),
-    ("L-82338BB4", "ListDashboards", 10.0),
+    ("L-82338BB4", "UpdateEventDataStore", 10.0),
     ("L-84EB1525", "ListEventDataStores", 10.0),
     // The trail-UPDATE throttle, which the recorded listing publishes under this code at ONE
     // transaction per second. The `RemoveTags` throttle this code had carried is published
@@ -155,12 +167,20 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // The INSIGHT-SELECTOR WRITE throttle, which the recorded listing publishes under this
     // code at ONE transaction per second, like the service's other plane writes.
     ("L-8719FDD4", "PutInsightSelectors", 1.0),
-    ("L-88C956C4", "ListQueries", 10.0),
+    // The QUERY LISTING throttle, which the recorded listing publishes under this code. The
+    // `StartQuery` throttle this code had carried is published under the code `ListQueries`
+    // vacated.
+    ("L-88C956C4", "StartQuery", 10.0),
     // UNSOURCED BINDING: no source names the API `L-8F9F4270` throttles — the `ListTags`
     // throttle it had carried is published under `L-AD66B35A` — so it carries the throttle
     // that binding displaced rather than resolving to nothing.
     ("L-8F9F4270", "RegisterOrganizationDelegatedAdmin", 10.0),
     ("L-9260AF5B", "ListTrails", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-9387CED7` throttles — the TRAIL plane it
+    // had carried is published under `L-1568E18E` — so it carries the throttle that binding
+    // displaced, the dashboard refresh, at the rate recorded for THIS code rather than
+    // resolving to nothing.
+    ("L-9387CED7", "StartDashboardRefresh", 5.0),
     ("L-9552D44E", "StopLogging", 1.0),
     // The dashboard-CREATION throttle, which the recorded listing publishes under this code
     // at ONE transaction per second.
@@ -189,7 +209,10 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // The trail-CREATION throttle, which the recorded listing publishes under this code at
     // ONE transaction per second.
     ("L-C9DC023A", "CreateTrail", 1.0),
-    ("L-D0872747", "StartQuery", 10.0),
+    // The QUERY-LISTING throttle, which the recorded listing publishes under this code — its
+    // `Resource` usage dimension names that API too. The `StartQuery` throttle this code had
+    // carried is published under the code `ListQueries` vacated.
+    ("L-D0872747", "ListQueries", 10.0),
     // UNSOURCED BINDING: no source names the API `L-D08C1460` throttles — the
     // `StopEventDataStoreIngestion` throttle it had carried is published under `L-4964C79E`
     // — so it carries the throttle that binding displaced rather than resolving to nothing.
@@ -205,11 +228,10 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // that binding displaced rather than resolving to nothing.
     ("L-EBC99F5D", "GetResourcePolicy", 10.0),
     ("L-EF071748", "UpdateDashboard", 10.0),
-    ("L-F5FAD268", "UpdateEventDataStore", 10.0),
-    // UNSOURCED BINDING: no source names the API `L-FAC66D2D` throttles — the `UpdateTrail`
-    // throttle it had carried is published under `L-865ADF4E` — so it carries the throttle
-    // that binding displaced rather than resolving to nothing.
-    ("L-FAC66D2D", "RemoveTags", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-F5FAD268` throttles — the
+    // `UpdateEventDataStore` throttle it had carried is published under `L-82338BB4` — so it
+    // carries the throttle that binding displaced rather than resolving to nothing.
+    ("L-F5FAD268", "ListDashboards", 10.0),
 ];
 
 /// AWS CloudTrail's published default-quota catalog.
@@ -230,25 +252,59 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
 /// fixed.
 pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
     let mut rows = vec![
-        quota("Event data stores per Region", 10.0)
-            .code("L-08352D4A")
+        // The EVENT DATA STORES of the Region, which the recorded listing publishes under
+        // `L-FAC66D2D`: a counted plane of the account, so it is metered by that plane's own
+        // `AWS/Usage` `ResourceCount` — under the RESOURCE TYPE the stores are counted as —
+        // over the window those counts are published over, which is what sets its five-minute
+        // window. Its sentence is that listing's too: it states which stores the count takes
+        // in, the single-Region, multi-Region and organization ones alike, and how a caller
+        // in a shadow Region reads the latest count.
+        quota("Event data stores", 10.0)
+            .code("L-FAC66D2D")
             .fixed()
+            .metric(usage_metric(
+                CLOUDTRAIL_USAGE_SERVICE,
+                &[
+                    ("Class", "None"),
+                    ("Resource", "EventDataStore"),
+                    ("Type", "Resource"),
+                ],
+            ))
             .describe(
-                "The maximum number of event data stores in this account in the current \
-                 Region.",
+                "The maximum number of event data stores per region. This includes \
+                 single-Region event data stores for the Region, multi-Region event data \
+                 stores across all AWS Regions, and organization event data stores. In \
+                 shadow regions, to get the latest resource count metric, call the \
+                 ListEventDataStores API.",
             ),
-        // UNSOURCED BINDING: no source names the quota CloudTrail publishes under
-        // `L-1568E18E` — the CHANNEL plane it had carried is published under `L-422D51DD`
-        // below — so the code carries the throttle that binding displaced, the dashboard
-        // refresh, at the limit recorded for THIS code rather than resolving to nothing.
-        api_throttle("L-1568E18E", "StartDashboardRefresh", 5.0),
+        // The TRAILS of the Region, under the code the recorded listing binds a counted plane
+        // of this service to at this limit: a plane of the account like the event data stores
+        // above and the channels below, so it is metered by its own `AWS/Usage`
+        // `ResourceCount` over the five-minute window those counts are published over. The
+        // series that count is published under is the RESOURCE TYPE the trails are counted as,
+        // in the singular, the form this service's SOURCED metered planes carry
+        // (`EventDataStore`, `Channel`), and the name is the bare plural those rows are
+        // published under; both are a form of this catalog rather than published facts,
+        // replaced the moment the row's own can be sourced.
+        quota("Trails", 5.0)
+            .code("L-1568E18E")
+            .fixed()
+            .metric(usage_metric(
+                CLOUDTRAIL_USAGE_SERVICE,
+                &[
+                    ("Class", "None"),
+                    ("Resource", "Trail"),
+                    ("Type", "Resource"),
+                ],
+            ))
+            .describe("The maximum number of trails in this account in the current Region."),
         // The CHANNELS of the account's Region, which the recorded listing publishes under
         // THIS code: a counted plane of the account, so it is metered by that plane's own
         // `AWS/Usage` `ResourceCount` over the window those counts are published over rather
         // than by the call count of an API, and its sentence states which channels the quota
         // takes in — the ones a CloudTrail Lake integration uses for event sources outside of
         // AWS — and which it does not.
-        quota("Channels", 5.0)
+        quota("Channels", 25.0)
             .code("L-422D51DD")
             .fixed()
             .metric(usage_metric(
@@ -313,14 +369,6 @@ pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
                 "The maximum number of imports in progress at once in this account in the \
                  current Region.",
             ),
-        // UNSOURCED BINDING: no source names the quota CloudTrail publishes under
-        // `L-9387CED7` — the `LookupEvents` throttle it had carried is published under the
-        // code the `StartEventDataStoreIngestion` binding vacated — so the code carries the
-        // trail plane that sourced binding displaced rather than resolving to nothing.
-        quota("Trails per Region", 5.0)
-            .code("L-9387CED7")
-            .fixed()
-            .describe("The maximum number of trails in this account in the current Region."),
         // The file CloudTrail delivers to Amazon S3, whose published sentence states how
         // the events are packed into it and what is sent when a trail has delivery
         // notifications enabled; its size is measured in MEGABYTES.

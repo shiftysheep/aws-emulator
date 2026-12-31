@@ -499,6 +499,12 @@ jmespath = { version = "0.5", default-features = false }
 # server half of that wire is written over that crate's framing rather than a second one. A
 # codec over bytes: it opens no socket (the core owns it) and reaches nothing off this process.
 rml_rtmp = "0.8"
+# `public_suffix`: which names are PUBLIC SUFFIXES — the names registries delegate
+# registrations under — from the maintained crate that carries the Public Suffix List. It is
+# read HERE, once, for every service that asks: that crate answers through `#[inline]`
+# functions, so each crate that calls it compiles its own copy of the list's whole generated
+# matcher (megabytes of code) into its own library.
+psl = "2"
 
 [dev-dependencies]
 # `acm_certificate_termination`'s own cases load REAL certificate material, minted by the

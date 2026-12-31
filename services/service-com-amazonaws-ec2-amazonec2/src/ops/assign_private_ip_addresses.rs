@@ -171,13 +171,18 @@ impl From<AssignPrivateIpAddressesErrorModeled> for AssignPrivateIpAddressesErro
 /// refusals that name ONE address of the list spell the member.
 const PRIVATE_IP_ADDRESS_SET_PARAMETER: &str = "privateIpAddressSet";
 
-/// How the wire spells `SecondaryPrivateIpAddressCount`, in the same refusal.
-const SECONDARY_PRIVATE_IP_ADDRESS_COUNT_PARAMETER: &str = "secondaryPrivateIpAddressCount";
+/// How EC2 names the COUNT of secondary addresses where it states this input's one-of rule.
+///
+/// `SecondaryPrivateIpAddressCount` arrives under its own `@ec2QueryName`, but the sentence
+/// that lists the four alternatives names the count the way it names the set beside it —
+/// `privateIpAddressCount` — so the rule reads as one vocabulary rather than as a mix of the
+/// request's spellings.
+const PRIVATE_IP_ADDRESS_COUNT_PARAMETER: &str = "privateIpAddressCount";
 
-/// How the wire spells `Ipv4Prefixes`, in the same refusal: the LIST's entries are spelled
-/// `Ipv4Prefix.N` (the member's `xmlName`), and EC2 names the parameter they make up in the
-/// plural.
-const IPV4_PREFIXES_PARAMETER: &str = "ipv4Prefixes";
+/// How EC2 names the SET of IPv4 Prefix Delegation prefixes in the same sentence: the LIST's
+/// entries are spelled `Ipv4Prefix.N` (the member's `xmlName`), and the whole set is
+/// `ipv4PrefixSet`, the way the address list beside it is `privateIpAddressSet`.
+const IPV4_PREFIXES_PARAMETER: &str = "ipv4PrefixSet";
 
 /// How the wire spells `Ipv4PrefixCount`, in the same refusal.
 const IPV4_PREFIX_COUNT_PARAMETER: &str = "ipv4PrefixCount";
@@ -247,6 +252,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .is_some_and(|prefixes| !prefixes.is_empty());
         let counted_prefixes = input.ipv4_prefix_count.is_some_and(|count| count > 0);
+        // The model declares no `@range` on the count, so a negative one reaches here; a
+        // number of addresses to assign cannot be below zero, which is a complaint about THAT
+        // member rather than about the one-of rule below, so it is answered first.
+        if secondary_count < 0 {
+            return Err(state::invalid_parameter_value(format!(
+                "Invalid value '{secondary_count}' for secondaryPrivateIpAddressCount. \
+                 It cannot be negative"
+            )));
+        }
         // The FOUR members of this input select mutually exclusively: each of them says so of
         // the others — "you can't specify this parameter when also specifying a number of
         // secondary IP addresses" (`PrivateIpAddresses`), "you can't specify this parameter
@@ -256,17 +270,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so a request carrying two of them asks for two assignments where only one may be
         // made. EC2 states the WHOLE rule rather than the pair that was sent, naming all four
         // parameters as the wire spells them
-        // ([`crate::state::only_one_parameter_may_be_specified`]), so a caller that swaps one
+        // ([`crate::state::only_one_parameter_can_be_specified`]), so a caller that swaps one
         // for another is not refused a second time.
         let selections = [
             (PRIVATE_IP_ADDRESS_SET_PARAMETER, !named.is_empty()),
-            (SECONDARY_PRIVATE_IP_ADDRESS_COUNT_PARAMETER, secondary_count > 0),
+            (PRIVATE_IP_ADDRESS_COUNT_PARAMETER, secondary_count > 0),
             (IPV4_PREFIXES_PARAMETER, named_prefixes),
             (IPV4_PREFIX_COUNT_PARAMETER, counted_prefixes),
         ];
+        let alternatives: Vec<&str> = selections.iter().map(|(name, _)| *name).collect();
         if selections.iter().filter(|(_, present)| *present).count() > 1 {
-            let names: Vec<&str> = selections.iter().map(|(name, _)| *name).collect();
-            return Err(state::only_one_parameter_may_be_specified(&names));
+            return Err(state::only_one_parameter_can_be_specified(&alternatives));
+        }
+        // The other half of the same rule: a request that named NONE of the four asks for no
+        // assignment at all, and is told the same alternative the two-given form is told,
+        // under the class EC2 answers a request that carried nothing with.
+        if named.is_empty() && secondary_count == 0 && !named_prefixes && !counted_prefixes {
+            return Err(state::one_parameter_must_be_specified(&alternatives));
         }
 
         // "You can optionally use Prefix Delegation on the network interface" (above). A
@@ -280,20 +300,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The model declares no `@range` on the count, so a negative one reaches here; a
-        // number of addresses to assign cannot be below zero.
-        if secondary_count < 0 {
-            return Err(state::invalid_parameter_value(format!(
-                "Invalid value '{secondary_count}' for secondaryPrivateIpAddressCount. \
-                 It cannot be negative"
-            )));
-        }
-        if named.is_empty() && secondary_count == 0 {
-            return Err(state::missing_parameter(
-                "Either 'privateIpAddresses' or 'secondaryPrivateIpAddressCount' must be \
-                 specified",
-            ));
-        }
         // "Indicates whether to allow an IP address that is already assigned to another
         // network interface or instance to be reassigned to the specified network interface"
         // (`AllowReassignment`).

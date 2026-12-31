@@ -11,8 +11,8 @@
 //! * a write of tags adds or replaces exactly the keys it names and leaves every other key
 //!   as it was, and a removal removes exactly the keys it names and succeeds whether or not
 //!   the network held them;
-//! * a create applies the tags the request asked for to the tag set the network comes into
-//!   being with;
+//! * a create applies the tags the request asked for, and the service adds no key of its
+//!   own, so a network nobody has tagged holds no tag at all;
 //! * a request naming a network by an ARN this endpoint did not mint for a network of this
 //!   account is refused as the resource not being found, whatever the ARN's shape.
 //!
@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_wickr_wickradminapi::state::{
-    NETWORK_TAGS_MAX, NETWORK_TAG_RESOURCE_ARN, TAG_RESOURCE_GONE_MESSAGE,
+    NETWORK_TAGS_MAX, TAG_RESOURCE_GONE_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -234,19 +234,15 @@ async fn agreed_tag_set(
     agreed.expect("three readers were asked")
 }
 
-/// The set a network holds once `applied` has been written over the one entry the service
-/// sets itself: the ARN entry, with anything the write named taking that key's value.
+/// The set a network holds once `applied` has been written: exactly the pairs that were
+/// applied, since the service sets no entry of its own and the network's ARN is reported as
+/// `networkArn` rather than inside its tags.
 fn expected_set(network_arn: &str, applied: &[(&str, &str)]) -> BTreeMap<String, String> {
-    let mut set: BTreeMap<String, String> = [(
-        NETWORK_TAG_RESOURCE_ARN.to_string(),
-        network_arn.to_string(),
-    )]
-    .into_iter()
-    .collect();
-    for (key, value) in applied {
-        set.insert((*key).to_string(), (*value).to_string());
-    }
-    set
+    let _ = network_arn;
+    applied
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
 }
 
 /// `pairs` as a `NetworkTags` request body member.
@@ -301,9 +297,9 @@ fn writing() -> Vec<Writing> {
             pairs: vec![("abteilung".to_string(), "betrieb-üü".to_string())],
         },
         Writing {
-            case: "the service-set key named by the write",
+            case: "a key naming the resource",
             pairs: vec![(
-                NETWORK_TAG_RESOURCE_ARN.to_string(),
+                "resourceArn".to_string(),
                 "named-by-the-caller".to_string(),
             )],
         },
@@ -489,46 +485,62 @@ async fn a_removal_removes_exactly_the_keys_it_names() {
     }
 }
 
-/// RULE: the service-set entry is part of the tag set like any other entry, so a removal
-/// that names its key removes it and the readers stop reporting it.
+/// RULE: every entry of a network's tag set is one a CALLER put there — the service sets
+/// none of its own — so a network nobody has tagged reports an empty set, and a removal
+/// naming a key it never held is still a success that leaves the set empty.
+///
+/// The rows span the keys a removal can name on such a network: the key that names the
+/// resource, a key of a shape the API itself would never use, and several at once.
 #[tokio::test]
-async fn the_service_set_entry_is_removable_like_any_other() {
+async fn a_network_nobody_has_tagged_holds_no_tag_at_all() {
     let router = emulator();
-    let case = "the service-set key removed";
+    let case = "a network created with no tags member";
     let created = create_network(&router, case, "bare-net", None).await;
-
-    let (status, body) = call(
-        &router,
-        "DELETE",
-        &format!(
-            "{}?tagKeys={}",
-            tags_path(&created.network_arn),
-            escaped(NETWORK_TAG_RESOURCE_ARN)
-        ),
-        None,
-    )
-    .await;
-    assert!(
-        (200..300).contains(&status),
-        "case {case:?}: UntagResource expected a success, got {status} with {body}"
-    );
 
     let reported = agreed_tag_set(&router, case, &created).await;
     assert!(
         reported.is_empty(),
         "case {case:?}: expected an empty tag set, got {reported:?}"
     );
+
+    for (case, keys) in [
+        ("the key naming the resource", vec!["resourceArn"]),
+        ("a key the API would never set", vec!["arn"]),
+        ("several keys at once", vec!["resourceArn", "env", "tier"]),
+    ] {
+        let query = keys
+            .iter()
+            .map(|key| format!("tagKeys={}", escaped(key)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let (status, body) = call(
+            &router,
+            "DELETE",
+            &format!("{}?{query}", tags_path(&created.network_arn)),
+            None,
+        )
+        .await;
+        assert!(
+            (200..300).contains(&status),
+            "case {case:?}: UntagResource expected a success, got {status} with {body}"
+        );
+
+        let reported = agreed_tag_set(&router, case, &created).await;
+        assert!(
+            reported.is_empty(),
+            "case {case:?}: expected an empty tag set, got {reported:?}"
+        );
+    }
 }
 
 /// One row of the create table: the case, the `tags` member the create carries, and the
-/// pairs that member applies to the set the network comes into being with.
+/// pairs the network ends up holding.
 type CreateRow = (&'static str, Option<Value>, Vec<(&'static str, &'static str)>);
 
-/// RULE: a create applies the tags the request asked for to the set the network comes into
-/// being with.
+/// RULE: a create applies the tags the request asked for, and nothing else.
 ///
 /// The rows span what a create can carry for the member: no member at all, an empty set,
-/// one pair, several, and a pair naming the key the service sets itself.
+/// one pair, several, and a pair naming the key that names the resource.
 #[tokio::test]
 async fn a_create_applies_the_tags_it_was_given() {
     let rows: Vec<CreateRow> = vec![
@@ -545,9 +557,9 @@ async fn a_create_applies_the_tags_it_was_given() {
             vec![("env", "prod"), ("owner", "platform")],
         ),
         (
-            "the service-set key named by the create",
-            Some(tags_member(&[(NETWORK_TAG_RESOURCE_ARN, "named")])),
-            vec![(NETWORK_TAG_RESOURCE_ARN, "named")],
+            "a key naming the resource",
+            Some(tags_member(&[("resourceArn", "named")])),
+            vec![("resourceArn", "named")],
         ),
     ];
 

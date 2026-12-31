@@ -594,8 +594,8 @@ fn with_stated_rest_json_media_type(
 
 /// A response of one of [`metadata_front_door::FRONT_DOOR_OPERATIONS`] as this service sends
 /// it: the request id reported exactly as on every other response of this service
-/// (`service_common::query_error_envelope::with_stated_request_id_header`), and the sentence
-/// the catalog stated carried in the member the front end serving that surface carries it in
+/// (`service_common::query_error_envelope::with_stated_request_id_header`), and the document
+/// the catalog answered carried in the member the front end serving that surface carries it in
 /// ([`metadata_front_door::as_the_front_door_carries_it`]).
 ///
 /// Nothing else about the response changes: the status, the headers and every other byte of
@@ -827,14 +827,34 @@ fn as_glue_states_it_at(
 ) -> Refusal {
     match refusal {
         Refusal::Invalid(violations) => Refusal::Invalid(
-            violations
-                .iter()
-                .flat_map(|violation| as_glue_clauses_at(violation, stated_paths))
+            in_glue_clause_order(violations)
+                .into_iter()
+                .flat_map(|violation| as_glue_clauses_at(&violation, stated_paths))
                 .take(::service_common::validation::MAX_VIOLATIONS)
                 .collect(),
         ),
         other => other.clone(),
     }
+}
+
+/// The violations of ONE refusal in the order this service states them: the members in the
+/// order the walk that found them reported them, and within ONE member its `@pattern`
+/// requirement before every bound on the value that expression describes.
+///
+/// The order is the shared one
+/// (`service_common::validation_message::in_pattern_first_order`), so nothing of it is spelled
+/// here, and ONLY the order changes: each clause, its member path, the value it quotes and the
+/// requirement it states stay whatever the caller handed over. It is applied to every report
+/// this service renders — the ones the framework's boundary walk found
+/// ([`as_glue_states_it_at`], which every refusal path here goes through) and the ones a
+/// handler of the business-metadata surface builds for a member it judges itself
+/// (`crate::state::stated_business_metadata_constraint`) — so a member that broke its
+/// expression and a bound at once reads alike whichever layer answered it.
+pub fn in_glue_clause_order(violations: &[Violation]) -> Vec<Violation> {
+    ::service_common::validation_message::in_pattern_first_order(violations)
+        .into_iter()
+        .cloned()
+        .collect()
 }
 
 /// The admissible values this service PUBLISHES for an enumerated type whose published set

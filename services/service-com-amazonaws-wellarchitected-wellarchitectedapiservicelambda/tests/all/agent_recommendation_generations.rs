@@ -164,6 +164,38 @@ async fn list_generations(client: &Client, profile_arn: &str, query: &str) -> An
     client.send("GET", &uri, None).await
 }
 
+/// The refusal a `StartAgentRecommendationGeneration` naming a profile the store does not
+/// hold gets: 404 `ResourceNotFoundException`, the GENERATION surface's own fixed sentence,
+/// and a `ResourceId` naming the profile by the three fields of its ARN that identify it —
+/// the Region, the account and the profile's own name, joined by the ARN separator.
+fn assert_generation_profile_missing(case: &str, answer: &Answer, profile_arn: &str) {
+    let fields: Vec<&str> = profile_arn.split(':').collect();
+    let name = fields
+        .last()
+        .and_then(|resource| resource.split('/').next_back())
+        .unwrap_or_default();
+    let expected_id = format!("{}:{}:{name}", fields[3], fields[4]);
+    assert_eq!(
+        (answer.status, answer.error_code.as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: expected 404 ResourceNotFoundException, got {answer:?}"
+    );
+    assert_eq!(
+        (
+            answer.body.get("Message").and_then(Value::as_str),
+            answer.body.get("ResourceType").and_then(Value::as_str),
+            answer.body.get("ResourceId").and_then(Value::as_str),
+        ),
+        (
+            Some("Profile for the generation is missing"),
+            Some("PROFILE"),
+            Some(expected_id.as_str()),
+        ),
+        "case {case:?}: expected the generation surface's missing-profile refusal naming \
+         {expected_id:?}, got {answer:?}"
+    );
+}
+
 /// The `status` a generation projection carries.
 fn status_of(value: &Value) -> String {
     value
@@ -1675,11 +1707,6 @@ async fn a_start_the_service_cannot_serve_is_refused_as_a_validation_exception()
 
     let refusals: Vec<(&str, String, Value)> = vec![
         (
-            "a profile that is not stored",
-            absent_profile_arn("absent-start-host"),
-            good_body.clone(),
-        ),
-        (
             "a profile with no aggregation scope to analyse",
             ineligible_arn.clone(),
             good_body.clone(),
@@ -1749,6 +1776,13 @@ async fn a_start_the_service_cannot_serve_is_refused_as_a_validation_exception()
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
     }
+
+    // A profile that is NOT STORED is a different class of failure: the request is
+    // well-formed and the resource it names is not there, which this surface reports as its
+    // own 404 rather than as a bad request.
+    let absent = absent_profile_arn("absent-start-host");
+    let answer = start_generation(&client, &absent, good_body.clone()).await;
+    assert_generation_profile_missing("a profile that is not stored", &answer, &absent);
 
     // The document ceiling is a BOUND: the deepest document it allows is served, and only
     // one past it is refused (the two rows above).
@@ -2260,32 +2294,10 @@ async fn starting_a_generation_for_an_unknown_profile_is_refused_and_records_not
             }),
         )
         .await;
-        // The operation models no `ResourceNotFoundException`
-        // (`smithy_query(query="operation",
-        // operation="StartAgentRecommendationGeneration")`), so the unresolvable ARN is
-        // reported as the field whose value the service refused.
-        assert_eq!(
-            (answer.status, answer.error_code.as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: an ARN that names no profile must be refused, got {answer:?}"
-        );
-        let fields: Vec<&str> = answer
-            .body
-            .get("Fields")
-            .and_then(Value::as_array)
-            .map(|fields| {
-                fields
-                    .iter()
-                    .filter_map(|field| field.get("Name").and_then(Value::as_str))
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(
-            fields,
-            vec![state::PROFILE_ARN_MEMBER],
-            "case {case:?}: the finding must name the member that could not be resolved, \
-             got {answer:?}"
-        );
+        // The operation's own modelled error list omits `ResourceNotFoundException`, yet
+        // the recorded answer to a start naming a profile that does not exist IS that 404:
+        // the request is well-formed and the resource it names is not there.
+        assert_generation_profile_missing(case, &answer, &target);
     }
 
     // A value outside a published enum set is refused the same way, and stores nothing.

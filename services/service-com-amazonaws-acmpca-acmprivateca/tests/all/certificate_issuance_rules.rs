@@ -42,7 +42,6 @@ use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use sha2::Digest;
 use x509_cert::der::asn1::OctetString;
 use x509_cert::der::{Decode, Encode};
 use x509_cert::ext::pkix::name::GeneralName;
@@ -1034,19 +1033,20 @@ async fn api_passthrough_applies_only_under_a_passthrough_template() {
     }
 }
 
-/// The identifier of the key `certificate` holds, derived the way RFC 7093 section 2's first
-/// method derives one: the leftmost 160 bits of the SHA-256 digest over its
-/// `subjectPublicKey` BIT STRING. Computed here from the key, not read off anything the
-/// service wrote.
+/// The identifier of the key `certificate` holds, derived the way method (1) of RFC 5280
+/// section 4.2.1.2 derives one: the 160-bit digest of the `subjectPublicKey` BIT STRING value.
+/// Computed here from the key, not read off anything the service wrote.
 fn derived_key_identifier(certificate: &Certificate) -> Vec<u8> {
-    sha2::Sha256::digest(
+    aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
         certificate
             .tbs_certificate
             .subject_public_key_info
             .subject_public_key
             .raw_bytes(),
-    )[..20]
-        .to_vec()
+    )
+    .as_ref()
+    .to_vec()
 }
 
 /// The key identifier `certificate` publishes as its subject key identifier, when it

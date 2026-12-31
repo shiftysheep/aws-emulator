@@ -599,7 +599,13 @@ fn validate_input(input: &CreateWorkflowInput) -> Result<(), ValidationException
     // integer no declared constraint judges, so its membership of the values the
     // model defines is the shared service rule
     // (`crate::state::check_engine_version`) — checked before anything is minted.
-    crate::state::check_engine_version(input.engine_version)
+    crate::state::check_engine_version(input.engine_version)?;
+    // Which NAMES the environment may carry is the member's own documented rule — the
+    // reserved prefixes and the three secrets backend settings excepted from them — which
+    // no declared constraint judges either, so it is the shared service rule
+    // (`crate::state::airflow_variables::check_environment_variables`), checked here before
+    // anything is minted.
+    crate::state::airflow_variables::check_environment_variables(input.environment.as_ref())
 }
 
 /// The modelled server error for a store this handler could not reach.

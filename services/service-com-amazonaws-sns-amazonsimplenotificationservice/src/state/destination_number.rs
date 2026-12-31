@@ -119,3 +119,26 @@ pub fn sent_to_refusal(value: &str) -> Option<String> {
     destination_number_fault(value)
         .map(|fault| sms_service_refusal(fault, &new_request_id()))
 }
+
+/// The message a PUBLISH naming `value` as its destination phone number is refused with, or
+/// `None` when `value` is a number a message could be carried to.
+///
+/// SNS states this one itself rather than relaying the SMS service's
+/// ([`sent_to_refusal`]): the member the value arrived in is the publish's own destination
+/// ("The phone number to which you want to deliver an SMS message. Use E.164 format",
+/// `PublishInput$PhoneNumber` doc), so a value outside that form is a destination this
+/// publish cannot be made to — and the sentence NAMES that value, where the member refusals
+/// of a number an operation merely keeps a record of do not
+/// ([`super::invalid_phone_number_message`]), because what the caller has to change is the
+/// destination it addressed.
+///
+/// Recorded evidence: `Publish` to a `PhoneNumber` that is not an E.164 number answers
+/// `400 InvalidParameter` with exactly this sentence.
+pub fn publish_destination_refusal(value: &str) -> Option<String> {
+    destination_number_fault(value).map(|_| {
+        format!(
+            "{opening}{value} is not valid to publish to",
+            opening = super::phone_number_refusal_opening()
+        )
+    })
+}

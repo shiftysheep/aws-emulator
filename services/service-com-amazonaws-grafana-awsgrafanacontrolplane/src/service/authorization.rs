@@ -43,6 +43,26 @@
 //! collection ([`crate::state::workspaces_arn`]) for one that addresses no single
 //! workspace.
 //!
+//! ## The condition context
+//!
+//! A statement's `Condition` is part of its grant, so the decision is taken with the keys
+//! this gate can answer for ([`PUBLISHED_CONDITION_KEYS`]): the global tag families a
+//! request that PASSES tags answers for — `aws:RequestTag/<key>` carrying the value the
+//! request sends under one tag key, and the multi-valued `aws:TagKeys` carrying every key it
+//! names. Declaring them is what lets a tag-on-create guardrail be decided here exactly as
+//! IAM decides it: a clause over a key the gate could not answer for would leave its
+//! statement undecided, which never grants, so a request carrying NO tag has to be able to
+//! answer that it carries none ([`authorize_with_tags`]).
+//!
+//! ## The decision a request can need BESIDES its own action
+//!
+//! Applying tags AT CREATION TIME performs this service's own tagging action on top of the
+//! create, which AWS separates from the permission to create
+//! ([`authorize_tag_on_create`]): a caller that may create a workspace but may not tag one
+//! is refused and nothing is minted. It is decided by the same evaluation of the same
+//! documents, so such a caller reads IAM's sentence about THAT action rather than about the
+//! operation it called.
+//!
 //! ## The callers this gate does not bound
 //!
 //! * **The account's own published credential.** A request whose access key id neither STS
@@ -77,6 +97,32 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 /// service's `arnNamespace` — the same string every workspace ARN it publishes spells.
 pub const ACTION_PREFIX: &str = crate::state::GRAFANA_ARN_NAMESPACE;
 
+/// The condition-key FAMILY one tag a request PASSES is named in, each member after the tag
+/// key it carries: `aws:RequestTag/team` holds the value the request sends under the tag key
+/// `team` ("`aws:RequestTag/tag-key` — compares the tag key-value pair that was passed in the
+/// request", AWS General Reference, *Global condition context keys*).
+const REQUEST_TAG_FAMILY: &str = "aws:RequestTag/";
+
+/// The condition key carrying every tag KEY a request names, which is what a grant that
+/// bounds WHICH tags may be passed is written over. Multi-valued, so a policy decides it
+/// under one of IAM's set qualifiers.
+const TAG_KEYS_KEY: &str = "aws:TagKeys";
+
+/// The condition keys this gate can answer for, whether or not a request carries a value for
+/// each: the global tag families, written up to and including the separator their members are
+/// named after. A key outside that set leaves its statement undecided, which never grants and
+/// never weakens a deny.
+///
+/// Every operation of this service answers for them, because every one of them knows the
+/// tags it passes: the two that carry a `TagMap` pass the pairs the request named, and every
+/// other operation passes none at all — which is an answer, not an absence.
+const PUBLISHED_CONDITION_KEYS: &[&str] = &[REQUEST_TAG_FAMILY, TAG_KEYS_KEY];
+
+/// The operation whose action TAGS a resource of this service: "Assigns one or more tags
+/// (key-value pairs) to the specified resource" (`TagResource` doc), which is the action a
+/// create carrying tags performs on top of its own.
+pub const TAGGING_OPERATION: &str = "TagResource";
+
 /// Authorize this request, where `operation` is the operation's own name
 /// ([`smithy_server_runtime::Operation::NAME`]) and `resource` the ARN of the resource the
 /// request NAMES.
@@ -98,13 +144,36 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     operation: &str,
     resource: &str,
 ) -> Result<(), AccessDeniedException> {
+    authorize_with_tags(engine, ctx, operation, resource, &[])
+}
+
+/// Authorize this request with the TAGS it passes published to the decision, for an
+/// operation that carries a `TagMap`.
+///
+/// `tags` is the `(key, value)` pairs the REQUEST names, which fill the global tag families
+/// this gate publishes ([`PUBLISHED_CONDITION_KEYS`]): one `aws:RequestTag/<key>` per pair
+/// and one `aws:TagKeys` value per key, a multi-valued key being passed as one pair per
+/// value, which is how [`::service_common::iam_authorization`] reads one. A request passing
+/// no tag fills neither, and because the families are DECLARED that is read as "this request
+/// carries no tag" rather than as "this emulator does not model the key" — so a grant scoped
+/// to a tag the request does not pass refuses it, exactly as IAM refuses it.
+pub fn authorize_with_tags<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+    tags: &[(String, String)],
+) -> Result<(), AccessDeniedException> {
     let action = format!("{ACTION_PREFIX}:{operation}");
+    let context = request_tag_context(tags);
     let caller = caller(engine, ctx);
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
     // such element, and this service publishes no resource-based policy (see the module
-    // docs), so the decision below rests on the action and the resource.
-    let request = iam::Request::new(&action, resource, &caller.principals);
+    // docs), so the decision below rests on the action, the resource and the tags passed.
+    let request = iam::Request::new(&action, resource, &caller.principals)
+        .with_context(&context)
+        .with_published_keys(PUBLISHED_CONDITION_KEYS);
     let identity_said = iam::identity_decision(&caller.documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
@@ -164,6 +233,54 @@ fn not_authorized(
              {resource} {reason}"
         ),
     }
+}
+
+/// Authorize the TAGS a create applies at creation time.
+///
+/// Besides the create's own action, such a request performs this service's TAGGING action on
+/// the resource the tags land on, so a caller that may create a workspace but may not tag one
+/// is refused and nothing is minted. The decision is taken on the same
+/// `(action, resource, condition context)` triple the separate `TagResource` call would be,
+/// so a caller refused it reads IAM's sentence about the tagging action; recorded behaviour
+/// puts that decision AHEAD of the create's own, so a request whose tags no grant of the
+/// tagging action covers is told about that action rather than about the operation it
+/// called.
+///
+/// A request carrying no tag performs no tagging action and is not judged for one.
+///
+/// For a CREATE the resource is the collection the create reaches, because the workspace
+/// being created has no ARN yet: a grant of the tagging action scoped to the collection, or
+/// to every resource, covers such a request, while one scoped to a particular workspace's ARN
+/// does not — the one place this decision is narrower than AWS's, where the new resource's
+/// own ARN is what the tagging action is evaluated against.
+pub fn authorize_tag_on_create<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    resource: &str,
+    tags: &[(String, String)],
+) -> Result<(), AccessDeniedException> {
+    if tags.is_empty() {
+        return Ok(());
+    }
+    authorize_with_tags(engine, ctx, TAGGING_OPERATION, resource, tags)
+}
+
+/// The condition context the tags a request PASSES determine: one `aws:RequestTag/<key>`
+/// holding the value sent under that key, and one [`TAG_KEYS_KEY`] value per key named.
+///
+/// The pairs are built in sorted key order so one request determines one context whatever
+/// order its `TagMap` iterated in.
+fn request_tag_context(tags: &[(String, String)]) -> Vec<(String, String)> {
+    let sorted: ::std::collections::BTreeMap<&str, &str> = tags
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let mut context = Vec::with_capacity(sorted.len() * 2);
+    for (key, value) in sorted {
+        context.push((format!("{REQUEST_TAG_FAMILY}{key}"), value.to_string()));
+        context.push((TAG_KEYS_KEY.to_string(), key.to_string()));
+    }
+    context
 }
 
 /// The principal a request speaks for, and everything the decision is made from.
@@ -307,6 +424,116 @@ mod tests {
             &[document.to_string()],
             &iam::Request::new(action, resource, &[]),
         )
+    }
+
+    /// The decision one stored document reaches about an action on a resource for a request
+    /// that passes `tags` — the same context and published keys [`authorize_with_tags`]
+    /// takes the decision under.
+    fn decision_with_tags(
+        document: &str,
+        action: &str,
+        resource: &str,
+        tags: &[(&str, &str)],
+    ) -> Decision {
+        let passed: Vec<(String, String)> = tags
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        let context = request_tag_context(&passed);
+        iam::identity_decision(
+            &[document.to_string()],
+            &iam::Request::new(action, resource, &[])
+                .with_context(&context)
+                .with_published_keys(PUBLISHED_CONDITION_KEYS),
+        )
+    }
+
+    /// RULE: a grant narrowed by the global tag families is decided on the tags the REQUEST
+    /// itself passes — so a request whose tags satisfy the clause is allowed, and one whose
+    /// tags do not, including one that passes NO tag at all, is not.
+    ///
+    /// The rows span what the rule generalises over: which family the clause is written over
+    /// (`aws:RequestTag/<key>`, the multi-valued `aws:TagKeys`, IAM's existence operator over
+    /// one member of the family), how many tags the request passes (none, one, several), and
+    /// whether the deciding pair is the one the clause names.
+    #[test]
+    fn a_grant_narrowed_by_the_request_tags_is_decided_on_the_tags_passed() {
+        let by_value = r#"{"Statement":[{"Effect":"Allow","Action":"grafana:CreateWorkspace","Resource":"*","Condition":{"StringEquals":{"aws:RequestTag/team":"observability"}}}]}"#;
+        let by_keys = r#"{"Statement":[{"Effect":"Allow","Action":"grafana:CreateWorkspace","Resource":"*","Condition":{"ForAllValues:StringEquals":{"aws:TagKeys":["team"]}}}]}"#;
+        let by_absence = r#"{"Statement":[{"Effect":"Allow","Action":"grafana:CreateWorkspace","Resource":"*","Condition":{"Null":{"aws:RequestTag/team":"true"}}}]}"#;
+
+        // (case, the document, the tags the request passes, the decision it reaches)
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            Decision,
+        );
+        let rows: &[Row] = &[
+            (
+                "the tag the clause names, with its value",
+                by_value,
+                &[("team", "observability")],
+                Decision::Allowed,
+            ),
+            (
+                "that tag beside another",
+                by_value,
+                &[("team", "observability"), ("owner", "ops")],
+                Decision::Allowed,
+            ),
+            (
+                "the tag the clause names, with another value",
+                by_value,
+                &[("team", "reporting")],
+                Decision::NotStated,
+            ),
+            ("no tag at all", by_value, &[], Decision::NotStated),
+            (
+                "another tag entirely",
+                by_value,
+                &[("owner", "ops")],
+                Decision::NotStated,
+            ),
+            (
+                "only the key the clause admits",
+                by_keys,
+                &[("team", "observability")],
+                Decision::Allowed,
+            ),
+            (
+                "no key at all, which every key of the admitted set covers",
+                by_keys,
+                &[],
+                Decision::Allowed,
+            ),
+            (
+                "a key outside the admitted set",
+                by_keys,
+                &[("team", "obs"), ("owner", "ops")],
+                Decision::NotStated,
+            ),
+            (
+                "a clause asking for the key's absence, from an untagged request",
+                by_absence,
+                &[],
+                Decision::Allowed,
+            ),
+            (
+                "a clause asking for the key's absence, from a tagged request",
+                by_absence,
+                &[("team", "observability")],
+                Decision::NotStated,
+            ),
+        ];
+
+        for (case, document, tags, expected) in rows {
+            let reached = decision_with_tags(document, "grafana:CreateWorkspace", "*", tags);
+            assert_eq!(
+                reached, *expected,
+                "case {case:?}: expected {expected:?}, got {reached:?}"
+            );
+        }
     }
 
     /// RULE: the action this gate asks about is `grafana:<OperationName>`, so a policy

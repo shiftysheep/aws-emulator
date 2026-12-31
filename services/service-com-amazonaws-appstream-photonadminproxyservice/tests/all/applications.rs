@@ -37,7 +37,7 @@ use smithy_server_runtime::UNSERVED_URL_BASE;
 
 use crate::refusal_messages::{
     already_exists_sentence, not_found_sentence, pattern_violation_sentence, refusal,
-    APP_BLOCK_ARN_PATTERN,
+    APP_BLOCK_ARN_PATTERN, APP_BLOCK_NOT_FOUND_STATUS,
 };
 use crate::stack_fleet_lifecycle::{assert_error, Emulator};
 use crate::streaming_url::query_field;
@@ -590,7 +590,7 @@ async fn an_app_block_arn_that_addresses_no_app_block_is_not_found() {
             case,
             "CreateApplication",
             create_request(&row, &arn),
-            400,
+            APP_BLOCK_NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         )
         .await;
@@ -799,7 +799,8 @@ async fn a_read_the_catalog_cannot_answer_is_refused() {
         .await;
 
     // Rows: ARNs that address no stored application. Each is refused with AWS's sentence
-    // for the resource the ARN names rather than answered with a short list.
+    // for the resource the ARN names, naming the ARN the request supplied rather than
+    // answered with a short list.
     for (case, arn) in [
         ("a name nothing was created under", application_arn("absent")),
         (
@@ -822,7 +823,7 @@ async fn a_read_the_catalog_cannot_answer_is_refused() {
         .await;
         assert_eq!(
             message,
-            not_found_sentence(APPLICATION_KIND, &arn[arn.rfind('/').expect("an ARN with a resource id") + 1..]),
+            not_found_sentence(APPLICATION_KIND, &arn),
             "case {case:?}: expected AWS's sentence for the application the ARN names, got \
              {message:?}"
         );

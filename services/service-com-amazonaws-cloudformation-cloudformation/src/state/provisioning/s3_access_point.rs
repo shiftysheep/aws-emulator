@@ -25,7 +25,20 @@
 //!
 //! The declaration's own members travel as `CreateAccessPoint`'s: the `Bucket` the point
 //! fronts, the `BucketAccountId` that bucket lives under, the `VpcConfiguration` that confines
-//! it and the `PublicAccessBlockConfiguration` it is created with.
+//! it, the `PublicAccessBlockConfiguration` it is created with and the `Tags` it carries.
+//!
+//! ## What a changed declaration does
+//!
+//! Everything `CreateAccessPoint` fixes is create-only: that service publishes no call that
+//! re-points an access point at another bucket, moves it to a bucket of another account,
+//! confines an existing point to a VPC or re-states the Block Public Access settings it was
+//! created with — so a declaration stating one of them differently asks for a DIFFERENT access
+//! point, which the deployment replaces
+//! ([`crate::state::template::replacement_properties`] records them).
+//!
+//! Its TAG SET is the one exception: `TagResource` and `UntagResource` address the access
+//! point's own ARN, so the set a point that already exists is to end up carrying is reconciled
+//! on it in place ([`retag`]) and the point keeps its name, its ARN and its alias.
 //!
 //! ## The wire
 //!
@@ -40,10 +53,13 @@ use ::std::collections::BTreeMap;
 use ::serde_json::Value;
 
 use super::s3control_wire::{
-    declared_public_access_block, declared_text, ACCOUNT_ID_HEADER, BUCKET, BUCKET_ACCOUNT_ID,
-    S3_SIGNING_NAME, VERSION_PATH, XML_NAMESPACE,
+    declared_public_access_block, declared_text, tag_set_element, ACCOUNT_ID_HEADER, BUCKET,
+    BUCKET_ACCOUNT_ID, S3_SIGNING_NAME, TAGS, VERSION_PATH, XML_NAMESPACE,
 };
-use super::{call_rest_xml_named, xml_element, Created, Readiness, Refusal, Removal};
+use super::{
+    applicable_tags, call_rest_xml_named, percent_encoded, xml_element, Created, Readiness,
+    Refusal, Removal,
+};
 use crate::state::StoredResource;
 
 /// The resource type this module provisions, as a template declares it.
@@ -60,6 +76,19 @@ const VPC_CONFIGURATION: &str = "VpcConfiguration";
 
 /// The member that structure carries, as the model publishes it.
 const VPC_ID: &str = "VpcId";
+
+/// The properties of this type a point that ALREADY EXISTS takes anew: its tag set, which
+/// travels on its own ([`retag`]). Every other property is one `CreateAccessPoint` fixed.
+const UPDATABLE_PROPERTIES: &[&str] = &[TAGS];
+
+/// The path space the tagging calls of this service address a resource under, inside the one
+/// every operation of it shares ([`super::s3control_wire::VERSION_PATH`]): `TagResource`,
+/// `UntagResource` and `ListTagsForResource` each bind the resource's ARN as the greedy label
+/// of `/v20180820/tags/{ResourceArn+}`.
+const TAGS_SEGMENT: &str = "tags";
+
+/// The query parameter `UntagResource` takes the keys to drop in, as its `@httpQuery` names it.
+const TAG_KEYS_QUERY: &str = "tagKeys";
 
 /// The attributes this type publishes, each carrying a value Amazon S3 decided.
 pub(in crate::state) const ALIAS_ATTRIBUTE: &str = "Alias";
@@ -91,6 +120,7 @@ pub(super) async fn create(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
+    propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     let name = &resource.physical_resource_id;
     let answered = call(
@@ -99,7 +129,7 @@ pub(super) async fn create(
         "CreateAccessPoint",
         "PUT",
         name,
-        Some(&create_request(&resource.properties)),
+        Some(&create_request(&resource.properties, propagated)),
     )
     .await?;
     let mut attributes = BTreeMap::new();
@@ -130,7 +160,10 @@ pub(super) async fn create(
 /// A member the declaration does not state is not sent, which is what leaves the point on the
 /// setting S3 creates one with — including the VPC configuration, whose absence is what makes
 /// the point an internet-facing one.
-fn create_request(properties: &Value) -> String {
+///
+/// The `Tags` the create carries are [`wanted_tags`]: the declaration's own set plus the tags
+/// the stack propagates to the resources it manages.
+fn create_request(properties: &Value, propagated: &[(String, String)]) -> String {
     let mut members = String::new();
     for property in [BUCKET, BUCKET_ACCOUNT_ID] {
         if let Some(stated) = declared_text(properties, property) {
@@ -150,7 +183,217 @@ fn create_request(properties: &Value) -> String {
         properties,
         super::s3control_wire::PUBLIC_ACCESS_BLOCK_CONFIGURATION,
     ));
+    members.push_str(&tag_set_element(&wanted_tags(properties, propagated)));
     format!("<CreateAccessPointRequest xmlns=\"{XML_NAMESPACE}\">{members}</CreateAccessPointRequest>")
+}
+
+/// The tag set an access point is to carry: the tags its own declaration asks for and the ones
+/// CloudFormation propagates to the resources the stack manages ([`super::applicable_tags`]
+/// leaves out the reserved namespace, which this service states it does not take — "system
+/// created tags that begin with `aws:` aren't supported", `Tag$Key`).
+///
+/// The one reading of that set for both halves of a tag's life here: the `Tags` the create
+/// carries ([`create_request`]) and the set a point that already exists is reconciled onto
+/// ([`retag`]) — a create that sent a key the reconciliation did not want would take it off
+/// again on the first deployment that reached it.
+fn wanted_tags(properties: &Value, propagated: &[(String, String)]) -> Vec<(String, String)> {
+    crate::state::provisioner::tags_of(properties, &applicable_tags(propagated))
+}
+
+/// Apply a CHANGED `AWS::S3::AccessPoint` declaration to the access point the stack already
+/// has.
+///
+/// The only property a point that exists takes anew is its TAG SET
+/// ([`UPDATABLE_PROPERTIES`]), which travels on its own ([`retag`]) — so a declaration whose
+/// only change is its tags reaches this with nothing left to ask of that service and the point
+/// keeps its name, its ARN and its alias. A change to any other property is one no call of
+/// Amazon S3 Control carries, so it is reported as not applied (`Ok(None)`); such a property is
+/// a replacement one ([`crate::state::template::replacement_properties`]), so the deployment
+/// replaces the point rather than reaching this at all.
+pub(super) fn update(
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    let changed_elsewhere = stated_properties(declared)
+        .into_iter()
+        .chain(stated_properties(&resource.properties))
+        .any(|property| {
+            !UPDATABLE_PROPERTIES.contains(&property.as_str())
+                && declared.get(&property) != resource.properties.get(&property)
+        });
+    if changed_elsewhere {
+        return Ok(None);
+    }
+    Ok(Some(Created {
+        physical_resource_id: Some(resource.physical_resource_id.clone()),
+        attributes: resource.attributes.clone(),
+    }))
+}
+
+/// The names one property document states, so a change is judged over the union of what the
+/// record carries and what this deployment declares — a property the new declaration DROPS is a
+/// change as much as one it restates.
+fn stated_properties(properties: &Value) -> Vec<String> {
+    match properties {
+        Value::Object(members) => members.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Bring the tag set of an access point that ALREADY EXISTS into line with what this deployment
+/// gives it, through Amazon S3 Control's own `TagResource` and `UntagResource` on the point's
+/// ARN.
+///
+/// `CreateAccessPoint`'s `Tags` apply to the point that call creates and to no point that
+/// already exists, and no other call of that service about an access point carries a tag — so
+/// this is where the set one is to end up carrying is reconciled. What it HOLDS is read from
+/// that service's own `ListTagsForResource` rather than from the stack's record, so the point
+/// ends up with the declared set whatever else touched it, and the arithmetic of the two halves
+/// is the one every re-tagging arm asks ([`crate::state::provisioner::tag_delta`]) — which is
+/// what makes this idempotent, so a point whose tags already agree has nothing called about it.
+///
+/// Only a key CloudFormation itself gave the point before this deployment (`applied_before`) is
+/// taken away: every other key was written through that service's own `TagResource` and is none
+/// of a deployment's to remove. A point that service no longer holds has no tag set to
+/// reconcile at all.
+pub(super) async fn retag(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+    applied_before: &::std::collections::BTreeSet<String>,
+) -> Result<(), Refusal> {
+    if resource.physical_resource_id.is_empty() {
+        return Ok(());
+    }
+    // The ARN the tagging calls address the point by is the point's OWN, so it is read off that
+    // service rather than built here — and a point it no longer holds is one there is nothing
+    // to reconcile on.
+    let reported = match call(
+        ctx,
+        region,
+        "GetAccessPoint",
+        "GET",
+        &resource.physical_resource_id,
+        None,
+    )
+    .await
+    {
+        Ok(reported) => reported,
+        Err(refusal) if refusal.code == NO_SUCH_ACCESS_POINT => return Ok(()),
+        Err(refusal) => return Err(refusal),
+    };
+    let Some(arn) = xml_element(&reported, ACCESS_POINT_ARN_ELEMENT) else {
+        return Ok(());
+    };
+    let wanted = wanted_tags(declared, propagated);
+    let held = listed_tags(ctx, region, &arn).await?;
+    let (added, removed) = crate::state::provisioner::tag_delta(&held, &wanted);
+    let removed: Vec<String> = removed
+        .into_iter()
+        .filter(|key| applied_before.contains(key))
+        .collect();
+    if !added.is_empty() {
+        // `TagResource` takes the tags to set beside the ones the resource already carries, so
+        // the keys this deployment adds or re-values are the whole of what it carries.
+        tagging_call(
+            ctx,
+            region,
+            "TagResource",
+            "POST",
+            &tags_uri(&arn),
+            Some(&format!(
+                "<TagResourceRequest xmlns=\"{XML_NAMESPACE}\">{}</TagResourceRequest>",
+                tag_set_element(&added)
+            )),
+        )
+        .await?;
+    }
+    if !removed.is_empty() {
+        tagging_call(
+            ctx,
+            region,
+            "UntagResource",
+            "DELETE",
+            &untag_uri(&arn, &removed),
+            None,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The tags Amazon S3 Control reports for the resource `arn` names, as the key/value pairs its
+/// `ListTagsForResource` answers them in (`Tags` of `Tag` elements, each a `Key` and a
+/// `Value`).
+async fn listed_tags(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    arn: &str,
+) -> Result<Vec<(String, String)>, Refusal> {
+    let answered = tagging_call(
+        ctx,
+        region,
+        "ListTagsForResource",
+        "GET",
+        &tags_uri(arn),
+        None,
+    )
+    .await?;
+    Ok(super::xml_entry_structures(&answered, TAGS, "Tag")
+        .into_iter()
+        .filter_map(|tag| {
+            let key = tag.get("Key").and_then(Value::as_str)?;
+            let value = tag.get("Value").and_then(Value::as_str).unwrap_or_default();
+            (!key.is_empty()).then(|| (key.to_string(), value.to_string()))
+        })
+        .collect())
+}
+
+/// The URI those three operations address one resource at, the ARN escaped as a single path
+/// segment so its own `:` and `/` reach the greedy label as ONE value rather than as extra URI
+/// structure.
+fn tags_uri(arn: &str) -> String {
+    format!("{VERSION_PATH}/{TAGS_SEGMENT}/{}", percent_encoded(arn))
+}
+
+/// That URI with the keys `UntagResource` is to drop as its query list — one parameter per key,
+/// which is how a list bound to a query string travels.
+fn untag_uri(arn: &str, keys: &[String]) -> String {
+    let parameters = keys
+        .iter()
+        .map(|key| format!("{TAG_KEYS_QUERY}={}", percent_encoded(key)))
+        .collect::<Vec<String>>()
+        .join("&");
+    format!("{}?{parameters}", tags_uri(arn))
+}
+
+/// One of this service's tagging calls, on the URI its own `@http` binding states.
+async fn tagging_call(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    operation: &str,
+    method: &'static str,
+    uri: &str,
+    body: Option<&str>,
+) -> Result<String, Refusal> {
+    call_rest_xml_named(
+        ctx,
+        S3_SIGNING_NAME,
+        region,
+        Some(operation),
+        method,
+        uri,
+        body,
+        &[(
+            ACCOUNT_ID_HEADER,
+            ::emulator_server::emulator_account_id().to_string(),
+        )],
+        &[],
+    )
+    .await
+    .map(|(document, _headers)| document)
 }
 
 /// The `NetworkOrigin` Amazon S3 Control reports for the access point named `name`, or `None`

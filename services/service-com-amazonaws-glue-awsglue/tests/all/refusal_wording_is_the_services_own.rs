@@ -328,10 +328,11 @@ const CHARACTERS_NOT_VALID: &str =
 /// highest a schema version is numbered with is refused with.
 const INVALID_NUMBER: &str = "Invalid Number. Parameter Name: Versions";
 
-/// A `TestConnection` of a kind the operation does not serve states the kind it DOES serve:
-/// fixed text echoing nothing of the request.
+/// A `TestConnection` whose INLINE definition states a kind the operation does not serve names
+/// that kind: the service's fixed text with the request's own `ConnectionType` appended, and
+/// nothing else of the request.
 #[tokio::test]
-async fn a_test_of_an_unsupported_kind_states_the_kind_it_serves() {
+async fn a_test_of_an_unsupported_kind_names_the_kind_it_was_asked_for() {
     let router = emulator();
 
     for connection_type in LEGACY_CONNECTION_TYPES {
@@ -348,12 +349,13 @@ async fn a_test_of_an_unsupported_kind_states_the_kind_it_serves() {
         )
         .await;
         assert!(
-            code.contains("ValidationException"),
-            "case {connection_type}: expected ValidationException, got {code}"
+            code.contains("InvalidInputException"),
+            "case {connection_type}: expected InvalidInputException, got {code}"
         );
         assert_eq!(
-            message, "TestConnection is only supported for the Unified Connections",
-            "case {connection_type}: expected AWS's sentence naming the kind it serves, got \
+            message,
+            format!("TestConnection is not supported for the ConnectionType: {connection_type}"),
+            "case {connection_type}: expected AWS's sentence naming the kind asked for, got \
              {message:?}"
         );
     }

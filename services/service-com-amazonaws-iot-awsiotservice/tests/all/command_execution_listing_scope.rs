@@ -652,18 +652,15 @@ async fn a_report_of_an_execution_nothing_is_stored_under_is_not_found() {
         "deleting through another account's ARN is refused on the target, got {deleted:?}"
     );
 
-    // A device of this account's own form the account holds nothing of is no device this
-    // removal may delete from, so it is refused on the ARN like any other.
+    // A device of this account's own form the account holds nothing of is still the caller's
+    // to address, so the removal is served and has nothing to remove.
     let deleted = emulator
         .delete_execution(absent_id, &thing_arn("scope-nobody-created"))
         .await;
     assert_eq!(
         (deleted.status, deleted.code()),
-        (
-            403,
-            "AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/"
-        ),
-        "deleting from a device the account holds nothing of is refused on the target, got \
+        (200, ""),
+        "deleting from a device the account holds nothing of leaves nothing to do, got \
          {deleted:?}"
     );
     // While the same removal against a device the account holds something of is served, and

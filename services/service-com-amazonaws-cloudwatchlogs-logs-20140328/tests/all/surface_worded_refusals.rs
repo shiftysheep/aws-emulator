@@ -544,8 +544,14 @@ async fn a_clause_about_a_collection_states_the_collection_that_was_submitted() 
     );
 
     // The bound ITSELF is inside the constraint: a request at the maximum is past this
-    // clause altogether and refused for the log groups it names instead.
-    let at_the_bound = &names[..MAX_LIVE_TAIL_GROUPS];
+    // clause altogether and refused for the log groups it names instead. A session names each
+    // group by its ARN ("Specify each log group by its ARN",
+    // `StartLiveTailRequest$logGroupIdentifiers`), so the identifiers at the bound are ARNs:
+    // what this asserts is that the collection's own clause is not what refused them.
+    let at_the_bound: Vec<String> = names[..MAX_LIVE_TAIL_GROUPS]
+        .iter()
+        .map(|name| group_arn(name))
+        .collect();
     let (code, message) = logs
         .refusal("StartLiveTail", &json!({"logGroupIdentifiers": at_the_bound}))
         .await;

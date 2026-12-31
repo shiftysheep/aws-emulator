@@ -88,21 +88,10 @@ async fn a_fleet_location_hosts_one_game_session_per_available_server_process() 
             location: Some("custom-anywhere-d"),
             capacity: 0,
         },
-        Case {
-            label: "Anywhere fleet carrying a runtime configuration",
-            request: {
-                let mut request = anywhere_fleet("anywhere-runtime", &["custom-anywhere-e"]);
-                request["RuntimeConfiguration"] = json!({
-                    "ServerProcesses": [{
-                        "LaunchPath": "/local/game/server",
-                        "ConcurrentExecutions": 4,
-                    }],
-                });
-                request
-            },
-            location: Some("custom-anywhere-e"),
-            capacity: 0,
-        },
+        // A runtime configuration is a MANAGED fleet's property, so an Anywhere create that
+        // states one is refused rather than stored
+        // (`anywhere_fleet_managed_only_fields.rs` asserts that refusal): there is no Anywhere
+        // row here that carries one.
         Case {
             label: "managed fleet, one process, home Region",
             request: managed_fleet("managed-one", 1, &[]),

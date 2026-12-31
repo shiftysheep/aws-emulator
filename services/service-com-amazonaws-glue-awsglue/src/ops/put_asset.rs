@@ -33,6 +33,13 @@
 //! was served with and writes nothing, and a different request under it is refused
 //! ([`crate::state::IdempotentWrites`]).
 //!
+//! The `Forms` map is keyed by the name of each form, which is the caller's own — except in the
+//! namespace the service reserves for the types and forms IT defines
+//! ([`crate::state::in_reserved_type_namespace`]): a form keyed there belongs to the service, so
+//! a put may carry it only as the form of the asset's own type, and any other such entry is
+//! refused as invalid input naming that key
+//! ([`crate::state::reserved_namespace_form_refusal`]) with nothing stored.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -276,6 +283,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // "The forms to set on the asset, keyed by FORM NAME": a form name qualified by the
+        // namespace the service reserves for the types and forms it defines itself
+        // (`crate::state::in_reserved_type_namespace`) names a form of the SERVICE's and not
+        // one its caller authors, so a request may carry it only as the form of the asset's
+        // own type — the key equal to the asset type this very request names — and any other
+        // such entry is refused with this operation's modelled client-input error
+        // (`crate::state::reserved_namespace_form_refusal`) before anything is resolved or
+        // stored. A name carrying no namespace is the caller's own whatever it spells, which
+        // is the only kind of form name a client can author.
+        //
+        // The entries are judged in form-name order, so a request carrying two the caller may
+        // not author is refused for one of them and not for whichever one a map walk reached
+        // first.
+        let mut form_names: Vec<&str> = input.forms.keys().map(String::as_str).collect();
+        form_names.sort_unstable();
+        for form_name in &form_names {
+            if let Some(message) = crate::state::reserved_namespace_form_refusal(
+                &asset_type_identifier,
+                form_name,
+            ) {
+                return Err(PutAssetErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
         }
 
         // "Each entry specifies the form type and its JSON content": the form type an entry

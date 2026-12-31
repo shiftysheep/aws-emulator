@@ -82,9 +82,10 @@ pub(crate) const DEFAULT_ACCESS_KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
 
 /// Long enough for the LONGEST span this emulator owes a clock move (the 5 s a change the
 /// service applies by deploying a domain's running cluster anew takes, the 3 s other work on
-/// a domain takes — its provisioning, an engine version upgrade of a domain whose cluster is
-/// not up, a service software deployment — and the 3 s a change to a service-managed VPC
-/// endpoint takes; every other span of this service is shorter) to have fallen due, so the
+/// a domain that already exists takes — an engine version upgrade of a domain whose cluster
+/// is not up, a service software deployment — the 3 s a change to a service-managed VPC
+/// endpoint takes, and the one readiness-poll interval a domain's own provisioning takes;
+/// every other span of this service is shorter) to have fallen due, so the
 /// next read materialises the settled record.
 pub(crate) const SETTLE_WAIT: Duration = Duration::from_millis(5_300);
 

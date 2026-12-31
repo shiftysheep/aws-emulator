@@ -30,6 +30,12 @@
 //! same value, which is what lets `VerifyCardValidationData` recompute what
 //! `GenerateCardValidationData` answered and compare the two, and no value is stored
 //! anywhere.
+//!
+//! The kinds also differ in the KEY they are computed under, which is what [`Family`] and
+//! [`required_mode`] state for both halves of the pair: a printed code is computed under the
+//! card verification key the card was personalised with, while a value the card computes per
+//! transaction may equally be computed under the EMV issuer master key a card's own key is
+//! derived from.
 
 use super::{decimalised, CVV2_SERVICE_CODE};
 use crate::ops::types::{CardGenerationAttributes, CardVerificationAttributes};
@@ -47,8 +53,13 @@ enum CardData<'a> {
         service_code: &'a str,
     },
     /// A value the card computes per transaction: the transaction's own fields, in the
-    /// order the attribute set's own shape lists them.
-    Transaction(Vec<&'a str>),
+    /// order the attribute set's own shape lists them, and the transaction COUNTER among
+    /// them — which every member of this family carries, and which the computation is
+    /// defined over whole ([`TRANSACTION_COUNTER_CHARACTERS`]).
+    Transaction {
+        fields: Vec<&'a str>,
+        counter: &'a str,
+    },
 }
 
 /// The card data value `attributes` names for `pan` under the card verification key
@@ -107,23 +118,32 @@ fn generation(attributes: &CardGenerationAttributes) -> CardData<'_> {
             expiry_date: &set.card_expiry_date,
             service_code: &set.service_code,
         },
-        CardGenerationAttributes::CardHolderVerificationValue(set) => CardData::Transaction(vec![
-            &set.unpredictable_number,
-            &set.pan_sequence_number,
-            &set.application_transaction_counter,
-        ]),
-        CardGenerationAttributes::DynamicCardVerificationCode(set) => CardData::Transaction(vec![
-            &set.unpredictable_number,
-            &set.pan_sequence_number,
-            &set.application_transaction_counter,
-            &set.track_data,
-        ]),
-        CardGenerationAttributes::DynamicCardVerificationValue(set) => CardData::Transaction(vec![
-            &set.pan_sequence_number,
-            &set.card_expiry_date,
-            &set.service_code,
-            &set.application_transaction_counter,
-        ]),
+        CardGenerationAttributes::CardHolderVerificationValue(set) => CardData::Transaction {
+            fields: vec![
+                &set.unpredictable_number,
+                &set.pan_sequence_number,
+                &set.application_transaction_counter,
+            ],
+            counter: &set.application_transaction_counter,
+        },
+        CardGenerationAttributes::DynamicCardVerificationCode(set) => CardData::Transaction {
+            fields: vec![
+                &set.unpredictable_number,
+                &set.pan_sequence_number,
+                &set.application_transaction_counter,
+                &set.track_data,
+            ],
+            counter: &set.application_transaction_counter,
+        },
+        CardGenerationAttributes::DynamicCardVerificationValue(set) => CardData::Transaction {
+            fields: vec![
+                &set.pan_sequence_number,
+                &set.card_expiry_date,
+                &set.service_code,
+                &set.application_transaction_counter,
+            ],
+            counter: &set.application_transaction_counter,
+        },
     }
 }
 
@@ -149,33 +169,41 @@ fn verification(attributes: &CardVerificationAttributes) -> CardData<'_> {
             expiry_date: &set.card_expiry_date,
             service_code: &set.service_code,
         },
-        CardVerificationAttributes::CardHolderVerificationValue(set) => {
-            CardData::Transaction(vec![
+        CardVerificationAttributes::CardHolderVerificationValue(set) => CardData::Transaction {
+            fields: vec![
                 &set.unpredictable_number,
                 &set.pan_sequence_number,
                 &set.application_transaction_counter,
-            ])
-        }
-        CardVerificationAttributes::DynamicCardVerificationCode(set) => CardData::Transaction(vec![
-            &set.unpredictable_number,
-            &set.pan_sequence_number,
-            &set.application_transaction_counter,
-            &set.track_data,
-        ]),
-        CardVerificationAttributes::DynamicCardVerificationValue(set) => {
-            CardData::Transaction(vec![
+            ],
+            counter: &set.application_transaction_counter,
+        },
+        CardVerificationAttributes::DynamicCardVerificationCode(set) => CardData::Transaction {
+            fields: vec![
+                &set.unpredictable_number,
+                &set.pan_sequence_number,
+                &set.application_transaction_counter,
+                &set.track_data,
+            ],
+            counter: &set.application_transaction_counter,
+        },
+        CardVerificationAttributes::DynamicCardVerificationValue(set) => CardData::Transaction {
+            fields: vec![
                 &set.pan_sequence_number,
                 &set.card_expiry_date,
                 &set.service_code,
                 &set.application_transaction_counter,
-            ])
-        }
+            ],
+            counter: &set.application_transaction_counter,
+        },
         CardVerificationAttributes::DiscoverDynamicCardVerificationCode(set) => {
-            CardData::Transaction(vec![
-                &set.card_expiry_date,
-                &set.unpredictable_number,
-                &set.application_transaction_counter,
-            ])
+            CardData::Transaction {
+                fields: vec![
+                    &set.card_expiry_date,
+                    &set.unpredictable_number,
+                    &set.application_transaction_counter,
+                ],
+                counter: &set.application_transaction_counter,
+            }
         }
     }
 }
@@ -183,6 +211,82 @@ fn verification(attributes: &CardVerificationAttributes) -> CardData<'_> {
 /// The service code of an attribute set that carries none: the card data block then
 /// carries the account number and the expiry date and nothing else.
 const NO_SERVICE_CODE: &str = "";
+
+/// Which of the two card data computations an attribute set names, as the key a request
+/// runs under is judged by.
+///
+/// The distinction is the one this module is built on: a code PRINTED on the card is
+/// computed under the card verification key the card was personalised with, while a value
+/// the card computes PER TRANSACTION is computed under a key the CARD holds — one derived
+/// from the issuer's master key — so the two families admit different `KeyUsage` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    /// A code printed on the card: a card verification value or an Amex security code.
+    Printed,
+    /// A value the card computes per transaction: a dynamic card verification value or
+    /// code, or a cardholder verification value.
+    Transaction,
+}
+
+/// Which half of the generate/verify pair is asking, which is the only thing that differs
+/// between the two in what they require of a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    /// `GenerateCardValidationData`.
+    Generate,
+    /// `VerifyCardValidationData`.
+    Verify,
+}
+
+/// The family the generation attributes `attributes` name.
+#[must_use]
+pub fn generation_family(attributes: &CardGenerationAttributes) -> Family {
+    family(&generation(attributes))
+}
+
+/// The family the verification attributes `attributes` name.
+#[must_use]
+pub fn verification_family(attributes: &CardVerificationAttributes) -> Family {
+    family(&verification(attributes))
+}
+
+/// The family one already-read attribute set belongs to, so the classification and the
+/// computation are read off the SAME match over the modelled union and cannot disagree.
+fn family(data: &CardData<'_>) -> Family {
+    match data {
+        CardData::Printed { .. } => Family::Printed,
+        CardData::Transaction { .. } => Family::Transaction,
+    }
+}
+
+/// The mode of use the key a card data computation runs under has to carry, or `None` when
+/// that key's `KeyUsage` computes no value of this family at all.
+///
+/// Two usages compute card data, and which of them a request may name is what the family
+/// decides:
+///
+/// * the TR-31 card verification key (`KEY_USAGE_CARD_VERIFICATION`) is the key both
+///   families' values are computed under directly — "To begin this operation, a CVK (Card
+///   Verification Key) encryption key is required" — and the half that is asking names the
+///   mode: Generate for the generating half, Verify for the verifying one ("The
+///   KeyModesOfUse should be set to Generate and Verify for a CVK encryption key");
+/// * the EMV issuer master key for other computations (`KEY_USAGE_EMV_OTHER`) is the key a
+///   value the CARD computes per transaction is derived from, so it serves the transaction
+///   family alone, and it is used to DERIVE a key rather than to generate or verify one —
+///   the mode an issuer master key carries on every operation of this service.
+#[must_use]
+pub fn required_mode(family: Family, key_usage: &str, half: Half) -> Option<&'static str> {
+    match key_usage {
+        crate::state::KEY_USAGE_CARD_VERIFICATION => Some(match half {
+            Half::Generate => crate::state::MODE_GENERATE,
+            Half::Verify => crate::state::MODE_VERIFY,
+        }),
+        crate::state::KEY_USAGE_EMV_OTHER if family == Family::Transaction => {
+            Some(crate::state::MODE_DERIVE_KEY)
+        }
+        _ => None,
+    }
+}
 
 /// The value `data` computes to under the key, by the computation its own kind names.
 fn value(
@@ -204,8 +308,32 @@ fn value(
             service_code,
             length,
         ),
-        CardData::Transaction(fields) => transaction(key_algorithm, material, pan, fields, length),
+        CardData::Transaction { fields, counter } => {
+            whole_transaction_counter(counter)?;
+            transaction(key_algorithm, material, pan, fields, length)
+        }
     }
+}
+
+/// The number of hexadecimal characters the transaction counter a per-transaction value is
+/// computed over carries: the two bytes of the EMV application transaction counter.
+///
+/// The `HexLengthBetween2And4` the card data families target admits a shorter value, but the
+/// computation is defined over the WHOLE counter — which is the length the model pins every
+/// other `ApplicationTransactionCounter` of this service to (`HexLengthEquals4`, on the EMV
+/// derivations, `smithy_query(query="shape",shape="SessionKeyMastercard")`) — so a shorter
+/// one is refused rather than padded out to it.
+const TRANSACTION_COUNTER_CHARACTERS: usize = 4;
+
+/// Refuse a transaction counter that is not the whole counter the computation runs over,
+/// naming the member and the length it has to carry.
+fn whole_transaction_counter(counter: &str) -> Result<(), String> {
+    if counter.chars().count() == TRANSACTION_COUNTER_CHARACTERS {
+        return Ok(());
+    }
+    Err(format!(
+        "ApplicationTransactionCounter should be of length {TRANSACTION_COUNTER_CHARACTERS}."
+    ))
 }
 
 /// The per-transaction value of `pan` and `fields` under `material`, `length` digits

@@ -65,8 +65,10 @@ const HANDLER_MODULE: &str = "lambda_function.py";
 const HANDLER: &str = "lambda_function.lambda_handler";
 
 /// The `DurableConfig$ExecutionTimeout` every function here runs under, in seconds: far
-/// longer than any row's wait, so nothing times out.
-const EXECUTION_TIMEOUT: u64 = 3_600;
+/// longer than any row's wait, so nothing times out, and inside the span one invocation of a
+/// function may run — a version whose execution may outlast that span takes asynchronous
+/// invocations only, and every row here invokes synchronously.
+const EXECUTION_TIMEOUT: u64 = 900;
 
 /// The function `Timeout`, in seconds: longer than any row's wait, so no run is cut off.
 const FUNCTION_TIMEOUT: u64 = 30;
@@ -989,18 +991,20 @@ async fn an_applied_checkpoint_records_its_updates_and_rotates_the_token() {
         AppliedCase {
             case: "a step that succeeded, carrying its result",
             updates: json!([
+                { "Id": "step-1", "Type": "STEP", "Action": "START" },
                 { "Id": "step-1", "Type": "STEP", "Action": "SUCCEED",
                   "Payload": "{\"charged\":true}" },
             ]),
-            appended: vec![EVENT_STEP_SUCCEEDED],
+            appended: vec![EVENT_STEP_STARTED, EVENT_STEP_SUCCEEDED],
         },
         AppliedCase {
             case: "a step that failed, carrying its error",
             updates: json!([
+                { "Id": "step-1", "Type": "STEP", "Action": "START" },
                 { "Id": "step-1", "Type": "STEP", "Action": "FAIL",
                   "Error": { "ErrorType": "ValueError", "ErrorMessage": "no funds" } },
             ]),
-            appended: vec![EVENT_STEP_FAILED],
+            appended: vec![EVENT_STEP_STARTED, EVENT_STEP_FAILED],
         },
         AppliedCase {
             case: "a whole wait: the one that began and the one that elapsed",
@@ -1015,10 +1019,12 @@ async fn an_applied_checkpoint_records_its_updates_and_rotates_the_token() {
         AppliedCase {
             case: "a wait that was cancelled",
             updates: json!([
+                { "Id": "wait-1", "Type": "WAIT", "Action": "START",
+                  "WaitOptions": { "WaitSeconds": 30 } },
                 { "Id": "wait-1", "Type": "WAIT", "Action": "CANCEL",
                   "Error": { "ErrorType": "Cancelled", "ErrorMessage": "the wait was cut off" } },
             ]),
-            appended: vec![EVENT_WAIT_CANCELLED],
+            appended: vec![EVENT_WAIT_STARTED, EVENT_WAIT_CANCELLED],
         },
         AppliedCase {
             case: "a child context that started and succeeded",

@@ -17,13 +17,16 @@
 //!
 //! "Object Lock works only in versioned buckets" (Amazon S3 User Guide, *Using S3 Object
 //! Lock*), so a call addressed to a bucket whose versioning status is not `Enabled` is
-//! refused 409 [`crate::state::INVALID_BUCKET_STATE_CODE`] and nothing is written; a
-//! configuration that does not describe a rule at all — "the DefaultRetention settings
-//! require both a mode and a period … can be either Days or Years but you must select one" —
-//! is a document that does not validate against the published schema, which is
+//! refused 409 [`crate::state::INVALID_BUCKET_STATE_CODE`] and nothing is written; a document
+//! the published schema does not accept — a period stated in both units at once, or one
+//! without the mode it runs in ("the DefaultRetention settings require both a mode and a
+//! period … can be either Days or Years but you must select one") — is
 //! [`crate::state::MALFORMED_XML_CODE`] (HTTP 400), while a document that DOES validate and
-//! carries a period the rule cannot use — a count that is not positive — is refused for that
-//! argument ([`crate::state::INVALID_ARGUMENT_CODE`], HTTP 400).
+//! whose values cannot be carried out is refused for what is wrong with them: a count that is
+//! not positive is the argument's own refusal ([`crate::state::INVALID_ARGUMENT_CODE`], HTTP
+//! 400), and a `DefaultRetention` that configures NOTHING — neither a fixed retention nor a
+//! default event hold — is [`crate::state::INVALID_REQUEST_CODE`] (HTTP 400) under
+//! [`crate::state::DEFAULT_RETENTION_WITHOUT_A_SETTING_MESSAGE`].
 //!
 //! The rule's other half is its `DefaultEventHold`: "the default event hold duration to be
 //! applied to new objects placed in the specified bucket. When configured, new objects will
@@ -369,12 +372,19 @@ fn object_lock_rule_of(
         // (`DefaultRetention$Days` and `$Years`), so half of that pair describes no default
         // retention.
         (None, Some(_), _) => return Err(malformed_xml()),
-        // A mode with neither a period nor a default event hold configures nothing: "must be
-        // used with either Days or Years" (`DefaultRetention$Mode`).
-        (Some(_), None, None) => return Err(malformed_xml()),
-        // And a container naming nothing at all is not a rule either, the way a `Rule`
-        // naming no container is not.
-        (None, None, None) => return Err(malformed_xml()),
+        // A container that configures NOTHING — a mode with neither a period nor a default
+        // event hold ("must be used with either Days or Years", `DefaultRetention$Mode`), and
+        // one naming nothing at all. Every element such a document carries is one the schema
+        // declares, so the document VALIDATES and what cannot be carried out is the
+        // combination of values in it: the semantic refusal
+        // ([`crate::state::DEFAULT_RETENTION_WITHOUT_A_SETTING_MESSAGE`]), not the schema one.
+        (Some(_), None, None) | (None, None, None) => {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::DEFAULT_RETENTION_WITHOUT_A_SETTING_MESSAGE,
+            ))
+        }
         // What is left describes a rule: a mode with its period, a mode with the default
         // event hold its locks run in — the hold carries its own duration, so no period is
         // required beside it — or a default event hold alone.

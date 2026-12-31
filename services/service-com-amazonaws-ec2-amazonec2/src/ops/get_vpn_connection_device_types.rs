@@ -293,6 +293,10 @@ const VPN_CONNECTION_DEVICE_CATALOG: &[(&str, &str, &str)] = &[
     ("Cisco Systems, Inc.", "ISR", "IOS 12.4+"),
     ("Fortinet", "Fortigate 40+ Series", "FortiOS 4.0+"),
     ("Fortinet", "Fortigate 40+ Series", "FortiOS 6.4.4+"),
+    // The vendor-agnostic entry the guide publishes beside the named devices: a generic
+    // configuration file, for a device whose vendor the guide covers no example for. It is one
+    // row of the same list, so it is reported like every other device.
+    ("Generic", "Generic", "Vendor Agnostic"),
     ("H3C", "MSR", "Comware 7"),
     ("Juniper", "J-Series", "JunOS 9.5+"),
     ("Juniper", "SRX", "JunOS 11.0+"),

@@ -41,7 +41,7 @@ use crate::parameter_store::{call_in_region, error_code, error_message, REGION};
 /// A router with Systems Manager, Amazon EC2 and IAM mounted on ONE shared engine, the way the
 /// assembled router mounts them: the resources a step tags are Amazon EC2's, the node a command
 /// runs on is a managed node derived from all three, and the automation is this service's.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Signatures are not what this suite is about; the router still reads the SigV4 credential
@@ -61,16 +61,17 @@ fn emulator() -> MultiServiceRouter {
 
 /// The `AutomationExecutionStatus` values an execution never leaves again
 /// (`smithy_query(query="shape",shape="AutomationExecutionStatus")`).
-const TERMINAL_STATUSES: &[&str] = &["Success", "TimedOut", "Failed", "Cancelled", "Exited"];
+pub(crate) const TERMINAL_STATUSES: &[&str] =
+    &["Success", "TimedOut", "Failed", "Cancelled", "Exited"];
 
 /// A string member of a body.
-fn text(body: &Value, member: &str) -> String {
+pub(crate) fn text(body: &Value, member: &str) -> String {
     body[member].as_str().unwrap_or("<unset>").to_string()
 }
 
 /// Create the Automation runbook `name` with `content`, as the status and body the create
 /// answered — asserted by the caller, because one case here is about a create being REFUSED.
-async fn create_runbook(
+pub(crate) async fn create_runbook(
     router: &MultiServiceRouter,
     name: &str,
     content: &Value,
@@ -89,7 +90,7 @@ async fn create_runbook(
 }
 
 /// Start the runbook `name` and answer the execution id it minted.
-async fn start(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+pub(crate) async fn start(router: &MultiServiceRouter, case: &str, name: &str) -> String {
     let (status, started) = call_in_region(
         router,
         REGION,
@@ -110,7 +111,7 @@ async fn start(router: &MultiServiceRouter, case: &str, name: &str) -> String {
 /// Nothing here moves a stored instant: the pickup the start owes and the span a command's
 /// invocation settles in are the service's own, so the loop looks again for the CONDITION — a
 /// terminal status — until [`DEADLINE`] passes.
-async fn at_rest(router: &MultiServiceRouter, case: &str, execution_id: &str) -> Value {
+pub(crate) async fn at_rest(router: &MultiServiceRouter, case: &str, execution_id: &str) -> Value {
     let until = Instant::now() + DEADLINE;
     loop {
         let (status, answered) = call_in_region(
@@ -139,7 +140,7 @@ async fn at_rest(router: &MultiServiceRouter, case: &str, execution_id: &str) ->
 }
 
 /// One step of an execution, by name.
-fn step(execution: &Value, name: &str) -> Value {
+pub(crate) fn step(execution: &Value, name: &str) -> Value {
     execution["StepExecutions"]
         .as_array()
         .and_then(|steps| {
@@ -152,7 +153,7 @@ fn step(execution: &Value, name: &str) -> Value {
 }
 
 /// A one-step runbook declaring `action` with `inputs`.
-fn one_step(action: &str, inputs: Value) -> Value {
+pub(crate) fn one_step(action: &str, inputs: Value) -> Value {
     json!({
         "schemaVersion": "0.3",
         "description": "one step",
@@ -161,7 +162,11 @@ fn one_step(action: &str, inputs: Value) -> Value {
 }
 
 /// The VPC and the security group of it this suite tags, as their ids.
-async fn network(router: &MultiServiceRouter, case: &str, cidr: &str) -> (String, String) {
+pub(crate) async fn network(
+    router: &MultiServiceRouter,
+    case: &str,
+    cidr: &str,
+) -> (String, String) {
     let (status, created) = ec2(router, REGION, "CreateVpc", &[("CidrBlock", cidr)]).await;
     assert_eq!(
         status, 200,
@@ -190,7 +195,11 @@ async fn network(router: &MultiServiceRouter, case: &str, cidr: &str) -> (String
 }
 
 /// The tags Amazon EC2 itself reports on `resource`, as `(key, value)` pairs.
-async fn ec2_tags(router: &MultiServiceRouter, case: &str, resource: &str) -> Vec<(String, String)> {
+pub(crate) async fn ec2_tags(
+    router: &MultiServiceRouter,
+    case: &str,
+    resource: &str,
+) -> Vec<(String, String)> {
     let (status, described) = ec2(
         router,
         REGION,

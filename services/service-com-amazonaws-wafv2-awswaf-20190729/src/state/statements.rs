@@ -466,7 +466,8 @@ pub fn supports_pre_parse_text_transformations(field_to_match: &FieldToMatch) ->
 /// A `ManagedRuleGroupConfig` is "additional information that's used by a managed rule
 /// group", and a setting of one whose own documentation states which of its members may
 /// be set is the same judgement every other one-of of this service gets
-/// ([`EXACTLY_ONE_VALUE_REASON`]): the AI security rule group's `BedrockGuardrails` is
+/// ([`EXACTLY_ONE_CONDITION_REQUIRED_REASON`]): the AI security rule group's
+/// `BedrockGuardrails` is
 /// "specify exactly one of the following settings: `Disable`, `ProtectRequestOnly`, or
 /// `ProtectRequestAndResponse`"
 /// (`smithy_query(query="shape",shape="BedrockGuardrails")`), so a configuration naming
@@ -497,7 +498,7 @@ fn managed_rule_group_config_refusal(
             invalid_parameter_exception(
                 FIELD_BEDROCK_GUARDRAILS,
                 PARAMETER_BEDROCK_GUARDRAILS,
-                EXACTLY_ONE_VALUE_REASON,
+                EXACTLY_ONE_CONDITION_REQUIRED_REASON,
             )
         })
 }
@@ -530,6 +531,9 @@ fn managed_rule_group_config_refusal(
 /// * a `ManagedRuleGroupStatement$ManagedRuleGroupConfigs` entry whose own one-of
 ///   setting names none or several of its alternatives
 ///   ([`managed_rule_group_config_refusal`]).
+/// * a `ManagedRuleGroupStatement` that runs a group it carries no configuration for,
+///   or whose anti-DDoS client-side action is configured outside the bounds that
+///   setting takes ([`managed_rule_group_configuration_refusal`]).
 /// * a `ByteMatchStatement` whose `SearchString` is not one its `PositionalConstraint`
 ///   can search for ([`byte_match_search_string_refusal`]).
 /// * a statement inspecting a request component whose MATCH PATTERN names other than
@@ -587,6 +591,13 @@ pub fn statement_settings_refusal(rules: &[Rule]) -> Option<WAFInvalidParameterE
                 .as_deref()
                 .and_then(|managed| managed.managed_rule_group_configs.as_deref())
                 .and_then(managed_rule_group_config_refusal)
+            {
+                return Some(refusal);
+            }
+            if let Some(refusal) = statement
+                .managed_rule_group_statement
+                .as_deref()
+                .and_then(managed_rule_group_configuration_refusal)
             {
                 return Some(refusal);
             }

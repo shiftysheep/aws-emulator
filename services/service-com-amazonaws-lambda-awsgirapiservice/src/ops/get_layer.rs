@@ -207,15 +207,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // "If the layer name has versions but no layer resource, `GetLayer` returns
         // `ResourceNotFoundException`" — so a record holding no layer resource is a layer
-        // this account does not hold, answered the canonical sentence every other read of an
-        // absent resource of this service answers.
+        // this account does not hold, answered the sentence that NAMES the layer the request
+        // asked about (`crate::state::layer_not_found_message`), which is the same answer a
+        // layer whose deletion the clock has already completed gets.
         store
             .layer_at(&region, &name, now)
             .and_then(|record| record.resource_detail())
             .ok_or_else(|| {
                 GetLayerErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     r#type: None,
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    message: Some(crate::state::layer_not_found_message(
+                        &crate::state::layer_arn(&region, &name),
+                    )),
                 })
                 .into()
             })

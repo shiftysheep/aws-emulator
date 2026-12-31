@@ -60,6 +60,11 @@ pub struct AnsweredCheckpoint {
     /// The `CheckpointToken` it was answered with, and none for a checkpoint that closed the
     /// execution's history and so left no token for a next one.
     pub checkpoint_token: Option<String>,
+    /// The `NewExecutionState$Operations` it was answered with, which the repeat is answered
+    /// again: the whole answer is replayed, because a duplicate request is "handled" by being
+    /// told what the request it duplicates was told rather than by being told about an effect
+    /// it did not have.
+    pub operations: Vec<crate::ops::Operation>,
 }
 
 /// The model's `CheckpointToken` pattern: the base64 text a minted token is
@@ -147,25 +152,27 @@ impl DurableExecutionRecord {
     /// What the checkpoint `client_token` identified was answered, when that request was
     /// answered inside the idempotency window ending at `now`.
     ///
-    /// The answer is the `CheckpointToken` the first request of that client token was
-    /// answered with, which the duplicate is answered again: the inner `Option` is that
-    /// token, absent for a checkpoint that left none.
+    /// The answer is the whole answer the first request of that client token was given — the
+    /// `CheckpointToken` it was answered with, absent for a checkpoint that left none, and the
+    /// operations it reported as updated — which the duplicate is answered again.
     #[must_use]
     pub fn answered_checkpoint(
         &self,
         client_token: &str,
         now: SystemTime,
-    ) -> Option<Option<String>> {
+    ) -> Option<(Option<String>, Vec<crate::ops::Operation>)> {
         let answered = self.answered_checkpoint.as_ref()?;
         if answered.client_token != client_token {
             return None;
         }
         let elapsed = now.duration_since(answered.at).unwrap_or_default();
-        (elapsed <= CHECKPOINT_IDEMPOTENCY_WINDOW).then(|| answered.checkpoint_token.clone())
+        (elapsed <= CHECKPOINT_IDEMPOTENCY_WINDOW)
+            .then(|| (answered.checkpoint_token.clone(), answered.operations.clone()))
     }
 
     /// Remember that the checkpoint `client_token` identified was answered `checkpoint_token`
-    /// at `now`, so a duplicate request inside the window is answered the same thing.
+    /// and `operations` at `now`, so a duplicate request inside the window is answered the same
+    /// thing.
     ///
     /// Only ONE checkpoint is remembered per execution: the window is bounded, and a client
     /// retries the checkpoint it has not yet been answered rather than an older one, so the
@@ -174,12 +181,14 @@ impl DurableExecutionRecord {
         &mut self,
         client_token: &str,
         checkpoint_token: Option<String>,
+        operations: Vec<crate::ops::Operation>,
         now: SystemTime,
     ) {
         self.answered_checkpoint = Some(AnsweredCheckpoint {
             client_token: client_token.to_string(),
             at: now,
             checkpoint_token,
+            operations,
         });
     }
 }

@@ -26,7 +26,11 @@
 //! `RoutingBoundary` reports back the boundary the matrix was evaluated under: the geometry
 //! that bounded it (an `AutoCircle` request reported as the `Circle` it derived), and the
 //! `Unbounded` boolean carrying the value that applied — `false` beside a geometry, `true`
-//! where nothing bounded the area — rather than left absent.
+//! where nothing bounded the area — rather than left absent. The circle an `AutoCircle`
+//! derives is the ORIGINS' own circle: centred on them, taking in the furthest of them under
+//! `MaxRadius`, with `Margin` added to the circle it REPORTS as the leeway the routing is
+//! given — so a waypoint that circle does not take in is out of the routing boundary and
+//! every pair with that endpoint is answered `OutOfBounds` ([`resolve_geometry`]).
 //!
 //! `Exclude` answers 501: a country exclusion is "strictly excluded" and no road of the
 //! model carries the country it is in. So do `Avoid.Areas` and
@@ -318,6 +322,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         state::check_travel_mode_options(travel_mode.as_model(), &permitted, &declared)
             .map_err(|(member, message)| invalid(&member, message))?;
+        // A truck's dimensions are bounded by the MEMBERS that carry them rather than by
+        // the wide `DimensionCentimeters` they target, so the service boundary passes a
+        // value outside them and this handler is where that bound is applied — before any
+        // cell is costed ([`state::member_bounds::check_truck_dimensions`]).
+        if let Some(truck) = input
+            .travel_mode_options
+            .as_ref()
+            .and_then(|options| options.truck.as_ref())
+        {
+            state::member_bounds::check_truck_dimensions(state::member_bounds::TruckDimensionsCm {
+                height: truck.height,
+                // The member this operation's truck block does not declare.
+                height_above_first_axle: None,
+                length: truck.length,
+                width: truck.width,
+            })
+            .map_err(|(member, message)| invalid(&member, message))?;
+        }
         // WHO the matrix is costed for: the selected mode, under the maximum speed its own
         // option block states for it. The cells of a matrix asked for under a stated
         // maximum are the cells of journeys made at no more than it.
@@ -351,7 +373,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let (boundary, reported_boundary) = resolve_boundary(&input, &origins, &destinations)?;
+        let (boundary, reported_boundary) = resolve_boundary(&input, &origins)?;
         check_matrix_size(&boundary, origins.len(), destinations.len())?;
 
         let state_handle =
@@ -479,7 +501,7 @@ fn refused(code: &str) -> RouteMatrixEntry {
 fn invalid(member: &str, message: String) -> CalculateRouteMatrixError {
     CalculateRouteMatrixErrorModeled::ValidationException(ValidationException {
         message: message.clone(),
-        reason: "FieldValidationFailed".to_string(),
+        reason: crate::state::REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: vec![ValidationExceptionField {
             name: member.to_string(),
             message,
@@ -561,6 +583,15 @@ fn stated_traveller(
 /// Documented upper bound on the radius of a routing boundary circle and on the
 /// `AutoCircle` margin plus maximum radius, in metres.
 const MAX_BOUNDARY_RADIUS_M: f64 = 200_000.0;
+
+/// The range each `AutoCircle` member declares for ITSELF — `@range 0..200000` on both
+/// `Margin` and `MaxRadius`
+/// (`smithy_query(query="shape", shape="com.amazonaws.georoutes#RouteMatrixAutoCircle")`).
+///
+/// A rule of its own, stated by its own literal: that it shares a number with the composite
+/// ceiling above is a coincidence of today's model, and a change to either rule must not move
+/// the other.
+const AUTO_CIRCLE_BOUNDS_M: (f64, f64) = (0.0, 200_000.0);
 
 /// Documented matrix limits: `RoutingBoundary.Geometry` allows 500 origins, 500
 /// destinations and 160,000 pairs; `RoutingBoundary.Unbounded` allows 15 origins, 100
@@ -649,7 +680,6 @@ fn point_in_ring(position: Position, ring: &[Position]) -> bool {
 fn resolve_boundary(
     input: &CalculateRouteMatrixInput,
     origins: &[Position],
-    destinations: &[Position],
 ) -> Result<(Boundary, RouteMatrixBoundary), CalculateRouteMatrixError> {
     let Some(requested) = input.routing_boundary.as_ref() else {
         return Ok((Boundary::Unbounded, unbounded_boundary()));
@@ -667,7 +697,7 @@ fn resolve_boundary(
             "RoutingBoundary must set Geometry when Unbounded is false".to_string(),
         )),
         (None, _) => Ok((Boundary::Unbounded, unbounded_boundary())),
-        (Some(geometry), false) => resolve_geometry(geometry, origins, destinations),
+        (Some(geometry), false) => resolve_geometry(geometry, origins),
     }
 }
 
@@ -698,7 +728,6 @@ fn bounded_boundary(geometry: RouteMatrixBoundaryGeometry) -> RouteMatrixBoundar
 fn resolve_geometry(
     geometry: &RouteMatrixBoundaryGeometry,
     origins: &[Position],
-    destinations: &[Position],
 ) -> Result<(Boundary, RouteMatrixBoundary), CalculateRouteMatrixError> {
     let set = usize::from(geometry.auto_circle.is_some())
         + usize::from(geometry.circle.is_some())
@@ -714,29 +743,64 @@ fn resolve_geometry(
     }
 
     if let Some(auto) = &geometry.auto_circle {
+        // Each of the two members carries its OWN `@range 0..200000`
+        // (`smithy_query(query="shape", shape="com.amazonaws.georoutes#RouteMatrixAutoCircle")`),
+        // narrower than the range of the `DistanceMeters` shape they target, so the
+        // generated schema the boundary walk validates against does not carry it: a value
+        // past the member's own maximum reaches this handler and is refused HERE, by the
+        // member the model declares that bound on, exactly as the boundary states a bound it
+        // does carry. The composite rule below is a different rule and is checked after.
+        for (member, value) in [
+            ("Margin", auto.margin),
+            ("MaxRadius", auto.max_radius),
+        ] {
+            let member = format!("RoutingBoundary.Geometry.AutoCircle.{member}");
+            state::check_range(&member, AUTO_CIRCLE_BOUNDS_M, value as f64)
+                .map_err(|message| invalid(&member, message))?;
+        }
         let (margin, max_radius) = (auto.margin.max(0) as f64, auto.max_radius.max(0) as f64);
         if margin + max_radius > MAX_BOUNDARY_RADIUS_M {
             return Err(invalid(
                 "RoutingBoundary.Geometry.AutoCircle",
+                // The documented rule on the pair, stated as the rule rather than as a
+                // complaint about the request: it quotes none of the submitted values back.
                 format!(
-                    "the total of MaxRadius and Margin must be less than or equal to {MAX_BOUNDARY_RADIUS_M} meters; got {}",
-                    margin + max_radius
+                    "The total of MaxRadius and Margin must be less than or equal to {MAX_BOUNDARY_RADIUS_M:.0} meters."
                 ),
             ));
         }
-        let waypoints: Vec<Position> = origins.iter().chain(destinations.iter()).copied().collect();
-        let center = centroid(&waypoints);
-        // The circle that "best attempts to include most waypoints": the one around their
-        // centroid that reaches the furthest of them, clamped to MaxRadius, plus Margin —
-        // and never past the documented maximum radius of a routing boundary circle.
-        let reach = waypoints
+        // The circle the `AutoCircle` settings define, derived from the side of the matrix
+        // the journeys START at: its centre is the centre of the `Origins` and it takes in
+        // the furthest of them, held down to `MaxRadius` where the request stated one —
+        // "the maximum radius ... that the auto-defined Circle boundary should have, BEFORE
+        // the Margin distance is added to the circle".
+        //
+        // `Margin` is then added to the circle that is REPORTED, and is not area the
+        // waypoints may spread into: it is "the minimal distance, in meters, between any
+        // waypoint and the perimeter of the circle auto-defined for the boundary ... so that
+        // the routing has enough leeway to travel from one waypoint to another optimally
+        // without conflicting with the routing boundary" — leeway for the ROUTE, kept
+        // between the waypoints and the perimeter. So a waypoint the circle itself does not
+        // take in is out of the routing boundary however wide the margin around it is, which
+        // is what "any waypoints outside of the auto-defined Circle boundary will be
+        // considered out of the routing boundary, which results in a route matrix entry
+        // error" describes.
+        let center = centroid(origins);
+        let reach = origins
             .iter()
-            .map(|waypoint| state::haversine_m(center, *waypoint))
+            .map(|origin| state::haversine_m(center, *origin))
             .fold(0.0_f64, f64::max);
-        let radius_m = (if max_radius > 0.0 { reach.min(max_radius) } else { reach } + margin)
-            .min(MAX_BOUNDARY_RADIUS_M);
+        let taken_in_m = if max_radius > 0.0 {
+            reach.min(max_radius)
+        } else {
+            reach
+        };
+        let radius_m = (taken_in_m + margin).min(MAX_BOUNDARY_RADIUS_M);
         return Ok((
-            Boundary::Circle { center, radius_m },
+            Boundary::Circle {
+                center,
+                radius_m: taken_in_m,
+            },
             bounded_boundary(RouteMatrixBoundaryGeometry {
                 auto_circle: None,
                 circle: Some(Circle {
@@ -864,8 +928,7 @@ fn resolve_geometry(
     ))
 }
 
-/// The mean of a set of positions. Empty is unreachable (the model pins both lists
-/// non-empty) and answers the null island rather than a NaN.
+/// The mean of a set of positions. Empty answers the null island rather than a NaN.
 fn centroid(positions: &[Position]) -> Position {
     if positions.is_empty() {
         return [0.0, 0.0];

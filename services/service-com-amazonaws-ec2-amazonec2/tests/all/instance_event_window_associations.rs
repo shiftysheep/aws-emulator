@@ -352,7 +352,9 @@ fn rows(instances: &[String], hosts: &[String]) -> Vec<Row> {
         },
         Row {
             case: "two instance tags".to_string(),
-            associate: Target::of_tags(&[("Name", "web"), ("Team", "payments")]),
+            // A tag belongs to ONE window, so the rows that associate tags name tags of their
+            // own rather than sharing one with the row above.
+            associate: Target::of_tags(&[("Service", "web"), ("Team", "payments")]),
         },
         Row {
             // A tag key with no value selects by key alone, so the empty value is a shape of
@@ -884,7 +886,9 @@ enum Kind {
 }
 
 /// The three tag targets the [`Kind::Tags`] rows select by. Each carries a key of its own, so
-/// each is a target of its own under the key/value pair a tag target is compared by.
+/// each is a target of its own under the key/value pair a tag target is compared by; the SCOPE
+/// a row names them in is appended to the key, because a tag belongs to ONE event window and
+/// each row of a sequence associates its own window.
 const TAG_TARGETS: [(&str, &str); 3] =
     [("Name", "web"), ("Team", "payments"), ("Stage", "production")];
 
@@ -897,19 +901,24 @@ impl Kind {
         }
     }
 
-    /// The target naming the resources `indices` picks out of the seeded ones.
-    fn target(self, indices: &[usize], instances: &[String], hosts: &[String]) -> Target {
+    /// The target naming the resources `indices` picks out of the seeded ones, with the tag
+    /// rows scoped to `scope` so two windows of one test never ask for the same tag.
+    fn target(self, indices: &[usize], instances: &[String], hosts: &[String], scope: &str) -> Target {
         let pick = |ids: &[String]| -> Vec<String> {
             indices.iter().map(|index| ids[*index].clone()).collect()
         };
         match self {
             Kind::Instances => Target::of_instances(&pick(instances)),
-            Kind::Tags => Target::of_tags(
-                &indices
+            Kind::Tags => Target {
+                tags: indices
                     .iter()
-                    .map(|index| TAG_TARGETS[*index])
-                    .collect::<Vec<_>>(),
-            ),
+                    .map(|index| {
+                        let (key, value) = TAG_TARGETS[*index];
+                        (format!("{key}-{scope}"), value.to_string())
+                    })
+                    .collect(),
+                ..Target::default()
+            },
             Kind::Hosts => Target::of_hosts(&pick(hosts)),
         }
     }
@@ -960,8 +969,12 @@ async fn associations_leave_the_window_the_union_of_what_they_named() {
             // must carry after each one.
             let mut named: Vec<usize> = Vec::new();
             for group in calls {
-                let (status, body) =
-                    associate(&router, &window_id, &kind.target(group, &instances, &hosts)).await;
+                let (status, body) = associate(
+                    &router,
+                    &window_id,
+                    &kind.target(group, &instances, &hosts, shape),
+                )
+                .await;
                 assert_eq!(
                     status, 200,
                     "case {case:?}: association of {group:?} must succeed, got {status} \
@@ -972,7 +985,7 @@ async fn associations_leave_the_window_the_union_of_what_they_named() {
                         named.push(*index);
                     }
                 }
-                let union = as_sets(&kind.target(&named, &instances, &hosts));
+                let union = as_sets(&kind.target(&named, &instances, &hosts, shape));
                 let reported = reported_target(&case, &body).map(|target| as_sets(&target));
                 assert_eq!(
                     reported,
@@ -982,7 +995,7 @@ async fn associations_leave_the_window_the_union_of_what_they_named() {
                 );
             }
 
-            let all = as_sets(&kind.target(&[0, 1, 2], &instances, &hosts));
+            let all = as_sets(&kind.target(&[0, 1, 2], &instances, &hosts, shape));
             let (described_target, _) = described(&case, &router, &window_id).await;
             let described_sets = described_target.as_ref().map(as_sets);
             assert_eq!(

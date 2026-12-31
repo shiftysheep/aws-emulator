@@ -216,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             PollForDecisionTaskErrorModeled::OperationNotPermittedFault(
@@ -252,8 +252,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already handed: it waits for nothing, takes no poller slot and records
         // nothing, so it is answered straight from the store.
         if resumed.is_some() {
-            let mut guard = state.lock();
-            return match answer_poll(&mut guard, &input, page_size, resumed.as_ref())? {
+            let answered = {
+                let mut guard = state.lock();
+                answer_poll(&mut guard, &input, page_size, resumed.as_ref())?
+            };
+            // Every workflow-execution state change this page's own reaping materialised,
+            // announced with the store's lock already given back
+            // (`crate::state::execution_events`).
+            crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
+            return match answered {
                 Some(answer) => Ok(answer),
                 None => Ok(empty_decision_task()),
             };
@@ -297,6 +304,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let mut guard = state.lock();
                 answer_poll(&mut guard, &input, page_size, None)?
             };
+            // Every workflow-execution state change this attempt materialised or recorded,
+            // announced with the store's lock already given back
+            // (`crate::state::execution_events`).
+            crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
             if let Some(answer) = answered {
                 return Ok(answer);
             }

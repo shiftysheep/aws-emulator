@@ -2,11 +2,13 @@
 
 //! @op CreateSecurityConfiguration
 //! Stores the submitted security-configuration document under the name the request names,
-//! after judging the document itself: a section it carries has to hold together, a provider
-//! or encryption mode it names has to be one Amazon EMR defines, and a bounded field it
-//! sets — the instance metadata service's response hop limit — has to be inside the band
-//! that field publishes. Every such refusal is `InvalidRequestException` (HTTP 400) under
-//! the `INVALID_SECURITY_CONFIGURATION` discriminator, taken before anything is stored.
+//! after judging the document itself: a section it carries has to hold together — an object
+//! naming every property its kind requires, a flag paired with the configuration it needs —
+//! a provider, key provider or encryption mode it names has to be one Amazon EMR defines,
+//! and a bounded field it sets — the instance metadata service's response hop limit, a
+//! cluster-dedicated KDC's ticket lifetime — has to be inside the band that field publishes.
+//! Every such refusal is `InvalidRequestException` (HTTP 400) under the
+//! `INVALID_SECURITY_CONFIGURATION` discriminator, taken before anything is stored.
 //!
 //! ## Shape of an operation
 //!
@@ -278,15 +280,15 @@ fn invalid_document(message: String) -> CreateSecurityConfigurationError {
 /// JSON reference.)
 const S3_ENCRYPTION_MODES: [&str; 4] = ["SSE-S3", "SSE-KMS", "CSE-KMS", "CSE-Custom"];
 
-/// The `EncryptionMode` values that encrypt with a KMS key, and so need one named
-/// (same reference).
-const KMS_ENCRYPTION_MODES: [&str; 2] = ["SSE-KMS", "CSE-KMS"];
-
-/// The document fields whose value decides which companions the section must carry, as a
-/// refusal naming them states them ([`required_for_message`]).
+/// The document OBJECT each companion requirement belongs to, as the refusal stating that
+/// requirement names it ([`required_for_message`]): the S3 section's requirements are stated
+/// against the mode field itself, the local-disk and TLS sections' against the configuration
+/// object the rule sits in.
+///
+/// RECORDED behavior for which noun each sentence carries.
 const ENCRYPTION_MODE: &str = "EncryptionMode";
-const KEY_PROVIDER_TYPE: &str = "EncryptionKeyProviderType";
-const CERTIFICATE_PROVIDER: &str = "CertificateProviderType";
+const LOCAL_DISK_ENCRYPTION_CONFIGURATION: &str = "LocalDiskEncryptionConfiguration";
+const TLS_CERTIFICATE_CONFIGURATION: &str = "TLSCertificateConfiguration";
 
 /// `LocalDiskEncryptionConfiguration.EncryptionKeyProviderType`, every value EMR
 /// accepts (same reference): a KMS key, or a custom key provider supplied as a jar.
@@ -329,6 +331,13 @@ fn validate_security_configuration(document: &str) -> Result<(), String> {
         )?)?;
     }
 
+    // The authentication section, likewise independent of any encryption: the Kerberos
+    // configuration inside it names a provider out of a catalog, bounds its ticket lifetime
+    // and, where it trusts another realm, has to name everything that trust needs.
+    if let Some(authentication) = root.get(AUTHENTICATION_CONFIGURATION) {
+        validate_authentication(as_object(authentication, AUTHENTICATION_CONFIGURATION)?)?;
+    }
+
     let Some(encryption) = root.get("EncryptionConfiguration") else {
         // A document may configure authentication, authorization or the instance
         // metadata service and no encryption at all; there is nothing here to check.
@@ -349,7 +358,7 @@ fn validate_security_configuration(document: &str) -> Result<(), String> {
         let in_transit = as_object(in_transit, "InTransitEncryptionConfiguration")?;
         let tls = required_object(
             in_transit,
-            "TLSCertificateConfiguration",
+            TLS_CERTIFICATE_CONFIGURATION,
             "InTransitEncryptionConfiguration is present",
         )?;
         validate_tls_certificate(tls)?;
@@ -364,7 +373,7 @@ fn validate_security_configuration(document: &str) -> Result<(), String> {
             "EnableAtRestEncryption is true",
         )?;
         if !at_rest.contains_key("S3EncryptionConfiguration")
-            && !at_rest.contains_key("LocalDiskEncryptionConfiguration")
+            && !at_rest.contains_key(LOCAL_DISK_ENCRYPTION_CONFIGURATION)
         {
             return Err("AtRestEncryptionConfiguration must specify S3EncryptionConfiguration, \
                  LocalDiskEncryptionConfiguration or both when EnableAtRestEncryption is true."
@@ -376,8 +385,11 @@ fn validate_security_configuration(document: &str) -> Result<(), String> {
         if let Some(s3) = at_rest.get("S3EncryptionConfiguration") {
             validate_s3_encryption(as_object(s3, "S3EncryptionConfiguration")?)?;
         }
-        if let Some(local) = at_rest.get("LocalDiskEncryptionConfiguration") {
-            validate_local_disk_encryption(as_object(local, "LocalDiskEncryptionConfiguration")?)?;
+        if let Some(local) = at_rest.get(LOCAL_DISK_ENCRYPTION_CONFIGURATION) {
+            validate_local_disk_encryption(as_object(
+                local,
+                LOCAL_DISK_ENCRYPTION_CONFIGURATION,
+            )?)?;
         }
     }
 
@@ -425,6 +437,126 @@ fn validate_instance_metadata_service(
     Ok(())
 }
 
+/// The document section that configures how a cluster authenticates, and the Kerberos
+/// configuration inside it.
+///
+/// SOURCE: the Amazon EMR Management Guide's security-configuration JSON reference, where
+/// `AuthenticationConfiguration.KerberosConfiguration` carries `Provider` and, for a KDC the
+/// cluster runs itself, `ClusterDedicatedKdcConfiguration`.
+const AUTHENTICATION_CONFIGURATION: &str = "AuthenticationConfiguration";
+const KERBEROS_CONFIGURATION: &str = "KerberosConfiguration";
+const KERBEROS_PROVIDER: &str = "Provider";
+const CLUSTER_DEDICATED_KDC_CONFIGURATION: &str = "ClusterDedicatedKdcConfiguration";
+const CROSS_REALM_TRUST_CONFIGURATION: &str = "CrossRealmTrustConfiguration";
+const TICKET_LIFETIME_IN_HOURS: &str = "TicketLifetimeInHours";
+
+/// `KerberosConfiguration.Provider`, every value EMR accepts (same reference): a KDC the
+/// cluster runs on its primary node, or one that already exists outside it.
+const KERBEROS_PROVIDERS: [&str; 2] = ["ClusterDedicatedKdc", "ExternalKdc"];
+
+/// Everything a `CrossRealmTrustConfiguration` has to name for the trust it configures to be
+/// establishable — the realm trusted, its Active Directory domain, and the two servers the
+/// cluster talks to — in the ORDER a refusal lists the ones a document left out, which is
+/// sorted (same reference; RECORDED behavior for the order).
+const CROSS_REALM_TRUST_MEMBERS: [&str; 4] = ["AdminServer", "Domain", "KdcServer", "Realm"];
+
+/// The shortest ticket lifetime a cluster-dedicated KDC may be configured with, in hours.
+///
+/// RECORDED behavior: a document setting `TicketLifetimeInHours` below this is refused, and
+/// the refusal publishes this value as the field's minimum — the counterpart of the maximum
+/// [`MAX_HTTP_PUT_RESPONSE_HOP_LIMIT`] publishes.
+const MIN_TICKET_LIFETIME_IN_HOURS: i64 = 1;
+
+/// `AuthenticationConfiguration`: the Kerberos configuration it carries names a provider the
+/// catalog defines, keeps its ticket lifetime inside the published band, and names everything
+/// a cross-realm trust needs.
+///
+/// A section the document leaves out configures nothing, so it is nothing to refuse; the
+/// provider, however, is what the whole section hangs on, so a Kerberos configuration that
+/// names none is refused the way the document schema states a missing property.
+fn validate_authentication(
+    authentication: &::serde_json::Map<String, ::serde_json::Value>,
+) -> Result<(), String> {
+    let Some(kerberos) = authentication.get(KERBEROS_CONFIGURATION) else {
+        return Ok(());
+    };
+    let kerberos = as_object(kerberos, KERBEROS_CONFIGURATION)?;
+    let Some(provider) = kerberos.get(KERBEROS_PROVIDER) else {
+        return Err(missing_required_properties_message(&[KERBEROS_PROVIDER]));
+    };
+    let provider = provider
+        .as_str()
+        .ok_or_else(|| format!("{KERBEROS_PROVIDER} must be a non-empty string."))?;
+    if !KERBEROS_PROVIDERS.contains(&provider) {
+        return Err(one_of_message(provider, &KERBEROS_PROVIDERS));
+    }
+
+    if let Some(dedicated) = kerberos.get(CLUSTER_DEDICATED_KDC_CONFIGURATION) {
+        validate_cluster_dedicated_kdc(as_object(dedicated, CLUSTER_DEDICATED_KDC_CONFIGURATION)?)?;
+    }
+    Ok(())
+}
+
+/// `ClusterDedicatedKdcConfiguration`: the ticket lifetime it sets is at least the published
+/// minimum, and a cross-realm trust it carries names every property such a trust needs.
+fn validate_cluster_dedicated_kdc(
+    dedicated: &::serde_json::Map<String, ::serde_json::Value>,
+) -> Result<(), String> {
+    if let Some(value) = dedicated.get(TICKET_LIFETIME_IN_HOURS) {
+        let lifetime = value
+            .as_i64()
+            .ok_or_else(|| format!("{TICKET_LIFETIME_IN_HOURS} must be a number."))?;
+        if lifetime < MIN_TICKET_LIFETIME_IN_HOURS {
+            return Err(minimum_allowed_message(
+                lifetime,
+                MIN_TICKET_LIFETIME_IN_HOURS,
+            ));
+        }
+    }
+    if let Some(trust) = dedicated.get(CROSS_REALM_TRUST_CONFIGURATION) {
+        let trust = as_object(trust, CROSS_REALM_TRUST_CONFIGURATION)?;
+        let missing: Vec<&str> = CROSS_REALM_TRUST_MEMBERS
+            .iter()
+            .copied()
+            .filter(|member| {
+                trust
+                    .get(*member)
+                    .is_none_or(|value| value.as_str().is_none_or(str::is_empty))
+            })
+            .collect();
+        if !missing.is_empty() {
+            return Err(missing_required_properties_message(&missing));
+        }
+    }
+    Ok(())
+}
+
+/// Why an object of the document is not one EMR would store: it leaves out properties the
+/// document schema makes mandatory for an object of its kind.
+///
+/// Recorded behavior for the text, on the cross-realm trust that names only the realm it
+/// trusts: the judgement states the properties the object is missing as a bracketed list,
+/// sorted, with no mention of the object itself — so one template states every missing-property
+/// rejection the schema makes, and the prefix the caller adds
+/// ([`crate::state::invalid_security_configuration_message`]) groups it with every other
+/// document-level rejection. The properties are listed in the order
+/// [`CROSS_REALM_TRUST_MEMBERS`] declares them, which is that sorted order.
+fn missing_required_properties_message(missing: &[&str]) -> String {
+    format!(
+        "object has missing required properties: [{}].",
+        missing.join(", ")
+    )
+}
+
+/// Why `actual` is not a value the document field it was submitted on may hold: it is below
+/// the minimum that field publishes.
+///
+/// Recorded behavior for the text, and the mirror of [`maximum_allowed_message`] — same
+/// judgement, same shape of sentence, the other bound of the band.
+fn minimum_allowed_message(actual: i64, minimum: i64) -> String {
+    format!("instance value ({actual}) is not allowed; minimum allowed value is: {minimum}.")
+}
+
 /// Why `actual` is not a value the document field it was submitted on may hold: it is past
 /// the maximum that field publishes.
 ///
@@ -447,17 +579,12 @@ fn validate_tls_certificate(
 ) -> Result<(), String> {
     let provider = required_string(tls, "CertificateProviderType")?;
     match provider {
-        "PEM" => require_for(
-            tls,
-            &["S3Object"],
-            &CERTIFICATE_PROVIDER_TYPES,
-            CERTIFICATE_PROVIDER,
-        ),
+        "PEM" => require_for(tls, &["S3Object"], provider, TLS_CERTIFICATE_CONFIGURATION),
         "Custom" => require_for(
             tls,
             &["S3Object", "CertificateProviderClass"],
-            &["Custom"],
-            CERTIFICATE_PROVIDER,
+            provider,
+            TLS_CERTIFICATE_CONFIGURATION,
         ),
         other => Err(one_of_message(other, &CERTIFICATE_PROVIDER_TYPES)),
     }
@@ -482,15 +609,10 @@ fn validate_s3_encryption(s3: &::serde_json::Map<String, ::serde_json::Value>) -
     }
     match mode {
         "SSE-KMS" | "CSE-KMS" => {
-            require_for(s3, &["AwsKmsKey"], &KMS_ENCRYPTION_MODES, ENCRYPTION_MODE)?;
+            require_for(s3, &["AwsKmsKey"], mode, ENCRYPTION_MODE)?;
         }
         "CSE-Custom" => {
-            require_for(
-                s3,
-                &CUSTOM_KEY_PROVIDER_MEMBERS,
-                &["CSE-Custom"],
-                ENCRYPTION_MODE,
-            )?;
+            require_for(s3, &CUSTOM_KEY_PROVIDER_MEMBERS, mode, ENCRYPTION_MODE)?;
         }
         // SSE-S3 is managed by Amazon S3: it needs no key and no provider.
         _ => {}
@@ -508,17 +630,26 @@ fn validate_local_disk_encryption(
         return Err(one_of_message(provider, &LOCAL_DISK_KEY_PROVIDER_TYPES));
     }
     if provider == "AwsKms" {
-        require_for(local, &["AwsKmsKey"], &["AwsKms"], KEY_PROVIDER_TYPE)?;
+        require_for(
+            local,
+            &["AwsKmsKey"],
+            provider,
+            LOCAL_DISK_ENCRYPTION_CONFIGURATION,
+        )?;
     } else {
         require_for(
             local,
             &CUSTOM_KEY_PROVIDER_MEMBERS,
-            &["Custom"],
-            KEY_PROVIDER_TYPE,
+            provider,
+            LOCAL_DISK_ENCRYPTION_CONFIGURATION,
         )?;
     }
-    // `EnableEbsEncryption` is optional, but it is a flag when it is there.
-    flag(local, "EnableEbsEncryption")?;
+    // `EnableEbsEncryption` is optional, but it is a flag when it is there — and the volumes
+    // it encrypts are encrypted by KMS, so switching it on under any other key provider is
+    // a document EMR will not store.
+    if flag(local, "EnableEbsEncryption")? && provider != "AwsKms" {
+        return Err(EBS_ENCRYPTION_NEEDS_KMS_CLAUSE.to_string());
+    }
     Ok(())
 }
 
@@ -578,7 +709,7 @@ fn flag(
 fn require_for(
     parent: &::serde_json::Map<String, ::serde_json::Value>,
     members: &[&str],
-    requiring: &[&str],
+    requiring: &str,
     field: &str,
 ) -> Result<(), String> {
     let present = |member: &&str| {
@@ -593,20 +724,32 @@ fn require_for(
     }
 }
 
-/// Why the document has to carry `members`: the field `field` names one of `requiring`,
-/// each of which needs them all.
+/// Why EBS volumes cannot be encrypted under a key provider other than KMS: EMR's own
+/// CONSTANT clause for that pairing.
 ///
-/// Recorded behavior for the text, on the KMS key the two KMS encryption modes need and on
-/// the pair a custom key provider needs: the members, joined with `and`, then the values of
-/// the deciding field that require them, single-quoted and joined with `or`, then that
-/// field. One template for every companion a value of a document field makes mandatory, so
-/// what a caller reads off the clause is everything to add and the values that ask for it.
-fn required_for_message(members: &[&str], requiring: &[&str], field: &str) -> String {
-    let values: Vec<String> = requiring.iter().map(|value| format!("'{value}'")).collect();
+/// RECORDED behavior for the text, which names neither the provider the document carried nor
+/// the section it sat in — the pairing is the whole fault, so a caller matching the clause
+/// recognises it however the document got there.
+const EBS_ENCRYPTION_NEEDS_KMS_CLAUSE: &str =
+    "EncryptionKeyProviderType is required to be set to AWS KMS when EnableEbsEncryption is \
+     enabled.";
+
+/// Why the document has to carry `members`: the value `requiring` the document submitted on
+/// the object or field `named` needs them all.
+///
+/// Recorded behavior for the text, on the KMS key a local-disk KMS provider needs, the
+/// certificate archive a PEM provider needs and the pair a client-side custom encryption mode
+/// needs: the members joined with `and`, a verb agreeing with how many of them the sentence
+/// names, then the value the REQUEST submitted — single-quoted, and that one value alone,
+/// never the other values of the field that would ask for the same companions — then the
+/// object or field that value was submitted on. One template for every companion a value of a
+/// document field makes mandatory, so what a caller reads off the clause is everything to add
+/// and the value that asks for it.
+fn required_for_message(members: &[&str], requiring: &str, named: &str) -> String {
+    let verb = if members.len() == 1 { "is" } else { "are" };
     format!(
-        "{} are required for {} {field}.",
-        members.join(" and "),
-        values.join(" or ")
+        "{} {verb} required for '{requiring}' {named}.",
+        members.join(" and ")
     )
 }
 

@@ -943,28 +943,23 @@ impl Detector {
     /// seam that makes `CreateTrustedEntitySet` idempotent under a replayed
     /// `ClientToken`.
     ///
-    /// A set whose delete has been accepted ([`EntitySetRecord::is_deleting`])
-    /// resolves to nothing — it is no longer a set the detector holds — so a replayed
-    /// create after a delete mints a new set rather than handing back one GuardDuty is
-    /// on its way to forgetting.
+    /// A set a delete has taken away is held no more, so a replayed create after a
+    /// delete mints a new set rather than handing back one GuardDuty has forgotten.
     pub fn trusted_entity_set_for_token(&self, token: &str) -> Option<&EntitySetRecord> {
         self.trusted_entity_sets
             .values()
-            .find(|set| set.client_token.as_deref() == Some(token) && !set.is_deleting())
+            .find(|set| set.client_token.as_deref() == Some(token))
     }
 
-    /// The LIVE trusted entity set this detector holds, if any.
+    /// The trusted entity set this detector holds, if any.
     ///
     /// "At any given time, you can have only one trusted entity set"
     /// (`smithy_query(query="doc",shape="CreateTrustedEntitySet")`) bounds the sets
     /// GuardDuty is keeping, and `DeleteTrustedEntitySet` frees the detector's
-    /// single slot the instant it answers: a set whose delete has been accepted is
-    /// only reported, never used ([`EntitySetRecord::is_deleting`]), so it is no
-    /// longer the one the detector holds.
+    /// single slot the instant it answers: the set it took away is one the detector
+    /// holds no more.
     pub fn live_trusted_entity_set(&self) -> Option<&EntitySetRecord> {
-        self.trusted_entity_sets
-            .values()
-            .find(|set| !set.is_deleting())
+        self.trusted_entity_sets.values().next()
     }
 
     /// The ids of the trusted entity sets this detector holds, in
@@ -972,20 +967,16 @@ impl Detector {
     /// order is TOTAL — what makes a page token mean the same thing on the call
     /// that handed it back).
     ///
-    /// A set whose delete has been accepted is named by nothing: `ListTrustedEntitySets`
-    /// stops naming it the instant the delete answers. Its record is still retained
-    /// ([`DELETED_ENTITY_SETS_RETAINED`]) so `GetTrustedEntitySet` can report the
-    /// [`ENTITY_SET_DELETE_PENDING`] / [`ENTITY_SET_DELETED`] status the delete moved
-    /// it to — being readable on its own id is not the same as being part of the
-    /// collection a list enumerates.
+    /// A set a delete has taken away is named by nothing: `ListTrustedEntitySets`
+    /// stops naming it the instant the delete answers, and its own read refuses the
+    /// id ([`entity_set_not_found`]).
     ///
     /// It reports a LIST and not the single [`Self::live_trusted_entity_set`]
     /// because the one-at-a-time rule bounds what a create may add, not what the
-    /// listing is: the answer is every live record the map holds.
+    /// listing is: the answer is every record the map holds.
     pub fn live_trusted_entity_set_ids(&self) -> Vec<String> {
         self.trusted_entity_sets
             .values()
-            .filter(|set| !set.is_deleting())
             .map(|set| set.id.clone())
             .collect()
     }
@@ -997,21 +988,20 @@ impl Detector {
         settle_entity_sets(&mut self.trusted_entity_sets, now);
     }
 
-    /// Accept the deletion of the trusted entity set `id` names.
+    /// Delete the trusted entity set `id` names.
     ///
-    /// `None` when this detector holds no such set at all; `Some(true)` when this
-    /// call is the one that accepted the deletion, and `Some(false)` when a delete had
-    /// already been accepted for it: the caller needs that distinction because only a
-    /// delete that takes a set out of the detector's LIVE holdings changes the
+    /// `None` when this detector holds no such set at all, and `Some(record)` when
+    /// this call took it away — the distinction the caller needs because only a
+    /// delete that takes a set out of the detector's holdings changes the
     /// sub-resources it holds, and so only that one moves the detector's own
     /// `UpdatedAt`. The shared entity-set deletion ([`delete_entity_set`]) is what
     /// performs it, so the two families cannot drift.
     ///
     /// What the clock already owed this detector's sets is materialised first, so a
     /// delete sees the store a read would have shown.
-    pub fn delete_trusted_entity_set(&mut self, id: &str, now: i64) -> Option<bool> {
+    pub fn delete_trusted_entity_set(&mut self, id: &str, now: i64) -> Option<EntitySetRecord> {
         settle_entity_sets(&mut self.trusted_entity_sets, now);
-        delete_entity_set(&mut self.trusted_entity_sets, id, now)
+        delete_entity_set(&mut self.trusted_entity_sets, id)
     }
 
     /// The threat entity set a create already minted for `token`, if any — the
@@ -1022,12 +1012,12 @@ impl Detector {
     /// create that carried it made, so one token replayed across the two
     /// entity-set creates never hands back the other one's id.
     ///
-    /// A set whose delete has been accepted resolves to nothing — the same rule
+    /// A set a delete has taken away resolves to nothing — the same rule
     /// [`Self::trusted_entity_set_for_token`] follows.
     pub fn threat_entity_set_for_token(&self, token: &str) -> Option<&EntitySetRecord> {
         self.threat_entity_sets
             .values()
-            .find(|set| set.client_token.as_deref() == Some(token) && !set.is_deleting())
+            .find(|set| set.client_token.as_deref() == Some(token))
     }
 
     /// The ids of the threat entity sets this detector holds, in
@@ -1035,28 +1025,22 @@ impl Detector {
     /// order is TOTAL — what makes a page token mean the same thing on the call
     /// that handed it back).
     ///
-    /// A set whose delete has been accepted is named by nothing, while its record is
-    /// retained to be reported on its own id
+    /// A set a delete has taken away is named by nothing
     /// ([`Self::live_trusted_entity_set_ids`] says the same for the other family).
     pub fn live_threat_entity_set_ids(&self) -> Vec<String> {
         self.threat_entity_sets
             .values()
-            .filter(|set| !set.is_deleting())
             .map(|set| set.id.clone())
             .collect()
     }
 
-    /// How many of this detector's threat entity sets are LIVE — held and not being
-    /// deleted.
+    /// How many threat entity sets this detector holds.
     ///
-    /// This is the count [`THREAT_ENTITY_SETS_PER_DETECTOR`] bounds: a set whose
-    /// delete has been accepted is only reported, never used, so it frees the slot it
-    /// occupied the instant the delete answers.
+    /// This is the count [`THREAT_ENTITY_SETS_PER_DETECTOR`] bounds: a set a delete
+    /// has taken away is held no more, so it frees the slot it occupied the instant
+    /// the delete answers.
     pub fn live_threat_entity_set_count(&self) -> usize {
-        self.threat_entity_sets
-            .values()
-            .filter(|set| !set.is_deleting())
-            .count()
+        self.threat_entity_sets.len()
     }
 
     /// Materialise what the clock owes this detector's threat entity sets, the
@@ -1065,12 +1049,12 @@ impl Detector {
         settle_entity_sets(&mut self.threat_entity_sets, now);
     }
 
-    /// Accept the deletion of the threat entity set `id` names, the way
+    /// Delete the threat entity set `id` names, the way
     /// [`Self::delete_trusted_entity_set`] does for the other family and through the
     /// same shared deletion ([`delete_entity_set`]).
-    pub fn delete_threat_entity_set(&mut self, id: &str, now: i64) -> Option<bool> {
+    pub fn delete_threat_entity_set(&mut self, id: &str, now: i64) -> Option<EntitySetRecord> {
         settle_entity_sets(&mut self.threat_entity_sets, now);
-        delete_entity_set(&mut self.threat_entity_sets, id, now)
+        delete_entity_set(&mut self.threat_entity_sets, id)
     }
 
     /// The IPSet a create already minted for `token`, if any — the seam that makes

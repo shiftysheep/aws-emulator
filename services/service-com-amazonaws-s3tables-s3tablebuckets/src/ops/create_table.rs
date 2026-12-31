@@ -829,6 +829,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(bad_request)?,
             ),
         };
+
+        // A configuration naming `aws:kms` names the key S3 Tables would encrypt
+        // the table under, so the key is read — in the Region the request was
+        // signed for, as the caller itself would resolve it — before the table
+        // bucket this create is addressed to is even looked up: the key is the
+        // request's own parameter, and a parameter this service cannot act on is
+        // its modelled client error whatever the account holds. A table recorded
+        // as encrypted under a key nothing stands behind would read as created
+        // while every write under it failed.
+        //
+        // The two ways a key is one this endpoint cannot encrypt under are
+        // different classes and are worded as such: a key ARN of ANOTHER Region
+        // names a regional resource this endpoint does not reach, and one of this
+        // Region that KMS resolves nothing for names no key at all. Asked with no
+        // guard of this store held. See `crate::state::kms_key_access`.
+        if let Some(encryption) = &encryption_requested {
+            let region = crate::state::request_region(ctx.parts());
+            if crate::state::kms_key_access::names_another_region(&region, encryption) {
+                return Err(bad_request(
+                    crate::state::CROSS_REGION_KMS_KEY_MESSAGE.to_string(),
+                ));
+            }
+            if crate::state::kms_key_access::names_no_key(&*self.engine, &region, encryption) {
+                return Err(bad_request(
+                    crate::state::KMS_KEY_ARN_NOT_FOUND_MESSAGE.to_string(),
+                ));
+            }
+        }
         let storage_class_requested = match input.storage_class_configuration {
             None => None,
             Some(configuration) => Some(

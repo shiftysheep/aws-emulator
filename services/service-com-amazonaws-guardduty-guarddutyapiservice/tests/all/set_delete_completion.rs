@@ -9,12 +9,13 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: a delete the
-//! service ACCEPTS runs to an end a reader can see. Every family keeps a readable
-//! record on the id it deleted, reporting the delete members of its own status enum,
-//! and keeps it only while the CLOCK still owes it, so a
+//! service ACCEPTS runs to an end a reader can see. The uploaded lists keep a readable
+//! record on the id they deleted, reporting the delete members of their own status
+//! enum, and keep it only while the CLOCK still owes it, while an entity set is taken
+//! away at once — so a
 //! caller polling the read to confirm its delete reaches the family's absence refusal
 //! instead of reading one answer for as long as it cares to ask. Nothing a caller does
-//! retires the record: the span alone does, so a single delete finishes without a
+//! retires a kept record: the span alone does, so a single delete finishes without a
 //! second one.
 //!
 //! `set_delete_terminality.rs` owns what each family leaves behind at the instant the
@@ -28,11 +29,11 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::assert_absence_refusal;
+use crate::set_delete_terminality::{assert_absence_refusal, assert_entity_set_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, IP_SET_DELETE_PENDING,
-    NO_SUCH_RESOURCE_MESSAGE, THREAT_INTEL_SET_DELETED, THREAT_INTEL_SET_DELETE_PENDING,
+    IP_SET_DELETED, IP_SET_DELETE_PENDING, NO_SUCH_RESOURCE_MESSAGE, THREAT_INTEL_SET_DELETED,
+    THREAT_INTEL_SET_DELETE_PENDING,
 };
 
 /// How long a confirm-delete poll may run before the test gives up. Generous on
@@ -55,11 +56,16 @@ struct Family {
     id_member: &'static str,
     ids_member: &'static str,
     /// The members of this family's status enum a read may report while the deletion
-    /// is still being kept.
+    /// is still being kept. EMPTY for a family whose delete takes the set away at once,
+    /// so no read of a deleted id may answer with a record at all.
     deleting_statuses: &'static [&'static str],
     /// The one fixed sentence this family refuses an id it holds no record for with,
-    /// under the client rejection every family answers that condition with.
+    /// under the class that family words an absence in.
     absence_message: &'static str,
+    /// Whether this family reports that absence as the MISSING RESOURCE it is (HTTP 404
+    /// in the `ResourceNotFoundException` class) rather than as this service's client
+    /// rejection (HTTP 400).
+    absence_is_missing_resource: bool,
 }
 
 /// Every detector-scoped set family, so none can drift from the shared rule.
@@ -72,6 +78,7 @@ fn families() -> Vec<Family> {
             ids_member: "ipSetIds",
             deleting_statuses: &[IP_SET_DELETE_PENDING, IP_SET_DELETED],
             absence_message: NO_SUCH_RESOURCE_MESSAGE,
+            absence_is_missing_resource: false,
         },
         Family {
             case: "threatintelset",
@@ -80,22 +87,25 @@ fn families() -> Vec<Family> {
             ids_member: "threatIntelSetIds",
             deleting_statuses: &[THREAT_INTEL_SET_DELETE_PENDING, THREAT_INTEL_SET_DELETED],
             absence_message: NO_SUCH_RESOURCE_MESSAGE,
+            absence_is_missing_resource: false,
         },
         Family {
             case: "threatentityset",
             segment: "threatentityset",
             id_member: "threatEntitySetId",
             ids_member: "threatEntitySetIds",
-            deleting_statuses: &[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED],
+            deleting_statuses: &[],
             absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
+            absence_is_missing_resource: true,
         },
         Family {
             case: "trustedentityset",
             segment: "trustedentityset",
             id_member: "trustedEntitySetId",
             ids_member: "trustedEntitySetIds",
-            deleting_statuses: &[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED],
+            deleting_statuses: &[],
             absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
+            absence_is_missing_resource: true,
         },
     ]
 }
@@ -204,7 +214,11 @@ impl Family {
     /// Assert `status`/`body` is this family's own refusal of an id it holds no record
     /// for.
     fn assert_absent(&self, case: &str, status: u16, body: &Value, id: &str) {
-        assert_absence_refusal(case, status, body, id, self.absence_message);
+        if self.absence_is_missing_resource {
+            assert_entity_set_absent(case, status, body, id);
+        } else {
+            assert_absence_refusal(case, status, body, id, self.absence_message);
+        }
     }
 
     /// What this family's read answers on the id its delete has just taken: either the

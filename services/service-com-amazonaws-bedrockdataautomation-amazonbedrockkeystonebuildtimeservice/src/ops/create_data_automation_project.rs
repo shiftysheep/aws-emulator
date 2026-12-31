@@ -164,6 +164,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Each `dataAutomationLibraryConfiguration.libraries[].libraryArn` this create would
+        // persist a reference to targets the same modelled `DataAutomationLibraryArn` as
+        // every other occurrence of that member, so it takes the same admission check,
+        // decided on the INPUT before anything is looked up or written: an ARN naming another
+        // Region addresses nothing this endpoint can serve, and is never answered as a
+        // library that happens to be missing. The rule and its sentence are single-homed in
+        // `crate::state::library_arn`.
+        if let Some(refusal) = crate::state::project_references::library_reference_region_refusal(
+            ctx,
+            input.data_automation_library_configuration.as_ref(),
+        ) {
+            return Err(
+                CreateDataAutomationProjectErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateDataAutomationProjectError::Modeled(
                 CreateDataAutomationProjectErrorModeled::InternalServerException(

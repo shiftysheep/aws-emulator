@@ -19,7 +19,11 @@
 //!    the failure — it is read off the model;
 //! 4. a `@pattern` inside the set is quoted as AWS publishes one for a member, without the
 //!    pair of anchors the model writes around a whole-value expression, and an enumerated set
-//!    is stated in the order IAM publishes for that enum.
+//!    is stated in the order IAM publishes for that enum;
+//! 5. the set ENDS with the requirement that an element be present — none of this model's lists
+//!    is declared `@sparse` — except for the element shapes AWS is recorded publishing a set of
+//!    its own for, whose set ends with the element shape's own constraints
+//!    (`src/service/element_clauses.rs` carries which).
 //!
 //! What this rule does NOT cover, and the suites that own those: a constraint on the LIST
 //! ITSELF (its own `@length`) keeps its own clause at that member, which the last suite here
@@ -32,10 +36,12 @@
 //! elements and which operation takes it (a tag-key list on three untagging writes, a
 //! namespace list on a read, a thumbprint list on an update, an action-name list on a
 //! simulation, a client-id list on a create, an entity filter on an authorization-details
-//! read), which constraint class the element broke, how many elements broke one, and which
+//! read, and two lists reached INSIDE another collection — a policy parameter's values on a
+//! delegation-request file and a level's service control policies on a simulation), which
+//! constraint class the element broke, how many elements broke one, and which
 //! position they arrived at. Every set a row states comes from the model
 //! (`smithy_query(query="shape",
-//! shape="tagKeyListType,serviceNamespaceListType,thumbprintListType,ActionNameListType,clientIDListType,entityListType")`,
+//! shape="tagKeyListType,serviceNamespaceListType,thumbprintListType,ActionNameListType,clientIDListType,entityListType,policyParameterValuesListType,policyDocumentType")`,
 //! each of which reports its member's target and that member's constraints).
 //!
 //! Every assertion drives a `MultiServiceRouter` holding this service over one shared
@@ -100,15 +106,39 @@ const CLIENT_ID_ELEMENT_SET: [&str; 3] = [
     PRESENT_ELEMENT,
 ];
 
-/// The `EntityType` enum's whole declared set, as a clause stated at an entity filter nests
-/// it: the admissible values, and nothing else — that shape declares no length and no
-/// pattern. The order is the one the model declares, which is the order IAM states this set
-/// in (`src/service/refusal_clauses.rs` carries the enums IAM states in an order of its own,
-/// and this is not one of them).
+/// The `EntityType` enum's whole declared set, as a clause stated at an entity filter nests it:
+/// the admissible values, and nothing else — that shape declares no length and no
+/// pattern. The order is the one IAM publishes for that enum, which is not the model's
+/// declaration order (`src/service/refusal_clauses.rs` carries the published orders, and this
+/// is one of them); the order belongs to the ENUM, so it is the same wherever the set is stated
+/// (`tests/all/enum_refusal_wording.rs` reads it back at a member of an input itself).
 const ENTITY_FILTER_ELEMENT_SET: [&str; 2] = [
-    "Member must satisfy enum value set: [User, Role, Group, LocalManagedPolicy, \
-     AWSManagedPolicy]",
+    "Member must satisfy enum value set: [LocalManagedPolicy, User, AWSManagedPolicy, Role, \
+     Group]",
     PRESENT_ELEMENT,
+];
+
+/// `policyParameterValueType`'s whole declared set, as a clause stated at the `Values` of a
+/// delegation permission's policy parameter nests it: one character class, quoted without the
+/// pair of anchors the model writes around it, and nothing else — that shape declares no length
+/// (`smithy_query(query="shape", shape="policyParameterValuesListType")`).
+///
+/// The set ENDS there: AWS's recorded refusal of such a list states the element shape's own
+/// constraints and nothing after them, so the presence requirement the sets above end with is
+/// absent. Which element shapes are published that way is `src/service/element_clauses.rs`'s
+/// table.
+const POLICY_PARAMETER_VALUE_ELEMENT_SET: [&str; 1] =
+    ["Member must satisfy regular expression pattern: [ -~]+"];
+
+/// `policyDocumentType`'s whole declared set, as a clause stated at a list of policy documents
+/// nests it: the two published length bounds and the class AWS publishes for a document — the
+/// printable ASCII range and the printable half of Latin-1, the control band between them left
+/// out (`smithy_query(query="shape", shape="policyDocumentType")` declares one collapsed
+/// range). The presence requirement is absent here for the same recorded reason.
+const POLICY_DOCUMENT_ELEMENT_SET: [&str; 3] = [
+    "Member must have length less than or equal to 131072",
+    "Member must have length greater than or equal to 1",
+    r"Member must satisfy regular expression pattern: [\u0009\u000A\u000D\u0020-\u007E\u00A1-\u00FF]+",
 ];
 
 /// The whole message a refusal of one of a collection's elements carries: AWS's envelope over
@@ -274,6 +304,53 @@ fn element_cases() -> Vec<ElementCase> {
             expected: element_set_message("filter", &ENTITY_FILTER_ELEMENT_SET),
             unechoed: vec!["NotAnEntityType".to_string()],
         },
+        // A list reached INSIDE another collection, whose published set ends with the element
+        // shape's own constraints: the clause is stated at the nested list member, naming the
+        // position its CARRIER arrived at and no position of its own.
+        ElementCase {
+            case: "a policy parameter value outside the published alphabet",
+            action: "CreateDelegationRequest",
+            params: vec![
+                param("Description", "a delegation"),
+                param(
+                    "Permissions.PolicyTemplateArn",
+                    "arn:aws:iam::aws:policy/ReadOnlyAccess",
+                ),
+                param("Permissions.Parameters.member.1.Name", "scope"),
+                param(
+                    "Permissions.Parameters.member.1.Values.member.1",
+                    "off\u{00FF}alphabet",
+                ),
+                param("RequestorWorkflowId", "workflow-1"),
+                param("NotificationChannel", "a.channel"),
+                param("SessionDuration", "3600"),
+            ],
+            expected: element_set_message(
+                "permissions.parameters.1.member.values",
+                &POLICY_PARAMETER_VALUE_ELEMENT_SET,
+            ),
+            unechoed: vec!["off\u{00FF}alphabet".to_string()],
+        },
+        // The other list whose published set ends that way, nested in a simulation's ordered
+        // organization policies: the class AWS publishes for a document rather than the
+        // collapsed range the model declares.
+        ElementCase {
+            case: "a service control policy document outside the published class",
+            action: "SimulateCustomPolicy",
+            params: vec![
+                param("PolicyInputList.member.1", POLICY_DOCUMENT),
+                param("ActionNames.member.1", "s3:GetObject"),
+                param(
+                    "OrderedOrganizationPolicyInputList.member.1.ServiceControlPolicyInputList.member.1",
+                    "{\"Statement\":[]}\u{0001}",
+                ),
+            ],
+            expected: element_set_message(
+                "orderedOrganizationPolicyInputList.1.member.serviceControlPolicyInputList",
+                &POLICY_DOCUMENT_ELEMENT_SET,
+            ),
+            unechoed: Vec::new(),
+        },
     ]
 }
 
@@ -314,11 +391,21 @@ async fn a_broken_element_constraint_is_stated_at_the_list_member_over_the_whole
             );
         }
         assert!(
-            !message.contains(".member"),
+            !stated_member(case, &message).ends_with(".member"),
             "case {case:?}: the clause names the list member and no element position, got \
              {message:?}"
         );
     }
+}
+
+/// The member path `message` states, which a clause writes between `at '` and the quote that
+/// closes it.
+fn stated_member<'a>(case: &str, message: &'a str) -> &'a str {
+    message
+        .split_once(" at '")
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .map(|(member, _)| member)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a clause naming a member, got {message:?}"))
 }
 
 /// RULE: the grouping is about a constraint the ELEMENTS break, so a constraint the LIST

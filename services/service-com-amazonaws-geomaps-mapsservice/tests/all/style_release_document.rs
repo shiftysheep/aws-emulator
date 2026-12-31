@@ -42,6 +42,17 @@ const OPTION_SETS: &[&str] = &[
     "political-view=IND&poi-density=Off",
 ];
 
+/// The map styles `PoiDensity` is valid for, from its own modelled
+/// documentation ("This parameter is valid only for the Standard and Hybrid map
+/// styles"): the service refuses it for any other style, so an option set that
+/// names it is driven only over these.
+const POI_DENSITY_STYLES: &[&str] = &["Standard", "Hybrid"];
+
+/// Whether `options` may be asked for on `style`.
+fn applies_to(options: &str, style: MapStyleKind) -> bool {
+    !options.contains("poi-density=") || POI_DENSITY_STYLES.contains(&style.as_wire())
+}
+
 /// One case per published style, colour scheme and option set: the case name
 /// and the descriptor path that addresses it.
 fn release_cases() -> Vec<(String, String)> {
@@ -49,6 +60,9 @@ fn release_cases() -> Vec<(String, String)> {
     for style in MapStyleKind::ALL {
         for scheme in ColorSchemeKind::ALL {
             for options in OPTION_SETS {
+                if !applies_to(options, style) {
+                    continue;
+                }
                 rows.push((
                     format!("{}/{}?{options}", style.as_wire(), scheme.as_wire()),
                     format!(

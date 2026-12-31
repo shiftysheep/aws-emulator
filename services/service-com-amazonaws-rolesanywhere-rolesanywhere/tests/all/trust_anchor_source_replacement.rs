@@ -48,15 +48,19 @@ const OTHER_CERTIFICATE_BUNDLE_PEM: &str = include_str!("../data/certificate_aut
 /// The Region the suite signs for.
 const REGION: &str = "us-west-2";
 
-/// Every value the modelled `TrustAnchorType` enum accepts, in the order the model lists
-/// them (`smithy_query(query="shape", shape="TrustAnchorType")`).
-const TRUST_ANCHOR_TYPES: [&str; 3] = ["AWS_ACM_PCA", "CERTIFICATE_BUNDLE", "SELF_SIGNED_REPOSITORY"];
+/// Every `sourceType` this service ADMITS, in the order the model lists them
+/// (`smithy_query(query="shape", shape="TrustAnchorType")` declares a third,
+/// `SELF_SIGNED_REPOSITORY`, which the model ties no `SourceData` member to and which the
+/// service therefore refuses — covered by the refusal tables below).
+const TRUST_ANCHOR_TYPES: [&str; 2] = ["AWS_ACM_PCA", "CERTIFICATE_BUNDLE"];
 
-/// The same values in the order a refusal of this service LISTS them, which is ascending
+/// The modelled `sourceType` this service does NOT admit, which every write refuses.
+const UNADMITTED_TRUST_ANCHOR_TYPE: &str = "SELF_SIGNED_REPOSITORY";
+
+/// The admitted values in the order a refusal of this service LISTS them, which is ascending
 /// bucket of each value's own string hash rather than the model's declaration order (see
 /// the enum-value-set tables in `attribute_mappings.rs`).
-const STATED_TRUST_ANCHOR_TYPES: [&str; 3] =
-    ["CERTIFICATE_BUNDLE", "AWS_ACM_PCA", "SELF_SIGNED_REPOSITORY"];
+const STATED_TRUST_ANCHOR_TYPES: [&str; 2] = ["CERTIFICATE_BUNDLE", "AWS_ACM_PCA"];
 
 /// A client over one emulator: one engine, one mounted service, so every request in a
 /// test observes the state the previous one wrote.
@@ -264,17 +268,17 @@ fn enum_value_set_constraint() -> String {
     )
 }
 
-/// An update's submitted `source` replaces the stored one for every pairing of modelled
+/// An update's submitted `source` replaces the stored one for every pairing of ADMITTED
 /// `sourceType`s, and the members the request did not carry are left exactly as they
 /// were — including the tags the anchor was carrying, which no trust-anchor projection
 /// reports and which therefore have to be read back through `ListTagsForResource`.
 ///
 /// The rows differ along what the rule generalises over: the stored `sourceType` and the
-/// submitted one (every ordered pair over the modelled enum, so replacing a type with
-/// itself and with each other type are both covered) and the certificate data each
+/// submitted one (every ordered pair over the admitted values, so replacing a type with
+/// itself and with the other type are both covered) and the certificate data each
 /// carries.
 #[tokio::test]
-async fn update_trust_anchor_replaces_the_stored_source_for_every_modelled_source_type() {
+async fn update_trust_anchor_replaces_the_stored_source_for_every_admitted_source_type() {
     let client = Client::new();
     for stored_type in TRUST_ANCHOR_TYPES {
         for submitted_type in TRUST_ANCHOR_TYPES {
@@ -405,6 +409,16 @@ async fn an_update_whose_source_describes_no_certificate_authority_stores_nothin
             ),
         ),
         (
+            "source-type-the-service-does-not-admit",
+            json!({"sourceType": UNADMITTED_TRUST_ANCHOR_TYPE,
+                   "sourceData": {"x509CertificateData": OTHER_CERTIFICATE_BUNDLE_PEM}}),
+            validation_message_for(
+                UNADMITTED_TRUST_ANCHOR_TYPE,
+                "source.sourceType",
+                &enum_value_set_constraint(),
+            ),
+        ),
+        (
             "no-source-data",
             json!({"sourceType": "CERTIFICATE_BUNDLE"}),
             validation_message("source.sourceData", "Member must not be null"),
@@ -490,10 +504,9 @@ async fn an_update_whose_source_describes_no_certificate_authority_stores_nothin
     }
 }
 
-/// The `sourceType`s whose source data is a certificate bundle: the one the model ties
-/// `x509CertificateData` to, and the one it ties neither member to, where a bundle stands
-/// in ([`source`]).
-const BUNDLE_SOURCE_TYPES: [&str; 2] = ["CERTIFICATE_BUNDLE", "SELF_SIGNED_REPOSITORY"];
+/// The `sourceType`s this service admits whose source data is a certificate bundle: the one
+/// the model ties `x509CertificateData` to.
+const BUNDLE_SOURCE_TYPES: [&str; 1] = ["CERTIFICATE_BUNDLE"];
 
 /// A third authority, so a bundle can hold more than two.
 const THIRD_CERTIFICATE_BUNDLE_PEM: &str = include_str!("../data/certificate_authority_c.pem");

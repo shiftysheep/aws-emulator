@@ -8,18 +8,15 @@
 //!
 //! RULE 1 — a refusal this surface words about an ENTITY (`EntityNotFoundException`, an
 //! identifier that resolves to nothing, and `AlreadyExistsException`, a name already taken)
-//! carries the CATALOG's own answer in the modelled `Message`, which for most of this
-//! surface's operations is the JSON document `{"Message":"<sentence>"}` and for the rest is
-//! the sentence alone ([`crate::wire::catalog_refusal_message`] holds that per-operation
-//! reading), because the
+//! carries the CATALOG's own answer in the modelled `Message`, which is the SENTENCE that
+//! refusal states, with nothing wrapping it, because the
 //! business-metadata resources are served by a catalog behind this API's front end and that
-//! front end carries the catalog's whole answer out as the text of that member. RECORDED: the
-//! recorded 400 of the glossary, glossary-term, form-type, asset and asset-type misses and of
-//! the taken glossary name carry `$.Message` = that document, while the recorded 400 of the
-//! glossary updates and of the asset disassociation carry the sentence. A refusal the front end
+//! front end carries the catalog's answer out as the text of that member. RECORDED: the
+//! recorded 400 of the glossary, glossary-term, form-type, asset and asset-type misses, of
+//! the taken glossary name, of the glossary updates and of the asset disassociation all carry
+//! `$.Message` = that sentence. A refusal the front end
 //! words ITSELF — `InvalidInputException` over a reference the request named — carries its
-//! sentence, which is the row that shows the rule is keyed on the class and not on the surface
-//! alone.
+//! sentence the same way.
 //!
 //! RULE 2 — a description an update names as the EMPTY STRING is CLEARED, and every later
 //! read omits the member: the business-glossary update takes a description under a member
@@ -44,7 +41,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, catalog_refusal_message, emulator, error_code, error_message, ok};
+use crate::wire::{call, emulator, error_code, error_message, ok};
 
 /// The `Id` of a created record, which every row addresses the record by afterwards.
 fn id_of(operation: &str, body: &Value) -> String {
@@ -98,13 +95,8 @@ struct RefusalRow {
     sentence: String,
 }
 
-/// The classes this surface answers ABOUT AN ENTITY, whose modelled `Message` carries the
-/// catalog's own refusal body around the sentence rather than the sentence itself.
-const ENTITY_ERRORS: [&str; 2] = ["AlreadyExistsException", "EntityNotFoundException"];
-
-/// Every refusal this surface words about an entity states its sentence inside the catalog's
-/// own refusal body — the document `{"Message":"<sentence>"}` — as the whole value of the
-/// modelled `Message`, while a refusal the front end words itself carries the sentence.
+/// Every refusal of this surface states its SENTENCE as the whole value of the modelled
+/// `Message`, whether the catalog behind the front end worded it or the front end itself did.
 ///
 /// The rows differ along the operation that states the refusal (a read, an update, an
 /// association and two creates), along the kind of entity the refusal is about (a glossary, a
@@ -252,36 +244,21 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
             "case {case:?}: expected {error}, got {} in {body}",
             error_code(&body)
         );
-        // A class about an entity is the catalog's own answer, carried out as the document it
-        // wrote by every operation of the surface whose recordings show that document, and as
-        // the sentence alone by the ones whose recordings show the text
-        // ([`crate::wire::catalog_refusal_message`]); every other class is the front end's own
-        // wording, which is the sentence.
-        let expected = if ENTITY_ERRORS.contains(error) {
-            catalog_refusal_message(operation, sentence)
-        } else {
-            sentence.clone()
-        };
+        // Every class of refusal states its SENTENCE in the modelled member: the catalog's own
+        // answer for a class about an entity, and the front end's own wording for the rest.
         assert_eq!(
             error_message(&body),
-            expected,
-            "case {case:?}: expected Message {expected:?}, got {:?}",
+            *sentence,
+            "case {case:?}: expected Message {sentence:?}, got {:?}",
             error_message(&body)
         );
-        // Whichever form the member carries, the SENTENCE is what a client reads out of it:
-        // the document states exactly that text and nothing else.
-        let stated = serde_json::from_str::<Value>(&error_message(&body))
-            .ok()
-            .and_then(|parsed| {
-                parsed
-                    .get("Message")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| error_message(&body));
-        assert_eq!(
-            stated, *sentence,
-            "case {case:?}: expected the sentence {sentence:?}, got {stated:?} in {body}"
+        // It is prose and not a document a client would have to decode.
+        assert!(
+            serde_json::from_str::<Value>(&error_message(&body))
+                .ok()
+                .filter(Value::is_object)
+                .is_none(),
+            "case {case:?}: expected the sentence {sentence:?} itself, got {body}"
         );
     }
 }

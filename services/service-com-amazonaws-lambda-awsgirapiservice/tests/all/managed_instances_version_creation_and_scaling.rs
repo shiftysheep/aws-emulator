@@ -233,7 +233,7 @@ async fn create_row_function(
     let mut body = json!({
         "FunctionName": row.function,
         "Role": ROLE,
-        "Runtime": "python3.12",
+        "Runtime": "python3.13",
         "Handler": "index.handler",
         "Code": { "ZipFile": zip_file(&package_bytes(64)) },
     });

@@ -439,8 +439,9 @@ async fn a_creates_location_is_judged_before_its_name() {
         tagged.element("LocationConstraint")
     );
 
-    // A create that sent NO document at all states its location nowhere, so an endpoint that
-    // cannot serve the Region an absent constraint means answers for the body it is missing.
+    // A create that sent NO document at all states its location nowhere, and the configuration
+    // is not a required member of the request, so it asks for the one Region the unspecified
+    // constraint means: an endpoint that cannot serve that Region answers for the location.
     let bodyless = send_in_region(
         &router,
         "us-west-2",
@@ -452,15 +453,16 @@ async fn a_creates_location_is_judged_before_its_name() {
     .await;
     assert_eq!(
         (bodyless.status, bodyless.error_code()),
-        (400, "MissingRequestBodyError".to_string()),
-        "case \"a create with no document at a regional endpoint\": expected the body refusal, \
-         got {:?} in {:?}",
+        (400, "IllegalLocationConstraintException".to_string()),
+        "case \"a create with no document at a regional endpoint\": expected the location \
+         refusal, got {:?} in {:?}",
         (bodyless.status, bodyless.error_code()),
         text(&bodyless)
     );
     assert_eq!(
         bodyless.error_message(),
-        "Request Body is empty",
+        "The unspecified location constraint is incompatible for the region specific endpoint \
+         this request was sent to.",
         "case \"a create with no document at a regional endpoint\": got {:?}",
         bodyless.error_message()
     );

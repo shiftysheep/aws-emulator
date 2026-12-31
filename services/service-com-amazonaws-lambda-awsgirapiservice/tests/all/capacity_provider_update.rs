@@ -882,7 +882,7 @@ async fn a_capacity_provider_a_function_runs_on_cannot_be_deleted() {
         &json!({
             "FunctionName": "runs-on-the-provider",
             "Role": ROLE,
-            "Runtime": "python3.12",
+            "Runtime": "python3.13",
             "Handler": "index.handler",
             "Code": { "ZipFile": zip_file(&package_bytes(64)) },
             "CapacityProviderConfig": {

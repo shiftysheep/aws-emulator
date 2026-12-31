@@ -70,8 +70,10 @@ pub fn page_records(
 #[derive(Debug, Clone, Default)]
 pub struct QueryVocabulary {
     /// Every `(QueryType, term)` pair the candidates carry, in candidate order and
-    /// as the catalog spells it: each candidate's categories, then its business
-    /// chains — the two kinds `QueryType` enumerates.
+    /// as the catalog spells it: each candidate's categories and food types — both
+    /// of them terms for what a place IS or offers, which is what a `Category`
+    /// query searches by ([`PlaceRecord::has_category_term`]) — then its business
+    /// chains, the other kind `QueryType` enumerates.
     terms: Vec<(&'static str, String)>,
     /// The words a partially typed word may be completed to: the words of the text
     /// the candidates REPORT (every name they are known by and their assembled
@@ -82,17 +84,22 @@ pub struct QueryVocabulary {
 }
 
 impl QueryVocabulary {
-    /// The query TERMS a free-form query names: the categories and the business
-    /// chains carried by the records it matched, whose own words account for every
-    /// word of the query.
+    /// The query TERMS a free-form query names: the categories, the food types and
+    /// the business chains carried by the records it matched, whose own words
+    /// account for every word of the query.
     ///
     /// Suggest answers "relevant places, points of interest, QUERY TERMS or
     /// SEARCH CATEGORY" and "possible matches or refinements that can be used to
     /// formulate a more accurate query", and `QueryType` enumerates exactly two
     /// kinds of such term — a category and a business chain — so these are the
-    /// terms a `Query` suggestion can stand for. Best-matching term first, then
-    /// alphabetically, so one catalog always suggests the same terms in the same
-    /// order.
+    /// terms a `Query` suggestion can stand for.
+    ///
+    /// The term the caller typed most of comes first: a suggestion is ranked by
+    /// how much of its OWN name the typed words accounted for
+    /// ([`named_share`]), which is what puts the term a caller is part way
+    /// through typing ahead of a longer one that merely contains that word. Then
+    /// by how much of the query the term answered, then alphabetically, so one
+    /// catalog always suggests the same terms in the same order.
     pub fn terms(&self, query: &str) -> Vec<QueryTerm> {
         let tokens = normalize_tokens(query);
         let mut found: Vec<QueryTerm> = Vec::new();
@@ -113,12 +120,14 @@ impl QueryVocabulary {
                 term: term.clone(),
                 query_type,
                 score,
+                named_share: named_share(term, &tokens),
             });
         }
         found.sort_by(|left, right| {
             right
-                .score
-                .total_cmp(&left.score)
+                .named_share
+                .total_cmp(&left.named_share)
+                .then(right.score.total_cmp(&left.score))
                 .then_with(|| left.term.cmp(&right.term))
         });
         found
@@ -195,6 +204,12 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                     .map(|category| (QUERY_TYPE_CATEGORY, category.name.clone()))
                     .chain(
                         place
+                            .food_types
+                            .iter()
+                            .map(|food_type| (QUERY_TYPE_CATEGORY, food_type.clone())),
+                    )
+                    .chain(
+                        place
                             .business_chains
                             .iter()
                             .map(|chain| (QUERY_TYPE_BUSINESS_CHAIN, chain.clone())),
@@ -234,6 +249,7 @@ mod tests {
                     index: 0,
                     score: 1.0,
                     name_score: 1.0,
+                    named_share: 1.0,
                     distance: 0,
                 }],
             )

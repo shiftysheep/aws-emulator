@@ -783,11 +783,13 @@ struct GatedPoolMember {
 const GATED_POOL_MEMBERS: [GatedPoolMember; 3] = [
     GatedPoolMember {
         // `SignInPolicyType`: "To activate this setting, your user pool must be
-        // in the Essentials tier or higher."
+        // in the Essentials tier or higher." A first factor other than the
+        // password is passwordless sign-in, which is the feature the pool's own
+        // half of selection-based sign-in activates.
         case: "a sign-in policy with a passwordless first factor",
         refused_on: &["LITE"],
         without_a_plan: "ESSENTIALS",
-        feature: "Choice Based Authentication",
+        feature: "Passwordless Sign-In",
         members: || {
             json!({ "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": ["PASSWORD", "EMAIL_OTP"] } } })
         },
@@ -798,7 +800,7 @@ const GATED_POOL_MEMBERS: [GatedPoolMember; 3] = [
         case: "a sign-in policy that admits passkeys",
         refused_on: &["LITE"],
         without_a_plan: "ESSENTIALS",
-        feature: "Choice Based Authentication",
+        feature: "Passwordless Sign-In",
         members: || {
             json!({ "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": ["PASSWORD", "WEB_AUTHN"] } } })
         },

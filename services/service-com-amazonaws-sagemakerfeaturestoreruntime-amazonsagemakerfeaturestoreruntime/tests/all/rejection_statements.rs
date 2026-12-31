@@ -335,13 +335,19 @@ async fn a_batch_past_the_modeled_identifier_maximum_is_refused_with_the_constra
     // the larger ones show the clause does not change with how far past it the request
     // is.
     //
-    // (case, how many identifiers the batch carries, expected status)
-    let rows: [(&str, usize, u16); 5] = [
-        ("one identifier", 1, 200),
-        ("the modelled maximum", MAX_IDENTIFIERS, 200),
-        ("one identifier past the maximum", MAX_IDENTIFIERS + 1, 400),
-        ("fifty past the maximum", MAX_IDENTIFIERS + 50, 400),
-        ("ten times the maximum", MAX_IDENTIFIERS * 10, 400),
+    // The last column is whether the clause can still QUOTE the list it is about: a clause
+    // states the collection the request carried, up to the ceiling this service states for
+    // one quoted value, and past that ceiling it names the member and the requirement alone
+    // rather than a value no caller sent.
+    //
+    // (case, how many identifiers the batch carries, expected status, whether the list is
+    //  quoted)
+    let rows: [(&str, usize, u16, bool); 5] = [
+        ("one identifier", 1, 200, true),
+        ("the modelled maximum", MAX_IDENTIFIERS, 200, true),
+        ("one identifier past the maximum", MAX_IDENTIFIERS + 1, 400, true),
+        ("fifty past the maximum", MAX_IDENTIFIERS + 50, 400, true),
+        ("ten times the maximum", MAX_IDENTIFIERS * 10, 400, false),
     ];
 
     // The clause AWS states for this violation, built from the request: the member path
@@ -351,7 +357,7 @@ async fn a_batch_past_the_modeled_identifier_maximum_is_refused_with_the_constra
          equal to {MAX_IDENTIFIERS}"
     );
 
-    for (case, count, expected_status) in rows {
+    for (case, count, expected_status, quoted) in rows {
         let identifiers: Vec<Value> = (0..count).map(identifier).collect();
         let (status, body) = emulator
             .send(
@@ -381,10 +387,15 @@ async fn a_batch_past_the_modeled_identifier_maximum_is_refused_with_the_constra
             "case {case:?}: expected the constraint-refusal error code, got {code:?} with \
              message {text:?}"
         );
+        let opening = if quoted {
+            "1 validation error detected: Value '"
+        } else {
+            "1 validation error detected: Value at '"
+        };
         assert!(
-            text.starts_with("1 validation error detected: Value '"),
+            text.starts_with(opening),
             "case {case:?}: expected the AWS constraint-violation envelope stating one \
-             violation and echoing the value, got {text:?}"
+             violation and opening {opening:?}, got {text:?}"
         );
         assert!(
             text.ends_with(&clause),

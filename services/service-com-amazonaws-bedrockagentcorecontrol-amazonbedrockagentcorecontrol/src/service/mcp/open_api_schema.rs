@@ -772,6 +772,7 @@ pub(super) async fn invoke<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &OperationContext<'_>,
     call: &OpenApiCall,
+    interceptor_headers: &::serde_json::Map<String, ::serde_json::Value>,
 ) -> Answer {
     let Some(url) = request_url(call) else {
         return Answer::Unreached(
@@ -787,6 +788,11 @@ pub(super) async fn invoke<Eng: Send + Sync + 'static>(
     if !call.body.is_empty() {
         builder = builder.header(::http::header::CONTENT_TYPE, JSON_MEDIA_TYPE);
     }
+    // Last, so a header a REQUEST interceptor set on the transformed gateway request is what
+    // the target observes for that field — the one reading of that hand-over, shared by every
+    // target a gateway reaches over a request
+    // ([`super::interceptors::set_interceptor_headers`]).
+    builder = super::interceptors::set_interceptor_headers(builder, interceptor_headers);
     let request = match builder.body(call.body.clone()) {
         Ok(request) => request,
         Err(error) => {

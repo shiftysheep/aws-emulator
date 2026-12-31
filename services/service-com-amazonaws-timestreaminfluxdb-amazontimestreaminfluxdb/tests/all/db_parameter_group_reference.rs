@@ -15,7 +15,8 @@
 //! RESOLVE to a group this account and Region has — one of the service-managed catalog's
 //! entries or one this account created — before the call configures anything. An
 //! identifier nothing resolves is refused with the modelled `ResourceNotFoundException`
-//! (HTTP 404) and the call mutates nothing; one that resolves is attached and reported by a
+//! (the client-error status this service answers a missing resource at) and the call
+//! mutates nothing; one that resolves is attached and reported by a
 //! later read.
 //!
 //! The assertions are a TABLE, not a replay of one recorded call: the rows span every
@@ -32,7 +33,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_timestreaminfluxdb_amazontimestreaminfluxdb as influxdb;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::db_instance_lifecycle::{call, ok, router_and_engine};
+use crate::db_instance_lifecycle::{call, ok, router_and_engine, NOT_FOUND_STATUS};
 
 /// The whole fixed text this service answers a DB parameter group lookup miss with. It
 /// interpolates nothing: the identifier the request asked for is reported in the
@@ -176,8 +177,8 @@ async fn listed_group_ids(router: &MultiServiceRouter, case: &str) -> Vec<String
 fn assert_not_found(case: &str, identifier: &str, answer: &(u16, Value)) {
     let (status, body) = answer;
     assert_eq!(
-        *status, 404,
-        "case {case:?}: expected HTTP 404, got {status} with {body}"
+        *status, NOT_FOUND_STATUS,
+        "case {case:?}: expected HTTP {NOT_FOUND_STATUS}, got {status} with {body}"
     );
     assert!(
         body["__type"]

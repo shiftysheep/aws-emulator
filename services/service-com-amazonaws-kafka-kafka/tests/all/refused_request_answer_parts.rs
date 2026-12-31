@@ -15,11 +15,14 @@
 //!    value carried OUTSIDE the body, in the query string, is read by the service itself
 //!    and earns its generic parameter sentence ([`PARAMETERS_NOT_VALID`]). Neither names
 //!    the member, the bound it broke or the value submitted.
-//! 2. A CREATE brings a cluster up on one network type, so a body asking for another —
-//!    whether or not the model's `NetworkType` names the value — is refused with the
-//!    sentence that states that rule ([`CREATE_NETWORK_TYPE`]), naming `networkType` in
-//!    `invalidParameter`. Both creates carry the same `ConnectivityInfo`, so both answer
-//!    it; `UpdateConnectivity` is what moves a cluster to the other network type, which
+//! 2. A CREATE brings a cluster up on one network type, so a body NAMING another — the
+//!    other value the model's `NetworkType` names, or either of them in another case — is
+//!    refused with the sentence that states that rule ([`CREATE_NETWORK_TYPE`]), naming
+//!    `networkType` in `invalidParameter`, while a value that names no network type of
+//!    this service at all is a body the create could not read as its shape and falls to
+//!    rule 1 ([`INVALID_REQUEST_BODY`], naming no member). Both creates carry the same
+//!    `ConnectivityInfo`, so both answer it that way;
+//!    `UpdateConnectivity` is what moves a cluster to the other network type, which
 //!    the last step of that test drives end to end.
 //! 3. A SELECTION pattern — every member the model documents as "a list of regular
 //!    expression patterns" — must be one the service can select names by: the empty
@@ -352,17 +355,30 @@ async fn the_sentence_a_refused_value_reads_follows_where_the_request_carried_it
 }
 
 /// RULE 2: both creates refuse a network type they do not bring a cluster up on, naming
-/// `networkType` and stating the one they do — and the network type a create refuses is
-/// reached by UPDATING the cluster, which the last step drives end to end.
+/// `networkType` and stating the one they do — while a value naming no network type of
+/// this service is answered as the body it could not be read as — and the network type a
+/// create refuses is reached by UPDATING the cluster, which the last step drives end to
+/// end.
 #[tokio::test]
 async fn a_create_refuses_a_network_type_it_does_not_bring_a_cluster_up_on() {
     let emulator = Emulator::new();
 
-    // The values a row asks for: the other member of the modelled enum, two values the
-    // enum does not name at all (one of them the accepted value in another case), and
-    // the empty string.
-    let refused_types = ["DUAL", "IPV6", "ipv4", ""];
-    for network_type in refused_types {
+    // The values a row asks for, with the answer each earns: the other member of the
+    // modelled enum and both members in another case NAME a network type, so they read
+    // the create's own sentence and name the member; a token the service knows as no
+    // network type, and the empty string, name none, so the body is what could not be
+    // read. The enum's value set is
+    // `service_com_amazonaws_kafka_kafka::ops::types::NETWORK_TYPE_VALUES`
+    // (`smithy_query(query="shape",shape="com.amazonaws.kafka#NetworkType")` -> [IPV4,
+    // DUAL]).
+    let refused_types: [(&str, &str, Option<&str>); 5] = [
+        ("DUAL", CREATE_NETWORK_TYPE, Some("networkType")),
+        ("dual", CREATE_NETWORK_TYPE, Some("networkType")),
+        ("ipv4", CREATE_NETWORK_TYPE, Some("networkType")),
+        ("IPV6", INVALID_REQUEST_BODY, None),
+        ("", INVALID_REQUEST_BODY, None),
+    ];
+    for (network_type, expected, parameter) in refused_types {
         // The v1 create, and the v2 create's provisioned body: the same
         // `BrokerNodeGroupInfo$ConnectivityInfo` travels at two depths.
         let v1 = json!({
@@ -395,15 +411,15 @@ async fn a_create_refuses_a_network_type_it_does_not_bring_a_cluster_up_on() {
             let reply = emulator.call("POST", uri, Some(body)).await;
             assert_eq!(
                 (reply.status, reply.error_code(), reply.error_message()),
-                (400, "BadRequestException", CREATE_NETWORK_TYPE),
-                "case {case}: expected 400 BadRequestException {CREATE_NETWORK_TYPE:?}, got {} {}",
+                (400, "BadRequestException", expected),
+                "case {case}: expected 400 BadRequestException {expected:?}, got {} {}",
                 reply.status,
                 reply.body
             );
             assert_eq!(
                 reply.at("/invalidParameter").as_str(),
-                Some("networkType"),
-                "case {case}: expected the refusal to name networkType at fault, got {}",
+                parameter,
+                "case {case}: expected the refusal to name {parameter:?} at fault, got {}",
                 reply.body
             );
         }

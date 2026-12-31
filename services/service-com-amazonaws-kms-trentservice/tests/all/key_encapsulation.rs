@@ -935,13 +935,18 @@ async fn a_grant_permits_only_the_direction_it_names() {
                 (400, "ValidationException"),
                 "case {case}: expected HTTP 400 ValidationException, got {status} {code}"
             );
+            // How KMS words this refusal is the CreateGrant suite's own assertion
+            // (`super::grants`): here the properties that matter are that the refusal names
+            // the operation the grant asked for and the usage the key carries, and that it
+            // does NOT name the key — AWS's sentence for this class carries no key ARN.
             assert!(
-                message.contains(operation)
-                    && message.contains(&arn)
-                    && message.contains(key_usage)
-                    && message.contains(ENCAPSULATE_DECAPSULATE),
-                "case {case}: the refusal must name the operation, the key, its usage and \
-                 the usage the operation requires, got {message:?}"
+                message.contains(operation) && message.contains(key_usage),
+                "case {case}: the refusal must name the operation asked for and the usage \
+                 the key carries, got {message:?}"
+            );
+            assert!(
+                !message.contains(&arn),
+                "case {case}: the refusal names no key ARN, got {message:?}"
             );
         }
     }

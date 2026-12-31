@@ -289,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it ([`crate::state::FunctionOutcome::reported`]): a result carries BOTH the event
         // object the run produced and the error message it reported, so a client reading either
         // member finds it on every test that is answered at all.
-        let reported = match run.outcome.reported() {
+        let reported = match run.reported() {
             Ok(reported) => reported,
             // The run did not happen at all, so there is no result to report and nothing is
             // known about the code: the test produced no result, which is the modelled
@@ -347,6 +347,7 @@ fn outcome_kind(outcome: &crate::state::FunctionOutcome) -> &'static str {
     match outcome {
         crate::state::FunctionOutcome::Returned(_) => "returned",
         crate::state::FunctionOutcome::Failed(_) => "failed",
+        crate::state::FunctionOutcome::Fault(_) => "stopped by the runtime",
         crate::state::FunctionOutcome::Unanswered => "answered nothing",
         crate::state::FunctionOutcome::Unavailable(_) => "not run",
     }

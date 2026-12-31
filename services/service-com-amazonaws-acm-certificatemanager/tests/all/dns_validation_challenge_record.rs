@@ -4,13 +4,14 @@
 //! WHERE the CNAME that proves it is reported, over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: a domain validation summary's `ValidationChallenge` carries the
-//! evidence the domain's current validation method asks the caller for — the `DNS` arm is
-//! reported for a DNS-validated name, and the CNAME ACM creates for it
-//! (`DnsValidationChallenge$ResourceRecord`) is carried by every validation configuration
-//! the summary reports, the one currently IN EFFECT and the one that was merely requested
-//! alike, and by the summary itself under neither name
-//! — and it is the SAME record the certificate's own detail reports at
+//! RULE under test: a domain validation summary's `ValidationChallenge` names the arm of the
+//! domain's current validation method — the `DNS` arm for a DNS-validated name — and the CNAME
+//! ACM creates for it (`DnsValidationChallenge$ResourceRecord`) is reported by the validation
+//! configuration ACM is validating the name UNDER, the one currently IN EFFECT, and by the
+//! summary itself under neither name. (A configuration that has only been REQUESTED reports
+//! that arm with no record in it; every list below is read once that configuration has come
+//! into effect, where both members report the one stored record.) It is the SAME record the
+//! certificate's own detail reports at
 //! `CertificateDetail$DomainValidationOptions[*].ResourceRecord`, a fully populated
 //! `ResourceRecord{Name, Type: CNAME, Value}` per covered name from the moment it is
 //! minted. WHERE each surface reports it is
@@ -80,8 +81,9 @@ async fn paged_summaries(
 
 /// Assert the summary for `domain` publishes the DNS challenge carrying `record` — the
 /// CNAME the certificate's own detail reports for the same name, which is the record a
-/// client publishes — through the configuration IN EFFECT and through the one that was
-/// merely requested alike, both arms carrying the one stored record.
+/// client publishes. Every caller reads the list once the configuration the request asked for
+/// has come INTO EFFECT, so both the configuration in effect and the requested one (which is
+/// now that same configuration) report the one stored record.
 fn assert_dns_challenge_carries_the_record(
     case: &str,
     list: &[Value],
@@ -99,8 +101,8 @@ fn assert_dns_challenge_carries_the_record(
     let requested = &summary[CONFIGURATION_MEMBER];
     assert_eq!(
         &requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"], record,
-        "case {case}: the requested configuration carries the record the detail reports for the \
-         name, got {requested}"
+        "case {case}: the requested configuration, now the one in effect, carries the record \
+         the detail reports for the name, got {requested}"
     );
     let configuration = &summary[ACTIVE_CONFIGURATION_MEMBER];
     let arm = &configuration["ValidationChallenge"]["DnsValidationChallenge"];

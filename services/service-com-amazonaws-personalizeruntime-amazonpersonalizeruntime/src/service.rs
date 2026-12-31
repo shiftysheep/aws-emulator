@@ -47,29 +47,43 @@ use std::sync::Arc;
 /// framework's wording.
 ///
 /// The envelope is AWS's (`N validation error(s) detected: ` over one clause per violated
-/// constraint, joined with `; `), and two things about a CLAUSE are this service family's own:
+/// constraint, joined with `; `), and three things about a CLAUSE are this service family's
+/// own:
 ///
 /// * a clause names the offending MEMBER PATH and the CONSTRAINT it broke and states NO
 ///   value — `Value at '<path>' failed to satisfy constraint: <requirement>` — neither the
 ///   bytes a present member submitted nor the `null` an absent member would otherwise be
 ///   stated with;
-/// * a `@pattern` requirement is quoted WITHOUT the `^`/`$` a whole-value pattern is written
-///   with, so a caller that lifts the expression out of the message and pre-validates its own
-///   input compiles the expression the service advertises.
+/// * a `@pattern` requirement is quoted as the model declares it less only the `$` that
+///   CLOSES it ([`crate::state::quoted_pattern`]), so a caller that lifts the expression out
+///   of the message compiles the expression the service advertises;
+/// * a constraint broken by one of a COLLECTION's entries is stated at the collection MEMBER
+///   with the entry shape's WHOLE declared set — `Member must satisfy constraint: [ … ]` for a
+///   list's elements, `Map value must satisfy constraint: [ … ]` for a map's values
+///   ([`crate::state::map_value_clause`]) — because a key is a value the CALLER chose and no
+///   path below a map names one.
 ///
-/// Both are the renderings recorded for the sibling data plane of the same service family
-/// (Amazon Personalize Events, whose `datasetArn` targets this very `Arn` shape), so the
-/// whole family states one dialect. Nothing else is chosen here: the envelope, the count, the
-/// member paths, the requirement half of every clause and the `@pattern` rendering are
+/// Nothing else is chosen here: the envelope, the count, the member paths, the requirement
+/// half of every clause and the grouping itself are
 /// [`service_common::validation_message`]'s and the framework's, so no class of violation and
 /// no member can drift into a sentence of its own.
 ///
 /// The CODE travels with the message and is the shared renderer's `ValidationException`
 /// (HTTP 400), which is also what the framework already answered, so only the words change.
 fn refused(refusal: &Refusal) -> Option<Refused> {
-    // `true` for EVERY member path: this service withholds the value in every clause, whatever
-    // constraint the value broke and whether or not the model marks that member `@sensitive`.
-    ::service_common::validation_message::aws_validation_refusal_withholding(refusal, |_| true)
+    ::service_common::validation_message::aws_validation_refusal_over_collections_quoting_withholding_violations(
+        refusal,
+        crate::state::REFUSABLE_SHAPES,
+        crate::state::quoted_pattern,
+        // No clause of this service quotes the collection a grouped clause is about, for the
+        // same reason none of them quotes a scalar value.
+        |_| None,
+        // `true` for EVERY violation: this service withholds the value in every clause,
+        // whatever constraint the value broke and whether or not the model marks that member
+        // `@sensitive`.
+        |_| true,
+        crate::state::map_value_clause,
+    )
 }
 
 /// The first path segment of a URI, or `None` for the root path.
@@ -170,11 +184,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // Amazon Personalize names the member and the requirement and echoes no value, and
-        // quotes a `@pattern` without the model's anchors; see [`refused`]. Only an
-        // input-constraint refusal is reworded — an authentication refusal is a different
-        // failure with a different code and status, and nothing about it is this service's to
-        // word — so it declines everything else and keeps the framework's wording.
+        // Amazon Personalize names the member and the requirement and echoes no value, quotes
+        // a `@pattern` as the model declares it less its closing anchor, and states a
+        // constraint one of a collection's entries broke at the collection member; see
+        // [`refused`]. Only an input-constraint refusal is reworded — an authentication
+        // refusal is a different failure with a different code and status, and nothing about
+        // it is this service's to word — so it declines everything else and keeps the
+        // framework's wording.
         refused(refusal)
     }
 

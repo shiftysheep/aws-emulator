@@ -283,7 +283,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // action that leaves it between two pages of one walk — in an account the
         // caller no longer reaches, or dropped by a filter — leaves the actions
         // after it where the walk's token already names them, so none of them is
-        // skipped.
+        // skipped. A cursor naming a position is served the actions after it
+        // whatever became of the action it names, down to an empty page and no
+        // `nextToken` at the end of the walk; the walk answers nothing only for a
+        // cursor that names NO position — one this listing never mints — and
+        // resumes by a count off the front the sequence ends before.
         let served: Option<(Vec<RecommendedAction>, Option<String>)> =
             crate::state::resume_positioned_page(
                 selection
@@ -314,8 +318,11 @@ fn invalid_parameter(message: String) -> ListRecommendedActionsError {
 }
 
 /// The modelled 400 for a `nextToken` this operation did not issue: one that
-/// decodes to no cursor at all, or one naming a position the sequence this
-/// listing pages does not reach.
+/// decodes to no cursor at all, or one that names no position — so it resumes by
+/// a count off the front rather than after an action — and names a count the
+/// sequence this listing pages ends before. A cursor naming a position is served
+/// the actions after it instead, even once the action it names has left the
+/// sequence.
 fn unissued_token() -> ListRecommendedActionsError {
     invalid_parameter(crate::state::constraint_report(
         "nextToken",

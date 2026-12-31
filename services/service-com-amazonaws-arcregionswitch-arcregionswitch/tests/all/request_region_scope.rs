@@ -21,7 +21,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_arcregionswitch_arcregionswitch::state::{
-    DEFAULT_REGION, IN_REGION_NOT_FOUND_STATUS,
+    DEFAULT_REGION, PLAN_READ_NOT_FOUND_STATUS,
 };
 
 use crate::plan_lifecycle::{call_in_region, create_plan, error_code, router};
@@ -164,7 +164,7 @@ async fn a_region_scoped_read_resolves_against_the_region_the_scope_names() {
             let expected_status = if covered.contains(&scoped_to.as_str()) {
                 200
             } else {
-                IN_REGION_NOT_FOUND_STATUS
+                PLAN_READ_NOT_FOUND_STATUS
             };
             let (status, body) =
                 call_in_region(&router, &scope_region, "GetPlanInRegion", &json!({"arn": arn}))

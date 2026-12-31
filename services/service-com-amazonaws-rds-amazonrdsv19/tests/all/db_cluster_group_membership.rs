@@ -27,18 +27,22 @@
 //! engine, the retention floor and the window overlap).
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
+    cluster_below_cluster_group_minimum_version_message,
     db_cluster_group_not_available_for_modification_message, db_cluster_not_found_message,
-    cluster_not_in_db_cluster_group_message, db_cluster_not_available_for_modification_message,
+    db_cluster_not_available_for_modification_message,
     CLUSTER_ALREADY_IN_A_CLUSTER_GROUP_MESSAGE,
     CLUSTER_BACKUP_RETENTION_BELOW_CLUSTER_GROUP_MESSAGE,
-    CLUSTER_ENGINE_DIFFERS_FROM_CLUSTER_GROUP_MESSAGE, CLUSTER_STILL_IN_A_CLUSTER_GROUP_MESSAGE,
+    CLUSTER_ENGINE_DIFFERS_FROM_CLUSTER_GROUP_MESSAGE, CLUSTER_NOT_IN_A_CLUSTER_GROUP_MESSAGE,
     CLUSTER_WINDOW_OVERLAPS_CLUSTER_GROUP_BACKUP_WINDOW_MESSAGE,
+    cluster_is_a_cluster_group_member_message,
     DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE, DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE,
     DEFAULT_DB_CLUSTER_GROUP_UPGRADE_WAVE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::db_instances::{call, emulator, expect_error, expect_ok, optional_text, text, texts, REGION};
+use crate::db_instances::{
+    call, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts, REGION,
+};
 use crate::lifecycle_poll_loops::poll_until;
 
 /// The account id every generated emulator presents, which the member ARNs are read against.
@@ -233,6 +237,153 @@ fn assert_message(case: &str, body: &str, expected: &str) {
     );
 }
 
+/// RULE: a DB cluster group stands on an ENGINE-VERSION FLOOR — the lowest release among its
+/// member DB clusters, and the release the group itself runs while it holds none, which is the
+/// LATEST release its engine publishes — and a cluster running a release BELOW that floor cannot
+/// join it: the add is refused with `InvalidParameterValue` naming the candidate's release and
+/// the one it has to reach, and the group's member list is unchanged. A cluster AT the floor
+/// joins.
+///
+/// The rows span both engines a DB cluster group publishes, and for each of them the two sides of
+/// the floor: the OLDEST release the engine publishes (below it) and the release the group runs
+/// (at it). Every release is read from `DescribeDBEngineVersions` — the catalogue the floor is
+/// ordered by — rather than written here, and the refusal is asserted again once a member stands
+/// on the floor, so both readings of the floor (the group's own release and its members' lowest)
+/// are covered.
+#[tokio::test]
+async fn an_add_is_refused_for_a_cluster_below_the_cluster_groups_engine_version_floor() {
+    let router = emulator();
+    for (index, engine) in ["aurora-mysql", "aurora-postgresql"].iter().enumerate() {
+        let case = format!("{engine}: a cluster below the group's engine-version floor");
+        // The releases the engine publishes, oldest first: the first is below every floor the
+        // group can stand on, and the last is the release the group itself runs.
+        let published = published_versions(&router, engine).await;
+        let oldest = published
+            .first()
+            .unwrap_or_else(|| panic!("case {case:?}: the engine publishes no release at all"))
+            .clone();
+        let floor = published
+            .last()
+            .unwrap_or_else(|| panic!("case {case:?}: the engine publishes no release at all"))
+            .clone();
+        assert_ne!(
+            oldest, floor,
+            "case {case:?}: the engine must publish more than one release for this rule to be \
+             observable, got {published:?}"
+        );
+
+        let group = format!("emu-cgm-floor-group-{index}");
+        expect_ok(&case, create_group(&router, &group, engine, &[]).await);
+        group_available(&router, &case, &group).await;
+
+        // A cluster at the OLDEST release the engine publishes is below the floor the group
+        // stands on, so the add is refused and nothing is recorded.
+        let below = format!("emu-cgm-floor-below-{index}");
+        expect_ok(
+            &case,
+            create_cluster(
+                &router,
+                &below,
+                engine,
+                &params!["EngineVersion" => oldest.clone()],
+            )
+            .await,
+        );
+        cluster_available(&router, &case, &below).await;
+        let refused = expect_error(
+            &case,
+            add_member(&router, &group, &below, None).await,
+            400,
+            INVALID_PARAMETER_VALUE,
+        );
+        assert_message(
+            &case,
+            &refused,
+            &cluster_below_cluster_group_minimum_version_message(engine, &oldest, &floor),
+        );
+        let members = reported_members(&router, &case, &group).await;
+        assert!(
+            members.is_empty(),
+            "case {case:?}: a refused add must record no membership, got {members:?}"
+        );
+
+        // A cluster AT the floor joins, and from then on the floor is read off that member.
+        let at_the_floor = format!("emu-cgm-floor-at-{index}");
+        expect_ok(
+            &case,
+            create_cluster(
+                &router,
+                &at_the_floor,
+                engine,
+                &params!["EngineVersion" => floor.clone()],
+            )
+            .await,
+        );
+        cluster_available(&router, &case, &at_the_floor).await;
+        expect_ok(&case, add_member(&router, &group, &at_the_floor, None).await);
+        let members = reported_members(&router, &case, &group).await;
+        assert_eq!(
+            members,
+            vec![cluster_arn(&at_the_floor)],
+            "case {case:?}: the cluster at the floor must be the group's one member"
+        );
+
+        // The older cluster is still refused, now against the floor its MEMBER stands on.
+        let again = expect_error(
+            &case,
+            add_member(&router, &group, &below, None).await,
+            400,
+            INVALID_PARAMETER_VALUE,
+        );
+        assert_message(
+            &case,
+            &again,
+            &cluster_below_cluster_group_minimum_version_message(engine, &oldest, &floor),
+        );
+    }
+}
+
+/// The releases `DescribeDBEngineVersions` publishes for `engine`, in the order it reports them —
+/// an engine's releases ascending, which is the order a DB cluster group's engine-version floor is
+/// read in. Each row's OWN `EngineVersion` is read from that row's subtree, so the versions its
+/// upgrade targets name are not among them.
+///
+/// `pub(crate)` so the sibling suite that drives the version a cluster's MEMBERS report
+/// (`cluster_member_engine_version.rs`) reads the catalogue through this one helper.
+pub(crate) async fn published_versions(
+    router: &MultiServiceRouter,
+    engine: &str,
+) -> Vec<String> {
+    let body = expect_ok(
+        engine,
+        call(
+            router,
+            "DescribeDBEngineVersions",
+            &params![
+                "Engine" => engine,
+                // The largest page this front door serves, so one call carries every release of
+                // one engine.
+                "MaxRecords" => 100,
+            ],
+        )
+        .await,
+    );
+    subtrees(&body, "DBEngineVersion")
+        .iter()
+        .map(|row| text(row, "EngineVersion"))
+        .collect()
+}
+
+/// The release a DB cluster group of `engine` RUNS, which is the engine-version floor a
+/// candidate DB cluster has to reach to join it: the LATEST release `DescribeDBEngineVersions`
+/// publishes for that engine.
+async fn group_floor_version(router: &MultiServiceRouter, engine: &str) -> String {
+    published_versions(router, engine)
+        .await
+        .pop()
+        .unwrap_or_else(|| panic!("{engine}: the engine publishes no release at all"))
+}
+
 /// RULE: an add writes the membership onto the DB cluster group, so the group reports the
 /// member's ARN and the member reports the group and its upgrade wave; a remove ends it, after
 /// which the cluster runs standalone — and while the membership stands, the cluster cannot be
@@ -285,9 +436,20 @@ async fn a_db_cluster_joins_a_cluster_group_reports_it_and_leaves_it_standalone(
         // Each row gets its own emulator, so one row's records cannot answer another's reads.
         let router = emulator();
         expect_ok(row.case, create_group(&router, row.group, row.engine, &[]).await);
+        // The cluster is created ON the group's engine-version floor — the latest release the
+        // engine publishes, which is the release a DB cluster group runs — so the membership is
+        // what this suite observes rather than the floor the add holds a candidate to
+        // (`an_add_is_refused_for_a_cluster_below_the_cluster_groups_engine_version_floor`).
+        let floor = group_floor_version(&router, row.engine).await;
         expect_ok(
             row.case,
-            create_cluster(&router, row.cluster, row.engine, &[]).await,
+            create_cluster(
+                &router,
+                row.cluster,
+                row.engine,
+                &params!["EngineVersion" => floor],
+            )
+            .await,
         );
         group_available(&router, row.case, row.group).await;
         cluster_available(&router, row.case, row.cluster).await;
@@ -387,7 +549,14 @@ async fn a_db_cluster_joins_a_cluster_group_reports_it_and_leaves_it_standalone(
             400,
             INVALID_CLUSTER_STATE,
         );
-        assert_message(row.case, &refused, CLUSTER_STILL_IN_A_CLUSTER_GROUP_MESSAGE);
+        assert_message(
+            row.case,
+            &refused,
+            &cluster_is_a_cluster_group_member_message(
+                &text(&moved, "DbClusterResourceId"),
+                &text(&moved, "DBClusterGroupIdentifier"),
+            ),
+        );
         let survived = expect_ok(row.case, read_cluster(&router, row.cluster).await);
         assert_eq!(
             text(&survived, "DBClusterGroupIdentifier"),
@@ -417,18 +586,15 @@ async fn a_db_cluster_joins_a_cluster_group_reports_it_and_leaves_it_standalone(
                 row.case
             );
         }
-        // A second remove has no membership to end, whichever form named the cluster.
+        // A second remove has no membership to end, whichever form named the cluster: the
+        // cluster is in no state the removal can be performed from.
         let again = expect_error(
             row.case,
             remove_member(&router, &named_group, &named_cluster).await,
             400,
-            INVALID_PARAMETER_VALUE,
+            INVALID_CLUSTER_STATE,
         );
-        assert_message(
-            row.case,
-            &again,
-            &cluster_not_in_db_cluster_group_message(&named_cluster, &named_group),
-        );
+        assert_message(row.case, &again, CLUSTER_NOT_IN_A_CLUSTER_GROUP_MESSAGE);
         // ... and the delete the membership blocked is now taken.
         expect_ok(
             row.case,
@@ -475,7 +641,17 @@ async fn an_add_is_refused_for_every_precondition_the_two_resources_fail() {
     );
     expect_ok(
         "a cluster still creating",
-        create_cluster(&router, cluster, "aurora-mysql", &[]).await,
+        create_cluster(
+            &router,
+            cluster,
+            "aurora-mysql",
+            // ON the group's engine-version floor, so the preconditions this suite is about are
+            // what the adds below are refused for
+            // (`an_add_is_refused_for_a_cluster_below_the_cluster_groups_engine_version_floor`
+            // covers the floor itself).
+            &params!["EngineVersion" => group_floor_version(&router, "aurora-mysql").await],
+        )
+        .await,
     );
     let creating = expect_error(
         "a group still creating",
@@ -519,7 +695,13 @@ async fn an_add_is_refused_for_every_precondition_the_two_resources_fail() {
     );
     expect_ok(
         "the second cluster",
-        create_cluster(&router, second_cluster, "aurora-mysql", &[]).await,
+        create_cluster(
+            &router,
+            second_cluster,
+            "aurora-mysql",
+            &params!["EngineVersion" => group_floor_version(&router, "aurora-mysql").await],
+        )
+        .await,
     );
     // That second cluster is still coming up, and the group is available by now, so the add that
     // arrives for it is refused for the CLUSTER's state rather than the group's: the status this
@@ -588,14 +770,14 @@ async fn an_add_is_refused_for_every_precondition_the_two_resources_fail() {
             group.to_string(),
             second_cluster.to_string(),
             400,
-            INVALID_PARAMETER_VALUE,
-            cluster_not_in_db_cluster_group_message(second_cluster, group),
+            INVALID_CLUSTER_STATE,
+            CLUSTER_NOT_IN_A_CLUSTER_GROUP_MESSAGE.to_string(),
         ),
     ];
 
     for (case, named_group, named_cluster, status, code, message) in &rows {
         // The last row is a REMOVE; every other row is an add.
-        let response = match code == &INVALID_PARAMETER_VALUE {
+        let response = match message == CLUSTER_NOT_IN_A_CLUSTER_GROUP_MESSAGE {
             true => remove_member(&router, named_group, named_cluster).await,
             false => add_member(&router, named_group, named_cluster, None).await,
         };

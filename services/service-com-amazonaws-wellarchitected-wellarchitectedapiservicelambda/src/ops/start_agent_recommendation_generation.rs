@@ -97,6 +97,10 @@
 //!   or is too large.
 //! * `InternalServerException` (HTTP 500) — There is a problem with the Well-Architected Tool
 //!   API service.
+//! * `ResourceNotFoundException` (HTTP 404) — The requested resource was not found. NOT in
+//!   this operation's own modelled error list: the SERVICE models the shape and the recorded
+//!   response of a start naming a profile that does not exist carries it, so it is widened in
+//!   through `extra_errors` (see below).
 //! * `ServiceQuotaExceededException` (HTTP 402) — The user has reached their resource quota.
 //! * `ThrottlingException` (HTTP 429) — Request was denied due to request throttling.
 //! * `ValidationException` (HTTP 400) — The user input is not valid.
@@ -115,12 +119,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-wellarchitected-wellarc
 // here — hence the `StartAgentRecommendationGenerationError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.wellarchitected#StartAgentRecommendationGeneration")]
+//
+// `ResourceNotFoundException` is widened in through `extra_errors`: this SERVICE models the
+// shape (every other agent-profile route declares it) and this operation's own error list
+// omits it, yet the recorded response of a start naming a profile that does not exist IS
+// that 404 — so the shape is widened in rather than the refusal being folded into a class
+// the list does declare.
+#[smithy_macros::operation_error(
+    "com.amazonaws.wellarchitected#StartAgentRecommendationGeneration",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum StartAgentRecommendationGenerationErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
@@ -230,22 +244,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // "Initiates a new recommendation generation process for the specified optimization
-        // profile": that profile is resolved by this lookup. The operation models NO
-        // `ResourceNotFoundException` (`AccessDenied`, `Conflict`, `InternalServer`,
-        // `ServiceQuotaExceeded`, `Throttling`, `Validation`), so a well-formed ARN that
-        // names no stored profile is refused as a field validation naming the member that
-        // carried it, and nothing is recorded.
+        // profile": that profile is resolved by this lookup, and a well-formed ARN that
+        // names no stored profile names nothing to analyse — a resource that is not there,
+        // which is what the refusal states and nothing is recorded. The shape is widened
+        // into this operation's error channel (see `extra_errors` above) because its own
+        // modelled list omits it; the wording, the type and the `ResourceId` form are the
+        // ones THIS surface answers (`crate::state::generation_profile_not_found`).
         let Some(profile) = store.agent_profiles.get(&input.profile_arn) else {
             return Err(
-                StartAgentRecommendationGenerationErrorModeled::ValidationException(
-                    crate::state::member_constraint_exception(
-                        crate::state::PROFILE_ARN_MEMBER,
-                        &format!(
-                            "Member must name an agent profile of account {}, got {}",
-                            ::engine::emulator_account_id(),
-                            input.profile_arn
-                        ),
-                    ),
+                StartAgentRecommendationGenerationErrorModeled::ResourceNotFoundException(
+                    crate::state::generation_profile_not_found(&input.profile_arn),
                 )
                 .into(),
             );

@@ -307,17 +307,19 @@ const THREE_DEAD: Row = Row {
     healthy: 0.0,
 };
 
-/// An address the account's own inventory answers on, which the load balancer can reach.
+/// An address the account's own inventory holds with nothing serving the checked port, which
+/// the load balancer reaches and finds the connection refused at.
 const SERVED: Row = Row {
-    case: "an address a network interface of the account holds",
+    case: "an address a network interface of the account holds with nothing serving the \
+           checked port",
     name: "alarm-served",
     interval_seconds: 5,
     unhealthy_threshold: 2,
     dead: 0,
     served: true,
-    reaches: OK,
-    unhealthy: 0.0,
-    healthy: 1.0,
+    reaches: ALARM,
+    unhealthy: 1.0,
+    healthy: 0.0,
 };
 
 /// A routed group holding no registration at all, which has nothing undetermined.

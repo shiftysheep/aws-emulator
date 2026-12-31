@@ -184,6 +184,11 @@ pub mod instance_metadata;
 /// Extension serves inside itself, at the loopback port that extension publishes.
 pub mod parameters_secrets_extension;
 
+/// The EXTENSION INTERFACE an environment that mounts the AWS Cloud Extensions runtime serves
+/// inside itself, at the loopback port that runtime publishes, for an extension whose approved
+/// calls the runtime performs ITSELF.
+pub mod cloud_extensions_interface;
+
 /// The LOCAL HTTP INTERFACE an environment that mounts the AWS Cloud Extensions runtime
 /// publishes inside itself, one base path per extension that runtime serves.
 pub mod cloud_extensions_runtime;
@@ -1418,6 +1423,11 @@ pub async fn run_invocation(
         // the environment is served only where that layer is mounted
         // ([`parameters_secrets_extension`]).
         layers: invocation.layer_arns.clone(),
+        // And the function's own environment variables, because a variable is how an extension
+        // running in the environment is told WHAT TO SERVE: the Cloud Extensions Runtime loads
+        // the profile `AWS_CLOUDEXTENSIONS_PROFILE` names
+        // ([`cloud_extensions_interface`]).
+        variables: invocation.variables.clone(),
     })
     // The METADATA SESSION it reads that service through is the ENVIRONMENT's, not this one
     // invocation's: a session token stays good for the lifetime it was issued for however many
@@ -1670,7 +1680,23 @@ pub async fn run_invocation(
                 aws: invocation.aws.clone(),
             },
         );
-        running.initialized().await;
+        // The registration of every extension this environment runs, WAITED FOR under the
+        // host's own ceiling on an initialization ([`INIT_PHASE_HOST_SPAN`]): this run already
+        // holds its share of the run envelope and its place in the mount-read pool, and its
+        // thread — whose end gives both back — has not started yet, so a program of the
+        // caller's layers that never registers may not hold them without end. A span that runs
+        // out leaves the environment to go on without that extension, which is what an
+        // extension that did not come up inside the init phase leaves behind.
+        if ::tokio::time::timeout(INIT_PHASE_HOST_SPAN, running.initialized())
+            .await
+            .is_err()
+        {
+            ::tracing::warn!(
+                waited_seconds = INIT_PHASE_HOST_SPAN.as_secs(),
+                "an extension of this execution environment did not register inside the span \
+                 this host allows an initialization, so the invocation went on without it"
+            );
+        }
         running.invoked(
             &request_id,
             &invocation.invoked_function_arn,
@@ -1825,7 +1851,16 @@ pub async fn run_invocation(
     // measured for an environment that really runs an extension and is `None` for every other
     // invocation, which has no such phase at all.
     let post_runtime_extensions = match extensions.as_ref() {
-        Some(running) => running.post_invoke(invoked.duration).await,
+        // Bounded by the same host ceiling the initialization above is held to, and for the
+        // same reason: the handler has answered, and extension code of the caller's own layers
+        // may not hold this invocation — or the claims it still carries — past the span this
+        // host allows such a phase. A phase that does not finish inside it is a phase nothing
+        // measured, which is reported as none rather than as a span of its own.
+        Some(running) => {
+            ::tokio::time::timeout(INIT_PHASE_HOST_SPAN, running.post_invoke(invoked.duration))
+                .await
+                .unwrap_or_default()
+        }
         None => None,
     };
     // The environment is then taken down, which is where its extensions are handed the

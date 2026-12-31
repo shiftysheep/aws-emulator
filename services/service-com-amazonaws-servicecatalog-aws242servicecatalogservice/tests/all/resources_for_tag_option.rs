@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, create_portfolio, create_product, emulator, error_code};
+use crate::harness::{call, create_portfolio, create_product, emulator, error_code, message};
 
 /// The kinds `ResourceType` names. The model documents exactly these two values for the
 /// member (`smithy_query query="doc" shape="ListResourcesForTagOptionInput"
@@ -538,8 +538,8 @@ async fn a_bad_request_is_refused_and_a_known_tag_option_is_not() {
         );
     }
 
-    // A `PageToken` this service did not mint is a bad parameter too: a token it cannot
-    // decode at all, and one whose decoded bytes are not an id.
+    // A `PageToken` this service did not mint is refused as a validation failure of that
+    // token: one it cannot decode at all, and one whose decoded bytes are not an id.
     for (case, page_token) in [
         ("a token that is not a cursor", "not-a-page-token"),
         ("a token decoding to a non-id", &hex::encode("port /x")),
@@ -556,8 +556,13 @@ async fn a_bad_request_is_refused_and_a_known_tag_option_is_not() {
         );
         assert_eq!(
             error_code(&refused),
-            "InvalidParametersException",
-            "case {case:?}: expected InvalidParametersException, got {refused}"
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {refused}"
+        );
+        assert_eq!(
+            message(&refused),
+            format!("{page_token} is not a valid NextToken."),
+            "case {case:?}: expected the unissued-token sentence, got {refused}"
         );
     }
 

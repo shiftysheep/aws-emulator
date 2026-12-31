@@ -175,6 +175,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateAgentGoalErrorModeled::ValidationException(exception).into());
         }
 
+        // `title` and `description` each carry a `@pattern` that forbids a `${name:` variable
+        // reference with a negative look-ahead, which the boundary validator's engine cannot
+        // compile — an expression it cannot compile is treated there as satisfied — so the
+        // requirement is held to here, BEFORE the profile is resolved: what the request says
+        // is judged before what it names is looked up, and no goal is STORED carrying a value
+        // the model's own expression excludes.
+        if let Some(exception) = crate::state::unadmitted_prose_member(&[
+            (
+                crate::state::TITLE_MEMBER,
+                crate::state::SINGLE_LINE_PROSE_PATTERN,
+                Some(input.title.as_str()),
+            ),
+            (
+                crate::state::DESCRIPTION_MEMBER,
+                crate::state::SINGLE_LINE_PROSE_PATTERN,
+                input.description.as_deref(),
+            ),
+        ]) {
+            return Err(CreateAgentGoalErrorModeled::ValidationException(exception).into());
+        }
+
         let fingerprint = crate::state::parameter_fingerprint(&serde_json::json!({
             "description": &input.description,
             "pillars": &input.pillars,

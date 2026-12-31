@@ -286,8 +286,9 @@ impl Emulator {
     }
     /// One gap of a poll loop, awaited INSIDE the runtime so the timer has its driver.
     fn pause(&self) {
-        self.runtime
-            .block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(&self.runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
     }
 
     /// One Amazon SQS call.

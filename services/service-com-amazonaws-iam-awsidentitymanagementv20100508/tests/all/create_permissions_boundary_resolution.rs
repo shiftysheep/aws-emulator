@@ -110,7 +110,11 @@ fn arn_not_valid(value: &str) -> String {
 }
 
 /// The rows: every way a `PermissionsBoundary` can fail to name a managed policy of this
-/// account, each with the refusal IAM answers it with.
+/// account, each with the refusal IAM answers it with — the status, the CODE of the reading
+/// that rejected the value (the service-common validation fault for a value IAM's ARN parser
+/// cannot read at all, the operation's own modelled client-input error for an ARN that reads
+/// and names another service or resource type, and the modelled absence for one that reads and
+/// resolves to nothing) and the sentence.
 fn refused_rows() -> Vec<Refused> {
     let account = account_id();
     vec![
@@ -148,14 +152,14 @@ fn refused_rows() -> Vec<Refused> {
             case: "an ARN of another service",
             boundary: "arn:aws:s3:::a-bucket-of-objects".to_string(),
             status: 400,
-            code: "ValidationError",
+            code: "InvalidInput",
             message: arn_not_valid("arn:aws:s3:::a-bucket-of-objects"),
         },
         Refused {
             case: "an ARN of another IAM resource type",
             boundary: format!("arn:aws:iam::{account}:user/not-a-policy"),
             status: 400,
-            code: "ValidationError",
+            code: "InvalidInput",
             message: arn_not_valid(&format!("arn:aws:iam::{account}:user/not-a-policy")),
         },
         Refused {

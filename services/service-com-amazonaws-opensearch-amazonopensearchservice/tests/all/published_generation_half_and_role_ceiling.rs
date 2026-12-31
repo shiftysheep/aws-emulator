@@ -79,25 +79,30 @@ const UNKNOWN_TYPE: &str = "t9.nonexistent.search";
 /// reports.
 ///
 /// Source of the rows: the recorded listings of this operation. They carry the
-/// dedicated-coordinator role on the `16xlarge` size of the memory-optimized Graviton3
-/// family — the largest size that family is offered in — and the two other hot-tier roles
-/// alone on the `16xlarge` size of the compute-optimized Intel family of the same fleet,
+/// dedicated-coordinator role on the `16xlarge` size of each coordinator-capable family of
+/// the GRAVITON3 generation — the largest size those families are offered in — and the two
+/// other hot-tier roles alone on the `16xlarge` size of the Graviton4 and Intel families of
+/// the same fleet,
 /// which is what makes the ceiling a property of the FAMILY; they carry the data role alone
-/// on the NVMe-backed half of that memory-optimized generation, and the role set of the
-/// compute-optimized line on an entry of its Graviton half.
-const CEILING_ROWS: [(&str, &[&str]); 8] = [
+/// on the NVMe-backed half of that memory-optimized generation, and the two hot-tier roles
+/// alone on the `medium` size of a coordinator-capable family, which is what makes the FLOOR
+/// a property of the size.
+const CEILING_ROWS: [(&str, &[&str]); 9] = [
     // The family whose published ceiling is its largest size: the role is reported on that
     // size and on the one below it alike.
     ("r7g.12xlarge.search", &["data", "master", "coordinator"]),
     ("r7g.16xlarge.search", &["data", "master", "coordinator"]),
+    // ... and its SMALLEST size, which is below the floor the service publishes the role
+    // from, reports the two hot-tier roles alone.
+    ("r7g.medium.search", &["data", "master"]),
     // The family of the same fleet whose ceiling is the fleet's: the role is reported up to
     // it and withheld above it.
     ("c7i.12xlarge.search", &["data", "master", "coordinator"]),
     ("c7i.16xlarge.search", &["data", "master"]),
     ("m8g.16xlarge.search", &["data", "master"]),
-    // The compute-optimized Graviton half, inside the fleet's ceiling and above it.
+    // The compute-optimized Graviton half, inside the fleet's ceiling and at its own family's.
     ("c7g.2xlarge.search", &["data", "master", "coordinator"]),
-    ("c7g.16xlarge.search", &["data", "master"]),
+    ("c7g.16xlarge.search", &["data", "master", "coordinator"]),
     // The NVMe-backed half of the memory-optimized Graviton3 generation, published for the
     // data tier alone — so a size inside the ceiling reports no coordinator role either.
     ("r7gd.xlarge.search", &["data"]),

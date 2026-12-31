@@ -331,7 +331,7 @@ async fn the_instance_count_range_is_the_roles_own() {
         ("t3.nano.search", (1, 10)),
         ("r6g.12xlarge.search", (1, 80)),
         ("or1.medium.search", (1, 80)),
-        ("ultrawarm1.xlarge.search", (1, 80)),
+        ("ultrawarm1.large.search", (1, 80)),
     ] {
         let case = format!("{version} {instance_type}");
         let map = limits_by_role(
@@ -597,11 +597,7 @@ async fn built_in_storage_publishes_no_volume_limits() {
 
     // The warm tier's storage is not attached to the node at all, so a warm instance
     // type publishes no storage type rather than an empty list of them.
-    for instance_type in [
-        "ultrawarm1.medium.search",
-        "ultrawarm1.large.search",
-        "ultrawarm1.xlarge.search",
-    ] {
+    for instance_type in ["ultrawarm1.medium.search", "ultrawarm1.large.search"] {
         let case = format!("{version} {instance_type}");
         let map = limits_by_role(
             &describe_limits(&emulator, version, instance_type, "").await,

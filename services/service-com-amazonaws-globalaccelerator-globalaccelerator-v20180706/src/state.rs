@@ -19,12 +19,17 @@ mod announced_dns;
 /// their own so each part of this store holds one concern.
 mod cross_account_attachments;
 
+/// The Amazon S3 destination an accelerator's FLOW LOGS are published to — a resource of
+/// another service, resolved and granted on where that service owns it.
+mod flow_logs_destination;
+
 /// The TAGS this service holds on one resource, read by the ARN that names it — a reading that
 /// spans every map of this store, carried in a file of its own for that reason.
 mod resource_tags;
 
 pub use announced_dns::announced_dns_host;
 pub use cross_account_attachments::*;
+pub use flow_logs_destination::*;
 pub use resource_tags::*;
 
 use std::collections::hash_map::DefaultHasher;
@@ -747,13 +752,11 @@ pub fn validate_flow_logs(attributes: &StoredAcceleratorAttributes) -> Result<()
 pub const FLOW_LOGS_BUCKET_EMPTY_MESSAGE: &str = "Flow logs s3 bucket should not be empty.";
 
 /// The refusal for flow logs turned on with no prefix under the bucket
-/// (`AcceleratorAttributes$FlowLogsS3Prefix`), which the service words for the prefix as
-/// [`FLOW_LOGS_BUCKET_EMPTY_MESSAGE`] is worded for the bucket — the same sentence with the
-/// part of the destination it names in place, both being the one destination the attributes
-/// must state. The bucket's sentence is the one observed from the service; this one follows
-/// its wording for the other half of the same destination, so an observation of the prefix
-/// refusal is the authority over it.
-pub const FLOW_LOGS_PREFIX_EMPTY_MESSAGE: &str = "Flow logs s3 prefix should not be empty.";
+/// (`AcceleratorAttributes$FlowLogsS3Prefix`): the service states that the prefix the records
+/// are keyed under is missing, with no part of the request in the sentence. It is worded for
+/// the PREFIX rather than for the destination as a whole, so it is not
+/// [`FLOW_LOGS_BUCKET_EMPTY_MESSAGE`]'s sentence with one word swapped.
+pub const FLOW_LOGS_PREFIX_EMPTY_MESSAGE: &str = "Flow logs prefix should not be empty.";
 
 /// Per-service state for com-amazonaws-globalaccelerator-globalaccelerator-v20180706. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]

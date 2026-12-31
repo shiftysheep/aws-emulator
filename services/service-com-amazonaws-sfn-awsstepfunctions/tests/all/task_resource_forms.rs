@@ -48,10 +48,18 @@ const STATE: &str = "Work";
 
 /// A one-state definition whose `Task` state names `resource` as its work.
 fn calling(resource: &str) -> Value {
-    json!({
-        "StartAt": STATE,
-        "States": { STATE: { "Type": "Task", "Resource": resource, "End": true } },
-    })
+    calling_with(resource, json!({}))
+}
+
+/// The same, carrying the payload template the named call's own API requires — which the
+/// FORM rule under test says nothing about, so every admitted row writes the request its
+/// own call needs.
+fn calling_with(resource: &str, parameters: Value) -> Value {
+    let mut state = json!({ "Type": "Task", "Resource": resource, "End": true });
+    if !parameters.as_object().is_some_and(serde_json::Map::is_empty) {
+        state["Parameters"] = parameters;
+    }
+    json!({ "StartAt": STATE, "States": { STATE: state } })
 }
 
 /// What `CreateStateMachine` answers for `definition`: the status, the error code and the
@@ -163,63 +171,83 @@ fn refused() -> Vec<(&'static str, &'static str)> {
 /// commercial one — and, deliberately, integrations this emulator makes no call for and
 /// a service Amazon Web Services publishes no optimized integration for, which the form
 /// rule does not judge.
-fn admitted() -> Vec<(&'static str, &'static str)> {
+fn admitted() -> Vec<(&'static str, &'static str, Value)> {
+    let queue = || {
+        json!({
+            "QueueUrl": "https://sqs.us-west-2.amazonaws.com/000000000000/orders",
+            "MessageBody": "hello",
+        })
+    };
     vec![
         (
             "an optimized integration this emulator calls",
             "arn:aws:states:::sqs:sendMessage",
+            queue(),
         ),
         (
             "an optimized integration of a service with no wire facts carried",
             "arn:aws:states:::elasticmapreduce:createCluster",
+            json!({}),
         ),
         (
             "an optimized integration of a service that publishes none",
             "arn:aws:states:::s3:getObject",
+            json!({}),
         ),
         (
             "the callback pattern of an optimized integration",
             "arn:aws:states:::sqs:sendMessage.waitForTaskToken",
+            queue(),
         ),
         (
             "the run-a-job pattern of an optimized integration",
             "arn:aws:states:::ecs:runTask.sync",
+            json!({}),
         ),
         (
             "the second revision of the run-a-job pattern",
             "arn:aws:states:::states:startExecution.sync:2",
+            json!({ "StateMachineArn": "arn:aws:states:us-west-2:000000000000:stateMachine:child" }),
         ),
         (
             "the AWS SDK integration family",
             "arn:aws:states:::aws-sdk:sts:getCallerIdentity",
+            json!({}),
         ),
         (
             "the callback pattern of the AWS SDK family",
             "arn:aws:states:::aws-sdk:lambda:invoke.waitForTaskToken",
+            json!({ "FunctionName": "greet" }),
         ),
         (
             "this service's own HTTP task",
             "arn:aws:states:::http:invoke",
+            json!({}),
         ),
         (
             "an activity of this service",
             "arn:aws:states:us-west-2:000000000000:activity:handoff",
+            json!({}),
         ),
         (
             "an activity whose worker answers a task token",
             "arn:aws:states:us-west-2:000000000000:activity:handoff.waitForTaskToken",
+            json!({}),
         ),
         (
             "a function invoked directly",
             "arn:aws:lambda:us-west-2:000000000000:function:greet",
+            json!({}),
         ),
         (
             "a function invoked at a qualifier",
             "arn:aws:lambda:us-west-2:000000000000:function:greet:live",
+            json!({}),
         ),
         (
             "an integration in another partition",
             "arn:aws-us-gov:states:::sqs:sendMessage",
+            queue(),
         ),
     ]
 }
@@ -249,9 +277,13 @@ async fn a_resource_outside_the_languages_forms_is_refused_where_it_is_written()
             "case {case:?}: expected the message {expected:?}, got {message:?}"
         );
     }
-    for (index, (case, resource)) in admitted().iter().enumerate() {
-        let (status, code, message) =
-            created(&emulator, &format!("form-made-{index}"), &calling(resource)).await;
+    for (index, (case, resource, parameters)) in admitted().iter().enumerate() {
+        let (status, code, message) = created(
+            &emulator,
+            &format!("form-made-{index}"),
+            &calling_with(resource, parameters.clone()),
+        )
+        .await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected the definition to be created, got {status} {code} with \
@@ -298,8 +330,8 @@ async fn a_validation_reports_the_resource_rule_as_its_own_diagnostic() {
              {answered:?}"
         );
     }
-    for (case, resource) in admitted() {
-        let body = json!({ "definition": calling(resource).to_string() });
+    for (case, resource, parameters) in admitted() {
+        let body = json!({ "definition": calling_with(resource, parameters).to_string() });
         let answered = validate(&emulator, case, &body).await;
         assert_eq!(
             result_of(&answered),

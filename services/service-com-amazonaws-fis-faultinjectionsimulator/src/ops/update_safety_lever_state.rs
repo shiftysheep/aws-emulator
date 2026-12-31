@@ -271,6 +271,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // never the caller's problem: see [`crate::state::experiment_logs`].
         crate::state::experiment_logs::deliver(ctx, &region, deliveries).await;
 
+        // That same stop is a MOVE of the stopped experiment's status, so it is published
+        // onto the account's default event bus exactly as a `StopExperiment` of it would be
+        // ([`crate::state::experiment_events`]).
+        crate::state::experiment_events::announce_experiment_state_changes(&self.engine, ctx).await;
+
         let safety_lever = match outcome {
             Ok(safety_lever) => safety_lever,
             Err(refusal) => {

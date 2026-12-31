@@ -57,7 +57,10 @@ fn ivschat_created_plane(counted: &str) -> String {
 /// catalog published in `Milliseconds` rather than as a count, and published as not
 /// adjustable), the LOGGING CONFIGURATION plane of the account (`L-F87B0F22`) and the
 /// CONCURRENT CONNECTION plane of the chat service (`L-2D7A45DA`, metered by this service's
-/// `AWS/Usage` resource count). The rest of this service's published catalog names no code
+/// `AWS/Usage` resource count). It also publishes the rate of the message SEND operation
+/// (`L-B11841BF`) and the rate of the messaging requests ONE CONNECTION may make
+/// (`L-B96AB553`), each under the code and at the limit that listing states for it. The rest
+/// of this service's published catalog names no code
 /// this catalog can cite for the quota it publishes, so it is left to the default-quota-set
 /// gap rather than published under a code this catalog would be guessing at.
 pub(in crate::state) fn ivschat_quotas() -> Vec<QuotaRow> {
@@ -68,37 +71,31 @@ pub(in crate::state) fn ivschat_quotas() -> Vec<QuotaRow> {
             .describe(&ivschat_created_plane("rooms")),
         // The handler timeout: a DURATION rather than a count, so it is published in
         // milliseconds and carries neither the created-plane sentence nor a window, at the
-        // limit and the adjustability the recorded listing states for this code. Its sentence
-        // names the `fallbackResult` the handler's configuration declares — what the service
-        // applies to the message when the handler does not answer in time — because that is the
-        // fact the evidence behind this catalog states about the text; the exact wording the
-        // service publishes under the code is NOT among the data available here, so this
-        // sentence is this catalog's form of it and is replaced the moment the published text
-        // can be sourced. The suites that pin this row assert nothing about it.
+        // limit and the adjustability the recorded listing states for this code. Its SENTENCE
+        // is the one that listing states under the code: it names the Region the handlers are
+        // configured in and what the service does with a message when the timeout is exceeded
+        // — allow it or deny it, by the `fallbackResult` the handler's configuration declares.
         quota("Message review handler timeout period", 200.0)
             .code("L-12580D29")
             .unit("Milliseconds")
             .fixed()
             .describe(
-                "The maximum time, in milliseconds, that a message review handler has to \
-                 respond before the fallbackResult is applied to the message.",
+                "Timeout period in milliseconds for all your message review handlers in the \
+                 current AWS Region. If this is exceeded, the message is allowed or denied \
+                 depending on the value of the fallbackResult field you configured for the \
+                 message review handler.",
             ),
         quota("Logging Configurations", 10.0)
             .code("L-F87B0F22")
             .describe(&ivschat_created_plane("logging configurations")),
         // The CONCURRENT CONNECTION plane of the chat service, under the code the recorded
-        // listing binds that plane to and with the `AWS/Usage` resource count it states for
-        // it, which is what sets the five-minute window those counts are published over: a
-        // count of the connections in use rather than a rate, so it carries no one-second
-        // window and no API call count. That listing states neither the row's own limit nor
-        // its sentence. The limit is the one the "Amazon IVS Chat service quotas" page
-        // publishes for the connections of ONE ROOM — a figure of a NEIGHBOURING plane rather
-        // than of this row's own, which is this catalog's substitution and not a published
-        // fact, kept only because a published quota cannot be served with no limit at all —
-        // and the sentence is this service's counted-plane wording around the plane's own
-        // phrase; both are replaced the moment the row's own can be sourced, and the suites
-        // that pin this row assert nothing about either.
-        quota("Concurrent chat connections", 1_000.0)
+        // listing binds that plane to, at the limit, with the `AWS/Usage` resource count and
+        // with the sentence it states for it — the metric being what sets the five-minute
+        // window those counts are published over: a count of the connections in use rather
+        // than a rate, so it carries no one-second window and no API call count. That sentence
+        // states the plane the connections are counted on, the account across ALL its rooms in
+        // the current AWS region, which is the fact the limit is published for.
+        quota("Concurrent chat connections", 50_000.0)
             .code("L-2D7A45DA")
             .metric(usage_metric(
                 IVSCHAT_USAGE_SERVICE,
@@ -108,10 +105,29 @@ pub(in crate::state) fn ivschat_quotas() -> Vec<QuotaRow> {
                     ("Type", "Resource"),
                 ],
             ))
-            .describe(&format!(
-                "{}.",
-                maximum_number_phrase("concurrent chat connections")
-            )),
+            .describe(
+                "The maximum number of concurrent chat connections per account, across all \
+                 your rooms in the current AWS region.",
+            ),
+        // The two further RATE planes the recorded listing binds to codes of this service: the
+        // requests to the message-send operation the account may make each second, a row of
+        // the per-operation rate class above, and the messaging requests ONE CONNECTION may
+        // make each second — a rate counted on the connection rather than on an operation, so
+        // its name states the plane it is counted on and its sentence words that plane the way
+        // the class words its own. Each is published under its own code at the limit that
+        // listing states for it; the sentence published under the per-connection code is not
+        // among the data available here, so that row carries the class's wording and is
+        // replaced the moment its own can be sourced. The per-connection rate is the one row
+        // of this service's rate rows that listing publishes as a HARD limit.
+        ivschat_request_rate("L-B11841BF", "SendMessage", 1_000.0),
+        quota("Rate of messaging requests per connection", 10.0)
+            .code("L-B96AB553")
+            .fixed()
+            .period(1, "SECOND")
+            .describe(
+                "The maximum number of messaging requests that can be made per second per \
+                 connection.",
+            ),
     ]
 }
 
@@ -121,4 +137,8 @@ pub(in crate::state) fn ivschat_quotas() -> Vec<QuotaRow> {
 /// It is the dimension VALUE a client puts in the `GetMetricData` query it builds from
 /// `UsageMetric`, so it is the service's `AWS/Usage` display name rather than its
 /// `ServiceCode`, and it is held once here rather than spelled at the row.
-const IVSCHAT_USAGE_SERVICE: &str = "IVS Chat";
+///
+/// SOURCE: the `MetricDimensions` of the `UsageMetric` the recorded default-quota listing of
+/// this code carries, which name the service as ONE word — a dimension value with a space in
+/// it selects no data at all.
+const IVSCHAT_USAGE_SERVICE: &str = "IVSChat";

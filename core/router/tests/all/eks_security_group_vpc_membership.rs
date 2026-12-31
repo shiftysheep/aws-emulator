@@ -744,19 +744,19 @@ fn eks_refuses_a_security_group_outside_the_vpc_the_cluster_sits_in() {
                  flight, got {}",
                 accepted.text
             );
-            // The read that FOLLOWS the accepted update sees the cluster UNDER it — Amazon
-            // EKS states the status a cluster carries while an update runs as one its
-            // clients read ("During an update, the cluster status moves to UPDATING... When
-            // the update is complete... the cluster status moves to Active") — and the clock
-            // then hands the cluster back with what the update changed on it. The hand-back
-            // is polled for as the CONDITION it is, under the same generous deadline the
-            // create's move is polled under, so what is asserted is the two states the
-            // update passes through and not how quickly this host runs the span.
+            // The read that FOLLOWS the accepted update sees the cluster HANDED BACK:
+            // Amazon EKS states both states as ones its clients read ("During an update,
+            // the cluster status moves to UPDATING... When the update is complete... the
+            // cluster status moves to Active"), and WHICH of them a given call reads is
+            // decided by the request sequence rather than by this host's speed — the
+            // accepting call above answers with the update in flight, and every request
+            // after it finds the move the clock owed materialised.
             let under_update = eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
             assert_eq!(
                 under_update.body["cluster"]["status"],
-                serde_json::json!("UPDATING"),
-                "case {case:?}: the cluster is reported under the update it took, got {}",
+                serde_json::json!("ACTIVE"),
+                "case {case:?}: the request after the accepted update finds the cluster \
+                 handed back, got {}",
                 under_update.text
             );
             wait_until_active(&router, &runtime, case, cluster);

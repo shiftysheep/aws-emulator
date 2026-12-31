@@ -48,10 +48,20 @@ const VENDOR: &str = "AWS";
 /// AWS publishes its own groups under.
 const AWS_MANAGED_PREFIX: &str = "awswaf:managed:aws:";
 
-/// The prefix of the labels WAF's own client-token handling publishes, which are
-/// vendor-independent: they state what WAF made of the token a request presented
-/// rather than what a group's rule inspected.
-const TOKEN_PREFIX: &str = "awswaf:managed:token:";
+/// The prefixes of the labels WAF's OWN inspections publish, which are vendor-independent:
+/// they state what WAF made of the token or the CAPTCHA a request presented rather than what a
+/// group's rule inspected.
+const WAF_VERDICT_PREFIXES: &[&str] = &[
+    "awswaf:managed:token:",
+    "awswaf:managed:captcha:",
+];
+
+/// Whether `label` is one of those ([`WAF_VERDICT_PREFIXES`]).
+fn is_waf_verdict_label(label: &str) -> bool {
+    WAF_VERDICT_PREFIXES
+        .iter()
+        .any(|prefix| label.starts_with(prefix))
+}
 
 /// A `DescribeManagedRuleGroup` request body for `name` in `scope`.
 fn request(scope: &str, name: &str) -> Value {
@@ -146,7 +156,7 @@ async fn every_published_group_reports_its_label_surface_as_published() {
                      LabelName, got {response}"
                 );
                 assert!(
-                    label.starts_with(AWS_MANAGED_PREFIX) || label.starts_with(TOKEN_PREFIX),
+                    label.starts_with(AWS_MANAGED_PREFIX) || is_waf_verdict_label(label),
                     "case {case:?}: expected a fully qualified managed label, \
                      got {label:?}"
                 );
@@ -157,7 +167,7 @@ async fn every_published_group_reports_its_label_surface_as_published() {
                 );
                 let label_namespace = namespace_of(label);
                 assert!(
-                    label_namespace == namespace || label.starts_with(TOKEN_PREFIX),
+                    label_namespace == namespace || is_waf_verdict_label(label),
                     "case {case:?}: expected the label {label:?} under {namespace:?} \
                      or the vendor-independent token namespace, got \
                      {label_namespace:?}"
@@ -262,7 +272,10 @@ async fn no_two_published_groups_share_a_label_or_a_namespace() {
 /// Every published group's notification topic is the ONE topic its publisher
 /// announces changes on: an SNS ARN in the region and account that topic is
 /// published in, named for the managed-rule notifications, whatever group is
-/// described and whatever region or scope the request was made in.
+/// described and whatever region or scope the request was made in — and it is
+/// reported only for a group its vendor offers in NAMED VERSIONS, because what the
+/// topic announces is a change to those versions; a group offered in none names no
+/// topic at all.
 #[tokio::test]
 async fn the_reported_notification_topic_is_the_one_published_topic() {
     let waf = Waf::new();
@@ -272,6 +285,14 @@ async fn the_reported_notification_topic_is_the_one_published_topic() {
             let response = waf
                 .ok("DescribeManagedRuleGroup", request(scope, group.name))
                 .await;
+            if !group.is_versioning_supported {
+                assert!(
+                    response["SnsTopicArn"].is_null(),
+                    "case {case:?}: a group offered in no named versions announces no \
+                     version change, so it names no topic, got {response}"
+                );
+                continue;
+            }
             let arn = response["SnsTopicArn"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: expected an SNS topic ARN, got {response}"))

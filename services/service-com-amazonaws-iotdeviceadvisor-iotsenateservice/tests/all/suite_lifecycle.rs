@@ -33,6 +33,18 @@ mod execution_window;
 #[path = "suite_lifecycle/suite_run_refusal_wording.rs"]
 mod suite_run_refusal_wording;
 
+/// What the service ACCEPTS and REFUSES at the documented edges of its published
+/// constraints is its own concern, so it lives in a suite of its own beside this one and
+/// shares its harness, declared the same way [`execution_window`] is.
+#[path = "suite_lifecycle/documented_bound_edges.rs"]
+mod documented_bound_edges;
+
+/// The ROLE a device under test is reached under is resolved against the account's own IAM
+/// records, so that suite mounts IAM beside this service and lives beside this one,
+/// declared the same way [`execution_window`] is.
+#[path = "suite_lifecycle/device_role_resolution.rs"]
+mod device_role_resolution;
+
 /// `SuiteDefinitionConfiguration$devicePermissionRoleArn` is `len 20..2048`; this is the
 /// role every row below points at.
 pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/DeviceAdvisorRole";
@@ -132,7 +144,7 @@ impl Emulator {
         let base = std::time::SystemTime::now() - Duration::from_secs(3600);
         (0..count)
             .map(|index| {
-                let id = iotdeviceadvisor::state::new_uuid();
+                let id = iotdeviceadvisor::state::new_resource_id();
                 let arn = iotdeviceadvisor::state::arn(
                     "us-east-1",
                     &format!("suiterun/{suite_definition_id}/{id}"),
@@ -428,6 +440,49 @@ pub(crate) fn resolved(configuration: &Value) -> Value {
     expected
 }
 
+/// The id Device Advisor identifies a suite definition or a suite run by: an opaque
+/// 12-character string of lower-case letters and digits — no hyphen, no upper case — which
+/// is the length floor the modelled `UUID` publishes (source:
+/// `smithy_query(query="shape",shape="UUID")`: `len 12..36`).
+///
+/// The VALUE is per-resource and is never asserted; its width and character set are what a
+/// client that pins the id's form reads, so they are what every minted id is checked against
+/// here, for whichever member reported it.
+pub(crate) fn assert_minted_id(case: &str, member: &str, id: &str) {
+    assert_eq!(
+        id.chars().count(),
+        12,
+        "case {case:?}: {member} must be 12 characters, got {id:?}"
+    );
+    assert!(
+        id.bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()),
+        "case {case:?}: {member} must be lower-case letters and digits alone, got {id:?}"
+    );
+}
+
+/// How many fractional digits an epoch-seconds timestamp this service reports may carry: an
+/// AWS service clock resolves to the millisecond, so a `Timestamp` serialized as epoch
+/// seconds (no `timestampFormat` trait, so the restJson1 default applies) never carries a
+/// finer digit.
+const MAX_TIMESTAMP_FRACTION_DIGITS: usize = 3;
+
+/// Assert that `timestamp` is an epoch-seconds number of at most
+/// [`MAX_TIMESTAMP_FRACTION_DIGITS`] fractional digits.
+pub(crate) fn assert_epoch_seconds(case: &str, member: &str, timestamp: &Value) {
+    assert!(
+        timestamp.is_number(),
+        "case {case:?}: {member} must be a JSON number, got {timestamp}"
+    );
+    let text = timestamp.to_string();
+    let fraction = text.split_once('.').map_or(0, |(_, digits)| digits.len());
+    assert!(
+        fraction <= MAX_TIMESTAMP_FRACTION_DIGITS,
+        "case {case:?}: {member} must carry at most {MAX_TIMESTAMP_FRACTION_DIGITS} fractional \
+         digits, got {text}"
+    );
+}
+
 /// A suite run configuration for `thing`, with the optional members the table varies.
 pub(crate) fn run_configuration(
     thing: &str,
@@ -459,28 +514,7 @@ async fn a_created_definition_is_read_back_verbatim() {
         );
 
         let id = created.string("suiteDefinitionId");
-        assert!(
-            (12..=36).contains(&id.len()),
-            "case {case:?}: suiteDefinitionId must satisfy the modelled len 12..36, got {id:?}"
-        );
-        // The `UUID` shape AWS vends: 8-4-4-4-12 lowercase hex, version 4, variant 10x.
-        let groups: Vec<&str> = id.split('-').collect();
-        assert_eq!(
-            groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
-            vec![8, 4, 4, 4, 12],
-            "case {case:?}: suiteDefinitionId must be a UUID, got {id:?}"
-        );
-        assert!(
-            groups
-                .iter()
-                .all(|group| group.bytes().all(|b| b.is_ascii_hexdigit()
-                    && !b.is_ascii_uppercase())),
-            "case {case:?}: a UUID is lowercase hex, got {id:?}"
-        );
-        assert!(
-            groups[2].starts_with('4') && groups[3].starts_with(['8', '9', 'a', 'b']),
-            "case {case:?}: expected a version-4, RFC 4122 variant UUID, got {id:?}"
-        );
+        assert_minted_id(&case, "suiteDefinitionId", &id);
         assert_eq!(
             created.string("suiteDefinitionArn"),
             format!("arn:aws:iotdeviceadvisor:us-east-1:000000000000:suitedefinition/{id}"),
@@ -595,6 +629,120 @@ async fn ids_are_unique_and_arns_carry_the_request_region() {
             format!("arn:aws:iotdeviceadvisor:{region}:000000000000:suitedefinition/{first_id}"),
             "case {region:?}: the ARN must carry the request's region"
         );
+    }
+}
+
+/// Every id this service mints carries the form Device Advisor writes one in, and every
+/// timestamp it stamps carries the resolution an AWS service clock has — on the write's own
+/// response, on every later read of the record, and on the entry a listing reports.
+///
+/// The rows differ along what the rules generalise over: which operation minted the id (a
+/// suite definition, a suite run) and which member reports it, and which timestamp member is
+/// read (the create's `createdAt`, the read's `createdAt` and `lastModifiedAt`, the listing
+/// entry's `createdAt`), over several resources minted in one store so no single drawn value
+/// decides the case.
+#[tokio::test]
+async fn minted_ids_and_stamped_timestamps_carry_the_published_form() {
+    let emulator = Emulator::new();
+    let mut minted: Vec<String> = Vec::new();
+
+    // Several definitions, so the id's form is asserted over more than one drawn value, and
+    // the listing below reports more than one entry.
+    for index in 0..4 {
+        let case = format!("definition {index}");
+        let configuration = json!({
+            "suiteDefinitionName": format!("minted-form-{index}"),
+            "rootGroup": r#"{"tests":[{"name":"case","test":{"id":"MQTT_Connect"}}]}"#,
+            "devicePermissionRoleArn": ROLE_ARN,
+        });
+        let created = emulator.create_definition(&configuration, "us-east-1").await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected HTTP 200 from CreateSuiteDefinition, got {} {}",
+            created.status, created.body
+        );
+        let id = created.string("suiteDefinitionId");
+        assert_minted_id(&case, "suiteDefinitionId", &id);
+        assert_eq!(
+            created.string("suiteDefinitionArn"),
+            format!("arn:aws:iotdeviceadvisor:us-east-1:000000000000:suitedefinition/{id}"),
+            "case {case:?}: the ARN must be built from the minted id"
+        );
+        assert_epoch_seconds(&case, "createdAt", created.member("createdAt"));
+
+        // The same record, read back: both of its timestamps are projections of the stored
+        // instants, so both carry the clock's resolution.
+        let read = emulator
+            .call("GET", &format!("/suiteDefinitions/{id}"), "us-east-1", None)
+            .await;
+        assert_eq!(
+            read.string("suiteDefinitionId"),
+            id,
+            "case {case:?}: GetSuiteDefinition answered another id"
+        );
+        for member in ["createdAt", "lastModifiedAt"] {
+            assert_epoch_seconds(&case, member, read.member(member));
+        }
+
+        // The run of that definition: its id is minted by the same rule, and its ARN embeds
+        // both ids.
+        let started = emulator
+            .call(
+                "POST",
+                &format!("/suiteDefinitions/{id}/suiteRuns"),
+                "us-east-1",
+                Some(json!({ "suiteRunConfiguration": run_configuration(&thing_arn(1), None, Some(true)) })),
+            )
+            .await;
+        assert_eq!(
+            started.status, 200,
+            "case {case:?}: expected HTTP 200 from StartSuiteRun, got {} {}",
+            started.status, started.body
+        );
+        let run_id = started.string("suiteRunId");
+        assert_minted_id(&case, "suiteRunId", &run_id);
+        assert_eq!(
+            started.string("suiteRunArn"),
+            format!("arn:aws:iotdeviceadvisor:us-east-1:000000000000:suiterun/{id}/{run_id}"),
+            "case {case:?}: the run ARN must be built from the minted ids"
+        );
+        assert_epoch_seconds(&case, "createdAt", started.member("createdAt"));
+
+        minted.push(id);
+    }
+
+    // The listing projects the stored records, so each entry reports the same id form and
+    // the same timestamp resolution the per-resource reads do.
+    let listed = emulator
+        .call("GET", "/suiteDefinitions?maxResults=50", "us-east-1", None)
+        .await;
+    assert_eq!(
+        listed.status, 200,
+        "expected HTTP 200 from ListSuiteDefinitions, got {} {}",
+        listed.status, listed.body
+    );
+    let entries = listed
+        .member("suiteDefinitionInformationList")
+        .as_array()
+        .unwrap_or_else(|| panic!("no listing in {}", listed.body))
+        .clone();
+    assert_eq!(
+        entries.len(),
+        minted.len(),
+        "the listing must report every definition created above, got {}",
+        listed.body
+    );
+    for (index, entry) in entries.iter().enumerate() {
+        let case = format!("listing entry {index}");
+        let id = entry["suiteDefinitionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no suiteDefinitionId in {entry}"));
+        assert_minted_id(&case, "suiteDefinitionId", id);
+        assert!(
+            minted.iter().any(|created| created == id),
+            "case {case:?}: the listing reported an id no create minted, got {id:?}"
+        );
+        assert_epoch_seconds(&case, "createdAt", &entry["createdAt"]);
     }
 }
 
@@ -813,9 +961,11 @@ async fn listing_projects_every_definition_and_pages_to_the_end() {
         );
     }
 
-    // One past each published bound: the modelled `range 1..50` refuses both.
+    // One past each published bound: Device Advisor does not judge the page size by the
+    // `range 1..50` the member publishes, so both are SERVED — a size of zero bounds the page
+    // by nothing (the same request as naming none) and a larger one by the set being listed.
     for out_of_range in ["0", "51"] {
-        let refused = emulator
+        let served = emulator
             .call(
                 "GET",
                 &format!("/suiteDefinitions?maxResults={out_of_range}"),
@@ -824,10 +974,23 @@ async fn listing_projects_every_definition_and_pages_to_the_end() {
             )
             .await;
         assert_eq!(
-            refused.status, 400,
-            "case maxResults={out_of_range}: a value outside range 1..50 must be refused, \
+            served.status, 200,
+            "case maxResults={out_of_range}: a page size outside range 1..50 must be served, \
              got {} {}",
-            refused.status, refused.body
+            served.status, served.body
+        );
+        let listed = served
+            .member("suiteDefinitionInformationList")
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case maxResults={out_of_range}: no listing in {}", served.body)
+            })
+            .len();
+        assert_eq!(
+            listed,
+            created.len(),
+            "case maxResults={out_of_range}: a page bounded by nothing holds every \
+             definition, got {listed}"
         );
     }
 }
@@ -1027,10 +1190,7 @@ async fn a_suite_run_is_persisted_and_its_status_moves_on_the_clock() {
             started.status, started.body
         );
         let run_id = started.string("suiteRunId");
-        assert!(
-            (12..=36).contains(&run_id.len()),
-            "case {case:?}: suiteRunId must satisfy the modelled len 12..36, got {run_id:?}"
-        );
+        assert_minted_id(case, "suiteRunId", &run_id);
         assert_eq!(
             started.string("suiteRunArn"),
             format!(

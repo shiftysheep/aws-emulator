@@ -66,8 +66,9 @@ const STATUS_DENIED: &str = "DENIED";
 const STATUS_MEMBER: &str = "connectionStatus";
 const CUSTOM_LOG_DATA_MEMBER: &str = "customLogData";
 
-/// The document a result reports for a run that took no decision.
-const NO_DECISION_DOCUMENT: &str = "{}";
+/// The document a result reports for a run that took no decision: the custom log data it
+/// attached — the empty string where it attached none — and no status at all.
+const NO_DECISION_DOCUMENT: &str = r#"{"customLogData":""}"#;
 
 /// A connection object a client submits, carrying the viewer of the connection a function
 /// decides about.

@@ -116,6 +116,11 @@ mod started_revisions;
 /// Which variables a declared action's configuration may refer to, and the refusal a
 /// reference to a namespace the declaration does not bring into existence carries.
 mod variable_references;
+/// The constraints a MAP's key shape declares, which the framework's constraint walk does
+/// not reach, and the clause a request breaking one is refused with.
+pub mod map_key_constraints;
+/// Which source-revision overrides a start may state, read off the pipeline's declaration.
+pub mod source_revision_overrides;
 pub use variable_references::validate_variable_references;
 pub use action_executions::*;
 pub use execution_history_filter::*;
@@ -148,11 +153,13 @@ pub use action_type_resolution::{
 
 pub use driver::advance;
 pub use execution::{
-    artifact_store, declared_action, declared_stage, is_terminal_status, plan_stage, plan_stages,
+    artifact_store, automatic_retry_scope, declared_action, declared_stage, is_terminal_status,
+    plan_stage, plan_stages,
     s3_source_pin, stage_states, ActionRun, ArtifactRef, ResolvedRevision, S3SourcePin, StageRun,
     StopRequest,
-    MAX_ARCHIVE_ENTRIES,
-    MAX_CONCURRENT_EXECUTIONS_PER_PIPELINE, MAX_EXTRACTED_BYTES, STATUS_FAILED, STATUS_STOPPED,
+    MAX_ARCHIVE_ENTRIES, MAX_AUTOMATIC_STAGE_RETRIES,
+    MAX_CONCURRENT_EXECUTIONS_PER_PIPELINE, MAX_EXTRACTED_BYTES, RETRY_TRIGGER_AUTOMATED,
+    RETRY_TRIGGER_MANUAL, STAGE_RETRY_MODE_ALL_ACTIONS, STATUS_FAILED, STATUS_STOPPED,
     STATUS_SUCCEEDED, STATUS_SUPERSEDED, TRANSITION_INBOUND, TRANSITION_OUTBOUND,
 };
 pub use jobs::{

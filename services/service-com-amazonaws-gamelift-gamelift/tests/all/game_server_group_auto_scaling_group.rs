@@ -528,3 +528,177 @@ async fn a_game_server_group_builds_its_auto_scaling_group_from_its_launch_templ
         }
     }
 }
+
+/// The game server group names the paged listing walks, in the order it reports them, walked
+/// `page_size` at a time. The walk is bounded by the collection's own size, so a listing that
+/// never ends is a failed assertion rather than a hung test.
+async fn walked_names(
+    router: &MultiServiceRouter,
+    case: &str,
+    page_size: Option<usize>,
+    held: usize,
+) -> Vec<String> {
+    let mut walked: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    // One call per group at most, plus the call that ends the walk: a correct walk cannot need
+    // more, whatever the page size.
+    for _ in 0..=held {
+        let mut request = json!({});
+        if let Some(page_size) = page_size {
+            request["Limit"] = json!(page_size);
+        }
+        if let Some(token) = &token {
+            request["NextToken"] = json!(token);
+        }
+        let response = gamelift_ok(router, case, "ListGameServerGroups", &request).await;
+        let page = response["GameServerGroups"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: a listing must report a collection, got {response}")
+            });
+        if let Some(page_size) = page_size {
+            assert!(
+                page.len() <= page_size,
+                "case {case:?}: a page holds at most Limit groups, got {} for Limit {page_size}",
+                page.len()
+            );
+        }
+        walked.extend(page.iter().map(|group| {
+            group["GameServerGroupName"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a reported group names itself"))
+                .to_string()
+        }));
+        match response["NextToken"].as_str() {
+            Some(next) => token = Some(next.to_string()),
+            // "If no token is returned, these results represent the end of the list."
+            None => return walked,
+        }
+    }
+    panic!(
+        "case {case:?}: the paged walk over {held} group(s) at Limit {page_size:?} never reached \
+         a page without a NextToken, having walked {walked:?}"
+    );
+}
+
+/// A group's activation settles from the ANSWER the service that owns Auto Scaling groups gave
+/// it — `ACTIVE` where that service created the group, `ERROR` with the reason where it could
+/// not — and the create answers without waiting on that service without bound. The listing of
+/// the account's groups then reports every settled group, and the paged walk ENDS: the last page
+/// carries no token, whatever page size the walk uses.
+///
+/// The rows differ along what the rule generalises over: whether the launch template the create
+/// names is one Amazon EC2 holds (so the activation succeeds) or one it does not (so it fails),
+/// and the page size the listing is walked at — one group at a time, sizes that divide the
+/// collection and sizes that do not, the collection's own size, a size past it, and no size at
+/// all.
+#[tokio::test]
+async fn an_activation_settles_from_the_peer_and_the_listing_walk_ends() {
+    let case = "the activation's outcome and the listing walk";
+    let router = router();
+
+    // The one launch template Amazon EC2 holds here. The groups that name it can be created in
+    // the service that owns Auto Scaling groups; the group that names another cannot.
+    let template_name = "walked-template";
+    ec2(
+        &router,
+        case,
+        "CreateLaunchTemplate",
+        &[
+            ("LaunchTemplateName", template_name),
+            ("LaunchTemplateData.ImageId", IMAGE_ID),
+            ("LaunchTemplateData.InstanceType", TEMPLATE_INSTANCE_TYPE),
+        ],
+    )
+    .await;
+
+    // (group name, the launch template the create names, the status its activation must settle
+    // in). "ACTIVE - The game server group has been successfully created"; "ERROR - The
+    // asynchronous processes of activating or deleting a game server group has failed".
+    let rows: [(&str, &str, &str); 3] = [
+        ("walked-one", template_name, "ACTIVE"),
+        ("walked.two", template_name, "ACTIVE"),
+        ("walked-three", "no-template-of-this-name", "ERROR"),
+    ];
+
+    for (name, template, expected_status) in rows {
+        let created = gamelift_ok(
+            &router,
+            case,
+            "CreateGameServerGroup",
+            &json!({
+                "GameServerGroupName": name,
+                "RoleArn": format!(
+                    "arn:aws:iam::{}:role/gamelift-fleetiq",
+                    engine::emulator_account_id()
+                ),
+                "MinSize": MIN_SIZE,
+                "MaxSize": MAX_SIZE,
+                "LaunchTemplate": {"LaunchTemplateName": template},
+                "InstanceDefinitions": INSTANCE_TYPES
+                    .iter()
+                    .map(|instance_type| json!({"InstanceType": instance_type}))
+                    .collect::<Vec<Value>>(),
+            }),
+        )
+        .await;
+        // "NEW - Amazon GameLift Servers FleetIQ has validated the CreateGameServerGroup()
+        // request": the create answers from the record it stored, before the activation it
+        // started has settled either way.
+        assert_eq!(
+            created["GameServerGroup"]["Status"].as_str(),
+            Some("NEW"),
+            "case {case:?}: the create of {name} must answer the group it stored, got {created}"
+        );
+
+        let settled = settled_group(&router, case, name).await;
+        assert_eq!(
+            settled["Status"].as_str(),
+            Some(expected_status),
+            "case {case:?}: the activation of {name} must settle in {expected_status}, got \
+             {settled}"
+        );
+        match expected_status {
+            "ACTIVE" => assert!(
+                settled["AutoScalingGroupArn"].as_str().is_some(),
+                "case {case:?}: an ACTIVE group reports the ARN that service minted, got {settled}"
+            ),
+            // "A developer-defined comment that contains additional information": the reason the
+            // owning service gave, which names the group it could not create.
+            _ => {
+                let reason = settled["StatusReason"].as_str().unwrap_or_default();
+                assert!(
+                    reason.contains(name),
+                    "case {case:?}: a group in ERROR reports why, naming {name}, got {settled}"
+                );
+                assert!(
+                    settled["AutoScalingGroupArn"].is_null(),
+                    "case {case:?}: a group whose Auto Scaling group was never created reports no \
+                     ARN, got {settled}"
+                );
+            }
+        }
+    }
+
+    // The unpaged listing reports every group the creates stored, in the order a paged walk must
+    // reproduce.
+    let held = rows.len();
+    let whole = walked_names(&router, case, None, held).await;
+    let mut reported = whole.clone();
+    reported.sort();
+    let mut expected: Vec<String> = rows.iter().map(|(name, ..)| (*name).to_string()).collect();
+    expected.sort();
+    assert_eq!(
+        reported, expected,
+        "case {case:?}: the listing must report exactly the stored groups, got {reported:?}"
+    );
+    for page_size in [1_usize, 2, 3, 50] {
+        let walked = walked_names(&router, case, Some(page_size), held).await;
+        assert_eq!(
+            walked, whole,
+            "case {case:?}: the walk at Limit {page_size} must report every group once, in the \
+             order the unpaged listing reports, got {walked:?}"
+        );
+    }
+}

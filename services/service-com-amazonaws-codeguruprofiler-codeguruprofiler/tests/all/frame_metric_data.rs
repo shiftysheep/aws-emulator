@@ -91,7 +91,10 @@ fn iso_in_message(at: i64) -> String {
 
 /// The emulator's own clock, as the test reads it: a case about a window that ends "now"
 /// has to say which instant it expected.
-fn now() -> i64 {
+///
+/// `pub(crate)` so a sibling suite about a range ending at the clock reads the instant
+/// through this one reader rather than forking it.
+pub(crate) fn now() -> i64 {
     i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

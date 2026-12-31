@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-wellarchitected-wellarchitectedapiservicelambda.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.wellarchitected#GetReviewTemplateAnswerInput")]
+// `QuestionId` is a path label this operation RESOLVES, for the reason
+// `get_answer_types.rs` gives: the questions of a review are the lens's own content and the
+// handler holds the value to them, so a value that names no question of that lens is refused
+// as that whatever its length. `TemplateArn` and `LensAlias` keep their constraint traits.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.wellarchitected#GetReviewTemplateAnswerInput",
+    skip_validation = ["QuestionId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetReviewTemplateAnswerInput {
     pub template_arn: String,

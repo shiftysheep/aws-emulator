@@ -787,8 +787,211 @@ webcrypto.subtle.decrypt = function (algorithm, key, data) {
     }
 };
 
+// ---------------------------------------------------------------- asymmetric keys
+
+// "KeyObject ... an opaque representation of a key": what the key generator hands a caller
+// and what a signing call takes. The MATERIAL is the PEM text of the encoding its own half is
+// published in — PKCS#8 for a private half, `SubjectPublicKeyInfo` for a public one — and the
+// readings beside it are what the pair itself reports.
+function KeyObject(kind, text, held) {
+    this.type = kind;
+    this._pem = text;
+    this._der = held.der === undefined ? '' : held.der;
+    this.asymmetricKeyType = held.type;
+    var details = {};
+    if (held.namedCurve !== undefined && held.namedCurve !== null) {
+        details.namedCurve = held.namedCurve;
+    }
+    if (held.modulusLength !== undefined && held.modulusLength !== null) {
+        details.modulusLength = held.modulusLength;
+    }
+    this.asymmetricKeyDetails = details;
+}
+
+// The encodings a key is exported in: the two this runtime holds a key in, and nothing else —
+// an encoding naming another structure is refused rather than answered with these bytes under
+// its name.
+KeyObject.prototype.export = function (options) {
+    var held = options === undefined || options === null ? {} : options;
+    // "For secret keys, this function ... returns the key material" itself.
+    if (this.type === 'secret') {
+        return held.format === 'jwk'
+            ? { kty: 'oct', k: this._bytes.toString('base64') }
+            : this._bytes;
+    }
+    var wanted = held.type === undefined
+        ? (this.type === 'private' ? 'pkcs8' : 'spki')
+        : held.type;
+    var owed = this.type === 'private' ? 'pkcs8' : 'spki';
+    if (wanted !== owed) {
+        var refused = new Error('The selected key encoding ' + String(wanted)
+            + ' is not supported.');
+        refused.code = 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS';
+        throw refused;
+    }
+    var format = held.format === undefined ? 'pem' : held.format;
+    if (format === 'pem') {
+        return this._pem;
+    }
+    if (format === 'der') {
+        return Buffer.from(this._der, 'hex');
+    }
+    var unknown = new Error('The selected key format ' + String(format)
+        + ' is not supported.');
+    unknown.code = 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS';
+    throw unknown;
+};
+
+KeyObject.prototype.equals = function (other) {
+    return other instanceof KeyObject && other._pem === this._pem;
+};
+
+// The key MATERIAL one call was given, however the caller wrote it: a key object, the PEM
+// text itself, the bytes of that text, or an options object carrying one of those.
+function keyTextOf(key) {
+    if (key instanceof KeyObject) {
+        return key._pem;
+    }
+    if (typeof key === 'string') {
+        return key;
+    }
+    if (Buffer.isBuffer(key)) {
+        return key.toString('utf8');
+    }
+    if (key !== null && typeof key === 'object' && key.key !== undefined) {
+        return keyTextOf(key.key);
+    }
+    if (key !== null && typeof key === 'object' && typeof key.buffer === 'object') {
+        return Buffer.from(key).toString('utf8');
+    }
+    var error = new TypeError('The "key" argument must be of type string or an instance of '
+        + 'Buffer, TypedArray, DataView, or KeyObject.');
+    error.code = 'ERR_INVALID_ARG_TYPE';
+    throw error;
+}
+
+// "RSA_PKCS1_PSS_PADDING": whether a signature is made with the probabilistic padding rather
+// than PKCS#1 v1.5, which is what the padding option of a signing call names.
+var RSA_PKCS1_PADDING = 1;
+var RSA_PKCS1_PSS_PADDING = 6;
+
+function probabilisticPadding(key) {
+    return key !== null && typeof key === 'object' && !(key instanceof KeyObject)
+        && key.padding === RSA_PKCS1_PSS_PADDING;
+}
+
+// The digest a signature is made over, by the name the call gave it: the hash's own name,
+// the `RSA-<hash>` spelling `createSign` accepts, and nothing at all for a scheme that
+// hashes the message within itself.
+function signingDigest(algorithm) {
+    if (algorithm === null || algorithm === undefined) {
+        return '';
+    }
+    var named = String(algorithm).toLowerCase().replace(/^rsa-/, '').replace(/-/g, '');
+    if (named === '' || named === 'null' || named === 'undefined') {
+        return '';
+    }
+    for (var index = 0; index < ALGORITHMS.length; index += 1) {
+        if (ALGORITHMS[index] === named) {
+            return named;
+        }
+    }
+    var error = new Error('Digest method not supported');
+    error.code = 'ERR_CRYPTO_INVALID_DIGEST';
+    throw error;
+}
+
+// A key half as the caller asked for it back: the key object itself when the call named no
+// encoding, and the exported form when it named one — "if a publicKeyEncoding or
+// privateKeyEncoding was specified, this function behaves as if keyObject.export() had been
+// called on its result".
+function asAsked(key, encoding) {
+    return encoding === undefined || encoding === null ? key : key.export(encoding);
+}
+
+// The curves this runtime generates a key pair on, by the name the node interface publishes
+// each under — the one list `getCurves` reports and a `namedCurve` option is resolved against.
+var CURVES = ['prime256v1', 'secp384r1', 'secp521r1'];
+
+function generateKeyPairSync(type, options) {
+    var held = options === undefined || options === null ? {} : options;
+    var drawn = host().generateKeyPair(type, {
+        namedCurve: held.namedCurve,
+        modulusLength: held.modulusLength
+    });
+    if (drawn.error !== undefined && drawn.error !== null) {
+        var error = new Error(drawn.error);
+        error.code = 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS';
+        throw error;
+    }
+    var publicKey = new KeyObject('public', drawn.publicPem, {
+        type: drawn.type,
+        namedCurve: drawn.namedCurve,
+        modulusLength: drawn.modulusLength,
+        der: drawn.publicDer
+    });
+    var privateKey = new KeyObject('private', drawn.privatePem, {
+        type: drawn.type,
+        namedCurve: drawn.namedCurve,
+        modulusLength: drawn.modulusLength,
+        der: drawn.privateDer
+    });
+    return {
+        publicKey: asAsked(publicKey, held.publicKeyEncoding),
+        privateKey: asAsked(privateKey, held.privateKeyEncoding)
+    };
+}
+
+function Sign(algorithm) {
+    if (!(this instanceof Sign)) {
+        return new Sign(algorithm);
+    }
+    this._digest = signingDigest(algorithm);
+    this._parts = [];
+}
+
+Sign.prototype.update = function (data, encoding) {
+    this._parts.push(hexOf(data, encoding));
+    return this;
+};
+
+Sign.prototype.sign = function (key, outputEncoding) {
+    var signature = host().sign(keyTextOf(key), this._digest, this._parts.join(''),
+        probabilisticPadding(key));
+    var bytes = Buffer.from(signature, 'hex');
+    return outputEncoding === undefined || outputEncoding === 'buffer'
+        ? bytes
+        : bytes.toString(outputEncoding);
+};
+
+function Verify(algorithm) {
+    if (!(this instanceof Verify)) {
+        return new Verify(algorithm);
+    }
+    this._digest = signingDigest(algorithm);
+    this._parts = [];
+}
+
+Verify.prototype.update = function (data, encoding) {
+    this._parts.push(hexOf(data, encoding));
+    return this;
+};
+
+Verify.prototype.verify = function (key, signature, signatureEncoding) {
+    var held = typeof signature === 'string'
+        ? Buffer.from(signature, signatureEncoding === undefined ? 'hex' : signatureEncoding)
+        : Buffer.from(signature);
+    return host().verify(keyTextOf(key), this._digest, this._parts.join(''),
+        held.toString('hex'), probabilisticPadding(key));
+};
+
+
 exports.createHash = function (algorithm) { return new Hash(algorithm); };
-exports.createHmac = function (algorithm, key) { return new Hmac(algorithm, key); };
+exports.createHmac = function (algorithm, key) {
+    return new Hmac(algorithm, key instanceof KeyObject && key.type === 'secret'
+        ? key._bytes
+        : key);
+};
 exports.createCipheriv = function (algorithm, key, iv) {
     return new Cipher(algorithm, key, iv, false);
 };
@@ -897,7 +1100,175 @@ exports.randomUUID = randomUUID;
 exports.randomInt = randomInt;
 exports.timingSafeEqual = timingSafeEqual;
 exports.getRandomValues = getRandomValues;
+exports.generateKeyPairSync = generateKeyPairSync;
+// "generateKeyPair ... Generates a new asymmetric key pair": the callback form of the same
+// draw, which answers on a later turn as every callback of this module does.
+exports.generateKeyPair = function (type, options, callback) {
+    var done = typeof options === 'function' ? options : callback;
+    var held = typeof options === 'function' ? undefined : options;
+    var drawn = null;
+    try {
+        drawn = generateKeyPairSync(type, held);
+    } catch (error) {
+        Promise.resolve().then(function () { done(error); });
+        return undefined;
+    }
+    Promise.resolve().then(function () { done(null, drawn.publicKey, drawn.privateKey); });
+    return undefined;
+};
+exports.createPrivateKey = function (key) {
+    var text = keyTextOf(key);
+    var read = host().privateKeyDetails(text);
+    if (read.error !== undefined && read.error !== null) {
+        var error = new Error(read.error);
+        error.code = 'ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE';
+        throw error;
+    }
+    return new KeyObject('private', text, {
+        type: read.type,
+        namedCurve: read.namedCurve,
+        modulusLength: read.modulusLength,
+        der: read.privateDer
+    });
+};
+// "createPublicKey ... If the argument is a private key, the public key is derived from it":
+// the derivation is the library's, so the public half a caller reads is the public half of
+// that private key. A PUBLIC half handed over is read as the half it is, under the algorithm
+// its own structure names.
+exports.createPublicKey = function (key) {
+    var text = key instanceof KeyObject ? key._pem : keyTextOf(key);
+    var read = host().privateKeyDetails(text);
+    if (read.error !== undefined && read.error !== null) {
+        var refused = new Error(read.error);
+        refused.code = 'ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE';
+        throw refused;
+    }
+    if (read.publicPem === undefined || read.publicPem === null) {
+        var missing = new Error('the public half of this key could not be derived');
+        missing.code = 'ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE';
+        throw missing;
+    }
+    return new KeyObject('public', read.publicPem, {
+        type: read.type,
+        namedCurve: read.namedCurve,
+        modulusLength: read.modulusLength,
+        der: read.publicDer
+    });
+};
+// "createSecretKey ... Creates and returns a new key object containing a secret key for
+// symmetric encryption or HMAC": the key object a keyed digest or a cipher is given instead of
+// the bytes themselves.
+exports.createSecretKey = function (key, encoding) {
+    var bytes = Buffer.isBuffer(key)
+        ? key
+        : (typeof key === 'string'
+            ? Buffer.from(key, encoding === undefined ? 'utf8' : encoding)
+            : Buffer.from(key));
+    var held = new KeyObject('secret', bytes.toString('base64'), { type: undefined });
+    held._bytes = bytes;
+    held.symmetricKeySize = bytes.length;
+    return held;
+};
+// "getCurves ... Returns an array with the names of the supported elliptic curves".
+exports.getCurves = function () { return CURVES.slice(); };
+// "crypto.hash(algorithm, data[, outputEncoding]) ... a utility for creating one-shot hash
+// digests", which answers what a `Hash` of the same algorithm answers for the same data.
+exports.hash = function (algorithm, data, outputEncoding) {
+    var digested = new Hash(algorithm).update(data).digest('hex');
+    if (outputEncoding === 'buffer') {
+        return Buffer.from(digested, 'hex');
+    }
+    if (outputEncoding === undefined || outputEncoding === 'hex') {
+        return digested;
+    }
+    return Buffer.from(digested, 'hex').toString(outputEncoding);
+};
+// "getCipherInfo ... Returns information about a given cipher", which is what the host's own
+// cipher seam states for the name.
+exports.getCipherInfo = function (name) {
+    var named = String(name).toLowerCase();
+    if (ciphers().indexOf(named) < 0) {
+        return undefined;
+    }
+    var bits = Number(named.split('-')[1]);
+    var mode = named.split('-')[2];
+    return {
+        name: named,
+        keyLength: bits / 8,
+        ivLength: mode === 'gcm' ? 12 : 16,
+        blockSize: 16,
+        mode: mode
+    };
+};
+// "getFips ... Returns 1 if and only if a FIPS compliant crypto provider is currently in use":
+// this runtime's own provider is not one, and nothing can put it in that mode.
+exports.getFips = function () { return 0; };
+exports.setFips = function (enabled) {
+    if (enabled) {
+        var refused = new Error('Cannot set FIPS mode');
+        refused.code = 'ERR_CRYPTO_FIPS_UNAVAILABLE';
+        throw refused;
+    }
+};
+exports.createSign = function (algorithm) { return new Sign(algorithm); };
+exports.createVerify = function (algorithm) { return new Verify(algorithm); };
+exports.Sign = Sign;
+exports.Verify = Verify;
+exports.KeyObject = KeyObject;
+// "crypto.sign(algorithm, data, key)": the one-shot form, which signs the data it was given
+// under the key it was given.
+exports.sign = function (algorithm, data, key, callback) {
+    var signed = null;
+    try {
+        signed = new Sign(algorithm).update(data).sign(key);
+    } catch (error) {
+        if (typeof callback === 'function') {
+            Promise.resolve().then(function () { callback(error); });
+            return undefined;
+        }
+        throw error;
+    }
+    if (typeof callback === 'function') {
+        Promise.resolve().then(function () { callback(null, signed); });
+        return undefined;
+    }
+    return signed;
+};
+exports.verify = function (algorithm, data, key, signature, callback) {
+    var held = null;
+    try {
+        held = new Verify(algorithm).update(data).verify(key, signature);
+    } catch (error) {
+        if (typeof callback === 'function') {
+            Promise.resolve().then(function () { callback(error); });
+            return undefined;
+        }
+        throw error;
+    }
+    if (typeof callback === 'function') {
+        Promise.resolve().then(function () { callback(null, held); });
+        return undefined;
+    }
+    return held;
+};
 exports.webcrypto = webcrypto;
 exports.subtle = webcrypto.subtle;
-exports.constants = {};
+// "crypto.constants ... commonly used constants for crypto": the padding constants a signing
+// call names, which is what a handler asking for the probabilistic padding passes.
+exports.constants = {
+    OPENSSL_VERSION_NUMBER: 0,
+    RSA_PKCS1_PADDING: RSA_PKCS1_PADDING,
+    RSA_NO_PADDING: 3,
+    RSA_PKCS1_OAEP_PADDING: 4,
+    RSA_X931_PADDING: 5,
+    RSA_PKCS1_PSS_PADDING: RSA_PKCS1_PSS_PADDING,
+    RSA_PSS_SALTLEN_DIGEST: -1,
+    RSA_PSS_SALTLEN_MAX_SIGN: -2,
+    RSA_PSS_SALTLEN_AUTO: -2,
+    // "defaultCoreCipherList": the cipher list a TLS client of this runtime would offer,
+    // which is the list the host computes ([`super::super::cipher`]) rather than one of
+    // OpenSSL's own.
+    defaultCipherList: ciphers().join(':'),
+    defaultCoreCipherList: ciphers().join(':')
+};
 "##;

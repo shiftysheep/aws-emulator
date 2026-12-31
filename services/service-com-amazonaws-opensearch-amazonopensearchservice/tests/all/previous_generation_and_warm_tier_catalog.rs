@@ -76,16 +76,18 @@ const RELEASES: [&str; 8] = [
 /// version (`VersionString`'s pattern), so the catalog's content is the service's own
 /// statement. Stated here rather than read off the answer under test, so a catalog that
 /// stops a release short fails this suite instead of being asserted against itself.
-const NEWEST_RELEASE: &str = "OpenSearch_3.7";
+const NEWEST_RELEASE: &str = "OpenSearch_3.9";
 
 /// One row of the capability table: an instance type and whether its FAMILY is one the two
 /// encryption features are available on at all.
 ///
-/// The rows span the property the rule generalises over: each family of the generation that
-/// predates the features (the general-purpose, memory-optimized and storage-optimized
-/// families of it, and the burstable family beside them), at more than one size for the
+/// The rows span the property the rule generalises over: each family the service publishes
+/// the features as unavailable on (the general-purpose and memory-optimized previous
+/// generations and the burstable family beside them), at more than one size for the
 /// family the recorded listing reports unencrypted; and families the features ARE available
-/// on, one per class and over several generations, including the largest size of the Intel
+/// on, one per class and over several generations, the storage-optimized PREVIOUS generation
+/// among them — the capability is published per family, not per hardware generation —
+/// including the largest size of the Intel
 /// storage-optimized generation and the warm tier's own family — neither of which the
 /// report that asked for this suite cited.
 const ENCRYPTION_ROWS: [(&str, bool); 12] = [
@@ -93,7 +95,7 @@ const ENCRYPTION_ROWS: [(&str, bool); 12] = [
     ("m3.2xlarge.search", false),
     ("r3.large.search", false),
     ("r3.8xlarge.search", false),
-    ("i2.xlarge.search", false),
+    ("i2.xlarge.search", true),
     ("t2.medium.search", false),
     ("r4.2xlarge.search", true),
     ("c4.large.search", true),
@@ -106,10 +108,9 @@ const ENCRYPTION_ROWS: [(&str, bool); 12] = [
 /// The instance types the warm-tier rules are read on: every size the warm family is
 /// published in, and hot-tier types of three classes beside them, so "off for the warm
 /// tier's own hardware" is a distinction rather than a blanket answer.
-const WARM_ROWS: [(&str, bool); 7] = [
+const WARM_ROWS: [(&str, bool); 6] = [
     ("ultrawarm1.medium.search", false),
     ("ultrawarm1.large.search", false),
-    ("ultrawarm1.xlarge.search", false),
     ("m5.large.search", true),
     ("r6g.2xlarge.search", true),
     ("i4i.32xlarge.search", true),

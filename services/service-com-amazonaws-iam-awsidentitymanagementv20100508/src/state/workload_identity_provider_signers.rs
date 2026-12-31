@@ -286,15 +286,15 @@ pub fn workload_identity_provider_document_route(
 /// Connect (OIDC) discovery root for the provider's JSON Web Key Set (JWKS)"
 /// (`WorkloadIdentityOutboundSigners$OidcIssuerUri`).
 ///
-/// An address of THIS emulator, rooted at the endpoint the request was served at, under the
-/// provider's own id — which is what a caller resolving the JWKS has to be able to reach. The
-/// id rather than the name, because the id "does not change for the life of the provider"
-/// (`$ProviderId`).
+/// An address of THIS emulator, rooted at the base the request that is being answered reached
+/// it at ([`workload_identity_published_base`]), under the provider's own id — which is what a
+/// caller resolving the JWKS has to be able to reach. The id rather than the name, because the
+/// id "does not change for the life of the provider" (`$ProviderId`).
 #[must_use]
-pub fn workload_identity_oidc_issuer_uri(endpoint: &str, provider_id: &str) -> String {
+pub fn workload_identity_oidc_issuer_uri(base: &str, provider_id: &str) -> String {
     format!(
         "{}/{WORKLOAD_IDENTITY_PROVIDER_RESOURCE_TYPE}/{provider_id}",
-        endpoint.trim_end_matches('/')
+        base.trim_end_matches('/')
     )
 }
 
@@ -306,6 +306,47 @@ pub fn workload_identity_oidc_issuer_uri(endpoint: &str, provider_id: &str) -> S
 #[must_use]
 pub fn workload_identity_bundle_endpoint_url(issuer_uri: &str) -> String {
     format!("{issuer_uri}/{WORKLOAD_IDENTITY_BUNDLE_PATH_SEGMENT}")
+}
+
+/// The BASE URL the addresses a provider publishes are rooted at, for the request being
+/// answered: `scheme://host[:port]`, with the provider's own path appended to it
+/// ([`workload_identity_oidc_issuer_uri`]).
+///
+/// Both published addresses exist to be DEREFERENCED — a relying party resolves the discovery
+/// root to find the key set behind the `iss` claim of a credential it holds, a workload fetches
+/// the trust bundle of the domain — so the base is composed out of the two shared readings an
+/// address of this emulator is published under, and never out of this process's own socket
+/// alone:
+///
+/// * WHICH address of this process to name is the reading for an address handed to a caller to
+///   follow LATER ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]):
+///   the endpoint this request reached this emulator at leads — what a forwarding front end
+///   states the client dialled it at, then what the request states about itself, each taken only
+///   where this process answers on that host — and the address this process reports for itself
+///   (`ctx.endpoint()`) stands behind them. A base frozen at the port this process reports would
+///   send a holder of the `iss` to an address it cannot reach whenever it reached this emulator
+///   through another of its front doors.
+/// * HOW to spell it is the reading for an address a client DIALS with a client of its own
+///   ([`::service_common::data_plane_addressing::announced_dialable_authority`]): what follows one
+///   of these addresses is an OIDC or SPIFFE client, which resolves the host and presents it in
+///   the TLS `server_name` extension, so the loopback interface is published under the name RFC
+///   6761 reserves for it rather than as an address literal — the same socket, by the spelling
+///   every resolver answers and this process's certificate names — with the port it was reached
+///   at. Every other authority is published as reached.
+#[must_use]
+pub fn workload_identity_published_base(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> String {
+    let reached = ::service_common::data_plane_addressing::announced_bound_emulator_authority(
+        ctx.parts(),
+        ctx.endpoint().as_str(),
+    );
+    format!(
+        "{scheme}://{authority}",
+        scheme = ::service_common::data_plane_addressing::ANNOUNCED_SCHEME,
+        authority =
+            ::service_common::data_plane_addressing::announced_dialable_authority(&reached),
+    )
 }
 
 /// The segment [`workload_identity_bundle_endpoint_url`] publishes the trust bundle under,

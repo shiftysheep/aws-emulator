@@ -13,7 +13,9 @@
 //! ([`crate::state::is_mintable_custom_action_arn`]) is refused as unauthorized instead,
 //! before the store is consulted.
 //!
-//! This is a reporting operation: it only reads the store.
+//! This is a reporting operation: it only reads the store. IAM decides the call before that
+//! read ([`crate::service::authorization`]), on the resource the ARN names and the tags that
+//! resource holds (`aws:ResourceTag/<key>`).
 //!
 //! ## Shape of an operation
 //!
@@ -161,7 +163,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // IAM first, on the chatbot resource the request addresses: the decision is taken
+        // before the store is read, so a refused caller is told nothing about whether the
+        // resource exists or which tags it carries.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::Asked::on(&input.resource_arn),
+        )?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListTagsForResourceErrorModeled::InternalServiceError(InternalServiceError {
                 message: Some("the chatbot configuration store is unavailable".to_string()),

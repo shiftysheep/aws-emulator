@@ -199,12 +199,12 @@ fn minimal_profile(name: &str) -> Value {
 }
 
 /// `CreateTrustAnchor` persists the whole record and `GetTrustAnchor` rebuilds it: a
-/// table spanning every modelled `sourceType` (including `SELF_SIGNED_REPOSITORY`, which
-/// the issue did not cite), both `enabled` values and the absent one, the published
-/// `name` `@length` bounds, tags and notification settings.
+/// table spanning every `sourceType` this service admits, both `enabled` values and the
+/// absent one, the published `name` `@length` bounds, tags and notification settings.
 #[tokio::test]
 async fn created_trust_anchor_round_trips_through_get_trust_anchor() {
-    // `sourceType` values from `smithy_query(query="shape", shape="TrustAnchorType")`;
+    // `sourceType` values from `smithy_query(query="shape", shape="TrustAnchorType")`, less
+    // the one the model ties no `SourceData` member to and this service therefore refuses;
     // `NotificationEvent` / `NotificationChannel` values from their own shapes.
     let cases: Vec<(&str, Value, bool)> = vec![
         ("minimal-certificate-bundle", minimal_trust_anchor("demo-anchor"), true),
@@ -224,18 +224,6 @@ async fn created_trust_anchor_round_trips_through_get_trust_anchor() {
                 },
             }),
             false,
-        ),
-        (
-            "self-signed-repository",
-            json!({
-                "name": "self_signed",
-                "enabled": true,
-                "source": {
-                    "sourceType": "SELF_SIGNED_REPOSITORY",
-                    "sourceData": {"x509CertificateData": CERTIFICATE_BUNDLE_PEM},
-                },
-            }),
-            true,
         ),
         (
             "every-member",
@@ -947,9 +935,10 @@ async fn unknown_ids_are_404_and_malformed_ids_are_400() {
     }
 }
 
-/// A `Source` has to name its type and carry the certificate data that type owns —
-/// `x509CertificateData` for `CERTIFICATE_BUNDLE`, `acmPcaArn` for `AWS_ACM_PCA` — so a
-/// source that names neither, or pairs the wrong data, is refused instead of stored.
+/// A `Source` has to name a type this service admits and carry the certificate data that
+/// type owns — `x509CertificateData` for `CERTIFICATE_BUNDLE`, `acmPcaArn` for
+/// `AWS_ACM_PCA` — so a source that names neither, names a type the service does not admit,
+/// or pairs the wrong data, is refused instead of stored.
 #[tokio::test]
 async fn trust_anchor_source_must_pair_its_type_with_its_certificate_data() {
     let acm_pca_arn =
@@ -977,6 +966,12 @@ async fn trust_anchor_source_must_pair_its_type_with_its_certificate_data() {
                 "sourceType": "AWS_ACM_PCA",
                 "sourceData": {"x509CertificateData": CERTIFICATE_BUNDLE_PEM}}}),
         ),
+        (
+            "a-source-type-the-service-does-not-admit",
+            json!({"name": "bad", "source": {
+                "sourceType": "SELF_SIGNED_REPOSITORY",
+                "sourceData": {"x509CertificateData": CERTIFICATE_BUNDLE_PEM}}}),
+        ),
     ];
 
     let client = Client::new();
@@ -995,8 +990,7 @@ async fn trust_anchor_source_must_pair_its_type_with_its_certificate_data() {
         );
     }
 
-    // The two pairings the model names, and the type it ties no data member to, are all
-    // accepted.
+    // The two pairings the model names are accepted.
     for (case, body) in [
         (
             "bundle-with-certificate-data",
@@ -1009,12 +1003,6 @@ async fn trust_anchor_source_must_pair_its_type_with_its_certificate_data() {
             json!({"name": "good pca", "source": {
                 "sourceType": "AWS_ACM_PCA",
                 "sourceData": {"acmPcaArn": acm_pca_arn}}}),
-        ),
-        (
-            "self-signed-with-certificate-data",
-            json!({"name": "good self signed", "source": {
-                "sourceType": "SELF_SIGNED_REPOSITORY",
-                "sourceData": {"x509CertificateData": CERTIFICATE_BUNDLE_PEM}}}),
         ),
     ] {
         let answer = client.create_trust_anchor(body).await;

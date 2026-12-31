@@ -191,6 +191,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // "You can specify either FailureToleranceCount or FailureTolerancePercentage, but not
+        // both" (and likewise the two spellings of the maximum concurrency): a request naming
+        // both states no preference this detection could run under, so it is refused HERE,
+        // before any stack set is resolved — the request is wrong whatever the store holds,
+        // and whatever else is being performed on the stack set it names.
+        crate::state::stack_sets::refuse_conflicting_preferences(
+            input.operation_preferences.as_ref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // "If you don't specify an operation ID, the SDK generates one automatically": the
         // caller's token when it named one, otherwise the one CloudFormation assigns.
         let operation_id = input
@@ -216,6 +225,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
+            // "The ID of the StackSet operation", an `@idempotencyToken`: an id this stack set
+            // already holds an operation under IS that operation, so a request repeating it is
+            // the retry the token is there for — it is answered with that operation's id and
+            // performs no second detection, which is what "CloudFormation performs the
+            // StackSet operation only once, even if you retry the request multiple times"
+            // means. This operation declares no already-exists refusal, so the retry is
+            // answered whether or not the detection it names is still running; a DIFFERENT id
+            // arriving while one is still running is the single-flight refusal just below.
+            if stack_set.operation(&operation_id).is_some() {
+                return Ok(DetectStackSetDriftOutput {
+                    operation_id: Some(operation_id),
+                });
+            }
             // "When false (default), StackSets performs one operation at a time in request
             // order": a request arriving while a prior operation runs is refused, naming the
             // StackSet it is about and the operation that still holds it. A StackSet whose

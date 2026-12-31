@@ -245,6 +245,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .cache_duration
                 .unwrap_or(crate::state::DEFAULT_CIMD_CACHE_DURATION_SECONDS),
             url_patterns: input.url_patterns.clone(),
+            // A policy has received no client ID metadata document URL until a
+            // client presents one to this pool's authorization server.
+            client_metadata_urls: ::std::collections::BTreeMap::new(),
             creation_date: now,
             last_modified_date: now,
         };

@@ -1111,20 +1111,21 @@ pub struct CopySourceConditions<'a> {
 /// request is being answered at, which is what decides whether a date member states a
 /// condition at all (see below).
 ///
-/// The two ENTITY-TAG members are each evaluated beside the DATE member it pairs with, in the
-/// precedence HTTP states for the four conditions (RFC 9110 §13.2.2: `If-Match` first, then
-/// `If-Unmodified-Since` when the request carries no `If-Match`, then `If-None-Match`, then
-/// `If-Modified-Since` when it carries no `If-None-Match`) — "if both the
+/// Each ENTITY-TAG member DECIDES the DATE member it pairs with — "if both the
 /// x-amz-copy-source-if-match and x-amz-copy-source-if-unmodified-since headers are present …
 /// x-amz-copy-source-if-match condition evaluates to true [and]
 /// x-amz-copy-source-if-unmodified-since condition evaluates to false" answers 200 and copies
 /// (`CopyObjectRequest$CopySourceIfUnmodifiedSince`), while "x-amz-copy-source-if-none-match
 /// condition evaluates to false [and] x-amz-copy-source-if-modified-since condition evaluates
-/// to true" answers 412 (`$CopySourceIfModifiedSince`). So a tag member DECIDES the date member
-/// it pairs with — a request carrying `-if-match` is not judged on `-if-unmodified-since` at
-/// all, and one carrying `-if-none-match` is not judged on `-if-modified-since` — and the
-/// `<Condition>` S3 answers with is the FIRST condition that was evaluated and did not hold,
-/// which for a request mixing the two pairs is the earlier one in that precedence.
+/// to true" answers 412 (`$CopySourceIfModifiedSince`) — so a request carrying `-if-match` is
+/// not judged on `-if-unmodified-since` at all, and one carrying `-if-none-match` is not judged
+/// on `-if-modified-since`.
+///
+/// The `<Condition>` S3 answers with is the first condition evaluated that did not hold, and
+/// the TAG members are evaluated before the DATE members: a copy carrying an `-if-none-match`
+/// that does not hold beside an `-if-unmodified-since` that does not hold either is refused
+/// naming the tag (recorded behaviour), which is the same precedence the documented pair above
+/// states — the tag decides, the date beside it only speaks where no tag does.
 ///
 /// A `-if-modified-since` naming an instant LATER than `now` states no condition at all and is
 /// IGNORED, so such a copy RUNS: "a date which is later than the server's current time is
@@ -1150,17 +1151,17 @@ pub fn unmet_copy_source_precondition(
             return Some(COPY_SOURCE_IF_MATCH_CONDITION);
         }
     }
+    if let Some(header) = conditions.if_none_match {
+        if entity_tag_matches(header, &source.etag) {
+            return Some(COPY_SOURCE_IF_NONE_MATCH_CONDITION);
+        }
+    }
     if conditions.if_match.is_none() {
         if let Some(since) = conditions.if_unmodified_since {
             // "Copies the object if it hasn't been modified since the specified time."
             if modified_at > since {
                 return Some(COPY_SOURCE_IF_UNMODIFIED_SINCE_CONDITION);
             }
-        }
-    }
-    if let Some(header) = conditions.if_none_match {
-        if entity_tag_matches(header, &source.etag) {
-            return Some(COPY_SOURCE_IF_NONE_MATCH_CONDITION);
         }
     }
     if conditions.if_none_match.is_none() {

@@ -75,12 +75,23 @@ const NEGATED_WILDCARD: &str = "wildcard";
 /// comparison against: the text that comparison is made with, or a list of such
 /// texts, any one of which excludes the leaf.
 ///
+/// A list is one of those forms only where every member of it IS such a text: a
+/// `wildcard` comparison is made with text, so a list holding a value of any
+/// other type states no list of wildcard comparisons at all and is no form
+/// `anything-but` negates a wildcard in — which is what the refusal naming the
+/// nested match type says ([`validate_operator`]), rather than a verdict about
+/// the one member's own type.
+///
 /// What each text in it has to be is the `wildcard` match type's own question,
 /// asked where every operand of it is ([`validate_operator`]'s `wildcard` arm);
 /// this is only whether the operand is a form the nested comparison is written
 /// in at all.
 fn negated_wildcard_operand(argument: &Value) -> bool {
-    matches!(argument, Value::String(_) | Value::Array(_))
+    match argument {
+        Value::String(_) => true,
+        Value::Array(values) => values.iter().all(Value::is_string),
+        _ => false,
+    }
 }
 
 /// What `anything-but` negates, as the refusal of a value that is none of
@@ -295,6 +306,68 @@ const OR_RELATED_OBJECTS: usize = 2;
 /// term list it is (see [`validate_object`]).
 const OR_NEEDS_TWO_OBJECTS: &str = "There must have at least 2 Objects in $or relationship.";
 
+/// The most rule combinations the `$or` relationships of one pattern may
+/// produce for the pattern to be COMPILED into rules.
+///
+/// A pattern carrying `$or` is compiled into one rule per combination of the
+/// branches it relates, so the branch counts MULTIPLY: a pattern at this bound
+/// compiles, and one past it is refused for the bound itself
+/// ([`over_the_combination_bound`]) rather than stored. The quota is on the
+/// combinations and not on the pattern's text, which carries its own bound
+/// ([`MAX_RULE_PATTERN_CHARS`]): a few nested relationships state far more
+/// combinations than a short pattern looks like it could.
+const MAX_OR_COMBINATIONS: usize = 1000;
+
+/// The reason a pattern whose `$or` relationships produce more than
+/// [`MAX_OR_COMBINATIONS`] combinations is refused with.
+///
+/// A verdict about the pattern AS A WHOLE — the product over every
+/// relationship in it — so it names no node of the submitted text and carries
+/// no reading position ([`Refusal::unplaced`]). It states the bound itself,
+/// which is the one number a caller has to know to write a pattern that
+/// compiles.
+fn over_the_combination_bound() -> String {
+    format!("Or operator is producing over {MAX_OR_COMBINATIONS} rule combinations")
+}
+
+/// How many rule combinations the `$or` relationships of one pattern object
+/// produce.
+///
+/// A pattern object is a CONJUNCTION over its fields and an `$or` is a
+/// DISJUNCTION over the pattern objects it relates, so compiling one into rules
+/// multiplies the fields' counts and sums the branches': a field holding match
+/// terms states one combination however many terms it lists (the terms of one
+/// field are matched by one rule), a nested pattern object states as many as it
+/// does itself, and an `$or` states the sum over its branches — which is what
+/// makes three relationships of ten branches a thousand combinations rather
+/// than thirty.
+///
+/// Multiplied saturating, so a pattern stating more combinations than this
+/// machine counts answers the largest count rather than wrapping to a small one;
+/// either way it is past [`MAX_OR_COMBINATIONS`]. The recursion is bounded by
+/// [`MAX_PATTERN_DEPTH`], which the reader has already held the pattern to
+/// before this is asked.
+fn or_combinations(pattern: &Map<String, Value>) -> usize {
+    pattern
+        .iter()
+        .map(|(key, spec)| match spec {
+            Value::Array(branches)
+                if key == OR_RELATIONSHIP && branches.len() >= OR_RELATED_OBJECTS =>
+            {
+                branches
+                    .iter()
+                    .map(|branch| match branch.as_object() {
+                        Some(object) => or_combinations(object),
+                        None => 1,
+                    })
+                    .fold(0usize, usize::saturating_add)
+            }
+            Value::Object(child) => or_combinations(child),
+            _ => 1,
+        })
+        .fold(1usize, usize::saturating_mul)
+}
+
 /// The character `wildcard` matches any run of characters with.
 const WILDCARD: char = '*';
 
@@ -422,6 +495,13 @@ fn parse_reason(pattern: &str, validator: Validator) -> Result<Map<String, Value
         ));
     }
     validate_object(&map, &At::root(pattern), 1, validator)?;
+    // The combination count is a property of the WHOLE pattern, so it is
+    // charged once the reader has admitted every construct in it — and only
+    // where the pattern is COMPILED into rules, which is what the combinations
+    // are of (the checker stores nothing and compiles nothing).
+    if validator.compiles() && or_combinations(&map) > MAX_OR_COMBINATIONS {
+        return Err(Refusal::unplaced(over_the_combination_bound()));
+    }
     Ok(map)
 }
 

@@ -378,18 +378,21 @@ async fn a_published_name_of_a_batch_the_catalog_does_not_carry_is_refused() {
         );
 
         let case = format!("Arns [{name:?}]");
+        let arn = published_image_arn(region, name);
         let message = refusal(
             &emulator,
             &case,
             "DescribeImages",
-            json!({ "Arns": [published_image_arn(region, name)] }),
+            json!({ "Arns": [arn.clone()] }),
             REFUSAL_STATUS,
             NOT_FOUND_CODE,
         )
         .await;
+        // Addressed by ARN, so the refusal names the ARN rather than the name inside it.
+        let expected_arn = not_found_sentence(IMAGE_KIND, &arn);
         assert_eq!(
-            message, expected,
-            "case {case:?}: expected message {expected:?}, got {message:?}"
+            message, expected_arn,
+            "case {case:?}: expected message {expected_arn:?}, got {message:?}"
         );
     }
 

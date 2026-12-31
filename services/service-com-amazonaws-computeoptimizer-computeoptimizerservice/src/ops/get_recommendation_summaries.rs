@@ -774,31 +774,24 @@ fn inferred_workload_savings(
 
 /// A savings opportunity: what the recommendations would save per month, and that saving
 /// "as a percentage of monthly cost" (`SavingsOpportunity$savingsOpportunityPercentage`).
-/// A resource type that costs nothing today has no percentage to state, so it reports the
-/// member's own default of `0`.
+/// The percentage is the crate's one savings-percentage rule
+/// ([`crate::state::percentage_of`]), the rule every other savings surface of this service
+/// reports by, so a resource type that costs nothing today states no percentage — it
+/// reports the member's own default of `0` — and one that costs something states its saving
+/// as a share of that cost, to the cent.
 fn savings_opportunity(savings: f64, current_monthly_cost: f64) -> SavingsOpportunity {
-    let percentage = if current_monthly_cost > 0.0 {
-        rounded_money(savings / current_monthly_cost * 100.0)
-    } else {
-        0.0
-    };
     SavingsOpportunity {
-        savings_opportunity_percentage: percentage,
+        savings_opportunity_percentage: crate::state::percentage_of(savings, current_monthly_cost),
         estimated_monthly_savings: Some(estimated_monthly_savings(savings)),
     }
 }
 
-/// A monthly saving amount, in the currency the catalog's prices are denominated in.
+/// A monthly saving amount, in the currency the catalog's prices are denominated in, to the
+/// cent ([`crate::state::round_hundredths`], the crate's one cent-rounding rule) so summing
+/// stored prices cannot report a figure like `140.16000000000003`.
 fn estimated_monthly_savings(value: f64) -> EstimatedMonthlySavings {
     EstimatedMonthlySavings {
         currency: Some(crate::state::CURRENCY_USD.to_string()),
-        value: rounded_money(value),
+        value: crate::state::round_hundredths(value),
     }
-}
-
-/// A money (or percentage) figure to the cent, so summing stored prices cannot report a
-/// figure like `140.16000000000003`. One cent-rounding rule for the whole service, in
-/// `crate::state` beside the analysis whose prices it rounds.
-fn rounded_money(value: f64) -> f64 {
-    crate::state::round_hundredths(value)
 }

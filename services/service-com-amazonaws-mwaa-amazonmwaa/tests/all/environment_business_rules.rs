@@ -39,11 +39,21 @@ const ACCOUNT: &str = "000000000000";
 /// certainly come due and the environment accepts an update.
 const PAST_TRANSITION: Duration = Duration::from_millis(6_500);
 
-/// Every `AirflowVersion` the member's own doc lists as valid ("Valid values: 2.7.2, 2.8.1,
-/// 2.9.2, 2.10.1, 2.10.3, 2.11.0, and 3.0.6"), from
-/// `smithy_query(query="doc", shape="UpdateEnvironmentInput", member="AirflowVersion")`.
-const AIRFLOW_VERSIONS: [&str; 7] = [
-    "2.7.2", "2.8.1", "2.9.2", "2.10.1", "2.10.3", "2.11.0", "3.0.6",
+/// Every `AirflowVersion` the service runs an environment on: the releases the member's own
+/// doc lists as valid ("Valid values: 2.7.2, 2.8.1, 2.9.2, 2.10.1, 2.10.3, 2.11.0, and
+/// 3.0.6", from
+/// `smithy_query(query="doc", shape="UpdateEnvironmentInput", member="AirflowVersion")`),
+/// plus the release Apache Airflow multi-team support needs, which an environment that
+/// declares `Teams` has to be admitted on.
+const AIRFLOW_VERSIONS: [&str; 8] = [
+    "2.7.2",
+    "2.8.1",
+    "2.9.2",
+    "2.10.1",
+    "2.10.3",
+    "2.11.0",
+    "3.0.6",
+    state::TEAMS_MIN_AIRFLOW_VERSION,
 ];
 
 /// Values outside [`AIRFLOW_VERSIONS`] that still satisfy `AirflowVersion`'s modelled

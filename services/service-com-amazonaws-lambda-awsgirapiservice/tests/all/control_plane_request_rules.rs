@@ -552,13 +552,18 @@ async fn the_environment_budget_is_measured_on_the_variables_in_aggregate() {
     make_update_due(&engine);
 
     // (case, how many variables, the size their serialized form measures)
+    //
+    // Every size keeps the UPDATE's request body inside the 5120-byte envelope ceiling this
+    // control plane measures a body against before it reads it as an input
+    // (`service::request_quota`): past that ceiling the request is refused on its SIZE and the
+    // environment is never measured, which `tests/all/control_plane_request_ceiling.rs` pins.
     let rows: &[(&str, usize, usize)] = &[
         ("one variable, well inside the budget", 1, 512),
         ("one variable, exactly at the budget", 1, BUDGET),
         ("one variable, one byte over the budget", 1, BUDGET + 1),
         ("three variables, exactly at the budget", 3, BUDGET),
         ("three variables, one byte over the budget", 3, BUDGET + 1),
-        ("eight variables, far over the budget", 8, BUDGET * 2),
+        ("eight variables, far over the budget", 8, 5_000),
     ];
 
     for (index, (case, count, measured)) in rows.iter().enumerate() {
@@ -1012,7 +1017,7 @@ async fn a_version_listing_refuses_a_marker_it_did_not_mint() {
     let function = create_named(
         &router,
         "marker-fn",
-        "python3.12",
+        "python3.13",
         ROLE,
         &json!({
             "CapacityProviderConfig": {

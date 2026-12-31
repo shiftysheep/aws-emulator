@@ -26,6 +26,8 @@
 //! constraints or the store is asked to resolve it — and both are answered under the id this
 //! layer decided, like every other answer of this service.
 
+use ::std::collections::HashMap;
+
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::service_common::query_error_envelope::{
     answered_under_one_request_id, named_request_as, new_request_id, with_stated_request_id_header,
@@ -71,13 +73,31 @@ fn report_under(resp: RtResponse, request_id: &str) -> RtResponse {
 /// own constraints or the store is asked to resolve it. Everything else is handed to the
 /// modelled operation unchanged — the request, the service and the context — so
 /// deserialization, validation, the handler and every status, code and sentence of the answer
-/// stay the framework's and the operation's own. The routing table holds only generated
-/// operations, so the lookup below can never resolve back to this type.
+/// stay the framework's and the operation's own; the one layer BETWEEN this one and that
+/// operation is the one that restores the value half of a constraint clause
+/// ([`super::quoted_values`]), which words its refusal through this service's own refusal seam
+/// and changes nothing else. Neither table holds this type, so the lookup below can never
+/// resolve back to it.
 ///
 /// It is the one layer every response an operation of this service produced passes through — a
 /// success, a modelled refusal, and a constraint refusal raised while an operation was being
 /// served — so none can state an id its response does not report.
-pub struct SdkEnvelopeOperation;
+pub struct SdkEnvelopeOperation {
+    /// The operation each routing key names, served behind the refusal whose clauses quote the
+    /// value the request carried ([`super::quoted_values`]). Built once as the service is
+    /// mounted, never per request; a key it does not hold falls back to the generated routing
+    /// table, so a model this crate gains an operation from still routes.
+    quoting: HashMap<&'static str, Box<dyn ErasedOperation>>,
+}
+
+impl SdkEnvelopeOperation {
+    /// Serve every request under one request id, handing the operation its routing key names to
+    /// the quoting layer in `quoting` ([`super::quoted_values::quoting_table`]).
+    #[must_use]
+    pub fn over(quoting: HashMap<&'static str, Box<dyn ErasedOperation>>) -> Self {
+        Self { quoting }
+    }
+}
 
 impl ErasedOperation for SdkEnvelopeOperation {
     fn run<'r>(
@@ -105,7 +125,12 @@ impl ErasedOperation for SdkEnvelopeOperation {
                         .protocol()
                         .routing_key(req)
                         .ok()
-                        .and_then(|key| svc.definition().routing_table().get(key));
+                        .and_then(|key| {
+                            self.quoting
+                                .get(key)
+                                .map(::std::convert::AsRef::as_ref)
+                                .or_else(|| svc.definition().routing_table().get(key))
+                        });
                     match routed {
                         Some(operation) => operation.run(svc, req, ctx).await,
                         None => svc.definition().routing_error_response(req),

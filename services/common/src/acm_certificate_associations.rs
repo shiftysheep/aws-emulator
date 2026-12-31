@@ -166,6 +166,22 @@ pub struct CertificateAssociationDirectory {
 }
 
 impl CertificateAssociationDirectory {
+    /// The ONE directory of the SHARED engine the services' own stores live in — the handle
+    /// every writer of a reference and every reader of one takes it through — or `None` for
+    /// an engine that vends no state at all.
+    ///
+    /// Stated HERE so neither end of the hand-off writes the downcast again: the engine keys
+    /// state by TYPE, so a service reaching for a directory of its own would write where no
+    /// reader looks.
+    #[must_use]
+    pub fn of_engine<Eng: Send + Sync + 'static>(
+        engine: &Eng,
+    ) -> Option<::engine::ServiceState<Self>> {
+        (engine as &dyn ::std::any::Any)
+            .downcast_ref::<::engine::InMemoryEngine>()
+            .map(::engine::InMemoryEngine::state::<Self>)
+    }
+
     /// Apply every release the clock has already made due, so what follows reads the
     /// associations as they stand NOW.
     ///

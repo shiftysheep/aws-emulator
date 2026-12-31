@@ -21,6 +21,10 @@
 //!    itself, and therefore everything the runtime hands a client or a code hook,
 //!    carries it in clear. A slot the bot did not mark is logged as it stands.
 //!
+//! What ONE record says about the turn it is of — the call it names and the
+//! request attributes it carries — is pinned beside this in
+//! `lexv2_runtime_text_log_variants.rs`, which drives this suite's fixture.
+//!
 //! Only these three services together can show it: the setting is the control
 //! plane's, the write is the runtime's, and what landed is CloudWatch Logs' own
 //! `DescribeLogStreams` / `GetLogEvents` answer. The masking itself is pinned in
@@ -47,9 +51,9 @@ const DRAFT: &str = "DRAFT";
 const LOCALE: &str = "en_US";
 
 /// The intent the conversation is about, and the utterance that opens it.
-const INTENT: &str = "Enrol";
+pub(crate) const INTENT: &str = "Enrol";
 /// See [`INTENT`].
-const UTTERANCE: &str = "enrol me";
+pub(crate) const UTTERANCE: &str = "enrol me";
 
 /// The slot whose value the bot OBFUSCATES in the logs, the type it elicits
 /// values of, the prompt authored on it, and the answer the conversation gives.
@@ -75,19 +79,19 @@ const PLAIN_ANSWER: &str = "gold";
 const DEFAULT_OBFUSCATION: &str = "DefaultObfuscation";
 
 /// The log group the alias is pointed at, and the stream-name prefix it configures.
-const LOG_GROUP: &str = "/aws/lex/enrol-bot";
+pub(crate) const LOG_GROUP: &str = "/aws/lex/enrol-bot";
 /// See [`LOG_GROUP`].
 const LOG_PREFIX: &str = "conversation-logs";
 
 /// How long a wait for something another service's CLOCK owes keeps looking, and
 /// how often it looks again. Generous: every transition waited for here is due in
 /// well under a second, and each loop ends as soon as the condition holds.
-const BUDGET: Duration = Duration::from_secs(120);
+pub(crate) const BUDGET: Duration = Duration::from_secs(120);
 /// See [`BUDGET`].
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// The whole emulator over ONE engine, as `core/router/src/lib.rs` assembles it.
-fn build_router() -> MultiServiceRouter {
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = aws_emulator_router::build_router(engine);
     router.set_request_authentication(false);
@@ -120,7 +124,7 @@ async fn logs(router: &MultiServiceRouter, target: &str, request: &Value) -> (u1
 /// Create the log group the alias is pointed at and answer the ARN CloudWatch
 /// Logs reports for it — the ARN a client would copy into the setting, read off
 /// that service rather than written out here.
-async fn created_log_group(router: &MultiServiceRouter) -> String {
+pub(crate) async fn created_log_group(router: &MultiServiceRouter) -> String {
     let (status, body) = logs(router, "CreateLogGroup", &json!({"logGroupName": LOG_GROUP})).await;
     assert_eq!(
         status, 200,
@@ -147,16 +151,16 @@ async fn created_log_group(router: &MultiServiceRouter) -> String {
 /// A bot whose `en_US` locale declares [`INTENT`] with one obfuscated slot and one
 /// that is not, built and published, plus the two aliases the rules are read
 /// through.
-struct Fixture {
+pub(crate) struct Fixture {
     bot_id: String,
     /// The alias whose text log settings are ENABLED against the group.
-    logging_alias: String,
+    pub(crate) logging_alias: String,
     /// The alias whose text log settings are turned OFF.
     quiet_alias: String,
 }
 
 impl Fixture {
-    async fn create(router: &MultiServiceRouter, log_group_arn: &str) -> Self {
+    pub(crate) async fn create(router: &MultiServiceRouter, log_group_arn: &str) -> Self {
         let created = lex_ok(
             router,
             "CreateBot",
@@ -275,7 +279,7 @@ impl Fixture {
     }
 
     /// The session URI one turn is addressed by.
-    fn session_path(&self, alias_id: &str, session_id: &str) -> String {
+    pub(crate) fn session_path(&self, alias_id: &str, session_id: &str) -> String {
         format!(
             "/bots/{}/botAliases/{alias_id}/botLocales/{LOCALE}/sessions/{session_id}",
             self.bot_id
@@ -391,7 +395,7 @@ async fn turn(
 
 /// The names of the streams the group holds, through CloudWatch Logs' own
 /// `DescribeLogStreams`.
-async fn stream_names(router: &MultiServiceRouter) -> Vec<String> {
+pub(crate) async fn stream_names(router: &MultiServiceRouter) -> Vec<String> {
     let (status, body) = logs(
         router,
         "DescribeLogStreams",
@@ -412,7 +416,7 @@ async fn stream_names(router: &MultiServiceRouter) -> Vec<String> {
 
 /// Every record one stream of the group holds, read through `GetLogEvents` and
 /// parsed as the JSON documents the runtime delivered.
-async fn records(router: &MultiServiceRouter, stream: &str) -> Vec<Value> {
+pub(crate) async fn records(router: &MultiServiceRouter, stream: &str) -> Vec<Value> {
     let (status, body) = logs(
         router,
         "GetLogEvents",

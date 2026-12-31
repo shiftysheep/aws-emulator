@@ -890,7 +890,7 @@ async fn a_request_that_cannot_be_served_is_refused_and_stores_nothing() {
             "a location outside the modelled catalog, refused by the enum itself",
             [instance_spec(&instance_id), vec![p("Location", "orbital")]].concat(),
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a tag source outside the modelled catalog, refused by the enum itself",

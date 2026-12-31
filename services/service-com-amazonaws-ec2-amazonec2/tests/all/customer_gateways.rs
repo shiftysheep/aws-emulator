@@ -942,8 +942,8 @@ type CreateCase<'a> = (
 /// every member of it reads back through the describe.
 ///
 /// The rows differ along which members the request names: none beyond the required type, an
-/// IPv4 device with a name and tags, the deprecated `PublicIp` spelling of that address, an
-/// IPv6 device with an ASN only `BgpAsnExtended` can carry, and a device identified by a
+/// IPv4 device with a name and tags, the deprecated `PublicIp` spelling of that address, a
+/// device with an ASN only `BgpAsnExtended` can carry, and a device identified by a
 /// certificate. The ASN rows sit at each published bound: 1 and 2,147,483,647 for `BgpAsn`,
 /// 4,294,967,295 for `BgpAsnExtended`, and the documented default when the request names
 /// neither.
@@ -989,13 +989,13 @@ async fn a_create_stores_the_gateway_the_request_describes_and_reads_back() {
             Vec::new(),
         ),
         (
-            "an IPv6 device with the highest extended ASN",
+            "a device with the highest extended ASN",
             vec![
-                param("IpAddress", "2001:db8::1"),
+                param("IpAddress", "203.0.113.9"),
                 param("BgpAsnExtended", "4294967295"),
             ],
             vec![
-                ("ipAddress", "2001:db8::1"),
+                ("ipAddress", "203.0.113.9"),
                 ("bgpAsnExtended", "4294967295"),
             ],
             Vec::new(),
@@ -1122,9 +1122,20 @@ async fn a_create_refuses_a_value_outside_what_it_publishes_and_writes_nothing()
             "an outside address that is no address",
             vec![param("IpAddress", "203.0.113.999")],
             INVALID_PARAMETER_VALUE,
-            "Value (203.0.113.999) for parameter ipAddress is invalid. Expected: an IPv4 or \
-             IPv6 address."
+            "Invalid value '203.0.113.999' for ipAddress. It must be an IPv4 address"
                 .to_string(),
+        ),
+        (
+            "an outside address of the other family",
+            vec![param("IpAddress", "2001:db8::1")],
+            INVALID_PARAMETER_VALUE,
+            "Invalid value '2001:db8::1' for ipAddress. It must be an IPv4 address".to_string(),
+        ),
+        (
+            "the deprecated spelling carrying an address of the other family",
+            vec![param("PublicIp", "2001:db8::2")],
+            INVALID_PARAMETER_VALUE,
+            "Invalid value '2001:db8::2' for ipAddress. It must be an IPv4 address".to_string(),
         ),
         (
             "the two spellings of the address disagreeing",
@@ -1158,7 +1169,7 @@ async fn a_create_refuses_a_value_outside_what_it_publishes_and_writes_nothing()
                 param("TagSpecification.1.Tag.1.Value", "misdirected"),
             ],
             INVALID_PARAMETER_VALUE,
-            format!("'vpc' is not a valid resource type for tagging on {CREATE}"),
+            "'vpc' is not a valid taggable resource type for this operation.".to_string(),
         ),
     ];
 
@@ -1458,7 +1469,8 @@ async fn a_delete_refuses_an_unresolvable_id_a_used_gateway_and_a_dry_run() {
         "case {case:?}: a dry run leaves the gateway in service"
     );
 
-    // A VPN connection still in service blocks the delete and names itself in the refusal.
+    // A VPN connection still in service blocks the delete, in the one sentence EC2 states a
+    // resource with dependencies in.
     let case = "a gateway a VPN connection still uses";
     let vpn_connection_id = seed_connection(&engine, &held);
     let (status, body) = delete(&router, &held, &[]).await;
@@ -1473,11 +1485,8 @@ async fn a_delete_refuses_an_unresolvable_id_a_used_gateway_and_a_dry_run() {
     );
     assert_eq!(
         error_message(&body),
-        format!(
-            "The customerGateway '{held}' is used by the VPN connection \
-             '{vpn_connection_id}', which must be deleted first"
-        ),
-        "case {case:?}: expected the refusal to name the connection, got {body}"
+        format!("The customerGateway '{held}' has dependencies and cannot be deleted."),
+        "case {case:?}: expected the dependency sentence, got {body}"
     );
     assert_eq!(
         described_state(case, &router, &held).await,

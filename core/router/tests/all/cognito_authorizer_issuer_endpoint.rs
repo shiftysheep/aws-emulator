@@ -202,7 +202,7 @@ fn a_cognito_authorizer_admits_a_token_minted_on_the_endpoint_its_holder_reached
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 // Signature verification belongs to the emulator, not to this check.

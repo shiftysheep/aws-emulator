@@ -203,8 +203,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (Some(_), true) => return Err(refused(decisions::justification_not_allowed_message())),
             (None, false) => return Err(refused(decisions::justification_required_message())),
             (Some(supplied), false) => {
+                // A reason that is nothing but whitespace is no reason at all, so it breaks the
+                // same requirement as one that was never sent and is refused with the same
+                // sentence.
                 if decisions::justification_is_blank(supplied) {
-                    return Err(refused(decisions::justification_blank_message()));
+                    return Err(refused(decisions::justification_required_message()));
                 }
                 Some(supplied.clone())
             }

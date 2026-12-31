@@ -2,9 +2,11 @@
 
 //! The tagging rules every operation of this service that carries tags applies:
 //! which resource a `resourceArn` addresses, which tag keys the service accepts,
-//! and how many tags one resource holds. A tag VALUE is bounded only by the
-//! modelled `TagValue` (`@length(0, 256)`), which the boundary already enforces:
-//! no rule of this service's own is stated for one, so none is enforced here.
+//! and how many tags one resource holds. A tag VALUE's own bound is the modelled
+//! `TagValue` (`@length(0, 256)`), which the boundary enforces on a map's values:
+//! this module states the SENTENCE that refusal carries
+//! ([`INVALID_TAG_VALUE_LENGTH_MESSAGE`]) and enforces nothing of its own for
+//! one.
 //!
 //! The tagging operations address a resource by ARN rather than by the
 //! coordinates the rest of this service uses (`ResourceArn`, whose pattern is
@@ -18,10 +20,12 @@
 //! the only way to tell it from a live one.
 //!
 //! The tag KEY rules live here for the same reason: `TagKey` is modelled only by
-//! its `@length(1, 128)`, so the reserved prefix and the character set are rules
-//! the SERVICE enforces, and every operation that takes a `Tags` map — the two
-//! creates as well as `TagResource` — reads them from here rather than stating
-//! its own. The reserved namespace is the one rule that depends on WHO asked
+//! its `@length(1, 128)` — which the boundary does NOT apply, a map's keys being
+//! outside the validating walk — so that bound, the reserved prefix and the
+//! character set are all rules the SERVICE enforces, and every operation that
+//! takes a `Tags` map — the two creates as well as `TagResource` — reads them
+//! from here rather than stating its own. The reserved namespace is the one rule
+//! that depends on WHO asked
 //! ([`TagKeyOrigin`]): it is the namespace this service's own control plane
 //! writes in, so a caller's TAGGING call may not name a key in it, while the
 //! in-process provisioning path another emulated service reaches this one on
@@ -49,6 +53,37 @@ pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 /// the set the service names in the sentence it refuses every other character
 /// with ([`INVALID_TAG_KEY_MESSAGE`]).
 pub const TAG_KEY_PUNCTUATION: [char; 8] = ['_', '.', ':', '/', '=', '+', '@', '-'];
+
+/// The length a tag KEY is admitted at, as the model bounds it: the `Tags` map's
+/// key targets `TagKey` with `@length(1, 128)` (`smithy_query(query="shape",
+/// shape="Tags,TagKey")`).
+///
+/// The bound is enforced HERE rather than at the boundary because a constraint
+/// declared on a map's KEY is not one the validating walk in front of the service
+/// reads — it reads a collection's elements and a map's values — so a key outside
+/// this bound reaches the service, and every operation that takes a `Tags` map
+/// judges it through [`tag_key_refusal`] like the service's other key rules.
+pub const TAG_KEY_LENGTH: ::std::ops::RangeInclusive<usize> = 1..=128;
+
+/// How this service states a tag key outside that length: the same
+/// `BadRequestException` class as the other tag refusals, worded for the CLASS
+/// rather than for which end of the bound the key missed — one sentence answers
+/// an empty key and an over-long one, since neither is a key the service writes.
+/// FIXED text, and it closes with no period, as the recorded sentences for the
+/// tag classes do not.
+pub const INVALID_TAG_KEY_LENGTH_MESSAGE: &str =
+    "The provided tags are invalid. Tag key is empty or exceeds max length";
+
+/// How this service states a tag VALUE longer than the modelled maximum (the
+/// map's value targets `TagValue` with `@length(0, 256)`): the same class again,
+/// worded for the value rather than for the key. FIXED text, as
+/// [`INVALID_TAG_KEY_LENGTH_MESSAGE`].
+///
+/// A value's bound IS one the boundary applies, so nothing enforces it here; what
+/// this service states is the sentence that refusal carries
+/// ([`crate::service`]).
+pub const INVALID_TAG_VALUE_LENGTH_MESSAGE: &str =
+    "The provided tags are invalid. Tag value exceeds max length";
 
 /// How this service states a tag key that is reserved for its own use: the
 /// client request error the model's `BadRequestException` (HTTP 400) names,
@@ -137,10 +172,18 @@ pub fn is_reserved_tag_key(key: &str) -> bool {
 /// The fixed sentence `key` is refused with, or `None` when it is a key a request
 /// of this `origin` may write.
 ///
-/// Two rules, in the order they are stated: a key in the reserved namespace is
-/// refused to a CALLER, whatever case it spells the prefix in, and every key —
-/// whoever named it — must be made of the characters a tag key carries.
+/// Three rules, in the order they are stated: the modelled LENGTH first, since a
+/// bound the model declares is one the boundary would have applied in front of
+/// every rule of the service's own had it read a map's keys; then a key in the
+/// reserved namespace, refused to a CALLER whatever case it spells the prefix in;
+/// then every key — whoever named it — made of the characters a tag key carries.
 pub fn tag_key_refusal(key: &str, origin: TagKeyOrigin) -> Option<&'static str> {
+    // The unit a bound counts is the string's characters, the one the boundary's
+    // own `@length` walk counts a string in, so a key spelled in a non-Latin
+    // script is bounded the same way wherever it is judged.
+    if !TAG_KEY_LENGTH.contains(&key.chars().count()) {
+        return Some(INVALID_TAG_KEY_LENGTH_MESSAGE);
+    }
     if origin == TagKeyOrigin::Caller && is_reserved_tag_key(key) {
         return Some(RESERVED_TAG_KEY_MESSAGE);
     }

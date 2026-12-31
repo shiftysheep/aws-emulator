@@ -83,14 +83,15 @@ const UNAVAILABLE: &str = "UNAVAILABLE";
 
 /// The service principal an Amazon EKS control-plane and capability role is assumed by:
 /// "this role must have a trust policy that allows the EKS service principal to assume it"
-/// (`CreateCapabilityRequest$roleArn`).
+/// (`CreateCapabilityRequest$roleArn`) — for every action of the assume, since the plane
+/// that runs a capability assumes the role WITH the session tags it attaches.
 fn eks_trust_policy() -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
             "Effect": "Allow",
             "Principal": { "Service": "eks.amazonaws.com" },
-            "Action": "sts:AssumeRole"
+            "Action": ["sts:AssumeRole", "sts:TagSession"]
         }]
     })
 }

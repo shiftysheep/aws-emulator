@@ -221,11 +221,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // A managed thing is regional: only the region that created it resolves it.
         let region = crate::state::request_region(ctx.parts());
+        if store.managed_thing_in(&region, &input.identifier).is_none() {
+            // A mutation states the reason from the identifier the request carried,
+            // through the one formatter the mutating managed-thing paths share.
+            return Err(UpdateManagedThingErrorModeled::ResourceNotFoundException(
+                crate::state::managed_thing_not_found_on_mutation(&input.identifier),
+            )
+            .into());
+        }
+
+        // `CredentialLockerId` names a credential locker of this service, so the reference is
+        // RESOLVED before it is written, exactly as `CreateManagedThing` resolves the same
+        // member: an id this region holds no locker under names nothing to hold the thing's
+        // credentials, and the update changes nothing
+        // (`crate::state::credential_locker_reference_not_found`).
+        if let Some(locker) = input.credential_locker_id.as_deref() {
+            if store.credential_locker_in(&region, locker).is_none() {
+                return Err(UpdateManagedThingErrorModeled::ResourceNotFoundException(
+                    crate::state::credential_locker_reference_not_found(locker),
+                )
+                .into());
+            }
+        }
+
+        // Resolved again under the SAME hold of the lock, mutably: the record was there a
+        // moment ago and nothing could have removed it in between.
         let thing = store
             .managed_thing_in_mut(&region, &input.identifier)
             .ok_or_else(|| {
-                // A mutation states the reason from the identifier the request carried,
-                // through the one formatter the mutating managed-thing paths share.
                 UpdateManagedThingErrorModeled::ResourceNotFoundException(
                     crate::state::managed_thing_not_found_on_mutation(&input.identifier),
                 )

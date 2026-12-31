@@ -3,8 +3,9 @@
 //! The identifier a create of this service answers, as an INVARIANT over DRAWN request text.
 //!
 //! THE RULE UNDER TEST: the id a create answers is the STORE's own value for the resource it
-//! just created, for that one run. It carries the text form of the model's identifier type —
-//! a canonical lower-case version 4 UUID — it is unique among the resources one store holds,
+//! just created, for that one run. It carries this service's entity-id form — the kind's
+//! two-character prefix and eighteen letters or digits — it is unique among the resources one
+//! store holds,
 //! nothing the request carries decides it (so a second store answering the identical create
 //! answers a different id), and from the moment it is answered it is the handle that one
 //! resource is read back by in the app environment that minted it.
@@ -25,9 +26,10 @@
 //! of them, or from their length, order or case, fails here over text shapes no table
 //! enumerates, on every kind this service mints an id for.
 //!
-//! Each drawn piece of text carries a character no hexadecimal identifier can hold, which the
-//! suite asserts before it uses it: the "the id carries none of the request's text" check can
-//! then neither pass nor fail by coincidence on a drawn value that happens to read like hex.
+//! Each drawn piece of text is either spelled with a character an entity id cannot hold or is
+//! long enough that an entity id cannot carry it by coincidence, which the suite asserts before
+//! it uses it: the "the id carries none of the request's text" check can then neither pass nor
+//! fail by accident of the draw.
 //!
 //! The generator is `proptest`, seeded from a constant every assertion names, so a failure is
 //! reproducible, with a bounded case count and nothing written to disk (failure persistence is
@@ -52,6 +54,12 @@ const SEED: &str = "amplifyuibuilder-minted-id-00000";
 /// How many request-text shapes are drawn. Bounded: every case drives one create of each kind
 /// into each of two stores, and reads each created resource back.
 const DRAWN_CASES: usize = 6;
+
+/// The fewest characters a drawn piece of text is spelled with when every character of it is
+/// one an entity id can hold: an id's body is eighteen characters drawn from sixty-two, so a
+/// needle this long cannot occur in one by coincidence of the draw, which is what makes the
+/// containment check below meaningful either way it answers.
+const COINCIDENCE_FREE_WIDTH: usize = 6;
 
 /// The characters a drawn app id suffix is drawn from: hexadecimal digits, so the drawn text
 /// reads as much like a minted id as `AppId`'s `@pattern("^d[a-z0-9]+$")` allows.
@@ -242,10 +250,13 @@ fn drawn_requests() -> Vec<DrawnRequest> {
         TestRng::from_seed(RngAlgorithm::ChaCha, SEED.as_bytes()),
     );
 
-    let app = proptest::collection::vec(proptest::sample::select(APP_CHARS.to_vec()), 1..=6);
+    // The lower bounds leave every drawn piece of text at least `COINCIDENCE_FREE_WIDTH`
+    // characters long once the fixed parts below are joined on, which is what the guard over
+    // the containment check asks of it.
+    let app = proptest::collection::vec(proptest::sample::select(APP_CHARS.to_vec()), 3..=6);
     let environment =
-        proptest::collection::vec(proptest::sample::select(ENVIRONMENT_CHARS.to_vec()), 1..=6);
-    let name = proptest::collection::vec(proptest::sample::select(NAME_CHARS.to_vec()), 1..=8);
+        proptest::collection::vec(proptest::sample::select(ENVIRONMENT_CHARS.to_vec()), 4..=6);
+    let name = proptest::collection::vec(proptest::sample::select(NAME_CHARS.to_vec()), 4..=8);
     let strategy = (app, environment, name, proptest::bool::ANY);
 
     (0..DRAWN_CASES)
@@ -276,44 +287,37 @@ fn drawn_requests() -> Vec<DrawnRequest> {
         .collect()
 }
 
-/// `Component$id`, `Form$id`, `Theme$id` and `CodegenJob$id` all target the model's `Uuid`
-/// shape. Checked here against the textual form of a version 4 UUID rather than through the
-/// crate's own minting code, so an id that is not a UUID cannot make this suite pass.
-fn is_uuid_v4(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 36 {
-        return false;
+/// The prefix each kind's id is minted under; the shape itself is
+/// `crate::minted_entity_id_shape::is_entity_id`, spelled out there rather than taken from the
+/// crate's own minting code, so an id of another shape cannot make this suite pass.
+fn id_prefix(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Component | Kind::CodegenJob => "c-",
+        Kind::Form => "f-",
+        Kind::Theme => "t-",
     }
-    for (index, byte) in bytes.iter().enumerate() {
-        let ok = match index {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase(),
-        };
-        if !ok {
-            return false;
-        }
-    }
-    // Version nibble, then the variant nibble the RFC pins to one of 8, 9, a, b.
-    bytes[14] == b'4' && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
 }
 
-/// The characters a canonical UUID is spelled with: a piece of text carrying anything else
-/// cannot be a substring of one.
-const UUID_CHARS: &str = "0123456789abcdef-";
+/// The characters an entity id is spelled with: the hyphen of its prefix and the letters and
+/// digits of its body. A piece of text carrying anything else cannot be a substring of one.
+const ID_CHARS: &str = "-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
 /// The id carries none of the request's own text: a minted id is the store's value, not a
 /// rendering of what the caller sent.
 ///
-/// Each drawn piece is first asserted to carry a character no UUID holds, so neither answer of
-/// the containment check below can be a coincidence of the draw.
+/// Each drawn piece is first asserted to be one an id cannot carry by coincidence — it holds a
+/// character outside the id's alphabet, or it is at least [`COINCIDENCE_FREE_WIDTH`] characters
+/// long — so neither answer of the containment check below is an accident of the draw.
 fn assert_carries_no_request_text(id: &str, drawn: &DrawnRequest, case: &str) {
     let lowered = id.to_ascii_lowercase();
     for text in drawn.text() {
         let needle = text.to_ascii_lowercase();
         assert!(
-            needle.chars().any(|character| !UUID_CHARS.contains(character)),
-            "case {case:?}: the drawn text {text:?} must carry a character no UUID can hold, or \
-             the containment check below proves nothing"
+            needle.len() >= COINCIDENCE_FREE_WIDTH
+                || needle.chars().any(|character| !ID_CHARS.contains(character)),
+            "case {case:?}: the drawn text {text:?} must be at least {COINCIDENCE_FREE_WIDTH} \
+             characters or carry a character no entity id can hold, or the containment check \
+             below proves nothing"
         );
         assert!(
             !lowered.contains(&needle),
@@ -357,8 +361,9 @@ async fn minted(
     );
     let id = created.id();
     assert!(
-        is_uuid_v4(&id),
-        "case {case:?}: expected a canonical version 4 UUID id, got {id:?}"
+        crate::minted_entity_id_shape::is_entity_id(id_prefix(kind), &id),
+        "case {case:?}: expected an id of {:?} and 18 letters or digits, got {id:?}",
+        id_prefix(kind)
     );
     id
 }

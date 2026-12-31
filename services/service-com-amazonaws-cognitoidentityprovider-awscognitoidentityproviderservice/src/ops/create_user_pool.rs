@@ -530,6 +530,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::effective_admin_create_user_config(input.admin_create_user_config);
         pool.user_pool_add_ons = crate::state::effective_user_pool_add_ons(input.user_pool_add_ons);
         pool.lambda_config = crate::state::effective_lambda_config(input.lambda_config);
+        // The ACR level names this create asks for, read before the defaults are
+        // filled in: what a request ASKS FOR is a name of its own
+        // ([`crate::state::configures_acr_level_names`]), which is what the
+        // feature-plan gate below reads, while what the pool STORES is every
+        // level named ([`crate::state::effective_acr_configuration`]).
+        let requested_acr_configuration = input.acr_configuration;
         // The plan this pool is created on. A request that names one configures
         // it, and a request that names none is created on the cheapest plan that
         // includes every feature its configuration asks for.
@@ -538,6 +544,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(&pool.policies),
             pool.user_pool_add_ons.as_ref(),
             Some(&pool.lambda_config),
+            requested_acr_configuration.as_ref(),
         );
         if let Some(mfa_configuration) = input.mfa_configuration {
             pool.mfa_configuration = mfa_configuration;
@@ -572,7 +579,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         pool.issuer_configuration =
             crate::state::effective_issuer_configuration(input.issuer_configuration);
         pool.acr_configuration =
-            crate::state::effective_acr_configuration(input.acr_configuration);
+            crate::state::effective_acr_configuration(requested_acr_configuration.clone());
         // "The dynamic client registration configuration for the user pool"
         // (this operation): a create that carries one stores it with every
         // member it left out at that member's documented default, and a create
@@ -598,6 +605,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         pool.sms_authentication_message = input.sms_authentication_message;
         pool.tags = input.user_pool_tags.unwrap_or_default();
 
+        // One ACR level name names ONE level, "including default names"
+        // (`AcrLevelConfigType.AcrValue` in this service's model), so a create
+        // whose stored configuration would carry one name on two levels
+        // describes assurance levels nothing could tell apart and is refused
+        // before the pool exists ([`crate::state::duplicate_acr_values`], the
+        // same question `UpdateUserPool` asks of the same member).
+        if crate::state::duplicate_acr_values(&pool.acr_configuration) {
+            return Err(invalid_parameter(
+                crate::state::DUPLICATE_ACR_VALUES_MESSAGE.to_string(),
+            ));
+        }
+        // A pool invokes its triggers in its OWN Region, so a create naming a
+        // function anywhere else describes a trigger no stage of this pool could
+        // ever invoke and is refused before the pool exists
+        // ([`crate::state::cross_region_trigger_refusal`], the same question
+        // `UpdateUserPool` asks of the same member).
+        if let Some(message) =
+            crate::state::cross_region_trigger_refusal(&pool.region, Some(&pool.lambda_config))
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+        // "If you omit this parameter, Amazon Cognito uses the same Region as
+        // your user pool. You can also set this parameter to your user pool's
+        // Region explicitly. Amazon Cognito rejects any other value with an
+        // `InvalidParameterException`" (`EumsSmsConfigurationType.Region` in
+        // this service's model): a configuration naming another Region names
+        // resources this pool could never call, so it is refused before the pool
+        // exists ([`crate::state::eums_region_refusal`], the same question
+        // `UpdateUserPool` asks of the same member). Asked of the value the
+        // REQUEST carried, since a configuration that names none is stored
+        // against the pool's own Region.
+        if let Some(message) =
+            crate::state::eums_region_refusal(&pool.region, pool.sms_configuration.as_ref())
+        {
+            return Err(invalid_parameter(message));
+        }
         // A cross-member precondition on the configuration this create would
         // store, asked before the pool exists so nothing is stored — the same
         // question `UpdateUserPool` asks of the same values
@@ -743,6 +786,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_parameter(message));
         }
+        // The `From` address a pool's messages appear to come from is "either the
+        // sender's email address or the sender's name with their email address"
+        // (`EmailConfigurationType.From` in this service's model), so a value
+        // naming no address at all is refused as the invalid address it is —
+        // ahead of the rules about the sending ACCOUNT below, because what is
+        // wrong with such a value is the value itself
+        // ([`crate::state::from_address_refusal`], the same reading
+        // `UpdateUserPool` applies to the same member).
+        if let Some(message) =
+            crate::state::from_address_refusal(Some(&pool.email_configuration))
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
         // The BUILT-IN sending account takes neither a `From` address nor an
         // Amazon SES configuration set, so a create naming it beside either is
         // refused rather than stored
@@ -801,6 +857,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(&pool.policies),
             pool.user_pool_add_ons.as_ref(),
             Some(&pool.lambda_config),
+            requested_acr_configuration.as_ref(),
         ) {
             return Err(feature_unavailable_in_tier(message));
         }

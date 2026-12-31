@@ -28,7 +28,7 @@ use service_com_amazonaws_glue_awsglue::state::ComAmazonawsGlueAwsglueState;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_document, emulator, emulator_on, error_code, error_message, ok,
+    call, emulator, emulator_on, error_code, error_message, ok,
 };
 
 /// The longest `Name` the model accepts: "len 1..256" on `GlossaryName`
@@ -97,11 +97,11 @@ async fn assert_read_misses(router: &MultiServiceRouter, case: &str, identifier:
         "case {case}: expected EntityNotFoundException for {identifier:?}, got {body}"
     );
     // The refusal's `Message` member, pinned exactly: the business glossary surface carries
-    // the catalog's own refusal body around the sentence in that member, with the identifier
-    // from the request as its one variable part.
+    // the SENTENCE itself in that member, with the identifier from the request as its one
+    // variable part.
     assert_eq!(
         error_message(&body),
-        catalog_refusal_document(&format!("Business glossary {identifier} not found.")),
+        format!("Business glossary {identifier} not found."),
         "case {case}: unexpected refusal wording for {identifier:?}, got {body}"
     );
 }

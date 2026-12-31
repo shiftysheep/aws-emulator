@@ -43,9 +43,9 @@ mod ivs_realtime;
 /// The three NAMED AWS Elemental MediaPackage v2 rows, carried in a file of their own for the
 /// same reason.
 mod mediapackagev2_rows;
-/// The three Amazon AppStream 2.0 APPLICATION-and-IDENTITY estate rows that publish a
-/// read-only value — the app block, the application and the entitlement — carried in a file of
-/// their own for the same reason.
+/// The four Amazon AppStream 2.0 APPLICATION-and-IDENTITY estate rows that publish a
+/// read-only value — the app block, the application, the entitlement and the user — carried in
+/// a file of their own for the same reason.
 mod appstream_estate;
 /// The three Amazon CloudFront EDGE-ENTITY rows — the connection function, the connection
 /// group and the VPC origin — carried in a file of their own for the same reason.
@@ -122,6 +122,10 @@ mod transcribe;
 /// Amazon Translate's two rows — the parallel data resource and the custom terminology —
 /// carried in a file of their own for the same reason.
 mod translate;
+/// The three Amazon Web Services Resource Explorer rows — the Region's index, one view of it
+/// and the Region's default-view association — carried in a file of their own for the same
+/// reason.
+mod resource_explorer;
 /// The per-type TABLE itself — the one `match` the rows above are reached from — carried in a
 /// file of its own for the same reason, and re-exported so this module stays the one path every
 /// caller of it uses.

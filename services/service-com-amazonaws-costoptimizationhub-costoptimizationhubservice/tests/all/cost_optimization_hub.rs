@@ -229,6 +229,45 @@ pub(crate) async fn ok(router: &MultiServiceRouter, operation: &str, body: &Valu
     payload
 }
 
+/// How many attempts a case whose request was built from the day the clock is on
+/// gets at being answered on that same day: the UTC day rolls over at most once
+/// while a case runs, so one re-read is enough and two are slack.
+pub(crate) const DAY_ROLLOVER_ATTEMPTS: usize = 3;
+
+/// Call one operation whose request was built from the day `present`, reporting
+/// `None` where the UTC day rolled over between this suite reading the clock and
+/// the handler reading it again.
+///
+/// A period is judged against a window that ends at the day the HANDLER is on, so
+/// a request built from one reading of the clock and judged against another says
+/// nothing about the rule when the two readings fall on different days: the case
+/// is re-read rather than asserted on ([`DAY_ROLLOVER_ATTEMPTS`]).
+pub(crate) async fn call_on_day(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+    present: i64,
+) -> Option<(u16, Value)> {
+    let answered = call(router, operation, body).await;
+    (today() == present).then_some(answered)
+}
+
+/// The same as [`call_on_day`], requiring success of an answer the day did not
+/// roll over under.
+pub(crate) async fn ok_on_day(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+    present: i64,
+) -> Option<Value> {
+    let (status, payload) = call_on_day(router, operation, body, present).await?;
+    assert_eq!(
+        status, 200,
+        "case {operation} {body}: expected HTTP 200, got {status} with {payload}"
+    );
+    Some(payload)
+}
+
 /// The wire error code (`__type`) of an error body, without its namespace.
 pub(crate) fn error_code(payload: &Value) -> String {
     payload["__type"]
@@ -611,19 +650,35 @@ fn first_of_month(day: i64) -> i64 {
     parsed.secs().div_euclid(SECONDS_PER_DAY)
 }
 
+/// A daily `timePeriod` measured from the day `present`: `days_back` days before
+/// it, running for `days` days.
+///
+/// A case takes BOTH bounds, and the series it expects, from one reading of the
+/// clock, so nothing in it depends on two readings landing on the same UTC day.
+pub(crate) fn daily_period_on(present: i64, days_back: i64, days: i64) -> (String, String) {
+    let start = present - days_back;
+    (day_text(start), day_text(start + days))
+}
+
+/// A monthly `timePeriod` measured from the month `present` falls in: from the
+/// month `months_back` months before it, running for `months` months — which may
+/// run past that month, up to the one after the present month, the latest an
+/// exclusive end may name.
+pub(crate) fn monthly_period_on(present: i64, months_back: u32, months: u32) -> (String, String) {
+    let start = months_before(present, months_back);
+    (month_text(start), month_text(months_after(start, months)))
+}
+
 /// A daily `timePeriod` inside the window the metrics are reported over:
 /// `days_back` days before today, running for `days` days.
 pub(crate) fn daily_period(days_back: i64, days: i64) -> (String, String) {
-    let start = today() - days_back;
-    (day_text(start), day_text(start + days))
+    daily_period_on(today(), days_back, days)
 }
 
 /// A monthly `timePeriod` inside that window: from the month `months_back`
 /// months before this one, running for `months` months.
 pub(crate) fn monthly_period(months_back: u32, months: u32) -> (String, String) {
-    let start = months_before(today(), months_back);
-    let end = months_before(today(), months_back - months);
-    (month_text(start), month_text(end))
+    monthly_period_on(today(), months_back, months)
 }
 
 // ---------------------------------------------------------------------------

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListUploadJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListUploadJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListUploadJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the upload jobs one domain holds: one page of the summaries `CreateUploadJob`
+//! stored, in `JobId` order, plus the `NextToken` the next page resumes at. Each entry
+//! reports the job as every other read of it does, so a job's listed status is the one the
+//! clock owes it. A domain nothing created is `ResourceNotFoundException` (404), and the
+//! listing changes nothing a later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -152,17 +148,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListUploadJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListUploadJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // request metadata.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListUploadJobs"))
+        // A domain is a regional resource, so it is read only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        // How far a started job's processing has got is a function of the clock, so every
+        // entry of ONE page is resolved against ONE instant and a page cannot report two
+        // of its jobs as of two different times.
+        let now = ::std::time::SystemTime::now();
+
+        // A read: it answers out of the stored jobs and writes nothing. Jobs are stored in
+        // `JobId` order, so one page's cursor resumes the next. The store lock is released
+        // at the end of this block, before the response is built.
+        let (items, next_token) = {
+            let store = state.lock();
+            let domain = store.domain(&region, &input.domain_name).ok_or_else(|| {
+                not_found(crate::state::upload_job_domain_not_found(&input.domain_name))
+            })?;
+            let listed = domain
+                .upload_jobs
+                .iter()
+                .map(|(job_id, job)| (job_id.clone(), job.item(now)));
+            crate::state::paginate(listed, input.next_token.as_deref(), input.max_results)
+        };
+
+        Ok(ListUploadJobsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
+}
+
+/// A domain the request names is not stored.
+fn not_found(message: String) -> ListUploadJobsError {
+    ListUploadJobsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> ListUploadJobsError {
+    ListUploadJobsErrorModeled::InternalServerException(crate::state::store_unavailable()).into()
 }

@@ -615,28 +615,27 @@ impl WorkloadRecord {
         }
     }
 
-    /// This workload's discovery configuration, with the members the service defaults
-    /// filled in: a workload always has one, and its Trusted Advisor integration is
-    /// [`DEFAULT_TRUSTED_ADVISOR_INTEGRATION_STATUS`] until a caller enables it.
+    /// This workload's discovery configuration, with the one member the service defaults
+    /// filled in: a workload always has a configuration, and its Trusted Advisor
+    /// integration is [`DEFAULT_TRUSTED_ADVISOR_INTEGRATION_STATUS`] until a caller
+    /// enables it.
     ///
-    /// A workload that HAS a discovery configuration — one a caller supplied, through
-    /// `CreateWorkload`'s or `UpdateWorkload`'s `DiscoveryConfig` — identifies the
-    /// resources associated with it by some mode, so the configuration always reports one:
-    /// the modes the caller named, or [`DEFAULT_WORKLOAD_RESOURCE_DEFINITION`] where it
-    /// named none, which is why the mode is the service's to fill rather than only a
-    /// caller's to set. A workload nobody configured discovery for discovers nothing, so it
-    /// reports no mode to discover by.
+    /// `WorkloadResourceDefinition` is the OTHER kind of member: neither required nor
+    /// defaulted (`smithy_query(query="shape", shape="WorkloadDiscoveryConfig")`), and
+    /// "the mode to use for identifying resources associated with the workload" is a
+    /// setting only a caller chooses — so it is reported exactly as `CreateWorkload`'s or
+    /// `UpdateWorkload`'s `DiscoveryConfig` set it, and omitted entirely until one of them
+    /// does. Reporting a mode nobody asked for would make "the caller never chose a mode"
+    /// indistinguishable from "the caller chose workload metadata", and a client that reads
+    /// the workload back and writes it again would then persist a choice it never made.
     fn effective_discovery_config(&self) -> WorkloadDiscoveryConfig {
         let stored = self.discovery_config.as_ref();
         WorkloadDiscoveryConfig {
             trusted_advisor_integration_status: stored
                 .and_then(|config| config.trusted_advisor_integration_status.clone())
                 .or_else(|| Some(DEFAULT_TRUSTED_ADVISOR_INTEGRATION_STATUS.to_string())),
-            workload_resource_definition: stored.map(|config| {
-                config.workload_resource_definition.clone().unwrap_or_else(|| {
-                    vec![DEFAULT_WORKLOAD_RESOURCE_DEFINITION.to_string()]
-                })
-            }),
+            workload_resource_definition: stored
+                .and_then(|config| config.workload_resource_definition.clone()),
         }
     }
 

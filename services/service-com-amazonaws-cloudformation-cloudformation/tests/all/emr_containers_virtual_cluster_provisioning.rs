@@ -282,12 +282,15 @@ fn rows() -> Vec<Row> {
             ),
         },
         // The same type with a NAMESPACE claimed and the type's own `Tags` declared, on a
-        // container cluster spread across three subnets.
+        // container cluster spread across three subnets. The namespace is one Kubernetes
+        // creates WITH every cluster: EMR on EKS registers a namespace the container cluster
+        // really holds, and the stack creates that cluster itself, so a row can claim no
+        // namespace of its own making.
         Row {
             case: "a virtual cluster claiming a namespace and carrying its own tags",
             stack_name: "emr-containers-namespaced",
             name: "analytics.jobs_1",
-            namespace: Some("emr-jobs"),
+            namespace: Some("default"),
             tags: &[("team", "analytics"), ("tier", "batch")],
             template: deploy_template(
                 3,
@@ -296,7 +299,7 @@ fn rows() -> Vec<Row> {
                     "ContainerProvider": {
                         "Id": { "Ref": CLUSTER_ID },
                         "Type": "EKS",
-                        "Info": { "EksInfo": { "Namespace": "emr-jobs" } }
+                        "Info": { "EksInfo": { "Namespace": "default" } }
                     },
                     "Tags": [
                         { "Key": "team", "Value": "analytics" },
@@ -305,13 +308,14 @@ fn rows() -> Vec<Row> {
                 }),
             ),
         },
-        // The YAML spelling, with the short-form intrinsic tags, a namespace of its own and a
-        // name carrying the other characters `ResourceNameString` admits.
+        // The YAML spelling, with the short-form intrinsic tags, ANOTHER namespace its
+        // container cluster holds and a name carrying the other characters
+        // `ResourceNameString` admits.
         Row {
             case: "a virtual cluster declared in YAML with the short-form intrinsics",
             stack_name: "emr-containers-yaml",
             name: "yaml/vc-2#a",
-            namespace: Some("emr-yaml"),
+            namespace: Some("kube-system"),
             tags: &[("owner", "platform")],
             template: format!(
                 "\
@@ -349,7 +353,7 @@ Resources:
         Type: EKS
         Info:
           EksInfo:
-            Namespace: emr-yaml
+            Namespace: kube-system
       Tags:
         - Key: owner
           Value: platform
@@ -622,7 +626,7 @@ async fn deleting_the_stack_tears_the_virtual_cluster_down() {
             "ContainerProvider": {
                 "Id": { "Ref": CLUSTER_ID },
                 "Type": "EKS",
-                "Info": { "EksInfo": { "Namespace": "emr-deleted" } }
+                "Info": { "EksInfo": { "Namespace": "kube-public" } }
             }
         }),
     );

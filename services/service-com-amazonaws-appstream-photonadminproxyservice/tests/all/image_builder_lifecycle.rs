@@ -386,7 +386,11 @@ async fn a_create_that_selects_no_image_it_can_launch_is_refused_and_writes_noth
                 "ImageArn": published_image_arn("us-east-1", "AppStream-No-Such-Image"),
             }),
             "ResourceNotFoundException",
-            not_found_sentence(IMAGE_KIND, "AppStream-No-Such-Image"),
+            // Addressed by ARN, so the refusal names the ARN the request supplied.
+            not_found_sentence(
+                IMAGE_KIND,
+                &published_image_arn("us-east-1", "AppStream-No-Such-Image"),
+            ),
         ),
     ];
 

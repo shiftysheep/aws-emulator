@@ -8,8 +8,12 @@
 //!
 //! A REPORTING operation: it answers from the store and writes nothing. A custom action is
 //! account-scoped, so its ARN carries no region and the listing answers the WHOLE account's
-//! actions whichever region the request is signed for — unlike the chat-configuration
-//! listings, which are regional.
+//! actions whichever region the request is signed for — as the chat-configuration listings
+//! answer their own account-scoped resources. The REGION the request was made in still
+//! decides the call, because IAM judges it before the store is read
+//! ([`crate::service::authorization`]): the listing names no single custom action, so the
+//! decision is taken against the ARN naming every custom action of the Region the request was
+//! made in ([`crate::state::custom_actions_arn`]).
 //!
 //! ## Shape of an operation
 //!
@@ -169,7 +173,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // IAM first, on the custom actions this listing reads: it names no single action, so
+        // the decision is taken against the ARN naming every custom action of the Region the
+        // request was made in — the resource AWS's own refusal of this call names, which is
+        // not the Region-less ARN a stored action carries
+        // ([`crate::state::custom_actions_arn`]) — before the store is read.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::Asked::on(&crate::state::custom_actions_arn(
+                &crate::service::authorization::request_region(ctx),
+            )),
+        )?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListCustomActionsErrorModeled::InternalServiceError(InternalServiceError {
                 message: Some("the chatbot configuration store is unavailable".to_string()),

@@ -369,10 +369,7 @@ async fn a_delete_that_resolves_nothing_is_refused_and_removes_nothing() {
             share_id: ABSENT_SHARE_ID.to_string(),
             status: 404,
             error_code: "ResourceNotFoundException",
-            missing: Some((
-                state::LENS_SHARE_RESOURCE_TYPE,
-                ABSENT_SHARE_ID.to_string(),
-            )),
+            missing: Some((state::SHARE_RESOURCE_TYPE, ABSENT_SHARE_ID.to_string())),
         },
         Refusal {
             case: "an-official-lens-arn",
@@ -380,10 +377,7 @@ async fn a_delete_that_resolves_nothing_is_refused_and_removes_nothing() {
             share_id: ABSENT_SHARE_ID.to_string(),
             status: 404,
             error_code: "ResourceNotFoundException",
-            missing: Some((
-                state::LENS_SHARE_RESOURCE_TYPE,
-                ABSENT_SHARE_ID.to_string(),
-            )),
+            missing: Some((state::SHARE_RESOURCE_TYPE, ABSENT_SHARE_ID.to_string())),
         },
         Refusal {
             case: "an-alias-naming-no-lens",
@@ -407,7 +401,7 @@ async fn a_delete_that_resolves_nothing_is_refused_and_removes_nothing() {
             share_id: other_share.clone(),
             status: 404,
             error_code: "ResourceNotFoundException",
-            missing: Some((state::LENS_SHARE_RESOURCE_TYPE, other_share.clone())),
+            missing: Some((state::SHARE_RESOURCE_TYPE, other_share.clone())),
         },
         Refusal {
             case: "an-absent-share-id",
@@ -415,21 +409,26 @@ async fn a_delete_that_resolves_nothing_is_refused_and_removes_nothing() {
             share_id: ABSENT_SHARE_ID.to_string(),
             status: 404,
             error_code: "ResourceNotFoundException",
-            missing: Some((
-                state::LENS_SHARE_RESOURCE_TYPE,
-                ABSENT_SHARE_ID.to_string(),
-            )),
+            missing: Some((state::SHARE_RESOURCE_TYPE, ABSENT_SHARE_ID.to_string())),
         },
-        // `ShareId` is `@pattern("^[0-9a-f]{32}$")`, so a value outside it names no share
-        // and is refused at the boundary before the handler runs — a `ValidationException`,
-        // which names no resource.
+        // `ShareId` is `@pattern("^[0-9a-f]{32}$")`, and the door RESOLVES that id rather
+        // than gating on it: a value outside the expression names no share, so it is the
+        // same 404 as any other share this lens does not hold.
         Refusal {
             case: "a-share-id-outside-the-modelled-pattern",
             alias: target.clone(),
             share_id: "not-a-share-id".to_string(),
-            status: 400,
-            error_code: "ValidationException",
-            missing: None,
+            status: 404,
+            error_code: "ResourceNotFoundException",
+            missing: Some((state::SHARE_RESOURCE_TYPE, "not-a-share-id".to_string())),
+        },
+        Refusal {
+            case: "the-shares-own-id-upper-cased",
+            alias: target.clone(),
+            share_id: target_share.to_uppercase(),
+            status: 404,
+            error_code: "ResourceNotFoundException",
+            missing: Some((state::SHARE_RESOURCE_TYPE, target_share.to_uppercase())),
         },
     ];
 

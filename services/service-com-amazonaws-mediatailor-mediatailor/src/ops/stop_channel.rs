@@ -137,7 +137,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
         let mut store = state.lock();
         let Some(record) = store.channels.get_mut(&input.channel_name) else {
             return Err(crate::scaffolded::Scaffolded::not_found(
@@ -145,7 +144,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        record.set_channel_state(STOPPED_CHANNEL_STATE, now);
+        record.set_channel_state(STOPPED_CHANNEL_STATE);
 
         Ok(StopChannelOutput {})
     }

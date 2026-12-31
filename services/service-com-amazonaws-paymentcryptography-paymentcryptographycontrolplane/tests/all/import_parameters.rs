@@ -39,24 +39,27 @@ use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::s
 };
 use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore;
 
-use crate::export_and_replication_parameters::assert_real_certificate_chain;
+use crate::export_and_replication_parameters::{
+    assert_certificate_key_usage, assert_real_certificate_chain,
+};
 use crate::key_lifecycle::{
     call, error_code, now_secs, ok_call, router, router_with_engine, string, timestamp,
 };
+use x509_cert::ext::pkix::KeyUsages;
 
 /// The wrapping key algorithms each modelled `KeyMaterialType` admits.
 ///
 /// Source: `WrappingKeyAlgorithm`'s own documentation
 /// (`smithy_query(query="doc",shape="GetParametersForImportInput",member="WrappingKeyAlgorithm")`),
-/// which states the rule as "At this time, RSA_2048 is the allowed algorithm for TR-34
-/// WrappedKeyBlock import. Additionally, RSA_2048, RSA_3072, RSA_4096 are the allowed
-/// algorithms for RSA WrappedKeyCryptogram import." A wrapping key is an RSA key in either
-/// case, so a material type that sentence does not name takes the RSA set rather than the
-/// narrower TR-34 one. The material types are
+/// which names the RSA sizes a wrapping key is issued for: "RSA_2048, RSA_3072, RSA_4096".
+/// A wrapping key is an RSA key whatever the material type — the material a caller wraps is
+/// encrypted under the public half of the certificate this operation hands out, and only RSA
+/// encrypts — so every material type takes that set and a symmetric or elliptic curve
+/// algorithm names no wrapping key at all. The material types are
 /// `smithy_query(query="shape",shape="KeyMaterialType")`, pinned against the generated
 /// value list by `every_modelled_key_material_type_is_covered` below.
 const ADMITTED_WRAPPING_KEY_ALGORITHMS: &[(&str, &[&str])] = &[
-    ("TR34_KEY_BLOCK", &["RSA_2048"]),
+    ("TR34_KEY_BLOCK", &["RSA_2048", "RSA_3072", "RSA_4096"]),
     ("KEY_CRYPTOGRAM", &["RSA_2048", "RSA_3072", "RSA_4096"]),
     ("TR31_KEY_BLOCK", &["RSA_2048", "RSA_3072", "RSA_4096"]),
     ("ROOT_PUBLIC_KEY_CERTIFICATE", &["RSA_2048", "RSA_3072", "RSA_4096"]),
@@ -385,6 +388,14 @@ async fn get_parameters_for_import_admits_only_the_algorithms_its_material_type_
                     &parsed,
                 );
                 assert_certificate_key_size(&case, wrapping_key_algorithm, &certificate);
+                // The wrapping key is the key a caller ENCRYPTS material under, which is
+                // what its certificate asserts it may be used for.
+                assert_certificate_key_usage(
+                    &case,
+                    "WrappingKeyCertificate",
+                    &certificate,
+                    KeyUsages::KeyEncipherment,
+                );
                 continue;
             }
 
@@ -397,9 +408,11 @@ async fn get_parameters_for_import_admits_only_the_algorithms_its_material_type_
                 "ValidationException",
                 "case {case}: expected ValidationException, got {parsed}"
             );
+            // The refusal names the member that carried the algorithm, the value the
+            // REQUEST carried and the operation it is not valid for.
             let expected = format!(
-                "WrappingKeyAlgorithm {wrapping_key_algorithm} is not valid for the \
-                 KeyMaterialType {key_material_type}."
+                "WrappingKeyAlgorithm {wrapping_key_algorithm} is not valid for \
+                 GetParametersForImport."
             );
             assert_eq!(
                 parsed.get("Message").and_then(Value::as_str),

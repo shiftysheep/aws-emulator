@@ -5,11 +5,16 @@
 //! `MultiServiceRouter` the emulator serves from (the shared `kafka_harness`).
 //!
 //! The RULE this suite asserts, over a table rather than one recorded request:
-//! every operation that names a configuration by `Arn` refuses an `Arn` of ITS OWN
-//! region that resolves to no configuration with HTTP 400
+//! every operation that ADDRESSES a configuration by `Arn` refuses an `Arn` of
+//! ITS OWN region that resolves to no configuration with HTTP 400
 //! `BadRequestException`, naming `Arn` as the parameter at fault and carrying
 //! the service's ONE fixed sentence for that condition — a sentence with no
 //! variable parts, so no value from the request or the endpoint appears in it.
+//! `ListConfigurationRevisions` is the one operation of the family that answers
+//! otherwise: it reports the configuration whose history was asked for as a
+//! MISSING RESOURCE (HTTP 404 `NotFoundException`, the service's fixed not-found
+//! sentence), which is the per-operation split real MSK draws — see the sibling
+//! suite `superseded_configuration_arn.rs`.
 //! The rows span both dimensions the rule generalises over: which operation
 //! answers (the two readers, the revision listing, the update, the delete) and
 //! what makes the `Arn` resolve to nothing (never minted, deleted, another
@@ -32,10 +37,25 @@ use serde_json::{json, Value};
 // shares — the assertion lives there so this suite and the deletion suite cannot
 // drift apart on what that refusal is.
 use super::kafka_harness::{
-    assert_configuration_arn_resolves_to_nothing, assert_configuration_state_refusal, pct,
-    reported_server_properties, sleep_past_configuration_deletion, ConfigurationRequest, Emulator,
-    Reply, ACCOUNT, REGION,
+    assert_configuration_arn_resolves_to_nothing, assert_configuration_reference_is_gone,
+    assert_configuration_state_refusal, pct, reported_server_properties,
+    sleep_past_configuration_deletion, ConfigurationRequest, Emulator, Reply, ACCOUNT, REGION,
 };
+
+/// The one operation of the family that reports a configuration it cannot resolve
+/// as a missing resource rather than as a reference the request got wrong.
+const REVISION_LISTING: &str = "ListConfigurationRevisions";
+
+/// Assert `reply` is what `operation` answers an `Arn` it resolves to no
+/// configuration of `region`: the bad request for every operation that ADDRESSES
+/// a configuration, and the missing-resource answer for the revision listing.
+fn assert_unresolvable(reply: &Reply, operation: &str, case: &str, arn: &str, region: &str) {
+    if operation == REVISION_LISTING {
+        assert_configuration_reference_is_gone(reply, case, arn, region);
+    } else {
+        assert_configuration_arn_resolves_to_nothing(reply, case, arn, region);
+    }
+}
 
 /// Every operation that takes a configuration `Arn`, as
 /// `(name, method, uri suffix, body)` — the whole family the rule covers, each
@@ -84,11 +104,13 @@ async fn call(
         .await
 }
 
-/// RULE: every operation of the configuration family refuses an `Arn` that
-/// resolves to no configuration of the endpoint's region with HTTP 400
-/// `BadRequestException` and the service's one fixed sentence for that
-/// condition, naming `Arn` as the parameter at fault — however the `Arn` came to
-/// resolve to nothing, and whichever operation answers.
+/// RULE: every operation of the configuration family answers an `Arn` that
+/// resolves to no configuration of the endpoint's region with the one answer that
+/// operation gives for that condition, naming `Arn` as the parameter at fault and
+/// carrying one of the service's fixed sentences, which interpolate nothing: the
+/// unresolvable-reference bad request from every operation that ADDRESSES a
+/// configuration, and the missing-resource answer from the revision listing —
+/// however the `Arn` came to resolve to nothing.
 #[tokio::test]
 async fn every_configuration_operation_refuses_an_unresolvable_arn_alike() {
     let emulator = Emulator::new();
@@ -146,8 +168,9 @@ async fn every_configuration_operation_refuses_an_unresolvable_arn_alike() {
     for (case, arn) in &rows {
         for operation in operations() {
             let reply = call(&emulator, REGION, &operation, arn).await;
-            assert_configuration_arn_resolves_to_nothing(
+            assert_unresolvable(
                 &reply,
+                operation.0,
                 &format!("{case}/{}", operation.0),
                 arn,
                 REGION,
@@ -245,14 +268,15 @@ async fn a_delete_in_flight_refuses_on_state_and_only_then_on_the_lookup() {
 
     sleep_past_configuration_deletion();
 
-    // The removal has come due, so the same calls are now the one terminal
-    // refusal — every attempt, from every operation, and no attempt changes the
-    // answer.
+    // The removal has come due, so the same calls are now each operation's
+    // terminal answer for a reference that resolves to nothing — every attempt,
+    // from every operation, and no attempt changes the answer.
     for attempt in 1..=3 {
         for operation in operations() {
             let reply = call(&emulator, REGION, &operation, &arn).await;
-            assert_configuration_arn_resolves_to_nothing(
+            assert_unresolvable(
                 &reply,
+                operation.0,
                 &format!("poll attempt {attempt}/{}", operation.0),
                 &arn,
                 REGION,

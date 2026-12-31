@@ -171,7 +171,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The endpoint the caller reached this emulator on, because that is the endpoint
         // the URL announced below has to resolve back to.
         let host = crate::state::report_url_host(ctx.parts());
-        let now = ::std::time::SystemTime::now();
+        // The clock the clock-owed transitions are materialised against: resolved to the
+        // millisecond, as the timestamps this service reports are (`crate::state::now`).
+        let now = crate::state::now();
         let mut store = state.lock();
         // Materialise what the clock already owed the run the caller named, and nothing
         // else: a run whose status moved while nobody was polling is judged on the status

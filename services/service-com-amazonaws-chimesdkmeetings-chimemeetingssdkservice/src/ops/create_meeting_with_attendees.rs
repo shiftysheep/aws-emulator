@@ -267,6 +267,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
+        // And what this create reads about the meeting its `PrimaryMeetingId` names, from the
+        // one place that verdict is stated for both creates
+        // (`crate::state::primary_meeting_refusal`): a meeting whose own media is replicated
+        // from another has none of its own to replicate, so naming it as the primary is
+        // refused. Read with the same guard and BEFORE the request's `ClientRequestToken` is
+        // looked up or recorded, so a refused create binds that token to nothing and a retry
+        // of it against a genuine primary creates the replica it asks for.
+        if let Some(refusal) =
+            crate::state::primary_meeting_refusal(&store, input.primary_meeting_id.as_deref())
+        {
+            return Err(
+                CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),
+            );
+        }
+
         // `ClientRequestToken` is `@idempotencyToken`: a replay returns the meeting the
         // first call created — with the attendees that call created — so a client that
         // retries does not accumulate meetings or duplicate attendees. A replay reports

@@ -1104,7 +1104,7 @@ pub(crate) fn entity_arn(workspace_id: &str, entity_id: &str) -> String {
 
 pub(crate) fn component_type_arn(workspace_id: &str, component_type_id: &str) -> String {
     format!(
-        "arn:aws:iottwinmaker:{REGION}:{ACCOUNT}:workspace/{workspace_id}/componentType/\
+        "arn:aws:iottwinmaker:{REGION}:{ACCOUNT}:workspace/{workspace_id}/component-type/\
          {component_type_id}"
     )
 }

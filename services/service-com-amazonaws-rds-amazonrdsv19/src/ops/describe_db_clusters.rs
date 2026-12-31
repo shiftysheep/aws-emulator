@@ -222,10 +222,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|record| (record.identifier.clone(), store.cluster_to_wire(record)))
             .collect();
 
-        // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
-        // token this codec could not have produced is refused: see `crate::state::paginate`.
-        let page = crate::state::paginate(matching, input.marker.as_deref(), page_size)
-            .map_err(DescribeDBClustersError::invalid_parameter_value)?;
+        // A `Marker` is placed in the report's own order — which is its KEY order — and the
+        // page resumes BEYOND it, so a token naming a key this report does not hold still
+        // names the stretch of that order after it and a token past every cluster answers the
+        // empty page; a token this codec could not have produced is refused: see
+        // `crate::state::paginate_in_key_order`.
+        let page =
+            crate::state::paginate_in_key_order(matching, input.marker.as_deref(), page_size)
+                .map_err(DescribeDBClustersError::invalid_parameter_value)?;
         Ok(DescribeDBClustersOutput {
             marker: page.next_marker,
             db_clusters: Some(page.items),

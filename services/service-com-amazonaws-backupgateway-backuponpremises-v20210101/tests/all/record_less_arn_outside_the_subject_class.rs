@@ -20,14 +20,16 @@
 //!   own PRECONDITION — the property mappings the record would have to carry — so an ARN
 //!   naming no record takes that permission refusal.
 //! * `TestHypervisorConfiguration`'s `GatewayArn` is one PARAMETER of the configuration the
-//!   caller asked this service to judge, so an ARN naming no gateway makes the whole request
-//!   one this service will not act on.
+//!   caller asked this service to judge, and the `GatewayArn`s of `GetGateway` and
+//!   `UpdateGatewaySoftwareNow` are the two whose recordings show the request refused as a
+//!   whole (`gateway_arn_refusal_depends_on_what_it_names`), so for all three an ARN naming
+//!   no gateway makes the whole request one this service will not act on.
 //!
 //! So the two halves are never swapped: no operation the record is the subject of re-tells a
-//! missing record as one of those answers, and none of the three re-tells its own condition
-//! as a missing record. `crate::state`'s missing-resource arms are where the division is
-//! written out; this suite is what holds the handlers to it from the wire, beside the
-//! `gateway_lifecycle` rule whose class it bounds.
+//! missing record as one of those answers, and none of the carve-outs re-tells its own
+//! condition as a missing record. `crate::state`'s missing-resource arms are where the
+//! division is written out; this suite is what holds the handlers to it from the wire, beside
+//! the `gateway_lifecycle` rule whose class it bounds.
 //!
 //! Every case drives a real `POST /` awsJson1_0 request through the `MultiServiceRouter`,
 //! reusing the harness of `gateway_lifecycle`, so what is asserted is the wire behaviour.
@@ -38,7 +40,7 @@
 //! minted) and, for the hypervisor end, in the partition the modelled `ServerArn` pattern
 //! accepts — and each kind is driven through an operation the record IS the subject of at
 //! the very same instant, so the division is shown to be about the member and not about an
-//! empty store. That the three carve-outs are exactly three is derived from the model by the
+//! empty store. That the carve-outs are exactly these is derived from the model by the
 //! sibling `missing_resource_refusal_has_one_constructor`; here each is checked to be a
 //! member this service's model really declares, so a renamed or dropped member fails rather
 //! than silently leaving the rule unbounded.
@@ -87,8 +89,10 @@ enum Role {
     ListingFilter,
     /// The ARN is resolved only to ask the sync's own precondition.
     SyncPrecondition,
-    /// The ARN is one parameter of the configuration the caller asked to be judged.
-    ConfigurationParameter,
+    /// The operation refuses the whole REQUEST for an ARN naming no record: the ARN is one
+    /// parameter of the configuration the caller asked to be judged, or the operation's own
+    /// recordings show that answer.
+    RefusedRequest,
 }
 
 /// One request carrying an ARN that names no record, and what that ARN is carried FOR.
@@ -101,12 +105,12 @@ struct Route {
 }
 
 /// Every operation this suite drives with a `gateway/<id>` ARN: the read the record is the
-/// SUBJECT of, and the one member of this service whose gateway ARN is a parameter of the
-/// configuration under test.
+/// SUBJECT of, and the three members whose operations refuse the whole request for an ARN
+/// naming no gateway.
 fn gateway_routes(arn: &str) -> Vec<Route> {
     vec![
         Route {
-            operation: "GetGateway",
+            operation: "GetBandwidthRateLimitSchedule",
             member: "GatewayArn",
             role: Role::Subject,
             body: json!({ "GatewayArn": arn }),
@@ -114,8 +118,20 @@ fn gateway_routes(arn: &str) -> Vec<Route> {
         Route {
             operation: "TestHypervisorConfiguration",
             member: "GatewayArn",
-            role: Role::ConfigurationParameter,
+            role: Role::RefusedRequest,
             body: json!({ "GatewayArn": arn, "Host": HOST }),
+        },
+        Route {
+            operation: "GetGateway",
+            member: "GatewayArn",
+            role: Role::RefusedRequest,
+            body: json!({ "GatewayArn": arn }),
+        },
+        Route {
+            operation: "UpdateGatewaySoftwareNow",
+            member: "GatewayArn",
+            role: Role::RefusedRequest,
+            body: json!({ "GatewayArn": arn }),
         },
     ]
 }
@@ -151,7 +167,7 @@ fn expected_for(role: Role, missing: &Refusal) -> Refusal {
     match role {
         Role::Subject => missing.clone(),
         Role::SyncPrecondition => mappings_not_configured(),
-        Role::ConfigurationParameter => invalid_parameters(),
+        Role::RefusedRequest => invalid_parameters(),
         // The listing is not a refusal at all; it is asserted on the page it serves.
         Role::ListingFilter => panic!("a served listing has no refusal"),
     }
@@ -305,15 +321,17 @@ async fn a_record_less_arn_is_answered_by_what_its_member_is_for() {
         }
     }
 
-    // The three members outside the class are the three driven here, and each is a member
+    // The members outside the class are the ones driven here, and each is a member
     // this service's MODEL really declares to carry one of its ARNs — so a renamed or dropped
     // member fails here rather than leaving the rule over the subject class unbounded.
     assert_eq!(
         outside,
         BTreeSet::from([
+            ("GetGateway", "GatewayArn"),
             ("ListVirtualMachines", "HypervisorArn"),
             ("StartVirtualMachinesMetadataSync", "HypervisorArn"),
             ("TestHypervisorConfiguration", "GatewayArn"),
+            ("UpdateGatewaySoftwareNow", "GatewayArn"),
         ]),
         "every member whose ARN is one parameter of something else must be driven, got \
          {outside:?}"
@@ -328,7 +346,7 @@ async fn a_record_less_arn_is_answered_by_what_its_member_is_for() {
     }
     assert_eq!(
         subjects,
-        BTreeSet::from(["GetGateway", "GetHypervisor"]),
+        BTreeSet::from(["GetBandwidthRateLimitSchedule", "GetHypervisor"]),
         "both kinds of ARN must also be driven through an operation the record is the subject \
          of, got {subjects:?}"
     );

@@ -63,11 +63,11 @@ enum Shared {
     /// path, while handing the whole segment to one sharer would make every one of the
     /// other's operations in it unreachable.
     ByRoute,
-    /// The sharers bind the SAME routes under this segment, so no part of the request
-    /// tells them apart (AWS tells them apart by endpoint host, which is not on the
-    /// wire here). The named service answers the whole segment; its sharer's operations
-    /// there are unreachable, which keeps the owner's working instead of refusing both
-    /// with `500 AmbiguousService`.
+    /// The sharers bind the SAME routes under this segment, so no part of the request's
+    /// PATH tells them apart. The named service answers the whole segment, which keeps its
+    /// operations working instead of refusing both with `500 AmbiguousService`; what the
+    /// request's BODY and its endpoint HOST say about which sharer a call is for is then
+    /// that service's own front door's to read ([`endpoint_addressed`]).
     OwnedBy(&'static str),
     /// The sharers bind the SAME routes under this segment and the route's one
     /// `@httpLabel` is the ARN OF THE RESOURCE being tagged, whose syntax each sharer's
@@ -108,7 +108,11 @@ enum Shared {
 ///   identically-bound tagging segments below do: the data plane.
 /// * `listTagsForResource`, `tagResource`, `untagResource` — the `bedrock` control plane
 ///   and `bedrock-data-automation` both bind `POST` on each of these three, again
-///   identically, and the control plane is the member every Bedrock tagging flow uses.
+///   identically, and nothing in the request's PATH tells them apart. The segment goes to
+///   the control plane, the member every Bedrock tagging flow uses, whose own front door
+///   then places the call by the endpoint the request addresses ([`endpoint_addressed`]) and
+///   by the `resourceARN` its BODY carries — neither of which a claim predicate reading
+///   [`http::request::Parts`] can see.
 const SHARED_SEGMENTS: &[(&str, Shared)] = &[
     ("agents", Shared::ByRoute),
     ("flows", Shared::ByRoute),
@@ -158,14 +162,70 @@ pub fn claims_request(
     }
 }
 
+/// Each service of this family and the `aws.api#service$endpointPrefix` its model declares
+/// (`smithy_query(query="service_info")` on each of the six), which is the host a client is
+/// pointed at when it addresses that service's own AWS endpoint.
+///
+/// Read by [`tagging_endpoint_addressed`] to place a request on a segment whose sharers bind
+/// the identical route, and by the front door of the service a segment OF THAT KIND is
+/// declared to ([`Shared::OwnedBy`], [`endpoint_named_by_host`]), which is handed the whole
+/// request and so can read the host as well as the body.
+const ENDPOINT_PREFIXES: &[(&str, &str)] = &[
+    ("bedrock", CONTROL_PLANE),
+    ("bedrock-runtime", RUNTIME),
+    ("bedrock-agent", AGENT),
+    ("bedrock-agent-runtime", AGENT_RUNTIME),
+    ("bedrock-data-automation", DATA_AUTOMATION),
+    ("bedrock-data-automation-runtime", DATA_AUTOMATION_RUNTIME),
+];
+
+/// The member of this family whose ENDPOINT the request addresses, or `None` when its host
+/// names none — a loopback or IP endpoint, which is what a client pointed at the emulator
+/// sends, and every recorded request.
+///
+/// AWS's own discriminator between two of its endpoints that bind the identical route, read
+/// exactly as [`crate::endpoint_family`] reads it for the family it states the rule for
+/// (`emulator_server`'s host readers, and the `:authority` an HTTP/2 request carries on the
+/// URI instead of a `Host`). The label is compared to a prefix EXACTLY, so a host that
+/// merely resembles one (a FIPS or dualstack variant, whose first label carries a suffix)
+/// names no member and the reading falls through to whatever the caller decides without it.
+#[must_use]
+pub fn endpoint_addressed(parts: &http::request::Parts) -> Option<&'static str> {
+    let host = ::emulator_server::service_from_host(&parts.headers)
+        .or_else(|| ::emulator_server::service_from_authority(&parts.uri))?;
+    endpoint_prefixed(&host)
+}
+
+/// [`endpoint_addressed`] for a layer that holds the HOST TEXT rather than the request's
+/// parts: the front door of the service a shared segment is declared to
+/// ([`Shared::OwnedBy`]), which is handed the whole request — host and body — and so can
+/// place a call its claimant could not.
+///
+/// The host is read through the one reader this crate reads a host with
+/// ([`crate::data_plane_addressing::service_named_by_host`], which asks the framework's own),
+/// so "the first label of the host, never a bare loopback or IP literal" keeps one meaning.
+/// The answer is a shape id ([`CONTROL_PLANE`] and the constants beside it), which is what
+/// `definition().identity().shape_id()` reports.
+#[must_use]
+pub fn endpoint_named_by_host(host: &str) -> Option<&'static str> {
+    endpoint_prefixed(&crate::data_plane_addressing::service_named_by_host(host)?)
+}
+
+/// The member of this family whose `endpointPrefix` is exactly `named`
+/// ([`ENDPOINT_PREFIXES`]) — the one table both readings above answer from.
+fn endpoint_prefixed(named: &str) -> Option<&'static str> {
+    ENDPOINT_PREFIXES
+        .iter()
+        .find(|(prefix, _)| named.eq_ignore_ascii_case(prefix))
+        .map(|(_, shape_id)| *shape_id)
+}
+
 /// One sharer of the identically-bound `/tags/{resourceArn}` routes, as the two tiers that
 /// place such a request read it.
 #[derive(Debug, Clone, Copy)]
 struct TaggingSharer {
     /// The sharer's Smithy shape id, as `definition().identity().shape_id()` reports it.
     shape_id: &'static str,
-    /// Its `aws.api#service$endpointPrefix` — the host AWS itself tells the two apart by.
-    endpoint_prefix: &'static str,
     /// The `resource-type` fields its own taggable-resource expression enumerates.
     resource_types: &'static [&'static str],
     /// Whether the identifier that follows such a type is of the form that same expression
@@ -185,7 +245,6 @@ struct TaggingSharer {
 const TAGGING_SHARERS: &[TaggingSharer] = &[
     TaggingSharer {
         shape_id: AGENT,
-        endpoint_prefix: "bedrock-agent",
         resource_types: &[
             "agent",
             "agent-alias",
@@ -198,7 +257,6 @@ const TAGGING_SHARERS: &[TaggingSharer] = &[
     },
     TaggingSharer {
         shape_id: AGENT_RUNTIME,
-        endpoint_prefix: "bedrock-agent-runtime",
         resource_types: &["session", "advanced-optimize-prompt-job"],
         admits_identifier: is_runtime_identifier,
     },
@@ -253,18 +311,16 @@ fn tagging_sharer(parts: &http::request::Parts) -> &'static str {
 /// — a loopback or IP endpoint, which is what a client pointed at the emulator sends, and
 /// every recorded request.
 ///
-/// This is AWS's own discriminator between two endpoints that serve the identical route,
-/// read exactly as [`crate::endpoint_family`] reads it (`emulator_server`'s host readers,
-/// and the `:authority` an HTTP/2 request carries on the URI instead of a `Host`), so a
-/// client pointed at one of the two real endpoint hosts reaches that endpoint's service
-/// whatever ARN it sends — including an ARN that endpoint itself refuses.
+/// The family-wide reading ([`endpoint_addressed`], AWS's own discriminator between
+/// two endpoints that serve the identical route) narrowed to the two sharers of THIS
+/// segment, so a host naming another member of the family does not take a `/tags` request
+/// away from them.
 fn tagging_endpoint_addressed(parts: &http::request::Parts) -> Option<&'static str> {
-    let host = ::emulator_server::service_from_host(&parts.headers)
-        .or_else(|| ::emulator_server::service_from_authority(&parts.uri))?;
+    let addressed = endpoint_addressed(parts)?;
     TAGGING_SHARERS
         .iter()
-        .find(|sharer| host.eq_ignore_ascii_case(sharer.endpoint_prefix))
         .map(|sharer| sharer.shape_id)
+        .find(|shape_id| *shape_id == addressed)
 }
 
 /// Which sharer the ARN on `path` names: the plane whose own taggable-resource syntax

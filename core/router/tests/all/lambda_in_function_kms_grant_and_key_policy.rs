@@ -572,7 +572,7 @@ fn explicit_resource_deny_message(principal: &str, action: &str, resource: &str)
         principal,
         action,
         resource,
-        "with an explicit deny in a resource-based policy",
+        "with an explicit deny in a resource-based policy.",
     )
 }
 

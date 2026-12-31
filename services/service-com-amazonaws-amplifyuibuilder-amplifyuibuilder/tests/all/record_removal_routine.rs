@@ -58,7 +58,7 @@ const BYSTANDER_ENVIRONMENT: &str = "production";
 /// The token the bystander record is created under.
 const BYSTANDER_TOKEN: &str = "token-bystander";
 
-/// An id nothing created, in the version 4 UUID form this service mints ids in.
+/// An id nothing created, in the `Uuid` form the model names for the `{id}` label.
 const UNKNOWN_UUID: &str = "44444444-4444-4444-8444-444444444444";
 
 /// A stored kind of this service a delete removes.

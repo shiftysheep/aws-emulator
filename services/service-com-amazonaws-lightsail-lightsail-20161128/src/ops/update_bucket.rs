@@ -354,22 +354,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is the read's business, under its own flag.
             let view = bucket.view(endpoint.as_deref(), false, input.cors.is_some());
             let location = bucket.location.clone();
-            let store_id = bucket.store_id.clone();
 
             // The configuration is in force as this call returns — the modelled
             // `BucketState` has no transient code and no member of this request
-            // waits on anything — so the entry this update logs is terminal. It
-            // details the STORE the object-storage plane applied the change to,
-            // beside the bucket name its `resourceName` carries.
-            let operation = store.start_detailed_operation(
+            // waits on anything — so the entry this update logs is terminal. The
+            // call acted on the one resource the entry names, so the entry has no
+            // second party to detail and details nothing.
+            let operation = store.start_operation(
                 now,
                 crate::state::OPERATION_TYPE_UPDATE_BUCKET,
-                crate::state::OperationSubject {
-                    resource_type: crate::state::RESOURCE_TYPE_BUCKET,
-                    resource_name: &input.bucket_name,
-                    location: &location,
-                },
-                &store_id,
+                crate::state::RESOURCE_TYPE_BUCKET,
+                &input.bucket_name,
+                &location,
                 None,
             );
             Ok(UpdateBucketOutput {

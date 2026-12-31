@@ -5,6 +5,13 @@
 //! and its `IncludedProperties` — into `crate::state`, bumps the view's `LastUpdatedAt`,
 //! and answers with the stored structure, which `GetView` reads back unchanged.
 //!
+//! Both members are judged before anything is written, and each is refused with the
+//! modelled `ValidationException` (HTTP 400): an `IncludedProperties` entry outside the
+//! catalog that member documents, and a filter string carrying anything but filter
+//! prefixes with their operators — the restriction `UpdateViewInput$Filters` states in
+//! prose, which the search grammar itself decides
+//! ([`crate::state::free_form_term`]) and `CreateView` applies to the same member.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -176,12 +183,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // leaves the view without one — that is how a filter string or an included
         // property is REMOVED from a view, there being no other operation that can.
         //
-        // The filter string itself is stored verbatim. Its documentation states which
-        // syntax the filter SUPPORTS ("only filter prefixes with optional operators",
-        // not free-form text), not an error the service answers, and `CreateView` writes
-        // the same member of the same view from the same text — so the two accept the
-        // same strings, and how a term is interpreted stays where terms are interpreted,
-        // in the search grammar.
+        // The filter string a view may hold is bounded by the restriction its own member
+        // documents — filter prefixes with their operators, and no free-form text — which
+        // is checked below, against the search grammar that interprets those terms;
+        // `CreateView` writes the same member of the same view from the same text, so the
+        // two accept exactly the same strings.
         let filter_string = input
             .filters
             .as_ref()
@@ -213,6 +219,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
+        // "This query string in the context of this operation supports only filter
+        // prefixes with optional operators. It doesn't support free-form text"
+        // (`UpdateViewInput$Filters`): a view whose filter carried a keyword would answer
+        // every later query from a filter AWS never accepted, so the term at fault is
+        // named and the view is left as it was. `CreateView` applies the same rule to the
+        // same member, through the same wording.
+        if let Some(term) = filter_string
+            .as_deref()
+            .and_then(crate::state::free_form_term)
+        {
+            return Err(UpdateViewErrorModeled::ValidationException(ValidationException {
+                message: crate::state::invalid_view_filter_message(term),
+                field_list: None,
+            })
+            .into());
+        }
         if let Some(unsupported) = unsupported {
             return Err(UpdateViewErrorModeled::ValidationException(ValidationException {
                 message: crate::state::unsupported_property_message(&unsupported),

@@ -40,6 +40,34 @@ pub(super) const PUBLIC_ACCESS_BLOCK_FLAGS: [&str; 4] = [
     "RestrictPublicBuckets",
 ];
 
+/// The property a declaration states a taggable resource's own tags in, which is the member
+/// every create of this service takes a tag set under.
+pub(super) const TAGS: &str = "Tags";
+
+/// One tag set as the element S3 Control's `TagList` travels as: each entry a `<Tag>` carrying
+/// a `Key` and a `Value` (`TagList`'s member declares `@xmlName("Tag")`, and `Tag` declares
+/// those two members), and NOTHING at all for an empty set, there being no tag to state.
+///
+/// Both provisioners of this service write a tag set this way — a create's own `Tags` and the
+/// `TagResource` that brings the set of a resource that already exists into line — so the
+/// element is written here once rather than in each.
+pub(super) fn tag_set_element(tags: &[(String, String)]) -> String {
+    if tags.is_empty() {
+        return String::new();
+    }
+    let written: String = tags
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "<Tag>{}{}</Tag>",
+                super::xml_leaf("Key", key),
+                super::xml_leaf("Value", value)
+            )
+        })
+        .collect();
+    format!("<{TAGS}>{written}</{TAGS}>")
+}
+
 /// One property of a declaration as the text an S3 Control member takes, or `None` where the
 /// declaration states it as nothing, as the empty string or as a composite.
 pub(super) fn declared_text(properties: &Value, property: &str) -> Option<String> {

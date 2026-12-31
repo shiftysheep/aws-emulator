@@ -312,6 +312,19 @@ fn type_mismatch(column: &str) -> String {
     format!("Schema validation failed with {column}: type mismatch")
 }
 
+/// The sentence a record carrying no `properties` map at all is refused with: the record
+/// TYPE the put carries, then fixed text. That fault is about the RECORD rather than about
+/// the dataset's columns, so it is answered before the schema is consulted — a record with
+/// no map is refused for the map, whatever the columns would have said about it.
+fn missing_properties(put: Put) -> String {
+    let record_shape = match put {
+        Put::Items => "Item",
+        Put::Users => "User",
+        Put::Actions => "Action",
+    };
+    format!("{record_shape} properties needs to be specified.")
+}
+
 /// One row: a record's `properties` and what the put must answer.
 struct Row {
     case: &'static str,
@@ -428,10 +441,12 @@ fn rows() -> Vec<Row> {
             refused_with: Some(missing_required("membersince")),
         },
         Row {
+            // Not a column fault at all: a record carrying no map is refused for the
+            // record, before the dataset's columns are consulted.
             case: "a user sending no properties at all",
             put: Put::Users,
             properties: None,
-            refused_with: Some(missing_required("tier")),
+            refused_with: Some(missing_properties(Put::Users)),
         },
         Row {
             case: "a required column sent as JSON null",

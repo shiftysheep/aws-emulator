@@ -3761,6 +3761,28 @@ pub fn invalid_launch_template_name_not_found<E>() -> crate::scaffolded::Scaffol
     )
 }
 
+/// Refuse a request that named ONE launch template NAME no launch template of the account
+/// carries: HTTP 400 [`INVALID_LAUNCH_TEMPLATE_NAME_NOT_FOUND`], naming that name.
+///
+/// The twin of [`specified_launch_template_id_not_found`] for the NAME half of a reference, and
+/// the same reading of which sentence a member earns: an operation whose member names ONE
+/// template says WHICH one is absent ([`specified_launch_template_name_not_found_message`]),
+/// where a member taking a LIST of them states the fixed plural sentence instead
+/// ([`invalid_launch_template_name_not_found`]), a request naming several being told that at
+/// least one of them is gone rather than which. It is the answer a CONSUMER of a launch
+/// template relays when it resolves a reference stated by name — the Batch compute environment
+/// whose `computeResources.launchTemplate` names one reads this sentence back through its own
+/// refusal.
+pub fn specified_launch_template_name_not_found<E>(
+    launch_template_name: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_LAUNCH_TEMPLATE_NAME_NOT_FOUND,
+        400,
+        specified_launch_template_name_not_found_message(launch_template_name),
+    )
+}
+
 /// Refuse a create that named a launch template name this account already holds a template
 /// under: HTTP 400 `InvalidLaunchTemplateName.AlreadyExistsException`.
 ///

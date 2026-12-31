@@ -264,7 +264,11 @@ fn parameter_rows() -> Vec<ParameterRow> {
 async fn a_parameter_map_is_held_to_the_templates_declaration() {
     let router = emulator();
     let arn = template_arn(&router, DEPENDENCY_VALIDATION_TEMPLATE).await;
-    let stored = json!({"region": [REGION], "duration": ["15"], "dependencies": ["payments"]});
+    let stored = json!({
+        "region": [REGION],
+        "duration": ["15"],
+        "dependencies": ["payments.example.com"],
+    });
     let (service_arn, test_id) = service_with_test(
         &router,
         "the parameter contract",
@@ -352,7 +356,7 @@ async fn an_update_replaces_the_parameter_map_only_when_it_states_one() {
             "parameters": {
                 "region": [REGION],
                 "duration": ["15"],
-                "dependencies": ["payments", "catalog"],
+                "dependencies": ["payments.example.com", "catalog.example.com"],
             },
         }),
     )
@@ -371,15 +375,23 @@ async fn an_update_replaces_the_parameter_map_only_when_it_states_one() {
             json!({"parameters": {
                 "region": [REGION],
                 "duration": ["20"],
-                "dependencies": ["catalog"],
+                "dependencies": ["catalog.example.com"],
             }}),
-            json!({"region": [REGION], "duration": ["20"], "dependencies": ["catalog"]}),
+            json!({
+                "region": [REGION],
+                "duration": ["20"],
+                "dependencies": ["catalog.example.com"],
+            }),
             "FirstRole",
         ),
         (
             "no parameters at all, only a role",
             json!({"roleName": "SecondRole"}),
-            json!({"region": [REGION], "duration": ["20"], "dependencies": ["catalog"]}),
+            json!({
+                "region": [REGION],
+                "duration": ["20"],
+                "dependencies": ["catalog.example.com"],
+            }),
             "SecondRole",
         ),
         (

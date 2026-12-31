@@ -195,7 +195,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are taken before the API is borrowed for writing; a refused request simply draws
         // an id nothing is stored under and leaves the rank counter advanced, neither of
         // which any caller can observe.
-        let id = store.mint_id();
+        // A `RequestValidator` is a record held UNDER one REST API and addressed by its own
+        // short handle, so its id carries that width rather than the API's own.
+        let id = store.mint_sub_resource_id();
         let sequence = store.next_sequence();
         // ONE lookup of the API, for both the bound and the insert, so what is checked
         // and what is written can never be two different records.

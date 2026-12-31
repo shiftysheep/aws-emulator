@@ -87,6 +87,20 @@ pub struct SparkSessionSql {
     /// makes ([`super::step_catalog_access`]). `None` where nothing is known about them, which
     /// withholds nothing.
     access: Option<StepCatalogAccess>,
+    /// The role the session's statements run as, which is the principal a VIEW this session
+    /// defines runs as ([`super::spark_catalog_views`]). `None` where nothing named one.
+    work_role_arn: Option<String>,
+    /// What Lake Formation says that role holds in this catalog, for the decision defining a
+    /// view with its definer's own permissions needs, and for the reads that service governs.
+    /// `None` where Lake Formation said nothing at all, which withholds nothing.
+    governance: Option<glue_state::lake_formation::CatalogPermissions>,
+    /// What the data of a relation Lake Formation governs is read through
+    /// ([`super::governed_object_cli`]). `None` for a session given none, which reads every
+    /// relation as the role the work runs as.
+    governed: Option<StepObjectCli>,
+    /// The Region the session's calls are made in, which is the Region whose catalog a view it
+    /// defines is registered in.
+    region: String,
 }
 
 /// Written by hand rather than derived: the seam requires it and neither the metastore handle
@@ -96,6 +110,48 @@ impl ::std::fmt::Debug for SparkSessionSql {
     fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         formatter.debug_struct("SparkSessionSql").finish()
     }
+}
+
+/// The engine the Spark session of work whose Hive metastore IS the AWS Glue Data Catalog runs
+/// its statements on, built for one run of that work.
+///
+/// The ONE seam another service of this workspace whose data plane submits a Spark program
+/// reaches this engine through: a Spark driver configured with the Data Catalog as its metastore
+/// resolves, reads and runs exactly the same way whichever compute submitted it, so the engine is
+/// built here rather than a second time per service. `role_arn` is the role the work runs as —
+/// the identity its catalog calls and its object reads are made with, and the principal a view it
+/// defines runs as — and `work_id` the id of the run, which is the session name those calls
+/// present.
+///
+/// Awaits, because what Lake Formation says that role holds in the catalog is a call of another
+/// service of this emulator and has to be resolved before the run's own thread starts.
+pub async fn glue_metastore_session_sql<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    role_arn: &str,
+    work_id: &str,
+) -> SparkSessionSql {
+    let credentials = StepCredentials::Role(role_arn.to_string());
+    let governance = glue_state::lake_formation::role_catalog_permissions(
+        ctx,
+        region,
+        &glue_state::resolve_catalog_id(None),
+        role_arn,
+    )
+    .await;
+    spark_session_sql(
+        engine,
+        true,
+        step_object_cli(engine, ctx, region, &credentials, work_id),
+        step_catalog_access(ctx, region, role_arn, work_id),
+    )
+    .governed_by(
+        Some(role_arn.to_string()),
+        region,
+        governance,
+        governed_object_cli(ctx, region),
+    )
 }
 
 /// The engine the session of ONE submitted application gets.
@@ -117,6 +173,37 @@ pub fn spark_session_sql<Eng: Send + Sync + 'static>(
         metastore_is_the_catalog,
         objects,
         access,
+        work_role_arn: None,
+        governance: None,
+        governed: None,
+        region: String::new(),
+    }
+}
+
+impl SparkSessionSql {
+    /// The same engine, for a session whose statements run as `work_role_arn` in `region`, with
+    /// `governance` what Lake Formation says that role holds in the catalog and `governed` the
+    /// program a relation that service governs is read through.
+    ///
+    /// They are what the LAKE FORMATION half of a session needs beyond running a statement: the
+    /// principal a view it defines runs as, what that principal may read of the tables beneath
+    /// one ([`super::spark_catalog_views`]), and the credentials a governed table's own data is
+    /// read with. A session built without them defines a view whose definer nothing named and
+    /// whose definition nothing governs, and reads every relation as the role itself — which
+    /// withholds nothing.
+    #[must_use]
+    pub fn governed_by(
+        mut self,
+        work_role_arn: Option<String>,
+        region: &str,
+        governance: Option<glue_state::lake_formation::CatalogPermissions>,
+        governed: Option<StepObjectCli>,
+    ) -> Self {
+        self.work_role_arn = work_role_arn;
+        self.governance = governance;
+        self.governed = governed;
+        self.region = region.to_string();
+        self
     }
 }
 
@@ -159,13 +246,40 @@ impl SparkSessionSql {
         if text.len() > MAX_STATEMENT_BYTES || views.len() > MAX_VIEWS_CARRIED {
             return Err(SqlFault::NotPerformed);
         }
+        let catalog = self.catalog.as_ref().ok_or(SqlFault::NotPerformed)?;
+        // A statement that DEFINES or DROPS a view is applied to the metastore rather than
+        // planned as a query: the catalog this emulator holds is what holds the view, so the
+        // definition is written there ([`super::spark_catalog_views`]). A session whose
+        // metastore is not that catalog defines no view in it, exactly as it changes no other
+        // record of one.
+        if let Some(ddl) = super::spark_catalog_views::read_view_ddl(text, database) {
+            if !self.metastore_is_the_catalog {
+                return Err(SqlFault::NotPerformed);
+            }
+            return super::spark_catalog_views::apply_view_ddl(
+                catalog,
+                &glue_state::resolve_catalog_id(None),
+                self.access
+                    .as_ref()
+                    .map(StepCatalogAccess::renewed)
+                    .as_ref(),
+                &super::spark_catalog_views::ViewDefiner {
+                    role_arn: self.work_role_arn.as_deref(),
+                    region: &self.region,
+                    governance: self.governance.as_ref(),
+                },
+                &ddl,
+                database,
+                SystemTime::now(),
+                views,
+            );
+        }
         let statements = parse_statements(text).ok_or(SqlFault::NotPerformed)?;
         // `sql` submits ONE statement, which is what the engine plans and runs; a text carrying
         // more than one is not a statement this engine was asked for.
         let [statement] = statements.as_slice() else {
             return Err(SqlFault::NotPerformed);
         };
-        let catalog = self.catalog.as_ref().ok_or(SqlFault::NotPerformed)?;
         // A cluster whose Hive metastore is NOT the catalog this emulator holds resolves no
         // relation and applies no change in it: such a statement is run by nothing. One that
         // names no relation OF THE METASTORE and changes no metastore asks for no metastore at
@@ -191,6 +305,13 @@ impl SparkSessionSql {
             database,
             SystemTime::now(),
             views,
+            // ... and the relations LAKE FORMATION governs are read with the credentials that
+            // service vends for them rather than with this role's own, which is what a principal
+            // it grants `SELECT` reads a table's data through.
+            &step_sql_engine::Governed {
+                objects: self.governed.as_ref().map(StepObjectCli::renewed).as_ref(),
+                permissions: self.governance.as_ref(),
+            },
         )
     }
 }
@@ -292,11 +413,18 @@ fn view_cell(value: &::serde_json::Value) -> Option<String> {
     }
 }
 
-/// The class the driver raises `failure` as: a name the metastore holds nothing under is an
-/// analysis failure, which is the class a Spark driver raises an unresolved relation as, and
-/// every other refusal is a failure of the engine carrying its own message.
+/// The class the driver raises `failure` as: a name the metastore holds nothing under, and every
+/// other refusal the catalog answered a statement's ANALYSIS with, is an analysis failure — the
+/// class a Spark driver raises an unresolved relation and a catalog's refusal of a definition as —
+/// and every other refusal is a failure of the engine carrying its own message.
 fn failure_class(failure: &StepFailure) -> &'static str {
-    if failure.reason == TABLE_NOT_FOUND_REASON {
+    let analysed = [
+        TABLE_NOT_FOUND_REASON,
+        super::spark_catalog_views::VIEW_NOT_PROTECTED_REASON,
+        super::spark_catalog_views::VIEW_ALREADY_EXISTS_REASON,
+        super::spark_catalog_views::DEFINER_SELECT_REASON,
+    ];
+    if analysed.contains(&failure.reason.as_str()) {
         ANALYSIS_FAILURE_CLASS
     } else {
         ENGINE_FAILURE_CLASS
@@ -352,7 +480,7 @@ fn rendered_answer(answered: &::service_common::sql_wire_planes::sql_engine::Res
 /// The classes are the ones a catalog table's columns are loaded under
 /// (`::service_common::catalog_table_rows::storage_class`): a numeric column is held as a
 /// number and everything else as text.
-fn spark_type(declared: Option<&str>) -> Option<&'static str> {
+pub(super) fn spark_type(declared: Option<&str>) -> Option<&'static str> {
     let declared = declared?;
     let base = declared
         .split_once('(')

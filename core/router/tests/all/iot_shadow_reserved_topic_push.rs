@@ -404,7 +404,7 @@ pub(crate) fn member<'a>(case: &str, topic: &str, body: &'a Value, path: &[&str]
 #[test]
 fn an_accepted_shadow_change_is_announced_on_the_shadows_reserved_topics() {
     on_the_emulator("iot-shadow-reserved-topic-push", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             for row in ROWS {
                 let case = row.case;

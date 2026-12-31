@@ -37,6 +37,7 @@ use ::std::collections::BTreeSet;
 
 use ::service_com_amazonaws_ec2_amazonec2::scaffolded::Scaffolded as Ec2Refusal;
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
+use ::service_common::validation::element_member_path;
 
 use crate::ops::types::{
     CapacityReservationSpecification, InstanceLifecyclePolicy, InstanceMaintenancePolicy,
@@ -851,6 +852,23 @@ fn policy_states_instance_types(mixed_instances_policy: Option<&MixedInstancesPo
         })
 }
 
+/// Every `ImageId` the overrides of `mixed_instances_policy` state on their OWN member, in the
+/// order the request wrote them.
+///
+/// An override's image is the AMI "to use for instances launched with this override"
+/// (`LaunchTemplateOverrides$ImageId`), so it is one of the images a group's launch source
+/// names, read here for the one resolution of them ([`unresolvable_launch_image_error`]) rather
+/// than for a second rule of its own.
+fn override_image_ids(mixed_instances_policy: Option<&MixedInstancesPolicy>) -> Vec<String> {
+    mixed_instances_policy
+        .and_then(|policy| policy.launch_template.as_ref())
+        .and_then(|template| template.overrides.as_ref())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.image_id.clone())
+        .collect()
+}
+
 /// The detail Amazon EC2 Auto Scaling carries for an AMI a launch-template version names and
 /// the account resolves no image for, or `None` for a reference whose sentence the owning
 /// service no longer words — which is never replaced by one of this service's own.
@@ -928,6 +946,13 @@ pub fn unresolvable_launch_image_error<Eng: Send + Sync + 'static, E>(
                 super::ec2_instances::launch_template_data(engine, specification)
             })
             .filter_map(|data| data.image_id)
+            // An override states the AMI of the instances launched FROM IT on its own member,
+            // beside the ones its version names — "the ID of the Amazon Machine Image (AMI) to
+            // use for instances launched with this override"
+            // (`smithy_query(query="shape",shape="LaunchTemplateOverrides")`) — and that is the
+            // image those launches run, so it is resolved here with them rather than stored
+            // unread.
+            .chain(override_image_ids(mixed_instances_policy))
             .map(|image_id| image_id.trim().to_string())
             .filter(|image_id| !image_id.is_empty())
             .filter(|image_id| ec2::ssm_image_alias_parameter(image_id).is_none())
@@ -1750,6 +1775,70 @@ pub const OVERRIDE_INSTANCE_TYPE_WITH_REQUIREMENTS_MESSAGE: &str =
     "The parameter InstanceType cannot be used in a launch template override using instance \
      requirements.";
 
+/// The members of an override's `InstanceRequirements` that state a PRICE PROTECTION
+/// threshold, each named as the service's own refusal names it.
+///
+/// All three are documented as "[Price protection] The price protection threshold …, as a
+/// percentage" of an identified price, above which "we will exclude instance types whose
+/// price exceeds your specified threshold"
+/// (`smithy_query(query="shape",shape="InstanceRequirements")`), and all three are modelled
+/// as `NullablePositiveInteger` (`@range` min 0), so the model admits a zero the rule below
+/// does not.
+const PRICE_PROTECTION_MEMBERS: &[&str] = &[
+    "SpotMaxPricePercentageOverLowestPrice",
+    "MaxSpotPriceAsPercentageOfOptimalOnDemandPrice",
+    "OnDemandMaxPricePercentageOverLowestPrice",
+];
+
+/// What Amazon EC2 Auto Scaling answers a price protection threshold of zero.
+///
+/// Fixed text around the one variable part, which is the MEMBER the threshold was stated on:
+/// the bound is the same for each of them, so the sentence states the bound and names the
+/// member whose value has to change.
+#[must_use]
+pub fn price_protection_threshold_message(member: &str) -> String {
+    format!("{member} must be greater than 0.")
+}
+
+/// The refusal for a mixed instances policy whose instance requirements state a price
+/// protection threshold of zero, and `None` when every threshold they state is a positive
+/// percentage.
+///
+/// A threshold is the percentage over an identified price above which the service "will
+/// exclude instance types whose price exceeds your specified threshold", and "to turn off
+/// price protection, specify a high value" (`InstanceRequirements`): zero therefore states a
+/// ceiling at the identified price itself, which admits no instance type at all, so the
+/// request is refused rather than stored as requirements nothing could ever satisfy. The
+/// model bounds these members at `@range` min 0, which admits the zero, so the positive
+/// bound is stated here.
+///
+/// Decided from the request's own values, before anything is resolved or stored, over EVERY
+/// override the policy carries in the order the request wrote them, and over the members of
+/// one requirement in one fixed order, so one request has one verdict.
+pub fn price_protection_error<E>(
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Option<Scaffolded<E>> {
+    let overrides = mixed_instances_policy?
+        .launch_template
+        .as_ref()?
+        .overrides
+        .as_ref()?;
+    overrides
+        .iter()
+        .filter_map(|entry| entry.instance_requirements.as_ref())
+        .find_map(|requirements| {
+            PRICE_PROTECTION_MEMBERS
+                .iter()
+                .zip([
+                    requirements.spot_max_price_percentage_over_lowest_price,
+                    requirements.max_spot_price_as_percentage_of_optimal_on_demand_price,
+                    requirements.on_demand_max_price_percentage_over_lowest_price,
+                ])
+                .find_map(|(member, stated)| (stated? < 1).then_some(*member))
+        })
+        .map(|member| Scaffolded::validation_error(price_protection_threshold_message(member)))
+}
+
 /// The refusal for a mixed instances policy whose override chooses its instance types both
 /// ways at once, or `None` when every override chooses them one way.
 ///
@@ -1948,6 +2037,63 @@ pub fn capacity_reservation_specification_error<E>(
         .contains(&preference)
         .then(|| {
             Scaffolded::validation_error(CAPACITY_RESERVATION_TARGET_WITHOUT_PREFERENCE_MESSAGE)
+        })
+}
+
+/// The most characters a `NotificationMetadata` carried on a group's own lifecycle hook
+/// SPECIFICATION may hold.
+///
+/// The member is modelled `@length 1..4000`
+/// (`smithy_query(query="shape",shape="LifecycleHookSpecification")`), and the service holds
+/// the specification carried on a group create to this lower ceiling, which the recorded
+/// refusal of a longer one states as the requirement it failed. The member a hook is PUT with
+/// keeps the modelled bound: this is the bound of the list a create carries, not of the hook.
+pub const MAX_SPECIFIED_NOTIFICATION_METADATA: usize = 1023;
+
+/// The member path the service states a clause about the metadata of the `position`-th
+/// lifecycle hook specification at — the list as the validator names it, the element's 1-based
+/// position and the member inside it, spelled by the shared reading of an element's member
+/// path ([`element_member_path`]) so it reads exactly like one the framework's own walk builds.
+fn specified_metadata_member_path(position: usize) -> String {
+    element_member_path(
+        "lifecycleHookDescriptionList",
+        position,
+        "notificationMetadata",
+    )
+}
+
+/// The refusal for a group create whose lifecycle hook specification carries a
+/// `NotificationMetadata` past [`MAX_SPECIFIED_NOTIFICATION_METADATA`], and `None` when every
+/// specification's metadata is within it.
+///
+/// The metadata is the payload "you want to include any time Amazon EC2 Auto Scaling sends a
+/// message to the notification target" (`LifecycleHookSpecification$NotificationMetadata`), so
+/// a value past what the service stores would be delivered and read back ALTERED: the bound is
+/// taken on the request and the create is refused whole, which is why nothing of the group —
+/// its hooks included — is written for such a request.
+///
+/// Stated as the boundary validator states a bound on one member
+/// ([`super::constraint_violation_message`]): the submitted value, the member path of the
+/// specification that broke it, and the requirement. Decided in the order the request wrote
+/// the specifications, so the first one past the bound is the one the clause names.
+pub fn lifecycle_hook_metadata_error<E>(
+    specifications: Option<&[LifecycleHookSpecification]>,
+) -> Option<Scaffolded<E>> {
+    specifications?
+        .iter()
+        .enumerate()
+        .find_map(|(position, specification)| {
+            let metadata = specification.notification_metadata.as_deref()?;
+            (metadata.chars().count() > MAX_SPECIFIED_NOTIFICATION_METADATA).then(|| {
+                Scaffolded::validation_error(super::constraint_violation_message(
+                    metadata,
+                    &specified_metadata_member_path(position),
+                    &format!(
+                        "Member must have length less than or equal to \
+                         {MAX_SPECIFIED_NOTIFICATION_METADATA}"
+                    ),
+                ))
+            })
         })
 }
 

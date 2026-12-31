@@ -709,9 +709,16 @@ async fn a_task_state_that_is_not_an_activity_schedules_nothing() {
             "Lambda.",
         ),
         (
+            // The call IS attempted — the integration requires the request this template
+            // writes — and no emulated Lambda is mounted beside this service, so the
+            // execution fails with that service's own error rather than scheduling
+            // anything for an activity.
             "an optimised service integration",
-            activity_definition("arn:aws:states:::lambda:invoke", json!({})),
-            RUNTIME_ERROR,
+            activity_definition(
+                "arn:aws:states:::lambda:invoke",
+                json!({ "Parameters": { "FunctionName": "f" } }),
+            ),
+            "Lambda.",
         ),
         (
             "an integration of the AWS SDK family, whose call is not made here",

@@ -393,7 +393,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     type_kind,
                     type_name,
                 },
-            ) => crate::state::registry::aws_published(&region, type_kind, type_name),
+            ) => crate::state::registry::aws_published(&region, type_kind, type_name)
+                // A public extension a PUBLISHER published is addressed in this registry by
+                // that publisher: "the publisher ID of the extension publisher. Extensions
+                // provided by Amazon Web Services are not assigned a publisher ID"
+                // (`DescribeTypeInput$PublisherId`), and what a `Type`-and-`TypeName` request
+                // naming no publisher resolves is this account's own registry — its
+                // registrations and its activations — beside the extensions Amazon Web Services
+                // publishes itself, which carry no publisher at all. A third party's public
+                // extension this account has NOT activated is in neither, so the name resolves
+                // nothing and the registry's `TypeNotFoundException` is the answer; naming its
+                // publisher (or its ARN) is what addresses it. An extension Amazon Web Services
+                // published is not in that class, whatever publisher id this registry holds it
+                // under ([`StoredExtension::published_by_a_third_party`]).
+                .filter(|published| {
+                    input.publisher_id.is_some() || !published.published_by_a_third_party()
+                }),
         };
         // The registry holds one more thing: the HOOKS the live stacks of this Region have
         // activated. A template that declares a Hook activates it in this account and Region
@@ -495,7 +510,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .flatten(),
             description: version.description.clone(),
             schema: version.schema.clone(),
-            provisioning_type: version.provisioning_type.clone(),
+            // The class the registry reports for this record, which for a public third-party
+            // extension this account has not activated is the one nothing of it can be
+            // provisioned in ([`crate::state::registry::StoredExtension::reported_provisioning_type`]).
+            provisioning_type: extension
+                .reported_provisioning_type(version)
+                .map(str::to_string),
             // "For public third-party extensions, CloudFormation returns null" — the
             // published extension's own record carries no deprecation status, since nothing
             // has deactivated or deregistered it. This account's own ACTIVATION of one does:

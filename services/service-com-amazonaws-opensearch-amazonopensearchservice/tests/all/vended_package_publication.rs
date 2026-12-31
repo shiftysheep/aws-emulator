@@ -19,8 +19,9 @@
 //!   pages the listing walks that one sequence, published entries before the account's
 //!   own;
 //! * every entry carries the vendor's published content — the owner that publishes it,
-//!   the description in full, the entry-point class, the plugin version stating the
-//!   release and the vendor's build of it, and the licence the plugin cannot run without
+//!   the description the catalog publishes with that package in full, the plugin's own
+//!   description, the entry-point class, the plugin version stating the release and the
+//!   vendor's build of it, and the licence the plugin cannot run without
 //!   — and the same values are reported per version by the history read;
 //! * every `PackageID` the listing publishes is readable under
 //!   `GetPackageVersionHistory`: the ids the catalog hands a client and the ids the
@@ -270,12 +271,16 @@ async fn every_entry_carries_the_vendor_s_published_content() {
              {package:?}"
         );
 
-        // The vendor's published description, reported IN FULL and in both places a
-        // package states it, through a member that can carry it.
+        // The description the catalog publishes WITH THIS PACKAGE, reported in full
+        // through a member that can carry it, and the vendor's own text for the plugin.
+        let build = row
+            .build_for(&engine_version)
+            .unwrap_or_else(|| panic!("case {case}: expected the catalog's build for {name}"));
         let description = string_member(package, "PackageDescription", &case);
         assert_eq!(
-            description, row.description,
-            "case {case}: expected the vendor's published description, got {description:?}"
+            description, build.description,
+            "case {case}: expected the description published with this package, got \
+             {description:?}"
         );
         assert!(
             description.chars().count() <= MAX_PACKAGE_DESCRIPTION_CHARS,

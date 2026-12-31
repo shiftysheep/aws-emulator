@@ -246,14 +246,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 };
                 version.state_machine_arn.clone()
             }
-            // A qualifier that is not a version number names an ALIAS, which has no
-            // aliases of its own; this operation models no error for that input, so
-            // it goes out through the same non-modelled channel as the labeled ARN.
+            // "To list aliases that reference a state machine version, you can specify
+            // the version ARN": a qualifier that is not a version number names an
+            // ALIAS, which is not the version reference this member takes, so the ARN
+            // is what is wrong with such a request — the modelled `InvalidArn`, worded
+            // for the reference the member wanted
+            // (`crate::state::invalid_version_arn_message`).
             None if parsed.qualifier.is_some() => {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "'{}' is the ARN of a state machine alias, which has no aliases of its own",
-                    input.state_machine_arn
-                )))
+                return Err(ListStateMachineAliasesErrorModeled::InvalidArn(InvalidArn {
+                    message: Some(crate::state::invalid_version_arn_message(
+                        &input.state_machine_arn,
+                    )),
+                })
+                .into())
             }
             None => input.state_machine_arn.clone(),
         };

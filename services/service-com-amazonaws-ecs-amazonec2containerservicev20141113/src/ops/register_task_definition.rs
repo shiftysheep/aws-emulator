@@ -831,6 +831,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // against the capacity those devices belong to
         // ([`crate::state::neuron_device_compatibility_violation`]). Weighed over the whole
         // list, before any revision is allocated.
+        //
+        // The GPUs the task's containers request are weighed over the whole list for the same
+        // reason: the devices are assigned to the TASK, so "the containers in a task that request
+        // GPUs must all use the same option" — a list that reserves devices exclusively in one
+        // place and shares one in another asks for two incompatible assignments of the same
+        // devices ([`crate::state::gpu_request_mix_violation`]).
+        if let Some(message) = crate::state::gpu_request_mix_violation(&input.container_definitions)
+        {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+        // And a registration that REQUIRES the external launch type may not ask its containers to
+        // share a GPU at all: "Task definitions that require `EXTERNAL` compatibility don't
+        // support GPU sharing" ([`crate::state::external_feature_violation`]) — the same rule the
+        // derived compatibilities of a stored revision are filtered by, read off the request.
+        if let Some(message) = crate::state::external_feature_violation(
+            &requires_compatibilities,
+            &input.container_definitions,
+        ) {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         if let Some(message) =
             crate::state::neuron_device_container_violation(&input.container_definitions)
                 .map(str::to_string)
@@ -1063,16 +1093,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A volume that mounts an Amazon EFS file system with IAM authorization turned on is
+        // mounted AS the task's own role — `EFSAuthorizationConfig$iam` "determines whether to
+        // use the Amazon ECS task role defined in a task definition when mounting the Amazon EFS
+        // file system" — so a revision that turns it on and defines no `taskRoleArn` names no
+        // principal the mount could be made as
+        // ([`crate::state::efs_volume_authorization_violation`]). Weighed here, before any
+        // revision is allocated, so a registration Amazon ECS refuses advances the family's
+        // revision counter by nothing.
+        if let Some(message) = crate::state::efs_volume_authorization_violation(
+            input.volumes.as_deref().unwrap_or_default(),
+            input.task_role_arn.as_deref(),
+        ) {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx);
         let mut guard = state.lock();
 
         if guard.task_definitions.len() >= crate::state::MAX_TASK_DEFINITIONS {
             return Err(RegisterTaskDefinitionErrorModeled::LimitExceededException(
                 LimitExceededException {
-                    message: Some(format!(
-                        "this emulator holds at most {} task-definition revisions",
-                        crate::state::MAX_TASK_DEFINITIONS
-                    )),
+                    message: Some(crate::state::task_definition_ceiling_message()),
                 },
             )
             .into());
@@ -1086,7 +1133,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // family name has in another Region.
         let family_key = (region.clone(), input.family.clone());
         let revision = guard.next_revision.get(&family_key).copied().unwrap_or(1);
-        guard.next_revision.insert(family_key, revision + 1);
 
         let record = crate::state::TaskDefinitionRecord {
             arn: crate::state::task_definition_arn(&region, &input.family, revision),
@@ -1139,6 +1185,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deregistered_at: None,
             delete_requested_at: None,
         };
+        // The LAST thing weighed is the one question only the whole stored revision answers:
+        // which launch types its parameters are supported by
+        // ([`crate::state::TaskDefinitionRecord::compatibilities`]). A revision no launch type
+        // supports could be placed nowhere at all, so Amazon ECS stores none
+        // ([`crate::state::TaskDefinitionRecord::launch_type_support_violation`]) — and the
+        // family's revision counter is advanced only after it, so a registration refused here
+        // advances it by nothing.
+        if let Some(message) = record.launch_type_support_violation() {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+        guard.next_revision.insert(family_key, revision + 1);
         let view = record.view();
         let tags = record.tags.clone();
         guard.task_definitions.insert(

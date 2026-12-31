@@ -274,14 +274,9 @@ fn resume_key(
             &format!("must have been issued for the {names} the request names"),
         )),
         crate::state::ScopedPageToken::Unusable => Err(
-            GetCreditAllocationHistoryErrorModeled::ValidationException(ValidationException {
-                message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
-                reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
-                field_list: Some(vec![ValidationExceptionField {
-                    name: "nextToken".to_string(),
-                    message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
-                }]),
-            })
+            GetCreditAllocationHistoryErrorModeled::ValidationException(
+                crate::state::unusable_page_token(),
+            )
             .into(),
         ),
     }

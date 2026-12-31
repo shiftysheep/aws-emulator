@@ -563,6 +563,24 @@ async fn reported_data_is_the_instances_own_configuration() {
             );
         }
 
+        // The answer is launch-template DATA, which is what a client hands to
+        // `CreateLaunchTemplate`: the state an APPLY of the metadata options is in is no launch
+        // parameter — the request shape declares no member for it — so the data carries none,
+        // even though the instance it was read from reports one.
+        assert_eq!(
+            at(case.label, &body, "metadataOptions.state"),
+            None,
+            "case {:?}: the launch template data must carry no metadata option state, got \
+             {body}",
+            case.label
+        );
+        assert!(
+            described_at(case.label, &instance, "metadataOptions.state").is_some(),
+            "case {:?}: the instance itself must report the state of its metadata options, \
+             got {instance}",
+            case.label
+        );
+
         // The user data the launch supplied is the one `DescribeInstanceAttribute` reports.
         let attribute = ok(
             &router,

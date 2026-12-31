@@ -3269,6 +3269,14 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 // reports back what that service holds.
 use ::service_com_amazonaws_applicationautoscaling_anyscalefrontendservice as application_auto_scaling;
 
+/// Whether the CALLER may have those Application Auto Scaling calls made for it.
+///
+/// They are made on the caller's behalf rather than under a permission of this service's
+/// own, so a request that configures or reads a table's auto scaling is refused unless the
+/// caller itself holds the `application-autoscaling` permissions those calls need — the
+/// decision every such operation takes before it serves anything.
+pub mod auto_scaling_authorization;
+
 /// The Application Auto Scaling `ServiceNamespace` Amazon Keyspaces' scalable targets are
 /// registered in (`cassandra`, the same namespace as this service's ARNs).
 pub const AUTO_SCALING_NAMESPACE: &str = ARN_NAMESPACE;
@@ -3530,5 +3538,27 @@ pub fn reported_auto_scaling<Eng: Send + Sync + 'static>(
         configured |= settings.is_some();
         capacity.set_in(&mut reported, settings);
     }
-    configured.then_some(reported)
+    if !configured {
+        return None;
+    }
+    // A table that HAS auto scaling settings is reported with BOTH of its capacities: the
+    // two are configured independently of each other, and a capacity with no scalable
+    // target is one auto scaling is off for — which `autoScalingDisabled` is the member
+    // that states ("this optional parameter enables auto scaling for the table if set to
+    // `false`"), so it is reported as off rather than left out. Only a table with no
+    // settings at all reports no `autoScalingSpecification`, which is the absence above.
+    for capacity in TableCapacity::ALL {
+        if capacity.settings_of(&reported).is_none() {
+            capacity.set_in(
+                &mut reported,
+                Some(AutoScalingSettings {
+                    auto_scaling_disabled: true,
+                    minimum_units: None,
+                    maximum_units: None,
+                    scaling_policy: None,
+                }),
+            );
+        }
+    }
+    Some(reported)
 }

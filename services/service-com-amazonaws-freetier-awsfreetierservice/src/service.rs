@@ -119,9 +119,10 @@
 //!
 //! The refusals a HANDLER words — a filter whose root-operator arity is wrong, an
 //! activity id the catalog does not hold, a `nextToken` this service did not issue — are
-//! not here: they are the operations' own, stated in the envelope
-//! [`crate::state::stated_validation`] writes so this service's own validation layer
-//! words every one of them the same way.
+//! not here: they are the operations' own, and so is the envelope each carries. The
+//! operations whose refusals are recorded wrapped state them in the envelope
+//! [`crate::state::stated_validation`] writes; the others state their sentence alone (that
+//! function's own doc is the census of which does which).
 
 pub mod announced_media_type;
 /// The per-request IAM decision the operations whose model declares

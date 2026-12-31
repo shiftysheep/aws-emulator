@@ -298,6 +298,23 @@ async fn a_create_stores_a_dead_letter_target_only_where_the_role_may_write_it()
             create_with_dead_letter(&router, &function, &role, &dead_letter_config(row.target))
                 .await;
 
+        // The empty target the member's pattern admits asks for no write and so for no grant,
+        // which is what this suite is about — but a CREATE has no stored target for it to take
+        // away and refuses it for the address it is not
+        // (`create_function_arn_reader_refusals.rs` owns that rule), so the row pins only that
+        // the create does not serve it and leaves nothing behind.
+        if row.target.is_empty() {
+            assert_eq!(
+                answer.status,
+                400,
+                "case {case:?}: expected the create to refuse the empty target, got {} {}",
+                answer.status,
+                answer.text()
+            );
+            assert_no_function(&router, case, &function).await;
+            continue;
+        }
+
         match row.refusal.as_deref() {
             Some(expected) => {
                 assert_refused(case, &answer, expected);

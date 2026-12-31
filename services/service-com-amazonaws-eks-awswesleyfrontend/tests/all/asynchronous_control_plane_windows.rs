@@ -56,7 +56,7 @@ use crate::certificate_authority_rotation::active_cluster;
 use crate::nodegroup_lifecycle::{create_nodegroup_in, minimal_request as nodegroup_request};
 use crate::wire::{
     call, emulator_with_engine, encode_label, error_code, hold_cluster_update,
-    hold_insights_refresh, read_until, Answer,
+    hold_insights_refresh, not_yet_due, read_until, Answer,
 };
 
 /// The sentence a `DeleteCluster` of a cluster that still has a managed node group
@@ -1142,6 +1142,9 @@ async fn an_insights_refresh_runs_in_a_window_a_second_start_is_refused_in() {
         (200, &serde_json::json!("IN_PROGRESS")),
         "case {case:?}: a completed refresh is replaced by a new one, got {restarted:?}"
     );
+    // The new refresh is HELD where its start left it, so the window IT runs in is read
+    // rather than raced ([`hold_insights_refresh`]).
+    hold_insights_refresh(&engine, REGION, cluster, not_yet_due());
     let fresh = describe_refresh(&router, cluster).await;
     assert!(
         fresh.body["startedAt"].as_f64().is_some_and(|fresh_start| fresh_start >= started_at),

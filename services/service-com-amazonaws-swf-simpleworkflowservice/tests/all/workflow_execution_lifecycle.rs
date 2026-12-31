@@ -37,6 +37,14 @@ use smithy_server_runtime::MultiServiceRouter;
 #[path = "workflow_execution_lifecycle/local_model_additions.rs"]
 mod local_model_additions;
 
+/// The events a workflow execution's own state changes are published as, read off the queue
+/// a default-bus rule delivers them to. A child of this suite rather than a second suite
+/// beside it: every row it drives is a run of this lifecycle opening or closing, through
+/// these same operations. The `#[path]` is what keeps it one, for the reason the module
+/// above gives.
+#[path = "workflow_execution_lifecycle/execution_state_change_events.rs"]
+mod execution_state_change_events;
+
 /// The `X-Amz-Target` prefix from the crate's `OPERATIONS.md` wire-protocol section.
 const TARGET_PREFIX: &str = "SimpleWorkflowService";
 

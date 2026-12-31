@@ -138,6 +138,11 @@ emulator-core-build-support = { workspace = true }
 # Declares one suite module per `tests/all/<name>.rs`, so the single `all` test
 # target needs no hand-written list of them.
 automod = { workspace = true }
+# `test-util` is tokio's own paused clock, which the bound on how long one read of a
+# caller-named archive may take is driven over (`state::caller_archive`): the rows move
+# the clock instead of waiting for it, so no test of that bound sleeps or depends on how
+# fast the host is. Test-only — the service itself runs on the real clock.
+tokio = { workspace = true, features = ["test-util"] }
 # The source-bundle suite mounts the S3 service beside Elastic Beanstalk on one engine,
 # because CreateApplicationVersion and CreatePlatformVersion download the archive their
 # request names by calling object storage in process.

@@ -72,6 +72,10 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostHmac = globalThis.__hostHmac;
     var hostCipher = globalThis.__hostCipher;
     var hostCiphers = globalThis.__hostCiphers;
+    var hostGenerateKeyPair = globalThis.__hostGenerateKeyPair;
+    var hostPrivateKeyDetails = globalThis.__hostPrivateKeyDetails;
+    var hostSign = globalThis.__hostSign;
+    var hostVerify = globalThis.__hostVerify;
     var hostHkdf = globalThis.__hostHkdf;
     var hostPbkdf2 = globalThis.__hostPbkdf2;
     var hostDeflate = globalThis.__hostDeflate;
@@ -83,6 +87,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostAwsSandboxRequest = globalThis.__hostAwsSandboxRequest;
     var hostAwsSandboxAnswer = globalThis.__hostAwsSandboxAnswer;
     var hostHttpSend = globalThis.__hostHttpSend;
+    var hostSocket = globalThis.__hostSocket;
     var hostCompileScript = globalThis.__hostCompileScript;
     var hostZoneOffsetMs = globalThis.__hostZoneOffsetMs;
     var hostChild = globalThis.__hostChild;
@@ -110,6 +115,10 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     delete globalThis.__hostHmac;
     delete globalThis.__hostCipher;
     delete globalThis.__hostCiphers;
+    delete globalThis.__hostGenerateKeyPair;
+    delete globalThis.__hostPrivateKeyDetails;
+    delete globalThis.__hostSign;
+    delete globalThis.__hostVerify;
     delete globalThis.__hostHkdf;
     delete globalThis.__hostPbkdf2;
     delete globalThis.__hostDeflate;
@@ -121,6 +130,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     delete globalThis.__hostAwsSandboxRequest;
     delete globalThis.__hostAwsSandboxAnswer;
     delete globalThis.__hostHttpSend;
+    delete globalThis.__hostSocket;
     delete globalThis.__hostCompileScript;
     delete globalThis.__hostZoneOffsetMs;
     delete globalThis.__hostChild;
@@ -173,10 +183,18 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // module, which is what `--experimental-detect-module` asks for ([`esModuleFile`]). A
     // managed runtime does not ask for it by itself: the function's own `NODE_OPTIONS` does.
     var detectModuleSyntax = false;
+    // Whether the runtime was asked to serve a `require` of an ES MODULE, which is what
+    // `--experimental-require-module` asks for ([`requiredEsModule`]). A managed runtime does
+    // not ask for it by itself either: the function's own `NODE_OPTIONS` does.
+    var requireEsModules = false;
     // The ENGINE's own `stack` accessor, kept as this runtime found it on `Error.prototype`
     // before wrapping it ([`installErrorStack`]): it answers the frames of an error, which is
     // what the wrapper reports under the head line a node runtime opens a stack with.
     var engineStack = null;
+    // What the HANDLER installed on `Error.prepareStackTrace` is the property's own value; this
+    // runtime holds nothing of it. What it does hold is whether the CALL SITES the engine hands
+    // such a hook have been completed ([`completeCallSites`]).
+    var completedCallSites = false;
 
     // ---------------------------------------------------------------- paths
 
@@ -989,6 +1007,21 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         }
         var filename = filenameOf(id);
         var directory = core ? '' : directoryOf(id);
+        // A file the module system states is an ES MODULE is not CommonJS source, so it is
+        // never compiled as any: what the call answers is that module's own namespace
+        // ([`requiredEsModule`]).
+        if (!core && esModuleFile(id)) {
+            var namespace = requiredEsModule(id, filename);
+            cache[id] = {
+                id: filename,
+                filename: filename,
+                exports: namespace,
+                loaded: true,
+                children: [],
+                paths: searchPaths(directory)
+            };
+            return namespace;
+        }
         var module = {
             id: filename,
             filename: filename,
@@ -1044,6 +1077,49 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             loading.pop();
         }
         return module.exports;
+    }
+
+    // What a `require` of an ES MODULE answers: that module's own NAMESPACE, so
+    // `require('./shapes.mjs').perimeter` is the export the file states under that name.
+    //
+    // An ES module is linked and evaluated by the engine's own loader, which is the one route
+    // every `import` of it takes as well: a module of the RUNTIME's own imports it by the url
+    // the loader knows it under, and the namespace it bound is what that unit answers with. So
+    // the file is evaluated once however it was reached, and nothing of it is compiled as a
+    // CommonJS script.
+    //
+    // A runtime that was not ASKED to serve such a require refuses the call instead
+    // ([`requireOfEsModule`]) — which is what `--experimental-require-module` in the function's
+    // own `NODE_OPTIONS` asks for ([`applyNodeOptions`]).
+    function requiredEsModule(id, filename) {
+        if (!requireEsModules) {
+            throw requireOfEsModule(filename);
+        }
+        var namespace = hostCompileScript(
+            internalUnitOf('modules/esm/require' + filename),
+            'import * as __namespace from ' + JSON.stringify(engineName(id)) + ';\n'
+                + 'export default __namespace;\n'
+        );
+        if (namespace === null || namespace === undefined) {
+            throw new Error("Cannot load ES module '" + filename + "'");
+        }
+        return namespace;
+    }
+
+    // The failure a `require` of an ES module throws where the runtime was not asked to serve
+    // one: the module system states the file is a module, and a module is not a script the
+    // CommonJS loader compiles, so the call is refused — naming the module, the file the call
+    // was made in, and the dynamic `import()` that loads one from CommonJS.
+    function requireOfEsModule(filename) {
+        var parent = loading.length === 0 ? '' : loading[loading.length - 1];
+        var error = new Error(
+            'require() of ES Module ' + filename
+                + (parent === '' ? '' : ' from ' + parent) + ' not supported.\n'
+                + 'Instead change the require of ' + filename
+                + ' to a dynamic import() which is available in all CommonJS modules.'
+        );
+        error.code = 'ERR_REQUIRE_ESM';
+        return error;
     }
 
     // State the name a function was ASSIGNED under, for a function carrying none of its own.
@@ -1155,6 +1231,180 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             return esModulePrefix(id) + source;
         }
         return requiredModule(id, statedExports(source));
+    }
+
+    // The error the LOADER raises for a module this runtime can see will not link, or `null`
+    // for one it can see nothing wrong with.
+    //
+    // There is one such failure, and it is the one a CommonJS dependency has: such a module
+    // states no exports, so the names an `import { name } from` of it binds are read off its
+    // source before it has run ([`statedExports`]), and a name no reading of that source finds
+    // is bound by nothing. Node reports that as the LIMIT it is rather than as a missing
+    // export, naming the module as the import wrote it and the default import that always
+    // works ([`namedExportNotFound`]) — so the error is raised HERE, where the import
+    // statement and the specifier it wrote are both in hand, which is what lets the module be
+    // named as written and lets code that CAUGHT the failure read that wording off the error
+    // itself.
+    //
+    // It answers for what it can read and nothing else: a statement no reading finds, and a
+    // dependency that is anything but a CommonJS file of this function's own mounts, are left
+    // to the engine's own linking.
+    function moduleRefusal(engineId) {
+        var id = idOfEngineName(engineId);
+        if (id === null || id.indexOf(CORE_PREFIX) === 0 || !esModuleFile(id)) {
+            return null;
+        }
+        var source = sourceOf(id);
+        if (typeof source !== 'string' || source.length > MAX_DETECTED_SOURCE
+            || source.indexOf('from') < 0) {
+            return null;
+        }
+        // Read over the module's CODE: text inside a comment or a template literal states no
+        // statement, so a statement written in one is not one the engine will link and not one
+        // this answers for ([`codeOf`]).
+        var code = codeOf(source);
+        var directory = directoryOf(id);
+        var found = null;
+        var refusal = null;
+        NAMED_BINDINGS.lastIndex = 0;
+        while (refusal === null && (found = NAMED_BINDINGS.exec(code)) !== null) {
+            refusal = unboundName(directory, found[3], found[1]);
+        }
+        return refusal;
+    }
+
+    // `source` with everything that is not CODE blanked out, position for position: the text of
+    // a comment and of a template literal becomes spaces, so no statement is read inside one,
+    // while every line keeps its length and its line breaks and the quoted specifier of a real
+    // statement is left exactly as written. One pass over a bounded length.
+    function codeOf(source) {
+        var out = '';
+        var index = 0;
+        while (index < source.length) {
+            var ch = source.charAt(index);
+            var next = source.charAt(index + 1);
+            if (ch === '/' && next === '/') {
+                var line = source.indexOf('\n', index);
+                var ends = line < 0 ? source.length : line;
+                out += blanked(source.slice(index, ends));
+                index = ends;
+                continue;
+            }
+            if (ch === '/' && next === '*') {
+                var closed = source.indexOf('*/', index + 2);
+                var past = closed < 0 ? source.length : closed + 2;
+                out += blanked(source.slice(index, past));
+                index = past;
+                continue;
+            }
+            if (ch === '`') {
+                var quoted = stringEnd(source, index);
+                out += blanked(source.slice(index, quoted));
+                index = quoted;
+                continue;
+            }
+            if (ch === "'" || ch === '"') {
+                // A quoted string is left as written: it is where a statement's own specifier
+                // is, and such a literal carries no line break for a statement to begin after.
+                var ended = stringEnd(source, index);
+                out += source.slice(index, ended);
+                index = ended;
+                continue;
+            }
+            out += ch;
+            index += 1;
+        }
+        return out;
+    }
+
+    // `text` as spaces, with its line breaks kept so every later line stays on its own.
+    function blanked(text) {
+        return text.replace(/[^\n\r]/g, ' ');
+    }
+
+    // An `import`/`export` statement that binds NAMES from another module: the brace-enclosed
+    // clause and the specifier it names, with the default binding an import may carry in front
+    // of the clause stepped over.
+    var NAMED_BINDINGS =
+        /(?:^|[\n\r;}])[ \t]*(?:import|export)\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*)?\{([^}]*)\}\s*from\s*(['"])([^'"]*)\2/g;
+
+    // The refusal the clause `clause` of a statement naming `specifier` fails with, for the
+    // first name in it the module that specifier resolves to does not bind; `null` where every
+    // name in it is bound, and where the module is one this reading does not answer for.
+    function unboundName(directory, specifier, clause) {
+        var target = resolveRequest(directory, specifier, IMPORT_CONDITIONS);
+        if (target === null) {
+            return null;
+        }
+        var commonJs = target.indexOf(CORE_PREFIX) !== 0 && target.indexOf(RUNTIME_PREFIX) !== 0
+            && !endsWith(target, '.json') && !esModuleFile(target);
+        var bound = boundNames(target, commonJs);
+        if (bound === null) {
+            return null;
+        }
+        var named = clause.split(',');
+        for (var index = 0; index < named.length; index += 1) {
+            var wanted = named[index].replace(/\s+as\s+[\s\S]*$/, '').trim();
+            if (wanted === '' || wanted === 'default' || bound.indexOf(wanted) >= 0) {
+                continue;
+            }
+            if (!commonJs) {
+                return new SyntaxError("The requested module '" + specifier
+                    + "' does not provide an export named '" + wanted + "'");
+            }
+            // The remedy names the same bindings the statement did, as a destructuring of the
+            // default export: a renaming binds the same way, so `as` reads as the key it is.
+            return new SyntaxError(namedExportNotFound(
+                wanted,
+                specifier,
+                '{' + clause.replace(/\s+as\s+/g, ': ') + '}'
+            ));
+        }
+        return null;
+    }
+
+    // The names an `import { name } from` of the module `target` binds, or `null` for a module
+    // this reading does not state them for — an ES module of this function's own mounts, whose
+    // own declaration states its exports and whose linking the engine answers for.
+    //
+    // Every other kind is declared by this runtime, so the names are the ones THIS runtime
+    // puts on the declaration it writes: a CommonJS module's are the ones its source states
+    // ([`statedExports`]), a core module's and a runtime-supplied package's are the members of
+    // what `require` of it produces ([`requiredWrapper`]), and a JSON module states none at
+    // all — each of them beside the default export every one of those declarations carries.
+    function boundNames(target, commonJs) {
+        try {
+            if (commonJs) {
+                var stated = sourceOf(target);
+                return stated === null ? null : statedExports(stated);
+            }
+            if (endsWith(target, '.json')) {
+                return [];
+            }
+            if (target.indexOf(CORE_PREFIX) === 0 || target.indexOf(RUNTIME_PREFIX) === 0) {
+                var exported = requireId(target);
+                return Object.keys(
+                    exported === null || exported === undefined ? {} : exported
+                );
+            }
+        } catch (unreadable) {
+            // A module that would not load at all is not one whose names this answers for: the
+            // load's own failure is the one reported.
+            return null;
+        }
+        return null;
+    }
+
+    // What a node runtime reports for a name a COMMONJS module does not bind: the name, the
+    // module as the import wrote it, why such a module may not bind every member it exports,
+    // and the import that does reach it — a default import destructured the way the statement
+    // that failed bound its names.
+    function namedExportNotFound(name, specifier, destructuring) {
+        return "Named export '" + name + "' not found. The requested module '" + specifier
+            + "' is a CommonJS module, which may not support all module.exports as named "
+            + 'exports.\nCommonJS modules can always be imported via the default export, for '
+            + "example using:\n\nimport pkg from '" + specifier + "';\nconst " + destructuring
+            + ' = pkg;\n';
     }
 
     // The text the runtime puts in front of an ES MODULE's own source: the module's own url,
@@ -1749,6 +1999,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         }
         installAbort();
         installErrorStack();
+        completeCallSites();
         installErrorText();
         // The performance clock, and the worker types a program holds a channel's two ends
         // by: taken off the core module that implements each, so a handler that imports the
@@ -1979,6 +2230,142 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         });
     }
 
+    // "Error.prepareStackTrace(error, structuredStackTrace)": the hook a program installs to
+    // read an error's frames as OBJECTS rather than as text. The engine calls that hook itself
+    // and hands it CALL SITES of its own, which carry some of the readings a node runtime
+    // defines on one and not others — and a program reading one the engine omits (which frame
+    // named a method, which named a type, whether the frame is top level, the frame written as
+    // the line of a stack) would be calling something that is not there.
+    //
+    // So the readings the engine omits are added to the PROTOTYPE its call sites share, once
+    // per execution environment: the engine is asked for one frame through a hook of this
+    // runtime, and every reading that prototype does not carry is defined on it in terms of the
+    // ones it does. Nothing of the property itself is taken over — a program reads back the
+    // function it installed — and an engine whose call sites share no prototype of their own is
+    // left exactly as it is.
+    function completeCallSites() {
+        if (completedCallSites) {
+            return;
+        }
+        completedCallSites = true;
+        var held = Error.prepareStackTrace;
+        var frames = null;
+        Error.prepareStackTrace = function (error, taken) {
+            frames = taken;
+            return taken;
+        };
+        try {
+            var probe = new Error('the frame this runtime reads the call site of');
+            // The engine prepares a stack either as the error is built or as its `stack` is
+            // read; reading it here covers both.
+            engineFrames(probe);
+        } catch (unavailable) {
+            frames = null;
+        } finally {
+            Error.prepareStackTrace = held;
+        }
+        if (frames === null || typeof frames.length !== 'number' || frames.length === 0) {
+            return;
+        }
+        var site = frames[0];
+        if (site === null || typeof site !== 'object') {
+            return;
+        }
+        var proto = Object.getPrototypeOf(site);
+        if (proto === null || proto === Object.prototype) {
+            return;
+        }
+        var readings = callSiteReadings();
+        var named = Object.keys(readings);
+        for (var index = 0; index < named.length; index += 1) {
+            if (!carriesReading(proto, named[index])) {
+                Object.defineProperty(proto, named[index], {
+                    configurable: true,
+                    writable: true,
+                    enumerable: false,
+                    value: readings[named[index]]
+                });
+            }
+        }
+    }
+
+    // Whether the call-site prototype `proto` already carries the reading `name`, which is a
+    // reading of its own rather than one every object has.
+    function carriesReading(proto, name) {
+        for (var held = proto; held !== null && held !== Object.prototype;
+            held = Object.getPrototypeOf(held)) {
+            if (Object.prototype.hasOwnProperty.call(held, name)) {
+                return typeof held[name] === 'function';
+            }
+        }
+        return false;
+    }
+
+    // The readings a node call site carries, as a frame that states none of itself answers
+    // them: nothing is invented — a reading the engine has no answer for is the absence node
+    // reports for a frame that carries none.
+    function callSiteReadings() {
+        var read = function (frame, name, absent) {
+            if (typeof frame[name] !== 'function') {
+                return absent;
+            }
+            try {
+                var answered = frame[name]();
+                return answered === undefined ? absent : answered;
+            } catch (unavailable) {
+                return absent;
+            }
+        };
+        return {
+            // "Returns the value of this": the receiver of the call, which a frame of a
+            // strict-mode call carries none of.
+            getThis: function () { return undefined; },
+            // "Returns the type of this as a string", which is the constructor name of that
+            // receiver: a frame with no receiver has none.
+            getTypeName: function () { return null; },
+            getFunction: function () { return undefined; },
+            getFunctionName: function () { return null; },
+            // "Returns the name of the property of this or one of its prototypes that holds
+            // the current function": a frame naming no method has none.
+            getMethodName: function () { return null; },
+            getFileName: function () { return undefined; },
+            getLineNumber: function () { return null; },
+            getColumnNumber: function () { return null; },
+            getEvalOrigin: function () { return undefined; },
+            // "Is this a top-level invocation, that is, is this the global object?": a frame
+            // whose call had no receiver.
+            isToplevel: function () { return read(this, 'getTypeName', null) === null; },
+            isEval: function () { return false; },
+            isNative: function () { return false; },
+            isConstructor: function () { return false; },
+            isAsync: function () { return false; },
+            isPromiseAll: function () { return false; },
+            getPromiseIndex: function () { return null; },
+            getScriptNameOrSourceURL: function () {
+                return read(this, 'getFileName', undefined);
+            },
+            // "Returns the string representing the state of this frame", which is the line the
+            // frame is written as in a stack of text.
+            toString: function () {
+                var name = read(this, 'getFunctionName', null);
+                var file = read(this, 'getFileName', null);
+                var at = file === null ? '<anonymous>' : String(file);
+                var line = read(this, 'getLineNumber', null);
+                if (line !== null) {
+                    at += ':' + String(line);
+                    var column = read(this, 'getColumnNumber', null);
+                    if (column !== null) {
+                        at += ':' + String(column);
+                    }
+                }
+                if (name === null || String(name) === '') {
+                    return at;
+                }
+                return String(name) + ' (' + at + ')';
+            }
+        };
+    }
+
     // An error AS TEXT — `String(error)`, `` `${error}` `` and `error.toString()`, the three
     // spellings a handler writes one to its log by: the head line a stack opens with
     // ([`errorHead`]), which is the `<name>: <message>` an `Error.prototype.toString` answers
@@ -2118,6 +2505,12 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         process.env = input.environment;
         process.argv = ['/var/lang/bin/node', RUNTIME_ROOT + '/index.mjs'];
         process.argv0 = 'node';
+        // "The process.execArgv property returns the set of Node.js-specific command-line
+        // options passed when the Node.js process was launched": a managed runtime is launched
+        // with none of its own, and the options the FUNCTION states are the ones its
+        // `NODE_OPTIONS` carries ([`applyNodeOptions`]) — which is what a program reading this
+        // list is asking about.
+        process.execArgv = nodeOptionWords(input.environment.NODE_OPTIONS);
         process.execPath = '/var/lang/bin/node';
         // The platform and the architecture this process really runs on, and the Node
         // release line the function's own `Runtime` names.
@@ -2285,6 +2678,9 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var NODE_OPTIONS_APPLIED = ['--require', '-r', '--stack-trace-limit'];
     // The option asking for module DETECTION, which this runtime applies ([`esModuleFile`]).
     var DETECT_MODULE_OPTION = '--experimental-detect-module';
+    // The option asking for a `require` of an ES MODULE to be served, which this runtime
+    // applies ([`requiredEsModule`]).
+    var REQUIRE_MODULE_OPTION = '--experimental-require-module';
     var NODE_OPTIONS_FAMILIES = [
         '--experimental-',
         '--trace-',
@@ -2358,12 +2754,21 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // ([`super::super`]'s `runtime_exit_reason`).
     var EXITED_UNSTATED = 'Runtime exited without providing a reason';
 
+    // The words `NODE_OPTIONS` carries, which is what this process was launched with beyond
+    // the runtime's own entry ([`installProcess`]'s `execArgv`).
+    function nodeOptionWords(options) {
+        if (typeof options !== 'string' || options.trim() === '') {
+            return [];
+        }
+        return options.trim().split(/\s+/);
+    }
+
     // Apply `NODE_OPTIONS`, or report the exit a bad option makes. `null` is applied.
     function applyNodeOptions(options) {
         if (typeof options !== 'string' || options.trim() === '') {
             return null;
         }
-        var words = options.trim().split(/\s+/);
+        var words = nodeOptionWords(options);
         var preload = [];
         for (var index = 0; index < words.length; index += 1) {
             var word = words[index];
@@ -2390,6 +2795,8 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 }
             } else if (flag === DETECT_MODULE_OPTION) {
                 detectModuleSyntax = true;
+            } else if (flag === REQUIRE_MODULE_OPTION) {
+                requireEsModules = true;
             }
         }
         for (var at = 0; at < preload.length; at += 1) {
@@ -2413,11 +2820,12 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     //
     // A node handler used to be able to answer three ways: return a promise, call the callback
     // the runtime passed as its third argument, or call one of the completion methods on the
-    // context. The managed runtime of this line carries only the first: it passes no callback
-    // and puts no completion method on the context, so code written either of the other two
-    // ways fails as calling something that is not a function and has to be rewritten to return
-    // its answer. (Source: the recorded behaviour of `nodejs24.x`, where a callback handler is
-    // refused until rewritten async and `context.succeed`/`fail`/`done` are gone.)
+    // context. The managed runtime of this line carries only the first: a handler WRITTEN
+    // against the callback is refused outright ([`CALLBACK_HANDLER_DEPRECATED`]), and the
+    // context carries no completion method, so code calling one fails as calling something that
+    // is not a function and has to be rewritten to return its answer. (Source: the recorded
+    // behaviour of `nodejs24.x`, where a callback handler is refused until rewritten async and
+    // `context.succeed`/`fail`/`done` are gone.)
     var ASYNC_ONLY_FROM_MAJOR = 24;
 
     // Whether the release line this invocation names is one of them. An identifier that states
@@ -2425,6 +2833,25 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     function asyncOnlyHandlers() {
         var major = Number(nodeMajor);
         return nodeMajor !== '' && isFinite(major) && major >= ASYNC_ONLY_FROM_MAJOR;
+    }
+
+    // What the runtime of such a line answers for a handler written against the callback
+    // contract: the class and the message it refuses the invocation with, which say that the
+    // support is gone and that the handler has to be rewritten. Entirely fixed text — the
+    // refusal is about the handler's SIGNATURE, so nothing of the request is in it.
+    var CALLBACK_HANDLER_DEPRECATED = 'Runtime.CallbackHandlerDeprecated';
+    var CALLBACK_HANDLER_REMOVED = 'ERROR: AWS Lambda has removed support for callback-based '
+        + 'function handlers starting with Node.js 24. You need to modify this function to use '
+        + 'a supported handler signature to use Node.js 24 or later. For more information see '
+        + 'https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html.';
+
+    // Whether the handler resolved is written against that contract: it declares the THIRD
+    // parameter, which is the callback a runtime that still carries the contract passes it.
+    // A RESPONSE-STREAMING handler is not one however many parameters it declares — its third
+    // is the context, because such a handler is called with the stream in between — so the
+    // mark it carries is read first.
+    function callbackHandler(entry) {
+        return entry[STREAMING_MARK] !== RESPONSE_STREAMING && entry.length >= 3;
     }
 
     // ---------------------------------------------------------------- the invocation
@@ -2528,8 +2955,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         }
         var missing = MISSING_EXPORT.exec(message);
         if (missing !== null) {
-            return "The requested module '" + specifierOf(missing[2])
-                + "' does not provide an export named '" + missing[1] + "'";
+            return missingExport(missing[1], missing[2]);
         }
         return message;
     }
@@ -2539,6 +2965,26 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // names the module as the IMPORT WROTE it ([`specifierOf`]), which is what tells the author
     // which of their own import statements is the one that cannot be linked.
     var MISSING_EXPORT = /^Could not find export '(.*)' in module '(.*)'$/;
+
+    // That refusal as a node runtime words it, for the name `name` and the module the engine
+    // named `resolved`.
+    //
+    // Which of the two wordings depends on what the module IS. A module the loader links as an
+    // ES module states its exports, so one of them is simply not there. A COMMONJS module
+    // states none: the names an `import { name } from` of one binds are read off its source
+    // before it has run ([`statedExports`]), so a name it exports in a way no reading of the
+    // source can see is not among them — which is not a missing export but a limit of that
+    // reading, and the runtime says so and names the import that always works instead.
+    function missingExport(name, resolved) {
+        var specifier = specifierOf(resolved);
+        var id = idOfEngineName(resolved);
+        if (id !== null && id.indexOf(CORE_PREFIX) !== 0 && id.indexOf(RUNTIME_PREFIX) !== 0
+            && !endsWith(id, '.json') && !esModuleFile(id)) {
+            return namedExportNotFound(name, specifier, '{ ' + name + ' }');
+        }
+        return "The requested module '" + specifier
+            + "' does not provide an export named '" + name + "'";
+    }
 
     // The property ACCESS the engine's own wording states: which direction the access was in,
     // the property it named, and the value — `undefined` or `null` — it was made on. `null`
@@ -2589,12 +3035,97 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 return null;
             }
             var text = unitLine(innermost.unit, innermost.line);
-            return text === null ? null : calleeWritten(text, innermost.column - 1);
+            if (text === null) {
+                return null;
+            }
+            var at = innermost.column - 1;
+            var written = calleeWritten(text, at);
+            // A position the line states no call AT is still a position INSIDE one, for the
+            // forms the engine names by the work the call was handed rather than by the callee
+            // ([`calleeAroundList`]).
+            return written === null ? calleeAroundList(text, at) : written;
         } catch (unreadable) {
             // The wording of a failure is not itself a failure: an expression that cannot be
             // read leaves the engine's own message as the one reported.
             return null;
         }
+    }
+
+    // The callee of the call whose own ARGUMENT LIST covers `at`, or `null` where no list on
+    // the line does.
+    //
+    // The position a frame names is the position of the work the engine was doing, and for
+    // several forms of call — one made of an awaited expression, one handed an object literal
+    // or a call of its own — that work is INSIDE the list the call hands over rather than at
+    // the callee. The call made there is then one of the calls whose list covers the position,
+    // innermost first, and what was called is the chain written in front of that list, read
+    // exactly as a call named at its own list is ([`calleeBeforeList`]).
+    function calleeAroundList(text, at) {
+        var lists = listsAround(text, at);
+        for (var index = 0; index < lists.length; index += 1) {
+            var written = calleeBeforeList(text, lists[index]);
+            if (written !== null) {
+                return written;
+            }
+        }
+        return null;
+    }
+
+    // Where each argument list covering `at` OPENS, innermost first. Groups of every kind are
+    // counted, so a position inside an object literal handed to a call is covered by that
+    // call's list and not by the literal; the text of a string literal is stepped over, so a
+    // bracket inside one opens nothing.
+    function listsAround(text, at) {
+        var open = [];
+        var index = 0;
+        while (index < text.length && index <= at) {
+            var ch = text.charAt(index);
+            if (ch === "'" || ch === '"' || ch === '`') {
+                index = stringEnd(text, index);
+                continue;
+            }
+            if (ch === '(' || ch === '[' || ch === '{') {
+                open.push(ch === '(' ? index : -1);
+            } else if (ch === ')' || ch === ']' || ch === '}') {
+                open.pop();
+            }
+            index += 1;
+        }
+        var lists = [];
+        for (var depth = open.length - 1; depth >= 0; depth -= 1) {
+            if (open[depth] >= 0) {
+                lists.push(open[depth]);
+            }
+        }
+        return lists;
+    }
+
+    // The chain written in front of the argument list that opens at `at`, which is what a call
+    // naming that list called; `null` where what is in front of it is no callee at all — and
+    // for a list that is a CONSTRUCTION's, because a construction of a value that is not a
+    // constructor is a different failure from a call of one that is not a function, so the
+    // list of one is never the list of the call being reported.
+    function calleeBeforeList(text, at) {
+        var ends = lastWordlessBefore(text, at);
+        if (ends < 0 || !WORD.test(text.charAt(ends))) {
+            return null;
+        }
+        var start = calleeStart(text, wordStart(text, ends));
+        if (wordBefore(text, start) === 'new') {
+            return null;
+        }
+        var chain = text.slice(start, at).trim();
+        return chain === '' ? null : elidedLists(chain);
+    }
+
+    // The identifier, property name or number written just before `at`, or the empty string
+    // for a position with anything else in front of it.
+    function wordBefore(text, at) {
+        var ends = lastWordlessBefore(text, at);
+        if (ends < 0 || !WORD.test(text.charAt(ends))) {
+            return '';
+        }
+        return text.slice(wordStart(text, ends), ends + 1);
     }
 
     // The callee of the call written at `at` on `text`: from where the expression begins to
@@ -2603,12 +3134,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         // The position a frame names may be the call's own ARGUMENT LIST: the callee is then
         // the chain that ends just in front of it.
         if (text.charAt(at) === '(') {
-            var ends = lastWordlessBefore(text, at);
-            if (ends < 0 || !WORD.test(text.charAt(ends))) {
-                return null;
-            }
-            var chain = text.slice(calleeStart(text, wordStart(text, ends)), at).trim();
-            return chain === '' ? null : elidedLists(chain);
+            return calleeBeforeList(text, at);
         }
         // Or the member STEP rather than the property it takes: a call of `x.y()` is named at
         // the `.`, and one of `x?.y()` at the `?`. The property is what follows that step, so
@@ -2632,7 +3158,15 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         if (list === null) {
             return null;
         }
-        var written = text.slice(calleeStart(text, from), list).trim();
+        var start = calleeStart(text, from);
+        // A CONSTRUCTION's own callee is not the callee of a call that failed as a call of
+        // something that is not a function: a construction of a value that is not a
+        // constructor is a different failure, so the position names a construction INSIDE the
+        // call that failed rather than the call itself ([`calleeAroundList`]).
+        if (wordBefore(text, start) === 'new') {
+            return null;
+        }
+        var written = text.slice(start, list).trim();
         return written === '' ? null : elidedLists(written);
     }
 
@@ -3310,9 +3844,10 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             return callStreamingHandler(entry, event, context, responseStream(chunks), chunks);
         }
         // A release line that no longer carries the non-async contract calls the handler with
-        // the event and the context ALONE and awaits what it returned: there is no third
-        // argument to call, so a handler written against one fails as calling something that
-        // is not a function, which is what a caller reads as an unhandled failure.
+        // the event and the context ALONE and awaits what it returned. A handler DECLARING the
+        // callback never reaches here — such a signature is refused before the invocation is
+        // bound ([`callbackHandler`]) — so what runs here is a handler that answers by
+        // returning, on every release line.
         if (asyncOnlyHandlers()) {
             state.waiting = 'promise';
             var answered = entry(event, context);
@@ -3367,6 +3902,13 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                     'Runtime.HandlerNotFound',
                     input.handler + ' is not a function'
                 );
+            }
+            // A release line that has REMOVED the callback contract refuses a handler written
+            // against it rather than running it: the support is gone, so the handler cannot
+            // answer that way at all, and what the invocation reports is what has to be done
+            // about it ([`callbackHandler`]).
+            if (asyncOnlyHandlers() && callbackHandler(entry)) {
+                return runtimeFailure(CALLBACK_HANDLER_DEPRECATED, CALLBACK_HANDLER_REMOVED);
             }
             var event;
             try {
@@ -3529,6 +4071,11 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         reportUnhandledRejection: reportUnhandledRejection,
         resolveModule: resolveModule,
         moduleSource: moduleSource,
+        // The error a module whose named imports cannot be bound is refused with
+        // ([`moduleRefusal`]): the host asks before it declares a module, and raises what this
+        // answers as the exception the load fails with, so the wording the runtime states is
+        // the one the error itself carries.
+        moduleRefusal: moduleRefusal,
         // The error an IMPORT that resolves to nothing fails with, which the ES module
         // resolver words its own way ([`importNotFound`]): the host raises it from its own
         // resolver, which serves `import` alone — a `require` that resolves to nothing throws
@@ -3669,6 +4216,47 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         ciphers: function () {
             var named = hostCiphers();
             return named === null || named === undefined ? [] : named;
+        },
+        // ONE asymmetric key pair, drawn by the library that implements the algorithm
+        // ([`super::asymmetric`]): the answer is the document the `crypto` module builds its
+        // key objects from, or the reason no pair was drawn.
+        generateKeyPair: function (kind, parameters) {
+            return JSON.parse(hostGenerateKeyPair(String(kind), JSON.stringify(parameters)));
+        },
+        // What a private half the handler brought REPORTS about itself.
+        privateKeyDetails: function (key) {
+            return JSON.parse(hostPrivateKeyDetails(String(key)));
+        },
+        // The signature of one message under one key, and the check of one: the key crosses
+        // as PEM text and the message and signature as hex, and a call the library would not
+        // perform is refused rather than answered with bytes nothing produced.
+        sign: function (key, digest, message, probabilistic) {
+            var signed = hostSign(String(key), String(digest), String(message),
+                probabilistic === true);
+            if (signed === null || signed === undefined) {
+                var error = new Error('error:0680006C:asn1 encoding routines::no matching '
+                    + 'choice type');
+                error.code = 'ERR_OSSL_UNSUPPORTED';
+                throw error;
+            }
+            return signed;
+        },
+        verify: function (key, digest, message, signature, probabilistic) {
+            var held = hostVerify(String(key), String(digest), String(message),
+                String(signature), probabilistic === true);
+            if (held === null || held === undefined) {
+                var refused = new Error('error:0680006C:asn1 encoding routines::no matching '
+                    + 'choice type');
+                refused.code = 'ERR_OSSL_UNSUPPORTED';
+                throw refused;
+            }
+            return held;
+        },
+        // ONE call on a STREAM SOCKET of this run ([`super::super::guest_socket`]): the verb
+        // names what the call does and the document carries what it does it with, and the
+        // answer is either what the call produced or the failure it came to.
+        socket: function (verb, request) {
+            return JSON.parse(hostSocket(String(verb), JSON.stringify(request)));
         },
         // The key a digest derives from the parts a derivation is given, which is the one
         // the construction itself states ([`super::digest`]).

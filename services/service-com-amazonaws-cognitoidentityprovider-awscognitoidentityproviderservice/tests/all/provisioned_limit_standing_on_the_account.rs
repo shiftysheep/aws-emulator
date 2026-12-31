@@ -8,15 +8,16 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), and the
-//! rate a request is measured against is the rate the ACCOUNT has PROVISIONED.
+//! rate a request is measured against is the rate the account HAS PROVISIONED.
 //! A limit nothing has adjusted is enforced at the rate its category
 //! includes, which `LimitType` reports both as "the default (free) limit value …
 //! the rate included at no additional cost" and as "the rate that Amazon Cognito
 //! currently enforces for your account" (this service's model) — but the account
-//! holds no rate of its OWN for it, so its first request for the rate a read
-//! publishes is the first provisioning of that limit and is STORED, and every
-//! request for that rate after it provisions nothing and is REFUSED, with the
-//! limit publishing exactly what it published before.
+//! holds no rate of its own for it, so a fresh
+//! account's first request for the rate a read
+//! publishes PROVISIONS that rate and is stored, with the
+//! limit publishing exactly what it published before, and only the request after
+//! it provisions nothing and is refused.
 //! That holds for EVERY category: no limit of this service is one whose first
 //! request for the published rate is refused.
 //!
@@ -24,9 +25,8 @@
 //! of a fresh account for every API category this account holds, each from its
 //! own mounted emulator, with the catalogue of categories written out here rather
 //! than read off the service so the rows assert the rule instead of restating the
-//! code. The control, which keeps the rule from being satisfied by storing
-//! everything, is the repeat each row is refused, plus the sibling suites' bound
-//! refusals.
+//! code. The control, which keeps the rule from being satisfied by refusing
+//! everything, is the adjustment each limit takes in the second test.
 //!
 //! The harness — the router that holds the account's quota state, the two calls,
 //! the rendering of a limit and the granted increase — is the one
@@ -85,11 +85,11 @@ async fn the_first_request_for_the_published_rate_is_stored_for_every_limit() {
         );
         let current = rate_in_force(&case, &published);
 
-        // The account holds no rate of its own for the limit, so its FIRST request
-        // for that rate provisions it and is stored; from then on the account holds
-        // exactly that rate, so every request for it provisions nothing and is
-        // refused, leaving the limit standing exactly where the read found it, with
-        // every member it published before.
+        // The account has provisioned nothing for this limit, so its FIRST request
+        // for the rate the read published provisions that rate where none stood and
+        // is stored — the limit publishing exactly what it published before, because
+        // the rate in force has not moved — while every request for it after that
+        // provisions nothing and is refused.
         assert_stored(&router, &format!("{case} (asked for first)"), category, current).await;
         for attempt in ["asked for again", "asked for once more"] {
             assert_refused_as_no_op(
@@ -111,9 +111,9 @@ async fn the_first_request_for_the_published_rate_is_stored_for_every_limit() {
 }
 
 #[tokio::test]
-async fn every_limit_takes_an_adjustment_to_a_rate_it_has_not_provisioned() {
-    // The other half of the rule: a rate of the range the account has NOT
-    // provisioned moves the limit, and is stored, read back and then refused when it
+async fn every_limit_takes_an_adjustment_to_a_rate_it_does_not_stand_at() {
+    // The other half of the rule: a rate of the range the limit does NOT stand
+    // at moves the limit, and is stored, read back and then refused when it
     // is repeated. A granted Service Quotas increase — the only thing that moves
     // the account's ceiling — is what opens a range holding such a rate.
     for name in CATEGORIES {

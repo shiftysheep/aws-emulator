@@ -242,7 +242,7 @@ fn a_websocket_api_deploys_and_its_connections_endpoint_serves_the_registry() {
                 .enable_io()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(Arc::clone(&engine));
                 // Signature verification belongs to the emulator, not to this check.
@@ -725,7 +725,7 @@ fn the_two_execute_api_services_route_apart_under_one_signing_name() {
                 .enable_io()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 router.set_request_authentication(false);

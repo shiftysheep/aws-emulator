@@ -26,7 +26,9 @@
 //!
 //! The entity-tag half is this module's: a validator derived from the response BYTES, so
 //! the same body always yields the same tag and any different body a different one, which
-//! is the whole contract of an entity tag.
+//! is the whole contract of an entity tag. A response that carries NO entity — the
+//! no-content status every write answering `Unit` takes — has no bytes to validate, so it
+//! carries no tag either.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use service_common::response_media_type::{ResponseMediaType, ResponseMediaTypeOperation};
@@ -48,6 +50,13 @@ pub const RESPONSE_MEDIA_TYPE: ResponseMediaType =
 /// The response header carrying the entity tag.
 const ETAG: &str = "etag";
 
+/// The status a response that carries no entity at all takes (204 No Content).
+///
+/// Such a response has no representation to validate, so none of the headers that describe
+/// one belongs on it — an entity tag least of all, since a client holding one would believe
+/// it could make a conditional request for a representation that does not exist.
+const NO_CONTENT_STATUS: u16 = 204;
+
 /// How many bytes of the body digest the tag carries: 128 bits, so two distinct bodies
 /// cannot be given one tag.
 const TAG_DIGEST_BYTES: usize = 16;
@@ -63,10 +72,14 @@ pub fn enveloped(resp: RtResponse) -> RtResponse {
 ///
 /// Derived from the serialized body, so it is set only when those bytes are in memory —
 /// which they are for everything this service renders, the codec having just produced
-/// them. A header the HTTP layer rejected is OMITTED rather than failing the response: on
-/// the error path, replacing a modelled failure with a transport failure would lose the
-/// error the caller has to read.
+/// them. A response answering [`NO_CONTENT_STATUS`] is left alone: it carries no entity, so
+/// there is nothing for a validator to validate. A header the HTTP layer rejected is
+/// OMITTED rather than failing the response: on the error path, replacing a modelled
+/// failure with a transport failure would lose the error the caller has to read.
 fn with_entity_tag(mut resp: RtResponse) -> RtResponse {
+    if resp.status().as_u16() == NO_CONTENT_STATUS {
+        return resp;
+    }
     if resp.headers().get(ETAG).is_some() {
         return resp;
     }
@@ -155,8 +168,14 @@ mod tests {
 
     /// A response carrying `body`, and `content_type` when there is one.
     fn response(content_type: Option<&str>, body: &str) -> RtResponse {
+        with_status(200, content_type, body)
+    }
+
+    /// The same, under any status line.
+    fn with_status(status: u16, content_type: Option<&str>, body: &str) -> RtResponse {
         let mut resp = RtResponse::new(
-            aws_smithy_runtime_api::http::StatusCode::try_from(200).expect("200 is a status"),
+            aws_smithy_runtime_api::http::StatusCode::try_from(status)
+                .unwrap_or_else(|_| panic!("{status} is a status")),
             SdkBody::from(body.as_bytes().to_vec()),
         );
         if let Some(content_type) = content_type {
@@ -164,6 +183,35 @@ mod tests {
                 .insert(CONTENT_TYPE, content_type.to_string());
         }
         resp
+    }
+
+    /// A response that carries no entity carries no entity tag, and one that carries an
+    /// entity does.
+    ///
+    /// The rows span the statuses this service answers with — the two success statuses of
+    /// an operation whose output carries members, the no-content status of the two whose
+    /// output is `Unit`, and a refusal — each with the body that status comes with.
+    #[test]
+    fn only_a_response_carrying_an_entity_is_tagged() {
+        for (case, status, body, tagged) in [
+            ("a read", 200u16, r#"{"networkId":"10000000"}"#, true),
+            ("a create", 201, r#"{"networkId":"10000000"}"#, true),
+            ("a write answering no content", 204, "", false),
+            ("a refusal", 404, r#"{"__type":"ResourceNotFoundError"}"#, true),
+        ] {
+            let answered = enveloped(with_status(
+                status,
+                Some(PROTOCOL_IMPLIED_MEDIA_TYPE),
+                body,
+            ));
+            let actual = answered.headers().get(ETAG).map(str::to_string);
+            assert_eq!(
+                actual.is_some(),
+                tagged,
+                "case {case:?} (HTTP {status}): expected an entity tag: {tagged}, got \
+                 {actual:?}"
+            );
+        }
     }
 
     /// The protocol-implied media type becomes the announced one; every other value, and a

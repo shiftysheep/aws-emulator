@@ -189,6 +189,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &key,
         )
         .await;
+        // The same for the NAT gateways of a proxy mode firewall's zones: "a proxy mode
+        // firewall is `READY` when at least one Availability Zone's firewall endpoint and NAT
+        // gateway attachment are `READY`" (`SyncState$NatGatewayAttachments`), and whether a
+        // gateway can process traffic is Amazon EC2's answer, so it is asked THERE on the same
+        // budget before the record is read (`crate::state::nat_gateways::settle_attachments`).
+        crate::state::nat_gateways::settle_attachments(
+            ctx,
+            &peers,
+            &*self.engine,
+            &region,
+            &key,
+        )
+        .await;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DescribeFirewallErrorModeled::InternalServerError(InternalServerError {

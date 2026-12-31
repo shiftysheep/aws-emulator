@@ -22,14 +22,18 @@
 //! is no window at all. The recorded case (`DescribeClusterV2` on a two-broker
 //! provisioned cluster) is one row of it.
 //!
-//! Nothing here sleeps for the window: the reads inside it are taken immediately, and
-//! the removal that ends it is waited for by POLLING the reader until it reports the
-//! absence ([`poll_until_deleted`]).
+//! Nothing here sleeps for the window: the removal the delete leaves owed is HELD at an
+//! instant ahead of the reads taken inside it, so they report the window however fast the
+//! host runs, and the removal that ends it is then made due and waited for by POLLING the
+//! reader until it reports the absence ([`poll_until_deleted`]).
+
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::kafka_harness::{
-    pct, poll_until_deleted, poll_until_read, v2_provisioned_body, ClusterRequest, Emulator, Reply,
+    hold_until, pct, poll_until_deleted, poll_until_read, v2_provisioned_body, ClusterRequest,
+    Emulator, Owed, Reply, HELD_WINDOW,
 };
 
 /// The `ClusterState` a cluster an accepted delete is taking out is reported in, and
@@ -225,6 +229,9 @@ async fn an_accepted_delete_leaves_the_cluster_readable_in_deleting_until_its_re
 
         // IMMEDIATELY afterwards, with nothing waited out: the cluster is still this
         // endpoint's, and every reader of it reports the state it is leaving through.
+        // The removal the delete left owed is HELD, so every read below is taken
+        // inside the window however fast the host runs.
+        hold_until(&emulator, Owed::ClusterRemoval(arn), HELD_WINDOW);
         let read = describe_v2(&emulator, arn).await;
         assert_eq!(
             (read.status, read.at("/clusterInfo/state").as_str()),
@@ -277,6 +284,7 @@ async fn an_accepted_delete_leaves_the_cluster_readable_in_deleting_until_its_re
         // And once the removal the clock owed the cluster has fallen due, every reader
         // reports the absence — the SAME refusal a cluster that was never created is
         // reported with. Polled for the condition, never slept for.
+        hold_until(&emulator, Owed::ClusterRemoval(arn), Duration::ZERO);
         poll_until_deleted(&emulator, arn, case).await;
         let gone = describe_v2(&emulator, arn).await;
         assert_eq!(

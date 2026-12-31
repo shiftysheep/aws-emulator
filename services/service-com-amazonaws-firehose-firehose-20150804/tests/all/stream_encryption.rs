@@ -265,8 +265,7 @@ async fn encryption_can_be_turned_back_on_after_it_was_stopped() {
 enum Setup {
     /// Nothing is created at all.
     NoStream,
-    /// Created with SSE asked for and left in `CREATING` — the call lands inside the
-    /// creation span.
+    /// Created with SSE asked for and held while it is still being created.
     LeftCreating,
     /// Created, settled, then deleted and left in `DELETING`.
     LeftDeleting,
@@ -341,10 +340,11 @@ async fn stop_encryption_is_refused_with_the_modelled_error_for_the_reason() {
                     )
                     .await;
                 assert_eq!(status, 200, "case {case:?}: create got {created:?}");
+                emulator.hold_creation(&name);
             }
             Setup::LeftDeleting => {
                 emulator.create_stream(&name, None).await;
-                tokio::time::sleep(PAST_THE_TRANSITION).await;
+                emulator.await_active(&name).await;
                 let (status, deleted) = emulator
                     .call(
                         "DeleteDeliveryStream",
@@ -355,7 +355,7 @@ async fn stop_encryption_is_refused_with_the_modelled_error_for_the_reason() {
             }
             Setup::LeftEnabling => {
                 emulator.create_stream(&name, None).await;
-                tokio::time::sleep(PAST_THE_TRANSITION).await;
+                emulator.await_active(&name).await;
                 let (status, started) = emulator
                     .call(
                         "StartDeliveryStreamEncryption",
@@ -382,7 +382,7 @@ async fn stop_encryption_is_refused_with_the_modelled_error_for_the_reason() {
             }
             Setup::NeverEncrypted => {
                 emulator.create_stream(&name, None).await;
-                tokio::time::sleep(PAST_THE_TRANSITION).await;
+                emulator.await_active(&name).await;
             }
             Setup::AlreadyDisabled => {
                 encrypted_stream(
@@ -399,7 +399,13 @@ async fn stop_encryption_is_refused_with_the_modelled_error_for_the_reason() {
                     )
                     .await;
                 assert_eq!(status, 200, "case {case:?}: first stop got {stopped:?}");
-                tokio::time::sleep(PAST_THE_TRANSITION).await;
+                emulator
+                    .await_reported(
+                        &name,
+                        "DeliveryStreamDescription/DeliveryStreamEncryptionConfiguration/Status",
+                        "DISABLED",
+                    )
+                    .await;
             }
         }
         // What the stream reported before the refused call, for the streams there are one

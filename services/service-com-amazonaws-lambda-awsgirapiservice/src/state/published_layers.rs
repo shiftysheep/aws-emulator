@@ -266,7 +266,10 @@ pub fn published_layer_record(region: &str, name: &str) -> Option<LayerRecord> {
 /// — the layer whose presence in a function's `Layers` is what RUNS that runtime inside the
 /// function's execution environment, and so what makes the environment serve the local HTTP
 /// interface the runtime publishes for the extensions it loads
-/// ([`crate::state::execution::cloud_extensions_runtime`]).
+/// ([`crate::state::execution::cloud_extensions_runtime`] for an extension this emulator
+/// serves with a service of its own, and
+/// [`crate::state::execution::cloud_extensions_interface`] for one whose approved calls the
+/// runtime performs itself).
 ///
 /// Read off the layer the ARN NAMES, for the reason
 /// [`names_the_parameters_and_secrets_extension`] reads its own that way: the runtime is

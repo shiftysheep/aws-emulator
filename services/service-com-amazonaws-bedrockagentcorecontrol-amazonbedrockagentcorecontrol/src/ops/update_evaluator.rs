@@ -274,6 +274,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_deref()
                 .filter(|under| *under != kms_key_arn)
             {
+                // The refusal names the key the ROTATION IS MOVING OFF, which is the key that
+                // withheld the operation: a caller reading the leading clause learns which of
+                // the two keys blocked the rotation, and tells an old-key denial from a
+                // new-key one.
                 if let Some(refusal) = crate::state::key_refusal(
                     &*self.engine,
                     ctx,
@@ -284,7 +288,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &evaluator_arn,
                     )
                     .with_context(crate::state::EVALUATOR_ARN_CONTEXT_KEY)
-                    .reported_as(kms_key_arn)
                     .for_operations(&[
                         crate::state::DECRYPT_OPERATION,
                         crate::state::RE_ENCRYPT_FROM_OPERATION,

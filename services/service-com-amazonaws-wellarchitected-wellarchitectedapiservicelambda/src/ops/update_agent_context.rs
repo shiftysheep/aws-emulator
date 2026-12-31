@@ -174,6 +174,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `title` and the prose members of `content` carry a `@pattern` the boundary
+        // validator's engine cannot compile (a negative look-ahead), so the requirement is
+        // held to here exactly as `CreateAgentContext` holds to it — before anything the
+        // request names is resolved, because what it states is a fault in a FIELD of the
+        // request rather than in the resources it addresses.
+        if let Some(exception) =
+            crate::state::context_prose_exception(input.title.as_deref(), input.content.as_ref())
+        {
+            return Err(UpdateAgentContextErrorModeled::ValidationException(exception).into());
+        }
+
         let fingerprint = crate::state::parameter_fingerprint(&serde_json::json!({
             "content": input
                 .content
@@ -225,7 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the pair in.
         if !store.agent_profiles.contains_key(&input.profile_arn) {
             return Err(UpdateAgentContextErrorModeled::ResourceNotFoundException(
-                crate::state::agent_profile_not_found(&input.profile_arn),
+                crate::state::context_profile_not_found(&input.profile_arn),
             )
             .into());
         }

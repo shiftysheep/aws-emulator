@@ -19,6 +19,8 @@
 //! the setting at all), and the broker category the cluster runs — the setting is
 //! the cluster's whichever of them it was created with.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
 // The service's own operation type, spans and refusal wordings, so the suite and
@@ -30,8 +32,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    assert_cluster_state_refusal, pct, poll_until_active, sleep_past_activation, ClusterRequest,
-    Emulator, Reply, ACCOUNT, REGION,
+    assert_cluster_state_refusal, hold_until, pct, poll_until_active, sleep_past_activation,
+    ClusterRequest, Emulator, Owed, Reply, ACCOUNT, REGION,
 };
 
 /// `UpdateRebalancing`, which the model binds to
@@ -309,9 +311,11 @@ async fn an_update_this_cluster_cannot_take_is_refused_and_changes_nothing() {
     let emulator = Emulator::new();
 
     // A cluster still being provisioned has no settled configuration to change,
-    // and the refusal leaves its version and its status exactly as they were.
+    // and the refusal leaves its version and its status exactly as they were. The
+    // phase is held open by the instant the service stored for the activation, so
+    // the update is made inside it however long the read before it takes.
     let creating = emulator
-        .create_ok(&ClusterRequest::named("rebalancing-creating"))
+        .create_held_creating(&ClusterRequest::named("rebalancing-creating"))
         .await;
     let creating_version = member(
         &described(&emulator, "creating", &creating).await,
@@ -322,7 +326,12 @@ async fn an_update_this_cluster_cannot_take_is_refused_and_changes_nothing() {
     .to_string();
     let refused = update(&emulator, &creating, body(&creating_version, "PAUSED")).await;
     assert_cluster_state_refusal(&refused, "creating");
-    sleep_past_activation();
+    hold_until(
+        &emulator,
+        Owed::ClusterActivation(&creating),
+        Duration::ZERO,
+    );
+    poll_until_active(&emulator, &creating, "creating").await;
     let settled = described(&emulator, "creating", &creating).await;
     assert_eq!(
         (

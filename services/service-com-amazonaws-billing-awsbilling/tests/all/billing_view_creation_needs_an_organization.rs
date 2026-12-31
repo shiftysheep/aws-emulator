@@ -144,19 +144,23 @@ fn primary_arn() -> String {
 
 /// `CreateBillingView` requests differing in every member the operation takes:
 /// the name at both modelled length bounds (1 and 128) and in a shape its
-/// pattern admits, with and without a description, with tags, and with an
-/// idempotency token. Source:
+/// pattern admits, with and without a description, and with tags. Every one
+/// carries an idempotency token, which the operation requires. Source:
 /// `smithy_query(query="operation", operation="CreateBillingView")`.
 fn create_requests() -> Vec<(String, Value)> {
     let primary = primary_arn();
     vec![
         (
             "the shortest name the model admits".to_string(),
-            json!({ "name": "a", "sourceViews": [primary] }),
+            json!({ "name": "a", "sourceViews": [primary], "clientToken": "shortest-name" }),
         ),
         (
             "the longest name the model admits".to_string(),
-            json!({ "name": "n".repeat(128), "sourceViews": [primary] }),
+            json!({
+                "name": "n".repeat(128),
+                "sourceViews": [primary],
+                "clientToken": "longest-name",
+            }),
         ),
         (
             "a described, tagged view".to_string(),
@@ -164,6 +168,7 @@ fn create_requests() -> Vec<(String, Value)> {
                 "name": "a view _+=.-@ 1",
                 "description": "spend of one team",
                 "sourceViews": [primary],
+                "clientToken": "described-and-tagged",
                 "resourceTags": [{ "key": "team", "value": "finance" }],
             }),
         ),
@@ -311,6 +316,7 @@ async fn creating_an_organization_over_the_wire_opens_billing_view_creation() {
         let over_two = json!({
             "name": "over-two-sources",
             "sourceViews": [primary_arn(), minted[0].clone()],
+            "clientToken": "over-two-sources",
         });
         let (status, created) = billing(&router, "CreateBillingView", &over_two).await;
         assert_eq!(
@@ -356,7 +362,11 @@ async fn the_lifecycle_behind_the_gate_is_reachable_over_the_wire() {
     let (status, created) = billing(
         &router,
         "CreateBillingView",
-        &json!({ "name": "lifecycle", "sourceViews": [primary_arn()] }),
+        &json!({
+            "name": "lifecycle",
+            "sourceViews": [primary_arn()],
+            "clientToken": "lifecycle",
+        }),
     )
     .await;
     assert_eq!(
@@ -386,7 +396,11 @@ async fn the_lifecycle_behind_the_gate_is_reachable_over_the_wire() {
     let (status, second) = billing(
         &router,
         "CreateBillingView",
-        &json!({ "name": "lifecycle-source", "sourceViews": [primary_arn()] }),
+        &json!({
+            "name": "lifecycle-source",
+            "sourceViews": [primary_arn()],
+            "clientToken": "lifecycle-source",
+        }),
     )
     .await;
     assert_eq!(

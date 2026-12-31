@@ -62,14 +62,15 @@ pub struct EmulatedCompletion {
 /// `false`) however much room is left over.
 ///
 /// Generation ran into the ceiling — which is what a length stop reason reports —
-/// exactly when there was more of the completion LEFT TO SAY when the budget ran
-/// out. Generation emits tokens, not clauses: a completion with more to say spends
-/// the budget down to the ceiling and is cut where that ceiling falls, mid-clause
-/// if that is where it falls, so such a turn's output count IS the cap. A
-/// completion that reached its end with budget to spare stopped because it was
-/// finished rather than because the cap cut it off; a budget too small even for
-/// [`EMULATED_COMPLETION_FLOOR`] cuts that sentence itself off and is reported as
-/// truncation like any other.
+/// exactly when the CEILING is what ended it: there was more of the completion left
+/// to say AND the budget had been spent down to its last token saying what came
+/// before. A budget the completion still leaves room in stopped nothing, so a turn
+/// whose generated tokens are fewer than the ceiling allowed has finished
+/// (`truncated` is `false`) — a clause the remaining room cannot carry whole is left
+/// out rather than cut in half — and so has a turn that said the whole completion.
+/// A budget too small even for [`EMULATED_COMPLETION_FLOOR`] cuts that sentence
+/// itself where the ceiling falls, and such a turn spends the budget in full, so it
+/// is reported as truncation like any other.
 ///
 /// `stop_sequences` are the sequences the request configured, applied by
 /// [`halt_at_stop_sequence`]: generation ends where the first of them completes,
@@ -156,7 +157,9 @@ pub fn emulated_completion_stating(
 
 /// The one composition behind the two entry points above: the notice, the clauses `stated`
 /// ahead of the facts of the request, those facts, and the clauses `closing` after them —
-/// each admitted only while the budget still has room for it.
+/// each admitted only while the budget still has room for the WHOLE of it, the completion
+/// ending at the last one that fits, and reported as cut off by the ceiling only where the
+/// budget is spent to its last token with a clause still left to say.
 fn composed(
     model_id: &str,
     messages: u32,
@@ -202,11 +205,13 @@ fn composed(
     {
         let extended = format!("{text}{clause}");
         if count_text_tokens(&extended) > max_output_tokens {
-            // There is more of the completion to say and the budget has run out in
-            // the middle of it: generation ran into the CEILING, so the budget is
-            // spent down to it — a generator emits tokens, not clauses, and the
-            // tokens of what was left to say fill whatever room is left.
-            return halted(truncate_to_tokens(&extended, max_output_tokens), true);
+            // There is more of the completion to say and the next clause does not fit:
+            // the ceiling ENDED generation only if the budget was spent down to its
+            // last token saying what came before it. A budget with room still left over
+            // stopped nothing — the clause is left out rather than cut in half, and the
+            // completion is the whole of what was said.
+            let spent = count_text_tokens(&text) >= max_output_tokens;
+            return halted(text, spent);
         }
         text = extended;
     }

@@ -539,6 +539,42 @@ pub(crate) fn assert_real_certificate_chain(
     signing
 }
 
+/// Assert `certificate` carries a critical `keyUsage` extension asserting `expected`.
+///
+/// RFC 5280 section 4.2.1.3: the extension says what the certified key may be used for, and
+/// a verifier that enforces key usage — as X.509 path validation does — needs it present to
+/// use the certificate for the purpose at all.
+///
+/// Shared with the import side of this slice, whose certificate is issued for a purpose of
+/// its own.
+pub(crate) fn assert_certificate_key_usage(
+    case: &str,
+    member: &str,
+    certificate: &::x509_cert::Certificate,
+    expected: ::x509_cert::ext::pkix::KeyUsages,
+) {
+    use x509_cert::der::oid::AssociatedOid;
+    use x509_cert::der::Decode;
+    use x509_cert::ext::pkix::KeyUsage;
+
+    let extension = certificate
+        .tbs_certificate
+        .extensions
+        .iter()
+        .flatten()
+        .find(|extension| extension.extn_id == KeyUsage::OID)
+        .unwrap_or_else(|| {
+            panic!("case {case}: {member} carries no X.509 KeyUsage extension")
+        });
+    let usage = KeyUsage::from_der(extension.extn_value.as_bytes())
+        .unwrap_or_else(|e| panic!("case {case}: {member}'s KeyUsage does not decode ({e})"));
+    assert!(
+        usage.0.contains(expected),
+        "case {case}: expected {member} to assert {expected:?}, got {:?}",
+        usage.0
+    );
+}
+
 #[tokio::test]
 async fn get_parameters_for_export_mints_a_real_signing_certificate_per_token() {
     let router = router();
@@ -571,11 +607,19 @@ async fn get_parameters_for_export_mints_a_real_signing_certificate_per_token() 
             (expires - expected).abs() < 60.0,
             "case {case}: expected the parameters to expire around {expected}, got {expires}"
         );
-        assert_real_certificate_chain(
+        let certificate = assert_real_certificate_chain(
             &case,
             "SigningKeyCertificate",
             "SigningKeyCertificateChain",
             &answered,
+        );
+        // The signing key SIGNS the payload a later TR-34 export builds, which is what its
+        // certificate asserts it may be used for.
+        assert_certificate_key_usage(
+            &case,
+            "SigningKeyCertificate",
+            &certificate,
+            ::x509_cert::ext::pkix::KeyUsages::DigitalSignature,
         );
 
         // Each call that does not reuse mints its own token and its own key pair.
@@ -679,9 +723,10 @@ async fn get_parameters_for_export_refuses_every_other_signing_key_algorithm() {
             "ValidationException",
             "case {case}: expected ValidationException, got {parsed}"
         );
-        // The refusal is worded as `SigningKeyAlgorithm`'s own documentation states the
-        // rule.
-        let expected = format!("{TR34_SIGNING_KEY_ALGORITHM} is the only signing key algorithm allowed");
+        // The refusal names the member that carried the algorithm, the value the REQUEST
+        // carried and the operation it is not valid for.
+        let expected =
+            format!("SigningKeyAlgorithm {signing_key_algorithm} is not valid for GetParametersForExport.");
         assert_eq!(
             parsed.get("Message").and_then(Value::as_str),
             Some(expected.as_str()),

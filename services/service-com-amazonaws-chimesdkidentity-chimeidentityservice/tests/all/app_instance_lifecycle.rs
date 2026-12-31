@@ -523,7 +523,7 @@ async fn repeating_a_client_request_token_mints_nothing_new() {
             .describe_user(&format!("{parent}/user/{user_id}"))
             .await;
         assert_eq!(
-            status, 400,
+            status, 403,
             "case {case:?}: the refused create must not have minted anything, got \
              {status} {described:?}"
         );
@@ -896,8 +896,10 @@ async fn a_listing_refuses_a_page_request_it_cannot_honour() {
     }
 }
 
-/// RULE: an operation keyed by the ARN of a resource that does not exist is refused
-/// with the modelled client error carrying the `NotFound` code — never a hollow success.
+/// RULE: an operation keyed by the ARN of a resource this service holds nothing under is
+/// refused rather than answered with a hollow success: the `NotFound` absence where the ARN
+/// names an `AppInstance`, and the one permanent refusal where it is spelled in an app
+/// instance's IDENTITY space, which this service never says whether it holds.
 #[tokio::test]
 async fn an_unknown_arn_is_refused_rather_than_answered() {
     let emulator = Emulator::new();
@@ -905,33 +907,51 @@ async fn an_unknown_arn_is_refused_rather_than_answered() {
     let absent_instance = format!("{live}x");
     let absent_user = format!("{live}/user/nobody");
 
-    let cases: Vec<(&str, &str, String)> = vec![
-        ("describe a missing instance", "GET", format!("/app-instances/{}", uri_encode(&absent_instance))),
-        ("delete a missing instance", "DELETE", format!("/app-instances/{}", uri_encode(&absent_instance))),
-        ("describe a missing user", "GET", format!("/app-instance-users/{}", uri_encode(&absent_user))),
-        ("delete a missing user", "DELETE", format!("/app-instance-users/{}", uri_encode(&absent_user))),
+    // Each row carries the refusal its addressed resource earns: `(status, Code)`.
+    let cases: Vec<(&str, &str, String, (u16, &str))> = vec![
+        (
+            "describe a missing instance",
+            "GET",
+            format!("/app-instances/{}", uri_encode(&absent_instance)),
+            (400, "NotFound"),
+        ),
+        (
+            "delete a missing instance",
+            "DELETE",
+            format!("/app-instances/{}", uri_encode(&absent_instance)),
+            (400, "NotFound"),
+        ),
+        (
+            "describe a missing user",
+            "GET",
+            format!("/app-instance-users/{}", uri_encode(&absent_user)),
+            (403, "Forbidden"),
+        ),
+        (
+            "delete a missing user",
+            "DELETE",
+            format!("/app-instance-users/{}", uri_encode(&absent_user)),
+            (403, "Forbidden"),
+        ),
         (
             "list the users of a missing instance",
             "GET",
             format!("/app-instance-users?app-instance-arn={}", uri_encode(&absent_instance)),
+            (400, "NotFound"),
         ),
     ];
 
-    for (case, method, path) in cases {
+    for (case, method, path, expected) in cases {
         let (status, body) = emulator.call(method, &path, None).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected 400 for an absent resource, got {status} {body:?}"
-        );
-        assert_eq!(
-            body["Code"].as_str(),
-            Some("NotFound"),
-            "case {case:?}: expected the NotFound error code, got {body:?}"
+            (status, body["Code"].as_str()),
+            (expected.0, Some(expected.1)),
+            "case {case:?}: expected {expected:?} for an absent resource, got {status} {body:?}"
         );
     }
 
-    // Creating a user under a parent that does not exist is the same refusal, and
-    // leaves nothing behind.
+    // Creating a user under a parent that does not exist is refused as the absent
+    // `AppInstance` the create is addressed to, and leaves nothing behind.
     let (status, body) = emulator
         .create_user(&absent_instance, "orphan", "Orphan", None, None, "tok-orphan")
         .await;
@@ -948,7 +968,7 @@ async fn an_unknown_arn_is_refused_rather_than_answered() {
         .describe_user(&format!("{absent_instance}/user/orphan"))
         .await;
     assert_eq!(
-        status, 400,
+        status, 403,
         "the refused user must not exist afterwards, got {status} {body:?}"
     );
 }
@@ -1050,7 +1070,7 @@ async fn delete_removes_the_resource_and_cascades_to_its_users() {
             );
             let (status, body) = emulator.describe_user(&first).await;
             assert_eq!(
-                status, 400,
+                status, 403,
                 "case {case:?}: a deleted user must not describe, got {status} {body:?}"
             );
             let listed = emulator.list_users(&doomed).await;
@@ -1067,7 +1087,7 @@ async fn delete_removes_the_resource_and_cascades_to_its_users() {
             // Deleting it twice: the second call has nothing to delete.
             let (status, body) = emulator.delete_user(&first).await;
             assert_eq!(
-                status, 400,
+                status, 403,
                 "case {case:?}: a second delete of one user must be refused, got {status} {body:?}"
             );
             users.remove(0);

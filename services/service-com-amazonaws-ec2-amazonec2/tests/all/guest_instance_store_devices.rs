@@ -41,7 +41,12 @@ const COMPAT_MARKER: &str = "GUEST-COMPAT";
 
 /// The model an instance-store NVMe device presents, which is the one the guest's listing is to
 /// carry for every local device of a type whose store is an NVMe one.
-const INSTANCE_STORE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
+///
+/// `pub(super)` with the harness below it: the suite about the nodes a machine's devices KEEP
+/// across a later attachment ([`super::guest_device_nodes_held_across_an_attach`]) drives the
+/// same launch and reads the same listing, so it reuses this one rather than describing the
+/// machine a second way.
+pub(super) const INSTANCE_STORE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 
 /// What the serial of such a device begins with.
 const SERIAL_PREFIX: &str = "AWS";
@@ -81,7 +86,7 @@ fn listing_program() -> String {
 
 /// One emulator over its own engine, with one AMI of the calling account seeded the way a register
 /// operation would store it — answered beside the engine and its image id.
-fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>, String) {
+pub(super) fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>, String) {
     let (router, engine) = super::ec2_query::emulator();
     let image_id = {
         let store = engine.state::<Ec2State>();
@@ -128,7 +133,7 @@ async fn published_store(
 }
 
 /// Launch one instance of `instance_type` carrying the listing program, and answer its id.
-async fn launch(
+pub(super) async fn launch(
     router: &MultiServiceRouter,
     case: &str,
     image_id: &str,
@@ -184,7 +189,7 @@ async fn console(router: &MultiServiceRouter, case: &str, instance_id: &str) -> 
 /// A boot is work the CLOCK owes the instance, so the console is looked at AGAIN in a loop until
 /// the guest's own lines are on it or a generous deadline passes — nothing here depends on how fast
 /// the host runs.
-async fn console_with_listing(
+pub(super) async fn console_with_listing(
     router: &MultiServiceRouter,
     case: &str,
     instance_id: &str,
@@ -206,7 +211,7 @@ async fn console_with_listing(
 }
 
 /// The rows the guest wrote between the markers, each as the `key=value` pairs of one device.
-fn devices(text: &str) -> Vec<std::collections::BTreeMap<String, String>> {
+pub(super) fn devices(text: &str) -> Vec<std::collections::BTreeMap<String, String>> {
     let mut rows: Vec<std::collections::BTreeMap<String, String>> = Vec::new();
     let mut reading = false;
     for line in text.lines() {

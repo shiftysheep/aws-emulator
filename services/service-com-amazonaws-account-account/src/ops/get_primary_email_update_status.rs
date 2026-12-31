@@ -65,8 +65,9 @@
 //!
 //! ## Output
 //!
-//! * `Status` (PrimaryEmailUpdateStatus, one of: ACCEPTED | COMPLETED | FAILED | PENDING)
-//!   **required** — The status of the most recent primary email update request.
+//! * `Status` (PrimaryEmailUpdateStatus, one of: ACCEPTED | COMPLETED | FAILED | PENDING |
+//!   PENDING_APPROVAL) **required** — The status of the most recent primary email update
+//!   request.
 //! * `UpdatedAt` (Timestamp) — The date and time that the most recent primary email update
 //!   status was last changed.
 //!

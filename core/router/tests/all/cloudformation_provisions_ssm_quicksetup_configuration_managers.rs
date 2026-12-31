@@ -22,8 +22,8 @@
 //! the output reads (`Ref`, `Fn::GetAtt ManagerArn`, `Fn::GetAtt CreatedAt`) and the template
 //! spelling (JSON with long-form intrinsics, YAML with the short-form tags).
 //!
-//! The refusal rows differ along the CLASS of declaration Quick Setup refuses: a configuration
-//! type it does not offer, a parameter set that names nowhere to deploy, and a local
+//! The refusal rows differ along the CLASS of declaration Quick Setup refuses: a parameter set
+//! that names no deployment target, one that names no Region to deploy into, and a local
 //! deployment whose administration role this account's IAM does not show trusting the
 //! deploying service. Each is the owning service's own refusal, reported on the resource that
 //! failed — never the `Template format error: Unrecognized resource types` a type
@@ -870,17 +870,17 @@ struct Refused {
 
 fn refused_rows() -> Vec<Refused> {
     vec![
-        // A configuration type that service does not offer names no template it could deploy.
+        // A parameter set naming neither account nor organizational unit says nowhere to
+        // deploy, whichever configuration type the definition names.
         Refused {
-            case: "a configuration type Quick Setup does not offer",
-            stack_name: "quicksetup-manager-unknown-type",
+            case: "a parameter set naming no deployment target",
+            stack_name: "quicksetup-manager-no-target",
             role_principal: DEPLOYER_PRINCIPAL,
-            definition_type: "AWSQuickSetupType-NotAType",
+            definition_type: "AWSQuickSetupType-SSMHostMgmt",
             parameters: json!({
-                "TargetAccounts": {"Ref": "AWS::AccountId"},
                 "TargetRegions": {"Ref": "AWS::Region"},
             }),
-            sentence: "must name a Quick Setup configuration type this service offers",
+            sentence: "Either TargetAccounts or TargetOrganizationalUnits must be defined in parameters.",
         },
         // A parameter set naming no Regions to deploy into says nowhere to deploy.
         Refused {

@@ -160,6 +160,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let region = crate::state::request_region(ctx);
+        // THE IDENTIFIER'S RULE FIRST: a value no snapshot name can ever be is refused as
+        // the parameter VALUE it is, in the one sentence every name of this kind is
+        // refused by, rather than reported as a snapshot that happens to be missing.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::Snapshot,
+            &input.snapshot_name,
+        ) {
+            return Err(DeleteSnapshotErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // A snapshot name is a case-insensitive identifier, so the name this request
         // deletes by is folded exactly as the store is keyed.
         let snapshot_name = crate::state::fold_name(&input.snapshot_name);

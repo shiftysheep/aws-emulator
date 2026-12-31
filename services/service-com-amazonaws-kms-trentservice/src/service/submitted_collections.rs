@@ -93,7 +93,7 @@ const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * 131_072;
 /// anchors included — keyed by the EXPRESSION, because what a service publishes belongs to
 /// the SHAPE and so holds for every member targeting it, in any operation and at any depth.
 ///
-/// Six expressions of this model are published that way:
+/// Seven expressions of this model are published that way:
 ///
 /// * `AliasNameType`'s (`smithy_query(query="shape",shape="AliasNameType")`), which is what
 ///   this service's recorded refusal of an alias name outside it carries;
@@ -115,7 +115,10 @@ const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * 131_072;
 /// * `XksProxyUriEndpointType`'s
 ///   (`smithy_query(query="shape",shape="XksProxyUriEndpointType")`), which is what the
 ///   recorded refusal of an `XksProxyUriEndpoint` outside it carries
-///   (`kms-update-custom-key-store-xks-uri-endpoint-pattern#task#1`).
+///   (`kms-update-custom-key-store-xks-uri-endpoint-pattern#task#1`);
+/// * `XksKeyIdType`'s (`smithy_query(query="shape",shape="XksKeyIdType")`), which is what
+///   the recorded refusal of a `CreateKey` naming an `XksKeyId` outside it carries
+///   (`kms-create-key-enum-and-xks-key-id-refusals#task#4`).
 ///
 /// Every other expression is published without the whole-value pair Smithy wraps an
 /// expression in to turn a find into a whole-value match — the rendering this service's
@@ -132,6 +135,7 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     "^[a-f0-9]+$",
     r"^([a-z]+-){2,3}\d+$",
     "^https://[a-zA-Z0-9.-]+$",
+    "^[a-zA-Z0-9-_.]+$",
 ];
 
 /// How a clause of this service quotes a `@pattern` back: the expression this service

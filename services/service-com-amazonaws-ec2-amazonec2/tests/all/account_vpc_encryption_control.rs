@@ -597,21 +597,21 @@ async fn repeated_reports_in_any_region_answer_the_same_configuration() {
 
 /// RULE 4: a value outside a modelled catalog is refused — the modelled enums of THIS
 /// operation's members are refused by the framework's boundary validator, before the handler
-/// runs, so the code is the boundary's `ValidationError` — and the refused request records
-/// nothing, whichever member carried the value.
+/// runs, under EC2's own code for a parameter carrying a value it cannot use — and the refused
+/// request records nothing, whichever member carried the value.
 #[tokio::test]
 async fn a_value_outside_a_modelled_catalog_is_refused_and_records_nothing() {
     // (case, the parameters, the code the refusal carries)
     let mut cases: Vec<(String, Vec<Param>, &str)> = vec![(
         "a mode outside the modelled catalog".to_string(),
         vec![param("Mode", "attempt-everything")],
-        "ValidationError",
+        "InvalidParameterValue",
     )];
     for (member, _) in EXCLUDABLE {
         cases.push((
             format!("an exclusion state {member} does not take"),
             vec![param("Mode", "attempt-monitor"), param(member, "maybe")],
-            "ValidationError",
+            "InvalidParameterValue",
         ));
     }
 

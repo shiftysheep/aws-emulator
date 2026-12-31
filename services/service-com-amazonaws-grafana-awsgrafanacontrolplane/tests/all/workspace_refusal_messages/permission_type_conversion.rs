@@ -206,12 +206,16 @@ type AcceptedCase = (&'static str, Value, Value, Vec<(&'static str, Value)>);
 
 /// The updates the rule leaves alone: the conversion the member exists for, the type a
 /// record already carries re-stated, and an update that names the member not at all.
+///
+/// Every request that STATES `CUSTOMER_MANAGED` names the `workspaceRoleArn` that statement
+/// requires of it (`workspace_role_arn_condition`), so each case here turns on the direction
+/// asked for and on nothing else.
 fn updates_the_rule_leaves_alone() -> Vec<AcceptedCase> {
     vec![
         (
-            "the conversion the member is for, satisfied by the role the create stored",
+            "the conversion the member is for, naming the role that request must state",
             service_managed_with_role_create(),
-            json!({"permissionType": CUSTOMER_MANAGED}),
+            json!({"permissionType": CUSTOMER_MANAGED, "workspaceRoleArn": CREATED_ROLE}),
             vec![
                 ("/permissionType", json!(CUSTOMER_MANAGED)),
                 ("/workspaceRoleArn", json!(CREATED_ROLE)),
@@ -241,9 +245,9 @@ fn updates_the_rule_leaves_alone() -> Vec<AcceptedCase> {
             ],
         ),
         (
-            "the customer-managed type re-stated on a workspace that already carries it",
+            "the customer-managed type re-stated with the role such a request must name",
             customer_managed_create(),
-            json!({"permissionType": CUSTOMER_MANAGED}),
+            json!({"permissionType": CUSTOMER_MANAGED, "workspaceRoleArn": CREATED_ROLE}),
             vec![
                 ("/permissionType", json!(CUSTOMER_MANAGED)),
                 ("/workspaceRoleArn", json!(CREATED_ROLE)),

@@ -260,10 +260,11 @@ async fn an_authorization_reaches_every_region() {
 
     // A workspace authorization is account-wide, so the SAME workspace backs a
     // configuration whichever region the create is signed for, and an unauthorized one
-    // is refused in every region.
+    // is refused in every region. A chat configuration is account-scoped too, so each
+    // region's create names its own configuration.
     for region in [REGION, OTHER_REGION] {
         let answer = emulator
-            .create_in_region(region, "regional", "TREGIONWIDE")
+            .create_in_region(region, &format!("regional-{region}"), "TREGIONWIDE")
             .await;
         assert_eq!(
             answer.status, 200,
@@ -272,7 +273,7 @@ async fn an_authorization_reaches_every_region() {
         );
 
         let refused = emulator
-            .create_in_region(region, "regional-refused", "TNEVERAUTHORIZED")
+            .create_in_region(region, &format!("regional-refused-{region}"), "TNEVERAUTHORIZED")
             .await;
         assert_eq!(
             refused.status, 400,

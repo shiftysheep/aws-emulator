@@ -208,7 +208,7 @@ async fn a_type_this_api_does_not_define_is_refused_before_the_cluster_is_resolv
 
 #[tokio::test]
 async fn a_disassociated_configuration_is_removed_only_once_the_clock_completes_the_update() {
-    let router = emulator();
+    let (router, engine) = crate::wire::emulator_with_engine();
     cluster_with_provider(&router, "idp-removal").await;
 
     let started = disassociate(&router, "idp-removal", "oidc", "provider").await;
@@ -233,9 +233,11 @@ async fn a_disassociated_configuration_is_removed_only_once_the_clock_completes_
         .expect("the call answers with the id of the update it started")
         .to_owned();
 
-    // While the update is in flight a MUTATION sent straight after it still meets the
-    // removal that is running: a second disassociation is refused for the update in
-    // flight. The removal finishes on the CLOCK, which the reads below look for.
+    // While the update is in flight — HELD there rather than raced
+    // ([`crate::wire::hold_every_owed_move`]) — a MUTATION still meets the removal that
+    // is running: a second disassociation is refused for the update in flight. The
+    // removal finishes on the CLOCK, which the reads below look for.
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
     let token_body = serde_json::json!({
         "identityProviderConfig": { "type": "oidc", "name": "provider" },
         "clientRequestToken": "token-teardown",
@@ -257,7 +259,9 @@ async fn a_disassociated_configuration_is_removed_only_once_the_clock_completes_
     );
 
     // Once the clock completes the update the configuration is gone from the cluster,
-    // which is looked for by LOOKING AGAIN ([`crate::wire::read_until`]).
+    // which is looked for by LOOKING AGAIN ([`crate::wire::read_until`]) once the clock
+    // has been driven past the instant that completion was owed at.
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
     let after = read_until(
         "once the update completes",
         "the configuration to be gone",

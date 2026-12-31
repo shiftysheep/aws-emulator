@@ -249,6 +249,61 @@ pub const INVALID_REQUEST_BODY_MESSAGE: &str = "Invalid request body";
 /// was bound to.
 pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid input resource arn: bad syntax";
 
+/// The gateway's text for required request parameters the request carries no value for.
+///
+/// The REST front door resolves the PRESENCE of the parameters a request must carry before
+/// the service judges any value, so this refusal is the one front-door answer that names
+/// what it refused: the fixed sentence with the members the request is missing, listed as
+/// the front door lists them. The member names come from the REQUEST's operation — the
+/// model's own member names — and nothing else of the request travels in it.
+pub fn missing_request_parameters_message(members: &[String]) -> String {
+    format!("Missing required request parameters: [{}]", members.join(", "))
+}
+
+/// The front door's refusal of a request that does not carry a required request parameter.
+///
+/// The same HTTP 400 `BadRequestException` request shape as
+/// [`FrontDoorRefusal::invalid_request_body`], and a separate type only because its
+/// sentence names the members the request is missing: a [`FrontDoorRefusal`] carries one
+/// constant for its whole class, which this refusal cannot, as the members it names come
+/// from the request's own operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingRequestParameters {
+    /// The gateway's sentence for this request
+    /// ([`missing_request_parameters_message`]).
+    pub message: String,
+}
+
+impl MissingRequestParameters {
+    /// The wire error code this refusal carries (`__type` and `x-amzn-errortype`), and the
+    /// status it answers with: the front door's own request shape.
+    pub const CODE: &'static str = BAD_REQUEST_CODE;
+    /// The HTTP status of that shape.
+    pub const STATUS: u16 = BAD_REQUEST_STATUS;
+
+    /// The refusal of a request missing `members`, named as the model names them.
+    pub fn new(members: &[String]) -> Self {
+        Self {
+            message: missing_request_parameters_message(members),
+        }
+    }
+}
+
+impl std::fmt::Display for MissingRequestParameters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", Self::CODE, self.message)
+    }
+}
+
+impl std::error::Error for MissingRequestParameters {}
+
+impl SerializableStruct for MissingRequestParameters {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&FRONT_DOOR_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// One refusal stated by the AWS front door — the gateway that authorizes the targeted
 /// resource and validates the request envelope BEFORE this service runs.
 ///

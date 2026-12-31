@@ -11,8 +11,11 @@
 //!   `1 validation error detected: Value '<value>' at '<member path>' failed to satisfy
 //!   constraint: Member must satisfy regular expression pattern: <pattern>` — on EVERY
 //!   operation that carries one, because the constraint belongs to the shape and not to
-//!   one operation. A name INSIDE the pattern is never refused for it, and the sibling
-//!   `@length` bound on the same member keeps its own clause;
+//!   one operation. The one operation that carries a LIST of the shape states the same
+//!   refusal where AWS states a constraint broken by a collection's ELEMENT: at the list
+//!   member, quoting the whole collection the request carried and nesting every requirement
+//!   the element shape declares. A name INSIDE the pattern is never refused for it, and the
+//!   sibling `@length` bound on the same member keeps its own clause;
 //! * a write whose `ScalingInstructions` list is empty is refused with the fixed sentence
 //!   `Must provide at least 1 scaling instruction`, on both write paths;
 //! * a `NextToken` this service cannot decode is refused with the fixed sentence
@@ -61,6 +64,30 @@ fn expected_pattern_refusal(member_path: &str, value: &str) -> String {
     )
 }
 
+/// The constraint set the `ScalingPlanNames` element shape declares, as a clause states it:
+/// the member's own modelled constraints in the order AWS's element-constraint clauses state
+/// them — the `@length` ceiling, its floor, then the expression
+/// (`smithy_query(query="shape",shape="ScalingPlanNames")`).
+fn plan_name_element_set() -> String {
+    format!(
+        "Member must satisfy constraint: [Member must have length less than or equal to \
+         {NAME_MAX}, Member must have length greater than or equal to {NAME_MIN}, Member must \
+         satisfy regular expression pattern: {PATTERN_BODY}]"
+    )
+}
+
+/// The sentence a constraint broken by one ENTRY of the `ScalingPlanNames` list earns: stated
+/// at the list member, quoting the whole collection the request carried and nesting the
+/// element shape's whole declared set.
+fn expected_element_refusal(entries: &[&str]) -> String {
+    format!(
+        "1 validation error detected: Value '[{}]' at 'scalingPlanNames' failed to satisfy \
+         constraint: {}",
+        entries.join(", "),
+        plan_name_element_set()
+    )
+}
+
 /// A `GetScalingPlanResourceForecastData` request carrying every member the model marks
 /// required, over a window well inside the documented limits — so nothing but the name
 /// can refuse it.
@@ -78,15 +105,16 @@ fn forecast_request(name: &str) -> Value {
     })
 }
 
-/// Every operation that carries a `ScalingPlanName`, with the request that carries it and
-/// the validation path that names it.
+/// Every operation that carries a `ScalingPlanName`, with the request that carries it, the
+/// position the refusal names it at, and the sentence that refusal states.
 ///
 /// Source: `smithy_query(query="shape",shape="CreateScalingPlanRequest,
 /// UpdateScalingPlanRequest,DeleteScalingPlanRequest,DescribeScalingPlanResourcesRequest,
 /// GetScalingPlanResourceForecastDataRequest,DescribeScalingPlansRequest")` — five
-/// requests carry the shape as a required top-level member and one carries a LIST of it,
-/// whose entries name themselves by their 1-based position.
-fn name_carriers(name: &str) -> Vec<(&'static str, String, Value)> {
+/// requests carry the shape as a required top-level member, each refused at its own member
+/// path, and one carries a LIST of it, whose entries are refused at the list member with the
+/// whole collection quoted.
+fn name_carriers(name: &str) -> Vec<(&'static str, String, Value, String)> {
     vec![
         (
             "CreateScalingPlan",
@@ -96,6 +124,7 @@ fn name_carriers(name: &str) -> Vec<(&'static str, String, Value)> {
                 "ApplicationSource": stack_source(9),
                 "ScalingInstructions": simple_instructions(),
             }),
+            expected_pattern_refusal("scalingPlanName", name),
         ),
         (
             "UpdateScalingPlan",
@@ -105,31 +134,37 @@ fn name_carriers(name: &str) -> Vec<(&'static str, String, Value)> {
                 "ScalingPlanVersion": ONLY_VERSION,
                 "ScalingInstructions": simple_instructions(),
             }),
+            expected_pattern_refusal("scalingPlanName", name),
         ),
         (
             "DeleteScalingPlan",
             "scalingPlanName".to_string(),
             json!({ "ScalingPlanName": name, "ScalingPlanVersion": ONLY_VERSION }),
+            expected_pattern_refusal("scalingPlanName", name),
         ),
         (
             "DescribeScalingPlanResources",
             "scalingPlanName".to_string(),
             json!({ "ScalingPlanName": name, "ScalingPlanVersion": ONLY_VERSION }),
+            expected_pattern_refusal("scalingPlanName", name),
         ),
         (
             "GetScalingPlanResourceForecastData",
             "scalingPlanName".to_string(),
             forecast_request(name),
+            expected_pattern_refusal("scalingPlanName", name),
         ),
         (
             "DescribeScalingPlans",
-            "scalingPlanNames.1.member".to_string(),
+            "scalingPlanNames (the only entry)".to_string(),
             json!({ "ScalingPlanNames": [name] }),
+            expected_element_refusal(&[name]),
         ),
         (
             "DescribeScalingPlans",
-            "scalingPlanNames.2.member".to_string(),
+            "scalingPlanNames (the second of two entries)".to_string(),
             json!({ "ScalingPlanNames": ["a-legal-name", name] }),
+            expected_element_refusal(&["a-legal-name", name]),
         ),
     ]
 }
@@ -189,9 +224,8 @@ async fn a_scaling_plan_name_outside_its_pattern_is_refused_wherever_the_shape_i
     let emulator = Emulator::new();
 
     for (label, name) in names_outside_the_pattern() {
-        for (operation, member_path, request) in name_carriers(&name) {
+        for (operation, member_path, request, expected) in name_carriers(&name) {
             let (status, body) = emulator.call(operation, &request).await;
-            let expected = expected_pattern_refusal(&member_path, &name);
             assert_eq!(
                 status, 400,
                 "case {operation} at {member_path} ({label}, name {name:?}): expected HTTP \
@@ -238,7 +272,7 @@ async fn a_scaling_plan_name_inside_its_pattern_is_never_refused_for_it() {
         // carriers include a create, and a plan one row stored would make the next row's
         // create answer a different refusal.
         let emulator = Emulator::new();
-        for (operation, member_path, request) in name_carriers(&name) {
+        for (operation, member_path, request, _) in name_carriers(&name) {
             let (status, body) = emulator.call(operation, &request).await;
             let reported = error_message(&body);
             assert!(
@@ -334,6 +368,69 @@ async fn the_length_bound_on_a_scaling_plan_name_keeps_its_own_clause() {
             status, 200,
             "case {label}: a name inside the modelled bounds is served, got {status} with \
              {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_length_bound_broken_by_a_list_entry_is_stated_at_the_list() {
+    let emulator = Emulator::new();
+
+    // The same grouped sentence the pattern rows above earn, for the OTHER constraints the
+    // element shape declares — each published `@length` bound broken from the outside, at the
+    // only entry of a list and at a later entry of a longer one, so the clause is the member's
+    // and not one position's.
+    let past_the_ceiling = "a".repeat(NAME_MAX + 1);
+    let under_the_floor = String::new();
+    let rows: Vec<(&str, Vec<&str>)> = vec![
+        ("one entry past the length ceiling", vec![&past_the_ceiling]),
+        ("one entry under the length floor", vec![&under_the_floor]),
+        (
+            "a later entry past the length ceiling",
+            vec!["a-legal-name", &past_the_ceiling],
+        ),
+        (
+            "a later entry under the length floor",
+            vec!["a-legal-name", &under_the_floor],
+        ),
+    ];
+
+    for (label, entries) in rows {
+        let (status, body) = emulator
+            .call(
+                "DescribeScalingPlans",
+                &json!({ "ScalingPlanNames": entries }),
+            )
+            .await;
+        let expected = expected_element_refusal(&entries);
+        assert_eq!(
+            (status, error_code(&body)),
+            (400, "ValidationException"),
+            "case {label}: expected a 400 ValidationException, got {status} with {body}"
+        );
+        let reported = body.get("message").and_then(Value::as_str);
+        assert_eq!(
+            reported,
+            Some(expected.as_str()),
+            "case {label}: expected $.message {expected:?}, got {body}"
+        );
+    }
+
+    // A list whose entries are all inside those bounds is SERVED: the grouped clause answers
+    // an entry at fault and nothing else.
+    for (label, entries) in [
+        ("entries at both published bounds", vec!["a".repeat(NAME_MIN), "a".repeat(NAME_MAX)]),
+        ("a plain entry", vec!["plan".to_string()]),
+    ] {
+        let (status, body) = emulator
+            .call(
+                "DescribeScalingPlans",
+                &json!({ "ScalingPlanNames": entries }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label}: a list inside the modelled bounds is served, got {status} with {body}"
         );
     }
 }

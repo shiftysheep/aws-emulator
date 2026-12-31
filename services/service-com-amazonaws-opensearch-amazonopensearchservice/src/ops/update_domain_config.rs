@@ -713,6 +713,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &*self.engine,
                 &crate::state::request_region(ctx.parts()),
                 input.domain_endpoint_options.as_ref(),
+                now,
             );
         let log_destination_refused =
             crate::state::log_destinations::log_publishing_destination_refusal(
@@ -958,9 +959,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A custom endpoint the service could not serve is refused whichever call asks for
         // it, and by the same rule the create path applies: an endpoint turned on without
-        // both of the members it is served by, a certificate the account holds none of, and
-        // a certificate that does not cover the requested host each describe an HTTPS
-        // endpoint no client could reach under the name it asked for
+        // both of the members it is served by, a certificate the account holds none of, a
+        // certificate the holding service reports in any status other than ISSUED, and a
+        // certificate that does not cover the requested host each describe an HTTPS endpoint
+        // no client could reach under the name it asked for
         // ([`crate::state::custom_endpoint::custom_endpoint_certificate_refusal`]). It is
         // checked on the REQUEST's container, which REPLACES the stored one whole: the
         // container the request carries IS the endpoint this change would leave the domain

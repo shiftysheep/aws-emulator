@@ -210,6 +210,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let principal = ::emulator_server::extract_akid(&ctx.parts().headers);
+
+        // A key in the namespace AWS keeps for the tags it sets itself is not a caller's
+        // to write, whichever member carries it, so a start submitting one stores NOTHING
+        // (`crate::state::reserved_tag_map_rejection`).
+        if let Some(refusal) = input
+            .tags
+            .as_ref()
+            .and_then(crate::state::reserved_tag_map_rejection)
+        {
+            ::tracing::info!(
+                target: "audit",
+                operation = Self::NAME,
+                outcome = "rejected-reserved-tag-key",
+                principal = %principal,
+                region = %region,
+                "refused a telemetry enrichment start"
+            );
+            return Err(
+                StartThirdPartyTelemetryEnrichmentErrorModeled::ValidationException(refusal)
+                    .into(),
+            );
+        }
+
         let source =
             crate::state::source_configuration_source(&input.telemetry_source_configuration);
         let connector_arn = crate::state::source_configuration_connector_arn(

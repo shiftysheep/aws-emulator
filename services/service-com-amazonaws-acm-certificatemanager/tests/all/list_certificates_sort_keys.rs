@@ -223,13 +223,13 @@ async fn store_fixture(
         }),
         json!({
             "DomainName": "*.delta.sort.example.io",
-            "KeyAlgorithm": "RSA_1024",
+            "KeyAlgorithm": "EC_secp384r1",
             "ValidationMethod": "DNS",
             "Options": { "Export": "ENABLED" },
         }),
         json!({
             "DomainName": "gamma.sort.example.test",
-            "KeyAlgorithm": "RSA_4096",
+            "KeyAlgorithm": "RSA_2048",
             "ValidationMethod": "HTTP",
         }),
     ] {

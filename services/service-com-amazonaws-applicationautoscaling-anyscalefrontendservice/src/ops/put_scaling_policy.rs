@@ -618,6 +618,17 @@ fn check_target_tracking_config(
                      metric math query",
                 ));
             }
+            // The rules the ALARM write judges the specification by: a policy's alarms watch the
+            // very metric it names, so a specification that service will not create an alarm
+            // over is one no policy can be created from. The refusal relays that service's own
+            // reason, inside the clause naming its answer
+            // ([`crate::state::metric_math_policy::alarm_creation_refusal`]), and is asked first
+            // because that write judges what its queries ARE before which of them it watches.
+            if let Some(relayed) =
+                crate::state::metric_math_policy::alarm_creation_refusal(policy_name, customized)
+            {
+                return Err(alarm_creation_refused(relayed));
+            }
             // A query SET is the signal itself, so it has to name exactly one result: "specify
             // true for this value for only the final math expression that the metric
             // specification is based on" — a set with no returned query computes no signal and
@@ -718,6 +729,17 @@ fn check_step_config(
             METRIC_AGGREGATION_TYPE_VALUES,
         )
         .map_err(validation)?;
+    }
+    // "The minimum value to scale by when the adjustment type is `PercentChangeInCapacity`"
+    // (`StepScalingPolicyConfiguration$MinAdjustmentMagnitude`): the member is a floor on the
+    // UNITS a percentage of the current capacity comes to, so for an adjustment stated in units
+    // already — an absolute change, or an exact capacity — there is no magnitude for it to
+    // raise. The service refuses the pairing rather than storing a member whose evaluation would
+    // ignore it.
+    if config.min_adjustment_magnitude.is_some()
+        && config.adjustment_type.as_deref() != Some(PERCENT_CHANGE_IN_CAPACITY)
+    {
+        return Err(validation(MAGNITUDE_IS_FOR_PERCENT_CHANGE_ONLY));
     }
     let adjustments = config.step_adjustments.as_deref().unwrap_or(&[]);
     if adjustments.is_empty() {
@@ -826,6 +848,21 @@ fn check_predictive_config(
         )
         .map_err(validation)?;
     }
+    // And the two of them are ONE setting: "Required if the `MaxCapacityBreachBehavior` property
+    // is set to `IncreaseMaxCapacity`, and cannot be used otherwise"
+    // (`PredictiveScalingPolicyConfiguration$MaxCapacityBuffer`) — the buffer is how far ABOVE
+    // the registered ceiling the forecast may take the capacity, so it means nothing under a
+    // behaviour that honours that ceiling and the behaviour that raises it has nothing to raise
+    // it by without one. A configuration naming no behaviour at all is read as the one it
+    // defaults to ("Defaults to `HonorMaxCapacity` if not specified"), so a buffer under it is
+    // refused the same way.
+    let raises_the_ceiling =
+        config.max_capacity_breach_behavior.as_deref() == Some(INCREASE_MAX_CAPACITY);
+    match (raises_the_ceiling, config.max_capacity_buffer) {
+        (false, Some(_)) => return Err(validation(NO_BUFFER_WHEN_HONOURING_MAX_CAPACITY)),
+        (true, None) => return Err(validation(BUFFER_REQUIRED_WHEN_INCREASING_MAX_CAPACITY)),
+        (true, Some(_)) | (false, None) => {}
+    }
     Ok(())
 }
 
@@ -904,3 +941,38 @@ fn alarm_creation_failed(policy_name: &str, reason: &str) -> PutScalingPolicyErr
     })
     .into()
 }
+
+/// The same modelled failure for a refusal the ALARM SERVICE ITSELF answered the alarm write
+/// with, already stated as that answer travels — the reason inside the clause naming the
+/// service, the status, the class it answered under and the identifier of that answer
+/// ([`crate::state::metric_math_policy::alarm_creation_refusal`]).
+fn alarm_creation_refused(relayed: String) -> PutScalingPolicyError {
+    PutScalingPolicyErrorModeled::FailedResourceAccessException(FailedResourceAccessException {
+        message: Some(relayed),
+    })
+    .into()
+}
+
+/// The one `AdjustmentType` a step adjustment states a PERCENTAGE of the current capacity with,
+/// and so the one a minimum magnitude is a floor on the units of.
+const PERCENT_CHANGE_IN_CAPACITY: &str = "PercentChangeInCapacity";
+
+/// How this service states a `MinAdjustmentMagnitude` paired with an adjustment type stated in
+/// units already. One fixed sentence: it names the type the member DOES belong to, which is what
+/// a caller recovers from, and nothing of the request.
+const MAGNITUDE_IS_FOR_PERCENT_CHANGE_ONLY: &str =
+    "Minimum adjustment magnitude is only allowed for adjustment type PercentChangeInCapacity";
+
+/// The one `MaxCapacityBreachBehavior` that takes the capacity ABOVE the registered ceiling, and
+/// so the one a capacity buffer belongs to.
+const INCREASE_MAX_CAPACITY: &str = "IncreaseMaxCapacity";
+
+/// How this service states a `MaxCapacityBuffer` under the behaviour that honours the registered
+/// ceiling — including the configuration that names no behaviour, which is read as that one.
+/// Fixed text: both members of the pairing are named, and no value of either is echoed.
+const NO_BUFFER_WHEN_HONOURING_MAX_CAPACITY: &str =
+    "You cannot specify MaxCapacityBuffer when using HonorMaxCapacity.";
+
+/// And how it states the behaviour that raises that ceiling with nothing to raise it by.
+const BUFFER_REQUIRED_WHEN_INCREASING_MAX_CAPACITY: &str =
+    "You must specify MaxCapacityBuffer when using IncreaseMaxCapacity.";

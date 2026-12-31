@@ -360,6 +360,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And the authorization AWS KMS held for this cluster on the key its Kubernetes
+        // secrets were encrypted under: a cluster that is gone encrypts nothing, so the
+        // grant it held goes back ([`crate::state::settle_cluster_grant`], which is also
+        // what took it).
+        crate::state::settle_cluster_grant(
+            &*self.engine,
+            &key.0,
+            cluster.arn.as_deref().unwrap_or_default(),
+            None,
+        );
+
         // Every piece of work this delete carries has run, so the transition it was
         // serialised on is no longer being made and the claim goes back.
         drop(claim);

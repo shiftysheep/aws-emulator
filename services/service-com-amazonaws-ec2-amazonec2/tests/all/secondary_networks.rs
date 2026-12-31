@@ -38,7 +38,8 @@ use std::time::Duration;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use ec2::ops::types::SECONDARY_NETWORK_TYPE_VALUES;
 use ec2::state::{
-    MAX_CLIENT_TOKEN_CHARS, MAX_SECONDARY_NETWORK_IPV4_PREFIX, MIN_SECONDARY_NETWORK_IPV4_PREFIX,
+    IDEMPOTENT_PARAMETER_MISMATCH, MAX_CLIENT_TOKEN_CHARS, MAX_SECONDARY_NETWORK_IPV4_PREFIX,
+    MIN_SECONDARY_NETWORK_IPV4_PREFIX,
     SECONDARY_NETWORK_ID_PREFIX, SECONDARY_NETWORK_TYPE_RDMA, TRANSITION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -358,6 +359,18 @@ async fn a_created_network_round_trips_through_describe_in_canonical_form() {
             assert_ne!(
                 association_id, id,
                 "case {case:?}: the association has its own id, got {association_id} for {id}"
+            );
+            // The association id is an id of its OWN kind, in the grammar EC2 mints one in:
+            // the network's prefix extended by the association it names, and then the long
+            // form's 17 hexadecimal digits.
+            assert!(
+                is_issued_long_id(
+                    &format!("{SECONDARY_NETWORK_ID_PREFIX}-cidr-assoc"),
+                    &association_id
+                ),
+                "case {case:?}: expected a \
+                 {SECONDARY_NETWORK_ID_PREFIX}-cidr-assoc-<17 lowercase hex digits> \
+                 association id, got {association_id}"
             );
 
             // The same network, read back through the describe.
@@ -1103,11 +1116,11 @@ async fn one_client_token_names_one_network() {
         "first create: the token the request carried is echoed, got {first}"
     );
 
-    // The same token, and a DIFFERENT CIDR block: the token names the network it created,
-    // so the replay reports that one.
+    // The same token and the same request: the token names the network it created, so the
+    // replay reports that one and creates nothing.
     let (status, replay) = create_network(
         &router,
-        "10.6.0.0/16",
+        "10.0.0.0/16",
         a_network_type(),
         vec![p("ClientToken", "token-one")],
     )
@@ -1121,6 +1134,44 @@ async fn one_client_token_names_one_network() {
         Some(id.as_str()),
         "replay: expected the network the token created, got {replay}"
     );
+
+    // The same token on a DIFFERENT request is not that request: it is refused rather than
+    // answered with the network the first one created. The rows differ in WHICH member the
+    // second request changed — the block it asks for, and the tags it assigns.
+    for (case, params) in [
+        (
+            "another CIDR block under the same token",
+            vec![p("ClientToken", "token-one")],
+        ),
+        (
+            "the same block with another tag under the same token",
+            {
+                let mut params = vec![p("ClientToken", "token-one")];
+                params.extend(tag_params(&[("Name", "not-the-first-request")]));
+                params
+            },
+        ),
+    ] {
+        let block = if case.starts_with("another") {
+            "10.6.0.0/16"
+        } else {
+            "10.0.0.0/16"
+        };
+        let (status, body) = create_network(&router, block, a_network_type(), params).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            IDEMPOTENT_PARAMETER_MISMATCH,
+            "case {case:?}: expected {IDEMPOTENT_PARAMETER_MISMATCH}, got {body}"
+        );
+        assert!(
+            elements(&body, "secondaryNetworkId").is_empty(),
+            "case {case:?}: a refused create reports no network, got {body}"
+        );
+    }
 
     let (status, second) = create_network(
         &router,
@@ -1537,14 +1588,19 @@ async fn deleting_an_id_no_network_has_is_refused_and_changes_nothing() {
             expected_code,
             "case {id:?}: expected {expected_code}, got {body}"
         );
-        // The message is built from the request, so it names the value it refused.
-        if !id.is_empty() {
-            let message = unescaped(&element(&body, "Message").unwrap_or_default());
-            assert!(
-                message.contains(&id),
-                "case {id:?}: expected the refusal to name the id it refused, got {message:?}"
-            );
-        }
+        // The message is the one EC2 words that class with — `The <kind> ID '<id>' …` — built
+        // from the request, so it names the value it refused and says which of the two
+        // questions failed.
+        let message = unescaped(&element(&body, "Message").unwrap_or_default());
+        let expected_message = if expected_code == "InvalidSecondaryNetworkId.NotFound" {
+            format!("The secondary-network ID '{id}' does not exist")
+        } else {
+            format!("The secondary-network ID '{id}' is malformed")
+        };
+        assert_eq!(
+            message, expected_message,
+            "case {id:?}: expected {expected_message:?}, got {message:?}"
+        );
         assert!(
             elements(&body, "secondaryNetworkId").is_empty(),
             "case {id:?}: a refused delete reports no network, got {body}"
@@ -1568,14 +1624,20 @@ async fn deleting_an_id_no_network_has_is_refused_and_changes_nothing() {
     );
 }
 
-/// A repeat of a delete is REFUSED — the network is already on its way out, which is no
-/// state a delete runs from — and the deletion the first call started keeps its own clock:
-/// the network reaches `delete-complete` at the instant that first delete made due.
+/// A repeat of a delete that carries the SAME `ClientToken` is that same delete again: it is
+/// answered with the network as the store holds it now, HTTP 200, while a repeat carrying no
+/// token — or a token of its own — asks for a delete the network's state admits no more and is
+/// refused. Either way the deletion the first call started keeps its own clock: the network
+/// reaches `delete-complete` at the instant that first delete made due.
 #[tokio::test]
-async fn repeating_a_delete_reports_the_same_deletion_without_restarting_its_clock() {
+async fn repeating_a_delete_replays_its_token_and_never_restarts_its_clock() {
     let router = emulator();
     let id = created(&router, "repeat", "10.4.0.0/16", &[("Name", "repeat")]).await;
-    let params = vec![p("SecondaryNetworkId", id.clone())];
+    let token = "delete-replay-token";
+    let params = vec![
+        p("SecondaryNetworkId", id.clone()),
+        p("ClientToken", token),
+    ];
 
     let (status, first) = delete(&router, &params).await;
     assert_eq!(
@@ -1588,44 +1650,80 @@ async fn repeating_a_delete_reports_the_same_deletion_without_restarting_its_clo
         "first delete: expected the states of a network being deleted, got {first}"
     );
 
-    let (status, immediate_repeat) = delete(&router, &params).await;
+    // The token replayed: the same delete, answered again.
+    let (status, replay) = delete(&router, &params).await;
     assert_eq!(
-        status, 400,
-        "immediate repeat: expected HTTP 400, got {status} with body {immediate_repeat}"
+        status, 200,
+        "token replay: expected HTTP 200, got {status} with body {replay}"
     );
     assert_eq!(
-        error_code(&immediate_repeat),
-        "InvalidState",
-        "immediate repeat: expected the wrong-state refusal, got {immediate_repeat}"
+        elements(&replay, "secondaryNetworkId"),
+        vec![id.clone()],
+        "token replay: expected the network the token deleted, got {replay}"
     );
+    assert_eq!(
+        elements(&replay, "state"),
+        state_pair("delete-in-progress", "disassociating"),
+        "token replay: expected the deletion as it stands, got {replay}"
+    );
+    assert_eq!(
+        element(&replay, "clientToken").as_deref(),
+        Some(token),
+        "token replay: the token the request carried is echoed, got {replay}"
+    );
+
+    // Rows: the repeats that are NOT that same request — one carrying no token at all, and one
+    // carrying a token of its own — each asking for a delete the network's state admits no
+    // more.
+    for (case, repeat) in [
+        ("no token at all", vec![p("SecondaryNetworkId", id.clone())]),
+        (
+            "a token of its own",
+            vec![
+                p("SecondaryNetworkId", id.clone()),
+                p("ClientToken", "another-delete-token"),
+            ],
+        ),
+    ] {
+        let (status, body) = delete(&router, &repeat).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidState",
+            "case {case:?}: expected the wrong-state refusal, got {body}"
+        );
+    }
     let (_, while_deleting) = describe(&router, &indexed("SecondaryNetworkId", &[&id])).await;
     assert_eq!(
         elements(&while_deleting, "state"),
         state_pair("delete-in-progress", "disassociating"),
-        "immediate repeat: a refused repeat leaves the deletion as it was, got \
-         {while_deleting}"
+        "the repeats leave the deletion as it was, got {while_deleting}"
     );
 
     past_the_transition().await;
 
-    // The repeat AFTER the move fell due is what shows the clock was never restarted: a
+    // The replay AFTER the move fell due is what shows the clock was never restarted: a
     // restarted deletion would still read `delete-in-progress` here.
-    let (status, late_repeat) = delete(&router, &params).await;
+    let (status, late_replay) = delete(&router, &params).await;
     assert_eq!(
-        status, 400,
-        "late repeat: expected HTTP 400, got {status} with body {late_repeat}"
+        status, 200,
+        "late replay: expected HTTP 200, got {status} with body {late_replay}"
     );
     assert_eq!(
-        error_code(&late_repeat),
-        "InvalidState",
-        "late repeat: expected the wrong-state refusal, got {late_repeat}"
+        elements(&late_replay, "state"),
+        state_pair("delete-complete", "disassociated"),
+        "late replay: expected the deletion the first call started, finished, got \
+         {late_replay}"
     );
 
     let (_, read) = describe(&router, &indexed("SecondaryNetworkId", &[&id])).await;
     assert_eq!(
         elements(&read, "state"),
         state_pair("delete-complete", "disassociated"),
-        "after the late repeat: expected the deleted network, got {read}"
+        "after the late replay: expected the deleted network, got {read}"
     );
 }
 

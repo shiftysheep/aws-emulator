@@ -38,6 +38,9 @@ mod alarms;
 /// and whose identifiers that service mints.
 mod appconfig;
 mod buckets;
+/// The two CloudFormation HOOK resource types, whose resources are the Hooks CloudFormation's
+/// own extension registry holds and its own stack operations invoke.
+mod cloudformation_hooks;
 /// `AWS::Glue::Database`, whose resources live in the AWS Glue Data Catalog's own store: the
 /// databases of one Region's catalog, which that service's own calls create, report and remove.
 mod catalog_databases;
@@ -235,6 +238,14 @@ impl UnreadableReference {
 /// state.
 pub const DECLARED_PROPERTIES: &[(&str, &[&str])] = &[
     (alarms::TYPE_NAME, alarms::DECLARED_PROPERTIES),
+    (
+        cloudformation_hooks::GUARD_HOOK_TYPE_NAME,
+        cloudformation_hooks::GUARD_HOOK_DECLARED_PROPERTIES,
+    ),
+    (
+        cloudformation_hooks::LAMBDA_HOOK_TYPE_NAME,
+        cloudformation_hooks::LAMBDA_HOOK_DECLARED_PROPERTIES,
+    ),
     (
         appconfig::APPLICATION_TYPE_NAME,
         appconfig::APPLICATION_DECLARED_PROPERTIES,
@@ -808,6 +819,15 @@ impl NativeResources {
         }
         if let Some(provider) = catalog_databases::DatabaseProvider::for_engine(engine) {
             providers.push(Box::new(provider));
+        }
+        for type_name in [
+            cloudformation_hooks::GUARD_HOOK_TYPE_NAME,
+            cloudformation_hooks::LAMBDA_HOOK_TYPE_NAME,
+        ] {
+            if let Some(provider) = cloudformation_hooks::HookProvider::for_engine(engine, type_name)
+            {
+                providers.push(Box::new(provider));
+            }
         }
         Self {
             providers,

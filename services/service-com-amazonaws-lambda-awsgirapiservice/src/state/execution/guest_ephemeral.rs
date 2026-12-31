@@ -63,6 +63,12 @@
 //! `run_against_rooted`) and the paths the program names are the machine's. Nothing about the
 //! filesystem itself changes with the root: it is the same in-memory tree, under the same
 //! bounds, reaching nothing of the host either way.
+//!
+//! A caller may mount WRITABLE FILESYSTEMS of its own into the environment beside that root
+//! (`super::python`'s `GuestEnvironment::mounting`): each is served out of this same storage,
+//! at its own absolute path, so a program reads and writes under a mount point exactly as it
+//! does under the root — and a function's environment mounts none, which is the one writable
+//! directory such an environment has.
 
 /// The Python source of the ephemeral storage, which is the SECOND section of the runtime
 /// source: it is evaluated in the runtime's own scope, after the read-only mounts it dispatches
@@ -90,6 +96,26 @@ import time
 # invocation of a function, and the root of its own storage for the program of a machine this
 # emulator holds. A key prefix of the tree below, never a path of the host.
 _TMP_ROOT = "/tmp"
+
+# EVERY root this storage answers for: the one above, and then each writable filesystem the
+# host MOUNTED into this environment beside it ([`_tmp_install`]). A function's environment has
+# the one root above and nothing else; an environment another service mounted a persistent
+# filesystem into has that mount point here too, so a path under it is a path of this storage
+# rather than one no filesystem of the environment serves.
+_TMP_ROOTS = [_TMP_ROOT]
+
+# The writable filesystems MOUNTED into this environment beside the root above: the path each is
+# mounted at, to the facts of the filesystem mounted there — how large it IS, which is what a
+# filesystem reading of it reports, and the DEVICE it reports itself as, which is what tells a
+# program that the mount point is a mount of its own rather than part of the directory above it.
+_TMP_MOUNTS = {}
+# The directories those mount points sit in, which belong to this environment's own filesystem
+# and hold nothing but the mounts below them: a program that reads one finds the mount point,
+# and nothing in one can be written to.
+_TMP_MOUNT_PARENTS = set()
+# The device the environment's own storage reports itself as; each mount reports one of its own,
+# numbered from the next.
+_TMP_ROOT_DEVICE = 0
 
 # Every FILE the storage holds: its absolute path, to the bytes written there, which are the
 # entry itself rather than a copy — so a stream writes into the file it opened.
@@ -160,19 +186,45 @@ _TMP_STDOUT = 1
 _TMP_STDERR = 2
 
 
-def _tmp_install(size, writable, at, root=""):
+def _tmp_install(size, writable, at, root="", mounts=()):
     """Build the ephemeral storage of this execution environment and serve it on `os`.
 
     `size` is how large the function's `/tmp` IS, which is what a filesystem reading of it
     reports; `writable` is how much of that this host really holds; `at` is the instant the
     environment appeared, which is the root's own time; `root` is WHERE the storage is served,
     which the host states for a run whose storage is a machine's own rather than one
-    directory of a Lambda environment. The tree starts EMPTY, because a fresh
-    execution environment has written nothing yet.
+    directory of a Lambda environment; `mounts` are the writable filesystems the host mounted
+    into this environment beside it, each at its own absolute path, which are served out of
+    this same storage and are directories of the environment from the moment it stands. The
+    tree starts EMPTY, because a fresh execution environment has written nothing yet.
     """
     global _TMP_ROOT
     if root:
         _TMP_ROOT = root.rstrip("/") or "/"
+    _TMP_MOUNTS.clear()
+    _TMP_MOUNT_PARENTS.clear()
+    served = [_TMP_ROOT]
+    for mounted in mounts or ():
+        if not isinstance(mounted, dict):
+            continue
+        at_path = str(mounted.get("path") or "").rstrip("/")
+        if not at_path.startswith("/") or at_path in served:
+            continue
+        served.append(at_path)
+        _TMP_MOUNTS[at_path] = {
+            "size": max(0, int(mounted.get("sizeBytes") or 0)),
+            "device": _TMP_ROOT_DEVICE + len(_TMP_MOUNTS) + 1,
+        }
+        above = at_path
+        while True:
+            above = above.rpartition("/")[0]
+            if not above:
+                _TMP_MOUNT_PARENTS.add("/")
+                break
+            _TMP_MOUNT_PARENTS.add(above)
+    # Deepest first, so a path lands in the deepest filesystem of this storage that holds it.
+    served.sort(key=len, reverse=True)
+    _TMP_ROOTS[:] = served
     _TMP_SPACE["size"] = max(0, int(size))
     _TMP_SPACE["writable"] = max(0, int(writable))
     _TMP_SPACE["held"] = 0
@@ -183,15 +235,31 @@ def _tmp_install(size, writable, at, root=""):
     _TMP_MODES.clear()
     _TMP_INODES.clear()
     _TMP_DESCRIPTORS.clear()
-    _TMP_DIRECTORIES.add(_TMP_ROOT)
-    _TMP_TIMES[_TMP_ROOT] = at
+    for served_root in _TMP_ROOTS:
+        _TMP_DIRECTORIES.add(served_root)
+        _TMP_TIMES[served_root] = at
     _tmp_serve()
 
 
+def _tmp_filesystem(resolved):
+    """WHICH filesystem of this storage `resolved` is on: the root it lies under, deepest first,
+    and `None` for a path on none of them."""
+    for served_root in _TMP_ROOTS:
+        if resolved == served_root or resolved.startswith(served_root.rstrip("/") + "/"):
+            return served_root
+    return None
+
+
 def _tmp_governs(resolved):
-    """Whether `resolved` is a path of the ephemeral storage: the root itself, or a path under
-    it, held or not."""
-    return resolved == _TMP_ROOT or resolved.startswith(_TMP_ROOT.rstrip("/") + "/")
+    """Whether `resolved` is a path of the ephemeral storage: one of its roots itself, or a path
+    under one of them, held or not."""
+    return _tmp_filesystem(resolved) is not None
+
+
+def _tmp_device(resolved):
+    """The device the filesystem `resolved` is on reports itself as."""
+    held = _TMP_MOUNTS.get(_tmp_filesystem(resolved))
+    return held["device"] if held else _TMP_ROOT_DEVICE
 
 
 def _tmp_kind(resolved):
@@ -361,7 +429,7 @@ def _tmp_stat_result(resolved, kind):
         (
             _tmp_mode(resolved, kind),
             _tmp_inode(resolved),
-            0,
+            _tmp_device(resolved),
             1,
             _TMP_UID,
             _TMP_GID,
@@ -408,6 +476,92 @@ def _tmp_stream_stat(descriptor):
             "st_blocks": 0,
         },
     )
+
+
+def _tmp_statvfs_of(resolved):
+    """What a `statvfs` answers for the filesystem the path `resolved` is on: the environment's
+    own storage, or the filesystem MOUNTED at the root that path lies under — whose size is the
+    size that filesystem IS and whose free space is what may still be written there.
+
+    What may still be written is the smaller of the two: what the filesystem itself has left, and
+    what this host still holds for the whole storage, because a mount of this environment is held
+    in the same memory as its root is.
+    """
+    held = _TMP_MOUNTS.get(_tmp_filesystem(resolved))
+    if held is None:
+        return _tmp_statvfs()
+    size = held["size"]
+    served_root = _tmp_filesystem(resolved)
+    under = served_root.rstrip("/") + "/"
+    used = 0
+    entries = 0
+    for path, contents in _TMP_FILES.items():
+        if path == served_root or path.startswith(under):
+            used += len(contents)
+            entries += 1
+    blocks = size // _TMP_BLOCK_SIZE
+    available = min(max(0, size - used), _tmp_free()) // _TMP_BLOCK_SIZE
+    inodes = max(1, size // _TMP_BYTES_PER_INODE)
+    free = max(0, inodes - entries)
+    return os.statvfs_result(
+        (
+            _TMP_BLOCK_SIZE,
+            _TMP_BLOCK_SIZE,
+            blocks,
+            available,
+            available,
+            inodes,
+            free,
+            free,
+            # No mount flag a `statvfs` reports is in force on it: it is writable, and the ids
+            # a file is owned by are honoured.
+            0,
+            _TMP_MAX_NAME,
+        ),
+        {"f_fsid": held["device"]},
+    )
+
+
+def _tmp_mount_parent_stat(resolved):
+    """What a `stat` answers for the directory a mount point sits in: a directory of the
+    environment's own filesystem, holding nothing but the mounts below it."""
+    at = _TMP_SPACE["at"]
+    nanoseconds = int(at * 1000000000.0)
+    return os.stat_result(
+        (
+            _TMP_DIRECTORY_MODE,
+            _tmp_inode(resolved),
+            _TMP_ROOT_DEVICE,
+            1,
+            _TMP_UID,
+            _TMP_GID,
+            0,
+            at,
+            at,
+            at,
+        ),
+        {
+            "st_atime_ns": nanoseconds,
+            "st_mtime_ns": nanoseconds,
+            "st_ctime_ns": nanoseconds,
+            "st_blksize": _TMP_BLOCK_SIZE,
+            "st_blocks": 0,
+        },
+    )
+
+
+def _tmp_mount_parent_names(resolved):
+    """The names such a directory holds: the mount points and the further directories below
+    it, and nothing else."""
+    under = resolved.rstrip("/") + "/" if resolved != "/" else "/"
+    named = set()
+    for held in list(_TMP_MOUNTS) + list(_TMP_MOUNT_PARENTS) + _TMP_ROOTS:
+        if not held.startswith(under):
+            continue
+        name = held[len(under):].partition("/")[0]
+        if name:
+            named.add(name)
+    return sorted(named)
 
 
 def _tmp_statvfs():
@@ -711,7 +865,7 @@ class _TmpEntry:
         return _tmp_inode(self.path)
 
     def is_dir(self, *, follow_symlinks=True):
-        return _tmp_kind(self.path) == "directory"
+        return _tmp_kind(self.path) == "directory" or self.path in _TMP_MOUNT_PARENTS
 
     def is_file(self, *, follow_symlinks=True):
         return _tmp_kind(self.path) == "file"
@@ -728,6 +882,8 @@ class _TmpEntry:
     def stat(self, *, follow_symlinks=True):
         kind = _tmp_kind(self.path)
         if kind is None:
+            if self.path in _TMP_MOUNT_PARENTS:
+                return _tmp_mount_parent_stat(self.path)
             raise _mount_absent(self.path)
         return _tmp_stat_result(self.path, kind)
 
@@ -890,13 +1046,15 @@ def _tmp_descriptor_lseek(descriptor, position, whence):
 
 def _fs_stat(path, *, dir_fd=None, follow_symlinks=True):
     """What a `stat` answers for a path of this environment: the storage first, then the
-    read-only mounts."""
+    directories its mount points sit in, then the read-only mounts."""
     resolved = _mount_resolved(path)
     if resolved is not None and _tmp_governs(resolved):
         kind = _tmp_kind(resolved)
         if kind is None:
             raise _mount_absent(resolved)
         return _tmp_stat_result(resolved, kind)
+    if resolved is not None and resolved in _TMP_MOUNT_PARENTS:
+        return _tmp_mount_parent_stat(resolved)
     return _mount_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
 
 
@@ -914,7 +1072,7 @@ def _fs_statvfs(path):
     if _tmp_governs(resolved):
         if _tmp_kind(resolved) is None:
             raise _mount_absent(resolved)
-        return _tmp_statvfs()
+        return _tmp_statvfs_of(resolved)
     if _mount_governs(resolved):
         if _mount_kind(resolved) is None:
             raise _mount_absent(resolved)
@@ -925,7 +1083,7 @@ def _fs_statvfs(path):
 def _fs_fstatvfs(descriptor):
     """The same, for the filesystem a descriptor's own file is on."""
     if descriptor in _TMP_DESCRIPTORS:
-        return _tmp_statvfs()
+        return _tmp_statvfs_of(_TMP_DESCRIPTORS[descriptor][0])
     if descriptor in _MOUNT_DESCRIPTORS:
         return _tmp_mount_statvfs()
     return _mount_unreachable()
@@ -941,6 +1099,8 @@ def _fs_listdir(path="."):
         if kind != "directory":
             raise NotADirectoryError(errno.ENOTDIR, "Not a directory", resolved)
         return _tmp_names(resolved)
+    if resolved is not None and resolved in _TMP_MOUNT_PARENTS:
+        return _tmp_mount_parent_names(resolved)
     return _mount_listdir(path)
 
 
@@ -954,6 +1114,8 @@ def _fs_scandir(path="."):
         if kind != "directory":
             raise NotADirectoryError(errno.ENOTDIR, "Not a directory", resolved)
         return _TmpScan(resolved, _tmp_names(resolved))
+    if resolved is not None and resolved in _TMP_MOUNT_PARENTS:
+        return _TmpScan(resolved, _tmp_mount_parent_names(resolved))
     return _mount_scandir(path)
 
 
@@ -962,6 +1124,10 @@ def _fs_access(path, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=
     resolved = _mount_resolved(path)
     if resolved is not None and _tmp_governs(resolved):
         return _tmp_access(resolved, mode)
+    if resolved is not None and resolved in _TMP_MOUNT_PARENTS:
+        # The directory a mount point sits in is there and may be read and walked; nothing of
+        # this environment writes into it.
+        return mode & os.W_OK == 0
     return _mount_access(
         path,
         mode,
@@ -1106,8 +1272,8 @@ def _fs_rmdir(path, *, dir_fd=None):
         raise _mount_absent(resolved)
     if kind != "directory":
         raise NotADirectoryError(errno.ENOTDIR, "Not a directory", resolved)
-    if resolved == _TMP_ROOT:
-        # The root is where the storage is mounted, so it is not an entry anyone removes.
+    if resolved in _TMP_ROOTS:
+        # A root is where the storage is mounted, so it is not an entry anyone removes.
         raise OSError(errno.EBUSY, "Device or resource busy", resolved)
     if _tmp_names(resolved):
         raise OSError(errno.ENOTEMPTY, "Directory not empty", resolved)

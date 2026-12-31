@@ -213,6 +213,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+
+        // A health-event percentage the published range admits and this service will not
+        // store is refused with this operation's own modelled `ValidationException`, by the
+        // one walk `UpdateMonitor` uses too. `CreateMonitor` addresses no existing resource,
+        // so there is nothing to resolve ahead of it.
+        if let Some(violation) = input
+            .health_events_config
+            .as_ref()
+            .and_then(crate::state::health_events_percentage_violation)
+        {
+            return Err(CreateMonitorErrorModeled::ValidationException(ValidationException {
+                message: Some(violation),
+            })
+            .into());
+        }
+
         let mut store = state.lock();
         store.settle_all(now);
 

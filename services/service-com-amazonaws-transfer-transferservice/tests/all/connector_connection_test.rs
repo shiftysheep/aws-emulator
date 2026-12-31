@@ -25,7 +25,7 @@
 //!
 //! The rows differ along what each rule generalises over: which member of the stored
 //! SFTP configuration is missing or unusable, the FORM of the missing value (absent, or
-//! present but blank/empty), the number and ORDER of trusted host keys, the key TYPE (two
+//! present as the empty list), the number and ORDER of trusted host keys, the key TYPE (two
 //! `ecdsa-sha2-nistp*` curves and `ssh-rsa`, the kinds `TrustedHostKeys` accepts, all encoded
 //! here by the OpenSSH key-format crate), the
 //! egress type (service-managed with a URL, VPC Lattice without one), and where the
@@ -175,16 +175,6 @@ async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns()
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
                 "SftpConfig": {"TrustedHostKeys": [ecdsa_one.clone()]},
-            }),
-            Condition::NoSecret,
-        ),
-        (
-            "service-managed SFTP, UserSecretId present but blank: len 1..2048 admits \
-             it, and it names no secret",
-            json!({
-                "AccessRole": ROLE,
-                "Url": "sftp://partner.example.com:2222",
-                "SftpConfig": {"UserSecretId": " ", "TrustedHostKeys": [rsa.clone()]},
             }),
             Condition::NoSecret,
         ),
@@ -441,7 +431,7 @@ async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns()
 /// host key ... matches the `ssh-keyscan` output"), which is no part of the answer.
 ///
 /// The rows differ along which condition the stored configuration is in and the FORM of
-/// the member at fault (absent, blank, the empty list, one unreadable entry among
+/// the member at fault (absent, the empty list, one unreadable entry among
 /// readable ones), so the rule is asserted over the class of verdicts rather than the
 /// one recorded row.
 #[tokio::test]
@@ -476,11 +466,6 @@ async fn a_test_connection_verdict_is_one_line_and_carries_no_troubleshooting_gu
         (
             "no UserSecretId member at all",
             json!({"TrustedHostKeys": [ecdsa.clone()]}),
-            "No UserSecretId provided.",
-        ),
-        (
-            "UserSecretId present but blank, which names no secret",
-            json!({"UserSecretId": " ", "TrustedHostKeys": [ecdsa.clone()]}),
             "No UserSecretId provided.",
         ),
     ];

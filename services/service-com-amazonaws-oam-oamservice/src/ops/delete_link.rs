@@ -118,7 +118,7 @@ impl<Eng> DeleteLink<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for DeleteLink<Eng>
 {
-    type Input = DeleteLinkInput;
+    type Input = DeleteLinkRequest;
     type Output = DeleteLinkOutput;
     type Error = DeleteLinkError;
 
@@ -132,16 +132,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `Identifier`'s presence and its `ResourceIdentifier` pattern are modelled
-        // constraints, already refused by the centralized walk before this body runs.
+        // `Identifier`'s presence is a modelled constraint, already refused by the
+        // centralized walk before this body runs; its `ResourceIdentifier` pattern is
+        // NOT, because the decision below comes first (see
+        // `super::types::DeleteLinkRequest`).
         //
-        // An identifier naming the OTHER resource kind cannot be authorized for this
-        // action, and that decision is taken before the link table is consulted, so
-        // the refusal says nothing about what is stored.
-        crate::state::require_resource_kind(
+        // THE AUTHORIZATION DECISION COMES FIRST, before the identifier the request
+        // carries is judged at all: the permission to delete a link is granted on the
+        // link resource, so the decision is taken on the resource the value NAMES, and
+        // that is what decides the answer — an ARN of the other kind is refused and
+        // reported, an ARN of this one is admitted (leaving its syntax to the body
+        // validator), and a value naming no resource at all is refused on the link kind
+        // of this Region, the scope the decision was then taken in
+        // (`crate::state::require_named_resource`).
+        //
+        // None of it says anything about what is stored: every answer above is reached
+        // before the link table is consulted.
+        let region = crate::state::request_region(ctx.parts());
+        crate::state::require_named_resource(
             Self::NAME,
+            Self::INPUT_SCHEMA,
+            "Identifier",
             &input.identifier,
             crate::state::ResourceKind::Link,
+            &region,
         )?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -151,7 +165,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
         // Removing the record is what deletion IS here: the link stops being

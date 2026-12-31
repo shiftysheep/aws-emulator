@@ -385,7 +385,11 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
         connection_type: PUBLISHED_TYPE,
         username: Credential {
             key: "USERNAME",
-            display_name: "Username",
+            // The document of a connector reached by a REST configuration writes every name as
+            // the KEY spells it, which is how its credential keys and the mechanisms it admits
+            // are published too, so a half the registration declared nothing of is labelled with
+            // the key a create states it under rather than with the words of that key.
+            display_name: "USERNAME",
             property_type: "SECRET",
             required: true,
             key_override: Some("username"),
@@ -393,7 +397,7 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
         },
         password: Credential {
             key: "PASSWORD",
-            display_name: "Password",
+            display_name: "PASSWORD",
             property_type: "SECRET",
             required: true,
             key_override: Some("password"),
@@ -526,9 +530,11 @@ async fn the_basic_credentials_are_keyed_as_a_create_states_them() {
 /// publishes for the one property of this document whose value names a resource of that service.
 const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
 
-/// The same requirement, read on the stored SECRET: the ARN of a secret of the service that
-/// holds it, which is the form that property's value takes wherever the document reports it.
-const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in SecretsManager ARN format";
+/// What it states of the stored SECRET of a connector reached by a REST configuration its own
+/// registration declared: the sentence the catalog records for that kind of connector, which is
+/// the one it states of every ARN-valued property of such a document
+/// ([`ARN_VALIDATION_DESCRIPTION`]), published beside the pattern a secret's own ARN takes.
+const SECRET_ARN_VALIDATION_DESCRIPTION: &str = ARN_VALIDATION_DESCRIPTION;
 
 /// One value of a validated property, and whether the published pattern must admit it.
 struct FormRow {

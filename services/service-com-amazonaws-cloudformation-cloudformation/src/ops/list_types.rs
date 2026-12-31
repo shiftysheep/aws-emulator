@@ -177,9 +177,11 @@ struct Narrowing<'a> {
     /// `Type`, "the type of extension". Absent, it admits every kind.
     type_kind: Option<&'a str>,
     /// `ProvisioningType`, "for resource types, the provisioning behavior of the resource
-    /// type", matched against the reported version's own. Absent, it admits every
-    /// behaviour — including the extensions that have none, since a module and a Hook
-    /// carry no provisioning behaviour at all.
+    /// type", matched against the class a read of the record reports
+    /// ([`StoredExtension::reported_provisioning_type`]) — one rule, so a listing narrowed by
+    /// the class and the detailed read that reports it cannot disagree about one extension.
+    /// Absent, it admits every behaviour — including the extensions that have none, since a
+    /// module and a Hook carry no provisioning behaviour at all.
     provisioning_type: Option<&'a str>,
     /// `Filters$Category`, see [`category`].
     category: Option<&'a str>,
@@ -226,7 +228,7 @@ impl<'a> Narrowing<'a> {
                 .type_kind
                 .is_none_or(|kind| extension.type_kind == kind)
             && self.provisioning_type.is_none_or(|provisioning| {
-                version.provisioning_type.as_deref() == Some(provisioning)
+                extension.reported_provisioning_type(version) == Some(provisioning)
             })
             && self
                 .category

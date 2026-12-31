@@ -10,10 +10,11 @@
 //! request whose `RequestedLimitValue` equals the rate `GetProvisionedLimit`
 //! publishes as the limit's `ProvisionedLimitValue` — "the rate that Amazon
 //! Cognito currently enforces for your account" (`LimitType` in the same model) —
-//! is STORED while the account has provisioned nothing for that limit, and
-//! refused `InvalidParameterException` from then on, because the account then
-//! holds that very rate and the request provisions nothing; either way the limit
-//! keeps publishing exactly what it published before the refusal.
+//! is refused `InvalidParameterException` ONCE THE ACCOUNT HAS PROVISIONED that
+//! rate, because the request then provisions nothing; the limit keeps publishing
+//! exactly what it published before the refusal. While the account has provisioned
+//! nothing for the limit it holds no rate of its own, so the first such request
+//! provisions the published rate and is stored.
 //!
 //! What this suite adds to the ones beside it is that the answer FOLLOWS the
 //! published value: every row reads the limit over the wire and sends that very
@@ -50,11 +51,11 @@ const ATTEMPTS: usize = 3;
 async fn the_published_rate_is_stored_once_on_an_account_that_has_adjusted_nothing() {
     // The flow of a reconciler, a console apply or an IaC convergence loop that
     // has made no call of its own yet: read the limit, then ask for exactly the
-    // rate the read published. The account has provisioned nothing for that limit,
-    // so the first such request is its first provisioning and is stored; every
-    // request for that rate after it provisions nothing and is refused, as often as
-    // it is sent, with the limit publishing exactly what it published before. One
-    // account per row, each freshly mounted.
+    // rate the read published. The account holds no rate of its own for the limit,
+    // so the FIRST such request provisions the rate the category includes and is
+    // stored — the limit publishing exactly what it published before — while every
+    // request after it provisions nothing and is refused, as often as it is sent.
+    // One account per row, each freshly mounted.
     for category in cognito_idp::state::API_CATEGORIES {
         let (router, _engine) = router_and_engine();
         let case = format!("{} on an account no write has touched", category.name);
@@ -68,17 +69,12 @@ async fn the_published_rate_is_stored_once_on_an_account_that_has_adjusted_nothi
         );
         let in_force = rate_in_force(&case, &published);
 
-        assert_stored(
-            &router,
-            &format!("{case} (the first apply of the published rate)"),
-            category,
-            in_force,
-        )
-        .await;
-        for attempt in 1..=ATTEMPTS {
+        assert_stored(&router, &format!("{case} (apply 1 of {ATTEMPTS})"), category, in_force)
+            .await;
+        for attempt in 2..=ATTEMPTS {
             assert_refused_as_no_op(
                 &router,
-                &format!("{case} (re-apply {attempt} of {ATTEMPTS})"),
+                &format!("{case} (apply {attempt} of {ATTEMPTS})"),
                 category,
                 in_force,
                 &published,
@@ -105,15 +101,28 @@ async fn the_gate_follows_the_published_rate_as_adjustments_move_it() {
         // a rate to move the limit to.
         let ceiling = granted_increase(&engine, category, category.free_rate + GRANTED_INCREASE);
 
-        // The account holds no rate of its own for this limit yet, so the first apply
-        // of the published rate is its first provisioning and is STORED
+        // The account holds no rate of its own for this limit yet, and the limit
+        // stands at the rate its category includes
         // (`the_published_rate_is_stored_once_on_an_account_that_has_adjusted_nothing`
-        // is that leg's own row). From then on the published rate is one the account has
-        // provisioned, which is what each step below sends back.
-        let first = format!("{} provisioned at its published rate", category.name);
+        // is that leg's own row). Each step below reads the limit, is refused the
+        // rate the read published, and then moves the limit on — so the account's
+        // first apply of the published rate is made here before the steps run,
+        // which provisions that rate without moving the limit.
+        let first = format!("{} standing at its published rate", category.name);
         let published = read_back(&router, &first, category.name).await;
         let included = rate_in_force(&first, &published);
-        assert_stored(&router, &first, category, included).await;
+        assert_eq!(
+            included, category.free_rate,
+            "case {first:?}: a limit nothing has adjusted stands at the rate it includes, got \
+             {included}"
+        );
+        assert_stored(
+            &router,
+            &format!("{first} (the account's first apply of it)"),
+            category,
+            included,
+        )
+        .await;
 
         // Where each step moves the limit after sending the published rate back:
         // one step above the rate the category includes, the midpoint of the

@@ -474,7 +474,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The number of times to move a job to the RUNNABLE status. You can specify
         // between 1 and 10 attempts" (`RetryStrategy$attempts`). The member targets a
-        // plain `Integer`, so the framework enforces no range.
+        // plain `Integer`, so the framework enforces no range. The sentence is the one this
+        // service words that range in ([`crate::state::retry_attempts_range_message`]), which
+        // this validator states TERMINATED — the one difference between it and the submit's.
         if let Some(attempts) = input
             .retry_strategy
             .as_ref()
@@ -484,9 +486,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .contains(&attempts)
             {
                 return Err(client_exception(&format!(
-                    "RetryAttempts must be between {} and {}.",
-                    crate::state::MIN_RETRY_ATTEMPTS,
-                    crate::state::MAX_RETRY_ATTEMPTS
+                    "{}.",
+                    crate::state::retry_attempts_range_message()
                 )));
             }
         }

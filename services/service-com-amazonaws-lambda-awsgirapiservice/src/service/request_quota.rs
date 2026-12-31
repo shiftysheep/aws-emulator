@@ -20,10 +20,18 @@
 //! So a request whose body exceeds the quota published for the operation it addresses is
 //! refused `413 RequestTooLargeException`, stating that quota and that operation:
 //! `Request must be smaller than <quota> bytes for the <operation> operation`. Both parts
-//! are variables of one sentence, which is why the quota is a per-operation table rather
-//! than a constant: each row is the quota AWS publishes for that operation, and an
-//! operation with no row has no body quota this emulator knows of and is never refused
-//! here.
+//! are variables of one sentence, which is why the quota is read per operation: it is the
+//! ENVELOPE ceiling this control plane holds a call to ([`MAX_CONTROL_PLANE_REQUEST_BYTES`])
+//! unless AWS publishes a figure of its own for that operation ([`BODY_QUOTAS`]), and the
+//! measurement is on the request's own BODY, taken before the body is read as that
+//! operation's input at all. That ORDER is the rule as much as the ceiling is: a body past
+//! the ceiling is refused whatever its members hold, before any per-member quota is
+//! measured, and before the resource it names is resolved — so the same `413` answers a call
+//! naming a function this account does not hold.
+//!
+//! The ceiling is not every request's: an operation whose body carries a PAYLOAD rather than
+//! a control-plane envelope is held to the bound published for that payload instead
+//! ([`NO_ENVELOPE_CEILING`]).
 //!
 //! An INVOCATION's request is held to TWO ceilings of its own, one inside the other, and
 //! WHICH sentence refuses it follows from which of them it passed — never from the invocation
@@ -59,7 +67,12 @@
 //! do about the refusal — switch invocation type, or send less in one request.
 //!
 //! The RESPONSE-STREAMING invocation carries a payload too, and is held to the synchronous
-//! payload quota in that same payload sentence ([`refusing_streamed_payload`]).
+//! payload quota in that same payload sentence ([`refusing_streamed_payload`]). So is the
+//! ASYNCHRONOUS one, whose whole request body IS the event it carries (`InvokeArgs` is its
+//! `@httpPayload`): there is no envelope around that payload for an envelope quota to bound,
+//! so the quota it passes is the payload quota published for it and the sentence is the
+//! payload one, naming the `Event` invocation type its call is for
+//! ([`refusing_async_invocation`]).
 //!
 //! # What this emulator can and cannot refuse here
 //!
@@ -123,42 +136,27 @@ struct BodyQuota {
     max_bytes: usize,
 }
 
-/// Every operation of this service with a published request-body quota, one row each.
+/// The ENVELOPE ceiling the control plane of this service holds a request to: the size a
+/// request body may reach for an operation AWS publishes no figure of its own for.
+///
+/// Recorded behaviour, across the operations of this service rather than one of them (corpus
+/// `simparity-wire-aws-v1`): a body past it is answered `413` stating this figure and the
+/// operation addressed, and the refusal comes BEFORE the request is read as that operation's
+/// input — ahead of the member validation that would quote an over-long value, ahead of the
+/// per-member quota a value of the body would break (an environment larger than its own 4 KB
+/// quota), and ahead of the resolution of the resource the request names, so a call naming a
+/// function this account does not hold is answered the same `413` rather than a `404`. A body
+/// AT the ceiling is served, and one byte over it is refused with nothing created.
+const MAX_CONTROL_PLANE_REQUEST_BYTES: usize = 5_120;
+
+/// Every operation of this service whose published request-body quota is NOT the envelope
+/// ceiling above, one row each.
 ///
 /// A row is the quota for that operation and nothing else: the sentence names both, so two
-/// operations with different quotas are refused with their own. An operation absent from
-/// this table is never refused for its size here.
+/// operations with different quotas are refused with their own. An operation with no row is
+/// held to [`MAX_CONTROL_PLANE_REQUEST_BYTES`], unless its body carries a payload rather than
+/// a control-plane envelope ([`NO_ENVELOPE_CEILING`]).
 const BODY_QUOTAS: &[BodyQuota] = &[
-    // AddPermission: 5 KB. Recorded behaviour (corpus `simparity-wire-aws-v1`, fixture
-    // `lam-err-policy-length-exceeded`): a request over it is answered 413, naming this
-    // quota, while the resource policy's own 20480-byte quota is answered 400.
-    BodyQuota {
-        operation: "AddPermission",
-        named: "AddPermission",
-        max_bytes: 5_120,
-    },
-    // CreateEventSourceMapping: 5 KB, the same envelope quota. Recorded behaviour (corpus
-    // `simparity-wire-aws-v1`, fixture
-    // `lambda-esm-kms-key-arn-at-model-maximum-refused-by-request-size-cap`): a create whose
-    // body is pushed past it — by a member the model admits thousands of characters in — is
-    // answered 413 naming this quota and this operation, and no mapping is created.
-    BodyQuota {
-        operation: "CreateEventSourceMapping",
-        named: "CreateEventSourceMapping",
-        max_bytes: 5_120,
-    },
-    // CreateCodeSigningConfig: 5 KB, the same envelope quota. Recorded behaviour (corpus
-    // `simparity-behavioral-aws-v1`, trace
-    // `lambda.create-code-signing-config-body-at-5120-bytes-and-one-over-rejected`): a body AT
-    // the ceiling is served `201` and a body one byte over it is refused, with no configuration
-    // minted — which is why the ceiling is measured on the BODY and not on the
-    // `AllowedPublishers` list the body is filled with, whose own `@length` the request walk
-    // ahead of the handler already applies.
-    BodyQuota {
-        operation: "CreateCodeSigningConfig",
-        named: "CreateCodeSigningConfig",
-        max_bytes: 5_120,
-    },
     // The operations that carry an ARCHIVE INLINE — a deployment package
     // (`FunctionCode$ZipFile` on a create, `UpdateFunctionCodeRequest$ZipFile` on an update)
     // or a layer archive (`LayerVersionContentInput$ZipFile`) — each have a published
@@ -192,16 +190,12 @@ const BODY_QUOTAS: &[BodyQuota] = &[
     // payload limit is 256KB. For larger payloads, for up to 1MB, use Invoke", the model's own
     // `InvokeAsync` documentation). The whole request body IS that payload — `InvokeArgs` is
     // this operation's `@httpPayload` — so the request quota and the payload quota are one
-    // number here, which is why the invocation's two-ceiling reading
-    // ([`refusing_invocation`]) is not what this entry point is held to: there is no envelope
-    // around the payload for a second ceiling to bound.
-    BodyQuota {
-        operation: "InvokeAsync",
-        named: "InvokeAsync",
-        max_bytes: 256 * 1024,
-    },
-    // The INVOCATION is NOT a row here: its request is held to the two ceilings of its own
-    // ([`refusing_invocation`]) — the serialized-request-entity ceiling of the invoke action
+    // number here, and what the request passed is a PAYLOAD quota rather than the envelope
+    // quota the sentence below states: it is refused in the payload sentence of the invocation
+    // type it is for ([`refusing_async_invocation`]) rather than from a row here.
+    //
+    // The INVOCATION is NOT a row here either: its request is held to the two ceilings of its
+    // own ([`refusing_invocation`]) — the serialized-request-entity ceiling of the invoke action
     // and the payload quota of its invocation type — and each of those is stated in its own
     // sentence.
     //
@@ -210,6 +204,53 @@ const BODY_QUOTAS: &[BodyQuota] = &[
     // answered through the operation's own modelled parameter refusal, naming that member's
     // bound (`crate::ops::send_durable_execution_callback_failure`), so the sentence below is
     // not the one it states.
+];
+
+/// Every operation of this service that is NOT held to the envelope ceiling of the function
+/// control plane ([`MAX_CONTROL_PLANE_REQUEST_BYTES`]), because its request carries more than
+/// a control-plane envelope.
+///
+/// Each group is here because the model or a recording says so:
+///
+/// * the INVOCATIONS, whose body is the event handed to a run: they are held to the two
+///   ceilings of their own instead ([`refusing_invocation`], [`refusing_async_invocation`],
+///   [`refusing_streamed_payload`]);
+/// * the DURABLE-EXECUTION API, whose own calls carry the execution's data: a checkpoint's
+///   updates carry an operation payload the model admits megabytes in
+///   (`OperationUpdate$Payload`, `@length(min: 0, max: 6291456)`, documented as "6 MB for
+///   synchronous `EXECUTION` operations"), a callback completes with a `Result` the model
+///   declares an `@httpPayload` blob of `@length(min: 0, max: 1048576)`, and the calls that
+///   settle an execution carry an `ErrorObject` whose "combined size of all error fields is
+///   limited to 1 MB" — a bound the failing callback states itself, as the parameter refusal
+///   it is (`crate::ops::send_durable_execution_callback_failure`). That front door therefore
+///   admits far more than the function control plane's envelope, and no answer of this API is
+///   recorded refusing a body against that envelope, so none of its calls is held to it;
+/// * `PutResourcePolicy`, whose recorded answer to a document many times its member's own
+///   maximum (`ResourcePolicy`, `@length(min: 1, max: 20480)`) is the `400` naming that member
+///   and quoting the whole submitted value, so this call's body is read as its input far past
+///   the envelope ceiling rather than refused on its size.
+const NO_ENVELOPE_CEILING: &[&str] = &[
+    INVOKE,
+    INVOKE_ASYNC,
+    "InvokeWithResponseStream",
+    // The durable-execution API, every operation of it.
+    "CancelDurableExecutionJob",
+    "CheckpointDurableExecution",
+    "DeleteDurableExecution",
+    "GetDurableExecution",
+    "GetDurableExecutionHistory",
+    "GetDurableExecutionJob",
+    "GetDurableExecutionState",
+    "ListDurableExecutionJobs",
+    "ListDurableExecutionsByFunction",
+    "PauseDurableExecution",
+    "ResumeDurableExecution",
+    "SendDurableExecutionCallbackFailure",
+    "SendDurableExecutionCallbackHeartbeat",
+    "SendDurableExecutionCallbackSuccess",
+    "StopDurableExecution",
+    "StopDurableExecutionsByFunction",
+    "PutResourcePolicy",
 ];
 
 /// The sentence a request past `max_bytes` for `operation` is refused with.
@@ -236,26 +277,86 @@ pub(crate) fn payload_too_large_message(
 }
 
 /// How this service refuses a request to `operation` whose body is past a quota it is held
-/// to, or `None` when it is within every one of them — which includes every operation this
-/// emulator knows no request quota for.
+/// to, or `None` when it is within every one of them.
 ///
 /// An INVOCATION is held to the two ceilings of its own ([`refusing_invocation`]) rather than
-/// to a row of [`BODY_QUOTAS`]; everything else is held to the ceiling published for the
-/// operation it addresses.
+/// to a quota of the control plane; everything else is held to the quota published for the
+/// operation it addresses — a row of [`BODY_QUOTAS`] where AWS publishes a figure of its own
+/// for that operation, and the envelope ceiling of this control plane
+/// ([`MAX_CONTROL_PLANE_REQUEST_BYTES`]) otherwise.
+///
+/// Measured on the request's BODY, which is why it is answered here rather than in a handler:
+/// the size is what refuses the request, so it is refused ahead of every judgement that reads
+/// the body as an input — its members, their own quotas, and the resource it names.
 pub(super) fn refusing_body(operation: &str, req: &RtRequest) -> Option<RtResponse> {
     let body_bytes = req.body().bytes().map_or(0, <[u8]>::len);
     if let Some(refusal) = refusing_invocation(operation, req, body_bytes) {
         return Some(refusal);
     }
-    let quota = BODY_QUOTAS
-        .iter()
-        .find(|quota| quota.operation == operation)?;
-    if body_bytes <= quota.max_bytes {
+    if let Some(refusal) = refusing_async_invocation(operation, body_bytes) {
+        return Some(refusal);
+    }
+    let (named, max_bytes) = quota_of(operation)?;
+    if body_bytes <= max_bytes {
         return None;
     }
-    Some(too_large_response(&too_large_message(
-        quota.named,
-        quota.max_bytes,
+    Some(too_large_response(&too_large_message(named, max_bytes)))
+}
+
+/// The request-body quota `operation` is held to, with the name AWS's refusal for it states:
+/// the row AWS publishes a figure of its own in, the envelope ceiling of this control plane
+/// for every other operation, and `None` for an operation whose body carries a payload rather
+/// than a control-plane envelope ([`NO_ENVELOPE_CEILING`]), which is held to the bound published
+/// for that payload instead.
+///
+/// The name is the row's own where there is one ([`BodyQuota::named`]) and the operation as
+/// the model names it otherwise, which is the name AWS's refusal states for every call whose
+/// quota is published against the API call itself.
+fn quota_of(operation: &str) -> Option<(&str, usize)> {
+    if NO_ENVELOPE_CEILING.contains(&operation) {
+        return None;
+    }
+    if let Some(published) = BODY_QUOTAS
+        .iter()
+        .find(|quota| quota.operation == operation)
+    {
+        return Some((published.named, published.max_bytes));
+    }
+    Some((operation, MAX_CONTROL_PLANE_REQUEST_BYTES))
+}
+
+/// The operation whose whole request body IS the event one asynchronous invocation carries:
+/// `InvokeArgs` is its `@httpPayload`
+/// (`smithy_query(query="operation",operation="InvokeAsync")`), so there is no envelope around
+/// the payload for a second ceiling to bound.
+const INVOKE_ASYNC: &str = "InvokeAsync";
+
+/// The payload quota AWS publishes for that operation: "The payload limit is 256KB. For larger
+/// payloads, for up to 1MB, use Invoke" (the model's own `InvokeAsync` documentation).
+///
+/// It is the quota of the EVENT the call carries, which is why it is not
+/// [`MAX_ASYNCHRONOUS_PAYLOAD_BYTES`]: that is the quota the invoke action's own `Event` type
+/// is held to, and this deprecated entry point publishes a narrower one of its own.
+const MAX_INVOKE_ASYNC_PAYLOAD_BYTES: usize = 256 * 1024;
+
+/// How an ASYNCHRONOUS INVOCATION whose request is past the payload quota published for it is
+/// refused.
+///
+/// What such a request passed is a PAYLOAD quota — the body is the event itself, handed to a
+/// run of the function — so it is refused in the sentence every invocation payload is refused
+/// in ([`payload_too_large_message`]): the size submitted, the invocation type that imposed the
+/// quota, and the quota. The type is [`INVOCATION_TYPE_EVENT`] whatever the request said,
+/// because this operation "[i]nvokes a function asynchronously" and carries no invocation type
+/// of its own — the caller acts on the refusal by invoking synchronously instead, which is what
+/// the quota's own documentation says.
+fn refusing_async_invocation(operation: &str, body_bytes: usize) -> Option<RtResponse> {
+    if operation != INVOKE_ASYNC || body_bytes <= MAX_INVOKE_ASYNC_PAYLOAD_BYTES {
+        return None;
+    }
+    Some(too_large_response(&payload_too_large_message(
+        body_bytes,
+        INVOCATION_TYPE_EVENT,
+        MAX_INVOKE_ASYNC_PAYLOAD_BYTES,
     )))
 }
 
@@ -924,20 +1025,186 @@ mod tests {
         }
     }
 
-    /// An operation this emulator knows no request quota for is never refused for its
-    /// size, however large the body.
+    /// RULE: an asynchronous invocation's request body IS the event it carries, so what a
+    /// request past the quota published for it passed is a PAYLOAD quota — and it is refused in
+    /// the sentence every invocation payload is refused in: the size submitted, the `Event`
+    /// invocation type whose quota it passed, and that quota.
     ///
-    /// `InvokeAsync` is no longer one of them: its whole body IS the event it carries, so it
-    /// is held to the payload quota AWS publishes for it ([`BODY_QUOTAS`]).
+    /// The rows span the size, at and around that quota, and the sentence is written out
+    /// rather than built from the formatter under test.
     #[test]
-    fn an_operation_with_no_quota_is_never_refused_here() {
-        for case in ["GetPolicy", "PutResourcePolicy", "ListFunctions", ""] {
+    fn an_asynchronous_invocation_is_refused_past_its_published_payload_quota() {
+        // (case, the body size, the sentence it is refused with)
+        let cases: &[(&str, usize, Option<String>)] = &[
+            ("an empty body", 0, None),
+            (
+                "one byte under the quota",
+                MAX_INVOKE_ASYNC_PAYLOAD_BYTES - 1,
+                None,
+            ),
+            ("exactly the quota", MAX_INVOKE_ASYNC_PAYLOAD_BYTES, None),
+            (
+                "one byte over the quota",
+                MAX_INVOKE_ASYNC_PAYLOAD_BYTES + 1,
+                Some(
+                    "262145 byte payload is too large for the Event invocation type (limit \
+                     262144 bytes)"
+                        .to_string(),
+                ),
+            ),
+            (
+                "far over the quota",
+                MAX_INVOKE_ASYNC_PAYLOAD_BYTES * 2,
+                Some(
+                    "524288 byte payload is too large for the Event invocation type (limit \
+                     262144 bytes)"
+                        .to_string(),
+                ),
+            ),
+        ];
+        for (case, body_bytes, expected) in cases {
+            let stated = refusing_body(INVOKE_ASYNC, &request(*body_bytes, None));
+            match (stated, expected) {
+                (None, None) => {}
+                (Some(response), Some(expected)) => {
+                    assert_eq!(
+                        response.status().as_u16(),
+                        REQUEST_TOO_LARGE_STATUS,
+                        "case {case:?}: expected the status the model declares, got {}",
+                        response.status().as_u16()
+                    );
+                    assert_eq!(
+                        response.headers().get("x-amzn-errortype"),
+                        Some(REQUEST_TOO_LARGE),
+                        "case {case:?}: expected the error code AWS answers, got {:?}",
+                        response.headers().get("x-amzn-errortype")
+                    );
+                    let document = decoded(&response);
+                    assert_eq!(
+                        document
+                            .get(MESSAGE_MEMBER)
+                            .and_then(::serde_json::Value::as_str),
+                        Some(expected.as_str()),
+                        "case {case:?}: expected {expected:?}, got {document}"
+                    );
+                }
+                (stated, expected) => panic!(
+                    "case {case:?}: expected {expected:?}, got {:?}",
+                    stated.map(|response| response.status().as_u16())
+                ),
+            }
+        }
+    }
+
+    /// RULE: an operation whose request body carries a PAYLOAD rather than a control-plane
+    /// envelope is not held to the envelope ceiling here: it passes the bound published for
+    /// that payload instead, which is stated where that payload is read.
+    ///
+    /// `InvokeAsync` is not one of them: its whole body IS the event it carries, so it is
+    /// refused here against the payload quota AWS publishes for it
+    /// ([`MAX_INVOKE_ASYNC_PAYLOAD_BYTES`]).
+    #[test]
+    fn an_operation_whose_body_carries_a_payload_is_not_held_to_the_envelope_ceiling() {
+        for case in NO_ENVELOPE_CEILING {
+            if *case == INVOKE || *case == INVOKE_ASYNC {
+                continue;
+            }
             let stated = refusing_body(case, &request(10 * 1_024 * 1_024, None));
             assert!(
                 stated.is_none(),
                 "case {case:?}: expected no size refusal, got {:?}",
                 stated.map(|response| response.status().as_u16())
             );
+        }
+    }
+
+    /// RULE: every other operation of this service is held to the ENVELOPE ceiling of this
+    /// control plane, measured on the request's own body: a body at the ceiling is admitted
+    /// and one byte over it is refused `413`, stating that ceiling and the operation
+    /// addressed.
+    ///
+    /// The rows span what the rule generalises over: the operation (one whose recorded
+    /// refusal states this ceiling, two more of the same control plane that carry no recording
+    /// of their own, and one bound to a method and a resource of a different family) and the
+    /// size of the body, at and around the ceiling. Every sentence is written out rather than
+    /// built by the formatter under test.
+    #[test]
+    fn a_control_plane_body_is_refused_exactly_past_the_envelope_ceiling() {
+        let operations = [
+            "CreateAlias",
+            "PublishVersion",
+            "UpdateFunctionConfiguration",
+            "AddPermission",
+            "CreateEventSourceMapping",
+            "CreateCodeSigningConfig",
+            "TagResource",
+            "PutFunctionConcurrency",
+            "CreateFunctionUrlConfig",
+        ];
+        // (case, the body size, whether the ceiling admits it)
+        let sizes: &[(&str, usize, bool)] = &[
+            ("an empty body", 0, true),
+            (
+                "one byte under the ceiling",
+                MAX_CONTROL_PLANE_REQUEST_BYTES - 1,
+                true,
+            ),
+            (
+                "exactly the ceiling",
+                MAX_CONTROL_PLANE_REQUEST_BYTES,
+                true,
+            ),
+            (
+                "one byte over the ceiling",
+                MAX_CONTROL_PLANE_REQUEST_BYTES + 1,
+                false,
+            ),
+            (
+                "far over the ceiling",
+                MAX_CONTROL_PLANE_REQUEST_BYTES * 8,
+                false,
+            ),
+        ];
+        for operation in operations {
+            for (case, body_bytes, admitted) in sizes {
+                let stated = refusing_body(operation, &request(*body_bytes, None));
+                let Some(response) = stated else {
+                    assert!(
+                        *admitted,
+                        "case {case:?} on {operation}: expected a refusal, got none"
+                    );
+                    continue;
+                };
+                assert!(
+                    !*admitted,
+                    "case {case:?} on {operation}: expected no refusal, got {}",
+                    response.status().as_u16()
+                );
+                assert_eq!(
+                    response.status().as_u16(),
+                    REQUEST_TOO_LARGE_STATUS,
+                    "case {case:?} on {operation}: expected the status the model declares, \
+                     got {}",
+                    response.status().as_u16()
+                );
+                assert_eq!(
+                    response.headers().get("x-amzn-errortype"),
+                    Some(REQUEST_TOO_LARGE),
+                    "case {case:?} on {operation}: expected the error code AWS answers, got \
+                     {:?}",
+                    response.headers().get("x-amzn-errortype")
+                );
+                let expected =
+                    format!("Request must be smaller than 5120 bytes for the {operation} operation");
+                let document = decoded(&response);
+                assert_eq!(
+                    document
+                        .get(MESSAGE_MEMBER)
+                        .and_then(::serde_json::Value::as_str),
+                    Some(expected.as_str()),
+                    "case {case:?} on {operation}: expected {expected:?}, got {document}"
+                );
+            }
         }
     }
 }

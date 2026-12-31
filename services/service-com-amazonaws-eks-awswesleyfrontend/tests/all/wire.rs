@@ -19,6 +19,10 @@ pub struct Answer {
     /// The restJson1 error envelope's `__type`, absent on success.
     pub error_type: Option<String>,
     pub body: serde_json::Value,
+    /// The id the response names the request it answered by — what an SDK reports as
+    /// `ResponseMetadata.RequestId`, read off the one header AWS carries it in
+    /// ([`REQUEST_ID_HEADER`]). `None` is a response that named no request at all.
+    pub request_id: Option<String>,
 }
 
 impl Answer {
@@ -115,6 +119,26 @@ pub fn error_code(answer: &Answer) -> String {
         .next()
         .unwrap_or_default()
         .to_owned()
+}
+
+/// The response header AWS names the request a response answered in, which is where an SDK
+/// reads `ResponseMetadata.RequestId` from.
+///
+/// Here rather than in a suite so every suite that asserts a response names its request reads
+/// ONE header name.
+pub const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
+
+/// The id `response` names the request it answered by, or `None` for a response that named
+/// none — read off [`REQUEST_ID_HEADER`], the one place this crate's tests read it.
+///
+/// Here rather than in each suite that builds an [`Answer`] itself, for the reason the rest of
+/// this module is here: a second reading is a second place the header name can drift.
+pub fn named_request(response: &http::Response<bytes::Bytes>) -> Option<String> {
+    response
+        .headers()
+        .get(REQUEST_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
 }
 
 /// The access key id [`call`] signs with: a key neither STS nor IAM holds a record for,
@@ -318,6 +342,210 @@ pub fn hold_insights_refresh(
     refresh.completes_at = Some(completes_at);
 }
 
+/// Move the instant the clock owes ONE cluster its `ACTIVE` status at, and answer the
+/// instant it was moved to.
+///
+/// Same purpose as [`hold_cluster_update`], for the span a cluster's own creation runs in:
+/// every move this service's clock owes a record falls due inside the gap between the call
+/// that accepted it and that caller's NEXT request
+/// ([`service_com_amazonaws_eks_awswesleyfrontend::state::PROMPT_MOVE_SPAN`]), so a suite
+/// that has to observe a cluster WHILE its control plane is still being created — the
+/// `CREATING` status, and the state refusals that stand for it — holds that instant PAST
+/// the window every owed move falls due inside rather than racing the span. Moved into the
+/// past it is a cluster the clock has already settled.
+pub fn hold_cluster_activation(
+    engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
+    cluster: &str,
+    active_at: std::time::SystemTime,
+) -> std::time::SystemTime {
+    let store = engine
+        .state::<service_com_amazonaws_eks_awswesleyfrontend::state::ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .clusters
+        .get_mut(&(region.to_string(), cluster.to_string()))
+        .unwrap_or_else(|| panic!("the cluster {cluster:?} must be in the store"));
+    record.status =
+        service_com_amazonaws_eks_awswesleyfrontend::state::STATUS_CREATING.to_string();
+    record.active_at = Some(active_at);
+    active_at
+}
+
+/// An instant NO move of this service is owed at yet: past the window every one of them
+/// falls due inside
+/// ([`service_com_amazonaws_eks_awswesleyfrontend::state::OWED_MOVE_SETTLEMENT_WINDOW`]),
+/// so a record whose due instant is held here is one the clock has not reached and will
+/// not reach while the case runs.
+///
+/// What a suite hands [`hold_cluster_activation`] and [`hold_cluster_update`] to observe a
+/// record mid-move. Nothing waits for it: it is the clock being DRIVEN, not raced.
+#[must_use]
+pub fn not_yet_due() -> std::time::SystemTime {
+    std::time::SystemTime::now()
+        + 2 * service_com_amazonaws_eks_awswesleyfrontend::state::OWED_MOVE_SETTLEMENT_WINDOW
+}
+
+/// Hold the cluster `cluster` in the `CREATING` status for the whole of the case
+/// ([`hold_cluster_activation`] at [`not_yet_due`]), which is what a suite that reads the
+/// refusals a cluster that is not running yet answers with needs.
+pub fn hold_cluster_creating(engine: &Arc<engine::InMemoryEngine>, region: &str, cluster: &str) {
+    hold_cluster_activation(engine, region, cluster, not_yet_due());
+}
+
+/// Move the instant the clock owes ONE node group its `ACTIVE` status at — the node-group
+/// counterpart of [`hold_cluster_activation`], and the same contract.
+pub fn hold_nodegroup_activation(
+    engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
+    cluster: &str,
+    nodegroup: &str,
+    active_at: std::time::SystemTime,
+) {
+    let store = engine
+        .state::<service_com_amazonaws_eks_awswesleyfrontend::state::ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .nodegroups
+        .get_mut(&(
+            region.to_string(),
+            cluster.to_string(),
+            nodegroup.to_string(),
+        ))
+        .unwrap_or_else(|| panic!("the node group {nodegroup:?} must be in the store"));
+    record.status =
+        service_com_amazonaws_eks_awswesleyfrontend::state::STATUS_CREATING.to_string();
+    record.active_at = Some(active_at);
+}
+
+/// Move the instant the clock owes ONE cluster the REMOVAL its accepted delete started.
+///
+/// Same purpose as [`hold_cluster_activation`], for the span a teardown runs in: held past
+/// the window every owed move of this service falls due inside
+/// ([`not_yet_due`]) the cluster is one every call finds being deleted, and moved into the
+/// past it is one the clock has already taken away.
+pub fn hold_cluster_deletion(
+    engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
+    cluster: &str,
+    removed_at: std::time::SystemTime,
+) {
+    let store = engine
+        .state::<service_com_amazonaws_eks_awswesleyfrontend::state::ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let key = (region.to_string(), cluster.to_string());
+    assert!(
+        guard.cluster_deletions.contains_key(&key),
+        "the deletion of the cluster {cluster:?} must have been accepted"
+    );
+    guard.cluster_deletions.insert(key, removed_at);
+}
+
+/// An instant every move of this service is ALREADY owed at: the clock reached it before
+/// the call that reads next, so that call materialises every move the records are owed.
+/// The companion of [`not_yet_due`].
+#[must_use]
+pub fn already_due() -> std::time::SystemTime {
+    std::time::SystemTime::now()
+        - service_com_amazonaws_eks_awswesleyfrontend::state::OWED_MOVE_SETTLEMENT_WINDOW
+}
+
+/// Hold EVERY move this service's clock owes the records of the Region `region` at
+/// `when` — the instant each of them is owed its next status at.
+///
+/// Every owed move of this service falls due inside the gap before the accepting
+/// caller's next request ([`service_com_amazonaws_eks_awswesleyfrontend::state::PROMPT_MOVE_SPAN`]),
+/// so a suite that has to observe a record MID-MOVE cannot race the span: it DRIVES the
+/// clock. Held at [`not_yet_due`] every record of the store stays where the call that
+/// accepted its move left it, and held in the past the next call materialises all of
+/// them — which is the whole of what a suite needs either side of the assertion it is
+/// about, without knowing which record kind carries the instant.
+///
+/// Here rather than in each suite for the same reason the rest of this module is: a second
+/// copy is a second place where the driving can drift.
+pub fn hold_every_owed_move(
+    engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
+    when: std::time::SystemTime,
+) {
+    let store = engine
+        .state::<service_com_amazonaws_eks_awswesleyfrontend::state::ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let held: Vec<(String, String)> = guard
+        .cluster_deletions
+        .keys()
+        .filter(|(held_region, _)| held_region == region)
+        .cloned()
+        .collect();
+    for key in held {
+        guard.cluster_deletions.insert(key, when);
+    }
+    for ((held_region, _), cluster) in guard.clusters.iter_mut() {
+        if held_region != region {
+            continue;
+        }
+        if cluster.active_at.is_some() {
+            cluster.active_at = Some(when);
+        }
+        for update in cluster.updates.values_mut() {
+            if update.succeeds_at.is_some() {
+                update.succeeds_at = Some(when);
+            }
+        }
+        if let Some(refresh) = cluster.insights_refresh.as_mut() {
+            if refresh.completes_at.is_some() {
+                refresh.completes_at = Some(when);
+            }
+        }
+        for authority in cluster.certificate_authorities.values_mut() {
+            if authority.distribution_complete_at.is_some() {
+                authority.distribution_complete_at = Some(when);
+            }
+        }
+    }
+    for ((held_region, _, _), nodegroup) in guard.nodegroups.iter_mut() {
+        if held_region != region {
+            continue;
+        }
+        if nodegroup.active_at.is_some() {
+            nodegroup.active_at = Some(when);
+        }
+        if nodegroup.removed_at.is_some() {
+            nodegroup.removed_at = Some(when);
+        }
+    }
+    for ((held_region, _, _), addon) in guard.addons.iter_mut() {
+        if held_region != region {
+            continue;
+        }
+        if addon.active_at.is_some() {
+            addon.active_at = Some(when);
+        }
+        if addon.removed_at.is_some() {
+            addon.removed_at = Some(when);
+        }
+    }
+    for ((held_region, _, _), profile) in guard.fargate_profiles.iter_mut() {
+        if held_region != region {
+            continue;
+        }
+        if profile.active_at.is_some() {
+            profile.active_at = Some(when);
+        }
+        if profile.removed_at.is_some() {
+            profile.removed_at = Some(when);
+        }
+    }
+    for ((held_region, _, _), capability) in guard.capabilities.iter_mut() {
+        if held_region != region {
+            continue;
+        }
+        if capability.active_at.is_some() {
+            capability.active_at = Some(when);
+        }
+    }
+}
+
 /// Move the instant one of a cluster's ACCESS ENTRIES was last modified at.
 ///
 /// Same purpose as [`hold_cluster_update`], for the one instant an entry carries that a later
@@ -421,6 +649,7 @@ pub async fn call_as(
 /// [`call_at_host`] so the two cannot read one differently.
 fn answered(response: http::Response<bytes::Bytes>) -> Answer {
     let status = response.status().as_u16();
+    let request_id = named_request(&response);
     let error_type = response
         .headers()
         .get("x-amzn-errortype")
@@ -441,5 +670,6 @@ fn answered(response: http::Response<bytes::Bytes>) -> Answer {
         status,
         error_type,
         body,
+        request_id,
     }
 }

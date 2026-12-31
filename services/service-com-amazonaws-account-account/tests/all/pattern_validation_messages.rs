@@ -2,7 +2,7 @@
 
 //! How Account words a constraint violation, end to end over HTTP.
 //!
-//! Two rules are under test, both in the JSON-Schema voice this service's
+//! Four rules are under test, all in the JSON-Schema voice this service's
 //! validator speaks — a bracketed list of reasons that names neither the member
 //! nor its path, under HTTP 400 `ValidationException`:
 //!
@@ -11,14 +11,23 @@
 //!    `[ECMA 262 regex "<pattern>" does not match input string "<value>"]`;
 //! 2. a request member whose value is longer than its modelled `@length`
 //!    maximum states the subject, its own length and the maximum admitted, as
-//!    `[string "<value>" is too long (length: <len>, maximum allowed: <max>)]`.
+//!    `[string "<value>" is too long (length: <len>, maximum allowed: <max>)]`;
+//! 3. a request member whose value is shorter than its modelled `@length`
+//!    minimum states the subject, its own length and the minimum required, as
+//!    `[string "<value>" is too short (length: <len>, required minimum: <min>)]`;
+//! 4. a request breaking several constraints states every finding inside the one
+//!    pair of brackets, GROUPED BY the schema keyword each finding states
+//!    (`maxLength`, `minLength`, `pattern`, …) rather than by the member it came
+//!    from, and ordered within one keyword by the finding itself — so two
+//!    findings about ONE member are not contiguous when another member's finding
+//!    of the same keyword sorts between them.
 //!
 //! Each rule holds for every so-constrained member of every operation, at any
 //! depth in the input. The tables below are those classes: one row per
 //! constrained member this service models, so the rows differ along the
 //! operation, the member, the bound or expression, the member's depth (top level
 //! and nested) and the form of the offending value (plain, quoted, non-ASCII).
-//! Each row states the expression or the maximum itself rather than importing it
+//! Each row states the expression or the bound itself rather than importing it
 //! from the crate, so an implementation that renders the wrong one cannot make
 //! this test pass.
 //!
@@ -82,6 +91,22 @@ const CONTACT_INFORMATION_CITY_MAX: usize = 50;
 const CONTACT_INFORMATION_POSTAL_CODE_MAX: usize = 20;
 const CONTACT_INFORMATION_COUNTRY_CODE_MAX: usize = 2;
 const NEXT_TOKEN_MAX: usize = 1000;
+
+/// Every `@length` MINIMUM this suite exercises, each from the member's own
+/// modelled constraint: `smithy_query(query="operation", operation="…")` for the
+/// top-level members and `smithy_query(query="shape",
+/// shape="ContactInformation")` for the nested ones. `CountryCode` is the one
+/// member whose minimum is not 1 at the top of a structure, and
+/// `PrimaryEmailAddress` the one whose minimum is neither 1 nor its maximum.
+const ACCOUNT_NAME_MIN: usize = 1;
+const CONTACT_TITLE_MIN: usize = 1;
+const CONTACT_EMAIL_MIN: usize = 1;
+const PRIMARY_EMAIL_MIN: usize = 5;
+const CONTACT_INFORMATION_ADDRESS_LINE_MIN: usize = 1;
+const CONTACT_INFORMATION_CITY_MIN: usize = 1;
+const CONTACT_INFORMATION_COMPANY_NAME_MIN: usize = 1;
+const CONTACT_INFORMATION_STATE_OR_REGION_MIN: usize = 1;
+const CONTACT_INFORMATION_COUNTRY_CODE_MIN: usize = 2;
 
 /// One emulator: a router carrying only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -147,6 +172,12 @@ fn reason(pattern: &str, value: &str) -> String {
 /// the byte count of a multi-byte value cannot pass.
 fn too_long(value: &str, length: usize, max: usize) -> String {
     format!("string \"{value}\" is too long (length: {length}, maximum allowed: {max})")
+}
+
+/// The reason Account states for one `@length` MINIMUM violation, its `length`
+/// stated by the row for the same reason [`too_long`]'s is.
+fn too_short(value: &str, length: usize, min: usize) -> String {
+    format!("string \"{value}\" is too short (length: {length}, required minimum: {min})")
 }
 
 /// The whole `ValidationException.message` for a refusal of `clauses`.
@@ -371,9 +402,9 @@ async fn a_value_inside_the_pattern_is_not_refused() {
 }
 
 /// Two members violating their patterns in one request: the message is the list
-/// of both reasons inside the one pair of brackets. The order is the one the
-/// validating walk finds them in, so each reason is checked for membership and
-/// the whole message against the two orders that list admits.
+/// of both reasons inside the one pair of brackets, ordered within the `pattern`
+/// keyword by the finding itself rather than by the member the walk reached
+/// first.
 #[tokio::test]
 async fn two_pattern_violations_are_listed_in_one_message() {
     let router = emulator();
@@ -397,46 +428,38 @@ async fn two_pattern_violations_are_listed_in_one_message() {
         "case \"two violated patterns\": expected ValidationException, got {:?}",
         answer.body
     );
-    let listed = [
-        bracketed(&[email.clone(), phone.clone()]),
+    assert_eq!(
+        answer.message(),
         bracketed(&[phone, email]),
-    ];
-    assert!(
-        listed.contains(&answer.message().to_string()),
-        "case \"two violated patterns\": expected one of {listed:?}, got {:?}",
+        "case \"two violated patterns\": expected both reasons ordered within the keyword, \
+         got {:?}",
         answer.message()
     );
 }
 
 /// A refusal that is NOT one of the violations this service words itself keeps
-/// the framework's wording: Account has no recorded phrasing for a `@length`
-/// MINIMUM or a value outside an enum, and a value whose echo the framework
-/// already elided carries neither the input string nor its length — so none of
-/// them is dressed in the bracketed JSON-Schema form. The classes that ARE worded
-/// that way are pinned above and in
+/// the framework's wording: Account has no recorded phrasing for a value outside
+/// an enum, and a value whose echo is an ELISION rather than the value itself
+/// carries neither the input string nor a length the constraint counted — so
+/// neither is dressed in the bracketed JSON-Schema form. The classes that ARE
+/// worded that way are pinned above and in
 /// `tests/all/schema_finding_refusal_wording.rs`.
 #[tokio::test]
 async fn other_refusals_are_not_worded_as_pattern_violations() {
     let cases: Vec<(&str, &str, Value)> = vec![
-        (
-            "a value below a length bound",
-            "/putAccountName",
-            json!({"AccountName": ""}),
-        ),
-        (
-            "a value below a nested length bound",
-            "/putContactInformation",
-            contact_information_with("CountryCode", "U"),
-        ),
         (
             "a value outside an enum",
             "/getAlternateContact",
             json!({"AlternateContactType": "MARKETING"}),
         ),
         (
-            "a value whose echo the framework elided",
+            // Past the ceiling on what one message may quote, the value is not
+            // read back at all and the clause is left with the elision the
+            // framework's own walk wrote — a prefix plus the marker naming the
+            // bytes behind it, which is no value a caller sent.
+            "a value whose echo is elided rather than quoted",
             "/listRegions",
-            json!({"NextToken": "t".repeat(NEXT_TOKEN_MAX + 1)}),
+            json!({"NextToken": "t".repeat(64 * 1024)}),
         ),
     ];
 
@@ -612,8 +635,9 @@ async fn a_length_maximum_violation_is_reported_as_the_too_long_reason() {
 }
 
 /// A value that violates a `@pattern` AND a `@length` maximum at once states
-/// both reasons inside the one pair of brackets, in the order the validating
-/// walk found them.
+/// both reasons inside the one pair of brackets, the maximum's finding ahead of
+/// the expression's because `maxLength` is the keyword the findings of one
+/// request are grouped by first.
 #[tokio::test]
 async fn a_pattern_and_a_length_violation_are_listed_in_one_message() {
     let router = emulator();
@@ -634,13 +658,284 @@ async fn a_pattern_and_a_length_violation_are_listed_in_one_message() {
     );
     let pattern = reason(CONTACT_PHONE_PATTERN, &phone);
     let length = too_long(&phone, CONTACT_PHONE_MAX + 1, CONTACT_PHONE_MAX);
-    let listed = [
-        bracketed(&[pattern.clone(), length.clone()]),
+    assert_eq!(
+        answer.message(),
         bracketed(&[length, pattern]),
-    ];
-    assert!(
-        listed.contains(&answer.message().to_string()),
-        "case \"a pattern and a length violation\": expected one of {listed:?}, got {:?}",
+        "case \"a pattern and a length violation\": expected the length finding ahead of the \
+         expression's, got {:?}",
         answer.message()
     );
+}
+
+/// Every `@length`-MINIMUM-constrained member of this service, refused one at a
+/// time: the message is exactly the bracketed too-short reason for the offending
+/// value, its length and the modelled minimum. The same member exactly ON its
+/// minimum is accepted, so each refusal is the bound and not a blanket rejection
+/// of the member.
+#[tokio::test]
+async fn a_length_minimum_violation_is_reported_as_the_too_short_reason() {
+    // (case, uri, how a value becomes a request, the value below the minimum,
+    //  that value's length, the modelled minimum, a value exactly on it)
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(&str, &str, Box<dyn Fn(&str) -> Value>, &str, usize, usize, &str)> = vec![
+        (
+            "the account name",
+            "/putAccountName",
+            Box::new(|value| json!({"AccountName": value})),
+            "",
+            0,
+            ACCOUNT_NAME_MIN,
+            "N",
+        ),
+        (
+            "the alternate contact's title",
+            "/putAlternateContact",
+            Box::new(|value| alternate_contact_with("Title", value)),
+            "",
+            0,
+            CONTACT_TITLE_MIN,
+            "T",
+        ),
+        (
+            // Below its minimum AND outside its expression: the row's assertion
+            // is on the whole message, so the second finding has to be there too.
+            "the alternate contact's email address",
+            "/putAlternateContact",
+            Box::new(|value| alternate_contact_with("EmailAddress", value)),
+            "",
+            0,
+            CONTACT_EMAIL_MIN,
+            "a@b.co",
+        ),
+        (
+            // A minimum that is neither 1 nor the member's maximum, and a value
+            // below it that is not the empty string.
+            "the primary email address of an update",
+            "/startPrimaryEmailUpdate",
+            Box::new(|value| json!({"AccountId": MEMBER_ACCOUNT, "PrimaryEmail": value})),
+            "a@b",
+            3,
+            PRIMARY_EMAIL_MIN,
+            "a@b.co",
+        ),
+        (
+            "the primary contact's nested first address line",
+            "/putContactInformation",
+            Box::new(|value| contact_information_with("AddressLine1", value)),
+            "",
+            0,
+            CONTACT_INFORMATION_ADDRESS_LINE_MIN,
+            "4",
+        ),
+        (
+            // An OPTIONAL nested member: present and empty is refused, which is
+            // a different thing from leaving it out.
+            "the primary contact's nested third address line",
+            "/putContactInformation",
+            Box::new(|value| contact_information_with("AddressLine3", value)),
+            "",
+            0,
+            CONTACT_INFORMATION_ADDRESS_LINE_MIN,
+            "C",
+        ),
+        (
+            "the primary contact's nested city",
+            "/putContactInformation",
+            Box::new(|value| contact_information_with("City", value)),
+            "",
+            0,
+            CONTACT_INFORMATION_CITY_MIN,
+            "S",
+        ),
+        (
+            "the primary contact's nested company name",
+            "/putContactInformation",
+            Box::new(|value| contact_information_with("CompanyName", value)),
+            "",
+            0,
+            CONTACT_INFORMATION_COMPANY_NAME_MIN,
+            "C",
+        ),
+        (
+            "the primary contact's nested state or region",
+            "/putContactInformation",
+            Box::new(|value| contact_information_with("StateOrRegion", value)),
+            "",
+            0,
+            CONTACT_INFORMATION_STATE_OR_REGION_MIN,
+            "WA",
+        ),
+        (
+            // The one modelled minimum above 1: `@length(min: 2, max: 2)`.
+            "the primary contact's nested two-letter country code",
+            "/putContactInformation",
+            Box::new(|value| contact_information_with("CountryCode", value)),
+            "U",
+            1,
+            CONTACT_INFORMATION_COUNTRY_CODE_MIN,
+            "US",
+        ),
+    ];
+
+    let router = emulator();
+    for (case, uri, build, below_min, length, min, at_min) in cases {
+        let answer = call(&router, uri, build(below_min)).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: {uri} must answer 400, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
+            answer.body
+        );
+        let short = too_short(below_min, length, min);
+        assert!(
+            answer.message().starts_with(&format!("[{short}")),
+            "case {case:?}: expected the too-short reason to open the findings, got {:?}",
+            answer.message()
+        );
+
+        // Exactly ON the published minimum: accepted, so the refusal above is
+        // the bound. A stub operation answers 501 here, which is still an
+        // acceptance of the input.
+        let accepted = call(&router, uri, build(at_min)).await;
+        assert_ne!(
+            accepted.status, 400,
+            "case {case:?}: {uri} must not refuse a value on its minimum, got {} with {:?}",
+            accepted.status, accepted.body
+        );
+    }
+}
+
+/// `WebsiteUrl`'s modelled `@length` maximum, from
+/// `smithy_query(query="shape", shape="ContactInformation")`: the largest bound
+/// on a `@sensitive` member of this service, so a value past it is longer than
+/// the framework's own echo of a refused value.
+const CONTACT_INFORMATION_WEBSITE_URL_MAX: usize = 256;
+
+/// A finding quotes the WHOLE value the caller submitted, however long that value
+/// was and whether or not the model marks the member `@sensitive` — the
+/// framework's own echo of a refused value stops well short of these two, so a
+/// clause built from that echo would quote a prefix and a byte count instead.
+#[tokio::test]
+async fn a_finding_quotes_the_whole_submitted_value() {
+    // (case, uri, how a value becomes a request, the offending value, the
+    //  modelled maximum)
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(&str, &str, Box<dyn Fn(&str) -> Value>, String, usize)> = vec![
+        (
+            // `@sensitive`, and one character past its maximum.
+            "the primary contact's nested website",
+            "/putContactInformation",
+            Box::new(|value| contact_information_with("WebsiteUrl", value)),
+            format!(
+                "https://www.example.com/{}",
+                "u".repeat(CONTACT_INFORMATION_WEBSITE_URL_MAX + 1 - "https://www.example.com/".len())
+            ),
+            CONTACT_INFORMATION_WEBSITE_URL_MAX,
+        ),
+        (
+            // NOT `@sensitive`, and far past the framework's echo.
+            "a pagination token",
+            "/listRegions",
+            Box::new(|value| json!({"NextToken": value})),
+            "t".repeat(NEXT_TOKEN_MAX + 1),
+            NEXT_TOKEN_MAX,
+        ),
+    ];
+
+    let router = emulator();
+    for (case, uri, build, value, max) in cases {
+        let answer = call(&router, uri, build(&value)).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: {uri} must answer 400, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.message(),
+            bracketed(&[too_long(&value, value.chars().count(), max)]),
+            "case {case:?}: expected the whole value quoted, got {:?}",
+            answer.message()
+        );
+    }
+}
+
+/// The findings of one request are grouped by the schema KEYWORD each states and
+/// ordered within one keyword by the finding itself, not grouped by the member
+/// they came from: a member that is both too short and outside its expression has
+/// its two findings split apart when another member's expression finding sorts
+/// between them.
+#[tokio::test]
+async fn findings_are_grouped_by_the_schema_keyword_they_state() {
+    // (case, uri, request, the findings in the order the message states them)
+    let cases: Vec<(&str, &str, Value, Vec<String>)> = vec![
+        (
+            "one member below its minimum and outside its expression, another \
+             outside its own",
+            "/putAlternateContact",
+            alternate_contact("", "ring me"),
+            vec![
+                too_short("", 0, CONTACT_EMAIL_MIN),
+                reason(CONTACT_PHONE_PATTERN, "ring me"),
+                reason(EMAIL_ADDRESS_PATTERN, ""),
+            ],
+        ),
+        (
+            "a member past its maximum beside two members outside their expressions",
+            "/putAccountName",
+            json!({
+                "AccountName": "<".repeat(ACCOUNT_NAME_MAX + 1),
+                "AccountId": "abc",
+            }),
+            vec![
+                too_long(
+                    &"<".repeat(ACCOUNT_NAME_MAX + 1),
+                    ACCOUNT_NAME_MAX + 1,
+                    ACCOUNT_NAME_MAX,
+                ),
+                reason(ACCOUNT_NAME_PATTERN, &"<".repeat(ACCOUNT_NAME_MAX + 1)),
+                reason(ACCOUNT_ID_PATTERN, "abc"),
+            ],
+        ),
+        (
+            "a nested member below its minimum beside a nested member outside its \
+             expression",
+            "/putContactInformation",
+            {
+                let mut body = contact_information("1 206 555 0100");
+                body["ContactInformation"]["CompanyName"] = json!("");
+                body
+            },
+            vec![
+                too_short("", 0, CONTACT_INFORMATION_COMPANY_NAME_MIN),
+                reason(CONTACT_INFORMATION_PHONE_PATTERN, "1 206 555 0100"),
+            ],
+        ),
+    ];
+
+    let router = emulator();
+    for (case, uri, request, findings) in cases {
+        let answer = call(&router, uri, request).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: {uri} must answer 400, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.message(),
+            bracketed(&findings),
+            "case {case:?}: expected the findings grouped by keyword, got {:?}",
+            answer.message()
+        );
+    }
 }

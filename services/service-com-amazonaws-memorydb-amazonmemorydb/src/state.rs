@@ -25,11 +25,29 @@ use crate::ops::types::{
 
 /// Where a subnet group places a cluster, read off the service that owns the subnets.
 pub mod subnet_placement;
-pub use subnet_placement::{Placement, StoredSubnet, SubnetPlacement, SubnetRefusal};
+pub use subnet_placement::{
+    different_vpcs_message, Placement, StoredSubnet, SubnetPlacement, SubnetRefusal,
+};
 
 /// Which network types a subnet, and a group of subnets, supports.
 pub mod network_types;
-pub use network_types::{group_network_types, reported_network_types, subnet_network_types};
+pub use network_types::{
+    addressed_now, carries_family, group_network_types, reported_network_types,
+    subnet_network_types, NETWORK_TYPE_DUAL_STACK, NETWORK_TYPE_IPV4, NETWORK_TYPE_IPV6,
+};
+
+/// The VALUE rules a cluster write judges its request by, before it resolves anything that
+/// request points at.
+pub mod cluster_input_rules;
+pub use cluster_input_rules::{
+    current_network_types, ip_discovery_rejection, maintenance_window_format_rejection,
+    maintenance_window_span, network_type_families, parameter_group_engine_rejection,
+    parameter_group_family_engine, snapshot_retention_limit_rejection,
+    snapshot_window_format_rejection, snapshot_window_span, sns_topic_arn_rejection,
+    subnet_network_type_rejection, window_overlap_rejection, MAINTENANCE_WINDOW_FORMAT_MESSAGE,
+    MAX_SNAPSHOT_RETENTION_LIMIT, MIN_SNAPSHOT_RETENTION_LIMIT, SNAPSHOT_WINDOW_FORMAT_MESSAGE,
+    SNS_TOPIC_ARN_INVALID_MESSAGE, WINDOWS_OVERLAP_MESSAGE,
+};
 
 /// The snapshots a cluster's copies are kept as, and what one captures of its source.
 pub mod snapshots;
@@ -115,11 +133,15 @@ pub const MAX_USERS_PER_ACL: usize = 100;
 
 /// The most tags one resource may carry.
 ///
-/// `TagList` is `@length(min: 0, max: 200)` and is the shape `ListTags` reports a
-/// resource's whole tag set in, so a resource can never hold more than that many tags;
-/// `TagResource` answers a merge that would exceed it with the modelled
-/// `TagQuotaPerResourceExceeded`.
-pub const MAX_TAGS_PER_RESOURCE: usize = 200;
+/// The SERVICE QUOTA, which the model does not express: `TagList` is
+/// `@length(min: 0, max: 200)` — the longest list one REQUEST may carry — while
+/// MemoryDB's documented tag restrictions ("Tagging your MemoryDB resources", Tag
+/// restrictions) allow 50 tags per resource. So the count is a rule of this service
+/// rather than of the boundary validator, and EVERY path that puts tags on a resource —
+/// each create that accepts `Tags`, and `TagResource`'s merge — refuses a resource that
+/// would end up above it with the modelled `TagQuotaPerResourceExceeded`
+/// ([`tag_quota_rejection`]).
+pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
 /// The shortest password MemoryDB accepts for a user, from the password requirements
 /// AWS documents for RBAC users ("Authenticating users with Access Control Lists"):
@@ -529,6 +551,36 @@ pub const ENGINE_VERSIONS: &[EngineVersion] = &[
 pub const ENGINE_REDIS: &str = "redis";
 pub const ENGINE_VALKEY: &str = "valkey";
 
+/// The engine a cluster created WITHOUT `Engine` runs: the newest engine line this
+/// service's catalog publishes ([`ENGINE_VERSIONS`]).
+pub fn default_engine() -> &'static str {
+    ENGINE_VERSIONS
+        .last()
+        .map(|line| line.engine)
+        .unwrap_or(ENGINE_VALKEY)
+}
+
+/// The DEFAULT release of `engine`: the one entry of the catalog
+/// [`EngineVersion::is_engine_default`] names, which is both the version
+/// `DescribeEngineVersions$DefaultOnly` reports for that engine and the version a cluster
+/// created without `EngineVersion` runs. `None` for an engine the catalog does not
+/// publish.
+pub fn default_engine_line(engine: &str) -> Option<EngineVersion> {
+    ENGINE_VERSIONS
+        .iter()
+        .copied()
+        .find(|line| line.engine == engine && line.is_engine_default())
+}
+
+/// The parameter group family the release `engine_version` of `engine` belongs to, or
+/// `None` when the catalog publishes no such release.
+pub fn engine_version_family(engine: &str, engine_version: &str) -> Option<String> {
+    ENGINE_VERSIONS
+        .iter()
+        .find(|line| line.engine == engine && line.version() == engine_version)
+        .map(EngineVersion::parameter_group_family)
+}
+
 /// The prefix every MemoryDB parameter group family carries, in front of the engine name
 /// and its major version (`memorydb_redis7`, `memorydb_valkey7`).
 const PARAMETER_GROUP_FAMILY_PREFIX: &str = "memorydb_";
@@ -586,10 +638,26 @@ impl EngineVersion {
     /// Whether this is the DEFAULT version of its parameter group family: the greatest
     /// minor version the catalog publishes for this engine and major version. Default-ness
     /// is a property of the family (the engine defaults a parameter group inherits), not
-    /// of one request, so `DescribeEngineVersions$DefaultOnly` narrows to these.
+    /// of one request, so `DescribeEngineVersions$DefaultOnly` narrows to these when the
+    /// request pinned a major version — an engine and major version COMBINATION, which is
+    /// the second scope that member's documentation names.
     pub fn is_family_default(&self) -> bool {
         !ENGINE_VERSIONS.iter().any(|other| {
             other.engine == self.engine && other.major == self.major && other.minor > self.minor
+        })
+    }
+
+    /// Whether this is the DEFAULT version of its ENGINE: the greatest release the catalog
+    /// publishes for that engine, over every major version of it.
+    ///
+    /// An engine has exactly ONE default version — the version a cluster created without
+    /// `EngineVersion` runs, and the version whose family carries the default parameter
+    /// group that cluster is given — so this is what
+    /// `DescribeEngineVersions$DefaultOnly` narrows to for a request that pinned no major
+    /// version ("only the default version of the specified engine … is to be returned").
+    pub fn is_engine_default(&self) -> bool {
+        !ENGINE_VERSIONS.iter().any(|other| {
+            other.engine == self.engine && (other.major, other.minor) > (self.major, self.minor)
         })
     }
 
@@ -1800,6 +1868,56 @@ pub const MIN_ENGINE_VERSION_PASSWORD_AUTH: &str = "6.2";
 /// running an older engine.
 pub const MIN_ENGINE_VERSION_IAM_AUTH: &str = "7.0";
 
+/// The engine version a user whose access string narrows a key pattern to READ-only or
+/// WRITE-only access reports as `MinimumEngineVersion`.
+///
+/// The engine's key-permission selectors (`%R~`, `%W~`) arrived with the 7.0 ACL syntax,
+/// so an engine older than that cannot apply such a rule list and the user — with every
+/// ACL holding it — requires this version.
+pub const MIN_ENGINE_VERSION_KEY_PERMISSIONS: &str = "7.0";
+
+/// Which of two engine versions this service publishes is the GREATER, compared on its
+/// numeric `<major>.<minor>` parts rather than as text (so a future `10.0` is above
+/// `8.0`). A token that does not parse counts as the lowest, since it names no release.
+///
+/// One rule for every `MinimumEngineVersion` this service derives: a user's requirement
+/// is the greatest of the requirements its stored facts carry, and an ACL's is the
+/// greatest of its members'.
+pub fn higher_engine_version<'a>(left: &'a str, right: &'a str) -> &'a str {
+    let parts = |version: &str| -> (u32, u32) {
+        let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+        (
+            major.parse().unwrap_or_default(),
+            minor.parse().unwrap_or_default(),
+        )
+    };
+    if parts(right) > parts(left) {
+        right
+    } else {
+        left
+    }
+}
+
+/// The engine version `access_string` requires: the key-permission selectors of the
+/// engine's ACL syntax need [`MIN_ENGINE_VERSION_KEY_PERMISSIONS`], while a rule list of
+/// plain key patterns is applied by every engine this service runs.
+///
+/// Read off the rule list the WRITE supplied, which is why each write path records it
+/// (`StoredUser::access_string_engine_version`): the canonical form stores the plain
+/// pattern for a selector that permits exactly what one does
+/// ([`normalise_access_string`]), while the user still needed an engine that could read
+/// the rule list it was given.
+pub fn access_string_minimum_engine_version(access_string: &str) -> &'static str {
+    let uses_selector = access_string
+        .split_whitespace()
+        .any(|rule| key_rule_selector(rule).is_some());
+    if uses_selector {
+        MIN_ENGINE_VERSION_KEY_PERMISSIONS
+    } else {
+        MIN_ENGINE_VERSION_PASSWORD_AUTH
+    }
+}
+
 /// The description MemoryDB gives a parameter group created without one: a single
 /// space, which is what the service reports for `ParameterGroup$Description` when the
 /// `CreateParameterGroup` request omits the optional member, rather than no member at
@@ -2053,6 +2171,12 @@ impl ComAmazonawsMemorydbAmazonmemorydbState {
                 name: DEFAULT_USER_NAME.to_string(),
                 status: user_status::ACTIVE.to_string(),
                 access_string: DEFAULT_USER_ACCESS_STRING.to_string(),
+                // The engine release that access string needs, through the one rule every
+                // write path reads it with.
+                access_string_engine_version: access_string_minimum_engine_version(
+                    DEFAULT_USER_ACCESS_STRING,
+                )
+                .to_string(),
                 authentication_type: NO_PASSWORD_AUTHENTICATION.to_string(),
                 password_count: None,
                 // The account's own user authenticates without a password, so it holds no
@@ -2110,16 +2234,14 @@ impl ComAmazonawsMemorydbAmazonmemorydbState {
     /// DERIVED from the stored users, exactly as `ACL$Clusters` is derived from the
     /// clusters, so the version an ACL reports follows every membership change and
     /// cannot disagree with what its members report.
-    pub fn acl_minimum_engine_version(&self, user_names: &[String]) -> &'static str {
-        if user_names
+    pub fn acl_minimum_engine_version(&self, user_names: &[String]) -> String {
+        user_names
             .iter()
             .filter_map(|name| self.users.get(name))
-            .any(|user| user.minimum_engine_version() == MIN_ENGINE_VERSION_IAM_AUTH)
-        {
-            MIN_ENGINE_VERSION_IAM_AUTH
-        } else {
-            MIN_ENGINE_VERSION_PASSWORD_AUTH
-        }
+            .fold(MIN_ENGINE_VERSION_PASSWORD_AUTH, |highest, user| {
+                higher_engine_version(highest, user.minimum_engine_version())
+            })
+            .to_string()
     }
 
     /// The names of the clusters currently referencing `acl_name`, in name order —
@@ -2531,6 +2653,15 @@ pub struct StoredUser {
     pub name: String,
     pub status: String,
     pub access_string: String,
+    /// The engine release the access string the LAST WRITE gave this user requires, from
+    /// [`access_string_minimum_engine_version`].
+    ///
+    /// Recorded at the write rather than read back off [`Self::access_string`], because
+    /// the canonical form stores the plain key pattern for a selector that permits
+    /// exactly what one does ([`normalise_access_string`]) while the user still needed an
+    /// engine that could read the rule list it was given. Every write path of the access
+    /// string sets it, so the two cannot disagree about what the user was asked to be.
+    pub access_string_engine_version: String,
     /// `Authentication$Type`, one of [`AUTHENTICATION_TYPE_VALUES`].
     ///
     /// [`AUTHENTICATION_TYPE_VALUES`]: crate::ops::types::AUTHENTICATION_TYPE_VALUES
@@ -2557,16 +2688,20 @@ pub struct StoredUser {
 
 impl StoredUser {
     /// `User$MinimumEngineVersion` — "The minimum engine version supported for the
-    /// user": the earliest engine version whose RBAC supports how this user
-    /// authenticates. IAM authentication arrived with
+    /// user": the earliest engine version whose RBAC supports everything this user is.
+    ///
+    /// The GREATEST of the requirements its stored facts carry, because an engine has to
+    /// support all of them: how it authenticates (IAM authentication arrived with
     /// [`MIN_ENGINE_VERSION_IAM_AUTH`]; a password or password-less user works from
-    /// [`MIN_ENGINE_VERSION_PASSWORD_AUTH`] on.
-    pub fn minimum_engine_version(&self) -> &'static str {
-        if self.authentication_type == input_authentication_type::IAM {
+    /// [`MIN_ENGINE_VERSION_PASSWORD_AUTH`] on) and the access string the last write gave
+    /// it ([`StoredUser::access_string_engine_version`]).
+    pub fn minimum_engine_version(&self) -> &str {
+        let by_authentication = if self.authentication_type == input_authentication_type::IAM {
             MIN_ENGINE_VERSION_IAM_AUTH
         } else {
             MIN_ENGINE_VERSION_PASSWORD_AUTH
-        }
+        };
+        higher_engine_version(by_authentication, &self.access_string_engine_version)
     }
 
     /// The modelled `User` for this stored user. `acl_names` is the derived membership
@@ -2609,13 +2744,21 @@ impl StoredCluster {
         }
     }
 
+    /// The `default.<family>` parameter group of the engine release this cluster runs:
+    /// the group `CreateCluster` gives a cluster that names none, which is a group this
+    /// store itself holds (`ensure_builtins`). `None` when the cluster carries no engine
+    /// or no release the catalog publishes, since there is then no family to name.
+    pub fn default_parameter_group_name(&self) -> Option<String> {
+        let family = engine_version_family(self.engine.as_deref()?, self.engine_version.as_deref()?)?;
+        Some(default_parameter_group_name(&family))
+    }
+
     /// The modelled `Cluster` for this stored cluster.
     ///
     /// `DescribeClusters$ShowShardDetails` is "An optional flag that can be included
     /// in the request to retrieve information about the individual shard(s)", so
     /// `Shards` is populated only when the caller asked for it.
-    pub fn to_api(&self, show_shard_details: bool) -> Cluster {
-        Cluster {
+    pub fn to_api(&self, show_shard_details: bool) -> Cluster {        Cluster {
             name: Some(self.name.clone()),
             description: self.description.clone(),
             status: Some(self.status.clone()),
@@ -2640,7 +2783,14 @@ impl StoredCluster {
             engine: self.engine.clone(),
             engine_version: self.engine_version.clone(),
             engine_patch_version: None,
-            parameter_group_name: self.parameter_group_name.clone(),
+            // A cluster created without a `ParameterGroupName` runs the `default.<family>`
+            // group of the engine release it runs ([`Self::default_parameter_group_name`]),
+            // so the group it reports is DERIVED from the engine and release it was stored
+            // with rather than being absent.
+            parameter_group_name: self
+                .parameter_group_name
+                .clone()
+                .or_else(|| self.default_parameter_group_name()),
             // Left ABSENT deliberately: `ParameterGroupStatus` has its own vocabulary
             // (a parameter group is in sync with the cluster, or being applied to it),
             // and nothing tracks the application of a parameter group to a cluster —
@@ -3045,6 +3195,26 @@ const IDENTIFIER_RULE_CLAUSES: &str = "must begin with a letter; must contain on
                                        not end with a hyphen or contain two \
                                        consecutive hyphens.";
 
+/// Why `name` cannot name a parameter group a caller may ASK ABOUT, or `None` when it
+/// can.
+///
+/// The identifier rule of [`resource_name_rejection`], with one carve-out: the groups
+/// MemoryDB itself provides are named `default.<family>`
+/// ([`DEFAULT_PARAMETER_GROUP_PREFIX`]), which no spelling rule admits, and a caller must
+/// still be able to read them — so a name the SERVICE minted is addressable while every
+/// other name is held to the rule a `CreateParameterGroup` would hold it to, BEFORE the
+/// lookup, so a name no parameter group can ever carry is refused as the value it is
+/// rather than reported as a group that happens to be missing. The caller maps the
+/// refusal onto its own modelled `InvalidParameterValueException`.
+pub fn parameter_group_name_rejection(kind: ResourceKind, name: &str) -> Option<String> {
+    // The carve-out is about WHICH resource the name belongs to, and a MemoryDB name is a
+    // case-insensitive identifier, so the prefix is matched on the folded spelling.
+    if fold_name(name).starts_with(DEFAULT_PARAMETER_GROUP_PREFIX) {
+        return resource_name_length_rejection(kind, name);
+    }
+    resource_name_rejection(kind, name)
+}
+
 /// The message a create's already-exists refusal carries, built from the kind of
 /// resource and the FOLDED name the request named.
 ///
@@ -3215,12 +3385,34 @@ fn key_rule_pattern(rule: &str) -> Option<&str> {
     if let Some(pattern) = rule.strip_prefix('~') {
         return Some(pattern);
     }
+    key_rule_selector(rule).map(|(_, pattern)| pattern)
+}
+
+/// What a key rule's SELECTOR narrows the keys its pattern matches to.
+///
+/// The engine writes the selector in front of the pattern (`%R~`, `%W~`, `%RW~`); a key
+/// rule without one is the plain pattern, which already grants both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyAccess {
+    Read,
+    Write,
+    /// Read AND write, which is exactly what a plain key pattern grants — see
+    /// [`normalise_access_string`].
+    ReadWrite,
+}
+
+/// The access and the pattern of a key rule that carries a SELECTOR, or `None` when
+/// `rule` is not one (a plain key pattern, another rule of the syntax, or a selector the
+/// engine does not define).
+fn key_rule_selector(rule: &str) -> Option<(KeyAccess, &str)> {
     let (access, pattern) = rule.strip_prefix('%')?.split_once('~')?;
-    matches!(
-        access.to_ascii_uppercase().as_str(),
-        "R" | "W" | "RW" | "WR"
-    )
-    .then_some(pattern)
+    let access = match access.to_ascii_uppercase().as_str() {
+        "R" => KeyAccess::Read,
+        "W" => KeyAccess::Write,
+        "RW" | "WR" => KeyAccess::ReadWrite,
+        _ => return None,
+    };
+    Some((access, pattern))
 }
 
 /// Whether `selector` names a command set a command rule can grant or revoke: a command
@@ -3267,15 +3459,24 @@ fn is_engine_word(word: &str) -> bool {
 /// none. So `on ~* +@read` is stored and reported as `on ~* resetchannels -@all +@read`,
 /// while a string that already states its channels and opens its commands with a
 /// full-set rule (`on ~* &* +@all`) is returned as given.
+///
+/// Each RULE is canonical too: a key rule whose selector grants both read and write
+/// (`%RW~<pattern>`) permits exactly what the plain pattern permits, so the service
+/// stores the plain form — `%RW~cart:*` is stored and reported as `~cart:*`. The
+/// selectors that narrow the access (`%R~`, `%W~`) grant less than the plain pattern and
+/// are kept as the caller wrote them.
 pub fn normalise_access_string(access_string: &str) -> String {
-    let rules: Vec<&str> = access_string.split_whitespace().collect();
+    let rules: Vec<String> = access_string
+        .split_whitespace()
+        .map(canonical_access_rule)
+        .collect();
     // Where the command section starts — the end of the string when it names no command
     // rule at all, which is where both defaults then go.
     let commands_at = rules
         .iter()
         .position(|rule| is_command_rule(rule))
         .unwrap_or(rules.len());
-    let mut canonical: Vec<&str> = rules[..commands_at].to_vec();
+    let mut canonical: Vec<&str> = rules[..commands_at].iter().map(String::as_str).collect();
     if !rules.iter().any(|rule| is_channel_rule(rule)) {
         canonical.push(DEFAULT_CHANNEL_RULE);
     }
@@ -3287,8 +3488,18 @@ pub fn normalise_access_string(access_string: &str) -> String {
     {
         canonical.push(DEFAULT_COMMAND_RULE);
     }
-    canonical.extend_from_slice(&rules[commands_at..]);
+    canonical.extend(rules[commands_at..].iter().map(String::as_str));
     canonical.join(" ")
+}
+
+/// The canonical spelling of ONE rule of an access string: a key rule whose selector
+/// grants both read and write is the plain key pattern, every other rule is what the
+/// caller wrote.
+fn canonical_access_rule(rule: &str) -> String {
+    match key_rule_selector(rule) {
+        Some((KeyAccess::ReadWrite, pattern)) => format!("~{pattern}"),
+        _ => rule.to_string(),
+    }
 }
 
 /// Whether one ACL rule states the pub/sub channel permission: a channel pattern
@@ -3386,46 +3597,22 @@ pub fn description_rejection(description: Option<&str>) -> Option<String> {
 /// maintenance window is a 60 minute period."
 pub const MIN_MAINTENANCE_WINDOW_MINUTES: i64 = 60;
 
-/// How many minutes the weekly maintenance window `window` spans, or `None` when it is not a
-/// window at all.
-///
-/// A window is written `ddd:hh24:mi-ddd:hh24:mi` in UTC, the days being the ones the model
-/// lists (`sun mon tue wed thu fri sat`), and it may WRAP the week — `sat:23:00-sun:01:00` is
-/// two hours — so the span is taken modulo the week.
-fn maintenance_window_minutes(window: &str) -> Option<i64> {
-    const DAYS: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-    const MINUTES_PER_WEEK: i64 = 7 * 24 * 60;
-    let minute_of_week = |point: &str| -> Option<i64> {
-        let mut parts = point.split(':');
-        let day = parts.next()?.to_ascii_lowercase();
-        let hour = parts.next()?.parse::<i64>().ok()?;
-        let minute = parts.next()?.parse::<i64>().ok()?;
-        if parts.next().is_some() || !(0..24).contains(&hour) || !(0..60).contains(&minute) {
-            return None;
-        }
-        let day = DAYS.iter().position(|named| *named == day)?;
-        let day = i64::try_from(day).ok()?;
-        Some(day * 24 * 60 + hour * 60 + minute)
-    };
-    let (start, end) = window.split_once('-')?;
-    let (start, end) = (minute_of_week(start)?, minute_of_week(end)?);
-    Some(match end >= start {
-        true => end - start,
-        false => MINUTES_PER_WEEK - start + end,
-    })
-}
-
 /// Why `window` cannot be a cluster's maintenance window, or `None` when it can (and when the
 /// request carried none at all).
 ///
-/// The one rule a window is judged by here is its LENGTH: a window shorter than
-/// [`MIN_MAINTENANCE_WINDOW_MINUTES`] is a value the service does not accept, so neither the
-/// create that sets one nor the update that replaces one may store it — and the cluster keeps
-/// the window it had. The caller maps the sentence onto its modelled
-/// `InvalidParameterValueException` (HTTP 400).
+/// Two rules, in the order the service applies them. FIRST the form: a value that is not a
+/// range of two `ddd:hh24:mi` points names no span at all
+/// ([`maintenance_window_format_rejection`]). THEN the length: a window shorter than
+/// [`MIN_MAINTENANCE_WINDOW_MINUTES`] is a span the service does not accept. Neither the
+/// create that sets a window nor the update that replaces one may store a value either rule
+/// refuses — and the cluster keeps the window it had. The caller maps the sentence onto its
+/// modelled `InvalidParameterValueException` (HTTP 400).
 pub fn maintenance_window_rejection(window: Option<&str>) -> Option<String> {
-    let spans = maintenance_window_minutes(window?)?;
-    (spans < MIN_MAINTENANCE_WINDOW_MINUTES).then(|| {
+    if let Some(message) = maintenance_window_format_rejection(window) {
+        return Some(message);
+    }
+    let span = maintenance_window_span(window?)?;
+    (span.minutes < MIN_MAINTENANCE_WINDOW_MINUTES).then(|| {
         format!("Maintenance window must be at least {MIN_MAINTENANCE_WINDOW_MINUTES} minutes.")
     })
 }
@@ -3962,6 +4149,34 @@ pub fn tags_rejection(tags: Option<&Vec<Tag>>) -> Option<String> {
     tags?
         .iter()
         .find_map(|tag| tag_key_rejection(tag.key.as_deref().unwrap_or_default()))
+}
+
+/// The sentence the modelled `TagQuotaPerResourceExceeded` carries.
+///
+/// Fixed text: the service states the quota was exceeded and names neither the resource
+/// nor the count, so every path that enforces [`MAX_TAGS_PER_RESOURCE`] states it in
+/// exactly these words.
+pub const TAG_QUOTA_EXCEEDED_MESSAGE: &str = "You have exceeded the number of tags per resource.";
+
+/// Why a resource that would end up carrying `tag_count` tags breaks the per-resource
+/// tag quota, or `None` when it fits.
+///
+/// Read by every path that puts tags on a resource — each create that accepts `Tags` and
+/// `TagResource` — on the tag set the call would LEAVE on the resource, so re-writing a
+/// key the resource already carries is no breach while adding a new one past the quota
+/// is. The caller maps the refusal onto its modelled `TagQuotaPerResourceExceeded`.
+pub fn tag_quota_rejection(tag_count: usize) -> Option<String> {
+    (tag_count > MAX_TAGS_PER_RESOURCE).then(|| TAG_QUOTA_EXCEEDED_MESSAGE.to_string())
+}
+
+/// Why the `Tags` a create carries break the per-resource tag quota, or `None` when they
+/// fit.
+///
+/// A create's resource starts with no tags, so the set it would be left with is the
+/// request's own — counted by DISTINCT key, exactly as [`tag_map`] stores it, since a
+/// request repeating a key leaves one tag.
+pub fn created_tags_quota_rejection(tags: Option<&Vec<Tag>>) -> Option<String> {
+    tag_quota_rejection(tag_map(tags).len())
 }
 
 /// The tags of a request's `Tags` member, for the by-ARN tag store.

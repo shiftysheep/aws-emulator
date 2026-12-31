@@ -1233,6 +1233,13 @@ pub(super) const ONE_ARGUMENT_ONLY: &str = "only a single argument is allowed.";
 pub(super) const FORMAT_PLACEHOLDER_COUNT: &str =
     "number of arguments do not match the occurrences of {}.";
 
+/// What a `States.Format` call whose TEMPLATE leaves a placeholder unclosed reports:
+/// RECORDED text, word for word, and a FIXED sentence — the template is the caller's own
+/// and the invocation is already named by the diagnosis this detail follows
+/// ([`intrinsic_failure`]), so the sentence states the rule rather than the text.
+pub(super) const FORMAT_TEMPLATE_UNCLOSED: &str =
+    "Invalid template in States.Format: matching '}' not found for '{'.";
+
 /// The detail an intrinsic function that FAILED on its arguments reports: the
 /// invocation, and the error the function itself raised.
 ///
@@ -2489,6 +2496,27 @@ impl Failure {
         errors_match(entry, self.name()) || errors_match_any(entry, self.also_answers)
     }
 
+    /// [`Failure::matched_by`] for a failure whose error name the REQUEST supplied rather
+    /// than this service observing what it names: the fallback wildcard a task's work
+    /// reports under answers for it whatever the name says, since no work ran and no
+    /// clock closed for this failure at all ([`errors_match_named`]).
+    fn matched_by_mocked(&self, entry: &Map<String, Value>) -> bool {
+        errors_match_named(entry, self.name())
+            || self
+                .also_answers
+                .iter()
+                .any(|name| errors_match_named(entry, name))
+    }
+
+    /// Whether `entry` names this failure, matched as a failure the service observed or
+    /// as one a request NAMED ([`Failure::matched_by_mocked`]).
+    fn matched_by_reported(&self, entry: &Map<String, Value>, named_by_request: bool) -> bool {
+        match named_by_request {
+            true => self.matched_by_mocked(entry),
+            false => self.matched_by(entry),
+        }
+    }
+
     /// The `{Error, Cause}` document a `Catch` hands to the state it transitions to.
     ///
     /// "When a state reports an error and it matches a catcher, the state's output is the
@@ -2923,7 +2951,7 @@ pub fn validate_single_state_with(
     // one name: the order its members are written in is read off that document at the
     // position the walk judges it at, so what is reported about it follows the request
     // rather than the parse's sorting of the names.
-    let mut found = Diagnosis::until_first_error()
+    let mut found = Diagnosis::errors_only()
         .with_variables(given)
         .ordered_by(MemberOrder::within(&inside_the_single_state(), definition));
     diagnose_machine(
@@ -2937,14 +2965,23 @@ pub fn validate_single_state_with(
         Outer::Nothing,
         &mut found,
     );
-    match found.diagnostics.iter().find(|found| found.is_error()) {
-        // The diagnostic AS THE WALK WORDED IT: the code, the detail and the position
-        // inside the machine the state was declared in ([`Diagnostic::stated`]) — the
-        // same subject a definition carrying that state under that name is refused
-        // with, so a client parses a refusal of one state and a refusal of a whole
-        // definition the same way, down to the `/States/<name>` position.
-        Some(found) => Err(SingleStateRejection::Diagnostic(found.stated())),
-        None => Ok(()),
+    // EVERY error the state carries, each as the walk worded it: the code, the detail
+    // and the position inside the machine the state was declared in
+    // ([`Diagnostic::stated`]), joined exactly as a refusal of a whole definition joins
+    // its subjects — so a client fixing a state under test is told all of them rather
+    // than one per attempt, and a refusal of one state and a refusal of a definition
+    // carrying that state read the same, down to the `/States/<name>` position.
+    let stated: Vec<String> = found
+        .diagnostics
+        .iter()
+        .filter(|found| found.is_error())
+        .map(Diagnostic::stated)
+        .collect();
+    match stated.is_empty() {
+        true => Ok(()),
+        false => Err(SingleStateRejection::Diagnostic(
+            stated.join(SUBJECT_SEPARATOR),
+        )),
     }
 }
 
@@ -3017,6 +3054,44 @@ pub fn is_variable_name(name: &str) -> bool {
         && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
         && !RESERVED_TERMS.contains(&name)
 }
+
+/// Whether `name` is one of the terms the language RESERVES ([`RESERVED_TERMS`]): a name
+/// spelled as a variable is, and bound by the service rather than by anything a state
+/// assigns.
+///
+/// Told apart from the names [`is_variable_name`] refuses for their CHARACTERS: a
+/// reserved term is a well-formed name that is already taken, so what is wrong with
+/// assigning to one is not how it is written.
+#[must_use]
+pub fn is_reserved_variable_name(name: &str) -> bool {
+    RESERVED_TERMS.contains(&name)
+}
+
+/// `name` as an expression READS it: the sigil a term is referenced through, followed by
+/// the name itself.
+///
+/// What a sentence about a reserved term states, because that is how the language spells
+/// the term a definition may not assign to (`$states`), whatever the key the assignment
+/// was written under says.
+#[must_use]
+pub fn read_as_a_term(name: &str) -> String {
+    format!("{TERM_SIGIL}{name}")
+}
+
+/// The term a key NAMES: the key without the sigil a term is read through, where it was
+/// written with one.
+///
+/// The inverse of [`read_as_a_term`]: a definition naming a term as a key may write it
+/// either way, and both name the same term, so what is judged against the reserved terms
+/// is the name itself.
+#[must_use]
+pub fn term_named(key: &str) -> &str {
+    key.strip_prefix(TERM_SIGIL).unwrap_or(key)
+}
+
+/// The mark the Amazon States Language reads a term through, in both of its query
+/// languages: a JSONata expression's `$name` and a JSONPath reference's `$`.
+const TERM_SIGIL: char = '$';
 
 /// The variables each state of `definition` references, keyed by state name.
 ///
@@ -4735,211 +4810,6 @@ pub(super) fn named_state(kind: &str, name: &str) -> String {
     match name.is_empty() {
         true => SINGLE_STATE_LABEL.to_string(),
         false => format!("{kind} '{name}'"),
-    }
-}
-
-/// `TestExecutionStatus`' `SUCCEEDED`: the state's work produced an output
-/// (`smithy_query(query="shape",shape="TestExecutionStatus")` -> `CAUGHT_ERROR |
-/// FAILED | RETRIABLE | SUCCEEDED`).
-pub const TEST_STATUS_SUCCEEDED: &str = "SUCCEEDED";
-
-/// `TestExecutionStatus`' `FAILED`: the state failed, and neither a `Retry` nor a
-/// `Catch` of its own answers for the error it failed with.
-pub const TEST_STATUS_FAILED: &str = "FAILED";
-
-/// `TestExecutionStatus`' `RETRIABLE`: the state failed with an error one of its
-/// `Retry` retriers matches and still has attempts left for, so the state machine
-/// would re-run it.
-pub const TEST_STATUS_RETRIABLE: &str = "RETRIABLE";
-
-/// `TestExecutionStatus`' `CAUGHT_ERROR`: the state failed and one of its `Catch`
-/// catchers took the failure over, so the execution continues at that catcher's
-/// `Next` with the error output.
-pub const TEST_STATUS_CAUGHT_ERROR: &str = "CAUGHT_ERROR";
-
-/// The `Retry` position a failure no retrier of the state answers for reports: the
-/// first one, which is the position every state's `Retry` numbering starts at.
-///
-/// RECORDED: the answer to a state whose failure a `Catch` took over carries this
-/// member beside the catcher's own position even where no retrier of the state matched
-/// the error, so it is reported rather than left out.
-/// `InspectionErrorDetails$retryIndex` is "the array index of the Retry which handled
-/// the exception", bounded at a minimum of zero by the model
-/// (`smithy_query(query="shape",shape="InspectionErrorDetails")`), which is the
-/// position named here.
-const NO_RETRIER_INDEX: i32 = 0;
-
-/// The state types whose `Parameters` member is a payload template over the state's
-/// effective INPUT (see [`executable_members`]); the other types declare no such
-/// member, so no `afterParameters` stage exists for them.
-const TEMPLATED_STATE_TYPES: &[&str] = &["Map", "Parallel", "Pass", "Task"];
-
-/// The state types whose `ResultSelector` member is a payload template over the
-/// state's raw RESULT. `Pass` is absent: the Amazon States Language gives it a
-/// `Result`, not a `ResultSelector`.
-const SELECTOR_STATE_TYPES: &[&str] = &["Map", "Parallel", "Task"];
-
-/// The state types whose own work is an INVOCATION — a service integration, an
-/// iteration over items, a set of branches — rather than a function of the state's
-/// data alone.
-///
-/// "TestState only supports the following when a mock is specified: Activity tasks,
-/// .sync or .waitForTaskToken service integration patterns, Parallel, or Map states":
-/// a state of one of these types is tested through its mocked outcome, and the
-/// operation refuses to test a `Map` or a `Parallel` without one.
-pub const INVOKING_STATE_TYPES: &[&str] = &["Map", "Parallel", "Task"];
-
-/// A mocked outcome for the state under test: "A JSON object that contains a mocked
-/// `result` or `errorOutput`", which stands in for the invocation the state would
-/// otherwise make. Nothing is invoked for a mocked state; what the mock names IS the
-/// state's result or failure, and the state's own data flow is applied to it.
-#[derive(Debug, Clone)]
-pub enum Mock {
-    /// `mock.result`: "A JSON string containing the mocked result of the state
-    /// invocation."
-    Result(Value),
-    /// `mock.errorOutput`: "the mocked response is returned as a JSON object that
-    /// contains an `error` and `cause` field."
-    Error(Failure),
-}
-
-/// What `TestState` reports about one state's data processing: the document the state
-/// carried after each filter of the Amazon States Language's data flow.
-///
-/// A stage a state has no member for is left unreported rather than repeated, and the
-/// result-side stages exist only for a state that produces a result of its own.
-#[derive(Debug, Clone, Default)]
-pub struct Inspection {
-    /// "The raw state input", as the caller wrote it.
-    pub input: Option<String>,
-    /// "The input after Step Functions applies the InputPath filter."
-    pub after_input_path: Option<String>,
-    /// "The effective input after Step Functions applies the Parameters filter."
-    pub after_parameters: Option<String>,
-    /// "The input after Step Functions applies an Arguments filter. This event will
-    /// only be present when QueryLanguage for the state machine or individual states
-    /// is set to JSONata" — the JSONata-mode member the other language's
-    /// `afterParameters` corresponds to.
-    pub after_arguments: Option<String>,
-    /// "JSON string that contains the set of workflow variables after execution of
-    /// the state", for a state that assigned any: the `Assign` of a JSONata state is
-    /// what writes them.
-    pub variables: Option<String>,
-    /// "The state's raw result."
-    pub result: Option<String>,
-    /// "The effective result after Step Functions applies the ResultSelector filter."
-    pub after_result_selector: Option<String>,
-    /// "The effective result combined with the raw state input after Step Functions
-    /// applies the ResultPath filter."
-    pub after_result_path: Option<String>,
-    /// "The effective input after the ItemsPath filter is applied. Not populated when
-    /// the QueryLanguage is JSONata."
-    pub after_items_path: Option<String>,
-    /// "An array containing the inputs for each Map iteration, transformed by the
-    /// ItemSelector specified in a Map state."
-    pub after_item_selector: Option<String>,
-    /// "The effective input after the ItemBatcher filter is applied in a Map state",
-    /// for a state that declares one: the batches its iterations are handed.
-    pub after_item_batcher: Option<String>,
-    /// "The effective input after the ItemsPointer filter is applied in a Map state",
-    /// for a state whose `ItemReader` declares one: the array that pointer selected
-    /// inside the document its dataset is.
-    pub after_items_pointer: Option<String>,
-    /// "The max concurrency of the Map state", as the state resolved it, for a state
-    /// that declares the bound.
-    pub max_concurrency: Option<i32>,
-    /// "The tolerated failure threshold for a Map state as defined in number of Map
-    /// state iterations", as the state resolved it, for a state that declares it.
-    pub tolerated_failure_count: Option<i32>,
-    /// "The tolerated failure threshold for a Map state as defined in percentage of
-    /// Map state iterations", as the state resolved it, for a state that declares it.
-    pub tolerated_failure_percentage: Option<f32>,
-}
-
-/// What one state, tested by itself, produced.
-#[derive(Debug, Clone)]
-pub struct Trial {
-    /// One of [`TEST_STATUS_SUCCEEDED`], [`TEST_STATUS_FAILED`],
-    /// [`TEST_STATUS_RETRIABLE`] and [`TEST_STATUS_CAUGHT_ERROR`].
-    pub status: &'static str,
-    pub output: Option<String>,
-    /// Where the state transitions to. "If you haven't defined a next state in your
-    /// definition or if the execution of the state fails, this field doesn't contain
-    /// a value."
-    pub next_state: Option<String>,
-    pub error: Option<String>,
-    pub cause: Option<String>,
-    pub inspection: Inspection,
-    /// The position in `Retry` of the retrier that answers for the failure, and how
-    /// long that retrier waits before the attempt a [`TEST_STATUS_RETRIABLE`] failure
-    /// owes.
-    pub retry_index: Option<i32>,
-    pub retry_backoff_seconds: Option<i32>,
-    /// The position in `Catch` of the catcher that took a
-    /// [`TEST_STATUS_CAUGHT_ERROR`] failure over.
-    pub catch_index: Option<i32>,
-    /// The request the trial could not be run for at all, as the sentence the
-    /// operation refuses it with.
-    ///
-    /// A member of the request judged against the STATE under test — a figure that
-    /// describes more iterations than the state has — is a defect of the request
-    /// rather than an outcome of the state, so it is answered as the operation's own
-    /// refusal and nothing of this trial is reported.
-    pub refused: Option<String>,
-}
-
-impl Trial {
-    /// The trial of a state that produced `output`.
-    fn succeeded(output: Option<String>, next_state: Option<String>, inspection: Inspection) -> Self {
-        Self {
-            status: TEST_STATUS_SUCCEEDED,
-            output,
-            next_state,
-            error: None,
-            cause: None,
-            inspection,
-            retry_index: None,
-            retry_backoff_seconds: None,
-            catch_index: None,
-            refused: None,
-        }
-    }
-
-    /// The trial of a state that failed with nothing of its own to answer for it.
-    ///
-    /// `error` and `cause` leave through the modelled `SensitiveError` (0..256) and
-    /// `SensitiveCause` (0..32768) shapes, so they are bounded exactly as an
-    /// execution's are: a name past its maximum is TRIMMED where it is reported
-    /// ([`trimmed_error`]), since what the state raised is what the caller has to see,
-    /// while an over-long cause keeps the error name and is clipped to what the service
-    /// reports.
-    ///
-    /// This is the reporting boundary of the single-state trial, so a quota sentence
-    /// raised with no producer named ([`UNNAMED_PRODUCER`]) names the state under test
-    /// here, exactly as an execution's own state names itself in it ([`diagnosed`]).
-    fn failed(inspection: Inspection, failure: Failure) -> Self {
-        let Failure { error, cause, .. } = produced_by_state(SINGLE_STATE_LABEL, failure);
-        Self {
-            status: TEST_STATUS_FAILED,
-            output: None,
-            next_state: None,
-            error: error.as_deref().map(trimmed_error),
-            cause: cause.map(clip_cause),
-            inspection,
-            retry_index: None,
-            retry_backoff_seconds: None,
-            catch_index: None,
-            refused: None,
-        }
-    }
-
-    /// The trial a request the operation REFUSES reports: nothing of the state, and
-    /// the sentence the request is refused with ([`Trial::refused`]).
-    fn refusal(inspection: Inspection, message: String) -> Self {
-        Self {
-            refused: Some(message),
-            ..Self::succeeded(None, None, inspection)
-        }
     }
 }
 

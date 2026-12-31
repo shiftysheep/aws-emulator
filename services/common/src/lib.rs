@@ -912,6 +912,10 @@ pub mod json_text_encoding;
 /// that reads the same body a second time outside that reader, so what such a layer states
 /// follows from the request rather than from how its body travelled.
 pub mod transport_decoded_body;
+/// The ONE reading of the content codings a client says it ACCEPTS for the answer
+/// (`Accept-Encoding`) — the response-side counterpart of the reading above — for every
+/// service that answers a client which negotiated a coding with the body compressed under it.
+pub mod response_content_coding;
 /// The ONE evaluation of a caller-supplied JSON path that has to name a SINGLE value,
 /// for every service whose API takes such a path as a string — bounded to a reference
 /// path, so what it costs is its segment count rather than the size of the document.
@@ -1180,6 +1184,9 @@ pub mod mime_parse_bounds;
 /// are answered with — the one reading every resolver this emulator serves answers such a name
 /// from.
 pub mod public_dns_standard;
+/// The PUBLIC SUFFIX LIST — which names registries delegate registrations under — read ONCE
+/// here for every service that has to decide what a domain name a caller sent is.
+pub mod public_suffix;
 /// The WORDS a stream of this emulator's own speech carries, written into the samples the
 /// speaking service emits and read back out of them by the service that TRANSCRIBES a
 /// stored recording — the one place that frame is laid out, since the two services meet in

@@ -87,9 +87,16 @@ pub const FIREWALL_RULE_TYPE_CATALOG_ORDER: &[&str] = &[
 /// `RuleType` set to `FirewallAdvancedContentCategory`"
 /// (`FirewallAdvancedContentCategoryConfig$Category`'s doc) — so they are held
 /// here as the published catalog of that variant, in the order the listing
-/// reports them: by identifier, so a page cut out of them is stable across
-/// calls and across processes.
+/// reports them.
+///
+/// That order is the SERVICE's own and not a sort of the identifiers: the
+/// listing leads the variant with the category the model itself names and
+/// reports the rest in the published order, so an offset a cursor carries
+/// indexes into this sequence and not into an order this emulator picked.
 pub const PUBLISHED_CONTENT_CATEGORIES: &[&str] = &[
+    "VIOLENCE_AND_HATE_SPEECH",
+    "FOR_KIDS",
+    "ONLINE_ADS",
     "ADULT_CONTENT",
     "ALCOHOL_AND_TOBACCO",
     "CRIMINAL_ACTIVITY",
@@ -104,9 +111,47 @@ pub const PUBLISHED_CONTENT_CATEGORIES: &[&str] = &[
     "SOCIAL_NETWORKING",
     "STREAMING_MEDIA",
     "TERRORISM_AND_EXTREMISM",
-    "VIOLENCE_AND_HATE_SPEECH",
     "WEAPONS",
 ];
+
+/// What a definition of a content category says about the category, before the
+/// category it names ([`content_category_display_name`]): the variant's values
+/// are the categories the service curates, so the definition says which
+/// category the value is and nothing more about it.
+const CONTENT_CATEGORY_DESCRIPTION_PREFIX: &str = "Content category:";
+
+/// The words a content category's `DisplayName` renders in lower case wherever
+/// they are not the first word of the name: the display name is the category's
+/// title, and a title lower-cases the conjunctions and short prepositions
+/// inside it (`VIOLENCE_AND_HATE_SPEECH` -> "Violence and Hate Speech").
+const DISPLAY_NAME_MINOR_WORDS: &[&str] = &[
+    "a", "an", "and", "as", "at", "but", "by", "for", "in", "nor", "of", "on", "or", "the", "to",
+    "with",
+];
+
+/// How a content category's `DisplayName` renders its identifier: the words of
+/// the identifier as the category's TITLE — every word capitalised except the
+/// conjunctions and short prepositions inside it, which a title lower-cases
+/// unless they open it ([`DISPLAY_NAME_MINOR_WORDS`]).
+fn content_category_display_name(value: &str) -> String {
+    let mut title = String::with_capacity(value.len());
+    for (position, word) in value.split('_').filter(|word| !word.is_empty()).enumerate() {
+        if position > 0 {
+            title.push(' ');
+        }
+        let word = word.to_lowercase();
+        if position > 0 && DISPLAY_NAME_MINOR_WORDS.contains(&word.as_str()) {
+            title.push_str(&word);
+            continue;
+        }
+        let mut characters = word.chars();
+        if let Some(initial) = characters.next() {
+            title.extend(initial.to_uppercase());
+            title.push_str(characters.as_str());
+        }
+    }
+    title
+}
 
 /// The advanced threat categories DNS Firewall publishes for the
 /// `FirewallAdvancedThreatCategory` variant: "the identifier of an Amazon Web
@@ -193,8 +238,13 @@ pub const PUBLISHED_PARTNER_VENDORS: &[PartnerThreatProtectionVendor] = &[
             ("PANW_AD_TRACKING_DOMAINS", "Ad Tracking Domains"),
             ("PANW_NEWLY_REGISTERED_DOMAINS", "Newly Registered Domains"),
             ("PANW_GRAYWARE_DOMAINS", "Grayware Domains"),
-            ("PANW_PHISHING_DOMAINS", "Phishing Domains"),
+            ("PANW_HIJACKED_DOMAINS", "Hijacked Domains"),
             ("PANW_MALWARE_DOMAINS", "Malware Domains"),
+            ("PANW_PHISHING_DOMAINS", "Phishing Domains"),
+            (
+                "PANW_COMMAND_AND_CONTROL_DOMAINS",
+                "Command and Control Domains",
+            ),
         ],
     },
 ];
@@ -364,11 +414,10 @@ fn managed_rule_type_definition(rule_type: &str, value: &str) -> FirewallRuleTyp
             (display_name, description)
         }
         _ => {
-            let description = format!(
-                "Matches DNS queries for domains in the Amazon Web Services-managed {} content \
-                 category.",
-                display_name.to_lowercase()
-            );
+            // A content category is reported as the category it is: its title,
+            // and a description that names that title.
+            let display_name = content_category_display_name(value);
+            let description = format!("{CONTENT_CATEGORY_DESCRIPTION_PREFIX} {display_name}");
             (display_name, description)
         }
     };
@@ -763,6 +812,77 @@ mod tests {
             assert_eq!(
                 rendered, expected,
                 "case {case:?}: expected {expected:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// A content category is published as the category's TITLE: every word
+    /// capitalised, except the conjunctions and short prepositions inside the
+    /// title, which a title lower-cases unless they open it — and the
+    /// definition's `Description` states which content category the value is,
+    /// before that same title.
+    ///
+    /// The rows span what the projection generalises over: one word, two words,
+    /// a conjunction inside the title, a preposition inside it, a minor word
+    /// OPENING the title (which is capitalised because it opens it), and an
+    /// identifier with nothing in it.
+    #[test]
+    fn a_content_category_is_published_as_its_title() {
+        for (case, value, expected) in [
+            ("one word", "WEAPONS", "Weapons"),
+            ("two words", "ONLINE_ADS", "Online Ads"),
+            (
+                "a conjunction inside the title",
+                "VIOLENCE_AND_HATE_SPEECH",
+                "Violence and Hate Speech",
+            ),
+            (
+                "a preposition inside the title",
+                "PEER_TO_PEER_FILE_SHARING",
+                "Peer to Peer File Sharing",
+            ),
+            ("a minor word opening the title", "FOR_KIDS", "For Kids"),
+            ("an empty identifier", "", ""),
+        ] {
+            let rendered = content_category_display_name(value);
+            assert_eq!(
+                rendered, expected,
+                "case {case:?}: expected {expected:?}, got {rendered:?}"
+            );
+
+            let definition = managed_rule_type_definition(FIREWALL_RULE_TYPE_CONTENT_CATEGORY, value);
+            assert_eq!(
+                (
+                    definition.display_name.as_deref(),
+                    definition.description.as_deref(),
+                ),
+                (
+                    Some(expected),
+                    Some(format!("{CONTENT_CATEGORY_DESCRIPTION_PREFIX} {expected}").as_str()),
+                ),
+                "case {case:?}: the definition must name the category's title, got {definition:?}"
+            );
+        }
+
+        // Every category the catalog publishes is published that way, and the
+        // variant's published order is the service's own: not the identifiers
+        // sorted, which is what a cursor's offset would otherwise index into.
+        let mut sorted = PUBLISHED_CONTENT_CATEGORIES.to_vec();
+        sorted.sort_unstable();
+        assert_ne!(
+            PUBLISHED_CONTENT_CATEGORIES.to_vec(),
+            sorted,
+            "the published order must be the service's own, got \
+             {PUBLISHED_CONTENT_CATEGORIES:?}"
+        );
+        for value in PUBLISHED_CONTENT_CATEGORIES {
+            let definition = managed_rule_type_definition(FIREWALL_RULE_TYPE_CONTENT_CATEGORY, value);
+            let display_name = definition.display_name.clone().unwrap_or_default();
+            assert_eq!(
+                definition.description.as_deref(),
+                Some(format!("{CONTENT_CATEGORY_DESCRIPTION_PREFIX} {display_name}").as_str()),
+                "case {value:?}: the description must state the category the title names, got \
+                 {definition:?}"
             );
         }
     }

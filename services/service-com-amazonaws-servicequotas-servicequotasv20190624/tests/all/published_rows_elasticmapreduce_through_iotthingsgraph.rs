@@ -39,8 +39,8 @@
 use serde_json::json;
 
 use crate::quota_workflow::{
-    client, codes_publishing, default_quotas_by_code, emulator, pinned_sentence, published_row,
-    resource_count, served_facts, PublishedRow, DESCRIPTION_MAX_LENGTH,
+    call_count, client, codes_publishing, default_quotas_by_code, emulator, pinned_sentence,
+    published_row, resource_count, served_facts, PublishedRow, DESCRIPTION_MAX_LENGTH,
 };
 
 /// The nine catalogs this suite reads.
@@ -61,6 +61,10 @@ const SERVICE_CODES: &[&str] = &[
 /// VALUE a client puts in the query that reads the usage, never the `ServiceCode`.
 const GAMELIFTSTREAMS_USAGE: &str = "GameLift Streams";
 
+/// The `AWS/Usage` display name Amazon EMR publishes its call counts under, which is the
+/// `Service` dimension of every metered row of that catalog.
+const EMR_USAGE: &str = "Amazon EMR";
+
 /// The window a resource count is reported on, which such a row publishes as its `Period`.
 const RESOURCE_COUNT_WINDOW: (i64, &str) = (5, "MINUTE");
 
@@ -78,14 +82,25 @@ fn rows() -> Vec<PublishedRow> {
             "The maximum number of ListReleaseLabels API requests that you can make per second.",
             5.0,
         )
-        .period(1, "SECOND"),
+        .period(1, "SECOND")
+        .metered(call_count(EMR_USAGE, "ListReleaseLabels"))
+        .describe(
+            "The maximum number of ListReleaseLabels requests per second that you can perform in \
+             this account in the current Region. ListReleaseLabels retrieves release labels of \
+             Amazon EMR services in the region.",
+        ),
         published_row(
             "elasticmapreduce",
             "L-B810434D",
             "The maximum number of DescribeStep API requests that you can make per second.",
             10.0,
         )
-        .period(1, "SECOND"),
+        .period(1, "SECOND")
+        .metered(call_count(EMR_USAGE, "DescribeStep"))
+        .describe(
+            "The maximum number of DescribeStep requests per second that you can perform in this \
+             account in the current Region.",
+        ),
         published_row(
             "elasticmapreduce",
             "L-F0B1A0AC",
@@ -93,7 +108,12 @@ fn rows() -> Vec<PublishedRow> {
              per second.",
             5.0,
         )
-        .period(1, "SECOND"),
+        .period(1, "SECOND")
+        .metered(call_count(EMR_USAGE, "DeleteSecurityConfiguration"))
+        .describe(
+            "The maximum number of DeleteSecurityConfiguration requests per second that you can \
+             perform in this account in the current Region.",
+        ),
         published_row("elasticmapreduce", "ActiveClusters", "Active clusters", 100.0),
         // elemental-inference — the SUSTAINED request rates, published in this service's
         // rate unit as hard limits, beside the burst allowance of the feed listing and the
@@ -107,7 +127,11 @@ fn rows() -> Vec<PublishedRow> {
             5.0,
         )
         .fixed()
-        .unit("Count/Second"),
+        .unit("Count/Second")
+        .describe(
+            "The maximum number of DeleteFeed requests per second that you can send in this \
+             account in the current AWS Region.",
+        ),
         published_row(
             "elemental-inference",
             "L-4B8FC9D2",
@@ -115,7 +139,11 @@ fn rows() -> Vec<PublishedRow> {
             2.0,
         )
         .fixed()
-        .unit("Count/Second"),
+        .unit("Count/Second")
+        .describe(
+            "The maximum number of GetMetadata requests per second that you can send for each \
+             feed, input, and output combination in the current AWS Region.",
+        ),
         published_row(
             "elemental-inference",
             "L-9AF5ADD6",
@@ -165,6 +193,10 @@ fn rows() -> Vec<PublishedRow> {
             "L-D806D7C1",
             "Records per provider service-based matching workflow",
             100_000_000.0,
+        )
+        .describe(
+            "The maximum number of records that can be processed by a provider service-based \
+             matching workflow in this account in the current AWS Region.",
         ),
         // frauddetector — the versions of ONE detector and the trainings of ONE model,
         // counted on the resource rather than on the account, the account-wide training
@@ -173,7 +205,7 @@ fn rows() -> Vec<PublishedRow> {
         // adjustable and whose own sentence no source available here states.
         published_row("frauddetector", "L-10D6B82C", "Versions per detector", 100.0)
             .fixed()
-            .describe("Maximum number of versions per detector."),
+            .describe("Maximum number of draft versions per detector."),
         published_row(
             "frauddetector",
             "L-46EB4650",
@@ -208,7 +240,8 @@ fn rows() -> Vec<PublishedRow> {
             "L-7D855745",
             "Rate of GetPrediction requests",
             200.0,
-        ),
+        )
+        .describe("Maximum number of GetPrediction API calls that you can make per second."),
         // gameliftstreams — the per-location GPU capacity of two stream classes, each metered
         // by that location's own `AWS/Usage` resource count and published over the window
         // those counts are reported on, beside the SIZE one application may take.
@@ -243,7 +276,15 @@ fn rows() -> Vec<PublishedRow> {
             "L-3E4E3BE1",
             "Application size (GiB)",
             100.0,
+        )
+        .describe(
+            "The maximum total size (in GiB) of an application, in this account. Note that a \
+             gibibyte (GiB) equals 1024*1024*1024 bytes.",
         ),
+        // The FILES one application may hold: a count of what the application contains, whose
+        // own published sentence no source available here states, so nothing about its text is
+        // pinned.
+        published_row("gameliftstreams", "L-0597376F", "Files per application", 30_000.0),
         // healthlake — the per-DATA-STORE rate of the bulk-delete read, worded by the plane
         // the calls are counted on, beside the C-CDA file size of a synchronous conversion
         // and the transformation profiles an account may hold.
@@ -263,13 +304,16 @@ fn rows() -> Vec<PublishedRow> {
             "Maximum C-CDA file size for sync conversion",
             1.0,
         )
-        .unit("Megabytes"),
+        .unit("Megabytes")
+        .describe("The maximum size of a C-CDA input in a synchronous conversion request."),
         published_row(
             "healthlake",
             "L-BDA4CDD8",
             "Number of transformation profiles per account",
             20.0,
-        ),
+        )
+        .fixed()
+        .describe("The maximum number of transformation profiles per account."),
         // iotdeviceadvisor — three more operations of the per-API rate class, every one of
         // them a hard limit described by the class's sentence around its own operation,
         // beside the devices one TEST SUITE RUN may have connected at once, which is the
@@ -321,17 +365,20 @@ fn rows() -> Vec<PublishedRow> {
             "State variables per detector model definition",
             50.0,
         )
-        .describe("The maximum number of state variables allowed in a detector model."),
-        published_row("iotevents", "L-BE1D061A", "Trigger expressions", 20.0),
+        .describe("The maximum number of state variables in a detector model definition."),
+        published_row("iotevents", "L-BE1D061A", "Trigger expressions", 20.0)
+            .describe("The maximum number of trigger expressions per state"),
         published_row(
             "iotevents",
             "L-C4A5E0B8",
             "Maximum messages per alarm per second",
             10.0,
-        ),
+        )
+        .fixed()
+        .describe("The maximum number of messages sent in 1 second to an alarm."),
         published_row("iotevents", "L-D86BAB00", "Minimum timer duration", 60.0)
-            .fixed()
-            .unit("Seconds"),
+            .unit("Seconds")
+            .describe("The smallest duration a detector model timer can be set (in seconds)."),
         // iotthingsgraph — four more operations of the TPS class, each published over the
         // one-second window with the terse sentence that IS the quota's own name, beside the
         // size one upload request may carry.
@@ -368,7 +415,9 @@ fn rows() -> Vec<PublishedRow> {
         .period(1, "SECOND")
         .describe("TPS limit for SearchFlowExecutions"),
         published_row("iotthingsgraph", "L-EB21B17C", "Upload request size", 1.0)
-            .unit("Megabytes"),
+            .unit("Megabytes")
+            .fixed()
+            .describe("Size of a single entity upload request"),
     ]
 }
 

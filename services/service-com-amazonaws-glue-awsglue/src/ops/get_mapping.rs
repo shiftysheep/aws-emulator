@@ -298,6 +298,11 @@ struct Target {
 /// what makes the proposal a CAST when the two tables declare a column differently; a
 /// target table that declares no such column takes the source field through unchanged.
 /// `target_table` is `None` when the request named no target table at all.
+///
+/// Each side's type is the FIELD TYPE the column's declaration is
+/// ([`crate::state::glue_field_type`]), not the Hive spelling the catalog holds it in: this
+/// proposal is a mapping of the ETL library's own fields, so a `bigint` column is proposed as
+/// the field type `long`. The paths and the table names are the catalog's own, unprojected.
 fn mapping_entry(
     source_table: &str,
     column: &Column,
@@ -307,11 +312,20 @@ fn mapping_entry(
     MappingEntry {
         source_table: Some(source_table.to_string()),
         source_path: Some(column.name.clone()),
-        source_type: column.r#type.clone(),
+        source_type: field_type_of(column),
         target_table: target_table.map(str::to_string),
         target_path: Some(target.map_or_else(|| column.name.clone(), |held| held.name.clone())),
-        target_type: target.map_or_else(|| column.r#type.clone(), |held| held.r#type.clone()),
+        target_type: field_type_of(target.unwrap_or(column)),
     }
+}
+
+/// The field type one mapped column is reported with, and `None` for a column the catalog
+/// holds no declared type for — which states no type rather than a type chosen for it.
+fn field_type_of(column: &Column) -> Option<String> {
+    column
+        .r#type
+        .as_deref()
+        .map(crate::state::glue_field_type)
 }
 
 /// The `GetMapping` operation.

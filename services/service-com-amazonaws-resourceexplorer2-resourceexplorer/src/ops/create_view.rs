@@ -255,6 +255,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "This query string in the context of this operation supports only filter
+        // prefixes with optional operators. It doesn't support free-form text"
+        // (`CreateViewInput$Filters`): a view carrying a keyword in its filter would answer
+        // every later query from a filter AWS never accepted, so the view is not created
+        // and the refusal names the term at fault. `UpdateView` applies the same rule to
+        // the same member, through the same wording.
+        if let Some(term) = filter_string
+            .as_deref()
+            .and_then(crate::state::free_form_term)
+        {
+            return Err(CreateViewErrorModeled::ValidationException(ValidationException {
+                message: crate::state::invalid_view_filter_message(term),
+                field_list: None,
+            })
+            .into());
+        }
+
+        // A tag key in the reserved `aws:` namespace is no customer's to set, whichever
+        // operation writes it: the rule lives with the other tagging rules
+        // ([`crate::state::reserved_tags`]), so the keys this view can be created with are
+        // the keys `TagResource` can add to it afterwards. The reservation is a rule about a
+        // CALLER's request: the `aws:cloudformation:*` records a provisioning service keeps
+        // about the resources it creates arrive on the in-process path no client can send on
+        // (`crate::state::reserved_tags::tag_key_origin`).
+        if crate::state::reserved_tags::holds_reserved_tag_key(
+            tags.keys(),
+            crate::state::reserved_tags::tag_key_origin(ctx),
+        ) {
+            return Err(CreateViewErrorModeled::ValidationException(ValidationException {
+                message: crate::state::reserved_tags::RESERVED_TAG_KEY_MESSAGE.to_string(),
+                field_list: None,
+            })
+            .into());
+        }
+
         // Every member of the request has been judged, so the Region's own state is next:
         // a view is queried through its Region's index, so the Region has to have one.
         // Turning Resource Explorer on in a Region is account setup made outside this

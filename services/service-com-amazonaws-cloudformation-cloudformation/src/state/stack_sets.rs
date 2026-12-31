@@ -377,6 +377,52 @@ pub fn stored_preferences(
     }
 }
 
+/// The refusal for an `OperationPreferences` that states BOTH spellings of ONE preference,
+/// naming the pair it is about.
+///
+/// Entirely fixed text beside the two member names, which are the model's and not the
+/// request's: what is wrong is the shape of the request, so nothing of its values appears.
+fn exactly_one_of(count_member: &str, percentage_member: &str) -> String {
+    format!("Exactly one of {count_member} or {percentage_member} must be specified")
+}
+
+/// Hold an `OperationPreferences` to the EXCLUSIONS the model states between its members.
+///
+/// "You can specify either `FailureToleranceCount` or `FailureTolerancePercentage`, but not
+/// both", and likewise "you can specify either `MaxConcurrentCount` or
+/// `MaxConcurrentPercentage`, but not both": each pair is two spellings of one preference —
+/// a number of accounts, or that same number as a percentage — so a request naming both
+/// states no preference the operation could be performed under and is refused. The ONE
+/// reading of the member, so every operation that takes it refuses the same request, and
+/// about the REQUEST alone: it is checked before any stack set is resolved, since the request
+/// is wrong whatever the store holds.
+pub fn refuse_conflicting_preferences(
+    supplied: Option<&crate::ops::types::StackSetOperationPreferences>,
+) -> Result<(), String> {
+    let Some(supplied) = supplied else {
+        return Ok(());
+    };
+    for (count, percentage, count_member, percentage_member) in [
+        (
+            supplied.failure_tolerance_count,
+            supplied.failure_tolerance_percentage,
+            "FailureToleranceCount",
+            "FailureTolerancePercentage",
+        ),
+        (
+            supplied.max_concurrent_count,
+            supplied.max_concurrent_percentage,
+            "MaxConcurrentCount",
+            "MaxConcurrentPercentage",
+        ),
+    ] {
+        if count.is_some() && percentage.is_some() {
+            return Err(exactly_one_of(count_member, percentage_member));
+        }
+    }
+    Ok(())
+}
+
 /// The stored preferences as the modelled `StackSetOperationPreferences`: the members the
 /// request that started the operation named, and nothing else.
 pub fn preferences_view(

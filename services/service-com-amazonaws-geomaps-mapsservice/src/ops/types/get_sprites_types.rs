@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-geomaps-mapsservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.geomaps#GetSpritesRequest")]
+// Every member of this request is validated by the handler rather than by the
+// boundary's constraint walk: an address the published static-asset store holds
+// no object at is the STORE's refusal (404 `NoSuchKey`), whichever path member
+// made the key miss, and a constraint sentence would answer it as an API
+// validation failure instead.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.geomaps#GetSpritesRequest",
+    skip_validation = ["FileName", "Style", "ColorScheme", "Variant"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetSpritesInput {
     pub file_name: String,

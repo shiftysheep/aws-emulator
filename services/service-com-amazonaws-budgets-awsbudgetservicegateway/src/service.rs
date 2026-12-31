@@ -51,6 +51,14 @@ use std::sync::Arc;
 #[path = "ops/types_local/mod.rs"]
 pub mod types_local;
 
+/// How this service words the constraint refusals the framework hands `override_refusal`
+/// below: which member a clause about a collection's elements names, which half of a clause
+/// is left out, and the order an enumerated type's values are listed in.
+///
+/// `pub(crate)` because one constraint of this model reaches a HANDLER instead of that seam
+/// ([`crate::state::budget_name_violation`]) and is worded by the same body.
+pub(crate) mod constraint_clauses;
+
 /// The `com-amazonaws-budgets-awsbudgetservicegateway` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -110,8 +118,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The framework's own wording, for every class of refusal.
-        //
         // A request refused BEFORE any handler runs — an absent required member, or a
         // value outside a constraint the model declares — is not one of this service's
         // modelled errors at all: AWS's request-validation layer answers it with HTTP
@@ -125,15 +131,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // Naming the modelled `InvalidParameterException` here instead erased that
         // distinction, and its message dropped the `N validation error(s) detected:`
-        // envelope the framework renders. Both are the framework's defaults, so this
-        // seam rewords nothing; `crate::state::budget_name_violation` renders the one
-        // constraint that reaches a handler (an uncompilable `@pattern`) through the
-        // same framework renderers, so the two cannot drift.
+        // envelope the framework renders.
         //
-        // An unauthenticated caller is not an input problem either: it keeps the
-        // framework's 403 wording.
-        let _ = refusal;
-        None
+        // The envelope, the member paths, the error code and every requirement sentence
+        // stay the framework's; five renderings of that message are this front door's
+        // own and are stated in `constraint_clauses`, which words the whole refusal.
+        // `crate::state::budget_name_violation` renders the one constraint that reaches
+        // a handler (an uncompilable `@pattern`) through the same shared renderers, so
+        // the two cannot drift.
+        //
+        // An unauthenticated caller is not an input problem: it keeps the framework's
+        // 403 wording, which `constraint_clauses` answers `None` for.
+        constraint_clauses::stated_refusal(refusal)
     }
 
     fn override_routing_error(

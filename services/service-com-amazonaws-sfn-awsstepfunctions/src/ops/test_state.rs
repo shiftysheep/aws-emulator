@@ -334,6 +334,18 @@ const TASK_STATE_TYPE: &str = "Task";
 /// The state type whose own work is a set of state machines run concurrently.
 const PARALLEL_STATE_TYPE: &str = "Parallel";
 
+/// The state type whose own work is an ITERATION over the items its data flow derives.
+const MAP_STATE_TYPE: &str = "Map";
+
+/// What this operation answers a mocked result standing in for a `Map` state's iterations
+/// that is no array at all.
+///
+/// RECORDED text, and a FIXED sentence: a `Map` state's own result is the array of what
+/// its iterations produced, one element each, so a mocked result of any other type stands
+/// in for no iteration of the state — and the sentence states that rule rather than the
+/// type the mock carried.
+const MOCK_RESULT_NOT_AN_ARRAY: &str = "Mocked result must be an array.";
+
 /// The member a `Parallel` state declares the state machines it runs in.
 const PARALLEL_BRANCHES_MEMBER: &str = "Branches";
 
@@ -345,6 +357,27 @@ const PARALLEL_BRANCHES_MEMBER: &str = "Branches";
 /// matching on the text reads the same sentence whichever mock it sent.
 const MOCK_RESULT_PARALLEL_BRANCH_ARITY: &str =
     "Mocked result must contain the same number of items as number of Parallel branches.";
+
+/// What this operation answers a mocked result standing in for a `Task` state's
+/// invocation that is no JSON object.
+///
+/// RECORDED text, and a FIXED sentence worded as the sentences for the other two state
+/// types a mock stands in for are ([`MOCK_RESULT_NOT_AN_ARRAY`],
+/// [`MOCK_RESULT_PARALLEL_BRANCH_ARITY`]): a `Task` state's own work is ONE API call and
+/// its result is that call's answer DOCUMENT, so a mocked result of any other JSON type
+/// stands in for no answer the invocation could have produced — and the sentence states
+/// that rule, carrying neither the document the mock held nor the integration it was for.
+const MOCK_RESULT_NOT_AN_OBJECT: &str = "Mocked result must be a valid JSON object.";
+
+/// What this operation answers a `mock.result` that is not a JSON document at all.
+///
+/// RECORDED text: the member carries "a mocked result" as a JSON string, so text no JSON
+/// reader can read is not a result of anything — and the sentence states THAT, in the same
+/// words the sentences above state their rule in, carrying nothing of the text it could
+/// not read and no reader's diagnostic. It is told from the sentence about a document that
+/// WAS read and is no object ([`MOCK_RESULT_NOT_AN_OBJECT`]): this one is about the
+/// document being JSON at all.
+const MOCK_RESULT_NOT_JSON: &str = "Mocked result must be valid JSON";
 
 /// Whether the mocked `result` standing in for a `Parallel` state's branches carries
 /// another number of items than that state declares branches.
@@ -436,10 +469,7 @@ fn read_mock(mock: &MockInput) -> Result<asl::Mock, TestStateError> {
         (Some(_), Some(_)) => Err(refuse(MOCK_NAMES_BOTH_OUTCOMES.to_string())),
         (Some(result), None) => match serde_json::from_str::<Value>(result) {
             Ok(value) => Ok(asl::Mock::Result(value)),
-            Err(error) => Err(refuse(format!(
-                "mock.result must be a JSON string containing the mocked result of the state \
-                 invocation: {error}"
-            ))),
+            Err(_) => Err(refuse(MOCK_RESULT_NOT_JSON.to_string())),
         },
         (None, Some(error_output)) => Ok(asl::Mock::Error(asl::Failure {
             error: error_output.error.clone(),
@@ -808,6 +838,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         && mocked_branch_arity_violated(state, result)
                     {
                         return Err(refuse(MOCK_RESULT_PARALLEL_BRANCH_ARITY.to_string()));
+                    }
+                    // A `Map` state's invocation is its ITERATIONS, and what it produces
+                    // is one element per iteration: the mock stands in for THAT array, so
+                    // a result that is no array carries the outcome of no iteration at
+                    // all and is refused before the state is tested against it. How many
+                    // items such an array owes is the state's own items' count, which the
+                    // trial weighs once it has derived them.
+                    if state_type == MAP_STATE_TYPE && !result.is_array() {
+                        return Err(refuse(MOCK_RESULT_NOT_AN_ARRAY.to_string()));
+                    }
+                    // And a `Task` state's invocation is ONE call, whose result is that
+                    // call's answer document: a mocked result that is no JSON object
+                    // stands in for no such answer, which is judged before the members of
+                    // that answer are judged against the invoked operation's own schema —
+                    // a document that is not one carries no member to judge.
+                    if state_type == TASK_STATE_TYPE && !result.is_object() {
+                        return Err(refuse(MOCK_RESULT_NOT_AN_OBJECT.to_string()));
                     }
                     if let Some(refusal) = mock_result_refusal(state, mock, result) {
                         return Err(refuse(refusal));

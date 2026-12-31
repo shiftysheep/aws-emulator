@@ -229,11 +229,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let cluster_arn = cluster.arn();
         // What this removal can be performed on is settled by the GROUP's own member list: a
-        // cluster that is not among its members has no membership to end, so the value the
-        // request named is a value this call cannot be made with — the Query API's common
-        // `InvalidParameterValue`, exactly as this service answers the same refusal for a
-        // cluster a global database does not hold
-        // ([`crate::state::cluster_not_in_db_cluster_group_message`]). Nothing is removed for it.
+        // cluster that is not among its members has no membership to end, so the cluster is in
+        // no state this call can be performed from — the modelled `InvalidDBClusterStateFault`,
+        // carrying the one fixed sentence this service words that refusal with
+        // ([`crate::state::CLUSTER_NOT_IN_A_CLUSTER_GROUP_MESSAGE`]). Nothing is removed for it.
         let Some(group) = store.db_cluster_groups.get_mut(&group_key) else {
             // The group was read a moment ago with this same lock held, so it cannot be gone:
             // that would be a failure of this emulator's own store, not of the request.
@@ -243,12 +242,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         if group.member(&cluster_arn).is_none() {
             return Err(
-                RemoveDBClusterFromDBClusterGroupError::invalid_parameter_value(
-                    crate::state::cluster_not_in_db_cluster_group_message(
-                        named_cluster,
-                        &input.db_cluster_group_identifier,
-                    ),
-                ),
+                RemoveDBClusterFromDBClusterGroupErrorModeled::InvalidDBClusterStateFault(
+                    InvalidDBClusterStateFault {
+                        message: Some(
+                            crate::state::CLUSTER_NOT_IN_A_CLUSTER_GROUP_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
             );
         }
 

@@ -197,17 +197,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let key =
             crate::state::resolve_key(&*self.engine, &input.key_identifier).map_err(refused)?;
-        // "To begin this operation, a CVK (Card Verification Key) encryption key is
-        // required" — the TR-31 card verification key — "The KeyModesOfUse should be
-        // set to Generate and Verify for a CVK encryption key" (this operation's own
-        // documentation). That advice is about how a CVK is provisioned for the pair of
-        // operations; what THIS half of the pair uses the key for is generating, so
-        // Generate is the mode it requires, and `VerifyCardValidationData` requires
-        // Verify.
-        if key.key_usage != crate::state::KEY_USAGE_CARD_VERIFICATION {
+        // Which key computes this value is decided by the value's own FAMILY: "To begin
+        // this operation, a CVK (Card Verification Key) encryption key is required" — the
+        // TR-31 card verification key — "The KeyModesOfUse should be set to Generate and
+        // Verify for a CVK encryption key" (this operation's own documentation), of which
+        // this half of the pair uses Generate; and a value the card computes per
+        // transaction is equally computed under the EMV issuer master key such a value is
+        // derived from, which is used to derive a key rather than to generate one
+        // ([`crate::state::crypto::card::required_mode`]).
+        let family = crate::state::crypto::card::generation_family(&input.generation_attributes);
+        let Some(mode) = crate::state::crypto::card::required_mode(
+            family,
+            &key.key_usage,
+            crate::state::crypto::card::Half::Generate,
+        ) else {
             return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
-        }
-        if !key.modes.generate() {
+        };
+        if !key.modes.holds(mode) {
             return Err(invalid(crate::state::missing_mode(&key.key_arn)));
         }
 

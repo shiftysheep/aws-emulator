@@ -13,10 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
-use crate::ops::types::{ApplicationComponent, ApplicationInfo, Tag};
+use crate::ops::types::{ApplicationComponent, ApplicationInfo};
 
 pub mod ec2;
 pub mod resource_groups;
+pub mod tags;
 
 /// The region a request is attributed to when it carries no SigV4 credential
 /// scope. `emulator_server::emulator_arn`'s own documentation names `us-east-1`
@@ -240,11 +241,12 @@ pub struct Application {
     /// User-side issues blocking monitoring. Nothing blocks an emulated
     /// application, so it stays absent until a configuration slice sets it.
     pub remarks: Option<String>,
-    /// The tags `CreateApplication` was given. Stored so the write is not
-    /// discarded; no implemented operation reports them yet, because the tagging
-    /// operations (`TagResource` / `UntagResource` / `ListTagsForResource`) are a
-    /// later slice and still answer 501.
-    pub tags: Vec<Tag>,
+    /// The tags this application carries, keyed by tag key — what
+    /// `CreateApplication` was given, plus every later `TagResource` write and
+    /// minus every `UntagResource` one. Keyed because a tag key carries exactly
+    /// one value on a resource ([`tags`]), so one key cannot hold two entries,
+    /// and a read reports them in key order.
+    pub tags: BTreeMap<String, String>,
     /// Components keyed by `ComponentName`; a `BTreeMap` so a list is in a
     /// stable order and a pagination token resolves against it.
     pub components: BTreeMap<String, Component>,

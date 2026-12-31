@@ -184,6 +184,27 @@ pub(crate) fn now_secs() -> i64 {
     .expect("the current instant fits in an i64")
 }
 
+/// A `clientToken` for a setup call, spelled from `name` in the characters the
+/// modelled `ClientToken` (`^[a-zA-Z0-9-]+$`) admits.
+///
+/// `CreateBillingView` requires an idempotency token, and a suite's case names
+/// are prose — spaces, commas and the rest — so a setup call that wants one
+/// token per case spells it from the case here rather than sending the name
+/// itself, which the request-validation layer would refuse for the pattern.
+pub(crate) fn setup_client_token(name: &str) -> String {
+    let spelled: String = name
+        .chars()
+        .map(|character| match character.is_ascii_alphanumeric() {
+            true => character,
+            false => '-',
+        })
+        .collect();
+    match spelled.is_empty() {
+        true => "setup".to_string(),
+        false => spelled,
+    }
+}
+
 /// The `__type` an awsJson error body carries, without its namespace prefix.
 pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
@@ -1242,7 +1263,11 @@ async fn the_view_store_is_bounded_and_a_delete_reclaims_its_tokens() {
     let (status, refused) = call(
         &router,
         "CreateBillingView",
-        &json!({ "name": "one too many", "sourceViews": [PRIMARY_ARN] }),
+        &json!({
+            "name": "one too many",
+            "sourceViews": [PRIMARY_ARN],
+            "clientToken": "one-too-many",
+        }),
     )
     .await;
     assert_eq!(
@@ -1261,7 +1286,11 @@ async fn the_view_store_is_bounded_and_a_delete_reclaims_its_tokens() {
     let (status, created) = call(
         &router,
         "CreateBillingView",
-        &json!({ "name": "room again", "sourceViews": [PRIMARY_ARN] }),
+        &json!({
+            "name": "room again",
+            "sourceViews": [PRIMARY_ARN],
+            "clientToken": "room-again",
+        }),
     )
     .await;
     assert_eq!(

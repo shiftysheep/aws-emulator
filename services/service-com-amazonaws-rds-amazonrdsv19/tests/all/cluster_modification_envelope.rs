@@ -230,6 +230,11 @@ async fn a_modification_answers_with_the_cluster_the_store_holds() {
 
         let mut params: Vec<(&str, String)> =
             vec![("DBClusterIdentifier", row.cluster.to_string())];
+        // The modification is asked for AS SOON AS POSSIBLE, so every setting it names is in
+        // force in the envelope it is answered with: `ApplyImmediately` disabled would hold the
+        // settings `ClusterPendingModifiedValues` carries for the next maintenance window, which
+        // is a rule of its own and not what this suite is about.
+        params.push(("ApplyImmediately", "true".to_string()));
         params.extend(
             row.modification
                 .iter()

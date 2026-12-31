@@ -1268,6 +1268,21 @@ impl AgentSpaceRecord {
         self.goals.values().collect()
     }
 
+    /// The recommendations of this AgentSpace in a stable order: by
+    /// `recommendationId`.
+    ///
+    /// A recommendation identifier is opaque ([`RECOMMENDATION_ID_PREFIX`] and a
+    /// UUID body), so this order is not creation order — the model promises none
+    /// for `ListRecommendations` — but it IS a total order over the
+    /// recommendations the space holds that nothing later reshuffles, which is what
+    /// lets an opaque pagination token resume at a position in it by naming the
+    /// identifier it stopped after.
+    pub fn recommendations_ordered(&self) -> Vec<&RecommendationRecord> {
+        let mut ordered: Vec<&RecommendationRecord> = self.recommendations.values().collect();
+        ordered.sort_by(|a, b| a.recommendation_id.cmp(&b.recommendation_id));
+        ordered
+    }
+
     /// Record that this AgentSpace changed at `now`.
     ///
     /// `AgentSpace$updatedAt` is "the timestamp when the resource was last updated",
@@ -2746,9 +2761,7 @@ pub const INVALID_ASSET_TYPE_TOKEN_MESSAGE: &str = INVALID_ASSET_FILE_TOKEN_MESS
 /// ([`is_recognized_asset_type`]), so a token that decodes to anything else is
 /// rejected rather than read as a resume point past every supported type.
 pub fn decode_asset_type_token(token: &str) -> Option<String> {
-    let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
-    let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
-    is_recognized_asset_type(&cursor).then_some(cursor)
+    decode_page_token(token, is_recognized_asset_type)
 }
 
 /// The refusal message the listing of one asset's FILES answers with when the
@@ -2810,9 +2823,7 @@ pub fn decode_version_token(token: &str) -> Option<i32> {
 /// decodes to anything that cannot name one ([`names_a_file_of_the_asset`]) is a
 /// token this service did not issue rather than a resume point past every file.
 pub fn decode_asset_file_token(token: &str) -> Option<String> {
-    let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
-    let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
-    names_a_file_of_the_asset(&cursor).then_some(cursor)
+    decode_page_token(token, names_a_file_of_the_asset)
 }
 
 /// Whether `value` has the form of a minted `assetId`: [`ASSET_ID_PREFIX`] followed
@@ -2832,9 +2843,7 @@ pub fn is_asset_id(value: &str) -> bool {
 /// so a token that decodes to anything else is rejected rather than read as a resume
 /// point past every stored asset.
 pub fn decode_asset_token(token: &str) -> Option<String> {
-    let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
-    let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
-    is_asset_id(&cursor).then_some(cursor)
+    decode_page_token(token, is_asset_id)
 }
 
 /// The cursor a token carries, or `None` when the token is not one this service
@@ -2864,6 +2873,17 @@ pub fn decode_trigger_token(token: &str) -> Option<String> {
     decode_goal_token(token)
 }
 
+/// The recommendation a pagination token this service issued over one agent
+/// space's recommendations resumes after, or `None` when the token is not one it
+/// issued.
+///
+/// A cursor in that listing names a recommendation by the identifier that names it
+/// ([`is_recommendation_id`]), so a token that decodes to anything else is rejected
+/// rather than read as a resume point past every stored recommendation.
+pub fn decode_recommendation_token(token: &str) -> Option<String> {
+    decode_page_token(token, is_recommendation_id)
+}
+
 /// The agent space a pagination token this service issued over the account's
 /// spaces resumes after, or `None` when the token is not one it issued.
 ///
@@ -2871,9 +2891,23 @@ pub fn decode_trigger_token(token: &str) -> Option<String> {
 /// UUID, so a token that decodes to anything else is rejected rather than read as a
 /// resume point past every stored space.
 pub fn decode_next_token(token: &str) -> Option<String> {
+    decode_page_token(token, is_uuid)
+}
+
+/// The cursor a pagination token this service issued carries: [`PAGE_TOKEN_PREFIX`]
+/// and the hex of the cursor, where `names_a_cursor` decides whether the value it
+/// decodes to can name a position in the listing at all. `None` for a token this
+/// service did not issue over that listing.
+///
+/// Every listing whose cursor names a resource by its own identifier resumes through
+/// here, so one listing's token is read exactly as [`encode_next_token`] wrote it and
+/// the only thing each listing states for itself is which values name a position in
+/// it. Taken as a function pointer rather than a closure, so one copy of this body
+/// serves every listing.
+fn decode_page_token(token: &str, names_a_cursor: fn(&str) -> bool) -> Option<String> {
     let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
     let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
-    is_uuid(&cursor).then_some(cursor)
+    names_a_cursor(&cursor).then_some(cursor)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

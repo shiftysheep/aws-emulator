@@ -3245,10 +3245,13 @@ pub fn is_account_id(value: &str) -> bool {
 ///
 /// `ExpectedBucketOwner` and `ExpectedSourceBucketOwner` both target `AccountId`
 /// (`smithy_query(query="operation",operation="CopyObject")`), a plain string the model puts
-/// no pattern on, so the value's form is judged here: twelve decimal digits
-/// ([`is_account_id`]) and nothing else names an account. A well-formed id that is not the
-/// bucket's owner is a different answer — [`ACCESS_DENIED_CODE`] at 403, which the owner
-/// guard makes — so a client can tell a bad VALUE from a foreign OWNER.
+/// no pattern on, so the value's form is judged by the gate that guard reads it through
+/// (`crate::service::authorization::could_be_an_account_id` for the source a copy reads from,
+/// and [`is_account_id`] for the bucket a request addresses): an account id carries twelve
+/// characters, and a value of any other length cannot be one. A value of that length that is
+/// not the bucket's owner is a different answer — [`ACCESS_DENIED_CODE`] at 403, which the
+/// owner guard makes, whatever characters it is spelled with — so a client can tell a value
+/// this parameter cannot carry from a foreign OWNER.
 pub const INVALID_BUCKET_OWNER_CODE: &str = "InvalidBucketOwnerAWSAccountID";
 
 /// The HTTP status [`INVALID_BUCKET_OWNER_CODE`] is rendered with: the 400 a value outside

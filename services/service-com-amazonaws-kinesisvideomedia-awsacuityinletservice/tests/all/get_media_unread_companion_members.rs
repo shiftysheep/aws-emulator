@@ -23,9 +23,13 @@
 //! The first table spans what the rule generalises over: every modelled selector type,
 //! crossed with every companion member that type does NOT read, crossed with the forms such
 //! an unread value takes — a timestamp the epoch-millisecond space cannot hold at either
-//! end, one at its largest representable second, a well-formed recent instant, a fragment
-//! number no fragment of the stream carries, and a continuation token this service never
-//! minted. The recorded call (`EARLIEST` carrying an unreadable `StartTimestamp`) is one row.
+//! end, one at its largest representable second, a well-formed recent instant, and a
+//! continuation token this service never minted. The recorded call (`EARLIEST` carrying an
+//! unreadable `StartTimestamp`) is one row.
+//!
+//! `AfterFragmentNumber` is NOT such a member: it names a starting chunk of its own, so a
+//! request pairing it with a type that names another start point states two of them and is
+//! refused — that is `crate::get_media_start_selector_rules`'s subject.
 //!
 //! The second table takes the other half of the rule: for the two types that DO read
 //! `StartTimestamp`, each bound of the millisecond space and a value just outside it.
@@ -70,10 +74,9 @@ const SECONDS_AT_THE_TOP_OF_THE_MILLISECOND_SPACE: f64 = 9.0e15;
 const A_RECENT_SECOND: f64 = 1_761_000_000.0;
 
 /// The companion values an unread member is probed with: the member, how the case names the
-/// value, and the value itself. `AfterFragmentNumber` and `ContinuationToken` satisfy their
-/// modelled `@length`/`@pattern` (1..128, `^[0-9]+$` and `^[a-zA-Z0-9_\.\-]+$`), so the
-/// boundary validator admits them and the handler is what decides their fate; both values are
-/// ones the arm that READS them refuses.
+/// value, and the value itself. `ContinuationToken` satisfies its modelled
+/// `@length`/`@pattern` (1..128, `^[a-zA-Z0-9_\.\-]+$`), so the boundary validator admits it
+/// and the handler is what decides its fate; the value is one the arm that READS it refuses.
 fn unread_probes() -> Vec<(&'static str, &'static str, serde_json::Value)> {
     vec![
         (
@@ -95,11 +98,6 @@ fn unread_probes() -> Vec<(&'static str, &'static str, serde_json::Value)> {
             "StartTimestamp",
             "a well-formed recent instant",
             serde_json::json!(A_RECENT_SECOND),
-        ),
-        (
-            "AfterFragmentNumber",
-            "a fragment number no fragment of the stream carries",
-            serde_json::json!("987654321"),
         ),
         (
             "ContinuationToken",

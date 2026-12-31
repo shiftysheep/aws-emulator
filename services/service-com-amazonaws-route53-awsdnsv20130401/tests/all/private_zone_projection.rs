@@ -34,7 +34,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD,
+    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
 };
 
 use crate::hosted_zone_features_envelope::{expected_guardrail_set, update_comment};
@@ -141,11 +141,11 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         "case {label:?}: every projected zone carries its Features container; body {}",
         reply.body
     );
-    // Public DNS fallback is "supported only for private hosted zones", and a zone has a
-    // status of a feature once something has configured it: nothing configured the feature on
-    // these zones, so neither kind reports the member.
+    // Public DNS fallback is "supported only for private hosted zones", so a PRIVATE zone
+    // HAS the feature and reports the status it is in — off, nothing having turned it on for
+    // these zones — while the public contrast has no status of it at all.
     let fallback = reply.first("Features/PublicDNSFallbackStatus");
-    let expected_fallback: Option<&str> = None;
+    let expected_fallback = row.private.then_some(PUBLIC_DNS_FALLBACK_DISABLED);
     assert_eq!(
         fallback, expected_fallback,
         "case {label:?}: expected the public-DNS fallback status {expected_fallback:?}, got \

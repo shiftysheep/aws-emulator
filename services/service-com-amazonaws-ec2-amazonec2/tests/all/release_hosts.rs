@@ -663,9 +663,9 @@ async fn an_id_naming_no_host_of_the_account_is_reported_per_id() {
             vec![(
                 unresolvable.to_string(),
                 UNRESOLVABLE_HOST_ID_CODE.to_string(),
-                // The wording this service answers an unresolvable Dedicated Host id with,
-                // naming the id the request carried.
-                format!("The specified Dedicated host IDs ['{unresolvable}'] are not valid.")
+                // The wording a batch item answers an unresolvable Dedicated Host id with,
+                // naming the ONE id the item is about.
+                format!("Invalid id: \"{unresolvable}\"")
             )],
             "case {unresolvable:?}: expected the id reported unsuccessful, got {body}"
         );

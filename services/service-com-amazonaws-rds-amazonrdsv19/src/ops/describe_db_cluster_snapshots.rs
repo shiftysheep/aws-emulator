@@ -190,7 +190,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "DBClusterIdentifier and DBClusterSnapshotIdentifier cannot be used together",
             ));
         }
-        let page_size = crate::state::check_max_records(input.max_records)
+        // The page size this report is bounded by. THIS report's recorded refusal of a value
+        // outside the documented window closes the sentence pair with a terminating period,
+        // which the other reports of this front door do not
+        // (`crate::state::check_max_records_terminated`).
+        let page_size = crate::state::check_max_records_terminated(input.max_records)
             .map_err(DescribeDBClusterSnapshotsError::invalid_parameter_value)?;
         let filters = input.filters.unwrap_or_default();
         check_filter_names(&filters)

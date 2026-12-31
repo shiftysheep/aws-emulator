@@ -307,8 +307,9 @@ impl Wire<'_> {
                 Instant::now() < deadline,
                 "case {case:?}: the stack never settled; it still reports {reported:?}"
             );
-            self.runtime
-                .block_on(async { tokio::time::sleep(SETTLE_INTERVAL).await });
+            crate::sized_thread::driving(self.runtime, async {
+                tokio::time::sleep(SETTLE_INTERVAL).await;
+            });
         }
     }
 

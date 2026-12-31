@@ -169,9 +169,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .domain(&region, &input.domain_name)
                 .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
             if !domain.profiles.contains_key(&input.profile_id) {
-                return Err(not_found(
-                    crate::state::calculated_attribute_profile_not_found(&input.profile_id),
-                ));
+                return Err(not_found(crate::state::addressed_profile_not_found(
+                    &input.profile_id,
+                )));
             }
 
             // Definitions are stored in name order, so one page's cursor resumes the next.

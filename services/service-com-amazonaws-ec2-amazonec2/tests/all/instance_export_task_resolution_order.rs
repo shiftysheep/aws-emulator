@@ -42,7 +42,7 @@ const ABSENT_INSTANCE: &str = "i-0000000000deadbee";
 const INVALID_PARAMETER: &str = "InvalidParameter";
 
 /// The code the framework's constraint walk answers a value outside a declared value set with.
-const BOUNDARY_ENUM_VIOLATION: &str = "ValidationError";
+const BOUNDARY_ENUM_VIOLATION: &str = "InvalidParameterValue";
 
 /// One call through the shared harness.
 async fn api(router: &MultiServiceRouter, action: &str, params: &[Param]) -> (u16, String) {

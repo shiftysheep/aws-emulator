@@ -39,12 +39,12 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::{
 };
 
 use crate::instance_lifecycle::Emulator;
-// The rendering rule itself (the key's base64 alone), the key type it fixes, the
-// reading of the key material out of a reported value, and the read-back of the
-// record a reported key belongs to are the encoding suite's, so this suite states
-// the round trip rather than a second copy of any of them.
+// The rendering rule itself (the key's OpenSSH line), the reading of the key
+// material out of a reported value, and the read-back of the record a reported
+// key belongs to are the encoding suite's, so this suite states the round trip
+// rather than a second copy of any of them.
 use crate::key_pair_public_key_encoding::{
-    assert_reported_ssh_public_key, held_key_pair, reported_key_body, SSH_RSA,
+    assert_reported_ssh_public_key, held_key_pair, reported_key_body,
 };
 
 /// Which call reports the public key of a row.
@@ -140,9 +140,10 @@ fn fingerprint_of(case: &str, record: &Value) -> String {
         .to_string()
 }
 
-/// RULE: a reported `publicKeyBase64` is the key's base64, so decoding it yields
-/// the key's `ssh-rsa` encoding and re-encoding that blob yields the reported
-/// value back.
+/// RULE: the base64 field of a reported `publicKeyBase64` is the key's base64, so
+/// decoding it yields the key's `ssh-rsa` encoding and re-encoding that blob
+/// yields that field back, and the whole value is the line the key's own encoder
+/// writes.
 #[tokio::test]
 async fn a_reported_public_key_decodes_and_re_encodes_to_itself() {
     use ::base64::Engine;
@@ -158,29 +159,30 @@ async fn a_reported_public_key_decodes_and_re_encodes_to_itself() {
         // key the value carries.
         let key = assert_reported_ssh_public_key(case, &reported);
 
-        // The value is the key's base64: base64 in, base64 out, so a value
-        // carrying a label, a comment or any whitespace does not survive this.
+        // The key field is the key's base64: base64 in, base64 out, so a field
+        // carrying a comment or any whitespace does not survive this.
+        let body = reported_key_body(case, &reported);
         let decoded = ::base64::engine::general_purpose::STANDARD
-            .decode(reported_key_body(case, &reported))
+            .decode(body)
             .unwrap_or_else(|error| {
                 panic!("case {case}: expected a base64 value, got {reported:?}: {error}")
             });
         let re_encoded = ::base64::engine::general_purpose::STANDARD.encode(&decoded);
         assert_eq!(
-            re_encoded, reported,
+            re_encoded, body,
             "case {case}: expected the canonical base64 of the key blob, got {re_encoded:?}"
         );
 
-        // The key's own OpenSSH text is that value behind the algorithm name:
-        // the crate that implements the SSH key formats writes exactly that line
-        // for the key the value carries, so the value is that key's material and
-        // not a re-wrapping of it.
+        // The key's own OpenSSH text IS the reported value: the crate that
+        // implements the SSH key formats writes exactly that line for the key the
+        // value carries, so the value is that key's material and not a
+        // re-wrapping of it.
         let written = key.to_openssh().unwrap_or_else(|error| {
             panic!("case {case}: expected the key to encode: {error}")
         });
         assert_eq!(
             written.trim(),
-            format!("{SSH_RSA} {reported}"),
+            reported,
             "case {case}: expected the reported value to be the key's own encoding, got \
              {written:?}"
         );

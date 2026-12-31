@@ -193,8 +193,8 @@ async fn a_bad_handle_fails_on_its_own_entry() {
         ),
         (
             "bad-last",
-            "EmptyValue",
-            "No Value Found for DeleteMessageBatchRequestEntry.3.ReceiptHandle.",
+            RECEIPT_HANDLE_IS_INVALID,
+            "The request must contain the parameter ReceiptHandle.",
         ),
     ];
     for (id, code, message) in expected {

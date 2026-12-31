@@ -1021,6 +1021,245 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .in_time_zone(central_european),
     ]);
 
+    // --- The Pacific Northwest, the Mountain West and Southern California ----
+    //
+    // The catalog covers a place only where it holds the records that place is
+    // made of, so each settlement below is seeded as the HIERARCHY a query
+    // resolves through — the county above it, the region above that where the
+    // catalog did not hold it yet — down to the streets, the addresses, the
+    // crossings and the businesses inside it. A city held as its locality alone
+    // answers a city query and nothing else: a street query, a reverse geocode of
+    // a block in it and a chain search around it all need the finer records.
+    let olympia = us_area("WA", "Washington", county("Thurston"), "Olympia", "98501");
+    let spokane = us_area("WA", "Washington", county("Spokane"), "Spokane", "99201");
+    let tacoma = us_area("WA", "Washington", county("Pierce"), "Tacoma", "98402");
+    let denver = us_area(
+        "CO",
+        "Colorado",
+        // Denver is a consolidated city and county, so the division its address
+        // component fills carries the city's own name and no division word, as
+        // the rest of this catalog attributes it.
+        bare_sub_region("Denver"),
+        "Denver",
+        "80202",
+    );
+    let portland = us_area("OR", "Oregon", county("Multnomah"), "Portland", "97204");
+    let los_angeles = us_area(
+        "CA",
+        "California",
+        county("Los Angeles"),
+        "Los Angeles",
+        "90012",
+    );
+
+    // Olympia, Washington's capital, with the street the capitol campus is
+    // addressed on. A STREET is a place with real extent whose geometry is a
+    // LINE, so the record carries the box that encloses the run of it the data
+    // holds, and no address number of its own.
+    places.extend([
+        PlaceRecord::new(
+            "Capitol Way S",
+            PLACE_TYPE_STREET,
+            [-122.902_60, 47.037_90],
+            street_in(&olympia, "", "Capitol Way S", "98501", Some("Downtown")),
+        )
+        .with_map_view([-122.903_20, 47.032_00, -122.902_00, 47.045_00])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Olympia",
+            PLACE_TYPE_LOCALITY,
+            [-122.900_70, 47.037_90],
+            olympia.clone(),
+        )
+        .with_map_view([-123.019_60, 46.993_00, -122.838_70, 47.086_40])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Thurston County",
+            PLACE_TYPE_SUB_REGION,
+            [-122.830_00, 46.930_00],
+            sub_region_of(&olympia),
+        )
+        .with_map_view([-123.213_00, 46.723_00, -122.503_00, 47.089_00])
+        .in_time_zone(pacific),
+    ]);
+
+    // Spokane, the region's second city, and the county around it.
+    places.extend([
+        PlaceRecord::new(
+            "Spokane",
+            PLACE_TYPE_LOCALITY,
+            [-117.426_00, 47.658_80],
+            spokane.clone(),
+        )
+        .with_map_view([-117.533_00, 47.590_00, -117.309_00, 47.758_00])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Spokane County",
+            PLACE_TYPE_SUB_REGION,
+            [-117.400_00, 47.620_00],
+            sub_region_of(&spokane),
+        )
+        .with_map_view([-117.700_00, 47.260_00, -117.040_00, 48.050_00])
+        .in_time_zone(pacific),
+    ]);
+
+    // Tacoma, on the sound south of Seattle, and the county around it.
+    places.extend([
+        PlaceRecord::new(
+            "Tacoma",
+            PLACE_TYPE_LOCALITY,
+            [-122.444_30, 47.252_90],
+            tacoma.clone(),
+        )
+        .with_map_view([-122.557_00, 47.152_00, -122.348_00, 47.317_00])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Pierce County",
+            PLACE_TYPE_SUB_REGION,
+            [-122.100_00, 47.040_00],
+            sub_region_of(&tacoma),
+        )
+        .with_map_view([-122.770_00, 46.720_00, -121.470_00, 47.340_00])
+        .in_time_zone(pacific),
+    ]);
+
+    // Denver: the dense block held down to the single addresses on it and the
+    // crossings either side of them, so a position on that block resolves to the
+    // building at it and to the streets that meet around it rather than to the
+    // coarsest area covering the point. The city, its region and its landmarks
+    // stand further down in this catalog.
+    places.extend([
+        PlaceRecord::new(
+            "1446 Bannock Street",
+            PLACE_TYPE_POINT_ADDRESS,
+            [-104.990_10, 39.739_30],
+            street_in(
+                &denver,
+                "1446",
+                "Bannock St",
+                "80202",
+                Some("Golden Triangle"),
+            ),
+        )
+        .with_access_points(&[[-104.990_00, 39.739_30]])
+        .in_time_zone(MOUNTAIN),
+        PlaceRecord::new(
+            "1466 Bannock Street",
+            PLACE_TYPE_POINT_ADDRESS,
+            [-104.990_10, 39.738_90],
+            street_in(
+                &denver,
+                "1466",
+                "Bannock St",
+                "80202",
+                Some("Golden Triangle"),
+            ),
+        )
+        .in_time_zone(MOUNTAIN),
+        PlaceRecord::new(
+            "Bannock St & W 14th Ave",
+            PLACE_TYPE_INTERSECTION,
+            [-104.990_10, 39.738_50],
+            crossing_in(
+                &denver,
+                &["Bannock St", "W 14th Ave"],
+                "80204",
+                Some("Golden Triangle"),
+            ),
+        )
+        .in_time_zone(MOUNTAIN),
+        PlaceRecord::new(
+            "Bannock St & W Colfax Ave",
+            PLACE_TYPE_INTERSECTION,
+            [-104.990_10, 39.740_30],
+            crossing_in(
+                &denver,
+                &["Bannock St", "W Colfax Ave"],
+                "80202",
+                Some("Golden Triangle"),
+            ),
+        )
+        .in_time_zone(MOUNTAIN),
+    ]);
+
+    // Portland, Oregon: the airport the metro is reached through, beside the
+    // downtown places and chain branches this catalog holds further down.
+    places.extend([
+        PlaceRecord::new(
+            "Portland International Airport",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.597_50, 45.588_70],
+            street_in(
+                &portland,
+                "7000",
+                "NE Airport Way",
+                "97218",
+                Some("Northeast Portland"),
+            ),
+        )
+        .with_alternate_names(&["PDX"])
+        .with_categories(&[("airport", "Airport"), ("transit_station", "Transit Station")])
+        .with_contacts(&["+1 503-460-4234"], &["https://www.flypdx.com"])
+        .with_cross_references(&[("Yelp", "portland-international-airport-portland")])
+        .with_access_points(&[[-122.596_00, 45.588_00]])
+        .in_time_zone(pacific),
+    ]);
+
+    // Los Angeles: two branches of one fitness chain, on the avenue and in the
+    // centre, so a chain search anywhere across the city reaches the branch
+    // nearest to it.
+    places.extend([
+        PlaceRecord::new(
+            "24 Hour Fitness",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-118.302_70, 34.061_70],
+            street_in(
+                &los_angeles,
+                "3699",
+                "Wilshire Blvd",
+                "90010-2704",
+                Some("Mid-Wilshire"),
+            ),
+        )
+        .with_categories(&[("fitness_center", "Fitness Center")])
+        .with_business_chains(&["24 Hour Fitness"])
+        .with_contacts(&["+1 213-388-3098"], &["https://www.24hourfitness.com"])
+        .with_opening_hours(&["Mon-Fri: 05:00 - 23:00", "Sat-Sun: 07:00 - 19:00"])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "24 Hour Fitness",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-118.258_30, 34.049_60],
+            street_in(
+                &los_angeles,
+                "735",
+                "S Figueroa St",
+                "90017-2530",
+                Some("Downtown"),
+            ),
+        )
+        .with_categories(&[("fitness_center", "Fitness Center")])
+        .with_business_chains(&["24 Hour Fitness"])
+        .with_opening_hours(&["Mon-Fri: 05:00 - 22:00", "Sat-Sun: 07:00 - 19:00"])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Los Angeles",
+            PLACE_TYPE_LOCALITY,
+            [-118.243_70, 34.052_20],
+            los_angeles.clone(),
+        )
+        .with_map_view([-118.668_20, 33.703_70, -118.155_30, 34.337_30])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Los Angeles County",
+            PLACE_TYPE_SUB_REGION,
+            [-118.229_00, 34.320_00],
+            sub_region_of(&los_angeles),
+        )
+        .with_map_view([-118.944_00, 32.799_00, -117.646_00, 34.823_30])
+        .in_time_zone(pacific),
+    ]);
+
     // --- A disputed territory: the records whose attribution a `PoliticalView`
     // --- changes, plus the country the default view attributes them to.
     //
@@ -1128,6 +1367,8 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         ])
         .with_contacts(&["+1 503-223-1613"], &["https://thesquarepdx.org"])
         .with_opening_hours(&["Mon-Sun: 06:00 - 23:00"])
+        .with_cross_references(&[("TripAdvisor", "g52024-d144151")])
+        .with_access_points(&[[-122.678_70, 45.519_10]])
         .in_time_zone(pacific),
         PlaceRecord::new(
             "Powell's City of Books",
@@ -1138,6 +1379,8 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .with_categories(&[("bookstore", "Bookstore"), ("tourist_attraction", "Tourist Attraction")])
         .with_contacts(&["+1 800-878-7323"], &["https://www.powells.com"])
         .with_opening_hours(&["Mon-Sun: 10:00 - 21:00"])
+        .with_cross_references(&[("Yelp", "powells-city-of-books-portland")])
+        .with_access_points(&[[-122.681_10, 45.523_30]])
         .in_time_zone(pacific),
         PlaceRecord::new(
             "Portland Art Museum",
@@ -1148,6 +1391,8 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .with_categories(&[("museum", "Museum"), ("tourist_attraction", "Tourist Attraction")])
         .with_contacts(&["+1 503-226-2811"], &["https://portlandartmuseum.org"])
         .with_opening_hours(&["Wed-Sun: 10:00 - 17:00"])
+        .with_cross_references(&[("TripAdvisor", "g52024-d144154")])
+        .with_access_points(&[[-122.682_90, 45.516_40]])
         .in_time_zone(pacific),
         // The fuel chain's stations around the city centre, each titled with the
         // brand name as the place data writes it.
@@ -1281,6 +1526,10 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         )
         .with_categories(&[("stadium", "Stadium"), ("tourist_attraction", "Tourist Attraction")])
         .with_contacts(&["+1 303-292-0200"], &["https://www.mlb.com/rockies/ballpark"])
+        .with_cross_references(&[
+            ("TripAdvisor", "g33388-d105871"),
+            ("Yelp", "coors-field-denver"),
+        ])
         .with_access_points(&[[-104.994_90, 39.756_60]])
         .in_time_zone(mountain),
         PlaceRecord::new(
@@ -1292,6 +1541,13 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .with_alternate_names(&["Union Station"])
         .with_categories(&[("train_station", "Train Station"), ("transit_station", "Transit Station")])
         .with_opening_hours(&["Mon-Sun: 05:00 - 23:00"])
+        .with_cross_references(&[
+            ("TripAdvisor", "g33388-d2308447"),
+            ("Yelp", "denver-union-station-denver"),
+        ])
+        // The passenger entrance on the station's front, where the concourse is
+        // reached from the street.
+        .with_access_points(&[[-105.000_60, 39.753_60]])
         .in_time_zone(mountain),
         PlaceRecord::new(
             "The Brown Palace Hotel",
@@ -1302,6 +1558,11 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .with_categories(&[("hotel", "Hotel"), ("restaurant", "Restaurant")])
         .with_contacts(&["+1 303-297-3111"], &["https://www.brownpalace.com"])
         .with_opening_hours(&["Mon-Sun: 00:00 - 24:00"])
+        .with_cross_references(&[
+            ("TripAdvisor", "g33388-d84054"),
+            ("Yelp", "the-brown-palace-hotel-and-spa-denver"),
+        ])
+        .with_access_points(&[[-104.987_60, 39.744_90]])
         .in_time_zone(mountain),
         // The addresses of the block itself, each a record of its own at its own
         // point, the way the place data carries a position for every address.
@@ -1348,6 +1609,11 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .with_categories(&[("museum", "Museum"), ("tourist_attraction", "Tourist Attraction")])
         .with_contacts(&["+1 720-865-5000"], &["https://www.denverartmuseum.org"])
         .with_opening_hours(&["Tue-Sun: 10:00 - 17:00"])
+        .with_cross_references(&[
+            ("TripAdvisor", "g33388-d103991"),
+            ("Yelp", "denver-art-museum-denver"),
+        ])
+        .with_access_points(&[[-104.989_00, 39.737_60]])
         .in_time_zone(mountain),
     ]);
 

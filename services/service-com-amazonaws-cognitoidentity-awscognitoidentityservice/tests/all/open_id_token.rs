@@ -342,26 +342,27 @@ async fn a_token_is_minted_from_the_stored_identity_it_names() {
             );
         }
 
-        // Asked again, the same identity gets a token stating the same claims about it. A
-        // token IS that statement, so while the validity window it states has not moved the
-        // re-issue is the very same token, and it differs exactly when the window does.
+        // Asked again, the same identity gets a token stating the same claims about it — but
+        // a token is the statement of ONE ISSUANCE, so the re-issue names itself and is a
+        // token of its own.
         let again = emulator.ok(OPERATION, &token_request(&identity_id, &logins)).await;
         let second = again["Token"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: a Token is answered: {again}"))
             .to_string();
         let (_, second_claims) = jws_header_and_claims(case, &second);
-        let same_window = (&second_claims["iat"], &second_claims["exp"])
-            == (&claims["iat"], &claims["exp"]);
-        assert_eq!(
-            second == token,
-            same_window,
-            "case {case:?}: a re-issue is the same token exactly while it states the same \
-             window, got window {:?} then {:?} for {token:?} then {second:?}",
-            (&claims["iat"], &claims["exp"]),
-            (&second_claims["iat"], &second_claims["exp"])
+        assert_ne!(
+            second, token,
+            "case {case:?}: a re-issue is an issuance of its own, got {token:?} twice"
         );
-        minted_tokens.insert(second.clone());
+        assert_ne!(
+            second_claims["jti"], claims["jti"],
+            "case {case:?}: each issuance names itself, got {second_claims} after {claims}"
+        );
+        assert!(
+            minted_tokens.insert(second.clone()),
+            "case {case:?}: token {second:?} was issued twice"
+        );
         assert_eq!(
             (&second_claims["aud"], &second_claims["sub"]),
             (&claims["aud"], &claims["sub"]),

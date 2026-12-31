@@ -13,40 +13,29 @@
 
 use super::*;
 
-/// The most tags of a caller's own one network may hold.
+/// The most tags one network may hold.
 ///
 /// `NetworkTags` is "a map of tag keys and values associated with a Wickr network" and
 /// carries `@length(max: 50)` (`smithy_query(query="shape",shape="NetworkTags")`), so 50 is
 /// the size the model gives that map — the bound on what a caller may put on one network,
-/// and what stops a sequence of writes from growing the set without end.
-///
-/// The one entry the service sets itself ([`NETWORK_TAG_RESOURCE_ARN`]) is outside the
-/// count: no request asked for it, so counting it would refuse a write of the 50 entries
-/// the model lets a request carry.
+/// and what stops a sequence of writes from growing the set without end. Every entry of the
+/// set is one a caller named, the service setting none of its own, so the whole set is what
+/// this bounds.
 pub const NETWORK_TAGS_MAX: usize = 50;
 
 /// The member a refusal of a submitted tag map names in `ErrorDetail$field`.
 pub const NETWORK_TAGS_FIELD: &str = "tags";
 
-/// Why a `tags` map was refused: the network would hold more tags of the caller's own than
-/// it may. FIXED but for the bound itself, which is the model's: the reason names neither a
-/// key the request carried nor how many the network already held.
+/// Why a `tags` map was refused: the network would hold more tags than it may. FIXED but
+/// for the bound itself, which is the model's: the reason names neither a key the request
+/// carried nor how many the network already held.
 pub fn network_tags_full_reason() -> String {
     format!("a network may carry at most {NETWORK_TAGS_MAX} tags")
 }
 
-/// How many of `tags` a caller named: the whole set but the entry the service sets itself,
-/// which is not part of what [`NETWORK_TAGS_MAX`] bounds.
-fn caller_set_tag_count(tags: &BTreeMap<String, String>) -> usize {
-    tags.keys()
-        .filter(|key| key.as_str() != NETWORK_TAG_RESOURCE_ARN)
-        .count()
-}
-
 impl NetworkRecord {
     /// Add or replace `requested` in this network's tag set, answering `false` and writing
-    /// NOTHING when the set would then carry more tags of the caller's own than
-    /// [`NETWORK_TAGS_MAX`] allows.
+    /// NOTHING when the set would then carry more tags than [`NETWORK_TAGS_MAX`] allows.
     ///
     /// The bound is taken on the MERGED set rather than on the request, because a request
     /// naming a key the network already holds replaces it instead of growing the set: what
@@ -57,7 +46,7 @@ impl NetworkRecord {
     ) -> bool {
         let mut merged = self.tags.clone();
         merged.extend(requested);
-        if caller_set_tag_count(&merged) > NETWORK_TAGS_MAX {
+        if merged.len() > NETWORK_TAGS_MAX {
             return false;
         }
         self.tags = merged;

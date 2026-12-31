@@ -80,10 +80,16 @@ const EMULATOR_HOST: &str = "127.0.0.1:9297";
 /// is modelled only `@length(min: 1, max: 2048)`, so any role ARN serves.
 const FIXTURE_ROLE: &str = "arn:aws:iam::000000000000:role/GrafanaFixture";
 
-/// The endpoint a workspace is announced at: the address every request below reaches this
-/// emulator on, spelled out here independently of the crate's own constants.
-fn expected_endpoint() -> String {
-    EMULATOR_HOST.to_string()
+/// The region every request below is signed for, which is the region label of the endpoint
+/// host a workspace is announced at.
+const SIGNING_REGION: &str = "eu-west-1";
+
+/// The endpoint a workspace is announced at: its own DNS name — the workspace id, the fixed
+/// `grafana-workspace` label, the region the request was signed for, and the DNS suffix an
+/// endpoint of this provider sits beneath — spelled out here independently of the crate's
+/// own constants.
+fn expected_endpoint(id: &str) -> String {
+    format!("{id}.grafana-workspace.{SIGNING_REGION}.amazonaws.com")
 }
 
 /// A create request with only the three required members and the IAM role a
@@ -391,9 +397,8 @@ async fn a_created_workspace_is_described_from_what_was_stored() {
         );
         assert_eq!(
             at(created.workspace(), "/endpoint"),
-            json!(expected_endpoint()),
-            "case {case:?}: the endpoint must be an address this emulator is reached at, \
-             got {:?}",
+            json!(expected_endpoint(&id)),
+            "case {case:?}: the endpoint must be the workspace's own DNS name, got {:?}",
             at(created.workspace(), "/endpoint")
         );
         assert_eq!(

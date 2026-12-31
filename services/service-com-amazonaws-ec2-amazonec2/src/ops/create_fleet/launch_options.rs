@@ -262,12 +262,14 @@ fn instant_only_fleet_options(
             )));
         }
         // "At least one of the following must be specified: `SingleAvailabilityZone` |
-        // `SingleInstanceType`" (the same sentence on both option structures).
+        // `SingleInstanceType`" (the same sentence on both option structures) — the published
+        // constraint on that member, which is the rule the refusal states, naming the two
+        // members as the model declares them.
         if single_instance_type != Some(true) && single_availability_zone != Some(true) {
-            return Err(Scaffolded::invalid_parameter_combination(format!(
-                "{member}.minTargetCapacity requires {member}.singleAvailabilityZone or \
-                 {member}.singleInstanceType"
-            )));
+            return Err(Scaffolded::invalid_parameter_combination(
+                "At least one of the following must be specified: SingleAvailabilityZone | \
+                 SingleInstanceType",
+            ));
         }
     }
     Ok(())

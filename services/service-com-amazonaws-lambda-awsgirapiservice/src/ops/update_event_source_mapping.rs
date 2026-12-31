@@ -778,6 +778,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // rather than of the request. The same configuration carries the EXECUTION
                 // ROLE the mapping's poller would read the event source as.
                 let function_arn = function.versioned_arn(&version);
+                // A re-target is held to the same rule a create is: a mapping's poller names
+                // no tenant when it invokes its target, so a tenant-isolated function is a
+                // target no delivery could reach and the mapping is left exactly where it
+                // stands (`crate::state::tenant_isolated_feature_refusal`, the one wording
+                // every feature such a function cannot have carries).
+                if let Some(message) = crate::state::tenant_isolated_feature_refusal(
+                    function
+                        .config_of(&version)
+                        .unwrap_or(&function.config)
+                        .tenancy_config
+                        .as_ref(),
+                    crate::state::EVENT_SOURCE_FEATURE,
+                ) {
+                    return Err(invalid_parameter(message));
+                }
                 let Some((timeout, role)) = function
                     .config_of(&version)
                     .map(|config| (config.timeout, config.role.clone()))

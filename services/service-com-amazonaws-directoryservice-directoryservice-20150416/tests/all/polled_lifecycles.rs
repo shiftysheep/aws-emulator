@@ -592,7 +592,7 @@ async fn a_polled_create_leaves_the_accepted_stage_for_the_build_stage_before_se
             "the build the create started to end",
             POLL_DEADLINE,
             || describe_one(&router, directory_id, case),
-            |described: &Value| described["Stage"] != json!(STAGE_CREATING),
+            |described: &Value| described["Stage"] == json!(STAGE_ACTIVE),
         )
         .await;
         assert_eq!(
@@ -1387,7 +1387,7 @@ async fn a_create_polled_at_a_clients_cadence_reads_the_build_stage_and_its_refu
         let seen: Vec<&str> = walked[at].iter().map(String::as_str).collect();
         assert_eq!(
             seen,
-            vec![STAGE_REQUESTED, STAGE_CREATING, STAGE_ACTIVE],
+            vec![STAGE_REQUESTED, STAGE_CREATING, STAGE_CREATED, STAGE_ACTIVE],
             "case {case:?}: expected a waiter looking every {CLIENT_CADENCE:?} to read every \
              stage of the chain in order, it read {seen:?}"
         );

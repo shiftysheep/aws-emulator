@@ -834,6 +834,27 @@ pub async fn perform_owed<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
             &workload.execution_role_arn,
             JOB_RUN_ROLE_SESSION_NAME,
         );
+        // And WHERE the SQL the run's own Spark session submits is planned and run: the Glue Data
+        // Catalog this emulator holds, which is the metastore an EMR Serverless Spark driver
+        // resolves its relations in, reached as the run's own execution role — the ONE engine of
+        // this workspace a submitted Spark program's statements run on
+        // (`::service_com_amazonaws_emr_elasticmapreduce::state::glue_metastore_session_sql`),
+        // rather than a second copy of it here. It is resolved HERE, where the request's own
+        // context is, because what Lake Formation says that role holds is a call of another
+        // service and the application itself runs on a thread with no call pending.
+        let access = match access {
+            Some(access) => Some(access.running_statements_on(Some(::std::sync::Arc::new(
+                ::service_com_amazonaws_emr_elasticmapreduce::state::glue_metastore_session_sql(
+                    engine,
+                    ctx,
+                    &region,
+                    &workload.execution_role_arn,
+                    &workload.job_run_id,
+                )
+                .await,
+            )))),
+            None => None,
+        };
         perform_claimed_workload(&state, ctx.callback(), &region, &workload, identity, access)
             .await;
     }
@@ -1120,6 +1141,55 @@ pub fn workload_budget(execution_timeout_minutes: i64) -> python::Budget {
     }
 }
 
+/// The Glue DATA QUALITY library the run's Spark runtime image carries, as the interpreter takes
+/// its modules.
+///
+/// RECORDED behaviour: an EMR Serverless Spark runtime image carries the AWS Glue Data Quality
+/// transforms beside the `pyspark` package, so a `sparkSubmit` whose program imports them finds
+/// them and the evaluation it performs publishes its result to AWS Glue. The library is the
+/// workspace's ONE copy of it — Amazon EMR's own service crate supplies the same modules to a
+/// step's application
+/// (`::service_com_amazonaws_emr_elasticmapreduce::state::data_quality_modules`) — so a program
+/// evaluating a ruleset computes the same answers whichever compute submitted it.
+///
+/// What the publish of such an evaluation identifies as WHERE it ran is this platform's own pair
+/// of identifiers: "a map of platform-specific identifiers, such as cluster, application,
+/// workgroup, or project IDs, that identify where the data quality evaluation ran"
+/// (`PublishDataQualityResultV2$Dimensions`) — for a job run those are the application it was
+/// submitted to and the run itself.
+fn data_quality_library(workload: &JobRunWorkload) -> Vec<PackageModule> {
+    let identifiers = [
+        (PLATFORM_DIMENSION, EMR_SERVERLESS_PLATFORM),
+        (APPLICATION_DIMENSION, workload.application_id.as_str()),
+        (JOB_RUN_DIMENSION, workload.job_run_id.as_str()),
+    ];
+    ::service_com_amazonaws_emr_elasticmapreduce::state::data_quality_modules(
+        ::service_com_amazonaws_emr_elasticmapreduce::state::DataQualitySite {
+            identifiers: &identifiers,
+        },
+    )
+}
+
+/// The dimension the COMPUTE an evaluation ran on is identified under, the one the RUN that
+/// performed it is, and the dimension naming the PLATFORM both belong to.
+///
+/// RECORDED behaviour: a data quality result published by a job run of an EMR Serverless
+/// application carries the platform it ran on under `Platform`, spelled as the service's own
+/// name, the application that ran it under `ClusterId` and the job run itself under `RunId` —
+/// the compute and the run of every platform are published under those two names, whatever that
+/// platform calls them.
+const PLATFORM_DIMENSION: &str = "Platform";
+
+/// See [`PLATFORM_DIMENSION`].
+const EMR_SERVERLESS_PLATFORM: &str = "emr-serverless";
+
+/// See [`PLATFORM_DIMENSION`]: the application the evaluation ran on
+/// (`Application$applicationId`).
+const APPLICATION_DIMENSION: &str = "ClusterId";
+
+/// See [`PLATFORM_DIMENSION`]: the job run that performed it (`JobRun$jobRunId`).
+const JOB_RUN_DIMENSION: &str = "RunId";
+
 /// Run `source` as the submitted application, on a thread of its own, and HAND OFF the wait
 /// for what it comes to.
 ///
@@ -1162,6 +1232,10 @@ async fn run_application(
     )
     .into_iter()
     .map(|(path, source)| PackageModule { path, source })
+    // ... and the Glue DATA QUALITY library an Amazon EMR Spark runtime image carries beside
+    // that package, which is the workspace's one copy of it
+    // (`::service_com_amazonaws_emr_elasticmapreduce::state::data_quality_modules`).
+    .chain(data_quality_library(workload))
     .collect::<Vec<_>>();
     let job_run_id = workload.job_run_id.clone();
     let handler = ::service_common::spark_runtime::submitted_program_handler();

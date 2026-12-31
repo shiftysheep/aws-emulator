@@ -413,11 +413,12 @@ struct AddressedCall {
     body: Option<Value>,
     /// The (status, `Code`) pair the call answers an ARN that never named anything with.
     ///
-    /// The unknown-ARN refusal for every row but one: an operation addressed BY the ARN of an
-    /// `AppInstanceBot` reports no absence at all — it refuses a request addressed to an
-    /// `AppInstance`'s bot space whichever way the ARN resolves to no bot — so it answers the
-    /// permanent refusal here too. The suite that owns the bot rule asserts that
-    /// (`undisclosed_bot_arns`).
+    /// The unknown-ARN refusal for the rows addressed by an `AppInstance`'s ARN and for the
+    /// generic tagging routes; the permanent refusal for a row addressed BY the ARN of one of
+    /// the instance's IDENTITIES, which report no absence at all — they refuse a request
+    /// addressed to an `AppInstance`'s user or bot space whichever way the ARN resolves to no
+    /// such identity. The suites that own the identity rule assert that
+    /// (`undisclosed_bot_arns`, `undisclosed_user_arns`).
     unknown_arn: (u16, &'static str),
 }
 
@@ -425,9 +426,9 @@ struct AddressedCall {
 /// service: the unknown-ARN refusal.
 const UNKNOWN_ARN_REFUSAL: (u16, &str) = (400, "NotFound");
 
-/// The answer the operations addressed BY a bot's ARN give the same ARN: the one permanent
-/// refusal, which tells the caller nothing about whether a bot is there.
-const UNDISCLOSED_BOT_REFUSAL: (u16, &str) = (403, "Forbidden");
+/// The answer the operations addressed BY an identity's ARN give the same ARN: the one
+/// permanent refusal, which tells the caller nothing about whether that identity is there.
+const UNDISCLOSED_IDENTITY_REFUSAL: (u16, &str) = (403, "Forbidden");
 
 /// Every operation of this service that is ADDRESSED to an app instance, to one of its
 /// users or to one of its bots, built over the three ARNs given — each with the refusal it
@@ -449,6 +450,16 @@ fn calls_addressed_to(instance: &str, user: &str, bot: &str) -> Vec<AddressedCal
             path,
             body,
             unknown_arn: UNKNOWN_ARN_REFUSAL,
+        }
+    };
+    // A row ADDRESSED BY an identity's ARN, which reports no absence at all.
+    let undisclosed = |label: &str, method: &'static str, path: String, body: Option<Value>| {
+        AddressedCall {
+            label: label.to_string(),
+            method,
+            path,
+            body,
+            unknown_arn: UNDISCLOSED_IDENTITY_REFUSAL,
         }
     };
     vec![
@@ -536,25 +547,25 @@ fn calls_addressed_to(instance: &str, user: &str, bot: &str) -> Vec<AddressedCal
             format!("/app-instances/{}/admins", uri_encode(instance)),
             Some(json!({ "AppInstanceAdminArn": user })),
         ),
-        call(
+        undisclosed(
             "DescribeAppInstanceUser",
             "GET",
             format!("/app-instance-users/{}", uri_encode(user)),
             None,
         ),
-        call(
+        undisclosed(
             "UpdateAppInstanceUser",
             "PUT",
             format!("/app-instance-users/{}", uri_encode(user)),
             Some(json!({ "Name": "ghost", "Metadata": "" })),
         ),
-        call(
+        undisclosed(
             "DeleteAppInstanceUser",
             "DELETE",
             format!("/app-instance-users/{}", uri_encode(user)),
             None,
         ),
-        call(
+        undisclosed(
             "PutAppInstanceUserExpirationSettings",
             "PUT",
             format!("/app-instance-users/{}/expiration-settings", uri_encode(user)),
@@ -565,7 +576,7 @@ fn calls_addressed_to(instance: &str, user: &str, bot: &str) -> Vec<AddressedCal
                 }
             })),
         ),
-        call(
+        undisclosed(
             "RegisterAppInstanceUserEndpoint",
             "POST",
             format!("/app-instance-users/{}/endpoints", uri_encode(user)),
@@ -576,7 +587,7 @@ fn calls_addressed_to(instance: &str, user: &str, bot: &str) -> Vec<AddressedCal
                 "EndpointAttributes": { "DeviceToken": "device-token-ghost" },
             })),
         ),
-        call(
+        undisclosed(
             "ListAppInstanceUserEndpoints",
             "GET",
             format!("/app-instance-users/{}/endpoints", uri_encode(user)),
@@ -587,21 +598,21 @@ fn calls_addressed_to(instance: &str, user: &str, bot: &str) -> Vec<AddressedCal
             method: "DELETE",
             path: format!("/app-instance-bots/{}", uri_encode(bot)),
             body: None,
-            unknown_arn: UNDISCLOSED_BOT_REFUSAL,
+            unknown_arn: UNDISCLOSED_IDENTITY_REFUSAL,
         },
         AddressedCall {
             label: "DescribeAppInstanceBot".to_string(),
             method: "GET",
             path: format!("/app-instance-bots/{}", uri_encode(bot)),
             body: None,
-            unknown_arn: UNDISCLOSED_BOT_REFUSAL,
+            unknown_arn: UNDISCLOSED_IDENTITY_REFUSAL,
         },
         AddressedCall {
             label: "UpdateAppInstanceBot".to_string(),
             method: "PUT",
             path: format!("/app-instance-bots/{}", uri_encode(bot)),
             body: Some(json!({ "Name": "ghost", "Metadata": "" })),
-            unknown_arn: UNDISCLOSED_BOT_REFUSAL,
+            unknown_arn: UNDISCLOSED_IDENTITY_REFUSAL,
         },
         call(
             "ListTagsForResource",
@@ -631,8 +642,9 @@ fn calls_addressed_to(instance: &str, user: &str, bot: &str) -> Vec<AddressedCal
 /// resource the delete cascaded away with it — is refused the modelled
 /// `ForbiddenException` (403) carrying AWS's fixed forbidden sentence, while an ARN that
 /// never named a resource of this service keeps the refusal its operation answers an unknown
-/// ARN with: the unknown-ARN refusal (400 `NotFound`), or for the operations addressed BY an
-/// `AppInstanceBot`'s ARN, which report no absence at all, that same permanent refusal.
+/// ARN with: the unknown-ARN refusal (400 `NotFound`), or for the operations addressed BY the
+/// ARN of one of an instance's IDENTITIES, which report no absence at all, that same
+/// permanent refusal.
 #[tokio::test]
 async fn a_request_addressed_to_a_deleted_app_instance_is_forbidden() {
     let emulator = Emulator::new();
@@ -714,8 +726,8 @@ async fn a_request_addressed_to_a_deleted_app_instance_is_forbidden() {
 
     // The control: the SAME calls against ARNs of the same shapes that never named a
     // resource keep the refusal each of them answers an unknown ARN with — the unknown-ARN
-    // refusal, and for the one operation addressed by a bot's ARN the permanent refusal it
-    // answers every ARN of an `AppInstance`'s bot space with — so the deleted case is a class
+    // refusal, and for the operations addressed by an identity's ARN the permanent refusal
+    // they answer every ARN of that identity space with — so the deleted case is a class
     // of its own.
     let live = emulator.app_instance("live-app", "tok-live-parent").await;
     let absent_instance = format!("{live}x");
@@ -738,8 +750,11 @@ async fn a_request_addressed_to_a_deleted_app_instance_is_forbidden() {
         );
     }
 
-    // And the distinction is the INSTANCE's: a user deleted on its own, under an
-    // instance that is still alive, is still an unknown ARN rather than a forbidden one.
+    // And where the distinction the INSTANCE makes is still visible: a user deleted on its
+    // own, under an instance that is still alive, earns the permanent refusal from the
+    // operation addressed BY its ARN — that space says nothing about what is in it — while
+    // the generic tagging route addressed by the SAME ARN still reports the absence this
+    // service withdrew it with.
     let orphan = emulator.user(&live, "deleted-alone", "tok-live-user").await;
     let (status, answer) = emulator
         .call(
@@ -761,9 +776,18 @@ async fn a_request_addressed_to_a_deleted_app_instance_is_forbidden() {
         .await;
     assert_eq!(
         (status, answer["Code"].as_str()),
-        (400, Some("NotFound")),
-        "case \"a user deleted under a live AppInstance\": expected the unknown-ARN \
+        (403, Some("Forbidden")),
+        "case \"a user deleted under a live AppInstance\": expected the permanent \
          refusal, got {status} {answer:?}"
+    );
+    let (status, answer) = emulator
+        .call("GET", &format!("/tags?arn={}", uri_encode(&orphan)), None)
+        .await;
+    assert_eq!(
+        (status, answer["Code"].as_str()),
+        (400, Some("NotFound")),
+        "case \"a tagging call naming a user deleted under a live AppInstance\": expected \
+         the unknown-ARN refusal, got {status} {answer:?}"
     );
 }
 
@@ -1249,10 +1273,11 @@ struct UnresolvedCall {
     addressed_kind: &'static str,
     /// Whether this operation REPORTS an ARN that never named anything as absent.
     ///
-    /// True for every row but the ones addressed BY an `AppInstanceBot`'s ARN: those answer
-    /// every ARN of an `AppInstance`'s bot space with the permanent refusal instead, which
-    /// tells the caller nothing about whether a bot is there (the suite
-    /// `undisclosed_bot_arns` owns that rule).
+    /// True only for the rows addressed by an `AppInstance`'s own ARN: a row addressed BY the
+    /// ARN of one of its IDENTITIES answers every ARN of that identity space with the
+    /// permanent refusal instead, which tells the caller nothing about whether such an
+    /// identity is there (the suites `undisclosed_bot_arns` and `undisclosed_user_arns` own
+    /// that rule).
     reports_absence: bool,
 }
 
@@ -1311,7 +1336,7 @@ fn calls_resolved_through_one_refusal() -> Vec<UnresolvedCall> {
             body: |_arns| None,
             addressed: |arns| arns.user.clone(),
             addressed_kind: "AppInstanceUser",
-            reports_absence: true,
+            reports_absence: false,
         },
         UnresolvedCall {
             label: "ListAppInstanceUserEndpoints",
@@ -1320,7 +1345,7 @@ fn calls_resolved_through_one_refusal() -> Vec<UnresolvedCall> {
             body: |_arns| None,
             addressed: |arns| arns.user.clone(),
             addressed_kind: "AppInstanceUser",
-            reports_absence: true,
+            reports_absence: false,
         },
         UnresolvedCall {
             label: "DeleteAppInstanceBot",
@@ -1349,9 +1374,9 @@ fn calls_resolved_through_one_refusal() -> Vec<UnresolvedCall> {
 /// been deleted, and, for the operations that report an absence, the modelled
 /// `BadRequestException` (400, `NotFound`, "`<Kind>` `<arn>` does not exist") for an ARN that
 /// never named anything — so no two of them can word the same refusal differently. The
-/// operations addressed BY an `AppInstanceBot`'s ARN report no absence at all and answer that
-/// same permanent refusal for an ARN of an `AppInstance`'s bot space however it resolves to no
-/// bot.
+/// operations addressed BY the ARN of one of an instance's IDENTITIES report no absence at
+/// all and answer that same permanent refusal for an ARN of that identity space however it
+/// resolves to no such identity.
 ///
 /// The table walks the operations that used to carry their own copy of that decision
 /// (`CreateAppInstanceAdmin`, `DeleteAppInstanceAdmin`) beside five more, over both ways the
@@ -1535,9 +1560,10 @@ struct SharedDecisionRoute {
 /// that differ in which copy served them, which of the three kinds of ARN the call is
 /// addressed by, the verb, and whether the call carries a body.
 ///
-/// A bot's ARN appears here on the tagging side alone (`ListTagsForResource`): the operations
+/// Neither identity's ARN appears here on the addressed side, only on the tagging side
+/// (`UntagResource` for a user's, `ListTagsForResource` for a bot's): the operations
 /// addressed BY one report no absence at all, so they have no absent-resource sentence to
-/// compare (the suite `undisclosed_bot_arns` owns that rule).
+/// compare (the suites `undisclosed_user_arns` and `undisclosed_bot_arns` own that rule).
 fn routes_resolved_through_the_shared_decision() -> Vec<SharedDecisionRoute> {
     vec![
         SharedDecisionRoute {
@@ -1583,20 +1609,20 @@ fn routes_resolved_through_the_shared_decision() -> Vec<SharedDecisionRoute> {
             wording: AbsentWording::Addressed("AppInstance"),
         },
         SharedDecisionRoute {
-            label: "DescribeAppInstanceUser",
+            label: "DescribeAppInstance",
             method: "GET",
-            path: |arn| format!("/app-instance-users/{}", uri_encode(arn)),
+            path: |arn| format!("/app-instances/{}", uri_encode(arn)),
             body: |_arn| None,
-            addressed: |arns| arns.user.clone(),
-            wording: AbsentWording::Addressed("AppInstanceUser"),
+            addressed: |arns| arns.instance.clone(),
+            wording: AbsentWording::Addressed("AppInstance"),
         },
         SharedDecisionRoute {
-            label: "DeleteAppInstanceUser",
-            method: "DELETE",
-            path: |arn| format!("/app-instance-users/{}", uri_encode(arn)),
+            label: "ListAppInstanceUsers",
+            method: "GET",
+            path: |arn| format!("/app-instance-users?app-instance-arn={}", uri_encode(arn)),
             body: |_arn| None,
-            addressed: |arns| arns.user.clone(),
-            wording: AbsentWording::Addressed("AppInstanceUser"),
+            addressed: |arns| arns.instance.clone(),
+            wording: AbsentWording::Addressed("AppInstance"),
         },
     ]
 }
@@ -1779,11 +1805,12 @@ struct AbsenceShapeRoute {
 ///
 /// `DescribeAppInstanceBot` is the one row whose model declares a 404 shape, so it is the one
 /// row reporting its absence through `NotFoundException`; every other row declares no 404
-/// shape and reports the absence through the 400 shape. The three operations addressed by a
-/// bot's ARN are driven here by an ARN that names NO bot — the app-instance-shaped ARN of each
-/// set — because an ARN in an `AppInstance`'s bot space is one they report nothing about (the
-/// suite `undisclosed_bot_arns` owns that rule), while an ARN naming no bot withholds nothing
-/// and is the absence they do report. Source for each route and its required members:
+/// shape and reports the absence through the 400 shape. The operations addressed by an
+/// IDENTITY's ARN are driven here by an ARN that names no identity of their kind — the
+/// app-instance-shaped ARN of each set — because an ARN in an `AppInstance`'s user or bot
+/// space is one they report nothing about (the suites `undisclosed_user_arns` and
+/// `undisclosed_bot_arns` own that rule), while an ARN naming no such identity withholds
+/// nothing and is the absence they do report. Source for each route and its required members:
 /// `smithy_query(query="digest")` and this crate's `OPERATIONS.md`.
 fn routes_reporting_an_absence() -> Vec<AbsenceShapeRoute> {
     vec![
@@ -1820,9 +1847,9 @@ fn routes_reporting_an_absence() -> Vec<AbsenceShapeRoute> {
         AbsenceShapeRoute {
             label: "DescribeAppInstanceUser",
             method: "GET",
-            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.user)),
+            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.instance)),
             body: |_arns| None,
-            addressed: |arns| arns.user.clone(),
+            addressed: |arns| arns.instance.clone(),
             addressed_kind: "AppInstanceUser",
             status: 400,
             shape: ABSENCE_SHAPE_400,
@@ -1830,9 +1857,9 @@ fn routes_reporting_an_absence() -> Vec<AbsenceShapeRoute> {
         AbsenceShapeRoute {
             label: "UpdateAppInstanceUser",
             method: "PUT",
-            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.user)),
+            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.instance)),
             body: |_arns| Some(json!({ "Name": "written", "Metadata": "" })),
-            addressed: |arns| arns.user.clone(),
+            addressed: |arns| arns.instance.clone(),
             addressed_kind: "AppInstanceUser",
             status: 400,
             shape: ABSENCE_SHAPE_400,
@@ -1840,9 +1867,9 @@ fn routes_reporting_an_absence() -> Vec<AbsenceShapeRoute> {
         AbsenceShapeRoute {
             label: "DeleteAppInstanceUser",
             method: "DELETE",
-            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.user)),
+            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.instance)),
             body: |_arns| None,
-            addressed: |arns| arns.user.clone(),
+            addressed: |arns| arns.instance.clone(),
             addressed_kind: "AppInstanceUser",
             status: 400,
             shape: ABSENCE_SHAPE_400,

@@ -5,10 +5,13 @@
 //!
 //! The rule under test: a document Systems Manager publishes exists in every account and
 //! Region without anybody creating it, so a read resolves it to at least one `Active`
-//! version; and because nobody in the account created it, its `CreatedDate` is the date
-//! AWS published THAT document — a fact of the catalogue, carried per document, identical
-//! in every Region and in every run of the emulator, and never a reading of the clock the
-//! store started at.
+//! version; and because nobody in the account created it, its dates are facts of the
+//! catalogue, carried per document, identical in every Region and in every run of the
+//! emulator, and never a reading of the clock the store started at. There are TWO such
+//! facts: the instant the DOCUMENT was created, which every read of its identity reports,
+//! and the instant each REVISION was published, which the version listing reports — the same
+//! value for a document Amazon has never republished, and a younger revision for one it has
+//! ([`RECORDED_REVISED_DOCUMENTS`]).
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>`
@@ -125,26 +128,29 @@ async fn every_published_document_lists_an_active_version_dated_by_its_publicati
             "case {case}: expected the publication date, got {date}"
         );
 
-        // The same date wherever the document is read from.
+        // The DOCUMENT's own date, which every read of its IDENTITY reports: the describe and
+        // the listing report one instant as each other, and that instant is no younger than
+        // the revision the version listing reports, because a revision is published after the
+        // document it revises.
         let (status, described) = call(&router, "DescribeDocument", &json!({ "Name": entry.name })).await;
         assert_eq!(
             status, 200,
             "case {case}: DescribeDocument must resolve it too, got {status} {described}"
         );
         let described_date = created_date(case, &described["Document"]);
-        assert_eq!(
-            described_date, date,
-            "case {case}: the describe must report the same CreatedDate as the version \
-             listing, got {described_date} against {date}"
-        );
         let identifier = listed.get(entry.name).unwrap_or_else(|| {
             panic!("case {case}: a listing must report every published document, got {listed:?}")
         });
         let identifier_date = created_date(case, identifier);
         assert_eq!(
-            identifier_date, date,
-            "case {case}: the listing must report the same CreatedDate, got \
-             {identifier_date} against {date}"
+            described_date, identifier_date,
+            "case {case}: the describe and the listing report the document's own CreatedDate, \
+             got {described_date} against {identifier_date}"
+        );
+        assert!(
+            described_date <= date,
+            "case {case}: the document was created no later than the revision the version \
+             listing reports, got {described_date} against {date}"
         );
     }
 }
@@ -253,7 +259,8 @@ async fn a_publication_date_is_the_same_in_every_region_and_in_a_second_emulator
 }
 
 /// The publication dates the catalogue of a real account carries for the documents whose
-/// date it was recorded at, in epoch milliseconds.
+/// date it was recorded at, in epoch milliseconds — the date of the DEFAULT VERSION of each,
+/// which is what `ListDocumentVersions` reports for it.
 ///
 /// Source: the `ssm` catalogue of the wire corpus `simparity-wire-aws-v1`
 /// (`ListDocumentVersions` / `ListDocuments` over the Amazon-owned documents). A date is a
@@ -261,6 +268,10 @@ async fn a_publication_date_is_the_same_in_every_region_and_in_a_second_emulator
 /// the rows below are the ones that corpus pins, and the suites above hold the rule for
 /// every other entry of the catalogue, which carries the catalogue's one declared stand-in
 /// date instead.
+///
+/// For the documents Amazon has REVISED since it created them
+/// ([`RECORDED_REVISED_DOCUMENTS`]) this is the revision's date and NOT the date the document
+/// itself was created, which the identity reads report.
 pub(crate) const RECORDED_PUBLICATION_DATES_MILLIS: &[(&str, i64)] = &[
     ("AWS-ASGEnterStandby", 1_518_661_792_370),
     ("AWS-ASGExitStandby", 1_518_661_798_115),
@@ -293,6 +304,38 @@ pub(crate) const RECORDED_PUBLICATION_DATES_MILLIS: &[(&str, i64)] = &[
     ("AWSSupport-TroubleshootSSH", 1_728_550_923_741),
 ];
 
+/// The documents the recorded catalogue reports a REVISION of that is younger than the
+/// document itself: the name, and the instant the document was created where the corpus pins
+/// that too (`None` where it pins only the revision).
+///
+/// Source: the same corpus. `ListDocuments` reports `AWS-ApplyAnsiblePlaybooks` created at
+/// 1568312907.315 while `ListDocumentVersions` reports its default version published at
+/// 1758834443.390, so for a document Systems Manager has republished the two are different
+/// facts; each other row here is one whose `ListDocuments` date the corpus reports as NOT the
+/// revision date it pins, without pinning the creation instant itself.
+pub(crate) const RECORDED_REVISED_DOCUMENTS: &[(&str, Option<i64>)] = &[
+    ("AWS-ApplyAnsiblePlaybooks", Some(1_568_312_907_315)),
+    ("AWS-InstallWindowsUpdates", None),
+    ("AWS-PatchInstanceWithRollback", None),
+    ("AWS-RunInspecChecks", None),
+    ("AWS-RunPatchBaseline", None),
+    ("AWS-StartEC2Instance", None),
+    ("AWS-UpdateLinuxAmi", None),
+    // The runbook the corpus reports five revisions of: it was created when the first of them
+    // was published, which that same recording pins.
+    ("AWSSupport-TroubleshootSSH", Some(1_535_478_878_887)),
+];
+
+/// The instant the corpus pins for the DOCUMENT `name` was created at, and `Some(None)` for a
+/// revised document whose creation instant it does not pin; `None` for a document the corpus
+/// reports no revision of, whose creation instant is the date its only revision carries.
+fn recorded_creation_millis(name: &str) -> Option<Option<i64>> {
+    RECORDED_REVISED_DOCUMENTS
+        .iter()
+        .find(|(revised, _)| *revised == name)
+        .map(|(_, created)| *created)
+}
+
 /// The `CreatedDate` of a reported version or document in epoch MILLISECONDS, which is the
 /// precision Systems Manager reports a document date at.
 pub(crate) fn millis_of(case: &str, reported: &Value) -> i64 {
@@ -324,17 +367,23 @@ async fn the_known_publication_dates_are_served_as_the_catalogue_carries_them() 
     }
 }
 
-/// A date the catalogue pins belongs to the DOCUMENT, not to the read that reported it:
-/// every read of a published document — the version listing, the describe and the document
-/// listing — reports that same date, and so does the same read through another Region's
-/// endpoint. The rows span the document types the catalogue publishes (`Command`,
-/// `Automation`, `Session`, `Policy`) and dates from a decade apart.
+/// A date the catalogue pins belongs to the DOCUMENT or to the REVISION that carries it, and
+/// never to the read that reported it: the version listing reports the revision's date, the
+/// describe and the document listing report the date the document itself was created, and so
+/// does the same read through another Region's endpoint. The rows span the document types the
+/// catalogue publishes (`Command`, `Automation`, `Session`, `Policy`), dates from a decade
+/// apart, and both cases — a document Amazon has republished since it created it, and one it
+/// has not, whose two dates are one.
 #[tokio::test]
 async fn a_known_publication_date_is_reported_by_every_read_and_in_every_region() {
     let router = router();
     let listed = list_documents(&router).await;
 
     for (name, expected_millis) in RECORDED_PUBLICATION_DATES_MILLIS {
+        // What the IDENTITY reads must report: the instant the corpus pins for the document
+        // itself where it pins one, and otherwise — for a document the corpus reports no
+        // younger revision of — the one date that serves both facts.
+        let revised = recorded_creation_millis(name);
         let described = {
             let (status, response) = call(&router, "DescribeDocument", &json!({ "Name": name })).await;
             assert_eq!(
@@ -344,21 +393,41 @@ async fn a_known_publication_date_is_reported_by_every_read_and_in_every_region(
             );
             millis_of(name, &response["Document"])
         };
-        assert_eq!(
-            described, *expected_millis,
-            "case {name}: DescribeDocument must report the published date \
-             {expected_millis} in epoch milliseconds, got {described}"
-        );
-
         let identifier = listed.get(*name).unwrap_or_else(|| {
             panic!("case {name}: a listing must report every published document, got {listed:?}")
         });
         let in_listing = millis_of(name, identifier);
         assert_eq!(
-            in_listing, *expected_millis,
-            "case {name}: ListDocuments must report the published date {expected_millis} \
-             in epoch milliseconds, got {in_listing}"
+            in_listing, described,
+            "case {name}: ListDocuments and DescribeDocument report the one date the DOCUMENT \
+             was created at, got {in_listing} against {described}"
         );
+        match revised {
+            // A document Amazon republished: the identity reads report its own creation
+            // instant — the pinned one where the corpus pins it — which is older than the
+            // revision the version listing reports.
+            Some(created) => {
+                if let Some(created) = created {
+                    assert_eq!(
+                        described, created,
+                        "case {name}: the identity reads must report the recorded creation \
+                         instant {created} in epoch milliseconds, got {described}"
+                    );
+                }
+                assert!(
+                    described < *expected_millis,
+                    "case {name}: a revision is published after the document it revises, got \
+                     the document at {described} against the revision at {expected_millis}"
+                );
+            }
+            // A document with one revision: that revision IS the document, so every read
+            // reports the pinned instant.
+            None => assert_eq!(
+                described, *expected_millis,
+                "case {name}: every read must report the published date {expected_millis} in \
+                 epoch milliseconds, got {described}"
+            ),
+        }
 
         for region in ["us-east-1", "eu-west-3"] {
             let (status, response) =

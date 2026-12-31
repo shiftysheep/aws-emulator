@@ -33,6 +33,18 @@ impl Provisioner {
             Self::KinesisStream => {
                 describe_kinesis_stream(ctx, region, physical_resource_id).await
             }
+            // That service's own read of the application or the enhanced snapshot the stack
+            // created, by the name it published. Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::KinesisAnalyticsV2Resource(kind) => {
+                Box::pin(describe_kinesisanalyticsv2_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // That service's own reads of the other three resources a stack declares in it,
             // each by the ARN that is the resource's physical id: the channel, the registered
             // consumer, and the policy attached to the stream or consumer the id names.
@@ -207,7 +219,7 @@ impl Provisioner {
             Self::EmrContainersSecurityConfiguration => {
                 describe_emr_containers_security_configuration(ctx, region, resource).await
             }
-            Self::IamRole => describe_role(ctx, region, physical_resource_id).await,
+            Self::IamRole => describe_role(ctx, region, resource).await,
             Self::IamInstanceProfile => {
                 describe_instance_profile(ctx, region, physical_resource_id).await
             }
@@ -2117,6 +2129,19 @@ impl Provisioner {
             // a service through another of this emulator's own are.
             Self::DataBrewResource(kind) => {
                 Box::pin(describe_databrew_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // Resource Explorer's own read of the resource: `GetIndex` for the Region's index,
+            // `GetView` for the view this physical id names, and `GetDefaultView` for the
+            // Region's pointer. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::ResourceExplorer(kind) => {
+                Box::pin(describe_resource_explorer_resource(
                     ctx,
                     region,
                     kind,

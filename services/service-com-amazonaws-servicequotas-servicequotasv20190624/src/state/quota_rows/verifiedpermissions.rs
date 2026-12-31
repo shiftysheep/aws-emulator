@@ -80,7 +80,8 @@ fn verified_permissions_request_rate(api_name: &str, requests_per_second: f64) -
 /// One rate of the ACCOUNT plane: the operations that are not served for one policy store
 /// are counted for the account instead, which is the plane their own name states. The
 /// published sentence of such a row names NO plane at all, which is the form the recorded
-/// listing states for the policy-store create.
+/// listing states for the policy-store create (`L-3F1C6115`) and for the policy-store read
+/// (`L-E1924570`).
 fn verified_permissions_account_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
     verified_permissions_rate(api_name, "per Region per account", "", requests_per_second)
 }
@@ -90,10 +91,12 @@ fn verified_permissions_account_rate(api_name: &str, requests_per_second: f64) -
 ///
 /// SOURCE: the recorded default-quota listing of `verifiedpermissions`, which states this
 /// rate for every row of this catalog whose own figure it states but the two the catalog
-/// states a figure of their own for — the policy-template create (`L-8D5CB09F`) and update
-/// (`L-DC54B663`), the policy-store listing (`L-271BE7E8`), the schema write (`L-886D79EB`),
-/// the policy update (`L-2AFF096D`), the policy-template listing (`L-70239429`), the
-/// policy-store read (`L-E1924570`) and the policy delete (`L-F81CF58F`). It is the figure
+/// states a figure of their own for — the policy-template create (`L-8D5CB09F`), update
+/// (`L-DC54B663`) and delete (`L-5CA93A13`), the policy-store listing (`L-271BE7E8`), the
+/// policy-store alias create (`L-7CE71035`), the schema write (`L-886D79EB`), the policy
+/// update (`L-2AFF096D`), the batch policy read (`L-DE99D97D`), the policy-template listing
+/// (`L-70239429`), the policy-store read (`L-E1924570`) and the policy delete (`L-F81CF58F`).
+/// It is the figure
 /// that class is published at rather than one row's own
 /// limit, so a row whose own figure that evidence does not state carries it, marked where it
 /// is built, and is replaced the moment its own figure can be sourced.
@@ -133,6 +136,13 @@ pub(in crate::state) fn verified_permissions_quotas() -> Vec<QuotaRow> {
         verified_permissions_account_rate("CreatePolicyStore", 1.0)
             .code("L-3F1C6115")
             .fixed(),
+        // The POLICY-TEMPLATE delete, published under the code that listing states the
+        // operation, the policy-store plane its name states and its own rate of.
+        verified_permissions_request_rate(
+            "DeletePolicyTemplate",
+            VERIFIED_PERMISSIONS_REQUEST_RATE,
+        )
+        .code("L-5CA93A13"),
         // The POLICY-TEMPLATE listing, published under the code that listing states the
         // operation, the policy-store plane its name states, the sentence that names that
         // plane and its own rate of, member for member.
@@ -144,6 +154,14 @@ pub(in crate::state) fn verified_permissions_quotas() -> Vec<QuotaRow> {
         // The AUTHORIZATION decision, the busiest plane of this service, published under the
         // code that listing states the operation, the policy-store plane and its own rate of.
         verified_permissions_request_rate("IsAuthorized", 200.0).code("L-771544C7"),
+        // The policy-store ALIAS create, published under the code the recorded listing states
+        // the operation, the policy-store plane its name states and its own rate of — the write
+        // of the plane whose read is published under `L-B45950D5`.
+        verified_permissions_request_rate(
+            "CreatePolicyStoreAlias",
+            VERIFIED_PERMISSIONS_REQUEST_RATE,
+        )
+        .code("L-7CE71035"),
         // The SCHEMA write, published under the code that listing states the operation, the
         // policy-store plane and its own rate of.
         verified_permissions_request_rate("PutSchema", VERIFIED_PERMISSIONS_REQUEST_RATE)
@@ -181,10 +199,15 @@ pub(in crate::state) fn verified_permissions_quotas() -> Vec<QuotaRow> {
         // the recorded listing states for it.
         verified_permissions_request_rate("UpdatePolicyTemplate", VERIFIED_PERMISSIONS_REQUEST_RATE)
             .code("L-DC54B663"),
+        // The BATCH policy read, published under the code the recorded listing states the
+        // operation, the policy-store plane its name states and its own rate of.
+        verified_permissions_request_rate("BatchGetPolicy", VERIFIED_PERMISSIONS_REQUEST_RATE)
+            .code("L-DE99D97D"),
         // The POLICY-STORE read, published under the code the recorded listing states the
-        // operation, the policy-store plane its name states, the sentence that names that
-        // plane and its own rate of, member for member.
-        verified_permissions_request_rate("GetPolicyStore", VERIFIED_PERMISSIONS_REQUEST_RATE)
+        // operation, the ACCOUNT plane its name states — reading a policy store is not served
+        // for one policy store's own allowance — the sentence that names no plane at all and
+        // its own rate of, member for member.
+        verified_permissions_account_rate("GetPolicyStore", VERIFIED_PERMISSIONS_REQUEST_RATE)
             .code("L-E1924570"),
         // The single POLICY delete, published under the code that listing states the
         // operation, the policy-store plane its name states, the sentence that names that

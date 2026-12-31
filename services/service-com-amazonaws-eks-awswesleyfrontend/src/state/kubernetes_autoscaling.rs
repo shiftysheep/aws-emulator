@@ -94,7 +94,6 @@ use super::kubernetes_objects::{
 use super::kubernetes_resource_quotas::{object_usage, Quantity};
 use super::kubernetes_resource_versions::admits_write;
 use super::kubernetes_workloads::{WorkloadResource, MAX_REPLICAS_PER_WORKLOAD};
-use super::UPDATE_COMPLETION_DELAY;
 
 /// The API group the autoscaler objects live in.
 pub const AUTOSCALING_API_GROUP: &str = "autoscaling";
@@ -134,13 +133,15 @@ pub const DEFAULT_MIN_REPLICAS: u64 = 1;
 
 /// How often the cluster's autoscaler controller decides again.
 ///
-/// The decision is clock-owed controller work rather than a write a request makes,
-/// so it is owed a SPAN: the span is the one this service owes its other
-/// asynchronous moves ([`UPDATE_COMPLETION_DELAY`]) and it is non-zero, so a client
-/// that reads an autoscaler as soon as it created one still observes the object
-/// before any decision has been taken on it. The due instant is stored on the
-/// object; nothing sleeps for it.
-pub const AUTOSCALER_SYNC_PERIOD: Duration = UPDATE_COMPLETION_DELAY;
+/// This is the PERIOD a controller works on rather than a status a client is waiting
+/// to be handed, so it is not the span the moves a client drives a flow through are
+/// owed in ([`PROMPT_MOVE_SPAN`]): nothing a caller polls for is owed at the end of one
+/// period, and the period is non-zero so a client that reads an autoscaler as soon as
+/// it created one still observes the object before any decision has been taken on it.
+/// CHOSEN rather than published — the controller's own interval is a flag of the
+/// control plane rather than an API fact. The due instant is stored on the object;
+/// nothing sleeps for it.
+pub const AUTOSCALER_SYNC_PERIOD: Duration = Duration::from_millis(500);
 
 /// How long a recommendation to scale IN is held before the controller acts on it, for
 /// an object that states no window of its own.

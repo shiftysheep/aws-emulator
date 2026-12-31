@@ -23,23 +23,27 @@
 //! path-style above — so either address reaches the stage.
 //!
 //! WHAT each artifact states of it follows what the artifact's READER does with the value, and
-//! the three forms are [`AnnouncedInvokeAddress`]'s own:
+//! the two forms are [`AnnouncedInvokeAddress`]'s own:
 //!
 //! * an artifact whose reader APPENDS the rest of the invoke path to the value — the endpoint a
-//!   generated client SDK is bound to — states the whole of it, the path that names the api on
-//!   that address included ([`AnnouncedInvokeAddress::invoke_url`]);
-//! * an artifact whose reader dials the value's AUTHORITY and appends only the artifact's own
-//!   base path — an exported definition's endpoint, which is a `host` beside a `basePath` in the
-//!   2.0 dialect and one Server Object url in the 3.0 one — states the authority alone
-//!   ([`AnnouncedInvokeAddress::advertised_url`]), because every segment under it is part of the
-//!   base path the document declares and none of it is this emulator's to spend. The invoke path
-//!   a reader then writes under such an address is `/{stage}/{resource-path}`, which this data
-//!   plane resolves by the STAGE the path names on the emulator's own endpoint (`super::resolve`)
-//!   and host-style on the api's own `execute-api` host, where the api travels in the leading
-//!   label. BOTH dialects of an exported definition state it that way
-//!   (`crate::ops::get_export::server_object`), so the two cannot disagree about where the
-//!   stage lives; the contents of an exported definition are recorded behavior, the model
-//!   documenting only that the payload IS the definition.
+//!   generated client SDK is bound to, and the ONE Server Object url of an exported 3.0
+//!   definition, which is "a URL to the target host" with the document's own `{basePath}`
+//!   variable under it — states the whole of it, the path that names the api on that address
+//!   included ([`AnnouncedInvokeAddress::invoke_url`],
+//!   [`AnnouncedInvokeAddress::templated_invoke_url`], which `crate::ops::get_export` composes
+//!   that member with). So a definition identifies the api it describes, and a reader that
+//!   appends one base path to the url reaches this api's stage;
+//! * an artifact whose member carries a bare AUTHORITY and nothing else — an exported 2.0
+//!   definition's `host`, which "MUST be the host only and does not include the scheme nor
+//!   sub-paths", beside that document's own `basePath` — states [`AnnouncedInvokeAddress::host`]
+//!   alone, because the member cannot carry a path at all. The invoke path a reader then writes
+//!   under such an address is `/{stage}/{resource-path}`, which this data plane resolves by the
+//!   STAGE the path names on the emulator's own endpoint (`super::resolve`) and host-style on
+//!   the api's own `execute-api` host, where the api travels in the leading label.
+//!
+//! So the two dialects of one export name the same served authority and each carries as much of
+//! the address under it as its own member can hold; the contents of an exported definition are
+//! recorded behavior, the model documenting only that the payload IS the definition.
 
 use super::{EMULATOR_PATH_NAMESPACE, EXECUTE_API_LABEL};
 
@@ -71,36 +75,16 @@ impl AnnouncedInvokeAddress {
     /// Whatever names the api on this address — the host's leading DNS label on the api's own
     /// endpoint, the reserved path prefix on the emulator's own — stands ahead of the
     /// variable, so the URL addresses this api's data plane whatever its stages are called.
+    ///
+    /// What an exported 3.0 definition's ONE Server Object states is such a value
+    /// (`crate::ops::get_export::server_object`): the member is "a URL to the target host"
+    /// rather than an authority, and the document's own base-path variable is what a reader
+    /// substitutes into it — so the url names the api it describes and resolves to the stage's
+    /// own invoke URL. The 2.0 dialect's `host` carries [`Self::host`] alone, that member being
+    /// the host only; the two therefore name the same authority.
     #[must_use]
     pub fn templated_invoke_url(&self, scheme: &str, template: &str) -> String {
         format!("{scheme}://{}{}/{template}", self.host, self.path_prefix)
-    }
-
-    /// The url an ARTIFACT of the api advertises over `host`, whose reader dials the url's
-    /// AUTHORITY and appends only the artifact's own base path: the scheme, that host and
-    /// `template` standing for that base path — and no path of this emulator's own in between.
-    ///
-    /// What an exported definition states is such a value, in both dialects: a 2.0 document's
-    /// `host` is "the host (name or ip) serving the API … it MAY include a port" and carries no
-    /// path at all beside its own `basePath`, and a 3.0 Server Object is a url a reader dials
-    /// with the document's own base-path variable substituted into it. A segment of this
-    /// emulator's own addressing standing between the two is a segment the document declares to
-    /// be part of the API's base path, so a generated client, a re-import or a spec validator
-    /// built from the document composes an invoke URL that is neither this emulator's nor
-    /// AWS's. Hence the authority alone, which is the one thing both dialects can carry.
-    ///
-    /// The invoke path a reader then writes under it is `/{stage}/{resource-path}` — the
-    /// addressing this data plane resolves by the STAGE the path names on the emulator's own
-    /// endpoint, and host-style on the api's own `execute-api` host, where the api travels in
-    /// the leading label.
-    ///
-    /// An associated function over a HOST rather than a method, because an address that names
-    /// the api in its [`Self::path_prefix`] cannot be advertised this way at all: a caller
-    /// states which host the artifact carries ([`Self::host`], the address the stage is
-    /// announced at) rather than having a prefix silently dropped.
-    #[must_use]
-    pub fn advertised_url(host: &str, scheme: &str, template: &str) -> String {
-        format!("{scheme}://{host}/{template}")
     }
 }
 
@@ -276,23 +260,24 @@ mod tests {
                 format!("{SCHEME}://{expected_host}{expected_prefix}/{{basePath}}"),
                 "case {case:?}: expected the templated server URL, got {templated:?}"
             );
-            // The form an exported definition advertises over this address's HOST: the
-            // authority and the document's own base-path variable, with no segment of this
-            // emulator's own in between whichever address the request reached.
-            let advertised =
-                AnnouncedInvokeAddress::advertised_url(&address.host, SCHEME, "{basePath}");
-            assert_eq!(
-                advertised,
-                format!("{SCHEME}://{expected_host}/{{basePath}}"),
-                "case {case:?}: expected the advertised definition URL, got {advertised:?}"
-            );
-            let under_the_authority = advertised
-                .strip_prefix(&format!("{SCHEME}://{expected_host}"))
+            // What an exported 3.0 definition's Server Object carries is that templated URL, so
+            // nothing but the document's own base-path variable stands under whatever names the
+            // api on the announced address: a reader that appends one base path to it reaches
+            // the stage.
+            let under_the_api = templated
+                .strip_prefix(&format!("{SCHEME}://{expected_host}{expected_prefix}"))
                 .unwrap_or_default();
             assert_eq!(
-                under_the_authority, "/{basePath}",
-                "case {case:?}: expected nothing but the base path under the authority, got \
-                 {under_the_authority:?}"
+                under_the_api, "/{basePath}",
+                "case {case:?}: expected nothing but the base path under the api's own address, \
+                 got {under_the_api:?}"
+            );
+            // And the 2.0 dialect's `host` is that same address's authority, which carries no
+            // path at all — the two dialects name one authority.
+            assert!(
+                !address.host.contains('/'),
+                "case {case:?}: expected a bare authority as the announced host, got {:?}",
+                address.host
             );
         }
     }

@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsenateservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iotdeviceadvisor#TagResourceRequest")]
+// `skip_validation` names the tag map, for the reason given on
+// `CreateSuiteDefinitionInput`: a `TagMap` is judged by the service's own tag rule
+// (`crate::state::tag_set`), which is the only place a rule on a tag's KEY can be applied at
+// all, so both operations of this service that accept one judge it the same way.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iotdeviceadvisor#TagResourceRequest",
+    skip_validation = ["tags"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct TagResourceInput {
     pub resource_arn: String,

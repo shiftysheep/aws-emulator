@@ -59,18 +59,19 @@
 //! in front of every modelled operation, and [`constraint_refusal`] is the ONE renderer both
 //! it and `override_refusal` word a refusal with.
 //!
-//! ## The collection a clause quotes
+//! ## The value half of a clause
 //!
-//! One half of one clause cannot be stated by any of the three: the COLLECTION a clause about
-//! a list or map member held to its own `@length` is about, which the validating walk
-//! summarises as a size and which only the REQUEST holds. [`quoted_collections`] is the layer
-//! in front of the door that reads it back, and it words its refusals through the same one
-//! renderer.
+//! One half of a clause can be stated by none of the three: the VALUE a clause quotes, which
+//! only the REQUEST holds — and whether a clause quotes one at all, which is a property of the
+//! ENDPOINT the request reached and which the refusal seam is not told either.
+//! [`quoted_collections`] is the layer in front of every operation that holds both, and it
+//! words its refusals through the same one renderer.
 
 mod constraint_refusal;
 mod front_door;
 mod input_refusal;
 mod quoted_collections;
+mod value_set_order;
 
 use front_door::FrontDoorDefinition;
 use smithy_server_runtime::{
@@ -149,12 +150,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. This endpoint words that class itself — a clause about a member
-        // of the operation's own input shape states that member's position alone, one about a
-        // member nested inside the body that input carried quotes the value it held, and the
-        // clauses are ordered by member path — through the
+        // service reword it. This endpoint words that class itself — every clause names the
+        // refused member's position, the clauses are ordered by member path, and an
+        // enumerated type's value set is named in the order this endpoint states one in —
+        // through the
         // ONE renderer behind every operation ([`constraint_refusal`]), which the door in
         // front of each operation words its own refusals with too, so the two cannot differ.
+        // The seam is handed the violations ALONE, so the value a clause quotes and the
+        // endpoint that decides whether to quote it are stated in front of the operation
+        // ([`quoted_collections`]) rather than here.
         //
         // An authentication refusal is declined THERE on purpose: this endpoint answers it
         // with a status and an envelope of its own (see the module docs and

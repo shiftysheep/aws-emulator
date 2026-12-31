@@ -353,9 +353,9 @@ async fn an_instance_profile_the_account_does_not_hold_is_refused_as_that_parame
     // The words this service states the refusal of an absent instance profile in: the rendering
     // this class of refused parameter value is recorded in, naming the member the value arrived
     // in, then why that value is not one the service admits.
-    let expected_refusal = "The value supplied for parameter 'instanceProfileName' is not \
-                            valid. The provided instance profile does not exist. Please specify \
-                            a different instance profile and try again.";
+    let expected_refusal = "Invalid parameter value for instanceProfileName: The provided \
+                            instance profile does not exist. Please specify a different instance \
+                            profile and try again.";
 
     for (row, case) in profile_cases().into_iter().enumerate() {
         let token = format!("iptok-{row}");

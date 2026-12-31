@@ -283,14 +283,29 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// walk would accept, nor accept one it would refuse. The cost is that a request this
 /// wrapper does not refuse is read twice, once here and once in the operation's own
 /// sequence, because the framework hands no already-built input to an operation.
-struct StatedPerOperation<O> {
-    operation: O,
+/// How ONE operation's refusal is read from the request, held as the one function pointer
+/// that is per operation.
+///
+/// The wrapper below is NOT generic over the operation: the deciding in its `run` is the
+/// SERVICE's, identical for every operation it serves, so it is one compiled body holding
+/// this pointer rather than a copy per operation — a binary that links every service of this
+/// workspace carries one copy of each generic body per operation of every service.
+type StateRefusal =
+    fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>, Refused)>;
+
+struct StatedPerOperation {
+    operation: Box<dyn ErasedOperation>,
+    state: StateRefusal,
 }
 
-impl<O> StatedPerOperation<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+impl StatedPerOperation {
+    /// Wrap one operation, already constructed from the shared engine, beside the statement
+    /// of a refusal read against its own input.
+    fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
+        Self {
+            operation: Box::new(operation),
+            state: stated_refusal::<O>,
+        }
     }
 }
 
@@ -326,10 +341,7 @@ fn stated_refusal<O: Operation>(
     Some((violations, stated))
 }
 
-impl<O> ErasedOperation for StatedPerOperation<O>
-where
-    O: Operation + ErasedOperation,
-{
+impl ErasedOperation for StatedPerOperation {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -346,7 +358,7 @@ where
         // unoptimised: an `async` block here would be a future type, a poll body and its
         // drop glue PER WRAPPED OPERATION, fifty-odd of them, for nothing but forwarding a
         // future that already exists.
-        if let Some((violations, stated)) = stated_refusal::<O>(svc.definition().protocol(), req) {
+        if let Some((violations, stated)) = (self.state)(svc.definition().protocol(), req) {
             let response =
                 svc.definition()
                     .refusal_response(ProtocolError::Invalid(violations), Some(stated), req);

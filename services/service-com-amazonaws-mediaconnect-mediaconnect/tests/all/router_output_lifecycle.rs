@@ -421,7 +421,11 @@ async fn delete_router_output_reports_and_completes_the_deletion_of_the_stored_o
         let (arn, name) = create(&emulator, expected).await;
 
         // Delete it twice: `@idempotent`, so the repeat answers the same thing rather than
-        // restarting the deletion or failing.
+        // restarting the deletion or failing. A router output that is CONNECTED to its
+        // destination is not deletable at all, so the connection is broken first, as the
+        // documented disconnect does it (`crate::router_output_stop::disconnect_router_output`);
+        // the refusal itself is pinned in `tests/all/router_output_connection_guard.rs`.
+        crate::router_output_stop::disconnect_router_output(&emulator, &arn);
         for attempt in 1..=2 {
             let (status, code, deleted) = delete_router_output(&emulator, &arn).await;
             assert_eq!(

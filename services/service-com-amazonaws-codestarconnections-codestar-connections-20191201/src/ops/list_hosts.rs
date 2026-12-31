@@ -154,13 +154,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(requested) => requested.min(crate::state::MAX_PAGE_SIZE),
         };
 
-        // The cursor is this service's own opaque token; nothing else is a valid one.
+        // The cursor is this service's own opaque token; nothing else is a valid one, and a
+        // token this service did not issue names no page — refused with the one sentence
+        // every unusable cursor of this service is refused with, which neither names the
+        // member it arrived in nor echoes the token back.
         let resume_from = match input.next_token.as_deref() {
             None => 0,
             Some(token) => crate::state::decode_next_token(token).ok_or_else(|| {
-                crate::scaffolded::Scaffolded::validation(format!(
-                    "NextToken is not a pagination token issued by this service: {token}"
-                ))
+                crate::scaffolded::Scaffolded::validation(
+                    crate::state::INVALID_PAGINATION_TOKEN_MESSAGE,
+                )
             })?,
         };
 

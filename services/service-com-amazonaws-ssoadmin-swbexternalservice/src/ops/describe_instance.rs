@@ -45,6 +45,12 @@
 //! `smithy-model/LOCAL-ADDITIONS.md`) rather than from the snapshot. Both views are
 //! projected from the one instance record this handler read, so they cannot disagree.
 //!
+//! `SimplifiedTrustedIdentityPropagationEnabled` is served the same way and for the same
+//! reason — recorded behaviour the upstream model does not declare — and reports the
+//! property the instance record holds
+//! ([`crate::state::Instance::simplified_trusted_identity_propagation_enabled`]), which no
+//! operation of this service turns on.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -265,7 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             identity_store_arn: Some(instance.identity_store_arn.clone()),
             owner_account_id: Some(instance.owner_account_id.clone()),
             name: instance.name.clone(),
-            created_date: Some(instance.created_date),
+            created_date: Some(crate::state::reported_date(instance.created_date)),
             status: Some(instance.status.clone()),
             // "Provides additional context about the current status … particularly useful
             // when an instance is in a non-ACTIVE state": there is none to give — a
@@ -311,6 +317,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // client that reads the lifecycle out of `Instance.State` and one that reads
             // it out of `Status` cannot be told two different things about one instance.
             instance: Some(instance.to_metadata()),
+            // Whether this instance propagates a trusted identity the simplified way: the
+            // property the instance record holds
+            // (`crate::state::Instance::simplified_trusted_identity_propagation_enabled`).
+            // No operation of this service turns it on, so every instance it serves reports
+            // the simplification off — which is a different statement from not reporting it
+            // at all, and the one a client that gates its behaviour on this member needs.
+            simplified_trusted_identity_propagation_enabled: Some(
+                instance.simplified_trusted_identity_propagation_enabled,
+            ),
         })
     }
 }

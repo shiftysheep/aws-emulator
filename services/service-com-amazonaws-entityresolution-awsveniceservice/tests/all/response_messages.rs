@@ -214,9 +214,14 @@ fn assert_error(case: &str, reply: &Reply, status: u16, code: &str, message: &st
 
 /// The paging query strings the jobs listing is asked with. `maxResults` is modelled
 /// `range 1..25`, so the two bounds and "no bound at all" are the forms a caller sends;
-/// a `nextToken` is deliberately not among them, because an unissued token is refused
-/// before any workflow is looked up.
-const JOBS_LISTING_QUERIES: &[&str] = &["", "?maxResults=1", "?maxResults=25"];
+/// a `nextToken` is among them too, because the workflow the path names is resolved
+/// before any pagination state is interpreted, so a token changes none of this text.
+const JOBS_LISTING_QUERIES: &[&str] = &[
+    "",
+    "?maxResults=1",
+    "?maxResults=25",
+    "?nextToken=AbCdEf0123456789",
+];
 
 /// A `CreateIdMappingWorkflow` request for `name` over `sources` ID namespaces, so the
 /// workflow it creates references no schema mapping of its own.

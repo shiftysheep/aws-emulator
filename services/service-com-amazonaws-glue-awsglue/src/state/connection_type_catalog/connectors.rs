@@ -501,6 +501,13 @@ pub struct ConnectorProfile {
     /// What this connector publishes about the compute environments it supports, one row per
     /// environment the catalog records anything of its own for ([`EnvironmentProfile`]).
     pub environments: &'static [EnvironmentProfile],
+    /// The PROVIDER the caller's own connected app is registered with, where the catalog names
+    /// it differently from the product the type is listed under: the descriptors of that app
+    /// name the provider it was built with
+    /// ([`user_managed_client_id_description`](super::user_managed_client_id_description)), and
+    /// a vendor whose product the listing names is still that vendor. `None` where the
+    /// provider is the product's own published name.
+    pub provider: Option<&'static str>,
 }
 
 /// A profile recording nothing yet, which every row below states its own data over.
@@ -524,6 +531,7 @@ pub(super) const fn profile(connection_type: &'static str) -> ConnectorProfile {
         default_port: None,
         oauth2_requirements: &[],
         environments: &[],
+        provider: None,
     }
 }
 
@@ -662,6 +670,12 @@ impl ConnectorProfile {
     /// The same profile, publishing its own configuration of these compute environments.
     const fn in_environments(mut self, environments: &'static [EnvironmentProfile]) -> Self {
         self.environments = environments;
+        self
+    }
+
+    /// The same profile, whose caller-managed connected app is registered with this provider.
+    const fn registered_with(mut self, provider: &'static str) -> Self {
+        self.provider = Some(provider);
         self
     }
 
@@ -900,18 +914,21 @@ pub(super) fn published_over(
     shared
 }
 
-/// The same descriptors, each published at the POSITION the connector's own catalog lists it
-/// at, the first of them at `1`: the order the catalog records a connector's create
-/// properties in is the order a client collects them in, which is what a console renders the
-/// fields of its form in. A SCRIPT option is addressed by its key in a map a job writes, so
-/// the catalog publishes no position for one.
+/// The same descriptors, each published at the POSITION the catalog records for it: the
+/// position a descriptor's own row states where it states one ([`PropertySpec::at_position`]),
+/// and otherwise the position the connector's own catalog lists it at, the first of them at
+/// `1` — the order the catalog records a connector's create properties in is the order a
+/// client collects them in, which is what a console renders the fields of its form in. A
+/// SCRIPT option is addressed by its key in a map a job writes, so the catalog publishes no
+/// position for one.
 fn published_in_order(
     mut shared: HashMap<String, Property>,
     published: &[PropertySpec],
     documentation_url: &str,
 ) -> HashMap<String, Property> {
     for (position, spec) in published.iter().enumerate() {
-        let order = i32::try_from(position + 1).unwrap_or(i32::MAX);
+        let listed = i32::try_from(position + 1).unwrap_or(i32::MAX);
+        let order = spec.order.unwrap_or(listed);
         shared.insert(
             spec.name.to_string(),
             ordered(spec.property(documentation_url), order),
@@ -1049,58 +1066,45 @@ const FEDERATED_WAREHOUSE_PROPERTIES: &[PropertySpec] = &[
 ///
 /// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
 const DOCUMENT_STORE_PROPERTIES: &[PropertySpec] = &[
-    PropertySpec::new(
-        HOST_PROPERTY,
-        "Enter the host name of the document store's server.",
-    )
-    .documented(),
-    PropertySpec::new(
-        PORT_PROPERTY,
-        "Enter the port that server listens on.",
-    )
-    .matching(PORT_NUMBER_PATTERN, PORT_NUMBER_VALIDATION)
-    .documented(),
-    PropertySpec::new(
-        "AUTHENTICATION_DATABASE",
-        "Enter the database of the store this connection's credentials are authenticated \
-         against.",
-    )
-    .documented(),
+    PropertySpec::new(HOST_PROPERTY, "Hostname.")
+        .matching(HOST_NAME_PATTERN, HOST_NAME_VALIDATION)
+        .documented(),
+    PropertySpec::new(PORT_PROPERTY, "Port number.")
+        .matching(PORT_NUMBER_PATTERN, PORT_NUMBER_VALIDATION)
+        .documented(),
+    // RECORDED: the database the credentials are authenticated against is published as a
+    // property of the data a job reads AND writes through such a store, so the descriptor
+    // carries both operations as the scopes it applies to.
+    PropertySpec::new("AUTHENTICATION_DATABASE", "Authentication database.")
+        .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE])
+        .documented(),
     ENGINE_ENCRYPTION,
     ENGINE_DRIVER_PARAMETERS,
 ];
 
-/// The server a relational engine runs on, as its catalog publishes the descriptor.
-const ENGINE_HOST: PropertySpec = PropertySpec::new(
-    HOST_PROPERTY,
-    "Enter the host name of the database server this connection reaches.",
-)
-.required()
-.documented();
+/// The server a relational engine runs on, as its catalog publishes the descriptor: what the
+/// value IS, in the catalog's own words — the thing asked for rather than a sentence about the
+/// server — and the characters a host name is written with, as the form the catalog publishes
+/// for it ([`HOST_NAME_PATTERN`]).
+const ENGINE_HOST: PropertySpec = PropertySpec::new(HOST_PROPERTY, "Hostname.")
+    .required()
+    .matching(HOST_NAME_PATTERN, HOST_NAME_VALIDATION)
+    .documented();
 
 /// The port that server listens on; see [`ENGINE_HOST`].
-const ENGINE_PORT: PropertySpec = PropertySpec::new(
-    PORT_PROPERTY,
-    "Enter the port that database server listens on.",
-)
-.required()
-.matching(PORT_NUMBER_PATTERN, PORT_NUMBER_VALIDATION)
-.documented();
+const ENGINE_PORT: PropertySpec = PropertySpec::new(PORT_PROPERTY, "Port number.")
+    .required()
+    .matching(PORT_NUMBER_PATTERN, PORT_NUMBER_VALIDATION)
+    .documented();
 
 /// The database of that engine a job reads or writes; see [`ENGINE_HOST`].
-const ENGINE_DATABASE: PropertySpec = PropertySpec::new(
-    DATABASE_PROPERTY,
-    "Enter the name of the database a job reads or writes through this connection.",
-)
-.required()
-.documented();
+const ENGINE_DATABASE: PropertySpec = PropertySpec::new(DATABASE_PROPERTY, "Database name.")
+    .required()
+    .documented();
 
 /// The database user a connection reaches such an engine as; see [`ENGINE_HOST`].
-const ENGINE_DATABASE_USER: PropertySpec = PropertySpec::new(
-    "DB_USER",
-    "Enter the database user the engine runs a job's SQL as.",
-)
-.documented();
+const ENGINE_DATABASE_USER: PropertySpec =
+    PropertySpec::new("DB_USER", "Database user.").documented();
 
 /// Whether the connection to the engine is encrypted; see [`ENGINE_HOST`].
 const ENGINE_ENCRYPTION: PropertySpec = PropertySpec::new(
@@ -1112,20 +1116,13 @@ const ENGINE_ENCRYPTION: PropertySpec = PropertySpec::new(
 .documented();
 
 /// The parameters the driver appends to the address it connects with; see [`ENGINE_HOST`].
-const ENGINE_DRIVER_PARAMETERS: PropertySpec = PropertySpec::new(
-    "JDBC_PARAMS",
-    "Enter the parameters the driver appends to the URL it connects to the engine with.",
-)
-.documented();
+const ENGINE_DRIVER_PARAMETERS: PropertySpec =
+    PropertySpec::new("JDBC_PARAMS", "JDBC parameters.").documented();
 
 /// The casing a federated catalog matches the engine's own object names by; see
 /// [`ENGINE_HOST`].
-const ENGINE_CATALOG_CASING: PropertySpec = PropertySpec::new(
-    "CATALOG_CASING_FILTER",
-    "Enter the casing a federated catalog matches this engine's catalog, schema and table \
-     names by.",
-)
-.documented();
+const ENGINE_CATALOG_CASING: PropertySpec =
+    PropertySpec::new("CATALOG_CASING_FILTER", "Catalog casing filter.").documented();
 
 /// The form a port is written in: the number a server listens on, which is a whole number
 /// between one and the highest port a TCP endpoint is served on.
@@ -1134,6 +1131,15 @@ const PORT_NUMBER_PATTERN: &str =
 
 /// What that form requires of the value.
 const PORT_NUMBER_VALIDATION: &str = "Entry must be a port number";
+
+/// The form the catalog publishes for the ADDRESS a connection reaches its source at: the
+/// characters a host name is written with, which is every character but the ones that would
+/// end the host of an address or open a part of one — the separators a query string, a path
+/// and a parameter list are written with.
+pub(super) const HOST_NAME_PATTERN: &str = r"^[^?&=;/\\()]+$";
+
+/// What that form requires of the value.
+pub(super) const HOST_NAME_VALIDATION: &str = "Host contains invalid characters";
 
 /// The key a multi-tenant SaaS product's own subdomain is addressed by.
 const SUBDOMAIN: &str = "SUBDOMAIN";
@@ -1217,11 +1223,11 @@ pub const SANDBOX_ENVIRONMENT: &str = "Sandbox";
 pub(super) const PROPERTY_LOCATION_BODY: &str = "BODY";
 
 /// The form the token endpoint of a LAKEHOUSE WORKSPACE is written in: the address of the
-/// workspace's own identity endpoint, the workspace itself being the part of it the create
-/// writes. See [`PAYPAL_TOKEN_URL_PATTERN`](super::PAYPAL_TOKEN_URL_PATTERN) for the rule a
+/// workspace's own identity endpoint on any of the clouds the vendor serves a workspace on,
+/// the workspace itself being the labels of the host a create writes. See
+/// [`PAYPAL_TOKEN_URL_PATTERN`](super::PAYPAL_TOKEN_URL_PATTERN) for the rule a
 /// connector's own published form follows.
-const DATABRICKS_TOKEN_URL_PATTERN: &str =
-    r"^https://[a-zA-Z0-9-]+\.cloud\.databricks\.com/oidc/v1/token/?$";
+const DATABRICKS_TOKEN_URL_PATTERN: &str = r"^https://[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.](cloud[.]databricks[.]com|databricks[.]com|azuredatabricks[.]net|gcp[.]databricks[.]com)/oidc/v1/token$";
 
 /// What that form requires of the value.
 const DATABRICKS_TOKEN_URL_VALIDATION: &str =
@@ -1584,19 +1590,18 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             PropertySpec::new("AccessType", ACCESS_TYPE_DESCRIPTION)
                 .published()
                 .supplied_at_authentication()
-                .defaulting_to("offline")
+                .defaulting_to(OFFLINE_ACCESS)
                 .due_of_the_connectors_grant(),
             prompt(ASK_FOR_THE_USERS_CONSENT_PROMPT),
         ]),
+    // The page-metrics connector of the same Graph API: authorized against the same releases of
+    // it, one address per release, and the one the exchange is sent to follows the release this
+    // connector reads through rather than being picked by the caller — so its row publishes the
+    // address as the SERVICE's to supply.
     profile("FACEBOOKPAGEINSIGHTS")
-        .authorization_urls(&[described_value(
-            "https://www.facebook.com/v21.0/dialog/oauth",
-            "FacebookPageInsights v21.0 auth code URL.",
-        )])
-        .token_urls(&[described_value(
-            "https://graph.facebook.com/v21.0/oauth/access_token",
-            "FacebookPageInsights v21.0 token URL.",
-        )])
+        .authorization_urls(FACEBOOK_PAGE_INSIGHTS_AUTHORIZATION_URLS)
+        .token_urls(FACEBOOK_PAGE_INSIGHTS_TOKEN_URLS)
+        .oauth2(&[PropertySpec::restating("AuthorizationCodeUrl").published()])
         .asking_for("pages_read_engagement read_insights"),
     profile("INSTAGRAMADS")
         .authorization_urls(INSTAGRAM_ADS_AUTHORIZATION_URLS)
@@ -1701,6 +1706,9 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         )
         .required()
         .credential()
+        // The label the provider publishes its own token under, which names the platform the
+        // token is issued by and is not the label the key's own words compose.
+        .labelled("CircleCI Token")
         .located_in(PROPERTY_LOCATION_HEADER)])
         // The one version of the provider's API a job reads this platform through, published
         // with what that version is and as the version a job that names none reads through.
@@ -1807,10 +1815,10 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         ])
         .authorization_urls(GOOGLE_ADS_AUTHORIZATION_URLS)
         .token_urls(GOOGLE_ADS_TOKEN_URLS)
-        .oauth2(&[GOOGLE_TOKEN_URL])
+        .oauth2(GOOGLE_AUTHORIZED_OAUTH2_PROPERTIES)
         // The provider authorizes a caller that names no connected app of its own, so the
         // credential of the caller's application is not due of a create that presents it.
-        .requiring(&[("USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET", false)])
+        .requiring(GOOGLE_AUTHORIZED_OAUTH2_REQUIREMENTS)
         .asking_for("https://www.googleapis.com/auth/adwords"),
     profile("GOOGLESHEETS")
         .authorization_urls(GOOGLE_SHEETS_AUTHORIZATION_URLS)
@@ -1833,15 +1841,22 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             )
             .credential(),
             GOOGLE_TOKEN_URL,
+            GOOGLE_OFFLINE_ACCESS_TYPE,
+            GOOGLE_PROMPT,
         ])
+        .requiring(GOOGLE_AUTHORIZED_OAUTH2_REQUIREMENTS)
         .asking_for("https://www.googleapis.com/auth/spreadsheets.readonly"),
     profile("GOOGLEANALYTICS4")
         .authorization_urls(GOOGLE_ANALYTICS_AUTHORIZATION_URLS)
         .token_urls(GOOGLE_ANALYTICS_TOKEN_URLS)
+        .oauth2(GOOGLE_AUTHORIZED_OAUTH2_PROPERTIES)
+        .requiring(GOOGLE_AUTHORIZED_OAUTH2_REQUIREMENTS)
         .asking_for("https://www.googleapis.com/auth/analytics.readonly"),
     profile("GOOGLESEARCHCONSOLE")
         .authorization_urls(GOOGLE_SEARCH_CONSOLE_AUTHORIZATION_URLS)
         .token_urls(GOOGLE_SEARCH_CONSOLE_TOKEN_URLS)
+        .oauth2(GOOGLE_AUTHORIZED_OAUTH2_PROPERTIES)
+        .requiring(GOOGLE_AUTHORIZED_OAUTH2_REQUIREMENTS)
         .asking_for("https://www.googleapis.com/auth/webmasters.readonly"),
     // The object store of the same vendor, reached not through its authorization server but
     // with the service-account key its connector is given — the same credential the vendor's
@@ -2157,15 +2172,12 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     // tenant its authorization server is addressed by is what a create of such a connection
     // names, because both endpoints of the exchange are that tenant's own.
     profile("MICROSOFTTEAMS")
-        .properties(&[PropertySpec::new(
-            "TENANT_ID",
-            "Enter the id of the Microsoft Entra tenant this connection authorizes against.",
-        )
-        .required()
-        // The tenant is what the provider's endpoints are addressed by, so it is supplied in
-        // the authorization exchange rather than on the create.
-        .supplied_at_authentication()
-        .documented()])
+        .properties(&[PropertySpec::new("TENANT_ID", "Microsoft Teams Tenant ID")
+            .required()
+            // The tenant is what the provider's endpoints are addressed by, so it is supplied in
+            // the authorization exchange rather than on the create.
+            .supplied_at_authentication()
+            .documented()])
         // The form the catalog publishes for this provider's authorization endpoint: the
         // address of the tenant's own authorize endpoint on the provider's identity host, the
         // tenant being the part of it a create fills in. Recorded per connector, like every
@@ -2178,11 +2190,11 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             )])
         .authorization_urls(&[described_value(
             "https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/authorize",
-            "MicrosoftTeams auth code URL.",
+            "Microsoft Teams Authorization code URL",
         )])
         .token_urls(&[described_value(
             "https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/token",
-            "MicrosoftTeams token URL.",
+            "Microsoft Teams Token URL",
         )])
         .asking_for("offline_access https://graph.microsoft.com/.default"),
     profile("MICROSOFTDYNAMICS365CRM")
@@ -2322,9 +2334,9 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             // sentence every connector authorized that way publishes, opening on the PHASES the
             // provider's own catalog names them by rather than on the scopes
             // ([`SCOPE_DESCRIPTION`](super::SCOPE_DESCRIPTION) is the shared one). What the
-            // descriptor states nothing of — who supplies the value, the label it is published
-            // under, where in the exchange it travels — stays as the shared one publishes it.
-            PropertySpec::new("Scope", ADOBE_SCOPE_DESCRIPTION),
+            // descriptor states nothing of — the label it is published under, where in the
+            // exchange it travels — stays as the shared one publishes it.
+            PropertySpec::new("Scope", ADOBE_SCOPE_DESCRIPTION).published(),
         ])
         .asking_for(
             "openid,read_organizations,additional_info.projectedProductContext,\
@@ -2338,6 +2350,9 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         // which every create of such a connection names.
         .requiring_the_stored_secret(),
     profile("BLACKBAUD")
+        // The provider the caller's own connected app is registered with is the VENDOR, which
+        // the catalog names without the product the type is listed under.
+        .registered_with("Blackbaud")
         .properties(&[PropertySpec::new(
             "SUBSCRIPTION_KEY",
             "Enter the subscription key of your Blackbaud SKY API subscription.",
@@ -2394,13 +2409,30 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         )])
         .oauth2(&[
             PropertySpec::new("ACCESS_TOKEN", "Access Token.").credential(),
+            // The provider authorizes the client APPLICATION, so the one grant its flow obtains
+            // a token by is the only value its grant property admits, published under the label
+            // and with the account this row records for it.
+            PropertySpec::restating("OAuth2GrantType")
+                .required()
+                .admitting(&[described_value(
+                    OAUTH2_GRANT_CLIENT_CREDENTIALS,
+                    "Client Credentials.",
+                )
+                .named("Client Credentials")]),
+            // The token endpoint is the provider's own single address, which the service
+            // supplies and every create of such a connection carries.
+            PropertySpec::restating("TokenUrl").published().required(),
             // What the provider's authorization server asks the user for is published by this
-            // connector as the consent its own exchange asks for.
-            PropertySpec::new("Prompt", PROMPT_DESCRIPTION)
+            // connector as the consent its own exchange asks for, with this row's own account
+            // of what the prompt does.
+            PropertySpec::new("Prompt", DOMO_PROMPT_DESCRIPTION)
                 .published()
                 .supplied_at_authentication()
-                .defaulting_to("consent"),
+                .defaulting_to(ASK_FOR_THE_USERS_CONSENT_PROMPT),
         ])
+        // The provider authorizes a caller that registers no connected app of its own, so the
+        // credential of the caller's application is not due of a create that presents it.
+        .requiring(&[(USER_MANAGED_CLIENT_SECRET_PROPERTY, false)])
         .asking_for("data"),
     profile("MONDAY")
         .credentials(&[PropertySpec::new(
@@ -2581,10 +2613,6 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             entity_name("The resource of the WooCommerce REST API a job reads.")
                 .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE]),
         ])
-        .describing_authentication(&[(
-            AUTHENTICATION_TYPE_CUSTOM,
-            "CUSTOM Authentication",
-        )])
         .credentials(&[
             PropertySpec::new(
                 "consumerKey",
@@ -2734,30 +2762,28 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     // ([`HBASE_ENVIRONMENTS`]).
     profile("HBASE")
         .properties(&[
-            PropertySpec::new(
-                HOST_PROPERTY,
-                "Enter the host name of the HBase master node of the cluster this connection \
-                 reaches.",
-            )
-            .required()
-            .documented(),
+            // RECORDED: the catalog publishes the ADDRESS of the cluster at the second position
+            // of this connector's form, states what the value is in the catalog's own words —
+            // the thing asked for, not a sentence about the cluster — and matches it against
+            // the characters a host name is written with ([`HOST_NAME_PATTERN`]).
+            PropertySpec::new(HOST_PROPERTY, "Hostname.")
+                .required()
+                .at_position(2)
+                .matching(HOST_NAME_PATTERN, HOST_NAME_VALIDATION)
+                .documented(),
             // RECORDED: the catalog publishes no FORM for either of the cluster's two ports —
             // unlike the port a database server listens on ([`ENGINE_PORT`]) — so neither
-            // descriptor carries a pattern a client would match the value against.
-            PropertySpec::new(
-                "HBASE_PORT",
-                "Enter the port the HBase master node of that cluster serves on.",
-            )
-            .required()
-            .labelled("HBase Port")
-            .documented(),
-            PropertySpec::new(
-                "ZOOKEEPER_PORT",
-                "Enter the port the ZooKeeper quorum of that cluster serves on.",
-            )
-            .required()
-            .labelled("ZooKeeper Port")
-            .documented(),
+            // descriptor carries a pattern a client would match the value against. Each is
+            // published under the label its own key composes ([`display_label`]) and described
+            // as the port it is, at the position the catalog presents it at.
+            PropertySpec::new("HBASE_PORT", "Hbase Port number.")
+                .required()
+                .at_position(3)
+                .documented(),
+            PropertySpec::new("ZOOKEEPER_PORT", "Zookeeper Port number.")
+                .required()
+                .at_position(4)
+                .documented(),
         ])
         .in_environments(HBASE_ENVIRONMENTS),
     // The warehouse whose Spark connector WRITES through a staged bulk load
@@ -2875,6 +2901,9 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .properties(LAKEHOUSE_WAREHOUSE_PROPERTIES)
         .oauth2(&[PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
             .required()
+            // The label this connector publishes its token endpoint under: the endpoint the
+            // authorization of a workspace is obtained at, named as the vendor names it.
+            .labelled("Authorization Token URL")
             .matching(
                 DATABRICKS_TOKEN_URL_PATTERN,
                 DATABRICKS_TOKEN_URL_VALIDATION,
@@ -2911,9 +2940,30 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                 ICEBERG_REST_TOKEN_URL_PATTERN,
                 ICEBERG_REST_TOKEN_URL_VALIDATION,
             )]),
+    // The table catalog of the warehouse vendor, served by a catalog server of the POLARIS kind:
+    // the catalog's token exchange authorizes the client APPLICATION rather than sending a user
+    // to an authorization server, so the client-credentials grant is the one every conditional
+    // requirement of its credentials names, its token is asked for the scope such a catalog's own
+    // principal roles are granted under, and the endpoint that exchange is served at is one of
+    // the vendor's own — the account's host under that vendor's domain, on the path a Polaris
+    // catalog serves its token exchange at, which is the form the address a create states is
+    // matched against. What a connection of it names beside the catalog is what every table
+    // catalog read over this protocol publishes ([`ICEBERG_REST_CATALOG_SERVER_PROPERTIES`]).
     profile("SNOWFLAKEICEBERGRESTCATALOG")
-        .properties(ICEBERG_REST_CATALOG_PROPERTIES)
-        .credentials(ICEBERG_REST_CATALOG_CREDENTIALS),
+        .properties(ICEBERG_REST_CATALOG_SERVER_PROPERTIES)
+        .credentials(ICEBERG_REST_CATALOG_CREDENTIALS)
+        .granting(OAUTH2_GRANT_CLIENT_CREDENTIALS)
+        .oauth2(&[PropertySpec::new(
+            "TokenUrl",
+            "Snowflake Iceberg REST Catalog token URL.",
+        )
+        .required()
+        .supplied_at_connection_creation()
+        .matching(
+            SNOWFLAKE_POLARIS_TOKEN_URL_PATTERN,
+            PUBLISHED_FORM_VALIDATION,
+        )])
+        .asking_for(POLARIS_PRINCIPAL_ROLE_SCOPE),
     // The table catalog of the human-capital vendor, served by a catalog server of the Polaris
     // kind: its token exchange is called with the credential and the REALM of that catalog, each
     // in a header of the request the exchange posts, and asks for the scope such a catalog's own
@@ -2995,6 +3045,11 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("DOCUMENTDB")
         .properties(DOCUMENT_STORE_PROPERTIES)
         .listening_on("27017")
+        // The form this row records for the secret its credentials may be held in, as the row
+        // of the other store reached by that same driver records it
+        // ([`ConnectorProfile::secret_form`]): the ARN form of an identity resource, over the
+        // one a row recording none is served.
+        .matching_the_secret(SECRET_ARN_PATTERN, ARN_VALIDATION_DESCRIPTION)
         .in_environments(FEDERATED_DOCUMENT_STORE_ENVIRONMENTS),
     // The search engine reached over its own HTTP API: a create names the endpoint of the
     // domain it serves, and what each runtime is configured with is its own connector's
@@ -3012,10 +3067,6 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     // SERVICE ACCOUNT of the project, which is what that provider calls the two halves of an
     // account's own credential, read one version of that API at a time.
     profile("MIXPANEL")
-        // The mechanism this provider's API takes is named in that API's own vocabulary, where
-        // it is spelled as the value spells it rather than as the word the catalog names an
-        // account's credentials by.
-        .describing_authentication(&[(AUTHENTICATION_TYPE_BASIC, "BASIC Authentication")])
         .basic_credentials(&[
             PropertySpec::new(
                 USERNAME_PROPERTY,
@@ -3289,6 +3340,14 @@ const REST_CATALOG_CUSTOM_CERTIFICATE: PropertySpec = PropertySpec::new(
 /// connector's own published form follows.
 const ICEBERG_REST_TOKEN_URL_PATTERN: &str = r"^https?://[a-zA-Z0-9_\-.]+(:\d+)?(\/[^\s]*)?$";
 
+/// The form the token endpoint of the WAREHOUSE VENDOR's own catalog server is written in, as
+/// that connector's row records it: an account's host under that vendor's domain, on the path a
+/// catalog server of the Polaris kind serves its token exchange at — so an address of any other
+/// host or path is rejected before a connection is created with it. See
+/// [`PAYPAL_TOKEN_URL_PATTERN`](super::PAYPAL_TOKEN_URL_PATTERN) for the rule a connector's own
+/// published form follows.
+const SNOWFLAKE_POLARIS_TOKEN_URL_PATTERN: &str = r"^https://[a-zA-Z0-9_\-.]+\.snowflakecomputing\.com/polaris/api/catalog/v1/oauth/tokens$";
+
 /// What a form the catalog publishes as a PATTERN requires of the value, as the catalog words
 /// it for a connector whose row records a form of its own: the value matches the pattern
 /// published beside it.
@@ -3482,6 +3541,16 @@ const SHOW_THE_LOGON_SCREEN_PROMPT: &str = "login";
 /// The prompt a provider asked to show the user its CONSENT screen is published with; see
 /// [`SHOW_THE_LOGON_SCREEN_PROMPT`].
 const ASK_FOR_THE_USERS_CONSENT_PROMPT: &str = "consent";
+
+/// What the prompt parameter IS, as the row of the business-intelligence platform records it:
+/// the same account the shared descriptor carries, in that row's own words.
+///
+/// RECORDED catalog text, as every connector row is ([`CONNECTOR_PROFILES`]): what the catalog
+/// states a member IS is published per connector wherever its row records an account of its
+/// own, so the wording of one connector's sentence is that connector's and is not composed from
+/// another's ([`PROMPT_DESCRIPTION`](super::PROMPT_DESCRIPTION)).
+const DOMO_PROMPT_DESCRIPTION: &str =
+    "Prompt provide helpful content to users where they are working.";
 
 /// What a provider's authorization server prompts the user for when the user is sent to it, as
 /// the connector whose row records a value for it publishes: a value the SERVICE supplies and
@@ -3715,51 +3784,53 @@ const MARKETO_TOKEN_URL_PATTERN: &str =
 /// even where two connectors are authorized at one address.
 const GOOGLE_ADS_AUTHORIZATION_URLS: &[PublishedValue] = &[described_value(
     GOOGLE_AUTHORIZATION_ENDPOINT,
-    "Google Ads auth code URL.",
+    "Google Ads Production auth code URL.",
 )];
 
 /// The address of Google's own token endpoint, as that same connector publishes it; see
 /// [`GOOGLE_ADS_AUTHORIZATION_URLS`].
-const GOOGLE_ADS_TOKEN_URLS: &[PublishedValue] =
-    &[described_value(GOOGLE_TOKEN_ENDPOINT, "Google Ads token URL.")];
+const GOOGLE_ADS_TOKEN_URLS: &[PublishedValue] = &[described_value(
+    GOOGLE_TOKEN_ENDPOINT,
+    "Google Ads Production token URL.",
+)];
 
 /// The same two addresses, as the SPREADSHEET connector publishes them; see
 /// [`GOOGLE_ADS_AUTHORIZATION_URLS`].
 const GOOGLE_SHEETS_AUTHORIZATION_URLS: &[PublishedValue] = &[described_value(
     GOOGLE_AUTHORIZATION_ENDPOINT,
-    "Google Sheets auth code URL.",
+    "Google Sheets Production auth code URL.",
 )];
 
 /// See [`GOOGLE_SHEETS_AUTHORIZATION_URLS`].
 const GOOGLE_SHEETS_TOKEN_URLS: &[PublishedValue] = &[described_value(
     GOOGLE_TOKEN_ENDPOINT,
-    "Google Sheets token URL.",
+    "Google Sheets Production token URL.",
 )];
 
 /// The same two addresses, as the ANALYTICS connector publishes them; see
 /// [`GOOGLE_ADS_AUTHORIZATION_URLS`].
 const GOOGLE_ANALYTICS_AUTHORIZATION_URLS: &[PublishedValue] = &[described_value(
     GOOGLE_AUTHORIZATION_ENDPOINT,
-    "Google Analytics 4 auth code URL.",
+    "Google Analytics 4 Production auth code URL.",
 )];
 
 /// See [`GOOGLE_ANALYTICS_AUTHORIZATION_URLS`].
 const GOOGLE_ANALYTICS_TOKEN_URLS: &[PublishedValue] = &[described_value(
     GOOGLE_TOKEN_ENDPOINT,
-    "Google Analytics 4 token URL.",
+    "Google Analytics 4 Production token URL.",
 )];
 
 /// The same two addresses, as the SEARCH CONSOLE connector publishes them; see
 /// [`GOOGLE_ADS_AUTHORIZATION_URLS`].
 const GOOGLE_SEARCH_CONSOLE_AUTHORIZATION_URLS: &[PublishedValue] = &[described_value(
     GOOGLE_AUTHORIZATION_ENDPOINT,
-    "Google Search Console auth code URL.",
+    "Google Search Console Production auth code URL.",
 )];
 
 /// See [`GOOGLE_SEARCH_CONSOLE_AUTHORIZATION_URLS`].
 const GOOGLE_SEARCH_CONSOLE_TOKEN_URLS: &[PublishedValue] = &[described_value(
     GOOGLE_TOKEN_ENDPOINT,
-    "Google Search Console token URL.",
+    "Google Search Console Production token URL.",
 )];
 
 /// The authorization server every connector reading a Google product sends the user to.
@@ -3782,7 +3853,70 @@ const GOOGLE_TOKEN_URL_PATTERN: &str = r"^https:\/\/oauth2\.googleapis\.com\/tok
 const GOOGLE_TOKEN_URL: PropertySpec = PropertySpec::restating("TokenUrl")
     .required()
     .supplied_at_connection_creation()
-    .matching(GOOGLE_TOKEN_URL_PATTERN, PUBLISHED_FORM_VALIDATION);
+    .matching(GOOGLE_TOKEN_URL_PATTERN, GOOGLE_TOKEN_URL_VALIDATION);
+
+/// What that form requires of the value, as the rows of the Google products word it: a valid
+/// token URL of that provider, which is the address the pattern beside it admits — the same
+/// rule a connector recording a form of its own words it by
+/// ([`PAYPAL_TOKEN_URL_PATTERN`](super::PAYPAL_TOKEN_URL_PATTERN)), rather than the sentence a
+/// form published as nothing but a pattern carries ([`PUBLISHED_FORM_VALIDATION`]).
+const GOOGLE_TOKEN_URL_VALIDATION: &str = "entry must be a valid Google token url";
+
+/// The access the exchange of a connector authorized through that provider's authorization
+/// server asks for, as those rows publish it: access that outlives the user's own session, which
+/// is what the provider issues a refresh token for. A value the SERVICE fills into the exchange
+/// and the caller only reads, in the exchange that uses it, and due of a create stating the
+/// grant whose leg that exchange is.
+const GOOGLE_OFFLINE_ACCESS_TYPE: PropertySpec = PropertySpec::new(
+    "AccessType",
+    ACCESS_TYPE_DESCRIPTION,
+)
+.published()
+.supplied_at_authentication()
+.defaulting_to(OFFLINE_ACCESS)
+.due_of_the_connectors_grant();
+
+/// The access a provider is asked for when the token it issues has to outlive the user's own
+/// session, as that parameter's value is written.
+const OFFLINE_ACCESS: &str = "offline";
+
+/// What the authorization server of the Google products prompts the user for when the user is
+/// sent to it, as those rows publish it: the provider is asked to show its consent screen, and
+/// the account the rows record of the parameter is what the parameter DOES rather than what a
+/// prompt is in general ([`PROMPT_DESCRIPTION`](super::PROMPT_DESCRIPTION)).
+const GOOGLE_PROMPT: PropertySpec = PropertySpec::new("Prompt", GOOGLE_PROMPT_DESCRIPTION)
+    .published()
+    .supplied_at_authentication()
+    .defaulting_to(ASK_FOR_THE_USERS_CONSENT_PROMPT);
+
+/// What the prompt parameter IS, as the rows of the Google products publish it.
+///
+/// RECORDED catalog text, as every connector row is ([`CONNECTOR_PROFILES`]).
+const GOOGLE_PROMPT_DESCRIPTION: &str =
+    "OAuth2 Prompt parameter controls the authentication and consent behavior of the \
+     application.";
+
+/// The descriptors every connector authorized through Google's own authorization server
+/// publishes over the shared OAuth2 configuration: the token endpoint the CALLER writes and the
+/// form it is written in, the access the exchange asks for so that a refresh token is issued,
+/// and the prompt the user is shown when they are sent to that server. Recorded once for the
+/// provider, because these are statements about ONE authorization server rather than about one
+/// of the products read through it.
+const GOOGLE_AUTHORIZED_OAUTH2_PROPERTIES: &[PropertySpec] =
+    &[GOOGLE_TOKEN_URL, GOOGLE_OFFLINE_ACCESS_TYPE, GOOGLE_PROMPT];
+
+/// The key a create states the credential of the client application the CALLER registered with
+/// the provider under: the member whose requirement a connector's own row records, because one
+/// provider issues an application the connection cannot be authorized without and another
+/// authorizes a caller that registers none.
+pub(super) const USER_MANAGED_CLIENT_SECRET_PROPERTY: &str =
+    "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET";
+
+/// The members of that configuration whose REQUIREMENT those rows record: the provider
+/// authorizes a caller that names no connected app of its own, so the credential of the
+/// caller's application is not due of a create that presents it.
+const GOOGLE_AUTHORIZED_OAUTH2_REQUIREMENTS: &[(&str, bool)] =
+    &[(USER_MANAGED_CLIENT_SECRET_PROPERTY, false)];
 
 /// The form the developer token of a Google Ads account is written in: the token the provider's
 /// API Center issues, which is twenty-two characters of its own alphabet.
@@ -3804,12 +3938,64 @@ const FACEBOOK_GRAPH_API_VERSIONS: &[PublishedValue] = &[
     described_value("v21.0", "The v21.0 release of the Facebook Graph API."),
 ];
 
+/// The addresses the PAGE-METRICS connector of that API is authorized against, one per release
+/// of it, each under what the catalog records that address to be — every release the connector
+/// reads through, so a connection pinned to any of them can be created.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+const FACEBOOK_PAGE_INSIGHTS_AUTHORIZATION_URLS: &[PublishedValue] = &[
+    described_value(
+        "https://www.facebook.com/v17.0/dialog/oauth",
+        "FacebookPageInsights v17.0 auth code URL.",
+    ),
+    described_value(
+        "https://www.facebook.com/v18.0/dialog/oauth",
+        "FacebookPageInsights v18.0 auth code URL.",
+    ),
+    described_value(
+        "https://www.facebook.com/v19.0/dialog/oauth",
+        "FacebookPageInsights v19.0 auth code URL.",
+    ),
+    described_value(
+        "https://www.facebook.com/v20.0/dialog/oauth",
+        "FacebookPageInsights v20.0 auth code URL.",
+    ),
+    described_value(
+        "https://www.facebook.com/v21.0/dialog/oauth",
+        "FacebookPageInsights v21.0 auth code URL.",
+    ),
+];
+
+/// The token endpoints of the same connector, one per release of that API; see
+/// [`FACEBOOK_PAGE_INSIGHTS_AUTHORIZATION_URLS`].
+const FACEBOOK_PAGE_INSIGHTS_TOKEN_URLS: &[PublishedValue] = &[
+    described_value(
+        "https://graph.facebook.com/v17.0/oauth/access_token",
+        "FacebookPageInsights v17.0 token URL.",
+    ),
+    described_value(
+        "https://graph.facebook.com/v18.0/oauth/access_token",
+        "FacebookPageInsights v18.0 token URL.",
+    ),
+    described_value(
+        "https://graph.facebook.com/v19.0/oauth/access_token",
+        "FacebookPageInsights v19.0 token URL.",
+    ),
+    described_value(
+        "https://graph.facebook.com/v20.0/oauth/access_token",
+        "FacebookPageInsights v20.0 token URL.",
+    ),
+    described_value(
+        "https://graph.facebook.com/v21.0/oauth/access_token",
+        "FacebookPageInsights v21.0 token URL.",
+    ),
+];
+
 /// What the `AccessType` property IS, as the catalog publishes the descriptor for a connector
-/// whose provider takes it: the access the authorization exchange asks the provider for, named
-/// as the catalog names the value rather than described in a sentence of its own — the way the
-/// catalog publishes every parameter of the exchange it states nothing more about
-/// ([`ACCESS_TOKEN_DESCRIPTION`](super::ACCESS_TOKEN_DESCRIPTION)).
-const ACCESS_TYPE_DESCRIPTION: &str = "Access Type";
+/// whose provider takes it: what the authorization exchange asks that provider for — access
+/// that outlives the user's own session, which is the access a REFRESH TOKEN is issued for, so
+/// the sentence states what asking for it yields rather than naming the parameter again.
+const ACCESS_TYPE_DESCRIPTION: &str = "Access type for generating refresh token";
 
 /// The addresses of the Docusign authorization server, one per environment of the product an
 /// account lives on, each under the label of that environment: the account the user is sent to
@@ -3819,12 +4005,12 @@ const ACCESS_TYPE_DESCRIPTION: &str = "Access Type";
 const DOCUSIGN_AUTHORIZATION_URLS: &[PublishedValue] = &[
     described_value(
         "https://account.docusign.com/oauth/auth",
-        "Docusign Monitor Production auth code URL.",
+        "DocuSign Production auth code URL",
     )
     .named(PRODUCTION_ENVIRONMENT),
     described_value(
         "https://account-d.docusign.com/oauth/auth",
-        "Docusign Monitor Developer auth code URL.",
+        "DocuSign Developer auth code URL",
     )
     .named(DEVELOPER_ENVIRONMENT),
 ];
@@ -3839,12 +4025,12 @@ const DOCUSIGN_AUTHORIZATION_URLS: &[PublishedValue] = &[
 const DOCUSIGN_TOKEN_URLS: &[PublishedValue] = &[
     described_value(
         "https://account.docusign.com/oauth/token",
-        "Docusign Monitor Production token URL.",
+        "DocuSign Production token URL",
     )
     .named(PRODUCTION_ENVIRONMENT),
     described_value(
         "https://account-d.docusign.com/oauth/token",
-        "Docusign Monitor Developer token URL.",
+        "DocuSign Developer token URL",
     )
     .named(DEVELOPER_ENVIRONMENT),
 ];

@@ -356,9 +356,16 @@ pub fn launch_capacity_provider_session_instance<Eng: Send + Sync + 'static>(
 /// nothing holds, and the account would keep paying for it. The change is written through
 /// Amazon EC2's OWN termination writer, the one every path that terminates an instance goes
 /// through, so a deprovisioned session's host is indistinguishable from one
-/// `TerminateInstances` stopped: `shutting-down` with the move to `terminated` the clock owes
-/// it, and the terminated record kept. What that record looks like, and that a termination is
-/// idempotent, stay Amazon EC2's rule to state rather than being restated here.
+/// `TerminateInstances` stopped: the terminated record kept, and the resources the launch
+/// created with it released. What that record looks like, and that a termination is idempotent,
+/// stay Amazon EC2's rule to state rather than being restated here.
+///
+/// The release is CARRIED THROUGH in this call
+/// ([`ec2::ComAmazonawsEc2Amazonec2State::complete_instance_termination_for`]) rather than left
+/// sitting in the span a caller-asked termination waits out: the host is this service's machine,
+/// placed in the caller's own subnet and carrying the caller's own security groups, and the
+/// caller — who deleted a SESSION rather than an instance — must be able to take that network
+/// away as soon as the session holding it is gone.
 ///
 /// `false` when the EC2 store cannot be read at all, when it holds no instance of that id, or
 /// when the instance is already on its way to `terminated` — nothing to do in any of the three.
@@ -371,8 +378,210 @@ pub fn terminate_capacity_provider_session_instance<Eng: Send + Sync + 'static>(
     };
     let mut store = state.lock();
     store
-        .begin_instance_termination(instance_id, SystemTime::now())
+        .complete_instance_termination_for(
+            instance_id,
+            SystemTime::now(),
+            ec2::INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN,
+            ec2::INSTANCE_STATE_REASON_MESSAGE_USER_INITIATED_SHUTDOWN,
+        )
         .is_some_and(|previous| !previous.is_terminating())
+}
+
+/// The PERSISTENT VOLUME one runtime session mounts: the Amazon EBS volume the capacity
+/// provider defines under a logical name, created in the ACCOUNT's own EC2 store when the
+/// session first launches and attached to the instance that session runs on.
+///
+/// "The service creates persistent volumes when a session first launches, and the volumes
+/// survive instance termination. The volumes persist until you delete the session"
+/// (`smithy_query query="shape" shape="EbsVolumeConfiguration"`), so the volume is no record of
+/// this service that merely mentions one: it is a volume `DescribeVolumes` answers from,
+/// created through Amazon EBS's own writer and attached through its own attachment writer,
+/// carrying the two tags a session's compute carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionVolumeLaunch<'a> {
+    /// The Region the request that provisions the session was made in.
+    pub region: &'a str,
+    /// The capacity provider whose `ec2Configuration` defines the volume.
+    pub capacity_provider_id: &'a str,
+    /// The `runtimeSessionId` of the session the volume belongs to.
+    pub runtime_session_id: &'a str,
+    /// "The logical name of the volume" (`EbsVolumeConfiguration$name`), as the runtime's own
+    /// `capacityProviderVolume` filesystem configuration references it.
+    pub volume_name: &'a str,
+    /// The managed instance the session runs on, which the volume is attached to.
+    pub instance_id: &'a str,
+    /// WHICH of the session's volumes this is, which decides the device name it is exposed at.
+    pub index: usize,
+}
+
+/// The device names a volume of a session is exposed at inside its host, in order: the names
+/// AWS recommends for the volumes a Linux instance has attached to it after its root one
+/// ("/dev/sd[f-p]", Amazon EC2 User Guide, "Device names for volumes on Linux instances").
+///
+/// A session mounting more volumes than there are names here has nowhere to expose the next
+/// one, so nothing is provisioned for it rather than a second volume being reported at a device
+/// another of them already holds. A capacity provider defines at most five volumes
+/// (`Ec2Configuration$volumes`, `@length(max: 5)`), so no configuration AWS admits reaches that.
+const SESSION_VOLUME_DEVICES: [&str; 11] = [
+    "/dev/sdf", "/dev/sdg", "/dev/sdh", "/dev/sdi", "/dev/sdj", "/dev/sdk", "/dev/sdl",
+    "/dev/sdm", "/dev/sdn", "/dev/sdo", "/dev/sdp",
+];
+
+/// Create the persistent volume `launch` names in Amazon EBS, attach it to the session's own
+/// instance, and answer the `VolumeId` that service minted for it.
+///
+/// EVERY member of the capacity provider's own `ebsConfiguration` is carried into the create —
+/// the size, the type, the IOPS, the throughput, the encryption state and key, and the snapshot
+/// the volume is initialized from — so the volume the account holds is the one the provider
+/// defines, and it is created in the Availability Zone of the instance it is attached to,
+/// because a volume is attached only inside its own zone.
+///
+/// `None` — nothing created, so the session names no volume no describe of the account can
+/// report — when either store cannot be read, when this account holds no such capacity
+/// provider, when that provider defines no volume under that name, when the session holds no
+/// instance to attach it to, when the session already mounts as many volumes as there are
+/// device names to expose one at, or when the EC2 store is at a ceiling of its own.
+pub fn provision_capacity_provider_session_volume<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    launch: &SessionVolumeLaunch<'_>,
+) -> Option<String> {
+    // The provider's own definition of the volume first, copied out from under this service's
+    // lock, so the EC2 store is never taken while this one is held for anything but this read.
+    let defined = {
+        let state = super::service_state(engine)?;
+        let store = state.lock();
+        let record = store.capacity_providers.get(launch.capacity_provider_id)?;
+        match &record.compute_configuration {
+            ComputeConfiguration::ec2Configuration(configuration) => configuration
+                .volumes
+                .iter()
+                .flatten()
+                .find_map(|volume| match volume {
+                    crate::ops::types::VolumeConfiguration::ebsConfiguration(ebs)
+                        if ebs.name == launch.volume_name =>
+                    {
+                        Some(ebs.clone())
+                    }
+                    _ => None,
+                })?,
+        }
+    };
+
+    let state = ec2::service_state(engine)?;
+    let mut store = state.lock();
+    // WHERE inside the host this volume is exposed, resolved BEFORE anything is created, so a
+    // session with no device name left for one creates no volume rather than one it could not
+    // attach.
+    let device = (*SESSION_VOLUME_DEVICES.get(launch.index)?).to_string();
+    // WHERE the volume goes: the zone of the instance it is attached to, read off that
+    // instance's own record, because "the volume and instance must be in the same Availability
+    // Zone".
+    let availability_zone = store
+        .instances
+        .get(launch.instance_id)
+        .map(|instance| instance.placement_az.clone())?;
+    let volume_id = store.insert_volume(ec2::VolumeSpec {
+        availability_zone,
+        size: Some(defined.size_gi_b),
+        volume_type: (!defined.volume_type.is_empty()).then(|| defined.volume_type.clone()),
+        iops: defined.iops,
+        throughput: defined.throughput,
+        // "Specifies whether to encrypt the volume … The default is true"
+        // (`EbsVolumeConfiguration$encrypted`), which is the one member whose default is not
+        // Amazon EBS's own.
+        encrypted: Some(defined.encrypted.unwrap_or(true)),
+        kms_key_id: defined.kms_key_id.clone(),
+        // "If provided, the volume is initialized from this snapshot the first time it is
+        // created" (`EbsVolumeConfiguration$snapshotId`).
+        snapshot_id: defined.snapshot_id.clone(),
+        // The same two tags a session's own compute carries, so a caller finds the storage of
+        // its own capacity provider — and of the session it belongs to — with one `tag:`
+        // filter.
+        tags: vec![
+            ec2_types::Tag {
+                key: Some(CAPACITY_PROVIDER_ID_TAG.to_string()),
+                value: Some(launch.capacity_provider_id.to_string()),
+            },
+            ec2_types::Tag {
+                key: Some(RUNTIME_SESSION_ID_TAG.to_string()),
+                value: Some(launch.runtime_session_id.to_string()),
+            },
+        ],
+        // A persistent volume of a session is one volume attached to one instance, it is
+        // created rather than restored into a second zone, and it reports the TRIM support its
+        // own type has: the provider's configuration names none of the three.
+        multi_attach_enabled: None,
+        multi_availability_zone_configuration: None,
+        trim_on_attach: None,
+        // The idempotency of the invocation that provisions the session is AgentCore's own
+        // guard, not the EBS create's, so the volume is stored without a client token.
+        client_token: None,
+    })?;
+    let volume = store
+        .volumes
+        .get(&volume_id)
+        .map(|record| record.view.clone())
+        .unwrap_or_default();
+    let attachment = ec2_types::AttachVolumeOutput {
+        volume_id: Some(volume_id.clone()),
+        instance_id: Some(launch.instance_id.to_string()),
+        device: Some(device),
+        state: Some(ec2::VOLUME_ATTACHMENT_STATE_ATTACHING.to_string()),
+        attach_time: Some(ec2::system_time_to_date_time(SystemTime::now())),
+        // The volume "survives instance termination" (`EbsVolumeConfiguration`), so the
+        // attachment does not take it down with the host: it is given up when the SESSION is
+        // deleted ([`release_capacity_provider_session_volume`]).
+        delete_on_termination: Some(false),
+        // An attachment to an INSTANCE of the account, which names the instance and the device
+        // rather than an Amazon Web Services-managed resource.
+        associated_resource: None,
+        instance_owning_service: None,
+        ebs_card_index: Some(ec2::DEFAULT_EBS_CARD_INDEX),
+        availability_zone: volume.availability_zone.clone(),
+        availability_zone_id: volume.availability_zone_id.clone(),
+        trim_state: volume.trim_on_attach.clone(),
+    };
+    store.attach_volume_to_instance(&volume_id, attachment);
+    Some(volume_id)
+}
+
+/// How many BYTES the persistent volume `volume_id` holds, read off the volume Amazon EBS
+/// really holds: `Volume$Size` is "the size of the volume, in GiBs", so the filesystem a session
+/// mounts it as is that many gibibytes.
+///
+/// `None` for a volume the account does not hold at all, so nothing is reported about storage
+/// no describe of the account can find.
+#[must_use]
+pub fn capacity_provider_session_volume_bytes<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    volume_id: &str,
+) -> Option<u64> {
+    let state = ec2::service_state(engine)?;
+    let store = state.lock();
+    let size = store.volumes.get(volume_id)?.view.size?;
+    u64::try_from(size)
+        .ok()
+        .map(|gibibytes| gibibytes.saturating_mul(1024 * 1024 * 1024))
+}
+
+/// Give up the persistent volume `volume_id` of a session whose delete has been accepted, and
+/// report whether the account still held it.
+///
+/// The counterpart of [`provision_capacity_provider_session_volume`], and owed for the same
+/// reason the host's termination is: the volumes "persist until you delete the session"
+/// (`EbsVolumeConfiguration`), so a session that has been deprovisioned cannot leave them in
+/// the account — `DescribeVolumes` would report storage of a session nothing holds, and the
+/// account would keep paying for it. Removed through Amazon EBS's own writer, so nothing of the
+/// volume is left behind for a describe to find.
+pub fn release_capacity_provider_session_volume<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    volume_id: &str,
+) -> bool {
+    let Some(state) = ec2::service_state(engine) else {
+        return false;
+    };
+    let mut store = state.lock();
+    store.remove_volume(volume_id).is_some()
 }
 
 /// The part of a capacity provider's `ec2Configuration` a launch reads, copied out from under

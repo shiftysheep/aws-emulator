@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     ComAmazonawsEksAwswesleyfrontendState, NODEGROUP_ACTIVATION_DELAY,
-    OWED_MOVE_SETTLEMENT_WINDOW, UPDATE_COMPLETION_DELAY,
+    OWED_MOVE_SETTLEMENT_WINDOW,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -563,7 +563,7 @@ async fn an_update_is_refused_before_anything_is_recorded() {
 
 #[tokio::test]
 async fn a_second_update_conflicts_and_a_retry_is_absorbed() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     active_nodegroup(&router, "ng-one-at-a-time").await;
 
     let request = serde_json::json!({
@@ -576,6 +576,10 @@ async fn a_second_update_conflicts_and_a_retry_is_absorbed() {
         "case first update: expected 200, got {first:?}"
     );
     let update_id = first.body["update"]["id"].clone();
+    // The update is HELD in flight, so the retry and the second update below are judged
+    // against the node group that is still taking it
+    // ([`crate::wire::hold_every_owed_move`]).
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
 
     let retried = update_config(&router, "ng-one-at-a-time", "ng", &request).await;
     assert_eq!(
@@ -608,7 +612,7 @@ async fn a_second_update_conflicts_and_a_retry_is_absorbed() {
         "case second update: expected ResourceInUseException, got {actual:?}"
     );
 
-    tokio::time::sleep(past(UPDATE_COMPLETION_DELAY)).await;
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
     let next = update_config(
         &router,
         "ng-one-at-a-time",

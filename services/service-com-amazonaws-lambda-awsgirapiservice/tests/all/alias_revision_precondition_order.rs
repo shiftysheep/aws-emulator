@@ -28,6 +28,14 @@
 //! earns its OWN refusal, and a request whose only fault is the stale revision earns the
 //! 412 — so neither half is satisfied by a handler that answers one status for everything.
 //!
+//! The second test pins the OTHER half of the same rule: the refusal a version the function
+//! never published earns is the SAME answer at every revision form — the same HTTP 404, the
+//! same `ResourceNotFoundException` and the same sentence, this service's fixed
+//! `Function not found: ` followed by the function's own ARN qualified by exactly the version
+//! the request asked for — whether the request carries no revision, the revision the alias has
+//! genuinely moved past, or the revision it currently holds, and the alias is left on the
+//! version and the revision it already had.
+//!
 //! The harness is the one [`crate::alias_update`] owns, driven as an SDK drives it (real
 //! HTTP through the router).
 
@@ -36,7 +44,8 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use crate::alias_update::{
-    call, create_alias, create_function, get_alias, router_on, update_alias, Answer, FUNCTIONS_URI,
+    call, create_alias, create_function, get_alias, router_on, update_alias, Answer, ACCOUNT,
+    FUNCTIONS_URI, REGION,
 };
 
 /// The sentence every operation taking a `RevisionId` precondition on a function or an
@@ -49,6 +58,15 @@ const PRECONDITION_MESSAGE: &str =
 
 /// A revision id of the shape this service mints that no alias of the function holds.
 const STALE_REVISION: &str = "11111111-2222-4333-8444-555555555555";
+
+/// The error code the model declares at HTTP 404 for a resource this operation cannot find:
+/// `smithy_query(query="operation", operation="UpdateAlias")` lists `ResourceNotFoundException`
+/// — "The resource specified in the request does not exist."
+const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// How many versions the function of the second test publishes, so a row can reach just past
+/// the newest published one.
+const PUBLISHED_VERSIONS: usize = 2;
 
 /// One row: a request that is refusable on its own terms, and the status and error code that
 /// refusal carries once the precondition has been passed.
@@ -263,5 +281,204 @@ async fn a_stale_revision_is_refused_before_the_requests_own_values_are_judged()
         Some("accepted at the held revision".to_string()),
         "the accepted update must be readable back, got {}",
         after.text()
+    );
+}
+
+/// The versions a function with [`PUBLISHED_VERSIONS`] published versions never minted, each
+/// well formed for the member that states it: the input member's shape is
+/// `VersionWithLatestPublished` (length 1..1024, pattern `^(\$LATEST(\.PUBLISHED)?|[0-9]+)$`,
+/// from `smithy_query(query="shape", shape="com.amazonaws.lambda#VersionWithLatestPublished")`)
+/// and a publish mints `1`, `2`, … — so every row below names a version the function has not
+/// got. The rows span what the rule generalises over: how far past the newest published
+/// version the number reaches, a number no publish ever mints, both sides of the 64-bit
+/// boundary, and the one qualifier of the member's shape that names no version of a function
+/// at all.
+fn unpublished_versions() -> Vec<(String, String)> {
+    vec![
+        (
+            // Derived from the fixture, so the row stays absent if it publishes more.
+            "the version just past the newest published one".to_string(),
+            (PUBLISHED_VERSIONS + 1).to_string(),
+        ),
+        (
+            "a version far past the newest published one".to_string(),
+            "97".to_string(),
+        ),
+        ("zero, which no publish mints".to_string(), "0".to_string()),
+        (
+            "the largest 64-bit version number".to_string(),
+            "18446744073709551615".to_string(),
+        ),
+        (
+            "a version number wider than 64 bits".to_string(),
+            "999999999999999999999999999999".to_string(),
+        ),
+        (
+            "the published-latest qualifier, which no alias invokes".to_string(),
+            "$LATEST.PUBLISHED".to_string(),
+        ),
+    ]
+}
+
+/// The members of one `UpdateAlias` request that REFERENCE a version of the function, each
+/// stating `version` and each named by its member path: "The function version that the alias
+/// invokes", and the keys of `RoutingConfig.AdditionalVersionWeights` (the second version
+/// traffic is split to). The routing key is stated only for a version inside the map key's own
+/// shape (`AdditionalVersionWeights$key`, pattern `^[0-9]+$`), which the published-latest
+/// qualifier is outside of.
+fn version_members(version: &str) -> Vec<(&'static str, Value)> {
+    let mut members = vec![("FunctionVersion", json!({ "FunctionVersion": version }))];
+    if version.bytes().all(|byte| byte.is_ascii_digit()) {
+        members.push((
+            "RoutingConfig.AdditionalVersionWeights key",
+            json!({ "RoutingConfig": { "AdditionalVersionWeights": { version: 0.5 } } }),
+        ));
+    }
+    members
+}
+
+/// The refusal itself, rather than the order the test above reads off the status codes: the
+/// sentence and the alias's own state, which neither that test (status and error code only)
+/// nor [`crate::alias_version_not_found_sentence`] (the no-`RevisionId` form only) asserts for
+/// a request that carries a revision.
+#[tokio::test]
+async fn a_version_the_function_never_published_earns_one_answer_at_every_revision() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let function = "ar-version-before-precondition";
+    create_function(&router, function, PUBLISHED_VERSIONS).await;
+    let created = create_alias(
+        &router,
+        function,
+        &json!({ "Name": "live", "FunctionVersion": "1" }),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        201,
+        "CreateAlias must succeed, got {} {}",
+        created.status,
+        created.text()
+    );
+    let read_at = revision_of("the alias as first read", &created);
+
+    // The alias then MOVES, so `read_at` is a revision the alias has genuinely moved past —
+    // the view an optimistic-concurrency caller holds after another writer got there first —
+    // rather than an id no alias ever carried.
+    let moved = update_alias(
+        &router,
+        function,
+        "live",
+        &json!({ "FunctionVersion": "2", "RevisionId": read_at.clone() }),
+    )
+    .await;
+    assert_eq!(
+        moved.status,
+        200,
+        "the alias must be retargeted to set up a superseded revision, got {} {}",
+        moved.status,
+        moved.text()
+    );
+    let held = revision_of("the alias after it moved", &moved);
+    assert_ne!(
+        held, read_at,
+        "the retarget must move the revision, got {held:?} for both"
+    );
+    // What every refusal below must leave the alias at.
+    let settled = (Some("2".to_string()), Some(held.clone()));
+
+    for (label, version) in unpublished_versions() {
+        for (member, body) in version_members(&version) {
+            // The ARN in the sentence is the function's own, qualified by exactly the version
+            // the request asked for — values from the request and from this account and
+            // Region, after the fixed prefix.
+            let expected = format!(
+                "Function not found: arn:aws:lambda:{REGION}:{ACCOUNT}:function:{function}:{version}"
+            );
+            for (pass, revision) in [
+                ("no revision at all", None),
+                ("the revision the alias moved past", Some(read_at.as_str())),
+                ("the revision the alias holds", Some(held.as_str())),
+            ] {
+                let case = format!("{label} ({version}) as {member}, with {pass}");
+                let answer =
+                    update_alias(&router, function, "live", &with_revision(&body, revision)).await;
+                assert_eq!(
+                    (answer.status, answer.error_code().as_str()),
+                    (404, RESOURCE_NOT_FOUND),
+                    "case {case:?}: expected 404 {RESOURCE_NOT_FOUND}, got {} {}",
+                    answer.status,
+                    answer.text()
+                );
+                assert_eq!(
+                    answer.message(),
+                    expected,
+                    "case {case:?}: expected {expected:?}, got {:?}",
+                    answer.message()
+                );
+
+                // And the refusal wrote nothing: the alias still invokes the version it was
+                // retargeted to, at the revision that retarget minted.
+                let read = get_alias(&router, function, "live").await;
+                assert_eq!(
+                    (read.string("FunctionVersion"), read.string("RevisionId")),
+                    settled,
+                    "case {case:?}: the refused update must leave the alias as it was, got {}",
+                    read.text()
+                );
+            }
+        }
+    }
+
+    // The controls: the precondition DOES fire for a request whose values all resolve, so the
+    // rows above are the ORDER rather than a handler that never reaches it...
+    for (pass, revision, status, code) in [
+        (
+            "the revision the alias moved past",
+            read_at.as_str(),
+            412,
+            "PreconditionFailedException",
+        ),
+        ("the revision the alias holds", held.as_str(), 200, ""),
+    ] {
+        let case = format!("retargeting to the published version 1 with {pass}");
+        let answer = update_alias(
+            &router,
+            function,
+            "live",
+            &json!({ "FunctionVersion": "1", "RevisionId": revision }),
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            status,
+            "case {case:?}: expected {status}, got {} {}",
+            answer.status,
+            answer.text()
+        );
+        if !code.is_empty() {
+            assert_eq!(
+                (answer.error_code().as_str(), answer.message().as_str()),
+                (code, PRECONDITION_MESSAGE),
+                "case {case:?}: expected {code} stating the precondition sentence, got {}",
+                answer.text()
+            );
+        }
+    }
+
+    // ...and the accepted one persisted, so the reads above are not passing against a handler
+    // that refuses everything.
+    let read = get_alias(&router, function, "live").await;
+    assert_eq!(
+        read.string("FunctionVersion"),
+        Some("1".to_string()),
+        "the update served at the held revision must be readable back, got {}",
+        read.text()
+    );
+    assert_ne!(
+        read.string("RevisionId"),
+        Some(held),
+        "the served update must mint a new revision, got {}",
+        read.text()
     );
 }

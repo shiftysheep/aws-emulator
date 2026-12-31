@@ -112,11 +112,33 @@ pub fn catalog_published_control_arns() -> &'static BTreeSet<String> {
 /// the second kind — common controls `ListCommonControls` does not reach, because this crate
 /// holds no record of them, named in a mapping row exactly as the catalog publishes them.
 /// Reading them apart here is what lets a caller — a test, or the seed's own invariants —
-/// tell such a published identifier from one derived here ([`catalog_id`]), which would join
-/// to nothing.
+/// tell a row answered from the served library from one answered from the mapping table's
+/// own record of the published identifier.
 pub fn mapping_only_common_control_arns() -> Vec<String> {
     published_control_mappings::recorded_common_control_identifiers()
         .map(|identifier| catalog_arn("common-control", identifier))
+        .collect()
+}
+
+/// The ARN of every published control whose mapping set this catalog serves from the
+/// cross-walk of the common control its row implements, while holding no identifier the
+/// catalog publishes that common control under.
+///
+/// A COMMON_CONTROL row names its target by the identifier the CATALOG assigns it, so a
+/// control in this set reports no COMMON_CONTROL row at all rather than one naming an ARN
+/// the catalog never issued (see [`published_ontology_arn`]). Reading the set here is what
+/// lets a caller — a test, or the seed's own invariants — tell such a control from one
+/// whose row went missing for any other reason.
+pub fn controls_without_a_published_common_control() -> Vec<String> {
+    published_controls::published_controls()
+        .filter(|seed| {
+            published_ontology::published_catalog_identifier(
+                published_ontology::COMMON_CONTROL,
+                seed.implements,
+            )
+            .is_none()
+        })
+        .map(|seed| catalog_arn("control", &control_identifier(seed.slug)))
         .collect()
 }
 
@@ -585,33 +607,35 @@ fn catalog_id(slug: &str) -> String {
     hex::encode(digest)[..CATALOG_ID_LEN].to_string()
 }
 
-/// The opaque identifier the catalog's ARN carries for one published entry: the
-/// catalog's own published identifier, where this crate records one for the entry, and
-/// otherwise one minted from the entry's slug ([`catalog_id`]).
+/// The opaque identifier the catalog's control ARN carries for the published control
+/// `slug` names (`published_controls::published_catalog_identifier`), or one minted from
+/// the slug ([`catalog_id`]) for a control whose published record this crate does not
+/// hold.
 ///
 /// The catalog is account-independent and read-only, so a published identifier names the
-/// entry for every caller, in every partition and on every run — which is what lets a
-/// client hold an ARN across sessions and feed it to a filter or to `GetControl`. The
-/// rule is the same for every kind the catalog publishes, so it is stated once here and
-/// read through the two functions below.
-fn published_or_minted_identifier(published: Option<&'static str>, slug: &str) -> String {
-    published.map_or_else(|| catalog_id(slug), str::to_string)
-}
-
-/// The opaque identifier the catalog's control ARN carries for the published control
-/// `slug` names (`published_controls::published_catalog_identifier`).
+/// control for every caller, in every partition and on every run — which is what lets a
+/// client hold an ARN across sessions and feed it to a filter or to `GetControl`.
 fn control_identifier(slug: &str) -> String {
-    published_or_minted_identifier(published_controls::published_catalog_identifier(slug), slug)
+    published_controls::published_catalog_identifier(slug)
+        .map_or_else(|| catalog_id(slug), str::to_string)
 }
 
-/// The opaque identifier the catalog's ARN carries for the ontology entry of `kind` that
-/// `slug` names — a domain, an objective or a common control
-/// (`published_ontology::published_catalog_identifier`).
-fn ontology_identifier(kind: &str, slug: &str) -> String {
-    published_or_minted_identifier(
-        published_ontology::published_catalog_identifier(kind, slug),
-        slug,
-    )
+/// The ARN the catalog publishes the ontology entry of `kind` that `slug` names under — a
+/// domain, an objective or a common control — or `None` when this crate does not hold the
+/// identifier the catalog publishes it under.
+///
+/// The identity of an entry of the published ontology is ASSIGNED by the catalog and is
+/// derivable from nothing in a request, so it can only be reported where this crate holds
+/// it: an entry served under an identifier derived here would be served under an ARN the
+/// catalog never issued, which resolves to nothing on the service a client joins its own
+/// records against, and would make the entries under it reachable only through that dead
+/// ARN. So a subject of the library this crate cannot name by its published identifier
+/// stays in the ontology table as the cross-walk a control's row reads (its `implements`)
+/// and is not reported by the catalog's listings, and nothing the catalog reports names
+/// it.
+fn published_ontology_arn(kind: &str, slug: &str) -> Option<String> {
+    published_ontology::published_catalog_identifier(kind, slug)
+        .map(|identifier| catalog_arn(kind, identifier))
 }
 
 // ---------------------------------------------------------------------------
@@ -1104,16 +1128,18 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
     // common control the ontology publishes is reachable through the filter that
     // narrows to its parent.
     //
-    // Each entry's ARN carries the catalog's own published identifier for it, where this
-    // crate records one, and otherwise one minted from its slug (see
-    // `ontology_identifier`), and every entry is dated with the instant the catalog
+    // Each entry's ARN carries the catalog's own published identifier for it, and an entry
+    // this crate holds no published identifier for is NOT served (see
+    // `published_ontology_arn`): the identity of a published entry is assigned by the
+    // catalog, so a subject served under an identifier derived here would be served under
+    // an ARN the catalog never issued. Every entry is dated with the instant the catalog
     // published the library it belongs to (`published_ontology::LIBRARY_PUBLICATION_TIME`
     // — the library is published as a whole, so its entries are not dated by their
     // position in it). Both are fixed, so the catalog a client reads is identical in
     // every process and on every run.
     // Every recorded published identifier names an entry of the kind it is recorded for:
-    // a renamed slug would otherwise leave its entry served under a minted identifier
-    // with no signal, which is the defect this record exists to close.
+    // a renamed slug would otherwise leave its entry out of the catalog with no signal,
+    // which is the defect this record exists to close.
     debug_assert!(
         published_ontology::every_published_identifier_names_an_entry(),
         "a published catalog identifier must name a published ontology entry of its kind"
@@ -1129,10 +1155,12 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
     for (domain_slug, domain_name, domain_description, domain_objectives) in
         published_ontology::PUBLISHED_ONTOLOGY
     {
-        let domain_arn = catalog_arn(
-            published_ontology::DOMAIN,
-            &ontology_identifier(published_ontology::DOMAIN, domain_slug),
-        );
+        // Every domain's published identifier is recorded (asserted above), so this
+        // resolves for every row of the table.
+        let Some(domain_arn) = published_ontology_arn(published_ontology::DOMAIN, domain_slug)
+        else {
+            continue;
+        };
         domains.insert(
             domain_arn.clone(),
             Domain {
@@ -1147,10 +1175,14 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
         for (objective_slug, objective_name, objective_description, objective_common_controls) in
             *domain_objectives
         {
-            let objective_arn = catalog_arn(
-                published_ontology::OBJECTIVE,
-                &ontology_identifier(published_ontology::OBJECTIVE, objective_slug),
-            );
+            // A subject the library covers but whose published identifier this crate does
+            // not hold is not a published entry: it is the cross-walk a control's row
+            // reads, and neither it nor the common controls under it is served.
+            let Some(objective_arn) =
+                published_ontology_arn(published_ontology::OBJECTIVE, objective_slug)
+            else {
+                continue;
+            };
             objectives.insert(
                 objective_arn.clone(),
                 Objective {
@@ -1164,10 +1196,11 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
                 },
             );
             for (slug, name, description) in *objective_common_controls {
-                let arn = catalog_arn(
-                    published_ontology::COMMON_CONTROL,
-                    &ontology_identifier(published_ontology::COMMON_CONTROL, slug),
-                );
+                let Some(arn) =
+                    published_ontology_arn(published_ontology::COMMON_CONTROL, slug)
+                else {
+                    continue;
+                };
                 common_controls.insert(
                     arn.clone(),
                     CommonControl {
@@ -1184,12 +1217,8 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
             }
         }
     }
-    let common_control_arn = |slug: &str| {
-        catalog_arn(
-            published_ontology::COMMON_CONTROL,
-            &ontology_identifier(published_ontology::COMMON_CONTROL, slug),
-        )
-    };
+    let published_common_control_arn =
+        |slug: &str| published_ontology_arn(published_ontology::COMMON_CONTROL, slug);
     let control_arn = |slug: &str| catalog_arn("control", &control_identifier(slug));
 
     // --- controls ----------------------------------------------------------
@@ -1199,8 +1228,7 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
     // implements it, the control parameters a caller supplies when enabling it, and the
     // common control and framework items it is published against. The ARN carries the
     // catalog's own published identifier for the control, where the table records it,
-    // and otherwise one minted from the row's slug, exactly as the ontology's are (see
-    // `control_arn`).
+    // and otherwise one minted from the row's slug (see `control_arn`).
     //
     // `CreateTime` is the instant the catalog publishes as the control's release time,
     // read from that same published record, so controls the catalog released together
@@ -1344,27 +1372,29 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
     );
     let mapping_details = |mapping: &published_control_mappings::PublishedMapping| match mapping {
         published_control_mappings::PublishedMapping::Framework((name, item)) => {
-            MappingDetails::Framework {
+            Some(MappingDetails::Framework {
                 name: (*name).to_string(),
                 item: (*item).to_string(),
-            }
+            })
         }
         published_control_mappings::PublishedMapping::CommonControl(common_control) => {
-            MappingDetails::CommonControl {
-                common_control_arn: match common_control {
-                    published_control_mappings::PublishedCommonControlRef::Slug(slug) => {
-                        common_control_arn(slug)
-                    }
-                    published_control_mappings::PublishedCommonControlRef::Identifier(
-                        identifier,
-                    ) => catalog_arn("common-control", identifier),
-                },
-            }
+            // A row names its target by the identifier the CATALOG assigns it, so a row
+            // whose target this crate cannot name that way is not reported at all rather
+            // than reported against an ARN the catalog never issued.
+            let common_control_arn = match common_control {
+                published_control_mappings::PublishedCommonControlRef::Slug(slug) => {
+                    published_common_control_arn(slug)?
+                }
+                published_control_mappings::PublishedCommonControlRef::Identifier(identifier) => {
+                    catalog_arn("common-control", identifier)
+                }
+            };
+            Some(MappingDetails::CommonControl { common_control_arn })
         }
         published_control_mappings::PublishedMapping::RelatedControl {
             control,
             relation_type,
-        } => MappingDetails::RelatedControl {
+        } => Some(MappingDetails::RelatedControl {
             control_arn: Some(match control {
                 published_control_mappings::PublishedControlRef::Slug(slug) => control_arn(slug),
                 published_control_mappings::PublishedControlRef::Identifier(identifier) => {
@@ -1372,7 +1402,7 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
                 }
             }),
             relation_type: (*relation_type).to_string(),
-        },
+        }),
     };
     let mut mapping_seed: Vec<(String, MappingDetails)> = Vec::new();
     for seed in published_controls::published_controls() {
@@ -1380,16 +1410,18 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
         match published_control_mappings::published_mappings(seed.slug) {
             Some(published) => {
                 for mapping in published {
-                    mapping_seed.push((arn.clone(), mapping_details(mapping)));
+                    if let Some(details) = mapping_details(mapping) {
+                        mapping_seed.push((arn.clone(), details));
+                    }
                 }
             }
             None => {
-                mapping_seed.push((
-                    arn.clone(),
-                    MappingDetails::CommonControl {
-                        common_control_arn: common_control_arn(seed.implements),
-                    },
-                ));
+                if let Some(common_control_arn) = published_common_control_arn(seed.implements) {
+                    mapping_seed.push((
+                        arn.clone(),
+                        MappingDetails::CommonControl { common_control_arn },
+                    ));
+                }
                 for (framework_name, item) in published_controls::framework_mappings(seed) {
                     mapping_seed.push((
                         arn.clone(),
@@ -1418,7 +1450,9 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
     for (identifier, published) in published_control_mappings::mapping_only_sets() {
         let arn = catalog_arn("control", identifier);
         for mapping in published {
-            mapping_seed.push((arn.clone(), mapping_details(mapping)));
+            if let Some(details) = mapping_details(mapping) {
+                mapping_seed.push((arn.clone(), details));
+            }
         }
     }
     // A relation is a fact about TWO controls and the catalog publishes it from both sides,
@@ -1554,25 +1588,44 @@ mod tests {
         }
     }
 
-    /// Every entry the published ontology declares is seeded exactly once.
+    /// Every ontology entry the catalog publishes an identifier for is seeded exactly
+    /// once, and nothing else is seeded.
     ///
     /// A slug duplicated anywhere in the ontology would hash to the ARN that keys the
     /// catalog, so one of the two entries would silently replace the other and the
     /// served population would shrink without a diagnostic. Comparing the seeded
     /// counts with the declared ones is what makes such an editing mistake fail loudly.
+    /// What is declared is the subjects whose published identifier this crate holds: a
+    /// subject it cannot name by the catalog's own identifier is the cross-walk a
+    /// control's row reads and is not served, and its common controls are not served
+    /// either, because the objective they would report resolves to nothing.
     #[test]
     fn every_published_entry_is_seeded_exactly_once() {
         let state = ComAmazonawsControlcatalogControlcatalogState::default();
+        let published_objectives = || {
+            published_ontology::PUBLISHED_ONTOLOGY
+                .iter()
+                .flat_map(|(_, _, _, objectives)| objectives.iter())
+                .filter(|(slug, _, _, _)| {
+                    published_ontology::published_catalog_identifier(
+                        published_ontology::OBJECTIVE,
+                        slug,
+                    )
+                    .is_some()
+                })
+        };
         let declared_domains = published_ontology::PUBLISHED_ONTOLOGY.len();
-        let declared_objectives: usize = published_ontology::PUBLISHED_ONTOLOGY
-            .iter()
-            .map(|(_, _, _, objectives)| objectives.len())
-            .sum();
-        let declared_common_controls: usize = published_ontology::PUBLISHED_ONTOLOGY
-            .iter()
-            .flat_map(|(_, _, _, objectives)| objectives.iter())
-            .map(|(_, _, _, common_controls)| common_controls.len())
-            .sum();
+        let declared_objectives = published_objectives().count();
+        let declared_common_controls: usize = published_objectives()
+            .flat_map(|(_, _, _, common_controls)| common_controls.iter())
+            .filter(|(slug, _, _)| {
+                published_ontology::published_catalog_identifier(
+                    published_ontology::COMMON_CONTROL,
+                    slug,
+                )
+                .is_some()
+            })
+            .count();
 
         assert_eq!(
             state.domains.len(),

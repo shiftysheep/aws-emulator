@@ -940,12 +940,14 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
     .federated(),
     entry(
         // Recorded: the document store is published as queryable through a federated catalog
-        // beside the Spark runtime that reads it, as `MONGODB`'s row is.
+        // beside the Spark runtime that reads it, as `MONGODB`'s row is — and a connection of
+        // it may be created with the caller's own identity as well as with an account of the
+        // store, which is what this row records as the authentication it admits.
         "DOCUMENTDB",
         ConnectionFamily::DocumentStore,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
-        BASIC_ONLY,
+        BASIC_OR_IAM,
         READ_AND_WRITE,
         SPARK_AND_ATHENA,
     )

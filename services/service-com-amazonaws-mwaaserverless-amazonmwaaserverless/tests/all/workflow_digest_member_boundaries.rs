@@ -168,8 +168,8 @@ fn member_boundary_cases() -> Vec<(&'static str, serde_json::Value, serde_json::
             // (`smithy_query(query="shape", shape="EnvironmentVariablesMap")`), which a
             // tag key may also carry — `TagKey` is `^.*$`.
             "one tag entry against one environment variable of the same name and value",
-            serde_json::json!({"Tags": {"AIRFLOW_HOME": "sg-1"}}),
-            serde_json::json!({"Environment": {"Variables": {"AIRFLOW_HOME": "sg-1"}}}),
+            serde_json::json!({"Tags": {"WORKFLOW_HOME": "sg-1"}}),
+            serde_json::json!({"Environment": {"Variables": {"WORKFLOW_HOME": "sg-1"}}}),
         ),
         (
             "an omitted variables map against an empty one",

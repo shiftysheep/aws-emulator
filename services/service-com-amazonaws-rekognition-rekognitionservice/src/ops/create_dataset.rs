@@ -270,7 +270,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the dataset holds: the entries of the manifest that was read, the contents of
         // the dataset being copied, or nothing at all for a create that named no source.
         let contents = match (manifest.as_ref(), copied) {
-            (Some(manifest), _) => crate::state::dataset_source::counted_manifest(manifest),
+            (Some(manifest), _) => crate::state::dataset_source::manifest_contents(manifest),
             (None, Some(copied)) => copied,
             (None, None) => crate::state::datasets::DatasetContents::default(),
         };

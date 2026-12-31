@@ -334,17 +334,27 @@ async fn the_published_resource_server_quota_is_the_limit_the_user_pool_enforces
         "case the refused identifier: it must resolve to no resource server, got {status} with \
          {described}"
     );
-    let listed = emulator
-        .cognito_ok(
-            "the full pool",
-            "ListResourceServers",
-            &json!({ "UserPoolId": user_pool_id, "MaxResults": 50 }),
-        )
-        .await;
-    let held = listed["ResourceServers"]
-        .as_array()
-        .unwrap_or_else(|| panic!("a listing carries a ResourceServers list, got {listed}"))
-        .len();
+    let mut held = 0_usize;
+    let mut next: Option<String> = None;
+    loop {
+        let mut body = json!({ "UserPoolId": user_pool_id, "MaxResults": 50 });
+        if let Some(token) = &next {
+            body["NextToken"] = json!(token);
+        }
+        let listed = emulator
+            .cognito_ok("the full pool", "ListResourceServers", &body)
+            .await;
+        held += listed["ResourceServers"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a listing carries a ResourceServers list, got {listed}"))
+            .len();
+        // The quota may stand above the modelled page maximum, so the count is the whole
+        // listing rather than its first page.
+        next = listed["NextToken"].as_str().map(str::to_string);
+        if next.is_none() {
+            break;
+        }
+    }
     assert_eq!(
         held, allowed,
         "case the full pool: it must hold the quota's worth of resource servers, got {held}"

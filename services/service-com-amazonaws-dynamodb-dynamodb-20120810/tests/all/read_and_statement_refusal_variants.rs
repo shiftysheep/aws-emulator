@@ -292,16 +292,15 @@ fn empty_index_key(kind: &str, index: &str, attribute: &str) -> String {
     )
 }
 
-/// AWS's invalid-token lead-in, which every refusal of a resume token this service cannot
-/// resume from opens with — and which a token that is no key of the schema being paged carries
-/// over that schema's own mismatch clause ([`START_KEY_NOT_THE_SCHEMA`]).
+/// AWS's invalid-token sentence, which every refusal of a resume token this service cannot
+/// resume from opens with — and which a token that is no key of the schema being paged earns
+/// ALONE ([`START_KEY_NOT_THE_SCHEMA`]).
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// That refusal, which is the whole message: the lead-in over the clause the key schema states
-/// for a key that is not the one it declares — what either read states for every token it cannot
+/// That refusal, which is the whole message: the fixed sentence with no reason clause behind
+/// it — what either read states for every token it cannot
 /// place in the schema it pages, however that token differs from it.
-const START_KEY_NOT_THE_SCHEMA: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+const START_KEY_NOT_THE_SCHEMA: &str = "The provided starting key is invalid";
 
 /// Create the cursor table and store one item that carries every key attribute, so a
 /// refusal below is about the token and not about an empty table.

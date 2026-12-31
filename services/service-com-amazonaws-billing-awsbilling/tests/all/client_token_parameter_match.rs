@@ -31,7 +31,8 @@
 //! whether that member is added, changed or dropped — plus the forms that are
 //! the SAME request (an identical body, tags in another arrival order, a source
 //! named twice, the same sources in another arrival order), which must still
-//! replay.
+//! replay — and the request that carries NO token at all, which this create
+//! requires and so refuses for the missing field.
 //!
 //! The harness (`call`, `emulator_with_engine`, `plant_source_views`, …) is the
 //! one `billing_views.rs` owns.
@@ -666,17 +667,31 @@ async fn a_replay_naming_a_different_source_set_of_the_same_size_is_refused() {
 }
 
 #[tokio::test]
-async fn two_creates_carrying_no_token_at_all_are_two_views() {
+async fn a_create_carrying_no_token_at_all_is_refused_and_mints_nothing() {
     let router = emulator_holding_sources();
     let body = json!({ "name": "token-less", "sourceViews": [PRIMARY_ARN] });
 
-    let (status, one) = call(&router, "CreateBillingView", &body).await;
-    assert_eq!(status, 200, "case \"no token, once\": got {status} {one:?}");
-    let (status, two) = call(&router, "CreateBillingView", &body).await;
-    assert_eq!(status, 200, "case \"no token, again\": got {status} {two:?}");
-    assert_ne!(
-        one["arn"], two["arn"],
-        "case \"no token, again\": a create with no token is its own view, got {:?} twice",
-        one["arn"]
-    );
+    // This create requires an idempotency token: without one there is no request
+    // for a replay to be compared against, so the service refuses it for the
+    // missing field instead of minting a view no token remembers. Sent twice,
+    // because a refusal that depended on what an earlier call left behind would
+    // not be a statement about the request.
+    for attempt in ["once", "again"] {
+        let case = format!("no token, {attempt}");
+        let (status, refused) = call(&router, "CreateBillingView", &body).await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} {refused:?}"
+        );
+        assert_eq!(
+            refused["message"].as_str(),
+            Some("Missing required field clientToken"),
+            "case {case:?}: expected the missing-field refusal, got {refused:?}"
+        );
+        assert!(
+            refused["arn"].is_null(),
+            "case {case:?}: a refused create mints no view, got {refused:?}"
+        );
+    }
 }

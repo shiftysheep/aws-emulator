@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The one wording the catalog's business glossary surface refuses an
                     // identifier it holds no term under with
                     // (`crate::state::glossary_term_not_found_message`): the refusal text is
-                    // itself a JSON document carrying the sentence, with the identifier
+                    // the sentence itself, with the identifier
                     // from the request as its one variable part.
                     message: Some(crate::state::glossary_term_not_found_message(
                         &input.identifier,

@@ -26,10 +26,10 @@
 //! member whose name ends in `Endpoint` is taken, so an endpoint member this suite does not know
 //! about is still judged by the rule.
 //!
-//! An engine this emulator serves NO wire for (Memcached) has no plane whose address could be
-//! published at all and keeps the name its VPC resolves for it, which is
+//! An engine this emulator serves a different WIRE for (Memcached) is served one socket per node,
+//! so each of its endpoints publishes that socket's own pair, which is
 //! [`crate::published_node_endpoint_is_an_own_address`]'s boundary row and not this suite's
-//! subject; every cache here runs an engine this emulator serves.
+//! subject; every cache here runs an engine this emulator serves a RESP wire for.
 //!
 //! Every assertion goes over a wire: the control plane is driven through the production router, and
 //! each published pair is dialled exactly as published through the register of the data planes this
@@ -53,7 +53,7 @@ const SUBNET_GROUP: &str = "every-projection-subnets";
 
 /// The `Port` the group of this suite is created with: a port of the range
 /// `CreateReplicationGroup$Port` takes ("the port number on which each member of the replication
-/// group accepts connections"), named so the published port can be told from the engine's default.
+/// group accepts connections"), named so the create is one that configured a port of its own.
 const GROUP_PORT: &str = "7011";
 
 /// The `Port` the standalone cluster of this suite is created with; see [`GROUP_PORT`].
@@ -115,18 +115,19 @@ fn published_pairs(reply: &Reply) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-/// Assert every endpoint `reply` carries is a pair this emulator answers at for that endpoint, on
-/// the port `port` — the one the create configured for the cache's engine.
+/// Assert every endpoint `reply` carries is a pair this emulator answers at for that endpoint: a
+/// host it answers on, and the PORT the socket serving that cache was assigned — which is the port
+/// a client dials, since no socket of this process is bound on a port a request named.
 ///
 /// `where_from` names the operation that answered, so a handler that re-derived a host of its own
 /// is named by the failure.
-fn assert_served_endpoints(case: &str, where_from: &str, reply: &Reply, port: &str) {
+fn assert_served_endpoints(case: &str, where_from: &str, reply: &Reply) {
     for (member, address, published_port) in published_endpoints(reply) {
         assert_published_cache_host(case, &format!("{where_from}'s {member}"), &address);
-        assert_eq!(
-            published_port, port,
-            "case {case:?}: {where_from}'s {member} must carry the port the create named, got \
-             {published_port:?}"
+        assert!(
+            published_port.parse::<u16>().is_ok_and(|port| port > 0),
+            "case {case:?}: {where_from}'s {member} must carry the port the socket serving the \
+             cache answers on, got {published_port:?}"
         );
     }
 }
@@ -224,7 +225,7 @@ async fn every_replication_group_projection_publishes_the_served_endpoints() {
     );
     // The create answers the group in the transient status its nodes are provisioned in, so it may
     // carry no endpoint at all — and whatever it does carry is already the published pair.
-    assert_served_endpoints(case, "CreateReplicationGroup", &created, GROUP_PORT);
+    assert_served_endpoints(case, "CreateReplicationGroup", &created);
 
     every_pending_change_due_in(&emulator, Duration::ZERO);
     let described = poll_replication_group_available(&emulator, case, id).await;
@@ -234,7 +235,7 @@ async fn every_replication_group_projection_publishes_the_served_endpoints() {
         "case {case:?}: an available group must publish its endpoints, got {}",
         described.body
     );
-    assert_served_endpoints(case, "DescribeReplicationGroups", &described, GROUP_PORT);
+    assert_served_endpoints(case, "DescribeReplicationGroups", &described);
     let published = published_pairs(&described);
 
     // Each published pair reaches this group's own engine, dialled exactly as it was published.
@@ -269,12 +270,7 @@ async fn every_replication_group_projection_publishes_the_served_endpoints() {
     );
     for (member, read_endpoint) in members.iter().zip(&read_endpoints) {
         let cluster = poll_cluster_available(&emulator, case, member).await;
-        assert_served_endpoints(
-            case,
-            &format!("DescribeCacheClusters({member})"),
-            &cluster,
-            GROUP_PORT,
-        );
+        assert_served_endpoints(case, &format!("DescribeCacheClusters({member})"), &cluster);
         let nodes = published_pairs(&cluster);
         assert!(
             nodes.contains(read_endpoint),
@@ -301,7 +297,7 @@ async fn every_replication_group_projection_publishes_the_served_endpoints() {
         "case {case:?}: ModifyReplicationGroup must answer 200, got {} {}",
         modified.status, modified.body
     );
-    assert_served_endpoints(case, "ModifyReplicationGroup", &modified, GROUP_PORT);
+    assert_served_endpoints(case, "ModifyReplicationGroup", &modified);
     assert_pairs_are_the_published_ones(case, "ModifyReplicationGroup", &modified, &published);
     every_pending_change_due_in(&emulator, Duration::ZERO);
     poll_replication_group_available(&emulator, case, id).await;
@@ -319,7 +315,7 @@ async fn every_replication_group_projection_publishes_the_served_endpoints() {
         "case {case:?}: TestFailover must answer 200, got {} {}",
         failed_over.status, failed_over.body
     );
-    assert_served_endpoints(case, "TestFailover", &failed_over, GROUP_PORT);
+    assert_served_endpoints(case, "TestFailover", &failed_over);
     assert_pairs_are_the_published_ones(case, "TestFailover", &failed_over, &published);
     every_pending_change_due_in(&emulator, Duration::ZERO);
     let settled = poll_replication_group_available(&emulator, case, id).await;
@@ -340,7 +336,7 @@ async fn every_replication_group_projection_publishes_the_served_endpoints() {
         "case {case:?}: DeleteReplicationGroup must answer 200, got {} {}",
         deleted.status, deleted.body
     );
-    assert_served_endpoints(case, "DeleteReplicationGroup", &deleted, GROUP_PORT);
+    assert_served_endpoints(case, "DeleteReplicationGroup", &deleted);
     assert_pairs_are_the_published_ones(case, "DeleteReplicationGroup", &deleted, &published);
 }
 
@@ -369,7 +365,7 @@ async fn every_cache_cluster_projection_publishes_the_served_endpoints() {
         "case {case:?}: CreateCacheCluster must answer 200, got {} {}",
         created.status, created.body
     );
-    assert_served_endpoints(case, "CreateCacheCluster", &created, CLUSTER_PORT);
+    assert_served_endpoints(case, "CreateCacheCluster", &created);
 
     every_pending_change_due_in(&emulator, Duration::ZERO);
     let described = poll_cluster_available(&emulator, case, id).await;
@@ -379,7 +375,7 @@ async fn every_cache_cluster_projection_publishes_the_served_endpoints() {
         "case {case:?}: an available cluster must publish its node endpoints, got {}",
         described.body
     );
-    assert_served_endpoints(case, "DescribeCacheClusters", &described, CLUSTER_PORT);
+    assert_served_endpoints(case, "DescribeCacheClusters", &described);
     let published = published_pairs(&described);
     for (member, address, port) in &endpoints {
         assert_dialable(&emulator, case, member, address, port).await;
@@ -400,7 +396,7 @@ async fn every_cache_cluster_projection_publishes_the_served_endpoints() {
         "case {case:?}: ModifyCacheCluster must answer 200, got {} {}",
         modified.status, modified.body
     );
-    assert_served_endpoints(case, "ModifyCacheCluster", &modified, CLUSTER_PORT);
+    assert_served_endpoints(case, "ModifyCacheCluster", &modified);
     assert_pairs_are_the_published_ones(case, "ModifyCacheCluster", &modified, &published);
     every_pending_change_due_in(&emulator, Duration::ZERO);
     poll_cluster_available(&emulator, case, id).await;
@@ -421,7 +417,7 @@ async fn every_cache_cluster_projection_publishes_the_served_endpoints() {
         "case {case:?}: RebootCacheCluster must answer 200, got {} {}",
         rebooted.status, rebooted.body
     );
-    assert_served_endpoints(case, "RebootCacheCluster", &rebooted, CLUSTER_PORT);
+    assert_served_endpoints(case, "RebootCacheCluster", &rebooted);
     assert_pairs_are_the_published_ones(case, "RebootCacheCluster", &rebooted, &published);
     every_pending_change_due_in(&emulator, Duration::ZERO);
     let settled = poll_cluster_available(&emulator, case, id).await;
@@ -439,6 +435,6 @@ async fn every_cache_cluster_projection_publishes_the_served_endpoints() {
         "case {case:?}: DeleteCacheCluster must answer 200, got {} {}",
         deleted.status, deleted.body
     );
-    assert_served_endpoints(case, "DeleteCacheCluster", &deleted, CLUSTER_PORT);
+    assert_served_endpoints(case, "DeleteCacheCluster", &deleted);
     assert_pairs_are_the_published_ones(case, "DeleteCacheCluster", &deleted, &published);
 }

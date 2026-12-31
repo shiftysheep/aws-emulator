@@ -14,10 +14,12 @@
 //! object store refuses ends in the service's own modelled failure state carrying the
 //! reason.
 //!
-//! The work happens when the run is STARTED, which is when AppFlow does it. Only the
-//! TRANSITION to the run's terminal status is owed by the clock (see
-//! [`super::ExecutionOutcome`]), so a later read materialises the outcome of work already
-//! done rather than performing any.
+//! The work BEGINS when the run is started, which is when AppFlow begins it, and it is work
+//! of this SERVICE rather than of the call that asked for it: `StartFlow` records the run and
+//! answers, and the transfer is carried out beside the request, so a run goes on to its
+//! terminal status whether or not the caller is still waiting. Only the TRANSITION to that
+//! status is owed by the clock (see [`super::ExecutionOutcome`]), so a later read materialises
+//! the outcome of work already done rather than performing any.
 //!
 //! The same read of the source answers what a DEFINITION needs of it: which fields its
 //! records carry ([`discovered_source_fields`]), which is the schema a `Map_all` task is
@@ -645,8 +647,14 @@ struct Prepared {
 /// Perform the run `execution_id` of the flow `plan` describes, and report its outcome.
 ///
 /// The outcome is the status the run ENDS in and the volume it moved, decided here and
-/// now: the transfer itself happens in this call, as it does in AppFlow, and the clock
-/// owes the run only the transition to that status (see [`super::ExecutionOutcome`]).
+/// now: the transfer itself happens here, as it does in AppFlow, and the clock owes the run
+/// only the transition to that status (see [`super::ExecutionOutcome`]).
+///
+/// It is awaited BESIDE the request that started the run rather than inside it — which is
+/// why what it reaches the rest of the emulator through is the `callback` and the `region`
+/// of that request rather than a borrowed context: a run is work of this service, so it is
+/// carried out and reported whether or not the caller that started it is still waiting for
+/// its answer.
 ///
 /// Four phases, so no lock is held across the caller-sized work: the object store is read
 /// under its guard, the parse and encode run on the blocking pool under the one
@@ -663,7 +671,8 @@ struct Prepared {
 /// could not be made at all ends in the service's modelled failure state.
 pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
     plan: &RunPlan,
     execution_id: &str,
     started_at: SystemTime,
@@ -746,9 +755,7 @@ pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
                     })
                     .collect(),
             };
-            Some(
-                register_run_output(ctx, &super::request_region(ctx.parts()), &registration).await,
-            )
+            Some(register_run_output(callback, region, &registration).await)
         }
         None => None,
     };
@@ -759,8 +766,8 @@ pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
     let mut delivered = ProfilesDelivery::default();
     for destination in &plan.profile_destinations {
         match deliver_profile_objects(
-            ctx,
-            &super::request_region(ctx.parts()),
+            callback,
+            region,
             destination,
             &prepared.ingested,
         )

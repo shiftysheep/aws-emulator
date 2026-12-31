@@ -180,13 +180,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ]) {
             return Err(input_arn_refused(refusal));
         }
-        // The identity this read is SCOPED to is not an input the request acts on: the read
-        // discloses nothing about an identity it cannot report a membership for, so a value
-        // that names none is refused the way an identity the channel holds no membership of
-        // is ([`crate::state::scoped_identity_refusal`]).
-        if let Some(message) = crate::state::scoped_identity_refusal(&input.app_instance_user_arn)
-        {
-            return Err(forbidden(message));
+        // The identity this read is SCOPED to is an ARN-typed input member like any other: a
+        // value it cannot be read from is a defect in the request rather than an access
+        // decision about an identity it never named
+        // ([`crate::state::scoped_identity_refusal`]).
+        if let Some(refusal) = crate::state::scoped_identity_refusal(&input.app_instance_user_arn) {
+            return Err(input_arn_refused(refusal));
         }
 
         // Reading the channel is one of the `ChannelModerator` actions an administrator of

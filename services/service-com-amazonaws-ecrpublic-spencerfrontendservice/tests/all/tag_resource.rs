@@ -24,6 +24,14 @@
 //! and position of the reserved prefix in a key, the tag limit at the bound and one past
 //! it (reached both in one call and across calls), every way an ARN can be malformed, and
 //! every way a well-formed ARN can name nothing.
+//!
+//! Two of the tests are about which REFUSAL CLASS a tag problem falls in, which is what a
+//! client reads the message to tell apart: the fixed sentence that tells an ordinary caller
+//! it may not mutate a system tag belongs to the reserved namespace alone, so every other
+//! way a `tags` member can be refused keeps its own text
+//! ([`a_malformed_tag_keeps_its_own_refusal_and_never_the_system_tag_sentence`]), and the
+//! premium tier's create validates its `tags` member the way the repository writers do
+//! ([`the_premium_create_refuses_a_reserved_tag_key_in_the_writers_voice`]).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -49,9 +57,26 @@ const TOO_MANY_TAGS_MESSAGE: &str = "The number of tags exceeds the limit";
 const UNPARSEABLE_ARN_MESSAGE: &str =
     "Invalid parameter at 'resourceArn' failed to satisfy constraint: 'Unable to parse ARN'";
 
+/// The fixed text a tagging write answers for a pair that names no category at all. `Tag$Key`
+/// is modelled OPTIONAL (`@length(1..128)` but not `@required`), so a pair sent without it
+/// reaches the handler rather than being refused by the framework.
+const KEYLESS_TAG_MESSAGE: &str = "Invalid tag: a tag must specify a Key";
+
 /// The most tags a repository may carry: the limit `TooManyTagsException` documents ("the
 /// maximum number of tags that can be applied to a repository is 50").
 const MAX_TAGS: usize = 50;
+
+/// The most bytes a tag key may carry (`smithy_query(query="shape", shape="TagKey")`:
+/// `@length(1..128)`).
+const TAG_KEY_MAX: usize = 128;
+
+/// The most bytes a tag value may carry (`smithy_query(query="shape", shape="TagValue")`:
+/// `@length(0..256)`).
+const TAG_VALUE_MAX: usize = 256;
+
+/// The most entries a `tags` list may carry (`smithy_query(query="shape", shape="TagList")`:
+/// `@length(0..200)`), which is WIDER than the 50 tags a repository may end up carrying.
+const TAG_LIST_MAX: usize = 200;
 
 /// A `tags` list, as a client sends it.
 fn tags(pairs: &[(&str, &str)]) -> Value {
@@ -416,6 +441,218 @@ async fn a_create_may_not_carry_a_system_tag_key_either() {
         json!({"resourceArn": format!("{ARN_PREFIX}created/with-system-tag")}),
         "RepositoryNotFoundException",
         "after the refused create",
+    )
+    .await;
+}
+
+/// One refused `TagResource` call and the class its refusal falls in.
+struct MalformedCase {
+    case: &'static str,
+    /// The `tags` member of the request, exactly as a client sends it.
+    sent: Value,
+    /// The modelled code and the WHOLE text of the class, where this service's own handler is
+    /// what refuses the row. `None` where the modelled `@length` walk ahead of the handler
+    /// refuses it, whose clause belongs to the constraint suites rather than to this one.
+    own: Option<(&'static str, &'static str)>,
+}
+
+/// RULE: the fixed sentence that tells an ordinary caller it may not MUTATE a system tag
+/// belongs to ONE class — a tag key in the namespace AWS keeps for its own tags — so every
+/// other way a `tags` member can be refused carries its own text instead, and a tag AT each
+/// modelled bound is stored rather than refused. Both refusal classes answer the same status
+/// and (for the tag-parameter ones) the same code, so the message is the only thing that
+/// tells a client which of them it hit.
+///
+/// The rows differ along what the rule generalises over: which part of the pair is at fault
+/// (the key, the value, the pair itself), which validator reports it (the modelled walk ahead
+/// of the handler, or the handler's own pass), and the size of the list — each modelled bound
+/// one past it, and the service's own tag limit, which a list the model admits in full still
+/// passes.
+#[tokio::test]
+async fn a_malformed_tag_keeps_its_own_refusal_and_never_the_system_tag_sentence() {
+    let router = service();
+    let arn = given_repository(&router, "classes/malformed", &[("env", "prod")], "setup").await;
+
+    let long_key = "k".repeat(TAG_KEY_MAX + 1);
+    let long_value = "v".repeat(TAG_VALUE_MAX + 1);
+    let rows = vec![
+        MalformedCase {
+            case: "a key one byte past the modelled ceiling",
+            sent: tags(&[(long_key.as_str(), "x")]),
+            own: None,
+        },
+        MalformedCase {
+            case: "a value one byte past the modelled ceiling",
+            sent: tags(&[("owner", long_value.as_str())]),
+            own: None,
+        },
+        MalformedCase {
+            case: "a list one entry past the modelled ceiling",
+            sent: filler_tags(TAG_LIST_MAX + 1),
+            own: None,
+        },
+        MalformedCase {
+            // The modelled list ceiling is wider than the tag limit, so a list the model
+            // admits in full is still more tags than a repository may carry.
+            case: "a list at the modelled ceiling, past the repository limit",
+            sent: filler_tags(TAG_LIST_MAX),
+            own: Some(("TooManyTagsException", TOO_MANY_TAGS_MESSAGE)),
+        },
+        MalformedCase {
+            // The two rules themselves are pinned by
+            // `a_write_that_would_pass_the_tag_limit_is_refused_whole` and
+            // `a_tag_that_carries_no_key_names_no_category`; what the rows above and this one
+            // add is the TEXT each class states, here over a list carrying an ordinary pair
+            // beside the offending one.
+            case: "a pair that names no category beside an ordinary one",
+            sent: json!([{"Key": "owner", "Value": "platform"}, {"Value": "orphan"}]),
+            own: Some(("InvalidTagParameterException", KEYLESS_TAG_MESSAGE)),
+        },
+    ];
+
+    for row in rows {
+        let request = json!({"resourceArn": arn, "tags": row.sent});
+        let (status, body) =
+            super::repository_image_lifecycle::call(&router, "TagResource", request).await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected the write to be refused, got {status} with {body}",
+            row.case
+        );
+        let message = error_message(&body);
+        assert_ne!(
+            message, SYSTEM_TAG_MESSAGE,
+            "case {:?}: expected a refusal of its own class, got the system-tag sentence",
+            row.case
+        );
+        assert!(
+            !message.contains("system tag"),
+            "case {:?}: expected no system-tag wording, got {message:?}",
+            row.case
+        );
+        let wire_type = body["__type"].as_str().unwrap_or_default().to_string();
+        match row.own {
+            Some((code, expected)) => {
+                assert!(
+                    wire_type.contains(code),
+                    "case {:?}: expected {code}, got {wire_type:?} in {body}",
+                    row.case
+                );
+                assert_eq!(
+                    message, expected,
+                    "case {:?}: expected {expected:?}, got {message:?}",
+                    row.case
+                );
+            }
+            // The modelled walk ahead of the handler refuses these, in the one client-input
+            // error this model declares for a parameter it will not admit — so not even the
+            // CODE of the system-tag class is what a caller sees for them.
+            None => {
+                assert!(
+                    wire_type.contains("InvalidParameterException"),
+                    "case {:?}: expected InvalidParameterException, got {wire_type:?} in {body}",
+                    row.case
+                );
+                // The attribution and the requirement text belong to the constraint suites;
+                // what matters here is that the clause is about the `tags` member the request
+                // carried and states a constraint rather than a system tag.
+                assert!(
+                    message.starts_with("Invalid parameter at 'tags")
+                        && message.contains("failed to satisfy constraint"),
+                    "case {:?}: expected a tags constraint clause, got {message:?}",
+                    row.case
+                );
+            }
+        }
+    }
+
+    // None of them wrote anything: a refused list is refused whole, so not even the ordinary
+    // pair sent beside the offending one landed.
+    let actual = listed(&router, &arn, "after the refusals").await;
+    assert_eq!(
+        actual,
+        vec![("env".to_string(), "prod".to_string())],
+        "case \"after the refusals\": expected the created tag alone, got {actual:?}"
+    );
+
+    // AT each modelled bound the same write is STORED: what the rows above hit is the bound
+    // being passed, not a tag of that size being a tag this registry refuses.
+    let at_key_max = "k".repeat(TAG_KEY_MAX);
+    let at_value_max = "v".repeat(TAG_VALUE_MAX);
+    for (case, key, value) in [
+        ("a key at the modelled ceiling", at_key_max.as_str(), "x"),
+        ("a value at the modelled ceiling", "owner", at_value_max.as_str()),
+        ("a value at the modelled floor", "marker", ""),
+    ] {
+        ok(
+            &router,
+            "TagResource",
+            json!({"resourceArn": arn, "tags": tags(&[(key, value)])}),
+            case,
+        )
+        .await;
+        let actual = listed(&router, &arn, case).await;
+        assert!(
+            actual.contains(&(key.to_string(), value.to_string())),
+            "case {case:?}: expected the tag at the bound to be stored, got {actual:?}"
+        );
+    }
+}
+
+/// RULE: the same classification applies wherever a request carries a `tags` member, and the
+/// voice it is refused in is the one that request's own class states — the premium tier's
+/// create is a repository WRITER, so a reserved key is one more tag parameter its request may
+/// not carry rather than a system tag the tagging API was asked to mutate; a tag the caller
+/// owns gets past that validator and is answered about the next rule the request has to
+/// satisfy.
+#[tokio::test]
+async fn the_premium_create_refuses_a_reserved_tag_key_in_the_writers_voice() {
+    let router = service();
+    let repository = "vendor/paid-app";
+    // `CreatePremiumRepositoryRequest` models `repositoryName` and `marketplaceProducts`
+    // required and `tags` optional (`smithy_query(query="operation",
+    // operation="CreatePremiumRepository")`), so a case about the tag member carries all three.
+    let request = |tag_set: Value| {
+        json!({
+            "repositoryName": repository,
+            "marketplaceProducts": ["prod-1"],
+            "tags": tag_set,
+        })
+    };
+
+    let body = refused(
+        &router,
+        "CreatePremiumRepository",
+        request(tags(&[("aws:origin", "x")])),
+        "InvalidTagParameterException",
+        "a premium create under the reserved prefix",
+    )
+    .await;
+    let message = error_message(&body);
+    assert_eq!(
+        message, CREATE_SYSTEM_TAG_MESSAGE,
+        "case \"a premium create under the reserved prefix\": expected the tag-parameter \
+         refusal, got {message:?}"
+    );
+
+    // The same request carrying a key the caller owns is PAST the tag validator: what answers
+    // it is the registry's own premium standing, the rule this create applies next.
+    refused(
+        &router,
+        "CreatePremiumRepository",
+        request(tags(&[("owner", "platform")])),
+        "ValidationException",
+        "a premium create carrying an ordinary tag",
+    )
+    .await;
+
+    // Neither refused create left a premium repository behind.
+    refused(
+        &router,
+        "DescribePremiumRepositories",
+        json!({"repositoryNames": [repository]}),
+        "RepositoryNotFoundException",
+        "after the refused premium creates",
     )
     .await;
 }

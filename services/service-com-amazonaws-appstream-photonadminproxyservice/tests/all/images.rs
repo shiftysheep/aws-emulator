@@ -443,43 +443,31 @@ async fn a_name_or_arn_addressing_no_image_is_refused_with_awss_sentence() {
     // Rows: ARNs that address no image of this account in this Region — an image name
     // nothing holds, this Region's image named in ANOTHER Region, another account, another
     // resource type, and an ARN whose resource part names no type at all. Each is refused
-    // with the kind its own ARN carries.
-    let rows: Vec<(String, &str, String)> = vec![
-        (
-            published_image_arn(region, "absent"),
-            IMAGE_KIND,
-            "absent".to_string(),
-        ),
-        (
-            published_image_arn("us-west-2", &stored),
-            IMAGE_KIND,
-            stored.clone(),
-        ),
+    // with the kind its own ARN carries, naming the ARN the request supplied.
+    let rows: Vec<(String, &str)> = vec![
+        (published_image_arn(region, "absent"), IMAGE_KIND),
+        (published_image_arn("us-west-2", &stored), IMAGE_KIND),
         (
             format!("arn:aws:appstream:{region}:999999999999:image/{stored}"),
             IMAGE_KIND,
-            stored.clone(),
         ),
         (
             // A published image belongs to no account, so naming this account in its ARN
             // addresses nothing.
             image_arn(region, &stored),
             IMAGE_KIND,
-            stored.clone(),
         ),
         (
             format!("arn:aws:appstream:{region}:{ACCOUNT}:fleet/{stored}"),
             FLEET_KIND,
-            stored.clone(),
         ),
         (
             format!("arn:aws:appstream:{region}:{ACCOUNT}:{stored}"),
             UNTYPED_KIND,
-            stored.clone(),
         ),
     ];
 
-    for (arn, kind, named) in rows {
+    for (arn, kind) in rows {
         let case = format!("Arns [{arn:?}]");
         let message = refusal(
             &emulator,
@@ -490,7 +478,7 @@ async fn a_name_or_arn_addressing_no_image_is_refused_with_awss_sentence() {
             "ResourceNotFoundException",
         )
         .await;
-        let expected = not_found_sentence(kind, &named);
+        let expected = not_found_sentence(kind, &arn);
         assert_eq!(
             message, expected,
             "case {case:?}: expected message {expected:?}, got {message:?}"

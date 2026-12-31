@@ -137,10 +137,6 @@ const MAX_MAX_RESULTS: usize = 100;
 /// already take.
 const DEFAULT_MAX_RESULTS: usize = MAX_MAX_RESULTS;
 
-/// The `nextToken` member name, as the modeled `ValidationExceptionField`
-/// reports it.
-const NEXT_TOKEN_FIELD: &str = "nextToken";
-
 /// The contract ARN a `nextToken` says this walk has already reported, or a
 /// `ValidationException` when the token is not one this service issued for this
 /// read: one it cannot read back under its own key, one a caller assembled, and
@@ -163,15 +159,8 @@ fn resume_key(
         // cursor naming none is not one it minted.
         Some(cursor) if !cursor.is_empty() => Ok(cursor),
         _ => Err(
-            ListContractsErrorModeled::ValidationException(ValidationException {
-                message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
-                reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
-                field_list: Some(vec![ValidationExceptionField {
-                    name: NEXT_TOKEN_FIELD.to_string(),
-                    message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
-                }]),
-            })
-            .into(),
+            ListContractsErrorModeled::ValidationException(crate::state::unusable_page_token())
+                .into(),
         ),
     }
 }

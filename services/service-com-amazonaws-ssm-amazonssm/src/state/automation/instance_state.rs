@@ -562,7 +562,12 @@ fn child_text(element: ::roxmltree::Node<'_, '_>, name: &str) -> Option<String> 
 
 /// The text of the FIRST element named `name` anywhere in `document`, for the two members a
 /// refusal is read from. Empty for a document carrying none.
-fn xml_text(document: &str, name: &str) -> String {
+///
+/// `pub(crate)`, not private: the refusal of a step's own call is read the same way wherever
+/// this crate dispatches one — the code and the message an `ec2Query` or `awsQuery` answer
+/// words it in are children of its `Error`
+/// ([`super::actions::aws_api_step::client_error`]) — so one answer is read one way.
+pub(crate) fn xml_text(document: &str, name: &str) -> String {
     let Ok(tree) = ::roxmltree::Document::parse(document) else {
         return String::new();
     };

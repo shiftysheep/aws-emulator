@@ -151,14 +151,12 @@ impl ProviderCase {
             params.push(param("AssertionEncryptionMode", mode));
         }
         if self.private_key {
-            // "The private key must be a .pem file" (`CreateSAMLProvider$AddPrivateKey`),
-            // whose pattern admits this ASCII body.
+            // "The private key must be a .pem file" (`CreateSAMLProvider$AddPrivateKey`), which
+            // is what the crate's one generator of a key in that form hands over
+            // (`tests/all/saml_private_key_form.rs`, where that rule is under test).
             params.push(param(
                 "AddPrivateKey",
-                &format!(
-                    "-----BEGIN PRIVATE KEY----- {} -----END PRIVATE KEY-----",
-                    certificate_body()
-                ),
+                &crate::saml_private_key_form::a_private_key(),
             ));
         }
         for (index, (key, value)) in self.tags.iter().enumerate() {

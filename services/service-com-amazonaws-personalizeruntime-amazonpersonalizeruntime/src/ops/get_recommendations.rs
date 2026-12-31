@@ -258,6 +258,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    against a member without which the request defines nothing, so a malformed
         //    request earns the clause naming that member whatever the registry holds.
         //
+        //    FIRST among them are the modelled constraints on the request's MAP entries that
+        //    the boundary walk does not measure: a map's KEY, which that walk captures as a
+        //    path segment and never checks ([`crate::state::map_key_clause`]). They are
+        //    constraints of the MODEL, so they are answered in the boundary's own envelope and
+        //    code and ahead of every rule this handler measures — a key the model does not
+        //    admit is a malformed request whatever campaign it names, and whether it names one
+        //    at all.
+        if let Some(message) = registry::map_key_refusal(&key_clauses(&input)) {
+            return Err(GetRecommendationsError::validation(message));
+        }
+        //
         //    How many results to compute. Both `numResults` and the maximum it has to
         //    satisfy — "If you are including metadata in recommendations, the maximum
         //    is 50. Otherwise, the maximum is 500." — are facts about the REQUEST: the
@@ -619,6 +630,45 @@ fn promotion_member_path(member: &str) -> String {
 /// member against ([`Denied::absent`]), naming that member by the path above.
 fn absent_promotion_member(member: &str) -> GetRecommendationsError {
     deny(Denied::absent(&promotion_member_path(member)))
+}
+
+/// Every clause the KEYS of this request's maps earn, in the order the input declares the
+/// members.
+///
+/// This operation takes four maps: its own `context`, `filterValues` and `metadataColumns`,
+/// and the `filterValues` of each entry of its `promotions` list — which is named by the path
+/// that entry's own members are named by ([`promotion_member_path`]), so a clause about a
+/// nested map reads the member path the boundary would name it by. The constraints and the
+/// wording are the registry's one statement of them
+/// ([`crate::state::map_key_clause`]), so this function decides only WHICH maps this
+/// operation carries.
+fn key_clauses(input: &GetRecommendationsInput) -> Vec<Option<String>> {
+    let mut clauses = vec![
+        registry::map_key_clause(registry::CONTEXT_PATH, input.context.as_ref()),
+        registry::map_key_clause(registry::FILTER_VALUES_PATH, input.filter_values.as_ref()),
+        registry::map_key_clause(
+            registry::METADATA_COLUMNS_PATH,
+            input.metadata_columns.as_ref(),
+        ),
+    ];
+    clauses.extend(
+        input
+            .promotions
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(position, promotion)| {
+                registry::map_key_clause(
+                    &::service_common::validation::element_member_path(
+                        PROMOTIONS_PATH,
+                        position,
+                        registry::FILTER_VALUES_PATH,
+                    ),
+                    promotion.filter_values.as_ref(),
+                )
+            }),
+    );
+    clauses
 }
 
 /// Read the request's promotion, if it carries one, from the REQUEST alone.

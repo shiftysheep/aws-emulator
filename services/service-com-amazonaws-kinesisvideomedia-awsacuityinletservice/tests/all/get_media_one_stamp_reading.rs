@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness, REGION};
-use crate::get_media::split_payload;
+use crate::get_media::{issued_fragment_number, split_payload};
 
 /// The epoch instant every stamp in this suite is laid out from, on a whole second.
 const BASE_MILLIS: u64 = 1_761_000_000_000;
@@ -55,6 +55,7 @@ fn produce(
     harness: &Harness,
     case: &str,
     stream: &str,
+    arn: &str,
     number: usize,
     producer_millis: u64,
     server_millis: u64,
@@ -77,7 +78,7 @@ fn produce(
         .unwrap_or_else(|| panic!("case {case:?}: a registered stream must take media"));
     assert_eq!(
         minted,
-        number.to_string(),
+        issued_fragment_number(arn, number as u64),
         "case {case:?}: fragment numbers are minted in receive order, got {minted:?}"
     );
     minted
@@ -157,7 +158,7 @@ async fn one_reading_of_a_fragments_stamps_frames_the_chunk_and_resolves_the_cur
         let case = row.case;
         let harness = Harness::new();
         let name = format!("one-stamp-reading-{index}");
-        harness.create_stream(&name).await;
+        let arn = harness.create_stream(&name).await;
         let addressing = serde_json::json!({ "StreamName": name });
 
         for (held, (capture, receive)) in row.stamps.iter().enumerate() {
@@ -165,6 +166,7 @@ async fn one_reading_of_a_fragments_stamps_frames_the_chunk_and_resolves_the_cur
                 &harness,
                 case,
                 &name,
+                &arn,
                 held + 1,
                 BASE_MILLIS + capture,
                 BASE_MILLIS + receive,
@@ -191,7 +193,7 @@ async fn one_reading_of_a_fragments_stamps_frames_the_chunk_and_resolves_the_cur
             numbers_of(&reported),
             every_number
                 .iter()
-                .map(usize::to_string)
+                .map(|number| issued_fragment_number(&arn, *number as u64))
                 .collect::<Vec<String>>(),
             "case {case:?}: the EARLIEST read must deliver the whole log"
         );
@@ -254,7 +256,10 @@ async fn one_reading_of_a_fragments_stamps_frames_the_chunk_and_resolves_the_cur
                     error_code(&response)
                 );
                 let got = numbers_of(&delivered(&case, response.body(), &expected_numbers));
-                let want: Vec<String> = expected_numbers.iter().map(usize::to_string).collect();
+                let want: Vec<String> = expected_numbers
+                    .iter()
+                    .map(|number| issued_fragment_number(&arn, *number as u64))
+                    .collect();
                 assert_eq!(
                     got, want,
                     "case {case:?}: a read at the instant the framing reported ({instant}) \

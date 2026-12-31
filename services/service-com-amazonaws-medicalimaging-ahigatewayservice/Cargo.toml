@@ -67,6 +67,11 @@ emulator-core-build-support = { workspace = true }
 # which the test targets can use too, so it is not repeated here.
 # Declares one module per `tests/all/<name>.rs` suite, so a new suite needs no `mod` line.
 automod = { workspace = true }
+# AWS KMS, mounted beside this service in `tests/all/datastore_kms_key.rs`: the key a data
+# store is created under is KMS's resource, so that the identifier is resolved against the
+# service that OWNS keys can only be driven end to end with that service on the same engine.
+# DEV-ONLY: this crate depends on no other service's crate outside its tests.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # DECODES the JPEG 2000 file `GetImageFrame` serves, so a suite can prove the samples a
 # frame was imported with survive the encode the import performed.
 openjp2 = { version = "0.7", default-features = false, features = ["image"] }

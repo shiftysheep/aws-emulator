@@ -288,6 +288,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 encryption_type: crate::state::DEFAULT_ENCRYPTION_TYPE.to_string(),
                 kms_key: None,
             });
+        // A repository is created under the postures a repository of this registry is held in
+        // ([`crate::state::REPOSITORY_ENCRYPTION_TYPES`]) and no other: the model's
+        // `EncryptionType` is wider than that, so a create asking for a posture outside it is
+        // refused as the KMS failure of this action it is — before any state is written, so
+        // nothing of the repository is left behind and no key is reached.
+        if !crate::state::repository_encryption_type_supported(&encryption.encryption_type) {
+            return Err(CreateRepositoryErrorModeled::KmsException(KmsException {
+                message: Some(crate::state::key_grant::invalid_encryption_type_message()),
+                // Nothing of KMS is in this refusal: the create never reached it, so there
+                // is no error code of KMS's to report.
+                kms_error: None,
+            })
+            .into());
+        }
         // Only the KMS encryption types take a key: AES256 encrypts the repository with
         // an Amazon S3-managed key, so a `kmsKey` beside it cannot be honoured. The
         // model cannot express the pairing, so it is checked here, and stated in the

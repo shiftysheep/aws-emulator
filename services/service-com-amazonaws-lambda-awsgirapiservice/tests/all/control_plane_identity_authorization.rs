@@ -3,7 +3,8 @@
 //! IAM authorization of this service's CONTROL PLANE, over the restJson1 wire.
 //!
 //! RULE under test: a control-plane request is authorized against the identity-based policies
-//! in force on the principal its SIGNING CREDENTIAL speaks for — for the action IAM publishes
+//! in force on the principal its SIGNING CREDENTIAL speaks for, together with the
+//! resource-based policy in force on the resource it addresses — for the action IAM publishes
 //! for that operation (`lambda:<OperationName>`) on the ARN the request ADDRESSES — before the
 //! operation reads or writes anything. A request no readable document allows, and one an
 //! explicit `Deny` covers, is refused `AccessDeniedException` (HTTP 403) carrying the one
@@ -785,6 +786,244 @@ async fn a_refused_read_tells_the_caller_nothing_about_what_the_account_holds() 
             String::from_utf8_lossy(&answered.body)
         );
     }
+}
+
+/// Where the resource-policy operations are bound
+/// (`smithy_query(query="operation", operation="PutResourcePolicy")`).
+const RESOURCE_POLICY_URI: &str = "/2026-07-09/resource-policy";
+
+/// The statement id the resource-policy grant below is written under.
+const GRANT_STATEMENT_ID: &str = "control-plane-grant";
+
+/// RULE: a control-plane call is decided on the UNION of the identity-based documents in force
+/// on the caller and the RESOURCE-BASED policy of the resource it addresses: a statement of the
+/// function's own policy allowing the asking principal the action the operation is performed
+/// under serves the call on its own, whatever the caller's identity-based documents state, and
+/// an explicit `Deny` in that policy refuses the call whatever they grant.
+///
+/// The rows span what the rule generalises over: the OPERATION asked for (three management
+/// calls on a function, each with its own action), and what the function's policy states about
+/// it (a grant of that very action, a grant of every action of this service, a grant of another
+/// action, and an explicit deny).
+#[tokio::test]
+async fn a_function_policy_statement_authorizes_the_control_plane_call_it_names() {
+    let (engine, router) = router_with_identity();
+    given_function(&router, FUNCTION).await;
+    make_activation_due(&engine);
+    let access_key_id = given_assumed_role(&router).await;
+    let principal = session_arn(ROLE_NAME);
+
+    // The caller's own documents allow NOTHING any row asks for, so a row that is served is
+    // served by the function's own policy alone.
+    given_role_policy(
+        &router,
+        "no identity-based grant at all",
+        &policy(&[(
+            "Allow",
+            "lambda:DeleteFunction".to_string(),
+            "*".to_string(),
+        )]),
+    )
+    .await;
+
+    // The calls whose addressed resource IS the function, which is what a statement of its own
+    // policy is written about.
+    for call in [Call::GetFunction, Call::GetConfiguration, Call::ListTags] {
+        // (case, the action the statement grants, whether the call is then served)
+        let rows: Vec<(&str, String, bool)> = vec![
+            (
+                "a grant of the action the call is performed under",
+                call.action(),
+                true,
+            ),
+            (
+                "a grant of every action of this service",
+                "lambda:*".to_string(),
+                true,
+            ),
+            (
+                "a grant of another action of this service",
+                "lambda:DeleteFunction".to_string(),
+                false,
+            ),
+        ];
+        for (case, granted, served) in rows {
+            let case = format!("{case} under {call:?}");
+            let added = lambda(
+                &router,
+                ACCOUNT_KEY_ID,
+                "POST",
+                &format!("/2015-03-31/functions/{FUNCTION}/policy"),
+                &json!({
+                    "StatementId": GRANT_STATEMENT_ID,
+                    "Action": granted,
+                    "Principal": role_arn(ROLE_NAME),
+                }),
+            )
+            .await;
+            assert_eq!(
+                added.status,
+                201,
+                "case {case:?}: AddPermission must succeed, got {} {}",
+                added.status,
+                String::from_utf8_lossy(&added.body)
+            );
+
+            let answered = lambda(
+                &router,
+                &access_key_id,
+                call.method(),
+                &call.uri(),
+                &call.body(),
+            )
+            .await;
+            let body = String::from_utf8_lossy(&answered.body).to_string();
+            if served {
+                assert_eq!(
+                    answered.status,
+                    call.served_status(),
+                    "case {case:?}: expected the function's own policy to serve the call, got {} \
+                     {body}",
+                    answered.status
+                );
+            } else {
+                assert_eq!(
+                    answered.status, ACCESS_DENIED_STATUS,
+                    "case {case:?}: expected HTTP {ACCESS_DENIED_STATUS}, got {} {body}",
+                    answered.status
+                );
+                let expected = refusal_message(
+                    &principal,
+                    &call.action(),
+                    &call.resource(),
+                    &no_grant(call),
+                );
+                let stated = answered
+                    .string("Message")
+                    .or_else(|| answered.string("message"))
+                    .unwrap_or_default();
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected the message {expected:?}, got {stated:?}"
+                );
+            }
+
+            // The statement is taken back out, so the next row is decided on its own grant.
+            let removed = lambda(
+                &router,
+                ACCOUNT_KEY_ID,
+                "DELETE",
+                &format!("/2015-03-31/functions/{FUNCTION}/policy/{GRANT_STATEMENT_ID}"),
+                &Value::Null,
+            )
+            .await;
+            assert_eq!(
+                removed.status,
+                204,
+                "case {case:?}: RemovePermission must succeed, got {} {}",
+                removed.status,
+                String::from_utf8_lossy(&removed.body)
+            );
+        }
+    }
+
+    // An explicit DENY in the function's own policy refuses the call whatever the caller's
+    // identity-based documents grant.
+    given_role_policy(
+        &router,
+        "every action of this service on every resource",
+        &policy(&[("Allow", "lambda:*".to_string(), "*".to_string())]),
+    )
+    .await;
+    let denied = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "deny-the-caller",
+            "Effect": "Deny",
+            "Principal": { "AWS": role_arn(ROLE_NAME) },
+            "Action": "lambda:*",
+            "Resource": function_arn(FUNCTION),
+        }],
+    })
+    .to_string();
+    let stored = lambda(
+        &router,
+        ACCOUNT_KEY_ID,
+        "PUT",
+        &format!("{RESOURCE_POLICY_URI}/{}", function_arn(FUNCTION)),
+        &json!({ "Policy": denied }),
+    )
+    .await;
+    assert_eq!(
+        stored.status,
+        200,
+        "setup: PutResourcePolicy must succeed, got {} {}",
+        stored.status,
+        String::from_utf8_lossy(&stored.body)
+    );
+    let answered = lambda(
+        &router,
+        &access_key_id,
+        "GET",
+        &format!("/2015-03-31/functions/{FUNCTION}"),
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(
+        answered.status, ACCESS_DENIED_STATUS,
+        "case \"an explicit deny in the function's own policy\": expected HTTP \
+         {ACCESS_DENIED_STATUS}, got {} {}",
+        answered.status,
+        String::from_utf8_lossy(&answered.body)
+    );
+    let stated = answered
+        .string("Message")
+        .or_else(|| answered.string("message"))
+        .unwrap_or_default();
+    let expected = refusal_message(
+        &principal,
+        "lambda:GetFunction",
+        &function_arn(FUNCTION),
+        "with an explicit deny in a resource-based policy",
+    );
+    assert_eq!(
+        stated, expected,
+        "case \"an explicit deny in the function's own policy\": expected the message \
+         {expected:?}, got {stated:?}"
+    );
+
+    // Once that policy is gone the identity-based grant serves the call again, so the deny was
+    // the policy's and not a state the refusal left behind.
+    let dropped = lambda(
+        &router,
+        ACCOUNT_KEY_ID,
+        "DELETE",
+        &format!("{RESOURCE_POLICY_URI}/{}", function_arn(FUNCTION)),
+        &Value::Null,
+    )
+    .await;
+    assert!(
+        dropped.status < 300,
+        "setup: DeleteResourcePolicy must succeed, got {} {}",
+        dropped.status,
+        String::from_utf8_lossy(&dropped.body)
+    );
+    let answered = lambda(
+        &router,
+        &access_key_id,
+        "GET",
+        &format!("/2015-03-31/functions/{FUNCTION}"),
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(
+        answered.status,
+        200,
+        "case \"after the deny was deleted\": expected the identity-based grant to serve the \
+         call, got {} {}",
+        answered.status,
+        String::from_utf8_lossy(&answered.body)
+    );
 }
 
 /// RULE: the principal a call speaks for is the one its signing credential speaks for, so the

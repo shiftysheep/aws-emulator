@@ -62,6 +62,11 @@ automod = { workspace = true }
 # hand-offs between the two — the identity's existence, its name and the `AppInstanceAdmin`
 # role — where the record is written by that crate and reported by this one.
 service-com-amazonaws-chimesdkidentity-chimeidentityservice = { path = "../service-com-amazonaws-chimesdkidentity-chimeidentityservice" }
+# Amazon Kinesis, mounted BESIDE this service on one engine by the suite that pins the
+# hand-off a streaming configuration's `ResourceArn` is resolved through: the owning service
+# is what decides whether the destination stream exists and is encrypted, so a single-service
+# router has nothing to ask.
+service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 
 [lints]
 workspace = true

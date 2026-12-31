@@ -105,7 +105,7 @@ fn epoch(at: SystemTime) -> i64 {
 }
 
 /// The `creditId`s a `GetCredits` response lists, in the order it listed them.
-fn credit_ids(body: &Value) -> Vec<String> {
+pub(crate) fn credit_ids(body: &Value) -> Vec<String> {
     body["credits"]
         .as_array()
         .cloned()
@@ -591,9 +591,11 @@ struct FamilyCase {
 /// `payerAccountFlag` is keyed on the CALLER and widens to the CONSOLIDATED BILLING
 /// FAMILY: when the caller pays the family's bill, the flag aggregates the credits of
 /// the accounts of that family — the caller's own and its members' — whichever
-/// account `accountId` names; when the caller pays for nobody, or when the flag is
-/// false or omitted, only the credits owned by `accountId` are reported. A credit
-/// owned by an account the store holds no family record for is reported to nobody.
+/// account `accountId` names, and reaches no further, so an AGGREGATED answer never
+/// carries a credit owned by an account the store holds no family record for. When
+/// the caller pays for nobody, or when the flag is false or omitted, ownership alone
+/// decides: the answer is exactly the credits `accountId` owns, whether or not the
+/// store holds a family record for that account.
 ///
 /// From `GetCreditsRequest$payerAccountFlag`: "When true and the caller is the
 /// management account, the response aggregates credits across the entire consolidated

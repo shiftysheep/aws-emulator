@@ -8,10 +8,10 @@
 //! synchronous operation's: both take the same input members and model the same errors,
 //! so both go through [`crate::state::resolve_sample_checkpoint`] — a session the control
 //! plane does not hold is a 404, one whose lifecycle state cannot accept requests is a
-//! 409, a named model package that is not one of the session's own checkpoints is a 404
-//! and a malformed one a 400 — and both then let the model judge the BODY that arrived
-//! ([`crate::state::inference_request`]), which is where a request naming no model is
-//! refused.
+//! 409, and a `modelPackageArn` that resolves to no checkpoint of the session is a 400 —
+//! and both then let the model judge the BODY that arrived
+//! ([`crate::state::inference_request`]), which is where a request the model cannot serve
+//! is refused.
 //!
 //! What differs is the FRAMING of the answer. `SampleResponseStream` is "delivered as
 //! Server-Sent Events (`text/event-stream`). Each event is a `data: {JSON}` line
@@ -216,6 +216,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this comes after resolution: "The service passes the request body to the model
         // without modification."
         let request = crate::state::inference_request(input.body.as_deref()).map_err(refuse)?;
+
+        // A fault the model only reaches once it is generating is delivered IN BAND: "If an
+        // error occurs after streaming has started, it is delivered as a
+        // `data: {"error": {...}}` event." Asking for more per-token alternatives than one
+        // token can be reported with is that kind of fault, so the stream carries that
+        // single event in place of any completion chunk.
+        if let Some(message) = request.logprobs_over_limit() {
+            return Ok(SampleTrainingSessionWithResponseStreamOutput {
+                content_type: Some(crate::state::SAMPLE_RESPONSE_STREAM_CONTENT_TYPE.to_string()),
+                body: crate::state::stream_error_event_body(
+                    &message,
+                    crate::state::sample_logprobs_parameter(),
+                ),
+            });
+        }
+
         let Some(completion) = crate::state::chat_completion(&request, &served_model, now) else {
             return Err(
                 SampleTrainingSessionWithResponseStreamErrorModeled::InternalServerException(

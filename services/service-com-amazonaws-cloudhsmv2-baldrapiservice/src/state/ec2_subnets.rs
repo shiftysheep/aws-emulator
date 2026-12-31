@@ -64,7 +64,11 @@ const SUBNET_IDS_PER_HOP: usize = 64;
 /// (`service_common::arn::region_label`, the one place this tree states that grammar)
 /// instead of being interpolated as given: `None` for a value that would name an
 /// authority the caller chose rather than the peer service this emulator asks.
-fn ec2(
+///
+/// Shared with [`super::ec2_security_group`], which creates a cluster's security group in
+/// that same owner: one builder, so every hop this service makes into EC2 is made the same
+/// way.
+pub(super) fn ec2(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_ec2::Client> {

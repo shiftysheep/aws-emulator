@@ -56,6 +56,11 @@ const ACCESS_DENIED_STATUS: u16 = 403;
 /// with — the scaffold channel's `NotImplemented`.
 const NOT_IMPLEMENTED_STATUS: u16 = 501;
 
+/// The status a handler answers a resource that does not exist with: the client-error
+/// status this service answers that class at, not the `@httpError(404)` the modelled
+/// `ResourceNotFoundException` declares (`crate::db_instance_lifecycle::NOT_FOUND_STATUS`).
+const NOT_FOUND_STATUS: u16 = 400;
+
 /// The clauses an authorization refusal closes with, per IAM rule
 /// (`service_common::iam_authorization`).
 const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
@@ -384,7 +389,7 @@ fn rows() -> Vec<Row> {
             resource: || family_arn("db-parameter-group", "abc123"),
             document: None,
             refused_because: Some(""),
-            served_status: 404,
+            served_status: NOT_FOUND_STATUS,
         },
         Row {
             case: "a read of one record, granted on ANOTHER record of the same family",
@@ -398,7 +403,7 @@ fn rows() -> Vec<Row> {
                 )
             }),
             refused_because: Some(""),
-            served_status: 404,
+            served_status: NOT_FOUND_STATUS,
         },
         Row {
             case: "a read of one record, granted on that record",
@@ -414,7 +419,7 @@ fn rows() -> Vec<Row> {
             // Nothing created that id, so a permitted read reaches the handler and is
             // answered by the handler's own not-found rather than by the gate.
             refused_because: None,
-            served_status: 404,
+            served_status: NOT_FOUND_STATUS,
         },
         Row {
             case: "an operation whose handler is still a scaffold, with no policy at all",

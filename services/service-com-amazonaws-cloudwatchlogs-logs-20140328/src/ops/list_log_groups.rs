@@ -461,12 +461,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|search| search.matches(&group.name))
             })
             // "Use this parameter to limit the results to only those log groups in the
-            // specified log group class."
+            // specified log group class", where two spellings name one class
+            // ([`crate::state::log_group_class_filter_selects`]).
             .filter(|group| {
-                input
-                    .log_group_class
-                    .as_deref()
-                    .is_none_or(|class| group.log_group_class == class)
+                input.log_group_class.as_deref().is_none_or(|class| {
+                    crate::state::log_group_class_filter_selects(class, &group.log_group_class)
+                })
             })
             // "An array of tag filters to return only log groups that have specific
             // tags. Multiple filters are combined with AND logic."

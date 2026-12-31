@@ -297,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the shared readers word their messages about the member the caller sent rather
             // than about an entry number of their own.
             let member = format!("ipPermissions.{position}", position = index + 1);
-            let protocol = state::validated_ip_protocol(permission, &member)?;
+            let protocol = state::validated_ip_protocol(permission)?;
             state::validate_ip_permission_port_range(
                 &protocol,
                 permission.from_port,

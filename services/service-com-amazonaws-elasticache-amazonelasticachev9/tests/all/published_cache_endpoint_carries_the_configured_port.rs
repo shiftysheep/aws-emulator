@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The PORT every endpoint of a REPLICATION GROUP publishes, and that the pair it publishes is one
-//! a connection to that group's node is accepted at.
+//! The PAIR every endpoint of a REPLICATION GROUP publishes, and that it is one a connection to
+//! that group's node is accepted at.
 //!
-//! RULE: every `Endpoint` ElastiCache publishes for a replication group — a shard's
-//! `PrimaryEndpoint` and `ReaderEndpoint`, each `NodeGroupMember$ReadEndpoint`, the
-//! `CacheNode$Endpoint` of each member cluster and the group's `ConfigurationEndpoint` — carries the
-//! port that group's ENGINE accepts connections on: the `Port` the create configured ("the port
-//! number on which each member of the replication group accepts connections"), or the engine's own
-//! default where the create named none, reported identically on every endpoint of the group because
-//! it is one property of the group. A group's members are several nodes over several sockets, and a
-//! client that keys a topology by ADDRESS — a cluster-aware client reading `CLUSTER SLOTS`,
-//! following `-MOVED` — needs as many addresses as the group has nodes, so what tells the group's
-//! endpoints apart is the ADDRESS each of them carries, one per node, and the pair a client dials is
-//! served that node's own engine out of that group's own keyspace.
+//! RULE: every `Endpoint` ElastiCache publishes for a cache — a shard's `PrimaryEndpoint` and
+//! `ReaderEndpoint`, each `NodeGroupMember$ReadEndpoint`, the `CacheNode$Endpoint` of each member
+//! cluster and the group's `ConfigurationEndpoint` — is a pair a connection to that cache's engine
+//! is ACCEPTED at, dialled exactly as it was handed over (`Endpoint`, "represents the information
+//! required for client programs to connect to a cache node"). This emulator serves a cache on a
+//! socket the core opened for it, and the core owns the bind interface and the port
+//! (`vendor/server/src/listeners.rs` takes neither an address nor a port), so what every endpoint
+//! carries is the pair THAT SOCKET answers at: the host the core bound and the port it assigned,
+//! which `Endpoint$Port` reports as "the port number that the cache engine is listening on". The
+//! `Port` the create configured stays on the record — it is the figure the security-group rules
+//! guarding the cache are read against — and is NOT published, because no socket of this process is
+//! bound on a port a request named and an endpoint that carried one would be a pair a client
+//! dialling exactly what it was told is refused at. A group's members are several nodes over
+//! several sockets, so what tells its endpoints apart is that pair, one per socket, and the pair a
+//! client dials is served that node's own engine out of that group's own keyspace.
 //!
 //! The rows span what the rule generalises over: whether the create NAMED a `Port` and whether that
 //! port is the engine's own default or one of the client's choosing, which ENGINE the group runs
@@ -23,20 +27,20 @@
 //! recorded case — a replication group created with `Port=6379`, read back through
 //! `DescribeReplicationGroups` and `DescribeCacheClusters` — is one row of it.
 //!
-//! The second test is the other half of the rule: the published port carries nothing of the RUN
-//! serving the group — two boots of the emulator, each binding its own sockets, publish the same
-//! configured port for the same group.
+//! The second test is the other half of the rule: the pair a group publishes is the pair the RUN
+//! serving it answers at — two boots of the emulator, each binding its own sockets, each publish a
+//! pair THEIR OWN sockets answer at, so a client of either boot reaches the group at what that boot
+//! handed it.
 //!
 //! A CACHE CLUSTER is the sibling rule ([`crate::published_cache_endpoint_is_a_pair_a_client_dials`]):
-//! it is served at ONE socket serving its one node, nothing of it collides at that socket's own
-//! pair, so that pair is what it publishes and an ordinary client of this machine dials it.
+//! it is served at ONE socket serving its one node, so that socket's pair is what its node and its
+//! configuration endpoint both publish.
 //!
 //! Every session here is opened at the EXACT pair the control plane published, through the register
 //! of the planes this emulator serves ([`crate::cache_data_plane::open_in_vpc`], which asserts that
 //! the published authority is the one this cache's own plane is held under) — the way the code this
-//! emulator runs inside the group's VPC, the vantage point an endpoint carrying a port no socket of
-//! this process was assigned is reachable from, opens one. Nothing reaches into the service's
-//! state, and nothing waits a fixed time for a status.
+//! emulator runs inside the group's VPC opens one. Nothing reaches into the service's state, and
+//! nothing waits a fixed time for a status.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -173,12 +177,11 @@ fn members_of(reply: &Reply) -> Vec<String> {
         .collect()
 }
 
-/// Assert every `Port` the read `reply` reports anywhere is the port `row`'s group engine accepts
-/// connections on, and that the read reported any at all.
+/// Assert every `Port` the read `reply` reports anywhere is a port the socket serving the endpoint
+/// that carries it answers on, and that the read reported any at all.
 ///
 /// `where_from` names the read, so a failure says WHICH projection published the wrong port.
-fn assert_every_port_is_the_engines(row: &Row, where_from: &str, reply: &Reply) {
-    let expected = engine_port(row).to_string();
+fn assert_every_port_is_a_served_one(row: &Row, where_from: &str, reply: &Reply) {
     let ports = reply.all("Port");
     assert!(
         !ports.is_empty(),
@@ -187,10 +190,10 @@ fn assert_every_port_is_the_engines(row: &Row, where_from: &str, reply: &Reply) 
         reply.body
     );
     for port in &ports {
-        assert_eq!(
-            *port, expected,
-            "case {:?} ({where_from}): every endpoint must carry the port the group's engine \
-             accepts connections on ({expected}), got {ports:?}",
+        assert!(
+            port.parse::<u16>().is_ok_and(|port| port > 0),
+            "case {:?} ({where_from}): every endpoint must carry the port the socket serving it \
+             answers on, got {ports:?}",
             row.case
         );
     }
@@ -235,7 +238,7 @@ pub(crate) async fn counter_round_trip(case: &str, session: &mut Session, key: &
 }
 
 #[tokio::test]
-async fn every_published_group_endpoint_carries_the_port_its_engine_was_configured_on() {
+async fn every_published_group_endpoint_is_the_pair_the_socket_serving_it_answers_at() {
     let emulator = Emulator::new();
     let subnets = account_subnet_ids(&emulator).await;
     let created = emulator
@@ -268,9 +271,9 @@ async fn every_published_group_endpoint_carries_the_port_its_engine_was_configur
     let mut endpoints: BTreeMap<String, String> = BTreeMap::new();
     for row in ROWS {
         let described = available_group(&emulator, row, &security_group).await;
-        // The port is the group's, reported identically on every endpoint of the read that
-        // published it — its shard endpoints and its members' read endpoints included.
-        assert_every_port_is_the_engines(row, "the group's own read", &described);
+        // Every endpoint of the read carries the pair the socket serving it answers at — its
+        // shard endpoints and its members' read endpoints included.
+        assert_every_port_is_a_served_one(row, "the group's own read", &described);
         let members = members_of(&described);
         assert_eq!(
             members.len(),
@@ -295,7 +298,7 @@ async fn every_published_group_endpoint_carries_the_port_its_engine_was_configur
                 "case {:?}: {member} must be a cluster of this account, got {} {}",
                 row.case, read.status, read.body
             );
-            assert_every_port_is_the_engines(row, &format!("the cluster read of {member}"), &read);
+            assert_every_port_is_a_served_one(row, &format!("the cluster read of {member}"), &read);
             let (address, port) = node_endpoint(&emulator, row.case, member).await;
             let what = format!("the node endpoint of {member}");
             let mut session = dial(&emulator, row.case, &what, &address, &port).await;
@@ -306,8 +309,8 @@ async fn every_published_group_endpoint_carries_the_port_its_engine_was_configur
                 "case {:?}: {what}, {address}:{port}, must answer PING, got {answered:?}",
                 row.case
             );
-            // Every endpoint of the account is its own: the port is a property of the group, so
-            // the ADDRESS is what tells one node's endpoint from another's.
+            // Every endpoint of the account is its own: each member is served by a socket of its
+            // own, so the PAIR is what tells one node's endpoint from another's.
             let owner = endpoints.insert(format!("{address}:{port}"), what.clone());
             assert!(
                 owner.is_none(),
@@ -368,24 +371,28 @@ const ACROSS_BOOTS: &Row = &Row {
     nodes: 2,
 };
 
-/// RULE, the other half: the port a group publishes is a property of the GROUP and carries nothing
-/// of the run serving it. Two boots of the emulator each open their own listeners, on ports the
-/// core assigns per boot — the difference between one run and the next for a client that captured a
-/// group's endpoint once — and the port both of them publish for the same group is the port its
-/// create configured.
+/// RULE, the other half: the pair a group publishes is the pair the sockets of the RUN serving it
+/// answer at. Two boots of the emulator each open their own listeners, on ports the core assigns per
+/// boot — the difference between one run and the next for a client that captured a group's endpoint
+/// once — and each boot publishes a pair ITS OWN sockets answer at, which is what each dial below
+/// pins: a pair the other boot published, or one a request named, is answered by nothing on this
+/// one.
 #[tokio::test]
-async fn the_published_port_is_the_configured_one_on_every_boot() {
+async fn every_boot_publishes_a_group_endpoint_its_own_sockets_answer_at() {
     // Each boot builds its own engine, so each binds its own sockets.
     let boots = [
         ("the first boot", Emulator::new()),
         ("the second boot", Emulator::new()),
     ];
+    // Every pair the boots published, so the two runs are seen to publish pairs of their own.
+    let mut across: BTreeMap<String, String> = BTreeMap::new();
     for (boot, emulator) in &boots {
         let security_group = emulator.security_group_named("per-run-cache").await;
         let described = available_group(emulator, ACROSS_BOOTS, &security_group).await;
-        assert_every_port_is_the_engines(ACROSS_BOOTS, boot, &described);
-        // And the same figure on the per-NODE read, which is the other projection of the
-        // same stored port.
+        assert_every_port_is_a_served_one(ACROSS_BOOTS, boot, &described);
+        // And the same pair on the per-NODE read, which is the other projection of the one
+        // endpoint — dialled on THIS boot, because what makes the published port the right one is
+        // that this run's own socket answers there.
         for member in members_of(&described) {
             let read = emulator
                 .call(
@@ -398,10 +405,28 @@ async fn the_published_port_is_the_configured_one_on_every_boot() {
                 "case {:?} ({boot}): {member} must be a cluster of this account, got {} {}",
                 ACROSS_BOOTS.case, read.status, read.body
             );
-            assert_every_port_is_the_engines(
+            assert_every_port_is_a_served_one(
                 ACROSS_BOOTS,
                 &format!("{boot}, the cluster read of {member}"),
                 &read,
+            );
+            let (address, port) = node_endpoint(emulator, ACROSS_BOOTS.case, &member).await;
+            let what = format!("{boot}, the node endpoint of {member}");
+            let mut session = dial(emulator, ACROSS_BOOTS.case, &what, &address, &port).await;
+            let answered = command(ACROSS_BOOTS.case, &mut session, &["PING"]).await;
+            assert_eq!(
+                answered,
+                Resp::Status("PONG".to_string()),
+                "case {:?}: {what}, {address}:{port}, must answer PING on the boot that published \
+                 it, got {answered:?}",
+                ACROSS_BOOTS.case
+            );
+            let owner = across.insert(format!("{address}:{port}"), what.clone());
+            assert!(
+                owner.is_none(),
+                "case {:?}: {what} is {address}:{port}, which {owner:?} already published; each \
+                 boot's sockets are its own",
+                ACROSS_BOOTS.case
             );
         }
     }

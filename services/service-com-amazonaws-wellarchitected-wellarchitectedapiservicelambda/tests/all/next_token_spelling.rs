@@ -194,8 +194,8 @@ fn other_spellings_of(issued: &str) -> Vec<(String, String)> {
         "the issued token with padding appended".to_string(),
         format!("{issued}="),
     ));
-    // The same characters in the other case, which the coder's alphabet does not spell — only
-    // a row when the token carries a letter to re-case at all.
+    // The same characters in the other case: the bytes they render are not the bytes the
+    // issued token carries — only a row when the token carries a letter to re-case at all.
     let recased = issued.to_lowercase();
     if recased != issued {
         rows.push(("the issued token lowercased".to_string(), recased));

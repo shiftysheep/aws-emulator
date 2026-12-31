@@ -79,21 +79,32 @@
 //!
 //! A runtime session holds ONE filesystem ([`super::RuntimeSessionRecord::session_files`]) and
 //! every call of that session works over it, because on AWS they all run in the one container
-//! the session is served by. So the part of it the runtime serves the deployed code
-//! ([`SESSION_STORAGE_ROOT`]) is written into the execution environment before a line of that
-//! code is read, and what the run LEFT there comes back beside its answer
-//! ([`AgentInvocation::files`]): a file a command of the session wrote is a file the agent
-//! reads when it is next invoked there, and a file the agent wrote is one a later command of
-//! that session finds. A run that answered nothing reports no account of that directory at
-//! all, and the session then keeps the filesystem it had: an invocation that raised or was
-//! stopped does not empty the container it ran in.
+//! the session is served by. So the parts of it the runtime serves the deployed code — the one
+//! writable directory an agent's environment has of its own ([`SESSION_STORAGE_ROOT`]) and each
+//! filesystem the deployment MOUNTS into the runtime ([`AgentRun::mounts`]) — are written into
+//! the execution environment before a line of that code is read, and what the run LEFT there
+//! comes back beside its answer ([`AgentInvocation::files`]): a file a command of the session
+//! wrote is a file the agent reads when it is next invoked there, and a file the agent wrote is
+//! one a later command of that session finds. A run that answered nothing reports no account of
+//! those directories at all, and the session then keeps the filesystem it had: an invocation
+//! that raised or was stopped does not empty the container it ran in.
+//!
+//! # What the agent reaches of AWS
+//!
+//! The deployed code calls the services of the account as the runtime's own execution role, and
+//! the environment serving one invocation is given exactly what that takes
+//! ([`super::AgentEnvironment`]): the seam its SDK calls are dispatched on, signed as the
+//! session of that role, and the metadata endpoint its own reads of that credential are
+//! answered at. Neither is this module's: it hands both to the engine as the engine's own seams,
+//! so an agent's call is authorized, answered and recorded by the service that serves it exactly
+//! as any other in-process call of this emulator.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::PackageModule;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::python::{
-    self, Budget, Completion, Stop,
+    self, Budget, Completion, GuestEnvironment, MountedStorage, Stop,
 };
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
     Finished, ENVIRONMENT_BUILD_SPAN, INIT_PHASE_LIMIT,
@@ -321,6 +332,16 @@ pub struct AgentRun<'a> {
     pub invoked_arn: &'a str,
     /// The environment the runtime version configures its agent with.
     pub environment: &'a BTreeMap<String, String>,
+    /// WHERE the filesystems this version is configured with are MOUNTED
+    /// ([`super::agent_mounts`]): each is a writable directory of the execution environment the
+    /// agent runs in, from the moment that environment stands, as large as the storage behind
+    /// it, and what the agent leaves under one is part of the session's own filesystem.
+    pub mounts: &'a [MountedStorage],
+    /// How this invocation reaches the rest of this emulator: the seam its own AWS SDK calls
+    /// are dispatched on and the metadata endpoint its environment answers, both speaking for
+    /// the session of the runtime's own execution role
+    /// ([`super::agent_environment`]).
+    pub given: &'a super::AgentEnvironment,
     /// The FILESYSTEM of the session this invocation runs in
     /// ([`super::RuntimeSessionRecord::session_files`]) as it stands: the part of it the
     /// runtime's own filesystem serves the deployed code ([`SESSION_STORAGE_ROOT`]) is put
@@ -433,13 +454,15 @@ pub async fn run_agent(run: &AgentRun<'_>) -> AgentInvocation {
         Ok(event) => event,
         Err(reason) => return not_run(reason),
     };
-    delivered(
-        &event,
-        run.modules,
-        run.environment,
-        run.session_id,
-        run.invoked_arn,
-    )
+    delivered(&Delivery {
+        event: &event,
+        artifact: run.modules,
+        environment: run.environment,
+        mounts: run.mounts,
+        given: run.given,
+        session_id: run.session_id,
+        invoked_arn: run.invoked_arn,
+    })
     .await
 }
 
@@ -456,13 +479,20 @@ pub async fn read_agent_card(read: &AgentCardRead<'_>) -> AgentInvocation {
         Ok(event) => event,
         Err(reason) => return not_run(reason),
     };
-    delivered(
-        &event,
-        read.modules,
-        read.environment,
-        read.session_id,
-        read.invoked_arn,
-    )
+    delivered(&Delivery {
+        event: &event,
+        artifact: read.modules,
+        environment: read.environment,
+        // A read of the card reaches the deployed code and nothing else: it works over no
+        // filesystem of the session and makes no call of the agent's own.
+        mounts: &[],
+        given: &super::AgentEnvironment {
+            aws: None,
+            metadata: None,
+        },
+        session_id: read.session_id,
+        invoked_arn: read.invoked_arn,
+    })
     .await
 }
 
@@ -502,19 +532,33 @@ fn output_lines(finished: &Finished) -> Vec<String> {
         .collect()
 }
 
+/// ONE delivery to the deployed code: the event, the code it is delivered to, and everything
+/// the execution environment serving it holds.
+#[derive(Debug)]
+struct Delivery<'a> {
+    /// The event the contract module is handed.
+    event: &'a str,
+    /// The artifact's own modules.
+    artifact: &'a [PackageModule],
+    /// The environment the runtime gives the deployed code.
+    environment: &'a BTreeMap<String, String>,
+    /// WHERE the deployment's own filesystems are mounted ([`AgentRun::mounts`]).
+    mounts: &'a [MountedStorage],
+    /// What the environment serving this delivery is given ([`AgentRun::given`]).
+    given: &'a super::AgentEnvironment,
+    /// The session the delivery is made under, which identifies it to the agent.
+    session_id: &'a str,
+    /// The ARN it addressed.
+    invoked_arn: &'a str,
+}
+
 /// Hand ONE event to the deployed code and answer with what the contract reports: the one
 /// delivery path, taken by an invocation of the agent and by a read of its agent card alike.
-async fn delivered(
-    event: &str,
-    artifact: &[PackageModule],
-    environment: &BTreeMap<String, String>,
-    session_id: &str,
-    invoked_arn: &str,
-) -> AgentInvocation {
+async fn delivered(delivery: &Delivery<'_>) -> AgentInvocation {
     // The artifact's own modules first, then the two this emulator supplies: the contract the
     // invocation is delivered by, and the app package the agent registered its entry point
     // with, so a vendored copy of that package is not what serves the invocation.
-    let mut modules = artifact.to_vec();
+    let mut modules = delivery.artifact.to_vec();
     modules.push(PackageModule {
         path: APP_PACKAGE.to_string(),
         source: APP_PACKAGE_SOURCE.to_string(),
@@ -527,17 +571,30 @@ async fn delivered(
         path: CONTRACT_MODULE.to_string(),
         source: CONTRACT_SOURCE.to_string(),
     });
-    let environment = environment.clone();
-    let event = event.to_string();
-    let session = session_id.to_string();
-    let invoked_arn = invoked_arn.to_string();
+    let environment = delivery.environment.clone();
+    let event = delivery.event.to_string();
+    let session = delivery.session_id.to_string();
+    let invoked_arn = delivery.invoked_arn.to_string();
+    let aws = delivery.given.aws.clone();
+    // The writable filesystems the deployment mounted into the runtime, which the execution
+    // environment serves out of its own storage ([`GuestEnvironment::mounting`]), and the
+    // metadata endpoint that environment answers the agent's own reads of its credentials at
+    // ([`super::AgentMetadataEndpoint`]).
+    let published: Option<::std::sync::Arc<dyn python::GuestNetwork>> = delivery
+        .given
+        .metadata
+        .clone()
+        .map(|endpoint| ::std::sync::Arc::new(endpoint) as ::std::sync::Arc<dyn python::GuestNetwork>);
+    let surroundings = GuestEnvironment::default()
+        .mounting(delivery.mounts.to_vec())
+        .on_network(published.as_ref());
     let budget = agent_run_budget();
     let (sender, receiver) = ::tokio::sync::oneshot::channel();
     let spawned = ::std::thread::Builder::new()
         .name("agentcore-runtime-invocation".to_string())
         .stack_size(RUN_STACK_BYTES)
         .spawn(move || {
-            let finished = python::run_against(
+            let finished = python::run_against_rooted_within(
                 &python::Run {
                     modules: &modules,
                     handler: CONTRACT_HANDLER,
@@ -557,19 +614,24 @@ async fn delivered(
                     tenant_id: None,
                     cognito_identity: None,
                     budget,
-                    // The agent reaches no other service of this emulator: this run is given
-                    // no seam to dispatch an AWS call on.
-                    aws: None,
+                    // How the agent reaches the rest of this emulator: the seam the invocation
+                    // was given, signed as the session of the runtime's own execution role.
+                    aws: aws.as_ref(),
                     // It is no Lambda durable execution's run, so it takes no step of one.
                     durable: None,
-                    // And it mounts no network file system: the only files it reads are the
-                    // artifact's own.
+                    // And it mounts no NETWORK file system: the filesystems the deployment
+                    // configures are served out of the environment's own storage, at the paths
+                    // it mounts them at ([`surroundings`]).
                     file_systems: &[],
                 },
                 // The clock the run's own span is read against: one the RUN drives, a tick
                 // per traced event it delivers, stating what the run may take of THIS host
                 // besides ([`agent_run_clock`]).
                 &agent_run_clock(),
+                // The one writable directory an agent's environment has of its own, which the
+                // session's filesystem is served at.
+                SESSION_STORAGE_ROOT,
+                &surroundings,
             );
             let _ = sender.send(finished);
         });
@@ -672,11 +734,15 @@ fn run_event(run: &AgentRun<'_>) -> Result<String, String> {
         "userId": run.user_id.unwrap_or_default(),
         "runtimeArn": run.invoked_arn,
         // The session's own filesystem, so the deployed code reads what the session's earlier
-        // calls left there. Only the part of it the runtime serves the code
-        // ([`SESSION_STORAGE_ROOT`]) is put in place; a path outside it is one the
-        // environment's storage does not serve.
+        // calls left there. Only the parts of it the runtime serves the code — its own
+        // writable directory ([`SESSION_STORAGE_ROOT`]) and the filesystems the deployment
+        // mounts — are put in place; a path outside them is one the environment's storage
+        // does not serve.
         "files": run.files,
         "storageRoot": SESSION_STORAGE_ROOT,
+        // WHERE the deployment's own filesystems are mounted, which are writable directories
+        // of the environment the agent runs in ([`AgentRun::mounts`]).
+        "storageMounts": run.mounts.iter().map(|mounted| mounted.path.clone()).collect::<Vec<String>>(),
         // The invocations this session already delivered, which the contract delivers again
         // before this one so the process the session keeps is in the state they left it in.
         "earlier": run.earlier,
@@ -915,20 +981,34 @@ def _storage_root(event):
     return named or _STORAGE_ROOT
 
 
+def _storage_roots(event):
+    """EVERY directory of the session's filesystem the deployed code reads and writes: the
+    writable one of its own environment, and then each filesystem the deployment MOUNTED into
+    the runtime, at the path it is mounted at."""
+    roots = [_storage_root(event)]
+    for mounted in event.get("storageMounts") or []:
+        if not isinstance(mounted, str):
+            continue
+        at_path = mounted.rstrip("/")
+        if at_path.startswith("/") and at_path not in roots:
+            roots.append(at_path)
+    return roots
+
+
 def _install_files(event):
     """Put the session's own files where the deployed code finds them.
 
     One runtime session has ONE filesystem: what the session's earlier calls wrote is what this
-    invocation reads, so the files travel in with the event and are written into the writable
-    directory of this environment before a line of the deployed code runs. A path this
+    invocation reads, so the files travel in with the event and are written into the directories
+    of this environment the deployed code can reach before a line of it runs. A path this
     environment's storage does not serve is not installed — what the session holds there stays
     with the session.
     """
-    root = _storage_root(event)
+    roots = _storage_roots(event)
     for path, contents in (event.get("files") or {}).items():
         if not isinstance(path, str) or not isinstance(contents, str):
             continue
-        if path != root and not path.startswith(root + "/"):
+        if not any(path == root or path.startswith(root + "/") for root in roots):
             continue
         directory = path.rsplit("/", 1)[0]
         try:
@@ -941,15 +1021,16 @@ def _install_files(event):
 
 
 def _left_files(event):
-    """What that directory holds once the invocation is over: the files it was given, plus the
-    ones the deployed code wrote, less the ones it removed."""
-    root = _storage_root(event)
+    """What those directories hold once the invocation is over: the files they were given, plus
+    the ones the deployed code wrote, less the ones it removed."""
     held = {}
     total = 0
-    try:
-        walked = list(os.walk(root))
-    except OSError:
-        return held
+    walked = []
+    for root in _storage_roots(event):
+        try:
+            walked.extend(os.walk(root))
+        except OSError:
+            continue
     for base, _directories, names in walked:
         for name in sorted(names):
             if len(held) >= _MAX_SESSION_FILES:

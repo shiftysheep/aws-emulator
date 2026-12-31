@@ -33,6 +33,13 @@
 //! something scanned out of the text. The run's own schedule then carries the stated time
 //! on the clock ([`crate::state::WorkflowRun::settle`]).
 //!
+//! The session is given the ENVIRONMENT the run executes with — the variables that run's
+//! version froze ([`crate::state::airflow_variables`]) — because that is what
+//! `Environment$Variables` describes: "your workflow tasks use these variables while they
+//! run". So a declared program that expands `$NAME` expands the value the workflow was
+//! configured with, and one that expands a name the configuration does not carry expands
+//! nothing, exactly as the shell does.
+//!
 //! The same performance states what the program WROTE. A task's declared command line is a
 //! program, and the standard output of that program is the task's own output — which is
 //! what this service exports to the log group the workflow configured, because logs are
@@ -118,13 +125,16 @@ pub struct DeclaredProgram {
 
 /// What the program `command` declares: the time it states it took, whether it answered
 /// failure, and the lines it wrote.
-pub fn declared_program(command: &str) -> DeclaredProgram {
+///
+/// `environment` is the environment the program is GIVEN: the variables the run's version
+/// froze (`crate::state::airflow_variables`), which is what `Environment$Variables`
+/// describes — "your workflow tasks use these variables while they run" — so a command
+/// expanding `$NAME` expands the value the workflow was configured with.
+pub fn declared_program(command: &str, environment: &BTreeMap<String, String>) -> DeclaredProgram {
     use ::service_common::posix_shell_session::Statuses;
 
     let mut session = ::service_common::posix_shell_session::ShellSession::new(
-        // A task's command line is given no variables by this service: what the reader
-        // needs of the program is the time it states it took and the status it answered.
-        BTreeMap::new(),
+        environment.clone(),
         ::service_common::posix_shell_session::SessionConfig {
             bounds: ::service_common::posix_shell_session::Bounds {
                 sleep_seconds: MAX_DECLARED_RUNTIME.as_secs(),

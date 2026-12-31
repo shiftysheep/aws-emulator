@@ -30,6 +30,10 @@ use crate::registry_schema_lifecycle::{Answer, Emulator, ACCOUNT, REGION};
 /// `CreateDiscoverer`'s route (`POST /v1/discoverers -> 201`).
 pub(crate) const DISCOVERERS_URI: &str = "/v1/discoverers";
 
+/// The sentence a `SourceArn` that is not an ARN is refused with: a constant that states
+/// the requirement and nothing else. Source: `crate::state::source_arn_not_an_arn`.
+const SOURCE_ARN_REFUSAL: &str = "Source ARN must be a valid ARN.";
+
 /// `DescribeDiscoverer`'s route.
 pub(crate) fn discoverer_uri(discoverer_id: &str) -> String {
     format!("/v1/discoverers/id/{discoverer_id}")
@@ -568,10 +572,14 @@ async fn a_source_must_be_an_arn_and_may_carry_one_discoverer() {
             answer.body
         );
         let message = answer.str_at("Message");
-        assert!(
-            message.contains("SourceArn") && !message.contains(not_an_arn),
-            "case {not_an_arn:?}: the refusal names the member, never the value sent, \
+        assert_eq!(
+            message, SOURCE_ARN_REFUSAL,
+            "case {not_an_arn:?}: the refusal states the requirement as a constant, \
              got {message:?}"
+        );
+        assert!(
+            !message.contains(not_an_arn),
+            "case {not_an_arn:?}: the refusal never echoes the value sent, got {message:?}"
         );
     }
 

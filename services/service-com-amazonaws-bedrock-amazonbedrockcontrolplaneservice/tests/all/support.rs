@@ -1095,10 +1095,8 @@ pub fn age_model_customization_job(emu: &Emulator, arn: &str, by: Duration) {
         .unwrap_or_else(|| panic!("the store must hold the job {arn}"));
     job.created_at -= by;
     job.last_modified_at -= by;
-    for due in [&mut job.completed_due_at, &mut job.stopped_due_at] {
-        if let Some(instant) = due.as_mut() {
-            *instant -= by;
-        }
+    if let Some(instant) = job.completed_due_at.as_mut() {
+        *instant -= by;
     }
 }
 
@@ -1119,11 +1117,7 @@ pub fn age_evaluation_job(emu: &Emulator, arn: &str, by: Duration) {
         .unwrap_or_else(|| panic!("the store must hold the evaluation job {arn}"));
     job.created_at -= by;
     job.last_modified_at -= by;
-    for due in [
-        &mut job.completed_due_at,
-        &mut job.stopped_due_at,
-        &mut job.deleted_due_at,
-    ] {
+    for due in [&mut job.completed_due_at, &mut job.deleted_due_at] {
         if let Some(instant) = due.as_mut() {
             *instant -= by;
         }
@@ -1149,10 +1143,8 @@ pub fn age_advanced_prompt_optimization_job(emu: &Emulator, arn: &str, by: Durat
         });
     job.created_at -= by;
     job.last_modified_at -= by;
-    for due in [&mut job.stopped_due_at, &mut job.deleted_due_at] {
-        if let Some(instant) = due.as_mut() {
-            *instant -= by;
-        }
+    if let Some(instant) = job.deleted_due_at.as_mut() {
+        *instant -= by;
     }
 }
 

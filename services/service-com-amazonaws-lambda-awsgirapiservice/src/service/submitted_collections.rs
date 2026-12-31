@@ -54,15 +54,35 @@ pub(super) fn quoting_the_submitted_lists<O: Operation>(
     req: &RtRequest,
     violations: Vec<Violation>,
 ) -> Vec<Violation> {
+    quoting_the_lists_read_by(
+        ::service_common::validation::refusing_violations_with_declared_echoes_over::<O>,
+        protocol,
+        req,
+        violations,
+    )
+}
+
+/// How one operation's own echoes are read, as the one thing about that operation's TYPE this
+/// module needs: the shared walk for it, handed over as a function pointer.
+///
+/// Everything else below names no operation type, so a binary linking every service of this
+/// workspace carries one copy of that body rather than one per operation of this service.
+type EchoesOf = fn(&dyn ServerHttpProtocol, &RtRequest, usize) -> Vec<(Violation, SubmittedEcho)>;
+
+/// [`quoting_the_submitted_lists`] for a caller holding that read as a VALUE, and the one body
+/// of this restoration: the deciding, the rendering and the rebuilt clauses are the same, with
+/// nothing in them about the operation's own type.
+fn quoting_the_lists_read_by(
+    echoes: EchoesOf,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    violations: Vec<Violation>,
+) -> Vec<Violation> {
     if !violations.iter().any(summarises_a_list) {
         return violations;
     }
-    let rendered: ::std::collections::HashMap<String, String> =
-        ::service_common::validation::refusing_violations_with_declared_echoes_over::<O>(
-            protocol,
-            req,
-            MAX_ECHO_POSITIONS,
-        )
+    let echoed = echoes(protocol, req, MAX_ECHO_POSITIONS);
+    let rendered: ::std::collections::HashMap<String, String> = echoed
         .into_iter()
         .filter_map(|(violation, echo)| match echo {
             SubmittedEcho::Rendered(value) => Some((violation.path, value)),

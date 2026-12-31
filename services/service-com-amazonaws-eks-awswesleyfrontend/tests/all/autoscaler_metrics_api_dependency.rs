@@ -344,6 +344,11 @@ async fn an_autoscaler_decides_on_the_metrics_api_its_cluster_serves() {
                 read.status == 200
                     && read.body["status"]["desiredReplicas"] == json!(row.settles_at)
                     && read.body["status"]["currentReplicas"] == json!(row.settles_at)
+                    // The decision under test is one taken ON a reading, so the wait is
+                    // for a sync that carries one: the counts above are what an idle
+                    // target already reports while nothing could be got for it.
+                    && read.body["status"]["currentMetrics"][0]["resource"]["name"]
+                        == json!("cpu")
             },
         )
         .await;

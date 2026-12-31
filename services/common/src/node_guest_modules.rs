@@ -1258,7 +1258,11 @@ function resolveReference(base, target) {
         held.pathname = withoutDotSegments(to.pathname);
         return formatReference(held);
     }
-    var directory = from.pathname === null ? '/' : from.pathname.replace(/[^/]*$/, '');
+    // A relative reference is merged onto the base's own DIRECTORY: everything up to the last
+    // separator of the base's path. A base that states no path at all contributes no directory
+    // — the target's own path is then the whole of the resolved one, relative exactly as it was
+    // written — unless the base states an AUTHORITY, under which a path is rooted.
+    var directory = from.pathname === null ? '' : from.pathname.replace(/[^/]*$/, '');
     if (from.host !== null && directory.charAt(0) !== '/') {
         directory = '/' + directory;
     }

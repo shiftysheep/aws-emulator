@@ -303,8 +303,11 @@ async fn a_confirmation_invokes_the_pools_post_confirmation_function() {
     //
     // Every row is the same sign-up and the same AdminConfirmSignUp; only what the pool's
     // trigger names differs, so the function Lambda holds is the only thing that can
-    // decide the answer.
-    let rows: [(&str, Value, u16, &str); 5] = [
+    // decide the answer. A trigger in ANOTHER Region is not among them: a user pool
+    // invokes its triggers in its own Region, so such a configuration is refused by the
+    // pool WRITE and never reaches a confirmation
+    // (`a_pool_cannot_name_a_trigger_in_another_region` below).
+    let rows: [(&str, Value, u16, &str); 4] = [
         (
             "a trigger naming a function Lambda holds",
             json!({ "LambdaConfig": { "PostConfirmation": present } }),
@@ -314,16 +317,6 @@ async fn a_confirmation_invokes_the_pools_post_confirmation_function() {
         (
             "a trigger naming a function nothing created",
             json!({ "LambdaConfig": { "PostConfirmation": function_arn(REGION, "never-created") } }),
-            400,
-            "UnexpectedLambdaException",
-        ),
-        (
-            // The ARN's Region chooses which Lambda endpoint is asked, and a Lambda
-            // function is reachable only through the Region it was created in: the same
-            // name in another Region names no function, so the trigger is refused exactly
-            // as one naming a function nothing created is.
-            "a trigger naming that same function through another Region's endpoint",
-            json!({ "LambdaConfig": { "PostConfirmation": function_arn("eu-west-1", "post-confirm") } }),
             400,
             "UnexpectedLambdaException",
         ),
@@ -380,6 +373,76 @@ async fn a_confirmation_invokes_the_pools_post_confirmation_function() {
             "case {case:?}: expected the confirmed user to read back CONFIRMED, got {status:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_pool_cannot_name_a_trigger_in_another_region() {
+    let (_engine, router) = router();
+    // The same function, created in this Region and named through another Region's
+    // endpoint: a user pool invokes its triggers in its OWN Region, so the second ARN
+    // names a function no stage of this pool could ever invoke and the pool WRITE is
+    // refused — before any confirmation is served and with no pool stored.
+    let present = create_function(&router, "region-bound").await;
+    let elsewhere = function_arn("eu-west-1", "region-bound");
+
+    let (status, refused) = cognito(
+        &router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": "cross-region-trigger",
+            "LambdaConfig": { "PostConfirmation": &elsewhere },
+        }),
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            error_code(&refused).as_str(),
+            message(&refused).as_str()
+        ),
+        (
+            400,
+            "InvalidParameterException",
+            "Cross-region lambda functions are not supported"
+        ),
+        "case \"a create naming a function in another Region\": expected the cross-Region \
+         refusal, got {status} ({refused})"
+    );
+
+    // The same function named through THIS Region's endpoint is the trigger of a pool
+    // that is served, so the refusal is about the Region and not about the function.
+    let (user_pool_id, _client_id) = pool_with_client(
+        &router,
+        "region-bound-trigger",
+        json!({ "LambdaConfig": { "PostConfirmation": present } }),
+    )
+    .await;
+
+    // And that pool cannot be moved to the foreign trigger either: the update is refused
+    // the same way and the pool keeps the trigger it holds.
+    let (status, refused) = cognito(
+        &router,
+        "UpdateUserPool",
+        &json!({
+            "UserPoolId": &user_pool_id,
+            "LambdaConfig": { "PostConfirmation": &elsewhere },
+        }),
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            error_code(&refused).as_str(),
+            message(&refused).as_str()
+        ),
+        (
+            400,
+            "InvalidParameterException",
+            "Cross-region lambda functions are not supported"
+        ),
+        "case \"an update naming a function in another Region\": expected the cross-Region \
+         refusal, got {status} ({refused})"
+    );
 }
 
 #[tokio::test]

@@ -161,6 +161,8 @@
 mod access_endpoints;
 mod agent_artifact_bucket;
 mod app_block_builder_updates;
+mod app_block_source_object;
+mod bucket_policy_probe;
 mod directory_configs;
 mod entitlements;
 mod image_builders;
@@ -176,6 +178,8 @@ mod wire_refusals;
 pub use access_endpoints::*;
 pub use agent_artifact_bucket::*;
 pub use app_block_builder_updates::*;
+pub use app_block_source_object::*;
+pub use bucket_policy_probe::*;
 pub use directory_configs::*;
 pub use entitlements::*;
 pub use image_builders::*;
@@ -737,13 +741,21 @@ pub fn arn_resource(arn: &str) -> (String, String) {
 
 /// AWS's `ResourceNotFoundException` sentence for a resource addressed by ARN: the same
 /// `The <kind> <name> for account <account id> does not exist.` template every named
-/// resource is refused with ([`resource_not_found_message`]), with the kind and the name
-/// read out of the ARN.
+/// resource is refused with ([`resource_not_found_message`]), with the kind read out of the
+/// ARN and the `<name>` slot carrying the ARN THE REQUEST SUPPLIED.
+///
+/// A refusal echoes the identifier as it was given: an operation addressed by ARN
+/// (`DescribeApplications`' `Arns`, `DescribeImages`' `Arns`, the three tagging calls'
+/// `ResourceArn`) names the whole ARN, so a caller matching the message on what it asked
+/// about finds it and a batch naming several ARNs says which one was missing. Reducing it to
+/// the resource id would name something the request never stated. The name-keyed form of the
+/// same sentence is what an operation addressed by NAME answers
+/// ([`resource_not_found_message`]), because that request supplied a name.
 ///
 /// The ARN's `resource-type` is the kind, spelled the way AWS's sentences spell it — the
 /// hyphens an ARN segment uses between words are spaces in a sentence.
 pub fn tagged_resource_not_found_message(resource_arn: &str) -> String {
-    let (resource_type, resource_id) = arn_resource(resource_arn);
+    let (resource_type, _) = arn_resource(resource_arn);
     let kind = match resource_type.as_str() {
         STACK_ARN_RESOURCE_TYPE => STACK_KIND.to_string(),
         FLEET_ARN_RESOURCE_TYPE => FLEET_KIND.to_string(),
@@ -753,7 +765,7 @@ pub fn tagged_resource_not_found_message(resource_arn: &str) -> String {
         APPLICATION_ARN_RESOURCE_TYPE => APPLICATION_KIND.to_string(),
         other => other.replace('-', " "),
     };
-    resource_not_found_message(&kind, &resource_id)
+    resource_not_found_message(&kind, resource_arn)
 }
 
 /// AWS's `ResourceNotFoundException` sentence for an app block this account does not
@@ -766,6 +778,13 @@ pub fn tagged_resource_not_found_message(resource_arn: &str) -> String {
 /// spells that sentence with ([`APP_BLOCK_ARN_KIND`]). `DeleteAppBlock` names the app
 /// block by NAME, so it refuses with the ARN that name addresses in the caller's account
 /// and Region: an app block that is gone is unusable under either address.
+///
+/// This refusal leaves with the status its error shape DECLARES (the 404 of
+/// `ResourceNotFoundException`), not the [`CLIENT_REFUSAL_STATUS`] this service answers a
+/// not-found about a stack, a fleet, an image or an image builder over: a recorded refusal
+/// of a `CreateApplication` whose `AppBlockArn` names no app block carries that status, so
+/// every refusal naming an app block this account does not hold is answered through
+/// [`crate::scaffolded::Scaffolded::at_declared_status`].
 pub fn app_block_not_found_message(app_block_arn: &str) -> String {
     resource_not_found_message(APP_BLOCK_ARN_KIND, app_block_arn)
 }
@@ -830,13 +849,34 @@ pub fn application_arn(region: &str, name: &str) -> String {
     )
 }
 
-/// `arn:aws:appstream:<region>:<account>:user/<user pool type>/<user name>`.
+/// The opaque identity AppStream mints for a user pool member, as the `user/<pool>/<id>`
+/// segment of its ARN carries it.
 ///
-/// AppStream's `user` resource ARN names the user pool an identity belongs to before
-/// the user's own id, and that pool segment is the authentication type in lower case.
+/// `User.Arn` is "the ARN of the user", and what it names the user by is an opaque UUID rather
+/// than the email address the pool keys one by — "users' email addresses are case-sensitive"
+/// and the modelled `UserName` is `@sensitive`
+/// (`smithy_query(query="shape", shape="User")`), so the address is not what an ARN publishes.
+/// The identity is DERIVED from the pool member the user is, through the tree's one derivation
+/// of a stable UUID (`service_common::stable_uuid_bytes` over the parts, rendered by
+/// `service_common::uuid_from_random_bytes`): the same user reads back under the same ARN
+/// however often it is asked for, and no two identities of the pool share one.
+fn user_pool_identity(authentication_type: &str, user_name: &str) -> String {
+    ::service_common::uuid_from_random_bytes(::service_common::stable_uuid_bytes(&[
+        "appstream-user",
+        authentication_type,
+        user_name,
+    ]))
+}
+
+/// `arn:aws:appstream:<region>:<account>:user/<user pool type>/<identity>`.
+///
+/// AppStream's `user` resource ARN names the user pool an identity belongs to before the
+/// user's own id, and that pool segment is the authentication type in lower case; the id is
+/// the opaque identity the service minted for the user ([`user_pool_identity`]).
 pub fn user_arn(region: &str, authentication_type: &str, user_name: &str) -> String {
     let pool = authentication_type.to_lowercase();
-    ::emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("user/{pool}/{user_name}"))
+    let identity = user_pool_identity(authentication_type, user_name);
+    ::emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("user/{pool}/{identity}"))
 }
 
 /// The S3 bucket a usage report subscription stores its generated reports in.
@@ -1260,6 +1300,41 @@ pub fn app_block_state_created(packaging_type: &str, source: &S3Location) -> &'s
 /// a custom app block's setup script is what says how to mount its virtual hard disk.
 pub fn setup_script_details_required_message() -> String {
     format!("SetupScriptDetails must be provided for the {PACKAGING_TYPE_CUSTOM} PackagingType")
+}
+
+/// The shortest run timeout a script of an app block may ask for.
+///
+/// `ScriptDetails.TimeoutInSeconds` is "the run timeout, in seconds, for the script", a
+/// required Integer the model puts no `@range` on, so the window is AppStream's own: a
+/// create naming a timeout outside it is refused with
+/// [`script_timeout_out_of_range_message`], which states both bounds.
+pub const SCRIPT_TIMEOUT_MINIMUM_SECONDS: i32 = 1;
+
+/// The longest run timeout such a script may ask for, the other end of that window.
+pub const SCRIPT_TIMEOUT_MAXIMUM_SECONDS: i32 = 60;
+
+/// AWS's sentence for a script whose run timeout is outside the window above: `The value for
+/// TimeoutInSeconds (<value>) must be between 1 and 60.`
+///
+/// The only variable part is the value the request asked for, taken verbatim from the call;
+/// the bounds are the window's own.
+pub fn script_timeout_out_of_range_message(timeout_in_seconds: i32) -> String {
+    format!(
+        "The value for TimeoutInSeconds ({timeout_in_seconds}) must be between \
+         {SCRIPT_TIMEOUT_MINIMUM_SECONDS} and {SCRIPT_TIMEOUT_MAXIMUM_SECONDS}."
+    )
+}
+
+/// Why the script `details` describes may not be acted on, or `None` for one whose run
+/// timeout is inside the window AppStream admits.
+///
+/// Asked of EVERY `ScriptDetails` a request carries — the setup script and the post setup
+/// script alike — because the window belongs to the structure rather than to the member it is
+/// reached through.
+pub fn script_details_refusal(details: &ScriptDetails) -> Option<String> {
+    let timeout = details.timeout_in_seconds;
+    (!(SCRIPT_TIMEOUT_MINIMUM_SECONDS..=SCRIPT_TIMEOUT_MAXIMUM_SECONDS).contains(&timeout))
+        .then(|| script_timeout_out_of_range_message(timeout))
 }
 
 /// The sentence a create refused for carrying a post setup script where the packaging

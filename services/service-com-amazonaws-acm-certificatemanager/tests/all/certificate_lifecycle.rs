@@ -50,6 +50,38 @@ pub(crate) const KEY_ALGORITHMS: &[&str] = &[
     "RSA_4096",
 ];
 
+/// The `KeyAlgorithm` values ACM issues a REQUESTED public certificate under: "algorithms
+/// supported for an ACM certificate request include: RSA_2048, EC_prime256v1,
+/// EC_secp384r1 … Other listed algorithms are for imported certificates only"
+/// (`smithy_query(query="doc", shape="com.amazonaws.acm#RequestCertificateRequest",
+/// member="KeyAlgorithm")`). Written out here rather than read from the service, so the
+/// catalog is not asserted against itself.
+pub(crate) const PUBLICLY_REQUESTABLE_KEY_ALGORITHMS: &[&str] =
+    &["RSA_2048", "EC_prime256v1", "EC_secp384r1"];
+
+/// A `RequestCertificate` body for `domain` under `algorithm`, DNS-validated, which names
+/// a private certificate authority for an algorithm ACM's own public authority issues no
+/// requested certificate under ([`PUBLICLY_REQUESTABLE_KEY_ALGORITHMS`]).
+///
+/// A suite spanning the whole modelled `KeyAlgorithm` enum needs a stored record for every
+/// one of its values, and the public path refuses the import-only ones; the authority a
+/// request names is what decides the algorithms available to it, so such a row asks that
+/// authority instead and reaches the same stored member.
+pub(crate) fn request_body_under(domain: &str, algorithm: &str) -> Value {
+    let mut body = json!({
+        "DomainName": domain,
+        "ValidationMethod": "DNS",
+        "KeyAlgorithm": algorithm,
+    });
+    let import_only = KEY_ALGORITHMS.contains(&algorithm)
+        && !PUBLICLY_REQUESTABLE_KEY_ALGORITHMS.contains(&algorithm);
+    if import_only {
+        body["CertificateAuthorityArn"] =
+            json!(crate::certificate_domain_validations::PRIVATE_CA_ARN);
+    }
+    body
+}
+
 /// One `RequestCertificate` case: the domain name, its subject alternative names,
 /// the `ValidationMethod` to ask for (if any) and the `KeyAlgorithm` to ask for.
 type RequestCase<'a> = (&'a str, &'a [&'a str], Option<&'a str>, Option<&'a str>);
@@ -310,9 +342,10 @@ fn is_validation_label(label: &str) -> bool {
 /// for a wildcard name as for a plain one.
 #[tokio::test]
 async fn describe_reports_what_request_certificate_stored() {
-    // One row per validation method, each with a different key algorithm, SAN count
-    // and domain form (plain, wildcard, deep label), plus a row that names neither a
-    // validation method nor a key algorithm so the defaults are exercised.
+    // One row per validation method, spanning the key algorithms ACM issues a requested
+    // certificate under, the SAN count and the domain form (plain, wildcard, deep label),
+    // plus a row that names neither a validation method nor a key algorithm so the
+    // defaults are exercised.
     let cases: &[RequestCase<'_>] = &[
         (
             "www.example.com",
@@ -330,13 +363,13 @@ async fn describe_reports_what_request_certificate_stored() {
             "mail.example.org",
             &["smtp.example.org", "imap.example.org"],
             Some("EMAIL"),
-            Some("RSA_4096"),
+            Some("RSA_2048"),
         ),
         (
             "edge.app.example.io",
             &["app.example.io"],
             Some("HTTP"),
-            Some("EC_secp521r1"),
+            Some("EC_secp384r1"),
         ),
         ("defaults.example.co", &[], None, None),
     ];

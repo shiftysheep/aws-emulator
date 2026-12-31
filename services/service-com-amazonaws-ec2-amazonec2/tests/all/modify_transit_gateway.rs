@@ -684,10 +684,11 @@ async fn modify_transit_gateway_refuses_a_value_outside_a_published_range_or_enu
         (
             // Refused by the boundary validator, which reads the model's own enum: the
             // member is a `DnsSupportValue`, so a value outside it never reaches the
-            // handler, and the code is the boundary's rather than the handler's.
+            // handler, and the refusal carries EC2's own code for a parameter whose value the
+            // service cannot use.
             "a value no option enum has",
             vec![param("Options.DnsSupport", "enabled")],
-            "ValidationError".to_string(),
+            ec2::state::INVALID_PARAMETER_VALUE.to_string(),
         ),
         (
             "an association default route table id that is not one at all",

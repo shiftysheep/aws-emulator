@@ -52,6 +52,10 @@ pub enum TaggableResourceRef {
     /// [`LayerResourceRecord::tags`]: the tags belong to the layer RESOURCE `CreateLayer`
     /// creates, so a name that has versions and no layer resource carries none.
     Layer(String),
+    /// `…:runtime/<name>` — one customer-managed runtime, whose tag set belongs to the
+    /// service that MINTS one and lives in that service's own store
+    /// ([`super::runtime_tags`]).
+    Runtime(String),
     /// Another Lambda resource type the pattern admits, by its ARN resource type.
     Other(String),
 }
@@ -112,6 +116,13 @@ pub fn parse_taggable_resource(value: &str) -> Option<TaggableResourceRef> {
     if resource_type == "layer" {
         let name = service_common::arn::resource_id_of_type(value, resource_type)?;
         return is_layer_name(name).then(|| TaggableResourceRef::Layer(name.to_string()));
+    }
+    // A runtime is named by `…:runtime/<name>` — the one taggable resource of this surface
+    // another service owns, whose record is keyed by that name there
+    // ([`super::runtime_tags`]).
+    if resource_type == RUNTIME_RESOURCE_TYPE {
+        let name = service_common::arn::resource_id_of_type(value, resource_type)?;
+        return (!name.is_empty()).then(|| TaggableResourceRef::Runtime(name.to_string()));
     }
     if resource_type != "function" {
         return Some(TaggableResourceRef::Other(resource_type.to_string()));
@@ -365,8 +376,73 @@ pub fn resolve_resource_tags<'a>(
                 .ok_or_else(no_such_taggable_resource)?;
             Ok(&mut record.tags)
         }
+        // A RUNTIME's tag set is not in this store: it belongs to the service that mints one,
+        // and every tagging request naming a runtime is answered from THAT store before this
+        // one is locked ([`with_resource_tags`]). A caller that reaches here with one is
+        // asking this store for a record it keeps none of, which is what the canonical
+        // absent-resource sentence says.
+        TaggableResourceRef::Runtime(_) => Err(no_such_taggable_resource()),
         TaggableResourceRef::Other(_) => Err(no_such_taggable_resource()),
     }
+}
+
+/// Apply `change` to the ONE tag map the emulator holds for the resource `resource` names,
+/// whichever store that map lives in — the entry point all three
+/// `/2017-03-31/tags/{Resource}` operations resolve a resource through.
+///
+/// A resource THIS service owns is resolved in its own store ([`resolve_resource_tags`]); a
+/// customer-managed RUNTIME is resolved in the store of the service that mints one
+/// ([`super::runtime_tags::with_runtime_tags`]), where its `Tags` were persisted. Exactly one
+/// of the two stores is locked for a request, and it is locked HERE rather than by the handler,
+/// so no guard of one is ever held while the other is taken.
+///
+/// The borrow handed to `change` is mutable because that is what a tag write needs; a reporting
+/// caller takes it too and simply does not write.
+pub fn with_resource_tags<Eng: Send + Sync + 'static, T>(
+    engine: &Eng,
+    resource: &str,
+    region: &str,
+    now: SystemTime,
+    change: impl FnOnce(&mut BTreeMap<String, String>) -> T,
+) -> Result<T, TagResolveFailure> {
+    if let Some(TaggableResourceRef::Runtime(name)) = parse_taggable_resource(resource) {
+        return super::runtime_tags::with_runtime_tags(engine, &name, now, change);
+    }
+    let Some(state) = service_state(engine) else {
+        return Err(TagResolveFailure::NotFound(
+            RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    };
+    let mut store = state.lock();
+    let tags = resolve_resource_tags(&mut store, resource, region, now)?;
+    Ok(change(tags))
+}
+
+/// Merge `requested` into the tag set `tags`, or report the merge as one the published quota
+/// does not admit — in which case NOTHING is written and the resource keeps the tag set it had.
+///
+/// Merging is what a tag write does: "a list of tags to apply to the resource", so every key
+/// the request names takes the value the request gives it and every other key the resource
+/// carries is left alone. What [`MAX_TAGS_PER_RESOURCE`] bounds is the set the merge would
+/// LEAVE BEHIND, so a key the resource already carries is replaced rather than added.
+///
+/// Stated once because every resource's tag set is held to it, whichever store that set lives
+/// in ([`with_resource_tags`]).
+pub fn merge_tags(
+    tags: &mut BTreeMap<String, String>,
+    requested: &::std::collections::HashMap<String, String>,
+) -> bool {
+    let added = requested
+        .keys()
+        .filter(|key| !tags.contains_key(key.as_str()))
+        .count();
+    if tags.len().saturating_add(added) > MAX_TAGS_PER_RESOURCE {
+        return false;
+    }
+    for (key, value) in requested {
+        tags.insert(key.clone(), value.clone());
+    }
+    true
 }
 
 /// The refusal a well-formed `TaggableResource` ARN this account holds no resource for

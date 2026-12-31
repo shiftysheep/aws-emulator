@@ -51,7 +51,11 @@ struct Read {
 /// and groups of records, and the one that pages over the groups of a time
 /// series.
 fn reads() -> Vec<Read> {
-    let (start, end) = monthly_period(2, 2);
+    // Two months ending at the present one, so the period keeps a margin inside
+    // the far edge of the window: a period starting ON that edge would be outside
+    // it if the UTC month rolled over between the clock reading here and the
+    // handler's own.
+    let (start, end) = monthly_period(1, 2);
     vec![
         Read {
             operation: "ListRecommendations",

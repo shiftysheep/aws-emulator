@@ -1487,6 +1487,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // And no database activity stream: `StartActivityStream` starts one on the
             // cluster it names, so a cluster this call just created has none.
             activity_stream: None,
+            // And nothing staged for its maintenance window: only `ModifyDBCluster` holds a
+            // change for that window, so a cluster this call just created reports none pending.
+            deferred_modification: None,
         };
 
         // The cluster's own ENGINE ENDPOINT, opened with the state lock released. It is

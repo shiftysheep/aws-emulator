@@ -40,6 +40,11 @@ mod ports;
 /// carries — the slice the three tagging operations share.
 mod tags;
 
+/// The constraints a request's `tags` map must satisfy, and the refusal a map that breaks
+/// one gets — the one check every operation that takes tags shares, taken before any
+/// resource is resolved.
+mod tag_constraints;
+
 /// How a backup of one of the records above becomes a resource again: which family the
 /// restored resource belongs to, and the record it is built as.
 mod restores;
@@ -53,6 +58,7 @@ pub use clusters::*;
 pub use marketplace::*;
 pub use ports::*;
 pub use restores::*;
+pub use tag_constraints::*;
 pub use tags::*;
 
 /// `Status` values this service's records use, each one a member of

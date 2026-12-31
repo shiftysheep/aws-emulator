@@ -97,6 +97,15 @@ async fn every_client_error_answers_http_400_with_its_own_type() {
     let disabled_id = text("setup", &disabled, "KeyId");
     let pending = described_key(&router, "pending").await;
     let pending_id = text("setup", &pending, "KeyId");
+    // A key created with no key material of its own, waiting for an import: KMS generated
+    // none of its material, so an operation only a key KMS generated the material of is
+    // valid for refuses it.
+    let imported = create_key(
+        &router,
+        &json!({"Description": "imported", "Origin": "EXTERNAL"}),
+    )
+    .await;
+    let imported_id = text("setup", &imported, "KeyId");
 
     // A ciphertext of each key, taken while every key is still usable.
     let sealed = ok(
@@ -249,12 +258,15 @@ async fn every_client_error_answers_http_400_with_its_own_type() {
             400,
         ),
         (
-            // `CreateKey` mints every modelled KeySpec now; what it still refuses is
-            // an Origin that needs a custom key store, which is the same modelled
-            // 400 this row is here to exercise.
-            "create a key whose origin needs a custom key store",
-            "CreateKey",
-            json!({"Origin": "AWS_CLOUDHSM"}),
+            // `CreateKey` mints every modelled KeySpec now, and an `Origin` that needs a
+            // custom key store is a request defect (`super::key_lifecycle` asserts that
+            // family). What still answers `UnsupportedOperationException` is a key that is
+            // not a valid RESOURCE for the operation: automatic rotation is configurable
+            // only on a key whose material KMS generated, which is the same modelled 400
+            // this row is here to exercise.
+            "configure rotation on a key whose material KMS did not generate",
+            "EnableKeyRotation",
+            json!({"KeyId": imported_id}),
             "UnsupportedOperationException",
             400,
         ),

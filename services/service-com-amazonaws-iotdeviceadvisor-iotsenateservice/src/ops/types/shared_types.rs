@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsenateservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iotdeviceadvisor#SuiteDefinitionConfiguration")]
+// `skip_validation` names the root-group document: Device Advisor does not judge
+// `rootGroup` by the `len 0..2048` its shape publishes — a configuration carrying a longer
+// document is STORED — so the member's constraint traits are dropped from the boundary walk
+// and the document is judged by the one prose rule the shape states for it
+// (`crate::state::root_group_violation`). Every other member of the configuration keeps its
+// constraint traits, the ARN-typed ones included.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iotdeviceadvisor#SuiteDefinitionConfiguration",
+    skip_validation = ["rootGroup"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct SuiteDefinitionConfiguration {
     pub suite_definition_name: String,

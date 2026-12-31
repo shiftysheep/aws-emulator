@@ -168,16 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         if state.app_block_by_arn(&input.app_block_arn).is_none() {
-            return Err(
+            return Err(crate::scaffolded::Scaffolded::at_declared_status(
                 DisassociateAppBlockBuilderAppBlockErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: Some(crate::state::app_block_not_found_message(
                             &input.app_block_arn,
                         )),
                     },
-                )
-                .into(),
-            );
+                ),
+            ));
         }
 
         // The outcome the call asks for — this builder not holding this app block — holds

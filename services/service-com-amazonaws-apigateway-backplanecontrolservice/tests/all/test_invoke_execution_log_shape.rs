@@ -3,12 +3,12 @@
 //! The SHAPE of the execution log the `TestInvoke*` operations report.
 //!
 //! The rule these cases assert, over a set of simulated invocations rather than one recorded
-//! call: an execution log is a log OF ONE INVOCATION — it opens by naming that invocation's
-//! own request id, a value minted per call, and every line after that opening carries the
-//! instant the invocation ran at, stated as `<abbreviated weekday> <abbreviated month> <day>
-//! <time> <zone> <year>`, followed by ` : ` and the step it reports. So a client splits a
-//! line into "when" and "what" on that separator, and correlates the log it holds with the
-//! invocation it asked for.
+//! call: an execution log is a log of a TEST INVOCATION — it opens by naming that invocation by
+//! API Gateway's own fixed test-invoke request identifier, and every line after that opening
+//! carries the instant the invocation ran at, stated as `<abbreviated weekday> <abbreviated
+//! month> <day> <time> <zone> <year>`, followed by ` : ` and the step it reports. So a client
+//! splits a line into "when" and "what" on that separator, and reads the log as the log of a
+//! test invoke rather than of a served request.
 //!
 //! What the rows span: the integration the simulation performs (a `MOCK` one, one carrying no
 //! integration response, one this api cannot perform), the payload a step carries (none, one
@@ -44,6 +44,11 @@ pub(crate) const SEPARATOR: &str = " : ";
 /// The opening of the line an execution log opens with.
 const OPENS: &str = "Execution log for request ";
 
+/// The request identifier API Gateway names a TEST INVOCATION by, which both `TestInvoke*`
+/// operations' logs carry: fixed text, spelled out here rather than read from the code under
+/// test, so a case that reads the identifier from the handler cannot fail.
+const TEST_INVOKE_REQUEST_ID: &str = "test-invoke-request";
+
 /// The most lines an execution log STATES, as the operation's own log builder bounds it
 /// (`MAX_LOG_LINES` in `src/ops/test_invoke_method.rs`, which also states the line the log
 /// carries instead of the rest once the bound is reached): a step's text is as large as the
@@ -77,10 +82,11 @@ fn is_stated_instant(stated: &str) -> bool {
 }
 
 /// The request id an execution log names, asserting the whole log's shape: the opening line
-/// names a request by an id of the form a request id has, the log ENDS with a line break, and
-/// every line after the opening one states the invocation's instant, the separator and a step.
+/// names the request by API Gateway's test-invoke request identifier, the log ENDS with a line
+/// break, and every line after the opening one states the invocation's instant, the separator
+/// and a step.
 ///
-/// Answers the id so a case can assert what two logs agree and differ on.
+/// Answers the id so a case can assert what two logs agree on.
 fn request_id_of(log: &str, case: &str) -> String {
     // A log is a sequence of LINES, so it ends with the break its last line ends with; the
     // steps are what stands before that break.
@@ -94,9 +100,10 @@ fn request_id_of(log: &str, case: &str) -> String {
     let id = opening.strip_prefix(OPENS).unwrap_or_else(|| {
         panic!("case {case}: expected the log to open with {OPENS:?}, got {opening:?}")
     });
-    assert!(
-        ::service_common::query_error_envelope::is_request_id(id),
-        "case {case}: expected the log to name the invocation by a request id, got {id:?}"
+    assert_eq!(
+        id, TEST_INVOKE_REQUEST_ID,
+        "case {case}: expected the log to name the test invocation by \
+         {TEST_INVOKE_REQUEST_ID:?}, got {id:?}"
     );
     let mut steps = 0usize;
     for line in lines {
@@ -372,15 +379,13 @@ async fn every_line_of_a_simulated_invocations_log_states_its_instant_and_one_st
         }
     }
 
-    // One log per invocation: the id a log names is the id of the call it is the log of, so
-    // no two of these simulations are correlated with one another.
-    for (index, id) in named.iter().enumerate() {
-        assert!(
-            named.iter().skip(index + 1).all(|other| other != id),
-            "case {}: expected a request id of its own per invocation, got {named:?}",
-            rows[index].case
-        );
-    }
+    // The log of a TEST INVOCATION names the request by API Gateway's own fixed token, so every
+    // one of these simulations is named the same way — whatever the method it exercised and
+    // whatever the log had to report.
+    assert!(
+        named.iter().all(|id| id == TEST_INVOKE_REQUEST_ID),
+        "case every row: expected each log to name the test-invoke request, got {named:?}"
+    );
 }
 
 #[tokio::test]
@@ -483,7 +488,7 @@ async fn a_simulated_invocations_log_states_the_requests_parameters_and_the_step
 }
 
 #[tokio::test]
-async fn a_second_simulation_of_one_method_is_its_own_logged_invocation() {
+async fn a_second_simulation_of_one_method_is_logged_as_the_same_test_invoke_request() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "test-invoke-log-per-call").await;
     let resource = resource_under(&gateway, &api, &root, "agreements").await;
@@ -510,10 +515,13 @@ async fn a_second_simulation_of_one_method_is_its_own_logged_invocation() {
         &reported_log(&second, "the second simulation"),
         "the second simulation",
     );
-    assert_ne!(
-        first, second,
-        "case two simulations of one method: expected each invocation to be named by its own \
-         request id, got {first} twice"
+    // The identifier is API Gateway's own token for a test invocation rather than a value
+    // minted per call, so both logs name the request the same way.
+    assert_eq!(
+        (first.as_str(), second.as_str()),
+        (TEST_INVOKE_REQUEST_ID, TEST_INVOKE_REQUEST_ID),
+        "case two simulations of one method: expected each log to name the test-invoke \
+         request, got {first:?} and {second:?}"
     );
 }
 

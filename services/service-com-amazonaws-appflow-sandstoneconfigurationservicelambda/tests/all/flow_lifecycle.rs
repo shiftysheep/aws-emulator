@@ -49,6 +49,10 @@ pub(crate) const SETTLING_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long [`settled_runs`] waits between two reads: short enough that the poll costs
 /// nothing, long enough not to spin.
+///
+/// Waited with `tokio::time::sleep` rather than by blocking the thread: a run is carried out
+/// BESIDE the request that started it, so a poll loop that blocked this thread would keep the
+/// runtime from carrying it out at all.
 pub(crate) const BETWEEN_READS: Duration = Duration::from_millis(20);
 
 /// The runs of `flow_name`, newest first, read again until the newest one has reached a
@@ -92,7 +96,7 @@ pub(crate) async fn settled_runs(router: &MultiServiceRouter, flow_name: &str) -
             std::time::Instant::now() < deadline,
             "expected the newest run of {flow_name:?} to reach a terminal status, got {runs:?}"
         );
-        std::thread::sleep(BETWEEN_READS);
+        tokio::time::sleep(BETWEEN_READS).await;
     }
 }
 

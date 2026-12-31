@@ -216,6 +216,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // And the COUNT the request would leave on the user: the per-resource tag quota is
+        // this service's rather than the model's, so it is enforced here, before anything
+        // is created.
+        if let Some(message) = crate::state::created_tags_quota_rejection(input.tags.as_ref()) {
+            return Err(CreateUserErrorModeled::TagQuotaPerResourceExceeded(
+                TagQuotaPerResourceExceeded {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // `AccessString` is the user's permissions as a rule list of the engine's ACL
         // syntax, so it is PARSED before it is canonicalised and stored: a string
         // carrying a rule the engine does not define names no permission at all. The
@@ -273,6 +284,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The service canonicalises the ACL rule list before storing it, so what a
             // later describe reports is the normalised form rather than the request's.
             access_string: crate::state::normalise_access_string(&input.access_string),
+            // The engine release the rule list this request GAVE the user requires, read
+            // off that request's own string: the canonical form above may collapse a
+            // selector the engine applies, but the user still needs the release that can
+            // read what it was given.
+            access_string_engine_version: crate::state::access_string_minimum_engine_version(
+                &input.access_string,
+            )
+            .to_string(),
             authentication_type,
             password_count,
             // The DIGEST of each password the request gave the user, which is what a

@@ -186,24 +186,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // decision, which is what Clean Rooms really refuses a role on. A request stating no
         // role asks for no change to it, so neither applies.
         if let Some(role_arn) = input.role_arn.as_deref() {
-            if let Some(message) = role_arn_length_refusal(role_arn) {
+            if let Some(refusal) = role_arn_length_refusal(role_arn) {
                 return Err(
-                    UpdateConfiguredTableAssociationErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(message),
-                            reason: Some(
-                                st::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
-                            ),
-                            field_list: Some(vec![ValidationExceptionField {
-                                name: ROLE_ARN_MEMBER.to_string(),
-                                message: format!(
-                                    "must be between {} and {} characters long",
-                                    ROLE_ARN_LENGTH.0, ROLE_ARN_LENGTH.1
-                                ),
-                            }]),
-                        },
-                    )
-                    .into(),
+                    UpdateConfiguredTableAssociationErrorModeled::ValidationException(refusal)
+                        .into(),
                 );
             }
             // The service assumes this role, so what decides is whether the value names a role
@@ -336,14 +322,20 @@ static ROLE_ARN_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     .with_traits(&ROLE_ARN_TRAITS)
 });
 
-/// The message refusing `role_arn` for its LENGTH, or `None` when it satisfies the modelled
+/// The refusal `role_arn` earns for its LENGTH, or `None` when it satisfies the modelled
 /// bound.
 ///
-/// Rendered by the same envelope the boundary uses, so a member-value refusal this operation
-/// words itself cannot drift from the boundary's wording for every other member.
-fn role_arn_length_refusal(role_arn: &str) -> Option<String> {
+/// Stated by the same body the request BOUNDARY states every constraint refusal of this
+/// service with (`crate::service::modelled_refusals::handler_constraint_refusal`), exactly
+/// as its sibling create states the same member's: the one "invalid request parameter"
+/// envelope, the framework's own clause inside it, and the `reason` and `fieldList` that
+/// envelope carries beside it.
+fn role_arn_length_refusal(role_arn: &str) -> Option<ValidationException> {
     let mut validator = ValidatingSerializer::new();
     // Infallible: the validator accumulates violations instead of failing.
     let _ = validator.write_string(&ROLE_ARN_SCHEMA, role_arn);
-    ::aws_smithy_schema_server::envelope(&validator.into_violations())
+    crate::service::modelled_refusals::handler_constraint_refusal(
+        validator.into_violations(),
+        role_arn,
+    )
 }

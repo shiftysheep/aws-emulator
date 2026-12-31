@@ -113,6 +113,35 @@ pub fn invoker_role_rejection<Eng: Send + Sync + 'static>(
     })
 }
 
+/// The ARN of the IAM principal an `invokerRoleName` names — what another service is handed
+/// when it has to say something about that role.
+///
+/// Resolved against the account's IAM records first, so the ARN is the one `CreateRole` minted
+/// (path and all). A name those records hold no role under is still a role provisioned out of
+/// band (the unjudged case the module docs give), so the ARN it WOULD be held under is built
+/// through IAM's own reading of a role ARN
+/// ([`::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::role_arn`]) rather
+/// than spelled a second time here: the member admits a path, and a value carrying one is
+/// already the `role/<path><name>` resource field of that ARN.
+pub fn invoker_role_principal_arn<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    invoker_role_name: &str,
+) -> String {
+    let held = iam_state(engine).and_then(|iam| {
+        let key = ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::name_key(
+            role_name(invoker_role_name),
+        );
+        let records = iam.lock();
+        records.roles.get(&key).map(|role| role.arn.clone())
+    });
+    held.unwrap_or_else(|| {
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::role_arn(
+            "/",
+            invoker_role_name,
+        )
+    })
+}
+
 /// Whether `iam` shows a role under `invoker_role_name` trusting [`SERVICE_PRINCIPAL`] for
 /// `sts:AssumeRole`.
 ///

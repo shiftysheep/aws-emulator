@@ -24,11 +24,15 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::api_lifecycle::{as_str, call, deployable_route, emulator, error_code};
 
-/// The sentence API Gateway refuses the deployment of an api that holds no route with.
+/// The sentence API Gateway refuses the deployment of an HTTP api that holds no route with.
 ///
 /// The WHOLE sentence is this error class's fixed text: it carries no part taken from the
 /// request or from the store, so every row expects it character for character.
 const NO_VALID_ROUTES_MESSAGE: &str = "Unable to deploy API because no valid routes exist in this API";
+
+/// And the sentence a WEBSOCKET api's control plane words the same refusal with: the two
+/// protocols state it differently, so the row's own protocol is what picks the sentence.
+const AT_LEAST_ONE_ROUTE_MESSAGE: &str = "At least one route is required before deploying the Api.";
 
 /// The `DeploymentStatus` a released deployment carries, from the values
 /// `DeploymentStatus` declares — `PENDING | FAILED | DEPLOYED`
@@ -45,6 +49,8 @@ struct Row {
     stage: Option<&'static str>,
     /// The `CreateDeployment` body; `None` sends no payload at all.
     request: Option<Value>,
+    /// The sentence the refusal of this row's api carries — its protocol's own.
+    refusal: &'static str,
 }
 
 fn http_api(name: &str) -> Value {
@@ -68,36 +74,42 @@ fn rows() -> Vec<Row> {
             api: http_api("routeless-http-api"),
             stage: None,
             request: Some(json!({})),
+            refusal: NO_VALID_ROUTES_MESSAGE,
         },
         Row {
             case: "an HTTP api deployed with a description",
             api: http_api("described-routeless-api"),
             stage: None,
             request: Some(json!({ "description": "the first cut" })),
+            refusal: NO_VALID_ROUTES_MESSAGE,
         },
         Row {
             case: "an HTTP api deployed by a request with no payload at all",
             api: http_api("payloadless-routeless-api"),
             stage: None,
             request: None,
+            refusal: NO_VALID_ROUTES_MESSAGE,
         },
         Row {
             case: "an HTTP api whose release names a stage of its own",
             api: http_api("staged-routeless-api"),
             stage: Some("dev"),
             request: Some(json!({ "stageName": "dev" })),
+            refusal: NO_VALID_ROUTES_MESSAGE,
         },
         Row {
             case: "a WebSocket api deployed by a request carrying only the api id",
             api: websocket_api("routeless-socket-api"),
             stage: None,
             request: Some(json!({})),
+            refusal: AT_LEAST_ONE_ROUTE_MESSAGE,
         },
         Row {
             case: "a WebSocket api whose release names a stage of its own",
             api: websocket_api("staged-routeless-socket-api"),
             stage: Some("production"),
             request: Some(json!({ "stageName": "production" })),
+            refusal: AT_LEAST_ONE_ROUTE_MESSAGE,
         },
     ]
 }
@@ -194,10 +206,10 @@ async fn an_api_holding_no_route_cannot_be_deployed_and_one_route_makes_the_same
         );
         assert_eq!(
             as_str(&refused, "message"),
-            NO_VALID_ROUTES_MESSAGE,
-            "case {:?}: expected the refusal to be worded {NO_VALID_ROUTES_MESSAGE:?}, \
-             got {refused}",
-            row.case
+            row.refusal,
+            "case {:?}: expected the refusal to be worded {:?}, got {refused}",
+            row.case,
+            row.refusal
         );
 
         // Nothing was minted: the api lists no deployment, and a stage the refused release

@@ -27,6 +27,9 @@
 //! discoverer routes and the create helper come from `discoverer_state`.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_schemas_schemas::state::{
+    CODE_MALFORMED_REQUEST, MALFORMED_REQUEST_MESSAGE,
+};
 
 use crate::discoverer_state::{
     create_discoverer, discoverer_uri, source_arn, state_of, DISCOVERERS_URI,
@@ -209,11 +212,25 @@ async fn input_at_the_modelled_bounds_is_stored_and_input_past_them_stores_nothi
 
         assert_eq!(
             created.error_type(),
-            "ValidationException",
-            "case {:?}: a value outside a modelled bound is refused by the boundary \
-             validator, got {:?}",
+            "BadRequestException",
+            "case {:?}: a value outside a modelled bound is refused with the one 400 the \
+             model binds, got {:?}",
             case.case,
             created.header("x-amzn-errortype")
+        );
+        assert_eq!(
+            created.str_at("Code"),
+            CODE_MALFORMED_REQUEST,
+            "case {:?}: expected Code {CODE_MALFORMED_REQUEST}, got {:?}",
+            case.case,
+            created.body
+        );
+        assert_eq!(
+            created.str_at("Message"),
+            MALFORMED_REQUEST_MESSAGE,
+            "case {:?}: expected the service's fixed sentence, got {:?}",
+            case.case,
+            created.body
         );
         let minted_after = create_discoverer(&emulator, case.case, "first").await;
         assert_eq!(

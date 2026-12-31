@@ -311,6 +311,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .to_string(),
                 ));
             }
+            // The admin user belongs to the ROUTING endpoint, so credentials named while the
+            // group has no routing — neither enabled by this request nor already on the group —
+            // name a login for an endpoint that does not exist. Refused inside this scope, where
+            // nothing is written yet, so the group stands exactly as it was.
+            if !routing_enabled
+                && (input.admin_username.is_some() || input.admin_user_password.is_some())
+            {
+                return Err(ModifyDBClusterGroupError::invalid_parameter_value(
+                    crate::state::ADMIN_USER_NEEDS_ROUTING_ON_MODIFY_MESSAGE.to_string(),
+                ));
+            }
             // The admin user the routing endpoint connects to the member DB clusters as: the
             // one this request names, else the one the group already carries. "An admin user is
             // required when you enable routing."
@@ -562,8 +573,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.apply_immediately.unwrap_or(false),
             );
         }
+        let modified = record.clone();
         Ok(ModifyDBClusterGroupOutput {
-            db_cluster_group: Some(record.to_wire()),
+            db_cluster_group: Some(store.db_cluster_group_to_wire(&modified)),
         })
     }
 }

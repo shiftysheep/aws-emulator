@@ -13,33 +13,24 @@
 //!
 //! Four parts of it are this endpoint's, and each is a rule rather than one recorded string:
 //!
-//! * the SUBJECT is decided by WHERE the refused member sits. A member of the operation's own
-//!   input shape — a parameter of the API, which the endpoint refuses in front of the body it
-//!   carries — is stated by its POSITION ALONE, `Value at '<member path>'`, whatever the
-//!   requirement: a page size outside a `@range` and a token outside an enum's value set are
-//!   both named by position. A member NESTED inside something that input carried — a
-//!   structure, a union variant or a collection element, anything whose path takes a step
-//!   below the input shape — is stated with the value the request wrote there,
-//!   `Value '<value>' at '<member path>'`, so a body carrying several members of one
-//!   enumerated type says WHICH of them was refused. Both halves are properties of the
-//!   POSITION rather than of a request, an operation or one member, so each holds for every
-//!   operation and every requirement at its own depth;
-//! * a member the request carried NO value at is stated by position too, at whatever depth:
-//!   the `null` the framework writes where a value would go is the absence rather than a
-//!   value, and this endpoint states no value half for it. A member whose value the
-//!   validating walk withheld (a `@sensitive` one) is stated the same way, because there is
-//!   no value at hand to quote;
-//! * a LIST or MAP member held to its own `@length` is stated with the COLLECTION the request
-//!   carried — `{<key>=<value>, …}` for a map, `[<element>, …]` for a list — at whatever
-//!   depth it sits, because the value of a collection member IS that collection. The
-//!   validating walk has none to hand: a collection's `@length` is checked ON THE MEMBER,
-//!   before the walk descends into the entries, so what it stores there is a summary of the
-//!   collection's SIZE (`<n> items`, `<n> entries`), which is text no caller ever sent. The
-//!   one layer that holds the request reads the collection back and hands the paths it
-//!   restored to [`constraint_refusal_quoting`] ([`super::quoted_collections`], which states
-//!   that rule and where the collection comes from); a clause still carrying that size
-//!   summary — a collection past the bounds that walk states on what a message may quote —
-//!   states no value half at all rather than a size;
+//! * the SUBJECT is decided by the ENDPOINT the request reached rather than by the member, the
+//!   requirement or the depth the member sits at: the endpoints of one feature area state a
+//!   refused member by its POSITION ALONE, `Value at '<member path>'`, and those of another
+//!   state the value the request carried with it, `Value '<value>' at '<member path>'`
+//!   ([`super::quoted_collections`], the layer that holds the request and so is the only one that
+//!   can state a value at all, which owns that decision and names the paths whose clause
+//!   quotes its value). This renderer states a value for those paths and for no other, so the
+//!   wording of a clause stays in one place however the refusal was found;
+//! * a member the request carried NO value at is stated by position at either endpoint, at
+//!   whatever depth: the `null` the framework writes where a value would go is the absence
+//!   rather than a value, and this endpoint states no value half for it. A member whose value
+//!   the validating walk withheld (a `@sensitive` one) and a COLLECTION the walk summarised as
+//!   a size rather than rendering (`<n> items`, `<n> entries`, which is text no caller ever
+//!   sent) are stated the same way, because there is no value of the caller's at hand to
+//!   quote;
+//! * a clause naming an enumerated type's VALUE SET names it in the order this endpoint states
+//!   such a set in ([`super::value_set_order`]), which is not the order the model declares the
+//!   values in;
 //! * the clauses are ordered by MEMBER PATH, compared as text
 //!   ([`::service_common::validation_message::in_member_path_order`]), so a request breaking
 //!   two members' rules is refused with the same message whichever order it wrote them in and
@@ -54,20 +45,17 @@
 //! Three times, for the one reason a refusal can be found in more than one place: the
 //! framework's own sequence words a refusal it found through `Service::override_refusal`, the
 //! door in front of each operation ([`super::input_refusal`]) words the refusals that sequence
-//! cannot find at all, and the layer in front of that one ([`super::quoted_collections`]) words
-//! the refusals whose value half only the request can state. All three call this function, so
-//! no two of them can drift.
+//! cannot find at all, and the layer in front of that one ([`super::quoted_collections`]) words the
+//! refusals of the endpoints whose clauses quote a value, which only the request can state.
+//! All three call this function, so no two of them can drift.
 
-use ::aws_smithy_schema_server::constraints::ViolationKind;
 use ::service_common::validation_message::{
-    aws_validation_refusal_withholding_violations, in_member_path_order, submitted_collection,
+    aws_validation_refusal_withholding_violations, in_member_path_order,
 };
 use ::smithy_server_runtime::{Refusal, Refused, Violation};
 
-/// The step a member path takes from a shape into a member of something that shape carried:
-/// a path holding one is a member BELOW the operation's own input shape, and a path holding
-/// none names a member of that input shape itself.
-const NESTING_STEP: char = '.';
+use super::quoted_collections::holds_a_submitted_value;
+use super::value_set_order::naming_the_value_set_in_order;
 
 /// How this service states `refusal` when no clause of it quotes a value: every one states
 /// the member's position alone.
@@ -79,11 +67,12 @@ pub(super) fn constraint_refusal(refusal: &Refusal) -> Option<Refused> {
 /// How this service states `refusal`, or `None` to keep the framework's own wording for a
 /// refusal that is not about a value the request carried.
 ///
-/// `quoting` are the member paths whose clause QUOTES its value half — the collection a
-/// `@length` clause about a list or a map member is about, which only the layer holding the
-/// request can state ([`super::quoted_collections`]) and which that layer has already written
-/// into the violation it hands over. Every other clause states the member's position alone,
-/// so the one wording decision of this endpoint stays here however the refusal was found.
+/// `quoting` are the member paths whose clause QUOTES its value half, which only the layer
+/// holding the request can decide and state ([`super::quoted_collections`]): the endpoints whose
+/// recordings show the value quoted hand over every path they hold a value for, and the
+/// endpoints that state a member by its position alone hand over none. Every other clause
+/// states the member's position alone, so the one wording decision of this endpoint stays
+/// here however the refusal was found.
 ///
 /// An authentication refusal is NOT this function's: the request never reached an operation,
 /// so there is nothing about the model's rules to say about it, and this endpoint answers it
@@ -99,42 +88,28 @@ pub(super) fn constraint_refusal_quoting(
     let ordered = Refusal::Invalid(
         in_member_path_order(violations)
             .into_iter()
-            .cloned()
+            .map(naming_the_value_set_in_order)
             .collect(),
     );
     // Every clause states the member's position; the value half is stated only where the
-    // refused member sits below the operation's own input shape and the request carried a
-    // value there, or where the caller restored the collection a `@length` clause is about
-    // (see the module docs). Nothing else of the clause is chosen here.
+    // layer holding the request states one for that member (see the module docs). Nothing
+    // else of the clause is chosen here.
     aws_validation_refusal_withholding_violations(&ordered, |violation| {
         states_no_value(violation, quoting)
     })
 }
 
-/// Whether the clause for `violation` states NO value half: a member of the operation's own
-/// input shape, a member the request carried no value at, one whose value the validating walk
-/// withheld, and one whose value half is still that walk's own summary of a COLLECTION's size.
+/// Whether the clause for `violation` states NO value half: every member but the ones the
+/// layer holding the request quotes a value for, and — even among those — one that layer
+/// holds no value of the caller's for ([`holds_a_submitted_value`], the one statement of
+/// that question: a member the request carried no value at, one whose value the validating
+/// walk withheld, and one whose value half is still that walk's own summary of a
+/// COLLECTION's size).
 ///
-/// `quoting` are the member paths whose collection the layer holding the request already read
-/// back into the violation ([`constraint_refusal_quoting`]): such a clause states that
-/// collection, wherever the member sits.
-///
-/// Keyed on the violation rather than on a list of members or operations, so an input shape
-/// the model later nests another structure inside is stated by the same rule.
+/// Keyed on the violation rather than on a list of members or operations, so a member the
+/// model later nests another structure inside is stated by the same rule.
 fn states_no_value(violation: &Violation, quoting: &[&str]) -> bool {
-    if quoting.contains(&violation.path.as_str()) {
-        return false;
-    }
-    // A `@length` clause whose stored value is the walk's `<n> items` / `<n> entries` summary
-    // is about a collection nothing read back, and that summary is no value the caller sent.
-    let summarised = matches!(
-        violation.kind,
-        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
-    ) && submitted_collection(violation).is_some();
-    violation.value.is_none()
-        || violation.sensitive
-        || !violation.path.contains(NESTING_STEP)
-        || summarised
+    !quoting.contains(&violation.path.as_str()) || !holds_a_submitted_value(violation)
 }
 
 #[cfg(test)]
@@ -153,13 +128,15 @@ mod tests {
         }
     }
 
-    /// RULE: a clause about a member of the operation's own input shape states that member's
-    /// position alone, whatever the requirement and whatever the request carried there; so
-    /// does a clause about a member the request carried no value at, at whatever depth. The
-    /// rows span the constraint classes a refusal of this endpoint can carry, each with a
-    /// value for the clause to withhold, plus the absence that has none.
+    /// RULE: a clause states the member's position alone wherever the layer holding the
+    /// request quotes no value for that member, whatever the requirement, whatever the
+    /// request carried there and at whatever depth the member sits.
+    ///
+    /// The rows span the constraint classes a refusal of this endpoint can carry, each with a
+    /// value for the clause to withhold, over a member of the operation's own input shape and
+    /// one nested below it, plus the absence that has no value at all.
     #[test]
-    fn a_clause_about_the_inputs_own_member_states_the_position_and_not_the_value() {
+    fn a_clause_quoting_no_value_states_the_position_and_not_the_value() {
         let rows: Vec<(&str, Violation, &str)> = vec![
             (
                 "a value above a @range maximum",
@@ -201,6 +178,17 @@ mod tests {
                  Member must have length greater than or equal to 1",
             ),
             (
+                "a NESTED value longer than a @length maximum",
+                violation(
+                    "selector.azure.subscriptions.managementGroupId",
+                    ViolationKind::MaxLength(90),
+                    Some("the-over-long-management-group-identifier"),
+                ),
+                "1 validation error detected: Value at \
+                 'selector.azure.subscriptions.managementGroupId' failed to satisfy \
+                 constraint: Member must have length less than or equal to 90",
+            ),
+            (
                 "a nested member whose value the walk withheld",
                 Violation {
                     path: "rule.selectionCriteria".to_string(),
@@ -228,15 +216,22 @@ mod tests {
         }
     }
 
-    /// RULE: a clause about a member NESTED below the operation's input shape quotes the value
-    /// the request wrote there, whatever the requirement and however deep the member sits.
+    /// RULE: a clause about a member the layer holding the request quotes a value for states
+    /// that value, whatever the requirement and however deep the member sits.
     ///
     /// The rows span what the rule generalises over: the constraint classes such a clause can
-    /// be about, the depth of the member (one step below the input shape, and one reached
-    /// through a collection element), and the kind of value quoted.
+    /// be about, the depth of the member (a member of the operation's own input shape, one a
+    /// step below it, and one reached through a collection element), and the kind of value
+    /// quoted.
     #[test]
-    fn a_clause_about_a_nested_member_quotes_the_value_it_carried() {
+    fn a_clause_the_request_states_a_value_for_quotes_it() {
         let rows: Vec<(&str, Violation, &str)> = vec![
+            (
+                "a page size below a @range minimum",
+                violation("maxResults", ViolationKind::MinValue("1".to_string()), Some("0")),
+                "1 validation error detected: Value '0' at 'maxResults' failed to satisfy \
+                 constraint: Member must have value greater than or equal to 1",
+            ),
             (
                 "a token outside an enum's value set, one step below the input",
                 violation(
@@ -275,7 +270,9 @@ mod tests {
             ),
         ];
         for (case, violation, expected) in rows {
-            let stated = constraint_refusal(&Refusal::Invalid(vec![violation]))
+            let quoting = [violation.path.clone()];
+            let quoting: Vec<&str> = quoting.iter().map(String::as_str).collect();
+            let stated = constraint_refusal_quoting(&Refusal::Invalid(vec![violation]), &quoting)
                 .unwrap_or_else(|| panic!("case {case:?}: expected a refusal, got none"));
             assert_eq!(
                 stated.message, expected,
@@ -320,9 +317,9 @@ mod tests {
     }
 
     /// RULE: the clause of a member path the caller states a value half for QUOTES that
-    /// value, and every other clause of the same refusal still states the position alone — a
-    /// clause still carrying the walk's own summary of a collection's size included, at
-    /// whatever depth it sits.
+    /// value, and every other clause of the same refusal states the position alone — a clause
+    /// still carrying the walk's own summary of a collection's size included, at whatever
+    /// depth it sits.
     ///
     /// The rows span what the rule generalises over: which collection a clause is about (a map
     /// and a list), which bound it broke (a maximum and a minimum), whether the refusal carries
@@ -353,7 +350,7 @@ mod tests {
                  satisfy constraint: Member must have length greater than or equal to 1",
             ),
             (
-                "a quoted map beside another member's own clause",
+                "a quoted map beside a member the caller quotes no value for",
                 vec![
                     violation("tags", ViolationKind::MaxLength(2), Some("{one=1}")),
                     violation(
@@ -376,13 +373,13 @@ mod tests {
                  Member must have length less than or equal to 2",
             ),
             (
-                "a NESTED list the caller states no value half for",
+                "a NESTED list whose value half is still the walk's own size summary",
                 vec![violation(
                     "connectorConfiguration.azure.flowLogs.customerManaged.storageAccounts",
                     ViolationKind::MaxLength(100),
                     Some("101 items"),
                 )],
-                Vec::new(),
+                vec!["connectorConfiguration.azure.flowLogs.customerManaged.storageAccounts"],
                 "1 validation error detected: Value at \
                  'connectorConfiguration.azure.flowLogs.customerManaged.storageAccounts' \
                  failed to satisfy constraint: Member must have length less than or equal to \

@@ -1,48 +1,43 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The DOMAIN NAME a web function endpoint is published under: the value every endpoint
-//! reader reports as `domainName`, and the address that name stands for.
+//! The NAME a web function endpoint is published under: the value every endpoint reader
+//! reports as `domainName`, and the address kept beside it.
 //!
 //! RULE: `domainName` is "the domain name assigned to the endpoint" (source:
 //! `smithy_query(query="shape", shape="DomainName,FunctionEndpointSummary")`, targeted by
 //! `FunctionEndpointSummary$domainName`, `RegionalEndpoint$domainName` and the three
-//! endpoint responses' own member), a `DomainName`: a string of 4 to 256 characters matching
-//! `^([a-z0-9-]+\.)+[a-z]+$`. So the member carries a DNS HOST NAME — two or more
-//! dot-separated lowercase labels ending in an all-alphabetic one — and it carries NO port,
-//! no address literal and no path: a client reads it off the endpoint, resolves it and sends
-//! its HTTP request there.
+//! endpoint responses' own member), a `DomainName`: 4 to 256 characters matching
+//! `^([a-z0-9-]+\.)+[a-z]+$`, which is a dotted DNS name and by construction carries neither a
+//! colon, a port nor an address literal. That value is also the whole DATA PLANE of the
+//! endpoint — a client reads it off the endpoint and sends its HTTP request THERE — so what is
+//! published has to be BOTH: a name of that form, and a name this emulator answers the endpoint
+//! at.
 //!
-//! Both halves of that hold at once here. The name is written in the FORM the service's own
-//! zone gives an endpoint — `<id>.lambda-web.<region>.<zone>`, the id opaque and the
-//! [`ENDPOINT_DNS_LABEL`] label naming the service — over the zone this emulator may announce
-//! a name of its own in ([`announced_zone`]), which is the zone RFC 6761 reserves for the
-//! loopback interface the core binds its listeners on unless an operator serves this emulator
-//! under a name of their own. A name in the zone AWS publishes its OWN endpoints in is never
-//! announced: it resolves nowhere near this process or, worse, at genuine Lambda
-//! infrastructure, so a client handed one leaves the emulated environment carrying the
-//! credentials it holds.
+//! What is published is therefore the NAME this service gives the endpoint in a zone of this
+//! emulator's own ([`endpoint_domain_name`]): `<id>.lambda-web.<region>.<zone>`, the form
+//! Lambda's own zone gives a web function endpoint, written over the zone this emulator may
+//! announce a name of its own in ([`announced_zone`]) — never a zone AWS publishes its OWN
+//! endpoints in, which resolves nowhere near this process or, worse, at genuine Lambda
+//! infrastructure. Three readers of this emulator answer for that name, so a client handed it
+//! reaches the endpoint:
 //!
-//! And the name is one this emulator ANSWERS at, which is the half a `host:port` authority
-//! bought by breaking the member's own form. A resolver answers a name in that zone with the
-//! interface every listener of this emulator is opened on, and three readers of this emulator
-//! serve the endpoint there:
-//!
-//! * the endpoint's OWN listener ([`super::endpoint_plane`]) admits the published name as the
-//!   host a request is addressed by, so a client that dials that listener under this name is
-//!   served the endpoint;
-//! * the engine-wide registers of what answers where carry the name beside that listener's
+//! * the endpoint's OWN listener ([`super::endpoint_plane`]) admits it as the host a request
+//!   is addressed by;
+//! * the engine-wide registers of what answers where carry it beside that listener's
 //!   `host:port` (`service_common::published_data_planes` and
-//!   `service_common::dialable_data_planes`), so a client INSIDE this emulator — a running
-//!   function's code, a distribution fronting this endpoint — that dials the published name
-//!   reaches this endpoint's own handler, and a service handed the name resolves the endpoint
-//!   off it;
-//! * this emulator's own front door answers it ([`crate::service`]): a request whose host is a
-//!   published endpoint name is served by that endpoint whatever port of this emulator it
-//!   arrived on.
+//!   `service_common::dialable_data_planes`), so a running function's code or a distribution
+//!   fronting this endpoint that dials the name reaches this endpoint's own handler;
+//! * this emulator's own front door answers it ([`crate::service`]): a request whose host is
+//!   that name is served by that endpoint whatever port of this emulator it arrived on.
 //!
-//! The PORT is therefore carried outside the member, which is where the member's form leaves
-//! it: the default port of the scheme for a client that dials the name as it stands, and the
-//! address of this emulator's own endpoint for one that dials the front door.
+//! The `host:port` of that listener is kept BESIDE the published name
+//! ([`super::Endpoint::served_at`], [`is_a_served_endpoint_address`]) rather than published in
+//! the member: the core assigns the port of every socket it opens and cannot take the port a
+//! scheme implies, so the port is what distinguishes one endpoint's socket from another's and
+//! it travels where a DNS name cannot carry it. The same reading every other service of this
+//! emulator publishes a data-plane address with
+//! (`service_common::data_plane_addressing::published_listener_authority_reached_at`) stands
+//! behind it.
 
 use ::sha2::{Digest as _, Sha256};
 
@@ -51,8 +46,8 @@ use ::service_common::data_plane_addressing::{
     names_the_loopback_interface, served_endpoint_authority, LOOPBACK_ZONE,
 };
 
-/// The label a web function endpoint's published name carries ahead of its Region and zone —
-/// the one part of the form that is neither the endpoint's nor the emulator's.
+/// The label a web function endpoint's name carries ahead of its Region and zone — the one
+/// part of the form that is neither the endpoint's nor the emulator's.
 ///
 /// The service's own name as a host label wears it, which is the spelling the register of what
 /// answers where names this kind of plane by
@@ -60,16 +55,16 @@ use ::service_common::data_plane_addressing::{
 /// is handed and the record behind it cannot drift.
 pub const ENDPOINT_DNS_LABEL: &str = "lambda-web";
 
-/// How many hexadecimal characters the opaque id label of a published endpoint name carries.
+/// How many hexadecimal characters the opaque id label of an endpoint's name carries.
 const ENDPOINT_HOST_ID_HEX: usize = 32;
 
-/// The shortest a `DomainName` may be and the longest it may be: `@length(min: 4, max: 256)`
-/// (source: `smithy_query(query="shape", shape="DomainName")`).
+/// The shortest a name of the modelled `DomainName` form may be and the longest it may be:
+/// `@length(min: 4, max: 256)` (source: `smithy_query(query="shape", shape="DomainName")`) —
+/// the bound the PUBLISHED name is composed within ([`endpoint_domain_name`]).
 const DOMAIN_NAME_LENGTH: std::ops::RangeInclusive<usize> = 4..=256;
 
 /// The DNS ZONE this emulator may announce a name of its own in, for the emulator serving
-/// `ctx` — the zone a published endpoint name is written over
-/// ([`endpoint_domain_name`]).
+/// `ctx` — the zone an endpoint's name is written over ([`endpoint_domain_name`]).
 ///
 /// The workspace's one reading of that question
 /// (`service_common::data_plane_addressing::announced_zone_of_authority`), applied to the
@@ -91,25 +86,29 @@ pub fn announced_zone(ctx: &::smithy_server_runtime::OperationContext<'_>) -> St
     }
 }
 
-/// The name the endpoint whose ARN is `endpoint_arn` is PUBLISHED under, in `region` and over
-/// the zone `zone` this emulator may announce a name of its own in ([`announced_zone`]).
+/// The name the endpoint whose ARN is `endpoint_arn` is KNOWN BY in `region`, over the zone
+/// `zone` this emulator may announce a name of its own in ([`announced_zone`]).
 ///
 /// `<id>.lambda-web.<region>.<zone>`: the form Lambda's own zone gives a web function endpoint
 /// (`<id>.lambda-web.<region>.on.aws`) with this emulator's announced zone standing where that
 /// service's own stands. What is FIXED is the [`ENDPOINT_DNS_LABEL`] label and the dots; what
 /// is VARIABLE is the id, the Region the endpoint belongs to and the zone.
 ///
+/// It is the name the endpoint PUBLISHES as its `domainName` (see the module docs): a resolver
+/// of this emulator answers it with the interface the endpoint's listener is bound on, and a
+/// request addressed to it is served as that endpoint's.
+///
 /// The id is DERIVED from the endpoint's own ARN ([`endpoint_host_id`]), so the name is the
-/// endpoint's identity written as a host: two endpoints never publish one name, every reader
-/// of one endpoint reports the same name, and nothing of the request or of the run it was
+/// endpoint's identity written as a host: two endpoints never take one name, every reader of
+/// one endpoint resolves it by the same name, and nothing of the request or of the run it was
 /// created in enters it.
 ///
 /// Each part is written as ONE DNS label (`service_common::data_plane_addressing::dns_label`),
-/// so a Region a credential scope spelled with a host or path delimiter cannot make the
-/// published name address an authority the caller chose. A composition longer than a
-/// `DomainName` may be — which only an emulator served under a very long name of its own could
-/// reach — is written over the loopback zone instead, the zone every listener of this emulator
-/// is bound on anyway, so the published value is a `DomainName` by construction.
+/// so a Region a credential scope spelled with a host or path delimiter cannot make the name
+/// address an authority the caller chose. A composition longer than the `DomainName` form
+/// admits — which only an emulator served under a very long name of its own could reach — is
+/// written over the loopback zone instead, the zone every listener of this emulator is bound
+/// on anyway, so the name is of that form by construction.
 #[must_use]
 pub fn endpoint_domain_name(endpoint_arn: &str, region: &str, zone: &str) -> String {
     let composed = |zone: &str| {
@@ -127,7 +126,7 @@ pub fn endpoint_domain_name(endpoint_arn: &str, region: &str, zone: &str) -> Str
     }
 }
 
-/// The opaque id label a published endpoint name carries: [`ENDPOINT_HOST_ID_HEX`] lowercase
+/// The opaque id label an endpoint's name carries: [`ENDPOINT_HOST_ID_HEX`] lowercase
 /// hexadecimal characters, the form Lambda's own endpoint hosts carry.
 ///
 /// Derived from the endpoint's ARN with the maintained `sha2` crate's SHA-256 — the digest
@@ -148,9 +147,9 @@ fn endpoint_host_id(endpoint_arn: &str) -> String {
 /// and hyphens, the last of them all-alphabetic (source:
 /// `smithy_query(query="shape", shape="DomainName")`).
 ///
-/// The constraint the published name is held to, read here rather than left to the boundary:
-/// the member is an OUTPUT, so nothing on the way to the client checks it, and a value that
-/// breaks it is one an SDK enforcing the model rejects or fails to deserialize.
+/// The constraint the name is held to, read here rather than left to the boundary: a name of
+/// this form is what a client resolving through this emulator is pointed at, and a value that
+/// breaks the form is one no resolver would answer for.
 #[must_use]
 pub fn matches_the_modelled_domain_name(value: &str) -> bool {
     if !DOMAIN_NAME_LENGTH.contains(&value.len()) {
@@ -169,13 +168,14 @@ pub fn matches_the_modelled_domain_name(value: &str) -> bool {
     all_alphabetic && leading.split('.').all(is_label)
 }
 
-/// Whether `value` is a name this service PUBLISHES a web function endpoint under: a value of
-/// the modelled `DomainName` ([`matches_the_modelled_domain_name`]) carrying this service's
-/// own label ([`ENDPOINT_DNS_LABEL`]), in a zone this emulator may announce a name of its own
-/// in rather than one AWS publishes its endpoints in.
+/// Whether `value` is a name this service gives a web function endpoint in a zone of its own:
+/// a value of the modelled `DomainName` form ([`matches_the_modelled_domain_name`]) carrying
+/// this service's own label ([`ENDPOINT_DNS_LABEL`]), in a zone this emulator may announce a
+/// name of its own in rather than one AWS publishes its endpoints in.
 ///
-/// The predicate a published `domainName` is held to — the half of the rule that can be
-/// decided from the value alone. The zone is any zone but AWS's own
+/// The predicate the PUBLISHED `domainName` is held to ([`super::Endpoint::domain_name`]) — the
+/// half of the rule that can be decided from the value alone. The zone is any zone but AWS's
+/// own
 /// (`service_common::data_plane_addressing::addresses_an_aws_endpoint`), because which zone
 /// this emulator announces in is the OPERATOR's ([`announced_zone`]): the loopback zone a
 /// resolver answers with the interface the core binds its listeners on, or the name an
@@ -194,10 +194,10 @@ pub fn is_a_published_endpoint_domain(value: &str) -> bool {
 /// names an interface the core binds its listeners on and whose port is a port a client dials.
 ///
 /// The predicate the address kept BESIDE the published name is held to
-/// ([`super::Endpoint::published_authority`], the core's own reading of the listener opened
-/// for the endpoint): that value is a `host:port`, which is what a client dials the endpoint's
-/// own socket by. The host is read through the tree's one reading of which hosts name the
-/// interface the core binds on
+/// ([`super::Endpoint::served_at`], the core's own reading of the listener opened for the
+/// endpoint): that value is a `host:port`, which is what a client of this emulator dials the
+/// endpoint's own socket by. The host is read through the tree's
+/// one reading of which hosts name the interface the core binds on
 /// (`service_common::data_plane_addressing::names_the_loopback_interface`).
 #[must_use]
 pub fn is_a_served_endpoint_address(value: &str) -> bool {
@@ -215,10 +215,11 @@ pub fn is_a_served_endpoint_address(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// RULE: the value a web function endpoint publishes as its `domainName` is a value of the
-    /// modelled `DomainName` — 4 to 256 characters of dot-separated lowercase labels ending in
-    /// an all-alphabetic one, with no port and no address literal — so an authority carrying a
-    /// port, an address literal, a single label or a character no label admits is not one.
+    /// RULE: the name a web function endpoint PUBLISHES is a name of the
+    /// modelled `DomainName` form — 4 to 256 characters of dot-separated lowercase labels
+    /// ending in an all-alphabetic one, with no port and no address literal — so an authority
+    /// carrying a port, an address literal, a single label or a character no label admits is
+    /// not one.
     ///
     /// The rows span what the reading generalises over: the address forms a core listener is
     /// published at (an IPv4 literal, a bracketed IPv6 one, the loopback name, a name under
@@ -259,13 +260,13 @@ mod tests {
         }
     }
 
-    /// RULE: the name composed for an endpoint is `<id>.lambda-web.<region>.<zone>` — a value
-    /// of the modelled `DomainName` whatever Region and zone it is written over, one name per
+    /// RULE: the name composed for an endpoint is `<id>.lambda-web.<region>.<zone>` — a name of
+    /// the modelled `DomainName` form whatever Region and zone it is written over, one name per
     /// endpoint, and the same name every time that endpoint's name is composed.
     ///
     /// The rows span what the composition generalises over: the zone an emulator announces
     /// names in (the loopback zone, a name of the operator's own), a Region label and a Region
-    /// spelled with a delimiter no label admits, and a zone far longer than the member admits.
+    /// spelled with a delimiter no label admits, and a zone far longer than the form admits.
     #[test]
     fn a_composed_endpoint_name_is_the_published_form() {
         let function_arn = "arn:aws:lambda:us-west-2:123456789012:web-function/orders";
@@ -314,7 +315,8 @@ mod tests {
         }
     }
 
-    /// RULE: the address kept beside the published name is one this emulator answers at — a
+    /// RULE: the address kept BESIDE the name a web function endpoint publishes is one this
+    /// emulator answers at — a
     /// host naming the interface the core binds on, and the port of the endpoint's own
     /// listener — so a value naming any other host, or no port at all, is not one.
     ///

@@ -336,8 +336,8 @@ async fn every_answer_is_given_at_the_status_its_own_census_states() {
     let answers_given = vec![
         Answer {
             case: "a gateway ARN this store holds no gateway under",
-            operation: "GetGateway",
-            source: "get_gateway.rs",
+            operation: "GetBandwidthRateLimitSchedule",
+            source: "get_bandwidth_rate_limit_schedule.rs",
             body: json!({ "GatewayArn": never_created_arn() }),
             shape: "ResourceNotFoundException",
         },

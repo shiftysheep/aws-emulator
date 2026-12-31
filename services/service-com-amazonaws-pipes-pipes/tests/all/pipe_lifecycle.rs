@@ -44,10 +44,10 @@ const OPTIONAL_CREATE_MEMBERS: &[&str] = &[
 ];
 
 /// The `SourceParameters` members whose source type this service POLLS a source of, each
-/// with the batch size a read reports where that source's parameters name none — read from
-/// the crate rather than restated here. Source: the source types
-/// `state::SOURCE_TYPE_MEMBERS` reports an effective batch size for, each under the one
-/// default this service polls every source with (`state::DEFAULT_BATCH_SIZE`).
+/// with the batch size a read reports where that source's parameters name none. Source: the
+/// source types `state::SOURCE_TYPE_MEMBERS` reports an effective batch size for, each under
+/// the number the pipes of these tables have in force (`state::effective_batch_size`), whose
+/// targets are all handed a whole batch per delivery.
 const POLLED_SOURCE_PARAMETERS: &[(&str, i64)] = &[
     ("SqsQueueParameters", DEFAULT_BATCH_SIZE),
     ("KinesisStreamParameters", DEFAULT_BATCH_SIZE),
@@ -57,8 +57,10 @@ const POLLED_SOURCE_PARAMETERS: &[(&str, i64)] = &[
 /// The batch size a read reports where a polled source's parameters name none, written out
 /// here rather than imported from the crate, so a row fails if the service's number changes:
 /// it is RECORDED (a read of a pipe whose configuration names no `BatchSize` reports ten
-/// records per batch, whichever of the polled source types it reads). The whole projection
-/// has its own table in `tests/all/pipe_reported_configuration.rs`.
+/// records per batch, whatever kind of source it polls, as long as its target is handed the
+/// batch). A pipe whose TARGET takes one event per delivery has one record per batch in force
+/// instead; the whole projection has its own table in
+/// `tests/all/pipe_reported_configuration.rs`.
 pub(crate) const DEFAULT_BATCH_SIZE: i64 = 10;
 
 /// One emulator holding only this service, reached exactly as the router reaches it.
@@ -114,9 +116,23 @@ pub(crate) async fn call_raw(
     body: Option<Value>,
     region: &str,
 ) -> http::Response<bytes::Bytes> {
-    let payload = body
-        .map(|value| serde_json::to_vec(&value).expect("serialize the request body"))
-        .unwrap_or_default();
+    let payload = body.map(|value| serde_json::to_string(&value).expect("serialize the body"));
+    call_raw_text(router, method, uri, payload.as_deref(), region).await
+}
+
+/// [`call_raw`] for a suite that states the request body as the TEXT the caller sends, so the
+/// ORDER its members are declared in is the suite's own rather than whatever order the JSON
+/// value type this workspace builds documents with iterates in (`serde_json::Map` keeps the
+/// declaration order only while something in the build resolves its additive `preserve_order`
+/// feature, which is the whole build's to resolve).
+pub(crate) async fn call_raw_text(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: Option<&str>,
+    region: &str,
+) -> http::Response<bytes::Bytes> {
+    let payload = body.unwrap_or_default().as_bytes().to_vec();
     let host = format!("pipes.{region}.amazonaws.com");
     let request = http::Request::builder()
         .method(method)
@@ -228,8 +244,7 @@ pub(crate) async fn describe(router: &MultiServiceRouter, name: &str) -> Reply {
 }
 
 /// `configured` as a read of the pipe REPORTS it: the parameters of a source this service
-/// POLLS carry the batch size in force (`POLLED_SOURCE_PARAMETERS`, one number for every
-/// source type) where the request named
+/// POLLS carry the batch size in force (`POLLED_SOURCE_PARAMETERS`) where the request named
 /// none, because a read reports the configuration the pipe is polled under and not a record
 /// of which members its create request mentioned.
 ///

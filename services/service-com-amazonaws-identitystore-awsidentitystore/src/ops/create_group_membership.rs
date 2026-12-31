@@ -185,6 +185,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.identity_store_id,
             ctx,
         );
+        // The id a request names the MEMBER by carries the constraints of the shape the
+        // modelled union's variant targets, which the boundary walk does not visit: a
+        // value outside them is a bad request rather than a member that is missing, and it
+        // is answered before any store or user is resolved
+        // (`crate::state::member_id_message`).
+        if let Some(message) = crate::state::member_id_message(&input.member_id, "memberId") {
+            return Err(CreateGroupMembershipErrorModeled::ValidationException(
+                crate::state::validation(message),
+            )
+            .into());
+        }
         // Who is creating this membership: recorded as its `CreatedBy`, which a later
         // `ListGroupMemberships` reports.
         let created_by = crate::state::caller_principal(&*self.engine, ctx);

@@ -220,7 +220,6 @@ impl Emulator {
             &mut job.scheduled_due_at,
             &mut job.in_progress_due_at,
             &mut job.completed_due_at,
-            &mut job.stopped_due_at,
         ] {
             if let Some(instant) = due.as_mut() {
                 *instant -= by;

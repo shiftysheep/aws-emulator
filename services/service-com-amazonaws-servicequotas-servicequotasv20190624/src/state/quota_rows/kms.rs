@@ -255,5 +255,21 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
         // larger key spec at a LOWER rate than its sourced RSA_3072 sibling (`L-AE57B391`),
         // so the figure is this row's own rather than the class's.
         kms_shared_data_key_pair_rate("RSA_4096", 1.0).code("L-FCE4492D"),
+        // The CUSTOM KEY STORE connection rate, one more row of the per-operation class,
+        // published under the code, for the operation and at the limit the recorded listing
+        // states for it.
+        kms_request_rate("ConnectCustomKeyStore", 5.0).code("L-705B9E79"),
+        // The DATA-KEY-PAIR rate of the ECC_NIST_EDWARDS25519 key spec, published under the
+        // code, for the key spec and at the limit the recorded listing states for it: a third
+        // row of the shared data-key-pair class ([`kms_shared_data_key_pair_rate`]), whose
+        // name parenthesises the spec and whose series joins it to the two operations the
+        // quota is shared by.
+        kms_shared_data_key_pair_rate("ECC_NIST_EDWARDS25519", 100.0).code("L-7851D255"),
+        // The ALIAS LISTING rate. The recording states this code's throttled operation but
+        // not its value. SOURCE for the 500: the "Request quotas for each AWS KMS API
+        // operation" table of the KMS Developer Guide's "Quotas" chapter, whose row for
+        // `ListAliases` — like the other key-listing operations' — publishes 500 requests per
+        // second.
+        kms_request_rate("ListAliases", 500.0).code("L-BF3F8F1D"),
     ]
 }

@@ -312,11 +312,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
             if !status_code_matcher_is_well_formed(status_code_matcher) {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "Invalid value '{status_code_matcher}' for statusCodeMatcher. It must be a \
-                     comma-separated list of HTTP status codes or ranges, and the first value of \
-                     a range must be less than the second"
-                )));
+                return Err(crate::state::status_code_matcher_refusal(
+                    status_code_matcher,
+                ));
             }
         }
 

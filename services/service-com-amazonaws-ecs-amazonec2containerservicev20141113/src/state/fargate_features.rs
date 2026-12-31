@@ -54,9 +54,16 @@ pub const FARGATE_SOURCE_PATH_UNSUPPORTED_MESSAGE: &str =
 /// capacity supports nothing for: the one sentence this API states for the class, naming the
 /// MEMBER at fault and nothing else of the request — the member is the one thing the caller
 /// has to take out.
+///
+/// The sentence itself is the one every launch type states that condition in
+/// ([`launch_type_unsupported_member_message`]), with Fargate as the launch type it names.
 pub fn fargate_unsupported_member_message(member: &str) -> String {
-    format!("Fargate compatible task definitions do not support {member}")
+    launch_type_unsupported_member_message(FARGATE_LAUNCH_TYPE_WORD, member)
 }
+
+/// The word that sentence names Fargate by, which is not the value `Compatibility` carries for it
+/// ([`LAUNCH_TYPE_FARGATE`]).
+const FARGATE_LAUNCH_TYPE_WORD: &str = "Fargate";
 
 /// ONE `linuxParameters` member a launch type provides nothing for: the member's name as the
 /// API spells it, and the reading that answers whether a container DECLARED it.

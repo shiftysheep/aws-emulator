@@ -1770,13 +1770,13 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
             // padding, so only a character outside the alphabet makes a value unreadable.
             "text carrying characters outside the token encoding",
             "not a token!".to_string(),
-            "decoding error; possible tampering detected".to_string(),
+            "invalid payload (no encryption schema version)".to_string(),
         ),
         (
-            "a token too short to carry an envelope id",
-            // base64 of the single byte 0x00, which is one byte short of an envelope id.
+            "a token too short to carry a schema version",
+            // base64 of the single byte 0x00, which is one byte short of a schema version.
             "AA==".to_string(),
-            "decoding error; possible tampering detected".to_string(),
+            "invalid payload (no encryption schema version)".to_string(),
         ),
         (
             "a token wrapped under an envelope schema this service does not issue",

@@ -125,7 +125,7 @@ async fn create_managed_function(
         &json!({
             "FunctionName": name,
             "Role": ROLE,
-            "Runtime": "python3.12",
+            "Runtime": "python3.13",
             "Handler": "index.handler",
             "Publish": publish,
             "Code": { "ZipFile": zip_file(&package_bytes(64)) },

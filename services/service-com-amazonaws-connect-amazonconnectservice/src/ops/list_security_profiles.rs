@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSecurityProfiles
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSecurityProfiles`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! The security profiles of one instance, as the summaries a page of them carries.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSecurityProfiles::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the profiles the addressed instance really holds — the managed ones it was
+//! provisioned with (`crate::state::DEFAULT_SECURITY_PROFILE_NAMES`) and every profile a
+//! caller created in it — projected off the SAME stored records `DescribeSecurityProfile`
+//! reports, so a summary and a read of one profile can never disagree. Reading changes
+//! nothing a later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +155,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSecurityProfiles` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSecurityProfilesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSecurityProfiles"))
+        let _ = ctx;
+        // The path label is checked BEFORE any state is resolved: a label this service could
+        // never have minted names no instance that could exist, so it is answered as the
+        // client-input fault it is (`InvalidParameterException`, HTTP 400) rather than as a
+        // resource that is missing — the order `DescribeSecurityProfile` resolves its labels
+        // in too.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(ListSecurityProfilesErrorModeled::InvalidParameterException(
+                crate::state::invalid_parameter("InstanceId"),
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListSecurityProfilesErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+
+        // A cursor this service never issued names no position in the scan, so it is refused
+        // as the parameter this operation cannot act on rather than read as a restart from the
+        // beginning: the modelled `InvalidParameterException` (HTTP 400) in the one sentence
+        // every paginated operation of this service states for that cause.
+        let cursor = match input.next_token.as_deref() {
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListSecurityProfilesErrorModeled::InvalidParameterException(
+                    crate::state::invalid_next_token(),
+                )
+            })?),
+            None => None,
+        };
+
+        let store = state.lock();
+        // The instance is the CONTAINER the profiles live in, so one this account does not
+        // hold is refused with the service's fixed not-found sentence
+        // (`crate::state::resource_not_found`) rather than answered with an empty page.
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            ListSecurityProfilesErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        // One entry per security profile the instance really holds — the managed ones it was
+        // provisioned with and every one a caller created — projected off the SAME stored
+        // record `DescribeSecurityProfile` reports and keyed by the profile id the page is cut
+        // in ascending order of.
+        let entries: Vec<(String, SecurityProfileSummary)> = instance
+            .security_profiles
+            .iter()
+            .map(|(id, profile)| (id.clone(), profile.to_summary()))
+            .collect();
+        drop(store);
+
+        let (summaries, next_token) = crate::state::paginate(
+            entries,
+            cursor.as_deref(),
+            input.max_results,
+            crate::state::LIST_SECURITY_PROFILES_DEFAULT_PAGE_SIZE,
+        );
+
+        Ok(ListSecurityProfilesOutput {
+            security_profile_summary_list: Some(summaries),
+            next_token,
+        })
     }
 }

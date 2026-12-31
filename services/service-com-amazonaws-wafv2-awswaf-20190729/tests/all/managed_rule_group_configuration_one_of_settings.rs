@@ -62,9 +62,9 @@ const FIELD_BEDROCK_GUARDRAILS: &str = "BEDROCK_GUARDRAILS";
 const PARAMETER_BEDROCK_GUARDRAILS: &str = "BedrockGuardrails";
 
 /// The `ErrorReason` WAF carries for a one-of that names none of its alternatives or
-/// several, as the recorded refusals of that class word it.
-const EXACTLY_ONE_REASON: &str =
-    "You have used none or multiple values for a field that requires exactly one value.";
+/// several, as the recorded refusals of that class word it: the token for the
+/// condition, which is how WAF words this reason.
+const EXACTLY_ONE_REASON: &str = "EXACTLY_ONE_CONDITION_REQUIRED";
 
 /// The error code every refused row answers.
 const INVALID_PARAMETER: &str = "WAFInvalidParameterException";

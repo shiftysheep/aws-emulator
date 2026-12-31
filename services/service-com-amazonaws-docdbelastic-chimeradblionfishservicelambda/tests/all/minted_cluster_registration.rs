@@ -365,8 +365,29 @@ async fn the_name_a_minted_cluster_holds_is_taken_against_either_mint() {
 async fn deleting_a_minted_cluster_frees_every_collection_it_occupied() {
     // The undo side of the same set, for each call that minted the cluster: the record is
     // gone, so a read is answered 404, and the name is free again for a mint of either kind
-    // — which is then registered just as the first one was, with an endpoint of its own.
+    // — which is then registered just as the first one was, with a socket of its own.
     let emulator = Emulator::new();
+    // A cluster that stays LIVE for the whole test, as the witness every re-mint's socket is
+    // told apart from. A socket of its own is asserted against a port that is still OPEN,
+    // never against the freed port of a cluster this test deleted: a deleted cluster's
+    // listener is closed and its ephemeral port goes back to the host, which is free to hand
+    // the very same number to the next bind, so comparing against it would assert on the
+    // host's port allocation rather than on this service's socket map.
+    let witness_case = "the cluster that stays live".to_string();
+    let (status, witness) = mint(
+        &emulator,
+        &witness_case,
+        Mint::Create,
+        "livewitness",
+        "w",
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {witness_case:?}: the witness cluster must be created, got {status} with {witness}"
+    );
+    let witness_endpoint = member(&witness_case, &witness, "clusterEndpoint");
+
     for (index, kind) in MINTS.iter().enumerate() {
         let case = format!("{} minted the deleted cluster", kind.operation());
         let name = format!("recycled{index}");
@@ -376,7 +397,6 @@ async fn deleting_a_minted_cluster_frees_every_collection_it_occupied() {
             "case {case:?}: the mint must answer 200, got {status} with {minted}"
         );
         let cluster_arn = member(&case, &minted, "clusterArn");
-        let endpoint = member(&case, &minted, "clusterEndpoint");
 
         let path = format!("/cluster/{}", label(&cluster_arn));
         let (status, body) = emulator.call("DELETE", &path, None).await;
@@ -396,11 +416,25 @@ async fn deleting_a_minted_cluster_frees_every_collection_it_occupied() {
             "case {case:?}: the freed name must be available again, got {status} with {reminted}"
         );
         let reminted_endpoint = member(&case, &reminted, "clusterEndpoint");
+        // A socket of its OWN: no two clusters this emulator holds open at once answer at one
+        // address, so the re-mint's endpoint is not the live witness's.
         assert_ne!(
-            reminted_endpoint, endpoint,
-            "case {case:?}: expected the new cluster to publish an endpoint of its own, got \
-             {reminted_endpoint} again"
+            reminted_endpoint, witness_endpoint,
+            "case {case:?}: expected the new cluster to publish an endpoint of its own, got the \
+             live witness's {witness_endpoint} again"
         );
         assert_endpoint_is_open(&emulator, &case, &reminted_endpoint).await;
+        // And that address belongs to the NEW record: its own reader publishes it, so the
+        // socket map entry was written for the cluster the re-mint minted.
+        let read = get_cluster(&emulator, &case, &member(&case, &reminted, "clusterArn")).await;
+        assert_eq!(
+            read["clusterEndpoint"].as_str(),
+            Some(reminted_endpoint.as_str()),
+            "case {case:?}: expected the re-minted cluster to read back at {reminted_endpoint}, \
+             got {read}"
+        );
+        // The witness is untouched by either the delete or the re-mint, so one cluster's
+        // lifecycle frees and takes only its own entries.
+        assert_endpoint_is_open(&emulator, &witness_case, &witness_endpoint).await;
     }
 }

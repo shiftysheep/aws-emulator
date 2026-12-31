@@ -330,14 +330,14 @@ const PUBLISHED_ORIGIN_REQUEST_POLICIES: &[(&str, &str, &str)] = &[
         "allViewer",
     ),
     (
-        "33f36d7e-f396-46d9-90e0-52428a34d9dc",
-        "Managed-AllViewerAndCloudFrontHeaders-2022-06",
-        "allViewerAndWhitelistCloudFront",
-    ),
-    (
         "775133bc-15f2-49f9-abea-afb2e0bf67d2",
         "Managed-Elemental-MediaTailor-PersonalizedManifests",
         "whitelist",
+    ),
+    (
+        "33f36d7e-f396-46d9-90e0-52428a34d9dc",
+        "Managed-AllViewerAndCloudFrontHeaders-2022-06",
+        "allViewerAndWhitelistCloudFront",
     ),
     (
         "b689b0a8-53d0-40ab-baf2-68738e2966ac",

@@ -32,11 +32,6 @@ const TRUSTED_ADVISOR_STATUS_VALUES: [&str; 2] = ["ENABLED", "DISABLED"];
 /// from `smithy_query(query="shape", shape="DefinitionType")`.
 const DEFINITION_TYPE_VALUES: [&str; 2] = ["WORKLOAD_METADATA", "APP_REGISTRY"];
 
-/// The mode a discovery configuration that named none identifies resources by: the
-/// workload's own metadata, which needs nothing else set up, where `APP_REGISTRY`
-/// discovers through applications the workload has first to be associated with.
-const DEFAULT_DEFINITION_TYPE: &str = "WORKLOAD_METADATA";
-
 /// The `WorkloadIssueManagementStatus` value set, from
 /// `smithy_query(query="shape", shape="WorkloadIssueManagementStatus")`.
 const ISSUE_MANAGEMENT_STATUS_VALUES: [&str; 3] = ["ENABLED", "DISABLED", "INHERIT"];
@@ -304,12 +299,10 @@ async fn a_created_workload_reports_the_discovery_configuration_it_was_created_w
                 .and_then(|workload| workload.get("DiscoveryConfig"))
                 .cloned()
                 .unwrap_or(Value::Null);
-            // A configured workload identifies its resources by some mode, so the one a
-            // create that named none reports is the service's default.
-            let mut expected = config.clone();
-            if definition.is_none() {
-                expected["WorkloadResourceDefinition"] = json!([DEFAULT_DEFINITION_TYPE]);
-            }
+            // The configuration reported back is the one the create supplied, member for
+            // member: a mode the create named none of is not reported at all, the member
+            // being neither required nor defaulted.
+            let expected = config.clone();
             assert_eq!(
                 reported, expected,
                 "case {case:?}: expected the workload to report the discovery configuration it \

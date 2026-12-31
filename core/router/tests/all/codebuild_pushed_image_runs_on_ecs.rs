@@ -669,9 +669,14 @@ async fn a_builds_pushed_image_walks_the_build_phases_and_then_runs_on_ecs() {
                 panic!("case {case:?}: CloudWatch Logs must hold the stream {group}/{stream}")
             });
         assert!(
-            messages
-                .iter()
-                .any(|message| message == "Phase complete: BUILD State: SUCCEEDED"),
+            messages.iter().any(|message| {
+                // The runner's own lines are framed `[Container] <date> <time> <text>` and
+                // delivered as the lines they are, so the line is read off the event.
+                message
+                    .strip_suffix('\n')
+                    .unwrap_or(message)
+                    .ends_with("Phase complete: BUILD State: SUCCEEDED")
+            }),
             "case {case:?}: the build's log carries how its BUILD phase ended, got {messages:?}"
         );
 

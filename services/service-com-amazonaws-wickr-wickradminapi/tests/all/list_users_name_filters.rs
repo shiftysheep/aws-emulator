@@ -26,6 +26,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_wickr_wickradminapi::state::DEFAULT_SECURITY_GROUP_ID;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `ValidationError` (`@httpError 422`).
@@ -125,13 +126,13 @@ async fn network_with_users(router: &MultiServiceRouter) -> String {
                     "username": "ada@example.com",
                     "firstName": "Ada",
                     "lastName": "Lovelace",
-                    "securityGroupIds": ["0"],
+                    "securityGroupIds": [DEFAULT_SECURITY_GROUP_ID],
                 },
                 {
                     "username": "grace@example.com",
                     "firstName": "Grace",
                     "lastName": "Hopper",
-                    "securityGroupIds": ["0"],
+                    "securityGroupIds": [DEFAULT_SECURITY_GROUP_ID],
                 },
             ],
         })),

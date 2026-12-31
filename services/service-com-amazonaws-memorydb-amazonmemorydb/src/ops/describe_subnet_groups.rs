@@ -183,44 +183,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // THE IDENTIFIER'S RULE FIRST, when the request named a group at all: a value no
+        // subnet-group name can ever be is refused as the parameter VALUE it is, in the
+        // one sentence every name of this kind is refused by, rather than reported as a
+        // group that happens to be missing.
+        if let Some(message) = input.subnet_group_name.as_deref().and_then(|name| {
+            crate::state::resource_name_rejection(crate::state::ResourceKind::SubnetGroup, name)
+        }) {
+            return Err(
+                DescribeSubnetGroupsErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
         // A subnet-group name is a case-insensitive identifier, so the name this request
         // asks about is folded exactly as the store is keyed.
         let subnet_group_name = input.subnet_group_name.as_deref().map(crate::state::fold_name);
         let region = crate::state::request_region(ctx);
-        let mut state = state.lock();
-        // The writes a describe makes, neither of them asked for by this caller: the
-        // status transitions the clock already owed the stored clusters and ACLs at this
-        // instant, and the resources the account ALREADY HAD before any call, which this
-        // store materialises on first touch because the engine hands every service an
-        // empty one.
-        state.settle(std::time::Instant::now());
-        state.ensure_builtins(&region);
+        let entries: Vec<(String, crate::state::StoredSubnetGroup)> = {
+            let mut state = state.lock();
+            // The writes a describe makes, neither of them asked for by this caller: the
+            // status transitions the clock already owed the stored clusters and ACLs at this
+            // instant, and the resources the account ALREADY HAD before any call, which this
+            // store materialises on first touch because the engine hands every service an
+            // empty one.
+            state.settle(std::time::Instant::now());
+            state.ensure_builtins(&region);
 
-        let entries: Vec<(String, SubnetGroup)> = match subnet_group_name.as_deref() {
-            Some(name) => {
-                let Some(group) = state.subnet_groups.get(name) else {
-                    return Err(
-                        DescribeSubnetGroupsErrorModeled::SubnetGroupNotFoundFault(
-                            SubnetGroupNotFoundFault {
-                                message: Some(crate::state::not_found_message(
-                                    crate::state::ResourceKind::SubnetGroup,
-                                    name,
-                                )),
-                            },
-                        )
-                        .into(),
-                    );
-                };
-                vec![(group.name.clone(), group.to_api())]
+            match subnet_group_name.as_deref() {
+                Some(name) => {
+                    let Some(group) = state.subnet_groups.get(name) else {
+                        return Err(
+                            DescribeSubnetGroupsErrorModeled::SubnetGroupNotFoundFault(
+                                SubnetGroupNotFoundFault {
+                                    message: Some(crate::state::not_found_message(
+                                        crate::state::ResourceKind::SubnetGroup,
+                                        name,
+                                    )),
+                                },
+                            )
+                            .into(),
+                        );
+                    };
+                    vec![(group.name.clone(), group.clone())]
+                }
+                None => state
+                    .subnet_groups
+                    .values()
+                    .map(|group| (group.name.clone(), group.clone()))
+                    .collect(),
             }
-            None => state
-                .subnet_groups
-                .values()
-                .map(|group| (group.name.clone(), group.to_api()))
-                .collect(),
         };
 
-        let (subnet_groups, next_token) = crate::state::paginate(
+        let (page, next_token) = crate::state::paginate(
             entries,
             crate::state::page_limit(input.max_results),
             input.next_token.as_deref(),
@@ -236,6 +254,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         })?;
+        // WHICH NETWORK TYPES the groups of this page can carry, refreshed against the service
+        // that owns their subnets before they are reported: a block associated with a subnet —
+        // or let go of again — after the group naming it was written changes what a cluster
+        // deployed in that group can be addressed as, and this member reports what the subnets
+        // carry rather than what they carried when the group was stored. ONE read for the whole
+        // page, made with NO guard held, and nothing is written back: the refreshed types are
+        // what this answer reports, and the next caller reads the owner's record just the same.
+        let subnet_ids: Vec<String> = page
+            .iter()
+            .flat_map(|group| group.subnets.iter())
+            .map(|subnet| subnet.identifier.clone())
+            .collect();
+        let current = crate::state::subnet_placement::current_subnet_network_types(
+            ctx,
+            &region,
+            &subnet_ids,
+        )
+        .await;
+        let subnet_groups: Vec<SubnetGroup> = page
+            .into_iter()
+            .map(|group| {
+                crate::state::StoredSubnetGroup {
+                    subnets: crate::state::addressed_now(&group.subnets, &current),
+                    ..group
+                }
+                .to_api()
+            })
+            .collect();
         Ok(DescribeSubnetGroupsOutput {
             subnet_groups: Some(subnet_groups),
             next_token,

@@ -343,6 +343,17 @@ pub struct StoredStack {
     /// status is not owed while one is unfinished ([`Self::settle`]), exactly as it is not
     /// while a resource-signal wait is unsatisfied. Empty for every other operation.
     pub rolling_updates: Vec<rolling_update::RollingUpdate>,
+    /// What the `UpdatePolicy` of each Auto Scaling group of the template IN FORCE states about
+    /// the replacement of that group's instances ([`group_update_policy`]).
+    ///
+    /// Part of the stack's own configuration record, restored with it when a failed update is
+    /// rolled back ([`StackConfiguration`]), because a ROLLBACK deploys the stack's RECORDS and
+    /// a record carries no resource attribute: the refresh a put-back of a group starts is the
+    /// one the template being put back declares, so what the rolled-back revision stated has to
+    /// be the policy in force again. Written where the template is deployed
+    /// ([`Self::deploy_template`]); the deployment IN FLIGHT has its own, which is what the walk
+    /// is given while it runs ([`provisioning::group_updates_in_flight`]).
+    pub group_update_policies: Vec<group_update_policy::DeclaredGroupUpdate>,
     /// The Auto Scaling groups — by the name that service addresses each by, which is the
     /// group's physical id — whose `Launch` process this service has SUSPENDED so that a batch
     /// of a rolling update takes its instances out of service before their replacements are
@@ -3636,6 +3647,7 @@ impl StoredStack {
     /// ([`StackConfiguration`]).
     pub fn configuration(&self) -> StackConfiguration {
         StackConfiguration {
+            group_update_policies: self.group_update_policies.clone(),
             template_body: self.template_body.clone(),
             template_description: self.template_description.clone(),
             processed_template: self.processed_template.clone(),
@@ -3664,6 +3676,7 @@ impl StoredStack {
     /// Put a configuration back on the stack: the whole revision, so every member a client
     /// reads back reports the one that is really deployed.
     fn restore_configuration(&mut self, configuration: StackConfiguration) {
+        self.group_update_policies = configuration.group_update_policies;
         self.template_body = configuration.template_body;
         self.template_description = configuration.template_description;
         self.processed_template = configuration.processed_template;
@@ -4066,6 +4079,14 @@ impl StoredStack {
             // where each value of a resolved declaration came from
             // ([`provisioning::StackProvenance::declarations`]).
             declarations: provisioning::declarations_in_flight(self),
+            // ...and which of that deployment's Lambda aliases hand their traffic shift to a
+            // CodeDeploy deployment, which is what says how an alias's update is carried out at
+            // all ([`provisioning::StackProvenance::alias_updates`]).
+            alias_updates: provisioning::alias_updates_in_flight(self),
+            // ...and which of its Auto Scaling groups ask the update of the group to start an
+            // instance refresh, which is what a changed group owes beside its own
+            // configuration change ([`provisioning::StackProvenance::group_updates`]).
+            group_updates: provisioning::group_updates_in_flight(self),
             // A deployment that puts back what this stack already published withdraws no
             // export, so there is no pre-condition on publishing its exports for the walk to
             // ask; the operation deploying a CHANGED template installs one

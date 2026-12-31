@@ -406,15 +406,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let added = statement.to_json();
         policy.add_statement(statement);
 
-        // The quota is applied to the size the policy-size ACCOUNTING measures, which is
-        // the figure the refusal states — not the length of the document a read gives
-        // back (`crate::state::PolicyRecord::measured_size`).
-        let size = policy.measured_size();
-        if size > crate::state::MAX_POLICY_SIZE_BYTES {
+        // The quota is applied to the POLICY DOCUMENT this grant would leave stored, so
+        // statements are admitted up to the limit on that document and only the one that
+        // pushes it past the quota is refused. The figure the refusal STATES is the
+        // policy-size accounting's own measure, which counts a cost beyond that document
+        // (`crate::state::PolicyRecord::measured_size`).
+        if policy.exceeds_the_policy_quota() {
             return Err(AddPermissionErrorModeled::PolicyLengthExceededException(
                 PolicyLengthExceededException {
                     r#type: None,
-                    message: Some(crate::state::policy_length_exceeded_message(size)),
+                    message: Some(crate::state::policy_length_exceeded_message(
+                        policy.measured_size(),
+                    )),
                 },
             )
             .into());

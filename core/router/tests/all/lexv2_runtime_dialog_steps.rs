@@ -416,9 +416,9 @@ def handler(event, context):
 
 /// RULE 1 and 2: the values heard for a multi-valued slot are held as a `List` carrying them,
 /// whatever their number, while a single-valued slot of the same intent holds the one value it
-/// may hold in `value` under the shape `Scalar` — in the turn's own session state and in the
-/// event the code hook is handed; and a `List` a function returns for a single-valued slot is
-/// kept as that one value.
+/// may hold in `value` — reported as that value alone, and named `Scalar` in the event the code
+/// hook is handed; and a `List` a function returns for a single-valued slot is kept as that one
+/// value.
 #[tokio::test]
 async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
     let router = build_router();
@@ -549,8 +549,8 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
 
         // And what the TURN reports for the same two slots, read back through the session the
         // turn left behind: the hook answered the single-valued slot with a List, and what the
-        // bot authored for it is one value, so one value — carried in `value` under the shape
-        // `Scalar` and with no `values` list — is what it holds.
+        // bot authored for it is one value, so one value — carried in `value` alone, with no
+        // shape sending a reader elsewhere and no `values` list — is what it holds.
         let read = dispatch(&router, "GET", &fixture.session_path(&session), "").await;
         assert_eq!(
             read.status, 200,
@@ -565,9 +565,9 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
                     base["shape"].clone(),
                     base["values"].clone(),
                 ),
-                (Some("rowboat"), json!("Scalar"), Value::Null),
+                (Some("rowboat"), Value::Null, Value::Null),
                 "case {case:?} at {door}: a List reply for a single-valued slot keeps the one \
-                 value, got {base}"
+                 value, reported as that value alone, got {base}"
             );
             let toppings = slot(state, "Toppings");
             let held: Vec<&str> = toppings["values"]

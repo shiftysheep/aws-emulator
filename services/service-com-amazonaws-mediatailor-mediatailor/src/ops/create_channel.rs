@@ -94,7 +94,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{request_region, tag_set_violation, ChannelRecord};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -135,12 +135,6 @@ impl From<CreateChannelErrorModeled> for CreateChannelError {
     }
 }
 
-/// The playback mode whose schedule plays its programs once, back to back.
-/// `FillerSlate` is the slate that fills the gaps between those programs, and
-/// this operation's own documentation states it is required for this mode: "You
-/// must configure filler slate if your channel uses the LINEAR PlaybackMode."
-const PLAYBACK_MODE_LINEAR: &str = "LINEAR";
-
 /// How this service states that the requested channel name is already in use.
 ///
 /// The service words this refusal as one fixed sentence: it reports the class of
@@ -156,76 +150,17 @@ const CHANNEL_ALREADY_EXISTS_MESSAGE: &str =
 /// Why the channel this request would store cannot be held, or `None` when it
 /// can.
 ///
-/// One stored channel must not be unbounded in the size a caller chooses for
-/// it, so the caller-sized lists are held to the bounds in [`crate::state`];
-/// the member that carries documented bounds is held to those; and a manifest
-/// name, which is bound into every playback URL this channel reports, has to
-/// address one output of one channel. Members the model constrains itself (the
-/// `PlaybackMode` and `Tier` enums, the required members) are already refused by
-/// the boundary validator before this runs.
+/// The rule is one channel record's, not one operation's, so it lives in
+/// [`crate::state::stored_channel_violation`] and `UpdateChannel` is held to the
+/// same one; this is the create request's members read into it.
 fn stored_channel_violation(input: &CreateChannelInput) -> Option<String> {
-    if input.outputs.len() > crate::state::MAX_OUTPUTS_PER_CHANNEL {
-        return Some(format!(
-            "a channel carries at most {} outputs, and this request carries {}",
-            crate::state::MAX_OUTPUTS_PER_CHANNEL,
-            input.outputs.len()
-        ));
-    }
-    let mut manifest_names: BTreeSet<&str> = BTreeSet::new();
-    for output in &input.outputs {
-        if output.manifest_name.is_empty() || output.manifest_name.contains('/') {
-            return Some(format!(
-                "ManifestName must be a non-empty name that contains no '/': {}",
-                output.manifest_name
-            ));
-        }
-        if !manifest_names.insert(output.manifest_name.as_str()) {
-            return Some(format!(
-                "each output of a channel has its own ManifestName, and {} names more than one",
-                output.manifest_name
-            ));
-        }
-        let markup_types = output
-            .hls_playlist_settings
-            .as_ref()
-            .and_then(|settings| settings.ad_markup_type.as_ref())
-            .map_or(0, Vec::len);
-        if markup_types > crate::state::MAX_AD_MARKUP_TYPES_PER_PLAYLIST {
-            return Some(format!(
-                "an HLS playlist names at most {} ad-markup types, and the one of output {} names {markup_types}",
-                crate::state::MAX_AD_MARKUP_TYPES_PER_PLAYLIST,
-                output.manifest_name
-            ));
-        }
-    }
-    if let Some(audiences) = input.audiences.as_ref() {
-        if audiences.len() > crate::state::MAX_AUDIENCES_PER_CHANNEL {
-            return Some(format!(
-                "a channel carries at most {} audiences, and this request carries {}",
-                crate::state::MAX_AUDIENCES_PER_CHANNEL,
-                audiences.len()
-            ));
-        }
-    }
-    if let Some(time_shift) = input.time_shift_configuration.as_ref() {
-        let delay = time_shift.max_time_delay_seconds;
-        if !(crate::state::MIN_TIME_SHIFT_DELAY_SECONDS
-            ..=crate::state::MAX_TIME_SHIFT_DELAY_SECONDS)
-            .contains(&delay)
-        {
-            return Some(format!(
-                "MaxTimeDelaySeconds is between {} and {} seconds: {delay}",
-                crate::state::MIN_TIME_SHIFT_DELAY_SECONDS,
-                crate::state::MAX_TIME_SHIFT_DELAY_SECONDS
-            ));
-        }
-    }
-    if input.playback_mode == PLAYBACK_MODE_LINEAR && input.filler_slate.is_none() {
-        return Some(format!(
-            "FillerSlate is required for a channel using the {PLAYBACK_MODE_LINEAR} PlaybackMode"
-        ));
-    }
-    None
+    crate::state::stored_channel_violation(
+        &input.outputs,
+        input.audiences.as_ref(),
+        input.time_shift_configuration.as_ref(),
+        &input.playback_mode,
+        input.filler_slate.as_ref(),
+    )
 }
 
 /// The `CreateChannel` operation.
@@ -332,29 +267,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Each request output is stored as the output the reads REPORT: the
         // members the request carried, plus the playback URLs this service
         // derives for it.
-        let outputs: Vec<ResponseOutputItem> = input
-            .outputs
-            .iter()
-            .map(|output| {
-                let (playback_url, dual_stack_playback_url) =
-                    hosts.output_urls(&input.channel_name, output);
-                ResponseOutputItem {
-                    dash_playlist_settings: output.dash_playlist_settings.clone(),
-                    // An HLS output advertises an ad-markup type whether or not
-                    // the request named one.
-                    hls_playlist_settings: crate::state::stored_hls_playlist_settings(
-                        output.hls_playlist_settings.as_ref(),
-                    ),
-                    manifest_name: output.manifest_name.clone(),
-                    playback_url,
-                    dual_stack_playback_url: Some(dual_stack_playback_url),
-                    source_group: output.source_group.clone(),
-                }
-            })
-            .collect();
+        let outputs = crate::state::stored_channel_outputs(&hosts, &input.channel_name, &input.outputs);
         // A channel is created at one instant, and nothing has modified it
         // since, so both of its timestamps are that instant.
-        let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
+        let now = crate::state::now();
 
         let mut store = state.lock();
 

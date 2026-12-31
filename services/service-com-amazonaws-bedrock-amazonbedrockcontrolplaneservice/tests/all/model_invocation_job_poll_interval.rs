@@ -18,7 +18,7 @@
 //! objects under `outputDataConfig.s3OutputDataConfig.s3Uri`, for the very read that first
 //! reports it; and `StopModelInvocationJob`
 //! (`POST /model-invocation-job/{jobIdentifier}/stop`) on a job the elapsed time has not
-//! finished winds it down to `Stopping` and then the terminal `Stopped`.
+//! finished winds it down to the terminal `Stopped` inside the call that accepts it.
 //!
 //! The rows differ along what the rule generalises over: the INTERVAL between the client's
 //! reads — from a tenth of a second to an hour, four orders of magnitude, including intervals
@@ -38,16 +38,12 @@
 use std::time::Duration;
 
 use serde_json::Value;
-use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 
 use crate::model_invocation_job_execution::{
     completed_at, count, emulator, given_bucket, given_input_object, in_progress_at, job_id,
     llama_input, read_job, record, scheduled_at, submit, validating_at, Emulator, BUCKET,
 };
 use crate::support::{label, Reply};
-
-/// How long after a stop was accepted the job is owed its move to `Stopped`.
-const STOPPED_AFTER: Duration = bedrock::state::MODEL_INVOCATION_JOB_STOPPED_AFTER;
 
 /// The whole wall clock a job nobody stops takes from its submission to its terminal status,
 /// read off the shared harness so this suite cannot drift from the others when a span changes.
@@ -66,7 +62,6 @@ const VALIDATING: &str = "Validating";
 const SCHEDULED: &str = "Scheduled";
 const IN_PROGRESS: &str = "InProgress";
 const COMPLETED: &str = "Completed";
-const STOPPING: &str = "Stopping";
 const STOPPED: &str = "Stopped";
 
 /// The whole progression an unstopped job walks, in the order the `status` member's
@@ -389,20 +384,12 @@ async fn a_stop_winds_down_the_job_the_elapsed_time_has_not_finished() {
             );
 
             // The stop landed on a job that had not finished, so the caller observes the
-            // transient status and then the terminal one the stop owes.
-            let stopping = read_job(&emu, &arn).await;
-            assert_eq!(
-                status_of(&case, &stopping),
-                STOPPING,
-                "case {case:?}: the stopped job must be winding down, got {:?}",
-                stopping.body
-            );
-            emu.age_job(&arn, STOPPED_AFTER);
+            // terminal status the stop itself carried it to.
             let done = read_job(&emu, &arn).await;
             assert_eq!(
                 status_of(&case, &done),
                 STOPPED,
-                "case {case:?}: the stop must settle on {STOPPED}, got {:?}",
+                "case {case:?}: the stop must settle the job on {STOPPED}, got {:?}",
                 done.body
             );
             assert!(

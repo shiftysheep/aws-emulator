@@ -258,6 +258,10 @@ pub(super) async fn delete_pass(
                         physical_resource_id: resource.physical_resource_id.clone(),
                         reported_state: state,
                         provider_request,
+                        // Nothing of a DELETE is carried out as an operation of the owning
+                        // service's own: what ends this wait is that service no longer holding
+                        // the resource ([`Stabilising::awaited_operation`]).
+                        awaited_operation: None,
                     });
                     // ...and the resource is STILL THERE until that answer comes, so
                     // everything it depends on is left alone exactly as a refusal leaves it:

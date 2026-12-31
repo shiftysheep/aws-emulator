@@ -212,6 +212,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
             None => None,
         };
+        // THE IDENTIFIERS' RULE FIRST: each name this request selects by is held to the
+        // rule every name of its kind is held to, so a value no name of that kind can
+        // ever be is refused as the parameter VALUE it is rather than selecting nothing.
+        if let Some(message) = input
+            .snapshot_name
+            .as_deref()
+            .and_then(|name| {
+                crate::state::resource_name_rejection(crate::state::ResourceKind::Snapshot, name)
+            })
+            .or_else(|| {
+                input.cluster_name.as_deref().and_then(|name| {
+                    crate::state::resource_name_rejection(
+                        crate::state::ResourceKind::Cluster,
+                        name,
+                    )
+                })
+            })
+        {
+            return Err(DescribeSnapshotsErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // Both names are case-insensitive identifiers, so each is folded exactly as the
         // store it selects over is keyed.
         let snapshot_name = input.snapshot_name.as_deref().map(crate::state::fold_name);

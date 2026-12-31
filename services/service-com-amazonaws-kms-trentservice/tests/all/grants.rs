@@ -37,9 +37,9 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    assert_empty, b64, create_alias, create_key, describe, enabled_key, failure, iam_user,
-    is_lower_hex, ok, ok_as, principal, refused_as, router, router_holding_roles,
-    router_with_identity_services, text,
+    assert_empty, b64, call, create_alias, create_key, describe, enabled_key, error_code,
+    error_message, failure, iam_user, is_lower_hex, ok, ok_as, principal, refused_as, router,
+    router_holding_roles, router_with_identity_services, text, REGION,
 };
 
 /// The length of a grant id: KMS gives a grant 64 lowercase hexadecimal characters.
@@ -626,6 +626,14 @@ struct OperationCase {
     operations: &'static [&'static str],
     /// `true` when the key supports every operation in the row.
     supported: bool,
+    /// The whole `message` the refusal carries, for a row the key does not support: the
+    /// operations the request asked for that this key does not support, the kind of key and
+    /// the usage it carries — all read from the request and the key — and then the
+    /// operations that ARE valid for a key of that kind and usage, which is fixed text for
+    /// that class of key. Written out rather than derived, because this listing is the
+    /// contract a client reads to learn which operations it may ask for. Empty for a
+    /// supported row, which earns no refusal.
+    message: &'static str,
 }
 
 /// Which `GrantOperation` values each kind of key supports.
@@ -644,6 +652,7 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "ENCRYPT_DECRYPT",
         operations: &["Encrypt", "Decrypt", "ReEncryptFrom", "ReEncryptTo"],
         supported: true,
+        message: "",
     },
     OperationCase {
         case: "a symmetric encryption key generates data keys",
@@ -651,6 +660,7 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "ENCRYPT_DECRYPT",
         operations: &["GenerateDataKey", "GenerateDataKeyWithoutPlaintext"],
         supported: true,
+        message: "",
     },
     OperationCase {
         case: "a symmetric encryption key does not sign",
@@ -658,6 +668,11 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "ENCRYPT_DECRYPT",
         operations: &["Sign"],
         supported: false,
+        message: "Operations [Sign] are not supported when creating a grant for a symmetric \
+                  KMS key with key usage ENCRYPT_DECRYPT. Valid operations are [CreateGrant, \
+                  RetireGrant, DescribeKey, Decrypt, Encrypt, ReEncryptFrom, ReEncryptTo, \
+                  GenerateDataKey, GenerateDataKeyWithoutPlaintext, GenerateDataKeyPair, \
+                  GenerateDataKeyPairWithoutPlaintext]",
     },
     OperationCase {
         case: "a symmetric encryption key has no public half",
@@ -665,6 +680,11 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "ENCRYPT_DECRYPT",
         operations: &["GetPublicKey"],
         supported: false,
+        message: "Operations [GetPublicKey] are not supported when creating a grant for a \
+                  symmetric KMS key with key usage ENCRYPT_DECRYPT. Valid operations are \
+                  [CreateGrant, RetireGrant, DescribeKey, Decrypt, Encrypt, ReEncryptFrom, \
+                  ReEncryptTo, GenerateDataKey, GenerateDataKeyWithoutPlaintext, \
+                  GenerateDataKeyPair, GenerateDataKeyPairWithoutPlaintext]",
     },
     OperationCase {
         case: "one unsupported operation among supported ones is still refused",
@@ -672,6 +692,13 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "ENCRYPT_DECRYPT",
         operations: &["Encrypt", "GenerateMac", "Decrypt"],
         supported: false,
+        // The refusal names the operations the key does not support and no other: the two
+        // it does support are not in the list.
+        message: "Operations [GenerateMac] are not supported when creating a grant for a \
+                  symmetric KMS key with key usage ENCRYPT_DECRYPT. Valid operations are \
+                  [CreateGrant, RetireGrant, DescribeKey, Decrypt, Encrypt, ReEncryptFrom, \
+                  ReEncryptTo, GenerateDataKey, GenerateDataKeyWithoutPlaintext, \
+                  GenerateDataKeyPair, GenerateDataKeyPairWithoutPlaintext]",
     },
     OperationCase {
         case: "an asymmetric encryption key encrypts",
@@ -679,6 +706,7 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "ENCRYPT_DECRYPT",
         operations: &["Encrypt", "Decrypt", "GetPublicKey"],
         supported: true,
+        message: "",
     },
     OperationCase {
         case: "an asymmetric key does not generate data keys",
@@ -686,6 +714,10 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "ENCRYPT_DECRYPT",
         operations: &["GenerateDataKey"],
         supported: false,
+        message: "Operations [GenerateDataKey] are not supported when creating a grant for an \
+                  asymmetric KMS key with key usage ENCRYPT_DECRYPT. Valid operations are \
+                  [CreateGrant, RetireGrant, DescribeKey, GetPublicKey, Decrypt, Encrypt, \
+                  ReEncryptFrom, ReEncryptTo]",
     },
     OperationCase {
         case: "an asymmetric signing key signs",
@@ -693,6 +725,7 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "SIGN_VERIFY",
         operations: &["Sign", "Verify", "GetPublicKey"],
         supported: true,
+        message: "",
     },
     OperationCase {
         case: "an asymmetric signing key does not encrypt",
@@ -700,6 +733,9 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "SIGN_VERIFY",
         operations: &["Encrypt"],
         supported: false,
+        message: "Operations [Encrypt] are not supported when creating a grant for an \
+                  asymmetric KMS key with key usage SIGN_VERIFY. Valid operations are \
+                  [CreateGrant, RetireGrant, DescribeKey, GetPublicKey, Sign, Verify]",
     },
     OperationCase {
         case: "an HMAC key generates and verifies MACs",
@@ -707,6 +743,7 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "GENERATE_VERIFY_MAC",
         operations: &["GenerateMac", "VerifyMac"],
         supported: true,
+        message: "",
     },
     OperationCase {
         case: "an HMAC key does not encrypt",
@@ -714,6 +751,10 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "GENERATE_VERIFY_MAC",
         operations: &["Encrypt"],
         supported: false,
+        // An HMAC key is a SYMMETRIC KMS key, which is the kind the sentence names.
+        message: "Operations [Encrypt] are not supported when creating a grant for a \
+                  symmetric KMS key with key usage GENERATE_VERIFY_MAC. Valid operations are \
+                  [CreateGrant, RetireGrant, DescribeKey, GenerateMac, VerifyMac]",
     },
     OperationCase {
         case: "a key-agreement key derives a shared secret",
@@ -721,6 +762,7 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "KEY_AGREEMENT",
         operations: &["DeriveSharedSecret", "GetPublicKey"],
         supported: true,
+        message: "",
     },
     OperationCase {
         case: "a signing key does not derive a shared secret",
@@ -728,6 +770,17 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "SIGN_VERIFY",
         operations: &["DeriveSharedSecret"],
         supported: false,
+        message: "Operations [DeriveSharedSecret] are not supported when creating a grant for \
+                  an asymmetric KMS key with key usage SIGN_VERIFY. Valid operations are \
+                  [CreateGrant, RetireGrant, DescribeKey, GetPublicKey, Sign, Verify]",
+    },
+    OperationCase {
+        case: "a post-quantum signing key signs",
+        key_spec: "ML_DSA_65",
+        key_usage: "SIGN_VERIFY",
+        operations: &["Sign", "Verify", "GetPublicKey"],
+        supported: true,
+        message: "",
     },
     OperationCase {
         case: "key management is granted on any key",
@@ -735,6 +788,7 @@ const OPERATION_CASES: &[OperationCase] = &[
         key_usage: "GENERATE_VERIFY_MAC",
         operations: &["CreateGrant", "DescribeKey", "RetireGrant"],
         supported: true,
+        message: "",
     },
 ];
 
@@ -767,11 +821,18 @@ async fn the_granted_operations_must_be_supported_by_the_key() {
                 ascending_operations(row.operations)
             );
         } else {
-            let (status, actual) = failure(&router, "CreateGrant", &request).await;
+            let (status, payload) = call(&router, REGION, "CreateGrant", &request).await;
             assert_eq!(
-                (status, actual.as_str()),
+                (status, error_code(&payload).as_str()),
                 (400, "ValidationException"),
-                "case {case}: expected HTTP 400 ValidationException, got {status} {actual}"
+                "case {case}: expected HTTP 400 ValidationException, got {status} with {payload}"
+            );
+            assert_eq!(
+                error_message(&payload),
+                row.message,
+                "case {case}: expected {:?}, got {:?}",
+                row.message,
+                error_message(&payload)
             );
             let listed = list_grants(&router, case, &json!({"KeyId": key_id})).await;
             assert!(

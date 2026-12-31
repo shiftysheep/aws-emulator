@@ -46,11 +46,16 @@ const STATE: &str = "Work";
 
 /// A one-state definition whose `Task` state names `resource` as its work.
 fn calling(resource: &str) -> String {
-    json!({
-        "StartAt": STATE,
-        "States": { STATE: { "Type": "Task", "Resource": resource, "End": true } },
-    })
-    .to_string()
+    calling_with(resource, json!({}))
+}
+
+/// The same, carrying the payload template the called API cannot be made without.
+fn calling_with(resource: &str, parameters: Value) -> String {
+    let mut state = json!({ "Type": "Task", "Resource": resource, "End": true });
+    if !parameters.as_object().is_some_and(serde_json::Map::is_empty) {
+        state["Parameters"] = parameters;
+    }
+    json!({ "StartAt": STATE, "States": { STATE: state } }).to_string()
 }
 
 /// The one subject such a refusal states: the sentence the service words a pair that
@@ -123,28 +128,33 @@ fn refused() -> Vec<(&'static str, &'static str)> {
 /// Each is the neighbour of a refused row: the same service, and an operation whose
 /// request and answer are each ONE document — including Amazon S3's `getObject`, whose
 /// body is a streaming BLOB rather than an event stream, so the family serves it.
-fn served() -> Vec<(&'static str, &'static str)> {
+fn served() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         (
             "the invocation beside the two excluded ones",
             "arn:aws:states:::aws-sdk:lambda:invoke",
+            json!({ "functionName": "f" }),
         ),
         (
             "a read of the stream beside the subscription",
             "arn:aws:states:::aws-sdk:kinesis:getRecords",
+            json!({}),
         ),
         (
             "an object read, whose payload is a blob rather than an event stream",
             "arn:aws:states:::aws-sdk:s3:getObject",
+            json!({}),
         ),
         (
             "the inference call beside the streaming ones",
             "arn:aws:states:::aws-sdk:bedrockruntime:invokeModel",
+            json!({}),
         ),
         (
             "an excluded operation's name under ANOTHER service, which is that \
              service's own operation",
             "arn:aws:states:::aws-sdk:appsync:getDataSource",
+            json!({}),
         ),
     ]
 }
@@ -195,13 +205,13 @@ async fn an_operation_the_family_does_not_serve_breaks_the_fields_schema() {
 #[tokio::test]
 async fn the_served_operations_of_the_same_services_are_created() {
     let emulator = Emulator::new();
-    for (index, (case, resource)) in served().iter().enumerate() {
+    for (index, (case, resource, parameters)) in served().iter().enumerate() {
         let (status, body) = emulator
             .call(
                 "CreateStateMachine",
                 &json!({
                     "name": format!("served-{index}"),
-                    "definition": calling(resource),
+                    "definition": calling_with(resource, parameters.clone()),
                     "roleArn": ROLE_ARN,
                 }),
             )
@@ -224,7 +234,10 @@ async fn the_served_operations_of_the_same_services_are_created() {
 #[tokio::test]
 async fn every_operation_that_judges_a_definition_reads_the_same_rule() {
     let emulator = Emulator::new();
-    let serves = calling("arn:aws:states:::aws-sdk:lambda:invoke");
+    let serves = calling_with(
+        "arn:aws:states:::aws-sdk:lambda:invoke",
+        json!({ "functionName": "f" }),
+    );
     let machine = emulator
         .ok(
             "CreateStateMachine",

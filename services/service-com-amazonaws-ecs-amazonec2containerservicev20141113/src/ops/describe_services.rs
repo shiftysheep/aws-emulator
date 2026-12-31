@@ -269,7 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             match guard.services.get(&(cluster_name.clone(), name.clone())) {
-                Some(service) => services.push(described_view(
+                Some(service) => services.push(crate::state::described_service_task_sets(
                     guard.service_view(service, fields),
                     &service.arn,
                 )),
@@ -316,22 +316,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failures: Some(failures),
         })
     }
-}
-
-/// The `Service` THIS operation answers with: the stored projection, with each task set the
-/// service holds naming that service by the ARN the SERVICE carries (`Service$serviceArn`).
-///
-/// Recorded behavior only, and the one place this read applies it: `TaskSet$serviceArn` is
-/// documented as nothing more than "The Amazon Resource Name (ARN) of the service the task
-/// set exists in", and the recorded describe of a service carries the service's own ARN —
-/// cluster segment and all, the form every other member of the same response spells the
-/// service in — on the task sets it projects, while the reads that report a task set on its
-/// own carry the cluster-less form the record stores
-/// ([`crate::state::task_set_service_arn`]). A task set Amazon ECS minted for the service
-/// itself already stores that service's ARN, so this changes nothing for it.
-fn described_view(mut view: Service, service_arn: &str) -> Service {
-    for task_set in view.task_sets.iter_mut().flatten() {
-        task_set.service_arn = Some(service_arn.to_string());
-    }
-    view
 }

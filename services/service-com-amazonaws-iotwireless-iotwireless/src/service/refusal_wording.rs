@@ -51,6 +51,15 @@
 //!   same violations, and that layer answers each operation with its own. What the
 //!   withholding stack withholds is the value the REQUEST SUBMITTED; a member the request
 //!   did not carry keeps the `null` the walk reports it as.
+//! * which COLLECTION a clause stated at a collection member quotes, which is the one half of
+//!   a clause no violation carries: a list's and a map's `@length` is checked on the member,
+//!   before the walk descends into the elements, so the walk stores a summary of the size
+//!   where the value would be ([`quoting_the_submitted_collection`]). The collection is read
+//!   quoted. The collection is read back from the request through the scope the operation
+//!   wrapper opens ([`super::submitted_collections`],
+//!   `service_common::restated_refusal::served_collection_at`), and both the reading and the
+//!   restoring rule are shared, so one collection is quoted the same way wherever it is
+//!   quoted.
 
 use std::collections::BTreeSet;
 
@@ -122,17 +131,20 @@ const PUBLISHED_ENUM_VALUE_SETS: &validation_message::StatedEnumValueSets<'stati
 /// the shape and so holds for every member targeting it, in any operation and behind either
 /// front door.
 ///
-/// Two shapes of this model are published that way, each because its own recorded refusal
+/// Three shapes of this model are published that way, each because its own recorded refusal
 /// quotes the whole-value form: `GatewayEui`, the LoRaWAN gateway's identifier
-/// (`smithy_query(query="shape", shape="GatewayEui")`), and the base64 expression `PayloadData`
+/// (`smithy_query(query="shape", shape="GatewayEui")`), the base64 expression `PayloadData`
 /// and `FileDescriptor` share (`smithy_query(query="shape", shape="PayloadData")`,
 /// `smithy_query(query="shape", shape="FileDescriptor")`) — one row, since what is published is
-/// the expression. Every other expression of this model is published without the pair the model
+/// the expression — and `MacAddress`, the Wi-Fi access point's hardware address
+/// (`smithy_query(query="shape", shape="MacAddress")`). Every other expression of this model is
+/// published without the pair the model
 /// writes around it, the rendering the shared reading drops; `DestinationName`'s is the one this
 /// model's own recordings show in that rendering.
 const PUBLISHED_AS_DECLARED: &[&str] = &[
     r"^(([0-9A-Fa-f]{2}-){7}|([0-9A-Fa-f]{2}:){7}|([0-9A-Fa-f]{2}\s){7}|([0-9A-Fa-f]{2}){7})([0-9A-Fa-f]{2})$",
     r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+    r"^([0-9A-Fa-f]{2}[:-]?){5}([0-9A-Fa-f]{2})$",
 ];
 
 /// How a clause of this service quotes a `@pattern` back: the expression this service publishes
@@ -154,6 +166,32 @@ fn stated(violation: &Violation, operation: Option<&str>) -> Violation {
     let published = validation_message::in_stated_enum_order(violation, PUBLISHED_ENUM_VALUE_SETS);
     let ordered = validation_message::in_hashed_enum_order(&published);
     super::enforced_ceilings::at_the_enforced_ceiling(&ordered, operation)
+}
+
+/// `violation` with the value half of its clause stated as the COLLECTION the request carried,
+/// where the framework's walk stored its own summary of one.
+///
+/// A list's and a map's `@length` is checked ON the member, before the walk descends into the
+/// elements, so the only rendering that walk has for the rejected value is `<n> items` — which
+/// is not a value any caller sent. The collection is read off the request by the operation
+/// wrapper ([`super::submitted_collections`]) and read back here at the member path the clause
+/// is stated at; the restoring rule itself is the shared one, so one collection is quoted the
+/// same way wherever it is quoted.
+///
+/// Every other clause comes back untouched: the restoring rule only replaces a value half the
+/// walk wrote as a collection summary, so a scalar's own echo and an absent member's `null`
+/// stand, and so does a collection the walk rendered none of — the fail-safe direction, where
+/// the clause keeps the member and the requirement alone.
+fn quoting_the_submitted_collection(violation: Violation) -> Violation {
+    let Some(submitted) =
+        service_common::restated_refusal::served_collection_at(&violation.path)
+    else {
+        return violation;
+    };
+    validation_message::quoting_the_submitted_collection(
+        violation,
+        service_common::validation::SubmittedEcho::Rendered(submitted),
+    )
 }
 
 /// The two wordings one refusal has, over the same violations: with the rejected value
@@ -200,12 +238,24 @@ pub fn wordings(refusal: &Refusal) -> Option<Wordings> {
     // reported clause by clause as every refusal here is.
     let names_a_member_set =
         super::alternative_members::refusal_message(operation.as_deref(), &violations);
+    // The quoting front door states the COLLECTION a clause about a collection member is
+    // about, which no violation carries: the framework's walk checks a collection's `@length`
+    // on the member, before it descends into the elements, so what it stores in place of the
+    // value is a summary of the size. The collection itself is still in the request, which
+    // the seam reads through the scope the operation wrapper opens.
+    let quoted: Vec<Violation> = violations
+        .iter()
+        .cloned()
+        .map(quoting_the_submitted_collection)
+        .collect();
     let stated = Refusal::Invalid(violations);
+    let stated_quoting = Refusal::Invalid(quoted);
     // The `@pattern` quoting, which is the expression this service PUBLISHES for the member's
     // shape ([`quoted_pattern`]) and so is the same text on both stacks: what a shape is
     // published with belongs to the shape, not to the front door that answered. The CHECK
     // always used the model's pattern as written.
-    let mut quoting = validation_message::aws_validation_refusal_with(&stated, quoted_pattern)?;
+    let mut quoting =
+        validation_message::aws_validation_refusal_with(&stated_quoting, quoted_pattern)?;
     let mut withholding = validation_message::aws_validation_refusal_withholding_with(
         &stated,
         quoted_pattern,

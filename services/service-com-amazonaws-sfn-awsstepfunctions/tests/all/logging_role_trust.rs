@@ -251,7 +251,10 @@ async fn a_logging_configuration_needs_a_trust_that_covers_this_state_machine() 
             "case {case:?}: expected the create to be refused, got {status} with {answer:?}"
         );
         let stated = answer
-            .get("message")
+            // The authorization class is the framework's own, which carries its sentence
+            // under the capitalised member rather than the `message` the modelled errors
+            // declare.
+            .get("Message")
             .and_then(Value::as_str)
             .unwrap_or_default();
         assert_eq!(

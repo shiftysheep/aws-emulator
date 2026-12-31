@@ -183,6 +183,29 @@ pub fn duplicate_variable_name_message(name: &str) -> String {
     )
 }
 
+/// `RESERVED_VARIABLE_NAME`: a state assigns a variable under a name the language
+/// RESERVES ([`super::is_reserved_variable_name`]), which the service binds itself: the
+/// name is well formed and already taken, so an assignment to it names no variable of
+/// the definition. Reported under this service's own code for it, beside the one a name
+/// a parent scope already assigned is reported under ([`DUPLICATE_VARIABLE_NAME`]); the
+/// model's list of codes is not closed ("might add new diagnostics in the future"), so a
+/// code it does not list is still a code the service reports.
+pub const RESERVED_VARIABLE_NAME: &str = "RESERVED_VARIABLE_NAME";
+
+/// What a diagnostic says about such a name: that it cannot be assigned to, and the
+/// reserved term it names, spelled as the language READS that term
+/// ([`super::read_as_a_term`]).
+///
+/// RECORDED text. The term is the one the definition named, so a definition assigning a
+/// reserved term the service adds later is reported in the same sentence; it is clipped
+/// by [`echoed`] like every other value a sentence here quotes.
+pub fn reserved_variable_name_message(name: &str) -> String {
+    format!(
+        "Cannot assign to reserved variable '{}'.",
+        echoed(&super::read_as_a_term(name))
+    )
+}
+
 /// `INVALID_RESOURCE`: "The value of a Task-state resource field is invalid" — a
 /// `Task` state's `Resource` names its work in none of the forms the Amazon States
 /// Language defines for one ([`crate::state::integration::names_a_task`]) — one of the
@@ -2130,10 +2153,30 @@ fn declared_object(member: &str) -> &'static str {
 /// "MaxInputBytesPerBatch: […] Specify a value that is greater than 0" — a batch of no
 /// items and a batch of no bytes each describe work no execution could perform, so the
 /// smallest either carries is one, stated as the count it is.
+///
+/// `MaxInputBytesPerBatch` is bounded ABOVE as well: "Specify the maximum size of a
+/// batch in bytes, up to 262,144 bytes" ([`MAX_BATCH_INPUT_BYTES`]) — a batch IS the
+/// input one child workflow execution is started with, so a batch larger than the
+/// payload such an execution carries ([`super::MAX_PAYLOAD_BYTES`]) describes work no
+/// execution of the definition could perform, exactly as a batch of no bytes does.
 const ITEM_BATCHER_FIGURES: &[Bounded] = &[
     at_least("MaxItemsPerBatch", 1.0, "1"),
-    at_least("MaxInputBytesPerBatch", 1.0, "1"),
+    between(
+        "MaxInputBytesPerBatch",
+        (1.0, "1"),
+        (MAX_BATCH_INPUT_BYTES, MAX_BATCH_INPUT_BYTES_STATED),
+    ),
 ];
+
+/// The largest `MaxInputBytesPerBatch` an `ItemBatcher` declares: the bytes the input of
+/// one child workflow execution carries ([`super::MAX_PAYLOAD_BYTES`]), which is the
+/// figure the member's own documentation publishes ("up to 262,144 bytes").
+const MAX_BATCH_INPUT_BYTES: f64 = super::MAX_PAYLOAD_BYTES as f64;
+
+/// That bound as the language writes it, which is what the diagnostic about it states
+/// ([`maximum_value_message`]): a count of bytes, so it is stated as the whole number it
+/// is.
+const MAX_BATCH_INPUT_BYTES_STATED: &str = "262144";
 
 /// The figures the language bounds on a `ReaderConfig`, which says how the dataset an
 /// `ItemReader` names is read.
@@ -2252,7 +2295,9 @@ pub fn invalid_variable_name_message(name: &str) -> String {
 /// with the definition.
 #[derive(Debug, Clone)]
 pub struct Diagnosis {
-    /// What was found, in the order it was found.
+    /// What was found: in the order the DEFINITION writes the members each diagnostic is
+    /// located at, within every node that is read as a whole ([`Self::collecting_members`]),
+    /// and in the order found between those nodes.
     pub diagnostics: Vec<Diagnostic>,
     /// Whether an ERROR was found and not reported, the error budget being spent.
     pub errors_dropped: bool,
@@ -2266,9 +2311,6 @@ pub struct Diagnosis {
     /// [`validate_single_state`]) refuses a definition for its ERRORS, so a warning
     /// would be built only to be discarded.
     errors_only: bool,
-    /// Whether this walk reads the FIRST error and nothing else, so there is no reason
-    /// to keep walking past that error.
-    first_error_only: bool,
     /// What is LEFT of this diagnosis's variable-scope budget
     /// ([`MAX_SCOPE_VISITS`]), spent by every state that analysis visits, in this
     /// definition and in every machine nested in it.
@@ -2301,6 +2343,16 @@ pub struct Diagnosis {
     /// machine ([`Self::declare_state_name`]) — the nested machines of a definition are one
     /// workflow, whose state names reach one execution history.
     names: BTreeSet<String>,
+    /// What the walk has found inside a node it reports in the order the DEFINITION writes
+    /// that node's members, innermost last ([`Self::collecting_members`]).
+    ///
+    /// A walk reads the rules of one node one after another — a state's figures, then its
+    /// transitions, then the request its template builds — so the order it finds things in
+    /// is the service's own; what a caller is told is the submitted document's order
+    /// ([`MemberOrder`]), so what one node earns is collected here and placed when the node
+    /// is done. Empty outside such a node, which is where a diagnostic is reported as it is
+    /// found.
+    collecting: Vec<Vec<Diagnostic>>,
 }
 
 /// A walk with every budget of it unspent.
@@ -2313,30 +2365,18 @@ impl Default for Diagnosis {
             errors: 0,
             warnings: 0,
             errors_only: false,
-            first_error_only: false,
             scope_visits: MAX_SCOPE_VISITS,
             parses: MAX_PARSED_EXPRESSIONS,
             order: MemberOrder::none(),
             workflow_type: crate::state::STATE_MACHINE_TYPE_STANDARD,
             given: BTreeSet::new(),
             names: BTreeSet::new(),
+            collecting: Vec::new(),
         }
     }
 }
 
 impl Diagnosis {
-    /// A walk that stops at the first ERROR, for [`validate_single_state`]: no warning
-    /// is built and nothing past that error is looked at. What it reports about a
-    /// definition is the same verdict a full walk reports, because an error is an error
-    /// wherever in the definition it was found.
-    pub(super) fn until_first_error() -> Self {
-        Self {
-            errors_only: true,
-            first_error_only: true,
-            ..Self::default()
-        }
-    }
-
     /// A walk that reports every ERROR and no warning, for [`validate`]: the refusal it
     /// words states one subject per error the definition carries, and a warning is not
     /// one of them.
@@ -2372,7 +2412,43 @@ impl Diagnosis {
             return;
         }
         *reported += 1;
-        self.diagnostics.push(found);
+        match self.collecting.last_mut() {
+            Some(collecting) => collecting.push(found),
+            None => self.diagnostics.push(found),
+        }
+    }
+
+    /// Begin collecting what is found inside ONE node of the definition, to be reported in
+    /// the order that node's members are written in ([`Self::report_as_the_document_writes_them`]).
+    ///
+    /// Every budget is spent as the diagnostics are FOUND, exactly as it is outside such a
+    /// node: what is collected is which order they are reported in and nothing else.
+    pub(super) fn collecting_members(&mut self) {
+        self.collecting.push(Vec::new());
+    }
+
+    /// Report what the node begun by [`Self::collecting_members`] earned, in the order the
+    /// definition writes the members each diagnostic is located at.
+    ///
+    /// A diagnostic located at the node ITSELF — a field the node may not carry, a member
+    /// it owes — is written before every member of it, so it keeps its place at the front;
+    /// one that sits at no position in the document at all takes the last place. The sort
+    /// is STABLE, so two diagnostics about one member stay in the order the rules found
+    /// them.
+    pub(super) fn report_as_the_document_writes_them(&mut self) {
+        let Some(collected) = self.collecting.pop() else {
+            return;
+        };
+        let mut found: Vec<(String, Diagnostic)> = collected
+            .into_iter()
+            .map(|found| (found.location.clone().unwrap_or_default(), found))
+            .collect();
+        self.order.paths("", &mut found);
+        let reported = found.into_iter().map(|(_, found)| found);
+        match self.collecting.last_mut() {
+            Some(collecting) => collecting.extend(reported),
+            None => self.diagnostics.extend(reported),
+        }
     }
 
     /// This walk, reading every object of the definition in the order `order` says
@@ -2467,12 +2543,11 @@ impl Diagnosis {
         }
     }
 
-    /// Whether the walk keeps looking: it stops once it can report no further ERROR
-    /// — its error budget spent, or, for a [`validate_single_state`], the one error it
-    /// reads already found. Every error past that point would change neither the result
-    /// nor the reported list.
+    /// Whether the walk keeps looking: it stops once it can report no further ERROR —
+    /// its error budget spent. Every error past that point would change neither the
+    /// result nor the reported list.
     pub(super) fn looking(&self) -> bool {
-        !(self.errors_dropped || (self.first_error_only && self.errors > 0))
+        !self.errors_dropped
     }
 }
 
@@ -2973,6 +3048,14 @@ fn diagnose_terminal_state(states: &Map<String, Value>, into: &mut Diagnosis) {
 ///
 /// `scopes` is its machine's variable-scope analysis, which answers what every run
 /// reaching this state has already assigned — what its own reads are judged against.
+///
+/// What the state's own members earn is reported in the order the definition WRITES those
+/// members ([`MemberOrder`]), which is the order every other part of a definition is
+/// reported in: the rules below are read one after another — the figures a state bounds,
+/// the targets its transitions name, the request its template builds — so the order they
+/// are read in is the service's, and the order a caller is told them in is the submitted
+/// document's. The state machines NESTED in the state are judged after that, each
+/// ordering what it finds the same way.
 fn diagnose_state<'a>(
     name: &'a str,
     state: &Value,
@@ -2980,12 +3063,99 @@ fn diagnose_state<'a>(
     scopes: &'a Scopes<'a>,
     into: &mut Diagnosis,
 ) {
+    into.collecting_members();
+    let found = diagnose_state_members(name, state, machine, scopes, into);
+    into.report_as_the_document_writes_them();
+    let Some((here, state)) = found else {
+        return;
+    };
+    // What the state machines nested in this state inherit: what reaching this state
+    // had in scope, asked of its machine rather than copied into each of them.
+    //
+    // NOT this state's own `Assign`: only a `Map` and a `Parallel` declare a machine,
+    // and their own assignments are evaluated when the work those machines DO has
+    // completed, so a state inside one cannot count on them.
+    let outer = Outer::State {
+        machine: scopes,
+        state: name,
+    };
+    // A nested state machine's names reach the same history as this one's, so every
+    // rule above holds for it too, and its states read the variables this state has in
+    // scope. Its states fall back to the query language the DEFINITION declares, never
+    // to the one this state declares: `QueryLanguage` set on a state overrides the
+    // state machine's language for that state alone, and a sub-workflow is a state list
+    // of its own rather than part of the state that declares it.
+    //
+    // A `Map` state runs ONE processor, which the language declares under either of two
+    // names ([`PROCESSOR_FIELDS_OF_A_MAP`]), so a state writing both has written one
+    // processor twice over rather than two sub-workflows: what is judged is the one the
+    // state would run — the current spelling where the state carries it, as the walk that
+    // RUNS a `Map` state reads it — and that the other declaration is there at all is
+    // already reported as the alternative-field rule it breaks
+    // ([`diagnose_exclusive_fields`]). Judging both would read the SAME processor twice
+    // and report everything in it, its state names included, as a second machine's.
+    if let Some((member, processor)) = PROCESSOR_FIELDS_OF_A_MAP
+        .iter()
+        .find_map(|member| state.get(*member).map(|processor| (*member, processor)))
+    {
+        diagnose_machine(
+            processor,
+            &nested_at(&here, format_args!("/{member}")),
+            Some(machine.definition_language),
+            machine.depth + 1,
+            // A processor is the one position the language declares
+            // `ProcessorConfig` at.
+            true,
+            // A processor the state runs in DISTRIBUTED mode is a scope BOUNDARY:
+            // each of its items "starts a child workflow execution", which begins
+            // with the variables such an execution begins with — none — so a state
+            // inside it inherits nothing the enclosing scope assigned, whatever
+            // that scope holds. The INLINE mode runs the processor inside this
+            // execution, which is what inherits.
+            match distributed_processor(processor) {
+                true => Outer::Nothing,
+                false => outer,
+            },
+            into,
+        );
+    }
+    if let Some(branches) = state.get("Branches").and_then(Value::as_array) {
+        // The `Branches` array holds the state machines a `Parallel` runs, so it holds
+        // at least one: the same empty-value rule as every other member of the schema
+        // that holds something.
+        diagnose_empty_value(branches.is_empty(), &nested_at(&here, "/Branches"), into);
+        for (index, branch) in branches.iter().enumerate() {
+            diagnose_machine(
+                branch,
+                &element_at(&here, "Branches", index),
+                Some(machine.definition_language),
+                machine.depth + 1,
+                false,
+                outer,
+                into,
+            );
+        }
+    }
+}
+
+/// [`diagnose_state`] for the state's OWN members, and `None` where nothing further
+/// could be judged about the state — it is no object, or says nothing the rest of its
+/// schema is selected by.
+///
+/// Answers where the state is and the object it declares, which is what the state
+/// machines nested inside it are judged under.
+fn diagnose_state_members<'a, 'b>(
+    name: &'a str,
+    state: &'b Value,
+    machine: &Machine<'_>,
+    scopes: &'a Scopes<'a>,
+    into: &mut Diagnosis,
+) -> Option<(String, &'b Map<String, Value>)> {
     let Machine {
         states,
         language: inherited,
-        definition_language,
         prefix,
-        depth,
+        ..
     } = *machine;
     // The name the state is DECLARED under, which is what its machine's analysis
     // answers for.
@@ -3019,7 +3189,7 @@ fn diagnose_state<'a>(
             at(&here, ""),
             format!("state '{name}' must be a JSON object"),
         ));
-        return;
+        return None;
     };
     // `Type` is the field EVERY state owes, whatever work it does, and it is the field
     // the rest of a state's schema is SELECTED by: nothing about the state can be judged
@@ -3031,7 +3201,7 @@ fn diagnose_state<'a>(
             at(&here, ""),
             required_field_message(STATE_TYPE_MEMBER),
         ));
-        return;
+        return None;
     };
     // `Type` selects one of the state types the Amazon States Language DEFINES
     // ([`STATE_TYPES`]), so a state whose `Type` is not one of them describes no state
@@ -3048,7 +3218,7 @@ fn diagnose_state<'a>(
             at(&here, &format!("/{STATE_TYPE_MEMBER}")),
             STATE_TYPE_VALUES_MESSAGE,
         ));
-        return;
+        return None;
     };
     // The language's schema for a state says which fields the type it names OWES
     // ([`state_required_fields`]) as well as which it may carry: a state satisfying
@@ -3096,7 +3266,7 @@ fn diagnose_state<'a>(
     // What a `Task` state's work IS, judged against the workflow type the definition
     // is being created as: an integration PATTERN this workflow type cannot perform is
     // work no execution of it could ever do.
-    diagnose_task_resource(state, state_type, &here, into);
+    let resource_reported = diagnose_task_resource(state, state_type, &here, into);
     // The rules a `Choice` state's own rules must satisfy: each is an object whose
     // fields the language declares, and each of the state's OWN rules says where the
     // execution goes when it is the rule that holds.
@@ -3223,7 +3393,7 @@ fn diagnose_state<'a>(
     // The members a `Task` state's own API cannot be called without, and the members it
     // ADMITS at all, judged against the payload template that state builds its request
     // in — which is the one its own query language declares.
-    diagnose_task_parameters(state, state_type, language, &here, into);
+    diagnose_task_parameters(state, state_type, language, &here, resource_reported, into);
     // And the members the HTTP Task's own request owes, which are members of a REQUEST
     // rather than of an operation's input: exactly one EventBridge connection authorizes
     // it, named through exactly one of the two members that name one.
@@ -3283,77 +3453,10 @@ fn diagnose_state<'a>(
             ));
         }
     }
-    // What the state machines nested in this state inherit: what reaching this state
-    // had in scope, asked of its machine rather than copied into each of them.
-    //
-    // NOT this state's own `Assign`: only a `Map` and a `Parallel` declare a machine,
-    // and their own assignments are evaluated when the work those machines DO has
-    // completed, so a state inside one cannot count on them.
-    let outer = Outer::State {
-        machine: scopes,
-        state: declared,
-    };
-    // A nested state machine's names reach the same history as this one's, so every
-    // rule above holds for it too, and its states read the variables this state has in
-    // scope. Its states fall back to the query language the DEFINITION declares, never
-    // to the one this state declares: `QueryLanguage` set on a state overrides the
-    // state machine's language for that state alone, and a sub-workflow is a state list
-    // of its own rather than part of the state that declares it.
-    //
-    // A `Map` state runs ONE processor, which the language declares under either of two
-    // names ([`PROCESSOR_FIELDS_OF_A_MAP`]), so a state writing both has written one
-    // processor twice over rather than two sub-workflows: what is judged is the one the
-    // state would run — the current spelling where the state carries it, as the walk that
-    // RUNS a `Map` state reads it — and that the other declaration is there at all is
-    // already reported as the alternative-field rule it breaks
-    // ([`diagnose_exclusive_fields`]). Judging both would read the SAME processor twice
-    // and report everything in it, its state names included, as a second machine's.
-    if let Some((member, processor)) = PROCESSOR_FIELDS_OF_A_MAP
-        .iter()
-        .find_map(|member| state.get(*member).map(|processor| (*member, processor)))
-    {
-        diagnose_machine(
-            processor,
-            &nested_at(&here, format_args!("/{member}")),
-            Some(definition_language),
-            depth + 1,
-            // A processor is the one position the language declares
-            // `ProcessorConfig` at.
-            true,
-            // A processor the state runs in DISTRIBUTED mode is a scope BOUNDARY:
-            // each of its items "starts a child workflow execution", which begins
-            // with the variables such an execution begins with — none — so a state
-            // inside it inherits nothing the enclosing scope assigned, whatever
-            // that scope holds. The INLINE mode runs the processor inside this
-            // execution, which is what inherits.
-            match distributed_processor(processor) {
-                true => Outer::Nothing,
-                false => outer,
-            },
-            into,
-        );
-    }
-    if let Some(branches) = state.get("Branches").and_then(Value::as_array) {
-        // The `Branches` array holds the state machines a `Parallel` runs, so it holds
-        // at least one: the same empty-value rule as every other member of the schema
-        // that holds something.
-        diagnose_empty_value(
-            branches.is_empty(),
-            &nested_at(&here, "/Branches"),
-            into,
-        );
-        for (index, branch) in branches.iter().enumerate() {
-            diagnose_machine(
-                branch,
-                &element_at(&here, "Branches", index),
-                Some(definition_language),
-                depth + 1,
-                false,
-                outer,
-                into,
-            );
-        }
-    }
+    // What the state machines nested in this state are judged under: where it is, and
+    // the object it declares. They are walked by the caller, after what the state's own
+    // members earned has been reported.
+    Some((here, state))
 }
 
 /// Whether `processor` is one a `Map` state runs in DISTRIBUTED mode, which is the one
@@ -3728,17 +3831,23 @@ fn diagnose_exclusive_object_fields(
 /// Each is located at the member that named the work, and the pattern rule is reported
 /// under the code every defect of the language's SCHEMA is reported under
 /// ([`SCHEMA_VALIDATION_FAILED`]).
+///
+/// Answers whether the `Resource` itself was reported: ONE diagnostic is stated about the
+/// work a state names — RECORDED, an EXPRESS definition naming a pattern this workflow
+/// type cannot perform is told that and nothing else about the same member — so what the
+/// request built for that work owes is judged only where the work itself was named
+/// acceptably ([`diagnose_task_parameters`]).
 fn diagnose_task_resource(
     state: &Map<String, Value>,
     state_type: &str,
     here: &str,
     into: &mut Diagnosis,
-) {
+) -> bool {
     if state_type != "Task" {
-        return;
+        return false;
     }
     let Some(resource) = state.get(RESOURCE_MEMBER).and_then(Value::as_str) else {
-        return;
+        return false;
     };
     // A `Resource` naming work in none of the language's forms is reported for that and
     // nothing else: there is no pattern to judge for work that was never named. It is a
@@ -3750,7 +3859,7 @@ fn diagnose_task_resource(
             at(here, &format!("/{RESOURCE_MEMBER}")),
             NOT_A_RESOURCE_ARN_MESSAGE.to_string(),
         ));
-        return;
+        return true;
     }
     // An AWS SDK integration's `Resource` names a service and an action of that
     // service's API, and a pair that names no API of that family names no task Amazon
@@ -3767,11 +3876,11 @@ fn diagnose_task_resource(
                 at(here, &format!("/{RESOURCE_MEMBER}")),
                 unrecognized_resource_message(resource),
             ));
-            return;
+            return true;
         }
     }
     if !into.express() {
-        return;
+        return false;
     }
     // An ACTIVITY is work a worker polls for and answers, which outlives the call that
     // scheduled it: the task waits for that answer, and only the STANDARD workflow type
@@ -3785,7 +3894,7 @@ fn diagnose_task_resource(
             at(here, &format!("/{RESOURCE_MEMBER}")),
             EXPRESS_ACTIVITY_UNSUPPORTED.to_string(),
         ));
-        return;
+        return true;
     }
     let unsupported = match crate::state::integration::named_pattern(resource) {
         Some(crate::state::integration::CALLBACK_PATTERN) => super::EXPRESS_CALLBACK_UNSUPPORTED,
@@ -3795,7 +3904,7 @@ fn diagnose_task_resource(
         ) if !crate::state::integration::names_nested_execution(resource) => {
             super::EXPRESS_RUN_A_JOB_UNSUPPORTED
         }
-        _ => return,
+        _ => return false,
     };
     into.push(error(
         SCHEMA_VALIDATION_FAILED,
@@ -3805,6 +3914,7 @@ fn diagnose_task_resource(
         // the same sentence reads as the cause of a failed execution.
         super::express_pattern_diagnostic(unsupported),
     ));
+    true
 }
 
 /// What a diagnostic says about an EXPRESS definition whose `Task` state names an
@@ -3865,26 +3975,35 @@ fn unrecognized_resource_message(resource: &str) -> String {
 /// ([`crate::state::integration::REQUIRED_PARAMETERS`]); an integration no entry is stated
 /// for is judged on nothing, so its definition is created exactly as before.
 ///
-/// Only a state that DECLARES a payload template is judged: a `Task` with none passes its
-/// effective input on as the request, and what that input carries is an execution's own
-/// data rather than anything the document says. A member written for evaluation (`"<name>
-/// .$"`) counts as carried — what it holds is judged by the reference-field rule
-/// ([`diagnose_reference_fields`]) — and the template read is the one the state's OWN
-/// query language builds a request in: `Parameters` for a JSONPath state, `Arguments` for
-/// a JSONata one. The other language's member is no request at all there, and that it was
-/// written is reported as the field it is. A template that is
+/// A state that declares a template is judged on the members that template carries, and
+/// the template read is the one the state's OWN query language builds a request in:
+/// `Parameters` for a JSONPath state, `Arguments` for a JSONata one. The other language's
+/// member is no request at all there, and that it was written is reported as the field it
+/// is. A member written for evaluation (`"<name>.$"`) counts as carried — what it holds is
+/// judged by the reference-field rule ([`diagnose_reference_fields`]). A template that is
 /// not an object at all builds no request to judge: that it is not one is already reported
 /// as the field it is.
 ///
 /// Reported under the code every defect of the language's SCHEMA is reported under
 /// ([`SCHEMA_VALIDATION_FAILED`]), ONE diagnostic per member the request owes
-/// ([`missing_parameter_message`]) in the order the invoked model declares them, each
-/// located at the template node that owes it.
+/// ([`missing_parameter_message`]) in the order that integration's refusal lists them,
+/// each located at the template node that owes it — and a template that owes one is
+/// reported for THAT alone, the fields it may not carry at all
+/// ([`diagnose_unsupported_parameters`]) being judged only once the request carries every
+/// member its call needs.
+///
+/// A state that declares NO template at all, where the call its `Resource` names cannot
+/// be made without members, owes the TEMPLATE rather than any one member of it: nothing
+/// writes the request, so no execution's data can carry what the call needs. That one is
+/// stated by the sentence the service words a missing template with
+/// ([`template_required_message`]) and located at the `Resource` that named the work,
+/// which is what decides the request's members.
 fn diagnose_task_parameters(
     state: &Map<String, Value>,
     state_type: &str,
     language: &str,
     here: &str,
+    resource_reported: bool,
     into: &mut Diagnosis,
 ) {
     if state_type != "Task" {
@@ -3898,25 +4017,54 @@ fn diagnose_task_parameters(
         _ => PARAMETERS_MEMBER,
     };
     let Some(template) = state.get(member).and_then(Value::as_object) else {
-        return;
-    };
-    diagnose_unsupported_parameters(template, resource, member, here, into);
-    let Some((required, spelling)) = crate::state::integration::required_parameters(resource)
-    else {
-        return;
-    };
-    for owed in required.members {
-        if crate::state::integration::RequiredParameters::carried(template, owed, spelling) {
-            continue;
+        // A member that is THERE and is not an object builds no request to judge: that it
+        // is not one is already reported as the field it is. A state that writes none at
+        // all owes the template itself, where the call needs members and the work it
+        // names was named acceptably.
+        let owes_a_template = !state.contains_key(member)
+            && !resource_reported
+            && crate::state::integration::required_parameters(resource).is_some();
+        if owes_a_template {
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(here, &format!("/{RESOURCE_MEMBER}")),
+                template_required_message(member, resource),
+            ));
         }
-        into.push(error(
-            SCHEMA_VALIDATION_FAILED,
-            at(here, &format!("/{member}")),
-            missing_parameter_message(
-                &crate::state::integration::RequiredParameters::field(owed),
-            ),
-        ));
+        return;
+    };
+    // The members the request OWES are reported FIRST, and a request that does not carry
+    // one of them is reported for THAT and nothing else: a template missing what the call
+    // cannot be made without describes no request to judge the rest of, which is why a
+    // member written in another case earns the missing-member subject rather than both.
+    // Only a request carrying every one of them is judged on the fields it may not carry
+    // at all ([`diagnose_unsupported_parameters`]).
+    if let Some((required, spelling)) = crate::state::integration::required_parameters(resource) {
+        // The fields are stated in the order the entry records for that integration,
+        // which is the order its refusal states them in
+        // ([`crate::state::integration::RequiredParameters::members`]).
+        let owed: Vec<String> = required
+            .members
+            .iter()
+            .filter(|member| {
+                !crate::state::integration::RequiredParameters::carried(
+                    template, member, spelling,
+                )
+            })
+            .map(|member| crate::state::integration::RequiredParameters::field(member))
+            .collect();
+        if !owed.is_empty() {
+            for field in owed {
+                into.push(error(
+                    SCHEMA_VALIDATION_FAILED,
+                    at(here, &format!("/{member}")),
+                    missing_parameter_message(&field),
+                ));
+            }
+            return;
+        }
     }
+    diagnose_unsupported_parameters(template, resource, member, here, into);
 }
 
 /// The CONNECTION-REFERENCE rule of one HTTP Task: the request its payload template
@@ -4127,6 +4275,22 @@ fn missing_parameter_message(field: &str) -> String {
     format!("The field '{field}' is required but was missing")
 }
 
+/// What a schema diagnostic says about a `Task` state that writes no payload template at
+/// all for a call that cannot be made without members: the member the state's own query
+/// language builds that request in, and the `Resource` whose call decides which members
+/// it owes.
+///
+/// RECORDED text for a JSONPath state, whose request is built in `Parameters`; a JSONata
+/// state is told the member IT builds a request in, since that is the field such a state
+/// would have to write. The ARN is the caller's own value and is clipped by
+/// [`echoed_arn`], the bound every value naming a resource is quoted through.
+fn template_required_message(member: &str, resource: &str) -> String {
+    format!(
+        "{member} field is required for resource ARN: {}",
+        echoed_arn(resource)
+    )
+}
+
 /// The ALTERNATIVE-field rule of one state: of a group of fields the language declares
 /// as alternatives ([`EXCLUSIVE_FIELD_GROUPS`]), a state carries exactly one where the
 /// language requires the group, and at most one everywhere else.
@@ -4333,13 +4497,13 @@ fn looks_like_a_path(text: &str) -> bool {
 /// the definition writes them, and every path is built through [`nested_at`], like every
 /// other walk here.
 ///
-/// WHERE such a diagnostic sits is the object being validated — the payload template or
-/// the assignment block `at_object` names — and not the member inside it: the field whose
-/// value could not be read is named by the MESSAGE, and the place is the node of the state
-/// whose schema failed, which is what the refusal RECORDS for a reference field nested
-/// several members deep. A client that resolves the location against the document it
-/// submitted therefore reaches that node, and the field it names says which member of it
-/// to correct.
+/// WHERE such a diagnostic sits is the object that CARRIES the field — the payload
+/// template or the assignment block itself for a field written at its top level, and the
+/// nested member for a field written inside one — and not the field: the field whose value
+/// could not be read is named by the MESSAGE, and the place is the node of the document
+/// that holds it. A client that resolves the location against the document it submitted
+/// therefore reaches the object to look in, and the field the message names says which
+/// member of that object to correct.
 fn diagnose_reference_fields(declared: &Value, at_object: &str, into: &mut Diagnosis) {
     let mut pending: ::std::collections::VecDeque<(String, &Value)> =
         ::std::collections::VecDeque::from([(at_object.to_string(), declared)]);
@@ -4352,7 +4516,7 @@ fn diagnose_reference_fields(declared: &Value, at_object: &str, into: &mut Diagn
                     if reads_a_path && !value.as_str().is_some_and(reads_as_an_expression) {
                         into.push(error(
                             SCHEMA_VALIDATION_FAILED,
-                            at(at_object, ""),
+                            at(&path, ""),
                             reference_field_message(member),
                         ));
                         continue;

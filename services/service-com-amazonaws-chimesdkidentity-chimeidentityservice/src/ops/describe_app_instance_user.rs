@@ -152,11 +152,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = state.user(&input.app_instance_user_arn) else {
             // Which class an ARN this service holds no resource under earns, and the `Code`
             // and sentence it carries, is the crate's ONE unresolved-ARN rule
-            // ([`crate::state::unresolved_arn_refusal`]); all this handler adds is the
+            // ([`crate::state::unresolved_user_arn_refusal`]); all this handler adds is the
             // variant of its OWN error enum for each class.
-            return Err(match crate::state::unresolved_arn_refusal(
+            return Err(match crate::state::unresolved_user_arn_refusal(
                 &state,
-                crate::state::AddressedResource::AppInstanceUser,
                 &input.app_instance_user_arn,
             ) {
                 crate::state::UnresolvedRefusal::BadRequest { code, message } => {

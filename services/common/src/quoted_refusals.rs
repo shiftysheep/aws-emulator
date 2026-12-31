@@ -129,6 +129,20 @@ enum Collect {
         read: crate::validation::ReadInput,
         schema: &'static aws_smithy_schema::Schema,
     },
+    /// The mode that answers ONLY the refusal of a value outside the CLASS this service's
+    /// request-body validator applies where the model declares a wider expression
+    /// ([`QuotedRefusals::over_applying_the_class`]).
+    ///
+    /// Held as the values the two walks need — the read of the request's body, the input
+    /// schema, the class keyed by the expression the model declares, and the nested body
+    /// shapes that class reaches inside — rather than as a body compiled once per operation,
+    /// for the reason [`Self::RestoringElidedValues`] states.
+    ApplyingTheClass {
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+        applied: crate::unapplied_patterns::AppliedClass,
+        nested: crate::unapplied_patterns::NestedBodyShapes,
+    },
     /// The mode that states the WHOLE refusal itself, because its clauses need the
     /// COLLECTIONS the request carried
     /// ([`QuotedRefusals::over_grouping_elements_quoting_up_to`]).
@@ -140,6 +154,9 @@ enum Collect {
         schema: &'static aws_smithy_schema::Schema,
         /// The largest single value one clause quotes, the ceiling the SERVICE states.
         max_echo: usize,
+        /// Which restoring rule the violations are restored under before the service is
+        /// asked to state them ([`Restored`]).
+        restored: Restored,
         /// How the service states the refusal, asked with the collection each member
         /// carried ([`StatedGroupedRefusal`]).
         state: StatedGroupedRefusal,
@@ -175,6 +192,11 @@ enum Restored {
     /// The whole value, leaving a value the validating walk WITHHELD exactly as it recorded
     /// it ([`restored_keeping_withheld`]).
     WholeValuesKeepingWithheld,
+    /// [`Self::ValuesAndCollections`], leaving a value the validating walk WITHHELD exactly as
+    /// it recorded it ([`restored_values_and_collections_keeping_withheld`]) — the rule for a
+    /// service whose clause about a `@sensitive` member states no value while its clause about
+    /// a COLLECTION still quotes the collection the request carried.
+    ValuesAndCollectionsKeepingWithheld,
 }
 
 impl Collect {
@@ -212,6 +234,9 @@ impl Collect {
                         })
                         .collect(),
                     Restored::ValuesAndCollections => restored_values_and_collections(refusing),
+                    Restored::ValuesAndCollectionsKeepingWithheld => {
+                        restored_values_and_collections_keeping_withheld(refusing)
+                    }
                     Restored::WholeValuesKeepingWithheld => refusing
                         .into_iter()
                         .map(|(violation, echo)| restored_keeping_withheld(violation, &echo))
@@ -244,6 +269,49 @@ impl Collect {
                     false => Vec::new(),
                 }
             }
+            // The class this service's validator APPLIES where the model declares a wider
+            // expression, measured over the SAME built input the walk validates
+            // ([`crate::unapplied_patterns::violations_outside_the_applied_class_read`]).
+            // Nothing outside it is nothing for this wrapper to answer: an empty set is what
+            // [`QuotedRefusals::refusal`] reads as "leave this request to the operation", so
+            // every OTHER refusal of this operation is still stated by the framework's own
+            // sequence, with the clauses that walk wrote, exactly as it was before the wrapper.
+            Self::ApplyingTheClass {
+                read,
+                schema,
+                applied,
+                nested,
+            } => {
+                let outside: Vec<Violation> =
+                    crate::unapplied_patterns::violations_outside_the_applied_class_read(
+                        *read, schema, protocol, req, *applied, nested,
+                    )
+                    .into_iter()
+                    // The violation already carries the value a clause of the service quotes,
+                    // so the echo beside it is dropped.
+                    .map(|(violation, _echo)| violation)
+                    .collect();
+                if outside.is_empty() {
+                    return Vec::new();
+                }
+                // Both sets state ONE refusal: a request breaking a constraint the walk
+                // applied and one it does not apply at all is one counted refusal with a
+                // clause for each, the clauses placed where their members are declared and
+                // otherwise in the order they were collected. The walk's own clauses are
+                // taken as the framework wrote them, so a clause this service already states
+                // one way is unchanged by the set added beside it.
+                let walked = crate::validation::violations_read(
+                    *read,
+                    schema,
+                    protocol,
+                    req,
+                    crate::validation::Echoes::Rendered,
+                )
+                .violations;
+                crate::unapplied_patterns::stated_together_keeping_clause_order(
+                    schema, walked, outside,
+                )
+            }
             // The mode that STATES its own refusal is read through
             // [`Self::stated_violations`], which hands back the collections its clauses need
             // beside these violations; asked for the violations alone it answers the same
@@ -252,10 +320,12 @@ impl Collect {
                 read,
                 schema,
                 max_echo,
+                restored,
                 state: _,
-            } => restored_values_and_collections(Self::grouping_walk(
-                *read, schema, protocol, req, *max_echo,
-            ).0),
+            } => restored_under(
+                *restored,
+                Self::grouping_walk(*read, schema, protocol, req, *max_echo).0,
+            ),
         }
     }
 
@@ -560,6 +630,36 @@ impl QuotedRefusals {
         }
     }
 
+    /// [`Self::over`] for a service whose request-body validator holds a member to a CLASS the
+    /// model does not declare — typically one the published expression merely GENERALISES, so
+    /// a value the modelled constraint walk admits is refused as invalid input all the same
+    /// ([`crate::unapplied_patterns`], which owns that rule and finds the positions off the
+    /// operation's own input schema).
+    ///
+    /// The class arrives keyed by the expression the model declares for the member
+    /// ([`crate::unapplied_patterns::AppliedClass`]) and is measured AFTER the modelled
+    /// violations, so a request breaking a constraint the model DOES declare keeps that
+    /// clause; the two sets are stated as ONE refusal, worded through the service's own
+    /// refusal channel exactly as the walk's own set is. A request carrying no value outside
+    /// the class is left to the operation behind the wrapper untouched, so this mode changes
+    /// nothing about any other refusal of the operations it wraps.
+    pub fn over_applying_the_class<S: Operation>(
+        operation: Box<dyn ErasedOperation>,
+        applied: crate::unapplied_patterns::AppliedClass,
+        nested: crate::unapplied_patterns::NestedBodyShapes,
+    ) -> Self {
+        Self {
+            operation,
+            collect: Collect::ApplyingTheClass {
+                read: crate::validation::read_of::<S>(),
+                schema: <S as Operation>::INPUT_SCHEMA,
+                applied,
+                nested,
+            },
+            answered_as: crate::submitted_collections::as_rendered,
+        }
+    }
+
     /// [`Self::over_restoring_elided_values`] for a service whose clause states NO value at a
     /// member the validating walk WITHHELD one for.
     ///
@@ -575,12 +675,32 @@ impl QuotedRefusals {
     pub fn over_restoring_elided_values_keeping_withheld<S: Operation>(
         operation: Box<dyn ErasedOperation>,
     ) -> Self {
+        Self::over_restoring_elided_values_keeping_withheld_read(
+            operation,
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+        )
+    }
+
+    /// [`Self::over_restoring_elided_values_keeping_withheld`] for a caller holding the
+    /// operation's READ and input schema as VALUES rather than as a type.
+    ///
+    /// What a table that wraps EVERY operation it serves needs
+    /// ([`crate::front_door::FrontDoorTable::restoring_elided_values`]): a constructor named
+    /// with the operation's type is a body compiled once per operation of every service that
+    /// wraps one, which is what the test binary linking every service cannot afford — the same
+    /// reason [`Collect`] holds the walk as values.
+    pub(crate) fn over_restoring_elided_values_keeping_withheld_read(
+        operation: Box<dyn ErasedOperation>,
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+    ) -> Self {
         Self {
             operation,
             answered_as: crate::submitted_collections::as_rendered,
             collect: Collect::Restoring {
-                read: crate::validation::read_of::<S>(),
-                schema: <S as Operation>::INPUT_SCHEMA,
+                read,
+                schema,
                 echoes: crate::validation::Echoes::Renderings,
                 restored: Restored::WholeValuesKeepingWithheld,
             },
@@ -658,6 +778,42 @@ impl QuotedRefusals {
                 read: crate::validation::read_of::<S>(),
                 schema: <S as Operation>::INPUT_SCHEMA,
                 max_echo: MAX_ECHO,
+                restored: Restored::ValuesAndCollections,
+                state,
+            },
+        }
+    }
+
+    /// [`Self::over_grouping_elements_quoting_up_to`] for a service whose clause states NO
+    /// value at a member the validating walk WITHHELD one for.
+    ///
+    /// The choice [`Self::over_restoring_elided_values_keeping_withheld`] takes, on the mode
+    /// that also groups a constraint a list's ELEMENTS broke: a service whose recordings show
+    /// a `@sensitive` member's clause naming the member and the requirement ALONE needs that
+    /// redaction left in place, while the clause stated at a COLLECTION still quotes the
+    /// collection the request carried — which the walk never withheld, because a collection's
+    /// own `@length` is checked on the member before the walk descends into it. Everything
+    /// else is [`Self::over_grouping_elements_quoting_up_to`]'s: ONE collecting walk, the same
+    /// violations, the same ceiling on the value one clause quotes, the same statement asked
+    /// of the service, and the framework's own refusal channel and status.
+    ///
+    /// The ceiling is named FIRST, so a caller spells it and leaves the operation it is
+    /// collected against to be named after it.
+    pub fn over_grouping_elements_keeping_withheld_quoting_up_to<
+        const MAX_ECHO: usize,
+        S: Operation,
+    >(
+        operation: Box<dyn ErasedOperation>,
+        state: StatedGroupedRefusal,
+    ) -> Self {
+        Self {
+            operation,
+            answered_as: crate::submitted_collections::as_rendered,
+            collect: Collect::GroupingElements {
+                read: crate::validation::read_of::<S>(),
+                schema: <S as Operation>::INPUT_SCHEMA,
+                max_echo: MAX_ECHO,
+                restored: Restored::ValuesAndCollectionsKeepingWithheld,
                 state,
             },
         }
@@ -693,6 +849,7 @@ impl QuotedRefusals {
             read,
             schema,
             max_echo,
+            restored,
             state,
         } = &self.collect
         {
@@ -701,7 +858,7 @@ impl QuotedRefusals {
             if refusing.is_empty() {
                 return None;
             }
-            let violations = restored_values_and_collections(refusing);
+            let violations = restored_under(*restored, refusing);
             let chosen = state(&Refusal::Invalid(violations.clone()), &|member| {
                 collections.get(member).cloned()
             });
@@ -749,6 +906,42 @@ pub fn restored_values_and_collections(
             crate::validation_message::quoting_the_submitted_collection(restored, echo)
         })
         .collect()
+}
+
+/// [`restored_values_and_collections`], leaving a value the validating walk WITHHELD exactly
+/// as that walk recorded it — so a `@sensitive` member's clause states no value, while the
+/// clause stated at a COLLECTION still quotes the collection the request carried.
+///
+/// The two rules composed, each the one this module already owns
+/// ([`restored_keeping_withheld`] and
+/// [`crate::validation_message::quoting_the_submitted_collection`]), so a service that needs
+/// both does not spell either a second time.
+#[must_use]
+pub fn restored_values_and_collections_keeping_withheld(
+    refusing: Vec<(Violation, crate::validation::SubmittedEcho)>,
+) -> Vec<Violation> {
+    refusing
+        .into_iter()
+        .map(|(violation, echo)| {
+            let restored = restored_keeping_withheld(violation, &echo);
+            crate::validation_message::quoting_the_submitted_collection(restored, echo)
+        })
+        .collect()
+}
+
+/// `refusing` restored under the rule `restored` names — the ONE dispatch between the two
+/// collection-restoring rules, so the mode that states its own refusal and the one that words
+/// it through the service's seam cannot restore one violation two ways.
+fn restored_under(
+    restored: Restored,
+    refusing: Vec<(Violation, crate::validation::SubmittedEcho)>,
+) -> Vec<Violation> {
+    match restored {
+        Restored::ValuesAndCollectionsKeepingWithheld => {
+            restored_values_and_collections_keeping_withheld(refusing)
+        }
+        _ => restored_values_and_collections(refusing),
+    }
 }
 
 /// ONE violation with the value half restored where the framework's walk ELIDED it, and left

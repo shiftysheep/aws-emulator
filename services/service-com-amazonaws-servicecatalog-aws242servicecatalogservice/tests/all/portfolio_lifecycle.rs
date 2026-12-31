@@ -15,7 +15,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The wire transport and the response readers every suite in this crate shares.
 use crate::harness::{
-    call, call_in, emulator, error_code, is_catalog_id, tag_list, tag_map, ACCOUNT_ID,
+    call, call_in, emulator, error_code, is_catalog_id, message, tag_list, tag_map, ACCOUNT_ID,
     DEFAULT_REGION,
 };
 
@@ -581,8 +581,8 @@ async fn the_default_page_size_bounds_nothing() {
     }
 }
 
-/// A page token this service did not mint is a bad parameter; an empty token is the
-/// documented way to ask for the first page.
+/// A page token this service did not mint is refused as a validation failure of that token;
+/// an empty token is the documented way to ask for the first page.
 #[tokio::test]
 async fn an_unknown_page_token_is_refused_as_an_invalid_parameter() {
     // Rows differ along HOW the token is malformed: not hex at all, odd-length hex,
@@ -622,8 +622,13 @@ async fn an_unknown_page_token_is_refused_as_an_invalid_parameter() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidParametersException",
+            "ValidationException",
             "case {case:?}: unexpected error for token {token:?} in {body}"
+        );
+        assert_eq!(
+            message(&body),
+            format!("{token} is not a valid NextToken."),
+            "case {case:?}: expected the unissued-token sentence, got {body}"
         );
     }
 }

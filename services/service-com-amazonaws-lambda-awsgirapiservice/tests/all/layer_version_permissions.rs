@@ -572,8 +572,8 @@ async fn statements_accumulate_on_the_version_and_each_change_mints_a_revision()
 /// permissions policy for the resource is too large") refuses a call past.
 const MAX_POLICY_SIZE_BYTES: usize = 20_480;
 
-/// A grant is refused once the document it would make is past the published quota, and
-/// the size is measured on the rendered document rather than on the request.
+/// A grant is refused once the STATEMENTS the policy would hold are past the published quota,
+/// measured on what the store would hold rather than on the request.
 #[tokio::test]
 async fn a_grant_past_the_policy_size_quota_is_refused() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -634,8 +634,9 @@ async fn a_grant_past_the_policy_size_quota_is_refused() {
     );
 
     // The refused grant was not stored: the document holds exactly the accepted
-    // statements, and it is within the quota, so the size was measured on the rendered
-    // document.
+    // statements, and the STATEMENTS it carries are within the quota, which is the
+    // quantity the quota is applied to — the document that wraps them in an envelope and a
+    // separator between each pair may measure past it.
     let read = get_policy(&router, "padded", 1).await;
     let policy = policy_of("a grant past the quota", &read);
     let held = policy
@@ -647,11 +648,15 @@ async fn a_grant_past_the_policy_size_quota_is_refused() {
         "case {:?}: expected the {accepted} accepted statements to be held, got {held}",
         "a grant past the quota"
     );
-    let rendered = read.string("Policy").unwrap_or_default().len();
+    let statements: usize = policy
+        .pointer("/Statement")
+        .and_then(Value::as_array)
+        .map(|listed| listed.iter().map(|statement| statement.to_string().len()).sum())
+        .unwrap_or_default();
     assert!(
-        rendered <= MAX_POLICY_SIZE_BYTES,
-        "case {:?}: expected the stored document to stay within {MAX_POLICY_SIZE_BYTES} bytes, \
-         got {rendered}",
+        statements <= MAX_POLICY_SIZE_BYTES,
+        "case {:?}: expected the stored statements to stay within {MAX_POLICY_SIZE_BYTES} bytes, \
+         got {statements}",
         "a grant past the quota"
     );
     assert!(

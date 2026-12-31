@@ -119,12 +119,14 @@ const CLIENT_REFUSAL: u16 = 400;
 const ACCESS_DENIED: &str = "AccessDeniedException";
 const EXECUTION_DOES_NOT_EXIST: &str = "ExecutionDoesNotExist";
 
-/// The member a relayed refusal names the error SHAPE under, and the one Step Functions' own
-/// error shapes state their detail text in: `message`, the member every error shape of that
-/// model declares — a refusal relayed by this gateway is that service's own document, so the
-/// member is the one that service wrote.
+/// The member a relayed refusal names the error SHAPE under — a refusal relayed by this
+/// gateway is that service's own document, so the member is the one that service wrote.
 const SHAPE_MEMBER: &str = "__type";
-const DETAIL_MEMBER: &str = "message";
+
+/// The member the AWS-common AUTHORIZATION refusal of that service states its sentence
+/// under: capitalised, because that class is the framework's rather than one of the model's
+/// own shapes, which is also why its `__type` names it in a namespace of its own.
+const ACCESS_DENIED_DETAIL_MEMBER: &str = "Message";
 
 /// The media type Step Functions states a document under, which is the media type a relayed
 /// refusal of one of its actions carries: this emulator serves that api as `awsJson1_0`.
@@ -1176,7 +1178,9 @@ async fn a_route_whose_role_lacks_the_grant_starts_nothing_at_the_published_addr
         named.ends_with(ACCESS_DENIED),
         "case {case:?}: expected the error the service named, got {answered:?}"
     );
-    let detail = relayed[DETAIL_MEMBER].as_str().unwrap_or_default();
+    let detail = relayed[ACCESS_DENIED_DETAIL_MEMBER]
+        .as_str()
+        .unwrap_or_default();
     assert!(
         detail.contains(START_EXECUTION_ACTION) && detail.contains(&machine_arn),
         "case {case:?}: expected the service's own sentence about the refused action, got {answered:?}"

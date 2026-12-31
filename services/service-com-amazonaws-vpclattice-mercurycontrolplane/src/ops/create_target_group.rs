@@ -237,8 +237,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(invalid(violation));
         }
-        if let Err(violation) = crate::state::check_tag_count(input.tags.as_ref()) {
-            return Err(invalid(violation));
+        if let Err(exception) = crate::state::check_tag_count(input.tags.as_ref()) {
+            return Err(CreateTargetGroupErrorModeled::ValidationException(exception).into());
         }
 
         // A config member is supported only for the target-group types its own

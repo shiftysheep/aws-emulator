@@ -343,7 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // changes from UPDATING to ACTIVE": the index is reported UPDATING, and the
             // clock owes it that transition.
             index.state = crate::state::IndexLifecycle::Updating;
-            index.settles_at = Some(now + crate::state::INDEX_SETTLE_DELAY);
+            index.owe_transition(now);
             index.last_updated_at = now;
         }
         let output = UpdateIndexTypeOutput {

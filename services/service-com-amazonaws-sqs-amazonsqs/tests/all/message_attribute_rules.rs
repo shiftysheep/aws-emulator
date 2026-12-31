@@ -800,9 +800,12 @@ async fn message_system_attributes_take_only_the_trace_header() {
     //
     // What the request SUPPLIES for the attribute is a requirement on the request: a name
     // this API does not publish, a value supplied in
-    // the field another type names, the two list members the shape reserves for future use,
+    // the field another type names,
     // and a value member that is absent or holds no byte are each refused with nothing
-    // enqueued. WHICH of the three logical types the request declared is not such a
+    // enqueued. (A value carried in one of the two list members the shape reserves for future
+    // use is refused too, as the operation not supporting list values at all, which
+    // `super::attribute_list_values` covers for both maps and both sends.)
+    // WHICH of the three logical types the request declared is not such a
     // requirement: a non-empty value of any of them is taken and digested.
     // What the supplied value MEANS is content the service either reads or does not: a
     // value this service cannot read as a correctly formatted X-Ray trace header is TAKEN
@@ -848,18 +851,6 @@ async fn message_system_attributes_take_only_the_trace_header() {
         (
             "the published name with its value in the field another type names",
             json!({ "AWSTraceHeader": { "DataType": "String", "BinaryValue": "3q2+7w==" } }),
-            false,
-            false,
-        ),
-        (
-            "the published name carrying a reserved list member",
-            json!({
-                "AWSTraceHeader": {
-                    "DataType": "String",
-                    "StringValue": TRACE_HEADER,
-                    "StringListValues": [],
-                },
-            }),
             false,
             false,
         ),

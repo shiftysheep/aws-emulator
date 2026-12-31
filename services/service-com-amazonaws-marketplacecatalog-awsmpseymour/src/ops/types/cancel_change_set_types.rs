@@ -11,11 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-marketplacecatalog-awsmpseymour.json");
 
-// `skip_validation` names `Catalog`: the syntax this service publishes for a catalog
-// name is WIDER than the modelled `Catalog` `@pattern` (`^[a-zA-Z]+$`) and is quoted
-// back to the caller, so the HANDLER judges the member (`crate::state::check_catalog`)
-// and answers the modelled `ValidationException` and its 422. Every other member keeps
-// its modelled constraints and is refused at the boundary.
+// `skip_validation` names `Catalog`: a catalog outside the syntax this service publishes
+// for a catalog name — which is the modelled `Catalog` `@pattern` character for character,
+// the 47 characters a name may be being that pattern's own `{1,47}` — is a member outside
+// its constraint, which this service answers with the modelled `ValidationException` and
+// its 422: a status no boundary refusal can carry, since a pre-dispatch refusal takes the
+// protocol's own. So the HANDLER judges the member (`crate::state::check_catalog`),
+// quoting that syntax back, before it decides whether the name is the one catalog this
+// service serves. Every other member keeps its modelled constraints and is refused at the
+// boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.marketplacecatalog#CancelChangeSetRequest",
     skip_validation = ["Catalog"]

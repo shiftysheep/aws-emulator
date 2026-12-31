@@ -17,9 +17,9 @@
 //!   `sessionUri` the start call handed back;
 //! * the token cache ([`CachedToken`]) — which backs the documented caching rule ("A call
 //!   made while a cached token is still valid returns that token instead of requesting a new
-//!   one; set `forceAuthentication` to bypass the cache") and the documented
-//!   `StartOAuthSession` shortcut ("When a valid token is already available, this returns it
-//!   directly and no consent is needed").
+//!   one; set `forceAuthentication` to bypass the cache") for the tokens whose identity a
+//!   request names: a token an end user's consent granted is held on that user's session
+//!   ([`HeldToken`]) instead, since nothing but the session names the user it belongs to.
 //!
 //! The wording of every refusal the operations share lives here too, so two handlers cannot
 //! word one failure differently.
@@ -352,8 +352,10 @@ impl OAuthSession {
 /// The scopes, audiences and resource indicators are all part of the key because a token
 /// issued for one of them does not stand in for another: a cached token is returned "instead
 /// of requesting a new one" only for the same request. A token an end user's consent granted
-/// is held on that session rather than looked up here, so no two consents of one provider can
-/// resolve to one token.
+/// is held on that session rather than here, so no two consents of one provider can resolve to
+/// one token, and the identity a held token represents is part of the entry
+/// ([`CachedToken::subject`]) rather than of the key, so a token is never handed to a request
+/// for somebody else.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TokenCacheKey {
     pub credential_provider_arn: String,
@@ -425,6 +427,22 @@ impl CachedToken {
     }
 }
 
+/// Where a token the broker just obtained is held, which is where the next request for it is
+/// answered from ([`ComAmazonawsCredentialbrokerAwstesseradataplaneState::obtain_token`]).
+///
+/// A token an end user's consent granted represents THAT end user, and the consent session is
+/// the only thing this API names one by, so such a token is held on its session and in no
+/// entry shared with another request. Every other token represents an identity the request
+/// itself names — the workload the broker authenticates as, or the identity a delegated grant
+/// preserves — so it is held in the cache under what it was obtained for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldToken {
+    /// Held on the consent session whose `sessionUri` this is, and nowhere else.
+    OnSession(String),
+    /// Held in the token cache under this entry, for the identity it represents.
+    InCache(TokenCacheKey),
+}
+
 
 /// Per-service state for com-amazonaws-credentialbroker-awstesseradataplane. A handler reaches it through [`service_state`].
 ///
@@ -494,22 +512,23 @@ impl ComAmazonawsCredentialbrokerAwstesseradataplaneState {
         self.sessions.len()
     }
 
-    /// The cached token for `key`, while it is still valid at `now`.
+    /// The cached token for `key`, while it is still valid at `now` and while it represents
+    /// `obtained_for`.
     ///
-    /// `obtained_for` names the identity the asking request wants a token for: a held token
-    /// stands in for a new one only when it represents that same identity, because a token
-    /// that preserves one caller's identity is no token for another's. `None` asks for
-    /// whatever is held under the key, whomever it represents.
+    /// `obtained_for` names the identity the asking request wants a token for, and is not
+    /// optional: a held token stands in for a new one only when it represents that same
+    /// identity, because a token obtained for one identity is no token for another. A request
+    /// that names no identity to ask for therefore reads nothing here.
     pub fn cached_token(
         &self,
         key: &TokenCacheKey,
         now: SystemTime,
-        obtained_for: Option<&str>,
+        obtained_for: &str,
     ) -> Option<&CachedToken> {
         self.token_cache
             .get(key)
             .filter(|cached| cached.is_valid_at(now))
-            .filter(|cached| obtained_for.is_none_or(|subject| cached.subject == subject))
+            .filter(|cached| cached.subject == obtained_for)
     }
 
     /// The stored user token of the credential provider `credential_provider_arn` at `now`:
@@ -560,39 +579,46 @@ impl ComAmazonawsCredentialbrokerAwstesseradataplaneState {
         self.token_cache.insert(key, token);
     }
 
-    /// The broker obtained a token for `grant` from `provider`: mint it, hold it until it
-    /// expires, and — where a consent session is what granted it — hold it on that session.
+    /// The broker obtained a token for `grant` from `provider`: mint it and hold it until it
+    /// expires, on the consent session that granted it or else under what it was obtained for.
     ///
     /// The ONE place everything that makes up "the broker obtained a token" is decided, so
-    /// every operation that obtains one stamps the same expiry, mints the same claims and holds
-    /// it under the same entry: the token is unique by this store's own sequence, it expires
-    /// [`CredentialProvider::cached_token_lifetime`] after `now`, its claims are `grant`'s, and
-    /// it is held under what it was obtained for ([`TokenCacheKey`]) together with the identity
-    /// it represents.
+    /// every operation that obtains one stamps the same expiry and mints the same claims: the
+    /// token is unique by this store's own sequence, it expires
+    /// [`CredentialProvider::cached_token_lifetime`] after `now`, and its claims are `grant`'s.
     ///
     /// `held_on` names the consent session the token belongs to, for the grant an end user's
-    /// consent grants: that session holds the token and is [`SessionState::Completed`], since a
-    /// session whose consent produced a token has completed its flow. `None` is a token no
-    /// consent session granted. A `held_on` naming a session this store does not hold writes
-    /// NOTHING and answers `None` — a token the next call naming that session could not be
-    /// answered with is no token obtained for it.
+    /// consent grants: that session holds the token — and nothing else does — and is
+    /// [`SessionState::Completed`], since a session whose consent produced a token has completed
+    /// its flow. `None` is a token no consent session granted, which is held in the cache under
+    /// what it was obtained for ([`TokenCacheKey`]) together with the identity it represents. A
+    /// `held_on` naming a session this store does not hold writes NOTHING and answers `None` — a
+    /// token the next call naming that session could not be answered with is no token obtained
+    /// for it.
     ///
-    /// Answers the entry the token is held under, which is what a caller reads it back by
-    /// ([`Self::cached_token`]), so what the caller reports is what this store holds rather than
-    /// a local copy of it.
+    /// Answers WHERE the token is held, which is what a caller reads it back from
+    /// ([`Self::session`], [`Self::cached_token`]), so what the caller reports is what this store
+    /// holds rather than a local copy of it.
     pub fn obtain_token(
         &mut self,
         provider: &CredentialProvider,
         grant: &TokenGrant<'_>,
         now: SystemTime,
         held_on: Option<&str>,
-    ) -> Option<TokenCacheKey> {
+    ) -> Option<HeldToken> {
         if held_on.is_some_and(|session_uri| !self.sessions.contains_key(session_uri)) {
             return None;
         }
         let sequence = self.next_sequence();
         let expires_at = instant_after(now, provider.cached_token_lifetime());
         let access_token = mint_access_token(provider, grant, now, expires_at, sequence);
+        if let Some(session_uri) = held_on {
+            let session = self.sessions.get_mut(session_uri)?;
+            session.state = SessionState::Completed;
+            session.access_token = Some(access_token);
+            session.expires_at = Some(expires_at);
+            return Some(HeldToken::OnSession(session_uri.to_string()));
+        }
         let cache_key = TokenCacheKey::new(
             &provider.arn,
             grant.grant_type,
@@ -600,11 +626,6 @@ impl ComAmazonawsCredentialbrokerAwstesseradataplaneState {
             grant.audiences,
             grant.resources,
         );
-        if let Some(session) = held_on.and_then(|session_uri| self.sessions.get_mut(session_uri)) {
-            session.state = SessionState::Completed;
-            session.access_token = Some(access_token.clone());
-            session.expires_at = Some(expires_at);
-        }
         self.cache_token(
             cache_key.clone(),
             CachedToken {
@@ -613,7 +634,7 @@ impl ComAmazonawsCredentialbrokerAwstesseradataplaneState {
                 subject: grant.subject.to_string(),
             },
         );
-        Some(cache_key)
+        Some(HeldToken::InCache(cache_key))
     }
 
     /// How many tokens the broker holds — what a test reads to show a read cached nothing.
@@ -825,12 +846,32 @@ pub fn provider_not_found_message(credential_provider_arn: &str) -> String {
     format!("Credential provider not found: {credential_provider_arn}")
 }
 
-/// How a provider that exists but holds no API key is reported to `GetApiKey`, which
-/// retrieves "the API key held by an API key credential provider": there is no such key to
-/// find on a provider of another kind.
-pub fn api_key_not_found_message(credential_provider_arn: &str) -> String {
+/// How a provider of ANOTHER KIND is reported to `GetApiKey`, which retrieves "the API key
+/// held by an API key credential provider": a provider that vends tokens holds no such key,
+/// and what the caller has to change is the provider it named.
+///
+/// Said only of a provider whose stored record really is of another kind, because the
+/// sentence is an assertion about that record: a provider the owning plane holds as an API
+/// key provider is reported about its absent KEY instead
+/// ([`api_key_not_configured_message`]).
+pub fn not_an_api_key_provider_message(credential_provider_arn: &str) -> String {
     format!(
         "Credential provider {credential_provider_arn} is not an API key credential provider."
+    )
+}
+
+/// How an API key provider holding no key is reported to `GetApiKey`: the provider IS an API
+/// key provider, and what is absent is the key — "the broker reads the key from the AWS
+/// Secrets Manager secret the provider was configured with", and this provider's
+/// configuration names no secret at all.
+///
+/// So the sentence is about the key the call wanted rather than about the provider's kind,
+/// which points the caller at the fix that exists (configure the provider with the secret
+/// holding its key) instead of at one that would not help.
+pub fn api_key_not_configured_message(credential_provider_arn: &str) -> String {
+    format!(
+        "Credential provider {credential_provider_arn} holds no API key: its configuration \
+         names no AWS Secrets Manager secret to read a key from."
     )
 }
 

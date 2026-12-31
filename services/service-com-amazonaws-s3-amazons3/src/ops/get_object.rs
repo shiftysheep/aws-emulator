@@ -459,12 +459,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The ENCRYPTION HEADERS a read may not carry at all, and the key it may, are judged
-        // where they can be judged AGAINST something — below, once the address has resolved to
-        // a version: what this read REPORTS is the encryption of the OBJECT it addressed, so a
-        // read that addresses nothing is answered about the object and not about the headers it
-        // carried (recorded response).
-
         // "If the account ID that you provide does not match the actual owner of the bucket,
         // the request fails with the HTTP status code 403 Forbidden (access denied)"
         // (`GetObjectRequest$ExpectedBucketOwner`), judged exactly as `HeadObject` and
@@ -472,6 +466,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bucket it holds is that account. Compared only for a bucket this emulator holds, so
         // a mismatched guard says nothing about what the bucket holds and a bucket that is not
         // there is answered about its absence below.
+        //
+        // Judged BEFORE the encryption parameters below, which is where it stood before those
+        // parameters were read here at all: who may ask about this bucket does not depend on
+        // the headers the request carried.
         if crate::service::authorization::names_another_bucket_owner(
             crate::service::holds_addressed_bucket(&*self.engine, &input.bucket),
             input.expected_bucket_owner.as_deref(),
@@ -482,6 +480,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::ACCESS_DENIED_MESSAGE,
             ));
         }
+
+        // The ENCRYPTION HEADERS a WRITE names the configuration of the object it stores in
+        // are not this operation's input at all: a read REPORTS the configuration the object
+        // was stored under in headers of the same names, so one that CARRIES them asks this
+        // read to encrypt something it is not writing, which S3 refuses for the HEADER
+        // ([`crate::state::unsupported_read_encryption_header`] holds the catalog and the
+        // rule, and every read of this service is judged by it). A statement about the
+        // REQUEST, so it is answered BEFORE the address is resolved — the same order every
+        // other call of this service that reads such a header judges one in
+        // ([`super::copy_object`] refuses a header no copy could be served under before its
+        // source is read).
+        if let Some((header, value)) =
+            crate::state::unsupported_read_encryption_header(ctx.parts())
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                header,
+                Some(&value),
+                crate::state::unsupported_read_encryption_message(header),
+            ));
+        }
+
+        // The CUSTOMER-PROVIDED key this read presents, read off the three SSE-C members
+        // through the one rule every call of this service reads such a key by: the FORM of
+        // those members is a statement about the REQUEST — no key where the set qualifies one,
+        // a key that is no key of the algorithm's length, an algorithm S3 does not serve, a
+        // key beside S3's own encryption — so it is judged HERE, before the address is
+        // resolved ([`crate::state::read_customer_key`] holds that reading, which also makes
+        // the integrity check the digest member exists for over the two values the request
+        // carried, and [`super::copy_object`] judges its own source members by the FORM alone
+        // in this same position, their digest travelling with the source).
+        // What those members are AGAINST the version this read resolves — whether they apply
+        // to it at all, whether a digest is required for it, and whether the key is the
+        // object's own — can only be asked once that version has been read, and is asked below
+        // ([`crate::state::checked_against`] holds the order of those three questions).
+        let presented_key = crate::state::read_customer_key(
+            input.sse_customer_algorithm.as_deref(),
+            input.sse_customer_key.as_deref(),
+            input.sse_customer_key_md5.as_deref(),
+            crate::state::ManagedEncryptionAsk::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
 
         // The FILES of an S3 Tables table stand in the table bucket's own storage and are
         // read through this API: a client that followed the location of a table's Iceberg
@@ -796,41 +835,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, None) => None,
         };
 
-        // The ENCRYPTION HEADERS a WRITE names the configuration of the object it stores in
-        // are not this operation's input at all: a read REPORTS the configuration the object
-        // was stored under in headers of the same names, so one that CARRIES them asks this
-        // read to encrypt something it is not writing, which S3 refuses for the header
-        // ([`crate::state::unsupported_read_encryption_header`] holds the catalog and the
-        // rule, and every read of this service is judged by it) — against the version the
-        // address resolved to, so a read that addresses nothing is answered about the object.
-        // Refused before anything about the object is reported, so nothing of it is served to a
-        // request S3 does not serve at all.
-        if let Some((header, value)) =
-            crate::state::unsupported_read_encryption_header(ctx.parts())
-        {
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                header,
-                Some(&value),
-                crate::state::unsupported_read_encryption_message(header),
-            ));
-        }
-
         // The object's plaintext comes of the CUSTOMER-PROVIDED key it was stored under, when
         // it was stored under one: a read presenting none cannot be served it, and one
         // presenting a key that is not the object's is refused 403 with the sentence that
         // names the secret key as what was wrong ([`crate::state::checked_against`] holds the
         // rule and the order of its three questions, and every call of this service that
         // touches such an object is decided by it).
-        // The three members are read here, against the version the address resolved to
-        // ([`crate::state::presented_customer_key`] judges their own form), before anything
-        // about the object is reported.
-        let presented_key = crate::state::presented_customer_key(
-            input.sse_customer_algorithm.as_deref(),
-            input.sse_customer_key.as_deref(),
-            input.sse_customer_key_md5.as_deref(),
-            crate::state::ManagedEncryptionAsk::default(),
-        )
-        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
+        // The members' own FORM was judged against the request above; what is asked here is
+        // what they are against the version the address resolved to, before anything about the
+        // object is reported.
         if let Err(refusal) = crate::state::checked_against(
             &object.encryption,
             presented_key,

@@ -284,11 +284,15 @@ async fn a_tag_without_a_key_or_past_the_stored_bound_is_refused_on_every_path()
 }
 
 // ---------------------------------------------------------------------------
-// Rule: an `UntagResource` removes exactly the keys it names and answers them; a key the
-// cluster does not carry is refused with `TagNotFoundFault` and NOTHING is removed.
-// Source: `UntagResource` ("Removes the association of tags from a DAX resource"), its
-// `Tags` output ("The tag keys that have been removed from the cluster") and the modelled
-// `TagNotFoundFault` ("The tag does not exist").
+// Rule: an `UntagResource` removes exactly the keys it names and answers the tags that are
+// STILL attached afterwards, as full Key/Value pairs matching a `ListTags` taken straight
+// after; a key the cluster does not carry is refused with `TagNotFoundFault` and NOTHING is
+// removed.
+// Source: `UntagResource` ("Removes the association of tags from a DAX resource") and the
+// answer the service gives for its `Tags` output — the tag set that REMAINS, which is what
+// a client refreshing its cached tags from this response needs, and not what the member's
+// own prose ("The tag keys that have been removed from the cluster") claims — and the
+// modelled `TagNotFoundFault` ("The tag does not exist").
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -360,10 +364,11 @@ async fn untagging_removes_the_named_keys_and_refuses_a_key_the_cluster_does_not
         );
     }
 
-    // Rows: one key, then the rest in one request.
-    let removals: [(&str, Vec<&str>, Vec<&str>); 2] = [
-        ("one key", vec!["b"], vec!["a", "c"]),
-        ("the rest at once", vec!["a", "c"], vec![]),
+    // Rows: one key, then the rest in one request. Each row carries the tags that REMAIN
+    // after it, which is what the answer must report.
+    let removals = [
+        ("one key", vec!["b"], vec![("a", "1"), ("c", "3")]),
+        ("the rest at once", vec!["a", "c"], Vec::new()),
     ];
     for (case, keys, remaining) in removals {
         let (status, answered) = call(
@@ -376,26 +381,102 @@ async fn untagging_removes_the_named_keys_and_refuses_a_key_the_cluster_does_not
             status, 200,
             "case {case:?}: UntagResource got {status} {answered:?}"
         );
+        let expected: Vec<(String, String)> = remaining
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
         assert_eq!(
-            reported_tags(&answered)
-                .into_iter()
-                .map(|(key, _)| key)
-                .collect::<Vec<String>>(),
-            keys.iter().map(|key| (*key).to_string()).collect::<Vec<String>>(),
-            "case {case:?}: the answer reports the keys that were removed, got {answered:?}"
+            reported_tags(&answered),
+            expected,
+            "case {case:?}: the answer reports the tags still attached, got {answered:?}"
         );
         let (status, listed) = call(&router, "ListTags", json!({ "ResourceName": arn })).await;
         assert_eq!(status, 200, "case {case:?}: ListTags got {status} {listed:?}");
         assert_eq!(
-            reported_tags(&listed)
-                .into_iter()
-                .map(|(key, _)| key)
-                .collect::<Vec<String>>(),
-            remaining
+            reported_tags(&listed),
+            expected,
+            "case {case:?}: the answer must match the list taken after it, got {listed:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule (the same one, as an INVARIANT): whichever keys an `UntagResource` removes, its
+// `Tags` answer is the resource's whole remaining tag set, as full Key/Value pairs — so it
+// equals the `ListTags` taken straight after, and the removed pairs are not in it.
+// Source: the answer the service gives for `UntagResource$Tags`, and `ListTags` ("A list of
+// tags currently associated with the DAX cluster") as the account's own record of them.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn untagging_answers_the_remaining_tag_set_for_every_subset_of_keys() {
+    // The tag set each row starts from, and then the keys it removes. Rows differ along
+    // what the rule generalises over: HOW MANY keys are removed and in WHICH order — the
+    // first key, one in the middle, the last, several in the stored order, several in the
+    // reverse order, and every key, which leaves the empty set.
+    let stored: [(&str, &str); 4] = [("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")];
+    let cases: [(&str, Vec<&str>); 7] = [
+        ("the first key", vec!["a"]),
+        ("a middle key", vec!["c"]),
+        ("the last key", vec!["d"]),
+        ("two keys, stored order", vec!["b", "c"]),
+        ("two keys, reverse order", vec!["d", "b"]),
+        ("three keys", vec!["a", "c", "d"]),
+        ("every key", vec!["a", "b", "c", "d"]),
+    ];
+
+    let router = emulator();
+    for (index, (case, keys)) in cases.iter().enumerate() {
+        // One cluster per row, so each row starts from the same stored tag set.
+        let name = format!("subset{index}");
+        let mut body = create_cluster_body(&name, 1);
+        body["Tags"] = Value::Array(
+            stored
                 .iter()
-                .map(|key| (*key).to_string())
-                .collect::<Vec<String>>(),
-            "case {case:?}: only the keys that were not removed read back, got {listed:?}"
+                .map(|(key, value)| json!({ "Key": key, "Value": value }))
+                .collect(),
+        );
+        let (status, created) = call(&router, "CreateCluster", body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateCluster got {status} {created:?}"
+        );
+        let arn = cluster_arn(&name);
+
+        let (status, answered) = call(
+            &router,
+            "UntagResource",
+            json!({ "ResourceName": arn, "TagKeys": keys.clone() }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: UntagResource got {status} {answered:?}"
+        );
+
+        let expected: Vec<(String, String)> = stored
+            .iter()
+            .filter(|(key, _)| !keys.contains(key))
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        let reported = reported_tags(&answered);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: the answer must be the tags still attached, got {answered:?}"
+        );
+        for key in keys {
+            assert!(
+                !reported.iter().any(|(reported, _)| reported == key),
+                "case {case:?}: a removed key must not be reported, got {answered:?}"
+            );
+        }
+
+        let (status, listed) = call(&router, "ListTags", json!({ "ResourceName": arn })).await;
+        assert_eq!(status, 200, "case {case:?}: ListTags got {status} {listed:?}");
+        assert_eq!(
+            reported_tags(&listed),
+            expected,
+            "case {case:?}: the answer must match the list taken after it, got {listed:?}"
         );
     }
 }

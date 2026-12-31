@@ -194,6 +194,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
 
+            // And a load balancer registered as a TARGET of a target group is one that group's
+            // traffic is forwarded to, so it cannot be torn down while that registration stands:
+            // the refusal names the ARN the request carried and what has to be done first
+            // ([`crate::state::load_balancer_targets`]). Judged before anything is removed, so a
+            // refused delete leaves the balancer and its listeners exactly as they were.
+            if crate::state::registered_as_a_target(&guard, &input.load_balancer_arn) {
+                return Err(DeleteLoadBalancerErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::registered_as_a_target_message(
+                            &input.load_balancer_arn,
+                        )),
+                    },
+                )
+                .into());
+            }
+
             // The managed-resource registration is read BEFORE the removal, so the only
             // identifier that can reach the shared Amazon Application Recovery Controller
             // registry is a load balancer ARN this store itself holds: the delete of a load

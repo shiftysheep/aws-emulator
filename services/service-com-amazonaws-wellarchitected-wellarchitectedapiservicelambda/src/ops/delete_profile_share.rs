@@ -240,7 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_none()
         {
             return Err(DeleteProfileShareErrorModeled::ResourceNotFoundException(
-                crate::state::profile_share_not_found(&input.profile_arn, &input.share_id),
+                crate::state::share_not_found(&input.share_id),
             )
             .into());
         }

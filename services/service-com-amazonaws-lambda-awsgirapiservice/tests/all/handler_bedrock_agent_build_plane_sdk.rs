@@ -79,6 +79,12 @@ const GET_KNOWLEDGE_BASE_ACTION: &str = "bedrock:GetKnowledgeBase";
 const GET_FLOW_ACTION: &str = "bedrock:GetFlow";
 const CREATE_FLOW_ACTION: &str = "bedrock:CreateFlow";
 
+/// The IAM action a caller performs by HANDING that plane a role it will then act as
+/// ("Granting a user permissions to pass a role to an AWS service", IAM User Guide): IAM's own
+/// action on the ROLE, which AWS keeps separate from the permission to make the call. A create
+/// that names an execution role therefore needs this beside [`CREATE_FLOW_ACTION`].
+const PASS_ROLE_ACTION: &str = "iam:PassRole";
+
 /// The error code and status AWS states an authorization failure with, and the two refusal
 /// classes a caller tells a missing grant from an unusable identifier by.
 const ACCESS_DENIED: &str = "AccessDeniedException";
@@ -423,7 +429,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "a flow created by a granted role",
-            policy: || allow(&[CREATE_FLOW_ACTION]),
+            // The create hands the plane the role the flow runs as, so the row grants the pass
+            // of that role beside the create itself: both are the permissions such a call needs.
+            policy: || allow(&[CREATE_FLOW_ACTION, PASS_ROLE_ACTION]),
             event: |_flow, role| {
                 json!({
                     "service": BUILD_PLANE_TOKEN,

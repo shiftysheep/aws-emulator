@@ -123,8 +123,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    access_policy_refusal, apply_option, domain_key, snapshot_pause_refusal, Domain,
-    DomainConfigRecord, FIRST_CONFIG_VERSION, MAX_DOMAINS_PER_REGION, MAX_DOMAINS_TOTAL,
+    access_policy_refusal, apply_option, cognito_options_refusal, domain_key,
+    snapshot_pause_refusal, Domain, DomainConfigRecord, FIRST_CONFIG_VERSION,
+    MAX_DOMAINS_PER_REGION, MAX_DOMAINS_TOTAL,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -213,14 +214,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(&ctx.parts().headers);
 
-        // THE INPUT CONSTRAINTS FIRST, before anything is stored: a log type
-        // outside the modelled `LogType` set, a suspension window the documented
-        // maximum cannot hold, or an access-policy document past the documented
-        // maximum size.
+        // THE INPUT CONSTRAINTS FIRST, before anything is stored: a Cognito role
+        // ARN that is not an IAM role ARN, a log type outside the modelled
+        // `LogType` set, a suspension window the documented maximum cannot hold,
+        // or an access-policy document past the documented maximum size.
         let refusal = input
-            .log_publishing_options
+            .cognito_options
             .as_ref()
-            .and_then(crate::state::log_publishing_options_refusal)
+            .and_then(cognito_options_refusal)
+            .or_else(|| {
+                input
+                    .log_publishing_options
+                    .as_ref()
+                    .and_then(crate::state::log_publishing_options_refusal)
+            })
             .or_else(|| {
                 input
                     .automated_snapshot_pause_options

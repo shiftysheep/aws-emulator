@@ -973,6 +973,12 @@ async fn settle<Eng: Send + Sync + 'static>(
     // produce is recorded and folded into those alarms' states, so the transitions they cause
     // are queued by the time this settle takes the queue below.
     super::log_alarm_evaluation::scheduled_runs::settle_log_alarms(engine, callback).await;
+    // The Lambda DATA SOURCES the arrays of this store's due metric alarms read from are
+    // answered next, and for the same reason: a connector is another service's function, so the
+    // invocation cannot happen under the store's guard. What each answered is recorded for the
+    // evaluation pass below to grade, over the window THIS instant gives
+    // ([`super::alarm_evaluation::data_sources`]).
+    super::alarm_evaluation::data_sources::settle_alarm_data_sources(engine, callback, now).await;
     let (owed, configured) = {
         // The evaluation pass is CPU-bound and runs under the store's lock, so it is moved
         // off the async worker: the runtime keeps serving every other request while it runs,

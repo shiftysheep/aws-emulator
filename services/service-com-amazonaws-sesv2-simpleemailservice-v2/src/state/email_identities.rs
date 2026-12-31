@@ -341,12 +341,14 @@ pub struct IdentityCertificateRecord {
     pub from_address: String,
     /// `CertificateArn`: the ACM certificate the association names.
     pub certificate_arn: String,
-    /// Whether the certificate the association names can be prepared for use at all, as
-    /// the service that HOLDS that certificate answered when the association was created
-    /// (see [`Self::new`]). It is what the status the association is created in says:
-    /// `PROVISIONING` for a certificate that can be signed with, `FAILED` for one that
-    /// cannot.
-    pub certificate_is_usable: bool,
+    /// Whether SES could PREPARE the certificate the association names for use at all, as
+    /// the state the preparation started on said ([`Self::new`]): whether the service that
+    /// HOLDS that certificate can be signed with it, and whether this account may send
+    /// mail from the address it would sign for
+    /// ([`certificate_preparation_can_complete`]). It is what the status the association
+    /// is created in says: `PROVISIONING` where the preparation can complete, `FAILED`
+    /// where it cannot.
+    pub preparation_can_complete: bool,
     /// Where the association is in its lifecycle.
     pub status: CertificateStatus,
     /// When this status's clock-owed transition falls due: `PROVISIONING` -> `ACTIVE`,
@@ -359,28 +361,30 @@ pub struct IdentityCertificateRecord {
 impl IdentityCertificateRecord {
     /// A fresh association, as `AssociateEmailIdentityCertificate` stores it.
     ///
-    /// `certificate_is_usable` is the answer of the service that HOLDS the certificate
-    /// the ARN names, taken here because creating the association is when SES reads that
-    /// certificate, and it is what the status the association starts in says:
+    /// `preparation_can_complete` is the answer the state the preparation starts on gives
+    /// ([`certificate_preparation_can_complete`]), taken here because creating the
+    /// association is when SES starts preparing the certificate, and it is what the status
+    /// the association starts in says:
     ///
-    /// * a certificate that can be signed with is one there is something to prepare out
+    /// * a preparation that can complete is one there is something to prepare out
     ///   of, so "when the association is created, the certificate begins provisioning and
     ///   its status is PROVISIONING", and "the status changes to ACTIVE when the
     ///   certificate is ready to use for signing" — the span [`CERTIFICATE_SETTLE`] later
     ///   ([`Self::settle`]);
-    /// * a certificate that cannot be signed with — one the holder has none of under that
-    ///   ARN, has not issued, whose validity has run out, or that may not protect email —
-    ///   is one no preparation can be made out of, so the
+    /// * one that cannot — a certificate the holder has none of under that ARN, has not
+    ///   issued, whose validity has run out, or that may not protect email, or an address
+    ///   this account may send no message from, so nothing the certificate would sign is
+    ///   ever sent — is one no preparation can be made out of, so the
     ///   association is created in the terminal `FAILED` state ("the certificate couldn't
     ///   be prepared for use, or the certificate has expired"): nothing about it is left
     ///   for the clock to decide, and the first read reports it.
     pub fn new(
         from_address: &str,
         certificate_arn: &str,
-        certificate_is_usable: bool,
+        preparation_can_complete: bool,
         now: SystemTime,
     ) -> Self {
-        let (status, status_due_at) = if certificate_is_usable {
+        let (status, status_due_at) = if preparation_can_complete {
             (
                 CertificateStatus::Provisioning,
                 now.checked_add(CERTIFICATE_SETTLE).unwrap_or(now),
@@ -391,7 +395,7 @@ impl IdentityCertificateRecord {
         Self {
             from_address: from_address.to_string(),
             certificate_arn: certificate_arn.to_string(),
-            certificate_is_usable,
+            preparation_can_complete,
             status,
             status_due_at,
         }
@@ -429,11 +433,11 @@ impl IdentityCertificateRecord {
             }
             match self.status {
                 // "The status changes to ACTIVE when the certificate is ready to use for
-                // signing": only an association whose certificate can be signed with is
-                // ever being prepared — one whose certificate cannot was created `FAILED`
+                // signing": only an association whose preparation can complete is
+                // ever being prepared — one whose preparation cannot was created `FAILED`
                 // ([`Self::new`]) — so this is where that preparation ends.
                 CertificateStatus::Provisioning => {
-                    self.status = if self.certificate_is_usable {
+                    self.status = if self.preparation_can_complete {
                         CertificateStatus::Active
                     } else {
                         CertificateStatus::Failed
@@ -465,7 +469,7 @@ impl IdentityCertificateRecord {
     /// rather than decided here.
     ///
     /// It is reported only where there is a PREPARED certificate behind the association
-    /// for it to be the validity of ([`Self::certificate_is_usable`]): "the timestamp
+    /// for it to be the validity of ([`Self::preparation_can_complete`]): "the timestamp
     /// after which the certificate is no longer valid" is an instant of the certificate
     /// SES prepared for signing, so an association SES could prepare none for has no such
     /// instant to report — not while its preparation stands `FAILED`, and not in the
@@ -480,7 +484,7 @@ impl IdentityCertificateRecord {
             status: Some(self.status.as_str().to_string()),
             certificate_arn: Some(self.certificate_arn.clone()),
             certificate_expiry_time: self
-                .certificate_is_usable
+                .preparation_can_complete
                 .then_some(certificate_expiry_time)
                 .flatten()
                 .map(::aws_smithy_types::DateTime::from),

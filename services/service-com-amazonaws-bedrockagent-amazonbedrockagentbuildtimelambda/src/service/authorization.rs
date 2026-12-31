@@ -65,6 +65,19 @@
 //! record is what keeps a refused call from telling an unauthorized caller whether what it
 //! named exists.
 //!
+//! ## Handing this service a role
+//!
+//! A request that supplies a role ARN asks this service to ACT AS that role later, which is
+//! the IAM action [`PASS_ROLE_ACTION`] performed on the ROLE rather than any action this
+//! service publishes, and AWS keeps the two apart: a principal allowed to make the call is
+//! not thereby allowed to lend out a role of the account. So an operation that takes such a
+//! member asks [`pass_role_denial`] for the value the REQUEST carried, before it resolves or
+//! writes anything, and answers the modelled `AccessDeniedException` when the documents in
+//! force withhold that grant. The decision is the identity-based one above, asked with the
+//! IAM action and the role's own ARN, so it reads exactly the documents IAM's own authorizer
+//! would. The operation itself is judged ahead of dispatch, as every operation is; this is
+//! the SECOND permission such a request needs.
+//!
 //! `PutResourcePolicy` attaches a resource-based policy to a knowledge base
 //! ([`crate::ops::put_resource_policy`]) and `DeleteResourcePolicy` removes one
 //! ([`crate::ops::delete_resource_policy`]). Such a document is what "allows other AWS
@@ -279,6 +292,61 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     }
 }
 
+/// `iam:PassRole`, the IAM action a principal performs by handing a service a role that
+/// service then takes on ("Granting a user permissions to pass a role to an AWS service", IAM
+/// User Guide).
+///
+/// IAM's own action rather than one of this service's, so it is NOT spelled with
+/// [`ACTION_PREFIX`]: what is evaluated is this action on the ROLE's own ARN.
+pub const PASS_ROLE_ACTION: &str = "iam:PassRole";
+
+/// The condition key naming the service a role is being handed TO — the one AWS publishes for
+/// [`PASS_ROLE_ACTION`], so a grant scoped to the service principals an account means a role
+/// to be usable by decides this hand-over and withholds the same role being handed elsewhere.
+const PASSED_TO_SERVICE_KEY: &str = "iam:PassedToService";
+
+/// The condition keys a hand-over DECLARES it models: the service the role goes to is known in
+/// full, which is what lets a clause written with IAM's `IfExists` suffix, or a negated one, be
+/// answered. A key outside this set leaves its statement undecided, which never grants and
+/// never weakens a deny.
+const PASS_ROLE_CONDITION_KEYS: &[&str] = &[PASSED_TO_SERVICE_KEY];
+
+/// `Some(message)` when the documents in force on this caller do not let it hand this service
+/// the role `role_arn` names — the sentence the modelled `AccessDeniedException` carries —
+/// and `None` when nothing withholds that grant.
+///
+/// Handing over a role is a permission of the CALLER rather than a property of the role: the
+/// account bounds which of its roles each of its principals may lend out, so the answer is
+/// the identity-based decision above asked for [`PASS_ROLE_ACTION`] on the role's own ARN. A
+/// grant `iam:PutRolePolicy` wrote therefore takes effect on the next request and removing it
+/// refuses again, and every caller this gate does not bound (the module docs) is withheld
+/// nothing, because a refusal has to rest on a document that was READ.
+///
+/// Asked with the ARN the REQUEST carried and with no guard of this service's store held, so
+/// the decision neither depends on nor reveals what the account holds.
+///
+/// The condition context carries [`PASSED_TO_SERVICE_KEY`], whose value is the service
+/// principal this plane takes such a role on as ([`crate::state::SERVICE_PRINCIPAL`]), so the
+/// grant AWS documents for a knowledge-base role — a pass scoped to that service — decides the
+/// hand-over rather than being left undecided.
+#[must_use]
+pub fn pass_role_denial<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    role_arn: &str,
+) -> Option<String> {
+    let context = [(
+        PASSED_TO_SERVICE_KEY.to_string(),
+        crate::state::SERVICE_PRINCIPAL.to_string(),
+    )];
+    caller(engine, ctx).refusal_in_context(
+        PASS_ROLE_ACTION,
+        role_arn,
+        &context,
+        PASS_ROLE_CONDITION_KEYS,
+    )
+}
+
 /// The wire answer to a request this gate refused: the refusal at its 403, serialized
 /// through the SAME protocol a handler-returned error goes through, so a refusal taken in
 /// this layer and one taken in a handler are indistinguishable on the wire.
@@ -359,9 +427,27 @@ impl Caller {
     /// that case: refusing on `identity_decision` over `*` alone would refuse calls a
     /// resource-scoped statement permits.
     fn refusal(&self, action: &str, resource: &str) -> Option<String> {
+        self.refusal_in_context(action, resource, &[], &[])
+    }
+
+    /// The same decision, taken under the condition `context` the asking request knows the
+    /// values of and the keys it declares it MODELS.
+    ///
+    /// A clause the evaluator cannot decide — a key outside `context`, an operator it does not
+    /// implement — leaves its statement undecided, which never grants and never weakens a
+    /// deny, so a decision that supplies no context answers only unconditioned statements.
+    fn refusal_in_context(
+        &self,
+        action: &str,
+        resource: &str,
+        context: &[(String, String)],
+        published: &[&str],
+    ) -> Option<String> {
         // An identity-based document states no `Principal` element; the spellings travel
         // with the request because that is what such an element would be matched against.
-        let request = iam::Request::new(action, resource, &self.principals);
+        let request = iam::Request::new(action, resource, &self.principals)
+            .with_context(context)
+            .with_published_keys(published);
         let said = iam::identity_decision(&self.documents, &request);
         let granted = if resource == EVERY_RESOURCE {
             said != Decision::Denied

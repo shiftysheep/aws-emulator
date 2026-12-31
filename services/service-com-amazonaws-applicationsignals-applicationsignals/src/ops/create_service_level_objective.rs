@@ -238,7 +238,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.sli_config.as_ref(),
                 input.request_based_sli_config.as_ref(),
             )
-        }) {
+        })
+        // Every attribute map the config nests is held to the GRAMMAR its key shape declares,
+        // which no boundary walk applies ([`crate::state::sli_config_attribute_key_refusal`]):
+        // a map whose attribute name the model does not admit identifies no entity, so the
+        // create is refused rather than storing a record under a name the service cannot read
+        // back.
+        .or_else(|| {
+            crate::state::sli_config_attribute_key_refusal(
+                input.sli_config.as_ref(),
+                input.request_based_sli_config.as_ref(),
+            )
+        })
+        {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 

@@ -170,11 +170,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // number, no fleets are deleted": a batch above the bound is refused for the WHOLE
         // call, before anything is cancelled.
         if input.spot_fleet_request_ids.len() > MAX_SPOT_FLEET_REQUESTS_PER_CANCEL {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "SpotFleetRequestIds carries {} ids, above the maximum of \
-                 {MAX_SPOT_FLEET_REQUESTS_PER_CANCEL}",
-                input.spot_fleet_request_ids.len()
-            )));
+            return Err(Scaffolded::invalid_parameter_value(
+                crate::state::too_many_spot_fleet_request_ids_message(),
+            ));
         }
         // Naming one fleet twice asks for one cancellation, so the ids are deduplicated before
         // anything is reported about them — otherwise one fleet would appear twice, once

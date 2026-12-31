@@ -82,7 +82,10 @@ rquickjs = "0.15"
 # program runs in with the session workspace it reads and writes
 # (`state::code_interpreter_python`), and the AgentCore runtime contract an invocation is
 # delivered through (`state::agent_runtime_run`). The only filesystem either run sees is an
-# in-memory one, and neither is given a seam to dispatch an AWS call on.
+# in-memory one; a submitted code-interpreter program is given no seam to dispatch an AWS call
+# on at all, and a DEPLOYED AGENT is given the one seam this workspace builds for work a
+# service runs as a role, signed as the session of the runtime's own execution role
+# (`state::agent_runtime_environment`).
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # The ONE `python3` CLI this workspace has, which the Systems Manager crate installs into the
 # session a node's command runs in: an agent runtime deployed from a managed Python runtime is

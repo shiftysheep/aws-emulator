@@ -14,14 +14,18 @@
 //! configuration and the revision the page stopped at — absent from the last page.
 //!
 //! A configuration is addressed by ARN, so an `Arn` this endpoint resolves to no
-//! configuration — malformed, absent, already deleted — is
-//! the configuration family's one unresolvable-reference bad request
-//! ([`crate::state::configuration_arn_not_found`]) rather than an empty page: the
-//! same refusal `DescribeConfigurationRevision` and the delete answer. An `Arn` of
-//! another Region is a resource this endpoint does not serve at all, which the
-//! family's one reading of the region segment
-//! ([`crate::state::configuration_arn`]) answers first, as the `NotFoundException`
-//! (404) — and a region segment that is no Region is the parameter refusal (400).
+//! configuration — malformed, absent, already deleted — has no history to serve.
+//! THIS operation reports that as the resource it cannot find: the service's
+//! `NotFoundException` (404) carrying its one fixed not-found sentence
+//! ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]), rather than the
+//! `BadRequestException` the ARN-addressed readers and the update answer for an
+//! ARN that is merely absent — so a client enumerating a configuration's
+//! revisions to decide whether it still exists is told it is gone rather than
+//! that its request was malformed. An `Arn` of another Region is a resource this
+//! endpoint does not serve at all, which the family's one reading of the region
+//! segment ([`crate::state::configuration_arn`]) answers first, as the same
+//! `NotFoundException` (404) — and a region segment that is no Region is the
+//! parameter refusal (400).
 //!
 //! A reporting operation: it only reads the registry. A configuration is created
 //! `ACTIVE` and a stored revision never changes, so the clock owes this read no
@@ -251,14 +255,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = state.lock();
 
         // The revisions are listed FROM a configuration, so an `Arn` this
-        // endpoint resolves to no configuration has no history to serve — the
-        // configuration family's unresolvable-reference refusal, not an empty
-        // page. Resolved before the token and the page size are judged, so a
-        // request naming no configuration is told that, whatever else it
-        // carries.
+        // endpoint resolves to no configuration has no history to serve. This
+        // listing reports that as the resource it cannot find — the service's
+        // `NotFoundException` (404) carrying its one fixed not-found sentence
+        // ([`crate::state::resource_not_found`]) — rather than as the bad request
+        // the ARN-addressed readers and the update answer for an ARN that is
+        // merely absent: a client enumerating revisions to decide whether a
+        // configuration still exists is told it is gone, not that its request was
+        // malformed. Resolved before the token and the page size are judged, so a
+        // request naming no configuration is told that, whatever else it carries.
         let Some(configuration) = state.configuration_in(&region, &input.arn, now) else {
-            return Err(ListConfigurationRevisionsErrorModeled::BadRequestException(
-                crate::state::configuration_arn_not_found(),
+            return Err(ListConfigurationRevisionsErrorModeled::NotFoundException(
+                crate::state::resource_not_found(
+                    crate::state::configuration_arn::CONFIGURATION_ARN_MEMBER,
+                ),
             )
             .into());
         };

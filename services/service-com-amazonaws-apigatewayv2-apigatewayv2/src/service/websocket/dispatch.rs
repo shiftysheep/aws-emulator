@@ -218,6 +218,13 @@ pub fn targeted_integration<'d>(
     deployed.integrations.get(integration_id)
 }
 
+/// Whether a route DISPATCHES the call it serves: it does so through the target it names, so
+/// a route wired to nothing runs nothing for that call
+/// (`crate::state::names_a_route_target`, the control plane's own reading of the member).
+pub fn dispatches_the_call(route: &Route) -> bool {
+    crate::state::names_a_route_target(route.target.as_deref())
+}
+
 /// What the CONNECTION REQUEST is answered with as far as the configuration the stage
 /// deployed DECIDES IT, WITHOUT reaching a backend — see [`admission`].
 ///
@@ -227,14 +234,15 @@ pub fn targeted_integration<'d>(
 /// configuration-fault status to a configuration API Gateway serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admission {
-    /// ADMITTED by the configuration itself: the deployment holds no `$connect` route, so
-    /// there is nothing to refuse the connection.
+    /// ADMITTED by the configuration itself: the deployment holds no `$connect` route, or the
+    /// one it holds dispatches the connection request to nothing
+    /// ([`dispatches_the_call`]), so there is nothing to refuse the connection.
     Admitted,
     /// REFUSED by the configuration itself: NOTHING can decide the connection request — the
-    /// `$connect` route targets no integration of this api, or the integration it targets
-    /// invokes no backend to decide with ([`decides_the_connection_request`]) — so the
-    /// handshake fails whatever a backend would have said. The string says which, for this
-    /// emulator's own log.
+    /// `$connect` route names a target resolving to no integration of this api, or the
+    /// integration it targets invokes no backend to decide with
+    /// ([`decides_the_connection_request`]) — so the handshake fails whatever a backend would
+    /// have said. The string says which, for this emulator's own log.
     Refused(String),
     /// UNDECIDED by the configuration: the `$connect` route fronts a BACKEND, and the
     /// connection is admitted or refused by the status that backend answers, which no reading
@@ -251,16 +259,20 @@ pub enum Admission {
 /// and its reply is what admits the connection. So:
 ///
 /// * an api with NO `$connect` route admits the connection — there is no route to refuse it;
+/// * a `$connect` route that DISPATCHES nothing — one naming no target at all — admits it too:
+///   no integration runs at the handshake, and the route's own authorization, which gates the
+///   client whether or not anything runs behind it, has already been evaluated by the caller;
 /// * a `$connect` route whose integration replies with a `2xx` status admits it
 ///   ([`is_success_status`], applied to the reply that integration gave);
 /// * a `$connect` route whose integration produces no reply, or a reply outside `2xx`, fails
 ///   the handshake.
 ///
 /// Which of those a configuration is, before any backend is called, is decided by WHETHER
-/// THERE IS A BACKEND TO CALL. A `$connect` route that targets no integration of the api has
-/// nothing to serve the connection request with, and one bound to the loopback integration
-/// type has no backend to decide it ([`decides_the_connection_request`]): both are faults of
-/// the api's configuration — [`Admission::Refused`], the gateway's own `500`.
+/// THERE IS A BACKEND TO CALL. A `$connect` route that names a target resolving to no
+/// integration of the api has nothing to serve the connection request with, and one bound to
+/// the loopback integration type has no backend to decide it
+/// ([`decides_the_connection_request`]): both are faults of the api's configuration —
+/// [`Admission::Refused`], the gateway's own `500`.
 ///
 /// Every OTHER integration type fronts a backend, and what that backend answered is the whole
 /// decision: this reading reports [`Admission::BackendDecides`] rather than a refusal, so the
@@ -270,6 +282,11 @@ pub fn admission(deployed: &DeployedConfiguration) -> Admission {
     let Some(route) = deployed_route(deployed, CONNECT_ROUTE_KEY) else {
         return Admission::Admitted;
     };
+    if !dispatches_the_call(route) {
+        // The route gates the handshake with its own authorization and dispatches the
+        // connection request to nothing, so the records refuse it nothing.
+        return Admission::Admitted;
+    }
     let Some(integration) = targeted_integration(deployed, route) else {
         return Admission::Refused(format!(
             "the {CONNECT_ROUTE_KEY} route targets no integration of this api, so nothing \
@@ -587,9 +604,11 @@ mod tests {
             ("$stageVariables.tenant", Some("acme")),
             ("$input.json('$.action')", Some("\"ping\"")),
             ("price $9", Some("price $9")),
+            // A stage variable the stage does not define renders as the empty string, the
+            // value the language binds an unassigned reference to.
+            ("$stageVariables.where", Some("")),
             // Not rendered: a reference this call has no value for, and a directive this
             // emulator does not perform.
-            ("$stageVariables.where", None),
             ("$context.nothing", None),
             ("#macro(wrap)x#end", None),
         ];

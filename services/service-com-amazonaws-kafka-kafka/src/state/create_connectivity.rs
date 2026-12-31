@@ -8,20 +8,28 @@
 //! ([`DEFAULT_NETWORK_TYPE`]: "By default, a cluster uses the IPv4 network type")
 //! — and a cluster reaches the other by being UPDATED to it
 //! (`UpdateConnectivity`), not by asking for it at create time. A create asking
-//! for anything else therefore describes a cluster this service does not bring up,
-//! and MSK answers it with one fixed sentence that NAMES the member and states the
-//! value a create does support, rather than with the answer it gives a body it
-//! could not read at all ([`INVALID_REQUEST_BODY_MESSAGE`]), which names no
-//! member.
+//! for the other therefore describes a cluster this service does not bring up, and
+//! MSK answers it with one fixed sentence that NAMES the member and states the
+//! value a create does support ([`CREATE_NETWORK_TYPE_MESSAGE`]).
 //!
-//! The rule holds for every value a create can carry — one the model's enum names
-//! and one it does not — so it is stated over the value as the REQUEST spelled it
-//! ([`network_type_violation`]).
+//! That is the answer for a value that NAMES one of the network types this
+//! service's model declares, in whatever case it is written
+//! ([`names_a_network_type`]) — the admitted one is the exact token
+//! [`DEFAULT_NETWORK_TYPE`], so a create naming the other, or naming the right one
+//! in the wrong case, is told which value a create does support. A value that names
+//! no network type at all is a body the operation could not read as its shape, and
+//! that is what it is answered with: [`INVALID_REQUEST_BODY_MESSAGE`], naming no
+//! member, the modelled walk's own answer (`crate::service`) — which is what MSK's
+//! recorded answers for that member show.
+//!
+//! The rule this module states is which values a create ADMITS, so it is stated
+//! over the value as the REQUEST spelled it ([`network_type_violation`]) rather
+//! than over the model's own enum membership.
 //!
 //! One rule for both creates (`CreateCluster` and `CreateClusterV2`'s provisioned
 //! body carry the same `BrokerNodeGroupInfo$ConnectivityInfo`), so the two cannot
-//! disagree about what a new cluster's network type may be. A create that names NO
-//! network type asks for that same default, so it is admitted.
+//! disagree about WHICH network type a new cluster may be brought up on. A create
+//! that names NO network type asks for that same default, so it is admitted.
 //!
 //! The UPDATE is the mirror of it ([`update_network_type_violation`]): the one move
 //! `UpdateConnectivity` makes is the one off that default, so the only value it
@@ -36,10 +44,10 @@
 
 use super::*;
 
-/// What Amazon MSK answers a create whose `ConnectivityInfo$NetworkType` is not
-/// the one it brings a cluster up on: fixed text end to end, stating the member's
-/// own structure and the value a create does bring one up on, and carrying nothing
-/// of the request.
+/// What Amazon MSK answers a create whose `ConnectivityInfo$NetworkType` is a value
+/// its enum names that MSK does not bring a cluster up on: fixed text end to end,
+/// stating the member's own structure and the value a create does bring one up on,
+/// and carrying nothing of the request.
 pub const CREATE_NETWORK_TYPE_MESSAGE: &str = "Invalid NetworkType value in ConnectivityInfo. \
      When creating a cluster, only IPV4 is supported.";
 
@@ -65,14 +73,36 @@ pub fn create_connectivity_violation(
 /// stating it, or `None` when `network_type` is the one a create brings a cluster
 /// up on.
 ///
+/// `None` as well for a value that NAMES no network type of this service
+/// ([`names_a_network_type`]), which is no value for this rule to judge: the
+/// operation cannot read such a body as its shape, and that is what the modelled
+/// walk answers it with ([`INVALID_REQUEST_BODY_MESSAGE`], naming no member) — so
+/// the two readings of a refused value are told apart by which of them refused it,
+/// as MSK's own recorded answers for this member are.
+///
 /// Named so the rule can be applied to the value as the request SPELLED it, which
-/// is the reading both creates take ahead of the model's own
-/// (`crate::service::BodyMemberEndpoint`): the model's reading reports a value
-/// outside its enum as a body it could not read, and this rule is what MSK answers
-/// such a value with instead.
+/// is the reading each create takes ahead of the model's own
+/// (`crate::service::BodyMemberEndpoint`).
 pub fn network_type_violation(network_type: &str) -> Option<(&'static str, String)> {
-    (network_type != DEFAULT_NETWORK_TYPE)
+    if network_type == DEFAULT_NETWORK_TYPE {
+        return None;
+    }
+    names_a_network_type(network_type)
         .then(|| (NETWORK_TYPE_MEMBER, CREATE_NETWORK_TYPE_MESSAGE.to_string()))
+}
+
+/// Whether `value` NAMES one of the network types this service's model declares
+/// (`NetworkType`, whose value set is `crate::ops::types::NETWORK_TYPE_VALUES`),
+/// whatever case it is written in.
+///
+/// Case-insensitively, because naming a type is not the same question as being the
+/// value a create is ADMITTED at: the admitted value is the exact token
+/// [`DEFAULT_NETWORK_TYPE`], so a type named in another case is a network type this
+/// create does not bring a cluster up on rather than a body it could not read.
+fn names_a_network_type(value: &str) -> bool {
+    crate::ops::types::NETWORK_TYPE_VALUES
+        .iter()
+        .any(|named| named.eq_ignore_ascii_case(value))
 }
 
 /// The network type an UPDATE moves a cluster TO: the other value the model's

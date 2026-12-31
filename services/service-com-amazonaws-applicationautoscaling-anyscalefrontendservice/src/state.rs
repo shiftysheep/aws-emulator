@@ -90,6 +90,15 @@ pub mod predictive_target_groups;
 /// values in, which is the order the validator's own table of them is walked.
 pub mod enum_value_sets;
 
+/// The `ResourceId` form each (service namespace, resource type) pair documents, and how a
+/// triple whose members do not describe one resource between them is refused.
+mod resource_id_forms;
+pub use resource_id_forms::*;
+
+/// How the one-shot `at(...)` form's own timestamp is read, and how a body that is not one is
+/// reported.
+pub mod schedule_at_expression;
+
 /// The natural AWS identity of a scalable target, and the prefix of a scaling policy's
 /// and a scheduled action's identity.
 ///
@@ -2044,213 +2053,6 @@ pub fn dimension_scaling_property(scalable_dimension: &str) -> &str {
 // ---------------------------------------------------------------------------
 // The ResourceId a ScalableDimension requires
 // ---------------------------------------------------------------------------
-
-/// The `ResourceId` form each (service namespace, resource type) pair documents.
-///
-/// `ResourceId` and `ScalableDimension` are not independent members: the dimension "consists
-/// of the service namespace, resource type, and scaling property" and the resource id
-/// "consists of the resource type and unique identifier", so the resource type the dimension
-/// names fixes the shape the resource id has to take. Every row is the example the model's own
-/// `ResourceId` documentation gives for that resource type
-/// (`smithy_query(query="doc",shape="com.amazonaws.applicationautoscaling#RegisterScalableTargetRequest",member="ResourceId")`),
-/// rewritten as a template: `{...}` is one non-empty segment carrying neither `:` nor `/`,
-/// and `{...*}` is the whole non-empty remainder.
-///
-/// `custom-resource` has no row on purpose — the same documentation says "Custom resources are
-/// not supported with a resource type […] The unique identifier is defined by the service
-/// provider", so there is no shape to check.
-const RESOURCE_ID_FORMS: &[(&str, &str, &str)] = &[
-    ("appstream", "fleet", "fleet/{fleet name}"),
-    ("cassandra", "table", "keyspace/{keyspace}/table/{table}"),
-    (
-        "comprehend",
-        "document-classifier-endpoint",
-        "arn:{partition}:comprehend:{region}:{account}:document-classifier-endpoint/{name*}",
-    ),
-    (
-        "comprehend",
-        "entity-recognizer-endpoint",
-        "arn:{partition}:comprehend:{region}:{account}:entity-recognizer-endpoint/{name*}",
-    ),
-    ("dynamodb", "table", "table/{table name}"),
-    ("dynamodb", "index", "table/{table name}/index/{index name}"),
-    ("ec2", "spot-fleet-request", "spot-fleet-request/{request id}"),
-    ("ecs", "service", "service/{cluster name}/{service name}"),
-    ("elasticache", "cache-cluster", "cache-cluster/{cluster name}"),
-    (
-        "elasticache",
-        "replication-group",
-        "replication-group/{replication group name}",
-    ),
-    (
-        "elasticmapreduce",
-        "instancegroup",
-        "instancegroup/{cluster id}/{instance group id}",
-    ),
-    (
-        "kafka",
-        "broker-storage",
-        "arn:{partition}:kafka:{region}:{account}:cluster/{name*}",
-    ),
-    (
-        "lambda",
-        "function",
-        "function:{function name}:{version or alias}",
-    ),
-    ("neptune", "cluster", "cluster:{cluster name}"),
-    ("rds", "cluster", "cluster:{cluster name}"),
-    (
-        "sagemaker",
-        "inference-component",
-        "inference-component/{inference component name}",
-    ),
-    (
-        "sagemaker",
-        "variant",
-        "endpoint/{endpoint name}/variant/{variant name}",
-    ),
-    ("workspaces", "workspacespool", "workspacespool/{pool id}"),
-];
-
-/// How this service refuses a (`ServiceNamespace`, `ResourceId`, `ScalableDimension`) triple
-/// whose three members do not describe ONE resource between them.
-///
-/// The three identify the scalable target together — the dimension "consists of the service
-/// namespace, resource type, and scaling property" and the resource id "consists of the
-/// resource type and unique identifier" — so a resource id of another resource type than the
-/// dimension names is not a resource the service supports scaling, which is what the recorded
-/// refusal says. It is FIXED text: it interpolates no member of the request, because it is the
-/// combination rather than any one value that is unsupported.
-pub const UNSUPPORTED_TRIPLE_MESSAGE: &str =
-    "Unsupported service namespace, resource type or scalable dimension";
-
-/// `Ok` when `resource_id` has the form the resource type in `scalable_dimension` documents,
-/// else [`UNSUPPORTED_TRIPLE_MESSAGE`].
-pub fn check_resource_id_form(
-    service_namespace: &str,
-    resource_id: &str,
-    scalable_dimension: &str,
-) -> Result<(), String> {
-    let resource_type = dimension_resource_type(scalable_dimension);
-    let Some((_, _, template)) = RESOURCE_ID_FORMS
-        .iter()
-        .find(|(namespace, candidate, _)| *namespace == service_namespace && *candidate == resource_type)
-    else {
-        return Ok(());
-    };
-    if matches_resource_id_form(template, resource_id) {
-        return Ok(());
-    }
-    Err(UNSUPPORTED_TRIPLE_MESSAGE.to_string())
-}
-
-/// The function name and qualifier a `lambda` `ResourceId` names: "The resource type is
-/// `function` and the unique identifier is the function name with a function version or
-/// alias name suffix that is not `$LATEST`. Example: `function:my-function:prod`" (the
-/// model's own `ResourceId` documentation).
-pub fn split_lambda_resource_id(resource_id: &str) -> Option<(&str, &str)> {
-    let rest = resource_id.strip_prefix("function:")?;
-    let (function_name, qualifier) = rest.split_once(':')?;
-    (!function_name.is_empty() && !qualifier.is_empty() && !qualifier.contains(':'))
-        .then_some((function_name, qualifier))
-}
-
-/// The qualifier naming a Lambda function's unpublished version, which is the one
-/// qualifier no provisioned concurrency can be allocated to.
-const LAMBDA_UNPUBLISHED_VERSION: &str = "$LATEST";
-
-/// `Ok` when the resource `resource_id` names can CARRY the capacity `scalable_dimension`
-/// scales, else the `ValidationException` message saying which resource it has to name.
-///
-/// A resource id of the documented form ([`check_resource_id_form`]) still has to name a
-/// resource the capacity exists on, and for one dimension that is a rule about the id
-/// itself rather than about the resource's state: `lambda:function:ProvisionedConcurrency`
-/// scales a function's provisioned concurrency, which is allocated to a published version
-/// or an alias and never to the unpublished version — the model's own `ResourceId`
-/// documentation requires "a function version or alias name suffix that is not `$LATEST`",
-/// and Lambda itself refuses a configuration on it ("Provisioned Concurrency Configs cannot
-/// be applied to unpublished function versions"). So a target naming it could never be
-/// enforced, and the registration is refused instead of stored.
-///
-/// One arm per dimension whose capacity has such a rule; a dimension with none is answered
-/// on the form alone. An id of a shape this cannot read is left to
-/// [`check_resource_id_form`], which is the check that owns the shape.
-pub fn check_provisionable_resource(
-    resource_id: &str,
-    scalable_dimension: &str,
-) -> Result<(), String> {
-    match scalable_dimension {
-        "lambda:function:ProvisionedConcurrency" => {
-            match split_lambda_resource_id(resource_id) {
-                // The refusal names the QUALIFIER and nothing else: what is unsupported is
-                // that qualifier, not the function it qualifies or the dimension that would
-                // have scaled it ([`unsupported_qualifier_message`]).
-                Some((_, qualifier)) if qualifier == LAMBDA_UNPUBLISHED_VERSION => {
-                    Err(unsupported_qualifier_message(qualifier))
-                }
-                // An id this cannot read names no qualifier at all, so there is no
-                // unsupported qualifier to report: it is the triple that describes no one
-                // resource, which is the refusal [`check_resource_id_form`] owns.
-                None => Err(UNSUPPORTED_TRIPLE_MESSAGE.to_string()),
-                Some(_) => Ok(()),
-            }
-        }
-        _ => Ok(()),
-    }
-}
-
-/// How this service refuses a resource id whose QUALIFIER names no capacity the dimension
-/// can scale.
-///
-/// The sentence is about the qualifier alone — it names neither the resource it qualifies nor
-/// the dimension the request asked to scale — because the qualifier is the whole of what is
-/// unsupported: every resource of the namespace carries the same set of them, so which
-/// resource was named adds nothing.
-pub fn unsupported_qualifier_message(qualifier: &str) -> String {
-    format!("{qualifier} is not a supported qualifier for Auto Scaling")
-}
-
-/// Whether `value` matches one [`RESOURCE_ID_FORMS`] template.
-fn matches_resource_id_form(template: &str, value: &str) -> bool {
-    /// The characters that separate a resource id's segments, so a `{...}` placeholder
-    /// stands for exactly one segment rather than swallowing the rest of the id.
-    const SEPARATORS: [char; 2] = [':', '/'];
-
-    let mut template = template;
-    let mut value = value;
-    while !template.is_empty() {
-        if let Some(after_brace) = template.strip_prefix('{') {
-            let Some(end) = after_brace.find('}') else {
-                return false;
-            };
-            let whole_remainder = after_brace[..end].ends_with('*');
-            template = &after_brace[end + 1..];
-            if whole_remainder {
-                // A `{...*}` placeholder is only ever the last thing in a template.
-                return template.is_empty() && !value.is_empty();
-            }
-            let taken = match template.chars().next() {
-                Some(delimiter) => match value.find(delimiter) {
-                    Some(at) => at,
-                    None => return false,
-                },
-                None => value.len(),
-            };
-            if taken == 0 || value[..taken].contains(SEPARATORS) {
-                return false;
-            }
-            value = &value[taken..];
-        } else {
-            let literal_len = template.find('{').unwrap_or(template.len());
-            let Some(rest) = value.strip_prefix(&template[..literal_len]) else {
-                return false;
-            };
-            value = rest;
-            template = &template[literal_len..];
-        }
-    }
-    value.is_empty()
-}
 
 // ---------------------------------------------------------------------------
 // The resource a scalable target names, resolved in the service that owns it
@@ -4512,6 +4314,16 @@ fn refuse_schedule(detail: &str) -> String {
 pub fn parse_schedule(schedule: &str) -> Result<Schedule, String> {
     use ::service_common::schedule_expression::ScheduleExpression;
 
+    // An expression already in the ONE-SHOT form is refused by its own date-time parse rather
+    // than by the grammar: the form is right and the timestamp inside it is wrong, so the detail
+    // names the text that could not be read and where the parse stopped
+    // ([`schedule_at_expression`]). A body carrying every field the format declares is left to
+    // the shared reading below, which judges those fields' values.
+    if let Some(body) = schedule_at_expression::at_body(schedule) {
+        if let Some(detail) = schedule_at_expression::date_time_failure(body) {
+            return Err(refuse_schedule(&detail));
+        }
+    }
     match ::service_common::schedule_expression::parse(schedule)? {
         ScheduleExpression::At(instant) => Ok(Schedule::At(instant)),
         ScheduleExpression::Rate {

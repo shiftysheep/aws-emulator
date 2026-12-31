@@ -33,6 +33,9 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The `X-Amz-Target` prefix OPERATIONS.md records for CodePipeline.
 const PIPELINE_TARGET: &str = "CodePipeline_20150709";
 
+/// The `X-Amz-Target` prefix Amazon ECR's own OPERATIONS.md records.
+const ECR_TARGET: &str = "AmazonEC2ContainerRegistry_V20150921";
+
 /// A `roleArn` satisfying `RoleArn`'s modelled pattern. IAM is not mounted here, so no
 /// role lookup has an answer and the declarations are accepted (only a definitive "no such
 /// role" refuses one).
@@ -71,11 +74,11 @@ pub(crate) const WAIT: Duration = Duration::from_secs(60);
 /// How often a wait looks again.
 pub(crate) const LOOK: Duration = Duration::from_millis(50);
 
-/// One emulator with request authentication ON: CodePipeline, Amazon S3 and AWS KMS on one
-/// engine, so a source action's read reaches the object store and the data key its artifact
-/// is encrypted under reaches the key service the way the assembled emulator does — and
-/// every request, this suite's own and the ones the execution plane makes for an action,
-/// carries a signature the emulator VERIFIES.
+/// One emulator with request authentication ON: CodePipeline, Amazon S3, AWS KMS and Amazon
+/// ECR on one engine, so a source action's read reaches the object store or the registry it
+/// sources from and the data key its artifact is encrypted under reaches the key service the
+/// way the assembled emulator does — and every request, this suite's own and the ones the
+/// execution plane makes for an action, carries a signature the emulator VERIFIES.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
@@ -102,6 +105,14 @@ impl Emulator {
         router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
             std::sync::Arc::clone(&engine),
         ));
+        // The registry an `ECR`/`Source` action sources its image from: the execution plane
+        // reads that image out of Amazon ECR itself, so without it mounted there is no
+        // registry for such an action to resolve a revision against.
+        router.register_service(
+            service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::EmulatedService::new(
+                std::sync::Arc::clone(&engine),
+            ),
+        );
         Self { router }
     }
 
@@ -233,6 +244,32 @@ impl Emulator {
         parsed
     }
 
+    /// One Amazon ECR operation in `region` that must succeed.
+    ///
+    /// Amazon ECR speaks `awsJson1_1` under the target prefix its own OPERATIONS.md records
+    /// ([`ECR_TARGET`]), at the endpoint of the Region it is signed for.
+    pub(crate) async fn ecr(&self, region: &str, operation: &str, body: &Value) -> Value {
+        let (status, answered) = self
+            .send(
+                "ecr",
+                region,
+                "POST",
+                &format!("https://ecr.{region}.amazonaws.com/"),
+                &[
+                    ("content-type", "application/x-amz-json-1.1"),
+                    ("x-amz-target", &format!("{ECR_TARGET}.{operation}")),
+                ],
+                body.to_string().as_bytes(),
+            )
+            .await;
+        let parsed: Value = serde_json::from_slice(&answered).unwrap_or(Value::Null);
+        assert_eq!(
+            status, 200,
+            "{operation} in {region}: expected HTTP 200, got {status} with {parsed}"
+        );
+        parsed
+    }
+
     /// What Amazon S3 reports ABOUT one object in `region`: the status of the `HEAD` and the
     /// headers it answered, which is where the server-side encryption an object carries is
     /// reported.
@@ -273,8 +310,8 @@ impl Emulator {
         .await
     }
 
-    /// Create a bucket in `region` and write `key` into it.
-    pub(crate) async fn source_object(&self, region: &str, bucket: &str, key: &str, body: &[u8]) {
+    /// Create a bucket in `region`, the Region it is then served at.
+    pub(crate) async fn bucket(&self, region: &str, bucket: &str) {
         // "If you don't specify a Region, the bucket is created in the US East (N.
         // Virginia) Region (us-east-1)" (`CreateBucket`), and a request to another
         // Region's endpoint has to STATE that Region as its location constraint — so a
@@ -303,6 +340,11 @@ impl Emulator {
             "the bucket {bucket:?} must be created in {region}, got {status} with {}",
             String::from_utf8_lossy(&answered)
         );
+    }
+
+    /// Create a bucket in `region` and write `key` into it.
+    pub(crate) async fn source_object(&self, region: &str, bucket: &str, key: &str, body: &[u8]) {
+        self.bucket(region, bucket).await;
         let (status, answered) = self
             .send(
                 "s3",

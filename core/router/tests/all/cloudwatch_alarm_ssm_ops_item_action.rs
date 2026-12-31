@@ -7,11 +7,11 @@
 //! `arn:aws:ssm:<region>:<account>:opsitem:<severity>[#CATEGORY=<category>]`
 //! (`PutMetricAlarmInput$AlarmActions`) has Systems Manager OpsCenter open an OpsItem when the
 //! alarm transitions into the state that list belongs to: the work item is TITLED for the alarm
-//! that raised it, carries the origin OpsCenter records an alarm-raised item under, and carries
-//! the severity the ARN names and the category it names when it names one; the alarm's history
-//! accounts for the execution. `ActionsEnabled` is the gate in front of it — "indicates whether
-//! actions should be executed during any changes to the alarm state"
-//! (`MetricAlarm$ActionsEnabled`) — so an otherwise identical alarm with the switch off
+//! that raised it and the state it moved into, carries the origin OpsCenter records an
+//! alarm-raised item under, and carries the severity the ARN names and the category it names when
+//! it names one; the alarm's history accounts for the execution. `ActionsEnabled` is the gate in
+//! front of it — "indicates whether actions should be executed during any changes to the alarm
+//! state" (`MetricAlarm$ActionsEnabled`) — so an otherwise identical alarm with the switch off
 //! transitions and opens nothing, until `EnableAlarmActions` and a fresh transition.**
 //!
 //! Two services have to agree for that to hold — CloudWatch executes the action, Systems
@@ -48,6 +48,12 @@ const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 /// The origin OpsCenter records for every work item a CloudWatch alarm action opens, whichever
 /// alarm raised it.
 pub(crate) const OPS_ITEM_SOURCE: &str = "CloudWatch Alarm";
+
+/// How a work item an alarm action opened is titled: the alarm that raised it, quoted, and the
+/// state it moved into.
+pub(crate) fn ops_item_title(alarm: &str, state: &str) -> String {
+    format!("CloudWatch alarm - '{alarm}' is in {state} state")
+}
 
 /// What Systems Manager's own refusal of a severity OpsCenter does not support states: the
 /// supported range ("Severity options range from 1 to 4", `OpsItem$Severity`) and the client
@@ -86,7 +92,7 @@ async fn ssm(
 
 /// The OpsItems OpsCenter holds in `region` that were opened for the alarm `alarm` — the way a
 /// client looks for the work item an alarm raised: among the items an alarm action opened, the
-/// ones titled for that alarm.
+/// ones whose title names that alarm, whichever state the title names beside it.
 pub(crate) async fn ops_items_of(
     router: &MultiServiceRouter,
     case: &str,
@@ -100,7 +106,7 @@ pub(crate) async fn ops_items_of(
         &json!({
             "OpsItemFilters": [
                 {"Key": "Source", "Operator": "Equal", "Values": [OPS_ITEM_SOURCE]},
-                {"Key": "Title", "Operator": "Equal", "Values": [alarm]},
+                {"Key": "Title", "Operator": "Contains", "Values": [alarm]},
             ],
         }),
     )
@@ -413,8 +419,9 @@ async fn an_ops_item_alarm_action_opens_the_work_item_and_the_switch_gates_it() 
         let item = &opened[0];
         assert_eq!(
             item["Title"].as_str(),
-            Some(armed.as_str()),
-            "case {case:?}: the OpsItem must be titled for the alarm that raised it, got {item}"
+            Some(ops_item_title(&armed, row.state).as_str()),
+            "case {case:?}: the OpsItem must be titled for the alarm that raised it and the \
+             state it moved into, got {item}"
         );
         assert_eq!(
             item["Source"].as_str(),
@@ -528,6 +535,154 @@ async fn an_ops_item_alarm_action_opens_the_work_item_and_the_switch_gates_it() 
             Some(row.severity),
             "case {case:?}: the restored OpsItem must carry the action's severity, got {}",
             restored[0]
+        );
+    }
+}
+
+/// One row of the de-duplication table: the state whose action list names the OpsItem action,
+/// the severity the ARN names, and the Region the wiring lives in.
+struct ReuseRow {
+    case: &'static str,
+    region: &'static str,
+    severity: &'static str,
+    state: &'static str,
+}
+
+/// Ask OpsCenter to move one work item to `status`, the way a client works an item off.
+async fn set_ops_item_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    region: &str,
+    ops_item_id: &str,
+    status: &str,
+) {
+    let (code, answered) = ssm(
+        router,
+        region,
+        "UpdateOpsItem",
+        &json!({"OpsItemId": ops_item_id, "Status": status}),
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: expected HTTP 200 from UpdateOpsItem, got {code} with {answered}"
+    );
+}
+
+/// RULE: ONE work item accounts for one alarm standing in one state — an alarm re-entering a
+/// state whose work item is still being worked reuses that item rather than opening a second
+/// one, and the entry after that item has been resolved opens a new one. Every one of those
+/// transitions executed the action, so the alarm accounts for each of them as executed.
+///
+/// The rows differ along which action list names the action (so which state's transition fires
+/// it), the severity the ARN names and the Region it all lives in.
+#[tokio::test]
+async fn the_open_work_item_is_reused_until_it_is_resolved() {
+    let rows = [
+        ReuseRow {
+            case: "an alarm re-entering ALARM",
+            region: "us-west-2",
+            severity: "4",
+            state: "ALARM",
+        },
+        ReuseRow {
+            case: "an alarm re-entering OK, in another Region",
+            region: "eu-west-1",
+            severity: "2",
+            state: "OK",
+        },
+    ];
+    for (index, row) in rows.iter().enumerate() {
+        let (case, region, state) = (row.case, row.region, row.state);
+        // One emulator per row, so what a row reads in OpsCenter can only be its own.
+        let router = router();
+        let alarm = format!("opsitem-reuse-{index}");
+        let action = format!("arn:aws:ssm:{region}:{ACCOUNT}:opsitem:{}", row.severity);
+        let other = if state == "OK" { "ALARM" } else { "OK" };
+        let title = ops_item_title(&alarm, state);
+        put_alarm(&router, case, region, &alarm, &action, state, true).await;
+
+        // The first entry into the state opens the work item.
+        force(&router, case, region, &alarm, other, "the first move").await;
+        force(&router, case, region, &alarm, state, "the first entry").await;
+        let opened = until_ops_items(&router, case, region, &alarm, 1).await;
+        assert_eq!(
+            opened.len(),
+            1,
+            "case {case:?}: the first entry must open exactly one work item, got {opened:?}"
+        );
+        let first = opened[0].clone();
+        assert_eq!(
+            (first["Title"].as_str(), first["Status"].as_str()),
+            (Some(title.as_str()), Some("Open")),
+            "case {case:?}: expected an Open item titled {title:?}, got {first}"
+        );
+        let first_id = first["OpsItemId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the work item carries no id: {first}"))
+            .to_string();
+
+        // Re-entering the same state while that item is still open opens NO second one: the
+        // action was executed again, and it is the same work item.
+        force(&router, case, region, &alarm, other, "the second move").await;
+        force(&router, case, region, &alarm, state, "the second entry").await;
+        let accounted = until_recorded(&router, case, region, &alarm, &["MetricAlarm"], 2).await;
+        assert_eq!(
+            accounted.len(),
+            2,
+            "case {case:?}: the alarm must account for both executions, got {accounted:?}"
+        );
+        for recorded in &accounted {
+            assert_eq!(
+                recorded["HistorySummary"].as_str(),
+                Some(format!("Successfully executed action {action}").as_str()),
+                "case {case:?}: a de-duplicated delivery is an execution, got {recorded}"
+            );
+        }
+        let held = ops_items_of(&router, case, region, &alarm).await;
+        assert_eq!(
+            held.len(),
+            1,
+            "case {case:?}: re-entering the state must reuse the open work item, got {held:?}"
+        );
+        assert_eq!(
+            held[0]["OpsItemId"].as_str(),
+            Some(first_id.as_str()),
+            "case {case:?}: the reused item must be the one already open, got {}",
+            held[0]
+        );
+
+        // Once that item is worked off, the next entry is new work and opens a new item.
+        set_ops_item_status(&router, case, region, &first_id, "Resolved").await;
+        force(&router, case, region, &alarm, other, "the third move").await;
+        force(&router, case, region, &alarm, state, "the third entry").await;
+        let after = until_ops_items(&router, case, region, &alarm, 2).await;
+        assert_eq!(
+            after.len(),
+            2,
+            "case {case:?}: the entry after the item was resolved must open a new work item, \
+             got {after:?}"
+        );
+        let open: Vec<&Value> = after
+            .iter()
+            .filter(|item| item["Status"].as_str() == Some("Open"))
+            .collect();
+        assert_eq!(
+            open.len(),
+            1,
+            "case {case:?}: exactly one of the two work items is open, got {after:?}"
+        );
+        assert_eq!(
+            (open[0]["Title"].as_str(), open[0]["Severity"].as_str()),
+            (Some(title.as_str()), Some(row.severity)),
+            "case {case:?}: the new work item carries what the action named, got {}",
+            open[0]
+        );
+        assert_ne!(
+            open[0]["OpsItemId"].as_str(),
+            Some(first_id.as_str()),
+            "case {case:?}: the new work item is not the resolved one, got {}",
+            open[0]
         );
     }
 }

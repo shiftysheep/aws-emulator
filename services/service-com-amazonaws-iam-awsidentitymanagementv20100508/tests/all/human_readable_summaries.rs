@@ -69,7 +69,8 @@ fn delegation_request_ids() -> Vec<String> {
 /// based on the Supported languages of the Amazon Web Services Management Console"
 /// — whose language list carries both the bare language tags (`en`, `de`, `id`,
 /// `ja`) and the language-and-region ones (`pt-BR`, `zh-CN`, `zh-TW`). `None` is the
-/// request that asks for no locale at all.
+/// request that asks for no locale at all. A tag the console publishes no language for is
+/// refused instead, which the sibling suite `tests/all/input_refusal_stage_order.rs` spans.
 fn locales() -> Vec<Option<String>> {
     vec![
         None,
@@ -78,9 +79,9 @@ fn locales() -> Vec<Option<String>> {
         Some("id".to_string()),
         Some("pt-BR".to_string()),
         Some("zh-CN".to_string()),
-        // A longer well-formed tag, and one exactly at the published maximum of 12.
-        Some("zh-Hant-TW".to_string()),
-        Some("pt-BR-x-test".to_string()),
+        Some("zh-TW".to_string()),
+        // The casing a language tag may be written in, which is not part of what it names.
+        Some("fr-ca".to_string()),
     ]
 }
 
@@ -469,8 +470,8 @@ async fn a_value_outside_a_published_length_is_refused() {
 
     // Each published bound itself is READ rather than rejected for its length: the
     // shortest ARN the type admits reaches the handler, whose refusal names the
-    // member and the entity kind it needs, and both locale bounds reach the held
-    // request.
+    // member and the entity kind it needs, and a locale at the shortest published length
+    // reaches the held request.
     let shortest_arn = "arn:aws:s3:::bucket0";
     assert_eq!(
         shortest_arn.chars().count(),
@@ -487,7 +488,7 @@ async fn a_value_outside_a_published_length_is_refused() {
         "an ARN at the published minimum length reaches the handler, got {:?}",
         element(&body, "Message")
     );
-    for locale in ["en", "pt-BR-x-test"] {
+    for locale in ["en", "pt-BR"] {
         let (status, body) = summary(&router, &arn, Some(locale)).await;
         let reported = summary_state(locale, status, &body);
         assert_eq!(
@@ -495,6 +496,20 @@ async fn a_value_outside_a_published_length_is_refused() {
             "case {locale:?}: a locale at a published bound is served, got {reported:?}: {body}"
         );
     }
+    // A value at the LONGEST published length is read rather than rejected for its length
+    // too: what refuses it is the locale itself, which names no language the console
+    // publishes (`tests/all/input_refusal_stage_order.rs` spans that reading).
+    let longest_locale = "a".repeat(12);
+    let (status, body) = summary(&router, &arn, Some(&longest_locale)).await;
+    assert_eq!(
+        status, 400,
+        "a locale at the published maximum length is read, got {status}: {body}"
+    );
+    assert_eq!(
+        element(&body, "Message"),
+        "Locale is not supported",
+        "a locale at the published maximum length reaches the locale reading, got {body}"
+    );
 }
 
 /// RULE: a reporting operation changes nothing a later caller sees, however many

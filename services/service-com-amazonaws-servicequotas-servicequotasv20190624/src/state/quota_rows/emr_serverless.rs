@@ -18,13 +18,13 @@ const EMR_SERVERLESS_USAGE_SERVICE: &str = "EMR Serverless";
 ///
 /// SOURCE: the recorded default-quota listing of the `emr-serverless` service code, which
 /// states the `QuotaCode` each quota is published under, the name AWS words it with, its
-/// limit, its adjustability and the `AWS/Usage` series its usage is read from.
+/// limit, its adjustability, the `AWS/Usage` series its usage is read from and the sentence
+/// it is described by.
 ///
 /// Every row is published under the `L-` code AWS mints for it. The rest of that listing's
 /// codes name no quota whose published name and limit are among the data available here, so
-/// they are left to the default-quota-set gap rather than bound to a fact guessed at here;
-/// and no row publishes a `Description`, because the sentence this service words its quotas
-/// with is not among that data either (see the module header of [`super`]).
+/// they are left to the default-quota-set gap rather than bound to a fact guessed at here
+/// (see the module header of [`super`]).
 pub(in crate::state) fn emr_serverless_quotas() -> Vec<QuotaRow> {
     vec![
         // The vCPUs an account may run at once, metered by the resource count the recorded
@@ -40,10 +40,30 @@ pub(in crate::state) fn emr_serverless_quotas() -> Vec<QuotaRow> {
                 "Sum",
                 EMR_SERVERLESS_USAGE_SERVICE,
                 &[("Class", "None"), ("Resource", "vCPU"), ("Type", "Resource")],
-            )),
+            ))
+            .describe(
+                "Maximum number of vCPUs that can be concurrently run in this account in the \
+                 current Region.",
+            ),
         // The FLEX capacity plane of the same account, at the limit the recorded listing
-        // states for it. The listing carries no usage series on this row, so it publishes
-        // none rather than the neighbouring row's.
-        quota("Max concurrent flex vCPUs per account", 16.0).code("L-1F2073CE"),
+        // states for it, metered by the resource count of the FLEX series — its own
+        // `Resource` dimension, never the neighbouring plane's — and published, like that
+        // plane, with `Sum` as its recommended statistic and no window of its own.
+        quota("Max concurrent flex vCPUs per account", 16.0)
+            .code("L-1F2073CE")
+            .metric_without_period(aws_usage_metric(
+                "ResourceCount",
+                "Sum",
+                EMR_SERVERLESS_USAGE_SERVICE,
+                &[
+                    ("Class", "None"),
+                    ("Resource", "vCPUFlex"),
+                    ("Type", "Resource"),
+                ],
+            ))
+            .describe(
+                "Maximum number of flex vCPUs that can be concurrently run in this account in \
+                 the current Region.",
+            ),
     ]
 }

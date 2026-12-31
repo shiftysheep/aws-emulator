@@ -3,7 +3,8 @@
 //! @op StartDeviceDiscovery
 //!
 //! Inserts a device discovery job into `crate::state`'s `device_discoveries` store under a
-//! freshly generated `DeviceDiscoveryId`, and answers with that id and the instant the job
+//! freshly generated `DeviceDiscoveryId`, after resolving the managed thing its
+//! `ControllerIdentifier` names, and answers with that id and the instant the job
 //! started. The job runs for [`crate::state::DEVICE_DISCOVERY_DURATION`] — the clock
 //! completes it — so `GetDeviceDiscovery` reports it `RUNNING` straight after this call and
 //! `SUCCEEDED` from its due instant.
@@ -292,6 +293,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 id: Some(id),
                 started_at: Some(crate::state::timestamp(started_at)),
             });
+        }
+
+        // `ControllerIdentifier` names the end-user's IoT hub this job is run from, which is
+        // a MANAGED THING of this service, so the reference is RESOLVED before a job is
+        // started: an id this region holds no managed thing under names no hub to search
+        // from, and the discovery is refused rather than recorded against nothing. The
+        // refusal is the modelled `ResourceNotFoundException` this operation declares,
+        // worded the way this service states an absent controller reference
+        // (`crate::state::controller_managed_thing_not_found`).
+        if let Some(controller) = input.controller_identifier.as_deref() {
+            if store.managed_thing_in(&region, controller).is_none() {
+                drop(store);
+                audit(&akid, &region, &input.discovery_type, "refused");
+                return Err(StartDeviceDiscoveryErrorModeled::ResourceNotFoundException(
+                    crate::state::controller_managed_thing_not_found(controller),
+                )
+                .into());
+            }
         }
 
         // The store is bounded: at its maximum the OLDEST job is evicted rather than the

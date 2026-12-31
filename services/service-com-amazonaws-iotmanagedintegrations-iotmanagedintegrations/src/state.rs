@@ -20,7 +20,7 @@ pub use provisioning_profiles::*;
 pub mod ota_tasks;
 pub use ota_tasks::*;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
@@ -244,6 +244,34 @@ impl ConnectorDestination {
         }
         true
     }
+}
+
+/// The Secrets Manager ARN a connector destination's credentials are kept under, as the
+/// REQUEST supplies it — the first non-blank `arn` of the destination's own
+/// `SecretsManager` or of any authorization material its `AuthConfig` carries, and `None`
+/// when the request names none anywhere.
+///
+/// A destination's credentials live in Secrets Manager, and the model gives a request two
+/// places to name the secret they live in: the top-level `SecretsManager`, and the
+/// `SecretsManager` every General Authorization material carries (`@required` on
+/// `AuthMaterial`, `smithy_query(query="shape",shape="AuthConfig,AuthMaterial")`). Both say
+/// the same thing, so a caller that supplies either has named the secret and a caller that
+/// supplies neither has named none.
+pub fn supplied_secrets_manager_arn<'a>(
+    secrets_manager: Option<&'a SecretsManager>,
+    auth_config: &'a AuthConfig,
+) -> Option<&'a str> {
+    secrets_manager
+        .into_iter()
+        .chain(
+            auth_config
+                .general_authorization
+                .iter()
+                .flatten()
+                .map(|material| &material.secrets_manager),
+        )
+        .map(|secrets_manager| secrets_manager.arn.trim())
+        .find(|arn| !arn.is_empty())
 }
 
 /// The most `AuthMaterial`s one `AuthConfig` holds for General Authorization, as the model
@@ -1089,6 +1117,29 @@ pub fn credential_locker_not_found(identifier: &str) -> ResourceNotFoundExceptio
     }
 }
 
+/// How this service states that the `CredentialLockerId` a request CARRIED names no
+/// credential locker: the member the reference arrived on, and that it was not found.
+///
+/// FIXED text: it names the MEMBER rather than the identifier, so a request naming an absent
+/// locker is stated the same way whatever the value was — which is how the recorded refusal
+/// of a create carrying an unheld `CredentialLockerId` words it. This is the REFERENCE path's
+/// sentence, not the one a credential locker's own read or delete states for its
+/// `Identifier` ([`CREDENTIAL_LOCKER_NOT_FOUND_MESSAGE`]), the same split a managed-thing
+/// reference has ([`record_does_not_exist_message`] beside [`identifier_not_found_message`]).
+pub const CREDENTIAL_LOCKER_REFERENCE_ABSENT_MESSAGE: &str =
+    "CredentialLockerId in request not found.";
+
+/// The modelled `ResourceNotFoundException` an operation that RESOLVES a
+/// `CredentialLockerId` its request carried answers when this region holds no such locker:
+/// the reference path's reason above, plus the `ResourceId` and `ResourceType` members every
+/// 404 of this service reports, carrying the reference exactly as the request spelled it.
+pub fn credential_locker_reference_not_found(reference: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(CREDENTIAL_LOCKER_REFERENCE_ABSENT_MESSAGE.to_string()),
+        ..resource_not_found(CREDENTIAL_LOCKER_RESOURCE_TYPE, reference)
+    }
+}
+
 /// The `ResourceType` this service reports the custom endpoint under — the Smithy resource
 /// name, as [`CREDENTIAL_LOCKER_RESOURCE_TYPE`] is for a credential locker.
 pub const CUSTOM_ENDPOINT_RESOURCE_TYPE: &str = "CustomEndpoint";
@@ -1196,6 +1247,14 @@ pub struct ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState {
     /// Insertion order of provisioning-profile ids, so every operation that reports several
     /// of them reports them in the order they were created. An id is appended on create.
     pub provisioning_profile_order: Vec<String>,
+    /// The regions whose PROVISIONING ACCOUNT CONFIGURATION record this account holds: the
+    /// account-level record provisioning is set up under, which a provisioning-profile call
+    /// resolves before the profile itself. Written when a region's first provisioning profile
+    /// is created ([`Self::record_provisioning_account_configuration`]) and never removed,
+    /// since deleting a profile does not unconfigure the account. Keyed by a region the
+    /// request carries, so it is bounded by [`MAX_CONFIGURED_REGIONS`] like this service's
+    /// other per-region records.
+    pub provisioning_account_configurations: HashSet<String>,
     /// The authoritative notification-configuration store, keyed by the region and the
     /// `EventType` the configuration is for ([`RegionalName`]): one configuration per
     /// event type per region.
@@ -2338,6 +2397,28 @@ pub fn record_does_not_exist_message(resource_type: &str) -> String {
 pub fn managed_thing_reference_not_found(reference: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(record_does_not_exist_message(MANAGED_THING_RESOURCE_TYPE)),
+        ..resource_not_found(MANAGED_THING_RESOURCE_TYPE, reference)
+    }
+}
+
+/// How this service states that the `ControllerIdentifier` a request CARRIED names no
+/// managed thing: the role the reference plays, the resource kind it points at, and that it
+/// was not found.
+///
+/// FIXED text, interpolating no value of the request — the identifier included — the way the
+/// recorded refusal of a discovery started against an unheld controller words it. The
+/// REFERENCE path's sentence rather than the one a managed thing's own read or mutation
+/// states ([`resource_not_found_message`], [`identifier_not_found_message`]), as every
+/// reference of this service words its own.
+pub const CONTROLLER_MANAGED_THING_ABSENT_MESSAGE: &str = "Controller for Managed Thing not found.";
+
+/// The modelled `ResourceNotFoundException` an operation that RESOLVES a controller
+/// reference its request carried answers when this region holds no such managed thing: the
+/// reason above, plus the `ResourceId` and `ResourceType` members every managed-thing 404 of
+/// this service reports ([`managed_thing_reference_not_found`]).
+pub fn controller_managed_thing_not_found(reference: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(CONTROLLER_MANAGED_THING_ABSENT_MESSAGE.to_string()),
         ..resource_not_found(MANAGED_THING_RESOURCE_TYPE, reference)
     }
 }

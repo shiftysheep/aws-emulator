@@ -690,10 +690,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for specification in input.tag_specifications.iter().flatten() {
             if let Some(resource_type) = specification.resource_type.as_deref() {
                 if !RUN_INSTANCES_TAGGABLE_RESOURCES.contains(&resource_type) {
-                    return Err(Scaffolded::invalid_parameter_value(format!(
-                        "'{resource_type}' is not a valid resource type for a \
-                         RunInstances tag specification"
-                    )));
+                    return Err(Scaffolded::invalid_parameter_value(
+                        crate::state::untaggable_resource_type_message(resource_type),
+                    ));
                 }
             }
             for tag in specification.tags.iter().flatten() {
@@ -2681,32 +2680,40 @@ fn launch_overlaid_with_template(
             })
     });
     // "The block device mapping" (`RequestLaunchTemplateData$BlockDeviceMappings`) a template
-    // holds applies to every launch made from it, and the launch's own entries replace it the
-    // way its other list members do — so a template-driven launch and the equivalent
-    // spelled-out one create the same root volume.
-    if merged
-        .block_device_mappings
-        .as_ref()
-        .is_none_or(Vec::is_empty)
+    // holds applies to every launch made from it, and a mapping is named by the DEVICE it maps:
+    // a launch overrides the template parameter by parameter, so a launch that maps one device
+    // replaces the template's mapping for that device and leaves the template's other devices
+    // mapped ([`crate::state::merged_block_device_mappings`]) — a template-driven launch and
+    // the equivalent spelled-out one create the same volumes.
     {
-        merged.block_device_mappings = data.block_device_mappings.as_ref().map(|mappings| {
-            mappings
-                .iter()
-                .map(crate::state::template_block_device_mapping)
-                .collect::<Vec<BlockDeviceMapping>>()
-        });
+        let from_template: Vec<BlockDeviceMapping> = data
+            .block_device_mappings
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(crate::state::template_block_device_mapping)
+            .collect();
+        let named = merged
+            .block_device_mappings
+            .as_deref()
+            .unwrap_or_default()
+            .to_vec();
+        if !named.is_empty() || !from_template.is_empty() {
+            merged.block_device_mappings = Some(crate::state::merged_block_device_mappings(
+                &named,
+                &from_template,
+            ));
+        }
     }
-    merged.metadata_options = merged.metadata_options.or_else(|| {
-        data.metadata_options
-            .as_ref()
-            .map(|options| InstanceMetadataOptionsRequest {
-                http_tokens: options.http_tokens.clone(),
-                http_put_response_hop_limit: options.http_put_response_hop_limit,
-                http_endpoint: options.http_endpoint.clone(),
-                http_protocol_ipv6: options.http_protocol_ipv6.clone(),
-                instance_metadata_tags: options.instance_metadata_tags.clone(),
-            })
-    });
+    // "Any parameters that you specify in the request override the same parameters in the launch
+    // template" (`RunInstancesRequest$LaunchTemplate`), and an ec2Query request names its
+    // parameters one by one: a launch that names ONE member of the instance metadata options
+    // keeps the template's values for the members it did not name, rather than erasing them by
+    // naming the structure at all.
+    merged.metadata_options = overlaid_metadata_options(
+        merged.metadata_options.take(),
+        data.metadata_options.as_ref(),
+    );
     merged.enclave_options = merged.enclave_options.or_else(|| {
         data.enclave_options
             .as_ref()
@@ -2798,6 +2805,27 @@ fn launch_overlaid_with_template(
                 })
                 .collect()
         });
+    } else if let Some(entries) = data.tag_specifications.as_ref() {
+        // A launch that names tags of its own overrides the template's tags PARAMETER BY
+        // PARAMETER: a tag is named by its key within one resource type, so the launch's tag
+        // for a key wins and every other tag the template applies is still applied
+        // ([`crate::state::merged_tag_specifications`]).
+        let from_template: Vec<TagSpecification> = entries
+            .iter()
+            .map(|entry| TagSpecification {
+                resource_type: entry.resource_type.clone(),
+                tags: entry.tags.clone(),
+            })
+            .collect();
+        let named = merged
+            .tag_specifications
+            .as_deref()
+            .unwrap_or_default()
+            .to_vec();
+        merged.tag_specifications = Some(crate::state::merged_tag_specifications(
+            &named,
+            &from_template,
+        ));
     }
     if merged.security_group_ids.as_ref().is_none_or(Vec::is_empty) {
         merged.security_group_ids = data.security_group_ids.clone();
@@ -2831,8 +2859,44 @@ fn launch_overlaid_with_template(
     Ok(merged)
 }
 
-/// One `NetworkInterfaces` entry of a launch template version, as the same entry of a launch.
+/// The instance metadata options a launch from a template asks for: the options the LAUNCH
+/// named, each member the launch left out taken from the TEMPLATE.
 ///
+/// "Any parameters that you specify in the request override the same parameters in the launch
+/// template" (`RunInstancesRequest$LaunchTemplate`), and an ec2Query request names its
+/// parameters one at a time (`MetadataOptions.HttpTokens` is one parameter, not a structure) —
+/// so a launch that names the token requirement and nothing else still gets the hop limit, the
+/// endpoint state and the tag access the template holds. Member by member rather than by a
+/// conversion written once, so a member added to either shape shows up here as a compile error
+/// rather than as a setting silently dropped from one of the two sides.
+fn overlaid_metadata_options(
+    launched: Option<InstanceMetadataOptionsRequest>,
+    template: Option<&LaunchTemplateInstanceMetadataOptionsRequest>,
+) -> Option<InstanceMetadataOptionsRequest> {
+    let Some(template) = template else {
+        return launched;
+    };
+    let launched = launched.unwrap_or_default();
+    Some(InstanceMetadataOptionsRequest {
+        http_tokens: launched
+            .http_tokens
+            .or_else(|| template.http_tokens.clone()),
+        http_put_response_hop_limit: launched
+            .http_put_response_hop_limit
+            .or(template.http_put_response_hop_limit),
+        http_endpoint: launched
+            .http_endpoint
+            .or_else(|| template.http_endpoint.clone()),
+        http_protocol_ipv6: launched
+            .http_protocol_ipv6
+            .or_else(|| template.http_protocol_ipv6.clone()),
+        instance_metadata_tags: launched
+            .instance_metadata_tags
+            .or_else(|| template.instance_metadata_tags.clone()),
+    })
+}
+
+/// One `NetworkInterfaces` entry of a launch template version, as the same entry of a launch.///
 /// Member by member rather than a conversion written once, for the reason
 /// [`template_placement`] is: the two shapes differ only in the name of the shape and in how
 /// each spells an IPv6 address, so nothing a template says about an interface is dropped on
@@ -3097,6 +3161,74 @@ const NO_INTERFACE_AT_THE_PRIMARY_DEVICE_INDEX: &str =
 /// caller may send is unbounded and this is the ceiling that bounds it.
 const MAX_LAUNCH_INTERFACES: usize = 15;
 
+/// How many network interfaces a launch of `instance_type` may name.
+///
+/// The interfaces the type's cards hold and the ones they take beyond those, both read off the
+/// one reading of what the type publishes ([`crate::state::published_network_interface_counts`]).
+/// The second figure is published for the case where those interfaces' ENA queue counts are given
+/// ("the number of additional network interfaces that can be attached to an instance when using
+/// flexible Elastic Network Adapter (ENA) queues",
+/// `NetworkCardInfo$AdditionalFlexibleNetworkInterfaces`), and it is counted for EVERY launch
+/// rather than only for one whose entries name a count: the recorded contract admits a launch
+/// that names those interfaces without naming counts, and what the queue counts bear on is the
+/// other bound — the queues the interfaces of one card ask for together, which hold to that
+/// card's pool ([`refuse_ena_queue_pool_overrun`], where an entry that names no count takes the
+/// card's default). A type this service derives no interface figures for is held to
+/// [`MAX_LAUNCH_INTERFACES`], the list itself carrying no modelled length.
+///
+/// Read in ONE place: the length of the list and the device index an entry names are two
+/// readings of the same count, and both are held to this ceiling.
+fn launch_interface_ceiling(instance_type: &str) -> usize {
+    crate::state::published_network_interface_counts(instance_type)
+        .map(|(held, additional)| held.saturating_add(additional))
+        .and_then(|limit| usize::try_from(limit).ok())
+        .unwrap_or(MAX_LAUNCH_INTERFACES)
+}
+
+/// Refuse a launch whose interfaces ask ONE network card for more ENA queues than that card
+/// hands out.
+///
+/// "The maximum number of the ENA queues" (`NetworkCardInfo$MaximumEnaQueueCount`) is the POOL a
+/// card hands its interfaces out of, so the counts of every interface a launch places on one card
+/// add up to no more than it: an interface that names a count takes that count, and one that
+/// names none takes the queues the card gives an interface by default
+/// ("the default number of the ENA queues for each interface",
+/// `$DefaultEnaQueueCountPerInterface`), which is what the attach of an interface to a running
+/// instance charges against the same pool. Refused as a bad parameter value, naming the CARD and
+/// the total it publishes ([`crate::state::ena_queue_pool_exhausted`], the one definition of that
+/// sentence), and asked with the rest of the request's own parameter validation — before the
+/// `DryRun` verdict — so a probe of a launch the card has no queues for is told that rather than
+/// told it would have succeeded. A card that publishes no total has no pool to exhaust.
+fn refuse_ena_queue_pool_overrun(
+    requests: &[InterfaceRequest],
+    instance_type: &str,
+) -> Result<(), RunInstancesError> {
+    // The cards the launch places its interfaces on, in the order the entries name them, so the
+    // refusal is about the first card the request overruns rather than about whichever card the
+    // type publishes first.
+    let mut cards: Vec<i32> = Vec::new();
+    for request in requests {
+        if !cards.contains(&request.network_card_index) {
+            cards.push(request.network_card_index);
+        }
+    }
+    for card in cards {
+        let Some(pool) = crate::state::ena_queue_pool_per_card(instance_type, card) else {
+            continue;
+        };
+        let default = crate::state::card_default_ena_queue_count(instance_type, card);
+        let asked = requests
+            .iter()
+            .filter(|request| request.network_card_index == card)
+            .map(|request| request.ena_queue_count.or(default).unwrap_or_default())
+            .fold(0, i32::saturating_add);
+        if asked > pool {
+            return Err(crate::state::ena_queue_pool_exhausted(card, pool));
+        }
+    }
+    Ok(())
+}
+
 /// What ONE entry of a launch's `NetworkInterfaces` asks for, read off the request alone.
 ///
 /// Everything here is decided without the store, so a launch is refused for what it ASKED
@@ -3255,18 +3387,43 @@ fn read_interface_specifications(
     // made of the entries ([`refuse_unwritten_interface_members`]).
     refuse_unwritten_interface_members(interfaces)?;
     // The list a caller may send carries no modelled length, so it is bounded HERE, before any
-    // work proportional to its length — reading each entry, and the scan for a device index
-    // another entry already took — is done. The ceiling is the number of interfaces the
-    // instance type can hold, read off the one derivation of a type's facts.
-    let held_at_most = crate::state::network_interface_limit(instance_type)
-        .and_then(|limit| usize::try_from(limit).ok())
-        .unwrap_or(MAX_LAUNCH_INTERFACES);
+    // work proportional to its length — reading each entry, the queue counts its entries ask for,
+    // and the scan for a device index another entry already took — is done. The ceiling is the
+    // number of interfaces the instance type publishes for a launch, read off the one derivation of
+    // a type's facts ([`launch_interface_ceiling`]).
+    let held_at_most = launch_interface_ceiling(instance_type);
     if interfaces.len() > held_at_most {
         return Err(crate::state::attachment_limit_exceeded(format!(
             "Interface count {} exceeds the limit for {instance_type}",
             interfaces.len()
         )));
     }
+    // "The number of ENA queues to be created with the instance" (`EnaQueueCount`): a count of
+    // hardware queues, so each entry's count is held to what the CARD it names publishes about its
+    // queues — the type's queues are configurable at all
+    // (`NetworkInfo$FlexibleEnaQueuesSupport`), the count is a power of two, and it is no more than
+    // one interface of that card may be given ("the maximum number of the ENA queues for each
+    // interface", `NetworkCardInfo$MaximumEnaQueueCountPerInterface`). Asked through the ONE check
+    // of the counts a request writes ([`crate::state::validate_ena_queue_counts`], which the attach
+    // of an interface to a running instance and the attachment's own modify ask for their single
+    // count), in the order a LAUNCH reports the readings in: the card's published ceiling first, so
+    // a count above it is held to that figure whatever its own shape. That check reads the type's
+    // published facts ONCE, so the whole set costs one derivation and one walk of the entries.
+    //
+    // What the entries ask ONE card for TOGETHER is a fact of the SET rather than of one entry, so
+    // it is asked once every entry has been read ([`refuse_ena_queue_pool_overrun`], below) — both
+    // before the `DryRun` verdict, with the rest of the request's own parameter validation, so a
+    // probe of a launch the hardware could not serve is told that rather than told it would have
+    // succeeded.
+    let requested_queues: Vec<(i32, Option<i32>)> = interfaces
+        .iter()
+        .map(|interface| (network_card_of(interface), interface.ena_queue_count))
+        .collect();
+    crate::state::validate_ena_queue_counts(
+        instance_type,
+        &requested_queues,
+        crate::state::EnaQueueCountReading::CardCeiling,
+    )?;
     // "The public IP address can only be assigned to a network interface for eth0 … You
     // cannot specify more than one network interface in the request"
     // (`InstanceNetworkInterfaceSpecification$AssociatePublicIpAddress`): the rule is about
@@ -3309,25 +3466,6 @@ fn read_interface_specifications(
                 "Value ({network_card_index}) for parameter networkCardIndex is invalid. A \
                  network card index is zero or above"
             )));
-        }
-        // "The number of ENA queues to be created with the instance" (`EnaQueueCount`): a count
-        // of hardware queues, so an entry's count is held to what the CARD it names publishes
-        // about its queues — a power of two, and no more than one interface of that card may be
-        // given ("the maximum number of the ENA queues for each interface",
-        // `NetworkCardInfo$MaximumEnaQueueCountPerInterface`). Asked through the ONE check of a
-        // requested count ([`crate::state::validate_ena_queue_count`], which the attach of an
-        // interface to a running instance and the attachment's own modify ask too), in the order a
-        // LAUNCH reports the two in: the card's published ceiling first, so a count above it is
-        // held to that figure whatever its own shape — and asked HERE, with the rest of the
-        // request's own parameter validation and BEFORE the DryRun verdict, so a probe of a launch
-        // the hardware could not serve is told that rather than told it would have succeeded.
-        if let Some(requested_queues) = interface.ena_queue_count {
-            crate::state::validate_ena_queue_count(
-                instance_type,
-                network_card_index,
-                requested_queues,
-                crate::state::EnaQueueCountReading::CardCeiling,
-            )?;
         }
         // "The position of the network interface in the attachment order. A primary network
         // interface has a device index of 0" (`DeviceIndex`). A position cannot be below zero,
@@ -3537,6 +3675,11 @@ fn read_interface_specifications(
             NO_INTERFACE_AT_THE_PRIMARY_DEVICE_INDEX,
         ));
     }
+    // And what the entries ask ONE network card for TOGETHER: a per-interface count within the
+    // card's ceiling can still take the card past the queues it hands out across its interfaces
+    // ([`refuse_ena_queue_pool_overrun`]), which is a fact of the SET rather than of one entry,
+    // so it is asked once every entry has been read — and still before the `DryRun` verdict.
+    refuse_ena_queue_pool_overrun(&requests, instance_type)?;
     // In attachment order, which is what a device index is: the instance's interfaces are
     // then created in that order whatever order the request listed them in.
     requests.sort_by_key(|request| request.device_index);
@@ -3706,18 +3849,16 @@ fn refuse_interfaces_outside_zone(
 
 /// Refuse a launch that asks for more interfaces than its instance type can hold.
 ///
-/// Read off the one derivation of an instance type's facts
-/// ([`crate::state::network_interface_limit`]), so the limit a launch is refused by is the one
-/// `DescribeInstanceTypes` publishes — and a device index is a POSITION, so an interface at
-/// index N gives the instance N+1 interfaces: the count and the highest index are two
-/// readings of the same number and the larger decides, exactly as an attach reads them.
+/// Read off the one reading of what a launch's interface set is held to
+/// ([`launch_interface_ceiling`], which is the figures `DescribeInstanceTypes` publishes for the
+/// type's cards) — and a device index is a POSITION, so an interface at index N gives the
+/// instance N+1 interfaces: the count and the highest index are two readings of the same number
+/// and the larger decides, exactly as an attach reads them.
 fn refuse_too_many_interfaces(
     planned: &[PlannedInterface],
     instance_type: &str,
 ) -> Result<(), RunInstancesError> {
-    let Some(limit) = crate::state::network_interface_limit(instance_type) else {
-        return Ok(());
-    };
+    let limit = i32::try_from(launch_interface_ceiling(instance_type)).unwrap_or(i32::MAX);
     let highest_index = planned
         .iter()
         .map(|interface| interface.request.device_index)

@@ -27,7 +27,9 @@
 //!   a bucket whose declaration dropped the property with no website configuration at all
 //!   ([`put_website`]);
 //! * `AccelerateConfiguration` is a `PutBucketAccelerateConfiguration`, the one call that
-//!   writes the Transfer Acceleration state of a bucket that exists, and
+//!   writes the Transfer Acceleration state of a bucket that exists,
+//!   `CorsConfiguration` a `PutBucketCors` — or the `DeleteBucketCors` that leaves a bucket
+//!   whose declaration dropped the property with no cross-origin configuration at all — and
 //!   `LoggingConfiguration` a `PutBucketLogging` — or the EMPTY `BucketLoggingStatus` that
 //!   stops the log delivery a declaration dropped;
 //! * and so is every other SUB-RESOURCE configuration the create installs
@@ -71,16 +73,17 @@ use ::serde_json::Value;
 use super::{Created, Refusal};
 use crate::state::provisioner::{
     declared_accelerate_configuration, declared_analytics_configurations,
-    declared_bucket_encryption, declared_intelligent_tiering_configurations,
+    declared_bucket_encryption, declared_cors_configuration,
+    declared_intelligent_tiering_configurations,
     declared_inventory_configurations, declared_lifecycle_configuration, declared_logging_status,
     declared_metrics_configurations, declared_notification_configuration,
     declared_ownership_controls, declared_public_access_block, declared_replication_configuration,
     declared_website_configuration, declared_abac_status, declared_canned_acl,
     declared_object_lock_configuration, put_bucket_abac, s3_client, tags_of, ABAC_STATUS,
     ACCELERATE_CONFIGURATION, ACCESS_CONTROL, ANALYTICS_CONFIGURATIONS, BUCKET_ENCRYPTION,
-    INTELLIGENT_TIERING_CONFIGURATIONS, INVENTORY_CONFIGURATIONS, LIFECYCLE_CONFIGURATION,
-    LOGGING_CONFIGURATION, METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION,
-    OBJECT_LOCK_CONFIGURATION, OWNERSHIP_CONTROLS, PUBLIC_ACCESS_BLOCK_CONFIGURATION,
+    CORS_CONFIGURATION, INTELLIGENT_TIERING_CONFIGURATIONS, INVENTORY_CONFIGURATIONS,
+    LIFECYCLE_CONFIGURATION, LOGGING_CONFIGURATION, METRICS_CONFIGURATIONS,
+    NOTIFICATION_CONFIGURATION, OBJECT_LOCK_CONFIGURATION, OWNERSHIP_CONTROLS, PUBLIC_ACCESS_BLOCK_CONFIGURATION,
     REPLICATION_CONFIGURATION, WEBSITE_CONFIGURATION,
 };
 use crate::state::StoredResource;
@@ -103,6 +106,7 @@ const APPLIED_PROPERTIES: &[&str] = &[
     VERSIONING_CONFIGURATION,
     WEBSITE_CONFIGURATION,
     ACCELERATE_CONFIGURATION,
+    CORS_CONFIGURATION,
     LOGGING_CONFIGURATION,
     NOTIFICATION_CONFIGURATION,
     BUCKET_ENCRYPTION,
@@ -271,6 +275,28 @@ async fn write_subresource(
             None => {
                 client
                     .delete_bucket_replication()
+                    .bucket(bucket)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        },
+        // "PutBucketCors — sets the `cors` configuration for your bucket … the configuration
+        // is replaced", and `DeleteBucketCors` "deletes the `cors` configuration information set
+        // for the bucket", which is what a declaration that dropped the property asks for.
+        CORS_CONFIGURATION => match declared_cors_configuration(declared)? {
+            Some(configuration) => {
+                client
+                    .put_bucket_cors()
+                    .bucket(bucket)
+                    .cors_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            None => {
+                client
+                    .delete_bucket_cors()
                     .bucket(bucket)
                     .send()
                     .await
@@ -818,6 +844,22 @@ mod tests {
                 ::serde_json::json!({
                     "AccelerateConfiguration": {"AccelerationStatus": "Suspended"}
                 }),
+                true,
+            ),
+            (
+                "a cross-origin configuration added to a bucket that carried none",
+                ::serde_json::json!({}),
+                ::serde_json::json!({"CorsConfiguration": {"CorsRules": [
+                    {"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}
+                ]}}),
+                true,
+            ),
+            (
+                "a cross-origin configuration dropped",
+                ::serde_json::json!({"CorsConfiguration": {"CorsRules": [
+                    {"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}
+                ]}}),
+                ::serde_json::json!({}),
                 true,
             ),
             (

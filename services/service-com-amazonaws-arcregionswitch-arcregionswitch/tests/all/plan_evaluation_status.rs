@@ -23,7 +23,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_arcregionswitch_arcregionswitch::state::{
-    EVALUATION_ACTION_REQUIRED, EVALUATION_PASSED, WARNING_STATUS_ACTIVE,
+    EVALUATION_ACTION_REQUIRED, EVALUATION_PASSED, PLAN_READ_NOT_FOUND_STATUS,
+    WARNING_STATUS_ACTIVE,
 };
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
@@ -722,7 +723,8 @@ async fn evaluation_warnings_paginate() {
     }
 }
 
-/// The refusals: an ARN no plan is stored under is the modelled 404, and a token this
+/// The refusals: an ARN no plan is stored under is the service's plan-not-found refusal,
+/// at the status this service answers a plan READ's unresolvable ARN with, and a token this
 /// service never issued is a 400.
 #[tokio::test]
 async fn evaluation_refuses_an_unknown_plan_and_an_unissued_token() {
@@ -767,8 +769,9 @@ async fn evaluation_refuses_an_unknown_plan_and_an_unissued_token() {
         )
         .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected 404, got {status} with {body}"
+            status,
+            PLAN_READ_NOT_FOUND_STATUS,
+            "case {case:?}: expected {PLAN_READ_NOT_FOUND_STATUS}, got {status} with {body}"
         );
         assert_eq!(
             error_code(&body),

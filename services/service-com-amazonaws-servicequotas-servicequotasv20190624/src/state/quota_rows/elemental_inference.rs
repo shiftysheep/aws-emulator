@@ -48,17 +48,18 @@ fn burst_rate_description(api_name: &str, counted_plane: &str) -> String {
     )
 }
 
-/// The sentence this service publishes for a SUSTAINED request-rate plane: the same sentence
-/// as the burst plane's ([`burst_rate_description`]) with the allowance worded as one a
-/// caller may keep up PER SECOND rather than send at once.
+/// The sentence this service publishes for a SUSTAINED request-rate plane: the same fact the
+/// burst plane's sentence ([`burst_rate_description`]) states, with the allowance worded as
+/// one a caller may keep up PER SECOND rather than send at once — the per-second phrase
+/// standing before the sending rather than after it.
 ///
-/// The sustained rows' own sentences are not among the data available here, so this is the
-/// form this catalog words for the class — the service's own burst wording around the
-/// allowance the sustained rows publish — rather than a published fact, and such a row is
-/// replaced the moment its own sentence can be sourced (see the module header).
+/// SOURCE: the recorded default-quota listing of this service code, whose sustained rows
+/// carry exactly this sentence around the operation's own name and the plane the rate is
+/// counted on. It is the wording of the class, so one constructor fills it and two rows of
+/// the class cannot drift apart.
 fn sustained_rate_description(api_name: &str, counted_plane: &str) -> String {
     format!(
-        "The maximum number of {api_name} requests that you can send per second \
+        "The maximum number of {api_name} requests per second that you can send \
          {counted_plane} in the current AWS Region."
     )
 }
@@ -171,5 +172,31 @@ pub(in crate::state) fn elemental_inference_quotas() -> Vec<QuotaRow> {
         // each at the rate a source available here states for its code.
         sustained_request_rate("L-EC59C32F", "DeleteFeed", ACCOUNT_PLANE, 5.0),
         sustained_request_rate("L-4B8FC9D2", "GetMetadata", FEED_INPUT_OUTPUT_PLANE, 2.0),
+        // The feed CREATION's sustained rate, published under the code, in the unit and at
+        // the per-second allowance a source available here states for it.
+        sustained_request_rate("L-36DF5DC2", "CreateFeed", ACCOUNT_PLANE, SUSTAINED_RATE),
+        // The feed ASSOCIATION's sustained rate, one more row of the same account-wide
+        // class. Its own allowance is not among the data available here, so it carries the
+        // rate this service publishes its account-wide sustained class at
+        // ([`SUSTAINED_RATE`]) rather than a number chosen here, and it is replaced the
+        // moment its own figure can be sourced (see the module header).
+        sustained_request_rate("L-6EB09740", "AssociateFeed", ACCOUNT_PLANE, SUSTAINED_RATE),
+        // The ACTIVE FEEDS of the account: a count published in this service's count unit, at
+        // the limit a source available here states under its code, and as adjustable — which
+        // is what this service publishes a counted plane of the ACCOUNT as (the dictionary
+        // plane above). Its sentence is the counted class's around what its own name counts.
+        quota("Active feeds per account", 2.0)
+            .code("L-EB1E4A1B")
+            .unit(ELEMENTAL_INFERENCE_COUNT_UNIT)
+            .describe(&resource_count_description("active feeds", NO_INNER_PLANE)),
     ]
 }
+
+/// The requests of one of this service's account-wide operations a caller may keep up per
+/// second.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this same
+/// per-second allowance for the account-wide sustained rows it cites — the feed deletion's
+/// and the feed creation's alike — so it is the figure the CLASS is published at rather than
+/// one row's own limit.
+const SUSTAINED_RATE: f64 = 5.0;

@@ -443,6 +443,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this one record past the per-record ceilings.
             let mut merged_attributes = existing.attributes.clone();
             for (name, value) in &attributes {
+                // Never the topic's KIND: the flag lives on the RECORD (`TopicRecord::is_fifo`,
+                // and see the create below), so a re-create cannot write a second copy of it
+                // into the map beside it.
+                if name == FIFO_TOPIC_ATTRIBUTE {
+                    continue;
+                }
                 merged_attributes.insert(name.clone(), value.clone());
             }
             let mut merged_tags = existing.tags.clone();
@@ -482,8 +488,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
             let mut stored_attributes = attributes;
+            // The topic's KIND is the record's own (`TopicRecord::is_fifo`), decided by what
+            // this create asked for: the attribute map keeps the flag only where the kind
+            // gives it meaning — `GetTopicAttributesResponse$Attributes` lists `FifoTopic`
+            // among the attributes that "apply only to FIFO topics" — so the caller's own
+            // value is dropped and a standard topic keeps no `FifoTopic` entry at all.
+            stored_attributes.remove(FIFO_TOPIC_ATTRIBUTE);
             if is_fifo {
-                stored_attributes.insert(FIFO_TOPIC_ATTRIBUTE.to_string(), "true".to_string());
+                stored_attributes.insert(
+                    FIFO_TOPIC_ATTRIBUTE.to_string(),
+                    state::attribute_flag(true),
+                );
             }
             let stored_tags: HashMap<String, String> = requested_tags;
             if let Some(refusal) = oversized(&stored_attributes, &stored_tags) {

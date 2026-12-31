@@ -20,10 +20,10 @@
 //!
 //! The rows span what the rule generalises over rather than one recorded call: both
 //! inference surfaces; what the session holds (no checkpoint, one, several); every
-//! lifecycle state the control plane reports a session in; every form of body no `model`
-//! can be read from (absent, empty, not JSON, not an object, the member empty, the member
-//! not a string, the member missing beside other members); and the token ceiling the body
-//! sets, at its lowest value and far above what is generated.
+//! lifecycle state the control plane reports a session in; every form of parseable body no
+//! `model` can be read from (an empty object, one that is not an object, the member empty,
+//! the member not a string, the member missing beside other members); and the token ceiling
+//! the body sets, at its lowest value and far above what is generated.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -462,8 +462,8 @@ async fn inference_is_served_by_the_model_the_session_resolves_to() {
                 completion.model
             );
 
-            // And the caller can name that checkpoint explicitly, while a well-formed ARN
-            // the session never wrote is not a model of this session at all.
+            // And the caller can name that checkpoint explicitly, while an identifier that
+            // resolves to no checkpoint of this session is the request's own fault.
             let named = infer(
                 &emulator,
                 surface,
@@ -492,12 +492,12 @@ async fn inference_is_served_by_the_model_the_session_resolves_to() {
             assert_eq!(
                 (unknown.status, unknown.error_code(), unknown.message()),
                 (
-                    404,
-                    "ResourceNotFoundException".to_string(),
-                    state::checkpoint_not_of_session(&elsewhere, &session)
+                    400,
+                    "ValidationException".to_string(),
+                    state::no_checkpoint_for_identifier(&elsewhere)
                 ),
-                "case {case:?}: a model package the session never wrote is not found, got \
-                 {} {}",
+                "case {case:?}: a model package the session never wrote resolves to no \
+                 checkpoint, got {} {}",
                 unknown.status,
                 unknown.text()
             );
@@ -592,18 +592,18 @@ async fn only_the_lifecycle_state_refuses_a_live_session() {
 }
 
 /// RULE: the body of a served call is the MODEL's to judge, and a chat completion request
-/// names the model that serves it — so a body no `model` can be read from is refused 400
-/// `ValidationException` with `model is required`, whatever else it carries, and a body
-/// that does name one is served.
+/// names the model that serves it — so a parseable body no `model` can be read from is
+/// refused 400 `ValidationException` with `model is required`, whatever else it carries, and
+/// a body that does name one is served.
 #[tokio::test]
 async fn a_body_naming_no_model_is_refused_by_the_model() {
     let emulator = Emulator::new();
     let session = "body-validation";
     emulator.create_session(session, "Running");
 
-    // Every form of body no model can be read off: the member missing beside the rest of a
-    // real request, an empty object, an empty body, a body that is not JSON, one that is
-    // not an object, and one whose member carries no model name.
+    // Every form of body a parseable request names no model in: the member missing beside
+    // the rest of a real request, an empty object, a body that is not an object, and one
+    // whose member carries no model name.
     let no_model: Vec<(&str, Vec<u8>)> = vec![
         (
             "a request naming every member but the model",
@@ -615,8 +615,6 @@ async fn a_body_naming_no_model_is_refused_by_the_model() {
             .expect("the body serializes"),
         ),
         ("an empty JSON object", b"{}".to_vec()),
-        ("no body at all", Vec::new()),
-        ("a body that is not JSON", b"not json at all".to_vec()),
         ("a JSON array", b"[{\"model\":\"m\"}]".to_vec()),
         (
             "the member present but empty",
@@ -693,7 +691,7 @@ async fn the_completion_accounts_the_tokens_it_served() {
             &emulator,
             surface,
             session,
-            &completion_request("openai/gpt-oss-20b", 1_000_000),
+            &completion_request("openai/gpt-oss-20b", 131_072),
             &[],
         )
         .await;

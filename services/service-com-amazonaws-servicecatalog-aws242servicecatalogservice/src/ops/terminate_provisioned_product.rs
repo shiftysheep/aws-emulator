@@ -219,6 +219,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let provisioning_artifact_id = provisioned.provisioning_artifact_id.clone();
         let path_id = provisioned.path_id.clone();
         let tags = provisioned.tags.clone();
+        // The Region the provisioned product's launch was performed in, which is where its
+        // deployment lives and where this termination tears it down.
+        let region = provisioned.region.clone();
 
         // The resources behind the provisioned product are the ones its launch stood up,
         // and this termination tears them down — unless the request asks for them to be
@@ -230,6 +233,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .deployment()
             .filter(|_| !input.retain_physical_resources)
             .map(|deployment| (deployment, provisioned.region.clone()));
+        // WHAT this termination was performed ON, which the record of it reports as what
+        // the request did: the deployment the provisioned product was governed through,
+        // whether this termination tears it down or leaves it standing. It is recorded
+        // HERE because the record outlives the provisioned product it is about.
+        let deployment = provisioned.deployment();
 
         // The termination this request starts is not instantaneous: the record is
         // answered in the non-terminal status and the clock owes its completion, so a
@@ -252,6 +260,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             product_id,
             provisioning_artifact_id,
             path_id,
+            // The termination is performed where the provisioned product's deployment
+            // lives, which is the Region its launch was performed in.
+            region: region.clone(),
+            deployment,
             created_time: now,
             completed_at,
             // The record's `RecordTags` are the tags of the provisioned product this

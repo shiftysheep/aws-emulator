@@ -18,6 +18,13 @@
 //! [`super::write_stored_ami_object`] writes the object through — rather than assumed or copied
 //! into this service's state. Nothing here opens a socket or names another service crate.
 //!
+//! That question is put at Amazon S3's GLOBAL endpoint (`service_common::s3_client`'s
+//! `s3_global_client`, "not an endpoint for any one Region"), because the answer is exactly
+//! about a bucket this Region's endpoint does NOT serve: a request for such a bucket addressed
+//! to one Region's endpoint is answered the permanent redirect instead of the bucket's location,
+//! so asking there would establish nothing about the very buckets this rule exists for. EC2 holds
+//! the bucket by NAME alone, which is what the global endpoint is for.
+//!
 //! A bucket Amazon S3 shows no location for — no bucket of that name, a read it would not serve,
 //! no Amazon S3 mounted to ask — establishes NO Region at all: the request is served either way
 //! and whatever the object store then answers about the write becomes the task's own outcome
@@ -87,23 +94,23 @@ pub struct LocatedBucket {
     answered: AnsweredIds,
 }
 
-/// WHERE the bucket `bucket` is, as Amazon S3 answers for the bucket itself, read in `region` —
-/// `None` when Amazon S3 showed nothing about it, which establishes no Region at all.
+/// WHERE the bucket `bucket` is, as Amazon S3 answers for the bucket itself — `None` when Amazon
+/// S3 showed nothing about it, which establishes no Region at all.
 ///
 /// Asked of Amazon S3 rather than assumed: "returns the Region the bucket resides in"
 /// (`GetBucketLocation`) is the bucket's own location, and the one Region it answers NO location
 /// for is the one the unspecified location constraint stands for
-/// ([`UNSPECIFIED_LOCATION_CONSTRAINT_REGION`]).
+/// ([`UNSPECIFIED_LOCATION_CONSTRAINT_REGION`]). Asked by NAME, at the endpoint that is "not an
+/// endpoint for any one Region", so a bucket in any Region answers for itself.
 ///
 /// A READ of Amazon S3: it reads, and changes nothing there.
 pub async fn located_bucket(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    region: &str,
     bucket: &str,
 ) -> Option<LocatedBucket> {
     use ::aws_sdk_s3::operation::RequestId;
 
-    let located = ::service_common::s3_client::s3_client(ctx.callback(), region)
+    let located = ::service_common::s3_client::s3_global_client(ctx.callback())
         .get_bucket_location()
         .bucket(bucket)
         .send()
@@ -172,6 +179,6 @@ pub async fn store_image_bucket_region_refusal<E>(
     region: &str,
     bucket: &str,
 ) -> Option<Scaffolded<E>> {
-    let located = located_bucket(ctx, region, bucket).await?;
+    let located = located_bucket(ctx, bucket).await?;
     (located.region != region).then(|| bucket_in_another_region(&located))
 }

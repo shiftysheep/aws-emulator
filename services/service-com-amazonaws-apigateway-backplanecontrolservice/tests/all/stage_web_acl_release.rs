@@ -7,10 +7,14 @@
 //! call:
 //!
 //! * `AssociateWebACL` puts a web ACL in front of a resource the service that owns it
-//!   HOLDS, and an API Gateway stage ARN that names no stage of this account is refused
-//!   as a target WAF could not RETRIEVE — `WAFUnavailableEntityException`, "AWS WAF couldn't
-//!   retrieve the resource that you requested. Retry your request.", the class an absent
-//!   association target earns whatever kind of resource it is: nothing is bound, the web ACL
+//!   HOLDS, and an API Gateway stage ARN that names no stage of this account is refused in
+//!   the class that stage's absence establishes: where this account HOLDS the REST API the
+//!   stage is named under, API Gateway states that it has no such stage, so the refusal is
+//!   the terminal `WAFNonexistentItemException`, "AWS WAF couldn't perform the operation
+//!   because your resource doesn't exist."; where the api-id names no API either, nothing
+//!   about the stage could be retrieved and the refusal stays the propagation-aware
+//!   `WAFUnavailableEntityException`, "AWS WAF couldn't retrieve the resource that you
+//!   requested. Retry your request.". Either way nothing is bound, the web ACL
 //!   keeps the resources it already protects, and the SAME call is accepted once the stage
 //!   exists.
 //! * A web ACL protects a resource that exists, so deleting the stage releases the binding:
@@ -313,16 +317,18 @@ async fn deployed_api(edge: &Edge, name: &str, stages: &[&str]) -> (String, Stri
     (api, deployment)
 }
 
-/// A stage ARN that names no stage of this account is refused by the ASSOCIATION as a target
-/// WAF could not retrieve, nothing is bound, and the same call is
+/// A stage ARN that names no stage of this account is refused by the ASSOCIATION in the
+/// class its absence establishes, nothing is bound, and the same call is
 /// accepted once the stage has been created.
 ///
 /// The rows span the ways a stage ARN can name no stage — a stage name no create minted, a
 /// name one character from a real one, a stage that existed and was deleted, and an api id
 /// nothing minted — against the control that differs from them by that fact alone: the live
-/// sibling stage, which binds.
+/// sibling stage, which binds. The first three name the API this account HOLDS, whose owner
+/// states that it has no such stage, so they are the terminal class; the last names no API
+/// at all, so nothing about its stage could be retrieved and it is the retry-me class.
 #[tokio::test]
-async fn associating_a_stage_that_does_not_exist_is_the_unretrievable_target_refusal() {
+async fn associating_a_stage_that_does_not_exist_is_refused_in_the_class_its_absence_earns() {
     let edge = Edge::new();
     let web_acl = create_web_acl(&edge, "stage-existence-acl").await;
     let (api, deployment) = deployed_api(&edge, "stage-existence", &["prod"]).await;
@@ -347,22 +353,34 @@ async fn associating_a_stage_that_does_not_exist_is_the_unretrievable_target_ref
     edge.api_ok("DELETE", &format!("/restapis/{api}/stages/gone"), None, 202)
         .await;
 
-    let absent: Vec<(&str, String)> = vec![
+    // `(case, the ARN, the refusal class its absence earns, that class's own sentence)`.
+    let absent: Vec<(&str, String, &str, &str)> = vec![
         (
             "a stage name no create minted",
             stage_arn(&api, "staging"),
+            "WAFNonexistentItemException",
+            NONEXISTENT_ITEM,
         ),
         (
             "a stage name one character from a real one",
             stage_arn(&api, "prodx"),
+            "WAFNonexistentItemException",
+            NONEXISTENT_ITEM,
         ),
-        ("a stage that was deleted", stage_arn(&api, "gone")),
+        (
+            "a stage that was deleted",
+            stage_arn(&api, "gone"),
+            "WAFNonexistentItemException",
+            NONEXISTENT_ITEM,
+        ),
         (
             "an api id nothing minted",
             stage_arn("zzzzzzzzzz", "prod"),
+            "WAFUnavailableEntityException",
+            UNAVAILABLE_ENTITY,
         ),
     ];
-    for (case, resource_arn) in &absent {
+    for (case, resource_arn, expected_code, expected_message) in &absent {
         let (code, message) = edge
             .waf_refused(
                 "AssociateWebACL",
@@ -372,9 +390,9 @@ async fn associating_a_stage_that_does_not_exist_is_the_unretrievable_target_ref
             .await;
         assert_eq!(
             (code.as_str(), message.as_str()),
-            ("WAFUnavailableEntityException", UNAVAILABLE_ENTITY),
-            "case {case:?}: the association of a stage that does not exist must be the \
-             refusal of a target WAF could not retrieve"
+            (*expected_code, *expected_message),
+            "case {case:?}: the association of a stage that does not exist must be refused \
+             in the class that absence establishes"
         );
         let protected = edge.protected(&web_acl.arn).await;
         assert_eq!(

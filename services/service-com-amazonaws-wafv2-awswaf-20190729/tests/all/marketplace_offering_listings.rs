@@ -138,12 +138,14 @@ async fn every_offering_of_a_seller_is_reported_as_its_own_product() {
                     "case {case:?}: expected the identifier this offering is published \
                      under, got {product}"
                 );
-                assert_eq!(
-                    member(product, "ProductTitle"),
-                    listing.product_title,
-                    "case {case:?}: expected this offering's own display name, got \
-                     {product}"
-                );
+                if let Some(title) = listing.product_title {
+                    assert_eq!(
+                        member(product, "ProductTitle"),
+                        title,
+                        "case {case:?}: expected this offering's own display name, got \
+                         {product}"
+                    );
+                }
                 assert_eq!(
                     member(product, "ProductLink"),
                     listing.product_link,
@@ -156,7 +158,7 @@ async fn every_offering_of_a_seller_is_reported_as_its_own_product() {
                      Marketplace product page, got {product}"
                 );
                 assert_eq!(
-                    member(product, "ProductDescription"),
+                    product["ProductDescription"].as_str(),
                     listing.product_description,
                     "case {case:?}: expected the whole summary this offering is \
                      published with, got {product}"
@@ -194,10 +196,13 @@ async fn offerings_that_share_a_summary_are_still_distinct_products() {
         let mut by_summary: BTreeMap<&'static str, Vec<&'static MarketplaceManagedProduct>> =
             BTreeMap::new();
         for listing in listings {
-            by_summary
-                .entry(listing.product_description)
-                .or_default()
-                .push(listing);
+            // Only a listing whose publisher's summary the catalogue states can share
+            // one with another: a product it states none of is keyed on its pair like
+            // every other and shares no text at all.
+            let Some(summary) = listing.product_description else {
+                continue;
+            };
+            by_summary.entry(summary).or_default().push(listing);
         }
         for (_, group) in by_summary {
             if group.len() > 1 {

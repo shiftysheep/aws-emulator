@@ -789,12 +789,9 @@ async fn a_synchronous_repeat_of_a_live_execution_name_runs_nothing_again() {
             String::from_utf8_lossy(&read.body)
         );
 
-        // A repeat of the same name carrying a DIFFERENT payload starts no duplicate either:
-        // the name addresses the one execution already started, so the repeat is answered that
-        // execution rather than running anything again — recorded behaviour, corpus
-        // `simparity-behavioral-aws-v1`, traces
-        // `lambda.invoke-with-a-paused-execution-name-returns-it-and-starts-none` and
-        // `lambda.invoke-with-paused-execution-name-returns-existing-execution`.
+        // A repeat of the same name carrying a DIFFERENT payload describes work the held name
+        // does not stand for, so the name is reported as already taken by the execution it
+        // names: the modelled 409, whose message names that execution's own ARN.
         let other = invoke(
             &router,
             function,
@@ -805,19 +802,26 @@ async fn a_synchronous_repeat_of_a_live_execution_name_runs_nothing_again() {
         )
         .await;
         assert_eq!(
-            (other.status, other.header(DURABLE_EXECUTION_ARN_HEADER)),
-            (200, Some(arn.clone())),
-            "case {:?}: expected the execution already started, got {} {}",
+            (other.status, other.error_code()),
+            (409, "DurableExecutionAlreadyStartedException".to_string()),
+            "case {:?}: expected the name to be refused, got {} {}",
             row.case,
             other.status,
             String::from_utf8_lossy(&other.body)
         );
-        // The repeat started and ran nothing either.
+        assert_eq!(
+            other.string("message").or_else(|| other.string("Message")),
+            Some(format!("Execution already started: {arn}")),
+            "case {:?}: the refusal must name the execution already started, got {}",
+            row.case,
+            String::from_utf8_lossy(&other.body)
+        );
+        // The refused repeat started and ran nothing.
         let history = get_history(&router, &arn).await;
         assert_eq!(
             starts(&history),
             1,
-            "case {:?}: a de-duplicated repeat must start nothing, got {}",
+            "case {:?}: a refused repeat must start nothing, got {}",
             row.case,
             String::from_utf8_lossy(&history.body)
         );

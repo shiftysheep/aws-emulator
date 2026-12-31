@@ -30,7 +30,7 @@
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, catalog_refusal_message, emulator, error_code, error_message, ok};
+use crate::wire::{call, emulator, error_code, error_message, ok};
 
 /// The published maximum of `GlossaryId`/`GlossaryTermId`, which two rows below sit outside:
 /// `@length(min: 1, max: 36)` (`smithy_query(query="operation", operation="GetGlossary")`).
@@ -64,20 +64,16 @@ fn identifiers() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The `Message` `operation` words a miss of a GLOSSARY it holds nothing for with: the
-/// catalog's own answer about the sentence, in the form that operation's recordings show
-/// ([`crate::wire::catalog_refusal_message`]), with the identifier from the request as its
+/// The `Message` every operation words a miss of a GLOSSARY it holds nothing for with: the
+/// SENTENCE that catalog states, with the identifier from the request as its
 /// one variable part.
-fn glossary_miss(operation: &str, identifier: &str) -> String {
-    catalog_refusal_message(operation, &format!("Business glossary {identifier} not found."))
+fn glossary_miss(identifier: &str) -> String {
+    format!("Business glossary {identifier} not found.")
 }
 
 /// The same for a glossary TERM.
-fn term_miss(operation: &str, identifier: &str) -> String {
-    catalog_refusal_message(
-        operation,
-        &format!("Business glossary term {identifier} not found."),
-    )
+fn term_miss(identifier: &str) -> String {
+    format!("Business glossary term {identifier} not found.")
 }
 
 /// Assert that `operation` answered the modelled miss for `identifier`, carrying `expected` as
@@ -139,7 +135,7 @@ async fn an_identifier_outside_the_modelled_type_is_resolved_and_answered_with_t
                 case,
                 operation,
                 &json!({ "Identifier": &identifier }),
-                &glossary_miss(operation, &identifier),
+                &glossary_miss(&identifier),
             )
             .await;
         }
@@ -151,7 +147,7 @@ async fn an_identifier_outside_the_modelled_type_is_resolved_and_answered_with_t
                 case,
                 operation,
                 &json!({ "Identifier": &identifier }),
-                &term_miss(operation, &identifier),
+                &term_miss(&identifier),
             )
             .await;
         }
@@ -163,7 +159,7 @@ async fn an_identifier_outside_the_modelled_type_is_resolved_and_answered_with_t
             case,
             "CreateGlossaryTerm",
             &json!({ "GlossaryIdentifier": &identifier, "Name": "Orphan" }),
-            &glossary_miss("CreateGlossaryTerm", &identifier),
+            &glossary_miss(&identifier),
         )
         .await;
     }
@@ -279,7 +275,7 @@ async fn a_held_glossary_and_term_still_resolve() {
         "the stored glossary",
         "GetGlossary",
         &json!({ "Identifier": &glossary }),
-        &glossary_miss("GetGlossary", &glossary),
+        &glossary_miss(&glossary),
     )
     .await;
 }

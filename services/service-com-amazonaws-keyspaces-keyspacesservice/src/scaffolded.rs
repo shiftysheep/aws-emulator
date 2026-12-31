@@ -253,19 +253,34 @@ impl SerializableStruct for ResourceInUseException {
 /// and a boundary refusal agree.
 pub const CLIENT_ERROR_STATUS: u16 = 400;
 
+/// The status the AUTHORIZATION refusal travels with: the 403 `AccessDeniedException`'s
+/// shape is annotated with.
+///
+/// This one client-side failure is NOT collapsed onto [`CLIENT_ERROR_STATUS`], because it is
+/// not answered by the same layer as the rest: whether the caller may perform the action is
+/// decided ahead of the service looking at the resource, and the recorded refusals of that
+/// decision — a caller holding this service's own actions but not the Application Auto
+/// Scaling permissions a table's auto scaling needs — carry HTTP 403 with
+/// `AccessDeniedException` in the body, where a conflict or a not-found carries 400.
+pub const ACCESS_DENIED_STATUS: u16 = 403;
+
 /// The status a modeled error travels with on this service's wire, given the
 /// `@httpError` status its shape is annotated with.
 ///
 /// Every CLIENT error (any 4xx: `ResourceNotFoundException`'s 404,
 /// `ConflictException`'s 409, `ServiceQuotaExceededException`'s 402,
-/// `AccessDeniedException`'s 403, `ValidationException`'s 400) collapses onto
+/// `ValidationException`'s 400) collapses onto
 /// [`CLIENT_ERROR_STATUS`], because the per-shape annotation is not what this RPC
 /// service's wire carries and a client that classifies by HTTP status would otherwise
 /// read a transport/routing failure (404) or a retryable/redirectable one (409) where
-/// the service reported a modeled API error. Every other status — a server fault's 5xx,
-/// the scaffold channel's 501 — is left alone, so a retry classifier still tells a
-/// server fault from a client one.
+/// the service reported a modeled API error. The authorization refusal keeps its own
+/// [`ACCESS_DENIED_STATUS`], which is what its recorded responses carry. Every other
+/// status — a server fault's 5xx, the scaffold channel's 501 — is left alone, so a retry
+/// classifier still tells a server fault from a client one.
 pub fn wire_status(modeled_status: u16) -> u16 {
+    if modeled_status == ACCESS_DENIED_STATUS {
+        return ACCESS_DENIED_STATUS;
+    }
     if (400..500).contains(&modeled_status) {
         CLIENT_ERROR_STATUS
     } else {

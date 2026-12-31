@@ -32,12 +32,12 @@
 //! window ... Choose a sliding window when you need the fastest detection and the calendar
 //! boundaries of the data don't matter" (`smithy_query(query="doc",shape="SlidingWindow")`,
 //! the window an alarm whose configuration names none uses —
-//! `smithy_query(query="doc",shape="EvaluationWindow")`). So a datapoint is graded within one
-//! evaluation cadence of the write that stored it rather than after the calendar boundary of the
-//! alarm's own period: an alarm whose period is longer than that cadence reaches its verdicts over
-//! the newest closed period inside one session (the third test, over two period widths), and a
-//! datapoint of the period the clock is still in is graded as it stands, the range having advanced
-//! into that period (the second test, over a high-resolution alarm).
+//! `smithy_query(query="doc",shape="EvaluationWindow")`). So an alarm's periods are laid back from
+//! the newest storage granule the clock has passed rather than on the calendar boundaries of the
+//! alarm's own period: an alarm whose period is longer than the evaluation cadence reaches its
+//! verdicts over the newest closed period inside one session (the third test, over two period
+//! widths), and a datapoint of the period the clock is still in is graded by the first evaluation
+//! after that period closes (the second test, over a high-resolution alarm).
 
 use std::time::Duration;
 
@@ -758,12 +758,12 @@ async fn a_metrics_array_alarm_is_graded_again_whenever_its_series_changes() {
 /// The period the second test grades in: the shortest an alarm may be evaluated on ("Valid
 /// values are 10, 20, 30, and any multiple of 60.",
 /// `smithy_query(query="doc",shape="PutMetricAlarmInput",member="Period")`) — a
-/// high-resolution period, no wider than the store's evaluation cadence, so a verdict over the
-/// period the clock is in is observable inside one session.
+/// high-resolution period, narrow enough that the close of the period a datapoint is published
+/// into, and the verdict over it, are observable inside one session.
 const SHORTEST_PERIOD_SECS: i32 = 10;
 
-/// How much of the period must still be ahead when the second datapoint is published: enough
-/// for the alarm to be read while that period is STILL OPEN.
+/// How much of the period must still be ahead when the first leg publishes: enough
+/// for the alarm to be written and read while that period is STILL OPEN.
 const OPEN_WINDOW_ROOM_SECS: f64 = 8.0;
 
 /// The array the period tests' alarms watch: the recorded conditional over the series `case`
@@ -793,7 +793,7 @@ fn inverting_array(case: &str, metric: &str, period: i32) -> Value {
 }
 
 #[tokio::test]
-async fn a_high_resolution_metrics_array_alarm_grades_the_period_it_is_in() {
+async fn a_high_resolution_metrics_array_alarm_grades_the_period_once_it_closes() {
     let router = build_router();
     let name = "next-period-math-alarm";
     let metric = "Load";
@@ -862,19 +862,18 @@ async fn a_high_resolution_metrics_array_alarm_grades_the_period_it_is_in() {
         .unwrap_or_else(|| panic!("case {case:?}: no state stamp in {alarm}"));
 
     // A datapoint whose minimum makes the conditional's output breach, stamped inside the
-    // period the clock is IN. A sliding window's range advances into that period, so the
-    // evaluation the publish makes due grades it as it stands and the alarm moves on it.
+    // period the clock is IN. That period is still being published into, so nothing of it is
+    // graded until its boundary passes — and the first evaluation after it does moves the alarm,
+    // which is what the poll below waits for.
     let published_at = now_secs();
     let open_window_start = (published_at / period).floor() * period;
     publish_datapoint(50.0, published_at).await;
-    wait_for_evaluation();
-    // The verdict is materialised by the evaluation the clock owes; a reader asks for it.
-    let alarm = described_alarm(&router, AlarmKind::Metric, name)
-        .await
-        .unwrap_or_else(|| panic!("DescribeAlarms reports no alarm {name}"));
+    // The verdict is materialised by the evaluation the clock owes once that window has closed; a
+    // reader asks for it, looking again until it is there.
+    let (alarm, _read_at) = await_state(&router, name, "ALARM", case).await;
     assert_verdict(
         case,
-        "the verdict over the period the clock is in",
+        "the verdict over the period the clock was in",
         &alarm,
         &Verdict {
             state: "ALARM",
@@ -1078,17 +1077,17 @@ async fn a_metrics_array_alarm_grades_its_closed_period_within_the_evaluation_ca
              published at {published_at} falls in, got {graded_start} in {document}"
         );
         // And WHERE that period was laid is pinned too: its start is a minute granule — the
-        // granularity a regular-resolution series has values at — the period it opens has been
-        // REACHED by the range the evaluation read, which ends at the end of the granule the query
-        // instant falls in, and it opens no more than one look-back and one granule before that
-        // instant, so a range reaching further back than the alarm's own look-back would be
+        // granularity a regular-resolution series has values at — the period it opens has CLOSED
+        // before the range the evaluation read, which ends at the newest granule boundary the
+        // query instant has passed, and it opens no more than one look-back and one granule before
+        // that instant, so a range reaching further back than the alarm's own look-back would be
         // reported here.
         let query_date = document
             .get("queryDate")
             .and_then(Value::as_str)
             .and_then(document_instant_secs)
             .unwrap_or_else(|| panic!("case {case:?}: expected a queryDate, got {document}"));
-        let range_end = (query_date / MINUTE_SECS).floor() * MINUTE_SECS + MINUTE_SECS;
+        let range_end = (query_date / MINUTE_SECS).floor() * MINUTE_SECS;
         assert_eq!(
             graded_start.rem_euclid(MINUTE_SECS),
             0.0,

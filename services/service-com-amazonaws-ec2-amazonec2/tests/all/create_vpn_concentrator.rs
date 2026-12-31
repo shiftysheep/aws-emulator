@@ -91,7 +91,7 @@ const BOUNDARY_MISSING_MEMBER: &str = "MissingParameter";
 /// The code the REQUEST BOUNDARY answers a value outside what a member's modelled enum
 /// publishes, before this operation's handler runs — as every other operation of this service
 /// answers it.
-const BOUNDARY_ENUM_VIOLATION: &str = "ValidationError";
+const BOUNDARY_ENUM_VIOLATION: &str = "InvalidParameterValue";
 
 /// One `action` call carrying `params`, as its HTTP status and XML body.
 async fn call(router: &MultiServiceRouter, action: &str, params: &[Param]) -> (u16, String) {

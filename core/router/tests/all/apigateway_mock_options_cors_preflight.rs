@@ -329,7 +329,7 @@ fn a_cors_enabled_resource_answers_the_preflight_and_the_real_cross_origin_reque
                 .enable_all()
                 .build()
                 .expect("build a multi-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 // Signature verification belongs to the emulator, not to this check.

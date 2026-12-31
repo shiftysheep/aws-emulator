@@ -171,7 +171,7 @@ fn a_cluster_and_its_iam_role_associations_settle_for_a_polling_client() {
                 .build()
                 .expect("a current-thread runtime");
 
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 // 1. The role the cluster will carry, minted by IAM.
                 let (status, created_role) = query(
                     &router,

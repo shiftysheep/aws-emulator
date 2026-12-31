@@ -102,6 +102,31 @@ pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 pub const SYSTEM_TAG_MUTATION_REFUSED: &str =
     "Caller is an end user and not allowed to mutate system tags";
 
+/// The sentence a tag WRITE is refused with when the pairs it asks for would leave the
+/// resource holding more than `max_tags` tags, beside the family's `BadRequest` code and
+/// HTTP 400.
+///
+/// Fixed text apart from the CEILING it names, which is the limit the write would have
+/// exceeded and the only number a client can act on — the tag count the serving member's own
+/// `TagList` bounds a resource by ([`MAX_TAGS_PER_RESOURCE`] for four of the five members,
+/// 200 for the Chime SDK Media Pipelines one). It names neither the resource nor how many
+/// tags the merged set would have held: what is reported is that the RESULTANT set would be
+/// over the ceiling, which is the same fact however far over it the request would have gone
+/// and whichever resource it named.
+///
+/// One sentence, and the family's `BadRequestException` (HTTP 400) to carry it, for the
+/// reason the module header gives: the generic tagging routes are served by ONE member for
+/// every member's resource, so the member that answers a tagging call is not the one the
+/// client addressed — a refusal worded or classed per member answers one resource two ways
+/// depending on which endpoint the client reached, and a shape only the serving member's model
+/// declares is a code the client's own model never names. `BadRequestException` is the one
+/// client-error shape every member declares for all three routes
+/// (`smithy_query(query="operation",operation="TagResource")` on each of the five models).
+#[must_use]
+pub fn resultant_tag_set_message(max_tags: usize) -> String {
+    format!("The resultant tag set must not have more than {max_tags} user tags.")
+}
+
 /// Whether `key` names a SYSTEM tag — one in the namespace [`RESERVED_TAG_KEY_PREFIX`]
 /// reserves.
 ///
@@ -902,6 +927,32 @@ mod tests {
             200,
             "case one tag past a 200-tag bound: expected the refused call to write nothing"
         );
+    }
+
+    #[test]
+    fn one_sentence_refuses_every_tag_write_the_ceiling_turns_away() {
+        // Rows: the two tag ceilings the family's models declare (50 for four of the five
+        // members, 200 for the Chime SDK Media Pipelines one), and the bound either side of
+        // the usual one — the sentence names the CEILING, never how far past it a request
+        // went.
+        let rows: [(&str, usize); 4] = [
+            ("the family's usual ceiling", MAX_TAGS_PER_RESOURCE),
+            ("the media-pipelines ceiling", 200),
+            ("one below the usual ceiling", MAX_TAGS_PER_RESOURCE - 1),
+            ("one above the usual ceiling", MAX_TAGS_PER_RESOURCE + 1),
+        ];
+        for (case, ceiling) in rows {
+            let actual = resultant_tag_set_message(ceiling);
+            assert_eq!(
+                actual,
+                format!("The resultant tag set must not have more than {ceiling} user tags."),
+                "case {case:?}: expected the one sentence naming the ceiling, got {actual:?}"
+            );
+            assert!(
+                !actual.contains("arn:"),
+                "case {case:?}: the sentence names no resource, got {actual:?}"
+            );
+        }
     }
 
     #[test]

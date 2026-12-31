@@ -102,7 +102,7 @@ fn frequency_optimized_rows() -> Vec<PublishedRow> {
             (15_000.0, 60_000.0, 15_000.0, 60_000.0),
             (32.0, "dedicated"),
             "37.5 Gigabit",
-            (37.5, 37.5, 16.0),
+            (37.5, 37.5, 8.0),
             (10.0, 40.0),
             4.5,
         ),
@@ -359,7 +359,7 @@ async fn published_queue_ceilings_and_secondary_network_answers_are_per_type() {
     // counts of this adapter at each width, which no vCPU count yields.
     let ceilings = [
         ("m8azn.medium", 2.0, 1.0),
-        ("m8azn.large", 6.0, 2.0),
+        ("m8azn.large", 8.0, 2.0),
         ("m8azn.xlarge", 16.0, 4.0),
         ("m8azn.3xlarge", 48.0, 16.0),
         ("m8azn.6xlarge", 96.0, 32.0),

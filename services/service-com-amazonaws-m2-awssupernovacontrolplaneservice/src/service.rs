@@ -290,14 +290,33 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// structurally right place for the collecting half is the frozen crate, which
 /// `services/common/src/validation.rs` records as the core seam this re-read exists only
 /// until.
-struct StatedPerOperation<O> {
-    operation: O,
+/// How ONE operation's refusal is read from the request, held as the one function pointer
+/// that is per operation.
+///
+/// The wrapper below is NOT generic over the operation: the deciding in its `run` is the
+/// SERVICE's, identical for every operation it serves, so it is one compiled body holding
+/// this pointer rather than a copy per operation — a binary that links every service of this
+/// workspace carries one copy of each generic body per operation of every service.
+type StateRefusal =
+    fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>, Refused)>;
+
+struct StatedPerOperation {
+    operation: Box<dyn ErasedOperation>,
+    state: StateRefusal,
+    /// The operation's own modelled name, the one thing besides the reading above that the
+    /// body below needs off the operation's type.
+    name: &'static str,
 }
 
-impl<O> StatedPerOperation<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+impl StatedPerOperation {
+    /// Wrap one operation, already constructed from the shared engine, beside the statement
+    /// of a refusal read against its own input.
+    fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
+        Self {
+            operation: Box::new(operation),
+            state: stated_refusal::<O>,
+            name: O::NAME,
+        }
     }
 }
 
@@ -355,10 +374,7 @@ fn record_refusal(
     );
 }
 
-impl<O> ErasedOperation for StatedPerOperation<O>
-where
-    O: Operation + ErasedOperation,
-{
+impl ErasedOperation for StatedPerOperation {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -370,7 +386,7 @@ where
             // The definition is read, used and dropped inside each statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
             // await below would make this future non-`Send`.
-            let refused = stated_refusal::<O>(svc.definition().protocol(), req);
+            let refused = (self.state)(svc.definition().protocol(), req);
             if let Some((violations, stated)) = refused {
                 let code = stated.code.clone();
                 // The SAME renderer the centralized walk would have reached — the
@@ -380,7 +396,7 @@ where
                 let response = svc
                     .definition()
                     .refusal_response(ProtocolError::Invalid(violations), Some(stated), req);
-                record_refusal(ctx, O::NAME, &code, &response, started.elapsed());
+                record_refusal(ctx, self.name, &code, &response, started.elapsed());
                 return response;
             }
             self.operation.run(svc, req, ctx).await

@@ -9,16 +9,20 @@
 //! operation it addresses is refused HTTP 413 with the error code
 //! `RequestEntityTooLargeException` — the modelled `RequestTooLargeException`'s status
 //! (`smithy_query(query="shape", shape="RequestTooLargeException")`: `@error("client")` with
-//! `@httpError(413)`) under the code AWS's answer names on the wire — stating the quota and
-//! the operation: `Request must be smaller than <quota> bytes for the <operation>
-//! operation`. A refusal on the request's SIZE is not a refusal about what the request would
+//! `@httpError(413)`) under the code AWS's answer names on the wire. WHICH sentence it states
+//! follows from which kind of quota the request passed: an operation whose body is an
+//! ENVELOPE around the archive it carries states the request quota and the operation,
+//! `Request must be smaller than <quota> bytes for the <operation> operation`, while an
+//! operation whose body IS a function's event payload states what a caller acts on for a
+//! payload — the size submitted, the invocation type whose quota it passed, and that quota.
+//! A refusal on the request's SIZE is not a refusal about what the request would
 //! have stored, so it carries no modelled 400 and happens before the body is read as an
 //! input at all.
 //!
 //! The rows differ along what the rule generalises over: which operation is addressed —
-//! each has its own published quota, and the sentence names both the quota and the operation
-//! that was addressed — and the size of the request, at that operation's quota and one byte
-//! past it, so the boundary is asserted rather than one recorded size.
+//! each has its own published quota and its own sentence — and the size of the request, at
+//! that operation's quota and one byte past it, so the boundary is asserted rather than one
+//! recorded size.
 
 use std::sync::Arc;
 
@@ -41,6 +45,27 @@ struct Addressed {
     /// base64 — so it is neither the account's `CodeSizeZipped` limit nor a fixed multiple
     /// of it, and the operations do not share one number.
     quota: usize,
+    /// Whether the body IS the event payload of one asynchronous invocation, rather than an
+    /// envelope around an archive: such a request passed a PAYLOAD quota, so its refusal
+    /// states the payload sentence instead of the per-operation request sentence.
+    event_payload: bool,
+}
+
+impl Addressed {
+    /// The sentence a request of `bytes` bytes to this operation is refused with.
+    fn sentence(&self, bytes: usize) -> String {
+        if self.event_payload {
+            return format!(
+                "{bytes} byte payload is too large for the Event invocation type (limit {} \
+                 bytes)",
+                self.quota
+            );
+        }
+        format!(
+            "Request must be smaller than {} bytes for the {} operation",
+            self.quota, self.operation
+        )
+    }
 }
 
 /// Every operation of this service that carries a whole payload in its request body
@@ -52,28 +77,33 @@ const ADDRESSED: &[Addressed] = &[
         method: "POST",
         uri: "/2015-03-31/functions",
         quota: 69_905_067,
+        event_payload: false,
     },
     Addressed {
         operation: "UpdateFunctionCode",
         method: "PUT",
         uri: "/2015-03-31/functions/quota-probe/code",
         quota: 70_167_211,
+        event_payload: false,
     },
     Addressed {
         operation: "PublishLayerVersion",
         method: "POST",
         uri: "/2018-10-31/layers/quota-probe/versions",
         quota: 70_167_211,
+        event_payload: false,
     },
     // The asynchronous invocation's whole request body IS the event it carries — `InvokeArgs`
     // is this operation's `@httpPayload` — so its request quota is the payload quota AWS
     // publishes for it: "The payload limit is 256KB. For larger payloads, for up to 1MB, use
-    // Invoke" (the model's own `InvokeAsync` documentation).
+    // Invoke" (the model's own `InvokeAsync` documentation), and what it passed is that
+    // payload quota.
     Addressed {
         operation: "InvokeAsync",
         method: "POST",
         uri: "/2014-11-13/functions/quota-probe/invoke-async",
         quota: 256 * 1024,
+        event_payload: true,
     },
 ];
 
@@ -141,9 +171,7 @@ async fn an_inline_archive_request_is_refused_past_the_quota_of_the_operation_it
              got {:?}",
             refused.header("x-amzn-errortype")
         );
-        let expected = format!(
-            "Request must be smaller than {quota} bytes for the {operation} operation"
-        );
+        let expected = addressed.sentence(quota + 1);
         assert_eq!(
             refused.string("Message"),
             Some(expected.clone()),

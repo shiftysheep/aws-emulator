@@ -260,6 +260,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx);
+        // THE IDENTIFIER'S RULE FIRST, when the request named a user at all: a value no
+        // user name can ever be is refused as the parameter VALUE it is, in the one
+        // sentence every name of this kind is refused by, rather than reported as a user
+        // that happens to be missing.
+        if let Some(message) = input.user_name.as_deref().and_then(|name| {
+            crate::state::resource_name_rejection(crate::state::ResourceKind::User, name)
+        }) {
+            return Err(DescribeUsersErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // A user name is a case-insensitive identifier, so the name this request asks
         // about is folded exactly as the store is keyed — the mixed-case spelling finds
         // the resource the lower-case one created.

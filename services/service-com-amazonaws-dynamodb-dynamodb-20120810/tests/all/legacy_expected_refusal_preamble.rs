@@ -8,18 +8,19 @@
 //! one recorded request:
 //!
 //! * RULE 1 — every refusal a malformed entry of the legacy `Expected` map earns on a
-//!   single-item write carries the fixed `One or more parameter values were invalid: ` frame and
-//!   then the service's own
+//!   single-item write carries the `<N> validation error(s) detected: ` count preamble, then the
+//!   fixed `One or more parameter values were invalid: ` frame and then the service's own
 //!   sentence for the rule the entry broke with the attribute it was keyed by — the one part
 //!   taken from the request. A clause about the COMPARISON the entry names is one violated
-//!   parameter of the member that write states its CONDITION through, so it opens with the
-//!   `<N> validation error(s) detected: ` count preamble; a clause about what the entry EXPECTS
-//!   (`Value` beside `Exists`) is the condition code's own sentence and carries none. That holds
+//!   parameter of the member that write states its CONDITION through, and so is a clause about
+//!   what the entry EXPECTS (`Value` beside `Exists`), so every one of them opens with the
+//!   `<N> validation error(s) detected: ` count preamble. That holds
 //!   on `PutItem`, `UpdateItem` and `DeleteItem` equally.
 //!
 //! * RULE 2 — the clause a `ConditionalOperator` outside its value set earns on that same path
-//!   follows the OPERATION: the table WALK states the requirement ALONE, over the set that
-//!   form publishes, while every single-item write names the member path and the
+//!   follows the OPERATION: the table WALK and the single-item PUT state the requirement ALONE,
+//!   over the set that form publishes, while the keyed UPDATE and the keyed DELETE name the
+//!   member path and the
 //!   rejected value over the values the member's enum declares. Either way it is counted in that
 //!   write's preamble, and either way it is answered AHEAD of the documented nesting ceiling that
 //!   a compared value nested past the limit breaks on its own — a defect of the request's own
@@ -53,6 +54,12 @@ const INVALID: &str = "One or more parameter values were invalid";
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
 /// `AND OR`).
 const DECLARED: [&str; 2] = ["AND", "OR"];
+
+/// The set the clause that states the REQUIREMENT ALONE publishes for the same member: the
+/// combining value spelled the way the legacy condition's own prose writes it. The two forms of
+/// that member's clause publish two sets, so each is pinned where it is stated rather than
+/// derived from the other.
+const PUBLISHED: [&str; 2] = ["ALL", "OR"];
 
 /// AWS's fixed sentence for the documented nesting ceiling, the refusal the compared value below
 /// earns on its own.
@@ -133,15 +140,16 @@ fn request(operation: &str, condition: &Value) -> Value {
 }
 
 /// RULE 1: every refusal a malformed `Expected` entry earns opens with the parameter-value
-/// frame, on every write that carries the map — behind the count preamble for a clause about the
-/// COMPARISON the entry names, and on its own for a clause about what the entry EXPECTS.
+/// frame behind the count preamble, on every write that carries the map — for a clause about the
+/// COMPARISON the entry names and for one about what the entry EXPECTS alike.
 #[tokio::test]
 async fn every_expected_entry_refusal_opens_with_the_parameter_value_frame() {
     let router = seeded().await;
     let before = stored(&router).await;
 
     // (case, the entry, the service's sentence for the rule it broke, whether the clause is
-    // counted in the write's envelope). The rows span every
+    // counted in the write's envelope — every one of them is, since each is one violation of the
+    // `Expected` member the write stated its condition through). The rows span every
     // member combination an entry can get wrong: the three about what the entry EXPECTS, and
     // the ones about the comparison it names.
     let entries: Vec<(&str, Value, &str, bool)> = vec![
@@ -149,13 +157,13 @@ async fn every_expected_entry_refusal_opens_with_the_parameter_value_frame() {
             "an expectation of existence with no value",
             json!({"Exists": true}),
             "Value must be provided when Exists is true for Attribute",
-            false,
+            true,
         ),
         (
             "a value beside an expectation of absence",
             json!({"Exists": false, "Value": {"S": "beta"}}),
             "Value cannot be used when Exists is false for Attribute",
-            false,
+            true,
         ),
         (
             "an entry stating neither member",
@@ -248,9 +256,17 @@ async fn an_expected_entry_the_service_can_read_is_evaluated_instead() {
     );
 }
 
-/// The whole message a single-item write states for a combining member carrying `value`: every
-/// one of them names the member path and the rejected value, inside its own preamble.
-fn combining_refusal(value: &str) -> String {
+/// The whole message `operation` states for a combining member carrying `value`: the keyed
+/// UPDATE and the keyed DELETE name the member path and the rejected value, while the
+/// single-item PUT states the requirement ALONE over the set that form publishes — the words the
+/// check the SERVICE makes of that member states. Both inside that write's own preamble.
+fn combining_refusal(operation: &str, value: &str) -> String {
+    if operation == "PutItem" {
+        return format!(
+            "{PREAMBLE}Failed to satisfy constraint: Member must satisfy enum value set: [{}]",
+            PUBLISHED.join(", ")
+        );
+    }
     let clause = enum_value_set_clause(value, "conditionalOperator", &DECLARED);
     format!("{PREAMBLE}{clause}")
 }
@@ -272,7 +288,7 @@ async fn the_combining_members_clause_follows_the_write_and_precedes_the_nesting
             let case = format!("{operation} carrying the operator {value:?}");
             let condition = json!({"ConditionalOperator": value, "Expected": two.clone()});
             let stated = refusal(&router, &case, operation, request(operation, &condition)).await;
-            let expected = combining_refusal(value);
+            let expected = combining_refusal(operation, value);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
@@ -290,10 +306,11 @@ async fn the_combining_members_clause_follows_the_write_and_precedes_the_nesting
         });
         for operation in WRITES {
             let case = format!("{operation} combining a value {levels} levels deep");
-            // The operator outside the set is reported, not the depth.
+            // The operator outside the set is reported, not the depth — in the form that
+            // operation states such a clause in.
             let condition = json!({"ConditionalOperator": "XOR", "Expected": deep.clone()});
             let stated = refusal(&router, &case, operation, request(operation, &condition)).await;
-            let expected = combining_refusal("XOR");
+            let expected = combining_refusal(operation, "XOR");
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the operator's own clause {expected:?}, got {stated:?}"

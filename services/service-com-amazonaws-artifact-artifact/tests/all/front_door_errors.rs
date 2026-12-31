@@ -13,11 +13,16 @@
 //!    hold — is refused with HTTP 401 `UnauthorizedException`, ahead of the modelled
 //!    member constraints and ahead of the service's own not-found. A target it CAN
 //!    authorize is passed through to the operation, whatever the operation then answers.
-//! 2. **The request body is validated next.** A body that does not bind to the
+//! 2. **The parameters the route requires are resolved next.** A request carrying no
+//!    value for a `@required` `@httpQuery` member is refused with HTTP 400
+//!    `BadRequestException` naming the parameters it is missing, before any value is
+//!    judged — that class, and the order it answers in, is pinned by
+//!    `uri_parameters_before_values.rs`.
+//! 3. **The request body is validated next.** A body that does not bind to the
 //!    modelled shape — a value outside an enum's set or a member's constraint, or a
 //!    member the shape requires and the body omits — is refused with HTTP 400
 //!    `BadRequestException`.
-//! 3. **A value the URI carries is not the gateway's concern.** A `@httpQuery` or
+//! 4. **A value the URI carries is not the gateway's concern.** A `@httpQuery` or
 //!    `@httpLabel` value outside its modelled constraint is refused by the SERVICE, as
 //!    its modelled 400 `ValidationException` naming the member and the constraint.
 //!
@@ -583,9 +588,15 @@ async fn a_value_the_uri_carries_keeps_the_services_own_validation_error() {
             "termToken",
         ),
         (
-            "UntagResource tagKeys below the list's length",
+            "UntagResource tagKeys past the list's length",
             "DELETE".to_string(),
-            "/tags/tagged-thing?tagKeys=".to_string(),
+            format!(
+                "/tags/tagged-thing?{}",
+                (0..=50)
+                    .map(|key| format!("tagKeys=key{key}"))
+                    .collect::<Vec<_>>()
+                    .join("&")
+            ),
             "tagKeys",
         ),
     ];

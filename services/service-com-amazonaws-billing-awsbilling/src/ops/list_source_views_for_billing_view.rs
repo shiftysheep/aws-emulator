@@ -314,14 +314,7 @@ fn decode_page_token(
         _ => {
             return Err(
                 ListSourceViewsForBillingViewErrorModeled::ValidationException(
-                    ValidationException {
-                        message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
-                        reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
-                        field_list: Some(vec![ValidationExceptionField {
-                            name: "nextToken".to_string(),
-                            message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
-                        }]),
-                    },
+                    crate::state::unusable_page_token(),
                 )
                 .into(),
             );

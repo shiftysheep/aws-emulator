@@ -153,7 +153,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The pre-signed download URLs the newly targeted devices' copy of the job
+        // document carries are signed for the Region this request's credential scope names.
+        let region = crate::state::request_region(ctx.parts());
         let unavailable = || -> AssociateTargetsWithJobError {
             AssociateTargetsWithJobErrorModeled::ServiceUnavailableException(
                 ServiceUnavailableException {
@@ -289,12 +291,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &store.packages,
                 &job.destination_package_versions,
             );
-            crate::state::resolve_job_document(
+            let resolved = crate::state::resolve_job_document(
                 document,
                 &job.document_parameters,
                 &package_attributes,
             )
-            .unwrap_or_else(|_length| document.to_string())
+            .unwrap_or_else(|_length| document.to_string());
+            // And, as at the create, the pre-signed-URL placeholders of that copy are
+            // replaced by a URL for the object each one names: a device targeted later is
+            // handed the same resolved document as one targeted at the create. A
+            // resolution that would not fit the document ceiling leaves the copy as
+            // written, the same fallback this resolution already takes.
+            crate::state::job_document::resolve_presigned_url_placeholders(
+                &resolved,
+                ctx,
+                &region,
+                job.presigned_url
+                    .as_ref()
+                    .and_then(|settings| settings.expires_in_sec),
+            )
+            .unwrap_or(resolved)
         });
         let in_progress_timeout_minutes = job.in_progress_timeout_minutes;
         let fresh: Vec<String> = targeted_things

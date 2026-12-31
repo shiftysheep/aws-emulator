@@ -169,7 +169,8 @@ use super::types::*;
 use crate::state::{
     health_check_config_problem, health_check_config_with_defaults, health_check_member_given,
     health_check_source, health_check_status, monitored_alarm, no_such_health_check,
-    public_endpoint_address, repeats_a_child_health_check, StoredHealthCheck,
+    public_endpoint_address, repeats_a_child_health_check,
+    unresolved_child_health_checks_message, StoredHealthCheck,
     DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE,
 };
 
@@ -549,12 +550,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into());
             }
-            if let Some(missing) = store.missing_child_health_check(&config) {
+            // Every child the configuration would leave behind is RESOLVED against
+            // this store on this path too, and a request naming any that resolve to
+            // nothing is refused with the SAME sentence the create states — with the
+            // store guard still held and before any write, so the health check keeps
+            // the child list and the version it had.
+            let unresolved = store.unresolved_child_health_checks(&config);
+            if !unresolved.is_empty() {
                 return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
-                    message: Some(format!(
-                        "Invalid request: ChildHealthChecks names no health check of this \
-                         account: {missing}"
-                    )),
+                    message: Some(unresolved_child_health_checks_message(&unresolved)),
                 })
                 .into());
             }

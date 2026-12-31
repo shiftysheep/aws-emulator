@@ -5,11 +5,14 @@
 //!
 //! The first rule: every paginated report of this front door publishes "Constraints: Minimum
 //! 20, maximum 100" on its own `MaxRecords` member, and a value outside that window is refused
-//! with the Query API's `InvalidParameterValue` carrying ONE complete sentence pair —
-//! `Invalid value <n> for MaxRecords. Must be between <low> and <high>.` — whose fixed text
-//! ends in a terminal period and whose variable parts are the value the REQUEST carried and
-//! the bounds the member publishes. A client that distinguishes a paging-argument refusal from
-//! the other causes of `InvalidParameterValue` by matching that text exactly finds it.
+//! with the Query API's `InvalidParameterValue` carrying ONE sentence pair —
+//! `Invalid value <n> for MaxRecords. Must be between <low> and <high>` — whose variable parts
+//! are the value the REQUEST carried and the bounds the member publishes. A client that
+//! distinguishes a paging-argument refusal from the other causes of `InvalidParameterValue` by
+//! matching that text exactly finds it. Amazon RDS does not END that pair alike on every
+//! report: the DB cluster SNAPSHOT report's recorded refusal closes with a terminal period and
+//! every other recorded one closes at the maximum, so each report is asserted against the text
+//! IT states.
 //!
 //! The second: a `Marker` names the LAST record a page of that report served, so a token whose
 //! key the report does not hold names no position in it and is refused rather than answered
@@ -22,29 +25,38 @@
 //! inside, which are served; for the marker, the shapes a token that names no record takes (a
 //! key the report never held, the key of another report's record, bytes that decode to no key
 //! at all) beside a token naming a record the report DOES hold, which resumes it.
+//!
+//! The third: the DB CLUSTER report places a `Marker` by its own KEY ORDER instead, so a token
+//! naming a key it does not hold still names the stretch of that order after it — the clusters
+//! beyond that key, and the EMPTY page with no marker for a key past every cluster — while a
+//! token that is no token of this front door at all is still refused.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{encode_marker, MAX_RECORDS_RANGE};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::db_instances::{call, emulator, expect_error, expect_ok, text, texts, wait_for_settle};
+use crate::db_instances::{
+    call, emulator, expect_error, expect_ok, optional_text, text, texts, wait_for_settle,
+};
 
 /// How this front door words a `MaxRecords` outside the window: fixed text around the value
-/// the request sent and the bounds the member publishes, ending in a period.
-fn out_of_range_message(value: i32) -> String {
+/// the request sent and the bounds the member publishes, closed by the ending the report
+/// states.
+fn out_of_range_message(value: i32, ending: &str) -> String {
     format!(
-        "Invalid value {value} for MaxRecords. Must be between {} and {}.",
+        "Invalid value {value} for MaxRecords. Must be between {} and {}{ending}",
         MAX_RECORDS_RANGE.start(),
         MAX_RECORDS_RANGE.end()
     )
 }
 
-/// The reports the window is asserted over: each publishes the same `MaxRecords` constraint,
-/// so each answers the same sentence.
-const REPORTS: &[&str] = &[
-    "DescribeDBClusterSnapshots",
-    "DescribeDBClusters",
-    "DescribeDBInstances",
-    "DescribeDBEngineVersions",
+/// The reports the window is asserted over, each with the ending ITS recorded refusal closes
+/// the sentence pair with: each publishes the same `MaxRecords` constraint, so each answers
+/// the same sentence up to that ending.
+const REPORTS: &[(&str, &str)] = &[
+    ("DescribeDBClusterSnapshots", "."),
+    ("DescribeDBClusters", ""),
+    ("DescribeDBInstances", ""),
+    ("DescribeDBEngineVersions", ""),
 ];
 
 /// RULE: a `MaxRecords` outside the published window is refused with `InvalidParameterValue`
@@ -64,7 +76,7 @@ async fn a_page_size_outside_the_published_window_is_refused_by_one_sentence() {
         ("one above the published maximum", high + 1),
     ];
 
-    for action in REPORTS {
+    for (action, ending) in REPORTS {
         for (label, value) in values {
             let case = format!("{action} with MaxRecords {label}");
             let body = expect_error(
@@ -74,7 +86,7 @@ async fn a_page_size_outside_the_published_window_is_refused_by_one_sentence() {
                 "InvalidParameterValue",
             );
             let message = text(&body, "Message");
-            let expected = out_of_range_message(*value);
+            let expected = out_of_range_message(*value, ending);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected {expected:?}, got {message:?}"
@@ -91,7 +103,7 @@ async fn a_page_size_inside_the_published_window_is_served() {
     let low = *MAX_RECORDS_RANGE.start();
     let high = *MAX_RECORDS_RANGE.end();
 
-    for action in REPORTS {
+    for (action, _ending) in REPORTS {
         for (label, value) in [
             ("the published minimum", low),
             ("one inside the minimum", low + 1),
@@ -246,6 +258,106 @@ async fn a_marker_naming_a_record_the_snapshot_report_holds_resumes_beyond_it() 
         assert_eq!(
             served, expected,
             "case {case:?}: expected the records beyond {named:?}, got {served:?}"
+        );
+    }
+}
+
+/// The sentence the DB cluster report words a token it cannot place AT ALL with: entirely
+/// fixed text, naming the two ways to ask again and nothing of the token.
+const UNPLACEABLE_TOKEN: &str = "Invalid marker. Please use the marker returned from a prior \
+                                request or omit the marker parameter.";
+
+/// The clusters the DB cluster report below holds, in the order it serves them (the
+/// identifier is "stored as a lowercase string", and the report is in that order).
+const MARKER_CLUSTERS: [&str; 3] = [
+    "emu-marker-cluster-a",
+    "emu-marker-cluster-b",
+    "emu-marker-cluster-c",
+];
+
+/// An emulator holding [`MARKER_CLUSTERS`].
+async fn seeded_clusters() -> MultiServiceRouter {
+    let router = emulator();
+    for cluster in MARKER_CLUSTERS {
+        expect_ok(
+            cluster,
+            call(
+                &router,
+                "CreateDBCluster",
+                &[
+                    ("DBClusterIdentifier", cluster),
+                    ("Engine", "aurora-mysql"),
+                ],
+            )
+            .await,
+        );
+    }
+    wait_for_settle();
+    router
+}
+
+/// RULE: the DB CLUSTER report places a `Marker` in its own KEY ORDER — the page is the
+/// clusters BEYOND the key the token carries, whether or not the report still holds a cluster
+/// of that key — so a token it never issued is served rather than refused, and one naming a key
+/// past every cluster answers the empty page with no `Marker` to follow.
+///
+/// The rows span where the key the token names falls in that order: before every cluster,
+/// exactly on one the report holds, between two of them, and past them all.
+#[tokio::test]
+async fn a_marker_the_cluster_report_never_issued_resumes_in_key_order() {
+    let router = seeded_clusters().await;
+
+    // (case, the key the token names, the clusters due after it)
+    let rows: [(&str, &str, &[&str]); 5] = [
+        ("a key before every cluster", "emu-marker-cluster-", &MARKER_CLUSTERS[..]),
+        ("the key of the first cluster", MARKER_CLUSTERS[0], &MARKER_CLUSTERS[1..]),
+        (
+            "a key between the first and the second",
+            "emu-marker-cluster-a~",
+            &MARKER_CLUSTERS[1..],
+        ),
+        ("the key of the last cluster", MARKER_CLUSTERS[2], &[]),
+        ("a key past every cluster", "zzz-no-such-cluster", &[]),
+    ];
+
+    for (case, key, beyond) in rows {
+        let body = expect_ok(
+            case,
+            call(
+                &router,
+                "DescribeDBClusters",
+                &[("Marker", encode_marker(key).as_str())],
+            )
+            .await,
+        );
+        let served = texts(&body, "DBClusterIdentifier");
+        let expected: Vec<String> = beyond.iter().map(|name| (*name).to_string()).collect();
+        assert_eq!(
+            served, expected,
+            "case {case:?}: expected the clusters beyond {key:?}, got {served:?}"
+        );
+        let marker = optional_text(&body, "Marker");
+        assert_eq!(
+            marker, None,
+            "case {case:?}: a page that leaves nothing behind owes no Marker, got {marker:?}"
+        );
+    }
+
+    // A token this front door's codec could not have produced names no position in any order,
+    // and is refused rather than resynchronised to the first page.
+    for token in ["!!!!", "not-a-token", "/////w=="] {
+        let case = format!("a token that is no token of this front door: {token:?}");
+        let body = expect_error(
+            &case,
+            call(&router, "DescribeDBClusters", &[("Marker", token)]).await,
+            400,
+            "InvalidParameterValue",
+        );
+        let message = text(&body, "Message");
+        let expected = UNPLACEABLE_TOKEN;
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
 }

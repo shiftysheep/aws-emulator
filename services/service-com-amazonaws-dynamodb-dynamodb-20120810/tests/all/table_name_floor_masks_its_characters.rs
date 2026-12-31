@@ -2,16 +2,22 @@
 
 //! WHICH rules of the table-NAME form a refusal states for a name that is too SHORT.
 //!
-//! RULE: a refusal raised AHEAD of the handler states EVERY rule of the table-NAME form the
-//! value it carried is outside of — the form is the whole shape the value has to have, so a
-//! name below the length floor whose characters the expression excludes too earns a clause for
-//! each, counted as the two findings they are beside one for every other member the same
-//! request broke. A name that breaks ONE rule of the form earns that one; and the envelope
-//! counts exactly as many violations as the message states sentences.
+//! RULE: a refusal raised AHEAD of the handler reports the table-naming member ONCE, by the
+//! FIRST rule of the table-NAME form the value it carried breaks, in the order the form states
+//! its rules — the length bounds, then the characters. A name below the length floor is therefore
+//! reported by the floor whether or not the expression excludes its characters too, and a name
+//! the floor admits by the expression; the envelope counts exactly as many violations as the
+//! message states sentences, beside one for every other member the same request broke.
 //!
-//! The handler's OWN resolution of a KEYED read's name states the FIRST rule of the form
-//! instead ([`the_keyed_read_states_the_first_rule_of_the_form_and_nothing_else`]): one value,
-//! one bound, the length bounds before the characters.
+//! The one value reported by BOTH rules is the name of NO characters
+//! ([`the_name_of_no_characters_earns_the_floor_and_the_expression`]): it is the one value the
+//! MEMBER's own declared bound turns down as well (`@length` min 1 on the shape that member
+//! targets), so what the refusal restates there is the walk's own finding about the member —
+//! the whole form the value should have taken.
+//!
+//! The handler's OWN resolution of a KEYED read's name states the FIRST rule of the form too
+//! ([`the_keyed_read_states_the_first_rule_of_the_form_and_nothing_else`]): one value, one bound,
+//! the length bounds before the characters.
 //!
 //! The form is the one a table name takes — at least 3 and at most 255 characters, all of them
 //! admitted by `[a-zA-Z0-9_.-]` (`smithy_query(query="shape",
@@ -111,20 +117,17 @@ fn operations() -> Vec<Resolver> {
     ]
 }
 
-/// Names BELOW the floor that carry characters: the case, the name, and whether the
-/// characters it is spelled with are outside the form's expression too.
-fn names_below_the_floor() -> Vec<(&'static str, &'static str, bool)> {
+/// Names BELOW the floor that carry characters: the case and the name. Which of them the
+/// expression excludes too no longer parts the rows: a refusal raised ahead of the handler
+/// reports the member by the first rule of the form either way.
+fn names_below_the_floor() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("two characters, the excluded one last", "a;", true),
-        ("two characters, the excluded one first", "!x", true),
-        (
-            "two characters, the excluded one a trailing space",
-            "a ",
-            true,
-        ),
-        ("one character, excluded", "!", true),
-        ("one character the expression admits", ".", false),
-        ("two characters the expression admits", "ab", false),
+        ("two characters, the excluded one last", "a;"),
+        ("two characters, the excluded one first", "!x"),
+        ("two characters, the excluded one a trailing space", "a "),
+        ("one character, excluded", "!"),
+        ("one character the expression admits", "."),
+        ("two characters the expression admits", "ab"),
     ]
 }
 
@@ -163,10 +166,10 @@ fn sentences(stated: &str) -> usize {
 }
 
 #[tokio::test]
-async fn a_short_name_states_every_rule_it_breaks_ahead_of_the_handler() {
+async fn a_short_name_is_reported_by_the_floor_alone_ahead_of_the_handler() {
     let router = seeded().await;
 
-    for (case, name, outside_the_expression) in names_below_the_floor() {
+    for (case, name) in names_below_the_floor() {
         for (operation, request) in operations() {
             let case = format!("{case} on {operation}");
             let (status, body) = call(&router, operation, request(name)).await;
@@ -182,28 +185,29 @@ async fn a_short_name_states_every_rule_it_breaks_ahead_of_the_handler() {
                 "case {case:?}: expected the floor's requirement {BELOW_THE_FLOOR:?}, got \
                  {stated:?}"
             );
-            // EVERY rule of the form the name broke is stated: a name the expression excludes
-            // as well as the floor earns the expression's clause beside the floor's, and a
-            // name the expression admits had nothing of it to state.
-            assert_eq!(
-                stated.contains(OUTSIDE_THE_PATTERN),
-                outside_the_expression,
-                "case {case:?}: the form states every rule the name broke (outside the \
-                 expression: {outside_the_expression}), got {stated:?}"
-            );
-            // The name's clauses and the enumerated member's, counted together: the
-            // refusal reports every member the request broke, by every rule it broke.
+            // The FIRST rule of the form and no more: a name the expression excludes as well as
+            // the floor is reported by the floor alone, the member being reported once.
             assert!(
-                stated.contains(&capacity_clause()),
-                "case {case:?}: expected the other member's clause counted beside the name's, \
-                 got {stated:?}"
+                !stated.contains(OUTSIDE_THE_PATTERN),
+                "case {case:?}: the member is reported by the first rule of the form alone, got \
+                 {stated:?}"
             );
-            let expected_count = 2 + usize::from(outside_the_expression);
+            // The name's clause and the enumerated member's, counted together — except on the
+            // keyed UPDATE, which reads that member AFTER the name it addresses, so a request
+            // addressing no table carries no clause about it (`src/service.rs`'s
+            // `SELECTOR_READ_BEFORE_VALUE_SETS`).
+            let counts_the_capacity_member = operation != "UpdateItem";
+            assert_eq!(
+                stated.contains(&capacity_clause()),
+                counts_the_capacity_member,
+                "case {case:?}: expected the other member's clause counted beside the name's: \
+                 {counts_the_capacity_member}, got {stated:?}"
+            );
+            let expected_count = 1 + usize::from(counts_the_capacity_member);
             assert_eq!(
                 counted(&stated),
                 expected_count,
-                "case {case:?}: expected {expected_count} violations, the name's and the \
-                 enumerated member's, got {stated:?}"
+                "case {case:?}: expected {expected_count} violation(s), got {stated:?}"
             );
             assert_eq!(
                 counted(&stated),

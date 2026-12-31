@@ -12,12 +12,17 @@
 //! * `ExpectedBucketOwner` (`x-amz-expected-bucket-owner`) and `ExpectedSourceBucketOwner`
 //!   (`x-amz-source-expected-bucket-owner`) both target `AccountId`
 //!   (`smithy_query(query="operation",operation="CopyObject")`), a plain string the model
-//!   puts no pattern on. A value that is not an AWS account id — an account id is twelve
-//!   decimal digits — makes the PARAMETER malformed, so the request is refused for its own
+//!   puts no pattern on. A value that cannot be an AWS account id makes the PARAMETER
+//!   malformed, so the request is refused for its own
 //!   value: HTTP 400 `InvalidBucketOwnerAWSAccountID`, naming the rejected text, before any
-//!   owner is compared and with nothing of the addressed resource read or written.
-//! * HTTP 403 `AccessDenied` is the OTHER refusal and stays reserved for a WELL-FORMED
-//!   account id that is not the owner of the bucket addressed: "if the account ID that you
+//!   owner is compared and with nothing of the addressed resource read or written. For the
+//!   bucket a request ADDRESSES — whose owner this emulator holds — that means anything but
+//!   the twelve decimal digits an account id carries; for the SOURCE a copy reads FROM, whose
+//!   owner is another account's, the assertion fails CLOSED and only a value that could not be
+//!   an account id at all (its length) is reported for the value.
+//! * HTTP 403 `AccessDenied` is the OTHER refusal and stays reserved for a value the form gate
+//!   admits that is not the owner of the bucket it is asserted about: "if the account ID that
+//!   you
 //!   provide does not match the actual owner of the bucket, the request fails with the HTTP
 //!   status code 403 Forbidden (access denied)"
 //!   (`GetBucketOwnershipControlsRequest$ExpectedBucketOwner`, the same sentence on every
@@ -274,14 +279,27 @@ async fn the_source_expected_bucket_owner_is_judged_by_the_same_rule() {
         );
     }
 
-    // The copy's SOURCE owner carries an account id too, so the same two classes apply to it:
-    // the rows differ along the form of the value and along which of the two headers the copy
-    // names it in.
-    let rows: [(&str, &str, &str, u16, &str); 4] = [
+    // The copy's SOURCE owner carries an account id too, and the two classes apply to it as
+    // well — but the source assertion is about ANOTHER account's bucket, so it fails CLOSED:
+    // what is refused for the VALUE there is a value that could not be an account id at all
+    // (its length), and anything that could be one is carried on to the ownership comparison
+    // and refused `AccessDenied`, so no caller learns which of its guesses at that owner's id
+    // were well formed. The rows differ along which of the two headers the copy names the
+    // value in and along the form of the value: another alphabet entirely, an account id one
+    // character short, twelve characters that are no account id, and a well-formed foreign
+    // account.
+    let rows: [(&str, &str, &str, u16, &str); 6] = [
         (
             "a malformed source owner",
             "x-amz-source-expected-bucket-owner",
             "not-an-account",
+            MALFORMED_STATUS,
+            MALFORMED_CODE,
+        ),
+        (
+            "a source owner one character short of an account id",
+            "x-amz-source-expected-bucket-owner",
+            "11112222333",
             MALFORMED_STATUS,
             MALFORMED_CODE,
         ),
@@ -291,6 +309,13 @@ async fn the_source_expected_bucket_owner_is_judged_by_the_same_rule() {
             "arn:aws:s3:::copy-owner-destination",
             MALFORMED_STATUS,
             MALFORMED_CODE,
+        ),
+        (
+            "twelve characters that are no account id, as the source owner",
+            "x-amz-source-expected-bucket-owner",
+            "notanaccount",
+            DENIED_STATUS,
+            DENIED_CODE,
         ),
         (
             "a well-formed foreign source owner",

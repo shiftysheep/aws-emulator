@@ -281,6 +281,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The page bound this request asks for has to be one a page can be bounded by. The
+        // value is judged HERE rather than at the boundary because the refusal carries
+        // members of its own — the `<ArgumentName>` / `<ArgumentValue>` pair naming the
+        // parameter and the value as sent — see
+        // [`crate::service::wire::rejected_max_keys`], which is where the request's own query
+        // is read and which withholds such a value from the codec, and
+        // [`crate::state::max_keys_refusal`], which is the sentence S3 states for each way a
+        // value fails — one pair for every listing of what a bucket holds.
+        //
+        // Judged BEFORE the encoding method below, the order every listing of this service
+        // judges the pair in ([`crate::ops::list_objects_v2`] states it).
+        if let Some((value, fault)) = crate::service::wire::rejected_max_keys(
+            ctx.parts(),
+            super::types::LIST_OBJECT_VERSIONS_INPUT_SCHEMA,
+        ) {
+            let (argument, message) =
+                crate::state::max_keys_refusal(crate::state::MaxKeysListing::Versions, fault);
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                argument,
+                Some(&value),
+                message,
+            ));
+        }
+
         // `encoding-type` names the ONE value the model's `EncodingType` enum declares
         // (`url`), and the boundary refuses anything else before this handler runs; this
         // guard is what keeps a listing from answering 200 with its keys written verbatim
@@ -294,27 +318,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::INVALID_ENCODING_METHOD_MESSAGE,
                 ));
             }
-        }
-
-        // The page bound this request asks for has to be one a page can be bounded by. The
-        // value is judged HERE rather than at the boundary because the refusal carries
-        // members of its own — the `<ArgumentName>` / `<ArgumentValue>` pair naming the
-        // parameter and the value as sent — see
-        // [`crate::service::wire::rejected_max_keys`], which is where the request's own query
-        // is read and which withholds such a value from the codec, and
-        // [`crate::state::max_keys_refusal`], which is the sentence S3 states for each way a
-        // value fails — one pair for every listing of what a bucket holds.
-        if let Some((value, fault)) = crate::service::wire::rejected_max_keys(
-            ctx.parts(),
-            super::types::LIST_OBJECT_VERSIONS_INPUT_SCHEMA,
-        ) {
-            let (argument, message) =
-                crate::state::max_keys_refusal(crate::state::MaxKeysListing::Versions, fault);
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                argument,
-                Some(&value),
-                message,
-            ));
         }
 
         // The position this request asks to resume from has to be one a page can resume from,

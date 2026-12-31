@@ -156,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let Some(state) = crate::state::service_state(&*self.engine) else {
+        let Some(_state) = crate::state::service_state(&*self.engine) else {
             return Err(ListTagsErrorModeled::ServiceException(ServiceException {
                 r#type: None,
                 message: Some("Lambda state is not reachable on this engine".to_string()),
@@ -165,29 +165,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx);
 
-        let mut store = state.lock();
-        // The one tag map the store holds for the named resource — the same map
-        // `TagResource` writes and `CreateFunction` filled in, never a second copy. The
-        // borrow is mutable because that is what the shared resolver hands out; nothing
-        // here writes through it, so two reads in a row report the same tag set.
-        let tags = crate::state::resolve_resource_tags(
-            &mut store,
+        // The one tag map the emulator holds for the named resource — the same map
+        // `TagResource` writes and `CreateFunction` filled in, never a second copy, and for a
+        // resource ANOTHER service owns the map that service holds
+        // (`crate::state::with_resource_tags`). The borrow is mutable because that is what the
+        // shared resolver hands out; nothing here writes through it, so two reads in a row
+        // report the same tag set.
+        let tags = crate::state::with_resource_tags(
+            &*self.engine,
             &input.resource,
             &region,
             ::std::time::SystemTime::now(),
+            |tags| {
+                tags.iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect::<::std::collections::HashMap<String, String>>()
+            },
         )
         .map_err(refusal)?;
 
         // Tags belong to the resource, so what is reported is the one tag set its record
         // holds — empty when it carries none, which is a value the operation reports
         // rather than a member it omits: "Returns a function['s] ... tags".
-        Ok(ListTagsOutput {
-            tags: Some(
-                tags.iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            ),
-        })
+        Ok(ListTagsOutput { tags: Some(tags) })
     }
 }
 

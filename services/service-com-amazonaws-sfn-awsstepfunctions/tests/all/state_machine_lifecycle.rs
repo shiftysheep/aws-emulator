@@ -580,9 +580,13 @@ async fn describe_state_machine_refuses_an_unknown_or_malformed_arn() {
             "InvalidArn",
         ),
         (
+            // The account field is part of the reference an ARN makes, so one of ANOTHER
+            // account is refused at the authorization boundary rather than resolved here
+            // — the rule, over every operation that carries an ARN, is
+            // `tests/all/foreign_account_arn_refusals.rs`.
             "another account",
             format!("arn:aws:states:{REGION}:999999999999:stateMachine:present"),
-            "StateMachineDoesNotExist",
+            "AccessDeniedException",
         ),
         (
             "another partition",

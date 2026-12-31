@@ -1186,8 +1186,8 @@ fn scalar_values(slot: &Slot) -> Vec<Value> {
 /// A single-valued slot holds the ONE value it was given: "when false, the slot
 /// returns only a single value" (`MultipleValuesSetting$allowMultipleValues`), so
 /// a slot shaped as a list of values keeps the first value of that list and is
-/// the single value it may hold, with no list of several beside it and the shape
-/// that names the member it is in ([`shaped`]), whatever shape the writer gave it.
+/// the single value it may hold, reported as that `value` alone ([`shaped`]),
+/// whatever shape the writer gave it.
 /// A multi-valued
 /// slot holds the values it was given as the list it is, every one of them a value
 /// of its own ([`filled_list`]).
@@ -1520,8 +1520,8 @@ fn with_slot_values(text: &str, slots: &HashMap<String, Slot>) -> String {
     rendered
 }
 
-/// A slot holding ONE value: the `value` that holds it, under the shape that
-/// names that member ([`shaped`]).
+/// A slot holding ONE value: the `value` that holds it, and nothing beside it
+/// ([`shaped`]).
 fn filled(value: Value) -> Slot {
     shaped(Slot {
         value: Some(value),
@@ -1546,41 +1546,94 @@ fn filled_list(own: Value, values: Vec<Value>) -> Slot {
     })
 }
 
-/// `slot` under the shape that NAMES the member its value is in.
+/// `slot` as this service REPORTS it: under the shape that names the member its
+/// value is in, where that member is one a reader has to be sent to.
 ///
 /// Every member of `Slot` is optional, and three of them carry a value: the
 /// `value` of a single value, the `values` of a list and the `subSlots` of a
-/// composite. `shape` is what tells a reader which of them holds the slot's value
-/// — "when the `shape` value is `List`, it indicates that the `values` field
-/// contains a list of slot values. When the value is `Scalar`, it indicates that
-/// the `value` field contains a single value" (`Slot$shape`) — so every filled
-/// slot names the member its value is in: `Composite` for a slot holding the
-/// constituent sub slots of a composite slot, `List` for one holding a list of
-/// values, and `Scalar` for one holding the single value in `value`. A slot
-/// nothing has filled holds no value for a shape to name and is reported as the
-/// documented `null` of `Intent$slots`.
+/// composite. `shape` exists to send a reader to the one holding it — "when the
+/// `shape` value is `List`, it indicates that the `values` field contains a list
+/// of slot values. When the value is `Scalar`, it indicates that the `value`
+/// field contains a single value" (`Slot$shape`) — so a reported slot names
+/// `Composite` for the constituent sub slots of a composite slot and `List` for a
+/// list of values, while a slot whose one value is the `value` member's own is
+/// reported as that `value` ALONE: nothing of it is held anywhere else for a
+/// shape to point at. A slot nothing has filled holds no value at all and is
+/// reported as the documented `null` of `Intent$slots`.
+///
+/// The slot map handed to a Lambda code hook is the other form of the same slot,
+/// and it names `Scalar` as well ([`with_event_shapes`]).
 fn shaped(mut slot: Slot) -> Slot {
-    slot.shape = shape_of(&slot).map(str::to_string);
+    slot.shape = reported_shape(&slot).map(str::to_string);
     slot
 }
 
-/// The member of the modelled `Shape` enum that names where `slot` carries its
-/// value, or `None` for a slot carrying none.
-fn shape_of(slot: &Slot) -> Option<&'static str> {
+/// The member of the modelled `Shape` enum a REPORTED slot names: the one its
+/// value is in where that is not `value`, and `None` for a slot whose value is
+/// the single one in `value` and for a slot carrying none.
+fn reported_shape(slot: &Slot) -> Option<&'static str> {
     if slot.sub_slots.is_some() {
         return Some(SHAPE_COMPOSITE);
     }
     if slot.values.is_some() {
         return Some(SHAPE_LIST);
     }
-    if slot.value.is_some() {
-        return Some(SHAPE_SCALAR);
-    }
     None
 }
 
+/// `state` as the EVENT handed a Lambda code hook carries it: every filled slot
+/// of its intent naming the member its value is in, `Scalar` included.
+///
+/// A code hook branches on `shape` to tell the scalar-bearing form from the
+/// list-bearing one — "when the value is `Scalar`, it indicates that the `value`
+/// field contains a single value" (`Slot$shape`) — so the event names it beside
+/// the single value in `value`, and beside the one value each entry of a `values`
+/// list holds. What the API REPORTS for that same slot is the `value` alone
+/// ([`shaped`]), so the event's shape is stamped on the way INTO the event rather
+/// than held on the slot.
+pub(crate) fn with_event_shapes(state: &SessionState) -> SessionState {
+    let mut state = state.clone();
+    state.intent = state.intent.map(|mut intent| {
+        intent.slots = intent.slots.map(|slots| {
+            slots
+                .into_iter()
+                .map(|(name, slot)| (name, event_shaped(slot)))
+                .collect()
+        });
+        intent
+    });
+    state
+}
+
+/// One slot in the form the event carries it: the shape named beside the member
+/// its value is in, and the same done to every slot nested in it — a slot's value
+/// is a self-recursive shape (`Slot$values`, `Slot$subSlots`), so an entry of a
+/// list and a sub slot of a composite each name their own.
+fn event_shaped(mut slot: Slot) -> Slot {
+    slot.values = slot
+        .values
+        .map(|values| values.into_iter().map(event_shaped).collect());
+    slot.sub_slots = slot.sub_slots.map(|sub_slots| {
+        sub_slots
+            .into_iter()
+            .map(|(name, sub_slot)| (name, event_shaped(sub_slot)))
+            .collect()
+    });
+    slot.shape = event_shape(&slot).map(str::to_string);
+    slot
+}
+
+/// The member of the modelled `Shape` enum the EVENT names for `slot`: the one
+/// its value is in, `Scalar` for the single value in `value`, and `None` for a
+/// slot carrying no value at all.
+fn event_shape(slot: &Slot) -> Option<&'static str> {
+    reported_shape(slot).or_else(|| slot.value.is_some().then_some(SHAPE_SCALAR))
+}
+
 /// `Scalar`, from the modelled `Shape` enum (`SHAPE_VALUES`): the shape of a slot
-/// holding one value, which is the member `value` holds it in.
+/// holding one value, which is the member `value` holds it in — the name the
+/// EVENT a code hook is handed gives such a slot ([`with_event_shapes`]), while
+/// the API reports it as that `value` alone.
 pub(crate) const SHAPE_SCALAR: &str = "Scalar";
 
 /// `List`, from the modelled `Shape` enum (`SHAPE_VALUES`): the shape of a slot
@@ -2312,7 +2365,8 @@ mod tests {
     /// slot, the slot as a writer gave it, and what it is then held as — the
     /// shape it names, the value in its own `value`, and the values of its list.
     ///
-    /// The shape is the member the value ends up in, whatever the writer named.
+    /// The shape is the member the value ends up in where that member is not the
+    /// slot's own `value`, whatever the writer named.
     type ShapeRow<'a> = (
         &'a str,
         bool,
@@ -2322,22 +2376,24 @@ mod tests {
         Option<&'a [&'a str]>,
     );
 
-    /// RULE: `shape` NAMES the member a slot's value is in, so every filled slot
-    /// carries the shape of where its value is, whatever shape the writer gave it:
-    /// `Scalar` for the single value in `value`, `List` for the values of a
-    /// multi-valued slot, `Composite` for a composite's sub slots.
+    /// RULE: `shape` sends a reader to the member a slot's value is in where that
+    /// member is not `value` — `List` for the values of a multi-valued slot,
+    /// `Composite` for a composite's sub slots — while a slot whose one value is
+    /// the `value` member's own is reported as that `value` ALONE, whatever shape
+    /// the writer gave it. The EVENT a code hook is handed names `Scalar` for that
+    /// same slot ([`with_event_shapes`]).
     ///
     /// The rows span what the rule generalises over: the ARITY the bot authored
     /// for the slot, WHICH member the writer put the value in, HOW MANY values it
     /// handed over, and the shape it named for them.
     #[test]
-    fn a_filled_slot_names_the_shape_of_the_member_its_value_is_in() {
+    fn a_slot_names_only_the_shape_of_a_member_other_than_its_own_value() {
         let rows: [ShapeRow; 10] = [
             (
                 "one value, written as the value it is, for a single-valued slot",
                 false,
                 written(None, Some("rowboat"), None),
-                Some(SHAPE_SCALAR),
+                None,
                 Some("rowboat"),
                 None,
             ),
@@ -2345,7 +2401,7 @@ mod tests {
                 "one value written under the shape Scalar, for a single-valued slot",
                 false,
                 written(Some(WRITTEN_SCALAR), Some("rowboat"), None),
-                Some(SHAPE_SCALAR),
+                None,
                 Some("rowboat"),
                 None,
             ),
@@ -2353,7 +2409,7 @@ mod tests {
                 "a List wrapping one value, for a single-valued slot",
                 false,
                 written(Some(WRITTEN_LIST), Some("rowboat"), Some(&["rowboat"])),
-                Some(SHAPE_SCALAR),
+                None,
                 Some("rowboat"),
                 None,
             ),
@@ -2367,7 +2423,7 @@ mod tests {
                     None,
                     Some(&["kayak", "canoe", "rowboat"]),
                 ),
-                Some(SHAPE_SCALAR),
+                None,
                 Some("kayak"),
                 None,
             ),
@@ -2375,7 +2431,7 @@ mod tests {
                 "a list of values with no shape named, for a single-valued slot",
                 false,
                 written(None, None, Some(&["kayak", "canoe"])),
-                Some(SHAPE_SCALAR),
+                None,
                 Some("kayak"),
                 None,
             ),
@@ -2469,9 +2525,171 @@ mod tests {
             for (index, entry) in held.values.iter().flatten().enumerate() {
                 assert_eq!(
                     entry.shape.as_deref(),
-                    Some(SHAPE_SCALAR),
+                    None,
                     "case {case:?}: entry {index} of the list holds its one value in `value`, \
-                     so it names that member's shape, got {entry:?}"
+                     so it is reported as that value alone, got {entry:?}"
+                );
+            }
+
+            // The other form of the same slot: the EVENT a code hook is handed
+            // names `Scalar` where the API reports the `value` alone, and names
+            // it for every entry of a list too.
+            let in_event = with_event_shapes(&SessionState {
+                intent: Some(Intent {
+                    name: "RentBoat".to_string(),
+                    slots: Some(HashMap::from([("Craft".to_string(), held.clone())])),
+                    state: None,
+                    confirmation_state: None,
+                }),
+                ..SessionState::default()
+            });
+            let event_slot = in_event
+                .intent
+                .as_ref()
+                .and_then(|intent| intent.slots.as_ref())
+                .and_then(|slots| slots.get("Craft"))
+                .unwrap_or_else(|| panic!("case {case:?}: the event names the slot"));
+            let event_shape = shape.or(Some(SHAPE_SCALAR));
+            assert_eq!(
+                event_slot.shape.as_deref(),
+                event_shape,
+                "case {case:?}: expected the event to name the shape {event_shape:?}, got \
+                 {event_slot:?}"
+            );
+            for (index, entry) in event_slot.values.iter().flatten().enumerate() {
+                assert_eq!(
+                    entry.shape.as_deref(),
+                    Some(SHAPE_SCALAR),
+                    "case {case:?}: entry {index} of the list holds one value, so the event \
+                     names that member's shape, got {entry:?}"
+                );
+            }
+        }
+    }
+
+    /// One slot of the table below, as the API reports it, with the shape the
+    /// EVENT names for it and the shapes it names INSIDE it, keyed by the path
+    /// from the slot (the entries of its list by index, the sub slots of a
+    /// composite by name).
+    type EventShapeRow<'a> = (&'a str, Slot, Option<&'a str>, &'a [(&'a str, &'a str)]);
+
+    /// RULE: the slot map handed to a code hook names the member EVERY value it
+    /// carries is in, `Scalar` beside a single value included, at every depth a
+    /// slot's self-recursive value reaches — while the slot the API reports
+    /// carries no shape for a value in its own `value`. A slot nothing has filled
+    /// carries no value for either form to name.
+    ///
+    /// The rows span what the rule generalises over: WHICH member holds the value
+    /// (the slot's own `value`, the `values` of a list, the `subSlots` of a
+    /// composite, none at all), HOW MANY values a list holds (one, two), and how
+    /// DEEP the nesting goes (a sub slot holding a value, a sub slot holding a
+    /// list).
+    #[test]
+    fn the_event_names_the_shape_of_every_value_a_slot_carries() {
+        let scalar = |said: &str| filled(slot_value(said));
+        let rows: [EventShapeRow; 6] = [
+            ("a slot nothing has filled", unfilled(), None, &[]),
+            (
+                "a slot holding one value in its own `value`",
+                scalar("rowboat"),
+                Some(SHAPE_SCALAR),
+                &[],
+            ),
+            (
+                "a slot holding one value in a list",
+                filled_list(slot_value("kayak"), vec![slot_value("kayak")]),
+                Some(SHAPE_LIST),
+                &[("0", SHAPE_SCALAR)],
+            ),
+            (
+                "a slot holding two values in a list",
+                filled_list(
+                    slot_value("kayak"),
+                    vec![slot_value("kayak"), slot_value("canoe")],
+                ),
+                Some(SHAPE_LIST),
+                &[("0", SHAPE_SCALAR), ("1", SHAPE_SCALAR)],
+            ),
+            (
+                "a composite whose sub slot holds one value",
+                Slot {
+                    sub_slots: Some(HashMap::from([("Hull".to_string(), scalar("wood"))])),
+                    ..scalar("rowboat")
+                },
+                Some(SHAPE_COMPOSITE),
+                &[("Hull", SHAPE_SCALAR)],
+            ),
+            (
+                "a composite whose sub slot holds a list of values",
+                Slot {
+                    sub_slots: Some(HashMap::from([(
+                        "Oars".to_string(),
+                        filled_list(slot_value("spruce"), vec![slot_value("spruce")]),
+                    )])),
+                    ..scalar("rowboat")
+                },
+                Some(SHAPE_COMPOSITE),
+                &[("Oars", SHAPE_LIST), ("Oars/0", SHAPE_SCALAR)],
+            ),
+        ];
+
+        for (case, reported, event_shape, nested) in rows {
+            // What the API reports names no shape for a value in `value`: that is
+            // the form the slot is held in, and the event is the other form of it.
+            if event_shape == Some(SHAPE_SCALAR) {
+                assert_eq!(
+                    reported.shape.as_deref(),
+                    None,
+                    "case {case:?}: the API reports a single value as that `value` alone, got \
+                     {reported:?}"
+                );
+            }
+            let state = SessionState {
+                intent: Some(Intent {
+                    name: "RentBoat".to_string(),
+                    slots: Some(HashMap::from([("Craft".to_string(), reported)])),
+                    state: None,
+                    confirmation_state: None,
+                }),
+                ..SessionState::default()
+            };
+            let in_event = with_event_shapes(&state);
+            let slot = in_event
+                .intent
+                .as_ref()
+                .and_then(|intent| intent.slots.as_ref())
+                .and_then(|slots| slots.get("Craft"))
+                .unwrap_or_else(|| panic!("case {case:?}: the event names the slot"))
+                .clone();
+            assert_eq!(
+                slot.shape.as_deref(),
+                event_shape,
+                "case {case:?}: expected the event to name the shape {event_shape:?}, got {slot:?}"
+            );
+            for (path, named) in nested {
+                let mut held = slot.clone();
+                for step in path.split('/') {
+                    held = match step.parse::<usize>() {
+                        Ok(index) => held
+                            .values
+                            .as_ref()
+                            .and_then(|values| values.get(index))
+                            .cloned(),
+                        Err(_) => held
+                            .sub_slots
+                            .as_ref()
+                            .and_then(|sub_slots| sub_slots.get(step))
+                            .cloned(),
+                    }
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: the event carries the slot at {path:?}, got {slot:?}")
+                    });
+                }
+                assert_eq!(
+                    held.shape.as_deref(),
+                    Some(*named),
+                    "case {case:?}: expected the event to name {named:?} at {path:?}, got \
+                     {held:?}"
                 );
             }
         }

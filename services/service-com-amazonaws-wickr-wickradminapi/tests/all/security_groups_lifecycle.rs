@@ -18,12 +18,14 @@
 //! * `SecurityGroupSettingsRequest` is "a subset of SecurityGroupSettings
 //!   containing only the modifiable federation and security settings", each member
 //!   naming the same member of `SecurityGroupSettings`, so a created group carries
-//!   exactly the settings the request named.
+//!   the settings the request named written over the ones every group comes into
+//!   being with.
 //! * `federationMode` takes one of "0 (none), 1 (federated - all networks), 2
-//!   (restricted - only permitted networks)", and
-//!   `enableRestrictedGlobalFederation` "requires globalFederation to be enabled":
-//!   neither shape carries a constraint trait, so the service refuses both with the
-//!   modelled `ValidationError` naming the member.
+//!   (restricted - only permitted networks)", so a number outside that set names no
+//!   mode at all and is refused as a BAD REQUEST naming the member;
+//!   `enableRestrictedGlobalFederation` "requires globalFederation to be enabled",
+//!   a configuration whose members contradict each other, which is the modelled
+//!   `ValidationError` naming the member.
 //! * `clientToken` is "a unique identifier for this request to ensure idempotency"
 //!   (`@idempotencyToken` on an `@idempotent` create), so a repeated create under
 //!   one token reports the group the first call created rather than a second group.
@@ -44,6 +46,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_wickr_wickradminapi::state::{
+    DEFAULT_FEDERATION_MODE, DEFAULT_FORCE_DEVICE_LOCKOUT, DEFAULT_LOCKOUT_THRESHOLD,
     DEFAULT_SECURITY_GROUP_ID, DEFAULT_SECURITY_GROUP_NAME, FEDERATION_MODES,
     SECURITY_GROUP_READ_REFUSED_MESSAGE,
 };
@@ -169,6 +172,29 @@ async fn get_group(router: &MultiServiceRouter, network_id: &str, group_id: &str
     .await
 }
 
+/// The settings the group a network is SEEDED with carries: the defaults every security
+/// group of this API comes into being with, read back over the wire.
+async fn default_settings(router: &MultiServiceRouter, network_id: &str) -> Value {
+    let (status, body) = get_group(router, network_id, DEFAULT_SECURITY_GROUP_ID).await;
+    assert_eq!(
+        status, 200,
+        "the default group of {network_id}: expected 200, got {status} with {body}"
+    );
+    body["securityGroup"]["securityGroupSettings"].clone()
+}
+
+/// The settings a group created with `requested` is expected to report: the defaults every
+/// group comes into being with, with the members the request named written over them.
+fn over_the_defaults(defaults: &Value, requested: &Value) -> Value {
+    let mut expected = defaults.clone();
+    if let (Some(object), Some(named)) = (expected.as_object_mut(), requested.as_object()) {
+        for (member, value) in named {
+            object.insert(member.clone(), value.clone());
+        }
+    }
+    expected
+}
+
 /// Create the users of one batch, each assigned to `group_id`.
 async fn create_users(
     router: &MultiServiceRouter,
@@ -227,9 +253,11 @@ fn accepted_settings() -> Vec<(&'static str, Value)> {
         ),
         (
             "federated locally, with a lockout threshold",
-            json!({ "federationMode": FEDERATION_MODES[1], "lockoutThreshold": 5 }),
-        ),
-        (
+            json!({
+                "federationMode": FEDERATION_MODES[1],
+                "lockoutThreshold": DEFAULT_FORCE_DEVICE_LOCKOUT + 5,
+            }),
+        ),        (
             "restricted locally, with two permitted networks",
             json!({
                 "federationMode": FEDERATION_MODES[2],
@@ -267,8 +295,8 @@ fn accepted_settings() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
-            "a lockout threshold of zero",
-            json!({ "lockoutThreshold": 0 }),
+            "a lockout threshold above the device threshold",
+            json!({ "lockoutThreshold": DEFAULT_FORCE_DEVICE_LOCKOUT + 1 }),
         ),
     ]
 }
@@ -278,6 +306,37 @@ async fn a_created_security_group_carries_the_settings_the_request_named() {
     let router = emulator();
     let network_id = create_network(&router, "sg-net").await;
     let mut minted: BTreeSet<String> = BTreeSet::new();
+
+    // A group is created fully configured: the defaults every group comes into being
+    // with are a federation mode the documentation names, a device suspension
+    // threshold above one, and an account suspension threshold strictly above that
+    // one (`forceDeviceLockout` "should be less than lockoutThreshold").
+    let defaults = default_settings(&router, &network_id).await;
+    let mode = defaults["federationMode"].as_i64();
+    let device = defaults["forceDeviceLockout"].as_i64();
+    let account = defaults["lockoutThreshold"].as_i64();
+    assert_eq!(
+        (mode, device, account),
+        (
+            Some(i64::from(DEFAULT_FEDERATION_MODE)),
+            Some(i64::from(DEFAULT_FORCE_DEVICE_LOCKOUT)),
+            Some(i64::from(DEFAULT_LOCKOUT_THRESHOLD))
+        ),
+        "case \"the defaults\": expected the service's default policy, got {defaults}"
+    );
+    assert!(
+        mode.is_some_and(|mode| FEDERATION_MODES
+            .iter()
+            .any(|named| i64::from(*named) == mode)),
+        "case \"the defaults\": federationMode must name one of the documented modes, \
+         got {defaults}"
+    );
+    assert!(
+        device.is_some_and(|device| device > 1)
+            && account.is_some_and(|account| device.is_some_and(|device| account > device)),
+        "case \"the defaults\": expected a device threshold above one and an account \
+         threshold above it, got {defaults}"
+    );
 
     for (case, settings) in accepted_settings() {
         let name = format!("group for {case}");
@@ -309,8 +368,9 @@ async fn a_created_security_group_carries_the_settings_the_request_named() {
             "case {case:?}: a created group is not the network's default one, got {group}"
         );
         assert_eq!(
-            group["securityGroupSettings"], settings,
-            "case {case:?}: expected exactly the requested settings, got {group}"
+            group["securityGroupSettings"],
+            over_the_defaults(&defaults, &settings),
+            "case {case:?}: expected the requested settings over the defaults, got {group}"
         );
         assert_eq!(
             group["activeMembers"],
@@ -364,28 +424,54 @@ async fn a_security_group_setting_the_service_does_not_accept_is_refused() {
     let network_id = create_network(&router, "sg-refuse").await;
 
     // `federationMode` names one of a closed set of modes, so each end of that set
-    // and a value far outside it are refused; `enableRestrictedGlobalFederation`
-    // narrows global federation, so it is refused unless the same request enables it.
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // and a value far outside it name no mode at all: a value the API does not admit
+    // for the member, refused as a BAD REQUEST (400) naming the member and nothing of
+    // the value. `enableRestrictedGlobalFederation` narrows global federation and a
+    // threshold pair that cannot both hold is a configuration whose members
+    // contradict each other: those are the field-level validation class (422).
+    //
+    // Each row is (case, the settings, the expected error code, and the member a
+    // field-level refusal names — `None` where the refusal names no member).
+    type Refusal = (&'static str, Value, &'static str, Option<&'static str>);
+    let rows: Vec<Refusal> = vec![
         (
             "a mode below the first one",
             json!({ "federationMode": FEDERATION_MODES[0] - 1 }),
-            "federationMode",
+            "BadRequestError",
+            None,
         ),
         (
             "a mode one past the last one",
             json!({ "federationMode": FEDERATION_MODES[FEDERATION_MODES.len() - 1] + 1 }),
-            "federationMode",
+            "BadRequestError",
+            None,
         ),
         (
             "a mode far outside the set",
             json!({ "federationMode": 99 }),
-            "federationMode",
+            "BadRequestError",
+            None,
+        ),
+        (
+            "an account threshold at the device threshold",
+            json!({ "lockoutThreshold": DEFAULT_FORCE_DEVICE_LOCKOUT }),
+            "ValidationError",
+            None,
+        ),
+        (
+            "an account threshold below the device threshold",
+            json!({ "lockoutThreshold": DEFAULT_FORCE_DEVICE_LOCKOUT - 1 }),
+            "ValidationError",
+            None,
         ),
         (
             "restricted global federation with nothing to restrict",
-            json!({ "enableRestrictedGlobalFederation": true }),
-            "enableRestrictedGlobalFederation",
+            json!({
+                "enableRestrictedGlobalFederation": true,
+                "globalFederation": false,
+            }),
+            "ValidationError",
+            Some("enableRestrictedGlobalFederation"),
         ),
         (
             "restricted global federation with global federation off",
@@ -394,39 +480,69 @@ async fn a_security_group_setting_the_service_does_not_accept_is_refused() {
                 "globalFederation": false,
                 "permittedWickrAwsNetworks": [{ "region": "eu-west-1", "networkId": "40000004" }],
             }),
-            "enableRestrictedGlobalFederation",
+            "ValidationError",
+            Some("enableRestrictedGlobalFederation"),
         ),
     ];
 
-    for (case, settings, field) in rows {
+    for (case, settings, expected_code, field) in rows {
         let (status, body) = create_group(&router, &network_id, "refused", settings, None).await;
+        // The bad-request class travels at the status its shape declares
+        // (`@httpError(400)`), the field-level validation class at 422.
+        let expected_status = if expected_code == "BadRequestError" {
+            400
+        } else {
+            422
+        };
         assert_eq!(
-            status, 422,
-            "case {case:?}: expected the modelled ValidationError (422), got {status} \
-             with {body}"
+            status, expected_status,
+            "case {case:?}: expected {expected_status}, got {status} with {body}"
         );
         assert_eq!(
             error_code(&body),
-            "ValidationError",
-            "case {case:?}: expected ValidationError, got {body}"
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
         );
-        assert_eq!(
-            refused_field(&body),
-            field,
-            "case {case:?}: expected the refusal to name {field}, got {body}"
-        );
-        assert!(
-            body["reasons"][0]["reason"]
-                .as_str()
-                .is_some_and(|reason| !reason.is_empty()),
-            "case {case:?}: expected a reason beside the member, got {body}"
-        );
+        match field {
+            Some(field) => {
+                assert_eq!(
+                    refused_field(&body),
+                    field,
+                    "case {case:?}: expected the refusal to name {field}, got {body}"
+                );
+                assert!(
+                    body["reasons"][0]["reason"]
+                        .as_str()
+                        .is_some_and(|reason| !reason.is_empty()),
+                    "case {case:?}: expected a reason beside the member, got {body}"
+                );
+            }
+            // A refusal that names no member states its sentence instead, and that
+            // sentence carries no part of the submitted settings.
+            None => {
+                let message = body["message"].as_str().unwrap_or_default();
+                assert!(
+                    !message.is_empty(),
+                    "case {case:?}: expected a sentence on the refusal, got {body}"
+                );
+                assert!(
+                    !message.chars().any(|c| c.is_ascii_digit()),
+                    "case {case:?}: the sentence must carry no value from the request, \
+                     got {message:?}"
+                );
+            }
+        }
     }
 
-    // A refused create persisted nothing: `0` is the id of the group a network is
-    // seeded with, so `1` is the first id a created group can carry and it is still
-    // unused, and a read of it is refused as the group it names.
-    let (status, body) = get_group(&router, &network_id, "1").await;
+    // A refused create persisted nothing: the network holds its seeded group and nothing
+    // else, so the id a create would have been handed next is still unused and a read of it
+    // is refused as the group it names. The ids are minted from one past the seeded
+    // group's, so that id is the seeded one plus one.
+    let next_id = DEFAULT_SECURITY_GROUP_ID
+        .parse::<u32>()
+        .map(|seeded| (seeded + 1).to_string())
+        .expect("the seeded group id is a number");
+    let (status, body) = get_group(&router, &network_id, &next_id).await;
     assert_eq!(
         status, REFUSED_READ_STATUS,
         "after the refusals: no group may have been stored, got {status} with {body}"
@@ -693,7 +809,11 @@ async fn a_security_group_whose_network_or_id_is_unknown_is_refused() {
     );
 
     for (case, network, group) in [
-        ("read in an unknown network", unknown_network, "0"),
+        (
+            "read in an unknown network",
+            unknown_network,
+            DEFAULT_SECURITY_GROUP_ID,
+        ),
         ("an unknown group id", network_id.as_str(), "77"),
         ("an id that is not a number", network_id.as_str(), "engineering"),
     ] {

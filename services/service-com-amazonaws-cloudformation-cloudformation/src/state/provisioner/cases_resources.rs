@@ -46,6 +46,12 @@
 //! takes a `MutableTags` map: a case a stack creates carries the declaration's own tags beside
 //! the ones CloudFormation gives every resource it provisions, and the other three creates
 //! carry no tag member at all.
+//!
+//! A case also states the values of its own system fields in two ways, because its create takes
+//! them in two: in the `Fields` list, and in the `Title`, `CustomerId` and `Status` properties
+//! that are the members of the same name beside that list ([`CASE_FIELD_PROPERTIES`]). Both are
+//! values of the one set of fields the case holds, so both travel onto the create and both are
+//! read back from the field values its own read reports.
 
 use super::*;
 
@@ -331,8 +337,11 @@ pub(in crate::state) fn stand_in_return_values(
 /// model_path="services/service-com-amazonaws-connectcases-amazonconnectcases/smithy-model/\
 /// com-amazonaws-connectcases-amazonconnectcases.json")`) — the domain's name; the template's
 /// domain, name, description, layout configuration, required fields, status, case rules and tag
-/// propagation; the case's domain, template, field values, performing entity and tags; and the
-/// related item's domain, case, type, content and performing entity.
+/// propagation; the case's domain, the template it is created from by id or by name, its field
+/// values, its title, its status, the customer profile it is about, the performing entity and
+/// its tags; and the related item's domain, case, type, content and performing entity. EVERY
+/// member of a create is a property of its type, so a type's set is short only while that
+/// reading is: a member left out of it fails a declaration that states the value it carries.
 ///
 /// A create's `clientToken` is not among them: it is that operation's `@idempotencyToken`,
 /// which CloudFormation supplies for itself rather than publishing as a property.
@@ -348,11 +357,15 @@ const TEMPLATE_MAPPED_PROPERTIES: &[&str] = &[
     "TagPropagationConfigurations",
 ];
 const CASE_MAPPED_PROPERTIES: &[&str] = &[
+    CUSTOMER_ID_PROPERTY,
     DOMAIN_ID_PROPERTY,
-    "Fields",
+    FIELDS_PROPERTY,
     "PerformedBy",
+    STATUS_PROPERTY,
     TAGS_PROPERTY,
     TEMPLATE_ID_PROPERTY,
+    "TemplateName",
+    TITLE_PROPERTY,
 ];
 const RELATED_ITEM_MAPPED_PROPERTIES: &[&str] = &[
     CASE_ID_PROPERTY,
@@ -374,10 +387,15 @@ const DATA_KEYED_MEMBERS: &[&str] = &["tagMap", TAGS_MEMBER];
 
 /// The properties `UpdateTemplate` and `UpdateCase` carry, which is what a changed declaration
 /// can be applied with: `UpdateTemplate` takes every property of the type but the domain it
-/// lives in, and `UpdateCase` takes a case's field values and the entity that performed the
-/// edit (`smithy_query(query="operation", operation="UpdateTemplate,UpdateCase")` on that
+/// lives in, and `UpdateCase` takes a case's field values, its title, its status, the customer
+/// profile it is about and the entity that performed the edit
+/// (`smithy_query(query="operation", operation="UpdateTemplate,UpdateCase")` on that
 /// model). A declaration restating any other property replaces the resource before an update
 /// arm is reached ([`super::super::template::replacement_properties`]).
+///
+/// Neither update's `identifierType` is among them, for the reason a create's `clientToken` is
+/// not: it is an `@httpQuery` that says how the URI's labels are to be read, which this arm
+/// decides for itself, rather than a value a declaration configures the resource with.
 const TEMPLATE_UPDATABLE_PROPERTIES: &[&str] = &[
     "Description",
     "LayoutConfiguration",
@@ -387,13 +405,51 @@ const TEMPLATE_UPDATABLE_PROPERTIES: &[&str] = &[
     "Status",
     "TagPropagationConfigurations",
 ];
-const CASE_UPDATABLE_PROPERTIES: &[&str] = &["Fields", "PerformedBy"];
+const CASE_UPDATABLE_PROPERTIES: &[&str] = &[
+    CUSTOMER_ID_PROPERTY,
+    FIELDS_PROPERTY,
+    "PerformedBy",
+    STATUS_PROPERTY,
+    TITLE_PROPERTY,
+];
+
+/// The properties a CASE states a value of one of its own SYSTEM FIELDS in, each with the field
+/// id that value is stored under.
+///
+/// `CreateCase` and `UpdateCase` take a case's title, its status and the customer profile it is
+/// about as members of their own BESIDE the `fields` list — "You can set the title here or as
+/// the `title` field in `fields`, but not both" (`smithy_query(query="shape",
+/// shape="CreateCaseRequest")`, member `title`, and the same sentence for `status` and
+/// `customerId`) — so each is a property of the type the way every other member of those
+/// requests is, carried onto the call re-cased like the rest of the declaration.
+///
+/// A case holds ONE set of field values, keyed by field id, so each of those members writes the
+/// value of the system field named here: that is the value a READ of the case reports for the
+/// property, inside the `fields` list rather than as a member of its own
+/// ([`reported_case_configuration`]), and the field the drift read has to ASK for
+/// ([`declared_field_identifiers`]). Amazon Connect Cases states the same pairing on its own
+/// side of the call, as `CASE_PARAMETER_FIELDS` in
+/// `services/service-com-amazonaws-connectcases-amazonconnectcases/src/state/case_parameters.rs`,
+/// which is where a change to those reserved field ids starts: the two crates are separate, so
+/// neither can read the other's constant.
+const CASE_FIELD_PROPERTIES: &[(&str, &str)] = &[
+    (CUSTOMER_ID_PROPERTY, "customer_id"),
+    (STATUS_PROPERTY, "status"),
+    (TITLE_PROPERTY, "title"),
+];
+
+/// The three properties above, as the names a declaration spells them with.
+const CUSTOMER_ID_PROPERTY: &str = "CustomerId";
+const STATUS_PROPERTY: &str = "Status";
+const TITLE_PROPERTY: &str = "Title";
 
 /// The scalar properties each type's own read reports back under the names the type declares,
 /// for drift detection. A property that is a STRUCTURE or a LIST on the wire (a template's
 /// layout configuration and required fields, a case's field values, a related item's content)
 /// is left out, which is the position every arm whose property is not a scalar is in and what
-/// [`drift`] documents.
+/// [`drift`] documents. A case's own value properties are scalars that read answers INSIDE its
+/// field values, so they are reported from there rather than from a member
+/// ([`CASE_FIELD_PROPERTIES`], [`reported_case_configuration`]).
 const DOMAIN_REPORTED_PROPERTIES: &[(&str, &str)] = &[("Name", "name")];
 const TEMPLATE_REPORTED_PROPERTIES: &[(&str, &str)] = &[
     ("Description", "description"),
@@ -406,8 +462,12 @@ const RELATED_ITEM_REPORTED_PROPERTIES: &[(&str, &str)] =
 
 /// The member `GetCase` takes the fields to report as, and the member one entry of it names a
 /// field by: that read is "the fields that will be returned" of a case, so it names them.
+/// `GetCase` answers the values under that same member, each entry carrying the field's id
+/// beside the union its value arrived in ([`VALUE_MEMBER`], [`STRING_VALUE_MEMBER`]).
 const FIELDS_MEMBER: &str = "fields";
 const FIELD_ID_MEMBER: &str = "id";
+const VALUE_MEMBER: &str = "value";
+const STRING_VALUE_MEMBER: &str = "stringValue";
 
 /// The property a case declares its field values under, and the member one entry of it names
 /// the field by — the upper camel spelling of the two members above, which is how the type
@@ -723,7 +783,37 @@ pub(super) async fn describe_cases_resource(
 ) -> Result<Option<Value>, Refusal> {
     Ok(read_cases_resource(ctx, region, resource_kind, resource)
         .await?
-        .map(|record| reported_as_properties(&record, resource_kind.reported_properties())))
+        .map(|record| reported_case_configuration(resource_kind, &record)))
+}
+
+/// One record that service reported, under the property names the type declares those values
+/// as: the scalar members of its own read ([`Resource::reported_properties`]), and — for a CASE
+/// — the value of each system field the type states as a property of its own, which that read
+/// answers inside its `fields` list rather than as a member ([`CASE_FIELD_PROPERTIES`]).
+fn reported_case_configuration(resource_kind: Resource, record: &Value) -> Value {
+    let mut reported = reported_as_properties(record, resource_kind.reported_properties());
+    let (Resource::Case, Some(properties)) = (resource_kind, reported.as_object_mut()) else {
+        return reported;
+    };
+    for (property, field_id) in CASE_FIELD_PROPERTIES {
+        if let Some(value) = reported_field_value(record, field_id) {
+            properties.insert((*property).to_string(), Value::String(value));
+        }
+    }
+    reported
+}
+
+/// The STRING value a read of a case reports for one of its fields, or `None` where it reports
+/// none: a field the read was not asked for, one the case holds no value for, and one whose
+/// value arrived in another variant of that union are all values no property of the type states.
+fn reported_field_value(record: &Value, field_id: &str) -> Option<String> {
+    record
+        .get(FIELDS_MEMBER)
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|field| reported_text(field, FIELD_ID_MEMBER).as_deref() == Some(field_id))
+        .and_then(|field| field.get(VALUE_MEMBER))
+        .and_then(|value| reported_text(value, STRING_VALUE_MEMBER))
 }
 
 /// The record that service holds for one resource of this family, or `None` where it holds
@@ -960,9 +1050,14 @@ fn declared_identifier(properties: &Value, property: &str) -> String {
 }
 
 /// The `fields` member `GetCase` is asked for: one `{id}` per field the declaration states a
-/// value for, in the order it states them.
+/// value for, in the order it states them — those its `Fields` list names, and then the system
+/// field each of the case's own value properties writes ([`CASE_FIELD_PROPERTIES`]), which is a
+/// value the declaration states just as much as one written through the list.
+///
+/// An id the declaration states BOTH ways is asked for once: the read names the fields to
+/// report, so naming one twice would ask for the same value twice.
 fn declared_field_identifiers(properties: &Value) -> Value {
-    let identifiers: Vec<Value> = properties
+    let mut identifiers: Vec<Value> = properties
         .get(FIELDS_PROPERTY)
         .and_then(Value::as_array)
         .map(|fields| {
@@ -975,6 +1070,21 @@ fn declared_field_identifiers(properties: &Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
+    for (property, field_id) in CASE_FIELD_PROPERTIES {
+        let asked = identifiers.iter().any(|identifier| {
+            identifier.get(FIELD_ID_MEMBER).and_then(Value::as_str) == Some(*field_id)
+        });
+        if properties.get(*property).is_some() && !asked {
+            identifiers.push(Value::Object(
+                [(
+                    FIELD_ID_MEMBER.to_string(),
+                    Value::String((*field_id).to_string()),
+                )]
+                .into_iter()
+                .collect(),
+            ));
+        }
+    }
     Value::Object(
         [(FIELDS_MEMBER.to_string(), Value::Array(identifiers))]
             .into_iter()
@@ -1139,6 +1249,296 @@ mod tests {
             assert!(
                 Address::of(unaddressable).is_none(),
                 "case {unaddressable:?}: expected no address, got one"
+            );
+        }
+    }
+
+    /// The properties a CASE may state are the members its own create takes: a member left out
+    /// of the set is a value a declaration cannot state at all, since an unmapped property is
+    /// refused rather than dropped.
+    ///
+    /// Source: `smithy_query(query="operation", operation="CreateCase",
+    /// model_path="services/service-com-amazonaws-connectcases-amazonconnectcases/smithy-model/\
+    /// com-amazonaws-connectcases-amazonconnectcases.json")` — `domainId`, `templateId`,
+    /// `templateName`, `fields`, `title`, `status`, `customerId`, `performedBy` and `tags`, each
+    /// spelled in the upper camel case a property is spelled in. `clientToken` is left out for
+    /// the reason the mapped list records.
+    #[test]
+    fn the_case_properties_are_the_members_its_create_takes() {
+        let members = [
+            "CustomerId",
+            "DomainId",
+            "Fields",
+            "PerformedBy",
+            "Status",
+            "Tags",
+            "TemplateId",
+            "TemplateName",
+            "Title",
+        ];
+        for member in members {
+            assert!(
+                CASE_MAPPED_PROPERTIES.contains(&member),
+                "case {member:?}: expected the case's mapped properties to carry the member its \
+                 create takes, they are {CASE_MAPPED_PROPERTIES:?}"
+            );
+        }
+        for property in CASE_MAPPED_PROPERTIES {
+            assert!(
+                members.contains(property),
+                "case {property:?}: expected every mapped property to be a member the create \
+                 takes, those are {members:?}"
+            );
+        }
+        // And each of the case's own VALUE properties is one of them, so a declaration stating
+        // a system field's value that way reaches the create rather than being refused.
+        for (property, _) in CASE_FIELD_PROPERTIES {
+            assert!(
+                CASE_MAPPED_PROPERTIES.contains(property),
+                "case {property:?}: expected the value property to be mapped, the mapped list \
+                 is {CASE_MAPPED_PROPERTIES:?}"
+            );
+        }
+    }
+
+    /// Every property a case states a value in travels onto `CreateCase` as the member of the
+    /// same name with its initial letter lower-cased — the `Fields` list, the value properties
+    /// beside it, and the template named either way — whichever of them the declaration uses.
+    #[test]
+    fn a_declared_case_property_travels_onto_the_create() {
+        let customer =
+            "arn:aws:profile:us-east-1:000000000000:domains/a-profiles-domain/profiles/p-1";
+        let cases: Vec<(&str, Value, Value)> = vec![
+            (
+                "every value in the Fields list",
+                serde_json::json!({
+                    DOMAIN_ID_PROPERTY: "d-1",
+                    TEMPLATE_ID_PROPERTY: "t-1",
+                    FIELDS_PROPERTY: [
+                        {FIELD_ID_PROPERTY: "title", "Value": {"StringValue": "a fault"}},
+                        {FIELD_ID_PROPERTY: "customer_id", "Value": {"StringValue": customer}},
+                    ],
+                }),
+                serde_json::json!({
+                    "templateId": "t-1",
+                    "fields": [
+                        {"id": "title", "value": {"stringValue": "a fault"}},
+                        {"id": "customer_id", "value": {"stringValue": customer}},
+                    ],
+                }),
+            ),
+            (
+                "every value in the type's own value properties",
+                serde_json::json!({
+                    DOMAIN_ID_PROPERTY: "d-1",
+                    TEMPLATE_ID_PROPERTY: "t-1",
+                    TITLE_PROPERTY: "a fault",
+                    CUSTOMER_ID_PROPERTY: customer,
+                    STATUS_PROPERTY: "Open",
+                }),
+                serde_json::json!({
+                    "templateId": "t-1",
+                    "title": "a fault",
+                    "customerId": customer,
+                    "status": "Open",
+                }),
+            ),
+            (
+                "one value each way",
+                serde_json::json!({
+                    DOMAIN_ID_PROPERTY: "d-1",
+                    TEMPLATE_ID_PROPERTY: "t-1",
+                    TITLE_PROPERTY: "a fault",
+                    FIELDS_PROPERTY: [
+                        {FIELD_ID_PROPERTY: "customer_id", "Value": {"StringValue": customer}},
+                    ],
+                }),
+                serde_json::json!({
+                    "templateId": "t-1",
+                    "title": "a fault",
+                    "fields": [{"id": "customer_id", "value": {"stringValue": customer}}],
+                }),
+            ),
+            (
+                "the template named rather than identified",
+                serde_json::json!({
+                    DOMAIN_ID_PROPERTY: "d-1",
+                    "TemplateName": "the intake template",
+                    TITLE_PROPERTY: "a fault",
+                }),
+                serde_json::json!({
+                    "templateName": "the intake template",
+                    "title": "a fault",
+                }),
+            ),
+            (
+                "the template stated as the ARN its own Ref returns",
+                serde_json::json!({
+                    DOMAIN_ID_PROPERTY: "arn:aws:cases:us-east-1:000000000000:domain/d-1",
+                    TEMPLATE_ID_PROPERTY:
+                        "arn:aws:cases:us-east-1:000000000000:domain/d-1/template/t-1",
+                    TITLE_PROPERTY: "a fault",
+                }),
+                serde_json::json!({"templateId": "t-1", "title": "a fault"}),
+            ),
+        ];
+        for (case, declared, expected) in &cases {
+            let carried = carried_body(Resource::Case, declared)
+                .unwrap_or_else(|refusal| panic!("case {case:?}: expected a body, got {refusal}"));
+            assert_eq!(
+                carried, *expected,
+                "case {case:?}: expected the declaration as the members the create takes, got \
+                 {carried}"
+            );
+            // The same declaration is one the arm ACCEPTS: an unmapped property is refused, so
+            // a body that carries the value is only reached once the property is mapped.
+            assert!(
+                refuse_unmapped_properties_of(CASES_CASE, declared, CASE_MAPPED_PROPERTIES).is_ok(),
+                "case {case:?}: expected every property of {declared} to be one the type \
+                 publishes"
+            );
+        }
+    }
+
+    /// The drift read asks `GetCase` for every field the declaration states a value for, however
+    /// it states it, and asks for a field named both ways only once.
+    #[test]
+    fn the_drift_read_asks_for_every_field_the_declaration_states() {
+        let cases: Vec<(&str, Value, Vec<&str>)> = vec![
+            (
+                "no value at all",
+                serde_json::json!({DOMAIN_ID_PROPERTY: "d-1"}),
+                vec![],
+            ),
+            (
+                "values in the Fields list",
+                serde_json::json!({
+                    FIELDS_PROPERTY: [
+                        {FIELD_ID_PROPERTY: "title"},
+                        {FIELD_ID_PROPERTY: "summary"},
+                    ],
+                }),
+                vec!["title", "summary"],
+            ),
+            (
+                "values in the type's own value properties",
+                serde_json::json!({
+                    TITLE_PROPERTY: "a fault",
+                    CUSTOMER_ID_PROPERTY: "a-profile-arn",
+                    STATUS_PROPERTY: "Open",
+                }),
+                vec!["customer_id", "status", "title"],
+            ),
+            (
+                "one value each way",
+                serde_json::json!({
+                    FIELDS_PROPERTY: [{FIELD_ID_PROPERTY: "summary"}],
+                    TITLE_PROPERTY: "a fault",
+                }),
+                vec!["summary", "title"],
+            ),
+            (
+                "the same field stated both ways",
+                serde_json::json!({
+                    FIELDS_PROPERTY: [{FIELD_ID_PROPERTY: "title"}],
+                    TITLE_PROPERTY: "a fault",
+                }),
+                vec!["title"],
+            ),
+        ];
+        for (case, declared, expected) in &cases {
+            let asked = declared_field_identifiers(declared);
+            let ids: Vec<&str> = asked
+                .get(FIELDS_MEMBER)
+                .and_then(Value::as_array)
+                .map(|identifiers| {
+                    identifiers
+                        .iter()
+                        .filter_map(|identifier| {
+                            identifier.get(FIELD_ID_MEMBER).and_then(Value::as_str)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                ids, *expected,
+                "case {case:?}: expected the read to ask for {expected:?}, it asked {asked}"
+            );
+        }
+    }
+
+    /// A case reports its own value properties off the field values its read answers, which is
+    /// where that service carries them — so drift compares the declared title, status and
+    /// customer against the ones the case really holds.
+    #[test]
+    fn a_case_reports_its_value_properties_off_its_field_values() {
+        let customer =
+            "arn:aws:profile:us-east-1:000000000000:domains/a-profiles-domain/profiles/p-1";
+        let cases: Vec<(&str, Resource, Value, Value)> = vec![
+            (
+                "every value property reported",
+                Resource::Case,
+                serde_json::json!({
+                    "templateId": "t-1",
+                    "fields": [
+                        {"id": "title", "value": {"stringValue": "a fault"}},
+                        {"id": "status", "value": {"stringValue": "Open"}},
+                        {"id": "customer_id", "value": {"stringValue": customer}},
+                        {"id": "summary", "value": {"stringValue": "the agent called back"}},
+                    ],
+                }),
+                serde_json::json!({
+                    TEMPLATE_ID_PROPERTY: "t-1",
+                    TITLE_PROPERTY: "a fault",
+                    STATUS_PROPERTY: "Open",
+                    CUSTOMER_ID_PROPERTY: customer,
+                }),
+            ),
+            (
+                "only the fields the read was asked for",
+                Resource::Case,
+                serde_json::json!({
+                    "templateId": "t-1",
+                    "fields": [{"id": "title", "value": {"stringValue": "a fault"}}],
+                }),
+                serde_json::json!({TEMPLATE_ID_PROPERTY: "t-1", TITLE_PROPERTY: "a fault"}),
+            ),
+            (
+                "a field the case holds no value for",
+                Resource::Case,
+                serde_json::json!({
+                    "templateId": "t-1",
+                    "fields": [
+                        {"id": "title", "value": {"stringValue": "a fault"}},
+                        {"id": "status", "value": {"emptyValue": {}}},
+                    ],
+                }),
+                serde_json::json!({TEMPLATE_ID_PROPERTY: "t-1", TITLE_PROPERTY: "a fault"}),
+            ),
+            (
+                "a read that answers no field values at all",
+                Resource::Case,
+                serde_json::json!({"templateId": "t-1"}),
+                serde_json::json!({TEMPLATE_ID_PROPERTY: "t-1"}),
+            ),
+            // A type that states no value of a field of its own reports the members of its own
+            // read and nothing else, field values or not.
+            (
+                "another type of the family",
+                Resource::Template,
+                serde_json::json!({
+                    "name": "the intake template",
+                    "status": "Active",
+                    "fields": [{"id": "title", "value": {"stringValue": "a fault"}}],
+                }),
+                serde_json::json!({"Name": "the intake template", STATUS_PROPERTY: "Active"}),
+            ),
+        ];
+        for (case, resource_kind, record, expected) in &cases {
+            let reported = reported_case_configuration(*resource_kind, record);
+            assert_eq!(
+                reported, *expected,
+                "case {case:?}: expected {expected}, got {reported}"
             );
         }
     }

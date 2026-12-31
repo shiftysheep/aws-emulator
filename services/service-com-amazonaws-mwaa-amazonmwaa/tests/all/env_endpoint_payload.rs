@@ -300,7 +300,11 @@ fn other_refusals(unknown: &str, stored: &str) -> Vec<Refusal> {
             })),
             400,
             "ValidationException",
-            Sentence::Exactly("MinWorkers must be less than or equal to MaxWorkers.".to_string()),
+            Sentence::Exactly(
+                "The minimum number of workers you specify must be less than, or equal to, \
+                 the maximum."
+                    .to_string(),
+            ),
         ),
     ]
 }

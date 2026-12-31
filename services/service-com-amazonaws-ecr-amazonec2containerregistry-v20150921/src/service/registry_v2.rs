@@ -33,10 +33,12 @@
 //! The credential `GetAuthorizationToken` minted, presented as HTTP Basic authorization:
 //! the token decodes to `user:password` "for private registry authentication using `docker
 //! login`" (`AuthorizationData$authorizationToken`), so a client sends exactly that pair.
-//! The password is checked against the issues this registry recorded
-//! (`crate::state::registry_v2`), so a credential this registry never minted, one it minted
-//! for a window that has closed, and no credential at all each reach no repository — a
-//! private registry's contents stay private, and nothing here is served anonymously.
+//! BOTH halves have to be the pair this registry issues: the user name is the one it issues a
+//! token under ([`presented_credential`]) and the password is checked against the issues this
+//! registry recorded (`crate::state::registry_v2`), so a credential this registry never minted,
+//! one it minted for a window that has closed, one that pairs its password with another user
+//! name, and no credential at all each reach no repository — a private registry's contents stay
+//! private, and nothing here is served anonymously.
 //!
 //! An authenticated request is then the repository's own to refuse: each route beneath a
 //! repository name is served by an operation of this service over the same state, so the
@@ -60,6 +62,13 @@
 //! session the API defines beneath `/v2/<name>/blobs/uploads/` (`registry_v2/blob_push.rs`).
 //! That push is served from the SAME layer state as the control plane's own layer upload
 //! sequence, so a blob pushed either way is one blob of one repository.
+//!
+//! # What a delete changes
+//!
+//! A `DELETE` of a manifest removes the image its reference addresses
+//! (`registry_v2/manifest_delete.rs`), from the same image state as `BatchDeleteImage` — so an
+//! image removed through either plane is gone from the one repository record every reader
+//! reports from, and the repository's other images are untouched.
 //!
 //! # Its envelope
 //!
@@ -85,6 +94,11 @@ mod blob_push;
 /// `docker push` PUTs once every blob it references is in the repository, served from the
 /// same image state as the control plane's `PutImage`.
 mod manifest_push;
+
+/// The DELETE of a manifest, in `service/registry_v2/manifest_delete.rs`: how a registry client
+/// removes one image of a repository, served from the same image state as the control plane's
+/// `BatchDeleteImage`.
+mod manifest_delete;
 
 /// This service's store, as the registry plane holds it. Declared here rather than in each
 /// half of the push, so both halves name one store.
@@ -147,6 +161,11 @@ const MAX_MEDIA_TYPE_LENGTH: usize = 255;
 /// it without the bytes.
 const REGISTRY_READ_METHODS: &str = "GET, HEAD";
 
+/// The methods the manifest endpoint serves: the `GET` and `HEAD` a pull reads a manifest
+/// with, the `PUT` the push that creates one makes, and the `DELETE` that removes the image it
+/// addresses.
+const MANIFEST_METHODS: &str = "GET, HEAD, PUT, DELETE";
+
 /// How an `Allow` header separates the methods it states, which is also how this plane reads
 /// its own lists of them back.
 const METHOD_SEPARATOR: &str = ", ";
@@ -162,9 +181,10 @@ fn served_methods(target: &RegistryV2Target) -> &'static str {
         | RegistryV2Target::Blob { .. }
         | RegistryV2Target::Tags { .. }
         | RegistryV2Target::Unserved => REGISTRY_READ_METHODS,
-        // A manifest is READ by a pull and WRITTEN by the push that completes one, which is
-        // the request that creates an image in this registry.
-        RegistryV2Target::Manifest { .. } => manifest_push::MANIFEST_METHODS,
+        // A manifest is READ by a pull, WRITTEN by the push that completes one — the
+        // request that creates an image in this registry — and DELETED by the request that
+        // removes it.
+        RegistryV2Target::Manifest { .. } => MANIFEST_METHODS,
         RegistryV2Target::BlobUploads { .. } => blob_push::UPLOADS_METHODS,
         RegistryV2Target::BlobUploadSession { .. } => blob_push::SESSION_METHODS,
     }
@@ -203,10 +223,11 @@ fn addressed_repository_name(target: &RegistryV2Target) -> Option<&str> {
 fn authorized_action(target: &RegistryV2Target, method: &str) -> Option<&'static str> {
     match target {
         RegistryV2Target::Version | RegistryV2Target::Unserved => None,
-        // A manifest is READ by the call a pull begins with and WRITTEN by the one that
-        // completes a push.
+        // A manifest is READ by the call a pull begins with, WRITTEN by the one that
+        // completes a push, and REMOVED by the one that deletes the image it addresses.
         RegistryV2Target::Manifest { .. } => Some(match method {
             "PUT" => "PutImage",
+            "DELETE" => "BatchDeleteImage",
             _ => crate::state::registry_pull::BATCH_GET_IMAGE_ACTION,
         }),
         // A blob read is the layer fetch a pull makes once it holds the manifest, which the
@@ -508,7 +529,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // nothing a later caller sees.
         let password = match presented_credential(req) {
             PresentedCredential::Password(password) => password,
-            PresentedCredential::Absent => return unauthorized(req),
+            // A request presenting nothing and one presenting a password under a user name
+            // this registry issues no token for are both refused the credential they have
+            // to come back with: neither carries a `docker login` credential of this
+            // registry's at all.
+            PresentedCredential::Absent | PresentedCredential::ForeignUser => {
+                return unauthorized(req)
+            }
             PresentedCredential::Malformed => return malformed_credential(),
         };
         let (principal, region) = {
@@ -579,7 +606,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 };
                 // A `PUT` of a manifest is the last request of a `docker push`: it is what
                 // creates the image in this registry, and the reads below are what a pull
-                // then answers from.
+                // then answers from. A `DELETE` of the same address removes the image it
+                // addresses, which is the registry API's own spelling of
+                // `BatchDeleteImage`.
                 if req.method() == "PUT" {
                     return manifest_push::put_manifest(
                         &self.engine,
@@ -590,6 +619,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                         reference,
                         now,
                     );
+                }
+                if req.method() == "DELETE" {
+                    return manifest_delete::delete_manifest(&state, &addressed, reference);
                 }
                 self.serve_manifest(&state, req, &addressed, reference, &principal, now)
             }
@@ -1083,10 +1115,14 @@ fn accepted_media_types(req: &RtRequest) -> Option<Vec<String>> {
 
 /// What the `Authorization` header of a registry request carries.
 enum PresentedCredential {
-    /// The `docker login` password the request presents.
+    /// The `docker login` password the request presents, under the user name ECR issues the
+    /// authorization token for.
     Password(String),
     /// No credential of this plane's scheme at all — no header, or one in another scheme.
     Absent,
+    /// A credential pairing a password with a user name this registry does not issue one for:
+    /// whatever the password is, the pair is not a credential of this registry's.
+    ForeignUser,
     /// A Basic credential this plane cannot read a `user:password` pair out of: the token
     /// is CORRUPT rather than merely unaccepted.
     Malformed,
@@ -1097,11 +1133,15 @@ enum PresentedCredential {
 /// The header is `Basic <base64 of user:password>`, which is the authorization token ECR
 /// issues read back: the token IS that base64 (`AuthorizationData$authorizationToken`), so
 /// a client that sends the token verbatim and one that decodes it for `docker login` send
-/// the same header. What authenticates is the PASSWORD — the secret this registry minted —
-/// so the user name is read past, the same reading (and the same reasoning) as
-/// `services/service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice/src/service/repository_data_plane.rs`'s
-/// own `basic_password`; neither service's private helper is reachable from the other, and
-/// the shared home for it, if a third needs one, is `services/common`.
+/// the same header.
+///
+/// BOTH halves are checked. The user name has to be the one this registry issues a token under
+/// ([`crate::ops::get_authorization_token::AUTHORIZATION_TOKEN_USER`], the `docker login
+/// --username AWS` ECR documents), and the password has to be a secret this registry minted
+/// (checked where the request is served, against the issues it recorded) — so a credential that
+/// pairs a password of this registry's with any other user name authorises nothing: it is not
+/// the pair the token decodes to, and honouring it would let a credential reach this registry
+/// under a principal it was never issued for.
 ///
 /// A header this plane cannot read a pair out of is told from one that carries no
 /// credential at all, because the two are not the same refusal: a token whose payload does
@@ -1130,6 +1170,11 @@ fn presented_credential(req: &RtRequest) -> PresentedCredential {
         return PresentedCredential::Malformed;
     };
     match pair.split_once(':') {
+        Some((user, _password))
+            if user != crate::ops::get_authorization_token::AUTHORIZATION_TOKEN_USER =>
+        {
+            PresentedCredential::ForeignUser
+        }
         Some((_user, password)) if !password.is_empty() => {
             PresentedCredential::Password(password.to_string())
         }

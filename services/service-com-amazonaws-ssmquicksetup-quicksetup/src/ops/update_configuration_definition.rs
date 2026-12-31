@@ -89,47 +89,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// The validation path of the member this operation's role ARN arrives on: the model's
-/// member name in the lowerCamel spelling every validation clause of this endpoint names
-/// a member by (`aws_smithy_schema_server::constraints::path::member`). It is a member of
-/// this operation's own input, so the path carries no collection step — unlike the same
-/// member inside `CreateConfigurationManager`'s list of definitions.
-const LOCAL_DEPLOYMENT_ADMINISTRATION_ROLE_ARN_PATH: &str = "localDeploymentAdministrationRoleArn";
-
-/// Why this update cannot be served, or `None` when it can.
-///
-/// `TypeVersion`'s `^\d{1,3}(\.\d{1,3})?$|^LATEST$` pattern,
-/// `LocalDeploymentExecutionRoleName`'s `^[\w+=,.@-]{1,64}$` pattern, both
-/// `@httpLabel` patterns and every parameter key's and value's length are MODELLED
-/// constraints, so the centralized walk has already refused anything outside them with
-/// a 400 `ValidationException` before the handler body runs. What is checked here is
-/// what the model cannot say:
-///
-/// * `LocalDeploymentAdministrationRoleArn` is an `IAMRoleArn`, whose
-///   `@arnReference` to `AWS::IAM::Role` the model states with no `@pattern` to enforce
-///   it; [`crate::state::iam_role_arn_rejection`] is the one place that rule lives,
-///   shared with every other `IAMRoleArn` member of this service, and it names the
-///   member by the validation path the centralized walk would have named it by.
-///
-/// `TypeVersion` and `Parameters` are not checked here: both are judged against what
-/// the STORED definition holds — the versions a configuration version may name are the
-/// ones the catalog publishes for the definition's own `Type`, and the parameter set a
-/// request's entries are applied to is the one the definition already holds — which is
-/// known only once the `{ManagerArn}/{Id}` pair has been resolved, so those checks live
-/// in the handler beside the lookup ([`crate::state::resolve_type_version`],
-/// [`held_parameters_rejection`]).
-fn update_rejection(input: &UpdateConfigurationDefinitionInput) -> Option<String> {
-    input
-        .local_deployment_administration_role_arn
-        .as_deref()
-        .and_then(|arn| {
-            crate::state::iam_role_arn_rejection(
-                LOCAL_DEPLOYMENT_ADMINISTRATION_ROLE_ARN_PATH,
-                arn,
-            )
-        })
-}
-
 /// Why the parameter set this update leaves the definition HOLDING cannot be served, or
 /// `None` when it can.
 ///
@@ -290,15 +249,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-
-        if let Some(why) = update_rejection(&input) {
-            // A restatement of a VALUE CONSTRAINT travels in the shape the boundary layer
-            // states every other one of this endpoint's in — whose single member is the
-            // lowercase `message` such a refusal carries — rather than in this service's
-            // own modelled `ValidationException`, which carries the sentences of this
-            // service's own rules.
-            return Err(crate::scaffolded::Scaffolded::validation(why));
-        }
 
         // The instant this update RECORDS on the manager, at the precision every reader of
         // one sees it at (`crate::state::recorded_now`).

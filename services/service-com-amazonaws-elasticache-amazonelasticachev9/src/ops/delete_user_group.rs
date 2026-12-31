@@ -215,18 +215,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The user group must first be disassociated from the replication group
         // before it can be deleted": a group an attached resource still grants
         // access through cannot leave, and the same holds for a serverless cache
-        // it is attached to.
-        let attached = group
-            .replication_group_ids
-            .first()
-            .or_else(|| group.serverless_cache_names.first());
-        if let Some(attached) = attached {
+        // it is attached to. The sentence states that an attachment REMAINS —
+        // its one variable part is the `UserGroupId` the request named, and the
+        // resources it is attached to are counted rather than named, through the
+        // one helper that words this gate
+        // (`crate::service::refusal_messages::user_group_in_use_refusal`).
+        let attachments = group.replication_group_ids.len() + group.serverless_cache_names.len();
+        if attachments > 0 {
             return Err(DeleteUserGroupErrorModeled::InvalidUserGroupStateFault(
                 InvalidUserGroupStateFault {
-                    message: Some(format!(
-                        "User group {} is associated with {attached}; it must be disassociated \
-                         before it can be deleted.",
-                        input.user_group_id
+                    message: Some(crate::service::refusal_messages::user_group_in_use_refusal(
+                        &input.user_group_id,
                     )),
                 },
             )

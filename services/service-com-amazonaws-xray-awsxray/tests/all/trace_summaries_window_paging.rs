@@ -4,11 +4,11 @@
 //! the wire (the `Xray` harness in [`super::xray_wire`]).
 //!
 //! One rule, asserted over tables that span what it generalises over rather than
-//! over one request: the pages of one query are the page-length STRETCHES OF THE
-//! REQUESTED WINDOW measured back from that window's own `EndTime`, so
+//! over one request: the pages of one query are the page-length BUCKETS OF THE
+//! CLOCK its own window reaches over, the newest first, so
 //!
-//! * a window no longer than one stretch ([`TRACE_PAGE_SECONDS`]) reaches back
-//!   through no boundary of its own a page could be cut at, so it is answered in
+//! * a window SHORTER than one bucket ([`TRACE_PAGE_SECONDS`]) holds no whole
+//!   bucket a page could be cut at, so it is answered in
 //!   ONE page
 //!   carrying every trace it holds, wherever its bounds fall relative to the top
 //!   of an hour, and that page carries no `NextToken`;
@@ -176,11 +176,13 @@ fn window_cases() -> Vec<WindowCase> {
             earlier_step: false,
         },
         WindowCase {
+            // One page-length off the grid reaches over TWO buckets of the clock,
+            // so there is an earlier one left to serve after the first page.
             label: "exactly one step, off the grid",
             start: ALIGNED + 600.0,
             end: ALIGNED + HOUR + 600.0,
             reported: ALIGNED + HOUR,
-            earlier_step: false,
+            earlier_step: true,
         },
         WindowCase {
             label: "one second longer than a step",
@@ -268,8 +270,8 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
     let xray = Xray::new();
     // A window whose bounds sit OFF the absolute hour grid, with one trace in
     // each of three clock hours it reaches back through and one the window
-    // excludes: a page is one page-length of the window measured back from its own
-    // end, so the window's half-hour bounds are where its pages are cut.
+    // excludes: a page is one page-length bucket of the clock, so the window's
+    // half-hour bounds leave a partial bucket at each end of the walk.
     let stored = seed(
         &xray,
         &[
@@ -282,20 +284,26 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
     .await;
     let (start, end) = (ALIGNED + 1_800.0, ALIGNED + 1_800.0 + 3.0 * HOUR);
 
-    // The pages, newest stretch first: each stretch's own start, the instant that
-    // page is labelled by, and the traces that stretch holds.
+    // The pages, newest bucket first: each bucket's own start, the instant that
+    // page is labelled by, and the traces that bucket holds. The first is the
+    // half bucket the window's own end falls in, which holds nothing.
     let expected: Vec<(f64, f64, Vec<String>)> = vec![
         (
-            ALIGNED + 1_800.0 + 2.0 * HOUR,
+            ALIGNED + 3.0 * HOUR,
             reported_instant(start, end, 0),
+            Vec::new(),
+        ),
+        (
+            ALIGNED + 2.0 * HOUR,
+            reported_instant(start, end, 1),
             vec![stored[2].clone()],
         ),
         (
-            ALIGNED + 1_800.0 + HOUR,
-            reported_instant(start, end, 1),
+            ALIGNED + HOUR,
+            reported_instant(start, end, 2),
             vec![stored[1].clone()],
         ),
-        (start, reported_instant(start, end, 2), vec![stored[0].clone()]),
+        (start, reported_instant(start, end, 3), vec![stored[0].clone()]),
     ];
 
     let mut token: Option<String> = None;
@@ -1272,7 +1280,10 @@ fn token_cases() -> Vec<TokenCase> {
             start: 1_800.0,
             end: 1_800.0 + 2.0 * HOUR,
             filter: None,
-            pages: vec![vec![1], vec![0]],
+            // Off the grid, the window reaches over three buckets of the clock:
+            // the half bucket its end falls in, which holds nothing, and the two
+            // the traces sit in.
+            pages: vec![Vec::new(), vec![1], vec![0]],
         },
         TokenCase {
             label: "one step holding two summaries more than a page carries",

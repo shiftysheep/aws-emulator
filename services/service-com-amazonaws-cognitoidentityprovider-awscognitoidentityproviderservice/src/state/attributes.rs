@@ -833,6 +833,50 @@ fn timestamp_form_message(name: &str) -> Option<String> {
 /// of them did not pass it.
 pub const SCHEMA_VALIDATION_PREFIX: &str = "Attributes did not conform to the schema: ";
 
+/// The namespace Amazon Cognito holds a pool's SYSTEM-DEFINED schema entries
+/// under — the standard attributes every pool is created with, which are the
+/// service's own rather than the operator's, held beside the system-reserved
+/// values of the same namespace (`aws:cognito:system.userAlias`, the uniqueness
+/// constraint a pool's directory enforces the names an account answers to by).
+///
+/// A schema-conformance finding names the attribute by the path the pool's
+/// directory holds it under, so a standard attribute is named in this namespace
+/// ([`schema_required_attribute_message`]) — which is also what tells a client
+/// reading the sentence that the attribute is a system one rather than one the
+/// operator declared.
+const SYSTEM_SCHEMA_NAMESPACE: &str = "aws:cognito:system.";
+
+/// The message a REGISTRATION is refused with where the pool's schema marks the
+/// attribute `name` required and the request carries no value for it.
+///
+/// `SchemaAttributeType.Required` "specifies whether a user pool attribute is
+/// required" (this service's model), so an account the pool would hold without a
+/// value for it is one its own schema says is incomplete and no user is created.
+/// The fixed text is [`SCHEMA_VALIDATION_PREFIX`], `: The attribute ` and
+/// ` is required`, and the one variable part — stated TWICE, as Amazon Cognito
+/// words this finding — is the attribute, named by the namespaced path the pool's
+/// directory holds it under ([`namespaced_schema_path`]) rather than by the bare
+/// claim name the request would have written it by.
+#[must_use]
+pub fn schema_required_attribute_message(name: &str) -> String {
+    let path = namespaced_schema_path(name);
+    format!("{SCHEMA_VALIDATION_PREFIX}{path}: The attribute {path} is required")
+}
+
+/// The NAMESPACED path a pool's directory holds the attribute `name` under: a
+/// standard attribute is the service's own schema entry and is held in Amazon
+/// Cognito's system namespace ([`SYSTEM_SCHEMA_NAMESPACE`]), while a custom or
+/// developer-only attribute is the operator's and is already named in the
+/// namespace it was declared in by the prefix it carries
+/// ([`CUSTOM_ATTRIBUTE_PREFIXES`]), which is the name every read of the pool's
+/// schema reports it under.
+fn namespaced_schema_path(name: &str) -> String {
+    if declared_attribute_name(name) == name {
+        return format!("{SYSTEM_SCHEMA_NAMESPACE}{name}");
+    }
+    name.to_string()
+}
+
 /// The prefix the SCHEMA PATH of a custom attribute carries, under which a pool's
 /// schema holds the attributes its operator declared for its users.
 ///
@@ -1594,7 +1638,29 @@ pub const RECOVERY_ADMIN_ONLY: &str = "admin_only";
 /// recovery to administrators ([`RecoveryDestination::AdminOnly`]): no
 /// password-reset message is sent at all, so no reset can be begun through the
 /// API that sends one.
+///
+/// This is the sentence the SELF-SERVICE reset (`ForgotPassword`) answers its
+/// caller, who is the end user: the pool's own recovery setting reserves the
+/// reset to an administrator, so the user is told to ask one. An ADMINISTRATOR's
+/// own reset call is answered the sentence written for that caller instead
+/// ([`ADMIN_ONLY_RECOVERY_ADMINISTRATOR_MESSAGE`]).
 pub const ADMIN_ONLY_RECOVERY_MESSAGE: &str = "Contact administrator to reset password.";
+
+/// The message the ADMINISTRATIVE reset (`AdminResetUserPassword`) is refused with
+/// in the same pool: "to use this API operation, your user pool must have
+/// self-service account recovery configured" (that operation in this service's
+/// model), and a pool that reserves recovery to administrators has configured
+/// none — so there is no code-based reset for an administrator to begin, and what
+/// is left is for the administrator to SET a password
+/// (`AdminSetUserPassword`).
+///
+/// A different sentence from [`ADMIN_ONLY_RECOVERY_MESSAGE`] because it is
+/// written for a different caller: the end-user guidance to contact an
+/// administrator says nothing to the administrator, whose recovery is the one
+/// this sentence names. Fixed text, quoting neither the pool nor the user.
+pub const ADMIN_ONLY_RECOVERY_ADMINISTRATOR_MESSAGE: &str =
+    "This userpool does not have password recovery mechanism, the administrator must set a new \
+     password.";
 
 /// The message a password reset is refused with where the user holds no verified
 /// address a reset message could go to ([`RecoveryDestination::None`]): "if
@@ -1839,13 +1905,18 @@ pub fn effective_schema(requested: Option<Vec<SchemaAttributeType>>) -> Vec<Sche
     schema
 }
 
-/// The message a `CreateUserPool` whose `Schema` asks for more custom
-/// attributes than a pool may hold is refused with: the per-pool quota is
-/// [`MAX_CUSTOM_ATTRIBUTES_PER_POOL`], the same one `AddCustomAttributes`
-/// enforces for a schema that grows after the pool exists, and the request
-/// names no pool yet.
+/// The message a write that would leave a pool holding more custom attributes
+/// than it may is refused with.
+///
+/// Amazon Cognito words it with the per-pool quota
+/// ([`MAX_CUSTOM_ATTRIBUTES_PER_POOL`]) as its ONE variable part: the schema the
+/// request asked for is what is wrong, so the sentence names neither the pool
+/// nor the attributes it carried. The same sentence wherever the schema grows —
+/// the `Schema` a `CreateUserPool` declares and the attributes
+/// `AddCustomAttributes` appends to a pool that already exists — so a client
+/// matching the refusal recognises it from either operation.
 pub fn custom_attribute_quota_message() -> String {
-    format!("A user pool holds at most {MAX_CUSTOM_ATTRIBUTES_PER_POOL} custom attributes.")
+    format!("Cannot have more than {MAX_CUSTOM_ATTRIBUTES_PER_POOL} custom attributes defined in schema")
 }
 
 /// How many of `requested`'s attributes a pool would hold as CUSTOM ones: every

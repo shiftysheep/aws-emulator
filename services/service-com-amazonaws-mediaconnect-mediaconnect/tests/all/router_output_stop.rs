@@ -126,6 +126,42 @@ pub(crate) fn stored_state(emulator: &Emulator, arn: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Break the connection the configuration of the router output `arn` carries, as the update
+/// operation does ("to disconnect it, call the update operation and omit both fields while
+/// keeping this configuration object") — which is what makes a CONNECTED router output
+/// deletable: MediaConnect refuses to delete one while the connection stands
+/// (`mc::router_output_delete_connection_rejection`).
+///
+/// Through the store, for the same reason as [`settle_router_output_in`]: the suites that
+/// call it are about a state change and the delete around it, not about the update that
+/// precedes one, which `tests/all/update_router_output.rs` pins. An output connected to
+/// nothing is left exactly as it is.
+///
+/// `pub(crate)` because `tests/all/router_output_start.rs` and
+/// `tests/all/router_output_lifecycle.rs` reach the delete the same way.
+pub(crate) fn disconnect_router_output(emulator: &Emulator, arn: &str) {
+    use service_com_amazonaws_mediaconnect_mediaconnect::ops::types::RouterOutputConfiguration;
+
+    let store = emulator
+        .engine
+        .state::<mc::ComAmazonawsMediaconnectMediaconnectState>();
+    let mut store = store.lock();
+    let Some(router_output) = store.router_outputs.get_mut(arn) else {
+        return;
+    };
+    match &mut router_output.configuration {
+        RouterOutputConfiguration::MediaConnectFlow(flow) => {
+            flow.flow_arn = None;
+            flow.flow_source_arn = None;
+        }
+        RouterOutputConfiguration::MediaLiveInput(media_live) => {
+            media_live.media_live_input_arn = None;
+            media_live.media_live_pipeline_id = None;
+        }
+        RouterOutputConfiguration::Standard(_) | RouterOutputConfiguration::SourceEndpoint(_) => {}
+    }
+}
+
 /// When the store last recorded a change to `arn`.
 fn stored_updated_at(emulator: &Emulator, arn: &str) -> SystemTime {
     let store = emulator
@@ -432,8 +468,11 @@ async fn a_stop_is_refused_while_another_state_change_is_in_flight() {
              {code:?} with {stopped:?}"
         );
 
-        // A router output on its way OUT is not one a stop can still act on.
+        // A router output on its way OUT is not one a stop can still act on. The connection
+        // the configuration carries is broken first, because a connected output is not
+        // deletable at all (`mc::router_output_delete_connection_rejection`).
         tokio::time::sleep(past_transition_span()).await;
+        disconnect_router_output(&emulator, &arn);
         let (status, _, deleted) = delete_router_output(&emulator, &arn).await;
         assert_eq!(
             (status, state_of(&deleted)),

@@ -68,6 +68,22 @@ fn user_group_state_sentence(group: &UserGroupRecord) -> String {
     )
 }
 
+/// How ElastiCache refuses a `DeleteUserGroup` naming a group a resource still
+/// grants access through: `User group <id> can't be deleted because it is still
+/// associated with at least 1 replication group or serverless cache.`
+///
+/// The one variable part is the `UserGroupId` the request named; the count
+/// phrase is fixed text, and neither the replication groups nor the serverless
+/// caches the group is attached to are named — a group with one attachment and a
+/// group with several are refused with the same sentence, which is what a client
+/// matching on the text sees.
+pub fn user_group_in_use_refusal(user_group_id: &str) -> String {
+    format!(
+        "User group {user_group_id} can't be deleted because it is still associated with at \
+         least 1 replication group or serverless cache."
+    )
+}
+
 /// How ElastiCache words `DuplicateUserNameFault` for a membership in which two members carry
 /// one user name: `User group can't contain users with the same user name. Found conflict for
 /// <user name>.`

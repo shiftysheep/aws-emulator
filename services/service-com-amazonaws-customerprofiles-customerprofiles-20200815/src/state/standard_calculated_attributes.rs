@@ -52,7 +52,8 @@
 //! whose label or sentence describes a CASE raised for a customer aggregate the standard
 //! object type the service defines for one — the object its `StandardIdentifier` enum names
 //! `CASE`, published as the standard template `_case`, whose identifier is the predefined
-//! search key `_caseId`. The entry whose label counts a customer's DEVICES aggregates the
+//! search key `_caseId`. The entries whose label counts a customer's DEVICES, or describes
+//! the DEVICE one last used — its type, or the browser running on it — aggregate the
 //! standard object type the service defines for one — the object its `StandardIdentifier`
 //! enum names `DEVICE`, published as the standard template `_device`
 //! ([`super::object_type_templates`]), whose own identifier field that template names is
@@ -195,6 +196,30 @@ const ATTRIBUTE_DEVICE_ID: &str = "DeviceId";
 /// The contact record's attribute recording the error a customer faced on a call, read by
 /// the entries whose names state the error faced most often and the error faced last.
 const ATTRIBUTE_ERROR_FACED: &str = "ErrorFaced";
+
+/// The device's attribute recording the kind of device it is, read by the entry whose name
+/// states the device type last used.
+const ATTRIBUTE_DEVICE_TYPE: &str = "DeviceType";
+
+/// The device's attribute recording the browser running on it, read by the entry whose name
+/// states the browser last used.
+const ATTRIBUTE_BROWSER: &str = "Browser";
+
+/// The order attribute naming the item a customer interacted with, read by the entries whose
+/// names state the item interacted with most often and the one interacted with last.
+const ATTRIBUTE_ITEM_ID: &str = "ItemId";
+
+/// The order attribute titling the item a customer interacted with, read by the entries
+/// whose names state the title interacted with most often and the one interacted with last.
+const ATTRIBUTE_ITEM_TITLE: &str = "ItemTitle";
+
+/// The browsing event's attribute naming the page the customer was on, read by the entries
+/// whose names state the page visited most often and the one visited last.
+const ATTRIBUTE_PAGE: &str = "Page";
+
+/// The browsing event's attribute recording the query the customer searched for, read by the
+/// entries whose names state the query run most often and the one run last.
+const ATTRIBUTE_SEARCH_QUERY: &str = "SearchQuery";
 
 /// `Statistic` reporting the first of the objects covered.
 const FIRST_OCCURRENCE: &str = "FIRST_OCCURRENCE";
@@ -518,7 +543,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         description: Some("Returns the customer's most frequently interacted item id."),
         statistic: MAX_OCCURRENCE,
         object_type: OBJECT_TYPE_ORDER,
-        attribute: "ItemId",
+        attribute: ATTRIBUTE_ITEM_ID,
     },
     StandardSpec {
         name: "_frequent_item_title",
@@ -526,7 +551,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         description: Some("Returns the customer's most frequently interacted item title."),
         statistic: MAX_OCCURRENCE,
         object_type: OBJECT_TYPE_ORDER,
-        attribute: "ItemTitle",
+        attribute: ATTRIBUTE_ITEM_TITLE,
     },
     StandardSpec {
         name: "_frequent_page",
@@ -534,7 +559,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         description: Some("Returns the most frequently visited web page by the customer."),
         statistic: MAX_OCCURRENCE,
         object_type: OBJECT_TYPE_WEB_ANALYTICS,
-        attribute: "Page",
+        attribute: ATTRIBUTE_PAGE,
     },
     StandardSpec {
         name: "_frequent_payment_gateway",
@@ -552,7 +577,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         description: Some("Returns the most frequent search query of the customer."),
         statistic: MAX_OCCURRENCE,
         object_type: OBJECT_TYPE_WEB_ANALYTICS,
-        attribute: "SearchQuery",
+        attribute: ATTRIBUTE_SEARCH_QUERY,
     },
     StandardSpec {
         name: "_last_agent_id",
@@ -580,6 +605,54 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         statistic: LAST_OCCURRENCE,
         object_type: OBJECT_TYPE_CONTACT_RECORD,
         attribute: ATTRIBUTE_ERROR_FACED,
+    },
+    StandardSpec {
+        name: "_last_interacted_item_id",
+        display_name: "Last interacted item id",
+        description: Some("Returns the customer's last interacted item id."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_ORDER,
+        attribute: ATTRIBUTE_ITEM_ID,
+    },
+    StandardSpec {
+        name: "_last_interacted_item_title",
+        display_name: "Last interacted item title",
+        description: Some("Returns the customer's last interacted item title."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_ORDER,
+        attribute: ATTRIBUTE_ITEM_TITLE,
+    },
+    StandardSpec {
+        name: "_last_search_query",
+        display_name: "Last search query",
+        description: Some("Returns the last search query of the customer."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_WEB_ANALYTICS,
+        attribute: ATTRIBUTE_SEARCH_QUERY,
+    },
+    StandardSpec {
+        name: "_last_used_browser",
+        display_name: "Last used device browser",
+        description: Some("Returns the last used browser by the customer."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_DEVICE,
+        attribute: ATTRIBUTE_BROWSER,
+    },
+    StandardSpec {
+        name: "_last_used_device_type",
+        display_name: "Last used device type",
+        description: Some("Returns the last used device type by the customer."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_DEVICE,
+        attribute: ATTRIBUTE_DEVICE_TYPE,
+    },
+    StandardSpec {
+        name: "_last_visited_page",
+        display_name: "Last visited web page",
+        description: Some("Returns the last visited web page by the customer."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_WEB_ANALYTICS,
+        attribute: ATTRIBUTE_PAGE,
     },
 ];
 
@@ -835,6 +908,36 @@ mod tests {
                 "Last error faced",
                 Some("Returns the last error faced by the customer."),
             ),
+            (
+                "_last_interacted_item_id",
+                "Last interacted item id",
+                Some("Returns the customer's last interacted item id."),
+            ),
+            (
+                "_last_interacted_item_title",
+                "Last interacted item title",
+                Some("Returns the customer's last interacted item title."),
+            ),
+            (
+                "_last_search_query",
+                "Last search query",
+                Some("Returns the last search query of the customer."),
+            ),
+            (
+                "_last_used_browser",
+                "Last used device browser",
+                Some("Returns the last used browser by the customer."),
+            ),
+            (
+                "_last_used_device_type",
+                "Last used device type",
+                Some("Returns the last used device type by the customer."),
+            ),
+            (
+                "_last_visited_page",
+                "Last visited web page",
+                Some("Returns the last visited web page by the customer."),
+            ),
         ] {
             assert_eq!(
                 standard_calculated_attribute_metadata(name),
@@ -971,6 +1074,32 @@ mod tests {
             ("_last_agent_id", "{CTR.AgentId}", "LAST_OCCURRENCE"),
             ("_last_channel", "{CTR.Channel}", "LAST_OCCURRENCE"),
             ("_last_error_faced", "{CTR.ErrorFaced}", "LAST_OCCURRENCE"),
+            (
+                "_last_interacted_item_id",
+                "{_order.ItemId}",
+                "LAST_OCCURRENCE",
+            ),
+            (
+                "_last_interacted_item_title",
+                "{_order.ItemTitle}",
+                "LAST_OCCURRENCE",
+            ),
+            (
+                "_last_search_query",
+                "{_webAnalytics.SearchQuery}",
+                "LAST_OCCURRENCE",
+            ),
+            ("_last_used_browser", "{_device.Browser}", "LAST_OCCURRENCE"),
+            (
+                "_last_used_device_type",
+                "{_device.DeviceType}",
+                "LAST_OCCURRENCE",
+            ),
+            (
+                "_last_visited_page",
+                "{_webAnalytics.Page}",
+                "LAST_OCCURRENCE",
+            ),
         ] {
             let definition = seeded
                 .get(name)

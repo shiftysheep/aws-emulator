@@ -3053,6 +3053,9 @@ pub fn license_server_endpoint(record: &LicenseServerEndpointRecord) -> LicenseS
 /// so an unparseable or foreign one is a `ValidationException` rather than a silent
 /// restart from the beginning. A page size below 1 would make no progress, so it is
 /// refused too.
+///
+/// Every rejection of a cursor — whatever made it one this service did not hand out —
+/// is worded by [`invalid_next_token`], naming the value the request spelled.
 pub fn paginate<T: Clone>(
     items: &[T],
     kind: &str,
@@ -3060,14 +3063,19 @@ pub fn paginate<T: Clone>(
     next_token: Option<&str>,
 ) -> Result<(Vec<T>, Option<String>), StateError> {
     let offset = match next_token {
-        Some(token) => decode_page_token(kind, token)?,
+        Some(token) => {
+            let offset = decode_page_token(kind, token)?;
+            // A cursor this list minted still names no position in it once the list has
+            // shrunk past it, which is the same thing to the caller as a cursor this
+            // service never minted: the value it sent is not one this list will resume
+            // from, so it is refused in those same words.
+            if offset > items.len() {
+                return Err(invalid_next_token(token));
+            }
+            offset
+        }
         None => 0,
     };
-    if offset > items.len() {
-        return Err(StateError::Validation(
-            "NextToken does not refer to a position in this list".to_string(),
-        ));
-    }
     let page_size = match max_results {
         Some(max) if max < 1 => {
             return Err(StateError::Validation(format!(
@@ -3085,6 +3093,19 @@ pub fn paginate<T: Clone>(
         None
     };
     Ok((page, token))
+}
+
+/// How this service refuses a `NextToken` it did not hand out for the list being read.
+///
+/// The sentence names the value the request spelled, so the caller can tell WHICH cursor
+/// was rejected (a stale one it cached, a token of another list, a value it fabricated)
+/// apart from the other reasons a paginated read is refused. The rejected token is the
+/// only part that varies: it is the request's own value, echoed exactly as it arrived, and
+/// every rejection reason is worded the same way — what the caller has to do about it is
+/// the same in each case (start the walk again), and the model bounds `NextToken` by
+/// nothing, so nothing in it tells a client which spellings a page could have minted.
+fn invalid_next_token(token: &str) -> StateError {
+    StateError::Validation(format!("Invalid value for NextToken: {token}."))
 }
 
 /// This service's opaque pagination cursor: the list it belongs to and the offset it
@@ -3111,7 +3132,7 @@ fn encode_page_token(kind: &str, offset: usize) -> String {
 /// decoded and comparing it with what arrived is what rejects every such spelling at once,
 /// without this function having to enumerate them.
 fn decode_page_token(kind: &str, token: &str) -> Result<usize, StateError> {
-    let invalid = || StateError::Validation("NextToken is not a valid pagination token".to_string());
+    let invalid = || invalid_next_token(token);
     let decoded = ::hex::decode(token).map_err(|_| invalid())?;
     let decoded = String::from_utf8(decoded).map_err(|_| invalid())?;
     let (token_kind, offset) = decoded.rsplit_once(':').ok_or_else(invalid)?;

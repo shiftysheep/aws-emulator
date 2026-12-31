@@ -201,6 +201,36 @@ fn group(name: &str, value: &str, source: &str) -> (String, String, String) {
     (name.to_string(), value.to_string(), source.to_string())
 }
 
+/// The identity a READ addresses `entity` by: the entries whose names are attributes of the
+/// entity model.
+///
+/// A read resolves one object of that model, so every name it sends has to be one of the
+/// model's attributes (`smithy_query(query="doc", shape="GetServiceInput",
+/// member="KeyAttributes")` enumerates them); a map that RECORDS what an objective monitors is
+/// held to no such list, so a stored entity may carry a name of its own that the read then
+/// leaves out. What is left still pins the entity down, since a read names as few attributes as
+/// it takes to.
+fn read_identity(entity: &Value) -> Value {
+    // The attribute names the member doc enumerates, plus the account entry an entity map may
+    // state (`smithy_query(query="doc", shape="ListEntityEventsInput", member="Entity")`).
+    const ATTRIBUTES: [&str; 6] = [
+        "Type",
+        "ResourceType",
+        "Name",
+        "Identifier",
+        "Environment",
+        "AwsAccountId",
+    ];
+
+    let mut identity = serde_json::Map::new();
+    for (name, value) in entity.as_object().cloned().unwrap_or_default() {
+        if ATTRIBUTES.contains(&name.as_str()) {
+            identity.insert(name, value);
+        }
+    }
+    Value::Object(identity)
+}
+
 /// One row of the grouping table.
 struct Case {
     label: &'static str,
@@ -428,7 +458,7 @@ async fn a_discovered_service_carries_the_groups_the_configuration_gives_it() {
         create_slo(&router, case.label, "checkout-latency", &case.entity).await;
         put_grouping(&router, case.label, &case.definitions).await;
 
-        let body = get_service(&router, case.label, &case.entity).await;
+        let body = get_service(&router, case.label, &read_identity(&case.entity)).await;
         let service = &body["Service"];
         assert_eq!(
             reported_groups(service),
@@ -491,7 +521,7 @@ async fn a_discovered_service_carries_the_groups_the_configuration_gives_it() {
         );
 
         // A read is repeatable: the same request reports the same groups.
-        let again = get_service(&router, case.label, &case.entity).await;
+        let again = get_service(&router, case.label, &read_identity(&case.entity)).await;
         assert_eq!(
             again["Service"], body["Service"],
             "case {:?}: two reads of one service reported different groups",

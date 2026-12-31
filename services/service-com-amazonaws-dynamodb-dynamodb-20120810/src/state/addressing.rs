@@ -452,7 +452,7 @@ pub(super) const MIN_TABLE_ARN_LENGTH: usize = 1;
 /// The bound the MODEL declares on such a member is wider than this form, because the member
 /// admits a table's ARN as well as its name (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#TableArn")` gives `@length` 1..1024), so a request whose name
-/// is refused ahead of the handler is refused by THIS form — the clause the handler would have
+/// is refused ahead of the handler is refused by THIS form — the clauses the handler would have
 /// worded for the same value ([`table_name_form_clauses`]), the form's own ceiling included: a
 /// value the member ADMITS and that is not spelled as an ARN is a NAME, so the 255 characters a
 /// name may carry is a rule of it whether or not a handler ever reads it, and a request refused

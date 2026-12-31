@@ -6,14 +6,62 @@
 
 use super::*;
 
+/// The GENERATED id this service puts in the resource-id segment of the ARNs it mints,
+/// for the resource the ARN counter has reached `suffix` at.
+///
+/// Every identity MediaConnect generates is a TWO-PART opaque id: a generation prefix, then
+/// a sixteen-character group and a twelve-character group of letters and digits, as the
+/// published form of such an ARN carries it
+/// (`arn:aws:mediaconnect:<region>:<account>:flow:1-23aBC45dEF67hiJ8-12AB34cd56ef:<name>`).
+/// A client that parses an ARN to recover the id, or matches one against that grammar,
+/// reads the id this mints the way it reads a real one.
+///
+/// The counter is what makes the id unique: it fills the first group in zero-padded hex, so
+/// the ids of an account's resources also sort in the order they were minted — the order
+/// every listing of this service pages its ARNs in — and a digest of it fills the second, so
+/// the rest of the id is opaque text rather than more of the counter.
+///
+/// It is minted ONCE, when the resource is created, and then stored on the record, so every
+/// later read reports the id the create minted.
+pub fn generated_resource_id(suffix: u64) -> String {
+    use ::sha2::{Digest, Sha256};
+
+    let digest = ::hex::encode(Sha256::digest(format!("{SERVICE_NAMESPACE}:{suffix}").as_bytes()));
+    let opaque: String = digest.chars().take(GENERATED_ID_GROUPS[1]).collect();
+    format!(
+        "{GENERATED_ID_PREFIX}-{suffix:0width$x}-{opaque}",
+        width = GENERATED_ID_GROUPS[0]
+    )
+}
+
+/// The generation prefix every generated MediaConnect id opens with. See
+/// [`generated_resource_id`].
+const GENERATED_ID_PREFIX: &str = "1";
+
+/// The widths of the two groups that follow that prefix, in order. See
+/// [`generated_resource_id`].
+const GENERATED_ID_GROUPS: [usize; 2] = [16, 12];
+
 /// The resource fragment of a flow ARN: `flow:<flow id>:<name>`.
 ///
-/// The id is the ARN counter in zero-padded hex, so the fragment satisfies the
-/// `FlowArn` pattern the model declares
+/// The id is the two-part generated id [`generated_resource_id`] mints, so the fragment
+/// satisfies the `FlowArn` pattern the model declares
 /// (`^arn:(aws[a-zA-Z-]*):mediaconnect:[a-z0-9-]+:[0-9]{12}:flow:[a-zA-Z0-9-]+:[a-zA-Z0-9_-]+$`)
 /// and is unique per flow.
 pub fn flow_resource_fragment(suffix: u64, name: &str) -> String {
-    format!("flow:1-{suffix:08x}:{name}")
+    format!("flow:{}:{name}", generated_resource_id(suffix))
+}
+
+/// The generated id the resource-id segment of the ARN `arn` carries, or `None` for a value
+/// that carries no such segment.
+///
+/// The inverse of the fragments above: an ARN this service minted carries the resource's own
+/// generated id at [`ARN_RESOURCE_ID_SEGMENT`], which is how a SUB-RESOURCE of a flow is
+/// minted under the flow's own id ([`source_resource_fragment`]).
+pub fn resource_id_of(arn: &str) -> Option<&str> {
+    arn.split(':')
+        .nth(ARN_RESOURCE_ID_SEGMENT)
+        .filter(|segment| !segment.is_empty())
 }
 
 /// The description the service DERIVES for a flow as it is created.
@@ -45,12 +93,12 @@ pub fn derived_flow_description(
 
 /// The resource fragment of a gateway ARN: `gateway:<gateway id>:<name>`.
 ///
-/// Shaped like [`flow_resource_fragment`] — the id is the ARN counter in zero-padded hex,
-/// so the fragment is unique per gateway even when two gateways share a name — and it
-/// satisfies the `GatewayArn` pattern the model declares
+/// Shaped like [`flow_resource_fragment`] — the id is the two-part generated id
+/// [`generated_resource_id`] mints, so the fragment is unique per gateway even when two
+/// gateways share a name — and it satisfies the `GatewayArn` pattern the model declares
 /// (`smithy_query(query="shape",shape="GatewayArn")`: `^arn:.+:mediaconnect.+:gateway:.+$`).
 pub fn gateway_resource_fragment(suffix: u64, name: &str) -> String {
-    format!("gateway:1-{suffix:08x}:{name}")
+    format!("gateway:{}:{name}", generated_resource_id(suffix))
 }
 
 /// The ARN of the instance `instance_id` of the gateway `gateway_arn`: the gateway's own
@@ -103,13 +151,14 @@ pub fn is_valid_gateway_instance_id(instance_id: &str) -> bool {
 
 /// The resource fragment of a bridge ARN: `bridge:<bridge id>:<name>`.
 ///
-/// Shaped like [`gateway_resource_fragment`] — the id is the ARN counter in zero-padded
-/// hex, so the fragment is unique per bridge even when two bridges share a name. The
-/// model puts no pattern on `BridgeArn` (`smithy_query(query="shape",shape="BridgeArn")`:
-/// a plain string carrying an `@arnReference` to `AWS::MediaConnect::Bridge`), so the form
-/// is this service's own, shaped like every other ARN it mints.
+/// Shaped like [`gateway_resource_fragment`] — the id is the two-part generated id
+/// [`generated_resource_id`] mints, so the fragment is unique per bridge even when two
+/// bridges share a name. The model puts no pattern on `BridgeArn`
+/// (`smithy_query(query="shape",shape="BridgeArn")`: a plain string carrying an
+/// `@arnReference` to `AWS::MediaConnect::Bridge`), so the form is this service's own,
+/// shaped like every other ARN it mints.
 pub fn bridge_resource_fragment(suffix: u64, name: &str) -> String {
-    format!("bridge:1-{suffix:08x}:{name}")
+    format!("bridge:{}:{name}", generated_resource_id(suffix))
 }
 
 /// The resource fragment of a router input ARN: `routerInput:<id>`, with the id
@@ -136,12 +185,12 @@ pub fn is_mintable_router_input_arn(arn: &str) -> bool {
 
 /// The resource fragment of an output ARN: `output:<output id>:<name>`.
 ///
-/// The id is the ARN counter in zero-padded hex, like [`flow_resource_fragment`]'s, so
-/// the fragment satisfies the pattern the model puts on every `OutputArn` label
-/// (`smithy_query(query="operation",operation="RemoveFlowOutput")`:
+/// The id is the two-part generated id [`generated_resource_id`] mints, like
+/// [`flow_resource_fragment`]'s, so the fragment satisfies the pattern the model puts on
+/// every `OutputArn` label (`smithy_query(query="operation",operation="RemoveFlowOutput")`:
 /// `^arn:.+:mediaconnect.+:output:.+$`) and is unique per output.
 pub fn output_resource_fragment(suffix: u64, name: &str) -> String {
-    format!("output:1-{suffix:08x}:{name}")
+    format!("output:{}:{name}", generated_resource_id(suffix))
 }
 
 /// The name an `AddOutputRequest` takes on a flow whose output names are `taken`.
@@ -169,14 +218,18 @@ pub fn resolve_output_name(requested: Option<&str>, taken: &BTreeSet<String>) ->
     }
 }
 
-/// The resource fragment of a source ARN: `source:<source id>:<name>`.
+/// The resource fragment of the ARN of the source `name` of the flow whose generated id is
+/// `flow_id`: `source:<flow id>:<name>`.
 ///
-/// The id is the ARN counter in zero-padded hex, like [`output_resource_fragment`]'s, so
-/// the fragment satisfies the pattern the model puts on every `SourceArn` label
+/// A source is a sub-resource of its flow, so its identity is the FLOW's generated id and
+/// its own name, which is unique within that flow ([`resolve_source_name`]) — the same id a
+/// client recovers from the flow's ARN ([`resource_id_of`]), so a client that composes a
+/// source ARN from the flow ARN it holds and a source name composes the ARN this service
+/// minted. The fragment satisfies the pattern the model puts on every `SourceArn` label
 /// (`smithy_query(query="operation",operation="RemoveFlowSource")`:
-/// `^arn:.+:mediaconnect.+:source:.+$`) and is unique per source.
-pub fn source_resource_fragment(suffix: u64, name: &str) -> String {
-    format!("source:1-{suffix:08x}:{name}")
+/// `^arn:.+:mediaconnect.+:source:.+$`).
+pub fn source_resource_fragment(flow_id: &str, name: &str) -> String {
+    format!("source:{flow_id}:{name}")
 }
 
 /// The name a `SetSourceRequest` takes on a flow named `flow_name` whose source names
@@ -223,11 +276,12 @@ pub fn resolve_source_name(
 
 /// The resource fragment of an entitlement ARN: `entitlement:<entitlement id>:<name>`.
 ///
-/// The id is the ARN counter in zero-padded hex, like [`output_resource_fragment`]'s, so
-/// the fragment is unique per entitlement. `Entitlement$EntitlementArn` targets `String`,
-/// so the model constrains this fragment no further.
+/// The id is the two-part generated id [`generated_resource_id`] mints, like
+/// [`output_resource_fragment`]'s, so the fragment is unique per entitlement.
+/// `Entitlement$EntitlementArn` targets `String`, so the model constrains this fragment no
+/// further.
 pub fn entitlement_resource_fragment(suffix: u64, name: &str) -> String {
-    format!("entitlement:1-{suffix:08x}:{name}")
+    format!("entitlement:{}:{name}", generated_resource_id(suffix))
 }
 
 /// How many decimal digits an Amazon Web Services account ID has: an account ID is a
@@ -614,14 +668,14 @@ pub fn is_mintable_bridge_arn(arn: &str) -> bool {
 
 /// The resource fragment of a reservation ARN: `reservation:<reservation id>:<name>`.
 ///
-/// Shaped like [`gateway_resource_fragment`] — the id is the ARN counter in zero-padded
-/// hex, so the fragment is unique per reservation even when two reservations share a name.
-/// The model puts no pattern on `ReservationArn`
+/// Shaped like [`gateway_resource_fragment`] — the id is the two-part generated id
+/// [`generated_resource_id`] mints, so the fragment is unique per reservation even when two
+/// reservations share a name. The model puts no pattern on `ReservationArn`
 /// (`smithy_query(query="shape",shape="ReservationArn")`: a plain string carrying an
 /// `@arnReference` to `AWS::MediaConnect::Reservation`), so the form is this service's own,
 /// shaped like every other ARN it mints.
 pub fn reservation_resource_fragment(suffix: u64, name: &str) -> String {
-    format!("reservation:1-{suffix:08x}:{name}")
+    format!("reservation:{}:{name}", generated_resource_id(suffix))
 }
 
 /// Whether `name` can be a reservation name.

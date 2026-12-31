@@ -193,9 +193,9 @@ fn home_region_message(called_region: &str, home_region: &str) -> String {
 }
 
 /// A single-Region trail answers every trail call made from another Region as a trail that
-/// does not exist, by bare name and — for the reads — by its own ARN; a write addressed by
-/// that ARN is refused with the trail's home Region instead, since the ARN resolves the
-/// trail it names. Both leave the trail answering in its home Region.
+/// does not exist, by bare name and by its own ARN alike, for the reads and the writes: it is
+/// no part of another Region's CloudTrail, so nothing there resolves it. Every refusal leaves
+/// the trail answering in its home Region.
 #[tokio::test]
 async fn a_single_region_trail_is_unknown_outside_its_home_region() {
     // (the Region the trail is homed in, the Region the calls are made from)
@@ -223,26 +223,20 @@ async fn a_single_region_trail_is_unknown_outside_its_home_region() {
             ("the home-Region ARN", true, arn.clone(), arn.clone()),
         ];
 
-        for (form, by_arn, identifier, addressed_arn) in forms {
-            for (operation, subject, kind, body) in TRAIL_OPERATIONS {
+        for (form, _by_arn, identifier, addressed_arn) in forms {
+            for (operation, subject, _kind, body) in TRAIL_OPERATIONS {
                 let case =
                     format!("{operation} by {form} from {away_region}, trail homed in {home_region}");
                 let reply = emulator
                     .call_in(operation, away_region, &body(&identifier))
                     .await;
-                // The trail's own ARN resolves the trail it names from every Region, so a
-                // WRITE addressed with it is refused with the Region it has to be made in;
-                // every other call here resolves no trail of this Region and is refused as
-                // a trail that does not exist.
-                let expected = if by_arn && *kind == Kind::Write {
-                    reply.expect_error(&case, 400, "InvalidHomeRegionException");
-                    home_region_message(away_region, home_region)
-                } else {
-                    reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
-                    match subject {
-                        Subject::Name => unknown_trail(&name),
-                        Subject::Arn => unknown_trail(&addressed_arn),
-                    }
+                // Nothing here resolves the trail: a single-Region trail is no part of this
+                // Region's CloudTrail, whichever form its identifier was written in, so every
+                // call is refused as a trail that does not exist.
+                reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
+                let expected = match subject {
+                    Subject::Name => unknown_trail(&name),
+                    Subject::Arn => unknown_trail(&addressed_arn),
                 };
                 assert_eq!(
                     reply.message(),
@@ -285,28 +279,22 @@ async fn a_single_region_trail_is_unknown_outside_its_home_region() {
             .expect_ok(&format!("StartLogging in {home_region}"));
 
         // `DeleteTrail` is a call like the other writes: the away Region knows no trail of
-        // that bare name, and the trail's own ARN names one it may not drive from there —
-        // while the home Region serves it, after which the trail is gone there too.
-        for (form, by_arn, identifier, addressed_arn) in [
+        // that bare name and none under the trail's own ARN either — while the home Region
+        // serves it, after which the trail is gone there too.
+        for (form, identifier, addressed_arn) in [
             (
                 "a bare name",
-                false,
                 name.clone(),
                 trail_arn(away_region, &name),
             ),
-            ("the home-Region ARN", true, arn.clone(), arn.clone()),
+            ("the home-Region ARN", arn.clone(), arn.clone()),
         ] {
             let case = format!("DeleteTrail by {form} from {away_region}");
             let reply = emulator
                 .call_in("DeleteTrail", away_region, &json!({ "Name": identifier }))
                 .await;
-            let expected = if by_arn {
-                reply.expect_error(&case, 400, "InvalidHomeRegionException");
-                home_region_message(away_region, home_region)
-            } else {
-                reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
-                unknown_trail(&addressed_arn)
-            };
+            reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
+            let expected = unknown_trail(&addressed_arn);
             assert_eq!(
                 reply.message(),
                 expected,

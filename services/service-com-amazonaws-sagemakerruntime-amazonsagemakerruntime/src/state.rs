@@ -25,7 +25,8 @@
 //! materialises what that clock already owed (the same write `DescribeEndpoint` makes).
 //! The one transition this service's own calls owe is an accepted asynchronous
 //! submission's outcome, due [`ASYNC_OUTCOME_DUE_AFTER`] the call that queued it — see
-//! [`AsyncInvocation::settle`].
+//! [`AsyncInvocation::take_due_delivery`] and [`async_inference`], which writes the object
+//! that outcome owes before any read reports it.
 
 /// Whether IAM lets the caller perform the invocation it asks for — the decision every
 /// route takes before any of the state below is read. Held beside this store rather than
@@ -37,6 +38,11 @@ pub mod authorization;
 /// answers — the step `InvokeEndpoint` and `InvokeEndpointWithResponseStream` share, so the
 /// two cannot disagree about which model a request routes to or what it computed.
 pub mod inference;
+
+/// What becomes of an accepted ASYNCHRONOUS submission: the input it names resolved, the
+/// model behind the endpoint applied to it, and the response (or failure) object written at
+/// the location the submission's answer reported, once the clock makes its outcome due.
+pub mod async_inference;
 
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime};
@@ -78,17 +84,38 @@ pub const MAX_QUEUED_ASYNC_INVOCATIONS: usize = 1024;
 /// the status the real service reports for a submission it has only queued.
 pub const ASYNC_OUTCOME_DUE_AFTER: Duration = Duration::from_millis(500);
 
-/// Why an accepted asynchronous invocation ends in [`AsyncInvocationStatus::Failed`].
+/// How an endpoint that hosts only the ASYNCHRONOUS invocation type refuses a real-time
+/// invocation.
 ///
-/// A SageMaker model is a CONTAINER IMAGE of customer code, which a generated emulator
-/// cannot run, so the queued inference is never performed. The submission is still
-/// ACCEPTED (HTTP 202 is the answer to queueing it, which this service really did), and
-/// the run it cannot perform ends in the failure state with this reason rather than in a
-/// `Completed` that claims an output object nothing wrote.
-pub const NO_INFERENCE_CONTAINER: &str =
-    "No inference was performed: a SageMaker model runs as a customer-provided container \
-     image, which this emulator does not run, so no output object was written to the \
-     endpoint's AsyncInferenceConfig S3OutputPath.";
+/// An endpoint whose configuration carries an `AsyncInferenceConfig` hosts that one
+/// invocation type, so `InvokeEndpoint` and `InvokeEndpointWithResponseStream` are refused
+/// against it with the modelled `ValidationError`: everything but the endpoint's own name is
+/// fixed text.
+#[must_use]
+pub fn inference_type_not_supported(endpoint_name: &str) -> String {
+    format!("Endpoint {endpoint_name} does not support this inference type.")
+}
+
+/// Whether `facts` describes an endpoint that hosts only the ASYNCHRONOUS invocation type,
+/// with the refusal a REAL-TIME route owes such a request — the one reading of that rule,
+/// so the two real-time routes cannot disagree about which endpoints they serve.
+///
+/// An endpoint is configured for asynchronous inference exactly when its endpoint
+/// configuration carries an `AsyncInferenceConfig` ([`EndpointFacts::async_output`]), which
+/// is also what `InvokeEndpointAsync` requires of it — so the two invocation types partition
+/// the endpoints of an account between them.
+#[must_use]
+pub fn async_only_endpoint_refusal(
+    facts: &EndpointFacts,
+    endpoint_name: &str,
+) -> Option<(InvocationOutcome, String)> {
+    facts.async_output.is_some().then(|| {
+        (
+            InvocationOutcome::InferenceTypeNotSupported,
+            inference_type_not_supported(endpoint_name),
+        )
+    })
+}
 
 /// The `EndpointStatus` members with no deployment behind the endpoint, so an invocation
 /// has nothing to route to.
@@ -135,6 +162,9 @@ pub enum InvocationOutcome {
     /// The endpoint hosts no asynchronous-inference configuration, so there is no output
     /// path to queue a submission against.
     AsyncInferenceNotConfigured,
+    /// The endpoint hosts the ASYNCHRONOUS invocation type alone (its configuration carries
+    /// an `AsyncInferenceConfig`), so a real-time route serves nothing against it.
+    InferenceTypeNotSupported,
     /// The submission carried neither an `InputLocation` nor an inline body, so there is
     /// no input to queue.
     NoInput,
@@ -176,6 +206,7 @@ impl InvocationOutcome {
             Self::ExplanationsNotConfigured => "ExplanationsNotConfigured",
             Self::SessionNotFound => "SessionNotFound",
             Self::AsyncInferenceNotConfigured => "AsyncInferenceNotConfigured",
+            Self::InferenceTypeNotSupported => "InferenceTypeNotSupported",
             Self::NoInput => "NoInput",
             Self::InputAmbiguous => "InputAmbiguous",
             Self::OutputLocationInvalid => "OutputLocationInvalid",
@@ -216,9 +247,54 @@ pub struct EndpointInvocation {
 pub enum AsyncInvocationStatus {
     /// Queued, and its outcome not yet due.
     InProgress,
-    /// Its outcome was due and nothing performed the inference — see
-    /// [`NO_INFERENCE_CONTAINER`].
+    /// Its outcome was due, the model answered it, and the response object is in the
+    /// submission's output location.
+    Completed,
+    /// Its outcome was due and nothing answered it — see [`AsyncInvocation::failure_reason`].
     Failed,
+}
+
+/// What the work ONE accepted submission was accepted for produced, held on the record until
+/// the clock makes its outcome due and the object is written.
+///
+/// The submission is accepted (HTTP 202 answers the queueing, which this service really did)
+/// and the inference runs against the model deployed behind the endpoint, exactly as a
+/// real-time invocation of it does: what is held here is the object that has to BE at the
+/// reported location before anything reports the submission finished.
+#[derive(Debug, Clone)]
+pub enum AsyncProduct {
+    /// The model answered: these bytes are the response object, written at the submission's
+    /// `OutputLocation`.
+    Answered(Vec<u8>),
+    /// Nothing answered the submission: this document is the failure object, written at its
+    /// `FailureLocation` where the endpoint configures one, and `reason` is what the record
+    /// reports once it is.
+    Refused { document: Vec<u8>, reason: String },
+}
+
+/// What one due submission has to have WRITTEN before its outcome is reported — taken off the
+/// record under this store's guard, so nothing of this service is held while the object store
+/// is written ([`crate::state::async_inference`]).
+#[derive(Debug, Clone)]
+pub struct DueDelivery {
+    /// WHICH record this object belongs to, which is what the settle applies the outcome to:
+    /// the store's own identity of the submission ([`AsyncInvocation::sequence`]) and never the
+    /// `InferenceId`, which the model declares no uniqueness rule for — two submissions may
+    /// carry one id, and each of them owes an object of its own.
+    pub sequence: u64,
+    /// The id the response reported for the submission, for the log of a delivery that could
+    /// not be made.
+    pub inference_id: String,
+    pub endpoint_name: String,
+    /// Where the object goes: the submission's output location for an answer, its failure
+    /// location for a failure, and `None` for a failure of a submission whose endpoint
+    /// configures no failure path — there is then nowhere a failure object was promised.
+    pub location: Option<String>,
+    /// The bytes of the object.
+    pub body: Vec<u8>,
+    /// What the record reports once the object is written: `Completed` for an answer, and
+    /// `Failed` carrying the reason for a failure.
+    pub reason: Option<String>,
 }
 
 /// One accepted `InvokeEndpointAsync` submission, as the queue below holds it.
@@ -228,6 +304,16 @@ pub enum AsyncInvocationStatus {
 /// ones the response reported, stored so a later read answers the same strings.
 #[derive(Debug, Clone)]
 pub struct AsyncInvocation {
+    /// This store's own identity of the record: one value of its monotonic submission sequence
+    /// ([`ComAmazonawsSagemakerruntimeAmazonsagemakerruntimeState::next_submission_sequence`]),
+    /// taken by the call that accepted the submission.
+    ///
+    /// The `InferenceId` is the CALLER's to choose and the model declares no uniqueness rule
+    /// for it, so two records may carry one id — and each of them owes an object and an outcome
+    /// of its own. This is what a delivery and its settle name the record by
+    /// ([`DueDelivery::sequence`]), so one submission's outcome is never applied to another's
+    /// record.
+    pub sequence: u64,
     pub inference_id: String,
     pub endpoint_name: String,
     pub input_location: Option<String>,
@@ -242,6 +328,11 @@ pub struct AsyncInvocation {
     pub status: AsyncInvocationStatus,
     /// Why the invocation failed, once its outcome is due.
     pub failure_reason: Option<String>,
+    /// What the submission's work produced, until the clock delivers it to the location the
+    /// response reported ([`Self::take_due_delivery`]). `None` once it has been taken, which
+    /// is also what keeps the queue's footprint bounded by the objects still in flight rather
+    /// than by every submission ever accepted.
+    pub(crate) product: Option<AsyncProduct>,
     pub submitted_at: SystemTime,
     /// When the queued invocation's outcome falls due — [`ASYNC_OUTCOME_DUE_AFTER`]
     /// after [`Self::submitted_at`].
@@ -249,17 +340,44 @@ pub struct AsyncInvocation {
 }
 
 impl AsyncInvocation {
-    /// Materialise the outcome the clock already owed this submission.
+    /// The object this submission owes at `now`, taken off the record, or `None` when the
+    /// clock owes nothing yet or another delivery already took it.
     ///
-    /// Owed at [`Self::outcome_due_at`] whether or not anybody read the record, so a
-    /// reader makes no difference to the result. Answers whether this call moved it.
-    pub fn settle(&mut self, now: SystemTime) -> bool {
-        if self.status == AsyncInvocationStatus::InProgress && now >= self.outcome_due_at {
-            self.status = AsyncInvocationStatus::Failed;
-            self.failure_reason = Some(NO_INFERENCE_CONTAINER.to_string());
-            return true;
+    /// Owed at [`Self::outcome_due_at`] whether or not anybody read the record, so a reader
+    /// makes no difference to the result. The OUTCOME is not applied here: the object has to
+    /// be written first, so the status moves in [`Self::settle_delivered`] and no read ever
+    /// reports a submission finished whose object is not there.
+    pub(crate) fn take_due_delivery(&mut self, now: SystemTime) -> Option<DueDelivery> {
+        if self.status != AsyncInvocationStatus::InProgress || now < self.outcome_due_at {
+            return None;
         }
-        false
+        let (location, body, reason) = match self.product.take()? {
+            AsyncProduct::Answered(body) => (Some(self.output_location.clone()), body, None),
+            AsyncProduct::Refused { document, reason } => {
+                (self.failure_location.clone(), document, Some(reason))
+            }
+        };
+        Some(DueDelivery {
+            sequence: self.sequence,
+            inference_id: self.inference_id.clone(),
+            endpoint_name: self.endpoint_name.clone(),
+            location,
+            body,
+            reason,
+        })
+    }
+
+    /// Report the outcome of the delivery [`Self::take_due_delivery`] handed out: the
+    /// submission is `Completed` once its answer is in the output location, and `Failed`
+    /// carrying the reason where nothing answered it or the object could not be written.
+    pub(crate) fn settle_delivered(&mut self, reason: Option<String>) {
+        self.status = match reason {
+            Some(reason) => {
+                self.failure_reason = Some(reason);
+                AsyncInvocationStatus::Failed
+            }
+            None => AsyncInvocationStatus::Completed,
+        };
     }
 }
 
@@ -561,18 +679,115 @@ pub struct ComAmazonawsSagemakerruntimeAmazonsagemakerruntimeState {
     /// [`Self::next_submission_sequence`]), so two submissions cannot share one even
     /// after eviction.
     async_submissions: u64,
-    /// How many of the queue's LEADING submissions have already settled.
+    /// How many of the queue's LEADING submissions have nothing further owed.
     ///
     /// The queue is oldest-first and every submission's outcome falls due the same span
-    /// after it was accepted, so the settled ones are always a prefix: this is where
-    /// [`Self::settle_async_invocations`] starts, which is what keeps the common case (a
-    /// request arriving with nothing newly due) O(1) rather than a walk of the whole
-    /// queue under the lock. It is decremented with every eviction, so it keeps naming
-    /// the same submission.
+    /// after it was accepted, so the ones whose object has been taken for delivery are
+    /// always a prefix: this is where [`Self::take_due_async_deliveries`] starts, which is
+    /// what keeps the common case (a request arriving with nothing newly due) O(1) rather
+    /// than a walk of the whole queue under the lock. It is decremented with every eviction,
+    /// so it keeps naming the same submission.
     settled_prefix: usize,
+    /// The claim of the SINGLE delivery pump this store runs ([`DeliveryPump`]), so however
+    /// many submissions are accepted at most one task is ever waiting on this store's clock.
+    delivery_pump: DeliveryPump,
+}
+
+/// The claim of the one delivery pump a store runs, held ON the store so the claim and the
+/// store it drives cannot come apart.
+///
+/// A submission's object falls due a fixed span after the call that accepted it and is owed at
+/// that instant whether or not anybody calls again, so something has to wait for the clock.
+/// What waits is ONE task per store rather than one per submission: it takes this claim, waits
+/// for the earliest instant the store owes an object at, writes what is then due and stands down
+/// once the store owes nothing ([`crate::state::async_inference::drive_async_deliveries`]).
+#[derive(Debug, Default)]
+pub struct DeliveryPump {
+    /// Whether a pump holds the claim right now.
+    running: bool,
+    /// Which claim it is, so a pump releases its OWN and never a later pump's.
+    generation: u64,
+    /// The claim holder's task, kept so the pump is ABORTABLE and so a pump it replaces is
+    /// aborted rather than merely forgotten.
+    task: Option<::tokio::task::JoinHandle<()>>,
 }
 
 impl ComAmazonawsSagemakerruntimeAmazonsagemakerruntimeState {
+    /// The earliest instant this store owes a submission's object at, or `None` when it owes
+    /// none: a record whose object has already been taken for delivery, and one whose outcome
+    /// has been reported, owe nothing further.
+    pub fn next_delivery_due_at(&self) -> Option<SystemTime> {
+        self.async_invocations
+            .iter()
+            .filter(|invocation| {
+                invocation.status == AsyncInvocationStatus::InProgress
+                    && invocation.product.is_some()
+            })
+            .map(|invocation| invocation.outcome_due_at)
+            .min()
+    }
+
+    /// The instant the pump holding `generation` waits for next, releasing that claim and
+    /// answering `None` once the store owes nothing.
+    ///
+    /// Reading the next due instant and standing down happen in ONE critical section, so a
+    /// submission accepted between the two cannot be left to the next caller: a submission that
+    /// observes the claim still held is one whose due instant this pump has not read yet.
+    pub(crate) fn next_delivery_due_or_release_pump(
+        &mut self,
+        generation: u64,
+    ) -> Option<SystemTime> {
+        match self.next_delivery_due_at() {
+            Some(due) => Some(due),
+            None => {
+                self.release_delivery_pump(generation);
+                None
+            }
+        }
+    }
+
+    /// Claim the single delivery pump of this store: the claim's GENERATION when the caller may
+    /// start one, `None` when one is already running.
+    pub(crate) fn claim_delivery_pump(&mut self) -> Option<u64> {
+        if self.delivery_pump.running {
+            return None;
+        }
+        self.delivery_pump.running = true;
+        self.delivery_pump.generation = self.delivery_pump.generation.wrapping_add(1);
+        Some(self.delivery_pump.generation)
+    }
+
+    /// Release the claim `generation` took — and ONLY that one, so a pump that ended on its
+    /// wake-up cap cannot clear a claim a pump started since is holding.
+    pub(crate) fn release_delivery_pump(&mut self, generation: u64) {
+        if self.delivery_pump.generation == generation {
+            self.delivery_pump.running = false;
+        }
+    }
+
+    /// Keep the task of the pump that took the claim `generation`, aborting the earlier pump's
+    /// task it replaces.
+    ///
+    /// A task handle exists only once the task is spawned, so it cannot be stored in the
+    /// critical section its claim was taken in and may arrive after a LATER pump took the
+    /// claim. Such a handle belongs to a pump that has already stood down, so it is aborted and
+    /// nothing installed: replacing unconditionally would abort the pump now driving this store,
+    /// and an aborted pump releases nothing — its claim would be held for good, leaving every
+    /// object the clock owes to whoever calls next.
+    pub(crate) fn set_delivery_pump(
+        &mut self,
+        generation: u64,
+        task: ::tokio::task::JoinHandle<()>,
+    ) {
+        if !self.delivery_pump.running || self.delivery_pump.generation != generation {
+            task.abort();
+            return;
+        }
+        if let Some(previous) = self.delivery_pump.task.replace(task) {
+            previous.abort();
+        }
+    }
+
     /// Append `invocation` to the log, dropping the oldest entry at the cap.
     pub fn record_invocation(&mut self, invocation: EndpointInvocation) {
         while self.invocations.len() >= MAX_RECORDED_INVOCATIONS {
@@ -605,7 +820,7 @@ impl ComAmazonawsSagemakerruntimeAmazonsagemakerruntimeState {
     ///
     /// Every submission's outcome falls due the same span after it was accepted, so
     /// pushing at the back keeps [`AsyncInvocation::outcome_due_at`] rising with position —
-    /// the ordering [`Self::settle_async_invocations`] stops its walk on. A future outcome
+    /// the ordering [`Self::take_due_async_deliveries`] stops its walk on. A future outcome
     /// driven by a per-request value (a `RequestTTLSeconds` expiry, say) would break that,
     /// and would have to be settled by a walk of the whole queue.
     pub fn queue_async_invocation(&mut self, invocation: AsyncInvocation) {
@@ -644,27 +859,57 @@ impl ComAmazonawsSagemakerruntimeAmazonsagemakerruntimeState {
             .find(|invocation| invocation.inference_id == inference_id)
     }
 
-    /// Materialise the outcome the clock already owed every queued submission.
+    /// Take the objects the clock has already made due, off every queued submission that
+    /// owes one.
     ///
     /// The queue is oldest-first and every submission's outcome falls due the SAME span
     /// after it was accepted ([`ASYNC_OUTCOME_DUE_AFTER`]), so `outcome_due_at` rises with
-    /// insertion order and the settled submissions are a PREFIX of the queue. The walk
-    /// therefore starts past that prefix ([`Self::settled_prefix`]) and stops at the first
-    /// record whose outcome is not yet due — so a request that owes nothing touches no
+    /// insertion order and the submissions already handed out are a PREFIX of the queue. The
+    /// walk therefore starts past that prefix ([`Self::settled_prefix`]) and stops at the
+    /// first record whose outcome is not yet due — so a request that owes nothing touches no
     /// record at all, instead of scanning the whole queue under the lock.
-    pub fn settle_async_invocations(&mut self, now: SystemTime) {
+    ///
+    /// Each object is taken OFF its record, so two deliveries racing each other write one
+    /// object once; the caller reports what became of it through
+    /// [`Self::settle_async_delivery`], which is what moves the record out of `InProgress`.
+    pub fn take_due_async_deliveries(&mut self, now: SystemTime) -> Vec<DueDelivery> {
         let start = self.settled_prefix.min(self.async_invocations.len());
-        let mut settled = start;
+        let mut taken = start;
+        let mut due = Vec::new();
         for invocation in self.async_invocations.range_mut(start..) {
             if invocation.status == AsyncInvocationStatus::InProgress
                 && now < invocation.outcome_due_at
             {
                 break;
             }
-            invocation.settle(now);
-            settled += 1;
+            if let Some(delivery) = invocation.take_due_delivery(now) {
+                due.push(delivery);
+            }
+            taken += 1;
         }
-        self.settled_prefix = settled;
+        self.settled_prefix = taken;
+        due
+    }
+
+    /// Report what became of the delivery of the object the record `sequence` names: `Ok` once
+    /// it is in the location the response reported (or there was none to write it to), and
+    /// `Err` with what stopped it.
+    ///
+    /// The record is named by the store's own identity of it ([`AsyncInvocation::sequence`])
+    /// rather than by the `InferenceId`, which the model does not make unique: two submissions
+    /// may carry one id, and each owes its own object and its own outcome.
+    ///
+    /// A submission whose answer is written reads `Completed`; one that nothing answered, or
+    /// whose object could not be written, reads `Failed` carrying that reason — never a
+    /// `Completed` claiming an output object no read of the object store would serve.
+    pub fn settle_async_delivery(&mut self, sequence: u64, failure: Option<String>) {
+        if let Some(invocation) = self
+            .async_invocations
+            .iter_mut()
+            .find(|invocation| invocation.sequence == sequence)
+        {
+            invocation.settle_delivered(failure);
+        }
     }
 }
 

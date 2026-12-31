@@ -127,6 +127,37 @@ pub fn requested_encryption<Eng: Send + Sync + 'static>(
     }))
 }
 
+/// The encryption a RESTORED table carries: what the restore's `SSESpecificationOverride`
+/// names, and otherwise the encryption its SOURCE was encrypted with.
+///
+/// "The new server-side encryption settings for the restored table"
+/// (`$SSESpecificationOverride`) — *new* settings, so a restore that names none leaves the
+/// restored table under the settings the data it holds was encrypted with: the ones the
+/// backup recorded for its source table at the instant it was taken
+/// (`SourceTableFeatureDetails$SSEDescription`, "the description of the server-side
+/// encryption status on the table when the backup was created"), or the source table's own
+/// for a point-in-time restore. A table restored from an unencrypted source stays on the
+/// Amazon Web Services owned key, and an override that does not enable encryption puts it
+/// there whatever the source held.
+///
+/// `at` is the instant the restore created the table: a restored table is a NEW table, so
+/// whichever key it ends up on is in force from its first instant rather than after an
+/// update span — which is why the carried-over record is re-based onto `at` instead of
+/// keeping the source's own instant.
+pub fn restored_encryption<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    specification: Option<&crate::ops::types::SSESpecification>,
+    source: Option<&TableEncryption>,
+    at: SystemTime,
+) -> Result<Option<TableEncryption>, SseFault> {
+    let carried = source.map(|source| TableEncryption {
+        key_arn: source.key_arn.clone(),
+        enabled_at: at,
+    });
+    requested_encryption(engine, region, specification, carried.as_ref(), at)
+}
+
 /// The key ARN a table's `SSESpecification` resolves to, answered by KMS.
 ///
 /// `key_id` is the `KMSMasterKeyId` the request named, in any of the forms KMS accepts

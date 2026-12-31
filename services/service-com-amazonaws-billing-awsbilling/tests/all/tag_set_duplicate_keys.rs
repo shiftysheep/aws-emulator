@@ -179,7 +179,7 @@ async fn create_bare_view(router: &MultiServiceRouter, name: &str) -> String {
     let (status, body) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": name, "sourceViews": [PRIMARY_ARN] }),
+        &json!({ "name": name, "sourceViews": [PRIMARY_ARN], "clientToken": name }),
     )
     .await;
     assert_eq!(
@@ -274,6 +274,7 @@ async fn create_billing_view_applies_the_duplicate_tag_key_rule() {
             &json!({
                 "name": name,
                 "sourceViews": [PRIMARY_ARN],
+                "clientToken": name,
                 "resourceTags": row.tags,
             }),
         )

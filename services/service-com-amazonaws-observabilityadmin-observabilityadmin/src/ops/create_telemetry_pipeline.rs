@@ -187,6 +187,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // audit record below attributes this state-changing call to.
         let principal = ::emulator_server::extract_akid(&ctx.parts().headers);
 
+        // A key in the namespace AWS keeps for the tags it sets itself is not a caller's
+        // to write, whichever member carries it, so a create submitting one stores
+        // NOTHING (`crate::state::reserved_tag_map_rejection`).
+        if let Some(refusal) = input
+            .tags
+            .as_ref()
+            .and_then(crate::state::reserved_tag_map_rejection)
+        {
+            ::tracing::info!(
+                target: "audit",
+                operation = Self::NAME,
+                outcome = "rejected-reserved-tag-key",
+                principal = %principal,
+                region = %region,
+                "refused a telemetry pipeline create"
+            );
+            return Err(CreateTelemetryPipelineErrorModeled::ValidationException(refusal).into());
+        }
+
         let created_at = crate::state::now_epoch_millis();
         let mut store = state.lock();
 

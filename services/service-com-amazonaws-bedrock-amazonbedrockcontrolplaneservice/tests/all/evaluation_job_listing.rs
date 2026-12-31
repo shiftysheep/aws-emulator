@@ -332,12 +332,16 @@ async fn every_filter_narrows_the_listing_to_the_jobs_it_names() {
             Vec::new(),
         ),
         (
-            "applicationTypeEquals the type three jobs carry",
+            // Every job of this region evaluates MODELS, so the jobs that stated the type and
+            // the jobs whose configuration says it are reported alike.
+            "applicationTypeEquals the type the model-evaluating jobs carry",
             "applicationTypeEquals=ModelEvaluation".to_string(),
             vec![
                 "listing-generation".to_string(),
                 "listing-summaries".to_string(),
+                "listing-questions".to_string(),
                 "other-generation".to_string(),
+                "other-trivia".to_string(),
             ],
         ),
         (
@@ -371,6 +375,7 @@ async fn every_filter_narrows_the_listing_to_the_jobs_it_names() {
             vec![
                 "listing-generation".to_string(),
                 "listing-summaries".to_string(),
+                "listing-questions".to_string(),
             ],
         ),
     ];

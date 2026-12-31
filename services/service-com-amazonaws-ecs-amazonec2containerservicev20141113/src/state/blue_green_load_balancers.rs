@@ -64,6 +64,46 @@ pub fn blank_advanced_configuration_member_message(member: &str, target_group_ar
 /// How the refusal names the member that grants Amazon ECS the permission to shift traffic.
 pub const ADVANCED_CONFIGURATION_ROLE_MEMBER: &str = "roleArn";
 
+/// The refusal a `loadBalancers` list earns under a deployment strategy that SHIFTS traffic
+/// while an entry of it carries no `advancedConfiguration`, or `None` when every entry that
+/// attaches a target group carries one.
+///
+/// `AdvancedConfiguration` holds "the alternate target group, listener rules, and IAM role
+/// required for traffic shifting during blue/green deployments", and the three strategies
+/// beside the rolling one deploy by shifting production traffic from one target group to
+/// another ([`shifts_traffic`]) — so an entry that carries no such configuration states
+/// neither the group the traffic would move to nor the role it would move under, and the
+/// rollout the strategy asks for could never be performed. A `ROLLING` deployment replaces
+/// the service's tasks in place behind the one group each entry names, and needs none of it.
+///
+/// An entry attaching a CLASSIC load balancer names no target group and shifts no traffic
+/// between two of them, exactly as in [`advanced_configuration_violation`], so it is left to
+/// the rule that decides which kind of resource it attaches.
+///
+/// Decided from the REQUEST alone, so no store is read for it.
+pub fn missing_advanced_configuration_violation(
+    configuration: &DeploymentConfiguration,
+    load_balancers: &[LoadBalancer],
+) -> Option<String> {
+    if !shifts_traffic(configuration) {
+        return None;
+    }
+    load_balancers
+        .iter()
+        .filter(|entry| entry.advanced_configuration.is_none())
+        .find_map(|entry| stated(&entry.target_group_arn))
+        .map(|_| ADVANCED_CONFIGURATION_REQUIRED_MESSAGE.to_string())
+}
+
+/// `ClientException$message` for that condition: ONE fixed sentence naming the member and
+/// the list it is required across, and nothing of the request.
+///
+/// RECORDED only as far as "advancedConfiguration field is required for all " — the refusal's
+/// opening, which the recorded refusal of a `LINEAR` service whose load balancer carries no
+/// configuration begins with; the sentence is completed here rather than left a fragment.
+pub const ADVANCED_CONFIGURATION_REQUIRED_MESSAGE: &str =
+    "advancedConfiguration field is required for all load balancers.";
+
 /// The refusal a `loadBalancers` list earns for the blue/green settings its entries carry,
 /// or `None` when every `advancedConfiguration` in it configures a shift that could be
 /// performed — and for a list that carries none at all, which configures no shift.

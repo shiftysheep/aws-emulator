@@ -768,15 +768,16 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             "GET, HEAD",
         ),
         (
-            // A manifest is read, and WRITTEN by the push that creates an image; a `POST`
-            // names none of those, so the refusal states the three the endpoint serves.
+            // A manifest is read, WRITTEN by the push that creates an image, and DELETED by
+            // the request that removes it; a `POST` names none of those, so the refusal
+            // states the four the endpoint serves.
             "a method the manifest endpoint does not serve",
             "POST",
             "/v2/refusal-probe/manifests/v1".to_string(),
             405,
             "UNSUPPORTED",
             "the operation is unsupported",
-            "GET, HEAD, PUT",
+            "GET, HEAD, PUT, DELETE",
         ),
     ];
 
@@ -832,9 +833,9 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
 /// presented a credential is answered in the registry API's error document.
 ///
 /// The rows differ along what the rule generalises over: no credential at all, a scheme
-/// this plane does not accept, a password this registry never minted (under the published
-/// user name and under another), a credential that is not base64, and a credential whose
-/// window has closed.
+/// this plane does not accept, a password this registry never minted, a password paired with
+/// a user name this registry issues no token under, a credential that is not base64, and a
+/// credential whose window has closed.
 #[tokio::test]
 async fn only_an_honoured_credential_reaches_a_repository() {
     let (router, engine) = emulator();
@@ -883,9 +884,12 @@ async fn only_an_honoured_credential_reaches_a_repository() {
             400,
         ),
         (
-            "another user name with a password this registry never minted",
+            // The user name is half the credential: a pair under any other name is no
+            // `docker login` credential of this registry's, whatever its password, so the
+            // client is told to authenticate rather than to correct a token.
+            "a user name this registry issues no token under",
             Some(wrong_user),
-            400,
+            401,
         ),
         ("a credential that is not base64", Some(not_base64), 400),
     ];

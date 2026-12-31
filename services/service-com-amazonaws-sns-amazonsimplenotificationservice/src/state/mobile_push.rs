@@ -372,6 +372,38 @@ impl PlatformApplicationRecord {
     }
 }
 
+/// The sentence a publish to a device endpoint whose delivery flag is CLEARED is refused
+/// with, under the modelled error SNS declares for that condition
+/// (`EndpointDisabledException`, whose own member is documented as the "Message for endpoint
+/// disabled").
+///
+/// The flag is the endpoint's own — "Enabled – flag that enables/disables delivery to the
+/// endpoint" (`GetEndpointAttributesResponse$Attributes` doc) — so the sentence states that
+/// condition and nothing of the request: the endpoint the caller addressed takes no
+/// notification until its owner enables it again.
+pub const ENDPOINT_DISABLED_REFUSAL: &str = "Endpoint is disabled";
+
+/// The sentence a publish THROUGH a platform application whose delivery flag is cleared is
+/// refused with, under the modelled error SNS declares for that condition
+/// (`PlatformApplicationDisabledException`, "Message for platform application disabled").
+///
+/// The application counterpart of [`ENDPOINT_DISABLED_REFUSAL`], worded the same way: an
+/// application SNS sends no notifications through takes none for any of its endpoints,
+/// whichever of them was addressed.
+pub const PLATFORM_APPLICATION_DISABLED_REFUSAL: &str = "Platform application is disabled";
+
+/// Whether `arn` is the ARN of a platform ENDPOINT of this service: an ARN of SNS whose
+/// resource is [`PLATFORM_ENDPOINT_PREFIX`] followed by the endpoint it names.
+///
+/// What tells such an ARN from a topic's, from a platform application's, and from another
+/// service's — the question `Subscribe`'s `application` protocol asks of its endpoint and a
+/// publish by `TargetArn` asks of its target, so both ask it here.
+pub fn names_a_platform_endpoint(arn: &str) -> bool {
+    arn_resource(arn, super::authorization::ARN_NAMESPACE)
+        .and_then(|resource| resource.strip_prefix(PLATFORM_ENDPOINT_PREFIX))
+        .is_some_and(|named| !named.is_empty())
+}
+
 /// A device endpoint's ARN: the endpoint resource of the platform application named by
 /// `platform` and `application`, plus the id that tells one of its devices from
 /// another.

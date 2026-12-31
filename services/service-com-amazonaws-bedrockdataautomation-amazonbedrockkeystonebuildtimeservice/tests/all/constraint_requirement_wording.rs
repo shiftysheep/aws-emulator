@@ -13,10 +13,9 @@
 //! body, the constraint class, the expression or value set the member declares) rather than
 //! over one recorded request:
 //!
-//! 1. a clause whose requirement IS the set of values the member admits — a `@pattern`
-//!    expression, or an enumerated type's value set — names the member path and that set
-//!    and states NO value, while a clause whose requirement is a BOUND on the value keeps
-//!    the value half the framework renders;
+//! 1. a clause names the member path and the requirement and states NO value, whatever
+//!    constraint class it is about — a `@pattern` expression, an enumerated type's value
+//!    set, a `@length` bound or a `@range` bound;
 //! 2. every value the `EntityType` set admits is admitted ALIKE by each operation that
 //!    carries one, and a value outside the set is refused with the whole set stated;
 //! 3. a member the request did not CARRY is refused with no value stated at all, named at
@@ -109,18 +108,21 @@ const NAME_PATTERN: &str = "[a-zA-Z0-9-_]+";
 /// `smithy_query(shape="NextToken")`).
 const NEXT_TOKEN_PATTERN: &str = r"\S*";
 
-/// The values `EntityType` admits, in the order this service states them (source: the
-/// `EntityType` declaration in `smithy-model/local-additions.json`, this crate's overlay
-/// model — see `smithy-model/LOCAL-ADDITIONS.md`).
+/// The values `EntityType` admits, in the order this service states a value set
+/// (`src/service/validation.rs` states that rule). Membership source: the `EntityType`
+/// declaration in `smithy-model/local-additions.json`, this crate's overlay model — see
+/// `smithy-model/LOCAL-ADDITIONS.md`.
 const ENTITY_TYPE_SET: &str = "VOCABULARY, RECOGNIZED_PERSON";
 
-/// The values `LibraryIngestionJobOperationType` admits, in the order this service states
-/// them (source: `smithy_query(shape="LibraryIngestionJobOperationType")`).
-const OPERATION_TYPE_SET: &str = "UPSERT, DELETE";
+/// The values `LibraryIngestionJobOperationType` admits, in the order this service states a
+/// value set (`src/service/validation.rs` states that rule). Membership source:
+/// `smithy_query(shape="LibraryIngestionJobOperationType")`, which declares them the other
+/// way round.
+const OPERATION_TYPE_SET: &str = "DELETE, UPSERT";
 
-/// The values `Type` admits, in the order this service states them (source:
-/// `smithy_query(shape="Type")`).
-const BLUEPRINT_TYPE_SET: &str = "DOCUMENT, IMAGE, AUDIO, VIDEO";
+/// The values `Type` admits, in the order this service states a value set (the same rule).
+/// Membership source: `smithy_query(shape="Type")`.
+const BLUEPRINT_TYPE_SET: &str = "AUDIO, VIDEO, IMAGE, DOCUMENT";
 
 /// An ARN of ANOTHER resource family of this service: well-formed, inside no library ARN's
 /// expression.
@@ -185,20 +187,13 @@ fn ingestion_body(entity_type: &str, operation_type: &str) -> Value {
     })
 }
 
-/// The one sentence this service states for a refused value: the member path, the
-/// requirement, and the value half only where the requirement is a BOUND on a member the
-/// model does not withhold.
-fn one_error(value: Option<&str>, member: &str, requirement: &str) -> String {
-    match value {
-        Some(value) => format!(
-            "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
-             constraint: {requirement}"
-        ),
-        None => format!(
-            "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
-             {requirement}"
-        ),
-    }
+/// The one sentence this service states for a refused value: the member path and the
+/// requirement, and no value at all.
+fn one_error(member: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+         {requirement}"
+    )
 }
 
 /// One request carrying a value outside a constraint its member declares.
@@ -207,7 +202,7 @@ struct Case {
     method: &'static str,
     uri: String,
     body: Value,
-    /// A value the whole answer must NOT carry, for a clause that states none.
+    /// A value the whole answer must NOT carry: every clause states none.
     withheld: Option<String>,
     expected: String,
 }
@@ -224,7 +219,6 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: ingestion_body("VOCABULARY", "UPSERT"),
             withheld: Some(A_BLUEPRINT_ARN.to_string()),
             expected: one_error(
-                None,
                 "libraryArn",
                 &format!("Member must satisfy regular expression pattern: {LIBRARY_ARN_PATTERN}"),
             ),
@@ -236,7 +230,6 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: json!({}),
             withheld: Some(A_PROJECT_ARN.to_string()),
             expected: one_error(
-                None,
                 "libraryArn",
                 &format!("Member must satisfy regular expression pattern: {LIBRARY_ARN_PATTERN}"),
             ),
@@ -248,7 +241,6 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: json!({}),
             withheld: Some("not a valid id!".to_string()),
             expected: one_error(
-                None,
                 "entityId",
                 &format!("Member must satisfy regular expression pattern: {NAME_PATTERN}"),
             ),
@@ -260,7 +252,6 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: json!({ "nextToken": "token with a space" }),
             withheld: Some("token with a space".to_string()),
             expected: one_error(
-                None,
                 "nextToken",
                 &format!("Member must satisfy regular expression pattern: {NEXT_TOKEN_PATTERN}"),
             ),
@@ -272,7 +263,6 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: json!({ "libraryName": "not a valid name!" }),
             withheld: Some("not a valid name!".to_string()),
             expected: one_error(
-                None,
                 "libraryName",
                 &format!("Member must satisfy regular expression pattern: {NAME_PATTERN}"),
             ),
@@ -284,7 +274,6 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: ingestion_body("NOT_A_REAL_ENTITY_TYPE", "UPSERT"),
             withheld: Some("NOT_A_REAL_ENTITY_TYPE".to_string()),
             expected: one_error(
-                None,
                 "entityType",
                 &format!("Member must satisfy enum value set: [{ENTITY_TYPE_SET}]"),
             ),
@@ -296,7 +285,6 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: json!({}),
             withheld: None,
             expected: one_error(
-                None,
                 "entityType",
                 &format!("Member must satisfy enum value set: [{ENTITY_TYPE_SET}]"),
             ),
@@ -308,7 +296,6 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: json!({}),
             withheld: Some("RECOGNIZED-PERSON".to_string()),
             expected: one_error(
-                None,
                 "entityType",
                 &format!("Member must satisfy enum value set: [{ENTITY_TYPE_SET}]"),
             ),
@@ -320,7 +307,6 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: ingestion_body("VOCABULARY", "REPLACE"),
             withheld: Some("REPLACE".to_string()),
             expected: one_error(
-                None,
                 "operationType",
                 &format!("Member must satisfy enum value set: [{OPERATION_TYPE_SET}]"),
             ),
@@ -332,43 +318,39 @@ fn cases(library_arn: &str) -> Vec<Case> {
             body: json!({ "blueprintName": "well-formed", "type": "SPREADSHEET", "schema": "{}" }),
             withheld: Some("SPREADSHEET".to_string()),
             expected: one_error(
-                None,
                 "type",
                 &format!("Member must satisfy enum value set: [{BLUEPRINT_TYPE_SET}]"),
             ),
         },
         Case {
-            case: "clientToken under its @length floor: a BOUND keeps the value half",
+            case: "clientToken under its @length floor: a BOUND states no value either",
             method: "PUT",
             uri: "/data-automation-libraries/".to_string(),
             body: json!({ "libraryName": "well-formed", "clientToken": "abc" }),
             withheld: None,
             expected: one_error(
-                Some("abc"),
                 "clientToken",
                 "Member must have length greater than or equal to 33",
             ),
         },
         Case {
-            case: "maxResults under its @range floor: a BOUND keeps the value half",
+            case: "maxResults under its @range floor: a BOUND states no value either",
             method: "POST",
             uri: ingestion_jobs_uri(library_arn),
             body: json!({ "maxResults": 0 }),
             withheld: None,
             expected: one_error(
-                Some("0"),
                 "maxResults",
                 "Member must have value greater than or equal to 1",
             ),
         },
         Case {
-            case: "maxResults over its @range ceiling: a BOUND keeps the value half",
+            case: "maxResults over its @range ceiling: a BOUND states no value either",
             method: "POST",
             uri: entities_uri(library_arn, "VOCABULARY"),
             body: json!({ "maxResults": 1001 }),
             withheld: None,
             expected: one_error(
-                Some("1001"),
                 "maxResults",
                 "Member must have value less than or equal to 1000",
             ),
@@ -377,13 +359,10 @@ fn cases(library_arn: &str) -> Vec<Case> {
 }
 
 /// RULE: a value outside a constraint its member declares is refused `400`
-/// `ValidationException` naming the member path and the requirement; a clause whose
-/// requirement IS the set of values the member admits (a `@pattern` expression, an
-/// enumerated type's value set) states NO value, whichever operation, member or binding
-/// carried it, while a clause whose requirement is a BOUND on the value keeps the value
-/// half.
+/// `ValidationException` naming the member path and the requirement and stating NO value —
+/// whichever operation, member, binding or constraint class carried it.
 #[tokio::test]
-async fn a_requirement_that_states_the_admissible_set_states_no_value() {
+async fn a_constraint_clause_states_the_requirement_and_no_value() {
     let router = emulator();
     let library_arn = live_library(&router, "constraint-rows").await;
     for row in cases(&library_arn) {
@@ -545,7 +524,6 @@ async fn every_admitted_entity_type_is_admitted_alike_and_the_rest_are_refused()
             );
             let message = string_at(&payload, "message", case);
             let expected = one_error(
-                None,
                 "entityType",
                 &format!("Member must satisfy enum value set: [{ENTITY_TYPE_SET}]"),
             );
@@ -779,7 +757,7 @@ async fn an_absent_required_member_is_named_at_the_path_the_model_traverses() {
             "case {case:?}: expected ValidationException, got {payload:?}"
         );
         let message = string_at(&payload, "message", case);
-        let expected = one_error(None, stated_at, MUST_NOT_BE_NULL);
+        let expected = one_error(stated_at, MUST_NOT_BE_NULL);
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"

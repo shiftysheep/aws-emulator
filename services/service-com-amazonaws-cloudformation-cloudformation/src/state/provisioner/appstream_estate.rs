@@ -255,6 +255,12 @@ struct Calls {
     /// the `Arn` attribute and the resource's physical id, because that is what this type's
     /// `Ref` returns.
     arn_member: Option<&'static str>,
+    /// The ARN the type publishes as an ATTRIBUTE ALONE, as the member a reported record
+    /// carries it in — for a type whose identity is the composite its declaration states, so
+    /// the ARN is a value the resource HAS rather than the handle it is addressed by, and whose
+    /// create answers no record for it to be read off ([`create_appstream_estate_resource`]
+    /// reads it back out of that service's own read instead).
+    read_arn_member: Option<&'static str>,
     /// The instants the type publishes, as `(member, attribute)` pairs.
     instant_attributes: &'static [(&'static str, &'static str)],
 }
@@ -307,6 +313,7 @@ const APP_BLOCK_CALLS: Calls = Calls {
         ("PackagingType", "PackagingType"),
     ],
     arn_member: Some("Arn"),
+    read_arn_member: None,
     instant_attributes: &[("CreatedTime", CREATED_TIME_ATTRIBUTE)],
 };
 
@@ -376,6 +383,7 @@ const APPLICATION_CALLS: Calls = Calls {
         ("WorkingDirectory", "WorkingDirectory"),
     ],
     arn_member: Some("Arn"),
+    read_arn_member: None,
     instant_attributes: &[("CreatedTime", CREATED_TIME_ATTRIBUTE)],
 };
 
@@ -417,6 +425,7 @@ const DIRECTORY_CONFIG_CALLS: Calls = Calls {
     },
     reported: &[(DIRECTORY_NAME, DIRECTORY_NAME)],
     arn_member: None,
+    read_arn_member: None,
     instant_attributes: &[],
 };
 
@@ -455,6 +464,7 @@ const ENTITLEMENT_CALLS: Calls = Calls {
         (STACK_NAME, STACK_NAME),
     ],
     arn_member: None,
+    read_arn_member: None,
     instant_attributes: &[
         ("CreatedTime", CREATED_TIME_ATTRIBUTE),
         ("LastModifiedTime", LAST_MODIFIED_TIME_ATTRIBUTE),
@@ -464,6 +474,13 @@ const ENTITLEMENT_CALLS: Calls = Calls {
 /// The USER: every property of the type is a member of `CreateUser` under the same name.
 /// Amazon AppStream 2.0 publishes no call that changes a pool identity, so the type has no
 /// update, and a user is read out of the pool its authentication type names.
+///
+/// A user IS the `(UserName, AuthenticationType)` identity its declaration states, so that
+/// pair is its physical id; the ARN the type publishes as its `Arn` attribute is a value the
+/// user HAS, and one only that service can produce. `CreateUser` answers no record at all, so
+/// the ARN is read back out of that service's own report of the user
+/// ([`Calls::read_arn_member`]) rather than off the create — which is what makes the attribute
+/// the SAME string `DescribeUsers` answers for that user.
 const USER_CALLS: Calls = Calls {
     create: "CreateUser",
     created_member: None,
@@ -495,6 +512,7 @@ const USER_CALLS: Calls = Calls {
         (USER_NAME, USER_NAME),
     ],
     arn_member: None,
+    read_arn_member: Some("Arn"),
     instant_attributes: &[],
 };
 
@@ -522,6 +540,7 @@ const APPLICATION_ENTITLEMENT_ASSOCIATION_CALLS: Calls = Calls {
     },
     reported: &[(APPLICATION_IDENTIFIER, APPLICATION_IDENTIFIER)],
     arn_member: None,
+    read_arn_member: None,
     instant_attributes: &[],
 };
 
@@ -559,6 +578,7 @@ const STACK_USER_ASSOCIATION_CALLS: Calls = Calls {
         (USER_NAME, USER_NAME),
     ],
     arn_member: None,
+    read_arn_member: None,
     instant_attributes: &[],
 };
 
@@ -628,7 +648,21 @@ pub(super) async fn create_appstream_estate_resource(
         .await
         .map_err(|refusal| entitlement_not_found_reported(refusal, resource_kind, &declared))?;
     refuse_batch_errors(resource_kind, &answered, calls.create)?;
-    created_resource(calls, &answered)
+    let mut created = created_resource(calls, &answered)?;
+    // The ARN of a type whose create answers no record is read back out of that service's own
+    // report of the resource, so the attribute the stack publishes IS the string that
+    // service's read answers rather than one computed here ([`Calls::read_arn_member`]). A
+    // resource that service does not report yet publishes no ARN rather than a made-up one.
+    if let Some(member) = calls.read_arn_member {
+        if let Some(arn) = reported_record(ctx, region, calls, resource)
+            .await?
+            .as_ref()
+            .and_then(|record| reported_text(record, member))
+        {
+            created.attributes.insert(ARN_ATTRIBUTE.to_string(), arn);
+        }
+    }
+    Ok(created)
 }
 
 /// Apply a changed declaration to the resource the stack created, through the `Update…` that
@@ -1071,7 +1105,7 @@ mod tests {
                 .iter()
                 .map(|(_, attribute)| *attribute)
                 .collect();
-            if calls.arn_member.is_some() {
+            if calls.arn_member.is_some() || calls.read_arn_member.is_some() {
                 expected.push(ARN_ATTRIBUTE);
             }
             expected.sort_unstable();

@@ -30,22 +30,25 @@ use super::*;
 /// features of this service are served at ([`super::TaskDefinitionRecord::requires_attributes`]
 /// derives a requirement for each of them), so an instance carries every version a revision of
 /// this service can ask of it.
-const AGENT_DOCKER_REMOTE_API_VERSIONS: [&str; 7] = [
+const AGENT_DOCKER_REMOTE_API_VERSIONS: [&str; 8] = [
     ATTRIBUTE_DOCKER_REMOTE_API_1_17,
     ATTRIBUTE_DOCKER_REMOTE_API_1_18,
     ATTRIBUTE_DOCKER_REMOTE_API_1_19,
     ATTRIBUTE_DOCKER_REMOTE_API_1_21,
     ATTRIBUTE_DOCKER_REMOTE_API_1_22,
     ATTRIBUTE_DOCKER_REMOTE_API_1_24,
+    ATTRIBUTE_DOCKER_REMOTE_API_1_25,
     ATTRIBUTE_DOCKER_REMOTE_API_1_29,
 ];
 
 /// The capabilities the agent publishes that are a feature of the AGENT itself rather than of a
 /// member of a modelled set: its task networking, the identities it serves to a task's
 /// containers and to its own pulls, the secret stores and the environment-file store it reads,
-/// the container it may run privileged, the probes and the startup ordering it runs, the
-/// restart policy it applies and the fault-injection requests it accepts.
-const AGENT_FEATURE_CAPABILITIES: [&str; 13] = [
+/// the file system it mounts for a task and the authorization it mounts one under, the GPU it
+/// shares between containers, the proxy it redirects a task's traffic through, the container it
+/// may run privileged, the probes and the startup ordering it runs, the restart policy it
+/// applies and the fault-injection requests it accepts.
+const AGENT_FEATURE_CAPABILITIES: [&str; 17] = [
     ATTRIBUTE_TASK_ENI,
     ATTRIBUTE_TASK_IAM_ROLE,
     ATTRIBUTE_ECR_AUTH,
@@ -56,6 +59,10 @@ const AGENT_FEATURE_CAPABILITIES: [&str; 13] = [
     ATTRIBUTE_SECRETS_ASM_LOG_DRIVER,
     ATTRIBUTE_SECRETS_SSM_LOG_DRIVER,
     ATTRIBUTE_ENV_FILES_S3,
+    ATTRIBUTE_EFS,
+    ATTRIBUTE_EFS_AUTH,
+    ATTRIBUTE_GPU_SHARING_MPS,
+    ATTRIBUTE_APP_MESH,
     ATTRIBUTE_PRIVILEGED_CONTAINER,
     ATTRIBUTE_CONTAINER_HEALTH_CHECK,
     ATTRIBUTE_CONTAINER_ORDERING,

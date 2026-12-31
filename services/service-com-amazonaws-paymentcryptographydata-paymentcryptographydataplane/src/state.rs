@@ -135,6 +135,22 @@ impl KeyModes {
     pub fn derive_key(&self) -> bool {
         self.derive_key || self.no_restrictions
     }
+
+    /// Whether the key carries the mode of use `mode` names, for an operation that
+    /// decided which mode it needs ([`MODE_ENCRYPT`] and the constants beside it).
+    ///
+    /// One reading for every operation here, so a mode named by one operation and the
+    /// same mode named by another are judged against the same field of the key.
+    #[must_use]
+    pub fn holds(&self, mode: &str) -> bool {
+        match mode {
+            MODE_ENCRYPT => self.encrypt(),
+            MODE_DECRYPT => self.decrypt(),
+            MODE_GENERATE => self.generate(),
+            MODE_VERIFY => self.verify(),
+            _ => self.derive_key(),
+        }
+    }
 }
 
 /// One key as an operation here uses it: what it reports about itself, and the
@@ -252,6 +268,16 @@ pub const MODE_ENCRYPT: &str = "Encrypt";
 
 /// The name of the mode an operation that DECRYPTS data needs.
 pub const MODE_DECRYPT: &str = "Decrypt";
+
+/// The name of the mode of use an operation that GENERATES a value needs: "The
+/// KeyModesOfUse should be set to Generate and Verify for a CVK encryption key"
+/// (`GenerateCardValidationData`'s own documentation), of which the generating half uses
+/// Generate.
+pub const MODE_GENERATE: &str = "Generate";
+
+/// The name of the mode an operation that VERIFIES a value needs — the other half of that
+/// same pair.
+pub const MODE_VERIFY: &str = "Verify";
 
 /// The name of the mode a key whose material is DERIVED FROM needs: "To encrypt using
 /// DUKPT, you must already have a BDK (Base Derivation Key) key in your account with
@@ -388,6 +414,12 @@ pub const KEY_USAGE_EMV_CONFIDENTIALITY: &str = "TR31_E1_EMV_MKEY_CONFIDENTIALIT
 /// the same shape: the IMK-SMI "used to authenticate the issuer script response"
 /// (`GenerateMacEmvPinChange$SecureMessagingIntegrityKeyIdentifier`).
 pub const KEY_USAGE_EMV_INTEGRITY: &str = "TR31_E2_EMV_MKEY_INTEGRITY";
+
+/// The `KeyUsage` the EMV issuer master key for every OTHER card computation carries, from
+/// the same modelled `KeyUsage`: the IMK a card's own key is derived from for the values the
+/// card computes per transaction (dCVV/CVC3), which is neither an application cryptogram
+/// key nor one of the secure messaging keys.
+pub const KEY_USAGE_EMV_OTHER: &str = "TR31_E6_EMV_MKEY_OTHER";
 
 /// The `KeyUsage` a PIN encryption key carries, from the same modelled `KeyUsage`: the
 /// TR-31 PIN encryption key, which is the PEK the PIN data operations encrypt and read

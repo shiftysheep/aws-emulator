@@ -211,15 +211,8 @@ fn unavailable(why: &str) -> ListBillingViewSegmentsError {
 /// point of another sequence and names nothing in this one. The token format and
 /// this wording live in `crate::state`, shared with every other paginated read.
 fn unusable_page_token() -> ListBillingViewSegmentsError {
-    ListBillingViewSegmentsErrorModeled::ValidationException(ValidationException {
-        message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
-        reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: "nextToken".to_string(),
-            message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
-        }]),
-    })
-    .into()
+    ListBillingViewSegmentsErrorModeled::ValidationException(crate::state::unusable_page_token())
+        .into()
 }
 
 /// What the two members that choose the sequence this read walks name, in the

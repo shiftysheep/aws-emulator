@@ -312,14 +312,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let dry_run = input.dry_run.unwrap_or(false);
         let region = crate::state::request_region(&ctx.parts().headers);
 
-        // THE INPUT CONSTRAINTS FIRST, before the domain is resolved: a log type
-        // outside the modelled `LogType` set, a suspension window the documented
-        // maximum cannot hold, or an access-policy document past the documented
-        // maximum size.
+        // THE INPUT CONSTRAINTS FIRST, before the domain is resolved: a Cognito
+        // role ARN that is not an IAM role ARN, a log type outside the modelled
+        // `LogType` set, a suspension window the documented maximum cannot hold,
+        // or an access-policy document past the documented maximum size.
         let refusal = input
-            .log_publishing_options
+            .cognito_options
             .as_ref()
-            .and_then(crate::state::log_publishing_options_refusal)
+            .and_then(crate::state::cognito_options_refusal)
+            .or_else(|| {
+                input
+                    .log_publishing_options
+                    .as_ref()
+                    .and_then(crate::state::log_publishing_options_refusal)
+            })
             .or_else(|| {
                 input
                     .automated_snapshot_pause_options

@@ -27,7 +27,11 @@
 //!   denies a network id" below); the operations whose path label is a resource ID are
 //!   served through a [`resolved_id_label::ResolvedIdLabel`], because this API turns such a
 //!   label down itself rather than at the model's constraint boundary (see "Why this file
-//!   refuses an id label" below); and the answers of `GetBot`, `GetSecurityGroup` and
+//!   refuses an id label" below); every operation that carries a request BODY is served
+//!   behind that operation's [`request_body_door::RequestBodyDoor`], because this API
+//!   validates a body against the model at a layer ahead of its own errors (see "Why this
+//!   file turns a body down" below); and the answers of the two operations that name one
+//!   bot, of `GetSecurityGroup` and of
 //!   `ListTagsForResource` are finished so that the refusal each states for the resource it
 //!   cannot report names no error shape on this API's wire — the security-group one as the
 //!   bare sentence it serves (see "Why some refusals name no error shape" below).
@@ -83,12 +87,25 @@
 //! rule and fronts every operation whose path label is such an id; everything it does not
 //! take over is the framework's walk and the handler's answer, unchanged.
 //!
+//! ## Why this file turns a body down
+//!
+//! `override_operation`'s fifth half. This API validates a request's JSON BODY against the
+//! operation's modelled input at a layer AHEAD of the code that owns its modelled errors, and
+//! turns it down there — one status, one error code no model declares and one fixed sentence,
+//! naming neither the member nor the value — while a value bound to the request URI stays the
+//! service's own refusal. Which half a violated member belongs to is read off THAT operation's
+//! input schema, so it cannot be decided in `override_refusal`, which is handed the violations
+//! alone. [`request_body_door`] states that wire form, over the shared rule in
+//! `service_common::front_door`, and every operation of this API that binds a member to its
+//! body is served behind one.
+//!
 //! ## Why some refusals name no error shape
 //!
 //! `override_operation`'s fourth half. This API names the error shape of most of what it
 //! refuses — a network read of a deleted network is a typed `ForbiddenError`, a refused
-//! member a typed `ValidationError` — but not the refusal a bot read states for a bot it
-//! cannot report, nor the one a security-group read states for a group it cannot report:
+//! member a typed `ValidationError` — but not the refusal the operations that name one bot
+//! state for a bot they cannot report, nor the one a security-group read states for a group it
+//! cannot report:
 //! those carry the status and
 //! the sentence alone, so a client classifies them by status. [`untyped_refusal`] states that
 //! wire form, [`untyped_bot_refusal`] and [`untyped_security_group_refusal`] state the status
@@ -105,6 +122,8 @@ pub mod finished_answer;
 pub mod network_ownership;
 
 pub mod resolved_id_label;
+
+pub mod request_body_door;
 
 pub mod response_envelope;
 
@@ -125,8 +144,10 @@ pub mod untyped_tag_refusal;
 pub mod types_local;
 
 use response_envelope::ResponseEnvelopeOperation;
+use request_body_door::RequestBodyDoor;
 use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, Operation, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Operation, OperationRoutingTable, Refusal,
+    Refused, Service,
 };
 use std::sync::Arc;
 
@@ -161,16 +182,19 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
         finished_answer::FinishedOperation,
     >,
     /// The id-label refusal for `UpdateBot`, whose `botId` label is the same id under the
-    /// same rule; its own answers carry this service's envelope and nothing else.
+    /// same rule; its own answers carry this service's envelope and nothing else, and what it
+    /// does not take over reaches that operation's request-body door, since an update carries
+    /// a body as well as the label.
     update_bot: resolved_id_label::ResolvedIdLabel<
         crate::ops::update_bot::UpdateBot<Eng>,
-        ResponseEnvelopeOperation,
+        RequestBodyDoor,
     >,
     /// The id-label refusal for `DeleteBot`, the third operation addressing a bot by that
-    /// label.
+    /// label — and, like the read, the refusal it states for a bot it cannot report names no
+    /// error shape, so its answers are finished the same way.
     delete_bot: resolved_id_label::ResolvedIdLabel<
         crate::ops::delete_bot::DeleteBot<Eng>,
-        ResponseEnvelopeOperation,
+        finished_answer::FinishedOperation,
     >,
     /// The id-label refusal for `GetUser`, whose `userId` label is the same kind of id, with
     /// the sentence the user resource states.
@@ -184,20 +208,108 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
         ResponseEnvelopeOperation,
     >,
     /// The id-label refusal for `BatchResetDevicesForUser`, the third operation addressing a
-    /// user by that label.
+    /// user by that label, in front of that operation's own request-body door.
     batch_reset_devices_for_user: resolved_id_label::ResolvedIdLabel<
         crate::ops::batch_reset_devices_for_user::BatchResetDevicesForUser<Eng>,
-        ResponseEnvelopeOperation,
+        RequestBodyDoor,
     >,
     /// The untyped answer for `GetSecurityGroup`, built the same way and for the same
     /// reason, at the status that read's own refusal travels at (see
     /// [`untyped_security_group_refusal`]) — and served as the bare SENTENCE that one refusal
     /// carries on the wire rather than as a JSON document (see [`sentence_body`]).
     get_security_group: finished_answer::FinishedOperation,
+    /// The request-body door of every operation that binds a member to its BODY, keyed by the
+    /// routing key the protocol resolves — the layer in front of this API's own errors (see
+    /// [`request_body_door`]). Each door delegates to the same envelope wrapper every other
+    /// request is served through, so it holds no second operation and no second store.
+    body_doors: OperationRoutingTable,
 }
 
-/// How `GetBot`'s answers are finished: the one refusal it states for a bot it cannot report
-/// names no error shape ([`untyped_bot_refusal`]), and then every answer carries this
+/// Put `Op`'s request-body door into `doors`, under that operation's modelled name.
+///
+/// One line per operation, so which operations are served behind the door is a LIST at the
+/// one place that states it ([`body_doors`]) rather than a field per operation.
+fn serve_behind_the_body_door<Op: Operation>(doors: &mut OperationRoutingTable) {
+    doors.add_operation(
+        Op::NAME,
+        Box::new(RequestBodyDoor::serving::<Op>(
+            Box::new(ResponseEnvelopeOperation::new()),
+            response_envelope::enveloped,
+        )),
+    );
+}
+
+/// The request-body door of every operation of this API that carries a body.
+///
+/// The layer is the SERVICE's, not one operation's, so every operation whose input binds a
+/// member to the body is served behind it — a door in front of an operation whose body the
+/// model constrains in no way never has anything to refuse. The operations left out bind
+/// every member they take to the request URI (a `@httpLabel`, a `@httpQuery`), which is the
+/// half this layer does not judge.
+fn body_doors<Eng: Send + Sync + 'static>() -> OperationRoutingTable {
+    let mut doors = OperationRoutingTable::new();
+    serve_behind_the_body_door::<crate::ops::batch_create_user::BatchCreateUser<Eng>>(&mut doors);
+    serve_behind_the_body_door::<crate::ops::batch_delete_user::BatchDeleteUser<Eng>>(&mut doors);
+    serve_behind_the_body_door::<crate::ops::batch_lookup_user_uname::BatchLookupUserUname<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<crate::ops::batch_reinvite_user::BatchReinviteUser<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<
+        crate::ops::batch_toggle_user_suspend_status::BatchToggleUserSuspendStatus<Eng>,
+    >(&mut doors);
+    serve_behind_the_body_door::<crate::ops::create_bot::CreateBot<Eng>>(&mut doors);
+    serve_behind_the_body_door::<crate::ops::create_data_retention_bot::CreateDataRetentionBot<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<
+        crate::ops::create_data_retention_bot_challenge::CreateDataRetentionBotChallenge<Eng>,
+    >(&mut doors);
+    serve_behind_the_body_door::<crate::ops::create_network::CreateNetwork<Eng>>(&mut doors);
+    serve_behind_the_body_door::<crate::ops::create_security_group::CreateSecurityGroup<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<
+        crate::ops::put_serverless_data_retention_resources::PutServerlessDataRetentionResources<Eng>,
+    >(&mut doors);
+    serve_behind_the_body_door::<crate::ops::register_oidc_config::RegisterOidcConfig<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<crate::ops::register_oidc_config_test::RegisterOidcConfigTest<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<crate::ops::register_opentdf_config::RegisterOpentdfConfig<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<
+        crate::ops::register_serverless_data_retention_portfolio::RegisterServerlessDataRetentionPortfolio<Eng>,
+    >(&mut doors);
+    serve_behind_the_body_door::<
+        crate::ops::start_serverless_data_retention_bot_device::StartServerlessDataRetentionBotDevice<Eng>,
+    >(&mut doors);
+    serve_behind_the_body_door::<
+        crate::ops::stop_data_retention_bot_device::StopDataRetentionBotDevice<Eng>,
+    >(&mut doors);
+    serve_behind_the_body_door::<crate::ops::tag_resource::TagResource<Eng>>(&mut doors);
+    serve_behind_the_body_door::<crate::ops::update_data_retention::UpdateDataRetention<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<crate::ops::update_guest_user::UpdateGuestUser<Eng>>(&mut doors);
+    serve_behind_the_body_door::<crate::ops::update_network::UpdateNetwork<Eng>>(&mut doors);
+    serve_behind_the_body_door::<crate::ops::update_network_settings::UpdateNetworkSettings<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<crate::ops::update_security_group::UpdateSecurityGroup<Eng>>(
+        &mut doors,
+    );
+    serve_behind_the_body_door::<crate::ops::update_user::UpdateUser<Eng>>(&mut doors);
+    doors
+}
+
+/// How the answers of the two operations that name ONE bot are finished: the refusal each
+/// states for a bot it cannot report names no error shape
+/// ([`untyped_bot_refusal`]), and then every answer carries this
 /// service's response envelope — in that order, because the envelope's entity tag is a
 /// function of the bytes the client receives.
 fn finished_bot_read(
@@ -246,16 +358,21 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 finished_bot_read,
             ),
             update_bot: resolved_id_label::ResolvedIdLabel::new(
-                ResponseEnvelopeOperation::new(),
+                RequestBodyDoor::serving::<crate::ops::update_bot::UpdateBot<
+                    ::engine::InMemoryEngine,
+                >>(
+                    Box::new(ResponseEnvelopeOperation::new()),
+                    response_envelope::enveloped,
+                ),
                 BOT_ID_LABEL,
                 crate::state::BOT_GONE_MESSAGE,
                 response_envelope::enveloped,
             ),
             delete_bot: resolved_id_label::ResolvedIdLabel::new(
-                ResponseEnvelopeOperation::new(),
+                finished_answer::FinishedOperation::new(finished_bot_read),
                 BOT_ID_LABEL,
                 crate::state::BOT_GONE_MESSAGE,
-                response_envelope::enveloped,
+                finished_bot_read,
             ),
             get_user: resolved_id_label::ResolvedIdLabel::new(
                 ResponseEnvelopeOperation::new(),
@@ -270,7 +387,14 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 response_envelope::enveloped,
             ),
             batch_reset_devices_for_user: resolved_id_label::ResolvedIdLabel::new(
-                ResponseEnvelopeOperation::new(),
+                RequestBodyDoor::serving::<
+                    crate::ops::batch_reset_devices_for_user::BatchResetDevicesForUser<
+                        ::engine::InMemoryEngine,
+                    >,
+                >(
+                    Box::new(ResponseEnvelopeOperation::new()),
+                    response_envelope::enveloped,
+                ),
                 USER_ID_LABEL,
                 crate::state::USER_GONE_MESSAGE,
                 response_envelope::enveloped,
@@ -278,6 +402,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
             get_security_group: finished_answer::FinishedOperation::new(
                 finished_security_group_read,
             ),
+            body_doors: body_doors::<::engine::InMemoryEngine>(),
         }
     }
 }
@@ -356,6 +481,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // either — and that one refusal is served as the bare sentence it carries.
         if key == <crate::ops::get_security_group::GetSecurityGroup<Eng> as Operation>::NAME {
             return Some(&self.get_security_group as _);
+        }
+        // Every operation that carries a request BODY is served behind this API's
+        // request-body layer, which turns down a body the model does not accept before the
+        // service's own errors are reached (see [`request_body_door`]); a body the model
+        // accepts reaches the same envelope wrapper every other request does.
+        if let Some(door) = self.body_doors.get(key) {
+            return Some(door);
         }
         Some(&self.envelope as _)
     }

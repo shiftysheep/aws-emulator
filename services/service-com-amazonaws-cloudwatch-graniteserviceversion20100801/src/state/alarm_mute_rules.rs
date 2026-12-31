@@ -172,11 +172,23 @@ impl StoredAlarmMuteRule {
 ///   `StartDate` ("the date and time after which the mute rule takes effect",
 ///   `PutAlarmMuteRuleInput$StartDate`) and stays open for the schedule's `Duration` ("the length
 ///   of time that alarms remain muted when the schedule activates", `Schedule$Duration`). The
-///   FIRST window to open after `now - Duration` is the only one that can hold `now`, since every
-///   earlier one has closed: it holds `now` when it opens at or before it (ACTIVE) and is still to
-///   come when it opens after it (SCHEDULED);
+///   FIRST window still able to hold `now` is the only one that can: it holds `now` when it opens
+///   at or before it (ACTIVE) and is still to come when it opens after it (SCHEDULED);
 /// * a schedule with no window left to open at all — a one-time window already closed — can never
 ///   make the rule active again, which is the same statement EXPIRED makes: EXPIRED.
+///
+/// The two bounds that pick that first window are the rule's own boundary instants, and they are
+/// not the same KIND of bound, because the window a rule books runs from the instant it takes
+/// effect to the instant it is no longer evaluated and neither end of it is cut short:
+///
+/// * a window that opened a whole `Duration` ago has CLOSED, so the search is for one opening
+///   strictly after `now - Duration`;
+/// * a window opening at exactly the instant the rule takes effect is the FIRST window of the
+///   rule, so `StartDate` bounds the search inclusively — the same instant the expiry comparison
+///   above treats as belonging to the expired side of its own boundary, read at the opening end
+///   as belonging to the open side. Minute-aligned boundaries are the only ones a write accepts
+///   ([`alarm_mute_rule_precision_error`]) and a schedule states its instants at the minute too,
+///   so a window opening exactly at `StartDate` is the ordinary case rather than an edge of it.
 ///
 /// A configuration whose schedule this cannot read names no window, and so no window holding
 /// `now`: it reports SCHEDULED, the status of a rule that is not muting anything. A write is
@@ -204,8 +216,15 @@ pub fn alarm_mute_rule_status(configuration: &GetAlarmMuteRuleOutput, now: f64) 
         .start_date
         .as_ref()
         .map_or(f64::NEG_INFINITY, super::from_timestamp);
-    let floor = (now - windows.duration_secs).max(takes_effect_at);
-    match windows.opens_after(floor) {
+    let closed_by_now = now - windows.duration_secs;
+    let opens = if takes_effect_at > closed_by_now {
+        // The rule took effect less than one window ago (or has yet to), so what bounds the
+        // search is its own `StartDate`, and the window opening at that very instant opens.
+        windows.opens_at_or_after(takes_effect_at)
+    } else {
+        windows.opens_after(closed_by_now)
+    };
+    match opens {
         Some(opens_at) if opens_at <= now => ALARM_MUTE_RULE_ACTIVE,
         Some(_) => ALARM_MUTE_RULE_SCHEDULED,
         None => ALARM_MUTE_RULE_EXPIRED,
@@ -558,16 +577,39 @@ impl MuteWindows {
     /// The first instant strictly after `after` (epoch seconds) at which one of these windows
     /// opens, or `None` when none ever opens again.
     fn opens_after(&self, after: f64) -> Option<f64> {
-        let after = instant(after)?.with_timezone(&self.timezone);
+        self.first_opening(after, false)
+    }
+
+    /// The first instant NOT BEFORE `from` (epoch seconds) at which one of these windows opens, or
+    /// `None` when none ever opens again — `from` itself included, for a bound the window opening
+    /// at that instant belongs to.
+    fn opens_at_or_after(&self, from: f64) -> Option<f64> {
+        self.first_opening(from, true)
+    }
+
+    /// The first instant at which one of these windows opens inside the span `from` bounds,
+    /// `including` that instant itself or not.
+    fn first_opening(&self, from: f64, including: bool) -> Option<f64> {
+        let from = instant(from)?.with_timezone(&self.timezone);
         let opens_at = match &self.form {
             ScheduleForm::Once(local) => {
                 // The expression names a local wall-clock instant; the zone turns it into the
                 // moment it happens at. A local instant its zone skips (the spring-forward gap)
                 // is a moment that never happens, so the window never opens.
                 let opens_at = self.timezone.from_local_datetime(local).earliest()?;
-                (opens_at > after).then_some(opens_at)?
+                (opens_at > from || (including && opens_at == from)).then_some(opens_at)?
             }
-            ScheduleForm::Recurring(schedule) => schedule.after(&after).next()?,
+            // The shared cron grammar walks the instants STRICTLY after the one it is given, so a
+            // bound its own instant belongs to is asked for from just before it. A window of this
+            // form opens on the minute ([`CRON_SECONDS_FIELD`]), so nothing lies in between.
+            ScheduleForm::Recurring(schedule) => {
+                let from = if including {
+                    from - ::chrono::TimeDelta::nanoseconds(1)
+                } else {
+                    from
+                };
+                schedule.after(&from).next()?
+            }
         };
         Some(epoch_secs(&opens_at))
     }

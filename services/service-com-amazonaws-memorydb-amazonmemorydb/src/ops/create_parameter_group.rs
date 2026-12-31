@@ -195,6 +195,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // And the COUNT the request would leave on the group: the per-resource tag quota
+        // is this service's rather than the model's, so it is enforced here, before
+        // anything is created.
+        if let Some(message) = crate::state::created_tags_quota_rejection(input.tags.as_ref()) {
+            return Err(
+                CreateParameterGroupErrorModeled::TagQuotaPerResourceExceeded(
+                    TagQuotaPerResourceExceeded {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
         let parameter_group_name = crate::state::fold_name(&input.parameter_group_name);
         // `Family` decides which engine defaults the group carries, so it is resolved
         // against the one catalog the service publishes them from: a family no published

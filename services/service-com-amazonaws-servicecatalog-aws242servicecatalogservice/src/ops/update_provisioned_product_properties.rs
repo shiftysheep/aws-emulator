@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateProvisionedProductProperties
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateProvisionedProductProperties`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateProvisionedProductProperties::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +154,211 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateProvisionedProductProperties` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateProvisionedProductPropertiesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateProvisionedProductProperties"))
+        let _ = ctx;
+        // The one constraint class of `ProvisionedProductProperties` no walk ahead of a
+        // handler reports: a KEY outside the set `PropertyKey` declares, which that walk
+        // treats as a path segment rather than as a constrained leaf, so it is applied here
+        // before anything is read or written — in the one place this service words that
+        // clause (`crate::service::property_map`). Every other constraint of this map — its
+        // own `@length`, and the `@length` its value shape declares — is refused before this
+        // handler runs.
+        if let Some(refusal) =
+            crate::service::property_map::property_key_refusal(&input.provisioned_product_properties)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let now = std::time::SystemTime::now();
+        let mut state = state.lock();
+
+        // A provisioned product whose termination the clock has settled stopped existing at
+        // that instant, so those entries are dropped before anything is resolved.
+        state.forget_terminated_provisioned_products(now);
+
+        // `IdempotencyToken` is `@idempotencyToken`: "the idempotency token that uniquely
+        // identifies the provisioning product update request", so a repeat of THIS request
+        // answers the record it already opened rather than setting the properties a second
+        // time, while the same token spent on other parameters identifies a different
+        // request and is refused as a bad parameter
+        // (`crate::state::TOKEN_PARAMETER_MISMATCH`).
+        let fingerprint = crate::state::request_fingerprint(&[
+            ("ProvisionedProductId", &input.provisioned_product_id),
+            (
+                "ProvisionedProductProperties",
+                &crate::state::rendered_map(
+                    input
+                        .provisioned_product_properties
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                ),
+            ),
+            (
+                "AcceptLanguage",
+                input.accept_language.as_deref().unwrap_or_default(),
+            ),
+        ]);
+        match state.replayed_provisioned_product_properties(
+            &input.idempotency_token,
+            &fingerprint,
+            now,
+        ) {
+            crate::state::TokenedCreate::Replayed(record) => {
+                let record_id = record.id.clone();
+                let provisioned_product_id = record.provisioned_product_id.clone();
+                let status = record.status(now).to_string();
+                let properties = state
+                    .provisioned_product(&provisioned_product_id, now)
+                    .map(|provisioned| provisioned.properties.clone())
+                    .unwrap_or_default();
+                return Ok(answered(
+                    provisioned_product_id,
+                    properties,
+                    record_id,
+                    status,
+                ));
+            }
+            crate::state::TokenedCreate::Mismatched => {
+                return Err(invalid_parameters(
+                    crate::state::TOKEN_PARAMETER_MISMATCH.to_string(),
+                ))
+            }
+            crate::state::TokenedCreate::Fresh => {}
+        }
+
+        // The provisioned product the properties are set on, addressed by id alone. One that
+        // resolves to nothing — never provisioned, or terminated — is refused as the modelled
+        // not-found, worded the way every read of a provisioned product words it
+        // (`crate::state::not_found_message`).
+        let Some(provisioned) = state.provisioned_product(&input.provisioned_product_id, now)
+        else {
+            return Err(
+                UpdateProvisionedProductPropertiesErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::not_found_message(
+                            crate::state::KIND_PROVISIONED_PRODUCT,
+                            &input.provisioned_product_id,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // What the record of this update carries about the provisioned product it is about,
+        // read before the store is written to. The modelled `ProvisionedProductProperties`
+        // bounds — the map's 1..100 and each value's 0..1024 — are already enforced by the
+        // time this handler runs.
+        let provisioned_product_id = provisioned.id.clone();
+        let provisioned_product_name = provisioned.name.clone();
+        let provisioned_product_type = provisioned.r#type.clone();
+        let product_id = provisioned.product_id.clone();
+        let provisioning_artifact_id = provisioned.provisioning_artifact_id.clone();
+        let path_id = provisioned.path_id.clone();
+        let tags = provisioned.tags.clone();
+        // The Region the provisioned product's launch was performed in, and the deployment
+        // it stands on: this update deploys nothing, so the record of it reports the
+        // deployment the provisioned product is governed through, which is what the request
+        // was performed on.
+        let region = provisioned.region.clone();
+        let deployment = provisioned.deployment();
+        let record = crate::state::Record {
+            id: state.next_record_id(),
+            // "Requests updates to the properties of the specified provisioned product": the
+            // operation this record is the record of changes that provisioned product, which
+            // is the modelled type for a request that modifies one
+            // (`smithy_query query="doc" shape="RecordDetail" member="RecordType"`:
+            // PROVISION_PRODUCT | UPDATE_PROVISIONED_PRODUCT |
+            // TERMINATE_PROVISIONED_PRODUCT).
+            record_type: crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT.to_string(),
+            provisioned_product_id: provisioned_product_id.clone(),
+            provisioned_product_name,
+            provisioned_product_type,
+            product_id,
+            provisioning_artifact_id,
+            path_id,
+            region,
+            deployment,
+            created_time: now,
+            // This update changes what Service Catalog itself holds about the provisioned
+            // product — who owns it, which role its launches assume — and deploys nothing, so
+            // there is no deployment for the clock to owe the completion of: the operation is
+            // complete at the instant it is accepted, which is why the response reports a
+            // terminal `Status`.
+            completed_at: now,
+            // The record's `RecordTags` are the tags of the provisioned product this request
+            // operates on, which is what it carries into its history.
+            tags,
+            // This update provisions nothing, so there is no launch graph for the record to
+            // report.
+            launch_graph: None,
+            // Nothing can have failed: the properties are set in this store, under the lock
+            // this request holds, and no other service is asked for anything.
+            failure: None,
+            // This record is the record of a PROPERTY UPDATE; no self-service action was
+            // executed.
+            service_action: None,
+        };
+        let record_id = record.id.clone();
+        let status = record.status(now).to_string();
+        state.remember_record(record);
+
+        // "A map that contains the provisioned product properties to be updated": the request
+        // UPDATES the properties it names and leaves every other one as it was, so the entries
+        // are merged into what the provisioned product already carries rather than replacing
+        // it.
+        let properties = match state.provisioned_products.get_mut(&provisioned_product_id) {
+            Some(provisioned) => {
+                provisioned.record_ids.push(record_id.clone());
+                provisioned
+                    .properties
+                    .extend(input.provisioned_product_properties.clone());
+                provisioned.properties.clone()
+            }
+            None => std::collections::BTreeMap::new(),
+        };
+        state.remember_provisioned_product_properties_token(
+            input.idempotency_token,
+            record_id.clone(),
+            fingerprint,
+        );
+
+        Ok(answered(
+            provisioned_product_id,
+            properties,
+            record_id,
+            status,
+        ))
     }
+}
+
+/// This operation's response: the provisioned product the properties were set on, the
+/// properties it carries, the record of the update and that record's status.
+///
+/// Every member comes from stored state, so the answer to the request and the answer to a
+/// repeat of it report the same values.
+fn answered(
+    provisioned_product_id: String,
+    properties: std::collections::BTreeMap<String, String>,
+    record_id: String,
+    status: String,
+) -> UpdateProvisionedProductPropertiesOutput {
+    UpdateProvisionedProductPropertiesOutput {
+        provisioned_product_id: Some(provisioned_product_id),
+        provisioned_product_properties: Some(properties.into_iter().collect()),
+        record_id: Some(record_id),
+        status: Some(status),
+    }
+}
+
+/// This operation's refusal of a parameter it cannot act on — an idempotency token already
+/// spent on a request with other parameters.
+fn invalid_parameters(message: String) -> UpdateProvisionedProductPropertiesError {
+    UpdateProvisionedProductPropertiesErrorModeled::InvalidParametersException(
+        InvalidParametersException {
+            message: Some(message),
+        },
+    )
+    .into()
 }

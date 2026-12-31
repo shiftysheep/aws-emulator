@@ -1200,6 +1200,20 @@ pub const MAX_DEFAULT_RETENTION_DAYS: i32 =
 pub const DEFAULT_RETENTION_PERIOD_NOT_POSITIVE_MESSAGE: &str =
     "Default retention period must be a positive integer value.";
 
+/// The `<Message>` S3 refuses a `DefaultRetention` container that configures NOTHING with —
+/// fixed text, with no variable part.
+///
+/// "You can specify: a default retention period, by using `Days` or `Years` … a default event
+/// hold duration, by using `DefaultEventHold` … You can set one or both"
+/// (`ObjectLockRule$DefaultRetention`): a container naming neither names no setting to put the
+/// bucket in. Every element it does carry is one the published schema declares, in the shape it
+/// declares — so the DOCUMENT validates and what cannot be carried out is the combination of
+/// values in it, which is why this goes out with [`INVALID_REQUEST_CODE`] rather than
+/// [`MALFORMED_XML_CODE`]. The sentence names the two settings one of which has to be there and
+/// nothing of the request.
+pub const DEFAULT_RETENTION_WITHOUT_A_SETTING_MESSAGE: &str =
+    "DefaultRetention must specify a fixed retention (Days or Years) or a DefaultEventHold.";
+
 /// The PERIOD a bucket's default Object Lock retention runs for.
 ///
 /// "The DefaultRetention period can be either Days or Years but you must select one. You

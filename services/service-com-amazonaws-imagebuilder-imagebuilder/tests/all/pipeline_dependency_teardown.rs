@@ -211,15 +211,15 @@ fn resource_dependency_message(arn: &str) -> String {
     )
 }
 
-/// The missing-resource sentence a CONFIGURATION's own read carries: the
-/// ARN the request named, quoted — which the infrastructure family's own delete words the same
+/// The missing-resource sentence the INFRASTRUCTURE configuration's own read carries: the
+/// ARN the request named, quoted — which that family's own delete words the same
 /// way.
 fn configuration_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
 /// The missing-resource sentence that names the kind the ARN identifies — what every lookup of
-/// a recipe carries, and what the distribution configuration's own delete carries.
+/// a recipe carries, and what the distribution configuration's own read and delete carry.
 fn required_resource_message(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }

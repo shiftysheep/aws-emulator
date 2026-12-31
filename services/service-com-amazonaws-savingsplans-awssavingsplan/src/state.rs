@@ -50,6 +50,17 @@ pub const PROPERTY_INSTANCE_FAMILY: &str = "instanceFamily";
 /// See [`PROPERTY_INSTANCE_FAMILY`].
 pub const PROPERTY_REGION: &str = "region";
 
+/// The `SavingsPlansFilterName` naming the EC2 instance family a plan's
+/// commitment is scoped to, as the rest of the API spells that attribute.
+pub const EC2_INSTANCE_FAMILY_FILTER: &str = "ec2-instance-family";
+
+/// The `SavingsPlansFilterName` the plan search accepts as an ALIAS of
+/// [`EC2_INSTANCE_FAMILY_FILTER`]: both resolve to the same plan attribute in
+/// [`SavingsPlanRecord::matches_filter`], so the two names narrow identically and
+/// the set the search ADVERTISES names that attribute once, by the spelling
+/// above.
+pub const ALIASED_FILTER_NAME: &str = "instance-family";
+
 /// The ARN namespace and sigv4 signing name of this service, as the model's
 /// `aws.api#service` trait gives them.
 pub const SERVICE_NAMESPACE: &str = "savingsplans";
@@ -2233,7 +2244,7 @@ impl SavingsPlanRecord {
         // held as "0.1" and one spelled with an offset matches the same moment.
         let (field, kind): (Option<String>, FilterKind) = match name {
             "region" => (self.region.clone(), FilterKind::Text),
-            "ec2-instance-family" | "instance-family" => {
+            EC2_INSTANCE_FAMILY_FILTER | ALIASED_FILTER_NAME => {
                 (self.ec2_instance_family.clone(), FilterKind::Text)
             }
             "commitment" => (

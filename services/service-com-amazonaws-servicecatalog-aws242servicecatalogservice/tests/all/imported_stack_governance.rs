@@ -54,6 +54,14 @@ const RECORD_TYPE_IMPORT: &str = "IMPORT_AS_PROVISIONED_PRODUCT";
 /// is answered in (`smithy_query query="shape" shape="RecordStatus"`).
 const RECORD_STATUS_CREATED: &str = "CREATED";
 
+/// `RecordStatus`'s terminal value for an operation that was carried out, which the clock
+/// owes once the operation falls due.
+const RECORD_STATUS_SUCCEEDED: &str = "SUCCEEDED";
+
+/// The `Description` Service Catalog reports the adopted stack's own entry with, which is
+/// the service's own fixed text rather than anything a template declares.
+const STACK_ARN_OUTPUT_DESCRIPTION: &str = "The ARN of the launched Cloudformation Stack";
+
 /// `ProvisionedProductStatus`'s stable value, which the clock owes once the import settles.
 const AVAILABLE: &str = "AVAILABLE";
 
@@ -927,6 +935,249 @@ async fn a_resource_already_governed_is_refused_about_the_resource_the_request_n
             !message(&refused).contains(&provisioned_product_id),
             "case {case:?} row {row}: expected the refusal to name no provisioned product of \
              this service's own, got {refused}"
+        );
+    }
+}
+
+/// The record of an import reports the stack it ADOPTED as that request's output, and
+/// keeps reporting it once the provisioned product and the stack are gone: what a request
+/// produced is what it did to the DEPLOYMENT it was performed on, which the record itself
+/// holds — the stack under [`STACK_ARN_OUTPUT`], described by
+/// [`STACK_ARN_OUTPUT_DESCRIPTION`], ahead of the outputs the stack's own template
+/// declares. The record of the TERMINATION of that provisioned product reports the same
+/// deployment, which is what that request was performed on.
+#[tokio::test]
+async fn the_record_of_an_import_reports_the_adopted_stack_as_its_output() {
+    // Rows differ along how the request NAMES the stack (by the name CloudFormation holds
+    // it under, by the id it minted for it) and along how many outputs that stack's own
+    // template declares (none, one, two), so neither the entry nor its position is read
+    // off one shape of stack.
+    let rows: [(&str, bool, &[&str]); 3] = [
+        ("named by its stack name, no template output", true, &[]),
+        (
+            "named by its stack id, one template output",
+            false,
+            &["sim-import-record-one"],
+        ),
+        (
+            "named by its stack name, two template outputs",
+            true,
+            &["sim-import-record-two", "/sim/import/record-nested"],
+        ),
+    ];
+
+    for (row, (case, by_name, parameters)) in rows.iter().enumerate() {
+        let case = *case;
+        let label = format!("sc-import-record-{row}");
+        let router = emulator_with_automation_and_launch_services();
+        create_template_bucket(&router).await;
+
+        let template = template_with(case, parameters);
+        stage_template(&router, &label, &template).await;
+        let product_id = create_product_with_info(
+            &router,
+            &label,
+            CFN_PRODUCT,
+            &json!({"LoadTemplateFromURL": staged_template_url(&label)}),
+            &format!("{label}-product"),
+        )
+        .await;
+        let artifact_id = first_provisioning_artifact_id(&router, &product_id).await;
+        let portfolio_id =
+            create_portfolio(&router, &label, "acme", &[], &format!("{label}-pf")).await;
+        seed_launch_path(&router, &product_id, &portfolio_id).await;
+
+        let stack_name = format!("{label}-stack");
+        let stack_id = create_stack(&router, case, &stack_name, &template).await;
+        let physical_id = match by_name {
+            true => stack_name.clone(),
+            false => stack_id.clone(),
+        };
+        let (status, imported) = call(
+            &router,
+            "ImportAsProvisionedProduct",
+            &json!({
+                "ProductId": product_id,
+                "ProvisioningArtifactId": artifact_id,
+                "ProvisionedProductName": label,
+                "PhysicalId": physical_id,
+                "IdempotencyToken": format!("{label}-import"),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the import of {physical_id} to be accepted, got {status} \
+             with {imported}"
+        );
+        let record_id = imported["RecordDetail"]["RecordId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no RecordId in {imported}"))
+            .to_string();
+
+        // The import's completion is owed by the clock, and the outputs of a request are
+        // reported once that request has succeeded: the read waits for the CONDITION — the
+        // record reporting the terminal status — rather than for any span.
+        let started = std::time::Instant::now();
+        let described = loop {
+            let (status, described) =
+                call(&router, "DescribeRecord", &json!({"Id": record_id})).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the import record to be described, got {status} with \
+                 {described}"
+            );
+            let reported = described["RecordDetail"]["Status"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: no record Status in {described}"))
+                .to_string();
+            if reported == RECORD_STATUS_SUCCEEDED {
+                break described;
+            }
+            assert!(
+                started.elapsed() < POLL_DEADLINE,
+                "case {case:?}: expected the import record to reach {RECORD_STATUS_SUCCEEDED}, \
+                 last reported {reported:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
+
+        let outputs = described["RecordOutputs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: no RecordOutputs in {described}"))
+            .clone();
+        let stack_output = outputs
+            .first()
+            .unwrap_or_else(|| panic!("case {case:?}: no first RecordOutput in {described}"));
+        assert_eq!(
+            stack_output["OutputKey"].as_str(),
+            Some(STACK_ARN_OUTPUT),
+            "case {case:?}: expected the adopted stack to be reported first, got {described}"
+        );
+        assert_eq!(
+            stack_output["OutputValue"].as_str(),
+            Some(stack_id.as_str()),
+            "case {case:?}: expected the stack {stack_id} the import adopted, got {stack_output}"
+        );
+        assert_eq!(
+            stack_output["Description"].as_str(),
+            Some(STACK_ARN_OUTPUT_DESCRIPTION),
+            "case {case:?}: unexpected description of the adopted stack, got {stack_output}"
+        );
+        // The outputs the stack's own template declares follow the stack itself, so the
+        // record reports one entry per declared output beside it.
+        assert_eq!(
+            outputs.len(),
+            parameters.len() + 1,
+            "case {case:?}: expected the adopted stack beside its {} template outputs, got \
+             {described}",
+            parameters.len()
+        );
+
+        // A record OUTLIVES the provisioned product it is about — "this operation does not
+        // delete any records associated with the provisioned product" — so what the import
+        // PRODUCED is still reported once the provisioned product is gone, whether the
+        // termination left the underlying resources standing or tore them down.
+        let retain = row % 2 == 0;
+        let (status, terminated) = call(
+            &router,
+            "TerminateProvisionedProduct",
+            &json!({
+                "ProvisionedProductName": label,
+                "TerminateToken": format!("{label}-terminate"),
+                "RetainPhysicalResources": retain,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the termination to be accepted, got {status} with \
+             {terminated}"
+        );
+        let termination_record_id = terminated["RecordDetail"]["RecordId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no RecordId in {terminated}"))
+            .to_string();
+        let started = std::time::Instant::now();
+        loop {
+            let (status, read) = call(
+                &router,
+                "DescribeProvisionedProduct",
+                &json!({"Name": label}),
+            )
+            .await;
+            if status == 400 {
+                break;
+            }
+            assert!(
+                started.elapsed() < POLL_DEADLINE,
+                "case {case:?}: expected the terminated provisioned product to stop existing, \
+                 last read {read}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+
+        let (status, after) = call(&router, "DescribeRecord", &json!({"Id": record_id})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the import record to outlive the provisioned product, got \
+             {status} with {after}"
+        );
+        let after_outputs = after["RecordOutputs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: no RecordOutputs in {after}"));
+        let stack_output = after_outputs.first().unwrap_or_else(|| {
+            panic!("case {case:?}: no RecordOutput after the termination in {after}")
+        });
+        assert_eq!(
+            (
+                stack_output["OutputKey"].as_str(),
+                stack_output["OutputValue"].as_str(),
+                stack_output["Description"].as_str(),
+            ),
+            (
+                Some(STACK_ARN_OUTPUT),
+                Some(stack_id.as_str()),
+                Some(STACK_ARN_OUTPUT_DESCRIPTION),
+            ),
+            "case {case:?}: expected the record to keep reporting the stack it adopted, got \
+             {after}"
+        );
+
+        // The record of the TERMINATION reports the deployment that request was performed
+        // on as well: what a request did to the deployment is what its record reports,
+        // whatever became of the deployment afterwards.
+        let (status, terminated_record) = call(
+            &router,
+            "DescribeRecord",
+            &json!({"Id": termination_record_id}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the termination record to be described, got {status} with \
+             {terminated_record}"
+        );
+        let torn_down = terminated_record["RecordOutputs"]
+            .as_array()
+            .and_then(|outputs| outputs.first())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: no RecordOutput on the termination's record in \
+                        {terminated_record}")
+            });
+        assert_eq!(
+            (
+                torn_down["OutputKey"].as_str(),
+                torn_down["OutputValue"].as_str(),
+                torn_down["Description"].as_str(),
+            ),
+            (
+                Some(STACK_ARN_OUTPUT),
+                Some(stack_id.as_str()),
+                Some(STACK_ARN_OUTPUT_DESCRIPTION),
+            ),
+            "case {case:?}: expected the termination's record to report the stack it was \
+             performed on, got {terminated_record}"
         );
     }
 }

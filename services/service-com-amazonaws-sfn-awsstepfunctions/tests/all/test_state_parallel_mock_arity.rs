@@ -262,50 +262,53 @@ async fn a_mocked_parallel_result_must_carry_one_item_per_branch() {
 }
 
 /// The branch count decides only a `Parallel` state's mocked RESULT: a mocked result for
-/// a state of another type, and a mocked error output for a `Parallel` state, are served.
+/// a state of another type, and a mocked error output for a `Parallel` state, are judged
+/// by that type's own rule instead.
 ///
 /// A `Map` state's mocked result array is judged by a rule of its OWN — one result per
-/// iteration of the array it iterates, in the service's own sentence for it, which
-/// `test_state_map_filter_rules` holds to — so the rows here carry one that fits.
+/// iteration of the array it iterates, and an array at all, each in the service's own
+/// sentence for it, which `test_state_map_filter_rules` holds to — so the rows here carry
+/// one that fits and one that is no array.
 ///
 /// Rows vary along the state type the mock stands in for and along which outcome the
 /// mock names.
 #[tokio::test]
 async fn only_a_mocked_parallel_result_is_judged_by_the_branch_count() {
     const MAP: &str = r#"{"Type":"Map","ItemProcessor":{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"ItemsPath":"$.items","End":true}"#;
-    const TASK: &str = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","End":true}"#;
+    const TASK: &str = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"greet"},"End":true}"#;
 
-    // (case, the state under test, the mock the request carries, the status it ends in)
-    let cases: [(&str, &str, Value, &str); 5] = [
+    // (case, the state under test, the mock the request carries, the status it ends in —
+    // `None` where the state's own type refuses the mock instead)
+    let cases: [(&str, &str, Value, Option<&str>); 5] = [
         (
             "a Map state's mocked iterations are one per item it iterates",
             MAP,
             json!({ "result": "[1,2]" }),
-            "SUCCEEDED",
+            Some("SUCCEEDED"),
         ),
         (
             "a Map state's mocked result that is no array at all",
             MAP,
             json!({ "result": r#"{"ok":true}"# }),
-            "SUCCEEDED",
+            None,
         ),
         (
             "a Task state's mocked result is no array at all",
             TASK,
             json!({ "result": r#"{"ok":true}"#, "fieldValidationMode": "NONE" }),
-            "SUCCEEDED",
+            Some("SUCCEEDED"),
         ),
         (
             "a Parallel state's mocked failure stands in for no branch output",
             &parallel_state(3),
             json!({ "errorOutput": { "error": "States.TaskFailed", "cause": "the mock said so" } }),
-            "FAILED",
+            Some("FAILED"),
         ),
         (
             "a one-branch Parallel state's mocked failure likewise",
             &parallel_state(1),
             json!({ "errorOutput": { "error": "States.TaskFailed" } }),
-            "FAILED",
+            Some("FAILED"),
         ),
     ];
 
@@ -313,6 +316,15 @@ async fn only_a_mocked_parallel_result_is_judged_by_the_branch_count() {
     for (case, definition, mock, expected) in cases {
         let request = tested(definition, mock);
         let (status, body) = emulator.call("TestState", &request).await;
+        let Some(expected) = expected else {
+            // The `Map` state's own sentence, never the branch count's.
+            assert_eq!(
+                (status, body.get("message").and_then(Value::as_str)),
+                (400, Some("Mocked result must be an array.")),
+                "case {case:?}: expected the Map state's own refusal, got {status} with {body:?}"
+            );
+            continue;
+        };
         assert_eq!(
             status, 200,
             "case {case:?}: expected the mocked state to be tested, got {status} with {body:?}"

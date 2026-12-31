@@ -354,34 +354,43 @@ use crate::ops::types::{
 /// terminal value.
 ///
 /// CHOSEN, not documented: the real service takes minutes. What the span has to
-/// satisfy is a pair of readings, and both of them are a client's:
+/// satisfy is the reading of a client that is not in this process:
 ///
-/// * the transient value is OBSERVABLE. The call that starts the transition
-///   answers it, and a caller that goes on working — reads the resource, is
-///   refused the calls that state refuses, reads it again to check the refusals
-///   changed nothing — still finds the resource in it. That is a whole sequence of
-///   round trips, not one, so the span has to be longer than a client's request
-///   gap by a wide margin rather than merely non-zero: a span inside that gap is a
-///   state machine with no intermediate state, where every precondition that
-///   exists BECAUSE the resource is still settling becomes unreachable;
-/// * the terminal value arrives inside the budget a client has for the whole
-///   sequence. A client polls a lifecycle at an AWS-sized interval (seconds to
-///   tens of seconds) and a bring-up crosses several of these transitions, so the
-///   span must stay well under one such interval.
+/// * the transient value is OBSERVABLE TO THAT CLIENT. The call that starts the
+///   transition answers it, the record carries it, and the instant the service
+///   owes the terminal value is STORED — so a caller that is served, writes down
+///   the identifier it was handed and calls again still reads the transient value
+///   and is refused exactly what that state refuses. The round trip of such a
+///   call is milliseconds to tens of milliseconds over a socket, and a client
+///   that checks the transient phase takes several calls inside it, so the span
+///   has to be whole seconds rather than a fraction of one round trip. Never
+///   zero, and never so short that the phase closes before the next call lands:
+///   either way there is no transient value any client can read, and every
+///   precondition that exists BECAUSE the resource is still settling becomes
+///   unreachable;
+/// * the terminal value is on the record WITHOUT ANY WAIT OF THIS SERVICE'S. The
+///   instant is stored and compared, never slept on, so a caller that polls at an
+///   AWS-sized cadence crosses it on its next look again and a caller that drives
+///   the clock crosses it at once.
 ///
-/// Both readings are satisfied by a few seconds: three orders of magnitude above
-/// the round trips a client spends while the transition is in flight, and well
-/// inside one poll interval of a client that waits for it.
+/// Both are satisfied by seconds: this emulator fixes the span at three, far
+/// above the round trip of a client's next call and far below the minutes AWS
+/// itself takes. Nothing in this service sleeps for the span.
 ///
-/// It is the span of the transitions a client crosses to BRING A CLUSTER UP — a
-/// cluster's activation ([`CLUSTER_ACTIVATION_DELAY`]) and a topic's activation
-/// and removal ([`TOPIC_ACTIVATION_DELAY`], [`TOPIC_DELETION_DELAY`]) — and the
-/// span of the cluster-configuration changes a caller tracks through the cluster
-/// operation it was handed ([`CLUSTER_UPDATE_DELAY`]). A transition a caller
-/// polls on its own and nothing else waits behind — a VPC connection's
-/// placement, a channel's, a replicator's, a configuration's removal, and the
-/// rolling restart a `RebootBroker` has to be observable AS — keeps the span of
-/// its own.
+/// It is the span of EVERY clock-owed transition of this service: the transitions
+/// a client crosses to BRING A CLUSTER UP — a cluster's activation
+/// ([`CLUSTER_ACTIVATION_DELAY`]) and a topic's activation and removal
+/// ([`TOPIC_ACTIVATION_DELAY`], [`TOPIC_DELETION_DELAY`]) — the cluster's own
+/// removal ([`CLUSTER_DELETION_DELAY`]), the cluster-configuration changes a
+/// caller tracks through the cluster operation it was handed
+/// ([`CLUSTER_UPDATE_DELAY`]), and the placements and teardowns a caller polls on
+/// its own: a VPC connection's ([`VPC_CONNECTION_ACTIVATION_DELAY`],
+/// [`VPC_CONNECTION_REJECTION_DELAY`]), a channel's
+/// ([`CHANNEL_ACTIVATION_DELAY`], [`CHANNEL_UPDATE_DELAY`],
+/// [`CHANNEL_DELETION_DELAY`]) and a replicator's
+/// ([`REPLICATOR_ACTIVATION_DELAY`]). Only the rolling restart a `RebootBroker`
+/// has to be observable AS keeps a span of its own ([`BROKER_REBOOT_DELAY`]),
+/// because what it must be observable as is several samples of one restart.
 pub const CLOCK_OWED_SPAN: Duration = Duration::from_secs(3);
 
 /// How long after a cluster create a new cluster becomes `ACTIVE`:
@@ -588,9 +597,9 @@ pub const CLUSTER_STATE_DELETING: &str = "DELETING";
 /// CHOSEN, not documented: Amazon MSK answers the delete with the non-terminal
 /// `DELETING` state and completes the teardown on its own, which takes as long as
 /// it takes. [`CLOCK_OWED_SPAN`], the one span every clock-owed transition of this
-/// service takes: never zero, so a caller reading the cluster straight after the
-/// delete still meets it in `DELETING` with the state errors that go with it, and
-/// short enough that a caller polling the deletion sees it leave the registry.
+/// service takes: never zero, so the delete's own answer and the record behind it
+/// carry `DELETING` with the state errors that go with it, and short enough that
+/// the next read a caller polling the deletion takes sees it leave the registry.
 pub const CLUSTER_DELETION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// The `ClusterState` values a cluster delete is accepted from.
@@ -713,11 +722,11 @@ pub const MAX_SERVERLESS_VPC_ENTRIES: usize = 16;
 /// `AVAILABLE`.
 ///
 /// CHOSEN, not documented: the real service takes minutes to place the
-/// PrivateLink endpoint. A client polls this one transition on its own, so the
-/// span is the project's 250–750 ms rather than [`CLOCK_OWED_SPAN`]: a caller that
-/// describes the connection immediately still observes `CREATING` while a caller
-/// that waits sees `AVAILABLE`.
-pub const VPC_CONNECTION_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// PrivateLink endpoint. [`CLOCK_OWED_SPAN`], the one span every clock-owed
+/// transition of this service takes: a caller that describes the connection
+/// immediately still observes `CREATING` while a caller that polls sees
+/// `AVAILABLE`.
+pub const VPC_CONNECTION_ACTIVATION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// The `VpcConnectionState` of a connection whose PrivateLink endpoint is still
 /// being placed. One of the model's `VpcConnectionState` values
@@ -741,10 +750,10 @@ pub const VPC_CONNECTION_STATE_REJECTED: &str = "REJECTED";
 ///
 /// CHOSEN, not documented, for the same reason as
 /// [`VPC_CONNECTION_ACTIVATION_DELAY`] and sized the same: the real service
-/// withdraws the PrivateLink endpoint's acceptance, and a caller polls this one
-/// transition on its own, so a caller that reads the connection immediately still
-/// observes `REJECTING` while a caller that waits sees `REJECTED`.
-pub const VPC_CONNECTION_REJECTION_DELAY: Duration = Duration::from_millis(500);
+/// withdraws the PrivateLink endpoint's acceptance, so a caller that reads the
+/// connection immediately still observes `REJECTING` while a caller that polls
+/// sees `REJECTED`.
+pub const VPC_CONNECTION_REJECTION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// Absolute ceiling on the VPC-connection registry.
 ///
@@ -772,9 +781,9 @@ pub const VPC_CONNECTION_AUTHENTICATION_TYPES: [&str; 3] = [
 ///
 /// CHOSEN, not documented: the real service creates the topic on the cluster's
 /// brokers, which takes as long as it takes. [`CLOCK_OWED_SPAN`], the one span
-/// every clock-owed transition of this service takes, so a caller that describes
-/// the topic while it is being created observes `CREATING` while one that waits
-/// for the span sees `ACTIVE`.
+/// every clock-owed transition of this service takes, so the create answers the
+/// `CREATING` the record carries while the instant it stores is ahead, and the
+/// first read taken once that instant is due reports `ACTIVE`.
 pub const TOPIC_ACTIVATION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// How long after `DeleteTopic` a topic marked `DELETING` is actually gone.
@@ -834,11 +843,11 @@ pub const TOPIC_ALREADY_EXISTS_MESSAGE: &str = "Topic already exists.";
 /// How long after `CreateChannel` a new channel becomes `ACTIVE`.
 ///
 /// CHOSEN, not documented: the real service takes a while to stand a channel's
-/// delivery pipeline up. A client polls this one transition on its own, so the
-/// span is the project's 250–750 ms rather than [`CLOCK_OWED_SPAN`]: a caller that
-/// describes the channel immediately still observes `CREATING` while a caller that
-/// waits sees `ACTIVE`.
-pub const CHANNEL_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// delivery pipeline up. [`CLOCK_OWED_SPAN`], the one span every clock-owed
+/// transition of this service takes: a caller that describes the channel
+/// immediately still observes `CREATING` while a caller that polls sees
+/// `ACTIVE`.
+pub const CHANNEL_ACTIVATION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// How long after `DeleteChannel` a channel marked `DELETING` is actually gone.
 ///
@@ -846,7 +855,7 @@ pub const CHANNEL_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 /// move the channel through the non-terminal `DELETING` status and remove it once
 /// the asynchronous delete completes, so the record must stay readable for a span
 /// before it leaves the registry.
-pub const CHANNEL_DELETION_DELAY: Duration = Duration::from_millis(500);
+pub const CHANNEL_DELETION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// How long after an accepted `UpdateChannel` the channel it changed is `ACTIVE`
 /// again.
@@ -908,11 +917,12 @@ pub const MAX_CHANNELS_IN_REGISTRY: usize = MAX_CHANNELS_PER_CLUSTER * 64;
 /// How long after `CreateReplicator` a new replicator becomes `RUNNING`.
 ///
 /// CHOSEN, not documented: the real service takes minutes to stand a MirrorMaker
-/// fleet up. The project fixes an emulated clock-owed transition at 250–750 ms, so
-/// a caller that describes the replicator immediately still observes `CREATING`
-/// while a caller that waits sees `RUNNING` — the same span, and the same
-/// reasoning, as [`CLUSTER_ACTIVATION_DELAY`].
-pub const REPLICATOR_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// fleet up. [`CLOCK_OWED_SPAN`], the one span every clock-owed transition of
+/// this service takes, so a caller that describes the replicator immediately
+/// still observes `CREATING` while a caller that polls sees `RUNNING` — the same
+/// span, and the same reasoning, as [`CLUSTER_ACTIVATION_DELAY`]. The same span
+/// an accepted `UpdateReplicationInfo` leaves the replicator `UPDATING` for.
+pub const REPLICATOR_ACTIVATION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// Absolute ceiling on the replicator registry.
 ///
@@ -1171,11 +1181,9 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4";
 /// It is the sentence every refusal of this condition states, on every resource
 /// family of this service — a cluster, a topic, a channel, a VPC connection, a
 /// cluster policy, a replicator: the resource is missing, and the sentence says so
-/// and nothing else. On the families the CLUSTER plane serves it is the WHOLE
-/// message ([`resource_not_found`]); the REPLICATION plane states the same sentence
-/// behind its own `Invalid parameter <member>: ` framing
-/// ([`replicator_not_found`]), so a client that matches this service's not-found by
-/// text finds the sentence whichever reference missed.
+/// and nothing else. It is the WHOLE message on every family alike
+/// ([`resource_not_found`], [`replicator_not_found`]), so a client that matches
+/// this service's not-found by text finds the sentence whichever reference missed.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The message Amazon MSK answers an update whose `CurrentVersion` is not the
@@ -1308,12 +1316,11 @@ pub fn assessed_cluster_not_found() -> crate::ops::types::NotFoundException {
 ///
 /// It frames the refusals that surface makes about one of its own parameters — the
 /// stale version a replicator call quotes
-/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), the state a replicator is in
-/// ([`replicator_not_in_accepted_state`]) and a reference it resolves nothing for
-/// ([`replicator_not_found`]): the replication plane names the member at fault in
-/// the MESSAGE as well as in `InvalidParameter`, where the families the cluster
-/// plane serves state the service's absence sentence alone
-/// ([`resource_not_found`]).
+/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and the state a replicator is in
+/// ([`replicator_not_in_accepted_state`]): for those the replication plane names
+/// the member at fault in the MESSAGE as well as in `InvalidParameter`. An ABSENCE
+/// is not framed on any family: it states the service's absence sentence alone
+/// ([`resource_not_found`], [`replicator_not_found`]).
 pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }
@@ -1324,24 +1331,17 @@ pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
 /// That refusal is the `NotFoundException` of this surface's own member — HTTP 404
 /// naming [`REPLICATOR_ARN_MEMBER`] in `InvalidParameter`, "The parameter that
 /// caused the error", and the service's absence sentence
-/// ([`RESOURCE_NOT_FOUND_MESSAGE`]) stated behind this surface's own
-/// `Invalid parameter <member>: ` framing ([`parameter_fault_sentence`]): the
-/// replication plane names the parameter at fault in the message as well as in the
-/// attribution, where the families the cluster plane serves state the sentence
-/// alone ([`resource_not_found`]). Both parts are read off this service's own
-/// vocabulary, so no part of the request's value reaches the text.
+/// ([`RESOURCE_NOT_FOUND_MESSAGE`]) as the WHOLE message, exactly as every other
+/// family of this service reports an absence ([`resource_not_found`]): an absence
+/// is one condition with one wording, and the member that carried the reference is
+/// reported in the attribution alone rather than spliced into the text. No part of
+/// the request's value reaches the text.
 ///
 /// ONE answer for one condition across the replicator-keyed paths — the readers of
 /// a replicator and the delete — so a client matching this surface's not-found by
 /// message text matches it whichever of them refused.
 pub fn replicator_not_found() -> crate::ops::types::NotFoundException {
-    crate::ops::types::NotFoundException {
-        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
-        message: Some(parameter_fault_sentence(
-            REPLICATOR_ARN_MEMBER,
-            RESOURCE_NOT_FOUND_MESSAGE,
-        )),
-    }
+    resource_not_found(REPLICATOR_ARN_MEMBER)
 }
 
 /// The message Amazon MSK answers a request whose value for `member` is not one
@@ -3242,6 +3242,18 @@ pub struct ComAmazonawsKafkaKafkaState {
     /// [`Self::register_configuration`] so the per-region quota costs a lookup
     /// rather than a walk of the registry.
     pub configurations_per_region: HashMap<String, usize>,
+    /// The configurations this registry HELD and holds no longer, oldest first.
+    ///
+    /// What makes a configuration ARN that is GONE distinguishable from one this
+    /// endpoint never minted, the way [`Self::removed_channel_arns`] does for a
+    /// channel: a removed configuration's NAME can be taken over by a later
+    /// create, and an ARN whose name a newer configuration now holds names a
+    /// resource that was replaced rather than a reference that never resolved —
+    /// the two are refused differently
+    /// ([`unresolvable_configuration_reference`]). Bounded at
+    /// [`MAX_REMEMBERED_CONFIGURATION_REMOVALS`] by forgetting the oldest removal
+    /// first, so the record cannot grow with the number of calls.
+    pub removed_configurations: VecDeque<RemovedConfiguration>,
     /// Monotonic counter feeding the configuration ARNs, so each configuration
     /// gets a distinct identity.
     pub next_configuration_suffix: u64,
@@ -4803,10 +4815,9 @@ mod absence_refusal_wording {
     /// from, so this table cannot agree with a constant that is wrong (the
     /// apostrophe is U+2019, the TYPOGRAPHIC one, as the service writes it).
     ///
-    /// EVERY family the CLUSTER plane serves states it as the WHOLE message: the
-    /// member that carried the reference is read out of `InvalidParameter`, so it
-    /// is never spliced into the text. The REPLICATION plane states the same
-    /// sentence behind its own `Invalid parameter <member>: ` framing.
+    /// EVERY family of this service states it as the WHOLE message, the replicator
+    /// among them: the member that carried the reference is read out of
+    /// `InvalidParameter`, so it is never spliced into the text.
     const ABSENT_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
 
     /// EVERY input member of this service's vocabulary a refusal of an absence
@@ -4861,19 +4872,18 @@ mod absence_refusal_wording {
         }
     }
 
-    /// RULE: the REPLICATION plane states the same absence sentence behind its own
-    /// `Invalid parameter <member>: ` framing, where the families the CLUSTER plane
-    /// serves state the sentence alone — one surface, one framing, so the two
-    /// entry points cannot drift apart.
+    /// RULE: the REPLICATOR entry point answers the very same refusal as every other
+    /// family — the absence sentence WHOLE, with the member at fault reported in the
+    /// attribution alone — so the two entry points cannot drift apart on how an
+    /// absence is worded.
     #[test]
-    fn the_replicator_entry_point_frames_the_member_at_fault() {
+    fn the_replicator_entry_point_states_the_whole_sentence_too() {
         let surface = replicator_not_found();
-        let framed = format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}");
         assert_eq!(
             surface.message.as_deref(),
-            Some(framed.as_str()),
+            Some(ABSENT_SENTENCE),
             "case \"a reference resolving to no replicator\": expected the absence sentence \
-             behind the replication plane's own framing, got {:?}",
+             as the whole message, got {:?}",
             surface.message
         );
         assert_eq!(
@@ -4883,14 +4893,23 @@ mod absence_refusal_wording {
              in the attribution too, got {:?}",
             surface.invalid_parameter
         );
-        // The CLUSTER plane's families keep the bare sentence, so the framing is the
-        // replication plane's and not the service's.
+        // Not framed: the member is named in the attribution and nowhere else.
+        assert!(
+            !surface
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains(REPLICATOR_ARN_MEMBER)),
+            "case \"a reference resolving to no replicator\": expected no member name in the \
+             text, got {:?}",
+            surface.message
+        );
+        // Every family answers the one condition with the one payload.
         let cluster = resource_not_found(CLUSTER_ARN_MEMBER);
         assert_eq!(
             cluster.message.as_deref(),
-            Some(ABSENT_SENTENCE),
-            "case \"a reference resolving to no cluster\": expected the bare absence \
-             sentence, got {:?}",
+            surface.message.as_deref(),
+            "case \"a reference resolving to no cluster\": expected the same absence \
+             sentence the replicator surface states, got {:?}",
             cluster.message
         );
     }

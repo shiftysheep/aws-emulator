@@ -206,12 +206,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Obtained through the store's one mint-expiry-and-hold sequence, so the token this
         // binding vends cannot differ from the one a token request for the same session would
         // mint: it expires after the provider's own cached lifetime, it carries the claims of
-        // the consent grant, and it is held both on the session — which the consent it carries
-        // makes COMPLETED — and, for the StartOAuthSession shortcut the model documents ("when
-        // a valid token is already available, this returns it directly and no consent is
-        // needed"), under what it was obtained for. A later token request naming THIS session
-        // is answered from the session itself, so one provider's two consents never resolve to
-        // one token.
+        // the consent grant, and it is held ON the session — which the consent it carries makes
+        // COMPLETED — and in no entry another request could read. A token request naming THIS
+        // session is answered from the session itself, so one provider's two consents never
+        // resolve to one token and no call that names no session is answered with either.
         //
         // Whom the obtained token represents is the end user who consented, whom this emulator
         // has only the session itself to name.

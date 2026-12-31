@@ -64,9 +64,10 @@ struct Family {
     address: Address,
     /// The HTTP status a delete answers for a label this detector does not hold —
     /// one no create saved, and one a delete has already taken off the detector,
-    /// which are the same absence: HTTP 400 under `InvalidInputException`, the one
-    /// client rejection this service answers, in the modelled `BadRequestException`
-    /// envelope every one of these operations declares. Either way the second
+    /// which are the same absence: HTTP 400 under `InvalidInputException`, this
+    /// service's client rejection, for the families that word an absence that way, and
+    /// HTTP 404 under `ResourceNotFoundException` for the ENTITY SETS, which report it
+    /// as the missing resource it is. Either way the second
     /// call changes which sub-resources the detector holds not at all.
     absence_status: u16,
     /// A well-formed label of this family that no create here ever saved, so a delete
@@ -130,7 +131,7 @@ fn families() -> Vec<Family> {
                 "activate": true,
             }),
             address: Address::MintedId("threatEntitySetId"),
-            absence_status: 400,
+            absence_status: 404,
             absent_label: "0123456789abcdef0123456789abcdef",
         },
         Family {
@@ -145,7 +146,7 @@ fn families() -> Vec<Family> {
                 "tags": {"env": "test", "owner": "team-a"},
             }),
             address: Address::MintedId("trustedEntitySetId"),
-            absence_status: 400,
+            absence_status: 404,
             absent_label: "fedcba9876543210fedcba9876543210",
         },
         Family {

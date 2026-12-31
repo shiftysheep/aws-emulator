@@ -206,13 +206,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let key =
             crate::state::resolve_key(&*self.engine, &input.key_identifier).map_err(refused)?;
-        if key.key_usage != crate::state::KEY_USAGE_CARD_VERIFICATION {
+        // The same reading of which key computes this value as the generating half makes,
+        // with Verify as the mode this half of the pair uses a card verification key under
+        // ([`crate::state::crypto::card::required_mode`]).
+        let family =
+            crate::state::crypto::card::verification_family(&input.verification_attributes);
+        let Some(mode) = crate::state::crypto::card::required_mode(
+            family,
+            &key.key_usage,
+            crate::state::crypto::card::Half::Verify,
+        ) else {
             return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
-        }
-        // "The KeyModesOfUse should be set to Generate and Verify for a CVK encryption
-        // key" (`GenerateCardValidationData`'s documentation); this half of the pair
-        // needs Verify.
-        if !key.modes.verify() {
+        };
+        if !key.modes.holds(mode) {
             return Err(invalid(crate::state::missing_mode(&key.key_arn)));
         }
 

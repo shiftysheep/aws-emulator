@@ -234,15 +234,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered with the analysis the first request started. "Do not reuse a client token
         // with different requests, unless the requests are identical"
         // (`IdempotentParameterMismatch`), and what makes two of these requests different is
-        // the path they analyze — the scoping lists and the tags name no other resource.
-        // Refused before the DryRun check below, because a dry run of a request that would
-        // have been refused is refused with that reason.
+        // ANY member they carry — the path they analyze, the accounts and the ARNs that scope
+        // the trace, and the tags they assign the analysis — each compared against the STORED
+        // analysis, which reports every one of them, so no second copy of the request is kept
+        // anywhere. The tags are compared the way every writer of this crate that honours a
+        // `ClientToken` compares them ([`state::same_tags`]), a tag set being a set. Refused
+        // before the DryRun check below, because a dry run of a request that would have been
+        // refused is refused with that reason.
         if let Some(analysis_id) = replayed.as_deref() {
-            let analyzed_before = store
-                .network_insights_analyses
-                .get(analysis_id)
-                .and_then(|record| record.view.network_insights_path_id.as_deref());
-            if analyzed_before.is_some_and(|path_id| path_id != spec.network_insights_path_id) {
+            let Some(record) = store.network_insights_analyses.get(analysis_id) else {
+                return Err(state::internal_error(format!(
+                    "a client token names analysis '{analysis_id}', which is not stored"
+                )));
+            };
+            let stored = &record.view;
+            // A list the request named nothing in is stored as absent rather than as an empty
+            // set, so each is read back as the entries it holds.
+            let same_request = stored.network_insights_path_id.as_deref()
+                == Some(spec.network_insights_path_id.as_str())
+                && stored.additional_accounts.as_deref().unwrap_or_default()
+                    == spec.additional_accounts.as_slice()
+                && stored.filter_in_arns.as_deref().unwrap_or_default()
+                    == spec.filter_in_arns.as_slice()
+                && stored.filter_out_arns.as_deref().unwrap_or_default()
+                    == spec.filter_out_arns.as_slice()
+                && state::same_tags(stored.tags.as_deref().unwrap_or_default(), &spec.tags);
+            if !same_request {
                 return Err(state::network_insights_idempotent_parameter_mismatch());
             }
         }

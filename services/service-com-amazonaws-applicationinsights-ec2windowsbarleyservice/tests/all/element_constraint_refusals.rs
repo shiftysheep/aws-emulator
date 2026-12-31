@@ -395,6 +395,186 @@ async fn a_collections_own_constraint_and_a_valid_list_are_left_alone() {
     );
 }
 
+/// The values `Tier` admits, in the order the model declares them
+/// (`smithy_query(query="shape",shape="Tier")`) — the set a refusal of an
+/// unlisted tier states, and what every row below is checked against.
+const TIER_VALUES: &[&str] = &[
+    "CUSTOM",
+    "DEFAULT",
+    "DOT_NET_CORE",
+    "DOT_NET_WORKER",
+    "DOT_NET_WEB_TIER",
+    "DOT_NET_WEB",
+    "SQL_SERVER",
+    "SQL_SERVER_ALWAYSON_AVAILABILITY_GROUP",
+    "MYSQL",
+    "POSTGRESQL",
+    "JAVA_JMX",
+    "ORACLE",
+    "SAP_HANA_MULTI_NODE",
+    "SAP_HANA_SINGLE_NODE",
+    "SAP_HANA_HIGH_AVAILABILITY",
+    "SAP_ASE_SINGLE_NODE",
+    "SAP_ASE_HIGH_AVAILABILITY",
+    "SQL_SERVER_FAILOVER_CLUSTER_INSTANCE",
+    "SHAREPOINT",
+    "ACTIVE_DIRECTORY",
+    "SAP_NETWEAVER_STANDARD",
+    "SAP_NETWEAVER_DISTRIBUTED",
+    "SAP_NETWEAVER_HIGH_AVAILABILITY",
+];
+
+/// RULE: an ENUM constraint is reported like every other constraint of this
+/// endpoint — at the member that broke it, with the whole value set the model
+/// declares for that member nested in `Member must satisfy enum value set: [ … ]`
+/// and NONE of the rejected value.
+///
+/// The rows span what the rule generalises over: a value that names nothing in
+/// the set, a listed value in the wrong case, and a value that is a prefix of a
+/// listed one — the member is `Tier`, whose set is the one above.
+#[tokio::test]
+async fn an_enum_constraint_is_reported_without_the_rejected_value() {
+    let router = router();
+    let opening = "1 validation error detected: Value at 'tier' failed to satisfy constraint: \
+                   Member must satisfy enum value set: [";
+
+    for tier in ["WEB_TIER_UNLISTED", "default", "SQL"] {
+        let (status, body) = call(
+            &router,
+            "UpdateComponentConfiguration",
+            json!({
+                "ResourceGroupName": "rg",
+                "ComponentName": "web-tier",
+                "Monitor": true,
+                "Tier": tier,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {tier:?}: expected HTTP 400, got {status} with body {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {tier:?}: expected ValidationException, got body {body:?}"
+        );
+        let message = error_message(&body);
+        let listed = message
+            .strip_prefix(opening)
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or_else(|| {
+                panic!("case {tier:?}: expected the sentence {opening:?}…], got {message:?}")
+            });
+        let mut stated: Vec<&str> = listed.split(", ").collect();
+        let mut declared: Vec<&str> = TIER_VALUES.to_vec();
+        stated.sort_unstable();
+        declared.sort_unstable();
+        assert_eq!(
+            stated, declared,
+            "case {tier:?}: expected the model's whole value set, got {message:?}"
+        );
+        assert!(
+            !message.contains(&format!("'{tier}'")),
+            "case {tier:?}: the clause reads the rejected value back: {message:?}"
+        );
+    }
+}
+
+/// RULE: a constraint the model declares on a TAG is reported like every other
+/// constraint of this endpoint — at the member that broke it, with the
+/// requirement it broke and NONE of the submitted value — whichever operation
+/// carried the tag.
+///
+/// The rows span what the rule generalises over: which member of a tag broke a
+/// bound (`Tag$Key` `@length` 1..128, `Tag$Value` `@length` 0..256,
+/// `smithy_query(query="shape",shape="Tag")`), which bound it broke (the
+/// maximum, the minimum), where the offending tag sits in the list, and which
+/// operation carried it.
+#[tokio::test]
+async fn a_tags_constraint_is_reported_without_the_rejected_value() {
+    let router = router();
+    let long_key = "k".repeat(129);
+    let long_value = "v".repeat(257);
+
+    // (case, operation, the request, the clause the refusal states)
+    let cases: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a create whose tag key is one character past the maximum",
+            "CreateApplication",
+            json!({
+                "ResourceGroupName": "rg",
+                "Tags": [{ "Key": long_key, "Value": "owner" }],
+            }),
+            "Value at 'tags.1.member.key' failed to satisfy constraint: \
+             Member must have length less than or equal to 128"
+                .to_string(),
+        ),
+        (
+            "a create whose tag value is one character past the maximum",
+            "CreateApplication",
+            json!({
+                "ResourceGroupName": "rg",
+                "Tags": [{ "Key": "owner", "Value": long_value }],
+            }),
+            "Value at 'tags.1.member.value' failed to satisfy constraint: \
+             Member must have length less than or equal to 256"
+                .to_string(),
+        ),
+        (
+            "a tag write whose value is one character past the maximum",
+            "TagResource",
+            json!({
+                "ResourceARN": INSTANCE_ARN,
+                "Tags": [{ "Key": "owner", "Value": long_value }],
+            }),
+            "Value at 'tags.1.member.value' failed to satisfy constraint: \
+             Member must have length less than or equal to 256"
+                .to_string(),
+        ),
+        (
+            "a tag write whose SECOND tag key is past the maximum",
+            "TagResource",
+            json!({
+                "ResourceARN": INSTANCE_ARN,
+                "Tags": [
+                    { "Key": "owner", "Value": "team" },
+                    { "Key": long_key, "Value": "team" },
+                ],
+            }),
+            "Value at 'tags.2.member.key' failed to satisfy constraint: \
+             Member must have length less than or equal to 128"
+                .to_string(),
+        ),
+        (
+            "a tag write whose key carries no text at all",
+            "TagResource",
+            json!({
+                "ResourceARN": INSTANCE_ARN,
+                "Tags": [{ "Key": "", "Value": "team" }],
+            }),
+            "Value at 'tags.1.member.key' failed to satisfy constraint: \
+             Member must have length greater than or equal to 1"
+                .to_string(),
+        ),
+    ];
+
+    for (case, operation, request, clause) in cases {
+        let (status, body) = call(&router, operation, request).await;
+        let expected = format!("1 validation error detected: {clause}");
+        assert_refused(case, status, &body, &expected);
+        // The rejected value itself is nowhere in the sentence, and neither is
+        // the byte-count marker the framework's own walk writes for a long one.
+        for withheld in ["kkkkkkkk", "vvvvvvvv", " bytes]"] {
+            assert!(
+                !error_message(&body).contains(withheld),
+                "case {case:?}: no clause reads {withheld:?} back, got {:?}",
+                error_message(&body)
+            );
+        }
+    }
+}
+
 /// RULE: a clause names the member and the requirement it broke and reads NONE of the
 /// submitted value back, and it quotes a `@pattern` as the endpoint publishes it — the
 /// model's expression without the pair of anchors written around a whole-value pattern.

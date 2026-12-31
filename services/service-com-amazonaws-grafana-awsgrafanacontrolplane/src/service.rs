@@ -75,6 +75,8 @@ use std::sync::Arc;
 
 pub mod authorization;
 pub mod body_door;
+pub mod identity_gate;
+pub mod ignored_page_size;
 pub mod no_content_framing;
 pub mod workspace_api;
 
@@ -113,7 +115,14 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
+    ///
+    /// Mounting this service also records it as the publisher of its workspaces' ENDPOINT NAMES
+    /// ([`crate::state::register_published_names`]): the value `WorkspaceDescription$endpoint`
+    /// carries is one a client RESOLVES before it dials, and which address each workspace's
+    /// Grafana HTTP API answers at is this service's own fact, so a resolver of this emulator
+    /// reads it out of that register rather than holding a copy of the workspaces.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        crate::state::register_published_names(&*engine);
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             body_door: body_door::table(&engine),

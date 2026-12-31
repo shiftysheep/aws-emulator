@@ -279,21 +279,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         // The canned ACL this write names has to be one the `ACL` member publishes. WHICH
         // value the header carries is a statement the REQUEST ITSELF makes — a value outside
         // the published set names no ACL at all, and the set is spelled exactly, so a value
-        // differing from a published one in its case alone is outside it — so it is answered
-        // as the request is read, before anything about the bucket it addressed, exactly as
-        // every other write that takes this header answers it
-        // (`crate::ops::put_object`, `crate::ops::copy_object`,
-        // `crate::ops::create_multipart_upload`). The value is judged in this handler rather
-        // than at the boundary because the refusal carries members of its own — see
+        // differing from a published one in its case alone is outside it. The value is judged
+        // in this handler rather than at the boundary because the refusal carries members of
+        // its own — see
         // [`crate::service::wire::rejected_canned_acl`], which is where the request's own header
         // is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the
         // envelope S3 answers it with.
-        if let Some(value) = crate::service::wire::rejected_canned_acl(
+        //
+        // READ here and answered below, the order `PutBucketAcl` keeps: a bucket whose Object
+        // Ownership setting disables ACLs is answered about the BUCKET before the ACL this
+        // request names is judged at all.
+        let unaccepted_canned = crate::service::wire::rejected_canned_acl(
             ctx.parts(),
             super::types::PUT_OBJECT_ACL_INPUT_SCHEMA,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
-        }
+        )
+        .map(str::to_string);
 
         // "If the account ID that you provide does not match the actual owner of the
         // bucket, the request fails with the HTTP status code 403 Forbidden (access
@@ -360,11 +360,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         // The refusal each of those rules earns is raised in the order `PutBucketAcl` raises
         // them in, for the reason stated there: a refusal about what the REQUEST ITSELF states
         // is answered as the request is read, and every other one is about WHO the ACL names,
-        // which is held until after the bucket's Object Ownership gate below.
-        let judged = requested_grants(&input).and_then(|grants| {
-            crate::state::validate_acl_grants(&grants, &region).map_err(refusal)?;
-            Ok(grants)
-        });
+        // which is held until after the bucket's Object Ownership gate below — the canned
+        // value's own membership of the published set included.
+        let judged = match unaccepted_canned.as_deref() {
+            Some(value) => Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value)),
+            None => requested_grants(&input).and_then(|grants| {
+                crate::state::validate_acl_grants(&grants, &region).map_err(refusal)?;
+                Ok(grants)
+            }),
+        };
         let requested = match judged {
             Err(stated) if crate::service::object_write::is_acl_statement_refusal(&stated) => {
                 return Err(stated)

@@ -6,9 +6,9 @@
 //! The rules under test:
 //!
 //! 1. A subnet a request names is EC2's resource, so it is resolved against the account's
-//!    EC2 network before anything is persisted: a value no subnet of the account carries
-//!    is refused with `InvalidSubnet`, and the VPC and each subnet's Availability Zone a
-//!    group reports come from that resolution rather than from the request.
+//!    EC2 network before anything is persisted: a value no subnet of the account carries is
+//!    refused as a parameter value DMS cannot use, and the VPC and each subnet's Availability
+//!    Zone a group reports come from that resolution rather than from the request.
 //! 2. A group is accepted exactly when its subnets cover at least TWO distinct
 //!    Availability Zones — "The VPC needs to have at least one subnet in at least two
 //!    availability zones in the Amazon Web Services Region, otherwise the service will
@@ -36,8 +36,9 @@ use crate::migration_task_slice::{error_code, text, Emulator, REGION};
 /// model declares the shape.
 const NOT_ENOUGH_AZS: &str = "ReplicationSubnetGroupDoesNotCoverEnoughAZs";
 
-/// The error code DMS answers a subnet it cannot use with.
-const INVALID_SUBNET: &str = "InvalidSubnet";
+/// The error code DMS answers a parameter value it cannot use with — which is what a subnet
+/// list it cannot build a group out of is.
+const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 
 /// The error code DMS answers a resource it does not hold with.
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundFault";
@@ -240,14 +241,14 @@ fn rows(network: &Network) -> Vec<Row> {
                 ("subnet-0ffffffffffffffff".to_string(), None),
             ],
             expect: Expect::Refused(
-                INVALID_SUBNET,
+                INVALID_PARAMETER_VALUE,
                 vec!["subnet-0ffffffffffffffff".to_string()],
             ),
         },
         Row {
             case: "a value that is no subnet id at all",
             named: vec![zone_of(first), ("not-a-subnet".to_string(), None)],
-            expect: Expect::Refused(INVALID_SUBNET, vec!["not-a-subnet".to_string()]),
+            expect: Expect::Refused(INVALID_PARAMETER_VALUE, vec!["not-a-subnet".to_string()]),
         },
         Row {
             case: "two zones, but the subnets belong to two VPCs",
@@ -255,7 +256,7 @@ fn rows(network: &Network) -> Vec<Row> {
             // A group reports ONE VpcId, so the refusal names the VPCs the request
             // spread its subnets over.
             expect: Expect::Refused(
-                INVALID_SUBNET,
+                INVALID_PARAMETER_VALUE,
                 vec![network.vpc.clone(), network.other_vpc.clone()],
             ),
         },

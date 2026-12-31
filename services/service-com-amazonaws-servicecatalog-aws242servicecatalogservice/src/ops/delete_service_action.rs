@@ -159,9 +159,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         if state.service_actions.remove(&input.id).is_none() {
+            // `IdempotencyToken` is `@idempotencyToken`: "if multiple requests from the
+            // same Amazon Web Services account use the same idempotency token, the same
+            // response is returned for each repeated request". A delete already performed
+            // under this token removed THIS action, so the repeat answers that delete's
+            // own response — the empty success — which is what makes a delete whose
+            // answer was lost safe to re-send. A FRESH token asks about an action that is
+            // not there, which is the not-found below.
+            if input
+                .idempotency_token
+                .as_deref()
+                .is_some_and(|token| state.replayed_service_action_delete(token, &input.id))
+            {
+                return Ok(DeleteServiceActionOutput {});
+            }
             return Err(DeleteServiceActionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::service_action_not_found_message(&input.id)),
+                    message: Some(crate::state::action_not_found_message(&input.id)),
                 },
             )
             .into());
@@ -171,6 +185,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // action.
         let deleted = input.id;
         state.forget_service_action_tokens(&deleted);
+        // What THIS delete did is remembered under the token it was performed with, so a
+        // re-send of the same request replays it rather than refusing the action it
+        // removed as missing.
+        if let Some(token) = input.idempotency_token {
+            state.remember_service_action_delete(token, deleted);
+        }
 
         Ok(DeleteServiceActionOutput {})
     }

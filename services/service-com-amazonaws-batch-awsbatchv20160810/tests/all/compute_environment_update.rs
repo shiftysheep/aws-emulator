@@ -58,16 +58,20 @@ fn role_arn(name: &str) -> String {
 /// `minvCpus` is left out for the compute type whose capacity the Amazon ECS Managed
 /// Instances provider owns: the member does not apply to it
 /// (`state::inapplicable_compute_resource_detail`), so a create naming it is refused and no
-/// row here is about that rule.
+/// row here is about that rule. `instanceTypes` is left out for the Fargate types for the same
+/// reason — the instances it names belong to Amazon EC2 capacity
+/// (`state::fargate_inapplicable_compute_resource_detail`).
 fn managed_compute_resources(compute_type: &str) -> Value {
     let mut resources = json!({
         "type": compute_type,
         "maxvCpus": 16,
         "desiredvCpus": 4,
-        "instanceTypes": ["optimal"],
         "subnets": ["subnet-1111"],
         "securityGroupIds": ["sg-1111"],
     });
+    if !state::is_fargate_compute_type(compute_type) {
+        resources["instanceTypes"] = json!(["optimal"]);
+    }
     if compute_type != state::CR_TYPE_ECS_MANAGED_INSTANCES {
         resources["minvCpus"] = json!(2);
     }

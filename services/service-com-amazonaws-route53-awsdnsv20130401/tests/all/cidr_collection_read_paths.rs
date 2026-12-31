@@ -1298,28 +1298,22 @@ fn assert_listed_zone(case: &str, zone: &str) -> (String, String) {
     }
     // Which features a zone HAS follows from its kind: a public zone reports the statuses of
     // the features of such a zone, and a private one — visible only in the VPCs it names —
-    // reports a status only once something configures a feature on it, which nothing here
-    // did. The kind is read off the row's own `Config`.
+    // reports the status of the feature documented for such a zone, off until something turns
+    // it on, and no status of a public zone's features. The kind is read off the row's own
+    // `Config`.
     let private = element_text(&config, "PrivateZone").as_deref() == Some("true");
-    if private {
-        assert!(
-            features.trim().is_empty(),
-            "case {case:?}: a private zone nothing configured a feature on reports the empty \
-             container, got {features:?}"
-        );
-    } else {
-        assert!(
-            !features.trim().is_empty(),
-            "case {case:?}: a public zone's container carries the statuses of the features \
-             such a zone has, got the empty element; zone {zone:?}"
-        );
-        assert!(
-            element_text(&features, PUBLIC_DNS_FALLBACK_STATUS).is_none(),
-            "case {case:?}: a public zone has no public-DNS fallback status to report, got \
-             {:?}; container {features:?}",
-            element_text(&features, PUBLIC_DNS_FALLBACK_STATUS)
-        );
-    }
+    assert!(
+        !features.trim().is_empty(),
+        "case {case:?}: the container carries the statuses of the features the zone has, got \
+         the empty element; zone {zone:?}"
+    );
+    let fallback = element_text(&features, PUBLIC_DNS_FALLBACK_STATUS);
+    assert_eq!(
+        fallback.is_some(),
+        private,
+        "case {case:?}: the public-DNS fallback status is reported for a private zone and for \
+         no public one, got {fallback:?}; container {features:?}"
+    );
     // The other side of the same rule: a zone the client created itself was created by no
     // other service, so the container for that state is left OUT rather than reported empty.
     assert!(

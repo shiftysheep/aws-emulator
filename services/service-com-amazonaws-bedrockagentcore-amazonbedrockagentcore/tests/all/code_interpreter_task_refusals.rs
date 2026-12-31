@@ -23,7 +23,11 @@
 //! * a `stopTask` that DID stop a task answers `isError` false with the fixed text
 //!   `Successfully canceled a command execution task`, and the task then reports the status the
 //!   lifecycle holds for work a caller ended — `canceled`, with both streams empty and with NO
-//!   exit status at all, because the task was cancelled rather than ended by a run of its own.
+//!   exit status at all, because the task was cancelled rather than ended by a run of its own;
+//! * the same holds on the session's OWN clock: a task polled until the session reports it
+//!   `working` and then stopped reads back as cancelled work — `canceled`, empty streams, no
+//!   exit status, no error flag — rather than as a run that failed, so a client can tell a
+//!   deliberate cancellation from a crashed task.
 //!
 //! `TaskStatus`'s values are `submitted | working | completed | canceled | failed` (source:
 //! `smithy_query(query="shape", shape="TaskStatus")`), and the rows below span every status
@@ -318,6 +322,116 @@ async fn a_stopped_task_reports_the_canceled_status() {
         Some(0),
         "a command a stop reached before it started must never have run, got {marker}"
     );
+}
+
+/// RULE: the terminal state a caller's stop produces is CANCELLED work, never work a run
+/// failed at — so a task that reached `working` on the session's OWN clock and was then
+/// stopped reports `canceled` with both streams empty and no exit status, on a result that
+/// is not flagged as an error, whatever end its command would have come to had nothing
+/// stopped it.
+///
+/// This row set drives the whole sequence through the untouched clock — submit, poll until
+/// the session reports the task as `working`, stop, read back — so nothing here moves a
+/// task's due instant: what is asserted is what a client that cancels a long-running task
+/// and reads it back sees. The rows differ along the end the cancel pre-empted (a command
+/// that would have exited zero after its wait, one whose own last word is a non-zero status,
+/// one that would have written a file after its wait) and along the FORM of the command line
+/// (a sequence, a chain, a nested shell). Every row is answered the same way, which is the
+/// rule.
+#[tokio::test]
+async fn a_stop_of_a_task_working_on_the_sessions_own_clock_reports_cancelled_work() {
+    let (router, _engine) = emulator();
+    let session = start_session(&router, json!({})).await;
+
+    // (case, the command the task carries)
+    let rows: [(&str, &str); 4] = [
+        ("a sequence that would have printed after its wait", "sleep 120; echo late"),
+        ("a chain that would have printed after its wait", "sleep 120 && echo late"),
+        (
+            "a nested shell whose own last word is a non-zero status",
+            "sh -c 'sleep 120; exit 7'",
+        ),
+        (
+            "a nested shell that would have written a file after its wait",
+            "sh -c 'sleep 120; printf late > late.txt'",
+        ),
+    ];
+
+    for (case, command) in rows {
+        let task_id = submit(&router, case, &session, command).await;
+        // The session's own pickup span, polled for rather than waited out: the stop reaches
+        // a task the session itself reports as working.
+        poll_until(&router, case, &session, &task_id, "working").await;
+
+        let stopped = tool(
+            &router,
+            case,
+            &session,
+            "stopTask",
+            json!({"taskId": task_id.clone()}),
+        )
+        .await;
+        assert!(
+            !is_error(&stopped),
+            "case {case:?}: a stop that ended a working task is not an error result, got \
+             {stopped}"
+        );
+        assert_eq!(
+            text_of(&stopped),
+            "Successfully canceled a command execution task",
+            "case {case:?}: expected the fixed success sentence, got {:?}",
+            text_of(&stopped)
+        );
+
+        let read_back = tool(
+            &router,
+            case,
+            &session,
+            "getTask",
+            json!({"taskId": task_id.clone()}),
+        )
+        .await;
+        assert!(
+            !is_error(&read_back),
+            "case {case:?}: a read of a cancelled task reports no failure, got {read_back}"
+        );
+        assert_eq!(
+            (
+                structured_text(&read_back, "taskStatus"),
+                structured_text(&read_back, "stdout"),
+                structured_text(&read_back, "stderr"),
+                structured(&read_back, "exitCode").clone(),
+                structured(&read_back, "executionTime").clone(),
+            ),
+            (
+                "canceled".to_string(),
+                String::new(),
+                String::new(),
+                Value::Null,
+                Value::Null,
+            ),
+            "case {case:?}: a cancelled task is cancelled work — no output, no exit status \
+             and no execution time — rather than a failed run, got {read_back}"
+        );
+
+        // The cancelled status is what gates the follow-up refusal, so it is observable
+        // there too: a second stop names the status the first one left.
+        let again = tool(
+            &router,
+            case,
+            &session,
+            "stopTask",
+            json!({"taskId": task_id.clone()}),
+        )
+        .await;
+        assert_eq!(
+            text_of(&again),
+            "Error executing tool stop_task: Task cannot be canceled (current status: \
+             TaskStatus.CANCELED)",
+            "case {case:?}: expected the fixed reason naming the cancelled status, got {:?}",
+            text_of(&again)
+        );
+    }
 }
 
 /// RULE: a `stopTask` that stops a task answers the tool plane's fixed success sentence,

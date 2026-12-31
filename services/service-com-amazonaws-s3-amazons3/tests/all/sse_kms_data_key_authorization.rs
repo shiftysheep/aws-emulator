@@ -114,7 +114,9 @@ impl Denial {
             Self::NoResourcePolicy => {
                 format!("{head} because no resource-based policy allows the {action} action")
             }
-            Self::ExplicitDeny => format!("{head} with an explicit deny in a resource-based policy"),
+            Self::ExplicitDeny => {
+                format!("{head} with an explicit deny in a resource-based policy.")
+            }
         }
     }
 }

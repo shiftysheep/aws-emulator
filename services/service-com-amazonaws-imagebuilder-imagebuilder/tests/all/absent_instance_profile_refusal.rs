@@ -12,17 +12,18 @@
 //! The rule under test: a request whose `instanceProfileName` names no instance profile of
 //! this account is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. The
+//! `@httpError` 400) stating `Invalid parameter value for <member>: The
 //! provided instance profile does not exist. Please specify a different instance profile and try
 //! again.`, where
 //! `<member>` is the input member the value arrived in and the name the caller submitted is
 //! withheld — the same words from every operation that carries that member, with nothing of
-//! the store changed. That opening is the rendering every refused parameter value of this
-//! service is recorded in, whichever requirement the value missed.
+//! the store changed. That opening is the rendering a value refused because the ACCOUNT does not
+//! already hold the resource it names is recorded in.
 //!
 //! A value the member's own modelled `@pattern` does not admit is a value this service
-//! refuses too, for a requirement of the REQUEST rather than of the account, and is recorded in
-//! the same SENTENCE rendering with
+//! refuses too, for a requirement of the REQUEST rather than of the account, and that class is
+//! recorded in the OTHER rendering — the `The value supplied for parameter '<member>' is not
+//! valid. <requirement>` sentence — with
 //! its own requirement; the two are read side by side in
 //! `tests/all/instance_profile_refusal_prefix.rs`.
 //!
@@ -37,7 +38,10 @@
 //! unchanged, is refused while this account holds no profile of the name it carries and
 //! accepted once IAM holds one — the order a caller provisioning the configuration before the
 //! instance profile goes in — so the refusal and its words report what IAM answers at the time
-//! of the call rather than a constant the handler carries.
+//! of the call rather than a constant the handler carries. The third reads it the other way
+//! round: a name this account HELD a profile under and no longer does is refused from that
+//! moment on, in the same words, while the configuration created while the profile existed
+//! keeps reporting it.
 
 use std::sync::Arc;
 
@@ -83,7 +87,7 @@ const UPDATED_CONFIGURATION: &str = "absent-profile-update-target";
 /// the API addresses it, then the requirement that value had to satisfy. Spelled out here
 /// rather than taken from the crate, so a reworded refusal fails.
 fn expected_message(member: &str) -> String {
-    format!("The value supplied for parameter '{member}' is not valid. {REQUIREMENT}")
+    format!("Invalid parameter value for {member}: {REQUIREMENT}")
 }
 
 /// One emulator: imagebuilder and IAM on a single shared engine behind the production
@@ -549,5 +553,131 @@ async fn the_refusal_follows_what_iam_holds_when_the_call_arrives() {
     assert_eq!(
         reported, ORDERED_PROFILE,
         "expected the stored profile {ORDERED_PROFILE:?}, got {reported:?}"
+    );
+}
+
+/// RULE, read in the other direction: the refusal and its words follow what IAM answers at the
+/// time of the call, so a name this account HELD an instance profile under and no longer does is
+/// refused from that moment on — in the same words, from every operation that carries the member
+/// — while the configuration created while the profile still existed keeps reporting it.
+///
+/// This is what tells a refusal computed from IAM's answer at the time of the call from one
+/// computed once and remembered: a handler that cached the first answer accepts the rows below.
+#[tokio::test]
+async fn the_refusal_returns_once_iam_no_longer_holds_the_profile() {
+    let router = emulator();
+
+    const RETIRED_PROFILE: &str = "ImageBuilderProfileDeletedAfterTheConfiguration";
+    const CONFIGURATION: &str = "held-profile-then-absent";
+    let arn = configuration_arn(CONFIGURATION);
+
+    // While IAM holds the profile, the create is accepted and stores it.
+    create_instance_profile(&router, RETIRED_PROFILE).await;
+    let (status, created, _) = call(
+        &router,
+        "PUT",
+        "/CreateInfrastructureConfiguration",
+        Some(&json!({
+            "name": CONFIGURATION,
+            "instanceProfileName": RETIRED_PROFILE,
+            "clientToken": "aiptok-retired",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "while IAM holds the profile: the create must succeed, got {status} with {created}"
+    );
+
+    // The caller now retires the profile in IAM: the role comes out of it, then the profile goes.
+    for (action, parameters) in [
+        (
+            "RemoveRoleFromInstanceProfile",
+            vec![
+                ("InstanceProfileName", RETIRED_PROFILE),
+                ("RoleName", RETIRED_PROFILE),
+            ],
+        ),
+        (
+            "DeleteInstanceProfile",
+            vec![("InstanceProfileName", RETIRED_PROFILE)],
+        ),
+    ] {
+        let status = iam(&router, action, &parameters).await;
+        assert_eq!(
+            status, 200,
+            "setup: IAM {action} must answer 200, got {status}"
+        );
+    }
+
+    // The SAME name, in each operation that carries the member, is now refused in this class's
+    // own words.
+    let expected = expected_message(MEMBER);
+    for (case, method, uri, body) in [
+        (
+            "a create naming the retired profile",
+            "PUT",
+            "/CreateInfrastructureConfiguration",
+            json!({
+                "name": "held-profile-then-absent-second",
+                "instanceProfileName": RETIRED_PROFILE,
+                "clientToken": "aiptok-retired-create",
+            }),
+        ),
+        (
+            "an update naming the retired profile",
+            "PUT",
+            "/UpdateInfrastructureConfiguration",
+            json!({
+                "infrastructureConfigurationArn": arn,
+                "instanceProfileName": RETIRED_PROFILE,
+                "clientToken": "aiptok-retired-update",
+            }),
+        ),
+    ] {
+        let (status, refused, error_type) = call(&router, method, uri, Some(&body)).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_type, INVALID_PARAMETER_VALUE,
+            "case {case:?}: expected x-amzn-errortype {INVALID_PARAMETER_VALUE:?}, got \
+             {error_type:?}"
+        );
+        let message = refused
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(RETIRED_PROFILE),
+            "case {case:?}: expected the submitted name {RETIRED_PROFILE:?} to be withheld, got \
+             {message:?}"
+        );
+    }
+
+    // The configuration created while IAM still held the profile is untouched: a refused update
+    // replaced nothing, and the create that was accepted is not revisited.
+    let (status, read_back) = read(&router, &arn).await;
+    assert_eq!(
+        status, 200,
+        "the configuration must read back, got {status} with {read_back}"
+    );
+    let reported = read_back["infrastructureConfiguration"]["instanceProfileName"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        reported, RETIRED_PROFILE,
+        "expected the stored profile {RETIRED_PROFILE:?}, got {reported:?}"
+    );
+    // And nothing of the refused create reached the store.
+    let (status, missing) = read(&router, &configuration_arn("held-profile-then-absent-second")).await;
+    assert_eq!(
+        status, 404,
+        "a refused create must store nothing, got {status} with {missing}"
     );
 }

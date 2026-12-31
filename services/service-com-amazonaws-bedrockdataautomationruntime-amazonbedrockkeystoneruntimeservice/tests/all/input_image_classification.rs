@@ -17,9 +17,10 @@
 //!
 //! The rows span what the rule generalises over: the asset's FORMAT (PNG, JPEG, a format
 //! data automation does not read, a document that is no image at all), its SIZE on each
-//! side (one pixel, each published bound, one past each bound, a non-square image with one
-//! side out of bounds) and bytes that decode to no image at all. An asset of another
-//! modality is the control: the image rule says nothing about it, so such a job completes.
+//! side (one pixel, each published bound, one past each bound, a small image well inside
+//! them, a non-square image with one side out of bounds) and bytes that decode to no image
+//! at all. An asset of another modality is the control: the image rule says nothing about
+//! it, so such a job completes.
 //!
 //! Amazon S3 is mounted beside this service on one engine — the way the assembled emulator
 //! runs them — because the asset is an object of it: every row stages its asset with this
@@ -61,10 +62,11 @@ const ASSET_BUCKET: &str = "image-assets";
 const INVALID_IMAGE_ERROR_TYPE: &str = "InvalidImage";
 const INVALID_IMAGE_MESSAGE: &str = "Image format is invalid or not supported.";
 
-/// The pixel bounds an image asset has to sit inside, each side. The floor is what the
-/// corpus pins at its extreme (a one-pixel image is refused); both are the bounds this
-/// emulator enforces for the class (`bda::state::input_image`).
-const MIN_SIDE: u32 = 64;
+/// The pixel bounds an image asset has to sit inside, each side. The floor is the
+/// degenerate case the corpus pins (a one-pixel image is refused while a small image is
+/// processed); both are the bounds this emulator enforces for the class
+/// (`bda::state::input_image`).
+const MIN_SIDE: u32 = 2;
 const MAX_SIDE: u32 = 4_096;
 
 /// Long enough for a job submitted during the test to have been owed its terminal
@@ -122,9 +124,9 @@ fn rows() -> Vec<AssetCase> {
             outcome: Outcome::InvalidImage,
         },
         AssetCase {
-            case: "a PNG one pixel under the floor on both sides".to_string(),
-            key: "input/under-floor.png".to_string(),
-            bytes: png(MIN_SIDE - 1, MIN_SIDE - 1),
+            case: "a PNG one pixel wide and otherwise large".to_string(),
+            key: "input/strip.png".to_string(),
+            bytes: png(MIN_SIDE - 1, 640),
             outcome: Outcome::InvalidImage,
         },
         AssetCase {
@@ -134,15 +136,22 @@ fn rows() -> Vec<AssetCase> {
             outcome: Outcome::Success,
         },
         AssetCase {
+            case: "a small square PNG well above the floor and well under the ceiling"
+                .to_string(),
+            key: "input/small-square.png".to_string(),
+            bytes: png(8, 8),
+            outcome: Outcome::Success,
+        },
+        AssetCase {
             case: "a JPEG exactly at the floor".to_string(),
             key: "input/at-floor.jpg".to_string(),
             bytes: jpeg(MIN_SIDE, MIN_SIDE),
             outcome: Outcome::Success,
         },
         AssetCase {
-            case: "a wide JPEG whose shorter side is under the floor".to_string(),
+            case: "a wide JPEG whose shorter side is a single pixel".to_string(),
             key: "input/thin.jpg".to_string(),
-            bytes: jpeg(640, MIN_SIDE - 32),
+            bytes: jpeg(640, MIN_SIDE - 1),
             outcome: Outcome::InvalidImage,
         },
         AssetCase {

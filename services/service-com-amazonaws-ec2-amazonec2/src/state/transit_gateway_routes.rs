@@ -345,9 +345,7 @@ impl ComAmazonawsEc2Amazonec2State {
         &mut self,
         spec: TransitGatewayRouteSpec,
     ) -> Option<TransitGatewayRoute> {
-        if !self
-            .transit_gateway_route_tables
-            .contains_key(&spec.transit_gateway_route_table_id)
+        if !self.holds_transit_gateway_route_table_in_service(&spec.transit_gateway_route_table_id)
         {
             return None;
         }

@@ -66,13 +66,15 @@ struct ClusterRow {
     /// The form pairs sent beside `CacheClusterId`.
     extra: &'static [(&'static str, &'static str)],
     protected: bool,
-    /// Whether this emulator serves the cache a wire of its own — so whether its endpoints
-    /// are its SOCKET's address (several endpoints of one cache sharing it, told apart by
-    /// their ports) or an address of their own in the loopback block.
-    serves_data_plane: bool,
+    /// Whether every endpoint of this cache is served by a socket of ITS OWN — which is what a
+    /// Memcached cluster's are, since its nodes replicate nothing, so each of them and its
+    /// configuration endpoint publish a pair of their own. A cache whose clients speak RESP is
+    /// one node on ONE socket, so its configuration endpoint and its node publish that one
+    /// pair.
+    socket_per_endpoint: bool,
 }
 
-/// The axis: the engine (which decides whether this emulator serves the cache a wire of its
+/// The axis: the engine (which decides whether every endpoint of the cache has a socket of its
 /// own), the node count, and whether the stored cluster is protected.
 const CLUSTER_ROWS: &[ClusterRow] = &[
     ClusterRow {
@@ -80,28 +82,28 @@ const CLUSTER_ROWS: &[ClusterRow] = &[
         id: "protection-valkey-open",
         extra: &[("Engine", "valkey")],
         protected: false,
-        serves_data_plane: true,
+        socket_per_endpoint: false,
     },
     ClusterRow {
         case: "a protected valkey cluster",
         id: "protection-valkey-held",
         extra: &[("Engine", "valkey")],
         protected: true,
-        serves_data_plane: true,
+        socket_per_endpoint: false,
     },
     ClusterRow {
         case: "a protected memcached cluster of two nodes",
         id: "protection-memcached-held",
         extra: &[("Engine", "memcached"), ("NumCacheNodes", "2")],
         protected: true,
-        serves_data_plane: false,
+        socket_per_endpoint: true,
     },
     ClusterRow {
         case: "an unprotected memcached cluster on a port of its own",
         id: "protection-memcached-open",
         extra: &[("Engine", "memcached"), ("Port", "11222")],
         protected: false,
-        serves_data_plane: false,
+        socket_per_endpoint: true,
     },
 ];
 
@@ -351,8 +353,8 @@ async fn the_endpoints_and_urls_a_cache_publishes_lead_back_to_this_emulator() {
     // service in process, where it is served on no port at all, so what it publishes is
     // rooted at the loopback address the core binds its listeners on.
     let page = state::client_download_landing_page(::smithy_server_runtime::UNSERVED_URL_BASE);
-    // Every address an endpoint this emulator serves no wire for is published at, so no two
-    // of them are found wearing one address.
+    // Every pair an endpoint with a socket of its own published, so no two of them are found
+    // wearing one pair.
     let mut unserved: Vec<(String, String)> = Vec::new();
 
     for row in CLUSTER_ROWS {
@@ -377,24 +379,38 @@ async fn the_endpoints_and_urls_a_cache_publishes_lead_back_to_this_emulator() {
             "CacheCluster/ClientDownloadLandingPage",
             &page,
         );
-        let mut published = described.all("ConfigurationEndpoint/Address");
-        published.extend(described.all("CacheNodes/CacheNode/Endpoint/Address"));
+        let mut published: Vec<(&str, &str)> = described
+            .all("ConfigurationEndpoint/Address")
+            .into_iter()
+            .zip(described.all("ConfigurationEndpoint/Port"))
+            .collect();
+        published.extend(
+            described
+                .all("CacheNodes/CacheNode/Endpoint/Address")
+                .into_iter()
+                .zip(described.all("CacheNodes/CacheNode/Endpoint/Port")),
+        );
         assert!(
             !published.is_empty(),
             "case {:?}: a settled cluster publishes an endpoint, got {}",
             row.case,
             described.body
         );
-        for address in published {
+        for (address, port) in published {
             assert_leads_back_here(row.case, "a cluster endpoint", address);
-            // And where this emulator serves the cache no wire of its own, the address is
-            // THIS endpoint's own: every endpoint of such a cache, and of every other such
-            // cache of the account, is published at an address of its own, so a client handed
-            // one reaches the endpoint it asked for. A cache this emulator DOES serve is
-            // published at its socket's address, which its endpoints share by construction
-            // and are told apart by their ports.
-            if !row.serves_data_plane {
-                assert_unpublished(row.case, "a cluster endpoint", address, &mut unserved);
+            // And where every endpoint of the cache has a socket of its OWN, the pair is THIS
+            // endpoint's own: every endpoint of such a cache, and of every other such cache of
+            // the account, is published at a pair of its own, so a client handed one reaches
+            // the endpoint it asked for. The endpoints of a cache served by ONE socket share
+            // that socket's pair by construction, which is the one pair a connection to it is
+            // accepted at.
+            if row.socket_per_endpoint {
+                assert_unpublished(
+                    row.case,
+                    "a cluster endpoint",
+                    &format!("{address}:{port}"),
+                    &mut unserved,
+                );
             }
         }
         let _ = emulator
@@ -436,14 +452,14 @@ async fn the_endpoints_and_urls_a_cache_publishes_lead_back_to_this_emulator() {
         }
     }
 
-    // The addresses the unserved caches of the account published are as many as the endpoints
-    // that reported them: the loop above would have panicked on a repeat, and this states the
-    // count the rows expect (the two Memcached clusters: one configuration endpoint each,
-    // plus two nodes and one node).
+    // The pairs the caches whose every endpoint has a socket of its own published are as many
+    // as the endpoints that reported them: the loop above would have panicked on a repeat, and
+    // this states the count the rows expect (the two Memcached clusters: one configuration
+    // endpoint each, plus two nodes and one node).
     assert_eq!(
         unserved.len(),
         5,
-        "the unserved caches of the account publish one address per endpoint, got {unserved:?}"
+        "each such endpoint of the account publishes one pair of its own, got {unserved:?}"
     );
 }
 
@@ -468,9 +484,8 @@ fn assert_leads_back_here(case: &str, what: &str, address: &str) {
 
 /// Assert no endpoint of the account is published at `address` yet, and record it.
 ///
-/// A cache this emulator serves is published at its own socket's address, and one it serves
-/// no wire for at an address of its own in the loopback block, so two endpoints of one
-/// resource and the endpoints of two resources never collapse onto one address: a client
+/// Every endpoint served by a socket of its own publishes that socket's pair, so two endpoints
+/// of one resource and the endpoints of two resources never collapse onto one pair: a client
 /// handed one reaches the endpoint it asked for.
 fn assert_unpublished(case: &str, what: &str, address: &str, seen: &mut Vec<(String, String)>) {
     if let Some((other, taken)) = seen.iter().find(|(_, taken)| taken == address) {

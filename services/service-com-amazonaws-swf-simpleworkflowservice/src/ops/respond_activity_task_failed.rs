@@ -176,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // The model declares no server fault for this operation, and
@@ -191,30 +191,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let reported_at = crate::state::now();
-        let mut guard = state.lock();
-        // The one place a worker's terminal report closes an activity task, shared with
-        // the completed and canceled responses: it resolves the token against the stored
-        // history, refuses a handle on a task that is no longer open, and records the
-        // `ActivityTaskFailed` event, the open-task count and the decision task the
-        // decider needs in one move.
-        guard
-            .close_activity_task(
-                &input.task_token,
-                crate::state::ActivityTaskClose::Failed {
-                    // "A descriptive reason for the failure" and "Detailed information
-                    // about the failure", recorded exactly as the worker reported them.
-                    reason: input.reason.clone(),
-                    details: input.details.clone(),
-                },
-                reported_at,
-            )
-            .map_err(|message| {
-                RespondActivityTaskFailedErrorModeled::UnknownResourceFault(
-                    UnknownResourceFault {
-                        message: Some(message),
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        {
+            let mut guard = state.lock();
+            // The one place a worker's terminal report closes an activity task, shared with
+            // the completed and canceled responses: it resolves the token against the stored
+            // history, refuses a handle on a task that is no longer open, and records the
+            // `ActivityTaskFailed` event, the open-task count and the decision task the
+            // decider needs in one move.
+            guard
+                .close_activity_task(
+                    &input.task_token,
+                    crate::state::ActivityTaskClose::Failed {
+                        // "A descriptive reason for the failure" and "Detailed information
+                        // about the failure", recorded exactly as the worker reported them.
+                        reason: input.reason.clone(),
+                        details: input.details.clone(),
                     },
+                    reported_at,
                 )
-            })?;
+                .map_err(|message| {
+                    RespondActivityTaskFailedErrorModeled::UnknownResourceFault(
+                        UnknownResourceFault {
+                            message: Some(message),
+                        },
+                    )
+                })?;
+        }
+        // Every workflow-execution state change this report materialised or recorded,
+        // announced on the account's default event bus
+        // (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
 
         Ok(RespondActivityTaskFailedOutput)
     }

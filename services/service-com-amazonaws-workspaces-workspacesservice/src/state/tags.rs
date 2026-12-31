@@ -59,7 +59,7 @@ pub const MESSAGE_TAG_IP_GROUP_NOT_FOUND: &str = "The specified Ip Group could n
 /// are deliberately absent: they take the fallback rather than an invented
 /// sentence.
 const TAG_RESOURCE_CLASS_MESSAGES: &[(&str, &str)] = &[
-    ("ws-", MESSAGE_WORKSPACE_NOT_FOUND),
+    (WORKSPACE_ID_PREFIX, MESSAGE_WORKSPACE_NOT_FOUND),
     ("wsipg-", MESSAGE_TAG_IP_GROUP_NOT_FOUND),
     ("wsca-", MESSAGE_CONNECTION_ALIAS_NOT_FOUND),
 ];

@@ -520,9 +520,10 @@ async fn the_configuration_digest_follows_the_configuration_and_the_placement_it
 
     // A change to any member of the configuration changes the digest, which is what a client
     // watching for drift keys on. The update above has to have settled first, for the reason
-    // the activation above had to.
+    // the activation above had to. The memory named is one a managed-instances function may
+    // carry: such a function is held to a floor of its own, which another suite pins.
     make_update_due(&engine);
-    let changed = update_configuration(&router, function, &json!({ "MemorySize": 1024 })).await;
+    let changed = update_configuration(&router, function, &json!({ "MemorySize": 4096 })).await;
     assert_eq!(
         changed.status,
         200,

@@ -866,9 +866,9 @@ async fn a_node_handler_cannot_reach_the_host() {
             "a host file through a child process",
             "require('child_process').execSync('cat /etc/passwd')",
         ),
-        // A socket is a host capability this runtime has none of: the module imports — a
-        // managed runtime's standard library is part of what it promises — and the call that
-        // would hold a connection is refused, which is what fails a handler that awaits it.
+        // A socket of the handler's own reaches what this emulator answers at an address and
+        // nothing else: a name no zone of this emulator publishes resolves to nothing, which
+        // is what fails a handler that awaits the connection to it.
         (
             "a socket",
             "new Promise((ok, no) => { const held = require('net').connect(443, \

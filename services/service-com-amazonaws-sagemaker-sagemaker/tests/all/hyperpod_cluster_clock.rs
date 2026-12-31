@@ -544,9 +544,9 @@ async fn a_delete_leaves_the_cluster_deleting_until_its_teardown_falls_due() {
                 assert_eq!(
                     message(&refused),
                     // The cluster is addressed by name in one case and by ARN in the other;
-                    // a name reaches the control plane's directory from every operation
-                    // alike, while for an ARN the wording is the answering operation's own.
-                    sm::cluster_not_found(target, &identifier),
+                    // a name reaches the control plane's directory, while an ARN is answered
+                    // the one fixed condition — from every operation alike.
+                    sm::cluster_not_found(&identifier),
                     "case {case:?} by_arn={by_arn} {target}: refusal message, got {refused}"
                 );
             }
@@ -835,7 +835,7 @@ async fn the_whole_cluster_lifecycle_is_driveable_without_waiting() {
         );
         assert_eq!(
             message(&refused),
-            sm::cluster_not_found(target, cluster),
+            sm::cluster_not_found(cluster),
             "case {target}: refusal message, got {refused}"
         );
     }

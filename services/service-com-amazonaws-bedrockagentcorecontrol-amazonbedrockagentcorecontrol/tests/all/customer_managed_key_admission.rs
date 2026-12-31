@@ -55,8 +55,21 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The service principal a key policy written for Bedrock AgentCore names, which is also the
-/// grantee of the grant a policy engine holds on its key.
+/// grantee of every grant a policy engine holds on its key.
 const AGENTCORE_SERVICE_PRINCIPAL: &str = "bedrock-agentcore.amazonaws.com";
+
+/// How many grants a policy engine takes on its key: one per holder of the key for that
+/// engine, which is what `kms:ListGrants` reports to the key's owner.
+const POLICY_ENGINE_GRANTS: usize = 2;
+
+/// The encryption-context entry each of those grants is bound to, which is the entry the
+/// engine's own cryptographic operations carry its ARN in. Written out rather than read off
+/// the crate, so the expectation pins the name a key's owner reads.
+const POLICY_ENGINE_CONTEXT_KEY: &str = "aws:bedrock-agentcore-policy:policy-engine-arn";
+
+// The operations each of those grants permits, read off the crate so the expectation is the
+// one set the handler takes them for.
+use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::state::POLICY_ENGINE_GRANT_OPERATIONS;
 
 /// One answer: the HTTP status and the parsed body.
 struct Answer {
@@ -562,9 +575,11 @@ async fn a_key_policy_written_later_fences_the_read_and_not_the_listing() {
     );
 }
 
-/// RULE: a policy engine created on a customer managed key holds a KMS grant on that key for
-/// this service's own service principal, confined to that engine, and deleting the engine
-/// retires it — which is what a key's owner reads out of `kms:ListGrants`.
+/// RULE: a policy engine created on a customer managed key holds a KMS grant per holder of
+/// that key for it, each to this service's own service principal and each confined to that
+/// engine — by the `SourceArn` the grant names and by the engine's own encryption context —
+/// and deleting the engine retires every one of them, which is what a key's owner reads out
+/// of `kms:ListGrants`.
 #[tokio::test]
 async fn a_policy_engine_holds_a_grant_on_its_key_until_it_is_deleted() {
     let case = "a policy engine on a customer managed key";
@@ -605,16 +620,39 @@ async fn a_policy_engine_holds_a_grant_on_its_key_until_it_is_deleted() {
         .collect();
     assert_eq!(
         held.len(),
-        1,
-        "case {case:?}: the engine must hold one grant to {AGENTCORE_SERVICE_PRINCIPAL}, got \
-         {grants:?}"
+        POLICY_ENGINE_GRANTS,
+        "case {case:?}: the engine must hold {POLICY_ENGINE_GRANTS} grants to \
+         {AGENTCORE_SERVICE_PRINCIPAL}, got {grants:?}"
     );
-    assert_eq!(
-        held[0]["Constraints"]["SourceArn"].as_str(),
-        Some(policy_engine_arn.as_str()),
-        "case {case:?}: the grant must be confined to the engine it was taken for, got {:?}",
-        held[0]
-    );
+    for grant in &held {
+        assert_eq!(
+            grant["Constraints"]["SourceArn"].as_str(),
+            Some(policy_engine_arn.as_str()),
+            "case {case:?}: every grant must be confined to the engine it was taken for, got \
+             {grant}"
+        );
+        assert_eq!(
+            grant["Constraints"]["EncryptionContextSubset"],
+            json!({ POLICY_ENGINE_CONTEXT_KEY: policy_engine_arn }),
+            "case {case:?}: every grant must be bound to the engine's own encryption context, \
+             got {grant}"
+        );
+        let mut operations: Vec<String> = grant["Operations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|operation| operation.as_str().map(str::to_string))
+            .collect();
+        operations.sort();
+        let mut expected = POLICY_ENGINE_GRANT_OPERATIONS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            operations, expected,
+            "case {case:?}: every grant must permit the operations the engine's key use needs, \
+             got {grant}"
+        );
+    }
 
     let deleted = aws
         .call(

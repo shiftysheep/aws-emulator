@@ -159,7 +159,7 @@ async fn an_either_or_pair_reports_the_half_of_the_rule_the_request_broke() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
             }),
         )
         .await;
@@ -228,7 +228,7 @@ async fn an_either_or_pair_reports_the_half_of_the_rule_the_request_broke() {
                 json!({
                     "Url": "https://partner.example.com/as2",
                     "As2Config": {"LocalProfileId": LOCAL_PROFILE},
-                    "SftpConfig": {"UserSecretId": "sftp"},
+                    "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
                 }),
             ),
             "Only one of As2Config or SftpConfig must be specified".to_string(),
@@ -293,7 +293,7 @@ async fn an_either_or_pair_reports_the_half_of_the_rule_the_request_broke() {
                 "AccessRole": ROLE,
                 "Url": "https://partner.example.com/as2",
                 "As2Config": {"LocalProfileId": LOCAL_PROFILE},
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
             }),
         )
         .await;
@@ -867,7 +867,7 @@ async fn naming_both_connector_configurations_states_that_only_one_may_be() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
         }),
     )
     .await;
@@ -895,7 +895,7 @@ async fn naming_both_connector_configurations_states_that_only_one_may_be() {
             json!({
                 "AccessRole": ROLE,
                 "As2Config": {"LocalProfileId": LOCAL_PROFILE},
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
             }),
             BOTH_CONFIGS,
         ),
@@ -906,7 +906,7 @@ async fn naming_both_connector_configurations_states_that_only_one_may_be() {
                 "AccessRole": ROLE,
                 "Url": "https://partner.example.com/as2",
                 "As2Config": {"LocalProfileId": LOCAL_PROFILE},
-                "SftpConfig": {"UserSecretId": "sftp", "MaxConcurrentConnections": 2},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp", "MaxConcurrentConnections": 2},
             }),
             BOTH_CONFIGS,
         ),
@@ -915,7 +915,7 @@ async fn naming_both_connector_configurations_states_that_only_one_may_be() {
             "UpdateConnector",
             json!({
                 "ConnectorId": &as2_connector,
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
             }),
             BOTH_CONFIGS,
         ),
@@ -925,7 +925,7 @@ async fn naming_both_connector_configurations_states_that_only_one_may_be() {
             json!({
                 "ConnectorId": &sftp_connector,
                 "As2Config": {"LocalProfileId": LOCAL_PROFILE},
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
             }),
             BOTH_CONFIGS,
         ),

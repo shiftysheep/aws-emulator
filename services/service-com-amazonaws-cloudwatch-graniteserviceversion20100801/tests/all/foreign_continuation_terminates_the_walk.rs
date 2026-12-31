@@ -2,7 +2,7 @@
 
 //! What a walk of a paginated listing of this service is served when it resumes with a
 //! continuation token this service can read no cursor out of — a value kept from another walk, a
-//! token minted by another system, one a proxy rewrote.
+//! token minted by another system, one a proxy rewrote — and that such a walk still TERMINATES.
 //!
 //! THE RULE: a `NextToken` names a POSITION a listing's enumeration already REACHED — "The token
 //! returned by a previous call to indicate that there is more data available."
@@ -10,15 +10,16 @@
 //! results." (`DescribeAlarmsOutput$NextToken`), "The token returned from a previous call to
 //! indicate where to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a
 //! continuation carrying a cursor is served the REMAINDER of the enumeration from that position
-//! on, while a value this listing can place no position for names no position INSIDE the selection
-//! and therefore asks for the END of it: the walk resuming with such a value is served one empty
-//! page with no token and stops there — "If this field is absent, there are no more results to
-//! retrieve." (`ListAlarmMuteRulesOutput$NextToken`). An absent or empty member asks for the first
-//! page instead.
+//! on, while a value this listing can place no cursor for is the continuation of no walk the
+//! service is keeping: the request is the unpaged request it would be without the member, so the
+//! walk is served the FIRST page and then runs on through the cursors it is handed, delivering each
+//! item exactly once and stopping where they run out — "If this field is absent, there are no more
+//! results to retrieve." (`ListAlarmMuteRulesOutput$NextToken`). An absent or empty member asks for
+//! the first page too.
 //!
-//! What a client gets from it: a caller holding a stale, truncated or rewritten token is told its
-//! walk is over rather than being handed the first page again and walking the whole selection a
-//! second time.
+//! What a client gets from it: a caller holding a stale, truncated or rewritten token is handed the
+//! data its request selects rather than a silent empty page, and its loop still ends — the pages it
+//! is then given are this listing's own cursors, which always advance.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the two reads of this
 //! service that serve such a token — the alarm listing and the alarm mute rule listing; the metric
@@ -139,7 +140,7 @@ fn next_token(answered: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Each FORM a continuation no position of an enumeration can be read out of takes.
+/// Each FORM a continuation no cursor of this service's own can be read out of takes.
 ///
 /// Every cursor this service mints is hexadecimal text (`crate::state::encode_page_token`), so none
 /// of these carries one: a word is no hexadecimal value at all, `fffe` is hexadecimal whose bytes
@@ -172,7 +173,7 @@ fn hand_written_cursor() -> String {
 }
 
 #[tokio::test]
-async fn a_walk_resumed_with_a_continuation_naming_no_position_ends_at_once() {
+async fn a_walk_resumed_with_a_continuation_naming_no_position_runs_from_the_beginning() {
     // The page sizes: the member left out, one, and a size that cuts the selection in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -222,8 +223,9 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_ends_at_once() {
             for (form, token) in rows {
                 let case = format!("{listing:?} in pages of {page_size:?} resumed with {form}");
                 // A client's walk: it loops while it is handed a token. Resumed with this value,
-                // it is served the END of the enumeration — one empty page, no token — so it stops
-                // there rather than being carried through the selection a second time.
+                // it is served the FIRST page — the value continues no walk — and then runs on
+                // through this listing's own cursors, which always advance, so it delivers each
+                // item exactly once and stops.
                 let mut collected: Vec<String> = Vec::new();
                 let mut carried = Some(token.clone());
                 let mut pages = 0_usize;
@@ -244,9 +246,9 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_ends_at_once() {
                     carried = next_token(&answered);
                 }
                 assert_eq!(
-                    (collected, pages),
-                    (Vec::<String>::new(), 1),
-                    "case {case:?}: expected the walk to end on one empty page"
+                    collected, whole,
+                    "case {case:?}: expected the walk to deliver each item exactly once from the \
+                     beginning, got {collected:?}"
                 );
             }
 
@@ -269,7 +271,7 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_ends_at_once() {
         }
 
         // The other half of the rule: a cursor this listing MINTED names a position inside the
-        // enumeration, so it is answered the remainder from there rather than the end of it.
+        // enumeration, so it is answered the remainder from there rather than the first page.
         let resumed = ok(
             &router,
             listing.operation(),

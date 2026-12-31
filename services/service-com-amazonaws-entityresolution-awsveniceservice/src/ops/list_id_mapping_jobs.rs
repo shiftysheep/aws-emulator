@@ -10,7 +10,11 @@
 //! of a job materialises, which is the state the caller would have seen had nobody
 //! called at all. A `workflowName` the store holds no ID mapping workflow for is the
 //! modelled `ResourceNotFoundException` (404), so an empty page means "this workflow has
-//! not been run" rather than "no such workflow".
+//! not been run" rather than "no such workflow". That workflow is resolved BEFORE any
+//! other part of the request is interpreted: a `nextToken` the boundary validator
+//! accepted is opaque continuation state the page resumes from
+//! ([`crate::state::page`]), never a reason to refuse a request the missing workflow is
+//! the answer to.
 //!
 //! ## Shape of an operation
 //!
@@ -182,22 +186,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The modelled `NextToken` is wider than the `jobId`s this service mints as page
-        // tokens, so a token it never issued is refused rather than served as an
-        // arbitrary suffix of the collection.
-        if input
-            .next_token
-            .as_deref()
-            .is_some_and(|token| !crate::state::is_issued_page_token(token))
-        {
-            return Err(ListIdMappingJobsErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some("Invalid nextToken".to_string()),
-                },
-            )
-            .into());
-        }
-
         let now = crate::state::now_millis();
         // The `workflowName` label is an `EntityNameOrIdMappingWorkflowArn`: either form
         // addresses the same stored record, and a value that names no workflow served for
@@ -207,8 +195,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .to_string();
         let mut store = state.lock();
 
-        // The jobs are listed ON a workflow, so a workflow that does not exist is
-        // reported as the missing workflow rather than as an empty page.
+        // The jobs are listed ON a workflow, so the workflow the path names is resolved
+        // BEFORE any other part of the request is interpreted: one that does not exist is
+        // reported as the missing workflow rather than as an empty page — and rather than
+        // as something the `nextToken` beside it is blamed for.
         if !store.id_mapping_workflows.contains_key(&workflow_name) {
             return Err(ListIdMappingJobsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

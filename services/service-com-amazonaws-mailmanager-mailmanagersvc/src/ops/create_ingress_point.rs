@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateIngressPoint
-//! Implemented: mints an `IngressPointId`, opens the SMTP socket the endpoint receives mail on
+//! Implemented: decides the request at the IAM layer first (`crate::service::authorization`),
+//! then mints an `IngressPointId`, opens the SMTP socket the endpoint receives mail on
 //! (`crate::state::ingress_plane`, whose address every read publishes as the endpoint's
 //! `ARecord`), stores the ingress endpoint — its name, its type, the rule set and traffic policy
 //! attached to it, its TLS policy, its network configuration, how it authenticates a sender and
@@ -9,7 +10,9 @@
 //! `PROVISIONING` until that status falls due and `ACTIVE` after, and `FAILED` where no socket
 //! could be opened for it at all; `GetIngressPoint` reads it all back. `ClientToken`
 //! (`@idempotencyToken`) makes a retry return the id the first call minted; the same token
-//! presented with a different request is refused with the modelled `ConflictException`.
+//! presented with a different request is refused with the modelled `ConflictException`. An
+//! endpoint that authenticates its senders on a public network answers them under TLS, so a
+//! create that would give one an optional TLS policy is refused instead of served.
 //!
 //! ## Shape of an operation
 //!
@@ -80,6 +83,9 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 403) — widened in through `extra_errors` (see below): what
+//!   AWS answers a request IAM does not allow, decided before this create validates anything or
+//!   writes (`crate::service::authorization`).
 //! * `ConflictException` (HTTP 409) — The request configuration has conflicts. For details,
 //!   see the accompanying error message.
 //! * `ServiceQuotaExceededException` (HTTP 402) — Occurs when an operation exceeds a
@@ -101,9 +107,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mailmanager-mailmanager
 // here — hence the `CreateIngressPointError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mailmanager#CreateIngressPoint")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this operation
+// does not list: `AccessDeniedException` (HTTP 403) is what AWS answers a request IAM does not
+// allow, and this create is judged by IAM before it validates anything or writes
+// (`crate::service::authorization`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.mailmanager#CreateIngressPoint",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum CreateIngressPointErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
@@ -160,6 +174,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Authorization comes FIRST: AWS decides it at the IAM layer, ahead of the service
+        // acting, so a caller whose identity-based policies do not allow the action is refused
+        // and NO endpoint is minted, provisioned or stored — and is told nothing about the rule
+        // set or the traffic policy it named. The request addresses no endpoint of its own, so
+        // what IAM evaluates is the collection this create reaches — every ingress endpoint of
+        // this account in the Region the caller signed for — and what the request states about
+        // itself travels into the condition context: the endpoint's type and the ARNs of the
+        // rule set and the traffic policy it attaches, built from the ids the request carried
+        // ([`crate::service::authorization`]).
+        let region = crate::state::request_region(ctx);
+        let collection = crate::service::authorization::collection_arn(
+            ctx,
+            crate::service::authorization::INGRESS_POINT_RESOURCE_TYPE,
+        );
+        let requested_tags = input.tags.as_deref().unwrap_or_default();
+        let stated_keys = [
+            (
+                crate::service::authorization::INGRESS_POINT_TYPE_KEY,
+                input.r#type.clone(),
+            ),
+            (
+                crate::service::authorization::RULE_SET_ARN_KEY,
+                crate::state::rule_set_arn(&region, &input.rule_set_id),
+            ),
+            (
+                crate::service::authorization::TRAFFIC_POLICY_ARN_KEY,
+                crate::state::traffic_policy_arn(&region, &input.traffic_policy_id),
+            ),
+        ];
+        crate::service::authorization::authorize_request(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &collection,
+            crate::service::authorization::RequestContext {
+                applied_tags: requested_tags,
+                service_keys: &stated_keys,
+            },
+        )
+        .map_err(CreateIngressPointErrorModeled::AccessDeniedException)?;
+        // Tags applied AT CREATION are this service's tagging action on the endpoint being
+        // created, which AWS keeps separate from the permission to create one: a caller that may
+        // create an endpoint but may not tag one is refused and nothing is created
+        // ([`crate::service::authorization::authorize_tag_on_create`]).
+        crate::service::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            &collection,
+            requested_tags,
+        )
+        .map_err(CreateIngressPointErrorModeled::AccessDeniedException)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in this emulator: the service is always mounted on the shared
             // `InMemoryEngine`. Answered with the modelled `ValidationException` rather
@@ -174,7 +240,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx);
         let now = crate::state::now_millis();
         let fingerprint = crate::state::create_ingress_point_fingerprint(&input);
         // Every refusal this create can answer is decided, and the endpoint's id minted, under
@@ -353,11 +418,12 @@ fn accepted(
     // that names one this store does not hold attaches nothing and is refused instead of
     // persisting an endpoint whose rule set or policy resolves to nothing. This operation models
     // no `ResourceNotFoundException`, so the refusal is the modelled `ValidationException`,
-    // carrying the sentence each resource kind states a miss in.
+    // carrying the sentence each resource kind states a miss in on an ATTACHING call — which is
+    // not the sentence that kind's own read states it in.
     if !store.rule_sets.contains_key(&input.rule_set_id) {
         return Err(CreateIngressPointErrorModeled::ValidationException(
             ValidationException {
-                message: Some(crate::state::rule_set_not_found_message(&input.rule_set_id)),
+                message: Some(crate::state::ATTACHED_RULE_SET_NOT_FOUND_MESSAGE.to_string()),
                 reason: None,
             },
         )
@@ -398,8 +464,35 @@ fn accepted(
         .into());
     }
 
-    // "The FIPS value is only valid in US and Canada regions"
-    // (`CreateIngressPointRequest$TlsPolicy`): a FIPS endpoint asked for in any other region is
+    // An endpoint that authenticates its senders and is reachable from the internet answers
+    // them under TLS only: the combination of an `AUTH` endpoint on a public network with an
+    // optional TLS policy is refused rather than created, because under it a sender would
+    // present the endpoint's credential in the clear
+    // (`crate::state::refuses_public_auth_tls_policy`). Both values are read as the endpoint
+    // would carry them, so a create that states no TLS policy is judged on the one its
+    // endpoint would answer under.
+    let network_of_this_endpoint = input
+        .network_configuration
+        .clone()
+        .unwrap_or_else(crate::state::default_network_configuration);
+    if crate::state::refuses_public_auth_tls_policy(
+        &input.r#type,
+        &network_of_this_endpoint,
+        input
+            .tls_policy
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_TLS_POLICY),
+    ) {
+        return Err(CreateIngressPointErrorModeled::ValidationException(
+            ValidationException {
+                message: Some(crate::state::PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY.to_string()),
+                reason: None,
+            },
+        )
+        .into());
+    }
+
+    // "The FIPS value is only valid in US and Canada regions"    // (`CreateIngressPointRequest$TlsPolicy`): a FIPS endpoint asked for in any other region is
     // refused rather than created under a policy that region cannot serve. The region is the one
     // the request was signed for, and the US and Canada regions are exactly those whose code
     // names the `us` or `ca` geography, across every partition (`us-east-1`, `us-gov-west-1`,

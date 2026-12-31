@@ -114,6 +114,39 @@ async fn get_table(emulator: &Emulator, case: &str, keyspace: &str, table: &str)
     )
 }
 
+/// Wait for a table to report `status`, by looking again until it does or a generous
+/// deadline passes.
+///
+/// A status the clock owes is reached when the service's own clock reaches it, which is not
+/// a span this test can time: waiting a fixed stretch of wall clock makes the outcome depend
+/// on how loaded the machine is, so the wait is for the CONDITION.
+async fn wait_for_status(
+    emulator: &Emulator,
+    case: &str,
+    keyspace: &str,
+    table: &str,
+    status: &str,
+) {
+    /// How long the wait may take at most: far past every transition this emulator gives a
+    /// table, so a loaded machine still reaches it.
+    const WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+    /// How long one look waits before the next.
+    const EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+    let deadline = std::time::Instant::now() + WITHIN;
+    loop {
+        let report = get_table(emulator, case, keyspace, table).await;
+        if report["status"] == json!(status) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the table to reach {status}, last saw {report}"
+        );
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
 /// `GetTableAutoScalingSettings` for one table, as a 200 body.
 async fn get_auto_scaling(emulator: &Emulator, case: &str, keyspace: &str, table: &str) -> Value {
     assert_ok(
@@ -209,7 +242,7 @@ async fn update_table_applies_auto_scaling_and_reports_the_new_settings() {
                     "/readCapacityAutoScaling/scalingPolicy/targetTrackingScalingPolicyConfiguration/targetValue",
                     json!(20.0),
                 ),
-                ("/writeCapacityAutoScaling", Value::Null),
+                ("/writeCapacityAutoScaling/autoScalingDisabled", json!(true)),
             ],
         },
         Case {
@@ -302,8 +335,18 @@ async fn update_table_applies_auto_scaling_and_reports_the_new_settings() {
             case.name
         );
     }
-    // A table takes an update only once it is ACTIVE.
-    tokio::time::sleep(settle_wait()).await;
+    // A table takes an update only once it is ACTIVE — the status the clock owes it after the
+    // create, waited for rather than slept through.
+    for case in &cases {
+        wait_for_status(
+            &emulator,
+            case.name,
+            keyspace,
+            case.name,
+            keyspaces::TABLE_STATUS_ACTIVE,
+        )
+        .await;
+    }
 
     for case in &cases {
         let body = assert_ok(
@@ -335,7 +378,16 @@ async fn update_table_applies_auto_scaling_and_reports_the_new_settings() {
         assert_settings(&emulator, case.name, keyspace, case.name, &case.expect).await;
     }
 
-    tokio::time::sleep(settle_wait()).await;
+    for case in &cases {
+        wait_for_status(
+            &emulator,
+            case.name,
+            keyspace,
+            case.name,
+            keyspaces::TABLE_STATUS_ACTIVE,
+        )
+        .await;
+    }
     for case in &cases {
         let report = get_table(&emulator, case.name, keyspace, case.name).await;
         assert_eq!(

@@ -58,10 +58,9 @@ fn release_window() -> Duration {
 /// shared engine, which is what makes the hand-off real: the certificate ARN ACM answered
 /// is handed to ELBv2, and the association ELBv2 records is what ACM then reports.
 ///
-/// `pub(crate)` because the suite beside this one
-/// (`acm_failed_certificate_refused_by_an_https_listener`) spans the same two services over
-/// one engine: ONE mounting for the crate, so the two cannot drift on how the hand-off is
-/// wired.
+/// `pub(crate)` because the callers of this module's wire helpers mount the same two
+/// services over one engine: ONE mounting for the crate, so no two suites drift on how the
+/// hand-off is wired.
 pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();

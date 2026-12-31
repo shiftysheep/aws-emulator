@@ -182,12 +182,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A parameter-group name is a case-insensitive identifier, so the name this
         // request asks about is folded exactly as the store is keyed.
         let parameter_group_name = crate::state::fold_name(&input.parameter_group_name);
-        // ITS LENGTH FIRST: a name past the ceiling this surface publishes names no
-        // group the service could hold, so it is a refused parameter VALUE rather than a
-        // group that happens to be missing. Only the LENGTH clause applies here: this
-        // reader also answers for the `default.<family>` groups MemoryDB owns, whose
-        // dotted names no spelling rule admits.
-        if let Some(message) = crate::state::resource_name_length_rejection(
+        // THE IDENTIFIER'S RULE FIRST: a name no parameter group can carry names no group
+        // the service could hold, so it is a refused parameter VALUE rather than a group
+        // that happens to be missing — refused in the same sentence a create refuses the
+        // name with. The one carve-out is the service's OWN `default.<family>` groups,
+        // whose dotted names no spelling rule admits and which a caller must still be
+        // able to read.
+        if let Some(message) = crate::state::parameter_group_name_rejection(
             crate::state::ResourceKind::ParameterGroup,
             &input.parameter_group_name,
         ) {

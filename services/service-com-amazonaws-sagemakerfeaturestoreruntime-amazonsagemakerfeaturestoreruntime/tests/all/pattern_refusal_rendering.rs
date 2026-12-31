@@ -15,8 +15,13 @@
 //! is ONE row of the table below. The rows differ along what the rule generalises over:
 //! which operation and member carries the value, how the value fails the expression
 //! (a disallowed character, a leading separator, a trailing separator, too many
-//! characters, a valid name with trailing junk), where in a list the offending element
-//! sits, and WHICH pattern-constrained shape the member targets.
+//! characters, a valid name with trailing junk), how deeply the member is nested, and
+//! WHICH pattern-constrained shape the member targets.
+//!
+//! A violation on an ELEMENT of a modelled LIST is stated at the LIST member instead, with
+//! the element shape's whole requirement set nested in it, so its expression is rendered by
+//! the other of this service's two renderings; that clause is
+//! `list_member_constraint_clauses` rather than a row here.
 //!
 //! Every case goes through the real front door — the multi-service router, the restJson1
 //! protocol, the modelled constraint validation — so what is asserted is the wire
@@ -246,20 +251,23 @@ fn cases() -> Vec<Case> {
             pattern: GROUP_PATTERN,
         },
         Case {
-            what: "BatchGetRecord, a requested feature name (a different pattern shape)",
+            what: "BatchWriteRecord, a feature name inside an entry's record (a different \
+                   pattern shape, two collections deep)",
             method: "POST",
-            uri: "/BatchGetRecord".to_string(),
+            uri: "/BatchWriteRecord".to_string(),
             body: Some(json!({
-                "Identifiers": [
+                "Entries": [
                     {
                         "FeatureGroupName": "customers",
-                        "RecordIdentifiersValueAsString": ["C1"],
-                        "FeatureNames": ["not a feature!"],
+                        "Record": [
+                            { "FeatureName": "customer_id", "ValueAsString": "C1" },
+                            { "FeatureName": "not a feature!", "ValueAsString": "x" }
+                        ],
                     }
                 ]
             })),
             value: "not a feature!".to_string(),
-            path: "identifiers.1.member.featureNames.1.member".to_string(),
+            path: "entries.1.member.record.2.member.featureName".to_string(),
             pattern: FEATURE_NAME_PATTERN,
         },
         Case {

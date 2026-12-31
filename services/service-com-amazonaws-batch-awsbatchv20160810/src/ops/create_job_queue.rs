@@ -352,10 +352,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let name = input.job_queue_name.clone();
         let arn = batch::job_queue_arn(&region, &name);
-        // A service environment serves ONE quota-management job queue: the queue over it is
-        // where that environment's capacity is shared out, so attaching a second to an
-        // environment another queue already holds is refused — naming the environment and the
-        // queue holding it
+        // A service environment is a pool several job queues may order, but only ONE of them may
+        // MANAGE it: a queue that divides the capacity it draws on into quota shares holds that
+        // environment alone, so ordering an environment such a queue already holds is refused —
+        // naming the environment and the queue managing it
         // ([`batch::ComAmazonawsBatchAwsbatchv20160810State::service_environment_attached_elsewhere`]).
         // It is a conflict with what this service HOLDS rather than a defect of the request,
         // so it is answered after the rules that judge the request itself, and before anything

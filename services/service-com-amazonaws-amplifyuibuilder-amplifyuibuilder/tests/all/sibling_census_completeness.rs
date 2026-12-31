@@ -576,7 +576,7 @@ fn every_tags_convention_census_names_the_whole_family() {
 const OTHER_APP_ID: &str = "d5555wwww";
 const OTHER_ENVIRONMENT: &str = "qa";
 
-/// An id nothing ever created, in the version 4 UUID form this service mints ids in.
+/// An id nothing ever created, in the `Uuid` form the model names for the `{id}` label.
 const UNKNOWN_ID: &str = "22222222-2222-4222-8222-222222222222";
 
 /// The collection element one kind of the census is addressed under: the kind's snake-cased

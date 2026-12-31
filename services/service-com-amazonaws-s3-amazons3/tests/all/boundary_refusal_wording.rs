@@ -772,8 +772,10 @@ async fn a_location_constraint_the_endpoint_cannot_serve_is_incompatible_with_it
         );
     }
 
-    // A create that sent NO DOCUMENT at all names no location for that sentence to carry, so
-    // the endpoint answers it for the body it is missing.
+    // A create that sent NO DOCUMENT at all asks for the one Region the UNSPECIFIED constraint
+    // means, the configuration not being a required member of the request, so the endpoint
+    // answers it for that location — the same sentence, reading "unspecified" where a create
+    // that named a Region reads the Region.
     let bodyless = send_in_region(
         &router,
         "ap-south-1",
@@ -787,10 +789,12 @@ async fn a_location_constraint_the_endpoint_cannot_serve_is_incompatible_with_it
         (bodyless.status, bodyless.error_code(), bodyless.error_message()),
         (
             400,
-            "MissingRequestBodyError".to_string(),
-            "Request Body is empty".to_string()
+            "IllegalLocationConstraintException".to_string(),
+            "The unspecified location constraint is incompatible for the region specific \
+             endpoint this request was sent to."
+                .to_string()
         ),
-        "case \"no constraint at all\": expected the body refusal, got {:?} with body {:?}",
+        "case \"no constraint at all\": expected the location refusal, got {:?} with body {:?}",
         (bodyless.status, bodyless.error_code(), bodyless.error_message()),
         text(&bodyless)
     );

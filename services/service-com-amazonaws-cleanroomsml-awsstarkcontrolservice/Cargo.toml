@@ -31,6 +31,10 @@ service-com-amazonaws-cleanrooms-awsbastioncontrolplaneservicelambda = { workspa
 # how it knows whether the training data is there to be read.
 service-com-amazonaws-glue-awsglue = { workspace = true }
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Amazon ECR holds the container IMAGE a configured model algorithm's container
+# configuration names: a create resolves that path through the registry's OWN state
+# accessor, which is how it knows whether the image is there to be pulled.
+service-com-amazonaws-ecr-amazonec2containerregistry-v20150921 = { workspace = true }
 # `service-common` carries the workspace's ONE restJson1 codec that renders a timestamp
 # member in the `date-time` form a model declares; every timestamp member of this model
 # declares it, so this service answers through that codec.

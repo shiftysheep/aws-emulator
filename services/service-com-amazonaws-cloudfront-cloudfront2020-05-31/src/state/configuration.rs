@@ -4492,20 +4492,25 @@ pub const TOO_MANY_KEY_GROUPS_MESSAGE: &str =
 /// The modelled `TooManyPublicKeysInKeyGroup` (HTTP 400) for a configuration that names
 /// more public keys than [`MAX_PUBLIC_KEYS_IN_KEY_GROUP`].
 ///
-/// The sentence is the one the model states on the shape itself: what it reports is the
-/// published quota on one group's key list, which is a property of the parameter rather
-/// than of the value submitted.
+/// What it reports is the published quota on one group's key list, which is a property of
+/// the parameter rather than of the value submitted, so the sentence names neither the
+/// group nor the keys.
 pub fn too_many_public_keys_in_key_group() -> crate::ops::types::TooManyPublicKeysInKeyGroup {
     crate::ops::types::TooManyPublicKeysInKeyGroup {
         message: Some(TOO_MANY_PUBLIC_KEYS_IN_KEY_GROUP_MESSAGE.to_string()),
     }
 }
 
-/// `TooManyPublicKeysInKeyGroup`'s message, as the model documents the shape.
+/// The sentence `TooManyPublicKeysInKeyGroup` carries, on the wire.
+///
+/// The WIRE text — what the recorded service answers this code with — and the WHOLE of it.
+/// Like [`CNAME_ALREADY_EXISTS_MESSAGE`] it differs from the sentence the MODEL's
+/// documentation of the error shape uses for the same rule ("The number of public keys in
+/// this key group is more than the maximum allowed. For more information, see Quotas
+/// (formerly known as limits) in the Amazon CloudFront Developer Guide."); do not "correct"
+/// this constant to the documentation sentence.
 pub const TOO_MANY_PUBLIC_KEYS_IN_KEY_GROUP_MESSAGE: &str =
-    "The number of public keys in this key group is more than the maximum allowed. For \
-     more information, see Quotas (formerly known as limits) in the Amazon CloudFront \
-     Developer Guide.";
+    "Your request contains more public keys in the Key Group than are allowed.";
 
 /// The modelled `InvalidArgument` (HTTP 400) for a key group configuration that names no
 /// public key at all.

@@ -25,7 +25,7 @@
 
 use serde_json::{json, Value};
 
-use crate::places_catalog::{assert_success, items, text, Emulator};
+use crate::places_catalog::{assert_success, items, text, with_world_search_area, Emulator};
 use crate::search_text_query_id_other_members::country;
 
 /// Suggest's route, which mints the `QueryId` (`POST /v2/suggest`, this crate's
@@ -159,6 +159,9 @@ async fn every_minted_query_id_fits_the_length_its_member_is_modeled_with() {
             filter.insert("IncludeCountries".to_string(), json!(codes));
         }
 
+        // Suggest requires exactly one member saying WHERE to search, so a row
+        // whose shape names none is given the whole-world box.
+        let body = with_world_search_area(SUGGEST, body);
         let call = emulator.post(SUGGEST, &body).await;
         assert_success(row.case, &call);
         let suggested = call.json();

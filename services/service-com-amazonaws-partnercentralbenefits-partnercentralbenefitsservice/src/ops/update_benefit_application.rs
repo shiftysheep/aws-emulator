@@ -520,9 +520,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // What this call reported, kept so a retry carrying the same `ClientToken`
         // answers it again. The token is at most
-        // [`crate::state::MAX_CLIENT_TOKEN_LEN`] bytes — the modelled `@length(min: 1,
-        // max: 64)` the centralized walk refuses a longer one against — so the record
-        // the store keeps for it stays within the bound its own accounting cites.
+        // [`crate::state::MAX_CLIENT_TOKEN_LEN`] characters — the modelled
+        // `@length(min: 1, max: 64)` the centralized walk refuses a longer one against,
+        // counted in characters as that walk counts a `@length` on a string — and this
+        // operation's token carries `@pattern("^[!-~]{1,64}$")` beside it, so those
+        // characters are printable ASCII and the record the store keeps for it stays
+        // within the bound its own accounting cites in either unit.
         let revision = application.revision;
         let applied_at_millis = application.updated_at_millis;
         application.record_write(crate::state::AppliedWrite {

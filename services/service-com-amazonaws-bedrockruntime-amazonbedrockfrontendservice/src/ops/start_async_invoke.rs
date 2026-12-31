@@ -201,6 +201,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM's decision stands in FRONT of this call: `StartAsyncInvoke` performs the
+        // `bedrock:InvokeModel` action on the inference target the request named ("This
+        // operation requires permission for the bedrock:InvokeModel action"), so a caller
+        // whose identity-based policies do not allow that action on that target is refused
+        // here — before the model is resolved, so no job is minted, listed or reported
+        // (`crate::service::inference_authorization`).
+        crate::service::inference_authorization::authorize_invocation(
+            &*self.engine,
+            ctx,
+            crate::service::inference_authorization::INVOKE_MODEL,
+            &input.model_id,
+        )
+        .map_err(StartAsyncInvokeErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(StartAsyncInvokeErrorModeled::InternalServerException(
                 InternalServerException {

@@ -391,6 +391,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::check_health_check_matcher`]). Judged on the EFFECTIVE matcher
         // the record above settled — what the request carried, else the documented default
         // — and before the insert, so a refused create persists nothing.
+        //
+        // A target group whose protocol FIXES that criterion takes no matcher from the request
+        // at all, whatever codes it names
+        // ([`crate::state::check_custom_health_check_matcher`]), so the request's own member is
+        // what that rule is read against rather than the effective one.
+        crate::state::check_custom_health_check_matcher(
+            protocol.as_deref(),
+            input.matcher.as_ref().map(requested_matcher).as_ref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         if let Some(matcher) = health_check.matcher.as_ref() {
             crate::state::check_health_check_matcher(
                 matcher,
@@ -937,10 +947,7 @@ fn health_check_config(
     let matcher = input
         .matcher
         .as_ref()
-        .map(|matcher| MatcherRecord {
-            http_code: matcher.http_code.clone(),
-            grpc_code: matcher.grpc_code.clone(),
-        })
+        .map(requested_matcher)
         .or_else(|| {
             if health_check_is_http {
                 Some(crate::state::default_health_check_matcher(
@@ -970,5 +977,14 @@ fn health_check_config(
         healthy_threshold,
         unhealthy_threshold,
         matcher,
+    }
+}
+
+/// The `Matcher` a request states, as the record a health check holds — so the rule that judges
+/// what the request asked for and the write that stores it read ONE value.
+fn requested_matcher(matcher: &Matcher) -> MatcherRecord {
+    MatcherRecord {
+        http_code: matcher.http_code.clone(),
+        grpc_code: matcher.grpc_code.clone(),
     }
 }

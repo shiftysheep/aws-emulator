@@ -746,7 +746,7 @@ async fn the_launch_path_members_are_validated_as_parameters_of_the_launch() {
         let artifact_id = first_provisioning_artifact_id(&router, &stored_product).await;
         // The id minted for each seeded path. A row that seeds no path still names one, so
         // the value it names is a well-formed launch-path id nothing minted.
-        let unminted = "lpv2-000000000000".to_string();
+        let unminted = "lpv3-000000000000".to_string();
         let mut first_path = unminted.clone();
         let mut second_path = unminted;
         match row.paths {

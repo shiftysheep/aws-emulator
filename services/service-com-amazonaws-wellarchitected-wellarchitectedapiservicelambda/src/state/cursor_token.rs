@@ -7,7 +7,7 @@
 //! and that is all the model says about it: a client does not parse a token, it hands the
 //! value back as it was given. So the resume point a page carries is the SERVER's own
 //! bookkeeping, and the token is the sealed form of it — the cursor sealed with an AEAD and
-//! rendered in the alphanumeric alphabet this service's tokens are drawn from, so that
+//! rendered in the base64url alphabet AWS hands this service's tokens out in, so that
 //!
 //! * a token is a FUNCTION of the position it names, and of nothing else: one position in
 //!   one enumeration is ONE token, handed out again unchanged on every later call and by
@@ -70,25 +70,25 @@ fn cursor_cipher() -> &'static ::aes_gcm::Aes256Gcm {
     })
 }
 
-/// The coder a sealed cursor is rendered with: base32 (RFC 4648) without padding, so a token
-/// is drawn from `A-Z2-7` alone.
+/// The coder a sealed cursor is rendered with: base64url (RFC 4648 §5) without padding, so a
+/// token is drawn from `A-Za-z0-9-_` alone.
 ///
 /// The FORM of a token, though not its bytes, is observable — a client stores, logs or
-/// pattern-checks the value — and this service's tokens are drawn from the alphanumeric
-/// character class, which excludes `-` and `_`. The two characters a base64 alphabet needs
-/// beyond the alphanumerics are therefore unavailable: `-` and `_` are outside that class,
-/// and a `+` cannot be used either, because a `NextToken` bound to a query component is
-/// form-decoded before any handler sees it (the framework's HTTP binding decodes a query
-/// component the `application/x-www-form-urlencoded` way, turning a `+` into a space, and a
-/// space is outside `NextToken`'s own `@pattern(^[A-Za-z0-9+\/=_-]+$)`), so a token carrying
-/// one would be refused when a caller handed it back exactly as given. Base32 is the
-/// canonical rendering that stays inside what is left: every character is alphanumeric,
-/// nothing anywhere a token travels rewrites one, and a value carrying a character the
-/// alphabet does not spell, or trailing bits it does not write, does not decode — which is
-/// part of what keeps a token this module did not render from opening as one.
+/// pattern-checks the value — and the form a Well-Architected `NextToken` is handed out in is
+/// the base64url one, every character of which `NextToken`'s own
+/// `@pattern(^[A-Za-z0-9+\/=_-]+$)` admits. The URL-safe alphabet rather than the standard
+/// one, and unpadded: a `NextToken` bound to a query component is form-decoded before any
+/// handler sees it (the framework's HTTP binding decodes a query component the
+/// `application/x-www-form-urlencoded` way, turning a `+` into a space, and a space is
+/// outside that pattern), so a token spelled with the standard alphabet's `+` would be
+/// refused when a caller handed it back exactly as given, while the `-` and `_` of the
+/// URL-safe alphabet travel every wire a token travels unchanged. A value carrying a
+/// character the alphabet does not spell, or trailing bits it does not write, does not
+/// decode — which is part of what keeps a token this module did not render from opening as
+/// one.
 fn cursor_coder() -> &'static ::data_encoding::Encoding {
     /// The coder itself, as one value of this module rather than a fresh one per call.
-    static CURSOR_CODER: ::data_encoding::Encoding = ::data_encoding::BASE32_NOPAD;
+    static CURSOR_CODER: ::data_encoding::Encoding = ::data_encoding::BASE64URL_NOPAD;
     &CURSOR_CODER
 }
 
@@ -184,24 +184,58 @@ mod tests {
         ]
     }
 
-    /// The FORM of every token this module renders: drawn from the alphanumeric class alone —
-    /// no `-` or `_`, which are outside the class a Well-Architected `NextToken` is drawn
-    /// from, and no `+`, which a query component form-decodes to a space before any handler
-    /// sees it — and inside `NextToken`'s own `@pattern(^[A-Za-z0-9+\/=_-]+$)`.
+    /// The FORM of every token this module renders: the base64url class, every character of
+    /// which is inside `NextToken`'s own `@pattern(^[A-Za-z0-9+\/=_-]+$)` — and none of them
+    /// the `+` a query component form-decodes to a space before any handler sees it, nor the
+    /// `/` or the `=` padding the standard alphabet writes.
     #[test]
-    fn a_token_is_drawn_from_the_alphanumeric_class() {
+    fn a_token_is_drawn_from_the_base64url_class() {
         for (case, cursor) in cursors() {
             let token = seal_cursor(&cursor);
             assert!(
-                !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric()),
-                "case {case:?}: a token must be alphanumeric throughout, got {token:?}"
+                !token.is_empty()
+                    && token
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
+                "case {case:?}: a token must be drawn from the base64url class, got {token:?}"
             );
-            for forbidden in ['-', '_', '+', '='] {
+            for forbidden in ['+', '/', '='] {
                 assert!(
                     !token.contains(forbidden),
                     "case {case:?}: a token must carry no {forbidden:?}, got {token:?}"
                 );
             }
+        }
+    }
+
+    /// The rendering is in the BASE64 family the modelled `NextToken` pattern describes.
+    ///
+    /// `@pattern(^[A-Za-z0-9+\/=_-]+$)` admits exactly the two base64 alphabets and their
+    /// padding — the `+` and `/` of the standard one, the `-` and `_` of the URL-safe one and
+    /// the `=` that pads either — so a `NextToken` of this service is a base64 rendering; a
+    /// base32 one would need none of those five characters. Every token this module renders
+    /// therefore decodes as base64url, and the bytes it carries re-render to it exactly;
+    /// nothing it renders is a base32 word.
+    #[test]
+    fn a_token_is_a_base64_rendering_and_not_a_base32_word() {
+        for (case, cursor) in cursors() {
+            let token = seal_cursor(&cursor);
+            let bytes = ::data_encoding::BASE64URL_NOPAD
+                .decode(token.as_bytes())
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: a token must decode as base64url ({error}), got {token:?}")
+                });
+            assert_eq!(
+                ::data_encoding::BASE64URL_NOPAD.encode(&bytes),
+                token,
+                "case {case:?}: a token must be the canonical base64url rendering of its bytes"
+            );
+            assert!(
+                ::data_encoding::BASE32_NOPAD
+                    .decode(token.as_bytes())
+                    .is_err(),
+                "case {case:?}: a NextToken of this service is not a base32 word, got {token:?}"
+            );
         }
     }
 
@@ -264,7 +298,7 @@ mod tests {
                 ("lengthened", format!("{token}AAAAAAAA")),
                 ("a hex-rendered cursor document", ::hex::encode(&document)),
                 (
-                    "a base32-rendered cursor document",
+                    "a base64url-rendered cursor document",
                     cursor_coder().encode(document.as_bytes()),
                 ),
             ] {

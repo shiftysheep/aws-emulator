@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The sources this service holds INSIDE a source location — the VOD sources and
+//! the live sources its content is played from — and the one rendering every read
+//! of one reports.
+//!
+//! A source location "is a container for sources"
+//! (`smithy_query(query="shape",shape="SourceLocation",model_path="services/service-com-amazonaws-mediatailor-mediatailor/smithy-model/com-amazonaws-mediatailor-mediatailor.json")`)
+//! and every source route addresses a source THROUGH the location that contains
+//! it (`/sourceLocation/{SourceLocationName}/vodSource/{VodSourceName}`,
+//! `/sourceLocation/{SourceLocationName}/liveSource/{LiveSourceName}`), so a
+//! source is persisted under the pair of identifiers that addresses it: the
+//! container's name, then its own.
+//!
+//! The two source kinds carry the SAME members — the HTTP package
+//! configurations the content is fetched through, the ARN the service derives and
+//! the two instants — and differ only in the member each wire shape names the
+//! source by, so one stored record ([`SourceRecord`]) serves both and the
+//! rendering differs only in that member.
+//!
+//! `Tags` is deliberately NOT held here: tags live once, in
+//! [`ComAmazonawsMediatailorMediatailorState::tags_by_arn`], keyed by the
+//! record's `arn`.
+
+use super::*;
+
+/// The number of sources of one kind this emulator holds in one source location.
+///
+/// As with [`MAX_SOURCE_LOCATIONS`] this figure is CHOSEN, not AWS's: its purpose
+/// is that the store cannot grow without bound on request-chosen names, and that
+/// the ceiling is reached through the service's modelled client error rather than
+/// by exhausting memory. The delete of a source releases capacity.
+pub const MAX_SOURCES_PER_SOURCE_LOCATION: usize = 500;
+
+/// The number of HTTP package configurations one source carries.
+///
+/// `HttpPackageConfigurations` is a caller-sized list and the model declares no
+/// `length` constraint on it, so this figure is CHOSEN too: its purpose is that
+/// one stored source cannot grow without bound. It is far above any real source's
+/// set, which carries one configuration per streaming protocol.
+pub const MAX_HTTP_PACKAGE_CONFIGURATIONS: usize = 20;
+
+/// The two kinds of source a source location contains, each naming itself the way
+/// the model does: the ARN segment its resources are minted under, and the word
+/// this service's sentences call one.
+///
+/// The kind is a property of the ROUTE — `vodSource` and `liveSource` are
+/// separate path segments and separate stores — so every place that differs
+/// between the two reads it from here rather than spelling one kind twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    /// A source of video-on-demand content, addressed under `vodSource/`.
+    Vod,
+    /// A source of live content, addressed under `liveSource/`.
+    Live,
+}
+
+impl SourceKind {
+    /// The resource-type segment this kind's ARN carries, which is also the path
+    /// segment its routes address it under.
+    pub const fn arn_segment(self) -> &'static str {
+        match self {
+            Self::Vod => "vodSource",
+            Self::Live => "liveSource",
+        }
+    }
+
+    /// How this service names one source of this kind when it states that a
+    /// request addressed nothing: the shape name the model gives it.
+    pub const fn shape_name(self) -> &'static str {
+        match self {
+            Self::Vod => "VodSource",
+            Self::Live => "LiveSource",
+        }
+    }
+
+    /// How [`source_location_in_use_message`] names one source of this kind: the
+    /// hyphenated form MediaTailor states it in, singular — the sentence
+    /// pluralises it itself.
+    pub const fn referring_source(self) -> &'static str {
+        match self {
+            Self::Vod => "Vod-source",
+            Self::Live => "Live-source",
+        }
+    }
+}
+
+/// How this service states that `name` addresses no source of this kind in the
+/// source location `source_location_name`.
+///
+/// The sentence is the recorded service's own: it states that the request cannot
+/// be completed because the source the request named does not exist in the source
+/// location it was addressed through, and tells the caller to create one under
+/// that name or correct the name. Its variable parts are the kind's own shape
+/// name and the source location the request addressed; the source's own name is
+/// not part of it. Returned through
+/// [`crate::scaffolded::Scaffolded::not_found`], the service's HTTP 404.
+pub fn source_not_found_message(kind: SourceKind, source_location_name: &str) -> String {
+    let shape = kind.shape_name();
+    format!(
+        "Your request can't be completed because the specified {shape} does not exist for \
+         SourceLocation: {source_location_name}. Create a {shape} with this name or correct \
+         the name in your request and try again."
+    )
+}
+
+/// One persisted source: the members the request carried, plus the fields the
+/// service derives when it mints it (its ARN and its two instants).
+#[derive(Debug, Clone)]
+pub struct SourceRecord {
+    pub name: String,
+    /// The source location that CONTAINS this source: a source is addressed
+    /// through it, and it is the first identifier of the ARN's resource path.
+    pub source_location_name: String,
+    pub arn: String,
+    pub creation_time: ::aws_smithy_types::DateTime,
+    pub last_modified_time: ::aws_smithy_types::DateTime,
+    /// Required of every source: "The source's HTTP package configurations",
+    /// each the relative path and streaming protocol one package is fetched
+    /// through.
+    pub http_package_configurations: Vec<HttpPackageConfiguration>,
+}
+
+/// Renders a stored VOD source into one of the wire shapes the model declares for
+/// it.
+///
+/// `CreateVodSourceResponse` and `DescribeVodSourceResponse` carry the same
+/// members for everything the source stores, so each is the stored record viewed
+/// through a different generated struct — one rendering for both is what keeps
+/// the create response and the read response from drifting apart. A shape that
+/// declares a member the other does not fills it beside the shared set.
+pub trait VodSourceView: Sized {
+    fn from_record(record: &SourceRecord, tags: HashMap<String, String>) -> Self;
+}
+
+macro_rules! impl_vod_source_view {
+    ($($shape:ty $(=> { $($extra:ident : $value:expr),* $(,)? })?),+ $(,)?) => {
+        $(impl VodSourceView for $shape {
+            fn from_record(
+                record: &SourceRecord,
+                tags: HashMap<String, String>,
+            ) -> Self {
+                Self {
+                    vod_source_name: Some(record.name.clone()),
+                    source_location_name: Some(record.source_location_name.clone()),
+                    arn: Some(record.arn.clone()),
+                    creation_time: Some(record.creation_time),
+                    last_modified_time: Some(record.last_modified_time),
+                    http_package_configurations: Some(
+                        record.http_package_configurations.clone(),
+                    ),
+                    // Always present: the tag map, empty for an untagged source.
+                    tags: Some(tags),
+                    $($($extra: $value,)*)?
+                }
+            }
+        })+
+    };
+}
+
+impl_vod_source_view!(
+    CreateVodSourceOutput,
+    // The update answers with the record it left behind: the shape declares the
+    // create response's member set, so what a caller reads back from the update
+    // is what the following read reports.
+    UpdateVodSourceOutput,
+    // `AdBreakOpportunities` are "location[s] at which a zero-duration ad marker
+    // was detected in a VOD source manifest" — detected by reading the manifest
+    // the source points at, which this emulator fetches from no origin, so the
+    // read reports the empty set rather than an absent member: the member says
+    // which opportunities the source HAS, and for one with none the answer is
+    // none.
+    DescribeVodSourceOutput => { ad_break_opportunities: Some(Vec::new()) },
+);
+
+/// Renders a stored live source into one of the wire shapes the model declares
+/// for it, for the same reason [`VodSourceView`] does it for a VOD source.
+pub trait LiveSourceView: Sized {
+    fn from_record(record: &SourceRecord, tags: HashMap<String, String>) -> Self;
+}
+
+macro_rules! impl_live_source_view {
+    ($($shape:ty),+ $(,)?) => {
+        $(impl LiveSourceView for $shape {
+            fn from_record(
+                record: &SourceRecord,
+                tags: HashMap<String, String>,
+            ) -> Self {
+                Self {
+                    live_source_name: Some(record.name.clone()),
+                    source_location_name: Some(record.source_location_name.clone()),
+                    arn: Some(record.arn.clone()),
+                    creation_time: Some(record.creation_time),
+                    last_modified_time: Some(record.last_modified_time),
+                    http_package_configurations: Some(
+                        record.http_package_configurations.clone(),
+                    ),
+                    // Always present: the tag map, empty for an untagged source.
+                    tags: Some(tags),
+                }
+            }
+        })+
+    };
+}
+
+impl_live_source_view!(
+    CreateLiveSourceOutput,
+    DescribeLiveSourceOutput,
+    // The update answers with the record it left behind, for the same reason the
+    // VOD source's does.
+    UpdateLiveSourceOutput,
+);
+
+impl ComAmazonawsMediatailorMediatailorState {
+    /// The store of sources of `kind`, read-only.
+    pub fn sources(
+        &self,
+        kind: SourceKind,
+    ) -> &BTreeMap<String, BTreeMap<String, SourceRecord>> {
+        match kind {
+            SourceKind::Vod => &self.vod_sources,
+            SourceKind::Live => &self.live_sources,
+        }
+    }
+
+    /// The store of sources of `kind`, for the writes that own it.
+    pub fn sources_mut(
+        &mut self,
+        kind: SourceKind,
+    ) -> &mut BTreeMap<String, BTreeMap<String, SourceRecord>> {
+        match kind {
+            SourceKind::Vod => &mut self.vod_sources,
+            SourceKind::Live => &mut self.live_sources,
+        }
+    }
+
+    /// The source of `kind` named `name` in the source location
+    /// `source_location_name`, or `None` when that pair addresses none.
+    pub fn source(
+        &self,
+        kind: SourceKind,
+        source_location_name: &str,
+        name: &str,
+    ) -> Option<&SourceRecord> {
+        self.sources(kind).get(source_location_name)?.get(name)
+    }
+
+    /// The names of the sources of `kind` the source location
+    /// `source_location_name` contains, in one stable order; empty when it
+    /// contains none.
+    pub fn source_names_in(
+        &self,
+        kind: SourceKind,
+        source_location_name: &str,
+    ) -> Vec<String> {
+        self.sources(kind)
+            .get(source_location_name)
+            .map(|sources| sources.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether one more source of `kind` can be stored in `source_location_name`:
+    /// a source location holds at most [`MAX_SOURCES_PER_SOURCE_LOCATION`] of
+    /// each kind, and the delete of a source releases capacity.
+    pub fn can_hold_source(&self, kind: SourceKind, source_location_name: &str) -> bool {
+        self.sources(kind)
+            .get(source_location_name)
+            .is_none_or(|sources| sources.len() < MAX_SOURCES_PER_SOURCE_LOCATION)
+    }
+
+    /// Removes the source of `kind` named `name` from `source_location_name`,
+    /// with everything keyed to it, and answers the record that was removed.
+    ///
+    /// The tags and alerts held against a source are keyed by its ARN, so they go
+    /// with it: leaving them behind would hand the next source created under the
+    /// same name the removed one's tags and hold an alert against an ARN that
+    /// addresses nothing.
+    pub fn remove_source(
+        &mut self,
+        kind: SourceKind,
+        source_location_name: &str,
+        name: &str,
+    ) -> Option<SourceRecord> {
+        let sources = self.sources_mut(kind);
+        let container = sources.get_mut(source_location_name)?;
+        let removed = container.remove(name);
+        if container.is_empty() {
+            sources.remove(source_location_name);
+        }
+        if let Some(record) = removed.as_ref() {
+            self.tags_by_arn.remove(&record.arn);
+            self.alerts.remove(&record.arn);
+        }
+        removed
+    }
+
+    /// Removes every source the source location `source_location_name` contains,
+    /// of either kind, with everything keyed to each one.
+    ///
+    /// Reached only once nothing holds the source location back from being
+    /// deleted (see [`Self::source_location_delete_violation`]): a source cannot
+    /// outlive the container it is addressed through, so if the container is
+    /// released, so is everything under it.
+    pub fn remove_sources_in(&mut self, source_location_name: &str) {
+        for kind in [SourceKind::Vod, SourceKind::Live] {
+            for name in self.source_names_in(kind, source_location_name) {
+                self.remove_source(kind, source_location_name, &name);
+            }
+        }
+    }
+
+    /// Why the source location `source_location_name` cannot be deleted, or
+    /// `None` when nothing holds it back.
+    ///
+    /// A source location is the container its sources are addressed through, so
+    /// MediaTailor refuses to delete one that still contains a source — deleting
+    /// it would leave those sources addressable through nothing. The VOD sources
+    /// are reported first because a source location that contains both is held
+    /// back by either.
+    pub fn source_location_delete_violation(
+        &self,
+        source_location_name: &str,
+    ) -> Option<String> {
+        [SourceKind::Vod, SourceKind::Live]
+            .into_iter()
+            .find(|kind| {
+                !self
+                    .source_names_in(*kind, source_location_name)
+                    .is_empty()
+            })
+            .map(|kind| source_location_in_use_message(kind, source_location_name))
+    }
+}
+
+/// How this service states that the source location `source_location_name`
+/// cannot be deleted while it still contains a source of `kind`.
+///
+/// The sentence is the recorded service's own: it names the source location, says
+/// the delete failed, states that at least one source of that kind refers to it,
+/// and tells the caller to delete those sources first. The one variable part is
+/// the source-location name the request addressed; the kind's own word
+/// ([`SourceKind::referring_source`]) is what makes the same sentence state
+/// either kind.
+pub fn source_location_in_use_message(kind: SourceKind, source_location_name: &str) -> String {
+    let referring = kind.referring_source();
+    format!(
+        "SourceLocation: {source_location_name} delete failed. There is at least one \
+         {referring} referring this SourceLocation. Please delete any such {referring}s and \
+         try again."
+    )
+}
+
+/// Why the source this request would store cannot be held, or `None` when it can.
+///
+/// One stored source must not be unbounded in the size a caller chooses for it,
+/// so the caller-sized list is held to [`MAX_HTTP_PACKAGE_CONFIGURATIONS`]; a
+/// package configuration's `SourceGroup` "has to match one of the
+/// `Channel::Outputs::SourceGroup`", which is a name rather than a path, and its
+/// `Path` is "[t]he relative path to the URL for this VOD source [..] combined
+/// with `SourceLocation::HttpConfiguration::BaseUrl` to form a valid URL", so
+/// neither can be empty. The caller words the refusal with its own modelled
+/// error.
+pub fn stored_source_violation(
+    http_package_configurations: &[HttpPackageConfiguration],
+) -> Option<String> {
+    if http_package_configurations.len() > MAX_HTTP_PACKAGE_CONFIGURATIONS {
+        return Some(format!(
+            "a source carries at most {MAX_HTTP_PACKAGE_CONFIGURATIONS} HTTP package \
+             configurations, and this request carries {}",
+            http_package_configurations.len()
+        ));
+    }
+    for configuration in http_package_configurations {
+        if configuration.path.is_empty() {
+            return Some(
+                "HttpPackageConfiguration.Path is the relative path the source's content is \
+                 fetched at, so it cannot be empty"
+                    .to_string(),
+            );
+        }
+        if configuration.source_group.is_empty() {
+            return Some(
+                "HttpPackageConfiguration.SourceGroup names the channel output group the \
+                 source feeds, so it cannot be empty"
+                    .to_string(),
+            );
+        }
+    }
+    None
+}
+
+/// Why a source write was refused, in the terms the caller answers it in.
+///
+/// The two cases are answered with different wire failures — a name that
+/// addresses no resource is HTTP 404, a request the record cannot be built from
+/// is this service's HTTP 400 client error — so the rule states WHICH it is and
+/// each handler words it through its own error channel.
+#[derive(Debug)]
+pub enum SourceWriteRefusal {
+    /// A name the request carries addresses no resource this service holds: the
+    /// source location the route names, or the source itself.
+    NotFound(String),
+    /// The request carries data the stored source cannot be built from.
+    BadRequest(String),
+}
+
+/// Stores the source of `kind` this request describes and answers the record that
+/// was stored, or the refusal that holds it back.
+///
+/// Both source kinds are minted here: a source is a resource persisted under the
+/// pair of identifiers that addresses it, with the ARN and the two instants the
+/// service derives, and nothing about that differs between a VOD source and a
+/// live source — only the route segment the kind names. Every check runs before
+/// anything is written, so a refused create stores nothing.
+pub fn store_new_source(
+    store: &mut ComAmazonawsMediatailorMediatailorState,
+    kind: SourceKind,
+    region: &str,
+    source_location_name: &str,
+    name: &str,
+    http_package_configurations: &[HttpPackageConfiguration],
+    requested_tags: Option<BTreeMap<String, String>>,
+) -> Result<SourceRecord, SourceWriteRefusal> {
+    // The source's own name is its identifier: it keys the store within the
+    // container, it is the last segment of the ARN, and it is the `@httpLabel`
+    // of every other route that addresses the source. A value that is empty, or
+    // that carries the URI path separator, can therefore address no source.
+    if name.is_empty() || name.contains('/') {
+        return Err(SourceWriteRefusal::BadRequest(format!(
+            "{}Name must be a non-empty identifier that contains no '/': {name}",
+            kind.shape_name()
+        )));
+    }
+    if let Some(violation) = stored_source_violation(http_package_configurations) {
+        return Err(SourceWriteRefusal::BadRequest(violation));
+    }
+    if let Some(violation) = requested_tags.as_ref().and_then(tag_set_violation) {
+        return Err(SourceWriteRefusal::BadRequest(violation));
+    }
+    // A source is addressed THROUGH its source location, so a name the account
+    // holds no source location under addresses no container to create it in.
+    if !store.source_locations.contains_key(source_location_name) {
+        return Err(SourceWriteRefusal::NotFound(
+            source_location_not_found_message(source_location_name),
+        ));
+    }
+    // A source name identifies one source of its kind in its container, so a
+    // request naming one the container already holds is unexpected data: it is
+    // refused, and the source that is already stored is left exactly as it was.
+    if store.source(kind, source_location_name, name).is_some() {
+        return Err(SourceWriteRefusal::BadRequest(format!(
+            "This {} already exists. Create a unique {} and resubmit your request.",
+            kind.shape_name(),
+            kind.shape_name()
+        )));
+    }
+    // The store holds a bounded number of sources per container, so a caller
+    // cannot grow it without end on request-chosen names; the delete of a source
+    // releases capacity.
+    if !store.can_hold_source(kind, source_location_name) {
+        return Err(SourceWriteRefusal::BadRequest(format!(
+            "this emulator holds at most {MAX_SOURCES_PER_SOURCE_LOCATION} sources of one kind \
+             in a source location; delete one before creating {name}"
+        )));
+    }
+
+    let arn = ::engine::emulator_arn(
+        "mediatailor",
+        region,
+        &format!("{}/{source_location_name}/{name}", kind.arn_segment()),
+    );
+    // A source is created at one instant, and nothing has modified it since, so
+    // both of its timestamps are that instant.
+    let created_at = now();
+    let record = SourceRecord {
+        name: name.to_string(),
+        source_location_name: source_location_name.to_string(),
+        arn: arn.clone(),
+        creation_time: created_at,
+        last_modified_time: created_at,
+        http_package_configurations: http_package_configurations.to_vec(),
+    };
+
+    // Tags are stored once, under the resource's ARN, so `TagResource` and the
+    // source reads see one tag set. An empty `Tags` map is a tag set with nothing
+    // in it, so it leaves the source untagged.
+    if let Some(tags) = requested_tags.filter(|tags| !tags.is_empty()) {
+        store.tags_by_arn.insert(arn, tags);
+    }
+    store
+        .sources_mut(kind)
+        .entry(source_location_name.to_string())
+        .or_default()
+        .insert(name.to_string(), record.clone());
+
+    Ok(record)
+}
+
+/// Replaces the configuration of the source of `kind` this request addresses and
+/// answers the record it left behind, or the refusal that holds the write back.
+///
+/// Both source kinds are updated here, for the same reason both are minted in
+/// [`store_new_source`]: the update REPLACES the HTTP package configurations the
+/// source is fetched through, which is the one updatable member either kind
+/// carries. What the source IS — its name, its container, its ARN and the instant
+/// it was created — is not updatable, and `LastModifiedTime` moves to the instant
+/// of this write, which is what the member says.
+pub fn update_stored_source(
+    store: &mut ComAmazonawsMediatailorMediatailorState,
+    kind: SourceKind,
+    source_location_name: &str,
+    name: &str,
+    http_package_configurations: &[HttpPackageConfiguration],
+) -> Result<SourceRecord, SourceWriteRefusal> {
+    if let Some(violation) = stored_source_violation(http_package_configurations) {
+        return Err(SourceWriteRefusal::BadRequest(violation));
+    }
+    let modified_at = modified_now(
+        store
+            .source(kind, source_location_name, name)
+            .map(|record| record.last_modified_time),
+    );
+    let Some(record) = store
+        .sources_mut(kind)
+        .get_mut(source_location_name)
+        .and_then(|sources| sources.get_mut(name))
+    else {
+        return Err(SourceWriteRefusal::NotFound(source_not_found_message(
+            kind,
+            source_location_name,
+        )));
+    };
+    record.http_package_configurations = http_package_configurations.to_vec();
+    record.last_modified_time = modified_at;
+
+    Ok(record.clone())
+}

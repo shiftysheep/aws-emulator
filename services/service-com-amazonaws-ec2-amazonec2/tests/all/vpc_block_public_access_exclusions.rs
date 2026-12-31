@@ -515,11 +515,11 @@ async fn a_create_the_service_cannot_satisfy_is_refused_and_stores_nothing() {
         ),
         (
             // The modelled `InternetGatewayExclusionMode` enum is refused at the boundary,
-            // before the handler runs, so the code is the boundary's rather than the
-            // handler's.
+            // before the handler runs, under EC2's own code for a parameter carrying a value
+            // it cannot use — which is the code the handler's own check answers too.
             "a mode outside the modelled catalog",
             create_params(Target::Vpc, &vpc_id, "allow-nothing", &[]),
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a tag specification for another resource type",

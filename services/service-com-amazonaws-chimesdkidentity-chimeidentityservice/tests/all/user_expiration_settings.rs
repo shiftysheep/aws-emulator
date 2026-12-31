@@ -328,8 +328,10 @@ async fn the_modelled_value_space_is_served_and_anything_outside_it_is_refused()
     }
 }
 
-/// RULE: a put keyed by an ARN this service does not hold is refused with the modelled
-/// client error carrying the `NotFound` code, and writes nothing.
+/// RULE: a put keyed by an ARN this service does not hold writes nothing and is refused —
+/// with the one permanent refusal where the ARN is spelled in an app instance's
+/// `AppInstanceUser` space, which this service never says whether it holds, and with the
+/// `NotFound` absence for an ARN of any other space.
 #[tokio::test]
 async fn putting_expiration_settings_on_an_arn_the_service_does_not_hold_is_refused() {
     let emulator = Emulator::new();
@@ -352,24 +354,25 @@ async fn putting_expiration_settings_on_an_arn_the_service_does_not_hold_is_refu
 
     // Rows: an ARN of the right shape that names nothing, a user that has been deleted,
     // and the ARNs of resources of the OTHER kinds this service mints — none of them is
-    // an `AppInstanceUser` this store holds.
-    let rows: Vec<(&str, String)> = vec![
-        ("a user that never existed", format!("{user}x")),
-        ("a user that has been deleted", deleted.clone()),
-        ("an app instance ARN in the user space", instance.clone()),
+    // an `AppInstanceUser` this store holds. Each carries the `(status, Code)` the ARN's
+    // own space earns.
+    let rows: Vec<(&str, String, (u16, &str))> = vec![
+        ("a user that never existed", format!("{user}x"), (403, "Forbidden")),
+        ("a user that has been deleted", deleted.clone(), (403, "Forbidden")),
+        (
+            "an app instance ARN in the user space",
+            instance.clone(),
+            (400, "NotFound"),
+        ),
     ];
 
-    for (label, arn) in rows {
+    for (label, arn, expected) in rows {
         let (status, body) =
             put_expiration(&emulator, &arn, Some(settings(30, CRITERIA[0]))).await;
         assert_eq!(
-            status, 400,
-            "case {label:?}: expected 400 for {arn:?}, got {status} {body:?}"
-        );
-        assert_eq!(
-            body["Code"].as_str(),
-            Some("NotFound"),
-            "case {label:?}: expected the NotFound code, got {body:?}"
+            (status, body["Code"].as_str()),
+            (expected.0, Some(expected.1)),
+            "case {label:?}: expected {expected:?} for {arn:?}, got {status} {body:?}"
         );
     }
 
@@ -744,7 +747,7 @@ async fn the_settings_in_effect_are_the_ones_the_deletion_honours() {
             );
         } else {
             assert_eq!(
-                status, 400,
+                status, 403,
                 "case {label:?}: expected the user to have been deleted, got \
                  {status} {read_back:?}"
             );
@@ -807,7 +810,7 @@ async fn an_expired_user_frees_its_id_and_leaves_no_tags_behind() {
         // The ARN is gone, and so are the tags that hung off it.
         let (status, _) = read_answer(&emulator, &user).await;
         assert_eq!(
-            status, 400,
+            status, 403,
             "case {period} days: expected the expired user to be gone, got {status}"
         );
         let (status, body) = emulator

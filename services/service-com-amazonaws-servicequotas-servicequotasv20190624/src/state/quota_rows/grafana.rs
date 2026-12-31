@@ -42,6 +42,10 @@ fn grafana_api_rate(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
 /// default-quota listing of this code states for the rate rows below.
 pub(in crate::state) fn grafana_quotas() -> Vec<QuotaRow> {
     vec![
+        // The WORKSPACE-UPDATE rate, published under the code and at the ten requests a
+        // second the recorded listing states for it: a rate of this service's own figure
+        // rather than of the class's.
+        grafana_api_rate("L-0F096599", "UpdateWorkspace", 10.0),
         // The WORKSPACE plane of the account, which this service publishes as adjustable,
         // with the sentence that listing states for it.
         quota("Number of workspaces", 5.0)
@@ -51,19 +55,24 @@ pub(in crate::state) fn grafana_quotas() -> Vec<QuotaRow> {
                  current region.",
             ),
         // The request RATES of this service's control-plane operations: the licence paths,
-        // the workspace delete path and the authentication path, each published under its
-        // own code. Every one of them is published at the per-second allowance this service
-        // publishes a control-plane operation's rate at, which is the figure the recorded
-        // listing states for the `UpdateWorkspaceAuthentication` row — the class's figure
-        // rather than a number chosen here, replaced the moment a row's own one can be
-        // sourced.
+        // the workspace delete path, the authentication path and the permissions update
+        // path, each published under its own code. Every one of them is published at the
+        // per-second allowance this service publishes a control-plane operation's rate at,
+        // which is the figure the recorded listing states for the
+        // `UpdateWorkspaceAuthentication` row — the class's figure rather than a number
+        // chosen here, replaced the moment a row's own one can be sourced.
         grafana_api_rate("L-482DE601", "DisassociateLicense", CONTROL_PLANE_RATE),
+        grafana_api_rate("L-5420120D", "UpdatePermissions", CONTROL_PLANE_RATE),
         grafana_api_rate(
             "L-6A33FFDD",
             "UpdateWorkspaceAuthentication",
             CONTROL_PLANE_RATE,
         ),
         grafana_api_rate("L-A947D66C", "AssociateLicense", CONTROL_PLANE_RATE),
+        // The two READ rates the recorded listing states a per-second figure of its own for:
+        // the authentication read at one request a second and the workspace read at five.
+        grafana_api_rate("L-B3CBC037", "DescribeWorkspaceAuthentication", 1.0),
+        grafana_api_rate("L-C1661D81", "DescribeWorkspace", 5.0),
         grafana_api_rate("L-DE04A994", "DeleteWorkspace", CONTROL_PLANE_RATE),
     ]
 }

@@ -91,6 +91,12 @@ fn recording_access_policy(bucket: &str) -> String {
 /// One request to the emulator's S3 front door that carries no body, answered with its HTTP
 /// status: path-style, under the regional S3 host the other suites address.
 async fn s3(router: &MultiServiceRouter, method: &str, path: &str) -> u16 {
+    s3_answer(router, method, path).await.0
+}
+
+/// The same request, answered with its status AND its body, for a call whose answer is read
+/// rather than only checked.
+async fn s3_answer(router: &MultiServiceRouter, method: &str, path: &str) -> (u16, String) {
     let request = http::Request::builder()
         .method(method)
         .uri(format!("https://s3.{REGION}.amazonaws.com{path}"))
@@ -104,7 +110,25 @@ async fn s3(router: &MultiServiceRouter, method: &str, path: &str) -> u16 {
         )
         .body(bytes::Bytes::new())
         .expect("a well-formed request");
-    router.dispatch(request).await.status().as_u16()
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let body = String::from_utf8_lossy(response.body()).to_string();
+    (status, body)
+}
+
+/// Every object key `bucket` holds, read through `ListObjectsV2` — and none when the listing
+/// is not answered, which leaves the emptiness of the bucket to be reported by the delete that
+/// needs it.
+async fn object_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
+    let (status, body) = s3_answer(router, "GET", &format!("/{bucket}?list-type=2")).await;
+    if status != 200 {
+        return Vec::new();
+    }
+    body.split("<Key>")
+        .skip(1)
+        .filter_map(|entry| entry.split("</Key>").next())
+        .map(str::to_string)
+        .collect()
 }
 
 /// `DELETE /<bucket>?policy` — `DeleteBucketPolicy`, which lifts the denial that makes S3
@@ -119,7 +143,18 @@ async fn delete_bucket_policy(router: &MultiServiceRouter, bucket: &str) {
 
 /// `DELETE /<bucket>` — `DeleteBucket`, which takes the bucket away again, so S3 answers that
 /// it holds no such bucket.
+///
+/// S3 refuses to delete a bucket that still holds objects, and every stored recording config
+/// leaves the object Ground Station's access check wrote under its prefix, so the bucket is
+/// emptied first.
 async fn delete_bucket(router: &MultiServiceRouter, bucket: &str) {
+    for key in object_keys(router, bucket).await {
+        let status = s3(router, "DELETE", &format!("/{bucket}/{key}")).await;
+        assert!(
+            (200..300).contains(&status),
+            "DeleteObject {key:?}: expected the object to be removed, got {status}"
+        );
+    }
     let status = s3(router, "DELETE", &format!("/{bucket}")).await;
     assert!(
         (200..300).contains(&status),

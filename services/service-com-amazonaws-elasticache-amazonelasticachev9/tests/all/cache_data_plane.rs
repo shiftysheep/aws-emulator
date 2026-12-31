@@ -77,9 +77,10 @@ impl Resp {
 /// (`service_common::data_plane_addressing::names_the_loopback_interface`, the tree's one
 /// reading of that question), which a client RESOLVES to it.
 ///
-/// A REPLICATION GROUP's endpoints publish the port the group's `Port` configured for the cache
-/// engine, which is no port of this process's own sockets, so they are reached through
-/// [`open_in_vpc`] instead — the vantage point such an endpoint is reachable from.
+/// A REPLICATION GROUP's ROLE endpoints — a shard's `PrimaryEndpoint` and `ReaderEndpoint` — are
+/// published at an address of the ROLE's own rather than at the one its socket answers on, so
+/// they are reached through [`open_in_vpc`] instead: the vantage point such an endpoint is
+/// reachable from.
 pub(crate) async fn open(case: &str, address: &str, port: &str) -> Session {
     assert!(
         ::service_common::data_plane_addressing::names_the_loopback_interface(address),
@@ -484,14 +485,13 @@ async fn a_cache_is_reached_at_the_address_it_publishes() {
 
 #[tokio::test]
 async fn a_memcached_cluster_publishes_an_address_of_its_own_per_endpoint() {
-    // The counter-case to the rule: this emulator serves no Memcached wire, so a Memcached
-    // cluster gets no socket of its own and no port that would answer the wrong protocol —
-    // what it publishes is an address of its own in the loopback block, one per endpoint
-    // ElastiCache names (the cluster's `.cfg` configuration endpoint and each of its nodes),
-    // carrying the port the cluster's engine accepts connections on. A name in ElastiCache's
-    // own zone, and a name of this service's composed onto a zone of this emulator's, are
-    // both names nothing on this machine resolves, so neither is an endpoint a client could
-    // dial.
+    // A Memcached cluster's nodes replicate nothing, so each is served by a socket of its OWN
+    // over its own items, beside the socket serving the cluster's `.cfg` configuration
+    // endpoint — and what each of them publishes is the pair ITS socket answers at, so the
+    // endpoints of one cluster are told apart by that pair rather than being one socket
+    // wearing three names. A name in ElastiCache's own zone, and a name of this service's
+    // composed onto a zone of this emulator's, are both names nothing on this machine
+    // resolves, so neither is an endpoint a client could dial.
     let emulator = Emulator::new();
     let (address, port) = cluster_endpoint(
         &emulator,
@@ -503,9 +503,9 @@ async fn a_memcached_cluster_publishes_an_address_of_its_own_per_endpoint() {
         is_own_host(&address),
         "a Memcached node is published at an address this emulator answers at, got {address:?}"
     );
-    assert_eq!(
-        port, "11211",
-        "a Memcached cluster keeps its engine's port, got {port:?}"
+    assert!(
+        port.parse::<u16>().is_ok_and(|port| port > 0),
+        "a Memcached node carries the port the socket serving it answers on, got {port:?}"
     );
     let described = emulator
         .call(
@@ -525,13 +525,17 @@ async fn a_memcached_cluster_publishes_an_address_of_its_own_per_endpoint() {
          {configuration:?}"
     );
     // Each endpoint of the cluster is one of its own: the configuration endpoint and the two
-    // nodes are three addresses, not one wearing three names.
-    let mut published = vec![configuration.to_string()];
+    // nodes are three pairs, not one wearing three names.
+    let configuration_port = described
+        .text("ConfigurationEndpoint/Port")
+        .unwrap_or_default();
+    let mut published = vec![format!("{configuration}:{configuration_port}")];
     published.extend(
         described
             .all("CacheNodes/CacheNode/Endpoint/Address")
             .into_iter()
-            .map(str::to_string),
+            .zip(described.all("CacheNodes/CacheNode/Endpoint/Port"))
+            .map(|(address, port)| format!("{address}:{port}")),
     );
     let mut distinct = published.clone();
     distinct.sort();
@@ -539,7 +543,7 @@ async fn a_memcached_cluster_publishes_an_address_of_its_own_per_endpoint() {
     assert_eq!(
         distinct.len(),
         published.len(),
-        "every endpoint of the cluster is published at an address of its own, got {published:?}"
+        "every endpoint of the cluster is published at a pair of its own, got {published:?}"
     );
 }
 

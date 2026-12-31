@@ -157,11 +157,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             ALLOWS_MULTIPLE_INSTANCE_TYPES_OFF, ALLOWS_MULTIPLE_INSTANCE_TYPES_ON,
-            INVALID_HOST_ID_MALFORMED, INVALID_PARAMETER_VALUE, MAX_RESOURCE_IDS,
-            client_faulted_item_code, host_instance_family, host_is_released,
-            instance_family_is_modelled, instance_type_is_modelled, invalid_request,
-            missing_parameter, require_service_state, unresolvable_host_ids_message,
-            unsupported_host_instance_family, unsupported_host_instance_type,
+            INVALID_PARAMETER_VALUE, MAX_RESOURCE_IDS, client_faulted_item_code,
+            host_instance_family, host_is_released, instance_family_is_modelled,
+            instance_type_is_modelled, invalid_request, missing_parameter, require_service_state,
+            unresolvable_host_id_item_fault, unsupported_host_instance_family,
+            unsupported_host_instance_type,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it — the host
@@ -252,23 +252,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             let refusal = match store.dedicated_hosts.get(host_id) {
-                // An id this account holds no host for is reported as the id it is: to EC2 a
-                // host id it never issued is NOT VALID rather than merely absent, whatever
-                // its shape, so a misspelling and an id of another account read the same
-                // here as they do out of this service's other host operations — the one
-                // wording lives in `crate::state`.
+                // An id this account holds no host for is reported as the id it is, and as the
+                // ONE id this item is about: to EC2 a host id it never issued is NOT VALID
+                // rather than merely absent, whatever its shape, so a misspelling and an id of
+                // another account read the same here — the one wording of a batch item's
+                // unresolvable id lives in `crate::state`
+                // ([`crate::state::unresolvable_host_id_item_fault`]).
                 //
                 // A released host is as unmodifiable as one that never existed: "the host ID
                 // of Dedicated Hosts that have been released can no longer be specified in
                 // another request" (`ReleaseHosts`), even though a describe still reports it.
-                None => Some((
-                    INVALID_HOST_ID_MALFORMED,
-                    unresolvable_host_ids_message([host_id.as_str()]),
-                )),
-                Some(host) if host_is_released(host) => Some((
-                    INVALID_HOST_ID_MALFORMED,
-                    unresolvable_host_ids_message([host_id.as_str()]),
-                )),
+                None => Some(unresolvable_host_id_item_fault(host_id)),
+                Some(host) if host_is_released(host) => {
+                    Some(unresolvable_host_id_item_fault(host_id))
+                }
                 // "Specify this parameter to modify a Dedicated Host to support multiple
                 // instance types within its CURRENT INSTANCE FAMILY"
                 // (`ModifyHostsRequest$InstanceFamily`), and `$InstanceType` is the same

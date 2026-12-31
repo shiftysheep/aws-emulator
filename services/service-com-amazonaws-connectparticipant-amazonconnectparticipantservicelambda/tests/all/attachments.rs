@@ -1818,9 +1818,12 @@ async fn a_download_presents_the_file_the_way_the_request_asked_for() {
 #[tokio::test]
 async fn a_disposition_the_member_does_not_declare_is_refused() {
     // The same rule from the other side: only a value `ContentDisposition` declares names a
-    // presentation, so anything else is refused — the modelled value set of the member — and
-    // no URL is published for it. Each of these satisfies the member's own shape (a string)
-    // and is not one of its two values.
+    // presentation, so anything else is refused and no URL is published for it. Each of these
+    // satisfies the member's own shape (a string) and is not one of its two values, so none of
+    // them is a value the request body can be read into the operation's input with: the
+    // refusal comes from the layer that READS the body, with that layer's own error code and
+    // its one fixed sentence (`src/service/body_door.rs`, and the rule's own suite
+    // `tests/all/unreadable_request_body.rs`).
     let router = router();
     let connection_token = connect(&router, "participant-content-disposition-refusal").await;
     let started = stored_attachment(
@@ -1848,15 +1851,15 @@ async fn a_disposition_the_member_does_not_declare_is_refused() {
         .await;
         assert_eq!(
             (status, error_type(&body).as_str()),
-            (400, "ValidationException"),
+            (400, "InvalidRequestException"),
             "case {requested:?}: expected GetAttachment to refuse a disposition the member \
              does not declare, got {body:?}"
         );
         let message = body["message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains("urlContentDisposition") && message.contains("enum value set"),
-            "case {requested:?}: expected the refusal to report the member's value set, got \
-             {message:?}"
+        assert_eq!(
+            message, "Invalid request body",
+            "case {requested:?}: expected the fixed sentence of a body this service could not \
+             read, got {message:?}"
         );
     }
 }

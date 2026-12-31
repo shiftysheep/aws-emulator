@@ -431,8 +431,8 @@ async fn a_stack_completes_only_once_firehose_reports_its_streams_active() {
         );
 
         // The FIRST observation of each stream resource: the identifier Firehose was given is
-        // already reported, and the resource is still `CREATE_IN_PROGRESS` — the create was
-        // accepted, not finished.
+        // already reported, and the stack reports the resource complete only where Firehose
+        // reports the stream it names ready.
         let mut stream_names: Vec<(&str, String)> = Vec::new();
         for declared in row.streams {
             let (physical_id, resource_status, body) =
@@ -456,12 +456,34 @@ async fn a_stack_completes_only_once_firehose_reports_its_streams_active() {
                      {name:?} in {body}"
                 ),
             }
-            assert_eq!(
-                resource_status.as_deref(),
-                Some(CREATE_IN_PROGRESS),
-                "case {case:?}: expected the stream resource to still be \
-                 {CREATE_IN_PROGRESS} while Firehose has not reported it {ACTIVE}, got {body}"
-            );
+            // A resource the stack reports complete is one the service that owns it has
+            // reported ready: Firehose settles a created stream in less than one call of a
+            // client's, so that can already be true at this first observation — and when it
+            // is not, the resource is still `CREATE_IN_PROGRESS`, because the create was
+            // accepted and not finished.
+            match resource_status.as_deref() {
+                Some(CREATE_COMPLETE) => {
+                    let (status, described) = firehose(
+                        &router,
+                        "DescribeDeliveryStream",
+                        &json!({ "DeliveryStreamName": name }),
+                    )
+                    .await;
+                    assert_eq!(
+                        described["DeliveryStreamDescription"]["DeliveryStreamStatus"].as_str(),
+                        Some(ACTIVE),
+                        "case {case:?}: expected Firehose to report {name:?} {ACTIVE} for a \
+                         resource the stack already reports {CREATE_COMPLETE}, got {status} \
+                         with body {described}"
+                    );
+                }
+                reported => assert_eq!(
+                    reported,
+                    Some(CREATE_IN_PROGRESS),
+                    "case {case:?}: expected the stream resource to still be \
+                     {CREATE_IN_PROGRESS} while Firehose has not reported it {ACTIVE}, got {body}"
+                ),
+            }
             stream_names.push((declared.logical_id, name));
         }
 

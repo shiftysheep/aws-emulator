@@ -42,8 +42,9 @@ const PROCESSOR_LAMBDA: &str = "arn:aws:lambda:us-east-1:111122223333:function:r
 /// `__type`.
 const BOUNDARY_REFUSAL: &str = "ValidationException";
 
-// The catalogs the model declares, each in the order the model declares its members in,
-// which is the order the generated member schema carries and the refusal clause lists.
+// The catalogs the model declares, each in the order the model declares its members in.
+// A clause does NOT list them in that order: the layer in front of this service walks its own
+// table of the admissible values ([`stated_catalog`]), so the order below is only the set.
 // Source: `smithy_query(query="shape", shape="<the enum shape>",
 // model_path="services/service-com-amazonaws-chimesdkmessaging-chimemessagingservice/\
 // smithy-model/com-amazonaws-chimesdkmessaging-chimemessagingservice.json")`.
@@ -80,12 +81,26 @@ fn one_violation(clause: &str) -> String {
 
 /// The clause an `@enum` violation states: the value the request submitted, the member's
 /// wire path, and the catalog the value had to be in.
+///
+/// The catalog is listed in the order THIS SERVICE lists a value set in — the shared home for
+/// that order (`service_common::validation_message::hashed_enum_order`), which is the order
+/// the layer in front of it walks its own table of the admissible values and is neither the
+/// model's declaration order nor a sorted one. `validation_refusal_wording.rs` is the suite
+/// that pins the order itself; here it is only how a clause reads.
 fn enum_clause(submitted: &str, member: &str, catalog: &[&str]) -> String {
     format!(
         "Value '{submitted}' at '{member}' failed to satisfy constraint: Member must satisfy \
          enum value set: [{}]",
-        catalog.join(", ")
+        stated_catalog(catalog).join(", ")
     )
+}
+
+/// `catalog` in the order a clause of this service lists it.
+fn stated_catalog(catalog: &[&str]) -> Vec<String> {
+    ::service_common::validation_message::hashed_enum_order(catalog)
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 /// The clause a `@range` MAXIMUM violation states.

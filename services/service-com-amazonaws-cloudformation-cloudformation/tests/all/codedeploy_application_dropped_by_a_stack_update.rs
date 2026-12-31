@@ -68,7 +68,17 @@ fn emulator() -> MultiServiceRouter {
 
 /// One CodeDeploy call over the `awsJson1_1` wire its model declares, answered with the HTTP
 /// status and the parsed body.
-async fn codedeploy(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+///
+/// `pub(crate)` with [`codedeploy_ok`] because more than one suite of this target reads the
+/// CodeDeploy resources a stack provisioned back through that service's own wire, and there is
+/// one spelling of that call
+/// (`codedeploy_resources_in_place_and_alias_shifts.rs` reads the groups, tags and deployments a
+/// stack's updates leave behind through it).
+pub(crate) async fn codedeploy(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let host = format!("codedeploy.{REGION}.amazonaws.com");
     let request = http::Request::builder()
         .method("POST")
@@ -99,7 +109,7 @@ async fn codedeploy(router: &MultiServiceRouter, operation: &str, body: &Value) 
 }
 
 /// The same, requiring success.
-async fn codedeploy_ok(
+pub(crate) async fn codedeploy_ok(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,

@@ -394,7 +394,7 @@ fn create_cases() -> Vec<(&'static str, serde_json::Value)> {
                     "SubnetIds": ["subnet-1", "subnet-2"],
                 },
                 "Tags": {"team": "data", "env": "test"},
-                "Environment": {"Variables": {"AIRFLOW_HOME": "/usr/local/airflow",
+                "Environment": {"Variables": {"WORKFLOW_HOME": "/usr/local/airflow",
                                               "retries": "2"}},
                 "TriggerMode": "SCHEDULED",
             }),

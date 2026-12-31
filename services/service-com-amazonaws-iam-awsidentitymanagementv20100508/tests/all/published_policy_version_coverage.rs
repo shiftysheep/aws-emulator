@@ -100,6 +100,17 @@ const PUBLISHED: &[Published] = &[
             "Provides access to AWS CloudFormation via the AWS Management Console.",
         ),
     },
+    // Revised once: it stands at its SECOND version, so its two instants are two instants,
+    // and AWS describes it in the shortest sentence of the table.
+    Published {
+        path: "/",
+        policy_name: "AWSDenyAll",
+        policy_id: Some("ANPAZKAPJZG4P43IUQ5E5"),
+        default_version_id: "v2",
+        created: "2019-05-01T22:36:14Z",
+        updated: "2023-12-18T16:42:05Z",
+        description: Some("Deny all access."),
+    },
     Published {
         path: "/",
         policy_name: "AmazonDynamoDBFullAccess",
@@ -201,6 +212,7 @@ const SERVED_ACTIONS: &[(&str, &str, &[&str])] = &[
         "AWSCloudFormationReadOnlyAccess",
         &["cloudformation:BatchDescribe*", "cloudformation:Detect*"],
     ),
+    ("/", "AWSDenyAll", &["*"]),
     (
         "/",
         "AmazonEKS_CNI_Policy",

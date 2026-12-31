@@ -77,9 +77,13 @@
 //!   connection owns is `GoneException`, which is the answer the real service does give.
 //! * `ConnectedAt` is fixed when the connection is registered and never moves
 //!   again — re-registering an id that is already present changes nothing.
-//! * `LastActiveAt` moves only when data actually flows to the connection, i.e. on a
-//!   successful `PostToConnection`. `GetConnection` reports the registry and must
-//!   not alter what a later caller sees, so it never bumps it.
+//! * `LastActiveAt` moves when TRAFFIC flows on the connection, in either direction: a frame
+//!   the client sends over its socket, which the data plane carrying it restamps the record
+//!   with ([`mark_client_active`]), and a payload a successful `PostToConnection` delivers to
+//!   it. It only ever moves FORWARD ([`Connection::mark_active`]), so a late restamp cannot
+//!   set it back. `GetConnection` reports the registry and must not alter what a later caller
+//!   sees, so it never bumps it: the two instants are distinct clocks, `ConnectedAt` fixed at
+//!   the handshake and `LastActiveAt` tracking the traffic since.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::SystemTime;
@@ -290,8 +294,10 @@ pub struct Connection {
     /// When [`register_connection`] registered this connection. Serialized as
     /// `ConnectedAt`; never updated afterwards.
     pub connected_at: SystemTime,
-    /// When data last flowed to this connection (a successful `PostToConnection`),
-    /// or `connected_at` while none has. Serialized as `LastActiveAt`.
+    /// When traffic last flowed on this connection — a frame its client sent
+    /// ([`mark_client_active`]) or a payload a `PostToConnection` delivered to it — or
+    /// `connected_at` while none has. Serialized as `LastActiveAt`, and moved only ever
+    /// forward ([`Connection::mark_active`]).
     pub last_active_at: SystemTime,
     /// The caller identity recorded for the connection at registration.
     pub identity: Identity,
@@ -399,6 +405,20 @@ impl Connection {
             delivered_bytes: self.delivered_bytes,
             endpoint: self.endpoint.clone(),
             ended: self.has_ended(),
+        }
+    }
+
+    /// Record that traffic flowed on this connection at `at`: its `LastActiveAt` moves to that
+    /// instant unless it is already further on.
+    ///
+    /// The ONE place the field is written, so every kind of traffic moves it by the same rule
+    /// and none of them can move it BACKWARDS: the instant is taken by whoever observed the
+    /// traffic (the task carrying the socket for a frame the client sent, the handler for a
+    /// payload delivered to it), and two such observations may reach the registry out of order,
+    /// while the field answers when the connection was last active and so never retreats.
+    pub fn mark_active(&mut self, at: SystemTime) {
+        if at > self.last_active_at {
+            self.last_active_at = at;
         }
     }
 
@@ -751,6 +771,34 @@ pub fn close_connection(
     state.lock().connections.remove(connection_id).is_some()
 }
 
+/// Record that the CLIENT of `connection_id` was active at `at` — it sent a frame over the
+/// socket its connection is carried on — answering whether such a connection was registered.
+///
+/// The seam the data plane carrying a connection calls for every frame it reads from the
+/// client, beside [`open_connection`] and [`close_connection`]. `ConnectedAt` fixes the
+/// instant the handshake completed and `LastActiveAt` the instant of the last traffic on the
+/// connection, so the two are distinct clocks: the first never moves again, and this is what
+/// moves the second for traffic the CLIENT sent — the direction no modelled operation of this
+/// service ever sees, since a `PostToConnection` is traffic the other way. A caller reaping
+/// idle connections compares `LastActiveAt` with now, so a connection whose client is still
+/// sending must not read as idle since its handshake.
+///
+/// `at` is the instant that frame was read, and the record keeps whichever instant is later
+/// ([`Connection::mark_active`]). A RAW registry write, like [`close_connection`]: the caller
+/// is the plane that carries the connection and names the id it minted itself.
+pub fn mark_client_active(
+    state: &::engine::ServiceState<ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState>,
+    connection_id: &str,
+    at: SystemTime,
+) -> bool {
+    let mut guard = state.lock();
+    let Some(connection) = guard.connections.get_mut(connection_id) else {
+        return false;
+    };
+    connection.mark_active(at);
+    true
+}
+
 /// This service's registry on the shared engine, as the handle the two seams above take.
 ///
 /// `pub` because the data plane that carries a connection reaches the registry once, when
@@ -785,4 +833,125 @@ pub fn connection<Eng: Send + Sync + 'static>(
         .connections
         .get(connection_id)
         .map(Connection::observed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A connection registered at `connected_at` on a fresh shared engine, with the engine and
+    /// the id it is registered under — the registration seam this service publishes, so a case
+    /// holds exactly what an emulator-internal caller holds.
+    fn registered(
+        label: &str,
+        connected_at: SystemTime,
+    ) -> (::std::sync::Arc<::engine::InMemoryEngine>, String) {
+        let engine = ::std::sync::Arc::new(::engine::InMemoryEngine::new());
+        let connection_id = connection_id_for(label.as_bytes());
+        let registered = register_connection(
+            &*engine,
+            connection_id.clone(),
+            Identity {
+                source_ip: "127.0.0.1".to_string(),
+                user_agent: None,
+            },
+            connected_at,
+        );
+        assert!(
+            registered,
+            "the registration seam must register {connection_id:?}"
+        );
+        (engine, connection_id)
+    }
+
+    /// RULE: `LastActiveAt` is the instant of the last traffic on a connection and `ConnectedAt`
+    /// the instant its handshake completed, so traffic observed on the connection moves the
+    /// first FORWARD — never backwards, and never the second.
+    ///
+    /// The rows span what the restamp generalises over: how far the traffic is from the connect
+    /// instant (a moment, an idle spell, a long one), traffic observed at the very instant the
+    /// connection was established, and traffic reaching the registry OUT OF ORDER (an instant
+    /// before the one already stored, which must leave the field where it is).
+    #[test]
+    fn traffic_moves_last_active_at_forward_and_never_connected_at() {
+        // (case, how far after the connect instant the traffic was observed, how far after it
+        // the record must then report `LastActiveAt`)
+        let rows: &[(&str, i64, u64)] = &[
+            ("a frame a moment after the handshake", 1, 1),
+            ("a frame after an idle spell", 12_000, 12_000),
+            ("a frame a long idle spell later", 3_600_000, 3_600_000),
+            ("a frame at the very instant of the handshake", 0, 0),
+            ("a restamp that reached the registry out of order", -5_000, 0),
+        ];
+        let connected_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600);
+        for (case, observed_after_millis, active_after_millis) in rows {
+            let (engine, connection_id) = registered(case, connected_at);
+            let observed = match observed_after_millis.is_negative() {
+                true => connected_at - Duration::from_millis(observed_after_millis.unsigned_abs()),
+                false => {
+                    connected_at + Duration::from_millis(observed_after_millis.unsigned_abs())
+                }
+            };
+            let registry = registry(&*engine).expect("the shared engine carries the registry");
+            assert!(
+                mark_client_active(&registry, &connection_id, observed),
+                "case {case:?}: the seam must answer that the connection was there to restamp"
+            );
+
+            let held = connection(&*engine, &connection_id)
+                .unwrap_or_else(|| panic!("case {case:?}: the connection must still be held"));
+            assert_eq!(
+                held.connected_at, connected_at,
+                "case {case:?}: expected ConnectedAt {connected_at:?} unchanged, got {:?}",
+                held.connected_at
+            );
+            assert_eq!(
+                held.last_active_at,
+                connected_at + Duration::from_millis(*active_after_millis),
+                "case {case:?}: expected LastActiveAt {active_after_millis}ms past the handshake, \
+                 got {:?}",
+                held.last_active_at
+            );
+            assert!(
+                held.last_active_at >= held.connected_at,
+                "case {case:?}: LastActiveAt {:?} must never be before ConnectedAt {:?}",
+                held.last_active_at,
+                held.connected_at
+            );
+        }
+    }
+
+    /// RULE: the restamp is about a connection the registry HOLDS, so it answers that there was
+    /// none to restamp for every id that names no connection — and writes nothing for it.
+    ///
+    /// The rows span the forms such an id takes: one of the shape API Gateway issues that was
+    /// never registered, one of that shape whose connection has been closed, and a value that
+    /// could never have been issued at all.
+    #[test]
+    fn a_restamp_of_an_unheld_connection_records_nothing() {
+        let connected_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600);
+        let (engine, connection_id) = registered("unheld", connected_at);
+        let registry = registry(&*engine).expect("the shared engine carries the registry");
+
+        let never_registered = connection_id_for(b"never");
+        let closed = connection_id.clone();
+        close_connection(&registry, &closed);
+        let rows: &[(&str, &str)] = &[
+            ("an id of the issued shape that was never registered", &never_registered),
+            ("an id whose connection has been closed", &closed),
+            ("a value API Gateway could never have issued", "not-a-connection-id"),
+        ];
+        for (case, unheld) in rows {
+            assert!(
+                !mark_client_active(&registry, unheld, connected_at + Duration::from_secs(1)),
+                "case {case:?}: expected no connection to restamp for {unheld:?}"
+            );
+            assert!(
+                connection(&*engine, unheld).is_none(),
+                "case {case:?}: the restamp must have recorded nothing for {unheld:?}"
+            );
+        }
+    }
 }

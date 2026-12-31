@@ -449,8 +449,8 @@ fn resolve_path(
             })
             .map(|(_, portfolio_id, _)| portfolio_id.clone())
             .ok_or_else(|| match addressed_path {
-                Addressed::Id(id) => crate::state::invalid_path_message("PathId", id),
-                Addressed::Name(name) => crate::state::invalid_path_message("PathName", name),
+                Addressed::Id(id) => crate::state::invalid_member_message("PathId", id),
+                Addressed::Name(name) => crate::state::invalid_member_message("PathName", name),
             }),
         // The product's one path is its default path; anything else leaves the pair
         // required.

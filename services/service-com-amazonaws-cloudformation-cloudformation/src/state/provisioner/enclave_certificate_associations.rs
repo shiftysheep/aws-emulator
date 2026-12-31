@@ -83,7 +83,12 @@ const ENCLAVE_CERTIFICATE_ASSOCIATION_MEMBERS: &[(&str, QueryMember)] = &[
 /// The codes Amazon EC2 answers about a certificate ARN it will not resolve: one it holds no
 /// certificate for, and one that is no certificate ARN at all. Either says the association is
 /// not there, which is the state a delete asks for and what a drift read reports as gone.
-const INVALID_CERTIFICATE_ARN_NOT_FOUND: &str = "InvalidCertificateArn.NotFound";
+///
+/// The first is read by [`super::handler_reporting`] too: a certificate the certificate manager
+/// holds none under is a resource the declaration merely REFERENCES, which is what decides the
+/// class this type's provider files such a refusal under.
+pub(in crate::state) const INVALID_CERTIFICATE_ARN_NOT_FOUND: &str =
+    "InvalidCertificateArn.NotFound";
 const INVALID_CERTIFICATE_ARN_MALFORMED: &str = "InvalidCertificateArn.Malformed";
 
 /// The elements Amazon EC2's answers carry these values under: the `@xmlName` each output

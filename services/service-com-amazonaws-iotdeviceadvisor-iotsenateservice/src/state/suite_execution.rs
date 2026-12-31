@@ -257,9 +257,13 @@ impl SuiteExecution {
             let mut tests = Vec::with_capacity(group.cases.len());
             for (case_index, case) in group.cases.iter().enumerate() {
                 let case_opens = opens;
-                let case_closes = case_opens
-                    .checked_add(case.window)
-                    .unwrap_or(case_opens);
+                // The instants a case reports are projections of the run's own stamps, so
+                // they carry the resolution this service's clock reports
+                // ([`super::resolved_to_millis`]) rather than that of a window a caller
+                // configured to the microsecond.
+                let case_closes = super::resolved_to_millis(
+                    case_opens.checked_add(case.window).unwrap_or(case_opens),
+                );
                 opens = case_closes;
                 let (status, start_time, end_time) = if observed < case_opens {
                     (SCHEDULED, None, None)

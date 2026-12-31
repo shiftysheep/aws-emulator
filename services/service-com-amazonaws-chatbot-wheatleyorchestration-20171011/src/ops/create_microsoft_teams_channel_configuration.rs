@@ -4,7 +4,7 @@
 //! Implemented: mints a `ChatConfigurationArn` for `ConfigurationName`, persists the
 //! whole configuration in [`crate::state`], and answers with the stored record projected
 //! through [`crate::state::MicrosoftTeamsChannelConfigRecord::view`]. A second create for
-//! a `ConfigurationName` that already exists in the request's region is a 409
+//! a `ConfigurationName` this account already holds is a 409
 //! `ConflictException`.
 //!
 //! Every value the stored configuration reports comes from the request, except the team's
@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateMicrosoftTeamsChannelConfigurationErrorModeled::CreateTeamsChannelConfigurationException(
@@ -203,13 +203,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // Resources are regional, so a configuration name is unique per region and the
-        // minted ARN, which carries the region, is the store's key.
-        let region = crate::state::request_region(ctx.parts());
-        let chat_configuration_arn = crate::state::microsoft_teams_channel_configuration_arn(
-            &region,
-            &input.configuration_name,
-        );
+        // A chat configuration is account-scoped (see
+        // `crate::state::chat_configuration_arn`), so a configuration name is unique per
+        // account and the minted ARN, which carries no region, is the store's key.
+        let chat_configuration_arn =
+            crate::state::microsoft_teams_channel_configuration_arn(&input.configuration_name);
 
         let mut store = state.lock();
 
@@ -252,9 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The store is bounded: past the cap a create is refused rather than grown. The
-        // count is the WHOLE store's, not the region's, so signing for another region
-        // does not hand the caller a fresh budget.
+        // The store is bounded: past the cap a create is refused rather than grown.
         if store.microsoft_teams_channel_configurations.len()
             >= crate::state::MAX_MICROSOFT_TEAMS_CHANNEL_CONFIGURATIONS
         {
@@ -275,7 +271,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::MicrosoftTeamsChannelConfigRecord {
             chat_configuration_arn: chat_configuration_arn.clone(),
             configuration_name: input.configuration_name,
-            region,
             channel_id: input.channel_id,
             // `ChannelName` and `TeamName` are optional on the request AND on the
             // modelled configuration, so one the request left out stays absent rather

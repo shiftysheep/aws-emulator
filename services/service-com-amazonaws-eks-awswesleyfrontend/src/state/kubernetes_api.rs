@@ -98,12 +98,14 @@ use super::kubernetes_aggregated_discovery as aggregated_discovery;
 use super::kubernetes_audit::{AuditDelivery, AuditedRequest, ClusterAuditLog};
 use super::kubernetes_authentication::{self as authentication, ApiServerPrincipals, TokenVerdict};
 use super::kubernetes_autoscaling::{self as autoscaling, HORIZONTAL_POD_AUTOSCALERS_RESOURCE};
+use super::kubernetes_collection_scope as collection_scope;
 use super::kubernetes_container_run;
 use super::kubernetes_endpoint_slices::{self as endpoint_slices, ENDPOINT_SLICES_RESOURCE};
 use super::kubernetes_endpoints::ENDPOINTS_RESOURCE;
 use super::kubernetes_events::{self as events, EVENT_FIELD_SELECTORS};
 use super::kubernetes_image_pull;
 use super::kubernetes_impersonation as impersonation;
+use super::kubernetes_jobs::{self as jobs, JOBS_RESOURCE};
 use super::kubernetes_lists::ListRequest;
 use super::kubernetes_metrics as metrics;
 use super::kubernetes_objects::{
@@ -1637,10 +1639,101 @@ fn answered(
 /// Route one request the authorizer admitted to the objects that answer it: the HTTP
 /// status and the document, or the `Status` the API server refuses it with.
 ///
+/// A collection a client asks for WITHOUT naming a namespace is the collection of every
+/// namespace: a namespaced resource is served at the group's own path as well as under
+/// each namespace, and the wider answer is the narrower one run over every namespace the
+/// cluster holds ([`super::kubernetes_collection_scope`]). Which resources that covers
+/// is not a list kept here: a collection is namespaced exactly when this routing answers
+/// it under a namespace, so the wide path is served by serving the narrow one and a
+/// resource no namespace answers for stays the not-found it was.
+fn route(
+    state: &::engine::ServiceState<ServiceStore>,
+    auth: Option<&AuthPlane>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    identity: &rbac::SubjectIdentity,
+    command: &mut Option<PreparedExec>,
+    carried: &mut Option<NegotiatedBody>,
+) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
+    let answered = route_addressed(state, auth, key, request, identity, command, carried);
+    // Only a GET of a path this routing serves nothing at can be the cluster-wide
+    // reading of a collection: every other answer is this request's own.
+    match answered {
+        Err(refusal)
+            if refusal.status == 404 && request.method == ::http::Method::GET.as_str() =>
+        {
+            route_every_namespace(state, auth, key, request, identity, command, carried, refusal)
+        }
+        answered => answered,
+    }
+}
+
+/// Serve the collection `request` asks for ACROSS every namespace of the cluster: the
+/// per-namespace collection is read once per namespace and the answers are merged into
+/// the one list the client reads ([`super::kubernetes_collection_scope::merged_list`]).
+///
+/// One request, so one authorization decision: the reads below are this request being
+/// answered, not requests of their own, and the client was admitted to the path it sent.
+/// What they cost is BOUNDED by the namespaces a cluster may hold
+/// ([`super::kubernetes_objects::MAX_NAMESPACES_PER_CLUSTER`]) and the answer by the bytes
+/// one list may carry, so neither grows with what a caller sends.
+/// `refused` is what the addressed path answered, which is what a collection no namespace
+/// serves is still answered with.
+#[allow(clippy::too_many_arguments)]
+fn route_every_namespace(
+    state: &::engine::ServiceState<ServiceStore>,
+    auth: Option<&AuthPlane>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    identity: &rbac::SubjectIdentity,
+    command: &mut Option<PreparedExec>,
+    carried: &mut Option<NegotiatedBody>,
+    refused: ApiRefusal,
+) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
+    if collection_scope::namespaced_path(request.path, "probe").is_none() {
+        return Err(refused);
+    }
+    let namespaces: Vec<String> = {
+        let store = state.lock();
+        match plane(&store, key) {
+            Ok(plane) => plane.objects.namespaces.keys().cloned().collect(),
+            Err(_) => return Err(refused),
+        }
+    };
+    let chunking = ListRequest::from_query(request.query)?;
+    let query = collection_scope::without_chunking(request.query);
+    let mut answers: Vec<::serde_json::Value> = Vec::new();
+    for namespace in &namespaces {
+        let Some(path) = collection_scope::namespaced_path(request.path, namespace) else {
+            return Err(refused);
+        };
+        let addressed = ApiRequest {
+            path: &path,
+            query: query.as_deref(),
+            ..*request
+        };
+        // A namespace whose collection is refused carries none of this answer; a
+        // REQUEST that cannot be read at all — an unparsable selector — is refused as
+        // the narrow path refuses it, because the client sent one request.
+        match route_addressed(state, auth, key, &addressed, identity, command, carried) {
+            Ok((200, document)) => answers.push(document),
+            Ok(_) => {}
+            Err(refusal) if refusal.status == 400 => return Err(refusal),
+            Err(_) => {}
+        }
+    }
+    collection_scope::merged_list(&answers, &chunking)
+        .map(|document| (200, document))
+        .ok_or(refused)
+}
+
+/// Route one request to the resource its path ADDRESSES: the HTTP status and the
+/// document, or the `Status` the API server refuses it with.
+///
 /// `identity` is who the request is served as, which one resource answers WITH:
 /// a `SelfSubjectReview` is the user information the API server has about the
 /// client that asked ([`super::kubernetes_self_subject_review`]).
-fn route(
+fn route_addressed(
     state: &::engine::ServiceState<ServiceStore>,
     auth: Option<&AuthPlane>,
     key: &(String, String),
@@ -1728,6 +1821,7 @@ fn route(
                     version,
                     &[
                         workloads::api_resource_list_document(),
+                        jobs::api_resource_list_document(),
                         autoscaling::api_resource_list_document(),
                         endpoint_slices::api_resource_list_document(),
                         events::api_resource_list_document(),
@@ -1752,6 +1846,7 @@ fn route(
                     "apiVersion": super::kubernetes_objects::CORE_API_VERSION,
                     "groups": [
                         workloads::api_group_entry(),
+                        jobs::api_group_entry(),
                         autoscaling::api_group_entry(),
                         endpoint_slices::api_group_entry(),
                         events::api_group_entry(),
@@ -1821,6 +1916,21 @@ fn route(
                 && *version == workloads::APPS_GROUP_VERSION =>
         {
             return route_apps(state, key, request, rest, now);
+        }
+        // The JOBS a client — or a service of this account that submits work to the
+        // cluster — runs to completion in a namespace ([`super::kubernetes_jobs`]).
+        ["apis", group] if *group == jobs::BATCH_API_GROUP => {
+            return Ok((200, jobs::api_group_document()));
+        }
+        ["apis", group, version]
+            if *group == jobs::BATCH_API_GROUP && *version == jobs::BATCH_GROUP_VERSION =>
+        {
+            return Ok((200, jobs::api_resource_list_document()));
+        }
+        ["apis", group, version, rest @ ..]
+            if *group == jobs::BATCH_API_GROUP && *version == jobs::BATCH_GROUP_VERSION =>
+        {
+            return route_batch(state, key, request, rest, now);
         }
         // The autoscalers a client hands a workload's replica count to
         // ([`super::kubernetes_autoscaling`]).
@@ -2883,6 +2993,54 @@ fn route_apps(
             200,
             objects.delete_workload(resource, namespace, name, &capacity)?,
         )),
+        (method, _) => Err(ApiRefusal::method_not_allowed(method, path)),
+    }
+}
+
+/// Route one request to `batch/v1`: the Jobs the group serves, each of them in a
+/// namespace.
+///
+/// `rest` is the path under the group version, so a Job is addressed as
+/// `["namespaces", ns, "jobs"]` or `["namespaces", ns, "jobs", name]`. A Job addressed
+/// outside a namespace is a path the group does not serve, because its one resource is
+/// namespaced.
+fn route_batch(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    rest: &[&str],
+    now: SystemTime,
+) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
+    let (method, path, body) = (request.method, request.path, request.body);
+    let (namespace, name) = match rest {
+        ["namespaces", namespace, resource] if *resource == JOBS_RESOURCE => (*namespace, None),
+        ["namespaces", namespace, resource, name] if *resource == JOBS_RESOURCE => {
+            (*namespace, Some(*name))
+        }
+        _ => return Err(ApiRefusal::no_such_path(path)),
+    };
+    let mut store = state.lock();
+    let capacity = settled(&mut store, key, now)?;
+    let list_request = ListRequest::from_query(request.query);
+    let objects = &mut plane_mut(&mut store, key)?.objects;
+    match (method, name) {
+        (method, None) if method == ::http::Method::POST.as_str() => {
+            let manifest = read_manifest(request.content_type, body)?;
+            Ok((201, objects.create_job(namespace, &manifest, now, &capacity)?))
+        }
+        (method, None) if method == ::http::Method::GET.as_str() => Ok((
+            200,
+            objects.job_list_json(
+                namespace,
+                &selected(list_request?, &NAMESPACED_FIELD_SELECTORS)?,
+            )?,
+        )),
+        (method, Some(name)) if method == ::http::Method::GET.as_str() => {
+            Ok((200, objects.job_json(namespace, name)?))
+        }
+        (method, Some(name)) if method == ::http::Method::DELETE.as_str() => {
+            Ok((200, objects.delete_job(namespace, name)?))
+        }
         (method, _) => Err(ApiRefusal::method_not_allowed(method, path)),
     }
 }

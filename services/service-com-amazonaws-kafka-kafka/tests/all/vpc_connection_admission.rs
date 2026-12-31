@@ -35,6 +35,7 @@
 //! handler that refuses everything.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::authorization::{
@@ -43,7 +44,8 @@ use service_com_amazonaws_kafka_kafka::state::authorization::{
 use service_com_amazonaws_kafka_kafka::state::VPC_CONNECTION_AUTHENTICATION_TYPES;
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, ClusterRequest, ConnectionRequest, Emulator, Reply, ACCOUNT, REGION,
+    hold_until, pct, poll_until_active, sleep_past_activation, ClusterRequest, ConnectionRequest,
+    Emulator, Owed, Reply, ACCOUNT, REGION,
 };
 
 /// The HTTP status an authorization refusal carries, spelled out here rather than
@@ -352,11 +354,12 @@ async fn a_cluster_that_is_still_creating_refuses_a_connection() {
 
     let mut answered: BTreeSet<String> = BTreeSet::new();
     for (index, (case, row)) in rows.iter().enumerate() {
-        // A cluster of this row's own, created and left in the state the create
+        // A cluster of this row's own, created and HELD in the state the create
         // answered: a client that wires up private connectivity immediately is
-        // exactly this case.
+        // exactly this case, and holding the instant the service stored for the
+        // activation keeps the row inside that state however long its calls take.
         let creating = emulator
-            .create_ok(&ClusterRequest::vpc_connection_target(&format!(
+            .create_held_creating(&ClusterRequest::vpc_connection_target(&format!(
                 "state-gate-{index}"
             )))
             .await;
@@ -393,7 +396,7 @@ async fn a_cluster_that_is_still_creating_refuses_a_connection() {
     // blanket no: the same cluster serves the same request once the clock owes it
     // `ACTIVE`.
     let settling = emulator
-        .create_ok(&ClusterRequest::vpc_connection_target("state-gate-control"))
+        .create_held_creating(&ClusterRequest::vpc_connection_target("state-gate-control"))
         .await;
     let request = ConnectionRequest::to(&settling);
     let while_creating = emulator.create_vpc_connection(&request).await;
@@ -402,7 +405,12 @@ async fn a_cluster_that_is_still_creating_refuses_a_connection() {
         "control while creating",
         INVALID_CLUSTER_STATE_MESSAGE,
     );
-    sleep_past_activation();
+    hold_until(
+        &emulator,
+        Owed::ClusterActivation(&settling),
+        Duration::ZERO,
+    );
+    poll_until_active(&emulator, &settling, "control once active").await;
     let once_active = emulator.create_vpc_connection(&request).await;
     assert_eq!(
         once_active.status, 200,

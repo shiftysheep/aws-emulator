@@ -8,6 +8,7 @@
 //! operation's own file.
 
 use crate::ops::types::{ValidationException, ValidationExceptionField};
+use crate::state::pagination::InvalidPaginationToken;
 
 /// `InternalServerException$message` — what the service says when it cannot reach
 /// its own store.
@@ -107,6 +108,32 @@ fn members_failing(message: String, fields: &[(String, String)]) -> ValidationEx
                 })
                 .collect(),
         ),
+    }
+}
+
+/// `ValidationException` for a `nextToken` a listing cannot resume from — the one
+/// assembly behind every paginated operation's refusal of such a token.
+///
+/// The three paginated operations state this refusal identically, so it is assembled
+/// here beside the sibling `ValidationException` the handlers share
+/// ([`field_validation_failed`]) rather than once per handler; the only part that
+/// differs between them is the per-operation error enum each wraps it in, which stays
+/// in each handler's own file. The texts themselves stay beside the pagination layer
+/// that decides the refusal ([`InvalidPaginationToken::MESSAGE`] and
+/// [`InvalidPaginationToken::REASON`]), and the argument is that layer's own verdict,
+/// so the refusal cannot be stated for a token nothing refused. The verdict carries no
+/// detail of its own and nothing of it is read: which part of a token a caller built
+/// was unusable is never quoted back.
+///
+/// `fieldList` is left absent: the model populates it "when `reason` is
+/// `FIELD_VALIDATION_FAILED`", and this reason is not that one — no request member
+/// broke a constraint, the position the token names is simply not one this listing
+/// offered.
+pub fn invalid_pagination_token(_refused: InvalidPaginationToken) -> ValidationException {
+    ValidationException {
+        message: InvalidPaginationToken::MESSAGE.to_string(),
+        reason: InvalidPaginationToken::REASON.to_string(),
+        field_list: None,
     }
 }
 

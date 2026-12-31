@@ -12,6 +12,17 @@
 //! 3. `ResourceNotFoundException` names the TUNNEL by its id in one sentence
 //!    form, identical across the read, the mutating and the ARN-addressed tag
 //!    paths.
+//! 4. A value outside a constraint the model declares is refused in AWS's
+//!    constraint envelope, whose clauses quote the `@pattern` this service
+//!    PUBLISHES for the member's shape, list an enumerated type's admissible
+//!    values sorted, state a member's own expression ahead of its other
+//!    requirements, and \u2014 for a COLLECTION \u2014 quote the collection the request
+//!    carried, once, at the collection member, over the element shape's whole
+//!    declared constraint set.
+//! 5. Four request faults are reported in sentences of this service's own,
+//!    ahead of that envelope: a destination naming no addressable thing or no
+//!    service at all, and a tag collection that is empty or carries a half
+//!    holding nothing but whitespace.
 //!
 //! Driven over the wire through the `MultiServiceRouter` exactly as a client
 //! reaches the service (`awsJson1_1`, `POST /` with `X-Amz-Target`).
@@ -532,4 +543,450 @@ async fn a_not_found_refusal_on_an_arn_that_names_no_tunnel_still_refuses() {
             );
         }
     }
+}
+
+/// `TunnelId`'s modelled expression, from `smithy_query(query="shape",
+/// shape="com.amazonaws.iotsecuretunneling#TunnelId")`, as a clause of this service quotes
+/// it: the character grammar without the whole-value anchors the model writes around it.
+const TUNNEL_ID_EXPRESSION: &str = r"[a-zA-Z0-9_\-+=:]{1,128}";
+
+/// `NextToken`'s modelled expression (`…#NextToken`), quoted the same way.
+const NEXT_TOKEN_EXPRESSION: &str = "[a-zA-Z0-9_=-]{1,4096}";
+
+/// The expression `ThingName` and `Service` share (`…#ThingName`, `…#Service`), quoted the
+/// same way.
+const THING_NAME_EXPRESSION: &str = "[a-zA-Z0-9:_-]+";
+
+/// The expression `TagKey` and `TagValue` share (`…#TagKey`, `…#TagValue`) — the AWS tagging
+/// surface's own, which that surface publishes exactly as the model declares it, anchors and
+/// wrapping group included.
+const TAG_EXPRESSION: &str = r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$";
+
+/// The constraint set `ServiceList`'s element shape declares, as a clause stated at the
+/// collection member nests it (`…#ServiceList`: `@length` 1..128 and the expression above).
+fn service_element_set() -> String {
+    format!(
+        "Member must satisfy constraint: [Member must have length less than or equal to 128, \
+         Member must have length greater than or equal to 1, Member must satisfy regular \
+         expression pattern: {THING_NAME_EXPRESSION}]"
+    )
+}
+
+/// The constraint set `TagKeyList`'s element shape declares, nested the same way
+/// (`…#TagKeyList`: `@length` 1..128 and the tag expression).
+fn tag_key_element_set() -> String {
+    format!(
+        "Member must satisfy constraint: [Member must have length less than or equal to 128, \
+         Member must have length greater than or equal to 1, Member must satisfy regular \
+         expression pattern: {TAG_EXPRESSION}]"
+    )
+}
+
+/// One clause of AWS's constraint envelope: the value the request carried, the member path it
+/// sat at, and the requirement it failed.
+fn clause(value: &str, member: &str, requirement: &str) -> String {
+    format!("Value '{value}' at '{member}' failed to satisfy constraint: {requirement}")
+}
+
+/// AWS's envelope over the clauses of one refusal.
+fn envelope(clauses: &[String]) -> String {
+    match clauses.len() {
+        1 => format!("1 validation error detected: {}", clauses[0]),
+        n => format!("{n} validation errors detected: {}", clauses.join("; ")),
+    }
+}
+
+/// A well-formed tunnel ARN of this Region, for the request forms that have to carry one.
+fn some_tunnel_arn() -> String {
+    format!("arn:aws:iot:{REGION}:{ACCOUNT}:tunnel/0f1e2d3c-4b5a-4987-8765-432112345678")
+}
+
+#[tokio::test]
+async fn every_constraint_clause_quotes_the_published_expression_the_sorted_set_and_the_collection()
+{
+    // RULE 4, over the whole class of modelled constraints this service declares rather than
+    // over the members one report cited: the rows differ along the constraint class
+    // (expression, length floor and ceiling, numeric range, enumerated set, collection length,
+    // element constraint), along the SHAPE the value sat in (a top-level member, a member of a
+    // nested structure, an element of a collection of scalars, a collection of structures), and
+    // along how many requirements one value broke.
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = mount(&engine);
+
+    let over_long = "z".repeat(129);
+    let over_long_tag_key = "k".repeat(129);
+    // One element past `TagList`/`TagKeyList`'s modelled maximum of 200.
+    let keys: Vec<String> = (0..201).map(|n| format!("k{n:03}")).collect();
+    let tags: Vec<Value> = keys
+        .iter()
+        .map(|key| json!({"key": key, "value": key.replace('k', "v")}))
+        .collect();
+    let quoted_keys = keys.join(", ");
+    let quoted_tags = keys
+        .iter()
+        .map(|key| format!("Tag(key={key}, value={})", key.replace('k', "v")))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "an id outside its expression",
+            "CloseTunnel",
+            json!({"tunnelId": "sim2real/bad"}),
+            envelope(&[clause(
+                "sim2real/bad",
+                "tunnelId",
+                &format!("Member must satisfy regular expression pattern: {TUNNEL_ID_EXPRESSION}"),
+            )]),
+        ),
+        (
+            "a page token outside its expression",
+            "ListTunnels",
+            json!({"nextToken": "abc.def"}),
+            envelope(&[clause(
+                "abc.def",
+                "nextToken",
+                &format!("Member must satisfy regular expression pattern: {NEXT_TOKEN_EXPRESSION}"),
+            )]),
+        ),
+        (
+            "a filter past its length ceiling",
+            "ListTunnels",
+            json!({"thingName": over_long}),
+            envelope(&[clause(
+                &over_long,
+                "thingName",
+                "Member must have length less than or equal to 128",
+            )]),
+        ),
+        (
+            "a filter breaking its expression AND its length floor, the expression first",
+            "ListTunnels",
+            json!({"thingName": ""}),
+            envelope(&[
+                clause(
+                    "",
+                    "thingName",
+                    &format!(
+                        "Member must satisfy regular expression pattern: {THING_NAME_EXPRESSION}"
+                    ),
+                ),
+                clause(
+                    "",
+                    "thingName",
+                    "Member must have length greater than or equal to 1",
+                ),
+            ]),
+        ),
+        (
+            "a page size under its range floor",
+            "ListTunnels",
+            json!({"maxResults": 0}),
+            envelope(&[clause(
+                "0",
+                "maxResults",
+                "Member must have value greater than or equal to 1",
+            )]),
+        ),
+        (
+            "a value outside an enumerated type, whose set is listed sorted",
+            "RotateTunnelAccessToken",
+            json!({"tunnelId": "a-tunnel", "clientMode": "BOTH"}),
+            envelope(&[clause(
+                "BOTH",
+                "clientMode",
+                "Member must satisfy enum value set: [ALL, DESTINATION, SOURCE]",
+            )]),
+        ),
+        (
+            "one element of a nested collection past its length ceiling",
+            "OpenTunnel",
+            json!({
+                "destinationConfig": {"thingName": "thing-1", "services": ["SSH", over_long]},
+            }),
+            envelope(&[clause(
+                &format!("[SSH, {over_long}]"),
+                "destinationConfig.services",
+                &service_element_set(),
+            )]),
+        ),
+        (
+            "one element of a nested collection outside its expression",
+            "OpenTunnel",
+            json!({
+                "destinationConfig": {"thingName": "thing-1", "services": ["SSH", "bad name"]},
+            }),
+            envelope(&[clause(
+                "[SSH, bad name]",
+                "destinationConfig.services",
+                &service_element_set(),
+            )]),
+        ),
+        (
+            "TWO elements of one collection, which is one validation error",
+            "OpenTunnel",
+            json!({
+                "destinationConfig": {
+                    "thingName": "thing-1",
+                    "services": ["bad name", "worse name"],
+                },
+            }),
+            envelope(&[clause(
+                "[bad name, worse name]",
+                "destinationConfig.services",
+                &service_element_set(),
+            )]),
+        ),
+        (
+            "a collection of scalars past its own length ceiling",
+            "UntagResource",
+            json!({"resourceArn": some_tunnel_arn(), "tagKeys": keys}),
+            envelope(&[clause(
+                &format!("[{quoted_keys}]"),
+                "tagKeys",
+                "Member must have length less than or equal to 200",
+            )]),
+        ),
+        (
+            "one element of a collection of scalars past its length ceiling",
+            "UntagResource",
+            json!({"resourceArn": some_tunnel_arn(), "tagKeys": ["env", over_long_tag_key]}),
+            envelope(&[clause(
+                &format!("[env, {over_long_tag_key}]"),
+                "tagKeys",
+                &tag_key_element_set(),
+            )]),
+        ),
+        (
+            "one element of a collection of scalars outside its expression",
+            "UntagResource",
+            json!({"resourceArn": some_tunnel_arn(), "tagKeys": ["env", "no\u{0007}bell"]}),
+            envelope(&[clause(
+                "[env, no\u{0007}bell]",
+                "tagKeys",
+                &tag_key_element_set(),
+            )]),
+        ),
+        (
+            "a collection of STRUCTURES past its own length ceiling",
+            "OpenTunnel",
+            json!({
+                "destinationConfig": {"thingName": "thing-1", "services": ["SSH"]},
+                "tags": tags,
+            }),
+            envelope(&[clause(
+                &format!("[{quoted_tags}]"),
+                "tags",
+                "Member must have length less than or equal to 200",
+            )]),
+        ),
+    ];
+
+    for (label, operation, input, expected) in rows {
+        let case = format!("{operation}: {label}");
+        let (status, body) = call(&router, operation, &input).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, answered {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: answered {body:?}"
+        );
+        assert_eq!(
+            message(&body),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            message(&body)
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_destination_and_tag_faults_are_stated_in_this_services_own_sentences() {
+    // RULE 5, over every way each of the four faults can arise rather than over the one a
+    // report cited: the destination fault whether the member is absent, empty or outside any
+    // of its constraints, and the tag fault whether the whitespace sits in a key or a value,
+    // whether the request WRITES tags or removes them, and whether the model's own walk
+    // reports the half at all (the empty key breaks `TagKey`'s length floor; a key of spaces
+    // is inside the modelled grammar and reaches the handler).
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = mount(&engine);
+    let (_, live_arn) = open_tunnel(&router, "the tagged tunnel", None).await;
+
+    let over_long = "z".repeat(129);
+    let destination = json!({"thingName": "thing-1", "services": ["SSH"]});
+
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a destination whose service list is empty",
+            "OpenTunnel",
+            json!({"destinationConfig": {"thingName": "thing-1", "services": []}}),
+            "Services is required for Destination Config".to_string(),
+        ),
+        (
+            "a destination that names no service list at all",
+            "OpenTunnel",
+            json!({"destinationConfig": {"thingName": "thing-1"}}),
+            "Services is required for Destination Config".to_string(),
+        ),
+        (
+            "a destination thing past its length ceiling",
+            "OpenTunnel",
+            json!({"destinationConfig": {"thingName": over_long, "services": ["SSH"]}}),
+            "Thing Name is not valid".to_string(),
+        ),
+        (
+            "a destination thing outside its expression",
+            "OpenTunnel",
+            json!({"destinationConfig": {"thingName": "bad name", "services": ["SSH"]}}),
+            "Thing Name is not valid".to_string(),
+        ),
+        (
+            "a destination thing under its length floor",
+            "OpenTunnel",
+            json!({"destinationConfig": {"thingName": "", "services": ["SSH"]}}),
+            "Thing Name is not valid".to_string(),
+        ),
+        (
+            // The sentence REPLACES the envelope rather than joining it: the layer that
+            // reports this fault runs ahead of the model's own constraint walk, so a request
+            // carrying one never reaches that walk at all — whatever else it also broke.
+            "a destination thing outside its expression beside an unrelated member violation",
+            "OpenTunnel",
+            json!({
+                "description": "\u{0007}",
+                "destinationConfig": {"thingName": "bad name", "services": ["SSH"]},
+            }),
+            "Thing Name is not valid".to_string(),
+        ),
+        (
+            "a write naming an empty tag collection",
+            "OpenTunnel",
+            json!({"destinationConfig": destination, "tags": []}),
+            "Tags cannot be empty list".to_string(),
+        ),
+        (
+            "a write naming an empty tag collection, on the other tagging entry point",
+            "TagResource",
+            json!({"resourceArn": live_arn, "tags": []}),
+            "Tags cannot be empty list".to_string(),
+        ),
+        (
+            "a written tag whose key is empty, which the model's own walk reports",
+            "OpenTunnel",
+            json!({
+                "destinationConfig": destination,
+                "tags": [{"key": "", "value": "empty"}],
+            }),
+            "Whitespace-only tag keys and values are not allowed: {, empty}".to_string(),
+        ),
+        (
+            "a written tag whose key is spaces, which the modelled grammar admits",
+            "OpenTunnel",
+            json!({
+                "destinationConfig": destination,
+                "tags": [{"key": " ", "value": "v"}],
+            }),
+            "Whitespace-only tag keys and values are not allowed: { , v}".to_string(),
+        ),
+        (
+            "a written tag whose VALUE is spaces",
+            "OpenTunnel",
+            json!({
+                "destinationConfig": destination,
+                "tags": [{"key": "k", "value": "  "}],
+            }),
+            "Whitespace-only tag keys and values are not allowed: {k,   }".to_string(),
+        ),
+        (
+            "a written tag whose key is spaces, on the other tagging entry point",
+            "TagResource",
+            json!({"resourceArn": live_arn, "tags": [{"key": " ", "value": "v"}]}),
+            "Whitespace-only tag keys and values are not allowed: { , v}".to_string(),
+        ),
+        (
+            "a removal naming an empty key, which the model's own walk reports",
+            "UntagResource",
+            json!({"resourceArn": live_arn, "tagKeys": [""]}),
+            "Whitespace-only tag keys are not allowed: {}".to_string(),
+        ),
+        (
+            "a removal naming a key of spaces, which the modelled grammar admits",
+            "UntagResource",
+            json!({"resourceArn": live_arn, "tagKeys": [" "]}),
+            "Whitespace-only tag keys are not allowed: { }".to_string(),
+        ),
+        (
+            "a removal naming two keys of whitespace, reported as the set they are",
+            "UntagResource",
+            json!({"resourceArn": live_arn, "tagKeys": [" ", "\u{00a0}"]}),
+            "Whitespace-only tag keys are not allowed: { , \u{00a0}}".to_string(),
+        ),
+    ];
+
+    for (label, operation, input, expected) in rows {
+        let case = format!("{operation}: {label}");
+        let (status, body) = call(&router, operation, &input).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, answered {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: answered {body:?}"
+        );
+        assert_eq!(
+            message(&body),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            message(&body)
+        );
+    }
+
+    // None of those refusals wrote anything: the tunnel still carries no tag.
+    let (status, listed) = call(
+        &router,
+        "ListTagsForResource",
+        &json!({"resourceArn": live_arn}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the live tunnel must still be readable, answered {status} {listed:?}"
+    );
+    assert!(
+        listed["tags"]
+            .as_array()
+            .is_none_or(|tags| tags.is_empty()),
+        "a refused tag write must store nothing, got {:?}",
+        listed["tags"]
+    );
+
+    // And a tag whose halves carry real text is still written and read back.
+    let (status, tagged) = call(
+        &router,
+        "TagResource",
+        &json!({"resourceArn": live_arn, "tags": [{"key": "env", "value": "test"}]}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a well-formed tag write must be served, answered {status} {tagged:?}"
+    );
+    let (status, listed) = call(
+        &router,
+        "ListTagsForResource",
+        &json!({"resourceArn": live_arn}),
+    )
+    .await;
+    assert_eq!(status, 200, "ListTagsForResource answered {listed:?}");
+    assert_eq!(
+        listed["tags"],
+        json!([{"key": "env", "value": "test"}]),
+        "expected the stored tag, got {:?}",
+        listed["tags"]
+    );
 }

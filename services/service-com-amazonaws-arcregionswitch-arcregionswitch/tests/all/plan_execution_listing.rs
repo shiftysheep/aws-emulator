@@ -7,7 +7,8 @@
 //! plan named by `planArn` — the current one and the finished ones alike — as the
 //! `AbbreviatedExecution` projection of each STORED record, most recently started first,
 //! selected by `state` when one is given and paged on `maxResults`/`nextToken`; a plan
-//! ARN the store holds no plan under answers `ResourceNotFoundException` (HTTP 404), and
+//! ARN the store holds no plan under answers `ResourceNotFoundException` at the status
+//! this service answers a plan read's unresolvable ARN with, and
 //! a `nextToken` this service never issued is refused rather than answered.
 //!
 //! Every case drives the emulator through the same `MultiServiceRouter::dispatch` the
@@ -644,8 +645,9 @@ async fn max_results_outside_the_modelled_range_is_refused() {
     }
 }
 
-/// Every plan ARN the store holds no plan under answers `ResourceNotFoundException`
-/// (HTTP 404), with the message this service builds from the ARN the request carried.
+/// Every plan ARN the store holds no plan under answers `ResourceNotFoundException` at
+/// the status this service answers a plan READ's unresolvable ARN with, with the message
+/// this service builds from the ARN the request carried.
 #[tokio::test]
 async fn an_unknown_plan_arn_is_resource_not_found() {
     let emulator = Emulator::new();
@@ -677,8 +679,10 @@ async fn an_unknown_plan_arn_is_resource_not_found() {
             .call("ListPlanExecutions", &json!({"planArn": plan_arn}))
             .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected 404, got {status} with {body}"
+            status,
+            state::PLAN_READ_NOT_FOUND_STATUS,
+            "case {case:?}: expected {}, got {status} with {body}",
+            state::PLAN_READ_NOT_FOUND_STATUS
         );
         assert_eq!(
             error_code(&body),

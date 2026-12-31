@@ -216,11 +216,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        if let Err(violation) = crate::state::check_tag_count(input.tags.as_ref()) {
-            return Err(CreateServiceNetworkErrorModeled::ValidationException(
-                crate::state::validation_exception(&[violation]),
-            )
-            .into());
+        if let Err(exception) = crate::state::check_tag_count(input.tags.as_ref()) {
+            return Err(CreateServiceNetworkErrorModeled::ValidationException(exception).into());
         }
 
         // `clientToken` is an @idempotencyToken: a retry carrying the token of a

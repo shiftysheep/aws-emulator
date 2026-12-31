@@ -23,10 +23,11 @@
 //! stream cannot be switched into or out of a search destination at all
 //! (`crate::control_plane_refusal_templates` asserts that switch's own refusal).
 //!
-//! The last case drives the whole SEQUENCE a client follows instead of a table: it creates a
-//! domain of the owning service mounted on the same engine, waits for that domain to publish
-//! its endpoint, and configures the destination with the endpoint this emulator published —
-//! so the acceptance and the refusal are asserted over an address a client really obtains.
+//! The last case drives the whole SEQUENCE a client follows: it creates a domain of the
+//! owning service mounted on the same engine, waits for that domain to report itself settled,
+//! and configures the destination with each address that descriptor published — the cluster
+//! endpoint and the domain's own ARN — so the acceptance, what a later read of the stream
+//! reports and the refusal are asserted over addresses a client really obtains.
 //!
 //! The harness is the lifecycle suite's, and the multi-service one of
 //! `crate::destination_delivery` for that last case.
@@ -344,11 +345,13 @@ async fn create_domain(emulator: &crate::destination_delivery::Emulator) {
 }
 
 /// Wait until the domain reports itself settled WITH an endpoint published — the condition a
-/// client polls before it can hand that endpoint to another service — and answer that host.
+/// client polls before it can hand either of its addresses to another service — and answer the
+/// `DomainStatus` that reported it, which is where BOTH addresses a search destination can be
+/// configured with are read from.
 ///
 /// Polls the CONDITION rather than sleeping for the owning service's provisioning span, so
 /// the case cannot depend on how fast the host runs.
-async fn published_endpoint(emulator: &crate::destination_delivery::Emulator) -> String {
+async fn settled_domain(emulator: &crate::destination_delivery::Emulator) -> Value {
     let deadline = std::time::Instant::now() + DOMAIN_DEADLINE;
     loop {
         let answer = emulator
@@ -375,7 +378,7 @@ async fn published_endpoint(emulator: &crate::destination_delivery::Emulator) ->
                 "case the domain's readiness: a published Endpoint names a host, got \
                  {status:?}"
             );
-            return endpoint.to_string();
+            return status;
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -386,66 +389,123 @@ async fn published_endpoint(emulator: &crate::destination_delivery::Emulator) ->
     }
 }
 
+/// The ARN form the owning service documents for a domain —
+/// `arn:aws:es:<region>:<account>:domain/<name>` — as the fields an ARN a client reads off a
+/// settled descriptor has to carry: the partition's `aws`, the service's own `es` namespace,
+/// and the domain resource named by the domain itself. The Region and the account are the
+/// emulator's own, so they are only required to be there.
+fn names_the_domain(arn: &str) -> bool {
+    let fields: Vec<&str> = arn.split(':').collect();
+    fields.len() == 6
+        && fields[0] == "arn"
+        && fields[1] == "aws"
+        && fields[2] == "es"
+        && !fields[3].is_empty()
+        && !fields[4].is_empty()
+        && fields[5] == format!("domain/{DOMAIN}")
+}
+
 /// RULE: the same rule along the SEQUENCE a client actually follows — create a domain, wait
-/// for it to publish its endpoint, then configure a Firehose stream with that endpoint — so
-/// the refusal and the acceptance are asserted over an address this emulator itself published
-/// rather than over one the test wrote down.
+/// for it to report itself settled, then configure a Firehose stream with an address that
+/// descriptor published — so the refusal and the acceptance are asserted over addresses this
+/// emulator itself published rather than over ones the test wrote down.
+///
+/// The rows are the two members the rule generalises over, each taken from the SAME settled
+/// descriptor: the cluster endpoint the domain publishes (`DomainStatus$Endpoint`, the
+/// "domain-specific endpoint used to submit index, search, and data upload requests", as the
+/// `^https:` value its member is modelled to carry) and the domain's own ARN
+/// (`DomainStatus$ARN`).
 ///
 /// Both services are mounted on one engine, exactly as the router mounts them.
 #[tokio::test]
-async fn a_stream_is_configured_with_the_endpoint_a_created_domain_published() {
+async fn a_stream_is_configured_with_an_address_a_created_domain_published() {
     let emulator = crate::destination_delivery::Emulator::new();
     emulator.create_bucket(BACKUP_BUCKET).await;
     create_domain(&emulator).await;
-    let endpoint = format!("https://{}", published_endpoint(&emulator).await);
+    let settled = settled_domain(&emulator).await;
+    let endpoint = format!(
+        "https://{}",
+        settled["Endpoint"]
+            .as_str()
+            .expect("the settled descriptor publishes an endpoint")
+    );
+    let arn = settled["ARN"]
+        .as_str()
+        .expect("the settled descriptor publishes the domain's ARN")
+        .to_string();
+    assert!(
+        names_the_domain(&arn),
+        "case the domain's readiness: expected an ARN naming the domain, got {arn:?}"
+    );
     let backup = json!({
         "RoleARN": ROLE_ARN,
         "BucketARN": format!("arn:aws:s3:::{BACKUP_BUCKET}"),
     });
 
-    // The destination naming that endpoint is served, reaches ACTIVE and reports the endpoint
-    // back, with no domain ARN beside it.
-    let stream = "readings-by-endpoint";
-    let (status, created) = emulator
-        .firehose(
-            "CreateDeliveryStream",
-            json!({
-                "DeliveryStreamName": stream,
-                "DeliveryStreamType": "DirectPut",
-                "AmazonopensearchserviceDestinationConfiguration": {
-                    "RoleARN": ROLE_ARN,
-                    "IndexName": "readings",
-                    "S3BackupMode": "FailedDocumentsOnly",
-                    "ClusterEndpoint": &endpoint,
-                    "S3Configuration": backup,
-                },
-            }),
-        )
-        .await;
-    assert_eq!(
-        status, 200,
-        "case the configured endpoint: the create must be served, got {created:?}"
-    );
-    emulator.await_active(stream).await;
-    let described = emulator
-        .firehose_ok(
-            "DescribeDeliveryStream",
-            json!({ "DeliveryStreamName": stream }),
-        )
-        .await;
-    let destination = described["DeliveryStreamDescription"]["Destinations"][0]
-        ["AmazonopensearchserviceDestinationDescription"]
-        .clone();
-    assert_eq!(
-        destination["ClusterEndpoint"],
-        json!(&endpoint),
-        "case the configured endpoint: expected the endpoint to read back, got {destination:?}"
-    );
-    assert_eq!(
-        destination["DomainARN"],
-        Value::Null,
-        "case the configured endpoint: expected no DomainARN member, got {destination:?}"
-    );
+    // Each address the descriptor published is served, reaches ACTIVE and reads back at the
+    // member it was supplied at, with the alternative member absent.
+    for (case, member, address, absent) in [
+        (
+            "the cluster endpoint the domain published",
+            "ClusterEndpoint",
+            endpoint.clone(),
+            "DomainARN",
+        ),
+        (
+            "the ARN the domain published",
+            "DomainARN",
+            arn.clone(),
+            "ClusterEndpoint",
+        ),
+    ] {
+        let stream = format!("readings-by-{}", member.to_lowercase());
+        let mut destination_config = json!({
+            "RoleARN": ROLE_ARN,
+            "IndexName": "readings",
+            "S3BackupMode": "FailedDocumentsOnly",
+            "S3Configuration": backup.clone(),
+        });
+        destination_config[member] = json!(&address);
+        let (status, created) = emulator
+            .firehose(
+                "CreateDeliveryStream",
+                json!({
+                    "DeliveryStreamName": &stream,
+                    "DeliveryStreamType": "DirectPut",
+                    "AmazonopensearchserviceDestinationConfiguration": destination_config,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the create must be served, got {created:?}"
+        );
+        emulator.await_active(&stream).await;
+        let described = emulator
+            .firehose_ok(
+                "DescribeDeliveryStream",
+                json!({ "DeliveryStreamName": &stream }),
+            )
+            .await;
+        let description = described["DeliveryStreamDescription"].clone();
+        assert_eq!(
+            description["DeliveryStreamStatus"],
+            json!("ACTIVE"),
+            "case {case:?}: expected the stream to reach ACTIVE, got {description:?}"
+        );
+        let destination =
+            description["Destinations"][0]["AmazonopensearchserviceDestinationDescription"].clone();
+        assert_eq!(
+            destination[member],
+            json!(&address),
+            "case {case:?}: expected {member} to read back {address:?}, got {destination:?}"
+        );
+        assert_eq!(
+            destination[absent],
+            Value::Null,
+            "case {case:?}: expected no {absent} member, got {destination:?}"
+        );
+    }
 
     // The twin that addresses the domain by neither member is refused, and nothing of that
     // name is registered.
@@ -489,4 +549,13 @@ async fn a_stream_is_configured_with_the_endpoint_a_created_domain_published() {
         !names.contains(&json!(refused_name)),
         "case no address: {refused_name:?} must be in no listing, got {names:?}"
     );
+    // And the streams the two addresses were accepted for ARE listed: a refused create
+    // registers nothing, while a served one registers the stream every listing reports.
+    for member in ["ClusterEndpoint", "DomainARN"] {
+        let stream = format!("readings-by-{}", member.to_lowercase());
+        assert!(
+            names.contains(&json!(&stream)),
+            "case {member}: {stream:?} must be listed, got {names:?}"
+        );
+    }
 }

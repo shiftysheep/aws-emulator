@@ -1,0 +1,53 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.personalize#MetricAttribution": {
+      "type": "structure",
+      "members": {
+        "name": { "target": "com.amazonaws.personalize#Name" },
+        "metricAttributionArn": { "target": "com.amazonaws.personalize#Arn" },
+        "datasetGroupArn": { "target": "com.amazonaws.personalize#Arn" },
+        "metricsOutputConfig": {
+          "target": "com.amazonaws.personalize#MetricAttributionOutput"
+        },
+        "status": { "target": "com.amazonaws.personalize#Status" },
+        "creationDateTime": { "target": "com.amazonaws.personalize#Date" },
+        "lastUpdatedDateTime": { "target": "com.amazonaws.personalize#Date" },
+        "failureReason": { "target": "com.amazonaws.personalize#FailureReason" },
+        "publishEventsMetricToS3": {
+          "target": "smithy.api#Boolean",
+          "traits": { "smithy.api#default": false }
+        }
+      }
+    },
+    "com.amazonaws.personalize#Name": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 63 },
+        "smithy.api#pattern": "^[a-zA-Z0-9][a-zA-Z0-9\\-_]*$"
+      }
+    },
+    "com.amazonaws.personalize#Arn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 256 },
+        "smithy.api#pattern": "^arn:([a-z\\d-]+):personalize:.*:.*:.+$"
+      }
+    },
+    "com.amazonaws.personalize#Status": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 256 }
+      }
+    },
+    "com.amazonaws.personalize#Date": {
+      "type": "timestamp"
+    },
+    "com.amazonaws.personalize#FailureReason": {
+      "type": "string"
+    },
+    "com.amazonaws.personalize#MetricAttributionOutput": {
+      "type": "structure"
+    }
+  }
+}

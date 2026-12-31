@@ -31,6 +31,26 @@ fn schema_refusal(field: &str, must_be: &str) -> String {
     format!("Mock result schema validation error: Field '{field}' must be {must_be}")
 }
 
+/// The payload template a `Task` state naming `resource` writes its request in: every
+/// member the call it names cannot be made without, in the integration's own PascalCase
+/// convention (the nested execution's own members are spelled as its model spells them).
+///
+/// Each of these is the invoked operation's own `required` — the same fact the definition
+/// walk holds a template to (`state::integration::REQUIRED_PARAMETERS`) — so no row here
+/// is refused for the definition it was written with rather than for the mock under test.
+fn required_members_of(resource: &str) -> Value {
+    if resource.contains(":glue:") {
+        return json!({ "JobName": "nightly" });
+    }
+    if resource.contains(":athena:") {
+        return json!({ "QueryString": "SELECT 1" });
+    }
+    json!({
+        "Name.$": "$.name",
+        "StateMachineArn": "arn:aws:states:us-west-2:000000000000:stateMachine:child",
+    })
+}
+
 /// One row of the mocked-report table.
 struct ReportCase {
     case: &'static str,
@@ -50,7 +70,7 @@ struct ReportCase {
 ///
 /// Rows span three run-a-job integrations (a nested execution of this service's own API,
 /// an Athena query and a Glue job run), the JSON types their report members are declared
-/// as (a structure, a string, an integer), both patterns of the same operation
+/// as (a structure, a string, a number), both patterns of the same operation
 /// (request-response and `.sync`, which are judged by different models), the pattern's
 /// second revision, and the validation mode that performs no validation at all.
 #[tokio::test]
@@ -117,7 +137,7 @@ async fn a_mocked_run_a_job_result_is_judged_by_the_reporting_operations_output(
             resource: "arn:aws:states:::states:startExecution.sync:2",
             result: r#"{"Status":"SUCCEEDED","RedriveCount":"none"}"#,
             mode: None,
-            refused: Some(("RedriveCount", "an integer")),
+            refused: Some(("RedriveCount", "a number")),
         },
         ReportCase {
             case: "a nested execution's report that conforms",
@@ -150,14 +170,11 @@ async fn a_mocked_run_a_job_result_is_judged_by_the_reporting_operations_output(
         let definition = json!({
             "Type": "Task",
             "Resource": resource,
-            // The nested-execution rows name the child their start would address: a
-            // template that omits a member the invoked operation requires is refused
-            // where the definition is written, and what is under test here is the
-            // model a MOCKED result is judged by.
-            "Parameters": {
-                "Name.$": "$.name",
-                "StateMachineArn": "arn:aws:states:us-west-2:000000000000:stateMachine:child",
-            },
+            // A template that omits a member the invoked operation requires is refused
+            // where the definition is written, and what is under test here is the model
+            // a MOCKED result is judged by — so each row writes the members the call it
+            // names cannot be made without.
+            "Parameters": required_members_of(resource),
             "End": true,
         })
         .to_string();

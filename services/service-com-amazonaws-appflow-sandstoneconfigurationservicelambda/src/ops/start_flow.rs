@@ -3,9 +3,11 @@
 //! @op StartFlow
 //! Runs a stored flow: appends a run to that flow's history and answers with the
 //! identifier of the run it recorded — which `DescribeFlowExecutionRecords` then
-//! returns. The stored DEFINITION is untouched; only the run history grows. The starts of
-//! ONE flow are serialized: a call holds the flow for the span it spends admitting its run,
-//! so another start arriving inside that span is refused as a conflict.
+//! returns. The transfer that run makes is carried out BESIDE this request, as work of the
+//! service rather than of the call, so the run goes on to its terminal status whether or not
+//! the caller waits for this answer. The stored DEFINITION is untouched; only the run history
+//! grows. The starts of ONE flow are serialized: a call holds the flow for the span it spends
+//! admitting its run, so another start arriving inside that span is refused as a conflict.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -264,16 +266,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The RUN itself: an on-demand flow "runs the flow immediately"
         // (`smithy_query(query="doc", shape="StartFlow")`), so the transfer between the
-        // locations this flow names happens HERE — off this service's guard, and bounded by
-        // what one run of this emulator may hold and how long it is given
-        // (`crate::state::perform_run`). A flow with an endpoint this emulator does not
-        // connect to has no plan at all, and a run of one performs nothing.
-        let outcome = match plan.as_ref() {
-            Some(plan) => {
-                Some(crate::state::perform_run(&*self.engine, ctx, plan, &execution_id, now).await)
+        // locations this flow names begins HERE — but as work of this SERVICE rather than of
+        // this call. `StartFlow` answers with the run it recorded and the transfer is carried
+        // out beside the request, off this service's guard and bounded by what one run of this
+        // emulator may hold and how long it is given (`crate::state::perform_run`), so a run
+        // reaches its terminal status, and registers what it wrote, whether or not the caller
+        // that started it is still waiting for this answer. A flow with an endpoint this
+        // emulator does not connect to has no plan at all, and a run of one performs nothing:
+        // such a run is handed no outcome, which is the state the clock settles it from.
+        //
+        // Everything the run needs is taken off THIS request while it is being served and
+        // moved into the task: the shared store it reads and writes, the callback the services
+        // it hands data to are reached over, and the Region this start was addressed to.
+        //
+        // The task is DETACHED on purpose — a run that stopped when its caller did would be a
+        // run nothing ever finished — and what bounds it is the run's own allowance rather than
+        // the request's lifetime: one run holds at most what `crate::state::perform_run` opens
+        // for it, the runs in flight together hold at most the process-wide ceiling that
+        // allowance is taken out of, and the work itself carries a deadline it asks between
+        // every unit of it, so a run that cannot finish gives its thread and its bytes back
+        // instead of standing there. The starts of one flow are serialized by the hold below,
+        // so one caller cannot pile runs of the same flow up behind each other either.
+        let engine = ::std::sync::Arc::clone(&self.engine);
+        let run_state = state.clone();
+        let callback = ctx.callback().clone();
+        let region = crate::state::request_region(ctx.parts());
+        let run_flow_name = input.flow_name.clone();
+        let run_execution_id = execution_id.clone();
+        ::tokio::spawn(async move {
+            let outcome = match plan {
+                Some(plan) => Some(
+                    crate::state::perform_run(
+                        &*engine,
+                        &callback,
+                        &region,
+                        &plan,
+                        &run_execution_id,
+                        now,
+                    )
+                    .await,
+                ),
+                None => None,
+            };
+            // The OUTCOME, under the guard: from here the clock owes the run its terminal
+            // status, which a later read materialises.
+            if let Some(flow) = run_state.lock().flows.get_mut(&run_flow_name) {
+                flow.attach_run_outcome(
+                    &run_execution_id,
+                    outcome,
+                    ::std::time::SystemTime::now(),
+                );
             }
-            None => None,
-        };
+        });
 
         // The rest of the span this call spends admitting the run, spent with the store's
         // guard released and the flow still held, so the starts of this flow a caller sent
@@ -283,12 +327,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::FLOW_START_ADMISSION_SPAN.checked_sub(admitting_since.elapsed())
         {
             ::tokio::time::sleep(rest).await;
-        }
-
-        // The OUTCOME, under the guard again: from here the clock owes the run its
-        // terminal status, which a later read materialises.
-        if let Some(flow) = state.lock().flows.get_mut(&input.flow_name) {
-            flow.attach_run_outcome(&execution_id, outcome, ::std::time::SystemTime::now());
         }
 
         Ok(StartFlowOutput {

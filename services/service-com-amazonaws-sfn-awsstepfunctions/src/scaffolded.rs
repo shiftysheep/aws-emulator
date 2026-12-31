@@ -177,18 +177,39 @@ impl SerializableStruct for ValidationException {
     }
 }
 
-/// The `message` member of the synthetic `AccessDeniedException` error shape.
+/// The error SHAPE an authorization refusal of this endpoint names, as the wire
+/// `__type` discriminator carries it: the shape id of the service framework that fronts
+/// this API.
+///
+/// An authorization denial is decided by that framework rather than by this service's own
+/// model, which declares no shape for it — it is in neither the service's common errors nor
+/// any operation's error list — so the id it is named by is the framework's, in the
+/// framework's own namespace, exactly as the request-deserialization refusal beside it is
+/// ([`crate::service::unreadable_values::SERIALIZATION_EXCEPTION`]). It passes through
+/// [`crate::service::wire::error_shape_id`] unchanged, because the namespace states where a
+/// shape is DECLARED and this one is declared nowhere in this model. A bare, unqualified
+/// token would name a shape no client can resolve the class from.
+pub const ACCESS_DENIED_SHAPE_ID: &str = "com.amazon.coral.service#AccessDeniedException";
+
+/// The `Message` member of the synthetic `AccessDeniedException` error shape.
+///
+/// Spelled with a CAPITAL `M`, unlike the modelled errors of this service, whose own shapes
+/// declare a lowercase `message`: the JSON codec takes a member's wire key from its name,
+/// and the framework envelope an authorization refusal is rendered in carries its sentence
+/// under `Message` — the member a client reads the denial text out of. A lowercase name
+/// would answer a refusal whose message a client cannot find.
 static ACCESS_DENIED_EXCEPTION_MESSAGE: Schema = Schema::new_member(
     ShapeId::from_static(
-        "smithy.framework#AccessDeniedException$message",
+        "smithy.framework#AccessDeniedException$Message",
         "smithy.framework",
-        "message",
+        "Message",
     ),
     ShapeType::String,
-    "message",
+    "Message",
     0,
 )
-.with_xml_name("Message");
+.with_xml_name("Message")
+.with_json_name("Message");
 
 /// Schema for the synthetic `AccessDeniedException` error shape.
 ///
@@ -358,7 +379,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
-            Self::AccessDeniedException(_) => "AccessDeniedException",
+            Self::AccessDeniedException(_) => ACCESS_DENIED_SHAPE_ID,
             Self::ValidationException(_) => "ValidationException",
         }
     }

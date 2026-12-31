@@ -39,13 +39,11 @@ const CERTIFICATE_BUNDLE_PEM: &str = include_str!("../data/certificate_authority
 /// The Region the suite signs for.
 const REGION: &str = "us-west-2";
 
-/// Every value the modelled `TrustAnchorType` enum accepts, in the order the model lists
-/// them (`smithy_query(query="shape", shape="TrustAnchorType")`).
-const TRUST_ANCHOR_TYPES: [&str; 3] = [
-    "AWS_ACM_PCA",
-    "CERTIFICATE_BUNDLE",
-    "SELF_SIGNED_REPOSITORY",
-];
+/// Every `sourceType` this service ADMITS, in the order the model lists them: the two
+/// values `TrustAnchorType` declares that the model ties a `SourceData` member to
+/// (`smithy_query(query="shape", shape="TrustAnchorType,SourceData")`). A trust anchor
+/// cannot be created for the third, so no enablement case can carry it.
+const TRUST_ANCHOR_TYPES: [&str; 2] = ["AWS_ACM_PCA", "CERTIFICATE_BUNDLE"];
 
 /// The wording `DisableTrustAnchor` refuses an id no stored trust anchor carries with:
 /// wholly fixed text, this operation's own scope phrase followed by the fixed trust-anchor
@@ -180,8 +178,7 @@ fn acm_pca_arn(suffix: &str) -> String {
 /// A `Source` of this type carrying the certificate data member the model ties to it:
 /// `x509CertificateData` is "Included for trust anchors of type `CERTIFICATE_BUNDLE`"
 /// and `acmPcaArn` "Included for trust anchors of type `AWS_ACM_PCA`"
-/// (`smithy_query(query="shape", shape="SourceData")`); the model ties neither member to
-/// `SELF_SIGNED_REPOSITORY`, so a bundle stands in there.
+/// (`smithy_query(query="shape", shape="SourceData")`).
 fn source(source_type: &str, suffix: &str) -> Value {
     let source_data = if source_type == "AWS_ACM_PCA" {
         json!({"acmPcaArn": acm_pca_arn(suffix)})
@@ -272,10 +269,10 @@ fn message_of(answer: &Answer) -> String {
 /// the list projection; writing it again is still a success reporting `false`.
 ///
 /// The rows differ along what the rule generalises over: the `sourceType` the stored
-/// anchor carries (every value the modelled enum lists) and how many times the flag is
+/// anchor carries (every value this service admits) and how many times the flag is
 /// written (once, then again on an anchor that already holds it).
 #[tokio::test]
-async fn disabling_a_trust_anchor_clears_enabled_for_every_modelled_source_type() {
+async fn disabling_a_trust_anchor_clears_enabled_for_every_admitted_source_type() {
     let client = Client::new();
     for source_type in TRUST_ANCHOR_TYPES {
         let case = source_type;

@@ -25,7 +25,11 @@
 //!    name — something that is not an interface id
 //!    (`InvalidNetworkInterfaceId.Malformed`), a well-formed id the account holds no interface
 //!    for (`InvalidNetworkInterfaceID.NotFound`), and an interface another Amazon Web Services
-//!    service manages, which is not the account's to share.
+//!    service manages, which is not the account's to share;
+//! 4. and the grantee has to be an account that may RECEIVE such a grant — the operation
+//!    "grants an Amazon Web Services-AUTHORIZED account permission" — so an account outside
+//!    that set is refused `OperationNotPermitted` naming it, with nothing recorded, while the
+//!    interface the grant is over is resolved first.
 //!
 //! Each table row is a distinct input along what the rules generalise over — which published
 //! permission type, which interface, which grantee account and in which form, which interface
@@ -58,7 +62,7 @@ const OPERATION_NOT_PERMITTED: &str = "OperationNotPermitted";
 /// The code the request-boundary validator refuses a member whose value is outside its
 /// modelled catalog with — `Permission` targets the `InterfacePermissionType` enum, so a word
 /// the catalog does not hold never reaches the handler at all.
-const BOUNDARY_VALIDATION_ERROR: &str = "ValidationError";
+const BOUNDARY_VALIDATION_ERROR: &str = "InvalidParameterValue";
 
 /// One row of a table that expects a refusal: `(case, the parameters, the error code)`.
 type RefusalRow = (&'static str, Vec<Param>, &'static str);
@@ -230,8 +234,8 @@ struct GrantCase {
 }
 
 /// Every well-formed grant is recorded and answered with the permission it minted: the rows
-/// differ along which published type is granted, which interface it is over and which account
-/// it is to, and each answer is read back through the describe.
+/// differ along which published type is granted and which interface it is over, and each answer
+/// is read back through the describe.
 #[tokio::test]
 async fn a_well_formed_grant_is_recorded_and_answered_with_the_permission_it_mints() {
     let (router, engine) = emulator();
@@ -241,49 +245,29 @@ async fn a_well_formed_grant_is_recorded_and_answered_with_the_permission_it_min
         create_interface(&router, &subnet_id, "also offered").await,
     ];
 
-    // An account one digit away from the one the emulator serves, so "another account" is a
-    // row of the rule rather than one literal.
-    let neighbouring_account = {
-        let mut digits: Vec<char> = served_account().chars().collect();
-        let last = digits.len() - 1;
-        digits[last] = if digits[last] == '9' { '8' } else { '9' };
-        digits.into_iter().collect::<String>()
-    };
-    // The two ends of the 12-digit account-id range, which are account ids the rule has to
-    // cover as much as any other.
-    let lowest_account = "0".repeat(AWS_ACCOUNT_ID_DIGITS);
-    let highest_account = "9".repeat(AWS_ACCOUNT_ID_DIGITS);
-
     let cases = [
         GrantCase {
-            case: "the first published type over the first interface, to another account",
+            case: "the first published type over the first interface",
             interface: 0,
-            grantee: "111122223333".to_string(),
+            grantee: served_account().to_string(),
             permission: INTERFACE_PERMISSION_TYPE_VALUES[0],
         },
         GrantCase {
-            case: "the second published type over the first interface, to the served account",
+            case: "the second published type over the first interface",
             interface: 0,
             grantee: served_account().to_string(),
             permission: INTERFACE_PERMISSION_TYPE_VALUES[1],
         },
         GrantCase {
-            case: "the second published type over the second interface, to a neighbouring \
-                   account",
+            case: "the second published type over the second interface",
             interface: 1,
-            grantee: neighbouring_account,
+            grantee: served_account().to_string(),
             permission: INTERFACE_PERMISSION_TYPE_VALUES[1],
         },
         GrantCase {
-            case: "the lowest account id of the published width",
+            case: "the first published type over the second interface",
             interface: 1,
-            grantee: lowest_account,
-            permission: INTERFACE_PERMISSION_TYPE_VALUES[0],
-        },
-        GrantCase {
-            case: "the highest account id of the published width",
-            interface: 0,
-            grantee: highest_account,
+            grantee: served_account().to_string(),
             permission: INTERFACE_PERMISSION_TYPE_VALUES[0],
         },
     ];
@@ -382,7 +366,7 @@ async fn a_recorded_grant_can_be_revoked_and_is_gone_afterwards() {
             &router,
             &[
                 param("NetworkInterfaceId", &interface_id),
-                param("AwsAccountId", "111122223333"),
+                param("AwsAccountId", served_account()),
                 param("Permission", permission),
             ],
         )
@@ -435,7 +419,7 @@ async fn a_dry_run_of_a_grant_that_would_succeed_records_nothing() {
             &router,
             &[
                 param("NetworkInterfaceId", interface_id),
-                param("AwsAccountId", "111122223333"),
+                param("AwsAccountId", served_account()),
                 param("Permission", permission),
                 param("DryRun", "true"),
             ],
@@ -652,6 +636,130 @@ async fn a_request_the_service_cannot_accept_is_refused_and_records_nothing() {
         described_ids(&router, "after every refusal").await,
         vec![held],
         "the refusals must have left the grant the account holds exactly as it was"
+    );
+}
+
+/// RULE: a network interface permission is recorded only for a grantee account that may RECEIVE
+/// one — "grants an Amazon Web Services-authorized account permission to attach the specified
+/// network interface to an instance in their account" — so a grant to an account outside that
+/// set is refused `OperationNotPermitted` (HTTP 400) with the sentence naming that account, and
+/// records nothing: the describe reports no grant over the interface afterwards.
+///
+/// The rows differ along what the rule generalises over: WHICH account id the grant is to (one
+/// of the documentation's own example accounts, an account one digit from the one this emulator
+/// serves, and the two ends of the published 12-digit range) and which published permission type
+/// is asked for — every one of them an account id the request-shape rules admit, so what is
+/// refused is the grantee itself.
+#[tokio::test]
+async fn a_grant_to_an_account_that_may_not_receive_one_is_refused_and_records_nothing() {
+    let (router, engine) = emulator();
+    let subnet_id = default_subnet(&engine);
+    let interface_id = create_interface(&router, &subnet_id, "not shareable with them").await;
+
+    // An account one digit away from the one the emulator serves, so "another account" is a row
+    // of the rule rather than one literal.
+    let neighbouring_account = {
+        let mut digits: Vec<char> = served_account().chars().collect();
+        let last = digits.len() - 1;
+        digits[last] = if digits[last] == '9' { '8' } else { '9' };
+        digits.into_iter().collect::<String>()
+    };
+    let grantees = [
+        ("an account id of the documented example form", "111122223333".to_string()),
+        ("another account of that form", "444455556666".to_string()),
+        ("an account one digit from the served one", neighbouring_account),
+        (
+            "the lowest account id of the published width other than the served one",
+            format!("{}1", "0".repeat(AWS_ACCOUNT_ID_DIGITS - 1)),
+        ),
+        ("the highest account id of the published width", "9".repeat(AWS_ACCOUNT_ID_DIGITS)),
+    ];
+
+    let before = snapshot(&engine);
+    for (grantee_case, grantee) in &grantees {
+        for permission in INTERFACE_PERMISSION_TYPE_VALUES {
+            let case = format!("{grantee_case}, {permission}");
+            let (status, body) = grant(
+                &router,
+                &[
+                    param("NetworkInterfaceId", &interface_id),
+                    param("AwsAccountId", grantee),
+                    param("Permission", permission),
+                ],
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            let code = error_code(&body);
+            assert_eq!(
+                code, OPERATION_NOT_PERMITTED,
+                "case {case:?}: expected {OPERATION_NOT_PERMITTED}, got {code} with message {:?}",
+                error_message(&body)
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message,
+                format!("The account {grantee} is not permitted to receive cross account permissions."),
+                "case {case:?}: the refusal must name the account it refused, got {message:?}"
+            );
+            assert_eq!(
+                snapshot(&engine),
+                before,
+                "case {case:?}: a refused grant must record nothing"
+            );
+        }
+    }
+    assert!(
+        described_ids(&router, "after every refused grantee").await.is_empty(),
+        "no refused grant left a permission behind"
+    );
+
+    // The INTERFACE is resolved first: a grant to the same account over an id the account holds
+    // no interface for is refused for that id rather than for the grantee, so the two refusals
+    // say what each is about.
+    let (status, body) = grant(
+        &router,
+        &[
+            param("NetworkInterfaceId", "eni-00000000000000000"),
+            param("AwsAccountId", &grantees[0].1),
+            param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "an absent interface is refused, got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        INVALID_NETWORK_INTERFACE_ID_NOT_FOUND,
+        "the interface the grant is over is resolved before the grantee, got {body}"
+    );
+
+    // And the account this emulator SERVES is granted over the same interface, so the refusals
+    // above are about the grantee rather than about every grant alike.
+    let (status, body) = grant(
+        &router,
+        &[
+            param("NetworkInterfaceId", &interface_id),
+            param("AwsAccountId", served_account()),
+            param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a grant to the account this emulator serves is recorded, got {status}: {body}"
+    );
+    let minted = granted("the grant that is served", &body)
+        .network_interface_permission_id
+        .unwrap_or_default();
+    assert_eq!(
+        described_ids(&router, "after the served grant").await,
+        vec![minted],
+        "the account holds exactly the grant that was served"
     );
 }
 

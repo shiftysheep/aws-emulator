@@ -17,7 +17,9 @@
 //! arrived at ([`associated_resource_type`]).
 
 use super::*;
-use crate::ops::types::{AssociationConfig, ManagedRuleGroupConfig};
+use crate::ops::types::{
+    AssociationConfig, ManagedRuleGroupConfig, RequestBodyAssociatedResourceTypeConfig,
+};
 
 /// The `AssociatedResourceType` of an Amazon CloudFront distribution
 /// (`smithy_query(query="shape",shape="AssociatedResourceType")` declares `CLOUDFRONT`),
@@ -85,6 +87,20 @@ fn qualifying_group(config: &ManagedRuleGroupConfig) -> bool {
         || config.aws_managed_rules_acfp_rule_set.is_some()
 }
 
+/// Whether a managed rule group STATEMENT runs a group in a configuration that qualifies
+/// the web ACL for the client SDK's challenge ([`qualifying_group`]).
+///
+/// The statement's own `ManagedRuleGroupConfigs` is what puts such a group in force, so a
+/// statement that carries none runs no qualifying configuration however the group is named.
+pub fn qualifying_managed_rule_group(
+    managed: &crate::ops::types::ManagedRuleGroupStatement,
+) -> bool {
+    managed
+        .managed_rule_group_configs
+        .as_deref()
+        .is_some_and(|configs| configs.iter().any(qualifying_group))
+}
+
 /// Whether `rules` carries a managed rule group that QUALIFIES the web ACL for challenge
 /// SDK injection.
 ///
@@ -97,8 +113,7 @@ pub fn qualifies_for_challenge_sdk_injection(rules: &[Rule]) -> bool {
         let qualifying = statement
             .managed_rule_group_statement
             .as_deref()
-            .and_then(|managed| managed.managed_rule_group_configs.as_deref())
-            .is_some_and(|configs| configs.iter().any(qualifying_group));
+            .is_some_and(qualifying_managed_rule_group);
         if qualifying {
             return true;
         }
@@ -285,8 +300,11 @@ pub fn unavailable_field_refusal(
 /// response reports.
 ///
 /// Both maps are judged, so one request earns one refusal whichever of them carries the
-/// entry outside the scope. WHAT the web ACL must RUN to carry the injection at all is the
-/// other reading that member documents ([`challenge_sdk_injection_refusal`]).
+/// entry outside the scope — and, for an entry the scope DOES cover, the
+/// `SizeInspectionLimit` it names is judged against the resource type it is keyed for
+/// ([`unsupported_body_inspection_limit`]), which is a second rule on the same entry.
+/// WHAT the web ACL must RUN to carry the injection at all is the other reading that
+/// member documents ([`challenge_sdk_injection_refusal`]).
 pub fn association_config_refusal(
     scope: &str,
     association_config: Option<&AssociationConfig>,
@@ -302,13 +320,59 @@ pub fn association_config_refusal(
         .iter()
         .flatten()
         .any(|(resource_type, _injection)| !scope_covers_injection_type(scope, resource_type));
-    (body_limits_outside || injection_outside).then(|| {
-        invalid_parameter_exception(
+    if body_limits_outside || injection_outside {
+        return Some(invalid_parameter_exception(
             FIELD_SCOPE_VALUE,
             scope,
             RESOURCE_TYPE_OUTSIDE_SCOPE_REASON,
+        ));
+    }
+    unsupported_body_inspection_limit(config).map(|resource_type| {
+        invalid_parameter_exception(
+            FIELD_ASSOCIATED_RESOURCE_TYPE,
+            resource_type,
+            PARAMETER_VALUE_NOT_SUPPORTED_REASON,
         )
     })
+}
+
+/// The `ParameterExceptionField` value naming the RESOURCE TYPE an `AssociationConfig`
+/// entry is keyed by (`ASSOCIATED_RESOURCE_TYPE`, as
+/// `smithy_query(query="shape",shape="ParameterExceptionField")` spells it). See
+/// [`FIELD_RESOURCE_ARN`].
+pub const FIELD_ASSOCIATED_RESOURCE_TYPE: &str = "ASSOCIATED_RESOURCE_TYPE";
+
+/// The `SizeInspectionLimit` only an Application Load Balancer may be keyed for
+/// (`smithy_query(query="shape",shape="SizeInspectionLimit")` declares it among the five
+/// values).
+pub const SIZE_INSPECTION_LIMIT_KB_8: &str = "KB_8";
+
+/// The resource type an `AssociationConfig$RequestBody` entry names a
+/// `DefaultSizeInspectionLimit` for that the limit it names may not be keyed for, if one
+/// does.
+///
+/// "You can specify `KB_8` only for Application Load Balancer, with the
+/// `APPLICATION_LOAD_BALANCER` resource type"
+/// (`smithy_query(query="doc",shape="RequestBodyAssociatedResourceTypeConfig",member="DefaultSizeInspectionLimit")`):
+/// 8 KB is the DEFAULT an Application Load Balancer forwards and the ceiling it can be
+/// lowered to, while every other type forwards 16 KB by default
+/// ([`default_body_inspection_limit`]) and cannot be asked for less. So an entry keyed
+/// for another type at that limit asks the edge to inspect less of a body than the
+/// resource forwards, which is a value that type does not take.
+///
+/// The entries are read in KEY order, so one request earns one refusal whatever order
+/// the map came off the wire in.
+fn unsupported_body_inspection_limit(config: &AssociationConfig) -> Option<&str> {
+    let mut keyed: Vec<(&String, &RequestBodyAssociatedResourceTypeConfig)> =
+        config.request_body.iter().flatten().collect();
+    keyed.sort_by(|left, right| left.0.cmp(right.0));
+    keyed
+        .into_iter()
+        .find(|(resource_type, limit)| {
+            limit.default_size_inspection_limit == SIZE_INSPECTION_LIMIT_KB_8
+                && resource_type.as_str() != RESOURCE_TYPE_APPLICATION_LOAD_BALANCER
+        })
+        .map(|(resource_type, _)| resource_type.as_str())
 }
 
 /// The `AssociatedResourceType` of the resource one decided request arrived at.
@@ -414,7 +478,6 @@ pub fn body_inspection_limit(web_acl: &WebACL, resource_type: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::types::RequestBodyAssociatedResourceTypeConfig;
     use std::collections::HashMap;
 
     /// One row of the SDK-injection table: the case, the scope, the type the injection is

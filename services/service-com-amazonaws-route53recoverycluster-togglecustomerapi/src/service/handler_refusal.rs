@@ -177,20 +177,26 @@ pub fn registry_unavailable() -> InternalServerException {
 
 /// The refusal a `RoutingControlState` outside the modelled value set is answered with,
 /// `member_path` being where in the request that value sat — the input's own member, or the
-/// member of a batch entry.
+/// member of a batch entry — and `value` the token the request carried.
 ///
-/// One member's value is what failed, so the refusal carries `Reason`
-/// `fieldValidationFailed` and names that member in `Fields` with the requirement the value
-/// did not satisfy: the modelled value set, in the order the model declares it
-/// ([`ROUTING_CONTROL_STATE_VALUES`]). The requirement clause is the member-independent one
-/// a constraint report states, so WHICH member carried the value changes the member path and
-/// nothing else, and both state updates cannot word one requirement two ways.
+/// The sentence is this API's own wording for a state outside the value set, which the
+/// boundary states for the same member ([`super::refusal::unexpected_state_message`]): the
+/// rejected token and fixed text, naming neither the member nor the value set. One member's
+/// value is what failed, so the refusal also carries `Reason` `fieldValidationFailed` and
+/// names that member in `Fields` with the requirement the value did not satisfy: the modelled
+/// value set, in the order the model declares it ([`ROUTING_CONTROL_STATE_VALUES`]). The
+/// requirement clause is the member-independent one a constraint report states, so WHICH
+/// member carried the value changes the member path and nothing else, and both state updates
+/// cannot word one requirement two ways.
 #[must_use]
-pub fn routing_control_state_outside_value_set(member_path: &str) -> ValidationException {
+pub fn routing_control_state_outside_value_set(
+    member_path: &str,
+    value: &str,
+) -> ValidationException {
     let value_set = ROUTING_CONTROL_STATE_VALUES.join(", ");
     member_value_refused(
         member_path,
-        format!("RoutingControlState must satisfy enum value set: [{value_set}]"),
+        super::refusal::unexpected_state_message(value),
         format!("Member must satisfy enum value set: [{value_set}]"),
     )
 }
@@ -211,7 +217,7 @@ pub fn routing_control_state(
     value: &str,
 ) -> Result<crate::state::RoutingControlState, ValidationException> {
     crate::state::RoutingControlState::from_wire(value)
-        .ok_or_else(|| routing_control_state_outside_value_set(member_path))
+        .ok_or_else(|| routing_control_state_outside_value_set(member_path, value))
 }
 
 /// The answer a routing-control state update refused by this API's write path
@@ -247,7 +253,9 @@ mod tests {
     use super::*;
 
     /// RULE: a refusal several handlers answer has ONE shape and ONE wording, so the only
-    /// thing that varies between two callers of a constructor is what the request carried.
+    /// thing that varies between two callers of a constructor is what the request carried:
+    /// the sentence varies with the rejected token alone, and the requirement clause with
+    /// nothing at all.
     #[test]
     fn the_enum_refusal_states_one_requirement_whatever_member_carried_the_value() {
         // (case, the member path a handler reports) — the two places this model carries a
@@ -259,36 +267,42 @@ mod tests {
                 "UpdateRoutingControlStateEntries.RoutingControlState",
             ),
         ];
-        let expected_message = "RoutingControlState must satisfy enum value set: [Off, On]";
+        // The tokens a request can carry outside the value set differ in form: wrong case, an
+        // unrelated word and an empty value.
+        let values = ["ON", "disabled", ""];
         let expected_requirement = "Member must satisfy enum value set: [Off, On]";
         for (case, member_path) in rows {
-            let refusal = routing_control_state_outside_value_set(member_path);
-            assert_eq!(
-                refusal.message, expected_message,
-                "case {case:?}: expected message {expected_message:?}, got {:?}",
-                refusal.message
-            );
-            assert_eq!(
-                refusal.reason.as_deref(),
-                Some(REASON_FIELD_VALIDATION_FAILED),
-                "case {case:?}: expected reason {REASON_FIELD_VALIDATION_FAILED:?}, got {:?}",
-                refusal.reason
-            );
-            let fields = refusal
-                .fields
-                .unwrap_or_else(|| panic!("case {case:?}: the refusal names the member"));
-            assert_eq!(
-                fields.len(),
-                1,
-                "case {case:?}: expected one named member, got {fields:?}"
-            );
-            assert_eq!(
-                (fields[0].name.as_str(), fields[0].message.as_str()),
-                (member_path, expected_requirement),
-                "case {case:?}: expected the member {member_path:?} with requirement \
-                 {expected_requirement:?}, got {:?}",
-                fields[0]
-            );
+            for value in values {
+                let case = format!("{case} carrying {value:?}");
+                let refusal = routing_control_state_outside_value_set(member_path, value);
+                let expected_message = format!("Unexpected state {value}");
+                assert_eq!(
+                    refusal.message, expected_message,
+                    "case {case}: expected message {expected_message:?}, got {:?}",
+                    refusal.message
+                );
+                assert_eq!(
+                    refusal.reason.as_deref(),
+                    Some(REASON_FIELD_VALIDATION_FAILED),
+                    "case {case}: expected reason {REASON_FIELD_VALIDATION_FAILED:?}, got {:?}",
+                    refusal.reason
+                );
+                let fields = refusal
+                    .fields
+                    .unwrap_or_else(|| panic!("case {case}: the refusal names the member"));
+                assert_eq!(
+                    fields.len(),
+                    1,
+                    "case {case}: expected one named member, got {fields:?}"
+                );
+                assert_eq!(
+                    (fields[0].name.as_str(), fields[0].message.as_str()),
+                    (member_path, expected_requirement),
+                    "case {case}: expected the member {member_path:?} with requirement \
+                     {expected_requirement:?}, got {:?}",
+                    fields[0]
+                );
+            }
         }
     }
 
@@ -319,9 +333,9 @@ mod tests {
             rows.push(("a value the model declares", value, Some(value)));
         }
 
-        // The sentence and the requirement clause every such refusal carries, spelled out
-        // rather than taken from the constructor under test.
-        let expected_message = "RoutingControlState must satisfy enum value set: [Off, On]";
+        // The requirement clause every such refusal carries, spelled out rather than taken
+        // from the constructor under test; the sentence carries the rejected token, so it is
+        // built per row below.
         let expected_requirement = "Member must satisfy enum value set: [Off, On]";
 
         // The two places this model carries a `RoutingControlState`: the single update's own
@@ -341,9 +355,13 @@ mod tests {
                         "case {case}: expected the switch for {expected:?}, got {actual:?}"
                     ),
                     (None, Err(refusal)) => {
+                        let expected_message = format!("Unexpected state {value}");
                         assert_eq!(
                             (refusal.message.as_str(), refusal.reason.as_deref()),
-                            (expected_message, Some(REASON_FIELD_VALIDATION_FAILED)),
+                            (
+                                expected_message.as_str(),
+                                Some(REASON_FIELD_VALIDATION_FAILED)
+                            ),
                             "case {case}: expected this API's enum refusal, got {refusal:?}"
                         );
                         let named: Vec<(String, String)> = refusal
@@ -436,7 +454,7 @@ mod tests {
         let rows: Vec<(&str, ValidationException, Option<&str>)> = vec![
             (
                 "a value outside a modelled value set",
-                routing_control_state_outside_value_set("RoutingControlState"),
+                routing_control_state_outside_value_set("RoutingControlState", "ON"),
                 Some("RoutingControlState"),
             ),
             (

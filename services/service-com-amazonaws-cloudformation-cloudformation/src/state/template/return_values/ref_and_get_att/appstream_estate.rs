@@ -19,7 +19,14 @@
 //! ([`service_assigned_document`]), re-pointed at what that service answered once the resource
 //! exists.
 //!
-//! The family's other four types publish no read-only value, so they have no row here: their
+//! A USER publishes no ARN of its own making either: its physical id is the
+//! `(UserName, AuthenticationType)` identity of the pool member, and the ARN its `Arn`
+//! attribute carries is the one Amazon AppStream 2.0 built for that identity — a value only
+//! that service can produce, so it stands in here the same way and the provisioner re-points it
+//! at the ARN that service's own read of the user answered
+//! ([`crate::state::provisioner::appstream_estate`]).
+//!
+//! The family's other three types publish no read-only value, so they have no row here: their
 //! `Ref` is the composite identity their declaration states and `Fn::GetAtt` against one yields
 //! no value.
 
@@ -27,11 +34,11 @@ use super::*;
 
 use crate::state::provisioner::appstream_estate::{
     APPLICATION_ARN_PATH, APPSTREAM_APPLICATION, APPSTREAM_APP_BLOCK, APPSTREAM_ARN_NAMESPACE,
-    APPSTREAM_ENTITLEMENT, APP_BLOCK_ARN_PATH, ARN_ATTRIBUTE, CREATED_TIME_ATTRIBUTE,
-    LAST_MODIFIED_TIME_ATTRIBUTE,
+    APPSTREAM_ENTITLEMENT, APPSTREAM_USER, APP_BLOCK_ARN_PATH, ARN_ATTRIBUTE,
+    CREATED_TIME_ATTRIBUTE, LAST_MODIFIED_TIME_ATTRIBUTE,
 };
 
-/// What `Ref` returns for a resource of one of these three types, and what `Fn::GetAtt` reads
+/// What `Ref` returns for a resource of one of these four types, and what `Fn::GetAtt` reads
 /// off it.
 ///
 /// `name` is the physical name the naming rules computed for the resource, and `attributes` is
@@ -53,6 +60,16 @@ pub(super) fn appstream_estate_return_values(
                 service_assigned_document(name, attribute),
             );
         }
+        return (name.to_string(), attributes);
+    }
+    // The USER: the ARN of a pool identity is Amazon AppStream 2.0's own, so it stands in
+    // until that service has reported the user it created. The physical id is the identity the
+    // declaration states, which the composite-identity rule gives it.
+    if resource_type == APPSTREAM_USER {
+        attributes.insert(
+            ARN_ATTRIBUTE.to_string(),
+            service_assigned_document(name, ARN_ATTRIBUTE),
+        );
         return (name.to_string(), attributes);
     }
     // The APP BLOCK and the APPLICATION: the ARN that service builds around the declared name

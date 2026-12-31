@@ -355,7 +355,7 @@ async fn a_trust_anchor_reports_one_notification_setting_per_modelled_event() {
             json!({
                 "name": "both events",
                 "source": {
-                    "sourceType": "SELF_SIGNED_REPOSITORY",
+                    "sourceType": "CERTIFICATE_BUNDLE",
                     "sourceData": {"x509CertificateData": CERTIFICATE_BUNDLE_PEM},
                 },
                 "notificationSettings": [

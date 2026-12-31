@@ -884,9 +884,9 @@ async fn the_token_endpoint_serves_the_client_credentials_grant() {
             }
             None => assert_eq!(
                 (answered.status, answered.error().as_str()),
-                (400, "invalid_scope"),
-                "case {case:?}: a scope the client was not permitted must be refused, got {} \
-                 with {}",
+                (400, "invalid_grant"),
+                "case {case:?}: a grant naming a scope the client was not permitted must be \
+                 refused, got {} with {}",
                 answered.status,
                 answered.json()
             ),

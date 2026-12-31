@@ -400,9 +400,39 @@ impl ComAmazonawsEc2Amazonec2State {
         true
     }
 
+    /// The event window OTHER than `except` that is already associated with the instance tag
+    /// `key`/`value`, if one is.
+    ///
+    /// "Only one event window can target a given instance tag" (the EC2 User Guide's "Event
+    /// windows"): the tag decides which instances a window's events fall in, so the question an
+    /// association has to ask before taking a tag on is which window already holds it. Read off
+    /// the stored windows — the one copy every report of a target reads — and compared on BOTH
+    /// halves of the tag, a tag being the pair rather than the key alone.
+    pub fn event_window_targeting_instance_tag(
+        &self,
+        key: &str,
+        value: &str,
+        except: &str,
+    ) -> Option<String> {
+        self.instance_event_windows
+            .iter()
+            .filter(|(window_id, _)| window_id.as_str() != except)
+            .find(|(_, record)| {
+                record
+                    .view
+                    .association_target
+                    .iter()
+                    .flat_map(|target| target.tags.iter().flatten())
+                    .any(|tag| {
+                        tag.key.as_deref().unwrap_or_default() == key
+                            && tag.value.as_deref().unwrap_or_default() == value
+                    })
+            })
+            .map(|(window_id, _)| window_id.clone())
+    }
+
     /// Apply `change` to one stored window — its name, and when it opens — and answer
     /// whether a window of that id was there to write.
-    ///
     /// The ONE writer of what a window is NAMED and of WHEN it opens, so the stored window
     /// cannot be left saying one thing about its schedule and reporting another. A member
     /// `change` leaves unset is a member the request did not name, which this leaves exactly
@@ -992,31 +1022,72 @@ pub fn require_event_window_target_capacity<E>(
     }
     let tags = target.tags.as_ref().map_or(0, Vec::len);
     if tags > MAX_EVENT_WINDOW_TARGET_TAGS {
-        return Err(Scaffolded::invalid_parameter_value(format!(
-            "The event window would be associated with {tags} instance tags, above the \
-             maximum of {MAX_EVENT_WINDOW_TARGET_TAGS}"
-        )));
+        return Err(Scaffolded::invalid_parameter_value(
+            too_many_event_window_target_tags_message(),
+        ));
     }
     Ok(())
 }
 
+/// How EC2 states the ceiling on the instance tags ONE event window may be associated with:
+/// the limit itself, named beside the thing it bounds.
+///
+/// "You can associate … instance tags" with an event window and the count AWS publishes for
+/// one is [`MAX_EVENT_WINDOW_TARGET_TAGS`]; the sentence is fixed text end to end, naming the
+/// limit rather than what the request asked for, because the limit is the whole of what a
+/// caller has to act on. The ONE wording of that ceiling, so the per-call bound and the bound
+/// on what a window would HOLD cannot state one limit two ways.
+pub fn too_many_event_window_target_tags_message() -> String {
+    format!(
+        "The event window cannot be associated with more than \
+         {MAX_EVENT_WINDOW_TARGET_TAGS} instance tags."
+    )
+}
+
+/// Refuse an instance tag another event window is already associated with: HTTP 400
+/// `InvalidParameterValue`, naming the tag from the REQUEST and the window that holds it.
+///
+/// "Only one event window can target a given instance tag" (the EC2 User Guide's "Event
+/// windows"): the tag decides which instances a window's events fall in, so two windows
+/// targeting one tag would put one instance in two windows. The owning window is named because
+/// it is what a caller has to disassociate before this association can be made.
+pub fn instance_tag_already_targeted<E>(
+    key: &str,
+    value: &str,
+    instance_event_window_id: &str,
+) -> Scaffolded<E> {
+    Scaffolded::invalid_parameter_value(format!(
+        "The instance tag '{key}={value}' is already associated with the event window '{window}'.",
+        key = echoed_resource_id(key),
+        value = echoed_resource_id(value),
+        window = echoed_resource_id(instance_event_window_id),
+    ))
+}
+
 /// Refuse a target tag list this service will not store: more tags than
-/// [`MAX_EVENT_WINDOW_TARGET_TAGS`], or one whose key or value is longer than EC2 documents
-/// ([`validate_tag_size`]) — the bound asked BEFORE the per-tag one, so the work is
-/// proportional to a length this service serves rather than to one the caller chose.
+/// [`MAX_EVENT_WINDOW_TARGET_TAGS`], a key in the namespace AWS reserves for its own tags, or
+/// one whose key or value is longer than EC2 documents ([`validate_tag_size`]) — the COUNT
+/// bound asked BEFORE the per-tag ones, so the work is proportional to a length this service
+/// serves rather than to one the caller chose.
 pub fn validate_event_window_target_tags<E>(tags: &[Tag]) -> Result<(), Scaffolded<E>> {
     if tags.len() > MAX_EVENT_WINDOW_TARGET_TAGS {
-        return Err(Scaffolded::invalid_parameter_value(format!(
-            "InstanceTags carries {} tags, above the maximum of \
-             {MAX_EVENT_WINDOW_TARGET_TAGS}",
-            tags.len()
-        )));
+        return Err(Scaffolded::invalid_parameter_value(
+            too_many_event_window_target_tags_message(),
+        ));
     }
     for tag in tags {
-        validate_tag_size(
-            tag.key.as_deref().unwrap_or_default(),
-            tag.value.as_deref().unwrap_or_default(),
-        )?;
+        let key = tag.key.as_deref().unwrap_or_default();
+        // "Do not use the `aws:` prefix … it is reserved for AWS use": a target names the tag
+        // an instance has to CARRY for the window's events to fall in it, and no request of
+        // this account can put a key of that namespace on an instance, so a window targeting
+        // one could never match anything. Refused in the ONE sentence this service answers a
+        // reserved key prefix with ([`reserved_tag_prefix_message`]).
+        if key.starts_with(crate::state::RESERVED_TAG_PREFIX) {
+            return Err(Scaffolded::invalid_parameter_value(
+                reserved_tag_prefix_message(key),
+            ));
+        }
+        validate_tag_size(key, tag.value.as_deref().unwrap_or_default())?;
     }
     Ok(())
 }

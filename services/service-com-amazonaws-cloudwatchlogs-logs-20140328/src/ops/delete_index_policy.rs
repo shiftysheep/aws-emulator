@@ -190,11 +190,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request identifies the policy by nothing of its own — only by the group it
         // is attached to — so the refusal states nothing about it beyond that the resource
         // is not there.
-        if group.index_policy.take().is_none() {
+        let Some(removed) = group.index_policy.take() else {
             return Err(not_found(
                 crate::state::UNIDENTIFIED_RESOURCE_NOT_FOUND_MESSAGE,
             ));
-        }
+        };
+
+        // Every field that policy named is one the group was indexed by and is no longer, so
+        // each becomes a field "CloudWatch Logs indexed before but does not index now" — what
+        // a reader of the group's field indexes reports it as
+        // ([`crate::state::retire_dropped_field_indexes`]).
+        let indexed = crate::state::stored_field_indexes(&removed.policy_document);
+        crate::state::retire_dropped_field_indexes(group, &indexed, &[], crate::state::now_ms());
 
         Ok(DeleteIndexPolicyOutput {})
     }

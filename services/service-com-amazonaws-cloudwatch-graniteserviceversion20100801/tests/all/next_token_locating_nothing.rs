@@ -7,9 +7,9 @@
 //! token returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token returned from a previous call to indicate where to
 //! continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a value no position of
-//! that enumeration can be placed for names no position INSIDE it, and a listing that serves such a
-//! value rather than refusing it answers the END of the enumeration: the item list present and
-//! EMPTY with no token, the page that ends the walk the value belongs to
+//! that enumeration can be placed for continues no walk the service is keeping, and a listing that
+//! serves such a value rather than refusing it answers the FIRST page of the selection: the request
+//! is the unpaged request it would be without the member
 //! (`crate::unresumable_page_token`).
 //! A listing whose model declares the
 //! refusal it words itself still REFUSES such a value — the rule is about what a listing that
@@ -132,7 +132,7 @@ fn next_token(answered: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Each FORM a value no position of an enumeration can be read out of takes, `minted` being a
+/// Each FORM a value no cursor of this service's own can be read out of takes, `minted` being a
 /// cursor the listing really issued so the two damaged forms are that cursor broken rather than
 /// values written out by hand.
 ///
@@ -178,7 +178,7 @@ fn locating_nothing(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serves_one() {
+async fn a_next_token_locating_nothing_asks_for_the_first_page_of_every_listing_that_serves_one() {
     // The page sizes: the member left out, one, and a size that cuts the three items in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -201,8 +201,7 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
         for page_size in page_sizes {
             // What the request is answered carrying NO token: the first page of the selection,
             // which is what the EMPTY member is answered too — and what a value that locates no
-            // position must NOT be answered, since such a value asks for the end of the
-            // enumeration instead.
+            // position is answered as well, since such a value continues no walk at all.
             let baseline = ok(
                 &router,
                 listing.operation(),
@@ -210,7 +209,6 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
             )
             .await;
             let first_page = (listing.delivered(&baseline), next_token(&baseline));
-            let ended = (Vec::<String>::new(), None);
 
             for (form, token) in locating_nothing(&minted) {
                 let case = format!("{listing:?} in pages of {page_size:?} with {form} ({token:?})");
@@ -222,8 +220,8 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
                 .await;
                 let served = (listing.delivered(&answered), next_token(&answered));
                 assert_eq!(
-                    served, ended,
-                    "case {case:?}: expected the empty page that ends the walk, got {served:?} in \
+                    served, first_page,
+                    "case {case:?}: expected the first page {first_page:?}, got {served:?} in \
                      {answered}"
                 );
                 // Reading a position consumes nothing: the same request answers the same page.
@@ -235,7 +233,7 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
                 .await;
                 let served = (listing.delivered(&again), next_token(&again));
                 assert_eq!(
-                    served, ended,
+                    served, first_page,
                     "case {case:?}: expected the same page twice, got {served:?} in {again}"
                 );
             }

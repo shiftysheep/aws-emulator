@@ -12,7 +12,7 @@
 //! sibling suite in this test target reuses it instead of standing up a second one.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -26,15 +26,23 @@ use smithy_server_runtime::MultiServiceRouter;
 /// `pub(crate)` because every suite in this test crate signs for the same Region.
 pub(crate) const REGION: &str = "us-west-2";
 
-/// Long enough to cover the emulator's chosen `CREATING` -> `ACTIVE` /
-/// `DELETING` -> removed / `ENABLING` -> `ENABLED` span (`crate::state::TRANSITION_DELAY`),
-/// with margin for a loaded machine.
+/// Long enough to cover the emulator's chosen `DELETING` -> removed / `ENABLING` ->
+/// `ENABLED` span (`crate::state::TRANSITION_DELAY`), with margin for a loaded machine.
 pub(crate) const PAST_THE_TRANSITION: Duration = Duration::from_millis(3_400);
 
 /// How long [`Emulator::await_reported`] keeps looking for the status it waits on before
 /// it gives up. Generous on purpose: it bounds nothing the tests measure, it only stops a
 /// wait that will never end, so a loaded or slow machine stays inside it.
 pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How far out [`Emulator::hold_creation`] pushes the creation a stream is owed: longer
+/// than any case in this crate runs, so a case about a stream that is still being created
+/// reads that state whenever it gets round to looking. It bounds nothing a case measures.
+const HELD_IN_FLIGHT: Duration = Duration::from_secs(3_600);
+
+/// How long a poll waits before LOOKING AGAIN. The wait is on the condition and not on
+/// this duration: it only keeps a polling loop from spinning.
+const POLL_AGAIN_IN: Duration = Duration::from_millis(25);
 
 /// One emulator: the firehose service mounted on a single shared engine, plus the engine
 /// itself so a test can read the record buffer no operation exposes yet.
@@ -109,7 +117,9 @@ impl Emulator {
     }
 
     /// Create a stream with the smallest valid S3 destination. It is `CREATING` on
-    /// return; a test that needs it `ACTIVE` waits for that with [`Emulator::await_active`].
+    /// return and the emulator settles it; a test that needs it `ACTIVE` waits for that
+    /// with [`Emulator::await_active`], and one that needs it still being created holds it
+    /// there with [`Emulator::create_stream_in_flight`].
     pub(crate) async fn create_stream(&self, name: &str, stream_type: Option<&str>) {
         let mut body = json!({
             "DeliveryStreamName": name,
@@ -148,6 +158,47 @@ impl Emulator {
             .await;
     }
 
+    /// Create `name` and HOLD the creation it is owed, so a case that is about a stream
+    /// while it is still being created observes that state instead of racing for it: the
+    /// emulator settles a create after `state::CREATION_SETTLE_DELAY`, which is shorter
+    /// than one call of a client reading the stream back, so a case that needs the
+    /// transient state has to hold it rather than look quickly.
+    pub(crate) async fn create_stream_in_flight(&self, name: &str) {
+        self.create_stream(name, None).await;
+        self.hold_creation(name);
+    }
+
+    /// Hold the creation `name` is owed: the stream stays exactly as its create left it —
+    /// `CREATING`, with server-side encryption a create asked for `ENABLING` — until
+    /// [`Emulator::release_creation`] lets it come due. Only the INSTANT the owed
+    /// transition comes due moves; the transition itself, and every rule keyed on the
+    /// stream's status, stays the emulator's own.
+    pub(crate) fn hold_creation(&self, name: &str) {
+        self.owe_creation(name, HELD_IN_FLIGHT);
+    }
+
+    /// Let the creation [`Emulator::hold_creation`] held come due, so the next call
+    /// settles the stream the way the emulator's own span would have.
+    pub(crate) fn release_creation(&self, name: &str) {
+        self.owe_creation(name, Duration::ZERO);
+    }
+
+    /// Owe `name`'s creation `ahead_by` from now.
+    fn owe_creation(&self, name: &str, ahead_by: Duration) {
+        let state = self
+            .engine
+            .state::<ComAmazonawsFirehoseFirehose20150804State>();
+        let mut store = state.lock();
+        let stream = store
+            .streams
+            .get_mut(name)
+            .unwrap_or_else(|| panic!("{name} was created"));
+        let (transition, _) = stream
+            .pending
+            .expect("a created stream owes its activation");
+        stream.pending = Some((transition, SystemTime::now() + ahead_by));
+    }
+
     /// Wait for what `DescribeDeliveryStream` reports for `name` at `path` to BE
     /// `expected`, by looking again until it is.
     ///
@@ -177,6 +228,86 @@ impl Emulator {
             );
             // Look again rather than wait out a span: the next read is what settles it.
             tokio::task::yield_now().await;
+        }
+    }
+
+    /// Wait for `name` to be GONE from the register, which is what a delete leaves owed:
+    /// the control plane answers a stream it no longer holds with a refusal.
+    ///
+    /// The wait is on that condition and not on a duration; [`SETTLE_DEADLINE`] only stops
+    /// a wait that would never end, and [`POLL_AGAIN_IN`] only keeps the loop from
+    /// spinning.
+    pub(crate) async fn await_removed(&self, name: &str) {
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let (status, described) = self
+                .call(
+                    "DescribeDeliveryStream",
+                    json!({ "DeliveryStreamName": name }),
+                )
+                .await;
+            if status != 200 {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name}: expected the delete to remove it, it still reports {described:?}"
+            );
+            tokio::time::sleep(POLL_AGAIN_IN).await;
+        }
+    }
+
+    /// How long after its create the creation `name` is owed comes DUE, read from the
+    /// register rather than from a call: `None` once that creation has been applied.
+    ///
+    /// The span a create is owed is the one thing about it a client cannot read off the
+    /// wire — by the time a call of the client's is answered the creation has settled —
+    /// so a case that is about the span itself reads it here.
+    pub(crate) fn creation_owed_for(&self, name: &str) -> Option<Duration> {
+        let state = self
+            .engine
+            .state::<ComAmazonawsFirehoseFirehose20150804State>();
+        let store = state.lock();
+        let stream = store
+            .streams
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} was created"));
+        let (_, due) = stream.pending?;
+        Some(
+            due.duration_since(stream.create_timestamp)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Wait until the creation `name` is owed has come due, WITHOUT making a call of the
+    /// client's, so a case can then assert what the client's own next call is answered.
+    ///
+    /// The wait is on that condition and not on a duration; [`SETTLE_DEADLINE`] only stops
+    /// a wait that would never end, and [`POLL_AGAIN_IN`] only keeps the loop from
+    /// spinning.
+    pub(crate) async fn await_creation_due(&self, name: &str) {
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            {
+                let state = self
+                    .engine
+                    .state::<ComAmazonawsFirehoseFirehose20150804State>();
+                let store = state.lock();
+                let stream = store
+                    .streams
+                    .get(name)
+                    .unwrap_or_else(|| panic!("{name} was created"));
+                match stream.pending {
+                    None => return,
+                    Some((_, due)) if SystemTime::now() >= due => return,
+                    Some(_) => {}
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name}: expected the creation it is owed to come due"
+            );
+            tokio::time::sleep(POLL_AGAIN_IN).await;
         }
     }
 
@@ -298,8 +429,13 @@ async fn a_stream_is_created_described_listed_written_to_and_deleted() {
         "create: the ARN names the Region, the emulator account and the stream"
     );
 
-    // DESCRIBE, called first so no other work can elapse the creation span, shows the
-    // transient status the real service shows: creating a stream is asynchronous.
+    // The creation the create left owed is HELD for the calls below, so what they see is
+    // the state a create really leaves rather than how fast this host ran: the emulator
+    // settles a create sooner than a client can read it back.
+    emulator.hold_creation("demo-stream");
+
+    // DESCRIBE shows the transient status the real service shows: creating a stream is
+    // asynchronous.
     let (status, describing) = emulator
         .call(
             "DescribeDeliveryStream",
@@ -390,7 +526,8 @@ async fn a_stream_is_created_described_listed_written_to_and_deleted() {
     );
 
     // The clock owes the stream ACTIVE; nothing else does.
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    emulator.release_creation("demo-stream");
+    emulator.await_active("demo-stream").await;
     let (_, active) = emulator
         .call(
             "DescribeDeliveryStream",
@@ -547,7 +684,7 @@ async fn a_stream_is_created_described_listed_written_to_and_deleted() {
         "list while deleting: a stream marked for deletion still exists, got {still_listed:?}"
     );
 
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    emulator.await_removed("demo-stream").await;
     let (status, gone) = emulator
         .call(
             "DescribeDeliveryStream",
@@ -1264,7 +1401,9 @@ async fn an_operation_on_a_stream_in_the_wrong_state_is_refused() {
         );
     }
 
-    // "You can't delete a Firehose stream that is in the CREATING state."
+    // "You can't delete a Firehose stream that is in the CREATING state." The creation is
+    // held for the delete below, so the case reads the state a create leaves rather than
+    // racing the emulator's creation span for it.
     let (status, created) = emulator
         .call(
             "CreateDeliveryStream",
@@ -1275,6 +1414,7 @@ async fn an_operation_on_a_stream_in_the_wrong_state_is_refused() {
         )
         .await;
     assert_eq!(status, 200, "create: got {created:?}");
+    emulator.hold_creation("fresh-stream");
     let (status, refused) = emulator
         .call(
             "DeleteDeliveryStream",
@@ -1290,7 +1430,8 @@ async fn an_operation_on_a_stream_in_the_wrong_state_is_refused() {
 
     // Once it is ACTIVE the same delete succeeds, and a second one is accepted without
     // postponing or failing the removal already under way.
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    emulator.release_creation("fresh-stream");
+    emulator.await_active("fresh-stream").await;
     for attempt in 1..=2 {
         let (status, deleted) = emulator
             .call(
@@ -1467,6 +1608,9 @@ async fn a_stream_created_with_encryption_reports_it_and_marks_its_records_encry
         )
         .await;
     assert_eq!(status, 200, "create with SSE: got {created:?}");
+    // Held for the read below: the encryption a create asks for settles WITH the creation,
+    // which the emulator finishes sooner than a client can read the stream back.
+    emulator.hold_creation("encrypted-stream");
 
     // Enabling SSE is asynchronous, like the creation it rides along with.
     let (_, enabling) = emulator
@@ -1493,7 +1637,14 @@ async fn a_stream_created_with_encryption_reports_it_and_marks_its_records_encry
         "describe while creating: got {encryption:?}"
     );
 
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    emulator.release_creation("encrypted-stream");
+    emulator
+        .await_reported(
+            "encrypted-stream",
+            "DeliveryStreamDescription/DeliveryStreamEncryptionConfiguration/Status",
+            "ENABLED",
+        )
+        .await;
     let (_, enabled) = emulator
         .call(
             "DescribeDeliveryStream",

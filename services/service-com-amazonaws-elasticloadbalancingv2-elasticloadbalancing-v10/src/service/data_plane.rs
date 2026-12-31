@@ -2648,6 +2648,11 @@ fn forward(
             // A load balancer this store no longer holds says nothing about where the
             // connection comes from, which decides nothing either way.
             .unwrap_or_default(),
+        // Whether the target OBSERVES that connection coming from the CLIENT or from the load
+        // balancer's own node, which the group's own attributes say
+        // ([`crate::state::preserves_client_ip`]). Read HERE, under the guard that holds the
+        // group, and resolved to an address where the hand-off is made.
+        preserves_client_ip: crate::state::preserves_client_ip(group),
         // The pins that answer hands back, for a client that does not hold them already:
         // they accompany the response the TARGET produced, as a `lambda` target's do.
         set_cookies,

@@ -59,7 +59,9 @@ const WHOLE_REPORT: usize = 1_000;
 /// collaboration product's two prefixes, the content-delivery and resource-API prefixes beside
 /// them, the development product's own prefix beside its two capability prefixes, and the
 /// big-data and search prefixes — and both sides of the covered subset in each, including rows
-/// the report's own evidence never cited (`cloudformation`, `codestar-connections`, `es`).
+/// the report's own evidence never cited (`cloudformation`, `codestar-connections`, `es`), and
+/// the capability prefix the data does not cover beside the two of the same family it does
+/// (`codeguru-security`).
 const CATALOG_ROWS: &[(&str, &str, bool)] = &[
     ("chime", "Amazon Chime", true),
     ("cleanrooms", "AWS Clean Rooms", true),
@@ -73,10 +75,12 @@ const CATALOG_ROWS: &[(&str, &str, bool)] = &[
     ("cloudtrail", "AWS CloudTrail", true),
     ("codecatalyst", "Amazon CodeCatalyst", true),
     ("codecommit", "AWS CodeCommit", true),
-    ("codeconnections", "AWS CodeConnections", false),
+    ("codeconnections", "AWS CodeConnections", true),
+    ("codeguru-security", "Amazon CodeGuru Security", false),
     ("codepipeline", "AWS CodePipeline", true),
     ("codestar", "AWS CodeStar", true),
     ("codestar-connections", "AWS CodeStar Connections", true),
+    ("codewhisperer", "Amazon CodeWhisperer", true),
     ("emr-containers", "Amazon EMR on EKS (EMR Containers)", true),
     ("emr-serverless", "Amazon EMR Serverless", true),
     ("entityresolution", "AWS Entity Resolution", false),
@@ -112,14 +116,18 @@ const CONSECUTIVE_RUNS: &[&[&str]] = &[
         "codebuild",
         "codecatalyst",
         "codecommit",
+        "codeconnections",
         "codedeploy",
         "codeguru-profiler",
     ],
     &[
+        "codeguru-reviewer",
         "codepipeline",
         "codestar",
         "codestar-connections",
         "codestar-notifications",
+        "codewhisperer",
+        "cognito-identity",
     ],
     &["emr-containers", "emr-serverless", "es", "events"],
 ];

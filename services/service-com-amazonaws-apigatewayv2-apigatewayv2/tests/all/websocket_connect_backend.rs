@@ -590,10 +590,11 @@ struct AdmissionRow {
 /// own. The recorded case is the `MOCK` rows and the `(200, "")` row, which is the same api's
 /// `$connect` route re-pointed onto a Lambda.
 ///
-/// The other configuration the rule refuses — a `$connect` route that targets no integration
-/// at all — is not a row, because no caller can deploy one: `CreateDeployment` refuses it with
-/// `crate::state::route_key::undefined_route_target_message`, which `route_key_grammar.rs`
-/// holds.
+/// A `$connect` route that names NO target at all is not a row either, and for the opposite
+/// reason: it dispatches the connection request to nothing, so the handshake is ADMITTED with
+/// its authorization as the whole gate — the rule
+/// `deployment_route_target_requirement.rs` holds, where that route is also the one
+/// `CreateDeployment` deploys without a target.
 const ADMISSION_ROWS: &[AdmissionRow] = &[
     AdmissionRow {
         case: "no $connect route at all: nothing refuses the connection",

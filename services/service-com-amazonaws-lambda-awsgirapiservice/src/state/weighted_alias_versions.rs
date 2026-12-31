@@ -32,12 +32,15 @@ pub const WEIGHTED_ALIAS_ROLE_MISMATCH_MESSAGE: &str =
 /// The refusal a `RoutingConfig` whose versions do not share one dead-letter configuration
 /// gets.
 ///
-/// Fixed text in the shape of its sibling above, for the same reason and under the same
-/// lead-in: one routing configuration is judged against several criteria, each of them about
-/// the PAIR of versions the request named, and the caller acts on any of them by making the
-/// two agree — so nothing of either value belongs in the sentence.
+/// Fixed text as AWS words it, in the shape of its sibling above and for the same reason: one
+/// routing configuration is judged against several criteria, each of them about the PAIR of
+/// versions the request named, and the caller acts on any of them by making the two agree — so
+/// nothing of either value belongs in the sentence. What the sentence NAMES is the dead-letter
+/// TARGET (`DeadLetterConfig$TargetArn`, "The Amazon Resource Name (ARN) of an Amazon SQS queue
+/// or Amazon SNS topic"), because that is the part of the configuration the two versions have
+/// to agree on.
 pub const WEIGHTED_ALIAS_DEAD_LETTER_MISMATCH_MESSAGE: &str =
-    "Specified versions must be associated with the same dead letter queue configuration";
+    "Specified versions must be configured with the same DLQ target";
 
 /// The sentence refusing an alias that would split its invocations between `primary` and
 /// `additional` — `None` when the two versions agree on everything such an alias requires,

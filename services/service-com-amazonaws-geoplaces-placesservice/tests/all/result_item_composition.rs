@@ -15,8 +15,8 @@
 use serde_json::{json, Value};
 
 use crate::places_catalog::{
-    assert_success, distance, items, text, with_world_search_area, Emulator, Place,
-    PRICING_BUCKET_HEADER,
+    assert_success, distance, enclosing_items, items, text, with_world_search_area, Emulator,
+    Place, PRICING_BUCKET_HEADER,
 };
 /// The pricing tier every Places response is charged in by default: a tier token
 /// shared by the operations, never the name of the operation that served the call.
@@ -800,8 +800,9 @@ async fn a_business_chain_keeps_the_identifier_the_catalog_holds() {
 }
 
 /// `Distance` is measured from the `BiasPosition`, and equally relevant results
-/// come back nearest first. The rows are two different bias positions, so no single
-/// ordering satisfies both.
+/// come back nearest first below the area the query named — an area the other
+/// results stand inside leads them whatever its distance. The rows are two
+/// different bias positions, so no single ordering satisfies both.
 #[tokio::test]
 async fn search_text_measures_distance_from_the_bias_position() {
     let emulator = Emulator::new();
@@ -831,12 +832,17 @@ async fn search_text_measures_distance_from_the_bias_position() {
                     .map_or(1.0, |scores| score(scores, "Overall"))
             })
             .collect();
+        // An item that encloses another result is the AREA those results stand in,
+        // which a query naming it answers with first; every other equally relevant
+        // item is ranked by proximity to the bias.
+        let encloses = enclosing_items(&returned);
         for window in 1..returned.len() {
             if (scores[window] - scores[window - 1]).abs() < 1e-9 {
                 assert!(
-                    distances[window] >= distances[window - 1],
-                    "case {name}: equally relevant results come back nearest first, got \
-                     {distances:?}"
+                    distances[window] >= distances[window - 1] || encloses[window - 1],
+                    "case {name}: equally relevant results come back nearest first below \
+                     the areas the query named, got {distances:?} with enclosing \
+                     {encloses:?}"
                 );
             }
         }

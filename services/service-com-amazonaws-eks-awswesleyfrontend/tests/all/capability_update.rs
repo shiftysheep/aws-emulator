@@ -532,7 +532,7 @@ async fn an_update_is_refused_before_anything_is_recorded() {
 
 #[tokio::test]
 async fn a_second_update_conflicts_and_a_retry_is_absorbed() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     active_capability(&router, "one-at-a-time", "ACK", None).await;
 
     let request = serde_json::json!({
@@ -545,6 +545,15 @@ async fn a_second_update_conflicts_and_a_retry_is_absorbed() {
         "case first update: expected 200, got {first:?}"
     );
     let update_id = first.body["update"]["id"].clone();
+    // The update is HELD in flight, so the retry and the second update below are judged
+    // against the capability that is still taking it ([`hold_capability_update`]).
+    hold_capability_update(
+        &engine,
+        "one-at-a-time",
+        "cap",
+        update_id.as_str().unwrap_or_default(),
+        crate::wire::not_yet_due(),
+    );
 
     // The SAME token is the SDK's retry of that call: it is answered with the update
     // the first call started, not with a second one.
@@ -581,8 +590,15 @@ async fn a_second_update_conflicts_and_a_retry_is_absorbed() {
         "case second update: expected ResourceInUseException, got {actual:?}"
     );
 
-    // Once the first update completes, the capability takes another.
-    tokio::time::sleep(past(CAPABILITY_ACTIVATION_DELAY)).await;
+    // Once the first update completes, the capability takes another: the clock is driven
+    // past the instant that update was owed its completion at.
+    hold_capability_update(
+        &engine,
+        "one-at-a-time",
+        "cap",
+        update_id.as_str().unwrap_or_default(),
+        crate::wire::already_due(),
+    );
     let next = update_capability(
         &router,
         "one-at-a-time",

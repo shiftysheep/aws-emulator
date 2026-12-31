@@ -424,6 +424,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResendConfirmatio
             return Err(invalid_parameter("User is already confirmed.".to_string()));
         }
         let username = user.username.clone();
+        // The requests one user may make of this operation in an hour are
+        // BOUNDED, and the request past the cap is refused rather than served
+        // ([`crate::state::CappedOperation::hourly_cap`]). Asked of the user the
+        // request RESOLVED to, so a cap holds for that user alone and another
+        // user of the same pool is served; asked before any code is issued, so
+        // the capped call sends nothing and leaves the code the user already
+        // holds outstanding.
+        if guard.record_hourly_attempt(
+            &user_pool_id,
+            &username,
+            crate::state::CappedOperation::ResendConfirmationCode,
+            now,
+        ) == crate::state::HourlyAttempt::Capped
+        {
+            return Err(attempt_limit_exceeded());
+        }
+        // The borrow above ended with the counter, so the pool and the stored
+        // user are read again for the destination this resend addresses.
+        let pool = guard.pool(&user_pool_id).ok_or_else(internal_error)?;
+        let user = pool.user(&username).ok_or_else(internal_error)?;
 
         // "Amazon Cognito sends confirmation codes to the user attribute in the
         // `AutoVerifiedAttributes` property of your user pool" (this operation's own
@@ -510,6 +530,18 @@ fn trigger_failed(
             .into()
         }
     }
+}
+
+/// This operation's `LimitExceededException` for a user that has already been
+/// served its hourly cap of resends
+/// ([`crate::state::ATTEMPT_LIMIT_EXCEEDED_MESSAGE`]): "this exception is thrown
+/// when a user exceeds the limit for a requested Amazon Web Services resource"
+/// (this operation's own modelled error).
+fn attempt_limit_exceeded() -> ResendConfirmationCodeError {
+    ResendConfirmationCodeErrorModeled::LimitExceededException(LimitExceededException {
+        message: Some(crate::state::ATTEMPT_LIMIT_EXCEEDED_MESSAGE.to_string()),
+    })
+    .into()
 }
 
 /// This operation's `ResourceNotFoundException` for a `ClientId` no stored pool holds.

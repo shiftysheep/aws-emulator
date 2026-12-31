@@ -5,13 +5,16 @@
 //! `FieldToProtect$FieldKeys` is "required for `SINGLE_HEADER`, `SINGLE_COOKIE`, and
 //! `SINGLE_QUERY_ARGUMENT`: provide a non-empty array naming the specific headers, cookies,
 //! or query arguments to protect. There is no option to protect all keys of these field
-//! types, so enumerate each key you intend to protect"
+//! types, so enumerate each key you intend to protect… Must be omitted for `QUERY_STRING`
+//! and `BODY`: the entire component is protected and these field types take no keys.
+//! Supplying `FieldKeys` for them is rejected."
 //! (`smithy_query(query="doc",shape="FieldToProtect",member="FieldKeys")`). The rule
-//! asserted here is: a protection of one of those three field types that names no key
-//! protects nothing, so the save is refused — on the create and on the update alike, with
-//! the whole `FieldToProtect` quoted as the refusal's `Parameter` and no field — while a
-//! protection that names any key, and a field type that protects a whole component, is
-//! saved and reads back as configured.
+//! asserted here is: the two members are read TOGETHER — a protection of one of those three
+//! field types that names no key protects nothing, and one of the two whole-component types
+//! that names a key asks for a protection WAF has no concept of, so either way the save is
+//! refused — on the create and on the update alike, with the whole `FieldToProtect` quoted
+//! as the refusal's `Parameter` and no field — while a protection whose keys are the ones
+//! its own type takes is saved and reads back as configured.
 //!
 //! Every call goes through the same front door a real client uses (the `Waf` harness in
 //! [`crate::web_acl_lifecycle`]), so what these tests observe is what an SDK observes.
@@ -41,9 +44,9 @@ struct Protection {
 /// One row per way a protection can name — or fail to name — the component it protects.
 ///
 /// The rows differ along what the rule generalises over: which of the three single-key
-/// field types is named, whether the keys are left out, sent empty or sent with one or
-/// several names, and the two field types that protect a whole component and take no keys
-/// at all (`smithy_query(query="shape",shape="FieldToProtectType")` declares the five).
+/// field types is named, which of the two whole-component ones, whether the keys are left
+/// out, sent empty or sent with one or several names, and how many names they carry
+/// (`smithy_query(query="shape",shape="FieldToProtectType")` declares the five).
 fn protections() -> Vec<Protection> {
     vec![
         Protection {
@@ -94,6 +97,26 @@ fn protections() -> Vec<Protection> {
             field_keys: None,
             refused_as: None,
         },
+        Protection {
+            case: "the whole body with an empty key list, which names no key either",
+            field_type: "BODY",
+            field_keys: Some(vec![]),
+            refused_as: None,
+        },
+        Protection {
+            case: "the whole body, named with a key",
+            field_type: "BODY",
+            field_keys: Some(vec!["password"]),
+            refused_as: Some("FieldToProtect(fieldType=BODY, fieldKeys=[password])"),
+        },
+        Protection {
+            case: "the whole query string, named with two keys",
+            field_type: "QUERY_STRING",
+            field_keys: Some(vec!["token", "session"]),
+            refused_as: Some(
+                "FieldToProtect(fieldType=QUERY_STRING, fieldKeys=[token, session])",
+            ),
+        },
     ]
 }
 
@@ -142,10 +165,11 @@ fn assert_refused(body: &Value, parameter: &str, case: &str) {
     );
 }
 
-/// RULE, on the CREATE path: a single-key protection naming no key is refused and no web
-/// ACL is created; every other protection is saved and reads back as configured.
+/// RULE, on the CREATE path: a protection whose keys are not the ones its field type takes
+/// is refused and no web ACL is created; every other protection is saved and reads back as
+/// configured.
 #[tokio::test]
-async fn a_create_refuses_a_single_key_protection_that_names_no_key() {
+async fn a_create_refuses_a_protection_whose_keys_its_field_type_does_not_take() {
     let waf = Waf::new();
     for (row, protection) in protections().into_iter().enumerate() {
         let case = protection.case;
@@ -216,7 +240,7 @@ async fn a_create_refuses_a_single_key_protection_that_names_no_key() {
 /// RULE, on the UPDATE path: the same judgement, over a web ACL that exists — a refused
 /// update leaves the stored configuration and the lock token exactly as they were.
 #[tokio::test]
-async fn an_update_refuses_a_single_key_protection_that_names_no_key() {
+async fn an_update_refuses_a_protection_whose_keys_its_field_type_does_not_take() {
     let waf = Waf::new();
     let name = "protected-update";
     let (id, _arn, created_lock) = create_web_acl(&waf, SCOPE, name, json!([])).await;

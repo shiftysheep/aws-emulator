@@ -6,8 +6,8 @@
 //! RULE A — a resume token that is not a well-formed key of the schema being paged (a key
 //! attribute missing, an attribute outside that key schema, or a key attribute whose
 //! `AttributeValue` type is not the one the table's `AttributeDefinitions` declare) is
-//! refused with the FIXED invalid-token lead-in, "The provided starting key is invalid", over
-//! the reason clause the key schema states for a key that is not the one it declares — one
+//! refused with the FIXED invalid-token sentence, "The provided starting key is invalid", and
+//! nothing behind it — one
 //! message for the class, with no variable part and nothing of the token in it. The rows span
 //! HOW the token fails to be that key, the
 //! schema
@@ -18,9 +18,9 @@
 //! RULE B — a value a table-naming member carries that is not an ARN is held to the form a
 //! table NAME takes (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableName")`
 //! gives `@length` 3..255 and `@pattern` ^[a-zA-Z0-9_.-]+$), and that member contributes ONE
-//! clause to the counted envelope — the FIRST rule of that form the value breaks, the length
+//! clause PER RULE of that form the value breaks, the length
 //! bounds before the characters — so the empty name, which no expression admitting a character
-//! is satisfied by either, earns the floor clause and not the pattern's, and the count equals
+//! is satisfied by either, earns the floor clause AND the pattern's, and the count equals
 //! the clauses stated. The rows span the member (a
 //! request's `TableName` and `ListTables`' own page cursor, which targets that shape
 //! directly and is held to it by the validating walk), the operation, which rules the value
@@ -36,9 +36,10 @@
 //! member that operation accepts, `MultiRegionConsistency` among them: the whole message is
 //! fixed text with no variable part.
 //!
-//! RULE E — a `BatchWriteItem` clause about the KEYS of `RequestItems` quotes the submitted map
+//! RULE E — a `BatchWriteItem` clause about the KEYS of `RequestItems`, and one about a VALUE of
+//! it holding more writes than a value may, quote the submitted map
 //! in the OBJECT rendering the service's request validator states a refused structure value
-//! with, while a bound on the write-request LIST one entry carried is stated at the path down to
+//! with, while a list that asks one table for NO write at all is stated at the path down to
 //! that entry's collection and echoes nothing.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
@@ -53,18 +54,17 @@ use crate::emulator::{
 };
 
 /// The whole refusal a token that is no key of the schema being paged earns, written out as a
-/// literal so the WORDING is what the rows are held to: the invalid-token lead-in over the key
-/// schema's own mismatch clause.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// literal so the WORDING is what the rows are held to: the fixed invalid-token sentence, with
+/// no reason clause behind it.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The sibling sentence a token that IS that key but lies outside the comparison the query's
 /// condition draws earns, which RULE A must not borrow.
 const OUTSIDE_THE_PREDICATE: &str = "The provided starting key does not match the range key \
                                      predicate";
 
-/// The clause the schema states for a key that is not the one it declares, which is the REASON
-/// half of a refused resume token's message — and what a `Key` MEMBER earns ALONE.
+/// The clause the schema states for a key that is not the one it declares, which a `Key` MEMBER
+/// earns ALONE — and which a refused resume token's message does NOT carry.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The table every row of RULE A pages: a composite primary key, a global secondary index of
@@ -242,11 +242,11 @@ async fn a_malformed_resume_token_states_the_fixed_class_message() {
                 stated, expected,
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
-            // Fixed text for the class: the invalid-token lead-in over the key schema's own
-            // mismatch clause, and nothing the token or the request named.
+            // Fixed text for the class: one invalid-token sentence, with neither the key
+            // schema's own mismatch clause nor anything the token or the request named.
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: expected the key-schema clause as the reason, got {stated:?}"
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the key-schema clause stays out of this sentence, got {stated:?}"
             );
             for absent in [
                 "pk",
@@ -676,7 +676,8 @@ fn attribute_value_frame(field: &str, value: &str) -> String {
     format!("AttributeValue({})", rendered.join(", "))
 }
 
-/// One put of an item keyed `pk`, as that rendering writes the write request.
+/// One put of an item keyed `pk`, as the OBJECT rendering writes the write request — what a
+/// clause about the bound the map's VALUES are held to quotes.
 fn rendered_put(key: &str) -> String {
     format!(
         "WriteRequest(putRequest=PutRequest(item={{pk={}}}, workloadProfileName=null), \
@@ -702,7 +703,7 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
     describe_when_active(&router, "the batched table", "RefusalTextBatched").await;
 
     // The KEY half: a key that names no table, over the ways a key can fail to name one. The
-    // clause quotes the map in the object rendering, whichever key was refused.
+    // clause quotes the map as the JSON the request carried, whichever key was refused.
     for (case, key) in [
         ("a key below the form's floor", "ab".to_string()),
         ("a key the form's pattern excludes", "bad name!".to_string()),
@@ -718,7 +719,8 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
             json!({"RequestItems": {key.clone(): [{"PutRequest": {"Item": {"pk": {"S": "k0"}}}}]}}),
         )
         .await;
-        let quoted = format!("{{{key}=[{}]}}", rendered_put("k0"));
+        let quoted = json!({key.clone(): [{"PutRequest": {"Item": {"pk": {"S": "k0"}}}}]})
+            .to_string();
         let expected = validation_envelope(&[format!(
             "Value '{quoted}' at 'requestItems' failed to satisfy constraint: Map keys must \
              satisfy constraint: [Member must have length less than or equal to 255, Member must \
@@ -733,22 +735,12 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
 
     // The VALUE half: a list outside the bound the map's value shape declares
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`
-    // gives a value of `WriteRequests`, `@length` 1..25) is a fact of the LIST ONE ENTRY
-    // carried, so its clause names the path down to that entry's collection and echoes nothing —
-    // a collection is the offending value, and at either end of the bound: a
-    // list carrying no write at all and a list past the most it may carry alike.
-    for (case, count, requirement) in [
-        (
-            "an empty list",
-            0_usize,
-            "Member must have length greater than or equal to 1",
-        ),
-        (
-            "a list past the bound",
-            26_usize,
-            "Member must have length less than or equal to 25",
-        ),
-    ] {
+    // gives a value of `WriteRequests`, `@length` 1..25) is the MAP's own constraint, so its
+    // clause quotes the submitted map at the map's member path and states the value shape's
+    // WHOLE set — both ends of the bound — exactly as the KEY half above states the key shape's,
+    // at either end of it: a list carrying no write at all and a list past the most it may carry
+    // alike.
+    for (case, count) in [("an empty list", 0_usize), ("a list past the bound", 26_usize)] {
         let requests: Vec<Value> = (0..count)
             .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
             .collect();
@@ -759,9 +751,12 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
             json!({"RequestItems": {"RefusalTextBatched": requests}}),
         )
         .await;
+        let rendered: Vec<String> = (0..count).map(|at| rendered_put(&format!("k{at}"))).collect();
+        let quoted = format!("{{RefusalTextBatched=[{}]}}", rendered.join(", "));
         let expected = validation_envelope(&[format!(
-            "Value at 'RequestItems.RefusalTextBatched.member' failed to satisfy constraint: \
-             {requirement}"
+            "Value '{quoted}' at 'requestItems' failed to satisfy constraint: Map value must \
+             satisfy constraint: [Member must have length less than or equal to 25, Member must \
+             have length greater than or equal to 1]"
         )]);
         assert_eq!(
             stated, expected,

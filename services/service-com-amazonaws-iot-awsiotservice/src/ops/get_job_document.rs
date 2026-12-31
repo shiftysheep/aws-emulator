@@ -11,15 +11,17 @@
 //! as written, placeholders and all, or the document with every substitution placeholder
 //! the job resolves — its own `documentParameters`, and the attributes of the package
 //! versions its `destinationPackageVersions` name
-//! ([`crate::state::resolve_job_document`]) — which is also the document the job's
-//! executions hand the device. A placeholder nothing the job carries binds is reported
-//! as written, because nothing here knows what it resolves to.
+//! ([`crate::state::resolve_job_document`]). A placeholder nothing the job carries binds
+//! is reported as written, because nothing here knows what it resolves to; a PRE-SIGNED
+//! URL placeholder is one of those here, since the URL it stands for is minted for the
+//! DEVICE that downloads the object rather than being a value of the job's own.
 //!
-//! A job created from `documentSource` — an S3 object this emulator does not fetch —
-//! has no document here, so this reports none rather than inventing one; that is the
-//! same answer its executions give. The job an OTA update deploys DOES have one: the
-//! OTA service generates that document on create
-//! ([`crate::state::ota_update_job_document`]), so it is reported like any other.
+//! A job created from `documentSource` has the document of the S3 object that link named
+//! ([`crate::state::job_document::document_at_source`], read at the create), so this
+//! reports it like any other — as do its executions. The job an OTA update deploys has one
+//! for the same reason: the OTA service generates that document on create
+//! ([`crate::state::ota_update_job_document`]). Only a job this emulator holds no document
+//! for at all reports none.
 //!
 //! ## Shape of an operation
 //!

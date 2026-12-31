@@ -68,10 +68,21 @@ fn refused(label: String, instructions: Value, message_fragment: String) -> Refu
 
 /// The wording of the refusal for a member the instruction's modes do not allow.
 ///
+/// AWS states the REQUIREMENT and names the member in prose rather than quoting an indexed
+/// member path, so `member` here is the member's own name as the model spells it.
 /// `pub(crate)` so a suite asserting the same refusal names the wording here rather than
 /// rebuilding it.
 pub(crate) fn predictive_only_fragment(member: &str) -> String {
-    format!("{member}: only valid when configuring predictive scaling")
+    let prose: String = member
+        .chars()
+        .flat_map(|character| {
+            let space = character.is_uppercase().then_some(' ');
+            space.into_iter().chain(character.to_lowercase())
+        })
+        .collect();
+    format!(
+        "A load metric specification must be specified when{prose} is specified"
+    )
 }
 
 fn dynamic_only_fragment(member: &str) -> String {
@@ -84,8 +95,8 @@ fn refused_rows() -> Vec<Refused> {
     let bound_fragment = format!(
         "less than the forecast interval duration of {FORECAST_INTERVAL_SECONDS} seconds"
     );
-    let buffer_member = "ScalingInstructions[0].ScheduledActionBufferTime";
-    let behavior_member = "ScalingInstructions[0].PredictiveScalingMaxCapacityBehavior";
+    let buffer_member = "ScheduledActionBufferTime";
+    let behavior_member = "PredictiveScalingMaxCapacityBehavior";
     let update_behavior_member = "ScalingInstructions[0].ScalingPolicyUpdateBehavior";
 
     let mut rows = Vec::new();

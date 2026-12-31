@@ -31,9 +31,9 @@
 
 use super::*;
 
-/// The configuration document property naming the data a job reads
-/// (`DATA_QUALITY_PROPERTIES`, the required set the service publishes for an evaluation
-/// category).
+/// The configuration document property naming the data a job reads — one of the properties
+/// the schema this service publishes for an evaluation category requires
+/// (`super::job_config_schema`).
 const INPUT_DATA_CONFIG: &str = "InputDataConfig";
 
 /// The property of one `InputDataConfig` entry naming the dataset it reads: the ARN of the

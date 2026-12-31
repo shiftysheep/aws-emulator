@@ -246,9 +246,9 @@ const RESOURCE_CATALOG: &[ResourceRow] = &[
         accepted: false,
     },
     ResourceRow {
-        case: "a custom resource has no documented form, so any id is its own",
+        case: "a custom resource named by the endpoint of its scalable target dimension",
         namespace: "custom-resource",
-        resource_id: "whatever-the-provider-says",
+        resource_id: "https://example.execute-api.us-east-1.amazonaws.com/prod/scalableTargetDimensions/1",
         dimension: "custom-resource:ResourceType:Property",
         setup: Setup::Nothing,
         accepted: true,

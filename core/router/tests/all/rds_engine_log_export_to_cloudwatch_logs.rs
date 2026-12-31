@@ -733,7 +733,7 @@ fn the_engine_log_of_each_exporting_cluster_reaches_its_cloudwatch_logs_group() 
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 for row in ROWS {
                     let refusals = drive_the_engine(&router, row).await;
                     let log_group =
@@ -872,7 +872,7 @@ fn a_member_instances_engine_log_goes_to_its_clusters_group_in_its_own_stream() 
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 const CASE: &str = "a member instance of an exporting cluster";
                 const CLUSTER: &str = "obs-export-member-cluster";
                 const MEMBER: &str = "obs-export-member-writer";

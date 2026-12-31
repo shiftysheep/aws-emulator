@@ -607,7 +607,9 @@ async fn only_the_requested_connection_types_are_returned() {
         "case WEBRTC_CONNECTION: got {body:?}"
     );
 
-    // A value outside the ConnectionType set is a client error, not a silent no-op.
+    // A value outside the ConnectionType set is a client error, not a silent no-op — and one
+    // the layer that READS the request body answers, because no value outside the declared set
+    // can be read into this operation's input (`tests/all/unreadable_request_body.rs`).
     router.start_chat("participant-token-bogus-type");
     let (status, body) = post(
         &router,
@@ -619,7 +621,7 @@ async fn only_the_requested_connection_types_are_returned() {
     assert_eq!(status, 400, "case TELEPATHY: got {body:?}");
     assert_eq!(
         error_type(&body),
-        "ValidationException",
+        "InvalidRequestException",
         "case TELEPATHY: got {body:?}"
     );
 }
@@ -1167,7 +1169,9 @@ async fn sort_order_orders_the_returned_page() {
         );
     }
 
-    // An unmodelled SortOrder is refused rather than silently defaulted.
+    // An unmodelled SortOrder is refused rather than silently defaulted — and refused where
+    // the request BODY is read, because no value outside `SortKey`'s declared set can be read
+    // into this operation's input at all (`tests/all/unreadable_request_body.rs`).
     let (status, body) = post(
         &router,
         "/participant/transcript",
@@ -1178,7 +1182,7 @@ async fn sort_order_orders_the_returned_page() {
     assert_eq!(status, 400, "case SIDEWAYS: got {body:?}");
     assert_eq!(
         error_type(&body),
-        "ValidationException",
+        "InvalidRequestException",
         "case SIDEWAYS: got {body:?}"
     );
 }

@@ -267,6 +267,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &run_id,
             ),
             status: crate::state::WorkflowRunStatus::Running,
+            // Nothing has asked for this run's removal, so none is owed.
+            deletion_due_at: None,
             started_at: now,
             // Only a finished run has an `endedAt`, and a run AWS has just started is
             // not finished.

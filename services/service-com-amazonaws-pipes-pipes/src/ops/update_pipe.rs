@@ -7,8 +7,10 @@
 //! `SourceParameters` REPLACES the stored one of that member in full
 //! ([`updated_source_parameters`]), so an optional source setting the request says nothing
 //! about returns to its system default, and so does a field an `EnrichmentParameters` or
-//! `TargetParameters` object the request names omits; only the members those objects cannot
-//! carry at all (a stream's starting position, a queue or topic name) are carried over. A value sent EMPTY — an `InputTemplate` that is
+//! `TargetParameters` object the request names omits; the members those objects cannot
+//! carry at all (a stream's starting position, a queue or topic name) and the `BatchSize` the
+//! source is POLLED with — a value in force rather than a setting of the written object — are
+//! carried over. A value sent EMPTY — an `InputTemplate` that is
 //! the empty string, `FilterCriteria` carrying no pattern — clears the member rather than
 //! being stored.
 //! An unknown name is `NotFoundException` (404) — resolved BEFORE any member of the body is
@@ -533,15 +535,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// The members `UpdatePipeSourceParameters` cannot express are exactly those fixed when the
 /// pipe was created — a stream's starting position, a queue or topic name, a consumer group
-/// id — and they alone are carried over, because no request can restate them and the
+/// id — and they are carried over, because no request can restate them and the
 /// override cannot ask the caller for what the shape has no member for; an update that has
 /// no stored object to carry them from is REFUSED, because the source cannot hold the
 /// parameters as sent.
 ///
 /// So the value a read reports for a member of a parameters object is the one the LAST write
-/// of that object stated, and a member that write left out is the one the service supplies —
-/// which, for the `BatchSize` a source is POLLED with, this service reports as the value in
-/// force ([`crate::state::SourceTypeMember::report_effective_batch_size`]).
+/// of that object stated, and a member that write left out is the one the service supplies.
+///
+/// The `BatchSize` a source is POLLED with is the one member the override does not reset,
+/// because it is not a bound a write either states or leaves unset: it is a size the service
+/// always has IN FORCE for the pipe ([`batch_size_in_force`]), so a write that names none
+/// leaves the size the pipe already polls under standing, and only a pipe no write ever named
+/// a size for polls under the service's own
+/// ([`crate::state::SourceTypeMember::report_effective_batch_size`]).
 fn updated_source_parameters(
     update: &UpdatePipeSourceParameters,
     stored: Option<&PipeSourceParameters>,
@@ -567,7 +574,7 @@ fn updated_source_parameters(
         let old = stored_kinesis(stored)
             .ok_or_else(|| invalid_source_parameter("KinesisStreamParameters", source_type))?;
         written.kinesis_stream_parameters = Some(PipeSourceKinesisStreamParameters {
-            batch_size: new.batch_size,
+            batch_size: batch_size_in_force(new.batch_size, old.batch_size),
             dead_letter_config: new.dead_letter_config.clone(),
             on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
@@ -583,7 +590,7 @@ fn updated_source_parameters(
         let old = stored_dynamo_db(stored)
             .ok_or_else(|| invalid_source_parameter("DynamoDBStreamParameters", source_type))?;
         written.dynamo_db_stream_parameters = Some(PipeSourceDynamoDBStreamParameters {
-            batch_size: new.batch_size,
+            batch_size: batch_size_in_force(new.batch_size, old.batch_size),
             dead_letter_config: new.dead_letter_config.clone(),
             on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
@@ -596,10 +603,14 @@ fn updated_source_parameters(
     if let Some(new) = update.sqs_queue_parameters.as_ref() {
         // `SqsQueueParameters` is the one branch whose read shape has no member the update
         // shape lacks, and a queue source has a legal configuration with none of its members,
-        // so an update is free to install the object where the pipe holds none — and the
-        // object it installs is exactly the one it carries, with nothing to carry over.
+        // so an update is free to install the object where the pipe holds none — the stored
+        // object is read only for the size the queue is polled under, which a pipe holding no
+        // object at all never named either.
         written.sqs_queue_parameters = Some(PipeSourceSqsQueueParameters {
-            batch_size: new.batch_size,
+            batch_size: batch_size_in_force(
+                new.batch_size,
+                stored_sqs(stored).and_then(|old| old.batch_size),
+            ),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
@@ -611,7 +622,7 @@ fn updated_source_parameters(
             // carries this object states the credentials the broker is read under.
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
-            batch_size: new.batch_size,
+            batch_size: batch_size_in_force(new.batch_size, old.batch_size),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
@@ -622,7 +633,7 @@ fn updated_source_parameters(
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
             virtual_host: old.virtual_host.clone(),
-            batch_size: new.batch_size,
+            batch_size: batch_size_in_force(new.batch_size, old.batch_size),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
@@ -634,7 +645,7 @@ fn updated_source_parameters(
             Some(PipeSourceManagedStreamingKafkaParameters {
                 topic_name: old.topic_name.clone(),
                 starting_position: old.starting_position.clone(),
-                batch_size: new.batch_size,
+                batch_size: batch_size_in_force(new.batch_size, old.batch_size),
                 maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
                 consumer_group_id: old.consumer_group_id.clone(),
                 credentials: new.credentials.clone(),
@@ -647,7 +658,7 @@ fn updated_source_parameters(
             topic_name: old.topic_name.clone(),
             starting_position: old.starting_position.clone(),
             additional_bootstrap_servers: old.additional_bootstrap_servers.clone(),
-            batch_size: new.batch_size,
+            batch_size: batch_size_in_force(new.batch_size, old.batch_size),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
             consumer_group_id: old.consumer_group_id.clone(),
             credentials: new.credentials.clone(),
@@ -706,6 +717,29 @@ fn invalid_source_parameter(member: &str, source_type: &str) -> UpdatePipeError 
         ),
     ]))
     .into()
+}
+
+/// The `BatchSize` a source polls under once this update has been written, given the size the
+/// request's own parameters object names (`requested`) and the size that object held before it
+/// (`in_force`).
+///
+/// A batch size is not a bound a write states or leaves unset: a pipe ALWAYS polls its source
+/// in batches of some size, so there is one in force at every instant of the pipe's life —
+/// the size the last write to name one named, and the service's own
+/// ([`crate::state::DEFAULT_BATCH_SIZE`]) for a pipe no write named a size for. A write that
+/// does not name a size therefore asks for no change to it, and the size in force stands,
+/// which is also why a read of a pipe never reports this member absent. The rest of a
+/// parameters object is written whole, so a bound the request leaves out goes back to absent
+/// ([`updated_source_parameters`]).
+///
+/// One function for every source type, because the member is the same member on each of their
+/// shapes and a pipe reads from exactly one source.
+fn batch_size_in_force(requested: Option<i32>, in_force: Option<i32>) -> Option<i32> {
+    requested.or(in_force)
+}
+
+fn stored_sqs(stored: Option<&PipeSourceParameters>) -> Option<&PipeSourceSqsQueueParameters> {
+    stored?.sqs_queue_parameters.as_ref()
 }
 
 fn stored_kinesis(

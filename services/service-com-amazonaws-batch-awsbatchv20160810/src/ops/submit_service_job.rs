@@ -234,21 +234,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `ServiceJobRetryStrategy$attempts`: "You can specify between 1 and 10
-        // attempts." Also a plain `Integer`.
-        if let Some(attempts) = input
+        // attempts." Also a plain `Integer`, and the same range the job plane's own retry
+        // strategy documents — so the refusal states the one sentence this service words that
+        // range in ([`batch::retry_attempts_range_message`]), inside the frontend envelope.
+        if input
             .retry_strategy
             .as_ref()
             .map(|strategy| strategy.attempts)
-            .filter(|attempts| {
-                !(batch::MIN_RETRY_ATTEMPTS..=batch::MAX_RETRY_ATTEMPTS).contains(attempts)
+            .is_some_and(|attempts| {
+                !(batch::MIN_RETRY_ATTEMPTS..=batch::MAX_RETRY_ATTEMPTS).contains(&attempts)
             })
         {
-            return Err(SubmitServiceJobErrorModeled::ClientException(batch::client_exception(
-                format!(
-                    "retryStrategy.attempts {attempts} must be between {} and {}",
-                    batch::MIN_RETRY_ATTEMPTS, batch::MAX_RETRY_ATTEMPTS
-                ),
-            ))
+            return Err(SubmitServiceJobErrorModeled::ClientException(
+                batch::client_exception_enveloped(batch::retry_attempts_range_message()),
+            )
             .into());
         }
 

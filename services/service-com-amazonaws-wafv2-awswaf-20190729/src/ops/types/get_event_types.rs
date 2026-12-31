@@ -25,3 +25,96 @@ pub struct GetEventOutput {
     pub event: Option<EventDetailSummary>,
 }
 
+/// The Smithy member names of `GetEventRequest`, in the order the model declares them
+/// (`smithy_query(query="operation",operation="GetEvent")`): `Scope`, `EventId` and
+/// `WebAclArn`, every one of them `@required`.
+const SCOPE_MEMBER: &str = "Scope";
+const EVENT_ID_MEMBER: &str = "EventId";
+const WEB_ACL_ARN_MEMBER: &str = "WebAclArn";
+
+/// This operation's input, read with an ABSENT required member kept as the absence it is
+/// rather than refused while the request is being read.
+///
+/// Every member of this request is `@required`, so the generated [`GetEventInput`]
+/// deserializer refuses a request that leaves one out before any handler runs — and what
+/// it answers is the member-constraint envelope. WAF answers something else entirely for
+/// a request that leaves out information it cannot act without: the omission is reported
+/// against the REQUEST, naming the request shape and every member it did or did not carry
+/// (`crate::state::critical_information_missing`), under a code this service's model does
+/// not declare. Only the handler can state that, because only it knows which members the
+/// request carried — so the absence travels here, and the handler decides.
+///
+/// Everything else is read exactly as the generated deserializer reads it, and the
+/// centralized walk still applies every constraint this input schema carries, since the
+/// members below are written back to it unchanged.
+#[derive(Debug, Clone, Default)]
+pub struct GetEventWireInput {
+    /// The `Scope` the request named, or `None` when it named none.
+    pub scope: Option<String>,
+    /// `EventId`, as the request carried it.
+    pub event_id: Option<String>,
+    /// `WebAclArn`, as the request carried it.
+    pub web_acl_arn: Option<String>,
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for GetEventWireInput {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut read = Self::default();
+        deserializer.read_struct(GET_EVENT_INPUT_SCHEMA, &mut |member, member_deserializer| {
+            match member.member_name() {
+                Some(SCOPE_MEMBER) => {
+                    read.scope = Some(member_deserializer.read_string(member)?);
+                }
+                Some(EVENT_ID_MEMBER) => {
+                    read.event_id = Some(member_deserializer.read_string(member)?);
+                }
+                Some(WEB_ACL_ARN_MEMBER) => {
+                    read.web_acl_arn = Some(member_deserializer.read_string(member)?);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(read)
+    }
+}
+
+/// The members the request carried, written against the model's own member schemas, so
+/// the centralized walk — which drives the input as a serializer over
+/// `GET_EVENT_INPUT_SCHEMA` — judges exactly what the request sent.
+///
+/// The member schemas are the ones hanging off that input schema, walked rather than
+/// re-declared: the walk reads a member's constraints off them and the codec its wire
+/// name, so a hand-written codec that named its own would judge something the model does
+/// not declare.
+impl ::aws_smithy_schema::serde::SerializableStruct for GetEventWireInput {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        for member in GET_EVENT_INPUT_SCHEMA.members() {
+            match member.member_name() {
+                Some(SCOPE_MEMBER) => {
+                    if let Some(scope) = self.scope.as_deref() {
+                        serializer.write_string(member, scope)?;
+                    }
+                }
+                Some(EVENT_ID_MEMBER) => {
+                    if let Some(event_id) = self.event_id.as_deref() {
+                        serializer.write_string(member, event_id)?;
+                    }
+                }
+                Some(WEB_ACL_ARN_MEMBER) => {
+                    if let Some(web_acl_arn) = self.web_acl_arn.as_deref() {
+                        serializer.write_string(member, web_acl_arn)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+

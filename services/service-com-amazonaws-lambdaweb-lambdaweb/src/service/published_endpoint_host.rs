@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The requests this service claims for a PUBLISHED WEB FUNCTION ENDPOINT HOST: a request
-//! addressed to the name an endpoint publishes as its `domainName`, arriving at the one
-//! endpoint this emulator serves its whole surface at.
+//! The requests this service claims for a WEB FUNCTION ENDPOINT's own HOST NAME: a request
+//! addressed to the name an endpoint is known by in a zone of this emulator's own, arriving at
+//! the one endpoint this emulator serves its whole surface at.
 //!
-//! RULE: `domainName` is "the domain name assigned to the endpoint" and that name is the whole
-//! DATA PLANE of a web function endpoint — a client reads it off the endpoint and sends its
-//! HTTP request there. The name carries no port (`DomainName` admits none, and the core
-//! cannot bind the port a scheme is served on), so a client that resolves it reaches the
-//! interface this emulator binds on and dials a port of this emulator: either the endpoint's
-//! OWN listener (`crate::state::endpoint_plane`, which admits the published name as the host
-//! a request is addressed by) or this emulator's own endpoint, which is the port every client
-//! of this emulator already has. This module is the second of those: a request whose host is
-//! a name this store publishes an endpoint under is THAT endpoint's, so the front door serves
-//! it instead of answering `404 UnknownService` for a name this service itself told the
-//! caller to use.
+//! RULE: what an endpoint PUBLISHES as its `domainName` is the address a client dials it at
+//! (`crate::state::endpoint_domain`), and the NAME kept beside that address is the endpoint's
+//! identity written as a host: a client that resolves names through this emulator — a running
+//! function's code, a distribution fronting this endpoint — is answered that name, so a
+//! request whose host is a name this store holds an endpoint under is THAT endpoint's, and the
+//! front door serves it instead of answering `404 UnknownService` for a name this service
+//! itself answers for. Such a request reaches either the endpoint's OWN listener
+//! (`crate::state::endpoint_plane`, which admits that name as the host a request is addressed
+//! by) or this emulator's own endpoint, which is the port every client of this emulator
+//! already has. This module is the second of those.
 //!
 //! Such a request names no modelled operation — its path is the application's own and its
 //! host's first label names no service, so the front door can resolve no routing key from it

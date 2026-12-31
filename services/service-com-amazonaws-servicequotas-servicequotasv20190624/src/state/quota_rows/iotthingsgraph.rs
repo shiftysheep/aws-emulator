@@ -58,14 +58,24 @@ pub(in crate::state) fn iotthingsgraph_quotas() -> Vec<QuotaRow> {
         tps_limit("L-A7E96D49", "SearchSystemInstance"),
         tps_limit("L-B8ACA268", "AssociateEntityToThing"),
         tps_limit("L-E286E5D0", "GetSystemInstance"),
+        // Four more operations of the same TPS class, each published under the code a source
+        // available here names its operation for: the mapping-path listing, the
+        // configuration deployment, the flow-template search and the system-instance
+        // deletion.
+        tps_limit("L-9FF7971D", "ListMappingPaths"),
+        tps_limit("L-833ED17B", "DeployConfigurationToTarget"),
+        tps_limit("L-E935AE5C", "SearchFlowTemplates"),
+        tps_limit("L-2AA3EB03", "DeleteSystemInstance"),
         // The SIZE one upload request may carry, which this service publishes measured in
-        // megabytes rather than counted, at the limit a source available here states for its
-        // code. The sentence AWS publishes under that code is not among that data, and this
-        // service's sourced sentences are each a restatement of their own row's name, so the
-        // row publishes none rather than a wording chosen here (see the module header).
+        // megabytes rather than counted, at the limit, as the HARD limit and with the
+        // sentence a source available here states for its code: `Adjustable` is the member a
+        // client decides whether an increase can be asked for at all by, so the row publishes
+        // it as that source states it rather than as the adjustable the TPS class is.
         quota("Upload request size", 1.0)
             .code("L-EB21B17C")
-            .unit("Megabytes"),
+            .unit("Megabytes")
+            .fixed()
+            .describe("Size of a single entity upload request"),
     ]
 }
 

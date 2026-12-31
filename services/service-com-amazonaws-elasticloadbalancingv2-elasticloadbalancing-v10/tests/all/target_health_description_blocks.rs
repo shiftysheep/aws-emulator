@@ -6,11 +6,13 @@
 //! RULE 1: `TargetHealthDescription$AdministrativeOverride` is "the administrative override
 //! information for the target", and the states it may report are `no_override` plus the ones
 //! a zonal shift puts a target in
-//! (`smithy_query(query="shape",shape="TargetAdministrativeOverrideStateEnum")`). So every
-//! description a health read reports carries that structure — a client reading it to decide
-//! whether a target is administratively drained must be able to tell "no override" from "not
-//! reported" — and a target nothing overrides carries the state, the reason code and the
-//! description of exactly that.
+//! (`smithy_query(query="shape",shape="TargetAdministrativeOverrideStateEnum")`). An override is
+//! what the load balancer is told to do with the traffic it sends a target IN SERVICE behind it,
+//! so the block is part of the description of exactly those targets — the ones a load balancer
+//! is checking and may route to — carrying the state, the reason code and the description of
+//! "no override" where nothing overrides the target, so a client can tell "no override" from
+//! "not reported"; and it is ABSENT from the description of a target no load balancer uses and
+//! of one that is draining, which have no traffic to override.
 //!
 //! RULE 2: `DescribeTargetHealthInput$Include` is "used to include anomaly detection
 //! information", whose values are `AnomalyDetection` and `All`
@@ -144,13 +146,15 @@ enum Standing {
 }
 
 /// One row of the override table: the case, the group's target type, the target id, where
-/// the target stands and the health state it is then reported under.
+/// the target stands, the health state it is then reported under, and whether its description
+/// carries the override block at all.
 struct OverrideRow {
     case: &'static str,
     target_type: &'static str,
     id: String,
     standing: Standing,
     state: &'static str,
+    in_service: bool,
 }
 
 /// Register `id` with the group at `arn`, which must be accepted.
@@ -193,6 +197,7 @@ async fn every_reported_target_carries_the_override_in_effect_on_it() {
             id: lambda_target.clone(),
             standing: Standing::InAnUnattachedGroup,
             state: "unused",
+            in_service: false,
         },
         OverrideRow {
             case: "a lambda target of a forwarded group whose health checks are off",
@@ -202,6 +207,7 @@ async fn every_reported_target_carries_the_override_in_effect_on_it() {
             // A `lambda` target group carries health checking off unless a caller asks for
             // it, so its registration's health is the one a group with no checks reports.
             state: "unavailable",
+            in_service: true,
         },
         OverrideRow {
             case: "an address target of a group a listener forwards to",
@@ -209,6 +215,7 @@ async fn every_reported_target_carries_the_override_in_effect_on_it() {
             id: "10.0.0.7".to_string(),
             standing: Standing::InAForwardedGroup,
             state: "initial",
+            in_service: true,
         },
         OverrideRow {
             case: "an address target that is draining",
@@ -216,6 +223,7 @@ async fn every_reported_target_carries_the_override_in_effect_on_it() {
             id: "10.0.0.8".to_string(),
             standing: Standing::Draining,
             state: "draining",
+            in_service: false,
         },
         OverrideRow {
             case: "an instance target the group holds no registration of",
@@ -223,6 +231,7 @@ async fn every_reported_target_carries_the_override_in_effect_on_it() {
             id: "i-0123456789abcdef0".to_string(),
             standing: Standing::NeverRegistered,
             state: "unused",
+            in_service: false,
         },
     ];
 
@@ -261,10 +270,14 @@ async fn every_reported_target_carries_the_override_in_effect_on_it() {
                 described[0].state.as_deref(),
                 described[0].administrative_override.clone()
             ),
-            (Some(row.state), no_override()),
-            "case {:?}: expected the state {:?} under no administrative override, got {:?}",
+            (
+                Some(row.state),
+                row.in_service.then(no_override).flatten()
+            ),
+            "case {:?}: expected the state {:?} with the override block {}, got {:?}",
             row.case,
             row.state,
+            if row.in_service { "present" } else { "absent" },
             described[0]
         );
     }
@@ -343,12 +356,18 @@ async fn the_anomaly_detection_block_is_reported_exactly_where_the_include_optio
                  {position}, got {description:?}",
                 row.case
             );
-            // The override is no optional block: it is reported whatever the options say.
+            // The override is no optional block: whether it is reported follows the target's
+            // own standing — in service behind the load balancer, or not — and never the
+            // options the request named. The registered target is in service and the one the
+            // group holds no registration of is not.
+            let in_service = description.state.as_deref() != Some("unused");
             assert_eq!(
                 description.administrative_override.clone(),
-                no_override(),
-                "case {:?}: expected the override on description {position}, got {description:?}",
-                row.case
+                in_service.then(no_override).flatten(),
+                "case {:?}: expected the override block {} on description {position}, got \
+                 {description:?}",
+                row.case,
+                if in_service { "present" } else { "absent" }
             );
         }
     }

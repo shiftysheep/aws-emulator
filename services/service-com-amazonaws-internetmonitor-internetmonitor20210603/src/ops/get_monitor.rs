@@ -258,6 +258,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 monitor.internet_measurements_log_delivery.clone(),
             ),
             traffic_percentage_to_monitor: monitor.traffic_percentage_to_monitor,
+            // The health-event configuration is reported member by member, exactly as the
+            // call that stored it carried it: a threshold the configuration holds no value
+            // for stays absent rather than being reported as a threshold of zero percent.
             health_events_config: monitor.health_events_config.clone(),
         })
     }

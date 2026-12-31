@@ -14,16 +14,16 @@
 //!   private zone reports none either;
 //! * public DNS fallback retries a name the zone does not answer against public DNS and is
 //!   "supported only for private hosted zones"
-//!   (`CreateHostedZone$EnablePublicDNSFallback`), so a PRIVATE zone whose create asked for
-//!   it reports its status and a public one, or a private one nothing configured it on, has
-//!   none;
+//!   (`CreateHostedZone$EnablePublicDNSFallback`), so every PRIVATE zone reports the status
+//!   it is in — on where its create asked for the feature, off where nothing has — and a
+//!   public one has none;
 //! * Change History is a PUBLIC zone's feature, whose status is the one the zone's TIER
 //!   decides, and a private zone reports it only while its tier includes it;
 //! * the Change Guardrails check what a change does to the delegation a PUBLIC zone
 //!   publishes, so every public zone reports one entry per published guardrail, while a
 //!   private zone — answered only inside its own VPCs — reports an entry for each guardrail
-//!   it has turned on and none for the delegation-authority check, which "applies only to
-//!   public hosted zones" (`ChangeGuardrail$Name`).
+//!   it has turned on or Route 53 manages for it, and none for the delegation-authority
+//!   check, which "applies only to public hosted zones" (`ChangeGuardrail$Name`).
 //!
 //! The statuses themselves are the zone's own state: the guardrails Route 53 turns on for a
 //! new zone of that kind, the list the create asks for applied over them, and the public-DNS
@@ -47,7 +47,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
     ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
-    HOSTED_ZONE_TIER_ADVANCED, PUBLIC_DNS_FALLBACK_ENABLED,
+    HOSTED_ZONE_TIER_ADVANCED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set, the set a new zone of each kind starts in, the request
@@ -105,12 +105,19 @@ impl Row {
         body
     }
 
-    /// The public-DNS fallback status every projection of this zone must report: the ON
-    /// status on a private zone whose create asked for the feature, and nothing on a public
-    /// zone or a private one nothing configured it on — a zone has a status of a feature once
-    /// something establishes one on it.
+    /// The public-DNS fallback status every projection of this zone must report: the status
+    /// a PRIVATE zone is in — the kind of zone the feature is supported for — on where the
+    /// create asked for it and off where it did not, and nothing at all on a public zone,
+    /// which has no status of the feature.
     fn expected_fallback(&self) -> Option<&'static str> {
-        (self.private && self.fallback).then_some(PUBLIC_DNS_FALLBACK_ENABLED)
+        if !self.private {
+            return None;
+        }
+        Some(if self.fallback {
+            PUBLIC_DNS_FALLBACK_ENABLED
+        } else {
+            PUBLIC_DNS_FALLBACK_DISABLED
+        })
     }
 
     /// The accelerated-recovery status every projection of this zone must report: the OFF

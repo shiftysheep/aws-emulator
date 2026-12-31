@@ -334,7 +334,16 @@ async fn a_reported_pattern_is_the_expression_the_whole_value_must_match() {
              not anchor at its ends",
             "POST",
             "/untagResource".to_string(),
-            Some(json!({ "resourceARN": "not a taggable arn!!", "tagKeys": ["Team"] })),
+            // A guardrail ARN of this plane whose identifier is outside the
+            // `guardrail/[a-z0-9]+` that type is spelled with: the resource TYPE is one this
+            // plane addresses, so the call is this service's (the segment is shared with
+            // `bedrock-data-automation`, which serves a target neither plane addresses —
+            // `src/service/data_automation_tagging.rs` states that rule), and the value still
+            // misses the expression.
+            Some(json!({
+                "resourceARN": "arn:aws:bedrock:us-east-1:000000000000:guardrail/NOT-LOWER-CASE",
+                "tagKeys": ["Team"],
+            })),
             // A member the service reads out of the body: the clause states the position
             // alone, so the request's own text is not reflected back (rule 2).
             None,

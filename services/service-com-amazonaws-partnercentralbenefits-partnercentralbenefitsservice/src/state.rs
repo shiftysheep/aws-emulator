@@ -327,10 +327,14 @@ pub const GRANTED_ALLOCATION_AMOUNT_MINOR: i64 = 25_000 * MINOR_UNITS_PER_UNIT;
 pub const ALLOCATION_EXPIRED_REASON: &str =
     "The allocation's term ended at its ExpiresAt and it is no longer usable.";
 
-/// The largest page either list operation builds, and the size applied when the request
-/// names no `MaxResults`. It is the maximum of the modelled `MaxResults` range
-/// (`range {min: 1, max: 100}`), which the centralized walk already refuses values
-/// outside of.
+/// The largest page a `@paginated` listing of this service builds, and the size applied
+/// when the request names no `MaxResults`.
+///
+/// ONE bound for every listing the service serves: `ListBenefits`,
+/// `ListBenefitApplications` and `ListBenefitAllocations` all reach it through
+/// [`page_size`], so how big a page may be cannot drift between them. It is the maximum of
+/// the modelled `MaxResults` range (`range {min: 1, max: 100}`), which the centralized walk
+/// already refuses values outside of.
 pub const MAX_PAGE_SIZE: i32 = 100;
 
 /// The most benefit applications this emulator holds in one catalog.
@@ -397,24 +401,37 @@ pub const MAX_FIELD_PATH_LEN: usize = 256;
 /// model lets a caller store on this resource.
 pub const MAX_DETAILS_VALUE_LEN: usize = 1000;
 
-/// The longest `AmendmentReason` this service stores, which is the modelled
-/// `AmendBenefitApplicationInput$AmendmentReason` `@length(max: 1000)`
+/// The longest `AmendmentReason` this service stores, in CHARACTERS — the unit
+/// [`length_clause`] counts every length this service enforces in, and the unit a
+/// `@length` on a string is counted in wherever the centralized walk enforces one.
+///
+/// It is the modelled `AmendBenefitApplicationInput$AmendmentReason` `@length(max: 1000)`
 /// (`smithy_query(query="operation",operation="AmendBenefitApplication")`). The
-/// amendment record below keeps the reason, so this is also the bound on the bytes one
-/// record holds for it.
+/// amendment record below keeps the reason, so this is also what bounds the reason one
+/// record holds. The member carries no ASCII `@pattern` beside that length, and a
+/// character costs at most four bytes in UTF-8, so one record holds at most four times
+/// this many bytes of reason: bounded whatever script the caller's reason is written in.
 pub const MAX_AMENDMENT_REASON_LEN: usize = 1000;
 
-/// The longest `ClientToken` this service stores, which is the modelled
-/// `@length(min: 1, max: 64)` this service's `ClientToken` carries wherever the model
-/// constrains it at all — `CreateBenefitApplication`, `UpdateBenefitApplication`,
-/// `CancelBenefitApplication` and `AmendBenefitApplication` (the patterns
-/// `^[a-zA-Z0-9-]{1,64}$` and `^[!-~]{1,64}$` say the same). The applied-write record
-/// keeps the token, so this bounds the bytes one record holds for it.
+/// The longest `ClientToken` this service stores, in CHARACTERS — the unit
+/// [`length_clause`] counts every length this service enforces in, and the unit a
+/// `@length` on a string is counted in wherever the centralized walk enforces one.
+///
+/// It is the modelled `@length(min: 1, max: 64)` this service's `ClientToken` carries
+/// wherever the model constrains it at all — `CreateBenefitApplication`,
+/// `UpdateBenefitApplication`, `CancelBenefitApplication` and `AmendBenefitApplication`
+/// (the patterns `^[a-zA-Z0-9-]{1,64}$` and `^[!-~]{1,64}$` say the same). The
+/// applied-write record keeps the token, so this is also what bounds the token one record
+/// holds.
 ///
 /// `RecallBenefitApplicationInput$ClientToken` is modelled as a bare `String`
 /// (`smithy_query(query="operation",operation="RecallBenefitApplication")`), so there the
 /// centralized walk refuses nothing and the handler applies this bound itself with
-/// [`length_clause`]; the token the store holds is bounded either way.
+/// [`length_clause`]; the token the store holds is bounded either way. Those patterns
+/// admit printable ASCII only, so on every operation that carries one a character IS a
+/// byte; the recall path carries neither pattern nor length, and a character costs at
+/// most four bytes in UTF-8, so a record written there holds at most four times this many
+/// bytes of token — bounded whatever script the caller's token is written in.
 pub const MAX_CLIENT_TOKEN_LEN: usize = 64;
 
 /// The shortest `ClientToken` this service accepts: the `min` half of the same modelled
@@ -497,8 +514,9 @@ pub const IDEMPOTENT_PARAMETER_MISMATCH: &str = "The request uses the same clien
 /// [`MAX_AMENDMENT_REASON_LEN`], [`MAX_CLIENT_TOKEN_LEN`] and
 /// [`REQUEST_FINGERPRINT_LEN`] — each enforced, or fixed, before the record is written —
 /// one application's write record holds at most 20 x (64-character token + 64-byte
-/// fingerprint + 1000-character reason + 20 x 256-character path) of caller text:
-/// bounded, like every other part of this store.
+/// fingerprint + 1000-character reason + 20 x 256-character path) of caller text —
+/// at most four bytes per character in UTF-8, since the lengths above are counted in
+/// characters: bounded, like every other part of this store.
 pub const MAX_APPLIED_WRITE_HISTORY: usize = 20;
 
 /// The most members a stored `BenefitApplicationDetails` document may hold, counted over
@@ -1184,7 +1202,10 @@ pub struct AppliedWrite {
 /// WHICH request, the fingerprint says whether this is that same request.
 #[derive(Debug, Clone)]
 pub struct SpentToken {
-    /// The request's `ClientToken`, at most [`MAX_CLIENT_TOKEN_LEN`] bytes.
+    /// The request's `ClientToken`, at most [`MAX_CLIENT_TOKEN_LEN`] characters — the
+    /// unit that bound, like every length this service enforces, is counted in. The one
+    /// write path that fills this record supplies the token through a member the model
+    /// gives no ASCII `@pattern`, so a character here can cost up to four bytes in UTF-8.
     pub client_token: String,
     /// The fingerprint of the request it was spent on ([`request_fingerprint`]).
     pub request_fingerprint: String,

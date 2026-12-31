@@ -11,6 +11,10 @@
 //! [`crate::state::JobEntry::from_create_input`], so every read reports the same
 //! projection.
 //!
+//! A job definition RUNS AS the `Role` it names, so creating one HANDS Glue that role: the
+//! caller has to hold `iam:PassRole` for it, and one that does not is refused
+//! `AccessDeniedException` with nothing stored ([`crate::state::pass_role`]).
+//!
 //! The name is this create's idempotency identifier, so a repeat create that submits the
 //! stored job definition is a RETRY: it is answered with the stored name and writes
 //! nothing ([`crate::state::JobEntry::matches_create_input`] decides that), and only a
@@ -203,9 +207,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `CreateJobError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#CreateJob")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#CreateJob",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum CreateJobErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     AlreadyExistsException(AlreadyExistsException),
     ConcurrentModificationException(ConcurrentModificationException),
     IdempotentParameterMismatchException(IdempotentParameterMismatchException),
@@ -307,6 +315,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::messages::job_definition_member_null_or_empty("Role"),
                     ),
                     from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // A job definition RUNS AS the role it names, so writing one hands Glue that role —
+        // the IAM action `iam:PassRole` on the ROLE, which AWS separates from the permission
+        // to create the job: a caller that may create a job but holds no `iam:PassRole` for
+        // the role it names is refused and nothing is stored
+        // (`crate::state::pass_role`). Decided before the rest of the definition is judged
+        // and before the store is read, so a refused create tells an unauthorized caller
+        // nothing about what the account holds.
+        if let Some(message) = crate::state::pass_role_refusal(&*self.engine, ctx, &input.role) {
+            return Err(CreateJobErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
                 },
             )
             .into());

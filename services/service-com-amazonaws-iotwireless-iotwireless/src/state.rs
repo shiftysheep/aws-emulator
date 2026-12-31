@@ -345,13 +345,15 @@ pub fn page_of<'a, T: 'a, V>(
     (page.into_iter().map(|(_, value)| value).collect(), next_token)
 }
 
-/// The `NextToken` a read reports for the page it has just served: `next_token` when a
-/// further page follows it, and the EMPTY string when none does.
+/// The `NextToken` the downlink-queue read reports for the page it has just served:
+/// `next_token` when a further page follows it, and the EMPTY string when none does.
 ///
-/// A token member reported as empty is the recorded wire of the reads that pass through
-/// here: the member is on every answer that served a page, and its empty value is what says
-/// there is nothing after it, rather than the member being dropped. A read that served NO
-/// entry at all reports no token, because no page was served to continue from.
+/// This is the queue read's OWN wire, not this service's pagination rule: every other
+/// paginated list reports [`page_of`]'s token as it stands, so the member is absent on a
+/// terminal page — the modelled meaning of an optional output token. The queue read's
+/// recorded answers carry the member on every page that served a message, its empty value
+/// standing for "nothing after this one", so it keeps that form; a read that served NO
+/// message at all reports no token, because no page was served to continue from.
 ///
 /// `served` is how many entries the page carries and `next_token` is [`page_of`]'s resume
 /// token, so the pair is read straight off what the page read answered.

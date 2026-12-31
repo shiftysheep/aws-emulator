@@ -336,9 +336,17 @@ fn launch_template_data_of(
             .metadata_options
             .map(|options| LaunchTemplateInstanceMetadataOptions {
                 // "The state of the metadata option changes"
-                // (`LaunchTemplateInstanceMetadataOptions$State`): the state the INSTANCE's
-                // own options are in, which is what this data was read from.
-                state: options.state,
+                // (`LaunchTemplateInstanceMetadataOptions$State`) is NOT a launch parameter: it
+                // is the state an APPLY of those options to a running instance is in, and the
+                // request shape a launch template is written from carries no member for it
+                // (`RequestLaunchTemplateData$MetadataOptions` targets
+                // `LaunchTemplateInstanceMetadataOptionsRequest`). This operation answers "the
+                // configuration data of the specified instance … you can use this data to create
+                // a launch template" (`GetLaunchTemplateData`), so a client that hands the data
+                // back to `CreateLaunchTemplate` must not be refused for a member it never set —
+                // which is why the stored versions report none either
+                // (`crate::ops::create_launch_template_version`).
+                state: None,
                 http_tokens: options.http_tokens,
                 http_put_response_hop_limit: options.http_put_response_hop_limit,
                 http_endpoint: options.http_endpoint,

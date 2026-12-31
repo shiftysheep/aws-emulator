@@ -10,6 +10,15 @@
 //!
 //! What this handler decides, in order, and what each decision is made from:
 //!
+//! * the request itself. Every modelled constraint on it is refused before the
+//!   handler runs, and so is the one the walk cannot reach (the count of
+//!   attested quantities, declared at a member of a union — [`shape_refusal`]);
+//!   what is left that the REQUEST alone decides — whether
+//!   each monetary value it states is one money can be computed on — is the
+//!   first thing the handler decides, so a malformed submission is never
+//!   answered as a contract, summary or investment that does not exist. What the
+//!   submission's numbers mean TOGETHER is a rule about the investment's own
+//!   terms and is decided with them, below.
 //! * the contract. An ARN outside the caller's account is refused before any
 //!   existence lookup (the account boundary every ARN-addressed operation of
 //!   this service draws, [`crate::state::is_caller_account_arn`]); an ARN of
@@ -205,6 +214,80 @@ const ATTESTATION_DETAILS_FIELD: &str = "attestationDetails";
 /// The member a refusal about the attested investment names.
 const INVESTMENT_ID_FIELD: &str = "investmentId";
 
+/// The member path a refusal of the attested quantities names: the union member
+/// the list arrives on, inside the details member that carries it.
+const ATTESTATION_QUANTITIES_FIELD: &str =
+    "attestationDetails.attestationValue.attestationQuantities";
+
+/// The member path a refusal of the attested AMOUNT's decimal names — the other
+/// form of the same union member.
+const ATTESTED_AMOUNT_FIELD: &str =
+    "attestationDetails.attestationValue.attestationAmount.currencyAmount";
+
+/// The member path the distribution list arrives on, which a refusal of one
+/// entry's own members is named inside.
+const INVESTMENT_DISTRIBUTIONS_FIELD: &str = "attestationDetails.investmentDistributions";
+
+/// The expression a monetary amount of this service is modelled with:
+/// `com.amazonaws.billing#CurrencyAmount`'s `@pattern`, per
+/// `smithy_query(query="shape",shape="Amount")`, member `currencyAmount` ("the
+/// amount as a decimal string").
+const CURRENCY_AMOUNT_PATTERN: &str = "^[0-9]+(.[0-9]+)$";
+
+/// The expression an attested quantity's volume is modelled with:
+/// `AttestationQuantity$attestationVolume`'s `@pattern`, per
+/// `smithy_query(query="shape",shape="AttestationQuantity")` ("the number of
+/// units being attested, expressed as a decimal string to preserve precision").
+const ATTESTATION_VOLUME_PATTERN: &str = r"^[0-9]+(\.[0-9]+)?$";
+
+/// How many quantities one attestation may claim: `@length(max: 50)` on
+/// `com.amazonaws.billing#AttestationQuantities` ("the list contains at most 50
+/// quantities").
+///
+/// Restated here because the bound is declared on a member of the
+/// `AttestationValue` UNION, and codegen emits a union member's schema without
+/// the constraints of the shape it targets — so the request walk in front of
+/// this operation never sees it and cannot refuse it.
+const MAX_ATTESTATION_QUANTITIES: usize = 50;
+
+/// The rule about this submission's own SHAPE that the modelled-constraint walk
+/// cannot state: `AttestationQuantities` is `@length(max: 50)` at a member of
+/// the `AttestationValue` UNION, and codegen emits a union member's schema
+/// WITHOUT the constraints of the shape it targets, so the walk in front of this
+/// operation never sees that bound.
+///
+/// A function of the input alone, so the request-validation layer decides it
+/// beside the modelled constraints and ahead of every gate that asks something
+/// about the caller or the store — the ordering every request-shape rule of this
+/// service follows. The violation is stated rather than worded, and handed to
+/// the renderer every other constraint refusal of this service goes through
+/// ([`crate::service::constraint_exception`]), so one member outside one bound
+/// reads alike whether the walk or this rule found it. Every other constraint of
+/// this input — the ARN and identifier patterns, the bounds and patterns of the
+/// attested amount, of each quantity and of each distribution entry, and the
+/// distribution count — is declared at a STRUCTURE member, which the walk
+/// reaches and refuses itself.
+pub fn shape_refusal(
+    input: &CreateContractualInvestmentAttestationInput,
+) -> Option<ValidationException> {
+    let AttestationValue::attestationQuantities(quantities) =
+        &input.attestation_details.attestation_value
+    else {
+        return None;
+    };
+    if quantities.len() <= MAX_ATTESTATION_QUANTITIES {
+        return None;
+    }
+    crate::service::constraint_exception(&[::smithy_server_runtime::Violation {
+        path: ATTESTATION_QUANTITIES_FIELD.to_string(),
+        kind: ::smithy_server_runtime::ViolationKind::MaxLength(MAX_ATTESTATION_QUANTITIES as i64),
+        // No refusal of this service echoes the submitted value back; see
+        // `crate::service`, which renders them.
+        value: None,
+        sensitive: false,
+    }])
+}
+
 /// The `CreateContractualInvestmentAttestation` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -241,11 +324,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Every modeled constraint (the ARN and identifier patterns, the
-        // `clientToken` pattern and length, the list bounds) is refused by the
-        // request boundary before this runs, so reaching here means the input
-        // satisfies all of them.
+        // Every modeled constraint of this input is refused by the request
+        // boundary before this runs — the ARN and identifier patterns, the
+        // `clientToken` pattern and length, the list bounds the walk reaches and
+        // the one it cannot ([`shape_refusal`]) — so reaching here means the
+        // request's shape is one the model admits.
         //
+        // What is left to decide about the FORM of the request is decided next,
+        // before anything the request names is resolved: a value this service
+        // cannot compute money on is a defect of the submission whatever
+        // contract, summary or investment the identifiers name, so the caller is
+        // told its amount is unreadable rather than that the contract does not
+        // exist. What the submission's numbers mean TOGETHER is not decided here
+        // but below, where the terms they are weighed against are read.
+        unreadable_submitted_amount(&input.attestation_details)?;
+
         // ONE instant for the whole call: the same `now` decides whether the
         // attestation window is open and dates the submission.
         let now = std::time::SystemTime::now();
@@ -744,6 +837,110 @@ fn readable_amount(
             ),
         )
     })
+}
+
+/// Refuse a submission carrying a monetary value this service cannot compute
+/// money on, wherever in the submission it sits: the attested amount, the volume
+/// of any attested quantity, or the amount of any distribution.
+///
+/// Whether a decimal string states a value at all is a rule about the FORM of
+/// the request, not about the investment it is submitted against, so it is
+/// decided before the contract, the summary or the investment is resolved — the
+/// ordering every request-shape rule of this service follows. What the
+/// submission's numbers mean TOGETHER is not: the value a distribution has to
+/// add up to is the one the investment's recorded terms work out, so the sum is
+/// weighed below, where those terms are read, and a submission whose parts
+/// disagree is answered about the investment it names before it is answered
+/// about its own arithmetic.
+///
+/// Each value is stated as the clause its own MEMBER earns — the expression that
+/// member is modelled with, at the member's own path, rendered by the one
+/// renderer every constraint refusal of this service goes through
+/// ([`crate::service::constraint_exception`]) — so a decimal this service cannot
+/// read reads exactly as the same member's refusal does when the request walk
+/// finds it, and a submission that gets two of them wrong is answered as the two
+/// validation errors it is. The paths are the walk's own
+/// ([`::service_common::validation::element_member_path`]), so one member is
+/// named one way whichever layer named it.
+fn unreadable_submitted_amount(
+    details: &AttestationDetails,
+) -> Result<(), CreateContractualInvestmentAttestationError> {
+    let mut violations: Vec<::smithy_server_runtime::Violation> = Vec::new();
+    match &details.attestation_value {
+        AttestationValue::attestationAmount(amount) => {
+            if unreadable(&amount.currency_amount) {
+                violations.push(amount_pattern_violation(
+                    ATTESTED_AMOUNT_FIELD.to_string(),
+                    CURRENCY_AMOUNT_PATTERN,
+                ));
+            }
+        }
+        AttestationValue::attestationQuantities(quantities) => {
+            for (position, quantity) in quantities.iter().enumerate() {
+                if unreadable(&quantity.attestation_volume) {
+                    violations.push(amount_pattern_violation(
+                        ::service_common::validation::element_member_path(
+                            ATTESTATION_QUANTITIES_FIELD,
+                            position,
+                            "attestationVolume",
+                        ),
+                        ATTESTATION_VOLUME_PATTERN,
+                    ));
+                }
+            }
+        }
+    }
+    for (position, distribution) in details
+        .investment_distributions
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+    {
+        if unreadable(&distribution.investment_amount.currency_amount) {
+            violations.push(amount_pattern_violation(
+                format!(
+                    "{}.currencyAmount",
+                    ::service_common::validation::element_member_path(
+                        INVESTMENT_DISTRIBUTIONS_FIELD,
+                        position,
+                        "investmentAmount",
+                    )
+                ),
+                CURRENCY_AMOUNT_PATTERN,
+            ));
+        }
+    }
+    match crate::service::constraint_exception(&violations) {
+        None => Ok(()),
+        Some(exception) => Err(
+            CreateContractualInvestmentAttestationErrorModeled::ValidationException(exception)
+                .into(),
+        ),
+    }
+}
+
+/// Whether `text` states no value this service can compute money on — one with
+/// no digits, one finer than a minor unit, or one too large for the scale (see
+/// [`crate::state::amount_minor`], the reader the computations below read every
+/// amount with).
+fn unreadable(text: &str) -> bool {
+    crate::state::amount_minor(text).is_none()
+}
+
+/// The violation [`unreadable_submitted_amount`] states for the member at
+/// `path`: the decimal form `pattern` describes, which a value money cannot be
+/// computed on does not take.
+///
+/// The submitted value is not echoed — no refusal of this service echoes one;
+/// see `crate::service`, which renders them.
+fn amount_pattern_violation(path: String, pattern: &str) -> ::smithy_server_runtime::Violation {
+    ::smithy_server_runtime::Violation {
+        path,
+        kind: ::smithy_server_runtime::ViolationKind::Pattern(pattern.to_string()),
+        value: None,
+        sensitive: false,
+    }
 }
 
 /// The modeled 409 `ConflictException` for a submission that does not fit under

@@ -190,8 +190,15 @@ async fn run<Eng: Send + Sync + 'static>(
         return;
     };
     let outcome = invoke(callback, task).await;
-    let mut guard = state.lock();
-    record_outcome(&mut guard, task, started_event_id, outcome, now());
+    {
+        let mut guard = state.lock();
+        record_outcome(&mut guard, task, started_event_id, outcome, now());
+    }
+    // The store's guard is given back with the block above — a lock over state shared
+    // between requests must not be held across an await — and the state change this task
+    // recorded is announced here: no later call of this account can be relied on to make
+    // the announcement, since this task outlives the request that started it.
+    super::publish_execution_state_changes_through(callback, &**engine).await;
 }
 
 /// Record the `LambdaFunctionStarted` event of `task` and answer its `eventId`.

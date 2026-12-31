@@ -193,7 +193,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(MAX_PAGE_SIZE as usize)
             .clamp(1, MAX_PAGE_SIZE as usize);
 
-        let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
         // A run this workflow's actions began owes its job's script ONE execution, which the
         // service owed it the instant the run began — so it is performed here, with no store
@@ -218,6 +217,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // later call.
         let action_jobs = {
             let mut store = state.lock();
+            // ONE instant, read WHERE THE STORE IS HELD: taking the guard waits for every
+            // other call of this service, so an instant read before the acquisition describes
+            // a store this call has not reached yet.
+            let now = ::std::time::SystemTime::now();
             store.settle_due_event_batches(&region, &input.name, now);
             // A CONDITIONAL trigger of this workflow fires inside a run of it the instant that
             // run's own job runs satisfy its predicate, and the run that gate's actions begin
@@ -230,6 +233,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         crate::state::perform_owed_job_runs(&*self.engine, ctx, &region, &action_jobs).await;
         let mut store = state.lock();
+        // The owed executions above were awaited and this guard was waited for, so the clock
+        // has moved on since the first pass: the instant this listing materialises the
+        // workflow's lifecycle at is read again HERE, where the history itself is read,
+        // exactly as the batch read of several workflows reads it again
+        // ([`crate::ops::batch_get_workflows`]).
+        let now = ::std::time::SystemTime::now();
         // The positions this listing's tokens are issued against, taken off the store before
         // the records this read reports are borrowed from it (a clone of `PageTokens` shares
         // those positions, which is what it is `Clone` for).

@@ -7,8 +7,10 @@
 //! classified once for the three operations — a dataset of the put's own type that is
 //! marked in use is `ResourceInUseException` (409) with the sentence naming the submitted
 //! ARN ([`super::dataset_in_use_message`]), and every input fault is
-//! `InvalidInputException` (400) with the pass's own message, stated against the member the
-//! submitting record carries it in. A record that fits answers 200 and is stored.
+//! `InvalidInputException` (400) with the pass's own message, stated against the record
+//! whose `properties` could not be read — or, for a record carrying no `properties` map at
+//! all, with the record-level sentence of the operation that carried it. A record that fits
+//! answers 200 and is stored.
 //!
 //! The suite drives the three puts through the production router, so what it asserts is
 //! what a client sees: the status, the `x-amzn-errortype` and the whole `message`. The
@@ -195,6 +197,12 @@ fn dataset_arn(partition: &str, region: &str, account: &str, group: &str, segmen
     format!("arn:{partition}:personalize:{region}:{account}:dataset/{group}/{segment}")
 }
 
+/// A `properties` map that is a JSON object and names no column of any seeded schema, so a
+/// record carrying it reaches the question the row is about instead of being refused for
+/// its own metadata (every metadata record must carry a map:
+/// [`super::MetadataKind::missing_properties_message`]).
+const ORDINARY_PROPERTIES: &str = r#"{"numberOfRatings":"12"}"#;
+
 fn assert_refused(case: &str, reply: &Reply, status: u16, error_type: &str, message: &str) {
     assert_eq!(
         reply.status, status,
@@ -238,7 +246,10 @@ async fn every_metadata_put_states_an_in_use_dataset_with_the_same_sentence() {
             let expected = format!("The dataset with the ARN {arn} is in use.");
             let case = format!("{} into the in-use dataset {arn:?}", put.route);
             let reply = emulator
-                .post(put.route, &put.body(&arn, "record-1", None))
+                .post(
+                    put.route,
+                    &put.body(&arn, "record-1", Some(ORDINARY_PROPERTIES)),
+                )
                 .await;
             assert_refused(&case, &reply, 409, "ResourceInUseException", &expected);
             assert_eq!(
@@ -261,22 +272,29 @@ enum Properties {
     NotAnObject(&'static str),
     /// Not JSON at all, refused against that same member.
     Malformed(&'static str),
+    /// No `properties` member at all, refused with the record-level sentence of the
+    /// operation that carried the record.
+    Absent,
 }
 
 /// RULE, the other half: every input fault of the shared pass is `InvalidInputException`
 /// (400) with the pass's own message — the field-level refusal of `datasetArn` for an ARN
-/// that resolves to no dataset, and the member a record carries its `properties` in for a
-/// payload that is not a JSON object — while a record that fits answers 200 and is stored.
+/// that resolves to no dataset, and one of the operation's own three record sentences for a
+/// record whose `properties` are missing, are not JSON, or are JSON that is not an object —
+/// while a record that fits answers 200 and is stored.
 #[tokio::test]
 async fn every_metadata_put_states_the_input_faults_of_the_shared_pass_alike() {
-    let payloads: [Properties; 7] = [
+    let payloads: [Properties; 10] = [
         Properties::Object(r#"{"numberOfRatings":"12"}"#),
         Properties::Object("{}"),
         Properties::NotAnObject(r#"["numberOfRatings"]"#),
         Properties::NotAnObject(r#""12""#),
         Properties::NotAnObject("12"),
         Properties::NotAnObject("null"),
+        Properties::NotAnObject("true"),
         Properties::Malformed("not json at all"),
+        Properties::Malformed(r#"{"numberOfRatings":}"#),
+        Properties::Absent,
     ];
     let emulator = Emulator::new();
 
@@ -292,7 +310,10 @@ async fn every_metadata_put_states_the_input_faults_of_the_shared_pass_alike() {
         );
         let case = format!("{} into an unregistered dataset", put.route);
         let reply = emulator
-            .post(put.route, &put.body(&absent, "record-1", None))
+            .post(
+                put.route,
+                &put.body(&absent, "record-1", Some(ORDINARY_PROPERTIES)),
+            )
             .await;
         assert_refused(
             &case,
@@ -332,8 +353,8 @@ async fn every_metadata_put_states_the_input_faults_of_the_shared_pass_alike() {
                 Properties::NotAnObject(properties) => {
                     let case = format!("{} carrying the properties {properties}", put.route);
                     let expected = format!(
-                        "{}.properties must be a JSON object of key-value pairs",
-                        put.record_shape
+                        "Invalid JSON object for {} properties.",
+                        put.record_shape.to_ascii_lowercase()
                     );
                     let reply = emulator
                         .post(put.route, &put.body(&ready, &id, Some(properties)))
@@ -345,30 +366,35 @@ async fn every_metadata_put_states_the_input_faults_of_the_shared_pass_alike() {
                         emulator.stored_ids(&ready, put.kind)
                     );
                 }
-                // A payload that is not JSON is stated against the same member, with the
-                // parser's own account of what is wrong after it.
+                // Text that is not JSON at all is a DIFFERENT fault from JSON that is not an
+                // object: one could not be read, the other was read and is not a map, and the
+                // sentences say so. Neither carries the parser's account of where the text
+                // stopped being JSON.
                 Properties::Malformed(properties) => {
                     let case = format!("{} carrying the properties {properties}", put.route);
-                    let expected =
-                        format!("{}.properties is not valid JSON: ", put.record_shape);
+                    let expected = format!(
+                        "Invalid JSON for {} properties.",
+                        put.record_shape.to_ascii_lowercase()
+                    );
                     let reply = emulator
                         .post(put.route, &put.body(&ready, &id, Some(properties)))
                         .await;
-                    assert_eq!(
-                        reply.status, 400,
-                        "case {case:?}: expected HTTP 400, got {} / {:?} {:?}",
-                        reply.status, reply.error_type, reply.body
-                    );
-                    assert_eq!(
-                        reply.error_type, "InvalidInputException",
-                        "case {case:?}: expected the error type InvalidInputException, got {:?}",
-                        reply.error_type
-                    );
+                    assert_refused(&case, &reply, 400, "InvalidInputException", &expected);
                     assert!(
-                        reply.message().starts_with(&expected),
-                        "case {case:?}: expected a message opening {expected:?}, got {:?}",
-                        reply.message()
+                        !emulator.stored_ids(&ready, put.kind).contains(&id),
+                        "case {case:?}: a refused put must store nothing, got {:?}",
+                        emulator.stored_ids(&ready, put.kind)
                     );
+                }
+                // A record carrying no map at all is not a record this put can ingest, so
+                // it is refused with its operation's own record-level sentence rather than
+                // against the member path.
+                Properties::Absent => {
+                    let case = format!("{} carrying no properties member", put.route);
+                    let expected =
+                        format!("{} properties needs to be specified.", put.record_shape);
+                    let reply = emulator.post(put.route, &put.body(&ready, &id, None)).await;
+                    assert_refused(&case, &reply, 400, "InvalidInputException", &expected);
                     assert!(
                         !emulator.stored_ids(&ready, put.kind).contains(&id),
                         "case {case:?}: a refused put must store nothing, got {:?}",

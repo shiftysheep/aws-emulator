@@ -102,12 +102,16 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Both Directory Service planes over ONE shared engine, as the production router mounts
 /// them.
-struct Emulator {
+///
+/// `pub(crate)` so the sibling suite that needs this crate's two planes and nothing else
+/// (`crate::data_access_switch_cycle`) addresses them the one way rather than standing up a
+/// second harness.
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These cases exercise handler behaviour, not request signing.
@@ -164,13 +168,13 @@ impl Emulator {
     }
 
     /// One control-plane call: its status and its parsed body.
-    async fn ds_call(&self, operation: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn ds_call(&self, operation: &str, body: Value) -> (u16, Value) {
         self.dispatch(DS, "/", Some(format!("{DS_TARGET_PREFIX}.{operation}")), body)
             .await
     }
 
     /// One control-plane call that must succeed.
-    async fn ds(&self, operation: &str, body: Value, case: &str) -> Value {
+    pub(crate) async fn ds(&self, operation: &str, body: Value, case: &str) -> Value {
         let (status, parsed) = self.ds_call(operation, body).await;
         assert_eq!(
             status, 200,
@@ -180,7 +184,7 @@ impl Emulator {
     }
 
     /// One data-plane call: its status and its parsed body.
-    async fn data_call(&self, route: &str, directory_id: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn data_call(&self, route: &str, directory_id: &str, body: Value) -> (u16, Value) {
         self.dispatch(
             DS_DATA,
             &format!("{route}?DirectoryId={directory_id}"),
@@ -201,7 +205,7 @@ impl Emulator {
     }
 
     /// The `Stage` the control plane reports for `directory_id`.
-    async fn stage(&self, directory_id: &str, case: &str) -> String {
+    pub(crate) async fn stage(&self, directory_id: &str, case: &str) -> String {
         let answer = self
             .ds(
                 "DescribeDirectories",
@@ -216,7 +220,7 @@ impl Emulator {
     }
 
     /// The `DataAccessStatus` the control plane reports for `directory_id`.
-    async fn data_access(&self, directory_id: &str, case: &str) -> String {
+    pub(crate) async fn data_access(&self, directory_id: &str, case: &str) -> String {
         let answer = self
             .ds(
                 "DescribeDirectoryDataAccess",
@@ -310,7 +314,12 @@ impl Emulator {
 /// Poll `probe` until the value it answers satisfies `settled` — the CONDITION is what is
 /// waited for rather than a span of time, which is how a client's waiter drives a chain the
 /// clock owes.
-async fn poll_until<T, P, F>(case: &str, awaited: &str, probe: P, settled: impl Fn(&T) -> bool) -> T
+pub(crate) async fn poll_until<T, P, F>(
+    case: &str,
+    awaited: &str,
+    probe: P,
+    settled: impl Fn(&T) -> bool,
+) -> T
 where
     T: std::fmt::Debug,
     P: Fn() -> F,

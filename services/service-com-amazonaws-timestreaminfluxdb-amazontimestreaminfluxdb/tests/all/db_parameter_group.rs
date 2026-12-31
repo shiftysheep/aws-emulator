@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::db_instance_lifecycle::{call, call_in, ok, router, ACCOUNT, REGION};
+use crate::db_instance_lifecycle::{call, call_in, ok, router, ACCOUNT, NOT_FOUND_STATUS, REGION};
 
 /// Members that `CreateDbParameterGroupInput` and `CreateDbParameterGroupOutput` BOTH
 /// model, from `smithy_query(query="operation", operation="CreateDbParameterGroup")`. A
@@ -371,8 +371,8 @@ async fn getting_an_identifier_nothing_created_is_not_found() {
         )
         .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected HTTP 404, got {status} with {body}"
+            status, NOT_FOUND_STATUS,
+            "case {case:?}: expected HTTP {NOT_FOUND_STATUS}, got {status} with {body}"
         );
         assert!(
             body["__type"]

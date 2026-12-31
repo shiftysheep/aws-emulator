@@ -221,7 +221,7 @@ fn a_channels_resource_policy_decides_which_external_id_may_ingest() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a current-thread runtime");
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let rows: Vec<PolicyRow> = vec![
                 PolicyRow {
                     case: "one external id",
@@ -572,7 +572,7 @@ fn rewriting_or_detaching_the_policy_moves_the_external_id_requirement() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a current-thread runtime");
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             const REGION: &str = "us-west-2";
             const OTHER_REGION: &str = "us-east-1";
             let case = "the channel whose policy is rewritten";

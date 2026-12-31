@@ -85,7 +85,7 @@ const CONFIGURED_RULE_MODE: &str = state::ORGANIZATION_RULE_MODE_ANY_ALLOWED;
 /// `maxResults` range this service models (`range(min: 1, max: 100)`), so one
 /// request serves a whole listing and is the reference the paged walks are
 /// compared against.
-const WHOLE_LISTING: i32 = 100;
+pub(crate) const WHOLE_LISTING: i32 = 100;
 
 /// The page sizes every listing is walked at.
 const WALK_SIZES: [i32; 3] = [1, 2, 3];
@@ -254,7 +254,11 @@ fn comparable(item: &Value) -> Value {
 }
 
 /// The items one response reports, as the walk is compared on them.
-fn comparable_items(body: &Value, member_name: &str) -> Vec<Value> {
+///
+/// `pub(crate)` so the sibling suite about which cursors a walk REACHES
+/// ([`crate::page_cursor_reach`]) compares the items of two responses the same
+/// way.
+pub(crate) fn comparable_items(body: &Value, member_name: &str) -> Vec<Value> {
     items_of(body, member_name).iter().map(comparable).collect()
 }
 

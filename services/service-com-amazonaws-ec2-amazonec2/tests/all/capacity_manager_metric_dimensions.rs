@@ -939,11 +939,11 @@ async fn requests_outside_a_documented_rule_are_refused() {
         ),
         (
             // The dimension catalog is the model's own, enforced by the framework's
-            // constraint walk before any handler runs — like the two rows above, this pins
-            // what the service answers for a framework refusal today.
+            // constraint walk before any handler runs — answered under EC2's own code for a
+            // parameter carrying a value it cannot use.
             "a dimension outside the catalog",
             query(&["instance-colour"], &[RESERVATION_METRIC], &now),
-            "ValidationError",
+            "InvalidParameterValue",
             400,
         ),
         (
@@ -958,7 +958,7 @@ async fn requests_outside_a_documented_rule_are_refused() {
             // The metric catalog is the model's own too.
             "a metric outside the catalog",
             query(&["instance-type"], &["reservation-total-moons"], &now),
-            "ValidationError",
+            "InvalidParameterValue",
             400,
         ),
         (
@@ -1050,7 +1050,7 @@ async fn requests_outside_a_documented_rule_are_refused() {
             params.push(p("FilterBy.1.DimensionCondition.Comparison", "starts-with"));
             params.push(p("FilterBy.1.DimensionCondition.Value.1", "m5"));
             params
-        }, "ValidationError", 400),
+        }, "InvalidParameterValue", 400),
     ];
 
     for (case, params, code, expected_status) in table {

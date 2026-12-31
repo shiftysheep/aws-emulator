@@ -6,18 +6,17 @@
 //! THE RULE UNDER TEST: the admissible set a refusal's constraint clause ends with is the set as
 //! the SERVICE words it, which is a property of the service's sentence and not of the model. The
 //! member a single-item write and a keyed update name the report they want under is one this
-//! service checks itself, and its clause names the set
-//! `[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]` — the model's own declaration order with
-//! the updated-new value spelled ONE LETTER SHORT of the spelling
+//! service checks itself, and the clause that check states names the set
+//! `[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]` — the spellings
 //! `smithy_query(query="shape", shape="com.amazonaws.dynamodb#ReturnValue")` declares
-//! (`NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`). So the listed spelling is not an admissible
-//! value: `UPDATE_NEW` is refused by that very sentence, while `UPDATED_NEW`, which the sentence
-//! does not list, is served.
+//! (`NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`), read out with the value that reports nothing
+//! LAST rather than first. A value the set does not list — a declared spelling in another case, a
+//! prefix of one, one with a trailing space — is refused by that very sentence.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation carries the member (a
 //! single-item put, a single-item delete, a keyed update) and HOW the value sits outside the
-//! enum (the spelling the clause itself lists, a declared value in another case, a prefix of
-//! one, a declared value with trailing space, a value nothing like one).
+//! enum (a declared value in another case, a prefix of one, a declared value with trailing space,
+//! a value nothing like one).
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! doors use, from `crate::emulator`; the clause's FORM (the requirement alone, with neither the
@@ -35,7 +34,7 @@ const TABLE: &str = "ReturnValuesStatedSet";
 /// The clause this service's own check of the member states: the requirement alone, over the
 /// set that check names.
 const CLAUSE: &str = "Failed to satisfy constraint: Member must satisfy enum value set: \
-                      [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
+                      [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]";
 
 /// The operations that carry the member, each with a well-formed request for `TABLE` so the only
 /// thing a row can be refused for is the value it names the member with.
@@ -66,7 +65,7 @@ async fn a_value_outside_the_declared_enum_is_refused_over_the_set_the_service_s
     let expected = validation_envelope(&[CLAUSE.to_string()]);
 
     for (case, value) in [
-        ("the spelling the clause itself lists", "UPDATE_NEW"),
+        ("a declared value with one letter missing", "UPDATE_NEW"),
         ("a declared value in another case", "updated_new"),
         ("a prefix of a declared value", "UPDATED"),
         ("a declared value with trailing space", "ALL_NEW "),
@@ -89,15 +88,14 @@ async fn a_value_outside_the_declared_enum_is_refused_over_the_set_the_service_s
     }
 }
 
-/// RULE: the set the clause states is the sentence's own rendering and not the set the API
-/// accepts, so `UPDATED_NEW` — the spelling the clause leaves a letter out of — is served by the
-/// keyed update that admits all five declared values, and reports what that value asks for, as
-/// do the two a single-item write admits.
+/// RULE: the set the clause states names every spelling the enum declares, so each of them is
+/// SERVED by the keyed update that admits all five declared values, and reports what that value
+/// asks for, as do the two a single-item write admits.
 ///
 /// Each row gets an ITEM of its own, seeded with the same pre-image, so no row reads what another
 /// wrote and the report asserted is the one that row's own value asks for.
 #[tokio::test]
-async fn every_value_the_enum_declares_is_served_though_the_clause_spells_one_of_them_short() {
+async fn every_value_the_enum_declares_is_served_and_reports_what_it_asks_for() {
     let router = emulator();
     create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
 

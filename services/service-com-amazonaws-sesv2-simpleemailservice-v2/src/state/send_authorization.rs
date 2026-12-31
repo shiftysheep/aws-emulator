@@ -209,8 +209,34 @@ pub fn send_is_authorised(
     match identity_arn {
         Some(identity_arn) => nominated_identity_in(store, region, address, identity_arn)
             .is_some_and(|record| record.verified_for_sending),
-        None => store
-            .sending_identity_in(region, super::addr_spec(address))
-            .is_some_and(|record| store.verified_for_sending(record)),
+        None => account_can_send_from(store, region, address),
     }
+}
+
+/// Whether this account may send mail from `address` on the authority of its OWN
+/// identities, as the Region `region` holds them.
+///
+/// "You can only send email from verified email addresses or domains": the authority is
+/// the identity of the account that covers the mailbox the value names
+/// ([`ComAmazonawsSesv2SimpleemailserviceV2State::sending_identity_in`]) together with the
+/// verification that identity holds
+/// ([`ComAmazonawsSesv2SimpleemailserviceV2State::verified_for_sending`]) — so an address
+/// identity stands on its own completed verification, a verified domain identity
+/// authorises every mailbox in that domain and in its subdomains, an identity whose
+/// verification was only asked for authorises nothing yet, and a mailbox no identity of
+/// the account covers is not sendable at all. The value is read as the mailbox it names
+/// ([`super::addr_spec`]), so a value carrying a display name is weighed on the address
+/// inside it.
+///
+/// ONE reading of a verified sender, shared by every gate of this surface that asks
+/// whether the account may send from an address, so a send, a template and a certificate
+/// association cannot disagree about it.
+pub fn account_can_send_from(
+    store: &ComAmazonawsSesv2SimpleemailserviceV2State,
+    region: &str,
+    address: &str,
+) -> bool {
+    store
+        .sending_identity_in(region, super::addr_spec(address))
+        .is_some_and(|record| store.verified_for_sending(record))
 }

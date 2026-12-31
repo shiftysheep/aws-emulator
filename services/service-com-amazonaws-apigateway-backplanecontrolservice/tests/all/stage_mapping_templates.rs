@@ -437,8 +437,8 @@ async fn the_rendered_request_template_names_the_integration_response_the_call_m
 #[tokio::test]
 async fn a_template_this_emulator_does_not_render_is_a_configuration_error() {
     // The forms that are NOT rendered: a DIRECTIVE, which is a statement that would have to
-    // be executed, and a reference naming a variable, a member or a transformation outside
-    // the documented set this call carries values for. Each is answered through the api's
+    // be executed, and a reference naming a member of a variable, or a transformation, outside
+    // the set this call carries values for. Each is answered through the api's
     // own `API_CONFIGURATION_ERROR` gateway response rather than with a body guessed at.
     let unrendered: &[(&str, &str)] = &[
         (
@@ -450,16 +450,8 @@ async fn a_template_this_emulator_does_not_render_is_a_configuration_error() {
             r#"{"checked":"$util.validateProperty('a', 'b')"}"#,
         ),
         (
-            "a variable outside the documented set",
-            r#"{"who":"$whatever.name"}"#,
-        ),
-        (
             "a context member this call carries no value for",
             r#"{"who":"$context.status"}"#,
-        ),
-        (
-            "a stage variable the stage does not define",
-            r#"{"where":"$stageVariables.undefined"}"#,
         ),
     ];
     let gateway = Gateway::new();

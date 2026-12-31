@@ -11,7 +11,8 @@
 //! refusal is 400 `BadRequestException` naming the admitted set, and it is decided on the
 //! REQUEST — before any resource it names is resolved and before any event it carries is
 //! read; where the member is modelled as the enum itself, the boundary validator refuses
-//! the value first, against the same modelled set.
+//! the value first, against the same modelled set, and that refusal is the same modelled
+//! 400 stated as the service's constant sentence.
 //!
 //! Every case drives the real wire path through the harness in
 //! `registry_schema_lifecycle.rs`: a signed `restJson1` request through
@@ -20,7 +21,8 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_schemas_schemas::ops::types::TYPE_VALUES;
 use service_com_amazonaws_schemas_schemas::state::{
-    aws_managed_schemas, SchemaType, AWS_MANAGED_REGISTRY, JSON_SCHEMA_DRAFT4_URI,
+    aws_managed_schemas, SchemaType, AWS_MANAGED_REGISTRY, CODE_MALFORMED_REQUEST,
+    JSON_SCHEMA_DRAFT4_URI, MALFORMED_REQUEST_MESSAGE,
 };
 
 use crate::registry_schema_lifecycle::{
@@ -141,9 +143,10 @@ fn assert_refused(case: &str, value: &str, answer: &Answer) {
     );
 }
 
-/// Assert `answer` is the boundary validator's refusal of a `Type` modelled as the
-/// `Type` enum: the handler never runs, and the set the value failed against is the
-/// modelled one.
+/// Assert `answer` is the refusal of a `Type` modelled as the `Type` enum: the value is
+/// outside the modelled set, so the boundary validator refuses it before the handler runs
+/// — and that refusal is this service's one modelled 400, stated as a constant, because
+/// the model declares no other client-input error for the operation.
 fn assert_validation_refusal(case: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
@@ -152,22 +155,22 @@ fn assert_validation_refusal(case: &str, answer: &Answer) {
     );
     assert_eq!(
         answer.error_code(),
-        "ValidationException",
-        "case {case:?}: expected a ValidationException, got {:?}",
+        "BadRequestException",
+        "case {case:?}: expected the one 400 the model binds, got {:?}",
         answer.body
     );
-    let message = answer
-        .body
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    for modelled in TYPE_VALUES {
-        assert!(
-            message.contains(modelled),
-            "case {case:?}: the refusal must name the modelled value {modelled:?}, \
-             got {message:?}"
-        );
-    }
+    assert_eq!(
+        answer.str_at("Code"),
+        CODE_MALFORMED_REQUEST,
+        "case {case:?}: expected Code {CODE_MALFORMED_REQUEST}, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.str_at("Message"),
+        MALFORMED_REQUEST_MESSAGE,
+        "case {case:?}: expected the service's fixed sentence, got {:?}",
+        answer.body
+    );
 }
 
 /// The `Content` of an answer, parsed. `Content` is schema SOURCE — a string on the

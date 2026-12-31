@@ -163,11 +163,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let mut state = state.lock();
+        let mut guard = state.lock();
         // Reporting only: `settle` materialises transitions the clock had already
         // made due, which were owed whether or not this listing ran.
-        state.settle(::std::time::SystemTime::now());
-        let state = &*state;
+        guard.settle(::std::time::SystemTime::now());
+        let state = &*guard;
 
         // `NextToken` is the id the next page starts at, and ids sort in mint
         // order in the `BTreeMap`, so resuming is a range scan from that id. A
@@ -216,6 +216,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Absent on the last page: a token is handed out only when an input is
         // left over after this one.
         let next_token = remaining.next().map(|(id, _)| id.clone());
+        drop(guard);
+
+        // The MediaConnect router output connected to a router input is that service's to
+        // report, so it is read with this store's lock released, through the one place this
+        // crate reads it (`crate::state::router_connections`).
+        let inputs: Vec<Input> = inputs
+            .into_iter()
+            .map(|input| crate::state::with_connected_router_outputs(&*self.engine, input))
+            .collect();
 
         Ok(ListInputsOutput {
             inputs: Some(inputs),

@@ -99,10 +99,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-// The sentences this service refuses an unresolved resource with, shared with every
-// other operation that resolves the same launch.
-use crate::state::KIND_LAUNCH_PATH;
-
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -205,14 +201,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `IdempotencyToken` is `@idempotencyToken`: "a unique identifier that you
             // provide to ensure idempotency. If multiple requests differ only by the
             // idempotency token, the same response is returned for each repeated
-            // request", so a token already spent on a plan REPLAYS that plan rather
-            // than planning a second change. The replay keys on the TOKEN ALONE: this
-            // operation models no mismatch error for a token reused with different
-            // members.
-            if let Some(plan) =
-                state.replayed_provisioned_product_plan(&input.idempotency_token, now)
-            {
-                return Ok(plan_output(&state, plan));
+            // request", so a token already spent on THIS request REPLAYS the plan it made
+            // rather than planning a second change, while the same token spent on other
+            // parameters asks for a different plan and is refused as a bad parameter
+            // (`crate::state::TOKEN_PARAMETER_MISMATCH`).
+            //
+            // A provisioning parameter carries `UsePreviousValue` beside its key and value,
+            // so each one renders as all three: a request asking for the stored value and
+            // one passing a value are not the same request.
+            let parameters: Vec<(String, String)> = input
+                .provisioning_parameters
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|parameter| {
+                    (
+                        parameter.key.clone().unwrap_or_default(),
+                        format!(
+                            "{}|{}",
+                            parameter.value.as_deref().unwrap_or_default(),
+                            parameter.use_previous_value
+                        ),
+                    )
+                })
+                .collect();
+            let fingerprint = crate::state::request_fingerprint(&[
+                ("PlanName", &input.plan_name),
+                ("PlanType", &input.plan_type),
+                (
+                    "NotificationArns",
+                    &crate::state::rendered_list(
+                        input
+                            .notification_arns
+                            .as_deref()
+                            .unwrap_or_default()
+                            .iter()
+                            .map(String::as_str),
+                    ),
+                ),
+                ("PathId", input.path_id.as_deref().unwrap_or_default()),
+                ("ProductId", &input.product_id),
+                ("ProvisionedProductName", &input.provisioned_product_name),
+                ("ProvisioningArtifactId", &input.provisioning_artifact_id),
+                (
+                    "ProvisioningParameters",
+                    &crate::state::rendered_pairs(
+                        parameters
+                            .iter()
+                            .map(|(key, value)| (key.as_str(), value.as_str())),
+                    ),
+                ),
+                (
+                    "Tags",
+                    &crate::state::rendered_pairs(
+                        input
+                            .tags
+                            .as_deref()
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|tag| (tag.key.as_str(), tag.value.as_str())),
+                    ),
+                ),
+                (
+                    "AcceptLanguage",
+                    input.accept_language.as_deref().unwrap_or_default(),
+                ),
+            ]);
+            match state.replayed_provisioned_product_plan(
+                &input.idempotency_token,
+                &fingerprint,
+                now,
+            ) {
+                crate::state::TokenedCreate::Replayed(plan) => {
+                    return Ok(plan_output(&state, plan))
+                }
+                crate::state::TokenedCreate::Mismatched => {
+                    return Err(invalid_parameters(
+                        crate::state::TOKEN_PARAMETER_MISMATCH.to_string(),
+                    ))
+                }
+                crate::state::TokenedCreate::Fresh => {}
             }
 
             // Every resource this request names is resolved BEFORE anything is stored,
@@ -230,6 +298,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into_iter()
                 .map(|path| (path.id.to_string(), path.portfolio.id.clone()))
                 .collect();
+            // `PathId` is a PARAMETER of the plan, so a value that identifies none of the
+            // launch paths it is read against — including every path of a product that
+            // resolves none at all — is a wrong parameter rather than a resource the caller
+            // may wait for: the refusal names the member and echoes the value it carried
+            // ([`crate::state::invalid_member_message`]), the one reading of that pair the
+            // end-user read of a launch's configuration also makes
+            // (`DescribeProvisioningParameters`). It is judged BEFORE the product's paths
+            // are reported missing, so a request that names a path is refused for the path
+            // it named.
+            let addressed_path = input.path_id.as_deref().filter(|id| !id.is_empty());
+            let resolved_path = match addressed_path {
+                Some(requested) => match paths.iter().find(|(id, _)| id == requested) {
+                    Some((id, portfolio_id)) => Some((id.clone(), portfolio_id.clone())),
+                    None => {
+                        return Err(invalid_parameters(crate::state::invalid_member_message(
+                            "PathId", requested,
+                        )))
+                    }
+                },
+                None => None,
+            };
+
             let product = match state
                 .products
                 .get(&input.product_id)
@@ -246,15 +336,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // derivation `ProductViewSummary$HasDefaultPath` reports. A request that
             // names no path for a product with several names no path this service can
             // infer, which is the parameter error the shared sentence states.
-            let (path_id, path_portfolio_id) = match input
-                .path_id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-            {
-                Some(requested) => match paths.iter().find(|(id, _)| id == requested) {
-                    Some((id, portfolio_id)) => (id.clone(), portfolio_id.clone()),
-                    None => return Err(not_found(KIND_LAUNCH_PATH, requested)),
-                },
+            let (path_id, path_portfolio_id) = match resolved_path {
+                Some(resolved) => resolved,
                 None => match paths.as_slice() {
                     [(id, portfolio_id)] => (id.clone(), portfolio_id.clone()),
                     _ => return Err(invalid_parameters(crate::state::PATH_REQUIRED.to_string())),
@@ -415,6 +498,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 // product into existence, which is the user a read of it
                                 // reports as the one that provisioned it.
                                 provisioning_user: Some(caller.provisioning_user()),
+                                // Nothing has set a property on a provisioned product a plan
+                                // has just registered:
+                                // `UpdateProvisionedProductProperties` is what sets one.
+                                properties: std::collections::BTreeMap::new(),
                             },
                         );
                         new_id
@@ -504,7 +591,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .provisioned_product_plans
                 .insert(plan_id.clone(), plan);
             state
-                .remember_provisioned_product_plan_token(input.idempotency_token, plan_id.clone());
+                .remember_provisioned_product_plan_token(
+                    input.idempotency_token,
+                    plan_id.clone(),
+                    fingerprint,
+                );
 
             let plan = state
                 .provisioned_product_plan(&plan_id, now)
@@ -579,17 +670,6 @@ fn invalid_state(message: String) -> CreateProvisionedProductPlanError {
 fn no_launch_paths(identifier: &str) -> CreateProvisionedProductPlanError {
     CreateProvisionedProductPlanErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(crate::state::no_launch_paths_message(identifier)),
-    })
-    .into()
-}
-
-/// This operation's not-found error for an identifier that resolves to nothing: the
-/// message names the KIND of resource the request addressed and the identifier it used,
-/// the shape every not-found in this service reports
-/// ([`crate::state::not_found_message`]).
-fn not_found(kind: &str, identifier: &str) -> CreateProvisionedProductPlanError {
-    CreateProvisionedProductPlanErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::not_found_message(kind, identifier)),
     })
     .into()
 }

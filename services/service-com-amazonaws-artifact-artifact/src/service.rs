@@ -54,33 +54,54 @@
 //! the service runs,
 //!
 //! 1. authorizes the resource the request targets, and refuses a target it cannot
-//!    authorize with HTTP 401 `UnauthorizedException`; and
-//! 2. validates the request BODY against the modelled shape, and refuses a body it
+//!    authorize with HTTP 401 `UnauthorizedException`;
+//! 2. resolves whether the request carries the parameters the route REQUIRES of every
+//!    request, and refuses one that does not with HTTP 400 `BadRequestException`, naming
+//!    the parameters it is missing; and
+//! 3. validates the request BODY against the modelled shape, and refuses a body it
 //!    cannot bind with HTTP 400 `BadRequestException`.
 //!
-//! Neither shape is in this service's model — the gateway answers before the service
-//! is reached, so it answers in its own shapes — and neither refusal is a modelled
+//! The ORDER is the gateway's own and is observable: authorization answers before any
+//! request value is read, parameter presence before any value is judged, and a value's own
+//! constraints last. Which is why a target it cannot authorize is refused 401 whatever
+//! else the request got wrong, and a `@required` parameter the request carries no value
+//! for — absent, or present and EMPTY, which is the same thing to a REST front end — is
+//! reported as the missing parameter it is rather than as a value that failed its member's
+//! constraints. An OPTIONAL parameter spelled empty is a value, and is judged as one.
+//!
+//! None of those shapes is in this service's model — the gateway answers before the service
+//! is reached, so it answers in its own shapes — and none of those refusals is a modelled
 //! error: a caller sees `UnauthorizedException` where the service itself would have
 //! said `ResourceNotFoundException`, and `BadRequestException` where it would have
-//! said `ValidationException`. Values the request carries in its URI are NOT the
+//! said `ValidationException`. The VALUES the request carries in its URI are then not the
 //! gateway's concern: a `@httpQuery` or `@httpLabel` value outside its modelled
 //! constraint is refused by THIS service, as its modelled 400 `ValidationException` —
 //! the whole shape, `reason` and `fieldList` included, not a message on its own.
 //!
-//! [`EmulatedService::examine`] is those three judgements for every request this service serves, reached
+//! [`EmulatedService::examine`] is those judgements for every request this service serves, reached
 //! through [`Service::override_operation`] because all of them precede the modelled walk:
 //! constraint validation runs before a handler, so a handler cannot answer ahead of it.
 //! The framework's own boundary refusal cannot carry the modelled shape (the seam it
 //! offers chooses an error code and a message, and nothing else), so a request whose
 //! URI-bound value the model's constraints refuse is answered HERE, by
-//! [`ConstraintRefusal`], in the one envelope `crate::state` words every such refusal in.
+//! [`ConstraintRefusal`], in the one envelope `crate::state` words every such refusal in,
+//! and one missing a required parameter by [`MissingParameterAnswer`].
 //! `override_refusal` below stays as the wording of anything that still reaches that
 //! boundary. The one judgement the gateway cannot make here is whether a well-formed
 //! identifier names a resource the account holds — that is this service's state — so each
 //! report handler makes it, through `crate::scaffolded::Scaffolded::unauthorized`, and
 //! answers the same 401.
 //!
-//! All three are judgements about ONE operation's input, so each needs the operation the
+//! What the gateway authorizes is the resource ARN it builds from the identifiers the
+//! request carried, and a report resource is named by its id AND the version of it the
+//! request asks for, so BOTH halves are judged there: an id outside `ReportId`'s syntax
+//! and a version outside the values `VersionAttribute`'s `@range` admits each name no
+//! resource to authorize, and each is refused 401 before anything the request carried is
+//! validated. A version the model DOES admit names a resource, and whether this account's
+//! catalog published it is the service's own question, answered as the modelled
+//! `ResourceNotFoundException`.
+//!
+//! All of them are judgements about ONE operation's input, so each needs the operation the
 //! request addresses. The protocol names it for every request that carries what its route
 //! needs; a request that leaves a `@required` `@httpQuery` member out matches no route at
 //! all, and it still addressed the operation its method and path address, so
@@ -138,7 +159,7 @@
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_schema::serde::SerializableStruct;
 use aws_smithy_schema::Schema;
-use aws_smithy_schema_server::constraints::{path, validate, Violation, ViolationKind};
+use aws_smithy_schema_server::constraints::{path, validate, RangeTrait, Violation};
 use aws_smithy_schema_server::ProtocolError;
 use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{
@@ -171,6 +192,10 @@ enum FrontDoorVerdict {
 enum PreDispatchRefusal {
     /// The gateway refuses the request before this service is reached.
     FrontDoor(FrontDoorVerdict),
+    /// The request carries no value for parameters its operation requires of every
+    /// request, named as the model names them. The front door resolves their PRESENCE
+    /// before any value is judged, so this refusal precedes the constraints below.
+    MissingParameters(Vec<String>),
     /// The model's own constraints refuse values the request carried in its URI; each
     /// violation names the member and what its value failed.
     InvalidInput(Vec<Violation>),
@@ -221,6 +246,12 @@ struct TargetMember {
     member: &'static str,
     /// What an identifier that member carried names.
     kind: Target,
+    /// The input member carrying the VERSION of the resource that identifier names, for a
+    /// resource the service versions, and `None` for one it does not. A versioned
+    /// resource is named by BOTH halves, so both are read off the request here; an
+    /// operation whose input declares no such member names the resource's current
+    /// version and is unaffected.
+    version: Option<&'static str>,
 }
 
 /// The target of every operation that names a report: the model gives each of them the
@@ -228,6 +259,12 @@ struct TargetMember {
 const REPORT_TARGET: Option<TargetMember> = Some(TargetMember {
     member: "reportId",
     kind: Target::Report,
+    // A report resource is named by its id AND the version of it a request asks for
+    // (`arn:aws:artifact:…:report/<reportId>:<reportVersion>`), and the model gives every
+    // report operation that names a version the same `reportVersion` member, so the pair
+    // is stated once here too. An operation whose input declares no such member is
+    // unaffected: there is nothing to read off such a request.
+    version: Some("reportVersion"),
 });
 
 /// The target of every operation that names a compliance inquiry — `complianceInquiryId`
@@ -235,6 +272,9 @@ const REPORT_TARGET: Option<TargetMember> = Some(TargetMember {
 const INQUIRY_TARGET: Option<TargetMember> = Some(TargetMember {
     member: "complianceInquiryId",
     kind: Target::ComplianceInquiry,
+    // A compliance inquiry is not versioned: no operation of this service names a version
+    // of one, so there is no second half of its name to read.
+    version: None,
 });
 
 /// One refusal the front door answers with, as a pre-dispatch operation.
@@ -393,11 +433,12 @@ fn path_matches(pattern: &str, path: &str) -> bool {
     actual.len() == expected.len()
 }
 
-/// Run the pre-dispatch checks over one operation's request: the front door's two, and
+/// Run the pre-dispatch checks over one operation's request: the front door's three, and
 /// this service's own refusal of a URI-bound value the model's constraints reject.
 ///
 /// `target` names the member the resource the input targets travels in, for an operation
-/// whose input carries an identifier, and `None` for one that does not.
+/// whose input carries an identifier, and `None` for one that does not. `required` names
+/// the members that operation requires of every request, as the model declares them.
 ///
 /// The input is read through the PROTOCOL's own binding against the operation's own
 /// input schema, so the value judged is the value dispatch would hand the handler —
@@ -407,25 +448,29 @@ fn path_matches(pattern: &str, path: &str) -> bool {
 /// would have refused.
 ///
 /// The layering decides the order: the gateway answers ahead of this service, so an
-/// unauthorizable target comes first and a body it cannot bind second, and only a request
-/// both of them pass is refused for a value its URI carried. The order holds whatever the
-/// request LEFT OUT — a member the shape requires and the request omits is one more thing
-/// the request carried, at one more member, judged after the target like any value it did
-/// carry — which is why the identifier is read off the request rather than off the bound
-/// input, there being no bound input for such a request to read it off.
+/// unauthorizable target comes first, the parameters every request of the operation must
+/// carry are resolved second, a body it cannot bind third, and only a request all of them
+/// pass is refused for a value its URI carried. The order holds whatever the request LEFT
+/// OUT — a member the shape requires and the request omits is one more thing the request
+/// carried, at one more member, judged after the target like any value it did carry —
+/// which is why the identifier is read off the request rather than off the bound input,
+/// there being no bound input for such a request to read it off.
 fn judge<I>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     schema: &'static Schema,
     target: Option<TargetMember>,
+    required: &[&str],
 ) -> Option<PreDispatchRefusal>
 where
     I: DeserializableStruct + SerializableStruct,
 {
-    // 1. Authorize the target, ahead of every constraint the model declares — and so
-    // ahead of whether the input's own reader can complete at all, which it cannot when
-    // a member the shape requires is absent.
-    if let Some(refusal) = unauthorized_target(protocol, req, schema, target) {
+    // 1. Authorize the target and 2. resolve the PRESENCE of the parameters this operation
+    // requires of every request. Neither reads the operation's own input TYPE — both are
+    // decided from the request and the model-derived schema — so they are compiled ONCE
+    // for every operation rather than once per operation, which is what keeps this
+    // function's per-operation copy to the one step that cannot be shared.
+    if let Some(refusal) = before_the_input(protocol, req, schema, target, required) {
         return Some(refusal);
     }
 
@@ -441,12 +486,72 @@ where
         Err(_) => return None,
     };
 
-    // 2. Validate the body, and 3. state the refusal the violations call for. Both of
+    // 3. Validate the body, and 4. state the refusal the violations call for. Both of
     // those steps are the same whatever operation is being judged, so they are decided
     // once rather than once per operation: only the two steps above read the operation's
     // own input type, and the ONE copy of this function's body is what the rest of it
     // compiles to.
     refusal_for(schema, validate(&input, schema))
+}
+
+/// Steps 1 and 2 of [`judge`], the ones that read no input TYPE: the refusal a request is
+/// answered with before its input is bound at all, or `None` when it reaches the binding.
+///
+/// The ORDER is the front door's: the resource the request targets is authorized before
+/// anything the request carried is judged, and the parameters the route requires are
+/// resolved before any value is.
+fn before_the_input(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    schema: &'static Schema,
+    target: Option<TargetMember>,
+    required: &[&str],
+) -> Option<PreDispatchRefusal> {
+    if let Some(refusal) = unauthorized_target(protocol, req, schema, target) {
+        return Some(refusal);
+    }
+    let missing = missing_parameters(req, schema, required);
+    (!missing.is_empty()).then_some(PreDispatchRefusal::MissingParameters(missing))
+}
+
+/// Step 2 of [`judge`], for every operation at once: the parameters `required` names that
+/// this request carries no value for, in the order they are listed.
+///
+/// A REST front end resolves whether the request carries the parameters its route requires
+/// before it hands anything to the service, and a parameter present with an EMPTY value
+/// carries no value: the two are one case, so both are reported as missing. Only the
+/// parameters an operation REQUIRES are resolved this way — an optional one the request
+/// spells empty is a value the service goes on to judge against the member's own
+/// constraints.
+///
+/// Where each parameter travels is read off the operation's own input schema (its
+/// `@httpQuery` name), and its value through the one query decoder the protocol binds a
+/// `@httpQuery` member with, so this reading and the binding cannot disagree about a
+/// spelling. A member the schema does not declare, or declares somewhere other than the
+/// query string, has no query parameter to resolve and is left to the judgements after
+/// this one.
+fn missing_parameters(req: &RtRequest, schema: &Schema, required: &[&str]) -> Vec<String> {
+    let (_, query) = split_uri(req.uri());
+    required
+        .iter()
+        .filter(|member| {
+            query_bound(schema, member).is_some_and(|parameter| {
+                query_param(&query, parameter).is_none_or(|value| value.is_empty())
+            })
+        })
+        .map(|member| (*member).to_string())
+        .collect()
+}
+
+/// The query-string parameter one named member of this input travels in, or `None` when
+/// the shape declares no such member or binds it somewhere other than the query string.
+fn query_bound<'schema>(schema: &'schema Schema, member: &str) -> Option<&'schema str> {
+    schema
+        .members()
+        .iter()
+        .find(|candidate| named(candidate).as_deref() == Some(member))
+        .and_then(|candidate| candidate.http_query())
+        .map(|binding| binding.value())
 }
 
 /// Step 1 of [`judge`], for every operation at once: the refusal a request naming a target
@@ -464,29 +569,69 @@ fn unauthorized_target(
 ) -> Option<PreDispatchRefusal> {
     let target = target?;
     let identifier = bound_member(protocol, req, schema, target.member);
-    identifier
+    let names_nothing = identifier
         .as_deref()
         .is_some_and(|identifier| !target.kind.names_a_resource(identifier))
-        .then_some(PreDispatchRefusal::FrontDoor(FrontDoorVerdict::Unauthorized))
+        || target
+            .version
+            .is_some_and(|member| !names_a_version(req, schema, member));
+    names_nothing.then_some(PreDispatchRefusal::FrontDoor(FrontDoorVerdict::Unauthorized))
+}
+
+/// Whether the VERSION this request names at `member` is one a resource of its kind can
+/// have.
+///
+/// A versioned resource is named by its identifier AND its version, so the ARN the gateway
+/// authorizes is built from both — and a value that is not a version at all names no
+/// resource to authorize, exactly as an identifier outside its own syntax does. What a
+/// version can BE is the model's: the `@range` on the member that carries it, read off the
+/// member schema rather than restated here. So this is a judgement about the NAME, not
+/// about the catalog: a version the model admits and the resource never published is a
+/// resource this service goes on to resolve, and reports as the modelled not-found.
+///
+/// A request naming no version names the resource's current version, and a value that is
+/// no number at all is left to the judgements after this one, which read it as the member's
+/// own type.
+fn names_a_version(req: &RtRequest, schema: &Schema, member: &str) -> bool {
+    let Some(parameter) = query_bound(schema, member) else {
+        return true;
+    };
+    let Some(carried) = query_param(&split_uri(req.uri()).1, parameter) else {
+        return true;
+    };
+    let Some(floor) = version_floor(schema, member) else {
+        return true;
+    };
+    carried
+        .parse::<f64>()
+        .ok()
+        .is_none_or(|version| version >= floor)
+}
+
+/// The lowest value the member `member` of this input may carry, as the model declares it
+/// (`@range`'s minimum), or `None` where the model declares no floor.
+fn version_floor(schema: &Schema, member: &str) -> Option<f64> {
+    schema
+        .members()
+        .iter()
+        .find(|candidate| named(candidate).as_deref() == Some(member))
+        .and_then(|candidate| candidate.traits())
+        .and_then(|traits| traits.get(&RangeTrait::TRAIT_ID))
+        .and_then(|declared| declared.as_any().downcast_ref::<RangeTrait>())
+        .and_then(|range| range.min)
 }
 
 /// The refusal a request that left out a member the shape requires is answered with.
 ///
 /// A member the shape requires, absent from the BODY, is a body the gateway cannot bind. A
-/// URI-bound one is this service's own refusal, stated against the member the request did not
-/// carry — absence is a constraint violation like any other, found while reading the request
-/// rather than while walking it, and so judged after the target exactly as a
-/// present-but-refused value is.
+/// URI-bound one is a parameter the request does not carry, which the front door reports as
+/// the missing parameter it is ([`missing_parameters`] resolves the ones an operation
+/// declares; this is the same answer for one the codec reached first).
 fn absent_member_refusal(schema: &'static Schema, member_name: String) -> PreDispatchRefusal {
     if body_bound(schema, &member_name) {
         PreDispatchRefusal::FrontDoor(FrontDoorVerdict::InvalidRequestBody)
     } else {
-        PreDispatchRefusal::InvalidInput(vec![Violation {
-            path: member_name,
-            kind: ViolationKind::MissingRequiredMember,
-            value: None,
-            sensitive: false,
-        }])
+        PreDispatchRefusal::MissingParameters(vec![member_name])
     }
 }
 
@@ -582,6 +727,64 @@ const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 
 /// The HTTP status the model declares for it (`@httpError(400)`).
 const VALIDATION_EXCEPTION_STATUS: u16 = 400;
+
+/// Answers a request that does not carry a parameter its operation requires of every
+/// request, in the front door's own request shape — HTTP 400 `BadRequestException`, stating
+/// the parameters the request is missing.
+///
+/// A seam for the same reason [`ConstraintRefusal`] is one: the front door resolves the
+/// presence of those parameters BEFORE the service is reached, so no handler and no
+/// boundary refusal of this service's can answer ahead of the modelled walk — and a request
+/// that leaves out a `@required` `@httpQuery` member matches no route at all, so without
+/// this seam it is answered as an operation this emulator does not serve.
+///
+/// The parameters are derived from the request, by the same [`EmulatedService::examine`]
+/// the routing decision used, so nothing about one request is carried on this value and one
+/// instance serves every caller.
+struct MissingParameterAnswer<Eng> {
+    /// The engine type this service's operations are named through; no store is read
+    /// here, as a refusal of what the request CARRIED needs none.
+    engine: PhantomData<fn() -> Eng>,
+}
+
+impl<Eng: Send + Sync + 'static> ErasedOperation for MissingParameterAnswer<Eng> {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        _ctx: &'r smithy_server_runtime::OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            let protocol = svc.definition().protocol();
+            let missing =
+                match EmulatedService::<::engine::InMemoryEngine>::examine(protocol, req) {
+                    Some(PreDispatchRefusal::MissingParameters(missing)) => missing,
+                    // Unreachable for the same reason as in [`ConstraintRefusal`]: this
+                    // answer is routed to only for a request the same examination found a
+                    // parameter missing from, and it re-reads that request. Recorded
+                    // rather than asserted, because a refusal must never fail a request on
+                    // an invariant.
+                    other => {
+                        ::tracing::warn!(
+                            found = ?other,
+                            "a request answered as a missing-parameter refusal carried every \
+                             parameter its operation requires"
+                        );
+                        Vec::new()
+                    }
+                };
+            let refusal = crate::scaffolded::MissingRequestParameters::new(&missing);
+            protocol
+                .serialize_error(
+                    &refusal,
+                    &crate::scaffolded::FRONT_DOOR_SCHEMA,
+                    crate::scaffolded::MissingRequestParameters::CODE,
+                    crate::scaffolded::MissingRequestParameters::STATUS,
+                )
+                .unwrap_or_else(|e| svc.definition().framework_error_response(e, req))
+        })
+    }
+}
 
 /// What one document plane's store answered for one fetch: the three outcomes the serving
 /// walk below has an answer for.
@@ -962,6 +1165,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     unauthorized: FrontDoorAnswer,
     /// Answers a request whose body the front door cannot bind to the modelled shape.
     invalid_request_body: FrontDoorAnswer,
+    /// Answers a request that does not carry a parameter its operation requires.
+    missing_parameters: MissingParameterAnswer<Eng>,
     /// Answers a request whose URI-bound values the model's own constraints refuse, in
     /// this service's modelled `ValidationException`.
     invalid_input: ConstraintRefusal<Eng>,
@@ -982,6 +1187,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
             engine: Arc::clone(&engine),
             unauthorized: FrontDoorAnswer(FrontDoorRefusal::unauthorized()),
             invalid_request_body: FrontDoorAnswer(FrontDoorRefusal::invalid_request_body()),
+            missing_parameters: MissingParameterAnswer {
+                engine: PhantomData,
+            },
             invalid_input: ConstraintRefusal {
                 engine: PhantomData,
             },
@@ -1026,7 +1234,10 @@ impl EmulatedService<::engine::InMemoryEngine> {
         let addressed =
             |schema: &'static Schema, name: &'static str| addresses(key, req, schema, name);
 
-        // Reports: the `reportId` every report operation targets.
+        // Reports: the `reportId` every report operation targets, which each of them also
+        // REQUIRES of every request (`@required` + `@httpQuery`, as
+        // `smithy_query(query="operation", operation="GetReportMetadata")` and its three
+        // siblings report).
         if addressed(
             types::GET_REPORT_METADATA_INPUT_SCHEMA,
             <ops::get_report_metadata::GetReportMetadata<Eng> as Operation>::NAME,
@@ -1036,6 +1247,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::GET_REPORT_METADATA_INPUT_SCHEMA,
                 REPORT_TARGET,
+                &["reportId"],
             );
         }
         if addressed(
@@ -1047,6 +1259,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::LIST_REPORT_VERSIONS_INPUT_SCHEMA,
                 REPORT_TARGET,
+                &["reportId"],
             );
         }
         if addressed(
@@ -1058,6 +1271,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::GET_TERM_FOR_REPORT_INPUT_SCHEMA,
                 REPORT_TARGET,
+                &["reportId"],
             );
         }
         if addressed(
@@ -1069,11 +1283,14 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::GET_REPORT_INPUT_SCHEMA,
                 REPORT_TARGET,
+                &["reportId", "termToken"],
             );
         }
 
         // Compliance inquiries: the `complianceInquiryId` each one targets, whether the
-        // model binds it to the query string or to the body.
+        // model binds it to the query string or to the body. The two that bind it to the
+        // query string require it of every request; on the other two it travels in the
+        // body, which the gateway BINDS rather than resolves the presence of.
         if addressed(
             types::GET_COMPLIANCE_INQUIRY_METADATA_INPUT_SCHEMA,
             <ops::get_compliance_inquiry_metadata::GetComplianceInquiryMetadata<Eng> as Operation>::NAME,
@@ -1083,6 +1300,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::GET_COMPLIANCE_INQUIRY_METADATA_INPUT_SCHEMA,
                 INQUIRY_TARGET,
+                &["complianceInquiryId"],
             );
         }
         if addressed(
@@ -1094,6 +1312,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::LIST_COMPLIANCE_INQUIRY_QUERIES_INPUT_SCHEMA,
                 INQUIRY_TARGET,
+                &["complianceInquiryId"],
             );
         }
         if addressed(
@@ -1105,6 +1324,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::EXPORT_COMPLIANCE_INQUIRY_INPUT_SCHEMA,
                 INQUIRY_TARGET,
+                &[],
             );
         }
         if addressed(
@@ -1116,6 +1336,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::PUT_COMPLIANCE_INQUIRY_FEEDBACK_INPUT_SCHEMA,
                 INQUIRY_TARGET,
+                &[],
             );
         }
 
@@ -1129,6 +1350,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::CREATE_COMPLIANCE_INQUIRY_INPUT_SCHEMA,
                 None,
+                &[],
             );
         }
         if addressed(
@@ -1140,6 +1362,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::PUT_ACCOUNT_SETTINGS_INPUT_SCHEMA,
                 None,
+                &[],
             );
         }
         if addressed(
@@ -1151,6 +1374,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::TAG_RESOURCE_INPUT_SCHEMA,
                 None,
+                &[],
             );
         }
 
@@ -1168,6 +1392,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::LIST_REPORTS_INPUT_SCHEMA,
                 None,
+                &[],
             );
         }
         if addressed(
@@ -1179,6 +1404,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::LIST_CUSTOMER_AGREEMENTS_INPUT_SCHEMA,
                 None,
+                &[],
             );
         }
         if addressed(
@@ -1190,6 +1416,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::LIST_COMPLIANCE_INQUIRIES_INPUT_SCHEMA,
                 None,
+                &[],
             );
         }
         if addressed(
@@ -1201,6 +1428,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::GET_ACCOUNT_SETTINGS_INPUT_SCHEMA,
                 None,
+                &[],
             );
         }
         if addressed(
@@ -1212,17 +1440,23 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 req,
                 types::LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
                 None,
+                &[],
             );
         }
         if addressed(
             types::UNTAG_RESOURCE_INPUT_SCHEMA,
             <ops::untag_resource::UntagResource<Eng> as Operation>::NAME,
         ) {
+            // `tagKeys` is `@required` + `@httpQuery` on this one operation
+            // (`smithy_query(query="operation", operation="UntagResource")`): a removal
+            // that names no key to remove carries no value for a parameter the route
+            // requires, whatever its path named.
             return judge::<types::UntagResourceInput>(
                 protocol,
                 req,
                 types::UNTAG_RESOURCE_INPUT_SCHEMA,
                 None,
+                &["tagKeys"],
             );
         }
 
@@ -1312,6 +1546,9 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
             }
             PreDispatchRefusal::FrontDoor(FrontDoorVerdict::InvalidRequestBody) => {
                 Some(&self.invalid_request_body as &dyn ErasedOperation)
+            }
+            PreDispatchRefusal::MissingParameters(_) => {
+                Some(&self.missing_parameters as &dyn ErasedOperation)
             }
             PreDispatchRefusal::InvalidInput(_) => {
                 Some(&self.invalid_input as &dyn ErasedOperation)

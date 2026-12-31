@@ -155,6 +155,14 @@ impl From<CreateWebFunctionErrorModeled> for CreateWebFunctionError {
     }
 }
 
+/// The member a constraint clause names the tag map of this create by, as the request spells
+/// it.
+const TAGS_MEMBER: &str = "tags";
+
+/// The member a constraint clause names this create's environment-variable map by, as the
+/// request spells it: the map sits on the initial revision's service configuration.
+const ENVIRONMENT_VARIABLES_MEMBER: &str = "revisionConfig.serviceConfig.environmentVariables";
+
 /// Refuse a create under a name the Region already holds a web function under: a web
 /// function's Region and name are its identity, so a create under a taken name
 /// conflicts with the stored resource — and a name another Region holds is another
@@ -275,6 +283,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 CreateWebFunctionErrorModeled::ValidationException(ValidationException { message })
                     .into(),
             );
+        }
+
+        // A tag key outside the modelled `TagKey`, and an environment-variable name outside
+        // the modelled key shape, are refused before anything is stored: no walk ahead of this
+        // handler reports a map's KEY, so the key shapes are applied here
+        // (`crate::state::map_key_constraints`). They are applied AHEAD of the service's own
+        // tag-namespace rule below, because what a key may BE is the model's answer: a key
+        // outside the shape (an empty one included) is no `TagKey` at all, and only a key the
+        // shape admits is then judged for the namespace it sits in.
+        if let Some(tags) = &input.tags {
+            if let Some(message) = crate::state::tag_key_constraint_refusal(TAGS_MEMBER, tags) {
+                return Err(CreateWebFunctionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
+        }
+        if let Some(variables) = input
+            .revision_config
+            .as_ref()
+            .and_then(|config| config.service_config.environment_variables.as_ref())
+        {
+            if let Some(message) = crate::state::environment_variable_name_refusal(
+                ENVIRONMENT_VARIABLES_MEMBER,
+                variables,
+            ) {
+                return Err(CreateWebFunctionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
         }
 
         // A tag key in the reserved namespace is not the caller's to write, on a
@@ -423,12 +462,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The ADDRESS the initial endpoint is published on, opened before anything is
+        // The LISTENER the initial endpoint is served on, opened before anything is
         // stored: this emulator answers the endpoint's own HTTP requests there, and the NAME
-        // it publishes for that endpoint — what the endpoint reports as its `domainName`
-        // (`crate::state::endpoint_domain`) — is a name this emulator answers that endpoint
-        // at. An emulator that vends no listener answers a modelled server error rather than
-        // publishing a name nothing serves.
+        // this service gives the endpoint in a zone of its own is what the endpoint reports as
+        // its `domainName` (`crate::state::endpoint_domain`), with that listener's `host:port`
+        // kept beside it. An emulator that vends no listener answers a
+        // modelled server error rather than publishing a name nothing serves.
         //
         // The listener is handed WHICH endpoint it publishes and no decision of this
         // create's: what a request there has to present is the stored endpoint's own
@@ -535,7 +574,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }],
                 },
                 &region,
-                plane.domain_name(),
+                plane.published_host(),
                 plane.authority(),
                 now,
             );

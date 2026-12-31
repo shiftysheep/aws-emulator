@@ -5,10 +5,11 @@
 //!
 //! The rule asserted here: **a registration whose health checks nothing answers settles
 //! `unhealthy` under the reason the FAMILY of load balancer making those checks words such a
-//! check as — an Application and a Gateway Load Balancer report the request that got no answer
-//! (`Target.Timeout`, "Request timed out"), and a Network Load Balancer reports the connection
-//! its check is as one it could get no answer over (`Target.FailedHealthChecks`, "Health checks
-//! failed") — whatever the group's own protocol, the protocol and the port its checks are made
+//! check as — an Application and a Gateway Load Balancer report the probe that got no answer
+//! (`Target.Timeout`, described by what that probe IS: the request an HTTP-semantic check makes,
+//! or the connection a check that only opens one makes), and a Network Load Balancer reports the
+//! connection its check is as one it could get no answer over (`Target.FailedHealthChecks`,
+//! "Health checks failed") — whatever the group's own protocol, the port its checks are made
 //! over, and the reason it would have been reported under in another family's group.**
 //!
 //! `TargetHealthReasonEnum` carries both
@@ -73,6 +74,7 @@ const UNHEALTHY: &str = "unhealthy";
 /// each with, that a check NOTHING answered is reported under — which of them is the family's
 /// own.
 const TIMED_OUT: (&str, &str) = ("Target.Timeout", "Request timed out");
+const CONNECTION_TIMED_OUT: (&str, &str) = ("Target.Timeout", "Connection to target timed out");
 const FAILED_CHECKS: (&str, &str) = ("Target.FailedHealthChecks", "Health checks failed");
 
 /// One row: the family making the checks, the target group it checks, and the reason an
@@ -155,7 +157,9 @@ const ROWS: [Row; 4] = [
         health_check_path: None,
         schedule: None,
         address: "10.66.2.42",
-        unanswered: TIMED_OUT,
+        // Its check is the one a GENEVE group's protocol defaults to, which opens a connection
+        // rather than requesting a path.
+        unanswered: CONNECTION_TIMED_OUT,
     },
 ];
 

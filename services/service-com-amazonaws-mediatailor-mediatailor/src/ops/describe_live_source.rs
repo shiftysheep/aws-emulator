@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeLiveSource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeLiveSource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeLiveSource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: reports the live source named by `LiveSourceName` inside the source
+//! location named by `SourceLocationName` from [`crate::state`], member for member as
+//! the write stored it, and refuses a pair the account holds no live source under.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -76,6 +71,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{source_not_found_message, LiveSourceView, SourceKind};
+use std::collections::HashMap;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -83,11 +80,14 @@ use super::types::*;
 // `DescribeLiveSourceError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mediatailor-mediatailor.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `DescribeLiveSourceError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
+/// This operation's modelled failures.
+///
+/// The model lists no error on `DescribeLiveSource`, and a pair of names the
+/// account holds no live source under is not the one client error this service
+/// declares (`BadRequestException`, HTTP 400): the request is well formed and the
+/// resource is simply absent, which this service answers through
+/// [`crate::scaffolded::Scaffolded::not_found`] (HTTP 404). So this operation has
+/// no modelled failure of its own.
 #[smithy_macros::operation_error("com.amazonaws.mediatailor#DescribeLiveSource")]
 #[derive(Debug)]
 pub enum DescribeLiveSourceErrorModeled {
@@ -142,20 +142,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeLiveSource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeLiveSourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeLiveSource"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the router builds one
+            // `InMemoryEngine` and hands it to every operation. Without the
+            // store there is nothing to report, so answer the scaffold's 501
+            // rather than a response nothing backs.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DescribeLiveSource",
+            ));
+        };
+
+        let store = state.lock();
+        let Some(record) = store.source(
+            SourceKind::Live,
+            &input.source_location_name,
+            &input.live_source_name,
+        ) else {
+            return Err(crate::scaffolded::Scaffolded::not_found(
+                source_not_found_message(SourceKind::Live, &input.source_location_name),
+            ));
+        };
+        let tags: HashMap<String, String> = store.tags_of(&record.arn);
+
+        Ok(DescribeLiveSourceOutput::from_record(record, tags))
     }
 }

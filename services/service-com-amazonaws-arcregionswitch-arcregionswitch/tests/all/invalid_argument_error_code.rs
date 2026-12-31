@@ -22,7 +22,8 @@
 //! refusal's code: a value the MODEL's own constraints refuse never reaches a handler and
 //! carries the boundary validator's `ValidationException`, a plan the store does not hold
 //! is `ResourceNotFoundException`, and a call the addressed resource's own lifecycle has
-//! moved past is `IllegalStateException`.
+//! moved past is `IllegalStateException`. Each of those keeps the status ITS class carries
+//! too, which is why the rows state the status beside the code.
 //!
 //! The request/response helpers are shared with [`crate::plan_lifecycle`]: every case
 //! drives the emulator through the same `MultiServiceRouter::dispatch` the router serves on
@@ -30,7 +31,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_arcregionswitch_arcregionswitch::state::{
-    MAX_TAGS_PER_PLAN, TAG_KEY_MAX_LENGTH, TAG_VALUE_MAX_LENGTH,
+    MAX_TAGS_PER_PLAN, PLAN_READ_NOT_FOUND_STATUS, TAG_KEY_MAX_LENGTH, TAG_VALUE_MAX_LENGTH,
 };
 
 use crate::plan_lifecycle::{
@@ -301,7 +302,7 @@ async fn a_refusal_of_another_class_keeps_its_own_code() {
             "a plan the store does not hold",
             "GetPlan",
             json!({"arn": &absent_arn}),
-            404,
+            PLAN_READ_NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         ),
         (

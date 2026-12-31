@@ -7,6 +7,13 @@
 //! call accepts for it. `GetConfiguredModelAlgorithmResponse` models no status member, so
 //! the resource is ready the moment this call returns and the clock owes it nothing.
 //!
+//! The container image each configuration names is resolved against the EMULATED Amazon ECR
+//! registry — that service's own store in this process, on the shared engine, with no
+//! connection opened anywhere — before anything is created, because the algorithm is "using a
+//! container image stored in an ECR repository": a path naming an image that repository does
+//! not hold is refused with the modelled `ValidationException`, reporting what the in-process
+//! lookup answered ([`crate::state::container_image`]), and nothing is persisted.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -178,6 +185,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+
+        // Each container configuration names the registry path of a docker image this
+        // algorithm's containers are run from, and that path is resolved against the EMULATED
+        // registry before anything is created: the Amazon ECR emulator's own store in this
+        // process, read through its state accessor on the shared engine. No connection is
+        // opened and no host is dialled — the path's authority is matched as text against what
+        // that registry recorded for itself — so nothing a caller writes here reaches the
+        // host's network. A path naming an image the repository does not hold is refused with
+        // the modelled `ValidationException`, which reports what that in-process lookup
+        // answered ([`crate::state::container_image`]).
+        for image_uri in [
+            input
+                .training_container_config
+                .as_ref()
+                .map(|container| container.image_uri.as_str()),
+            input
+                .inference_container_config
+                .as_ref()
+                .map(|container| container.image_uri.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(refusal) =
+                crate::state::container_image::unresolved_image(&*self.engine, image_uri)
+            {
+                return Err(
+                    CreateConfiguredModelAlgorithmErrorModeled::ValidationException(refusal).into(),
+                );
+            }
+        }
 
         // `roleArn` names the role Clean Rooms ML ACTS AS when it runs this algorithm's
         // containers, so — as in `CreateTrainingDataset` — the role is resolved before

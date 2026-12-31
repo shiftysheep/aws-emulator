@@ -488,6 +488,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let id = state.mint_id();
         let sequence = state.id_counter;
         let arn = crate::state::job_run_arn(&region, &input.virtual_cluster_id, &id);
+        // What the submitter pod of this run is built from, read off the values the run
+        // WILL carry rather than off the request: a submission that named a job template
+        // runs the template's release and the template's overrides, and the pod the
+        // cluster runs is the pod of the run as it stands
+        // ([`crate::state::JobSubmission`]).
+        let submitter_release_label = candidate.release_label.clone();
+        let submitter_properties =
+            crate::state::submitter_properties(candidate.configuration_overrides.as_ref());
         let record = crate::state::JobRunRecord {
             id: id.clone(),
             // The region this request was signed for — the region of the cluster resolved
@@ -527,6 +535,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )),
         };
         state.insert_job_run(record);
+        // What the run's objects in the cluster are built from, read off the virtual
+        // cluster this submission resolved above: the container cluster it is backed by
+        // and the namespace it maps onto ([`crate::state::JobSubmission`]). A virtual
+        // cluster that maps onto NO namespace has nowhere in the cluster to run the
+        // submitter, so nothing is created for it.
+        let submission = state
+            .virtual_cluster(&region, &input.virtual_cluster_id)
+            .and_then(|cluster| {
+                let namespace =
+                    crate::state::provider_namespace(&cluster.container_provider)?.to_string();
+                Some(crate::state::JobSubmission {
+                    region: region.clone(),
+                    container_cluster_id: cluster.container_provider.id.clone(),
+                    namespace,
+                    job_run_id: id.clone(),
+                    virtual_cluster_id: cluster.id.clone(),
+                    release_label: submitter_release_label,
+                    submitter_properties,
+                })
+            });
+        // This store is given up before the cluster's own is written: the Job and its
+        // submitter pod are Amazon EKS's objects, created through that service's own
+        // entry point, and no call of this service holds two stores at once.
+        drop(state);
+        if let Some(submission) = submission {
+            crate::state::create_submitter_job(&*self.engine, &submission);
+        }
 
         Ok(StartJobRunOutput {
             id: Some(id),

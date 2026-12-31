@@ -131,6 +131,7 @@ pub mod consent_portal;
 pub(crate) mod dataset_collection_reads;
 pub(crate) mod dataset_download;
 pub mod entitlement;
+pub(crate) mod evaluator_metadata_projection;
 pub(crate) mod gateway_refusal;
 pub mod mcp;
 pub mod payment_connector_authorization;
@@ -744,6 +745,11 @@ async fn served<'r, Eng: Send + Sync + 'static>(
         }
     }
     let answered = operation.run(svc, req, ctx).await;
+    // A `METADATA_ONLY` read of an evaluator reports neither of the members its key wraps —
+    // not even as empty ones — which no handler of a shape declaring them `@required` can
+    // express ([`evaluator_metadata_projection`]). Every other answer passes through as the
+    // renderer wrote it.
+    let answered = evaluator_metadata_projection::projected(name, req, answered);
     if let Some(request) = &tokened {
         client_token::remember(engine, name, request, answered.status().as_u16());
     }

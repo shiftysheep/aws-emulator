@@ -11,11 +11,17 @@
 //! the same key, and material that was altered on the way, or was never wrapped under
 //! the key the request names, is refused instead of being stored as a key.
 //!
-//! The recovered key's own attributes are NOT taken from the request: a key block
-//! describes the key it carries, so every attribute of the imported key is read out of
-//! the block's header ([`super::key_block`]) and the recovered material's length. A key
-//! cryptogram carries no header, so for that mechanism the attributes a caller declares
-//! are checked against the material the cryptogram actually yields.
+//! The recovered key's own attributes are NOT taken from the request where the material
+//! describes them: a key block describes the key it carries, so every attribute of the
+//! imported key is read out of the block's header ([`super::key_block`]) and the recovered
+//! material's length. A key cryptogram carries no header, so for those mechanisms the
+//! attributes a caller declares are checked against the material the cryptogram actually
+//! yields.
+//!
+//! Two of the mechanisms unwrap under a key this store holds for the caller rather than
+//! under a key encryption key the caller names: an RSA key cryptogram is encrypted under
+//! the public half of the wrapping key certificate `GetParametersForImport` handed out, and
+//! the private half the store kept ([`super::key_exchange_parameters`]) is what opens it.
 //!
 //! Every computation here is bounded by the length the MODEL gives the member it reads,
 //! which the centralized request walk has already refused a longer value of before a
@@ -28,19 +34,23 @@
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    ImportAs2805KeyCryptogram, ImportTr31KeyBlock, KeyAttributes, Tag, KEY_USAGE_VALUES,
+    ImportAs2805KeyCryptogram, ImportKeyCryptogram, ImportTr31KeyBlock, KeyAttributes, Tag,
+    KEY_USAGE_VALUES,
 };
 
+use super::asymmetric_encryption::rsa_decrypt_under_pkcs8;
 use super::block_cipher::tdes_decrypt_blocks;
 use super::key_block::{self, ParsedKeyBlock};
+use super::key_exchange_parameters::{KeyExchangeDirection, KEY_MATERIAL_TYPE_KEY_CRYPTOGRAM};
 use super::key_export::{
     as2805_variant, as2805_varianted_key, tr31_key_usage, KeyProtectionUse,
 };
 use super::{
-    is_symmetric_algorithm, key_usage_class, material_len, tag_map,
+    attribute_rejection, is_symmetric_algorithm, key_algorithm_family, key_usage_class,
+    material_len, tag_map, AlgorithmFamily,
     ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore,
-    ExportRejection, KeyMaterial, KeyRecord, MintRejection, StoredKey, TagRejection,
-    KEY_CLASS_SYMMETRIC, KEY_ORIGIN_EXTERNAL,
+    ExportRejection, KeyMaterial, KeyRecord, MintRejection, RsaEncryptionScheme, StoredKey,
+    TagRejection, KEY_CLASS_SYMMETRIC, KEY_ORIGIN_EXTERNAL,
 };
 
 /// The `KeyAlgorithm` values of a key encryption key an AS 2805 key cryptogram is
@@ -61,9 +71,11 @@ const KEY_BLOCK_INVALID: &str = "KeyBlock data in the imported payload is invali
 /// Why a key could not be imported.
 #[derive(Debug, Clone)]
 pub enum ImportRejection {
-    /// An identifier names no key this store holds, so there is nothing to unwrap the
-    /// material with. Carries the identifier AS THE REQUEST GAVE IT, which is what the
-    /// modelled `ResourceNotFoundException.ResourceId` reports.
+    /// An identifier names no key or token this store holds, so there is nothing to
+    /// unwrap the material with. Carries what the modelled
+    /// `ResourceNotFoundException.ResourceId` reports for it: the identifier AS THE
+    /// REQUEST GAVE IT for a key, and the member's own name for the import token (see
+    /// [`IMPORT_TOKEN_MEMBER`]).
     NotFound(String),
     /// The request is inadmissible; the message says why, naming the member.
     Invalid(String),
@@ -292,7 +304,169 @@ impl KeyStore {
         )
         .map_err(Into::into)
     }
+
+    /// Import the key the RSA key cryptogram `request` carries, encrypted under the
+    /// public half of the wrapping key its import token names, and answer the stored
+    /// record.
+    ///
+    /// "For asymmetric key exchange, Amazon Web Services Payment Cryptography supports …
+    /// RSA unwrap" (the operation's own documentation): `GetParametersForImport` handed
+    /// the caller a wrapping key certificate and the token that names it, the caller
+    /// encrypted the key under the public half of that certificate, and this unwraps it
+    /// with the private half the store kept — so the key that is stored is the one the
+    /// cryptogram actually yields, and a payload that does not unwrap under that key is
+    /// refused rather than stored.
+    ///
+    /// A cryptogram carries no header, so what the caller declares about the key is
+    /// checked against the material that comes out: a cryptogram that does not yield a
+    /// key of the declared algorithm's length is refused.
+    ///
+    /// The token is NOT consumed: "You can use the same import token to import multiple
+    /// keys to the same service account" (`ImportToken`'s own documentation), so this
+    /// reads the stored set and leaves it exactly as it was.
+    pub fn import_key_cryptogram(
+        &mut self,
+        import: &KeyImport<'_>,
+        request: &ImportKeyCryptogram,
+        now: SystemTime,
+    ) -> Result<StoredKey, ImportRejection> {
+        let tags = tag_map(import.tags)?;
+        let attributes = request.key_attributes.clone();
+        if let Some(why) = attribute_rejection(&attributes) {
+            return Err(ImportRejection::Invalid(why));
+        }
+        let key_algorithm = attributes.key_algorithm.clone();
+        if !is_symmetric_algorithm(&key_algorithm) {
+            return Err(ImportRejection::Invalid(format!(
+                "an RSA key cryptogram carries a symmetric key, and KeyAttributes.KeyAlgorithm \
+                 names a {key_algorithm} key"
+            )));
+        }
+        let expected_len = material_len(&key_algorithm).ok_or_else(|| {
+            ImportRejection::Invalid(format!(
+                "KeyAttributes.KeyAlgorithm {key_algorithm} is not an algorithm this service \
+                 holds key material for"
+            ))
+        })?;
+
+        // The import token names the wrapping key pair this service minted for a key
+        // cryptogram import and kept the private half of. A token no call of this store
+        // issued, and one the clock has expired, name no such key pair at all — the
+        // identifier names no import token this service holds, which is the modelled
+        // `ResourceNotFoundException`, carrying the member that named it
+        // ([`IMPORT_TOKEN_MEMBER`]).
+        let cryptogram = hex::decode(&request.wrapped_key_cryptogram)
+            .map_err(|_| ImportRejection::Invalid(hex_refusal("WrappedKeyCryptogram")))?;
+        // The scheme the caller says the cryptogram was produced under. Nothing about an
+        // RSA ciphertext says which padding produced it, so a payload wrapped under
+        // another scheme simply does not unwrap under this one and is refused.
+        let scheme = wrapping_scheme(request.wrapping_spec.as_deref()).ok_or_else(|| {
+            ImportRejection::Invalid(format!(
+                "WrappingSpec {} names no RSA wrapping scheme this service unwraps under",
+                request.wrapping_spec.clone().unwrap_or_default()
+            ))
+        })?;
+        // The private half stays inside this store: it is read under this borrow, by the
+        // decryption alone, and no copy of it outlives the block.
+        let material = {
+            let parameters = self
+                .key_exchange_parameters
+                .get(&request.import_token)
+                .filter(|parameters| {
+                    parameters.direction == KeyExchangeDirection::Import
+                        && parameters.is_valid(now)
+                })
+                .ok_or_else(|| ImportRejection::NotFound(IMPORT_TOKEN_MEMBER.to_string()))?;
+            // A set issued for another key material type names a key pair this mechanism
+            // does not wrap material under: "Import token is only required for TR-34
+            // WrappedKeyBlock (TR34_KEY_BLOCK) and RSA WrappedKeyCryptogram
+            // (KEY_CRYPTOGRAM)" (`KeyMaterialType`'s own documentation), and the two are
+            // separate exchanges.
+            if parameters.key_material_type != KEY_MATERIAL_TYPE_KEY_CRYPTOGRAM {
+                return Err(ImportRejection::Invalid(format!(
+                    "the ImportToken {} was issued for the KeyMaterialType {}, and an RSA key \
+                     cryptogram is imported under a token issued for \
+                     {KEY_MATERIAL_TYPE_KEY_CRYPTOGRAM}",
+                    request.import_token, parameters.key_material_type
+                )));
+            }
+            rsa_decrypt_under_pkcs8(parameters.private_key_pkcs8(), scheme, &cryptogram).map_err(
+                |why| {
+                    invalid_key_block(format!(
+                        "the cryptogram does not unwrap under the import token's own private \
+                         key ({why:?})"
+                    ))
+                },
+            )?
+        };
+        // A block cipher key is exactly as long as its algorithm says; an HMAC key is
+        // keyed by material of any length, so only the families whose length the
+        // algorithm fixes are held to it.
+        let fixed_length = matches!(
+            key_algorithm_family(&key_algorithm),
+            Some(AlgorithmFamily::Tdes | AlgorithmFamily::Aes)
+        );
+        if material.is_empty() || (fixed_length && material.len() != expected_len) {
+            return Err(invalid_key_block(format!(
+                "it unwraps to {} bytes, and a {key_algorithm} key is {expected_len}",
+                material.len()
+            )));
+        }
+
+        self.store_key(
+            import.region,
+            KeyRecord {
+                key_attributes: attributes,
+                material: KeyMaterial(material),
+                // An RSA key cryptogram carries one secret, never half of a pair.
+                key_pair: None,
+                key_origin: KEY_ORIGIN_EXTERNAL,
+                key_check_value_algorithm: import
+                    .key_check_value_algorithm
+                    .map(str::to_string),
+                // This mechanism's own member says whether the imported key may leave
+                // again.
+                exportable: request.exportable,
+                enabled: import.enabled,
+                derive_key_usage: None,
+                tags,
+                replication_regions: import.replication_regions.to_vec(),
+            },
+            now,
+        )
+        .map_err(Into::into)
+    }
 }
+
+/// The RSA encryption scheme the modelled `WrappingKeySpec` `wrapping_spec` names, or the
+/// one a request that names none is unwrapped under.
+///
+/// The two modelled values (`smithy_query(query="shape",shape="WrappingKeySpec")`) are
+/// RSAES-OAEP over SHA-256 and over SHA-512, matched exactly like every table over a
+/// modelled enum in this crate. `WrappingSpec` is optional on both the import and the
+/// export side, and the scheme a request that names none is held to is RSA_OAEP_SHA_256,
+/// the first value the enum declares.
+fn wrapping_scheme(wrapping_spec: Option<&str>) -> Option<RsaEncryptionScheme> {
+    let scheme = match wrapping_spec.unwrap_or(WRAPPING_SPEC_OAEP_SHA_256) {
+        WRAPPING_SPEC_OAEP_SHA_256 => RsaEncryptionScheme::OaepSha256,
+        "RSA_OAEP_SHA_512" => RsaEncryptionScheme::OaepSha512,
+        _ => return None,
+    };
+    Some(scheme)
+}
+
+/// The `WrappingKeySpec` a request that names none is unwrapped under.
+const WRAPPING_SPEC_OAEP_SHA_256: &str = "RSA_OAEP_SHA_256";
+
+/// What the modelled `ResourceNotFoundException.ResourceId` names when the import token a
+/// request carries names no parameter set of this service: the MEMBER that carried it,
+/// rather than the token's own value.
+///
+/// A token is the service's own handle rather than a resource of the caller's account — a
+/// token nothing issued names nothing to report an id for — so what the refusal identifies
+/// is the input that was wrong, which is the member's name as the model spells it
+/// (`smithy_query(query="shape",shape="ImportKeyCryptogram")`).
+const IMPORT_TOKEN_MEMBER: &str = "ImportToken";
 
 /// The attributes of the key a parsed key block carries, every one of them read from
 /// the block itself.

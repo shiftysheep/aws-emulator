@@ -109,13 +109,13 @@ use super::types::*;
 use crate::state::geo_location::{self, Location};
 use crate::state::request_authorization;
 use crate::state::vpc_association_authority::caller_arn;
-use crate::state::zone_tree::RECORD_TYPE_NS;
+use crate::state::zone_tree::{RECORD_TYPE_NS, RECORD_TYPE_SOA};
 use crate::state::{
     alias_target_named_by, alias_target_not_found, alias_target_served_by,
     alias_target_zone_problem, canonical_dns_name,
     change_guardrails, change_history,
     change_ledger, dns_name_address, dns_name_fault, dns_name_fault_clause, dns_name_fault_subject,
-    dns_sort_key, name_is_in_zone, name_not_permitted_in_zone_message,
+    dns_sort_key, minted_uuid_is_well_formed, name_is_in_zone, name_not_permitted_in_zone_message,
     no_such_health_check,
     no_such_hosted_zone, normalize_zone_id, record_set_already_exists_message, record_set_label,
     record_set_protection, reported_target_dns_name, zone_record_set_limit_message, DnsNameKey,
@@ -235,7 +235,7 @@ const HEX_RECORD_FIELDS: &[(&str, usize, &str)] = &[(
 /// so its `SOA` record set carries one as well. Either type with several
 /// records could not be answered: there would be no rule to choose between
 /// them.
-const SINGLE_RECORD_TYPES: &[&str] = &["CNAME", "SOA"];
+const SINGLE_RECORD_TYPES: &[&str] = &["CNAME", RECORD_TYPE_SOA];
 
 /// An `InvalidChangeBatch` naming one problem per refused change.
 ///
@@ -483,13 +483,17 @@ fn cname_conflict(
 ///
 /// The refusal is stated from the record set the CHANGE WROTE, because the two
 /// directions of the mix are two different things to put right, and each is
-/// reported in its own wording — as the `CNAME` rule above is. A record set
-/// with a routing policy written where one name and type are already answered
-/// simply conflicts with what is there, so the refusal names its type and the
-/// zone it was refused in, and a group member written beside a member answering
-/// by another policy conflicts with it the same way. A SIMPLE record set written
-/// where a routing group
-/// already answers cannot come into being at all: the group's members are what
+/// reported in its own wording — as the `CNAME` rule above is. A record set with
+/// a routing policy written where one name and type are already answered SIMPLY
+/// cannot come into being because that simple record set occupies the name and
+/// type, so the refusal names the member — its name, its type and the
+/// `SetIdentifier` that tells it from siblings — and the policy the record set
+/// standing there is not of, which is the whole diagnosis: a set of another
+/// policy kind is already answering. A group member written beside a member
+/// answering by ANOTHER policy conflicts with what is there rather than with a
+/// simple record set, so it is refused in the sentence that names its type and
+/// the zone it was refused in. A SIMPLE record set written where a routing group
+/// already answers cannot come into being either: the group's members are what
 /// is already at that name and type, and a simple record set has no identifier
 /// to join them with, so the refusal states that other record sets exist at the
 /// name and type instead — and because it is about the name and type and not
@@ -533,6 +537,19 @@ fn routing_conflict(
                 record.name, record.r#type
             ));
         }
+        // The change wrote a GROUP MEMBER where a record set answering SIMPLY still stands:
+        // the member cannot come into being because that simple record set occupies the name
+        // and type, and the refusal says so — naming the member by its identifier and the
+        // policy the simple record set is not of, which is the diagnosis the caller acts on.
+        if let Some(policy) = routing_policy_of(record) {
+            return Some(record_set_clause(
+                record,
+                &format!(
+                    "cannot be created as a non-{} set exists with the same name and type.",
+                    routing_policy_name(policy)
+                ),
+            ));
+        }
         return Some(conflicting());
     }
     (policies.len() > 1).then(conflicting)
@@ -547,7 +564,10 @@ const WEIGHTED_POLICY: &str = "Weight";
 const LATENCY_POLICY: &str = "Region";
 
 /// Every member that gives a record set a routing policy other than simple,
-/// named as `ResourceRecordSet` declares it, in that order.
+/// named as `ResourceRecordSet` declares it, with what that policy is CALLED and
+/// how a record set says it answers by it — ONE table, so a policy the model adds
+/// is named once and cannot be enumerated here under one name and there under
+/// another.
 ///
 /// `SetIdentifier`'s own documentation is about exactly this split: it belongs
 /// to "resource record sets that have a routing policy other than simple" and
@@ -559,19 +579,46 @@ const LATENCY_POLICY: &str = "Region";
 /// is one member of a group, a record set carrying none of them is the single
 /// simple record set at its name and type, and a record set carrying several
 /// names no one policy to answer by at all.
-fn selected_routing_policies(record: &ResourceRecordSet) -> impl Iterator<Item = &'static str> {
-    [
-        (WEIGHTED_POLICY, record.weight.is_some()),
-        (LATENCY_POLICY, record.region.is_some()),
-        ("GeoLocation", record.geo_location.is_some()),
-        ("Failover", record.failover.is_some()),
-        ("MultiValueAnswer", record.multi_value_answer.is_some()),
-        ("CidrRoutingConfig", record.cidr_routing_config.is_some()),
-        ("GeoProximityLocation", record.geo_proximity_location.is_some()),
-        ("AZAffinity", record.az_affinity.is_some()),
-    ]
-    .into_iter()
-    .filter_map(|(policy, given)| given.then_some(policy))
+///
+/// The NAME beside each member is what that member's own documentation calls the
+/// policy — a weighted record set (`Weight`), a "latency" one (`Region`:
+/// "Latency-based resource record sets only"), a failover one, a geolocation
+/// one, a multivalue answer one, an IP-based one (`CidrRoutingConfig`), a
+/// geoproximity one and an AZ-affinity one — which is how a refusal about the
+/// policy a record set answers by states it ([`routing_policy_name`]).
+/// One routing policy of [`ROUTING_POLICIES`]: the member that selects it, what
+/// the policy is called, and how a record set says it answers by it.
+type RoutingPolicy = (&'static str, &'static str, fn(&ResourceRecordSet) -> bool);
+
+const ROUTING_POLICIES: &[RoutingPolicy] = &[
+    (WEIGHTED_POLICY, "weighted", |record| record.weight.is_some()),
+    (LATENCY_POLICY, "latency", |record| record.region.is_some()),
+    ("GeoLocation", "geolocation", |record| {
+        record.geo_location.is_some()
+    }),
+    ("Failover", "failover", |record| record.failover.is_some()),
+    ("MultiValueAnswer", "multivalue answer", |record| {
+        record.multi_value_answer.is_some()
+    }),
+    ("CidrRoutingConfig", "IP-based", |record| {
+        record.cidr_routing_config.is_some()
+    }),
+    ("GeoProximityLocation", "geoproximity", |record| {
+        record.geo_proximity_location.is_some()
+    }),
+    ("AZAffinity", "AZ-affinity", |record| {
+        record.az_affinity.is_some()
+    }),
+];
+
+/// The members this record set names a routing policy with
+/// ([`ROUTING_POLICIES`]), in the order the service states them.
+fn selected_routing_policies(
+    record: &ResourceRecordSet,
+) -> impl Iterator<Item = &'static str> + '_ {
+    ROUTING_POLICIES
+        .iter()
+        .filter_map(move |(member, _, selected)| selected(record).then_some(*member))
 }
 
 /// How many members give a record set a routing policy other than simple
@@ -589,6 +636,16 @@ fn routing_policy_of(record: &ResourceRecordSet) -> Option<&'static str> {
         (Some(policy), None) => Some(policy),
         _ => None,
     }
+}
+
+/// What the routing policy selected by `policy` is CALLED ([`ROUTING_POLICIES`]);
+/// the member's own name for a policy the table does not name, so a policy added
+/// to the model is still stated rather than dropped from the sentence.
+fn routing_policy_name(policy: &'static str) -> &'static str {
+    ROUTING_POLICIES
+        .iter()
+        .find(|(member, _, _)| *member == policy)
+        .map_or(policy, |(_, name, _)| name)
 }
 
 /// The members a change's routing policy is stated against, as the service
@@ -1671,8 +1728,19 @@ fn record_count_problem(record: &ResourceRecordSet) -> Option<String> {
 /// The budget is spent by the `ResourceRecord` elements a change carries, with
 /// an `UPSERT`'s counted [`UPSERT_ELEMENT_WEIGHT`] times
 /// ([`MAX_RECORD_ELEMENTS_PER_BATCH`]).
+///
+/// An ALIAS record set carries no `ResourceRecord` element of its own — it is
+/// answered from the resource its target names rather than from values it holds
+/// — and still occupies the budget: it is ONE element, so a batch is held to the
+/// same cap whether a record set carries its data or references it, and a caller
+/// cannot size a batch past the cap by aliasing.
 fn record_elements_of(action: &str, record: &ResourceRecordSet) -> usize {
-    let elements = record.resource_records.iter().flatten().count();
+    let elements = record
+        .resource_records
+        .iter()
+        .flatten()
+        .count()
+        .max(usize::from(record.alias_target.is_some()));
     match action {
         CHANGE_ACTION_UPSERT => elements * UPSERT_ELEMENT_WEIGHT,
         _ => elements,
@@ -1697,6 +1765,15 @@ fn value_characters_of(action: &str, record: &ResourceRecordSet) -> usize {
     }
 }
 
+/// What a batch carrying a `HealthCheckId` that is no health-check id FORM is
+/// refused with.
+///
+/// Entirely fixed text: the value is not an id, so there is nothing about it to
+/// report beyond that — and the sentence is the same for every such value, which
+/// is what tells this refusal from the one a well-formed id naming no health
+/// check earns ([`no_such_health_check`], which does name the id).
+const INVALID_HEALTH_CHECK_ID: &str = "Invalid Health Check ID.";
+
 /// What a DELETE that does not restate the stored record set's values is
 /// refused with.
 ///
@@ -1707,21 +1784,60 @@ fn value_characters_of(action: &str, record: &ResourceRecordSet) -> usize {
 /// never a sentence per member of the record set.
 const DELETE_VALUES_MISMATCH: &str = "the values provided do not match the current values";
 
-/// Whether this DELETE restates the record set the zone holds, and so names it.
+/// Whether `named` RESTATES the record set the zone holds at that name, type and
+/// set identifier — every value of it, as the create specified them.
 ///
-/// The record data, the TTL and the alias target are all values the create
-/// specified, so a DELETE naming different record data, a different TTL or a
-/// different alias target is not a delete of that record set at all. Which of
-/// them differs does not change the refusal: the caller's remedy is the same,
-/// to restate the record set as it stands.
-fn delete_names_stored(stored: &ResourceRecordSet, named: &ResourceRecordSet) -> bool {
+/// "To delete a resource record set, you must specify all the same values that
+/// you specified when you created it": the values of a record set are its record
+/// data, its cache lifetime, the alias target it routes to, the health check
+/// whose status decides whether it answers, and the member that gives it its
+/// routing policy together with what that member carries — the weight of a
+/// weighted member, the Region of a latency one, the role of a failover one, the
+/// location of a geolocation, geoproximity, IP-based or AZ-affinity one. A
+/// change naming ANY of them differently names a record set the zone does not
+/// hold, so it neither deletes that record set nor leaves it unchanged. Which of
+/// them differs does not change the refusal: the caller's remedy is the same, to
+/// restate the record set as it stands.
+///
+/// The traffic policy instance a record set was generated by is no value a
+/// caller specified for it — it names the instance that owns the record set —
+/// so it is no part of what a change restates.
+fn restates_stored_record_set(stored: &ResourceRecordSet, named: &ResourceRecordSet) -> bool {
     if sorted_values(named) != sorted_values(stored) {
         return false;
     }
     if named.ttl != stored.ttl {
         return false;
     }
-    match (&named.alias_target, &stored.alias_target) {
+    if !same_alias_target(&named.alias_target, &stored.alias_target) {
+        return false;
+    }
+    // A member the request left out and a member it sent empty name no health
+    // check either way, so the two are one value here.
+    let health_check = |record: &ResourceRecordSet| {
+        record
+            .health_check_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    };
+    if health_check(named) != health_check(stored) {
+        return false;
+    }
+    named.weight == stored.weight
+        && named.region == stored.region
+        && named.failover == stored.failover
+        && named.multi_value_answer == stored.multi_value_answer
+        && named.geo_location == stored.geo_location
+        && named.cidr_routing_config == stored.cidr_routing_config
+        && named.geo_proximity_location == stored.geo_proximity_location
+        && named.az_affinity == stored.az_affinity
+}
+
+/// Whether two record sets route to the SAME alias target, neither of them
+/// aliasing anything included.
+fn same_alias_target(named: &Option<AliasTarget>, stored: &Option<AliasTarget>) -> bool {
+    match (named, stored) {
         (None, None) => true,
         (Some(named), Some(stored)) => {
             named.hosted_zone_id == stored.hosted_zone_id
@@ -2021,6 +2137,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // WHETHER A `HealthCheckId` IS AN ID AT ALL, before any id is resolved: a
+        // health check is identified by the id form this service mints for it
+        // ([`minted_uuid_is_well_formed`], the form the model's own `UUID` shape
+        // fixes), so a value outside that form names no health check and could
+        // name none — it is a fault in the BATCH rather than a reference that did
+        // not resolve, and is refused as such, with the two kept apart because
+        // they tell a client different things: a batch validation failure says
+        // the request is wrong, where a missing health check invites a retry once
+        // the health check exists.
+        if input
+            .change_batch
+            .changes
+            .iter()
+            .filter_map(|change| change.resource_record_set.health_check_id.as_deref())
+            .filter(|id| !id.is_empty())
+            .any(|id| !minted_uuid_is_well_formed(id))
+        {
+            return Err(ChangeResourceRecordSetsErrorModeled::InvalidChangeBatch(
+                invalid_change_batch(vec![INVALID_HEALTH_CHECK_ID.to_string()]),
+            )
+            .into());
+        }
+
         // A `HealthCheckId` on a record set is a REFERENCE to a health check the
         // account already holds — "include the HealthCheckId element and specify
         // the ID of the applicable health check" — so a change that WRITES one
@@ -2151,6 +2290,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let action = change.action.as_str();
             let key = RecordKey::of_record(&record);
+            // What this key holds right now: the staged value if the batch has
+            // already touched it, else the stored one. At most one record set is
+            // cloned per change, so this is bounded by the batch length.
+            let current = match staged.get(&key) {
+                Some(pending) => pending.clone(),
+                None => zone.records.get(&key).cloned(),
+            };
+            // Whether this change ALTERS the record set the zone holds: an
+            // `UPSERT` "updates it with the values in the request", so one whose
+            // record set restates the stored one leaves that record set exactly
+            // as it stands and changes nothing. A `CREATE` brings a record set
+            // into being and a `DELETE` removes one, so both always change what
+            // the zone holds.
+            //
+            // The zone's OWN apex records are the exception: the `SOA` and `NS`
+            // record sets at the apex are the service's rather than the caller's
+            // — `DeleteHostedZone` calls them "the default SOA and NS records",
+            // and the service writes them with the zone and publishes the
+            // delegation they carry — so a change that writes one of them
+            // rewrites the zone's own authority data whatever values it carries,
+            // and is a change to that record set however faithfully it restates
+            // what is there.
+            let service_maintained_apex_record = key.name_sort_key == apex
+                && matches!(record.r#type.as_str(), RECORD_TYPE_SOA | RECORD_TYPE_NS);
+            let alters_the_record_set = action != CHANGE_ACTION_UPSERT
+                || service_maintained_apex_record
+                || current
+                    .as_ref()
+                    .is_none_or(|stored| !restates_stored_record_set(stored, &record));
 
             if !name_is_in_zone(&record.name, &zone_name) {
                 problems.push(name_not_permitted_in_zone_message(&record.name, &zone_name));
@@ -2160,13 +2328,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A PROTECTED record set is one the zone holds a protection for: "While the
             // protection exists, Route 53 rejects ChangeResourceRecordSets requests that
             // create, update, or delete those resource record sets"
-            // (`ResourceRecordSetProtection`), so the change is refused whatever its
-            // action is — all three write the record sets with that name and type.
-            if let Some(problem) =
-                record_set_protection::change_problem(zone, &record.name, &record.r#type)
-            {
-                problems.push(problem);
-                continue;
+            // (`ResourceRecordSetProtection`) — so a change that would CREATE, UPDATE or
+            // DELETE such a record set is refused whatever its action is, and a change that
+            // would do none of those three is not one of the requests the protection rejects:
+            // an `UPSERT` restating the protected record set asks for the state the zone
+            // already holds, which is what lets a client that re-sends its desired state keep
+            // reconciling a protected zone.
+            if alters_the_record_set {
+                if let Some(problem) = record_set_protection::change_problem(
+                    zone,
+                    &record.name,
+                    &record.r#type,
+                    set_identifier_of(&record),
+                ) {
+                    problems.push(problem);
+                    continue;
+                }
             }
 
             // WHERE AN ALIAS ROUTES TO: the target names a resource by the
@@ -2243,14 +2420,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
 
-            // What this key holds right now: the staged value if the batch has
-            // already touched it, else the stored one. At most one record set is
-            // cloned per change, so this is bounded by the batch length.
-            let current = match staged.get(&key) {
-                Some(pending) => pending.clone(),
-                None => zone.records.get(&key).cloned(),
-            };
-
             match action {
                 CHANGE_ACTION_CREATE => {
                     if current.is_some() {
@@ -2288,7 +2457,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // DELETE has to carry the record's data, and it has to be
                     // the data the zone holds.
                     Some(stored) => {
-                        if delete_names_stored(stored, &record) {
+                        if restates_stored_record_set(stored, &record) {
                             record_count -= 1;
                             recorded.push(change_history::RecordedChange {
                                 action: action.to_string(),
@@ -2335,6 +2504,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 problems.push(format!(
                     "RRSet of type CNAME with DNS name {} is not permitted at apex in zone \
                      {zone_name}",
+                    record.name
+                ));
+                continue;
+            }
+            // A DS record set belongs to a DELEGATION, in the zone that hands the
+            // delegated name away: it is "the delegation signer" a resolver
+            // following that delegation authenticates the child with, so it
+            // stands at the delegated name in the PARENT zone and never at the
+            // apex of the zone being delegated — a zone's own apex is where its
+            // parent's delegation ENDS, so nothing there can be served as the
+            // parent side of it. A DS at any other name of the zone delegates a
+            // child of this zone and is the caller's to create.
+            if record.r#type == change_guardrails::RECORD_TYPE_DS && key.name_sort_key == apex {
+                problems.push(format!(
+                    "RRSet of type {} with DNS name {} is not permitted in zone {zone_name}",
+                    change_guardrails::RECORD_TYPE_DS,
                     record.name
                 ));
                 continue;
@@ -2459,7 +2644,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             surviving_group(&zone.records, &staged, &apex_key).count()
         };
-        if apex_record_count("SOA") != 1 {
+        if apex_record_count(RECORD_TYPE_SOA) != 1 {
             problems.push("A HostedZone must contain exactly one SOA record.".to_string());
         }
         if apex_record_count("NS") == 0 {

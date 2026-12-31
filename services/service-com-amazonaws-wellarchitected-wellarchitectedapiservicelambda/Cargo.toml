@@ -31,8 +31,8 @@ hex = { workspace = true }
 # Seals the paging cursor a `NextToken` carries, so the token a client is handed is opaque
 # and only a token this service minted opens. The AEAD, with nothing but the AES backend.
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
-# Renders that sealed cursor in the alphanumeric alphabet a `NextToken` is drawn from
-# (base32, RFC 4648) — the one character class every encoder a token travels through leaves
+# Renders that sealed cursor in the alphabet a `NextToken` is handed out in (base64url,
+# RFC 4648 §5, unpadded) — the URL-safe class every encoder a token travels through leaves
 # untouched.
 data-encoding = "2.11"
 # Writes the PDF document a lens review is reported as (`GetLensReviewReport`), so the

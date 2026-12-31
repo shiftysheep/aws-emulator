@@ -399,8 +399,10 @@ impl ComAmazonawsMediatailorMediatailorState {
     /// names to function identifiers") and by an executor function that runs it
     /// as a child ([`FunctionConfiguration::child_function_ids`]), which are the
     /// two references MediaTailor documents as blocking a function's deletion.
-    pub fn references_to_function(&self, function_id: &str) -> Vec<String> {
-        let mut references: Vec<String> = Vec::new();
+    /// The two are reported apart because the refusal names WHICH kind of
+    /// resource holds the function back.
+    pub fn references_to_function(&self, function_id: &str) -> FunctionReferences {
+        let mut references = FunctionReferences::default();
         for configuration in self.playback_configurations.values() {
             let mapped = configuration
                 .function_mapping
@@ -408,7 +410,9 @@ impl ComAmazonawsMediatailorMediatailorState {
                 .flat_map(|mapping| mapping.values())
                 .any(|mapped| mapped == function_id);
             if mapped {
-                references.push(format!("playback configuration {}", configuration.name));
+                references
+                    .playback_configurations
+                    .push(configuration.name.clone());
             }
         }
         for function in self.functions.values() {
@@ -423,22 +427,64 @@ impl ComAmazonawsMediatailorMediatailorState {
                 .iter()
                 .any(|child| child == function_id)
             {
-                references.push(format!("function {}", function.function_id));
+                references.functions.push(function.function_id.clone());
             }
         }
         references
     }
 }
 
+/// What still references one function, by the kind of resource that references
+/// it: the playback configurations that map a lifecycle hook to it, and the
+/// executor functions that run it as a child. Each list is in the store's own
+/// stable order, so the refusal names them the same way every time.
+#[derive(Debug, Default)]
+pub struct FunctionReferences {
+    pub playback_configurations: Vec<String>,
+    pub functions: Vec<String>,
+}
+
+impl FunctionReferences {
+    /// Whether anything references the function at all.
+    pub fn is_empty(&self) -> bool {
+        self.playback_configurations.is_empty() && self.functions.is_empty()
+    }
+
+    /// Why the function cannot be deleted, or `None` when nothing references it.
+    ///
+    /// The sentence names the function the request addressed, single-quoted, and
+    /// then the resources that use it, comma-separated — the form the service
+    /// states a held-back function delete in. A function referenced by playback
+    /// configurations is reported as used by those; one referenced only by
+    /// another function is reported as used by the OTHER functions, the same
+    /// sentence with the referring resource kind it is about.
+    pub fn in_use_message(&self, function_id: &str) -> Option<String> {
+        let (kind, names) = if !self.playback_configurations.is_empty() {
+            ("playback configurations", &self.playback_configurations)
+        } else if !self.functions.is_empty() {
+            ("other functions", &self.functions)
+        } else {
+            return None;
+        };
+        Some(format!(
+            "Cannot delete function '{function_id}' because it is used by {kind}: {}",
+            names.join(", ")
+        ))
+    }
+}
+
 /// How this service states that `function_id` addresses no function this account
 /// holds.
 ///
-/// Worded the way this service words a miss of a resource addressed by its own
-/// identifier — fixed text around the identifier the caller sent, as
-/// [`playback_configuration_not_found_message`] words it — and returned through
+/// The sentence names the function the request addressed and the account it was
+/// looked for in — the caller's own, which is the account every resource of this
+/// emulator belongs to (`engine::EMULATOR_ACCOUNT_ID`) — and is returned through
 /// [`crate::scaffolded::Scaffolded::not_found`], the service's HTTP 404.
 pub fn function_not_found_message(function_id: &str) -> String {
-    format!("Function {function_id} not found")
+    format!(
+        "Function {function_id} for customer {} not found",
+        ::engine::EMULATOR_ACCOUNT_ID
+    )
 }
 
 #[cfg(test)]

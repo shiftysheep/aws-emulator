@@ -31,15 +31,12 @@ use super::domain_lifecycle::{
     error_code, settled_domain, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
 };
 
-/// The warm instance types the model declares — the values
-/// `ClusterConfig$WarmType` targets (source:
-/// `smithy_query(query="shape",shape="OpenSearchWarmPartitionInstanceType")`). The rule
+/// The warm instance types the service PUBLISHES — the values `ClusterConfig$WarmType`
+/// targets (source: `smithy_query(query="shape",shape="OpenSearchWarmPartitionInstanceType")`)
+/// less the size the service has withdrawn, which the published catalog carries no entry for
+/// (`state::WITHDRAWN_MODELLED_INSTANCE_TYPES`). The rule
 /// is the warm ROLE's, so it holds for every one of them.
-const WARM_TYPES: [&str; 3] = [
-    "ultrawarm1.medium.search",
-    "ultrawarm1.large.search",
-    "ultrawarm1.xlarge.search",
-];
+const WARM_TYPES: [&str; 2] = ["ultrawarm1.medium.search", "ultrawarm1.large.search"];
 
 /// The engine release every case runs on, and one the warm tier is offered on.
 const RELEASE: &str = "OpenSearch_2.11";

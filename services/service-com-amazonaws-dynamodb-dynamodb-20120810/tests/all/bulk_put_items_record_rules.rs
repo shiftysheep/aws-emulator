@@ -807,7 +807,10 @@ async fn an_output_configuration_states_one_encryption_for_the_objects_it_writes
         (
             "a key beside the S3-managed algorithm",
             json!({"S3SseAlgorithm": "AES256", "S3SseKmsKeyId": KEY}),
-            Some("S3SseKmsKeyId cannot be specified when S3SseAlgorithm is AES256"),
+            Some(
+                "Invalid Request: Cannot provide OutputS3Configuration.S3SseKmsKeyId when \
+                 OutputS3Configuration.S3SseAlgorithm is 'AES256'",
+            ),
         ),
     ];
 

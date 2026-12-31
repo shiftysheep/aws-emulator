@@ -2245,6 +2245,18 @@ pub(crate) const APPLICATION_DOES_NOT_EXIST: &str = "ApplicationDoesNotExistExce
 pub(crate) const DEPLOYMENT_GROUP_DOES_NOT_EXIST: &str = "DeploymentGroupDoesNotExistException";
 pub(crate) const DEPLOYMENT_CONFIG_DOES_NOT_EXIST: &str = "DeploymentConfigDoesNotExistException";
 
+/// The error codes CodeDeploy answers a CREATE whose identifier it already holds a resource
+/// under: `ApplicationAlreadyExistsException` and `DeploymentGroupAlreadyExistsException`, each
+/// a modelled error of the matching create
+/// (`smithy_query(query="operation",operation="CreateApplication,CreateDeploymentGroup")`).
+///
+/// A refusal carrying one of them is the collision these types' resource HANDLERS report in
+/// CloudFormation's own already-exists sentence ([`already_in_use`]) rather than in
+/// CodeDeploy's report about its own namespace, which names neither the resource type nor the
+/// identifier the declaration asked for.
+pub(crate) const APPLICATION_ALREADY_EXISTS: &str = "ApplicationAlreadyExistsException";
+pub(crate) const DEPLOYMENT_GROUP_ALREADY_EXISTS: &str = "DeploymentGroupAlreadyExistsException";
+
 /// How one declared property reaches the CodeDeploy create that takes it — the one thing
 /// the properties of these types differ in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2259,8 +2271,9 @@ pub(crate) enum CodeDeployMember {
     /// (`DeploymentStyle: {DeploymentType}` is `deploymentStyle: {deploymentType}`).
     LowerCamel,
     /// A WRAPPER structure whose own member is lower-camel cased while what it holds is
-    /// carried verbatim: an `Ec2TagSet`'s `Ec2TagSetList` is `ec2TagSetList`, and the
-    /// `EC2TagFilter` groups inside it keep their upper-camel members.
+    /// carried verbatim: an `Ec2TagSet`'s `Ec2TagSetList` is `ec2TagSetList`, the GROUPS
+    /// inside it are the list of lists CodeDeploy models ([`tag_groups`]), and the
+    /// `EC2TagFilter` entries of each group keep their upper-camel members.
     WrappedVerbatim,
 }
 
@@ -2451,7 +2464,9 @@ pub(crate) async fn create_codedeploy_application(
     if !tags.is_empty() {
         request.insert("tags".to_string(), tags_as_list(&tags, UPPER_CASED_TAG));
     }
-    call_codedeploy(ctx, region, "CreateApplication", &Value::Object(request)).await?;
+    call_codedeploy(ctx, region, "CreateApplication", &Value::Object(request))
+        .await
+        .map_err(|refusal| already_held(resource, APPLICATION_ALREADY_EXISTS, refusal))?;
     Ok(Created::default())
 }
 
@@ -2500,7 +2515,8 @@ pub(crate) async fn create_codedeploy_deployment_group(
         "CreateDeploymentGroup",
         &Value::Object(request),
     )
-    .await?;
+    .await
+    .map_err(|refusal| already_held(resource, DEPLOYMENT_GROUP_ALREADY_EXISTS, refusal))?;
     if let Some(declared) = resource.properties.get("Deployment") {
         create_codedeploy_deployment(
             ctx,
@@ -2754,6 +2770,23 @@ pub(crate) fn codedeploy_application_of(resource: &StoredResource) -> Result<Str
     })
 }
 
+/// One refusal of a CodeDeploy create as the type's resource HANDLER reports it: the
+/// already-exists sentence of the resource-provider plugin where that service answered
+/// `collision` ([`already_in_use`]), and the refusal exactly as it came for anything else.
+///
+/// CloudFormation quotes the HANDLER's message in the failed resource's status reason, and for
+/// a name already in use the handler's own message is that uniform sentence — naming the
+/// resource type and the identifier the declaration asked for — rather than CodeDeploy's report
+/// about its own namespace, which names neither. Which code says the name is in use is per
+/// create ([`APPLICATION_ALREADY_EXISTS`], [`DEPLOYMENT_GROUP_ALREADY_EXISTS`]), so the arm
+/// states it; the sentence and the identifier are the one reading this crate has.
+fn already_held(resource: &StoredResource, collision: &str, refusal: Refusal) -> Refusal {
+    if refusal.code == collision {
+        return already_in_use(resource);
+    }
+    refusal
+}
+
 /// The request one evaluated property document is, against the member catalogue of the
 /// CodeDeploy call that takes it.
 ///
@@ -2799,7 +2832,8 @@ pub(crate) fn codedeploy_request(
 }
 
 /// One wrapper structure under the member names its API spells — the property's initial
-/// letter lower-cased — with each value carried as the template wrote it.
+/// letter lower-cased — with the GROUPS inside it read as the list of lists that API models
+/// ([`tag_groups`]) and every filter in them carried as the template wrote it.
 ///
 /// That is what an `Ec2TagSet` and an `OnPremisesTagSet` need: the wrapper's own member is
 /// `ec2TagSetList`/`onPremisesTagSetList`, while the tag-filter groups inside it keep the
@@ -2809,11 +2843,43 @@ pub(crate) fn wrapped_verbatim(value: &Value) -> Value {
         Value::Object(members) => Value::Object(
             members
                 .iter()
-                .map(|(name, inner)| (lower_initial(name), inner.clone()))
+                .map(|(name, inner)| (lower_initial(name), tag_groups(inner)))
                 .collect(),
         ),
         other => other.clone(),
     }
+}
+
+/// The tag GROUPS of a tag set as the list of LISTS the owning API models, out of the list
+/// of group STRUCTURES the resource type declares them as.
+///
+/// `EC2TagSet$ec2TagSetList` and `OnPremisesTagSet$onPremisesTagSetList` are each "a list
+/// that contains other lists of … instance tag groups"
+/// (`smithy_query(query="shape",shape="EC2TagSet,OnPremisesTagSet")`: a list whose member is
+/// itself a list of filters), while the CloudFormation property types wrap every one of
+/// those groups in a structure of its own — an `EC2TagSetListObject`'s `Ec2TagGroup`, an
+/// `OnPremisesTagSetListObject`'s `OnPremisesTagGroup`, each the one member its property type
+/// publishes. So the group the entry CARRIES is what travels, and an entry that is already
+/// the group itself travels as written: a declaration passed through as the template wrote it
+/// reaches a list-typed member as a structure, which is no request CodeDeploy can
+/// deserialize, and the deployment group would have failed to be created at all.
+fn tag_groups(value: &Value) -> Value {
+    let Value::Array(entries) = value else {
+        return value.clone();
+    };
+    Value::Array(
+        entries
+            .iter()
+            .map(|entry| match entry {
+                Value::Object(wrapper) => wrapper
+                    .values()
+                    .find(|group| group.is_array())
+                    .cloned()
+                    .unwrap_or_else(|| entry.clone()),
+                group => group.clone(),
+            })
+            .collect(),
+    )
 }
 
 /// Call one CodeDeploy operation on the awsJson1_1 wire its model declares.

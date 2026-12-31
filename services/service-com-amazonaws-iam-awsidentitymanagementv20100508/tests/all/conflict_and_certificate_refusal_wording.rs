@@ -658,7 +658,9 @@ async fn an_unreadable_server_certificate_answers_awss_fixed_sentence() {
 /// RULE 5a: `ListPoliciesGrantingServiceAccess` refuses an `Arn` that names no identity
 /// whose policies it could list with its own fixed text, around the value the request
 /// supplied — and still serves an ARN that does name one, so the refusal is about the kind
-/// of ARN and not about the store.
+/// of ARN and not about the store. An ARN of ANOTHER SERVICE never reaches that reading: the
+/// service that owns the named resource is decided one stage earlier, in the fixed sentence
+/// IAM states for that stage.
 #[tokio::test]
 async fn an_arn_that_names_no_identity_is_refused_with_this_operations_sentence() {
     let router = router();
@@ -666,9 +668,8 @@ async fn an_arn_that_names_no_identity_is_refused_with_this_operations_sentence(
     let held = expect_ok(&router, "held", "CreateUser", &[("UserName", "Asker")]).await;
     let held_arn = element(&held, "Arn");
 
-    // Rows spanning the kinds of ARN that are not an identity's: a customer managed
-    // policy, a policy in AWS's own namespace, an instance profile, a server certificate,
-    // and a resource of another service.
+    // Rows spanning the kinds of IAM ARN that are not an identity's: a customer managed
+    // policy, a policy in AWS's own namespace, an instance profile and a server certificate.
     let rows: Vec<(&str, String)> = vec![
         (
             "a customer managed policy",
@@ -685,10 +686,6 @@ async fn an_arn_that_names_no_identity_is_refused_with_this_operations_sentence(
         (
             "a server certificate",
             format!("arn:aws:iam::{account}:server-certificate/Edge"),
-        ),
-        (
-            "a resource of another service",
-            "arn:aws:s3:::reports-bucket-of-this-account".to_string(),
         ),
     ];
 
@@ -721,6 +718,35 @@ async fn an_arn_that_names_no_identity_is_refused_with_this_operations_sentence(
              got {message:?}"
         );
     }
+
+    // An ARN of another service is refused one stage earlier, under the generic input code
+    // and in the fixed sentence of that stage: it names no service this member addresses, so
+    // the question of which of ITS resources was named never arises.
+    let params = vec![
+        param("Arn", "arn:aws:s3:::reports-bucket-of-this-account"),
+        param("ServiceNamespaces.member.1", "s3"),
+    ];
+    let (status, body) = call(
+        &router,
+        "ListPoliciesGrantingServiceAccess",
+        &borrowed(&params),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "another service's ARN must be refused, got {status}: {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "ValidationError",
+        "another service's ARN must carry the generic input code, got {:?}: {body}",
+        error_code(&body)
+    );
+    assert_eq!(
+        element(&body, "Message"),
+        "Invalid service in ARN",
+        "another service's ARN must carry the sentence of the service stage, got {body}"
+    );
 
     let params = vec![
         param("Arn", &held_arn),

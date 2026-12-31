@@ -210,8 +210,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 Some(position) => position,
                 None => {
-                    return Err(invalid_parameters(
-                        "PageToken is not a valid page token.".to_string(),
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::page_token_not_issued_message(token),
                     ))
                 }
             },
@@ -241,17 +241,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_page_token,
         })
     }
-}
-
-/// This operation's parameter error, carrying `message`: the page token the request paged
-/// on is none of this service's.
-fn invalid_parameters(message: String) -> ListStackInstancesForProvisionedProductError {
-    ListStackInstancesForProvisionedProductErrorModeled::InvalidParametersException(
-        InvalidParametersException {
-            message: Some(message),
-        },
-    )
-    .into()
 }
 
 /// This operation's not-found error, carrying `message`: the identifier addressed no

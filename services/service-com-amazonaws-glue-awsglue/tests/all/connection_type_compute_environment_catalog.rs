@@ -160,11 +160,17 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         own_options: &[],
         renamed: &[],
         excluded: &[],
+        // The connector that query reads a DATABASE through takes its own parameters beside
+        // the framework's spill: the engine's version, the scale of a decimal value and
+        // whether the services it calls are reached on their FIPS endpoints.
         own_properties: &[
             "spill_bucket",
             "spill_prefix",
             "spill_kms_key_id",
             "disable_spill_encryption",
+            "database_version",
+            "default_scale",
+            "is_fips_enabled",
         ],
     },
     EnvironmentRow {

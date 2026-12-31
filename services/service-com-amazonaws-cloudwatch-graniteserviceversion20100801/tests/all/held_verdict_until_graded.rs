@@ -6,8 +6,8 @@
 //! range REACHES it computes, and the decision record the alarm then reports names it — a sliding
 //! window's range advances with the evaluation ("the evaluated range advances each time the alarm
 //! is evaluated, forming a rolling time window",
-//! `smithy_query(query="doc",shape="SlidingWindow")`), so a datapoint published into the period the
-//! clock is IN is graded by the next evaluation of the alarm. What the alarm reports while its
+//! `smithy_query(query="doc",shape="SlidingWindow")`), so a datapoint lands in that range once the
+//! period it was stamped in has closed. What the alarm reports while its
 //! series holds NOTHING is its missing-data arm's to say over the empty periods of that range:
 //! `ignore` and the default `missing` substitute nothing for them and leave the alarm where it
 //! stands, while `breaching` and `notBreaching` substitute a datapoint and decide it — a verdict the
@@ -30,8 +30,8 @@
 //! reaches.
 //!
 //! The second test is the recorded case at its own cadence: a one-minute metric-math alarm over
-//! two source metrics, whose sources are stored at the minute — so the minute the client publishes
-//! into is the one the next evaluation grades — driven through both legs: the OK verdict over the
+//! two source metrics, whose sources are stored at the minute — so the newest minute that has
+//! closed is the one its evaluation grades — driven through both legs: the OK verdict over the
 //! computed ratio, and the `ALARM` one the raised numerator produces while every raw input stays
 //! below the threshold, read back out of `DescribeAlarmHistory`.
 
@@ -443,8 +443,8 @@ async fn a_verdict_is_the_one_the_evaluation_that_reaches_the_datapoint_computes
     }
 
     // Now each row publishes into the period the clock is IN, with most of that period still
-    // ahead: a sliding window's range advances into that period, so the datapoint is one the next
-    // evaluation reaches.
+    // ahead: the datapoint enters the evaluated range once that period closes, which is what the
+    // poll below waits for.
     wait_for_period_room(period, OPEN_WINDOW_ROOM_SECS).await;
     let published_at = now_secs();
     for (index, row) in ROWS.iter().enumerate() {
@@ -512,10 +512,11 @@ const MINUTE_PERIOD_SECS: i32 = 60;
 
 /// How much of the minute the recorded leg needs still ahead of it when it publishes.
 ///
-/// A one-minute alarm's rolling range advances into the minute the clock is in, so a client
+/// A one-minute alarm's rolling range reaches the newest minute that has CLOSED, so a client
 /// publishing into that minute is answered by the next evaluation — which is the phase the recorded
 /// flow runs in. This is the room that publish and the read after the evaluation delay have inside
-/// that minute; nothing is asserted about how long they take.
+/// the minute the clock is in, so both name the same closed minute; nothing is asserted about how
+/// long they take.
 const OPEN_MINUTE_ROOM_SECS: f64 = 20.0;
 
 /// The recorded case's query array, over the two source metrics of `namespace`.
@@ -593,10 +594,11 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
     let case = "a one-minute alarm on a ratio of two sources";
 
     // The phase the recorded flow starts in: the minute the client is about to publish into has
-    // room left for the leg below.
+    // closed, and the minute the clock is in has room left for the leg below.
     wait_for_period_room(f64::from(MINUTE_PERIOD_SECS), OPEN_MINUTE_ROOM_SECS).await;
-    let minute =
-        (now_secs() / f64::from(MINUTE_PERIOD_SECS)).floor() * f64::from(MINUTE_PERIOD_SECS);
+    let minute = (now_secs() / f64::from(MINUTE_PERIOD_SECS)).floor()
+        * f64::from(MINUTE_PERIOD_SECS)
+        - f64::from(MINUTE_PERIOD_SECS);
     ok(
         &router,
         "PutMetricAlarm",
@@ -632,8 +634,8 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
          names no datapoint, got {alarm}"
     );
 
-    // The client now publishes into the minute the clock is in. The evaluation that reaches those
-    // sources replaces the arm's verdict with the OK one over the expression: one value per
+    // The client now publishes into the newest minute that has closed. The evaluation that reaches
+    // those sources replaces the arm's verdict with the OK one over the expression: one value per
     // evaluation period, the ratio of the two sources, with the alarm's own threshold echoed beside
     // it — the state is the same, so only this record tells the two verdicts apart.
     publish_sources(&router, namespace, 5.0, minute).await;

@@ -148,7 +148,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{self, SettlingRecord};
 
-        let _ = ctx;
         let Some(store) = state::service_state(&*self.engine) else {
             return Err(DeleteClusterErrorModeled::InternalServerException(
                 InternalServerException {
@@ -158,40 +157,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let mut guard = store.lock();
-        // A second delete of the same ARN finds nothing, so it is a 404 — the record is
-        // gone, not merely flagged.
-        let record = guard
-            .cluster_mut(&input.cluster_arn)
-            .map_err(DeleteClusterErrorModeled::ResourceNotFoundException)?;
-        // The change that is no longer in flight is completed first, so the gate below
-        // judges the cluster by the status it is owed rather than the one it was left in.
-        record.settle_unless_in_flight();
-        // The status gate comes before any write: a cluster whose stored status does not
-        // admit a delete is refused and nothing is removed, so a following read still
-        // reports it in that status.
-        state::ensure_deletable(record).map_err(DeleteClusterErrorModeled::ValidationException)?;
+        let (cluster, key_grants) = {
+            let mut guard = store.lock();
+            // A second delete of the same ARN finds nothing, so it is a 404 — the record is
+            // gone, not merely flagged.
+            let record = guard
+                .cluster_mut(&input.cluster_arn)
+                .map_err(DeleteClusterErrorModeled::ResourceNotFoundException)?;
+            // The change that is no longer in flight is completed first, so the gate below
+            // judges the cluster by the status it is owed rather than the one it was left in.
+            record.settle_unless_in_flight();
+            // The status gate comes before any write: a cluster whose stored status does not
+            // admit a delete is refused and nothing is removed, so a following read still
+            // reports it in that status.
+            state::ensure_deletable(record)
+                .map_err(DeleteClusterErrorModeled::ValidationException)?;
 
-        // The caller is told the cluster is going away, through the record's own transition
-        // writer: a status written on the cluster is written on every shard it owns, and
-        // this path writes it the same way every other lifecycle call does. The status it
-        // leads to is itself (`state::settled_status`), so this is also the last status
-        // this cluster has — and nothing looks again anyway, because the record is removed
-        // in the same breath.
-        record.begin_transition(state::STATUS_DELETING);
-        let cluster = record.as_cluster();
-        let cluster_name = record.cluster_name.clone();
-        guard.clusters.remove(&input.cluster_arn);
-        guard.cluster_names.remove(&cluster_name);
-        // The cluster's socket goes with the cluster: dropping the handle closes the port,
-        // severs every session on it and drops the documents that cluster held, which is what
-        // deleting an elastic cluster does.
-        guard.cluster_planes.close(&input.cluster_arn);
-        // The client-token records that named this cluster go with it too: a token can no
-        // longer answer a retry with a cluster this store does not hold, and the next call
-        // carrying it is a request of its own.
-        guard.forget_client_tokens_of(&input.cluster_arn);
-        drop(guard);
+            // The caller is told the cluster is going away, through the record's own
+            // transition writer: a status written on the cluster is written on every shard it
+            // owns, and this path writes it the same way every other lifecycle call does. The
+            // status it leads to is itself (`state::settled_status`), so this is also the last
+            // status this cluster has — and nothing looks again anyway, because the record is
+            // removed in the same breath.
+            record.begin_transition(state::STATUS_DELETING);
+            let cluster = record.as_cluster();
+            let cluster_name = record.cluster_name.clone();
+            // The authorization this cluster held on its customer managed key goes with it:
+            // it was taken for this cluster and nothing it was taken for is left, so it is
+            // retired below, once the store is no longer locked.
+            let key_grants = ::std::mem::take(&mut record.key_grants);
+            guard.clusters.remove(&input.cluster_arn);
+            guard.cluster_names.remove(&cluster_name);
+            // The cluster's socket goes with the cluster: dropping the handle closes the port,
+            // severs every session on it and drops the documents that cluster held, which is
+            // what deleting an elastic cluster does.
+            guard.cluster_planes.close(&input.cluster_arn);
+            // The client-token records that named this cluster go with it too: a token can no
+            // longer answer a retry with a cluster this store does not hold, and the next call
+            // carrying it is a request of its own.
+            guard.forget_client_tokens_of(&input.cluster_arn);
+            drop(guard);
+            (cluster, key_grants)
+        };
+
+        // `kms:ListGrants` on the key reports no grant of this service's once the cluster is
+        // gone. Made with the store NOT locked, exactly as the create took the grant: calling
+        // another service is asynchronous and this service holds its store across no await.
+        state::customer_key::retire(
+            &*self.engine,
+            ctx,
+            &state::request_region(ctx.parts()),
+            &key_grants,
+        )
+        .await;
 
         Ok(DeleteClusterOutput { cluster })
     }

@@ -76,26 +76,10 @@ const SIGNED_FOR_AMPLIFYUIBUILDER: &str = "AWS4-HMAC-SHA256 \
 const APP_ID: &str = "d1234abcd";
 const ENVIRONMENT: &str = "staging";
 
-/// `CodegenJob$id` targets the model's `Uuid` shape. Checked here against the textual form
-/// of a version 4 UUID rather than through the crate's own minting code, so an id that is
-/// not a UUID cannot make this test pass.
-fn is_uuid_v4(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    for (index, byte) in bytes.iter().enumerate() {
-        let ok = match index {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase(),
-        };
-        if !ok {
-            return false;
-        }
-    }
-    // Version nibble, then the variant nibble the RFC pins to one of 8, 9, a, b.
-    bytes[14] == b'4' && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
-}
+/// The prefix a codegen job id is minted under — a component's. The shape itself is
+/// `crate::minted_entity_id_shape::is_entity_id`, spelled out there rather than taken from
+/// the crate's own minting code, so an id of another shape cannot make this test pass.
+const CODEGEN_JOB_ID_PREFIX: &str = "c-";
 
 /// One emulator: a router carrying only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -380,7 +364,7 @@ fn start_cases() -> Vec<(&'static str, Value)> {
 
 /// `StartCodegenJob` persists what it was given and `GetCodegenJob` reports that record:
 /// every member the start carried comes back with the value it was stored with, under a
-/// fresh UUID, and the two bodies are equal.
+/// fresh entity id, and the two bodies are equal.
 #[tokio::test]
 async fn a_started_codegen_job_is_read_back_from_what_was_stored() {
     let router = emulator();
@@ -396,8 +380,9 @@ async fn a_started_codegen_job_is_read_back_from_what_was_stored() {
 
         let id = started.id();
         assert!(
-            is_uuid_v4(&id),
-            "case {case:?}: expected CodegenJob$id to be a version 4 UUID, got {id:?}"
+            crate::minted_entity_id_shape::is_entity_id(CODEGEN_JOB_ID_PREFIX, &id),
+            "case {case:?}: expected CodegenJob$id to be {CODEGEN_JOB_ID_PREFIX:?} and 18 \
+             letters or digits, got {id:?}"
         );
         assert!(
             minted.insert(id.clone()),
@@ -654,8 +639,9 @@ async fn one_client_token_starts_one_codegen_job() {
         let first = start_with_token(&router, minimal_data(), token).await;
         let id = first.id();
         assert!(
-            is_uuid_v4(&id),
-            "case {case:?}: expected a UUID job id, got {id:?}"
+            crate::minted_entity_id_shape::is_entity_id(CODEGEN_JOB_ID_PREFIX, &id),
+            "case {case:?}: expected a job id of {CODEGEN_JOB_ID_PREFIX:?} and 18 letters or \
+             digits, got {id:?}"
         );
         for retry in 1..*retries {
             let repeated = start_with_token(&router, minimal_data(), token).await;

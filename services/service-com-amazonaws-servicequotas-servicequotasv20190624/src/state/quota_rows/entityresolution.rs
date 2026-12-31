@@ -28,28 +28,75 @@ fn created_plane(code: &str, quota_name: &str, counted: &str, limit: f64) -> Quo
 }
 
 /// One plane of this service counted as the RECORDS one workflow may take in: a volume
-/// processed by a workflow rather than a resource a caller creates, so the class states the
-/// workflow the records are processed in.
+/// processed by a workflow rather than a resource a caller creates, so the class states what
+/// the records are processed by and the Regions the workflow is offered in.
 ///
 /// `workflow` is the workflow as the row's own name states it — the kind of matching or
 /// mapping the records go through, followed by the word this service calls that workflow —
 /// so the `QuotaName` and the sentence are built from the one phrase rather than spelled
-/// twice.
+/// twice; `region_scope` is the Region plane the row's own sentence closes on
+/// ([`CURRENT_REGION`] or the enumeration [`regions_of`] builds).
 ///
-/// SOURCE: the recorded default-quota listing of this service code for the `QuotaCode`, name
-/// and limit of each such row. The sentence AWS publishes under those codes is NOT among the
-/// data available here — it is neither of the two sentences this service's sourced rows are
-/// published with — so every row of the class carries the form this catalog words for the
-/// record-volume CLASS, marked here, and each is replaced the moment its own sentence can be
-/// sourced (see the module header).
-fn records_per_workflow(code: &str, workflow: &str, records: f64) -> QuotaRow {
+/// SOURCE: the recorded default-quota listing of this service code for the `QuotaCode`, name,
+/// limit and published sentence of each such row, whose rule-based and provider
+/// service-based rows close on the current Region and whose machine-learning row closes on the
+/// Regions that workflow is offered in.
+fn records_per_workflow(code: &str, workflow: &str, records: f64, region_scope: &str) -> QuotaRow {
     quota(format!("Records per {workflow}"), records)
         .code(code)
-        .describe(&format!(
-            "The maximum number of records that can be processed in a {workflow} in the current \
-             AWS Region."
+        .describe(&records_processed_description(
+            &format!("by a {workflow}"),
+            region_scope,
         ))
 }
+
+/// The sentence this service publishes for a RECORD-VOLUME plane: the records one workflow
+/// may take in, scoped to this account and to the Region plane the workflow is offered on.
+///
+/// `processed` is what the records are processed BY, as the row's own sentence words it — `by
+/// a <workflow>` for the rows whose volume is a workflow's, and the mapping itself for the row
+/// whose sentence names no workflow — and `region_scope` the Region plane the sentence closes
+/// on.
+///
+/// SOURCE: the recorded default-quota listing of this service code, whose record-volume rows
+/// carry exactly this sentence around those two. It is the wording of the class, so one
+/// constructor fills it and two rows of the class cannot drift apart.
+fn records_processed_description(processed: &str, region_scope: &str) -> String {
+    format!(
+        "The maximum number of records that can be processed {processed} in this account in \
+         {region_scope}."
+    )
+}
+
+/// The Region plane a quota counted for the whole of this Region's account closes its
+/// sentence on.
+const CURRENT_REGION: &str = "the current AWS Region";
+
+/// The Region plane a quota offered in SOME Regions closes its sentence on: the Regions it is
+/// offered in, named in the order the published sentence lists them.
+fn regions_of(regions: &[&str]) -> String {
+    format!("AWS Regions of {}", regions.join(", "))
+}
+
+/// The Regions this service offers a PROVIDER-backed or machine-learning workflow in, as the
+/// sentence published for such a row enumerates them.
+///
+/// SOURCE: the recorded default-quota listing of this service code, whose machine-learning
+/// record-volume row closes on exactly this enumeration. The provider ID mapping row closes on
+/// an enumeration too, and the Regions IT names are not among the data available here, so
+/// that row carries this one — the class's sourced list — rather than a list chosen here, and
+/// it is replaced the moment its own list can be sourced (see the module header).
+const WORKFLOW_REGIONS: &[&str] = &[
+    "ap-northeast-1",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-west-1",
+    "us-east-1",
+    "us-east-2",
+    "us-west-2",
+];
 
 /// One CONCURRENCY plane of this service: how many workflows of ONE kind it processes at a
 /// time.
@@ -95,21 +142,50 @@ pub(in crate::state) fn entityresolution_quotas() -> Vec<QuotaRow> {
         // may take in: all published as adjustable, each at the limit the recorded listing
         // states under its own code.
         created_plane("L-00E43259", "Schema mappings", "schema mappings", 50.0),
-        records_per_workflow("L-C5007B10", "rule-based matching workflow", 100_000_000.0),
+        records_per_workflow(
+            "L-C5007B10",
+            "rule-based matching workflow",
+            100_000_000.0,
+            CURRENT_REGION,
+        ),
         records_per_workflow(
             "L-6CABAEA7",
             "machine learning-based matching workflow",
             600_000_000.0,
+            &regions_of(WORKFLOW_REGIONS),
         ),
         // The PROVIDER workflows' record volumes, two more rows of the same class, each at
         // the limit a source available here states under its own code: the provider ID
-        // mapping workflow and the provider service-based matching workflow.
-        records_per_workflow("L-973E8499", "provider ID mapping workflow", 250_000_000.0),
+        // mapping workflow, whose published sentence names the MAPPING the records go through
+        // rather than the workflow its own name states, and the provider service-based
+        // matching workflow.
+        records_per_workflow(
+            "L-973E8499",
+            "provider ID mapping workflow",
+            250_000_000.0,
+            CURRENT_REGION,
+        )
+        .describe(&records_processed_description(
+            "for provider ID mapping",
+            &regions_of(WORKFLOW_REGIONS),
+        )),
         records_per_workflow(
             "L-D806D7C1",
             "provider service-based matching workflow",
             100_000_000.0,
+            CURRENT_REGION,
         ),
+        // The rate of the MATCH-ID read, published under the code and at the per-second
+        // allowance a source available here states for it. This service publishes no SOURCED
+        // rate sentence, so the row carries the form the services that publish a
+        // `Rate of <Api> API requests` quota word that class with
+        // ([`api_rate_description`]), marked here and replaced the moment its own sentence can
+        // be sourced (see the module header). The WINDOW AWS publishes the rate over is not
+        // among that data either, so the row publishes none rather than one named in this
+        // file.
+        quota("Rate of GetMatchId API requests", 50.0)
+            .code("L-1E6F8596")
+            .describe(&api_rate_description("GetMatchId")),
         // The account's three RESOURCE planes, published as adjustable: the matching
         // workflows, the ID mapping workflows and the ID namespaces.
         created_plane(

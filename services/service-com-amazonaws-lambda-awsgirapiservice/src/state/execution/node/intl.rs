@@ -10,26 +10,112 @@
 //! So both are served from facts this emulator holds. The zone offsets are the IANA
 //! database's, looked up by the host ([`super::zone_offset_ms`], which is `chrono-tz`), so a
 //! named zone's offset — including its daylight-saving transitions — is that database's
-//! answer and not a guess. The LOCALE data is the one locale this runtime provides, `en-US`,
-//! which is what `resolvedOptions().locale` reports for every request: a Node build carrying
-//! one locale resolves every locale to it rather than formatting another locale's
-//! conventions it does not have.
+//! answer and not a guess. The LOCALE data is the catalog this runtime carries
+//! ([`super::locale_data`]): a formatter asked for a locale the catalog holds RESOLVES to that
+//! locale and renders with its own conventions — its separators, the order it writes a numeric
+//! date in, its calendar's names and where a currency's symbol sits — and a request no entry
+//! answers resolves to the catalog's default, which is what a Node build reports for a locale
+//! its data does not cover. A tag naming no REGION of its own is answered by the catalog's
+//! locale of that language; one naming a region the catalog does not carry is not, because that
+//! region's conventions are not another region's.
 
 /// The source installing `Intl` and the local-zone reading of `Date`, evaluated once per
-/// invocation after the runtime's own source.
-pub(super) const INTL_SOURCE: &str = r##"
+/// invocation after the runtime's own source, with the locale catalog read into it.
+#[must_use]
+pub(super) fn intl_source() -> String {
+    INTL_SOURCE
+        .replace("__LOCALE_CATALOG__", super::locale_data::CATALOG)
+        .replace("__CURRENCIES__", super::locale_data::CURRENCIES)
+        .replace("__DEFAULT_LOCALE__", super::locale_data::DEFAULT_LOCALE)
+}
+
+/// The source itself, carrying the catalog's three placeholders ([`intl_source`]).
+const INTL_SOURCE: &str = r##"
 'use strict';
 (function () {
     var host = globalThis.__lambdaRuntime;
 
-    // The one locale this runtime carries data for, which every request resolves to.
-    var LOCALE = 'en-US';
+    // The locale data this runtime carries ([`super::locale_data`]) and the currencies beside
+    // it, and the locale a request none of them answers resolves to.
+    var LOCALES = __LOCALE_CATALOG__;
+    var CURRENCIES = __CURRENCIES__;
+    var DEFAULT_LOCALE = '__DEFAULT_LOCALE__';
 
-    var MONTHS = [
-        'January', 'February', 'March', 'April', 'May', 'June',
-        'July', 'August', 'September', 'October', 'November', 'December'
-    ];
-    var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    // A tag as the locale repository writes one: the language lower cased, a script with its
+    // first letter capitalised, and a region upper cased.
+    function canonical(tag) {
+        var parts = String(tag).replace(/_/g, '-').split('-');
+        var written = [];
+        for (var index = 0; index < parts.length; index += 1) {
+            var part = parts[index];
+            if (index === 0) {
+                written.push(part.toLowerCase());
+            } else if (part.length === 4) {
+                written.push(part.charAt(0).toUpperCase() + part.slice(1).toLowerCase());
+            } else if (part.length === 2 || part.length === 3) {
+                written.push(part.toUpperCase());
+            } else {
+                written.push(part.toLowerCase());
+            }
+        }
+        return written.join('-');
+    }
+
+    // WHICH entry of the catalog answers `tag`, or `null` for a tag no entry answers: the tag
+    // itself where the catalog holds it, and the catalog's entry for a bare LANGUAGE — a tag
+    // naming no region of its own — where it holds one of that language. A tag naming a REGION
+    // the catalog does not carry is answered by nothing: that region's conventions are not this
+    // one's, so rendering it under another region's would be formatting a locale this runtime
+    // has no data for.
+    function matched(tag) {
+        var named = canonical(tag);
+        if (Object.prototype.hasOwnProperty.call(LOCALES, named)) {
+            return named;
+        }
+        if (named.indexOf('-') >= 0) {
+            return null;
+        }
+        var tags = Object.keys(LOCALES);
+        for (var index = 0; index < tags.length; index += 1) {
+            if (tags[index].split('-')[0] === named) {
+                return tags[index];
+            }
+        }
+        return null;
+    }
+
+    // The locale ONE request resolves to: the first of the requested tags the catalog answers,
+    // and the default for a request naming none it does.
+    function resolvedLocale(locales) {
+        var asked = locales === undefined || locales === null
+            ? []
+            : (Array.isArray(locales) ? locales : [locales]);
+        for (var index = 0; index < asked.length; index += 1) {
+            var held = matched(asked[index]);
+            if (held !== null) {
+                // A request for a tag the catalog holds resolves to THAT tag, written as the
+                // repository writes it.
+                return { locale: canonical(asked[index]), data: LOCALES[held] };
+            }
+        }
+        return { locale: DEFAULT_LOCALE, data: LOCALES[DEFAULT_LOCALE] };
+    }
+
+    // "Returns an array containing those of the provided locales that are supported ... without
+    // having to fall back to the runtime's default locale": the requested tags this runtime
+    // carries data for.
+    function supportedLocalesOf(locales) {
+        var asked = locales === undefined || locales === null
+            ? []
+            : (Array.isArray(locales) ? locales : [locales]);
+        var held = [];
+        for (var index = 0; index < asked.length; index += 1) {
+            if (matched(asked[index]) !== null) {
+                held.push(canonical(asked[index]));
+            }
+        }
+        return held;
+    }
 
     // The zone a run reads its local clock in: what `TZ` names, in the form a managed
     // runtime sets it (`:UTC` is the zone `UTC`), and `UTC` when it names none.
@@ -159,6 +245,9 @@ pub(super) const INTL_SOURCE: &str = r##"
         if (zoneOffsetMs(zone, Date.now()) === null) {
             throw invalidZone(zone);
         }
+        var resolved = resolvedLocale(locales);
+        this._locale = resolved.locale;
+        this._data = resolved.data;
         this._zone = zone;
         this._fields = resolvedFields(held);
         this._hour12 = held.hour12 === undefined
@@ -167,19 +256,21 @@ pub(super) const INTL_SOURCE: &str = r##"
         this._requested = locales;
     }
 
-    // The parts of `date` in this format's zone, in the order the `en-US` conventions put
-    // them: the date fields as month/day/year, then the time fields.
+    // The parts of `date` in this format's zone, in the order this format's LOCALE writes
+    // them: the numeric date fields in the order its own short pattern states, with its own
+    // separators, and the named fields from its own calendar.
     DateTimeFormat.prototype.formatToParts = function (date) {
         var time = date === undefined ? Date.now()
             : (date instanceof Date ? date.getTime() : Number(date));
         var fields = fieldsOf(time, this._zone);
+        var data = this._data;
         var wanted = this._fields;
         var parts = [];
         var push = function (type, value) { parts.push({ type: type, value: value }); };
         if (wanted.weekday !== undefined) {
-            push('weekday', wanted.weekday === 'short'
-                ? DAYS[fields.weekday].slice(0, 3)
-                : DAYS[fields.weekday]);
+            push('weekday', wanted.weekday === 'short' || wanted.weekday === 'narrow'
+                ? data.daysShort[fields.weekday]
+                : data.days[fields.weekday]);
         }
         var dated = wanted.year !== undefined || wanted.month !== undefined
             || wanted.day !== undefined;
@@ -189,9 +280,12 @@ pub(super) const INTL_SOURCE: &str = r##"
             }
             var textualMonth = wanted.month === 'long' || wanted.month === 'short';
             if (textualMonth) {
+                // A month written by NAME is written in the order the locale's own long date
+                // puts it; the catalog states the short numeric order alone, so the named
+                // forms are written month, day, year with the separators a name takes.
                 push('month', wanted.month === 'short'
-                    ? MONTHS[fields.month].slice(0, 3)
-                    : MONTHS[fields.month]);
+                    ? data.monthsShort[fields.month]
+                    : data.months[fields.month]);
                 if (wanted.day !== undefined) {
                     push('literal', ' ');
                     push('day', String(fields.day));
@@ -200,25 +294,57 @@ pub(super) const INTL_SOURCE: &str = r##"
                     push('literal', ', ');
                 }
             } else {
-                if (wanted.month !== undefined) {
-                    push('month', wanted.month === '2-digit'
-                        ? padded(fields.month + 1, 2)
-                        : String(fields.month + 1));
-                }
-                if (wanted.day !== undefined) {
-                    if (wanted.month !== undefined) {
-                        push('literal', '/');
+                // The locale's own short numeric pattern: the fields in its order, with the
+                // literals it writes between them. A field this format does not carry is left
+                // out, and so is the punctuation that would then stand on its own — which is
+                // why the date's parts are collected here and trimmed before they join the
+                // rest.
+                var pattern = data.date;
+                var dateParts = [];
+                var write = function (type, value) {
+                    dateParts.push({ type: type, value: value });
+                };
+                var at = 0;
+                while (at < pattern.length) {
+                    var opened = pattern.indexOf('{', at);
+                    if (opened < 0) {
+                        if (at < pattern.length) {
+                            write('literal', pattern.slice(at));
+                        }
+                        break;
                     }
-                    push('day', wanted.day === '2-digit'
-                        ? padded(fields.day, 2)
-                        : String(fields.day));
+                    if (opened > at) {
+                        write('literal', pattern.slice(at, opened));
+                    }
+                    var closed = pattern.indexOf('}', opened);
+                    var field = pattern.slice(opened + 1, closed);
+                    at = closed + 1;
+                    if (field === 'y' && wanted.year !== undefined) {
+                        write('year', wanted.year === '2-digit'
+                            ? padded(fields.year % 100, 2)
+                            : String(fields.year));
+                    } else if (field === 'm' && wanted.month !== undefined) {
+                        write('month', wanted.month === '2-digit'
+                            ? padded(fields.month + 1, 2)
+                            : String(fields.month + 1));
+                    } else if (field === 'd' && wanted.day !== undefined) {
+                        write('day', wanted.day === '2-digit'
+                            ? padded(fields.day, 2)
+                            : String(fields.day));
+                    } else if (dateParts.length > 0
+                        && dateParts[dateParts.length - 1].type === 'literal') {
+                        // The separator that would have preceded the field goes with it.
+                        dateParts.pop();
+                    }
                 }
-                if (wanted.year !== undefined && (wanted.month !== undefined
-                    || wanted.day !== undefined)) {
-                    push('literal', '/');
+                while (dateParts.length > 0 && dateParts[0].type === 'literal') {
+                    dateParts.shift();
+                }
+                for (var kept = 0; kept < dateParts.length; kept += 1) {
+                    parts.push(dateParts[kept]);
                 }
             }
-            if (wanted.year !== undefined) {
+            if (textualMonth && wanted.year !== undefined) {
                 push('year', wanted.year === '2-digit'
                     ? padded(fields.year % 100, 2)
                     : String(fields.year));
@@ -250,7 +376,9 @@ pub(super) const INTL_SOURCE: &str = r##"
             }
             if (this._hour12 && wanted.hour !== undefined) {
                 push('literal', ' ');
-                push('dayPeriod', fields.hour < 12 ? 'AM' : 'PM');
+                push('dayPeriod', fields.hour < 12
+                    ? data.dayPeriods[0]
+                    : data.dayPeriods[1]);
             }
         }
         if (wanted.timeZoneName !== undefined) {
@@ -268,7 +396,7 @@ pub(super) const INTL_SOURCE: &str = r##"
 
     DateTimeFormat.prototype.resolvedOptions = function () {
         var resolved = {
-            locale: LOCALE,
+            locale: this._locale,
             calendar: 'gregory',
             numberingSystem: 'latn',
             timeZone: this._zone
@@ -288,35 +416,92 @@ pub(super) const INTL_SOURCE: &str = r##"
         return this.format(from) + ' – ' + this.format(to);
     };
 
-    // Every request resolves to the one locale this runtime carries, so the supported set
-    // of any request is that locale when it was asked for and empty otherwise.
-    function supportedLocalesOf(locales) {
-        var asked = locales === undefined ? [] : (Array.isArray(locales) ? locales : [locales]);
-        return asked.filter(function (tag) {
-            return String(tag).toLowerCase().indexOf('en') === 0;
-        });
+    DateTimeFormat.supportedLocalesOf = supportedLocalesOf;
+
+    // What ONE currency is written with in this locale: the symbol the locale itself states
+    // for it where it states one, the currency's own symbol where the locale does not, and the
+    // code itself for a currency this runtime carries no symbol for — which is what a locale
+    // with no symbol of its own for a currency writes.
+    function currencySymbol(data, code) {
+        var named = String(code).toUpperCase();
+        if (data.currencySymbols !== undefined
+            && Object.prototype.hasOwnProperty.call(data.currencySymbols, named)) {
+            return data.currencySymbols[named];
+        }
+        if (Object.prototype.hasOwnProperty.call(CURRENCIES, named)) {
+            return CURRENCIES[named].symbol;
+        }
+        return named;
     }
 
-    DateTimeFormat.supportedLocalesOf = supportedLocalesOf;
+    // How many fraction digits an amount in `code` is written with: the minor units of that
+    // currency, and two for a currency this runtime carries no entry for.
+    function currencyDigits(code) {
+        var named = String(code).toUpperCase();
+        return Object.prototype.hasOwnProperty.call(CURRENCIES, named)
+            ? CURRENCIES[named].digits
+            : 2;
+    }
 
     function NumberFormat(locales, options) {
         if (!(this instanceof NumberFormat)) {
             return new NumberFormat(locales, options);
         }
         var held = options === undefined || options === null ? {} : options;
-        this._minimumFractionDigits = held.minimumFractionDigits === undefined
-            ? 0
-            : Number(held.minimumFractionDigits);
-        this._maximumFractionDigits = held.maximumFractionDigits === undefined
-            ? Math.max(3, this._minimumFractionDigits)
-            : Number(held.maximumFractionDigits);
-        this._useGrouping = held.useGrouping !== false;
+        var resolved = resolvedLocale(locales);
+        this._locale = resolved.locale;
+        this._data = resolved.data;
         this._style = held.style === undefined ? 'decimal' : held.style;
         this._currency = held.currency;
+        // "Currency code is required with currency style": an amount in no currency has no
+        // symbol and no minor unit to be written with, so the request is refused rather than
+        // answered with a bare number under a currency format.
+        if (this._style === 'currency' && this._currency === undefined) {
+            var missing = new TypeError('Currency code is required with currency style.');
+            throw missing;
+        }
+        // "The number of fraction digits to use": a currency amount is written with the
+        // minor units of its own currency unless the request states otherwise, which is what
+        // makes an amount in a currency with no minor unit carry no fraction digits.
+        var currencyFraction = this._style === 'currency' && this._currency !== undefined
+            ? currencyDigits(this._currency)
+            : null;
+        this._minimumFractionDigits = held.minimumFractionDigits === undefined
+            ? (currencyFraction === null ? 0 : currencyFraction)
+            : Number(held.minimumFractionDigits);
+        this._maximumFractionDigits = held.maximumFractionDigits === undefined
+            ? (currencyFraction === null
+                ? Math.max(3, this._minimumFractionDigits)
+                : Math.max(currencyFraction, this._minimumFractionDigits))
+            : Number(held.maximumFractionDigits);
+        this._useGrouping = held.useGrouping !== false;
+        this._currencyDisplay = held.currencyDisplay === undefined
+            ? 'symbol'
+            : held.currencyDisplay;
+    }
+
+    // `whole` with this locale's own grouping applied: its primary group nearest the decimal
+    // separator and its secondary group above that, which is what writes the South Asian
+    // grouping as well as the three-digit one.
+    function grouped(whole, data) {
+        var primary = data.groups[0];
+        var secondary = data.groups.length > 1 ? data.groups[1] : primary;
+        if (whole.length <= primary) {
+            return whole;
+        }
+        var parts = [whole.slice(whole.length - primary)];
+        var left = whole.slice(0, whole.length - primary);
+        while (left.length > secondary) {
+            parts.unshift(left.slice(left.length - secondary));
+            left = left.slice(0, left.length - secondary);
+        }
+        parts.unshift(left);
+        return parts.join(data.group);
     }
 
     NumberFormat.prototype.format = function (value) {
         var number = Number(value);
+        var data = this._data;
         if (!isFinite(number)) {
             return String(number);
         }
@@ -329,23 +514,107 @@ pub(super) const INTL_SOURCE: &str = r##"
         }
         var whole = split[0];
         if (this._useGrouping) {
-            // The `en-US` grouping: three digits per group, separated by a comma.
-            whole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+            whole = grouped(whole, data);
         }
-        var body = whole + (fraction === '' ? '' : '.' + fraction);
-        var signed = (scaled < 0 ? '-' : '') + body;
+        var body = whole + (fraction === '' ? '' : data.decimal + fraction);
+        var sign = scaled < 0 ? '-' : '';
         if (this._style === 'percent') {
-            return signed + '%';
+            return sign + body + '%';
         }
-        if (this._style === 'currency' && this._currency === 'USD') {
-            return (scaled < 0 ? '-$' : '$') + body;
+        if (this._style !== 'currency' || this._currency === undefined) {
+            return sign + body;
         }
-        return signed;
+        var symbol = this._currencyDisplay === 'code'
+            ? String(this._currency).toUpperCase()
+            : currencySymbol(data, this._currency);
+        if (this._currencyDisplay === 'none') {
+            return sign + body;
+        }
+        var placement = data.currency;
+        if (placement === 'after') {
+            return sign + body + symbol;
+        }
+        if (placement === 'afterSpace') {
+            return sign + body + '\u00a0' + symbol;
+        }
+        if (placement === 'beforeSpace') {
+            return sign + symbol + '\u00a0' + body;
+        }
+        // A negative amount is written with its sign in front of the symbol, which is where
+        // the locales' own patterns put it.
+        return sign + symbol + body;
+    };
+
+    // The PARTS of one formatted number, each under the type the formatter gives it: the sign,
+    // the integer's own digits split at the locale's groups, its separators, the fraction and
+    // the currency symbol where one is written. What `format` joins, this hands over whole, so
+    // a program reading one part of a number reads the part this locale wrote.
+    NumberFormat.prototype.formatToParts = function (value) {
+        var number = Number(value);
+        var data = this._data;
+        if (!isFinite(number)) {
+            return [{ type: Number.isNaN(number) ? 'nan' : 'infinity', value: String(number) }];
+        }
+        var scaled = this._style === 'percent' ? number * 100 : number;
+        var split = Math.abs(scaled).toFixed(this._maximumFractionDigits).split('.');
+        var fraction = split.length > 1 ? split[1].replace(/0+$/, '') : '';
+        while (fraction.length < this._minimumFractionDigits) {
+            fraction += '0';
+        }
+        var parts = [];
+        if (scaled < 0) {
+            parts.push({ type: 'minusSign', value: '-' });
+        }
+        // The integer's groups, written as the digits of each group with this locale's own
+        // group separator between them.
+        var grouping = this._useGrouping ? grouped(split[0], data) : split[0];
+        var digits = grouping.split(data.group);
+        for (var index = 0; index < digits.length; index += 1) {
+            if (index > 0) {
+                parts.push({ type: 'group', value: data.group });
+            }
+            parts.push({ type: 'integer', value: digits[index] });
+        }
+        if (fraction !== '') {
+            parts.push({ type: 'decimal', value: data.decimal });
+            parts.push({ type: 'fraction', value: fraction });
+        }
+        if (this._style === 'percent') {
+            parts.push({ type: 'percentSign', value: '%' });
+            return parts;
+        }
+        if (this._style !== 'currency' || this._currency === undefined
+            || this._currencyDisplay === 'none') {
+            return parts;
+        }
+        var symbol = {
+            type: 'currency',
+            value: this._currencyDisplay === 'code'
+                ? String(this._currency).toUpperCase()
+                : currencySymbol(data, this._currency)
+        };
+        var placement = data.currency;
+        if (placement === 'after' || placement === 'afterSpace') {
+            if (placement === 'afterSpace') {
+                parts.push({ type: 'literal', value: '\u00a0' });
+            }
+            parts.push(symbol);
+            return parts;
+        }
+        // The symbol stands in front of the amount and behind its sign, which is where the
+        // locales' own patterns put it.
+        var at = parts.length > 0 && parts[0].type === 'minusSign' ? 1 : 0;
+        if (placement === 'beforeSpace') {
+            parts.splice(at, 0, symbol, { type: 'literal', value: '\u00a0' });
+        } else {
+            parts.splice(at, 0, symbol);
+        }
+        return parts;
     };
 
     NumberFormat.prototype.resolvedOptions = function () {
         return {
-            locale: LOCALE,
+            locale: this._locale,
             numberingSystem: 'latn',
             style: this._style,
             currency: this._currency,
@@ -363,6 +632,8 @@ pub(super) const INTL_SOURCE: &str = r##"
             return new Collator(locales, options);
         }
         var held = options === undefined || options === null ? {} : options;
+        var resolved = resolvedLocale(locales);
+        this._locale = resolved.locale;
         this._numeric = held.numeric === true;
         this._caseless = held.sensitivity === 'base' || held.sensitivity === 'accent';
     }
@@ -385,7 +656,7 @@ pub(super) const INTL_SOURCE: &str = r##"
 
     Collator.prototype.resolvedOptions = function () {
         return {
-            locale: LOCALE,
+            locale: this._locale,
             usage: 'sort',
             sensitivity: this._caseless ? 'base' : 'variant',
             numeric: this._numeric
@@ -399,8 +670,32 @@ pub(super) const INTL_SOURCE: &str = r##"
         NumberFormat: NumberFormat,
         Collator: Collator,
         getCanonicalLocales: function (locales) {
-            var asked = locales === undefined ? [] : (Array.isArray(locales) ? locales : [locales]);
-            return asked.map(String);
+            var asked = locales === undefined || locales === null
+                ? []
+                : (Array.isArray(locales) ? locales : [locales]);
+            return asked.map(canonical);
+        },
+        // "Returns an array containing the supported calendar, collation, currency, numbering
+        // system, or unit values supported by this implementation": what this runtime's own
+        // data carries of each.
+        supportedValuesOf: function (key) {
+            if (key === 'currency') {
+                return Object.keys(CURRENCIES).sort();
+            }
+            if (key === 'calendar') {
+                return ['gregory'];
+            }
+            if (key === 'numberingSystem') {
+                return ['latn'];
+            }
+            if (key === 'collation') {
+                return ['default'];
+            }
+            if (key === 'timeZone' || key === 'unit') {
+                return [];
+            }
+            var error = new RangeError('invalid key : ' + String(key));
+            throw error;
         }
     };
 
@@ -441,12 +736,16 @@ pub(super) const INTL_SOURCE: &str = r##"
         var held = Math.abs(minutes);
         return 'GMT' + sign + padded(Math.floor(held / 60), 2) + padded(held % 60, 2);
     }
+    // The English names `Date`'s own stamped readings are written with, which are the
+    // language of those readings rather than of a locale: "toDateString ... in English".
+    var STAMP_MONTHS = LOCALES[DEFAULT_LOCALE].monthsShort;
+    var STAMP_DAYS = LOCALES[DEFAULT_LOCALE].daysShort;
     Date.prototype.toDateString = function () {
         if (Number.isNaN(this.getTime())) {
             return 'Invalid Date';
         }
         var fields = fieldsOf(this.getTime(), defaultZone());
-        return DAYS[fields.weekday].slice(0, 3) + ' ' + MONTHS[fields.month].slice(0, 3)
+        return STAMP_DAYS[fields.weekday] + ' ' + STAMP_MONTHS[fields.month]
             + ' ' + padded(fields.day, 2) + ' ' + padded(fields.year, 4);
     };
     Date.prototype.toTimeString = function () {
@@ -481,6 +780,11 @@ pub(super) const INTL_SOURCE: &str = r##"
                 hour: 'numeric', minute: '2-digit', second: '2-digit'
             }
             : options).format(this);
+    };
+    // "Returns a string with a language-sensitive representation of this number", which is the
+    // locale's own number formatting.
+    Number.prototype.toLocaleString = function (locales, options) {
+        return new NumberFormat(locales, options).format(Number(this));
     };
 })();
 "##;

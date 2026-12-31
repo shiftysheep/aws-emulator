@@ -9,13 +9,11 @@
 //! that states the capability and nothing of the engine the request named. A value naming
 //! no cache engine at all stays the bad parameter VALUE it is.
 //!
-//! RULE 2 — `TransitEncryptionEnabled` is a `BooleanOptional` with no modelled `@default`,
-//! and the default its documentation publishes is scoped to ONE engine line ("This
-//! parameter is valid only if the Engine parameter is redis … Default: false"). For the
-//! engine line that publishes no default, the choice is the caller's to make: a create of a
-//! group that would run it without stating the choice is refused
-//! `InvalidParameterValue`, with the MEMBER the request left out, and nothing is created
-//! under the identifier it named.
+//! RULE 2 — `TransitEncryptionEnabled` is a `BooleanOptional` with no `@required` and no
+//! modelled `@default`, and the only default its documentation publishes is "Default:
+//! false". An omitted value is therefore that default on every engine line this operation
+//! serves — the service makes no demand of its own here — and a stated value is what the
+//! group reports.
 //!
 //! The tests are tables: the rows span the engine value and its letter case, where the
 //! engine comes from (the request's own member and the primary cluster the group is built
@@ -38,10 +36,9 @@ use crate::harness::{
 /// replicate: wholly fixed text, with nothing of the engine the request named.
 const ENGINE_WITHOUT_REPLICATION: &str = "Specified engine does not support replication.";
 
-/// How ElastiCache demands the in-transit encryption choice: fixed text whose one variable
-/// part is the member the request left out.
-const MUST_SPECIFY_TRANSIT_ENCRYPTION: &str =
-    "You must specify a value (true or false) for the parameter TransitEncryptionEnabled.";
+/// The `TransitEncryptionEnabled` a group reports when the request states none: the one
+/// default the member publishes.
+const DEFAULTED_TRANSIT_ENCRYPTION: &str = "false";
 
 /// What one engine row expects of the create it sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,14 +254,14 @@ async fn a_modify_to_an_engine_that_does_not_replicate_states_the_same_rule() {
     );
 }
 
-/// One in-transit encryption row: the pairs the create sends beyond the identifier, and
-/// whether the choice it states (or leaves unstated) is one the service makes for it.
+/// One in-transit encryption row: the pairs the create sends beyond the identifier, and the
+/// `TransitEncryptionEnabled` the group it creates must report.
 struct ChoiceRow {
     case: &'static str,
     extra: &'static [(&'static str, &'static str)],
-    /// `Some(value)` when the create is served and the group reports that
-    /// `TransitEncryptionEnabled`; `None` when the choice has to be made explicitly.
-    served_as: Option<&'static str>,
+    /// The value the created group reports under `TransitEncryptionEnabled` — the stated
+    /// one, or the member's published default where the request states none.
+    served_as: &'static str,
 }
 
 /// The rows span what the rule generalises over: which engine line the group would run, in
@@ -273,24 +270,39 @@ struct ChoiceRow {
 /// way.
 const CHOICE_ROWS: &[ChoiceRow] = &[
     ChoiceRow {
-        case: "the engine line with no published default, no version named",
+        case: "the engine line whose default the member publishes",
+        extra: &[("Engine", "redis")],
+        served_as: DEFAULTED_TRANSIT_ENCRYPTION,
+    },
+    ChoiceRow {
+        case: "that line in mixed case",
+        extra: &[("Engine", "ReDiS")],
+        served_as: DEFAULTED_TRANSIT_ENCRYPTION,
+    },
+    ChoiceRow {
+        case: "no engine named at all, so the service default",
+        extra: &[],
+        served_as: DEFAULTED_TRANSIT_ENCRYPTION,
+    },
+    ChoiceRow {
+        case: "the other engine line, no version named",
         extra: &[("Engine", "valkey")],
-        served_as: None,
+        served_as: DEFAULTED_TRANSIT_ENCRYPTION,
     },
     ChoiceRow {
         case: "that line at a recent version",
         extra: &[("Engine", "valkey"), ("EngineVersion", "8.2")],
-        served_as: None,
+        served_as: DEFAULTED_TRANSIT_ENCRYPTION,
     },
     ChoiceRow {
         case: "that line at its oldest offered version",
         extra: &[("Engine", "valkey"), ("EngineVersion", "7.2")],
-        served_as: None,
+        served_as: DEFAULTED_TRANSIT_ENCRYPTION,
     },
     ChoiceRow {
         case: "that line named in mixed case",
         extra: &[("Engine", "VaLkEy")],
-        served_as: None,
+        served_as: DEFAULTED_TRANSIT_ENCRYPTION,
     },
     ChoiceRow {
         case: "that line with the choice stated as off",
@@ -299,7 +311,7 @@ const CHOICE_ROWS: &[ChoiceRow] = &[
             ("EngineVersion", "8.2"),
             ("TransitEncryptionEnabled", "false"),
         ],
-        served_as: Some("false"),
+        served_as: "false",
     },
     ChoiceRow {
         case: "that line with the choice stated as on",
@@ -308,27 +320,12 @@ const CHOICE_ROWS: &[ChoiceRow] = &[
             ("EngineVersion", "8.2"),
             ("TransitEncryptionEnabled", "true"),
         ],
-        served_as: Some("true"),
-    },
-    ChoiceRow {
-        case: "the engine line whose default the member publishes",
-        extra: &[("Engine", "redis")],
-        served_as: Some("false"),
-    },
-    ChoiceRow {
-        case: "that line in mixed case",
-        extra: &[("Engine", "ReDiS")],
-        served_as: Some("false"),
-    },
-    ChoiceRow {
-        case: "no engine named at all, so the service default",
-        extra: &[],
-        served_as: Some("false"),
+        served_as: "true",
     },
 ];
 
 #[tokio::test]
-async fn an_engine_line_with_no_published_default_demands_the_choice() {
+async fn an_unstated_in_transit_encryption_choice_is_the_published_default() {
     let emulator = Emulator::new();
 
     for (index, row) in CHOICE_ROWS.iter().enumerate() {
@@ -336,49 +333,34 @@ async fn an_engine_line_with_no_published_default_demands_the_choice() {
         let id = format!("choice-row-{index}");
         let answered = create_group(&emulator, &id, row.extra).await;
 
-        match row.served_as {
-            None => {
-                assert_refusal(
-                    case,
-                    &answered,
-                    400,
-                    "InvalidParameterValue",
-                    MUST_SPECIFY_TRANSIT_ENCRYPTION,
-                );
-                // Nothing was created: the refusal came before any state was written, so
-                // the identifier is still free.
-                assert_no_group(&emulator, case, &id).await;
-            }
-            Some(expected) => {
-                assert_eq!(
-                    answered.status, 200,
-                    "case {case:?}: a stated (or defaulted) choice must be served, got {} {}",
-                    answered.status, answered.body
-                );
-                // And the group really holds it: read back through the describe.
-                let read = emulator
-                    .call(
-                        "DescribeReplicationGroups",
-                        &params(&[("ReplicationGroupId", id.as_str())]),
-                    )
-                    .await;
-                assert_eq!(
-                    read.text("TransitEncryptionEnabled"),
-                    Some(expected),
-                    "case {case:?}: the group must report TransitEncryptionEnabled {expected}, \
-                     got {}",
-                    read.body
-                );
-            }
-        }
+        assert_eq!(
+            answered.status, 200,
+            "case {case:?}: a create that states the choice or leaves it out must be served, got \
+             {} {}",
+            answered.status, answered.body
+        );
+        // And the group really holds it: read back through the describe.
+        let read = emulator
+            .call(
+                "DescribeReplicationGroups",
+                &params(&[("ReplicationGroupId", id.as_str())]),
+            )
+            .await;
+        assert_eq!(
+            read.text("TransitEncryptionEnabled"),
+            Some(row.served_as),
+            "case {case:?}: the group must report TransitEncryptionEnabled {}, got {}",
+            row.served_as,
+            read.body
+        );
     }
 }
 
 #[tokio::test]
-async fn the_choice_is_demanded_of_the_engine_the_group_would_run() {
+async fn a_group_that_inherits_its_engine_needs_no_choice_either() {
     let emulator = Emulator::new();
-    // A cache cluster on the engine line that publishes no default, which a create can be
-    // built around: the group would then run that line without the request naming it.
+    // A cache cluster on the other engine line, which a create can be built around: the
+    // group then runs that line without the request naming it.
     let cluster = emulator
         .call(
             "CreateCacheCluster",
@@ -406,46 +388,28 @@ async fn the_choice_is_demanded_of_the_engine_the_group_would_run() {
     )
     .await;
 
-    let refused = create_group(
+    let served = create_group(
         &emulator,
         "inherited-choice-rg",
         &[("PrimaryClusterId", "choice-primary")],
     )
     .await;
-    assert_refusal(
-        "a group that inherits the engine from its primary cluster",
-        &refused,
-        400,
-        "InvalidParameterValue",
-        MUST_SPECIFY_TRANSIT_ENCRYPTION,
-    );
-    assert_no_group(
-        &emulator,
-        "a group that inherits the engine from its primary cluster",
-        "inherited-choice-rg",
-    )
-    .await;
-
-    // The same create stating the choice is served, so the refusal is the unstated choice
-    // speaking rather than the primary cluster.
-    let served = create_group(
-        &emulator,
-        "inherited-choice-rg",
-        &[
-            ("PrimaryClusterId", "choice-primary"),
-            ("TransitEncryptionEnabled", "false"),
-        ],
-    )
-    .await;
     assert_eq!(
         served.status, 200,
-        "the same create stating the choice must be served, got {} {}",
+        "a group that inherits the engine from its primary cluster must be served, got {} {}",
         served.status, served.body
     );
     assert_eq!(
         served.text("Engine"),
         Some(state::ENGINE_VALKEY),
         "the group must run the engine it inherited, got {}",
+        served.body
+    );
+    assert_eq!(
+        served.text("TransitEncryptionEnabled"),
+        Some(DEFAULTED_TRANSIT_ENCRYPTION),
+        "a group that inherits the engine from its primary cluster must report the published \
+         default, got {}",
         served.body
     );
 }

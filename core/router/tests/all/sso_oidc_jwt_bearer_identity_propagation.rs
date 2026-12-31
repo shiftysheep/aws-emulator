@@ -627,7 +627,7 @@ where
                 .enable_time()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let router = emulator();
                 body(router).await;
             });

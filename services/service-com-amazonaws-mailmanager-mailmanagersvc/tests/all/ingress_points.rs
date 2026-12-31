@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mailmanager_mailmanagersvc::scaffolded;
 use service_com_amazonaws_mailmanager_mailmanagersvc::state::{
     self, INGRESS_POINT_PROVISIONING_MILLIS, INGRESS_POINT_STATUS_ACTIVE,
     INGRESS_POINT_STATUS_PROVISIONING, MAX_INGRESS_POINTS,
@@ -707,19 +708,19 @@ async fn an_ingress_point_attaches_only_a_rule_set_and_traffic_policy_that_exist
             "a rule set id nothing minted",
             "no-such-rule-set".to_string(),
             traffic_policy_id.clone(),
-            state::rule_set_not_found_message("no-such-rule-set"),
+            state::ATTACHED_RULE_SET_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "a minted rule set id with one character changed",
             tampered_rule_set.clone(),
             traffic_policy_id.clone(),
-            state::rule_set_not_found_message(&tampered_rule_set),
+            state::ATTACHED_RULE_SET_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "a deleted rule set",
             deleted_rule_set.clone(),
             traffic_policy_id.clone(),
-            state::rule_set_not_found_message(&deleted_rule_set),
+            state::ATTACHED_RULE_SET_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "a traffic policy id nothing minted",
@@ -839,22 +840,27 @@ async fn an_auth_ingress_point_needs_a_password_or_a_secret() {
     );
 
     // Rows that are served: `AUTH` with either of the two configurations the requirement
-    // names, and the other two types with no configuration at all.
-    let served: [(&str, &str, Value); 4] = [
+    // names, and the other two types with no configuration at all. The `AUTH` rows state
+    // `REQUIRED`: an endpoint that authenticates its senders on a public network takes no
+    // optional TLS policy (`state::PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY`), which is this
+    // table's neighbour rule rather than the one it is about.
+    let served: [(&str, &str, Value, Option<&str>); 4] = [
         (
             "AUTH with an SMTP password",
             "AUTH",
             json!({ "SmtpPassword": SMTP_PASSWORD }),
+            Some("REQUIRED"),
         ),
         (
             "AUTH with a secret ARN",
             "AUTH",
             json!({ "SecretArn": SECRET_ARN }),
+            Some("REQUIRED"),
         ),
-        ("OPEN with no configuration", "OPEN", Value::Null),
-        ("MTLS with no configuration", "MTLS", Value::Null),
+        ("OPEN with no configuration", "OPEN", Value::Null, None),
+        ("MTLS with no configuration", "MTLS", Value::Null, None),
     ];
-    for (case, point_type, configuration) in served {
+    for (case, point_type, configuration, tls_policy) in served {
         let mut body = json!({
             "IngressPointName": "auth-endpoint",
             "Type": point_type,
@@ -863,6 +869,9 @@ async fn an_auth_ingress_point_needs_a_password_or_a_secret() {
         });
         if !configuration.is_null() {
             body["IngressPointConfiguration"] = configuration;
+        }
+        if let Some(tls_policy) = tls_policy {
+            body["TlsPolicy"] = json!(tls_policy);
         }
         let (status, out) = harness.call("CreateIngressPoint", body).await;
         assert_eq!(
@@ -955,13 +964,19 @@ async fn a_client_token_makes_a_retry_return_the_first_ingress_point() {
 
     // Rows: the member a second request under one token differs in — the name, the type and
     // its configuration, the TLS policy, the network, the tags, and a secret that differs
-    // while nothing else does.
+    // while nothing else does. The base endpoint is reached through a VPC endpoint, which is
+    // what lets one row differ in an OPTIONAL TLS policy: an authenticated endpoint on a
+    // PUBLIC network takes no optional one
+    // (`state::PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY`).
     let base = json!({
         "IngressPointName": "token-endpoint",
         "Type": "AUTH",
         "RuleSetId": rule_set_id,
         "TrafficPolicyId": traffic_policy_id,
         "IngressPointConfiguration": { "SmtpPassword": SMTP_PASSWORD },
+        "NetworkConfiguration": {
+            "PrivateNetworkConfiguration": { "VpcEndpointId": "vpce-0123456789abcdef0" },
+        },
         "TlsPolicy": "REQUIRED",
         "Tags": [{ "Key": "team", "Value": "mail" }],
     });
@@ -1041,8 +1056,9 @@ async fn a_client_token_makes_a_retry_return_the_first_ingress_point() {
 }
 
 /// An `IngressPointId` this store holds no endpoint under is refused with the modelled
-/// `ResourceNotFoundException` (`@httpError 404`) and a message naming the id the request
-/// asked for; the refusal creates nothing.
+/// `ResourceNotFoundException`, at the status this service answers that class in
+/// (`scaffolded::RESOURCE_NOT_FOUND_STATUS`), and a message naming the id the request asked
+/// for; the refusal creates nothing.
 #[tokio::test]
 async fn get_ingress_point_on_an_unknown_id_is_refused() {
     let harness = Harness::new();
@@ -1073,8 +1089,9 @@ async fn get_ingress_point_on_an_unknown_id_is_refused() {
             .call("GetIngressPoint", json!({ "IngressPointId": candidate }))
             .await;
         assert_eq!(
-            status, 404,
-            "case {candidate:?}: expected a 404 refusal, got {status} {out:?}"
+            status,
+            scaffolded::RESOURCE_NOT_FOUND_STATUS,
+            "case {candidate:?}: expected a not-found refusal, got {status} {out:?}"
         );
         assert_eq!(
             error_code(&out),

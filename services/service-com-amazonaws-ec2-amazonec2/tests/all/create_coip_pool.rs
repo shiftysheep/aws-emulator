@@ -389,7 +389,7 @@ fn refusals(route_table_id: &str) -> Vec<Refusal> {
             ],
             code: INVALID_PARAMETER_VALUE,
             message: Some(format!(
-                "'{other_type}' is not a valid resource type for tagging on {ACTION}"
+                "'{other_type}' is not a valid taggable resource type for this operation."
             )),
         });
     }

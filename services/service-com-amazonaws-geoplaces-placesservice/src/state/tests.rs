@@ -526,6 +526,7 @@ fn a_filter_circle_is_refused_on_its_radius_as_on_its_centre() {
             index,
             score: 1.0,
             name_score: 1.0,
+            named_share: 1.0,
             distance: 0,
         })
         .collect();
@@ -612,8 +613,9 @@ fn a_filter_circle_is_refused_on_its_radius_as_on_its_centre() {
     }
 
     // The sibling member, for contrast: a centre that is no coordinate is refused
-    // naming the CENTRE even though the radius beside it is inside the range, so
-    // the two members of one circle answer alike.
+    // naming the CENTRE, with the coordinate at fault named in the message, even
+    // though the radius beside it is inside the range, so the two members of one
+    // circle answer alike.
     let mut candidates = seeded.clone();
     let off_world = FilterCircle {
         center: vec![999.0, 47.61],
@@ -623,9 +625,16 @@ fn a_filter_circle_is_refused_on_its_radius_as_on_its_centre() {
         .apply_search_area(&mut candidates, area(&off_world))
         .expect_err("case off-world-centre: a centre outside WGS 84 must be refused");
     assert_eq!(
-        refused.field_list.first().map(|field| field.name.as_str()),
-        Some(CIRCLE_CENTER_MEMBER),
-        "case off-world-centre: expected the refusal to name the centre, got {refused:?}"
+        (
+            refused.field_list.first().map(|field| field.name.as_str()),
+            refused.message.as_str(),
+        ),
+        (
+            Some(CIRCLE_CENTER_MEMBER),
+            format!("'{CIRCLE_CENTER_MEMBER}[0]' must be between -180 and 180.").as_str(),
+        ),
+        "case off-world-centre: expected the refusal to name the centre and state the \
+         range its longitude had to be in, got {refused:?}"
     );
 }
 

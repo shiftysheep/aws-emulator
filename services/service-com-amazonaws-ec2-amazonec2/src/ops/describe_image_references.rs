@@ -570,17 +570,29 @@ fn version_depth(
             )));
         }
         if let Some(value) = values.first() {
-            depth = value
-                .parse::<usize>()
-                .ok()
-                .filter(|depth| (MIN_VERSION_DEPTH..=MAX_VERSION_DEPTH).contains(depth))
-                .ok_or_else(|| {
-                    invalid_parameter_value(format!(
-                        "Value ({value}) for parameter {OPTION_VERSION_DEPTH} is invalid. \
-                         It must be an integer between {MIN_VERSION_DEPTH} and \
-                         {MAX_VERSION_DEPTH}"
+            // "Valid values: Integers between 1 and 10000" (`ResourceTypeOption$OptionValues`
+            // for this option): a value outside those published bounds is refused in the ONE
+            // sentence EC2 states that class with
+            // ([`crate::state::value_outside_published_range`]), whose bounds come from the
+            // option's own published range; a value that is no integer at all cannot be inside
+            // the range either, and is stated the same way the parameter layer states a value a
+            // member cannot take.
+            depth = match value.parse::<i64>() {
+                Ok(read) => usize::try_from(crate::state::require_within_published_range(
+                    read,
+                    (MIN_VERSION_DEPTH as i64, MAX_VERSION_DEPTH as i64),
+                    OPTION_VERSION_DEPTH,
+                )?)
+                .unwrap_or(DEFAULT_VERSION_DEPTH),
+                Err(_) => {
+                    return Err(invalid_parameter_value(
+                        crate::state::invalid_value_for_parameter_message(
+                            OPTION_VERSION_DEPTH,
+                            value,
+                        ),
                     ))
-                })?;
+                }
+            };
         }
     }
     Ok(depth)

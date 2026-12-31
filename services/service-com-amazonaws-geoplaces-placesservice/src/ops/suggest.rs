@@ -10,11 +10,12 @@
 //!   everything a record is FOUND by (the text it reports and the category, food
 //!   type and business-chain vocabulary it carries), because Suggest answers
 //!   "relevant places, points of interest, query terms or search category";
-//! * a `Query` result item per category or business chain those records carry whose
-//!   own words account for the whole query, carrying the opaque `QueryId` that
-//!   SearchText resolves back to that term — the "follow on query" the docs name —
-//!   with the shaping this request gave the query (its country filter, its search
-//!   area, its political view and its language) retained inside the id;
+//! * a `Query` result item per category, food type or business chain those
+//!   records carry whose own words account for the whole query, carrying the
+//!   opaque `QueryId` that SearchText resolves back to that term — the "follow on
+//!   query" the docs name — with the shaping this request gave the query (its
+//!   country filter, its search area, its political view and its language)
+//!   retained inside the id;
 //! * a `QueryRefinements` entry per word the caller typed only in part, replacing
 //!   that span with the catalog word it completes to.
 //!
@@ -24,7 +25,7 @@
 //!   holds no road network, so no mode of mobility reaches a record the others do
 //!   not, and every mode reports the same suggestions.
 //! * `IntendedUse` models only `SingleUse` ("currently, Suggest does not support
-//!   storage of results"), so every call is charged in the default pricing tier.
+//!   storage of results"), so no call of it falls in the storage pricing tier.
 //!
 //! `AdditionalFeatures` (Core | TimeZone | Phonemes | Access | CrossReferences)
 //! asks for the members a place suggestion gates behind it, each reported only
@@ -36,6 +37,11 @@
 //! ([`crate::state::pronunciation`]), and `CrossReferences` the third-party
 //! suppliers' identifiers for the place
 //! ([`crate::state::CrossReferenceRecord`]).
+//!
+//! A request that asks for any value but `Core` is answered with data beside the
+//! core fields, so it is charged in the feature pricing tier the `PricingBucket`
+//! header announces, rather than in this operation's own tier
+//! ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::pricing_bucket`]).
 //!
 //! ## Shape of an operation
 //!
@@ -271,11 +277,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The fields BiasPosition, FilterBoundingBox, and FilterCircle are
         // mutually exclusive" (`SuggestRequest$BiasPosition`): they are alternative
-        // ways to say WHERE, so two of them cannot hold at once. The refusal AWS
-        // words for this group on Suggest is the required-one-of sentence, the same
-        // one SearchText's group carries; the model documents the REQUIREMENT only
-        // for SearchText, so a Suggest request that sets none of them is still
-        // answered over the whole catalog.
+        // ways to say WHERE, so two of them cannot hold at once — and Suggest
+        // REQUIRES the request to say where, so exactly one of them has to be set.
+        // A request that sets none is refused with the same required-one-of
+        // sentence SearchText's group carries, naming every member of the group,
+        // because any one of them could have satisfied the rule.
         let present = crate::state::members_present(
             &crate::state::AREA_GROUP,
             &[
@@ -284,7 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 circle.is_some(),
             ],
         );
-        if present.len() > 1 {
+        if present.len() != 1 {
             return Err(SuggestErrorModeled::ValidationException(
                 crate::state::exactly_one_of_exception(&crate::state::AREA_GROUP, &present),
             )
@@ -332,7 +338,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         state.order_by_relevance(&mut candidates);
 
-        let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
+        let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
+        let pricing_bucket =
+            state.pricing_bucket(Self::NAME, input.intended_use.as_deref(), features);
 
         // "An optional limit for the number of results returned in a single call.
         // Default value: 20" (`SuggestRequest$MaxResults`), bounded by the modeled
@@ -373,7 +381,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         });
 
-        let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
         // The query is tokenized ONCE for the whole response, not once per item,
         // and the language a suggestion's text is rendered in is resolved against
         // it: "a list of BCP 47 compliant language codes for the results to be
@@ -387,57 +394,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let language =
             crate::state::ResultLanguage::matched(input.language.as_deref(), &query_tokens);
 
-        // The places the query names come first — Suggest is asked for "places or
-        // point of interests candidates" — and the query terms that generalise them
-        // follow, with the whole list bounded by `MaxResults`.
-        let mut result_items: Vec<SuggestResultItem> = page
-            .iter()
-            .map(|(place, candidate)| {
-                // The suggestion's text is rendered in the requested `Language`,
-                // falling back to the entry's own.
-                let title = place.title_modeled_in(view, language);
-                // Suggest models no `AddressNamesMode`, so its suggestions carry
-                // the normalized (default) address names.
-                let address =
-                    place.address_modeled_in(view, language, crate::state::AddressNaming::Normalized);
-                let label = address.label.clone().unwrap_or_default();
-                SuggestResultItem {
-                    suggest_result_item_type: crate::state::SUGGEST_ITEM_PLACE.to_string(),
-                    place: Some(SuggestPlaceResult {
-                        // The handle identifies the result as it was SERVED: a
-                        // place a requested political view reattributes is
-                        // reported under that view's own handle.
-                        place_id: Some(place.place_id_in(view).to_string()),
-                        place_type: Some(place.place_type.clone()),
-                        position: Some(place.position_modeled()),
-                        distance: candidate.distance,
-                        map_view: Some(place.map_view_modeled()),
-                        categories: place.categories_modeled(),
-                        food_types: place.food_types_modeled(),
-                        business_chains: place.business_chains_modeled(),
-                        // An additional feature is reported only when the
-                        // request asks for it, which `RequestedFeatures` decides
-                        // for the whole service.
-                        access_points: features.access_points(place),
-                        time_zone: features.time_zone(place),
-                        phonemes: features.phonemes(place, view, language),
-                        cross_references: features.cross_references(place),
-                        political_view: political_view.clone(),
-                        address: Some(address),
-                        ..SuggestPlaceResult::default()
-                    }),
-                    highlights: highlights(&title, &label, &query_tokens),
-                    title,
-                    ..SuggestResultItem::default()
-                }
-            })
-            .collect();
+        // The places the query names, in the order the catalog ranked them, and
+        // beside them how much of the best-named one's OWN name the typed words
+        // accounted for — the measure the query terms are ranked against below.
+        let mut suggested_places: Vec<SuggestResultItem> = Vec::with_capacity(page.len());
+        let mut best_place_named = 0.0_f64;
+        for (place, candidate) in &page {
+            best_place_named = best_place_named.max(place.names_named_share(&query_tokens));
+            // The suggestion's text is rendered in the requested `Language`,
+            // falling back to the entry's own.
+            let title = place.title_modeled_in(view, language);
+            // Suggest models no `AddressNamesMode`, so its suggestions carry
+            // the normalized (default) address names.
+            let address =
+                place.address_modeled_in(view, language, crate::state::AddressNaming::Normalized);
+            let label = address.label.clone().unwrap_or_default();
+            suggested_places.push(SuggestResultItem {
+                suggest_result_item_type: crate::state::SUGGEST_ITEM_PLACE.to_string(),
+                place: Some(SuggestPlaceResult {
+                    // The handle identifies the result as it was SERVED: a
+                    // place a requested political view reattributes is
+                    // reported under that view's own handle.
+                    place_id: Some(place.place_id_in(view).to_string()),
+                    place_type: Some(place.place_type.clone()),
+                    position: Some(place.position_modeled()),
+                    distance: candidate.distance,
+                    map_view: Some(place.map_view_modeled()),
+                    categories: place.categories_modeled(),
+                    food_types: place.food_types_modeled(),
+                    business_chains: place.business_chains_modeled(),
+                    // An additional feature is reported only when the
+                    // request asks for it, which `RequestedFeatures` decides
+                    // for the whole service.
+                    access_points: features.access_points(place),
+                    time_zone: features.time_zone(place),
+                    phonemes: features.phonemes(place, view, language),
+                    cross_references: features.cross_references(place),
+                    political_view: political_view.clone(),
+                    address: Some(address),
+                    ..SuggestPlaceResult::default()
+                }),
+                highlights: highlights(&title, &label, &query_tokens),
+                title,
+                ..SuggestResultItem::default()
+            });
+        }
 
+        // The query terms that generalise those places, each ranked against them
+        // by how much of its OWN name the typed words accounted for: a caller part
+        // way through typing a category word has named that term's name more than
+        // any matching place's — the place matched through vocabulary its own name
+        // does not spell — so the term is suggested AHEAD of the places; a caller
+        // typing a place's name has named the place's own name and no term more
+        // than it, so the terms follow. Each group keeps the order it was ranked
+        // in: the places by relevance, the terms by their own ranking.
+        let mut leading: Vec<SuggestResultItem> = Vec::new();
+        let mut trailing: Vec<SuggestResultItem> = Vec::new();
         for term in vocabulary.terms(query_text) {
-            if result_items.len() >= limit {
-                break;
-            }
-            result_items.push(SuggestResultItem {
+            let ahead_of_the_places = term.named_share > best_place_named;
+            let item = SuggestResultItem {
                 suggest_result_item_type: crate::state::SUGGEST_ITEM_QUERY.to_string(),
                 query: Some(SuggestQueryResult {
                     query_id: Some(crate::state::encode_query_id(
@@ -450,8 +465,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 highlights: highlights(&term.term, "", &query_tokens),
                 title: term.term,
                 ..SuggestResultItem::default()
-            });
+            };
+            if ahead_of_the_places {
+                leading.push(item);
+            } else {
+                trailing.push(item);
+            }
         }
+
+        // The whole list, bounded by the page size the request asked for.
+        let mut result_items: Vec<SuggestResultItem> = leading;
+        result_items.extend(suggested_places);
+        result_items.extend(trailing);
+        result_items.truncate(limit);
 
         // "Maximum number of query terms to be returned for use with a search text
         // query" (`SuggestRequest$MaxQueryRefinements`, modeled `range 1..10`): a

@@ -154,6 +154,11 @@ pub use studio_network::*;
 mod launch_validation;
 pub use launch_validation::*;
 
+/// The AWS KMS key an EMR Studio encrypts its Workspaces and notebook files with, resolved
+/// in the service that owns it; split out and re-exported the same way.
+mod studio_encryption_key;
+pub use studio_encryption_key::*;
+
 /// The IAM Identity Center users and groups an EMR Studio session mapping maps, resolved
 /// in the service that owns them; split out and re-exported the same way.
 mod studio_identities;
@@ -314,6 +319,12 @@ pub use spark_submit_cli::*;
 /// the same way.
 mod spark_session_sql;
 pub use spark_session_sql::*;
+
+/// The catalog VIEWS such a session DEFINES — the `CREATE … VIEW` and `DROP VIEW` statements it
+/// submits, applied to the Data Catalog that is the cluster's Hive metastore — split out and
+/// re-exported the same way.
+mod spark_catalog_views;
+pub use spark_catalog_views::*;
 
 /// PERFORMING the command a step submitted — the command line its arguments are, and the
 /// status it exits with, answered by a parse and a fixed allow-list of session-local

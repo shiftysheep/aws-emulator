@@ -604,10 +604,10 @@ async fn list_state_machine_aliases_reports_the_aliases_of_the_arn_it_names() {
             "ResourceNotFound",
         ),
         (
-            "an alias ARN, which has no aliases of its own",
+            "an alias ARN, which is no version reference",
             to_first.clone(),
             400,
-            "ValidationException",
+            "InvalidArn",
         ),
         (
             "a Distributed Map labeled ARN",

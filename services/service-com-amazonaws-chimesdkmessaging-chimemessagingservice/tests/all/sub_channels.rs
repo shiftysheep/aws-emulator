@@ -863,13 +863,13 @@ async fn the_sub_channel_listing_pages_in_a_stable_order_under_its_own_tokens() 
         (
             "text that is not a token encoding at all",
             "unissued-00000000000000000000000000000000",
-            "decoding error; possible tampering detected",
+            "invalid payload (no encryption schema version)",
         ),
         (
-            "a token too short to carry an envelope id",
+            "a token too short to carry a schema version",
             // base64 of the single byte 0x00.
             "AA==",
-            "decoding error; possible tampering detected",
+            "invalid payload (no encryption schema version)",
         ),
         (
             "a token wrapped under an envelope schema this service never issues",

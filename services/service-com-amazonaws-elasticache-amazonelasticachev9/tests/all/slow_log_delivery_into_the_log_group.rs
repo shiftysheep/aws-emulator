@@ -128,7 +128,10 @@ const ARMS: &[Arm] = &[
 
 /// The form pairs of one `LogDeliveryConfigurationRequest` that asks for a slow-log delivery to
 /// `log_group` in `log_format` — the whole request, as a client that turns one on sends it.
-fn asked_for(log_group: &str, log_format: &str) -> Vec<(String, String)> {
+///
+/// `pub(crate)` because a second suite that stands a delivering cache up sends the same request
+/// (`crate::slow_log_record_names_its_client`).
+pub(crate) fn asked_for(log_group: &str, log_format: &str) -> Vec<(String, String)> {
     let prefix = "LogDeliveryConfigurations.LogDeliveryConfigurationRequest.1";
     vec![
         (format!("{prefix}.LogType"), SLOW_LOG.to_string()),
@@ -189,7 +192,15 @@ fn delivery_status(reply: &Reply) -> Option<String> {
 
 /// The `(stream, message)` pairs the log group holds, read through CloudWatch Logs' own
 /// `FilterLogEvents`.
-async fn delivered(emulator: &Emulator, case: &str, log_group: &str) -> Vec<(String, String)> {
+///
+/// `pub(crate)` because a second suite that reads what a cache DELIVERED reads it here: the one
+/// read of a destination group, so no suite carries a second copy of it
+/// (`crate::slow_log_record_names_its_client`, `crate::slow_log_delivery_only_where_configured`).
+pub(crate) async fn delivered(
+    emulator: &Emulator,
+    case: &str,
+    log_group: &str,
+) -> Vec<(String, String)> {
     let (status, answer) = emulator
         .logs("FilterLogEvents", &json!({ "logGroupName": log_group }))
         .await;
@@ -217,7 +228,10 @@ async fn delivered(emulator: &Emulator, case: &str, log_group: &str) -> Vec<(Str
 /// The condition, never a fixed wait: a delivery this emulator makes as the command is executed
 /// is in the group by the time the next read answers, and a loaded host may still take longer to
 /// get there.
-async fn awaited_record(
+///
+/// `pub(crate)` for the reason [`delivered`] is: the one poll a suite of this crate waits for a
+/// delivered record with.
+pub(crate) async fn awaited_record(
     emulator: &Emulator,
     case: &str,
     log_group: &str,
@@ -240,7 +254,10 @@ async fn awaited_record(
 
 /// Read the one marker command of this arm: a read-only command over the key the arm names, so
 /// the engine records it and what the group holds can be told apart arm by arm.
-async fn marker(case: &str, session: &mut Session, key: &str) {
+///
+/// `pub(crate)` for the reason [`delivered`] is: the one read-only command a suite of this crate
+/// drives a delivery with.
+pub(crate) async fn marker(case: &str, session: &mut Session, key: &str) {
     let answered = command(case, session, &["GETRANGE", key, "0", "-1"]).await;
     assert!(
         matches!(answered, Resp::Bulk(_)),

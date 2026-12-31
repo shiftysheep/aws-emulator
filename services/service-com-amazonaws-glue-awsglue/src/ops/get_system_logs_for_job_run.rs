@@ -180,14 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region and the (job name, run id) pair together are the whole address this read
         // resolves.
         let region = crate::state::request_region(ctx.parts());
-        let now = ::std::time::SystemTime::now();
         // A firing of a SCHEDULED trigger the clock has already made due BEGINS a run of the
         // job its actions name, and was owed at the instant its schedule named whether or not
         // anybody called — so it is materialised here, before the run this call addresses is
-        // resolved, exactly as the run read materialises it.
-        state
-            .lock()
-            .settle_due_scheduled_trigger_firings(&region, now);
+        // resolved, exactly as the run read materialises it. The instant is read WHERE THE
+        // STORE IS HELD, because taking the guard waits for every other call of this service.
+        {
+            let mut store = state.lock();
+            let now = ::std::time::SystemTime::now();
+            store.settle_due_scheduled_trigger_firings(&region, now);
+        }
         // A run of this job still owed its script's ONE execution is performed here, with no
         // store guard held, before the address is handed out: the execution was owed the
         // instant the run began, so the log this address serves reports what that execution
@@ -203,6 +205,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
         {
             let mut store = state.lock();
+            // The owed execution above was awaited and this guard was waited for, so the
+            // instant the run's lifecycle is materialised at is read HERE, where the run is
+            // read: a reading taken before those waits would report the run in a state the
+            // clock had already left behind.
+            let now = ::std::time::SystemTime::now();
             // `JobName` and `RunId` are both `@required` with `length 1..255`, so an absent or
             // over-long one is refused at the boundary: reaching here, the only question is
             // whether THIS Region holds a run under that pair. The pair is resolved through

@@ -224,7 +224,10 @@ async fn assert_refused(chain: &Chain, case: &str, status: u16, answered: &Value
         (
             status,
             code.as_str(),
-            answered.get("message").and_then(Value::as_str)
+            // The authorization class is the framework's own, which carries its sentence
+            // under the capitalised member rather than the `message` the modelled errors
+            // declare.
+            answered.get("Message").and_then(Value::as_str)
         ),
         (
             ACCESS_DENIED_STATUS,

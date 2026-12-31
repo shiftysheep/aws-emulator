@@ -18,10 +18,10 @@
 //!
 //! # What the rows generalise over
 //!
-//! The replay is driven at each stage of the job's life — while it is in flight, while it is
-//! winding down, once it is in a terminal status, once the delete has been accepted and once
-//! the removal is due — so the rule is about the record being GONE rather than about the
-//! status it last held. Every span is reached by aging the stored record
+//! The replay is driven at each stage of the job's life — while it is in flight, once a stop has
+//! wound it down into a terminal status, once the delete has been accepted and once the removal is
+//! due — so the rule is about the record being GONE rather than about the status it last held.
+//! Every span is reached by aging the stored record
 //! ([`age_advanced_prompt_optimization_job`]), so nothing waits on wall-clock time.
 
 use serde_json::json;
@@ -29,10 +29,6 @@ use serde_json::json;
 use crate::support::{
     age_advanced_prompt_optimization_job, emulator, label, Emulator, Reply, REGION,
 };
-
-/// How long after a stop the job's move to `Stopped` is owed, as the handler holds it.
-const STOP_SPAN: std::time::Duration =
-    service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER;
 
 /// How long after an accepted delete the job's removal is owed, as the handler holds it.
 const DELETE_SPAN: std::time::Duration =
@@ -124,9 +120,8 @@ async fn a_removed_job_releases_the_token_that_minted_it() {
         "case \"a replay while the job is winding down\": the token still answers with it"
     );
 
-    // Once the stop has taken effect the job is in a terminal status, which is what a
+    // The stop has taken effect, so the job is in a terminal status, which is what a
     // deletion admits; the token still answers with it.
-    age_advanced_prompt_optimization_job(&emu, &first, STOP_SPAN + PAST_THE_DUE_INSTANT);
     let replayed = accepted_arn(
         "a replay once the job has stopped",
         &create(&emu, "token-release").await,

@@ -542,8 +542,10 @@ async fn a_refused_condition_answers_the_services_sentence_for_it() {
             ]),
             status: 400,
             code: "InvalidParameter",
-            message: "Invalid parameter: Filter policy scope MessageAttributes does not \
-                      support nested filter policy",
+            // Framed by the member the write arrived in, as every whole-sentence refusal of a
+            // subscription attribute is: this document was carried in the `Attributes` MAP.
+            message: "Invalid parameter: Attributes Reason: Filter policy scope \
+                      MessageAttributes does not support nested filter policy",
         },
         Refusal {
             case: "SetSubscriptionAttributes with another scope SNS does not define",
@@ -925,8 +927,10 @@ async fn a_filter_policy_is_judged_against_the_scope_it_is_matched_under() {
             assert_eq!(
                 answer.element("Message").as_deref(),
                 Some(
-                    "Invalid parameter: Filter policy scope MessageAttributes does not \
-                     support nested filter policy"
+                    // The document was carried in the `Attributes` MAP, which the refusal
+                    // names, as every whole-sentence refusal of a subscription attribute does.
+                    "Invalid parameter: Attributes Reason: Filter policy scope MessageAttributes \
+                     does not support nested filter policy"
                 ),
                 "case {case:?}: unexpected message in {}",
                 answer.body

@@ -161,7 +161,7 @@ fn schedule_ad_breaks(ad_breaks: &[AdBreak], start_millis: i64) -> Vec<ScheduleA
             // Nothing a programmed break carries states how long it runs, so
             // the schedule reports no duration for it.
             approximate_duration_seconds: None,
-            approximate_start_time: Some(::aws_smithy_types::DateTime::from_millis(
+            approximate_start_time: Some(crate::state::epoch_seconds_from_millis(
                 start_millis.saturating_add(ad_break.offset_millis),
             )),
             source_location_name: ad_break
@@ -248,7 +248,7 @@ fn schedule_entry(record: &ProgramRecord, audience: Option<&str>) -> ScheduleEnt
         // seconds, and one whose duration is not known is reported without the
         // member rather than as zero seconds.
         approximate_duration_seconds: duration_millis.map(|millis| millis / MILLIS_PER_SECOND),
-        approximate_start_time: Some(::aws_smithy_types::DateTime::from_millis(
+        approximate_start_time: Some(crate::state::epoch_seconds_from_millis(
             record.scheduled_start_time_millis,
         )),
         arn: record.arn.clone(),

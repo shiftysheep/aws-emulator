@@ -79,9 +79,10 @@ pub struct VpnGatewaySpec {
     /// (`CreateVpnGatewayRequest$Type`) — the modelled `GatewayType`, which the boundary
     /// validator has already held to [`GATEWAY_TYPE_IPSEC_1`].
     pub gateway_type: String,
-    /// "The Availability Zone for the virtual private gateway"
-    /// (`CreateVpnGatewayRequest$AvailabilityZone`), absent when the request named none —
-    /// "This field may be empty or not returned" (`VpnGateway$AvailabilityZone`).
+    /// The Availability Zone the gateway REPORTS
+    /// (`VpnGateway$AvailabilityZone`) — "This field may be empty or not returned", and a
+    /// virtual private gateway is a regional object, so `CreateVpnGateway` leaves it absent
+    /// whatever `CreateVpnGatewayRequest$AvailabilityZone` named.
     pub availability_zone: Option<String>,
     /// The resolved Amazon-side ASN ([`private_amazon_side_asn`]).
     pub amazon_side_asn: i64,
@@ -122,6 +123,27 @@ pub fn vpn_gateway_limit_exceeded<E>() -> Scaffolded<E> {
             "The maximum number of virtual private gateways has been reached \
              ({MAX_VPN_GATEWAYS})"
         ),
+    )
+}
+
+/// EC2's error code for an attach that would give one virtual private gateway a second VPC,
+/// which is one more VPC than a gateway may be attached to.
+///
+/// "You can attach one virtual private gateway to a VPC at a time" (Amazon VPC User Guide,
+/// "Site-to-Site VPN"), so a gateway already attached to a VPC is at its attachment limit: the
+/// refusal is about that LIMIT, not about a conflict with the other side of an association,
+/// which is why it is this code rather than the association one.
+pub const VPN_GATEWAY_ATTACHMENT_LIMIT_EXCEEDED: &str = "VpnGatewayAttachmentLimitExceeded";
+
+/// Refuse an attach of a gateway that already attaches a VPC: HTTP 400
+/// [`VPN_GATEWAY_ATTACHMENT_LIMIT_EXCEEDED`], in EC2's published sentence for that code — it
+/// names neither the gateway nor the VPC, so nothing of the request is interpolated into it.
+pub fn vpn_gateway_attachment_limit_exceeded<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(
+        VPN_GATEWAY_ATTACHMENT_LIMIT_EXCEEDED,
+        400,
+        "You've reached the limit on the number of VPCs that can be attached to the specified \
+         virtual private gateway.",
     )
 }
 

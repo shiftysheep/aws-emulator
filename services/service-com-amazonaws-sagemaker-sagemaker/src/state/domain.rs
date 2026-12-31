@@ -300,35 +300,24 @@ pub fn resolved_default_user_settings(mut settings: UserSettings) -> UserSetting
     settings
 }
 
-/// `AutoMountHomeEFS`'s resolved value for a USER PROFILE whose write named none: the profile
-/// follows its domain — `DefaultAsDomain` is the value of that enum which "is only supported for
-/// user profiles" (`smithy_query(query="doc", shape="UserSettings", member="AutoMountHomeEFS")`),
-/// i.e. the one that says the profile takes the domain's own setting.
+/// A user profile's `UserSettings` as a write STORES them, i.e. what every reader of the
+/// profile reports: exactly the collection the write carried, and NOTHING where it carried
+/// none.
 ///
-/// RECORDED behaviour: a read of a profile reports it where the write named no value of its own,
-/// as a read of a DOMAIN reports [`DEFAULT_AUTO_MOUNT_HOME_EFS`].
-pub const DEFAULT_USER_PROFILE_AUTO_MOUNT_HOME_EFS: &str = "DefaultAsDomain";
-
-/// A user profile's `UserSettings` as the service RESOLVES them, i.e. what every reader of the
-/// profile reports: the settings the write carried, with each member the service resolves a
-/// value for a profile filled in.
+/// `UserSettings` is an optional member of a profile with no modelled default
+/// (`smithy_query(query="operation", operation="DescribeUserProfile")`), and whether it is
+/// there is what tells a client that the profile overrides its domain's defaults from that it
+/// inherits them — so a profile whose write named no settings carries none, and no member
+/// inside the collection is filled in for a request that did not state it. (A DOMAIN's
+/// `DefaultUserSettings` is a different member: it is required on that create, so every domain
+/// carries the collection and the members SageMaker resolves for a domain are resolved there,
+/// [`resolved_default_user_settings`].)
 ///
-/// A reader of a profile reports the configuration the PROFILE carries and not the subset the
-/// request happened to mention, exactly as a reader of a domain does
-/// ([`resolved_default_user_settings`]) — so the one member SageMaker resolves for a profile,
-/// `AutoMountHomeEFS` ([`DEFAULT_USER_PROFILE_AUTO_MOUNT_HOME_EFS`]), is resolved ONCE here, on
-/// the write path. A write that named no settings at all carries that resolved member too: the
-/// value is the profile's and not a restatement of the request.
-///
-/// Every value the request DID carry is kept exactly as it was sent: this fills gaps and
-/// overrides nothing.
+/// Named here, beside the domain's own resolution, so the create and the update of one profile
+/// cannot store the collection differently and so this one decision has one place.
 #[must_use]
-pub fn resolved_user_profile_settings(settings: Option<UserSettings>) -> Option<UserSettings> {
-    let mut settings = settings.unwrap_or_default();
+pub fn stored_user_profile_settings(settings: Option<UserSettings>) -> Option<UserSettings> {
     settings
-        .auto_mount_home_efs
-        .get_or_insert_with(|| DEFAULT_USER_PROFILE_AUTO_MOUNT_HOME_EFS.to_string());
-    Some(settings)
 }
 
 /// How `CreateDomain` states that the request named no network for the domain to

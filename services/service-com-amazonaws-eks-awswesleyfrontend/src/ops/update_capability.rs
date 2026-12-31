@@ -97,7 +97,7 @@
 use super::types::*;
 use crate::state::{
     self, PendingCapabilityUpdate, UpdateRecord, UpdateScope, CAPABILITY_ACTIVATION_DELAY,
-    CAPABILITY_CONFIGURATION_MISMATCH_MESSAGE, CAPABILITY_ROLE_PRINCIPALS,
+    CAPABILITY_CONFIGURATION_MISMATCH_MESSAGE,
     CAPABILITY_STATUSES_AN_UPDATE_STARTS_FROM, CAPABILITY_STATUS_UPDATING, CAPABILITY_TYPE_ACK,
     CAPABILITY_TYPE_ARGOCD, CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN, UPDATE_IN_PROGRESS,
     UPDATE_PARAM_DISABLED_SERVICES, UPDATE_PARAM_ENABLE_CROSS_NAMESPACE,
@@ -264,19 +264,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The resources resolved, so a role the body names can be resolved too: IAM
         // holds the role and its trust policy must let the Amazon EKS service principal
-        // assume it, the same rule `CreateCapability` holds the role it is created with
-        // to ([`state::service_principal_trust_violation`]). It runs with no lock held:
+        // assume it — for every action the capability plane performs on it — the same
+        // rule `CreateCapability` holds the role it is created with to
+        // ([`state::capability_role_trust_refusal`]). It runs with no lock held:
         // it is a call out to another service.
         if let Some(role_arn) = input.role_arn.as_deref() {
-            if let Some(why) = state::service_principal_trust_violation(
-                ctx,
-                &region,
-                role_arn,
-                CAPABILITY_ROLE_PRINCIPALS,
-            )
-            .await
-            {
-                return Err(invalid_parameter(format!("roleArn {why}")));
+            if let Some(why) = state::capability_role_trust_refusal(ctx, &region, role_arn).await {
+                return Err(invalid_parameter(why));
             }
         }
 

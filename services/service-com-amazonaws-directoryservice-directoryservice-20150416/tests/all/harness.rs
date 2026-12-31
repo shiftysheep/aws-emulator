@@ -13,10 +13,10 @@
 //! not tied to a slice of the service.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_directoryservice_directoryservice_20150416::EmulatedService;
+use service_com_amazonaws_directoryservice_directoryservice_20150416::{state, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The `X-Amz-Target` prefix: the service shape's name, `DirectoryService_20150416`.
@@ -205,13 +205,94 @@ where
 
 /// A router with just this service mounted on a fresh engine.
 pub(crate) fn service() -> MultiServiceRouter {
+    service_with_its_store().0
+}
+
+/// The same router, beside the engine it holds its records in: a store of its own per case, so
+/// the instant one case materialises a chain for cannot reach another case's record.
+///
+/// [`service`] is this with the engine dropped. A suite that SUPPLIES the clock rather than
+/// waiting for it ([`clock_reaches`]) needs the engine, so both come from here and no suite
+/// mounts the service a second way.
+pub(crate) fn service_with_its_store() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The tests exercise the service, not SigV4: requests carry a credential scope so
     // the router can name the target service, but no real signature.
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(engine));
-    router
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
+}
+
+/// Materialise, for the store behind `engine`, everything the clock owes at `at` — the one seam
+/// every reporting operation of this service calls, handed the instant a client's probe lands
+/// at instead of the instant the test runs at.
+///
+/// What it is for: the stages after a create are owed to the CLOCK, so a case about a look
+/// taken long after the call states that instant here instead of sleeping until it arrives —
+/// no case then depends on how fast the host runs.
+pub(crate) fn clock_reaches(engine: &engine::InMemoryEngine, at: SystemTime) {
+    state::service_state(engine)
+        .expect("the in-memory engine carries this service's store")
+        .lock()
+        .advance_clock(at);
+}
+
+/// The cadence a client's waiter polls a directory create at: a look spaced far wider than any
+/// span the create chain publishes. Twenty seconds stands for it as a waiter's interval, not as
+/// a span of this service.
+pub(crate) const WAITER_INTERVAL: Duration = Duration::from_secs(20);
+
+/// Two looks taken far later than any span this service publishes, so a stage reported as
+/// reached when the LOOK happened cannot pass for one reported as reached when its step fell
+/// due.
+pub(crate) const AN_HOUR: Duration = Duration::from_secs(60 * 60);
+pub(crate) const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// When the whole chain a create owes has fallen due: the legs the walk divides
+/// [`state::DIRECTORY_CREATE_CHAIN_SPAN`] into. Read off the service's own published spans, so
+/// a case states the rule and not a clock reading.
+pub(crate) fn chain_runs_out() -> Duration {
+    state::DIRECTORY_REQUESTED_SPAN.saturating_add(state::DIRECTORY_BUILD_SPAN)
+}
+
+/// How long after the create the servers a directory is made of are up, which is when the last
+/// leg of the chain — the directory being brought into service — falls due: the leg the request
+/// is accepted in, then the leg the servers come up in.
+///
+/// Shared with [`chain_runs_out`] so every suite that lands a look inside one leg of the walk
+/// reads the boundaries off the same published spans.
+pub(crate) fn servers_up() -> Duration {
+    state::DIRECTORY_REQUESTED_SPAN.saturating_add(state::DIRECTORY_CREATING_SPAN)
+}
+
+/// A timestamp member of a description, in the seconds the wire carries it in.
+///
+/// THE one reading of a reported instant in this crate's suites, so a case that compares one
+/// against an instant it computed reads it the one way.
+pub(crate) fn reported_instant(described: &Value, member: &str, case: &str) -> f64 {
+    described[member]
+        .as_f64()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a {member} timestamp, got {described}"))
+}
+
+/// The creates this control plane answers EARLY, each with a minimal well-formed body for
+/// `name`: a rule about the chain a create owes belongs to the chain rather than to one
+/// directory type, so a suite grading it runs every type whose create answers before the
+/// directory exists over the same cases.
+pub(crate) fn creates(name: &str) -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            "a Managed Microsoft AD",
+            "CreateMicrosoftAD",
+            crate::microsoft_ad::minimal_microsoft_ad(name),
+        ),
+        (
+            "a Simple AD",
+            "CreateDirectory",
+            crate::directory_lifecycle::minimal_create(name),
+        ),
+    ]
 }
 
 /// One `awsJson1_1` call, returning the WHOLE response — headers included.

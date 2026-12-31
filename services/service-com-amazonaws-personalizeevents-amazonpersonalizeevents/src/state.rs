@@ -29,17 +29,27 @@
 //! type is what decides which metadata put it serves: `PutItems` serves an Items
 //! dataset, `PutUsers` a Users dataset and `PutActions` an Actions dataset.
 //!
-//! A metadata put asks two things of its `datasetArn` — does it resolve, and does it
-//! resolve to a dataset of the type this operation serves? — and each failure is an INPUT
-//! fault, `InvalidInputException` (400) and never a not-found. An ARN that resolves to no
-//! dataset is the field-level refusal of the member, [`INVALID_DATASET_ARN_MESSAGE`], for
-//! every put; an ARN that resolves to a dataset of ANOTHER type is a different fault, and
-//! the message — the only part of the two refusals that differs, since the status and the
-//! error class are identical — is the one the operation ingesting those records is worded
-//! with ([`MetadataKind::dataset_type_mismatch_message`]). Both are answered before the
-//! dataset's transient busy state (`ResourceInUseException`, 409): no retry changes what
-//! a submitted ARN resolves to or what type it resolves to, so a put that can never be
+//! A metadata put asks two things of its `datasetArn` — does it NAME a dataset of the type
+//! this operation serves, and does it resolve to a dataset this store knows? — and each
+//! failure is an INPUT fault, `InvalidInputException` (400) and never a not-found. The
+//! first is answered by the submitted string alone, since a dataset ARN states the
+//! dataset's type in its own resource, and it is answered before anything else: an ARN
+//! naming a dataset of ANOTHER type is worded by the operation ingesting those records
+//! ([`MetadataKind::dataset_type_mismatch_message`]). An ARN that names the right type and
+//! resolves to no dataset is the field-level refusal of the member,
+//! [`INVALID_DATASET_ARN_MESSAGE`], for every put — the message is the only part of the two
+//! refusals that differs, since the status and the error class are identical. Both are
+//! answered before the dataset's transient busy state (`ResourceInUseException`, 409): no
+//! retry changes what a submitted ARN names or resolves to, so a put that can never be
 //! served is never reported as one that is merely busy.
+//!
+//! Between those two the put judges the RECORDS it was handed: whether a record carries a
+//! `properties` map, and whether that map reads as one, is a question about the record
+//! alone, so it is answered whatever the `datasetArn` resolves to. A record carrying no map
+//! at all is refused with the operation's own record-level sentence
+//! ([`MetadataKind::missing_properties_message`]) and one whose map cannot be read with its
+//! own sentences for that ([`MetadataKind::read_properties`]), rather than
+//! with the field-level refusal of a member that is not what is wrong.
 //!
 //! An ingestion put asks the same of its `trackingId`, and a tracking id this service
 //! cannot ingest the requested stream through is an INPUT fault too — never a not-found,
@@ -223,11 +233,40 @@ pub fn reserved_property_key_message(reserved: &str) -> String {
     )
 }
 
-/// Parse a `properties` member: the modelled shape is a JSON string map
-/// (`@mediaType("application/json")`, documented as "a string map of ... data" whose
-/// elements are key-value pairs), so a value that is not a JSON object, or — when
-/// `reserved_keys_apply` — one naming a reserved field ([`reserved_property_key`]), is not
-/// a `properties` map at all.
+/// Why a raw `properties` payload is not the map of key-value pairs a `properties` member
+/// is, as the ONE reading of such a payload ([`properties_object`]) reports it: two faults,
+/// because they are two different things to be wrong about — text that could not be read as
+/// JSON at all, and JSON that was read and is not a map — and each caller words them for the
+/// operation it serves.
+enum PropertiesFault {
+    /// The payload is not JSON, carrying the parser's own account of where it stopped being
+    /// JSON for a caller that states it.
+    NotJson(String),
+    /// The payload is JSON of some kind other than an object.
+    NotAnObject,
+}
+
+/// Read a raw `properties` payload as the map it must be: the modelled shape is a JSON
+/// string map (`@mediaType("application/json")`, documented as "a string map of ... data"
+/// whose elements are key-value pairs), so text that is not JSON, and JSON that is not an
+/// object, are both refusals.
+///
+/// The one reading, for every `properties` member of this service — the metadata puts'
+/// ([`MetadataKind::read_properties`]) and the event streams' ([`parse_properties`]) — so how
+/// a payload is READ cannot drift between them even where the sentences they word the faults
+/// with differ.
+fn properties_object(raw: &str) -> Result<serde_json::Value, PropertiesFault> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|err| PropertiesFault::NotJson(err.to_string()))?;
+    if !value.is_object() {
+        return Err(PropertiesFault::NotAnObject);
+    }
+    Ok(value)
+}
+
+/// Parse an event-stream `properties` member ([`properties_object`] reads it), where — when
+/// `reserved_keys_apply` — a key naming a reserved field ([`reserved_property_key`]) is not
+/// a `properties` key at all.
 ///
 /// Returns the parsed object on success, and on failure the message for the caller's
 /// `InvalidInputException`. A value that is not a JSON object at all is stated against the
@@ -239,13 +278,14 @@ pub fn parse_properties(
     raw: &str,
     reserved_keys_apply: bool,
 ) -> Result<serde_json::Value, String> {
-    let value: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|err| format!("{member} is not valid JSON: {err}"))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| format!("{member} must be a JSON object of key-value pairs"))?;
+    let value = properties_object(raw).map_err(|fault| match fault {
+        PropertiesFault::NotJson(detail) => format!("{member} is not valid JSON: {detail}"),
+        PropertiesFault::NotAnObject => {
+            format!("{member} must be a JSON object of key-value pairs")
+        }
+    })?;
     if reserved_keys_apply {
-        for key in object.keys() {
+        for key in value.as_object().into_iter().flat_map(|object| object.keys()) {
             if let Some(reserved) = reserved_property_key(key) {
                 return Err(reserved_property_key_message(reserved));
             }
@@ -697,28 +737,75 @@ impl MetadataKind {
         }
     }
 
-    /// The member a record of this kind carries its `properties` in, as a refusal of that
-    /// member names it — `Item.properties`, `User.properties`, `Action.properties`
-    /// (`smithy_query(query="shape", shape="Item,User,Action")`: each of those structures
-    /// carries `properties` beside its own identifier member).
+    /// The structure one submitted record of this kind IS, as the model names the shape —
+    /// `Item`, `User`, `Action` (`smithy_query(query="shape", shape="Item,User,Action")`:
+    /// each carries its own identifier member and `properties`).
     ///
-    /// Derived from the kind rather than passed in by each handler, so the batch the
-    /// operation submits and the member a refusal of it names cannot disagree
-    /// ([`parse_properties`] states the refusal against this name).
-    pub fn properties_member(self) -> &'static str {
+    /// What a refusal of a record names the record by, so the two sentences a record's own
+    /// `properties` can earn ([`MetadataKind::read_properties`],
+    /// [`MetadataKind::missing_properties_message`]) cannot disagree about which record type
+    /// the operation carried.
+    pub fn record_shape(self) -> &'static str {
         match self {
-            MetadataKind::Items => "Item.properties",
-            MetadataKind::Users => "User.properties",
-            MetadataKind::Actions => "Action.properties",
+            MetadataKind::Items => "Item",
+            MetadataKind::Users => "User",
+            MetadataKind::Actions => "Action",
         }
     }
 
+    /// The record type as a refusal of its `properties` reads it: the shape's name in lower
+    /// case, the way the sentences below say "user properties" of a `User`.
+    fn record_noun(self) -> String {
+        self.record_shape().to_ascii_lowercase()
+    }
+
+    /// Read one submitted record's raw `properties` as the map a metadata record's
+    /// `properties` are ([`properties_object`] is that reading, shared with the event
+    /// streams): a value that is not JSON at all, and one that is JSON of some other kind,
+    /// are both refusals — and Amazon Personalize words them DIFFERENTLY, because they are
+    /// different faults: text that is not JSON cannot be read at all, while JSON that is not
+    /// an object was read and is not a map.
+    ///
+    /// Both sentences are fixed text per operation, naming the record type the operation
+    /// carries and nothing from the request: the value itself is never quoted back (every
+    /// `properties` member is `@sensitive`), and neither is the member path nor the parser's
+    /// account of where the text stopped being JSON. Answers the parsed object on success
+    /// and otherwise the sentence the caller's `InvalidInputException` carries.
+    pub fn read_properties(self, raw: &str) -> Result<serde_json::Value, String> {
+        properties_object(raw).map_err(|fault| match fault {
+            PropertiesFault::NotJson(_) => {
+                format!("Invalid JSON for {} properties.", self.record_noun())
+            }
+            PropertiesFault::NotAnObject => {
+                format!("Invalid JSON object for {} properties.", self.record_noun())
+            }
+        })
+    }
+
+    /// How the operation carrying these records words the refusal of a submitted record
+    /// that carries NO `properties` map at all.
+    ///
+    /// A metadata record IS its metadata — the map is the dataset row the put writes, in
+    /// the camel case spelling of the dataset's own columns — so a record carrying none is
+    /// not a record this service can ingest, whatever the request's `datasetArn` resolves
+    /// to (`InvalidInputException`, 400).
+    ///
+    /// The sentence is wholly FIXED text per operation, naming the record TYPE the
+    /// operation carries ([`MetadataKind::record_shape`]) and nothing from the request or
+    /// from state: it echoes neither the record's own id, nor the submitted ARN, nor the
+    /// member path.
+    pub fn missing_properties_message(self) -> String {
+        format!("{} properties needs to be specified.", self.record_shape())
+    }
+
     /// How the operation carrying these records words the refusal of a `datasetArn` that
-    /// RESOLVES but names a dataset whose type is not [`MetadataKind::dataset_type`].
+    /// NAMES a dataset whose type is not [`MetadataKind::dataset_type`] — the type a dataset
+    /// ARN states in its own resource ([`dataset_type_segment`]), so this fault is decided by
+    /// the submitted string whether or not any dataset is registered for it.
     ///
     /// This fault is not the unresolvable-ARN fault: both are `InvalidInputException`
-    /// (400), so the message is the only thing that tells a caller holding a usable ARN
-    /// of the wrong kind apart from one holding an ARN this service cannot resolve at
+    /// (400), so the message is the only thing that tells a caller holding an ARN of the
+    /// wrong kind apart from one holding an ARN this service cannot resolve at
     /// all. Amazon Personalize words it per ingestion operation, so each kind renders
     /// what its own operation is recorded answering:
     ///
@@ -740,7 +827,8 @@ impl MetadataKind {
     }
 }
 
-/// What a metadata put answers for a `datasetArn` that resolves to no dataset at all.
+/// What a metadata put answers for a `datasetArn` that NAMES a dataset of the type the put
+/// serves and resolves to no dataset at all.
 ///
 /// That is a field-level refusal of the input member, which Amazon Personalize states as
 /// FIXED text: the member's name prefixed with `Invalid `. Nothing from the request or
@@ -748,8 +836,8 @@ impl MetadataKind {
 /// submitted, never names a dataset type, and never reveals whether some other account
 /// holds the ARN.
 ///
-/// It is also what the items and users puts answer for an ARN that resolves to a dataset
-/// of another type; the actions put words that second fault differently
+/// It is also what the items and users puts answer for an ARN that names a dataset of
+/// another type; the actions put words that second fault differently
 /// ([`MetadataKind::dataset_type_mismatch_message`]).
 pub const INVALID_DATASET_ARN_MESSAGE: &str = "Invalid datasetArn";
 
@@ -836,21 +924,35 @@ pub enum MetadataPutError {
 /// Replacing a record already stored never grows the collection, so it is accepted at
 /// the cap.
 ///
-/// The `datasetArn` must resolve, and it must resolve to a dataset of the TYPE these
-/// records are ([`MetadataKind::dataset_type`]) — two input faults, both
-/// `InvalidInputException` (400) and neither a not-found, and neither stores anything.
-/// An ARN that resolves to no dataset is the field-level refusal of `datasetArn`,
-/// [`INVALID_DATASET_ARN_MESSAGE`]. An ARN that resolves to a dataset of another type (or
-/// of no published type at all, since a batch of users is not a batch of items) is the
-/// mismatch fault, worded by the operation that carries the records
-/// ([`MetadataKind::dataset_type_mismatch_message`]).
+/// The `datasetArn` is asked two things, and the one the submitted string itself answers
+/// comes FIRST: the ARN must NAME a dataset of the TYPE these records are
+/// ([`MetadataKind::dataset_type`]), which a dataset ARN states in its own resource
+/// ([`dataset_type_segment`]), and it must then resolve to a dataset this store knows. Both
+/// are input faults, `InvalidInputException` (400) and neither a not-found, and neither
+/// stores anything. An ARN naming a dataset of another type (or of no published type at
+/// all, since a batch of users is not a batch of items) is the mismatch fault, worded by
+/// the operation that carries the records
+/// ([`MetadataKind::dataset_type_mismatch_message`]); an ARN that names the right type and
+/// resolves to no dataset is the field-level refusal of `datasetArn`,
+/// [`INVALID_DATASET_ARN_MESSAGE`].
 ///
-/// The target is resolved FIRST, so a request that names an unusable (or busy) dataset
-/// and also carries an unusable record answers for the target rather than for the
-/// record: the stronger, more specific fault is the one the caller has to fix. Both
-/// questions the ARN itself is asked are answered before the dataset's transient busy
-/// state, so a put no retry could ever serve is refused as the input fault it is rather
-/// than as `ResourceInUseException` (409), which asks the caller to come back later.
+/// Every submitted RECORD is judged in between — after what the ARN names, before what it
+/// resolves to: a metadata record's own `properties` member — whether it carries one at all,
+/// and whether the value is a JSON object — is a question about the record alone, which no
+/// reading of this store answers differently, so a batch carrying an unusable record is
+/// refused for that record even when the ARN names no dataset this service knows (and even
+/// when the dataset it does name is busy). A record carrying no `properties` is refused with
+/// the operation's own record-level sentence
+/// ([`MetadataKind::missing_properties_message`]); a value that is not a map of key-value
+/// pairs earns that operation's sentence for the fault it is — one for text that is not JSON
+/// at all and another for JSON that is not an object ([`MetadataKind::read_properties`]).
+/// Only the record's
+/// fit with the dataset's own SCHEMA is left for after the target resolves, because it is a
+/// question about the pair.
+///
+/// The dataset's transient busy state is answered last of the target's faults, so a put no
+/// retry could ever serve is refused as the input fault it is rather than as
+/// `ResourceInUseException` (409), which asks the caller to come back later.
 ///
 /// Every record is then checked against the dataset's own SCHEMA
 /// ([`schema::validate_properties`]) — the columns a record's `properties` are written in
@@ -895,46 +997,58 @@ fn ingest_metadata_records(
     records: &[(&str, Option<&str>)],
 ) -> Result<(), MetadataPutError> {
     let records_type = kind.dataset_type();
-    let member = kind.properties_member();
 
-    let dataset = state.dataset_mut(dataset_arn).ok_or_else(|| {
-        MetadataPutError::InvalidInput(INVALID_DATASET_ARN_MESSAGE.to_string())
-    })?;
-
-    // The records' type against the dataset's: the operation decides the records' type
-    // and the `datasetArn` the dataset's, and a dataset that is not of the records' type
-    // is not a dataset this put can serve. Asked BEFORE the dataset's busy state, because
-    // the two faults differ in whether the request could EVER be served: the type is a
-    // property of the ARN the caller submitted and no later moment changes it, while being
-    // in use is a passing condition of the dataset. Reporting a permanently unservable put
-    // as a busy resource would send the caller into a retry that can never succeed.
-    if dataset.dataset_type != Some(records_type) {
+    // What the submitted ARN NAMES, first: a dataset ARN states the dataset's type in its
+    // own resource ([`dataset_type_segment`]), and the operation decides the type its
+    // records are, so whether the ARN names a dataset this put can serve at all is a
+    // question about the submitted string — neither the registry nor any later moment
+    // answers it differently. A put that no dataset of that ARN could ever serve is refused
+    // for the ARN before anything is asked of the records or of the store.
+    if DatasetType::from_arn(dataset_arn) != Some(records_type) {
         return Err(MetadataPutError::InvalidInput(
             kind.dataset_type_mismatch_message(dataset_arn),
         ));
     }
 
+    // Then the records: what a record carries is a property of the record alone, which
+    // neither resolving the `datasetArn` nor the dataset's passing busy state changes, so a
+    // batch holding a record this service cannot ingest is refused for that record rather
+    // than for the target. A metadata record IS its metadata map, so a record carrying none
+    // earns this operation's own record-level sentence, and a value that does not read as a
+    // map earns the operation's own sentence for the fault it is — all fixed text, none of it
+    // quoting the record back.
+    let mut parsed = Vec::with_capacity(records.len());
+    for (id, raw) in records {
+        let raw = raw.ok_or_else(|| {
+            MetadataPutError::InvalidInput(kind.missing_properties_message())
+        })?;
+        let properties = kind
+            .read_properties(raw)
+            .map_err(MetadataPutError::InvalidInput)?;
+        parsed.push(((*id).to_string(), properties));
+    }
+
+    // Only then the store: whether a dataset is registered for the ARN, and whether it is
+    // busy, are conditions of this emulator's state rather than of the request.
+    let dataset = state.dataset_mut(dataset_arn).ok_or_else(|| {
+        MetadataPutError::InvalidInput(INVALID_DATASET_ARN_MESSAGE.to_string())
+    })?;
+
     if dataset.in_use {
         return Err(MetadataPutError::InUse(dataset_in_use_message(dataset_arn)));
     }
 
-    let mut parsed = Vec::with_capacity(records.len());
     {
         // The dataset's own columns, as the control plane recorded them with the ARN, read
         // once for the batch through the dataset's own accessor — the same reading the
         // event streams get. A record's `properties` ARE those columns in another spelling,
-        // so every record is checked against them before any of the batch is stored.
+        // so every record is checked against them before any of the batch is stored. This
+        // is the one record question that waits for the target, because it is a question
+        // about the pair rather than about the record alone.
         let columns = dataset.columns();
-        for (id, raw) in records {
-            let properties = match raw {
-                Some(raw) => Some(
-                    parse_properties(member, raw, false).map_err(MetadataPutError::InvalidInput)?,
-                ),
-                None => None,
-            };
-            schema::validate_properties(&columns, &[kind.record_id_member()], properties.as_ref())
+        for (_, properties) in &parsed {
+            schema::validate_properties(&columns, &[kind.record_id_member()], Some(properties))
                 .map_err(MetadataPutError::InvalidInput)?;
-            parsed.push(((*id).to_string(), properties));
         }
     }
 
@@ -966,7 +1080,7 @@ fn ingest_metadata_records(
             id.clone(),
             Record {
                 id,
-                properties,
+                properties: Some(properties),
                 updated_at,
             },
         );

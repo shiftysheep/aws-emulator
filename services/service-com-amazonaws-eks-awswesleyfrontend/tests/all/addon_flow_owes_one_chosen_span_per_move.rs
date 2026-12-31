@@ -50,20 +50,16 @@ use crate::kubernetes_cluster_resources::{
     active_nodegroup, instance, published_cluster, register_nodes,
 };
 
-/// The shortest span that still outlasts the calls a client makes next: those calls are
-/// answered in single-digit milliseconds, so this is more than an order of magnitude above
-/// them. Written out rather than named — see the module docs.
-const SHORTEST_READABLE_SPAN: Duration = Duration::from_millis(100);
+/// The shortest gap there can be before the accepting caller's NEXT request: that caller
+/// has to be answered first, so nothing it sends arrives sooner than one round trip.
+/// Written out rather than named — see the module docs.
+const SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST: Duration = Duration::from_millis(10);
 
-/// The longest span the probe a client makes after the accepting call still finds settled:
-/// that gap is the client's own, so this is the second a slow one takes to come back.
-/// Written out for the same reason.
-const LONGEST_UNPOLLED_SPAN: Duration = Duration::from_secs(1);
-
-/// RULE: each move of the add-on flow is owed in a span bounded on BOTH sides — long enough
-/// that the transitional status the accepting call answers with is readable, short enough
-/// that the probe after it finds the move settled — and that span is the one this service
-/// owes the other moves a client waits on.
+/// RULE: each move of the add-on flow is owed in a span bounded on BOTH sides — NON-ZERO,
+/// so the accepting call answers with the transitional status and the refusals that status
+/// carries stand for the whole span, and closed before the accepting caller's next
+/// request, so the probe after it finds the move settled — and that span is the one this
+/// service owes the other moves a client waits on.
 #[test]
 fn every_move_of_an_addon_flow_is_owed_in_the_span_this_service_owes_its_chosen_moves() {
     // The rows: the three moves an add-on's clock owes, with the span each is owed in.
@@ -77,15 +73,15 @@ fn every_move_of_an_addon_flow_is_owed_in_the_span_this_service_owes_its_chosen_
     ];
     for (case, span) in rows {
         assert!(
-            span >= SHORTEST_READABLE_SPAN,
-            "case {case:?}: a move owed in less than {SHORTEST_READABLE_SPAN:?} reports a \
-             transitional status the calls a client makes next read past, got {span:?}"
+            span > Duration::ZERO,
+            "case {case:?}: a move owed at the instant of the call that accepted it reports \
+             no transitional status at all, got {span:?}"
         );
         assert!(
-            span <= LONGEST_UNPOLLED_SPAN,
-            "case {case:?}: a move owed in more than {LONGEST_UNPOLLED_SPAN:?} is not settled \
-             when the client's probe arrives, which costs the flow a whole poll interval, \
-             got {span:?}"
+            span <= SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST,
+            "case {case:?}: a move owed in more than {SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST:?} \
+             is not settled when the client's probe arrives, which costs the flow a whole \
+             poll interval, got {span:?}"
         );
         assert_eq!(
             span, UPDATE_COMPLETION_DELAY,

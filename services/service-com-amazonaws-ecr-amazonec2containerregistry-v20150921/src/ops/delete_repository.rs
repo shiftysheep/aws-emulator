@@ -222,10 +222,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             // The repository the caller gets back is the one that was stored, including the
-            // images' own removal: the record and every image in it leaves the store.
-            let removed = store
-                .repositories
-                .remove(&crate::state::repository_key(&region, &input.repository_name));
+            // images' own removal: the record, every image in it and every layer upload
+            // session opened against it leave the store
+            // (`crate::state::remove_repository`).
+            let removed = store.remove_repository(&region, &input.repository_name);
             let Some(removed) = removed else {
                 return Err(DeleteRepositoryErrorModeled::ServerException(ServerException {
                     message: Some(format!(

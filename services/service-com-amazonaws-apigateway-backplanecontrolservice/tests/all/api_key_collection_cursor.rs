@@ -5,21 +5,23 @@
 //! The RULE under test, asserted over a SET of walks rather than one recorded call:
 //!
 //! > The `position` `GetApiKeys` hands back is "the current pagination position in the paged
-//! > result set" as an OPAQUE token: it names the position the page REACHED, this listing reads
-//! > it back to resume the walk after that position, and it carries no API key's identity in
-//! > readable form. A page the collection holds nothing after hands back no cursor, which is
-//! > what ends a walk, and a value this listing did not mint names no position at all, so it is
-//! > refused rather than read as some insertion point in the sequence.
+//! > result set": the IDENTIFIER of the last API key the page reported, handed back verbatim as
+//! > the `position` query parameter of the next call, which resumes the walk after that key. A
+//! > page the collection holds nothing after hands back no cursor, which is what ends a walk,
+//! > and a value naming no key of the sequence being walked names no position at all, so it is
+//! > refused rather than read as some insertion point in it.
 //!
-//! That is what this collection does NOT share with the collections walked by an element's own
-//! address — a record's id (`crate::listing_page_cursor_form`) or the location a documentation
-//! part documents (`crate::documentation_part_cursor_point`): a client of this listing holds the
-//! token, hands it back and reads nothing out of it.
+//! That is the reading every `position`/`limit` collection of this control plane walked by an
+//! element's own identifier shares (`crate::listing_page_cursor_form`); the ONE that reads
+//! otherwise is the documentation parts of an api, whose cursor is the LOCATION a part documents
+//! (`crate::documentation_part_cursor_point`). So a client of this listing may resume from a key
+//! it already holds, which is what makes the cursor usable across processes.
 //!
 //! The rows span what the rule generalises over: the size of the collection crossed with the
 //! page size the walk is cut at (one at a time, in windows that divide the collection and in
-//! windows that do not, and one page larger than the collection), and the forms of a value a
-//! caller could send as a cursor that this listing did not mint.
+//! windows that do not, and one page larger than the collection), which key of the collection a
+//! caller resumes from, and the forms of a value a caller could send as a cursor that names no
+//! key of the collection.
 //!
 //! Every case drives the real wire path — a `restJson1` HTTP request through the multi-service
 //! router into the mounted service — so what is asserted is what a client sees. [`Gateway`] and
@@ -140,7 +142,7 @@ async fn a_walk_of_the_collection_carries_on_after_the_position_its_cursor_names
 }
 
 #[tokio::test]
-async fn a_cursor_carries_no_api_keys_identity_and_is_the_same_value_on_every_read() {
+async fn a_cursor_is_the_id_of_the_last_key_its_page_reported() {
     let gateway = Gateway::new();
     let created = stand_up(&gateway, 4).await;
     let ids: Vec<String> = created.iter().map(|(id, _)| id.clone()).collect();
@@ -176,22 +178,14 @@ async fn a_cursor_carries_no_api_keys_identity_and_is_the_same_value_on_every_re
 
     for (start, cursor) in &handed_out {
         let case = format!("the cursor of position {start}");
-        // Nothing of a key's identity is readable in the token: it is neither a key's id nor
-        // its value, and no key's id is a part of it.
-        for (id, value) in &created {
-            assert_ne!(
-                cursor, id,
-                "case {case}: expected a cursor that is no key's id, got {cursor:?}"
-            );
-            assert_ne!(
-                cursor, value,
-                "case {case}: expected a cursor that is no key's value, got {cursor:?}"
-            );
-            assert!(
-                !cursor.contains(id.as_str()),
-                "case {case}: expected a cursor carrying no key id, got {id:?} in {cursor:?}"
-            );
-        }
+        // The cursor IS the identifier of the key the page ended at — the value every other
+        // operation of this collection addresses that key by — and carries nothing else: no
+        // envelope around it and no encoding of it.
+        assert_eq!(
+            Some(cursor.as_str()),
+            ids.get(start.saturating_sub(1)).map(String::as_str),
+            "case {case}: expected the id of the last key the page reported, got {cursor:?}"
+        );
         // It resumes the walk AFTER the position it names, and the page that follows hands
         // back the cursor of the position IT reached — the same value whichever page handed it
         // out, because a cursor is a function of the position and of nothing else.
@@ -214,10 +208,24 @@ async fn a_cursor_carries_no_api_keys_identity_and_is_the_same_value_on_every_re
             answer.body["position"]
         );
     }
+
+    // And a caller resumes from a key it ALREADY HOLDS, which is what this form of cursor is
+    // for: the id of ANY key of the collection — the first, one in the middle and the last —
+    // names that key's position, and the walk carries on after it.
+    for (index, id) in ids.iter().enumerate() {
+        let case = format!("a walk resumed from the id of key {index}");
+        let answer = page(&gateway, &format!("position={id}&limit=500"), &case).await;
+        assert_eq!(
+            reported_ids(&answer, &case),
+            ids[index.saturating_add(1)..].to_vec(),
+            "case {case}: expected every key after it, got {:?}",
+            answer.body
+        );
+    }
 }
 
 #[tokio::test]
-async fn a_value_this_listing_did_not_mint_names_no_position() {
+async fn a_value_naming_no_key_of_the_collection_names_no_position() {
     let gateway = Gateway::new();
     let created = stand_up(&gateway, 3).await;
     let first = created[0].clone();
@@ -228,16 +236,20 @@ async fn a_value_this_listing_did_not_mint_names_no_position() {
         .expect("a collection of three keys carries on after a page of one")
         .to_string();
 
-    // The forms of a value a caller could send: a word, a key's own id — which is NOT what this
-    // collection is walked by — a key's value, a cursor with its last character dropped, and a
-    // cursor whose encoding decodes to nothing of this listing's.
+    // The forms of a value a caller could send that names no key of this collection: a word, a
+    // value of an id's SHAPE that no key answers to, a key's secret value — which is not what
+    // this collection is walked by — a cursor with its last character dropped, and the base64
+    // envelope a client of another emulator might have stored.
     let truncated = minted[..minted.len() - 1].to_string();
     let rows: Vec<(&str, String)> = vec![
         ("a word no cursor takes", "nosuchcursor".to_string()),
-        ("a key's own id", first.0.clone()),
+        ("an id shape no key answers to", "0000000000".to_string()),
         ("a key's own value", first.1.clone()),
         ("a cursor with its last character dropped", truncated),
-        ("the encoding of something else", "bm90LWEtY3Vyc29y".to_string()),
+        (
+            "an encoded envelope around a cursor",
+            format!("eyJwb3NpdGlvbiI6e30sImlkIjoie31cIn0={minted}"),
+        ),
     ];
     for (case, value) in rows {
         let answer = list(&gateway, &format!("position={value}")).await;
@@ -250,15 +262,19 @@ async fn a_value_this_listing_did_not_mint_names_no_position() {
         );
     }
 
-    // And the cursor the listing DID mint still resumes its own walk, so the refusals took
-    // nothing away.
-    let case = "the listing's own cursor";
-    let answer = page(&gateway, &format!("position={minted}"), case).await;
+    // And the cursor the listing DID hand out still resumes its own walk, so the refusals took
+    // nothing away — as does the first key's own id, which is that same value.
     let ids: Vec<String> = created.iter().map(|(id, _)| id.clone()).collect();
-    assert_eq!(
-        reported_ids(&answer, case),
-        ids[1..].to_vec(),
-        "case {case}: expected the collection from after the first key, got {:?}",
-        answer.body
-    );
+    for (case, position) in [
+        ("the listing's own cursor", minted.clone()),
+        ("the first key's own id", first.0.clone()),
+    ] {
+        let answer = page(&gateway, &format!("position={position}"), case).await;
+        assert_eq!(
+            reported_ids(&answer, case),
+            ids[1..].to_vec(),
+            "case {case}: expected the collection from after the first key, got {:?}",
+            answer.body
+        );
+    }
 }

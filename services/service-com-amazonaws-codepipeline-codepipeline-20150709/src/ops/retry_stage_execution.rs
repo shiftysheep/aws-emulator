@@ -264,9 +264,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // attempt it replaces stays in the stage's attempt history, because every
             // attempt is an action execution of its own that `ListActionExecutions` goes
             // on reporting (`state::StageRun::retry`).
-            let all_actions = input.retry_mode == "ALL_ACTIONS";
+            let all_actions = input.retry_mode == crate::state::STAGE_RETRY_MODE_ALL_ACTIONS;
             stage.retry(all_actions, now);
             stage.status = Some("InProgress".to_string());
+            // WHAT triggered this re-run, which is what `GetPipelineState` reports beside
+            // the attempt counts: a caller asked for it.
+            stage.latest_retry_trigger = Some(crate::state::RETRY_TRIGGER_MANUAL.to_string());
             record.status = crate::state::STATUS_IN_PROGRESS.to_string();
             record.status_summary = None;
             record.manual_retry_attempts = record.manual_retry_attempts.saturating_add(1);

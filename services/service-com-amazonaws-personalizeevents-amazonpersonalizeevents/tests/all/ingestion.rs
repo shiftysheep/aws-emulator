@@ -30,6 +30,12 @@ use service_com_amazonaws_personalizeevents_amazonpersonalizeevents::state::{
 use service_com_amazonaws_personalizeevents_amazonpersonalizeevents::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+// This suite is reached through a `#[path]` declaration in `tests/all.rs`, so a nested
+// module's file is looked for beside THIS file rather than under a directory named after
+// it: the path says where the module's own file lives.
+#[path = "ingestion/schema_columns.rs"]
+mod schema_columns;
+
 /// The region every request is signed for. Nothing in this service is regional (it
 /// mints no ARN), but the router resolves the service from the credential scope.
 const REGION: &str = "us-east-1";
@@ -498,7 +504,9 @@ async fn an_unregistered_target_is_refused_by_every_operation() {
 
     // Every operation whose target this emulator must resolve, with a target it does not
     // know. The dataset rows vary the ARN along its pattern (partition, region, account,
-    // resource path); the tracker row varies the id form.
+    // resource path); the tracker row varies the id form. Each put is addressed through an
+    // ARN naming the type it serves, because what the ARN NAMES is a different question,
+    // asked before this one.
     //
     // A `datasetArn` that resolves to no dataset is an INPUT fault, not a not-found, and
     // the refusal names the member rather than echoing the ARN.
@@ -507,27 +515,24 @@ async fn an_unregistered_target_is_refused_by_every_operation() {
         "arn:aws-cn:personalize:cn-north-1:210987654321:dataset/other/USERS",
         "arn:aws-us-gov:personalize:us-gov-west-1::dataset/no-account/ACTIONS",
     ];
-    for dataset_arn in unknown_datasets {
-        for (route, body) in [
-            (
-                "/items",
-                json!({ "datasetArn": dataset_arn, "items": [{ "itemId": "item-1" }] }),
-            ),
-            (
-                "/users",
-                json!({ "datasetArn": dataset_arn, "users": [{ "userId": "user-1" }] }),
-            ),
-            (
-                "/actions",
-                json!({ "datasetArn": dataset_arn, "actions": [{ "actionId": "action-1" }] }),
-            ),
+    for base in unknown_datasets {
+        let (prefix, _) = base.rsplit_once('/').expect("a dataset ARN names its type");
+        for (route, collection, id_member, id, segment) in [
+            ("/items", "items", "itemId", "item-1", "ITEMS"),
+            ("/users", "users", "userId", "user-1", "USERS"),
+            ("/actions", "actions", "actionId", "action-1", "ACTIONS"),
         ] {
+            let dataset_arn = format!("{prefix}/{segment}");
+            let body = json!({
+                "datasetArn": dataset_arn,
+                collection: [{ id_member: id, "properties": EMPTY_PROPERTIES }],
+            });
             let case = format!("{route} datasetArn={dataset_arn}");
             let reply = emulator.post(route, &body).await;
             assert_refused(&case, &reply, 400, "InvalidInputException");
             assert!(
                 reply.body.contains(INVALID_DATASET_ARN_MESSAGE)
-                    && !reply.body.contains(dataset_arn),
+                    && !reply.body.contains(dataset_arn.as_str()),
                 "case {case:?}: expected the message {INVALID_DATASET_ARN_MESSAGE:?} and no \
                  echo of the submitted ARN, got {:?}",
                 reply.body
@@ -562,9 +567,10 @@ async fn an_unregistered_target_is_refused_by_every_operation() {
         );
     }
 
-    // The target is resolved first: a request that is wrong about BOTH the target and a
-    // record answers for the target, the stronger and more specific fault.
-    for (case, route, body, status, error_type) in [
+    // A request that is wrong about BOTH its target and a record: a metadata put judges
+    // the record first, so it answers for the record rather than for the `datasetArn`,
+    // while an event stream resolves its tracker before it reads the records.
+    for (case, route, body, status, error_type, message) in [
         (
             "/items unknown dataset and malformed properties",
             "/items",
@@ -574,6 +580,7 @@ async fn an_unregistered_target_is_refused_by_every_operation() {
             }),
             400,
             "InvalidInputException",
+            "Invalid JSON for item properties.",
         ),
         (
             "/users unknown dataset and malformed properties",
@@ -584,6 +591,18 @@ async fn an_unregistered_target_is_refused_by_every_operation() {
             }),
             400,
             "InvalidInputException",
+            "Invalid JSON for user properties.",
+        ),
+        (
+            "/users unknown dataset and a user carrying no properties",
+            "/users",
+            json!({
+                "datasetArn": "arn:aws:personalize:us-east-1:123456789012:dataset/unknown/USERS",
+                "users": [{ "userId": "user-1" }],
+            }),
+            400,
+            "InvalidInputException",
+            "User properties needs to be specified.",
         ),
         (
             "/action-interactions unknown tracker and a reserved properties key",
@@ -600,10 +619,16 @@ async fn an_unregistered_target_is_refused_by_every_operation() {
             }),
             400,
             "InvalidInputException",
+            ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE,
         ),
     ] {
         let reply = emulator.post(route, &body).await;
         assert_refused(case, &reply, status, error_type);
+        assert!(
+            refusal_message(&reply).starts_with(message),
+            "case {case:?}: expected a message opening {message:?}, got {:?}",
+            refusal_message(&reply)
+        );
     }
 
     // Registering the targets is the only difference, and each now ingests through the
@@ -613,19 +638,28 @@ async fn an_unregistered_target_is_refused_by_every_operation() {
             unknown_datasets[0],
             "/items",
             MetadataKind::Items,
-            json!({ "datasetArn": unknown_datasets[0], "items": [{ "itemId": "item-1" }] }),
+            json!({
+                "datasetArn": unknown_datasets[0],
+                "items": [{ "itemId": "item-1", "properties": EMPTY_PROPERTIES }],
+            }),
         ),
         (
             unknown_datasets[1],
             "/users",
             MetadataKind::Users,
-            json!({ "datasetArn": unknown_datasets[1], "users": [{ "userId": "user-1" }] }),
+            json!({
+                "datasetArn": unknown_datasets[1],
+                "users": [{ "userId": "user-1", "properties": EMPTY_PROPERTIES }],
+            }),
         ),
         (
             unknown_datasets[2],
             "/actions",
             MetadataKind::Actions,
-            json!({ "datasetArn": unknown_datasets[2], "actions": [{ "actionId": "action-1" }] }),
+            json!({
+                "datasetArn": unknown_datasets[2],
+                "actions": [{ "actionId": "action-1", "properties": EMPTY_PROPERTIES }],
+            }),
         ),
     ] {
         emulator.seed_dataset(dataset_arn);
@@ -771,19 +805,28 @@ async fn an_in_use_dataset_refuses_every_metadata_put() {
             "/items",
             ITEMS_DATASET,
             MetadataKind::Items,
-            json!({ "datasetArn": ITEMS_DATASET, "items": [{ "itemId": "item-1" }] }),
+            json!({
+                "datasetArn": ITEMS_DATASET,
+                "items": [{ "itemId": "item-1", "properties": EMPTY_PROPERTIES }],
+            }),
         ),
         (
             "/users",
             USERS_DATASET,
             MetadataKind::Users,
-            json!({ "datasetArn": USERS_DATASET, "users": [{ "userId": "user-1" }] }),
+            json!({
+                "datasetArn": USERS_DATASET,
+                "users": [{ "userId": "user-1", "properties": EMPTY_PROPERTIES }],
+            }),
         ),
         (
             "/actions",
             ACTIONS_DATASET,
             MetadataKind::Actions,
-            json!({ "datasetArn": ACTIONS_DATASET, "actions": [{ "actionId": "action-1" }] }),
+            json!({
+                "datasetArn": ACTIONS_DATASET,
+                "actions": [{ "actionId": "action-1", "properties": EMPTY_PROPERTIES }],
+            }),
         ),
     ] {
         let case = format!("{route} on an in-use dataset");
@@ -1172,17 +1215,18 @@ async fn a_repeated_metadata_id_replaces_its_record_rather_than_adding_one() {
     }
 
     // Rows differ along record count, which ids repeat, and the properties the repeat
-    // carries (a new value, a different key set, or none at all).
+    // carries (a new value, a different key set, or an empty map). Every record carries a
+    // map, which is what a metadata record must carry.
     let rounds = [
         MetadataRound {
             label: "first put of two records",
             batch: &[
                 ("record-1", Some(r#"{"genre":"Horror|Action"}"#)),
-                ("record-2", None),
+                ("record-2", Some("{}")),
             ],
             expected: &[
                 ("record-1", Some(r#"{"genre":"Horror|Action"}"#)),
-                ("record-2", None),
+                ("record-2", Some("{}")),
             ],
         },
         MetadataRound {
@@ -1190,7 +1234,7 @@ async fn a_repeated_metadata_id_replaces_its_record_rather_than_adding_one() {
             batch: &[("record-1", Some(r#"{"genre":"Comedy"}"#))],
             expected: &[
                 ("record-1", Some(r#"{"genre":"Comedy"}"#)),
-                ("record-2", None),
+                ("record-2", Some("{}")),
             ],
         },
         MetadataRound {
@@ -1202,10 +1246,10 @@ async fn a_repeated_metadata_id_replaces_its_record_rather_than_adding_one() {
             ],
         },
         MetadataRound {
-            label: "re-put one id with no properties, and add a third",
-            batch: &[("record-1", None), ("record-3", Some("{}"))],
+            label: "re-put one id with an empty map, and add a third",
+            batch: &[("record-1", Some("{}")), ("record-3", Some("{}"))],
             expected: &[
-                ("record-1", None),
+                ("record-1", Some("{}")),
                 ("record-2", Some(r#"{"a":1,"b":{"c":2}}"#)),
                 ("record-3", Some("{}")),
             ],
@@ -1395,7 +1439,7 @@ async fn the_reported_ingestion_sequence_works_end_to_end() {
                     "datasetArn": ITEMS_DATASET,
                     "items": [
                         { "itemId": "item-1", "properties": r#"{"genre":"Horror|Action"}"# },
-                        { "itemId": "item-2" },
+                        { "itemId": "item-2", "properties": EMPTY_PROPERTIES },
                     ],
                 }),
             )
@@ -1489,7 +1533,7 @@ async fn the_reported_ingestion_sequence_works_end_to_end() {
             "/items",
             &json!({
                 "datasetArn": "arn:aws:personalize:us-east-1:123456789012:dataset/unknown/ITEMS",
-                "items": [{ "itemId": "item-1" }],
+                "items": [{ "itemId": "item-1", "properties": EMPTY_PROPERTIES }],
             }),
         )
         .await;
@@ -1976,7 +2020,12 @@ async fn a_dataset_collection_refuses_records_past_its_capacity() {
     while stored_count < short_of_cap {
         let size = MAX_BATCH.min(short_of_cap - stored_count);
         let items: Vec<Value> = (0..size)
-            .map(|offset| json!({ "itemId": format!("item-{}", stored_count + offset) }))
+            .map(|offset| {
+                json!({
+                    "itemId": format!("item-{}", stored_count + offset),
+                    "properties": EMPTY_PROPERTIES,
+                })
+            })
             .collect();
         let case = format!("items {stored_count}..{}", stored_count + size);
         assert_accepted(
@@ -2035,7 +2084,10 @@ async fn a_dataset_collection_refuses_records_past_its_capacity() {
     let past_capacity = emulator
         .post(
             "/items",
-            &json!({ "datasetArn": ITEMS_DATASET, "items": [{ "itemId": "one-too-many" }] }),
+            &json!({
+                "datasetArn": ITEMS_DATASET,
+                "items": [{ "itemId": "one-too-many", "properties": EMPTY_PROPERTIES }],
+            }),
         )
         .await;
     assert_refused(
@@ -2199,10 +2251,18 @@ fn dataset_arn_of_type(group: &str, segment: &str) -> String {
     format!("arn:aws:personalize:us-east-1:123456789012:dataset/{group}/{segment}")
 }
 
+/// A `properties` map that names no column of any schema and so is judged by nothing but
+/// the rule that a metadata record carries one at all
+/// (`crate::state::MetadataKind::missing_properties_message`).
+const EMPTY_PROPERTIES: &str = "{}";
+
 /// A one-record metadata put for `case`, with the record named the way that operation
 /// names its records.
 fn metadata_body(case: &MetadataCase, dataset_arn: &str, id: &str) -> Value {
-    json!({ "datasetArn": dataset_arn, case.collection: [{ case.id_member: id }] })
+    json!({
+        "datasetArn": dataset_arn,
+        case.collection: [{ case.id_member: id, "properties": EMPTY_PROPERTIES }],
+    })
 }
 
 /// Every ARN type segment the table below addresses each metadata put with, and the type
@@ -2647,7 +2707,7 @@ async fn a_users_put_against_the_items_dataset_is_refused_and_the_users_dataset_
     emulator.seed_dataset(ITEMS_DATASET);
     emulator.seed_dataset(USERS_DATASET);
 
-    let users = json!([{ "userId": "user-1" }]);
+    let users = json!([{ "userId": "user-1", "properties": EMPTY_PROPERTIES }]);
     let refused = emulator
         .post(
             "/users",
@@ -3703,8 +3763,11 @@ const UNREADABLE_TYPE_DECLARATIONS: [&str; 8] = [
 ];
 
 /// The `properties` a record can send for that column: a value of each JSON type, an
-/// explicit `null`, an absent key, an empty map, and no `properties` member at all.
-const RECORD_PROPERTIES: [Option<&str>; 8] = [
+/// explicit `null`, an absent key and an empty map. A record carrying no `properties`
+/// member at all is not in the list because it never reaches a column rule — it is refused
+/// for the record itself
+/// ([`a_record_with_no_properties_is_refused_before_the_schema_is_consulted`]).
+const RECORD_PROPERTIES: [Option<&str>; 7] = [
     Some(r#"{"tags":"a|b"}"#),
     Some(r#"{"TAGS":"a|b"}"#),
     Some(r#"{"tags":7}"#),
@@ -3712,11 +3775,62 @@ const RECORD_PROPERTIES: [Option<&str>; 8] = [
     Some(r#"{"tags":null}"#),
     Some(r#"{"genre":"drama"}"#),
     Some("{}"),
-    None,
 ];
 
+/// The sentence `route` refuses a record carrying no `properties` map with: the record TYPE
+/// that operation carries (`smithy_query(query="shape", shape="Item,User,Action")`), then
+/// fixed text. Written out here independently of the service's own helper.
+fn missing_properties_message(route: &str) -> String {
+    let record_shape = match route {
+        "/items" => "Item",
+        "/users" => "User",
+        "/actions" => "Action",
+        other => panic!("{other} is not a metadata route"),
+    };
+    format!("{record_shape} properties needs to be specified.")
+}
+
+/// RULE: a metadata record carries its metadata map, so a record sending none is refused for
+/// the record — before the dataset's own schema is consulted — and the answer is the
+/// operation's record-level sentence whatever that schema declares, not a column refusal.
+///
+/// The rows differ along the operation and along what the column would otherwise have said:
+/// a column that requires a value, one that admits none, and one whose declared type states
+/// no rule at all.
+#[tokio::test]
+async fn a_record_with_no_properties_is_refused_before_the_schema_is_consulted() {
+    let declarations = [
+        r#"{"name":"TAGS","type":"string"}"#,
+        r#"{"name":"TAGS","type":["null","string"]}"#,
+        r#"{"name":"TAGS","type":{"items":"string"}}"#,
+    ];
+
+    for route in METADATA_ROUTES {
+        let (dataset, kind) = metadata_target(route);
+        let expected = missing_properties_message(route);
+        for declaration in declarations {
+            let case = format!("{route} with no properties, schema field {declaration}");
+            let emulator = Emulator::new();
+            seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, declaration));
+            let reply = emulator.post(route, &metadata_body_carrying(route, None)).await;
+            assert_refused(&case, &reply, 400, "InvalidInputException");
+            assert_eq!(
+                refusal_message(&reply),
+                expected,
+                "case {case:?}: expected the message {expected:?}, got {:?}",
+                refusal_message(&reply)
+            );
+            assert!(
+                emulator.stored_records(dataset, kind).is_empty(),
+                "case {case:?}: a refused put stores nothing, got {:?}",
+                emulator.stored_records(dataset, kind)
+            );
+        }
+    }
+}
+
 /// A column whose declared type the validator cannot read states no rule, so it judges no
-/// record: whatever JSON type a record sends for such a column — and whether it sends one
+/// record: whatever JSON type a record sends for such a column — and whether it sends a value
 /// at all — the put is served and the record stored. Refusing here would invent both a
 /// required column and a type constraint the schema document never stated.
 #[tokio::test]
@@ -3764,11 +3878,10 @@ async fn an_unrecognised_type_name_still_requires_a_value_and_accepts_any() {
         r#"{"tags":true}"#,
         r#"{"tags":["a","b"]}"#,
     ];
-    let unset: [Option<&str>; 4] = [
+    let unset: [Option<&str>; 3] = [
         Some(r#"{"tags":null}"#),
         Some(r#"{"genre":"drama"}"#),
         Some("{}"),
-        None,
     ];
 
     for route in METADATA_ROUTES {
@@ -4117,675 +4230,9 @@ async fn both_event_streams_ingest_a_batch_by_one_pass() {
 }
 
 // ---------------------------------------------------------------------------
-// A dataset column is judged by its DECLARATION, never by what it is called
+// A dataset column is judged by its DECLARATION, never by what it is called:
+// `ingestion/schema_columns.rs`, declared at the top of this file.
 // ---------------------------------------------------------------------------
-
-/// The reserved event keywords a metadata record of `kind` carries NO member for: the six
-/// keywords `Event$properties` / `ActionInteraction$properties` list
-/// ([`RESERVED_PROPERTY_KEYS`], which cites the model doc), minus the ONE that names this
-/// record's own identifier member ([`MetadataKind::record_id_member`]), which the service
-/// does fill from the record itself and which
-/// [`the_record_identifier_column_is_the_only_exempt_column`] covers.
-///
-/// It is one keyword per kind, not the three identifier members together: `userId` is a
-/// keyword an item or action record carries no member for, because only a user record has
-/// a `userId`.
-fn keywords_a_metadata_record_carries_no_member_for(kind: MetadataKind) -> Vec<&'static str> {
-    RESERVED_PROPERTY_KEYS
-        .into_iter()
-        .filter(|keyword| *keyword != kind.record_id_member())
-        .collect()
-}
-
-/// What the rule requires for one column declaration and one record, stated without the
-/// column's name so a row can be run for any column.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ColumnOutcome {
-    /// The record fits the column: HTTP 200 and the record is stored.
-    Accepted,
-    /// The column admits no null and the record has no value for it.
-    MissingRequired,
-    /// The record's value is of a JSON type the declared Avro type does not hold.
-    TypeMismatch,
-}
-
-impl ColumnOutcome {
-    /// The `message` of the 400 this outcome is answered with, for the column named
-    /// `column` in the one normal form both of its spellings fold to, or `None` for an
-    /// accepted record.
-    fn message(self, column: &str) -> Option<String> {
-        match self {
-            ColumnOutcome::Accepted => None,
-            ColumnOutcome::MissingRequired => Some(format!(
-                "Schema validation failed with {column}: missing required attribute"
-            )),
-            ColumnOutcome::TypeMismatch => Some(format!(
-                "Schema validation failed with {column}: type mismatch"
-            )),
-        }
-    }
-}
-
-/// One row of the column table: the Avro `type` the column is declared with, what the
-/// record sends for it, and the answer the rule requires. `{key}` in `properties` stands
-/// for the column's camel-case properties key and `{field}` for the upper-snake spelling a
-/// schema declares, so one row runs for any column name.
-struct ColumnCase {
-    declared_type: &'static str,
-    /// The record's `properties`, or `None` for a record carrying no `properties` member.
-    properties: Option<&'static str>,
-    outcome: ColumnOutcome,
-}
-
-/// The rows, spanning the declared Avro type (a string type, an integer type, and a union
-/// with `"null"` — the optional column), the JSON type the record sends for it, the
-/// spelling the record writes the key in, and the form an unset column takes (an omitted
-/// key, an explicit `null`, no `properties` member at all).
-const COLUMN_CASES: &[ColumnCase] = &[
-    ColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{key}":"x"}"#),
-        outcome: ColumnOutcome::Accepted,
-    },
-    ColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{field}":"x"}"#),
-        outcome: ColumnOutcome::Accepted,
-    },
-    ColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{key}":7}"#),
-        outcome: ColumnOutcome::TypeMismatch,
-    },
-    ColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{key}":true}"#),
-        outcome: ColumnOutcome::TypeMismatch,
-    },
-    ColumnCase {
-        declared_type: r#""string""#,
-        properties: Some("{}"),
-        outcome: ColumnOutcome::MissingRequired,
-    },
-    ColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{key}":null}"#),
-        outcome: ColumnOutcome::MissingRequired,
-    },
-    ColumnCase {
-        declared_type: r#""string""#,
-        properties: None,
-        outcome: ColumnOutcome::MissingRequired,
-    },
-    ColumnCase {
-        declared_type: r#""long""#,
-        properties: Some(r#"{"{key}":1700000000}"#),
-        outcome: ColumnOutcome::Accepted,
-    },
-    ColumnCase {
-        declared_type: r#""long""#,
-        properties: Some(r#"{"{key}":"last spring"}"#),
-        outcome: ColumnOutcome::TypeMismatch,
-    },
-    ColumnCase {
-        declared_type: r#""long""#,
-        properties: Some("{}"),
-        outcome: ColumnOutcome::MissingRequired,
-    },
-    ColumnCase {
-        declared_type: r#"["null","string"]"#,
-        properties: Some("{}"),
-        outcome: ColumnOutcome::Accepted,
-    },
-    ColumnCase {
-        declared_type: r#"["null","string"]"#,
-        properties: None,
-        outcome: ColumnOutcome::Accepted,
-    },
-    ColumnCase {
-        declared_type: r#"["null","string"]"#,
-        properties: Some(r#"{"{key}":7}"#),
-        outcome: ColumnOutcome::TypeMismatch,
-    },
-];
-
-/// A metadata record carries nothing but its identifier and its `properties`, so every
-/// column of its dataset's schema other than that identifier can only be filled from the
-/// properties map — WHATEVER the column is called. A column named like one of the keywords
-/// an event's properties map reserves is therefore judged by the two schema rules exactly
-/// as an ordinarily named column is: required when its declared type admits no null, and
-/// type-checked against the value the record does send.
-#[tokio::test]
-async fn a_column_named_like_an_event_keyword_is_judged_like_any_other_column() {
-    for route in METADATA_ROUTES {
-        let (dataset, kind) = metadata_target(route);
-        for keyword in keywords_a_metadata_record_carries_no_member_for(kind) {
-            let field = field_name(keyword);
-            // The column as a refusal states it: one normal form, lower-cased and without
-            // the word separators.
-            let column = field.replace('_', "").to_lowercase();
-            for case in COLUMN_CASES {
-                let declaration =
-                    format!(r#"{{"name":"{field}","type":{}}}"#, case.declared_type);
-                let properties = case.properties.map(|properties| {
-                    properties.replace("{key}", keyword).replace("{field}", &field)
-                });
-                let label = format!("{route} column {declaration} record {properties:?}");
-                let emulator = Emulator::new();
-                seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, &declaration));
-                let reply = emulator
-                    .post(route, &metadata_body_carrying(route, properties.as_deref()))
-                    .await;
-
-                match case.outcome.message(&column) {
-                    None => {
-                        assert_accepted(&label, &reply);
-                        assert_eq!(
-                            emulator.stored_records(dataset, kind).len(),
-                            1,
-                            "case {label:?}: a record that fits the column is stored, got {:?}",
-                            emulator.stored_records(dataset, kind)
-                        );
-                    }
-                    Some(expected) => {
-                        assert_refused(&label, &reply, 400, "InvalidInputException");
-                        assert_eq!(
-                            refusal_message(&reply),
-                            expected,
-                            "case {label:?}: expected the message {expected:?}, got {:?}",
-                            reply.body
-                        );
-                        assert!(
-                            emulator.stored_records(dataset, kind).is_empty(),
-                            "case {label:?}: a refused batch stores nothing, got {:?}",
-                            emulator.stored_records(dataset, kind)
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The bound of that rule: the ONE column a metadata record does carry a member for stays
-/// exempt. The identifier column (`ITEM_ID` / `USER_ID` / `ACTION_ID`, declared required by
-/// [`schema_declaring`]) is named by no properties key here and the put is still served —
-/// including `USER_ID`, which is also one of the event keywords: what exempts it is the
-/// record's own `userId` member, not the name.
-#[tokio::test]
-async fn the_record_identifier_column_is_the_only_exempt_column() {
-    for route in METADATA_ROUTES {
-        let (dataset, kind) = metadata_target(route);
-        for properties in [Some(r#"{"tags":"a|b"}"#), Some("{}"), None] {
-            let label = format!("{route} identifier column, record {properties:?}");
-            let emulator = Emulator::new();
-            // The other column is optional, so the identifier is the only one the record
-            // could be refused for.
-            seed_dataset_with_schema(
-                &emulator,
-                dataset,
-                &schema_declaring(route, r#"{"name":"TAGS","type":["null","string"]}"#),
-            );
-            let reply = emulator
-                .post(route, &metadata_body_carrying(route, properties))
-                .await;
-
-            assert_accepted(&label, &reply);
-            assert_eq!(
-                emulator.stored_records(dataset, kind).len(),
-                1,
-                "case {label:?}: the identifier is filled from the record's own member, got {:?}",
-                emulator.stored_records(dataset, kind)
-            );
-        }
-    }
-}
-
-/// And a union pairing `"null"` with such a name is the optional column it declares: the
-/// `null` branch is readable, so the column is not required, and the other branch judges
-/// no value.
-#[tokio::test]
-async fn a_union_of_null_and_an_unrecognised_type_name_is_an_optional_column() {
-    for route in METADATA_ROUTES {
-        let (dataset, kind) = metadata_target(route);
-        for declaration in [
-            r#"{"name":"TAGS","type":["null","bytes"]}"#,
-            r#"{"name":"TAGS","type":["null",{"type":"array","items":"string"}]}"#,
-        ] {
-            for properties in RECORD_PROPERTIES {
-                let case = format!("{route} schema field {declaration} record {properties:?}");
-                let emulator = Emulator::new();
-                seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, declaration));
-                let reply = emulator
-                    .post(route, &metadata_body_carrying(route, properties))
-                    .await;
-                assert_accepted(&case, &reply);
-                assert_eq!(
-                    emulator.stored_records(dataset, kind).len(),
-                    1,
-                    "case {case:?}: an optional column stores the record, got {:?}",
-                    emulator.stored_records(dataset, kind)
-                );
-            }
-        }
-    }
-}
-
-/// One row of the repeated-spelling table: the column the record's dataset declares, the
-/// `properties` the record sends for it, and the answer the rule requires.
-struct RepeatedSpellingCase {
-    /// The one judged column, declared verbatim as a field of the record's schema.
-    column: &'static str,
-    /// The record's `properties`, naming that column in more than one spelling (the last
-    /// rows name it once, as the bound of the rule).
-    properties: &'static str,
-    outcome: SchemaOutcome,
-}
-
-/// The rows, spanning what the rule generalises over: how many spellings of one column a
-/// record writes (one, two, three), which of them carries the value that does not fit
-/// (the first the map holds, the last, one in the middle), which of the two rules it
-/// breaks (a JSON type the column does not hold, an explicit `null` on a column that
-/// requires a value), and the column's declared Avro type (`string`, `long`, a union with
-/// `"null"`, and a type name this emulator judges no value by).
-///
-/// The spellings are the ones the correspondence between a `properties` key and a schema
-/// field admits — the same name with its case folded and its word separators dropped — so
-/// `MEMBER_SINCE`, `memberSince` and `member_since` are one column, and `memberSinceDate`
-/// is another column entirely.
-const REPEATED_SPELLING_CASES: &[RepeatedSpellingCase] = &[
-    // Two spellings of a `long` column, the value that does not fit written in the second
-    // one the map holds, then in the first: neither position hides it.
-    RepeatedSpellingCase {
-        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
-        properties: r#"{"MEMBER_SINCE":1700000000,"memberSince":"last spring"}"#,
-        outcome: SchemaOutcome::TypeMismatch("membersince"),
-    },
-    RepeatedSpellingCase {
-        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
-        properties: r#"{"MEMBER_SINCE":"last spring","memberSince":1700000000}"#,
-        outcome: SchemaOutcome::TypeMismatch("membersince"),
-    },
-    // Three spellings, every one of them a value the column holds.
-    RepeatedSpellingCase {
-        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
-        properties: r#"{"MEMBER_SINCE":1700000000,"memberSince":17,"member_since":1}"#,
-        outcome: SchemaOutcome::Accepted,
-    },
-    // Three spellings, the one in the middle of the map's order carrying a value the
-    // column does not hold.
-    RepeatedSpellingCase {
-        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
-        properties: r#"{"MEMBER_SINCE":1700000000,"memberSince":true,"member_since":1}"#,
-        outcome: SchemaOutcome::TypeMismatch("membersince"),
-    },
-    // The required-value rule, with the explicit `null` behind a spelling that does carry
-    // a value, and ahead of it.
-    RepeatedSpellingCase {
-        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
-        properties: r#"{"MEMBER_SINCE":1700000000,"memberSince":null}"#,
-        outcome: SchemaOutcome::MissingRequired("membersince"),
-    },
-    RepeatedSpellingCase {
-        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
-        properties: r#"{"MEMBER_SINCE":null,"memberSince":1700000000}"#,
-        outcome: SchemaOutcome::MissingRequired("membersince"),
-    },
-    // A `string` column, both of its rules, with the spellings of a one-word name.
-    RepeatedSpellingCase {
-        column: r#"{"name":"TIER","type":"string"}"#,
-        properties: r#"{"TIER":"gold","tier":7}"#,
-        outcome: SchemaOutcome::TypeMismatch("tier"),
-    },
-    RepeatedSpellingCase {
-        column: r#"{"name":"TIER","type":"string"}"#,
-        properties: r#"{"TIER":"gold","tier":null}"#,
-        outcome: SchemaOutcome::MissingRequired("tier"),
-    },
-    RepeatedSpellingCase {
-        column: r#"{"name":"TIER","type":"string"}"#,
-        properties: r#"{"TIER":"gold","tier":"silver"}"#,
-        outcome: SchemaOutcome::Accepted,
-    },
-    // An optional column: `null` is a value the union admits in every spelling, while a
-    // number is one neither branch holds.
-    RepeatedSpellingCase {
-        column: r#"{"name":"HOME_REGION","type":["null","string"]}"#,
-        properties: r#"{"HOME_REGION":null,"homeRegion":"north"}"#,
-        outcome: SchemaOutcome::Accepted,
-    },
-    RepeatedSpellingCase {
-        column: r#"{"name":"HOME_REGION","type":["null","string"]}"#,
-        properties: r#"{"HOME_REGION":"north","homeRegion":7}"#,
-        outcome: SchemaOutcome::TypeMismatch("homeregion"),
-    },
-    // The bound of the rule in the other direction: a column whose declared type this
-    // validator judges no VALUE by holds every one of its spellings. (Such a column still
-    // requires a value — a non-union type name admits no null — so each spelling carries
-    // one here.)
-    RepeatedSpellingCase {
-        column: r#"{"name":"TAGS","type":"bytes"}"#,
-        properties: r#"{"TAGS":7,"tags":"a|b"}"#,
-        outcome: SchemaOutcome::Accepted,
-    },
-    // …while the rule it DOES state — a non-union type name admits no null, so the column
-    // requires a value — is still asked of every spelling.
-    RepeatedSpellingCase {
-        column: r#"{"name":"TAGS","type":"bytes"}"#,
-        properties: r#"{"TAGS":7,"tags":null}"#,
-        outcome: SchemaOutcome::MissingRequired("tags"),
-    },
-    // And a key that is NOT a spelling of the column is not judged against it: the fold
-    // is over case and word separators only, so a longer name is a different field, left
-    // to the column it names (here, none).
-    RepeatedSpellingCase {
-        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
-        properties: r#"{"MEMBER_SINCE":1700000000,"memberSinceDate":"last spring"}"#,
-        outcome: SchemaOutcome::Accepted,
-    },
-    // One spelling, the two outcomes the single-key record already has: the rule is the
-    // same rule, applied once.
-    RepeatedSpellingCase {
-        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
-        properties: r#"{"memberSince":1700000000}"#,
-        outcome: SchemaOutcome::Accepted,
-    },
-    RepeatedSpellingCase {
-        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
-        properties: r#"{"memberSince":"last spring"}"#,
-        outcome: SchemaOutcome::TypeMismatch("membersince"),
-    },
-];
-
-/// A `properties` key and the schema field it names are two spellings of ONE column, and a
-/// free-form JSON map may write that one name several times — so EVERY key naming a column
-/// is a value OF it and is judged against it. A record whose second spelling of a column
-/// carries a value the column does not hold, or an explicit `null` where the column
-/// requires a value, is refused `InvalidInputException` (400) and stores nothing, whichever
-/// position that key takes in the map; a record whose every spelling fits is accepted and
-/// stored with all of them, so a later read of any of those keys reads a judged value.
-#[tokio::test]
-async fn every_properties_key_naming_a_column_is_judged_against_that_column() {
-    for route in METADATA_ROUTES {
-        let (dataset, kind) = metadata_target(route);
-        for row in REPEATED_SPELLING_CASES {
-            let case = format!("{route} column {} record {}", row.column, row.properties);
-            let emulator = Emulator::new();
-            seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, row.column));
-            let reply = emulator
-                .post(route, &metadata_body_carrying(route, Some(row.properties)))
-                .await;
-
-            match row.outcome.message() {
-                None => {
-                    assert_accepted(&case, &reply);
-                    let stored = emulator.stored_records(dataset, kind);
-                    let record = stored
-                        .values()
-                        .next()
-                        .unwrap_or_else(|| panic!("case {case:?}: the record is stored"));
-                    let submitted: Value = serde_json::from_str(row.properties)
-                        .expect("the row's properties are a JSON object");
-                    assert_eq!(
-                        record.properties.as_ref(),
-                        Some(&submitted),
-                        "case {case:?}: an accepted record keeps every key it sent, got {:?}",
-                        record.properties
-                    );
-                }
-                Some(expected) => {
-                    assert_refused(&case, &reply, 400, "InvalidInputException");
-                    assert_eq!(
-                        refusal_message(&reply),
-                        expected,
-                        "case {case:?}: expected the message {expected:?}, got {:?}",
-                        reply.body
-                    );
-                    assert!(
-                        emulator.stored_records(dataset, kind).is_empty(),
-                        "case {case:?}: a refused batch stores nothing, got {:?}",
-                        emulator.stored_records(dataset, kind)
-                    );
-                }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The exempt column is the record's OWN identifier column, and only the
-// required-value rule spares it
-// ---------------------------------------------------------------------------
-
-/// The three metadata kinds, so a row can be run for the identifier member of a kind OTHER
-/// than the one being put.
-const METADATA_KINDS: [MetadataKind; 3] = [
-    MetadataKind::Items,
-    MetadataKind::Users,
-    MetadataKind::Actions,
-];
-
-/// A dataset schema whose ONLY column is `field`, declared verbatim, so a row states
-/// exactly the `type` member it wants the record's identifier column declared with.
-fn schema_of_one_column(route: &str, field: &str) -> String {
-    let record = match route {
-        "/items" => "Items",
-        "/users" => "Users",
-        "/actions" => "Actions",
-        other => panic!("{other} is not a metadata route"),
-    };
-    format!(
-        r#"{{"type":"record","name":"{record}",
-        "namespace":"com.amazonaws.personalize.schema","fields":[
-        {field}],"version":"1.0"}}"#
-    )
-}
-
-/// A metadata record carries exactly ONE identifier member — `Item$itemId`, `User$userId`,
-/// `Action$actionId` (`smithy_query(query="shape", shape="Item,User,Action")`) — so a
-/// column named after a DIFFERENT kind's identifier has no member the service could fill it
-/// from and is judged by both schema rules like any ordinarily named column: required when
-/// its declared type admits no null, and type-checked against the value the record sends.
-///
-/// The rows are the whole column table ([`COLUMN_CASES`]: the declared Avro type, the JSON
-/// type the record sends, the spelling it writes the key in, and the forms an unset column
-/// takes), run on each route for the two identifier members a record of that route's kind
-/// does not carry.
-#[tokio::test]
-async fn a_column_named_after_another_kinds_identifier_is_judged_like_any_other_column() {
-    for route in METADATA_ROUTES {
-        let (dataset, kind) = metadata_target(route);
-        let foreign_members = METADATA_KINDS
-            .into_iter()
-            .filter(|other| *other != kind)
-            .map(MetadataKind::record_id_member);
-        for member in foreign_members {
-            let field = field_name(member);
-            // The column as a refusal states it: one normal form, lower-cased and without
-            // the word separators.
-            let column = field.replace('_', "").to_lowercase();
-            for case in COLUMN_CASES {
-                let declaration = format!(r#"{{"name":"{field}","type":{}}}"#, case.declared_type);
-                let properties = case.properties.map(|properties| {
-                    properties.replace("{key}", member).replace("{field}", &field)
-                });
-                let label = format!("{route} column {declaration} record {properties:?}");
-                let emulator = Emulator::new();
-                seed_dataset_with_schema(
-                    &emulator,
-                    dataset,
-                    &schema_declaring(route, &declaration),
-                );
-                let reply = emulator
-                    .post(route, &metadata_body_carrying(route, properties.as_deref()))
-                    .await;
-
-                match case.outcome.message(&column) {
-                    None => {
-                        assert_accepted(&label, &reply);
-                        assert_eq!(
-                            emulator.stored_records(dataset, kind).len(),
-                            1,
-                            "case {label:?}: a record that fits the column is stored, got {:?}",
-                            emulator.stored_records(dataset, kind)
-                        );
-                    }
-                    Some(expected) => {
-                        assert_refused(&label, &reply, 400, "InvalidInputException");
-                        assert_eq!(
-                            refusal_message(&reply),
-                            expected,
-                            "case {label:?}: expected the message {expected:?}, got {:?}",
-                            reply.body
-                        );
-                        assert!(
-                            emulator.stored_records(dataset, kind).is_empty(),
-                            "case {label:?}: a refused batch stores nothing, got {:?}",
-                            emulator.stored_records(dataset, kind)
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// One row of the identifier-column table: the Avro `type` the record's OWN identifier
-/// column is declared with, what the record's `properties` write for that column (`{key}`
-/// stands for the identifier member's camel-case name and `{field}` for the upper-snake
-/// spelling a schema declares), and the answer the rule requires.
-struct IdentifierColumnCase {
-    declared_type: &'static str,
-    /// The record's `properties`, or `None` for a record carrying no `properties` member.
-    properties: Option<&'static str>,
-    outcome: ColumnOutcome,
-}
-
-/// The rows, spanning both rules asked of that one column: the forms an unset column takes
-/// (an omitted key, an explicit `null`, an empty map, no `properties` member at all), which
-/// the exemption admits whatever the declared type is; and the JSON type of a value the
-/// record DOES write for it, which the exemption does not touch — spanning the declared
-/// type (a string type, an integer type, a union with `"null"`) and the spelling the key is
-/// written in.
-const IDENTIFIER_COLUMN_CASES: &[IdentifierColumnCase] = &[
-    // The exemption: the service fills this column from the record's own member, so the
-    // properties map is never asked for it.
-    IdentifierColumnCase {
-        declared_type: r#""string""#,
-        properties: None,
-        outcome: ColumnOutcome::Accepted,
-    },
-    IdentifierColumnCase {
-        declared_type: r#""string""#,
-        properties: Some("{}"),
-        outcome: ColumnOutcome::Accepted,
-    },
-    IdentifierColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{key}":null}"#),
-        outcome: ColumnOutcome::Accepted,
-    },
-    IdentifierColumnCase {
-        declared_type: r#""long""#,
-        properties: Some("{}"),
-        outcome: ColumnOutcome::Accepted,
-    },
-    IdentifierColumnCase {
-        declared_type: r#""long""#,
-        properties: Some(r#"{"{field}":null}"#),
-        outcome: ColumnOutcome::Accepted,
-    },
-    // Its bound: a value the record does write for the column is a value OF that column,
-    // so the type rule is asked of it like any other.
-    IdentifierColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{key}":"other"}"#),
-        outcome: ColumnOutcome::Accepted,
-    },
-    IdentifierColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{field}":"other"}"#),
-        outcome: ColumnOutcome::Accepted,
-    },
-    IdentifierColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{key}":7}"#),
-        outcome: ColumnOutcome::TypeMismatch,
-    },
-    IdentifierColumnCase {
-        declared_type: r#""string""#,
-        properties: Some(r#"{"{field}":true}"#),
-        outcome: ColumnOutcome::TypeMismatch,
-    },
-    IdentifierColumnCase {
-        declared_type: r#""long""#,
-        properties: Some(r#"{"{key}":1700000000}"#),
-        outcome: ColumnOutcome::Accepted,
-    },
-    IdentifierColumnCase {
-        declared_type: r#""long""#,
-        properties: Some(r#"{"{key}":"other"}"#),
-        outcome: ColumnOutcome::TypeMismatch,
-    },
-    IdentifierColumnCase {
-        declared_type: r#"["null","string"]"#,
-        properties: Some(r#"{"{key}":7}"#),
-        outcome: ColumnOutcome::TypeMismatch,
-    },
-];
-
-/// The ONE column a metadata record states outside its properties map — the column its own
-/// identifier member names — is exempt from the required-value rule only: leaving it out of
-/// the properties map is not leaving it unset, but a value the record does write for it is
-/// a value of that column and is type-checked like any other, so a JSON type the column's
-/// declared Avro type does not hold is `InvalidInputException` (400) and stores nothing.
-#[tokio::test]
-async fn the_exempt_identifier_column_is_still_type_checked_against_a_value_the_record_sends() {
-    for route in METADATA_ROUTES {
-        let (dataset, kind) = metadata_target(route);
-        let member = kind.record_id_member();
-        let field = field_name(member);
-        let column = field.replace('_', "").to_lowercase();
-        for case in IDENTIFIER_COLUMN_CASES {
-            let declaration = format!(r#"{{"name":"{field}","type":{}}}"#, case.declared_type);
-            let properties = case.properties.map(|properties| {
-                properties.replace("{key}", member).replace("{field}", &field)
-            });
-            let label = format!("{route} column {declaration} record {properties:?}");
-            let emulator = Emulator::new();
-            seed_dataset_with_schema(&emulator, dataset, &schema_of_one_column(route, &declaration));
-            let reply = emulator
-                .post(route, &metadata_body_carrying(route, properties.as_deref()))
-                .await;
-
-            match case.outcome.message(&column) {
-                None => {
-                    assert_accepted(&label, &reply);
-                    assert_eq!(
-                        emulator.stored_records(dataset, kind).len(),
-                        1,
-                        "case {label:?}: a record that fits the column is stored, got {:?}",
-                        emulator.stored_records(dataset, kind)
-                    );
-                }
-                Some(expected) => {
-                    assert_refused(&label, &reply, 400, "InvalidInputException");
-                    assert_eq!(
-                        refusal_message(&reply),
-                        expected,
-                        "case {label:?}: expected the message {expected:?}, got {:?}",
-                        reply.body
-                    );
-                    assert!(
-                        emulator.stored_records(dataset, kind).is_empty(),
-                        "case {label:?}: a refused batch stores nothing, got {:?}",
-                        emulator.stored_records(dataset, kind)
-                    );
-                }
-            }
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // The retention rule both event streams are pushed under

@@ -864,7 +864,8 @@ async fn an_update_is_refused_unless_the_stream_is_active_and_the_destination_is
     );
 
     // A stream that is not ACTIVE is in use by the lifecycle change it is in the middle
-    // of, in either direction: still CREATING, or already DELETING.
+    // of, in either direction: still CREATING, or already DELETING. The creation is held
+    // for the update below, so the case reads that state rather than racing for it.
     create(
         &emulator,
         "creating-stream",
@@ -872,6 +873,7 @@ async fn an_update_is_refused_unless_the_stream_is_active_and_the_destination_is
         s3_configuration(),
     )
     .await;
+    emulator.hold_creation("creating-stream");
     let (status, refused) = update(
         &emulator,
         "creating-stream",
@@ -895,7 +897,7 @@ async fn an_update_is_refused_unless_the_stream_is_active_and_the_destination_is
         s3_configuration(),
     )
     .await;
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    emulator.await_active("deleting-stream").await;
     let (version, destination_id) = version_and_destination(&emulator, "deleting-stream").await;
     let (status, deleted) = emulator
         .call(
@@ -921,6 +923,8 @@ async fn an_update_is_refused_unless_the_stream_is_active_and_the_destination_is
     );
 
     // An ACTIVE stream, so what is refused below is the destination or the update itself.
+    emulator.release_creation("creating-stream");
+    emulator.await_active("creating-stream").await;
     let (version, destination_id) = version_and_destination(&emulator, "creating-stream").await;
     assert_eq!(
         version, "1",

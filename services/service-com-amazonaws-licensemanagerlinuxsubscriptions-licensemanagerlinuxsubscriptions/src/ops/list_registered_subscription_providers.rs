@@ -154,10 +154,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // An absent or empty `SubscriptionProviderSources` selects every source; each
-        // listed value is one of the modelled `SubscriptionProviderSource` values, which
-        // the boundary already refused anything else for.
-        let sources = input.subscription_provider_sources.clone().unwrap_or_default();
+        // The sources the request SELECTS: an absent or empty `SubscriptionProviderSources`
+        // selects every modelled source, and each listed value is one of the modelled
+        // `SubscriptionProviderSource` values, which the boundary already refused anything
+        // else for. Read through the one accessor that also renders the cursor's list
+        // identity, so the page a cursor belongs to is the page this predicate selects.
+        let sources = crate::state::source_selection(
+            input
+                .subscription_provider_sources
+                .as_deref()
+                .unwrap_or_default(),
+        );
 
         // A report, not a mutation: the only write is materializing the status transitions
         // the clock already owed the stored registrations, each of which was due at the
@@ -168,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let selected: Vec<crate::state::SubscriptionProviderRecord> = state
             .providers_in_order()
             .into_iter()
-            .filter(|record| sources.is_empty() || sources.contains(&record.source))
+            .filter(|record| sources.contains(&record.source))
             .collect();
 
         let (page, next_token) = crate::state::paginate(
@@ -176,8 +183,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The secret THIS store authenticates its cursors under, so the continuation
             // this page offers is told apart from a value a caller assembled.
             &state.page_token_key(),
-            // The cursor belongs to THIS list: the operation plus the source selection, so
-            // a cursor minted for another selection is not accepted here.
+            // The cursor belongs to THIS list: the operation plus the source selection the
+            // predicate above applied, so a cursor minted for another SELECTION is not
+            // accepted here while another spelling of this one is.
             &format!(
                 "registered-subscription-providers/{}",
                 crate::state::source_filter_signature(&sources)

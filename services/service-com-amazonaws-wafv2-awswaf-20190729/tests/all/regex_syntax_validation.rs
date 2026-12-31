@@ -41,9 +41,11 @@ const FORMAT_REASON: &str = "The parameter contains formatting that is not valid
 /// `REGEX_PATTERN_SET` among its values).
 const FIELD_REGEX_PATTERN_SET: &str = "REGEX_PATTERN_SET";
 
-/// The `ParameterExceptionField` value naming a rule statement. See
-/// [`FIELD_REGEX_PATTERN_SET`].
-const FIELD_STATEMENT: &str = "STATEMENT";
+/// How a refusal that names NO settings renders the `Field` half of its message: the
+/// `ParameterExceptionField` enum names the settings a parameter lives in and declares
+/// none for an expression written inside a rule statement, so WAF leaves the member out
+/// and the message carries this in its place.
+const ABSENT_FIELD_RENDERING: &str = "null";
 
 /// An expression every engine parses, for a positive control and for the valid
 /// neighbours of an offending element.
@@ -66,8 +68,9 @@ struct Expression {
 /// open (a group, a character class, an escape), a quantifier or class range whose
 /// bounds are in the wrong order, an operator with nothing to apply to, a property
 /// name that names nothing, and, on the accepted side, plain text, metacharacters,
-/// escapes, a POSIX class, an inline flag, non-ASCII text, and each published length
-/// bound (`RegexPatternString` is `@length(1..512)`, per
+/// escapes, a POSIX class, an inline flag, non-ASCII text, the modelled length floor
+/// and the per-pattern character quota (the quota `Regex$RegexString` points at: "WAF
+/// enforces a quota on the maximum number of characters in a regex pattern", per
 /// `smithy_query(query="shape",shape="Regex")`). Which of these parse is fixed by
 /// the expression syntax this service documents for a `RegexString`, which is the
 /// syntax of the maintained engine this emulator matches with: an expression it
@@ -160,8 +163,8 @@ fn expressions() -> Vec<Expression> {
             parseable: true,
         },
         Expression {
-            case: "a 512-character expression, the modelled length ceiling",
-            pattern: "z".repeat(512),
+            case: "a 200-character expression, the per-pattern character quota",
+            pattern: "z".repeat(200),
             parseable: true,
         },
     ]
@@ -177,23 +180,26 @@ fn regular_expression_list<S: AsRef<str>>(patterns: &[S]) -> Value {
     )
 }
 
-/// The refusal must carry the three members the model gives
-/// `WAFInvalidParameterException` and the message WAF composes from exactly those
-/// three.
-fn assert_regex_refusal(body: &Value, field: &str, pattern: &str, case: &str) {
+/// The refusal must carry the members the model gives `WAFInvalidParameterException`
+/// and the message WAF composes from exactly those — `field` is `None` where WAF names
+/// no settings for the parameter at all.
+fn assert_regex_refusal(body: &Value, field: Option<&str>, pattern: &str, case: &str) {
     assert_eq!(
         (
             body["Field"].as_str(),
             body["Parameter"].as_str(),
             body["Reason"].as_str()
         ),
-        (Some(field), Some(pattern), Some(FORMAT_REASON)),
+        (field, Some(pattern), Some(FORMAT_REASON)),
         "case {case:?}: the refusal must name the settings, the offending expression \
          and the reason, got {body}"
     );
     assert_eq!(
         body["message"].as_str().unwrap_or_default(),
-        format!("Error reason: {FORMAT_REASON}, field: {field}, parameter: {pattern}"),
+        format!(
+            "Error reason: {FORMAT_REASON}, field: {}, parameter: {pattern}",
+            field.unwrap_or(ABSENT_FIELD_RENDERING)
+        ),
         "case {case:?}: the refusal must read the way WAF words it, got {body}"
     );
 }
@@ -287,7 +293,7 @@ async fn create_regex_pattern_set_refuses_an_expression_that_does_not_parse() {
                 case,
             )
             .await;
-        assert_regex_refusal(&body, FIELD_REGEX_PATTERN_SET, pattern, case);
+        assert_regex_refusal(&body, Some(FIELD_REGEX_PATTERN_SET), pattern, case);
         assert!(
             body["Summary"].is_null(),
             "case {case:?}: a refusal must carry no Summary, got {body}"
@@ -376,7 +382,7 @@ async fn update_regex_pattern_set_refuses_an_expression_that_does_not_parse() {
                 case,
             )
             .await;
-        assert_regex_refusal(&body, FIELD_REGEX_PATTERN_SET, pattern, case);
+        assert_regex_refusal(&body, Some(FIELD_REGEX_PATTERN_SET), pattern, case);
         assert!(
             body["NextLockToken"].is_null(),
             "case {case:?}: a refusal must carry no NextLockToken, got {body}"
@@ -494,7 +500,7 @@ async fn a_managed_rule_group_configs_expressions_are_judged_too() {
                 case,
             )
             .await;
-        assert_regex_refusal(&body, FIELD_STATEMENT, pattern, case);
+        assert_regex_refusal(&body, None, pattern, case);
         let page = waf.ok("ListWebACLs", json!({ "Scope": scope })).await;
         assert!(
             !listed_names(&page, "WebACLs").contains(&name),
@@ -605,7 +611,7 @@ async fn rules_carrying_an_expression_that_does_not_parse_are_refused() {
             let body = waf
                 .refused(operation, request, "WAFInvalidParameterException", &case)
                 .await;
-            assert_regex_refusal(&body, FIELD_STATEMENT, &pattern, &case);
+            assert_regex_refusal(&body, None, &pattern, &case);
             assert!(
                 body["Summary"].is_null() && body["Capacity"].is_null(),
                 "case {case:?}: a refusal must carry neither a Summary nor a Capacity, \
@@ -681,7 +687,7 @@ async fn rules_carrying_an_expression_that_does_not_parse_are_refused() {
         let body = waf
             .refused(operation, request, "WAFInvalidParameterException", &case)
             .await;
-        assert_regex_refusal(&body, FIELD_STATEMENT, &pattern, &case);
+        assert_regex_refusal(&body, None, &pattern, &case);
         assert!(
             body["NextLockToken"].is_null(),
             "case {case:?}: a refusal must carry no NextLockToken, got {body}"

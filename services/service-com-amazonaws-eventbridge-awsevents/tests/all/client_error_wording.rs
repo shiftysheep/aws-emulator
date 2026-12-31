@@ -763,6 +763,22 @@ async fn a_refused_entries_list_states_the_entries_that_were_submitted() {
             format!("Member must have length less than or equal to {MAX_ENTRIES}"),
         ),
         (
+            // Ten times the maximum: a client that does no validation of its own
+            // sends the whole batch, and the clause states the whole of it.
+            "ten times the maximum, each carrying the required members only",
+            vec![minimal.clone(); 10 * MAX_ENTRIES],
+            vec![minimal_printed.clone(); 10 * MAX_ENTRIES],
+            format!("Member must have length less than or equal to {MAX_ENTRIES}"),
+        ),
+        (
+            // The same batch with every member of the model set on every entry,
+            // which is several times the text of the one above.
+            "ten times the maximum, each carrying every member of the model",
+            vec![whole.clone(); 10 * MAX_ENTRIES],
+            vec![whole_printed.clone(); 10 * MAX_ENTRIES],
+            format!("Member must have length less than or equal to {MAX_ENTRIES}"),
+        ),
+        (
             "no entry at all, which is under the minimum",
             Vec::new(),
             Vec::new(),

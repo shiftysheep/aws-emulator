@@ -951,14 +951,16 @@ async fn a_policy_and_the_destination_parameters_do_not_overwrite_each_other() {
         "case \"after assigning a policy\": expected the S3 destination type, got {destination}"
     );
 
-    // Updating the destination's parameters — a different resource, a different output
-    // format — leaves the assigned policy where it is.
+    // Updating the destination's parameters — a different resource, keeping the output format
+    // a later put may not change
+    // (`tests/all/delivery_destination_update_rules.rs`) — leaves the assigned policy where it
+    // is.
     logs.ok(
         PUT_DESTINATION,
         &json!({
             "name": name,
             "deliveryDestinationConfiguration": {"destinationResourceArn": FIREHOSE_ARN},
-            "outputFormat": "raw",
+            "outputFormat": "json",
         }),
     )
     .await;

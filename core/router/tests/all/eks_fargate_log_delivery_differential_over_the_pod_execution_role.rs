@@ -349,7 +349,9 @@ fn filtered_until(
         if held.len() >= count {
             return held;
         }
-        runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
         held = filtered(router, runtime, term);
     }
     held
@@ -687,7 +689,9 @@ fn pod_that_wrote(
         if last == row.phase {
             return last;
         }
-        runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
     }
     panic!(
         "case {case:?}: the pod {pod:?} never reached the phase {}; it last reported {last:?}",

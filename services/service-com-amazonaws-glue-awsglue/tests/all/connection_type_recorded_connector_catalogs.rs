@@ -236,6 +236,11 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
             "spill_prefix",
             "spill_kms_key_id",
             "disable_spill_encryption",
+            // The connector a federated query reads a DATABASE through takes its own
+            // parameters beside the framework's spill.
+            "database_version",
+            "default_scale",
+            "is_fips_enabled",
         ],
         environment_options: &[],
     },
@@ -423,9 +428,9 @@ const WORDING_ROWS: &[WordingRow] = &[
         connection_type: "MICROSOFTTEAMS",
         member: "OAuth2Properties",
         key: "Scope",
-        // The catalog publishes this member under its own label for what the value is, and not
-        // under the label composed from the member's own name.
-        display_name: Some("OAuth Scopes"),
+        // This connector's row records the label the catalog publishes the member under: the
+        // name of the member itself, over the label every connector recording none is served.
+        display_name: Some("Scope"),
         default_value: Some("offline_access https://graph.microsoft.com/.default"),
         validated: false,
     },

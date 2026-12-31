@@ -1225,6 +1225,22 @@ impl VolumeRecord {
         self.detaching_at.remove(key);
     }
 
+    /// Drop the attachment at `key` outright, with whatever the clock still owed it.
+    ///
+    /// For a detach that has ALREADY happened by the time the store is written: a root volume
+    /// replacement detaches the original while its task is `in-progress` and the task is only
+    /// reported `succeeded` once the replacement is attached in its place, so by the instant
+    /// that work is applied there is no `detaching` span left to serve — the attachment is
+    /// simply gone. [`Self::begin_detachment`] is what a detach a CALLER just asked for goes
+    /// through, that one still owing its span.
+    pub fn remove_attachment(&mut self, key: &(String, String)) {
+        if let Some(attachments) = self.view.attachments.as_mut() {
+            attachments.retain(|attachment| &Self::attachment_key(attachment) != key);
+        }
+        self.detaching_at.remove(key);
+        self.attaching_at.remove(key);
+    }
+
     /// The volume's `VolumeState` at `now`.
     ///
     /// A volume being created is `creating`; one an instance still holds an attachment of
@@ -1751,16 +1767,44 @@ impl ComAmazonawsEc2Amazonec2State {
     /// exactly what was taken; a `ClientToken` the spec carries is kept against the minted id
     /// by the same write, so no path can store a volume whose token is not retired with it.
     pub fn insert_volume(&mut self, spec: VolumeSpec) -> Option<String> {
+        let region = region_of_zone_name(&spec.availability_zone).to_string();
+        let now = Instant::now();
+        // "Volumes that are created from encrypted snapshots are also automatically encrypted"
+        // (`CreateSnapshot`): the snapshot this volume restores decides its encryption state
+        // and its KEY unless the writer named more, read through the ONE pair of readings this
+        // crate has for that ([`super::restored_device_is_encrypted`] and
+        // [`super::restored_device_kms_key`]) — the same ones the volumes a LAUNCH mints go
+        // through — so a volume restored from one snapshot cannot report two different
+        // postures depending on which path created it. The Region's own
+        // encryption-by-default setting raises the state the same way and lowers neither.
+        let restored_from = spec
+            .snapshot_id
+            .as_deref()
+            .and_then(|snapshot_id| self.visible_snapshot_restore_source(snapshot_id, now));
+        let encrypted = spec.encrypted.unwrap_or(false)
+            || restored_device_is_encrypted(
+                restored_from.as_ref().and_then(|source| source.encrypted),
+            )
+            || self.ebs_encryption_by_default(&region);
+        let kms_key_id = restored_device_kms_key(
+            spec.kms_key_id.as_deref(),
+            restored_from
+                .as_ref()
+                .and_then(|source| source.kms_key_id.as_deref()),
+            encrypted,
+        );
+        // The caller-chosen bytes this record will retain, counted on the KEY the volume is
+        // really stored with — a key inherited from the snapshot is retained exactly as one a
+        // writer named is — so the budget sees what the store holds.
         let payload_bytes = volume_payload_bytes(
             &spec.tags,
-            spec.kms_key_id.as_deref(),
+            kms_key_id.as_deref(),
             spec.client_token.as_deref(),
         );
         if self.volumes.len() >= MAX_STORED_VOLUMES || self.would_exceed_stored_bytes(payload_bytes)
         {
             return None;
         }
-        let region = region_of_zone_name(&spec.availability_zone).to_string();
         // "Default: gp2" (`CreateVolumeRequest$VolumeType`).
         let volume_type = spec
             .volume_type
@@ -1769,15 +1813,11 @@ impl ComAmazonawsEc2Amazonec2State {
         let takes_gp3_defaults = provisions_throughput(&volume_type);
         // "If you create a volume from a snapshot and you don't specify a volume size, the
         // default is the snapshot size" (`CreateVolumeRequest$Size`) — read off the snapshot
-        // this store holds, so the volume reports the size of the data it really restores.
-        let size = spec.size.or_else(|| {
-            spec.snapshot_id
-                .as_deref()
-                .and_then(|snapshot_id| self.snapshots.get(snapshot_id))
-                .and_then(|snapshot| snapshot.view.volume_size)
-        });
+        // this volume restores, whichever plane of the account's visible inventory holds it.
+        let size = spec
+            .size
+            .or_else(|| restored_from.as_ref().and_then(|source| source.volume_size));
         let volume_id = self.next_id(VOLUME_ID_PREFIX);
-        let now = Instant::now();
         let view = VolumeView {
             volume_id: Some(volume_id.clone()),
             volume_arn: Some(::engine::emulator_arn(
@@ -1824,13 +1864,11 @@ impl ComAmazonawsEc2Amazonec2State {
                     .unwrap_or_else(|| default_trim_on_attach(&volume_type).to_string()),
             ),
             // "After you enable encryption by default, the EBS volumes that you create are
-            // always encrypted" (`EnableEbsEncryptionByDefault`): the Region's setting
-            // raises the state the writer asked for and never lowers it, the same reading
-            // `CreateVolume` gives its own request.
-            encrypted: Some(
-                spec.encrypted.unwrap_or(false) || self.ebs_encryption_by_default(&region),
-            ),
-            kms_key_id: spec.kms_key_id.clone(),
+            // always encrypted" (`EnableEbsEncryptionByDefault`), and a volume restored from
+            // an encrypted snapshot is encrypted too: both raise the state the writer asked
+            // for and neither lowers it, read once above.
+            encrypted: Some(encrypted),
+            kms_key_id: kms_key_id.clone(),
             tags: Some(spec.tags.clone()),
             // "The snapshot from which the volume was created, if applicable"
             // (`Volume$SnapshotId`): the member carries no snapshot rather than being

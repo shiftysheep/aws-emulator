@@ -178,6 +178,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Amazon ECS is regional, so the cluster the `serviceArn` names is the one of THIS
         // endpoint's Region ([`crate::state::request_region`]).
         let region = crate::state::request_region(ctx);
+        // The store is written under ITS OWN lock, which this block takes and releases: the
+        // call after it reaches another service of this emulator and is made with no guard of
+        // this store held.
+        let (view, cluster_name, name) = {
         let mut guard = state.lock();
         guard.advance_clock(now);
 
@@ -242,8 +246,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The full description of the deleted express service": the record as this call
         // left it, with the tags it carried — the operation has no `include` member to
         // narrow the response with.
+        let view = stored.view(true);
+        let (cluster_name, name) = (stored.cluster_name.clone(), stored.name.clone());
+        // The ECS SERVICE this Express service is served by is drained with it: "The service
+        // enters a DRAINING state where existing tasks complete current requests without
+        // starting new tasks", which is the drain every deleted service of this account goes
+        // through ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::drain_service`]).
+        let key = (cluster_name.clone(), name.clone());
+        guard.drain_service(&key, now);
+        (view, cluster_name, name)
+        };
+
+        // And the scalable target Amazon ECS registered for it is deregistered, which takes the
+        // scaling policies on it with it — with OUR guard dropped, since the hop is a call into
+        // the service that owns them ([`crate::state::deregister_express_scaling`]).
+        crate::state::deregister_express_scaling(ctx.callback(), &region, &cluster_name, &name)
+            .await;
+        crate::state::publish_task_state_changes(ctx, &self.engine, &region);
+
         Ok(DeleteExpressGatewayServiceOutput {
-            service: Some(stored.view(true)),
+            service: Some(view),
         })
     }
 }

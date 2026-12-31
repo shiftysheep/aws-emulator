@@ -178,6 +178,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `title` and `description` carry a `@pattern` the boundary validator's engine cannot
+        // compile (a negative look-ahead), so the requirement is held to here exactly as
+        // `CreateAgentGoal` holds to it — before anything the request names is resolved,
+        // because what it states is a fault in a FIELD of the request.
+        if let Some(exception) = crate::state::unadmitted_prose_member(&[
+            (
+                crate::state::TITLE_MEMBER,
+                crate::state::SINGLE_LINE_PROSE_PATTERN,
+                input.title.as_deref(),
+            ),
+            (
+                crate::state::DESCRIPTION_MEMBER,
+                crate::state::SINGLE_LINE_PROSE_PATTERN,
+                input.description.as_deref(),
+            ),
+        ]) {
+            return Err(UpdateAgentGoalErrorModeled::ValidationException(exception).into());
+        }
+
         let fingerprint = crate::state::parameter_fingerprint(&serde_json::json!({
             "description": &input.description,
             "id": &input.id,

@@ -367,6 +367,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // "`AccountLimit$CodeSizeZipped`: The maximum size of a deployment package when it's
+        // uploaded directly to Lambda" — a package past it is too big to accept in ONE call,
+        // so it is refused on its SIZE (`413 RequestEntityTooLargeException`) on the REQUEST,
+        // before the record is read or any reference is followed, and nothing is stored
+        // ([`crate::state::direct_upload_size_refusal`], the one reading every write that
+        // carries an archive inline shares).
+        if let Some(message) = crate::state::direct_upload_size_refusal(input.zip_file.as_deref())
+        {
+            return Err(crate::scaffolded::RequestEntityTooLargeException::new(message).into());
+        }
+
         // A Lambda function is a REGIONAL resource, so a `FunctionName` given as an ARN of
         // another Region names no function at this endpoint and is refused exactly as a
         // name no function is held under is
@@ -513,6 +524,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A mismatch is the one failure `PreconditionFailedException` is modelled for:
         // "The RevisionId provided does not match the latest RevisionId for the Lambda
         // function or alias."
+        //
+        // Decided AFTER the new package is resolved and followed (below): the package members
+        // are the request's own, so a request naming a package Lambda cannot take is refused
+        // for that package whatever revision it carried — recorded behaviour, from a request
+        // that fails both checks at once. Nothing of the function has changed by then: resolving
+        // the package only reads the request and the answers this handler already collected.
+        let code = resolved_package(
+            record,
+            &input,
+            s3_package.as_ref(),
+            image_digest,
+            source_key_refusal,
+        )?;
+
         if input
             .revision_id
             .as_deref()
@@ -527,67 +552,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
-
-        // The package members are resolved against the package type the function was
-        // created with, which this call cannot change, by the same
-        // `crate::state::resolve_package_code` that `CreateFunction` resolves its `Code`
-        // member with: "If the function's package type is Image, then you must specify
-        // the code package in ImageUri [...] If the function's package type is Zip, then
-        // you must specify the deployment package as a .zip file archive."
-        let mut code = crate::state::resolve_package_code(
-            &record.config.package_type,
-            crate::state::PackageCall::Updating,
-            crate::state::PackageMembers {
-                zip_file: input.zip_file.as_deref(),
-                s3_bucket: input.s3_bucket.as_deref(),
-                s3_key: input.s3_key.as_deref(),
-                s3_object_version: input.s3_object_version.as_deref(),
-                s3_object_storage_mode: input.s3_object_storage_mode.as_deref(),
-                image_uri: input.image_uri.as_deref(),
-                source_kms_key_arn: input.source_kms_key_arn.as_deref(),
-            },
-        )
-        .map_err(invalid_parameter)?;
-
-        // The key the new .zip package is encrypted with, as the key service answered for it
-        // above: a key it holds no record of is a package Lambda could never unpack, so the
-        // update is refused with nothing changed. Decided HERE, after the package resolution
-        // above has already refused a request whose members the function's package type does
-        // not admit — so what reaches this line named a key, brought no image, and carries it
-        // on the .zip package this update stores.
-        if let Some(message) = source_key_refusal {
-            return Err(invalid_parameter(message));
-        }
-
-        // The object the Amazon S3 location named, as this handler already read it: a
-        // refusal Amazon S3 answered about a bucket it holds refuses this update with
-        // nothing changed, and the bytes it handed over ARE the new deployment package.
-        if let Some(package) = &s3_package {
-            if let Some(message) = crate::state::s3_package_message(package) {
-                return Err(invalid_parameter(message));
-            }
-            if let crate::state::S3Package::Read(bytes) = package {
-                code.zip_bytes = Some(bytes.clone());
-            }
-        }
-
-        // The image reference this call named, as the registry answered for it above: an
-        // image of no use to this function refuses the update with nothing changed, and one
-        // it serves pins the function to the manifest digest the registry minted for it.
-        if code.image_uri.is_some() {
-            match image_digest {
-                Some(Ok(digest)) => code.resolved_image_digest = digest,
-                Some(Err(crate::state::ImageSourceRefusal::NotUsable(message))) => {
-                    return Err(invalid_parameter(message))
-                }
-                Some(Err(crate::state::ImageSourceRefusal::NotPermitted(message))) => {
-                    return Err(crate::scaffolded::AccessDeniedException::new(message).into())
-                }
-                // Unreachable: the resolved package carries an `ImageUri` only when the
-                // request did, which is what was resolved above.
-                None => {}
-            }
         }
 
         // The deployment this call makes is CODE SIGNING's subject: a function attached to
@@ -794,6 +758,83 @@ fn service_error(message: &str) -> UpdateFunctionCodeError {
         message: Some(message.to_string()),
     })
     .into()
+}
+
+/// The deployment package this request NAMES, or the refusal of the package it named.
+///
+/// The members are resolved against the package type the function was created with, which this
+/// call cannot change, by the same `crate::state::resolve_package_code` that `CreateFunction`
+/// resolves its `Code` member with: "If the function's package type is Image, then you must
+/// specify the code package in ImageUri [...] If the function's package type is Zip, then you
+/// must specify the deployment package as a .zip file archive." The three answers the handler
+/// collected before it took the store's guard are then folded into that package, in the order a
+/// caller sees them:
+///
+/// * `source_key_refusal` — the key the new .zip package is encrypted with, as the key service
+///   answered for it: a key it holds no record of is a package Lambda could never unpack. Decided
+///   after the resolution above has already refused a request whose members the function's
+///   package type does not admit, so what reaches it named a key, brought no image, and carries
+///   it on the .zip package this update would store.
+/// * `s3_package` — the object the Amazon S3 location named, as this handler already read it: a
+///   refusal Amazon S3 answered about a bucket it holds refuses this update, and the bytes it
+///   handed over ARE the new deployment package.
+/// * `image_digest` — the image reference this call named, as the registry answered for it: an
+///   image of no use to this function refuses the update, and one it serves pins the function to
+///   the manifest digest the registry minted for it.
+///
+/// Nothing is written and nothing of the record is changed: the function is read for its package
+/// type alone, so this is the whole judgement of the package the REQUEST brought and can be made
+/// before the revision precondition is.
+fn resolved_package(
+    record: &crate::state::FunctionRecord,
+    input: &UpdateFunctionCodeInput,
+    s3_package: Option<&crate::state::S3Package>,
+    image_digest: Option<Result<Option<String>, crate::state::ImageSourceRefusal>>,
+    source_key_refusal: Option<String>,
+) -> Result<crate::state::CodeRecord, UpdateFunctionCodeError> {
+    let mut code = crate::state::resolve_package_code(
+        &record.config.package_type,
+        crate::state::PackageCall::Updating,
+        crate::state::PackageMembers {
+            zip_file: input.zip_file.as_deref(),
+            s3_bucket: input.s3_bucket.as_deref(),
+            s3_key: input.s3_key.as_deref(),
+            s3_object_version: input.s3_object_version.as_deref(),
+            s3_object_storage_mode: input.s3_object_storage_mode.as_deref(),
+            image_uri: input.image_uri.as_deref(),
+            source_kms_key_arn: input.source_kms_key_arn.as_deref(),
+        },
+    )
+    .map_err(invalid_parameter)?;
+
+    if let Some(message) = source_key_refusal {
+        return Err(invalid_parameter(message));
+    }
+
+    if let Some(package) = s3_package {
+        if let Some(message) = crate::state::s3_package_message(package) {
+            return Err(invalid_parameter(message));
+        }
+        if let crate::state::S3Package::Read(bytes) = package {
+            code.zip_bytes = Some(bytes.clone());
+        }
+    }
+
+    if code.image_uri.is_some() {
+        match image_digest {
+            Some(Ok(digest)) => code.resolved_image_digest = digest,
+            Some(Err(crate::state::ImageSourceRefusal::NotUsable(message))) => {
+                return Err(invalid_parameter(message))
+            }
+            Some(Err(crate::state::ImageSourceRefusal::NotPermitted(message))) => {
+                return Err(crate::scaffolded::AccessDeniedException::new(message).into())
+            }
+            // Unreachable: the resolved package carries an `ImageUri` only when the request
+            // did, which is what was resolved above.
+            None => {}
+        }
+    }
+    Ok(code)
 }
 
 /// The one `FunctionConfiguration` the model declares, in this operation's own generated

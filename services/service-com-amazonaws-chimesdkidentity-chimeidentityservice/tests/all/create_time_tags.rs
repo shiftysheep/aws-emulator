@@ -454,15 +454,12 @@ async fn a_create_stores_its_tags_or_is_refused_with_none_of_them_stored() {
         }
 
         // Past the maximum the directory stores NONE of the pairs, so the create is the
-        // modelled resource-limit refusal carrying the count the merge would have reached.
+        // family's one over-ceiling refusal.
         let expected_refusal = (
             400,
-            "ResourceLimitExceededException".to_string(),
-            "ResourceLimitExceeded".to_string(),
-            format!(
-                "{merged} tags were requested for {arn}, which is more than the maximum of \
-                 {MAX_TAGS_PER_RESOURCE} tags per resource"
-            ),
+            "BadRequestException".to_string(),
+            "BadRequest".to_string(),
+            identity_state::too_many_tags_message(),
         );
         assert_eq!(
             created.refusal(),
@@ -522,7 +519,7 @@ async fn a_create_stores_its_tags_or_is_refused_with_none_of_them_stored() {
                 described.body["Code"].as_str(),
                 described.body.get("AppInstanceUser").is_some()
             ),
-            (400, Some("NotFound"), false),
+            (403, Some("Forbidden"), false),
             "case {case:?}: expected no user stored under the refused create's id, got {} {:?}",
             described.status,
             described.body

@@ -1633,6 +1633,13 @@ async fn a_next_token_that_cannot_be_resumed_is_refused_with_the_fixed_sentence(
                 "case {case:?}: expected this class's fixed sentence, got {}",
                 answer.body
             );
+            assert_eq!(
+                answer.body["FieldList"],
+                json!([{ "Name": "NextToken", "ValidationIssue": "Invalid" }]),
+                "case {case:?}: the refusal names the member at fault and the clause it \
+                 failed, got {}",
+                answer.body
+            );
         }
         // A token is bound to the request it was issued for, so one another request minted
         // is not a token THIS one issued either.

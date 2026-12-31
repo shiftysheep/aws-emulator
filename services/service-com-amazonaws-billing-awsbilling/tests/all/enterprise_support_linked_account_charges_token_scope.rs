@@ -76,7 +76,8 @@ const MONTH_WITHOUT_ENTERPRISE_BILLS: &str = "2024-04";
 /// The `message` this read refuses a token it cannot read back at all with,
 /// which a token it DID mint for another month must not be answered with: what
 /// makes that token unusable is the sequence it is a cut point of.
-const UNUSABLE_TOKEN_REFUSAL: &str = "nextToken is not a token this service issued";
+const UNUSABLE_TOKEN_REFUSAL: &str =
+    service_com_amazonaws_billing_awsbilling::state::PAGE_TOKEN_REFUSAL;
 
 /// The `ValidationExceptionReason` a refusal about a request member carries
 /// (`fieldValidationFailed`, `state::VALIDATION_REASON_FIELD`).

@@ -533,9 +533,59 @@ pub fn selects_auto_engine_version(requested: Option<&str>) -> bool {
 /// The message a submission that selects the Auto option for one query is refused with.
 ///
 /// `StartQueryExecutionInput$EngineVersion` states the rule in these words: "`AUTO` is not
-/// supported." Wholly fixed text — the rule is about the value itself, so it interpolates
-/// nothing from the request.
-pub const ENGINE_VERSION_AUTO_NOT_SUPPORTED: &str = "AUTO is not supported.";
+/// supported." The sentence the service answers with is the one it words EVERY unselectable
+/// engine version with — the class the refusal belongs to is that the version selected for
+/// this query is not one that may be selected for it. RECORDED behaviour: wholly fixed
+/// text, naming neither the value submitted nor the workgroup, since the rule is about the
+/// value itself.
+pub const ENGINE_VERSION_AUTO_NOT_SUPPORTED: &str = "The selected engine version is not valid.";
+
+/// The message a submission that pins ONE query to an engine version is refused with when
+/// the workgroup it names runs no such query at all
+/// ([`engine_version_override_refusal`]).
+///
+/// RECORDED behaviour: wholly fixed text for this class, with no part taken from the
+/// request or from what this account holds — neither the version submitted nor the
+/// workgroup's own is named in it.
+pub const ENGINE_VERSION_NOT_SUPPORTED_FOR_WORK_GROUP: &str =
+    "EngineVersion is not supported for this workgroup.";
+
+/// The refusal a submission carrying a per-query engine-version override earns in the
+/// workgroup `work_group`, if any.
+///
+/// `StartQueryExecutionInput$EngineVersion` is "the engine version to run this query on,
+/// overriding the engine version of the workgroup for this query only", so the override
+/// asks the workgroup to run this query on an engine version of the submission's choosing.
+/// A workgroup on Athena's SPARK family ([`ENGINE_CATEGORY_SPARK`], decided in the one place
+/// this service names an engine family, [`engine_version_category`]) runs SESSIONS and the
+/// calculations they take rather than SQL executions, so it runs no query on an engine
+/// version a submission pins: such a submission is refused rather than accepted and minted
+/// as an execution nothing can run. A submission that pins nothing keeps the workgroup's own
+/// version and is not held to this rule, and a workgroup on a family that does run queries —
+/// Athena's SQL line and its DuckDB line — takes the override.
+///
+/// Read off the workgroup's SELECTED engine version, so the decision is the same whichever
+/// operation asks it, and a workgroup this account does not hold — which selects nothing —
+/// refuses no override here. The version ALONE decides, which is narrower than whether a
+/// workgroup holds notebooks ([`is_spark_enabled`], which also counts the Spark-only
+/// configuration members a request set): what a query runs on is the engine version, so a
+/// workgroup that carries an execution role while selecting a version that runs queries
+/// still takes the override.
+#[must_use]
+pub fn engine_version_override_refusal(
+    requested: Option<&str>,
+    work_group: Option<&WorkGroupRecord>,
+) -> Option<&'static str> {
+    let overrides = requested
+        .map(str::trim)
+        .is_some_and(|selected| !selected.is_empty());
+    let spark = work_group
+        .and_then(|record| record.configuration.engine_version.as_ref())
+        .and_then(|version| version.selected_engine_version.as_deref())
+        .map(str::trim)
+        .is_some_and(|selected| engine_version_category(selected) == ENGINE_CATEGORY_SPARK);
+    (overrides && spark).then_some(ENGINE_VERSION_NOT_SUPPORTED_FOR_WORK_GROUP)
+}
 
 /// The engine version a query submitted with `requested` runs on, in a workgroup whose
 /// configuration selected `work_group_version`.
@@ -2910,6 +2960,41 @@ pub fn resolved_managed_query_results(
         encryption_configuration: None,
         time_to_live: None,
     })
+}
+
+/// The message a submission carrying a `ResultConfiguration` of its own into a workgroup
+/// that keeps its results in Athena-owned storage is refused with
+/// ([`managed_query_results_conflict`]).
+///
+/// RECORDED behaviour: wholly fixed text for this class, naming the two settings the rule is
+/// about and nothing of the request or of what this account holds.
+pub const MANAGED_QUERY_RESULTS_CONFLICT: &str =
+    "ManagedQueryResultsConfiguration and ResultConfiguration cannot be set together.";
+
+/// The refusal a submission carrying `requested` earns in the workgroup `work_group`, if
+/// any.
+///
+/// `ManagedQueryResultsConfiguration$Enabled` states the rule: "If set to true, allows you
+/// to store query results in Athena owned storage … A workgroup cannot have the
+/// `ResultConfiguration$OutputLocation` parameter when you set this field to true." The two
+/// settings name DIFFERENT storage for one query's results, so where the workgroup keeps
+/// them in Athena-owned storage a client-side results setting is refused rather than
+/// silently resolved against one of them — and the member being carried at all is what the
+/// rule is about, whatever it sets, since it is the setting itself that is excluded.
+///
+/// WHETHER Athena owns that storage is the one resolution this service makes of it
+/// ([`resolved_managed_query_results`]), so a workgroup whose ENGINE serves its results from
+/// that storage excludes a client-side setting exactly as one whose configuration enables it
+/// does. A workgroup that keeps its results at an output location, and one that turned
+/// Athena-owned storage off, exclude nothing, and neither does a submission carrying no
+/// results setting of its own.
+#[must_use]
+pub fn managed_query_results_conflict(
+    requested: Option<&ResultConfiguration>,
+    work_group: Option<&WorkGroupRecord>,
+) -> Option<&'static str> {
+    let managed = resolved_managed_query_results(work_group).is_some();
+    (managed && requested.is_some()).then_some(MANAGED_QUERY_RESULTS_CONFLICT)
 }
 
 /// The priority a query that was submitted to run straight away is scheduled at, as a read of

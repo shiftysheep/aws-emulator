@@ -6,9 +6,15 @@
 //! rule type and `organizationScope` cover, restricted to the requested
 //! `recommendedActionTypes` and to the `criteria` conditions, one page at a time.
 //!
-//! `@readonly`, so this handler writes NOTHING: the inventory it reports over is the
-//! analysis output Compute Optimizer derives from observed resources
+//! `@readonly`, so this handler stores nothing of the request: the inventory it reports
+//! over is the analysis output Compute Optimizer derives from observed resources
 //! (`crate::state::RecommendedActionStore`), and a page token carries its own cursor.
+//! The one write the call makes is the one this service's store already owed — the
+//! stored organization enrollment configurations brought up to date with the
+//! organization and the opt-ins as they stand
+//! ([`crate::state::ObservedOrganization::observe`]), owed from the instant an account
+//! became affected whoever called next, and idempotent — so no preview depends on who
+//! previewed before it.
 //!
 //! The refusals below are the EMULATOR's choice rather than modelled constraints, each
 //! reported with the only client-input error this operation declares
@@ -292,7 +298,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The selection is paged at the POSITIONS the store gives the actions it
         // previews: an action that leaves the selection between two pages of one
         // walk leaves the actions after it where the walk's token already names
-        // them, so none of them is skipped.
+        // them, so none of them is skipped. A cursor naming a position is served
+        // the actions after it whatever became of the action it names, down to an
+        // empty page and no `nextToken` at the end of the walk; the walk answers
+        // nothing only for a cursor that names NO position — one this listing
+        // never mints — and resumes by a count off the front the selection ends
+        // before.
         let served: Option<(Vec<PreviewResult>, Option<String>)> =
             crate::state::resume_positioned_page(
                 crate::state::previewed_actions_positioned(
@@ -328,8 +339,11 @@ fn invalid_parameter(message: String) -> ListAutomationRulePreviewError {
 }
 
 /// The modelled 400 for a `nextToken` this operation did not issue: one that
-/// decodes to no cursor at all, or one naming a position the selection this
-/// listing pages does not reach.
+/// decodes to no cursor at all, or one that names no position — so it resumes by
+/// a count off the front rather than after an action — and names a count the
+/// selection this listing pages ends before. A cursor naming a position is
+/// served the actions after it instead, even once the action it names has left
+/// the selection.
 fn unissued_token() -> ListAutomationRulePreviewError {
     invalid_parameter(crate::state::constraint_report(
         "nextToken",

@@ -386,6 +386,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(refusal);
             }
+            // The desired configuration is a configuration the group would run under, so its
+            // price protection thresholds are held to the same positive bound a create or an
+            // update holds them to.
+            if let Some(refusal) = crate::state::group_configuration::price_protection_error(
+                desired.mixed_instances_policy.as_ref(),
+            ) {
+                return Err(refusal);
+            }
             if let Some(refusal) =
                 crate::state::group_configuration::override_instance_type_error(
                     desired.mixed_instances_policy.as_ref(),
@@ -656,8 +664,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// and `…member="CheckpointPercentages"`): `MinHealthyPercentage`'s "value range is 0
 /// to 100" and `MaxHealthyPercentage`'s "value range is 100 to 200", a
 /// `MaxHealthyPercentage` that requires `MinHealthyPercentage` and may not exceed it
-/// by more than 100, and checkpoint thresholds that are "threshold values for each
-/// checkpoint in ascending order. Each number must be unique."
+/// by more than 100, checkpoint thresholds that are "threshold values for each
+/// checkpoint in ascending order. Each number must be unique", and the cap on the
+/// CloudWatch monitors one refresh may be watched against ("you can specify up to 10
+/// alarms", `…shape="AlarmSpecification",member="Alarms"`).
 fn check_preferences(preferences: &RefreshPreferences) -> Result<(), StartInstanceRefreshError> {
     if let Some(min_healthy) = preferences.min_healthy_percentage {
         if !(0..=100).contains(&min_healthy) {
@@ -694,6 +704,17 @@ fn check_preferences(preferences: &RefreshPreferences) -> Result<(), StartInstan
                 UNSORTED_CHECKPOINT_PERCENTAGES.to_string(),
             ));
         }
+    }
+    // And the CloudWatch monitors the refresh would be watched against are capped at the
+    // number that member publishes ("you can specify up to 10 alarms",
+    // [`crate::state::refresh_alarms::MAX_MONITORS`]): a specification naming more than that
+    // is refused on the list it states, before any of the names in it is resolved against the
+    // account's own CloudWatch store — the specification is too big whether or not the alarms
+    // it names exist.
+    if crate::state::refresh_alarms::too_many_monitors(preferences.alarm_specification.as_ref()) {
+        return Err(crate::scaffolded::Scaffolded::validation_error(
+            crate::state::refresh_alarms::too_many_monitors_message(),
+        ));
     }
     Ok(())
 }

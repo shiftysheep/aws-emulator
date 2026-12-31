@@ -3880,6 +3880,11 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     "AWS::RDS::DBCluster",
     "AWS::RDS::DBInstance",
     "AWS::RUM::AppMonitor",
+    // The two Amazon WorkSpaces types a stack creates in that service: the connection alias,
+    // publishing the identifier it minted and the state it reports the alias in, and the IP
+    // access control group, publishing the ARN its `Ref` returns and the `GroupId` inside it.
+    crate::state::provisioning::workspaces_resources::WORKSPACES_CONNECTION_ALIAS,
+    crate::state::provisioning::workspaces_resources::WORKSPACES_IP_GROUP,
     RESOURCE_GROUPS_GROUP,
     ROUTE53_HEALTH_CHECK,
     ROUTE53_HOSTED_ZONE,
@@ -3946,6 +3951,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // beside it, and the import's own status for the parallel data resource.
     crate::state::provisioner::translate_resources::TRANSLATE_PARALLEL_DATA,
     crate::state::provisioner::translate_resources::TRANSLATE_TERMINOLOGY,
+    // Amazon Web Services Resource Explorer's three resources: the Region's index, publishing
+    // the ARN that service minted and the state it reports the index in, one view of it,
+    // publishing the `ViewArn` that service minted, and the Region's default-view association,
+    // publishing the principal the view is the default for.
+    crate::state::provisioner::resource_explorer::RESOURCE_EXPLORER_INDEX,
+    crate::state::provisioner::resource_explorer::RESOURCE_EXPLORER_VIEW,
+    crate::state::provisioner::resource_explorer::RESOURCE_EXPLORER_DEFAULT_VIEW_ASSOCIATION,
     TRANSFER_SERVER,
     // The four AWS Transfer Family resources beside the server, each publishing the
     // identifier that service assigned and the ARN it built around it.

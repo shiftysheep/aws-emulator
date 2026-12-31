@@ -3379,3 +3379,327 @@ async fn a_published_namespace_carries_every_one_of_its_sibling_types() {
         );
     }
 }
+
+/// The resource-id portion of an ARN: what follows the last `/` or `:` of it, which is the
+/// `resource-id` of the `arn:<partition>:<service>:<region>:<account>:<resource-id>` and
+/// `…:<resource-type>/<resource-id>` forms the ARN reference publishes.
+fn resource_id_of(arn: &str) -> String {
+    arn.rsplit(['/', ':'])
+        .next()
+        .unwrap_or(arn)
+        .to_string()
+}
+
+/// RULE: the `id` filter selects a resource by its IDENTIFIER, which is matched both as the
+/// resource's whole ARN and as that ARN's resource-id portion — so a client that holds
+/// either form of the identifier of one known resource finds exactly that resource.
+///
+/// The rows span what the rule generalises over: which service owns the resource and so
+/// what shape its ARN has (an SQS queue, whose resource id is the last colon-separated
+/// segment; this service's index and view, whose resource id follows a `/`), the form the
+/// query names it in (the whole ARN, the resource id, a prefix of either with the `*`
+/// wildcard), and the operation the query is made through — `ListResources` and `Search`
+/// read the same grammar. A resource of another Region is named by the same filter and is
+/// still not in this Region's index.
+#[tokio::test]
+async fn the_id_filter_matches_the_whole_arn_and_the_arns_resource_id() {
+    let fixture = Fixture::new().await;
+    let view = fixture.default_view.clone();
+
+    for resource in fixture.indexed() {
+        let arn = resource.arn.clone();
+        let resource_id = resource_id_of(&arn);
+        let wanted = set(&[&arn]);
+        // (case suffix, the filter string)
+        let queries = vec![
+            ("by its whole ARN".to_string(), format!("id:{arn}")),
+            (
+                "by its ARN's resource id".to_string(),
+                format!("id:{resource_id}"),
+            ),
+            (
+                "by a prefix of its whole ARN".to_string(),
+                format!("id:{arn}*"),
+            ),
+            (
+                "by a prefix of its resource id".to_string(),
+                format!("id:{}*", &resource_id[..resource_id.len().min(4)]),
+            ),
+        ];
+        for (form, filter_string) in queries {
+            let case = format!("{} {form}", resource.case);
+            let listed = fixture
+                .emulator
+                .list_through(REGION, &view, &filter_string)
+                .await;
+            let found = listed.arns(&case);
+            if form.starts_with("by a prefix") {
+                assert!(
+                    found.contains(&arn),
+                    "case {case:?}: expected the prefix to find {arn}, got {found:?}"
+                );
+            } else {
+                assert_eq!(
+                    found, wanted,
+                    "case {case:?}: expected exactly this resource, got {found:?}"
+                );
+            }
+
+            // The same grammar through `Search`, which reads the caller's query string.
+            let searched = fixture
+                .emulator
+                .explorer(
+                    REGION,
+                    "Search",
+                    json!({ "QueryString": filter_string, "ViewArn": view }),
+                )
+                .await;
+            let seen = searched.arns(&case);
+            assert!(
+                seen.contains(&arn),
+                "case {case:?}: Search must answer the same grammar, got {seen:?}"
+            );
+        }
+    }
+
+    // A view that includes no properties answers the same filter: `id` reads the ARN, not
+    // a property a view has to ask for.
+    let tagless = fixture
+        .emulator
+        .create_view(REGION, json!({ "ViewName": "no-properties" }))
+        .await;
+    let case = "the queue through a view that includes no properties";
+    let found = fixture
+        .emulator
+        .list_through(REGION, &tagless, &format!("id:{}", fixture.queue))
+        .await
+        .arns(case);
+    assert_eq!(
+        found,
+        set(&[&fixture.queue]),
+        "case {case:?}: expected the queue, got {found:?}"
+    );
+
+    // The identifier of a resource of ANOTHER Region is not in this Region's index.
+    let case = "a queue of the other Region, by its whole ARN";
+    let found = fixture
+        .emulator
+        .list_through(REGION, &view, &format!("id:{}", fixture.foreign_queue))
+        .await
+        .arns(case);
+    assert!(
+        found.is_empty(),
+        "case {case:?}: an index holds only its own Region's resources, got {found:?}"
+    );
+}
+
+/// RULE: the values of ONE filter are a comma-separated list the term is satisfied by ANY
+/// of, while two terms of the same filter name both have to hold — so OR is written inside
+/// a term and AND by repeating it.
+///
+/// The rows span what the rule generalises over: which filter carries the list (`region`,
+/// `service`, `resourcetype`, `tag`), how many values it lists, whether a value in the list
+/// matches at all, and the wildcard and negation operators applied to a list; each is
+/// paired with the single-valued form of the same query, so the answer is shown to be the
+/// union of the values rather than an accident of one of them.
+#[tokio::test]
+async fn comma_separated_values_of_one_filter_are_ored_and_repeated_filters_anded() {
+    let fixture = Fixture::new().await;
+    let view = fixture.default_view.clone();
+    let queues_and_topic = set(&[&fixture.queue, &fixture.fifo_queue, &fixture.topic]);
+    let just_the_queue = set(&[&fixture.queue]);
+
+    // (case, the filter string, the ARNs it must select)
+    let rows: Vec<(&str, String, BTreeSet<String>)> = vec![
+        (
+            "one Region, by itself",
+            format!("service:sqs,sns region:{REGION}"),
+            queues_and_topic.clone(),
+        ),
+        (
+            "this Region listed after another",
+            format!("service:sqs,sns region:{OTHER_REGION},{REGION}"),
+            queues_and_topic.clone(),
+        ),
+        (
+            "this Region listed before another",
+            format!("service:sqs,sns region:{REGION},{OTHER_REGION}"),
+            queues_and_topic.clone(),
+        ),
+        (
+            "two Regions, neither of them this one",
+            format!("service:sqs,sns region:{OTHER_REGION},eu-central-1"),
+            BTreeSet::new(),
+        ),
+        (
+            "two Region filters, which both have to hold",
+            format!("service:sqs,sns region:{OTHER_REGION} region:{REGION}"),
+            BTreeSet::new(),
+        ),
+        (
+            "two resource types in one filter",
+            "resourcetype:sqs:queue,sns:topic".to_string(),
+            queues_and_topic.clone(),
+        ),
+        (
+            "two resource-type filters, which both have to hold",
+            "resourcetype:sqs:queue resourcetype:sns:topic".to_string(),
+            BTreeSet::new(),
+        ),
+        (
+            "two services in one filter",
+            "service:sqs,sns".to_string(),
+            queues_and_topic.clone(),
+        ),
+        (
+            "two tags in one filter, one of which the queue carries",
+            "tag:stage=prod,team=nobody".to_string(),
+            just_the_queue.clone(),
+        ),
+        (
+            "two tags in one filter, both of which the queue carries",
+            "tag:stage=prod,team=payments".to_string(),
+            just_the_queue.clone(),
+        ),
+        (
+            "two tags in one filter, neither of which is carried",
+            "tag:stage=dev,team=nobody".to_string(),
+            BTreeSet::new(),
+        ),
+        (
+            "a list whose values carry the wildcard",
+            "service:sqs,sns region:eu-*,us-east-*".to_string(),
+            queues_and_topic.clone(),
+        ),
+        (
+            "a negated list excludes every value in it",
+            "service:sqs,sns -resourcetype:sqs:queue,sns:topic".to_string(),
+            BTreeSet::new(),
+        ),
+        (
+            "a negated list excludes only the values in it",
+            "service:sqs,sns -resourcetype:sns:topic,sqs:fifo".to_string(),
+            set(&[&fixture.queue, &fixture.fifo_queue]),
+        ),
+    ];
+
+    for (case, filter_string, wanted) in rows {
+        let found = fixture
+            .emulator
+            .list_through(REGION, &view, &filter_string)
+            .await
+            .arns(case);
+        assert_eq!(
+            found, wanted,
+            "case {case:?}: {filter_string:?} must select the union of its values, got \
+             {found:?}"
+        );
+
+        // `Search` reads the same grammar, and reports a Count over the same match.
+        let searched = fixture
+            .emulator
+            .explorer(
+                REGION,
+                "Search",
+                json!({ "QueryString": filter_string, "ViewArn": view }),
+            )
+            .await;
+        let seen = searched.arns(case);
+        assert_eq!(
+            seen, wanted,
+            "case {case:?}: Search must answer the same grammar, got {seen:?}"
+        );
+        assert_eq!(
+            searched.body["Count"]["TotalResources"].as_u64(),
+            Some(wanted.len() as u64),
+            "case {case:?}: the Count must agree with the resources, got {}",
+            searched.body
+        );
+    }
+}
+
+/// RULE: a tag filter whose value is `none` selects the resources that carry no tags at
+/// all, and one whose value is `all` selects the resources that carry any — a question no
+/// comparison against a tag could express — so a resource leaves the first set and joins
+/// the second the moment it is tagged, through the owning service's own tag write.
+///
+/// The rows span the three documented tag filter names, the casing of the value, the
+/// negated form of each, and a list that carries the value beside a tag of its own.
+#[tokio::test]
+async fn a_tag_filter_selects_resources_by_whether_they_carry_any_tags() {
+    let fixture = Fixture::new().await;
+    let view = fixture.default_view.clone();
+
+    // A queue of its own, created without tags, so the rows below can tag it.
+    let (url, arn) = fixture
+        .emulator
+        .create_queue(REGION, "tag-presence", Value::Null, Value::Null)
+        .await;
+
+    // Untagged: in every form of the "no tags" query, in none of the "any tags" ones.
+    for (case, filter_string, wanted) in [
+        ("the tag filter", "tag:none", true),
+        ("the tag filter in capitals", "tag:NONE", true),
+        ("the tag.key filter", "tag.key:none", true),
+        ("the tag.value filter", "tag.value:none", true),
+        ("a list carrying the value", "tag:none,stage=prod", true),
+        ("the tagged query", "tag:all", false),
+        ("the negated no-tags query", "-tag:none", false),
+        ("the negated tagged query", "-tag:all", true),
+    ] {
+        let case = format!("an untagged queue through {case}");
+        let found = fixture
+            .emulator
+            .list_through(REGION, &view, filter_string)
+            .await
+            .arns(&case);
+        assert_eq!(
+            found.contains(&arn),
+            wanted,
+            "case {case:?}: expected contains={wanted} for {filter_string:?}, got {found:?}"
+        );
+    }
+
+    // The queue the fixture tagged is on the other side of every one of those queries.
+    for (filter_string, wanted) in [("tag:none", false), ("tag:all", true), ("-tag:none", true)] {
+        let case = format!("a tagged queue through {filter_string:?}");
+        let found = fixture
+            .emulator
+            .list_through(REGION, &view, filter_string)
+            .await
+            .arns(&case);
+        assert_eq!(
+            found.contains(&fixture.queue),
+            wanted,
+            "case {case:?}: expected contains={wanted}, got {found:?}"
+        );
+    }
+
+    // Tagging it through the OWNING service moves it from the one set to the other.
+    fixture
+        .emulator
+        .sqs(
+            REGION,
+            "TagQueue",
+            json!({ "QueueUrl": url, "Tags": { "stage": "beta" } }),
+        )
+        .await;
+    for (filter_string, wanted) in [
+        ("tag:none", false),
+        ("tag.key:none", false),
+        ("tag:all", true),
+        ("tag:stage=beta", true),
+    ] {
+        let case = format!("the queue once tagged, through {filter_string:?}");
+        let found = fixture
+            .emulator
+            .list_through(REGION, &view, filter_string)
+            .await
+            .arns(&case);
+        assert_eq!(
+            found.contains(&arn),
+            wanted,
+            "case {case:?}: expected contains={wanted}, got {found:?}"
+        );
+    }
+}

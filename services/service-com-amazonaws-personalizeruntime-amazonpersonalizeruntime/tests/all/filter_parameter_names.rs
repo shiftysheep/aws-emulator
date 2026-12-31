@@ -43,11 +43,10 @@ const CAMPAIGN_USER: &str = "arn:aws:personalize:us-east-1:000000000000:campaign
 const CATALOG_SIZE: usize = 8;
 
 /// The modelled expression a `filterValues` key — and therefore a parameter name — has to
-/// match, as a refusal quotes it: without the anchor pair a whole-value pattern is written
-/// with, which is how this service family quotes a `@pattern` (`src/service.rs`).
+/// match, as a refusal quotes it: the model's own text less only the `$` that closes it,
+/// which is how this service quotes a `@pattern` (`src/service.rs`).
 fn stated_pattern() -> String {
     filter::PARAMETER_NAME_PATTERN
-        .trim_start_matches('^')
         .trim_end_matches('$')
         .to_string()
 }

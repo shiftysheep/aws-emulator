@@ -289,15 +289,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(invalid_value(message));
             }
         }
-        // The same two classes as every other read of a range: a window that begins exactly
-        // where it ends is the shape of the request ([`crate::state::equal_range_message`]), and
-        // one that runs backwards is a parameter value this read cannot use.
-        if requested_end == requested_start {
-            return Err(GetMetricStatisticsError::validation_error(
-                crate::state::equal_range_message(),
-            ));
-        }
-        if requested_end < requested_start {
+        // A range is read forwards from its start, so a request whose end does not come after its
+        // start names no window this read can answer — and WHICHEVER way it fails to, the
+        // requirement broken is the one between the two members: this read declares this service's
+        // parameter faults and answers that requirement as one of them, in the one sentence
+        // CloudWatch states the order of the two members in
+        // ([`crate::state::range_order_message`]). A reader that declares none of those faults
+        // keeps the request-validation class for the same requirement instead
+        // (`crate::ops::get_metric_data`), which is what its own recordings carry.
+        if requested_end <= requested_start {
             return Err(invalid_value(crate::state::range_order_message()));
         }
         let period = f64::from(input.period);

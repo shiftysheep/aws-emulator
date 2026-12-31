@@ -162,15 +162,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
         // A firing of a SCHEDULED trigger that the clock has already made due BEGINS a run of
         // the job its actions name, and it was owed at the instant its schedule named whether
         // or not anybody called — so it is materialised here, before the runs this job owes
         // their executions are performed, and the run it began is one of them.
-        state
-            .lock()
-            .settle_due_scheduled_trigger_firings(&region, now);
+        //
+        // The instant it is materialised at is read WHERE THE STORE IS HELD: taking the guard
+        // waits for every other call of this service, so an instant read before the
+        // acquisition describes a store this call has not reached yet.
+        {
+            let mut store = state.lock();
+            let now = ::std::time::SystemTime::now();
+            store.settle_due_scheduled_trigger_firings(&region, now);
+        }
         // A run of this job that is still owed its script's ONE execution — one a trigger's
         // firing or an event delivery began — is performed here, with no store guard held,
         // before the run is reported: the execution was owed the instant the run began, so
@@ -196,6 +201,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
         let mut store = state.lock();
+        // The owed execution above was awaited and this guard was waited for, so the clock has
+        // moved on since the request arrived: the instant this read materialises the run's
+        // lifecycle at is read HERE, where the run itself is read. A reading taken before
+        // those waits would report the run in a state the clock had already left behind — a
+        // run whose `RUNNING`, terminal or `TIMEOUT` instant fell due while this call waited
+        // would still be reported as starting or running, and a client polling the run would
+        // see it frozen for as long as the store stayed busy.
+        let now = ::std::time::SystemTime::now();
         // `JobName` and `RunId` are both `@required` with `length 1..255`, so an absent
         // or over-long one is refused at the boundary: reaching here, the only question
         // is whether THIS Region holds a run under that pair.

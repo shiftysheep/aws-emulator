@@ -322,7 +322,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        let authority = crate::state::announced_authority(ctx);
+        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
         let Some(workspace) = store.settled_mut(&input.workspace_id, now) else {
             return Err(UpdateWorkspaceErrorModeled::ResourceNotFoundException(
@@ -356,54 +356,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
-        // `permissionType` states the same kind of rule about `workspaceRoleArn`:
-        // "If you SPECIFY this as CUSTOMER_MANAGED, you must also specify a
-        // workspaceRoleArn that the workspace will use for accessing Amazon Web
-        // Services resources". The role is judged on the POST-patch record, as
-        // `workspaceRoleArn` words it from its own side ("If this workspace has
-        // permissionType CUSTOMER_MANAGED, then this role is required"), so the
-        // request may carry the role with the permission type or rely on the one an
-        // earlier call stored. The judgement is the one `CreateWorkspace`, the other
-        // writer of this record, makes on the record its own call leaves behind, so
-        // both make it through one construction.
-        let permission_after = input
-            .permission_type
-            .as_deref()
-            .unwrap_or(&workspace.permission_type);
-        let role_after = input
-            .workspace_role_arn
-            .as_deref()
-            .or(workspace.workspace_role_arn.as_deref());
-        if let Some(refusal) =
-            crate::state::workspace_role_arn_required(permission_after, role_after)
-        {
-            return Err(UpdateWorkspaceErrorModeled::ValidationException(refusal).into());
-        }
-
-        // `organizationRoleName` states the rule from the other direction: it
-        // "can only be used with a workspace that has the permissionType set to
-        // CUSTOMER_MANAGED", so carrying it against a record that is not customer
-        // managed once this request's own members are applied is refused rather
-        // than stored for `DescribeWorkspace` to report. The judgement is the one
-        // `CreateWorkspace`, the other writer of this record, makes on the record
-        // its own call leaves behind, so both make it through one construction.
-        //
-        // What the condition rules out is a RECORD, and the member the request
-        // carries is the only way this call can put one there: a member an earlier
-        // call stored cannot be left on a record that stops being customer managed,
-        // because the one move that would do that — away from `CUSTOMER_MANAGED` —
-        // is the move the same member's documentation reserves to the console, and
-        // is refused just below. So no sequence of calls leaves the ruled-out
-        // combination in the store, and a request that names only the permission
-        // type is answered for the member it actually carries.
-        if let Some(refusal) = crate::state::organization_role_name_not_permitted(
-            input.organization_role_name.as_deref(),
-            permission_after,
+        // `permissionType` states a cross-member rule about the role: a request that
+        // specifies it as `CUSTOMER_MANAGED` "must also specify a workspaceRoleArn that the
+        // workspace will use for accessing Amazon Web Services resources". It is judged on
+        // what THIS REQUEST carries rather than on the record it leaves behind, so a caller
+        // switching a workspace to customer managed states the role explicitly instead of
+        // inheriting the one an earlier call stored. A request that does not set the
+        // permission type at all is not judged for the pair, because it asks for no switch.
+        // The judgement is the one `CreateWorkspace`, the other writer of this record,
+        // makes about the permission type its own request specifies, so both make it
+        // through one construction.
+        if let Some(refusal) = crate::state::workspace_role_arn_required(
+            input.permission_type.as_deref(),
+            input.workspace_role_arn.as_deref(),
         ) {
             return Err(UpdateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
-        // The same member's documentation closes by naming the one move it may NOT
+        // `organizationRoleName`'s own documentation on THIS operation states a condition on the
+        // record — "This can only be used with a workspace that has the permissionType set to
+        // CUSTOMER_MANAGED"
+        // (`smithy_query(query="doc",shape="UpdateWorkspaceRequest",member="organizationRoleName")`)
+        // — but the service does not REFUSE a write of it: the recorded behaviour is that an
+        // update stores the name on a workspace whose permissionType is SERVICE_MANAGED,
+        // `DescribeWorkspace` reports it back, and the name survives a later switch to
+        // CUSTOMER_MANAGED. The sentence says what the role is FOR (reaching resources through
+        // Organizations, which only a customer-managed workspace uses), not what this endpoint
+        // rejects, and refusing the write makes the state AWS reaches unreachable here — a caller
+        // setting the role ahead of the permission switch, the documented order, is blocked
+        // outright. So the member is simply applied below and reported by the reads, and neither
+        // `permissionType` nor `accountAccessType` is moved by writing it.
+
+        // `permissionType`'s documentation closes by naming the one move it may NOT
         // be used for: "Do not use this to convert a CUSTOMER_MANAGED workspace to
         // SERVICE_MANAGED", a conversion that is available only in the Amazon
         // Managed Grafana console. So the permission type travels one way through
@@ -499,7 +483,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         workspace.accept_change(crate::state::WORKSPACE_UPDATING, now);
 
         Ok(UpdateWorkspaceOutput {
-            workspace: workspace.to_description(&authority),
+            workspace: workspace.to_description(&region),
         })
     }
 }

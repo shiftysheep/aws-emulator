@@ -552,20 +552,25 @@ async fn a_created_resource_reads_back_through_its_describe() {
     );
 }
 
-/// `CreateProduct` must be given a template source it can read: the request carries
-/// it either as `ProvisioningArtifactParameters.Info` — whose accepted keys and
-/// their forms the model documents — or as a `SourceConnection`, and a request with
-/// neither, or with an `Info` that names no readable source, is refused with the
-/// modelled `InvalidParametersException` rather than storing a product nothing can
-/// be provisioned from.
+/// `CreateProduct` must be given a template source: the request carries it either as
+/// `ProvisioningArtifactParameters.Info` — a map the model bounds at 1..100 entries, whose
+/// documented keys name the source — or as a `SourceConnection`, and a request with
+/// NEITHER is refused with the modelled `InvalidParametersException` rather than storing a
+/// product nothing can be provisioned from. The map's ENTRIES are not judged at create
+/// time: recorded behavior is that an `Info` within that bound carrying entries beyond the
+/// documented keys is served, and what the named source points at is resolved where a
+/// launch reads the template.
 #[tokio::test]
 async fn create_product_needs_a_readable_template_source() {
     let router = emulator();
 
     // Rows differ along WHICH source the request carries (and along the product
     // type, so the rule is not read off one product shape). The `Info` keys are the
-    // model's: "Keys accepted: [ LoadTemplateFromURL, ImportFromPhysicalId ]".
-    let accepted: [(&str, Value, &str); 3] = [
+    // model's: "Keys accepted: [ LoadTemplateFromURL, ImportFromPhysicalId ]". The last two
+    // rows carry a map within the model's 1..100 bound whose entries go beyond those keys,
+    // and one naming a source no document can be fetched from — both served, the entries
+    // being unjudged at create time and the source read where a launch needs it.
+    let accepted: [(&str, Value, &str); 5] = [
         (
             "Info with LoadTemplateFromURL",
             artifact_parameters("v1"),
@@ -586,6 +591,22 @@ async fn create_product_needs_a_readable_template_source() {
                 "Type": "TERRAFORM_OPEN_SOURCE",
             }),
             "TERRAFORM_OPEN_SOURCE",
+        ),
+        (
+            "Info carrying an entry beside the documented key",
+            json!({
+                "Name": "v4",
+                "Info": {
+                    "LoadTemplateFromURL": "https://example.invalid/dir/t.json",
+                    "Extra001": "beside the source",
+                },
+            }),
+            "CLOUD_FORMATION_TEMPLATE",
+        ),
+        (
+            "Info whose template source is no URL",
+            json!({"Name": "v5", "Info": {"LoadTemplateFromURL": "template.json"}}),
+            "CLOUD_FORMATION_TEMPLATE",
         ),
     ];
 
@@ -644,11 +665,11 @@ async fn create_product_needs_a_readable_template_source() {
         "case \"SourceConnection only\": expected 200, got {status} with {synced}"
     );
 
-    // Rows differ along HOW the source is missing or unusable: no parameters member
-    // at all, a parameters member with no `Info`, a parameters member carrying only
-    // the other properties, an `Info` naming a key the model does not accept, and a
-    // `LoadTemplateFromURL` that is no URL at all.
-    let refused_rows: [(&str, Option<Value>); 5] = [
+    // Rows differ along HOW the source is missing: no parameters member at all, a
+    // parameters member with no `Info`, and a parameters member carrying only the other
+    // properties. A request that names NEITHER `Info` nor a `SourceConnection` describes
+    // no version at all.
+    let refused_rows: [(&str, Option<Value>); 3] = [
         ("no ProvisioningArtifactParameters", None),
         ("parameters with no Info", Some(json!({"Name": "v1"}))),
         (
@@ -658,14 +679,6 @@ async fn create_product_needs_a_readable_template_source() {
                 "Description": "no template",
                 "Type": "CLOUD_FORMATION_TEMPLATE",
             })),
-        ),
-        (
-            "Info with a key the model does not accept",
-            Some(json!({"Name": "v1", "Info": {"TemplateBody": "{}"}})),
-        ),
-        (
-            "LoadTemplateFromURL that is not a URL",
-            Some(json!({"Name": "v1", "Info": {"LoadTemplateFromURL": "template.json"}})),
         ),
     ];
 
@@ -1062,7 +1075,8 @@ async fn principals_are_listed_from_the_associations_stored_on_the_portfolio() {
         "case \"second page\": a page must not repeat the previous one: {first} then {second}"
     );
 
-    // A token this service did not mint is a bad parameter, not an empty page.
+    // A token this service did not mint identifies no page: it is refused as a validation
+    // failure of that token, not as an empty page.
     let (status, refused) = call(
         &router,
         "ListPrincipalsForPortfolio",
@@ -1075,7 +1089,7 @@ async fn principals_are_listed_from_the_associations_stored_on_the_portfolio() {
     );
     assert_eq!(
         error_code(&refused),
-        "InvalidParametersException",
+        "ValidationException",
         "case \"foreign page token\": unexpected error in {refused}"
     );
 }

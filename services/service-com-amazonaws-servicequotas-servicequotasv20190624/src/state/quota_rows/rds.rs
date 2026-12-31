@@ -79,10 +79,14 @@ fn rds_resource_plane(code: &str, quota_name: &str, value: f64, resource: &str) 
 /// API requests per second` name it publishes the plane under, and the `AWS/Usage` `CallCount`
 /// series it is metered by, whose `Service` dimension is the Data API's own display name
 /// ([`RDS_DATA_API_USAGE_SERVICE`]) rather than this service's. It states two further planes
-/// too — the DB SHARD GROUPS of the account (`L-75AC651F`, at the limit and over the
-/// five-minute window it states) and the SIZE one Data API JSON response string may reach
-/// (`L-C0506D15`, at the limit and in the megabytes it states) — so each is published below
-/// under its own code.
+/// too — the DB SHARD GROUPS of the account (`L-75AC651F`, at the limit, over the
+/// five-minute window, under the `ResourceCount` series of the shard-group resource and with
+/// the sentence it states) and the SIZE one Data API JSON response string may reach
+/// (`L-C0506D15`, at the limit, in the megabytes and with the sentence it states) — so each
+/// is published below under its own code, beside two more it binds: the DB CLUSTER plane of
+/// the account (`L-952B80B8`, at the limit, over the one-hour window and under its own
+/// `DBClusters` series) and the AUTHORIZATIONS of one DB SECURITY GROUP (`L-AA8B1026`, with
+/// the sentence it states for the code).
 pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
     vec![
         // The read-replica plane of ONE primary DB instance, metered like the rows
@@ -304,16 +308,17 @@ pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
             .period(1, "SECOND")
             .metric(call_count_metric(RDS_DATA_API_USAGE_SERVICE, "All"))
             .describe(
-                "The maximum number of Data API requests per second to an Aurora Serverless \
-                 v1 DB cluster.",
+                "The maximum number of requests to the Data API per second allowed for this \
+                 account in the current AWS Region. This quota only applies to Amazon Aurora \
+                 Serverless v1 clusters.",
             ),
         // The DB SHARD GROUP plane of the account, published under the code, at the limit,
-        // over the FIVE-MINUTE window and under the `AWS/Usage` resource count the recorded
-        // listing states for it — a count of the account's shard groups rather than one of this
-        // service's hourly resource planes. The series that count is published under is this
-        // service's series-name form of the plane's own name, as its other metered planes name
-        // theirs, and the sentence is the counted-plane form every sourced row of this service
-        // is worded in; both are replaced the moment the row's own can be sourced.
+        // over the FIVE-MINUTE window, under the `AWS/Usage` resource count and with the
+        // sentence the recorded listing states for it — a count of the account's shard groups
+        // rather than one of this service's hourly resource planes. The series that count is
+        // published under is the RESOURCE TYPE the groups are counted as, in the singular, and
+        // the sentence names the database the groups belong to and the plane they are counted
+        // on; both are that listing's rather than worded here.
         quota("DB shard groups", 5.0)
             .code("L-75AC651F")
             .period(5, "MINUTE")
@@ -321,25 +326,56 @@ pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
                 RDS_USAGE_SERVICE,
                 &[
                     ("Class", "None"),
-                    ("Resource", "DBShardGroups"),
+                    ("Resource", "DBShardGroup"),
                     ("Type", "Resource"),
                 ],
             ))
-            .describe("The maximum number of DB shard groups"),
+            .describe(
+                "The maximum number of DB shard groups for Aurora Limitless Database in this \
+                 account in the current Region",
+            ),
         // The SIZE one Data API JSON response string may reach, published under the code, at
-        // the limit and in the MEGABYTES the recorded listing states for it: a measured plane
-        // like the request-body and result-set sizes above, so it carries the adjustability
-        // this service publishes that class with — a hard limit — and the class's own sentence
-        // around this row's measured plane, each replaced the moment the row's own can be
-        // sourced.
+        // the limit, in the MEGABYTES and with the sentence the recorded listing states for it:
+        // a measured plane like the request-body and result-set sizes above, so it carries the
+        // adjustability this service publishes that class with — a hard limit. Its sentence
+        // names the SIMPLIFIED JSON the RDS Data API returns, which is the string the limit is
+        // published for.
         quota("Data API maximum size of JSON response string", 10.0)
             .code("L-C0506D15")
             .unit("Megabytes")
             .fixed()
             .describe(
-                "The maximum size of the JSON response string that can be returned by the \
+                "The maximum size of the simplified JSON response string returned by the RDS \
                  Data API.",
             ),
+        // The DB CLUSTER plane of the account, published under the code, at the limit, over
+        // the one-hour window and under the `ResourceCount` series the recorded listing states
+        // for it — a resource plane of this service like the instance plane published under
+        // `L-7B6409FD` above, so it carries that class's window and metric. Its sentence is
+        // not among the data available here, so it carries the counted-plane wording this
+        // service's sourced per-account planes are published in, replaced the moment the row's
+        // own can be sourced.
+        rds_resource_plane("L-952B80B8", "DB clusters", 40.0, "DBClusters").describe(
+            "The maximum number of DB clusters allowed in this account in the current Region",
+        ),
+        // The AUTHORIZATION plane of one DB SECURITY GROUP, published under the code, with the
+        // adjustability — a hard limit — over the one-hour window and under the
+        // `AWS/Usage` resource count this service publishes its resource planes with, and with
+        // the sentence the recorded listing states for the code, which counts the security
+        // group authorizations one DB security group may hold. The series that count is
+        // published under is this service's series-name form of the plane's own name, as its
+        // other metered planes name theirs, and the limit is the one the "Quotas and
+        // constraints for Amazon RDS" page publishes for the plane; both are a form of this
+        // catalog rather than published facts, replaced the moment the row's own can be
+        // sourced.
+        rds_resource_plane(
+            "L-AA8B1026",
+            "Authorizations per DB security group",
+            20.0,
+            "AuthorizationsPerDBSecurityGroup",
+        )
+        .fixed()
+        .describe("Number of security group authorizations per DB security group"),
     ]
 }
 

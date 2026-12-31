@@ -5,13 +5,15 @@
 //! Persists a new pricing rule and answers with the ARN it minted, so a later
 //! `ListPricingRules` reports it and `DeletePricingRule` can remove it.
 //!
-//! NOT DECIDED HERE: AWS gates every Billing Conductor operation on the caller being
-//! the organization's payer (management) account, answering 403
-//! `AccessDeniedException` to anyone else. That gate is a property of the CALLER, not
-//! of this request, so it belongs to the service's dispatch path rather than to one
-//! handler, and it is tracked by its own issue
-//! (`billingconductor-payer-account-authorization-gate-absent-across-the`). This
-//! handler decides what the request says and what state holds.
+//! This operation IS payer-account-gated (`crate::service::PAYER_UNGATED_OPERATIONS`
+//! names the operations that are not): AWS authorizes every Billing Conductor
+//! control-plane call for the organization's payer (management) account alone and
+//! answers 403 `AccessDeniedException` to anyone else. That gate is a property of the
+//! CALLER, not of this request, so it is DECIDED ONCE on the service's dispatch path —
+//! the pre-handler wrapper in `crate::service` asks
+//! [`crate::state::caller_is_payer_account`] and denies the caller before dispatching —
+//! rather than per handler. This handler decides what the request says and what state
+//! holds, and runs only for a caller the gate admitted.
 //!
 //! A `Tags` key in the reserved `aws:` namespace is refused with the modelled 400
 //! `ValidationException` and nothing is minted (see

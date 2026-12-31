@@ -13,9 +13,9 @@
 //!
 //! 1. an OpenID Connect endpoint the request STATES is the one stored, and one it leaves
 //!    out is the one the configured issuer announces in its OpenID Connect discovery
-//!    document, named on the authority that issuer PUBLISHES its authorization server at —
-//!    so `AuthorizationEndpoint` and `TokenEndpoint` identify the provider the app signs its
-//!    users in through, and never the address this emulator happens to be reached on;
+//!    document, exactly as that document announces it — one provider publishes ONE document,
+//!    so `AuthorizationEndpoint` and `TokenEndpoint` name the very authorization server a
+//!    client reading the issuer's document is sent to;
 //! 2. a request that leaves an endpoint out and names an issuer publishing no such
 //!    document to this emulator cannot be completed: it is refused with the operation's
 //!    modelled `ValidationException` and leaves the configuration in force untouched;
@@ -33,8 +33,9 @@
 //!
 //! The rows differ along what the rules generalise over: which endpoints the request
 //! states, what the issuer is (a pool this emulator serves, a pool it no longer serves, an
-//! id no pool ever had, an issuer outside the emulator entirely), and which of the three
-//! enum settings the request states.
+//! id no pool ever had, an issuer outside the emulator entirely), whether that issuer hosts
+//! an authorization server of its own, and which of the three enum settings the request
+//! states.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -241,6 +242,18 @@ impl Emulator {
         user_pool_id
     }
 
+    /// `CreateUserPool` alone: a pool that hosts NO authorization server of its own, whose
+    /// document therefore announces its endpoints under the pool's own base. Answers its id.
+    async fn create_pool_without_domain(&self, pool_name: &str) -> String {
+        let created = self
+            .cognito("CreateUserPool", &json!({"PoolName": pool_name}))
+            .await;
+        created.ok(&format!("CreateUserPool {pool_name}"))["UserPool"]["Id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("CreateUserPool {pool_name} must answer a pool id"))
+            .to_string()
+    }
+
     /// `PutIdentityProviderConfig` with `config` as the `Oidc` arm of the union.
     async fn put_oidc(&self, app_name: &str, provider_name: &str, config: Value) -> Reply {
         self.put(
@@ -336,24 +349,16 @@ fn reported_oidc<'r>(case: &str, read: &'r Value) -> &'r Value {
     oidc
 }
 
-/// The host Amazon Cognito serves the hosted authorization server of a pool whose prefix
-/// domain is `prefix` on: "a prefix value of myprefix for a user pool in the us-east-1 Region
-/// results in a domain of myprefix.auth.us-east-1.amazoncognito.com"
-/// (`CreateUserPoolDomain.Domain` in the Amazon Cognito user pools model). That host is the
-/// authority such an issuer PUBLISHES its endpoints at.
-fn hosted_ui_host(domain_prefix: &str) -> String {
-    format!("{domain_prefix}.auth.{REGION}.amazoncognito.com")
-}
-
-/// The endpoint `announced` names as the issuer publishes it: the PATH the issuer's own
-/// discovery document announces for that endpoint, under the authority `host` — the one the
-/// issuer publishes its authorization server at.
-fn published_as(announced: &str, host: &str) -> String {
-    let path = announced
-        .split_once("://")
-        .and_then(|(_, rest)| rest.find('/').map(|at| rest[at..].to_string()))
-        .unwrap_or_default();
-    format!("https://{host}{path}")
+/// The authority `locator` names — its `host[:port]`, everything between the scheme and the
+/// path — or the empty string for a value that is no locator at all.
+fn authority_of(locator: &str) -> String {
+    let rest = match locator.split_once("://") {
+        Some((_scheme, rest)) => rest,
+        None => return String::new(),
+    };
+    rest.split_once('/')
+        .map_or(rest, |(authority, _path)| authority)
+        .to_string()
 }
 
 /// The string `member` of `document`, or the empty string when it names none.
@@ -362,8 +367,8 @@ fn member(document: &Value, member: &str) -> String {
 }
 
 /// RULE 1: an endpoint the request states is stored as stated, and one it leaves out is
-/// taken from the OpenID Connect discovery document the configured issuer publishes, named on
-/// the authority that issuer publishes its own authorization server at.
+/// taken from the OpenID Connect discovery document the configured issuer publishes — exactly
+/// as that document announces it.
 #[tokio::test]
 async fn unstated_oidc_endpoints_come_from_the_issuers_discovery_document() {
     let emulator = Emulator::new();
@@ -376,11 +381,6 @@ async fn unstated_oidc_endpoints_come_from_the_issuers_discovery_document() {
         !announced_authorization.is_empty() && !announced_token.is_empty(),
         "the pool's discovery document must announce both endpoints, got {announced:?}"
     );
-    // The endpoints that issuer PUBLISHES: the paths its document announces, on the authority
-    // its hosted authorization server is published at.
-    let published_authorization =
-        published_as(&announced_authorization, &hosted_ui_host("idp-discovery-pool"));
-    let published_token = published_as(&announced_token, &hosted_ui_host("idp-discovery-pool"));
 
     /// An endpoint a request may state, and the endpoint the stored configuration then
     /// carries.
@@ -455,8 +455,8 @@ async fn unstated_oidc_endpoints_come_from_the_issuers_discovery_document() {
         let read = emulator.active_config(case, app_name).await;
         let oidc = reported_oidc(case, &read);
         let expected_authorization =
-            stated_authorization.map_or(published_authorization.clone(), ToString::to_string);
-        let expected_token = stated_token.map_or(published_token.clone(), ToString::to_string);
+            stated_authorization.map_or(announced_authorization.clone(), ToString::to_string);
+        let expected_token = stated_token.map_or(announced_token.clone(), ToString::to_string);
         assert_eq!(
             member(oidc, "AuthorizationEndpoint"),
             expected_authorization,
@@ -481,27 +481,44 @@ async fn unstated_oidc_endpoints_come_from_the_issuers_discovery_document() {
     }
 }
 
-/// RULE 1, in the AUTHORITY the endpoints carry: a read's `AuthorizationEndpoint` and
-/// `TokenEndpoint` identify the provider the app signs its users in through, so each is named
-/// on the authority THAT issuer publishes its hosted authorization server at — a different
-/// authority per issuer, and never the address this emulator is reached on, which names no
-/// provider at all.
+/// RULE 1, in the VALUE the endpoints carry: one provider publishes ONE discovery document,
+/// so an endpoint this service resolved from an issuer is byte for byte the one that issuer's
+/// own document announces — a caller that bootstraps the app's sign-in from the document and a
+/// caller that reads the app's stored configuration drive the SAME authorization server, on
+/// one host.
 #[tokio::test]
-async fn reported_oidc_endpoints_name_the_issuers_published_authority() {
+async fn reported_oidc_endpoints_are_the_ones_the_issuers_document_announces() {
     let emulator = Emulator::new();
-    // The rows differ along the one thing the rule generalises over: WHICH issuer of this
-    // emulator the configuration names, each publishing an authorization server of its own.
+    // The rows differ along what decides which endpoints a document announces: WHICH issuer of
+    // this emulator the configuration names, and whether that issuer hosts an authorization
+    // server of its own (a pool holding a hosted domain) or hosts none.
     let rows = [
-        ("one provider", "idp-authority-one", "idp-authority-pool-one"),
         (
-            "another provider",
+            "one issuer hosting an authorization server",
+            "idp-authority-one",
+            Some("idp-authority-pool-one"),
+        ),
+        (
+            "another issuer hosting one of its own",
             "idp-authority-two",
-            "idp-authority-pool-two",
+            Some("idp-authority-pool-two"),
+        ),
+        (
+            "an issuer that hosts no authorization server",
+            "idp-authority-bare",
+            None,
         ),
     ];
 
     for (case, app_name, domain_prefix) in rows {
-        let user_pool_id = emulator.create_pool(domain_prefix).await;
+        let user_pool_id = match domain_prefix {
+            Some(prefix) => emulator.create_pool(prefix).await,
+            None => {
+                emulator
+                    .create_pool_without_domain("idp-authority-pool-bare")
+                    .await
+            }
+        };
         let served = emulator.discovery_document(&user_pool_id).await;
         emulator.create_app(app_name).await;
         emulator
@@ -519,22 +536,27 @@ async fn reported_oidc_endpoints_name_the_issuers_published_authority() {
 
         let read = emulator.active_config(case, app_name).await;
         let oidc = reported_oidc(case, &read);
-        let published = hosted_ui_host(domain_prefix);
         for (reported, announced_member) in [
             ("AuthorizationEndpoint", "authorization_endpoint"),
             ("TokenEndpoint", "token_endpoint"),
         ] {
             let actual = member(oidc, reported);
-            let expected = published_as(&member(&served, announced_member), &published);
+            let expected = member(&served, announced_member);
+            assert!(
+                !expected.is_empty(),
+                "case {case:?}: the issuer's document must announce {announced_member}, got \
+                 {served:?}"
+            );
             assert_eq!(
                 actual, expected,
-                "case {case:?}: expected {reported} {expected:?} on the issuer's own \
-                 authority, got {actual:?}"
+                "case {case:?}: expected {reported} to be the {announced_member} the issuer's \
+                 own document announces ({expected:?}), got {actual:?}"
             );
-            assert!(
-                actual.starts_with(&format!("https://{published}/")),
-                "case {case:?}: expected {reported} under the issuer's published authority \
-                 {published:?}, got {actual:?}"
+            assert_eq!(
+                authority_of(&actual),
+                authority_of(&expected),
+                "case {case:?}: expected {reported} on the one host that answers for this \
+                 provider, got {actual:?} against {expected:?}"
             );
         }
     }

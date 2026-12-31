@@ -4,12 +4,13 @@
 //!
 //! ## What this handler does
 //!
-//! Stops the running evaluation job the `jobIdentifier` ARN names: the stored job moves to
-//! `Stopping`, and the clock owes it its move to the terminal `Stopped`
-//! ([`crate::state::EVALUATION_JOB_STOPPED_AFTER`]). A job that is not running has nothing
-//! left to stop, so a further stop is refused with `ValidationException`, and an ARN no
-//! stored job answers to with `ResourceNotFoundException`. `GetEvaluationJob` reads the
-//! status back.
+//! Stops the running evaluation job the `jobIdentifier` ARN names: the wind-down is
+//! performed by this call, so the stored job reaches the terminal `Stopped` here \u2014 the
+//! evaluation a job runs is performed in-process inside one call, so none of it is ever in
+//! flight between two calls and a stop has nothing left to carry out asynchronously. A job
+//! that is not running has nothing left to stop, so a further stop is refused with
+//! `ValidationException`, and an ARN no stored job answers to with
+//! `ResourceNotFoundException`. `GetEvaluationJob` reads the status back.
 //!
 //! ## Shape of an operation
 //!
@@ -197,8 +198,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Stopping is asynchronous, so the job is reported `Stopping` from here onwards and
-        // the clock owes it the terminal status.
+        // Stopping is performed by this call: the job has wound down by the time this
+        // answers, so it is reported in the terminal status from here onwards.
         job.stop(now);
         Ok(StopEvaluationJobOutput {})
     }

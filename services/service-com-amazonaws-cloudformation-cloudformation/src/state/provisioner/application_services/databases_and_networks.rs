@@ -3987,6 +3987,12 @@ pub(crate) async fn modify_ec2_attribute(
 /// corresponds to — is that name with an upper-case initial, so the one transformation puts
 /// the reported document in the names a declaration is written in. That is what lets drift
 /// detection compare a declared property against what EC2 reports for it.
+///
+/// A member whose text is the spelling of a BOOLEAN is reported as that boolean, which is the
+/// JSON type the property carrying it is declared with (`MapPublicIpOnLaunch`,
+/// `EnableDns64`): an XML answer carries every value as text, and a reader of the model gets
+/// the value's own type back. Nothing else is retyped — an identifier made of digits is the
+/// string it is.
 pub(crate) fn ec2_reported(document: &str, parent: &str) -> Map<String, Value> {
     xml_scalar_children(document, parent)
         .into_iter()
@@ -3995,6 +4001,11 @@ pub(crate) fn ec2_reported(document: &str, parent: &str) -> Map<String, Value> {
             let named = match characters.next() {
                 Some(first) => first.to_ascii_uppercase().to_string() + characters.as_str(),
                 None => member,
+            };
+            let value = match value.as_str() {
+                Some("true") => Value::Bool(true),
+                Some("false") => Value::Bool(false),
+                _ => value,
             };
             (named, value)
         })
@@ -4009,6 +4020,11 @@ pub(crate) fn ec2_reported(document: &str, parent: &str) -> Map<String, Value> {
 /// ec2Query list's entries carry. Both describes here name ONE id, so that set holds one
 /// entry; a read of several would need the entry matched to the id rather than taken by
 /// position.
+///
+/// The entry's TAG SET comes with it ([`ec2_reported_tags`]): the tags are part of the
+/// configuration Amazon EC2 holds for the resource, and they travel as a nested list rather
+/// than as a scalar member, so the scalar read alone would leave the resource's own tags out of
+/// every answer built from it.
 pub(crate) fn ec2_reported_entry(document: &str, set: &str) -> Map<String, Value> {
     /// The element name an ec2Query list wraps each of its entries in.
     const ELEMENT: &str = "item";
@@ -4016,7 +4032,37 @@ pub(crate) fn ec2_reported_entry(document: &str, set: &str) -> Map<String, Value
     let entries = document
         .find(&format!("<{set}>"))
         .map_or(document, |start| &document[start..]);
-    ec2_reported(entries, ELEMENT)
+    let mut reported = ec2_reported(entries, ELEMENT);
+    let tags = ec2_reported_tags(entries);
+    if !tags.is_empty() {
+        reported.insert("Tags".to_string(), Value::Array(tags));
+    }
+    reported
+}
+
+/// The TAGS one reported resource carries, as the property every taggable resource type states
+/// them under: one `{ Key, Value }` pair per entry of the resource's own `tagSet`, in the order
+/// Amazon EC2 reports them.
+///
+/// An ec2Query answer spells the members of a tag `key` and `value`, which the type's property
+/// spells `Key` and `Value` — the same one transformation [`ec2_reported`] makes for a
+/// structure's members.
+pub(crate) fn ec2_reported_tags(document: &str) -> Vec<Value> {
+    xml_entry_structures(document, "tagSet", "item")
+        .into_iter()
+        .filter_map(|entry| {
+            let key = entry.get("key")?.as_str()?.to_string();
+            let value = entry
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            Some(Value::Object(Map::from_iter([
+                ("Key".to_string(), Value::String(key)),
+                ("Value".to_string(), Value::String(value)),
+            ])))
+        })
+        .collect()
 }
 
 /// Create the VPC an `AWS::EC2::VPC` declares, in Amazon EC2.

@@ -140,6 +140,21 @@ pub use function_runtime::*;
 pub mod function_builtin_modules;
 pub use function_builtin_modules::*;
 
+/// The `Buffer` BUILT-IN the later function runtime provides: the byte container this emulator
+/// keeps once for every service that runs guest JavaScript, and the seam it reads its text
+/// codings through. A SUBMODULE for the same reason [`functions`] is one; `pub use` keeps every
+/// name reachable as `crate::state::<name>`.
+pub mod function_buffer;
+pub use function_buffer::*;
+
+/// WHICH LANGUAGE the stored runtime reads a function's code in: the tokens the later runtime's
+/// version of the language has and the earlier one's parser does not, which is what makes code
+/// written in the later form a parse failure under the earlier runtime. A SUBMODULE for the
+/// same reason [`functions`] is one; `pub use` keeps every name reachable as
+/// `crate::state::<name>`.
+pub mod function_language;
+pub use function_language::*;
+
 /// What a RUNNING function reaches of this account: which programming model its runtime loads
 /// the stored code under, and the key value store its one association resolves to — the
 /// built-in `cloudfront` module's own data. A SUBMODULE for the same reason [`functions`] is
@@ -1031,14 +1046,18 @@ pub const MAX_STAGING_DISTRIBUTION_DNS_NAMES: usize = 10;
 /// than growing further.
 pub const MAX_ORIGIN_ACCESS_IDENTITIES: usize = 100;
 
-/// How many lowercase-hex characters an Amazon S3 canonical user id is written in.
+/// How many lowercase-hex characters the canonical user id of an ORIGIN ACCESS IDENTITY is
+/// written in.
 ///
 /// `CloudFrontOriginAccessIdentity$S3CanonicalUserId` is "The Amazon S3 canonical user ID
 /// for the origin access identity, used when giving the origin access identity read
-/// permission to an object in Amazon S3", and S3 writes a canonical user id as 64
-/// lowercase hex characters — the form a bucket ACL grantee takes, which is what makes
-/// the shape part of the contract rather than cosmetic.
-pub const S3_CANONICAL_USER_ID_LEN: usize = 64;
+/// permission to an object in Amazon S3", and the id CloudFront mints for one is written in
+/// 96 lowercase hex characters — recorded behaviour, the identity's create and its listing
+/// summary reporting the same value. It is the form a bucket ACL grantee naming the identity
+/// takes, which is what makes the width part of the contract rather than cosmetic; it is
+/// WIDER than the 64 hex characters an ACCOUNT's own canonical user id is written in, which
+/// is a different identifier of a different principal.
+pub const S3_CANONICAL_USER_ID_LEN: usize = 96;
 
 /// The most origin access controls this emulator holds.
 ///
@@ -3318,7 +3337,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
     ManagedCachePolicy {
         id: "2e54312d-136d-493c-8eb9-b001f22f67d2",
         name: "Managed-Amplify",
-        comment: "Policy for an AWS Amplify web application origin",
+        comment: "Policy for Amplify Origin",
         min_ttl: 2,
         default_ttl: 2,
         max_ttl: 600,
@@ -3341,11 +3360,33 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
     // which headers an application response varies on, whether the deployment cookie and
     // query parameter are in the key, and whether the cookies are at all — while every one of
     // them leaves the span an object is held for to the origin's own cache directives, with a
-    // floor of none and a ceiling of a year.
+    // floor of none and a ceiling of a year. The published listing opens the family with the
+    // cookie-free default, which is where a recorded managed listing reports it.
+    //
+    // Each revised (`-V2`) entry carries the SAME description as the policy it revises: a
+    // description states what kind of content the policy is for, and a revision changes the
+    // cache key rather than the kind of content, so the two generations of one kind read alike
+    // and are told apart by their identifiers.
+    ManagedCachePolicy {
+        id: "a6bad946-36c3-4c33-aa98-362c74a7fb13",
+        name: "Managed-Amplify-DefaultNoCookies",
+        comment: "Default Amplify cache policy without cookies",
+        min_ttl: 0,
+        default_ttl: 0,
+        max_ttl: 31_536_000,
+        gzip: true,
+        brotli: true,
+        header_behavior: "whitelist",
+        headers: &["Accept", "Authorization", "CloudFront-Viewer-Country", "Host"],
+        cookie_behavior: "none",
+        cookies: &[],
+        query_string_behavior: "all",
+        query_strings: &[],
+    },
     ManagedCachePolicy {
         id: "4d1d2f1d-3a71-49ad-9e08-7ea5d843a556",
         name: "Managed-Amplify-Default",
-        comment: "Default policy for an AWS Amplify hosted application",
+        comment: "Default Amplify cache policy",
         min_ttl: 0,
         default_ttl: 0,
         max_ttl: 31_536_000,
@@ -3361,7 +3402,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
     ManagedCachePolicy {
         id: "1b1c9610-973a-4fb9-9932-a6c274840887",
         name: "Managed-Amplify-Default-V2",
-        comment: "Default policy for an AWS Amplify hosted application, revised",
+        comment: "Default Amplify cache policy",
         min_ttl: 0,
         default_ttl: 0,
         max_ttl: 31_536_000,
@@ -3382,27 +3423,9 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         query_strings: &[],
     },
     ManagedCachePolicy {
-        id: "a6bad946-36c3-4c33-aa98-362c74a7fb13",
-        name: "Managed-Amplify-DefaultNoCookies",
-        comment: "Default policy for an AWS Amplify hosted application, without cookies in \
-                  the cache key",
-        min_ttl: 0,
-        default_ttl: 0,
-        max_ttl: 31_536_000,
-        gzip: true,
-        brotli: true,
-        header_behavior: "whitelist",
-        headers: &["Accept", "Authorization", "CloudFront-Viewer-Country", "Host"],
-        cookie_behavior: "none",
-        cookies: &[],
-        query_string_behavior: "all",
-        query_strings: &[],
-    },
-    ManagedCachePolicy {
         id: "17322e93-4707-445a-93bc-6c8c16621822",
         name: "Managed-Amplify-DefaultNoCookies-V2",
-        comment: "Default policy for an AWS Amplify hosted application, without cookies in \
-                  the cache key, revised",
+        comment: "Default Amplify cache policy without cookies",
         min_ttl: 0,
         default_ttl: 0,
         max_ttl: 31_536_000,
@@ -3425,8 +3448,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
     ManagedCachePolicy {
         id: "1c6db51a-a33f-469a-8245-dae26771f530",
         name: "Managed-Amplify-ImageOptimization",
-        comment: "Policy for the image optimization route of an AWS Amplify hosted \
-                  application",
+        comment: "Amplify cache policy for image optimization",
         min_ttl: 0,
         default_ttl: 0,
         max_ttl: 31_536_000,
@@ -3442,8 +3464,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
     ManagedCachePolicy {
         id: "766eb028-1aff-4eb2-a5a4-2674e1538f26",
         name: "Managed-Amplify-ImageOptimization-V2",
-        comment: "Policy for the image optimization route of an AWS Amplify hosted \
-                  application, revised",
+        comment: "Amplify cache policy for image optimization",
         min_ttl: 0,
         default_ttl: 0,
         max_ttl: 31_536_000,
@@ -3466,7 +3487,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
     ManagedCachePolicy {
         id: "7e5fad67-ee98-4ad0-b05a-394999eefc1a",
         name: "Managed-Amplify-StaticContent",
-        comment: "Policy for the static content of an AWS Amplify hosted application",
+        comment: "Amplify cache policy for static content",
         min_ttl: 0,
         default_ttl: 0,
         max_ttl: 31_536_000,
@@ -3482,7 +3503,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
     ManagedCachePolicy {
         id: "4c02794c-7c81-4ba1-8b5d-e05fb0f95ed8",
         name: "Managed-Amplify-StaticContent-V2",
-        comment: "Policy for the static content of an AWS Amplify hosted application, revised",
+        comment: "Amplify cache policy for static content",
         min_ttl: 0,
         default_ttl: 0,
         max_ttl: 31_536_000,
@@ -3730,6 +3751,23 @@ pub const MANAGED_ORIGIN_REQUEST_POLICIES: &[ManagedOriginRequestPolicy] = &[
         query_strings: &[],
     },
     ManagedOriginRequestPolicy {
+        id: "775133bc-15f2-49f9-abea-afb2e0bf67d2",
+        name: "Managed-Elemental-MediaTailor-PersonalizedManifests",
+        comment: "Policy for Elemental MediaTailor Origin",
+        header_behavior: "whitelist",
+        headers: &[
+            "origin",
+            "access-control-request-headers",
+            "access-control-request-method",
+            "user-agent",
+            "x-forwarded-for",
+        ],
+        cookie_behavior: "none",
+        cookies: &[],
+        query_string_behavior: "all",
+        query_strings: &[],
+    },
+    ManagedOriginRequestPolicy {
         id: "33f36d7e-f396-46d9-90e0-52428a34d9dc",
         name: "Managed-AllViewerAndCloudFrontHeaders-2022-06",
         comment: "Policy to forward all parameters in viewer requests and all CloudFront \
@@ -3759,24 +3797,6 @@ pub const MANAGED_ORIGIN_REQUEST_POLICIES: &[ManagedOriginRequestPolicy] = &[
             "cloudfront-viewer-tls",
         ],
         cookie_behavior: "all",
-        cookies: &[],
-        query_string_behavior: "all",
-        query_strings: &[],
-    },
-    ManagedOriginRequestPolicy {
-        id: "775133bc-15f2-49f9-abea-afb2e0bf67d2",
-        name: "Managed-Elemental-MediaTailor-PersonalizedManifests",
-        comment: "Policy for an AWS Elemental MediaTailor origin serving personalized \
-                  manifests",
-        header_behavior: "whitelist",
-        headers: &[
-            "origin",
-            "access-control-request-headers",
-            "access-control-request-method",
-            "user-agent",
-            "x-forwarded-for",
-        ],
-        cookie_behavior: "none",
         cookies: &[],
         query_string_behavior: "all",
         query_strings: &[],
@@ -4003,10 +4023,16 @@ pub fn managed_security_headers_config() -> crate::ops::types::ResponseHeadersPo
         content_type_options: Some(crate::ops::types::ResponseHeadersPolicyContentTypeOptions {
             r#override: true,
         }),
+        // The published policy states a `max-age` and NOTHING else: neither
+        // `IncludeSubdomains` nor `Preload`, so the header the edge puts on an answer served
+        // under it is `max-age=<a year>` on its own. Recorded behaviour, as the model states
+        // no values for a published policy — and the stronger commitment a subdomain
+        // directive makes is one the account states in a policy of its own rather than one
+        // the managed policy makes for it.
         strict_transport_security: Some(
             crate::ops::types::ResponseHeadersPolicyStrictTransportSecurity {
                 r#override: false,
-                include_subdomains: Some(true),
+                include_subdomains: Some(false),
                 preload: Some(false),
                 access_control_max_age_sec: MANAGED_STRICT_TRANSPORT_SECURITY_MAX_AGE_SECONDS,
             },

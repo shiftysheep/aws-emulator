@@ -516,7 +516,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         sessions.register_session(participant_token, session);
 
-        answer(&record, &mut sessions, wanted, chat_socket.as_deref(), now)
+        let answered = answer(&record, &mut sessions, wanted, chat_socket.as_deref(), now);
+        drop(sessions);
+        drop(store);
+
+        // "Initiates a flow to start a new chat contact": like every other start that names
+        // the flow to run, the contact is then RUN through that flow
+        // ([`crate::state::run_contact_flow`]), so what the flow sets on the contact is what a
+        // later read of it reports. The run proceeds on its own, because this call answers
+        // with the contact it started rather than with the flow's outcome.
+        crate::state::start_contact_flow_run(&self.engine, ctx, &input.instance_id, &contact_id);
+
+        answered
     }
 }
 

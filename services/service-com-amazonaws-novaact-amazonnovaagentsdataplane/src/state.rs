@@ -506,6 +506,11 @@ pub struct WorkflowRun {
     pub definition_name: String,
     pub arn: String,
     pub status: WorkflowRunStatus,
+    /// When `DeleteWorkflowRun` set `status` to `DELETING`, the instant the removal of this
+    /// run becomes due. `None` for a run nothing has asked to delete — including one its
+    /// DEFINITION's delete marked `DELETING`, whose removal is that definition's own
+    /// ([`ComAmazonawsNovaactAmazonnovaagentsdataplaneState::complete_due_deletions`]).
+    pub deletion_due_at: Option<SystemTime>,
     pub started_at: SystemTime,
     pub ended_at: Option<SystemTime>,
     pub model_id: String,
@@ -692,7 +697,8 @@ impl ComAmazonawsNovaactAmazonnovaagentsdataplaneState {
     /// owed at `now` whether or not anybody called, so a reporting operation running it
     /// changes nothing a later caller could not already have observed. Removing a
     /// definition releases everything stored under it, counters included, so the store
-    /// shrinks again rather than only ever growing.
+    /// shrinks again rather than only ever growing; removing a RUN releases the sessions
+    /// and acts under that run the same way.
     pub fn complete_due_deletions(&mut self, now: SystemTime) {
         let due: Vec<String> = self
             .workflow_definitions
@@ -714,6 +720,34 @@ impl ComAmazonawsNovaactAmazonnovaagentsdataplaneState {
             }
             self.stored_runs = self.stored_runs.saturating_sub(definition.runs.len());
         }
+
+        // The runs whose OWN removal is due, under the definitions still held: a run its
+        // own delete put on the way out goes away with everything stored under it, which is
+        // the clean-up that delete started.
+        let mut released_sessions = 0usize;
+        let mut released_acts = 0usize;
+        let mut released_runs = 0usize;
+        for definition in self.workflow_definitions.values_mut() {
+            let due: Vec<String> = definition
+                .runs
+                .iter()
+                .filter(|(_, run)| run.deletion_due_at.is_some_and(|instant| instant <= now))
+                .map(|(run_id, _)| run_id.clone())
+                .collect();
+            for run_id in due {
+                let Some(run) = definition.runs.remove(&run_id) else {
+                    continue;
+                };
+                for session in run.sessions.values() {
+                    released_acts += session.acts.len();
+                }
+                released_sessions += run.sessions.len();
+                released_runs += 1;
+            }
+        }
+        self.stored_acts = self.stored_acts.saturating_sub(released_acts);
+        self.stored_sessions = self.stored_sessions.saturating_sub(released_sessions);
+        self.stored_runs = self.stored_runs.saturating_sub(released_runs);
     }
 
     /// Runs held across every definition.

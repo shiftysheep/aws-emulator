@@ -429,6 +429,22 @@ impl StepCatalogAccess {
         self.first_refusal(changing(&self.region, change))
     }
 
+    /// The refusal WRITING the catalog entry `table` under the Glue action `action` answers, or
+    /// `None` when nothing in the role's permissions denies it.
+    ///
+    /// The pairs are the ones the metastore client performs for such a write, in the order it
+    /// performs them: it resolves the database and the entry first and then writes it
+    /// ([`resolving`]), exactly as every other write of this metastore is decided
+    /// ([`changing`]). What a VIEW definition of a session writes is decided through this
+    /// ([`super::spark_catalog_views`]), so one reading of the role's permissions serves every
+    /// metastore write.
+    #[must_use]
+    pub fn entry_write_refusal(&self, action: &str, table: &TableReference) -> Option<StepFailure> {
+        let mut asked = resolving(&self.region, table);
+        push(&mut asked, action, table_arns(&self.region, table));
+        self.first_refusal(asked)
+    }
+
     /// The first pair of `asked` the role's permissions deny, as the metastore client's own
     /// error.
     fn first_refusal(&self, asked: Vec<(String, String)>) -> Option<StepFailure> {

@@ -126,6 +126,11 @@ pub struct ServiceRecord {
     /// carries IS the existing service's value, whether a request named it or the create's own
     /// default resolved it.
     pub availability_zone_rebalancing: String,
+    /// Who manages this service (`Service$resourceManagementType`): the CUSTOMER for a
+    /// service a client created through `CreateService`, and Amazon ECS for the one an
+    /// Express service is served by ([`RESOURCE_MANAGEMENT_ECS`]), which ECS creates and
+    /// manages on the client's behalf.
+    pub resource_management_type: String,
     pub tags: Vec<Tag>,
     /// `Service$createdBy`: "The principal that created the service" — the authenticated
     /// caller of the request that created it, resolved by [`caller_identity_arn`].
@@ -429,14 +434,20 @@ impl ServiceRecord {
         self.status == SERVICE_ACTIVE
     }
 
-    /// Who manages this service (`Service$resourceManagementType`). Every service this
-    /// slice holds came from `CreateService`, so it is the customer's
-    /// ([`RESOURCE_MANAGEMENT_CUSTOMER`]); an ECS-managed Express service comes from
-    /// `CreateExpressGatewayService`, which is not part of this slice. Read by both the
+    /// Who manages this service (`Service$resourceManagementType`): the value the call that
+    /// created it stored — `CreateService` the customer's ([`RESOURCE_MANAGEMENT_CUSTOMER`]),
+    /// and `CreateExpressGatewayService` Amazon ECS's ([`RESOURCE_MANAGEMENT_ECS`]), since an
+    /// Express service is one ECS creates and manages for the client. Read by both the
     /// projection and the `ListServices` `resourceManagementType` filter, so the value
     /// reported and the value filtered on cannot drift.
-    pub fn resource_management_type(&self) -> &'static str {
-        RESOURCE_MANAGEMENT_CUSTOMER
+    pub fn resource_management_type(&self) -> &str {
+        &self.resource_management_type
+    }
+
+    /// Whether AMAZON ECS manages this service rather than the customer: the service an
+    /// Express service is served by, which the Express operations own end to end.
+    pub fn is_ecs_managed(&self) -> bool {
+        self.resource_management_type == RESOURCE_MANAGEMENT_ECS
     }
 
     /// Whether this service's tasks run on Fargate — the launch type the request named, or
@@ -1212,6 +1223,34 @@ impl From<ServiceFields> for TaskSetFields {
     }
 }
 
+/// The `TaskSet` the answers that project a task set as part of the SERVICE's own record
+/// report: the projection every task-set surface builds, with the service named by the
+/// service's OWN ARN ([`service_arn`]) rather than the cluster-less form a caller-created
+/// record stores ([`unqualified_service_arn`]).
+///
+/// `CreateTaskSet` and `DescribeServices`' projection of a service's task sets are those
+/// answers; the answers that report a task set as the record the store holds — the reads that
+/// report it APART from its service, and the promotion `UpdateServicePrimaryTaskSet` makes —
+/// carry the stored form. Applied in one function, so the two cannot drift apart.
+pub fn task_set_named_by_its_service(mut view: TaskSet, service_arn: &str) -> TaskSet {
+    name_task_set_by_its_service(&mut view, service_arn);
+    view
+}
+
+/// The same, for the task sets reported INSIDE a `Service`: each of them names that service
+/// by the ARN the SERVICE carries ([`task_set_named_by_its_service`]).
+pub fn described_service_task_sets(mut view: Service, service_arn: &str) -> Service {
+    for task_set in view.task_sets.iter_mut().flatten() {
+        name_task_set_by_its_service(task_set, service_arn);
+    }
+    view
+}
+
+/// The one WRITE both of those make, in place: the member they name the service by.
+fn name_task_set_by_its_service(view: &mut TaskSet, service_arn: &str) {
+    view.service_arn = Some(service_arn.to_string());
+}
+
 /// A set of tasks of ONE service, as `CreateTaskSet` created it.
 ///
 /// The record holds the task set's CONFIGURATION only. `computedDesiredCount` is derived
@@ -1227,8 +1266,8 @@ pub struct TaskSetRecord {
     pub cluster_name: String,
     pub cluster_arn: String,
     pub service_name: String,
-    /// `TaskSet$serviceArn`, as the task set stores it ([`task_set_service_arn`] for one a
-    /// caller created, the service's own ARN for one Amazon ECS minted).
+    /// `TaskSet$serviceArn`, as the task set stores it ([`unqualified_service_arn`] for one
+    /// a caller created, the service's own ARN for one Amazon ECS minted).
     pub service_arn: String,
     pub external_id: Option<String>,
     pub status: String,
@@ -1411,6 +1450,17 @@ pub const EXPRESS_GATEWAY_ACTIVE: &str = "ACTIVE";
 /// tasks stop, the service and infrastructure are permanently removed."
 pub const EXPRESS_GATEWAY_DRAINING: &str = "DRAINING";
 
+/// `ExpressGatewayServiceStatusCode` of an Express service whose drain has run its course —
+/// the terminal status of the `DeleteExpressGatewayService` doc's "After all tasks stop, the
+/// service and infrastructure are permanently removed".
+///
+/// The RECORD is kept, exactly as the record of a service deleted through `DeleteService` is
+/// ("Services in the DRAINING or INACTIVE status can still be viewed with the DescribeServices
+/// API operation"), so a client that waits for the delete to finish reads the terminal status
+/// rather than an identifier that resolves to nothing. The name it held is free again from that
+/// instant.
+pub const EXPRESS_GATEWAY_INACTIVE: &str = "INACTIVE";
+
 /// The CPU units an Express service's task takes when the request names none —
 /// `CreateExpressGatewayService$cpu`: "The default value for an Express service is 256
 /// (.25 vCPU)."
@@ -1440,6 +1490,12 @@ pub const DEFAULT_EXPRESS_CONTAINER_PORT: i32 = 80;
 /// `CreateExpressGatewayService$scalingTarget`: "If not specified, the default target
 /// value for an Express service is 60."
 pub const DEFAULT_EXPRESS_SCALING_TARGET_VALUE: i32 = 60;
+
+/// The metric the auto-scaling of an Express service tracks when the request names none —
+/// `ExpressGatewayScalingTarget$autoScalingMetric`: "The default metric used for an Express
+/// service is CPUUtilization", which `ExpressGatewayServiceScalingMetric` publishes as the
+/// AVERAGE of that utilization across the service's tasks.
+pub const DEFAULT_EXPRESS_SCALING_METRIC: &str = "AVERAGE_CPU";
 
 /// The refusal for a `healthCheckPath` that is not a path —
 /// `CreateExpressGatewayService$healthCheckPath`: "The health check path must start with
@@ -1472,6 +1528,23 @@ pub const EXPRESS_TASK_DEFINITION_EXCLUSIVE_MEMBERS: [&str; 6] = [
     "memory",
     "cpuArchitecture",
 ];
+
+/// The refusal a request naming `taskDefinitionArn` beside any of those members earns:
+/// every member of the set, in that order, as the sentence AWS answers the condition with.
+///
+/// Built from [`EXPRESS_TASK_DEFINITION_EXCLUSIVE_MEMBERS`] so the members named here and
+/// the members the rule is read from are one list; the prose around them is fixed text and
+/// carries nothing from the request. RECORDED wording.
+pub fn express_task_definition_exclusive_message() -> String {
+    let members = EXPRESS_TASK_DEFINITION_EXCLUSIVE_MEMBERS;
+    let (last, leading) = members
+        .split_last()
+        .expect("the exclusive-member list is not empty");
+    format!(
+        "{}, and {last} cannot be specified when taskDefinitionArn is provided.",
+        leading.join(", ")
+    )
+}
 
 /// The configuration members a `CreateExpressGatewayService` or
 /// `UpdateExpressGatewayService` request carries, as the two operations share them.
@@ -1513,19 +1586,21 @@ impl ExpressGatewayConfigurationRequest {
     }
 
     /// The refusal for a request that names `taskDefinitionArn` beside a member the task
-    /// definition itself carries, naming the ones it did: "If you provide a task
-    /// definition ARN, you cannot also specify primaryContainer, executionRoleArn,
-    /// taskRoleArn, cpu, memory, or cpuArchitecture."
+    /// definition itself carries: "If you provide a task definition ARN, you cannot also
+    /// specify primaryContainer, executionRoleArn, taskRoleArn, cpu, memory, or
+    /// cpuArchitecture."
+    ///
+    /// ONE fixed sentence naming EVERY member of the exclusive set
+    /// ([`EXPRESS_TASK_DEFINITION_EXCLUSIVE_MEMBERS`]) rather than only the ones this
+    /// request named: the rule is about the set as a whole, and a client reading the
+    /// refusal has to learn which other members it may not pair with
+    /// `taskDefinitionArn`. RECORDED wording.
     pub fn task_definition_conflict(&self) -> Option<String> {
         self.task_definition_arn.as_ref()?;
-        let named = self.named_exclusive_members();
-        if named.is_empty() {
+        if self.named_exclusive_members().is_empty() {
             return None;
         }
-        Some(format!(
-            "taskDefinitionArn can not be specified with {}",
-            named.join(", ")
-        ))
+        Some(express_task_definition_exclusive_message())
     }
 
     /// The configuration of the revision this request produces, given the configuration
@@ -1562,10 +1637,17 @@ impl ExpressGatewayConfigurationRequest {
 
         // The request's own `taskDefinitionArn` puts the revision on a caller-managed
         // task definition; naming any container member moves it OFF one, and naming
-        // neither keeps whichever the service already ran.
+        // neither keeps whichever the service already ran — which is a caller-managed
+        // revision exactly where the configuration it runs now describes no container of
+        // its own, since a container-rendered configuration carries the task definition
+        // AMAZON ECS registered for that container
+        // ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::express_configuration`])
+        // and each update of one registers the next revision for the container it renders.
         let task_definition_arn = match (&self.task_definition_arn, self.named_exclusive_members()) {
             (Some(arn), _) => Some(arn.clone()),
-            (None, named) if named.is_empty() => kept(|held| held.task_definition_arn.clone()),
+            (None, named) if named.is_empty() => current
+                .filter(|held| held.primary_container.is_none())
+                .and_then(|held| held.task_definition_arn.clone()),
             (None, _) => None,
         };
         if let Some(task_definition_arn) = task_definition_arn {
@@ -1616,9 +1698,11 @@ impl ExpressGatewayConfigurationRequest {
                 current.and_then(|held| held.primary_container.as_ref()),
             ),
             scaling_target: Some(scaling_target),
-            // `ingressPaths` is "the entry point into this service revision": nothing here
-            // provisions the Application Load Balancer that would answer at one, so the
-            // revision reports no entry point rather than an endpoint no client can reach.
+            // `ingressPaths` is "the entry point into this service revision", which is the
+            // address the SERVICE's own managed load balancer answers at: it is held on the
+            // service record and projected onto every configuration it reports
+            // ([`ExpressGatewayServiceRecord::ingress_paths`]), so a configuration carries
+            // none of its own.
             ingress_paths: None,
             created_at: Some(created_at),
         }
@@ -1638,13 +1722,18 @@ pub fn express_primary_container(
 }
 
 /// The auto-scaling configuration a revision runs: the one the request named, else the
-/// one the service already ran, with the target value defaulted
-/// ([`DEFAULT_EXPRESS_SCALING_TARGET_VALUE`]).
+/// one the service already ran, with the metric and the target value defaulted
+/// ([`DEFAULT_EXPRESS_SCALING_METRIC`], [`DEFAULT_EXPRESS_SCALING_TARGET_VALUE`]).
 pub fn express_scaling_target(
     requested: Option<&ExpressGatewayScalingTarget>,
     current: Option<&ExpressGatewayScalingTarget>,
 ) -> ExpressGatewayScalingTarget {
     let mut target = requested.or(current).cloned().unwrap_or_default();
+    target.auto_scaling_metric = Some(
+        target
+            .auto_scaling_metric
+            .unwrap_or_else(|| DEFAULT_EXPRESS_SCALING_METRIC.to_string()),
+    );
     target.auto_scaling_target_value = Some(
         target
             .auto_scaling_target_value
@@ -1702,6 +1791,15 @@ pub struct ExpressGatewayServiceRecord {
     /// deployment holds the one it is replacing beside the one it rolls out until the
     /// rollout is due.
     pub configurations: Vec<ExpressGatewayServiceConfiguration>,
+    /// The ENTRY POINTS this service is published at, as its managed load balancer was
+    /// provisioned with them — the access type each is reachable at and the endpoint itself
+    /// ([`express_service_endpoint`]).
+    ///
+    /// Held on the SERVICE and reported on every one of its configurations
+    /// (`ExpressGatewayServiceConfiguration$ingressPaths`, "the entry point into this service
+    /// revision"): the load balancer is the service's, so every revision of it is reached at
+    /// the same address and two reads of two configurations cannot publish two.
+    pub ingress_paths: Vec<IngressPathSummary>,
     pub current_deployment: String,
     pub tags: Vec<Tag>,
     pub created_at: DateTime,
@@ -1724,6 +1822,23 @@ impl ExpressGatewayServiceRecord {
     /// The configuration this service is rolling out — the newest one.
     pub fn target_configuration(&self) -> Option<&ExpressGatewayServiceConfiguration> {
         self.configurations.first()
+    }
+
+    /// The ACTIVE configurations this service reports, each carrying the entry points the
+    /// service is published at.
+    ///
+    /// `ExpressGatewayServiceConfiguration$ingressPaths` is "the entry point into this service
+    /// revision", and the revisions of one Express service are all reached through the one load
+    /// balancer it was stood up with ([`Self::ingress_paths`]) — so the list is projected onto
+    /// each configuration here rather than copied onto each of them as it is stored.
+    fn active_configurations(&self) -> Vec<ExpressGatewayServiceConfiguration> {
+        self.configurations
+            .iter()
+            .map(|configuration| ExpressGatewayServiceConfiguration {
+                ingress_paths: Some(self.ingress_paths.clone()),
+                ..configuration.clone()
+            })
+            .collect()
     }
 
     /// Whether this service is still in a status a call may change it from.
@@ -1754,7 +1869,7 @@ impl ExpressGatewayServiceRecord {
             infrastructure_role_arn: Some(self.infrastructure_role_arn.clone()),
             status: Some(self.status()),
             current_deployment: Some(self.current_deployment.clone()),
-            active_configurations: Some(self.configurations.clone()),
+            active_configurations: Some(self.active_configurations()),
             tags: include_tags.then(|| self.tags.clone()),
             created_at: Some(self.created_at),
             updated_at: Some(self.updated_at),
@@ -1769,7 +1884,7 @@ impl ExpressGatewayServiceRecord {
             cluster: Some(self.cluster_arn.clone()),
             service_name: Some(self.name.clone()),
             status: Some(self.status()),
-            target_configuration: self.target_configuration().cloned(),
+            target_configuration: self.active_configurations().into_iter().next(),
             created_at: Some(self.created_at),
             updated_at: Some(self.updated_at),
         }

@@ -34,17 +34,14 @@ use crate::billing_views::{
     call, emulator_with_engine, error_code, plant_source_views, ACCOUNT_ID, PRIMARY_ARN,
 };
 
-/// The `message` either read refuses a token it cannot read back at all with.
-const PAGE_TOKEN_REFUSAL: &str = "nextToken is not a token this service issued";
+/// The `message` either read refuses a token it cannot read back at all with:
+/// the crate's own constant, carried by the envelope and by the `fieldList`
+/// entry naming `nextToken` alike.
+const PAGE_TOKEN_REFUSAL: &str =
+    service_com_amazonaws_billing_awsbilling::state::PAGE_TOKEN_REFUSAL;
 
-/// The `fieldList` entry that refusal names `nextToken` with.
-const PAGE_TOKEN_FIELD_REFUSAL: &str = "The pagination token is not valid.";
-
-/// The `ValidationExceptionReason` for input the service cannot read back.
-const CANNOT_PARSE: &str = "cannotParse";
-
-/// The `ValidationExceptionReason` for a member whose value the service read
-/// back and then refused — a token of another sequence.
+/// The `ValidationExceptionReason` a refusal that names the offending request
+/// member carries, which every refusal of a `nextToken` states.
 const FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
 
 /// Two further billing views of the caller's account, one sorting below the
@@ -311,9 +308,9 @@ async fn neither_read_takes_back_the_other_reads_token() {
 
     let expected = json!({
         "message": PAGE_TOKEN_REFUSAL,
-        "reason": CANNOT_PARSE,
+        "reason": FIELD_VALIDATION_FAILED,
         "field": "nextToken",
-        "why": PAGE_TOKEN_FIELD_REFUSAL,
+        "why": PAGE_TOKEN_REFUSAL,
     });
     for (case, refusal) in &refusals {
         assert_eq!(

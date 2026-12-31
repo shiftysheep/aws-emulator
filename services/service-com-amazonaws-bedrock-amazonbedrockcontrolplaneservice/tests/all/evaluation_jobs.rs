@@ -34,14 +34,13 @@
 //! 8. **More than `MAX_TAGS_PER_RESOURCE` tags is refused** with 400 `ValidationException`,
 //!    and nothing is stored.
 //! 9. **`StopEvaluationJob` stops a running job**: it answers the modelled 200 with a body
-//!    carrying no members, and the stored job is reported `Stopping` from that call onwards
+//!    carrying no members, and the stored job is reported `Stopped` from that call onwards
 //!    — over jobs differing in evaluation configuration, inference configuration, region
 //!    and name length.
-//! 10. **The `Stopping` status is owed its move to `Stopped` by the CLOCK**: once
-//!     `EVALUATION_JOB_STOPPED_AFTER` has passed the next read reports `Stopped`, stamped
-//!     at the instant the move was owed, while a job nobody stopped is still `InProgress`
-//!     after that same span.
-//! 11. **A job that is not running cannot be stopped**, so a stop of a stopping or stopped
+//! 10. **The stop itself settles the job**: the call that accepts it leaves the job in the
+//!     terminal `Stopped` status, stamped at the instant of that call, while a job nobody
+//!     stopped is still `InProgress`.
+//! 11. **A job that is not running cannot be stopped**, so a stop of a stopped
 //!     job is refused with 400 `ValidationException` (the refusal the corpus records for a
 //!     stop of a job that is already stopped), and a stop of an identifier no stored job
 //!     answers to with 404 `ResourceNotFoundException`.
@@ -97,15 +96,8 @@ const TASK_TYPES: &[&str] = &["Summarization", "QuestionAndAnswer", "Custom"];
 /// (`smithy_query(query="shape",shape="EvaluationJobStatus")`); an accepted job runs.
 const IN_PROGRESS: &str = "InProgress";
 
-/// The two further `EvaluationJobStatus` values of that same list a stop walks a job
-/// through: the non-terminal one `StopEvaluationJob` moves it to, and the terminal one the
-/// clock owes it.
-const STOPPING: &str = "Stopping";
+/// The further `EvaluationJobStatus` value of that same list a stop settles a job in.
 const STOPPED: &str = "Stopped";
-
-/// How long after a stop the job's move to [`STOPPED`] is owed, as the handler holds it.
-const STOP_SPAN: std::time::Duration =
-    service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::EVALUATION_JOB_STOPPED_AFTER;
 
 /// `EvaluationJobType` is `[Human, Automated]`
 /// (`smithy_query(query="shape",shape="EvaluationJobType")`).
@@ -462,7 +454,6 @@ async fn a_created_evaluation_job_round_trips_through_a_read() {
             "jobDescription",
             "roleArn",
             "customerEncryptionKeyId",
-            "applicationType",
             "evaluationConfig",
             "inferenceConfig",
             "outputDataConfig",
@@ -474,6 +465,32 @@ async fn a_created_evaluation_job_round_trips_through_a_read() {
                 got.get(member)
             );
         }
+        // `applicationType` is what the job EVALUATES rather than only what the request
+        // repeated: a create that states it is answered with it, and one that states none is
+        // answered with the type its own `inferenceConfig` says it is — a job evaluating
+        // models is a model evaluation and one evaluating knowledge bases a knowledge-base
+        // evaluation ("specifies whether the evaluation job is for evaluating a model or
+        // evaluating a knowledge base").
+        let stated = sent(&body, "applicationType");
+        let expected_application_type = if stated.is_null() {
+            json!(if body
+                .get("inferenceConfig")
+                .and_then(|config| config.get("ragConfigs"))
+                .is_some()
+            {
+                "RagEvaluation"
+            } else {
+                "ModelEvaluation"
+            })
+        } else {
+            stated
+        };
+        assert_eq!(
+            got.get("applicationType"),
+            expected_application_type,
+            "case {case:?}: applicationType must report what the job evaluates, got {:?}",
+            got.get("applicationType")
+        );
         // 2. `jobType` is the `EvaluationConfig` variant the request carried.
         assert_eq!(
             got.get("jobType"),
@@ -1233,8 +1250,8 @@ async fn a_stop_moves_a_running_evaluation_job_to_stopping() {
             stopped.body
         );
 
-        // The stop is what moves the job, and the move is PERSISTED: the read reports the
-        // transient status the real service reports while the stop winds the job down.
+        // The stop is what moves the job, and the move is PERSISTED: the wind-down is
+        // performed by the call that accepts it, so the read reports the terminal status.
         let stopping = get_in_region(&emu, region, &job_arn).await;
         assert_eq!(
             stopping.status, 200,
@@ -1243,8 +1260,8 @@ async fn a_stop_moves_a_running_evaluation_job_to_stopping() {
         );
         assert_eq!(
             stopping.get("status"),
-            json!(STOPPING),
-            "case {case:?}: a stop moves a running job to {STOPPING}, got {:?}",
+            json!(STOPPED),
+            "case {case:?}: a stop settles a running job in {STOPPED}, got {:?}",
             stopping.get("status")
         );
         assert_eq!(
@@ -1288,27 +1305,26 @@ async fn a_stop_moves_a_running_evaluation_job_to_stopping() {
             "case {case:?}: the refusal names the job the stop addressed, got {:?}",
             again.get("message")
         );
-        // The refusal stored nothing: the job is the one the first stop moved, which the
-        // clock may since have carried to its terminal status.
+        // The refusal stored nothing: the job is the one the first stop settled.
         let after = get_in_region(&emu, region, &job_arn).await;
         let status = after.text("status");
         assert!(
-            status == STOPPING || status == STOPPED,
-            "case {case:?}: a refused stop leaves the stopping job as it was, got {status:?}"
+            status == STOPPED,
+            "case {case:?}: a refused stop leaves the stopped job as it was, got {status:?}"
         );
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// 10. The Stopping status settles to Stopped on the clock.
+// 10. The stop itself settles the job in the terminal status.
 // ---------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_stopping_status_settles_to_stopped_on_the_clock() {
+async fn the_stop_settles_the_job_in_the_terminal_status() {
     let emu = emulator();
 
     // Two jobs created the same way: one is stopped, the other is not, so the move below is
-    // attributable to the STOP and not to the span passing.
+    // attributable to the STOP and not to time passing.
     let mut arns: Vec<String> = Vec::new();
     for name in ["settling-stop", "never-stopped"] {
         let created = create(
@@ -1339,40 +1355,28 @@ async fn the_stopping_status_settles_to_stopped_on_the_clock() {
     );
     let stopped_at = get(&emu, &stopped_arn).await.instant("lastModifiedTime");
 
-    // Straight after the stop the caller observes the transient status: the span is not
-    // zero.
-    assert_eq!(
-        get(&emu, &stopped_arn).await.get("status"),
-        json!(STOPPING),
-        "case straight after the stop: the job is {STOPPING}, got {:?}",
-        get(&emu, &stopped_arn).await.body
-    );
-
-    // The move is owed by the CLOCK: once the span has passed the next call that touches
-    // the record reports it stopped, stamped at the instant the move was owed.
-    tokio::time::sleep(STOP_SPAN + std::time::Duration::from_millis(150)).await;
+    // The wind-down is performed by the call that accepted it, so the very next read reports
+    // the terminal status, stamped at the instant of that call.
     let settled = get(&emu, &stopped_arn).await;
     assert_eq!(
         settled.get("status"),
         json!(STOPPED),
-        "case after the stop span: the job is {STOPPED} once the span has passed, got {:?}",
+        "case straight after the stop: the job is {STOPPED}, got {:?}",
         settled.get("status")
     );
     let modified = settled.instant("lastModifiedTime");
     assert!(
-        modified >= stopped_at + STOP_SPAN.as_secs_f64() - 0.001,
-        "case after the stop span: the move must be stamped at the instant it was owed \
-         ({} after the stop at {stopped_at}), got {modified}",
-        STOP_SPAN.as_secs_f64()
+        (modified - stopped_at).abs() < 0.001,
+        "case straight after the stop: the move is stamped at the stop itself ({stopped_at}), \
+         got {modified}"
     );
 
-    // The job nobody stopped is still running after that same span, so the clock owes a
-    // transition only to a job a caller stopped.
+    // The job nobody stopped is still running, so only a job a caller stopped is moved.
     let untouched = get(&emu, &running_arn).await;
     assert_eq!(
         untouched.get("status"),
         json!(IN_PROGRESS),
-        "case the job nobody stopped: it is still {IN_PROGRESS} after the span, got {:?}",
+        "case the job nobody stopped: it is still {IN_PROGRESS}, got {:?}",
         untouched.get("status")
     );
 
@@ -1490,7 +1494,7 @@ async fn a_stop_of_an_identifier_no_stored_job_answers_to_is_refused() {
     );
     assert_eq!(
         get(&emu, &job_arn).await.get("status"),
-        json!(STOPPING),
-        "the stored job must be {STOPPING} once that stop was accepted"
+        json!(STOPPED),
+        "the stored job must be {STOPPED} once that stop was accepted"
     );
 }

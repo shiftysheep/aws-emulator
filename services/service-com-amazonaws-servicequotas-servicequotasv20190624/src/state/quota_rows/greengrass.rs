@@ -24,6 +24,16 @@ use super::*;
 /// of this code states for them.
 pub(in crate::state) fn greengrass_quotas() -> Vec<QuotaRow> {
     vec![
+        // The ARTIFACT plane of a component: how much the artifacts of one component may
+        // take together, published in the Gigabytes the recorded listing states for it
+        // rather than counted. Its published sentence is not among the data available here,
+        // and this service words each row's sentence around its own plane rather than from
+        // one class template, so the row publishes none rather than text authored in this
+        // catalog.
+        quota("Total component artifact size", 2.0)
+            .code("L-1F85CE8B")
+            .unit("Gigabytes")
+            .fixed(),
         // The COMPONENT plane of the account: a count of the Greengrass V2 components the
         // service holds, with the sentence the recorded listing states for it.
         quota("Components", 5000.0)
@@ -44,6 +54,14 @@ pub(in crate::state) fn greengrass_quotas() -> Vec<QuotaRow> {
             .code("L-56EE2BF6")
             .fixed()
             .describe("The maximum number of resources per Greengrass V1 group."),
+        // The component-VERSION creation rate: a rate, so it carries the one second its own
+        // name counts the requests in, which is the member that makes it a rate rather than a
+        // count. Its published sentence is not among the data available here, so the row
+        // publishes none.
+        quota("Rate of CreateComponentVersion requests", 5.0)
+            .code("L-7B8C20A0")
+            .fixed()
+            .period(1, "SECOND"),
         quota("Resources per Lambda function (V1)", 20.0)
             .code("L-966A9851")
             .fixed()
@@ -76,5 +94,11 @@ pub(in crate::state) fn greengrass_quotas() -> Vec<QuotaRow> {
              support. The deployment document includes the component configurations, \
              deployment configurations, and payload overhead.",
         ),
+        // The VERSION plane of one component: how many versions of it the service holds.
+        // Its published sentence is not among the data available here, so the row publishes
+        // none.
+        quota("Versions per component", 5000.0)
+            .code("L-FC3754BD")
+            .fixed(),
     ]
 }

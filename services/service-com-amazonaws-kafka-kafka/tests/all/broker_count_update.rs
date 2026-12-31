@@ -28,6 +28,7 @@
 //! and the state the cluster is in.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
@@ -36,7 +37,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    pct, poll_until_active, poll_until_deleted, sleep_past_activation, ClusterRequest, Emulator,
+    hold_until, pct, poll_until_active, poll_until_deleted, sleep_past_activation, ClusterRequest,
+    Emulator, Owed, HELD_WINDOW,
     Reply, ACCOUNT, REGION,
 };
 
@@ -249,7 +251,9 @@ async fn an_accepted_update_lands_the_broker_nodes_once_the_clock_owes_it() {
 
         // The cluster is PARKED while the operation it filed runs: the caller's
         // first read reports it UPDATING under that operation, still holding the
-        // nodes it has.
+        // nodes it has. The transition the accepted update left owed is HELD, so
+        // every read below is taken inside that phase however fast the host runs.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), HELD_WINDOW);
         let rolling = emulator.describe(&arn).await;
         assert_eq!(
             rolling.at("/clusterInfo/state").as_str(),
@@ -350,6 +354,7 @@ async fn an_accepted_update_lands_the_broker_nodes_once_the_clock_owes_it() {
         );
 
         // And the CLOCK lands it.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), std::time::Duration::ZERO);
         poll_until_active(&emulator, &arn, case).await;
         let after = emulator.describe(&arn).await;
 
@@ -776,9 +781,11 @@ async fn a_current_version_other_than_the_clusters_is_refused() {
 async fn an_update_is_refused_unless_the_cluster_is_active() {
     let emulator = Emulator::new();
 
-    // CREATING: the cluster has not finished provisioning.
+    // CREATING: the cluster has not finished provisioning. The phase is held open
+    // by the instant the service stored for its activation, so the update below is
+    // made inside it however long the reads before it take.
     let creating_arn = emulator
-        .create_ok(&ClusterRequest::named("still-creating"))
+        .create_held_creating(&ClusterRequest::named("still-creating"))
         .await;
     let creating = emulator.describe(&creating_arn).await;
     let creating_version = creating
@@ -805,6 +812,13 @@ async fn an_update_is_refused_unless_the_cluster_is_active() {
         "case CREATING: a refused update must start no operation, got {}",
         described.at("/clusterInfo/activeOperationArn")
     );
+    // The phase ENDS once the activation is due, which the next read materialises.
+    hold_until(
+        &emulator,
+        Owed::ClusterActivation(&creating_arn),
+        Duration::ZERO,
+    );
+    poll_until_active(&emulator, &creating_arn, "CREATING").await;
 
     // REBOOTING_BROKER: an operation of its own is already in flight. A restart
     // of the nodes is observable for its own span, so an update asked for while

@@ -16,11 +16,12 @@
 //! ends of its text are the first and last branch's anchors — so it is quoted exactly as the
 //! model declares it, since dropping those ends would state a requirement of no branch. The
 //! version row below is that case. The other is the shape's own published text: a VPC
-//! endpoint id is documented `^aos-[a-zA-Z0-9]*$`, anchors included, and the two rows for it
-//! assert that — the published expression is reference data about the shape rather than
-//! something recoverable from the model's text, since both renderings are spelled `^…$`
-//! there. The collection-member half of the same rule is
-//! [`super::vpc_endpoint_id_expression`].
+//! endpoint id is documented `^aos-[a-zA-Z0-9]*$` and an AWS ACCOUNT `^[0-9]+$`, anchors
+//! included, and the rows for them assert that — the published expression is reference data
+//! about the shape rather than something recoverable from the model's text, since both
+//! renderings are spelled `^…$` there. The collection-member half of the same rule is
+//! [`super::vpc_endpoint_id_expression`], and the whole published form of a clause is
+//! [`super::published_refusal_text`].
 //!
 //! Each row's modelled expression is the model's, read with
 //! `smithy_query(query="shape",shape="DomainName,PackageName,ElasticsearchVersionString,\
@@ -151,16 +152,18 @@ fn cases() -> Vec<Case> {
             quoted: r"[\w-]+:[0-9a-f-]+",
         },
         Case {
-            // A digits-only expression, on an operation this crate does not implement:
-            // the boundary refuses the request before any handler runs, so the clause is
-            // the same one.
+            // A digits-only expression the API publishes WITH the pair, on an operation this
+            // crate does not implement: the boundary refuses the request before any handler
+            // runs, so the clause is the same one. Unanchored, the run matches inside every
+            // value this expression rejects, so the published text is the only one that
+            // states the requirement the service applies.
             case: "AuthorizeVpcEndpointAccess's Account member",
             method: "POST",
             path: "/2015-01-01/es/domain/vpc-probe-domain/authorizeVpcEndpointAccess"
                 .to_string(),
             body: Some(json!({"Account": "0123456789ab"})),
             modelled: r"^[0-9]+$",
-            quoted: r"[0-9]+",
+            quoted: r"^[0-9]+$",
         },
         Case {
             // A shape the API publishes WITH the pair, bound to a body member.

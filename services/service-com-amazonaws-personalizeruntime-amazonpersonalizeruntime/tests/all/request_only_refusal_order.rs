@@ -156,22 +156,20 @@ fn no_campaign_named() -> String {
     "The given campaign ARN is invalid: null".to_string()
 }
 
-/// The refusal for `numResults` past the maximum that applies to the request: the member
-/// path and the bound it broke, and no byte of the value the caller sent — the one
-/// constraint-clause dialect this service states, in a handler exactly as at its boundary
+/// The refusal for `numResults` past the ceiling that applies to the request: the sentence
+/// this plane answers for more results than it will compute — what it is about and the ceiling
+/// that applied, never the value the caller sent — which is NOT the constraint-violation
+/// clause a modelled bound is refused in, because `NumResults` carries no modelled maximum
 /// (`constraint_clause_value_withholding.rs` owns that rule).
 fn num_results_past(max: usize) -> String {
-    format!(
-        "Value at 'numResults' failed to satisfy constraint: Member must have value \
-         less than or equal to {max}"
-    )
+    format!("NumResults cannot be greater than {max}")
 }
 
 /// The refusal for an `inputList` past the maximum that applies to the request: the sentence
 /// this plane answers for a list longer than it will rank — the member path and the maximum
-/// that applied, never the number of entries the caller sent — which is NOT the
-/// constraint-violation clause a modelled bound is refused in ([`num_results_past`] states
-/// that one for a numeric bound the handler measures).
+/// that applied, never the number of entries the caller sent — the sibling of
+/// [`num_results_past`] and, like it, not the constraint-violation clause a modelled bound is
+/// refused in.
 fn input_list_past(max: usize) -> String {
     format!("Length of 'inputList' cannot be greater than {max}")
 }

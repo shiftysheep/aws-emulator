@@ -21,6 +21,11 @@
 //! punctuation, and non-ASCII text), and the page size a walk asks for. Every assertion is
 //! about STORED state: what a reader reports is compared against the set of associations
 //! the case made, never against the body of the request that made one.
+//!
+//! Every budget name a case associates is created in AWS Budgets first, on the same shared
+//! engine: the budget an association names is that service's own record, and these cases are
+//! about what Service Catalog STORES, so the budget half of every pair is one the account
+//! really holds (`tests/all/budget_existence_in_budgets.rs` is the suite about that half).
 
 use std::collections::BTreeSet;
 
@@ -29,8 +34,8 @@ use service_com_amazonaws_servicecatalog_aws242servicecatalogservice::state::MAX
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    seed_launch_path, call, create_portfolio, create_product, emulator, error_code,
-    message,
+    seed_launch_path, call, create_budget, create_portfolio, create_product,
+    emulator_with_budgets, error_code, message,
 };
 
 /// `case` as an `IdempotencyToken`: the modelled pattern is
@@ -227,8 +232,11 @@ async fn described_budgets(
 
 #[tokio::test]
 async fn a_resources_reported_budgets_are_its_stored_associations() {
-    let router = emulator();
+    let router = emulator_with_budgets();
     let names = budget_names();
+    for budget in &names {
+        create_budget(&router, budget).await;
+    }
 
     for case in ASSOCIATION_CASES {
         let resource_id = seed_resource(&router, case.kind, case.case).await;
@@ -292,8 +300,9 @@ async fn a_resources_reported_budgets_are_its_stored_associations() {
 
 #[tokio::test]
 async fn one_budget_reaches_every_resource_it_is_associated_with() {
-    let router = emulator();
+    let router = emulator_with_budgets();
     let budget = "shared-monthly-budget";
+    create_budget(&router, budget).await;
     let portfolio_id = create_portfolio(&router, "shared-portfolio", "acme", &[], "shared-p").await;
     let product_id = create_product(&router, "shared-product", "shared-r").await;
     // The END-USER view of a product reaches it only through a launch path, so the product
@@ -348,9 +357,11 @@ async fn one_budget_reaches_every_resource_it_is_associated_with() {
 
 #[tokio::test]
 async fn a_resource_that_carries_a_budget_takes_no_second_one() {
-    let router = emulator();
+    let router = emulator_with_budgets();
     let budget = "monthly-cloud-spend";
     let other = "quarterly-cloud-spend";
+    create_budget(&router, budget).await;
+    create_budget(&router, other).await;
     let portfolio_id = create_portfolio(&router, "dup-portfolio", "acme", &[], "dup-p").await;
     let product_id = create_product(&router, "dup-product", "dup-r").await;
 
@@ -404,7 +415,10 @@ async fn a_resource_that_carries_a_budget_takes_no_second_one() {
 
 #[tokio::test]
 async fn a_resource_identifier_nothing_stored_carries_is_not_found() {
-    let router = emulator();
+    let router = emulator_with_budgets();
+    // The budget every row names is one the account holds, so what each row is refused for
+    // is its `ResourceId` alone.
+    create_budget(&router, "monthly-cloud-spend").await;
     let portfolio_id = create_portfolio(&router, "nf-portfolio", "acme", &[], "nf-p").await;
     let product_id = create_product(&router, "nf-product", "nf-r").await;
 
@@ -472,7 +486,7 @@ async fn a_resource_identifier_nothing_stored_carries_is_not_found() {
 
 #[tokio::test]
 async fn a_resource_takes_budgets_up_to_the_quota_and_no_more() {
-    let router = emulator();
+    let router = emulator_with_budgets();
     let portfolio_id = create_portfolio(&router, "quota-portfolio", "acme", &[], "quota-p").await;
 
     // Every association up to the quota a resource carries is stored, and the first one
@@ -480,10 +494,14 @@ async fn a_resource_takes_budgets_up_to_the_quota_and_no_more() {
     let mut associated = BTreeSet::new();
     for index in 0..MAX_BUDGETS_PER_RESOURCE {
         let budget = format!("budget-{index}");
+        create_budget(&router, &budget).await;
         associate(&router, "within the quota", &portfolio_id, &budget).await;
         associated.insert(budget);
     }
 
+    // The budget the association past the quota names is one the account holds too, so what
+    // refuses it is the resource's own quota and nothing about that budget.
+    create_budget(&router, "one-too-many").await;
     let (status, refused) = call(
         &router,
         "AssociateBudgetWithResource",
@@ -558,8 +576,11 @@ async fn walk_pages(
 
 #[tokio::test]
 async fn a_paged_walk_reports_every_budget_exactly_once() {
-    let router = emulator();
+    let router = emulator_with_budgets();
     let names = budget_names();
+    for budget in &names {
+        create_budget(&router, budget).await;
+    }
     // One resource per budget name: a resource carries one association, so the walk of
     // each resource is the walk of its own one-entry set, over every name shape.
     let mut resources = Vec::new();
@@ -640,18 +661,27 @@ async fn a_paged_walk_reports_every_budget_exactly_once() {
         );
         assert_eq!(
             error_code(&refused),
-            "InvalidParametersException",
-            "case {case:?}: expected InvalidParametersException, got {refused}"
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {refused}"
+        );
+        assert_eq!(
+            message(&refused),
+            format!("{bad_token} is not a valid NextToken."),
+            "case {case:?}: expected the unissued-token sentence, got {refused}"
         );
     }
 }
 
 #[tokio::test]
 async fn disassociating_removes_exactly_that_pair() {
-    let router = emulator();
+    let router = emulator_with_budgets();
     let kept = "monthly-cloud-spend";
     let dropped = "quarterly-cloud-spend";
+    // `unknown` is never created in AWS Budgets and never associated: a disassociation
+    // addresses a pair this service STORES, so what it is refused for is that pair.
     let unknown = "never-associated-budget";
+    create_budget(&router, kept).await;
+    create_budget(&router, dropped).await;
     let portfolio_id = create_portfolio(&router, "dis-portfolio", "acme", &[], "dis-p").await;
     let product_id = create_product(&router, "dis-product", "dis-r").await;
     // A second resource of each kind, carrying the budget this case removes from the
@@ -742,7 +772,8 @@ async fn disassociating_removes_exactly_that_pair() {
 
 #[tokio::test]
 async fn reading_a_resources_budgets_does_not_change_them() {
-    let router = emulator();
+    let router = emulator_with_budgets();
+    create_budget(&router, "monthly-cloud-spend").await;
     let portfolio_id = create_portfolio(&router, "read-portfolio", "acme", &[], "read-p").await;
     associate(&router, "repeated read", &portfolio_id, "monthly-cloud-spend").await;
 

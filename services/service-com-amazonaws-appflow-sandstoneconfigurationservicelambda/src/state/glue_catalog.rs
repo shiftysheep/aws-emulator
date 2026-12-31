@@ -18,8 +18,8 @@
 //!
 //! Nothing here keeps a copy of the catalog. The tables are created in the Amazon Web Services
 //! Glue Data Catalog through that service's own entry point, over the framework's in-process
-//! callback ([`::smithy_server_runtime::OperationContext::callback`]) and signed with the
-//! credential the framework hands this handler through the tree's one in-process signer
+//! callback ([`::smithy_server_runtime::EmbeddedEmulator::http_connector`]) and signed with the
+//! credential the framework hands this service through the tree's one in-process signer
 //! (`service_common::in_process_sigv4`) — exactly as a run hands records to the service that
 //! owns a Customer Profiles domain ([`super::profiles_destination`]). The catalog is another
 //! service's store, so a table a run reports as registered is one that service answers for; a
@@ -30,7 +30,7 @@ use std::time::SystemTime;
 
 use ::aws_smithy_runtime_api::client::http::HttpConnector;
 use ::aws_smithy_types::body::SdkBody;
-use ::smithy_server_runtime::OperationContext;
+use ::smithy_server_runtime::EmbeddedEmulator;
 
 use crate::ops::types::{
     DestinationFlowConfig, GlueDataCatalogConfig, MetadataCatalogConfig, MetadataCatalogDetail,
@@ -352,17 +352,22 @@ fn created_epoch(created_at: SystemTime) -> u64 {
 /// at all is reported as a failed registration beside the ones it took.
 ///
 /// Call it with NO state guard held — it awaits another service.
+///
+/// The calls are made over the CALLBACK rather than inside a borrowed request context, because
+/// the run that registers these tables is work of this service rather than of the call that
+/// started it ([`super::flow_run::perform_run`]).
 pub async fn register_run_output(
-    ctx: &OperationContext<'_>,
+    callback: &EmbeddedEmulator,
     region: &str,
     registration: &CatalogRegistration<'_>,
 ) -> Vec<MetadataCatalogDetail> {
     let mut details = Vec::new();
     for output in &registration.outputs {
         for (table, prefix) in registration.tables(output) {
-            let registered = register_table(ctx, region, registration, &table, output, &prefix)
-                .await
-                .is_ok();
+            let registered =
+                register_table(callback, region, registration, &table, output, &prefix)
+                    .await
+                    .is_ok();
             details.push(MetadataCatalogDetail {
                 catalog_type: Some(CATALOG_TYPE_GLUE.to_string()),
                 table_name: Some(table),
@@ -391,7 +396,7 @@ pub async fn register_run_output(
 /// Create the one table `table`, or update the table the catalog already holds under that name to
 /// what this run wrote. `Err` is a registration the catalog would not make.
 async fn register_table(
-    ctx: &OperationContext<'_>,
+    callback: &EmbeddedEmulator,
     region: &str,
     registration: &CatalogRegistration<'_>,
     table: &str,
@@ -422,7 +427,7 @@ async fn register_table(
         "DatabaseName": registration.catalog.database_name,
         "TableInput": table_input,
     });
-    if catalog_call(ctx, region, CATALOG_CREATE_TABLE_TARGET, &payload)
+    if catalog_call(callback, region, CATALOG_CREATE_TABLE_TARGET, &payload)
         .await
         .is_ok()
     {
@@ -431,12 +436,12 @@ async fn register_table(
     // The catalog already holds a table under this name — which is the case on every run after
     // the first for the table that stands for the newest schema version — so the registration
     // brings that table up to what this run wrote.
-    catalog_call(ctx, region, CATALOG_UPDATE_TABLE_TARGET, &payload).await
+    catalog_call(callback, region, CATALOG_UPDATE_TABLE_TARGET, &payload).await
 }
 
 /// Make one call to the Data Catalog, answering whether it was served.
 async fn catalog_call(
-    ctx: &OperationContext<'_>,
+    callback: &EmbeddedEmulator,
     region: &str,
     target: &str,
     payload: &::serde_json::Value,
@@ -457,11 +462,11 @@ async fn catalog_call(
         .body(body)
         .map_err(|_| ())?;
     // The emulator verifies every request signature, so this call carries one too.
-    ::service_common::in_process_sigv4::sign_in_process_request(
+    ::service_common::in_process_sigv4::sign_callback_request(
         &mut request,
         CATALOG_SIGNING_NAME,
         region,
-        ctx,
+        callback,
     )
     .await
     .map_err(|_| ())?;
@@ -471,7 +476,7 @@ async fn catalog_call(
         SdkBody::from(::bytes::Bytes::from(body)),
     ))
     .map_err(|_| ())?;
-    let connector = ctx.callback().http_connector();
+    let connector = callback.http_connector();
     let answered = HttpConnector::call(&connector, request).await.map_err(|_| ())?;
     if (200..300).contains(&answered.status().as_u16()) {
         return Ok(());

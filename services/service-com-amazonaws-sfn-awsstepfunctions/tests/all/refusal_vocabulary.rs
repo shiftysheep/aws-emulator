@@ -21,8 +21,8 @@
 //!    against this model by `src/service/validation.rs`'s unit tests);
 //! 3. a refusal about a routing configuration states the rule the configuration
 //!    broke and the weights the request submitted;
-//! 4. an ARN that an operation needs a version qualifier on and that carries none
-//!    is refused for the one thing it is missing;
+//! 4. an ARN that an operation needs a version qualifier on and that names no version
+//!    of a state machine is refused for the one thing it is missing;
 //! 5. a state machine object's fields are judged against the Amazon States
 //!    Language's CLOSED set: the required fields it does not carry are reported
 //!    together in one diagnostic at the object, and each field the language does
@@ -457,10 +457,10 @@ async fn the_routing_weight_refusal_states_the_rule_and_the_submitted_weights() 
 // Rule 4: an ARN that names no version
 // ---------------------------------------------------------------------------
 
-/// A well-formed state machine ARN carrying NO qualifier, where a version ARN is
-/// wanted, is refused for the one thing it is missing — and an ARN that carries a
-/// qualifier which is not a version keeps the service's ARN envelope, because what
-/// is wrong with it is not a missing qualifier.
+/// A well-formed state machine ARN that names no VERSION of one, where a version ARN is
+/// wanted, is refused for the one thing it is missing — whether it carries no qualifier at
+/// all or one that names an alias rather than a version number, because in both the
+/// version qualifier is what the ARN does not carry.
 #[tokio::test]
 async fn an_arn_with_no_version_qualifier_names_the_missing_qualifier() {
     let emulator = Emulator::new();
@@ -498,9 +498,9 @@ async fn an_arn_with_no_version_qualifier_names_the_missing_qualifier() {
         );
     }
 
-    // The controls: a qualifier that is present and is not a version number is a
-    // defect in the ARN itself, stated inside the envelope every other ARN
-    // diagnosis of this service carries.
+    // The rows beside them: a qualifier that is PRESENT and names no version number is
+    // the same missing version qualifier, so the sentence is the one above rather than a
+    // diagnosis of the ARN's shape.
     for qualified in [
         format!("{machine}:PROD"),
         format!("{machine}:1-beta"),
@@ -521,8 +521,8 @@ async fn an_arn_with_no_version_qualifier_names_the_missing_qualifier() {
         );
         assert_eq!(
             message,
-            format!("Invalid Arn: 'Invalid ARN stateMachine version: {qualified}'"),
-            "case {qualified:?}: expected the ARN envelope, got {message:?}"
+            format!("Arn missing version qualifier: {qualified}"),
+            "case {qualified:?}: expected the missing-qualifier sentence, got {message:?}"
         );
     }
 

@@ -26,6 +26,12 @@
 //! day: the rule under test is the share of a month's figures a point carries,
 //! which holds for a month of any length, and the lengths a case meets are the
 //! ones the clock offers.
+//!
+//! A case takes every bound it asks about, and every figure it expects, from ONE
+//! reading of the clock, and is answered on the day of that reading: the handler
+//! reads the clock again to place the window, so a case whose UTC day rolled over
+//! in between is re-read rather than asserted on
+//! ([`crate::cost_optimization_hub::ok_on_day`]).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_costoptimizationhub_costoptimizationhubservice as cost_optimization_hub;
@@ -34,7 +40,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::cost_optimization_hub::{
     assert_stated_rule_refusal, call, compute_optimizer_opted_in_router, daily_period, day_text,
     enrolled_router, enrolled_router_with_discounts_visible, month_text, monthly_period,
-    months_before, ok, today,
+    monthly_period_on, months_before, ok, ok_on_day, today, DAY_ROLLOVER_ATTEMPTS,
 };
 
 /// The dimensions cost efficiency metrics can be grouped by, each paired with
@@ -67,9 +73,10 @@ const GROUPINGS: &[(&str, &str)] = &[
 /// its edges.
 const MAX_DAILY_DAYS: i64 = 90;
 
-/// The earliest day a daily bound may name, as the window above places it.
-fn earliest_daily_day() -> i64 {
-    today() - (MAX_DAILY_DAYS - 1)
+/// The earliest day a daily bound may name on the day `present`, as the window
+/// above places it.
+fn earliest_daily_day_on(present: i64) -> i64 {
+    present - (MAX_DAILY_DAYS - 1)
 }
 
 /// Money in whole cents, so two figures derived by different routes compare
@@ -258,20 +265,36 @@ pub(crate) fn last_month_request() -> Value {
 async fn the_series_carries_one_point_per_interval_the_period_reaches() {
     let router = enrolled_router().await;
 
-    // (case, days before today the period starts, days it runs): a daily series
-    // carries one point per day of the period.
+    for attempt in 1..=DAY_ROLLOVER_ATTEMPTS {
+        if one_point_per_interval_on(&router, today()).await.is_some() {
+            return;
+        }
+        assert!(
+            attempt < DAY_ROLLOVER_ATTEMPTS,
+            "case the series: the UTC day rolled over on every attempt at the periods"
+        );
+    }
+}
+
+/// The table above, over the day `present` — every bound of every case and every
+/// series it expects taken from that ONE reading of the clock — or `None` where
+/// the UTC day rolled over between it and the handler's own reading, which leaves
+/// a case at the far edge of the window asking for a period that edge no longer
+/// holds ([`ok_on_day`]).
+async fn one_point_per_interval_on(router: &MultiServiceRouter, present: i64) -> Option<()> {
+    // (case, days before the present day the period starts, days it runs): a
+    // daily series carries one point per day of the period.
     let daily: Vec<(&str, i64, i64)> = vec![
         ("one day", 1, 1),
         ("three days", 5, 3),
         ("a fortnight", 20, 14),
-        // One day inside the far edge of the window: the window is read from the
-        // clock here and again in the handler, so a case ON the edge would flip
-        // if the UTC day rolled over between the two.
-        ("the day inside the far edge of the window", 89, 1),
+        // The day AT the far edge of the window, which is assertable because the
+        // whole case is built from one reading of the clock.
+        ("the day at the far edge of the window", 89, 1),
     ];
     let mut cases: Vec<(String, &str, String, String, Vec<String>)> = Vec::new();
     for (name, days_back, days) in daily {
-        let start = today() - days_back;
+        let start = present - days_back;
         cases.push((
             format!("daily, {name}"),
             "Daily",
@@ -281,7 +304,7 @@ async fn the_series_carries_one_point_per_interval_the_period_reaches() {
         ));
     }
     // A period crossing a month boundary carries the days either side of it.
-    let boundary = months_before(today(), 1);
+    let boundary = months_before(present, 1);
     cases.push((
         "daily, across a month boundary".to_string(),
         "Daily",
@@ -294,27 +317,28 @@ async fn the_series_carries_one_point_per_interval_the_period_reaches() {
     for (name, months_back, months) in [
         ("one month", 1, 1),
         ("two months", 2, 2),
-        ("the month inside the far edge of the window", 2, 1),
+        ("the month at the far edge of the window", 2, 1),
     ] {
-        let (start, end) = monthly_period(months_back, months);
+        let (start, end) = monthly_period_on(present, months_back, months);
         cases.push((
             format!("monthly, {name}"),
             "Monthly",
             start,
             end,
             (0..months)
-                .map(|month| month_text(months_before(today(), months_back - month)))
+                .map(|month| month_text(months_before(present, months_back - month)))
                 .collect(),
         ));
     }
 
     for (case, granularity, start, end, expected_stamps) in &cases {
-        let payload = ok(
-            &router,
+        let payload = ok_on_day(
+            router,
             "ListEfficiencyMetrics",
             &request(granularity, start, end),
+            present,
         )
-        .await;
+        .await?;
         let answered = groups(&payload);
         assert_eq!(
             answered.len(),
@@ -329,6 +353,7 @@ async fn the_series_carries_one_point_per_interval_the_period_reaches() {
             );
         }
     }
+    Some(())
 }
 
 /// A point's figures are the month's prorated by the days of that month it
@@ -340,39 +365,60 @@ async fn the_series_carries_one_point_per_interval_the_period_reaches() {
 async fn the_daily_points_of_a_month_add_up_to_its_monthly_point() {
     let router = enrolled_router().await;
 
+    for attempt in 1..=DAY_ROLLOVER_ATTEMPTS {
+        if daily_points_add_up_on(&router, today()).await.is_some() {
+            return;
+        }
+        assert!(
+            attempt < DAY_ROLLOVER_ATTEMPTS,
+            "case the months inside the window: the UTC day rolled over on every attempt at \
+             the periods"
+        );
+    }
+}
+
+/// The months above, over the day `present` — which month lies inside each
+/// window, every bound asked about and every figure expected are taken from that
+/// ONE reading of the clock — or `None` where the UTC day rolled over between it
+/// and the handler's own reading, which moves both windows on by an interval
+/// ([`ok_on_day`]).
+async fn daily_points_add_up_on(router: &MultiServiceRouter, present: i64) -> Option<()> {
     // The whole months inside the window a daily series also reaches, each as the
     // days that cover it exactly and the month that names it. Which months those
     // are is the CALENDAR's answer, not a fixed count: a daily bound may name no
-    // day earlier than [`earliest_daily_day`], and three long months put the first
-    // day of the month two back as much as 92 days behind today, so a month is
-    // asserted here only while the daily series covers every one of its days. The
-    // month one back always is — its first day is at most 62 days behind — so at
-    // least one month is always asserted, which `asserted` holds this table to.
+    // day earlier than [`earliest_daily_day_on`], and three long months put the
+    // first day of the month two back as much as 92 days behind the present one,
+    // so a month is asserted here only while the daily series covers every one of
+    // its days. The month one back always is — its first day is at most 62 days
+    // behind — so at least one month is always asserted, which `asserted` holds
+    // this table to.
     let mut asserted = 0_u32;
     for months_back in [1_u32, 2] {
-        let first = months_before(today(), months_back);
-        let next = months_before(today(), months_back - 1);
-        if first < earliest_daily_day() {
+        let first = months_before(present, months_back);
+        let next = months_before(present, months_back - 1);
+        if first < earliest_daily_day_on(present) {
             continue;
         }
         asserted += 1;
         let name = format!("the whole of {}", month_text(first));
         let daily = groups(
-            &ok(
-                &router,
+            &ok_on_day(
+                router,
                 "ListEfficiencyMetrics",
                 &request("Daily", &day_text(first), &day_text(next)),
+                present,
             )
-            .await,
+            .await?,
         );
-        let (month_start, month_end) = monthly_period(months_back, 1);
+        let (month_start, month_end) = monthly_period_on(present, months_back, 1);
         let monthly = groups(
-            &ok(
-                &router,
+            &ok_on_day(
+                router,
                 "ListEfficiencyMetrics",
                 &request("Monthly", &month_start, &month_end),
+                present,
             )
-            .await,
+            .await?,
         );
         assert_eq!(
             daily.len(),
@@ -414,12 +460,13 @@ async fn the_daily_points_of_a_month_add_up_to_its_monthly_point() {
         for days in [1, days_in_month / 2, days_in_month - 1] {
             let case = format!("{days} days of {}", month_text(first));
             let part = groups(
-                &ok(
-                    &router,
+                &ok_on_day(
+                    router,
                     "ListEfficiencyMetrics",
                     &request("Daily", &day_text(first), &day_text(first + days)),
+                    present,
                 )
-                .await,
+                .await?,
             );
             for (part_group, month_group) in part.iter().zip(monthly.iter()) {
                 let (part_spend, _) = totals(part_group);
@@ -452,8 +499,9 @@ async fn the_daily_points_of_a_month_add_up_to_its_monthly_point() {
         asserted > 0,
         "expected at least the month before this one to lie inside the window a daily series \
          reaches, which starts at {}",
-        day_text(earliest_daily_day())
+        day_text(earliest_daily_day_on(present))
     );
+    Some(())
 }
 
 // ---------------------------------------------------------------------------
@@ -763,7 +811,11 @@ async fn the_groups_come_out_in_the_order_the_request_asked_for() {
 #[tokio::test]
 async fn the_groups_page_and_every_page_carries_the_whole_series() {
     let router = enrolled_router().await;
-    let (start, end) = monthly_period(2, 2);
+    // Two months ending at the present one, so the period keeps a margin inside
+    // the far edge of the window: the window is read from the clock here and
+    // again in the handler, and a period starting ON that edge would be outside
+    // it if the UTC month rolled over between the two.
+    let (start, end) = monthly_period(1, 2);
     let mut body = request("Monthly", &start, &end);
     body["groupBy"] = json!("Region");
 

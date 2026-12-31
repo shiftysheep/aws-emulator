@@ -7,10 +7,11 @@
 //! `CreateWebFunction`'s initial endpoint is stored in, so the endpoint readers of
 //! this service report ONE copy of every endpoint however it was created.
 //!
-//! The endpoint's published `domainName` is the ADDRESS this emulator answers that
-//! endpoint's own HTTP requests on ([`crate::state::endpoint_plane`]), opened before
-//! anything is stored so no endpoint is ever stored announcing a domain nothing
-//! serves. Every member of the response is read back out of the stored record.
+//! The endpoint's published `domainName` is the NAME this emulator answers that
+//! endpoint under ([`crate::state::endpoint_domain`]) — a value of the modelled
+//! `DomainName` form — and the listener it is served on ([`crate::state::endpoint_plane`])
+//! is opened before anything is stored, so no endpoint is ever stored publishing a domain
+//! nothing serves. Every member of the response is read back out of the stored record.
 //!
 //! An endpoint asked for in the auto-deployment mode serves the newest revision that has
 //! built, and that routing is settled where the endpoint is WRITTEN
@@ -542,7 +543,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             decide(&store, &input, &key, &signed_for)?;
         }
 
-        // The ADDRESS this endpoint is published on, opened before anything is stored:
+        // The LISTENER this endpoint is served on, opened before anything is stored:
         // this emulator answers the endpoint's own HTTP requests there, and the NAME it
         // publishes for that endpoint — what the endpoint reports as its `domainName`
         // (`crate::state::endpoint_domain`) — is a name this emulator answers that endpoint
@@ -596,7 +597,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     revision_weights,
                 },
                 &region,
-                plane.domain_name(),
+                plane.published_host(),
                 plane.authority(),
                 now,
             )

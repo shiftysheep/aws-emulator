@@ -109,6 +109,129 @@ pub(crate) fn emulator_with_identity_services() -> MultiServiceRouter {
     router
 }
 
+/// One emulator carrying Service Catalog and the service that OWNS a budget, both on the
+/// ONE shared engine, exactly as `core/router/src/lib.rs` mounts them.
+///
+/// A budget association NAMES a budget rather than holding one, and the budget that name
+/// identifies is AWS Budgets' own record: a suite that associates a budget must have that
+/// service there, so the name the association is made with is one the account really holds.
+pub(crate) fn emulator_with_budgets() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    // The harness signs nothing, so authentication is off for this router only.
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_servicecatalog_aws242servicecatalogservice::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_budgets_awsbudgetservicegateway::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router
+}
+
+/// Drive one AWS Budgets request through the same router, as a client's own SDK sends it:
+/// `POST /` with `X-Amz-Target: AWSBudgetServiceGateway.<Operation>` and an `awsJson1_1`
+/// body, signed in the `budgets` scope that routes it to that service.
+pub(crate) async fn budgets(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let request = ::http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("content-type", "application/x-amz-json-1.1")
+        .header(
+            "x-amz-target",
+            format!("AWSBudgetServiceGateway.{operation}"),
+        )
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={HARNESS_ACCESS_KEY_ID}/20260101/{DEFAULT_REGION}/\
+                 budgets/aws4_request, SignedHeaders=host;x-amz-target, Signature=0"
+            ),
+        )
+        .body(Bytes::from(
+            serde_json::to_vec(body).expect("the request body serializes"),
+        ))
+        .expect("a well-formed AWS Budgets request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let bytes = response.into_body();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            panic!(
+                "{operation}: response body is not JSON ({e}): {}",
+                String::from_utf8_lossy(&bytes)
+            )
+        })
+    };
+    (status, parsed)
+}
+
+/// Create one budget of `name` in AWS Budgets, for the account this emulator answers for,
+/// and confirm that service resolves it — the seeding every suite that associates a budget
+/// with a Service Catalog resource goes through, so no suite associates a name AWS Budgets
+/// does not hold.
+///
+/// The `Budget` is the smallest one `CreateBudget` takes: a `BudgetName`, the `TimeUnit` and
+/// `BudgetType` it requires, and the `BudgetLimit` a `COST` budget must carry.
+pub(crate) async fn create_budget(router: &MultiServiceRouter, name: &str) {
+    let account = ::engine::emulator_account_id().to_string();
+    let (status, created) = budgets(
+        router,
+        "CreateBudget",
+        &json!({
+            "AccountId": account,
+            "Budget": {
+                "BudgetName": name,
+                "BudgetLimit": {"Amount": "100.0", "Unit": "USD"},
+                "TimeUnit": "MONTHLY",
+                "BudgetType": "COST",
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "CreateBudget {name:?}: expected 200, got {status} with {created}"
+    );
+    let (status, described) = budgets(
+        router,
+        "DescribeBudget",
+        &json!({"AccountId": account, "BudgetName": name}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "DescribeBudget {name:?}: the budget just created must resolve, got {status} with \
+         {described}"
+    );
+}
+
+/// Delete one budget from AWS Budgets, so a suite can drive a name the account held and no
+/// longer does.
+pub(crate) async fn delete_budget(router: &MultiServiceRouter, name: &str) {
+    let account = ::engine::emulator_account_id().to_string();
+    let (status, deleted) = budgets(
+        router,
+        "DeleteBudget",
+        &json!({"AccountId": account, "BudgetName": name}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "DeleteBudget {name:?}: expected 200, got {status} with {deleted}"
+    );
+}
+
 /// The access key id every call this harness makes presents unless a case picks another.
 pub(crate) const HARNESS_ACCESS_KEY_ID: &str = "AKIDTESTHARNESS";
 
@@ -664,8 +787,8 @@ pub(crate) async fn seed_launch_path(
 }
 
 /// The type prefix every launch-path id carries, as `ListLaunchPaths` answers them
-/// (`lpv2-…`).
-pub(crate) const LAUNCH_PATH_PREFIX: &str = "lpv2";
+/// (`lpv3-…`).
+pub(crate) const LAUNCH_PATH_PREFIX: &str = "lpv3";
 
 /// The id of the launch path `product_id` has through `portfolio_id` — the value a
 /// request's `PathId` names.

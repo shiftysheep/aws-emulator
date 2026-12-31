@@ -7,9 +7,11 @@
 //! RULE: **a protected resource that is not there is refused by the association
 //! (`AssociateWebACL`), the call that has to RETRIEVE the resource itself, as a target it
 //! could not retrieve: HTTP 400 `WAFUnavailableEntityException`, the propagation-aware class,
-//! whatever KIND of resource the ARN names — for every
-//! documented resource form whose owning service reports that it holds no such resource,
-//! however that service words the report, while the reads of a binding WAFv2 itself holds
+//! for every documented resource form whose owning service reports that it holds no such
+//! resource and nothing more, however that service words the report — the one answer that
+//! says MORE is an absence that service STATED, which a stage of a REST API it holds is
+//! ([`crate::wafv2_apigateway_absent_stage_refusal_class`]) and no row here is — while the
+//! reads of a binding WAFv2 itself holds
 //! (`GetWebACLForResource`, `DisassociateWebACL`) answer HTTP 400
 //! `WAFNonexistentItemException` for every kind alike, and nothing is bound either way.**
 //!
@@ -166,8 +168,10 @@ fn rows(account: &str) -> Vec<Row> {
             resource_type: "API_GATEWAY",
             // `arn:partition:apigateway:region::/restapis/<api-id>/stages/<stage-name>`
             ghost: format!("arn:aws:apigateway:{REGION}::/restapis/a1b2c3d4e5/stages/prod"),
-            // An absent association TARGET is a resource WAF could not retrieve, whatever
-            // kind of resource the ARN names.
+            // The API the stage is named under is one its owner holds nothing for either, so
+            // nothing about the stage could be retrieved: the propagation-aware class. The
+            // stage of an API that IS held is the absence its owner states, which
+            // [`crate::wafv2_apigateway_absent_stage_refusal_class`] pins.
             absent_association: UNAVAILABLE_ENTITY,
         },
         Row {

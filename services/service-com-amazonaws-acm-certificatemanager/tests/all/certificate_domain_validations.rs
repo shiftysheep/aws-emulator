@@ -13,11 +13,11 @@
 //! not valid (an ARN that is not a certificate's, a token this service did not issue
 //! for that certificate) draws `ValidationException`.
 //!
-//! The REQUESTED configuration carries the evidence ACM published for the name, exactly as
-//! `ActiveValidationConfiguration` does — the configuration "currently in effect", which the
-//! configuration a certificate was requested with becomes a span after the request
+//! The REQUESTED configuration reports the method, the status and the arm of the challenge
+//! that method's evidence stands in from the instant the request was served, and the CNAME ACM
+//! creates for a DNS-validated name once that configuration is the one "currently in effect",
+//! which the configuration a certificate was requested with becomes a span after the request
 //! ([`crate::dns_validation_challenge_record`] is where the challenge itself is the subject).
-//! The two members differ in WHEN they are reported, not in what their challenge carries.
 //! A client polling `RequestedValidationConfiguration.ValidationStatus` still sees the
 //! outcome, and it terminates.
 //!
@@ -231,13 +231,12 @@ pub(crate) fn assert_summary_matches_record(
 
     let challenge = &requested["ValidationChallenge"];
     match method {
-        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME and
-        // carries that record: "contains the CNAME record that you must add to your DNS
-        // configuration to validate domain ownership". The record is the one the
-        // certificate's detail reports at `DomainValidationOptions[*].ResourceRecord` for
-        // the name, and the summary publishes it through every configuration it reports —
-        // the requested one "contains … the validation challenge details (such as the CNAME
-        // record to add to your DNS configuration)".
+        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME: its arm
+        // is what names the method the name stands under. The record itself — "the CNAME
+        // record that ACM creates for DNS validation" — is reported by the configuration ACM
+        // is validating the name UNDER, so a configuration that has only been requested
+        // reports that arm empty; the record is the certificate's detail to publish, at
+        // `DomainValidationOptions[*].ResourceRecord`.
         "DNS" => {
             let arm = &challenge["DnsValidationChallenge"];
             assert!(
@@ -245,18 +244,25 @@ pub(crate) fn assert_summary_matches_record(
                 "case {case}: a DNS-validated domain names the DNS arm, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
-            assert_eq!(
-                &arm["ResourceRecord"],
-                &described["ResourceRecord"],
-                "case {case}: the requested configuration carries the CNAME the detail \
-                 publishes for the name, got {summary}"
-            );
             if in_effect {
+                assert_eq!(
+                    &arm["ResourceRecord"],
+                    &described["ResourceRecord"],
+                    "case {case}: the requested configuration is in effect, so it reports the \
+                     CNAME the detail publishes for the name, got {summary}"
+                );
                 assert_eq!(
                     &active["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
                     &described["ResourceRecord"],
                     "case {case}: the configuration in effect carries the CNAME the detail \
                      publishes for the name, got {summary}"
+                );
+            } else {
+                assert_eq!(
+                    arm,
+                    &json!({}),
+                    "case {case}: the configuration has only been requested, so its DNS arm \
+                     reports no record, got {summary}"
                 );
             }
         }

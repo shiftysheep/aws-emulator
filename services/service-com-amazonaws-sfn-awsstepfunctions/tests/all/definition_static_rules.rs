@@ -88,6 +88,12 @@ fn subject(code: &str, detail: &str, location: &str) -> String {
 /// The code every defect of the language's own schema is reported under.
 const SCHEMA_VALIDATION_FAILED: &str = "SCHEMA_VALIDATION_FAILED";
 
+/// What a refusal says about a key no variable could be assigned under: the key, and the
+/// rule it broke.
+fn invalid_variable_name(name: &str) -> String {
+    format!("Invalid variable name '{name}': the variable name contains invalid characters.")
+}
+
 /// A state machine definition declaring `states` and starting at the first of them.
 fn machine(start: &str, states: Value) -> Value {
     json!({ "StartAt": start, "States": states })
@@ -400,41 +406,51 @@ fn retrying(members: Value) -> Value {
 /// that asked.
 #[tokio::test]
 async fn an_express_definition_is_refused_the_patterns_only_standard_performs() {
-    // (case, the state name, the Resource, the sentence the refusal states — as a
-    // DIAGNOSTIC of the submitted document states it, which is not how the same sentence
-    // reads as the cause of a failed execution)
-    let rows: Vec<(&str, &str, &str, String)> = vec![
+    // (case, the state name, the Resource, the request that integration's own API cannot
+    // be called without, and the sentence the refusal states — as a DIAGNOSTIC of the
+    // submitted document states it, which is not how the same sentence reads as the cause
+    // of a failed execution)
+    let rows: Vec<(&str, &str, &str, Value, String)> = vec![
         (
             "a queue through the callback pattern",
             "SendMessage",
             "arn:aws:states:::sqs:sendMessage.waitForTaskToken",
+            json!({ "QueueUrl": "https://sqs.us-west-2.amazonaws.com/000000000000/q", "MessageBody": "hello" }),
             express_pattern_diagnostic(EXPRESS_CALLBACK_UNSUPPORTED),
         ),
         (
             "a function through the callback pattern, at a state of another name",
             "HandOverTheToken",
             "arn:aws:states:::lambda:invoke.waitForTaskToken",
+            json!({ "FunctionName": "f" }),
             express_pattern_diagnostic(EXPRESS_CALLBACK_UNSUPPORTED),
         ),
         (
             "a container task through the run-a-job pattern",
             "RunTask",
             "arn:aws:states:::ecs:runTask.sync",
+            json!({ "Cluster": "c" }),
             express_pattern_diagnostic(EXPRESS_RUN_A_JOB_UNSUPPORTED),
         ),
         (
             "a query of an unmounted service through the run-a-job pattern's second revision",
             "RunQuery",
             "arn:aws:states:::athena:startQueryExecution.sync:2",
+            json!({ "QueryString": "select 1" }),
             express_pattern_diagnostic(EXPRESS_RUN_A_JOB_UNSUPPORTED),
         ),
     ];
 
     let emulator = Emulator::new();
-    for (index, (case, state, resource, stated)) in rows.iter().enumerate() {
+    for (index, (case, state, resource, parameters, stated)) in rows.iter().enumerate() {
         let definition = one_state(
             state,
-            json!({ "Type": "Task", "Resource": resource, "End": true }),
+            json!({
+                "Type": "Task",
+                "Resource": resource,
+                "Parameters": parameters,
+                "End": true,
+            }),
         );
         let expected = refusal(&subject(
             SCHEMA_VALIDATION_FAILED,
@@ -496,27 +512,35 @@ async fn an_express_definition_is_refused_the_patterns_only_standard_performs() 
     // service's OWN nested execution, whichever revision of it: that pattern on that
     // integration is no defect of the submitted document, so the create stores the state
     // machine and every execution of it fails at the state instead.
-    let served: Vec<(&str, &str, &str)> = vec![
+    let served: Vec<(&str, &str, &str, Value)> = vec![
         (
             "a request-response task, which asks for no pattern at all",
             "Call",
             "arn:aws:states:::aws-sdk:sts:getCallerIdentity",
+            json!({}),
         ),
         (
             "a nested execution through the run-a-job pattern",
             "CallChild",
             "arn:aws:states:::states:startExecution.sync",
+            json!({ "StateMachineArn": "arn:aws:states:us-west-2:000000000000:stateMachine:child" }),
         ),
         (
             "a nested execution through the pattern's second revision",
             "CallChild",
             "arn:aws:states:::states:startExecution.sync:2",
+            json!({ "StateMachineArn": "arn:aws:states:us-west-2:000000000000:stateMachine:child" }),
         ),
     ];
-    for (index, (case, state, resource)) in served.iter().enumerate() {
+    for (index, (case, state, resource, parameters)) in served.iter().enumerate() {
         let definition = one_state(
             state,
-            json!({ "Type": "Task", "Resource": resource, "End": true }),
+            json!({
+                "Type": "Task",
+                "Resource": resource,
+                "Parameters": parameters,
+                "End": true,
+            }),
         );
         for machine_type in ["EXPRESS", "STANDARD"] {
             let (status, code, message) = created(
@@ -848,7 +872,7 @@ async fn a_reference_field_holds_a_path_and_a_variable_in_scope() {
                     "End": true,
                 }),
             ),
-            "/States/P/Parameters",
+            "/States/P/Parameters/outer",
             "inner.$",
         ),
         (
@@ -911,10 +935,10 @@ async fn a_reference_field_holds_a_path_and_a_variable_in_scope() {
         located,
         vec![
             "/States/P/Parameters".to_string(),
-            "/States/P/Parameters".to_string(),
+            "/States/P/Parameters/nested".to_string(),
         ],
         "case \"two reference fields of one payload template\": expected one diagnostic per \
-         field, each at the template node, got {validated:?}"
+         field, each at the object that carries it, got {validated:?}"
     );
 
     // What such a member MAY hold: the state's own data, the context object, a
@@ -1330,7 +1354,8 @@ async fn an_embedded_expression_is_the_whole_value_of_its_field() {
 }
 
 /// A block of assignments is an object whose every key is a name the language admits
-/// for a variable.
+/// for a variable, and a name the language RESERVES is reported as the reserved name it
+/// is — at the STATE that assigns it, since what is wrong is not how the key is written.
 ///
 /// The rows differ along WHERE the block is written (a state's own, a `Catch`
 /// catcher's), along what makes the name one the language does not admit (a character
@@ -1338,47 +1363,53 @@ async fn an_embedded_expression_is_the_whole_value_of_its_field() {
 /// along the shape the block itself holds.
 #[tokio::test]
 async fn an_assignment_block_names_variables_the_language_admits() {
-    // (case, the state, the location, the name the refusal names)
-    let rows: Vec<(&str, Value, &str, &str)> = vec![
+    /// What a refusal says about a name the language reserves, which is a name already
+    /// bound rather than a name written wrongly.
+    const RESERVED_VARIABLE_NAME: &str = "RESERVED_VARIABLE_NAME";
+
+    // (case, the state, the code, the location, the detail the refusal states)
+    let rows: Vec<(&str, Value, &str, &str, String)> = vec![
         (
             "a name carrying a character no variable name carries",
             json!({ "Type": "Pass", "Assign": { "my-total": 1 }, "End": true }),
+            SCHEMA_VALIDATION_FAILED,
             "/States/S/Assign",
-            "my-total",
+            invalid_variable_name("my-total"),
         ),
         (
             "a name beginning with a digit",
             json!({ "Type": "Pass", "Assign": { "1st": 1 }, "End": true }),
+            SCHEMA_VALIDATION_FAILED,
             "/States/S/Assign",
-            "1st",
+            invalid_variable_name("1st"),
         ),
         (
             "the reserved context object's own name",
             json!({ "Type": "Pass", "Assign": { "states": 1 }, "End": true }),
-            "/States/S/Assign",
-            "states",
+            RESERVED_VARIABLE_NAME,
+            "/States/S",
+            "Cannot assign to reserved variable '$states'.".to_string(),
         ),
         (
             "the empty name",
             json!({ "Type": "Pass", "Assign": { "": 1 }, "End": true }),
+            SCHEMA_VALIDATION_FAILED,
             "/States/S/Assign",
-            "",
+            invalid_variable_name(""),
         ),
         (
             "a reference field assigning a name the language does not admit",
             json!({ "Type": "Pass", "Assign": { "my total.$": "$.n" }, "End": true }),
+            SCHEMA_VALIDATION_FAILED,
             "/States/S/Assign",
-            "my total",
+            invalid_variable_name("my total"),
         ),
     ];
 
     let emulator = Emulator::new();
-    for (index, (case, state, location, name)) in rows.iter().enumerate() {
+    for (index, (case, state, code, location, detail)) in rows.iter().enumerate() {
         let definition = machine("S", json!({ "S": state }));
-        let detail = format!(
-            "Invalid variable name '{name}': the variable name contains invalid characters."
-        );
-        let expected = refusal(&subject(SCHEMA_VALIDATION_FAILED, &detail, location));
+        let expected = refusal(&subject(code, detail, location));
         let (status, code, message) = created(
             &emulator,
             &format!("variable-name-{index}"),

@@ -10,17 +10,16 @@
 //!
 //! The rules under test, each asserted over a TABLE rather than over one call:
 //!
-//! 1. An identifier that resolves to NO RESOURCE is refused in the only client-error
-//!    shape these operations declare: HTTP 400 in the `BadRequestException` envelope
-//!    the `x-amzn-errortype` header carries — the shape an SDK unmarshals the response
-//!    into (`smithy_query(operation="GetThreatEntitySet")`) — under this service's own
-//!    rejection class in the body's `__type` and its `type` member, carrying the
+//! 1. An identifier that resolves to NO RESOURCE is refused as the MISSING RESOURCE
+//!    it is: HTTP 404 with `ResourceNotFoundException` in the body's `__type`, in its
+//!    `type` member and in the `x-amzn-errortype` header the shape an SDK unmarshals
+//!    into is resolved from, carrying the
 //!    family's one fixed sentence
 //!    ([`crate::set_delete_terminality::assert_entity_set_absent`]).
 //! 2. That answer does not depend on HOW the id came to name no record: a
 //!    well-formed value no create minted, a stored id in another spelling, the
 //!    sibling family's stored id, an id another endpoint's detector minted, and one
-//!    whose retained deleted record a later delete evicted are all the same absence —
+//!    whose set a delete took away are all the same absence —
 //!    and the same one on the read, the update and the delete.
 //! 3. It is a DIFFERENT claim from a request the service cannot accept, which carries
 //!    its own sentence: an id outside the alphabet the member is constrained to is a
@@ -39,7 +38,6 @@ use crate::detector_lifecycle::{
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::INVALID_INPUT_EXCEPTION;
-use service_com_amazonaws_guardduty_guarddutyapiservice::state::DELETED_ENTITY_SETS_RETAINED;
 
 /// A well-formed identifier (32 lowercase hex characters, the form every id this
 /// service mints takes) that no create here ever minted.
@@ -142,29 +140,20 @@ impl Family {
         ]
     }
 
-    /// Create a set and delete it, repeatedly, until the FIRST id's retained deleted
-    /// record has been evicted — and answer that id, a value a create really minted
-    /// whose record this detector no longer holds at all.
+    /// Create a set and delete it — and answer that id, a value a create really minted
+    /// whose set this detector holds no more.
     ///
-    /// A delete is accepted at once and RETAINS the record so the family's read can
-    /// report the deletion, so one delete does not reach this absence: what reaches it
-    /// is the bounded retention ([`DELETED_ENTITY_SETS_RETAINED`]), which drops the
-    /// oldest deleted record once a later delete takes the retention past its limit.
-    /// Each delete also frees the slot its set held at once, so every cycle's create is
-    /// served — the one-at-a-time trusted set included.
-    async fn evicted_id(&self, router: &Router, detector_id: &str, case: &str) -> String {
-        let mut first: Option<String> = None;
-        for _ in 0..=DELETED_ENTITY_SETS_RETAINED {
-            let id = self.create(router, detector_id, case).await;
-            let (status, body) =
-                call(router, "DELETE", &self.resource(detector_id, &id), None).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
-            );
-            first.get_or_insert(id);
-        }
-        first.expect("the churn ran at least once")
+    /// A delete takes the set away when it is served, so one cycle reaches this
+    /// absence; it also frees the slot the set held at once, so the create that
+    /// follows is served — the one-at-a-time trusted set included.
+    async fn deleted_id(&self, router: &Router, detector_id: &str, case: &str) -> String {
+        let id = self.create(router, detector_id, case).await;
+        let (status, body) = call(router, "DELETE", &self.resource(detector_id, &id), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
+        );
+        id
     }
 
     /// Read `set_id` back and assert it is the set the create stored (rule 4).
@@ -211,13 +200,13 @@ async fn an_entity_set_id_that_resolves_to_no_record_is_refused_as_a_missing_res
         let detector_id = enabled_detector(&router).await;
 
         // A set of this family the detector holds no record for at all: its id was
-        // minted by a create that was served and then deleted, and a later delete
-        // evicted the deleted record the service retained for it. It is created and
+        // minted by a create that was served and then deleted, and the delete took the
+        // set away. It is created and
         // removed FIRST,
         // because a delete frees the slot the set held at once — the trusted family
         // holds one set per detector at a time — so the set rule 4 reads back below is
         // created afterwards.
-        let condemned = family.evicted_id(&router, &detector_id, family.case).await;
+        let condemned = family.deleted_id(&router, &detector_id, family.case).await;
 
         let mine = family.create(&router, &detector_id, family.case).await;
         let theirs = sibling.create(&router, &detector_id, sibling.case).await;
@@ -238,7 +227,7 @@ async fn an_entity_set_id_that_resolves_to_no_record_is_refused_as_a_missing_res
             ),
             (
                 condemned.clone(),
-                "an id whose retained deleted record a later delete evicted",
+                "an id whose set a delete took away",
             ),
         ];
 

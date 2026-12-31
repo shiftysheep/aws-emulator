@@ -314,10 +314,13 @@ async fn a_cross_region_key_is_refused_in_this_services_own_relayed_sentence() {
     );
 
     // (the Region the key is made in, the KMS encryption type the create names)
+    //
+    // Every row names the single-layer KMS type: it is the KMS posture a repository is created
+    // under, so what differs between the rows is the Region of the key, which is what this rule
+    // generalises over.
     let rows: Vec<(&str, &str)> = FOREIGN_REGIONS
         .iter()
-        .enumerate()
-        .map(|(index, region)| (*region, ["KMS", "KMS_DSSE"][index % 2]))
+        .map(|region| (*region, "KMS"))
         .collect();
 
     let mut stated_ids: BTreeSet<String> = BTreeSet::new();

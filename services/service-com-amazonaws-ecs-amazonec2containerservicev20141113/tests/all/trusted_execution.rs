@@ -37,7 +37,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::capacity_providers::managed_instances;
 use crate::ecs_wire::{
-    cluster_with_capacity, create_cluster, list, ok, poll_until, service, string, ACCOUNT,
+    associate_capacity_providers, cluster_with_capacity, create_cluster, list, ok, poll_until,
+    service, string, ACCOUNT,
 };
 
 /// The image every container below starts from; irrelevant to every rule here, so one value.
@@ -47,6 +48,10 @@ const IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
 /// `TrustedExecutionConfiguration$attestationPolicy` takes one ("The base64-encoded
 /// attestation policy envelope for the task").
 const POLICY: &str = "eyJwb2xpY3kiOiJjb25maWRlbnRpYWwifQ==";
+
+/// The managed-instances capacity provider the tasks below are placed through: trusted execution
+/// is served by that capacity alone, which a placement reaches only through such a provider.
+const TRUSTED_PROVIDER: &str = "trustedinstances";
 
 /// One container definition, minimal and valid.
 fn container(name: &str) -> Value {
@@ -185,6 +190,30 @@ async fn a_capacity_provider_keeps_the_nitro_sandbox_setting_it_was_created_with
 async fn a_revision_and_its_tasks_report_the_trusted_execution_it_was_registered_with() {
     let router = service();
     cluster_with_capacity(&router, "trusted", "setup").await;
+    // "Trusted execution is supported only for Amazon ECS Managed Instances"
+    // (`TaskDefinition$trustedExecutionConfiguration`), so such a revision is validated against
+    // that capacity alone and is placed through a capacity provider of that class —
+    // `RunTask$launchType`: "If you want to use Amazon ECS Managed Instances, you must use the
+    // `capacityProviderStrategy` request parameter and omit the `launchType` request parameter."
+    ok(
+        &router,
+        "CreateCapacityProvider",
+        json!({
+            "name": TRUSTED_PROVIDER,
+            "cluster": "trusted",
+            "managedInstancesProvider": managed_instances(),
+        }),
+        "setup",
+    )
+    .await;
+    poll_until(
+        "setup",
+        "the managed-instances provider to settle ACTIVE",
+        || described_provider(&router, TRUSTED_PROVIDER, "setup"),
+        |provider| provider["status"].as_str() == Some("ACTIVE"),
+    )
+    .await;
+    associate_capacity_providers(&router, "trusted", &[TRUSTED_PROVIDER], "setup").await;
 
     // The rows differ along what the rule generalises over: whether the registration carries
     // a trusted execution configuration at all, which isolation mode it names, and whether
@@ -214,6 +243,11 @@ async fn a_revision_and_its_tasks_report_the_trusted_execution_it_was_registered
     for (case, family, requested) in rows {
         let mut request = json!({
             "family": family,
+            // The task runs on the EC2 network stack, which is one of the two conditions the
+            // capacity Amazon ECS provisions and operates is derived from — and the one launch
+            // type a trusted-execution revision is validated against
+            // (`TaskDefinition$compatibilities`).
+            "networkMode": "host",
             "containerDefinitions": [container("app")],
         });
         if let Some(configuration) = requested.clone() {
@@ -241,7 +275,11 @@ async fn a_revision_and_its_tasks_report_the_trusted_execution_it_was_registered
         let placed = ok(
             &router,
             "RunTask",
-            json!({ "cluster": "trusted", "taskDefinition": family }),
+            json!({
+                "cluster": "trusted",
+                "taskDefinition": family,
+                "capacityProviderStrategy": [{ "capacityProvider": TRUSTED_PROVIDER, "weight": 1 }],
+            }),
             case,
         )
         .await;

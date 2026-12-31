@@ -18,6 +18,11 @@
 //! A create past [`crate::state::MAX_CUSTOM_ACTIONS`] is refused with
 //! `LimitExceededException`, so repeated creates cannot grow the store without bound.
 //!
+//! IAM decides the call before anything is stored ([`crate::service::authorization`]), on
+//! the ARN this create would mint. A create carrying `Tags` is a TAG-ON-CREATE, which needs
+//! the tagging action as well as the create's own, so it is judged on both and a principal
+//! allowed only the create stores nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -169,27 +174,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A custom action is account-scoped, so its name is unique for the whole account
+        // and the minted ARN — which carries no region — is the store's key, and the
+        // resource IAM judges this create against.
+        let custom_action_arn = crate::state::custom_action_arn(&input.action_name);
+        // The tags the request carries, taken off the input once: they are both what the
+        // decision reads as `aws:RequestTag/<key>` and what the stored record holds.
+        let request_tags: Vec<(String, String)> = input
+            .tags
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tag| (tag.tag_key, tag.tag_value))
+            .collect();
         // IAM first, on the ARN this create would mint for the action: the decision is
         // taken before the store is touched, so a principal the account's policies do not
-        // allow this action for creates nothing.
-        crate::service::authorization::authorize(
+        // allow this action for creates nothing. A create carrying tags is judged on the
+        // tagging action as well, which is what tag-on-create needs.
+        crate::service::authorization::authorize_create(
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::custom_action_arn(&input.action_name),
+            &crate::service::authorization::Asked::on(&custom_action_arn)
+                .with_request_tags(request_tags.clone()),
         )?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateCustomActionErrorModeled::InternalServiceError(InternalServiceError {
                 message: Some("the chatbot configuration store is unavailable".to_string()),
             })
         })?;
-
-        // A custom action is account-scoped, so its name is unique for the whole account
-        // and the minted ARN — which carries no region — is the store's key.
-        let custom_action_arn = crate::state::custom_action_arn(&input.action_name);
 
         let mut store = state.lock();
 
@@ -240,12 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Stored as the request carried them — an absent `Attachments` stays absent
             // rather than becoming an empty list.
             attachments: input.attachments,
-            tags: input
-                .tags
-                .unwrap_or_default()
-                .into_iter()
-                .map(|tag| (tag.tag_key, tag.tag_value))
-                .collect(),
+            tags: request_tags.into_iter().collect(),
             client_token: input.client_token,
         };
 

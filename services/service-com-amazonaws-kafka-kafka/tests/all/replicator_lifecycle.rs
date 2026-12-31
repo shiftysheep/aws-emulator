@@ -45,14 +45,12 @@ const INVALID_CLUSTER_MESSAGE: &str =
     "The specified Amazon MSK Cluster does not exist. Cluster ARN: ";
 
 /// The message a replicator operation refuses an ARN it cannot resolve with: the
-/// service's fixed not-found sentence (whose apostrophe is U+2019) behind the
-/// replication plane's own `Invalid parameter <member>: ` framing, the same member
-/// travelling in `invalidParameter` beside it — and nothing about the
+/// service's fixed not-found sentence (whose apostrophe is U+2019) WHOLE, the member
+/// at fault travelling in `invalidParameter` alone — and nothing about the
 /// serving endpoint, neither the region that looked nor the ARN itself, in the text.
 /// Written out here rather than built from the handler's own helper, so the form is
 /// pinned by the suite instead of by the code under test.
-const NOT_FOUND_MESSAGE: &str =
-    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
+const NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// Sleep past the emulator's own `CREATING` -> `RUNNING` span, so a later read sees
 /// a settled replicator. `std::thread::sleep` because the workspace's tokio carries

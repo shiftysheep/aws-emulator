@@ -1055,11 +1055,14 @@ fn refused_rows() -> Vec<Refused> {
             code: "InvalidInput",
         },
         Refused {
-            case: "a scenario no simulation publishes",
+            case: "a scenario short of the resources it requires",
             documents: vec![ALLOW_LISTS],
             actions: vec!["iam:ListUsers"],
             resources: Vec::new(),
-            extra: vec![param("ResourceHandlingOption", "EC2-Classic-InstanceStore")],
+            // `ResourceHandlingOption` declares a length and no value set, so a value naming
+            // no published scenario is SERVED (`tests/all/simulated_request_admission.rs`);
+            // what is refused is a scenario the request did not define the resources of.
+            extra: vec![param("ResourceHandlingOption", "EC2-VPC-InstanceStore")],
             code: "InvalidInput",
         },
         Refused {

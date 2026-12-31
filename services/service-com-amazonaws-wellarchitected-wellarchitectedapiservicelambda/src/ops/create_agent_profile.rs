@@ -215,6 +215,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateAgentProfileErrorModeled::ValidationException(exception).into());
         }
 
+        // `displayName`, `description` and `businessOverview` each carry a `@pattern` that
+        // forbids a `${name:` variable reference with a negative look-ahead, which the
+        // boundary validator's engine cannot compile — an expression it cannot compile is
+        // treated there as satisfied — so the requirement is held to here, before anything is
+        // minted or stored: no profile carries a value the model's own expression excludes.
+        if let Some(exception) = crate::state::unadmitted_prose_member(&[
+            (
+                crate::state::DISPLAY_NAME_MEMBER,
+                crate::state::SINGLE_LINE_PROSE_PATTERN,
+                input.display_name.as_deref(),
+            ),
+            (
+                crate::state::DESCRIPTION_MEMBER,
+                crate::state::OPTIONAL_SINGLE_LINE_PROSE_PATTERN,
+                input.description.as_deref(),
+            ),
+            (
+                crate::state::BUSINESS_OVERVIEW_MEMBER,
+                crate::state::OPTIONAL_SINGLE_LINE_PROSE_PATTERN,
+                input.business_overview.as_deref(),
+            ),
+        ]) {
+            return Err(CreateAgentProfileErrorModeled::ValidationException(exception).into());
+        }
+
         let tags: std::collections::BTreeMap<String, String> = input
             .tags
             .unwrap_or_default()

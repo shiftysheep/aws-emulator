@@ -388,20 +388,44 @@ pub const VALIDATION_REASON_FIELD: &str = "fieldValidationFailed";
 /// refusals.
 pub const REDACTED_VALUE: &str = "[redacted]";
 
-/// The `ValidationExceptionReason` a refusal that is about the caller rather
-/// than about one request member carries.
+/// The `ValidationExceptionReason` a refusal that is about the caller, or about
+/// the resource the request addresses, rather than about one request member
+/// carries.
 pub const VALIDATION_REASON_OTHER: &str = "other";
 
-/// The `ValidationExceptionReason` a refusal of a value this service cannot
-/// read at all carries — a `nextToken` it did not issue, say.
-pub const VALIDATION_REASON_CANNOT_PARSE: &str = "cannotParse";
+/// The `message` every paginated read refuses a `nextToken` it cannot resume
+/// from with.
+///
+/// FIXED for this error class: the sentence interpolates nothing, and in
+/// particular never echoes the token back — a pagination token is opaque, so
+/// there is nothing in it for a caller to correct. The only thing a client can
+/// do with it is start the walk again from its first page, which is what the one
+/// sentence says. The `fieldList` entry beside it carries the SAME sentence, so
+/// a client that surfaces the entry and one that surfaces the envelope show one
+/// text.
+pub const PAGE_TOKEN_REFUSAL: &str = "The provided token is invalid.";
 
-/// The `message` every paginated read refuses an unusable `nextToken` with.
-pub const PAGE_TOKEN_REFUSAL: &str = "nextToken is not a token this service issued";
+/// The request member every paginated read takes its cut point in.
+pub const PAGE_TOKEN_MEMBER: &str = "nextToken";
 
-/// The `ValidationExceptionField` message that accompanies
-/// [`PAGE_TOKEN_REFUSAL`].
-pub const PAGE_TOKEN_FIELD_REFUSAL: &str = "The pagination token is not valid.";
+/// The whole modeled `ValidationException` (HTTP 400) a paginated read refuses
+/// an unusable `nextToken` with: the one sentence, the reason a refusal of one
+/// request MEMBER carries, and one `fieldList` entry naming that member and
+/// repeating that sentence.
+///
+/// Every paginated read of this service answers this one payload, so a client
+/// walking any of them branches on one `reason` and reads one sentence,
+/// whichever read it was paging.
+pub fn unusable_page_token() -> ValidationException {
+    ValidationException {
+        message: PAGE_TOKEN_REFUSAL.to_string(),
+        reason: VALIDATION_REASON_FIELD.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: PAGE_TOKEN_MEMBER.to_string(),
+            message: PAGE_TOKEN_REFUSAL.to_string(),
+        }]),
+    }
+}
 
 /// The `message` the tagging APIs refuse an unknown resource with.
 ///
@@ -1998,14 +2022,21 @@ impl ComAmazonawsBillingAwsbillingState {
 
     /// The credits `GetCredits` reports, in `creditId` order.
     ///
-    /// `account_id` selects the owning account. `family_payer` widens the
-    /// selection: `Some(payer)` reports the credits of every account whose bill
-    /// `payer` pays — its own, and those of the MEMBERS of the consolidated
-    /// billing family it is the management account of — through
-    /// [`Self::history_covers_billed_account`], the family traversal every
-    /// billing history in this service reads by, so a credit owned by an
-    /// account OUTSIDE the family belongs to no answer. The decision to widen
-    /// belongs to the caller, which consults
+    /// `family_payer` decides the SCOPE of the read, and it is the only thing
+    /// that does. `None` — the un-widened read — selects purely on ownership:
+    /// the credits the account `account_id` names OWNS, whether or not the
+    /// store holds a family record for that account, which is what
+    /// `GetCreditsRequest$payerAccountFlag` asks for ("When false or omitted,
+    /// returns only credits for the specified accountId"); no family test
+    /// applies, so an account outside the family still reads its own credits.
+    /// `Some(payer)` widens the selection instead, to the credits of every
+    /// account whose bill `payer` pays — its own, and those of the MEMBERS of
+    /// the consolidated billing family it is the management account of —
+    /// through [`Self::history_covers_billed_account`], the family traversal
+    /// every billing history in this service reads by, and disregards
+    /// `account_id`; under that widening, and only under it, a credit owned by
+    /// an account OUTSIDE the family belongs to no answer. The decision to
+    /// widen belongs to the caller, which consults
     /// [`Self::is_billing_family_management_account`]. Both bounds of the
     /// requested period are inclusive, on [`epoch_secs`]' scale, and a credit is
     /// reported when its own life overlaps it.
@@ -2893,7 +2924,7 @@ fn encode_page_token_spelled(
 /// this store minted for another of its paginated reads.
 ///
 /// The caller renders the `None` as its own modeled `ValidationException`, from
-/// [`PAGE_TOKEN_REFUSAL`] and [`PAGE_TOKEN_FIELD_REFUSAL`] so the refusal reads
+/// [`unusable_page_token`] so the refusal reads
 /// the same whichever read answered it.
 pub fn decode_page_token(key: &PageTokenKey, read_by: &str, token: &str) -> Option<String> {
     decode_page_token_spelled(PageTokenSpelling::Hex, key, read_by, token)

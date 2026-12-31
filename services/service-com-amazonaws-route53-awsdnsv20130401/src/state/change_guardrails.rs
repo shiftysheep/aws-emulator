@@ -26,8 +26,9 @@
 //! * which guardrails apply to a zone of that kind at all ([`applies_to_zone`]) — a check
 //!   documented as applying only to public hosted zones is no guardrail of a private one;
 //! * which guardrails the SERVICE applies itself ([`ALWAYS_ON`]) — a check over Route 53's
-//!   own delegation data is one no request may configure, and one the service applies to
-//!   every zone it applies to at all;
+//!   own delegation data is one no request may configure, one the service applies to every
+//!   zone it applies to at all, and so one every projection of such a zone reports ON
+//!   ([`managed_on_zone`]);
 //! * which guardrails the zone's TIER lets a request turn on or off ([`available_in_tier`]) —
 //!   "The tier of the hosted zone determines which guardrails it includes and which ones you
 //!   can turn on" (`ChangeGuardrail$Name`).
@@ -107,22 +108,25 @@ pub fn public_zone_only_message(zone_id: &str, guardrail: &str) -> String {
 /// ([`change_problems`]) without the zone having turned them on: a request naming either,
 /// whichever status it asks for, asks to configure a check that is not the zone's to
 /// configure and is refused ([`always_on_message`]) with the zone's whole guardrail set left
-/// as it was. Being no part of the zone's own guardrail set, neither is a guardrail the zone
-/// reports ON ([`StoredZone::change_guardrail_status`]).
+/// as it was. Being armed for every zone they apply to, they are also the guardrails every
+/// projection of such a zone reports ON, whatever the zone's own set holds and whatever tier
+/// the zone is moved to ([`StoredZone::change_guardrail_status`]).
 pub const ALWAYS_ON: &[&str] = &[NS_DELEGATION_AUTHORITY_CHECK, NS_FORMAT_CHECK];
 
-/// The guardrails Route 53 turns on ITSELF for a hosted zone it creates, before the create's
-/// own list is applied over them: NONE of them.
+/// The guardrails Route 53 turns on ITSELF for a hosted zone it creates, over which the
+/// create's own list is applied: NONE of them.
 ///
 /// Which guardrails a new zone starts with is not in the model —
 /// `CreateHostedZone$ChangeGuardrails` says only that "Route 53 turns on the guardrails that
 /// the tier of the hosted zone includes, so you don't need to specify them", leaving the set
 /// itself to be read off what Route 53 answers a newly created zone's projection with: that
-/// projection reports every published guardrail OFF, so a zone starts with none of them
-/// turned on and each published guardrail is the caller's to turn on ("the optional Change
-/// Guardrails to turn on for the hosted zone", same member). The checks over the delegation
-/// data Route 53 is authoritative for are no exception: they are not the zone's to configure
-/// ([`ALWAYS_ON`]) and the zone reports them off like the rest.
+/// projection reports every guardrail the zone is free to configure OFF, so a zone starts
+/// with none of those turned on and each of them is the caller's to turn on ("the optional
+/// Change Guardrails to turn on for the hosted zone", same member). The checks over the
+/// delegation data Route 53 is authoritative for are no part of this set either, for the
+/// opposite reason: they are not the zone's to configure ([`ALWAYS_ON`]) and the service
+/// keeps them armed — and reported ON — for every zone they apply to, so no zone has to hold
+/// them.
 ///
 /// Kept as the one place that set is named, so a create and this module cannot disagree about
 /// what a zone starts with.
@@ -131,6 +135,18 @@ pub const ENABLED_ON_A_NEW_ZONE: &[&str] = &[];
 /// Whether `guardrail` is one Route 53 keeps armed for every zone ([`ALWAYS_ON`]).
 pub fn is_always_on(guardrail: &str) -> bool {
     ALWAYS_ON.contains(&guardrail)
+}
+
+/// Whether the SERVICE itself keeps `guardrail` on for a zone of this kind: a guardrail
+/// Route 53 manages ([`ALWAYS_ON`]) that applies to a zone of that kind at all
+/// ([`applies_to_zone`]).
+///
+/// The one reading of "the service keeps this one on": what a change batch is held to
+/// ([`armed`]) and what a projection of the zone reports
+/// ([`StoredZone::change_guardrail_status`]) are the same set, so a client is never told a
+/// check is off that the service is about to apply.
+pub fn managed_on_zone(guardrail: &str, private_zone: bool) -> bool {
+    is_always_on(guardrail) && applies_to_zone(guardrail, private_zone)
 }
 
 /// The set of guardrails a NEW hosted zone of this kind has turned on: the ones Route 53
@@ -210,6 +226,12 @@ pub fn retain_available_in_tier(enabled: &mut BTreeSet<String>, tier: &str) {
     enabled.retain(|name| available_in_tier(name, tier));
 }
 
+/// The `RRType` of the DNSSEC delegation signer, which stands in the PARENT zone at the
+/// delegated name: it is what lets a resolver that follows a delegation authenticate the
+/// child, so it is published beside the delegation's `NS` record set rather than below it —
+/// and so belongs to the delegation rather than to the zone that is delegated.
+pub const RECORD_TYPE_DS: &str = "DS";
+
 /// The guardrails `enabled` holds that the tier `tier` does NOT offer, in the order the
 /// service publishes them ([`CHANGE_GUARDRAILS`]).
 ///
@@ -239,6 +261,12 @@ pub fn disable_before_tier_change_message(zone_id: &str, feature: &str) -> Strin
 /// Apply the guardrail statuses `requested` asks for to the set of guardrails the zone
 /// `zone_id` has turned on, or report why the request cannot be applied.
 ///
+/// `enabled` is the set of guardrails the zone has ON; `configured` is the set it holds a
+/// STATUS for, which every guardrail the request names joins whichever status it asks for —
+/// a guardrail turned off keeps its status on the zone rather than ceasing to be a guardrail
+/// of it ([`StoredZone::reports_change_guardrail`]). Both are written together, so a request
+/// naming one unusable entry leaves both exactly as they were.
+///
 /// `tier` is the tier the zone is in ([`StoredZone::hosted_zone_tier`]), which every hosted
 /// zone has — "Route 53 always returns this value" (`HostedZoneConfig$HostedZoneTier`) — and
 /// which decides the guardrails a request may name at all.
@@ -256,12 +284,14 @@ pub fn disable_before_tier_change_message(zone_id: &str, feature: &str) -> Strin
 /// twice asks for two statuses at once.
 pub fn apply(
     enabled: &mut BTreeSet<String>,
+    configured: &mut BTreeSet<String>,
     requested: &[ChangeGuardrail],
     tier: &str,
     zone_id: &str,
     private_zone: bool,
 ) -> Result<(), String> {
     let mut updated = enabled.clone();
+    let mut settled = configured.clone();
     let mut named: Vec<&str> = Vec::with_capacity(requested.len());
     for guardrail in requested {
         if !CHANGE_GUARDRAILS.contains(&guardrail.name.as_str()) {
@@ -307,8 +337,14 @@ pub fn apply(
                 ));
             }
         }
+        // A guardrail the request named is one the zone now HOLDS A STATUS FOR, whichever
+        // status that is: turning a guardrail off settles its status rather than taking the
+        // guardrail away from the zone, so the zone keeps reporting it
+        // ([`StoredZone::reports_change_guardrail`]).
+        settled.insert(guardrail.name.clone());
     }
     *enabled = updated;
+    *configured = settled;
     Ok(())
 }
 
@@ -360,14 +396,10 @@ pub fn change_problems(
 /// the zone has it turned on, which is the state its own projection reports
 /// ([`StoredZone::change_guardrail_status`]).
 fn armed(zone: &StoredZone, guardrail: &str) -> bool {
-    applies_to_zone(guardrail, zone.private_zone)
-        && (is_always_on(guardrail) || zone.enabled_change_guardrails.contains(guardrail))
+    managed_on_zone(guardrail, zone.private_zone)
+        || (applies_to_zone(guardrail, zone.private_zone)
+            && zone.enabled_change_guardrails.contains(guardrail))
 }
-
-/// The `RRType` of the DNSSEC delegation signer, which stands AT a delegated name in the
-/// PARENT zone: it is what lets a resolver that follows the delegation authenticate the
-/// child, so it is published beside the `NS` record set rather than below it.
-const RECORD_TYPE_DS: &str = "DS";
 
 /// The `RRType`s a GLUE record carries: the address a resolver needs to reach a delegation's
 /// own name server, which can only be published in the parent zone when that name server
@@ -575,22 +607,27 @@ fn authoritative_for_the_delegation(
 /// that record set leaves the alias routing nowhere. Judged over the state the batch would
 /// LEAVE, so a batch that removes the alias as well removes nothing an alias still names.
 ///
+/// What an alias names is a NAME AND TYPE, not one record set: several record sets may answer
+/// there, told apart by their `SetIdentifier` ("differentiates among multiple resource record
+/// sets that have the same combination of name and type"), and the alias still routes to the
+/// name as long as ANY of them survives the batch. So removing one member of a routing group
+/// an alias fronts is no deletion of what the alias points to, and only the delete that would
+/// leave the name and type with NO record set at all is refused.
+///
 /// The surviving record sets are walked ONCE per batch, whatever the batch removes, so the
-/// work is one pass over the zone rather than one per removed record set.
+/// work is one pass over the zone rather than one per removed record set; the per-removal
+/// survival test walks the removed record set's OWN (name, type) group and stops at the first
+/// survivor, so it is bounded by that group.
 fn alias_target_problems(
     zone: &StoredZone,
     staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
 ) -> Vec<String> {
-    let removed: BTreeMap<(String, String), &ResourceRecordSet> = staged
+    // The record sets the batch REMOVES, each with the key it stood at, in the order the zone
+    // holds them: the key carries the name and type the alias would have named it by.
+    let removed: Vec<(&RecordKey, &ResourceRecordSet)> = staged
         .iter()
         .filter(|(_, pending)| pending.is_none())
-        .filter_map(|(key, _)| zone.records.get(key))
-        .map(|record| {
-            (
-                (canonical_dns_name(&record.name), record.r#type.clone()),
-                record,
-            )
-        })
+        .filter_map(|(key, _)| zone.records.get(key).map(|record| (key, record)))
         .collect();
     if removed.is_empty() {
         return Vec::new();
@@ -618,8 +655,17 @@ fn alias_target_problems(
     }
     removed
         .into_iter()
-        .filter_map(|(address, record)| {
-            let referencing = still_pointed_at.get(&address)?;
+        .filter_map(|(key, record)| {
+            // A sibling of the same name and type surviving the batch leaves the alias
+            // routing to a record set that is still there, so this delete removes nothing
+            // the alias points to.
+            if surviving_group_exists(&zone.records, staged, &key.name_sort_key, &key.rr_type) {
+                return None;
+            }
+            let referencing = still_pointed_at.get(&(
+                canonical_dns_name(&record.name),
+                record.r#type.clone(),
+            ))?;
             Some(guardrail_message(
                 record,
                 ALIAS_TARGET_CHECK,
@@ -704,8 +750,19 @@ fn surviving_name_servers(
 /// How a guardrail words one refused RRSet: the RRSet it is about, the guardrail that refused
 /// it, and why.
 fn guardrail_message(record: &ResourceRecordSet, guardrail: &str, explanation: &str) -> String {
+    // A member of a routing group is told from its siblings by its `SetIdentifier`
+    // (`ResourceRecordSet$SetIdentifier` "differentiates among multiple resource record sets
+    // that have the same combination of name and type"), so the refusal of one names it:
+    // without that clause a caller cannot tell WHICH member of a group was refused, and two
+    // refused siblings read as one sentence twice.
+    let set_identifier = record
+        .set_identifier
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|id| format!(", SetIdentifier {id}"))
+        .unwrap_or_default();
     format!(
-        "RRSet with DNS name {}, type {}. {guardrail}: {explanation}",
+        "RRSet with DNS name {}, type {}{set_identifier}. {guardrail}: {explanation}",
         record.name, record.r#type
     )
 }

@@ -20,7 +20,10 @@
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
-use crate::harness::{hold_pending_changes, params, Emulator, Reply, PAST_TRANSITION, REGION};
+use crate::harness::{
+    hold_pending_changes, params, poll_replication_group_available, poll_until, Emulator, Reply,
+    REGION,
+};
 
 /// One create / round-trip row: a primary replication group, and the Global
 /// datastore built around it.
@@ -73,7 +76,9 @@ async fn create_primary(emulator: &Emulator, case: &Case) {
         "case {:?}: the primary {} must be creatable, got HTTP {} {}",
         case.suffix, case.primary, created.status, created.body
     );
-    std::thread::sleep(PAST_TRANSITION);
+    // A datastore is built around a group that is provisioned and idle, which the clock
+    // owes it: reached by LOOKING AGAIN at its status rather than by waiting a fixed time.
+    poll_replication_group_available(emulator, case.suffix, case.primary).await;
 }
 
 /// Mint the Global datastore of `case`, in `region`.
@@ -197,14 +202,14 @@ async fn a_created_global_datastore_is_read_back_from_persisted_state() {
             primary_extra: &[
                 ("Engine", "redis"),
                 ("EngineVersion", "7.0"),
-                ("CacheNodeType", "cache.t3.micro"),
+                ("CacheNodeType", "cache.m5.large"),
                 ("NumCacheClusters", "2"),
             ],
             description: Some("the single-shard datastore"),
             stored_id: "ldgnf-single-shard-ds",
             engine: "redis",
             engine_version: state::patch_release("redis", "7.0"),
-            cache_node_type: "cache.t3.micro",
+            cache_node_type: "cache.m5.large",
             cluster_enabled: "false",
             slots: &["0-16383"],
             // "Default: false" for `AutomaticFailoverEnabled`.
@@ -276,13 +281,13 @@ async fn a_created_global_datastore_is_read_back_from_persisted_state() {
             primary_extra: &[
                 ("Engine", "redis"),
                 ("EngineVersion", "6.2"),
-                ("CacheNodeType", "cache.t4g.medium"),
+                ("CacheNodeType", "cache.r5.large"),
             ],
             description: None,
             stored_id: "ldgnf-a-suffix-of-exactly-thirty-four-ch",
             engine: "redis",
             engine_version: state::patch_release("redis", "6.2"),
-            cache_node_type: "cache.t4g.medium",
+            cache_node_type: "cache.r5.large",
             cluster_enabled: "false",
             slots: &["0-16383"],
             automatic_failover: "disabled",
@@ -315,18 +320,22 @@ async fn a_created_global_datastore_is_read_back_from_persisted_state() {
             created.body
         );
 
-        std::thread::sleep(PAST_TRANSITION);
         // The round trip: everything the create answered comes back out of the
-        // store, through the reader a client polls.
-        let described = emulator
-            .call(
-                "DescribeGlobalReplicationGroups",
-                &params(&[
-                    ("GlobalReplicationGroupId", case.stored_id),
-                    ("ShowMemberInfo", "true"),
-                ]),
-            )
-            .await;
+        // store, through the reader a client polls. The status the clock owes the
+        // datastore is reached by looking again rather than by waiting a fixed time.
+        let described = poll_until(
+            &emulator,
+            REGION,
+            case.suffix,
+            "the datastore settling at primary-only",
+            "DescribeGlobalReplicationGroups",
+            &params(&[
+                ("GlobalReplicationGroupId", case.stored_id),
+                ("ShowMemberInfo", "true"),
+            ]),
+            |reply| reply.text("Status") == Some("primary-only"),
+        )
+        .await;
         assert_reports_case(case, "the describe", &described);
         assert_eq!(
             described.text("Status"),
@@ -407,7 +416,7 @@ async fn a_global_datastore_id_carries_the_prefix_of_the_region_it_was_created_i
                 &params(&[
                     ("ReplicationGroupId", primary.as_str()),
                     ("ReplicationGroupDescription", "the region-rule primary"),
-                    ("CacheNodeType", "cache.t3.micro"),
+                    ("CacheNodeType", "cache.m5.large"),
                 ]),
             )
             .await;
@@ -416,7 +425,17 @@ async fn a_global_datastore_id_carries_the_prefix_of_the_region_it_was_created_i
             "case {region:?}: the primary must be creatable, got HTTP {} {}",
             created.status, created.body
         );
-        std::thread::sleep(PAST_TRANSITION);
+        // The primary is reached at the status the clock owes it, in its own region.
+        poll_until(
+            &emulator,
+            region,
+            region,
+            "the primary settling at available",
+            "DescribeReplicationGroups",
+            &params(&[("ReplicationGroupId", primary.as_str())]),
+            |reply| reply.text("ReplicationGroup/Status") == Some(state::STATUS_AVAILABLE),
+        )
+        .await;
 
         let minted = emulator
             .call_in(
@@ -489,7 +508,7 @@ async fn a_global_datastore_id_carries_the_prefix_of_the_region_it_was_created_i
             &params(&[
                 ("ReplicationGroupId", second_primary),
                 ("ReplicationGroupDescription", "the second-suffix primary"),
-                ("CacheNodeType", "cache.t3.micro"),
+                ("CacheNodeType", "cache.m5.large"),
             ]),
         )
         .await;
@@ -498,7 +517,16 @@ async fn a_global_datastore_id_carries_the_prefix_of_the_region_it_was_created_i
         "the second-suffix primary must be creatable, got HTTP {} {}",
         created.status, created.body
     );
-    std::thread::sleep(PAST_TRANSITION);
+    poll_until(
+        &emulator,
+        "us-east-1",
+        "the second suffix",
+        "the second primary settling at available",
+        "DescribeReplicationGroups",
+        &params(&[("ReplicationGroupId", second_primary)]),
+        |reply| reply.text("ReplicationGroup/Status") == Some(state::STATUS_AVAILABLE),
+    )
+    .await;
     let second = emulator
         .call_in(
             "us-east-1",
@@ -534,12 +562,12 @@ async fn a_global_datastore_create_this_emulator_cannot_serve_is_refused_and_sto
     let settled = Case {
         suffix: "refusals",
         primary: "primary-refusals",
-        primary_extra: &[("CacheNodeType", "cache.t3.micro")],
+        primary_extra: &[("CacheNodeType", "cache.m5.large")],
         description: None,
         stored_id: "ldgnf-refusals",
         engine: "redis",
         engine_version: "",
-        cache_node_type: "cache.t3.micro",
+        cache_node_type: "cache.m5.large",
         cluster_enabled: "false",
         slots: &["0-16383"],
         automatic_failover: "disabled",
@@ -710,7 +738,7 @@ async fn a_global_datastore_create_this_emulator_cannot_serve_is_refused_and_sto
             &params(&[
                 ("ReplicationGroupId", "primary-creating"),
                 ("ReplicationGroupDescription", "still creating"),
-                ("CacheNodeType", "cache.t3.micro"),
+                ("CacheNodeType", "cache.m5.large"),
             ]),
         )
         .await;
@@ -760,12 +788,12 @@ async fn a_global_datastore_create_carries_the_tags_a_resource_may_hold() {
     let case = Case {
         suffix: "tag-quota",
         primary: "primary-tag-quota",
-        primary_extra: &[("CacheNodeType", "cache.t3.micro")],
+        primary_extra: &[("CacheNodeType", "cache.m5.large")],
         description: None,
         stored_id: "ldgnf-tag-quota",
         engine: "redis",
         engine_version: "",
-        cache_node_type: "cache.t3.micro",
+        cache_node_type: "cache.m5.large",
         cluster_enabled: "false",
         slots: &["0-16383"],
         automatic_failover: "disabled",

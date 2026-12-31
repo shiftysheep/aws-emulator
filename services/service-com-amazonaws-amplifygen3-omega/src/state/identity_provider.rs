@@ -21,9 +21,10 @@
 //! is handed are the ones the issuer itself publishes.
 //!
 //! Those values NAME THE PROVIDER: a read of this configuration tells its caller which party
-//! an app signs its users in through, so every endpoint it reports carries the authority that
-//! party publishes its own authorization server at — never the authority this emulator is
-//! reached on, which names no provider at all.
+//! an app signs its users in through, and a provider announces ONE authorization endpoint and
+//! ONE token endpoint. What this service stores is therefore byte for byte what a client
+//! reading that provider's own discovery document is handed, so a caller that bootstraps from
+//! discovery and a caller that reads this configuration drive the same authorization server.
 //!
 //! An issuer that publishes no such document to this emulator announces no endpoints, so a
 //! request that leaves one out and names such an issuer cannot be completed and is refused
@@ -298,16 +299,17 @@ pub fn discovered_oidc_endpoints<Eng: Send + Sync + 'static>(
 /// A provider's document is fetched from the provider, so it is read from the service that
 /// SERVES that issuer rather than composed here: an Amazon Cognito user pool publishes one
 /// under its own issuer
-/// ([`::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::provider_published_openid_configuration`]),
-/// and what it announces there about itself is what this service stores, so the endpoints a
-/// read of this configuration reports are the provider's own published ones. An issuer
+/// ([`::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::published_pool_openid_configuration`]),
+/// and that is the SAME document a client fetches at the issuer's well-known path, so an
+/// endpoint this service stores is the endpoint that document announces, character for
+/// character. An issuer
 /// outside this emulator is one nothing can be fetched from — no request leaves this process
 /// — and publishes nothing here.
 fn issuer_discovery_document<Eng: Send + Sync + 'static>(
     engine: &Eng,
     issuer_url: &str,
 ) -> Option<::serde_json::Value> {
-    ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::provider_published_openid_configuration(
+    ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::published_pool_openid_configuration(
         engine, issuer_url,
     )
 }

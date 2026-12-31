@@ -126,7 +126,7 @@ async fn every_listing_refuses_an_id_shaped_token_naming_no_position_it_holds() 
         let sibling_held = held_positions(&emulator, sibling).await;
 
         let middle = with_last_digit_changed(&held[SEEDED / 2]);
-        let minted = iotdeviceadvisor::state::new_uuid();
+        let minted = iotdeviceadvisor::state::new_resource_id();
         let crossed = sibling_held[0].clone();
         let unissued: [(&str, String); 5] = [
             (

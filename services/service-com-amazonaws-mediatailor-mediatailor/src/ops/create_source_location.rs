@@ -248,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // A source location is created at one instant, and nothing has modified
         // it since, so both of its timestamps are that instant.
-        let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
+        let now = crate::state::now();
 
         let mut store = state.lock();
 

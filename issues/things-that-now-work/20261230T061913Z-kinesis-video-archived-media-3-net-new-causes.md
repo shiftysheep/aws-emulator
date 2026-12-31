@@ -1,0 +1,73 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: kinesis-video-archived-media.get-media-for-fragment-list-fragment-of-another-stream-rejected kinesis-video-archived-media.get-media-for-fragment-list-returns-only-the-named-fragments kinesis-video-archived-media.get-media-for-fragment-list-malformed-fragment-number-rejected
+Issue-Shape-Id: com.amazonaws.kinesisvideoarchivedmedia#AWSAcuityReader
+Issue-Key: kinesis-video-archived-media.get-media-for-fragment-list-fragment-of-another-stream-rejected|run#7|AssertionError|assert not set(own_numbers) & set(other_numbers), (
+Issue-Key: kinesis-video-archived-media.get-media-for-fragment-list-returns-only-the-named-fragments|run#20|AssertionError|assert got == want, f"{tag.decode()} per fragment {got!r}, ListFragments {field} {want!r}"
+Issue-Key: kinesis-video-archived-media.get-media-for-fragment-list-malformed-fragment-number-rejected|run#5|AssertionError|assert err == MALFORMED, f"expected {MALFORMED!r}, got {err!r}"
+Issue-Finder-Service: com.amazonaws.kinesisvideoarchivedmedia#AWSAcuityReader
+Issue-Trace-Services: com.amazonaws.kinesisvideoarchivedmedia#AWSAcuityReader
+Issue-Commit: 15f8ed6b14eb51ddac8be34e75b10203cda2a31d
+
+# kinesis-video-archived-media: 3 net-new causes — fragment numbers collide across streams, GetMediaForFragmentList chunks carry no producer/server timestamp tags, and the fragment-number @pattern refusal drops the anchors
+
+> _Note: this issue was identified against the code base at commit `15f8ed6b14eb51ddac8be34e75b10203cda2a31d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+GetMediaForFragmentList
+
+## Description
+Three distinct net-new root causes in the kinesis-video-archived-media reader data plane, each reached through GetMediaForFragmentList (and the fragment numbers ListFragments reports for it). Each is listed separately below with its own failing check ids; a fixer must close all three before submitting.
+
+Neither open kinesis-video-archived-media issue covers any of them: 20261129T042222Z-kinesis-video-archived-media-getimages-echoes-every-image-timestamp-one-millisecond-early.md is about GetImages' Image$TimeStamp rounding, and 20261228T070605Z-kinesis-video-archived-media-gethlsstreamingsessionurl-skips-the-retention-period-check-on-the.md is about GetHLSStreamingSessionURL's retention-period check. Cause 1 is the SAME underlying fragment-number-namespace defect that 20261229T191823Z-kinesis-video-media-getmedia-startselector-validation-continuation-token.md records as its Cause 5, but that issue is filed against the kinesis-video-media service and its GetMedia AfterFragmentNumber path; it does not carry this service's replay key and does not describe the GetMediaForFragmentList refusal, so it is named here rather than relied on.
+
+=== Cause 1 of 3: fragment numbers are not unique across streams, so GetMediaForFragmentList cannot refuse another stream's fragment number ===
+AWS: recorded behavior only — the archived-media model does not describe the fragment-number namespace. Smithy: Fragment$FragmentNumber targets FragmentNumberString (@length min 1, max 128, @pattern ^[0-9]+$) and is documented as "The unique identifier of the fragment. This value monotonically increases based on the ingestion order." GetMediaForFragmentList$Fragments targets FragmentNumberList (@length min 1 max 1000) and InvalidArgumentException is a modeled error with httpError 400. The recording shows that two streams created in the same account and region never share a fragment number: the numbers ListFragments reports for stream A and for stream B are disjoint. Consequently GetMediaForFragmentList on stream A, given a list containing one of its own numbers plus a number issued by stream B, is refused with HTTP 400 InvalidArgumentException and the message "Fragment numbers are invalid : [<n>]" — fixed text "Fragment numbers are invalid : [", then the offending fragment numbers (only the numbers from the request that are not fragments of the addressed stream, not the valid ones), then "]". That same number remains live on the stream that issued it: GetMediaForFragmentList on stream B with it serves exactly that one fragment's media.
+Emulator: fragment numbers are issued from a per-stream counter starting at 1, so two freshly created streams both report fragment numbers ['1', '2'] from ListFragments. The numbers are therefore indistinguishable between streams, and the cross-stream refusal cannot occur at all — a number issued by another stream resolves as a valid fragment of the addressed stream.
+Why: fragment numbers are the identifiers a consumer persists and replays from. Against the emulator a number checkpointed for stream A resolves against stream B and silently returns the WRONG stream's media instead of InvalidArgumentException, so a mis-routed replay or a cross-tenant read is undetectable; conversely, code written against the emulator's dense small integers breaks on AWS's wide monotonic identifiers.
+Fix: fragment-number issuance in the stream's fragment state — the counter/encoding the ingest path uses must carry a stream-scoped component so numbers are unique across streams — plus the GetMediaForFragmentList handler's fragment-resolution step, which must collect every requested number that is not a fragment of the addressed stream and refuse with InvalidArgumentException naming only those numbers.
+Traces: kinesis-video-archived-media.get-media-for-fragment-list-fragment-of-another-stream-rejected.
+
+=== Cause 2 of 3: the chunks GetMediaForFragmentList returns carry no AWS_KINESISVIDEO_PRODUCER_TIMESTAMP or AWS_KINESISVIDEO_SERVER_TIMESTAMP tags ===
+AWS: recorded behavior only (the MKV tag set is documented in the Kinesis Video Streams reader reference, not in the Smithy model). Smithy: GetMediaForFragmentList returns ContentType (header, "video/webm") and a streaming Payload; Fragment carries both ProducerTimestamp and ServerTimestamp timestamps. The recording shows every chunk of the returned Matroska payload carries a Tags element whose SimpleTag entries include AWS_KINESISVIDEO_FRAGMENT_NUMBER, AWS_KINESISVIDEO_PRODUCER_TIMESTAMP and AWS_KINESISVIDEO_SERVER_TIMESTAMP, and that the two timestamp tag values equal, to the millisecond, the ProducerTimestamp and ServerTimestamp that ListFragments reports for that same fragment number (rendered as seconds-since-epoch with three decimal places).
+Emulator: the payload is well-formed EBML, ContentType is video/webm, and the per-chunk AWS_KINESISVIDEO_FRAGMENT_NUMBER tags are correct (they match exactly the named fragments, in the requested order, and no unnamed fragment's media is included). But there is NOT ONE AWS_KINESISVIDEO_PRODUCER_TIMESTAMP SimpleTag anywhere in the body — the extracted map is empty — and the same holds for AWS_KINESISVIDEO_SERVER_TIMESTAMP. Only the fragment-number tag is emitted.
+Why: the per-chunk timestamp tags are the only place a consumer reading the media stream learns when each fragment was produced and when the service received it; a player or indexer that aligns media to producer time (or that detects ingest lag from the producer/server delta) has no data at all and either crashes on the missing tag or silently timestamps every fragment from the wall clock.
+Fix: the Matroska serializer for the GetMediaForFragmentList payload — the per-chunk Tags element must emit AWS_KINESISVIDEO_PRODUCER_TIMESTAMP and AWS_KINESISVIDEO_SERVER_TIMESTAMP SimpleTags beside the fragment-number tag, sourced from the same stored fragment record that ListFragments renders ProducerTimestamp/ServerTimestamp from, so the two views cannot drift.
+Traces: kinesis-video-archived-media.get-media-for-fragment-list-returns-only-the-named-fragments.
+
+=== Cause 3 of 3: the fragment-number @pattern constraint is rendered into the ValidationException message without its anchors ===
+AWS: Smithy: GetMediaForFragmentList$Fragments targets FragmentNumberList whose member targets FragmentNumberString with @length min 1 max 128 and @pattern ^[0-9]+$. A malformed member is refused with HTTP 400 ValidationException and the message "1 validation error detected: Value at 'fragments' failed to satisfy constraint: Member must satisfy constraint: [Member must have length less than or equal to 128, Member must have length greater than or equal to 1, Member must satisfy regular expression pattern: ^[0-9]+$]". Fixed text: everything except the member path and the rendered constraint values; the member path 'fragments' is taken from the offending input member, the bounds 128 and 1 are the member's @length values, and the pattern is the member's @pattern rendered VERBATIM — anchors included.
+Emulator: returns the right status and the right code (ValidationException) and the right fixed text, but renders the pattern as "[0-9]+" — the leading ^ and trailing $ of the @pattern trait are stripped. Hypothesis: the validation-message builder converts the trait's regex through a form that drops the anchors (e.g. anchoring is applied as matching semantics instead of being kept as literal text) before interpolating it.
+Why: this message is the only place the service tells the caller what a fragment number must look like. A client or test that matches the refusal text does not match, so a correctly refused malformed fragment number is reported as an unknown error; and a developer reading "[0-9]+" concludes an unanchored substring match is accepted, i.e. that "abc123" is a legal fragment number, when AWS refuses it.
+Fix: the @pattern rendering in this crate's request-constraint validation message builder — the pattern must be interpolated as the trait's literal source text. This is shared rendering, so every operation of the crate that interpolates a @pattern is affected, not just GetMediaForFragmentList.
+Traces: kinesis-video-archived-media.get-media-for-fragment-list-malformed-fragment-number-rejected.
+
+## Evidence
+Cause 1 — kinesis-video-archived-media.get-media-for-fragment-list-fragment-of-another-stream-rejected:
+  setup:    two streams created back to back (MediaType video/h264, DataRetentionInHours 1), each waited to ACTIVE, each ingesting two one-second fragments via PutMedia; fragment numbers read back from ListFragments.
+  expected: the two streams' fragment-number sets are disjoint; then GetMediaForFragmentList(StreamName=<own>, Fragments=[<own[0]>, <other[0]>]) is refused HTTP 400 InvalidArgumentException / "Fragment numbers are invalid : [<other[0]>]", while GetMediaForFragmentList(StreamName=<other>, Fragments=[<other[0]>]) still serves that one fragment's media.
+  actual:   AssertionError: two streams share fragment numbers: ['1', '2'] and ['1', '2']
+            (both streams issue 1 and 2, so the cross-stream refusal is unreachable)
+
+Cause 2 — kinesis-video-archived-media.get-media-for-fragment-list-returns-only-the-named-fragments:
+  setup:    one ACTIVE stream, 3 fragments ingested; request names fragments [numbers[2], numbers[0]].
+  passed:   ContentType == video/webm; payload starts with the EBML magic 1A 45 DF A3; the AWS_KINESISVIDEO_FRAGMENT_NUMBER tags equal exactly the two named fragments; the named fragments' frames are present and the unnamed fragment's frame is absent.
+  expected: AWS_KINESISVIDEO_PRODUCER_TIMESTAMP per fragment == {<numbers[0]>: '<ListFragments ProducerTimestamp, %.3f epoch seconds>', <numbers[2]>: '<...>'} and likewise AWS_KINESISVIDEO_SERVER_TIMESTAMP against ListFragments' ServerTimestamp.
+  actual:   AssertionError: AWS_KINESISVIDEO_PRODUCER_TIMESTAMP per fragment {}, ListFragments ProducerTimestamp {'3': '<epoch>.401', '1': '<epoch>.401'}
+            (the extracted tag map is EMPTY — no such SimpleTag exists in the body; the per-run epoch values above are only the recording's fill-in, the requirement is equality with ListFragments for that fragment)
+
+Cause 3 — kinesis-video-archived-media.get-media-for-fragment-list-malformed-fragment-number-rejected:
+  request:  GetMediaForFragmentList with a Fragments member that violates FragmentNumberString's @pattern.
+  expected: ValidationException / "1 validation error detected: Value at 'fragments' failed to satisfy constraint: Member must satisfy constraint: [Member must have length less than or equal to 128, Member must have length greater than or equal to 1, Member must satisfy regular expression pattern: ^[0-9]+$]"
+  actual:   ValidationException / "1 validation error detected: Value at 'fragments' failed to satisfy constraint: Member must satisfy constraint: [Member must have length less than or equal to 128, Member must have length greater than or equal to 1, Member must satisfy regular expression pattern: [0-9]+]"
+  diff:     status and error code match; the message differs only in the rendered pattern — the ^ and $ anchors of the @pattern trait are missing.
+
+## Steps to Reproduce
+All three reproduce against the emulator's kinesisvideo control plane plus the GET_MEDIA_FOR_FRAGMENT_LIST data endpoint GetDataEndpoint returns.
+
+Cause 1: CreateStream(StreamName=A, MediaType='video/h264', DataRetentionInHours=1) and CreateStream(StreamName=B, ...); wait both ACTIVE via DescribeStream. PutMedia a Matroska stream of 2 Clusters to each. ListFragments on A and on B and compare the FragmentNumber sets — the emulator returns ['1','2'] for both. Then GetDataEndpoint(StreamName=A, APIName='GET_MEDIA_FOR_FRAGMENT_LIST') and call GetMediaForFragmentList(StreamName=A, Fragments=[<A's first number>, <B's first number>]); AWS refuses this with 400 InvalidArgumentException naming only B's number, and GetMediaForFragmentList(StreamName=B, Fragments=[<B's first number>]) still serves that fragment.
+
+Cause 2: CreateStream + wait ACTIVE; PutMedia 3 Clusters; ListFragments to get the 3 FragmentNumbers with their ProducerTimestamp/ServerTimestamp. GetMediaForFragmentList(StreamName=<name>, Fragments=[<third>, <first>]) and read the Payload. Scan the EBML body for SimpleTag entries (TagName id 0x45A3, TagString id 0x4487): the AWS_KINESISVIDEO_FRAGMENT_NUMBER tags are present and correct, but no AWS_KINESISVIDEO_PRODUCER_TIMESTAMP and no AWS_KINESISVIDEO_SERVER_TIMESTAMP tag exists anywhere in the payload.
+
+Cause 3: CreateStream + wait ACTIVE; GetDataEndpoint for GET_MEDIA_FOR_FRAGMENT_LIST; call GetMediaForFragmentList(StreamName=<name>, Fragments=['<a value violating ^[0-9]+$>']) and read Error.Message — the rendered 'regular expression pattern:' fragment comes back as [0-9]+ instead of ^[0-9]+$.

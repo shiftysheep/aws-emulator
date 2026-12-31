@@ -108,6 +108,8 @@ struct Published {
     cache_node_id: Option<String>,
     /// `Endpoint$Address` — the value a client is handed.
     address: String,
+    /// `Endpoint$Port` — the port a client dials that address at.
+    port: String,
 }
 
 /// Stand up the cache subnet group the placed clusters of this suite sit in.
@@ -193,9 +195,14 @@ fn published_endpoints(case: &str, described: &Reply) -> Vec<Published> {
                 )
             })
             .to_string(),
+        port: described
+            .text("CacheCluster/ConfigurationEndpoint/Port")
+            .unwrap_or_default()
+            .to_string(),
     }];
     let ids = described.all("CacheNode/CacheNodeId");
     let addresses = described.all("CacheNode/Endpoint/Address");
+    let ports = described.all("CacheNode/Endpoint/Port");
     assert_eq!(
         addresses.len(),
         ids.len(),
@@ -207,6 +214,11 @@ fn published_endpoints(case: &str, described: &Reply) -> Vec<Published> {
             what: format!("the endpoint of node {}", ids[index]),
             cache_node_id: Some(ids[index].to_string()),
             address: addresses[index].to_string(),
+            port: ports
+                .get(index)
+                .copied()
+                .unwrap_or_default()
+                .to_string(),
         });
     }
     endpoints
@@ -304,20 +316,23 @@ async fn which_form_a_clusters_endpoints_are_published_in_follows_its_placement_
         // what makes the value the CACHE's endpoint rather than a node's.
         if row.engine == "memcached" {
             for endpoint in &endpoints {
-                let elsewhere = across.insert(endpoint.address.clone(), endpoint.what.clone());
+                let pair = format!("{}:{}", endpoint.address, endpoint.port);
+                let elsewhere = across.insert(pair.clone(), endpoint.what.clone());
                 assert_eq!(
                     elsewhere, None,
-                    "case {:?}: {} is published at {}, which {elsewhere:?} already publishes",
-                    row.case, endpoint.what, endpoint.address
+                    "case {:?}: {} is published at {pair}, which {elsewhere:?} already publishes",
+                    row.case, endpoint.what
                 );
             }
         } else {
-            let cache = &endpoints[0].address;
+            let cache = format!("{}:{}", endpoints[0].address, endpoints[0].port);
             for endpoint in &endpoints {
                 assert_eq!(
-                    &endpoint.address, cache,
-                    "case {:?}: {} must be the one value this cache is served at",
-                    row.case, endpoint.what
+                    format!("{}:{}", endpoint.address, endpoint.port),
+                    cache,
+                    "case {:?}: {} must be the one pair this cache is served at",
+                    row.case,
+                    endpoint.what
                 );
             }
             assert_eq!(

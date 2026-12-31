@@ -88,6 +88,31 @@ pub fn unusable_optional_member(
         .map(|_| super::refusal_wording::Unusable::Unreadable)
 }
 
+/// The value a request bound to one member this service NEEDS a value for, or why it cannot
+/// be served.
+///
+/// [`unusable_optional_member`]'s mirror case, and the other half of the same reading: a
+/// member the model leaves optional but whose value this service cannot do without — the key
+/// a resource is filed under, the recipient a message is placed to. Here an ABSENT value is
+/// no more usable than one outside the shape's form (`admits`), so both earn the one
+/// finding [`super::refusal_wording::Unusable::Unreadable`]: the request reached this
+/// service's validation naming nothing it can use. Stating that once is what keeps the
+/// finding class, and the line between absence and an unusable value, the same for every
+/// such member of this service rather than per handler.
+///
+/// An admitted value is handed back EXACTLY as it was bound, because a value this service
+/// records or resolves by is the raw one the caller sent (see this module's header) — which
+/// is why this reader takes the value by value where [`unusable_optional_member`], which only
+/// reports, borrows it.
+pub fn needed_member(
+    value: Option<String>,
+    admits: fn(&str) -> bool,
+) -> Result<String, super::refusal_wording::Unusable> {
+    value
+        .filter(|bound| admits(bound))
+        .ok_or(super::refusal_wording::Unusable::Unreadable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +221,85 @@ mod tests {
             ),
         ] {
             let answer = unusable_optional_member(value, admits);
+            assert_eq!(
+                answer, expected,
+                "case {case:?}: expected {expected:?}, got {answer:?}"
+            );
+        }
+    }
+
+    /// RULE: a member this service needs a value for is unusable when the request bound
+    /// NOTHING as well as when it bound a value its shape does not admit, and both earn the
+    /// one `Unreadable` finding; an admitted value is handed back exactly as it was bound.
+    ///
+    /// The rows differ along which shape's form the member targets, whether the request
+    /// bound a value at all, and — for the values it did bind — the class of character the
+    /// form turns on and where in the value it sits.
+    #[test]
+    fn a_needed_member_is_unusable_when_it_bound_nothing_as_well_as_an_unadmitted_value() {
+        for (case, value, admits, expected) in [
+            (
+                "the name form, absent",
+                None,
+                is_word_characters_with_delimiters as fn(&str) -> bool,
+                Err(super::super::refusal_wording::Unusable::Unreadable),
+            ),
+            (
+                "the name form, the empty value",
+                Some(""),
+                is_word_characters_with_delimiters as fn(&str) -> bool,
+                Err(super::super::refusal_wording::Unusable::Unreadable),
+            ),
+            (
+                "the name form, whitespace alone",
+                Some("   "),
+                is_word_characters_with_delimiters as fn(&str) -> bool,
+                Err(super::super::refusal_wording::Unusable::Unreadable),
+            ),
+            (
+                "the name form, a value carrying punctuation",
+                Some("voice-events!!"),
+                is_word_characters_with_delimiters as fn(&str) -> bool,
+                Err(super::super::refusal_wording::Unusable::Unreadable),
+            ),
+            (
+                "the name form, admitted",
+                Some("voice-events"),
+                is_word_characters_with_delimiters as fn(&str) -> bool,
+                Ok("voice-events".to_string()),
+            ),
+            (
+                "the non-empty form, absent",
+                None,
+                is_non_empty_string as fn(&str) -> bool,
+                Err(super::super::refusal_wording::Unusable::Unreadable),
+            ),
+            (
+                "the non-empty form, the empty value",
+                Some(""),
+                is_non_empty_string as fn(&str) -> bool,
+                Err(super::super::refusal_wording::Unusable::Unreadable),
+            ),
+            (
+                "the non-empty form, a tab alone",
+                Some("\t"),
+                is_non_empty_string as fn(&str) -> bool,
+                Err(super::super::refusal_wording::Unusable::Unreadable),
+            ),
+            (
+                "the non-empty form, content",
+                Some("+12065550199"),
+                is_non_empty_string as fn(&str) -> bool,
+                Ok("+12065550199".to_string()),
+            ),
+            (
+                "the non-empty form, padded content handed back as bound",
+                Some("  +12065550199  "),
+                is_non_empty_string as fn(&str) -> bool,
+                Ok("  +12065550199  ".to_string()),
+            ),
+        ] {
+            let answer = needed_member(value.map(str::to_string), admits);
             assert_eq!(
                 answer, expected,
                 "case {case:?}: expected {expected:?}, got {answer:?}"

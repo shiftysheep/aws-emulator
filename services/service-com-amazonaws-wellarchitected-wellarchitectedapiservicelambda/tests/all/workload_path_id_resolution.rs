@@ -98,10 +98,9 @@ fn best_practice() -> serde_json::Value {
 /// shape this suite covers, issued against `workload_id` and answered in order.
 ///
 /// `share_id` and `profile_arn` are well-formed values of their own members, so the only
-/// thing a row varies is the workload id: an identifier the boundary WOULD refuse on its
-/// own merits (a `ShareId` outside its pattern, an ARN outside the `ProfileArn` pattern)
-/// would mask the answer under test. `case` keys the idempotency tokens, so no row replays
-/// another's.
+/// thing a row varies is the workload id: an identifier whose own refusal would come first
+/// (an ARN outside the `ProfileArn` pattern) would mask the answer under test. `case` keys
+/// the idempotency tokens, so no row replays another's.
 async fn workload_plane_operations(
     client: &Client,
     workload_id: &str,
@@ -399,13 +398,6 @@ async fn the_members_beside_the_path_id_are_still_refused_at_the_boundary() {
     // a `@length` bound and a `@range` bound, across the path, the query string and the
     // body (every bound from `smithy_query(query="operation", operation=<the operation>)`).
     for (case, method, path, query, body) in [
-        (
-            "share-id-outside-its-pattern",
-            "PATCH",
-            format!("/workloads/{{workload}}/shares/{}", "not-a-share-id"),
-            String::new(),
-            Some(json!({ "PermissionType": "READONLY" })),
-        ),
         (
             "permission-type-outside-the-enum",
             "PATCH",

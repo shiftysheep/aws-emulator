@@ -498,9 +498,13 @@ const APPLICATION_TYPES: &[&str] = &["STANDARD", "SERVICE", "MCP_SERVER", "A2A_S
 const TYPE_REQUIRING_AUTH_TYPE: &str = "A2A_SERVER";
 
 /// How a write path refuses an application of a type that must authenticate but names no
-/// authentication type: the member to fill in and the type that demands it.
-fn auth_type_required(application_type: &str) -> String {
-    format!("AuthConfig.AuthType must be specified when ApplicationType is {application_type}.")
+/// authentication type.
+///
+/// AWS words this one ENTIRELY in fixed text, naming the type that demands the setting in prose
+/// and interpolating nothing from the request or from state, so the sentence is the same
+/// whichever write path refuses and whatever the request carried.
+fn auth_type_required(_application_type: &str) -> String {
+    "AuthConfig is required for A2A server applications.".to_string()
 }
 
 /// The authentication settings a typed row can carry, and whether each one names an
@@ -563,8 +567,8 @@ async fn a_create_of_a_type_that_must_authenticate_needs_an_authentication_type(
                 assert_eq!(
                     created.message(),
                     Some(expected.clone()),
-                    "case {case:?}: expected the refusal to name the member and the type that \
-                     demands it ({expected:?}), got {:?}",
+                    "case {case:?}: expected AWS's own refusal sentence for the type that \
+                     demands an authentication type ({expected:?}), got {:?}",
                     created.message()
                 );
                 assert!(
@@ -729,8 +733,8 @@ async fn an_update_cannot_leave_an_application_of_that_type_without_one() {
             assert_eq!(
                 patched.message(),
                 Some(expected.clone()),
-                "case {case:?}: expected the refusal to name the member and the type that \
-                 demands it ({expected:?}), got {:?}",
+                "case {case:?}: expected AWS's own refusal sentence for the type that demands \
+                 an authentication type ({expected:?}), got {:?}",
                 patched.message()
             );
             assert_eq!(

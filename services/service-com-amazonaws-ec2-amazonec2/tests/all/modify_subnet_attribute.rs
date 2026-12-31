@@ -610,16 +610,16 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it_and_writes_noth
             vec![param("PrivateDnsHostnameTypeOnLaunch", "instance-name")],
             400,
             // The modelled `HostnameType` enum constraint refuses it BEFORE the handler
-            // runs, the same way `DescribeVpcAttribute`'s `Attribute` is refused — with the
-            // boundary's own code for a value outside a declared constraint.
-            "ValidationError",
+            // runs, the same way `DescribeVpcAttribute`'s `Attribute` is refused — under
+            // EC2's own code for a parameter carrying a value it cannot use.
+            "InvalidParameterValue",
         ),
         (
             "a hostname type that is a member in the wrong casing",
             &subnet_id,
             vec![param("PrivateDnsHostnameTypeOnLaunch", "IP-Name")],
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "the primary network interface as a device position",

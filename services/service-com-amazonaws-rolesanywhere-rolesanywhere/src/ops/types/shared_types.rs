@@ -78,12 +78,132 @@ pub struct Source {
     pub source_data: Option<SourceData>,
 }
 
-#[smithy_macros::smithy(union_for = "com.amazonaws.rolesanywhere#SourceData")]
+/// `SourceData$x509CertificateData`'s constraint traits: `@length(min: 1, max: 204800)`
+/// (`smithy_query(query="shape", shape="SourceData")`).
+///
+/// Declared here because the union codegen attaches NO traits to a union member's schema
+/// (`vendor/smithy-macros/src/lib.rs` builds each one with `Schema::new_member` alone), so a
+/// constraint the model declares on a union member would reach no check at all and a request
+/// breaking it would run the handler as if it were valid. The member schema below carries
+/// it, exactly as a STRUCTURE member's does, so the framework's own validating walk enforces
+/// it at `source.sourceData.x509CertificateData` and states it in its own clause.
+#[allow(non_upper_case_globals)]
+static SOURCE_DATA_M_X509_CERTIFICATE_DATA_TRAITS:
+    ::std::sync::LazyLock<::aws_smithy_schema::TraitMap> = ::std::sync::LazyLock::new(|| {
+    let mut traits = ::aws_smithy_schema::TraitMap::new();
+    traits.insert(::std::boxed::Box::new(
+        ::aws_smithy_schema_server::constraints::LengthTrait::new(
+            ::std::option::Option::Some(1),
+            ::std::option::Option::Some(204_800),
+        ),
+    ));
+    traits
+});
+
+/// The data field of a trust anchor, `com.amazonaws.rolesanywhere#SourceData`.
+///
+/// HAND-AUTHORED rather than `union_for`-generated, for the one reason
+/// [`SOURCE_DATA_M_X509_CERTIFICATE_DATA_TRAITS`] states: its member has to carry the
+/// constraint the model declares for it. Everything else — the member names, their indices
+/// (the model's declaration order, which is what `member_index` resolves against), the shape
+/// ids and the one-member-set arity check — is exactly what that codegen emits, so nothing
+/// of the wire changes.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
+#[allow(non_camel_case_types)]
 pub enum SourceData {
     x509CertificateData(String),
     acmPcaArn(String),
+}
+
+#[allow(non_upper_case_globals)]
+impl SourceData {
+    const NAMESPACE: &'static str = "com.amazonaws.rolesanywhere";
+
+    pub const M_X509_CERTIFICATE_DATA: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.rolesanywhere#SourceData$x509CertificateData",
+                Self::NAMESPACE,
+                "x509CertificateData",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "x509CertificateData",
+            0,
+        )
+        .with_traits(&SOURCE_DATA_M_X509_CERTIFICATE_DATA_TRAITS);
+
+    pub const M_ACM_PCA_ARN: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.rolesanywhere#SourceData$acmPcaArn",
+                Self::NAMESPACE,
+                "acmPcaArn",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "acmPcaArn",
+            1,
+        );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.rolesanywhere#SourceData",
+            Self::NAMESPACE,
+            "SourceData",
+        ),
+        ::aws_smithy_schema::ShapeType::Union,
+        &[&Self::M_X509_CERTIFICATE_DATA, &Self::M_ACM_PCA_ARN],
+    );
+}
+
+pub static SOURCE_DATA_SCHEMA: &::aws_smithy_schema::Schema = &SourceData::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for SourceData {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        match self {
+            Self::x509CertificateData(value) => {
+                serializer.write_string(&Self::M_X509_CERTIFICATE_DATA, value)?
+            }
+            Self::acmPcaArn(value) => serializer.write_string(&Self::M_ACM_PCA_ARN, value)?,
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for SourceData {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out: ::std::option::Option<Self> = ::std::option::Option::None;
+        deserializer.read_struct(&Self::SCHEMA, &mut |member, d| {
+            let read = match member.member_index() {
+                Some(0) => Some(Self::x509CertificateData(
+                    d.read_string(&Self::M_X509_CERTIFICATE_DATA)?,
+                )),
+                Some(1) => Some(Self::acmPcaArn(d.read_string(&Self::M_ACM_PCA_ARN)?)),
+                _ => None,
+            };
+            if let Some(value) = read {
+                // A union carries EXACTLY one member, so a second member on the wire is
+                // ambiguous and must be refused rather than silently overwritten.
+                if out.is_some() {
+                    return ::std::result::Result::Err(
+                        ::aws_smithy_schema::serde::SerdeError::custom(
+                            "union 'SourceData' had more than one member set",
+                        ),
+                    );
+                }
+                out = Some(value);
+            }
+            Ok(())
+        })?;
+        out.ok_or_else(|| {
+            ::aws_smithy_schema::serde::SerdeError::custom("union 'SourceData' had no member set")
+        })
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#NotificationSettingDetail")]

@@ -17,7 +17,10 @@
 //!   context — the invocation's own context plus the durable operations below — so the
 //!   handler's `context.wait(…)` and `context.step(…)` resolve. Every other member a
 //!   handler reads off its context (`aws_request_id`, `get_remaining_time_in_millis()`, the
-//!   function's name and version) is the invocation's own, read straight through.
+//!   function's name and version) is the invocation's own, read straight through, and the
+//!   invocation context ITSELF is reached as `context.lambda_context` — the name the durable
+//!   programming model gives the object the durable context wraps, so a handler can hand the
+//!   whole context object on rather than one member of it at a time.
 //! * `context.wait(duration)` waits for the span the handler asked for, so the execution is
 //!   still `RUNNING` for that long and the handler continues afterwards. The duration is the
 //!   handler's own parameter — nothing here shortens, lengthens or skips it — and like every
@@ -1024,6 +1027,20 @@ class DurableContext:
     @property
     def context(self):
         """The invocation context this durable context was built from."""
+        return self._context
+
+    @property
+    def lambda_context(self):
+        """The INVOCATION context, under the name the durable programming model gives it.
+
+        A durable handler is called with the durable context in place of the invocation's
+        own, so the model names the one it wraps: `context.lambda_context` is how a handler
+        reaches `aws_request_id`, `invoked_function_arn`,
+        `get_remaining_time_in_millis()` and the rest of the context object as a whole,
+        rather than one member at a time through the attributes this context passes
+        through (`__getattr__`). A child context wraps the same invocation, so it answers
+        the same object.
+        """
         return self._context
 
     def _numbered(self, kind):

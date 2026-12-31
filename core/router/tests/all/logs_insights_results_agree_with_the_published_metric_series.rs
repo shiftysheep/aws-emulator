@@ -28,15 +28,16 @@
 //! holds or a generous deadline passes: nothing asserts how long a step took.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bytes::Bytes;
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The region every request here is signed for.
-const REGION: &str = "us-east-1";
+// The router both services are mounted on and the one awsJson call that reaches either of
+// them, from the module that owns them for this family of suites: a copy of an async call
+// per suite is a copy of its whole state machine in the one test binary this crate links,
+// which has a release link ceiling to stay inside.
+use crate::logs_and_cloudwatch_wire::{build_router, call};
 
 /// CloudWatch Logs' `X-Amz-Target` prefix and the signing name its credential scope carries.
 const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
@@ -62,59 +63,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// datapoint.
 const WINDOW_SECONDS: f64 = 300.0;
 const PERIOD_SECONDS: i64 = 600;
-
-/// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    router.register_service(
-        service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
-            engine,
-        ),
-    );
-    router
-}
-
-/// The SigV4 header a request carries, naming the signing name the router routes on.
-fn authorization(signing_name: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/aws4_request, \
-         SignedHeaders=host;x-amz-target, Signature=0123456789abcdef"
-    )
-}
-
-/// Call one operation of either service over its awsJson wire.
-async fn call(
-    router: &MultiServiceRouter,
-    signing_name: &str,
-    target_prefix: &str,
-    content_type: &str,
-    operation: &str,
-    request: &Value,
-) -> (u16, Value) {
-    let http_request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
-        .header("content-type", content_type)
-        .header("x-amz-target", format!("{target_prefix}.{operation}"))
-        .header("authorization", authorization(signing_name))
-        .body(Bytes::from(
-            serde_json::to_vec(request).expect("the request serializes"),
-        ))
-        .expect("a well-formed request");
-    let response = router.dispatch(http_request).await;
-    let status = response.status().as_u16();
-    let parsed = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    (status, parsed)
-}
 
 /// Call one CloudWatch Logs operation, requiring it to succeed.
 async fn logs(router: &MultiServiceRouter, case: &str, operation: &str, request: &Value) -> Value {

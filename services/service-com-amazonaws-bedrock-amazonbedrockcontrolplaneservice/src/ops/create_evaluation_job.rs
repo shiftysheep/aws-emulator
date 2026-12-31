@@ -527,7 +527,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 description: input.job_description,
                 role_arn: input.role_arn,
                 customer_encryption_key_id: input.customer_encryption_key_id,
-                application_type: input.application_type,
+                // What the job EVALUATES is what its `applicationType` is, so a request that
+                // stated none is stored under the type its own inference configuration says it
+                // is ([`crate::state::evaluation_job_input::application_type_of`]).
+                application_type: crate::state::evaluation_job_input::application_type_of(
+                    input.application_type,
+                    &input.inference_config,
+                ),
                 job_type: crate::state::evaluation_job_type_of(&input.evaluation_config),
                 evaluation_config: input.evaluation_config,
                 inference_config: input.inference_config,
@@ -553,10 +559,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 terminal_status: crate::state::EVALUATION_JOB_STATUS_COMPLETED,
                 failure_messages: Vec::new(),
                 completed_due_at: Some(now + crate::state::EVALUATION_JOB_COMPLETE_AFTER),
-                // Nothing has asked for a stop yet, so the clock owes this job no
-                // transition.
-                stopped_due_at: None,
-                // And nothing has asked for its deletion, so it is owed no removal either.
+                // Nothing has asked for its deletion, so it is owed no removal.
                 deleted_due_at: None,
                 created_at: now,
                 last_modified_at: now,

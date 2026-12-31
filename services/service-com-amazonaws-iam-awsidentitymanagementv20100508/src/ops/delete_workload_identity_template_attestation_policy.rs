@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteWorkloadIdentityTemplateAttestationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteWorkloadIdentityTemplateAttestationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteWorkloadIdentityTemplateAttestationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: the policy this removal clears is the one the template holds in this service's
+//! state (`crate::state::WorkloadIdentityTemplateRecord::attestation_policy`); the template
+//! record itself stays in place.
+//!
+//! A 501 from an operation in this service means "nobody has written it yet", never "the
+//! emulator is broken".
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +142,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteWorkloadIdentityTemplateAttestationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteWorkloadIdentityTemplateAttestationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteWorkloadIdentityTemplateAttestationPolicy"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteWorkloadIdentityTemplateAttestationPolicyErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before anything is forgotten, and before the store is consulted for the template, so
+        // a caller that may not clear a policy learns that it may not rather than whether the
+        // collection holds that template — the decision the template's read, set and delete all
+        // make, on the ARN the request addresses and naming the entity that ARN identifies.
+        crate::state::authorization::authorize_named(
+            &store,
+            ctx,
+            crate::state::authorization::DELETE_WORKLOAD_IDENTITY_TEMPLATE_ATTESTATION_POLICY,
+            &input.workload_identity_template_arn,
+            &format!(
+                "{} {}",
+                crate::state::WORKLOAD_IDENTITY_TEMPLATE_RESOURCE_TYPE,
+                input.workload_identity_template_arn
+            ),
+        )?;
+
+        // "A template that holds no policy returns NoSuchEntityException rather than success":
+        // the template is held under its ARN, so an ARN the collection holds no template under
+        // and a template carrying no policy answer the same absence — the reading this policy's
+        // own read makes of the pair — and nothing is forgotten for either call. The refusal
+        // names the entity that is MISSING, which is the policy once the template has been
+        // resolved and the template only when the ARN resolves to none
+        // (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_template_attestation_policy_absence`).
+        let cleared = store
+            .workload_identity_templates
+            .get_mut(&input.workload_identity_template_arn)
+            .and_then(|template| template.attestation_policy.take());
+        if cleared.is_none() {
+            return Err(
+                DeleteWorkloadIdentityTemplateAttestationPolicyErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(
+                            store.workload_identity_template_attestation_policy_absence(
+                                &input.workload_identity_template_arn,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        drop(store);
+
+        // Audit record for the change: the acting principal, the operation and what it forgot,
+        // so a state-changing call leaves a local record. The policy document itself is not
+        // recorded, only the template it was cleared from.
+        ::tracing::info!(
+            audit = true,
+            operation = "DeleteWorkloadIdentityTemplateAttestationPolicy",
+            outcome = "cleared",
+            caller_akid = %::engine::extract_akid(&ctx.parts().headers),
+            workload_identity_template_arn = %input.workload_identity_template_arn,
+            "a workload identity template's attestation policy was removed"
+        );
+
+        // "Removes a workload identity template's attestation policy and leaves the template
+        // itself in place": the record stays, carrying no policy, so "the template admits
+        // nothing until a policy is set again".
+        Ok(DeleteWorkloadIdentityTemplateAttestationPolicyOutput {})
     }
 }

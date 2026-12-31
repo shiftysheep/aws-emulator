@@ -105,6 +105,15 @@ use dynamodb_module::{
     DDB_HOST_FUNCTION, DYNAMODB_UTILS_MODULE, DYNAMODB_UTILS_MODULE_SOURCE,
 };
 
+/// The identifiers this runtime MINTS for the code it runs — `util.autoId`,
+/// `util.autoKsuid` and `util.autoUlid` — declared beside this file for the same reason.
+/// The two SORTABLE formats are reached by the VELOCITY half of the same library too
+/// (`crate::service::graphql_api::mapping_template::utilities`), so one mint answers both
+/// languages.
+#[path = "appsync_js/minted_ids.rs"]
+pub mod minted_ids;
+use minted_ids::{auto_id, auto_ksuid, auto_ulid};
+
 /// How long one evaluation may run before it is stopped.
 ///
 /// A bound of this emulator's own, not a documented AppSync timeout: it exists so one
@@ -231,6 +240,10 @@ pub const PARSE_ERROR: &str = "PARSE_ERROR";
 /// error. Defaults to -1 if unknown" (`CodeErrorLocation$span`).
 pub const UNKNOWN_SPAN: i32 = -1;
 
+/// The stretch of code a fault about a POSITION rather than about a run of characters covers,
+/// which is none at all ([`CodeFault::stretch`]).
+pub const NO_STRETCH: i32 = 0;
+
 /// The unit name the evaluated code is compiled under, so a stack frame taken inside it
 /// names the caller's own code rather than a host path. It is also the unit a DEFINITION's
 /// own diagnostic names (`crate::state::code_definition`), so one piece of caller code is
@@ -286,8 +299,13 @@ pub struct CodeFault {
     pub line: i32,
     /// The column the fault sits on, or 0 when the engine reported none.
     pub column: i32,
-    /// The span of the fault, or [`UNKNOWN_SPAN`] when it is unknown.
+    /// The span of the fault as `CodeErrorLocation$span` REPORTS it, or [`UNKNOWN_SPAN`]
+    /// where no length is reported for it at all.
     pub span: i32,
+    /// How much of the code the fault COVERS, in the units [`span`](Self::span) counts: what
+    /// a sentence stating the fault takes as the stretch it is about
+    /// (`crate::state::stated_diagnostics`), which a fault reporting no span still has.
+    pub stretch: i32,
 }
 
 /// Where one CALL in the submitted code sits, read off the syntax tree the compile built
@@ -723,6 +741,7 @@ fn compile_fault(caught: &::rquickjs::CaughtError<'_>) -> CodeFault {
         line,
         column,
         span: UNKNOWN_SPAN,
+        stretch: NO_STRETCH,
     }
 }
 
@@ -1280,6 +1299,7 @@ fn parse_fault(caught: &::rquickjs::CaughtError<'_>) -> CodeFault {
         line: 0,
         column: 0,
         span: UNKNOWN_SPAN,
+        stretch: NO_STRETCH,
     }
 }
 
@@ -1296,6 +1316,7 @@ fn missing_export_fault(name: &str) -> CodeFault {
         line: 0,
         column: 0,
         span: UNKNOWN_SPAN,
+        stretch: NO_STRETCH,
     }
 }
 
@@ -1549,6 +1570,14 @@ fn install_host(
     globals
         .set("__appsyncAutoId", Func::from(auto_id))
         .map_err(|error| format!("the sandbox id mint could not be installed: {error}"))?;
+    // The two identifier FORMATS a resolver mints a sortable key in, beside the UUID above:
+    // each is a value of its own kind ([`minted_ids`]), so each is its own host function.
+    globals
+        .set("__appsyncAutoKsuid", Func::from(auto_ksuid))
+        .map_err(|error| format!("the sandbox KSUID mint could not be installed: {error}"))?;
+    globals
+        .set("__appsyncAutoUlid", Func::from(auto_ulid))
+        .map_err(|error| format!("the sandbox ULID mint could not be installed: {error}"))?;
     // The one fact about the REQUEST this run is told: which authorization mode admitted it,
     // already named the way AppSync names it, which the runtime answers `util.authType()`
     // with. A run no request admitted is told the empty name and answers nothing.
@@ -1756,25 +1785,6 @@ fn install_runtime_globals(ctx: &Ctx<'_>) -> Result<(), String> {
 /// The names the runtime binds for the code it runs, which are the names
 /// [`UTILS_MODULE_SOURCE`] exports.
 const RUNTIME_GLOBALS: &[&str] = &["util", "runtime", "extensions"];
-
-/// A fresh identifier for `util.autoId`, in the UUID form AppSync's own ids take.
-///
-/// Drawn from the clock and from a counter this process advances, both put through the
-/// bijection this service already mints its opaque ids with (`crate::state`): the counter
-/// is what tells two calls made in the same nanosecond apart, so no two calls — on this
-/// thread or on another — answer with the same id.
-fn auto_id() -> String {
-    static TURNS: AtomicU64 = AtomicU64::new(0);
-    let turn = TURNS.fetch_add(1, Ordering::Relaxed);
-    let high = splitmix64(now_nanos() ^ turn);
-    let low = splitmix64(high ^ turn.rotate_left(32));
-    let mut bytes = [0_u8; 16];
-    bytes[..8].copy_from_slice(&high.to_be_bytes());
-    bytes[8..].copy_from_slice(&low.to_be_bytes());
-    ::uuid::Builder::from_random_bytes(bytes)
-        .into_uuid()
-        .to_string()
-}
 
 /// The invoker: the ONE thing that calls the evaluated function and renders what it came
 /// to, as the JSON text of a document the host reads.
@@ -1986,7 +1996,8 @@ const INVOKER_SOURCE: &str = r#"
 /// `util.error` and `util.unauthorized` RAISE, which is how a resolver refuses;
 /// `util.appendError` "adds an error to the response" without ending the run, which is what
 /// `outErrors` reports; `util.log.info` and `util.log.error` write the lines `logs` reports;
-/// `util.autoId` mints an identifier; `util.dynamodb` MARSHALS a value as the attribute value
+/// `util.autoId`, `util.autoKsuid` and `util.autoUlid` mint an identifier; `util.dynamodb`
+/// MARSHALS a value as the attribute value
 /// DynamoDB holds it as, through the service's one reading of that conversion
 /// ([`dynamodb_helper`]), which is what a resolver over a DynamoDB data source writes its
 /// request object with; every OTHER family — the scalar helpers, `util.str`, `util.math`,
@@ -2004,6 +2015,8 @@ const UTILS_MODULE_SOURCE: &str = r#"
 const hostLog = __appsyncLog;
 const hostAppendError = __appsyncAppendError;
 const hostAutoId = __appsyncAutoId;
+const hostAutoKsuid = __appsyncAutoKsuid;
+const hostAutoUlid = __appsyncAutoUlid;
 const hostDynamoDb = __appsyncDynamoDb;
 const hostExtension = __appsyncExtension;
 const hostUtil = __appsyncUtil;
@@ -2214,6 +2227,14 @@ export const util = published("util", {
     },
     autoId: function () {
         return hostAutoId();
+    },
+    // The two SORTABLE identifier formats a resolver mints a key in: a KSUID and a ULID, each
+    // carrying the instant it was minted in and a random half of its own.
+    autoKsuid: function () {
+        return hostAutoKsuid();
+    },
+    autoUlid: function () {
+        return hostAutoUlid();
     },
     // The authorization mode that admitted the request this run is serving, named as AppSync
     // names the modes of a multi-auth API. A run no request admitted — an evaluation made

@@ -66,8 +66,10 @@ pub fn exceptions_naming_their_request() -> ExceptionsNamingTheirRequest {
 /// A success is handed back untouched and mints nothing: the member belongs to the
 /// exception shapes, so a successful output has none to fill. A failure whose body already
 /// names its request — every exception a handler built, which states the id it minted —
-/// keeps that id, so one call is never reported under two.
-fn reported(resp: RtResponse) -> RtResponse {
+/// keeps that id, so one call is never reported under two. `pub(crate)` because the
+/// refusals this service words BEFORE the framework's sequence
+/// ([`crate::service::ServedRequest`]) pass through the same report.
+pub(crate) fn reported(resp: RtResponse) -> RtResponse {
     if resp.status().as_u16() < FIRST_FAILURE_STATUS {
         return resp;
     }

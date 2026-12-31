@@ -500,6 +500,15 @@ async fn a_resource_holds_at_most_fifty_tags_and_a_refused_call_writes_nothing()
             next: map(&[("one-too-many", "x")]),
             accepted: false,
         },
+        Cap {
+            // The ceiling is the RESOURCE's, so a single call carrying more tags than it
+            // may hold is refused by the same rule and with the same sentence — not as a
+            // property count of the request body.
+            case: "one call carrying more tags than the resource may hold is refused",
+            seed: BTreeMap::new(),
+            next: generated("bulk", MAX_TAGS_PER_RESOURCE + 1),
+            accepted: false,
+        },
     ];
 
     for Cap {

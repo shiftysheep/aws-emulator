@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateRuleSet
-//! Implemented: mints a `RuleSetId`, stores the rule set — its name, its rules in the
-//! order they were submitted and its tags — in this service's state, and returns the
-//! stored id. `ClientToken` (`@idempotencyToken`) makes a retry return the id the first
-//! call minted; the same token presented with a different request is refused with the
-//! modelled `ConflictException`.
+//! Implemented: validates the role each rule action assumes — a value that is not an IAM role
+//! ARN is refused, and the role an SNS publish action names is resolved against IAM — then mints
+//! a `RuleSetId`, stores the rule set (its name, its rules in the submitted order and its tags)
+//! in this service's state and returns the stored id. `ClientToken` (`@idempotencyToken`) makes a
+//! retry return the id the first call minted; the same token presented with a different request
+//! is refused with the modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -145,6 +146,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The role each action assumes is read FIRST, on the request alone: an action can only
+        // run under an IAM role, so a rule set naming a value that is not a role ARN is refused
+        // rather than stored as a rule whose action could never execute
+        // (`crate::state::rule_action_role`).
+        if let Some(refusal) = crate::state::rule_action_role::invalid_action_role_arn(&input.rules)
+        {
+            return Err(CreateRuleSetErrorModeled::ValidationException(ValidationException {
+                message: Some(refusal),
+                reason: None,
+            })
+            .into());
+        }
+        let region = crate::state::request_region(ctx);
+        // The SNS publish action's role is RESOLVED beside being read: a well-formed ARN naming
+        // a role this account's IAM holds nothing under is refused in that action's own
+        // sentence, so a rule set whose publish could never assume its role is not stored. IAM
+        // owns roles, so the question is put to IAM (`::service_common::iam_role`), which
+        // establishes a refusal only where IAM ANSWERED that the role is absent.
+        for role_arn in crate::state::rule_action_role::sns_action_role_arns(&input.rules) {
+            if ::service_common::iam_role::role_is_absent(ctx, &region, role_arn).await {
+                return Err(CreateRuleSetErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::rule_action_role::SNS_ROLE_NOT_A_ROLE.to_string()),
+                    reason: None,
+                })
+                .into());
+            }
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in this emulator: the service is always mounted on the shared
             // `InMemoryEngine`. Answered with the modelled `ValidationException` rather
@@ -157,7 +186,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx);
         let now = crate::state::now_millis();
         let mut store = state.lock();
 

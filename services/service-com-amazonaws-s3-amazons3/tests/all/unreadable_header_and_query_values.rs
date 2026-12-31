@@ -596,7 +596,14 @@ async fn a_document_value_the_published_schema_cannot_read_is_refused_as_a_malfo
              <MaxAgeSeconds>{max_age}</MaxAgeSeconds></CORSRule>"
         )
     };
-    for (why, value) in NOT_AN_INTEGER {
+    for (why, value) in NOT_AN_INTEGER
+        .iter()
+        // Excepted: a figure PAST the member's 32-bit width is still written in the unbounded
+        // lexical space the published schema gives that element, and that element is bounded at
+        // neither end, so such a document is SERVED rather than refused — see the row below it
+        // and [`super::cors_rule_cache_time`], which drives that rule over its whole class.
+        .filter(|(_, value)| value.parse::<i128>().is_err())
+    {
         let case = format!("PutBucketCors/MaxAgeSeconds as {why}");
         let answer = put_cors(&router, bucket_name, &rule(value)).await;
         assert_refusal(
@@ -608,6 +615,25 @@ async fn a_document_value_the_published_schema_cannot_read_is_refused_as_a_malfo
             &[],
         );
     }
+
+    // And the figure those rows except: past the member's width, inside the space the element
+    // is written in, so it is served and the rule carries the figure the member holds.
+    let past_the_width = put_cors(&router, bucket_name, &rule("2147483648")).await;
+    assert_eq!(
+        past_the_width.status,
+        200,
+        "a cache time past the member's width is served, got {} with body {:?}",
+        past_the_width.status,
+        text(&past_the_width)
+    );
+    let held = get_cors(&router, bucket_name).await;
+    assert_eq!(
+        held.element("MaxAgeSeconds").as_deref(),
+        Some(&i32::MAX.to_string()[..]),
+        "the stored rule reports the cache time the member holds, got {:?} in {:?}",
+        held.element("MaxAgeSeconds"),
+        text(&held)
+    );
 
     // An integer the member CAN read is stored and reported back, so the rows above are
     // about the value and not about the rule they travelled in.

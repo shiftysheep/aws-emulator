@@ -170,6 +170,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // Every attribute map the filters carry is held to the GRAMMAR its key shape declares,
+        // which no boundary walk applies
+        // ([`crate::state::slo_filter_attribute_key_refusal`]): a filter whose attribute name
+        // the model does not admit names no entity, so the listing is refused rather than
+        // answered with the empty page such a filter would select.
+        if let Some(message) = crate::state::slo_filter_attribute_key_refusal(
+            input.key_attributes.as_ref(),
+            input.dependency_config.as_ref(),
+            input.metric_source.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListServiceLevelObjectivesErrorModeled::ThrottlingException(
                 ThrottlingException {

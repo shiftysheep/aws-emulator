@@ -431,14 +431,14 @@ async fn the_text_filter_keys_search_for_every_word_of_their_value() {
             "GAMMA",
             &[alpha],
         ),
-        // The same value the `description` row above selects nothing with: `all`
-        // searches more attributes, not more of each one, so the middle of a word is
-        // no match for either key.
+        // The same value the `description` row above selects nothing with: `all` is
+        // documented as a SEARCH of every attribute rather than as a prefix match, so the
+        // middle of a word is a match for it where it is none for `description`.
         (
             "all, the middle of a word of the description",
             "all",
             "psilon",
-            &[],
+            &[alpha],
         ),
         (
             "all, a value spanning a tag value and the name",

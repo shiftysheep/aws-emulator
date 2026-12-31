@@ -102,7 +102,7 @@ fn the_cloud_extension_is_served_beside_the_appconfig_services_it_shares_a_signi
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 // Fill the Extension's cache the way its background poll does, before the
                 // router is assembled over the same shared engine.

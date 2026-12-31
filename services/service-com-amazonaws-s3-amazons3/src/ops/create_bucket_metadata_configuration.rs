@@ -361,15 +361,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Journal table records must be retained for a minimum of 7 days. To set this
         // value, specify any whole number from 7 to 2147483647"
         // (`RecordExpiration$Days`): the model bounds that member at neither end and makes
-        // it optional, so an unusable retention period — one outside the published range,
-        // and an enabled expiration naming no period at all — reaches this handler, and the
-        // class S3 answers it with is `InvalidRequest` (HTTP 400) carrying that condition's own
-        // sentence. Checked wherever a `RecordExpiration` is carried, which on this
-        // operation is the journal table's own — the shared rule, so this create and the
-        // update that changes the same setting judge it identically.
-        if let Some(message) = crate::state::metadata_record_expiration_refusal(
+        // it optional, so an unusable retention period — one outside the published range, an
+        // enabled expiration naming no period at all, and a period beside a disabled
+        // expiration — reaches this handler, and the class S3 answers it with is
+        // `InvalidRequest` (HTTP 400). WHICH pairs are servable is the shared rule's answer
+        // ([`crate::state::metadata_record_expiration_fault`]), so this create and the update
+        // that changes the same setting cannot disagree about that; what the two word
+        // differently is the SENTENCE for a day count BELOW ZERO, a figure that states no span
+        // of days at all. A create that settles the whole configuration answers that with this
+        // family's terse sentence
+        // ([`crate::state::METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE`], the one it answers
+        // every other document it cannot carry out with), where the journal table's own update
+        // states the member's published sentence for it. A retention the enabled state does not
+        // state at all, and a count of days the published range does not admit, are that
+        // member's sentence on both. Recorded behaviour on each.
+        if let Some(fault) = crate::state::metadata_record_expiration_fault(
             &configuration.journal_table_configuration.record_expiration,
         ) {
+            let message = match fault {
+                crate::state::RecordExpirationFault::RetentionBelowZero => {
+                    crate::state::METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE
+                }
+                stated => stated.message(),
+            };
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_REQUEST_CODE,
                 crate::state::INVALID_REQUEST_STATUS,

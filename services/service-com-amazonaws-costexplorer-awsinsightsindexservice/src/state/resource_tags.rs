@@ -64,6 +64,31 @@ const RESOURCE_NOT_FOUND: &str = "Resource not found";
 pub const USER_TAG_MAXIMUM_REFUSAL: &str =
     "The request exceeds the maximum number of tags allowed per resource.";
 
+/// The sentence a request that names NO tag key to act on is refused with.
+///
+/// Wholly FIXED text — it names neither the member, nor the resource, nor the bound — and it
+/// is what Cost Explorer answers a tag-key list it will not act on, through the same 400
+/// `ValidationException` channel the per-resource ceiling takes. The floor it states is the
+/// SERVICE's and not the model's: `ResourceTagKeyList`'s own `@length` is
+/// `(0, 200)` (`smithy_query(query="shape", shape="ResourceTagKeyList")`), so the boundary
+/// admits the empty list and the rule is enforced where the request is weighed. A list the
+/// MODEL floors at one member (`CostAllocationTagKeyList`, `@length(1, 100)`) is refused at
+/// the boundary instead, with the constraint report that clause earns.
+pub const EMPTY_TAG_KEY_LIST_REFUSAL: &str = "List of tag keys can't be empty";
+
+/// Read the tag keys a request names to act on: `Ok` while the request names at least one,
+/// and otherwise [`EMPTY_TAG_KEY_LIST_REFUSAL`].
+///
+/// A request naming no key asks for no change at all, which Cost Explorer refuses rather
+/// than reporting as a change it made — so it is read BEFORE the resource's tag set is
+/// reached, and a resource that holds tags keeps every one of them.
+pub fn validate_tag_keys_to_remove(keys: &[String]) -> Result<(), String> {
+    if keys.is_empty() {
+        return Err(EMPTY_TAG_KEY_LIST_REFUSAL.to_string());
+    }
+    Ok(())
+}
+
 /// Normalise the tags a tagging or create request carries into the set to store.
 ///
 /// Keys and values are TRIMMED of leading and trailing whitespace, and a key that repeats
@@ -207,5 +232,41 @@ impl ComAmazonawsCostexplorerAwsinsightsindexserviceState {
             .get_mut(resource_arn)
             .filter(|definition| definition.effective_end.is_none())
             .map(|definition| &mut definition.resource_tags)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a request naming the tag keys to act on is read exactly while it names at least
+    /// one; the empty list the model admits is refused with the service's own sentence, and
+    /// the keys themselves are not weighed here.
+    ///
+    /// The rows span the list sizes the rule divides — none, one, several, and the
+    /// per-resource maximum — and a key that removes nothing, which is still a key the
+    /// request named.
+    #[test]
+    fn a_request_must_name_at_least_one_tag_key_to_act_on() {
+        let many: Vec<String> = (0..MAX_USER_TAGS).map(|n| format!("key-{n}")).collect();
+        for named in [
+            vec!["Owner".to_string()],
+            vec!["Owner".to_string(), "Team".to_string()],
+            // A key the resource does not hold is still a key the request named.
+            vec!["NeverWritten".to_string()],
+            many,
+        ] {
+            assert_eq!(
+                validate_tag_keys_to_remove(&named),
+                Ok(()),
+                "case {named:?}: a request naming keys is read, not refused"
+            );
+        }
+        let read = validate_tag_keys_to_remove(&[]);
+        assert_eq!(
+            read.clone().err(),
+            Some(EMPTY_TAG_KEY_LIST_REFUSAL.to_string()),
+            "case \"the empty list\": expected the service's own sentence, got {read:?}"
+        );
     }
 }

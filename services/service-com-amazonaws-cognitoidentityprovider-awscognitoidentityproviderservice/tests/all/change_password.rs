@@ -597,19 +597,23 @@ const POLICY_CASES: &[PolicyCase] = &[
 async fn change_password_refuses_a_proposed_password_outside_the_pool_policy() {
     let router = emulator();
     let held = "P0licy-Compliant!";
-    let user = fixture(
-        &router,
-        "policy-pool",
-        Some(strict_policy()),
-        true,
-        "ada",
-        "ada",
-        held,
-    )
-    .await;
 
-    for row in POLICY_CASES {
+    for (index, row) in POLICY_CASES.iter().enumerate() {
         let case = row.case;
+        // A row of its own gets a user of its own: the requests one user may make
+        // of this operation in an hour are capped
+        // (`src/state/hourly_attempts.rs`), and what each row asserts is one
+        // refusal rather than a run of them.
+        let user = fixture(
+            &router,
+            &format!("policy-pool-{index}"),
+            Some(strict_policy()),
+            true,
+            "ada",
+            "ada",
+            held,
+        )
+        .await;
         let (status, payload) =
             change_password(&router, &user.access_token, Some(held), row.proposed).await;
         assert_eq!(
@@ -634,6 +638,16 @@ async fn change_password_refuses_a_proposed_password_outside_the_pool_policy() {
     // A password that satisfies every requirement of the same policy is stored,
     // so the rows above are refused for the requirement they miss and not for
     // the policy being configured at all.
+    let user = fixture(
+        &router,
+        "policy-pool-compliant",
+        Some(strict_policy()),
+        true,
+        "ada",
+        "ada",
+        held,
+    )
+    .await;
     let (status, payload) =
         change_password(&router, &user.access_token, Some(held), "Str1ct-Enough!").await;
     assert_eq!(
@@ -756,14 +770,26 @@ async fn change_password_refuses_a_password_the_history_policy_restricts() {
         .await;
 
         let mut held = *first;
+        // The history this row is judged against is built by an ADMINISTRATOR:
+        // the requests one user may make of `ChangePassword` in an hour are
+        // capped (`src/state/hourly_attempts.rs`), while an administrative write
+        // is not, and the history window a password is judged against is the
+        // POOL's whichever operation set the password — which
+        // `the_history_window_is_read_whichever_operation_sets_the_password`
+        // pins. So the rows below spend the user's own requests on the
+        // refusals they assert.
         for proposed in changes {
-            let (status, payload) =
-                change_password(&router, &user.access_token, Some(held), proposed).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: changing {held:?} to {proposed:?} must succeed, got {status} with \
-                 {payload}"
-            );
+            ok(
+                &router,
+                "AdminSetUserPassword",
+                &json!({
+                    "UserPoolId": &user.user_pool_id,
+                    "Username": &user.username,
+                    "Password": proposed,
+                    "Permanent": true,
+                }),
+            )
+            .await;
             held = proposed;
         }
 

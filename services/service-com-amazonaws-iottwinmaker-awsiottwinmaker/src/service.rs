@@ -24,8 +24,9 @@
 //!   correctly. The default returns `None`, so every request resolves through the
 //!   generated routing table. Return `Some(op)` to route one yourself.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. This one is wired up: the envelope, the member paths
+//!   and every requirement stay the framework's, with the three renderings that are
+//!   this endpoint's own stated in [`stated_refusal`].
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -40,8 +41,15 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+/// How this service states the refusal of a request the boundary's constraint walk
+/// refused.
+mod stated_refusal;
+/// Every modelled operation of this service, served so that a constraint clause states the
+/// value the request carried rather than the framework's elision or count summary of it.
+pub mod submitted_values;
+
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -52,6 +60,14 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same modelled operations the generated table holds, each served so that a
+    /// constraint clause that states a value states the one the REQUEST carried and a
+    /// constraint one ELEMENT of a list broke is stated at the list
+    /// ([`submitted_values`]). Keyed by the routing key the protocol resolves — the key
+    /// the generated table uses — and built from the SAME shared engine, so a wrapped
+    /// operation reads and writes the one store. Held on the service because
+    /// [`Service::override_operation`] hands back a borrow of `self`.
+    submitted_values: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -60,6 +76,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
+            submitted_values: submitted_values::operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -99,8 +116,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        //
+        // Every request is served by the operation the generated table resolves for it —
+        // NOT a re-route: the key is the one that table's own protocol reads, and the
+        // operation it names is the one served, behind the shared quoted-refusals wrapper
+        // ([`submitted_values`]) so a constraint clause that states a value states the one
+        // the caller submitted rather than the framework's elision or count summary of it,
+        // and a constraint one element of a list broke is stated at the list. A key the
+        // model does not name resolves to `None` here exactly as it does in the generated
+        // table, so the router's routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.submitted_values.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -113,8 +139,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // for the rest. Replace BOTH the code and the message: a client branches
         // on the code, so a message without its matching code is worse than
         // leaving both alone.
-        let _ = refusal;
-        None
+        //
+        // The FALLBACK path. A refusal of a request that named a modelled operation is
+        // answered by the wrapper above, which holds the request a grouped clause's
+        // collection is read from; what still arrives here is a refusal with no request to
+        // read back, so a grouped clause states no collection rather than one no caller
+        // sent. Both paths word the refusal through the one statement [`stated_refusal`]
+        // owns, so they cannot disagree about anything else.
+        stated_refusal::as_stated_without_the_request(refusal)
     }
 
     fn override_routing_error(

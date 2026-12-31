@@ -1851,3 +1851,119 @@ async fn an_update_that_names_a_parameter_twice_or_too_many_is_refused() {
         "case one pair past the bound: a refused update must write nothing, got {stored:?}"
     );
 }
+
+/// The `AllowedValues` a group reports for each of its parameters, read back through
+/// `DescribeParameters` — the read a client learns a parameter's range from, and the text
+/// the out-of-range refusal must quote.
+async fn published_allowed_values(
+    router: &MultiServiceRouter,
+    group: &str,
+) -> BTreeMap<String, String> {
+    let (status, body) = call(
+        router,
+        "DescribeParameters",
+        json!({ "ParameterGroupName": group }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {group:?}: DescribeParameters got {status} {body:?}"
+    );
+    body["Parameters"]
+        .as_array()
+        .map(|parameters| {
+            parameters
+                .iter()
+                .map(|parameter| {
+                    (
+                        parameter["ParameterName"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                        parameter["AllowedValues"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A value outside the range a parameter's `AllowedValues` publishes is refused with ONE
+/// wording: the fixed text `value:` and ` is outside of range:`, the rejected value exactly
+/// as the request spelled it, and that parameter's `AllowedValues` exactly as
+/// `DescribeParameters` reports it — and nothing else, in particular no parameter name.
+///
+/// The rows are built from the catalog rather than from one cited pair: every published
+/// parameter, each one step below its published minimum, far below it, and one step past
+/// its published maximum where it has one.
+#[tokio::test]
+async fn an_out_of_range_value_is_refused_quoting_the_value_and_the_published_range() {
+    let router = emulator();
+    let group = group_to_update(&router, "out-of-range").await;
+    let published = published_allowed_values(&router, &group).await;
+
+    for definition in state::DEFAULT_PARAMETERS {
+        let (min, max) = published_range(definition);
+        let allowed = published
+            .get(definition.name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {}: DescribeParameters must publish AllowedValues, got {published:?}",
+                    definition.name
+                )
+            })
+            .clone();
+
+        let mut refused = vec![
+            (min - 1).to_string(),
+            (min - 2).to_string(),
+            (min - 1_000_000).to_string(),
+        ];
+        if let Some(max) = max {
+            refused.push((max + 1).to_string());
+            refused.push((max + 1_000_000).to_string());
+        }
+
+        for value in refused {
+            let pairs = vec![(definition.name.to_string(), value.clone())];
+            let (status, body) = call(
+                &router,
+                "UpdateParameterGroup",
+                json!({
+                    "ParameterGroupName": &group,
+                    "ParameterNameValues": name_values(&pairs),
+                }),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "InvalidParameterValueException"),
+                "case {} = {value:?}: expected 400 InvalidParameterValueException, \
+                 got {status} {body:?}",
+                definition.name
+            );
+            let expected = format!("value:{value} is outside of range:{allowed}");
+            let message = body["message"].as_str().unwrap_or_default().to_string();
+            assert_eq!(
+                message, expected,
+                "case {} = {value:?}: expected {expected:?}, got {message:?}",
+                definition.name
+            );
+            assert!(
+                !message.contains(definition.name),
+                "case {} = {value:?}: the refusal names no parameter, got {message:?}",
+                definition.name
+            );
+            let stored = reported_values(&router, &group).await;
+            assert_eq!(
+                stored.get(definition.name).map(String::as_str),
+                Some(definition.default_value),
+                "case {} = {value:?}: a refused value must not be stored, got {stored:?}",
+                definition.name
+            );
+        }
+    }
+}

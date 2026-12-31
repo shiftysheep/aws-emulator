@@ -398,9 +398,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "To specify the grantee principal, use the Amazon Resource Name (ARN) of an
-        // Amazon Web Services principal" — the same for the retiring principal. A
-        // principal that is not given as an ARN is the modelled `InvalidArnException`,
-        // "a specified ARN … is not valid".
+        // Amazon Web Services principal" — the same for the retiring principal — and an
+        // Amazon Web Services SERVICE is one of those principals, named by the principal
+        // name AWS publishes it under rather than by an ARN
+        // (`crate::state::names_a_grant_principal`). A value in neither form names no
+        // principal at all and is the modelled `InvalidArnException`, "a specified ARN …
+        // is not valid"; a value in either is resolved and the request goes on to be
+        // authorized below, where the key's own policy decides it.
         for principal in [
             input.grantee_principal.as_deref(),
             input.retiring_principal.as_deref(),
@@ -408,7 +412,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .into_iter()
         .flatten()
         {
-            if !crate::state::names_a_principal_arn(principal) {
+            if !crate::state::names_a_grant_principal(principal) {
                 return Err(CreateGrantErrorModeled::InvalidArnException(InvalidArnException {
                     message: Some(crate::state::invalid_principal_arn_message(principal)),
                 })
@@ -469,11 +473,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // try, KMS returns a ValidationError exception"
                 // (`smithy_query(query="doc",shape="CreateGrantRequest",member="Operations")`).
                 // Which operations one key supports follows from its `KeyUsage` and the
-                // kind of key material its `KeySpec` gives it.
-                for operation in &input.operations {
-                    if let Some(reason) = crate::state::grant_operation_refusal(key, operation) {
-                        return Err(crate::scaffolded::Scaffolded::validation(reason));
-                    }
+                // kind of key material its `KeySpec` gives it, and the refusal is about
+                // the LIST: it names every operation asked for that this key does not
+                // support, beside the operations that are valid for a key of its kind
+                // (`crate::state::unsupported_grant_operations_message`).
+                if let Some(reason) =
+                    crate::state::unsupported_grant_operations_message(key, &input.operations)
+                {
+                    return Err(crate::scaffolded::Scaffolded::validation(reason));
                 }
 
                 (key.key_id.clone(), key.arn.clone(), key.origin.clone())

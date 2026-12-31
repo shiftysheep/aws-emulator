@@ -250,23 +250,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // makes the bucket serve, so this change takes nothing offline and
             // touches no object it holds.
             let location = bucket.location.clone();
-            let store_id = bucket.store_id.clone();
 
             // One log entry, for the bucket that was moved. It is TERMINAL: the
             // new plan is in force as this call returns, so the next read already
             // reports it and the spent allowance, and the clock owes the entry
-            // nothing. The entry details the STORE the object-storage plane
-            // measures against the new plan, beside the bucket name its
-            // `resourceName` carries.
-            let operation = store.start_detailed_operation(
+            // nothing. The call acted on the one resource the entry names, so the
+            // entry has no second party to detail and details nothing.
+            let operation = store.start_operation(
                 now,
                 crate::state::OPERATION_TYPE_UPDATE_BUCKET_BUNDLE,
-                crate::state::OperationSubject {
-                    resource_type: crate::state::RESOURCE_TYPE_BUCKET,
-                    resource_name: &input.bucket_name,
-                    location: &location,
-                },
-                &store_id,
+                crate::state::RESOURCE_TYPE_BUCKET,
+                &input.bucket_name,
+                &location,
                 None,
             );
             Ok(UpdateBucketBundleOutput {

@@ -78,9 +78,11 @@ const NO_WHITESPACE_EXPRESSION: &str = r"[\S]+";
 /// The expression `UserPoolNameType` declares, quoted the same way.
 const POOL_NAME_EXPRESSION: &str = r"[\w\s+=,.@-]+";
 
-/// The expression `SmsVerificationMessageType` declares, which the model writes with no
-/// whole-value anchors to drop.
-const SMS_MESSAGE_EXPRESSION: &str = r"\{####\}";
+/// The expression Amazon Cognito publishes for `SmsVerificationMessageType`, the shape every
+/// member carrying a pool's SMS message template targets: the code placeholder with the
+/// newline-spanning run either side of it, as a clause quotes an expression — the same class
+/// this endpoint states for the pool's invite-message template.
+const SMS_MESSAGE_EXPRESSION: &str = r"(?s).*\{####\}(?s).*";
 
 /// The expression `SecretHashType` declares, quoted the same way.
 const SECRET_HASH_EXPRESSION: &str = r"[\w+=/]+";

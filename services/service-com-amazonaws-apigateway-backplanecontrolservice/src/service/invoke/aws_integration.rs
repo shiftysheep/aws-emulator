@@ -1975,7 +1975,14 @@ pub(super) fn mapped_value(source: &str, inputs: &TemplateInputs) -> Option<Stri
             .map(str::to_string);
     }
     if let Some(name) = source.strip_prefix(METHOD_REQUEST_PATH_PREFIX) {
-        return inputs.path.get(name).cloned();
+        // A path parameter is BOUND as the request line sent it, escapes and all
+        // ([`super::response_cache::matched_path_parameters`]); what is carried into the call
+        // this integration makes is the text those escapes stand for, resolved once, because
+        // the value names a resource of the service being called.
+        return inputs
+            .path
+            .get(name)
+            .map(|bound| super::response_cache::decoded_path_segment(bound));
     }
     if let Some(name) = source.strip_prefix(METHOD_REQUEST_QUERY_PREFIX) {
         return inputs.querystring.get(name).cloned();

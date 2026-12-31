@@ -22,7 +22,10 @@
 //! entry. A value outside either vocabulary is refused as the ARGUMENT it is —
 //! `InvalidArgument` (400) naming the field and echoing the value as sent — which is why such
 //! a document is withheld from the codec and refused here (`crate::service::wire` and
-//! [`crate::state::notification_document_rejection`]).
+//! [`crate::state::notification_document_rejection`]). A configuration `Id` longer than the
+//! [`crate::state::MAX_NOTIFICATION_ID_CHARS`] the API allows one is judged the same way: the
+//! length is a rule about that value, so the refusal states that published limit and names
+//! `Id` beside the identifier as sent.
 //!
 //! ## Shape of an operation
 //!

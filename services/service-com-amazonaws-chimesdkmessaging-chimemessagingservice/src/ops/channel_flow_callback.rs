@@ -23,7 +23,11 @@
 //! `CallbackId` is the operation's `@idempotencyToken`, so a replay of a callback answers
 //! the way the first one did without applying the processor's answer a second time, and the
 //! same `CallbackId` carrying a DIFFERENT answer is the modelled `ConflictException` rather
-//! than a second write.
+//! than a second write. What a callback settled is remembered on the CHANNEL it was addressed
+//! to ([`crate::state::ChannelRecord::flow_callback_idempotency`]), so callbacks addressed to
+//! other channels never cost this one its records, and a channel this service no longer holds
+//! answers nothing: every call addressed to that ARN, a first callback as much as a retry, is
+//! refused as an unresolvable channel.
 //!
 //! A message no channel flow is processing — one already settled, one already denied, or one
 //! sent to a channel that carries no channel flow — has no processing for a callback to
@@ -269,25 +273,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // A channel ARN this service cannot resolve names a channel scope the caller cannot
+        // reach, which is the modelled `ForbiddenException` — the terminal client error this
+        // service answers for a channel it will not act on. It is decided BEFORE the callback's
+        // own idempotency record is read, because that record is one the CHANNEL holds: a
+        // channel this service no longer holds has no callback of its own to answer from, and
+        // a call addressed to it is refused the same way whether it is a first callback or a
+        // retry of one.
+        let channel = store
+            .resolve_channel_mut(&input.channel_arn)
+            .map_err(forbidden)?;
         // `CallbackId` is this operation's `@idempotencyToken`, and the callback APPLIES a
         // processor's answer: a replay of one answers the way the first did rather than
         // applying it twice — and a replay of a callback that DENIED its message has no
         // message left to resolve at all — while the same token carrying a DIFFERENT answer
         // is a conflict rather than a second write.
-        let ledger_key = (input.channel_arn.clone(), input.callback_id.clone());
-        if let Some(remembered) = store.remembered_channel_flow_callback(&ledger_key) {
+        if let Some(remembered) = channel.remembered_flow_callback(&input.callback_id) {
             if remembered.fingerprint != request {
                 return Err(conflict(crate::state::CALLBACK_ID_CONFLICT_MESSAGE));
             }
             return Ok(answer(&input));
         }
 
-        // A channel ARN this service cannot resolve names a channel scope the caller cannot
-        // reach, which is the modelled `ForbiddenException` — the terminal client error this
-        // service answers for a channel it will not act on.
-        let channel = store
-            .resolve_channel_mut(&input.channel_arn)
-            .map_err(forbidden)?;
         // The SUB-CHANNEL this answer is over: an elastic channel keeps its messages in its
         // sub-channels, so the message is looked for in the one the callback NAMES, while a
         // channel with no sub-channels holds its messages itself
@@ -411,7 +418,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // wrote ([`crate::state::ChannelRecord::enforce_message_retention_bounds`]).
             channel.enforce_message_retention_bounds(&callback.message_id);
         }
-        store.remember_channel_flow_callback(ledger_key, callback.message_id.clone(), request);
+        // What this callback settled is remembered on the CHANNEL it was addressed to, so a
+        // retry of it is answered from that record for as long as the channel is one this
+        // service holds ([`crate::state::ChannelRecord::remember_flow_callback`]).
+        channel.remember_flow_callback(
+            input.callback_id.clone(),
+            callback.message_id.clone(),
+            request,
+        );
 
         Ok(answer(&input))
     }

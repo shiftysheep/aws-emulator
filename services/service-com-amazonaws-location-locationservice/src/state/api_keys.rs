@@ -3,8 +3,8 @@
 //! The API KEY resources of this account: what one holds, how its opaque key value is
 //! minted, and how a read reports it.
 //!
-//! Kept beside [`super`] rather than inside one operation's file because the three key
-//! operations (`CreateKey`, `DescribeKey`, `DeleteKey`) all reach the same per-account map,
+//! Kept beside [`super`] rather than inside one operation's file because the key operations
+//! (`CreateKey`, `DescribeKey`, `DeleteKey`, `ListKeys`) all reach the same per-account map,
 //! and a key's reported form has to be the same whichever of them answers it.
 
 use std::collections::BTreeMap;
@@ -49,6 +49,18 @@ pub const API_KEY_ARN_PATH: &str = "key";
 /// How this service names an API key resource in a refusal about it, as the `*_RESOURCE`
 /// constants of [`super`] name the other resources of this API.
 pub const API_KEY_RESOURCE: &str = "API key";
+
+/// The cursor tag for `ListKeys`, whose page key is the `KeyName` of the next page's first
+/// entry: the account holds its API keys keyed by that name.
+pub const API_KEYS_CURSOR: &str = "api-keys";
+
+/// The state a key that has stopped authorizing calls is in, spelled as the model's `Status`
+/// enum spells it (`smithy_query(query="shape",shape="Status")` lists `Active` and `Expired`,
+/// the two values `ApiKeyFilter$KeyStatus` filters a listing on).
+pub const API_KEY_STATUS_EXPIRED: &str = "Expired";
+
+/// The state a key that still authorizes calls is in, from the same enum.
+pub const API_KEY_STATUS_ACTIVE: &str = "Active";
 
 /// Emulator memory bound, NOT an AWS quota: API key resources held at once. `CreateKey`
 /// refuses past it with the modelled `ServiceQuotaExceededException` rather than growing
@@ -100,6 +112,25 @@ impl ApiKey {
     /// would stop authorizing calls and there is none.
     pub fn reported_expire_time(&self) -> EpochMillis {
         self.expire_time.unwrap_or(NO_EXPIRY_INSTANT)
+    }
+
+    /// Whether this key has stopped authorizing calls by `now`.
+    ///
+    /// A key stops at the instant its create or update set it to expire at, so one whose
+    /// expiry has arrived is past it; a key with no expiry at all never stops and so is
+    /// never in that state.
+    pub fn is_expired(&self, now: EpochMillis) -> bool {
+        self.expire_time.is_some_and(|expire| expire <= now)
+    }
+
+    /// Whether this key is in the state a listing's `KeyStatus` filter asks for, at `now`:
+    /// [`API_KEY_STATUS_EXPIRED`] keeps the keys that have stopped authorizing calls and
+    /// [`API_KEY_STATUS_ACTIVE`] the ones that have not.
+    ///
+    /// `KeyStatus` targets the model's `Status` enum, so the request boundary has already
+    /// refused every value outside those two by the time this is asked.
+    pub fn has_key_status(&self, status: &str, now: EpochMillis) -> bool {
+        self.is_expired(now) == (status == API_KEY_STATUS_EXPIRED)
     }
 
     /// The `Tags` member a key read projects, as every other resource read of this service

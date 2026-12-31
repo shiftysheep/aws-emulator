@@ -847,3 +847,90 @@ async fn the_points_of_one_resource_are_listed_whichever_vault_holds_them() {
          got {status} {refused:?}"
     );
 }
+
+/// RULE: a recovery point is a record of the protected resource as it WAS, so the point a
+/// finished backup wrote OUTLIVES that resource — deleting the file system through Amazon EFS's
+/// own wire leaves the point exactly where it is, readable in its vault and still naming the
+/// resource it was taken of, and the backup job that wrote it still reports the resource too.
+///
+/// The two services have to agree for that to hold, which is why it is read here, where Amazon
+/// EFS is mounted beside AWS Backup on one engine: the file system is created, read and DELETED
+/// through Amazon EFS's own operations, and the point is read through AWS Backup's.
+///
+/// The rows differ along what the protected resource carried when it was captured — nothing, and
+/// tags of its own — since what a point keeps after its source is gone is what the backup
+/// captured.
+#[tokio::test]
+async fn a_recovery_point_outlives_the_file_system_it_was_taken_of() {
+    let router = emulator();
+    let vault = "efs-point-outlives-its-source";
+    let (status, created) = create_vault(&router, vault, "{}").await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateBackupVault must answer 200, got {status} {created:?}"
+    );
+
+    // (the case, the file system's creation token, the tags the file system carries)
+    let rows = [
+        ("a file system with no tags of its own", "outlives-plain", json!([])),
+        (
+            "a file system carrying its own tags",
+            "outlives-tagged",
+            json!([{ "Key": "tier", "Value": "gold" }]),
+        ),
+    ];
+
+    for (case, creation_token, tags) in rows {
+        let (file_system_id, file_system_arn) =
+            available_file_system(&router, case, creation_token, &tags).await;
+        let point_arn = backed_up(&router, case, vault, &file_system_arn, &json!({})).await;
+
+        // THE SOURCE GOES, through the service that owns it.
+        let (status, deleted) = efs(
+            &router,
+            "DELETE",
+            &format!("/file-systems/{}", as_path_label(&file_system_id)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 204,
+            "case {case:?}: DeleteFileSystem must answer 204, got {status} {deleted:?}"
+        );
+        let gone = reported_file_system(&router, &file_system_id).await;
+        assert_eq!(
+            gone,
+            Value::Null,
+            "case {case:?}: Amazon EFS must hold no file system once it is deleted, got {gone:?}"
+        );
+
+        // AND THE POINT STAYS: the vault still holds it, it still reports the resource it was
+        // taken of, and so does the job that wrote it.
+        let (status, point) = call(
+            &router,
+            "GET",
+            &format!("/backup-vaults/{vault}/recovery-points/{point_arn}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                string_at(&point, "Status"),
+                string_at(&point, "ResourceArn")
+            ),
+            (200, "COMPLETED".to_string(), file_system_arn.clone()),
+            "case {case:?}: the point must outlive the file system it was taken of, \
+             got {status} {point:?}"
+        );
+        let held: Vec<String> = crate::recovery_point_deletion::listed_points(&router, vault)
+            .await
+            .iter()
+            .map(|point| string_at(point, "RecoveryPointArn"))
+            .collect();
+        assert!(
+            held.contains(&point_arn),
+            "case {case:?}: the vault must still list the point, got {held:?}"
+        );
+    }
+}

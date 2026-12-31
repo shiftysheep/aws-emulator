@@ -10,6 +10,14 @@
 //! held inside it with it). An `ApplicationArn` no create minted is refused with the
 //! modelled `ResourceNotFoundException`, never answered with an empty 200.
 //!
+//! Beside those flat members the response carries the `Application` ENVELOPE: the same
+//! application again, as the view `ListApplications` serves for it
+//! ([`crate::state::ApplicationRecord::to_shape`]), its `AssignmentConfig` included —
+//! recorded behaviour the upstream model does not declare, which is why that member is
+//! declared from this crate's own overlay model (`smithy-model/local-additions.json`, see
+//! `smithy-model/LOCAL-ADDITIONS.md`) rather than from the snapshot. Both views are
+//! projected from the one application record this handler read, so they cannot disagree.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -208,8 +216,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: Some(record.status.clone()),
             portal_options: Some(record.portal_options.clone()),
             description: record.description.clone(),
-            created_date: Some(record.created_date),
+            created_date: Some(crate::state::reported_date(record.created_date)),
             created_from: Some(record.created_from.clone()),
+            // The `Application` envelope, built from the SAME record the flat members above
+            // come from — the one projection `ListApplications` serves, so a client that
+            // reads the application out of the envelope and one that reads it out of the
+            // flat members cannot be told two different things about one application.
+            application: Some(record.to_shape()),
         })
     }
 }

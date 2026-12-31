@@ -100,6 +100,53 @@ pub(crate) fn serves_no_common_control_set(arn: &str) -> bool {
     OBJECTIVES_WITH_NO_RECORDED_COMMON_CONTROL_SET.contains(&served)
 }
 
+/// Every domain the catalog serves no objective set for, by the identifier its published
+/// ARN carries.
+///
+/// The library publishes objectives under every domain it publishes, and this project
+/// serves an objective under the identifier the library publishes it under — the identity
+/// of a published entry is ASSIGNED by the library and derivable from nothing in a
+/// request, so an objective this project cannot name that way has no ARN a client can join
+/// on and is not served (see `src/state.rs`'s `published_ontology_arn`). For the domains
+/// below this project holds no published objective identifier at all, so a listing
+/// narrowed to one of them answers with no objectives — which is what the suites that walk
+/// every domain read this census for. The DOMAINS themselves are served, because the whole
+/// published domain set is known: a recorded `ListDomains` page carries it.
+/// `pub(crate)`: one census for this target, so the suites agree on which domains these
+/// are.
+pub(crate) const DOMAINS_WITH_NO_RECORDED_OBJECTIVE_SET: &[&str] = &[
+    // Legal
+    "1yz9ep0ymkt1vufn0y3kyyhzv",
+    // Vendor and supply chain management
+    "22ctir35fm1yojdh1sr4iucq7",
+    // Network security
+    "2oc9yao2szxsquya737481hw9",
+    // Risk management and security assessments
+    "70qzkmyi2s3oxheokg6jqqiy7",
+    // Log monitoring and accountability
+    "996b3qixyfm57kat9vwwu8hy1",
+    // Physical security
+    "bn9ck1b74fp4b4wdysq0fanpc",
+    // Security strategy, governance, and compliance
+    "bqimrxnye01kph8z4lvy0ndp8",
+];
+
+/// Does [`DOMAINS_WITH_NO_RECORDED_OBJECTIVE_SET`] name the domain `arn`?
+pub(crate) fn serves_no_objective_set(arn: &str) -> bool {
+    let served = arn.rsplit('/').next().unwrap_or_default();
+    DOMAINS_WITH_NO_RECORDED_OBJECTIVE_SET.contains(&served)
+}
+
+/// Does either census name `arn` — a domain this project holds no published objective
+/// identifier under, or an objective it holds no published common-control identifier
+/// under?
+///
+/// What a suite that walks a PARENT of either kind reads, so one rule covers both: a
+/// parent the censuses name serves no child set, and every other parent serves one.
+pub(crate) fn serves_no_child_set(arn: &str) -> bool {
+    serves_no_objective_set(arn) || serves_no_common_control_set(arn)
+}
+
 /// A router with the Control Catalog mounted over one engine — one emulator session.
 pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());

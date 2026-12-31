@@ -3715,10 +3715,14 @@ pub fn wrong_catalog(catalog: &str) -> ValidationException {
 /// The syntax the service documents for a catalog NAME, which it reports in the
 /// fault for a `Catalog` outside it.
 ///
-/// It is WIDER than the modelled `Catalog` `@pattern` (`^[a-zA-Z]+$`) — digits,
-/// dots and hyphens are admitted — and narrower in its length (47, not 64), so
-/// the model's pattern cannot be what a caller is told to satisfy. This is the
-/// pattern the service's own recorded refusals quote, and
+/// It is the modelled `Catalog` `@pattern` character for character, and the 47
+/// characters a name may be are that pattern's own `{1,47}` — the member's
+/// `@length` maximum of 64 is unreachable behind it. What takes the member off
+/// the boundary walk is therefore not a wider syntax but the refusal it has to
+/// carry: a value outside this syntax is answered with the modelled
+/// `ValidationException` and its 422, where a pre-dispatch refusal takes the
+/// protocol's own status (`override_refusal` in `crate::service` states the
+/// division). This is the pattern the service's own recorded refusals quote, and
 /// [`is_catalog_name`] is this string spelled out as a predicate.
 pub const CATALOG_PATTERN: &str =
     r"^(?![.-])(?!.*[.-]{2})(?![0-9]+\.[0-9.]+$)[a-zA-Z0-9.-]{1,47}(?<![.-])$";

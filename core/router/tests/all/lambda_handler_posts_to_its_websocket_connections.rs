@@ -794,7 +794,7 @@ fn a_handlers_push_is_authorized_on_the_stage_its_client_was_built_with() {
                 .enable_time()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
                 let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
                 // What is under test is the AUTHORIZATION of a credential, not its signature.

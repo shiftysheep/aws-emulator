@@ -28,15 +28,14 @@
 //!    job this endpoint serves and is refused as an invalid ARN (400 `ValidationException`)
 //!    before the lookup. `job_identifier_refusals.rs` drives both halves over the job
 //!    families that share them.
-//! 6. **A stop moves a job that is in progress to `Stopping`**: it answers the modelled 200
-//!    with a body carrying no members, and the stored job is reported `Stopping` from that
+//! 6. **A stop moves a job that is in progress to `Stopped`**: it answers the modelled 200
+//!    with a body carrying no members, and the stored job is reported `Stopped` from that
 //!    call onwards — over jobs differing in region, identifier spelling and configuration.
-//! 7. **The `Stopping` status is owed its move to `Stopped` by the CLOCK**: once
-//!    `ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER` has passed the next read reports
-//!    `Stopped`, stamped at the instant the move was owed, while a job nobody stopped is
-//!    still `InProgress` after that same span.
-//! 8. **A job that is not in progress cannot be stopped**, so a stop of a stopping or
-//!    stopped job is refused with 400 `ValidationException`, and a stop of an identifier no
+//! 7. **The stop is what settles the job**: the call that accepts it leaves the job in the
+//!    terminal status, stamped at the instant of that call, while a job nobody stopped is
+//!    still `InProgress`.
+//! 8. **A job that is not in progress cannot be stopped**, so a stop of a stopped job is
+//!    refused with 400 `ValidationException`, and a stop of an identifier no
 //!    stored job answers to is refused exactly as the read refuses it.
 //! 9. **More tags than one resource may carry is refused** with 400 `TooManyTagsException`,
 //!    walking the bound itself.
@@ -98,55 +97,14 @@ fn not_found_message(identifier: &str) -> String {
 /// `AdvancedPromptOptimizationJobStatus` is `[InProgress, Completed, Failed,
 /// PartiallyCompleted, Stopping, Stopped, Deleting]`
 /// (`smithy_query(query="shape",shape="AdvancedPromptOptimizationJobStatus")`); an accepted
-/// job runs, and a stop walks it through the two further values below.
+/// job runs, and a stop winds it down into the terminal value below.
 const IN_PROGRESS: &str = "InProgress";
-const STOPPING: &str = "Stopping";
 const STOPPED: &str = "Stopped";
-
-/// How long after a stop the job's move to [`STOPPED`] is owed, as the handler holds it.
-const STOP_SPAN: std::time::Duration =
-    service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER;
 
 /// The resolution a reported instant carries, in seconds: an instant this service records
 /// is reported at whole milliseconds, so a stamp taken INSIDE a call can read up to one
 /// millisecond before the clock reading that opened it.
 const REPORTED_RESOLUTION_SECONDS: f64 = 0.001;
-
-/// How long a case polls a job for before it concludes the move the clock owes is stuck: an
-/// absolute bound, generous next to the span this service arms, so a loaded machine has room
-/// rather than another order of magnitude.
-const POLL_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
-
-/// How long a case waits between two reads of a job while it polls it.
-const POLL_STEP: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// Read the job until it reports `target`, the way a client polling it does, and hand back
-/// the read that first reported it.
-///
-/// The move is owed by the CLOCK, so a case waits for the CONDITION rather than for a fixed
-/// span: a read inside the loop is what observes the status, and the budget above is what
-/// bounds a progression that never arrives.
-async fn poll_until_status(emu: &Emulator, case: &str, arn: &str, target: &str) -> Reply {
-    let started = std::time::Instant::now();
-    loop {
-        let read = get(emu, arn).await;
-        assert_eq!(
-            read.status, 200,
-            "case {case}: the job must stay readable while it is polled, got {} {:?}",
-            read.status, read.body
-        );
-        if read.get("jobStatus") == json!(target) {
-            return read;
-        }
-        assert!(
-            started.elapsed() < POLL_BUDGET,
-            "case {case}: a client polling the job must read it {target} inside \
-             {POLL_BUDGET:?}, last read {:?}",
-            read.get("jobStatus")
-        );
-        tokio::time::sleep(POLL_STEP).await;
-    }
-}
 
 /// The most tags one resource of this service may carry, as the handler enforces it.
 const MAX_TAGS: usize =
@@ -691,11 +649,11 @@ async fn an_identifier_no_stored_job_answers_to_is_refused() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 6. A stop moves a job that is in progress to Stopping.
+// 6. A stop moves a job that is in progress to Stopped.
 // ---------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_stop_moves_a_job_in_progress_to_stopping() {
+async fn a_stop_moves_a_job_in_progress_to_stopped() {
     let emu = emulator();
 
     // Rows differ along what the rule generalises over: the region the job lives in, the
@@ -754,8 +712,8 @@ async fn a_stop_moves_a_job_in_progress_to_stopping() {
         let read = get_in_region(&emu, region, &arn).await;
         assert_eq!(
             read.get("jobStatus"),
-            json!(STOPPING),
-            "case {case}: the job is {STOPPING} from the stop onwards, got {:?}",
+            json!(STOPPED),
+            "case {case}: the job is {STOPPED} from the stop onwards, got {:?}",
             read.get("jobStatus")
         );
         let modified = read.instant("lastModifiedTime");
@@ -774,15 +732,15 @@ async fn a_stop_moves_a_job_in_progress_to_stopping() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 7. The Stopping status settles to Stopped on the clock.
+// 7. The stop itself settles the job in the terminal status.
 // ---------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_stopping_status_settles_to_stopped_on_the_clock() {
+async fn the_stop_settles_the_job_in_the_terminal_status() {
     let emu = emulator();
 
     // Two jobs created the same way: one is stopped, the other is not, so the move below is
-    // attributable to the STOP and not to the span passing.
+    // attributable to the STOP and not to time passing.
     let mut arns: Vec<String> = Vec::new();
     for name in ["settling-stop", "never-stopped"] {
         let created = create(
@@ -812,53 +770,38 @@ async fn the_stopping_status_settles_to_stopped_on_the_clock() {
         "case the stop itself: it must answer 200, got {:?}",
         stop(&emu, &stopped_arn).await.body
     );
+    let after = wall_clock_seconds();
 
-    // The span is non-zero, so a caller reading the job straight after the stop still sees
-    // the transient status.
-    let straight_after = get(&emu, &stopped_arn).await;
-    assert_eq!(
-        straight_after.get("jobStatus"),
-        json!(STOPPING),
-        "case straight after the stop: the job is {STOPPING}, got {:?}",
-        straight_after.get("jobStatus")
-    );
-
-    // The move is owed by the CLOCK: once the span has passed the next call that touches
-    // the record reports it stopped, stamped at the instant the move was owed.
-    tokio::time::sleep(STOP_SPAN + std::time::Duration::from_millis(150)).await;
+    // The wind-down is performed by the call that accepts it, so the very next read reports
+    // the terminal status, stamped at the instant of that call.
     let settled = get(&emu, &stopped_arn).await;
     assert_eq!(
         settled.get("jobStatus"),
         json!(STOPPED),
-        "case after the stop span: the job is {STOPPED} once the span has passed, got {:?}",
+        "case straight after the stop: the job is {STOPPED}, got {:?}",
         settled.get("jobStatus")
     );
     let modified = settled.instant("lastModifiedTime");
-    let owed_at = before + STOP_SPAN.as_secs_f64();
     assert!(
-        modified >= owed_at - 0.05,
-        "case after the stop span: lastModifiedTime is the instant the move was owed (about \
-         {owed_at}), got {modified}"
-    );
-    assert!(
-        modified <= wall_clock_seconds(),
-        "case after the stop span: lastModifiedTime cannot be in the future, got {modified}"
+        modified >= before - REPORTED_RESOLUTION_SECONDS && modified <= after,
+        "case straight after the stop: lastModifiedTime must fall in the span of the stop call \
+         [{before}, {after}], got {modified}"
     );
 
-    // A second read reports the same terminal status: the settle happened once.
+    // A second read reports the same terminal status: the stop happened once.
     assert_eq!(
         get(&emu, &stopped_arn).await.body,
         settled.body,
-        "case a second read after the settle: it must answer identically, got {:?}",
+        "case a second read after the stop: it must answer identically, got {:?}",
         get(&emu, &stopped_arn).await.body
     );
 
-    // The job nobody stopped is untouched by the same span.
+    // The job nobody stopped is untouched by that stop.
     let running = get(&emu, &running_arn).await;
     assert_eq!(
         running.get("jobStatus"),
         json!(IN_PROGRESS),
-        "case the job nobody stopped: it is still {IN_PROGRESS} after the span, got {:?}",
+        "case the job nobody stopped: it is still {IN_PROGRESS}, got {:?}",
         running.get("jobStatus")
     );
 }
@@ -894,28 +837,13 @@ async fn a_stop_of_a_job_that_is_not_in_progress_is_refused() {
         stop(&emu, &arn).await.body
     );
 
-    // A stop of the job while it is `Stopping`, and again once the clock has moved it to
-    // `Stopped`: neither status is one a stop may be asked for.
-    let while_stopping = stop(&emu, &arn).await;
-    assert_eq!(
-        while_stopping.status, 400,
-        "case a stop while the job is {STOPPING}: it must be refused with 400, got {} {:?}",
-        while_stopping.status, while_stopping.body
-    );
-    assert_eq!(
-        while_stopping.error.as_deref(),
-        Some("ValidationException"),
-        "case a stop while the job is {STOPPING}: the refusal is ValidationException, got {:?}",
-        while_stopping.error
-    );
-
-    // The move to `Stopped` is owed by the CLOCK, so the case polls the job for it rather
-    // than waiting a fixed span.
-    let settled = poll_until_status(&emu, "the settled job", &arn, STOPPED).await;
+    // A stop of the job the first stop already carried to `Stopped`: that status is not one a
+    // stop may be asked for.
+    let settled = get(&emu, &arn).await;
     assert_eq!(
         settled.get("jobStatus"),
         json!(STOPPED),
-        "case the settled job: it is {STOPPED}, got {:?}",
+        "case the settled job: it is {STOPPED} from the stop onwards, got {:?}",
         settled.get("jobStatus")
     );
     let while_stopped = stop(&emu, &job_id_of(&arn)).await;

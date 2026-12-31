@@ -77,9 +77,9 @@ fn past_the_transition() -> Duration {
 
 /// The error code the boundary validator answers BEFORE a handler runs, for a value
 /// outside a modelled enum this service states no wording of its own for: the `scope`
-/// catalog `ReservedInstancesConfiguration$Scope` names is therefore enforced by the model
-/// itself, not by this operation.
-const BOUNDARY_VALIDATION_ERROR: &str = "ValidationError";
+/// catalog `ReservedInstancesConfiguration$Scope` names is enforced by the model itself, not by
+/// this operation, and EC2 answers its own parameter-value code over AWS's validation clause.
+const BOUNDARY_VALIDATION_ERROR: &str = "InvalidParameterValue";
 
 /// The code EC2 answers for a value outside the `InstanceType` catalog, which
 /// `$InstanceType` names: that refusal is the boundary's too, but the service states EC2's own

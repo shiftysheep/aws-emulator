@@ -208,6 +208,21 @@ impl From<RegisterImageErrorModeled> for RegisterImageError {
     }
 }
 
+/// How the wire spells `VirtualizationType`, as this operation's refusal of a value outside
+/// the catalog names it: the member's `@ec2QueryName` with its first letter in lower case,
+/// which is the form every EC2 parameter sentence of this service names a request member by.
+const VIRTUALIZATION_TYPE_PARAMETER: &str = "virtualizationType";
+
+/// How the same sentence names `SriovNetSupport`.
+const SRIOV_NET_SUPPORT_PARAMETER: &str = "sriovNetSupport";
+
+/// How the wire spells `BootMode`, as the refusal of a boot mode that cannot carry what another
+/// member asked for names it.
+const BOOT_MODE_PARAMETER: &str = "bootMode";
+
+/// How the same sentence names `TpmSupport`.
+const TPM_SUPPORT_PARAMETER: &str = "tpmSupport";
+
 /// The `RegisterImage` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -280,29 +295,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The type of virtualization (hvm | paravirtual). Default: paravirtual"
         // (`VirtualizationType`): modelled as a free string, so the two values it may take
-        // are read here, against the modelled `VirtualizationType` catalog.
+        // are read here, against the modelled `VirtualizationType` catalog. A value outside it
+        // is refused in EC2's parameter sentence for a value it cannot read for one member
+        // ([`crate::state::invalid_value_for_member_message`]), naming the member as the wire
+        // spells it.
         let virtualization_type = input
             .virtualization_type
             .clone()
             .unwrap_or_else(|| state::REGISTERED_IMAGE_DEFAULT_VIRTUALIZATION_TYPE.to_string());
         if !VIRTUALIZATION_TYPE_VALUES.contains(&virtualization_type.as_str()) {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({virtualization_type}) for parameter virtualizationType is invalid. \
-                 Valid values: {}",
-                VIRTUALIZATION_TYPE_VALUES.join(" | ")
-            )));
+            return Err(state::invalid_parameter_value(
+                state::invalid_value_for_member_message(
+                    VIRTUALIZATION_TYPE_PARAMETER,
+                    &virtualization_type,
+                ),
+            ));
         }
         // "Set to simple to enable enhanced networking with the Intel 82599 Virtual Function
         // interface" (`SriovNetSupport`): the one value the member takes, also modelled as a
-        // free string.
+        // free string, and refused in the same sentence as the virtualization beside it.
         if let Some(requested) = input
             .sriov_net_support
             .as_deref()
             .filter(|requested| *requested != state::IMAGE_SRIOV_NET_SUPPORT_SIMPLE)
         {
+            return Err(state::invalid_parameter_value(
+                state::invalid_value_for_member_message(SRIOV_NET_SUPPORT_PARAMETER, requested),
+            ));
+        }
+        // "Set to v2.0 to enable Trusted Platform Module (TPM) support" (`TpmSupport`) — and
+        // "NitroTPM is supported on instances that are launched from UEFI AMIs" (the EC2 User
+        // Guide's "NitroTPM"): a legacy-BIOS image boots no UEFI firmware, so there is no
+        // NitroTPM for it to present, and the pair is refused rather than registered as an
+        // image whose TPM nothing could use. The sentence is about the BOOT MODE's value, that
+        // being what cannot carry the support the request asked for.
+        if input.tpm_support.is_some()
+            && input.boot_mode.as_deref() == Some(state::BOOT_MODE_LEGACY_BIOS)
+        {
             return Err(state::invalid_parameter_value(format!(
-                "Value ({requested}) for parameter sriovNetSupport is invalid. Valid value: {}",
-                state::IMAGE_SRIOV_NET_SUPPORT_SIMPLE
+                "Invalid {BOOT_MODE_PARAMETER} value '{boot_mode}' for \
+                 {TPM_SUPPORT_PARAMETER}.",
+                boot_mode = state::BOOT_MODE_LEGACY_BIOS,
             )));
         }
 
@@ -503,30 +536,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 
-/// The code EC2's block-device-mapping validator answers for a well-formed snapshot id no
-/// snapshot of the account has: `InvalidSnapshotID.NotFound`, which is what AWS answered the
-/// recorded `RegisterImage` call of the corpus unit `ec2.op-contract-register-image`.
-///
-/// EC2's per-operation validators do NOT agree about an id they cannot resolve, and this
-/// crate already keeps that distinction for an AMI id
-/// (`crate::state::unresolvable_image_id` against `crate::state::require_visible_image`).
-/// The describes and the delete of a snapshot answer `InvalidSnapshot.NotFound`
-/// (`crate::state::INVALID_SNAPSHOT_ID_NOT_FOUND`) on their own recorded evidence; THIS
-/// validator answers the code that carries the `ID` of the id-parser family
-/// `InvalidSnapshotID.Malformed` belongs to.
-const INVALID_SNAPSHOT_ID_NOT_FOUND: &str = "InvalidSnapshotID.NotFound";
-
 /// Refuse a snapshot id a block device mapping named that this account holds no snapshot
 /// for: HTTP 400.
 ///
 /// A value that is no snapshot id at all is refused through the crate's one reader of that
 /// id's form ([`crate::state::unresolvable_snapshot_id`]), so "not a snapshot id" never reads
-/// as "no such snapshot"; a well-formed id nothing holds carries this validator's own code
-/// ([`INVALID_SNAPSHOT_ID_NOT_FOUND`]) and the sentence EC2's id-parser family words that
-/// cause with — `The <kind> ID '<id>' does not exist`, the same template its refusals for an
-/// absent subnet, local gateway, capacity reservation and IPAM pool carry, with the id from
-/// the REQUEST bounded the way every echoed id in this crate is
-/// ([`crate::state::echoed_resource_id`]).
+/// as "no such snapshot"; a well-formed id nothing holds carries the ONE code and the ONE
+/// sentence this service answers that cause with, wherever the id was named
+/// (`crate::state::invalid_snapshot_id_not_found` — `InvalidSnapshot.NotFound`, `The snapshot
+/// '<id>' does not exist.`), with the id from the REQUEST bounded the way every echoed id in
+/// this crate is ([`crate::state::echoed_resource_id`]).
 fn unresolvable_mapping_snapshot_id(snapshot_id: &str) -> RegisterImageError {
     // The STRUCTURAL reading of the id — `snap-` and 8 or 17 hexadecimal digits — and not
     // the stricter one the describes of a snapshot keep: the all-zero id every client reaches
@@ -539,14 +558,7 @@ fn unresolvable_mapping_snapshot_id(snapshot_id: &str) -> RegisterImageError {
     ) {
         return crate::state::unresolvable_snapshot_id(snapshot_id);
     }
-    crate::scaffolded::Scaffolded::service_error(
-        INVALID_SNAPSHOT_ID_NOT_FOUND,
-        400,
-        format!(
-            "The snapshot ID '{}' does not exist",
-            crate::state::echoed_resource_id(snapshot_id)
-        ),
-    )
+    crate::state::invalid_snapshot_id_not_found(&crate::state::echoed_resource_id(snapshot_id))
 }
 
 /// Refuse a block device mapping the AMI cannot be registered with: the code and status

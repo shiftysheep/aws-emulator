@@ -47,7 +47,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_backupgateway_backuponpremises_v20210101 as backup_gateway;
 
-use backup_gateway::state::{service_state, GATEWAY_NOT_FOUND};
+use backup_gateway::state::{service_state, INVALID_PARAMETER};
 
 use crate::gateway_lifecycle::{
     build_engine, build_router, call, create, epoch_secs, split_last_seen, INSTANT_TOLERANCE_SECS,
@@ -422,17 +422,17 @@ async fn only_a_call_the_appliance_carries_out_moves_last_seen_time() {
                 row.operation,
                 stored_times_if_any(&engine, &gateway_arn)
             );
-            // The answer to a read of a record that is gone is this service's one answer
-            // for a resource it holds none of: the modelled `ResourceNotFoundException`
-            // carrying the gateway's own `ErrorCode`, at the status that refusal is given
-            // at (`backup_gateway::state::MissingResource`) — so what the read reports is a
-            // missing record and not an instant.
+            // The answer to a read of a record that is gone is the one a read of this
+            // service states for a gateway ARN it holds no record under: the common
+            // `ValidationException` carrying `INVALID_PARAMETER`
+            // (`gateway_arn_refusal_depends_on_what_it_names`) — so what the read reports is
+            // a refusal and not an instant.
             let read = call(&router, "GetGateway", &json!({ "GatewayArn": gateway_arn })).await;
             assert_eq!(
                 (read.status, read.str_at("/ErrorCode"), read.body.get("Gateway")),
-                (400, Some(GATEWAY_NOT_FOUND), None),
-                "case {:?}: with the record removed, a read must be refused as the missing \
-                 gateway it names rather than report a LastSeenTime, got {} {:?}",
+                (400, Some(INVALID_PARAMETER), None),
+                "case {:?}: with the record removed, a read must be refused rather than \
+                 report a LastSeenTime, got {} {:?}",
                 row.case,
                 read.status,
                 read.body

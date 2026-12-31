@@ -4878,6 +4878,11 @@ pub use segment_id3::*;
 /// these rules at `crate::state::…`.
 mod cdn_authorization;
 pub use cdn_authorization::*;
+/// WHO a fetch of a published egress URL speaks for when another emulated service made it as
+/// its own service principal, and what an endpoint's resource policy says about such a caller.
+/// Re-exported here so every caller keeps reaching these rules at `crate::state::…`.
+mod service_principal_fetch;
+pub use service_principal_fetch::*;
 /// The ORDER the two tag rules above are judged in, and the entry points every tag-taking
 /// handler reaches them through, so one malformed tag map earns one refusal class whatever
 /// operation it arrived at. Re-exported here so every caller keeps reaching these rules at

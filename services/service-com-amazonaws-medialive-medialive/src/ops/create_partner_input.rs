@@ -231,8 +231,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(str::to_string)
         {
             let created = state.input_description(&existing).ok_or_else(unavailable)?;
+            drop(state);
             return Ok(CreatePartnerInputOutput {
-                input: Some(created),
+                input: Some(crate::state::with_connected_router_outputs(
+                    &*self.engine,
+                    created,
+                )),
             });
         }
 
@@ -274,8 +278,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // written — its `InputPartnerIds` included — rather than one this handler
         // assembled from the request.
         let created = state.input_description(&id).ok_or_else(unavailable)?;
+        drop(state);
+        // Answered through the one projection every input read goes through, so a partner
+        // input reports a connected router output on exactly the terms the input it partners
+        // does (`crate::state::router_connections`).
         Ok(CreatePartnerInputOutput {
-            input: Some(created),
+            input: Some(crate::state::with_connected_router_outputs(
+                &*self.engine,
+                created,
+            )),
         })
     }
 }

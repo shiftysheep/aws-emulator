@@ -211,9 +211,22 @@ fn is_current(certificate: &Certificate, now: SystemTime) -> bool {
 /// hold is certificate data this plane can actually authenticate against — a bundle that
 /// does not read as certificates authenticates nothing.
 pub fn reads_as_authority_bundle(bundle: &str) -> bool {
-    bundle.len() <= MAX_AUTHORITY_BUNDLE_BYTES
-        && Certificate::load_pem_chain(bundle.as_bytes())
-            .is_ok_and(|authorities| !authorities.is_empty())
+    authorities_in(bundle).is_some_and(|authorities| !authorities.is_empty())
+}
+
+/// The certificate authorities `bundle` holds, or `None` for a value that does not read as
+/// PEM-framed X.509 certificates at all.
+///
+/// The ONE read of a bundle, so every caller judges one the same way, and the one place the
+/// bounds on that read live: a value past [`MAX_AUTHORITY_BUNDLE_BYTES`] is not parsed, and
+/// neither is an EMPTY one — text carrying no PEM frame holds no certificate, and the chain
+/// reader this delegates to measures a frame from the end of the text it is given, so it has
+/// no answer for text with no end.
+fn authorities_in(bundle: &str) -> Option<Vec<Certificate>> {
+    if bundle.is_empty() || bundle.len() > MAX_AUTHORITY_BUNDLE_BYTES {
+        return None;
+    }
+    Certificate::load_pem_chain(bundle.as_bytes()).ok()
 }
 
 /// Whether `certificate` was issued by one of the certificate authorities `bundle` holds —
@@ -229,10 +242,10 @@ pub fn chains_to_authority_bundle(
     bundle: &str,
     now: SystemTime,
 ) -> bool {
-    if bundle.len() > MAX_AUTHORITY_BUNDLE_BYTES || !certificate.is_current(now) {
+    if !certificate.is_current(now) {
         return false;
     }
-    let Ok(authorities) = Certificate::load_pem_chain(bundle.as_bytes()) else {
+    let Some(authorities) = authorities_in(bundle) else {
         return false;
     };
     authorities

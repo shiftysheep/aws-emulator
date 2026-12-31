@@ -1396,6 +1396,7 @@ pub(super) async fn invoke<Eng: Send + Sync + 'static>(
     region: &str,
     role_arn: &str,
     call: &ConnectorCall,
+    interceptor_headers: &::serde_json::Map<String, ::serde_json::Value>,
 ) -> super::role_signed_call::Answer {
     let rendered = match call.rendered(ctx.endpoint().as_str()) {
         Ok(rendered) => rendered,
@@ -1418,6 +1419,10 @@ pub(super) async fn invoke<Eng: Send + Sync + 'static>(
     if let Some(target) = &rendered.target {
         builder = builder.header(TARGET_HEADER, target);
     }
+    // Last, so a header a REQUEST interceptor set on the transformed gateway request is what
+    // the called service observes for that field
+    // ([`super::interceptors::set_interceptor_headers`]).
+    builder = super::interceptors::set_interceptor_headers(builder, interceptor_headers);
     let request = builder.body(rendered.body);
     let request = match request {
         Ok(request) => request,

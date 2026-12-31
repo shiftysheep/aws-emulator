@@ -13,11 +13,11 @@ use super::*;
 /// planes is adjustable and the sentence published under the DB-instance and manual-snapshot
 /// codes.
 ///
-/// The read-replica plane of a DB cluster (`L-A6A065D7`) is the one row whose limit that
-/// recording does not state: it carries the figure AWS publishes for that plane in the
-/// "Amazon Neptune limits" table of the Neptune User Guide (the read replicas one DB cluster
-/// may hold), and is replaced the moment the figure published under its own code can be
-/// sourced.
+/// The read-replica plane of a DB cluster (`L-A6A065D7`), the DB-cluster-role plane
+/// (`L-9AEE2A70`) and the two planes beside them whose limit that recording does not state
+/// carry the figure AWS publishes for the plane in the "Amazon Neptune limits" table of the
+/// Neptune User Guide, marked where each is built, and are replaced the moment the figure
+/// published under their own code can be sourced.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in the order the recorded
 /// listing publishes them. This service's catalog runs past these rows and the rest of it names
@@ -85,5 +85,36 @@ pub(in crate::state) fn neptune_quotas() -> Vec<QuotaRow> {
             5.0,
         )
         .code("L-BF10548E"),
+        // The three planes below are published under the codes the evidence behind this catalog
+        // states the NAME of, each worded as AWS words it (the cluster-role plane capitalises
+        // the resources it counts, which the row publishes as published rather than corrected),
+        // and each with the counted-plane sentence this catalog's rows are published in. Where
+        // the recording publishes them in that listing is not stated, so they follow the rows
+        // whose place in it is.
+        //
+        // The DB-CLUSTER PARAMETER-GROUP plane of the account. SOURCE for the 50: the figure
+        // this service publishes its other parameter-group plane at — the DB-instance parameter
+        // groups of `L-584DADE7`, whose own figure the recording states — which is the figure
+        // the "Amazon Neptune limits" table of the Neptune User Guide publishes for the cluster
+        // parameter groups too. The row is replaced the moment the figure published under its
+        // own code can be sourced.
+        counted_plane(
+            "DB cluster parameter groups",
+            "DB cluster parameter groups",
+            50.0,
+        )
+        .code("L-5BB9A916"),
+        // The IAM ROLES one DB cluster may hold, published under the name AWS words it with —
+        // which capitalises the resources it counts, so the row publishes that name as published
+        // rather than corrected, while its SENTENCE words the same plane in the lower case this
+        // catalog's sentences state a plane in. SOURCE for the 5: the figure AWS publishes for
+        // that plane in the "Amazon Neptune limits" table of the Neptune User Guide (the IAM
+        // roles one DB cluster may be associated with), the same table the read-replica row
+        // above takes its figure from.
+        counted_plane("DB cluster Roles", "DB cluster roles", 5.0).code("L-9AEE2A70"),
+        // The TAGS of ONE resource, so its sentence names the resource the tags are counted on
+        // rather than the account. SOURCE for the 50: the tag row of the published limits of
+        // this engine family, which publishes 50 tags per resource.
+        counted_plane("Tags per resource", "tags per resource", 50.0).code("L-B3AC6773"),
     ]
 }

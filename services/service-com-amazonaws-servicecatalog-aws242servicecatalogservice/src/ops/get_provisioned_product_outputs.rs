@@ -249,7 +249,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The list of keys that the API should return with their values. If none are
         // provided, the API will return all outputs of the provisioned product" — the
         // keys SELECT among the stack's outputs, which keep the order CloudFormation
-        // reports them in, and a key that names none of them selects nothing.
+        // reports them in. A key that names none of them names no output this
+        // provisioned product has, which is a wrong parameter rather than a selection of
+        // nothing: the refusal names the member and echoes the keys the product holds no
+        // output for, in the order the request listed them
+        // (`crate::state::invalid_member_message`).
+        let held: std::collections::BTreeSet<&str> = outputs
+            .iter()
+            .filter_map(|output| output.output_key.as_deref())
+            .collect();
+        let mut unknown: Vec<&str> = Vec::new();
+        for key in input.output_keys.iter().flatten() {
+            let key = key.as_str();
+            if !held.contains(key) && !unknown.contains(&key) {
+                unknown.push(key);
+            }
+        }
+        if !unknown.is_empty() {
+            return Err(invalid_parameters(crate::state::invalid_member_message(
+                "OutputKeys",
+                &unknown.join(", "),
+            )));
+        }
         let wanted: std::collections::BTreeSet<&str> = input
             .output_keys
             .iter()
@@ -276,8 +297,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 Some(position) => position,
                 None => {
-                    return Err(invalid_parameters(
-                        "PageToken is not a valid page token.".to_string(),
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::page_token_not_issued_message(token),
                     ))
                 }
             },

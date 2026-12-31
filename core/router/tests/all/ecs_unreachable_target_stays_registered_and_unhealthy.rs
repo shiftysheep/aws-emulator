@@ -88,10 +88,17 @@ const INTERVAL_SECONDS: &str = "5";
 const THRESHOLD: &str = "2";
 
 /// The `TargetHealth` triples this suite reads back: the `healthy` a reachable registration is
-/// owed (reported with no reason and no description) and the `unhealthy` an Application Load
-/// Balancer words an unanswered check as.
+/// owed (reported with no reason and no description), the `unhealthy` an Application Load
+/// Balancer words a check NOTHING ANSWERED as, and the one it words a connection the workload
+/// REFUSED as — a task that is up, holding no server on the port the check connects to, answers
+/// that connection with an error rather than leaving it unanswered.
 const HEALTHY: (&str, &str, &str) = ("healthy", "", "");
 const UNHEALTHY: (&str, &str, &str) = ("unhealthy", "Target.Timeout", "Request timed out");
+const REFUSED: (&str, &str, &str) = (
+    "unhealthy",
+    "Target.FailedHealthChecks",
+    "Health checks failed",
+);
 
 /// The states that must never be reported for these services: a registration something
 /// deregistered, and the health a check nothing answered must not produce.
@@ -179,7 +186,7 @@ const ROWS: [Row; 5] = [
         desired: 1,
         rule: Some(("-1", None, None, Source::LoadBalancerGroup)),
         health_check_port: Some(UNSERVED_PORT),
-        health: UNHEALTHY,
+        health: REFUSED,
         unreachable: false,
     },
     Row {

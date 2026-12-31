@@ -86,13 +86,14 @@ fn catalogued() -> Vec<Catalogued> {
             replacement: &["DomainId"],
             renamable: true,
         },
-        // A CASE: `UpdateCase` takes a case's field values and the entity that performed the
-        // edit and nothing else, so the domain it lives in, the template it was created from
-        // and the tag set only its create carries are all create-only.
+        // A CASE: `UpdateCase` takes a case's field values, its title, its status, the customer
+        // profile it is about and the entity that performed the edit, and nothing else — so the
+        // domain it lives in, the template it was created from (named either way) and the tag
+        // set only its create carries are all create-only.
         Catalogued {
             resource_type: CASES_CASE,
             attributes: CASE_ATTRIBUTES,
-            replacement: &["DomainId", "Tags", "TemplateId"],
+            replacement: &["DomainId", "Tags", "TemplateId", "TemplateName"],
             renamable: false,
         },
         // A RELATED ITEM: that service publishes no call that changes one, so every property

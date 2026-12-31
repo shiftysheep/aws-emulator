@@ -104,16 +104,35 @@ impl<'store> PositionStream<'store> {
 /// carried a sequence number is fixed text — the member is the one AWS words this class with
 /// ([`STARTING_SEQUENCE_NUMBER_MEMBER`]): one sentence for the one rule, whichever reader
 /// states it.
+///
+/// The trailing clause names what the request carried BESIDE the type: a request that supplied a
+/// sequence number the type does not read is told it specified the type `and also a` that member,
+/// and one that supplied none where the type needs it that it specified the type `and no` that
+/// member. Both of those are fixed words of the class's sentence ([`WITH_A_SEQUENCE_NUMBER`],
+/// [`WITHOUT_A_SEQUENCE_NUMBER`]); only the type is read from the request.
 fn inconsistent_sequence_number_message(position_type: &str, carried_sequence_number: bool) -> String {
     let member = STARTING_SEQUENCE_NUMBER_MEMBER;
+    let carried = if carried_sequence_number {
+        WITH_A_SEQUENCE_NUMBER
+    } else {
+        WITHOUT_A_SEQUENCE_NUMBER
+    };
     format!(
         "Must either specify (1) {SHARD_ITERATOR_TYPE_AT_SEQUENCE_NUMBER} or \
          {SHARD_ITERATOR_TYPE_AFTER_SEQUENCE_NUMBER} and {member} or (2) \
          {SHARD_ITERATOR_TYPE_TRIM_HORIZON} or {SHARD_ITERATOR_TYPE_LATEST} and no {member}. \
-         Request specified {position_type} and {}{member}.",
-        if carried_sequence_number { "" } else { "no " }
+         Request specified {position_type} and {carried}{member}."
     )
 }
+
+/// How the sentence above names a sequence number the request DID carry: the words standing
+/// between the iterator type and the member, for a request that supplied a value the type it
+/// named reads none of.
+const WITH_A_SEQUENCE_NUMBER: &str = "also a ";
+
+/// How that same sentence names a sequence number the request did NOT carry, for a type that
+/// reads one.
+const WITHOUT_A_SEQUENCE_NUMBER: &str = "no ";
 
 /// How a reader states that the `AT_TIMESTAMP` position it was handed carries no instant: the
 /// one shard iterator type that reads one was asked for, and the request supplied no timestamp

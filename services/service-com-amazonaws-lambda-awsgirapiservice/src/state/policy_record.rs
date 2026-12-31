@@ -305,6 +305,43 @@ pub(super) fn document_with_statement(document: &str, statement: &str) -> Option
     Some(parsed.to_string())
 }
 
+/// `document` without the statement whose `Sid` is `sid`, or `None` when it carries no
+/// statement under that id (and when the value is somehow not the JSON object a stored
+/// document was accepted as).
+///
+/// `PutResourcePolicy` and `AddPermission` write into ONE policy document, so a statement id
+/// the stored document carries is one `RemovePermission` addresses: it is taken out of the
+/// document here and the rest of the document is kept. The language admits a single statement
+/// as well as a list of them — the same rule [`PolicyRecord::with_document_statements`] reads
+/// them by — so a document carrying the one statement being removed is left carrying none.
+///
+/// The remaining document is RE-SERIALIZED, exactly as a document a statement was added to is
+/// ([`document_with_statement`]): the policy is the same policy, and only a document nobody
+/// has changed since is reported byte for byte as it was supplied.
+pub(super) fn document_without_statement(document: &str, sid: &str) -> Option<String> {
+    let Ok(mut parsed) = ::serde_json::from_str::<::serde_json::Value>(document) else {
+        return None;
+    };
+    let members = parsed.as_object_mut()?;
+    let held = members.get_mut(POLICY_STATEMENT_MEMBER)?;
+    match held {
+        ::serde_json::Value::Array(statements) => {
+            let before = statements.len();
+            statements.retain(|statement| statement_id_of(statement) != Some(sid));
+            if statements.len() == before {
+                return None;
+            }
+        }
+        single => {
+            if statement_id_of(single) != Some(sid) {
+                return None;
+            }
+            *single = ::serde_json::Value::Array(Vec::new());
+        }
+    }
+    Some(parsed.to_string())
+}
+
 /// The resource-based policy of one function, version or alias: the statements
 /// `AddPermission` has added to it, or the document a `PutResourcePolicy` stored, and
 /// the revision they are at.
@@ -407,11 +444,10 @@ impl PolicyRecord {
     /// statement joins the statements that document carries; otherwise it joins the
     /// statements this record holds.
     ///
-    /// A statement merged into a document is part of the document from then on, so
-    /// `RemovePermission` — which retains over the statements this record holds
-    /// structured — cannot take it back out again, and refuses with the statement id it
-    /// cannot find rather than reporting a removal it did not make. Removing from a
-    /// stored document is the remaining half of that operation's own slice.
+    /// A statement merged into a document is part of the document from then on, and
+    /// `RemovePermission` takes it back out of that document by its `Sid`
+    /// ([`PolicyRecord::remove_statement`]): the two writers keep ONE policy, so what one of
+    /// them wrote the other addresses.
     pub fn add_statement(&mut self, statement: PolicyStatement) {
         // The document is taken out first, so a value that cannot carry the statement at
         // all (one that is somehow not the JSON object a stored document was accepted as)
@@ -425,6 +461,32 @@ impl PolicyRecord {
             Some(merged) => self.document = Some(merged),
             None => self.statements.push(statement),
         }
+    }
+
+    /// Take the statement `sid` names out of this policy, and whether this policy held one.
+    ///
+    /// A statement is addressed by its `StatementId` whichever shape holds it, because
+    /// `PutResourcePolicy`, `AddPermission` and `RemovePermission` are three writers of ONE
+    /// policy document: the statements this record holds structured are retained over, and a
+    /// statement the STORED DOCUMENT carries is taken out of that document
+    /// ([`document_without_statement`]), leaving every other statement it carries where it
+    /// was. `false` is the answer for a statement id this policy holds under neither, which
+    /// is the one case `RemovePermission` reports as a statement it could not find.
+    pub fn remove_statement(&mut self, sid: &str) -> bool {
+        let before = self.statements.len();
+        self.statements.retain(|statement| statement.sid != sid);
+        if self.statements.len() != before {
+            return true;
+        }
+        let Some(reduced) = self
+            .document
+            .as_deref()
+            .and_then(|document| document_without_statement(document, sid))
+        else {
+            return false;
+        };
+        self.document = Some(reduced);
+        true
     }
 
     /// The whole policy document, which is what `GetPolicy`'s and
@@ -467,17 +529,68 @@ impl PolicyRecord {
                 .unwrap_or(0)
     }
 
-    /// The size of this policy as the quota accounting measures it, which is what a
-    /// refusal over [`MAX_POLICY_SIZE_BYTES`] states and what that quota is applied to.
+    /// The size of this policy as the quota accounting measures it, which is the figure a
+    /// refusal over [`MAX_POLICY_SIZE_BYTES`] STATES.
     ///
     /// It is the document's own bytes plus
     /// [`POLICY_SIZE_STATEMENT_OVERHEAD_BYTES`] for every statement in it, so a policy
     /// made of many small statements measures further past the document a read returns
-    /// than one made of a few large ones — and the grant that crosses the quota is refused
-    /// on that measure rather than on the document's length.
+    /// than one made of a few large ones.
+    ///
+    /// What the quota is APPLIED to is a different quantity — the document this record would
+    /// store ([`PolicyRecord::exceeds_the_policy_quota`]) — so the figure a refusal names is
+    /// not the figure the refusal was decided by.
     #[must_use]
     pub fn measured_size(&self) -> usize {
         self.to_json().len() + POLICY_SIZE_STATEMENT_OVERHEAD_BYTES * self.statement_count()
+    }
+
+    /// How many BYTES the statements this policy holds add up to: each statement's own compact
+    /// JSON, summed — the statements a grant added structured and those the stored document
+    /// carries alike.
+    ///
+    /// This is the quantity the published quota is applied to
+    /// ([`PolicyRecord::exceeds_the_policy_quota`]): what a policy holds is its statements, and
+    /// the envelope a read wraps them in (the `Version` and `Id` members, the brackets and the
+    /// separators between statements) is the rendering of the document rather than part of what
+    /// the grants add up to.
+    #[must_use]
+    pub fn statements_size(&self) -> usize {
+        let structured: usize = self
+            .statements
+            .iter()
+            .map(|statement| statement.to_json().len())
+            .sum();
+        let stored = self
+            .with_document_statements(|statements| {
+                statements
+                    .iter()
+                    .map(|statement| statement.to_string().len())
+                    .sum::<usize>()
+            })
+            .unwrap_or(0);
+        structured + stored
+    }
+
+    /// Whether this policy is larger than the published quota admits, which is what a grant
+    /// that would leave the resource holding it is refused over.
+    ///
+    /// The quota is applied to the STATEMENTS the policy would hold
+    /// ([`PolicyRecord::statements_size`]) rather than to the figure the refusal states
+    /// ([`PolicyRecord::measured_size`]) or to the whole document a read gives back: the two
+    /// recordings this service has of the boundary are what say so — a grant whose statements
+    /// come to more than [`MAX_POLICY_SIZE_BYTES`] is refused (corpus `simparity-wire-aws-v1`,
+    /// fixture `lam-err-policy-length-exceeded`, whose five large statements are far past it),
+    /// while a grant that leaves the DOCUMENT past that quota and its statements within it is
+    /// SERVED (corpus `simparity-behavioral-aws-v1`, unit
+    /// `lambda.add-permission-grown-policy-over-20480-characters-put-back-verbatim-rejected`,
+    /// which grows a function's policy by small grants until the document a read gives back is
+    /// past 20480 characters and then puts that document back). A recording of the boundary at
+    /// a third shape would narrow it further, and this is the reading to revisit when one turns
+    /// up.
+    #[must_use]
+    pub fn exceeds_the_policy_quota(&self) -> bool {
+        self.statements_size() > MAX_POLICY_SIZE_BYTES
     }
 }
 
@@ -624,6 +737,221 @@ mod tests {
             held, not_a_policy,
             "case \"a value that is no policy document\": expected it to be left as supplied, \
              got {held:?}"
+        );
+    }
+
+    /// One grant, as `AddPermission` writes it: the statement id it is made under, on a
+    /// function of this account.
+    fn grant(sid: &str) -> PolicyStatement {
+        PolicyStatement {
+            sid: sid.to_string(),
+            action: "lambda:InvokeFunction".to_string(),
+            principal: "s3.amazonaws.com".to_string(),
+            resource: "arn:aws:lambda:us-east-1:000000000000:function:orders".to_string(),
+            source_arn: None,
+            source_account: None,
+            principal_org_id: None,
+            event_source_token: None,
+            function_url_auth_type: None,
+            invoked_via_function_url: None,
+        }
+    }
+
+    /// The statement ids `policy` reports, in the order a read gives them back.
+    fn held_ids(policy: &PolicyRecord) -> Vec<String> {
+        let parsed = ::serde_json::from_str::<::serde_json::Value>(&policy.to_json())
+            .expect("a stored policy is a JSON document");
+        let statements = match parsed.get(POLICY_STATEMENT_MEMBER) {
+            Some(::serde_json::Value::Array(listed)) => listed.clone(),
+            Some(single) => vec![single.clone()],
+            None => Vec::new(),
+        };
+        statements
+            .iter()
+            .filter_map(|statement| statement_id_of(statement).map(str::to_string))
+            .collect()
+    }
+
+    /// RULE: a statement is addressed by its `Sid` whichever shape of the policy holds it — the
+    /// statements a grant added structured, and those a stored document carries — and every
+    /// other statement is left where it was.
+    ///
+    /// The rows span what the rule generalises over: which shape holds the statements (grants
+    /// added structured, a stored document's statement LIST, a stored document carrying ONE
+    /// statement object), where the removed statement sits in them, and a statement id the
+    /// policy holds under neither shape.
+    #[test]
+    fn a_statement_is_removed_from_whichever_shape_of_the_policy_holds_it() {
+        let statement = |sid: &str| {
+            ::serde_json::json!({
+                "Sid": sid,
+                "Effect": "Allow",
+                "Principal": { "Service": "s3.amazonaws.com" },
+                "Action": "lambda:InvokeFunction",
+            })
+        };
+        // (case, the policy, the statement id removed, whether it held one, the ids it keeps)
+        let rows: Vec<(&str, PolicyRecord, &str, bool, Vec<&str>)> = vec![
+            (
+                "grants added structured, the first of them removed",
+                {
+                    let mut policy = PolicyRecord::default();
+                    policy.add_statement(grant("first"));
+                    policy.add_statement(grant("second"));
+                    policy
+                },
+                "first",
+                true,
+                vec!["second"],
+            ),
+            (
+                "grants added structured, an id neither of them carries",
+                {
+                    let mut policy = PolicyRecord::default();
+                    policy.add_statement(grant("first"));
+                    policy.add_statement(grant("second"));
+                    policy
+                },
+                "third",
+                false,
+                vec!["first", "second"],
+            ),
+            (
+                "a stored document's statement list, the middle one removed",
+                PolicyRecord::of_document(
+                    ::serde_json::json!({
+                        "Version": POLICY_LANGUAGE_VERSION,
+                        "Statement": [
+                            statement("first"),
+                            statement("second"),
+                            statement("third"),
+                        ],
+                    })
+                    .to_string(),
+                ),
+                "second",
+                true,
+                vec!["first", "third"],
+            ),
+            (
+                "a stored document's statement list, an id it does not carry",
+                PolicyRecord::of_document(
+                    ::serde_json::json!({
+                        "Version": POLICY_LANGUAGE_VERSION,
+                        "Statement": [statement("first")],
+                    })
+                    .to_string(),
+                ),
+                "second",
+                false,
+                vec!["first"],
+            ),
+            (
+                "a stored document carrying ONE statement object",
+                PolicyRecord::of_document(
+                    ::serde_json::json!({
+                        "Version": POLICY_LANGUAGE_VERSION,
+                        "Statement": statement("lone"),
+                    })
+                    .to_string(),
+                ),
+                "lone",
+                true,
+                Vec::new(),
+            ),
+            (
+                "a grant added on top of a stored document",
+                {
+                    let mut policy = PolicyRecord::of_document(
+                        ::serde_json::json!({
+                            "Version": POLICY_LANGUAGE_VERSION,
+                            "Statement": [statement("stored")],
+                        })
+                        .to_string(),
+                    );
+                    policy.add_statement(grant("added"));
+                    policy
+                },
+                "added",
+                true,
+                vec!["stored"],
+            ),
+        ];
+
+        for (case, mut policy, removed, held, kept) in rows {
+            let answered = policy.remove_statement(removed);
+            assert_eq!(
+                answered, held,
+                "case {case:?}: expected the removal of {removed:?} to report held={held}, got \
+                 {answered}"
+            );
+            let ids = held_ids(&policy);
+            assert_eq!(
+                ids,
+                kept.iter().map(|id| (*id).to_string()).collect::<Vec<String>>(),
+                "case {case:?}: expected the statements {kept:?} to be kept, got {ids:?}"
+            );
+            assert_eq!(
+                policy.statement_count(),
+                kept.len(),
+                "case {case:?}: expected {} statements to be counted, got {}",
+                kept.len(),
+                policy.statement_count()
+            );
+        }
+    }
+
+    /// RULE: the published quota bounds the STATEMENTS a policy holds — their own compact JSON,
+    /// summed — and not the document a read wraps them in, so a policy whose statements fit
+    /// inside the quota is admitted even where that document is past it, and the figure a
+    /// refusal states is the accounting's own measure of the document rather than the quantity
+    /// the quota was applied to.
+    #[test]
+    fn the_quota_bounds_the_statements_a_policy_holds() {
+        let mut policy = PolicyRecord::default();
+        let one = grant("stmt-0000").to_json().len();
+        // Enough grants to fill the quota's worth of statements, and not one more: every grant
+        // renders to the same number of bytes, the ids being of one width.
+        let fitting = MAX_POLICY_SIZE_BYTES / one;
+        for index in 0..fitting {
+            policy.add_statement(grant(&format!("stmt-{index:04}")));
+        }
+        assert!(
+            !policy.exceeds_the_policy_quota(),
+            "case \"the most statements the quota admits\": expected {} statement bytes to be \
+             admitted, got a refusal",
+            policy.statements_size()
+        );
+        assert_eq!(
+            policy.statements_size(),
+            one * fitting,
+            "case \"the most statements the quota admits\": expected the statements' own bytes \
+             to be measured"
+        );
+        // The document wraps them in an envelope and a separator between each pair, so it is
+        // past the quota while the statements it carries are not — which is exactly the policy
+        // this rule admits and a document-sized reading would refuse.
+        assert!(
+            policy.to_json().len() > policy.statements_size(),
+            "case \"the most statements the quota admits\": expected the document to be longer \
+             than the statements it carries"
+        );
+        // The figure a refusal states counts a cost beyond that document, so it is never the
+        // quantity the quota is applied to.
+        assert_eq!(
+            policy.measured_size(),
+            policy.to_json().len() + POLICY_SIZE_STATEMENT_OVERHEAD_BYTES * fitting,
+            "case \"the most statements the quota admits\": expected the stated measure to count \
+             the document and a cost per statement"
+        );
+
+        // One statement more and the statements themselves pass the quota, which is the grant
+        // refused.
+        policy.add_statement(grant(&format!("stmt-{fitting:04}")));
+        assert!(
+            policy.exceeds_the_policy_quota() && policy.statements_size() > MAX_POLICY_SIZE_BYTES,
+            "case \"one statement past the quota\": expected {} statement bytes to be refused",
+            policy.statements_size()
         );
     }
 }

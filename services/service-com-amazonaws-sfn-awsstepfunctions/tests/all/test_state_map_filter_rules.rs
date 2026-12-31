@@ -29,7 +29,8 @@
 //!    and the diagnosis that failure carries wherever it is reported (an execution's
 //!    `Map` state reports the same ones);
 //! 5. a `Map` state's mocked result stands in for its ITERATIONS, one element each, so a
-//!    mocked result array of another size is refused 400 in the service's fixed sentence.
+//!    mocked result that is no array, and a mocked result array of another size, are each
+//!    refused 400 in the service's fixed sentence for it.
 //!
 //! The harness (`Emulator`, `error_code`) is the one `state_machine_lifecycle` builds;
 //! `tests/all/main.rs` is this binary's crate root, so it is reached through
@@ -731,65 +732,107 @@ async fn a_map_state_whose_items_cannot_be_derived_fails() {
 const MOCK_RESULTS_NOT_ONE_PER_ITERATION: &str =
     "Input array does not equal the mocked result array's size";
 
-/// A `Map` state's mocked result stands in for its ITERATIONS, one element each: an array
-/// of another size is refused, and one that fits is served.
+/// The fixed sentence a mocked result that is no array at all is refused with.
+const MOCK_RESULT_NOT_AN_ARRAY: &str = "Mocked result must be an array.";
+
+/// A `Map` state's mocked result stands in for its ITERATIONS, one element each: a result
+/// that is no array stands in for no iteration, an array of another size is refused, and
+/// one that fits is served.
 ///
-/// Rows span the iteration count the state's own input makes (two items, three, a batched
-/// state whose iterations are its batches) against mocked arrays below it, at it and past
-/// it.
+/// Rows span the iteration count the state's own input makes (two items, three, none, a
+/// batched state whose iterations are its batches) against mocked arrays below it, at it
+/// and past it, and the JSON types a mocked result that is no array can be (an object, a
+/// string, a number, a flag, `null`).
 #[tokio::test]
 async fn a_mocked_map_result_must_carry_one_result_per_iteration() {
-    // (case, the members the state declares, the input, the mocked result, whether it is
-    // refused)
-    let cases: [(&str, &str, &str, &str, bool); 7] = [
+    // (case, the members the state declares, the input, the mocked result, the sentence it
+    // is refused with — `None` where it is served)
+    let cases: [(&str, &str, &str, &str, Option<&str>); 12] = [
         (
             "two items, two results",
             r#""ItemsPath":"$.rows""#,
             r#"{"rows":[1,2]}"#,
             "[1,2]",
-            false,
+            None,
         ),
         (
             "two items, one result",
             r#""ItemsPath":"$.rows""#,
             r#"{"rows":[1,2]}"#,
             "[1]",
-            true,
+            Some(MOCK_RESULTS_NOT_ONE_PER_ITERATION),
         ),
         (
             "two items, three results",
             r#""ItemsPath":"$.rows""#,
             r#"{"rows":[1,2]}"#,
             "[1,2,3]",
-            true,
+            Some(MOCK_RESULTS_NOT_ONE_PER_ITERATION),
         ),
         (
             "three items, three results",
             r#""ItemsPath":"$.rows""#,
             r#"{"rows":[1,2,3]}"#,
             "[1,2,3]",
-            false,
+            None,
         ),
         (
             "no item, no result",
             r#""ItemsPath":"$.rows""#,
             r#"{"rows":[]}"#,
             "[]",
-            false,
+            None,
         ),
         (
             "three items in two batches, two results",
             r#""ItemsPath":"$.rows","ItemBatcher":{"MaxItemsPerBatch":2}"#,
             r#"{"rows":[1,2,3]}"#,
             "[1,2]",
-            false,
+            None,
         ),
         (
             "three items in two batches, three results",
             r#""ItemsPath":"$.rows","ItemBatcher":{"MaxItemsPerBatch":2}"#,
             r#"{"rows":[1,2,3]}"#,
             "[1,2,3]",
-            true,
+            Some(MOCK_RESULTS_NOT_ONE_PER_ITERATION),
+        ),
+        // A result that is no array at all: the outcome of no iteration, whichever JSON
+        // type it is and however many iterations the state's items make.
+        (
+            "an object for a result",
+            r#""ItemsPath":"$.rows""#,
+            r#"{"rows":[1,2]}"#,
+            r#"{"ok":true}"#,
+            Some(MOCK_RESULT_NOT_AN_ARRAY),
+        ),
+        (
+            "a string for a result",
+            r#""ItemsPath":"$.rows""#,
+            r#"{"rows":[1]}"#,
+            r#""one""#,
+            Some(MOCK_RESULT_NOT_AN_ARRAY),
+        ),
+        (
+            "a number for a result",
+            r#""ItemsPath":"$.rows""#,
+            r#"{"rows":[1]}"#,
+            "1",
+            Some(MOCK_RESULT_NOT_AN_ARRAY),
+        ),
+        (
+            "a flag for a result",
+            r#""ItemsPath":"$.rows""#,
+            r#"{"rows":[]}"#,
+            "true",
+            Some(MOCK_RESULT_NOT_AN_ARRAY),
+        ),
+        (
+            "null for a result",
+            r#""ItemsPath":"$.rows""#,
+            r#"{"rows":[1]}"#,
+            "null",
+            Some(MOCK_RESULT_NOT_AN_ARRAY),
         ),
     ];
 
@@ -804,7 +847,7 @@ async fn a_mocked_map_result_must_carry_one_result_per_iteration() {
             "mock": { "result": result },
         });
         let (status, answered) = emulator.call("TestState", &body).await;
-        if !refused {
+        let Some(sentence) = refused else {
             assert_eq!(
                 (status, answered.get("status").and_then(Value::as_str)),
                 (200, Some("SUCCEEDED")),
@@ -812,20 +855,15 @@ async fn a_mocked_map_result_must_carry_one_result_per_iteration() {
                  {answered:?}"
             );
             continue;
-        }
+        };
         assert_eq!(
             (
                 status,
                 error_code(&answered).as_str(),
                 answered.get("message").and_then(Value::as_str)
             ),
-            (
-                400,
-                "ValidationException",
-                Some(MOCK_RESULTS_NOT_ONE_PER_ITERATION)
-            ),
-            "case {case:?}: expected the refusal {MOCK_RESULTS_NOT_ONE_PER_ITERATION:?}, got \
-             {status} with {answered:?}"
+            (400, "ValidationException", Some(sentence)),
+            "case {case:?}: expected the refusal {sentence:?}, got {status} with {answered:?}"
         );
     }
 }

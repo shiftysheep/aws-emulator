@@ -19,6 +19,12 @@ pub use principal_identity::{
     PRINCIPAL_TYPE_IAM_PATTERN,
 };
 
+/// How a budget a request NAMES is resolved against the service that owns budgets: its own
+/// concern, in its own file.
+mod named_budget;
+
+pub use named_budget::{account_holds_budget, budget_not_found_message};
+
 /// What the stack behind a provisioned product is TAGGED with: its own concern, in its
 /// own file.
 mod launch_tags;
@@ -97,6 +103,15 @@ pub use product_search::*;
 mod page_size;
 
 pub use page_size::*;
+
+/// What a spent idempotency token answers a later request: its own concern, in its own file,
+/// shared by every create and every execute of this service.
+mod idempotency;
+
+pub use idempotency::{
+    rendered_list, rendered_map, rendered_pairs, request_fingerprint, TokenedCreate,
+    TokenedRequest, TOKEN_PARAMETER_MISMATCH,
+};
 
 use crate::ops::types::{
     BudgetDetail, ConstraintDetail, ConstraintSummary, PortfolioDetail, ProductViewDetail,
@@ -502,12 +517,31 @@ pub fn access_or_existence_message(identifier: &str) -> String {
     format!("{identifier} does not exist or access was denied")
 }
 
+/// The sentence every paginated read of this service refuses a `PageToken` it never issued
+/// with: the token the request carried is the only variable part.
+///
+/// Service Catalog words this as a VALIDATION failure of the token rather than as one of the
+/// parameter errors its reads model, and names the member by the one the NEXT page is asked
+/// for under — RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+/// `servicecatalog.scan-provisioned-products-unissued-page-token-rejected`) — so every read
+/// answers it through the channel that carries an error the model does not list
+/// ([`crate::scaffolded::Scaffolded::validation`], HTTP 400 `ValidationException`). Shared, so
+/// two reads cannot refuse the same token two ways.
+pub fn page_token_not_issued_message(page_token: &str) -> String {
+    format!("{page_token} is not a valid NextToken.")
+}
+
 /// The resource kind a launch path is, as its not-found names it.
 pub const KIND_LAUNCH_PATH: &str = "Launch path";
 
 /// The type prefix of a launch-path id, which AWS writes with the generation digit its
-/// path identifiers carry (`lpv2-…`, as `ListLaunchPaths` answers them).
-pub const LAUNCH_PATH_ID_PREFIX: &str = "lpv2";
+/// path identifiers carry (`lpv3-…`, as `ListLaunchPaths` answers them).
+///
+/// Recorded behavior: `LaunchPathSummary$Id` targets `Id`, whose 1..100 length and
+/// `^[a-zA-Z0-9_\-]*$` pattern admit any prefix (`smithy_query query="shape"
+/// shape="LaunchPathSummary"`), so the generation digit is what AWS itself issues rather
+/// than anything the model pins.
+pub const LAUNCH_PATH_ID_PREFIX: &str = "lpv3";
 
 /// One launch path of a product: the id minted for the product's association with a
 /// portfolio, and the portfolio that path leads through.
@@ -518,7 +552,7 @@ pub const LAUNCH_PATH_ID_PREFIX: &str = "lpv2";
 /// ARN a launch through the path reports all come from that portfolio.
 #[derive(Debug, Clone, Copy)]
 pub struct LaunchPathEntry<'a> {
-    /// The minted path id (`lpv2-…`) a request's `PathId` names.
+    /// The minted path id (`lpv3-…`) a request's `PathId` names.
     pub id: &'a str,
     /// The portfolio the path leads through, whose display name `PathName` names.
     pub portfolio: &'a Portfolio,
@@ -556,6 +590,18 @@ pub fn service_action_not_found_message(service_action_id: &str) -> String {
     format!("Service action {service_action_id} not found")
 }
 
+/// The sentence the DELETE of a self-service action refuses an id no stored action
+/// answers to with: the id the request carried is the only variable part, and the rest —
+/// "Action " and " not found." with its terminating period — is fixed text.
+///
+/// Worded on its own rather than shared with [`service_action_not_found_message`] for the
+/// reason [`KIND_PROVISIONED_PRODUCT_SHAPE`] is kept apart from
+/// [`KIND_PROVISIONED_PRODUCT`]: Service Catalog words a not-found per OPERATION, and
+/// sharing one template would make one operation report another's wording.
+pub fn action_not_found_message(service_action_id: &str) -> String {
+    format!("Action {service_action_id} not found.")
+}
+
 /// The sentence every operation that addresses a product by id refuses an id no stored
 /// product answers to with, worded the same way for the same reason.
 pub fn product_not_found_message(product_id: &str) -> String {
@@ -578,15 +624,18 @@ pub const KIND_RESOURCE: &str = "Resource";
 /// operation that resolves a launch, so one request cannot be refused two ways.
 pub const PATH_REQUIRED: &str = "Either Path Id or Path Name needs to be specified";
 
-/// The refusal for a request whose `PathId` or `PathName` identifies none of the launch
-/// paths it is read against — including every path of a product that resolves none.
+/// The refusal for a request whose member value identifies none of the resources that
+/// member is read against: a `PathId` or `PathName` that is none of the launch paths of
+/// the product — including every path of a product that resolves none — or an
+/// `OutputKeys` entry the provisioned product holds no output for.
 ///
-/// AWS words this error class by naming the member the request used and echoing the
-/// value it carried, which is the one variable part: the launch path is a parameter of
-/// the request, so a value that identifies no launch path is a wrong parameter rather
-/// than a resource the caller may wait for.
-pub fn invalid_path_message(member: &str, identifier: &str) -> String {
-    format!("Invalid {member}: {identifier}")
+/// AWS words this error class by naming the MEMBER the request carried the value in and
+/// echoing the value itself, which is the one variable part: the value is a parameter of
+/// the request, so one that identifies nothing is a wrong parameter rather than a
+/// resource the caller may wait for. Shared, so two operations cannot refuse the same
+/// value two different ways.
+pub fn invalid_member_message(member: &str, value: &str) -> String {
+    format!("Invalid {member}: {value}")
 }
 
 /// The only `AccessLevelFilter$Value` the model supports: "The user to which the access
@@ -865,6 +914,15 @@ pub struct ProvisioningArtifact {
     pub guidance: String,
     /// Creation instant, minted once at create time.
     pub created_time: SystemTime,
+    /// The instant this version stops being `CREATING` and becomes `AVAILABLE`.
+    ///
+    /// `CreateProvisioningArtifact` answers a `Status` of its own, and the model's
+    /// `Status` is `AVAILABLE | CREATING | FAILED` with `CREATING` documented as "creation
+    /// has started; the [resource] is not ready for use" — so the transition to the
+    /// terminal status is owed by the CLOCK, exactly as a constraint's is
+    /// ([`Constraint::available_at`]): it is stored as the instant it falls due, never
+    /// slept for, and every report derives the status from it rather than from who asked.
+    pub available_at: SystemTime,
     /// The artifact's `Info` template source, as the request gave it.
     pub info: BTreeMap<String, String>,
     /// The version this one was copied from, for an artifact `CopyProduct` created;
@@ -915,7 +973,50 @@ pub const ARTIFACT_METADATA_SOURCE_PROVISIONING_ARTIFACT_ID: &str =
 /// `DEPRECATED`, so a create leaves it at `DEFAULT`.
 pub const ARTIFACT_GUIDANCE_DEFAULT: &str = "DEFAULT";
 
+/// The `ProvisioningArtifactType` that bears the same name as `product_type`, or `None`
+/// when the two enums do not share that name.
+///
+/// `ProductType` is CLOUD_FORMATION_TEMPLATE | MARKETPLACE | TERRAFORM_OPEN_SOURCE |
+/// TERRAFORM_CLOUD | EXTERNAL and `ProvisioningArtifactType` is CLOUD_FORMATION_TEMPLATE
+/// | MARKETPLACE_AMI | MARKETPLACE_CAR | TERRAFORM_OPEN_SOURCE | TERRAFORM_CLOUD |
+/// EXTERNAL (`smithy_query query="shape" shape="ProductType,ProvisioningArtifactType"`),
+/// so every product type but MARKETPLACE names an artifact type too.
+///
+/// Shared by the two operations that mint a version the request gives no `Type` of its
+/// own — the create of a product and the create of a version for one — so neither can
+/// derive it the other's way.
+pub fn artifact_type_for_product_type(product_type: &str) -> Option<String> {
+    const SHARED: &[&str] = &[
+        "CLOUD_FORMATION_TEMPLATE",
+        "TERRAFORM_OPEN_SOURCE",
+        "TERRAFORM_CLOUD",
+        "EXTERNAL",
+    ];
+    SHARED
+        .contains(&product_type)
+        .then(|| product_type.to_string())
+}
+
+/// How long after the call that creates it a provisioning artifact stays `CREATING`.
+///
+/// A span this emulator CHOOSES (AWS documents none), the same one every other
+/// non-terminal resource of this service is owed ([`PROVISIONING_COMPLETES_AFTER`]): long
+/// enough that a caller acting straight after the create still sees the transient status,
+/// and never zero.
+pub const ARTIFACT_AVAILABLE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl ProvisioningArtifact {
+    /// This version's `Status` at `now`: the non-terminal one until the clock owes the
+    /// transition, the terminal one afterwards. The same reading [`Constraint::status`]
+    /// makes of a constraint, over the same modelled `Status` enum.
+    pub fn status(&self, now: SystemTime) -> &'static str {
+        if now < self.available_at {
+            STATUS_CREATING
+        } else {
+            STATUS_AVAILABLE
+        }
+    }
+
     /// This record as the modelled `ProvisioningArtifactDetail`.
     pub fn detail(&self) -> ProvisioningArtifactDetail {
         ProvisioningArtifactDetail {
@@ -1041,6 +1142,13 @@ impl ProductCopy {
     }
 }
 
+/// The `ProvisionedProductProperties` key that names WHO a provisioned product belongs to:
+/// "the `OWNER` key accepts user ARNs, IAM role ARNs, and STS assumed-role ARNs. The owner is
+/// the user that has permission to see, update, terminate, and execute service actions in the
+/// provisioned product" (`smithy_query query="shape" shape="PropertyKey"`: `OWNER` |
+/// `LAUNCH_ROLE`).
+pub const PROPERTY_KEY_OWNER: &str = "OWNER";
+
 /// A persisted provisioned product — the resourced instance of a product that
 /// `ProvisionProduct` mints and `DescribeProvisionedProduct` and
 /// `SearchProvisionedProducts` report.
@@ -1142,9 +1250,31 @@ pub struct ProvisionedProduct {
     ///
     /// `None` for a provisioned product no request of this emulator provisioned.
     pub provisioning_user: Option<ProvisioningUser>,
+    /// The properties `UpdateProvisionedProductProperties` has set on this provisioned
+    /// product, keyed by `PropertyKey` (`OWNER`, `LAUNCH_ROLE`) — the map that operation
+    /// "requests updates to" and reports back.
+    ///
+    /// Empty for a provisioned product nothing has set a property on, which is every one as
+    /// it is provisioned: a property is set by that request alone, and what it sets is read
+    /// back from here ([`ProvisionedProduct::owner_arn`]).
+    pub properties: BTreeMap<String, String>,
 }
 
 impl ProvisionedProduct {
+    /// WHO this provisioned product belongs to: the `OWNER` property once something has set
+    /// one — "the owner is the user that has permission to see, update, terminate, and
+    /// execute service actions in the provisioned product", and "the administrator can change
+    /// the owner of a provisioned product to another IAM or STS entity" — and otherwise the
+    /// user that provisioned it, which is who owns one nothing has transferred.
+    ///
+    /// `None` for a provisioned product carrying neither, which no request of this emulator
+    /// provisioned.
+    pub fn owner_arn(&self) -> Option<String> {
+        self.properties
+            .get(PROPERTY_KEY_OWNER)
+            .cloned()
+            .or_else(|| self.provisioning_user.as_ref().map(|user| user.arn.clone()))
+    }
     /// Whether this provisioned product has stopped existing at `now`: its
     /// termination was accepted AND the clock owes that termination's completion.
     ///
@@ -1287,14 +1417,6 @@ pub struct PlanExecution {
     /// The `IdempotencyToken` that request carried, so a repeat of it answers the same
     /// record rather than executing the plan a second time.
     pub idempotency_token: String,
-    /// The `RecordType` the request that executed the plan ANSWERED for that record, which
-    /// is the operation the plan asked for rather than the one the record keeps: a plan that
-    /// provisions the product it was created for is answered
-    /// [`RECORD_TYPE_PROVISION_PRODUCT`], while every READ of the record reports the change
-    /// it applies to the provisioned product (recorded AWS behaviour — see
-    /// `crate::ops::execute_provisioned_product_plan`). Held here so a REPEAT of that request
-    /// answers it again, once the provisioned product no longer says which of the two it was.
-    pub answered_record_type: String,
     /// The instant the plan was executed, which is the instant the plan record was last
     /// written.
     pub executed_at: SystemTime,
@@ -1406,6 +1528,26 @@ pub struct Record {
     pub product_id: String,
     pub provisioning_artifact_id: String,
     pub path_id: String,
+    /// The region the operation this record describes was performed in: where the
+    /// deployment it left standing lives, so a read of what the request PRODUCED reaches
+    /// CloudFormation in the region the request itself did.
+    pub region: String,
+    /// The DEPLOYMENT the operation this record describes left standing — the stack a
+    /// launch stood up or an import adopted, or the stack set a `STACKSET` launch rolled
+    /// the product out through.
+    ///
+    /// "Information about the product created as the result of a request" is what that
+    /// deployment holds, and a record OUTLIVES the provisioned product it is about
+    /// ("terminating a provisioned product does not delete any records associated with
+    /// the provisioned product"), so the handle is stored HERE as well as on the
+    /// provisioned product: a record still reports what its request produced once the
+    /// provisioned product is gone. It is written when the deployment becomes known — at
+    /// the import that adopted it, or once CloudFormation has answered the launch that
+    /// stood it up ([`ComAmazonawsServicecatalogAws242servicecatalogserviceState::remember_deployment`]).
+    ///
+    /// `None` for a record of a request that left none standing: a termination, a launch
+    /// of a product type that deploys nothing, and one nothing answered for.
+    pub deployment: Option<Deployment>,
     /// Creation instant, minted once when the request this record describes arrived.
     pub created_time: SystemTime,
     /// The instant the operation this record describes stops being in flight.
@@ -1692,23 +1834,19 @@ impl Record {
         PROVISIONING_RECORD_TYPES.contains(&self.record_type.as_str())
     }
 
-    /// Whether the operation this record describes LEFT THE DEPLOYMENT STANDING, so that
-    /// "information about the product created as the result of a request" is what that
-    /// deployment holds: the operation provisioned the product (a launch, or an IMPORT,
-    /// through which the provisioned product came into existence around a deployment that
-    /// was already standing) or it CHANGED what was provisioned, which leaves the
-    /// deployment it changed standing and its outputs the product's.
+    /// Whether this record REPORTS the deployment it carries at `now`, as "information
+    /// about the product created as the result of a request".
     ///
-    /// Read from this record's stored type, which is the operation it is the record OF
-    /// ([`Record::record_type`]). The record of a TERMINATION is the one that is not: it
-    /// tore the deployment down, so there is nothing left for it to report.
-    pub fn leaves_the_deployment_standing(&self) -> bool {
-        matches!(
-            self.record_type.as_str(),
-            RECORD_TYPE_PROVISION_PRODUCT
-                | RECORD_TYPE_IMPORT_PROVISIONED_PRODUCT
-                | RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT
-        )
+    /// What a request produced is what it did to the deployment it was performed on — a
+    /// launch stood one up, an import adopted one, a change left the one it changed
+    /// standing, a termination tore one down — so a record reports that deployment once
+    /// its request has been CARRIED OUT: while the request is in flight nothing has been
+    /// done yet, and one that did not happen produced nothing. The record of an EXECUTION
+    /// of a self-service action reports what it ran on the deployment beside the action
+    /// itself ([`service_action_record_outputs`]), so it reports it at every instant of
+    /// the execution's lifetime.
+    pub fn reports_its_deployment(&self, now: SystemTime) -> bool {
+        self.status(now) == RECORD_STATUS_SUCCEEDED || self.service_action.is_some()
     }
 
     /// "The time when the record was last updated": the instant it was created
@@ -1816,6 +1954,26 @@ impl ServiceAction {
             ),
         }
     }
+}
+
+/// One self-service action a delete has already REMOVED, remembered under the
+/// idempotency token that delete was performed with.
+///
+/// `DeleteServiceAction`'s `IdempotencyToken` is `@idempotencyToken` — "a unique
+/// identifier that you provide to ensure idempotency. If multiple requests from the same
+/// Amazon Web Services account use the same idempotency token, the same response is
+/// returned for each repeated request" — so what the first delete answered has to survive
+/// the action it removed: without this the repeat would read as a delete of a missing
+/// action.
+#[derive(Debug, Clone)]
+pub struct DeletedServiceAction {
+    /// The action that delete removed. A token replays only the delete of THAT action: a
+    /// token reused for another id addresses an action this one says nothing about.
+    pub action_id: String,
+    /// Where this delete falls in the order the deletes were performed in, which is what
+    /// the eviction in [`ComAmazonawsServicecatalogAws242servicecatalogserviceState::remember_service_action_delete`]
+    /// drops the oldest by.
+    pub sequence: u64,
 }
 
 /// A persisted TagOption.
@@ -2007,116 +2165,291 @@ pub struct ComAmazonawsServicecatalogAws242servicecatalogserviceState {
     /// Read it through [`Self::provisioned_product_plan`], which skips a plan whose
     /// provisioned product the clock has already removed.
     pub provisioned_product_plans: BTreeMap<String, ProvisionedProductPlan>,
-    /// `CreatePortfolio` idempotency: `IdempotencyToken` -> portfolio id, so a
-    /// repeated create replays the first one instead of minting a second portfolio.
+    /// `CreatePortfolio` idempotency: `IdempotencyToken` -> the portfolio the request that
+    /// spent it created, with a fingerprint of that request's parameters
+    /// ([`TokenedRequest`]), so a repeat of that very request replays the portfolio and the
+    /// same token spent on OTHER parameters is refused instead of minting a second one.
     ///
     /// PRIVATE, like the other token maps: every write goes through
     /// [`Self::remember_portfolio_token`], which prunes entries whose portfolio is gone,
     /// so the map holds at most one entry per live portfolio and a caller cycling fresh
     /// tokens cannot grow it past [`MAX_PORTFOLIOS`]. A handler reads it through
     /// [`Self::replayed_portfolio`].
-    portfolio_idempotency: HashMap<String, String>,
-    /// `CreateProduct` idempotency: `IdempotencyToken` -> product id. Kept apart from
-    /// the portfolio map because the token namespace is per operation: the same token
-    /// may legitimately create one portfolio and one product. Private and pruned on
-    /// every write, exactly as above, so it is bounded by [`MAX_PRODUCTS`].
-    product_idempotency: HashMap<String, String>,
-    /// `CreateServiceAction` idempotency: `IdempotencyToken` -> service-action id.
-    /// Private and pruned on every write, so it is bounded by [`MAX_SERVICE_ACTIONS`].
-    service_action_idempotency: HashMap<String, String>,
-    /// `CreateConstraint` idempotency: `IdempotencyToken` -> constraint id. Private and
-    /// pruned on every write, so it is bounded by [`MAX_CONSTRAINTS`].
-    constraint_idempotency: HashMap<String, String>,
-    /// `CopyProduct` idempotency: `IdempotencyToken` -> `CopyProductToken`, so a
-    /// repeated copy answers the token of the copy it already started instead of
-    /// starting a second one. Private and pruned on every write, so it is bounded by
-    /// [`MAX_PRODUCT_COPIES`].
-    product_copy_idempotency: HashMap<String, String>,
-    /// `ProvisionProduct` idempotency: `ProvisionToken` -> record id, so a repeated
-    /// provisioning request replays the record the first one minted instead of
-    /// provisioning a second product. Private and pruned on every write, exactly as
-    /// the maps above, so it is bounded by [`MAX_PROVISIONED_PRODUCTS`].
-    provision_idempotency: HashMap<String, String>,
-    /// `CreateProvisionedProductPlan` idempotency: `IdempotencyToken` -> plan id, so a
-    /// repeated create replays the plan the first one minted instead of planning a
-    /// second change. Private and pruned on every write, exactly as the maps above,
-    /// so it holds at most one entry per stored plan.
-    plan_idempotency: HashMap<String, String>,
-    /// `ExecuteProvisionedProductServiceAction` idempotency: `ExecuteToken` -> record id,
-    /// so a repeated execute request replays the record of the execution it already
-    /// started instead of running the self-service action a second time. Private and
-    /// pruned on every write, exactly as the maps above, so it holds at most one entry per
-    /// stored record
+    portfolio_idempotency: HashMap<String, TokenedRequest>,
+    /// `CreateProduct` idempotency: `IdempotencyToken` -> the product and the request's
+    /// fingerprint. Kept apart from the portfolio map because the token namespace is per
+    /// operation: the same token may legitimately create one portfolio and one product.
+    /// Private and pruned on every write, exactly as above, so it is bounded by
+    /// [`MAX_PRODUCTS`].
+    product_idempotency: HashMap<String, TokenedRequest>,
+    /// `CreateServiceAction` idempotency: `IdempotencyToken` -> the self-service action and
+    /// the request's fingerprint. Private and pruned on every write, so it is bounded by
+    /// [`MAX_SERVICE_ACTIONS`].
+    service_action_idempotency: HashMap<String, TokenedRequest>,
+    /// `DeleteServiceAction` idempotency: `IdempotencyToken` -> the action that delete
+    /// REMOVED, so a repeated delete under the same token answers the first one's empty
+    /// success instead of reporting the action it removed as missing.
+    ///
+    /// Kept apart from the create map above because the token namespace is per operation,
+    /// and keyed by token in a `BTreeMap` so the eviction
+    /// [`Self::remember_service_action_delete`] makes is deterministic. It cannot be pruned
+    /// against a live resource the way the create maps are — the action it names is gone —
+    /// so it is bounded there by [`MAX_SERVICE_ACTIONS`] instead: a caller cycling fresh
+    /// tokens cannot grow it. A handler reads it through
+    /// [`Self::replayed_service_action_delete`].
+    service_action_delete_idempotency: BTreeMap<String, DeletedServiceAction>,
+    /// `CreateProvisioningArtifact` idempotency: `IdempotencyToken` -> the version that
+    /// create minted and the request's fingerprint, so a repeat of that request replays
+    /// that version instead of minting a second one. Private and pruned on every write,
+    /// exactly as the maps above, so it holds at most one entry per stored version.
+    provisioning_artifact_idempotency: HashMap<String, TokenedRequest>,
+    /// `CreateConstraint` idempotency: `IdempotencyToken` -> the constraint and the
+    /// request's fingerprint. Private and pruned on every write, so it is bounded by
+    /// [`MAX_CONSTRAINTS`].
+    constraint_idempotency: HashMap<String, TokenedRequest>,
+    /// `CopyProduct` idempotency: `IdempotencyToken` -> the `CopyProductToken` of the copy
+    /// the request started, with that request's fingerprint, so a repeated copy answers the
+    /// token of the copy it already started instead of starting a second one. Private and
+    /// pruned on every write, so it is bounded by [`MAX_PRODUCT_COPIES`].
+    product_copy_idempotency: HashMap<String, TokenedRequest>,
+    /// `ProvisionProduct` idempotency: `ProvisionToken` -> the record the request opened,
+    /// with that request's fingerprint, so a repeated provisioning request replays the
+    /// record the first one minted instead of provisioning a second product. Private and
+    /// pruned on every write, exactly as the maps above, so it is bounded by
+    /// [`MAX_PROVISIONED_PRODUCTS`].
+    provision_idempotency: HashMap<String, TokenedRequest>,
+    /// `CreateProvisionedProductPlan` idempotency: `IdempotencyToken` -> the plan and the
+    /// request's fingerprint, so a repeated create replays the plan the first one minted
+    /// instead of planning a second change. Private and pruned on every write, exactly as
+    /// the maps above, so it holds at most one entry per stored plan.
+    plan_idempotency: HashMap<String, TokenedRequest>,
+    /// `ExecuteProvisionedProductServiceAction` idempotency: `ExecuteToken` -> the record of
+    /// the execution the request started, with that request's fingerprint, so a repeated
+    /// execute request replays that record instead of running the self-service action a
+    /// second time. Private and pruned on every write, exactly as the maps above, so it
+    /// holds at most one entry per stored record
     /// ([`Self::remember_service_action_execution_token`]).
-    service_action_execution_idempotency: HashMap<String, String>,
+    service_action_execution_idempotency: HashMap<String, TokenedRequest>,
+    /// `UpdateProvisionedProductProperties` idempotency: `IdempotencyToken` -> the record of
+    /// the property update the request opened, with that request's fingerprint, so a repeat
+    /// replays that record instead of setting the properties a second time. Private and
+    /// pruned on every write, exactly as the maps above, so it holds at most one entry per
+    /// stored record ([`Self::remember_provisioned_product_properties_token`]).
+    provisioned_product_properties_idempotency: HashMap<String, TokenedRequest>,
     /// Counter behind every `next_*_id`. Deterministic, so a fresh
     /// emulator mints the same id sequence every run.
     pub next_id_seed: u64,
 }
 
 impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
-    /// The portfolio a create carrying `token` already made, if that create's portfolio
-    /// is still stored. `None` for an unseen token, or one whose portfolio was deleted —
-    /// which is no longer a replay.
-    pub fn replayed_portfolio(&self, token: &str) -> Option<&Portfolio> {
-        self.portfolios.get(self.portfolio_idempotency.get(token)?)
+    /// What a `CreatePortfolio` carrying `token` and the parameters `fingerprint` renders
+    /// is: the portfolio that token already made when this is the same request again, the
+    /// mismatch when it is not, and a fresh create for an unseen token or one whose
+    /// portfolio was deleted ([`TokenedCreate`]).
+    pub fn replayed_portfolio(&self, token: &str, fingerprint: &str) -> TokenedCreate<&Portfolio> {
+        idempotency::tokened_create(&self.portfolio_idempotency, token, fingerprint, |id| {
+            self.portfolios.get(id)
+        })
     }
 
-    /// Remember a `CreatePortfolio` idempotency token so a repeat replays
-    /// `portfolio_id`.
+    /// Remember a `CreatePortfolio` idempotency token, and the parameters it was spent on,
+    /// so a repeat of that request replays `portfolio_id` and the same token spent on other
+    /// parameters is refused.
     ///
     /// Every entry whose portfolio is no longer stored is dropped first, so the map holds
     /// at most one entry per live portfolio: a caller cycling fresh tokens — including
     /// after a delete, or once the quota is reached — cannot grow it past
     /// [`MAX_PORTFOLIOS`].
-    pub fn remember_portfolio_token(&mut self, token: String, portfolio_id: String) {
+    pub fn remember_portfolio_token(
+        &mut self,
+        token: String,
+        portfolio_id: String,
+        fingerprint: String,
+    ) {
         let portfolios = &self.portfolios;
         self.portfolio_idempotency
-            .retain(|_, id| portfolios.contains_key(id));
-        self.portfolio_idempotency.insert(token, portfolio_id);
+            .retain(|_, spent| portfolios.contains_key(&spent.id));
+        self.portfolio_idempotency.insert(
+            token,
+            TokenedRequest {
+                id: portfolio_id,
+                fingerprint,
+            },
+        );
     }
 
     /// Drop every idempotency token pointing at `portfolio_id`, which a delete has just
     /// removed: a create repeating one of them creates a new portfolio.
     pub fn forget_portfolio_tokens(&mut self, portfolio_id: &str) {
         self.portfolio_idempotency
-            .retain(|_, id| id != portfolio_id);
+            .retain(|_, spent| spent.id != portfolio_id);
     }
 
-    /// The product a create carrying `token` already made, if it is still stored.
-    pub fn replayed_product(&self, token: &str) -> Option<&Product> {
-        self.products.get(self.product_idempotency.get(token)?)
+    /// What a `CreateProduct` carrying `token` and the parameters `fingerprint` renders is,
+    /// decided exactly as [`Self::replayed_portfolio`] decides it.
+    pub fn replayed_product(&self, token: &str, fingerprint: &str) -> TokenedCreate<&Product> {
+        idempotency::tokened_create(&self.product_idempotency, token, fingerprint, |id| {
+            self.products.get(id)
+        })
     }
 
-    /// Remember a `CreateProduct` idempotency token so a repeat replays `product_id`,
+    /// What a `CreateProvisioningArtifact` carrying `token` and the parameters
+    /// `fingerprint` renders is, decided exactly as [`Self::replayed_portfolio`] decides
+    /// it.
+    ///
+    /// A version lives ON a product and its id is unique across every product's versions
+    /// ([`Self::next_provisioning_artifact_id`]), so the remembered id resolves through the
+    /// product that carries it: a token whose version — or whose product — has since been
+    /// deleted is a fresh request again.
+    pub fn replayed_provisioning_artifact(
+        &self,
+        token: &str,
+        fingerprint: &str,
+    ) -> TokenedCreate<&ProvisioningArtifact> {
+        idempotency::tokened_create(
+            &self.provisioning_artifact_idempotency,
+            token,
+            fingerprint,
+            |id| {
+                self.products
+                    .values()
+                    .find_map(|product| product.provisioning_artifacts.get(id))
+            },
+        )
+    }
+
+    /// Remember a `CreateProvisioningArtifact` idempotency token and the parameters it was
+    /// spent on, bounded exactly as [`Self::remember_portfolio_token`] is: every entry
+    /// whose version is no longer stored is dropped first, so the map holds at most one
+    /// entry per live version.
+    pub fn remember_provisioning_artifact_token(
+        &mut self,
+        token: String,
+        provisioning_artifact_id: String,
+        fingerprint: String,
+    ) {
+        let products = &self.products;
+        self.provisioning_artifact_idempotency.retain(|_, spent| {
+            products
+                .values()
+                .any(|product| product.provisioning_artifacts.contains_key(&spent.id))
+        });
+        self.provisioning_artifact_idempotency.insert(
+            token,
+            TokenedRequest {
+                id: provisioning_artifact_id,
+                fingerprint,
+            },
+        );
+    }
+
+    /// Remember a `CreateProduct` idempotency token and the parameters it was spent on,
     /// bounded exactly as [`Self::remember_portfolio_token`] is.
-    pub fn remember_product_token(&mut self, token: String, product_id: String) {
+    pub fn remember_product_token(
+        &mut self,
+        token: String,
+        product_id: String,
+        fingerprint: String,
+    ) {
         let products = &self.products;
         self.product_idempotency
-            .retain(|_, id| products.contains_key(id));
-        self.product_idempotency.insert(token, product_id);
+            .retain(|_, spent| products.contains_key(&spent.id));
+        self.product_idempotency.insert(
+            token,
+            TokenedRequest {
+                id: product_id,
+                fingerprint,
+            },
+        );
     }
 
-    /// The self-service action a create carrying `token` already made, if it is still
-    /// stored.
-    pub fn replayed_service_action(&self, token: &str) -> Option<&ServiceAction> {
-        self.service_actions
-            .get(self.service_action_idempotency.get(token)?)
+    /// What a `CreateServiceAction` carrying `token` and the parameters `fingerprint`
+    /// renders is, decided exactly as [`Self::replayed_portfolio`] decides it.
+    pub fn replayed_service_action(
+        &self,
+        token: &str,
+        fingerprint: &str,
+    ) -> TokenedCreate<&ServiceAction> {
+        idempotency::tokened_create(&self.service_action_idempotency, token, fingerprint, |id| {
+            self.service_actions.get(id)
+        })
     }
 
-    /// Remember a `CreateServiceAction` idempotency token, bounded the same way.
-    pub fn remember_service_action_token(&mut self, token: String, action_id: String) {
+    /// Remember a `CreateServiceAction` idempotency token and its parameters, bounded the
+    /// same way.
+    pub fn remember_service_action_token(
+        &mut self,
+        token: String,
+        action_id: String,
+        fingerprint: String,
+    ) {
         let actions = &self.service_actions;
         self.service_action_idempotency
-            .retain(|_, id| actions.contains_key(id));
-        self.service_action_idempotency.insert(token, action_id);
+            .retain(|_, spent| actions.contains_key(&spent.id));
+        self.service_action_idempotency.insert(
+            token,
+            TokenedRequest {
+                id: action_id,
+                fingerprint,
+            },
+        );
     }
 
     /// Drop every idempotency token pointing at `action_id`, which a delete has just
     /// removed.
     pub fn forget_service_action_tokens(&mut self, action_id: &str) {
         self.service_action_idempotency
-            .retain(|_, id| id != action_id);
+            .retain(|_, spent| spent.id != action_id);
+    }
+
+    /// Whether `token` was the idempotency token of a delete that already removed
+    /// `action_id` — which makes a repeat of that delete a REPLAY of it rather than a
+    /// delete of an action that is not there.
+    pub fn replayed_service_action_delete(&self, token: &str, action_id: &str) -> bool {
+        self.service_action_delete_idempotency
+            .get(token)
+            .is_some_and(|deleted| deleted.action_id == action_id)
+    }
+
+    /// Remember that the delete carrying `token` removed `action_id`, so the same token
+    /// replays that delete's answer.
+    ///
+    /// The deleted action is gone, so this map cannot be pruned against the live set the
+    /// create-token maps are pruned against ([`Self::remember_service_action_token`]):
+    /// instead it is held at [`MAX_SERVICE_ACTIONS`] entries, the delete performed longest
+    /// ago making room for the newest, so a caller cycling fresh tokens cannot grow the
+    /// store without bound.
+    pub fn remember_service_action_delete(&mut self, token: String, action_id: String) {
+        while self.service_action_delete_idempotency.len() >= MAX_SERVICE_ACTIONS {
+            let oldest = self
+                .service_action_delete_idempotency
+                .iter()
+                .min_by(|left, right| {
+                    left.1
+                        .sequence
+                        .cmp(&right.1.sequence)
+                        .then_with(|| left.0.cmp(right.0))
+                })
+                .map(|(token, _)| token.clone());
+            match oldest {
+                Some(token) => self.service_action_delete_idempotency.remove(&token),
+                None => break,
+            };
+        }
+        let sequence = self
+            .service_action_delete_idempotency
+            .values()
+            .map(|deleted| deleted.sequence)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.service_action_delete_idempotency.insert(
+            token,
+            DeletedServiceAction {
+                action_id,
+                sequence,
+            },
+        );
     }
 
     /// Whether any product version still carries `service_action_id` \u2014 what makes a
@@ -2136,41 +2469,72 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         })
     }
 
-    /// The constraint a create carrying `token` already made, if it is still stored.
-    pub fn replayed_constraint(&self, token: &str) -> Option<&Constraint> {
-        self.constraints.get(self.constraint_idempotency.get(token)?)
+    /// What a `CreateConstraint` carrying `token` and the parameters `fingerprint` renders
+    /// is, decided exactly as [`Self::replayed_portfolio`] decides it.
+    pub fn replayed_constraint(
+        &self,
+        token: &str,
+        fingerprint: &str,
+    ) -> TokenedCreate<&Constraint> {
+        idempotency::tokened_create(&self.constraint_idempotency, token, fingerprint, |id| {
+            self.constraints.get(id)
+        })
     }
 
-    /// Remember a `CreateConstraint` idempotency token, bounded the same way.
-    pub fn remember_constraint_token(&mut self, token: String, constraint_id: String) {
+    /// Remember a `CreateConstraint` idempotency token and its parameters, bounded the same
+    /// way.
+    pub fn remember_constraint_token(
+        &mut self,
+        token: String,
+        constraint_id: String,
+        fingerprint: String,
+    ) {
         let constraints = &self.constraints;
         self.constraint_idempotency
-            .retain(|_, id| constraints.contains_key(id));
-        self.constraint_idempotency.insert(token, constraint_id);
+            .retain(|_, spent| constraints.contains_key(&spent.id));
+        self.constraint_idempotency.insert(
+            token,
+            TokenedRequest {
+                id: constraint_id,
+                fingerprint,
+            },
+        );
     }
 
     /// Drop every idempotency token pointing at `constraint_id`, which a delete has just
     /// removed.
     pub fn forget_constraint_tokens(&mut self, constraint_id: &str) {
         self.constraint_idempotency
-            .retain(|_, id| id != constraint_id);
+            .retain(|_, spent| spent.id != constraint_id);
     }
 
-    /// The copy a `CopyProduct` carrying `token` already started, if its record is
-    /// still stored. `None` for an unseen token, or one whose record has since been
-    /// evicted — which is no longer a replay.
-    pub fn replayed_product_copy(&self, token: &str) -> Option<&ProductCopy> {
-        self.product_copies
-            .get(self.product_copy_idempotency.get(token)?)
+    /// What a `CopyProduct` carrying `token` and the parameters `fingerprint` renders is:
+    /// the copy that token already started when this is the same request again, the mismatch
+    /// when it is not, and a fresh copy for an unseen token or one whose record has since
+    /// been evicted ([`TokenedCreate`]).
+    pub fn replayed_product_copy(
+        &self,
+        token: &str,
+        fingerprint: &str,
+    ) -> TokenedCreate<&ProductCopy> {
+        idempotency::tokened_create(&self.product_copy_idempotency, token, fingerprint, |id| {
+            self.product_copies.get(id)
+        })
     }
 
-    /// Store `copy` and remember the `IdempotencyToken` that started it, so a repeat
-    /// of that request answers the same `CopyProductToken`.
+    /// Store `copy` and remember the `IdempotencyToken` that started it, and the parameters
+    /// that request carried, so a repeat of that request answers the same
+    /// `CopyProductToken`.
     ///
     /// Keeps the map at [`MAX_PRODUCT_COPIES`] by dropping the copy that started
     /// longest ago, then drops every idempotency entry whose copy is no longer stored
     /// — so neither map grows without bound however many copies a caller makes.
-    pub fn remember_product_copy(&mut self, idempotency_token: String, copy: ProductCopy) {
+    pub fn remember_product_copy(
+        &mut self,
+        idempotency_token: String,
+        copy: ProductCopy,
+        fingerprint: String,
+    ) {
         while self.product_copies.len() >= MAX_PRODUCT_COPIES {
             let oldest = self
                 .product_copies
@@ -2188,39 +2552,110 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
                 None => break,
             }
         }
-        self.product_copy_idempotency
-            .insert(idempotency_token, copy.token.clone());
+        self.product_copy_idempotency.insert(
+            idempotency_token,
+            TokenedRequest {
+                id: copy.token.clone(),
+                fingerprint,
+            },
+        );
         self.product_copies.insert(copy.token.clone(), copy);
         let copies = &self.product_copies;
         self.product_copy_idempotency
-            .retain(|_, token| copies.contains_key(token));
+            .retain(|_, spent| copies.contains_key(&spent.id));
     }
 
-    /// The record a provisioning request carrying `token` already made, if that
-    /// record's provisioned product still resolves at `now`. `None` for an unseen
-    /// token, or one whose provisioned product has been terminated — which is no
-    /// longer a replay, exactly as a create token whose resource was deleted is not
-    /// ([`Self::replayed_portfolio`]): the token can no longer answer with a
-    /// provisioned product that exists.
-    pub fn replayed_provision_record(&self, token: &str, now: SystemTime) -> Option<&Record> {
-        let record = self.records.get(self.provision_idempotency.get(token)?)?;
-        self.provisioned_product(&record.provisioned_product_id, now)
-            .map(|_| record)
+    /// What a provisioning request carrying `token` and the parameters `fingerprint` renders
+    /// is: the record that token already opened when this is the same request again — if its
+    /// provisioned product still resolves at `now` — the mismatch when the parameters
+    /// differ, and a fresh provisioning for an unseen token or one whose provisioned product
+    /// has been terminated, which is no longer a replay, exactly as a create token whose
+    /// resource was deleted is not ([`Self::replayed_portfolio`]).
+    pub fn replayed_provision_record(
+        &self,
+        token: &str,
+        fingerprint: &str,
+        now: SystemTime,
+    ) -> TokenedCreate<&Record> {
+        idempotency::tokened_create(&self.provision_idempotency, token, fingerprint, |id| {
+            let record = self.records.get(id)?;
+            self.provisioned_product(&record.provisioned_product_id, now)
+                .map(|_| record)
+        })
     }
 
-    /// Remember a `ProvisionToken` so a repeat replays `record_id`, bounded exactly
-    /// as [`Self::remember_portfolio_token`] is: every entry whose record names a
-    /// provisioned product the store no longer holds is dropped first, so the map
-    /// holds at most one entry per stored provisioned product.
-    pub fn remember_provision_token(&mut self, token: String, record_id: String) {
+    /// What an `UpdateProvisionedProductProperties` request carrying `token` and the
+    /// parameters `fingerprint` renders is, decided exactly as
+    /// [`Self::replayed_provision_record`] decides it: the record of the property update that
+    /// token already opened, the mismatch, or a fresh request.
+    pub fn replayed_provisioned_product_properties(
+        &self,
+        token: &str,
+        fingerprint: &str,
+        now: SystemTime,
+    ) -> TokenedCreate<&Record> {
+        idempotency::tokened_create(
+            &self.provisioned_product_properties_idempotency,
+            token,
+            fingerprint,
+            |id| {
+                let record = self.records.get(id)?;
+                self.provisioned_product(&record.provisioned_product_id, now)
+                    .map(|_| record)
+            },
+        )
+    }
+
+    /// Remember an `UpdateProvisionedProductProperties` idempotency token and the parameters
+    /// it was spent on so a repeat replays `record_id`, bounded exactly as
+    /// [`Self::remember_provision_token`] is.
+    pub fn remember_provisioned_product_properties_token(
+        &mut self,
+        token: String,
+        record_id: String,
+        fingerprint: String,
+    ) {
         let records = &self.records;
         let provisioned = &self.provisioned_products;
-        self.provision_idempotency.retain(|_, id| {
+        self.provisioned_product_properties_idempotency
+            .retain(|_, spent| {
+                records
+                    .get(&spent.id)
+                    .is_some_and(|record| provisioned.contains_key(&record.provisioned_product_id))
+            });
+        self.provisioned_product_properties_idempotency.insert(
+            token,
+            TokenedRequest {
+                id: record_id,
+                fingerprint,
+            },
+        );
+    }
+
+    /// Remember a `ProvisionToken` and the parameters it was spent on so a repeat replays
+    /// `record_id`, bounded exactly as [`Self::remember_portfolio_token`] is: every entry
+    /// whose record names a provisioned product the store no longer holds is dropped first,
+    /// so the map holds at most one entry per stored provisioned product.
+    pub fn remember_provision_token(
+        &mut self,
+        token: String,
+        record_id: String,
+        fingerprint: String,
+    ) {
+        let records = &self.records;
+        let provisioned = &self.provisioned_products;
+        self.provision_idempotency.retain(|_, spent| {
             records
-                .get(id)
+                .get(&spent.id)
                 .is_some_and(|record| provisioned.contains_key(&record.provisioned_product_id))
         });
-        self.provision_idempotency.insert(token, record_id);
+        self.provision_idempotency.insert(
+            token,
+            TokenedRequest {
+                id: record_id,
+                fingerprint,
+            },
+        );
     }
 
     /// The launch paths `product_id` can be launched through BY `caller`.
@@ -2348,7 +2783,8 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         self.provisioned_product_plans
             .retain(|_, plan| provisioned.contains_key(&plan.provisioned_product_id));
         let plans = &self.provisioned_product_plans;
-        self.plan_idempotency.retain(|_, id| plans.contains_key(id));
+        self.plan_idempotency
+            .retain(|_, spent| plans.contains_key(&spent.id));
     }
 
     /// The plan `plan_id` addresses, or `None` when this account holds none by that id
@@ -2378,25 +2814,67 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
             .filter(|plan| self.provisioned_product(&plan.provisioned_product_id, now).is_some())
     }
 
-    /// The plan a create carrying `token` already made, if that plan is still stored.
-    /// `None` for an unseen token, or one whose plan is gone — which is no longer a
-    /// replay.
+    /// What a `CreateProvisionedProductPlan` carrying `token` and the parameters
+    /// `fingerprint` renders is: the plan that token already made when this is the same
+    /// request again, the mismatch when it is not, and a fresh create for an unseen token or
+    /// one whose plan is gone ([`TokenedCreate`]).
     pub fn replayed_provisioned_product_plan(
         &self,
         token: &str,
+        fingerprint: &str,
         now: SystemTime,
-    ) -> Option<&ProvisionedProductPlan> {
-        self.provisioned_product_plan(self.plan_idempotency.get(token)?, now)
+    ) -> TokenedCreate<&ProvisionedProductPlan> {
+        idempotency::tokened_create(&self.plan_idempotency, token, fingerprint, |id| {
+            self.provisioned_product_plan(id, now)
+        })
     }
 
-    /// Remember a `CreateProvisionedProductPlan` idempotency token so a repeat replays
-    /// `plan_id`, bounded exactly as [`Self::remember_portfolio_token`] is: every entry
-    /// whose plan is no longer stored is dropped first, so the map holds at most one
-    /// entry per stored plan.
-    pub fn remember_provisioned_product_plan_token(&mut self, token: String, plan_id: String) {
+    /// Remember a `CreateProvisionedProductPlan` idempotency token and the parameters it was
+    /// spent on so a repeat replays `plan_id`, bounded exactly as
+    /// [`Self::remember_portfolio_token`] is: every entry whose plan is no longer stored is
+    /// dropped first, so the map holds at most one entry per stored plan.
+    pub fn remember_provisioned_product_plan_token(
+        &mut self,
+        token: String,
+        plan_id: String,
+        fingerprint: String,
+    ) {
         let plans = &self.provisioned_product_plans;
-        self.plan_idempotency.retain(|_, id| plans.contains_key(id));
-        self.plan_idempotency.insert(token, plan_id);
+        self.plan_idempotency
+            .retain(|_, spent| plans.contains_key(&spent.id));
+        self.plan_idempotency.insert(
+            token,
+            TokenedRequest {
+                id: plan_id,
+                fingerprint,
+            },
+        );
+    }
+
+    /// Whether `token` has already executed a plan OTHER than `plan_id` — a token spent on an
+    /// execution request naming a different plan, which is a request with other parameters.
+    ///
+    /// An execution's token is kept on the plan it executed
+    /// ([`PlanExecution::idempotency_token`]), so the question is answered by walking the
+    /// stored plans, which the store bounds ([`MAX_PROVISIONED_PRODUCTS`]: a provisioned
+    /// product carries at most one plan). A plan whose provisioned product the clock has
+    /// removed is no longer stored, so a token spent on it no longer stands for anything,
+    /// exactly as a create token whose resource was deleted does not.
+    pub fn plan_executed_under_token(
+        &self,
+        token: &str,
+        plan_id: &str,
+        now: SystemTime,
+    ) -> bool {
+        self.provisioned_product_plans
+            .values()
+            .filter(|plan| plan.id != plan_id)
+            .filter(|plan| self.provisioned_product(&plan.provisioned_product_id, now).is_some())
+            .any(|plan| {
+                plan.execution
+                    .as_ref()
+                    .is_some_and(|execution| execution.idempotency_token == token)
+            })
     }
 
     /// The provisioned product that exists only because `plan` does: one the plan itself
@@ -2439,7 +2917,8 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         // plan it made is gone, so the same token asks for a new plan the way an unseen
         // one does.
         let plans = &self.provisioned_product_plans;
-        self.plan_idempotency.retain(|_, id| plans.contains_key(id));
+        self.plan_idempotency
+            .retain(|_, spent| plans.contains_key(&spent.id));
     }
 
     /// `plan` as the modelled `ProvisionedProductPlanDetails`, EXCEPT the two members
@@ -2585,6 +3064,35 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
             }
         }
         self.records.insert(record.id.clone(), record);
+    }
+
+    /// Record that the operation `record_id` left `deployment` standing for
+    /// `provisioned_product_id`: the deployment CloudFormation has just answered for.
+    ///
+    /// The handle is kept in BOTH places that report what the request produced: on the
+    /// provisioned product, which every later read of it and its teardown go through, and
+    /// on the RECORD of the request, which outlives the provisioned product and still
+    /// reports what that request produced once a termination has removed it
+    /// ([`Record::deployment`]). A provisioned product is one stack or one stack set,
+    /// never both, so which of the two it is comes from the deployment itself. Nothing is
+    /// written for a provisioned product or a record the store no longer holds.
+    pub fn remember_deployment(
+        &mut self,
+        provisioned_product_id: &str,
+        record_id: &str,
+        deployment: Deployment,
+    ) {
+        if let Some(provisioned) = self.provisioned_products.get_mut(provisioned_product_id) {
+            match &deployment {
+                Deployment::Stack(stack) => provisioned.stack_id = Some(stack.clone()),
+                Deployment::StackSet(stack_set) => {
+                    provisioned.stack_set_id = Some(stack_set.clone())
+                }
+            }
+        }
+        if let Some(record) = self.records.get_mut(record_id) {
+            record.deployment = Some(deployment);
+        }
     }
 
     /// Record that the operation `record_id` describes did NOT happen, with the failure the
@@ -2790,14 +3298,14 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
                         .get(&provisioned.provisioning_artifact_id)
                 })
                 .and_then(|artifact| artifact.name.clone()),
-            // The ARN of the user that provisioned the product, and of the session it
-            // used: the pair resolved against the account's identity records when the
-            // provisioning request was served ([`ProvisioningUser`]), so a read reports the
-            // principal that really asked for the launch rather than a fabricated one.
-            user_arn: provisioned
-                .provisioning_user
-                .as_ref()
-                .map(|user| user.arn.clone()),
+            // The ARN of the user that OWNS the provisioned product, and of the session
+            // the request that provisioned it used: the pair resolved against the account's
+            // identity records when the provisioning request was served
+            // ([`ProvisioningUser`]), with the owner read through
+            // [`ProvisionedProduct::owner_arn`] so a provisioned product whose ownership was
+            // transferred reports the entity it was transferred to rather than a fabricated
+            // one.
+            user_arn: provisioned.owner_arn(),
             user_arn_session: provisioned
                 .provisioning_user
                 .as_ref()
@@ -3078,7 +3586,7 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         }
     }
 
-    /// Mint an unused launch-path id (`lpv2-…`), the id a product's association with one
+    /// Mint an unused launch-path id (`lpv3-…`), the id a product's association with one
     /// portfolio — the launch path through it — is addressed by.
     ///
     /// A path id carries the launch-path type prefix, which AWS spells with the generation
@@ -3227,6 +3735,8 @@ mod tests {
             product_id: "prod-000000000000f".to_string(),
             provisioning_artifact_id: "pa-000000000000f".to_string(),
             path_id: "lp-000000000000f".to_string(),
+            region: "us-east-1".to_string(),
+            deployment: None,
             created_time,
             completed_at: created_time + PROVISIONING_COMPLETES_AFTER,
             tags: BTreeMap::new(),

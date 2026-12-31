@@ -87,15 +87,36 @@ pub(crate) async fn lambda(
     body: &[u8],
     headers: &[(&str, &str)],
 ) -> Answer {
+    lambda_in(router, REGION, method, uri, body, headers).await
+}
+
+/// [`lambda`], addressed at and signed for `region`'s own endpoint rather than the Region the
+/// rest of this target's suites work in.
+///
+/// AWS Lambda is Regional — a function lives in one Region and is served at that Region's
+/// endpoint — so the Region a request names decides which Region's functions it reaches. The
+/// Region travels for the suites whose stacks are deployed outside the default one, the same way
+/// the target's DynamoDB and Amazon S3 callers take theirs
+/// ([`crate::dynamodb_table_resources::dynamodb_in`],
+/// [`crate::stack_resource_provisioning::s3_in`]), so there is still ONE spelling of a Lambda
+/// request here.
+pub(crate) async fn lambda_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    method: &str,
+    uri: &str,
+    body: &[u8],
+    headers: &[(&str, &str)],
+) -> Answer {
     let mut builder = http::Request::builder()
         .method(method)
         .uri(uri)
-        .header("host", format!("lambda.{REGION}.amazonaws.com"))
+        .header("host", format!("lambda.{region}.amazonaws.com"))
         .header("content-type", "application/json")
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/lambda/aws4_request, \
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/lambda/aws4_request, \
                  SignedHeaders=host, Signature=0123456789abcdef"
             ),
         );

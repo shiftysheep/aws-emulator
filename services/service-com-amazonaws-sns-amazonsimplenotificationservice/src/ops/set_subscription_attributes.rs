@@ -347,7 +347,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SetSubscriptionAt
                 would_hold.remove(&input.attribute_name);
             }
         }
-        if let Some(message) = state::filter_policy_pair_refusal(&would_hold) {
+        if let Some(message) = state::filter_policy_pair_refusal(
+            &would_hold,
+            state::AttributeMember::Named,
+        ) {
             return Err(invalid_parameter(message));
         }
         // And an attribute the subscription's PROTOCOL requires has to still be there

@@ -172,11 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which refusal an unresolvable ARN earns is decided from the store BEFORE the
         // record is taken for writing, so the decision is one read rather than a second
         // borrow inside the refusal. The decision itself is the crate's ONE unresolved-ARN
-        // rule ([`crate::state::unresolved_refusal`]); all this handler adds is the variant
+        // rule for the ARNs of this service's identities
+        // ([`crate::state::unresolved_user_refusal`]); all this handler adds is the variant
         // of its OWN error enum for each class.
-        let unresolved = crate::state::unresolved_refusal(
+        let unresolved = crate::state::unresolved_user_refusal(
             state.unresolved_arn(&input.app_instance_user_arn),
-            crate::state::AddressedResource::AppInstanceUser,
             &input.app_instance_user_arn,
         );
         let Some(record) = state.user_mut(&input.app_instance_user_arn) else {

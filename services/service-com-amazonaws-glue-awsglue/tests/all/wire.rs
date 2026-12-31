@@ -314,21 +314,11 @@ pub fn error_message(body: &Value) -> String {
         .to_string()
 }
 
-/// The refusal BODY the business-metadata catalog behind this API's front end writes for
-/// `sentence`: the JSON document `{"Message":"<sentence>"}`, which is what the modelled
-/// `Message` of most of that surface's operations carries ([`catalog_refusal_message`] holds
-/// that per-operation reading, [`error_message`] reads that member) for every refusal of a
-/// glossary, a glossary term, a metadata form type, an asset or an asset type.
-///
-/// One copy, shared: every suite that reads one of those refusals expects the same form.
-pub fn catalog_refusal_document(sentence: &str) -> String {
-    serde_json::json!({ "Message": sentence }).to_string()
-}
-
-/// What the front end carries out in the lowercase `message` member for a refusal of that
-/// catalog ([`constraint_message`] reads that member): the SENTENCE that refusal states, and
-/// the catalog's document stating nothing, `{}`, for a refusal whose class is the whole
-/// statement and which states no sentence at all.
+/// What the front end serving the business-metadata catalog carries out in the lowercase
+/// `message` member for a refusal of that catalog ([`constraint_message`] reads that member):
+/// the SENTENCE the refusal states, which is also what its modelled `Message` carries
+/// ([`error_message`] reads that member) — and the document stating nothing, `{}`, for a
+/// refusal whose class is the whole statement and which states no sentence at all.
 ///
 /// One copy, shared: every suite that reads what a client is told about one of those refusals
 /// expects the same form.
@@ -336,36 +326,6 @@ pub fn carried_catalog_answer(sentence: Option<&str>) -> String {
     match sentence {
         Some(sentence) => sentence.to_string(),
         None => serde_json::json!({}).to_string(),
-    }
-}
-
-/// The operations of the business-metadata surface whose refusal carries its SENTENCE in the
-/// modelled `Message` with nothing wrapping it, where every other operation of that surface
-/// carries the catalog's own refusal document around it ([`catalog_refusal_document`]).
-///
-/// RECORDED, per operation: which front end answers for an operation is a property of the
-/// operation and cannot be read off the model, every operation of this surface declaring the
-/// same error shapes. The recordings behind it are `UpdateGlossary`'s and
-/// `UpdateGlossaryTerm`'s refusal of an identifier that resolves to nothing and
-/// `DisassociateGlossaryTerms`' refusal of an asset that does not exist, each of which carries
-/// `$.Message` as the sentence alone.
-pub const CATALOG_SENTENCE_OPERATIONS: [&str; 3] = [
-    "DisassociateGlossaryTerms",
-    "UpdateGlossary",
-    "UpdateGlossaryTerm",
-];
-
-/// The whole value the modelled `Message` of a refusal of `operation` about an ENTITY carries:
-/// the sentence alone for [`CATALOG_SENTENCE_OPERATIONS`], and the catalog's own refusal
-/// document around it for every other operation of that surface.
-///
-/// One copy, shared: every suite that reads one of those refusals expects the same form for the
-/// same operation.
-pub fn catalog_refusal_message(operation: &str, sentence: &str) -> String {
-    if CATALOG_SENTENCE_OPERATIONS.contains(&operation) {
-        sentence.to_string()
-    } else {
-        catalog_refusal_document(sentence)
     }
 }
 
@@ -381,6 +341,22 @@ pub fn constraint_message(body: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("<no message>")
         .to_string()
+}
+
+/// The message an SDK reports for the refusal `body`: the lowercase `message` member first and
+/// the modelled `Message` after it, which is the order botocore reads them in (`Error.Message`
+/// is `body.get("message", body.get("Message", ""))`), and the empty string where a JSON error
+/// body carries neither.
+///
+/// One copy, shared: every suite that asserts the one text a client ends up with reads the two
+/// members in that one order.
+pub fn as_an_sdk_reports_it(body: &Value) -> String {
+    for member in ["message", "Message"] {
+        if let Some(text) = body.get(member).and_then(Value::as_str) {
+            return text.to_string();
+        }
+    }
+    String::new()
 }
 
 /// The `Id` a READ of the business-catalog asset type defined under `name` reports: the
@@ -538,6 +514,23 @@ pub fn table_names(page: &Value) -> Vec<String> {
                 .to_string()
         })
         .collect()
+}
+
+/// The provider a connection type's OAuth2 configuration names, read off the descriptor of the
+/// client application the CALLER registered with it
+/// (`AuthenticationConfiguration$OAuth2Properties$UserManagedClientApplicationClientId`, whose
+/// account is "Enter the clientId of your &lt;provider&gt; connected app.").
+///
+/// One copy, shared: the catalog states a connector's provider ONCE, so every suite that reads
+/// which provider a member names reads it the same way and a change to that sentence is chased
+/// in one place.
+pub fn provider_named_by(oauth2: &Value) -> String {
+    oauth2["UserManagedClientApplicationClientId"]["Description"]
+        .as_str()
+        .unwrap_or_default()
+        .trim_start_matches("Enter the clientId of your ")
+        .trim_end_matches(" connected app.")
+        .to_string()
 }
 
 /// The strings of a top-level list member of a response body, which must be present even

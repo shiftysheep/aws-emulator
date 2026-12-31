@@ -625,10 +625,10 @@ async fn a_code_update_may_only_name_its_package_type_s_form() {
     );
 }
 
-/// Rule 4 for a CREATE, where the package type comes from the request itself: a create that
-/// states `PackageType` `Image` and brings a .zip package contradicts the type it stated, so
-/// the refusal names the member that contradicts it; the member the type REQUIRES is reported
-/// missing only where the request brought no package member the type does not use.
+/// Rule 4 for a CREATE, where the package type comes from the request itself: `ImageUri` is a
+/// member such a request is REQUIRED to carry, so a create that states `PackageType` `Image`
+/// and names none is refused for that member whatever else it brought; a create that DOES name
+/// it and brings a .zip package beside it is refused for the member the type does not use.
 ///
 /// The rows differ along which member the create brings beside — or instead of — `ImageUri`:
 /// the inline bytes, each half of the Amazon S3 location, the inline bytes TOGETHER with an
@@ -645,7 +645,7 @@ async fn an_image_create_may_only_name_its_package_type_s_form() {
         (
             "inline bytes instead of an ImageUri",
             json!({ "ZipFile": zip_file(&package_bytes(32)) }),
-            "Please don't provide ZipFile when creating a function with packageType Image.",
+            "ImageUri is required.",
         ),
         (
             "inline bytes beside an ImageUri",
@@ -655,12 +655,12 @@ async fn an_image_create_may_only_name_its_package_type_s_form() {
         (
             "an Amazon S3 location instead of an ImageUri",
             json!({ "S3Bucket": "packages", "S3Key": "fn.zip" }),
-            "Please don't provide S3Bucket when creating a function with packageType Image.",
+            "ImageUri is required.",
         ),
         (
             "no package member at all",
             json!({}),
-            "Please provide ImageUri when creating a function with packageType Image.",
+            "ImageUri is required.",
         ),
     ];
 

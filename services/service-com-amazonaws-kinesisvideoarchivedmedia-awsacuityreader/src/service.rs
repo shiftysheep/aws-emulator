@@ -106,6 +106,26 @@ const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = &[
     crate::ops::types::LIST_FRAGMENTS_INPUT_SCHEMA,
 ];
 
+/// The requirement a grouped clause NESTS for a collection member, from the constraint set
+/// its elements or its values declare: each constraint as its own `Member must …` sentence,
+/// inside the bracketed set `wrapped` spells.
+///
+/// A nested requirement states a `@pattern` AS THE MODEL WRITES IT — the `^`/`$` pair
+/// included — which is what the recorded refusal of a value outside the element pattern of
+/// this endpoint's fragment list carries, while a clause of this endpoint's own states the
+/// expression alone. The two renderings are not one choice: a nested set is the declared set
+/// of a shape, and a clause is this endpoint's own sentence about one value.
+fn nested_requirement(
+    declared: Vec<::aws_smithy_schema_server::constraints::ViolationKind>,
+    wrapped: impl Fn(&[String]) -> String,
+) -> Option<String> {
+    let requirements: Vec<String> = declared
+        .into_iter()
+        .map(service_common::validation_message::requirement)
+        .collect();
+    (!requirements.is_empty()).then(|| wrapped(&requirements))
+}
+
 /// Whether this service serves the request these `parts` came from.
 ///
 /// `emulator_server::can_handle_based_on_route_key_and_path` is the agent-immutable
@@ -262,27 +282,38 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             ),
             other => other.clone(),
         };
-        service_common::validation_message::aws_validation_refusal_over_collections_quoting_withholding_violations(
+        service_common::validation_message::aws_validation_refusal_over_collections_stating_quoting_withholding_violations(
             &stated,
-            INPUT_SCHEMAS,
-            // This endpoint quotes a `@pattern` requirement as the expression a value has
-            // to match, WITHOUT the `^`/`$` pair the model writes around it: the
-            // expression is the requirement, and the pair is the model's own full-match
-            // wrapping of it.
+            // This endpoint quotes a `@pattern` requirement of its OWN clause as the
+            // expression a value has to match, WITHOUT the `^`/`$` pair the model writes
+            // around it: the expression is the requirement, and the pair is the model's own
+            // full-match wrapping of it. A NESTED set states the model's own text instead
+            // ([`nested_requirement`]).
             service_common::validation::unanchored,
             // A grouped clause quotes no collection either: see the paragraph above.
             |_| None,
             // Every member, every class: see the paragraph above.
             |_| true,
+            // The requirement a grouped clause nests for the ELEMENTS of a collection
+            // member, read off this endpoint's own input schemas.
+            |collection| {
+                nested_requirement(
+                    service_common::validation_message::element_constraint_set(
+                        INPUT_SCHEMAS,
+                        collection,
+                    )?,
+                    service_common::validation_message::element_set_requirement,
+                )
+            },
             // A constraint one of a MAP's values broke, stated at the map member with the
             // value shape's whole declared set and no value — the map counterpart of the
-            // element grouping, read off the same input schemas and quoting a `@pattern`
-            // the same way every other requirement of this endpoint quotes one.
+            // element grouping, read off the same input schemas and stating a nested
+            // `@pattern` the same way the element set states one.
             |path| {
                 service_common::validation_message::map_value_set_clause(
                     path,
                     INPUT_SCHEMAS,
-                    service_common::validation::unanchored,
+                    |expression| expression.to_string(),
                 )
             },
         )

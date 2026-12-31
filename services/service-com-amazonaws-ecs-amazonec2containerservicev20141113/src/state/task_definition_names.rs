@@ -81,7 +81,14 @@ pub fn port_mapping_name_message(network_mode: &str) -> String {
 
 /// Whether `name` is one a port mapping may be named — the characters, the opening
 /// character and the length [`PORT_MAPPING_NAME_PATTERN`] spells.
-fn is_valid_port_mapping_name(name: &str) -> bool {
+///
+/// The ONE reading of that rule in this crate: `ServiceConnectService$discoveryName` states the
+/// same one in the same words ("The name can contain up to 64 characters. The name can include
+/// lowercase letters, numbers, underscores (_), and hyphens (-). The name can't start with a
+/// hyphen"), so the Service Connect configuration's own check asks this
+/// ([`super::service_connect_discovery_name_violation`]) rather than spelling the rule a second
+/// time; each surface still words its own refusal.
+pub(super) fn is_valid_port_mapping_name(name: &str) -> bool {
     fn is_admitted(character: u8) -> bool {
         character.is_ascii_lowercase() || character.is_ascii_digit() || character == b'_'
     }

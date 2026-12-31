@@ -217,6 +217,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateAgentProfileErrorModeled::ValidationException(exception).into());
         }
 
+        // `displayName`, `description` and `businessOverview` carry a `@pattern` the boundary
+        // validator's engine cannot compile (a negative look-ahead), so the requirement is
+        // held to here exactly as `CreateAgentProfile` holds to it — before the profile is
+        // resolved, because what it states is a fault in a FIELD of the request.
+        if let Some(exception) = crate::state::unadmitted_prose_member(&[
+            (
+                crate::state::DISPLAY_NAME_MEMBER,
+                crate::state::SINGLE_LINE_PROSE_PATTERN,
+                input.display_name.as_deref(),
+            ),
+            (
+                crate::state::DESCRIPTION_MEMBER,
+                crate::state::OPTIONAL_SINGLE_LINE_PROSE_PATTERN,
+                input.description.as_deref(),
+            ),
+            (
+                crate::state::BUSINESS_OVERVIEW_MEMBER,
+                crate::state::OPTIONAL_SINGLE_LINE_PROSE_PATTERN,
+                input.business_overview.as_deref(),
+            ),
+        ]) {
+            return Err(UpdateAgentProfileErrorModeled::ValidationException(exception).into());
+        }
+
         // What this request would apply, hashed: a retry carrying the same `clientToken`
         // fingerprints alike exactly when it asks for the same change to the same
         // profile. An ABSENT member leaves the stored value alone, so it has to

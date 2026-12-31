@@ -14,10 +14,9 @@
 //! configuration"
 //! (`smithy_query(query="operation", operation="UpdateSlackChannelConfiguration,DeleteSlackChannelConfiguration",
 //! model_path="services/service-com-amazonaws-supportapp-supportapp/smithy-model/com-amazonaws-supportapp-supportapp.json")`).
-//! A row whose requested workspace the account has NOT registered is refused one step
-//! earlier, with the modelled `ConflictException` (409) every channel-configuration write
-//! in a workspace the account has not added draws — so the pair is only ever resolved
-//! inside a workspace the registry holds.
+//! A row whose requested workspace the account has NOT registered draws the very same
+//! miss: the pair identifies the configuration whatever the registry holds, since an
+//! account that holds no configuration for it has nothing to change or remove either way.
 //!
 //! The sibling suites run that rule over an account holding nothing for the named
 //! workspace ([`crate::channel_configuration_lookup_order`]) and over the create's
@@ -28,8 +27,8 @@
 //! * how the requested pair RELATES to a configuration the account does hold — sharing
 //!   the `teamId`, sharing the `channelId`, a prefix of the stored `channelId`, the
 //!   stored `channelId` in another case, or nothing at all;
-//! * whether the workspace the request names is itself registered, which is what decides
-//!   whether the pair is resolved at all;
+//! * whether the workspace the request names is itself registered, which the miss does not
+//!   turn on;
 //! * whether the account also holds an account alias, the other account-level resource
 //!   this service stores.
 //!
@@ -39,9 +38,7 @@
 
 use serde_json::Value;
 
-use crate::channel_configuration_workspace_precondition::{
-    assert_workspace_conflict, create_body, update_body,
-};
+use crate::channel_configuration_workspace_precondition::{create_body, update_body};
 use crate::error_message_templates::{not_found, refusal};
 use crate::slack_channel_configurations::{Emulator, Reply};
 
@@ -206,16 +203,11 @@ fn assert_miss(case: &str, team_id: &str, channel_id: &str, reply: &Reply) {
     );
 }
 
-/// Assert the refusal `case` must draw: the miss for the pair the request names when the
-/// account holds the workspace it names, and the documented conflict when it does not — a
-/// write in a workspace the account has not added never reaches the pair at all.
+/// Assert the refusal `case` must draw: the miss for the pair the request names, whether
+/// or not the account has registered the workspace that pair names — it holds no
+/// configuration for the pair either way.
 fn assert_refusal(label: &str, case: &Case, reply: &Reply) {
-    let workspace_held = case.team_id == case.stored_team_id || case.register_requested_workspace;
-    if workspace_held {
-        assert_miss(label, &case.team_id, &case.channel_id, reply);
-    } else {
-        assert_workspace_conflict(label, &case.team_id, reply);
-    }
+    assert_miss(label, &case.team_id, &case.channel_id, reply);
 }
 
 /// Assert the account still holds exactly the stored configuration: a refused write

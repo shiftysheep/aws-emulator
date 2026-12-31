@@ -1035,7 +1035,7 @@ async fn the_blue_green_operations_keep_their_two_validation_layers_apart() {
             ),
             (
                 "an ARN carrying an identifier of the assigned form that names nothing",
-                "arn:aws:rds:us-west-2:000000000000:blue-green-deployment:bgd-00000000deadbeef",
+                "arn:aws:rds:us-west-2:000000000000:deployment:bgd-00000000deadbeef",
                 404,
                 "BlueGreenDeploymentNotFoundFault",
             ),

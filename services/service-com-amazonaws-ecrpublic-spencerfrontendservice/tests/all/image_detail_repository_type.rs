@@ -35,6 +35,14 @@
 //! Everything goes through the front door a client uses, via the harness in
 //! [`crate::repository_image_lifecycle`]: nothing reaches into the state struct.
 
+/// The OTHER leg of the same member: what a described image of a PREMIUM repository — one
+/// `CreatePremiumRepository` made — reports the tier as. A child module of this suite
+/// because it is the same rule read on the other tier, driving the same front door and the
+/// same assertions below; the `#[path]` names its file because this suite's own module path
+/// is set by one (see `tests/all.rs`).
+#[path = "image_detail_repository_type/premium_tier.rs"]
+mod premium_tier;
+
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
@@ -49,8 +57,9 @@ use crate::repository_image_lifecycle::{call, digest_of, ok, refused, service, t
 /// [`REPOSITORY_TYPE_VALUES`] must declare and the cases below cross-check against.
 const EXPECTED_TIER: &str = "FREE";
 
-/// The tier this registry holds no repository in, because the operation that creates one is
-/// not the one these cases create with.
+/// The tier the repositories of THESE cases are not held in, because the operation that
+/// creates one there is not the one they create with — the leg the child suite
+/// [`premium_tier`] drives.
 const OTHER_TIER: &str = "PREMIUM";
 
 /// The published model snapshot this crate is generated from, embedded at compile time so
@@ -194,19 +203,23 @@ async fn describe(
     (details, next)
 }
 
-/// Assert that `entry` states this registry's tier for the repository that holds the image,
-/// and carries exactly `members`.
-fn assert_entry(entry: &Value, repository: &str, members: &[&str], case: &str) {
+/// Assert that `entry` states `tier` for the repository that holds the image, and carries
+/// exactly `members`.
+///
+/// `tier` is a parameter because the member is the TIER OF THE REPOSITORY THAT HOLDS THE
+/// IMAGE rather than one value this registry always states: the child suite
+/// [`premium_tier`] drives the other leg through this same assertion.
+fn assert_entry(entry: &Value, tier: &str, repository: &str, members: &[&str], case: &str) {
     let actual = entry["repositoryType"].as_str();
     assert_eq!(
         actual,
-        Some(EXPECTED_TIER),
-        "case {case:?}: expected repositoryType {EXPECTED_TIER:?} on a free repository's image, \
+        Some(tier),
+        "case {case:?}: expected repositoryType {tier:?} on an image of a {tier} repository, \
          got {entry}"
     );
     assert!(
-        REPOSITORY_TYPE_VALUES.contains(&EXPECTED_TIER),
-        "case {case:?}: expected {EXPECTED_TIER:?} to be a modelled RepositoryType value, \
+        REPOSITORY_TYPE_VALUES.contains(&tier),
+        "case {case:?}: expected {tier:?} to be a modelled RepositoryType value, \
          got {REPOSITORY_TYPE_VALUES:?}"
     );
     assert_eq!(
@@ -345,6 +358,7 @@ async fn every_described_image_reports_the_tier_of_the_repository_that_holds_it(
                 });
             assert_entry(
                 entry,
+                EXPECTED_TIER,
                 case.repository,
                 image.members,
                 &format!("{whole}, {}", image.case),
@@ -380,6 +394,7 @@ async fn every_described_image_reports_the_tier_of_the_repository_that_holds_it(
                 });
             assert_entry(
                 entry,
+                EXPECTED_TIER,
                 case.repository,
                 case.images[position].members,
                 &format!("{by_digest}, {}", case.images[position].case),
@@ -405,7 +420,7 @@ async fn every_described_image_reports_the_tier_of_the_repository_that_holds_it(
                     1,
                     "case {by_tag:?}: expected the one tagged image, got {tagged:?}"
                 );
-                assert_entry(&tagged[0], case.repository, image.members, &by_tag);
+                assert_entry(&tagged[0], EXPECTED_TIER, case.repository, image.members, &by_tag);
             }
         }
 
@@ -433,6 +448,7 @@ async fn every_described_image_reports_the_tier_of_the_repository_that_holds_it(
                     });
                 assert_entry(
                     entry,
+                    EXPECTED_TIER,
                     case.repository,
                     case.images[position].members,
                     &format!("{paged}, {}", case.images[position].case),

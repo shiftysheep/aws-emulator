@@ -225,6 +225,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as st;
 
+        // A `tags` entry the modelled `RequestTagMap` does not admit is a fact about the
+        // REQUEST, so it is reported before anything is minted or stored
+        // ([`crate::state::check_request_tags`]).
+        st::check_request_tags(input.tags.as_ref())?;
+
         let Some(state) = st::service_state(&*self.engine) else {
             return Err(CreateDbClusterErrorModeled::InternalServerException(
                 InternalServerException {

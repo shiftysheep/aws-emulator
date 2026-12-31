@@ -479,6 +479,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
             return Err(internal_error());
         };
 
+        // The SHAPE of the request is judged before any entry of it is looked for, whichever
+        // flow it names: a request that never sent the `AuthParameters` member, and one that
+        // sent it empty, carry no parameter of their flow at all and are reported for what
+        // they left out rather than for a key of a container they did not send
+        // ([`absent_auth_parameters`]).
+        if let Some(refusal) = absent_auth_parameters(input.auth_parameters.as_ref()) {
+            return Err(refusal);
+        }
+
         // `AuthFlow` is an enumerated member, so the boundary validator has
         // already refused any value outside `AuthFlowType`.
         //
@@ -1705,6 +1714,23 @@ fn user_not_confirmed() -> AdminInitiateAuthError {
 /// two sign-in operations.
 fn missing_auth_parameter(parameter: &str) -> AdminInitiateAuthError {
     invalid_parameter(crate::state::missing_required_parameter_message(parameter))
+}
+
+/// The refusal of a request that carried no `AuthParameters` for its flow AT ALL, or `None`
+/// for one whose map carries parameters.
+///
+/// The SHAPE of the request is a different finding from an absent entry of it
+/// ([`crate::state::absent_auth_parameters`], the one reading both sign-in operations
+/// apply): a request that never sent the member is refused by the service's own request
+/// validation for the member it found nothing at, and one that sent the member EMPTY is
+/// refused for the parameters it holds none of — only a map that carries entries can have
+/// one of them named ([`missing_auth_parameter`]), so a caller is never told to add a key to
+/// a container it did not send.
+fn absent_auth_parameters(
+    stated: Option<&::std::collections::HashMap<String, String>>,
+) -> Option<AdminInitiateAuthError> {
+    crate::state::absent_auth_parameters(stated)
+        .map(|absent| invalid_parameter(absent.message()))
 }
 
 /// This operation's refusal of a `SECRET_HASH` that is not the one the app client's

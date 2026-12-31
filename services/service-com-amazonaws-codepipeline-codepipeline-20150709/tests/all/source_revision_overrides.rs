@@ -102,6 +102,21 @@ impl Versions {
     }
 }
 
+/// The source stage every row of the first test runs, with the opt-in that lets a start
+/// override the object key.
+///
+/// `AllowOverrideForS3ObjectKey` is "Whether S3 Object Key can be overridden during
+/// StartPipelineExecution" (the property the `AWS/S3` source action type publishes), so a
+/// start may state an `S3_OBJECT_KEY` override only for an action whose configuration
+/// declares it — the gate the `source_revision_override_gate` suite is about. This suite is
+/// about WHICH object the action then reads, so its declaration permits the override and the
+/// rows differ along the revision types instead.
+fn overridable_source_stage(key: &str) -> serde_json::Value {
+    let mut stage = source_stage(SOURCE_BUCKET, key, ARTIFACT);
+    stage["actions"][0]["configuration"]["AllowOverrideForS3ObjectKey"] = json!("true");
+    stage
+}
+
 #[tokio::test]
 async fn only_an_s3_source_revision_override_changes_the_object_a_source_action_reads() {
     // (case, what triggers the execution, the bytes the source action must have read)
@@ -181,7 +196,7 @@ async fn only_an_s3_source_revision_override_changes_the_object_a_source_action_
                 &declaration(
                     &pipeline,
                     json!([
-                        source_stage(SOURCE_BUCKET, DECLARED_KEY, ARTIFACT),
+                        overridable_source_stage(DECLARED_KEY),
                         deploy_stage("Deploy", ARTIFACT, DEPLOY_BUCKET, DELIVERED, false),
                     ]),
                     Some("PARALLEL"),

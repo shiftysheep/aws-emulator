@@ -9,13 +9,13 @@
 //! handlers and the awsJson error envelope are all exercised rather than
 //! bypassed.
 //!
-//! The rule under test: a member documented as a base64-encoded key carries ONE
-//! base64 token — the base64 of the key's own SSH encoding, base64 alphabet
-//! alone, with no key-type token in front of it, no comment field and no
-//! whitespace — so a client base64-decodes the value and holds the key, whose
-//! encoding names its algorithm inside itself. The key it carries is the one the
-//! account holds: that key's DER public key is what the stored record's
-//! `fingerprint` is the SHA-1 digest of.
+//! The rule under test: the member carries the key's OpenSSH public key LINE —
+//! the `ssh-rsa` key-type token, a space, and the base64 of the key's own SSH
+//! encoding, with no comment field and no other whitespace — so a client writes
+//! the value into an `authorized_keys` entry or a `.pub` file as it stands and an
+//! SSH tool parses it there. The key it carries is the one the account holds:
+//! that key's DER public key is what the stored record's `fingerprint` is the
+//! SHA-1 digest of.
 //!
 //! The rows differ along what the rule generalises over: WHICH call reports the
 //! key (a create of a pair the request names, a download of the account's
@@ -127,8 +127,8 @@ impl Row {
 }
 
 /// Assert `value` is a reported SSH public key in the form the rule requires —
-/// ONE base64 token, the base64 of the key's own encoding, with no key-type
-/// token, no comment field and no whitespace — and answer the key it carries.
+/// the key's OpenSSH public key line, the `ssh-rsa` key-type token and the
+/// key's base64 and nothing else — and answer the key it carries.
 ///
 /// `pub(crate)` so the create and download suites check the reported half the
 /// same way rather than each stating the rendering itself.
@@ -137,36 +137,38 @@ pub(crate) fn assert_reported_ssh_public_key(case: &str, value: &str) -> ::ssh_k
         !value.is_empty(),
         "case {case}: expected an {SSH_RSA} public key, got an empty value"
     );
-    // EXACTLY one field: the key's base64. The key-type token an OpenSSH line
-    // opens with is text rather than base64 and stands nowhere in the value, and
-    // neither does a comment, an indentation or a line ending.
-    let fields: Vec<&str> = value.split_whitespace().collect();
+    // EXACTLY two fields: the key-type token and the key's base64. A comment
+    // names the key's owner rather than the key and stands nowhere in the value,
+    // and neither does an indentation or a line ending.
+    let fields: Vec<&str> = value.split(' ').collect();
     assert_eq!(
-        fields.as_slice(),
-        [value],
-        "case {case}: expected one base64 token and nothing else, got {value:?}"
+        fields.len(),
+        2,
+        "case {case}: expected the key-type token and one base64 token, got {value:?}"
+    );
+    assert_eq!(
+        fields[0], SSH_RSA,
+        "case {case}: expected the {SSH_RSA} key-type token, got {value:?}"
     );
     assert!(
-        !value.starts_with(SSH_RSA),
-        "case {case}: expected no {SSH_RSA} key-type token before the key, got {value:?}"
+        !value.chars().any(|c| c.is_whitespace() && c != ' '),
+        "case {case}: expected no line ending or indentation in the value, got {value:?}"
     );
     // The base64 of a real `ssh-rsa` key, decoded and read back by the crate
     // that implements the SSH key formats.
-    assert_base64_ssh_public_key(case, value)
+    assert_base64_ssh_public_key(case, fields[1])
 }
 
-/// The base64 body of the reported SSH public key `value` — which is the whole
-/// reported value, the member carrying the key's base64 and nothing else.
+/// The base64 body of the reported SSH public key `value` — the key's base64,
+/// the SECOND field of the OpenSSH line the member carries.
 ///
 /// `pub(crate)` so a suite that needs the key material (the import suite, which
 /// submits each published rendering of it) reads it out of the reported value
 /// from one place, whichever rendering the member carries.
 pub(crate) fn reported_key_body<'a>(case: &str, value: &'a str) -> &'a str {
-    assert!(
-        !value.is_empty(),
-        "case {case}: expected the key's base64, got an empty value"
-    );
-    value
+    value.split(' ').nth(1).unwrap_or_else(|| {
+        panic!("case {case}: expected the key-type token and the key's base64, got {value:?}")
+    })
 }
 
 /// Assert `body` is the base64 body of an `ssh-rsa` public key — base64 text
@@ -246,10 +248,10 @@ pub(crate) async fn held_key_pair(
     body["keyPair"].clone()
 }
 
-/// RULE: every call that reports an SSH public key reports one base64 token —
-/// the base64 of the key's own encoding, with no key-type token — and the key
-/// that value carries is the one the account holds, whose DER public key the
-/// stored record's `fingerprint` is the SHA-1 digest of.
+/// RULE: every call that reports an SSH public key reports the key's OpenSSH
+/// public key line — the key-type token and the key's base64 — and the key that
+/// value carries is the one the account holds, whose DER public key the stored
+/// record's `fingerprint` is the SHA-1 digest of.
 #[tokio::test]
 async fn a_reported_public_key_is_an_ssh_rsa_public_key() {
     for row in ROWS {
@@ -315,7 +317,7 @@ async fn a_reported_public_key_is_an_ssh_rsa_public_key() {
 
 /// RULE: the rendering is a property of the member and not of the call, so the
 /// same account's two reporting calls — a create and the download of the
-/// default pair — both report an `ssh-rsa` public key as one base64 token, and
+/// default pair — both report an `ssh-rsa` public key as an OpenSSH line, and
 /// two distinct keys.
 #[tokio::test]
 async fn both_reporting_calls_of_one_account_report_an_ssh_rsa_public_key() {

@@ -1613,6 +1613,67 @@ pub const ID_MAPPING_WORKFLOWS_QUOTA_NAME: &str = "ID mapping workflows";
 /// comes back without a TTL or eviction.
 pub const MAX_TAGS_PER_RESOURCE: usize = 200;
 
+/// The smallest length a TAG KEY may have: `TagMap`'s key targets `TagKey`, modelled
+/// `length min 1 max 128` (`smithy_query(query="shape",shape="TagKey")`).
+pub const MIN_TAG_KEY_LENGTH: i64 = 1;
+
+/// The largest length a TAG KEY may have — the other half of `TagKey`'s modelled
+/// `length`, see [`MIN_TAG_KEY_LENGTH`].
+pub const MAX_TAG_KEY_LENGTH: i64 = 128;
+
+/// The member path a `tags` map sits at on every operation of this service that carries
+/// one, which is the path a clause about its keys is stated at.
+pub const TAGS_MEMBER: &str = "tags";
+
+/// How long `key` is, as a clause counts a string's length: in characters, held to
+/// [`i64`] because that is what a declared bound is stated as.
+fn tag_key_length(key: &str) -> i64 {
+    i64::try_from(key.chars().count()).unwrap_or(i64::MAX)
+}
+
+/// Why a request's tag map is refused for a KEY outside `TagKey`'s modelled `@length` —
+/// `None` when every key of `tags` is inside it, an empty map included.
+///
+/// The constraints a map's KEY SHAPE declares are the one modelled class the validating
+/// walk ahead of a handler never reports: it treats a key as a PATH SEGMENT rather than
+/// as a constrained leaf, so a key outside `TagKey`'s bounds reaches a handler
+/// unrefused. AWS holds it to them with every other modelled constraint of the request,
+/// so every operation of this service that carries a tag map refuses such a key with the
+/// modelled `ValidationException` (HTTP 400) BEFORE it reads or writes anything: the
+/// refusal is a property of the request, not of the resource it addresses, and nothing
+/// is created for a request AWS refuses.
+///
+/// Nothing of the wording is this module's: the clause, its bracketed requirement list
+/// and each requirement sentence are the shared ones, and the value half is the map the
+/// request carried rendered the way AWS echoes a map-valued member back. `member` is the
+/// path the clause is stated at ([`TAGS_MEMBER`] on every operation here).
+pub fn tag_key_refusal(member: &str, tags: &HashMap<String, String>) -> Option<String> {
+    if tags
+        .keys()
+        .all(|key| (MIN_TAG_KEY_LENGTH..=MAX_TAG_KEY_LENGTH).contains(&tag_key_length(key)))
+    {
+        return None;
+    }
+    // The entries are quoted in KEY order, so one request renders one way however the
+    // map it was parsed into happens to be laid out.
+    let mut entries: Vec<(&str, &str)> = tags
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    entries.sort_unstable();
+    Some(
+        ::service_common::validation_message::map_key_refusal_quoting(
+            member,
+            Some(&::service_common::validation::rendered_map(&entries)),
+            MIN_TAG_KEY_LENGTH,
+            MAX_TAG_KEY_LENGTH,
+            // `TagKey` declares a `@length` and no `@pattern`, so the bracketed list
+            // names what that shape actually requires and nothing more.
+            None,
+        ),
+    )
+}
+
 /// A quota value as `ExceedsLimitException$quotaValue` models it (an `Integer`).
 ///
 /// Every maximum is a small constant, so the conversion cannot fail; it is written
@@ -1683,6 +1744,34 @@ pub const DELETE_UNIQUE_ID_COMPLETED: &str = "COMPLETED";
 /// value, `SERVICE_ERROR`, is "an internal service-side problem", which is not what a
 /// request naming an unknown record is.
 pub const DELETE_UNIQUE_ID_VALIDATION_ERROR: &str = "VALIDATION_ERROR";
+
+/// Whether this service NORMALIZES what a matching workflow writes when the request's
+/// output source says nothing about it.
+///
+/// `OutputSource$applyNormalization` is modelled as a plain optional `Boolean` with no
+/// default (`smithy_query(query="shape",shape="OutputSource")`), so the model does not
+/// state the flag the service acts on for an output source that omits it. Where the
+/// model DOES carry this service's default for the same flag it is `true`:
+/// `GetMatchIdInput$applyNormalization` is modelled `default: true`
+/// (`smithy_query(query="operation",operation="GetMatchId")`). So an output source
+/// stored without the member normalizes, and a reader reports that rather than silence.
+pub const DEFAULT_APPLY_NORMALIZATION: bool = true;
+
+/// `sources` as a matching-workflow WRITE stores them: an output source that says
+/// nothing about `applyNormalization` takes the service's default
+/// ([`DEFAULT_APPLY_NORMALIZATION`]), so what `CreateMatchingWorkflow`,
+/// `UpdateMatchingWorkflow` and `GetMatchingWorkflow` report for the member is the flag
+/// the workflow's runs act on. Every other member is stored exactly as the request
+/// carried it, and a request that SETS the member is stored with the value it set —
+/// including `false`, which is why the default is filled in rather than applied on read.
+pub fn stored_output_source_config(mut sources: Vec<OutputSource>) -> Vec<OutputSource> {
+    for source in &mut sources {
+        source
+            .apply_normalization
+            .get_or_insert(DEFAULT_APPLY_NORMALIZATION);
+    }
+    sources
+}
 
 /// The order this service STATES the `IdNamespaceType` value set in when it refuses a
 /// value outside it.
@@ -2047,6 +2136,49 @@ pub fn incremental_run_conflict(
              resolutionTechniques.resolutionType is {resolution_type}"
         )
     })
+}
+
+/// The `MatchPurpose` a rule-based matching workflow is held to a NARROWER rule
+/// ceiling under, as `MatchPurpose` spells it
+/// (`smithy_query(query="shape",shape="MatchPurpose")` → `IDENTIFIER_GENERATION |
+/// INDEXING`): the purpose that "generates IDs and indexes the data".
+pub const IDENTIFIER_GENERATION_MATCH_PURPOSE: &str = "IDENTIFIER_GENERATION";
+
+/// How many rules a rule-based matching workflow may carry when its `matchPurpose` is
+/// [`IDENTIFIER_GENERATION_MATCH_PURPOSE`].
+///
+/// `RuleBasedProperties$rules` is modelled `length min 1 max 25`
+/// (`smithy_query(query="shape",shape="RuleBasedProperties")`), which is the GENERAL
+/// ceiling the boundary validator applies and says nothing about this narrower one: a
+/// workflow that generates identifiers is held to fewer rules than one that only
+/// indexes, so the model's maximum alone would admit a workflow the service refuses.
+pub const MAX_IDENTIFIER_GENERATION_RULES: usize = 15;
+
+/// Why a matching-workflow request whose `resolutionTechniques.ruleBasedProperties`
+/// carries more than [`MAX_IDENTIFIER_GENERATION_RULES`] rules for `matchPurpose`
+/// [`IDENTIFIER_GENERATION_MATCH_PURPOSE`] is refused — `None` when the rule list is
+/// inside the ceiling its `matchPurpose` sets, and for properties that carry another
+/// purpose or none.
+///
+/// The model cannot express a bound that depends on a SIBLING member's value, so the
+/// boundary validator passes such a request (it applies the member's own
+/// `length 1..25`) and both writers that carry the member — `CreateMatchingWorkflow`
+/// and `UpdateMatchingWorkflow` — refuse it here with the modelled `ValidationException`
+/// (HTTP 400) before anything is written. The message states the ceiling and the purpose
+/// that sets it, and nothing of the request: what a caller has to change is the count,
+/// which it already knows.
+pub fn identifier_generation_rule_count_refusal(
+    resolution_techniques: &ResolutionTechniques,
+) -> Option<String> {
+    let properties = resolution_techniques.rule_based_properties.as_ref()?;
+    (properties.match_purpose.as_deref() == Some(IDENTIFIER_GENERATION_MATCH_PURPOSE)
+        && properties.rules.len() > MAX_IDENTIFIER_GENERATION_RULES)
+        .then(|| {
+            format!(
+                "Length of Rules cannot be more than {MAX_IDENTIFIER_GENERATION_RULES} if \
+                 matchPurpose is {IDENTIFIER_GENERATION_MATCH_PURPOSE}"
+            )
+        })
 }
 
 /// The `SchemaAttributeType` that marks the attribute holding a record's own
@@ -3053,40 +3185,6 @@ pub fn page<T>(
         records.push(record);
     }
     (records, None)
-}
-
-/// Could `value` be a `nextToken` this service issued?
-///
-/// Every token either list operation issues is a resource name, i.e. an `EntityName`:
-/// `length 1..255, pattern ^[a-zA-Z_0-9-]*$`
-/// (`smithy_query(query="operation",operation="ListMatchingWorkflows")`). The modelled
-/// `NextToken` is wider (it also admits `=`, `+` and `/`), so a token the boundary
-/// validator accepted can still be one this service never minted — refuse that rather
-/// than serve an arbitrary suffix of the collection for it.
-///
-/// A token naming a record that has since been DELETED still satisfies this and is
-/// still honoured — the scan resumes at the next name — so a page boundary survives a
-/// concurrent delete, which is the behaviour a paging client depends on.
-pub fn is_issued_page_token(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= 255
-        && value
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-}
-
-/// Could `value` be a `nextToken` `ListProviderServices` issued?
-///
-/// A provider-service page token is a catalog key —
-/// `<providerName>/<providerServiceName>`, two `EntityName`s — so it is checked as
-/// exactly that. The modelled `NextToken` admits far more (`=`, `+`, `/` anywhere, up
-/// to 1024 characters), so a token the boundary validator accepted can still be one
-/// this service never minted: refuse that rather than serve an arbitrary suffix of the
-/// catalog for it.
-pub fn is_issued_provider_service_token(value: &str) -> bool {
-    value.split_once('/').is_some_and(|(provider_name, provider_service_name)| {
-        is_issued_page_token(provider_name) && is_issued_page_token(provider_service_name)
-    })
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

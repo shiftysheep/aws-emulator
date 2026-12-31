@@ -1148,4 +1148,49 @@ mod tests {
             );
         }
     }
+
+    /// RULE, as the TAIL it fixes for every period at least one window long: the series
+    /// stops at the last window the period closes over, so the last step's own window closes
+    /// at or before the period's end and the window the end falls PART-WAY through — the
+    /// boundary a walk that over-ran the period would add — is no step of it.
+    ///
+    /// A period shorter than one window reports the one window it begins in, which the
+    /// period's end by definition does not close, so those rows are the one class this tail
+    /// rule says nothing about.
+    #[test]
+    fn no_step_of_a_series_closes_past_the_period() {
+        for case in step_cases() {
+            let label = case.label;
+            if case.end - case.start < case.resolution {
+                continue;
+            }
+            let steps = time_steps(
+                DateTime::from_secs(case.start),
+                DateTime::from_secs(case.end),
+                case.resolution,
+            );
+            let starts: Vec<i64> = steps.iter().map(|(start, _)| start.secs()).collect();
+
+            let (_, last_end) = steps
+                .last()
+                .copied()
+                .unwrap_or_else(|| panic!("case {label:?}: the series must hold a step"));
+            assert!(
+                last_end.secs() <= case.end,
+                "case {label:?}: the last step must close at or before the period's end {}, \
+                 got {} over {starts:?}",
+                case.end,
+                last_end.secs()
+            );
+            // The window the period's end sits in: a step only where the period closes it,
+            // which is only where the end is itself a boundary.
+            let open = case.end.div_euclid(case.resolution) * case.resolution;
+            assert!(
+                !starts.contains(&open),
+                "case {label:?}: the window at {open}, which the period's end {} does not \
+                 close, is no step, got {starts:?}",
+                case.end
+            );
+        }
+    }
 }

@@ -202,6 +202,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::tags_rejection(input.tags.as_ref()) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
+        // And the COUNT the request would leave on the group: the per-resource tag quota
+        // is this service's rather than the model's, so it is enforced here, before
+        // anything is created.
+        if let Some(message) = crate::state::created_tags_quota_rejection(input.tags.as_ref()) {
+            return Err(CreateSubnetGroupErrorModeled::TagQuotaPerResourceExceeded(
+                TagQuotaPerResourceExceeded {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // `Description` is free text this group will carry and every describe of it will
         // report, so its length is bounded before anything is persisted — through the one
         // rule every write path that takes a description reads.
@@ -265,14 +276,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-            crate::state::SubnetPlacement::Refused(crate::state::SubnetRefusal::NotAllowed(
-                message,
-            )) => {
-                return Err(CreateSubnetGroupErrorModeled::SubnetNotAllowedFault(
-                    SubnetNotAllowedFault {
-                        message: Some(message),
-                    },
-                )
+            crate::state::SubnetPlacement::Refused(
+                crate::state::SubnetRefusal::DifferentVpcs(first, other),
+            ) => {
+                // Subnets Amazon EC2 reports in different VPCs: a subnet group places a
+                // cluster in ONE VPC, so the list names a subnet this group cannot be
+                // placed over, which is what `InvalidSubnet` is modelled for. The sentence
+                // names the two subnets that disagree.
+                return Err(CreateSubnetGroupErrorModeled::InvalidSubnet(InvalidSubnet {
+                    message: Some(crate::state::different_vpcs_message(&first, &other)),
+                })
                 .into());
             }
         };

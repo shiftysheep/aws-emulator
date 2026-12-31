@@ -162,7 +162,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx.parts());
-        let now = ::std::time::SystemTime::now();
+        // The clock this service stamps a record with: resolved to the millisecond, as the
+        // timestamps it reports are (`crate::state::now`).
+        let now = crate::state::now();
         // The definition the request NAMED, resolved before the lookup so every path out
         // of this handler — the refusals included — leaves one audit record naming it,
         // without holding a borrow of the store.
@@ -186,6 +188,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one a create carries.
         if let Some(violation) =
             crate::state::definition_configuration_violation(&input.suite_definition_configuration)
+        {
+            return Err(trail.refused(
+                UpdateSuiteDefinitionErrorModeled::ValidationException(ValidationException {
+                    message: Some(violation),
+                })
+                .into(),
+            ));
+        }
+
+        // The ROLE each device under test is reached under is a property of the SHAPE too,
+        // so an update that would leave the suite running under a role Device Advisor cannot
+        // assume is refused and the stored configuration is left alone. Asked over the
+        // in-process hop to IAM with no store guard held; see `crate::state::device_role`.
+        if let Some(violation) = crate::state::device_role_violation(
+            ctx,
+            &region,
+            &input.suite_definition_configuration,
+        )
+        .await
         {
             return Err(trail.refused(
                 UpdateSuiteDefinitionErrorModeled::ValidationException(ValidationException {

@@ -399,6 +399,15 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
             "The maximum number of pending snapshots per account that can be created using \
              the StartSnapshot API.",
         ),
+        // The provisioned-IOPS plane of the Provisioned IOPS SSD (io2) MULTI-AZ-1
+        // configuration volumes, a volume configuration published as a plane of its own:
+        // under the code, at the limit and with the aggregated sentence of the class the
+        // recorded listing states for it.
+        iops(
+            "L-95BCD4B6",
+            "Provisioned IOPS SSD (io2) multi-az-1 configuration",
+            100_000.0,
+        ),
         // The IOPS-modification plane of the Provisioned IOPS SSD (io1) type, published
         // under the code the recorded listing states for it; the
         // `ModifySnapshotAttribute` rate this catalog had served here names no other code
@@ -429,6 +438,22 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
              that can be requested across concurrent volume creation requests in this \
              Region.",
         ),
+        // The provisioned-STORAGE plane of the General Purpose Adaptive SSD (gp3a) type,
+        // published under the code, at the limit and with the name the recorded listing
+        // states for it — a name that opens with the capacity it PROVISIONS rather than with
+        // the bare plane the other storage rows of this catalog are named for, so the row
+        // carries that published name rather than the class's. The TiB it is counted in is
+        // named in the quota's own name, so the row carries no `Unit` of its own, and the
+        // sentence is the aggregated one of its class.
+        quota(
+            "Provisioned storage for General Purpose Adaptive SSD (gp3a) volumes, in TiB",
+            50.0,
+        )
+        .code("L-ABC759C2")
+        .describe(&provisioned_description(
+            STORAGE_COUNTED,
+            "General Purpose Adaptive SSD (gp3a)",
+        )),
         // The block-WRITE rate of the ACCOUNT, published under the code, in the class, at
         // the limit and with the sentence the recorded listing states for it: one of the EBS
         // direct-API request planes, so it carries that class's one-second window and its
@@ -497,6 +522,14 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         quota("Archived snapshots per volume", 25.0)
             .code("L-E20676C1")
             .describe("The maximum number of archived snapshots per volume."),
+        // The provisioned-IOPS plane of the Provisioned IOPS Adaptive SSD (io2a) type,
+        // published under the code, at the limit and with the aggregated sentence of the
+        // class the recorded listing states for it.
+        iops(
+            "L-E75B9D67",
+            "Provisioned IOPS Adaptive SSD (io2a)",
+            100_000.0,
+        ),
         // The storage a volume type's volumes may be MODIFIED to, published beside the
         // storage plane of the same type.
         storage_modifications("L-F06E64A8", "General Purpose SSD (gp2)", 500.0),

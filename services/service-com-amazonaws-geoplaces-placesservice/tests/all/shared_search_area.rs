@@ -730,7 +730,9 @@ async fn the_same_bad_area_earns_the_same_refusal_from_every_operation() {
     let emulator = Emulator::new();
     let origin = branches(&emulator)[0].position;
     // (row, the member at fault, the area as the request names it, the operations
-    // that declare it).
+    // that declare it). A range failure names the coordinate at fault in its
+    // MESSAGE and the member in its `FieldList`, so one member is what every row
+    // asserts.
     let rows: Vec<(&str, &str, Value, &[AreaOperation])> = vec![
         (
             "bias-past-the-antimeridian",

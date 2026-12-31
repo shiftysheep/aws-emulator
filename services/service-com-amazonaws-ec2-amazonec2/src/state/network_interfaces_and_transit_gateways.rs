@@ -1413,6 +1413,37 @@ pub fn network_interface_cannot_be_shared<E>(network_interface_id: &str) -> Scaf
     ))
 }
 
+/// Whether a cross-account network interface permission may be granted to the account
+/// `aws_account_id` at all.
+///
+/// "Grants an Amazon Web Services-AUTHORIZED account permission to attach the specified network
+/// interface to an instance in their account" (`CreateNetworkInterfacePermission`): the grantee
+/// is not any account id a request can name but one Amazon Web Services has enabled to receive
+/// such a grant, and an account outside that set is refused
+/// ([`account_cannot_receive_cross_account_permissions`]) with nothing recorded. This emulator
+/// serves ONE account ([`::engine::emulator_account_id`]) and can establish nothing about any
+/// other, so that account is the only one a grant here resolves to — a grant to it being no
+/// cross-account grant at all.
+#[must_use]
+pub fn account_may_receive_network_interface_permissions(aws_account_id: &str) -> bool {
+    aws_account_id == ::engine::emulator_account_id()
+}
+
+/// Refuse a grant to an account that is not authorized to receive a cross-account network
+/// interface permission: HTTP 400 `OperationNotPermitted`, naming the account the request asked
+/// to grant to.
+///
+/// Fixed text around the ONE thing it varies in — the account id the request named
+/// ([`account_may_receive_network_interface_permissions`] is what decides it) — and the grant is
+/// refused before anything is recorded, so a client told the account may not receive the
+/// permission finds none.
+pub fn account_cannot_receive_cross_account_permissions<E>(aws_account_id: &str) -> Scaffolded<E> {
+    Scaffolded::operation_not_permitted(format!(
+        "The account {account} is not permitted to receive cross account permissions.",
+        account = echoed_resource_id(aws_account_id),
+    ))
+}
+
 /// What one network interface permission is granted with, beyond everything the service
 /// itself derives ([`ComAmazonawsEc2Amazonec2State::insert_network_interface_permission`]
 /// mints the id and the state the clock then moves).
@@ -1843,6 +1874,17 @@ pub const TRANSIT_GATEWAY_ROUTE_TABLE_STATE_PENDING: &str = "pending";
 /// A transit gateway route table that is usable: the `TransitGatewayRouteTableState`
 /// enum's `available` member.
 pub const TRANSIT_GATEWAY_ROUTE_TABLE_STATE_AVAILABLE: &str = "available";
+
+/// A transit gateway route table a delete is under way for: the
+/// `TransitGatewayRouteTableState` enum's `deleting` member — the TRANSIENT state
+/// `DeleteTransitGatewayRouteTable` leaves a table in, with the clock owing it
+/// [`TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETED`].
+pub const TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETING: &str = "deleting";
+
+/// A transit gateway route table whose delete has finished: that enum's TERMINAL `deleted`
+/// member, which `DescribeTransitGatewayRouteTables` documents among the values its `state`
+/// filter selects on, so a table that ends there stays readable in it.
+pub const TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETED: &str = "deleted";
 
 /// A transit gateway option turned ON: the `enable` member every one of the option enums
 /// (`DnsSupportValue`, `VpnEcmpSupportValue`, …) is one of two values of.
@@ -2724,10 +2766,7 @@ pub fn require_known_transit_gateway_route_table<E>(
     route_table_id: &str,
 ) -> Result<(), Scaffolded<E>> {
     require_well_formed_transit_gateway_route_table_id(route_table_id)?;
-    if store
-        .transit_gateway_route_tables
-        .contains_key(route_table_id)
-    {
+    if store.holds_transit_gateway_route_table_in_service(route_table_id) {
         return Ok(());
     }
     Err(invalid_transit_gateway_route_table_id_not_found(
@@ -2923,10 +2962,7 @@ pub fn decide_transit_gateway_route_table_propagation<E>(
     // rather than of the one it was left in.
     store.materialize_due_transitions();
     let route_table_id = request.route_table_id;
-    if !store
-        .transit_gateway_route_tables
-        .contains_key(route_table_id)
-    {
+    if !store.holds_transit_gateway_route_table_in_service(route_table_id) {
         return Err(invalid_transit_gateway_route_table_id_not_found(
             route_table_id,
         ));
@@ -3267,10 +3303,7 @@ pub fn associate_transit_gateway_route_table<E>(
 
     // The route table the request names, before the attachment: the operation's members name
     // the table first, and a request naming two unknown resources is told about the first one.
-    if !store
-        .transit_gateway_route_tables
-        .contains_key(transit_gateway_route_table_id)
-    {
+    if !store.holds_transit_gateway_route_table_in_service(transit_gateway_route_table_id) {
         return Err(invalid_transit_gateway_route_table_id_not_found(
             transit_gateway_route_table_id,
         ));
@@ -3403,7 +3436,7 @@ impl ComAmazonawsEc2Amazonec2State {
         let ready_in = self.transit_gateway_attachment_ready_in(transit_gateway_attachment_id);
 
         if let Some(route_table_id) = association_table.filter(|route_table_id| {
-            self.transit_gateway_route_tables.contains_key(route_table_id)
+            self.holds_transit_gateway_route_table_in_service(route_table_id)
                 && self
                     .transit_gateway_route_table_association_of_attachment(
                         transit_gateway_attachment_id,
@@ -3434,7 +3467,7 @@ impl ComAmazonawsEc2Amazonec2State {
         }
 
         if let Some(route_table_id) = propagation_table.filter(|route_table_id| {
-            self.transit_gateway_route_tables.contains_key(route_table_id)
+            self.holds_transit_gateway_route_table_in_service(route_table_id)
                 && !self.transit_gateway_propagations.contains_key(&(
                     route_table_id.clone(),
                     transit_gateway_attachment_id.to_string(),
@@ -3526,10 +3559,7 @@ pub fn disassociate_transit_gateway_route_table<E>(
     // call is asked against is the state the store is ACTUALLY in.
     store.materialize_due_transitions();
 
-    if !store
-        .transit_gateway_route_tables
-        .contains_key(transit_gateway_route_table_id)
-    {
+    if !store.holds_transit_gateway_route_table_in_service(transit_gateway_route_table_id) {
         return Err(invalid_transit_gateway_route_table_id_not_found(
             transit_gateway_route_table_id,
         ));

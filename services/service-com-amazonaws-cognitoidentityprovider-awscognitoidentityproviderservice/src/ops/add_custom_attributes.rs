@@ -258,15 +258,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Amazon Cognito's per-pool quota for custom attributes, which the whole
         // request has to fit inside: a partly applied request would leave the schema in
-        // a state no single call could have produced.
+        // a state no single call could have produced. Refused with the one sentence
+        // this service words that quota with, the same one a `CreateUserPool` whose
+        // `Schema` asks for more than the quota carries
+        // ([`crate::state::custom_attribute_quota_message`]).
         if pool.custom_attribute_count() + additions.len()
             > crate::state::MAX_CUSTOM_ATTRIBUTES_PER_POOL
         {
-            return Err(invalid_parameter(format!(
-                "User pool {} holds at most {} custom attributes.",
-                input.user_pool_id,
-                crate::state::MAX_CUSTOM_ATTRIBUTES_PER_POOL
-            )));
+            return Err(invalid_parameter(
+                crate::state::custom_attribute_quota_message(),
+            ));
         }
 
         // Appended in request order, after what the schema already holds, so the stored

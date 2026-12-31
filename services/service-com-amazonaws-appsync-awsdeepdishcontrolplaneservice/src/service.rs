@@ -237,11 +237,10 @@ fn grouped(value: i64) -> String {
     out
 }
 
-/// AppSync's own refusal for a member whose value the model rules out outright — an
-/// absent required member, or a value outside the member's modelled `@range`: the
-/// service's `BadRequestException`, naming the offending member, and the whole
-/// modelled range rather than the single bound that was crossed, in the sentence the
-/// service states THAT member's range in ([`RANGED_MEMBERS`]).
+/// AppSync's own refusal for a member whose value the model rules out outright — a value
+/// outside the member's modelled `@range`: the service's `BadRequestException`, naming the
+/// offending member, and the whole modelled range rather than the single bound that was
+/// crossed, in the sentence the service states THAT member's range in ([`RANGED_MEMBERS`]).
 ///
 /// The framework's generic report would name `ValidationException`, a shape no
 /// operation of this service models, so a client matching on `BadRequestException`
@@ -249,7 +248,11 @@ fn grouped(value: i64) -> String {
 /// member — the first the walk refused — where the framework's aggregates every
 /// clause, because that is how the service states it.
 ///
-/// `None` when no violation is of either kind; a length, a pattern or an enum value
+/// An ABSENT required member is NOT one of these: it never reaches the operation at all, so
+/// it is refused by the input validation in front of it and is stated in that layer's own
+/// voice ([`absent_member_refusal`]) rather than in the service's.
+///
+/// `None` when no violation is of that kind; a length, a pattern or an enum value
 /// set then keeps the framework's wording (see [`without_rejected_enum_values`]).
 fn member_refusal(violations: &[Violation]) -> Option<Refused> {
     violations.iter().find_map(|violation| {
@@ -257,7 +260,6 @@ fn member_refusal(violations: &[Violation]) -> Option<Refused> {
         let label = refusal_label(member);
         let range = RANGED_MEMBERS.iter().find(|(name, ..)| *name == member);
         let message = match violation.kind {
-            ViolationKind::MissingRequiredMember => crate::state::invalid_member_message(label),
             ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => match range {
                 Some((_, min, max, sentence)) => range_message(label, *min, *max, *sentence),
                 // A range this model does not declare cannot be stated; name the
@@ -270,6 +272,35 @@ fn member_refusal(violations: &[Violation]) -> Option<Refused> {
             code: BAD_REQUEST_CODE.to_string(),
             message,
         })
+    })
+}
+
+/// The refusal for a member the operation REQUIRES that the request did not carry: the
+/// input-validation layer's own `ValidationException` ([`FRAMEWORK_REFUSAL_CODE`]) and its
+/// constraint sentence, `N validation error(s) detected: Value at '<member path>' failed to
+/// satisfy constraint: Member must not be null`.
+///
+/// A member the model declares `@required` is part of the request SHAPE, so a request that
+/// omits it never reaches the operation: the refusal is the generic one every AWS service
+/// answers an input-shape violation with, and not one of the service's own modelled errors —
+/// which is what a client separating "my request was malformed" from "the service rejected my
+/// configuration" branches on. The member PATH is the framework's own
+/// (`eventConfig`, `eventConfig.authProviders`), so the caller is told exactly which member
+/// is absent, and the clause states NO value: there was none to echo
+/// (`::service_common::validation_message::valueless_clause`, which is the only part of the
+/// framework's own rendering this restates).
+///
+/// Read BEFORE every wording the service states itself, because the layer that answers it is
+/// the one in front of them. `None` when no violation is an absent required member.
+fn absent_member_refusal(violations: &[Violation]) -> Option<Refused> {
+    let clauses: Vec<String> = violations
+        .iter()
+        .filter(|violation| matches!(violation.kind, ViolationKind::MissingRequiredMember))
+        .filter_map(::service_common::validation_message::valueless_clause)
+        .collect();
+    Some(Refused {
+        code: FRAMEWORK_REFUSAL_CODE.to_string(),
+        message: ::service_common::validation_message::envelope_over(&clauses)?,
     })
 }
 
@@ -948,6 +979,11 @@ fn declared_form_refusal(violations: &[Violation]) -> Option<Refused> {
 /// refusal, so a request breaking several rules is stated in the voice of the first rule
 /// this service states:
 ///
+/// * a member the operation REQUIRES that the request did not carry is the input-validation
+///   layer's own `ValidationException` with the constraint sentence naming that member
+///   ([`absent_member_refusal`]), because a request omitting a member of the input SHAPE
+///   never reaches the operation at all — which is why it is read ahead of every wording
+///   below;
 /// * a TAGGING `resourceArn` whose value cannot be a resource ARN at all is its
 ///   own `BadRequestException` with the service's sentence for a malformed ARN —
 ///   naming the vendor it expected when the value is an ARN of another one
@@ -956,11 +992,10 @@ fn declared_form_refusal(violations: &[Violation]) -> Option<Refused> {
 ///   its own `BadRequestException` naming the lifetime and the bound the value
 ///   crossed ([`authorizer_ttl_refusal`]), which is the sentence the service states
 ///   that limit in rather than the form it states a page or batch size in;
-/// * a member the model rules out outright — absent though required, or
-///   outside its modelled `@range` — is its own `BadRequestException` naming
-///   that member, and its range when it has one ([`member_refusal`]); the
-///   framework's `ValidationException` is a shape no operation of this service
-///   models;
+/// * a member the model rules out outright — outside its modelled `@range` — is its own
+///   `BadRequestException` naming that member, and its range when it has one
+///   ([`member_refusal`]); the framework's `ValidationException` is a shape no operation of
+///   this service models;
 /// * a value outside an enumerated type's value set at a member whose refusal AppSync
 ///   WORDS ITSELF is its own `BadRequestException` carrying that sentence
 ///   ([`enum_refusals`]), which for a few members is the operation's own; the v1
@@ -1010,7 +1045,8 @@ pub(crate) fn stated_refusal(
     maps: &HashMap<String, String>,
     grouped_map_values: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Refused> {
-    resource_arn_refusal(violations)
+    absent_member_refusal(violations)
+        .or_else(|| resource_arn_refusal(violations))
         .or_else(|| authorizer_ttl_refusal(violations))
         .or_else(|| member_refusal(violations))
         .or_else(|| format_refusal(operation, violations))

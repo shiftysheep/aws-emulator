@@ -148,7 +148,11 @@ pub enum CreateFlowErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::create_flow::CreateFlowError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateFlowError = crate::scaffolded::Scaffolded<CreateFlowErrorModeled>;
+/// Widened by [`crate::state::Refusable`] so this operation can also answer the refusal this
+/// service words itself for a `customerEncryptionKeyArn` naming a key no data key can be drawn
+/// under — the modelled `AccessDeniedException` code at the status the recorded answer carries,
+/// which the modelled channel cannot construct (`crate::state::wire_refusals`).
+pub type CreateFlowError = crate::state::Refusable<CreateFlowErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -156,7 +160,7 @@ pub type CreateFlowError = crate::scaffolded::Scaffolded<CreateFlowErrorModeled>
 /// this operation is implemented.
 impl From<CreateFlowErrorModeled> for CreateFlowError {
     fn from(modeled: CreateFlowErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::Refusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -206,6 +210,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let region = crate::state::request_region(ctx.parts());
+
+        // Handing Amazon Bedrock the execution role the request names is the IAM
+        // action `iam:PassRole` performed on that ROLE — a permission of the
+        // CALLER, separate from the permission to make this call — so a principal
+        // the account's documents do not allow to lend that role out is refused
+        // before anything is resolved or written, so a refused create leaves no
+        // flow behind (`crate::service::authorization::pass_role_denial`).
+        if let Some(message) = crate::service::authorization::pass_role_denial(
+            &*self.engine,
+            ctx,
+            &input.execution_role_arn,
+        ) {
+            return Err(CreateFlowErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // A flow names the key its definition is encrypted under, so the flow can only be
+        // created if that key can really seal it: the data key the flow's material would be
+        // sealed under is DRAWN from the key before anything is written
+        // (`crate::state::customer_managed_key`), and a key the key service will not draw one
+        // under refuses the create. Asked with no guard of this service's store held, and
+        // before any record is written, so a refused create leaves no flow behind and the
+        // refused name never appears in `ListFlows`.
+        if crate::state::customer_managed_key::key_cannot_be_used(
+            &*self.engine,
+            ctx,
+            &region,
+            input.customer_encryption_key_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(crate::state::WireRefusal::key_cannot_be_used().into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
         state.materialise_due_transitions(now);

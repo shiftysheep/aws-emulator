@@ -32,6 +32,14 @@ service-common = { path = "../common" }
 # network a cluster is in. Only the generated client is needed, as the sibling guardduty
 # service declares it for the same hop.
 aws-sdk-eks = { version = "1", default-features = false }
+# A job run RUNS IN the virtual cluster's Kubernetes namespace: Amazon EMR on EKS
+# creates the run's Job there, and the cluster's API server runs its submitter pod
+# (`state::job_submitter`). The namespaces a container cluster holds and the Jobs it
+# runs are Amazon EKS's own objects, held in its own store in the shared engine, so
+# both the namespace a registration is admitted against and the Job a submission
+# creates are resolved and written where they live rather than copied here. No cycle:
+# that crate does not depend on this one.
+service-com-amazonaws-eks-awswesleyfrontend = { workspace = true }
 # SHA-256 behind `state::request_fingerprint`: the fixed-size digest that decides
 # whether a replayed `@idempotencyToken` carries the same request.
 sha2 = { workspace = true }
@@ -69,7 +77,6 @@ x509-cert = "0.2"
 # through EKS's OWN API; EC2 comes with it because that is where EKS resolves a cluster's
 # subnets and mints its security group, so the ids asserted here are the ones the account
 # really has (`tests/all/managed_endpoint_connection.rs`).
-service-com-amazonaws-eks-awswesleyfrontend = { workspace = true }
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The subnets the account has are asked of EC2 through its own API over the in-process
 # callback, the same seam this service resolves a placement through.

@@ -113,6 +113,9 @@ use super::provisioner::neptune_relational::{
     NEPTUNE_DB_SUBNET_GROUP, NEPTUNE_GLOBAL_CLUSTER,
 };
 use super::provisioner::lake_formation_data_cells_filters::LAKEFORMATION_DATA_CELLS_FILTER;
+use super::provisioner::kinesisanalyticsv2_applications::{
+    KINESISANALYTICSV2_APPLICATION, KINESISANALYTICSV2_SNAPSHOT,
+};
 use super::provisioner::fis_target_account_configurations::FIS_TARGET_ACCOUNT_CONFIGURATION;
 use super::provisioner::inspectorv2_resources::{
     INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION, INSPECTORV2_FILTER,
@@ -1308,7 +1311,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     KINESIS_CHANNEL,
     KINESIS_RESOURCE_POLICY,
     KINESIS_STREAM_CONSUMER,
-    "AWS::KinesisAnalyticsV2::Application",
+    // The Managed Service for Apache Flink application and the ENHANCED SNAPSHOT of one, both
+    // created in the owning service (`super::provisioner::kinesisanalyticsv2_applications`).
+    KINESISANALYTICSV2_APPLICATION,
+    KINESISANALYTICSV2_SNAPSHOT,
     // Amazon Kinesis Video Streams. The video stream and the WebRTC signaling channel are both
     // created in the owning service (`super::provisioner`), which is what that namespace
     // publishes resource types for.
@@ -1616,6 +1622,14 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY,
     // AWS Resource Groups
     "AWS::ResourceGroups::Group",
+    // Amazon Web Services Resource Explorer. The Region's INDEX, one VIEW of that index and the
+    // Region's DEFAULT-VIEW ASSOCIATION are each created in the owning service
+    // (`super::provisioner::resource_explorer`), through that service's own `CreateIndex`,
+    // `CreateView` and `AssociateDefaultView`, and removed by its `DeleteIndex`, `DeleteView`
+    // and `DisassociateDefaultView`.
+    crate::state::provisioner::resource_explorer::RESOURCE_EXPLORER_INDEX,
+    crate::state::provisioner::resource_explorer::RESOURCE_EXPLORER_VIEW,
+    crate::state::provisioner::resource_explorer::RESOURCE_EXPLORER_DEFAULT_VIEW_ASSOCIATION,
     // Amazon Route 53 and Route 53 Resolver
     "AWS::Route53::CidrCollection",
     "AWS::Route53::DelegationSet",
@@ -1964,6 +1978,7 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // Amazon WorkSpaces
     "AWS::WorkSpaces::ConnectionAlias",
     "AWS::WorkSpaces::Workspace",
+    crate::state::provisioning::workspaces_resources::WORKSPACES_IP_GROUP,
     // AWS X-Ray
     "AWS::XRay::Group",
     "AWS::XRay::ResourcePolicy",

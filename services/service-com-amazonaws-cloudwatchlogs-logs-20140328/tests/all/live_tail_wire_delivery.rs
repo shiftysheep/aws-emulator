@@ -27,6 +27,11 @@ use crate::live_tail_sessions::{decode_frames, delivered_by};
 const GROUP: &str = "/aws/emulator/live-tail-wire";
 const STREAM: &str = "wire-one";
 
+/// The group as a Live Tail session must name it: "Specify each log group by its ARN"
+/// (`StartLiveTailRequest$logGroupIdentifiers`), in the Region the credential scope below
+/// names and the account this emulator mints ARNs for.
+const GROUP_ARN: &str = "arn:aws:logs:eu-west-2:000000000000:log-group:/aws/emulator/live-tail-wire";
+
 /// The authorization header every request below carries. Request authentication is off on
 /// this router, so the header only has to name the credential scope the handlers read the
 /// Region out of.
@@ -137,7 +142,7 @@ async fn a_session_on_the_wire_carries_what_another_connection_ingests() {
         call(
             port,
             "StartLiveTail",
-            &json!({"logGroupIdentifiers": [GROUP]}),
+            &json!({"logGroupIdentifiers": [GROUP_ARN]}),
         )
     });
 

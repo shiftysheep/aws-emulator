@@ -20,9 +20,9 @@
 //!    (`smithy_query(query="operation", operation="ListNotifications")` publishes
 //!    `AccessDenied`, `InternalServer`, `Throttling` and `Validation` only), so a selector no
 //!    stored resource answers to selects nothing and gets an empty page — while a request
-//!    setting BOTH selectors is refused, because "Only one of WorkloadID or ResourceARN
-//!    should be specified" (`smithy_query(query="doc", shape="ListNotificationsInput",
-//!    member="ResourceArn")`).
+//!    setting BOTH selectors is refused with the sentence naming the one of them a request
+//!    may carry, because "Only one of WorkloadID or ResourceARN should be specified"
+//!    (`smithy_query(query="doc", shape="ListNotificationsInput", member="ResourceArn")`).
 //! 3. `MaxResults`/`NextToken` page over the selection: however small the page, following
 //!    `NextToken` enumerates every notification exactly once in one stable order, and the
 //!    page that holds the rest of the selection carries no `NextToken`. The published
@@ -512,8 +512,9 @@ async fn the_selectors_narrow_the_report_to_one_resource() {
         );
     }
 
-    // "Only one of WorkloadID or ResourceARN should be specified": a request setting both is
-    // refused, and the finding names both members a caller could drop.
+    // Both selectors at once is refused: the sentence names the two members a caller may
+    // send one of, and no per-member finding is reported — the rule is the relationship
+    // between them, so `Reason` is carried holding no value and `Fields` is absent.
     let both = list(
         &client,
         json!({ "WorkloadId": behind_first, "ResourceArn": behind_template }),
@@ -525,15 +526,19 @@ async fn the_selectors_narrow_the_report_to_one_resource() {
         "case \"both-selectors\": the two selectors are mutually exclusive, got {both:?}"
     );
     assert_eq!(
-        both.body
-            .get("Fields")
-            .and_then(Value::as_array)
-            .map(|fields| fields
-                .iter()
-                .map(|entry| field(entry, "Name"))
-                .collect::<Vec<String>>()),
-        Some(vec!["WorkloadId".to_string(), "ResourceArn".to_string()]),
-        "case \"both-selectors\": the finding must name both selectors, got {both:?}"
+        both.body.get("Message").and_then(Value::as_str),
+        Some("[Validation] Request can include only one of the following: [WorkloadId, ResourceArn]."),
+        "case \"both-selectors\": the sentence must name both selectors, got {both:?}"
+    );
+    assert_eq!(
+        both.body.get("Reason").and_then(Value::as_str),
+        Some(""),
+        "case \"both-selectors\": no modelled reason classifies this refusal, got {both:?}"
+    );
+    assert_eq!(
+        both.body.get("Fields"),
+        None,
+        "case \"both-selectors\": no per-member rule produced the finding, got {both:?}"
     );
 }
 

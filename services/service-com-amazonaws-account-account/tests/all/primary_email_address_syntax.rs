@@ -73,8 +73,8 @@ fn pattern_refusal_message(value: &str) -> String {
 const FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
 
 /// The status an update carries the moment it is started, and the one it carries
-/// once the one-time passcode has been presented — two of
-/// `PrimaryEmailUpdateStatus`'s four values.
+/// once the one-time passcode has been presented on an account no approval team
+/// protects — two of `PrimaryEmailUpdateStatus`'s five values.
 const PENDING: &str = "PENDING";
 const ACCEPTED: &str = "ACCEPTED";
 

@@ -303,25 +303,29 @@ pub struct CrossRegionModel {
     /// a model for and names in its description.
     pub regions: &'static [&'static str],
     /// The instant the cross-region profile over this model came into being: its
-    /// `createdAt`.
+    /// `createdAt`, stated ONLY where AWS publishes one the rule does not give the profile.
     ///
-    /// Published data of the PROFILE, written per row. A profile is published when
-    /// cross-region routing for its model is turned on, which is no earlier than the
-    /// capability's own first day ([`CROSS_REGION_PROFILES_PUBLISHED_AT`]) and no earlier
-    /// than the model's launch ([`FoundationModel::start_of_life_time`]) — and need be
-    /// neither of those days, which is why a profile AWS publishes an instant of its own
-    /// for carries a row here instead of the day the rule would give it
-    /// ([`cross_region_profile_publication`]).
-    pub published_at: &'static str,
-    /// The instant the profile's record last changed: its `updatedAt`.
+    /// A profile is published when cross-region routing for its model is turned on, which is
+    /// no earlier than the capability's own first day
+    /// ([`CROSS_REGION_PROFILES_PUBLISHED_AT`]) and no earlier than the model's launch
+    /// ([`FoundationModel::start_of_life_time`]): a model launched into a capability that
+    /// already existed is routed across regions FROM ITS LAUNCH, and one that predates the
+    /// capability from the capability's first day
+    /// ([`cross_region_profile_publication`]). That instant is published ONCE — on the
+    /// model's own row — so a row here leaves this `None` unless AWS turned the capability on
+    /// for the model LATER than both, which is the only case the rule cannot give; a day
+    /// restated here beside the model's own is a second copy of one published fact, and the
+    /// copy is what drifts.
+    pub published_at: Option<&'static str>,
+    /// The instant the profile's record last changed: its `updatedAt`, stated ONLY where AWS
+    /// has revised the record since publishing it.
     ///
-    /// Published data of the profile as well, and its own value rather than a copy of
-    /// [`CrossRegionModel::published_at`]: AWS revises a published profile after publishing
-    /// it — widening the regions it routes to, re-pointing it at another copy of its model —
-    /// and reports that revision here, so a row AWS has revised carries a LATER instant,
-    /// down to the sub-second precision the record was written at. A row with no published
-    /// revision carries its publication instant, which is when its record last changed.
-    pub last_revised_at: &'static str,
+    /// AWS revises a published profile after publishing it — widening the regions it routes
+    /// to, re-pointing it at another copy of its model — and reports that revision here, so a
+    /// row AWS has revised carries a LATER instant, down to the sub-second precision the
+    /// record was written at. A row AWS publishes no revision of leaves this `None` and
+    /// reports its publication instant, which is when its record last changed.
+    pub last_revised_at: Option<&'static str>,
 }
 
 /// The cross-region inference profiles AWS publishes facts of its OWN for, in `modelId`
@@ -339,33 +343,33 @@ pub struct CrossRegionModel {
 /// offers, or one it offers no longer whose profile AWS goes on publishing
 /// ([`PAST_END_OF_LIFE_MODELS`]) — a profile OUTLIVES the offering of its model.
 ///
-/// Only the regions and the two instants are written here; everything else a profile
-/// reports about its model — the brand its name carries, the regions it routes to — is read
-/// off that model's published row or computed from the geography, so the two catalogs cannot
-/// disagree about one model.
+/// Only the regions and — where the rule does not give them — the two instants are written
+/// here; everything else a profile reports about its model, its publication instant
+/// included, is read off that model's published row or computed from the geography, so the
+/// two catalogs cannot disagree about one model.
 pub const CROSS_REGION_MODELS: &[CrossRegionModel] = &[
     CrossRegionModel {
         model_id: "amazon.nova-lite-v1:0",
         regions: NOVA_REGIONS,
-        published_at: NOVA_PROFILES_PUBLISHED_AT,
-        last_revised_at: NOVA_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
     },
     CrossRegionModel {
         model_id: "amazon.nova-micro-v1:0",
         regions: NOVA_REGIONS,
-        published_at: NOVA_PROFILES_PUBLISHED_AT,
-        last_revised_at: NOVA_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
     },
     CrossRegionModel {
         model_id: "amazon.nova-pro-v1:0",
         regions: NOVA_REGIONS,
-        published_at: NOVA_PROFILES_PUBLISHED_AT,
-        last_revised_at: NOVA_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
     },
     CrossRegionModel {
         model_id: "anthropic.claude-3-5-sonnet-20240620-v1:0",
-        published_at: CROSS_REGION_PROFILES_PUBLISHED_AT,
-        last_revised_at: CROSS_REGION_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
         regions: &[
             "ap-northeast-1",
             "ap-northeast-2",
@@ -382,8 +386,8 @@ pub const CROSS_REGION_MODELS: &[CrossRegionModel] = &[
     },
     CrossRegionModel {
         model_id: "anthropic.claude-3-5-sonnet-20241022-v2:0",
-        published_at: "2024-10-22T00:00:00Z",
-        last_revised_at: "2024-10-22T00:00:00Z",
+        published_at: None,
+        last_revised_at: None,
         regions: &[
             "ap-northeast-1",
             "ap-northeast-2",
@@ -397,8 +401,8 @@ pub const CROSS_REGION_MODELS: &[CrossRegionModel] = &[
     },
     CrossRegionModel {
         model_id: "anthropic.claude-3-haiku-20240307-v1:0",
-        published_at: CROSS_REGION_PROFILES_PUBLISHED_AT,
-        last_revised_at: CROSS_REGION_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
         regions: &[
             "ap-northeast-1",
             "ap-northeast-2",
@@ -414,8 +418,8 @@ pub const CROSS_REGION_MODELS: &[CrossRegionModel] = &[
     },
     CrossRegionModel {
         model_id: "anthropic.claude-3-sonnet-20240229-v1:0",
-        published_at: CROSS_REGION_PROFILES_PUBLISHED_AT,
-        last_revised_at: CROSS_REGION_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
         regions: &[
             "ap-northeast-1",
             "ap-southeast-1",
@@ -430,70 +434,71 @@ pub const CROSS_REGION_MODELS: &[CrossRegionModel] = &[
     CrossRegionModel {
         model_id: "deepseek.r1-v1:0",
         regions: &["us-east-1", "us-east-2", "us-west-2"],
-        published_at: "2025-03-10T00:00:00Z",
-        last_revised_at: "2025-03-10T00:00:00Z",
+        published_at: None,
+        last_revised_at: None,
     },
     CrossRegionModel {
         model_id: "meta.llama3-1-70b-instruct-v1:0",
         regions: LLAMA_3_1_REGIONS,
-        published_at: LLAMA_3_1_PROFILES_PUBLISHED_AT,
+        // The line predates the capability, so the rule would give its profiles the
+        // capability's own first day; AWS turned cross-region routing on for them later.
+        published_at: Some(LLAMA_3_1_PROFILES_PUBLISHED_AT),
         // Revised after publication, like the other size of its line, at the sub-second
         // precision its record was written at.
-        last_revised_at: "2024-11-04T18:03:02.240465160Z",
+        last_revised_at: Some("2024-11-04T18:03:02.240465160Z"),
     },
     CrossRegionModel {
         model_id: "meta.llama3-1-8b-instruct-v1:0",
         regions: LLAMA_3_1_REGIONS,
-        published_at: LLAMA_3_1_PROFILES_PUBLISHED_AT,
+        published_at: Some(LLAMA_3_1_PROFILES_PUBLISHED_AT),
         // Revised since publication as well, a moment before the 70B profile's own
         // revision — the two were re-pointed in one pass.
-        last_revised_at: "2024-11-04T18:02:21.191757959Z",
+        last_revised_at: Some("2024-11-04T18:02:21.191757959Z"),
     },
     CrossRegionModel {
         model_id: "meta.llama3-2-11b-instruct-v1:0",
         regions: LLAMA_3_2_REGIONS,
-        published_at: LLAMA_3_2_PROFILES_PUBLISHED_AT,
-        last_revised_at: LLAMA_3_2_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
     },
     CrossRegionModel {
         model_id: "meta.llama3-2-1b-instruct-v1:0",
         regions: LLAMA_3_2_REGIONS,
-        published_at: LLAMA_3_2_PROFILES_PUBLISHED_AT,
-        last_revised_at: LLAMA_3_2_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
     },
     CrossRegionModel {
         model_id: "meta.llama3-2-3b-instruct-v1:0",
         regions: LLAMA_3_2_REGIONS,
-        published_at: LLAMA_3_2_PROFILES_PUBLISHED_AT,
-        last_revised_at: LLAMA_3_2_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
     },
     CrossRegionModel {
         model_id: "meta.llama3-2-90b-instruct-v1:0",
         regions: LLAMA_3_2_REGIONS,
-        published_at: LLAMA_3_2_PROFILES_PUBLISHED_AT,
-        last_revised_at: LLAMA_3_2_PROFILES_PUBLISHED_AT,
+        published_at: None,
+        last_revised_at: None,
     },
     CrossRegionModel {
         model_id: "meta.llama3-3-70b-instruct-v1:0",
         regions: &["us-east-1", "us-east-2", "us-west-2"],
-        published_at: "2024-12-06T00:00:00Z",
-        last_revised_at: "2024-12-06T00:00:00Z",
+        // Turned on for the model days AFTER the model itself launched, and at the instant
+        // of day the record was written: the instant the recorded `ListInferenceProfiles`
+        // page reports as this profile's `createdAt`, which the model's launch day does not
+        // give it.
+        published_at: Some(LLAMA_3_3_PROFILES_PUBLISHED_AT),
+        last_revised_at: None,
     },
 ];
-
-/// The day the cross-region profiles over the Amazon Nova text models came into being: the
-/// line was launched with cross-region routing already turned on for it, so its profiles
-/// were published with the models themselves.
-const NOVA_PROFILES_PUBLISHED_AT: &str = "2024-12-03T00:00:00Z";
 
 /// The day the cross-region profiles over the Meta Llama 3.1 models came into being — the
 /// two sizes of that line got theirs together, which is why the day is stated once, as
 /// their region list is.
 const LLAMA_3_1_PROFILES_PUBLISHED_AT: &str = "2024-11-01T00:00:00Z";
 
-/// The day the cross-region profiles over the Meta Llama 3.2 generation came into being:
-/// that generation was launched with cross-region routing turned on for it.
-const LLAMA_3_2_PROFILES_PUBLISHED_AT: &str = "2024-09-25T00:00:00Z";
+/// The instant the cross-region profile over Meta's Llama 3.3 70B Instruct came into being:
+/// later than the model's own launch, so the rule does not give it.
+const LLAMA_3_3_PROFILES_PUBLISHED_AT: &str = "2024-12-17T19:17:00Z";
 
 /// The regions the Meta Llama 3.2 models are offered in: the two US regions that hold a
 /// copy of them, which is what the profile published over each one routes to.
@@ -534,9 +539,9 @@ const LLAMA_3_1_REGIONS: &[&str] = &[
 /// into being before the capability it belongs to was offered, however long its model had
 /// been available by then.
 ///
-/// The lower bound of every row's instants ([`CrossRegionModel::published_at`]), and the day
-/// the first of them were published, which is why the rows published then name it rather
-/// than repeating the date.
+/// The lower bound of every published profile's instants, and the instant a profile over a
+/// model that predates the capability came into being, which is why the rule reads it rather
+/// than each such row repeating the date ([`cross_region_profile_publication`]).
 pub const CROSS_REGION_PROFILES_PUBLISHED_AT: &str = "2024-08-26T00:00:00Z";
 
 /// How many regions of a geography must hold a model's copy for a cross-region profile to
@@ -737,7 +742,7 @@ pub(super) fn region_list(regions: &[&str]) -> String {
 
 /// Every system-defined inference profile Amazon Bedrock publishes in `region`, as the
 /// `InferenceProfileSummary` a listing carries, in the order the profiles CAME INTO BEING:
-/// by the instant each one was published ([`CrossRegionModel::published_at`]), then by the
+/// by the instant each one was published ([`PublishedCrossRegionProfile::published_at`]), then by the
 /// name it is published under, then by its own id, so the order is total and a page boundary
 /// falls at one row.
 ///
@@ -943,18 +948,21 @@ fn derive_published_cross_region_profiles() -> Vec<PublishedCrossRegionProfile> 
             let stated = CROSS_REGION_MODELS
                 .iter()
                 .find(|row| row.model_id == model.model_id);
+            // The capability is turned on for a model at its own launch, or at the
+            // capability's first day for a model that predates it, so the instant is read
+            // off the model's published row unless AWS turned it on LATER than both.
+            let published_at = stated
+                .and_then(|row| row.published_at)
+                .unwrap_or_else(|| cross_region_profile_publication(model));
             PublishedCrossRegionProfile {
                 model,
                 regions: stated
                     .map_or_else(every_cross_region_region, |row| row.regions.to_vec()),
-                published_at: stated.map_or_else(
-                    || cross_region_profile_publication(model),
-                    |row| row.published_at,
-                ),
-                last_revised_at: stated.map_or_else(
-                    || cross_region_profile_publication(model),
-                    |row| row.last_revised_at,
-                ),
+                published_at,
+                // A profile AWS publishes no revision of last changed when it was published.
+                last_revised_at: stated
+                    .and_then(|row| row.last_revised_at)
+                    .unwrap_or(published_at),
             }
         })
         .collect();

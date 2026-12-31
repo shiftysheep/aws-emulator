@@ -322,7 +322,7 @@ async fn update_fallback(router: &MultiServiceRouter, zone_id: &str, enable: boo
 }
 
 /// The public-DNS fallback status a zone's own read reports, and `None` for a zone that
-/// reports none — which is a zone no request has configured the feature on.
+/// reports none — which is a public zone, the feature being a private zone's.
 async fn reported_fallback(router: &MultiServiceRouter, zone_id: &str) -> Option<String> {
     let read = get_zone(router, zone_id).await;
     read.first("Features/PublicDNSFallbackStatus")
@@ -412,9 +412,9 @@ async fn public_dns_fallback_can_be_turned_on_only_in_a_tier_that_offers_it() {
         bare_zone_id(&created)
     };
     assert_eq!(
-        reported_fallback(&router, &zone).await,
-        None,
-        "a zone nothing turned the feature on for has no status of it to report"
+        reported_fallback(&router, &zone).await.as_deref(),
+        Some(PUBLIC_DNS_FALLBACK_DISABLED),
+        "a zone nothing turned the feature on for reports it off"
     );
     let refused = update_fallback(&router, &zone, true).await;
     assert_eq!(
@@ -430,8 +430,8 @@ async fn public_dns_fallback_can_be_turned_on_only_in_a_tier_that_offers_it() {
         refused.body
     );
     assert_eq!(
-        reported_fallback(&router, &zone).await,
-        None,
+        reported_fallback(&router, &zone).await.as_deref(),
+        Some(PUBLIC_DNS_FALLBACK_DISABLED),
         "a refused enable leaves the feature as it was"
     );
 

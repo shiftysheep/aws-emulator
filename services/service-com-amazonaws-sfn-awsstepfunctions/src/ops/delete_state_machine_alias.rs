@@ -152,10 +152,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service in the region this endpoint serves — a malformed ARN, another
         // service's, an unqualified state machine ARN, a version ARN — is a defect in
         // the REQUEST, which `InvalidArn` reports, and never an alias that is absent.
+        // As the describe states it, an ARN that parses and names a state machine of
+        // this service but carries no qualifier naming an alias of it — a version
+        // qualifier included — is refused for the qualifier it is missing
+        // (`crate::state::missing_alias_qualifier_message`).
         let endpoint_region = crate::state::request_region(ctx.parts());
         if let Err(message) = crate::state::read_state_machine_alias_arn(
             &input.state_machine_alias_arn,
             &endpoint_region,
+            crate::state::missing_alias_qualifier_message,
         ) {
             return Err(
                 DeleteStateMachineAliasErrorModeled::InvalidArn(InvalidArn {

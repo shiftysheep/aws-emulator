@@ -569,11 +569,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .encryption_config
             .as_deref()
             .filter(|entries| !entries.is_empty());
-        if let Some(entries) = requested_encryption {
-            if let Err(why) = state::encryption_config_key_arn(entries, &region) {
-                return Err(invalid_parameter(&input.name, why));
-            }
-        }
+        let encryption_key = match requested_encryption {
+            Some(entries) => match state::encryption_config_key_arn(entries, &region) {
+                Ok(key_arn) => Some(key_arn),
+                Err(why) => return Err(invalid_parameter(&input.name, why)),
+            },
+            None => None,
+        };
 
         // "The desired Kubernetes version for your cluster": a version Amazon EKS
         // offers a control plane for, which is a released row of the calendar this
@@ -792,6 +794,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service.
         let arn = ::engine::emulator_arn("eks", &region, &format!("cluster/{}", input.name));
         let resource_id = state::derive_cluster_resource_id(&arn);
+        // The cluster's own ARN, kept for the authorization its control plane holds on the
+        // key its secrets are encrypted under: that grant is taken on behalf of THIS
+        // cluster, which the ARN is what names ([`state::settle_cluster_grant`]).
+        let cluster_arn = arn.clone();
 
         // `ipFamily` decides which of the two service CIDRs the cluster reports: an
         // `ipv4` cluster gets the requested block, or the one Amazon EKS assigns when the
@@ -911,7 +917,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &state::oidc_issuer_authority(ctx.parts(), ctx.endpoint().as_str()),
         );
 
-        let record = ClusterRecord {
+        let mut record = ClusterRecord {
             name: input.name.clone(),
             // The address the cluster's Kubernetes API server answers on, which is
             // published once the listener for it is open (below): a cluster
@@ -954,7 +960,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default()
                 .into_iter()
                 .collect::<::std::collections::BTreeMap<_, _>>(),
-            encryption_config: input.encryption_config.unwrap_or_default(),
+            // The configuration as Amazon EKS stores it: an entry that named no
+            // `resources` takes the one value the member supports, so what the cluster
+            // reports always says what is encrypted
+            // ([`state::normalized_encryption_config`], shared with
+            // `AssociateEncryptionConfig`).
+            encryption_config: state::normalized_encryption_config(
+                input.encryption_config.as_deref().unwrap_or_default(),
+            ),
             access_config: Some(access_config),
             bootstrap_cluster_creator_admin_permissions,
             // "Default value is false."
@@ -1021,8 +1034,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A new cluster holds the entries this create materialised and no
             // others: the cluster creator's own
             // ([`state::cluster_creator_access_entry`], written when
-            // `accessConfig.bootstrapClusterCreatorAdminPermissions` holds), and
-            // then one per `CreateAccessEntry` a caller makes.
+            // `accessConfig.bootstrapClusterCreatorAdminPermissions` holds), the
+            // one Amazon EKS files for its own service-linked role on a cluster
+            // that relies only on access entries (filed below, once the record
+            // carries the mode that decides it), and then one per
+            // `CreateAccessEntry` a caller makes.
             access_entries: bootstrap_access_entry
                 .into_iter()
                 .map(|entry| (entry.principal_arn.clone(), entry))
@@ -1058,6 +1074,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .collect()
             },
         };
+        // Amazon EKS reaches the cluster it manages as its own service-linked role.
+        // A cluster that relies ONLY on access entries keeps no `aws-auth`
+        // ConfigMap for that grant to live in, so on such a cluster the grant IS an
+        // access entry and this create files it
+        // ([`state::ClusterRecord::file_service_linked_role_access_entry`]); a
+        // cluster that still authenticates through the ConfigMap grants it there
+        // instead and so holds no entry for the role.
+        record.file_service_linked_role_access_entry(now);
 
         let key = (region.clone(), input.name.clone());
         // The store's own refusals and the write, under ONE lock — which is released
@@ -1137,7 +1161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // What this cluster's control plane exports to CloudWatch Logs, read off the
             // record while the lock is held; the export itself runs below, with none.
             let log_export = state::ControlPlaneLogExport::of(&record, input.logging.as_ref());
-            guard.arn_index.insert(arn, key.clone());
+            guard.arn_index.insert(arn.clone(), key.clone());
             guard.clusters.insert(key.clone(), record);
             (cluster, log_export)
         };
@@ -1219,6 +1243,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(export) = log_export.as_ref() {
             state::export_control_plane_logs_and_record(ctx, &store, &region, &key, export).await;
         }
+
+        // A cluster whose Kubernetes secrets are encrypted uses the caller's KMS key long
+        // after this call returns — its API server asks that key to encrypt a Secret as
+        // one is written and to decrypt it whenever it is read — so the authorization for
+        // that use is taken on the key now, as the grant AWS KMS holds for this cluster
+        // ([`state::settle_cluster_grant`]). A cluster that encrypts nothing takes none.
+        state::settle_cluster_grant(
+            &*self.engine,
+            &region,
+            &cluster_arn,
+            encryption_key.as_deref(),
+        );
 
         Ok(CreateClusterOutput {
             cluster: Some(cluster),

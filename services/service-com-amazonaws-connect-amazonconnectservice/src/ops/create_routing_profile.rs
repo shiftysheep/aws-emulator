@@ -276,6 +276,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: crate::state::tags_in(input.tags),
             last_modified_time: now,
             last_modified_region: region,
+            // A created routing profile is never the instance's default one: the default is
+            // the profile the instance is provisioned with, not one a caller minted.
+            is_default: false,
         };
         instance.routing_profiles.insert(id.clone(), record);
 

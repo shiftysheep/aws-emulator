@@ -2571,11 +2571,9 @@ pub const MAX_OUTSTANDING_OPEN_ID_TOKENS: usize = 10_000;
 /// under, that trust policy's principal, the condition-key prefix it is written against, and
 /// the `Provider` the Security Token Service reports — so the whole value is fixed text and no
 /// part of it comes from the request, the pool, the Region or the address the mint was reached
-/// at. What a minted token announces in `iss` is a different thing: the authority its holder
-/// DEREFERENCES to find the signing key, which is an address this emulator answers on
-/// ([`minting_issuer`]), and this documented issuer only where this process is served on no
-/// address at all. This emulator serves the two documents a verifier dereferences an issuer for
-/// under this documented host and under any address of this emulator a client dialled
+/// at. What a minted token announces in `iss` is this same documented issuer
+/// ([`minting_issuer`]): this emulator serves the two documents a verifier dereferences an
+/// issuer for under this documented host and under any address of this emulator a client dialled
 /// ([`issuer_addressed_at`]); a value naming either spelling is read as this service's own
 /// ([`is_published_token_issuer`]).
 pub const OIDC_TOKEN_ISSUER: &str = "https://cognito-identity.amazonaws.com";
@@ -3871,11 +3869,13 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 ///
 /// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity token
 /// carries, and the ONE non-registered claim such a token states — the principal tags of its
-/// issue — and NOTHING ELSE: as `iss` the issuer this mint is dereferenced at
-/// ([`minting_issuer`], an authority this emulator answers on, because a holder of the token
-/// resolves that claim to find the key set its signature is checked against) — the identity
+/// issue — and NOTHING ELSE: as `iss` the issuer every mint of this service announces
+/// ([`minting_issuer`], the issuer AWS documents for it, whose two documents this emulator
+/// serves so a holder of the token can resolve that claim to the key set its signature is
+/// checked against) — the identity
 /// pool as the audience, the identity as the subject, the `amr` authentication-methods
-/// reference ([`authentication_methods`]) and the validity window (`iat`, `exp`).
+/// reference ([`authentication_methods`]), the validity window (`iat`, `exp`) and the
+/// identifier of the issuance itself (`jti`).
 ///
 /// The PRINCIPAL TAGS an issue carries are stated under
 /// [`session_tags::PRINCIPAL_TAGS_CLAIM`], as the one
@@ -3886,15 +3886,22 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 /// not at all rather than an empty map — a token says what its issuer asserts about it and no
 /// member more.
 ///
-/// A vended token is the issuer's signed STATEMENT about the identity it was minted for, so
-/// what it states is exactly what the issuer asserts: a registered claim this issuer does not
-/// assert is not written into it, because every consumer reads the claim set — a trust policy
-/// condition over the published claims, a verifier that checks `iss`/`aud`/`exp`, a client
-/// that keys a cache on what the token says. In particular no per-CALL identifier (RFC 7519
-/// §4.1.7's `jti`) is added: two issuances for one identity inside one second state the same
-/// claims about it and are therefore the same statement, and the next second's are different
-/// ones because the window moved — the token is distinguished by what it asserts, never by a
-/// discriminator minted beside it.
+/// A vended token is the issuer's signed STATEMENT about ONE ISSUANCE, so beside what it
+/// asserts about the identity it carries the identifier of the issuance itself (RFC 7519
+/// §4.1.7's `jti`, "a unique identifier for the JWT [...] The identifier value MUST be
+/// assigned in a manner that ensures that there is a negligible probability that the same
+/// value will be accidentally assigned to a different data object"): the claim set otherwise
+/// states nothing but the identity, the audience, the window and what authenticated it, so a
+/// consumer that reads the claim set — a trust policy condition over the published claims, a
+/// verifier that checks `iss`/`aud`/`exp`, a client that keys a cache on what the token says
+/// — is told no member more.
+///
+/// The `jti` is what makes two issuances for one identity two tokens rather than one value
+/// handed out twice: inside one second every other claim of the second issuance is the
+/// first's, so without it the two are the same string and the registry that records what each
+/// issuance was for ([`ComAmazonawsCognitoidentityAwscognitoidentityserviceState::open_id_tokens`],
+/// keyed by the token) cannot tell them apart. It is minted for the issuance and derived from
+/// nothing the request carries ([`guid`]).
 ///
 /// `None` when the claim set could not be SIGNED ([`token_signing::signed_token`]), so a
 /// token is either signed or not issued at all and the caller answers its own server error
@@ -3919,6 +3926,7 @@ pub fn open_id_token(
         "amr": amr,
         "iat": unix_seconds(issued_at),
         "exp": unix_seconds(expiration),
+        "jti": guid(),
     });
     if let Some(tags) = session_tags::principal_tags_claim(principal_tags) {
         if let Some(stated) = claims.as_object_mut() {
@@ -4892,8 +4900,8 @@ pub fn record_issued_web_identity<Eng: Send + Sync + 'static>(
             // service principal a role's trust policy grants the assume to and the prefix of
             // the condition keys it is written against) — a name rather than an address, so it
             // is the same value in every environment, however the mint that issued the token
-            // was reached and whatever authority that token's own `iss` points its verifier at
-            // ([`minting_issuer`]).
+            // was reached, and it is the host of the very issuer that token's own `iss`
+            // announces ([`minting_issuer`]).
             issuer: OIDC_TOKEN_ISSUER.to_string(),
             audience: issued.identity_pool_id.clone(),
             subject: issued.identity_id.clone(),

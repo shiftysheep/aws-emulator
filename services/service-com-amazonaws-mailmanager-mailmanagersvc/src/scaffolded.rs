@@ -177,6 +177,41 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The wire error code of the modelled `ResourceNotFoundException`, the class this service
+/// answers a request naming a resource it holds nothing for under
+/// (`smithy_query(query="shape",shape="ResourceNotFoundException")`).
+pub const RESOURCE_NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+
+/// The HTTP status this service answers that class at.
+///
+/// 400, NOT the `@httpError(404)` the modelled shape carries: `@httpError` is an HTTP-BINDING
+/// trait and this service's protocols bind nothing of an operation to the transport (the
+/// operation travels in `X-Amz-Target` for `awsJson1_0` and in the URI for `rpcv2Cbor`, and
+/// every member in the body), so the status a front end of either answers a CLASS at is a fact
+/// of that front end rather than of the shape's trait — and this service's recorded wire
+/// answers a resource that is not there in the client-error status, which is also what a
+/// client's retry layer reads as the modelled client failure rather than as a routing or
+/// endpoint failure. The shape, its `Message` member and its wire error code are unchanged:
+/// only the status line is.
+pub const RESOURCE_NOT_FOUND_STATUS: u16 = 400;
+
+/// The status this service answers the modelled error `shape_name` at, where `modeled_status`
+/// is the status that error's own shape declares.
+///
+/// Only the not-found class differs from its declared status ([`RESOURCE_NOT_FOUND_CODE`] at
+/// [`RESOURCE_NOT_FOUND_STATUS`]); every other class this model declares keeps the status its
+/// shape declares, so a class whose recorded status differs states that here, beside this one.
+/// Stated once, for every operation, so the status one handler answers a missing resource with
+/// cannot drift from another's.
+#[must_use]
+pub fn modeled_error_status(shape_name: &str, modeled_status: u16) -> u16 {
+    if shape_name == RESOURCE_NOT_FOUND_CODE {
+        RESOURCE_NOT_FOUND_STATUS
+    } else {
+        modeled_status
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -300,11 +335,15 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     ///
     /// Keep it 501 and not a 5xx server fault: SDK retry classifiers treat those as
     /// retryable, so a client would retry an operation that can never succeed.
+    ///
+    /// A modeled error is answered with the status THIS SERVICE answers that error's CLASS at
+    /// ([`modeled_error_status`]), which for the not-found class is not the status the shape's
+    /// `@httpError` trait names.
     fn http_status(&self) -> u16 {
         match self {
             Self::NotImplemented(_) => 501,
-            Self::Modeled(e) => e.http_status(),
-            // The service's own status for this error, which is why this variant exists.
+            Self::Modeled(e) => modeled_error_status(e.shape_name(), e.http_status()),
+            // The status the handler stated for this error, which is why this variant exists.
             Self::ModeledWithStatus { status, .. } => *status,
             Self::ValidationException(_) => 400,
         }
@@ -319,6 +358,40 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) | Self::ModeledWithStatus { error: e, .. } => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the status this service answers a modelled error at is decided per CLASS — the
+    /// not-found class is answered in the client-error status rather than at the
+    /// `@httpError(404)` its shape declares, and every other class keeps the status its own
+    /// shape declares.
+    ///
+    /// The rows are every error shape this service's model declares, each with the
+    /// `@httpError` it carries
+    /// (`smithy_query(query="shape",shape="AccessDeniedException,ConflictException,ResourceNotFoundException,ServiceQuotaExceededException,ThrottlingException,ValidationException")`),
+    /// so the table spans the statuses the classification can be asked about rather than the
+    /// one class that is answered outside its declared status.
+    #[test]
+    fn only_the_not_found_class_is_answered_outside_its_declared_status() {
+        for (shape, declared, expected) in [
+            ("ResourceNotFoundException", 404_u16, 400_u16),
+            ("AccessDeniedException", 403, 403),
+            ("ConflictException", 409, 409),
+            ("ServiceQuotaExceededException", 402, 402),
+            ("ThrottlingException", 429, 429),
+            ("ValidationException", 400, 400),
+        ] {
+            let answered = modeled_error_status(shape, declared);
+            assert_eq!(
+                answered, expected,
+                "case {shape:?}: a modelled {declared} must be answered as {expected}, got \
+                 {answered}"
+            );
         }
     }
 }

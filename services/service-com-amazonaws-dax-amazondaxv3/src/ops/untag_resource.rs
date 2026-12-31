@@ -3,8 +3,11 @@
 //! @op UntagResource
 //!
 //! Removes the tags the request names from the cluster its `ResourceName` ARN addresses,
-//! and answers the tags that were removed (`Tags`: "The tag keys that have been removed
-//! from the cluster"), so a following `ListTags` reports only the tags that stayed.
+//! and answers the tags that are STILL attached to it afterwards, as full Key/Value pairs,
+//! so the answer is the same tag set a `ListTags` taken straight after reports. (The
+//! `Tags` member's own prose reads "The tag keys that have been removed from the cluster",
+//! which is not what the service answers; a client refreshing its cached tag set from this
+//! response needs the tags that remain.)
 //!
 //! Every key is resolved against the cluster's stored tags BEFORE any of them is removed:
 //! a key the cluster does not carry is refused with `TagNotFoundFault` ("The tag does not
@@ -184,22 +187,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Resolved first, so a key the cluster does not carry leaves every tag in place,
         // and the refusal lists EVERY key that is not present rather than the first.
-        let mut removed: Vec<Tag> = Vec::with_capacity(input.tag_keys.len());
-        let mut missing: Vec<String> = Vec::new();
-        for key in &input.tag_keys {
-            match cluster
-                .tags
-                .iter()
-                .find(|(stored, _)| stored == key)
-                .cloned()
-            {
-                Some((stored_key, value)) => removed.push(Tag {
-                    key: Some(stored_key),
-                    value: Some(value),
-                }),
-                None => missing.push(key.clone()),
-            }
-        }
+        let missing: Vec<String> = input
+            .tag_keys
+            .iter()
+            .filter(|key| !cluster.tags.iter().any(|(stored, _)| stored == *key))
+            .cloned()
+            .collect();
         if !missing.is_empty() {
             return Err(UntagResourceErrorModeled::TagNotFoundFault(
                 crate::state::tag_not_found(&missing),
@@ -210,8 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cluster.remove_tag(key);
         }
 
+        // The tag set the resource carries AFTER the removal, read out of the record just
+        // written — the same view `ListTags` reports, so the two agree by construction.
         Ok(UntagResourceOutput {
-            tags: Some(removed),
+            tags: Some(cluster.tag_views()),
         })
     }
 }

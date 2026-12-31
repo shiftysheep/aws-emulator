@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsenateservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iotdeviceadvisor#ListSuiteDefinitionsRequest")]
+// `skip_validation` names the page size: Device Advisor does not judge `maxResults` by the
+// `range 1..50` its shape publishes — a listing asked for a page outside that range is
+// SERVED — so the member's constraint traits are dropped from the boundary walk and the
+// page size is decided by the listing itself (`crate::state::page_request`). Every other
+// member of this input keeps its constraint traits.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iotdeviceadvisor#ListSuiteDefinitionsRequest",
+    skip_validation = ["maxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListSuiteDefinitionsInput {
     pub max_results: Option<i32>,

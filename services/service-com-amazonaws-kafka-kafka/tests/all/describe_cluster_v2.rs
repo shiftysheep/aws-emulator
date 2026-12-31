@@ -14,10 +14,13 @@
 //! The harness is the shared `crate::kafka_harness`, so these suites and every
 //! other one in this crate drive the service identically.
 
+use std::time::Duration;
+
 use serde_json::Value;
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    hold_until, pct, sleep_past_activation, ClusterRequest, Emulator, Owed, Reply, HELD_WINDOW,
+    ACCOUNT, REGION,
 };
 
 /// `DescribeClusterV2`'s URI, per the model's `http` binding on the operation.
@@ -266,7 +269,10 @@ async fn describe_v2_reports_the_state_the_clock_owes() {
         .create_ok(&ClusterRequest::named("v2-activation"))
         .await;
 
-    // Straight after the create, the transition is not due yet.
+    // Straight after the create, the transition is not due yet: the instant the
+    // service stored for it is HELD ahead, so every read below is taken inside the
+    // phase however fast the host runs.
+    hold_until(&emulator, Owed::ClusterActivation(&arn), HELD_WINDOW);
     for attempt in 0..3 {
         let reply = describe_v2(&emulator, &arn).await;
         assert_eq!(
@@ -277,7 +283,7 @@ async fn describe_v2_reports_the_state_the_clock_owes() {
         );
     }
 
-    sleep_past_activation();
+    hold_until(&emulator, Owed::ClusterActivation(&arn), Duration::ZERO);
     // And repeated reads after it are stable: a read materialises the owed
     // transition, nothing else.
     for attempt in 0..3 {

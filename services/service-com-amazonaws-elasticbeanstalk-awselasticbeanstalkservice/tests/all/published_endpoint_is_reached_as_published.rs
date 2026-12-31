@@ -3,24 +3,29 @@
 //! Reaching an environment at the address it published, TAKING THE WHOLE ADDRESS OFF
 //! THAT VALUE — the host it names and the port it names, and nothing else.
 //!
-//! RULE under test: every value this service publishes for a client to reach an
-//! environment — `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
-//! environment") and the `EndpointURL` beside it ("for load-balanced, autoscaling
-//! environments, the URL to the LoadBalancer. For single-instance environments, the
-//! IP address of the instance"), both from
-//! `smithy_query(query="operation", operation="DescribeEnvironments")` — is the
+//! RULE under test: `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
+//! environment",
+//! `smithy_query(query="operation", operation="DescribeEnvironments")`) is the
 //! `host:port` of a socket THIS EMULATOR ANSWERS ON, so a client that concatenates a
 //! scheme onto the value and opens a connection is answered by that environment's own
 //! deployed application. A client is handed nothing beside the value: a value naming a
 //! host of a zone Amazon Web Services serves, or one carrying no port this emulator
 //! answers anything on, is an address no request a client sends ever arrives at.
 //!
-//! This is the one thing the sibling dial suites do NOT hold. They accept a published
+//! The `EndpointURL` beside it is NOT such an address: each of its two documented
+//! halves ("for load-balanced, autoscaling environments, the URL to the LoadBalancer.
+//! For single-instance environments, the IP address of the instance") names one
+//! RESOURCE and carries no port, so it is reached the way a client reaches a name — by
+//! resolving the host here and stating it, which this suite does for it beside the
+//! port-carrying dial of the `CNAME`.
+//!
+//! This is the one thing the sibling dial suites do NOT hold for the `CNAME`. They
+//! accept a published
 //! value that carries no port of its own and reach it by dialling the socket the
 //! environment plane itself is served on, stating the value as the request's `Host`
 //! (`published_endpoint_is_dialable.rs::answered`) — a client that resolved the host
-//! here, which is a fair reading of a NAME but supplies the port the published value
-//! owed. This suite takes that branch away: every published value has to name a socket
+//! here, which is a fair reading of a NAME but supplies the port the `CNAME` owed. This
+//! suite takes that branch away for the `CNAME`: it has to name a socket
 //! of this emulator on its own, and the dial is made at the port the value itself
 //! carries. The form suites beside them read the value's labels without dialling it
 //! (`published_address_hosts.rs`, `published_endpoint_is_a_dns_host.rs`).
@@ -40,7 +45,6 @@
 //! application's.
 
 use crate::application_version_processing::zip_of;
-use crate::dialled_published_address::dialled_read;
 use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_published_address, TEST_REGION};
 use crate::published_environment_name::ok_in;
@@ -190,11 +194,12 @@ async fn published(
     .to_string()
 }
 
-/// RULE: every value this service publishes for an environment names a socket of this
+/// RULE: the `CNAME` this service publishes for an environment names a socket of this
 /// emulator ON ITS OWN — host and port both — and a client holding nothing but that
-/// value is answered there by that environment's own deployed application, for both
-/// the `CNAME` and the `EndpointURL`, whichever of the `EndpointURL`'s two documented
-/// halves answers behind the environment.
+/// value is answered there by that environment's own deployed application; the
+/// `EndpointURL` beside it names the RESOURCE answering behind the environment,
+/// carrying no port, and a client that resolves that host here is answered by the same
+/// application, whichever of the member's two documented halves answers behind it.
 #[tokio::test]
 async fn a_published_value_is_reached_at_the_address_it_names() {
     let emulator = Emulator::with_object_storage();
@@ -244,16 +249,23 @@ async fn a_published_value_is_reached_at_the_address_it_names() {
             // The shared statement of the member's form: an address of the machine
             // this emulator runs on, with no scheme and no path.
             assert_published_address(case, element, &value);
-            // And the half this suite adds: the value names the PORT too, so a client
-            // holding nothing else has a socket to open rather than a host it would
-            // have to guess a port for. `dialled_read` below reads that port off the
-            // value and refuses a value that carries none.
-            assert!(
-                value.contains(':'),
-                "case {case:?}: the published {element} {value:?} must name the socket this \
-                 emulator answers the environment on, port and all, so a client holding only \
-                 this value can open a connection"
-            );
+            // And the half this suite adds for the CNAME: the value names the PORT too,
+            // so a client holding nothing else has a socket to open rather than a host
+            // it would have to guess a port for. The `EndpointURL` names a resource
+            // instead, which carries no port on either of its documented halves.
+            match member {
+                Member::Cname => assert!(
+                    value.contains(':'),
+                    "case {case:?}: the published {element} {value:?} must name the socket this \
+                     emulator answers the environment on, port and all, so a client holding only \
+                     this value can open a connection"
+                ),
+                Member::Endpoint => assert!(
+                    !value.contains(':'),
+                    "case {case:?}: the published {element} {value:?} names the resource \
+                     answering behind the environment, which carries no port"
+                ),
+            }
 
             for (what, target, status, body) in [
                 ("the root document", "/", 200, Some(row.document)),
@@ -270,8 +282,13 @@ async fn a_published_value_is_reached_at_the_address_it_names() {
                 let case = format!("{case}, {element}, {what}");
                 // Dialled through the one statement of how a published authority is
                 // reached that this binary already has: a real connection to the
-                // socket the value names, stating that value and nothing else.
-                let (answered_status, answered_body) = dialled_read(&case, &value, target).await;
+                // socket the value names where it names one, and otherwise to the
+                // socket the plane is served on, stating the value as the `Host`.
+                let (answered_status, answered_body) =
+                    crate::published_endpoint_is_dialable::answered(
+                        &emulator, &case, &value, target,
+                    )
+                    .await;
                 assert_eq!(
                     answered_status, status,
                     "case {case:?}: expected {status} from {value}{target}, got \

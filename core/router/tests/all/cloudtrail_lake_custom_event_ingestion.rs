@@ -326,7 +326,7 @@ fn a_channel_the_control_plane_created_ingests_audit_events_at_once() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a current-thread runtime");
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let rows: Vec<Row> = vec![
                 Row {
                     case: "one flat event, the documented store create",
@@ -499,7 +499,7 @@ fn only_a_channel_the_control_plane_does_not_hold_is_refused_as_absent() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a current-thread runtime");
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             const REGION: &str = "us-west-2";
             let batch = vec![(
                 "repro-1".to_string(),

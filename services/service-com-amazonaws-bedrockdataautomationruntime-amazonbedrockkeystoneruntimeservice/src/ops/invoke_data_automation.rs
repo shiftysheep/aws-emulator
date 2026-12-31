@@ -198,17 +198,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service that owns them, on the same footing and for the same reason: a project
         // or blueprint that resolves to nothing describes no extraction, whichever invoke
         // operation was asked for it.
-        if let Some(message) = crate::state::unresolved_reference_refusal(
+        // The resources the submission REFERENCES are resolved against the build-time
+        // service that owns them, on the same footing and for the same reason: a project
+        // or blueprint that resolves to nothing describes no extraction, whichever invoke
+        // operation was asked for it — and whichever one was asked, the unresolved
+        // project answers the same access-denied class, so the answer is no oracle for
+        // which project ids the account holds.
+        if let Some(refusal) = crate::state::unresolved_reference_refusal(
             &*self.engine,
             input.data_automation_configuration.as_ref(),
             input.blueprints.as_deref(),
+            InvokeDataAutomationErrorModeled::AccessDeniedException,
+            InvokeDataAutomationErrorModeled::ValidationException,
         ) {
-            return Err(InvokeDataAutomationErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(message.to_string()),
-                },
-            )
-            .into());
+            return Err(refusal);
         }
 
         // A well-formed SYNCHRONOUS invocation is still a 501, which is why the

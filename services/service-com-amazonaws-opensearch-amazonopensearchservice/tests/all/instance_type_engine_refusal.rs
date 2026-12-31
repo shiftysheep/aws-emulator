@@ -53,7 +53,7 @@ use super::domain_lifecycle::{
 /// than this suite asserting the gates against themselves.
 const UNOFFERED: [(&str, &str); 12] = [
     ("Elasticsearch_5.1", "ultrawarm1.medium.search"),
-    ("Elasticsearch_6.7", "ultrawarm1.xlarge.search"),
+    ("Elasticsearch_6.7", "ultrawarm1.large.search"),
     ("Elasticsearch_7.1", "c6g.large.search"),
     ("Elasticsearch_7.8", "r6g.2xlarge.search"),
     ("Elasticsearch_7.8", "t4g.small.search"),

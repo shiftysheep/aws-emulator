@@ -20,7 +20,7 @@
 //! count the single `ALL` entry stands for, the number of entries in the target
 //! list, the broker id those entries name, and the cluster's own state and version.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
@@ -28,7 +28,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    pct, poll_until_active, sleep_past_activation, Emulator, Reply, ACCOUNT, REGION,
+    hold_until, pct, poll_until_active, sleep_past_activation, Emulator, Owed, Reply, HELD_WINDOW,
+    ACCOUNT, REGION,
 };
 
 /// The message Amazon MSK answers a request for a resource it does not hold with,
@@ -252,7 +253,9 @@ async fn a_storage_update_is_applied_when_its_operation_comes_due() {
 
         // The change comes due with the operation, not with the call: a reader in
         // between sees the cluster UPDATING under that operation, at the storage it
-        // still runs.
+        // still runs. The transition the accepted update left owed is HELD, so that
+        // reader is served inside the phase however fast the host runs.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), HELD_WINDOW);
         let pending = emulator.describe(&arn).await;
         assert_eq!(
             pending.at("/clusterInfo/state").as_str(),
@@ -281,6 +284,7 @@ async fn a_storage_update_is_applied_when_its_operation_comes_due() {
             pending.body
         );
 
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), Duration::ZERO);
         poll_until_active(&emulator, &arn, &case).await;
         let after = emulator.describe(&arn).await;
         assert_eq!(
@@ -678,45 +682,34 @@ async fn a_cluster_that_is_not_active_takes_no_storage_update() {
         let created = emulator
             .call("POST", "/v1/clusters", Some(create_body(name, 3, recorded)))
             .await;
-        let started = Instant::now();
         let arn = created.body["clusterArn"]
             .as_str()
             .unwrap_or_else(|| panic!("case {name:?}: no clusterArn in {}", created.body))
             .to_string();
+        // The phase is held open by the instant the service stored for the
+        // activation, so the update below is made inside it however long the read
+        // before it takes.
+        hold_until(&emulator, Owed::ClusterActivation(&arn), HELD_WINDOW);
         let version = current_version(&emulator, &arn).await;
         let reply = update(&emulator, &arn, &version, json!([target("ALL", Some(200), None)])).await;
-        let within_the_creating_span = started.elapsed() < CLUSTER_ACTIVATION_DELAY;
-        if within_the_creating_span {
-            assert_eq!(
-                (reply.status, reply.error_code()),
-                (400, "BadRequestException"),
-                "case {name:?}: expected a 400 BadRequestException while the cluster is CREATING, got {} {}",
-                reply.status,
-                reply.body
-            );
-        } else {
-            // The provisioning span may have elapsed on a loaded machine, in which
-            // case the cluster was ACTIVE by the time the update ran and the update
-            // is the accepted one — never a success against a CREATING cluster, and
-            // never any other error.
-            assert!(
-                reply.status == 200 || (reply.status, reply.error_code()) == (400, "BadRequestException"),
-                "case {name:?}: expected the state refusal or an accepted update, got {} {}",
-                reply.status,
-                reply.body
-            );
-        }
-        // The cluster finishes provisioning either way, and only an ACCEPTED update
-        // may have changed its storage.
+        assert_eq!(
+            (reply.status, reply.error_code()),
+            (400, "BadRequestException"),
+            "case {name:?}: expected a 400 BadRequestException while the cluster is CREATING, got {} {}",
+            reply.status,
+            reply.body
+        );
+        // The cluster finishes provisioning once that instant is due, and the
+        // refused update changed nothing.
+        hold_until(&emulator, Owed::ClusterActivation(&arn), Duration::ZERO);
         poll_until_active(&emulator, &arn, name).await;
         let described = emulator.describe(&arn).await;
-        let expected_size = if reply.status == 200 { Some(200) } else { recorded };
         assert_eq!(
             (
                 described.at("/clusterInfo/state").as_str(),
                 described.at(VOLUME_SIZE_POINTER).as_i64()
             ),
-            (Some("ACTIVE"), expected_size),
+            (Some("ACTIVE"), recorded),
             "case {name:?}: a refused update must not change the provisioning cluster, got {}",
             described.body
         );

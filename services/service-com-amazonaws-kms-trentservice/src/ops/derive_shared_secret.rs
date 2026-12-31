@@ -260,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // a bad request rather than a failure of the primitive.
             Err(crate::state::KeyAgreementRefusal::PeerPublicKey) => {
                 return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::invalid_peer_public_key_message(&key.key_spec),
+                    crate::state::INVALID_PEER_PUBLIC_KEY_MESSAGE,
                 ));
             }
             // A key whose material is not held here at all — a key whose origin is

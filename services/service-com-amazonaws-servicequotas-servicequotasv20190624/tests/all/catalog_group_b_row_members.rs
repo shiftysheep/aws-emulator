@@ -147,8 +147,10 @@ fn rows() -> Vec<PublishedRow> {
             600_000_000.0,
         )
         .describe(
-            "The maximum number of records that can be processed in a machine learning-based \
-             matching workflow in the current AWS Region.",
+            "The maximum number of records that can be processed by a machine learning-based \
+             matching workflow in this account in AWS Regions of ap-northeast-1, \
+             ap-southeast-1, ap-southeast-2, ca-central-1, eu-central-1, eu-west-1, us-east-1, \
+             us-east-2, us-west-2.",
         ),
         published_row("entityresolution", "L-6FC8FD6D", "Concurrent matching jobs", 1.0)
             .fixed()

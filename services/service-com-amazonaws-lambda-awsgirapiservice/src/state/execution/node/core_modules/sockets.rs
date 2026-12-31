@@ -5,41 +5,49 @@
 //! A managed `nodejs*` runtime is a promise about an interpreter AND about the standard library
 //! that comes with it, so a handler — or a bundle it ships — whose module body says
 //! `require('net')` or `require('tls')` loads on the runtime it was written for, and so it has
-//! to here. A module of that standard library this emulator registers no capability for is
-//! SUPPLIED on the resolver path instead of being absent from it: what is refused is the CALL
-//! that needs the capability, never the import, because an import that fails points the
-//! developer at a deployment package that is not at fault. The same decision stands behind
-//! the modules this runtime supplies for a capability it has none of ([`super::host_absent`]).
+//! to here.
 //!
-//! What is this module's own, and what it refuses:
+//! A Lambda function has OUTBOUND network access, so a handler that opens a stream socket to a
+//! reachable address connects: the connection is carried by the host seam this emulator already
+//! opens one over ([`crate::state::execution::guest_socket`], the same seam the Python runtime's
+//! `socket` module stands on), whose other end is the protocol handler of a data plane this
+//! emulator opened, a server of the machine the run is inside, the DNS of the function's own
+//! VPC or this emulator's own API endpoint. Nothing leaves this process: an address none of
+//! them answers at is answered the way a host answers one — a refused connection, no route, or
+//! a name that resolves to nothing — and a name is resolved by the resolver of this execution
+//! environment ([`super::dns`]) rather than against any host name service.
+//!
+//! What is this module's own:
 //!
 //! * the NAMES a program reads off `net` and `tls` are all here, so a module that imports one
 //!   of them to call it later, or to name it at all, imports and runs;
 //! * the pieces that are COMPUTATION are performed rather than refused: which form of address
 //!   a string is, the identity check a certificate's names are matched by, and the arguments of
 //!   each entry point as node reads them;
-//! * HOLDING a socket is not. The JavaScript engine an invocation runs in reaches the host
-//!   through the host functions the runtime installs and through nothing else ([`super::super`]
-//!   module docs), and none of them is a socket, so a call that would open or accept a
-//!   connection reports the failure a host answers for a system call that is not there —
-//!   `ENOSYS` — through that entry point's own channel: thrown where node throws, and emitted
-//!   on the socket or the server where node reports it there.
+//! * every failure of a connection is the one the seam reported, under the node error code of
+//!   that failure ([`FAILURE_CODES`] in the source below) — a connection nothing answers is
+//!   `ECONNREFUSED`, a name that resolves to nothing is `ENOTFOUND`, and a wait that was not
+//!   answered is `ETIMEDOUT`.
 //!
-//! What a handler CAN reach of the network is the one request this runtime sends for it, which
-//! is the `http`/`https` client ([`super::http`]) and the HTTP server of this run those two
-//! modules also hold; a name a handler resolves is answered by the resolver of the execution
-//! environment ([`super::dns`]). Nothing here invents a connection: no socket is reported as
-//! open, no byte as sent and no peer certificate as seen.
+//! LISTENING is not this runtime's: nothing accepts a connection in the sandbox, so a `listen`
+//! reports the failure a host answers for a system call that is not there — `ENOSYS` — on the
+//! server the program holds. The HTTP server of this run is the one server a handler stands up,
+//! and its two modules hold it ([`super::http`]).
 
-/// `net`: the address readings, and the entry points that would hold a socket.
+/// `net`: the address readings, and the stream sockets this runtime opens.
 pub(super) const NET_SOURCE: &str = r##"
 'use strict';
 
 var EventEmitter = require('events');
 
-// The number a system call that is not there answers with, which is what a connection nothing
-// carried reports. node carries it negated in `errno`, as the result it came from.
+// The number a system call that is not there answers with, which is what a server nothing can
+// accept on reports. node carries it negated in `errno`, as the result it came from.
 var ENOSYS = 38;
+
+// The host half of this module: the one seam a connection of this runtime is carried over.
+function host() {
+    return globalThis.__lambdaRuntime;
+}
 
 function inherit(child, parent) {
     child.prototype = Object.create(parent.prototype);
@@ -60,6 +68,68 @@ function notOpened(syscall, address, port) {
         error.port = port;
     }
     return error;
+}
+
+// The node error CODE each failure of the host seam is reported under, by the number the
+// failure carries in `errno` — the same numbers a host answers these failures with.
+var FAILURE_CODES = {
+    '-2': 'ENOTFOUND',
+    '9': 'EBADF',
+    '11': 'EAGAIN',
+    '24': 'EMFILE',
+    '32': 'EPIPE',
+    '101': 'ENETUNREACH',
+    '104': 'ECONNRESET',
+    '107': 'ENOTCONN',
+    '110': 'ETIMEDOUT',
+    '111': 'ECONNREFUSED'
+};
+
+// ... and by the KIND of failure it is, for the failures that carry no number.
+var FAILURE_KINDS = {
+    name: 'ENOTFOUND',
+    refused: 'ECONNREFUSED',
+    timeout: 'ETIMEDOUT',
+    wouldblock: 'EAGAIN',
+    tls: 'ERR_TLS_HANDSHAKE_FAILED',
+    // A run with no seam into this emulator, or one whose budget is spent, has no network to
+    // reach anything over at all — which is not the same as an address nothing answers at.
+    unavailable: 'ENETDOWN'
+};
+
+// How long ONE look at the wire waits for something to arrive, in seconds: the read is a
+// BOUNDED wait rather than a poll, so a quiet peer costs this run a few looks a second instead
+// of one per turn of its event loop. The host clamps it to what the run has left, so no look
+// outlasts the invocation.
+var READ_WAIT_SECONDS = 0.05;
+
+// One failure the seam reported, as the error a node program branches on: the code of the
+// failure, the syscall that produced it, and the address it was made toward.
+function failureOf(reported, syscall, address, port) {
+    var held = reported === undefined || reported === null ? {} : reported;
+    var number = held.errno === undefined || held.errno === null ? null : String(held.errno);
+    var code = (number !== null && FAILURE_CODES[number] !== undefined)
+        ? FAILURE_CODES[number]
+        : (FAILURE_KINDS[held.kind] === undefined ? 'ECONNREFUSED' : FAILURE_KINDS[held.kind]);
+    var written = syscall + ' ' + code;
+    if (address !== undefined) {
+        written += ' ' + String(address) + ':' + String(port);
+    }
+    var error = new Error(written);
+    error.errno = held.errno === undefined || held.errno === null ? 0 : held.errno;
+    error.code = code;
+    error.syscall = syscall;
+    if (address !== undefined) {
+        error.address = address;
+        error.port = port;
+    }
+    return error;
+}
+
+// ONE call on the host seam, which answers either what the call produced or the failure it
+// came to.
+function socketCall(verb, request) {
+    return host().socket(verb, request);
 }
 
 // "Tests if input is an IPv4 address": four decimal octets, each inside one byte and written
@@ -144,7 +214,7 @@ function connectArguments(first, second, third) {
 }
 
 // "This class is an abstraction of a TCP socket": the object a program holds a connection by.
-// Nothing is connected, so every reading of a peer is absent and no byte is reported written.
+// Until a connect is answered it holds none, and every reading of a peer is absent.
 function Socket() {
     EventEmitter.call(this);
     this.connecting = false;
@@ -159,11 +229,76 @@ function Socket() {
     this.localAddress = undefined;
     this.localPort = undefined;
     this.timeout = undefined;
+    // The HANDLE the host seam gave this connection, which names it for every later call; and
+    // whether the program has asked for what arrives to be handed to it as it does.
+    this._handle = null;
+    this._flowing = false;
+    this._pumping = false;
+    this._ended = false;
+    this._encoding = null;
 }
 
 inherit(Socket, EventEmitter);
 
-// The connection this runtime cannot open, reported on the socket the program was handed —
+// The bytes that have arrived, handed over as node hands them: a `Buffer`, or the text of
+// the encoding the program asked for.
+Socket.prototype._handOver = function (data) {
+    var bytes = require('buffer').Buffer.from(data, 'base64');
+    this.bytesRead += bytes.length;
+    this.emit('data', this._encoding === null ? bytes : bytes.toString(this._encoding));
+};
+
+// Read what has arrived on this connection, for as long as the program is taking it: one
+// bounded read per turn, so what arrives is handed over as it arrives without the run spinning
+// on a silent peer. The pump stops when the peer has closed its end, when the socket is
+// destroyed, and when the program stops taking what arrives — a paused socket is not read from.
+Socket.prototype._pump = function () {
+    if (this._pumping || !this._flowing || this._handle === null || this.destroyed
+        || this._ended) {
+        return;
+    }
+    this._pumping = true;
+    var self = this;
+    var step = function () {
+        self._pumping = false;
+        if (!self._flowing || self._handle === null || self.destroyed || self._ended) {
+            return;
+        }
+        var answered = socketCall('recv', {
+            handle: self._handle,
+            size: 65536,
+            timeout: READ_WAIT_SECONDS
+        });
+        if (answered.error !== undefined) {
+            // Nothing has arrived YET, which is what a read that waited its span and was
+            // answered nothing says: the connection is still open, so the pump looks again.
+            if (answered.error.kind === 'wouldblock' || answered.error.kind === 'timeout') {
+                self._pumping = true;
+                globalThis.setImmediate(step);
+                return;
+            }
+            self.destroyed = true;
+            self.readyState = 'closed';
+            self.emit('error', failureOf(answered.error, 'read'));
+            self.emit('close', true);
+            return;
+        }
+        if (answered.data === '') {
+            // The peer closed its end, which is the end of this stream.
+            self._ended = true;
+            self.readyState = 'closed';
+            self.emit('end');
+            self.emit('close', false);
+            return;
+        }
+        self._handOver(answered.data);
+        self._pumping = true;
+        globalThis.setImmediate(step);
+    };
+    globalThis.setImmediate(step);
+};
+
+// The connection this runtime opens, reported on the socket the program was handed —
 // deferred, because a program attaches its `connect` and `error` handlers to that socket after
 // the call that asked for it.
 Socket.prototype.connect = function (first, second, third) {
@@ -172,38 +307,105 @@ Socket.prototype.connect = function (first, second, third) {
     if (taken.listener !== null) {
         this.once('connect', taken.listener);
     }
-    var failure = notOpened(
-        'connect',
-        taken.options.host === undefined ? 'localhost' : String(taken.options.host),
-        taken.options.port === undefined ? 0 : taken.options.port
-    );
+    var address = taken.options.host === undefined
+        ? 'localhost'
+        : String(taken.options.host);
+    var port = taken.options.port === undefined ? 0 : Number(taken.options.port);
+    this.connecting = true;
+    this.readyState = 'opening';
     Promise.resolve().then(function () {
-        self.destroyed = true;
-        self.emit('error', failure);
-        self.emit('close', true);
+        if (self.destroyed) {
+            return;
+        }
+        var answered = socketCall('connect', { host: address, port: port });
+        self.connecting = false;
+        if (answered.error !== undefined) {
+            self.destroyed = true;
+            self.readyState = 'closed';
+            self.emit('error', failureOf(answered.error, 'connect', address, port));
+            self.emit('close', true);
+            return;
+        }
+        self._handle = answered.handle;
+        self.pending = false;
+        self.readyState = 'open';
+        self.remoteAddress = answered.peerHost;
+        self.remotePort = answered.peerPort;
+        self.remoteFamily = isIPv6(answered.peerHost) ? 'IPv6' : 'IPv4';
+        self.localAddress = answered.sourceHost === null ? undefined : answered.sourceHost;
+        self.localPort = answered.sourcePort === null ? undefined : answered.sourcePort;
+        self.emit('connect');
+        self.emit('ready');
+        self._pump();
     });
     return this;
 };
 
 Socket.prototype.write = function (data, encoding, callback) {
     var done = typeof encoding === 'function' ? encoding : callback;
-    var failure = notOpened('write');
-    if (typeof done === 'function') {
-        Promise.resolve().then(function () { done(failure); });
+    var named = typeof encoding === 'function' ? undefined : encoding;
+    var Buffer = require('buffer').Buffer;
+    var bytes = Buffer.isBuffer(data)
+        ? data
+        : Buffer.from(String(data), named === undefined ? 'utf8' : named);
+    if (this._handle === null) {
+        var failure = notOpened('write');
+        if (typeof done === 'function') {
+            Promise.resolve().then(function () { done(failure); });
+        }
+        return false;
     }
-    return false;
+    var answered = socketCall('send', {
+        handle: this._handle,
+        data: bytes.toString('base64')
+    });
+    var self = this;
+    if (answered.error !== undefined) {
+        var reported = failureOf(answered.error, 'write');
+        Promise.resolve().then(function () {
+            self.emit('error', reported);
+            if (typeof done === 'function') {
+                done(reported);
+            }
+        });
+        return false;
+    }
+    this.bytesWritten += bytes.length;
+    if (typeof done === 'function') {
+        Promise.resolve().then(function () { done(null); });
+    }
+    return true;
 };
 
-Socket.prototype.end = function () {
-    this.destroyed = true;
+Socket.prototype.end = function (data, encoding, callback) {
+    var done = typeof data === 'function' ? data
+        : (typeof encoding === 'function' ? encoding : callback);
+    if (data !== undefined && data !== null && typeof data !== 'function') {
+        this.write(data, typeof encoding === 'function' ? undefined : encoding);
+    }
     var self = this;
-    Promise.resolve().then(function () { self.emit('close', false); });
+    if (this._handle !== null) {
+        // "Half-closes the socket ... it is still possible for the server to send some data":
+        // the writing half is shut and the reading half stays open.
+        socketCall('shutdown', { handle: this._handle, how: 'write' });
+    }
+    Promise.resolve().then(function () {
+        self.emit('finish');
+        if (typeof done === 'function') {
+            done();
+        }
+    });
     return this;
 };
 
 Socket.prototype.destroy = function (error) {
-    this.destroyed = true;
     var self = this;
+    if (this._handle !== null) {
+        socketCall('close', { handle: this._handle });
+        this._handle = null;
+    }
+    this.destroyed = true;
+    this.readyState = 'closed';
     Promise.resolve().then(function () {
         if (error !== undefined && error !== null) {
             self.emit('error', error);
@@ -225,12 +427,46 @@ Socket.prototype.setNoDelay = function () { return this; };
 Socket.prototype.setKeepAlive = function () { return this; };
 Socket.prototype.ref = function () { return this; };
 Socket.prototype.unref = function () { return this; };
-Socket.prototype.address = function () { return {}; };
-Socket.prototype.pause = function () { return this; };
-Socket.prototype.resume = function () { return this; };
+Socket.prototype.address = function () {
+    if (this.localAddress === undefined) {
+        return {};
+    }
+    return {
+        address: this.localAddress,
+        port: this.localPort,
+        family: isIPv6(this.localAddress) ? 'IPv6' : 'IPv4'
+    };
+};
 
-// "This class is used to create a TCP … server": nothing can be accepted, so a listen is the
-// failure a bind that is not there answers with, reported on the server the program holds.
+Socket.prototype.setEncoding = function (encoding) {
+    this._encoding = encoding === undefined || encoding === null ? null : String(encoding);
+    return this;
+};
+
+// Attaching a `data` listener puts the socket in flowing mode, which is what makes what
+// arrives be handed over as it arrives.
+Socket.prototype.on = function (event, listener) {
+    var added = EventEmitter.prototype.on.call(this, event, listener);
+    if (event === 'data') {
+        this.resume();
+    }
+    return added;
+};
+
+Socket.prototype.resume = function () {
+    this._flowing = true;
+    this._pump();
+    return this;
+};
+
+Socket.prototype.pause = function () {
+    this._flowing = false;
+    return this;
+};
+
+// "This class is used to create a TCP … server": nothing can be accepted in this execution
+// environment, so a listen is the failure a bind that is not there answers with, reported on
+// the server the program holds.
 function Server(options, listener) {
     EventEmitter.call(this);
     this.listening = false;
@@ -302,7 +538,8 @@ module.exports = {
 };
 "##;
 
-/// `tls`: the certificate reading, and the entry points that would hold a secure socket.
+/// `tls`: the certificate reading, and the secure stream sockets this runtime opens over the
+/// same seam.
 pub(super) const TLS_SOURCE: &str = r##"
 'use strict';
 
@@ -313,33 +550,54 @@ var net = require('net');
 var DEFAULT_MIN_VERSION = 'TLSv1.2';
 var DEFAULT_MAX_VERSION = 'TLSv1.3';
 
+function host() {
+    return globalThis.__lambdaRuntime;
+}
+
 function inherit(child, parent) {
     child.prototype = Object.create(parent.prototype);
     child.prototype.constructor = child;
 }
 
-// A secure socket is a socket, and this runtime holds none ([`NET_SOURCE`]): the call that
-// would open one is refused by the socket underneath it, and nothing here reports a handshake,
-// a cipher or a peer certificate that no connection produced.
+// A secure socket is a socket with a TLS session over it: the connection underneath is the one
+// `net` opens, and the handshake is run by the host seam that carries it — so the version, the
+// cipher suite and the peer certificate a program reads back are the ones that handshake
+// negotiated and nothing of a session is composed here.
 function TLSSocket(socket, options) {
     net.Socket.call(this, options);
     this.authorized = false;
     this.authorizationError = undefined;
     this.encrypted = true;
     this.alpnProtocol = false;
+    this._session = null;
 }
 
 inherit(TLSSocket, net.Socket);
 
 TLSSocket.prototype.getPeerCertificate = function () {
-    // "If the peer does not provide a certificate … an empty object will be returned": no peer
-    // was reached, so there is no certificate to report.
-    return {};
+    // "If the peer does not provide a certificate … an empty object will be returned": what is
+    // reported is the certificate the handshake presented, read from the session.
+    if (this._session === null || this._session.certificateFields === null
+        || this._session.certificateFields === undefined) {
+        return {};
+    }
+    return this._session.certificateFields;
 };
 
 TLSSocket.prototype.getCertificate = function () { return {}; };
-TLSSocket.prototype.getCipher = function () { return {}; };
-TLSSocket.prototype.getProtocol = function () { return null; };
+TLSSocket.prototype.getCipher = function () {
+    if (this._session === null) {
+        return {};
+    }
+    return {
+        name: this._session.cipher,
+        standardName: this._session.cipher,
+        version: this._session.protocol
+    };
+};
+TLSSocket.prototype.getProtocol = function () {
+    return this._session === null ? null : this._session.protocol;
+};
 TLSSocket.prototype.getSession = function () { return undefined; };
 TLSSocket.prototype.isSessionReused = function () { return false; };
 TLSSocket.prototype.renegotiate = function (options, callback) {
@@ -399,9 +657,53 @@ function matchesName(hostname, pattern) {
     return cut > 0 && hostname.slice(cut + 1) === pattern.slice(2);
 }
 
+// "tls.connect(): creates a new TLSSocket": the connection is opened by `net` and the
+// handshake run over it once that connection is up, which is when a secure socket is ready.
 function connect(first, second, third) {
-    var socket = new TLSSocket();
-    net.Socket.prototype.connect.call(socket, first, second, third);
+    var options = first !== null && typeof first === 'object' ? first : {};
+    var listener = null;
+    if (typeof second === 'function') {
+        listener = second;
+    } else if (typeof third === 'function') {
+        listener = third;
+    } else if (typeof first !== 'object' && typeof second === 'object' && second !== null) {
+        options = second;
+    }
+    if (typeof first !== 'object' || first === null) {
+        options = { port: first };
+        if (typeof second === 'string') {
+            options.host = second;
+        }
+    }
+    var socket = new TLSSocket(null, options);
+    if (listener !== null) {
+        socket.once('secureConnect', listener);
+    }
+    var named = options.servername === undefined
+        ? (options.host === undefined ? 'localhost' : String(options.host))
+        : String(options.servername);
+    socket.once('connect', function () {
+        var answered = host().socket('tls', {
+            handle: socket._handle,
+            serverHostname: named
+        });
+        if (answered.error !== undefined) {
+            var failure = new Error(String(answered.error.message));
+            failure.code = 'ERR_TLS_HANDSHAKE_FAILED';
+            socket.authorizationError = failure;
+            socket.destroyed = true;
+            socket.emit('error', failure);
+            socket.emit('close', true);
+            return;
+        }
+        socket._session = answered;
+        socket.authorized = true;
+        socket.alpnProtocol = answered.alpn === null || answered.alpn === undefined
+            ? false
+            : answered.alpn;
+        socket.emit('secureConnect');
+    });
+    net.Socket.prototype.connect.call(socket, options);
     return socket;
 }
 
@@ -427,8 +729,9 @@ module.exports = {
         return { context: options === undefined ? {} : options };
     },
     getCiphers: function () { return []; },
-    // "An immutable array of strings representing the root certificates": this execution
-    // environment reaches no peer to verify, so it carries no trust store of its own.
+    // "An immutable array of strings representing the root certificates": the peer of every
+    // session this seam negotiates is a listener of this emulator, whose certificate the seam
+    // itself verifies, so this execution environment carries no trust store of its own.
     rootCertificates: Object.freeze([]),
     DEFAULT_MIN_VERSION: DEFAULT_MIN_VERSION,
     DEFAULT_MAX_VERSION: DEFAULT_MAX_VERSION,

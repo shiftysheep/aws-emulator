@@ -15,6 +15,11 @@
 //!   the next submission that names none runs on it again;
 //! * a submission that names the Auto option is REFUSED, and mints no execution.
 //!
+//! Which workgroups take an override AT ALL — a workgroup on Athena's Spark family runs
+//! sessions rather than SQL executions, so it takes none, whichever version the submission
+//! names — is the subject of `tests/all/submission_settings_the_workgroup_excludes.rs`, so
+//! every row here submits into a workgroup that runs queries.
+//!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: what the
 //! workgroup selected, what the submission selected, which engine family each belongs to, and
 //! how the excluded value was spelled.
@@ -24,9 +29,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    ENGINE_CATEGORY_PRESTO, ENGINE_CATEGORY_SPARK, ENGINE_VERSION_AUTO,
-    ENGINE_VERSION_AUTO_NOT_SUPPORTED, ERROR_CODE_INVALID_INPUT, APACHE_SPARK_ENGINE_VERSION,
-    DEFAULT_EFFECTIVE_ENGINE_VERSION,
+    ENGINE_CATEGORY_PRESTO, ENGINE_CATEGORY_SPARK, ENGINE_VERSION_AUTO, ERROR_CODE_INVALID_INPUT,
+    APACHE_SPARK_ENGINE_VERSION, DEFAULT_EFFECTIVE_ENGINE_VERSION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -154,14 +158,6 @@ async fn a_submissions_engine_version_overrides_its_workgroups_for_that_query() 
             category: ENGINE_CATEGORY_SPARK,
         },
         Row {
-            case: "the submission overrides the workgroup's, the other way round",
-            work_group_version: Some(APACHE_SPARK_ENGINE_VERSION),
-            submitted: Some(DEFAULT_EFFECTIVE_ENGINE_VERSION),
-            selected: DEFAULT_EFFECTIVE_ENGINE_VERSION,
-            effective: DEFAULT_EFFECTIVE_ENGINE_VERSION,
-            category: ENGINE_CATEGORY_PRESTO,
-        },
-        Row {
             case: "the submission selects the same version the workgroup did",
             work_group_version: Some(DEFAULT_EFFECTIVE_ENGINE_VERSION),
             submitted: Some(DEFAULT_EFFECTIVE_ENGINE_VERSION),
@@ -266,7 +262,8 @@ async fn an_overriding_submission_leaves_its_workgroups_own_version_alone() {
 }
 
 /// RULE: the Auto option may not be selected for one query — "`AUTO` is not supported" — so such
-/// a submission is refused and mints no execution, however the value was spelled.
+/// a submission is refused and mints no execution, however the value was spelled, and the
+/// refusal carries the SERVICE's own sentence for an engine version that may not be selected.
 #[tokio::test]
 async fn a_submission_selecting_the_auto_option_is_refused() {
     let router = router();
@@ -274,6 +271,11 @@ async fn a_submission_selecting_the_auto_option_is_refused() {
     given_work_group(&router, work_group, None).await;
 
     let before = crate::harness::history(&router, work_group).await;
+
+    // The sentence the service words this class in, pinned here as the literal text a client
+    // logs or matches on rather than through the constant the handler reads it from. Wholly
+    // fixed: it names neither the value submitted nor the workgroup.
+    const NOT_VALID: &str = "The selected engine version is not valid.";
 
     // The rows differ along how the excluded value was spelled: the rule is about the VALUE
     // selected, not about its casing or the space around it.
@@ -286,12 +288,12 @@ async fn a_submission_selecting_the_auto_option_is_refused() {
 
     for (case, selected) in &spellings {
         let (status, body) = submit(&router, work_group, Some(selected)).await;
-        assert_refusal(
-            case,
-            status,
-            &body,
-            ERROR_CODE_INVALID_INPUT,
-            ENGINE_VERSION_AUTO_NOT_SUPPORTED,
+        assert_refusal(case, status, &body, ERROR_CODE_INVALID_INPUT, NOT_VALID);
+        let stated = crate::harness::message(&body);
+        assert!(
+            !stated.contains(work_group) && !stated.contains(ENGINE_VERSION_AUTO),
+            "case {case:?}: the sentence must name neither the value nor the workgroup, got \
+             {stated:?}"
         );
     }
 

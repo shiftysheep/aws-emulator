@@ -370,14 +370,18 @@ fn single_gateway_connector(violation: &Violation) -> Option<String> {
 /// declares for a request whose parameters it will not serve is the class every such refusal
 /// carries. The wording comes from [`refusal_message`].
 ///
-/// With ONE exception, and it is about the CLASS rather than the wording: a request asking a
+/// With TWO exceptions, and they are about the CLASS rather than the wording: a request asking a
 /// resource to carry more tags than one may hold is a defect of the request against the tag
 /// limit rather than one bad parameter, and Amazon ECS answers it as the client error it is,
 /// with the one fixed sentence this API states that limit in
 /// ([`crate::state::TAGS_PER_RESOURCE_LIMIT_MESSAGE`]) — the same class and the same sentence a
 /// tagging write that would carry a resource past the limit earns
 /// ([`crate::state::merge_tags`]), so a client handling the condition sees one answer whichever
-/// call carried the tags.
+/// call carried the tags. The second is a condition Amazon ECS publishes about ONE MEMBER in
+/// domain terms ([`client_error_condition`]): RECORDED behaviour of `RegisterTaskDefinition` is
+/// that a value a member of an Amazon EFS volume configuration, of a proxy configuration, of a
+/// trusted execution configuration or of a GPU sharing allocation cannot carry is refused as the
+/// client error it is, in that member's own sentence.
 ///
 /// A `status` FILTER of the gateway surface is not among them: each listing reads that member
 /// itself and refuses a value outside its own enum as the `ClientException` this surface words it
@@ -390,9 +394,45 @@ fn refusal_answer(violations: &[Violation]) -> Refused {
             message: crate::state::TAGS_PER_RESOURCE_LIMIT_MESSAGE.to_string(),
         };
     }
+    // And the conditions Amazon ECS publishes about ONE MEMBER in domain terms, as the client
+    // error each of them is rather than as one bad parameter ([`client_error_condition`]).
+    if let Some(message) = violations.iter().find_map(client_error_condition) {
+        return Refused {
+            code: CLIENT_EXCEPTION.to_string(),
+            message,
+        };
+    }
     Refused {
         code: INVALID_PARAMETER_EXCEPTION.to_string(),
         message: refusal_message(violations),
+    }
+}
+
+/// The sentence Amazon ECS states ONE member's own condition in, where that condition is
+/// published in DOMAIN terms rather than in the model's generic clause — and `None` when
+/// `violation` is about anything else.
+///
+/// Each sentence is owned by the module that owns the member it is about: the value set of a
+/// member of an Amazon EFS volume configuration
+/// ([`crate::state::efs_volume_enum_value_message`]), the proxy kind a task definition asks for
+/// ([`crate::state::proxy_type_value_message`]), the isolation a task is run under
+/// ([`crate::state::isolation_mode_value_message`]) and the bounds of a GPU sharing allocation's
+/// own members ([`crate::state::gpu_sharing_range_message`]). RECORDED behaviour of
+/// `RegisterTaskDefinition` is that each of them carries the client-error class, which is why
+/// they are answered here rather than in [`refusal_message`].
+fn client_error_condition(violation: &Violation) -> Option<String> {
+    match &violation.kind {
+        ViolationKind::EnumValue(_) => crate::state::efs_volume_enum_value_message(&violation.path)
+            .or_else(|| {
+                let value = violation.value.as_deref()?;
+                crate::state::proxy_type_value_message(&violation.path, value).or_else(|| {
+                    crate::state::isolation_mode_value_message(&violation.path, value)
+                })
+            }),
+        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => {
+            crate::state::gpu_sharing_range_message(&violation.path)
+        }
+        _ => None,
     }
 }
 

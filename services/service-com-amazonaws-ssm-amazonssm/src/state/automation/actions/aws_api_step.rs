@@ -69,7 +69,7 @@ pub async fn run(claimed: &ClaimedAction, access: Option<&AwsAccess>) -> ActionO
         .await
     {
         Ok(answer) if (200..300).contains(&answer.status) => served(claimed, &answer),
-        Ok(answer) => ActionOutcome::Verification(client_error(&api, &answer)),
+        Ok(answer) => ActionOutcome::Refused(super::RefusedCall::new(&service, &api, &answer)),
         // A call that did not finish inside the step's OWN window established nothing: the
         // step stays parked and is reported as having outlived that window rather than as a
         // call this emulator refused.
@@ -117,19 +117,52 @@ fn served(claimed: &ClaimedAction, answer: &Answer) -> ActionOutcome {
 /// ([`crate::state::maintenance_window_dispatch`] is the other one), so one answer cannot be
 /// rendered two ways.
 pub(crate) fn client_error(api: &str, answer: &Answer) -> String {
+    format!(
+        "An error occurred ({}) when calling the {api} operation: {}",
+        answered_code(answer),
+        answered_message(answer)
+    )
+}
+
+/// The error CODE the called service's answer names: the error shape it named in its
+/// error-type header, the one its body names, or — for a service whose protocol answers a
+/// DOCUMENT rather than JSON — the `Code` of the `Error` that document carries
+/// ([`super::super::instance_state::xml_text`]). The answer's own status for an answer naming
+/// none, which is all that is known of it.
+fn answered_code(answer: &Answer) -> String {
     let document: Value = ::serde_json::from_str(&answer.body).unwrap_or(Value::Null);
-    let code = answer
+    answer
         .error_type
         .as_deref()
         .or_else(|| document.get("__type").and_then(Value::as_str))
         .map(error_code)
-        .unwrap_or_else(|| format!("{}", answer.status));
-    let message = ["message", "Message"]
+        .or_else(|| {
+            let code = super::super::instance_state::xml_text(&answer.body, "Code");
+            (!code.is_empty()).then_some(code)
+        })
+        .unwrap_or_else(|| format!("{}", answer.status))
+}
+
+/// The MESSAGE that answer words the refusal in: the member its body carries, read as the
+/// protocol wrote it — a JSON `message`, or the `Message` of the `Error` a document-protocol
+/// answer carries. Empty for an answer wording none.
+///
+/// Named for the ANSWER rather than for the refusal because this crate holds another reader of
+/// the same member with another fallback — `super::super::instance_state`'s own, which words a
+/// sentence of its own for an answer carrying neither member — and the two are not the same
+/// reading.
+///
+/// `pub(crate)` for the reason [`client_error`] is: a step whose call was refused reports this
+/// message as the exception the called service raised
+/// (`super::super::StepFailure::refused`), so it is read one way.
+pub(crate) fn answered_message(answer: &Answer) -> String {
+    let document: Value = ::serde_json::from_str(&answer.body).unwrap_or(Value::Null);
+    ["message", "Message"]
         .into_iter()
         .filter_map(|member| document.get(member).and_then(Value::as_str))
         .next()
-        .unwrap_or_default();
-    format!("An error occurred ({code}) when calling the {api} operation: {message}")
+        .map(str::to_string)
+        .unwrap_or_else(|| super::super::instance_state::xml_text(&answer.body, "Message"))
 }
 
 /// The error CODE an error-type value names: a shape name, which an AWS answer may carry

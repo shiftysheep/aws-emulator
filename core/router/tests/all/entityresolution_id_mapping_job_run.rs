@@ -26,11 +26,11 @@
 //! configuration decides: `INCREMENTAL` when it was created with an
 //! `incrementalRunConfig`, else `BATCH`.
 //!
-//! RULE THREE — there is no success for work that produced nothing, and no job for a
-//! workflow that does not exist: a workflow this emulator does not map fails its job with
-//! the reason as the modelled `ErrorDetails$errorMessage` and writes no object, and a
-//! `workflowName` naming no ID mapping workflow is refused with
-//! `ResourceNotFoundException` before anything is minted.
+//! RULE THREE — there is no success for work that produced nothing: a workflow this
+//! emulator does not map fails its job with the reason as the modelled
+//! `ErrorDetails$errorMessage` and writes no object. What a `workflowName` naming no ID
+//! mapping workflow earns is refused by Entity Resolution alone, so it is pinned by that
+//! service's own target rather than here (see the note at the end of this file).
 //!
 //! Only a cross-service suite can pin that: the job belongs to Entity Resolution, every
 //! input table to the AWS Glue Data Catalog and every object to Amazon S3, all three over
@@ -88,8 +88,6 @@ const OUTPUT_PART_SUFFIX: &str = "-part-r-00000";
 #[derive(Debug)]
 struct Answer {
     status: u16,
-    /// `x-amzn-errortype`, which is where a `restJson1` error names its shape.
-    error_code: Option<String>,
     body: Value,
     bytes: Vec<u8>,
 }
@@ -150,16 +148,10 @@ async fn send(
         .body(bytes::Bytes::from(body))
         .expect("a well-formed request");
     let (parts, body) = router.dispatch(request).await.into_parts();
-    let error_code = parts
-        .headers
-        .get("x-amzn-errortype")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
     let bytes = body.to_vec();
     let parsed = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Answer {
         status: parts.status.as_u16(),
-        error_code,
         body: parsed,
         bytes,
     }
@@ -1381,226 +1373,14 @@ async fn a_workflow_this_emulator_does_not_map_fails_its_job_with_the_reason() {
     );
 }
 
-#[tokio::test]
-async fn an_unknown_workflow_or_job_is_refused_with_resource_not_found() {
-    let router = emulator();
-    given_bucket(&router).await;
-    given_database(&router).await;
+// The two suites that used to close this file — the refusals a `workflowName` or a
+// `jobId` naming nothing earns, and the conflict a second start while a job is in
+// progress earns — are NOT here: neither reads anything of AWS Glue or Amazon S3, so
+// each needed only the service that owns it, and each is pinned by that crate's own
+// target as `an_unknown_id_mapping_workflow_or_job_is_refused_with_resource_not_found`
+// and `a_workflow_with_a_job_in_progress_refuses_a_second_start`
+// (`services/service-com-amazonaws-entityresolution-awsveniceservice/tests/all/\
+// id_mapping_workflow_lifecycle.rs`). A single-service suite kept here would only add
+// its compiled code to the one target that links every service crate, whose code has to
+// stay inside the link budget.
 
-    // A workflow that was never created: the start is refused before anything is minted.
-    let refused = start_job(&router, "never_created", None).await;
-    assert_eq!(
-        (refused.status, refused.error_code.as_deref()),
-        (404, Some("ResourceNotFoundException")),
-        "case a never-created workflow: expected 404 ResourceNotFoundException, got {} {}",
-        refused.status,
-        refused.raw()
-    );
-    assert_eq!(
-        refused.text("message"),
-        "Workflow not found.",
-        "case a never-created workflow: the start names the resource it could not find, \
-         got {}",
-        refused.raw()
-    );
-    assert!(
-        refused.body.get("jobId").is_none(),
-        "case a never-created workflow: a refused start mints no job, got {}",
-        refused.raw()
-    );
-
-    let row = Row {
-        case: "reads",
-        name: "reads",
-        source_csv: "id,email,phone\ns1,ada@example.com,555-0100\n",
-        target_csv: "id,email,phone\nt1,ada@example.com,555-0900\n",
-        rules: json!([rule("email", "email")]),
-        record_matching_model: "MANY_SOURCE_TO_ONE_TARGET",
-        through_namespaces: false,
-        incremental_run_config: false,
-        job_type: None,
-        job_output: false,
-        expected_job_type: "BATCH",
-        expected: &[("s1", "t1", "email")],
-        input_records: 2,
-        not_processed: 0,
-    };
-    let workflow = format!("{}_flow", row.name);
-    given_row(&router, &row).await;
-    let started = start_job(&router, &workflow, None).await;
-    let job_id = started.text("jobId");
-
-    // A job id of the right form that no workflow holds is the missing JOB; a workflow
-    // that does not exist is the missing WORKFLOW, whichever job id is asked for.
-    let unknown_job = get_job(&router, &workflow, &"0".repeat(32)).await;
-    assert_eq!(
-        (
-            unknown_job.status,
-            unknown_job.error_code.as_deref(),
-            unknown_job.text("message"),
-        ),
-        (
-            404,
-            Some("ResourceNotFoundException"),
-            "IdMappingJob Not Found".to_string(),
-        ),
-        "case an unknown job id: expected the missing job, got {} {}",
-        unknown_job.status,
-        unknown_job.raw()
-    );
-    let unknown_workflow = get_job(&router, "never_created", &job_id).await;
-    assert_eq!(
-        (
-            unknown_workflow.status,
-            unknown_workflow.error_code.as_deref(),
-            unknown_workflow.text("message"),
-        ),
-        (
-            404,
-            Some("ResourceNotFoundException"),
-            "IdMappingWorkflow Not Found".to_string(),
-        ),
-        "case an unknown workflow: expected the missing workflow, got {} {}",
-        unknown_workflow.status,
-        unknown_workflow.raw()
-    );
-    // The jobs are listed ON a workflow, so a workflow that does not exist is reported
-    // as missing rather than as an empty page — in the jobs collection's OWN text, which
-    // is not the job reader's.
-    let unlistable = list_jobs(&router, "never_created", "").await;
-    assert_eq!(
-        (
-            unlistable.status,
-            unlistable.error_code.as_deref(),
-            unlistable.text("message"),
-        ),
-        (
-            404,
-            Some("ResourceNotFoundException"),
-            "Workflow not found.".to_string(),
-        ),
-        "case listing an unknown workflow: expected the missing workflow, got {} {}",
-        unlistable.status,
-        unlistable.raw()
-    );
-
-    // The label admits the workflow's ARN as well as its name, and both address the same
-    // job.
-    let arn = format!(
-        "arn:aws:entityresolution:{REGION}:{}:idmappingworkflow/{workflow}",
-        engine::emulator_account_id()
-    );
-    let encoded = arn.replace('/', "%2F");
-    let by_arn = get_job(&router, &encoded, &job_id).await;
-    assert_eq!(
-        (by_arn.status, by_arn.text("jobId")),
-        (200, job_id.clone()),
-        "case the workflow's ARN: either form of the label addresses the same job, got {} {}",
-        by_arn.status,
-        by_arn.raw()
-    );
-
-    settle("reads", &router, &workflow, &job_id).await;
-
-    // Deleting the workflow takes its runs with it: the job is no longer readable, and
-    // the workflow is what is reported missing.
-    let deleted = entityresolution(
-        &router,
-        "DELETE",
-        &format!("/idmappingworkflows/{workflow}"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        deleted.status,
-        200,
-        "case a deleted workflow: the delete must succeed, got {} {}",
-        deleted.status,
-        deleted.raw()
-    );
-    let orphan = get_job(&router, &workflow, &job_id).await;
-    assert_eq!(
-        (orphan.status, orphan.text("message")),
-        (404, "IdMappingWorkflow Not Found".to_string()),
-        "case a deleted workflow: its runs go with it, got {} {}",
-        orphan.status,
-        orphan.raw()
-    );
-    let orphan_listing = list_jobs(&router, &workflow, "").await;
-    assert_eq!(
-        (orphan_listing.status, orphan_listing.text("message")),
-        (404, "Workflow not found.".to_string()),
-        "case a deleted workflow: nothing of it is listed, got {} {}",
-        orphan_listing.status,
-        orphan_listing.raw()
-    );
-}
-
-#[tokio::test]
-async fn a_workflow_with_a_job_in_progress_refuses_a_second_start() {
-    let router = emulator();
-    given_bucket(&router).await;
-    given_database(&router).await;
-
-    let row = Row {
-        case: "one run at a time",
-        name: "oneatatime",
-        source_csv: "id,email,phone\ns1,ada@example.com,555-0100\n",
-        target_csv: "id,email,phone\nt1,ada@example.com,555-0900\n",
-        rules: json!([rule("email", "email")]),
-        record_matching_model: "MANY_SOURCE_TO_ONE_TARGET",
-        through_namespaces: false,
-        incremental_run_config: false,
-        job_type: None,
-        job_output: false,
-        expected_job_type: "BATCH",
-        expected: &[("s1", "t1", "email")],
-        input_records: 2,
-        not_processed: 0,
-    };
-    let workflow = format!("{}_flow", row.name);
-    given_row(&router, &row).await;
-
-    let first = start_job(&router, &workflow, None).await;
-    let first_id = first.text("jobId");
-    assert_eq!(
-        first.status,
-        200,
-        "case one run at a time: the first start must succeed, got {} {}",
-        first.status,
-        first.raw()
-    );
-
-    let refused = start_job(&router, &workflow, None).await;
-    assert_eq!(
-        (refused.status, refused.error_code.as_deref()),
-        (400, Some("ConflictException")),
-        "case one run at a time: a second start while a job is in progress must be \
-         refused, got {} {}",
-        refused.status,
-        refused.raw()
-    );
-    assert!(
-        refused.body.get("jobId").is_none(),
-        "case one run at a time: a refused start mints no job, got {}",
-        refused.raw()
-    );
-
-    // Once the first job is terminal the slot is free again, and the new job is a
-    // DIFFERENT one that starts its own lifecycle.
-    settle("one run at a time", &router, &workflow, &first_id).await;
-    let second = start_job(&router, &workflow, None).await;
-    assert_eq!(
-        second.status,
-        200,
-        "case one run at a time: a start after the previous job settled must succeed, got \
-         {} {}",
-        second.status,
-        second.raw()
-    );
-    assert_ne!(
-        second.text("jobId"),
-        first_id,
-        "case one run at a time: a new start mints a new jobId"
-    );
-}

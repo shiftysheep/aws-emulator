@@ -113,7 +113,9 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 ///   path. The other maps this service's inputs carry are `artifactStores`
 ///   (`key AWSRegionName length 4..30`, value a structure) and the job-result
 ///   `outputVariables` (`key OutputVariablesKey`, pattern only); neither appears in a
-///   recorded divergence, so neither is listed until one does.
+///   recorded divergence for a VALUE, so neither is listed until one does. A constraint a
+///   map's KEY shape declares is a different matter: the framework's walk does not check
+///   keys at all, so it is enforced and worded in [`crate::state::map_key_constraints`].
 /// * key-vs-value is inferred from the bound the violation names, so a map whose key
 ///   and value share an upper bound would be reported as a key violation.
 struct ConstrainedMap {
@@ -197,6 +199,43 @@ fn map_entry_requirement(map: &ConstrainedMap, kind: &ViolationKind) -> Option<S
     })
 }
 
+/// The expression `ClientRequestToken` is PUBLISHED with, exactly as the model declares it
+/// (`smithy_query query="shape" shape="ClientRequestToken"` reports `length 1..128`,
+/// pattern `^[a-zA-Z0-9-]+$`).
+///
+/// Quoted here rather than derived, because what a refusal states is the expression the
+/// service publishes for the member's shape, and this one is published with the whole-value
+/// pair the model writes around it.
+const CLIENT_REQUEST_TOKEN_PATTERN: &str = r"^[a-zA-Z0-9-]+$";
+
+/// Every expression this service publishes exactly as the model declares it, anchors
+/// included.
+///
+/// One API publishes BOTH forms — the expression inside the model's whole-value pair for
+/// most shapes, and the model's own text for some — and which of the two a shape takes
+/// cannot be read off the text, since both are spelled `^…$` in the model. So this is
+/// reference data about the shape, keyed by the expression, and an expression it does not
+/// name is quoted as the expression the pair encloses.
+const PATTERNS_PUBLISHED_AS_DECLARED: &[&str] = &[CLIENT_REQUEST_TOKEN_PATTERN];
+
+/// The requirement clause a `@pattern` violation states: the expression the service
+/// publishes for the violated member's shape.
+///
+/// The rendering is the shared one
+/// (`service_common::validation::unanchored_unless_published_as_declared`), the tree's home
+/// for both forms, so every member holding a `@pattern` — in a string member's own clause
+/// and inside the constraint set stated at a MAP's keys ([`crate::state::map_key_clause`])
+/// — quotes its expression the same way.
+pub(crate) fn pattern_requirement(pattern: &str) -> String {
+    format!(
+        "Member must satisfy regular expression pattern: {}",
+        ::service_common::validation::unanchored_unless_published_as_declared(
+            pattern,
+            PATTERNS_PUBLISHED_AS_DECLARED,
+        )
+    )
+}
+
 /// Render one constraint violation the way CodePipeline states it: the member path and
 /// the violated constraint, and NOTHING of the value that was rejected.
 ///
@@ -228,15 +267,7 @@ pub(crate) fn constraint_clause(violation: &Violation) -> Option<String> {
         ViolationKind::MaxValue(max) => {
             format!("Member must have value less than or equal to {max}")
         }
-        // The requirement reported is the expression itself, without the `^` / `$` the
-        // model spells it with: AWS states the character class a value must satisfy,
-        // not the anchoring the model uses to make the match total. The rendering is
-        // the shared one (`service_common::validation::unanchored`), which is the
-        // staged home for this rule rather than a copy per service.
-        ViolationKind::Pattern(pattern) => format!(
-            "Member must satisfy regular expression pattern: {}",
-            ::service_common::validation::unanchored(pattern)
-        ),
+        ViolationKind::Pattern(pattern) => pattern_requirement(pattern),
         ViolationKind::EnumValue(allowed) => {
             format!("Member must satisfy enum value set: [{}]", allowed.join(", "))
         }

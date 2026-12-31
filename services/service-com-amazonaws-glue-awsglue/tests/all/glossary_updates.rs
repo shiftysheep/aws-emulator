@@ -27,7 +27,7 @@ use service_com_amazonaws_glue_awsglue::state::ComAmazonawsGlueAwsglueState;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_message, emulator, emulator_on, error_code, error_message, ok,
+    call, emulator, emulator_on, error_code, error_message, ok,
 };
 
 /// The longest `Name` the model accepts: "len 1..256" on `GlossaryName`
@@ -541,14 +541,10 @@ async fn updating_a_glossary_the_store_does_not_hold_is_refused() {
             );
             // The refusal's `Message` member, pinned exactly: this operation carries the
             // sentence itself in that member, with the identifier from the request as its one
-            // variable part — where `GetGlossary` carries the catalog's own refusal body around
-            // that same sentence ([`crate::wire::catalog_refusal_message`]).
+            // variable part — the same sentence `GetGlossary` words the same miss with.
             assert_eq!(
                 error_message(&body),
-                catalog_refusal_message(
-                    "UpdateGlossary",
-                    &format!("Business glossary {identifier} not found.")
-                ),
+                format!("Business glossary {identifier} not found."),
                 "case {case} with {members_case}: unexpected refusal wording for \
                  {identifier:?}, got {body}"
             );

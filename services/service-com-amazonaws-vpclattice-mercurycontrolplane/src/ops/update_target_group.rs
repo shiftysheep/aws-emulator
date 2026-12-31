@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTargetGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTargetGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTargetGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: the health check of a target group this service holds is REPLACED by the one
+//! the request states, with every value the service applies filled in
+//! ([`crate::state::normalized_health_check`]), and the whole updated configuration is read
+//! back out of the stored record — so this answer and every later `GetTargetGroup` report the
+//! same thing.
+//!
+//! What it refuses: an identifier naming no target group (the modelled 404), and a health
+//! check on a target group whose type uses none at all (`HealthCheckConfig`'s own
+//! documentation: "Health check configurations aren't used for target groups of type `LAMBDA`
+//! or `ALB`"), which is the service rule the create is held to as well
+//! ([`crate::state::check_target_group_config`]). A member outside the range its own
+//! documentation states is refused the way the create refuses it
+//! ([`crate::state::check_health_check`]).
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +171,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTargetGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTargetGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTargetGroup"))
+        let _ = ctx;
+        // The modelled constraints of `healthCheck`'s members (the `@range`s, the
+        // `TargetGroupProtocol` and `HealthCheckProtocolVersion` enums, the `path`
+        // `@length` and `@pattern`) are refused before this handler runs; the narrower
+        // ranges each member's own documentation states are checked below.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateTargetGroupErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the vpc-lattice state store is unavailable".to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+            .into());
+        };
+        // `targetGroupIdentifier` is modelled as either the bare id or the target group's
+        // ARN.
+        let Some(id) = crate::state::id_from_identifier(
+            &input.target_group_identifier,
+            crate::state::PREFIX_TARGET_GROUP,
+        ) else {
+            return Err(not_found(&input.target_group_identifier));
+        };
+        if let Err(violation) = crate::state::check_health_check(
+            crate::state::HEALTH_CHECK_MEMBER,
+            &input.health_check,
+        ) {
+            return Err(UpdateTargetGroupErrorModeled::ValidationException(
+                crate::state::validation_exception(&[violation]),
+            )
+            .into());
+        }
+
+        let now = std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A delete is asynchronous: a target group whose removal the clock has already made
+        // due is gone, so that removal is materialised before the store is read and its
+        // identifier then answers the same not-found as one nothing ever stored.
+        store.expire_deleted_target_groups(now);
+        let Some(group) = store.target_groups.get_mut(&id) else {
+            return Err(not_found(&input.target_group_identifier));
+        };
+        // A health check is not a setting every type carries: the ones it is not used for
+        // are refused the config member, exactly as the create refuses it.
+        if !crate::state::config_supports_health_check(&group.group_type) {
+            return Err(UpdateTargetGroupErrorModeled::ValidationException(
+                crate::state::service_rule_exception(&crate::state::ServiceRuleViolation {
+                    member: crate::state::HEALTH_CHECK_MEMBER.to_string(),
+                    message: crate::state::unsupported_config_member_message(
+                        crate::state::HEALTH_CHECK_MEMBER,
+                        &group.group_type,
+                    ),
+                }),
+            )
+            .into());
+        }
+        // The accepted change is PERSISTED, not merely echoed: the stored health check
+        // becomes the one the caller stated, with every value the service applies filled in
+        // for the members it left out — the configuration a read reports from here on. An
+        // update is an update, so the resource's `lastUpdatedAt` moves to this instant.
+        group.config.health_check = Some(crate::state::normalized_health_check(&input.health_check));
+        group.last_updated_at = now;
+        // Answered from the record just written, so this response cannot disagree with what
+        // a later `GetTargetGroup` reports.
+        Ok(UpdateTargetGroupOutput {
+            id: Some(group.id.clone()),
+            arn: Some(group.arn.clone()),
+            name: Some(group.name.clone()),
+            r#type: Some(group.group_type.clone()),
+            config: Some(group.config.clone()),
+            status: Some(group.status(now).to_string()),
+        })
     }
+}
+
+/// How this operation reports an identifier that names no target group this store holds.
+fn not_found(identifier: &str) -> UpdateTargetGroupError {
+    UpdateTargetGroupErrorModeled::ResourceNotFoundException(crate::state::resource_not_found(
+        crate::state::ResourceKind::TargetGroup,
+        identifier,
+    ))
+    .into()
 }

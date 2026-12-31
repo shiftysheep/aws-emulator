@@ -185,20 +185,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         // Merge into a copy first, so a request that would take the resource past the
-        // modelled `TagList` bound leaves the stored tags exactly as they were.
+        // tagging front end's ceiling leaves the stored tags exactly as they were.
         let mut merged = invocation.tags.clone();
         for tag in input.tags {
             merged.insert(tag.key, tag.value);
         }
-        if merged.len() > crate::state::MAX_TAGS {
-            // The refusal carries AWS's own wording for this error class, which is wholly
-            // fixed text: it names no resource, no count and no limit, so nothing the
-            // caller sent is echoed back (`crate::state::TAG_QUOTA_MESSAGE`). The quota is
-            // cumulative per resource, which is why the bound is checked against the
-            // MERGED map rather than against the request's own list.
-            return Err(TagResourceErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: Some(crate::state::tag_quota_message()),
+        if let Some(message) =
+            crate::state::resultant_tag_set_refusal(merged.keys().map(String::as_str))
+        {
+            // The ceiling is on the set the edit RESULTS in, which is why it is checked
+            // against the MERGED map rather than against the request's own list: a key
+            // that overwrites a stored tag grows that set by nothing. The sentence is the
+            // tagging front end's own and carries nothing the caller sent
+            // (`crate::state::resultant_tag_set_refusal`), and the refusal is the same one
+            // `InvokeDataAutomationAsync` answers a submission whose creation tags would
+            // exceed it.
+            return Err(TagResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
                 },
             )
             .into());

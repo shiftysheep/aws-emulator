@@ -34,6 +34,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mailmanager_mailmanagersvc::scaffolded;
 use service_com_amazonaws_mailmanager_mailmanagersvc::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -435,8 +436,9 @@ async fn a_tag_write_refuses_an_arn_this_service_holds_nothing_under() {
             )
             .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected the tag write to answer 404, got {status} {out:?}"
+            status,
+            scaffolded::RESOURCE_NOT_FOUND_STATUS,
+            "case {case:?}: expected the tag write to refuse the ARN, got {status} {out:?}"
         );
         assert_eq!(
             error_code(&out),
@@ -457,7 +459,8 @@ async fn a_tag_write_refuses_an_arn_this_service_holds_nothing_under() {
             )
             .await;
         assert_eq!(
-            status, 404,
+            status,
+            scaffolded::RESOURCE_NOT_FOUND_STATUS,
             "case {case:?}: a refused write must store nothing, got {status} {read:?}"
         );
     }
@@ -733,8 +736,9 @@ async fn a_tag_removal_refuses_an_arn_this_service_holds_nothing_under() {
             )
             .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected the tag removal to answer 404, got {status} {out:?}"
+            status,
+            scaffolded::RESOURCE_NOT_FOUND_STATUS,
+            "case {case:?}: expected the tag removal to refuse the ARN, got {status} {out:?}"
         );
         assert_eq!(
             error_code(&out),

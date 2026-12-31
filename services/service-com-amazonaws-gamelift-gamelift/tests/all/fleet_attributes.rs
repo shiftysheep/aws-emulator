@@ -709,7 +709,7 @@ async fn a_fleets_remote_locations_are_reported_as_requested() {
     );
     assert_eq!(
         error_message(&answered),
-        "NextToken is not a pagination token this service issued.",
+        "Invalid NextToken",
         "the refusal must read as every other paginated reader's does, got {answered}"
     );
 }
@@ -2658,9 +2658,12 @@ async fn the_event_log_records_a_changed_game_session_protection_policy_once() {
         let updated_to = PROTECTION_POLICIES[(index + 1) % PROTECTION_POLICIES.len()];
         let label = format!("{created_with} updated to {updated_to}");
         let gamelift = GameLift::new();
-        let mut request = anywhere_fleet("event-log-protection", &[CUSTOM_LOCATION]);
+        // The game session protection policy governs the sessions a MANAGED fleet's instances
+        // host, so the fleet this row creates is a managed one.
+        let mut request = ec2_fleet("event-log-protection");
         request["NewGameSessionProtectionPolicy"] = json!(created_with);
         let fleet_id = create_fleet(&gamelift, request).await;
+        wait_for_due_transitions();
 
         // Re-stating the policy the fleet already holds changes nothing, so it records
         // nothing.

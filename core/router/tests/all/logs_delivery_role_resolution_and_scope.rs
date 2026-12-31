@@ -328,6 +328,10 @@ struct Row {
     permissions: Option<String>,
     /// Whether the filter put must configure the filter.
     filter_configured: bool,
+    /// Whether the WRITE was judged at all when the filter put is refused: a role this service can
+    /// assume for the group has a session, so the refusal names the write the documents in force
+    /// withheld; a role it cannot assume has none, so the refusal is the stream-state sentence.
+    write_judged: bool,
     /// Whether the destination put must configure the destination.
     destination_configured: bool,
 }
@@ -342,6 +346,7 @@ fn rows() -> Vec<Row> {
             trust: None,
             permissions: None,
             filter_configured: false,
+            write_judged: false,
             destination_configured: false,
         },
         Row {
@@ -350,6 +355,7 @@ fn rows() -> Vec<Row> {
             trust: Some(trust("")),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: true,
+            write_judged: true,
             destination_configured: true,
         },
         // A role carrying no permissions document at all has no identity-based policy allowing the
@@ -361,6 +367,7 @@ fn rows() -> Vec<Row> {
             trust: Some(trust("")),
             permissions: None,
             filter_configured: false,
+            write_judged: true,
             destination_configured: false,
         },
         // The recorded case for the mis-scoped permissions: the write is allowed somewhere else,
@@ -371,6 +378,7 @@ fn rows() -> Vec<Row> {
             trust: Some(trust("")),
             permissions: Some(delivery_policy(&stream_arn(OTHER_STREAM))),
             filter_configured: false,
+            write_judged: true,
             destination_configured: false,
         },
         Row {
@@ -379,6 +387,7 @@ fn rows() -> Vec<Row> {
             trust: Some(trust("")),
             permissions: Some(delivery_policy("*")),
             filter_configured: true,
+            write_judged: true,
             destination_configured: true,
         },
         // The resource the assume is made FOR differs between the two puts, so a trust narrowed to
@@ -392,6 +401,7 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: true,
+            write_judged: true,
             destination_configured: false,
         },
         Row {
@@ -403,6 +413,7 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: true,
+            write_judged: true,
             destination_configured: false,
         },
         // The recorded case for the narrowed trust: the role is trusted for another log group, so
@@ -416,6 +427,7 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: false,
+            write_judged: false,
             destination_configured: false,
         },
         Row {
@@ -427,6 +439,7 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: false,
+            write_judged: false,
             destination_configured: true,
         },
         Row {
@@ -438,6 +451,7 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: true,
+            write_judged: true,
             destination_configured: true,
         },
         Row {
@@ -448,6 +462,7 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: false,
+            write_judged: false,
             destination_configured: false,
         },
     ]
@@ -463,14 +478,28 @@ fn destination_of(row: &Row) -> String {
     format!("dst-{}", row.name)
 }
 
-/// The sentence `PutSubscriptionFilter` refuses a delivery it COULD NOT MAKE with, whichever
-/// condition stopped it — a role it could not assume, or a write the documents in force withheld:
-/// fixed text whose one variable part is the KIND of stream the filter names, so nothing of the
-/// request and nothing of state reaches it.
+/// The sentence `PutSubscriptionFilter` refuses a delivery NO WRITE WAS ATTEMPTED for with — a role
+/// it could not assume, so there is no session and no document to report: fixed text whose one
+/// variable part is the KIND of stream the filter names.
 fn stream_refusal() -> String {
     "Could not deliver test message to specified Kinesis stream. Check if the given Kinesis \
      stream is in ACTIVE state."
         .to_string()
+}
+
+/// The sentence it refuses a delivery whose write the documents in force WITHHELD from the role
+/// with: the delivery it could not make, then the authorization failure of that write — the session
+/// the role was acted as, the action a grant has to cover, the destination resource and IAM's
+/// default deny, no document in force covering the write in any row refused this way.
+fn withheld_write_refusal(name: &str) -> String {
+    let account = engine::emulator_account_id();
+    format!(
+        "Could not deliver test message to specified Kinesis stream. User: \
+         arn:aws:sts::{account}:assumed-role/{name}/CloudWatchLogsSubscriptionDelivery is not \
+         authorized to perform: kinesis:PutRecord on resource: {} because no identity-based policy \
+         allows the kinesis:PutRecord action",
+        stream_arn(TARGET),
+    )
 }
 
 /// The sentence `PutDestination` refuses a destination it could not validate with: fixed text for
@@ -598,9 +627,14 @@ async fn a_delivery_is_configured_only_under_a_role_iam_holds_admits_and_allows(
                 "case {case:?}: expected {INVALID_PARAMETER} from the filter put, got {code} \
                  {answered}"
             );
-            // Every refusal of a delivery this service could not make carries that one sentence,
-            // whether the write was withheld from the role or no write was attempted at all.
-            let expected = stream_refusal();
+            // Each refusal of a delivery this service could not make carries the sentence of its own
+            // condition: the write the documents in force withheld, or the stream state to check
+            // where no write was attempted at all.
+            let expected = if row.write_judged {
+                withheld_write_refusal(row.name)
+            } else {
+                stream_refusal()
+            };
             assert_eq!(
                 answered["message"].as_str(),
                 Some(expected.as_str()),

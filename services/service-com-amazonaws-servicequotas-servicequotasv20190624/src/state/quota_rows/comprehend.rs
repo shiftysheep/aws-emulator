@@ -97,6 +97,11 @@ pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
         // trainable resources are published at a fixed one transaction per second.
         comprehend_throttle("L-243FFDDD", "CreateDocumentClassifier", 1.0).fixed(),
         comprehend_active_jobs("L-2B8ECCAB", "StartEntitiesDetectionJob", 10.0),
+        // The ACTIVE-JOB counts of two further asynchronous operations, each published under
+        // the code, at the limit and in the class the recorded listing states for it: the
+        // events-detection and the dominant-language-detection job planes, both at the ten
+        // active jobs this service publishes a job plane at.
+        comprehend_active_jobs("L-471B41D6", "StartEventsDetectionJob", 10.0),
         // The two ACTIVE-RESOURCE counts the recorded listing of this service code states
         // the published name, value, adjustability and sentence of: the endpoints an
         // account may have active, and the flywheels it may have active concurrently.
@@ -122,6 +127,11 @@ pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
                 "{} for each endpoint per account, in the current Region",
                 maximum_number_phrase("inference units")
             )),
+        comprehend_active_jobs("L-7AC96081", "StartDominantLanguageDetectionJob", 10.0),
+        // The job-START throttle of the sentiment-detection family, published under the code
+        // and at the one transaction per second the recorded listing states for it, with the
+        // class's sentence around its own operation.
+        comprehend_throttle("L-7B91C94D", "StartSentimentDetectionJob", 1.0),
         // The TRAINING-DATASET plane of one flywheel, under the code the recorded listing
         // binds that plane to, at the limit, with the adjustability and with the SENTENCE it
         // states for it. Neither a throttle nor an active-job count, so the row carries no

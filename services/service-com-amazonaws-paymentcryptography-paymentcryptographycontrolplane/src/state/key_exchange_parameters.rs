@@ -22,8 +22,9 @@ use std::time::{Duration, SystemTime};
 
 use super::key_pair::{key_pair_algorithm, KeyPairAlgorithm};
 use super::{
-    splitmix64, ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore,
-    KeyMaterial, MintedCertifiedKey, MAX_KEY_ID_ATTEMPTS,
+    splitmix64, CertifiedKeyUse,
+    ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore, KeyMaterial,
+    MintedCertifiedKey, MAX_KEY_ID_ATTEMPTS,
 };
 
 /// The prefix every export token carries, from the modelled `ExportTokenId` pattern
@@ -72,27 +73,33 @@ pub const TR34_SIGNING_KEY_ALGORITHM: &str = "RSA_2048";
 /// `smithy_query(query="shape",shape="KeyMaterialType")`.
 pub const KEY_MATERIAL_TYPE_TR34_KEY_BLOCK: &str = "TR34_KEY_BLOCK";
 
-/// The `KeyAlgorithm` values a wrapping key certificate is issued for when the material
-/// is not a TR-34 wrapped key block: "RSA_2048, RSA_3072, RSA_4096 are the allowed
-/// algorithms for RSA WrappedKeyCryptogram import" (`WrappingKeyAlgorithm`'s own
-/// documentation), named one by one rather than matched on a name prefix.
+/// The `KeyMaterialType` of an RSA wrapped key cryptogram, from the same shape: the
+/// material an import token is issued for when the key arrives encrypted under the
+/// wrapping key certificate the token names.
+pub const KEY_MATERIAL_TYPE_KEY_CRYPTOGRAM: &str = "KEY_CRYPTOGRAM";
+
+/// The `KeyAlgorithm` values a wrapping or signing key certificate is issued for: "RSA_2048,
+/// RSA_3072, RSA_4096 are the allowed algorithms for RSA WrappedKeyCryptogram import"
+/// (`WrappingKeyAlgorithm`'s own documentation), named one by one rather than matched on a
+/// name prefix.
+///
+/// This is the set `GetParametersForImport` issues a wrapping key certificate for, whatever
+/// the `KeyMaterialType` the caller is preparing to import: a wrapping key is an RSA key in
+/// every case — the material a caller wraps is encrypted under the public half of the key
+/// whose certificate the operation hands out, and only RSA encrypts — so a symmetric or
+/// elliptic curve algorithm names no wrapping key at all and is refused.
 pub const RSA_WRAPPING_KEY_ALGORITHMS: &[&str] = &["RSA_2048", "RSA_3072", "RSA_4096"];
 
-/// The `KeyAlgorithm` values `GetParametersForImport` issues a wrapping key certificate
-/// for, given the `KeyMaterialType` the caller is preparing to import.
+/// How this service refuses an algorithm one of the key exchange operations does not
+/// support: the member that carried it, the value the REQUEST carried, and the operation
+/// it is not valid for.
 ///
-/// `WrappingKeyAlgorithm`'s own documentation states the rule: "At this time, RSA_2048 is
-/// the allowed algorithm for TR-34 WrappedKeyBlock import. Additionally, RSA_2048,
-/// RSA_3072, RSA_4096 are the allowed algorithms for RSA WrappedKeyCryptogram import." A
-/// wrapping key is an RSA key in either case — the material a caller wraps is encrypted
-/// under the public half of the key whose certificate this operation hands out — so a
-/// material type that sentence does not name takes the RSA set rather than the narrower
-/// TR-34 one.
-pub fn wrapping_key_algorithms(key_material_type: &str) -> &'static [&'static str] {
-    if key_material_type == KEY_MATERIAL_TYPE_TR34_KEY_BLOCK {
-        return &[TR34_SIGNING_KEY_ALGORITHM];
-    }
-    RSA_WRAPPING_KEY_ALGORITHMS
+/// One sentence for both directions — `SigningKeyAlgorithm` on the export side and
+/// `WrappingKeyAlgorithm` on the import side are the same rule stated about the same kind
+/// of member — so neither operation words it on its own, and the value named is always
+/// the one the caller asked for rather than the one the service would have served.
+pub fn algorithm_not_valid_for(member: &str, value: &str, operation: &str) -> String {
+    format!("{member} {value} is not valid for {operation}.")
 }
 
 /// The common name a minted TR-34 signing key certificate carries: the key it names is
@@ -133,6 +140,16 @@ impl KeyExchangeDirection {
         match self {
             Self::Export => TR34_SIGNING_KEY_SUBJECT,
             Self::Import => WRAPPING_KEY_SUBJECT,
+        }
+    }
+
+    /// What the certificate of this direction's key asserts the key may be used for: the
+    /// export side's key SIGNS the payload a later `ExportKey` builds, and the import
+    /// side's key is the key a caller ENCRYPTS material under.
+    fn certified_key_use(self) -> CertifiedKeyUse {
+        match self {
+            Self::Export => CertifiedKeyUse::DigitalSignature,
+            Self::Import => CertifiedKeyUse::KeyEncipherment,
         }
     }
 }
@@ -199,7 +216,7 @@ impl KeyExchangeParameters {
 /// `not_before` until `not_after`.
 ///
 /// `None` when `key_algorithm` names no RSA key pair this service generates — every
-/// caller judges the algorithm against [`wrapping_key_algorithms`] or
+/// caller judges the algorithm against [`RSA_WRAPPING_KEY_ALGORITHMS`] or
 /// [`TR34_SIGNING_KEY_ALGORITHM`] first, so reaching that is this service's own failure —
 /// or when the library could not produce or encode the pair.
 ///
@@ -216,6 +233,7 @@ pub fn mint_key_exchange_key(
     };
     super::mint_certified_rsa_key(
         direction.certificate_subject(),
+        direction.certified_key_use(),
         key_size,
         not_before,
         not_after,

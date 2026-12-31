@@ -75,8 +75,8 @@ const SUBNET_SHAPED_ID: &str = "subnet-0123456789abcdef0";
 
 /// The code the centralized request walk answers for an input that breaks a MODELLED
 /// constraint — here a `HostnameType` outside the `PublicIpDnsOption` enum, refused before any
-/// handler runs, so it carries the boundary's own code rather than one a handler chose.
-const BOUNDARY_CONSTRAINT_CODE: &str = "ValidationError";
+/// handler runs, under EC2's own code for a parameter carrying a value it cannot use.
+const BOUNDARY_CONSTRAINT_CODE: &str = "InvalidParameterValue";
 
 /// The catalog the table drives has to be the model's own: a member the model gains cannot be
 /// left untested here, and a word the emulator reports has to be a modelled one.

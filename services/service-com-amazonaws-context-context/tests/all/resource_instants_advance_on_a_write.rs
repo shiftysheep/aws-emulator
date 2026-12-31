@@ -8,8 +8,9 @@
 //!   to createdAt until the first update" — to the instant the write happened at, leaves
 //!   `createdAt` where it stood, and every later read of that resource answers with the pair
 //!   the write left;
-//! * a stored instant reaches the wire as the instant the store HOLDS, its sub-second part
-//!   included, rather than rounded down to the second it fell in;
+//! * a stored instant reaches the wire with the sub-second part the store HOLDS, rather than
+//!   rounded down to the second it fell in (the resolution it is quoted at is the rule
+//!   [`crate::published_instant_resolution`] holds);
 //! * so a write that lands in the same second as the write before it still reports an instant
 //!   later than the one that write left.
 //!
@@ -38,12 +39,7 @@ use context::ops::types::{
     UPDATE_AGENT_CONTEXT_INPUT_SCHEMA, UPDATE_CURATION_POLICY_INPUT_SCHEMA,
 };
 
-use crate::context_wire::{mapping, Wire, SUCCESS};
-
-/// A Cedar policy document, which `policyDocument` takes as "The policy's rules, as a Cedar
-/// policy document".
-const POLICY_DOCUMENT: &str =
-    "permit(principal, action, resource) when { context.entityCount <= 10 };";
+use crate::context_wire::{mapping, wire_instant, Wire, POLICY_DOCUMENT, SUCCESS};
 
 /// How far back the instants a row starts from are placed, so the instant a write stamps is
 /// unmistakably later than them however long the calls around it took.
@@ -140,31 +136,6 @@ async fn read_policy(wire: &Wire, case: &str, id: &str) -> GetCurationPolicyOutp
     .await
 }
 
-/// Place both instants of the stored curation policy `id` at `at`, which is where a row's
-/// resource stands before the write it asserts about.
-fn hold_the_policy_at(wire: &Wire, case: &str, id: &str, at: SystemTime) {
-    let state = wire.store();
-    let mut store = state.lock();
-    let record = store
-        .curation_policies
-        .get_mut(id)
-        .unwrap_or_else(|| panic!("case {case:?}: the created policy is in the store"));
-    record.created_at = at;
-    record.updated_at = at;
-}
-
-/// The same for the stored agent context `id`.
-fn hold_the_agent_context_at(wire: &Wire, case: &str, id: &str, at: SystemTime) {
-    let state = wire.store();
-    let mut store = state.lock();
-    let record = store
-        .agent_contexts
-        .get_mut(id)
-        .unwrap_or_else(|| panic!("case {case:?}: the created agent context is in the store"));
-    record.created_at = at;
-    record.updated_at = at;
-}
-
 /// RULE: every write of a resource reports an `updatedAt` at the instant the write happened,
 /// leaves `createdAt` alone, and is what every later read of the resource answers with.
 #[tokio::test]
@@ -175,7 +146,7 @@ async fn every_write_moves_the_resources_updated_at_on() {
     // An EDIT of a curation policy's working copy.
     let case = "an edit of a curation policy's working copy";
     let created = create_policy(&wire, case, "policy-edited").await;
-    hold_the_policy_at(&wire, case, &created.id, settled);
+    wire.hold_the_policy_at(case, &created.id, settled, settled);
     let before = read_policy(&wire, case, &created.id).await;
     let edited: UpdateCurationPolicyOutput = wire
         .served(
@@ -203,7 +174,7 @@ async fn every_write_moves_the_resources_updated_at_on() {
     // operation.
     let case = "the publication of a curation policy version";
     let created = create_policy(&wire, case, "policy-published").await;
-    hold_the_policy_at(&wire, case, &created.id, settled);
+    wire.hold_the_policy_at(case, &created.id, settled, settled);
     let before = read_policy(&wire, case, &created.id).await;
     let published: CreateCurationPolicyVersionOutput = wire
         .served(
@@ -230,7 +201,7 @@ async fn every_write_moves_the_resources_updated_at_on() {
     // read off the read that still answers for it.
     let case = "the delete that leaves a curation policy's tombstone";
     let created = create_policy(&wire, case, "policy-deleted").await;
-    hold_the_policy_at(&wire, case, &created.id, settled);
+    wire.hold_the_policy_at(case, &created.id, settled, settled);
     let before = read_policy(&wire, case, &created.id).await;
     let _: DeleteCurationPolicyOutput = wire
         .served(
@@ -267,7 +238,7 @@ async fn every_write_moves_the_resources_updated_at_on() {
             SUCCESS,
         )
         .await;
-    hold_the_agent_context_at(&wire, case, &created.id, settled);
+    wire.hold_the_agent_context_at(case, &created.id, settled);
     let before: GetAgentContextOutput = wire.get_agent_context(case, &created.id).await;
     let updated: UpdateAgentContextOutput = wire
         .served(
@@ -306,38 +277,8 @@ async fn read_policy_body(wire: &Wire, id: &str) -> bytes::Bytes {
     body
 }
 
-/// The epoch seconds one `Timestamp` member of a response carries ON THE WIRE.
-///
-/// Read off the bytes of the item — the tag and the binary64 float
-/// [`crate::timestamp_wire_form`] holds every instant of this service to — rather than through
-/// a decoder, because what this asserts about is the instant the response WROTE: a reader that
-/// keeps only the whole second of an item cannot tell a truncated instant from a reported one.
-fn wire_seconds(case: &str, body: &[u8], member: &str) -> f64 {
-    // A CBOR text item shorter than 24 bytes: the major type for text, and the length.
-    let mut key = vec![0x60 | u8::try_from(member.len()).unwrap_or(0)];
-    key.extend_from_slice(member.as_bytes());
-    let at = body
-        .windows(key.len())
-        .position(|window| window == key)
-        .unwrap_or_else(|| panic!("case {case:?}: the response carries no {member:?} member"));
-    let value = &body[at + key.len()..];
-    assert!(
-        value.len() >= 10 && value[0] == 0xc1 && value[1] == 0xfb,
-        "case {case:?}: expected {member:?} to be written as a tagged binary64 epoch timestamp, \
-         got {:?}",
-        value
-            .iter()
-            .take(10)
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    );
-    let mut bits = [0_u8; 8];
-    bits.copy_from_slice(&value[2..10]);
-    f64::from_be_bytes(bits)
-}
-
-/// RULE: a stored instant is reported as the instant the store holds — its sub-second part
-/// included — rather than rounded down to the second it fell in.
+/// RULE: a stored instant is reported with the sub-second part the store holds, rather than
+/// rounded down to the second it fell in.
 ///
 /// The rows differ along the sub-second part the store holds: none, one millisecond, most of a
 /// second, and almost the whole of one.
@@ -358,18 +299,9 @@ async fn a_reported_instant_carries_the_sub_second_part_the_store_holds() {
     const SECOND: u64 = 1_700_000_000;
     let second = SystemTime::UNIX_EPOCH + Duration::from_secs(SECOND);
     for (case, fraction) in rows {
-        hold_the_policy_at(&wire, case, &created.id, second);
-        {
-            let state = wire.store();
-            let mut store = state.lock();
-            let record = store
-                .curation_policies
-                .get_mut(&created.id)
-                .unwrap_or_else(|| panic!("case {case:?}: the created policy is in the store"));
-            record.updated_at = second + *fraction;
-        }
+        wire.hold_the_policy_at(case, &created.id, second, second + *fraction);
         let body = read_policy_body(&wire, &created.id).await;
-        let reported = wire_seconds(case, &body, "updatedAt");
+        let reported = wire_instant(case, &body, "updatedAt");
         let held = SECOND as f64 + fraction.as_secs_f64();
         assert!(
             (reported - held).abs() < WIRE_INSTANT_TOLERANCE_SECONDS,
@@ -409,8 +341,8 @@ async fn a_write_in_the_same_second_reports_a_later_instant() {
             },
         )
         .await;
-    let created_at = wire_seconds(case, &body, "createdAt");
-    let updated_at = wire_seconds(case, &body, "updatedAt");
+    let created_at = wire_instant(case, &body, "createdAt");
+    let updated_at = wire_instant(case, &body, "updatedAt");
     assert!(
         updated_at > created_at,
         "case {case:?}: expected the edit to report an updatedAt after createdAt {created_at}, \
@@ -442,8 +374,8 @@ async fn a_write_in_the_same_second_reports_a_later_instant() {
             },
         )
         .await;
-    let created_at = wire_seconds(case, &body, "createdAt");
-    let updated_at = wire_seconds(case, &body, "updatedAt");
+    let created_at = wire_instant(case, &body, "createdAt");
+    let updated_at = wire_instant(case, &body, "updatedAt");
     assert!(
         updated_at > created_at,
         "case {case:?}: expected the update to report an updatedAt after createdAt \

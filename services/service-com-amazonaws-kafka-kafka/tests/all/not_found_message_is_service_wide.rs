@@ -99,9 +99,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: format!(
-                "{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}"
-            ),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -110,9 +108,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: format!(
-                "{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}"
-            ),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
         // with the version quoted over it, so an ARN it resolves nothing under leaves
@@ -254,7 +250,7 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        &format!("{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}"),
+        RESOURCE_NOT_FOUND,
     );
 }
 

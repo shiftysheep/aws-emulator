@@ -28,7 +28,7 @@
 use std::time::{Duration, SystemTime};
 
 use super::{
-    certificate, distinguished_name,
+    certificate, distinguished_name, CertifiedKeyUse,
     ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore, KeyMaterial,
     RsaKeyPairDer, StoredKey, KEY_CLASS_ASYMMETRIC_PAIR, KEY_STATE_DELETE_COMPLETE,
 };
@@ -98,7 +98,7 @@ impl PublicKeyCertificateAuthority {
     }
 
     /// Issue a certificate for the public key `subject_public_key_spki`, naming
-    /// `subject_common_name` and valid for `validity`.
+    /// `subject_common_name`, certified for `subject_use` and valid for `validity`.
     ///
     /// `None` when a field cannot be encoded or the signature cannot be made, which is
     /// this service's own failure rather than anything the request asked for.
@@ -106,6 +106,7 @@ impl PublicKeyCertificateAuthority {
         &self,
         subject_common_name: &str,
         subject_public_key_spki: &[u8],
+        subject_use: CertifiedKeyUse,
         validity: (SystemTime, SystemTime),
     ) -> Option<String> {
         certificate(
@@ -113,7 +114,7 @@ impl PublicKeyCertificateAuthority {
             &distinguished_name(subject_common_name)?,
             subject_public_key_spki,
             validity,
-            false,
+            subject_use,
             &self.signer(),
         )
     }
@@ -140,7 +141,7 @@ pub fn mint_public_key_certificate_authority(
         &name,
         &key_pair.public_key_spki,
         (now, not_after),
-        true,
+        CertifiedKeyUse::Authority,
         &key_pair,
     )?;
     Some(PublicKeyCertificateAuthority {
@@ -239,6 +240,27 @@ impl StoredKey {
             })
     }
 
+    /// What a certificate issued for this key asserts the key may be used for: the
+    /// cryptographic operation its own `KeyModesOfUse` permits.
+    ///
+    /// `KeyModesOfUse` is "the list of cryptographic operations that you can perform using
+    /// the key" (that member's own documentation), so the certificate of this key's public
+    /// half asserts the use those modes name — signing for a key that signs or verifies,
+    /// key agreement for one that derives a key, key encipherment for one that encrypts or
+    /// wraps another key. A key under `NoRestrictions` may perform any of them, and a
+    /// public half is what a counterparty VERIFIES a signature with, so that is the use it
+    /// is certified for.
+    fn certified_key_use(&self) -> CertifiedKeyUse {
+        let modes = &self.key_attributes.key_modes_of_use;
+        if modes.sign || modes.verify || modes.no_restrictions {
+            return CertifiedKeyUse::DigitalSignature;
+        }
+        if modes.derive_key {
+            return CertifiedKeyUse::KeyAgreement;
+        }
+        CertifiedKeyUse::KeyEncipherment
+    }
+
     /// Issue the next public key certificate for this key under `authority`, store it on
     /// this record and answer it.
     ///
@@ -257,6 +279,7 @@ impl StoredKey {
             .issue(
                 self.certificate_common_name(),
                 self.public_key_to_certify()?,
+                self.certified_key_use(),
                 (now, not_after),
             )
             .ok_or(PublicKeyCertificateRejection::Internal)?;

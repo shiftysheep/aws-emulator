@@ -16,7 +16,18 @@
 //!    sent; and
 //! 2. quotes a `@pattern` as the expression a value has to satisfy, with the `^` / `$`
 //!    anchors the model writes to make the match total stripped off, so a client that
-//!    recompiles the quoted expression gets the regex AWS quoted.
+//!    recompiles the quoted expression gets the regex AWS quoted;
+//! 3. states a `@range` bound as the MODEL declares it — written in the numeric type of the
+//!    shape the member targets, so a `double` bounded at zero reads `0.0` where an integral
+//!    page size bounded at one reads `1`; and
+//! 4. lists an enumerated type's value set in the order the front door's own table of the
+//!    admissible values is walked, which is a property of the type and the same on every
+//!    request.
+//!
+//! The clauses themselves stand in the order this service states them: the members in the
+//! order the validating walk found them, and within ONE member the `@pattern` clause before
+//! the `@length` clause — the expression is the shape of the value and the bound is a measure
+//! of it (`src/service/stated_violations.rs`).
 //!
 //! The tables below span what the rule generalises over: the constraint class (pattern,
 //! length, range, absence), the member and its shape, the operation, the submitted
@@ -53,7 +64,63 @@ pub(crate) const TAG_VALUE_PATTERN: &str = r"[\w\s:+=@/-]*";
 
 /// A well-formed `ResourceId` (the shape is `len 36..36` of lowercase hex), so a case
 /// that is about ANOTHER member is not also a violation of this one.
-const VALID_RESOURCE_ID: &str = "0f9e8d7c-6b5a-4938-2716-05f4e3d2c1b0";
+///
+/// `pub(crate)` with the two value sets below: the suite that pins the STRUCTURED half of a
+/// refusal (`validation_refusal_detail.rs`) states the same requests and the same listings,
+/// so no suite can disagree with this one about either.
+pub(crate) const VALID_RESOURCE_ID: &str = "0f9e8d7c-6b5a-4938-2716-05f4e3d2c1b0";
+
+/// The `MatchOption` value set as this service's front door LISTS it — the order its own
+/// table of the admissible values is walked, which is not the order the model declares them
+/// in (`EQUALS, STARTS_WITH, CONTAINS`; smithy_query: `shape="MatchOption"`). The derivation
+/// is `service_common::validation_message::in_hashed_enum_order`, wired in
+/// `src/service/stated_violations.rs`.
+pub(crate) const MATCH_OPTIONS: &str = "STARTS_WITH, CONTAINS, EQUALS";
+
+/// The `ListUsageFilterName` value set as that same table is walked (smithy_query:
+/// `shape="ListUsageFilterName"` declares `USAGE_ACCOUNT_ID, SERVICE_CODE, USAGE_TYPE,
+/// OPERATION, LOCATION, USAGE_GROUP, HISTORICAL_USAGE_ACCOUNT_ID, HISTORICAL_SERVICE_CODE,
+/// HISTORICAL_USAGE_TYPE, HISTORICAL_OPERATION, HISTORICAL_LOCATION`).
+pub(crate) const LIST_USAGE_FILTER_NAMES: &str =
+    "HISTORICAL_USAGE_ACCOUNT_ID, USAGE_GROUP, OPERATION, HISTORICAL_LOCATION, \
+     USAGE_ACCOUNT_ID, HISTORICAL_SERVICE_CODE, HISTORICAL_USAGE_TYPE, HISTORICAL_OPERATION, \
+     LOCATION, SERVICE_CODE, USAGE_TYPE";
+
+/// The `RateType` value set as that same table is walked (smithy_query: `shape="RateType"`
+/// declares `BEFORE_DISCOUNTS, AFTER_DISCOUNTS, AFTER_DISCOUNTS_AND_COMMITMENTS`).
+pub(crate) const RATE_TYPES: &str =
+    "AFTER_DISCOUNTS_AND_COMMITMENTS, AFTER_DISCOUNTS, BEFORE_DISCOUNTS";
+
+/// A `BatchCreateBillScenarioCommitmentModificationEntry` every member of which satisfies
+/// the model, so a row about the idempotency token beside it is about that token alone
+/// (smithy_query: `shape="BatchCreateBillScenarioCommitmentModificationEntry"`; its
+/// `commitmentAction` is a union, whose `addSavingsPlanAction` bounds the commitment at
+/// `0.001..1000000`).
+fn commitment_entry() -> Value {
+    json!({
+        "key": "k0",
+        "usageAccountId": "000000000000",
+        "commitmentAction": {
+            "addSavingsPlanAction": {
+                "savingsPlanOfferingId": VALID_RESOURCE_ID,
+                "commitment": 1.0,
+            },
+        },
+    })
+}
+
+/// A `GetUsageLinesEstimatedCostInput` whose every member but `amount` satisfies the model,
+/// so a row about the amount is about that member alone (smithy_query:
+/// `shape="GetUsageLinesEstimatedCostInput"`).
+pub(crate) fn usage_line(amount: f64) -> Value {
+    json!({
+        "key": "k0",
+        "serviceCode": "AmazonEC2",
+        "usageType": "BoxUsage:m5.xlarge",
+        "operation": "RunInstances",
+        "amount": amount,
+    })
+}
 
 /// A well-formed 36-character `ResourceId` EXCEPT for its last character, which is
 /// outside `[a-f0-9]`: a pattern violation with no length violation beside it.
@@ -231,12 +298,12 @@ async fn a_constraint_violation_is_stated_without_the_submitted_value() {
                 clause(
                     "Value",
                     "identifier",
-                    "Member must have length greater than or equal to 36",
+                    &pattern_requirement(RESOURCE_ID_PATTERN),
                 ),
                 clause(
                     "Value",
                     "identifier",
-                    &pattern_requirement(RESOURCE_ID_PATTERN),
+                    "Member must have length greater than or equal to 36",
                 ),
             ]),
         },
@@ -298,19 +365,151 @@ async fn a_constraint_violation_is_stated_without_the_submitted_value() {
                 "Member must not be null",
             )]),
         },
-        // --- several violations of one member, counted and joined ----------------
+        // --- several violations of one member, counted, ordered and joined -------
         Case {
             case: "one member over its length maximum AND outside its pattern",
             operation: "CreateWorkloadEstimate",
             request: json!({ "name": over_long_name_with_space }),
             expected: envelope(&[
+                clause("Value", "name", &pattern_requirement(NAME_PATTERN)),
                 clause(
                     "Value",
                     "name",
                     "Member must have length less than or equal to 64",
                 ),
-                clause("Value", "name", &pattern_requirement(NAME_PATTERN)),
             ]),
+        },
+        Case {
+            case: "an idempotency token under its length minimum AND outside its pattern",
+            operation: "BatchCreateBillScenarioCommitmentModification",
+            request: json!({
+                "billScenarioId": VALID_RESOURCE_ID,
+                "commitmentModifications": [commitment_entry()],
+                "clientToken": "",
+            }),
+            expected: envelope(&[
+                clause(
+                    "Value",
+                    "clientToken",
+                    &pattern_requirement(CLIENT_TOKEN_PATTERN),
+                ),
+                clause(
+                    "Value",
+                    "clientToken",
+                    "Member must have length greater than or equal to 1",
+                ),
+            ]),
+        },
+        Case {
+            case: "a list element's id under its length minimum AND outside its pattern",
+            operation: "BatchUpdateBillScenarioCommitmentModification",
+            request: json!({
+                "billScenarioId": VALID_RESOURCE_ID,
+                "commitmentModifications": [{ "id": "0f9e8d7c" }],
+            }),
+            expected: envelope(&[
+                clause(
+                    "Value",
+                    "commitmentModifications.1.member.id",
+                    &pattern_requirement(RESOURCE_ID_PATTERN),
+                ),
+                clause(
+                    "Value",
+                    "commitmentModifications.1.member.id",
+                    "Member must have length greater than or equal to 36",
+                ),
+            ]),
+        },
+        // --- a @range bound on a double, written as the model declares it ---------
+        Case {
+            case: "a negative usage amount, a double bounded at zero",
+            operation: "GetUsageLinesEstimatedCost",
+            request: json!({
+                "rateType": "BEFORE_DISCOUNTS",
+                "usage": [usage_line(-1.0)],
+            }),
+            expected: envelope(&[clause(
+                "Value",
+                "usage.1.member.amount",
+                "Member must have value greater than or equal to 0.0",
+            )]),
+        },
+        Case {
+            case: "a fractional usage amount below the same bound",
+            operation: "GetUsageLinesEstimatedCost",
+            request: json!({
+                "rateType": "AFTER_DISCOUNTS_AND_COMMITMENTS",
+                "usage": [usage_line(-0.000_5)],
+            }),
+            expected: envelope(&[clause(
+                "Value",
+                "usage.1.member.amount",
+                "Member must have value greater than or equal to 0.0",
+            )]),
+        },
+        // --- an enumerated value set, listed as this service lists it --------------
+        Case {
+            case: "a match option outside the modelled value set",
+            operation: "ListBillEstimateInputUsageModifications",
+            request: json!({
+                "billEstimateId": VALID_RESOURCE_ID,
+                "filters": [{
+                    "name": "SERVICE_CODE",
+                    "values": ["AmazonEC2"],
+                    "matchOption": "ENDS_WITH",
+                }],
+            }),
+            expected: envelope(&[clause(
+                "Value",
+                "filters.1.member.matchOption",
+                &format!("Member must satisfy enum value set: [{MATCH_OPTIONS}]"),
+            )]),
+        },
+        Case {
+            case: "a match option of the right spelling in the wrong case",
+            operation: "ListBillEstimateInputUsageModifications",
+            request: json!({
+                "billEstimateId": VALID_RESOURCE_ID,
+                "filters": [{
+                    "name": "USAGE_TYPE",
+                    "values": ["BoxUsage:m5.xlarge"],
+                    "matchOption": "equals",
+                }],
+            }),
+            expected: envelope(&[clause(
+                "Value",
+                "filters.1.member.matchOption",
+                &format!("Member must satisfy enum value set: [{MATCH_OPTIONS}]"),
+            )]),
+        },
+        Case {
+            case: "a filter name outside its own value set, a set of eleven values",
+            operation: "ListBillEstimateInputUsageModifications",
+            request: json!({
+                "billEstimateId": VALID_RESOURCE_ID,
+                "filters": [{
+                    "name": "REGION",
+                    "values": ["us-east-1"],
+                }],
+            }),
+            expected: envelope(&[clause(
+                "Value",
+                "filters.1.member.name",
+                &format!("Member must satisfy enum value set: [{LIST_USAGE_FILTER_NAMES}]"),
+            )]),
+        },
+        Case {
+            case: "a rate type outside its value set, a top-level member",
+            operation: "GetUsageLinesEstimatedCost",
+            request: json!({
+                "rateType": "LIST_PRICE",
+                "usage": [usage_line(1.0)],
+            }),
+            expected: envelope(&[clause(
+                "Value",
+                "rateType",
+                &format!("Member must satisfy enum value set: [{RATE_TYPES}]"),
+            )]),
         },
     ];
 

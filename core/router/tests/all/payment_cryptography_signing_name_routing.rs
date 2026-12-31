@@ -283,7 +283,7 @@ fn payment_cryptography_control_and_data_planes_are_each_claimed_by_exactly_one_
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 // Signature verification belongs to the emulator, not to this check:

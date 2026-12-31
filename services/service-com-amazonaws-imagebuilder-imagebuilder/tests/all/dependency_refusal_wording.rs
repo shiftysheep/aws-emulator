@@ -228,8 +228,8 @@ fn required_resource_message(resource_type: &str, arn: &str) -> String {
     format!("The following required resource '{resource_type}' cannot be found: '{arn}'.")
 }
 
-/// The not-found report a CONFIGURATION's own read carries, and the INFRASTRUCTURE
-/// configuration's own delete with it,
+/// The not-found report a CONFIGURATION's own read carries, of either family, and the
+/// infrastructure family's own delete with it,
 /// quoting the ARN the request named: the routes of
 /// this service that word a missing resource this way.
 fn configuration_not_found_message(arn: &str) -> String {
@@ -655,8 +655,8 @@ struct Row {
     /// The report a READ answers once it is gone.
     missing: String,
     /// The report a REPEAT DELETE answers once it is gone, which is the read's own sentence for
-    /// every kind whose read names the kind, while the DISTRIBUTION configuration's delete names
-    /// the kind its ARN identifies where its own read quotes that ARN alone.
+    /// every kind reported by its kind, while the INFRASTRUCTURE configuration's read and delete
+    /// both quote the ARN alone.
     missing_on_delete: String,
 }
 

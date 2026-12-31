@@ -101,6 +101,12 @@ const CUSTOM_STEP_TARGET: &str = "arn:aws:lambda:us-east-1:000000000000:function
 /// source rather than merely counted.
 pub(crate) const FILE_BODY: &[u8] = b"col-a,col-b\n1,2\n";
 
+/// A `UserSecretId` in the form the member requires — "the identifier must be the Amazon
+/// Resource Name (ARN) of the secret" — naming a secret this emulator's Secrets Manager
+/// never stored, so a connection on it finds no credentials to offer.
+pub(crate) const NEVER_STORED_SECRET: &str =
+    "arn:aws:secretsmanager:us-east-1:000000000000:secret:aws/transfer/never-stored";
+
 /// One generated SSH key pair, as the suite hands it around: the OpenSSH private key a
 /// secret holds and the public half a user is created with.
 pub(crate) struct KeyPair {
@@ -501,7 +507,7 @@ async fn testing_a_connector_reports_the_verdict_of_the_connection_it_makes() {
         ),
         (
             "the secret named is one Secrets Manager does not hold",
-            json!({"UserSecretId": "aws/transfer/never-stored",
+            json!({"UserSecretId": NEVER_STORED_SECRET,
                    "TrustedHostKeys": [&target.host_key]}),
             None,
             Fault::Secret,

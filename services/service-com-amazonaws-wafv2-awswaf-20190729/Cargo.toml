@@ -57,10 +57,10 @@ base64 = "0.22"
 # own — the key and the nonce come from this crate's own entropy source.
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 # Which names are PUBLIC SUFFIXES, for the token domains a key and a web ACL accept
-# ("public suffixes aren't allowed", `CreateAPIKey$TokenDomains`): the maintained
-# Public Suffix List, the same crate the sibling route53domains service reads a
-# registrable name with, rather than a hand-written table of suffixes.
-psl = "2"
+# ("public suffixes aren't allowed", `CreateAPIKey$TokenDomains`), is read through
+# `service_common::public_suffix` — the tree's one home for the Public Suffix List, which is
+# where the maintained crate carrying it is called — so this crate carries no copy of that
+# list's generated matcher.
 # The `HTML_ENTITY_DECODE` text transformation: the maintained decoder for HTML character
 # references, so a named, decimal or hexadecimal reference is decoded the way a browser
 # decodes it rather than by a hand-written table.

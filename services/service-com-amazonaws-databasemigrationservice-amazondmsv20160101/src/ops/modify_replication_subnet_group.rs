@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyReplicationSubnetGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyReplicationSubnetGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyReplicationSubnetGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the group the request names against [`crate::state`], resolves the
+//! `SubnetIds` against the account's EC2 network, holds the new list to the same VPC and
+//! Availability-Zone coverage rules `CreateReplicationSubnetGroup` holds a new group to, and
+//! writes the accepted list back onto the stored group so every later reading of it reports
+//! the modified subnets. The notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +149,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyReplicationSubnetGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyReplicationSubnetGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyReplicationSubnetGroup"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        // "A description for the replication instance subnet group": the same field the
+        // create stores, which "Must not contain non-printable control characters"
+        // (`CreateReplicationSubnetGroup$ReplicationSubnetGroupDescription`), so a modify
+        // cannot put into it what a create may not.
+        if let Some(description) = &input.replication_subnet_group_description {
+            if description.chars().any(char::is_control) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    "ReplicationSubnetGroupDescription must not contain non-printable control \
+                     characters",
+                ));
+            }
+        }
+
+        // The caller-sized list is bounded HERE, before any id is resolved, so one request
+        // cannot size the resolution below.
+        if input.subnet_ids.len() > crate::state::MAX_SUBNETS_PER_GROUP {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SubnetIds must name at most {} subnets, and this request names {}",
+                crate::state::MAX_SUBNETS_PER_GROUP,
+                input.subnet_ids.len()
+            )));
+        }
+
+        // "The name of the replication instance subnet group", which the create stores
+        // folded ("This value is stored as a lowercase string"), so that is the key the
+        // group resolves under whatever case this request names it in.
+        let requested = input.replication_subnet_group_identifier;
+        let identifier = requested.to_lowercase();
+
+        // The group has to exist before anything about it is modified, and the VPC it
+        // belongs to is what the new subnets are held to; the guard is released before EC2
+        // is asked, so no other request waits on that resolution.
+        let group_vpc_id = {
+            let mut store = state.lock();
+            store.settle(::std::time::SystemTime::now());
+            let Some(group) = store.replication_subnet_groups.get(&identifier) else {
+                return Err(ModifyReplicationSubnetGroupErrorModeled::ResourceNotFoundFault(
+                    ResourceNotFoundFault {
+                        // The identifier is reported as the CALLER sent it, not folded.
+                        message: Some(crate::state::subnet_group_absent_message(&requested)),
+                    },
+                )
+                .into());
+            };
+            group.vpc_id.clone()
+        };
+
+        let region = crate::state::request_region(ctx);
+
+        // A request that names no subnet leaves the group covering no Availability Zone at
+        // all, which is the coverage refusal rather than a resolution failure: there is
+        // nothing to resolve.
+        if input.subnet_ids.is_empty() {
+            return Err(not_enough_zones(ctx, &region, 0).await);
+        }
+
+        // A subnet is EC2's resource, so the ids the request names are resolved against EC2
+        // before the group is touched — that read is also where each subnet's VPC and
+        // Availability Zone come from, which the group reports. Which lists make up a group
+        // at all is the one reading both operations that take a `SubnetIds` list share: every
+        // id has to name a subnet of the account, and a replication subnet group belongs to
+        // the ONE VPC its subnets sit in, so a modify re-lists subnets OF THAT VPC and cannot
+        // move the group into another one. DMS reports a list it cannot build the group out
+        // of as a parameter value it cannot use rather than under the `InvalidSubnet` its
+        // model also declares.
+        let placed = crate::state::placed_subnets(ctx, &region, &input.subnet_ids).await;
+        let (_, subnets) =
+            match crate::state::placed_in_one_vpc(placed, &input.subnet_ids, Some(&group_vpc_id)) {
+                Ok(placed) => placed,
+                Err(message) => {
+                    return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+                }
+            };
+
+        // "The VPC needs to have at least one subnet in at least two availability zones in
+        // the Amazon Web Services Region, otherwise the service will throw a
+        // ReplicationSubnetGroupDoesNotCoverEnoughAZs exception"
+        // (`CreateReplicationSubnetGroup`'s doc, the operation that states the rule a
+        // group's subnet list is held to), read over the zones EC2 placed the named subnets
+        // in.
+        if let Some(covered) = crate::state::insufficient_zone_coverage(&subnets) {
+            return Err(not_enough_zones(ctx, &region, covered).await);
+        }
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+        // The group could have left the account while EC2 was being asked, which is the
+        // same verdict as a request that named no group at all.
+        let Some(record) = store.replication_subnet_groups.get_mut(&identifier) else {
+            return Err(ModifyReplicationSubnetGroupErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    message: Some(crate::state::subnet_group_absent_message(&requested)),
+                },
+            )
+            .into());
+        };
+
+        // `SubnetIds` is required, so the accepted list REPLACES the group's subnets; the
+        // description is optional, so a request that omits it leaves the group's own
+        // description as it stands.
+        record.subnets = subnets;
+        if let Some(description) = input.replication_subnet_group_description {
+            record.description = description;
+        }
+
+        // DMS provisions nothing for a subnet group — it records the subnets the account
+        // already has — so the modified group is complete at once: there is no transient
+        // status the clock owes a transition out of.
+        Ok(ModifyReplicationSubnetGroupOutput {
+            replication_subnet_group: Some(record.to_shape()),
+        })
     }
+}
+
+/// The refusal a subnet list covering `covered` Availability Zones gets when DMS requires
+/// more.
+///
+/// The sentence is the one every operation that takes a `SubnetIds` list reports
+/// ([`crate::state::not_enough_zones_message`]); the zones it names are read from the
+/// service that owns them, because those are the zones a caller can add a subnet in.
+async fn not_enough_zones(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    covered: usize,
+) -> ModifyReplicationSubnetGroupError {
+    let zones = crate::state::region_availability_zones(ctx, region).await;
+    ModifyReplicationSubnetGroupErrorModeled::ReplicationSubnetGroupDoesNotCoverEnoughAZs(
+        ReplicationSubnetGroupDoesNotCoverEnoughAZs {
+            message: Some(crate::state::not_enough_zones_message(covered, &zones)),
+        },
+    )
+    .into()
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the error the
+/// operation does model for a resource it cannot reach rather than a 501, which would
+/// claim the operation is unimplemented.
+fn store_unavailable() -> ModifyReplicationSubnetGroupError {
+    ModifyReplicationSubnetGroupErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
 }

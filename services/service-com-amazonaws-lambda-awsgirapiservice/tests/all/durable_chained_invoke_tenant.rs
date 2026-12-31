@@ -56,8 +56,11 @@ const RUNTIME: &str = "python3.13";
 const HANDLER: &str = "lambda_function.lambda_handler";
 
 /// The `DurableConfig$ExecutionTimeout` the caller runs under, in seconds: far above what one
-/// of these runs takes, so no row's outcome is decided by how fast this host happens to run.
-const EXECUTION_TIMEOUT: i64 = 3_600;
+/// of these runs takes, so no row's outcome is decided by how fast this host happens to run,
+/// and inside the span one invocation of a function may run — a version whose execution may
+/// outlast that span takes asynchronous invocations only, and the caller here is invoked
+/// synchronously.
+const EXECUTION_TIMEOUT: i64 = 900;
 
 /// The function `Timeout`, in seconds: generous, for the same reason.
 const FUNCTION_TIMEOUT: i64 = 120;

@@ -82,11 +82,10 @@ fn parameter_fault(member: &str) -> String {
 }
 
 /// The whole message the Replicator APIs answer a reference they resolve no replicator for
-/// with: the service's fixed sentence for an absence, behind the `Invalid parameter
-/// <member>: ` framing that plane names a parameter at fault with, the same member reported
-/// in `invalidParameter` beside it.
+/// with: the service's fixed sentence for an absence, whole, the member at fault reported in
+/// `invalidParameter` alone.
 fn absent_replicator_message() -> String {
-    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}")
+    ABSENT_SENTENCE.to_string()
 }
 
 /// Assert `reply` is the refusal the rule calls for: `status` and `code`, `expected` as the

@@ -6,7 +6,13 @@
 //! request names and paged over those ids. An address nothing has given a record (and no
 //! record an update is outstanding on) has no attributes associated with it, so it
 //! contributes no row and an allocation id that selects no row is answered with an empty
-//! `addressSet` rather than refused.
+//! `addressSet` rather than refused. `Attribute` narrows the same way: a value naming no
+//! attribute an address has selects no row rather than refusing the read.
+//!
+//! The page sizes it serves are narrower than the `@range` its `MaxResults` publishes: the
+//! service behind this report pages with no page larger than the ceiling it enforces itself
+//! ([`crate::state::ENFORCED_PAGE_SIZE_MAXIMUMS`]), and refuses a bigger one in this report's
+//! own recorded sentence ([`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]).
 //!
 //! A REPORT: it writes nothing of its own. The one thing it applies is a PTR record update
 //! the clock had already taken past its instant, which was owed whether or not anybody
@@ -107,6 +113,11 @@ impl From<DescribeAddressesAttributeErrorModeled> for DescribeAddressesAttribute
     }
 }
 
+/// The input shape this operation reads, as the model names it: the key the per-operation
+/// page-size bounds and wordings are kept under ([`crate::state::ENFORCED_PAGE_SIZE_MAXIMUMS`],
+/// [`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]).
+const INPUT_SHAPE_NAME: &str = "DescribeAddressesAttributeRequest";
+
 /// The `DescribeAddressesAttribute` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -146,13 +157,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             allocation_id_is_well_formed, decode_page_token, invalid_allocation_id_malformed,
-            invalid_pagination_token_for, page_from_cursor, require_service_state, PageTokenRule,
-            MAX_PAGE_SIZE, MAX_RESOURCE_IDS,
+            invalid_pagination_token_for, page_from_cursor, require_enforced_page_size,
+            require_service_state, PageTokenRule, ADDRESS_ATTRIBUTE_DOMAIN_NAME, MAX_PAGE_SIZE,
+            MAX_RESOURCE_IDS,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it. The store
         // is reached through the engine held on `self`.
         let _ = ctx;
+
+        // "The maximum number of results to return with a single call"
+        // (`DescribeAddressesAttributeRequest$MaxResults`): the member's own `@range` is the
+        // ENVELOPE the boundary walk already held the request to, and the service behind this
+        // report pages with no page larger than the ceiling it enforces itself
+        // ([`crate::state::ENFORCED_PAGE_SIZE_MAXIMUMS`]) — so a bigger page is refused off the
+        // request alone, before any state is read, in this report's own recorded code and
+        // sentence.
+        require_enforced_page_size(INPUT_SHAPE_NAME, input.max_results)?;
 
         // "[EC2-VPC] The allocation IDs"
         // (`DescribeAddressesAttributeRequest$AllocationIds`): the one way a request narrows
@@ -208,9 +229,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`DescribeAddressesAttributeRequest$Attribute`) selects WHICH attribute is
         // reported, and `AddressAttributeName` has exactly one member — the reverse DNS
         // record this view carries — so a request that names it and one that leaves it out
-        // ask for the same thing. Every other spelling is refused by the request walk before
-        // this handler runs.
-        //
+        // ask for the same thing. A value OUTSIDE that catalog names no attribute an Elastic
+        // IP address has, which this report answers by reporting no row for it rather than by
+        // refusing the read: the member NARROWS the report, exactly as `AllocationIds` does,
+        // and a narrowing that selects nothing is answered with an empty `addressSet`. The
+        // value reaches this handler because the boundary is told to leave it alone
+        // (`crate::ops::types::DescribeAddressesAttributeInput`'s `skip_validation`, and
+        // `crate::service::attribute_parameter_refusals` for the rule).
+        let names_an_attribute_of_an_address = input
+            .attribute
+            .as_deref()
+            .is_none_or(|attribute| attribute == ADDRESS_ATTRIBUTE_DOMAIN_NAME);
+
         // What a row of this report IS: "the attributes associated with an Elastic IP address"
         // (`AddressAttribute`). An address the account holds carries an attribute only once
         // something has set one on it, so the report is a projection of the ATTRIBUTE state —
@@ -237,21 +267,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record's member was absent.
         let narrowed_to: ::std::collections::BTreeSet<&str> =
             requested_ids.iter().map(String::as_str).collect();
-        let mut selected: Vec<(&String, AddressAttribute)> = store
-            .address_ptr_records
-            .keys()
-            .filter(|allocation_id| {
-                narrowed_to.is_empty() || narrowed_to.contains(allocation_id.as_str())
-            })
-            .filter_map(|allocation_id| {
-                store
-                    .address_attribute_view(allocation_id)
-                    .map(|attribute| (allocation_id, attribute))
-            })
-            .filter(|(_, attribute)| {
-                attribute.ptr_record.is_some() || attribute.ptr_record_update.is_some()
-            })
-            .collect();
+        let mut selected: Vec<(&String, AddressAttribute)> = if names_an_attribute_of_an_address {
+            store
+                .address_ptr_records
+                .keys()
+                .filter(|allocation_id| {
+                    narrowed_to.is_empty() || narrowed_to.contains(allocation_id.as_str())
+                })
+                .filter_map(|allocation_id| {
+                    store
+                        .address_attribute_view(allocation_id)
+                        .map(|attribute| (allocation_id, attribute))
+                })
+                .filter(|(_, attribute)| {
+                    attribute.ptr_record.is_some() || attribute.ptr_record_update.is_some()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         // Paged in `AllocationId` order, which the cursor names a position in. The store is an
         // ordered map keyed by that id, so its iteration order already satisfies this sort;
         // doing it here establishes the invariant the shared pager depends on at the point of

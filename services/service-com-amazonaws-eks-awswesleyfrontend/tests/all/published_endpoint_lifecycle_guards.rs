@@ -48,7 +48,10 @@ use crate::cluster_endpoint_publication::own_address;
 use crate::cluster_lifecycle::{minimal_request, REGION};
 use crate::kubernetes_api::{dial, kubeconfig_of, poll_until_active, Kubeconfig};
 use crate::nodegroup_lifecycle::minimal_request as nodegroup_request;
-use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, error_code, hold_cluster_creating,
+    read_until, Answer,
+};
 
 /// AWS's own sentence for a configuration change asked of a cluster that is not
 /// running, written out here rather than read from the crate's own constant so this
@@ -475,7 +478,7 @@ async fn a_refused_delete_leaves_the_cluster_serving_the_address_it_published() 
 
 #[tokio::test]
 async fn a_cluster_that_is_not_running_takes_no_configuration_change() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     // The rows differ along the CATEGORY of change asked for — the kinds
     // `UpdateClusterConfig` takes (`smithy_query query="operation"
@@ -532,6 +535,9 @@ async fn a_cluster_that_is_not_running_takes_no_configuration_change() {
             "case {case:?}: setup: the row needs a cluster that is not running yet, got {:?}",
             created.cluster()["status"]
         );
+        // Held where the create left it, so the state refusal of that span is read
+        // rather than raced ([`hold_cluster_creating`]).
+        hold_cluster_creating(&engine, REGION, &cluster);
 
         let refused = update_config(&router, &cluster, body).await;
         assert_eq!(

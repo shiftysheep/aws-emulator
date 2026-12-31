@@ -209,21 +209,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
-        // The boundary validator has already refused a `Status` outside
-        // `MonitorConfigState`; only the subset this operation accepts is left to check.
-        if let Some(status) = input.status.as_deref() {
-            if !UPDATABLE_STATUS_VALUES.contains(&status) {
-                return Err(UpdateMonitorErrorModeled::ValidationException(ValidationException {
-                    message: Some(format!(
-                        "Status {} cannot be set with UpdateMonitor; accepted values are: {}.",
-                        status,
-                        UPDATABLE_STATUS_VALUES.join(", ")
-                    )),
-                })
-                .into());
-            }
-        }
-
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         store.settle_all(now);
@@ -264,6 +249,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The monitor the request ADDRESSES is resolved first (above), and only then are the
+        // values its body carries judged: a health-event percentage the published range
+        // admits and this service will not store is refused here, by the one walk
+        // `CreateMonitor` uses too.
+        if let Some(violation) = input
+            .health_events_config
+            .as_ref()
+            .and_then(crate::state::health_events_percentage_violation)
+        {
+            return Err(UpdateMonitorErrorModeled::ValidationException(ValidationException {
+                message: Some(violation),
+            })
+            .into());
+        }
+
+        // The boundary validator has already refused a `Status` outside
+        // `MonitorConfigState`; only the subset this operation accepts is left to check.
+        if let Some(status) = input.status.as_deref() {
+            if !UPDATABLE_STATUS_VALUES.contains(&status) {
+                return Err(UpdateMonitorErrorModeled::ValidationException(ValidationException {
+                    message: Some(format!(
+                        "Status {} cannot be set with UpdateMonitor; accepted values are: {}.",
+                        status,
+                        UPDATABLE_STATUS_VALUES.join(", ")
+                    )),
+                })
+                .into());
+            }
+        }
 
         // `Resources` is a `SetOfARNs`: an add is a union, a remove a difference, so
         // adding what is already monitored or removing what is not changes nothing. The

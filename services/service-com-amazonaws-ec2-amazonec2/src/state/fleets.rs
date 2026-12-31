@@ -1562,6 +1562,12 @@ pub const REPLACE_ROOT_VOLUME_TASK_STATE_IN_PROGRESS: &str = "in-progress";
 /// a replacement that runs to completion reaches.
 pub const REPLACE_ROOT_VOLUME_TASK_STATE_SUCCEEDED: &str = "succeeded";
 
+/// `ReplaceRootVolumeTaskState`'s `failed` member — the terminal state of a task whose
+/// replacement could NOT be carried out
+/// ([`ComAmazonawsEc2Amazonec2State::materialize_due_root_volume_replacements`], which settles
+/// a task there rather than letting it report a swap nothing made).
+pub const REPLACE_ROOT_VOLUME_TASK_STATE_FAILED: &str = "failed";
+
 /// The slowest volume initialization rate a request may ask for: "Valid range: 100 - 300
 /// MiB/s" (`CreateReplaceRootVolumeTaskRequest$VolumeInitializationRate`). The model
 /// declares no `@range` for the member, so a handler is the only place the published bound
@@ -1619,6 +1625,33 @@ pub struct ReplaceRootVolumeTaskRecord {
     /// the task has reached that state, because until then there is no instant at which it
     /// completed.
     pub complete_time: String,
+    /// "The ID of the volume to use for the replacement root volume"
+    /// (`CreateReplaceRootVolumeTaskRequest$VolumeId`), for the form of the task that replaces
+    /// the root volume BY a volume the caller already holds.
+    ///
+    /// Held beside the view because the modelled [`ReplaceRootVolumeTask`] has no member for
+    /// it, the way a volume's `AutoEnableIO` lives beside its own shape: the replacement the
+    /// task carries out has to know which volume it attaches, and a task restoring from a
+    /// snapshot or an image names none.
+    pub requested_volume_id: Option<String>,
+    /// Whether the replacement this task owes has been CARRIED OUT: the original root volume
+    /// detached and the replacement attached in its place
+    /// ([`ComAmazonawsEc2Amazonec2State::materialize_due_root_volume_replacements`]).
+    ///
+    /// The work falls due with the task's `in-progress` state — "in-progress: the original
+    /// volume is being detached and the replacement volume is being attached" — and is applied
+    /// once, so a second sweep over a task already past that state cannot swap the root volume
+    /// a second time.
+    pub replacement_applied: bool,
+    /// Whether that replacement could NOT be carried out, which is the task's own failure: the
+    /// instance is gone, it has no root device to replace, the volume the request named is no
+    /// longer one the account holds, or the store had no room for the replacement.
+    ///
+    /// Such a task is terminal in `failed` ([`REPLACE_ROOT_VOLUME_TASK_STATE_FAILED`]) rather
+    /// than reaching `succeeded`, which says "the replacement volume has been successfully
+    /// attached": a task reporting that for a swap nothing made would report an outcome nothing
+    /// performed.
+    pub replacement_failed: bool,
 }
 
 impl ReplaceRootVolumeTaskRecord {
@@ -1627,20 +1660,35 @@ impl ReplaceRootVolumeTaskRecord {
     ///
     /// `started_at` is the wall-clock instant the task was created, which is what
     /// `StartTime` reports and what `CompleteTime` is derived from, so the two timestamps
-    /// come from one reading of the clock.
-    pub fn starting_now(view: ReplaceRootVolumeTask, started_at: SystemTime) -> Self {
+    /// come from one reading of the clock. `requested_volume_id` is the volume the request
+    /// named for the form of the task that replaces the root volume by one the caller already
+    /// holds, and nothing for the forms that restore from a snapshot or an image.
+    pub fn starting_now(
+        view: ReplaceRootVolumeTask,
+        started_at: SystemTime,
+        requested_volume_id: Option<String>,
+    ) -> Self {
         let now = Instant::now();
         Self {
             view,
             in_progress_at: now + TRANSITION_DELAY,
             succeeded_at: now + TRANSITION_DELAY * 2,
             complete_time: iso8601_utc(started_at + TRANSITION_DELAY * 2),
+            requested_volume_id,
+            replacement_applied: false,
+            replacement_failed: false,
         }
     }
 
     /// The task's `ReplaceRootVolumeTaskState` at `now`.
+    ///
+    /// A task whose replacement could not be carried out is terminal in `failed`
+    /// ([`Self::replacement_failed`]) from the instant that was settled, whatever the clock
+    /// would otherwise have owed it.
     pub fn state_at(&self, now: Instant) -> &'static str {
-        if now < self.in_progress_at {
+        if self.replacement_failed {
+            REPLACE_ROOT_VOLUME_TASK_STATE_FAILED
+        } else if now < self.in_progress_at {
             REPLACE_ROOT_VOLUME_TASK_STATE_PENDING
         } else if now < self.succeeded_at {
             REPLACE_ROOT_VOLUME_TASK_STATE_IN_PROGRESS

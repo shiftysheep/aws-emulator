@@ -20,6 +20,22 @@
 //! `state::integration_target` module, beside the reading of what the integration's ARN
 //! points at.
 //!
+//! An integration whose target is an Amazon AppIntegrations event integration is the other
+//! half of that hop: such an integration exists so the events of its source reach the
+//! instance, and it does nothing until the client side records the association — that service
+//! publishes no call that creates one — so the association, and the EventBridge rule it runs
+//! on, are made in the service that owns both, through its own seam. An integration it holds
+//! no record of takes none, and the reference is stored as it stands. That half lives in this
+//! crate's `state::event_integration_target` module.
+//!
+//! An integration whose target is an Amazon AppIntegrations APPLICATION is resolved with that
+//! service BEFORE anything is minted: the application's own service is what knows whether it
+//! holds one, so an `IntegrationArn` it answers no application for is refused 400 as an ARN this
+//! service could not validate, quoting that service's own answer, and nothing is stored; an
+//! application it does hold records this instance's use of it as an application association, so
+//! that service can report which clients hold the application and can refuse a delete of one
+//! that is still held. That half lives in this crate's `state::application_target` module.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -205,25 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_enum_value(crate::state::SOURCE_TYPE_PARAMETER));
         }
-        // And the members the integration TYPE requires: the external application's name,
-        // URL and source type are documented as required for one type and for no other
-        // (`crate::state::missing_event_member`).
-        if let Some(member) = crate::state::missing_event_member(
-            &input.integration_type,
-            input.source_application_url.as_deref(),
-            input.source_application_name.as_deref(),
-            input.source_type.as_deref(),
-        ) {
-            return Err(
-                CreateIntegrationAssociationErrorModeled::InvalidRequestException(
-                    crate::state::member_required_for_integration_type(
-                        member,
-                        &input.integration_type,
-                    ),
-                )
-                .into(),
-            );
-        }
+        // And that is the whole of what this request is held to: the three members of an
+        // external application the `EVENT` type carries — its name, its URL and its source
+        // type — are each OPTIONAL in the model, and their documentation ("only required for
+        // the EVENT integration type") says where a member applies rather than stating a
+        // constraint, so a request that leaves any of them out is a request this service
+        // serves (`crate::state::INTEGRATION_TYPE_PARAMETER` states that rule).
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         // The chat-session store is resolved BEFORE anything is written, so an association
@@ -276,6 +279,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let association_arn =
             crate::state::integration_association_arn(&instance_arn, &association_id);
 
+        // An integration whose target is an Amazon AppIntegrations APPLICATION is resolved with
+        // that service BEFORE anything else is asked or minted: it is that service that knows
+        // whether it holds the application, so an `IntegrationArn` it answers no application for
+        // is an ARN this service could not validate — refused as the invalid request it is, with
+        // that service's own answer quoted, and nothing stored on the instance.
+        let application_arn =
+            crate::state::integration_application(&input.integration_arn).map(ToString::to_string);
+        let mut application_association_id = None;
+        if let Some(application_arn) = application_arn.as_deref() {
+            match crate::state::associate_application(
+                &*self.engine,
+                application_arn,
+                &input.instance_id,
+            ) {
+                crate::state::ApplicationAnswer::Associated(id) => {
+                    application_association_id = Some(id);
+                }
+                crate::state::ApplicationAnswer::NotValidated(message) => {
+                    return Err(integration_arn_not_validated(message))
+                }
+                crate::state::ApplicationAnswer::Unanswered => {}
+            }
+        }
+
         // An integration whose target is a function exists so the instance can invoke that
         // function, so the function has to be there and the instance has to end up able to
         // invoke it. A target of any other kind is stored as the reference it is: no other
@@ -325,6 +352,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // An integration whose target is an Amazon AppIntegrations event integration exists so
+        // the events of that integration's source reach this instance, and they reach nothing
+        // until the association is recorded THERE: so the association — and the EventBridge
+        // rule it runs on — is made in the service that owns both, through its own seam
+        // (`crate::state::associate_event_integration`). An integration that service holds no
+        // record of takes none, and the reference is stored as it stands, exactly as a target
+        // of any other kind is.
+        let event_integration_arn =
+            crate::state::integration_event_integration(&input.integration_arn)
+                .map(ToString::to_string);
+        let mut event_integration_association_id = None;
+        if let Some(event_integration_arn) = event_integration_arn.as_deref() {
+            event_integration_association_id = crate::state::associate_event_integration(
+                &*self.engine,
+                ctx,
+                event_integration_arn,
+                &input.instance_id,
+            )
+            .await;
+        }
+
         let record = crate::state::IntegrationAssociationRecord {
             id: association_id.clone(),
             arn: association_arn.clone(),
@@ -334,6 +382,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             source_application_name: input.source_application_name,
             source_application_url: input.source_application_url,
             source_type: input.source_type,
+            event_integration_association_id: event_integration_association_id.clone(),
+            application_association_id: application_association_id.clone(),
             tags: crate::state::tags_in(input.tags),
             last_modified_time: now,
             last_modified_region: region.clone(),
@@ -393,6 +443,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .await;
                 }
             }
+            // The same for the event integration: an association that was not stored leaves
+            // none of itself in the service that owns the integration, and no rule on its bus.
+            if let Some(event_association_id) = event_integration_association_id.as_deref() {
+                crate::state::disassociate_event_integration(
+                    &*self.engine,
+                    ctx,
+                    event_association_id,
+                )
+                .await;
+            }
+            // And the same for the application: an association that was not stored leaves none
+            // of itself in the service that owns the application either, so the application is
+            // not reported as held by an instance that holds nothing.
+            if let Some(application_association_id) = application_association_id.as_deref() {
+                crate::state::disassociate_application(&*self.engine, application_association_id);
+            }
             return Err(refusal);
         }
 
@@ -421,6 +487,17 @@ fn instance_not_found() -> CreateIntegrationAssociationError {
     CreateIntegrationAssociationErrorModeled::ResourceNotFoundException(
         crate::state::resource_not_found(),
     )
+    .into()
+}
+
+/// The modelled `InvalidRequestException` (HTTP 400) an `IntegrationArn` the owning service
+/// answered no resource for is refused with: the unvalidatable-ARN sentence that wraps that
+/// service's own answer ([`crate::state::integration_arn_not_validated`]).
+fn integration_arn_not_validated(message: String) -> CreateIntegrationAssociationError {
+    CreateIntegrationAssociationErrorModeled::InvalidRequestException(InvalidRequestException {
+        message: Some(message),
+        reason: None,
+    })
     .into()
 }
 

@@ -8,8 +8,10 @@
 //!
 //! `clientToken` is an `@idempotencyToken`, scoped to the parent file system: a second
 //! call carrying the same token under the same parent returns the access point the
-//! first one created. A new access point is reported `creating` and the clock owes it
-//! `available` ([`crate::state::PROVISIONING_SPAN`]).
+//! first one created. A create that names NO token is refused for the token, before the
+//! file system it names is resolved ([`CLIENT_TOKEN_REQUIRED_MESSAGE`]). A new access point
+//! is reported `creating` and the clock owes it `available`
+//! ([`crate::state::PROVISIONING_SPAN`]).
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -122,6 +124,23 @@ impl From<CreateAccessPointErrorModeled> for CreateAccessPointError {
     }
 }
 
+/// What a create that names no client token is refused with.
+///
+/// RECORDED, not modelled: the model marks `clientToken` `@idempotencyToken` with `@length`
+/// 1..64 and NOT `@required`, so nothing in the shape says a create must carry one — while the
+/// recorded response to a create that names none is HTTP 400 with `errorCode`
+/// `ValidationException` and exactly this sentence, answered BEFORE the file system the request
+/// named is resolved (the recorded request named a file system that does not exist and was
+/// still answered for the token; wire corpus `simparity-wire-aws-v1`, fixture
+/// `s3files-create-access-point-posix-uid-range`, step `task#5`). The whole sentence is fixed
+/// text: it carries nothing from the request or from the store.
+///
+/// The sibling create keeps minting a token for a caller that states none
+/// (`crate::ops::create_file_system`): its `clientToken` carries the same modelled traits, and
+/// no recorded response shows that operation refusing a create for the token, so the
+/// requirement is stated only where it is recorded.
+pub const CLIENT_TOKEN_REQUIRED_MESSAGE: &str = "ClientToken is required.";
+
 /// The `CreateAccessPoint` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -160,6 +179,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let now = ::std::time::SystemTime::now();
+
+        // A create names the token it is idempotent under: the request's own parameters are
+        // judged before the resources it names are resolved, so a create that names no token
+        // is refused for the token and never for the file system it addressed.
+        let Some(client_token) = input.client_token else {
+            return Err(CreateAccessPointErrorModeled::ValidationException(
+                crate::state::invalid(CLIENT_TOKEN_REQUIRED_MESSAGE),
+            )
+            .into());
+        };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateAccessPointErrorModeled::InternalServerException(
@@ -206,10 +235,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The idempotency scope carries the parent, so one token cannot be shared
         // across two file systems.
         let scope = format!("{}/{file_system_id}", Self::NAME);
-        let client_token = match input.client_token {
-            Some(token) => token,
-            None => store.mint_client_token(),
-        };
         let replayed = store
             .replayed_id(&scope, Some(client_token.as_str()))
             .filter(|id| store.access_points.contains_key(id));

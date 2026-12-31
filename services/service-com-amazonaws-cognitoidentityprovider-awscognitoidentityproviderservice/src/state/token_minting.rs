@@ -701,6 +701,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         if let Some(members) = id_claims.as_object_mut() {
             members.extend(authentication.id_token_claims(&acr_configuration));
         }
+        // The LEVEL those methods met is reported by the access token too
+        // ([`Authentication::access_token_claims`]): the name a pool reports for an
+        // assurance level is what a relying party authorizing on this token reads the
+        // level off.
+        if let Some(members) = access_claims.as_object_mut() {
+            members.extend(authentication.access_token_claims(&acr_configuration));
+        }
         // An access token a pre-token-generation function suppressed every scope of is
         // authorized for none, and the claim states the scopes a token IS authorized for
         // ("a list of space-delimited, case-sensitive strings", RFC 6749 §3.3), so it

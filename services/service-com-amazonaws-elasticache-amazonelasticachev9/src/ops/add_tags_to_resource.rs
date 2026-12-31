@@ -345,7 +345,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries adds no tag, so only a merge that really would exceed the quota is
         // refused.
         let mut merged = stored.clone();
-        crate::state::merge_tags(&mut merged, requested);
+        crate::state::merge_tags(&mut merged, requested.clone());
         if merged.len() > crate::state::MAX_TAGS_PER_RESOURCE {
             return Err(AddTagsToResourceErrorModeled::TagQuotaPerResourceExceeded(
                 TagQuotaPerResourceExceeded {
@@ -364,8 +364,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `TagListMessage$TagList` is "a list of tags as key-value pairs": the whole
         // tag set the resource is left with, read back out of the record this call just
         // wrote rather than from a copy beside it.
+        let tag_list = crate::state::tag_list(stored);
+        // A replication group's tags are its member clusters' too, so the keys
+        // this call added follow onto them; see
+        // `crate::state::ComAmazonawsElasticacheAmazonelasticachev9State::follow_added_tags`.
+        store.follow_added_tags(&input.resource_name, &requested);
         Ok(AddTagsToResourceOutput {
-            tag_list: Some(crate::state::tag_list(stored)),
+            tag_list: Some(tag_list),
         })
     }
 }

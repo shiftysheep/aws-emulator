@@ -855,7 +855,7 @@ async fn what_resolves_to_nothing_is_refused() {
             "a nextToken this service did not issue",
             400,
             "ValidationException",
-            "nextToken is not a token this service issued".to_string(),
+            "Request has invalid NextToken.".to_string(),
             list_jobs(&router, &library, &json!({ "nextToken": "not-a-token" })).await,
         ),
         (

@@ -90,9 +90,12 @@
 //!   cannot process are still delivered. The count is a fact about the batch, and about the
 //!   attempts the FUNCTION answered for: a pass that could not invoke it at all spends none
 //!   of the allowance, and a shard that has moved on starts the count again. Between two
-//!   attempts at one batch the wait GROWS
-//!   ([`undelivered_backoff`]), so a function that keeps failing is not invoked at the rate
-//!   a healthy mapping polls.
+//!   attempts at one batch the wait GROWS with the attempts already spent on THAT batch
+//!   ([`undelivered_backoff`]), so a function that keeps failing is not invoked at the rate a
+//!   healthy mapping polls, while the allowance a mapping states is still spent — and the
+//!   batch it ends therefore settled — inside a span a client watching that mapping's failure
+//!   destination sees: a batch the shard has not attempted yet, the half a split made of one
+//!   or the batch behind one just given up on, is attempted at the shortest wait again.
 //! * AND THEY ARE SPENT ON THE RECORDS THAT BATCH WAS READ WITH. Those attempts are spent on,
 //!   and that count discards, the records the batch HOLDS, so every attempt at it carries the
 //!   same records ([`PollerWork::batch_limit`]): a record that reached the shard behind them
@@ -216,10 +219,17 @@ const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 ///
 /// An EMULATOR bound, not an AWS number: what AWS states is that such a batch is retried
 /// until it is processed, it expires, or the mapping's `MaximumRetryAttempts` is spent, with
-/// the wait between attempts growing. The ceiling is chosen so a function that keeps failing
-/// is attempted at a minute scale rather than at the rate a healthy mapping polls, and so a
-/// function that starts succeeding again is still tried within a minute.
-const MAX_UNDELIVERED_BACKOFF: Duration = Duration::from_secs(60);
+/// the wait between attempts growing. What the ceiling has to satisfy is that the attempts a
+/// mapping ALLOWS one batch are all MADE: "Discard records after the specified number of
+/// retries" is a promise that the batch is settled once they are spent — read on past, and
+/// recorded where the mapping's `DestinationConfig$OnFailure` points
+/// ([`failure_destination`]) — so a ceiling that let one allowance stretch over minutes would
+/// leave a client watching that destination with a mapping that settles nothing. It is
+/// therefore stated at the span a pass that could not act at all waits
+/// ([`MAX_RETRY_BACKOFF`]), which is the same question asked of a mapping that cannot get a
+/// batch through, and is still tens of times the interval a healthy mapping polls at
+/// ([`POLL_INTERVAL`]) — so a function that keeps failing is not invoked at that rate.
+const MAX_UNDELIVERED_BACKOFF: Duration = MAX_RETRY_BACKOFF;
 
 /// How often a mapping that keeps failing says so: the first failure, and every this many
 /// after it, so one broken mapping cannot fill the log.
@@ -598,13 +608,15 @@ enum Outcome {
     Failed {
         /// What went wrong, for the one log line a failing mapping writes.
         detail: String,
-        /// Whether what failed was the FUNCTION's processing of a batch that was read and
-        /// handed over, rather than a read or a call this pass could not make. The two are
-        /// retried on different ladders: a batch whose function keeps failing is a property
-        /// of that batch, so the wait between attempts at it grows by doubling
-        /// ([`undelivered_backoff`]), while a pass that could not act at all keeps looking
-        /// at the interval a mapping waiting on a resource looks at ([`retry_backoff`]).
-        undelivered: bool,
+        /// The attempts already MADE at the batch a shard is still waiting on, when what
+        /// failed was the FUNCTION's processing of a batch that was read and handed over;
+        /// `None` when what failed was a read or a call this pass could not make at all. The
+        /// two are retried on different ladders: the wait before the next attempt at a batch
+        /// grows with the attempts spent on THAT batch ([`undelivered_backoff`]), so a batch
+        /// the shard has not attempted yet is attempted promptly, while a pass that could not
+        /// act at all keeps looking at the interval a mapping waiting on a resource looks at
+        /// ([`retry_backoff`]).
+        undelivered: Option<u32>,
     },
 }
 
@@ -723,10 +735,9 @@ async fn poll_mapping(
                                  it tries again"
                             );
                         }
-                        let waiting = if undelivered {
-                            undelivered_backoff(failures)
-                        } else {
-                            retry_backoff(failures)
+                        let waiting = match undelivered {
+                            Some(attempted) => undelivered_backoff(attempted),
+                            None => retry_backoff(failures),
                         };
                         ::tokio::time::sleep(waiting).await;
                     }
@@ -767,16 +778,27 @@ fn retry_backoff(failures: u32) -> Duration {
         .min(MAX_RETRY_BACKOFF)
 }
 
-/// How long to wait after `failures` consecutive attempts at a batch the FUNCTION did not
-/// process: it DOUBLES with each of them, capped at [`MAX_UNDELIVERED_BACKOFF`].
+/// How long to wait before the next attempt at a batch the FUNCTION did not process, given
+/// the `attempted` attempts already MADE AT THAT BATCH: it DOUBLES with each of them, capped
+/// at [`MAX_UNDELIVERED_BACKOFF`].
 ///
 /// "When set to infinite (-1), failed records are retried until the record expires"
 /// (`MaximumRetryAttempts`), so such a batch is attempted again however many times it has
 /// already failed — but the wait between two attempts grows with them, so a function that
 /// keeps failing one batch is not invoked at the rate a healthy mapping polls and the
 /// failures it reports do not grow without bound over the span a caller watches them.
-fn undelivered_backoff(failures: u32) -> Duration {
-    let doubling = 1u32.checked_shl(failures.saturating_sub(1).min(u32::BITS - 1));
+///
+/// The growth belongs to the BATCH and not to the poller, because the attempts an allowance
+/// is spent on are the attempts at ONE batch ([`BatchAttempts`]): a batch the shard has not
+/// attempted yet — the half a batch its function errored on was split into
+/// ([`PollerWork::bisect`]), or the batch behind one the mapping has just given up on — is
+/// attempted at the shortest wait again. Otherwise a mapping that splits a batch down to the
+/// one record its function cannot process, and then spends that record's own allowance of
+/// attempts on it, would be waiting the ceiling out long before the attempt that settles it,
+/// and the record of the batch it gave up on would reach its destination minutes after the
+/// allowance was spent.
+fn undelivered_backoff(attempted: u32) -> Duration {
+    let doubling = 1u32.checked_shl(attempted.saturating_sub(1).min(u32::BITS - 1));
     match doubling {
         Some(factor) => RETRY_BACKOFF
             .saturating_mul(factor)
@@ -1175,7 +1197,7 @@ async fn move_batches(
         Err(detail) => {
             return Outcome::Failed {
                 detail,
-                undelivered: false,
+                undelivered: None,
             }
         }
     };
@@ -1189,9 +1211,12 @@ async fn move_batches(
     // The criteria this pass decides each record it reads by, read once for the pass rather
     // than per shard: the patterns are the mapping's and do not change while it runs.
     let criteria = super::event_source_filter::Filters::of(uuid, run.filters.as_deref());
-    // Whether what failed was the FUNCTION's processing of a batch this pass handed over,
-    // rather than something the pass could not do at all (see [`Outcome::Failed`]).
-    let mut undelivered = false;
+    // The attempts already MADE at the batch a shard of this pass is still waiting on, when
+    // what failed was the FUNCTION's processing of a batch this pass handed over: the wait
+    // before the next attempt grows with them (see [`Outcome::Failed`]). The SHORTEST of them
+    // over the shards that failed, because each shard is read on its own and the pass that
+    // follows serves the one that is due soonest.
+    let mut undelivered: Option<u32> = None;
     for shard in &listed.shards {
         let shard = shard.as_str();
         // The instant this shard's pass is decided at: ONE reading of the clock, so the
@@ -1232,7 +1257,7 @@ async fn move_batches(
                 close_due_window(callback, work, run, shard, None, read_at).await
             {
                 failure = Some(detail);
-                undelivered = true;
+                undelivered = soonest(undelivered, 0);
             }
             continue;
         }
@@ -1348,7 +1373,7 @@ async fn move_batches(
         // ([`close_due_window`]).
         if let Err(detail) = close_due_window(callback, work, run, shard, waiting, read_at).await {
             failure = Some(detail);
-            undelivered = true;
+            undelivered = soonest(undelivered, 0);
             continue;
         }
         // "The maximum amount of time, in seconds, that Lambda spends gathering records
@@ -1567,7 +1592,10 @@ async fn move_batches(
             failure = Some(format!(
                 "{detail}, so {shard} is read again in batches of {half} record(s)"
             ));
-            undelivered = true;
+            // The split is a batch of its OWN ([`PollerWork::bisect`]), so the attempts this
+            // mapping allows a batch have not been spent on it: it is attempted at the
+            // shortest wait rather than at the one the batch it came out of had reached.
+            undelivered = soonest(undelivered, 0);
             continue;
         }
         // Where the shard reads on from once that batch is given up on: past the run of
@@ -1629,7 +1657,14 @@ async fn move_batches(
             .await;
         }
         failure = Some(failed.detail);
-        undelivered = true;
+        // How long this shard waits before its next attempt: the attempts spent on the batch
+        // it is still at, and none at all for a batch that has just been given up on, since
+        // the shard reads on from past it and what it reads next is a batch of its own. A
+        // batch that never reached the function is no attempt at all, so such a failure waits
+        // on the ladder of a pass that could not act ([`Outcome::Failed`]).
+        if let Some(attempted) = failed.attempted {
+            undelivered = soonest(undelivered, attempted);
+        }
     }
     // What the pass came to is published ONCE, for the mapping rather than per shard: the
     // counts are quantities of this mapping's own work, and a pass that read nothing out of
@@ -1653,6 +1688,12 @@ async fn move_batches(
         None if delivered => Outcome::Delivered,
         None => Outcome::Idle,
     }
+}
+
+/// The SHORTEST wait of a pass that failed on several shards: the attempts already made at
+/// the batch of the shard that is due soonest ([`Outcome::Failed`]).
+fn soonest(held: Option<u32>, attempted: u32) -> Option<u32> {
+    Some(held.map_or(attempted, |held| held.min(attempted)))
 }
 
 /// A count of records as a metric carries it.
@@ -1899,6 +1940,7 @@ fn failed_attempt(
         return FailedAttempt {
             detail,
             discarded: None,
+            attempted: None,
         };
     };
     if !batch.reached_function() {
@@ -1916,6 +1958,7 @@ fn failed_attempt(
                  records and {shard} reads them again"
             ),
             discarded: None,
+            attempted: None,
         };
     }
     let made = match attempts.get_mut(shard) {
@@ -1964,11 +2007,15 @@ fn failed_attempt(
                 sequence_numbers.len()
             ),
             discarded: Some(made),
+            // The shard reads on from past this batch, so what it reads next is a batch of
+            // its own and has had no attempt yet.
+            attempted: Some(0),
         };
     }
     FailedAttempt {
         detail: format!("{detail}, so {shard} reads the same batch again"),
         discarded: None,
+        attempted: Some(made),
     }
 }
 
@@ -2009,6 +2056,12 @@ struct FailedAttempt {
     /// The attempts the batch had, for the batch that was DISCARDED; `None` for one the
     /// mapping will attempt again.
     discarded: Option<u32>,
+    /// How many attempts have been spent on the batch the shard is NEXT to read — the one it
+    /// is still at, or none at all for a batch just given up on, since the shard reads on from
+    /// past it. `None` when the batch never reached the function, which is no attempt at it at
+    /// all. It is what the wait before that next attempt grows with
+    /// ([`undelivered_backoff`]).
+    attempted: Option<u32>,
 }
 
 /// The event ONE batch is handed over as: "Lambda reads items from the event source and
@@ -2153,8 +2206,8 @@ async fn read_batch(
     Ok(read.map(|batch| stamped_with_the_write(arrivals, run, batch)))
 }
 
-/// The shard iterator each shard of this poller's stream is being read THROUGH, keyed by
-/// shard id, beside the position that iterator stands at.
+/// The shard iterators each shard of this poller's stream is being read THROUGH, keyed by
+/// shard id, each beside the position it stands at.
 ///
 /// A reader CARRIES the iterator it reads a shard with: "use the shard iterator in the
 /// `NextShardIterator` parameter of a subsequent `GetRecords` request"
@@ -2162,21 +2215,33 @@ async fn read_batch(
 /// read. That is the rate a shard is metered at: "GetShardIterator has a limit of five
 /// transactions per second per account per open shard", so a poller that took a fresh
 /// iterator per pass would spend a shard's whole published rate on its own looking and leave
-/// a client reading the same shard refused the iterator it asks for. One iterator is taken
-/// per shard and then carried, so however often this poller looks, it costs the shard one
-/// transaction rather than one per pass.
+/// a client reading the same shard — or another mapping of the same shard — refused the
+/// iterator it asks for. One iterator is taken per POSITION and then carried, so however
+/// often this poller looks, it costs the shard one transaction per place it reads from rather
+/// than one per pass.
 ///
-/// The POSITION the held iterator stands at is kept beside it, so it is carried only where
-/// the next read starts exactly there: a pass whose mapping handed over fewer records than
-/// the read delivered leaves the mapping's cursor behind the iterator, and a read from a
-/// position no held iterator stands at takes one of its own.
+/// The POSITION each held iterator stands at is kept beside it, so one is carried only where
+/// the next read starts exactly there. A pass leaves TWO such places behind: an iterator IS
+/// its position, so the one a read was MADE with still stands where that read started and
+/// delivers the same records when it is used again, while the one the read ANSWERED stands
+/// after the last record it delivered. Both are held ([`MAX_HELD_PER_SHARD`]) because which
+/// of them the next read starts at is not the reader's to know: a batch that was delivered
+/// moves the mapping's cursor past the records it read, and a batch the mapping could not get
+/// processed — or one still gathering — leaves that cursor exactly where this read began, so
+/// reading it again costs the shard no further iterator.
 ///
 /// Bounded by the shards of the one stream this poller reads, like every other per-shard map
-/// of [`PollerWork`].
+/// of [`PollerWork`], and by that count per shard.
 #[derive(Default)]
 pub(super) struct HeldIterators {
-    held: BTreeMap<String, HeldIterator>,
+    held: BTreeMap<String, Vec<HeldIterator>>,
 }
+
+/// How many iterators are held for ONE shard: the two places one pass leaves a reader
+/// standing at ([`HeldIterators`]). A third is the oldest of them and is given up, since a
+/// position two passes behind is one no read of this mapping starts at again — the cursor only
+/// ever moves forward.
+const MAX_HELD_PER_SHARD: usize = 2;
 
 /// One held iterator: where it stands, and the iterator itself.
 struct HeldIterator {
@@ -2191,24 +2256,28 @@ impl HeldIterators {
     /// there.
     pub(super) fn held(&self, shard: &str, position: &str) -> Option<&str> {
         self.held
-            .get(shard)
-            .filter(|held| held.position == position)
+            .get(shard)?
+            .iter()
+            .find(|held| held.position == position)
             .map(|held| held.iterator.as_str())
     }
 
-    /// Carry `iterator` as the reader of `shard`, standing at `position`.
+    /// Carry `iterator` as a reader of `shard`, standing at `position`, giving up the place
+    /// this poller read from longest ago once more than [`MAX_HELD_PER_SHARD`] are held.
     pub(super) fn carry(&mut self, shard: &str, position: String, iterator: String) {
-        self.held.insert(
-            shard.to_string(),
-            HeldIterator {
-                position,
-                iterator,
-            },
-        );
+        let held = self.held.entry(shard.to_string()).or_default();
+        held.retain(|standing| standing.position != position);
+        held.push(HeldIterator {
+            position,
+            iterator,
+        });
+        while held.len() > MAX_HELD_PER_SHARD {
+            held.remove(0);
+        }
     }
 
-    /// Give up whatever iterator is held for `shard`, so the next read takes one of its own:
-    /// what a read that could not be made with it, and a shard with no position left to read
+    /// Give up whatever iterators are held for `shard`, so the next read takes one of its own:
+    /// what a read that could not be made with one, and a shard with no position left to read
     /// from, leave behind.
     pub(super) fn give_up(&mut self, shard: &str) {
         self.held.remove(shard);
@@ -2544,8 +2613,9 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::{
-        batch_event, checkpointed_through, iterator_age_millis, position_key, stamped_with_the_write,
-        HeldIterators, ShardCursor, ShardRecord, ShardSource, ShardSourcedMapping,
+        batch_event, checkpointed_through, iterator_age_millis, position_key,
+        stamped_with_the_write, undelivered_backoff, HeldIterators, ShardCursor, ShardRecord,
+        ShardSource, ShardSourcedMapping, MAX_UNDELIVERED_BACKOFF, POLL_INTERVAL, RETRY_BACKOFF,
     };
 
     /// RULE: a reader CARRIES the iterator it reads a shard with and asks the shard for a new
@@ -2606,6 +2676,100 @@ mod tests {
                 held.held("shardId-000000000000", &position),
                 None,
                 "case {case:?}: an iterator given up is carried no further"
+            );
+        }
+    }
+
+    /// RULE: a pass leaves TWO places a reader stands at — the position the read was MADE
+    /// from, since an iterator IS its position and reading with it again delivers the same
+    /// records, and the position after the last record it delivered — and both are carried, so
+    /// a mapping that reads the same batch again (one it could not get processed) asks the
+    /// shard for no further iterator. The oldest place is given up once more than two are
+    /// held, because the cursor only ever moves forward.
+    #[test]
+    fn both_places_one_pass_leaves_a_reader_standing_at_are_carried() {
+        let shard = "shardId-000000000000";
+        let read_from = position_key(&ShardCursor::TrimHorizon);
+        let after_first = position_key(&ShardCursor::AfterSequenceNumber("1".to_string()));
+        let after_second = position_key(&ShardCursor::AfterSequenceNumber("2".to_string()));
+        let mut held = HeldIterators::default();
+
+        // What one pass carries: the iterator it read with, and the one that read answered.
+        held.carry(shard, read_from.clone(), "it-read".to_string());
+        held.carry(shard, after_first.clone(), "it-next".to_string());
+        for (case, position, expected) in [
+            ("the position the read was made from", &read_from, Some("it-read")),
+            ("the position the read answered", &after_first, Some("it-next")),
+        ] {
+            assert_eq!(
+                held.held(shard, position),
+                expected,
+                "case {case:?}: expected {expected:?} to be carried for it"
+            );
+        }
+
+        // The pass that follows carries its own two places, and the one this poller read from
+        // longest ago is given up: a position two passes behind is one no later read starts at.
+        held.carry(shard, after_first.clone(), "it-read-2".to_string());
+        held.carry(shard, after_second.clone(), "it-next-2".to_string());
+        assert_eq!(
+            held.held(shard, &after_first),
+            Some("it-read-2"),
+            "case {:?}: carrying a position again replaces the iterator standing there",
+            "the position read again"
+        );
+        assert_eq!(
+            held.held(shard, &after_second),
+            Some("it-next-2"),
+            "case {:?}: the position the later read answered is carried",
+            "the position behind it"
+        );
+        assert_eq!(
+            held.held(shard, &read_from),
+            None,
+            "case {:?}: the oldest place is given up once more than two are held",
+            "the position two passes behind"
+        );
+    }
+
+    /// RULE: the wait before the next attempt at a batch the function did not process grows
+    /// with the attempts already spent ON THAT BATCH and is bounded, so the attempts a
+    /// mapping's `MaximumRetryAttempts` allows are all MADE — and a batch the shard has not
+    /// attempted yet (a half a split made of one, or the batch behind one just given up on) is
+    /// attempted at the shortest wait again.
+    ///
+    /// The rows differ along what the rule generalises over: a batch with no attempt spent on
+    /// it, each attempt of a growing run, and a count far past the one at which the growth
+    /// reaches its bound.
+    #[test]
+    fn the_wait_before_the_next_attempt_grows_with_the_attempts_spent_on_that_batch() {
+        // (case, the attempts already made at the batch, the wait before the next one)
+        let rows: [(&str, u32, Duration); 8] = [
+            ("a batch nothing has been spent on", 0, RETRY_BACKOFF),
+            ("after one attempt", 1, RETRY_BACKOFF),
+            ("after two", 2, RETRY_BACKOFF * 2),
+            ("after three", 3, RETRY_BACKOFF * 4),
+            ("after four", 4, RETRY_BACKOFF * 8),
+            ("after five", 5, RETRY_BACKOFF * 16),
+            ("at the bound", 6, MAX_UNDELIVERED_BACKOFF),
+            ("far past the bound", u32::MAX, MAX_UNDELIVERED_BACKOFF),
+        ];
+        for (case, attempted, expected) in rows {
+            let waiting = undelivered_backoff(attempted);
+            assert_eq!(
+                waiting, expected,
+                "case {case:?}: expected a wait of {expected:?} after {attempted} attempt(s), \
+                 got {waiting:?}"
+            );
+            assert!(
+                waiting <= MAX_UNDELIVERED_BACKOFF,
+                "case {case:?}: no wait may pass the bound {MAX_UNDELIVERED_BACKOFF:?}, got \
+                 {waiting:?}"
+            );
+            assert!(
+                waiting >= POLL_INTERVAL,
+                "case {case:?}: a failing batch is not attempted at the rate a healthy mapping \
+                 polls ({POLL_INTERVAL:?}), got {waiting:?}"
             );
         }
     }

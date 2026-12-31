@@ -2,8 +2,9 @@
 
 //! @op CreateNatGateway
 //! IMPLEMENTED: creates a ZONAL NAT gateway in a stored subnet — one network interface, a
-//! private address out of that subnet's block, the Elastic IP addresses the request names
-//! associated with it — and answers it in the `pending` state the clock owes `available`,
+//! private address out of that subnet's block, the secondary private addresses a PRIVATE
+//! gateway's request names or counts, the Elastic IP addresses the request names associated
+//! with it — and answers it in the `pending` state the clock owes `available`,
 //! with each of its addresses in the transient `NatGatewayAddressStatus` of the work that
 //! create started (`associating` an Elastic IP address, `assigning` a private one), which
 //! the clock owes `succeeded`
@@ -197,6 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             system_time_to_date_time, tag_list_bytes, tags_from_specifications,
             AVAILABILITY_MODE_ZONAL, CONNECTIVITY_TYPE_PUBLIC,
             ELASTIC_IP_ASSOCIATION_ID_PREFIX, MAX_EIPS_PER_PUBLIC_NAT_GATEWAY,
+            MAX_SECONDARY_PRIVATE_IPS_PER_NAT_GATEWAY,
             MAX_STORED_BYTES, MAX_STORED_RECORDS_PER_STORE, NAT_GATEWAY_ADDRESS_STATUS_ASSIGNING,
             NAT_GATEWAY_ADDRESS_STATUS_ASSOCIATING,
             NAT_GATEWAY_ADDRESS_STATUS_SUCCEEDED, NAT_GATEWAY_ID_PREFIX,
@@ -241,20 +243,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "CreateNatGateway with availabilityZoneAddresses",
             ));
         }
-        // The secondary PRIVATE addresses of a private gateway at CREATE time: nobody has
-        // written those yet — `AssignPrivateNatGatewayAddress` adds them to a gateway that
-        // already serves — so a create naming them is answered 501 rather than with a
-        // gateway that holds fewer addresses than it asked for.
-        if input.secondary_private_ip_address_count.is_some()
-            || input
-                .secondary_private_ip_addresses
-                .as_ref()
-                .is_some_and(|addresses| !addresses.is_empty())
-        {
-            return Err(Scaffolded::not_implemented(
-                "CreateNatGateway with secondary private IPv4 addresses",
+        // The secondary PRIVATE addresses of a private gateway at CREATE time: "secondary
+        // private IPv4 addresses" (`$SecondaryPrivateIpAddresses`) and "the number of secondary
+        // private IPv4 addresses you want to assign to the NAT gateway"
+        // (`$SecondaryPrivateIpAddressCount`) ask for the same thing two ways, so the ask is
+        // NAMED or COUNTED and never both — the same rule `AssignPrivateNatGatewayAddress`
+        // states for the pair of members it takes.
+        let secondary_private_ips: Vec<String> = input
+            .secondary_private_ip_addresses
+            .iter()
+            .flatten()
+            .filter(|address| !address.is_empty())
+            .cloned()
+            .collect();
+        let secondary_count = usize::try_from(
+            input.secondary_private_ip_address_count.unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        if !secondary_private_ips.is_empty() && secondary_count > 0 {
+            return Err(Scaffolded::invalid_parameter_combination(
+                "You cannot specify secondaryPrivateIpAddressCount when also specifying \
+                 secondaryPrivateIpAddress",
             ));
         }
+        let secondary_wanted = secondary_private_ips.len().max(secondary_count);
 
         // "The ID of the subnet in which to create the NAT gateway" — a zonal gateway lives
         // in one subnet, and its private address comes out of that subnet's block, so there
@@ -324,6 +336,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "A public NAT gateway holds at most {MAX_EIPS_PER_PUBLIC_NAT_GATEWAY} \
                  Elastic IP addresses, so it cannot be created with {}",
                 allocation_ids.len()
+            )));
+        }
+        // A secondary private address belongs to a PRIVATE gateway: a public one's other
+        // addresses are the private addresses that come with its Elastic IP addresses, one
+        // each ("you must specify exactly one address for each Elastic IP address"), so there
+        // is no secondary private address of its own to add — the same split
+        // `AssignPrivateNatGatewayAddress` enforces for a gateway that already serves.
+        if public && secondary_wanted > 0 {
+            return Err(Scaffolded::invalid_parameter_combination(
+                "You cannot specify secondary private IPv4 addresses with a public NAT gateway",
+            ));
+        }
+        // The same per-gateway ceiling an assignment to a gateway that already serves is held
+        // to: a gateway holds at most this many addresses beside its primary one.
+        if secondary_wanted > MAX_SECONDARY_PRIVATE_IPS_PER_NAT_GATEWAY {
+            return Err(resource_count_exceeded(format!(
+                "A private NAT gateway holds at most \
+                 {MAX_SECONDARY_PRIVATE_IPS_PER_NAT_GATEWAY} private IPv4 addresses beside \
+                 its primary one, so it cannot be created with {secondary_wanted}"
             )));
         }
 
@@ -425,7 +456,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .filter(|address| !address.is_empty())
             .map(str::to_string);
-        if let Some(private_ip) = requested_private_ip.as_deref() {
+        // Every private address the request NAMED is held to that same pair of questions,
+        // primary and secondary alike: a secondary address is an address of the same subnet
+        // on the same interface, so nothing about it is judged differently.
+        for private_ip in requested_private_ip
+            .iter()
+            .chain(secondary_private_ips.iter())
+        {
             if !is_assignable_subnet_address(&subnet_cidr, private_ip) {
                 return Err(Scaffolded::invalid_parameter_value(format!(
                     "Invalid value '{private_ip}' for privateIpAddress. It is not an \
@@ -462,15 +499,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "This action creates a network interface in the specified subnet": one interface
         // carries the gateway's traffic, and every address of the gateway is on it. The
-        // addresses it holds are resolved first — the named one for the first, and one out of
-        // the subnet for every other — because the interface is stored WITH them. Every
-        // address is taken BEFORE the gateway is stored, and handed back when the subnet runs
-        // out, so a call that cannot be finished does not leave the subnet short of addresses
-        // nothing holds.
-        let address_count = allocation_ids.len().max(1);
+        // addresses it holds are resolved first — the named ones where the request named them,
+        // the primary first and then the secondary private addresses in the order given, and
+        // one out of the subnet for every address it only counted — because the interface is
+        // stored WITH them. Every address is taken BEFORE the gateway is stored, and handed
+        // back when the subnet runs out, so a call that cannot be finished does not leave the
+        // subnet short of addresses nothing holds.
+        let address_count = allocation_ids.len().max(1) + secondary_wanted;
         let mut private_ips: Vec<String> = Vec::new();
         for index in 0..address_count {
-            let taken = match requested_private_ip.as_deref().filter(|_| index == 0) {
+            let named = if index == 0 {
+                requested_private_ip.as_deref()
+            } else {
+                secondary_private_ips
+                    .get(index - 1)
+                    .map(String::as_str)
+            };
+            let taken = match named {
                 Some(private_ip) => store
                     .reserve_private_ip(&address_vpc_id, private_ip)
                     .then(|| private_ip.to_string())

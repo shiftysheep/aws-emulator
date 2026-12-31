@@ -5,12 +5,12 @@
 //! ## What this handler does
 //!
 //! Winds down the batch inference job the `jobIdentifier` names — the job ARN, the one
-//! spelling this operation reads it as: the stored job moves to `Stopping` and
-//! the clock owes it its move to the terminal `Stopped`
-//! ([`crate::state::MODEL_INVOCATION_JOB_STOPPED_AFTER`]), so it is owed neither its start
-//! nor its completion any more. A job a stop has ALREADY been accepted for — one winding down
-//! or one a stop has carried to its end
-//! ([`crate::state::MODEL_INVOCATION_JOB_STOP_ACCEPTED_STATUSES`]) — is where this call asks
+//! spelling this operation reads it as: the wind-down is performed by this call, so the
+//! stored job reaches the terminal `Stopped` here and is owed neither its start nor its
+//! completion any more. The inference a batch job runs is performed in-process inside one
+//! call, so no run of it is ever in flight between two calls and a stop has nothing left to
+//! carry out asynchronously. A job a stop has ALREADY been accepted for
+//! ([`crate::state::MODEL_INVOCATION_JOB_STOP_ACCEPTED_STATUSES`]) is where this call asks
 //! for it to be, so a further stop is answered as the first one was and moves nothing. A job
 //! that finished another way ([`crate::state::ModelInvocationJobRecord::refuses_a_stop`])
 //! has no inference left to wind down and no accepted stop to repeat, so the call is refused
@@ -230,8 +230,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Stopping is asynchronous, so the job is reported as being stopped from here onwards
-        // and the clock owes it the terminal status.
+        // Stopping is performed by this call: the job has wound down by the time this
+        // answers, so it is reported in the terminal status from here onwards.
         job.stop(now);
         Ok(StopModelInvocationJobOutput {})
     }

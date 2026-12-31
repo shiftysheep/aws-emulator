@@ -240,7 +240,7 @@ const UNPOPULATED_FAMILIES: &[(&str, &str, &str)] = &[
     ),
     (
         "blue/green deployment",
-        "arn:aws:rds:us-west-2:000000000000:blue-green-deployment:bgd-0123456789abcdef",
+        "arn:aws:rds:us-west-2:000000000000:deployment:bgd-0123456789abcdef",
         "BlueGreenDeploymentNotFoundFault",
     ),
     (

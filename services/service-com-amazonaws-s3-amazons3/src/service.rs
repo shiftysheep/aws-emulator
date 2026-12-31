@@ -2227,6 +2227,33 @@ fn inventory_configuration_id_wording(
     Some(s3_refusal(&restored))
 }
 
+/// The refusal a listing earns for a PAGE BOUND whose text states no count at all, with the
+/// members S3's document names it by — or `None` for a request that stated none.
+///
+/// The page bound is judged BEFORE every other parameter of the same request
+/// (`crate::ops::list_objects_v2` states that order, and the listings judge it for themselves
+/// through [`wire::rejected_max_keys`] and its siblings), so this is answered ahead of the
+/// wording the boundary chose for another value of the same listing — a listing carrying an
+/// unusable page bound beside an unusable `encoding-type` is refused for the bound.
+///
+/// Worded from the one sentence this service states for an integer argument that is no integer
+/// ([`crate::state::not_an_integer_argument_message`]) and named by the pair every refused
+/// argument carries, so the answer is the same one the handler gives when the boundary has
+/// nothing to say.
+fn unreadable_page_bound_refusal() -> Option<(Refused, crate::scaffolded::ErrorDetail)> {
+    let (parameter, value) = wire::unreadable_page_bound()?;
+    Some((
+        Refused {
+            code: crate::state::INVALID_ARGUMENT_CODE.to_string(),
+            message: crate::state::not_an_integer_argument_message(parameter),
+        },
+        crate::scaffolded::ErrorDetail::Argument {
+            name: parameter.to_string(),
+            value: Some(value),
+        },
+    ))
+}
+
 /// The DETAIL members S3's document carries for the request field `violation` names, or `None`
 /// for a field whose refusal carries no member of its own.
 ///
@@ -2290,15 +2317,18 @@ fn refused_argument(violation: &Violation) -> Option<crate::scaffolded::ErrorDet
             violation.value.clone().unwrap_or_default(),
         ),
         // The third copy directive, the three other write headers whose value the model
-        // confines to a published set, and the listings' optional-attributes header: the
-        // document names the HEADER the caller has to fix — read off the OPERATION's own
+        // confines to a published set, and the two attribute headers — the listings' optional
+        // fields and `GetObjectAttributes`' own required ones: the document names the HEADER the
+        // caller has to fix — read off the OPERATION's own
         // binding ([`wire::bound_header`], the same reading [`published_refusal`]'s last arm
         // words a refused header by, so neither can drift from the model) — and echoes the
         // value as the request sent it, exactly as it does for the two directives above. For
         // the listings' header the value is bound to one ENTRY of a list, so the violation's
         // path names the entry's position, which is no part of the request a caller wrote:
         // the entry it carried is the whole of what says which of the names it listed was
-        // refused.
+        // refused; `x-amz-object-attributes` echoes the HEADER as sent for the same reason it
+        // does where the member is reported missing ([`attributes_header_argument`]), the
+        // entries being what the caller wrote and the position no part of it.
         "annotationDirective"
         | "objectLockMode"
         | "objectLockLegalHoldStatus"
@@ -2309,6 +2339,7 @@ fn refused_argument(violation: &Violation) -> Option<crate::scaffolded::ErrorDet
                 value: Some(violation.value.clone().unwrap_or_default()),
             })
         }
+        OBJECT_ATTRIBUTES_MEMBER => return attributes_header_argument(member),
         "encodingType" => (
             crate::state::ENCODING_TYPE_PARAMETER,
             violation.value.clone().unwrap_or_default(),
@@ -2390,6 +2421,35 @@ fn withheld_parameter_argument(member: &str) -> Option<crate::scaffolded::ErrorD
     let value = wire::withheld_query_value(parameter)?;
     Some(crate::scaffolded::ErrorDetail::Argument {
         name: parameter.to_string(),
+        value: Some(value),
+    })
+}
+
+/// The input member `GetObjectAttributes` binds `x-amz-object-attributes` from, as a violation
+/// path spells it (lowerCamel): `ObjectAttributes`
+/// (`smithy_query(query="operation",operation="GetObjectAttributes")`).
+const OBJECT_ATTRIBUTES_MEMBER: &str = "objectAttributes";
+
+/// The `<ArgumentName>` / `<ArgumentValue>` pair S3's document names a refused
+/// `x-amz-object-attributes` by, or `None` for another member — and for a request that sent no
+/// such header at all, which is refused about the header itself rather than about a value.
+///
+/// The member is a REQUIRED `@httpHeader` bound to a LIST, so a header naming no field at all
+/// binds nothing and is reported as that member being MISSING — and a missing member carries no
+/// value for the document to echo. The text survives on the request's own header, recorded as it
+/// arrived ([`wire::object_attributes_header_as_sent`]), which is what the `<ArgumentValue>`
+/// carries beside the `<ArgumentName>` naming the header: the same pair the handler's own
+/// refusal of such a value names it by (`crate::ops::get_object_attributes`), so one refused
+/// value is named one way whichever layer refused it.
+///
+/// `member` is the input member as a violation path spells it (lowerCamel).
+fn attributes_header_argument(member: &str) -> Option<crate::scaffolded::ErrorDetail> {
+    if member != OBJECT_ATTRIBUTES_MEMBER {
+        return None;
+    }
+    let value = wire::object_attributes_header_as_sent()?;
+    Some(crate::scaffolded::ErrorDetail::Argument {
+        name: crate::state::OBJECT_ATTRIBUTES_HEADER.to_string(),
         value: Some(value),
     })
 }
@@ -4435,19 +4495,22 @@ impl ErasedServiceDefinition for EmulatedService<::engine::InMemoryEngine> {
                 return response;
             }
         }
-        // A refusal of a REQUIRED query parameter whose text the boundary WITHHELD from the
-        // codec reaches this renderer as a member that is MISSING — the codec's own report of
-        // a parameter it was handed none of — so the pair S3's document names that parameter by
-        // is built from the text the request stated it with
-        // ([`withheld_parameter_argument`]), the wording staying exactly the one
-        // `override_refusal` already chose for it. Every other missing member keeps the
-        // entry's rendering of the code and message alone.
+        // A refusal of a REQUIRED field whose value the boundary could not bind reaches this
+        // renderer as a member that is MISSING — the codec's own report of a field it was
+        // handed nothing usable for — so the pair S3's document names that field by is built
+        // from the text the request stated it with: a query parameter the boundary WITHHELD
+        // from the codec ([`withheld_parameter_argument`]), or the attributes header whose
+        // elements named no field at all ([`attributes_header_argument`]). The wording stays
+        // exactly the one `override_refusal` already chose for it. Every other missing member
+        // keeps the entry's rendering of the code and message alone.
         if let ProtocolError::Serde(::aws_smithy_schema::serde::SerdeError::MissingMember {
             member_name,
         }) = &error
         {
             if let Some(refused) = &chosen {
-                if let Some(detail) = withheld_parameter_argument(member_name) {
+                if let Some(detail) = withheld_parameter_argument(member_name)
+                    .or_else(|| attributes_header_argument(member_name))
+                {
                     if let Some(response) = self.detailed_refusal(refused, detail) {
                         return response;
                     }
@@ -4459,6 +4522,16 @@ impl ErasedServiceDefinition for EmulatedService<::engine::InMemoryEngine> {
         // names the refused argument by ([`refused_argument`]); everything else keeps the
         // entry's rendering of the code and message alone.
         if let ProtocolError::Invalid(violations) = &error {
+            // A listing whose PAGE BOUND states no count at all is refused for the page bound,
+            // before whatever the boundary found wrong with another parameter of the same
+            // request ([`unreadable_page_bound_refusal`] carries that order): the bound was
+            // withheld from the codec, so this is the only layer that can still speak for it
+            // when another value of the same listing is refused here.
+            if let Some((refused, detail)) = unreadable_page_bound_refusal() {
+                if let Some(response) = self.detailed_refusal(&refused, detail) {
+                    return response;
+                }
+            }
             // The wording this service chose for the refusal, derived ONCE: both renderers
             // below carry the same code and message, and only the document's members differ.
             // A wording that came with the refusal is what it carries — including one that

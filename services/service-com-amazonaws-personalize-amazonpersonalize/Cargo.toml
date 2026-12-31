@@ -68,6 +68,12 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # `tokio::time::sleep` is how a test waits out the span the clock owes a created
 # resource before it becomes ACTIVE.
 tokio = { workspace = true, features = ["time"] }
+# The two services a metric attribution's output configuration is resolved against: IAM
+# holds the role its reports are written under, and KMS the key its destination names.
+# Mounted beside this control plane on ONE engine so the role and the key the handler asks
+# about are the ones the test wrote.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [lints]
 workspace = true

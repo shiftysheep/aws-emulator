@@ -65,7 +65,9 @@ use ec2::state::{ComAmazonawsEc2Amazonec2State as Ec2State, PublicIpv4PoolSpec};
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, elements, error_code, filters, indexed, unescaped};
+use super::ec2_query::{
+    call, element, elements, error_code, error_message, filters, indexed, unescaped,
+};
 
 /// The Region every call here is signed for, and so the network border group a provisioned
 /// range and its pool are advertised from.
@@ -83,8 +85,9 @@ const MISSING_PARAMETER: &str = "MissingParameter";
 /// EC2's error code for a `DryRun` request that would otherwise have been served.
 const DRY_RUN_OPERATION: &str = "DryRunOperation";
 
-/// EC2's error code for a `NextToken` this service did not issue.
-const INVALID_PAGINATION_TOKEN: &str = "InvalidPaginationToken";
+/// EC2's error code for a `NextToken` this read did not issue: the member's own code, which is
+/// what this read answers such a token with.
+const INVALID_NEXT_TOKEN: &str = "InvalidNextToken";
 
 /// The id prefix EC2 spells a public IPv4 pool with (`ipv4pool-ec2-…`).
 const POOL_ID_PREFIX: &str = "ipv4pool-ec2-";
@@ -966,8 +969,13 @@ async fn the_describe_pages_in_pool_id_order() {
         );
         assert_eq!(
             error_code(&body),
-            INVALID_PAGINATION_TOKEN,
-            "case {case:?}: expected {INVALID_PAGINATION_TOKEN}, got {body}"
+            INVALID_NEXT_TOKEN,
+            "case {case:?}: expected {INVALID_NEXT_TOKEN}, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("Next token '{token}' is invalid"),
+            "case {case:?}: expected the refusal to quote the token, got {body}"
         );
     }
 }

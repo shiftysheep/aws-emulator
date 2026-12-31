@@ -48,6 +48,11 @@ aws-sdk-eventbridge = { version = "1", default-features = false, features = [
     "rt-tokio",
     "behavior-version-latest",
 ] }
+# SHA-256 and hex encoding: the two-part opaque id this service mints into the resource-id
+# segment of every ARN it generates is a digest of the store's ARN counter spelled in hex
+# (`src/state/arns.rs::generated_resource_id`). The integration suites compose the same ids.
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -56,8 +61,6 @@ emulator-core-build-support = { workspace = true }
 # One integration-test target rooted at `tests/all/main.rs`: `automod::dir!` declares one
 # module per `tests/all/<suite>.rs`, so a new suite is a new file and nothing lists it.
 automod = { workspace = true }
-sha2 = { workspace = true }
-hex = { workspace = true }
 # The OWNER of the roles a flow's VPC interfaces are created under, mounted beside this
 # service in the test harness: `tests/all/vpc_interface_role_assumption.rs` creates each role
 # with a real `CreateRole`, so the resolution under test answers out of IAM's own records.

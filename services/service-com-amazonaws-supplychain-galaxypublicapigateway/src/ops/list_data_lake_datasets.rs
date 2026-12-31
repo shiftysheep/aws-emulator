@@ -188,29 +188,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Same gateway rule as every instance-scoped call, asked through the module that
         // states it: an `instanceId` naming no instance of this account is refused by the
-        // authorization step, before the addressed resources are looked up at all.
-        if let Some(message) =
-            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
-        {
+        // authorization step, before the addressed resources are looked up at all. It is
+        // asked AFTER the modelled constraints of the request, the `namespace` label
+        // included: on this API the boundary walk judges that label, so a malformed namespace
+        // never reaches here (see [`crate::service::instance_authorization`]). The sentence is
+        // the DATA LAKE's own, which is the API serving this route.
+        if let Some(message) = crate::service::instance_authorization::data_lake_instance_refusal(
+            &store,
+            &input.instance_id,
+        ) {
             return Err(ListDataLakeDatasetsErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
-
-        // Inside an authorized instance, the namespace NAME is held to its own modelled
-        // constraint — the same clause the boundary walk states for every other member,
-        // stated here because this label is judged AFTER the authorization above (see
-        // [`crate::service::instance_authorization`]).
-        if let Some(message) = crate::service::instance_authorization::resource_name_refusal(
-            &crate::service::instance_authorization::DATA_LAKE_NAMESPACE_NAME,
-            "namespace",
-            &input.namespace,
-        ) {
-            return Err(ListDataLakeDatasetsErrorModeled::ValidationException(
-                ValidationException {
                     message: Some(message),
                 },
             )

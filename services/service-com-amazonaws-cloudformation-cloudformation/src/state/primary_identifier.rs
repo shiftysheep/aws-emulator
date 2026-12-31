@@ -68,6 +68,18 @@ pub(crate) fn recorded_identity(resource_type: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether a resource of `resource_type` is one this emulator records as living INSIDE A
+/// PARENT: its identity is the parent and its own name ([`parented_identity`]), while its
+/// physical resource id is that name alone.
+///
+/// Read by the pre-deployment existence check ([`super::early_validation`]): an already-exists
+/// report about such a resource names the parent beside the name, so CloudFormation's own
+/// sentence about a physical NAME — which is all its record of which stack holds which name
+/// carries — names no resource of the type.
+pub(crate) fn named_inside_a_parent(resource_type: &str) -> bool {
+    parented_identity(resource_type).is_some()
+}
+
 /// The properties a client names one resource of `resource_type` by, for a type whose
 /// resource lives INSIDE a parent and whose own `Ref` returns its name alone: the parent and
 /// that name, which is what the type's schema declares as its `primaryIdentifier`; `None` for
@@ -85,6 +97,12 @@ pub(crate) fn recorded_identity(resource_type: &str) -> Vec<String> {
 /// CreateResourceServer,AdminCreateUser")` — each takes the `UserPoolId` as a required member
 /// beside the resource's own name). Their `Ref` still returns that name alone, which is why
 /// they are not [`super::template::composite_identity_properties`] rows.
+///
+/// A CodeDeploy DEPLOYMENT GROUP is a row on the same reading: a group belongs to one
+/// application, which every CodeDeploy call on one takes beside its own name
+/// (`smithy_query(query="operation",operation="CreateDeploymentGroup,GetDeploymentGroup,\
+/// UpdateDeploymentGroup")` — each takes the `applicationName` as a required member beside
+/// the group's), and "Ref returns the deployment group name" alone.
 fn parented_identity(resource_type: &str) -> Option<&'static [&'static str]> {
     use super::template::{
         COGNITO_USER_POOL_GROUP, COGNITO_USER_POOL_RESOURCE_SERVER, COGNITO_USER_POOL_USER,
@@ -94,6 +112,9 @@ fn parented_identity(resource_type: &str) -> Option<&'static [&'static str]> {
         COGNITO_USER_POOL_GROUP => Some(&["UserPoolId", "GroupName"]),
         COGNITO_USER_POOL_RESOURCE_SERVER => Some(&["UserPoolId", "Identifier"]),
         COGNITO_USER_POOL_USER => Some(&["UserPoolId", "Username"]),
+        super::template::CODEDEPLOY_DEPLOYMENT_GROUP => {
+            Some(&["ApplicationName", "DeploymentGroupName"])
+        }
         _ => None,
     }
 }
@@ -114,6 +135,20 @@ fn parented_identity(resource_type: &str) -> Option<&'static [&'static str]> {
 pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static str> {
     use super::template::*;
 
+    // Either Amazon WorkSpaces type, identified by what its `Ref` returns: the `AliasId` every
+    // call on a connection alias takes, and the ARN an IP access control group is addressed as a
+    // tagged resource by. A group's own `GroupName` is only what the group is called, and an alias
+    // declares no name at all.
+    if let Some(kind) = crate::state::provisioning::workspaces_resources::kind_of(resource_type) {
+        return Some(match kind {
+            crate::state::provisioning::workspaces_resources::Kind::ConnectionAlias => {
+                crate::state::provisioning::workspaces_resources::ALIAS_ID_ATTRIBUTE
+            }
+            crate::state::provisioning::workspaces_resources::Kind::IpGroup => {
+                crate::state::provisioning::workspaces_resources::IP_GROUP_ARN_ATTRIBUTE
+            }
+        });
+    }
     // Each of the rest of the Amazon Bedrock AgentCore estate whose identity that control
     // plane MINTS is identified by the attribute carrying it, which lives beside the arms
     // that read it off the create's own answer — a resource of one whose identity is its NAME

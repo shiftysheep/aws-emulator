@@ -2,7 +2,9 @@
 
 //! @op CreateResource
 //! IMPLEMENTED: adds a child `Resource` under `parentId`, with its full `path`
-//! materialised from the parent's stored path, and answers from the stored record.
+//! materialised from the parent's stored path, and answers from the stored record. A
+//! `pathPart` the parent already has a child for, and a second PATH VARIABLE under one
+//! parent, are refused.
 //!
 //! ## Shape of an operation
 //!
@@ -154,6 +156,33 @@ pub fn is_path_segment(path_part: &str) -> bool {
             .all(|character| {
                 character.is_ascii_alphanumeric() || PATH_PART_CHARACTERS.contains(character)
             })
+}
+
+/// Whether `path_part` declares a PATH VARIABLE: a part the request's own segment is bound
+/// to, spelled in curly braces ([`PATH_VARIABLE_OPEN`], [`PATH_VARIABLE_CLOSE`]) — greedy
+/// (`{proxy+}`) or not (`{petId}`).
+///
+/// `pub` because every call that places a part under a parent has to know it: a parent admits
+/// at most ONE such child, since two of them would bind the same request segment to two names
+/// and leave the match ambiguous ([`sibling_path_variable_clash`]).
+#[must_use]
+pub fn is_path_variable(path_part: &str) -> bool {
+    path_part.starts_with(PATH_VARIABLE_OPEN) && path_part.ends_with(PATH_VARIABLE_CLOSE)
+}
+
+/// The `BadRequestException` message for a path VARIABLE placed under a parent that already
+/// has a differently-named one.
+///
+/// A resource's children are matched against one segment of the request path, and a path
+/// variable matches whatever that segment holds: a parent carrying two of them would bind the
+/// same segment to two different names, so API Gateway admits one path-parameter child per
+/// parent. The sentence names the sibling that already holds that place — the resource the
+/// caller has to rename, re-parent or delete — and states the rule.
+pub fn sibling_path_variable_clash(sibling_path_part: &str) -> String {
+    format!(
+        "A sibling ({sibling_path_part}) of this resource already has a variable path part -- \
+         only one is allowed"
+    )
 }
 
 /// The `BadRequestException` message for a `pathPart` outside that grammar; see
@@ -376,6 +405,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(sibling_clash_message(&input.path_part)),
                 })
                 .into());
+            }
+            // One PATH VARIABLE per parent: a variable child matches whatever the request's
+            // own segment holds, so a second one under the same parent would bind that
+            // segment to two names and leave the match ambiguous. The refusal names the
+            // sibling that already holds that place ([`sibling_path_variable_clash`]).
+            if is_path_variable(&input.path_part) {
+                let sibling = api
+                    .resources
+                    .values()
+                    .filter(|resource| {
+                        resource.parent_id.as_deref() == Some(input.parent_id.as_str())
+                    })
+                    .filter_map(|resource| resource.path_part.as_deref())
+                    .find(|part| is_path_variable(part));
+                if let Some(sibling) = sibling {
+                    return Err(CreateResourceErrorModeled::BadRequestException(
+                        BadRequestException {
+                            message: Some(sibling_path_variable_clash(sibling)),
+                        },
+                    )
+                    .into());
+                }
             }
             parent_path
         };

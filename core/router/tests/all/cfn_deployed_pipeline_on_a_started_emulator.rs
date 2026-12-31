@@ -23,12 +23,9 @@
 //! says so. ONE deployment is driven here, since starting the binary costs what starting the
 //! emulator costs; what the pipeline generalises over is spanned in process by the sibling
 //! suite `cfn_deployed_s3_notification_to_lambda_pipeline`. For the same reason the one START
-//! this suite pays for is SHARED: the leg in
-//! [`crate::s3_notification_converts_on_a_started_emulator`] — the same chain wired by hand from
-//! the function onwards, and filtered by a key-name `Filter` whose rules this suite's template
-//! does not carry — runs on this emulator rather than starting a second one, as do the Auto
-//! Scaling notification leg, the DynamoDB endpoint-discovery dial and the reason-scoped
-//! EventBridge routing of a browser form upload.
+//! this suite pays for is SHARED: the legs that run on this emulator rather than starting a
+//! second one are the Auto Scaling lifecycle steps, the DynamoDB endpoint-discovery dial and the
+//! reason-scoped EventBridge routing of a browser form upload.
 
 use std::time::{Duration, Instant};
 
@@ -85,9 +82,8 @@ def handler(event, context):
 /// A running emulator, killed and its home folder removed once dropped, however a test ends.
 ///
 /// `pub(crate)` because starting the built binary is the one harness no suite can write a second
-/// time without drifting from this one: the sibling suite
-/// [`crate::s3_notification_converts_on_a_started_emulator`] drives the same started emulator
-/// through its own calls.
+/// time without drifting from this one: the sibling legs named at the end of this file drive the
+/// same started emulator through their own calls.
 ///
 /// Starting the process, publishing its home, trusting its certificate and signing a call with
 /// the credentials it published are [`crate::started_emulator::Started`]'s — the ONE harness of
@@ -617,9 +613,7 @@ pub(crate) fn output(
 
 /// The whole pipeline on the started emulator: the stack completes, the write the configuration
 /// admits runs the function, and the marker the handler wrote reads back. Then, on the SAME
-/// started emulator, the key-name filter leg of
-/// [`crate::s3_notification_converts_on_a_started_emulator`], which needs a running emulator and
-/// not a second one.
+/// started emulator, the legs that need a running emulator and not a second one.
 #[test]
 fn a_deployed_pipeline_runs_on_the_emulator_a_client_starts() {
     let case = "the pipeline deployed on a started emulator";
@@ -682,24 +676,22 @@ fn a_deployed_pipeline_runs_on_the_emulator_a_client_starts() {
         "case {case:?}: the marker must carry the bytes the handler read back, got {body}"
     );
 
-    // The second leg, on this same started emulator: a pipeline wired by hand from the function
-    // onwards, whose notification configuration carries a key-name `Filter`.
-    crate::s3_notification_converts_on_a_started_emulator::
-        an_armed_notification_converts_only_what_its_literal_filter_admits(&emulator);
+    // The second leg, on this same started emulator: an Auto Scaling group's lifecycle steps
+    // reaching the rules that name them, published through the same in-process callback this
+    // binary makes every cross-service call over. (The group's own SNS notification
+    // configurations are pinned in process by
+    // [`crate::asg_notification_configurations_reach_only_their_topics`], so the started binary
+    // drives the event-bus half alone.)
+    crate::asg_lifecycle_events_on_a_started_emulator::
+        asg_lifecycle_steps_reach_the_rules_naming_them(&emulator);
 
-    // The third leg, on this same started emulator: an Auto Scaling group's own Amazon SNS
-    // notification configurations, which publish through the same in-process callback this
-    // binary makes every cross-service call over.
-    crate::asg_notifications_on_a_started_emulator::
-        an_asg_notification_reaches_its_subscribed_queue(&emulator);
-
-    // The fourth leg, on this same started emulator: the authority DynamoDB endpoint
+    // The third leg, on this same started emulator: the authority DynamoDB endpoint
     // discovery announces, DIALLED — which only a listening process can answer, so it needs
     // a started emulator and not a second one.
     crate::dynamodb_discovered_endpoint_is_dialled_by_a_client::
         a_client_re_targeted_at_the_discovered_authority_is_served_there(&emulator);
 
-    // The fifth leg, on this same started emulator: the reason-scoped EventBridge routing of a
+    // The fourth leg, on this same started emulator: the reason-scoped EventBridge routing of a
     // BROWSER FORM upload — a `POST` carrying no `Authorization` header at all, which only the
     // started binary's own front door attributes to a service.
     crate::s3_form_post_reason_rules_on_a_started_emulator::

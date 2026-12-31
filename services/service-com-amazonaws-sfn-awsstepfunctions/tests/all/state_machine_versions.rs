@@ -19,10 +19,11 @@
 //!    concatenation is the order itself, with a `nextToken` present exactly while
 //!    more results remain;
 //! 3. the ARN is judged BEFORE the lookup: text that is not a well-formed state
-//!    machine ARN of this service in the endpoint's region is `InvalidArn`, while a
-//!    QUALIFIED ARN — a Distributed Map label, a version or an alias — is
-//!    `ValidationException`, the labeled one carrying the modelled
-//!    `API_DOES_NOT_SUPPORT_LABELED_ARNS` reason;
+//!    machine ARN of this service in the endpoint's region is `InvalidArn`, a LABELED
+//!    ARN — a Distributed Map state, which this operation documents refusing — is
+//!    `ValidationException` carrying the modelled `API_DOES_NOT_SUPPORT_LABELED_ARNS`
+//!    reason, and a VERSION or ALIAS ARN is served with the empty listing, since no
+//!    version is published under such a reference;
 //! 4. the operation REPORTS: listing changes nothing a later caller sees, and the
 //!    only state it reflects is what the clock already owed (a deleted state machine
 //!    keeps no versions).
@@ -435,7 +436,7 @@ async fn a_malformed_or_foreign_arn_is_invalid_arn() {
         (
             "another service's ARN",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:arn-rule"),
-            "Invalid ARN service: lambda, expected states".to_string(),
+            "Service not valid in this context: lambda".to_string(),
         ),
         (
             "an execution ARN",
@@ -499,38 +500,37 @@ async fn a_malformed_or_foreign_arn_is_invalid_arn() {
     );
 }
 
-/// A QUALIFIED state machine ARN names a Distributed Map state, a version or an
-/// alias — none of which has versions of its own — so it is the modelled
-/// `ValidationException`, carrying `API_DOES_NOT_SUPPORT_LABELED_ARNS` for the
-/// labeled form.
+/// A LABELED state machine ARN names a Distributed Map state, which has no versions of
+/// its own and which this operation documents refusing, so it is the modelled
+/// `ValidationException` carrying `API_DOES_NOT_SUPPORT_LABELED_ARNS` — while a VERSION or
+/// an ALIAS ARN is an ARN this operation serves: no version is published under such a
+/// reference, so the listing it answers with is the EMPTY page rather than a refusal.
 #[tokio::test]
-async fn a_qualified_arn_is_a_validation_exception() {
+async fn a_labeled_arn_is_refused_and_a_qualified_one_lists_nothing() {
     let emulator = Emulator::new();
     let arn = machine_with_versions(&emulator, "qualified", 2).await;
     let absent = format!("arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:never-created");
 
-    // (case, qualified ARN, the modelled reason the refusal must carry). Rows vary
-    // along the qualifier's class and form, and along whether the state machine
-    // behind it exists at all — the ARN is judged before anything is looked up.
-    let mut cases: Vec<(String, String, Option<&str>)> = Vec::new();
+    // (case, the ARN). Rows vary along the label's form and along whether the state
+    // machine behind it exists at all — the ARN is judged before anything is looked up.
+    let mut labeled: Vec<(String, String)> = Vec::new();
+    let mut qualified: Vec<(String, String)> = Vec::new();
     for base in [&arn, &absent] {
         for label in ["mapStateLabel", "Map", "inner-map_1", "0"] {
-            cases.push((
+            labeled.push((
                 format!("a labeled ARN '{base}/{label}'"),
                 format!("{base}/{label}"),
-                Some("API_DOES_NOT_SUPPORT_LABELED_ARNS"),
             ));
         }
         for qualifier in ["1", "2", "99", "PROD", "live-alias"] {
-            cases.push((
+            qualified.push((
                 format!("a qualified ARN '{base}:{qualifier}'"),
                 format!("{base}:{qualifier}"),
-                None,
             ));
         }
     }
 
-    for (case, value, reason) in &cases {
+    for (case, value) in &labeled {
         let (status, body) = emulator
             .call(
                 "ListStateMachineVersions",
@@ -546,10 +546,33 @@ async fn a_qualified_arn_is_a_validation_exception() {
         );
         assert_eq!(
             body.get("reason").and_then(Value::as_str),
-            *reason,
-            "case {case:?}: expected reason {reason:?}, got {body:?}"
+            Some("API_DOES_NOT_SUPPORT_LABELED_ARNS"),
+            "case {case:?}: expected the labeled-ARN reason, got {body:?}"
         );
     }
+
+    for (case, value) in &qualified {
+        let (status, body) = emulator
+            .call(
+                "ListStateMachineVersions",
+                &json!({ "stateMachineArn": value }),
+            )
+            .await;
+        assert_eq!(
+            (status, listed_arns(&body), body.get("nextToken")),
+            (200, Vec::new(), None),
+            "case {case:?}: expected 200 and the empty listing, got {status} with body {body:?}"
+        );
+    }
+
+    // The control: the unqualified ARN of the same state machine still lists its
+    // versions, so the empty pages above are about the reference the ARN named.
+    let listed = listed_arns(&list(&emulator, &arn, json!({})).await);
+    assert_eq!(
+        listed,
+        vec![format!("{arn}:2"), format!("{arn}:1")],
+        "the unqualified listing must be unchanged, got {listed:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

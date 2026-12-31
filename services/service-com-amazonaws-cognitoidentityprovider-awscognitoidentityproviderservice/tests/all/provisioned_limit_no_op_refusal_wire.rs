@@ -9,13 +9,13 @@
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model,
 //! `smithy_query(query="operation",operation="UpdateProvisionedLimit")`), so a
-//! request for a rate INSIDE the account's range that the account has not
-//! already provisioned is served — HTTP 200 carrying the limit at that rate and
+//! request for a rate INSIDE the account's range that MOVES the limit is served
+//! — HTTP 200 carrying the limit at that rate and
 //! naming
 //! no error shape anywhere — and every other request is refused with its own
 //! class named in the body's `__type` AND in the `x-amzn-errortype` response
 //! header an AWS SDK resolves the exception type from (as the shape's simple name
-//! followed by a colon): a request for the rate the account HAS provisioned
+//! followed by a colon): a request for the rate the limit ALREADY STANDS AT
 //! names `InvalidParameterException` with the one sentence that states that
 //! relation and interpolates no category, no rate and no bound, a rate past the
 //! account's Service Quotas ceiling names `ServiceQuotaExceededException`, a rate
@@ -158,15 +158,16 @@ async fn asking_for_the_rate_the_account_provisioned_names_invalid_parameter_in_
                 category.name
             );
             let case = format!(
-                "{} provisioned at {requested} ({position}, ceiling {ceiling})",
+                "{} standing at {requested} ({position}, ceiling {ceiling})",
                 category.name
             );
 
-            // The write that brings the limit to the rate the repeat below is
+            // The write that provisions the rate the repeat below is
             // measured against, so that standing is one this API itself
-            // produced — the floor of the range included: a limit no adjustment has
-            // moved is enforced at the rate it includes, but the account has
-            // provisioned nothing for it, so the write of that rate provisions it.
+            // produced — the floor of the range included: a limit no
+            // adjustment has moved is enforced at the rate it includes but the
+            // account holds no rate for it, so that write provisions one without
+            // moving the limit.
             let answered = update(&router, category.name, requested).await;
             assert_accepted(
                 &format!("{case} (the write that provisions it)"),
@@ -180,7 +181,7 @@ async fn asking_for_the_rate_the_account_provisioned_names_invalid_parameter_in_
             // and in the header alike.
             let answered = update(&router, category.name, requested).await;
             assert_refusal_envelope(
-                &format!("{case} (asked for the rate the account has provisioned)"),
+                &format!("{case} (asked for the rate the account provisioned)"),
                 &answered,
                 "InvalidParameterException",
                 SAME_AS_PROVISIONED_MESSAGE,
@@ -202,7 +203,7 @@ async fn asking_for_the_rate_the_account_provisioned_names_invalid_parameter_in_
 async fn the_other_answers_of_the_operation_name_their_own_class_in_both_places() {
     // The control for the rule above: the answers this operation gives are told
     // apart by their envelopes, so the no-op refusal is about the value
-    // repeating the rate the account provisioned rather than about the operation
+    // repeating the rate in force rather than about the operation
     // refusing or accepting everything. The rows run over every limit this
     // account holds.
     for category in cognito_idp::state::API_CATEGORIES {

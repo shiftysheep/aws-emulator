@@ -68,6 +68,13 @@ service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = t
 # service's state TYPE.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 
+# The STS store, for the identity an access key id speaks for: the principal
+# `sts:GetCallerIdentity` answers for the credentials a request signed with, which is who
+# an invocation is authorized as (`service::inference_authorization`).
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The IAM store, for the identity-based policy documents in force on that principal.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+
 # The PII recognizer behind the sensitive-information guardrail check
 # (`state::guardrail_checks`): this emulator already has ONE rule set placing every
 # PII entity type, the one Comprehend's `DetectPiiEntities` answers from

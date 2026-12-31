@@ -14,8 +14,9 @@ use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::get_cost_ca
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
     encode_next_token, invalid_time_period_date, month_start_shifted, now_zoned_date_time,
     Timestamp, invalid_report_cursor_refusal, EFFECTIVE_START_MONTHS_BACK,
-    END_PAST_NEXT_MONTH_REFUSAL, INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES,
-    MAX_RESULTS_WITHOUT_SORT_BY_REFUSAL, PROCESSING_SPAN, SERVICE_ARN_PATTERN,
+    END_PAST_NEXT_MONTH_REFUSAL, INVALID_QUERY_REFUSAL, INVERTED_TIME_PERIOD_REFUSAL,
+    MAX_LIVE_COST_CATEGORIES, MAX_RESULTS_WITHOUT_SORT_BY_REFUSAL, PROCESSING_SPAN,
+    SERVICE_ARN_PATTERN,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -1958,6 +1959,101 @@ async fn the_report_resumes_at_the_cursor_without_repeating_or_skipping_a_name()
             ),
             "case {case:?}: got {status}: {body}"
         );
+    }
+}
+
+/// RULE: Cost Explorer refuses a report's `SearchString` once it reaches the length its
+/// member publishes — the published maximum is the first length the service rejects, which
+/// the recorded response shows by refusing a term of exactly that many characters — and
+/// answers the refusal 400 `ValidationException` with its fixed invalid-query sentence before
+/// the registry is read, while a shorter term is searched for and served.
+///
+/// The rows differ along what the rule generalises over: the term's length (the empty term,
+/// one well inside the bound, the longest term still searched for, the length the bound is
+/// stated at, one past it and one far past it), whether the characters are single- or
+/// multi-byte either side of the bound (the length is counted in characters, not in the bytes
+/// they encode to), and which of the two things the member searches the request selects —
+/// names, and the values of a named cost category.
+#[tokio::test]
+async fn a_search_term_reaching_the_published_length_is_refused() {
+    let emulator = Emulator::start();
+    emulator
+        .ok(
+            "CreateCostCategoryDefinition",
+            &create_body_with_values("Engineering", &["Platform"]),
+        )
+        .await;
+
+    let this_month = month_period(0);
+    let next_month = month_period(1);
+    // `SearchString`'s published maximum (`smithy_query(query="shape",
+    // shape="SearchString")`: `@length(0, 1024)`), written out here rather than read off the
+    // source so the number is pinned and not merely echoed.
+    const PUBLISHED_MAXIMUM: usize = 1024;
+
+    let longest_searched = "n".repeat(PUBLISHED_MAXIMUM - 1);
+    let wide_longest_searched = "\u{20ac}".repeat(PUBLISHED_MAXIMUM - 1);
+    let at_the_bound = "n".repeat(PUBLISHED_MAXIMUM);
+    let wide_at_the_bound = "\u{20ac}".repeat(PUBLISHED_MAXIMUM);
+    let past_the_bound = "n".repeat(PUBLISHED_MAXIMUM + 1);
+    let far_past_the_bound = "n".repeat(PUBLISHED_MAXIMUM * 4);
+
+    let admitted = [
+        ("the empty term", String::new()),
+        ("a term well inside the bound", "Eng".to_string()),
+        ("the longest term still searched for", longest_searched),
+        (
+            "the longest term still searched for, in multi-byte characters",
+            wide_longest_searched,
+        ),
+    ];
+    let refused = [
+        ("the published maximum itself", at_the_bound),
+        (
+            "the published maximum itself, in multi-byte characters",
+            wide_at_the_bound,
+        ),
+        ("one character past it", past_the_bound),
+        ("four times past it", far_past_the_bound),
+    ];
+
+    // Both things the member searches: the names (no `CostCategoryName`) and the values of
+    // the cost category the request names.
+    for selector in [None, Some("Engineering")] {
+        for (case, term) in &admitted {
+            let mut request = read_body(&this_month, &next_month);
+            request["SearchString"] = json!(term);
+            if let Some(name) = selector {
+                request["CostCategoryName"] = json!(name);
+            }
+            let (status, body) = emulator.call("GetCostCategories", &request).await;
+            assert_eq!(
+                status,
+                200,
+                "case {case:?} ({} characters, selector {selector:?}): a term shorter than \
+                 the published maximum is searched for, got {status}: {body}",
+                term.chars().count()
+            );
+        }
+        for (case, term) in &refused {
+            let mut request = read_body(&this_month, &next_month);
+            request["SearchString"] = json!(term);
+            if let Some(name) = selector {
+                request["CostCategoryName"] = json!(name);
+            }
+            let (status, body) = emulator.call("GetCostCategories", &request).await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&body).as_str(),
+                    error_message(&body).as_str()
+                ),
+                (400, "ValidationException", INVALID_QUERY_REFUSAL),
+                "case {case:?} ({} characters, selector {selector:?}): expected the \
+                 invalid-query refusal, got {status}: {body}",
+                term.chars().count()
+            );
+        }
     }
 }
 

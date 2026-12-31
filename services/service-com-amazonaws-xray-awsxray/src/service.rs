@@ -432,10 +432,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// operation it delegates to.
 struct Gated<Op: Operation, Eng> {
     engine: Arc<Eng>,
+    /// The operation this layer stands in front of, carried as a TYPE alone: its name is what
+    /// the authorization decision and the segment-batch wording below are keyed by.
+    operation: std::marker::PhantomData<fn() -> Op>,
     /// The shared wrapper for this operation: it either refuses the request with
     /// every `@required` member it omitted, or hands it to the one generated
-    /// instance of `Op` in the routing table.
-    stating_absences: StatingEveryAbsence<Op>,
+    /// instance of `Op` in the routing table. ONE type for every operation — what it holds
+    /// about `Op` are the values it read off it — so this field costs the binary one wrapper
+    /// rather than one per operation of this service.
+    stating_absences: StatingEveryAbsence,
     /// How a request whose ONLY broken requirement is the bound this service does not apply
     /// is served ([`unenforced_lengths`]) — the walk that would refuse it runs inside the
     /// generated sequence, so such a request is read, handled and serialized beside it. `None`
@@ -505,7 +510,8 @@ impl<Op: Operation, Eng> Gated<Op, Eng> {
     ) -> Self {
         Self {
             engine,
-            stating_absences: StatingEveryAbsence::new(served),
+            operation: std::marker::PhantomData,
+            stating_absences: StatingEveryAbsence::new::<Op>(served),
             past_the_walk,
         }
     }

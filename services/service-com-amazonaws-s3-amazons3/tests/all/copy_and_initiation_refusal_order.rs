@@ -17,10 +17,13 @@
 //!    a reference naming a key the source bucket does not hold is 404 `NoSuchKey` naming that
 //!    key, where the same members against a source that is there are judged for the key they
 //!    present.
-//! 3. The key a copy's destination would be encrypted under is resolved against KMS BEFORE the
-//!    preconditions the request carries are evaluated: a reference KMS holds no key for is a
-//!    fault of the request, so it is answered with KMS's own `KMS.NotFoundException` (400)
-//!    rather than with the 412 the unmet condition would earn.
+//! 3. The COPY-SOURCE conditions a request states are evaluated BEFORE the key its destination
+//!    would be encrypted under is resolved against KMS: a condition states what the caller
+//!    expected the SOURCE to be, which is settled by the version the copy already read, so the
+//!    412 and the `<Condition>` naming the header that did not hold are what such a request
+//!    earns — where the DESTINATION's own precondition is judged at the write, after that key
+//!    has been resolved, and a reference KMS holds no key for is answered with KMS's own
+//!    `KMS.NotFoundException` (400).
 //! 4. A multipart initiation answers the ENCRYPTION it asks for, then what it states about
 //!    the VALUE of its checksum TYPE, then the tag set it carries — so a request faulting in
 //!    two of the three is told about the earlier one. The one statement about that header
@@ -407,16 +410,18 @@ async fn a_copy_resolves_its_source_before_judging_the_copy_source_sse_c_members
 }
 
 /// One row of the precondition table: the case, the headers that state a condition which does
-/// not hold, and whether the DESTINATION key has to hold an object for it to be judged
-/// against.
+/// not hold, whether the DESTINATION key has to hold an object for it to be judged against,
+/// and whether the condition is about the copy SOURCE — which is what decides whether it is
+/// evaluated before the destination's key is resolved.
 struct ConditionRow {
     case: &'static str,
     headers: Vec<(&'static str, String)>,
     needs_destination_object: bool,
+    about_the_source: bool,
 }
 
 #[tokio::test]
-async fn a_copy_resolves_its_destination_key_against_kms_before_evaluating_its_preconditions() {
+async fn a_copy_evaluates_its_copy_source_conditions_before_resolving_its_destination_key() {
     let router = router_with_kms();
     bucket(&router, "kms-order-origin").await;
     bucket(&router, "kms-order-target").await;
@@ -446,11 +451,13 @@ async fn a_copy_resolves_its_destination_key_against_kms_before_evaluating_its_p
                 "\"d41d8cd98f00b204e9800998ecf8427e\"".to_string(),
             )],
             needs_destination_object: false,
+            about_the_source: true,
         },
         ConditionRow {
             case: "a copy-source If-None-Match naming the tag the source does have",
             headers: vec![("x-amz-copy-source-if-none-match", etag.clone())],
             needs_destination_object: false,
+            about_the_source: true,
         },
         ConditionRow {
             case: "a copy-source If-Unmodified-Since before the source was written",
@@ -459,6 +466,7 @@ async fn a_copy_resolves_its_destination_key_against_kms_before_evaluating_its_p
                 "Sat, 01 Jan 2000 00:00:00 GMT".to_string(),
             )],
             needs_destination_object: false,
+            about_the_source: true,
         },
         ConditionRow {
             case: "a destination If-Match naming a tag the destination does not have",
@@ -467,6 +475,7 @@ async fn a_copy_resolves_its_destination_key_against_kms_before_evaluating_its_p
                 "\"d41d8cd98f00b204e9800998ecf8427e\"".to_string(),
             )],
             needs_destination_object: true,
+            about_the_source: false,
         },
     ];
 
@@ -513,12 +522,20 @@ async fn a_copy_resolves_its_destination_key_against_kms_before_evaluating_its_p
                 &absent,
             )
             .await;
+            // A COPY-SOURCE condition is settled by the version the copy already read, so it is
+            // answered BEFORE the destination's key is resolved — the 412 and the `<Condition>`
+            // naming the header that did not hold. The DESTINATION's own condition is judged at
+            // the write, after that key, so the unresolvable reference answers it.
+            let (status, code, message) = match row.about_the_source {
+                true => (412, PRECONDITION_FAILED, PRECONDITION_FAILED_MESSAGE),
+                false => (400, KMS_NOT_FOUND, absent_key_message.as_str()),
+            };
             assert_refused(
                 &refused,
                 &format!("{} with a key KMS holds none for ({algorithm})", row.case),
-                400,
-                KMS_NOT_FOUND,
-                &absent_key_message,
+                status,
+                code,
+                message,
                 None,
             );
 

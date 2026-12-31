@@ -116,6 +116,29 @@ pub(in crate::state) fn iotdeviceadvisor_quotas() -> Vec<QuotaRow> {
         // per-second allowance its run-starting path carries.
         iotdeviceadvisor_api_rate("L-D95868BC", "StartSuiteRun", 1.0),
         iotdeviceadvisor_api_rate("L-E1EAD877", "GetSuiteRunReport", PUBLISHED_API_RATE),
+        // Three more operations of the per-API rate class, each published under the code a
+        // source available here names its operation for: the suite-definition create, the
+        // suite-run read and the tag removal. The create is published at the lower per-second
+        // allowance this service publishes its suite-definition and suite-run WRITE paths at
+        // (the sourced `StartSuiteRun` figure) rather than at the class's read allowance.
+        iotdeviceadvisor_api_rate("L-72BB0AC2", "CreateSuiteDefinition", 1.0),
+        iotdeviceadvisor_api_rate("L-78EB42FA", "GetSuiteRun", PUBLISHED_API_RATE),
+        iotdeviceadvisor_api_rate("L-F1F720AA", "UntagResource", PUBLISHED_API_RATE),
+        // The two planes this service COUNTS rather than rates: the test cases one test suite
+        // may hold, and the connections one test endpoint may take. Each is published under
+        // the code and at the limit a source available here states for it, as a quota that
+        // cannot be raised like every other row of this catalog. Neither plane's own sentence
+        // is among that data, so each carries the counted-plane sentence around the plane its
+        // own name states, and each is replaced the moment its own sentence can be sourced
+        // (see the module header of [`super`]).
+        quota("Test cases per test suite", 50.0)
+            .code("L-5DB0F1ED")
+            .fixed()
+            .describe("The maximum number of test cases per test suite."),
+        quota("Connections per test endpoint", 5.0)
+            .code("L-F9A7549C")
+            .fixed()
+            .describe("The maximum number of connections per test endpoint."),
     ]
 }
 

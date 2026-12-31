@@ -377,6 +377,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         state::check_travel_mode_options(travel_mode.as_model(), &permitted, &declared)
             .map_err(|(member, message)| invalid(&member, message))?;
+        // A truck's dimensions are bounded by the MEMBERS that carry them rather than by
+        // the wide `DimensionCentimeters` they target, so the service boundary passes a
+        // value outside them and this handler is where that bound is applied. Being unused
+        // in the computation does not exempt a member from its own constraint: the request
+        // is refused before anything is computed for it
+        // ([`state::member_bounds::check_truck_dimensions`]).
+        if let Some(truck) = input
+            .travel_mode_options
+            .as_ref()
+            .and_then(|options| options.truck.as_ref())
+        {
+            state::member_bounds::check_truck_dimensions(state::member_bounds::TruckDimensionsCm {
+                height: truck.height,
+                // The member this operation's truck block does not declare.
+                height_above_first_axle: None,
+                length: truck.length,
+                width: truck.width,
+            })
+            .map_err(|(member, message)| invalid(&member, message))?;
+        }
         // WHO the journey is costed for: the selected mode, at the speed its own option
         // block states for it ([`stated_traveller`]).
         let traveller = stated_traveller(travel_mode, input.travel_mode_options.as_ref())?;
@@ -443,15 +463,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     || options.heading != 0.0
             });
 
-        // `ServiceDuration` and `Heading` carry modeled ranges the boundary validator does
-        // not enforce on a defaulted member, and the service duration is added to the
-        // sequence's clock, so the handler checks both.
+        // A stop's `ServiceDuration` is capped by the maximum this service documents for a
+        // stated duration, which is narrower than the modelled range of the
+        // `DurationSeconds` it targets and so is not applied at the service boundary; the
+        // `Heading` beside it is checked here for the same reason the duration is computed
+        // with — both are read into the sequence's clock and its matching.
+        //
+        // EVERY duration the request states is held to that cap — a stop's service time and
+        // each phase of the driver's rest cycles alike — and a request that breaks it on
+        // several members is refused for all of them at once: one `fieldList` entry per
+        // violated rule, in the order the members are read, with the refusal's own `message`
+        // the first of those sentences.
+        let mut over_cap: Vec<(String, String)> = Vec::new();
+        for (member, seconds) in stated_durations(&input, submitted) {
+            check_modelled_duration(&member, seconds)?;
+            if let Err(message) = state::member_bounds::check_stated_duration(&member, seconds) {
+                over_cap.push((member, message));
+            }
+        }
+        if !over_cap.is_empty() {
+            return Err(invalid_fields(&over_cap));
+        }
         for (index, waypoint) in submitted.iter().enumerate() {
-            check_service_duration(&format!("Waypoints[{index}].ServiceDuration"), waypoint.service_duration)?;
             check_heading(&format!("Waypoints[{index}].Heading"), waypoint.heading)?;
         }
         if let Some(options) = input.destination_options.as_ref() {
-            check_service_duration("DestinationOptions.ServiceDuration", options.service_duration)?;
             check_heading("DestinationOptions.Heading", options.heading)?;
         }
 
@@ -1286,10 +1322,59 @@ const MAX_SERVICE_DURATION_S: i64 = 4_294_967_295;
 /// `Heading`'s modeled range, in degrees.
 const HEADING_BOUNDS: (f64, f64) = (0.0, 360.0);
 
-/// Refuse a service duration outside the range the model declares for it.
-fn check_service_duration(member: &str, seconds: i64) -> Result<(), OptimizeWaypointsError> {
+/// Refuse a duration this request STATES that lies outside the range the model declares for
+/// the `DurationSeconds` it targets — the wider of the two bounds on it, and the one the
+/// service boundary applies, so a value past it is reported against that bound.
+fn check_modelled_duration(member: &str, seconds: i64) -> Result<(), OptimizeWaypointsError> {
     state::check_range(member, (0.0, MAX_SERVICE_DURATION_S as f64), seconds as f64)
         .map_err(|message| invalid(member, message))
+}
+
+/// Every duration this request STATES, as the member path that carries it and the seconds
+/// it states: the service time of each submitted waypoint and of the destination, and both
+/// phases of each of the driver's two rest cycles — in the order this handler reads them,
+/// which is the order a refusal enumerates the offending members in.
+fn stated_durations(
+    input: &OptimizeWaypointsInput,
+    submitted: &[WaypointOptimizationWaypoint],
+) -> Vec<(String, i64)> {
+    let mut stated: Vec<(String, i64)> = submitted
+        .iter()
+        .enumerate()
+        .map(|(index, waypoint)| {
+            (
+                format!("Waypoints[{index}].ServiceDuration"),
+                waypoint.service_duration,
+            )
+        })
+        .collect();
+    if let Some(options) = input.destination_options.as_ref() {
+        stated.push((
+            "DestinationOptions.ServiceDuration".to_string(),
+            options.service_duration,
+        ));
+    }
+    // The phases of a `Driver.RestCycles` schedule are durations the request states as well:
+    // each is added to the sequence's clock ([`Journey::advance`]), and each is a
+    // `DurationSeconds` whose own maximum the model does not carry.
+    if let Some(cycles) = input
+        .driver
+        .as_ref()
+        .and_then(|driver| driver.rest_cycles.as_ref())
+    {
+        for (cycle, durations) in [
+            ("LongCycle", &cycles.long_cycle),
+            ("ShortCycle", &cycles.short_cycle),
+        ] {
+            for (phase, seconds) in [
+                ("RestDuration", durations.rest_duration),
+                ("WorkDuration", durations.work_duration),
+            ] {
+                stated.push((format!("Driver.RestCycles.{cycle}.{phase}"), seconds));
+            }
+        }
+    }
+    stated
 }
 
 /// Refuse a heading outside the range the model declares for it.
@@ -1629,7 +1714,7 @@ fn ids_must_be_unique() -> String {
 fn invalid(member: &str, message: String) -> OptimizeWaypointsError {
     OptimizeWaypointsErrorModeled::ValidationException(ValidationException {
         message: message.clone(),
-        reason: "FieldValidationFailed".to_string(),
+        reason: crate::state::REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: vec![ValidationExceptionField {
             name: member.to_string(),
             message,
@@ -1649,7 +1734,7 @@ fn invalid_fields(fields: &[(String, String)]) -> OptimizeWaypointsError {
             .first()
             .map(|(_, message)| message.clone())
             .unwrap_or_default(),
-        reason: "FieldValidationFailed".to_string(),
+        reason: crate::state::REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: fields
             .iter()
             .map(|(name, message)| ValidationExceptionField {

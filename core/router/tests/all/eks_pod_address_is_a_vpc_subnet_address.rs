@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! A pod's ADDRESS is an address of the VPC its node runs in: the address the
-//! cluster's networking plugin took on that node's own elastic network interface.
+//! cluster's networking plugin took on an elastic network interface IT attached to
+//! that node.
 //!
 //! The RULE under test: **a pod the cluster has placed on a node holds one address
-//! of the subnet that node's primary elastic network interface sits in, recorded as
-//! a SECONDARY private address on that very interface — so the address the pod
-//! reports as `status.podIP` (and as the one entry of `status.podIPs`) is an address
-//! Amazon EC2's own `DescribeNetworkInterfaces` reports for that interface with
-//! `primary` false, it lies inside the subnet's IPv4 CIDR block, it is not the
-//! node's own address and no two pods hold the same one; a pod the cluster could
-//! place on no node holds none; and a pod that is gone gives its address back, so
-//! the interface no longer reports it.**
+//! of the subnet that node's interfaces sit in, recorded as a SECONDARY private
+//! address on an interface the PLUGIN attached to the node's instance and named
+//! after it (`aws-K8S-<instance-id>`) — so the address the pod reports as
+//! `status.podIP` (and as the one entry of `status.podIPs`) is an address Amazon
+//! EC2's own `DescribeNetworkInterfaces` reports for that interface with `primary`
+//! false, it lies inside the subnet's IPv4 CIDR block, it is not the node's own
+//! address and no two pods hold the same one; the node's OWN interface keeps holding
+//! its own address alone; a pod the cluster could place on no node holds none; and a
+//! pod that is gone gives its address back TO THE PLUGIN, which keeps it in its warm
+//! pool for the next pod rather than handing it back to the subnet.**
 //!
 //! Two crates have to agree for that to hold — Amazon EKS serves the cluster's
 //! Kubernetes API and places the pod, while Amazon EC2 owns the instance the node
@@ -209,9 +212,9 @@ pub(crate) fn subnet_block(
     element(&described.text, "cidrBlock")
 }
 
-/// One node's primary elastic network interface, as Amazon EC2 reports it: its id,
-/// the subnet it sits in, and every private IPv4 address it holds paired with
-/// whether it holds it as its primary one.
+/// ONE elastic network interface of a node, as Amazon EC2 reports it: its id, the
+/// subnet it sits in, and every private IPv4 address it holds paired with whether it
+/// holds it as its primary one.
 #[derive(Debug)]
 struct NodeInterface {
     network_interface_id: String,
@@ -219,13 +222,51 @@ struct NodeInterface {
     addresses: BTreeMap<String, bool>,
 }
 
-/// The interface attached to the instance `instance_id`, read through the documented
-/// filter that selects an interface by the instance it is attached to.
+/// The node's OWN interface: the one attached to `instance_id` that holds the node's
+/// address `internal_ip`, selected through the documented filters that pick an
+/// interface by the instance it is attached to and by an address it holds.
+fn own_interface(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    what: &str,
+    instance_id: &str,
+    internal_ip: &str,
+) -> NodeInterface {
+    node_interface(
+        router,
+        runtime,
+        what,
+        instance_id,
+        ("addresses.private-ip-address", internal_ip),
+    )
+}
+
+/// The interface the PLUGIN attached to the node, selected by the description it
+/// names that node's instance with.
+fn plugin_interface(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    what: &str,
+    instance_id: &str,
+) -> NodeInterface {
+    node_interface(
+        router,
+        runtime,
+        what,
+        instance_id,
+        ("description", &format!("aws-K8S-{instance_id}")),
+    )
+}
+
+/// The ONE interface attached to the instance `instance_id` that `narrowed` selects,
+/// read through the documented filter that selects an interface by the instance it is
+/// attached to.
 fn node_interface(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     what: &str,
     instance_id: &str,
+    narrowed: (&str, &str),
 ) -> NodeInterface {
     let described = ec2(
         router,
@@ -234,6 +275,8 @@ fn node_interface(
         &[
             ("Filter.1.Name", "attachment.instance-id"),
             ("Filter.1.Value.1", instance_id),
+            ("Filter.2.Name", narrowed.0),
+            ("Filter.2.Value.1", narrowed.1),
         ],
     );
     assert_eq!(
@@ -428,9 +471,15 @@ fn a_pods_address_is_a_secondary_private_address_of_its_nodes_interface() {
             let instance_id = node_instance_id(&node);
             let internal_ip = node_internal_ip(&node);
 
-            // WHAT THE INTERFACE HELD BEFORE ANY POD: the node's own address, as its
-            // primary one, and nothing else.
-            let before = node_interface(&router, &runtime, "before any pod", &instance_id);
+            // WHAT THE NODE'S OWN INTERFACE HELD BEFORE ANY POD: the node's own
+            // address, as its primary one, and nothing else.
+            let before = own_interface(
+                &router,
+                &runtime,
+                "before any pod",
+                &instance_id,
+                &internal_ip,
+            );
             let block = subnet_block(&router, &runtime, &before.subnet_id);
             assert_eq!(
                 before.addresses,
@@ -508,20 +557,45 @@ fn a_pods_address_is_a_secondary_private_address_of_its_nodes_interface() {
                 );
                 held.push(address.clone());
 
-                // AMAZON EC2 REPORTS IT ON THAT VERY INTERFACE, as a secondary
-                // address, beside the node's own primary one.
-                let after = node_interface(&router, &runtime, case, &instance_id);
-                assert_eq!(
+                // AMAZON EC2 REPORTS IT ON THE INTERFACE THE PLUGIN ATTACHED, as a
+                // secondary address — while the node's own interface still holds its own
+                // address alone.
+                let after = plugin_interface(&router, &runtime, case, &instance_id);
+                assert_ne!(
                     after.network_interface_id, before.network_interface_id,
-                    "case {case:?}: the node must still be on one interface, got {after:?}"
+                    "case {case:?}: the plugin's interface is not the node's own, got \
+                     {after:?}"
                 );
-                let mut expected: BTreeMap<String, bool> =
-                    BTreeMap::from([(internal_ip.clone(), true)]);
-                expected.extend(held.iter().map(|address| (address.clone(), false)));
                 assert_eq!(
-                    after.addresses, expected,
-                    "case {case:?}: expected the interface to hold every pod address as a \
-                     secondary address, got {after:?}"
+                    after.subnet_id, before.subnet_id,
+                    "case {case:?}: the plugin's interface sits in the node's own subnet, \
+                     got {after:?}"
+                );
+                for address in &held {
+                    assert_eq!(
+                        after.addresses.get(address),
+                        Some(&false),
+                        "case {case:?}: expected the plugin's interface to hold the pod \
+                         address {address} as a secondary address, got {after:?}"
+                    );
+                }
+                assert!(
+                    after.addresses.len() > held.len(),
+                    "case {case:?}: the plugin holds a surplus over the addresses its pods \
+                     hold, got {after:?} for {held:?}"
+                );
+                let own = own_interface(
+                    &router,
+                    &runtime,
+                    case,
+                    &instance_id,
+                    &internal_ip,
+                );
+                assert_eq!(
+                    own.addresses,
+                    BTreeMap::from([(internal_ip.clone(), true)]),
+                    "case {case:?}: the node's own interface still holds its own address \
+                     alone, got {own:?}"
                 );
             }
 
@@ -563,21 +637,23 @@ fn a_pods_address_is_a_secondary_private_address_of_its_nodes_interface() {
                 "a pod no node took must report no address at all, got {}",
                 unplaced.body["status"]
             );
-            let unchanged = node_interface(
+            let unchanged = own_interface(
                 &router,
                 &runtime,
                 "after the pod the cluster could place nowhere",
                 &instance_id,
+                &internal_ip,
             );
             assert_eq!(
-                unchanged.addresses.len(),
-                held.len() + 1,
+                unchanged.addresses,
+                BTreeMap::from([(internal_ip.clone(), true)]),
                 "a pod the cluster placed nowhere must take no address of the node's \
-                 interface, got {unchanged:?}"
+                 interfaces, got {unchanged:?}"
             );
 
-            // AN ADDRESS IS GIVEN BACK when the pod that holds it is gone: a workload
-            // whose replica count shrinks takes one of its pods away with it.
+            // AN ADDRESS IS GIVEN BACK TO THE PLUGIN when the pod that holds it is gone:
+            // a workload whose replica count shrinks takes one of its pods away with it,
+            // and the plugin keeps that address in its warm pool for the next pod.
             let workload = json!({
                 "metadata": { "name": "addressed-app" },
                 "spec": {
@@ -638,16 +714,17 @@ fn a_pods_address_is_a_secondary_private_address_of_its_nodes_interface() {
                 addressed_replicas,
                 left
             );
-            let released = node_interface(
+            let released = plugin_interface(
                 &router,
                 &runtime,
                 "after the workload was scaled down",
                 &instance_id,
             );
-            assert!(
-                !released.addresses.contains_key(&gone[0]),
-                "the address of the replica that is gone must be back in its subnet, got \
-                 {released:?} still holding {:?}",
+            assert_eq!(
+                released.addresses.get(&gone[0]),
+                Some(&false),
+                "the address of the replica that is gone stays in the plugin's warm pool, \
+                 got {released:?} without {:?}",
                 gone[0]
             );
             assert_eq!(

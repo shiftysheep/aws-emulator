@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-geomaps-mapsservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.geomaps#GetStyleDescriptorRequest")]
+// The members whose refusal this service words ITSELF, rather than from the
+// grammar the boundary states a broken bound in: a style, a colour scheme and a
+// political view name a published asset family or an ISO country code, and a
+// `PoiDensity` is reported against the style it was asked for — each has its own
+// recorded sentence, which `crate::ops::get_style_descriptor` states. Every
+// other member of this request keeps the boundary's own check.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.geomaps#GetStyleDescriptorRequest",
+    skip_validation = ["Style", "ColorScheme", "PoliticalView", "PoiDensity"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetStyleDescriptorInput {
     pub style: String,

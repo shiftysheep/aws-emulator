@@ -178,9 +178,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
-        // The name this proxy publishes as its `dnsName`: the host of the endpoint this
-        // emulator is served at (`crate::state::announced_dns_name`).
-        let dns_name = crate::state::announced_dns_name(ctx);
 
         // "The updated VPC configuration for a proxy. You must provide at least one of
         // `subnets` or `securityGroups`" (`UpdateProxyVpcConfiguration`) — both members are
@@ -291,9 +288,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         proxy.network_configuration = updated;
-        // Rendered from the STORED record, so this call reports what the next read reports;
-        // the host it publishes is the one this emulator answers at, unchanged by the update
-        // (`crate::state::announced_dns_name`).
-        Ok(proxy.to_network_update_output(now, &dns_name))
+        // Rendered from the STORED record, so this call reports what the next read reports. The
+        // `dnsName` it publishes is the name the create minted for this proxy: an update carries
+        // no addressability and cannot rename the proxy, so none of the parts that name is made
+        // of moved (`crate::state::published_dns_name`).
+        Ok(proxy.to_network_update_output(now))
     }
 }

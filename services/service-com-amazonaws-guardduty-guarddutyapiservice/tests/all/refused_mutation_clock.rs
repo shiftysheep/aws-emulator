@@ -84,12 +84,40 @@ struct Row {
     body: Option<Value>,
 }
 
-/// The HTTP status a refusal in this suite carries: HTTP 400, the client rejection
+/// The HTTP status most refusals in this suite carry: HTTP 400, the client rejection
 /// this service answers an unacceptable request with — for a sub-resource id the
 /// detector does not hold as much as for a `DetectorId` the store does not hold.
 /// The clock rule is the same whichever family is addressed, which is what this suite
 /// asserts.
 const REFUSED_STATUS: u16 = 400;
+
+/// The status an ENTITY-SET family answers an id the detector holds no set for with:
+/// the missing resource GuardDuty reports, `ResourceNotFoundException` at its own
+/// `httpError` 404 (`smithy_query(shape="ResourceNotFoundException")`). The clock rule
+/// does not depend on which of the two a refusal carries.
+const MISSING_RESOURCE_STATUS: u16 = 404;
+
+/// The collections whose absence is reported as a missing resource rather than as
+/// this service's client rejection.
+const MISSING_RESOURCE_COLLECTIONS: [&str; 2] = ["trustedentityset/", "threatentityset/"];
+
+impl Row {
+    /// What this row's refusal answers: [`MISSING_RESOURCE_STATUS`] where the request
+    /// names a sub-resource of a family that reports an absence as a missing resource,
+    /// and [`REFUSED_STATUS`] everywhere else — including a `DetectorId` the store does
+    /// not hold, which is a refusal about the DETECTOR whatever hangs off it.
+    fn refused_status(&self) -> u16 {
+        if !self.absent_detector
+            && MISSING_RESOURCE_COLLECTIONS
+                .iter()
+                .any(|collection| self.suffix.starts_with(collection))
+        {
+            MISSING_RESOURCE_STATUS
+        } else {
+            REFUSED_STATUS
+        }
+    }
+}
 
 
 /// Every detector-scoped mutation that acts on something the request NAMES, refused
@@ -296,9 +324,8 @@ async fn refused_mutations_leave_the_clock_where_the_wall_clock_is() {
         let wall_before = now_millis();
 
         // What this row's refusal answers: a request the service will not perform is
-        // refused under this service's client-rejection status, whichever family the
-        // id it names belongs to.
-        let expected_status = REFUSED_STATUS;
+        // refused under the status the family the id names words an absence with.
+        let expected_status = row.refused_status();
         for attempt in 0..REFUSALS_PER_BURST {
             let (status, refusal) =
                 call(&router, row.method, &refused_path, row.body.clone()).await;

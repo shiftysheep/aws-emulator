@@ -1291,6 +1291,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             ));
         }
 
+        // The copy-source preconditions, judged against the version actually found, through
+        // the one rule every copy in this service judges them by. The refusal carries the
+        // code's own FIXED sentence and names the header that did not hold in its
+        // `<Condition>`, which is where S3 states which condition failed.
+        //
+        // Judged BEFORE the destination's encryption key is resolved below: a precondition is a
+        // statement about the state the request found, decided over the source version this
+        // copy already read and the documents in force, so nothing a key store answers can
+        // change it — and a conditional copy that lost its race has to be told WHICH condition
+        // did not hold, not that a key is missing, or an optimistic-concurrency loop cannot
+        // tell a stale ETag from a broken configuration.
+        if let Some(unmet) = crate::state::unmet_copy_source_precondition(
+            &copy_source_conditions(&input),
+            &source_object,
+            now,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::precondition_failed(unmet));
+        }
+
         // The guard is RELEASED here, the way the replication role above is resolved before the
         // guard is taken at all: a request must never hold this service's state while it reaches
         // another service's store through the shared engine, because two services locked in
@@ -1310,12 +1329,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // destination object records. Asked HERE, with the guard given up, for the same reason
         // the decisions below are: it reads another service's store through the shared engine.
         //
-        // Asked BEFORE the preconditions this copy carries are evaluated, which is the order S3
-        // answers a conditional copy naming a key KMS holds none for in (recorded response): a
-        // key the write could not be encrypted under is a fault of the REQUEST, answered
-        // whatever state the objects it names are in, where a precondition states what the
-        // caller expected that state to be — so a client is told the key does not exist rather
-        // than invited to retry a condition whose repair would change nothing.
+        // Asked AFTER the copy-source preconditions above: those are decided over the state this
+        // copy found, which no key store can change, so a conditional copy whose condition did
+        // not hold is answered about the condition rather than about a key.
         match crate::state::sse_kms::write_key(
             &*self.engine,
             &crate::state::request_region(ctx.parts()),
@@ -1332,18 +1348,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 encryption.kms_key_id = Some(key_arn);
             }
             crate::state::sse_kms::WriteKey::Unasked => {}
-        }
-
-        // The copy-source preconditions, judged against the version actually found, through
-        // the one rule every copy in this service judges them by. The refusal carries the
-        // code's own FIXED sentence and names the header that did not hold in its
-        // `<Condition>`, which is where S3 states which condition failed.
-        if let Some(unmet) = crate::state::unmet_copy_source_precondition(
-            &copy_source_conditions(&input),
-            &source_object,
-            now,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::precondition_failed(unmet));
         }
 
         // A copy READS the source object's bytes, so a source stored under a CUSTOMER-PROVIDED
@@ -1811,20 +1815,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 checksum_type: reported.checksum_type,
             }),
             // "Version ID of the source object that was copied"
-            // (`CopyObjectOutput$CopySourceVersionId`) — ALWAYS named by a served copy, read
-            // off the stored version the copy was taken from through the one addressing every
-            // copy of this service names its source version by
-            // ([`crate::state::Bucket::copied_source_version_id`], which the part copy shares):
-            // the id the source bucket minted for that version, and the literal `null` where it
-            // minted none — a version held by a bucket that carries a versioning status without
-            // minting one, and every object of a bucket whose versioning state has never been
-            // set, which has no version ids at all (recorded behaviour: the 200 of a copy out of
-            // such a bucket carries `x-amz-copy-source-version-id: null`). The DESTINATION
-            // member below is a READ of the version this copy created instead, which names no
-            // version at all for a bucket that has none.
+            // (`CopyObjectOutput$CopySourceVersionId`) — the id the SOURCE bucket addresses the
+            // version this copy read by, read through the one addressing every answer of this
+            // service names a stored version by ([`crate::state::Bucket::reported_version_id`]):
+            // the unique id a versioning-enabled bucket minted for it, the literal `null` for a
+            // version held by a bucket that carries a versioning status without minting one
+            // (recorded behaviour: a copy out of a suspended bucket answers
+            // `x-amz-copy-source-version-id: null`), and NO member at all for an object of a
+            // bucket whose versioning state has never been set, which has no version ids for
+            // this optional member to name (recorded behaviour: the 200 of a copy between such
+            // buckets carries neither copy-source nor destination version id). The DESTINATION
+            // member below is the same reading of the version this copy created.
             copy_source_version_id: store
                 .bucket(&source.bucket)
-                .map(|bucket| bucket.copied_source_version_id(source_object.version_id.as_deref())),
+                .and_then(|bucket| bucket.reported_version_id(source_object.version_id.as_deref())),
             // "Version ID of the newly created copy": the id the DESTINATION bucket addresses
             // the version this copy created by, which is the unique id a versioning-enabled
             // bucket mints for it and the literal `null` version id in a bucket that carries a

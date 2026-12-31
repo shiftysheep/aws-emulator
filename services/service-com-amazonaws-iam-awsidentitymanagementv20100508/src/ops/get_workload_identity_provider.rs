@@ -226,8 +226,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reading of it this crate holds
             // (`crate::state::WorkloadIdentityProviderRecord::reported_outbound_signers`), so
             // a read and the create answer the same signers and the same publishing
-            // endpoints — and no member at all for a provider that holds none.
-            outbound_signers: provider.reported_outbound_signers(ctx.endpoint().as_str()),
+            // endpoints, each rooted at the address THIS request reached the emulator at — and
+            // no member at all for a provider that holds none.
+            outbound_signers: provider.reported_outbound_signers(ctx),
             // The provider's TAG SET is reported whether or not it holds any: tags are a
             // collection every provider has, so a provider carrying none is answered the empty
             // list rather than no element, which is what lets a reader tell "no tags" from a

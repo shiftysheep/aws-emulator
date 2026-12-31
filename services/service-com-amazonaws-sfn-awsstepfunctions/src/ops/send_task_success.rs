@@ -201,6 +201,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // The token is read BEFORE anything else of the request, exactly as every ARN
+        // here is: a value that is not a token this service mints is a defect in the
+        // REQUEST, which `InvalidToken` reports, and not a task that has been closed.
+        // It is read ahead of the reply's own payload because the token is what the
+        // request ADDRESSES — a reply no task of this service can be found for is
+        // answered for the token it names whatever document it carried, so a worker
+        // whose token has expired or was forged is told that rather than being sent to
+        // fix a payload no task would take either way.
+        if crate::state::read_task_token(&input.task_token).is_none() {
+            return Err(SendTaskSuccessErrorModeled::InvalidToken(InvalidToken {
+                message: Some(crate::state::invalid_token_message()),
+            })
+            .into());
+        }
+
         // "The JSON output of the task": a document that is not JSON is refused with
         // the modelled `InvalidOutput` BEFORE anything is read or written, so a
         // refused reply changes nothing — the task stays outstanding and the token
@@ -211,16 +226,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
-
-        // The token is read BEFORE the store is consulted, exactly as every ARN here
-        // is: a value that is not a token this service mints is a defect in the
-        // REQUEST, which `InvalidToken` reports, and not a task that has been closed.
-        if crate::state::read_task_token(&input.task_token).is_none() {
-            return Err(SendTaskSuccessErrorModeled::InvalidToken(InvalidToken {
-                message: Some(crate::state::invalid_token_message()),
-            })
-            .into());
-        }
 
         let now = crate::state::now();
 

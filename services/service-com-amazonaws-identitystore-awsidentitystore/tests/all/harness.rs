@@ -336,3 +336,17 @@ pub fn error_message(body: &Value) -> String {
         .unwrap_or_default()
         .to_string()
 }
+
+/// The ARN of the VPC `vpc_id` names, in this emulator's account: the form an entry of
+/// `NetworkConfiguration$ApiRestrictSourceVpcs` takes, the member holding "a list of
+/// virtual private cloud (VPC) ARNs"
+/// (`smithy_query(query="doc",shape="NetworkConfiguration",member="ApiRestrictSourceVpcs")`).
+///
+/// Here rather than in one suite, because both the configuration suite and the
+/// caller-named-store suite configure a store with one.
+pub fn vpc_arn(vpc_id: &str) -> String {
+    format!(
+        "arn:aws:ec2:us-east-1:{}:vpc/{vpc_id}",
+        engine::emulator_account_id()
+    )
+}

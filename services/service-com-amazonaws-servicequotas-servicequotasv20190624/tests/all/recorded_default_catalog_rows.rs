@@ -492,6 +492,51 @@ const ROWS: &[Row] = &[
         },
         context: None,
     },
+    // The two further CATEGORY RATES this catalog can cite: the pool-resource read served
+    // for the WHOLE ACCOUNT, shared by every operation of its category, and the user-token
+    // category served for one user pool, which an account may provision a rate limit within —
+    // the other sentence of the same class.
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
+        quota_code: "L-A01C9633",
+        quota_name: "Rate of UserPoolResourceRead requests per account",
+        value: 20.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum combined call rate (requests per second) for all API operations \
+                      in the UserPoolResourceRead category. All operations within a category \
+                      share the same quota. For the list of included operations, see \
+                      https://docs.aws.amazon.com/cognito/latest/developerguide/\
+                      limits.html#category_operations.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "Cognito User Pool",
+            resource: "UserPoolResourceRead",
+        },
+        context: None,
+    },
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
+        quota_code: "L-F21F8BB4",
+        quota_name: "Rate of UserToken requests",
+        value: 120.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum combined call rate (requests per second) you can request for \
+                      all API operations in the UserToken category. Provision your rate limit \
+                      within this quota from the Amazon Cognito console or APIs. For the list of \
+                      included operations, see \
+                      https://docs.aws.amazon.com/cognito/latest/developerguide/\
+                      limits.html#category_operations.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "Cognito User Pool",
+            resource: "UserToken",
+        },
+        context: None,
+    },
     // The service's RESOURCE COUNTS: a count of the account's user pools, a count of
     // one pool's resource servers and a count of its user import jobs, none of them a rate,
     // so none carries the category window or the category call count. Each carries the
@@ -529,7 +574,7 @@ const ROWS: &[Row] = &[
         service_name: "Amazon Cognito User Pools",
         quota_code: "L-7CDAF993",
         quota_name: "Resource servers per user pool",
-        value: 25.0,
+        value: 100.0,
         unit: "None",
         adjustable: true,
         description: "The maximum number of resource servers per user pool. A resource server is \
@@ -827,6 +872,51 @@ const ROWS: &[Row] = &[
         adjustable: false,
         description: "The maximum number of TagResource requests allowed per account per second, \
                       in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    // Two further ACTIVE-JOB counts of the same service, and the job-start throttle of its
+    // sentiment family: each carries its class's sentence around its own operation.
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-471B41D6",
+        quota_name: "StartEventsDetectionJob max active jobs",
+        value: 10.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of active jobs for API StartEventsDetectionJob allowed \
+                      per account, in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-7AC96081",
+        quota_name: "StartDominantLanguageDetectionJob max active jobs",
+        value: 10.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of active jobs for API \
+                      StartDominantLanguageDetectionJob allowed per account, in the current \
+                      Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-7B91C94D",
+        quota_name: "StartSentimentDetectionJob throttle limit in transactions per second",
+        value: 1.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of StartSentimentDetectionJob requests allowed per \
+                      account per second, in the current Region",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1298,8 +1388,9 @@ const ROWS: &[Row] = &[
     },
     // The Direct Connect GATEWAY plane of the ACCOUNT: a count of the account's own
     // gateways, so it carries no resource scope, metered with the service's resource count
-    // over the window those counts are published over. CLASS-DERIVED: its sentence is the
-    // counted voice this service's per-account rows are published in rather than a cited one.
+    // over the window those counts are published over, under the series the gateways are
+    // counted as and with the sentence the recording states under the code, which names the
+    // service in full.
     Row {
         service_code: "directconnect",
         service_name: "AWS Direct Connect",
@@ -1308,11 +1399,11 @@ const ROWS: &[Row] = &[
         value: 200.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of Direct Connect gateways per account.",
+        description: "The maximum number of AWS Direct Connect gateways per account.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "Direct Connect",
-            resource: "DirectConnectGatewaysPerAccount",
+            resource: "DirectConnectGateway",
         },
         context: None,
     },

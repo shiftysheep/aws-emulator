@@ -5,16 +5,19 @@
 //!
 //! A `DataProtection` names the request component it protects with a `FieldToProtect`: its
 //! `FieldType` is the component's kind, and its `FieldKeys` name the individual headers,
-//! cookies or query arguments inside that component. Three of the field types address ONE
-//! key of a component rather than the whole of it, and for those the keys are what says
-//! which: "Required for `SINGLE_HEADER`, `SINGLE_COOKIE`, and `SINGLE_QUERY_ARGUMENT`:
-//! provide a non-empty array naming the specific headers, cookies, or query arguments to
-//! protect. There is no option to protect all keys of these field types, so enumerate each
-//! key you intend to protect"
-//! (`smithy_query(query="doc",shape="FieldToProtect",member="FieldKeys")`). A protection of
-//! one of those types that names no key therefore protects nothing at all, and is refused
-//! rather than stored ([`data_protection_refusal`]) — the member's `@length` floor is 0, so
-//! the request boundary accepts the empty list and this cross-member rule is what judges it.
+//! cookies or query arguments inside that component. The two members are read TOGETHER,
+//! because whether a component HAS keys to name is a property of that component: "Required
+//! for `SINGLE_HEADER`, `SINGLE_COOKIE`, and `SINGLE_QUERY_ARGUMENT`: provide a non-empty
+//! array naming the specific headers, cookies, or query arguments to protect. There is no
+//! option to protect all keys of these field types, so enumerate each key you intend to
+//! protect. Must be omitted for `QUERY_STRING` and `BODY`: the entire component is
+//! protected and these field types take no keys. Supplying `FieldKeys` for them is
+//! rejected."
+//! (`smithy_query(query="doc",shape="FieldToProtect",member="FieldKeys")`). So a protection
+//! of a single-key type that names no key protects nothing at all, and one of a
+//! whole-component type that names a key asks for a protection WAF has no concept of;
+//! neither is stored ([`data_protection_refusal`]) — the member's `@length` floor is 0, so
+//! the request boundary accepts both and this cross-member rule is what judges them.
 
 use super::*;
 use crate::ops::types::DataProtectionConfig;
@@ -25,6 +28,15 @@ use crate::ops::types::DataProtectionConfig;
 /// two — `QUERY_STRING` and `BODY` — are the whole component and take no keys).
 pub const SINGLE_KEY_FIELD_TYPES: &[&str] =
     &["SINGLE_HEADER", "SINGLE_COOKIE", "SINGLE_QUERY_ARGUMENT"];
+
+/// The `FieldToProtectType` values that address a WHOLE request component, which take no
+/// key at all: "must be omitted for `QUERY_STRING` and `BODY`: the entire component is
+/// protected and these field types take no keys. Supplying `FieldKeys` for them is
+/// rejected" (`FieldToProtect$FieldKeys`).
+///
+/// The two lists together are every value the enum declares, so a type is in exactly one of
+/// them.
+pub const WHOLE_COMPONENT_FIELD_TYPES: &[&str] = &["QUERY_STRING", "BODY"];
 
 /// The `Parameter` WAF quotes a refused `FieldToProtect` as: the structure rendered with
 /// its own member names and the values the request carried, `FieldToProtect(fieldType=…,
@@ -37,19 +49,41 @@ fn rendered_field_to_protect(field_type: &str, field_keys: &[String]) -> String 
     )
 }
 
+/// Whether the keys `field_keys` name are the ones a field of `field_type` takes.
+///
+/// One reading of the pair for every value of the type: a type addressing one entry of a
+/// component is protected key by key, so it has to name at least one
+/// ([`SINGLE_KEY_FIELD_TYPES`]), and a type addressing a whole component protects all of
+/// it, so it names none ([`WHOLE_COMPONENT_FIELD_TYPES`]). The member carries no
+/// `@length(min 1)`, so a list that is present and EMPTY names no key, which is the same
+/// thing as its absence for both readings. A value the enum does not declare at all is
+/// refused at the request boundary, so nothing is said about its keys here.
+fn keys_suit_the_field_type(field_type: &str, field_keys: &[String]) -> bool {
+    if SINGLE_KEY_FIELD_TYPES.contains(&field_type) {
+        return !field_keys.is_empty();
+    }
+    if WHOLE_COMPONENT_FIELD_TYPES.contains(&field_type) {
+        return field_keys.is_empty();
+    }
+    true
+}
+
 /// The refusal the data protections of a save earn, or `None` when every one of them names
 /// a component WAF can protect.
 ///
 /// One judgement for every operation that SAVES a `DataProtectionConfig` — the create and
 /// the update of a web ACL — made before anything is written, so a refused save stores
-/// nothing and rotates no lock token: a protection whose `FieldType` addresses a single key
-/// ([`SINGLE_KEY_FIELD_TYPES`]) while its `FieldKeys` name none protects nothing, which is
-/// the bad parameter `WAFInvalidParameterException` reports, with the whole
-/// `FieldToProtect` as the `Parameter` and no `Field` — `ParameterExceptionField` declares
-/// no value naming a field to protect
-/// (`smithy_query(query="shape",shape="ParameterExceptionField")`), so the member is left
-/// out and the message renders it as `field: null`
+/// nothing and rotates no lock token: a protection whose keys are not the ones its own
+/// `FieldType` takes ([`keys_suit_the_field_type`]) is the bad parameter
+/// `WAFInvalidParameterException` reports, with the whole `FieldToProtect` as the
+/// `Parameter` and no `Field` — `ParameterExceptionField` declares no value naming a field
+/// to protect (`smithy_query(query="shape",shape="ParameterExceptionField")`), so the
+/// member is left out and the message renders it as `field: null`
 /// ([`invalid_parameter_exception_without_field`]).
+///
+/// The first offending protection in the order the request wrote them, so the refusal names
+/// the entry a caller corrects first. The echo is quoted under the one ceiling this service
+/// quotes a caller-supplied value under, so no message is sized by the request.
 pub fn data_protection_refusal(
     config: Option<&DataProtectionConfig>,
 ) -> Option<WAFInvalidParameterException> {
@@ -57,11 +91,13 @@ pub fn data_protection_refusal(
     protections.iter().find_map(|protection| {
         let field_type = protection.field.field_type.as_str();
         let field_keys = protection.field.field_keys.clone().unwrap_or_default();
-        (SINGLE_KEY_FIELD_TYPES.contains(&field_type) && field_keys.is_empty()).then(|| {
-            invalid_parameter_exception_without_field(
-                &rendered_field_to_protect(field_type, &field_keys),
-                PARAMETER_NOT_VALID_REASON,
-            )
+        (!keys_suit_the_field_type(field_type, &field_keys)).then(|| {
+            let echoed = ::service_common::validation::quoted_echo(&rendered_field_to_protect(
+                field_type,
+                &field_keys,
+            ))
+            .into_owned();
+            invalid_parameter_exception_without_field(&echoed, PARAMETER_NOT_VALID_REASON)
         })
     })
 }
@@ -97,13 +133,13 @@ mod tests {
 
     /// RULE: a protection of a field type that addresses one key is refused when it names
     /// no key, and accepted when it names any; a field type that protects the whole
-    /// component is accepted either way.
+    /// component is refused when it names a key, and accepted when it names none.
     ///
     /// The rows differ along what the rule generalises over: which of the three single-key
-    /// field types is named, whether the keys are absent, empty or present, how many keys
-    /// are named, and the two whole-component field types the rule does not reach.
+    /// field types is named, which of the two whole-component ones, whether the keys are
+    /// absent, empty or present, and how many keys are named.
     #[test]
-    fn a_single_key_protection_naming_no_key_is_refused() {
+    fn the_keys_a_protection_names_are_the_ones_its_field_type_takes() {
         let rows: Vec<Row> = vec![
             Row {
                 case: "a header protection naming no keys at all",
@@ -154,6 +190,20 @@ mod tests {
                 field_type: "BODY",
                 field_keys: Some(vec![]),
                 refused_as: None,
+            },
+            Row {
+                case: "the whole body, with a key",
+                field_type: "BODY",
+                field_keys: Some(vec!["password".to_string()]),
+                refused_as: Some("FieldToProtect(fieldType=BODY, fieldKeys=[password])"),
+            },
+            Row {
+                case: "the whole query string, with two keys",
+                field_type: "QUERY_STRING",
+                field_keys: Some(vec!["token".to_string(), "session".to_string()]),
+                refused_as: Some(
+                    "FieldToProtect(fieldType=QUERY_STRING, fieldKeys=[token, session])",
+                ),
             },
         ];
 

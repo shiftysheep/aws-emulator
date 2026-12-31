@@ -253,7 +253,8 @@ async fn an_update_replaces_the_stored_pair_and_stamps_a_last_updated_instant() 
 }
 
 /// RULE: an update keyed by an ARN this service does not hold changes nothing and is
-/// refused with the modelled client error carrying the `NotFound` code.
+/// refused — with the `NotFound` absence, or, where the ARN is spelled in an app instance's
+/// IDENTITY space, with the one permanent refusal that says nothing about what is there.
 #[tokio::test]
 async fn updating_an_arn_the_service_does_not_hold_is_refused() {
     let emulator = Emulator::new();
@@ -261,28 +262,41 @@ async fn updating_an_arn_the_service_does_not_hold_is_refused() {
     let user = emulator.user(&instance, "present", "tok-upd-absent-user").await;
 
     // Rows: each kind addressed with an ARN of the right shape that names nothing, and
-    // with the OTHER kind's live ARN — neither is a resource of the addressed space.
-    let rows: Vec<(&str, Kind, String)> = vec![
-        ("an app instance that never existed", Kind::AppInstance, format!("{instance}x")),
-        ("a user that never existed", Kind::AppInstanceUser, format!("{user}x")),
-        ("a user ARN in the app-instance space", Kind::AppInstance, user.clone()),
+    // with the OTHER kind's live ARN — neither is a resource of the addressed space. Each
+    // carries the `(status, Code)` its addressed resource earns.
+    let rows: Vec<(&str, Kind, String, (u16, &str))> = vec![
+        (
+            "an app instance that never existed",
+            Kind::AppInstance,
+            format!("{instance}x"),
+            (400, "NotFound"),
+        ),
+        (
+            "a user that never existed",
+            Kind::AppInstanceUser,
+            format!("{user}x"),
+            (403, "Forbidden"),
+        ),
+        (
+            "a user ARN in the app-instance space",
+            Kind::AppInstance,
+            user.clone(),
+            (400, "NotFound"),
+        ),
         (
             "an app instance ARN in the user space",
             Kind::AppInstanceUser,
             instance.clone(),
+            (400, "NotFound"),
         ),
     ];
 
-    for (label, kind, arn) in rows {
+    for (label, kind, arn, expected) in rows {
         let (status, body) = update(&emulator, kind, &arn, "rename", "md").await;
         assert_eq!(
-            status, 400,
-            "case {label:?}: expected 400 for {arn:?}, got {status} {body:?}"
-        );
-        assert_eq!(
-            body["Code"].as_str(),
-            Some("NotFound"),
-            "case {label:?}: expected the NotFound code, got {body:?}"
+            (status, body["Code"].as_str()),
+            (expected.0, Some(expected.1)),
+            "case {label:?}: expected {expected:?} for {arn:?}, got {status} {body:?}"
         );
     }
 

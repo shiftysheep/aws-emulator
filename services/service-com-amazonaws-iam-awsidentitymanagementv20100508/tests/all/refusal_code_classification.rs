@@ -173,7 +173,10 @@ async fn an_arn_of_another_resource_type_is_a_validation_failure() {
         }
 
         // The SAME call, handed an ARN that does name a SAML provider, reaches the lookup:
-        // a provider the account does not hold is reported absent, not invalid.
+        // a provider the account does not hold is reported absent, not invalid. The DELETE
+        // words that absence as the provider itself not being found — the wording recorded
+        // for it — where the reads and the tag writes word it as the metadata manifest not
+        // being found for the ARN.
         let case = format!("{action} with an unheld provider");
         let mut params = vec![param("SAMLProviderArn", &absent)];
         params.extend(extra.iter().cloned());
@@ -188,9 +191,14 @@ async fn an_arn_of_another_resource_type_is_a_validation_failure() {
             "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
             error_code(&body)
         );
+        let expected_absence = if action == "DeleteSAMLProvider" {
+            format!("Provider with ARN {absent} could not be found")
+        } else {
+            format!("Manifest not found for arn {absent}")
+        };
         assert_eq!(
             element(&body, "Message"),
-            format!("Manifest not found for arn {absent}"),
+            expected_absence,
             "case {case:?}: the absence must name the ARN the request asked for, got {body}"
         );
     }

@@ -11,7 +11,7 @@
 //! was.
 //!
 //! The name a request addresses the group to change by is read as a parameter-group
-//! IDENTIFIER (`crate::state::is_parameter_group_identifier`), before the rest of the
+//! IDENTIFIER (`crate::state::is_identifier`), before the rest of the
 //! request and before the store is consulted for it, so a name that is not one is refused
 //! with 400 `InvalidParameterValueException` carrying the identifier rule itself — which
 //! is why a group this service PROVIDES, named `default.<family>`, cannot be changed.
@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it is refused on the rule it breaks. It is why a group this SERVICE provides
         // cannot be changed — it is named `default.` followed by its family, and a dot is
         // not an identifier character.
-        if !crate::state::is_parameter_group_identifier(&input.parameter_group_name) {
+        if !crate::state::is_identifier(&input.parameter_group_name) {
             return Err(
                 UpdateParameterGroupErrorModeled::InvalidParameterValueException(
                     crate::state::parameter_group_name_not_an_identifier(),

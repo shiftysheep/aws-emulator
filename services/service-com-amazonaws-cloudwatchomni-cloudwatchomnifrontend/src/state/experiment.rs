@@ -280,6 +280,65 @@ pub fn experiment_config_rejection(config: &ExperimentConfig) -> Option<String> 
     .then(|| RESULTS_LOG_GROUP_INVALID.to_string())
 }
 
+/// Why `target` may not be persisted, or `None` when it may.
+///
+/// The rule the model states on the one member of a target definition that carries an
+/// ADDRESS: `HttpsEndpointDefinition$baseUrl` is "The base URL of the service. Must use
+/// https:// and cannot include userinfo, a query, or a fragment." A base URL the service
+/// cannot reach the target at — one spelling another scheme, one carrying no host, one
+/// carrying credentials, a query or a fragment — is a parameter specified incorrectly, so
+/// nothing is created for it. The other two kinds of definition carry no address at all
+/// (`AgentCoreRuntimeDefinition$runtimeArn` names a resource rather than a URL, and the
+/// custom target is a `Unit`), so there is nothing of this kind to decide about them.
+///
+/// A pure reading of the target, so every operation that carries one reads it the same way.
+pub fn target_definition_rejection(target: &ExperimentTarget) -> Option<String> {
+    match &target.definition {
+        TargetDefinition::httpsEndpoint(endpoint) => {
+            (!is_bare_https_base_url(&endpoint.base_url))
+                .then(|| TARGET_DEFINITION_INVALID.to_string())
+        }
+        TargetDefinition::agentCoreRuntime(_) | TargetDefinition::Custom(_) => None,
+    }
+}
+
+/// The whole text a refusal of a target whose HTTPS base URL is not one the service can reach
+/// the target at carries.
+///
+/// Recorded behavior, verbatim: wholly FIXED text — the `TARGET_DEFINITION_INVALID` error
+/// code, the member path that was wrong, and the form that member has to take. Nothing of the
+/// request appears in it, so every such refusal reads the same way, like the sibling refusal
+/// of a results log group outside this service's namespace ([`RESULTS_LOG_GROUP_INVALID`]).
+pub const TARGET_DEFINITION_INVALID: &str = "TARGET_DEFINITION_INVALID: \
+     target.definition.httpsEndpoint.baseUrl must be an https:// URL with a host and no \
+     userinfo, query or fragment";
+
+/// Whether `base_url` is a bare `https://` URL: the scheme the model names, a host to reach,
+/// and none of the three parts the model excludes.
+///
+/// PARSED rather than split as text, by the same URL reader the rest of this service reads a
+/// caller-supplied URL with ([`super::deep_link`]), so the scheme, the userinfo, the query and
+/// the fragment are read the way the URL Standard reads them rather than by looking for a
+/// character.
+fn is_bare_https_base_url(base_url: &str) -> bool {
+    let Ok(parsed) = ::url::Url::parse(base_url) else {
+        return false;
+    };
+    parsed.scheme() == HTTPS_SCHEME
+        // A URL with no authority, or one whose authority names an empty host, has no host to
+        // reach the target at.
+        && parsed.host_str().is_some_and(|host| !host.is_empty())
+        // "cannot include userinfo": neither half of it.
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        // ... "a query, or a fragment".
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+}
+
+/// The one scheme `HttpsEndpointDefinition$baseUrl` may use: "Must use https://".
+const HTTPS_SCHEME: &str = "https";
+
 /// Whether two dataset configurations are the SAME configuration.
 ///
 /// `ExperimentConfig` carries no equality of its own, and a write that carries the
@@ -612,6 +671,79 @@ mod tests {
                 rejection.is_none(),
                 admitted,
                 "case {log_group:?}: expected admitted {admitted}, got {rejection:?}"
+            );
+        }
+    }
+
+    /// A target is admitted exactly when the base URL of an HTTPS definition is a bare
+    /// `https://` URL. Rows span what that form leaves free — the host, a port, the depth of
+    /// the path — and each way a URL can fall outside it: another scheme, either half of the
+    /// userinfo, a query, a fragment, no host, and text that is no URL at all. The other two
+    /// kinds of definition carry no base URL, so nothing about this rule touches them.
+    #[test]
+    fn a_target_is_admitted_exactly_on_a_bare_https_base_url() {
+        for (base_url, admitted) in [
+            ("https://example.com/orders", true),
+            ("https://example.com", true),
+            ("https://example.com/", true),
+            ("https://orders.example.internal:8443/v1/orders", true),
+            ("https://example.com/orders/v2/items", true),
+            ("http://example.com/orders", false),
+            ("ftp://example.com/orders", false),
+            ("https://example.com/orders?stage=beta", false),
+            ("https://example.com/orders?", false),
+            ("https://reviewer@example.com/orders", false),
+            ("https://reviewer:secret@example.com/orders", false),
+            ("https://example.com/orders#latest", false),
+            ("https://example.com/orders#", false),
+            ("https://", false),
+            ("example.com/orders", false),
+            ("orders", false),
+            ("", false),
+        ] {
+            let target = ExperimentTarget {
+                name: None,
+                service_name: "checkout".to_string(),
+                environment: "beta".to_string(),
+                definition: TargetDefinition::httpsEndpoint(
+                    crate::ops::types::HttpsEndpointDefinition {
+                        base_url: base_url.to_string(),
+                    },
+                ),
+            };
+            let rejection = target_definition_rejection(&target);
+            assert_eq!(
+                rejection.is_none(),
+                admitted,
+                "case {base_url:?}: expected admitted {admitted}, got {rejection:?}"
+            );
+        }
+
+        for (case, definition) in [
+            (
+                "an AgentCore runtime",
+                TargetDefinition::agentCoreRuntime(
+                    crate::ops::types::AgentCoreRuntimeDefinition {
+                        runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:000000000000:runtime/c"
+                            .to_string(),
+                    },
+                ),
+            ),
+            (
+                "a target the caller drives itself",
+                TargetDefinition::Custom(crate::ops::types::TargetUnitValue {}),
+            ),
+        ] {
+            let target = ExperimentTarget {
+                name: None,
+                service_name: "checkout".to_string(),
+                environment: "beta".to_string(),
+                definition,
+            };
+            let rejection = target_definition_rejection(&target);
+            assert!(
+                rejection.is_none(),
+                "case {case:?}: a definition carrying no base URL is admitted, got {rejection:?}"
             );
         }
     }

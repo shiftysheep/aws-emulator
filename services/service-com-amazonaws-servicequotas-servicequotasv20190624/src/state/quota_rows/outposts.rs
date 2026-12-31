@@ -13,24 +13,29 @@ use super::*;
 /// per Region rather than account-wide and that both are adjustable.
 ///
 /// Both rows are published under the `L-` code AWS mints for them, in the order the recorded
-/// listing publishes them, each with the sentence published under its own code as the evidence
-/// behind this catalog states it: that evidence states the OPENING of each of the two sentences
-/// — the plane the row counts and where it is counted — and nothing past it, so each row
-/// publishes that opening rather than nothing at all (a row that publishes no sentence makes a
-/// quota AWS describes look undescribed) and is replaced the moment the whole sentence published
-/// under its code can be sourced.
+/// listing publishes them, each with the WHOLE sentence published under its own code: the
+/// plane the row counts and where it is counted, followed by the sentences this service closes
+/// each with — what an Outpost site is, and which of an account's Outpost resources the second
+/// plane limits. Both are fixed text of the published sentence rather than anything derived
+/// from a request or from state, so each row carries it in full; a row that published only its
+/// opening would publish prose that is not the service's.
 pub(in crate::state) fn outposts_quotas() -> Vec<QuotaRow> {
     vec![
         // The SITE plane of the account: the sites an account may register for its Outposts,
-        // counted in this account in the current region.
+        // counted in this account in the current region, with the sentence that names what
+        // such a site is.
         quota("Outpost sites", 100.0).code("L-3D389D34").describe(
             "The maximum number of Outpost sites that you can create in this account in the \
-             current region.",
+             current region. An Outpost site is the customer-managed physical building where \
+             you power and attach your Outpost equipment to the network.",
         ),
         // The Outpost plane of ONE site, counted on the site rather than on the account, which
-        // is what that row's own sentence words.
-        quota("Outposts per site", 10.0)
-            .code("L-0B277C74")
-            .describe("The maximum number of Outposts that you can create per site."),
+        // is what that row's own sentence words — and which names the VIRTUAL resources of the
+        // account this plane limits.
+        quota("Outposts per site", 10.0).code("L-0B277C74").describe(
+            "The maximum number of Outposts that you can create per site. AWS Outposts \
+             includes hardware and virtual resources known as Outposts. This quota limits \
+             your Outpost virtual resources.",
+        ),
     ]
 }

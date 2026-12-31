@@ -23,7 +23,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // `tests/all/wire.rs`: the router under test, one request, and the answer reduced
 // to what a client branches on.
 use crate::wire::{
-    call, emulator, emulator_with_engine, encode_label, error_code, hold_insights_refresh, Answer,
+    call, emulator, emulator_with_engine, encode_label, error_code, hold_cluster_creating,
+    hold_insights_refresh, Answer,
 };
 
 const REGION: &str = "us-west-2";
@@ -368,7 +369,7 @@ async fn a_refresh_only_starts_on_an_active_cluster() {
     ];
 
     for (index, (case, connected, expected_code)) in cases.iter().enumerate() {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let name = format!("inactive-{index}");
         let created = if *connected {
             let body = serde_json::json!({
@@ -384,7 +385,11 @@ async fn a_refresh_only_starts_on_an_active_cluster() {
             )
             .await
         } else {
-            create_cluster(&router, &name).await
+            let created = create_cluster(&router, &name).await;
+            // Held where the create left it, so the state refusal of that span is read
+            // rather than raced ([`hold_cluster_creating`]).
+            hold_cluster_creating(&engine, REGION, &name);
+            created
         };
         assert_eq!(
             created.status, 200,

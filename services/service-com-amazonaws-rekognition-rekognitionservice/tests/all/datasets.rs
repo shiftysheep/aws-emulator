@@ -68,7 +68,11 @@ const POLL: Duration = Duration::from_millis(25);
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// Create one project and answer the `ProjectArn` this service minted for it.
-async fn project(router: &MultiServiceRouter, region: &str, project_name: &str) -> String {
+pub(crate) async fn project(
+    router: &MultiServiceRouter,
+    region: &str,
+    project_name: &str,
+) -> String {
     let reply = call_in(
         router,
         region,
@@ -109,7 +113,7 @@ fn assert_dataset_arn_form(case: &str, arn: &str, region: &str, project_name: &s
 }
 
 /// The `DatasetDescription` one `DescribeDataset` reports, asserting the read was served.
-async fn described(
+pub(crate) async fn described(
     router: &MultiServiceRouter,
     region: &str,
     case: &str,
@@ -182,7 +186,7 @@ async fn until_gone(
 }
 
 /// The text one reported member carries, or the empty string where the report carries none.
-fn text_of(reported: &Value, member: &str) -> String {
+pub(crate) fn text_of(reported: &Value, member: &str) -> String {
     reported
         .get(member)
         .and_then(Value::as_str)
@@ -191,7 +195,7 @@ fn text_of(reported: &Value, member: &str) -> String {
 }
 
 /// The number one reported member carries, or `None` where the report carries none.
-fn number_of(reported: &Value, member: &str) -> Option<i64> {
+pub(crate) fn number_of(reported: &Value, member: &str) -> Option<i64> {
     reported.get(member).and_then(Value::as_i64)
 }
 

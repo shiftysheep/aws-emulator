@@ -328,7 +328,8 @@ async fn a_column_type_resolves_against_the_user_defined_types_of_its_own_keyspa
 }
 
 /// RULE 2: `autoScalingSpecification` is accepted on a provisioned table, stored, and
-/// reported back by `GetTableAutoScalingSettings`.
+/// reported back by `GetTableAutoScalingSettings` — with BOTH capacities reported, the one
+/// a request configured as it configured it and the other as auto scaling turned off for it.
 ///
 /// The rows differ along which capacity is configured, whether auto scaling is turned on,
 /// the unit bounds, and the target value — including each bound of the published
@@ -388,7 +389,7 @@ async fn auto_scaling_settings_are_stored_by_create_table_and_reported_back() {
                     "/readCapacityAutoScaling/scalingPolicy/targetTrackingScalingPolicyConfiguration/targetValue",
                     json!(20.0),
                 ),
-                ("/writeCapacityAutoScaling", Value::Null),
+                ("/writeCapacityAutoScaling/autoScalingDisabled", json!(true)),
             ],
         },
         Case {
@@ -401,7 +402,7 @@ async fn auto_scaling_settings_are_stored_by_create_table_and_reported_back() {
                     "/writeCapacityAutoScaling/scalingPolicy/targetTrackingScalingPolicyConfiguration/targetValue",
                     json!(90.0),
                 ),
-                ("/readCapacityAutoScaling", Value::Null),
+                ("/readCapacityAutoScaling/autoScalingDisabled", json!(true)),
             ],
         },
         Case {

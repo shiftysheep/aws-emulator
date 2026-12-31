@@ -13,7 +13,9 @@
 //!
 //! * a document that is no policy document AT ALL — text that is not JSON, a policy that is
 //!   not an object, a policy-language version that does not exist, something that is not a
-//!   statement where a statement belongs, a statement naming no principal at all — failed the
+//!   statement where a statement belongs, a statement naming no principal at all, a statement
+//!   naming a principal by a PATTERN rather than by an identity
+//!   ([`names_a_patterned_policy_principal`]) — failed the
 //!   language's SYNTAX ([`super::MALFORMED_POLICY_MESSAGE`]);
 //! * a document that IS a policy, whose statements leave out another element they are made of,
 //!   is refused for the ELEMENT ([`MISSING_POLICY_ELEMENT_MESSAGE`]);
@@ -242,6 +244,57 @@ fn names_an_unsupported_principal(principal: &Value) -> bool {
     }
 }
 
+/// Whether a statement of `policy` names a principal by a PATTERN rather than by an
+/// identity.
+///
+/// The wildcard stands for every principal, and it does so only as the WHOLE identifier:
+/// "you cannot use a wildcard to match part of a principal name or ARN" (the IAM User
+/// Guide's `Principal` element). An identifier that merely CARRIES a wildcard character —
+/// an account field written as `*`, a role path ending in one — therefore names neither
+/// every principal nor one, so the policy language reads no principal in it at all: the
+/// DOCUMENT failed to be a policy document, and the refusal is the sentence for that
+/// ([`super::MALFORMED_POLICY_MESSAGE`]) — the same sentence text that is not JSON
+/// carries, on the attaching channel and the validating one alike.
+///
+/// Asked BEFORE the two readings of WHICH identity a principal names
+/// ([`super::names_an_unusable_policy_principal`] and
+/// [`names_an_unsupported_attached_principal`]): those judge an identifier that names an
+/// identity, and one of theirs that names no identity this service can grant to or deny is
+/// the unsupported principal.
+#[must_use]
+pub fn names_a_patterned_policy_principal(policy: &Value) -> bool {
+    ::service_common::iam_policy::statements(policy)
+        .into_iter()
+        .flat_map(|statement| {
+            ::service_common::iam_policy_principals::PRINCIPAL_STATEMENT_ELEMENTS
+                .into_iter()
+                .filter_map(|element| statement.get(element))
+                .collect::<Vec<&Value>>()
+        })
+        .any(names_a_patterned_principal)
+}
+
+/// [`names_a_patterned_policy_principal`] for one principal element, however it is written:
+/// the typed map, the untyped identifier, or a list of either.
+fn names_a_patterned_principal(principal: &Value) -> bool {
+    match principal {
+        Value::String(value) => {
+            value != super::POLICY_WILDCARD && value.contains(POLICY_PATTERN_CHARACTERS)
+        }
+        Value::Array(items) => items.iter().any(names_a_patterned_principal),
+        Value::Object(types) => types.values().any(names_a_patterned_principal),
+        // A value that is no principal element at all names no pattern either: it names no
+        // value for the grammar, which is that reading's own clause
+        // ([`::service_common::iam_policy::PolicyDefect::MissingPrincipal`]).
+        _ => false,
+    }
+}
+
+/// The characters the policy language matches a PATTERN of values with: any run of them
+/// (`*`) and any single one (`?`), as the IAM User Guide states them for the elements that
+/// take a pattern. An identifier carrying either names a set rather than an identity.
+const POLICY_PATTERN_CHARACTERS: [char; 2] = ['*', '?'];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,6 +514,77 @@ mod tests {
                     Some(message),
                     "case {case:?}: expected {document} to be refused with {message:?}"
                 ),
+            }
+        }
+    }
+
+    /// Which principal elements name a PATTERN rather than an identity, over the forms a
+    /// principal is written in (the typed map, the untyped identifier, a list of either),
+    /// over the principal type naming it, over where the wildcard sits in the identifier
+    /// (the whole of it, the account field, a resource name, inside a name, the end of
+    /// one), and over which wildcard character it is.
+    #[test]
+    fn a_principal_naming_a_pattern_is_told_from_one_naming_an_identity() {
+        let identity = "arn:aws:iam::000000000000:role/reader";
+        // (case, the principal element, whether it names a pattern)
+        let rows: [(&str, ::serde_json::Value, bool); 14] = [
+            ("an identity's ARN", ::serde_json::json!({"AWS": identity}), false),
+            ("an account id", ::serde_json::json!({"AWS": "000000000000"}), false),
+            ("the wildcard under the account type", ::serde_json::json!({"AWS": "*"}), false),
+            ("the untyped wildcard", ::serde_json::json!("*"), false),
+            ("a bare name, which names no identity either", ::serde_json::json!({"AWS": "reader"}), false),
+            ("a service principal", ::serde_json::json!({"Service": "lambda.amazonaws.com"}), false),
+            (
+                "an ARN whose account field is the wildcard",
+                ::serde_json::json!({"AWS": "arn:aws:iam::*:root"}),
+                true,
+            ),
+            (
+                "an ARN whose resource name is the wildcard",
+                ::serde_json::json!({"AWS": "arn:aws:iam::000000000000:role/*"}),
+                true,
+            ),
+            (
+                "a wildcard inside a resource name",
+                ::serde_json::json!({"AWS": "arn:aws:iam::000000000000:role/app-*-reader"}),
+                true,
+            ),
+            (
+                "the single-character wildcard inside a resource name",
+                ::serde_json::json!({"AWS": "arn:aws:iam::000000000000:role/reade?"}),
+                true,
+            ),
+            ("an account id written as a pattern", ::serde_json::json!({"AWS": "0000*"}), true),
+            (
+                "a patterned identifier among identities",
+                ::serde_json::json!({"AWS": [identity, "arn:aws:iam::*:root"]}),
+                true,
+            ),
+            (
+                "a patterned service principal",
+                ::serde_json::json!({"Service": "*.amazonaws.com"}),
+                true,
+            ),
+            ("a patterned untyped identifier", ::serde_json::json!("arn:aws:iam::*:root"), true),
+        ];
+
+        for (case, principal, patterned) in rows {
+            for element in ::service_common::iam_policy_principals::PRINCIPAL_STATEMENT_ELEMENTS {
+                let policy = ::serde_json::json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        element: principal.clone(),
+                        "Action": "secretsmanager:GetSecretValue",
+                        "Resource": "*",
+                    }],
+                });
+                let read = names_a_patterned_policy_principal(&policy);
+                assert_eq!(
+                    read, patterned,
+                    "case {case:?} under {element}: expected names_a_patterned_policy_principal \
+                     {patterned}, got {read} for {policy}"
+                );
             }
         }
     }

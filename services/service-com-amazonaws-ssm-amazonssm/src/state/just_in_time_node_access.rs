@@ -373,6 +373,7 @@ mod tests {
             document_type: document_type.to_string(),
             tags: ::std::collections::BTreeMap::new(),
             owner: ::engine::emulator_account_id().to_string(),
+            created_date: SystemTime::UNIX_EPOCH,
             versions: Vec::new(),
             highest_minted_version: super::super::FIRST_DOCUMENT_VERSION,
             default_version: super::super::FIRST_DOCUMENT_VERSION,

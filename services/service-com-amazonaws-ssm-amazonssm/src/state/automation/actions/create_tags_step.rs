@@ -138,7 +138,7 @@ pub async fn run(claimed: &ClaimedAction, access: Option<&AwsAccess>) -> ActionO
         {
             Ok(answer) if (200..300).contains(&answer.status) => {}
             Ok(answer) => {
-                return ActionOutcome::Verification(super::aws_api_step::client_error(api, &answer))
+                return ActionOutcome::Refused(super::RefusedCall::new(service, api, &answer))
             }
             // A call that did not finish inside the step's OWN window established nothing: the
             // step stays parked and is reported as having outlived that window rather than as

@@ -965,27 +965,22 @@ pub fn invalid_volume_modification_not_found<E>(
 /// The prefix of a secondary network's id.
 ///
 /// `com.amazonaws.ec2#SecondaryNetworkId` carries no `@pattern`, so the model publishes no
-/// spelling for it; the recorded wire corpus does. AWS answers
-/// `secnet-00000000000000000` with `InvalidSecondaryNetworkId.Malformed` rather than with
-/// the `UnknownParameter`/`InvalidParameterValue` it answers a value it cannot place at
-/// all, and the SAME recorded catalog probes `afi-00000000000000000` and
-/// `imgusgrpt-00000000000000000` — prefixes EC2 certainly issues — and gets each resource's
-/// own `.Malformed` back too. What those probes share is the ALL-ZERO long-form suffix, not
-/// an unknown prefix, so `secnet` is read as the prefix AWS issues for this resource and
-/// the suffix as what makes the probe malformed (see
-/// [`secondary_network_id_is_well_formed`]).
+/// spelling for it; the recorded wire corpus does. A recorded refusal of a secondary network
+/// id names `sn-0b7a1fc011530dbd5` — `sn`, a hyphen and seventeen lowercase hexadecimal
+/// digits — so `sn` is the prefix AWS issues this resource's ids under, and the long form is
+/// the grammar it issues them in (see [`secondary_network_id_is_well_formed`]).
 ///
 /// [`ComAmazonawsEc2Amazonec2State::next_id`] mints EC2's own
 /// `<prefix>-<17 lowercase hex digits>` form under it, the way every other id of this store
 /// is minted, so every id this store issues is one that reader accepts.
-pub const SECONDARY_NETWORK_ID_PREFIX: &str = "secnet";
+pub const SECONDARY_NETWORK_ID_PREFIX: &str = "sn";
 
 /// The prefix of the id of a secondary network's IPv4 CIDR block association
 /// (`com.amazonaws.ec2#SecondaryNetworkCidrAssociationId`, which publishes no pattern
-/// either and which no recording probes), minted the same way as
-/// [`SECONDARY_NETWORK_ID_PREFIX`]: CHOSEN, spelled as that prefix extended by the
-/// association it names.
-pub const SECONDARY_NETWORK_CIDR_ASSOCIATION_ID_PREFIX: &str = "secnet-cidr-assoc";
+/// either), minted the same way as [`SECONDARY_NETWORK_ID_PREFIX`]: that prefix extended by
+/// the association it names, the way an ordinary VPC's CIDR associations are minted under
+/// `vpc-cidr-assoc` ([`VPC_CIDR_ASSOCIATION_ID_PREFIX`]).
+pub const SECONDARY_NETWORK_CIDR_ASSOCIATION_ID_PREFIX: &str = "sn-cidr-assoc";
 
 /// A secondary network AWS has not finished creating: `SecondaryNetworkState`'s
 /// `create-in-progress` (`smithy_query(query="shape",shape="SecondaryNetworkState")`).
@@ -1053,8 +1048,8 @@ pub const INVALID_SECONDARY_NETWORK_ID_NOT_FOUND: &str = "InvalidSecondaryNetwor
 
 /// The error code for a request naming something that is not a secondary network id at all,
 /// in EC2's `Invalid<Resource>Id.Malformed` spelling — the code AWS answers before any
-/// lookup, as the recorded wire corpus behind this issue shows
-/// (`secnet-00000000000000000` -> `InvalidSecondaryNetworkId.Malformed`).
+/// lookup, where an id of this resource's own grammar that names no network of the account
+/// is [`INVALID_SECONDARY_NETWORK_ID_NOT_FOUND`] instead.
 pub const INVALID_SECONDARY_NETWORK_ID_MALFORMED: &str = "InvalidSecondaryNetworkId.Malformed";
 
 /// The error code EC2 answers for an IPv4 CIDR block a secondary network create named that is
@@ -1336,9 +1331,8 @@ pub fn secondary_network_payload_bytes(tags: &[Tag], client_token: Option<&str>)
 /// (`<prefix>-<17 lowercase hex digits>`, leading `0`, not all `0`) under this resource's
 /// own prefix ([`SECONDARY_NETWORK_ID_PREFIX`], whose doc carries the recorded evidence).
 /// Secondary networks are a resource EC2 only ever issued LONG ids for — there is no
-/// eight-digit era behind them — and the all-zero suffix is what the recorded catalog shows
-/// AWS calling malformed, under this prefix and under the `afi-` and `imgusgrpt-` prefixes
-/// it probes beside it.
+/// eight-digit era behind them — and the all-zero suffix is the placeholder no mint that
+/// counts from one can ever have issued.
 ///
 /// Anything else is [`INVALID_SECONDARY_NETWORK_ID_MALFORMED`] BEFORE any lookup, so a
 /// caller can tell "not an id of this kind" from "no such network".
@@ -1384,22 +1378,24 @@ pub fn invalid_secondary_network_id_malformed<E>(
 }
 
 /// Refuse a request that named a secondary network id no network of the account has: HTTP
-/// 400 [`INVALID_SECONDARY_NETWORK_ID_NOT_FOUND`].
+/// 400 [`INVALID_SECONDARY_NETWORK_ID_NOT_FOUND`], in the sentence EC2 words that cause with
+/// for this resource — `The <kind> ID '<id>' does not exist`, the same template as the
+/// malformed sibling beside it ([`invalid_secondary_network_id_malformed`]), with the id the
+/// REQUEST named as its one variable part.
 pub fn invalid_secondary_network_id_not_found<E>(
     secondary_network_id: &str,
 ) -> crate::scaffolded::Scaffolded<E> {
     crate::scaffolded::Scaffolded::service_error(
         INVALID_SECONDARY_NETWORK_ID_NOT_FOUND,
         400,
-        format!("The secondary network '{secondary_network_id}' does not exist."),
+        format!(
+            "The {SECONDARY_NETWORK_TAGGABLE_RESOURCE} ID '{secondary_network_id}' does not exist"
+        ),
     )
 }
 
 /// EC2's error code for a request whose named resource is THERE but in a state no such
 /// request runs from.
-///
-/// The code a recorded repeat of a secondary network's own delete pins, so it is the one this
-/// resource answers whenever its STATE is what refuses a call.
 pub const INVALID_STATE: &str = "InvalidState";
 
 /// Refuse a request against a secondary network that is not in a state it can be made
@@ -1426,6 +1422,42 @@ pub fn secondary_network_limit_exceeded<E>(
     message: impl Into<String>,
 ) -> crate::scaffolded::Scaffolded<E> {
     crate::scaffolded::Scaffolded::service_error(SECONDARY_NETWORK_LIMIT_EXCEEDED, 400, message)
+}
+
+/// The FIXED text this resource's surface words an idempotency conflict with, which the token
+/// the REQUEST carried follows.
+///
+/// EC2 does not word [`IDEMPOTENT_PARAMETER_MISMATCH`] the same way on every action that reads
+/// a `ClientToken`: the older resource creates answer the clause
+/// [`IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`] states, the `NetworkInsights*` actions answer
+/// [`NETWORK_INSIGHTS_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`], and the secondary network
+/// actions state that the ARGUMENTS of the request bearing that token are wrong and name the
+/// token itself — the one variable part, taken from the request rather than from any one run.
+pub const SECONDARY_NETWORK_CLIENT_TOKEN_MISMATCH_PREFIX: &str =
+    "Wrong arguments for request with token ";
+
+/// Refuse a secondary network request that reuses an idempotency token for a request that is
+/// not the one that token already named: HTTP 400 [`IDEMPOTENT_PARAMETER_MISMATCH`], in the
+/// sentence this resource's surface words that class with
+/// ([`SECONDARY_NETWORK_CLIENT_TOKEN_MISMATCH_PREFIX`] followed by the request's own token).
+///
+/// The ONE construction of that refusal for this resource, so the create and the delete answer
+/// one wording and the suites that assert it cannot drift from the handlers. The token is a
+/// caller-chosen string, so the echo is bounded the way every refusal of this crate that quotes
+/// a caller-chosen value bounds it ([`echoed_resource_id`]) — the same count of characters a
+/// client token may be ([`MAX_CLIENT_TOKEN_CHARS`]), so a token the service accepted is always
+/// named in full.
+pub fn secondary_network_idempotent_parameter_mismatch<E>(
+    client_token: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        IDEMPOTENT_PARAMETER_MISMATCH,
+        400,
+        format!(
+            "{SECONDARY_NETWORK_CLIENT_TOKEN_MISMATCH_PREFIX}{}",
+            echoed_resource_id(client_token)
+        ),
+    )
 }
 
 /// The Region this request was signed for, from its SigV4 credential scope — in either

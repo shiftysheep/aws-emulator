@@ -112,7 +112,7 @@ pub(crate) fn seed_run(emulator: &Emulator, definition_id: &str, status: &str) -
     let state = iotdeviceadvisor::state::service_state(&*emulator.engine)
         .expect("the service's store is reachable from the shared engine");
     let mut store = state.lock();
-    let id = iotdeviceadvisor::state::new_uuid();
+    let id = iotdeviceadvisor::state::new_resource_id();
     let created_at = SystemTime::now() - Duration::from_secs(60);
     let terminal = iotdeviceadvisor::state::is_terminal(status);
     store.runs.insert(
@@ -515,8 +515,8 @@ async fn an_id_pair_the_store_does_not_hold_is_not_found() {
     let served = report(&emulator, &known, &run_of_known).await;
     assert_report_url("setup", &served, &known, &run_of_known);
 
-    let unknown_definition = iotdeviceadvisor::state::new_uuid();
-    let unknown_run = iotdeviceadvisor::state::new_uuid();
+    let unknown_definition = iotdeviceadvisor::state::new_resource_id();
+    let unknown_run = iotdeviceadvisor::state::new_resource_id();
     let rows: [(&str, &str, &str); 4] = [
         (
             "neither id known",

@@ -602,6 +602,35 @@ async fn replicate_key_refuses_what_it_cannot_replicate() {
             "MalformedPolicyDocumentException",
         ),
         (
+            // The replica's policy is judged by the same criteria every other operation
+            // that attaches a key policy judges one by (`super::key_policy` spans the
+            // document grammar), so a document declaring a value the policy language
+            // cannot read is refused here too and no replica is made.
+            "a policy declaring a version the language does not define",
+            REGION,
+            json!({"KeyId": primary, "ReplicaRegion": "ap-south-1",
+                   "Policy": json!({"Version": "2012-10-18",
+                                    "Statement": [{"Effect": "Allow",
+                                                   "Principal": {"AWS": "*"},
+                                                   "Action": "kms:*",
+                                                   "Resource": "*"}]})
+                       .to_string()}),
+            400,
+            "MalformedPolicyDocumentException",
+        ),
+        (
+            "a policy naming a resource that is neither an ARN nor the wildcard",
+            REGION,
+            json!({"KeyId": primary, "ReplicaRegion": "ap-south-1",
+                   "Policy": json!({"Statement": [{"Effect": "Allow",
+                                                   "Principal": {"AWS": "*"},
+                                                   "Action": "kms:*",
+                                                   "Resource": "the-replica"}]})
+                       .to_string()}),
+            400,
+            "MalformedPolicyDocumentException",
+        ),
+        (
             "one tag key twice",
             REGION,
             json!({"KeyId": primary, "ReplicaRegion": "ap-south-1",

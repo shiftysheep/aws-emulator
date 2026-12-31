@@ -337,7 +337,11 @@ async fn a_refusal_quotes_the_whole_value_the_caller_submitted() {
         QuoteCase {
             name: "a description far past its modelled maximum",
             member: Member::AliasDescription,
-            value: "wordy ".repeat(900),
+            // Far past the member's own 256 and inside the 5120-byte envelope ceiling this
+            // control plane measures an alias create's BODY against before it reads it as an
+            // input (`service::request_quota`): past that ceiling the request is refused on
+            // its size, with no member to quote at all.
+            value: "wordy ".repeat(700),
             maximum: MAX_DESCRIPTION_BYTES,
         },
     ];

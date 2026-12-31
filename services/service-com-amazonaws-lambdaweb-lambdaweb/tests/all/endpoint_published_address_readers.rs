@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The NAME EVERY reader of a web function endpoint publishes, and that a client that
-//! resolves it reaches THAT endpoint.
+//! The ADDRESS EVERY reader of a web function endpoint publishes, and that a client that
+//! dials it reaches THAT endpoint.
 //!
 //! RULE: `domainName` is "the domain name assigned to the endpoint" (source:
-//! `smithy_query(query="shape", shape="DomainName,FunctionEndpointSummary")`), and the name a
-//! service publishes for a resource it serves on a listener of its own is a name A CLIENT
-//! RESOLVES AND DIALS — so every operation of this service that reports an endpoint reports
-//! the one name this emulator publishes that endpoint under, and a client that reads it off
-//! ANY of them, resolves it to the interface this emulator's listeners bind and dials the
-//! endpoint's own address under that name is served that endpoint's own decision. A name is
+//! `smithy_query(query="shape", shape="DomainName,FunctionEndpointSummary")`), and the value a
+//! service publishes for a resource it serves on a listener of its own is the name A CLIENT
+//! DIALS — so every operation of this service that reports an endpoint reports the one name
+//! this emulator answers that endpoint under, and a client that reads it off ANY of them and
+//! dials the listener kept beside it is served that endpoint's own decision. A name is
 //! per-endpoint, so two endpoints of one function never publish one name and each applies its
 //! OWN endpoint's `authType`.
 //!
-//! The suites beside this one drive the name a CREATE and `GetWebFunctionEndpoint`
+//! The suites beside this one drive the address a CREATE and `GetWebFunctionEndpoint`
 //! publish (`endpoint_data_plane`); the rows here span every reader of a stored endpoint —
 //! the two creates, the read, the update, the listing and the per-Region entry — crossed
-//! with the `authType` values, because the name is published by each of them for either.
+//! with the `authType` values, because the address is published by each of them for either.
 
 use serde_json::{json, Value};
 
@@ -82,12 +81,12 @@ fn regional_domain_name(endpoint: &Value) -> String {
 }
 
 /// RULE: every operation that reports an endpoint publishes the ONE name this emulator
-/// publishes that endpoint under, and a client that reads the name off any of them, resolves
-/// it and dials the endpoint's own address under it is served that endpoint's own decision —
-/// the `403 Forbidden` page naming the response it is where the endpoint's `authType` admits
-/// no unsigned request, and the same answer a signed request gets where it refuses nothing of
-/// its own. Two endpoints of one function publish two names, each applying its own
-/// `authType`.
+/// answers that endpoint under, and a client that reads the name off any of them and dials the
+/// endpoint is served that endpoint's own decision — the `403 Forbidden` page naming the
+/// response it is
+/// where the endpoint's `authType` admits no unsigned request, and the same answer a signed
+/// request gets where it refuses nothing of its own. Two endpoints of one function publish two
+/// names, each applying its own `authType`.
 #[tokio::test]
 async fn every_endpoint_reader_publishes_the_address_its_endpoint_is_answered_at() {
     let emulator = Emulator::new();
@@ -109,8 +108,8 @@ async fn every_endpoint_reader_publishes_the_address_its_endpoint_is_answered_at
         },
     ];
 
-    // The address each row's endpoint was published under, as every reader of it reported it,
-    // with the address that name stands for beside it.
+    // The name each row's endpoint was published under, as every reader of it reported it,
+    // with the address that name is served at beside it.
     let mut published: Vec<(&str, bool, String, String)> = Vec::new();
     for row in &rows {
         let EndpointRow {
@@ -191,12 +190,12 @@ async fn every_endpoint_reader_publishes_the_address_its_endpoint_is_answered_at
         for (reader, address) in &readers {
             assert!(
                 is_a_published_endpoint_domain(address),
-                "case {case:?}: {reader} must publish a name this emulator publishes the \
-                 endpoint under, got {address:?}"
+                "case {case:?}: {reader} must publish a name of the modelled form this \
+                 emulator answers the endpoint under, got {address:?}"
             );
             assert_eq!(
                 address, &created_address,
-                "case {case:?}: {reader} reports another name than the create published, \
+                "case {case:?}: {reader} reports another address than the create published, \
                  got {address:?}"
             );
         }
@@ -204,8 +203,8 @@ async fn every_endpoint_reader_publishes_the_address_its_endpoint_is_answered_at
             case,
             refuses_unsigned,
             created_address,
-            // The address the published name stands for: the endpoint's own listener, which
-            // is what a client that resolved the name opens its connection to.
+            // The ADDRESS the store holds beside that name: the endpoint's own listener, what
+            // a client of this emulator opens its connection to.
             dialable_authority(&emulator, function_name, endpoint_name),
         ));
     }
@@ -217,9 +216,8 @@ async fn every_endpoint_reader_publishes_the_address_its_endpoint_is_answered_at
         "two endpoints of one function must publish two names, got {published:?}"
     );
 
-    // A client that followed the published name — resolved it to the interface this
-    // emulator's listeners bind and dialled the endpoint's own address under it — is served
-    // that endpoint's own decision, over a real socket.
+    // A client that followed the published name and dialled the endpoint is served that
+    // endpoint's own decision, over a real socket.
     for (case, refuses_unsigned, address, dialled_at) in &published {
         let unsigned = dial_request(dialled_at, address, "GET", "/", "").await;
         let signed = dial_request(

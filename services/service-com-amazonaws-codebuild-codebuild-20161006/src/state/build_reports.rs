@@ -608,23 +608,18 @@ fn count(counted: i64) -> i32 {
 
 /// A report run's unique identifier — the id a report ARN carries after its group's name.
 ///
-/// Derived the way every other identifier of this service is ([`super::build_uuid`]), from
-/// the build that produced the run, the group the run belongs to, the run's position among
-/// the runs of that build and the instant it was produced at, so two runs of one build can
-/// never collide.
+/// The run of a report group is produced BY A BUILD, and it is identified by that build's own
+/// run identifier: the UUID half of the build's `<projectName>:<uuid>` id
+/// ([`super::uuid_half`]), the same half every other resource a build names is named with (the
+/// stream its output is delivered to, the session its calls are made as, the namespace its
+/// output artifacts are stored under). A build produces at most ONE run per report group — a
+/// `reports` section declares each group once — so the group's name and that half together
+/// identify the run, and the id lets a client that holds a build find the run it produced for
+/// a group without reading the build's `reportArns` at all. Two builds of one project carry
+/// different halves, so their runs of one group never collide.
 #[must_use]
-pub fn report_uuid(
-    build_id: &str,
-    report_group_name: &str,
-    sequence: i64,
-    created_millis: i64,
-) -> String {
-    super::derived_uuid(
-        "report",
-        &format!("{build_id}/{report_group_name}"),
-        sequence,
-        created_millis,
-    )
+pub fn report_uuid(build_id: &str) -> String {
+    super::uuid_half(build_id).to_string()
 }
 
 /// Write the report runs `runs` describes into the store, as the reports of the groups the
@@ -644,7 +639,7 @@ pub fn record_build_reports(
 ) -> Vec<String> {
     let created_millis = claimed.due_millis;
     let mut written = Vec::new();
-    for (sequence, run) in runs.iter().enumerate() {
+    for run in runs {
         let Some(group) = group_of(state, run, &claimed.project_name, region, created_millis) else {
             ::tracing::debug!(
                 declared_group = %run.declared_group,
@@ -655,12 +650,7 @@ pub fn record_build_reports(
             );
             continue;
         };
-        let report_id = report_uuid(
-            &claimed.id,
-            &group.name,
-            i64::try_from(sequence).unwrap_or_default(),
-            created_millis,
-        );
+        let report_id = report_uuid(&claimed.id);
         let arn = report_arn(region, &group.name, &report_id);
         let report = Report {
             arn: Some(arn.clone()),

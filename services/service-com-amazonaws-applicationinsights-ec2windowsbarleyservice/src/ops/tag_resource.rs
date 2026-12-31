@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -89,9 +80,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-applicationinsights-ec2
 // here — hence the `TagResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.applicationinsights#TagResource")]
+// `InternalServerException` is widened in through `extra_errors`: this SERVICE models it
+// (see `types::shared_types`) but this operation does not list it, and it is the only
+// honest answer for "this service is mounted on an engine that holds no state" — a 400
+// would blame the caller's request and a 501 would claim the operation is unwritten.
+#[smithy_macros::operation_error(
+    "com.amazonaws.applicationinsights#TagResource",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     TooManyTagsException(TooManyTagsException),
     ValidationException(ValidationException),
@@ -148,18 +147,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(TagResourceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "this service is mounted on an engine that holds no state".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        let not_found = || {
+            TagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::APPLICATION_MISSING_MESSAGE.to_string()),
+            })
+        };
+
+        // The ARN names the application the tags are written to, so it is
+        // resolved back to that application before anything is stored: an ARN
+        // naming no application of this account has no tag set to add to.
+        let Some(resource_group_name) =
+            crate::state::tags::tagged_resource_group(&input.resource_arn)
+        else {
+            return Err(not_found().into());
+        };
+
+        let written = crate::state::tags::tag_set(input.tags);
+        let mut store = state.lock();
+        let Some(application) = store.applications.get_mut(resource_group_name) else {
+            return Err(not_found().into());
+        };
+
+        // A key the application already carries takes the value this request
+        // gives it rather than adding a tag of its own, so what the write would
+        // leave the application holding is the keys of both sets together.
+        let would_hold = application
+            .tags
+            .keys()
+            .chain(written.keys())
+            .collect::<::std::collections::BTreeSet<_>>()
+            .len();
+        if would_hold > crate::state::tags::TAG_QUOTA {
+            return Err(TagResourceErrorModeled::TooManyTagsException(TooManyTagsException {
+                message: Some(crate::state::tags::too_many_tags_message()),
+                resource_name: Some(input.resource_arn.clone()),
+            })
+            .into());
+        }
+        application.tags.extend(written);
+
+        Ok(TagResourceOutput {})
     }
 }

@@ -394,9 +394,10 @@ async fn an_untag_reaches_only_the_arn_it_names() {
 }
 
 /// RULE: an arn no configuration is stored under has no tag set to remove from,
-/// so `UntagResource` answers `ResourceNotFoundException` (404) for it —
-/// whatever the arn's own shape, and including an arn whose configuration was
-/// deleted.
+/// so `UntagResource` answers the shared resource-tagging plane's
+/// `NotFoundException` (404) for it — whatever the arn's own shape, and including
+/// an arn whose configuration was deleted. See
+/// `tests/all/not_found_messages.rs` for the whole sentence that plane states.
 #[tokio::test]
 async fn untag_resource_reports_an_unknown_arn_as_not_found() {
     let emulator = Emulator::new();
@@ -437,8 +438,8 @@ async fn untag_resource_reports_an_unknown_arn_as_not_found() {
         );
         assert_eq!(
             error_code(&response),
-            "ResourceNotFoundException",
-            "case {arn:?}: the 404 is a ResourceNotFoundException, got {response:?}"
+            "NotFoundException",
+            "case {arn:?}: the 404 is the tagging plane's NotFoundException, got {response:?}"
         );
     }
 

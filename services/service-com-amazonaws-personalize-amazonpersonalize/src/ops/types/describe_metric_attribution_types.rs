@@ -23,7 +23,13 @@ pub struct DescribeMetricAttributionOutput {
     pub metric_attribution: Option<MetricAttribution>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.personalize#MetricAttribution")]
+// Declared from this crate's overlay model rather than from the snapshot: a described
+// attribution carries the `publishEventsMetricToS3` switch, which the snapshot's
+// `MetricAttribution` does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.personalize#MetricAttribution",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct MetricAttribution {
     pub name: Option<String>,
@@ -34,5 +40,6 @@ pub struct MetricAttribution {
     pub creation_date_time: Option<::aws_smithy_types::DateTime>,
     pub last_updated_date_time: Option<::aws_smithy_types::DateTime>,
     pub failure_reason: Option<String>,
+    pub publish_events_metric_to_s3: bool,
 }
 

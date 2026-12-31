@@ -27,7 +27,9 @@ use service_com_amazonaws_controlcatalog_controlcatalog::state::{
 };
 
 use crate::control_catalog::{drain, Emulator};
-use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
+use crate::controlcatalog_published_asset_library::{
+    serves_no_common_control_set, serves_no_objective_set,
+};
 
 /// Partitions a catalog ARN can be written in. Source: the modeled `DomainArn`,
 /// `ObjectiveArn` and `CommonControlArn` patterns, each
@@ -88,8 +90,10 @@ async fn the_objective_filter_resolves_a_domain_in_any_partition() {
             .unwrap_or_else(|| panic!("case {domain}: a domain carries its ARN"));
         let baseline = drain(&emulator, "/objectives", "Objectives", None, &objective_filter(arn)).await;
         assert!(
-            !baseline.is_empty(),
-            "case domain {arn}: every published domain has objectives under it"
+            baseline.is_empty() == serves_no_objective_set(arn),
+            "case domain {arn}: every published domain has objectives under it, except the \
+             ones `controlcatalog_published_asset_library`'s census names, got {} rows",
+            baseline.len()
         );
         for partition in PARTITIONS {
             let requested = in_partition(arn, partition);

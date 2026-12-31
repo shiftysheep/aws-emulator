@@ -78,6 +78,7 @@ fn published_context(claims: BTreeMap<String, String>) -> BTreeMap<String, Strin
 pub(super) fn authorization_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     api: &RestApiEntry,
+    authorizers: &BTreeMap<String, crate::state::AuthorizerEntry>,
     method: Option<&MethodEntry>,
     authorization_type: &str,
     req: &RtRequest,
@@ -97,11 +98,13 @@ pub(super) fn authorization_refusal<Eng: Send + Sync + 'static>(
         // A value outside the documented set is a method this emulator cannot authorize.
         return Authorized::Refused(API_CONFIGURATION_ERROR);
     }
-    // A method whose `authorizerId` names no authorizer of this API cannot authorize the
-    // call at all, which is a configuration the stage cannot serve.
+    // A method whose `authorizerId` names no authorizer of the collection the call is
+    // authorized against cannot authorize the call at all, which is a configuration the stage
+    // cannot serve. The collection is the caller's: the DEPLOYMENT's authorizers for a call
+    // this plane serves, so a stage keeps authorizing by the declaration it was deployed with.
     let Some(authorizer) = method
         .and_then(|method| method.authorizer_id.as_deref())
-        .and_then(|id| api.authorizers.get(id))
+        .and_then(|id| authorizers.get(id))
     else {
         return Authorized::Refused(API_CONFIGURATION_ERROR);
     };

@@ -215,6 +215,58 @@ impl PodTolerations {
     }
 }
 
+/// What a pod requires of the NODE the scheduler places it on, read off its spec
+/// once: the taints it tolerates, and the labels its `spec.nodeSelector` requires.
+///
+/// "`nodeSelector` is the simplest recommended form of node selection constraint …
+/// For the pod to be eligible to run on a node, the node must have each of the
+/// indicated key-value pairs as labels": a selector is a CONJUNCTION over the node's
+/// own labels, so a node missing one of the pairs is a node the pod cannot run on,
+/// whatever else it offers. One reading for the placement a create makes, the one a
+/// later pass makes, and the sentence a pod nothing could take reports, so the three
+/// cannot disagree about where a pod may go.
+#[derive(Debug, Clone, Default)]
+pub struct PodPlacement {
+    /// The taints the pod tolerates ([`PodTolerations`]).
+    pub tolerations: PodTolerations,
+    /// `spec.nodeSelector`: the label pairs the node must carry. Empty for a pod
+    /// that states none, which every node satisfies.
+    selector: BTreeMap<String, String>,
+}
+
+impl PodPlacement {
+    /// What the pod `spec` requires of a node. A member holding anything but a map of
+    /// strings states no pair, which is what a pod without the member states.
+    #[must_use]
+    pub fn of(spec: &::serde_json::Value) -> Self {
+        let selector = spec
+            .get("nodeSelector")
+            .and_then(::serde_json::Value::as_object)
+            .map(|stated| {
+                stated
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        Some((key.clone(), value.as_str()?.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            tolerations: PodTolerations::of(spec),
+            selector,
+        }
+    }
+
+    /// Whether a node carrying `labels` satisfies the pod's `spec.nodeSelector`:
+    /// every pair the selector states is a label of the node.
+    #[must_use]
+    pub fn selects(&self, labels: &BTreeMap<String, String>) -> bool {
+        self.selector
+            .iter()
+            .all(|(key, value)| labels.get(key) == Some(value))
+    }
+}
+
 /// One node of a cluster: the Amazon EC2 instance a managed node group launched,
 /// as the services that own it reported it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -355,23 +407,25 @@ fn operating_system(ami_type: &str) -> &'static str {
     }
 }
 
-/// One node of `nodegroup` as the `Node` object a Kubernetes client reads.
-fn node_json(
-    cluster: &ClusterRecord,
+/// The labels every Amazon EKS node carries: the well-known Kubernetes ones that
+/// name the node, its platform and its placement, and the Amazon EKS ones that name
+/// the node group it belongs to. The node group's OWN labels are applied over them,
+/// which is what "the Kubernetes labels applied to the nodes in the node group"
+/// (`Nodegroup$labels`) means.
+///
+/// ONE reading, for the node's own document and for the scheduler's choice
+/// ([`ClusterNode::labels`]): a pod's `spec.nodeSelector` is held against the very
+/// labels a client reads off the node.
+#[must_use]
+pub fn node_labels(
     region: &str,
     nodegroup: &NodegroupRecord,
     node: &NodeInstance,
-) -> ::serde_json::Value {
-    let name = node.node_name();
+) -> BTreeMap<String, String> {
     let architecture = architecture(&nodegroup.ami_type);
     let operating_system = operating_system(&nodegroup.ami_type);
-    // The labels every Amazon EKS node carries: the well-known Kubernetes ones
-    // that name the node, its platform and its placement, and the Amazon EKS ones
-    // that name the node group it belongs to. The node group's OWN labels are
-    // applied over them, which is what "the Kubernetes labels applied to the
-    // nodes in the node group" (`Nodegroup$labels`) means.
     let mut labels: BTreeMap<String, String> = [
-        ("kubernetes.io/hostname", name.to_string()),
+        ("kubernetes.io/hostname", node.node_name().to_string()),
         ("kubernetes.io/os", operating_system.to_string()),
         ("kubernetes.io/arch", architecture.to_string()),
         ("beta.kubernetes.io/os", operating_system.to_string()),
@@ -416,6 +470,20 @@ fn node_json(
             .iter()
             .map(|(key, value)| (key.clone(), value.clone())),
     );
+    labels
+}
+
+/// One node of `nodegroup` as the `Node` object a Kubernetes client reads.
+fn node_json(
+    cluster: &ClusterRecord,
+    region: &str,
+    nodegroup: &NodegroupRecord,
+    node: &NodeInstance,
+) -> ::serde_json::Value {
+    let name = node.node_name();
+    let architecture = architecture(&nodegroup.ami_type);
+    let operating_system = operating_system(&nodegroup.ami_type);
+    let labels = node_labels(region, nodegroup, node);
     let taints: Vec<::serde_json::Value> = node_taints(nodegroup)
         .iter()
         .map(|taint| {
@@ -538,23 +606,31 @@ pub struct ClusterNode {
     /// ([`super::kubernetes_fargate`]), and the scheduler places no other pod on
     /// it. False for a node group's instance, which takes every pod it admits.
     pub dedicated: bool,
+    /// The node's own `metadata.labels` ([`node_labels`]) — what the scheduler
+    /// holds a pod's `spec.nodeSelector` against before it places the pod here.
+    /// The SAME labels a read of the node reports, so a pod is placed on what a
+    /// client sees.
+    pub labels: BTreeMap<String, String>,
 }
 
 impl ClusterNode {
-    /// Whether this node TAKES a pod with these tolerations: a node repels a pod
-    /// that does not tolerate each of its taints that repels untolerating pods
-    /// ([`NodeTaint::repels_untolerating_pods`]), which is what a taint on a node
-    /// does to the scheduler's choice.
+    /// Whether this node TAKES a pod with these placement requirements: a node
+    /// repels a pod that does not tolerate each of its taints that repels
+    /// untolerating pods ([`NodeTaint::repels_untolerating_pods`]), and one whose
+    /// labels do not satisfy the pod's `spec.nodeSelector` is not a node the pod is
+    /// eligible to run on at all.
     ///
-    /// `tolerations` is read off the pod ONCE ([`PodTolerations::of`]) and asked of
+    /// `placement` is read off the pod ONCE ([`PodPlacement::of`]) and asked of
     /// every node, so placing one pod costs its toleration list once plus a lookup
-    /// per taint of each node.
+    /// per taint of each node and per pair of its selector.
     #[must_use]
-    pub fn admits(&self, tolerations: &PodTolerations) -> bool {
-        self.taints
-            .iter()
-            .filter(|taint| taint.repels_untolerating_pods())
-            .all(|taint| tolerations.tolerate(taint))
+    pub fn admits(&self, placement: &PodPlacement) -> bool {
+        placement.selects(&self.labels)
+            && self
+                .taints
+                .iter()
+                .filter(|taint| taint.repels_untolerating_pods())
+                .all(|taint| placement.tolerations.tolerate(taint))
     }
 
     /// The taint of this node that REPELLED a pod with these tolerations, and
@@ -597,7 +673,7 @@ fn stated_taint(taint: &NodeTaint) -> String {
 /// node a taint repels the pod from nor one whose single pod is another workload's,
 /// which is what the scheduler reports for such a node.
 #[must_use]
-pub fn unschedulable_sentence(nodes: &[ClusterNode], tolerations: &PodTolerations) -> String {
+pub fn unschedulable_sentence(nodes: &[ClusterNode], placement: &PodPlacement) -> String {
     if nodes.is_empty() {
         return super::kubernetes_objects::POD_UNSCHEDULABLE_MESSAGE.to_string();
     }
@@ -605,8 +681,11 @@ pub fn unschedulable_sentence(nodes: &[ClusterNode], tolerations: &PodToleration
     for node in nodes {
         // The taint is asked FIRST: a node that repels the pod repels it whether or
         // not it has room, which is the filter the scheduler reaches first too.
-        let reason = match node.repelling_taint(tolerations) {
+        let reason = match node.repelling_taint(&placement.tolerations) {
             Some(taint) => format!("{UNTOLERATED_TAINT_REASON} {}", stated_taint(taint)),
+            // A node whose labels the pod's selector does not match is one the pod
+            // was never eligible for, which is the reason the scheduler words for it.
+            None if !placement.selects(&node.labels) => UNMATCHED_SELECTOR_REASON.to_string(),
             None if node.dedicated => TOO_MANY_PODS_REASON.to_string(),
             // Unreachable by construction: a node that neither repels the pod nor
             // holds its one pod already is a node that TOOK the pod, so the
@@ -635,6 +714,9 @@ pub fn unschedulable_sentence(nodes: &[ClusterNode], tolerations: &PodToleration
 /// pod, and the one it words the node preempting a pod would not free either — the
 /// reasons [`unschedulable_sentence`] is built from.
 pub const UNTOLERATED_TAINT_REASON: &str = "node(s) had untolerated taint";
+/// The reason the scheduler words a node whose labels do not satisfy the pod's
+/// `spec.nodeSelector`, in the wording kube-scheduler words it in.
+pub const UNMATCHED_SELECTOR_REASON: &str = "node(s) didn't match Pod's node affinity/selector";
 /// See [`UNTOLERATED_TAINT_REASON`].
 pub const TOO_MANY_PODS_REASON: &str = "Too many pods";
 /// See [`UNTOLERATED_TAINT_REASON`].
@@ -725,6 +807,9 @@ impl ComAmazonawsEksAwswesleyfrontendState {
                     // A node group's instance runs every pod the scheduler
                     // places on it.
                     dedicated: false,
+                    // The labels a read of this node reports, which is what a pod's
+                    // `spec.nodeSelector` is held against.
+                    labels: node_labels(region, nodegroup, node),
                 })
             })
             .collect();

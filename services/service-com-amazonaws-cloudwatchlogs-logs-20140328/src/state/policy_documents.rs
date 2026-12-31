@@ -380,6 +380,131 @@ pub fn check_field_index_policy_document(document: &str) -> Result<Vec<IndexedFi
     Ok(indexed)
 }
 
+/// The fields CloudWatch Logs indexes for every log group WITHOUT one being asked for, which
+/// `FieldIndex$indexCategory` reports as `DEFAULT`: "Fields that CloudWatch Logs indexes by
+/// default. Examples include `@logStream` and `@data_format`"
+/// (`smithy_query(query="shape",shape="FieldIndex")`). They are the generated fields of a log
+/// event rather than values a document names, which is why no index policy can add or remove
+/// one and why they "are not counted towards your field index quota"
+/// ([`MAX_INDEX_POLICY_FIELDS`]).
+///
+/// The two the model NAMES, which is as much of that category as it states: the sentence gives
+/// examples rather than the whole set, so this is the documented part of it and not an
+/// authoritative list — a field AWS indexes by default and the model does not name belongs
+/// here once something states it.
+pub const DEFAULT_FIELD_INDEXES: [&str; 2] = ["@logStream", "@data_format"];
+/// One field index a log group HELD and holds no longer — what `FieldIndex$indexCategory`
+/// reports as `INACTIVE`: "Fields that CloudWatch Logs indexed before but does not index now.
+/// This happens if you remove a field from the field index policy".
+///
+/// Recorded as the field index policy in effect for the group stops naming the field — a put
+/// that drops it, a delete of the policy that named it — because that is the moment the
+/// service stopped indexing it, and nothing a later read does can establish it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InactiveFieldIndex {
+    /// The field the index matched, as the policy that named it spelled it.
+    pub name: String,
+    /// The type that policy gave the index, carried forward so a reader of the retired index
+    /// reports the index it was rather than a type chosen for it.
+    pub index_type: String,
+    /// When the index stopped being in effect, which is the most recent instant log events
+    /// were scanned for it — what `FieldIndex$lastScanTime` reports for it.
+    pub retired_at_ms: i64,
+}
+
+/// Record the field indexes `previous` named and `current` does not as no longer in effect for
+/// `group`, and take out of that record every field `current` names again.
+///
+/// ONE rule for every change of the field index policy in effect for a log group, whichever
+/// level it is made at: a field the policy stops naming is one "CloudWatch Logs indexed before
+/// but does not index now", and a field it names again is indexed now and so is no longer
+/// inactive.
+///
+/// What one group keeps a record of is bounded ([`MAX_INACTIVE_FIELD_INDEXES`]): the record is
+/// a list of names a caller chooses, which a run of puts naming fresh fields and dropping them
+/// again would otherwise grow with every request. The entries are appended as they are
+/// retired, so the oldest are at the front and they are what the ceiling drops.
+pub fn retire_dropped_field_indexes(
+    group: &mut LogGroupRecord,
+    previous: &[IndexedField],
+    current: &[IndexedField],
+    at_ms: i64,
+) {
+    for dropped in previous
+        .iter()
+        .filter(|field| !current.iter().any(|kept| kept.name == field.name))
+    {
+        if group
+            .inactive_field_indexes
+            .iter()
+            .any(|inactive| inactive.name == dropped.name)
+        {
+            continue;
+        }
+        group.inactive_field_indexes.push(InactiveFieldIndex {
+            name: dropped.name.clone(),
+            index_type: dropped.index_type.clone(),
+            retired_at_ms: at_ms,
+        });
+    }
+    group
+        .inactive_field_indexes
+        .retain(|inactive| !current.iter().any(|field| field.name == inactive.name));
+    // The ceiling is applied AFTER the fields indexed again are taken out, so a group at the
+    // ceiling that indexes one of them again has room for the next retirement.
+    let over = group
+        .inactive_field_indexes
+        .len()
+        .saturating_sub(MAX_INACTIVE_FIELD_INDEXES);
+    if over > 0 {
+        group.inactive_field_indexes.drain(..over);
+    }
+}
+
+/// The field indexes a stored field index policy document names, for a reader that judges a
+/// document the put already accepted: a document that no longer parses names none rather than
+/// refusing the read.
+pub fn stored_field_indexes(document: &str) -> Vec<IndexedField> {
+    check_field_index_policy_document(document).unwrap_or_default()
+}
+
+/// Apply [`retire_dropped_field_indexes`] to every log group an ACCOUNT-level field index
+/// policy indexed: the groups `previous` selects, since those are the ones its fields were in
+/// effect for ([`account_policy_selects_log_group`]).
+///
+/// `current` is the document that policy carries after the change, and nothing at all when the
+/// policy was deleted. A group holding a field index policy of its OWN is left alone: its own
+/// policy is the one in effect for it ("Log group-level field index policies created with
+/// PutIndexPolicy override account-level field index policies"), so the account-level one
+/// indexed nothing for it.
+///
+/// How many groups one change records a retirement for is bounded
+/// ([`MAX_GROUPS_RETIRED_PER_POLICY_CHANGE`]): the walk runs under the store's guard, and the
+/// groups one account-level policy selects are as many as the account holds.
+pub fn retire_account_policy_field_indexes(
+    log_groups: &mut BTreeMap<String, LogGroupRecord>,
+    previous: &AccountPolicyRecord,
+    current: Option<&str>,
+    at_ms: i64,
+) {
+    if previous.policy_type != POLICY_TYPE_FIELD_INDEX {
+        return;
+    }
+    let was = stored_field_indexes(&previous.policy_document);
+    let now = current.map(stored_field_indexes).unwrap_or_default();
+    let mut retired = 0usize;
+    for group in log_groups.values_mut() {
+        if retired >= MAX_GROUPS_RETIRED_PER_POLICY_CHANGE {
+            break;
+        }
+        if group.index_policy.is_some() || !account_policy_selects_log_group(previous, group) {
+            continue;
+        }
+        retire_dropped_field_indexes(group, &was, &now, at_ms);
+        retired = retired.saturating_add(1);
+    }
+}
+
 /// Judge the field indexes of a log-group-level field index policy against the quotas
 /// `PutIndexPolicy` states for "each index policy": [`MAX_INDEX_POLICY_FIELDS`] fields in
 /// the policy, and [`MAX_INDEX_FIELD_NAME_CHARS`] characters in each field name. The names

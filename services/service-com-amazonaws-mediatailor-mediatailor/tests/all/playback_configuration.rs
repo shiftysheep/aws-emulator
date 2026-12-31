@@ -24,10 +24,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::{NOT_FOUND_CODE, NOT_FOUND_STATUS, RESOURCE_NOT_FOUND_MESSAGE};
-// The members the READ path reports and the write and the list item do not declare: the
-// two ad buffet modes, named once by the suite that pins which shape declares which
+// The two ad buffet modes, which the write's echo and the read both report and the list
+// item declares neither of: named once by the suite that pins which shape declares which
 // member.
-use crate::playback_configuration_logging::READ_ONLY_MEMBERS;
+use crate::playback_configuration_logging::AD_BUFFET_MODE_MEMBERS;
 use service_com_amazonaws_mediatailor_mediatailor::state::DEFAULT_AD_BUFFET_MODE;
 
 /// The region this suite signs for, so the ARNs and endpoint hosts it asserts
@@ -89,6 +89,10 @@ fn configuration_not_found_message(name: &str) -> String {
     format!("PlaybackConfiguration {name} not found")
 }
 
+/// The host this suite's requests carry by default: this service's own regional API host,
+/// which names a SERVICE and so is never an address of the emulator itself.
+pub(crate) const API_HOST: &str = "api.mediatailor.us-east-1.amazonaws.com";
+
 /// The emulator under test: this one service mounted on the real router.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
@@ -96,28 +100,58 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     pub(crate) fn new() -> Self {
+        Self {
+            router: Self::router(),
+        }
+    }
+
+    /// The emulator SERVED at `base`, which is the base URL
+    /// [`smithy_server_runtime::OperationContext::endpoint`] reports — the address this
+    /// process answers on, for the readings that announce it.
+    pub(crate) fn served_at(base: &str) -> Self {
+        let mut router = Self::router();
+        router.set_url_base(
+            smithy_server_runtime::EndpointUrl::parse(base).expect("a parseable served base"),
+        );
+        Self { router }
+    }
+
+    fn router() -> MultiServiceRouter {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
         router.register_service(
             service_com_amazonaws_mediatailor_mediatailor::EmulatedService::new(engine),
         );
-        Self { router }
+        router
     }
 
     pub(crate) async fn request(&self, method: &str, uri: &str, body: Option<Value>) -> Reply {
+        self.request_at(method, uri, body, Some(API_HOST)).await
+    }
+
+    /// One request carrying the `Host` header `host_header` — none at all for a request
+    /// that states its endpoint on an absolute-form URI, as an SDK-built one does.
+    pub(crate) async fn request_at(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+        host_header: Option<&str>,
+    ) -> Reply {
         let payload = match body {
             Some(value) => bytes::Bytes::from(serde_json::to_vec(&value).expect("serialize body")),
             None => bytes::Bytes::new(),
         };
-        let request = http::Request::builder()
+        let mut builder = http::Request::builder()
             .method(method)
             .uri(uri)
-            .header("host", "api.mediatailor.us-east-1.amazonaws.com")
             .header("authorization", AUTHORIZATION)
-            .header("content-type", "application/json")
-            .body(payload)
-            .expect("build request");
+            .header("content-type", "application/json");
+        if let Some(host) = host_header {
+            builder = builder.header("host", host);
+        }
+        let request = builder.body(payload).expect("build request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
         let error_code = response
@@ -296,16 +330,16 @@ fn table() -> Vec<(&'static str, Value)> {
 /// documented defaults.
 const NOT_ECHOED_VERBATIM: [&str; 3] = ["Name", "InsertionMode", "DashConfiguration"];
 
-/// The read body with the two read-path members taken off, so the rest can be compared
-/// with what the write answered — after asserting each is the mode the configuration
+/// The body with the two ad buffet modes taken off, so the rest of one projection can be
+/// compared with another's — after asserting each mode is the one the configuration
 /// holds: the one the request named, or the service default for a request that named
-/// none.
-fn read_body_beside_the_modes(case: &str, request: &Value, body: &Value) -> Value {
+/// none. The write's echo and the read both report them; the list item declares neither.
+fn body_beside_the_modes(case: &str, source: &str, request: &Value, body: &Value) -> Value {
     let mut rest = body.clone();
     let object = rest
         .as_object_mut()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a read body object, got {body:?}"));
-    for member in READ_ONLY_MEMBERS {
+        .unwrap_or_else(|| panic!("case {case:?}: expected a {source} body object, got {body:?}"));
+    for member in AD_BUFFET_MODE_MEMBERS {
         let expected = request
             .get(member)
             .and_then(Value::as_str)
@@ -314,7 +348,7 @@ fn read_body_beside_the_modes(case: &str, request: &Value, body: &Value) -> Valu
         assert_eq!(
             reported.as_ref().and_then(Value::as_str),
             Some(expected),
-            "case {case:?}: expected the read to report {member} {expected:?}, got \
+            "case {case:?}: expected {source} to report {member} {expected:?}, got \
              {reported:?}"
         );
     }
@@ -427,8 +461,9 @@ async fn put_persists_every_member_and_the_reads_report_it() {
         }
 
         // The read reports the stored record, byte for byte what the write
-        // answered — not a canned or echoed body — beside the two members only the
-        // read path declares.
+        // answered: both carry the two ad buffet modes, and the rest of the two
+        // bodies is the same stored record — not a canned or echoed body.
+        let answered = body_beside_the_modes(case, "the write", &request, &put.body);
         let got = emulator.get(&name).await;
         assert_eq!(
             got.status, 200,
@@ -436,8 +471,8 @@ async fn put_persists_every_member_and_the_reads_report_it() {
             got.status, got.body
         );
         assert_eq!(
-            read_body_beside_the_modes(case, &request, &got.body),
-            put.body,
+            body_beside_the_modes(case, "the read", &request, &got.body),
+            answered,
             "case {case:?}: expected the read to report the stored record, got {:?}",
             got.body
         );
@@ -453,7 +488,7 @@ async fn put_persists_every_member_and_the_reads_report_it() {
             .cloned()
             .unwrap_or(Value::Null);
         assert_eq!(
-            item, put.body,
+            item, answered,
             "case {case:?}: expected the list item to report the stored record, got {item:?}"
         );
 
@@ -597,11 +632,11 @@ async fn a_read_modify_write_keeps_the_modes_the_read_reported() {
             "case {case:?}: expected the read to succeed, got {} {:?}",
             read.status, read.body
         );
-        let reported_modes: Vec<Value> = READ_ONLY_MEMBERS
+        let reported_modes: Vec<Value> = AD_BUFFET_MODE_MEMBERS
             .iter()
             .map(|member| read.get(&format!("/{member}")).clone())
             .collect();
-        for (member, reported) in READ_ONLY_MEMBERS.iter().zip(&reported_modes) {
+        for (member, reported) in AD_BUFFET_MODE_MEMBERS.iter().zip(&reported_modes) {
             assert!(
                 reported.is_string(),
                 "case {case:?}: expected the read to report {member} as a mode, got \
@@ -630,7 +665,7 @@ async fn a_read_modify_write_keeps_the_modes_the_read_reported() {
         );
 
         let after = emulator.get(name).await;
-        for (member, before) in READ_ONLY_MEMBERS.iter().zip(&reported_modes) {
+        for (member, before) in AD_BUFFET_MODE_MEMBERS.iter().zip(&reported_modes) {
             assert_eq!(
                 after.get(&format!("/{member}")),
                 before,
@@ -875,8 +910,8 @@ async fn put_under_an_existing_name_updates_it_in_place() {
 
     let got = emulator.get("replaced").await;
     assert_eq!(
-        read_body_beside_the_modes("replace", &json!({}), &got.body),
-        second.body,
+        body_beside_the_modes("replace", "the read", &json!({}), &got.body),
+        body_beside_the_modes("replace", "the write", &json!({}), &second.body),
         "case {:?}: expected the read to report the replacement, got {:?}",
         "replace", got.body
     );
@@ -1427,5 +1462,435 @@ async fn the_store_holds_a_bounded_number_of_configurations() {
         accepted.status, 200,
         "case {:?}: expected the released capacity to be reusable, got {} {:?}",
         "release capacity", accepted.status, accepted.body
+    );
+}
+
+/// The configuration containers every projection of a playback configuration reports,
+/// each declared by `PutPlaybackConfigurationResponse`,
+/// `GetPlaybackConfigurationResponse` and the `PlaybackConfiguration` list item alike
+/// (`smithy_query(query="shape",shape="GetPlaybackConfigurationResponse")`).
+const CONFIGURATION_CONTAINERS: [&str; 7] = [
+    "AdConditioningConfiguration",
+    "AvailSuppression",
+    "BeaconingConfiguration",
+    "Bumper",
+    "CdnConfiguration",
+    "LivePreRollConfiguration",
+    "ManifestProcessingRules",
+];
+
+/// What each of [`CONFIGURATION_CONTAINERS`] holds for a configuration whose write named
+/// nothing for it: the empty container where none of its own members carries a documented
+/// value, and the documented setting where one does — `AvailSuppression$Mode` ("By
+/// default, ad suppression is off"), `AdMarkerPassthrough$Enabled` (the member's modelled
+/// `@default` of `false`), `ClientSideBeaconingConfiguration$ReportingMode` ("If you omit
+/// BeaconingConfiguration or ClientSide entirely, MediaTailor uses INSIGHTS") and
+/// `AdConditioningConfiguration$StreamingMediaFileConditioning`, which is `@required` of
+/// its container and conditions the ads unless they are already preconditioned.
+fn default_containers() -> Value {
+    json!({
+        "AdConditioningConfiguration": { "StreamingMediaFileConditioning": "TRANSCODE" },
+        "AvailSuppression": { "Mode": "OFF" },
+        "BeaconingConfiguration": { "ClientSide": { "ReportingMode": "INSIGHTS" } },
+        "Bumper": {},
+        "CdnConfiguration": {},
+        "LivePreRollConfiguration": {},
+        "ManifestProcessingRules": { "AdMarkerPassthrough": { "Enabled": false } },
+    })
+}
+
+/// `expected` with the default of every container it does not name, so a row states only
+/// the containers it is about.
+fn containers_with_defaults(expected: &Value) -> Value {
+    let mut containers = default_containers();
+    let into = containers.as_object_mut().expect("an object");
+    for (member, value) in expected.as_object().expect("an object") {
+        into.insert(member.clone(), value.clone());
+    }
+    containers
+}
+
+#[tokio::test]
+async fn every_projection_reports_every_container_at_its_effective_setting() {
+    // RULE: a playback configuration holds a value for each of its configuration
+    // containers whether or not the write named it — the write's own value, or the
+    // service's where the write named none — so every projection of the configuration
+    // (the write's echo, the read and the list item) reports every container, and a
+    // client reading one of them finds the EFFECTIVE setting rather than nothing.
+    //
+    // The rows differ along what the rule generalises over: how much of a container the
+    // write names (none of it, the container with nothing in it, some of its members, all
+    // of them) and whether the value it names is the service's own or another.
+    let emulator = Emulator::new();
+    let rows: [(&str, Value, Value); 6] = [
+        ("no container named at all", json!({}), json!({})),
+        (
+            "an avail suppression with no mode in it",
+            json!({ "AvailSuppression": { "Value": "00:00:30" } }),
+            json!({ "AvailSuppression": { "Mode": "OFF", "Value": "00:00:30" } }),
+        ),
+        (
+            "empty containers",
+            json!({ "ManifestProcessingRules": {}, "BeaconingConfiguration": {}, "Bumper": {} }),
+            json!({}),
+        ),
+        (
+            "beaconing named without a ClientSide object",
+            json!({ "BeaconingConfiguration": {} }),
+            json!({}),
+        ),
+        (
+            "a setting named AWAY from the service default",
+            json!({
+                "AvailSuppression": { "Mode": "BEHIND_LIVE_EDGE" },
+                "ManifestProcessingRules": { "AdMarkerPassthrough": { "Enabled": true } },
+                "BeaconingConfiguration": { "ClientSide": { "ReportingMode": "DISABLED" } },
+                "AdConditioningConfiguration": { "StreamingMediaFileConditioning": "NONE" },
+            }),
+            json!({
+                "AvailSuppression": { "Mode": "BEHIND_LIVE_EDGE" },
+                "ManifestProcessingRules": { "AdMarkerPassthrough": { "Enabled": true } },
+                "BeaconingConfiguration": { "ClientSide": { "ReportingMode": "DISABLED" } },
+                "AdConditioningConfiguration": { "StreamingMediaFileConditioning": "NONE" },
+            }),
+        ),
+        (
+            "every container named in full",
+            json!({
+                "CdnConfiguration": {
+                    "AdSegmentUrlPrefix": "https://ads.cdn.example.com",
+                    "ContentSegmentUrlPrefix": "https://content.cdn.example.com",
+                },
+                "Bumper": {
+                    "StartUrl": "https://cdn.example.com/start.mp4",
+                    "EndUrl": "https://cdn.example.com/end.mp4",
+                },
+                "LivePreRollConfiguration": {
+                    "AdDecisionServerUrl": "https://ads.example.com/preroll",
+                    "MaxDurationSeconds": 15,
+                },
+                "AvailSuppression": {
+                    "Mode": "AFTER_LIVE_EDGE",
+                    "Value": "00:00:10",
+                    "FillPolicy": "PARTIAL_AVAIL",
+                },
+                "ManifestProcessingRules": { "AdMarkerPassthrough": { "Enabled": true } },
+                "BeaconingConfiguration": {
+                    "ClientSide": {
+                        "ReportingMode": "INSIGHTS",
+                        "AdditionalEventTypes": ["MUTE", "PAUSE"],
+                    },
+                },
+                "AdConditioningConfiguration": { "StreamingMediaFileConditioning": "TRANSCODE" },
+            }),
+            json!({
+                "CdnConfiguration": {
+                    "AdSegmentUrlPrefix": "https://ads.cdn.example.com",
+                    "ContentSegmentUrlPrefix": "https://content.cdn.example.com",
+                },
+                "Bumper": {
+                    "StartUrl": "https://cdn.example.com/start.mp4",
+                    "EndUrl": "https://cdn.example.com/end.mp4",
+                },
+                "LivePreRollConfiguration": {
+                    "AdDecisionServerUrl": "https://ads.example.com/preroll",
+                    "MaxDurationSeconds": 15,
+                },
+                "AvailSuppression": {
+                    "Mode": "AFTER_LIVE_EDGE",
+                    "Value": "00:00:10",
+                    "FillPolicy": "PARTIAL_AVAIL",
+                },
+                "ManifestProcessingRules": { "AdMarkerPassthrough": { "Enabled": true } },
+                "BeaconingConfiguration": {
+                    "ClientSide": {
+                        "ReportingMode": "INSIGHTS",
+                        "AdditionalEventTypes": ["MUTE", "PAUSE"],
+                    },
+                },
+                "AdConditioningConfiguration": { "StreamingMediaFileConditioning": "TRANSCODE" },
+            }),
+        ),
+    ];
+
+    for (case, named, expected) in rows {
+        let name = format!("containers-{}", case.replace(' ', "-"));
+        let mut request = json!({ "Name": &name });
+        for (member, value) in named.as_object().expect("an object row") {
+            request[member] = value.clone();
+        }
+        let put = emulator.put(&request).await;
+        assert_eq!(
+            put.status, 200,
+            "case {case:?}: expected the write to succeed, got {} {:?}",
+            put.status, put.body
+        );
+        let got = emulator.get(&name).await;
+        assert_eq!(
+            got.status, 200,
+            "case {case:?}: expected the read to succeed, got {} {:?}",
+            got.status, got.body
+        );
+        let listed = emulator.list(Some(100), None).await;
+        let item = listed
+            .get("/Items")
+            .as_array()
+            .expect("Items is a list")
+            .iter()
+            .find(|item| item.get("Name") == Some(&json!(&name)))
+            .cloned()
+            .unwrap_or(Value::Null);
+
+        let containers = containers_with_defaults(&expected);
+        for member in CONFIGURATION_CONTAINERS {
+            let expected = &containers[member];
+            for (source, body) in [
+                ("the write", &put.body),
+                ("the read", &got.body),
+                ("the list item", &item),
+            ] {
+                assert_eq!(
+                    body.get(member),
+                    Some(expected),
+                    "case {case:?}: expected {source} to report {member} {expected:?}, got {:?}",
+                    body.get(member)
+                );
+            }
+        }
+    }
+}
+
+/// The endpoint-prefix members every projection of a playback configuration carries, as
+/// JSON pointers: the playback and session-initialization prefixes with their dual-stack
+/// twins, and the manifest prefix of each of the HLS and DASH containers with theirs
+/// (`smithy_query(query="shape",shape="GetPlaybackConfigurationResponse")`).
+const ENDPOINT_PREFIXES: [(&str, &str); 8] = [
+    ("/PlaybackEndpointPrefix", ""),
+    ("/DualStackPlaybackEndpointPrefix", ""),
+    ("/SessionInitializationEndpointPrefix", "/v1/session/"),
+    (
+        "/DualStackSessionInitializationEndpointPrefix",
+        "/v1/session/",
+    ),
+    ("/HlsConfiguration/ManifestEndpointPrefix", "/v1/master/"),
+    (
+        "/HlsConfiguration/DualStackManifestEndpointPrefix",
+        "/v1/master/",
+    ),
+    ("/DashConfiguration/ManifestEndpointPrefix", "/v1/dash/"),
+    (
+        "/DashConfiguration/DualStackManifestEndpointPrefix",
+        "/v1/dash/",
+    ),
+];
+
+/// The authority and the rest of an `https` prefix, which is what the endpoint assertions
+/// are about.
+fn split_prefix(case: &str, pointer: &str, prefix: &str) -> (String, String) {
+    let rest = prefix.strip_prefix("https://").unwrap_or_else(|| {
+        panic!("case {case:?}: expected {pointer} to be fetched over TLS, got {prefix:?}")
+    });
+    match rest.split_once('/') {
+        Some((authority, path)) => (authority.to_string(), format!("/{path}")),
+        None => (rest.to_string(), String::new()),
+    }
+}
+
+/// One address a client reaches this emulator at and the address the endpoint prefixes
+/// must then name: the authority the request's URI names, the `Host` header it carries
+/// (`None` sends none at all, as an absolute-form request does), the base this emulator is
+/// served at when it is served on one, and the authority the prefixes must announce.
+struct Addressing {
+    case: &'static str,
+    authority: &'static str,
+    host_header: Option<&'static str>,
+    served: Option<&'static str>,
+    announced: &'static str,
+}
+
+#[tokio::test]
+async fn the_endpoint_prefixes_announce_the_address_this_emulator_answers_on() {
+    // RULE: the playback, session-initialization and manifest endpoint prefixes a
+    // configuration reports are addresses a player DIALS afterwards, so each names the
+    // address this emulator is reached on — never a host AWS publishes its own endpoints
+    // at, which resolves nowhere near this process — with the identity of the
+    // configuration carried in the path.
+    //
+    // The rows differ along the shape of that address and where the request carries it,
+    // including a request that states it on an absolute-form URI and carries no Host
+    // header at all, and one that addressed one of AWS's own hosts on an emulator served
+    // on a port.
+    let rows: [Addressing; 6] = [
+        Addressing {
+            case: "an IPv4 literal with the data port",
+            authority: "127.0.0.1:9297",
+            host_header: Some("127.0.0.1:9297"),
+            served: None,
+            announced: "127.0.0.1:9297",
+        },
+        Addressing {
+            case: "an IPv4 literal on the default port",
+            authority: "127.0.0.1",
+            host_header: Some("127.0.0.1"),
+            served: None,
+            announced: "127.0.0.1",
+        },
+        Addressing {
+            case: "a loopback name",
+            authority: "localhost:9297",
+            host_header: Some("localhost:9297"),
+            served: None,
+            announced: "localhost:9297",
+        },
+        Addressing {
+            case: "a bracketed IPv6 literal",
+            authority: "[::1]:9297",
+            host_header: Some("[::1]:9297"),
+            served: None,
+            announced: "[::1]:9297",
+        },
+        Addressing {
+            case: "no Host header, the endpoint on an absolute-form URI",
+            authority: "127.0.0.1:39355",
+            host_header: None,
+            served: None,
+            announced: "127.0.0.1:39355",
+        },
+        Addressing {
+            case: "an AWS hostname on an emulator served on a port",
+            authority: API_HOST,
+            host_header: Some(API_HOST),
+            served: Some("https://[::1]:443"),
+            announced: "[::1]:443",
+        },
+    ];
+
+    for Addressing {
+        case,
+        authority,
+        host_header,
+        served,
+        announced,
+    } in rows
+    {
+        let emulator = match served {
+            Some(base) => Emulator::served_at(base),
+            None => Emulator::new(),
+        };
+        let name = "announced";
+        let put = emulator
+            .request_at(
+                "PUT",
+                &format!("https://{authority}/playbackConfiguration"),
+                Some(json!({ "Name": name })),
+                host_header,
+            )
+            .await;
+        assert_eq!(
+            put.status, 200,
+            "case {case:?}: expected the write to succeed, got {} {:?}",
+            put.status, put.body
+        );
+        // The read is made through the service's own API host, so what it reports is the
+        // stored prefix rather than anything read off the reading request.
+        let got = emulator.get(name).await;
+
+        for (pointer, segment) in ENDPOINT_PREFIXES {
+            let prefix = put.string(pointer);
+            let (reported, path) = split_prefix(case, pointer, &prefix);
+            assert_eq!(
+                reported, announced,
+                "case {case:?}: expected {pointer} to be announced at {announced:?}, got \
+                 {prefix:?}"
+            );
+            // The point of the rule: the announced host is not one AWS publishes
+            // endpoints at, because this process does not answer on those names.
+            for suffix in [".amazonaws.com", ".api.aws", ".on.aws"] {
+                assert!(
+                    !reported.ends_with(suffix),
+                    "case {case:?}: expected {pointer} not to name an AWS endpoint host, got \
+                     {reported:?}"
+                );
+            }
+            if segment.is_empty() {
+                assert!(
+                    path.is_empty(),
+                    "case {case:?}: expected {pointer} to be the bare playback endpoint, got \
+                     {prefix:?}"
+                );
+            } else {
+                assert!(
+                    path.starts_with(segment) && path.ends_with(&format!("/{name}/")),
+                    "case {case:?}: expected {pointer} to carry {segment:?} and end in the \
+                     configuration name, got {prefix:?}"
+                );
+            }
+            assert_eq!(
+                got.string(pointer),
+                prefix,
+                "case {case:?}: expected the read to report the stored {pointer} unchanged, got \
+                 {:?}",
+                got.get(pointer)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unserved_emulator_announces_the_host_aws_publishes_the_endpoints_on() {
+    // RULE: an emulator served on no port at all has no own address to announce, so a
+    // caller that resolves AWS's own hostnames is told the host AWS itself publishes a
+    // configuration's ad-insertion endpoints on: the configuration's generated label, the
+    // labels that name this service in the Region the caller signed for, and the partition
+    // DNS suffix — `amazonaws.com` single-stack, `api.aws` dual-stack.
+    //
+    // The rows differ in the configuration, so the generated label is a per-configuration
+    // value rather than a constant.
+    let emulator = Emulator::new();
+    // How many characters the generated host label of such a host is written as
+    // (`crate::state::configuration_endpoints`).
+    const HOST_LABEL_CHARS: usize = 28;
+    let mut labels: BTreeSet<String> = BTreeSet::new();
+
+    for case in ["unserved-a", "unserved-b"] {
+        let put = emulator.put(&json!({ "Name": case })).await;
+        assert_eq!(
+            put.status, 200,
+            "case {case:?}: expected the write to succeed, got {} {:?}",
+            put.status, put.body
+        );
+        for (pointer, _) in ENDPOINT_PREFIXES {
+            let prefix = put.string(pointer);
+            let (authority, _) = split_prefix(case, pointer, &prefix);
+            let dual_stack = pointer.contains("DualStack");
+            let expected_tail = if dual_stack {
+                format!(".mediatailor.{REGION}.api.aws")
+            } else {
+                format!(".mediatailor.{REGION}.amazonaws.com")
+            };
+            assert!(
+                authority.ends_with(&expected_tail),
+                "case {case:?}: expected {pointer} on a host ending in {expected_tail:?}, got \
+                 {authority:?}"
+            );
+            let label = authority
+                .split('.')
+                .next()
+                .expect("a host carries a first label");
+            assert!(
+                label.len() == HOST_LABEL_CHARS
+                    && label
+                        .chars()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "case {case:?}: expected {pointer} to name the configuration by a \
+                 {HOST_LABEL_CHARS}-character hexadecimal label, got {label:?}"
+            );
+            labels.insert(label.to_string());
+        }
+    }
+    assert_eq!(
+        labels.len(),
+        2,
+        "expected each configuration to carry its own generated host label, got {labels:?}"
     );
 }

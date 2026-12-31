@@ -21,8 +21,11 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. Every modelled operation of this service is served behind its FRONT DOOR
+//!   ([`service_common::front_door::FrontDoorTable`]), which words a refused request BODY
+//!   as the schema layer's own findings ([`schema_findings`]): a finding quotes the value
+//!   the caller submitted, which the framework's own refusal channel cannot, because it
+//!   elides a long echo before any wording sees it.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -40,10 +43,31 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+mod schema_findings;
+
+use service_common::front_door::{FrontDoorTable, BAD_REQUEST_EXCEPTION};
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
+    ViolationKind,
 };
 use std::sync::Arc;
+
+/// Serve one `crate::ops::<module>::<Operation>` per line behind this service's front door,
+/// keyed by its own modelled name — the routing key the protocol resolves and the generated
+/// table is keyed by
+/// ([`FrontDoorTable::serve`](service_common::front_door::FrontDoorTable::serve)).
+///
+/// Every operation of the service is listed, because the rule the door applies is the
+/// service's own and not one operation's;
+/// `every_modelled_operation_is_served_behind_the_front_door` holds this list to the model's
+/// own operation set.
+macro_rules! serve_behind_the_front_door {
+    ($door:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $door.serve(crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)));
+        )+
+    };
+}
 
 /// The validation paths bound ONLY by the three tagging operations, whose modelled
 /// client-input error is `ValidationException` rather than the two parameter errors
@@ -66,21 +90,27 @@ use std::sync::Arc;
 /// property whichever operation it was sent to.
 const TAGGING_ONLY_MEMBERS: &[&str] = &["resourceArn", "tagKeys"];
 
-/// The body validator's clause for one violation, or `None` when the violation is not
+/// The body validator's finding for one violation, or `None` when the violation is not
 /// a `@pattern` one.
 ///
-/// The clause states the rule the value had to satisfy — the member's own regular
-/// expression, which the front end evaluates as an ECMA-262 one — and the value that
-/// did not satisfy it. Both come from this request: the pattern from the model member
-/// the value was sent for, the string from the request itself (already bounded by the
-/// framework, which elides a long echoed value before it reaches here).
+/// The finding states the rule the value had to satisfy — the member's own regular
+/// expression, which that layer evaluates as an ECMA-262 one — and the value that did not
+/// satisfy it. Both come from this request: the pattern from the model member the value was
+/// sent for, the string from the request itself (bounded by the framework, which elides a
+/// long echoed value before it reaches here).
+///
+/// The SENTENCE is the workspace's one home for it, so this service cannot word the finding
+/// differently from another handed the same violation. Only a value the request carries
+/// OUTSIDE its body reaches here now: a body one is worded by the front door, which quotes
+/// the value the caller submitted rather than the framework's elided echo
+/// ([`schema_findings`]).
 fn ecma_262_clause(violation: &Violation) -> Option<String> {
     let ViolationKind::Pattern(pattern) = &violation.kind else {
         return None;
     };
     let shown = violation.value.as_deref().unwrap_or_default();
-    Some(format!(
-        "ECMA 262 regex \"{pattern}\" does not match input string \"{shown}\""
+    Some(::service_common::validation_message::pattern_mismatch(
+        pattern, shown,
     ))
 }
 
@@ -91,6 +121,12 @@ fn ecma_262_clause(violation: &Violation) -> Option<String> {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same modelled operations the generated table holds, each served behind this
+    /// service's front door and built from the SAME shared engine, so a door and the operation
+    /// behind it read and write the one store. Keyed by the routing key the protocol resolves,
+    /// and held on the service because [`Service::override_operation`] hands back a borrow of
+    /// `self`.
+    front_door: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -98,8 +134,29 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        let mut front_door = FrontDoorTable::worded(schema_findings::body_findings);
+        serve_behind_the_front_door!(
+            front_door,
+            engine,
+            create_link::CreateLink,
+            create_sink::CreateSink,
+            delete_link::DeleteLink,
+            delete_sink::DeleteSink,
+            get_link::GetLink,
+            get_sink::GetSink,
+            get_sink_policy::GetSinkPolicy,
+            list_attached_links::ListAttachedLinks,
+            list_links::ListLinks,
+            list_sinks::ListSinks,
+            list_tags_for_resource::ListTagsForResource,
+            put_sink_policy::PutSinkPolicy,
+            tag_resource::TagResource,
+            untag_resource::UntagResource,
+            update_link::UpdateLink,
+        );
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            front_door: front_door.finish(),
         }
     }
 }
@@ -126,23 +183,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every modelled operation is served behind this service's front door, which refuses
+        // a value its request carries in the BODY in the words of the layer that found it
+        // ([`schema_findings`]) and hands every other request to the very operation the
+        // generated table names. A request this table cannot serve is declined, so the router
+        // answers it as the unroutable request it is.
+        let operation = self.definition().protocol().routing_key(req).ok()?;
+        self.front_door.get(operation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // Two layers answer a refused request, and they do not answer alike.
         //
         // The REST front end validates the request BODY against the model's
-        // constraint traits, and a value outside a declared `@pattern` is refused
-        // there, before the service sees the request at all: HTTP 400
-        // `BadRequestException` (a code no operation of this service declares, because
-        // the front end is not the service), with the body-validation message naming
-        // the regular expression the value had to satisfy and the value that did not.
+        // constraint traits, and every rule of that schema is refused there, before the
+        // service sees the request at all: HTTP 400 `BadRequestException` (a code no
+        // operation of this service declares, because the front end is not the service),
+        // with that layer's own findings. A request whose BODY it refuses is answered by
+        // this service's front door ([`schema_findings`]) and never reaches here; what
+        // this seam words is the rest — a value the request carries OUTSIDE its body, and
+        // a body finding the door declined to state.
         //
         // Everything else is the SERVICE's own wording, and OAM models its own two
         // client-input errors for it: a value outside a declared bound or uniqueness
@@ -178,7 +238,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 && matches!(violation.kind, ViolationKind::Pattern(_))
         }) {
             return Some(Refused {
-                code: "BadRequestException".to_string(),
+                code: BAD_REQUEST_EXCEPTION.to_string(),
                 message: crate::state::INVALID_TAGGING_ARN_MESSAGE.to_string(),
             });
         }
@@ -197,7 +257,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // body never reaches the layers that would report the rest.
         if let Some(refused) = crate::state::missing_properties_violation_rejection(violations) {
             return Some(Refused {
-                code: "BadRequestException".to_string(),
+                code: BAD_REQUEST_EXCEPTION.to_string(),
                 message: refused.message,
             });
         }
@@ -209,7 +269,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             .collect();
         if !pattern_clauses.is_empty() {
             return Some(Refused {
-                code: "BadRequestException".to_string(),
+                code: BAD_REQUEST_EXCEPTION.to_string(),
                 message: crate::state::invalid_request_body_message(&pattern_clauses),
             });
         }
@@ -223,7 +283,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }) {
             if let Some(refused) = crate::state::unmodelled_enum_rejection(violations) {
                 return Some(Refused {
-                    code: "BadRequestException".to_string(),
+                    code: BAD_REQUEST_EXCEPTION.to_string(),
                     message: refused.message,
                 });
             }
@@ -278,5 +338,63 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! That the SURFACE this service's front door stands in front of is the model's own.
+
+    use super::*;
+
+    /// The model that generated this crate, beside it.
+    const MODEL_PATH: &str = "smithy-model/com-amazonaws-oam-oamservice.json";
+
+    /// How many operations this service's model declares.
+    ///
+    /// Stated so the test below is a statement of this service's surface: a model that grows
+    /// or shrinks fails here rather than quietly leaving a new operation outside the door.
+    const MODELLED_OPERATIONS: usize = 15;
+
+    /// RULE applied to the whole surface: every operation the model declares is served behind
+    /// this service's front door, under the same key the generated routing table is keyed by.
+    ///
+    /// The names come from the MODEL rather than from a second hand-written list, so an
+    /// operation added to the model and not to `serve_behind_the_front_door!` fails here
+    /// instead of silently answering a body refusal in the framework's wording — and a key
+    /// spelled differently from the generated table's fails here instead of silently never
+    /// being reached by `override_operation`.
+    #[test]
+    fn every_modelled_operation_is_served_behind_the_front_door() {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let operations: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "operation")
+            .filter_map(|(id, _)| id.rsplit('#').next())
+            .collect();
+        assert_eq!(
+            operations.len(),
+            MODELLED_OPERATIONS,
+            "case the model's surface: expected this service's {MODELLED_OPERATIONS} \
+             operations, got {}",
+            operations.len()
+        );
+
+        let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
+        for operation in operations {
+            assert!(
+                service.front_door.get(operation).is_some(),
+                "case {operation}: every modelled operation is served behind the front door; \
+                 this one is missing from serve_behind_the_front_door!, so a value its body \
+                 carries outside a modelled constraint is refused in the framework's wording \
+                 instead of this service's"
+            );
+        }
     }
 }

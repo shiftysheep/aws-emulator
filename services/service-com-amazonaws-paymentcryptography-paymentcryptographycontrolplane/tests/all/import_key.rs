@@ -28,7 +28,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::ops::types::AS2805_KEY_VARIANT_VALUES;
+use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::state::key_check_value;
 
+use crate::export_and_replication_parameters::certificate_der;
 use crate::key_lifecycle::{call, error_code, error_message, ok_call, router, string};
 
 /// The `KeyUsage` of a key encryption key, the usage every key below is wrapped and
@@ -847,4 +849,888 @@ async fn import_key_refuses_a_cryptogram_outside_the_published_length_bounds() {
             "case {case}: expected ValidationException, got {parsed}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The public key a certificate carries into this service
+// ---------------------------------------------------------------------------
+
+/// The `KeyUsage` of a key that verifies digital signatures: what a root or trusted public
+/// key certificate is imported for ("KeyUsage: TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE",
+/// `ImportKey`'s own documentation).
+const DIGITAL_SIGNATURE_USAGE: &str = "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE";
+
+/// The `KeyClass` of the public half of a pair, which is what a certificate carries
+/// ("KeyClass: PUBLIC_KEY", the same documentation).
+const PUBLIC_KEY_CLASS: &str = "PUBLIC_KEY";
+
+/// The `KeyCheckValueAlgorithm` a key with no symmetric check value is reported under.
+const SHA_1: &str = "SHA_1";
+
+/// The status every client error of this service is answered with, whatever `@httpError`
+/// the refused shape declares — the rule the `client_error_status` suite covers.
+const CLIENT_ERROR_STATUS: u16 = 400;
+
+/// The `KeyAttributes` a public key certificate import declares.
+fn public_key_attributes(key_usage: &str, key_class: &str, key_algorithm: &str, modes: Value) -> Value {
+    json!({
+        "KeyUsage": key_usage,
+        "KeyClass": key_class,
+        "KeyAlgorithm": key_algorithm,
+        "KeyModesOfUse": modes,
+    })
+}
+
+/// An `ImportKey` body for a root public key certificate.
+fn import_root_body(attributes: Value, certificate: &str) -> Value {
+    json!({
+        "KeyMaterial": {"RootCertificatePublicKey": {
+            "KeyAttributes": attributes,
+            "PublicKeyCertificate": certificate,
+        }},
+    })
+}
+
+/// An `ImportKey` body for a trusted public key certificate under `authority`.
+fn import_trusted_body(attributes: Value, certificate: &str, authority: &str) -> Value {
+    json!({
+        "KeyMaterial": {"TrustedCertificatePublicKey": {
+            "KeyAttributes": attributes,
+            "PublicKeyCertificate": certificate,
+            "CertificateAuthorityPublicKeyIdentifier": authority,
+        }},
+    })
+}
+
+/// A `GetParametersForExport` body for the TR-34 export parameters: a leaf signing
+/// certificate and the self-signed root that signed it.
+fn tr34_export_parameters() -> Value {
+    json!({"KeyMaterialType": "TR34_KEY_BLOCK", "SigningKeyAlgorithm": "RSA_2048"})
+}
+
+/// A `GetParametersForImport` body for a key cryptogram wrapping key of `algorithm`.
+fn key_cryptogram_parameters(algorithm: &str) -> Value {
+    json!({"KeyMaterialType": "KEY_CRYPTOGRAM", "WrappingKeyAlgorithm": algorithm})
+}
+
+/// The DER `SubjectPublicKeyInfo` of the public key `certificate` publishes: the key an
+/// import of that certificate is expected to store.
+fn certificate_public_key(case: &str, member: &str, certificate: &str) -> Vec<u8> {
+    use x509_cert::der::{Decode, Encode};
+
+    let der = certificate_der(case, member, certificate);
+    let parsed = ::x509_cert::Certificate::from_der(&der)
+        .unwrap_or_else(|e| panic!("case {case}: {member} is not X.509 DER ({e})"));
+    parsed
+        .tbs_certificate
+        .subject_public_key_info
+        .to_der()
+        .unwrap_or_else(|e| panic!("case {case}: {member}'s public key re-encodes ({e})"))
+}
+
+/// Import `certificate` as a root public key certificate of `key_algorithm` and answer the
+/// stored key's ARN.
+async fn import_root(
+    router: &MultiServiceRouter,
+    key_algorithm: &str,
+    certificate: &str,
+) -> String {
+    let body = import_root_body(
+        public_key_attributes(
+            DIGITAL_SIGNATURE_USAGE,
+            PUBLIC_KEY_CLASS,
+            key_algorithm,
+            json!({"Verify": true}),
+        ),
+        certificate,
+    );
+    let imported = ok_call(router, "ImportKey", &body).await;
+    let key = imported
+        .get("Key")
+        .unwrap_or_else(|| panic!("no Key in {imported}"));
+    string(key, "KeyArn").to_string()
+}
+
+/// RULE: a public key certificate import stores the PUBLIC KEY THE CERTIFICATE PUBLISHES —
+/// its origin is external, it is not exportable, and the check value it reports is computed
+/// over that very key.
+///
+/// The rows are two of the RSA modulus sizes a certificate of this slice carries, so what is
+/// under test is the rule rather than one size: each certificate is a real X.509 document
+/// this service minted, which is the same kind of document a caller brings. An elliptic
+/// curve certificate is driven through the trusted-certificate case below, where the
+/// authority that signed it is in the store too.
+#[tokio::test]
+async fn import_key_stores_the_public_key_a_root_certificate_publishes() {
+    let router = router();
+
+    for key_algorithm in ["RSA_2048", "RSA_3072"] {
+        let case = format!("a {key_algorithm} root certificate");
+        let parameters = ok_call(
+            &router,
+            "GetParametersForImport",
+            &key_cryptogram_parameters(key_algorithm),
+        )
+        .await;
+        let certificate = string(&parameters, "WrappingKeyCertificate").to_string();
+
+        let answered = ok_call(
+            &router,
+            "ImportKey",
+            &import_root_body(
+                public_key_attributes(
+                    DIGITAL_SIGNATURE_USAGE,
+                    PUBLIC_KEY_CLASS,
+                    key_algorithm,
+                    json!({"Verify": true}),
+                ),
+                &certificate,
+            ),
+        )
+        .await;
+        let key = answered
+            .get("Key")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case}: no Key in {answered}"));
+
+        assert_eq!(
+            string(&key["KeyAttributes"], "KeyClass"),
+            PUBLIC_KEY_CLASS,
+            "case {case}: expected the class a certificate carries, got {key}"
+        );
+        assert_eq!(
+            string(&key["KeyAttributes"], "KeyAlgorithm"),
+            key_algorithm,
+            "case {case}: expected the declared algorithm, got {key}"
+        );
+        assert_eq!(
+            string(&key, "KeyOrigin"),
+            ORIGIN_IMPORTED,
+            "case {case}: expected the origin {ORIGIN_IMPORTED}, got {key}"
+        );
+        assert_eq!(
+            key.get("Exportable"),
+            Some(&Value::Bool(false)),
+            "case {case}: an imported public key has no private half to export, got {key}"
+        );
+        // The key that is stored IS the key the certificate publishes: the check value the
+        // service reports is the one computed over that public key's own bytes.
+        let public_key = certificate_public_key(&case, "WrappingKeyCertificate", &certificate);
+        let expected = key_check_value(SHA_1, key_algorithm, &public_key)
+            .unwrap_or_else(|| panic!("case {case}: the SHA_1 check value is defined"));
+        assert_eq!(
+            string(&key, "KeyCheckValue"),
+            expected,
+            "case {case}: expected the check value of the certificate's own public key, got {key}"
+        );
+        assert_eq!(
+            string(&key, "KeyCheckValueAlgorithm"),
+            SHA_1,
+            "case {case}: expected {SHA_1}, got {key}"
+        );
+
+        // Round trip: the stored record is what a later read reports.
+        let fetched = get_key(&router, string(&key, "KeyArn")).await;
+        assert_eq!(
+            fetched, key,
+            "case {case}: GetKey must report the imported key unchanged"
+        );
+    }
+}
+
+/// RULE: a trusted public key certificate is admitted only under a certificate authority
+/// public key this store holds that ACTUALLY SIGNED it; a certificate any other authority
+/// signed is refused rather than stored as trusted.
+///
+/// The rows are two independent parameter sets — each a leaf certificate and the
+/// self-signed root that signed it — and an elliptic curve certificate this service issued
+/// for a key pair of its own, so the rule is checked across both public-key families and
+/// across certificates with different issuers.
+#[tokio::test]
+async fn import_key_admits_a_trusted_certificate_only_under_the_root_that_signed_it() {
+    let router = router();
+
+    let first = ok_call(&router, "GetParametersForExport", &tr34_export_parameters()).await;
+    let second = ok_call(&router, "GetParametersForExport", &tr34_export_parameters()).await;
+    let root = import_root(
+        &router,
+        "RSA_2048",
+        string(&first, "SigningKeyCertificateChain"),
+    )
+    .await;
+
+    // The leaf of the FIRST set was signed by the root that was imported, so it is trusted
+    // under it.
+    let case = "the leaf of the imported root";
+    let answered = ok_call(
+        &router,
+        "ImportKey",
+        &import_trusted_body(
+            public_key_attributes(
+                DIGITAL_SIGNATURE_USAGE,
+                PUBLIC_KEY_CLASS,
+                "RSA_2048",
+                json!({"Verify": true}),
+            ),
+            string(&first, "SigningKeyCertificate"),
+            &root,
+        ),
+    )
+    .await;
+    let key = answered
+        .get("Key")
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case}: no Key in {answered}"));
+    assert_eq!(
+        string(&key, "KeyOrigin"),
+        ORIGIN_IMPORTED,
+        "case {case}: expected the origin {ORIGIN_IMPORTED}, got {key}"
+    );
+    let fetched = get_key(&router, string(&key, "KeyArn")).await;
+    assert_eq!(
+        fetched, key,
+        "case {case}: GetKey must report the imported key unchanged"
+    );
+
+    // An elliptic curve certificate this service issued for a key pair of its own, under
+    // the authority that signed it: the same rule for the other public-key family.
+    let created = ok_call(
+        &router,
+        "CreateKey",
+        &json!({
+            "KeyAttributes": {
+                "KeyUsage": "TR31_K3_ASYMMETRIC_KEY_FOR_KEY_AGREEMENT",
+                "KeyClass": "ASYMMETRIC_KEY_PAIR",
+                "KeyAlgorithm": "ECC_NIST_P256",
+                "KeyModesOfUse": {"DeriveKey": true},
+            },
+            "Exportable": true,
+        }),
+    )
+    .await;
+    let agreement = created
+        .get("Key")
+        .cloned()
+        .unwrap_or_else(|| panic!("no Key in {created}"));
+    let certified = ok_call(
+        &router,
+        "GetPublicKeyCertificate",
+        &json!({"KeyIdentifier": string(&agreement, "KeyArn")}),
+    )
+    .await;
+    let curve_root = import_root(
+        &router,
+        "RSA_2048",
+        string(&certified, "KeyCertificateChain"),
+    )
+    .await;
+    let curve_attributes = public_key_attributes(
+        "TR31_K3_ASYMMETRIC_KEY_FOR_KEY_AGREEMENT",
+        PUBLIC_KEY_CLASS,
+        "ECC_NIST_P256",
+        json!({"DeriveKey": true}),
+    );
+    let case = "an elliptic curve leaf under its own authority";
+    let answered = ok_call(
+        &router,
+        "ImportKey",
+        &import_trusted_body(
+            curve_attributes.clone(),
+            string(&certified, "KeyCertificate"),
+            &curve_root,
+        ),
+    )
+    .await;
+    let curve_key = answered
+        .get("Key")
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case}: no Key in {answered}"));
+    let public_key = certificate_public_key(
+        case,
+        "KeyCertificate",
+        string(&certified, "KeyCertificate"),
+    );
+    let expected = key_check_value(SHA_1, "ECC_NIST_P256", &public_key)
+        .unwrap_or_else(|| panic!("case {case}: the SHA_1 check value is defined"));
+    assert_eq!(
+        string(&curve_key, "KeyCheckValue"),
+        expected,
+        "case {case}: expected the check value of the certificate's own public key, got \
+         {curve_key}"
+    );
+
+    // Every way a trusted import is NOT admitted, one row each.
+    let rows: &[(&str, Value, &str, &str, &str)] = &[
+        (
+            "a leaf another root signed",
+            public_key_attributes(
+                DIGITAL_SIGNATURE_USAGE,
+                PUBLIC_KEY_CLASS,
+                "RSA_2048",
+                json!({"Verify": true}),
+            ),
+            string(&second, "SigningKeyCertificate"),
+            &root,
+            "ValidationException",
+        ),
+        (
+            "an authority this store holds no key for",
+            public_key_attributes(
+                DIGITAL_SIGNATURE_USAGE,
+                PUBLIC_KEY_CLASS,
+                "RSA_2048",
+                json!({"Verify": true}),
+            ),
+            string(&first, "SigningKeyCertificate"),
+            // A well-formed `KeyArn` of this account and region that names no key.
+            "arn:aws:payment-cryptography:eu-west-1:000000000000:key/0000000000000000",
+            "ResourceNotFoundException",
+        ),
+        (
+            "an authority that is not a public key",
+            public_key_attributes(
+                DIGITAL_SIGNATURE_USAGE,
+                PUBLIC_KEY_CLASS,
+                "RSA_2048",
+                json!({"Verify": true}),
+            ),
+            string(&first, "SigningKeyCertificate"),
+            string(&agreement, "KeyArn"),
+            "ValidationException",
+        ),
+        (
+            "an algorithm the certificate does not carry",
+            public_key_attributes(
+                "TR31_K3_ASYMMETRIC_KEY_FOR_KEY_AGREEMENT",
+                PUBLIC_KEY_CLASS,
+                "ECC_NIST_P384",
+                json!({"DeriveKey": true}),
+            ),
+            string(&certified, "KeyCertificate"),
+            &curve_root,
+            "ValidationException",
+        ),
+        (
+            "an RSA modulus size the certificate does not carry",
+            public_key_attributes(
+                DIGITAL_SIGNATURE_USAGE,
+                PUBLIC_KEY_CLASS,
+                "RSA_4096",
+                json!({"Verify": true}),
+            ),
+            string(&first, "SigningKeyCertificate"),
+            &root,
+            "ValidationException",
+        ),
+        (
+            "a class a certificate does not carry",
+            public_key_attributes(
+                DIGITAL_SIGNATURE_USAGE,
+                "ASYMMETRIC_KEY_PAIR",
+                "RSA_2048",
+                json!({"Verify": true}),
+            ),
+            string(&first, "SigningKeyCertificate"),
+            &root,
+            "ValidationException",
+        ),
+        (
+            "a usage no public-key algorithm can key",
+            public_key_attributes(
+                "TR31_P0_PIN_ENCRYPTION_KEY",
+                PUBLIC_KEY_CLASS,
+                "RSA_2048",
+                json!({"Encrypt": true}),
+            ),
+            string(&first, "SigningKeyCertificate"),
+            &root,
+            "ValidationException",
+        ),
+        (
+            "a member carrying no certificate at all",
+            public_key_attributes(
+                DIGITAL_SIGNATURE_USAGE,
+                PUBLIC_KEY_CLASS,
+                "RSA_2048",
+                json!({"Verify": true}),
+            ),
+            "not a certificate",
+            &root,
+            "ValidationException",
+        ),
+    ];
+
+    for (case, attributes, certificate, authority, expected_code) in rows {
+        let (status, parsed) = call(
+            &router,
+            "ImportKey",
+            &import_trusted_body(attributes.clone(), certificate, authority),
+        )
+        .await;
+        // Every client error of this service is answered with its one client-error status,
+        // whatever `@httpError` the refused shape declares — the rule `client_error_status`
+        // covers — so what distinguishes these rows is the class in `__type`.
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {case}: expected {CLIENT_ERROR_STATUS}, got {status} {parsed}"
+        );
+        assert_eq!(
+            error_code(&parsed),
+            *expected_code,
+            "case {case}: expected {expected_code}, got {parsed}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The key an RSA key cryptogram carries into this service
+// ---------------------------------------------------------------------------
+
+/// `WrappedKeyCryptogram` as the caller produces it: `material` encrypted under the public
+/// key `certificate` publishes, with the RSAES-OAEP scheme `wrapping_spec` names, rendered
+/// as the modelled `^[0-9A-F]+$`.
+///
+/// The encryption is `aws-lc-rs`' own, under the certificate this service handed out, so
+/// what the import unwraps is a real RSA cryptogram rather than anything this test shaped
+/// to fit.
+fn wrap_cryptogram(
+    case: &str,
+    member: &str,
+    certificate: &str,
+    wrapping_spec: &str,
+    material: &[u8],
+) -> String {
+    let public_key = certificate_public_key(case, member, certificate);
+    let key = ::aws_lc_rs::rsa::PublicEncryptingKey::from_der(&public_key)
+        .unwrap_or_else(|e| panic!("case {case}: {member} carries no RSA public key ({e})"));
+    let oaep = ::aws_lc_rs::rsa::OaepPublicEncryptingKey::new(key)
+        .unwrap_or_else(|e| panic!("case {case}: the OAEP key is built ({e})"));
+    let algorithm = match wrapping_spec {
+        "RSA_OAEP_SHA_256" => &::aws_lc_rs::rsa::OAEP_SHA256_MGF1SHA256,
+        "RSA_OAEP_SHA_512" => &::aws_lc_rs::rsa::OAEP_SHA512_MGF1SHA512,
+        other => panic!("case {case}: {other} is not a modelled WrappingKeySpec"),
+    };
+    // An RSA ciphertext is exactly one modulus wide.
+    let mut ciphertext = vec![0u8; oaep.key_size_bytes()];
+    let len = oaep
+        .encrypt(algorithm, material, &mut ciphertext, None)
+        .unwrap_or_else(|e| panic!("case {case}: the material is encrypted ({e})"))
+        .len();
+    ciphertext.truncate(len);
+    ::hex::encode_upper(&ciphertext)
+}
+
+/// The key material a cryptogram carries: `len` deterministic bytes, so the check value
+/// both ends report is a function of bytes this test knows.
+fn cryptogram_material(len: usize) -> Vec<u8> {
+    (0..len).map(|index| (index as u8).wrapping_mul(7).wrapping_add(1)).collect()
+}
+
+/// An `ImportKey` body for an RSA key cryptogram.
+fn import_cryptogram_body(
+    attributes: Value,
+    cryptogram: &str,
+    import_token: &str,
+    wrapping_spec: Option<&str>,
+) -> Value {
+    let mut material = json!({
+        "KeyAttributes": attributes,
+        "Exportable": true,
+        "WrappedKeyCryptogram": cryptogram,
+        "ImportToken": import_token,
+    });
+    if let Some(wrapping_spec) = wrapping_spec {
+        material["WrappingSpec"] = json!(wrapping_spec);
+    }
+    json!({"KeyMaterial": {"KeyCryptogram": material}})
+}
+
+/// One row of the key cryptogram round-trip table: the wrapping key the caller wraps
+/// under, the scheme it wraps with, and the key the cryptogram carries.
+struct Cryptogram {
+    case: &'static str,
+    /// The `WrappingKeyAlgorithm` the import token's own key pair is minted at.
+    wrapping_key_algorithm: &'static str,
+    /// The `WrappingSpec` the request names, or `None` to leave the member out and be held
+    /// to the scheme the service applies by default.
+    wrapping_spec: Option<&'static str>,
+    /// The `KeyUsage` the cryptogram's own mechanism declares for the key it carries.
+    key_usage: &'static str,
+    /// Its `KeyAlgorithm`, which the unwrapped material has to be as long as.
+    key_algorithm: &'static str,
+    /// How many bytes of key the cryptogram carries.
+    material_len: usize,
+    /// The `KeyCheckValueAlgorithm` a key of that algorithm is reported under.
+    kcv_algorithm: &'static str,
+}
+
+/// RULE: an RSA key cryptogram brings in the key it unwraps to under the import token's own
+/// private half — the stored key is that material, and its check value is computed over
+/// those very bytes.
+///
+/// The rows span what the rule generalises over: the modulus size of the wrapping key, the
+/// wrapping spec (including the one a request that names none is held to), and the
+/// symmetric key the cryptogram carries.
+#[tokio::test]
+async fn import_key_unwraps_an_rsa_key_cryptogram_under_its_import_token() {
+    let router = router();
+    let rows = [
+        Cryptogram {
+            case: "a TDES-3KEY key encryption key under a 2048-bit wrapping key",
+            wrapping_key_algorithm: "RSA_2048",
+            wrapping_spec: Some("RSA_OAEP_SHA_256"),
+            key_usage: KEK_USAGE,
+            key_algorithm: "TDES_3KEY",
+            material_len: 24,
+            kcv_algorithm: "ANSI_X9_24",
+        },
+        Cryptogram {
+            case: "an AES-256 data key under a 3072-bit wrapping key, OAEP SHA-512",
+            wrapping_key_algorithm: "RSA_3072",
+            wrapping_spec: Some("RSA_OAEP_SHA_512"),
+            key_usage: "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY",
+            key_algorithm: "AES_256",
+            material_len: 32,
+            kcv_algorithm: "CMAC",
+        },
+        Cryptogram {
+            case: "a TDES-2KEY PIN encryption key, no wrapping spec named",
+            wrapping_key_algorithm: "RSA_2048",
+            wrapping_spec: None,
+            key_usage: "TR31_P0_PIN_ENCRYPTION_KEY",
+            key_algorithm: "TDES_2KEY",
+            material_len: 16,
+            kcv_algorithm: "ANSI_X9_24",
+        },
+        Cryptogram {
+            case: "an AES-128 key block protection key under a 4096-bit wrapping key",
+            wrapping_key_algorithm: "RSA_4096",
+            wrapping_spec: Some("RSA_OAEP_SHA_256"),
+            key_usage: "TR31_K1_KEY_BLOCK_PROTECTION_KEY",
+            key_algorithm: "AES_128",
+            material_len: 16,
+            kcv_algorithm: "CMAC",
+        },
+    ];
+
+    for row in &rows {
+        let Cryptogram {
+            case,
+            wrapping_key_algorithm,
+            wrapping_spec,
+            key_usage,
+            key_algorithm,
+            material_len,
+            kcv_algorithm,
+        } = row;
+        let len = material_len;
+        let parameters = ok_call(
+            &router,
+            "GetParametersForImport",
+            &key_cryptogram_parameters(wrapping_key_algorithm),
+        )
+        .await;
+        let material = cryptogram_material(*len);
+        let cryptogram = wrap_cryptogram(
+            case,
+            "WrappingKeyCertificate",
+            string(&parameters, "WrappingKeyCertificate"),
+            // A request that names no spec is held to the one the service applies by
+            // default, which is what this row wraps under.
+            wrapping_spec.unwrap_or("RSA_OAEP_SHA_256"),
+            &material,
+        );
+        let attributes = json!({
+            "KeyUsage": key_usage,
+            "KeyClass": "SYMMETRIC_KEY",
+            "KeyAlgorithm": key_algorithm,
+            "KeyModesOfUse": {"Wrap": true, "Unwrap": true},
+        });
+        let answered = ok_call(
+            &router,
+            "ImportKey",
+            &import_cryptogram_body(
+                attributes,
+                &cryptogram,
+                string(&parameters, "ImportToken"),
+                *wrapping_spec,
+            ),
+        )
+        .await;
+        let key = answered
+            .get("Key")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case}: no Key in {answered}"));
+
+        // The key that is stored is the key the cryptogram unwrapped to: the check value
+        // the service reports is the one computed over those bytes.
+        let expected = key_check_value(kcv_algorithm, key_algorithm, &material)
+            .unwrap_or_else(|| panic!("case {case}: the {kcv_algorithm} check value is defined"));
+        assert_eq!(
+            string(&key, "KeyCheckValue"),
+            expected,
+            "case {case}: expected the check value of the unwrapped material, got {key}"
+        );
+        assert_eq!(
+            string(&key["KeyAttributes"], "KeyAlgorithm"),
+            *key_algorithm,
+            "case {case}: expected the declared algorithm, got {key}"
+        );
+        assert_eq!(
+            string(&key["KeyAttributes"], "KeyUsage"),
+            *key_usage,
+            "case {case}: expected the declared usage, got {key}"
+        );
+        assert_eq!(
+            string(&key, "KeyOrigin"),
+            ORIGIN_IMPORTED,
+            "case {case}: expected the origin {ORIGIN_IMPORTED}, got {key}"
+        );
+        assert_eq!(
+            key.get("Exportable"),
+            Some(&Value::Bool(true)),
+            "case {case}: this mechanism's own member says the key may be exported, got {key}"
+        );
+
+        // Round trip: the stored record is what a later read reports.
+        let fetched = get_key(&router, string(&key, "KeyArn")).await;
+        assert_eq!(
+            fetched, key,
+            "case {case}: GetKey must report the imported key unchanged"
+        );
+
+        // The token is not consumed: "You can use the same import token to import multiple
+        // keys to the same service account" (`ImportToken`'s own documentation).
+        let again = ok_call(
+            &router,
+            "ImportKey",
+            &import_cryptogram_body(
+                json!({
+                    "KeyUsage": key_usage,
+                    "KeyClass": "SYMMETRIC_KEY",
+                    "KeyAlgorithm": key_algorithm,
+                    "KeyModesOfUse": {"Wrap": true, "Unwrap": true},
+                }),
+                &cryptogram,
+                string(&parameters, "ImportToken"),
+                *wrapping_spec,
+            ),
+        )
+        .await;
+        let repeated = again
+            .get("Key")
+            .unwrap_or_else(|| panic!("case {case}: no Key in {again}"));
+        assert_eq!(
+            string(repeated, "KeyCheckValue"),
+            expected,
+            "case {case}: the same token must unwrap the same material again, got {repeated}"
+        );
+        assert_ne!(
+            string(repeated, "KeyArn"),
+            string(&key, "KeyArn"),
+            "case {case}: a second import is a second key, got {repeated}"
+        );
+    }
+}
+
+/// One row of the key cryptogram refusal table: a payload, the token it is offered under,
+/// and the refusal the pair earns.
+struct CryptogramRefusal<'a> {
+    case: &'a str,
+    /// `WrappedKeyCryptogram`, as some wrapping key sealed it.
+    cryptogram: &'a str,
+    /// The `ImportToken` the request names.
+    import_token: &'a str,
+    /// The `WrappingSpec` the request names, if any.
+    wrapping_spec: Option<&'a str>,
+    /// The modelled error the refusal carries in `__type`.
+    expected_code: &'a str,
+    /// Its message, where the class has one sentence of its own.
+    expected_message: Option<&'a str>,
+}
+
+/// RULE: a key cryptogram that does not unwrap to a key under the import token the request
+/// names is refused rather than stored — with the sentence this service refuses an invalid
+/// payload with when the token names a key pair, and as a resource that does not exist when
+/// the token names none.
+///
+/// The rows span every way the pair can fail to match: the token, the wrapping key behind
+/// it, the scheme the payload was produced under, and the key the payload yields.
+#[tokio::test]
+async fn import_key_refuses_a_key_cryptogram_its_import_token_does_not_unwrap() {
+    let router = router();
+    let parameters = ok_call(
+        &router,
+        "GetParametersForImport",
+        &key_cryptogram_parameters("RSA_2048"),
+    )
+    .await;
+    let token = string(&parameters, "ImportToken").to_string();
+    let certificate = string(&parameters, "WrappingKeyCertificate").to_string();
+    // A second set: its wrapping key is a different RSA key pair, and a cryptogram wrapped
+    // under it does not unwrap under the first set's token.
+    let other = ok_call(
+        &router,
+        "GetParametersForImport",
+        &key_cryptogram_parameters("RSA_2048"),
+    )
+    .await;
+    // A set of the OTHER key material type an import token is issued for.
+    let tr34 = ok_call(
+        &router,
+        "GetParametersForImport",
+        &json!({"KeyMaterialType": "TR34_KEY_BLOCK", "WrappingKeyAlgorithm": "RSA_2048"}),
+    )
+    .await;
+
+    let material = cryptogram_material(24);
+    let wrapped = wrap_cryptogram(
+        "the refusals",
+        "WrappingKeyCertificate",
+        &certificate,
+        "RSA_OAEP_SHA_256",
+        &material,
+    );
+    let foreign = wrap_cryptogram(
+        "another wrapping key",
+        "WrappingKeyCertificate",
+        string(&other, "WrappingKeyCertificate"),
+        "RSA_OAEP_SHA_256",
+        &material,
+    );
+    let under_sha512 = wrap_cryptogram(
+        "another wrapping spec",
+        "WrappingKeyCertificate",
+        &certificate,
+        "RSA_OAEP_SHA_512",
+        &material,
+    );
+    let short = wrap_cryptogram(
+        "a shorter key",
+        "WrappingKeyCertificate",
+        &certificate,
+        "RSA_OAEP_SHA_256",
+        &cryptogram_material(16),
+    );
+    let for_tr34 = wrap_cryptogram(
+        "a TR-34 token",
+        "WrappingKeyCertificate",
+        string(&tr34, "WrappingKeyCertificate"),
+        "RSA_OAEP_SHA_256",
+        &material,
+    );
+    // A token that satisfies the modelled `^(import-token-[0-9a-zA-Z]{16,64})?$` and that
+    // no call of this service issued.
+    let unissued = "import-token-0123456789abcdef";
+
+    let rows = [
+        CryptogramRefusal {
+            case: "a token no call of this service issued",
+            cryptogram: &wrapped,
+            import_token: unissued,
+            wrapping_spec: Some("RSA_OAEP_SHA_256"),
+            expected_code: "ResourceNotFoundException",
+            expected_message: None,
+        },
+        CryptogramRefusal {
+            case: "a cryptogram wrapped under another token's wrapping key",
+            cryptogram: &foreign,
+            import_token: &token,
+            wrapping_spec: Some("RSA_OAEP_SHA_256"),
+            expected_code: "ValidationException",
+            expected_message: Some(KEY_BLOCK_INVALID),
+        },
+        CryptogramRefusal {
+            case: "a wrapping spec the cryptogram was not produced under",
+            cryptogram: &under_sha512,
+            import_token: &token,
+            wrapping_spec: Some("RSA_OAEP_SHA_256"),
+            expected_code: "ValidationException",
+            expected_message: Some(KEY_BLOCK_INVALID),
+        },
+        CryptogramRefusal {
+            case: "material the declared algorithm is longer than",
+            cryptogram: &short,
+            import_token: &token,
+            wrapping_spec: Some("RSA_OAEP_SHA_256"),
+            expected_code: "ValidationException",
+            expected_message: Some(KEY_BLOCK_INVALID),
+        },
+        CryptogramRefusal {
+            case: "a token issued for another key material type",
+            cryptogram: &for_tr34,
+            import_token: string(&tr34, "ImportToken"),
+            wrapping_spec: Some("RSA_OAEP_SHA_256"),
+            expected_code: "ValidationException",
+            expected_message: None,
+        },
+    ];
+
+    for row in &rows {
+        let CryptogramRefusal {
+            case,
+            cryptogram,
+            import_token,
+            wrapping_spec,
+            expected_code,
+            expected_message,
+        } = row;
+        let body = import_cryptogram_body(
+            json!({
+                "KeyUsage": KEK_USAGE,
+                "KeyClass": "SYMMETRIC_KEY",
+                "KeyAlgorithm": "TDES_3KEY",
+                "KeyModesOfUse": {"Wrap": true, "Unwrap": true},
+            }),
+            cryptogram,
+            import_token,
+            *wrapping_spec,
+        );
+        let (status, parsed) = call(&router, "ImportKey", &body).await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {case}: expected {CLIENT_ERROR_STATUS}, got {status} {parsed}"
+        );
+        assert_eq!(
+            error_code(&parsed),
+            *expected_code,
+            "case {case}: expected {expected_code}, got {parsed}"
+        );
+        if let Some(expected_message) = expected_message {
+            assert_eq!(
+                error_message(&parsed),
+                *expected_message,
+                "case {case}: expected the message {expected_message:?}, got {parsed}"
+            );
+        }
+        // Nothing is stored for a refused import: the token names no key that came in
+        // under it.
+        assert!(
+            parsed.get("Key").is_none(),
+            "case {case}: a refused import answers no Key, got {parsed}"
+        );
+    }
+
+    // The refusal for a token nothing issued names the member that carried it.
+    let (_, parsed) = call(
+        &router,
+        "ImportKey",
+        &import_cryptogram_body(
+            json!({
+                "KeyUsage": KEK_USAGE,
+                "KeyClass": "SYMMETRIC_KEY",
+                "KeyAlgorithm": "TDES_3KEY",
+                "KeyModesOfUse": {"Wrap": true, "Unwrap": true},
+            }),
+            &wrapped,
+            unissued,
+            Some("RSA_OAEP_SHA_256"),
+        ),
+    )
+    .await;
+    assert_eq!(
+        parsed.get("ResourceId").and_then(Value::as_str),
+        Some("ImportToken"),
+        "case an unissued token: expected the refusal to name the ImportToken member, got {parsed}"
+    );
 }

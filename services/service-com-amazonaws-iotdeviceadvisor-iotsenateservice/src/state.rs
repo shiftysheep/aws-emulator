@@ -12,7 +12,7 @@
 //! transitions ([`SuiteRun::materialize_due`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{DeviceUnderTest, SuiteDefinitionConfiguration, SuiteRunConfiguration};
 
@@ -25,9 +25,27 @@ pub mod suite_execution;
 // The FORM a suite definition's root-group document is stored and read back in lives in
 // `state/root_group.rs`.
 pub mod root_group;
+// What a TAG a request names has to satisfy lives in `state/tag_set.rs`.
+pub mod tag_set;
+// Whether the ROLE a device under test names is one Device Advisor can assume lives in
+// `state/device_role.rs`.
+pub mod device_role;
+// How long a value this store KEEPS may be, where the service itself does not bound it,
+// lives in `state/occupancy.rs`.
+pub mod occupancy;
+
+pub use occupancy::{
+    oversized_value_violation, MAX_STORED_CLIENT_TOKEN_LENGTH, MAX_STORED_ROOT_GROUP_LENGTH,
+};
+
+pub use device_role::{device_role_violation, unassumable_role_message};
+pub use tag_set::{tag_quota_message, tag_violation, TAG_MAP_MEMBER};
 
 pub use endpoint_addressing::{announced_endpoint, NO_ENDPOINT_MESSAGE};
-pub use root_group::{normalized_root_group, TEST_BLOCK_MEMBERS};
+pub use root_group::{
+    normalized_root_group, stored_root_group, DEFAULT_QUALIFICATION_ROOT_GROUP,
+    TEST_BLOCK_MEMBERS,
+};
 pub use suite_execution::{PlannedCase, PlannedGroup, SuiteExecution};
 
 /// The region an ARN falls back to when the request carries no SigV4 scope.
@@ -177,31 +195,6 @@ pub const TAG_MUTATION_SUCCESS_STATUS: u16 = 204;
 /// reads of a definition stored without a protocol answer with.
 pub const DEFAULT_PROTOCOL: &str = "MqttV3_1_1";
 
-/// The `rootGroup` a QUALIFICATION suite that named none is stored with.
-///
-/// The model's prose for `SuiteDefinitionConfiguration$rootGroup`: "If `rootGroup` is empty,
-/// and `intendedForQualification` is set to true, all the qualification tests are included,
-/// and the configuration is default." The empty string is therefore an INSTRUCTION to the
-/// service and not the value it keeps: it stores the default qualification root group, so
-/// every later read answers a non-empty one.
-///
-/// A Device Advisor root group is a document naming the test groups a run executes. This
-/// emulator attaches no device test runner ([`NO_TEST_RUNNER_REASON`]) and so holds no
-/// test-case catalog to enumerate; what it materialises is the single default qualification
-/// group with the default configuration the prose names, in that document shape — non-empty,
-/// and well inside `RootGroup`'s `len 0..2048`.
-///
-/// Its internal structure is EMULATOR-CHOSEN: what the service contract fixes is that a
-/// qualification suite stores a non-empty root group and reads it back unchanged, not the
-/// document's shape, so a later change that gains a real test-group catalog can replace this
-/// value without breaking anything a caller may rely on. Its one `test` block is written in
-/// the form every STORED block carries ([`root_group::TEST_BLOCK_MEMBERS`]), so this value is
-/// already the one a read answers.
-pub const DEFAULT_QUALIFICATION_ROOT_GROUP: &str = concat!(
-    r#"{"configuration":{},"tests":[{"name":"Device Advisor qualification tests","#,
-    r#""configuration":{},"test":{"id":"qualification","testCase":null,"version":null}}]}"#
-);
-
 /// One of this service's two taggable resources, as a `resourceArn` names it.
 ///
 /// `ListTagsForResource`/`TagResource`/`UntagResource` all document the same thing about
@@ -310,11 +303,11 @@ pub fn parse_resource_arn(arn: &str) -> Result<TaggedResource, String> {
 
 /// The smallest step a write stamp advances by when the clock has not visibly moved.
 ///
-/// Timestamps leave this service as epoch seconds in an f64, whose mantissa resolves an
-/// epoch instant to about a microsecond: that is the finest difference a client can
-/// observe, so it is the step [`SuiteDefinition::write_stamp`] uses to keep successive
-/// write stamps strictly increasing.
-const WRITE_STAMP_TICK: Duration = Duration::from_micros(1);
+/// A timestamp this service reports carries at most millisecond resolution ([`now`]), so
+/// the millisecond is the finest difference a client can observe between two writes — and
+/// so the step [`SuiteDefinition::write_stamp`] uses to keep successive write stamps
+/// strictly increasing without reporting a finer instant than the clock resolves.
+const WRITE_STAMP_TICK: Duration = Duration::from_millis(1);
 
 /// A stored suite definition: its identity, its ONE live configuration, the version labels
 /// it has handed out, and its timestamps.
@@ -325,7 +318,8 @@ const WRITE_STAMP_TICK: Duration = Duration::from_micros(1);
 /// beside a single [`configuration`](Self::configuration), not a label -> configuration map.
 #[derive(Debug, Clone)]
 pub struct SuiteDefinition {
-    /// The minted `suiteDefinitionId` (a UUID, so inside the modelled 12..36 length).
+    /// The minted `suiteDefinitionId` ([`new_resource_id`], so inside the modelled 12..36
+    /// length).
     pub id: String,
     /// `arn:aws:iotdeviceadvisor:<region>:<account>:suitedefinition/<id>`.
     pub arn: String,
@@ -429,7 +423,7 @@ impl SuiteDefinition {
 /// A stored suite run of one definition version.
 #[derive(Debug, Clone)]
 pub struct SuiteRun {
-    /// The minted `suiteRunId` (a UUID).
+    /// The minted `suiteRunId` ([`new_resource_id`]).
     pub id: String,
     /// `arn:aws:iotdeviceadvisor:<region>:<account>:suiterun/<definition id>/<run id>`,
     /// minted in the scope the parent definition's own ARN records (see [`ArnScope`]).
@@ -484,7 +478,12 @@ impl SuiteRun {
                 "PENDING" => {
                     self.status = "RUNNING".to_string();
                     self.leave_pending(due);
-                    self.next_transition_at = due.checked_add(execution.window());
+                    // The due instant a stamp is read off carries the clock's own
+                    // resolution ([`resolved_to_millis`]), whatever the execution window
+                    // adds to it.
+                    self.next_transition_at = due
+                        .checked_add(execution.window())
+                        .map(resolved_to_millis);
                 }
                 "RUNNING" => {
                     self.status = execution.outcome().to_string();
@@ -1228,7 +1227,13 @@ pub struct PageRequest {
 /// from the beginning (`Token` is `len 0..2000`, and an empty token carries no position, so
 /// it is the same request as naming none), any other token must name a position in the very
 /// set this call is listing, and an absent `maxResults` means one page holds everything, so
-/// it defaults to [`MAX_RESULTS_MAX`].
+/// it defaults to [`MAX_RESULTS_MAX`] — as does a `maxResults` of zero or less, which asks
+/// for a page bounded by nothing and is therefore the same request as naming none.
+///
+/// A `maxResults` OUTSIDE the `range 1..50` its shape publishes is served rather than
+/// refused: Device Advisor does not judge the page size by that range (the member carries
+/// `skip_validation`, see `crate::ops::types`), so a listing asked for a larger page answers
+/// one, bounded only by the set it is listing.
 ///
 /// `positions` is that set: the ids of the entries this call's own filters select, in the
 /// listing's order — exactly the values this listing hands a `nextToken` out for. The token
@@ -1259,11 +1264,16 @@ pub fn page_request<'a>(
         }
     };
 
-    // The boundary validator has already refused a `maxResults` outside `range 1..50`;
-    // `max(1)` only keeps a paging loop terminating if it ever stops doing so.
-    let page_size = usize::try_from(max_results.unwrap_or(MAX_RESULTS_MAX))
-        .unwrap_or(1)
-        .max(1);
+    // A page size the caller named is the size it asked for, whatever the `range 1..50` the
+    // member publishes says: Device Advisor does not refuse a listing for it (the member
+    // carries `skip_validation`, see `crate::ops::types`), so the listing serves the page.
+    // A size of zero or less bounds a page by nothing, which is the same request as naming
+    // no size at all, and it is read as that rather than as a page of nothing — so a paging
+    // loop always makes progress.
+    let page_size = max_results
+        .filter(|named| *named > 0)
+        .unwrap_or(MAX_RESULTS_MAX);
+    let page_size = usize::try_from(page_size).unwrap_or(1).max(1);
 
     Ok(PageRequest {
         resume_at,
@@ -1303,15 +1313,19 @@ pub fn root_group_violation(configuration: &SuiteDefinitionConfiguration) -> Opt
 /// ([`definition_configuration_violation`]), so an empty `rootGroup` that reaches here
 /// belongs to a qualification suite.
 ///
+/// `rootGroup` is resolved one level INSIDE the member, by the one reading of it
+/// ([`stored_root_group`]): the EMPTY value the prose defines as asking for the default
+/// qualification suite is stored as that default, and a document is stored in the canonical
+/// form a read answers — members sorted, every `test` block carrying its whole member set —
+/// so what a read answers is a property of the document rather than of the text it arrived
+/// in.
+///
 /// The two optional booleans are resolved alike because they are the same kind of member on
 /// the same shape — an absent one has always behaved as `false` everywhere in this crate
 /// (`intendedForQualification` decides whether a run has a qualification report and whether
 /// an empty `rootGroup` is legal, and both read `Some(true)` only), so resolving it changes
 /// no decision, only what a read reports.
 ///
-/// `rootGroup` is resolved the same way, one level INSIDE the member: the service keeps the
-/// document rather than the caller's text, so every `test` block of it is stored carrying its
-/// whole member set ([`root_group::normalized_root_group`]).
 pub fn resolved_configuration(
     mut configuration: SuiteDefinitionConfiguration,
 ) -> SuiteDefinitionConfiguration {
@@ -1324,10 +1338,7 @@ pub fn resolved_configuration(
             .protocol
             .unwrap_or_else(|| DEFAULT_PROTOCOL.to_string()),
     );
-    if configuration.root_group.is_empty() {
-        configuration.root_group = DEFAULT_QUALIFICATION_ROOT_GROUP.to_string();
-    }
-    configuration.root_group = normalized_root_group(&configuration.root_group);
+    configuration.root_group = stored_root_group(&configuration.root_group);
     configuration
 }
 
@@ -1477,19 +1488,82 @@ pub fn definition_collection_arn(region: &str) -> String {
     arn(region, "suitedefinition")
 }
 
-/// A freshly minted `UUID`-shaped id: a random v4 UUID, 36 characters, inside the
-/// modelled 12..36 length.
+/// How many characters an id this service mints carries: `UUID`'s published length floor
+/// (`smithy_query(query="shape",shape="UUID")`: `len 12..36`), which is the width Device
+/// Advisor writes a suite definition's and a suite run's id in.
+pub const MINTED_ID_LENGTH: usize = 12;
+
+/// The characters an id this service mints is drawn from: the digits and the lower-case
+/// letters, and nothing else — no hyphen, no upper case.
+const MINTED_ID_ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// A freshly minted resource id: [`MINTED_ID_LENGTH`] characters of
+/// [`MINTED_ID_ALPHABET`], the form Device Advisor identifies a suite definition and a
+/// suite run by — an OPAQUE id, so nothing may authenticate on it or read structure out of
+/// it.
 ///
-/// The generator is the `uuid` crate's, reached through `emulator_telemetry`'s `random()`
-/// constructor — `uuid::Uuid::new_v4().as_hyphenated()` verbatim
-/// (`vendor/emulator-telemetry/src/types.rs`) — because `emulator-telemetry` is already
-/// one of this crate's dependencies, so no new entry in the workspace lockfile is needed
-/// for it. Only the generator is borrowed: the newtype's telemetry meaning is dropped on
-/// the next line and nothing about the UUID's layout or entropy is relied on here. The
-/// same borrowing is what `service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend`
-/// does for its ids.
-pub fn new_uuid() -> String {
-    ::emulator_telemetry::BatchId::random().as_str().to_string()
+/// The model bounds the id's length alone, and the id's VALUE is per-resource; what is
+/// fixed is the width and the character set, which is what a client that pins the id's form
+/// (a pattern, a fixed-width key, an ARN resource-portion parser) reads. Every ARN and
+/// every stored cross-reference is built from the id this hands back, so one id identifies
+/// a resource everywhere.
+///
+/// The randomness is the `uuid` crate's, reached through `emulator_telemetry`'s `random()`
+/// constructor — `uuid::Uuid::new_v4()` rendered canonically
+/// (`vendor/emulator-telemetry/src/types.rs`) — because `emulator-telemetry` is already one
+/// of this crate's dependencies, so no new entry in the workspace lockfile is needed for
+/// it; only the generator is borrowed, and its 128 bits are rendered in this alphabet here.
+/// Nothing is a hand-rolled generator.
+pub fn new_resource_id() -> String {
+    let mut bits = fresh_random_bits();
+    let mut digits = [b'0'; MINTED_ID_LENGTH];
+    // Least significant digit first, so the id is exactly `MINTED_ID_LENGTH` characters
+    // whatever the drawn value is — a small one is zero-padded rather than shortened.
+    for digit in digits.iter_mut().rev() {
+        *digit = MINTED_ID_ALPHABET[(bits % 36) as usize];
+        bits /= 36;
+    }
+    String::from_utf8(digits.to_vec()).expect("the minted-id alphabet is ASCII")
+}
+
+/// The 128 bits of a fresh version-4 UUID, as one integer.
+fn fresh_random_bits() -> u128 {
+    ::emulator_telemetry::BatchId::random()
+        .as_str()
+        .chars()
+        .filter_map(|character| character.to_digit(16))
+        .fold(0u128, |bits, digit| (bits << 4) | u128::from(digit))
+}
+
+/// The instant this service stamps a record with: the host clock, resolved to the
+/// millisecond.
+///
+/// Every timestamp member of this service is a `Timestamp` with no `timestampFormat`
+/// trait, so restJson1 serializes it as epoch seconds — a JSON number whose fractional
+/// digits are part of the value a client reads, compares and re-emits. An AWS service clock
+/// resolves to the millisecond, so an instant is truncated to the millisecond when it is
+/// TAKEN rather than when it is serialized: the stored record then holds exactly the
+/// instant every projection of it reports, and a read, a listing and the write's own
+/// response all answer one value.
+pub fn now() -> SystemTime {
+    resolved_to_millis(SystemTime::now())
+}
+
+/// `at` with anything finer than a millisecond dropped.
+///
+/// Separate from [`now`] so an instant this service DERIVES from a stored one (a status
+/// transition's due instant, a test case's window) is reported at the same resolution as
+/// the instants it was computed from.
+pub fn resolved_to_millis(at: SystemTime) -> SystemTime {
+    /// Nanoseconds in a millisecond.
+    const NANOS_PER_MILLI: u32 = 1_000_000;
+
+    let Ok(since_epoch) = at.duration_since(UNIX_EPOCH) else {
+        return at;
+    };
+    let finer_than_a_millisecond =
+        Duration::from_nanos(u64::from(since_epoch.subsec_nanos() % NANOS_PER_MILLI));
+    at.checked_sub(finer_than_a_millisecond).unwrap_or(at)
 }
 
 /// The region to stamp into ARNs: the SigV4 credential scope's region when
@@ -1801,6 +1875,15 @@ pub fn definition_configuration_violation(
     if let Some(violation) = root_group_violation(configuration) {
         return Some(violation);
     }
+    // The document is kept by this store and the service does not bound its length, so the
+    // store's own occupancy ceiling does ([`occupancy`]).
+    if let Some(violation) = oversized_value_violation(
+        "rootGroup",
+        &configuration.root_group,
+        MAX_STORED_ROOT_GROUP_LENGTH,
+    ) {
+        return Some(violation);
+    }
     if let Some(violation) = arn_member_violation(
         "suiteDefinitionConfiguration.devicePermissionRoleArn",
         &configuration.device_permission_role_arn,
@@ -1908,8 +1991,9 @@ fn is_bare_authority(value: &str) -> bool {
 /// Derived from the report's own subject: the definition that was run and the run that
 /// produced the report, so every read of one report announces the same URL rather than a
 /// freshly invented one, and the URL names the record it can be traced back to. The ids
-/// are the UUIDs this service mints, which carry no character the path shape would have to
-/// escape. AWS announces the document from object storage, which this emulator does not
+/// are the ones this service mints ([`new_resource_id`]), which carry no character the path
+/// shape would have to escape. AWS announces the document from object storage, which this
+/// emulator does not
 /// have; what it announces instead is this locator on the endpoint the caller reached,
 /// never a literal AWS endpoint (which would send a following client to the real service).
 pub fn qualification_report_url(

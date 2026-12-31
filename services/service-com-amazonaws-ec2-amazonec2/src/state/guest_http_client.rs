@@ -117,7 +117,7 @@ const HOST_HEADER: &str = "host";
 
 /// The destination that names the client's own standard output rather than a file of the
 /// machine, which is how a script pipes what it fetched into the command after it.
-const STANDARD_OUTPUT: &str = "-";
+pub(super) const STANDARD_OUTPUT: &str = "-";
 
 /// What the client fetched, or `None` when the invocation addresses no server this emulator
 /// carries a request to — another scheme, a form the shared reading does not perform, or an

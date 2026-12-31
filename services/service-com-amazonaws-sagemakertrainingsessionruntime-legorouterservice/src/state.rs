@@ -73,6 +73,11 @@ pub use sampled_tokens::*;
 mod prompt_logprobs;
 pub use prompt_logprobs::*;
 
+/// The per-token scores a chat completion carries when its body asks for them: the same
+/// content concern on the two inference surfaces.
+mod completion_logprobs;
+pub use completion_logprobs::*;
+
 /// What the base model a session adapts can hold, which is what decides whether an
 /// operation's input could be processed at all.
 mod base_model_context;
@@ -1347,8 +1352,7 @@ pub fn session_not_found(training_session_name: &str, region: &str) -> String {
 pub enum SampleRefusal {
     /// A request the model's prose rules out: a 400 `ValidationException`.
     Validation(String),
-    /// A session, or a checkpoint of it, this emulator does not hold: a 404
-    /// `ResourceNotFoundException`.
+    /// A session this emulator does not hold: a 404 `ResourceNotFoundException`.
     NotFound(String),
     /// A session whose lifecycle state cannot accept the request: a 409
     /// `ConflictException`.
@@ -1377,6 +1381,12 @@ pub enum SampleRefusal {
 /// is what `TrainingSessionModelConfig$BaseModelArn` gives it — and nothing about writing
 /// one is a precondition of being sampled.
 ///
+/// `model_package_arn` is an IDENTIFIER this surface resolves rather than a member whose
+/// syntax it judges, so a value that resolves to no checkpoint of the session is a fault of
+/// the REQUEST — a `ValidationException` naming the identifier
+/// ([`no_checkpoint_for_identifier`]) — and not a session or operation that does not exist,
+/// which is what the modelled `ResourceNotFoundException` reports.
+///
 /// An inference call never materialises a session record: only a submit does that.
 pub fn resolve_sample_checkpoint(
     store: &mut ComAmazonawsSagemakertrainingsessionruntimeLegorouterserviceState,
@@ -1386,12 +1396,6 @@ pub fn resolve_sample_checkpoint(
     now: SystemTime,
     admission: &SessionAdmission,
 ) -> Result<String, SampleRefusal> {
-    if let Some(arn) = model_package_arn {
-        if let Err(reason) = validate_model_package_arn("modelPackageArn", arn) {
-            return Err(SampleRefusal::Validation(reason));
-        }
-    }
-
     if let Some(refusal) = admission.refusal(training_session_name, region) {
         // A session the control plane no longer holds takes its runtime records with it.
         release_session_if_deleted(store, training_session_name, admission);
@@ -1410,11 +1414,10 @@ pub fn resolve_sample_checkpoint(
         .map(|checkpoint| checkpoint.model_package_arn.clone());
 
     match (model_package_arn, checkpoint) {
-        // A checkpoint the caller named must be one this session wrote: any other model
-        // package is not a model of this session at all.
-        (Some(arn), None) => Err(SampleRefusal::NotFound(checkpoint_not_of_session(
-            arn,
-            training_session_name,
+        // An identifier the caller named must resolve to a checkpoint this session wrote:
+        // any other value names no model of this session, whatever shape it has.
+        (Some(identifier), None) => Err(SampleRefusal::Validation(no_checkpoint_for_identifier(
+            identifier,
         ))),
         (_, Some(arn)) => Ok(arn),
         // No checkpoint yet: the session is served by the base model it adapts.
@@ -1427,13 +1430,16 @@ pub fn resolve_sample_checkpoint(
     }
 }
 
-/// How an inference call reports a model package that is not one of the named session's
-/// checkpoints: the resource the call asked for and the session it was asked of.
-pub fn checkpoint_not_of_session(model_package_arn: &str, training_session_name: &str) -> String {
-    format!(
-        "Model package {model_package_arn} is not a checkpoint of training session \
-         {training_session_name}."
-    )
+/// How an inference call reports an identifier that resolves to no checkpoint of the
+/// session it was asked of: the fixed text and the identifier the request itself sent,
+/// verbatim.
+///
+/// The header carries an IDENTIFIER of a checkpoint rather than a member whose syntax this
+/// surface judges, so every value that resolves to no checkpoint — one of another session,
+/// one of a group rather than a version, one that is no ARN at all — is reported the same
+/// way, against the identifier as it was sent.
+pub fn no_checkpoint_for_identifier(identifier: &str) -> String {
+    format!("No checkpoint found for identifier: {identifier}")
 }
 
 /// Why an inference call against a session whose record names no model at all cannot be

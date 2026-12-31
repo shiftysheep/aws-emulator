@@ -311,8 +311,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 index.last_updated_at = now;
                                 if index.state == crate::state::IndexLifecycle::Active {
                                     index.state = crate::state::IndexLifecycle::Updating;
-                                    index.settles_at =
-                                        Some(now + crate::state::INDEX_SETTLE_DELAY);
+                                    index.owe_transition(now);
                                 }
                                 (
                                     Some(index.arn.clone()),

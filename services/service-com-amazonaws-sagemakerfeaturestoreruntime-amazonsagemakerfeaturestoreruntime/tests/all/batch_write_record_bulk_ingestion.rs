@@ -982,27 +982,25 @@ async fn a_whole_record_write_replaces_the_stored_record_only_with_a_greater_eve
 async fn target_stores_decides_whether_the_online_store_takes_the_entry() {
     // "A list of stores to which you're adding the record. By default, Feature Store
     // adds the record to all of the stores that you're using for the FeatureGroup." This
-    // service is the OnlineStore data plane, so the class the rule spans is every
-    // `TargetStores` list the modelled `len 1..2` admits, plus its absence.
+    // service is the OnlineStore data plane, and the groups this suite writes to were
+    // created with an OnlineStore and no OfflineStore — so the class the rule spans is
+    // every `TargetStores` list the modelled `len 1..2` admits, plus its absence: a list
+    // naming only stores the group HAS decides whether the OnlineStore takes the entry,
+    // and one naming a store it does not have is that entry's own failure
+    // (`batch_write_record_target_store_enablement` drives that refusal over both kinds of
+    // group).
     //
-    // (case, the TargetStores the entry names, whether the OnlineStore must hold it)
-    let cases: Vec<(&str, Value, bool)> = vec![
-        ("no TargetStores at all", Value::Null, true),
-        ("the OnlineStore alone", json!(["OnlineStore"]), true),
+    // (case, the TargetStores the entry names)
+    let cases: Vec<(&str, Value)> = vec![
+        ("no TargetStores at all", Value::Null),
+        ("the OnlineStore alone", json!(["OnlineStore"])),
         (
-            "both stores",
-            json!(["OnlineStore", "OfflineStore"]),
-            true,
+            "the OnlineStore twice, which the modelled length admits",
+            json!(["OnlineStore", "OnlineStore"]),
         ),
-        (
-            "both stores, the offline one first",
-            json!(["OfflineStore", "OnlineStore"]),
-            true,
-        ),
-        ("the OfflineStore alone", json!(["OfflineStore"]), false),
     ];
 
-    for (case, target_stores, online) in cases {
+    for (case, target_stores) in cases {
         let emulator = Emulator::new();
         let mut written = entry(GROUP, IDENTIFIER_FEATURE, "C1", "Seattle");
         if !target_stores.is_null() {
@@ -1024,11 +1022,7 @@ async fn target_stores_decides_whether_the_online_store_takes_the_entry() {
 
         let (status, body) = emulator.get_record(GROUP, "C1").await;
         let served = record_pairs(&body);
-        let expected = if online {
-            entry_pairs(IDENTIFIER_FEATURE, "C1", "Seattle")
-        } else {
-            Vec::new()
-        };
+        let expected = entry_pairs(IDENTIFIER_FEATURE, "C1", "Seattle");
         assert_eq!(
             (status, served.clone()),
             (200, expected.clone()),

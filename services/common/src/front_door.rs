@@ -886,6 +886,29 @@ impl FrontDoor {
         door
     }
 
+    /// [`Self::reporting`] for an operation that is already wrapped in ANOTHER layer — so it
+    /// is an [`ErasedOperation`] but no longer an [`Operation`] — naming the operation `S`
+    /// whose input schema each violated member's binding is read off ([`binds_to_body`]).
+    ///
+    /// What it is for: a service whose recorded answer to one class of refused body is the
+    /// door's fixed sentence while another class of the SAME operation is stated by a layer
+    /// BEHIND the door — one that quotes a collection or restores an elided value, neither of
+    /// which a wording seam can reach. The door stays in front, as it is for every other
+    /// operation, and the layer it declines to answer for is served behind it.
+    ///
+    /// The layer is handed over ALREADY BOXED, for the reason
+    /// [`crate::quoted_refusals::QuotedRefusals::over`] states: `S` is named explicitly here,
+    /// and a second type parameter for the layer's own type would have to be named with it, so
+    /// erasing it at the call site is what keeps `S` the only thing a caller spells.
+    pub fn over_reporting<S: Operation>(
+        operation: Box<dyn ErasedOperation>,
+        report: BodyReport,
+    ) -> Self {
+        let mut door = Self::behind(operation, OperationWalks::of::<S>());
+        door.report = Some(report);
+        door
+    }
+
     /// Measure a body member whose model publishes a wider expression against the class
     /// this service's validator APPLIES to it ([`AppliedBodyClass`]), after the modelled
     /// violations and before the operation runs.
@@ -1325,6 +1348,10 @@ pub struct FrontDoorTable {
     /// wider one against ([`AppliedBodyClass`]), or `None` for a service whose validator
     /// applies every expression as the model publishes it.
     applied: Option<AppliedBodyClass>,
+    /// Whether every operation of this table is served behind the layer that states a
+    /// clause's value half as the request carried it, whole
+    /// ([`Self::restoring_elided_values`]).
+    restores_elided_values: bool,
 }
 
 impl FrontDoorTable {
@@ -1339,6 +1366,7 @@ impl FrontDoorTable {
             uri_wording: None,
             uri_answer: None,
             applied: None,
+            restores_elided_values: false,
         }
     }
 
@@ -1353,6 +1381,7 @@ impl FrontDoorTable {
             uri_wording: None,
             uri_answer: None,
             applied: None,
+            restores_elided_values: false,
         }
     }
 
@@ -1372,6 +1401,7 @@ impl FrontDoorTable {
             uri_wording: None,
             uri_answer: None,
             applied: None,
+            restores_elided_values: false,
         }
     }
 
@@ -1401,6 +1431,7 @@ impl FrontDoorTable {
             uri_wording: None,
             uri_answer: None,
             applied: None,
+            restores_elided_values: false,
         }
     }
 
@@ -1422,6 +1453,7 @@ impl FrontDoorTable {
             uri_wording: Some(uri),
             uri_answer: None,
             applied: None,
+            restores_elided_values: false,
         }
     }
 
@@ -1435,6 +1467,25 @@ impl FrontDoorTable {
     #[must_use]
     pub fn answering_uri(mut self, answer: UriAnswer) -> Self {
         self.uri_answer = Some(answer);
+        self
+    }
+
+    /// State the value half of every clause of every operation of this table as the request
+    /// carried it, WHOLE — the layer
+    /// [`crate::quoted_refusals::QuotedRefusals::over_restoring_elided_values_keeping_withheld`]
+    /// is, served between each door and its operation.
+    ///
+    /// An AWS constraint clause quotes the value that broke the constraint as the request
+    /// carried it, however long that value was, while the framework's own walk renders it
+    /// through a ceiling of its own (a byte-bounded prefix plus a marker naming the byte
+    /// count), which is text AWS never emits. That is a fact about the ENDPOINT and not about
+    /// one of its operations — a member past the ceiling is refused the same way whichever
+    /// operation carried it — so it is stated for the whole table rather than per operation,
+    /// and a value the validating walk WITHHELD (a `@sensitive` member's) stays withheld,
+    /// since disclosing one is a second, independent claim about a service.
+    #[must_use]
+    pub fn restoring_elided_values(mut self) -> Self {
+        self.restores_elided_values = true;
         self
     }
 
@@ -1454,7 +1505,21 @@ impl FrontDoorTable {
         operation: Box<dyn ErasedOperation>,
         walks: OperationWalks,
     ) -> &mut Self {
-        let mut door = FrontDoor::behind(operation, walks);
+        // The layer this table serves every operation over, where it states one: built from
+        // the reads above rather than from the operation's TYPE, so wrapping a table's
+        // operations costs no body per operation.
+        let served = if self.restores_elided_values {
+            Box::new(
+                crate::quoted_refusals::QuotedRefusals::over_restoring_elided_values_keeping_withheld_read(
+                    operation,
+                    walks.read,
+                    walks.input_schema,
+                ),
+            ) as Box<dyn ErasedOperation>
+        } else {
+            operation
+        };
+        let mut door = FrontDoor::behind(served, walks);
         // The same precedence the doors are built with: an answer states a refused body
         // whole, then a report words one, then a wording states its clauses.
         match (self.wording, self.answer, self.report) {

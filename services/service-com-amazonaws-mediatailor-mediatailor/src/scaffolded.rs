@@ -261,6 +261,68 @@ impl SerializableStruct for NotFoundException {
     }
 }
 
+/// The `message` member of the synthetic in-use refusals below.
+static IN_USE_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#InUse$message",
+        "smithy.framework",
+        ERROR_MESSAGE_WIRE_KEY,
+    ),
+    ShapeType::String,
+    ERROR_MESSAGE_WIRE_KEY,
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic shape a refusal of a resource still in use carries
+/// its sentence in.
+///
+/// In the `smithy.framework` namespace for the same reason as the shapes above:
+/// it is in no model, so it must not collide with a modeled one. The wire error
+/// code comes from [`OperationError::shape_name`] — [`InUse`] carries it — so one
+/// shape serves refusals under either code.
+pub static IN_USE_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static("smithy.framework#InUse", "smithy.framework", "InUse"),
+    ShapeType::Structure,
+    &[&IN_USE_MESSAGE],
+);
+
+/// The payload of a refusal of a request to remove a resource something else
+/// still refers to: why the resource is held back, under the wire error code the
+/// refusal travels as.
+///
+/// MediaTailor holds a resource back from deletion while another resource refers
+/// to it, and the refusal names the referring resources so the caller knows what
+/// to remove first. The sentence travels under the lowercase `message` key
+/// ([`ERROR_MESSAGE_WIRE_KEY`]), as every refusal this crate words itself does,
+/// rather than under the `Message` the snapshot's own error shape declares: that
+/// is the key the recorded service answers a held-back delete under, and it is
+/// the one the framework's own renderer writes.
+#[derive(Debug, Clone)]
+pub struct InUse {
+    pub message: String,
+    /// The wire error code (`x-amzn-errortype`, `__type`) this refusal travels
+    /// as, and the HTTP status that goes with it — the pair the operation chose
+    /// (see [`Scaffolded::bad_request`] and [`Scaffolded::conflict`]).
+    pub code: &'static str,
+    pub status: u16,
+}
+
+impl std::fmt::Display for InUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for InUse {}
+
+impl SerializableStruct for InUse {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&IN_USE_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -289,6 +351,10 @@ pub enum Scaffolded<E> {
     /// request is well formed and the resource is simply absent. The wire
     /// status and code here are MediaTailor's own answer to that case.
     NotFound(NotFoundException),
+    /// The resource the request would remove is still referred to by another
+    /// one. Renders at the status and under the error code the refusal carries
+    /// (see [`Self::bad_request`] and [`Self::conflict`]).
+    InUse(InUse),
 }
 
 impl<E> Scaffolded<E> {
@@ -324,7 +390,49 @@ impl<E> Scaffolded<E> {
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::NotFound(NotFoundException::new(message))
     }
+
+    /// Refuse the request as unexpected data, with HTTP 400 under the one client
+    /// error code this service's model declares.
+    ///
+    /// Reach for this where the refusal is the model's `BadRequestException` but
+    /// the sentence has to reach the caller under the lowercase `message` key
+    /// the recorded service answers with (see [`InUse`]). Everything else about
+    /// it — the status, the code a client branches on — is that shape's.
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::InUse(InUse {
+            message: message.into(),
+            code: BAD_REQUEST_EXCEPTION_CODE,
+            status: BAD_REQUEST_STATUS,
+        })
+    }
+
+    /// Refuse the request because it conflicts with the state the resource is
+    /// in, with HTTP 409 `ConflictException`.
+    ///
+    /// Reach for this where the request is well formed and the resource exists,
+    /// but what it asks for cannot be done while something else holds: a delete
+    /// of a resource another one still refers to. The status is the load-bearing
+    /// part — a client retries a conflict and fails fast on a bad request — so a
+    /// refusal of that class answers 409 rather than this service's 400.
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::InUse(InUse {
+            message: message.into(),
+            code: CONFLICT_EXCEPTION_CODE,
+            status: CONFLICT_STATUS,
+        })
+    }
 }
+
+/// The error code the one client error this service's model declares travels
+/// under, and its modelled `@httpError` status.
+const BAD_REQUEST_EXCEPTION_CODE: &str = "BadRequestException";
+const BAD_REQUEST_STATUS: u16 = 400;
+
+/// The error code a conflict travels under, and the status that names one: the
+/// class a request refused because another resource holds the addressed one
+/// belongs to.
+const CONFLICT_EXCEPTION_CODE: &str = "ConflictException";
+const CONFLICT_STATUS: u16 = 409;
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -333,6 +441,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
             Self::NotFound(e) => write!(f, "{e}"),
+            Self::InUse(e) => write!(f, "{e}"),
         }
     }
 }
@@ -346,6 +455,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
             Self::NotFound(e) => e.source(),
+            Self::InUse(e) => e.source(),
         }
     }
 }
@@ -361,6 +471,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
             Self::NotFound(e) => e,
+            Self::InUse(e) => e,
         }
     }
 
@@ -370,6 +481,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::NotFound(_) => &NOT_FOUND_EXCEPTION_SCHEMA,
+            Self::InUse(_) => &IN_USE_SCHEMA,
         }
     }
 
@@ -383,6 +495,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
             Self::NotFound(_) => "NotFoundException",
+            Self::InUse(e) => e.code,
         }
     }
 
@@ -396,6 +509,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
             Self::NotFound(_) => 404,
+            Self::InUse(e) => e.status,
         }
     }
 
@@ -410,6 +524,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationException(_) => None,
             // Same reason again: the shape is not in the model.
             Self::NotFound(_) => None,
+            // Same reason again.
+            Self::InUse(_) => None,
         }
     }
 }

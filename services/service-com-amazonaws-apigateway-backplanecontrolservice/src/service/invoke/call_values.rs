@@ -35,6 +35,13 @@ pub(super) struct Routed<'a> {
     /// later renamed or reparented. EMPTY for a call that matched no resource of the
     /// deployment, which carries no resource to name.
     pub resource_id: &'a str,
+    /// The DEPLOYMENT this call is served out of, which `$context.deploymentId` names: the
+    /// stage's own, or the canary's for a request the canary served
+    /// ([`canary_release::ServedRelease`]).
+    pub deployment_id: &'a str,
+    /// Whether the stage's CANARY served this request, which `$context.isCanaryRequest`
+    /// names; `None` for a stage that carries no canary at all.
+    pub canary: Option<bool>,
     /// The path WITHIN the api the CLIENT addressed, which `$context.path` names together
     /// with the stage ([`stage_qualified_path`]) — it differs from the template for a
     /// parameterised resource, and only this is what was asked for.
@@ -69,13 +76,14 @@ pub(super) struct AddressedEndpoint {
 /// The host is the CUSTOM DOMAIN NAME for a request that arrived on one — the record's own
 /// name, which is the name a client of it addresses whichever published address it dialled,
 /// since the api and the stage are read out of that record rather than out of the request — and
-/// the host the client ADDRESSED otherwise, which is the same reading API Gateway V2 takes of
-/// the api's own endpoint
-/// (`service-com-amazonaws-apigatewayv2-apigatewayv2/src/service/invoke.rs`'s `endpoint_host`).
-/// Any PORT is removed: `domainName` is "the domain name" the request was made to, which a
-/// port belongs to the transport of rather than to the name. A request that states no host at
-/// all was made to the api's own endpoint, which is reported under the host AWS gives one
-/// ([`announced_address::execute_api_host`]), composed from the record's own id and Region.
+/// the AUTHORITY the client ADDRESSED otherwise. `$context.domainName` is "the full domain name
+/// used to invoke the API", so it is what the request ASKED FOR, and the emulator's own front
+/// door is reached on a PORT: a client that dialled `host:port` invoked the api at that
+/// authority, so the port stays and a value naming the endpoint is one the client can dial
+/// again. Any USERINFO is removed — that is a credential of the request rather than part of the
+/// name. A request that states no host at all was made to the api's own endpoint, which is
+/// reported under the host AWS gives one ([`announced_address::execute_api_host`]), composed
+/// from the record's own id and Region.
 pub(super) fn addressed_endpoint(
     resolved: &Resolved<'_, '_>,
     req: &RtRequest,
@@ -84,7 +92,7 @@ pub(super) fn addressed_endpoint(
         .custom_domain
         .map(str::to_string)
         .or_else(|| request_host_of(req))
-        .map(|host| ::service_common::data_plane_addressing::host_only(&host).to_string())
+        .map(|host| addressed_authority(&host).to_string())
         .filter(|host| !host.is_empty())
         .unwrap_or_else(|| {
             announced_address::execute_api_host(&resolved.api.id, resolved.api.arn_region())
@@ -95,10 +103,17 @@ pub(super) fn addressed_endpoint(
     }
 }
 
+/// The authority of `host` as the call reports the endpoint it was addressed to: the host and
+/// the port it names, with any userinfo removed.
+fn addressed_authority(host: &str) -> &str {
+    host.rsplit('@').next().unwrap_or(host)
+}
+
 /// The `$context` values of this call, keyed by the member path a mapping template writes.
 ///
 /// Only what the api's own records and the request itself say about the call: which api and
-/// stage answered it, the method it reached, the path it arrived at, WHICH REQUEST it is and
+/// stage answered it, WHICH DEPLOYMENT of that stage served it and whether the stage's canary
+/// did, the method it reached, the path it arrived at, WHICH REQUEST it is and
 /// WHEN it arrived, the account the api belongs to, the endpoint it was addressed on and the
 /// address it came from. A member no value here names is a reference the template is not
 /// rendered from at all.
@@ -140,6 +155,8 @@ pub(super) fn call_context(
         stage,
         resource_path,
         resource_id,
+        deployment_id,
+        canary,
         request_path,
         endpoint,
     } = *routed;
@@ -150,6 +167,24 @@ pub(super) fn call_context(
         ("resourcePath", resource_path.to_string()),
         ("path", addressed_path(stage, request_path, endpoint.path.as_deref())),
         ("accountId", ::engine::emulator_account_id().to_string()),
+        // "The ID of the deployment of the REST API" (`$context.deploymentId`): the
+        // deployment the stage POINTS AT for this request, which is what a client reads to
+        // tell which release answered it.
+        (DEPLOYMENT_ID_MEMBER, deployment_id.to_string()),
+        // "Indicates whether the request was served by the canary"
+        // (`$context.isCanaryRequest`): `true` for a request the stage's canary answered and
+        // `false` for one its own deployment answered while a canary was in place. A stage
+        // carrying NO canary marks a request neither way — there is no canary for it to have
+        // been served by — so the member renders empty for every request such a stage serves.
+        (
+            CANARY_REQUEST_MEMBER,
+            match canary {
+                Some(true) => "true",
+                Some(false) => "false",
+                None => "",
+            }
+            .to_string(),
+        ),
         ("requestId", ids.request_id.clone()),
         ("extendedRequestId", ids.extended_request_id.clone()),
         ("requestTimeEpoch", epoch_millis(now).to_string()),
@@ -188,6 +223,18 @@ pub(super) fn call_context(
 /// same map, and a SIMULATED call through `TestInvokeMethod` names the resource the caller
 /// addressed by it: one reading of which resource answered, under one member name.
 pub(crate) const RESOURCE_ID_MEMBER: &str = "resourceId";
+
+/// The `$context` member the DEPLOYMENT a call was served out of is named by:
+/// `$context.deploymentId`, "the ID of the deployment of the REST API" — the deployment the
+/// stage points at for this request, which a canary's own deployment takes the place of for a
+/// request the canary served.
+pub(super) const DEPLOYMENT_ID_MEMBER: &str = "deploymentId";
+
+/// The `$context` member that says whether the stage's CANARY served this request:
+/// `$context.isCanaryRequest`, which is `true` for a request the canary answered, `false` for
+/// one the stage's own deployment answered while a canary was in place, and empty for every
+/// request of a stage that carries no canary.
+pub(super) const CANARY_REQUEST_MEMBER: &str = "isCanaryRequest";
 
 /// The `$context` member path prefix of every value that says WHO made a call — the address
 /// it came from, the user agent it declared, and the principal its authorization

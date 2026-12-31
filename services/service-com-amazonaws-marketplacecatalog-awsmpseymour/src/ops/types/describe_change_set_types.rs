@@ -11,9 +11,10 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-marketplacecatalog-awsmpseymour.json");
 
-// `skip_validation` names `Catalog` for the reason given on `CancelChangeSetInput`: the
-// catalog syntax this service publishes is not the modelled `@pattern`, so the HANDLER
-// judges the member.
+// `skip_validation` names `Catalog` for the reason given on `CancelChangeSetInput`: a
+// catalog outside the syntax this service publishes has to be refused with the modelled
+// `ValidationException` and its 422, which no pre-dispatch refusal can carry, so the
+// HANDLER judges the member.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.marketplacecatalog#DescribeChangeSetRequest",
     skip_validation = ["Catalog"]

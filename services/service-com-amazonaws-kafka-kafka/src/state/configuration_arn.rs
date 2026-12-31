@@ -126,14 +126,19 @@ pub fn region_refusal(arn: &str, endpoint_region: &str) -> Option<ArnRegionRefus
     }
 }
 
-/// One of the two refusals [`region_refusal`] reaches, as the payload the calling
-/// operation returns through its own modelled error.
+/// One of the two refusals a gate of the configuration family reaches, as the
+/// payload the calling operation returns through its own modelled error: the
+/// Region reading here ([`region_refusal`]) and the selection an unresolvable
+/// reference earns ([`crate::state::unresolvable_configuration_reference`]) both
+/// answer in it, since both choose between the same two shapes.
 #[derive(Debug)]
 pub enum ArnRegionRefusal {
-    /// HTTP 404: the configuration belongs to another Region, so this endpoint does
-    /// not hold it.
+    /// HTTP 404: the configuration this endpoint does not hold — one of another
+    /// Region, or one whose ARN has been superseded.
     NotFound(crate::ops::types::NotFoundException),
-    /// HTTP 400: the Region segment is no Region at all.
+    /// HTTP 400: a reference this endpoint reports as the request's own error —
+    /// a Region segment that is no Region at all, or an ARN of this Region that
+    /// resolves to no configuration.
     BadRequest(crate::ops::types::BadRequestException),
 }
 

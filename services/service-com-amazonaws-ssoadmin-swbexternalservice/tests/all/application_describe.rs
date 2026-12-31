@@ -47,12 +47,15 @@ use crate::ssoadmin_permission_sets::{
 /// publishes over the wire.
 const CUSTOM_PROVIDER_ARN: &str = "arn:aws:sso::aws:applicationProvider/custom";
 
-/// Every member the model declares for this operation's OUTPUT, and no other.
+/// Every member this operation's OUTPUT carries, and no other: the ones the model declares,
+/// plus the `Application` envelope AWS answers with beside them (recorded behaviour the
+/// upstream model declares nowhere — see `smithy-model/LOCAL-ADDITIONS.md`).
 ///
 /// SOURCE: `smithy_query(query="operation",operation="DescribeApplication",
 /// model_path="services/service-com-amazonaws-ssoadmin-swbexternalservice/smithy-model/com-amazonaws-ssoadmin-swbexternalservice.json")`
-/// → `output`.
-const MODELLED_OUTPUT_MEMBERS: [&str; 11] = [
+/// → `output`, plus `smithy-model/local-additions.json`.
+const MODELLED_OUTPUT_MEMBERS: [&str; 12] = [
+    "Application",
     "ApplicationAccount",
     "ApplicationArn",
     "ApplicationProviderArn",
@@ -69,7 +72,8 @@ const MODELLED_OUTPUT_MEMBERS: [&str; 11] = [
 /// The output members a describe must ALWAYS report: the ones every stored record holds a
 /// value for. `Description` is the one member of [`MODELLED_OUTPUT_MEMBERS`] a create can
 /// leave unstored, so it is the only one that may be absent.
-const ALWAYS_REPORTED_MEMBERS: [&str; 10] = [
+const ALWAYS_REPORTED_MEMBERS: [&str; 11] = [
+    "Application",
     "ApplicationAccount",
     "ApplicationArn",
     "ApplicationProviderArn",
@@ -142,12 +146,15 @@ impl Row {
 
     /// The `PortalOptions` a describe must report: the ones stored, with the model's own
     /// default for `Visibility` (`smithy_query(query="shape",shape="PortalOptions")` →
-    /// `Visibility` `default: "ENABLED"`) standing in where the create sent none.
+    /// `Visibility` `default: "ENABLED"`) standing in where the create sent none, and the
+    /// `Visible` boolean every reported application carries beside it — the boolean form of
+    /// that same visibility, so the two can never disagree.
     fn expected_portal_options(&self) -> Value {
         let mut options = self.portal_options.clone().unwrap_or_else(|| json!({}));
         if options.get("Visibility").is_none() {
             options["Visibility"] = json!("ENABLED");
         }
+        options["Visible"] = json!(options["Visibility"] == json!("ENABLED"));
         options
     }
 }

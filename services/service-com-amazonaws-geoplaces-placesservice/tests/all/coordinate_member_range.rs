@@ -30,10 +30,11 @@ use crate::places_catalog::{
 const SEATTLE: [f64; 2] = [-122.3493, 47.6205];
 
 /// Assert one refusal: HTTP 400, the modelled error code, and the coordinate rule
-/// stated for the member at fault in the message and in that member's `FieldList`
-/// entry.
-fn assert_refused_on(case: &str, call: &Call, member: &str) {
-    assert_member_refusal(case, call, member, &coordinate_rule(member));
+/// stated for the ELEMENT at fault in the message and in that member's `FieldList`
+/// entry. `index` is the position of the first double of `member` that left the
+/// range its axis is documented in — the one the refusal is about.
+fn assert_refused_on(case: &str, call: &Call, member: &str, index: usize) {
+    assert_member_refusal(case, call, member, &coordinate_rule(member, index));
 }
 
 /// Every operation a `Filter.BoundingBox` can arrive at, with `area` as its search
@@ -73,22 +74,25 @@ fn box_requests(area: &Value) -> Vec<(&'static str, &'static str, Value)> {
 /// The rows differ along WHICH of the box's four doubles leaves the range and by
 /// how far: one past each published bound of longitude and latitude, in the
 /// `[west, south]` corner and in the `[east, north]` corner, and absurdly far out.
+/// Each row names the position of the FIRST double out of range, which is the
+/// coordinate the refusal points at.
 #[tokio::test]
 async fn a_bounding_box_corner_outside_the_wgs84_range_is_refused() {
     let emulator = Emulator::new();
-    // `[west, south, east, north]`, one double out of range per row.
-    for (case, area) in [
-        ("west-past-the-antimeridian", [-180.000_001_f64, -10.0, 10.0, 10.0]),
-        ("east-past-the-antimeridian", [-10.0, -10.0, 180.000_001, 10.0]),
-        ("south-past-the-pole", [-10.0, -90.000_001, 10.0, 10.0]),
-        ("north-past-the-pole", [-10.0, -10.0, 10.0, 90.000_001]),
-        ("far-out-in-every-double", [-500.0, -500.0, 500.0, 500.0]),
-        ("longitudes-a-whole-turn-out", [1.0e9, 0.0, 1.000_000_001e9, 1.0]),
+    // `[west, south, east, north]`, one double out of range per row, with the
+    // position of the first double that leaves it.
+    for (case, area, index) in [
+        ("west-past-the-antimeridian", [-180.000_001_f64, -10.0, 10.0, 10.0], 0),
+        ("east-past-the-antimeridian", [-10.0, -10.0, 180.000_001, 10.0], 2),
+        ("south-past-the-pole", [-10.0, -90.000_001, 10.0, 10.0], 1),
+        ("north-past-the-pole", [-10.0, -10.0, 10.0, 90.000_001], 3),
+        ("far-out-in-every-double", [-500.0, -500.0, 500.0, 500.0], 0),
+        ("longitudes-a-whole-turn-out", [1.0e9, 0.0, 1.000_000_001e9, 1.0], 0),
     ] {
         for (operation, path, body) in box_requests(&json!(area)) {
             let case = format!("{case}-{operation}");
             let call = emulator.post(path, &body).await;
-            assert_refused_on(&case, &call, "Filter.BoundingBox");
+            assert_refused_on(&case, &call, "Filter.BoundingBox", index);
         }
     }
 }
@@ -124,12 +128,12 @@ async fn a_bounding_box_of_the_wrong_length_is_told_the_length_rule() {
         (
             "three-doubles",
             json!([-10.0, -10.0, 10.0]),
-            "'Filter.BoundingBox' must have a length of at least 4",
+            "'Filter.BoundingBox' must have length at least 4",
         ),
         (
             "five-doubles",
             json!([-10.0, -10.0, 10.0, 10.0, 10.0]),
-            "'Filter.BoundingBox' must have a length of at most 4",
+            "'Filter.BoundingBox' must have length at most 4",
         ),
     ] {
         for (operation, path, body) in box_requests(&area) {
@@ -159,18 +163,19 @@ async fn a_bounding_box_of_the_wrong_length_is_told_the_length_rule() {
 #[tokio::test]
 async fn a_bounding_box_of_non_finite_doubles_is_refused() {
     let emulator = Emulator::new();
-    for (case, area) in [
-        ("all-nan", json!(["NaN", "NaN", "NaN", "NaN"])),
+    for (case, area, index) in [
+        ("all-nan", json!(["NaN", "NaN", "NaN", "NaN"]), 0),
         (
             "infinite-corners",
             json!(["-Infinity", "-Infinity", "Infinity", "Infinity"]),
+            0,
         ),
-        ("one-nan-corner", json!([-10.0, -10.0, "NaN", 10.0])),
+        ("one-nan-corner", json!([-10.0, -10.0, "NaN", 10.0]), 2),
     ] {
         for (operation, path, body) in box_requests(&area) {
             let case = format!("{case}-{operation}");
             let call = emulator.post(path, &body).await;
-            assert_refused_on(&case, &call, "Filter.BoundingBox");
+            assert_refused_on(&case, &call, "Filter.BoundingBox", index);
         }
     }
 }
@@ -181,10 +186,10 @@ async fn a_bounding_box_of_non_finite_doubles_is_refused() {
 #[tokio::test]
 async fn a_position_member_outside_the_range_is_told_the_coordinate_rule() {
     let emulator = Emulator::new();
-    for (case, pair) in [
-        ("longitude-past-east", [180.000_001_f64, 10.0]),
-        ("latitude-past-north", [10.0, 90.000_001]),
-        ("far-out", [-500.0, -500.0]),
+    for (case, pair, index) in [
+        ("longitude-past-east", [180.000_001_f64, 10.0], 0),
+        ("latitude-past-north", [10.0, 90.000_001], 1),
+        ("far-out", [-500.0, -500.0], 0),
     ] {
         let rows: Vec<(&str, &str, Value)> = vec![
             (
@@ -245,7 +250,7 @@ async fn a_position_member_outside_the_range_is_told_the_coordinate_rule() {
         for (member, path, body) in rows {
             let case = format!("{case}-{member}-{}", path.trim_start_matches("/v2/"));
             let call = emulator.post(path, &body).await;
-            assert_refused_on(&case, &call, member);
+            assert_refused_on(&case, &call, member, index);
         }
     }
 }

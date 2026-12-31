@@ -269,7 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reads as "no such route table".
             let route_table_id = input.transit_gateway_route_table_id.as_str();
             state::require_well_formed_transit_gateway_route_table_id(route_table_id)?;
-            if !store.transit_gateway_route_tables.contains_key(route_table_id) {
+            if !store.holds_transit_gateway_route_table_in_service(route_table_id) {
                 return Err(state::invalid_transit_gateway_route_table_id_not_found(
                     route_table_id,
                 ));

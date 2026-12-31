@@ -482,10 +482,9 @@ async fn deleting_through_an_unresolved_target_answers_the_modelled_success() {
 /// request's own members, which is why an `executionId` outside its modelled bound beside such
 /// a target is answered about the target and not about the member.
 ///
-/// The rows span the ways an ARN names no device of this account: another account's ARN,
-/// another service's, another IoT resource type's, a `thing/` ARN carrying no device name and
-/// one of this account's own form naming a device nothing was created for and no execution is
-/// addressed to, each with an `executionId` the model admits and one it does not.
+/// The rows span the ways an ARN names a device outside this account: another account's ARN,
+/// another service's, another IoT resource type's and a `thing/` ARN carrying no device name,
+/// each with an `executionId` the model admits and one it does not.
 #[tokio::test]
 async fn a_target_outside_this_account_is_refused_on_the_arn() {
     let over_long = "a".repeat(65);
@@ -505,10 +504,6 @@ async fn a_target_outside_this_account_is_refused_on_the_arn() {
         (
             "a thing ARN carrying no device name",
             format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:thing/"),
-        ),
-        (
-            "a thing ARN of this account for a device nothing created",
-            format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:thing/never-created"),
         ),
     ];
     for (case, target_arn) in rows {
@@ -557,9 +552,10 @@ async fn a_target_outside_this_account_is_refused_on_the_arn() {
 /// `CommandExecutionId`'s `@length 1..64` is `ValidationException` (400) naming that member,
 /// for every `targetArn` the removal may address.
 ///
-/// The rows span both ends of that bound and the `targetArn` forms that name a device the
-/// account holds: the registered device's own ARN and the same device named in another
-/// partition's ARN.
+/// The rows span both ends of that bound and the `targetArn` forms that name a device of
+/// this account: the registered device's own ARN, the same device named in another
+/// partition's ARN, and an ARN naming a device nothing was ever created for — which the
+/// removal addresses like any other device of the account.
 #[tokio::test]
 async fn an_execution_id_outside_its_bound_is_refused_before_the_target_is_resolved() {
     let over_long = "a".repeat(65);
@@ -571,6 +567,10 @@ async fn an_execution_id_outside_its_bound_is_refused_before_the_target_is_resol
         (
             "a target of this account in another partition",
             format!("arn:aws-cn:iot:{REGION}:{ACCOUNT_ID}:thing/laser-1"),
+        ),
+        (
+            "a target of this account nothing was created for",
+            format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:thing/never-created"),
         ),
     ];
     for (target_case, target_arn) in targets {

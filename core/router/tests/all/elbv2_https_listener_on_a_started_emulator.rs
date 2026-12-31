@@ -10,9 +10,11 @@
 //! listener's `DefaultActions` for a request matching no rule, a rule's own `fixed-response` for
 //! one matching its `http-header` condition) — driven against the built binary.
 //!
-//! Who holds that rule now: [`crate::acm_issued_certificate_serves_an_https_listener`], which
-//! drives the same rule in process and spans the listener port, the configured statuses, content
-//! types and bodies.
+//! Who holds that rule now: the crate that owns the listener, in
+//! `services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/tests/all/alb_https_listener_tls.rs`
+//! and `.../tests/all/tls_terminating_listener_presents_the_acm_leaf.rs`, which drive the same
+//! rule in process — over Certificate Manager beside Elastic Load Balancing — and span the
+//! listener port, the configured statuses, content types and bodies.
 //!
 //! Why it is empty: this one test target links every service crate of the workspace, and the
 //! x86-64 release refuses to link a binary whose code reaches further than the limit the merge

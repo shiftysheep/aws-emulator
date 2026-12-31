@@ -318,7 +318,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::simulated_decisions::request_defect`).
         let supplied = input.policy_input_list.unwrap_or_default();
         let boundary = input.permissions_boundary_policy_input_list.unwrap_or_default();
-        if let Some(defect) = simulation::request_defect(&simulation::SimulationInput {
+        let simulated_request = simulation::SimulationInput {
             documents: &supplied,
             boundary: &boundary,
             // This operation models no SCP hierarchy: `OrderedOrganizationPolicyInputList`
@@ -329,7 +329,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             context_entries: input.context_entries.as_deref(),
             action_names: &input.action_names,
             resource_handling_option: input.resource_handling_option.as_deref(),
-        }) {
+        };
+        if let Some(defect) = simulation::request_defect(&simulated_request) {
             return Err(invalid_input(defect));
         }
 
@@ -389,12 +390,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Syntactically invalid identifiers, such as malformed ARNs or wildcards in
         // disallowed positions, cause the request to fail with an InvalidInput error."
+        // An identifier is a MATCH EXPRESSION over the policies in force rather than the name
+        // one was created under, so each of its name halves is taken against the form an
+        // identifier may have ([`names_excludable_policies`], [`names_excludable_policy_arns`])
+        // — which is wider than the character class a name is CREATED under, since the
+        // wildcards the member documents are outside it — and a value within that form selects
+        // whatever it matches, including nothing. The published LENGTH of those two halves is
+        // the model's own, and the boundary walk no longer measures it (`skip_validation` in
+        // `crate::ops::types::simulate_principal_policy_types`, which takes the character class
+        // off the member and its length with it), so it is measured here and stated exactly as
+        // that walk would have stated it ([`name_outside_its_published_length`]).
         let exclusions = input.policy_exclusion_list.unwrap_or_default();
+        // The LENGTH half first, over every identifier the request carries: the bound is the
+        // model's own, so a request breaking it at several of its names is answered with the
+        // one counted refusal the boundary walk would have stated, a clause per name
+        // ([`names_outside_their_published_length`]).
+        let outside_length = names_outside_their_published_length(&exclusions);
+        if !outside_length.is_empty() {
+            return Err(stated_input_refusal(&outside_length));
+        }
         for exclusion in &exclusions {
             match exclusion {
-                PolicyIdentifier::PolicyArn(arn)
-                    if crate::state::parse_policy_arn(arn).is_none() =>
-                {
+                PolicyIdentifier::PolicyArn(arn) if !names_excludable_policy_arns(arn) => {
                     return Err(invalid_input(format!(
                         "ARN {arn} is not valid: PolicyExclusionList entries must name a \
                          managed policy by its ARN"
@@ -406,6 +423,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(invalid_input(format!(
                         "Invalid value for PolicyType: {kind} is not a policy type"
                     )));
+                }
+                PolicyIdentifier::InlinePolicyIdentifier(named) => {
+                    if let Some(value) = [&named.policy_name, &named.attachment_name]
+                        .into_iter()
+                        .find(|value| !names_excludable_policies(value))
+                    {
+                        return Err(invalid_input(format!(
+                            "Invalid value for PolicyExclusionList: {value} is not an \
+                             identifier of an inline policy or of the entity it is attached to"
+                        )));
+                    }
                 }
                 _ => {}
             }
@@ -643,10 +671,10 @@ fn invalid_input(message: String) -> SimulatePrincipalPolicyError {
 
 /// Whether a `PolicyExclusionList` entry names the policy `source` came from.
 ///
-/// A `PolicyType` entry excludes every policy of that kind, a `PolicyArn` entry the one
-/// managed policy it names, and an `InlinePolicyIdentifier` the one inline policy of
-/// that name on that entity — IAM names are not distinguished by case, so the names are
-/// compared case-folded, while an ARN is compared literally.
+/// A `PolicyType` entry excludes every policy of that kind, a `PolicyArn` entry the managed
+/// policies its ARN selects, and an `InlinePolicyIdentifier` the inline policies of that name
+/// on the entities it names — each name half matched the way the member states it, as a
+/// pattern over the policies in force ([`selects`]).
 fn excluded(source: &crate::state::PolicySource, exclusions: &[PolicyIdentifier]) -> bool {
     exclusions.iter().any(|exclusion| match (exclusion, source) {
         (PolicyIdentifier::PolicyType(kind), crate::state::PolicySource::Inline { .. }) => {
@@ -659,7 +687,18 @@ fn excluded(source: &crate::state::PolicySource, exclusions: &[PolicyIdentifier]
         (
             PolicyIdentifier::PolicyArn(excluded_arn),
             crate::state::PolicySource::Managed { policy_arn, .. },
-        ) => excluded_arn == policy_arn,
+        ) => {
+            // "Wildcard characters are supported in the resource name portion of the ARN to
+            // match multiple managed policies" (`PolicyIdentifier$PolicyArn`): an ARN that
+            // states one selects every policy it matches, while one that states none is the
+            // single policy it spells, compared literally — the ARN of a managed policy is
+            // WHICH policy is named rather than how a name is spelled.
+            if carries_a_wildcard(excluded_arn) {
+                ::service_common::iam_authorization::wildcard_match(excluded_arn, policy_arn, true)
+            } else {
+                excluded_arn == policy_arn
+            }
+        }
         (
             PolicyIdentifier::InlinePolicyIdentifier(named),
             crate::state::PolicySource::Inline {
@@ -668,14 +707,163 @@ fn excluded(source: &crate::state::PolicySource, exclusions: &[PolicyIdentifier]
                 attachment_name,
             },
         ) => {
-            crate::state::name_key(&named.policy_name) == crate::state::name_key(policy_name)
+            selects(&named.policy_name, policy_name)
                 && named.attachment_type.eq_ignore_ascii_case(attachment_type)
-                && crate::state::name_key(&named.attachment_name)
-                    == crate::state::name_key(attachment_name)
+                && selects(&named.attachment_name, attachment_name)
         }
         _ => false,
     })
 }
+
+/// Whether the name pattern `identifier` selects the policy or entity `named`.
+///
+/// "Wildcard characters are supported to match multiple entities: use at most one `*`
+/// (matches any sequence of characters, including none), and any number of `?` (each matches
+/// exactly one character)" (`InlinePolicyIdentifierType$AttachmentName`) — so the identifier
+/// is read as a pattern over the name, through the tree's ONE reading of IAM's wildcards
+/// (`service_common::iam_authorization::wildcard_match`), and an identifier carrying none of
+/// them selects the one name it spells. IAM names "are not distinguished by case"
+/// (`crate::state::name_key`), so either way the comparison folds case.
+fn selects(identifier: &str, named: &str) -> bool {
+    ::service_common::iam_authorization::wildcard_match(identifier, named, false)
+}
+
+/// Whether `value` carries one of IAM's wildcards ([`IDENTIFIER_WILDCARDS`]), which is what
+/// makes an identifier a pattern over several policies rather than the one it spells.
+fn carries_a_wildcard(value: &str) -> bool {
+    value.chars().any(|glyph| IDENTIFIER_WILDCARDS.contains(&glyph))
+}
+
+/// How many characters a NAME inside a `PolicyExclusionList` identifier may carry: the length
+/// both name members publish (`InlinePolicyIdentifierType$PolicyName` and `$AttachmentName`,
+/// len 1..128 each, `smithy_query(query="shape",shape="InlinePolicyIdentifierType")`).
+const MAX_IDENTIFIER_NAME_CHARACTERS: usize = 128;
+
+/// The fewest characters those two members publish, the other half of that length.
+const MIN_IDENTIFIER_NAME_CHARACTERS: usize = 1;
+
+/// IAM's wildcards: `*` stands for any sequence of characters, including none, and `?` for
+/// exactly one character (`PolicyIdentifier$PolicyArn`,
+/// `InlinePolicyIdentifierType$AttachmentName`).
+const IDENTIFIER_WILDCARDS: [char; 2] = ['*', '?'];
+
+/// How many `*` one identifier may carry: "use at most one `*` … and any number of `?`".
+const MAX_IDENTIFIER_STARS: usize = 1;
+
+/// Whether `identifier` has the form a `PolicyExclusionList` entry names inline policies by:
+/// a value carrying at most one `*`.
+///
+/// The character class a name is CREATED under is not one of its requirements, and that is
+/// the whole point of the member: it states a pattern to match the policies in force
+/// against, so a value no policy of this account could be named under simply matches none of
+/// them — "syntactically valid identifiers that don't match any attached policy are ignored".
+/// What IS refused is what the member names as invalid, "malformed ARNs or wildcards in
+/// disallowed positions" ([`names_excludable_policy_arns`] and the one-`*` bound here), which
+/// is why the request boundary takes neither name member against that class
+/// (`skip_validation` in `crate::ops::types::simulate_principal_policy_types`). The member's
+/// published LENGTH is the model's own and is measured apart from the form
+/// ([`name_outside_its_published_length`]), because a value outside a bound the model declares
+/// is refused as that walk refuses one.
+fn names_excludable_policies(identifier: &str) -> bool {
+    identifier.chars().filter(|glyph| *glyph == '*').count() <= MAX_IDENTIFIER_STARS
+}
+
+/// Every name of `exclusions` outside the length the model publishes for the member it arrived
+/// in, as the violation the request-boundary walk would have reported for it — empty when every
+/// one of them is inside that length.
+///
+/// Collected over the WHOLE member rather than answered one at a time, because that walk counts
+/// a request's broken requirements together: a request outside the bound at several of its names
+/// is one refusal carrying a clause for each, in the order the walk reports them.
+///
+/// The bound is the MODEL's, and the walk itself no longer measures these two members
+/// (`skip_validation` in `crate::ops::types::simulate_principal_policy_types` takes the
+/// character class off them and their length with it), so this stands in for it: the same
+/// violation at the same path, so the clause and the envelope stated for it
+/// ([`stated_input_refusal`]) are the ones that walk's own violation would have been stated in.
+fn names_outside_their_published_length(
+    exclusions: &[PolicyIdentifier],
+) -> Vec<::aws_smithy_schema_server::Violation> {
+    let mut outside = Vec::new();
+    for (position, exclusion) in (1..).zip(exclusions) {
+        let PolicyIdentifier::InlinePolicyIdentifier(named) = exclusion else {
+            continue;
+        };
+        for (member, value) in [
+            ("PolicyName", &named.policy_name),
+            ("AttachmentName", &named.attachment_name),
+        ] {
+            let characters = value.chars().count();
+            let kind = if characters > MAX_IDENTIFIER_NAME_CHARACTERS {
+                ::aws_smithy_schema_server::ViolationKind::MaxLength(
+                    MAX_IDENTIFIER_NAME_CHARACTERS as i64,
+                )
+            } else if characters < MIN_IDENTIFIER_NAME_CHARACTERS {
+                ::aws_smithy_schema_server::ViolationKind::MinLength(
+                    MIN_IDENTIFIER_NAME_CHARACTERS as i64,
+                )
+            } else {
+                continue;
+            };
+            outside.push(::aws_smithy_schema_server::Violation {
+                path: ::aws_smithy_schema_server::constraints::path::join(&[
+                    ::aws_smithy_schema_server::constraints::path::member("PolicyExclusionList"),
+                    ::aws_smithy_schema_server::constraints::path::element(position),
+                    ::aws_smithy_schema_server::constraints::path::member(
+                        "InlinePolicyIdentifier",
+                    ),
+                    ::aws_smithy_schema_server::constraints::path::member(member),
+                ]),
+                kind,
+                value: Some(value.to_string()),
+                sensitive: false,
+            });
+        }
+    }
+    outside
+}
+
+/// How this operation states a refusal of `violations` it found itself: through the one layer
+/// that words this service's input refusals ([`crate::service::stated_refusal`]), so the
+/// clause, the envelope's count word and the code are the ones a refusal the boundary walk
+/// raised carries.
+///
+/// A set that layer states nothing for is still a refused request — the fallback states the
+/// bound the member publishes, so a value outside it is never admitted because a sentence was
+/// missing. It is unreachable while that layer words every bound violation, which
+/// `tests/all/simulated_request_admission.rs` reads back over the clause itself.
+fn stated_input_refusal(
+    violations: &[::aws_smithy_schema_server::Violation],
+) -> SimulatePrincipalPolicyError {
+    match crate::service::stated_refusal(violations) {
+        Some(refused) => crate::scaffolded::Scaffolded::validation_error(refused.message),
+        None => crate::scaffolded::Scaffolded::validation_error(format!(
+            "Invalid value for PolicyExclusionList: a name of an inline policy or of the \
+             entity it is attached to has between {MIN_IDENTIFIER_NAME_CHARACTERS} and \
+             {MAX_IDENTIFIER_NAME_CHARACTERS} characters"
+        )),
+    }
+}
+
+/// Whether `identifier` has the form a `PolicyExclusionList` entry names managed policies by:
+/// a managed policy's ARN (`crate::state::parse_policy_arn`) whose wildcards — at most one
+/// `*`, any number of `?` — all sit in the RESOURCE name portion, which is the only position
+/// the member admits one in, so a wildcard anywhere else is a "wildcard in a disallowed
+/// position" and the identifier names no policy at all.
+fn names_excludable_policy_arns(identifier: &str) -> bool {
+    let Some(resource_at) = identifier.find(POLICY_RESOURCE_PREFIX) else {
+        return false;
+    };
+    let addressed = &identifier[..resource_at + POLICY_RESOURCE_PREFIX.len()];
+    crate::state::parse_policy_arn(identifier).is_some()
+        && !carries_a_wildcard(addressed)
+        && identifier.chars().filter(|glyph| *glyph == '*').count() <= MAX_IDENTIFIER_STARS
+}
+
+/// Where a managed policy's ARN states the resource its name portion follows:
+/// `arn:<partition>:iam::<account>:policy/<path><name>`
+/// (`crate::state::parse_policy_arn`).
+const POLICY_RESOURCE_PREFIX: &str = ":policy/";
 
 /// How a `MatchedStatements` entry identifies one identity-based policy in force on the
 /// simulated principal.

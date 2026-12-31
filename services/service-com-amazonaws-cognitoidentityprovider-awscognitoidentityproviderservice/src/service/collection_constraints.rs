@@ -25,7 +25,9 @@
 //!   built ([`list_of_element`], and the map reading inside
 //!   [`stated_map_value_clauses`]);
 //! * the constraint SET is the one codegen attached to the collection member from the model
-//!   ([`element_constraint_set`]) — the refusal carries only the constraints that FAILED, so
+//!   ([`element_constraint_set`], read off the shape that DECLARES that member, which for a
+//!   collection nested inside another shape is not the operation's input —
+//!   [`declaring_shape`]) — the refusal carries only the constraints that FAILED, so
 //!   a set read off the violations would be missing the ones the value satisfied;
 //! * each requirement SENTENCE is the framework's own ([`requirement`]), with the two
 //!   renderings this service owns applied to it — the `@pattern` expression as this endpoint
@@ -54,7 +56,7 @@ use ::std::collections::HashMap;
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use ::service_common::submitted_collections::{
-    in_hashed_entry_order, stated_map_value_clauses_quoting, MapQuoting,
+    declaring_member, in_hashed_entry_order, stated_map_value_clauses_quoting, MapQuoting,
 };
 use ::service_common::validation::{
     list_of_element, quoted_echo_up_to, submitted_request_lists, MAX_VIOLATIONS,
@@ -196,7 +198,12 @@ fn element_clause(
     collection: &str,
     submitted: &HashMap<String, String>,
 ) -> Option<String> {
-    let declared = element_constraint_set(&[input], collection)?;
+    let declared = element_constraint_set(&[input], collection).or_else(|| {
+        // A collection nested inside another shape is declared by that shape and not by the
+        // operation's input, so its set is read off the structures this service's inputs nest
+        // ([`NESTED_COLLECTION_SHAPES`]), by the member's own name.
+        element_constraint_set(NESTED_COLLECTION_SHAPES, declaring_member(collection))
+    })?;
     let requirements: Vec<String> = declared
         .into_iter()
         .map(|kind| stated_requirement(operation, collection, kind))
@@ -210,6 +217,32 @@ fn element_clause(
         &element_set_requirement(&requirements),
     ))
 }
+
+/// The structures this service's inputs NEST that declare a COLLECTION of constrained scalars,
+/// whose element set a clause about such a collection states.
+///
+/// A member schema carries its own traits and not the members of the shape it targets, so a
+/// collection declared inside one of these is looked up HERE, by its own name — the last step
+/// of the path a clause about it is stated at ([`declaring_member`]) — rather than on the
+/// operation's input, which declares only the request's top level.
+///
+/// The four are the only structures of this model that declare one: the pool's attribute-update
+/// settings (`AttributesRequireVerificationBeforeUpdate`, a list of
+/// `VerifiedAttributeType`), the sign-in policy of a pool's `Policies`
+/// (`AllowedFirstAuthFactors`, a list of `AuthFactorType`), the compromised-credentials risk
+/// configuration (`EventFilter`, a list of `EventFilterType`) and the risk exceptions
+/// (`BlockedIPRangeList` and `SkippedIPRangeList`, lists of a length-bounded string);
+/// `smithy_query(query="shape",shape="UserAttributeUpdateSettingsType,SignInPolicyType,\
+/// CompromisedCredentialsRiskConfigurationType,RiskExceptionConfigurationType")`. Every other
+/// nested structure of this model declares collections of STRUCTURES, which carry no element
+/// constraint set of their own, and the collections of constrained scalars this API takes are
+/// otherwise members of the request's own top level.
+const NESTED_COLLECTION_SHAPES: &[&::aws_smithy_schema::Schema] = &[
+    crate::ops::types::USER_ATTRIBUTE_UPDATE_SETTINGS_TYPE_SCHEMA,
+    crate::ops::types::SIGN_IN_POLICY_TYPE_SCHEMA,
+    crate::ops::types::COMPROMISED_CREDENTIALS_RISK_CONFIGURATION_TYPE_SCHEMA,
+    crate::ops::types::RISK_EXCEPTION_CONFIGURATION_TYPE_SCHEMA,
+];
 
 /// One constraint of a collection's element shape as a clause of this endpoint states it:
 /// the framework's own words for the class ([`requirement`]), over the two renderings this
@@ -232,5 +265,99 @@ fn stated_requirement(operation: &str, collection: &str, kind: ViolationKind) ->
                 .collect(),
         )),
         other => requirement(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{element_clause, NESTED_COLLECTION_SHAPES};
+    use ::std::collections::HashMap;
+
+    /// RULE: a collection of constrained scalars earns the grouped clause — the member it is,
+    /// the collection the request carried and the element shape's whole declared set — whether
+    /// it is a member of the request's own top level or of a structure the request nests.
+    ///
+    /// The rows span what the rule generalises over: the DEPTH the collection sits at, the
+    /// operation that carries it, and the class of constraint its element shape declares (an
+    /// enumerated set, a length bound, an expression).
+    #[test]
+    fn a_collection_at_any_depth_states_its_element_constraint_set() {
+        // (case, the operation's input schema, the collection's member path, the collection the
+        // request carried, a requirement the element set states)
+        let rows: &[(&str, &'static ::aws_smithy_schema::Schema, &str, &str, &str)] = &[
+            (
+                "a list of user-attribute names at the request's top level",
+                crate::ops::types::LIST_USERS_INPUT_SCHEMA,
+                "attributesToGet",
+                "[given name]",
+                "Member must satisfy regular expression pattern: ",
+            ),
+            (
+                "a list of enumerated values inside the pool's attribute-update settings",
+                crate::ops::types::CREATE_USER_POOL_INPUT_SCHEMA,
+                "userAttributeUpdateSettings.attributesRequireVerificationBeforeUpdate",
+                "[given_name]",
+                "Member must satisfy enum value set: ",
+            ),
+            (
+                "the same member on the update of a pool",
+                crate::ops::types::UPDATE_USER_POOL_INPUT_SCHEMA,
+                "userAttributeUpdateSettings.attributesRequireVerificationBeforeUpdate",
+                "[given_name]",
+                "Member must satisfy enum value set: ",
+            ),
+            (
+                "the first-factor list of the pool's sign-in policy",
+                crate::ops::types::CREATE_USER_POOL_INPUT_SCHEMA,
+                "policies.signInPolicy.allowedFirstAuthFactors",
+                "[NOT_A_FACTOR]",
+                "Member must satisfy enum value set: ",
+            ),
+            (
+                "an always-block address range of a pool's risk exceptions",
+                crate::ops::types::SET_RISK_CONFIGURATION_INPUT_SCHEMA,
+                "riskExceptionConfiguration.blockedIPRangeList",
+                "[10.0.0.0/8]",
+                "Member must have length less than or equal to 131072",
+            ),
+        ];
+
+        for (case, input, collection, quoted, requirement) in rows {
+            let submitted: HashMap<String, String> =
+                HashMap::from([((*collection).to_string(), (*quoted).to_string())]);
+            let clause = element_clause("CreateUserPool", input, collection, &submitted);
+            let expected_open = format!(
+                "Value '{quoted}' at '{collection}' failed to satisfy constraint: Member must \
+                 satisfy constraint: ["
+            );
+            assert!(
+                clause
+                    .as_deref()
+                    .is_some_and(|clause| clause.starts_with(&expected_open)
+                        && clause.contains(requirement)
+                        && clause.ends_with(']')),
+                "case {case:?}: expected a clause opening {expected_open:?} and stating \
+                 {requirement:?}, got {clause:?}"
+            );
+        }
+
+        // A member that is no collection of constrained scalars earns no grouped clause: the
+        // grouping adds nothing it cannot read off the model.
+        let unknown = element_clause(
+            "CreateUserPool",
+            crate::ops::types::CREATE_USER_POOL_INPUT_SCHEMA,
+            "poolName",
+            &HashMap::new(),
+        );
+        assert!(
+            unknown.is_none(),
+            "a member that is no collection of constrained scalars earns no grouped clause, got \
+             {unknown:?}"
+        );
+
+        assert!(
+            !NESTED_COLLECTION_SHAPES.is_empty(),
+            "the nested lookup reads the structures this model nests a collection in"
+        );
     }
 }

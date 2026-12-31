@@ -11,7 +11,8 @@
 //! `CreateTest`, `UpdateTest` and `GetTestTemplate` all take them the same way:
 //!
 //! * [`TestTemplateParameterSpec`] is one row of a template's declared parameter schema —
-//!   its name, its `ParameterType`, whether it is required and how many values it accepts —
+//!   its name, its `ParameterType`, whether it is required, how many values it accepts and the
+//!   FORM those values take ([`super::parameter_values`]) —
 //!   and [`parameter_rejection`] answers the refusal for a parameter map that breaks it —
 //!   [`created_parameter_rejection`] for the map a CREATE states, which is the whole of the
 //!   test's configuration rather than a patch of one.
@@ -209,6 +210,12 @@ pub struct TestTemplateParameterSpec {
     /// accepts", or `None` for one the template sets no ceiling of its own on (the modelled
     /// bound on one `TestParameters` value list still holds at the boundary).
     pub max_values: Option<i32>,
+    /// The FORM every value supplied for this parameter takes, for a parameter the template
+    /// publishes one for, and `None` for one it publishes no form for — see
+    /// [`super::parameter_values`]. It is no member of the modelled `TestTemplateParameter`,
+    /// so a read of the template reports nothing for it; it is what a configuration's values
+    /// are held to ([`parameter_rejection`]).
+    pub value_grammar: Option<super::ParameterValueGrammar>,
 }
 
 impl TestTemplateParameterSpec {
@@ -355,9 +362,9 @@ pub fn created_parameter_rejection(
 ///
 /// The classes are checked in the order a caller can act on them: a key the template does
 /// not declare at all, then each supplied value against the parameter it was supplied for
-/// (how many values it may carry, then whether the values have its type), then a required
-/// parameter the map leaves out. Each refusal names the parameter the request supplied (or
-/// failed to) and the template's own ceiling for it; nothing else varies.
+/// (how many values it may carry, then whether the values have its type and its published
+/// form), then a required parameter the map leaves out. Each refusal names the parameter the
+/// request supplied (or failed to) and the template's own ceiling for it; nothing else varies.
 ///
 /// `parameters` is the map as the request stated it — `None` for a request that states no
 /// parameter map at all, which for an update is "leave the stored map alone" and so cannot
@@ -409,6 +416,16 @@ pub fn parameter_rejection(
                 "Parameter '{}' must be a valid integer.",
                 parameter.name
             )));
+        }
+        // And a parameter the template publishes a value FORM for accepts only values of
+        // that form: the type says how many values and of what kind, the form says what one
+        // of them has to look like, so a configuration carrying a value outside it is refused
+        // rather than stored as a test whose run has nothing to act on. Every value supplied
+        // is held to it, so the first one outside the form refuses the call.
+        if let Some(grammar) = parameter.value_grammar {
+            if values.iter().any(|value| !grammar.accepts(value)) {
+                return Some(invalid_parameter(grammar.refusal().to_string()));
+            }
         }
     }
 

@@ -34,9 +34,11 @@ use crate::web_acl_lifecycle::{rule, visibility, Waf};
 /// `REGEX_PATTERN_SET` among its values).
 const FIELD_REGEX_PATTERN_SET: &str = "REGEX_PATTERN_SET";
 
-/// The `ParameterExceptionField` value naming a rule statement. See
-/// [`FIELD_REGEX_PATTERN_SET`].
-const FIELD_STATEMENT: &str = "STATEMENT";
+/// How a refusal that names NO settings renders the `Field` half of its message: the
+/// `ParameterExceptionField` enum names the settings a parameter lives in and declares
+/// none for an expression written inside a rule statement, so WAF leaves the member out
+/// and the message carries this in its place.
+const ABSENT_FIELD_RENDERING: &str = "null";
 
 /// The `Reason` WAF carries for a parameter whose text it cannot read in the form
 /// that parameter has to take, as the recorded refusals of that class word it.
@@ -106,23 +108,26 @@ fn regex_match_statement(pattern: &str) -> Value {
     })
 }
 
-/// The refusal must carry the three members the model gives
-/// `WAFInvalidParameterException`, and the message WAF composes from exactly those
-/// three.
-fn assert_regex_refusal(body: &Value, field: &str, pattern: &str, case: &str) {
+/// The refusal must carry the members the model gives
+/// `WAFInvalidParameterException`, and the message WAF composes from exactly those —
+/// `field` is `None` where WAF names no settings for the parameter at all.
+fn assert_regex_refusal(body: &Value, field: Option<&str>, pattern: &str, case: &str) {
     assert_eq!(
         (
             body["Field"].as_str(),
             body["Parameter"].as_str(),
             body["Reason"].as_str()
         ),
-        (Some(field), Some(pattern), Some(FORMAT_NOT_VALID)),
+        (field, Some(pattern), Some(FORMAT_NOT_VALID)),
         "case {case:?}: the refusal must name the settings, the offending expression \
          and the reason, got {body}"
     );
     assert_eq!(
         body["message"].as_str().unwrap_or_default(),
-        format!("Error reason: {FORMAT_NOT_VALID}, field: {field}, parameter: {pattern}"),
+        format!(
+            "Error reason: {FORMAT_NOT_VALID}, field: {}, parameter: {pattern}",
+            field.unwrap_or(ABSENT_FIELD_RENDERING)
+        ),
         "case {case:?}: the refusal must read the way WAF words it, got {body}"
     );
 }
@@ -275,7 +280,7 @@ async fn a_pattern_set_refuses_every_construct_the_matcher_cannot_run() {
                 case,
             )
             .await;
-        assert_regex_refusal(&body, FIELD_REGEX_PATTERN_SET, pattern, case);
+        assert_regex_refusal(&body, Some(FIELD_REGEX_PATTERN_SET), pattern, case);
 
         let body = waf
             .refused(
@@ -291,14 +296,14 @@ async fn a_pattern_set_refuses_every_construct_the_matcher_cannot_run() {
                 case,
             )
             .await;
-        assert_regex_refusal(&body, FIELD_REGEX_PATTERN_SET, pattern, case);
+        assert_regex_refusal(&body, Some(FIELD_REGEX_PATTERN_SET), pattern, case);
         assert!(
             body["NextLockToken"].is_null(),
             "case {case:?}: a refusal must carry no NextLockToken, got {body}"
         );
 
-        // And a rule carrying it is refused by the save path too, under the field the
-        // statement is reported at.
+        // And a rule carrying it is refused by the save path too, where WAF names no
+        // settings for the expression at all.
         let body = waf
             .refused(
                 "CreateWebACL",
@@ -313,7 +318,7 @@ async fn a_pattern_set_refuses_every_construct_the_matcher_cannot_run() {
                 case,
             )
             .await;
-        assert_regex_refusal(&body, FIELD_STATEMENT, pattern, case);
+        assert_regex_refusal(&body, None, pattern, case);
     }
 
     // The refusals changed nothing: the stored list stands and the token the caller

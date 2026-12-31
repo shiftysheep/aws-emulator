@@ -103,6 +103,7 @@
 //! graded score — see its own module docs.
 
 pub mod celebrity_catalogue;
+pub mod dataset_entries;
 pub mod dataset_source;
 pub mod datasets;
 pub mod face_association;
@@ -801,6 +802,17 @@ impl ComAmazonawsRekognitionRekognitionserviceState {
             .values_mut()
             .filter(|project| !project.is_deleted_at(now))
             .find(|project| project.dataset_by_arn(dataset_arn, now).is_some())
+    }
+
+    /// The dataset `dataset_arn` names, for the operations that CHANGE that dataset; the same
+    /// resolution [`Self::dataset_by_arn`] performs, which is the one rule about which datasets
+    /// an ARN may resolve to.
+    pub fn dataset_by_arn_mut(&mut self, dataset_arn: &str) -> Option<&mut datasets::Dataset> {
+        let now = SystemTime::now();
+        self.project_holding_dataset_mut(dataset_arn)?
+            .datasets
+            .values_mut()
+            .find(|dataset| !dataset.is_deleted_at(now) && arn_names(&dataset.arn, dataset_arn))
     }
 
     /// The same resolution, for the operations that CHANGE the resource's tags.

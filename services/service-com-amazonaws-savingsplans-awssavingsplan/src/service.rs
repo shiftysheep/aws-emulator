@@ -48,7 +48,11 @@ use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
     Refused, Service, Violation,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
+
+mod catalog_value_sets;
+mod narrowing_refusals;
 
 /// The error code this service answers an input-constraint violation with: its
 /// own modelled `ValidationException`, which the model declares with
@@ -71,8 +75,9 @@ const REQUEST_ROOT: &str = "originalRequest";
 
 /// `violations` with every member path rooted at [`REQUEST_ROOT`].
 ///
-/// ONLY the path is restated. The envelope and the requirement sentence stay the
-/// framework's own (`Violation::message` plus
+/// ONLY the path is restated ([`catalog_value_sets::rooted`], the one rooting step
+/// both of this service's roots go through). The envelope and the requirement
+/// sentence stay the framework's own (`Violation::message` plus
 /// `aws_smithy_schema_server::envelope`), and so does the echoed value — which
 /// [`WithSubmittedValues`] has already restored to the bytes the caller sent by
 /// the time a modelled operation's refusal reaches here — so this service cannot
@@ -85,16 +90,7 @@ const REQUEST_ROOT: &str = "originalRequest";
 fn rooted_at_request(violations: &[Violation]) -> Vec<Violation> {
     violations
         .iter()
-        .map(|violation| Violation {
-            path: if violation.path.is_empty() {
-                REQUEST_ROOT.to_owned()
-            } else {
-                format!("{REQUEST_ROOT}.{}", violation.path)
-            },
-            kind: violation.kind.clone(),
-            value: violation.value.clone(),
-            sensitive: violation.sensitive,
-        })
+        .map(|violation| catalog_value_sets::rooted(REQUEST_ROOT, violation))
         .collect()
 }
 
@@ -176,9 +172,12 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// Nothing else is re-implemented and no check is repeated with different words: the
 /// violations come from the framework's own machinery (the protocol's deserializer and
 /// `constraints::validate` over the built input, through
-/// [`service_common::validation::refusing_violations`]), the sentence from the
-/// framework's own `envelope`, the member paths from this service's one rooting rule
-/// ([`rooted_at_request`]), and the code and status from the framework's refusal channel.
+/// [`service_common::validation::refusing_violations_with_lists`]), the sentence from the
+/// framework's own `envelope`, the member paths from this service's two rooting rules
+/// ([`rooted_at_request`], and [`catalog_value_sets`] for the catalog searches' list
+/// members), and the code and status from the framework's refusal channel. The one refusal
+/// class that leaves that envelope is the one the two PLAN searches word themselves
+/// ([`narrowing_refusals`]), whose recordings show no clause at all.
 /// A request this wrapper does not refuse is handed to the generated
 /// [`ErasedOperation::run`], which owns deserialize -> validate -> handle -> serialize,
 /// telemetry and every modelled error — including the modelled `ValidationException` for
@@ -210,21 +209,20 @@ where
         Box::pin(async move {
             // The protocol is read, used and dropped inside this one statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
-            // await below would make this future non-`Send`.
-            let refused = service_common::validation::refusing_violations::<O>(
-                svc.definition().protocol(),
-                req,
-            );
-            let stated = rooted_at_request(&refused);
-            if let Some(message) = envelope(&stated) {
-                return svc.definition().refusal_response(
-                    ProtocolError::Invalid(stated),
-                    Some(Refused {
-                        code: VALIDATION_EXCEPTION.to_owned(),
-                        message,
-                    }),
+            // await below would make this future non-`Send`. The lists the request
+            // carried come off the SAME walk as the violations, because the value half
+            // of a clause stated at a list member is that member's own value, which no
+            // violation carries ([`catalog_value_sets`]).
+            let (refused, submitted) =
+                service_common::validation::refusing_violations_with_lists::<O>(
+                    svc.definition().protocol(),
                     req,
                 );
+            // Everything after the walk is the SAME code for every operation, so it is
+            // written once rather than compiled into each of this service's ten
+            // wrappers: only the walk above is per-operation.
+            if let Some(refused) = refusal(svc, req, O::NAME, &refused, &submitted) {
+                return refused;
             }
             self.operation.run(svc, req, ctx).await
         })
@@ -235,6 +233,47 @@ where
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }
+}
+
+/// The response this service refuses `req` with, or `None` for a request no violation
+/// was found in.
+///
+/// Written ONCE for every operation (it names none of them, only the routing `key` the
+/// protocol resolved), so the ten wrappers above share one copy of the wording tree
+/// rather than carrying ten.
+///
+/// A value one of the two PLAN searches cannot narrow by is refused in that search's OWN
+/// words, ahead of every clause below: those refusals state no clause at all. A
+/// constraint one of the catalog searches' list members broke is stated at that member,
+/// with what the member is held to; every other violation keeps the clause and the
+/// request root this service already states, and those are counted in one envelope. The
+/// code and the status stay the framework's refusal channel's.
+fn refusal(
+    svc: &dyn Service,
+    req: &RtRequest,
+    key: &str,
+    refused: &[Violation],
+    submitted: &HashMap<String, String>,
+) -> Option<RtResponse> {
+    let (stated, message) = match narrowing_refusals::stated(key, refused) {
+        Some(message) => (rooted_at_request(refused), message),
+        None => match catalog_value_sets::stated(key, refused, submitted) {
+            Some((stated, message)) => (stated, message),
+            None => {
+                let stated = rooted_at_request(refused);
+                let message = envelope(&stated)?;
+                (stated, message)
+            }
+        },
+    };
+    Some(svc.definition().refusal_response(
+        ProtocolError::Invalid(stated),
+        Some(Refused {
+            code: VALIDATION_EXCEPTION.to_owned(),
+            message,
+        }),
+        req,
+    ))
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {

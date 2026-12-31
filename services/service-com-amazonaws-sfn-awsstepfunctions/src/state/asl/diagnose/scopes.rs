@@ -418,6 +418,13 @@ pub(super) struct Assignments {
 /// processor whose items are child workflow executions — which begin with no variables
 /// at all — may assign any name.
 ///
+/// A name the language RESERVES is told from the names it cannot read as a variable at
+/// names it cannot read as a variable at all: such a name is well formed and already
+/// bound by the service, so what is wrong is not how it is written but that it is taken —
+/// reported under the service's own code for it ([`RESERVED_VARIABLE_NAME`]) and located
+/// at the STATE that assigns it, which is what holds every block an assignment may be
+/// written in.
+///
 /// A block declares at most [`MAX_ASSIGNED_VARIABLES`] variables, which is the count one
 /// state assigns: a block past it is reported under the service's own code for that
 /// quota ([`VARIABLE_COUNT_LIMIT_EXCEEDED`]), stating the state `state_name` whose block
@@ -456,7 +463,17 @@ pub(super) fn diagnose_assignments(
         }
         for name in into.order().names(&at_block, assigned) {
             let declared = name.strip_suffix(".$").unwrap_or(name);
-            if !super::is_variable_name(declared) {
+            // A key naming a term may be written with the sigil that term is READ
+            // through, which names the same term: `$states` and `states` are the one
+            // reserved context object either way.
+            let named = super::term_named(declared);
+            if super::is_reserved_variable_name(named) {
+                into.push(error(
+                    RESERVED_VARIABLE_NAME,
+                    at(here, ""),
+                    reserved_variable_name_message(named),
+                ));
+            } else if !super::is_variable_name(declared) {
                 into.push(error(
                     SCHEMA_VALIDATION_FAILED,
                     at(&at_block, ""),

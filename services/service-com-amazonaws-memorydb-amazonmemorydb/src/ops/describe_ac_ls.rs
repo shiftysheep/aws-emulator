@@ -179,6 +179,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let region = crate::state::request_region(ctx);
+        // THE IDENTIFIER'S RULE FIRST, when the request named an ACL at all: a value no
+        // ACL name can ever be is refused as the parameter VALUE it is, in the one
+        // sentence every name of this kind is refused by, rather than reported as an ACL
+        // that happens to be missing.
+        if let Some(message) = input.acl_name.as_deref().and_then(|name| {
+            crate::state::resource_name_rejection(crate::state::ResourceKind::Acl, name)
+        }) {
+            return Err(DescribeACLsErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // An ACL name is a case-insensitive identifier, so the name this request asks
         // about is folded exactly as the store is keyed.
         let acl_name = input.acl_name.as_deref().map(crate::state::fold_name);
@@ -205,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let clusters = state.clusters_using_acl(name);
                 let acl = &state.acls[name];
                 let minimum_engine_version = state.acl_minimum_engine_version(&acl.user_names);
-                vec![(acl.name.clone(), acl.to_api(clusters, minimum_engine_version))]
+                vec![(acl.name.clone(), acl.to_api(clusters, &minimum_engine_version))]
             }
             None => {
                 // ONE pass over the clusters builds every ACL's membership, so
@@ -222,7 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             state.acl_minimum_engine_version(&acl.user_names);
                         (
                             acl.name.clone(),
-                            acl.to_api(clusters, minimum_engine_version),
+                            acl.to_api(clusters, &minimum_engine_version),
                         )
                     })
                     .collect()

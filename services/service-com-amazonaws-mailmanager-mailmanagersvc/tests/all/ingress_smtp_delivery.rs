@@ -283,10 +283,12 @@ struct EndpointSpec {
     /// The traffic policy's statements and default action.
     statements: Value,
     default_action: &'static str,
-    /// The endpoint's `IngressPointConfiguration` (`Value::Null` for none), type and
+    /// The endpoint's `IngressPointConfiguration` (`Value::Null` for none), type,
+    /// `NetworkConfiguration` (`Value::Null` for none, which is the public IPv4 one) and
     /// `TlsPolicy`.
     configuration: Value,
     point_type: &'static str,
+    network: Value,
     tls_policy: Option<&'static str>,
     /// Whether the row WAITS for the endpoint's `ACTIVE` status by polling `GetIngressPoint` —
     /// the documented client flow — or places the instant that status falls due in the store so
@@ -305,10 +307,22 @@ impl EndpointSpec {
             default_action: "ALLOW",
             configuration: Value::Null,
             point_type: "OPEN",
+            network: Value::Null,
             tls_policy: None,
             polled: false,
         }
     }
+}
+
+/// The `NetworkConfiguration` of an endpoint reached only through a VPC endpoint.
+///
+/// The rows that authenticate their senders over a PLAINTEXT session are created on one: an
+/// authenticated endpoint open to the internet may not answer under an optional TLS policy
+/// (`state::PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY`), while one reached through a VPC endpoint
+/// may, so the SMTP behaviour of an unencrypted `AUTH` exchange is exercised on the endpoint
+/// the service admits it on.
+fn private_network_configuration() -> Value {
+    json!({ "PrivateNetworkConfiguration": { "VpcEndpointId": "vpce-0123456789abcdef0" } })
 }
 
 /// The set-up one delivery row needs: an archive, a rule set that archives into it, a traffic
@@ -349,6 +363,9 @@ async fn given_endpoint(harness: &Harness, case: &str, spec: EndpointSpec) -> En
     });
     if !spec.configuration.is_null() {
         body["IngressPointConfiguration"] = spec.configuration;
+    }
+    if !spec.network.is_null() {
+        body["NetworkConfiguration"] = spec.network;
     }
     if let Some(tls_policy) = spec.tls_policy {
         body["TlsPolicy"] = json!(tls_policy);
@@ -649,52 +666,48 @@ async fn an_active_ingress_endpoint_publishes_an_address_that_answers_smtp() {
     // reports `ACTIVE`, then take the address — so the provisioning this emulator owes an
     // endpoint is waited for as a CONDITION at least once; the rest place the due instant in the
     // store instead of waiting for it again.
-    let rows: Vec<(&str, &str, Value, Option<&str>, bool)> = vec![
+    let rows: Vec<(&str, EndpointSpec)> = vec![
         (
             "an OPEN endpoint under the default TLS policy",
-            "OPEN",
-            Value::Null,
-            None,
-            true,
+            EndpointSpec {
+                polled: true,
+                ..EndpointSpec::new("published-0")
+            },
         ),
         (
-            "an AUTH endpoint with an SMTP password, TLS optional",
-            "AUTH",
-            smtp_password_configuration(),
-            Some("OPTIONAL"),
-            false,
+            "an AUTH endpoint with an SMTP password, TLS optional, on a private network",
+            EndpointSpec {
+                configuration: smtp_password_configuration(),
+                point_type: "AUTH",
+                network: private_network_configuration(),
+                tls_policy: Some("OPTIONAL"),
+                ..EndpointSpec::new("published-1")
+            },
         ),
         (
             "an AUTH endpoint whose credentials live in a secret, TLS required",
-            "AUTH",
-            json!({ "SecretArn": SECRET_ARN }),
-            Some("REQUIRED"),
-            false,
+            EndpointSpec {
+                configuration: json!({ "SecretArn": SECRET_ARN }),
+                point_type: "AUTH",
+                tls_policy: Some("REQUIRED"),
+                ..EndpointSpec::new("published-2")
+            },
         ),
         (
             "an MTLS endpoint under the FIPS policy",
-            "MTLS",
-            json!({ "TlsAuthConfiguration": { "TrustStore": { "CAContent": CA_CONTENT } } }),
-            Some("FIPS"),
-            false,
+            EndpointSpec {
+                configuration: json!({
+                    "TlsAuthConfiguration": { "TrustStore": { "CAContent": CA_CONTENT } },
+                }),
+                point_type: "MTLS",
+                tls_policy: Some("FIPS"),
+                ..EndpointSpec::new("published-3")
+            },
         ),
     ];
 
-    for (index, (case, point_type, configuration, tls_policy, polled)) in
-        rows.into_iter().enumerate()
-    {
-        let endpoint = given_endpoint(
-            &harness,
-            case,
-            EndpointSpec {
-                configuration,
-                point_type,
-                tls_policy,
-                polled,
-                ..EndpointSpec::new(&format!("published-{index}"))
-            },
-        )
-        .await;
+    for (case, spec) in rows {
+        let endpoint = given_endpoint(&harness, case, spec).await;
 
         // The address is stable across reads: a client may keep the value it was handed.
         let again = harness
@@ -1035,13 +1048,14 @@ async fn an_address_list_gated_policy_admits_only_the_listed_recipients() {
 #[tokio::test]
 async fn an_authenticated_endpoint_admits_only_its_own_smtp_credential() {
     let harness = Harness::new();
-    let case = "an AUTH endpoint with an SMTP password";
+    let case = "an AUTH endpoint with an SMTP password, on a private network";
     let endpoint = given_endpoint(
         &harness,
         case,
         EndpointSpec {
             configuration: smtp_password_configuration(),
             point_type: "AUTH",
+            network: private_network_configuration(),
             tls_policy: Some("OPTIONAL"),
             ..EndpointSpec::new("credential")
         },
@@ -1157,6 +1171,7 @@ async fn a_message_archived_by_a_rule_set_is_findable_through_the_archive_reads(
                 rules,
                 configuration: smtp_password_configuration(),
                 point_type: "AUTH",
+                network: private_network_configuration(),
                 tls_policy: Some("OPTIONAL"),
                 ..EndpointSpec::new(&format!("archived-{index}"))
             },

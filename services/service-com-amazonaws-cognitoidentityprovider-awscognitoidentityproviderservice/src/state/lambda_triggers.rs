@@ -1139,17 +1139,27 @@ pub async fn invoke_gating(
 ///
 /// What the function returns is still READ: a trigger is answered with the EVENT it was
 /// handed, which names the account the stage is about, so an answer that does not name that
-/// same account — one naming another, and one that is not that event at all and so names
-/// none — is not an answer to this invocation. Amazon Cognito "encounters an invalid Lambda
-/// response" (this service's model for `InvalidLambdaResponseException`) and the operation
-/// reports that, over the outcome it already wrote: a pool whose configured function answers
-/// something else is a pool whose trigger did not run, which is what the caller is told
-/// ([`USERNAME_MISMATCH_MESSAGE`]).
+/// same account is not an answer to this invocation. Amazon Cognito "encounters an invalid
+/// Lambda response" (this service's model for `InvalidLambdaResponseException`) and the
+/// operation reports that, over the outcome it already wrote: a pool whose configured function
+/// answers something else is a pool whose trigger did not run, which is what the caller is
+/// told.
+///
+/// WHICH sentence says so is decided by WHAT the output was, exactly as it is for a gating
+/// trigger ([`invoke_gating`]): output that is not the trigger's event at all — a payload with
+/// no response half to read a verdict out of ([`answer_is_unreadable`]) — is reported as
+/// output this service cannot read ([`UNRECOGNIZABLE_OUTPUT_MESSAGE`]), and only output that
+/// IS that event, naming another account than the one it was delivered for, is reported as the
+/// identity mismatch it is ([`USERNAME_MISMATCH_MESSAGE`]). A function that returned no
+/// document at all left none of either to read.
 pub async fn invoke_following(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     dispatch: &Dispatch,
 ) -> Result<(), Failure> {
     match invoke(ctx, dispatch).await? {
+        Verdict::Answered(answer) if answer_is_unreadable(&answer) => Err(Failure::Unrecognized(
+            UNRECOGNIZABLE_OUTPUT_MESSAGE.to_string(),
+        )),
         Verdict::Answered(answer) if !answers_the_delivered_username(dispatch, &answer) => Err(
             Failure::Unrecognized(USERNAME_MISMATCH_MESSAGE.to_string()),
         ),

@@ -255,10 +255,10 @@ pub(crate) fn edge_listener_address(
 /// store the create wrote it to reports it
 /// ([`ComAmazonawsCloudfrontCloudfront20200531State::connection_group_listener_authority`]).
 ///
-/// It is NOT the group's `RoutingEndpoint`, which is the DNS name a tenant's own domain is
-/// pointed at: where that name is served is this plane's own addressing and no modelled member,
-/// so a suite that DIALS a group reads the address here — the sibling of
-/// [`edge_listener_authority`] for the other resource this service opens a listener for.
+/// It is the value the group PUBLISHES as its `RoutingEndpoint`: a tenant's own domain is
+/// pointed at the address its viewers then reach the group at, so a suite that dials a group
+/// may read the address here or off the published member — the sibling of
+/// [`edge_listener_address`] for the other resource this service opens a listener for.
 ///
 /// `pub(crate)` so every suite that dials a connection group dials the one address the service
 /// opened for it.
@@ -347,9 +347,9 @@ pub(crate) fn is_published_edge_address(domain: &str) -> bool {
 /// `SocketAddr` is exactly the set of values a client can dial without resolving a name (an
 /// IPv6 literal included, which carries brackets).
 ///
-/// It is NOT what a connection group publishes: `ConnectionGroup$RoutingEndpoint` is the DNS
-/// NAME a tenant's own record is pointed at ([`crate::published_routing_endpoint`] owns that
-/// rule), and no DNS record can be pointed at an address.
+/// It is also what a CONNECTION GROUP publishes as its `RoutingEndpoint`, the address a
+/// tenant's own record is pointed at and its viewers then reach the group at
+/// ([`crate::published_routing_endpoint`] owns that member's rule).
 ///
 /// `pub(crate)` so every suite that reads a published edge address holds it to the one rule.
 pub(crate) fn is_reachable_authority(domain: &str) -> bool {

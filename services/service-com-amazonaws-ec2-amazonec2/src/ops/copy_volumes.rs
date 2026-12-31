@@ -196,7 +196,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             require_readable_volume_id, require_volume, require_service_state,
             system_time_to_date_time, tag_list, unmanaged_operator, validate_tag_size,
             volume_iops_range, volume_limit_exceeded,
-            volume_payload_bytes, volume_size_range, volume_types_phrase, VolumeRecord, VolumeView,
+            volume_payload_bytes, volume_size_range, volume_types_phrase, RequestedVolume,
+            VolumeRecord, VolumeView,
             DEFAULT_GP3_THROUGHPUT,
             DEFAULT_VOLUME_TYPE, GP3_THROUGHPUT_RANGE, MAX_CLIENT_TOKEN_CHARS,
             MAX_KMS_KEY_ID_CHARS, MAX_STORED_BYTES, MAX_STORED_VOLUMES, MAX_TAGS_PER_RESOURCE,
@@ -470,6 +471,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .client_token
             .as_deref()
             .and_then(|token| store.volume_client_tokens.get(token).cloned());
+
+        // A token is idempotent only for the REQUEST it was first given with: replayed with any
+        // different parameter it names a volume the caller did not ask for, so EC2 refuses it
+        // with `IdempotentParameterMismatch` instead of answering with that volume or making a
+        // second copy. Compared on the members a stored volume's request decides
+        // ([`crate::state::RequestedVolume`], the ONE comparison both paths that mint a volume
+        // share), read back off the STORED volume rather than from a second copy of the request
+        // — so a token spent on a `CreateVolume` and replayed here differs on the source volume
+        // alone. Asked BEFORE the DryRun check below, because a dry run of a request that would
+        // have been refused is refused with that reason.
+        if let Some(volume_id) = replayed.as_deref() {
+            let stored = store.volumes.get(volume_id).ok_or_else(|| {
+                Scaffolded::internal_error(format!(
+                    "a client token names volume '{volume_id}', which is not stored"
+                ))
+            })?;
+            let requested = RequestedVolume {
+                // The copy's zone is the source's, which this request did not choose, so two
+                // calls naming one source agree on it by construction.
+                availability_zone: source.view.availability_zone.clone(),
+                size: Some(size),
+                volume_type: Some(volume_type.clone()),
+                iops,
+                throughput,
+                multi_attach_enabled: Some(multi_attach_enabled),
+                // A copy has a single replica: the request has no member for a standby zone.
+                multi_az_configuration: None,
+                trim_on_attach: Some(default_trim_on_attach(&volume_type).to_string()),
+                encrypted: Some(encrypted),
+                kms_key_id: kms_key_id.clone(),
+                // A copy is made FROM A VOLUME, so it restores no snapshot.
+                snapshot_id: None,
+                source_volume_id: Some(input.source_volume_id.clone()),
+                tags: tags
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            };
+            if RequestedVolume::of(&stored.view) != requested {
+                // The code the whole class carries, in the sentence THIS operation words it
+                // with ([`crate::state::copy_volumes_idempotent_parameter_mismatch`]).
+                return Err(crate::state::copy_volumes_idempotent_parameter_mismatch());
+            }
+        }
 
         if replayed.is_none() && store.volumes.len() >= MAX_STORED_VOLUMES {
             return Err(volume_limit_exceeded(format!(

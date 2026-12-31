@@ -305,6 +305,11 @@ impl ComAmazonawsEksAwswesleyfrontendState {
         for capability in self.capabilities.values_mut() {
             capability.materialize_due_transitions(now);
         }
+        // The cluster access a capability's role is granted FOLLOWS the capability,
+        // so it is brought back in line once the moves above have written the role an
+        // asynchronous `UpdateCapability` swapped
+        // ([`Self::reconcile_capability_access_entries`]).
+        self.reconcile_capability_access_entries(now);
         // A subscription whose removal the clock has finished is no longer a
         // subscription of the account, the same way an add-on's removal above is:
         // it is "removed from list/describe API responses"

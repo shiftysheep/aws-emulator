@@ -128,6 +128,11 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # workspace already reads caller-supplied XML with. A DATA-FORMAT PARSER, not an execution
 # substrate: no `unsafe`, no C and no build script, and it resolves no external entity.
 roxmltree = "0.20"
+# `chrono`: every line a build's runner writes into its log carries the instant it wrote it
+# at, written on the civil calendar (`state::build_log_lines`), and chrono is the calendar
+# this workspace renders such an instant with. No clock feature: the instant is the build's
+# own, read off its record.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

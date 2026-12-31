@@ -32,10 +32,14 @@
 //!   refusal that differs between callers, naming the resource the ARN was addressed AS
 //!   ([`AddressedResource`]) where the caller is addressed by that ARN.
 //!
-//! One space of ARNs is answered before that question is even asked: a call ADDRESSED BY the
-//! ARN of an `AppInstanceBot` this store holds no bot under ([`unresolved_bot_decision`]) is
-//! not told whether a bot is there, so it earns the permanent refusal whichever way the ARN
-//! came to resolve to nothing. See that function for the rule and for what it does NOT cover.
+//! Two spaces of ARNs are answered before that question is even asked — the two IDENTITY
+//! spaces of an app instance ([`identity_decision`]). A call ADDRESSED BY the ARN of an
+//! `AppInstanceUser` ([`unresolved_user_arn_refusal`]) or of an `AppInstanceBot`
+//! ([`unresolved_bot_decision`]) this store holds no such identity under is not told whether
+//! that identity is there, so it earns the permanent refusal whichever way the ARN came to
+//! resolve to nothing. See [`identity_decision`] for the rule and for what it does NOT cover
+//! — an identity ARN carried as a MEMBER of a request addressed to another resource among
+//! it, which still earns the absence the classifier decides.
 //!
 //! Which SHAPE carries each class is therefore the reporting handler's to pick, out of the
 //! shapes its own model declares, which is why [`classify_unresolved_arn`] answers in a
@@ -47,8 +51,13 @@
 //!   that has ALREADY read [`super::UnresolvedArn`] off the store — answers in the two-shape
 //!   [`UnresolvedRefusal`], whose absence arm is the modelled `BadRequestException` every
 //!   operation resolved through this rule declares. Every handler addressed by an
-//!   `AppInstance`'s or an `AppInstanceUser`'s ARN reads one of those two, because the one
-//!   absence shape its model declares is the one that refusal already names.
+//!   `AppInstance`'s ARN reads one of those two, because the one absence shape its model
+//!   declares is the one that refusal already names; so does every handler resolving an
+//!   identity ARN it merely CARRIES.
+//! * [`unresolved_user_arn_refusal`] — and [`unresolved_user_refusal`], the same answer for a
+//!   handler that has already read the class off the store — answers in that same two-shape
+//!   enum for the handlers addressed BY an `AppInstanceUserArn`, which agree on the one
+//!   absence shape their models declare and so need no shape left open.
 //! * [`unresolved_bot_decision`] answers in [`UnresolvedDecision`] — the class, the `Code`
 //!   and the sentence, with no shape chosen yet — and is what each of the three handlers
 //!   addressed BY an `AppInstanceBotArn` reads, because those three do NOT agree on the
@@ -299,25 +308,44 @@ fn unresolved_arn_decision(
     })
 }
 
-/// The verdict for a call ADDRESSED BY `bot_arn`, the ARN of an `AppInstanceBot` — the one
-/// resource of this service whose own operations never say whether it is there.
+/// The verdict for a call ADDRESSED BY `identity_arn`, an ARN spelled in the space of the
+/// identity `kind` — the resources of this service whose own operations never say whether
+/// one is there.
 ///
-/// A request whose addressed resource is a bot of an app instance that this store holds no
-/// bot under is one the caller is not allowed to make: it is answered with the modelled
-/// permanent refusal ([`forbidden_decision`] — HTTP 403, naming no ARN and no reason),
-/// whether no bot was ever minted under that ARN, one was minted and deleted, or the app
-/// instance it hangs off is gone. So the answer is the same for every ARN of that space and a
-/// caller learns nothing from it about which bots exist, while the bots of an app instance it
-/// may read are still listed and described through the operations addressed by the INSTANCE.
+/// A request whose addressed resource is an identity of an app instance that this store
+/// holds no such identity under is one the caller is not allowed to make: it is answered
+/// with the modelled permanent refusal ([`forbidden_decision`] — HTTP 403, naming no ARN
+/// and no reason), whether nothing was ever minted under that ARN, one was minted and
+/// deleted, or the app instance it hangs off is gone. So the answer is the same for every
+/// ARN of that space and a caller learns nothing from it about which identities exist, while
+/// the identities of an app instance it may read are still listed through the operations
+/// addressed by the INSTANCE.
 ///
-/// It covers the bot's SPACE and nothing beyond it ([`super::addresses_app_instance_bot`]):
-/// an ARN handed to one of these operations that names no bot at all — an app instance's own
-/// ARN, an `AppInstanceUser`, another member's or another service's resource — withholds
-/// nothing about any bot, so it stays the ABSENCE the shared rule above decides, reported
-/// through the most specific absence shape the serving operation declares. Nor does it reach
-/// an operation that merely CARRIES a bot ARN as a member of a request addressed to another
-/// resource (the identity `CreateAppInstanceAdmin` promotes under an app instance it is
-/// addressed by): the refusal is about the resource the request addresses.
+/// It covers the addressed kind's own SPACE and nothing beyond it
+/// ([`super::addresses_identity_space`]): an ARN handed to one of these operations that
+/// names no identity of that kind at all — an app instance's own ARN, the other kind's,
+/// another member's or another service's resource — withholds nothing about that kind, so it
+/// stays the ABSENCE the shared rule above decides, reported through the most specific
+/// absence shape the serving operation declares. Nor does it reach an operation that merely
+/// CARRIES an identity ARN as a member of a request addressed to another resource (the
+/// identity `CreateAppInstanceAdmin` promotes under an app instance it is addressed by): the
+/// refusal is about the resource the request addresses.
+#[must_use]
+fn identity_decision(
+    unresolved: UnresolvedArn,
+    kind: IdentityKind,
+    identity_arn: &str,
+) -> UnresolvedDecision {
+    if super::addresses_identity_space(kind, identity_arn) {
+        return forbidden_decision();
+    }
+    classify_unresolved_arn(unresolved, || {
+        absent_resource_message(kind.into(), identity_arn)
+    })
+}
+
+/// The verdict for a call ADDRESSED BY `bot_arn`, the ARN of an `AppInstanceBot`
+/// ([`identity_decision`] for that kind).
 ///
 /// `store` is this service's own state, already locked by the caller; the verdict is read
 /// under that guard, so it belongs to the same snapshot as the lookup that found nothing.
@@ -326,10 +354,32 @@ pub fn unresolved_bot_decision(
     store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
     bot_arn: &str,
 ) -> UnresolvedDecision {
-    if super::addresses_app_instance_bot(bot_arn) {
-        return forbidden_decision();
-    }
-    unresolved_arn_decision(store, AddressedResource::AppInstanceBot, bot_arn)
+    identity_decision(
+        store.unresolved_arn(bot_arn),
+        IdentityKind::AppInstanceBot,
+        bot_arn,
+    )
+}
+
+/// How a call ADDRESSED BY `user_arn`, the ARN of an `AppInstanceUser` this `store` holds no
+/// live user under, is refused ([`identity_decision`] for that kind), in the two-shape
+/// [`UnresolvedRefusal`] every handler addressed by a user's ARN reports through.
+///
+/// `store` is this service's own state, already locked by the caller; the verdict is read
+/// under that guard, so it belongs to the same snapshot as the lookup that found nothing.
+#[must_use]
+pub fn unresolved_user_arn_refusal(
+    store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
+    user_arn: &str,
+) -> UnresolvedRefusal {
+    unresolved_user_refusal(store.unresolved_arn(user_arn), user_arn)
+}
+
+/// The same answer for a handler that has ALREADY read [`UnresolvedArn`] off the store —
+/// one that decides the refusal before it borrows the store for writing.
+#[must_use]
+pub fn unresolved_user_refusal(unresolved: UnresolvedArn, user_arn: &str) -> UnresolvedRefusal {
+    identity_decision(unresolved, IdentityKind::AppInstanceUser, user_arn).into()
 }
 
 /// The same rule for a caller that has ALREADY read [`UnresolvedArn`] from the store —
@@ -353,10 +403,10 @@ mod tests {
     //!
     //! The RULE pinned here: whichever entry point a handler reads — the two-shape
     //! [`UnresolvedRefusal`] for the handlers whose model declares one absence shape, the
-    //! [`UnresolvedDecision`] for the bot-addressed handlers, which do not agree on theirs —
-    //! the CLASS, the `Code` and the sentence are the one rule's for that ARN, and the entry
-    //! point adds only the shape (or leaves it unchosen) and the bot space's permanent-refusal
-    //! override.
+    //! [`UnresolvedDecision`] for the bot-addressed handlers, which do not agree on theirs,
+    //! and the user-addressed handlers' own refusal — the CLASS, the `Code` and the sentence
+    //! are the one rule's for that ARN, and the entry point adds only the shape (or leaves it
+    //! unchosen) and the identity spaces' permanent-refusal override.
     //!
     //! The rows span what the rule generalises over: WHY the ARN resolves to no live resource
     //! (nothing here ever carried it, or the `AppInstance` it hangs off has been deleted),
@@ -595,6 +645,29 @@ mod tests {
                      {arn:?}, got {as_refusal:?} and {shared:?}"
                 );
             }
+
+            // The entry point the handlers addressed BY a user's ARN read, which is the same
+            // rule for the OTHER identity space: the permanent refusal for every ARN spelled
+            // in a user's space, whatever is or was there, and the shared verdict, naming the
+            // addressed `AppInstanceUser`, for an ARN naming no user.
+            let in_user_space = crate::state::addresses_app_instance_user(arn);
+            let expected_user = UnresolvedRefusal::from(if in_user_space {
+                expected_decision(shape_name, arn, UnresolvedClass::Forbidden)
+            } else {
+                expected_decision("AppInstanceUser", arn, *class)
+            });
+            let user = unresolved_user_arn_refusal(&store, arn);
+            assert_eq!(
+                user, expected_user,
+                "case {case:?}: expected the user entry point to answer {expected_user:?} for \
+                 {arn:?}, got {user:?}"
+            );
+            let already_read_user = unresolved_user_refusal(store.unresolved_arn(arn), arn);
+            assert_eq!(
+                already_read_user, expected_user,
+                "case {case:?}: expected the already-read user path to answer \
+                 {expected_user:?} for {arn:?}, got {already_read_user:?}"
+            );
         }
     }
 }

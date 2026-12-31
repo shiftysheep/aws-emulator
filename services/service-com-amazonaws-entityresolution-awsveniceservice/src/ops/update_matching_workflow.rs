@@ -201,6 +201,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The workflow RUNS AS the role this request would store on it, so the role is
         // resolved against this account's IAM BEFORE the store is touched, and awaited
         // with no store guard held. Only what IAM ANSWERED refuses the request.
+        //
+        // "This account's IAM" is the IAM service mounted on this SAME shared engine,
+        // asked over the emulator's own in-process callback
+        // (`smithy_server_runtime::OperationContext::callback`): nothing here opens a
+        // socket, resolves a host or leaves this process.
         let region = crate::state::request_region(ctx.parts());
 
         // Authorization comes FIRST, before anything is written: a caller whose
@@ -235,12 +240,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The documented cross-member refusal is decided BEFORE the store is touched,
-        // so a refused update leaves the workflow exactly as it was.
+        // The documented cross-member refusals are decided BEFORE the store is touched,
+        // so a refused update leaves the workflow exactly as it was: an
+        // `incrementalRunConfig` the `resolutionType` does not support, and more rules
+        // than the `matchPurpose` the request carries admits
+        // ([`crate::state::identifier_generation_rule_count_refusal`] — the same ceiling
+        // `CreateMatchingWorkflow` applies, since both carry the same member).
         if let Some(message) = crate::state::incremental_run_conflict(
             &input.resolution_techniques.resolution_type,
             input.incremental_run_config.as_ref(),
-        ) {
+        )
+        .or_else(|| {
+            crate::state::identifier_generation_rule_count_refusal(&input.resolution_techniques)
+        }) {
             return Err(UpdateMatchingWorkflowErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(message),
@@ -304,7 +316,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and `TagResource` left them.
         stored.description = input.description;
         stored.input_source_config = input.input_source_config;
-        stored.output_source_config = input.output_source_config;
+        // The same default the create applies: an output source that says nothing about
+        // `applyNormalization` is stored with the flag the workflow's runs act on.
+        stored.output_source_config =
+            crate::state::stored_output_source_config(input.output_source_config);
         stored.resolution_techniques = input.resolution_techniques;
         stored.incremental_run_config = input.incremental_run_config;
         stored.role_arn = input.role_arn;

@@ -4,10 +4,11 @@
 //! Implemented: the associations this service's state holds are reported, filtered as the
 //! request asks and paginated. A `gateway` filter naming a gateway this account resolves
 //! none of is refused, as it is everywhere else on this surface, rather than reported as a
-//! gateway holding no associations. A `status` filter names the SET of statuses to report, and
-//! an entry naming no status an association is in selects nothing, so the listing is SERVED with
-//! the associations the rest of the filter selects — recorded behaviour of this listing, against
-//! the gateway and gateway-route listings, which refuse a value their own enum does not publish.
+//! gateway holding no associations. A `status` filter names the SET of statuses to report, so
+//! how many entries carry them does not matter, while each VALUE is held to the statuses an
+//! association is ever in: an entry outside `GatewayClusterAssociationStatus` names a status
+//! this listing cannot filter by and is refused, as it is on the gateway and gateway-route
+//! listings.
 //!
 //! ## Shape of an operation
 //!
@@ -169,15 +170,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The association status to filter the results by": a FILTER names the SET of statuses
         // to report, so how MANY entries name them does not matter and neither does a status named
-        // twice — and an entry that names NO status an association is in selects nothing, so the
-        // filter is served as the narrower listing it states. RECORDED behaviour of THIS listing:
-        // a filter carrying a status of a sibling resource of this surface, and one carrying a
-        // value that is no status of this API at all, are both answered 200 with the associations
-        // the rest of the filter selects — none, where it names no status an association holds.
-        // (The gateway and the gateway-route listings are recorded REFUSING such a value instead,
-        // each naming the first entry it could not read as one of its own statuses —
-        // `crate::state::gateway_status_filter_violation`, which those two hold their filters to.)
+        // twice — the dispatch boundary leaves the member to this reading
+        // ([`crate::ops::types::ListGatewayClusterAssociationsInput`]). Each VALUE is held to the
+        // statuses an association is ever in: an entry that is no `GatewayClusterAssociationStatus`
+        // names a status this listing cannot filter by, whatever else the filter carries, and is
+        // answered as the client action it is, naming the first such value — exactly as the
+        // gateway and gateway-route listings answer theirs
+        // ([`crate::state::gateway_status_filter_violation`]).
         let filtered_statuses = input.status.as_deref();
+        if let Some(value) = filtered_statuses.and_then(|statuses| {
+            crate::state::gateway_status_filter_violation(
+                statuses,
+                GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES,
+            )
+        }) {
+            return Err(
+                ListGatewayClusterAssociationsErrorModeled::ClientException(ClientException {
+                    message: Some(crate::state::gateway_status_filter_message(value)),
+                })
+                .into(),
+            );
+        }
 
         // Each filter takes "the name or Amazon Resource Name (ARN)" of a resource, and an ARN
         // is a WHOLE identifier, Region and account included

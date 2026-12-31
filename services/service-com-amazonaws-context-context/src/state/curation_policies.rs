@@ -160,7 +160,7 @@ impl StoredCurationPolicy {
         );
         self.revision_id = revision_id;
         self.status = CURATION_POLICY_STATUS_ACTIVE.to_string();
-        self.updated_at = now;
+        self.updated_at = write_instant(now, self.updated_at);
         version
     }
 
@@ -183,7 +183,7 @@ impl StoredCurationPolicy {
     /// none.
     pub fn delete(&mut self, now: SystemTime) {
         self.status = CURATION_POLICY_STATUS_DELETED.to_string();
-        self.updated_at = now;
+        self.updated_at = write_instant(now, self.updated_at);
     }
 
     /// Apply an edit to the working copy, and answer the fresh `revisionId` it now
@@ -209,7 +209,7 @@ impl StoredCurationPolicy {
             self.auto_reject_after_seconds = Some(seconds);
         }
         self.revision_id = mint_revision_id();
-        self.updated_at = now;
+        self.updated_at = write_instant(now, self.updated_at);
         self.revision_id.clone()
     }
 

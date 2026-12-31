@@ -2,13 +2,17 @@
 
 //! @op CreateDeployment
 //! IMPLEMENTED: stores a `Deployment` of `restApiId` — a snapshot of the API's methods
-//! at this instant — and, when the request names a `stageName`, points that stage at it.
-//! A request that carries `canarySettings` for a stage the API already has deploys to
+//! at this instant — and, when the request names a `stageName`, points that stage at it
+//! and gives it the `variables` the request declared. A request that carries
+//! `canarySettings` for a stage the API already has deploys to
 //! that stage's CANARY: the new deployment becomes `canarySettings.deploymentId` and the
 //! stage keeps serving the deployment it already points at. An EMPTY `stageName` names no
 //! stage, so the deployment is taken and the stage-scoped members are ignored; a blank
-//! one, `canarySettings` that name no existing stage, an API with no method, and a method
-//! with no integration are all refused, and such a call stores nothing.
+//! one, `canarySettings` that name no existing stage, a plain deployment to a stage that
+//! carries a canary, an API with no method, and a method
+//! with no integration are all refused, and such a call stores nothing. The STAGE part of
+//! the request is applied after the deployment is taken, so a stage variable that is
+//! refused leaves the deployment stored with no stage moved onto it.
 //!
 //! ## Shape of an operation
 //!
@@ -199,10 +203,50 @@ pub fn canary_stage_must_already_exist(stage_name: &str) -> String {
     )
 }
 
-/// Refuse a request whose caller-sized members would grow the store past a bound.
+/// The `BadRequestException` message for a `canarySettings.percentTraffic` outside the share
+/// of a stage's traffic a canary may take.
+///
+/// `percentTraffic` is "the percent (0-100) of traffic diverted to a canary deployment"
+/// (`DeploymentCanarySettings$percentTraffic`), and on THIS operation that share is part of
+/// the deployment's own content: the sentence therefore belongs to the same
+/// `Invalid deployment content specified.` family as [`canary_needs_stage_name`] and
+/// [`canary_stage_must_already_exist`] — fixed text naming the member and the window it must
+/// fall in — and the only variable part is the share the request asked for, echoed as the
+/// floating-point value it was sent as ([`::service_common::validation_message::float_value_text`]).
+/// The stage's OWN `canarySettings`, which `CreateStage` and `UpdateStage` write, are refused
+/// by the sentence those operations state ([`crate::state::invalid_percent_traffic`]): there
+/// the share is the STAGE's content rather than a deployment's.
+pub fn canary_percent_traffic_out_of_range(requested: f64) -> String {
+    format!(
+        "Invalid deployment content specified.CanaryPercentageTraffic should be between \
+         {min:.1} and {max:.1} but was {requested}",
+        min = f64::from(crate::state::MIN_CANARY_PERCENT_TRAFFIC),
+        max = f64::from(crate::state::MAX_CANARY_PERCENT_TRAFFIC),
+        requested = ::service_common::validation_message::float_value_text(requested),
+    )
+}
+
+/// The `BadRequestException` message for a plain deployment to a stage that carries a canary.
+///
+/// `Stage$canarySettings` holds "settings for the canary deployment in this stage" — the
+/// share of that stage's traffic a second deployment serves — so a deployment to such a stage
+/// has to state what becomes of that share. The sentence belongs to the same
+/// `Invalid deployment content specified.` family as the two above, names the stage the
+/// request asked for, and states what the request has to carry to deploy to it.
+pub fn canary_settings_required_for_stage(stage_name: &str) -> String {
+    format!(
+        "Invalid deployment content specified.Non canary deployment not supported on stage \
+         {stage_name} because Canary is enabled. Provide CanarySettings in deploymentInput."
+    )
+}
+
+/// Refuse a request whose caller-sized members would grow the store past a bound, and whose
+/// DEPLOYMENT content the operation cannot take a deployment from.
 ///
 /// Called BEFORE the store lock is taken, so an over-sized request never reaches the
-/// records at all.
+/// records at all. What this does NOT cover is the stage's own variables
+/// ([`bound_stage_part`]): those configure the STAGE this call deploys to, which is
+/// applied only once the deployment itself has been taken.
 fn bound_input(input: &CreateDeploymentInput) -> Result<(), String> {
     use crate::state::{bound_chars, MAX_STRING_CHARS};
 
@@ -215,22 +259,13 @@ fn bound_input(input: &CreateDeploymentInput) -> Result<(), String> {
             bound_chars(member, value, MAX_STRING_CHARS)?;
         }
     }
-    if let Some(variables) = &input.variables {
-        // How MANY variables the stage this call creates may carry is API Gateway's own
-        // published quota, the same one `CreateStage` enforces.
-        crate::state::bound_stage_variables(variables.len())?;
-        for (key, value) in variables {
-            // Each HALF of one variable — its character set and its own published length —
-            // goes through the SAME check `CreateStage` applies, so one variable is refused
-            // the same way whichever call set it.
-            crate::state::bound_stage_variable(key, value)?;
-        }
-    }
     if let Some(canary) = &input.canary_settings {
-        // The canary's share of the stage's traffic goes through the SAME check
-        // `CreateStage` and `UpdateStage` apply, so one percentage is refused the same
-        // way whichever operation set it.
-        crate::state::accepted_percent_traffic(canary.percent_traffic)?;
+        // The canary's share of the stage's traffic is part of the content this deployment
+        // is taken from, so a share outside the window is refused as that content
+        // ([`canary_percent_traffic_out_of_range`]).
+        if crate::state::accepted_percent_traffic(canary.percent_traffic).is_err() {
+            return Err(canary_percent_traffic_out_of_range(canary.percent_traffic));
+        }
         if let Some(overrides) = &canary.stage_variable_overrides {
             // A canary's overrides ARE stage variables, counted against the same per-stage
             // quota the stage's own map is.
@@ -240,6 +275,29 @@ fn bound_input(input: &CreateDeploymentInput) -> Result<(), String> {
                 crate::state::bound_stage_variable(key, value)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Refuse the STAGE VARIABLES a request carries for the stage it deploys to: how many of
+/// them one stage may hold, and each half of one variable.
+///
+/// Applied where the stage part of the request is applied — after the deployment has been
+/// taken and before the stage is touched — because `CreateDeployment` creates the deployment
+/// FIRST and only then configures the stage that serves it: a refusal here therefore leaves
+/// the deployment it already created in the api, with no stage moved onto it.
+fn bound_stage_part(variables: Option<&BTreeMap<String, String>>) -> Result<(), String> {
+    let Some(variables) = variables else {
+        return Ok(());
+    };
+    // How MANY variables the stage this call deploys to may carry is API Gateway's own
+    // published quota, the same one `CreateStage` enforces.
+    crate::state::bound_stage_variables(variables.len())?;
+    for (key, value) in variables {
+        // Each HALF of one variable — its character set and its own published length —
+        // goes through the SAME check `CreateStage` applies, so one variable is refused
+        // the same way whichever call set it.
+        crate::state::bound_stage_variable(key, value)?;
     }
     Ok(())
 }
@@ -429,6 +487,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let creates_stage = stage_name
                 .as_deref()
                 .is_some_and(|stage_name| !api.stages.contains_key(stage_name));
+            // A stage that CARRIES a canary serves two deployments at once — its own and the
+            // one its canary's share of the traffic reaches (`Stage$canarySettings`) — so a
+            // plain redeploy of it, one that says nothing about the canary, does not state
+            // what is to become of that share. Such a call is refused as the deployment
+            // content it is ([`canary_settings_required_for_stage`]) rather than silently
+            // leaving the canary pointing at the deployment it already held or dropping it:
+            // the same call CARRYING `canarySettings` deploys to the canary, and removing the
+            // canary (`UpdateStage` of `/canarySettings`) is what makes a plain redeploy of
+            // that stage servable again.
+            if input.canary_settings.is_none() {
+                if let Some(stage_name) = stage_name.as_deref().filter(|stage_name| {
+                    api.stages
+                        .get(*stage_name)
+                        .is_some_and(|stage| stage.canary_settings.is_some())
+                }) {
+                    return Err(bad_request(canary_settings_required_for_stage(stage_name)));
+                }
+            }
             if creates_stage && api.stages.len() >= crate::state::MAX_STAGES_PER_API {
                 return Err(CreateDeploymentErrorModeled::LimitExceededException(
                     LimitExceededException {
@@ -482,6 +558,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `DeploymentEntry::api_key_source`.
             minimum_compression_size: api.minimum_compression_size,
             api_key_source: api.api_key_source.clone(),
+            // ... and the records the deployed methods name BY ID: the request validators a
+            // method's `requestValidatorId` resolves to, the models a validated payload is
+            // checked against, and the authorizers a method's `authorizerId` resolves to.
+            // A stage serves the deployment it points at, so deleting a validator, editing a
+            // model's schema or changing an authorizer's `identitySource` reaches live
+            // traffic only once the api is deployed again — see
+            // [`DeploymentEntry::request_validators`].
+            request_validators: api.request_validators.clone(),
+            models: api.models.clone(),
+            authorizers: api.authorizers.clone(),
             sequence,
             // The address this emulator answers itself on, which an invoke of a stage
             // pointing at this deployment performs its integration over — see
@@ -491,26 +577,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         api.deployments.insert(id.clone(), entry);
 
+        // The STAGE part of the request, applied only now: `CreateDeployment` takes the
+        // deployment FIRST and configures the stage that serves it afterwards, so the
+        // variables that stage is to carry are refused HERE — with the deployment above
+        // already stored, and with no stage moved onto it ([`bound_stage_part`]).
+        let variables = input
+            .variables
+            .map(|variables| variables.into_iter().collect::<BTreeMap<String, String>>());
+        if stage_name.is_some() {
+            bound_stage_part(variables.as_ref()).map_err(bad_request)?;
+        }
+
         // `stageName` is documented as "The name of the Stage resource for the
-        // Deployment resource to create", and `stageDescription`, `variables`,
-        // `cacheClusterEnabled`/`cacheClusterSize`, `tracingEnabled` and
-        // `canarySettings` as the settings "of the Stage resource ... to create": they
-        // configure a stage this call CREATES. A name the API already has a stage for
-        // is therefore re-pointed at the new deployment — that is how an API is
-        // redeployed — and keeps its own configuration, which `UpdateStage` is the call
-        // that changes; a request that carries `canarySettings` names such a stage (one
-        // that names no existing stage is refused above) and deploys to that stage's
-        // CANARY instead, see below.
+        // Deployment resource to create", and `stageDescription`,
+        // `cacheClusterEnabled`/`cacheClusterSize` and `tracingEnabled` as the settings
+        // "of the Stage resource ... to create": they configure a stage this call
+        // CREATES. A name the API already has a stage for is therefore re-pointed at the
+        // new deployment — that is how an API is redeployed — and keeps the configuration
+        // `UpdateStage` is the call that changes, except for the `variables` this request
+        // carried: those are "the stage variables for the Stage resource that is ASSOCIATED
+        // WITH THE NEW DEPLOYMENT" (`CreateDeployment$variables`), so they are the
+        // variables of whichever stage ends up serving it. A request that carries
+        // `canarySettings` names an existing stage (one that names no existing stage is
+        // refused above) and deploys to that stage's CANARY instead, see below.
         if let Some(stage_name) = stage_name {
             let cache_cluster_enabled = input.cache_cluster_enabled.unwrap_or(false);
             let canary_settings = input.canary_settings;
-            // The stage this call may CREATE is configured with the `variables` the
-            // request carried, and with none where it carried the member not at all —
-            // the distinction every reader of a stage reports (see
-            // [`crate::state::StageEntry::variables`]).
-            let variables = input
-                .variables
-                .map(|variables| variables.into_iter().collect::<BTreeMap<String, String>>());
             match api.stages.get_mut(&stage_name) {
                 Some(stage) => {
                     match canary_settings {
@@ -533,6 +625,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // A plain deployment to a stage the API already has is how an API
                         // is redeployed: the stage serves the new deployment.
                         None => stage.deployment_id = id.clone(),
+                    }
+                    // ... and carries the variables this request declared for the stage
+                    // associated with that deployment. A request that declared the member
+                    // not at all declares nothing about them, so the stage keeps the ones
+                    // it has.
+                    if let Some(variables) = variables {
+                        stage.variables = Some(variables);
                     }
                     stage.last_updated_date = Some(now);
                 }

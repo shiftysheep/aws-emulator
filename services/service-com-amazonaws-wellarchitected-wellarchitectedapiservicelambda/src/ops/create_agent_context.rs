@@ -163,13 +163,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // FIELD VALIDATION PRECEDES RESOURCE RESOLUTION: what the request SAYS is judged
+        // before anything it names is looked up, so a request whose own payload is at fault
+        // is reported as the field that is wrong rather than as a resource that is not
+        // there. The boundary walk in `crate::service` judges every constraint its engine
+        // can apply; these two are the ones it cannot (see below), so they are judged here,
+        // first.
+        //
         // Defence in depth for a caller that builds the input directly: the boundary walk
-        // in `crate::service` already refuses a value outside an enum's published set
-        // with this same 400 before the handler runs. It is kept so a context is never
-        // STORED naming a value `ContextType`, `ApplicationType` or `Criticality` does
-        // not publish.
+        // already refuses a value outside an enum's published set with this same 400 before
+        // the handler runs. It is kept so a context is never STORED naming a value
+        // `ContextType`, `ApplicationType` or `Criticality` does not publish.
         if let Some(exception) =
             crate::state::unknown_context_enum_exception(Some(&input.context_type), &input.content)
+        {
+            return Err(CreateAgentContextErrorModeled::ValidationException(exception).into());
+        }
+
+        // `title` and the prose members of `content` each carry a `@pattern` that forbids a
+        // `${name:` variable reference with a negative look-ahead, which the boundary
+        // validator's engine cannot compile — an expression it cannot compile is treated
+        // there as satisfied — so the requirement is held to here
+        // (`crate::state::context_prose_exception`, which evaluates the model's own
+        // expressions), and no context is STORED carrying a value the model excludes.
+        if let Some(exception) =
+            crate::state::context_prose_exception(Some(&input.title), Some(&input.content))
         {
             return Err(CreateAgentContextErrorModeled::ValidationException(exception).into());
         }
@@ -216,10 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Creates a context associated with an optimization profile": the profile the
         // context is associated with is resolved by this lookup, so a well-formed ARN
         // that names no stored profile is this operation's modelled 404 and nothing is
-        // recorded.
+        // recorded. The refusal is the one THIS surface words
+        // (`crate::state::context_profile_not_found`).
         if !store.agent_profiles.contains_key(&input.profile_arn) {
             return Err(CreateAgentContextErrorModeled::ResourceNotFoundException(
-                crate::state::agent_profile_not_found(&input.profile_arn),
+                crate::state::context_profile_not_found(&input.profile_arn),
             )
             .into());
         }

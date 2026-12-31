@@ -91,6 +91,13 @@ struct Member {
     /// NAME it in the refusal. Every other one hands a value it cannot read as an ARN to
     /// IAM's generic parser, whose sentence quotes nothing of it.
     names_the_value: bool,
+    /// Whether an ARN that READS and names another service or another resource type is
+    /// answered with this operation's OWN modelled client-input error rather than with the
+    /// service-common validation fault. Every operation taking such a member does, but the
+    /// attachability family — the ones modelling `PolicyNotAttachableException`, which read
+    /// the value before anything else can be said about it and answer both readings as the
+    /// fault.
+    modelled_code_for_a_read_arn: bool,
 }
 
 impl Member {
@@ -100,16 +107,24 @@ impl Member {
             arn_member: "PolicyArn",
             others,
             names_the_value,
+            // In the `PolicyArn` family the operations that NAME the value are exactly the
+            // attachability ones, which answer every reading as the fault.
+            modelled_code_for_a_read_arn: !names_the_value,
         }
     }
 
     /// A member taking the boundary rather than a `PolicyArn`.
+    ///
+    /// The boundary members name the value whichever reading rejected it, and answer an ARN
+    /// that reads and names another resource with the operation's own modelled error — the
+    /// code the recorded refusal of such a boundary carries.
     fn boundary(action: &'static str, others: Vec<(String, String)>) -> Self {
         Self {
             action,
             arn_member: "PermissionsBoundary",
             others,
             names_the_value: true,
+            modelled_code_for_a_read_arn: true,
         }
     }
 
@@ -125,10 +140,10 @@ impl Member {
 
     /// The error CODE this operation refuses `value` under: the attachability family answers
     /// every reading of the member with the service-common validation fault, while every
-    /// other operation answers an ARN that READS and names another resource with its own
-    /// modelled client-input error.
+    /// other operation — the boundary members included — answers an ARN that READS and names
+    /// another resource with its own modelled client-input error.
     fn code(&self, is_arn: bool) -> &'static str {
-        if is_arn && !self.names_the_value {
+        if is_arn && self.modelled_code_for_a_read_arn {
             MODELLED_INPUT_CODE
         } else {
             FORM_REFUSAL_CODE
@@ -309,8 +324,9 @@ async fn fixtures(router: &MultiServiceRouter) -> String {
 /// reads and names another service or resource type — for every operation taking such a
 /// member and every way the value misses the form. The operations deciding ATTACHABILITY read
 /// the value first and answer both readings with the validation fault. The SENTENCE still
-/// goes by the operation and the reading: those same operations name the value, and every
-/// other one states IAM's generic parse failure for a value that is no ARN at all.
+/// goes by the operation and the reading: those same operations and the boundary members name
+/// the value, and every other one states IAM's generic parse failure for a value that is no
+/// ARN at all.
 #[tokio::test]
 async fn a_value_that_is_no_managed_policy_arn_is_refused_as_a_validation_fault() {
     let router = router();

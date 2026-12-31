@@ -155,7 +155,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             default_ip_address_type, deduplicate_ids, idempotent_parameter_mismatch,
-            instance_connect_endpoint_dns_name, instance_connect_endpoint_fips_dns_name,
             instance_connect_endpoint_limit_exceeded, instance_connect_endpoint_payload_bytes,
             invalid_group_not_found, invalid_subnet_id_not_found, request_region,
             require_service_state, same_tags, security_group_id_is_well_formed,
@@ -166,8 +165,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             RESOURCE_TYPE_INSTANCE_CONNECT_ENDPOINT, TRANSITION_DELAY,
         };
 
-        // The Region the request was signed for: the endpoint's ARN and its DNS names name
-        // it, and it is the only thing a request says about the Region it is asking in.
+        // The Region the request was signed for: the endpoint's ARN names it, and it is the
+        // only thing a request says about the Region it is asking in.
         let region = request_region(ctx.parts());
 
         // "The tags to apply to the EC2 Instance Connect Endpoint during creation"
@@ -395,21 +394,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Derived from `create_complete_at` on every read.
                 state: None,
                 // "The message for the current state … Can include a failure message"
-                // (`Ec2InstanceConnectEndpoint$StateMessage`): nothing failed, so there is
-                // no message to report.
-                state_message: None,
-                dns_name: Some(instance_connect_endpoint_dns_name(&endpoint_id, &region)),
-                fips_dns_name: Some(instance_connect_endpoint_fips_dns_name(
-                    &endpoint_id,
-                    &region,
-                )),
+                // (`Ec2InstanceConnectEndpoint$StateMessage`): nothing failed, so the member
+                // carries no failure — and AWS reports it EMPTY rather than leaving it out, so
+                // a client reading the message of an endpoint that is coming up finds the
+                // member there with nothing in it.
+                state_message: Some(String::new()),
+                // "The DNS name of the endpoint" / "The Amazon Resource Name (ARN) of the
+                // Elastic IP…" (`$DnsName` / `$FipsDnsName`): a name is published only once
+                // something answers on it. This emulator serves no EC2 Instance Connect
+                // Endpoint data plane and is not reached on the service's own public domain,
+                // so no name is announced here — announcing one would send a client that
+                // resolves it to AWS rather than to this emulator.
+                dns_name: None,
+                fips_dns_name: None,
                 // "The ID of the elastic network interface that Amazon EC2 automatically
                 // created" (`Ec2InstanceConnectEndpoint$NetworkInterfaceIds`): this emulator
-                // holds no network interfaces at all — it has no store for them and every
-                // network-interface operation is still a scaffold — so there is no interface
-                // to name here, and the member is left absent rather than naming one nothing
-                // else holds.
-                network_interface_ids: None,
+                // holds no network interfaces for an endpoint — it has no store for them — so
+                // the set is reported EMPTY, which is what AWS answers while the endpoint is
+                // being created, rather than naming an interface nothing else holds.
+                network_interface_ids: Some(Vec::new()),
                 // The network facts are the SUBNET's, read off the stored subnet rather than
                 // taken from the request, so the endpoint can never report a VPC or a zone
                 // its subnet is not in.

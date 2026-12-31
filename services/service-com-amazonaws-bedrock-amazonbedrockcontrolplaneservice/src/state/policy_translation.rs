@@ -296,26 +296,31 @@ fn stated_number(span: &str) -> Option<ClaimValue> {
 }
 
 /// Whether a span DENIES what it speaks about: it carries one of the words English negates a
-/// statement with.
+/// statement with ([`negates`]).
 ///
-/// The words are the language's own negators rather than a vocabulary of this API, so they
-/// are listed here; the contracted form is folded into `not` before a span is read
-/// ([`spans`]), so "isn't included" denies exactly as "is not included" does.
+/// The contracted form is folded into `not` before a span is read ([`spans`]), so "isn't
+/// included" denies exactly as "is not included" does.
 fn is_denied(span: &str) -> bool {
     span.split(|character: char| !character.is_alphanumeric())
-        .any(|word| {
-            matches!(
-                word.to_lowercase().as_str(),
-                "not" | "no"
-                    | "never"
-                    | "neither"
-                    | "nor"
-                    | "none"
-                    | "cannot"
-                    | "without"
-                    | "non"
-            )
-        })
+        .any(|word| negates(&word.to_lowercase()))
+}
+
+/// Whether one WORD negates the statement it stands in.
+///
+/// The words are the language's own negators rather than a vocabulary of this API, so they are
+/// listed here.
+fn negates(word: &str) -> bool {
+    matches!(
+        word,
+        "not" | "no"
+            | "never"
+            | "neither"
+            | "nor"
+            | "none"
+            | "cannot"
+            | "without"
+            | "non"
+    )
 }
 
 /// The spans one piece of content is read in: the smallest pieces of it that each state one

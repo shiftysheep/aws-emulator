@@ -4,13 +4,13 @@
 //! that obtain one.
 //!
 //! "The broker obtained a token" is one rule — draw the store's sequence, stamp the expiry at
-//! the provider's cached lifetime after the call, mint the claims of the grant, hold the token
-//! on the consent session it belongs to, and hold it under what it was obtained for — and
-//! `CompleteOAuthSessionBinding` and `GetOAuthToken` both run it. So for ONE consent session
-//! the token the binding obtained and the token a forced token request obtains agree on
-//! everything that sequence decides: the same claim set apart from what makes each token its
-//! own (`jti`, and the instants the second one was issued at), the same lifetime window, the
-//! same session holding it, and the same single cache entry holding it.
+//! the provider's cached lifetime after the call, mint the claims of the grant, and hold the
+//! token where the identity it represents says it belongs: on the consent session, for a token
+//! an end user's consent granted — and `CompleteOAuthSessionBinding` and `GetOAuthToken` both
+//! run it. So for ONE consent session the token the binding obtained and the token a forced
+//! token request obtains agree on everything that sequence decides: the same claim set apart
+//! from what makes each token its own (`jti`, and the instants the second one was issued at),
+//! the same lifetime window, and the same session holding it with nothing held beside it.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_credentialbroker_awstesseradataplane::state::MAX_CACHED_TOKEN_LIFETIME;
@@ -114,7 +114,7 @@ fn cases() -> Vec<Case> {
 /// RULE: both operations that obtain a token obtain it the same way, so for one consent session
 /// the token the binding obtained and the token a forced token request obtains carry the same
 /// claims apart from what makes each token its own, span the same lifetime, and are held on that
-/// session and under the one entry what they were obtained for keys.
+/// session alone.
 #[tokio::test]
 async fn both_operations_that_obtain_a_token_obtain_it_the_same_way() {
     let broker = Broker::new().await;
@@ -122,6 +122,9 @@ async fn both_operations_that_obtain_a_token_obtain_it_the_same_way() {
     for case in cases() {
         let name = case.name;
         let start_request = case.start_request();
+        // Read BEFORE the flow, so the assertion below sees everything the two obtains wrote
+        // into the shared cache.
+        let entries_before = broker.state().lock().cached_token_count();
 
         let started = broker.start_session(&start_request).await;
         assert_eq!(
@@ -151,7 +154,6 @@ async fn both_operations_that_obtain_a_token_obtain_it_the_same_way() {
         );
         let bound_token = held.text("accessToken");
         let bound_claims = claims(&bound_token, name);
-        let entries_before = broker.state().lock().cached_token_count();
 
         // The second operation that obtains one: a token request told to bypass what is held.
         let forced = broker
@@ -199,12 +201,12 @@ async fn both_operations_that_obtain_a_token_obtain_it_the_same_way() {
             "case {name:?}: the reported expiry must be the token's own, got {forced:?}"
         );
 
-        // Held under the one entry what it was obtained for keys: the forced token REPLACED
-        // what the binding held rather than being held beside it.
+        // Held on the session and nowhere else: obtaining a token for one end user's consent
+        // writes no entry another request could be answered from.
         assert_eq!(
             broker.state().lock().cached_token_count(),
             entries_before,
-            "case {name:?}: an obtained token replaces what is held under the same key"
+            "case {name:?}: a token an end user's consent granted is held on its session alone"
         );
 
         // Held ON the session: the next call naming it is answered with the token last obtained
@@ -223,17 +225,18 @@ async fn both_operations_that_obtain_a_token_obtain_it_the_same_way() {
             "case {name:?}: a session holding an obtained token is complete, got {after:?}"
         );
 
-        // Held under what it was obtained for: the start call reading that same entry is
-        // answered with the token the forced request obtained, and starts no second session.
-        let shortcut = broker.start_session(&start_request).await;
-        assert_eq!(
-            shortcut.text("accessToken"),
-            forced_token,
-            "case {name:?}: the held token must be the one last obtained, got {shortcut:?}"
-        );
+        // Held ON the session and in no shared entry: a start call, which names no end user,
+        // begins a consent session of its own rather than being answered with this user's
+        // token.
+        let next = broker.start_session(&start_request).await;
         assert!(
-            !shortcut.has("sessionUri"),
-            "case {name:?}: a held token needs no new consent session, got {shortcut:?}"
+            !next.has("accessToken"),
+            "case {name:?}: a start names no end user, so no held token answers it, got {next:?}"
+        );
+        let next_session = next.text("sessionUri");
+        assert!(
+            !next_session.is_empty() && next_session != session_uri,
+            "case {name:?}: the start must begin a consent session of its own, got {next:?}"
         );
     }
 }

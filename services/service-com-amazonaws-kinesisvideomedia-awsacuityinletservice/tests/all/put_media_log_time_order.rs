@@ -30,8 +30,14 @@ use service_com_amazonaws_kinesisvideo_kinesisvideo_20170930 as control_plane;
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::get_media::{in_fragment_number_order, split_payload};
+use crate::get_media::split_payload;
 use crate::put_media_ingest::{cluster, ingest_headers, Container};
+
+/// The position in its stream's numbering that the fragment number `number` states, which is
+/// the order one stream's numbers rise in.
+fn position_in(number: &str) -> u64 {
+    media::state::fragment_position_in(number).unwrap_or(u64::MAX)
+}
 
 /// The signing region every request in this suite uses.
 const REGION: &str = "us-east-1";
@@ -568,7 +574,8 @@ async fn a_cluster_behind_the_log_is_refused_whichever_session_submits_it() {
 }
 
 /// One read of a log a later session placed a fragment inside: the instant requested and
-/// the index of the first chunk the session must deliver.
+/// the index in the log of the chunk the session STARTS with — the earliest-numbered of the
+/// chunks stamped at or after the instant the cursor resolves to.
 struct Read {
     case: &'static str,
     /// The requested instant, in epoch milliseconds.
@@ -577,12 +584,11 @@ struct Read {
 }
 
 /// RULE: `GetMedia`'s timestamp start selector starts with the chunk CONTAINING the
-/// requested instant and delivers every chunk after it, so no fragment stamped at or
-/// after that instant is left undelivered — which holds because a session naming instants
-/// the log already covers has its fragments placed at those instants, leaving the log in
-/// capture order. WHICH chunks that run holds is the log's order; the order they are
-/// answered in is the one `GetMedia` documents for the stream it returns, by fragment
-/// number, which capture order is not for a log a second session wrote into.
+/// requested instant and delivers every chunk the stream numbered after it, so no fragment
+/// stamped at or after that instant is left undelivered — which holds because a session
+/// naming instants the log already covers has its fragments placed at those instants, leaving
+/// the log in capture order while the stream's own order, by fragment number, is the one the
+/// session runs over and the payload answers in.
 #[tokio::test]
 async fn a_timestamp_selector_delivers_every_chunk_at_or_after_the_requested_instant() {
     const STREAM: &str = "log-order-read-back";
@@ -628,11 +634,13 @@ async fn a_timestamp_selector_delivers_every_chunk_at_or_after_the_requested_ins
             expected_start: 0,
         },
         Read {
-            // The instant the later session's fragment was captured at, which is the chunk
-            // the read starts with, after which the newest chunk must still arrive.
+            // The instant the later session's fragment was captured at. The chunks to
+            // deliver are the ones stamped at or after it — that fragment and the newest —
+            // and the session starts at the earliest-NUMBERED of them, which is the newest
+            // chunk, so the later session's fragment is answered after it.
             case: "exactly the instant the later session placed",
             wanted: newest - 5_000,
-            expected_start: 1,
+            expected_start: 2,
         },
         Read {
             // An instant inside the first chunk's span: the chunk containing it is the one
@@ -673,15 +681,15 @@ async fn a_timestamp_selector_delivers_every_chunk_at_or_after_the_requested_ins
             text(&response)
         );
 
-        // The run the cursor names, in the order the payload must carry it: the chunks of
-        // that run ordered by fragment number.
-        let run = &held[read.expected_start..];
-        let run_numbers: Vec<String> = run.iter().map(|(number, _, _)| number.clone()).collect();
-        let answered_order = in_fragment_number_order(&run_numbers);
-        let expected_media: Vec<&[u8]> = answered_order
+        // The chunks the session answers, in the order it answers them: the chunk the cursor
+        // starts at and every chunk the stream numbered after it, in fragment-number order.
+        let start_position = position_in(&held[read.expected_start].0);
+        let mut run: Vec<&(String, u64, Vec<u8>)> = held
             .iter()
-            .map(|at| run[*at].2.as_slice())
+            .filter(|(number, _, _)| position_in(number) >= start_position)
             .collect();
+        run.sort_by_key(|(number, _, _)| position_in(number));
+        let expected_media: Vec<&[u8]> = run.iter().map(|(_, _, chunk)| chunk.as_slice()).collect();
         let chunks = split_payload(case, response.body(), &expected_media);
         let delivered: Vec<(String, u64)> = chunks
             .iter()
@@ -695,9 +703,9 @@ async fn a_timestamp_selector_delivers_every_chunk_at_or_after_the_requested_ins
                 )
             })
             .collect();
-        let expected: Vec<(String, u64)> = answered_order
+        let expected: Vec<(String, u64)> = run
             .iter()
-            .map(|at| (run[*at].0.clone(), run[*at].1))
+            .map(|(number, millis, _)| (number.clone(), *millis))
             .collect();
         assert_eq!(
             delivered, expected,

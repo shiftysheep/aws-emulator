@@ -11,8 +11,8 @@
 //! "available in the current Amazon Web Services Region", and `regions` is the plan's
 //! Region pair). The Region a request reached is the Region of its SigV4 credential scope.
 //!
-//! The refusal's status, and the Region-agnostic reads that keep the modelled 404, are
-//! [`crate::in_region_unresolvable_plan`]'s subject.
+//! The refusal's status, and how it compares with the Region-agnostic reads of the same
+//! plan, are [`crate::in_region_unresolvable_plan`]'s subject.
 //!
 //! The request/response helpers are shared with [`crate::plan_lifecycle`]: both suites
 //! drive the emulator through the same `MultiServiceRouter::dispatch` the router serves

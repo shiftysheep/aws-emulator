@@ -186,6 +186,16 @@ pub enum Scaffolded<E> {
     /// A modeled error the operation declares. Renders with the status this service
     /// answers that refusal class with ([`crate::state::modelled_error_status`]).
     Modeled(E),
+    /// A modeled error answered with the status its OWN shape's `@httpError` trait states,
+    /// rather than with the status this service serves that refusal CLASS over
+    /// ([`crate::state::modelled_error_status`]).
+    ///
+    /// The shape, the `__type` and the message are the modeled error's own, exactly as
+    /// [`Self::Modeled`] renders them: only the status line differs. It is how a refusal this
+    /// service serves over the declared status is answered beside the ones it serves over its
+    /// own — see [`crate::state::app_block_not_found_message`], whose refusal AppStream
+    /// answers over the 404 that shape declares.
+    ModeledAtDeclaredStatus(E),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
     ///
@@ -203,6 +213,12 @@ impl<E> Scaffolded<E> {
     /// The scaffold signal for `operation`.
     pub fn not_implemented(operation: &str) -> Self {
         Self::NotImplemented(NotImplemented::new(operation))
+    }
+
+    /// `modeled`, answered with the status its own shape's `@httpError` trait states rather
+    /// than with the one this service serves that refusal class over.
+    pub fn at_declared_status(modeled: E) -> Self {
+        Self::ModeledAtDeclaredStatus(modeled)
     }
 
     /// Refuse the request as invalid, with HTTP 400 `ValidationException`.
@@ -228,7 +244,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotImplemented(e) => std::fmt::Display::fmt(e, f),
-            Self::Modeled(e) => std::fmt::Display::fmt(e, f),
+            Self::Modeled(e) | Self::ModeledAtDeclaredStatus(e) => std::fmt::Display::fmt(e, f),
             Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
         }
     }
@@ -240,7 +256,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::NotImplemented(e) => e.source(),
-            Self::Modeled(e) => e.source(),
+            Self::Modeled(e) | Self::ModeledAtDeclaredStatus(e) => e.source(),
             Self::ValidationException(e) => e.source(),
         }
     }
@@ -255,7 +271,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     fn as_serializable(&self) -> &dyn SerializableStruct {
         match self {
             Self::NotImplemented(e) => e,
-            Self::Modeled(e) => e.as_serializable(),
+            Self::Modeled(e) | Self::ModeledAtDeclaredStatus(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
         }
     }
@@ -263,7 +279,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     fn variant_schema(&self) -> &'static Schema {
         match self {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
-            Self::Modeled(e) => e.variant_schema(),
+            Self::Modeled(e) | Self::ModeledAtDeclaredStatus(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
         }
     }
@@ -275,7 +291,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     fn shape_name(&self) -> &'static str {
         match self {
             Self::NotImplemented(_) => "NotImplemented",
-            Self::Modeled(e) => e.shape_name(),
+            Self::Modeled(e) | Self::ModeledAtDeclaredStatus(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
         }
     }
@@ -294,6 +310,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => crate::state::modelled_error_status(e.http_status()),
+            // The declared status, untouched: this refusal is one this service serves over
+            // the status its own shape states.
+            Self::ModeledAtDeclaredStatus(e) => e.http_status(),
             Self::ValidationException(_) => 400,
         }
     }
@@ -304,7 +323,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // no `awsQueryError` trait to honour. The 501 + `<Code>NotImplemented`
             // envelope carries the signal on the query protocols too.
             Self::NotImplemented(_) => None,
-            Self::Modeled(e) => e.query_error_code(),
+            Self::Modeled(e) | Self::ModeledAtDeclaredStatus(e) => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
         }

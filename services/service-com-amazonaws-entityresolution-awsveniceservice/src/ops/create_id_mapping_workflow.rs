@@ -10,7 +10,13 @@
 //! the modelled `ConflictException` (HTTP 400). A `roleArn` this account's IAM shows
 //! the service cannot assume is refused with the modelled `AccessDeniedException`
 //! (HTTP 403) before anything is stored ([`crate::state::role_refusal`], the one reading
-//! every write that takes a role shares).
+//! every write that takes a role shares — it asks the IAM service mounted on this same
+//! shared engine over the emulator's own in-process callback, so no socket is opened and
+//! no host is resolved). A `tags` key outside `TagKey`'s modelled
+//! `@length` is refused with the modelled `ValidationException` (HTTP 400) before any of
+//! that — the key constraints of a map are the one modelled class the validating walk
+//! ahead of a handler does not report ([`crate::state::tag_key_refusal`]) — so nothing
+//! is created for it and the name stays free.
 //!
 //! ## Shape of an operation
 //!
@@ -201,6 +207,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // A tag key outside `TagKey`'s modelled `@length` is refused BEFORE anything is
+        // read, minted or stored: the constraint is a property of the REQUEST, and the
+        // validating walk ahead of this handler reports every modelled constraint except
+        // the ones a map's KEY shape declares (see [`crate::state::tag_key_refusal`]). So
+        // nothing is created for it, and the name the request named stays free.
+        if let Some(message) = input.tags.as_ref().and_then(|tags| {
+            crate::state::tag_key_refusal(crate::state::TAGS_MEMBER, tags)
+        }) {
+            return Err(CreateIdMappingWorkflowErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
 
         // Authorization comes FIRST, before anything is minted or stored: a caller whose
@@ -231,6 +253,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The workflow RUNS AS the role the request names, so a role it names is
         // resolved against this account's IAM BEFORE anything is minted or stored, and
         // awaited with no store guard held. Only what IAM ANSWERED refuses the request.
+        //
+        // "This account's IAM" is the IAM service mounted on this SAME shared engine, and
+        // it is asked the way one emulated service asks another: over the emulator's own
+        // in-process callback (`smithy_server_runtime::OperationContext::callback`, which
+        // `crate::state::role_refusal` is the one caller of here). Nothing here opens a
+        // socket, resolves a host or leaves this process, and the request's own ARN
+        // selects nothing outside the engine's in-memory IAM state: an emulator with no
+        // IAM mounted, and a value naming no role of this account, are both "nothing is
+        // known", which is not a refusal.
         if let Some(message) =
             crate::state::role_refusal(ctx, &region, input.role_arn.as_deref()).await
         {

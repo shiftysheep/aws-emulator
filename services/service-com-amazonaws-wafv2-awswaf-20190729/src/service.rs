@@ -95,6 +95,9 @@
 /// What WAF's API SECURITY analysis makes of the traffic a web ACL inspected: the
 /// events and the event actors its own reports answer with.
 pub mod api_security;
+/// The class WAF's request validator holds a free-text member to, which the `@pattern` the
+/// model publishes for it merely generalises.
+mod applied_patterns;
 /// The base64 TEXT a blob member carries in a JSON body, read the way WAF reads it rather
 /// than the way a strict codec does.
 mod blob_text;
@@ -484,7 +487,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
             disassociate_web_acl::DisassociateWebACL => mutates =>
                 |input, _ctx| crate::state::judge_protected_resource_arn(&input.resource_arn),
             get_event::GetEvent => reports =>
-                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
+                |input, _ctx| crate::state::judge_optional_resource_arn(
+                    input.web_acl_arn.as_deref(),
+                ),
             get_logging_configuration::GetLoggingConfiguration => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
             get_permission_policy::GetPermissionPolicy => reports =>
@@ -494,7 +499,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
             get_web_acl_for_resource::GetWebACLForResource => reports =>
                 |input, _ctx| crate::state::judge_protected_resource_arn(&input.resource_arn),
             list_events_by_web_acl::ListEventsByWebACL => reports =>
-                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
+                |input, _ctx| crate::state::judge_optional_resource_arn(
+                    input.web_acl_arn.as_deref(),
+                ),
             list_resources_for_web_acl::ListResourcesForWebACL => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
             list_tags_for_resource::ListTagsForResource => reports =>

@@ -41,13 +41,13 @@
 //! Everything else stays unrendered, and the caller of this module answers such a template
 //! the way it answers an integration it cannot perform:
 //!
-//! * a reference naming a variable, a method or a name outside that set — a `$context`
-//!   member this call has no value for, a stage variable the stage does not define, or the
+//! * a reference naming a variable's member, method or form outside that set — a `$context`
+//!   member this call has no value for, or the
 //!   one `$util` transformation whose exact output AWS's own documentation does not state
 //!   (`validateProperty`), so a rendering of one would be guesswork. The `$util`
 //!   transformations whose output a published standard DOES state exactly are performed:
 //!   the `application/x-www-form-urlencoded` encode and decode, by the maintained coder for
-//!   that format, the base64 encode and decode, by the maintained coder for the alphabet and
+//!   that format, the base64 encode and decode, by the maintained coder for the alphabets and
 //!   padding RFC 4648 states ([`base64_decoded`] states what becomes of text that is not that
 //!   encoding), the JavaScript string escape, by the rule that language's
 //!   own grammar gives for a string literal, and the JSON parse, by the maintained reader
@@ -61,6 +61,13 @@
 //!
 //! A `$` that opens no reference at all is literal text, exactly as the language treats it,
 //! so a template carrying no reference renders to itself.
+//!
+//! What is NOT unrendered is a reference that names a value THIS CALL SIMPLY DOES NOT CARRY:
+//! an entry absent from one of the maps of the call (a stage variable the stage does not
+//! define, a parameter the request did not send, a member an authorizer published nothing
+//! for) and a plain variable no `#set` assigned. Those render as the EMPTY STRING, the value
+//! the language binds an unassigned reference to, so a template written for an optional value
+//! renders blank for a call without it instead of leaving the stage unable to answer.
 
 use std::collections::BTreeMap;
 
@@ -1868,8 +1875,11 @@ impl Render<'_> {
                 Ok(value)
             }
             // "$stageVariables" — the stage's own map; `.<name>` and `.get('<name>')` name
-            // the same entry. A name the stage defines no value for resolves to nothing at
-            // all, which is how the rest of this data plane reads a reference to one.
+            // the same entry. A name the stage defines no value for is an ABSENT ENTRY of
+            // that map, which renders as the empty string — the reading every other map of
+            // the call is read under ([`CONTEXT_MAP_MEMBERS`], `$input.params('absent')`) —
+            // so a template written for a variable only some stages define renders blank for
+            // the others rather than leaving the stage unable to answer at all.
             "stageVariables" => {
                 let name = match steps {
                     [Step::Member(name)] => name.clone(),
@@ -1878,12 +1888,13 @@ impl Render<'_> {
                     }
                     _ => return Err(unresolved()),
                 };
-                self.inputs
-                    .stage_variables
-                    .get(&name)
-                    .cloned()
-                    .map(text)
-                    .ok_or_else(unresolved)
+                Ok(text(
+                    self.inputs
+                        .stage_variables
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_default(),
+                ))
             }
             // "$context" — "contains the contextual information of your request". Only the
             // members this call has a value for resolve, with the one exception the
@@ -1906,12 +1917,17 @@ impl Render<'_> {
                     }
                 }
                 let path = named.join(".");
-                // An OVERRIDE this very rendering stated is readable through the same path it
-                // was stated under: "the override values are read back in the template that
-                // set them", which is what lets a template state a parameter and then build
-                // its document from it. The statements of THIS rendering are consulted first,
-                // because a template that states a parameter and then reads it reads what it
-                // just stated rather than what an earlier template of the call stated.
+                // An OVERRIDE stated about this call is readable through the same path it was
+                // stated under: "the override values are read back in the template that set
+                // them", which is what lets a template state a parameter and then build its
+                // document from it. What an EARLIER template of the same call stated is
+                // consulted first ([`TemplateInputs::context`] carries it, merged by the
+                // caller): the first statement about a parameter is the one kept and SERVED,
+                // so a response template that restates a header its request template already
+                // stated reads back the value the client receives rather than its own.
+                if let Some(earlier) = self.earlier_override(&path) {
+                    return Ok(text(earlier));
+                }
                 if let Some(stated) = self.stated_override(&path) {
                     return Ok(text(stated));
                 }
@@ -2003,12 +2019,18 @@ impl Render<'_> {
                         // representation of the result", read by the maintained reader of that
                         // format: the members of what it parsed are then reached through the
                         // steps after the call, the way the members of every other object of
-                        // the call are. Text that is no JSON document at all parses to nothing
-                        // this module can render, so such a reference stays unresolved rather
-                        // than rendering a guess.
-                        "parseJson" => ::serde_json::from_str::<::serde_json::Value>(&argument)
-                            .ok()
-                            .ok_or_else(unresolved)?,
+                        // the call are. What it answers is an OBJECT REPRESENTATION, so a
+                        // document that HAS one — an object, an array or a string — comes
+                        // back as the value it parsed to, and a top-level number, boolean or
+                        // null comes to the EMPTY value ([`object_representation`]). Text
+                        // that is no JSON document at all parses to nothing this module can
+                        // render, so such a reference stays unresolved rather than rendering
+                        // a guess.
+                        "parseJson" => object_representation(
+                            ::serde_json::from_str::<::serde_json::Value>(&argument)
+                                .ok()
+                                .ok_or_else(unresolved)?,
+                        ),
                         _ => return Err(unresolved()),
                     };
                     self.spend(weight(&value))?;
@@ -2042,8 +2064,50 @@ impl Render<'_> {
                 self.spend(weight(&reached))?;
                 Ok(reached)
             }
-            _ => Err(unresolved()),
+            // A NAME NOTHING BOUND: a plain variable of the template that no `#set` of it
+            // assigned and that names no variable of the call. Velocity binds no value to
+            // one, and what a mapping template renders for an unassigned reference is the
+            // EMPTY STRING — a value that is there and carries nothing — so such a reference
+            // renders blank and a condition over it is decided (only the boolean `false` and
+            // an absent value are false) rather than leaving the whole template unrendered.
+            // The steps written after it reach into that same empty value and name as little
+            // as it does.
+            _ => Ok(text(String::new())),
         }
+    }
+
+    /// The value an override an EARLIER template of this call stated carries for the
+    /// `$context` member path `path`, or `None` when the path names no override or no earlier
+    /// template stated one for it.
+    ///
+    /// The overrides stated so far travel as context entries under the very path they were
+    /// stated under ([`override_context`]), so this is a lookup in those entries — the exact
+    /// path, and then, for a HEADER, the same name compared without regard to case, because an
+    /// HTTP field name is: a template that states `X-Flow` and a later one that reads `x-flow`
+    /// name one parameter of the response.
+    fn earlier_override(&self, path: &str) -> Option<String> {
+        let (namespace, member) = path.split_once('.')?;
+        if namespace != directives::REQUEST_OVERRIDE && namespace != directives::RESPONSE_OVERRIDE
+        {
+            return None;
+        }
+        if let Some(value) = self.inputs.context.get(path) {
+            return Some(value.clone());
+        }
+        let (location, name) = member.split_once('.')?;
+        if location != directives::HEADER_LOCATION {
+            return None;
+        }
+        let prefix = format!("{namespace}.{location}.");
+        self.inputs
+            .context
+            .iter()
+            .find(|(stated, _)| {
+                stated
+                    .strip_prefix(&prefix)
+                    .is_some_and(|stated| stated.eq_ignore_ascii_case(name))
+            })
+            .map(|(_, value)| value.clone())
     }
 
     /// The KEYS the steps `steps` walk, in the order they are written: a member named any way
@@ -2510,6 +2574,27 @@ fn named_parameters(entries: &BTreeMap<String, String>) -> ::serde_json::Value {
     )
 }
 
+/// The OBJECT REPRESENTATION a parsed JSON document has, which is what `$util.parseJson`
+/// answers: the value itself for a document that has one — an object, an array or a string, each
+/// of which is an object of the language's value model whose members, characters and accessors
+/// a reference may go on reading — and the EMPTY TEXT for a top-level number, boolean or null,
+/// which is none.
+///
+/// Such a document parses, so the text WAS JSON; what it has none of is the object the
+/// conversion is documented to return, and what the conversion comes to for one is the empty
+/// value (recorded behavior): it renders as nothing, an accessor of it answers what that value's
+/// own type answers for no characters, and a comparison against the source text is false. So a
+/// template that guards on whether a payload parsed to something it can read takes its other
+/// branch instead of reading the scalar's own text back.
+fn object_representation(parsed: ::serde_json::Value) -> ::serde_json::Value {
+    use ::serde_json::Value;
+
+    match parsed {
+        object @ (Value::Object(_) | Value::Array(_) | Value::String(_)) => object,
+        _ => Value::String(String::new()),
+    }
+}
+
 /// `text` decoded from base64, which is what `$util.base64Decode` answers.
 ///
 /// The decoder is the maintained coder for the format, over the standard alphabet RFC 4648
@@ -2520,6 +2605,11 @@ fn named_parameters(entries: &BTreeMap<String, String>) -> ::serde_json::Value {
 /// decoders of this format skip one, and a trailing character that completes no byte carries
 /// none either, so it is dropped. Bytes that are not text are rendered as the replacement
 /// character stands for them, which is what reading bytes as a string does.
+///
+/// Both ALPHABETS RFC 4648 states are read, because the conversion decodes the value a caller
+/// sent and a value that travelled in a URL or in a token segment is written in the URL-safe
+/// one: its `-` and `_` stand for the standard alphabet's `+` and `/` (§5), so they carry those
+/// same bits here and one value decodes to one byte string however it was spelled.
 ///
 /// So a template that decodes a token and compares it takes its no-match branch for a token
 /// that was never encoded, instead of the whole call being refused.
@@ -2534,6 +2624,13 @@ fn base64_decoded(text: &str) -> String {
     );
     let mut encoded: String = text
         .chars()
+        // The URL-safe alphabet's two characters stand for the standard one's, so they are
+        // read as the bits they encode rather than skipped as noise.
+        .map(|glyph| match glyph {
+            '-' => '+',
+            '_' => '/',
+            other => other,
+        })
         .filter(|glyph| glyph.is_ascii_alphanumeric() || *glyph == '+' || *glyph == '/')
         .collect();
     // A group of ONE character carries no complete byte, so it stands for nothing.
@@ -2943,20 +3040,17 @@ mod tests {
         }
     }
 
-    /// RULE: a `#set` this emulator cannot read, and a reference to a name nothing bound,
-    /// leave the template unrendered rather than rendering part of it.
+    /// RULE: a `#set` this emulator cannot read leaves the template unrendered rather than
+    /// rendering part of it; a reference to a name nothing bound is the unassigned variable
+    /// the language binds the empty string to, which is rendered (see the module docs).
     #[test]
     fn a_set_this_emulator_cannot_read_leaves_the_template_unrendered() {
         let rows: &[(&str, &str)] = &[
             ("a member assignment", "#set($a.b = 1)$a"),
             ("an unterminated directive", "#set($a = 1 $a"),
             (
-                "a name nothing bound, which is a variable outside the language",
-                "$root.id",
-            ),
-            (
-                "a binding of a reference nothing resolves",
-                "#set($a = $whatever.body)$a",
+                "a binding of a reference naming a method no value of this call answers",
+                "#set($a = $input.query('$.id'))$a",
             ),
         ];
         let inputs = inputs();
@@ -3416,11 +3510,8 @@ mod tests {
     #[test]
     fn a_reference_nothing_resolves_leaves_the_template_unrendered() {
         let cases: &[&str] = &[
-            // A variable outside the documented set.
-            "$whatever.body",
             // A member of a documented variable that this call has no value for.
             "$context.status",
-            "$stageVariables.undefined",
             // A method the variable does not document, and one called wrongly.
             "$input.query('$.id')",
             "$input.params('a', 'b')",

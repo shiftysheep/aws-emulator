@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateMetricAttribution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateMetricAttribution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: mints
+//! `arn:aws:personalize:<region>:<account>:metric-attribution/<name>` and persists the
+//! attribution — its dataset group, the metrics it reports on and the output configuration
+//! its reports are written through — which `DescribeMetricAttribution` reads back.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateMetricAttribution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The submission is refused before anything is persisted when the dataset group it names
+//! already holds a metric attribution — a dataset group holds at most one — or when the
+//! configuration cannot be written through: the role has to be one Amazon Personalize can act
+//! as, the destination a bucket whose own policy together with that role's permissions admits
+//! the write, and a destination naming a KMS key has to name one KMS resolves
+//! ([`crate::state::metric_attribution::withheld_output_access`] states that rule and what
+//! establishes it). Each metric's expression has to name one of the two available functions
+//! over a column a report can sum.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +162,185 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateMetricAttribution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateMetricAttributionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateMetricAttribution"))
+        use crate::state::active_at;
+        use crate::state::metric_attribution::{
+            metric_attribution_arn, metric_expression_refusal, withheld_output_access,
+            MetricAttributionRecord,
+        };
+        use std::time::SystemTime;
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateMetricAttribution",
+            ));
+        };
+        let now = SystemTime::now();
+
+        // 1. What the REQUEST alone settles: every metric has to name one of the two
+        //    available functions over a column a report can sum
+        //    (`MetricAttribute$expression`'s own documentation). The whole list is judged
+        //    before anything else, so a submission carrying an expression nothing could
+        //    report on is refused without resolving what it names.
+        for metric in &input.metrics {
+            if let Some(reason) = metric_expression_refusal(&metric.expression) {
+                return Err(invalid_input(reason));
+            }
+        }
+
+        // 2. Everything the store settles, read under ONE lock. The ARN is scoped to the
+        //    REGION OF THE GROUP the attribution reports on, so an attribution and its
+        //    dataset group are never minted in two different regions — the same rule
+        //    `CreateEventTracker` follows.
+        let arn = {
+            let store = state.lock();
+            let Some(group) = store.dataset_groups.get(&input.dataset_group_arn) else {
+                return Err(not_found(&input.dataset_group_arn));
+            };
+            let arn = metric_attribution_arn(&group.region, &input.name);
+            if let Some(taken) = taken(&store, &arn, &input.name, &input.dataset_group_arn) {
+                return Err(taken);
+            }
+            arn
+        };
+
+        // 3. What the services that OWN the output configuration settle, awaited with NO
+        //    store lock held.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(reason) =
+            withheld_output_access(ctx, &region, &input.metrics_output_config).await
+        {
+            return Err(invalid_input(reason));
+        }
+
+        // 4. The write that establishes the destination can be stored into, awaited with NO
+        //    store lock held: Amazon Personalize does not take the submission's word for a
+        //    destination it will have to store reports in, so it performs the write
+        //    ([`crate::state::metric_attribution::store_output_access_check`]). What it
+        //    established is reported and acted on nowhere, for the reason that function gives;
+        //    whether the destination may be written was settled above.
+        let _checked = crate::state::metric_attribution::store_output_access_check(
+            ctx,
+            &region,
+            &input.metrics_output_config,
+        )
+        .await;
+
+        // Everything the submission was judged against is re-checked under the lock that
+        // inserts the record: the questions above were awaited without the lock, so the
+        // group may have been deleted and the name or the ceiling may have been taken by
+        // another submission in between. Two concurrent submissions of one name therefore
+        // cannot both land, with the later silently overwriting the earlier.
+        let mut store = state.lock();
+        if !store.dataset_groups.contains_key(&input.dataset_group_arn) {
+            return Err(not_found(&input.dataset_group_arn));
+        }
+        if let Some(taken) = taken(&store, &arn, &input.name, &input.dataset_group_arn) {
+            return Err(taken);
+        }
+        store.metric_attributions.insert(
+            arn.clone(),
+            MetricAttributionRecord {
+                name: input.name,
+                metric_attribution_arn: arn.clone(),
+                dataset_group_arn: input.dataset_group_arn,
+                metrics: input.metrics,
+                metrics_output_config: input.metrics_output_config,
+                creation_date_time: now,
+                last_updated_date_time: now,
+                // The attribution's own creation work — resolving the configuration its
+                // reports are written through — is done before this create answers, so its
+                // terminal status is due at this instant (`crate::state::CREATE_SPAN`), which
+                // is what `DescribeMetricAttribution` derives the status from.
+                active_at: active_at(now),
+                // The configuration was resolved above, so nothing about this attribution
+                // failed: a reason is recorded only by work that did not succeed.
+                failure_reason: None,
+            },
+        );
+
+        Ok(CreateMetricAttributionOutput {
+            metric_attribution_arn: Some(arn),
+        })
     }
+}
+
+/// The refusal for a dataset group, a metric attribution name, or a store, that cannot take
+/// this submission.
+///
+/// A dataset group holds AT MOST ONE metric attribution, so a group that already holds one
+/// takes no second attribution whatever the submission calls it — that is judged first, since
+/// it is the question about the destination the submission names rather than about the name it
+/// asks for. A name already in use collides on the ARN minted from it, in this Region or any
+/// other group's.
+fn taken(
+    store: &crate::state::ComAmazonawsPersonalizeAmazonpersonalizeState,
+    arn: &str,
+    name: &str,
+    dataset_group_arn: &str,
+) -> Option<CreateMetricAttributionError> {
+    if crate::state::metric_attribution::attribution_of_dataset_group(store, dataset_group_arn)
+        .is_some()
+    {
+        return Some(
+            CreateMetricAttributionErrorModeled::ResourceAlreadyExistsException(
+                ResourceAlreadyExistsException {
+                    message: Some(
+                        crate::state::metric_attribution::already_exists_for_dataset_group_message(
+                            dataset_group_arn,
+                        ),
+                    ),
+                },
+            )
+            .into(),
+        );
+    }
+    if store.metric_attributions.contains_key(arn) {
+        return Some(
+            CreateMetricAttributionErrorModeled::ResourceAlreadyExistsException(
+                ResourceAlreadyExistsException {
+                    message: Some(crate::state::pipeline::already_exists_message(
+                        "metric attribution",
+                        name,
+                    )),
+                },
+            )
+            .into(),
+        );
+    }
+    if store.metric_attributions.len() >= crate::state::metric_attribution::MAX_METRIC_ATTRIBUTIONS
+    {
+        return Some(
+            CreateMetricAttributionErrorModeled::LimitExceededException(LimitExceededException {
+                message: Some(crate::state::pipeline::limit_reached_message(
+                    "metric attributions",
+                    crate::state::metric_attribution::MAX_METRIC_ATTRIBUTIONS,
+                )),
+            })
+            .into(),
+        );
+    }
+    None
+}
+
+/// This operation's modelled `InvalidInputException`, carrying `message`.
+fn invalid_input(message: impl Into<String>) -> CreateMetricAttributionError {
+    CreateMetricAttributionErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// This operation's modelled `ResourceNotFoundException` for a `datasetGroupArn` this service
+/// holds no dataset group for, worded the way every lookup of a dataset group words the class
+/// ([`crate::state::resource_not_found_message`]).
+fn not_found(arn: &str) -> CreateMetricAttributionError {
+    CreateMetricAttributionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(
+            crate::state::MissingResource::DatasetGroup,
+            arn,
+        )),
+    })
+    .into()
 }

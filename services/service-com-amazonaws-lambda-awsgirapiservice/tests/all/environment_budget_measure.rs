@@ -30,8 +30,8 @@
 //!
 //! This is the MEASURE's own suite: `tests/all/control_plane_request_rules.rs` and
 //! `tests/all/aws_refusal_wording_and_region_isolation.rs` each carry a boundary row of one
-//! variable and a far-over row of two, as part of a wider rule, and neither varies the set's
-//! shape. What is new here is the shape: the variable COUNT, a name against its value, and a
+//! variable and a row of two past the budget, as part of a wider rule, and neither varies the
+//! set's shape. What is new here is the shape: the variable COUNT, a name against its value, and a
 //! value the rendering has to escape — the three places the counting conventions part company.
 //!
 //! Only names and values of ASCII are used: a non-ASCII name is outside the map's key shape
@@ -103,7 +103,13 @@ const SHAPES: &[Shape] = &[
 
 /// The size classes past the budget a refusal is reported for: the first byte over it, a
 /// handful over, and far over.
-const OVER_SIZES: &[usize] = &[QUOTA + 1, QUOTA + 7, 5_000, 2 * QUOTA];
+///
+/// Every one of them keeps the UPDATE's request body inside the 5120-byte envelope ceiling
+/// this control plane measures a body against before it reads it as an input
+/// (`service::request_quota`): past that ceiling the request is refused on its SIZE and the
+/// environment is never measured at all, which is that ceiling's own suite
+/// (`tests/all/control_plane_request_ceiling.rs`).
+const OVER_SIZES: &[usize] = &[QUOTA + 1, QUOTA + 7, 5_000];
 
 /// The fixed opening both environment sentences share.
 const OPENING: &str = "Lambda was unable to configure your environment variables because the \

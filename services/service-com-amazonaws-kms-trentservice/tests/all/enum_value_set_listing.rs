@@ -10,17 +10,17 @@
 //! in the order that layer enumerates its own copy of it, with nothing taken from the
 //! request. The order belongs to the TYPE (the table order of the admissible values, which
 //! `crate::service::enum_value_sets` derives), so one type is listed alike under every
-//! member targeting it, in any operation; and for the three types whose published set is not
+//! member targeting it, in any operation; and for the types whose published set is not
 //! the one this model declares on the member, the listing is that published set.
 //!
-//! The table differs along what the rule generalises over: the enumerated type (eight of
-//! them), the operation and member the clause is stated at (sixteen members over fourteen
+//! The table differs along what the rule generalises over: the enumerated type (ten of
+//! them), the operation and member the clause is stated at (eighteen members over sixteen
 //! operations, including two members of ONE operation and two operations sharing ONE type),
 //! the rejected value, and whether the published set is the model's membership, a wider one
-//! or one that lags the model. The two closing cases take types the recordings do not cover
-//! at all — a signing algorithm and a key spec — and hold the listing to the invariants the
-//! rule states for every type: exactly the modelled membership, and the same order wherever
-//! the type is carried.
+//! or one that lags the model. The closing case takes a type the recordings do not cover
+//! at all — a signing algorithm — and holds the listing to the invariants the
+//! rule states for every such type: exactly the modelled membership, and the same order
+//! wherever the type is carried.
 
 use serde_json::{json, Value};
 
@@ -73,10 +73,12 @@ const KEY_PAIR_SPEC_LISTING: &[&str] = &[
     "RSA_4096",
 ];
 
-/// The listing a refusal of a DATA key's spec states: the key-spec catalogue the front door
-/// validates that member against, published as it was written, rather than the two symmetric
-/// lengths `DataKeySpec` declares.
-const DATA_KEY_SPEC_LISTING: &[&str] = &[
+/// The listing a refusal of a key spec states: the key-spec catalogue the front door
+/// publishes as it was written — every value `KeySpec` declares except the post-quantum
+/// `ML_KEM_*` specs. It is stated for a KEY's own spec, whose target shape declares those
+/// three specs beside these, and for a DATA key's spec, where it stands in place of the two
+/// symmetric lengths `DataKeySpec` declares.
+const KEY_SPEC_CATALOGUE_LISTING: &[&str] = &[
     "RSA_2048",
     "RSA_3072",
     "RSA_4096",
@@ -95,6 +97,11 @@ const DATA_KEY_SPEC_LISTING: &[&str] = &[
     "ML_DSA_65",
     "ML_DSA_87",
 ];
+
+/// The listing a refusal of a key's ORIGIN states: `OriginType` as the model declares it
+/// (`smithy_query(query="shape", shape="OriginType")`), which is neither sorted nor the
+/// table order of its values.
+const ORIGIN_LISTING: &[&str] = &["AWS_KMS", "EXTERNAL", "AWS_CLOUDHSM", "EXTERNAL_KEY_STORE"];
 
 /// The listing a refusal of an import's wrapping algorithm states: `AlgorithmSpec` as it is
 /// declared, without the one value the published set lags the shape by.
@@ -199,7 +206,7 @@ fn rows(key_id: &str, blob: &str) -> Vec<Row> {
             request: json!({"KeyId": key_id, "KeySpec": "AES_512"}),
             member: "keySpec",
             value: "AES_512",
-            listing: DATA_KEY_SPEC_LISTING,
+            listing: KEY_SPEC_CATALOGUE_LISTING,
         },
         Row {
             case: "a data key's spec, generated without its plaintext",
@@ -207,7 +214,27 @@ fn rows(key_id: &str, blob: &str) -> Vec<Row> {
             request: json!({"KeyId": key_id, "KeySpec": "AES_192"}),
             member: "keySpec",
             value: "AES_192",
-            listing: DATA_KEY_SPEC_LISTING,
+            listing: KEY_SPEC_CATALOGUE_LISTING,
+        },
+        Row {
+            // The KEY's own spec: the same catalogue, at a member whose target shape
+            // declares the post-quantum specs the catalogue does not list.
+            case: "a KMS key's spec",
+            operation: "CreateKey",
+            request: json!({"KeySpec": "SYMMETRIC_DEFAULTS"}),
+            member: "keySpec",
+            value: "SYMMETRIC_DEFAULTS",
+            listing: KEY_SPEC_CATALOGUE_LISTING,
+        },
+        Row {
+            // A second member of that same operation, whose type is listed as the model
+            // declares it.
+            case: "a key's origin",
+            operation: "CreateKey",
+            request: json!({"Origin": "AWS_CLOUD_HSM"}),
+            member: "origin",
+            value: "AWS_CLOUD_HSM",
+            listing: ORIGIN_LISTING,
         },
         Row {
             case: "a data key pair's spec",
@@ -374,13 +401,6 @@ async fn a_type_the_recordings_do_not_cover_keeps_the_modelled_membership() {
             json!({"KeyId": key_id, "Message": b64(b"a message"), "Signature": b64(b"a signature"),
                    "SigningAlgorithm": "RSASSA_PSS_SHA_1"}),
             shared_types::SIGNING_ALGORITHM_SPEC_VALUES,
-        ),
-        (
-            "a KMS key's spec",
-            "KeySpec",
-            "CreateKey",
-            json!({"KeySpec": "RSA_1024"}),
-            shared_types::KEY_SPEC_VALUES,
         ),
     ];
 

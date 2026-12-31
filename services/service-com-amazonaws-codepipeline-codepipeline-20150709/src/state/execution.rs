@@ -258,6 +258,59 @@ impl PinnedRevision {
 /// The `SourceRevisionType` whose value is the S3 object KEY a source action reads.
 pub const SOURCE_REVISION_TYPE_S3_OBJECT_KEY: &str = "S3_OBJECT_KEY";
 
+/// The `RetryTrigger` of a re-run the SERVICE made because the stage declared one
+/// (`crate::ops::types::RETRY_TRIGGER_VALUES` -> `AutomatedStageRetry`,
+/// `ManualStageRetry`).
+pub const RETRY_TRIGGER_AUTOMATED: &str = "AutomatedStageRetry";
+
+/// The `RetryTrigger` of a re-run a CALLER asked for (`RetryStageExecution`). See
+/// [`RETRY_TRIGGER_AUTOMATED`].
+pub const RETRY_TRIGGER_MANUAL: &str = "ManualStageRetry";
+
+/// The `StageRetryMode` that re-runs every action of the stage
+/// (`crate::ops::types::STAGE_RETRY_MODE_VALUES` -> `ALL_ACTIONS`, `FAILED_ACTIONS`).
+pub const STAGE_RETRY_MODE_ALL_ACTIONS: &str = "ALL_ACTIONS";
+
+/// The `Result` a stage declares to have its failed actions RE-RUN rather than having the
+/// failure end the run (`crate::ops::types::RESULT_VALUES` -> `FAIL`, `RETRY`, `ROLLBACK`,
+/// `SKIP`).
+pub const RESULT_RETRY: &str = "RETRY";
+
+/// How many times the service itself re-runs ONE run of a stage that declares a retry.
+///
+/// `StageDeclaration$onFailure` declares the retry as a property of the stage, not as a
+/// count, and the metadata the state reports for it carries a single automatic attempt
+/// (`RetryStageMetadata$autoStageRetryAttempt`): the stage's failure is retried once, and a
+/// run that fails again is the stage's outcome, which is what leaves a caller's own
+/// `RetryStageExecution` the next attempt.
+pub const MAX_AUTOMATIC_STAGE_RETRIES: i32 = 1;
+
+/// Whether `run` is a run of a stage whose declaration asks for a failure to be RETRIED,
+/// and if so whether EVERY action of the stage is re-run.
+///
+/// `StageDeclaration$onFailure` is a `FailureConditions`, whose `result` says what the
+/// stage does with a failure and whose `retryConfiguration` says which actions a `RETRY`
+/// re-runs: `StageRetryMode` `FAILED_ACTIONS` re-runs only the actions that failed and
+/// `ALL_ACTIONS` re-runs the whole stage. A declaration stating the retry without naming a
+/// mode re-runs the failed actions, the narrower of the two — the same scope the stage's
+/// own failure describes.
+///
+/// `None` is a stage that declares no retry at all (no `onFailure`, or one whose `result`
+/// is another of the modelled values), whose failure is the run's outcome.
+pub fn automatic_retry_scope(declaration: &PipelineDeclaration, run: &StageRun) -> Option<bool> {
+    let on_failure = declared_stage(declaration, run)?.on_failure.as_ref()?;
+    if on_failure.result.as_deref() != Some(RESULT_RETRY) {
+        return None;
+    }
+    Some(
+        on_failure
+            .retry_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.retry_mode.as_deref())
+            == Some(STAGE_RETRY_MODE_ALL_ACTIONS),
+    )
+}
+
 /// What an execution's source-revision overrides pin for ONE S3 source action.
 ///
 /// Each override carries the `revisionType` that says what kind of revision its value
@@ -595,6 +648,21 @@ pub struct StageRun {
     /// site is not evaluated again for this run — the execution carries on past the gate
     /// — and `GetPipelineState` reports its run as `Overridden`.
     pub overridden: BTreeSet<String>,
+    /// How many times the SERVICE ITSELF has re-run this stage's actions after a failure.
+    ///
+    /// `StageDeclaration$onFailure` carries a `RetryConfiguration`, so a stage can declare
+    /// that a failure is retried rather than ending the run; the attempt is the service's
+    /// own, which is what `RetryStageMetadata$autoStageRetryAttempt` counts separately from
+    /// the attempts a caller asked for. ONE automatic attempt is allowed per run of the
+    /// stage, so this is what says whether the declaration's retry has been spent.
+    pub auto_retry_attempts: i32,
+    /// WHAT triggered the most recent re-run of this stage, as a `RetryTrigger` value, or
+    /// `None` while nothing has re-run it.
+    ///
+    /// `RetryStageMetadata$latestRetryTrigger` is what tells a reader whether the attempt
+    /// it is looking at was the service's own or a caller's
+    /// ([`RETRY_TRIGGER_AUTOMATED`], [`RETRY_TRIGGER_MANUAL`]).
+    pub latest_retry_trigger: Option<String>,
 }
 
 impl StageRun {
@@ -766,6 +834,8 @@ fn plan_stage_at(
             .collect(),
         // Nothing has been retried in a plan that has not run.
         earlier_attempts: Vec::new(),
+        auto_retry_attempts: 0,
+        latest_retry_trigger: None,
     })
 }
 
@@ -1053,13 +1123,21 @@ pub fn stage_states(
                     .as_ref()
                     .and_then(|on_failure| on_failure.conditions.as_deref())
                     .map(|conditions| super::condition_state(conditions, None, None, false, rules)),
-                retry_stage_metadata: run.and_then(|(record, _)| {
-                    (record.manual_retry_attempts > 0).then(|| {
-                        crate::ops::types::RetryStageMetadata {
-                            auto_stage_retry_attempt: None,
-                            manual_stage_retry_attempt: Some(record.manual_retry_attempts),
-                            latest_retry_trigger: Some("ManualStageRetry".to_string()),
-                        }
+                // `RetryStageMetadata` reports the attempts THIS run of the stage has had:
+                // the service's own (`autoStageRetryAttempt`, what the stage's declared
+                // `onFailure` retry spent) beside the caller's (`manualStageRetryAttempt`,
+                // what `RetryStageExecution` asked for), and which of the two triggered the
+                // most recent one. A run nothing has retried reports no metadata at all.
+                retry_stage_metadata: run.and_then(|(record, run)| {
+                    let automatic = run.auto_retry_attempts;
+                    let manual = record.manual_retry_attempts;
+                    (automatic > 0 || manual > 0).then(|| crate::ops::types::RetryStageMetadata {
+                        auto_stage_retry_attempt: (automatic > 0).then_some(automatic),
+                        manual_stage_retry_attempt: (manual > 0).then_some(manual),
+                        latest_retry_trigger: run
+                            .latest_retry_trigger
+                            .clone()
+                            .or_else(|| Some(RETRY_TRIGGER_MANUAL.to_string())),
                     })
                 }),
             }

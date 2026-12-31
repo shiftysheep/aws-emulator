@@ -353,11 +353,17 @@ pub fn entity_arn(region: &str, workspace_id: &str, entity_id: &str) -> String {
 
 /// The ARN of a component type, nested under its workspace's resource path the
 /// way [`entity_arn`] nests an entity's.
+///
+/// The resource-type segment is the hyphenated, lowercase spelling
+/// `component-type` — the same spelling the operations' own HTTP URI binding
+/// uses (`/workspaces/{workspaceId}/component-types/{componentTypeId}`), not the
+/// camelCase API token `componentType`, so the ARN matches a policy resource
+/// pattern written for this resource type and parses back as one.
 pub fn component_type_arn(region: &str, workspace_id: &str, component_type_id: &str) -> String {
     ::engine::emulator_arn(
         "iottwinmaker",
         region,
-        &format!("workspace/{workspace_id}/componentType/{component_type_id}"),
+        &format!("workspace/{workspace_id}/component-type/{component_type_id}"),
     )
 }
 
@@ -406,4 +412,143 @@ pub fn metadata_transfer_job_role() -> String {
 /// as [`resource_not_found_message`], one resource across.
 pub fn metadata_transfer_job_not_found_message(metadata_transfer_job_id: &str) -> String {
     format!("MetadataTransferJob {metadata_transfer_job_id} not found.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The workspace the nested rows below are minted under.
+    const WORKSPACE: &str = "plantWorkspace";
+
+    /// Every ARN this module mints, as `(case, the ARN, the resource portion it
+    /// must carry)`.
+    ///
+    /// The resource paths are the ones each resource's own operations are bound
+    /// to, from `smithy_query(query="operation", operation="GetWorkspace,
+    /// GetEntity,GetComponentType,GetScene,GetSyncJob,
+    /// GetMetadataTransferJob")`: `/workspaces/{workspaceId}`,
+    /// `/workspaces/{workspaceId}/entities/{entityId}`,
+    /// `/workspaces/{workspaceId}/component-types/{componentTypeId}`,
+    /// `/workspaces/{workspaceId}/scenes/{sceneId}`,
+    /// `/sync-jobs/{syncSource}` and
+    /// `/metadata-transfer-jobs/{metadataTransferJobId}`.
+    ///
+    /// The rows differ along the KIND of resource named, the Region the ARN is
+    /// minted in and the shape of the id — a plain label, a dotted name, a
+    /// hyphenated one, a colon-separated one — because those are what the ARN is
+    /// built from, and none of them changes how the resource type is spelled.
+    fn minted_arns() -> Vec<(&'static str, String, String)> {
+        vec![
+            (
+                "a workspace",
+                workspace_arn(DEFAULT_REGION, WORKSPACE),
+                format!("workspace/{WORKSPACE}"),
+            ),
+            (
+                "a workspace in another Region",
+                workspace_arn("eu-central-1", WORKSPACE),
+                format!("workspace/{WORKSPACE}"),
+            ),
+            (
+                "an entity, a plain id",
+                entity_arn(DEFAULT_REGION, WORKSPACE, "turbine1"),
+                format!("workspace/{WORKSPACE}/entity/turbine1"),
+            ),
+            (
+                "an entity, a uuid id",
+                entity_arn(
+                    DEFAULT_REGION,
+                    WORKSPACE,
+                    "1b0ab9a2-4f1a-4a0c-9f9a-7c0c0f1a2b3c",
+                ),
+                format!("workspace/{WORKSPACE}/entity/1b0ab9a2-4f1a-4a0c-9f9a-7c0c0f1a2b3c"),
+            ),
+            (
+                "a component type, a dotted id",
+                component_type_arn(DEFAULT_REGION, WORKSPACE, "com.example.sensor"),
+                format!("workspace/{WORKSPACE}/component-type/com.example.sensor"),
+            ),
+            (
+                "a component type, a colon-separated id",
+                component_type_arn(DEFAULT_REGION, WORKSPACE, "com.example:sensor-2"),
+                format!("workspace/{WORKSPACE}/component-type/com.example:sensor-2"),
+            ),
+            (
+                "a component type in another Region",
+                component_type_arn("eu-central-1", WORKSPACE, "com.example.sensor"),
+                format!("workspace/{WORKSPACE}/component-type/com.example.sensor"),
+            ),
+            (
+                "a scene",
+                scene_arn(DEFAULT_REGION, WORKSPACE, "control_room"),
+                format!("workspace/{WORKSPACE}/scene/control_room"),
+            ),
+            (
+                "a sync job",
+                sync_job_arn(DEFAULT_REGION, WORKSPACE, "SITEWISE"),
+                format!("workspace/{WORKSPACE}/sync-job/SITEWISE"),
+            ),
+            (
+                "a metadata transfer job, which nests under no workspace",
+                metadata_transfer_job_arn(DEFAULT_REGION, "transfer1"),
+                "metadata-transfer-job/transfer1".to_string(),
+            ),
+        ]
+    }
+
+    /// RULE: a resource-type segment inside a minted ARN is spelled the
+    /// hyphenated lowercase way the resource's own HTTP URI spells it — never
+    /// the camelCase API token for that resource.
+    #[test]
+    fn a_minted_arn_names_its_resource_the_way_its_uri_spells_it() {
+        for (case, arn, expected_resource) in minted_arns() {
+            // An ARN's resource portion is its sixth colon-separated field; the
+            // resource's own id may carry colons, so the split stops there.
+            let resource = arn.splitn(6, ':').nth(5);
+            assert_eq!(
+                resource,
+                Some(expected_resource.as_str()),
+                "case {case:?}: expected the resource portion {expected_resource:?}, got {arn:?}"
+            );
+            // The path alternates resource type and id, so every segment at an
+            // even position names a resource TYPE, and a type is written in the
+            // characters a URI path segment of this API uses.
+            for (position, segment) in expected_resource.split('/').enumerate() {
+                if position % 2 == 1 {
+                    continue;
+                }
+                assert!(
+                    !segment.is_empty()
+                        && segment
+                            .chars()
+                            .all(|character| character.is_ascii_lowercase()
+                                || character.is_ascii_digit()
+                                || character == '-'),
+                    "case {case:?}: the resource type {segment:?} must be hyphenated lowercase, \
+                     got {arn:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: every ARN this service mints satisfies the modelled `TwinMakerArn`
+    /// — `@length(20..2048)` and the pattern
+    /// `^arn:((aws)|(aws-cn)|(aws-us-gov)):iottwinmaker:[a-z0-9-]+:[0-9]{12}:[\/a-zA-Z0-9_\-\.:]+$`,
+    /// from `smithy_query(query="shape", shape="TwinMakerArn")` — whatever
+    /// resource it names.
+    #[test]
+    fn a_minted_arn_satisfies_the_modelled_arn_shape() {
+        let modelled = ::regex::Regex::new(
+            r"^arn:((aws)|(aws-cn)|(aws-us-gov)):iottwinmaker:[a-z0-9-]+:[0-9]{12}:[/a-zA-Z0-9_\-.:]+$",
+        )
+        .expect("the modelled pattern compiles");
+        for (case, arn, _) in minted_arns() {
+            let length = arn.chars().count();
+            assert!(
+                (20..=2048).contains(&length) && modelled.is_match(&arn),
+                "case {case:?}: expected a TwinMakerArn, got {arn:?} of {length} characters"
+            );
+        }
+    }
 }

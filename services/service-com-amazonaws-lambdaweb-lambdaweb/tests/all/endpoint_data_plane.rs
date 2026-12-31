@@ -344,9 +344,9 @@ fn header_of(response: &::http::Response<Vec<u8>>, name: &str) -> String {
 }
 
 /// The `host:port` this emulator answers the endpoint `endpoint` of `function` at: the
-/// listener opened for it, kept beside the published `domainName`
-/// (`src/state/endpoint_domain.rs`). It is the address the published name stands for, which a
-/// client that resolves that name opens its connection to.
+/// listener opened for it, kept BESIDE the name that endpoint publishes as its `domainName`
+/// (`src/state/endpoint_domain.rs`) — the address a client of this emulator opens its
+/// connection to.
 pub(crate) fn dialable_authority(emulator: &Emulator, function: &str, endpoint: &str) -> String {
     let state = service_state(&**emulator.engine()).expect("this service's store");
     let address = state
@@ -354,20 +354,32 @@ pub(crate) fn dialable_authority(emulator: &Emulator, function: &str, endpoint: 
         .functions
         .get(&FunctionKey::new(REGION, function))
         .and_then(|stored| stored.endpoints.get(endpoint))
-        .map(|stored| stored.published_authority.clone());
+        .map(|stored| stored.served_at.clone());
     address.unwrap_or_else(|| panic!("the endpoint {endpoint} of {function} is stored"))
 }
 
-/// RULE: the published `domainName` is a NAME this emulator publishes the endpoint under — a
-/// value of the modelled `DomainName`, in a zone of this emulator's own rather than one AWS
-/// publishes its own endpoints in — and it is the same value every reader of the endpoint
-/// reports. The address it stands for is the endpoint's own listener. Two endpoints never
-/// publish one name.
+/// The NAME that endpoint PUBLISHES: the one this service gives it in a zone of its own, which
+/// a resolver of this emulator answers and a request carries as its host.
+pub(crate) fn published_host(emulator: &Emulator, function: &str, endpoint: &str) -> String {
+    let state = service_state(&**emulator.engine()).expect("this service's store");
+    let host = state
+        .lock()
+        .functions
+        .get(&FunctionKey::new(REGION, function))
+        .and_then(|stored| stored.endpoints.get(endpoint))
+        .map(|stored| stored.domain_name.clone());
+    host.unwrap_or_else(|| panic!("the endpoint {endpoint} of {function} is stored"))
+}
+
+/// RULE: the published `domainName` is a NAME of the modelled `DomainName` form that this
+/// emulator answers the endpoint under — never an address literal and never a value carrying a
+/// port — and it is the same value every reader of the endpoint reports. The `host:port` of
+/// the endpoint's own listener is kept beside it. Two endpoints never publish one name.
 #[tokio::test]
 async fn a_published_domain_name_is_an_address_the_emulator_answers_at() {
     let emulator = Emulator::with_object_store();
     stage_packages(&emulator).await;
-    // The rows span the `authType` values, since the address is published for both.
+    // The rows span the `authType` values, since the name is published for both.
     let mut published = Vec::new();
     for (case, auth_type) in [
         ("iam-authorized", "IamAuth"),
@@ -377,28 +389,39 @@ async fn a_published_domain_name_is_an_address_the_emulator_answers_at() {
         let domain_name = create_with_endpoint(&emulator, &name, auth_type).await;
         assert!(
             is_a_published_endpoint_domain(&domain_name),
-            "case {case:?}: expected a name this emulator publishes the endpoint under, got \
-             {domain_name:?}"
+            "case {case:?}: expected a name this service gives the endpoint, got {domain_name:?}"
+        );
+        assert!(
+            !domain_name.contains(':')
+                && service_common::data_plane_addressing::addressed_port(Some(&domain_name))
+                    .is_none(),
+            "case {case:?}: a published domain name carries no port, got {domain_name:?}"
         );
         assert!(
             !service_common::data_plane_addressing::addresses_an_aws_endpoint(&domain_name),
             "case {case:?}: a published name must not sit in a zone AWS publishes its own \
              endpoints in, got {domain_name:?}"
         );
-        // The address the published name STANDS FOR: the endpoint's own socket, the core's
-        // reading of the listener opened for it, which is what a client dials.
+        // The name the store holds for the endpoint IS the published one.
+        let named = published_host(&emulator, &name, "ep");
+        assert_eq!(
+            named, domain_name,
+            "case {case:?}: the published value IS the name the endpoint is known by, got \
+             {named:?}"
+        );
+        // The ADDRESS kept beside it: the endpoint's own listener, which a client of this
+        // emulator dials.
         let address = dialable_authority(&emulator, &name, "ep");
+        assert!(
+            is_a_served_endpoint_address(&address),
+            "case {case:?}: expected the address beside the name to be one this emulator \
+             serves, got {address:?}"
+        );
         let host = service_common::data_plane_addressing::host_only(&address);
         let port = service_common::data_plane_addressing::addressed_port(Some(&address));
         assert!(
             emulator_server::is_loopback_host(host) && port.is_some_and(|port| port > 0),
-            "case {case:?}: expected an address this emulator answers on beside the published \
-             one, got {address:?}"
-        );
-        assert!(
-            is_a_served_endpoint_address(&address),
-            "case {case:?}: expected the address beside the published name to be an address \
-             this emulator serves, got {address:?}"
+            "case {case:?}: expected an address this emulator answers on, got {address:?}"
         );
 
         // Every reader of the endpoint reports the one stored name.
@@ -425,7 +448,7 @@ async fn a_published_domain_name_is_an_address_the_emulator_answers_at() {
     }
     assert_ne!(
         published[0], published[1],
-        "two endpoints must not publish one address, got {published:?}"
+        "two endpoints must not publish one name, got {published:?}"
     );
 }
 

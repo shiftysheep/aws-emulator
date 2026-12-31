@@ -183,7 +183,7 @@ fn step_status(execution: &Value, name: &str) -> String {
 /// Which of CloudWatch's three alarm stores an alarm of a case lives in: a configuration names
 /// an alarm and not the kind of alarm behind it, so the rule has to hold of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AlarmKind {
+pub(crate) enum AlarmKind {
     /// The store `PutMetricAlarm` writes.
     Metric,
     /// The store `PutLogAlarm` writes.
@@ -193,7 +193,12 @@ enum AlarmKind {
 /// Hold `name` in `engine`'s CloudWatch store at `state`, replacing whatever it held before —
 /// which is what `PutMetricAlarm` followed by `SetAlarmState` leaves behind for a metric alarm
 /// and `PutLogAlarm` followed by one for a log alarm.
-fn hold_alarm(engine: &Arc<engine::InMemoryEngine>, kind: AlarmKind, name: &str, state: &str) {
+pub(crate) fn hold_alarm(
+    engine: &Arc<engine::InMemoryEngine>,
+    kind: AlarmKind,
+    name: &str,
+    state: &str,
+) {
     let store = cloudwatch::service_state(&**engine)
         .expect("the shared engine must carry the CloudWatch store");
     let mut store = store.lock();

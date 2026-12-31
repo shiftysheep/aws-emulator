@@ -3,7 +3,7 @@
 //! End-to-end HTTP tests for the CLASS of refusal each kind of bad request earns from
 //! this service, over every operation that can earn it.
 //!
-//! Four rules are under test, each asserted over a table of inputs rather than one
+//! Five rules are under test, each asserted over a table of inputs rather than one
 //! recorded case:
 //!
 //! 1. A not-found refusal carries ONE constant message, whatever identifier was asked
@@ -13,18 +13,29 @@
 //! 2. A sink is one per account and Region: once a Region holds one, EVERY further
 //!    `CreateSink` is the quota refusal, whatever `Name` it asks for, and deleting the
 //!    stored sink frees the slot again.
-//! 3. A value outside a member's modelled `@pattern` is refused by the REST front end
-//!    that validates the request body — HTTP 400 `BadRequestException`, naming the
-//!    regular expression and the value — as is a required property the body omits,
-//!    while a value outside any other modelled bound is the service's own modelled
-//!    parameter error.
-//!    `ListAttachedLinks` is the exception: its authorization decision is taken on the
-//!    sink the request names BEFORE the identifier is judged, so a value no resource
-//!    identifier could be earns that decision instead (rule 4).
-//! 4. An identifier that names the OTHER of this service's two resource kinds cannot
+//! 3. A value the request carries in its BODY that breaks a rule the operation's input
+//!    SCHEMA declares is refused by the layer that validates that body — HTTP 400
+//!    `BadRequestException`, carrying that layer's own findings — and never by one of
+//!    the parameter errors the operations model, which word what a HANDLER found wrong.
+//!    Each class has its own finding: a regular expression names the expression and the
+//!    value, a string outside its length quotes itself with its length and the bound, a
+//!    number outside its range states the bound and the value, a list outside its length
+//!    states the two counts, a repeated element states that rule, and a required property
+//!    the body omits is stated about the object that lacks it.
+//! 4. How many TAGS a request carries is not one of those rules: the number is judged
+//!    against the set the RESOURCE would end up holding, so a request carrying more than a
+//!    resource may hold is refused with the service's one sentence about that ceiling,
+//!    wherever tags are written.
+//! 5. An identifier that names the OTHER of this service's two resource kinds cannot
 //!    be authorized for the action asked for, so it is refused by the authorization
 //!    decision (HTTP 403 `AccessDeniedException`) before any lookup — identically
 //!    whether or not anything is stored under it.
+//! 6. Where an operation's authorization decision is taken on the resource its identifier
+//!    NAMES, it is taken BEFORE the identifier's own syntax is judged: a value that names
+//!    no ARN of this service leaves the decision no resource to be scoped to, so it is
+//!    taken on the kind's own scope for the request's Region and refuses (HTTP 403), while
+//!    an ARN of the kind the operation acts on is admitted by that decision and judged by
+//!    the body validator (rule 3).
 //!
 //! Every case drives the real wire path (the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers), so what is asserted
@@ -32,11 +43,11 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_oam_oamservice::state::{
-    caller_principal, sink_quota_message, RESOURCE_NOT_FOUND_MESSAGE,
+    caller_principal, sink_quota_message, MAX_TAGS_PER_RESOURCE, RESOURCE_NOT_FOUND_MESSAGE,
 };
 
 use super::sinks_and_links::{
-    call, create_link_ok, create_sink_ok, emulator, error_code, field, ACCOUNT, AKID,
+    call, call_as, create_link_ok, create_sink_ok, emulator, error_code, field, ACCOUNT, AKID,
     RESOURCE_TYPES,
 };
 
@@ -55,6 +66,11 @@ const SINK_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\.\-]{1,255}$";
 /// (`smithy_query(query="shape",shape="ResourceIdentifier")`), which every
 /// `Identifier` / `SinkIdentifier` member of this service targets.
 const RESOURCE_IDENTIFIER_PATTERN: &str = r"^[a-zA-Z0-9][a-zA-Z0-9_:\.\-\/]{0,2047}$";
+
+/// A resource id carrying a character the pattern's inner class excludes, so an ARN built
+/// around it still NAMES a resource of this service while not being a value the model
+/// admits.
+const BAD_ID: &str = "4cbd3bff-dfb2-406c-8bd1-f4a2b9c0d1e2";
 
 /// A sink policy this service accepts, so a `PutSinkPolicy` case is refused for its
 /// identifier rather than for its document.
@@ -385,13 +401,6 @@ async fn a_value_outside_a_modelled_pattern_is_refused_by_the_body_validator() {
             String::new(),
         ),
         (
-            "DeleteLink Identifier with a comma",
-            "/DeleteLink",
-            json!({ "Identifier": "link,one" }),
-            RESOURCE_IDENTIFIER_PATTERN,
-            "link,one".to_string(),
-        ),
-        (
             "GetSinkPolicy SinkIdentifier with a space",
             "/GetSinkPolicy",
             json!({ "SinkIdentifier": "sink name" }),
@@ -416,12 +425,22 @@ async fn a_value_outside_a_modelled_pattern_is_refused_by_the_body_validator() {
             RESOURCE_IDENTIFIER_PATTERN,
             "sink name".to_string(),
         ),
+        // An operation whose authorization decision is taken on the resource the value
+        // NAMES admits an ARN of the kind it acts on — the decision was taken on that
+        // resource — so what answers is this same finding about the value's syntax.
         (
-            "UpdateLink Identifier with a space",
-            "/UpdateLink",
-            json!({ "Identifier": "link one", "ResourceTypes": [RESOURCE_TYPES[0]] }),
+            "DeleteLink given a link ARN with an excluded character in its id",
+            "/DeleteLink",
+            json!({ "Identifier": format!("arn:aws:oam:{REGION}:{ACCOUNT}:link/!{BAD_ID}") }),
             RESOURCE_IDENTIFIER_PATTERN,
-            "link one".to_string(),
+            format!("arn:aws:oam:{REGION}:{ACCOUNT}:link/!{BAD_ID}"),
+        ),
+        (
+            "ListAttachedLinks given a sink ARN with an excluded character in its id",
+            "/ListAttachedLinks",
+            json!({ "SinkIdentifier": format!("arn:aws:oam:{REGION}:{ACCOUNT}:sink/!{BAD_ID}") }),
+            RESOURCE_IDENTIFIER_PATTERN,
+            format!("arn:aws:oam:{REGION}:{ACCOUNT}:sink/!{BAD_ID}"),
         ),
     ];
 
@@ -442,8 +461,9 @@ async fn a_value_outside_a_modelled_pattern_is_refused_by_the_body_validator() {
         );
     }
 
-    // A value past what a refusal will echo is still refused by the same rule, and the
-    // message does not grow with the request.
+    // A value past the length the pattern itself bounds is refused by the same rule, and
+    // the finding quotes the value the caller submitted: that echo is how a caller tells
+    // which of its own requests was refused.
     let far_too_long = "x".repeat(4_096);
     let (status, refused) = call(
         &router,
@@ -458,43 +478,30 @@ async fn a_value_outside_a_modelled_pattern_is_refused_by_the_body_validator() {
         (400, "BadRequestException"),
         "an over-long identifier: expected 400 BadRequestException, got {status} {refused:?}"
     );
-    assert!(
-        message.starts_with(&format!(
+    assert_eq!(
+        message,
+        format!(
             "Invalid request body: [ECMA 262 regex \"{RESOURCE_IDENTIFIER_PATTERN}\" does not \
-             match input string \""
-        )) && message.len() < far_too_long.len(),
-        "an over-long identifier: expected a bounded regex clause, got {message:?}"
+             match input string \"{far_too_long}!\"]"
+        ),
+        "an over-long identifier: expected the regex finding quoting what was sent, got \
+         {message:?}"
     );
 
-    // The boundary of the rule: every OTHER refusal class keeps the code the answering
-    // layer models. A value outside a `@length` or `@range`, or an element outside an
-    // enum, is `InvalidParameterException`; a required property the body does not carry
-    // is the SAME front end's `BadRequestException`, since the body's schema is that
-    // layer's rule too; and a violation of the `@pattern` on a member bound to the URI
-    // rather than the body (`ResourceArn`, an `@httpLabel` of the three tagging
-    // operations) keeps the `ValidationException` those model.
+    // The boundary of the rule: a request whose values satisfy every rule the schema
+    // declares and which this service cannot serve is a HANDLER refusal, worded with the
+    // parameter error the operation models. (A value the request carries OUTSIDE its body
+    // is no property of the body's schema either, so the `@pattern` on the tagging
+    // operations' `@httpLabel` ARN is that path's own refusal — pinned, with the request
+    // method those routes take, in `tests/all/front_end_refusals.rs`.)
     let contrasts: &[(&str, &str, Value, u16, &str)] = &[
         (
-            "ListAttachedLinks MaxResults one below the modelled minimum",
-            "/ListAttachedLinks",
-            json!({ "SinkIdentifier": "demo-sink", "MaxResults": 0 }),
-            400,
-            "InvalidParameterException",
-        ),
-        (
-            "ListAttachedLinks MaxResults one past the modelled maximum",
-            "/ListAttachedLinks",
-            json!({ "SinkIdentifier": "demo-sink", "MaxResults": 1001 }),
-            400,
-            "InvalidParameterException",
-        ),
-        (
-            "CreateLink with an empty ResourceTypes",
+            "CreateLink naming a sink nothing was stored under",
             "/CreateLink",
             json!({
                 "LabelTemplate": "$AccountName",
-                "ResourceTypes": [],
-                "SinkIdentifier": "demo-sink",
+                "ResourceTypes": [RESOURCE_TYPES[0]],
+                "SinkIdentifier": "11111111-2222-4333-8444-555555555555",
             }),
             400,
             "InvalidParameterException",
@@ -537,6 +544,301 @@ async fn a_value_outside_a_modelled_pattern_is_refused_by_the_body_validator() {
     );
 }
 
+/// The whole message the body validator answers for the findings it listed.
+///
+/// The envelope is that layer's own — the fixed `Invalid request body:` prefix over its
+/// bracketed, comma-separated list — and the findings are what it found wrong with the
+/// body, one per rule the request broke.
+fn expected_body_findings(findings: &[String]) -> String {
+    format!("Invalid request body: [{}]", findings.join(", "))
+}
+
+/// A `CreateLink` body naming `sink_identifier`, with `extra`'s members merged in.
+fn create_link_with(sink_identifier: &str, extra: Value) -> Value {
+    let mut body = json!({
+        "LabelTemplate": "$AccountName",
+        "ResourceTypes": [RESOURCE_TYPES[0]],
+        "SinkIdentifier": sink_identifier,
+    });
+    let members = body.as_object_mut().expect("the body is an object");
+    for (member, value) in extra.as_object().expect("the extra members are an object") {
+        members.insert(member.clone(), value.clone());
+    }
+    body
+}
+
+#[tokio::test]
+async fn a_body_value_outside_a_modelled_bound_is_reported_as_the_schema_layers_finding() {
+    let router = emulator();
+    let sink_arn = create_sink_ok(&router, "demo-sink", REGION).await;
+
+    // The modelled maxima the rows one-past, read off the members' own shapes
+    // (`smithy_query(query="operation",operation="CreateLink,ListLinks,ListSinks,
+    // ListAttachedLinks")`): the two link filters 1..2000, `LabelTemplate` 1..64, `Tags`
+    // 0..50 entries, `ResourceTypes` 1..50 with `@uniqueItems`, and each list operation's
+    // own `MaxResults` range.
+    let filter_max = 2_000;
+    let at_the_filter_maximum = format!("LogGroupName LIKE 'app/{}'", "a".repeat(filter_max - 24));
+    let past_the_filter_maximum = format!("{at_the_filter_maximum}a");
+    assert_eq!(
+        (
+            at_the_filter_maximum.chars().count(),
+            past_the_filter_maximum.chars().count()
+        ),
+        (filter_max, filter_max + 1),
+        "the filter rows must sit exactly at and one past the modelled maximum"
+    );
+    let label_max = 64;
+    let past_the_label_maximum = "l".repeat(label_max + 1);
+
+    // Rows differ along the CLASS of rule the body broke — a string's length either way,
+    // an object's property count, a list's length, a repeated element, a number's range
+    // either way, a required property left out — along the member and the operation that
+    // binds it, and along the shape the value has (a top-level member, one nested inside
+    // a structure, a map, a list, a number).
+    let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
+        (
+            "a log-group filter one character past the modelled maximum",
+            "/CreateLink",
+            create_link_with(
+                &sink_arn,
+                json!({
+                    "LinkConfiguration": {
+                        "LogGroupConfiguration": { "Filter": past_the_filter_maximum.clone() },
+                    },
+                }),
+            ),
+            vec![format!(
+                "string \"{past_the_filter_maximum}\" is too long (length: {}, maximum \
+                 allowed: {filter_max})",
+                filter_max + 1
+            )],
+        ),
+        (
+            "a metric filter one character past the modelled maximum",
+            "/CreateLink",
+            create_link_with(
+                &sink_arn,
+                json!({
+                    "LinkConfiguration": {
+                        "MetricConfiguration": { "Filter": past_the_filter_maximum.clone() },
+                    },
+                }),
+            ),
+            vec![format!(
+                "string \"{past_the_filter_maximum}\" is too long (length: {}, maximum \
+                 allowed: {filter_max})",
+                filter_max + 1
+            )],
+        ),
+        (
+            "a LabelTemplate one character past the modelled maximum",
+            "/CreateLink",
+            json!({
+                "LabelTemplate": past_the_label_maximum.clone(),
+                "ResourceTypes": [RESOURCE_TYPES[0]],
+                "SinkIdentifier": sink_arn.clone(),
+            }),
+            vec![format!(
+                "string \"{past_the_label_maximum}\" is too long (length: {}, maximum \
+                 allowed: {label_max})",
+                label_max + 1
+            )],
+        ),
+        (
+            "an empty LabelTemplate, one character below the modelled minimum",
+            "/CreateLink",
+            json!({
+                "LabelTemplate": "",
+                "ResourceTypes": [RESOURCE_TYPES[0]],
+                "SinkIdentifier": sink_arn.clone(),
+            }),
+            vec!["string \"\" is too short (length: 0, required minimum: 1)".to_string()],
+        ),
+        (
+            "an empty ResourceTypes, one short of the modelled minimum",
+            "/CreateLink",
+            json!({
+                "LabelTemplate": "$AccountName",
+                "ResourceTypes": [],
+                "SinkIdentifier": sink_arn.clone(),
+            }),
+            vec![
+                "array is too short: must have at least 1 elements but instance has 0 elements"
+                    .to_string(),
+            ],
+        ),
+        (
+            "one resource type named twice",
+            "/CreateLink",
+            json!({
+                "LabelTemplate": "$AccountName",
+                "ResourceTypes": [RESOURCE_TYPES[0], RESOURCE_TYPES[0]],
+                "SinkIdentifier": sink_arn.clone(),
+            }),
+            vec!["array must not contain duplicate elements".to_string()],
+        ),
+        (
+            "a ListLinks page size one past the modelled maximum",
+            "/ListLinks",
+            json!({ "MaxResults": 6 }),
+            vec![
+                "numeric instance is greater than the required maximum (maximum: 5, found: 6)"
+                    .to_string(),
+                "format attribute \"int32\" not supported".to_string(),
+            ],
+        ),
+        (
+            "a ListLinks page size one below the modelled minimum",
+            "/ListLinks",
+            json!({ "MaxResults": 0 }),
+            vec![
+                "numeric instance is lower than the required minimum (minimum: 1, found: 0)"
+                    .to_string(),
+                "format attribute \"int32\" not supported".to_string(),
+            ],
+        ),
+        (
+            "a ListSinks page size one past its own modelled maximum",
+            "/ListSinks",
+            json!({ "MaxResults": 101 }),
+            vec![
+                "numeric instance is greater than the required maximum (maximum: 100, found: \
+                 101)"
+                    .to_string(),
+                "format attribute \"int32\" not supported".to_string(),
+            ],
+        ),
+        (
+            "a ListAttachedLinks page size one past its own modelled maximum",
+            "/ListAttachedLinks",
+            json!({ "SinkIdentifier": sink_arn.clone(), "MaxResults": 1001 }),
+            vec![
+                "numeric instance is greater than the required maximum (maximum: 1000, found: \
+                 1001)"
+                    .to_string(),
+                "format attribute \"int32\" not supported".to_string(),
+            ],
+        ),
+        (
+            "a required property the body does not carry",
+            "/CreateSink",
+            json!({}),
+            vec!["object has missing required properties ([\"Name\"])".to_string()],
+        ),
+    ];
+
+    for (case, uri, body, findings) in &rows {
+        let (status, refused) = call(&router, uri, body, REGION).await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "BadRequestException"),
+            "case {case:?}: expected 400 BadRequestException, got {status} {refused:?}"
+        );
+        assert_eq!(
+            refusal_message(&refused),
+            expected_body_findings(findings),
+            "case {case:?}: expected the schema layer's findings, got {refused:?}"
+        );
+    }
+
+    // The published bound itself is admitted: a filter of exactly the modelled maximum is
+    // stored, which is what makes the rows above a statement about the bound.
+    let (status, created) = call_as(
+        &router,
+        "/CreateLink",
+        &create_link_with(
+            &sink_arn,
+            json!({
+                "LinkConfiguration": {
+                    "LogGroupConfiguration": { "Filter": at_the_filter_maximum.clone() },
+                },
+            }),
+        ),
+        "AKIDOAMFILTERBOUND",
+        REGION,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a filter at the modelled maximum must be stored, got {status} {created:?}"
+    );
+}
+
+/// `count` tags, as the wire form a create carries them in.
+fn tags_json_of(count: usize) -> Value {
+    (0..count)
+        .map(|index| (format!("key-{index}"), json!("value")))
+        .collect::<serde_json::Map<String, Value>>()
+        .into()
+}
+
+#[tokio::test]
+async fn more_tags_than_a_resource_may_hold_is_refused_by_the_tag_set_rule() {
+    let router = emulator();
+    let monitoring_sink = create_sink_ok(&router, "tagged-sink", REGION).await;
+
+    // How many tags a request carries is judged against the set the RESOURCE would end up
+    // holding, not as a property count of the body, so the refusal is the service's one
+    // sentence about that ceiling. Rows differ along the operation that writes the tags —
+    // `TagResource`'s own rows, which start from a resource that already holds some, are
+    // in `tests/all/resource_tags.rs`.
+    let over_the_ceiling = tags_json_of(MAX_TAGS_PER_RESOURCE + 1);
+    let rows: Vec<(&str, &str, Value)> = vec![
+        (
+            "CreateSink carrying one tag past the ceiling",
+            "/CreateSink",
+            json!({ "Name": "over-tagged-sink", "Tags": over_the_ceiling.clone() }),
+        ),
+        (
+            "CreateLink carrying one tag past the ceiling",
+            "/CreateLink",
+            create_link_with(&monitoring_sink, json!({ "Tags": over_the_ceiling.clone() })),
+        ),
+    ];
+    for (case, uri, body) in &rows {
+        let (status, refused) = call(&router, uri, body, REGION).await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "BadRequestException"),
+            "case {case:?}: expected 400 BadRequestException, got {status} {refused:?}"
+        );
+        assert_eq!(
+            refusal_message(&refused),
+            format!(
+                "The resultant tag set must not have more than {MAX_TAGS_PER_RESOURCE} user \
+                 tags."
+            ),
+            "case {case:?}: expected the tag-set ceiling sentence, got {refused:?}"
+        );
+    }
+
+    // The ceiling itself is admitted: a create carrying exactly as many tags as a resource
+    // may hold is stored with all of them.
+    let (status, created) = call_as(
+        &router,
+        "/CreateLink",
+        &create_link_with(
+            &monitoring_sink,
+            json!({ "Tags": tags_json_of(MAX_TAGS_PER_RESOURCE) }),
+        ),
+        "AKIDOAMTAGCEILING",
+        REGION,
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            created
+                .get("Tags")
+                .and_then(Value::as_object)
+                .map(serde_json::Map::len)
+        ),
+        (200, Some(MAX_TAGS_PER_RESOURCE)),
+        "a create at the tag ceiling must be stored with every tag, got {status} {created:?}"
+    );
+}
+
 /// The explicit-deny refusal `operation` answers for `identifier`.
 fn expected_deny(operation: &str, identifier: &str) -> String {
     format!(
@@ -544,6 +846,131 @@ fn expected_deny(operation: &str, identifier: &str) -> String {
          an explicit deny in a resource-based policy",
         caller_principal()
     )
+}
+
+/// The ARN naming a resource KIND of this service rather than one resource of it: the
+/// scope a decision taken on the whole kind is reported on.
+fn kind_wildcard(region: &str, kind: &str) -> String {
+    format!("arn:aws:oam:{region}:{ACCOUNT}:{kind}/*")
+}
+
+/// One operation whose authorization decision is taken on the resource its identifier
+/// names: the operation, its route, the resource kind it is granted on, and a body builder
+/// taking the identifier under test.
+type KindScoped = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Box<dyn Fn(&str) -> Value>,
+);
+
+#[tokio::test]
+async fn a_kind_scoped_decision_is_taken_before_the_identifier_is_judged() {
+    let router = emulator();
+    let sink_arn = create_sink_ok(&router, "demo-sink", REGION).await;
+    let link_arn = create_link_ok(&router, &sink_arn, AKID, REGION).await;
+    let unknown = "11111111-2222-4333-8444-555555555555";
+
+    // Rows differ along WHICH part of the modelled `ResourceIdentifier` pattern
+    // `^[a-zA-Z0-9][a-zA-Z0-9_:\.\-\/]{0,2047}$`
+    // (`smithy_query(query="shape",shape="ResourceIdentifier")`) the value misses: a
+    // leading character the first class excludes (including an ARN of this service's own
+    // resource prefixed with one), characters no class admits, the empty value, and one
+    // character past the length the pattern bounds.
+    let past_the_length = "s".repeat(2049);
+    let unnameable: Vec<(&str, String)> = vec![
+        (
+            "an ARN of this service with a leading colon",
+            format!(":arn:aws:oam:{REGION}:{ACCOUNT}:link/{unknown}"),
+        ),
+        (
+            "characters no class admits",
+            "not!a!valid!identifier".to_string(),
+        ),
+        ("a comma", "link,one".to_string()),
+        ("a space", "link one".to_string()),
+        ("a leading underscore", "_leading-underscore".to_string()),
+        ("the empty value", String::new()),
+        ("one past the pattern's length", past_the_length),
+    ];
+
+    // And rows along the operation whose decision is taken on the resource its identifier
+    // names, with the kind each is granted on.
+    let kind_scoped: Vec<KindScoped> = vec![
+        (
+            "DeleteLink",
+            "/DeleteLink",
+            "link",
+            Box::new(|identifier: &str| json!({ "Identifier": identifier })),
+        ),
+        (
+            "UpdateLink",
+            "/UpdateLink",
+            "link",
+            Box::new(|identifier: &str| {
+                json!({ "Identifier": identifier, "ResourceTypes": [RESOURCE_TYPES[0]] })
+            }),
+        ),
+        (
+            "ListAttachedLinks",
+            "/ListAttachedLinks",
+            "sink",
+            Box::new(|identifier: &str| json!({ "SinkIdentifier": identifier })),
+        ),
+    ];
+
+    for (operation, uri, kind, build) in &kind_scoped {
+        for (why, identifier) in &unnameable {
+            let case = format!("{operation} given {why}");
+            let (status, refused) = call(&router, uri, &build(identifier), REGION).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (403, "AccessDeniedException"),
+                "case {case:?}: expected 403 AccessDeniedException, got {status} {refused:?}"
+            );
+            assert_eq!(
+                refusal_message(&refused),
+                expected_deny(operation, &kind_wildcard(REGION, kind)),
+                "case {case:?}: expected the decision reported on the kind's scope, got \
+                 {refused:?}"
+            );
+        }
+    }
+
+    // The decision discloses nothing about the store, and changed nothing: the stored
+    // link still answers, and an identifier the pattern DOES admit is judged by the store
+    // instead — the modelled not-found for the operations that resolve one.
+    let (status, got) = call(
+        &router,
+        "/GetLink",
+        &json!({ "Identifier": link_arn.clone() }),
+        REGION,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the stored link must still answer, got {status} {got:?}"
+    );
+    let (status, refused) = call(
+        &router,
+        "/DeleteLink",
+        &json!({ "Identifier": unknown }),
+        REGION,
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            error_code(&refused).as_str(),
+            refusal_message(&refused)
+        ),
+        (
+            404,
+            "ResourceNotFoundException",
+            RESOURCE_NOT_FOUND_MESSAGE.to_string()
+        ),
+        "a well-formed identifier naming no link: got {status} {refused:?}"
+    );
 }
 
 #[tokio::test]

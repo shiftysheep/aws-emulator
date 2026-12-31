@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the WORDING of four of this service's refusals: the
-//! `CreateConnection` request that names no provider, the `DeleteHost` of a host
-//! connections still hold, the repository-link id that resolves to no link, and the
-//! `ConnectionArn` a repository-link request would associate a link with that resolves to
-//! no connection.
+//! End-to-end tests for the WORDING of this service's refusals: the `CreateConnection`
+//! request that names no provider, the `DeleteHost` of a host connections still hold, the
+//! repository-link id that resolves to no link, the `ConnectionArn` a repository-link
+//! request would associate a link with that resolves to no connection, the connection ARN
+//! that is outside the expression this service advertises for one, the connection ARN that
+//! resolves to no connection, the pagination cursor this service cannot interpret, and the
+//! value outside one of its enumerated types.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's
 //! front door builds (`POST /` + `X-Amz-Target`, awsJson1_0 body), reusing the
@@ -12,19 +14,24 @@
 //! behaviour and not a handler called directly.
 //!
 //! RULE: a refusal's message is the fixed template of the case it refuses — the service's
-//! own wording, byte for byte — with only the request's own values (an ARN, an id) and the
-//! service framework's own fields filled into it. Nothing else of the emulator's state
+//! own wording, byte for byte — with only the request's own values (an ARN, an id, the
+//! rejected value and the member it sat at), the model's own value sets and expressions and
+//! the service framework's own fields filled into it. Nothing else of the emulator's state
 //! enters it: a template that carries no count does not grow one because the store holds
 //! several records, and a template's fixed labels keep their casing.
 //!
 //! Each rule below is asserted over a TABLE: the inputs differ along what the rule
 //! generalises over (which other members the refused request carries, how many records
-//! the refusal is about, which id resolved to nothing, and which operation refused it),
-//! and the message must be the same template in every row.
+//! the refusal is about, which id or ARN resolved to nothing, which constraint a value
+//! broke, and which operation refused it), and the message must be the same template in
+//! every row.
 
 use serde_json::{json, Value};
 
-use super::connection_lifecycle::{error_code, error_message, Emulator, ACCOUNT_ID, REGION};
+use super::connection_lifecycle::{
+    error_code, error_message, Emulator, ACCOUNT_ID, CONNECTION_NOT_FOUND_MESSAGE, PROVIDER_TYPES,
+    REGION,
+};
 
 /// What `CreateConnection` answers a request that names neither `ProviderType` nor
 /// `HostArn`, as a LITERAL: the point of asserting it is to pin what a client reads, so it
@@ -524,5 +531,713 @@ async fn a_connection_arn_naming_no_connection_reads_one_fixed_template() {
         listed["RepositoryLinks"].as_array().map(Vec::len),
         Some(1),
         "expected the refused creates to have registered nothing, got {listed:?}"
+    );
+}
+
+/// The expression this service advertises for a connection ARN, as a LITERAL: the point of
+/// asserting it is to pin what a client that re-applies the advertised expression locally
+/// reads, so it is not read back out of the constant the service states it from. It is
+/// written unanchored, which is the form a constraint clause quotes.
+const ADVERTISED_CONNECTION_ARN_PATTERN: &str = r"arn:aws(-[\w]+)*:(codestar-connections|codeconnections):[a-z0-9\-]+:[0-9]{12}:connection\/[\w\-]+";
+
+/// The whole constraint-refusal envelope for one offending value, as a LITERAL template:
+/// the count, the rejected value, the member path the API spells and the requirement.
+fn one_validation_error(value: &str, member: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: {requirement}"
+    )
+}
+
+/// RULE: a request whose connection-ARN member carries a value the service does not accept
+/// there is refused as invalid input, and the clause advertises the CONNECTION-SCOPED
+/// expression this service holds such a member to — its own namespace, a region, a 12-digit
+/// account and a `connection/<id>` resource — rather than the generic any-service ARN
+/// expression the published model declares for the member. The rejected value and the
+/// member path are the request's own.
+#[tokio::test]
+async fn a_refused_connection_arn_advertises_the_services_own_expression() {
+    let emulator = Emulator::new();
+    let good = emulator
+        .create(
+            "the backing connection",
+            json!({ "ConnectionName": "link-owner", "ProviderType": "GitHub" }),
+        )
+        .await;
+
+    // Each row is outside the member's MODELLED pattern
+    // `^arn:aws(-[\w]+)*:.+:.+:[0-9]{12}:.+$` (`smithy_query(query="shape",
+    // shape="ConnectionArn")`), so the boundary walk is what refuses it; the rows differ in
+    // which field of the ARN is wrong — the account field's width in either direction and
+    // its alphabet, a missing resource field, and the partition.
+    let refused: Vec<(&str, String)> = vec![
+        (
+            "an account field one digit short",
+            format!("arn:aws:codestar-connections:{REGION}:12345678901:connection/absent"),
+        ),
+        (
+            "an account field one digit too long",
+            format!("arn:aws:codestar-connections:{REGION}:0000000000000:connection/absent"),
+        ),
+        (
+            "an account field that is not all digits",
+            format!("arn:aws:codestar-connections:{REGION}:00000000000a:connection/absent"),
+        ),
+        (
+            "no resource field at all",
+            format!("arn:aws:codestar-connections:{REGION}:{ACCOUNT_ID}"),
+        ),
+        (
+            "a partition the expression does not admit",
+            format!("arn:notaws:codestar-connections:{REGION}:{ACCOUNT_ID}:connection/absent"),
+        ),
+    ];
+
+    // A real link id, so `UpdateRepositoryLink` is refused on the ARN it carries and not on
+    // an id of the wrong shape.
+    let (status, created) = emulator
+        .call(
+            "CreateRepositoryLink",
+            json!({
+                "ConnectionArn": &good,
+                "OwnerId": "an-owner",
+                "RepositoryName": "a-repository",
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected the backing link to be created, got {status} {created:?}"
+    );
+    let link_id = created["RepositoryLinkInfo"]["RepositoryLinkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no RepositoryLinkId in {created:?}"))
+        .to_string();
+
+    for (arn_case, connection_arn) in &refused {
+        // Every operation of this service whose input binds a connection ARN
+        // (`smithy_query(query="operation")` on each).
+        for (operation, body) in [
+            (
+                "GetConnection",
+                json!({ "ConnectionArn": connection_arn }),
+            ),
+            (
+                "DeleteConnection",
+                json!({ "ConnectionArn": connection_arn }),
+            ),
+            (
+                "CreateRepositoryLink",
+                json!({
+                    "ConnectionArn": connection_arn,
+                    "OwnerId": "an-owner",
+                    "RepositoryName": "another-repository",
+                }),
+            ),
+            (
+                "UpdateRepositoryLink",
+                json!({ "RepositoryLinkId": &link_id, "ConnectionArn": connection_arn }),
+            ),
+        ] {
+            let case = format!("{operation} / {arn_case}");
+            let (status, response) = emulator.call(operation, body).await;
+            assert_eq!(
+                (status, error_code(&response).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: expected the value refused as invalid, got {status} \
+                 {response:?}"
+            );
+            let message = error_message(&response);
+            assert_eq!(
+                message,
+                one_validation_error(
+                    connection_arn,
+                    "connectionArn",
+                    &format!(
+                        "Member must satisfy regular expression pattern: \
+                         {ADVERTISED_CONNECTION_ARN_PATTERN}"
+                    ),
+                ),
+                "case {case:?}: wrong refusal message in {response:?}"
+            );
+            // The generic expression the model declares for the member is what a client
+            // must NOT be told it may satisfy, asserted on its own so a regression names
+            // which text came back.
+            assert!(
+                !message.contains(r"Member must satisfy regular expression pattern: ^arn:aws"),
+                "case {case:?}: the clause must not quote the modelled any-service \
+                 expression, got {message:?}"
+            );
+        }
+    }
+
+    // The positive control: an ARN the advertised expression admits gets past the boundary
+    // and is answered by the handler — the service's absence sentence for one that names no
+    // connection, and the stored record for one that does.
+    let absent = format!("arn:aws:codestar-connections:{REGION}:{ACCOUNT_ID}:connection/absent");
+    let (status, response) = emulator
+        .call("GetConnection", json!({ "ConnectionArn": &absent }))
+        .await;
+    assert_eq!(
+        (status, error_code(&response).as_str()),
+        (400, "ResourceNotFoundException"),
+        "expected an admitted ARN to reach the lookup, got {status} {response:?}"
+    );
+    let real = emulator
+        .create(
+            "a connection the advertised expression admits",
+            json!({ "ConnectionName": "advertised", "ProviderType": "GitHub" }),
+        )
+        .await;
+    let (status, response) = emulator
+        .call("GetConnection", json!({ "ConnectionArn": &real }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected the minted ARN to resolve, got {status} {response:?}"
+    );
+}
+
+/// RULE: a connection ARN that names no connection this account holds is refused as the
+/// modelled absence with ONE CONSTANT sentence, in every operation that resolves a
+/// connection by ARN and whatever the ARN looks like — the sentence states that no
+/// connection matches the ARN the caller already holds and interpolates nothing of the
+/// request, so a client that branches on the text reads the same bytes for every absence.
+#[tokio::test]
+async fn an_absent_connection_is_refused_with_one_constant_sentence() {
+    let emulator = Emulator::new();
+    // One connection that really exists, so the refusals below come from the lookup and not
+    // from an empty store, and one its delete has freed.
+    emulator
+        .create(
+            "a connection that stays",
+            json!({ "ConnectionName": "kept", "ProviderType": "GitHub" }),
+        )
+        .await;
+    let freed = emulator
+        .create(
+            "a connection the delete below frees",
+            json!({ "ConnectionName": "freed", "ProviderType": "Bitbucket" }),
+        )
+        .await;
+    let (status, response) = emulator
+        .call("DeleteConnection", json!({ "ConnectionArn": &freed }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected the delete to answer 200, got {status} {response:?}"
+    );
+
+    // The rows the repository-link surface is asserted over — every partition, namespace,
+    // region, account, resource kind and length the modelled member admits — plus the ARN a
+    // delete has just freed, which resolves to nothing for the same reason.
+    let mut arns = dangling_connection_arns();
+    arns.push(("a connection a delete has freed", freed));
+
+    for (arn_case, connection_arn) in &arns {
+        // The connection readers address a CONNECTION whatever the ARN names, so every row
+        // reaches them; a tag operation addresses a resource of any kind and words the kind
+        // the ARN names, so only the rows whose resource segment is a connection's reach it.
+        let mut operations: Vec<(&str, Value)> = vec![
+            (
+                "GetConnection",
+                json!({ "ConnectionArn": connection_arn }),
+            ),
+            (
+                "DeleteConnection",
+                json!({ "ConnectionArn": connection_arn }),
+            ),
+        ];
+        if connection_arn.contains(":connection/") {
+            operations.extend([
+                (
+                    "TagResource",
+                    json!({ "ResourceArn": connection_arn, "Tags": [{ "Key": "env", "Value": "dev" }] }),
+                ),
+                (
+                    "UntagResource",
+                    json!({ "ResourceArn": connection_arn, "TagKeys": ["env"] }),
+                ),
+                (
+                    "ListTagsForResource",
+                    json!({ "ResourceArn": connection_arn }),
+                ),
+            ]);
+        }
+        for (operation, body) in operations {
+            let case = format!("{operation} / {arn_case}");
+            let (status, response) = emulator.call(operation, body).await;
+            assert_eq!(
+                (status, error_code(&response).as_str()),
+                (400, "ResourceNotFoundException"),
+                "case {case:?}: expected the modelled absence, got {status} {response:?}"
+            );
+            let message = error_message(&response);
+            // One sentence for every row and every operation, and nothing of the row in it:
+            // the ARN the request supplied does not appear, nor does the account, the region
+            // or the connection id it carries.
+            assert_eq!(
+                message, CONNECTION_NOT_FOUND_MESSAGE,
+                "case {case:?}: wrong refusal message in {response:?}"
+            );
+            assert!(
+                !message.contains(connection_arn.as_str()),
+                "case {case:?}: the refusal must interpolate nothing of the request, got \
+                 {message:?}"
+            );
+        }
+    }
+}
+
+/// RULE (the same one, on the DELETE path): once a connection is gone, every operation
+/// that resolves it answers that one constant sentence, whatever the connection was — its
+/// provider, its name and its minted ARN contribute nothing to the text, so a repeat
+/// delete, a read and a tag of a deleted connection are indistinguishable from an ARN that
+/// never named anything.
+#[tokio::test]
+async fn a_deleted_connection_reads_the_same_sentence_whatever_it_was() {
+    let emulator = Emulator::new();
+
+    // One row per value of the model's own `ProviderType` set (`PROVIDER_TYPES`, the
+    // generated catalog) crossed with the published `ConnectionName` length bounds, so what
+    // the connection WAS varies across every dimension a create may state.
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for (index, provider) in PROVIDER_TYPES.iter().enumerate() {
+        for length in [1usize, 32] {
+            let name = format!("{index}{}", "c".repeat(length - 1));
+            let case = format!("{provider}/name-len-{length}");
+            let arn = emulator
+                .create(
+                    &case,
+                    json!({ "ConnectionName": name, "ProviderType": provider }),
+                )
+                .await;
+            // Tag it, so the tagging surface has a record to lose with the connection.
+            let (status, response) = emulator
+                .call(
+                    "TagResource",
+                    json!({ "ResourceArn": &arn, "Tags": [{ "Key": "env", "Value": "dev" }] }),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected TagResource to answer 200, got {status} {response:?}"
+            );
+            rows.push((case, arn));
+        }
+    }
+
+    for (case, arn) in &rows {
+        let (status, response) = emulator
+            .call("DeleteConnection", json!({ "ConnectionArn": arn }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the delete to answer 200, got {status} {response:?}"
+        );
+
+        for (operation, body) in [
+            ("GetConnection", json!({ "ConnectionArn": arn })),
+            // The repeat delete: the same ARN, now resolving to nothing.
+            ("DeleteConnection", json!({ "ConnectionArn": arn })),
+            (
+                "TagResource",
+                json!({ "ResourceArn": arn, "Tags": [{ "Key": "env", "Value": "dev" }] }),
+            ),
+            (
+                "UntagResource",
+                json!({ "ResourceArn": arn, "TagKeys": ["env"] }),
+            ),
+            ("ListTagsForResource", json!({ "ResourceArn": arn })),
+        ] {
+            let case = format!("{operation} / {case}");
+            let (status, response) = emulator.call(operation, body).await;
+            assert_eq!(
+                (status, error_code(&response).as_str()),
+                (400, "ResourceNotFoundException"),
+                "case {case:?}: expected the modelled absence, got {status} {response:?}"
+            );
+            let message = error_message(&response);
+            assert_eq!(
+                message, CONNECTION_NOT_FOUND_MESSAGE,
+                "case {case:?}: wrong refusal message in {response:?}"
+            );
+            // Not one field of the ARN reaches the sentence: not the ARN, not the account,
+            // not the region, not the connection id.
+            for part in [arn.as_str(), ACCOUNT_ID, REGION] {
+                assert!(
+                    !message.contains(part),
+                    "case {case:?}: the refusal must not carry {part:?}, got {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// What an unusable pagination cursor reads, as a LITERAL: entirely fixed text, written out
+/// here rather than read back out of the constant the service states it from.
+const INVALID_TOKEN_MESSAGE: &str =
+    "The provided token is not valid. Make sure the value is a valid token.";
+
+/// The published maximum of every ARN member of this service (`ConnectionArn`, `HostArn` and
+/// the tag operations' `AmazonResourceName` are each modelled `@length` 0..256 —
+/// `smithy_query(query="shape", shape="ConnectionArn,HostArn")`), so a value refused for
+/// breaking it is at least one character longer than this.
+const ARN_MAX_LENGTH: usize = 256;
+
+/// RULE: a constraint clause quotes the value the request carried AS IT CARRIED IT, however
+/// long that value was — never a prefix of it and never a byte count, neither of which any
+/// caller sent. The rows differ in how far past the published maximum the value is and in
+/// which ARN member of which operation carried it.
+#[tokio::test]
+async fn a_refused_value_is_quoted_as_the_request_carried_it() {
+    let emulator = Emulator::new();
+
+    // Every row is an ARN of the form the member's modelled pattern admits whose RESOURCE
+    // segment is padded past the published length maximum, so the length is the one
+    // constraint broken and the whole value is what the clause has to quote.
+    let over_long = |prefix: &str, over_by: usize| -> String {
+        let padding = ARN_MAX_LENGTH + over_by - prefix.chars().count();
+        format!("{prefix}{}", "0".repeat(padding))
+    };
+    let connection = format!("arn:aws:codestar-connections:{REGION}:{ACCOUNT_ID}:connection/");
+    let host = format!("arn:aws:codestar-connections:{REGION}:{ACCOUNT_ID}:host/");
+
+    let rows: Vec<(&str, &str, &str, String)> = vec![
+        (
+            "DeleteConnection, one character past the maximum",
+            "DeleteConnection",
+            "ConnectionArn",
+            over_long(&connection, 1),
+        ),
+        (
+            "GetConnection, far past it",
+            "GetConnection",
+            "ConnectionArn",
+            over_long(&connection, 744),
+        ),
+        (
+            "GetHost, one character past the maximum",
+            "GetHost",
+            "HostArn",
+            over_long(&host, 1),
+        ),
+        (
+            "DeleteHost, far past it",
+            "DeleteHost",
+            "HostArn",
+            over_long(&host, 300),
+        ),
+    ];
+
+    for (case, operation, member, value) in rows {
+        let (status, response) = emulator
+            .call(operation, json!({ member: &value }))
+            .await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the value refused as invalid, got {status} {response:?}"
+        );
+        let message = error_message(&response);
+        // The member path as the API spells it in lowerCamel, which is what the walk reports.
+        let path = format!(
+            "{}{}",
+            member[..1].to_lowercase(),
+            &member[1..]
+        );
+        assert_eq!(
+            message,
+            one_validation_error(
+                &value,
+                &path,
+                &format!("Member must have length less than or equal to {ARN_MAX_LENGTH}"),
+            ),
+            "case {case:?}: wrong refusal message in {response:?}"
+        );
+        // The two shapes of elided echo a clause must never carry, asserted on their own so a
+        // regression names which one came back.
+        assert!(
+            !message.contains("... ["),
+            "case {case:?}: the clause must quote the value, not a prefix of it, got \
+             {message:?}"
+        );
+        assert!(
+            !message.contains(&format!("{} bytes", value.len())),
+            "case {case:?}: the clause must quote the value, not its byte count, got \
+             {message:?}"
+        );
+    }
+}
+
+/// RULE: a pagination cursor this service READ and could not interpret — one past the published
+/// ceiling of the member it arrived in, which this service reads a cursor past, or one it
+/// admits that names no page this service issued — is refused with ONE fixed sentence, on every
+/// paginated listing, and the submitted token is never quoted back. Every constraint of that
+/// member the service applies as the model declares it — the length floor, the expression — and
+/// a value past the longest cursor it reads at all keep the framework's own constraint clause.
+#[tokio::test]
+async fn an_unusable_pagination_token_reads_one_fixed_sentence() {
+    let emulator = Emulator::new();
+    // Records to page over, so the refusals come from the cursor and not from an empty
+    // store.
+    emulator.create_host("paged-host").await;
+    emulator
+        .create(
+            "a connection to page over",
+            json!({ "ConnectionName": "paged", "ProviderType": "GitHub" }),
+        )
+        .await;
+
+    // `NextToken` is modelled `len 1..1024, pattern ^.*$`
+    // (`smithy_query(query="operation", operation="ListConnections,ListHosts")`), so the rows
+    // span both sides of that ceiling: values the walk refuses for breaking it, which this
+    // service still reads as cursors, and values it admits that name no page this service
+    // issued.
+    let floor_clause = one_validation_error(
+        "",
+        "nextToken",
+        "Member must have length greater than or equal to 1",
+    );
+    // A value outside the member's modelled EXPRESSION is a constraint this service applies as
+    // the model declares it, so its clause quotes that expression as the model writes it.
+    let line_break_token = "0000000000000000\n";
+    let expression_clause = one_validation_error(
+        line_break_token,
+        "nextToken",
+        r"Member must satisfy regular expression pattern: ^.*$",
+    );
+    // The longest cursor this service reads at all is the maximum its own cursor shape
+    // declares (`smithy_query(query="shape", shape="SharpNextToken")` gives `@length` 1..2048),
+    // so a value past THAT is stated as the length violation it is, naming that maximum.
+    let past_the_cursor_maximum = one_validation_error(
+        &"A".repeat(2049),
+        "nextToken",
+        "Member must have length less than or equal to 2048",
+    );
+    let tokens: Vec<(&str, String, &str)> = vec![
+        (
+            "one character past the modelled ceiling",
+            "A".repeat(1025),
+            INVALID_TOKEN_MESSAGE,
+        ),
+        (
+            "far past it, as a recorded token is",
+            "A".repeat(2048),
+            INVALID_TOKEN_MESSAGE,
+        ),
+        (
+            "not a cursor at all",
+            "not-a-token".to_string(),
+            INVALID_TOKEN_MESSAGE,
+        ),
+        (
+            "sixteen non-hex characters",
+            "zzzzzzzzzzzzzzzz".to_string(),
+            INVALID_TOKEN_MESSAGE,
+        ),
+        (
+            "a cursor one character short",
+            "000000000000000".to_string(),
+            INVALID_TOKEN_MESSAGE,
+        ),
+        (
+            "a cursor with a leading space",
+            " 000000000000000".to_string(),
+            INVALID_TOKEN_MESSAGE,
+        ),
+        (
+            "a cursor at the published maximum length",
+            "t".repeat(1024),
+            INVALID_TOKEN_MESSAGE,
+        ),
+        (
+            "empty, below the modelled floor",
+            String::new(),
+            floor_clause.as_str(),
+        ),
+        (
+            "a line break, which the modelled expression does not admit",
+            line_break_token.to_string(),
+            expression_clause.as_str(),
+        ),
+        (
+            "one character past the longest cursor this service reads",
+            "A".repeat(2049),
+            past_the_cursor_maximum.as_str(),
+        ),
+    ];
+
+    for (token_case, token, expected) in &tokens {
+        for operation in ["ListConnections", "ListHosts"] {
+            let case = format!("{operation} / {token_case}");
+            let (status, response) = emulator
+                .call(operation, json!({ "NextToken": token }))
+                .await;
+            assert_eq!(
+                (status, error_code(&response).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: expected the cursor refused as invalid, got {status} \
+                 {response:?}"
+            );
+            let message = error_message(&response);
+            assert_eq!(
+                &message, expected,
+                "case {case:?}: wrong refusal message in {response:?}"
+            );
+            if *expected != INVALID_TOKEN_MESSAGE {
+                continue;
+            }
+            // The two things this sentence does not carry, asserted on their own so a
+            // regression names which one came back: the member the cursor arrived in, and
+            // the cursor itself.
+            assert!(
+                !message.contains("nextToken") && !message.contains("NextToken"),
+                "case {case:?}: the refusal must not name the member, got {message:?}"
+            );
+            assert!(
+                !message.contains(token.as_str()),
+                "case {case:?}: the refusal must not echo the token, got {message:?}"
+            );
+        }
+    }
+
+    // The positive control: the cursor this service ISSUES is accepted and resumes the
+    // listing, so the refusals above are about tokens it did not issue.
+    for _ in 0..2 {
+        emulator
+            .create(
+                "another connection to page over",
+                json!({ "ConnectionName": "another", "ProviderType": "GitHub" }),
+            )
+            .await;
+    }
+    let (status, first) = emulator
+        .call("ListConnections", json!({ "MaxResults": 1 }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected the first page to answer 200, got {status} {first:?}"
+    );
+    let issued = first["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a cursor on the first page, got {first:?}"))
+        .to_string();
+    let (status, second) = emulator
+        .call("ListConnections", json!({ "NextToken": issued }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected the issued cursor to resume the listing, got {status} {second:?}"
+    );
+}
+
+/// RULE: a value outside one of this service's enumerated types is refused with a clause
+/// naming the rejected value, the member path the request carried it at and the requirement
+/// over the values of that type: the PROVIDER type, whose value set this service advertises
+/// in a sequence of its own, states the choice (`Member must be one of: [ … ]`), and every
+/// other enumerated type the model walk reports states the framework's own enum sentence
+/// (`Member must satisfy enum value set: [ … ]`).
+#[tokio::test]
+async fn a_value_outside_an_enumerated_type_states_that_types_requirement() {
+    let emulator = Emulator::new();
+
+    // The requirement each type's clause states, as a LITERAL: `ProviderType` is restated in
+    // the order this service states it in, and `SyncConfigurationType` declares the one value
+    // (`smithy_query(query="shape", shape="ProviderType,SyncConfigurationType")`).
+    let provider_types =
+        "Member must be one of: [GitLab, GitHub, GitLabSelfManaged, GitHubEnterpriseServer, \
+         Bitbucket]";
+    let sync_types = "Member must satisfy enum value set: [CFN_STACK_SYNC]";
+
+    // Every enumerated member a client can carry into this service, with the value it was
+    // sent: a value of another vendor's spelling, one differing only in case from a declared
+    // value, and one that is no provider at all.
+    let rows: Vec<(&str, Value, &str, &str, &str)> = vec![
+        (
+            "CreateConnection",
+            json!({ "ConnectionName": "enum-case", "ProviderType": "NOT_A_PROVIDER" }),
+            "NOT_A_PROVIDER",
+            "providerType",
+            provider_types,
+        ),
+        (
+            "CreateConnection",
+            json!({ "ConnectionName": "enum-case", "ProviderType": "github" }),
+            "github",
+            "providerType",
+            provider_types,
+        ),
+        (
+            "CreateHost",
+            json!({
+                "Name": "enum-host",
+                "ProviderType": "AzureDevOps",
+                "ProviderEndpoint": "https://enum-host.example.com",
+            }),
+            "AzureDevOps",
+            "providerType",
+            provider_types,
+        ),
+        (
+            "ListConnections",
+            json!({ "ProviderTypeFilter": "NOT_A_PROVIDER" }),
+            "NOT_A_PROVIDER",
+            "providerTypeFilter",
+            provider_types,
+        ),
+        (
+            "GetRepositorySyncStatus",
+            json!({
+                "RepositoryLinkId": "8dfee30f-55d2-4e61-8b61-000000000001",
+                "Branch": "main",
+                "SyncType": "NOT_A_SYNC_TYPE",
+            }),
+            "NOT_A_SYNC_TYPE",
+            "syncType",
+            sync_types,
+        ),
+        (
+            "GetResourceSyncStatus",
+            json!({
+                "ResourceName": "a-stack",
+                "SyncType": "CFN_STACK_SYNC_2",
+            }),
+            "CFN_STACK_SYNC_2",
+            "syncType",
+            sync_types,
+        ),
+    ];
+
+    for (operation, body, value, member, requirement) in rows {
+        let case = format!("{operation} / {member} = {value:?}");
+        let (status, response) = emulator.call(operation, body).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the value refused as invalid, got {status} {response:?}"
+        );
+        let message = error_message(&response);
+        assert_eq!(
+            message,
+            one_validation_error(value, member, requirement),
+            "case {case:?}: wrong refusal message in {response:?}"
+        );
+    }
+
+    // The positive control: a value the set declares is accepted, so the refusals above are
+    // about membership of the set and not about the requests themselves.
+    let arn = emulator
+        .create(
+            "a declared provider",
+            json!({ "ConnectionName": "declared", "ProviderType": "GitHub" }),
+        )
+        .await;
+    let (status, response) = emulator
+        .call("GetConnection", json!({ "ConnectionArn": arn }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected the accepted connection to resolve, got {status} {response:?}"
     );
 }

@@ -200,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListClosedWorkflowExecutionsErrorModeled::OperationNotPermittedFault(
@@ -236,107 +236,123 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         let swept_at = crate::state::now();
-        let mut guard = state.lock();
-        // The listing is taken only after the service's own start-to-close reaping is
-        // materialised, so a run the clock closed is reported here — with
-        // `closeStatus=TIMED_OUT` — rather than staying invisible to both listings.
-        guard.materialise_due_timeouts_in(&input.domain, swept_at);
-        // This operation is documented as an eventually consistent, best-effort REPORT
-        // over the domain's visibility store ("The results are best effort and may not
-        // exactly reflect recent updates and changes"), and it addresses no resource of
-        // its own: it answers the SET of runs that match, so a domain name with no stored
-        // record holds no matching run and the answer is the empty page rather than the
-        // modelled `UnknownResourceFault`. Reporting it creates nothing: every call that
-        // ADDRESSES a resource (DescribeDomain, StartWorkflowExecution) still refuses
-        // such a name.
-        //
-        // A domain's registration status does not gate the listing either: deprecating a
-        // domain stops new registrations and starts in it, while its executions stay
-        // visible.
-        let mut matching: Vec<&crate::state::Execution> = guard
-            .domains
-            .get(&input.domain)
-            .map(|domain| {
-                domain
-                    .executions
-                    .values()
-                    .filter(|execution| {
-                        // CLOSED only: a run still running is reported by the
-                        // open-execution listing instead, and it carries no close instant
-                        // for a close-time window to select on either.
-                        !execution.is_open()
-                            && crate::state::execution_instant(execution, basis)
-                                .is_some_and(|at| crate::state::within_time_window(at, window))
-                            && crate::state::execution_matches_close_status(
-                                execution,
-                                input.close_status_filter.as_ref(),
-                            )
-                            && crate::state::execution_matches_filters(
-                                execution,
-                                input.execution_filter.as_ref(),
-                                input.type_filter.as_ref(),
-                                input.tag_filter.as_ref(),
-                            )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        // "By default the results are returned in descending order of the start or the
-        // close time of the executions"; `reverseOrder` returns them ascending instead.
-        // Sorting is by the full order key, so the position of two runs sharing an
-        // instant is still defined — the store holds them in a map with no order of its
-        // own.
-        matching.sort_by_key(|execution| crate::state::execution_order_key(execution, basis));
-        if !input.reverse_order {
-            matching.reverse();
-        }
-
-        // `maximumPageSize` defaults to 0 ("not specified"), which means every match up
-        // to the modelled page maximum. The modelled `PageSize` range (0..1000) is
-        // enforced by the boundary validator before this handler runs, so a value above
-        // the maximum never reaches here; the clamp is the internal safety bound that
-        // keeps one response bounded regardless.
-        let page_size = match usize::try_from(input.maximum_page_size) {
-            Ok(size) if size > 0 => size.min(crate::state::MAX_EXECUTION_PAGE_SIZE),
-            _ => crate::state::MAX_EXECUTION_PAGE_SIZE,
-        };
-
-        // The token names the position the previous page ended at, so this page starts
-        // at the first match that sorts after it in THIS ordering. `partition_point`
-        // reads that off the sorted ordering, so a run that closed between the two
-        // calls shifts nothing the token addresses.
-        let start = match crate::state::non_empty(&input.next_page_token) {
-            Some(token) => {
-                let resume_after =
-                    crate::state::decode_execution_page_token(&token, input.reverse_order, basis)
-                        .map_err(crate::scaffolded::Scaffolded::validation)?;
-                matching.partition_point(|execution| {
-                    let key = crate::state::execution_order_key(execution, basis);
-                    if input.reverse_order {
-                        key <= resume_after
-                    } else {
-                        key >= resume_after
-                    }
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        let listed = {
+            let mut guard = state.lock();
+            // The listing is taken only after the service's own start-to-close reaping is
+            // materialised, so a run the clock closed is reported here — with
+            // `closeStatus=TIMED_OUT` — rather than staying invisible to both listings.
+            guard.materialise_due_timeouts_in(&input.domain, swept_at);
+            // This operation is documented as an eventually consistent, best-effort REPORT
+            // over the domain's visibility store ("The results are best effort and may not
+            // exactly reflect recent updates and changes"), and it addresses no resource of
+            // its own: it answers the SET of runs that match, so a domain name with no
+            // stored record holds no matching run and the answer is the empty page rather
+            // than the modelled `UnknownResourceFault`. Reporting it creates nothing: every
+            // call that ADDRESSES a resource (DescribeDomain, StartWorkflowExecution) still
+            // refuses such a name.
+            //
+            // A domain's registration status does not gate the listing either: deprecating
+            // a domain stops new registrations and starts in it, while its executions stay
+            // visible.
+            let mut matching: Vec<&crate::state::Execution> = guard
+                .domains
+                .get(&input.domain)
+                .map(|domain| {
+                    domain
+                        .executions
+                        .values()
+                        .filter(|execution| {
+                            // CLOSED only: a run still running is reported by the
+                            // open-execution listing instead, and it carries no close
+                            // instant for a close-time window to select on either.
+                            !execution.is_open()
+                                && crate::state::execution_instant(execution, basis)
+                                    .is_some_and(|at| {
+                                        crate::state::within_time_window(at, window)
+                                    })
+                                && crate::state::execution_matches_close_status(
+                                    execution,
+                                    input.close_status_filter.as_ref(),
+                                )
+                                && crate::state::execution_matches_filters(
+                                    execution,
+                                    input.execution_filter.as_ref(),
+                                    input.type_filter.as_ref(),
+                                    input.tag_filter.as_ref(),
+                                )
+                        })
+                        .collect()
                 })
-            }
-            None => 0,
-        };
-        let total = matching.len();
-        let end = (start + page_size).min(total);
-        let page = &matching[start..end];
+                .unwrap_or_default();
 
-        Ok(ListClosedWorkflowExecutionsOutput {
-            execution_infos: page.iter().map(|execution| execution.info()).collect(),
-            // The token names the last execution of THIS page, so `last()` is what the
-            // cursor is built from, and it is issued only while matches remain.
-            next_page_token: page.last().filter(|_| end < total).map(|last| {
-                crate::state::encode_execution_page_token(
-                    input.reverse_order,
-                    basis,
-                    &crate::state::execution_order_key(last, basis),
-                )
-            }),
-        })
+            // "By default the results are returned in descending order of the start or the
+            // close time of the executions"; `reverseOrder` returns them ascending instead.
+            // Sorting is by the full order key, so the position of two runs sharing an
+            // instant is still defined — the store holds them in a map with no order of its
+            // own.
+            matching.sort_by_key(|execution| crate::state::execution_order_key(execution, basis));
+            if !input.reverse_order {
+                matching.reverse();
+            }
+
+            // `maximumPageSize` defaults to 0 ("not specified"), which means every match up
+            // to the modelled page maximum. The modelled `PageSize` range (0..1000) is
+            // enforced by the boundary validator before this handler runs, so a value above
+            // the maximum never reaches here; the clamp is the internal safety bound that
+            // keeps one response bounded regardless.
+            let page_size = match usize::try_from(input.maximum_page_size) {
+                Ok(size) if size > 0 => size.min(crate::state::MAX_EXECUTION_PAGE_SIZE),
+                _ => crate::state::MAX_EXECUTION_PAGE_SIZE,
+            };
+
+            // The token names the position the previous page ended at, so this page starts
+            // at the first match that sorts after it in THIS ordering. `partition_point`
+            // reads that off the sorted ordering, so a run that closed between the two
+            // calls shifts nothing the token addresses.
+            let start = match crate::state::non_empty(&input.next_page_token) {
+                Some(token) => {
+                    let resume_after = crate::state::decode_execution_page_token(
+                        &token,
+                        input.reverse_order,
+                        basis,
+                    )
+                    .map_err(crate::scaffolded::Scaffolded::validation)?;
+                    matching.partition_point(|execution| {
+                        let key = crate::state::execution_order_key(execution, basis);
+                        if input.reverse_order {
+                            key <= resume_after
+                        } else {
+                            key >= resume_after
+                        }
+                    })
+                }
+                None => 0,
+            };
+            let total = matching.len();
+            let end = (start + page_size).min(total);
+            let page = &matching[start..end];
+
+            ListClosedWorkflowExecutionsOutput {
+                execution_infos: page.iter().map(|execution| execution.info()).collect(),
+                // The token names the last execution of THIS page, so `last()` is what the
+                // cursor is built from, and it is issued only while matches remain.
+                next_page_token: page.last().filter(|_| end < total).map(|last| {
+                    crate::state::encode_execution_page_token(
+                        input.reverse_order,
+                        basis,
+                        &crate::state::execution_order_key(last, basis),
+                    )
+                }),
+            }
+        };
+        // A close the reaping above materialised is a workflow-execution state change like
+        // any other, owed at its own instant whether or not anybody called: announcing it
+        // is part of materialising it (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
+
+        Ok(listed)
     }
 }

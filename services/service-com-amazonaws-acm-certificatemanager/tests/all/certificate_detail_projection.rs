@@ -16,8 +16,8 @@
 use serde_json::{json, Value};
 
 use crate::certificate_lifecycle::{
-    call, describe, hold_pending_validations, request_certificate, router, router_with_engine,
-    KEY_ALGORITHMS,
+    call, describe, hold_pending_validations, request_certificate, request_body_under, router,
+    router_with_engine, KEY_ALGORITHMS,
 };
 
 /// Every modelled `KeyAlgorithm`, beside the X.509 algorithm descriptor a certificate
@@ -204,13 +204,13 @@ async fn the_detail_reports_the_metadata_the_record_decides() {
             export: "DISABLED",
         },
         DetailCase {
-            label: "an RSA_4096 key pair",
+            label: "an EC_prime256v1 key pair",
             request: json!({
-                "DomainName": "rsa4096.detail.example.com",
+                "DomainName": "p256.detail.example.com",
                 "ValidationMethod": "HTTP",
-                "KeyAlgorithm": "RSA_4096",
+                "KeyAlgorithm": "EC_prime256v1",
             }),
-            names: &["rsa4096.detail.example.com"],
+            names: &["p256.detail.example.com"],
             method: "HTTP",
             issuer: Some("Amazon"),
             transparency_logging: "ENABLED",
@@ -405,15 +405,11 @@ async fn every_modelled_key_algorithm_is_described_as_its_x509_descriptor() {
     let router = router();
     for (requested, descriptor, signature) in ALGORITHM_FORMS {
         let domain = format!("{}.algo.example.com", descriptor.to_lowercase());
-        let arn = request_certificate(
-            &router,
-            &json!({
-                "DomainName": domain,
-                "ValidationMethod": "DNS",
-                "KeyAlgorithm": requested,
-            }),
-        )
-        .await;
+        // A row for an algorithm ACM's own public authority issues no requested
+        // certificate under asks a private authority for it
+        // ([`crate::certificate_lifecycle::request_body_under`]), so the projection under
+        // test is read for every value the model declares.
+        let arn = request_certificate(&router, &request_body_under(&domain, requested)).await;
 
         let detail = describe(&router, &arn).await;
         assert_eq!(

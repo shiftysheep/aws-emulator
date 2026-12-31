@@ -55,17 +55,17 @@ async fn describe(
 
 /// One offering of a `DescribeInstanceTypeOfferings` response.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Offering {
-    instance_type: String,
-    location_type: String,
-    location: String,
+pub(crate) struct Offering {
+    pub(crate) instance_type: String,
+    pub(crate) location_type: String,
+    pub(crate) location: String,
 }
 
 /// Every offering in an ec2Query `DescribeInstanceTypeOfferings` body, in the order the
 /// response carried them. Each offering is one `<item>` of the
 /// `<instanceTypeOfferingSet>` list — and the list's first element carries an `xmlns`
 /// attribute, so the opening tag is read up to its `>`.
-fn offerings(case: &str, body: &str) -> Vec<Offering> {
+pub(crate) fn offerings(case: &str, body: &str) -> Vec<Offering> {
     let list = element(body, "instanceTypeOfferingSet").unwrap_or_default();
     list.split("<item")
         .skip(1)

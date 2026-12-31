@@ -523,18 +523,33 @@ async fn refuses_what_it_cannot_modify() {
         code: "InvalidParameterValue",
         message: "Unrecognized attribute.".to_string(),
     };
+    // An `Attribute` word this action does not write names no attribute at all, so a request
+    // carrying nothing else to modify is refused for specifying none — the class EC2 answers a
+    // request whose attribute members are all absent with.
+    let names_no_attribute = |case: &'static str, params: Vec<(String, String)>| Refusal {
+        case,
+        image_id: own.clone(),
+        params,
+        status: 400,
+        code: "InvalidParameterCombination",
+        message: ec2::state::NO_ATTRIBUTES_SPECIFIED.to_string(),
+    };
     let rows: Vec<Refusal> = vec![
         // The `Attribute` catalog this operation serves: every other word names an attribute the
         // action does not modify, whether or not it is an `ImageAttributeName` at all.
-        unrecognized(
+        names_no_attribute(
             "an attribute of an AMI that only a register can set",
             vec![p("Attribute", "kernel"), p("Value", "aki-0a1b2c3d")],
         ),
-        unrecognized(
+        names_no_attribute(
+            "an attribute NitroTPM is set through at the register",
+            vec![p("Attribute", "tpmSupport"), p("Value", "v2.0")],
+        ),
+        names_no_attribute(
             "a catalog value in the wrong case",
             vec![p("Attribute", "Description"), p("Value", "mis-cased")],
         ),
-        unrecognized(
+        names_no_attribute(
             "a name the model declares for no attribute",
             vec![p("Attribute", "sshKey"), p("Value", "a key")],
         ),
@@ -551,8 +566,8 @@ async fn refuses_what_it_cannot_modify() {
             image_id: own.clone(),
             params: Vec::new(),
             status: 400,
-            code: "MissingParameter",
-            message: "The request must contain a value for the attribute it modifies".to_string(),
+            code: "InvalidParameterCombination",
+            message: ec2::state::NO_ATTRIBUTES_SPECIFIED.to_string(),
         },
         Refusal {
             case: "a request that carries values for two attributes",
@@ -746,8 +761,8 @@ async fn refuses_what_it_cannot_modify() {
             image_id: own.clone(),
             params: vec![p("Attribute", "kernel"), p("DryRun", "true")],
             status: 400,
-            code: "InvalidParameterValue",
-            message: "Unrecognized attribute.".to_string(),
+            code: "InvalidParameterCombination",
+            message: ec2::state::NO_ATTRIBUTES_SPECIFIED.to_string(),
         },
     ];
 

@@ -86,8 +86,8 @@ fn ingest(
         )
         .unwrap_or_else(|| panic!("case {case:?}: a registered stream must take media"));
     assert_eq!(
-        minted,
-        number.to_string(),
+        media::state::fragment_position_in(&minted),
+        Some(number as u64),
         "case {case:?}: fragment numbers are minted in receive order, got {minted:?}"
     );
     minted
@@ -232,7 +232,7 @@ async fn both_read_planes_state_one_epoch_millisecond_reading_of_a_fragment() {
         let case = row.case;
         let harness = harness_with_the_archive_plane();
         let name = format!("one-epoch-reading-{index}");
-        harness.create_stream(&name).await;
+        let arn = harness.create_stream(&name).await;
         // The archive serves a stream only while the control-plane registry holds it
         // active, so the read waits for that status the way a client does.
         harness.wait_until_active(&name).await;
@@ -253,8 +253,8 @@ async fn both_read_planes_state_one_epoch_millisecond_reading_of_a_fragment() {
         let archived = archive_plane_millis(&harness, case, &addressing).await;
 
         // Both planes hold exactly the ingested fragments.
-        let expected_numbers: Vec<String> = (1..=row.stamps.len())
-            .map(|number| number.to_string())
+        let expected_numbers: Vec<String> = (1..=row.stamps.len() as u64)
+            .map(|position| media::state::fragment_number_text(&arn, position))
             .collect();
         for (plane, reported) in [("the live plane", &live), ("the archive plane", &archived)] {
             let numbers: Vec<String> = reported.keys().cloned().collect();
@@ -268,7 +268,7 @@ async fn both_read_planes_state_one_epoch_millisecond_reading_of_a_fragment() {
         // And both state the SAME reading of each fragment's two instants: the instants the
         // ingest recorded, in epoch milliseconds.
         for (held, (capture, receive)) in row.stamps.iter().enumerate() {
-            let number = (held + 1).to_string();
+            let number = media::state::fragment_number_text(&arn, held as u64 + 1);
             let expected = (
                 i64::try_from(BASE_MILLIS + capture).expect("an instant inside the epoch range"),
                 i64::try_from(BASE_MILLIS + receive).expect("an instant inside the epoch range"),

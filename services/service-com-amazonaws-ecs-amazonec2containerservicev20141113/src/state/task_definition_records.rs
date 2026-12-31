@@ -259,15 +259,23 @@ fn declares_a_volume_configuration(volume: &Volume) -> bool {
 /// the instance, which is `Volume$host`'s documented empty form ("If the `host` parameter
 /// is empty, then the Docker daemon assigns a host path for your data volume"), and
 /// `HostVolumeProperties`' only member, `sourcePath`, stays absent. A volume that DID
-/// declare a configuration is stored exactly as it was declared, with nothing added to it
-/// and nothing dropped from it — an all-default nested structure included, since the
-/// structure's PRESENCE is what names the volume's type.
+/// declare a configuration is stored as it was declared, with nothing added to it and nothing
+/// dropped from it — an all-default nested structure included, since the structure's PRESENCE
+/// is what names the volume's type — save for the ONE member of a configuration that carries a
+/// documented default of its own: the directory an Amazon EFS mount is rooted at
+/// ([`defaulted_efs_volume_configuration`]).
 pub fn defaulted_volumes(volumes: &[Volume]) -> Vec<Volume> {
     volumes
         .iter()
         .map(|volume| {
             if declares_a_volume_configuration(volume) {
-                volume.clone()
+                Volume {
+                    efs_volume_configuration: volume
+                        .efs_volume_configuration
+                        .as_ref()
+                        .map(defaulted_efs_volume_configuration),
+                    ..volume.clone()
+                }
             } else {
                 Volume {
                     host: Some(HostVolumeProperties::default()),
@@ -299,6 +307,13 @@ impl TaskDefinitionRecord {
     /// agent could pull under. The capacity Amazon ECS provisions and operates for a
     /// cluster has its own arm beside those ([`TaskDefinitionRecord::admits_managed_instances`]).
     ///
+    /// Beside those, each launch type drops out for a feature its own capacity provides nothing
+    /// for, stated once per launch type ([`needs_capacity_fargate_lacks`] for Fargate's,
+    /// [`TaskDefinitionRecord::needs_capacity_external_lacks`] and
+    /// [`TaskDefinitionRecord::needs_capacity_managed_instances_lacks`] for the other two) — and
+    /// the one feature only the capacity Amazon ECS operates serves narrows the revision TO that
+    /// launch type ([`TaskDefinitionRecord::needs_trusted_execution`]).
+    ///
     /// The launch types this list is drawn from are [`COMPATIBILITY_ORDER`], every member
     /// of the `Compatibility` enum. Which launch types a PLACEMENT may name
     /// outright is a further and narrower question ([`PLACEMENT_LAUNCH_TYPES`]), decided
@@ -311,16 +326,30 @@ impl TaskDefinitionRecord {
     /// happens to hold either.
     pub fn compatibilities(&self) -> Vec<String> {
         let awsvpc = self.runs_awsvpc();
+        // A revision asking for the isolation only the instances Amazon ECS provisions and
+        // operates serve is validated against that capacity alone
+        // ([`TaskDefinitionRecord::needs_trusted_execution`]), so the three other launch types
+        // read it before anything of their own.
+        let managed_instances_only = self.needs_trusted_execution();
         COMPATIBILITY_ORDER
             .iter()
             .filter(|launch_type| match **launch_type {
                 // Every revision is validated against the capacity of the caller's own
                 // account, whatever network mode it declares ("For Amazon ECS tasks on
                 // Amazon EC2 Linux instances, any network mode can be used").
-                "EC2" => true,
-                "EXTERNAL" => !awsvpc && !self.names_a_port_mapping(),
+                "EC2" => !managed_instances_only,
+                "EXTERNAL" => {
+                    !managed_instances_only
+                        && !awsvpc
+                        && !self.names_a_port_mapping()
+                        // And none of its members asks for capacity the machines of the
+                        // caller's own premises have none of
+                        // ([`TaskDefinitionRecord::needs_capacity_external_lacks`]).
+                        && !self.needs_capacity_external_lacks()
+                }
                 "FARGATE" => {
-                    awsvpc
+                    !managed_instances_only
+                        && awsvpc
                         && self.cpu.is_some()
                         && self.memory.is_some()
                         && !self.pull_needs_execution_role()
@@ -375,7 +404,7 @@ impl TaskDefinitionRecord {
     /// Whether this revision was validated against the capacity Amazon ECS provisions and
     /// operates for a cluster — ECS Managed Instances.
     ///
-    /// Two conditions, both read off the STORED revision:
+    /// Three conditions, each read off the STORED revision:
     ///
     /// * its task runs on the EC2 network stack: `awsvpc`, where "the task is allocated an
     ///   elastic network interface" of its own, or `host`. The `networkMode` doc names the
@@ -400,8 +429,13 @@ impl TaskDefinitionRecord {
     /// the revision
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::holds_managed_instances_capacity`]
     /// is the different question of whether such capacity exists).
+    /// A third condition stands beside those two: the revision declares no feature that
+    /// capacity provides nothing for
+    /// ([`TaskDefinitionRecord::needs_capacity_managed_instances_lacks`]).
     pub fn admits_managed_instances(&self) -> bool {
-        self.runs_on_ec2_network_stack() && self.ephemeral_storage.is_none()
+        self.runs_on_ec2_network_stack()
+            && self.ephemeral_storage.is_none()
+            && !self.needs_capacity_managed_instances_lacks()
     }
 
     /// Whether the task this revision describes uses the EC2 network stack directly — the

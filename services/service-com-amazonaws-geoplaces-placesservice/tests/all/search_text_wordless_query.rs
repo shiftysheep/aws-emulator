@@ -192,9 +192,10 @@ async fn every_wordless_search_text_query_gets_the_same_answer() {
 #[tokio::test]
 async fn the_query_group_rules_count_a_wordless_query_text_as_set() {
     /// The exclusivity `SearchTextRequest$QueryId` states, as this service words
-    /// a group rule the request satisfied through none of its members.
+    /// a group rule the request satisfied through none of its members: the members
+    /// in the order the request shape declares them.
     const EXACTLY_ONE: &str =
-        "Exactly one of the following fields must be set: 'QueryId', 'QueryText'.";
+        "Exactly one of the following fields must be set: 'QueryText', 'QueryId'.";
     /// The same pair, set BOTH ways by one request.
     const ONLY_ONE: &str = "Only one of the following fields may be set: 'QueryId', 'QueryText'.";
 
@@ -211,7 +212,7 @@ async fn the_query_group_rules_count_a_wordless_query_text_as_set() {
             &call,
             REASON_FIELD_VALIDATION_FAILED,
             EXACTLY_ONE,
-            &entries(EXACTLY_ONE, &["QueryId", "QueryText"]),
+            &entries(EXACTLY_ONE, &["QueryText", "QueryId"]),
         );
     }
 

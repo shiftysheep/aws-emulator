@@ -244,6 +244,22 @@ fn attribute_value(
     Ok(text)
 }
 
+/// The attributes a group HAS that an update cannot change: `DescribeGroup` reports every
+/// one of them (`smithy_query(query="operation",operation="DescribeGroup")`), and each is
+/// either an identifier of the group, a value this service maintains itself, or one the
+/// identity provider owns rather than the caller.
+const IMMUTABLE_GROUP_ATTRIBUTES: &[&str] = &[
+    "identityStoreId",
+    "groupId",
+    "groupArn",
+    "revision",
+    "externalIds",
+    "createdAt",
+    "createdBy",
+    "updatedAt",
+    "updatedBy",
+];
+
 /// Every change `operations` asks for, in request order, with each one's path resolved
 /// to the attribute it names and each one's value accepted.
 ///
@@ -257,11 +273,15 @@ fn planned_changes(
         .map(|operation| {
             let attribute = GroupAttribute::from_path(&operation.attribute_path).ok_or_else(
                 || {
-                    // A path this operation does not own gets the message AWS builds
-                    // from the requested path, which `crate::state` states once for
-                    // both update operations.
-                    invalid(crate::state::unsupported_attribute_path_message(
+                    // A path this operation does not own gets the message AWS builds from
+                    // the requested path: one the GROUP declares but an update cannot write
+                    // ([`IMMUTABLE_GROUP_ATTRIBUTES`]) is refused for the update it asks
+                    // for, and a path no attribute of a group has as the unknown path it
+                    // is. `crate::state` states both sentences once for both update
+                    // operations.
+                    invalid(crate::state::attribute_path_refusal_message(
                         &operation.attribute_path,
+                        IMMUTABLE_GROUP_ATTRIBUTES,
                     ))
                 },
             )?;

@@ -1796,7 +1796,7 @@ fn addresses_this_emulators_gallery<Eng: Send + Sync + 'static>(
 /// of its own records
 /// ([`ComAmazonawsEc2Amazonec2State::route_table_associated_with_subnet`]), so an
 /// association made through that service resolves here exactly as it does there.
-fn effective_route_table<'store>(
+pub(super) fn effective_route_table<'store>(
     store: &'store ComAmazonawsEc2Amazonec2State,
     subnet_id: &str,
     vpc_id: &str,

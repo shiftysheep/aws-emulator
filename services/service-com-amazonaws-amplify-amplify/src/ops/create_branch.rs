@@ -213,6 +213,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `displayName` IS the branch's default domain prefix, so a value the request
+        // names is held to the alphabet a prefix is written in, for the same reason and at
+        // the same point as the branch name: a display name outside it names a site no
+        // visitor could address. A request that names none takes the prefix derived from
+        // the branch name below. See [`crate::state::is_default_domain_prefix`].
+        if let Some(display_name) = input
+            .display_name
+            .as_deref()
+            .filter(|display_name| !crate::state::is_default_domain_prefix(display_name))
+        {
+            return Err(CreateBranchErrorModeled::BadRequestException(BadRequestException {
+                message: Some(crate::state::display_name_invalid_message(display_name)),
+            })
+            .into());
+        }
+
         let mut store = state.lock();
 
         // A branch only exists as part of an app, so an unknown `appId` is a 404
@@ -225,6 +241,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
             })
         })?;
+
+        // A Gen 2 backend is the CloudFormation stack Amplify provisioned FOR ONE BRANCH,
+        // and a branch stack's name carries the branch it belongs to, so the stack a
+        // request attaches and the branch it attaches it to have to agree: a stack named
+        // for another branch is refused here, before anything is stored, rather than
+        // recorded as this branch's backend and reported to every later reader. See
+        // [`crate::state::stack_names_another_branch`].
+        if let Some(stack_arn) = input
+            .backend
+            .as_ref()
+            .and_then(|backend| backend.stack_arn.as_deref())
+        {
+            if crate::state::stack_names_another_branch(
+                stack_arn,
+                &input.app_id,
+                &input.branch_name,
+            ) {
+                return Err(CreateBranchErrorModeled::BadRequestException(BadRequestException {
+                    message: Some(crate::state::STACK_ARN_BRANCH_MISMATCH_MESSAGE.to_string()),
+                })
+                .into());
+            }
+        }
+
+        // `backendEnvironmentArn` REFERS to a Gen 1 backend environment of this app, and
+        // the member is free text at the boundary (`@pattern ^(?s)`), so both halves of
+        // the reference are this service's own check, answered BEFORE the duplicate-name
+        // and insert paths so a branch is never bound to a backend environment that does
+        // not exist: a value that names no backend environment at all is the request
+        // fault it is (`BadRequestException`), and an ARN that names one this app does
+        // not hold is the modelled `NotFoundException`. The empty value is the member's
+        // own "no environment" (`@length 0..1000` admits it) and refers to nothing to
+        // resolve.
+        if let Some(arn) = input
+            .backend_environment_arn
+            .as_deref()
+            .filter(|arn| !arn.is_empty())
+        {
+            if !crate::state::is_backend_environment_arn(arn) {
+                return Err(CreateBranchErrorModeled::BadRequestException(BadRequestException {
+                    message: Some(
+                        crate::state::BACKEND_ENVIRONMENT_ARN_INVALID_MESSAGE.to_string(),
+                    ),
+                })
+                .into());
+            }
+            if !crate::state::holds_backend_environment(app, arn) {
+                return Err(CreateBranchErrorModeled::NotFoundException(NotFoundException {
+                    message: Some(crate::state::not_found_message(
+                        crate::state::BACKEND_ENVIRONMENT_ENTITY,
+                        arn,
+                    )),
+                })
+                .into());
+            }
+        }
 
         // `branchName` identifies a branch within its app, so a second create under
         // the same name is refused rather than silently replacing the first branch.

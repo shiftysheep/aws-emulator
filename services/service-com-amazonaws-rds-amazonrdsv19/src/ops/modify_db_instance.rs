@@ -520,6 +520,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         }
+        // WHICH network types the DB subnet group this call leaves the instance in supports, as
+        // the owner of subnets reports its subnets NOW — the reading `DescribeDBSubnetGroups`
+        // answers with ([`crate::state::supported_network_types_of`]). Asked here, before the
+        // refusal block's guard, because the hop cannot be made under it, and only for a request
+        // that asks to move the network type at all.
+        let network_type_support = match &input.network_type {
+            None => None,
+            Some(_) => {
+                let group = {
+                    let store = state.lock();
+                    let named = input
+                        .db_subnet_group_name
+                        .as_deref()
+                        .map(str::to_ascii_lowercase)
+                        .or_else(|| {
+                            store
+                                .db_instances
+                                .get(&key)
+                                .and_then(|instance| instance.db_subnet_group_name.clone())
+                        });
+                    named.and_then(|named| store.resolve_db_subnet_group(&region, &named))
+                };
+                match group {
+                    None => None,
+                    Some(group) => {
+                        let zones =
+                            crate::state::subnet_zones(ctx, &region, &group.subnet_ids).await;
+                        let supported =
+                            match zones.every_subnet_is_addressed_in_ipv6(&group.subnet_ids) {
+                                true => crate::state::supported_network_types_of(true),
+                                false => group.supported_network_types(),
+                            };
+                        Some((group.name.clone(), supported))
+                    }
+                }
+            }
+        };
         // Everything this modification is REFUSED for is decided here, under the state
         // lock, and the lock is released at the end of this block: the managed master user
         // secret is minted, rotated or deleted through Secrets Manager below, and a state
@@ -619,6 +656,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "invalid value '{name}' for DBSubnetGroupName: no DB subnet group of \
                      that name exists"
                 )));
+            }
+        }
+        // `NetworkType` is "determined by the `DBSubnetGroup` specified" for the instance, and a
+        // DB subnet group "can support only the IPv4 protocol or the IPv4 and the IPv6 protocols
+        // (DUAL)" — so a modification to a network type the group the instance is PLACED in does
+        // not support is one its network cannot take: the modelled `NetworkTypeNotSupported`,
+        // worded as this front door words that refusal for a DB cluster
+        // ([`crate::state::network_type_not_supported_message`]). The types are the ones the
+        // owner of subnets reports for that group's subnets now (`network_type_support` above),
+        // and the refusal is decided before anything is written.
+        if let (Some(network_type), Some((group_name, supported))) =
+            (&input.network_type, &network_type_support)
+        {
+            if !crate::state::supports_network_type_of(supported, network_type) {
+                return Err(ModifyDBInstanceErrorModeled::NetworkTypeNotSupported(
+                    NetworkTypeNotSupported {
+                        message: Some(crate::state::network_type_not_supported_message(
+                            group_name,
+                            network_type,
+                            supported,
+                        )),
+                    },
+                )
+                .into());
             }
         }
         // `DBParameterGroupName`: "The name of the DB parameter group to apply to the DB

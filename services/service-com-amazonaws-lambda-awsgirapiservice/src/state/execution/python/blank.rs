@@ -163,8 +163,10 @@ impl Blank {
         // guest for as long as it lasts ([`super::watch_run`]).
         watch_run(&bounds);
         // The document the environment is prepared from: the mounts this invocation's
-        // function brings, read after the mounts were attached above.
-        let input = match runtime_input(request, &session, super::LAMBDA_STORAGE_ROOT) {
+        // function brings, read after the mounts were attached above. An environment stood up
+        // before any invocation is a FUNCTION's, which mounts no writable filesystem of its own
+        // beside its ephemeral storage.
+        let input = match runtime_input(request, &session, super::LAMBDA_STORAGE_ROOT, &[]) {
             Ok(input) => input,
             Err(error) => {
                 // This environment serves no invocation after all, so nothing of it is kept:

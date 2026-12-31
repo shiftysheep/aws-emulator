@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_lifecycle::{
-    call, call_in_region, describe, hold_pending_validations, list_all_arns, request_certificate,
-    router, router_with_engine, KEY_ALGORITHMS, REGION,
+    call, call_in_region, describe, hold_pending_validations, list_all_arns, request_body_under,
+    request_certificate, router, router_with_engine, KEY_ALGORITHMS, REGION,
 };
 use crate::dns_validation_record_sharing::proven_name;
 
@@ -87,15 +87,7 @@ async fn list_certificates_selects_on_the_stored_key_algorithm() {
     let mut created: Vec<(&str, String)> = Vec::new();
     for algorithm in KEY_ALGORITHMS {
         let domain = format!("{}.example.com", algorithm.to_lowercase().replace('_', "-"));
-        let arn = request_certificate(
-            &router,
-            &json!({
-                "DomainName": domain,
-                "ValidationMethod": "DNS",
-                "KeyAlgorithm": algorithm,
-            }),
-        )
-        .await;
+        let arn = request_certificate(&router, &request_body_under(&domain, algorithm)).await;
         // The algorithm reached the record, which is what the filters select on; the
         // detail reports it as the hyphenated X.509 descriptor, whose spelling comes
         // from the literal catalog in [`crate::certificate_detail_projection`].
@@ -730,22 +722,18 @@ async fn a_supplied_includes_filters_only_on_the_members_it_names() {
     // manages and that was opted into export — so a row naming only a member other
     // than `keyTypes` selects a certificate whose key algorithm is outside the
     // default set.
-    let managed_algorithm = "RSA_4096";
+    let managed_algorithm = "EC_secp384r1";
     let mut created: Vec<(&str, String)> = Vec::new();
     for algorithm in KEY_ALGORITHMS {
         let domain = format!(
             "{}.includes.example.com",
             algorithm.to_lowercase().replace('_', "-")
         );
-        let arn = request_certificate(
-            &router,
-            &json!({
-                "DomainName": domain,
-                "ValidationMethod": "DNS",
-                "KeyAlgorithm": algorithm,
-            }),
-        )
-        .await;
+        let arn = request_certificate(&router, &request_body_under(&domain, algorithm)).await;
+        // Held as each certificate is created rather than once at the end: minting a key
+        // pair takes as long as the algorithm asked for takes, so a row created early
+        // would otherwise have its owed outcome materialised by a later row's request.
+        hold_pending_validations(&engine);
         created.push((algorithm, arn));
     }
     let managed = request_certificate(

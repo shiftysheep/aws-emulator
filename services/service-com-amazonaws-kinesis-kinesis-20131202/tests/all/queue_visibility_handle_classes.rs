@@ -5,18 +5,18 @@
 //!
 //! RULE: a visibility update reports two DIFFERENT per-entry faults about a receipt handle, both
 //! inside a 200 and both under the one `ErrorCode` the entry's own member admits for a fault about
-//! the value it carried (`InvalidArgumentException`), and each in one FIXED sentence carrying no
-//! part of the request:
+//! the value it carried (`InvalidArgumentException`):
 //!
 //! * a handle this queue never ISSUED — one the service never minted, one a caller mangled, one
-//!   another queue minted — is an invalid handle, in the ONE sentence this record surface words
-//!   that fault with, whichever record path the operation addresses and however the value is
-//!   written, with nothing of the value in it;
+//!   another queue minted — is an invalid handle, worded from the FORM of the value the entry
+//!   carried and from nothing else: a value written entirely in the alphabet a receive hands a
+//!   handle out in is quoted back, and every other value earns one fixed sentence carrying no part
+//!   of the request. Which record path the operation addresses selects neither;
 //! * a handle this queue DID issue whose record is no longer one a visibility change can reach —
 //!   the record was acknowledged, or the delivery the handle was issued for is over and a later
 //!   delivery carries its own handle ("A new receipt handle is issued each time the record is
 //!   received", `QueueRecord$ReceiptHandle`) — names a record that does not exist or is not
-//!   available for a visibility timeout update.
+//!   available for a visibility timeout update, in one fixed sentence.
 //!
 //! The same two faults are told apart on BOTH record paths — `UpdateQueueRecordsVisibility` on the
 //! queue's own records and `UpdateDeadLetterQueueRecordsVisibility` on its dead-letter ones — and a
@@ -54,10 +54,22 @@ const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 /// The modelled parameter error a handler refuses a `QueueARN` it cannot use with.
 const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
 
-/// The sentence a handle this queue never ISSUED earns — spelled out here, rather than borrowed
+/// The sentence a visibility update states for a handle this queue never ISSUED whose value is
+/// written as no token a receive hands a handle out as — spelled out here, rather than borrowed
 /// from the crate, so the case pins the WORDING a client matches on. Entirely fixed text, on
-/// either record path and however the value is written.
-const HANDLE_IS_INVALID: &str = "The receipt handle is not valid.";
+/// either record path.
+const INPUT_HANDLE_IS_INVALID: &str = "The input receipt handle is invalid.";
+
+/// The sentence a visibility update states for a value written AS one of those tokens that this
+/// queue never issued: fixed text around the value the entry carried, quoted back as the request
+/// spelled it.
+fn quoted_handle_message(handle: &str) -> String {
+    format!("The input receipt handle \"{handle}\" is not a valid receipt handle.")
+}
+
+/// The sentence an ACKNOWLEDGEMENT of the queue's DEAD-LETTER records states for such a value when
+/// it is written as no such token, which is what that batch records.
+const ACKNOWLEDGED_HANDLE_IS_INVALID: &str = "The receipt handle is not valid.";
 
 /// The sentence a handle this queue DID issue whose record has left flight earns. Entirely fixed
 /// text as well: the entry reports the handle it carried in its own member.
@@ -291,28 +303,29 @@ fn unusable_handles(acknowledged: &[String], superseded: &str) -> Vec<(String, S
     ));
     // Values this queue never issued a handle under, spanning how a value can be WRITTEN: a word,
     // a complete encoded token (the codec a handle is handed out through is base64), an
-    // unterminated group of the same alphabet, and a token of the very form a receive mints — all
-    // of which earn the one sentence, which is the rule.
+    // unterminated group of the same alphabet, and a token of the very form a receive mints — the
+    // values drawn entirely from that alphabet quoted back and the word not, which is the rule.
+    let minted_form = aws_smithy_types::base64::encode("f".repeat(64));
     for (case, value, expected) in [
         (
             "a word no receive ever handed out",
             "handle-this-queue-never-issued".to_string(),
-            HANDLE_IS_INVALID.to_string(),
+            INPUT_HANDLE_IS_INVALID.to_string(),
         ),
         (
             "an encoded token no receive handed out",
             "Zm9yZ2VkLWJ5LXRoZS1jYWxsZXI=".to_string(),
-            HANDLE_IS_INVALID.to_string(),
+            quoted_handle_message("Zm9yZ2VkLWJ5LXRoZS1jYWxsZXI="),
         ),
         (
             "an unterminated group of the same alphabet",
             "Zm9yZ2VkLW9uZQ".to_string(),
-            HANDLE_IS_INVALID.to_string(),
+            quoted_handle_message("Zm9yZ2VkLW9uZQ"),
         ),
         (
             "a token of the form a receive hands out",
-            aws_smithy_types::base64::encode("f".repeat(64)),
-            HANDLE_IS_INVALID.to_string(),
+            minted_form.clone(),
+            quoted_handle_message(&minted_form),
         ),
     ] {
         rows.push((case.to_string(), value.clone(), expected));
@@ -630,17 +643,17 @@ async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
         (
             "a handle a sibling queue of the same stream issued".to_string(),
             sibling_handle.clone(),
-            HANDLE_IS_INVALID.to_string(),
+            quoted_handle_message(&sibling_handle),
         ),
         (
             "a word no receive ever handed out".to_string(),
             "handle-this-queue-never-issued".to_string(),
-            HANDLE_IS_INVALID.to_string(),
+            INPUT_HANDLE_IS_INVALID.to_string(),
         ),
         (
             "an encoded token no receive handed out".to_string(),
             "Zm9yZ2VkLXR3bw==".to_string(),
-            HANDLE_IS_INVALID.to_string(),
+            quoted_handle_message("Zm9yZ2VkLXR3bw=="),
         ),
     ];
     each_row_then_the_batch(
@@ -782,7 +795,7 @@ async fn every_queue_arn_clause_states_its_own_form_of_the_refusal() {
         vec![(
             "handle-this-queue-never-issued".to_string(),
             ENTRY_INVALID_ARGUMENT.to_string(),
-            HANDLE_IS_INVALID.to_string(),
+            ACKNOWLEDGED_HANDLE_IS_INVALID.to_string(),
         )],
         "case {case:?}: expected the unissued handle reported per entry, got {answered}"
     );

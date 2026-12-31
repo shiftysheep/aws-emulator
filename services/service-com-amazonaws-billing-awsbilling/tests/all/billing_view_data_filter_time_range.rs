@@ -237,6 +237,7 @@ async fn the_create_refuses_a_data_filter_range_whose_begin_is_later_than_its_en
             &json!({
                 "name": name,
                 "sourceViews": [PRIMARY_ARN],
+                "clientToken": name,
                 "dataFilterExpression": expression(row),
             }),
         )
@@ -286,6 +287,7 @@ async fn the_update_refuses_a_data_filter_range_whose_begin_is_later_than_its_en
         &json!({
             "name": "filter-update",
             "sourceViews": [PRIMARY_ARN],
+            "clientToken": "filter-update",
             "dataFilterExpression": {
                 "dimensions": { "key": "LINKED_ACCOUNT", "values": [ACCOUNT_ID] },
                 "timeRange": { "beginDateInclusive": 1, "endDateInclusive": 2 },

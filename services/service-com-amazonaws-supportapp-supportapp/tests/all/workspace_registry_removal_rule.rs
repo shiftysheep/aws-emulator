@@ -12,8 +12,8 @@
 //!
 //! So `DeleteSlackWorkspaceConfiguration` and the registry's other readers can never
 //! disagree about one `teamId`: wherever the delete removes, the documented workspace
-//! precondition every channel-configuration write enforces was being served and the listing
-//! reported the workspace; wherever the delete answers its miss, those writes answer their
+//! precondition the channel-configuration ADD enforces was being served and the listing
+//! reported the workspace; wherever the delete answers its miss, that add answers its
 //! own documented conflict and the listing reports nothing for it; and a registration of
 //! the removed workspace is served again, because the registry is what each of them reads.
 //!
@@ -30,7 +30,7 @@
 use serde_json::json;
 
 use crate::channel_configuration_workspace_precondition::{
-    assert_workspace_conflict, create_body, team_ids,
+    assert_channel_not_found, assert_workspace_conflict, create_body, team_ids,
 };
 use crate::delete_slack_workspace_configuration::assert_not_found;
 use crate::slack_channel_configurations::Emulator;
@@ -132,10 +132,10 @@ async fn the_workspace_delete_and_the_registry_readers_answer_one_team_id_the_sa
             deleted.body
         );
 
-        // And the readers move with it: a second delete misses, every channel-configuration
-        // write refuses again, the listing reports only the neighbour, and the workspace's
-        // channel configurations went with it — the channel delete finds no workspace to
-        // remove one from either.
+        // And the readers move with it: a second delete misses, a channel-configuration ADD
+        // refuses again, the listing reports only the neighbour, and the workspace's
+        // channel configurations went with it — so the channel delete finds no
+        // configuration to remove either.
         assert_not_found(
             &format!("{case} / second delete"),
             &team_id,
@@ -160,9 +160,10 @@ async fn the_workspace_delete_and_the_registry_readers_answer_one_team_id_the_sa
                  got {}",
                 emulator.list(None).await.body
             );
-            assert_workspace_conflict(
+            assert_channel_not_found(
                 &format!("{case} / channel {channel_id} after the cascade"),
                 &team_id,
+                channel_id,
                 &emulator.delete(&team_id, channel_id).await,
             );
         }

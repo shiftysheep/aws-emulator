@@ -967,7 +967,7 @@ async fn a_refusal_names_its_shape_id_and_the_class_the_caller_can_act_on() {
     assert_eq!(
         stated,
         "1 validation error detected: Failed to satisfy constraint: Member must satisfy enum \
-         value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]",
+         value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]",
         "case a ReturnValues outside the set: got {stated:?}"
     );
     let stated = refusal(

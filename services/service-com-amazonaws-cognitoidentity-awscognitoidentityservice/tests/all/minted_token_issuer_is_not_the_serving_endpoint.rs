@@ -8,17 +8,17 @@
 //! environment: the `Provider` the Security Token Service reports for the session a minted
 //! token is exchanged for (`AssumeRoleWithWebIdentityResponse$Provider`), which is also the
 //! `Principal.Federated` of the role trust policy that accepts the token and the prefix of the
-//! `:aud` / `:amr` condition keys that policy is written against. It is a NAME and not an
-//! address, so it is not the authority a holder of the token dereferences for the signing key
-//! — that is the address this emulator answers on, which the token's own `iss` claim announces.
+//! `:aud` / `:amr` condition keys that policy is written against. It is the HOST of the issuer
+//! that very token announces in its `iss` claim, which carries no part of the address the mint
+//! was reached at either.
 //!
 //! Why it matters: a relying party, an IAM trust policy and a client that correlates its
 //! session with the provider it configured all hold that one name. A provider identifier built
 //! from whatever address the mint was dialled at matches none of them, and the same federation
 //! would be reported under as many names as there are endpoints the pool is reached at.
 //!
-//! WHERE a holder of the token dereferences the issuer that token names is the other half, and
-//! it is an address of this emulator rather than this name — the sibling suite
+//! WHERE a holder of the token dereferences the issuer that token names is the other half — the
+//! documents this emulator serves under that issuer — and the sibling suite
 //! `crate::minted_token_issuer_is_served_by_this_emulator` is that rule, and the fixture
 //! helpers (the addresses, the mints and the call that states an address) are shared with it
 //! rather than written twice.
@@ -43,9 +43,9 @@ use crate::redeemed_token_methods::assume_role_with_web_identity;
 use crate::vended_role_session::{element, trust_policy, Emulator};
 
 /// RULE: the provider a minted token's exchange reports is this service's documented name,
-/// whatever address the mint was reached at and whichever operation minted it — it is not read
-/// off the issuer that very token announces, which is the address of this emulator the mint was
-/// reached at, and the exchange reports the federation THIS token stands for.
+/// whatever address the mint was reached at and whichever operation minted it — it is the host
+/// of the issuer that very token announces, and the exchange reports the federation THIS token
+/// stands for.
 #[tokio::test]
 async fn the_provider_a_minted_token_is_matched_by_is_never_the_serving_address() {
     // The name every consumer matches a token of this service by: the documented issuer
@@ -89,15 +89,15 @@ async fn the_provider_a_minted_token_is_matched_by_is_never_the_serving_address(
                 "case {case:?}: expected the documented federated-provider name, got \
                  {provider:?}"
             );
-            // The provider the exchange reports is this service's NAME, and the issuer the
-            // token announces is the ADDRESS its holder dereferences: the reported name is the
-            // documented one even where the two differ, so nothing read it off the token.
+            // The provider the exchange reports is this service's NAME, and it is the host of
+            // the issuer the token itself announces: both are the documented value, so neither
+            // was read off the address the mint was reached at.
             let (_, claims) = jws_header_and_claims(&case, &token);
             let announced = claims["iss"].as_str().unwrap_or_default();
             assert_eq!(
                 announced, announced_by_this_address,
                 "case {case:?}: expected the token to announce the issuer \
-                 {announced_by_this_address:?} it is dereferenced at, got {announced:?}"
+                 {announced_by_this_address:?}, got {announced:?}"
             );
             if let Some(host) = host.filter(|host| !documented_provider.contains(*host)) {
                 assert!(

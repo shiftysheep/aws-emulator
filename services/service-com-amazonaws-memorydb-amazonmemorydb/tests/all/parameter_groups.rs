@@ -19,6 +19,9 @@
 //! * `DescribeParameterGroups` answers from that same state — the one group a request
 //!   names, or every stored group in name order — so a read reports exactly what the
 //!   create persisted;
+//! * a reader addressed by name applies the identifier rule the create applies before it
+//!   resolves the name, so one name is classified the same way by both paths — with the
+//!   `default.<family>` groups the service itself minted as the one carve-out;
 //! * a read changes nothing a later caller sees: two describes of the same store agree;
 //! * re-creating a stored group is the modelled already-exists fault and nothing in the
 //!   store moves; naming a group that is not stored is the modelled not-found fault;
@@ -241,6 +244,141 @@ fn expected_listing(created: &[&str]) -> Vec<String> {
     );
     names.sort();
     names
+}
+
+/// The clauses every identifier refusal of this service ends with, spelled out here
+/// rather than read from the crate under test.
+const IDENTIFIER_RULE_CLAUSES: &str = "must begin with a letter; must contain only ASCII \
+                                       letters, digits, and hyphens; and must not end \
+                                       with a hyphen or contain two consecutive hyphens.";
+
+/// A READER addressed by name applies the same identifier rule the create applies, before
+/// it resolves the name: a name no caller-created group can carry is the modelled
+/// invalid-value error naming the member, not the not-found fault — so a client probing
+/// whether a name is usable is told the same thing by both paths. The groups MemoryDB
+/// itself owns are the one carve-out: the service minted those names, so they stay
+/// addressable.
+#[tokio::test]
+async fn the_parameter_group_readers_validate_the_identifier_before_they_resolve_it() {
+    let router = router();
+    let identifier_rule = format!(
+        "The parameter ParameterGroupName is not a valid identifier. Identifiers \
+         {IDENTIFIER_RULE_CLAUSES}"
+    );
+    // One stored group, so a refusal below is about the NAME the request carried rather
+    // than about an empty store.
+    ok(
+        &router,
+        "CreateParameterGroup",
+        &json!({ "ParameterGroupName": "readable-group", "Family": CASES[0].family }),
+        "a stored group",
+    )
+    .await;
+
+    // The rows break the spelling clause one part at a time, and each has a well-formed
+    // neighbour that differs from it only in that clause.
+    let malformed: &[(&str, &str)] = &[
+        ("ending with a hyphen", "readable-group-"),
+        ("ending with a hyphen alone", "trailing-"),
+        ("two consecutive hyphens", "double--hyphen"),
+        ("beginning with a digit", "9lives"),
+        ("beginning with a hyphen", "-leading"),
+        ("holding an underscore", "under_score"),
+        ("holding a space", "two words"),
+    ];
+    for (label, name) in malformed {
+        for operation in ["DescribeParameterGroups", "DescribeParameters"] {
+            let case = format!("{operation} names a group name {label}");
+            let (status, body) =
+                call(&router, operation, &json!({ "ParameterGroupName": name })).await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "InvalidParameterValueException"),
+                "case {case:?}: a name no group can carry is a refused VALUE, not a missing \
+                 group, got {status} with {body}"
+            );
+            assert_eq!(
+                body["message"],
+                json!(identifier_rule),
+                "case {case:?}: expected the service's identifier sentence, got {body}"
+            );
+        }
+    }
+
+    // A name past the LENGTH ceiling breaks the other clause of the same rule.
+    let past_bound: String = std::iter::once('a')
+        .chain(std::iter::repeat_n('b', MAX_PARAMETER_GROUP_NAME_LEN))
+        .collect();
+    let (status, body) = call(
+        &router,
+        "DescribeParameterGroups",
+        &json!({ "ParameterGroupName": past_bound }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "InvalidParameterValueException"),
+        "case {:?}: expected the length clause of the rule, got {status} with {body}",
+        "one past the length bound"
+    );
+    assert_eq!(
+        body["message"],
+        json!(format!(
+            "The parameter ParameterGroupName is not a valid identifier because it is \
+             longer than {MAX_PARAMETER_GROUP_NAME_LEN} characters."
+        )),
+        "case {:?}: expected the service's length sentence, got {body}",
+        "one past the length bound"
+    );
+
+    // WELL-FORMED names reach the lookup: the stored one is reported, and names that
+    // break no clause are reported as groups that are simply not there.
+    let described = ok(
+        &router,
+        "DescribeParameterGroups",
+        &json!({ "ParameterGroupName": "readable-group" }),
+        "the stored group",
+    )
+    .await;
+    assert_eq!(
+        group_names(&described, "the stored group"),
+        vec!["readable-group".to_string()],
+        "case {:?}: a well-formed stored name must still be reported, got {described}",
+        "the stored group"
+    );
+    for absent in ["readable-group-x", "trailing", "double-hyphen", "lives9"] {
+        let case = format!("the well-formed absent name {absent:?}");
+        let (status, body) = call(
+            &router,
+            "DescribeParameterGroups",
+            &json!({ "ParameterGroupName": absent }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ParameterGroupNotFoundFault"),
+            "case {case:?}: a well-formed name reaches the lookup, got {status} with {body}"
+        );
+    }
+
+    // And every group MemoryDB itself provides stays addressable by its own dotted name,
+    // through both readers, even though no spelling rule admits that name.
+    for group in default_parameter_groups() {
+        for operation in ["DescribeParameterGroups", "DescribeParameters"] {
+            let case = format!("{operation} names {:?}", group.name);
+            let (status, body) = call(
+                &router,
+                operation,
+                &json!({ "ParameterGroupName": group.name }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a group the service itself minted must stay readable, got \
+                 {status} with {body}"
+            );
+        }
+    }
 }
 
 /// A create persists the group, and a later describe answers from that state: the same
@@ -600,15 +738,10 @@ async fn a_request_that_names_nothing_is_refused() {
     )
     .await;
 
-    // Unknown names, including one that is a prefix of a stored name, one that extends
-    // it and one that differs by a trailing space: a name is folded to lower case
-    // before it is looked up, but nothing else about it is normalised.
-    for name in [
-        "no-such-group",
-        "alpha",
-        "alpha-group-2",
-        "alpha-group ",
-    ] {
+    // Unknown names, including one that is a prefix of a stored name and one that
+    // extends it: a name is folded to lower case before it is looked up, but nothing
+    // else about it is normalised.
+    for name in ["no-such-group", "alpha", "alpha-group-2"] {
         let (status, refused) = call(
             &router,
             "DescribeParameterGroups",
@@ -625,6 +758,22 @@ async fn a_request_that_names_nothing_is_refused() {
             "case {name:?}: expected the modelled not-found fault, got {refused}"
         );
     }
+
+    // A stored name with a trailing space is neither trimmed nor looked up: whitespace is
+    // not a character an identifier may hold, so it is refused as the VALUE it is.
+    let name = format!("{} ", CASES[0].name);
+    let (status, refused) = call(
+        &router,
+        "DescribeParameterGroups",
+        &json!({ "ParameterGroupName": &name }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (400, "InvalidParameterValueException"),
+        "case {name:?}: a name carrying whitespace is a refused value, got {status} with \
+         {refused}"
+    );
 
     // A page size outside the service's window names no page.
     for max_results in [0, -7, WINDOW_MIN - 1, WINDOW_MAX + 1] {

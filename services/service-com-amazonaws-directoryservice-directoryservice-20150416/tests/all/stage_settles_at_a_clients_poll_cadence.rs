@@ -32,16 +32,16 @@
 //! settled stage is what a probe taken LATE is told, off the stored record, with the instant
 //! the chain really ran out.
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use serde_json::{json, Value};
-use service_com_amazonaws_directoryservice_directoryservice_20150416::{state, EmulatedService};
-use smithy_server_runtime::MultiServiceRouter;
+use serde_json::json;
+use service_com_amazonaws_directoryservice_directoryservice_20150416::state;
 
-use crate::directory_lifecycle::{describe_one, minimal_create, string};
-use crate::harness::ok;
-use crate::microsoft_ad::minimal_microsoft_ad;
+use crate::directory_lifecycle::{describe_one, string};
+use crate::harness::{
+    chain_runs_out, clock_reaches, creates, ok, reported_instant, service_with_its_store,
+    servers_up, AN_HOUR, A_DAY, WAITER_INTERVAL,
+};
 
 /// How far apart two instants the wire reports in seconds may be and still count as the same
 /// instant: the wire carries a timestamp as seconds with a fraction, and the instants this
@@ -66,24 +66,6 @@ struct Probe {
     /// How long after the create that stage was REACHED — the instant
     /// `StageLastUpdatedDateTime` has to report, whatever the instant of the look.
     reached: Duration,
-}
-
-/// The cadence a client's waiter polls a directory create at: looks spaced far wider than any
-/// span the create chain publishes, which is the cadence the stage has to be settled for.
-/// Twenty seconds stands for it, as a waiter's interval rather than as a span of this service.
-const WAITER_INTERVAL: Duration = Duration::from_secs(20);
-
-/// Two looks taken far later than any span this service publishes, so a stage reported as
-/// reached when the LOOK happened cannot pass for one reported as reached when its step fell
-/// due.
-const AN_HOUR: Duration = Duration::from_secs(60 * 60);
-const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// When the whole chain a create owes has run out: one leg in the stage the request is
-/// accepted in, then one in the stage the directory's servers come up in. Read off the
-/// service's own published spans, so the table states the rule and not a clock reading.
-fn chain_runs_out() -> Duration {
-    state::DIRECTORY_REQUESTED_SPAN.saturating_add(state::DIRECTORY_BUILD_SPAN)
 }
 
 /// The probes the rule is graded over: one taken at the create's own instant, one inside each
@@ -111,9 +93,22 @@ fn probes() -> Vec<Probe> {
         },
         Probe {
             case: "a look inside the window the servers come up in",
-            at: state::DIRECTORY_REQUESTED_SPAN.saturating_add(state::DIRECTORY_BUILD_SPAN / 2),
+            at: state::DIRECTORY_REQUESTED_SPAN
+                .saturating_add(state::DIRECTORY_CREATING_SPAN / 2),
             stage: state::STAGE_CREATING,
             reached: state::DIRECTORY_REQUESTED_SPAN,
+        },
+        Probe {
+            case: "a look the instant the servers are up",
+            at: servers_up(),
+            stage: state::STAGE_CREATED,
+            reached: servers_up(),
+        },
+        Probe {
+            case: "a look inside the leg the directory is brought into service in",
+            at: servers_up().saturating_add(state::DIRECTORY_CREATED_SPAN / 2),
+            stage: state::STAGE_CREATED,
+            reached: servers_up(),
         },
         Probe {
             case: "a look the instant the chain runs out",
@@ -142,48 +137,6 @@ fn probes() -> Vec<Probe> {
     ]
 }
 
-/// The creates this control plane answers early, each with a minimal well-formed body: the
-/// rule belongs to the CHAIN a create owes rather than to one directory type, so every type
-/// whose create answers before the directory exists is graded over the same probes.
-fn creates(name: &str) -> Vec<(&'static str, &'static str, Value)> {
-    vec![
-        (
-            "a Managed Microsoft AD",
-            "CreateMicrosoftAD",
-            minimal_microsoft_ad(name),
-        ),
-        ("a Simple AD", "CreateDirectory", minimal_create(name)),
-    ]
-}
-
-/// This service and the engine it holds its records in: a store of its own per case, so the
-/// instant one case materialises its chain for cannot reach another case's record.
-fn service_with_its_store() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // These rows exercise handler behaviour, not request signing.
-    router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    (router, engine)
-}
-
-/// A timestamp member of a description, in the seconds the wire carries it in.
-fn instant(described: &Value, member: &str, case: &str) -> f64 {
-    described[member]
-        .as_f64()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a {member} timestamp, got {described}"))
-}
-
-/// Materialise, for the store behind `engine`, everything the clock owes at `at` — the one
-/// seam every reporting operation of this service calls, handed the instant a client's probe
-/// lands at instead of the instant this test runs at.
-fn clock_reaches(engine: &engine::InMemoryEngine, at: SystemTime) {
-    state::service_state(engine)
-        .expect("the in-memory engine carries this service's store")
-        .lock()
-        .advance_clock(at);
-}
-
 /// RULE: a client that only polls is told the stage the CLOCK had already made due at the
 /// instant of its look, reported as reached at the instant that step fell due — so its first
 /// probe after the chain a create owes has run out reads the settled stage, whatever cadence
@@ -207,7 +160,7 @@ async fn a_poll_is_told_the_stage_the_clock_made_due_however_late_it_looks() {
             // row is computed from it, so the case states an offset from the create rather
             // than a reading of this test's clock.
             let described = describe_one(&router, &directory_id, case).await;
-            let launched = instant(&described, "LaunchTime", case);
+            let launched = reported_instant(&described, "LaunchTime", case);
             let look = SystemTime::UNIX_EPOCH
                 + Duration::from_secs_f64(launched)
                 + probe.at
@@ -223,7 +176,7 @@ async fn a_poll_is_told_the_stage_the_clock_made_due_however_late_it_looks() {
                  create, got {described}",
                 probe.at
             );
-            let reported = instant(&described, "StageLastUpdatedDateTime", case);
+            let reported = reported_instant(&described, "StageLastUpdatedDateTime", case);
             let expected = launched + probe.reached.as_secs_f64();
             assert!(
                 (reported - expected).abs() < SAME_INSTANT,

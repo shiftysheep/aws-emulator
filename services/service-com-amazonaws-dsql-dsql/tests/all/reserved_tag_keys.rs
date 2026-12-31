@@ -19,9 +19,12 @@
 //! admits — letters, digits, the space and `_ . : / = + - @`, on `TagKey` and on
 //! `TagValue` alike (`smithy_query(query="shape", shape="TagKey,TagValue")`) — is what a
 //! caller-supplied tag may be built from, so a key OR a value carrying anything else is
-//! refused HTTP 400 with the fixed sentence that class carries, by every one of those same
-//! operations, and nothing of the request is written. The two rules are asserted in one
-//! suite because they are the two ways a tag can be one this service cannot hold.
+//! refused HTTP 400 with the modelled `ValidationException` and the bundled constraint
+//! report for the half that failed, by every one of those same operations, and nothing of
+//! the request is written. The reports and the assertion are the `tag_constraint_report`
+//! suite's, which owns that rule over every constraint the tag shapes declare; the rows
+//! here span the characters the pattern excludes. The two rules are asserted in one suite
+//! because they are the two ways a tag can be one this service cannot hold.
 //!
 //! The tables span the class the rule generalises over: the OPERATION that carries the
 //! keys, the KIND of resource addressed (a cluster and a stream of a cluster, the two
@@ -45,6 +48,9 @@ use crate::harness::{
     TAG_MUTATION_SUCCESS_STATUS,
 };
 use crate::resource_tags::untag;
+use crate::tag_constraint_report::{
+    assert_tag_constraint_refusal, KEY_LIST_REPORT, MAP_KEY_REPORT, MAP_VALUE_REPORT,
+};
 
 /// The prefix AWS reserves on tag keys: tags under it are created and maintained by
 /// AWS itself (the stack a resource was provisioned by, for instance), so a caller
@@ -478,27 +484,19 @@ async fn a_key_that_only_resembles_the_reserved_prefix_is_served() {
     }
 }
 
-/// The wire code and the sentence a tag outside its character set is refused with.
-///
-/// The code is the one this service's REST frontend answers a request BODY it will
-/// not take with — the same code a tag map over `TagMap`'s published entry count
-/// earns — and the sentence is fixed text for the class: nothing of the refused
-/// request is interpolated into it.
-const BAD_REQUEST_CODE: &str = "BadRequestException";
-/// See [`BAD_REQUEST_CODE`].
-const TAG_CHARACTER_SET_MESSAGE: &str = "Tags can only contain letters, numbers, spaces, and \
-     the following special characters: _ . : / = + - @";
-
 /// Every special character the tag pattern DOES admit, in one key and one value, for
 /// the control rows: `_ . : / = + - @` and the space, beside letters and digits.
 /// Source: `smithy_query(query="shape", shape="TagKey,TagValue")`.
 const EVERY_ALLOWED_CHARACTER: &str = "aZ9_.:/=+-@ x";
 
-/// One tag whose key or value leaves that character set, and how the row names it.
+/// One tag whose key or value leaves that character set, how the row names it, and the
+/// bundled constraint reports the refusal has to state — one per half of the entry
+/// that failed, as the `tag_constraint_report` suite spells them.
 struct OutsideCase {
     name: &'static str,
     key: &'static str,
     value: &'static str,
+    reports: &'static [&'static str],
 }
 
 /// The table: the offending character sits in the KEY or in the VALUE, and spans the
@@ -509,75 +507,78 @@ const OUTSIDE_THE_CHARACTER_SET: &[OutsideCase] = &[
         name: "an exclamation mark in the key",
         key: "bad!key",
         value: "ordinary",
+        reports: &[MAP_KEY_REPORT],
     },
     OutsideCase {
         name: "a comma in the key",
         key: "bad,key",
         value: "ordinary",
+        reports: &[MAP_KEY_REPORT],
     },
     OutsideCase {
         name: "a percent sign in the key",
         key: "100%",
         value: "ordinary",
+        reports: &[MAP_KEY_REPORT],
     },
     OutsideCase {
         name: "a non-ASCII letter in the key",
         key: "clé",
         value: "ordinary",
+        reports: &[MAP_KEY_REPORT],
     },
     OutsideCase {
         name: "an emoji in the key",
         key: "launch🚀",
         value: "ordinary",
+        reports: &[MAP_KEY_REPORT],
     },
     OutsideCase {
         name: "a newline in the key",
         key: "two\nlines",
         value: "ordinary",
+        reports: &[MAP_KEY_REPORT],
     },
     OutsideCase {
         name: "an exclamation mark in the value",
         key: "env",
         value: "bad!value",
+        reports: &[MAP_VALUE_REPORT],
     },
     OutsideCase {
         name: "an emoji in the value",
         key: "env",
         value: "party-🚀-2024",
+        reports: &[MAP_VALUE_REPORT],
     },
     OutsideCase {
         name: "a non-ASCII letter in the value",
         key: "env",
         value: "café",
+        reports: &[MAP_VALUE_REPORT],
     },
     OutsideCase {
+        // The model's own constraint walk reaches a map's VALUES and answers before
+        // the handler that checks its KEYS, so a pair whose two halves both leave the
+        // set is refused for the value the walk reached.
         name: "a character outside the set in both halves",
         key: "a*b",
         value: "c*d",
+        reports: &[MAP_VALUE_REPORT],
     },
 ];
 
-/// Assert one refusal of a tag outside the character set: the frontend's own code and
-/// the sentence for the class, carrying no member besides it and echoing nothing of
-/// the request.
-fn assert_character_set_refusal(case: &str, answer: &Answer, key: &str, value: &str) {
-    assert_eq!(
-        answer.status, 400,
-        "case {case:?}: a tag outside the character set is refused 400, got {} {:?}",
-        answer.status, answer.body
-    );
-    assert_eq!(
-        answer.error.as_deref(),
-        Some(BAD_REQUEST_CODE),
-        "case {case:?}: the wire code must be {BAD_REQUEST_CODE}, got {:?}",
-        answer.error
-    );
-    assert_eq!(
-        answer.message(),
-        TAG_CHARACTER_SET_MESSAGE,
-        "case {case:?}: expected {TAG_CHARACTER_SET_MESSAGE:?}, got {:?}",
-        answer.message()
-    );
+/// Assert one refusal of a tag outside the character set: the modelled
+/// `ValidationException` carrying the bundled constraint report for the half that
+/// failed ([`assert_tag_constraint_refusal`]), echoing nothing of the request.
+fn assert_character_set_refusal(
+    case: &str,
+    answer: &Answer,
+    reports: &[&str],
+    key: &str,
+    value: &str,
+) {
+    assert_tag_constraint_refusal(case, answer, reports);
     for echoed in [key, value] {
         assert!(
             !answer.body.to_string().contains(echoed),
@@ -588,9 +589,9 @@ fn assert_character_set_refusal(case: &str, answer: &Answer, key: &str, value: &
 }
 
 /// RULE: every operation that accepts caller-supplied tags refuses a key or a value
-/// outside the character set the tag shapes' pattern admits, with the one sentence
-/// that class carries, and writes nothing — while the characters the set DOES admit
-/// are served.
+/// outside the character set the tag shapes' pattern admits with the modelled
+/// `ValidationException` and the bundled constraint report for the half that failed,
+/// and writes nothing — while the characters the set DOES admit are served.
 #[tokio::test]
 async fn a_tag_outside_its_character_set_is_refused_and_nothing_is_written() {
     let region = "us-east-1";
@@ -607,7 +608,7 @@ async fn a_tag_outside_its_character_set_is_refused_and_nothing_is_written() {
             let answer = dsql
                 .tag_resource(&target.arn, json!({"tags": tag_object(&request)}))
                 .await;
-            assert_character_set_refusal(&name, &answer, case.key, case.value);
+            assert_character_set_refusal(&name, &answer, case.reports, case.key, case.value);
 
             let listed = dsql.list_tags_for_resource(&target.arn).await;
             assert_eq!(
@@ -624,7 +625,7 @@ async fn a_tag_outside_its_character_set_is_refused_and_nothing_is_written() {
         let answer = dsql
             .tag_resource(&targets[0].arn, json!({"tags": tag_object(&beside)}))
             .await;
-        assert_character_set_refusal(&name, &answer, case.key, case.value);
+        assert_character_set_refusal(&name, &answer, case.reports, case.key, case.value);
 
         // The two creates that carry a tag map, which mint nothing when refused.
         let name = format!("CreateCluster with {}", case.name);
@@ -634,7 +635,7 @@ async fn a_tag_outside_its_character_set_is_refused_and_nothing_is_written() {
                 "tags": tag_object(&request),
             }))
             .await;
-        assert_character_set_refusal(&name, &answer, case.key, case.value);
+        assert_character_set_refusal(&name, &answer, case.reports, case.key, case.value);
         assert!(
             answer.str("identifier").is_empty(),
             "case {name:?}: a refused create must hand back no cluster, got {:?}",
@@ -653,7 +654,7 @@ async fn a_tag_outside_its_character_set_is_refused_and_nothing_is_written() {
                 }),
             )
             .await;
-        assert_character_set_refusal(&name, &answer, case.key, case.value);
+        assert_character_set_refusal(&name, &answer, case.reports, case.key, case.value);
         assert!(
             answer.str("arn").is_empty(),
             "case {name:?}: a refused create must hand back no stream, got {:?}",
@@ -667,7 +668,7 @@ async fn a_tag_outside_its_character_set_is_refused_and_nothing_is_written() {
     for key in ["bad!key", "a*b"] {
         let name = format!("UntagResource with the key {key:?}");
         let answer = untag(&dsql, &targets[0].arn, &[key.to_string()]).await;
-        assert_character_set_refusal(&name, &answer, key, key);
+        assert_character_set_refusal(&name, &answer, &[KEY_LIST_REPORT], key, key);
         let listed = dsql.list_tags_for_resource(&targets[0].arn).await;
         assert_eq!(
             reported_tags(&listed),
@@ -688,10 +689,10 @@ async fn a_tag_outside_its_character_set_is_refused_and_nothing_is_written() {
             json!({"tags": tag_object(&tags(&[("bad!key", "ordinary")]))}),
         )
         .await;
-    assert_character_set_refusal(name, &answer, "bad!key", "ordinary");
+    assert_character_set_refusal(name, &answer, &[MAP_KEY_REPORT], "bad!key", "ordinary");
     let name = "UntagResource on an ARN that resolves to nothing";
     let answer = untag(&dsql, &unresolved, &["bad!key".to_string()]).await;
-    assert_character_set_refusal(name, &answer, "bad!key", "bad!key");
+    assert_character_set_refusal(name, &answer, &[KEY_LIST_REPORT], "bad!key", "bad!key");
 
     // Control: every character the set DOES admit is served, on the same paths — so
     // the refusals above are about the character set and not about tagging.

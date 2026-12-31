@@ -608,17 +608,20 @@ pub fn invalid_tagged_resource() -> BadRequestException {
     bad_request(::service_common::chime_tags::INVALID_TAGGED_RESOURCE)
 }
 
-/// `ResourceLimitExceededException`'s payload for a tagging call that would take a
-/// resource past [`MAX_TAGS_PER_RESOURCE`] tags; `requested` is how many tags the
-/// resource would have ended up with.
-pub fn tag_limit_reached(resource_arn: &str, requested: usize) -> ResourceLimitExceededException {
-    ResourceLimitExceededException {
-        code: Some("ResourceLimitExceeded".to_string()),
-        message: Some(format!(
-            "{requested} tags were requested for {resource_arn}, which is more than the \
-             maximum of {MAX_TAGS_PER_RESOURCE} tags per resource"
-        )),
-    }
+/// `BadRequestException`'s payload for a tagging call that would take a resource past
+/// [`MAX_TAGS_PER_RESOURCE`] tags.
+///
+/// The family's one answer for that refusal: the modelled `BadRequestException` (HTTP 400)
+/// carrying the family's one sentence
+/// (`::service_common::chime_tags::resultant_tag_set_message`), read with THIS model's tag
+/// ceiling. The generic tagging routes are served by whichever family member a request
+/// reached, so the refusal a resource earns has to be the same whichever one answered it — and
+/// a shape only this model declares would be a code the addressed member's own model never
+/// names.
+pub fn tag_set_over_ceiling() -> BadRequestException {
+    bad_request(::service_common::chime_tags::resultant_tag_set_message(
+        MAX_TAGS_PER_RESOURCE,
+    ))
 }
 
 /// One persisted Voice Connector.

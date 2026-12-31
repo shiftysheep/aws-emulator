@@ -16,7 +16,7 @@
 //! how many of them it took and how many it would not.
 //!
 //! The hop is the one every emulated service takes to another: the request is signed with the
-//! credential the framework hands this handler, through the tree's one in-process signer
+//! credential the framework hands this service, through the tree's one in-process signer
 //! (`service_common::in_process_sigv4`), and sent over the callback transport
 //! ([`::smithy_server_runtime::EmbeddedEmulator::http_connector`]), which opens no socket,
 //! resolves no name and reaches nothing outside this process. The only values that reach the
@@ -34,7 +34,7 @@
 
 use ::aws_smithy_runtime_api::client::http::HttpConnector;
 use ::aws_smithy_types::body::SdkBody;
-use ::smithy_server_runtime::OperationContext;
+use ::smithy_server_runtime::EmbeddedEmulator;
 
 use crate::ops::types::CustomerProfilesDestinationProperties;
 
@@ -123,8 +123,12 @@ pub const PROFILES_UNREACHABLE: &str =
 /// because the transfer itself still happened.
 ///
 /// Call it with NO state guard held — it awaits.
+///
+/// The hop is made over the CALLBACK rather than inside a borrowed request context, because the
+/// run that delivers these records is work of this service rather than of the call that started
+/// it ([`super::flow_run::perform_run`]).
 pub async fn deliver_profile_objects(
-    ctx: &OperationContext<'_>,
+    callback: &EmbeddedEmulator,
     region: &str,
     destination: &CustomerProfilesDestinationProperties,
     objects: &[String],
@@ -150,7 +154,7 @@ pub async fn deliver_profile_objects(
     for (batch, records) in objects.chunks(MAX_OBJECTS_PER_INGEST).enumerate() {
         delivered = delivered.and(
             ingest_batch(
-                ctx,
+                callback,
                 region,
                 &destination.domain_name,
                 object_type_name,
@@ -171,7 +175,7 @@ pub async fn deliver_profile_objects(
 /// Used to correlate items in the response" — so a failure is correlated to the record it is
 /// about.
 async fn ingest_batch(
-    ctx: &OperationContext<'_>,
+    callback: &EmbeddedEmulator,
     region: &str,
     domain_name: &str,
     object_type_name: &str,
@@ -190,7 +194,7 @@ async fn ingest_batch(
             .map(|(id, object)| ::serde_json::json!({ "Id": id, "Object": object }))
             .collect::<Vec<::serde_json::Value>>(),
     });
-    let answer = ingest_call(ctx, region, domain_name, &body).await?;
+    let answer = ingest_call(callback, region, domain_name, &body).await?;
     let ingested: ::std::collections::BTreeSet<&str> = item_ids(&answer, SUCCESSFUL_MEMBER);
     let failed = item_ids(&answer, FAILED_MEMBER);
     let bytes_written: i64 = identified
@@ -229,7 +233,7 @@ fn item_ids<'answer>(
 /// Make the ingest call and answer the document it was served, or the sentence the run
 /// reports for a delivery that could not be made.
 async fn ingest_call(
-    ctx: &OperationContext<'_>,
+    callback: &EmbeddedEmulator,
     region: &str,
     domain_name: &str,
     body: &::serde_json::Value,
@@ -250,11 +254,11 @@ async fn ingest_call(
     // The emulator verifies every request signature, so this call carries one too: the
     // credential the framework hands this service, signed through the tree's one in-process
     // signer, under the signing name Customer Profiles authenticates.
-    if ::service_common::in_process_sigv4::sign_in_process_request(
+    if ::service_common::in_process_sigv4::sign_callback_request(
         &mut request,
         PROFILES_SIGNING_NAME,
         region,
-        ctx,
+        callback,
     )
     .await
     .is_err()
@@ -266,7 +270,7 @@ async fn ingest_call(
     let Ok(request) = ::aws_smithy_runtime_api::http::Request::try_from(request) else {
         return Err(PROFILES_UNREACHABLE);
     };
-    let connector = ctx.callback().http_connector();
+    let connector = callback.http_connector();
     let Ok(answer) = HttpConnector::call(&connector, request).await else {
         return Err(PROFILES_UNREACHABLE);
     };

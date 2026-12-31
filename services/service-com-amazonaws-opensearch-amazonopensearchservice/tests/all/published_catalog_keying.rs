@@ -37,7 +37,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES;
-use service_com_amazonaws_opensearch_amazonopensearchservice::state::published_instance_types;
+use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
+    published_instance_types, WITHDRAWN_MODELLED_INSTANCE_TYPES,
+};
 
 use super::domain_lifecycle::{string_member, Emulator};
 use super::instance_type_catalog::{family, flag, instance_types, whole_listing, UNENCRYPTED_FAMILIES};
@@ -136,14 +138,16 @@ async fn a_published_catalog_reports_the_catalog_the_service_publishes() {
         );
     }
 
-    // And nothing the snapshot DOES declare is dropped: the published catalog is a
-    // superset of it, never a replacement.
+    // And nothing the snapshot DOES declare is dropped, bar the sizes the service has
+    // WITHDRAWN since it was taken: the published catalog is a superset of what the snapshot
+    // declares and the service still offers, never a replacement.
     let published_set: BTreeSet<&str> = published_instance_types().into_iter().collect();
     for modelled in OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES {
-        assert!(
+        assert_eq!(
             published_set.contains(modelled),
+            !WITHDRAWN_MODELLED_INSTANCE_TYPES.contains(modelled),
             "case {modelled}: expected the published catalog to carry every instance type \
-             the model declares, got {} types",
+             the model declares and the service still offers, got {} types",
             published_set.len()
         );
     }

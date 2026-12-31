@@ -133,6 +133,35 @@ pub fn paginate_parameters<T>(
     paginate_refusing_with(records, marker, page_size, invalid_parameter_marker_message)
 }
 
+/// [`paginate`] for a report whose own order IS the order of its keys, where a `Marker` names
+/// a POSITION in that order rather than a record the report must still hold.
+///
+/// A `Marker` is placed by the ORDER here: the page resumes at the first record whose key sits
+/// beyond the key the token carries, so a token naming a key the report no longer holds — or
+/// never held — still names the stretch of the order after it, and a token naming a key past
+/// every record resumes past the end and answers the empty page with no marker. That is the
+/// recorded behaviour of the DB CLUSTER report, which answers an unissued token with an empty
+/// page rather than refusing it; a report that can only place a key it still holds refuses such
+/// a token instead ([`paginate`], [`paginate_naming_the_token`]).
+///
+/// `records` must be in ASCENDING key order, which is the order such a report serves them in.
+/// A token this front door's codec could not have produced at all is still REFUSED: it names
+/// no position in any order.
+pub fn paginate_in_key_order<T>(
+    records: Vec<(String, T)>,
+    marker: Option<&str>,
+    page_size: usize,
+) -> Result<Page<T>, String> {
+    let start = match marker {
+        None => 0,
+        Some(marker) => {
+            let key = decode_marker(marker).ok_or_else(invalid_marker_message)?;
+            records.partition_point(|(held, _)| *held <= key)
+        }
+    };
+    Ok(page_from(records, start, page_size))
+}
+
 /// The page cut both paginators share: `refuse` is the rejecting report's own invalid-marker
 /// sentence, which is the only thing that differs between them.
 fn paginate_refusing_with<T>(
@@ -145,6 +174,14 @@ fn paginate_refusing_with<T>(
         None => 0,
         Some(marker) => resume_after(&records, marker).ok_or_else(|| refuse(marker))?,
     };
+    Ok(page_from(records, start, page_size))
+}
+
+/// The `page_size` records of `records` from `start`, with the `Marker` to resume beyond them
+/// — the ONE page cut every paginator of this front door shares, so two reports cannot
+/// disagree about where a page ends or when a marker is owed.
+fn page_from<T>(records: Vec<(String, T)>, start: usize, page_size: usize) -> Page<T> {
+    let start = start.min(records.len());
     let end = start.saturating_add(page_size).min(records.len());
     let next_marker = (end < records.len())
         .then(|| end.checked_sub(1))
@@ -157,7 +194,7 @@ fn paginate_refusing_with<T>(
         .take(end.saturating_sub(start))
         .map(|(_, record)| record)
         .collect();
-    Ok(Page { items, next_marker })
+    Page { items, next_marker }
 }
 
 /// Where in `records` a report resumes for the token `marker`: the index of the first record

@@ -123,13 +123,9 @@ where
 }
 
 /// How this service words the refusal of a public key the named key pair cannot agree
-/// with: fixed text, with the key's own spec read from the key.
-fn invalid_public_key(key_spec: &str) -> String {
-    format!(
-        "The public key must be a DER-encoded X.509 public key (SubjectPublicKeyInfo) on \
-         the same elliptic curve as the KMS key, whose KeySpec is {key_spec}."
-    )
-}
+/// with: not at all. KMS answers the error code alone, so the `message` is empty
+/// (`service_com_amazonaws_kms_trentservice::state::INVALID_PEER_PUBLIC_KEY_MESSAGE`).
+const INVALID_PUBLIC_KEY_MESSAGE: &str = "";
 
 /// A key of `key_spec` under [`KEY_AGREEMENT`], as (key id, key ARN).
 async fn agreement_key(
@@ -397,7 +393,7 @@ async fn a_public_key_on_another_curve_is_refused() {
         .await;
         assert_eq!(
             (status, code.as_str(), message.as_str()),
-            (400, "ValidationException", invalid_public_key(key_spec).as_str()),
+            (400, "ValidationException", INVALID_PUBLIC_KEY_MESSAGE),
             "case {case}: expected the invalid-public-key refusal, got {status} {code} \
              {message}"
         );
@@ -423,11 +419,42 @@ async fn a_public_key_on_another_curve_is_refused() {
         .await;
         assert_eq!(
             (status, code.as_str(), message.as_str()),
-            (
-                400,
-                "ValidationException",
-                invalid_public_key("ECC_NIST_P256").as_str()
-            ),
+            (400, "ValidationException", INVALID_PUBLIC_KEY_MESSAGE),
+            "case {case}: expected the invalid-public-key refusal, got {status} {code} \
+             {message}"
+        );
+    }
+
+    // Two more ways a submitted public key is not one this key agrees with, built from the
+    // key's OWN published public key so each differs from an accepted one in exactly the
+    // property the row is about: a structure naming the right curve whose point is not ON
+    // that curve (the final coordinate byte flipped), and the uncompressed point alone,
+    // without the `SubjectPublicKeyInfo` the member is documented to carry (the last 65
+    // bytes of a P-256 structure: `0x04`, then each 32-byte coordinate).
+    let published = published_public_key(&router, "built from the published key", &key_id).await;
+    let mut off_the_curve = published.clone();
+    if let Some(last) = off_the_curve.last_mut() {
+        *last ^= 0x01;
+    }
+    let bare_point = published[published.len() - 65..].to_vec();
+    for (case, public_key) in [
+        ("a point that is not on the curve", off_the_curve),
+        ("the bare uncompressed point", bare_point),
+    ] {
+        let (status, code, message) = refused(
+            &router,
+            REGION,
+            OPERATION,
+            &json!({
+                "KeyId": key_id,
+                "KeyAgreementAlgorithm": ECDH,
+                "PublicKey": b64(&public_key),
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (400, "ValidationException", INVALID_PUBLIC_KEY_MESSAGE),
             "case {case}: expected the invalid-public-key refusal, got {status} {code} \
              {message}"
         );

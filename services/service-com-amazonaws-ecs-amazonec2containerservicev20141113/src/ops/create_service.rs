@@ -633,6 +633,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And a strategy that SHIFTS traffic needs those settings to be there at all: it
+        // moves production traffic from one target group to another, so an entry carrying no
+        // `advancedConfiguration` states neither the group it would move to nor the role it
+        // would move under
+        // ([`crate::state::missing_advanced_configuration_violation`]).
+        if let Some(message) = crate::state::missing_advanced_configuration_violation(
+            &crate::state::deployment_configuration(
+                input.deployment_configuration.clone(),
+                daemon,
+                scheduler_owned,
+            ),
+            &load_balancers,
+        ) {
+            return Err(CreateServiceErrorModeled::ClientException(ClientException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         // "The period of time, in seconds, that the Amazon ECS service scheduler ignores
         // unhealthy ... health checks after a task has first started": a period the
         // scheduler waits out is never negative, so a service naming one is refused and
@@ -1303,6 +1322,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And the connector attaches the service to a gateway INGRESS PATH, which is a path of a
+        // gateway this cluster is associated with: "After a cluster is associated with a gateway,
+        // services in that cluster can use the gateway for ingress". A connector in a cluster no
+        // such gateway is associated with attaches the service to nothing, so the create is
+        // refused and no service is stored
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::unassociated_gateway_connector_refusal`]).
+        if let Some(message) = guard.unassociated_gateway_connector_refusal(
+            &cluster_arn,
+            input.gateway_connectors.as_deref().unwrap_or_default(),
+        ) {
+            return Err(CreateServiceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A Service Connect configuration names the Cloud Map service Amazon ECS would create for
+        // this service and the port the traffic to it arrives on, and both are held to the rules
+        // those members state: a `discoveryName` outside the shape Cloud Map accepts names no
+        // service Amazon ECS could create, and a `portName` no `portMappings` entry of the
+        // revision carries addresses no port of the service
+        // ([`crate::state::service_connect_configuration_violation`]). Refused before anything is
+        // stored and before any Cloud Map service is created for it.
+        if let Some(message) = crate::state::service_connect_configuration_violation(
+            definition.as_ref(),
+            input.service_connect_configuration.as_ref(),
+        ) {
+            return Err(CreateServiceErrorModeled::ClientException(ClientException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         // And a group that exists and can carry the tasks still has to be one a load
         // balancer forwards to, or the tasks it registers can never be reached.
         if let Some(message) =
@@ -1534,6 +1588,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // IS the existing service's value, so an update that names none keeps it
             // ([`crate::state::az_rebalancing_after_update`]).
             availability_zone_rebalancing,
+            // "Identifies whether an ECS Service is an Express Service managed by ECS, or
+            // managed by the customer": a service this operation created is the customer's.
+            resource_management_type: crate::state::RESOURCE_MANAGEMENT_CUSTOMER.to_string(),
             tags: input.tags.clone().unwrap_or_default(),
             // "The principal that created the service": the authenticated caller, the
             // identity every request to this emulator signs as.

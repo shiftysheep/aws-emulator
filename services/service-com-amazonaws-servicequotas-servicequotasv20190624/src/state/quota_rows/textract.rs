@@ -51,9 +51,10 @@ fn textract_throttle_limit(api_name: &str, transactions_per_second: f64) -> Quot
 ///
 /// `plane` is the qualifier the row's own plane is published with — `asynchronous` for the
 /// jobs a caller starts and collects, `synchronous` for the document reads it waits on, and
-/// EMPTY for the adapter operations, whose sentence names the operation with no article and no
-/// qualifier before `API`. The three wordings are one fixed text around that qualifier, so
-/// they are built here rather than written out per plane and cannot drift apart.
+/// EMPTY for the operations that belong to neither document-reading plane (the adapter and tag
+/// operations), whose sentence names the operation with no article and no qualifier before
+/// `API`. The three wordings are one fixed text around that qualifier, so they are built here
+/// rather than written out per plane and cannot drift apart.
 ///
 /// SOURCE: the recorded default-quota listing of `textract`, which states the asynchronous
 /// wording for the text-detection start (`L-AE9E2453`) and the lending-analysis read
@@ -84,8 +85,9 @@ fn textract_sync_api_description(api_name: &str) -> String {
     textract_throttle_description(api_name, "synchronous")
 }
 
-/// The sentence of one of this service's ADAPTER operations, which belong to neither
-/// document-reading plane: the operation's name with no qualifier before `API`.
+/// The sentence of one of this service's operations that belong to NEITHER document-reading
+/// plane — the adapter and tag operations: the operation's name with no qualifier before
+/// `API`.
 fn textract_api_description(api_name: &str) -> String {
     textract_throttle_description(api_name, "")
 }
@@ -109,10 +111,11 @@ fn textract_count_description(counted: &str) -> String {
 ///
 /// SOURCE: the recorded default-quota listing of `textract`, which states it under the
 /// asynchronous text-detection start (`L-AE9E2453`), the asynchronous analysis start
-/// (`L-5E3A5D59`), the asynchronous expense-analysis start (`L-E31D91C2`) and the expense
-/// analysis (`L-80A81B07`), and under no other code of this catalog — the adapter planes and
-/// the lending-analysis read publish the class's sentence alone — which is why it is added to
-/// the rows that publish it ([`with_quota_calculator`]) rather than to the class.
+/// (`L-5E3A5D59`), the asynchronous expense-analysis start (`L-E31D91C2`), the expense
+/// analysis (`L-80A81B07`) and the synchronous text detection (`L-75788A8B`), and under no
+/// other code of this catalog — the adapter planes and the lending-analysis reads publish the
+/// class's sentence alone — which is why it is added to the rows that publish it
+/// ([`with_quota_calculator`]) rather than to the class.
 const TEXTRACT_QUOTA_CALCULATOR_SENTENCE: &str =
     "You can use Textract Service quota calculator \
      (https://console.aws.amazon.com/textract/home#/quotaCalculator) to estimate the \
@@ -173,6 +176,20 @@ const TEXTRACT_ANALYSIS_TRANSACTION_RATE: f64 = 25.0;
 /// neither a window nor a usage series ([`textract_count_description`]).
 pub(in crate::state) fn textract_quotas() -> Vec<QuotaRow> {
     vec![
+        // The LENDING-ANALYSIS SUMMARY read, published under the code the recorded listing
+        // states the operation of — one of this service's asynchronous APIs, so its sentence is
+        // the class's with that qualifier in it and without the guidance sentence, which that
+        // listing states for neither lending-analysis read.
+        // UNSOURCED MEMBER: that listing states no figure of its own for this code, so the row
+        // carries the figure this service publishes its DOCUMENT READS at
+        // ([`TEXTRACT_ANALYSIS_TRANSACTION_RATE`]) rather than a number chosen here, and is
+        // replaced the moment this code's own figure can be sourced.
+        textract_throttle_limit(
+            "GetLendingAnalysisSummary",
+            TEXTRACT_ANALYSIS_TRANSACTION_RATE,
+        )
+        .code("L-4CDADAE4")
+        .describe(&textract_async_api_description("GetLendingAnalysisSummary")),
         // The asynchronous DOCUMENT-ANALYSIS start, published under the code the recorded
         // listing states the operation, the one-second window, the limit, the call count and
         // the row's own text of — one of this service's asynchronous APIs, so its sentence is
@@ -184,15 +201,17 @@ pub(in crate::state) fn textract_quotas() -> Vec<QuotaRow> {
                 "StartDocumentAnalysis",
             ))),
         // The synchronous TEXT DETECTION, published under the code the recorded listing states
-        // the operation and the synchronous plane of. That listing states no figure of its own
-        // for the row, so it carries the figure this service publishes its DOCUMENT READS at
+        // the operation, the synchronous plane and the row's own text of: the sentence of that
+        // plane followed by the guidance sentence that listing states for this code.
+        // UNSOURCED MEMBER: that listing states no figure of its own for the row, so it carries
+        // the figure this service publishes its DOCUMENT READS at
         // ([`TEXTRACT_ANALYSIS_TRANSACTION_RATE`]) rather than a number chosen here, and is
-        // replaced the moment this code's own figure can be sourced. Its sentence is the one
-        // its own plane is published with, without the guidance sentence that listing states
-        // for three codes of this catalog and not for this one.
+        // replaced the moment this code's own figure can be sourced.
         textract_throttle_limit("DetectDocumentText", TEXTRACT_ANALYSIS_TRANSACTION_RATE)
             .code("L-75788A8B")
-            .describe(&textract_sync_api_description("DetectDocumentText")),
+            .describe(&with_quota_calculator(textract_sync_api_description(
+                "DetectDocumentText",
+            ))),
         // The LENDING-ANALYSIS read, published under the code the recorded listing states
         // the operation, the limit, the call count and the row's own sentence of — one of
         // this service's asynchronous APIs, and one it states the class's sentence ALONE for.
@@ -223,6 +242,17 @@ pub(in crate::state) fn textract_quotas() -> Vec<QuotaRow> {
             .describe(&with_quota_calculator(textract_async_api_description(
                 "StartDocumentTextDetection",
             ))),
+        // The TAG REMOVAL, published under the code the recorded listing states the operation
+        // and the limit of. It belongs to neither document-reading plane, so — as the adapter
+        // operations of that listing are — it is worded with the bare `API` sentence
+        // ([`textract_api_description`]) and published over this catalog's one-second throttle
+        // window with its own call count.
+        // UNSOURCED MEMBER: that listing states no sentence of this row's own, so it carries
+        // the wording of the class its plane belongs to, and is replaced the moment its own
+        // sentence can be sourced.
+        textract_throttle_limit("UntagResource", 10.0)
+            .code("L-C3BB1AF3")
+            .describe(&textract_api_description("UntagResource")),
         // The asynchronous EXPENSE-ANALYSIS start, published under the code the recorded
         // listing states the operation, the one-second window, the limit, the call count and
         // the row's own text of — the asynchronous sentence of its own plane followed by the

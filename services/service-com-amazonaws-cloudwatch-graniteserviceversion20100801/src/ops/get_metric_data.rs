@@ -34,7 +34,9 @@
 //! ([`query_pages`]), up to the datapoints one page answers with ([`MAX_PAGE_DATAPOINTS`]), so
 //! each page answers the next slots of the range, a result reports its own query's progress
 //! through it, and the page that leaves any of the range unanswered hands back the token the next
-//! one resumes at.
+//! one resumes at. A `MaxDatapoints` ABOVE that ceiling is another matter: it asks one page for
+//! more datapoints than a page of this operation ever carries, so it is refused against that
+//! bound rather than quietly served as a request for a page.
 //!
 //! Every refusal about this request's INPUT is the request-validation layer's ([`refused`]): the
 //! operation declares none of this service's parameter faults, so a client of it branches on one
@@ -400,11 +402,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The maximum number of data points the request should return before paginating. If
         // you omit this, the default of 100,800 is used." — a budget of datapoints is a count of
-        // them, so zero is refused against the one value it may not be and a negative one
-        // against the bound a count has to be above: two faults, two sentences. A budget ABOVE
-        // the datapoints one call answers with ("a total of as many as 100,800 data points",
-        // `GetMetricData` — [`MAX_PAGE_DATAPOINTS`], which is also the default) is not refused:
-        // it asks for more than a page carries, so the page carries a page.
+        // them held between the two bounds a count of this one has: zero is refused against the
+        // one value it may not be, a negative one against the bound a count has to be above, and
+        // one past the datapoints a call answers with at all ("a total of as many as 100,800 data
+        // points", `GetMetricData` — [`MAX_PAGE_DATAPOINTS`], which is also the default this
+        // member documents) against that ceiling. Three faults, three sentences, each naming the
+        // member and the bound it broke and nothing of the value submitted
+        // ([`crate::state::at_most_bound_message`]).
         let max_datapoints = match input.max_datapoints {
             None => DEFAULT_MAX_DATAPOINTS,
             Some(0) => {
@@ -420,9 +424,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 )))
             }
-            Some(requested) => usize::try_from(requested)
-                .unwrap_or(MAX_PAGE_DATAPOINTS)
-                .min(MAX_PAGE_DATAPOINTS),
+            Some(requested) => {
+                let asked = usize::try_from(requested).unwrap_or(usize::MAX);
+                if asked > MAX_PAGE_DATAPOINTS {
+                    return Err(refused(crate::state::request_validation_message(
+                        &crate::state::at_most_bound_message(
+                            MAX_DATAPOINTS,
+                            &crate::state::grouped_number(MAX_PAGE_DATAPOINTS),
+                        ),
+                    )));
+                }
+                asked
+            }
         };
 
         // "Include this value, if it was returned by the previous GetMetricData operation, to
@@ -722,10 +735,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             more |= answer.more;
 
-            // The account a DATA SOURCE gave of this query's answer is reported ONCE — on the
-            // first result it answers with — rather than copied onto each: a query may answer
-            // with as many series as a source returned, and the account is about the query, so
-            // copying it would make the response grow with the product of the two. The
+            // The account a DATA SOURCE gave of this query's answer AS A WHOLE is reported ONCE
+            // — on the first result whose series is not one the source itself returned — rather
+            // than copied onto each: a query may answer with as many series as a source
+            // returned, and the account is about the query, so copying it would make the
+            // response grow with the product of the two. What the source said about ONE of its
+            // results travels on that result instead, which is where a client reads it. The
             // arithmetic's own report is one message about the computation of each series, so it
             // stays on each.
             let mut source_messages = source_result_messages(&answer);
@@ -747,7 +762,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     values.push(value);
                 }
 
-                let status = answer.status.clone().unwrap_or_else(|| {
+                // "Each of these structures includes the data points for that metric, along
+                // with the timestamps of those data points and other identifying information"
+                // (`MetricDataResult`): a result's `StatusCode` and `Messages` are ITS OWN. A
+                // series a DATA SOURCE returned carries what that source's own result stated
+                // about it, so one result the connector marked does not mark the series beside
+                // it; a series this service computed — from a source's results, or from the
+                // store — carries the account of the query's answer as a whole and, failing
+                // that, the status this page's own progress through the requested range gives.
+                let (reported_status, mut reported_messages) = match &series.source {
+                    Some(report) => (report.status.clone(), series_messages(report)),
+                    None => (
+                        answer.status.clone(),
+                        std::mem::take(&mut source_messages),
+                    ),
+                };
+                let status = reported_status.unwrap_or_else(|| {
                     if answer.more {
                         STATUS_PARTIAL_DATA
                     } else {
@@ -774,13 +804,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     status_code: Some(status),
                     // "Any message about a specific metric returned by the operation appears
                     // in the MetricDataResult object returned for that metric": what a data
-                    // source said about this query's answer, and the points an expression's
+                    // source said about this series, and the points an expression's
                     // arithmetic could not produce a number for. A series this store answered in
                     // full needs neither.
                     messages: Some({
-                        let mut messages = std::mem::take(&mut source_messages);
-                        messages.extend(arithmetic_messages(answer.dropped));
-                        messages
+                        reported_messages.extend(arithmetic_messages(answer.dropped));
+                        reported_messages
                     }),
                 });
                 // A query that answers with many series is as long a walk as a request with
@@ -1874,12 +1903,28 @@ struct DataSourceReport {
     uninvoked: bool,
 }
 
-/// What a DATA SOURCE said about one query's answer, as the messages a result carries.
+/// What a DATA SOURCE said about one query's answer AS A WHOLE, as the messages a result
+/// carries.
 ///
-/// Reported on one result of the query rather than on each: it is an account of the query's
-/// answer, and a query may answer with as many series as its source returned.
+/// Reported on one result of the query rather than on each, and only where the series that
+/// result reports is not one of the source's own: the account of a series the connector
+/// RETURNED travels on that series ([`series_messages`]), because `Messages` is a member of the
+/// result the series is reported in.
 fn source_result_messages(answer: &QueryAnswer) -> Vec<MessageData> {
     answer
+        .messages
+        .iter()
+        .map(|(code, value)| MessageData {
+            code: Some(code.clone()),
+            value: Some(value.clone()),
+        })
+        .collect()
+}
+
+/// What the data source said about ONE of the series it returned, as the messages the result
+/// reporting that series carries ([`crate::state::metric_math::SourceReport`]).
+fn series_messages(report: &crate::state::metric_math::SourceReport) -> Vec<MessageData> {
+    report
         .messages
         .iter()
         .map(|(code, value)| MessageData {

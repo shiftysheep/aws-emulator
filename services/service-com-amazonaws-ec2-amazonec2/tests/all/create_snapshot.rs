@@ -409,7 +409,7 @@ async fn a_request_that_cannot_be_served_is_refused_and_stores_nothing() {
             "a location outside the modelled catalog, refused by the enum itself",
             vec![p("VolumeId", &volume_id), p("Location", "orbital")],
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "an Outpost no volume of this emulator is on",

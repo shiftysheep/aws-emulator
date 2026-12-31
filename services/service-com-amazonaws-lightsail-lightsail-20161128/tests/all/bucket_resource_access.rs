@@ -205,21 +205,11 @@ async fn granted(emulator: &Emulator, region: Option<&str>, bucket: &str) -> Vec
         .collect()
 }
 
-/// The store the object-storage plane serves `bucket` from: the handle it minted
-/// for that bucket's record, which every entry of a call that plane serves
-/// details.
-async fn store_of(emulator: &Emulator, region: Option<&str>, bucket: &str) -> String {
-    let reported = read_bucket(emulator, region, bucket, false).await;
-    crate::bucket_store_identity::bucket_store_handle(&reported).unwrap_or_else(|| {
-        panic!("case reading the store of {bucket}: expected a bucket record, got {reported:?}")
-    })
-}
-
 /// Assert the PAIR of operation-log entries a `SetResourceAccessForBucket` call
-/// answers with: the entry keyed to the `instance` whose access the call set
-/// first, then the entry keyed to the BUCKET whose record carries the change,
-/// each naming the operation, detailing the `store` the access was set for,
-/// located in `region` and terminal because the access is set as the call
+/// answers with: the entry keyed to the BUCKET whose record carries the change
+/// first, then the entry keyed to the `instance` whose access the call set, each
+/// naming the operation, detailing the COUNTERPART its own resource was joined
+/// to, located in `region` and terminal because the access is set as the call
 /// returns.
 fn assert_one_terminal_operation(
     case: &str,
@@ -227,7 +217,6 @@ fn assert_one_terminal_operation(
     bucket: &str,
     instance: &str,
     region: &str,
-    store: &str,
 ) {
     let operations = operations.as_array().unwrap_or_else(|| {
         panic!("case {case}: expected an operations array, got {operations:?}")
@@ -237,11 +226,11 @@ fn assert_one_terminal_operation(
         2,
         "case {case}: expected one operation per affected resource, got {operations:?}"
     );
-    for (operation, (resource_type, resource_name)) in operations
+    for (operation, (resource_type, resource_name, counterpart)) in operations
         .iter()
-        .zip([("Bucket", bucket), ("Instance", instance)])
+        .zip([("Bucket", bucket, instance), ("Instance", instance, bucket)])
     {
-        let details = store;
+        let details = counterpart;
         assert_eq!(
             (
                 operation["operationType"].as_str(),
@@ -271,16 +260,14 @@ fn assert_one_terminal_operation(
             is_uuid_shaped(id),
             "case {case}: expected a uuid-shaped operation id, got {id:?}"
         );
-        // Neither half of the pair details a resource name a caller reading it
-        // already holds: each entry's own `resourceName` names its resource.
-        for named in [bucket, instance] {
-            assert_ne!(
-                operation["operationDetails"].as_str(),
-                Some(named),
-                "case {case}: the entry details the store the access was set for, not the \
-                 name {named:?}, got {operation:?}"
-            );
-        }
+        // Neither half of the pair details the name its OWN `resourceName`
+        // already carries: each entry names its resource and details the other.
+        assert_ne!(
+            operation["operationDetails"].as_str(),
+            Some(resource_name),
+            "case {case}: the entry details the counterpart the call joined this resource to, \
+             not its own name, got {operation:?}"
+        );
     }
 }
 
@@ -389,7 +376,6 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
 
         // Each `allow` adds exactly its own instance, and the entries stay in
         // the order access was given.
-        let store = store_of(&emulator, row.region, row.bucket).await;
         let mut receiving: Vec<String> = Vec::new();
         for instance in row.instances {
             let operations = ok_set_access(&emulator, row.region, row.bucket, instance, ALLOW).await;
@@ -399,7 +385,6 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
                 row.bucket,
                 instance,
                 row.reported_region(),
-                &store,
             );
             receiving.push((*instance).to_string());
             assert_eq!(
@@ -418,7 +403,6 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
             row.bucket,
             row.instances[0],
             row.reported_region(),
-            &store,
         );
         assert_eq!(
             granted(&emulator, row.region, row.bucket).await,
@@ -455,7 +439,6 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
                 row.bucket,
                 instance,
                 row.reported_region(),
-                &store,
             );
             receiving.retain(|held| held != instance);
             assert_eq!(
@@ -471,7 +454,6 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
                 row.bucket,
                 instance,
                 row.reported_region(),
-                &store,
             );
             assert_eq!(
                 granted(&emulator, row.region, row.bucket).await,

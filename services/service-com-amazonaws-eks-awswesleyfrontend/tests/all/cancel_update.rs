@@ -45,7 +45,7 @@ use service_com_amazonaws_eks_awswesleyfrontend::ops::types::UpdateParam;
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     ComAmazonawsEksAwswesleyfrontendState, UpdateRecord, UpdateScope, CANCELLATION_STATUS_SUCCESSFUL,
     OWED_MOVE_SETTLEMENT_WINDOW, STATUS_ACTIVE, STATUS_UPDATING, UPDATE_CANCELLED,
-    UPDATE_COMPLETION_DELAY, UPDATE_FAILED, UPDATE_IN_PROGRESS, UPDATE_SUCCESSFUL,
+    UPDATE_FAILED, UPDATE_IN_PROGRESS, UPDATE_SUCCESSFUL,
     UPDATE_TYPE_VERSION_ROLLBACK, VERSION_ROLLBACK_NODE_PHASE,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -835,7 +835,7 @@ async fn a_cluster_the_region_does_not_hold_is_a_not_found_naming_the_cluster() 
         UPDATE_TYPE_VERSION_ROLLBACK,
         UPDATE_IN_PROGRESS,
         Duration::ZERO,
-        Some(UPDATE_COMPLETION_DELAY),
+        Some(2 * OWED_MOVE_SETTLEMENT_WINDOW),
         Vec::new(),
     );
 
@@ -906,7 +906,7 @@ async fn an_update_is_reachable_only_in_the_region_its_cluster_lives_in() {
         UPDATE_TYPE_VERSION_ROLLBACK,
         UPDATE_IN_PROGRESS,
         Duration::ZERO,
-        Some(UPDATE_COMPLETION_DELAY),
+        Some(2 * OWED_MOVE_SETTLEMENT_WINDOW),
         Vec::new(),
     );
 
@@ -961,7 +961,7 @@ async fn an_update_id_the_cluster_does_not_hold_is_a_not_found_naming_the_id() {
         UPDATE_TYPE_VERSION_ROLLBACK,
         UPDATE_IN_PROGRESS,
         Duration::ZERO,
-        Some(UPDATE_COMPLETION_DELAY),
+        Some(2 * OWED_MOVE_SETTLEMENT_WINDOW),
         Vec::new(),
     );
 
@@ -1035,7 +1035,7 @@ async fn a_retry_with_the_same_idempotency_token_is_answered_with_the_cancellati
         UPDATE_TYPE_VERSION_ROLLBACK,
         UPDATE_IN_PROGRESS,
         Duration::ZERO,
-        Some(UPDATE_COMPLETION_DELAY),
+        Some(2 * OWED_MOVE_SETTLEMENT_WINDOW),
         Vec::new(),
     );
 
@@ -1134,7 +1134,7 @@ async fn cancelling_one_update_leaves_every_other_update_alone() {
                 UPDATE_TYPE_VERSION_ROLLBACK,
                 UPDATE_IN_PROGRESS,
                 Duration::ZERO,
-                Some(UPDATE_COMPLETION_DELAY),
+                Some(2 * OWED_MOVE_SETTLEMENT_WINDOW),
                 Vec::new(),
             );
         }

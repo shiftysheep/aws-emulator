@@ -173,6 +173,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::require_state(&*self.engine)?;
 
+        // The constraint `OutputVariablesMap`'s KEY shape declares, applied before
+        // anything else this call does: the framework's constraint walk reaches a map's
+        // values but not its keys (`crate::state::map_key_constraints`), so the boundary
+        // check the walk owes this member is made here, where the walk would have made it
+        // — the job is not looked up, nothing is materialised, and the result is not
+        // recorded, so a refused report leaves the job exactly as it stood.
+        if let Some(message) = crate::state::map_key_constraints::map_key_pattern_refusal(
+            crate::state::map_key_constraints::OUTPUT_VARIABLES_MEMBER,
+            crate::state::map_key_constraints::OUTPUT_VARIABLES_KEY_PATTERN,
+            input
+                .output_variables
+                .iter()
+                .flat_map(|variables| variables.keys().map(String::as_str)),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // Authorization comes before every lookup and before anything is materialised, as
         // AWS decides it. `PutJobSuccessResult` supports no resource-level permission, so
         // the decision is taken on no resource of its own: an identity policy allowing the

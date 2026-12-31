@@ -18,7 +18,10 @@
 //!
 //! What a connector answers is one of three things, and each is reported as what it is:
 //!
-//! * `MetricDataResults` — the series, reported under the query that called it;
+//! * `MetricDataResults` — the series, reported under the query that called it, each carrying
+//!   the status and the messages ITS OWN result stated ([`super::metric_math::SourceReport`]):
+//!   `StatusCode` and `Messages` are members of `MetricDataResult`, so one result the connector
+//!   marks does not mark the others;
 //! * an `Error` whose `Code` is [`VALIDATION_ERROR_CODE`] — the connector REFUSING the request,
 //!   which refuses the whole call in the connector's own words;
 //! * any other `Error` — a failure of this one result, whose `Code` is TRANSLATED into the
@@ -26,8 +29,10 @@
 //!   with no values, the connector's own pair relayed and this service's own note about the
 //!   status it translated that error into ([`translation_note`]);
 //! * anything else, including a handler that raised — a failure of this one result, reported as
-//!   the modelled `InternalError` status with no values and the fixed account of a function that
-//!   returned no data ([`LAMBDA_ERROR_MESSAGE`]).
+//!   the modelled `InternalError` status with no values and the account the invocation's own error
+//!   document gives ([`failure_message`]): an answer past the response size one invocation carries
+//!   says so ([`RESPONSE_TOO_LARGE_MESSAGE`]), and every other failure the fixed account of a
+//!   function that returned no data ([`LAMBDA_ERROR_MESSAGE`]).
 //!
 //! The invocation is bounded by the INTEGRATION's own time limit ([`INTEGRATION_DEADLINE`]),
 //! which is shorter than the timeout the connector's own function carries: a connector that has
@@ -41,14 +46,16 @@
 //! [`DATA_SOURCE_PRINCIPAL`] the invocation is NOT invoked, and the result reports the modelled
 //! `Forbidden` status with the access-denied account that refusal is read by
 //! ([`ACCESS_DENIED_MESSAGE`]) — and, because no source ever ran for that query, with no name for
-//! data none of them served ([`DataSourceAnswer::uninvoked`]). AWS Lambda is reached the way every other service is reached from
+//! data none of them served ([`DataSourceAnswer::uninvoked`]). A connector the account holds no
+//! function under is the same answer ([`uninvocable`]): the call reached no function either way,
+//! and what a client repairs is the function the expression names. AWS Lambda is reached the way every other service is reached from
 //! here —
 //! over the AWS SDK driven on the in-process callback — through the one client construction
 //! this service's Lambda hops share ([`super::alarm_actions::lambda_actions`]).
 
 use ::serde_json::{json, Value};
 
-use super::metric_math::{DataSourceArgument, DataSourceCall, MathSeries};
+use super::metric_math::{DataSourceArgument, DataSourceCall, MathSeries, SourceReport};
 
 /// The principal CloudWatch invokes a metric data source as, which is what a grant on the
 /// connector has to name ("add a resource-based policy to the Lambda function that allows the
@@ -117,6 +124,22 @@ const INTEGRATION_TIMED_OUT_MESSAGE: &str = "The integration with Lambda timed o
 /// returned no data — and the handler's own account of WHY is in its log rather than here.
 const LAMBDA_ERROR_MESSAGE: &str = "The Lambda function returned an error";
 
+/// What a result SAYS when the connector's answer was LARGER than one invocation may answer with.
+///
+/// A fixed sentence of its own, because it is a different repair: a caller whose connector
+/// answered past the response size an invocation carries ("The maximum payload size is 6 MB for
+/// synchronous invocations", `Invoke`) returns less data, where a caller whose connector failed
+/// for any other reason debugs the function — and the two cannot be told apart from the generic
+/// account of a function that returned no data ([`LAMBDA_ERROR_MESSAGE`]). It names neither the
+/// function nor the size: the function is already in the expression the caller sent, and the
+/// limit is the invocation's own.
+const RESPONSE_TOO_LARGE_MESSAGE: &str = "The Lambda function returned a response that is too large";
+
+/// The CLASS AWS Lambda reports an invocation whose answer was past that size under, which is how
+/// this service tells such a failure from any other the function error reports: the error document
+/// of a run the platform stopped names the bound it stopped at.
+const RESPONSE_TOO_LARGE_CLASS: &str = "Function.ResponseSizeTooLarge";
+
 /// What the answer says when the connector returned points that are not datapoints of the
 /// series this query asked for.
 ///
@@ -125,7 +148,7 @@ const LAMBDA_ERROR_MESSAGE: &str = "The Lambda function returned an error";
 /// is about: its text is FIXED — WHICH points were dropped is read off the series itself — so
 /// it carries no variable part to fill from the request or from this store.
 const DROPPED_POINTS_MESSAGE: &str = "One or more data points were dropped from the time series \
-     returned by the Lambda function as not aligned with request range and period";
+     returned by the Lambda function as outside valid request range";
 
 /// What a result SAYS when the connector could not be invoked at all for want of a grant:
 /// "A message returned by the GetMetricData API, including a code and a description"
@@ -170,15 +193,19 @@ pub enum DataSourceOutcome {
 /// What a connector answered with.
 #[derive(Debug, Clone, Default)]
 pub struct DataSourceAnswer {
-    /// The series it returned, in the order it returned them.
+    /// The series it returned, in the order it returned them, each carrying what the source
+    /// said about ITS OWN result ([`super::metric_math::SourceReport`]).
     pub series: Vec<MathSeries>,
-    /// The modelled `StatusCode` the results of this call carry, when the connector reported
-    /// one other than `Complete` or could not be invoked at all.
+    /// The modelled `StatusCode` the ANSWER as a whole is reported under, when the connector
+    /// could not be invoked at all, failed, or marked one of its results with a status other
+    /// than `Complete`: what a result carries where the series it reports is not one of the
+    /// connector's own — a value an expression computed FROM them, or no series at all.
     pub status: Option<String>,
-    /// What the connector SAID about its answer, each a `(Code, Value)` pair as `MessageData`
-    /// carries one: the error it reported instead of data, and whatever messages it reported
-    /// beside its own results — "a list of messages with additional information about the data
-    /// returned" (`MetricDataResult$Messages`), which is the member such an account belongs on.
+    /// What the connector SAID about its answer as a whole, each a `(Code, Value)` pair as
+    /// `MessageData` carries one: the error it reported instead of data, and whatever messages
+    /// it reported beside its results — reported, like the status above, on a result whose
+    /// series is not one of the connector's own, since the account of a series the connector DID
+    /// return travels on that series.
     pub messages: Vec<(String, String)>,
     /// Whether the connector was NOT invoked at all: this service refused the call itself, so no
     /// data source ever ran over the query's window.
@@ -202,19 +229,7 @@ pub async fn answer(
 ) -> DataSourceOutcome {
     let client = super::alarm_actions::lambda_actions::lambda_client(callback, region);
     if !invocation_allowed(&client, &call.function).await {
-        // The refusal is reported on the RESULT — the request itself is answered — so it has to
-        // say what it is: the modelled `Forbidden` status, and the access-denied account beside
-        // it under the same code ([`ACCESS_DENIED_MESSAGE`]).
-        return DataSourceOutcome::Answered(DataSourceAnswer {
-            series: Vec::new(),
-            status: Some(FORBIDDEN_STATUS.to_string()),
-            messages: vec![(
-                FORBIDDEN_STATUS.to_string(),
-                ACCESS_DENIED_MESSAGE.to_string(),
-            )],
-            // Nothing was asked of the connector, so nothing named what it would have served.
-            uninvoked: true,
-        });
+        return uninvocable();
     }
     let event = event(call, window, period).to_string();
     // The invocation is bounded by the INTEGRATION's own deadline
@@ -247,14 +262,39 @@ pub async fn answer(
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "this data source's connector did not answer, so its result reports the failure"
             );
+            // WHICH failure it is, is what the answer has to say:
+            //
+            // * a call AWS Lambda refused as MALFORMED — the expression named a value that is no
+            //   function name of that service, so no function of any account could be invoked
+            //   for it — is a refusal of the whole request, in the words that service refused it
+            //   with, exactly as a connector's own `Validation` error is: what has to change is
+            //   the caller's expression, and the service that would have run the function is the
+            //   one that says what is wrong with the name it was given
+            //   ([`malformed_call_refusal`]);
+            // * a connector CloudWatch could not invoke AT ALL — one the account holds no
+            //   function under, and one the invocation is not admitted for — never ran over the
+            //   query's window, so the result reports the refusal such a read is answered by
+            //   ([`uninvocable`]);
+            // * a connector that WAS invoked and did not answer is this result's own failure.
+            if let Some(refusal) = malformed_call_refusal(&error) {
+                return DataSourceOutcome::Refused(refusal);
+            }
+            if !reached_the_function(&error) {
+                return uninvocable();
+            }
             return failed();
         }
     };
     // "FunctionError — If present, indicates that an error occurred in the function"
     // (`Invoke`) — a handler that raised produced no data, which is this result's own failure
-    // rather than a refusal of the request.
+    // rather than a refusal of the request. WHAT that failure was is read off the error document
+    // the invocation answered with ([`failure_message`]): a connector whose answer was past the
+    // response size an invocation carries is reported as that, because what a caller repairs for
+    // it is the SIZE of what its function returns.
     if answered.function_error().is_some() {
-        return failed();
+        return failed_with(failure_message(
+            answered.payload().map(|payload| payload.as_ref()),
+        ));
     }
     let Some(document) = answered
         .payload()
@@ -284,15 +324,17 @@ pub async fn answer(
 /// `MetricDataResult$Timestamps`), so a point it returned is a datapoint of the answer only
 /// where it falls ON one of those slots: a point outside the range, one between two slots and a
 /// second point for a slot already answered are none of the series this query asked for and are
-/// DROPPED. An answer that lost any of them says so ([`DROPPED_POINTS_MESSAGE`]), so a client
-/// reading back fewer points than its connector returned learns why rather than reading a
+/// DROPPED. The SERIES that lost any of them says so ([`DROPPED_POINTS_MESSAGE`]) — "a list of
+/// messages with additional information about the data returned" is a member of the RESULT, so
+/// the note is reported on the series the points were dropped from and on no other — and a
+/// client reading back fewer points than its connector returned learns why rather than reading a
 /// shorter series with nothing said about it.
 fn align(answer: &mut DataSourceAnswer, window: (f64, f64), period: f64) {
     let Some(grid) = grid(window, period) else {
         return;
     };
-    let mut dropped = false;
     for series in &mut answer.series {
+        let mut dropped = false;
         let mut kept: Vec<(f64, f64)> = Vec::with_capacity(series.points.len());
         let mut answered: ::std::collections::BTreeSet<i64> = ::std::collections::BTreeSet::new();
         for (at, value) in ::std::mem::take(&mut series.points) {
@@ -312,17 +354,18 @@ fn align(answer: &mut DataSourceAnswer, window: (f64, f64), period: f64) {
             kept.push((at, value));
         }
         series.points = kept;
-    }
-    if dropped {
-        // Reported whatever else the answer said, so the bound on one answer's account is kept
-        // by leaving room for the note rather than by dropping it.
-        answer
-            .messages
-            .truncate(MAX_SOURCE_MESSAGES.saturating_sub(1));
-        answer.messages.push((
-            TRANSLATION_NOTE_CODE.to_string(),
-            DROPPED_POINTS_MESSAGE.to_string(),
-        ));
+        if dropped {
+            // Reported whatever else that result said, so the bound on one result's account is
+            // kept by leaving room for the note rather than by dropping it.
+            let report = series.source.get_or_insert_with(SourceReport::default);
+            report
+                .messages
+                .truncate(MAX_SOURCE_MESSAGES.saturating_sub(1));
+            report.messages.push((
+                TRANSLATION_NOTE_CODE.to_string(),
+                DROPPED_POINTS_MESSAGE.to_string(),
+            ));
+        }
     }
 }
 
@@ -398,25 +441,52 @@ fn read(document: &Value) -> DataSourceOutcome {
     let mut messages = Vec::new();
     for result in results {
         // A result the connector itself marks with a status other than `Complete` carries that
-        // status through to the caller: it is the data source's account of its own answer.
-        if let Some(reported) = result.get("StatusCode").and_then(Value::as_str) {
-            if !reported.eq_ignore_ascii_case(COMPLETE_STATUS) {
-                status = Some(reported.to_string());
-            }
+        // status through to the caller ON ITS OWN RESULT: `StatusCode` and `Messages` are
+        // members of `MetricDataResult`, so what the source said about ONE of its results is
+        // the account of the series that result carried and of no other ([`SourceReport`]).
+        let reported = result
+            .get("StatusCode")
+            .and_then(Value::as_str)
+            .filter(|reported| !reported.eq_ignore_ascii_case(COMPLETE_STATUS))
+            // A status a result carries is reported as the modelled `StatusCode` it names, the
+            // way a connector's error code is ([`translated_status`]): the member is an
+            // enumerated type, so a word naming none of its values is the connector's own fault
+            // code rather than a status.
+            .map(|reported| translated_status(reported).to_string());
+        // What the ANSWER as a whole is reported as: the first status one of its results
+        // carried, which is what a series COMPUTED from those results — one an expression
+        // folded them into, which is no result of the connector's own — is reported under.
+        if status.is_none() {
+            status.clone_from(&reported);
         }
-        // And whatever it SAID beside that result travels with it, since that member means the
-        // same thing on the answer as it does on the connector's own result.
+        // What that result SAYS: this service's own note naming the status the result was
+        // reported under — the entry attributing the status to the connector rather than to
+        // CloudWatch — and then whatever the connector itself said beside that result, since
+        // `Messages` means the same thing on the answer as it does on the connector's own
+        // result.
+        let mut said: Vec<(String, String)> = Vec::new();
+        if let Some(reported) = &reported {
+            said.push(translation_note(reported));
+        }
+        said.extend(result_messages(result));
+        said.truncate(MAX_SOURCE_MESSAGES);
         if messages.len() < MAX_SOURCE_MESSAGES {
-            messages.extend(result_messages(result));
+            messages.extend(said.iter().cloned());
             messages.truncate(MAX_SOURCE_MESSAGES);
         }
-        series.push(MathSeries::new(
-            result
-                .get("Label")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            points(result),
-        ));
+        series.push(
+            MathSeries::new(
+                result
+                    .get("Label")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                points(result),
+            )
+            .of_source(SourceReport {
+                status: reported,
+                messages: said,
+            }),
+        );
     }
     // Any other error code is the connector FAILING rather than refusing: what it answered is
     // reported as it stands, under the status that error TRANSLATES to, and what it SAID about
@@ -579,20 +649,146 @@ fn whole_seconds(seconds: f64) -> i64 {
     }
 }
 
+/// The outcome of a connector CloudWatch could NOT INVOKE at all: the modelled `Forbidden`
+/// status, no series, and the access-denied account such a read is answered by
+/// ([`ACCESS_DENIED_MESSAGE`]) — and, because no source ever ran over the query's window, no
+/// name for data none of them served ([`DataSourceAnswer::uninvoked`]).
+///
+/// One outcome for every way an invocation does not happen — a connector whose resource-based
+/// policy does not admit it, and a name the account holds no function under — because what a
+/// client repairs is the same thing: the function the expression names, and the policy on it.
+/// It is NOT the failure of a function that ran ([`failed`]): nothing ran.
+fn uninvocable() -> DataSourceOutcome {
+    DataSourceOutcome::Answered(DataSourceAnswer {
+        series: Vec::new(),
+        status: Some(FORBIDDEN_STATUS.to_string()),
+        messages: vec![(
+            FORBIDDEN_STATUS.to_string(),
+            ACCESS_DENIED_MESSAGE.to_string(),
+        )],
+        // Nothing was asked of the connector, so nothing named what it would have served.
+        uninvoked: true,
+    })
+}
+
+/// The codes AWS Lambda answers a call it did not run the function for: the account holds no
+/// function under the name the call named ("ResourceNotFoundException (HTTP 404) — The resource
+/// specified in the request does not exist", `Invoke`), and a caller the invocation is not
+/// admitted for, which that operation models no shape for and answers as the access-denied code
+/// every AWS API refuses an unauthorized call under.
+const UNINVOCABLE_ERROR_CODES: [&str; 2] = ["ResourceNotFoundException", "AccessDeniedException"];
+
+/// The codes AWS Lambda refuses a call it finds MALFORMED under: a `FunctionName` or a qualifier
+/// in none of the forms that service takes — "Member must satisfy one of the documented name
+/// formats", its own refusal of such a value — which names no function of any account rather than
+/// one this account happens not to hold.
+///
+/// The generic validation codes an AWS API refuses a request it cannot read under, and the one
+/// `Invoke` models for a parameter whose value it does not take
+/// (`InvalidParameterValueException`, "one of the parameters in the request is invalid").
+const MALFORMED_CALL_ERROR_CODES: [&str; 3] = [
+    "ValidationException",
+    "ValidationError",
+    "InvalidParameterValueException",
+];
+
+/// What AWS Lambda refused this invocation as MALFORMED with, or `None` for a failure that is
+/// not such a refusal ([`MALFORMED_CALL_ERROR_CODES`]).
+///
+/// The service's OWN sentence, relayed rather than restated here: it says which value of the
+/// expression it does not take and what a function name has to be, and this service holds no
+/// second copy of another service's grammar to say it from.
+fn malformed_call_refusal<Error, Response>(
+    error: &::aws_smithy_runtime_api::client::result::SdkError<Error, Response>,
+) -> Option<String>
+where
+    Error: ::aws_smithy_types::error::metadata::ProvideErrorMetadata
+        + ::std::error::Error
+        + 'static,
+    Response: ::std::fmt::Debug,
+{
+    let service = error.as_service_error()?;
+    let code = ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(service)
+        .unwrap_or_default();
+    if !MALFORMED_CALL_ERROR_CODES
+        .iter()
+        .any(|named| named.eq_ignore_ascii_case(code))
+    {
+        return None;
+    }
+    ::aws_smithy_types::error::metadata::ProvideErrorMetadata::message(service)
+        .map(ToString::to_string)
+}
+
+/// Whether this failure of the invocation is one the FUNCTION ITSELF answered, as opposed to one
+/// saying the call never reached a function at all ([`UNINVOCABLE_ERROR_CODES`]).
+///
+/// An error AWS Lambda did not answer at all — a call that could not be dispatched — is read as
+/// having reached the function, because nothing says the function is absent or the invocation
+/// refused: that is this result's own failure, reported as such.
+fn reached_the_function<Error, Response>(
+    error: &::aws_smithy_runtime_api::client::result::SdkError<Error, Response>,
+) -> bool
+where
+    Error: ::aws_smithy_types::error::metadata::ProvideErrorMetadata
+        + ::std::error::Error
+        + 'static,
+    Response: ::std::fmt::Debug,
+{
+    let Some(service) = error.as_service_error() else {
+        return true;
+    };
+    let code = ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(service)
+        .unwrap_or_default();
+    !UNINVOCABLE_ERROR_CODES
+        .iter()
+        .any(|named| named.eq_ignore_ascii_case(code))
+}
+
 /// The outcome of a connector that produced no data of its own: the modelled `InternalError`
 /// status, no series at all, and the fixed account of a function that returned no data
 /// ([`LAMBDA_ERROR_MESSAGE`]) — so a client reading the result can tell a failed integration
 /// from a series that genuinely holds no datapoint.
 fn failed() -> DataSourceOutcome {
+    failed_with(LAMBDA_ERROR_MESSAGE)
+}
+
+/// The same outcome, SAYING `message`: the account of a failure the invocation itself explained
+/// ([`failure_message`]) rather than the fixed one above.
+fn failed_with(message: &str) -> DataSourceOutcome {
     DataSourceOutcome::Answered(DataSourceAnswer {
         series: Vec::new(),
         status: Some(INTERNAL_ERROR_STATUS.to_string()),
         messages: vec![(
             TRANSLATION_NOTE_CODE.to_string(),
-            LAMBDA_ERROR_MESSAGE.to_string(),
+            message.to_string(),
         )],
         uninvoked: false,
     })
+}
+
+/// What a result SAYS about an invocation the function itself failed: the account of an answer
+/// past the response size an invocation carries, for a document naming that class
+/// ([`RESPONSE_TOO_LARGE_CLASS`]), and the fixed account of a function that returned no data for
+/// every other failure.
+///
+/// The class is read off the error document the invocation answered with, which is what AWS Lambda
+/// states a failed run's own class in ("If present, indicates that an error occurred in the
+/// function", `Invoke`), so WHICH failure a result reports follows from what the invocation
+/// answered rather than from anything this request carried.
+fn failure_message(payload: Option<&[u8]>) -> &'static str {
+    let class = payload
+        .and_then(|bytes| ::serde_json::from_slice::<Value>(bytes).ok())
+        .as_ref()
+        .and_then(|document| document.get("errorType"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if class == RESPONSE_TOO_LARGE_CLASS {
+        RESPONSE_TOO_LARGE_MESSAGE
+    } else {
+        LAMBDA_ERROR_MESSAGE
+    }
 }
 
 /// The outcome of a connector this service stopped waiting for ([`INTEGRATION_DEADLINE`]): the
@@ -733,7 +929,13 @@ mod tests {
                 Ok((
                     vec![("partial".to_string(), vec![(60.0, 7.0)])],
                     Some("PartialData".to_string()),
-                    vec![("Throttled".to_string(), "the source is busy".to_string())],
+                    vec![
+                        (
+                            "Lambda".to_string(),
+                            "The Lambda function returned StatusCode 'PartialData'".to_string(),
+                        ),
+                        ("Throttled".to_string(), "the source is busy".to_string()),
+                    ],
                 )),
             ),
             (

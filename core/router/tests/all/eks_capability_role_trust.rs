@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! A managed capability's `roleArn` is resolved against IAM, and every service
-//! principal Amazon EKS publishes for a capability role satisfies it.
+//! principal Amazon EKS publishes for a capability role satisfies it — for every
+//! action of the assume the capability plane makes.
 //!
 //! The RULE under test: "This role must have a trust policy that allows the EKS
 //! service principal to assume it" (`CreateCapability$roleArn`, and the same member
 //! on `UpdateCapability`) — Amazon EKS runs a capability's infrastructure outside the
 //! cluster, so the plane that assumes the role has its own principal under the
 //! Amazon EKS domain (`capabilities.eks.amazonaws.com`) beside the control plane's
-//! (`eks.amazonaws.com`). A role IAM holds whose trust policy admits EITHER is a role
-//! the capability can use, and the `InvalidParameterException` (400) is reserved for
-//! a role that IAM does not hold or whose trust policy admits neither.
+//! (`eks.amazonaws.com`). That plane assumes the role WITH the session tags it
+//! attaches, so the trust policy has to allow it both `sts:AssumeRole` and
+//! `sts:TagSession`: a role IAM holds whose trust policy admits EITHER principal for
+//! BOTH actions is a role the capability can use, and the
+//! `InvalidParameterException` (400) — carrying the one fixed sentence Amazon EKS
+//! answers this class with, which echoes nothing of the request — covers a role IAM
+//! does not hold and a role whose trust policy admits neither principal for both.
 //!
 //! This needs more than one service on one engine — EKS asks IAM over the in-process
 //! callback, so a single-service router has nothing to ask — which is why the suite
 //! lives here rather than in the EKS crate. The rows differ along which principal the
 //! trust document names and how (one principal, a list of both), which actions it
-//! allows (`sts:AssumeRole` alone, with `sts:TagSession` beside it), whether the
-//! statement allows or denies, which operation resolves the role (`CreateCapability`
-//! and `UpdateCapability`), and a role IAM never held.
+//! allows (both of the assume's, `sts:AssumeRole` alone, another of STS's), whether
+//! the statement allows or denies, which operation resolves the role
+//! (`CreateCapability` and `UpdateCapability`), and a role IAM never held.
 //!
 //! Assembling the whole router costs stack (see `boot_serve.rs`), so it is built —
 //! and the requests driven — on a sized thread. The request harness is the test
@@ -52,8 +57,9 @@ fn trust_policy(effect: &str, action: &str, service: &str) -> String {
     )
 }
 
-/// Assert a refusal of a role the capability cannot use: the class, and that it
-/// names the role at fault and the SERVICE whose principal the role has to trust.
+/// Assert a refusal of a role the capability cannot use: the class, and the one fixed
+/// sentence Amazon EKS answers this class with — read from the service's own
+/// statement of it, so the suite cannot drift from the handler's wording.
 fn assert_role_refusal(case: &str, role: &str, answer: &Answer) {
     assert_eq!(
         (answer.status, answer.error_type.as_deref()),
@@ -62,14 +68,15 @@ fn assert_role_refusal(case: &str, role: &str, answer: &Answer) {
          InvalidParameterException, got {answer:?}"
     );
     let message = answer.message();
-    assert!(
-        message.contains(role),
-        "case {case:?}: the refusal must name the role at fault, got {message:?}"
+    assert_eq!(
+        message,
+        service_com_amazonaws_eks_awswesleyfrontend::state::capability_role_trust_policy_refusal(),
+        "case {case:?}: the refusal must be the fixed trust-policy sentence, got {message:?}"
     );
     assert!(
-        message.contains("eks service principal"),
-        "case {case:?}: the refusal must name the service the role has to trust, got \
-         {message:?}"
+        !message.contains(role),
+        "case {case:?}: the sentence states the rule and echoes nothing of the request, \
+         got {message:?}"
     );
 }
 
@@ -126,6 +133,10 @@ fn a_capability_role_may_trust_any_principal_eks_publishes_for_one() {
                 ),
                 (
                     "capability-control-plane-role",
+                    trust_policy("Allow", assume_and_tag, EKS_PRINCIPAL),
+                ),
+                (
+                    "capability-control-plane-assume-only",
                     trust_policy("Allow", "\"sts:AssumeRole\"", EKS_PRINCIPAL),
                 ),
                 (
@@ -206,12 +217,13 @@ fn a_capability_role_may_trust_any_principal_eks_publishes_for_one() {
                     true,
                 ),
                 (
-                    "the capabilities principal with sts:AssumeRole alone",
+                    "the capabilities principal with sts:AssumeRole alone, which is not \
+                     every action of the assume",
                     hosts[0],
                     "capability-plane-assume",
                     "ARGOCD",
                     role_arn("capability-plane-assume-only"),
-                    true,
+                    false,
                 ),
                 (
                     "a trust policy naming both principals as a list",
@@ -228,6 +240,14 @@ fn a_capability_role_may_trust_any_principal_eks_publishes_for_one() {
                     "ACK",
                     role_arn("capability-control-plane-role"),
                     true,
+                ),
+                (
+                    "the control plane's own principal with sts:AssumeRole alone",
+                    hosts[0],
+                    "capability-control-plane-assume",
+                    "ACK",
+                    role_arn("capability-control-plane-assume-only"),
+                    false,
                 ),
                 (
                     "a role that trusts another service only",

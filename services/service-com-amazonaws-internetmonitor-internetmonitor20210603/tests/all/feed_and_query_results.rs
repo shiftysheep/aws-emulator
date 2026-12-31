@@ -7,8 +7,9 @@
 //! * An internet event is an observation the SERVICE makes of the public internet, shown
 //!   on one global outages map to every account, so the feed is populated for an account
 //!   that has created nothing: `ListInternetEvents` reports it — filtered, bounded and
-//!   paged — and `GetInternetEvent` reads one event of it by id, refusing an id the feed
-//!   holds no event for.
+//!   paged — and `GetInternetEvent` reads one event of it by id, reporting a well-formed id
+//!   the feed holds no event for as the not-found condition it is and refusing an id no
+//!   internet event could carry on its address.
 //! * A request whose time window starts after it ends selects no instant, so every
 //!   operation that carries such a window refuses it with one status, one code and one
 //!   fixed wording.
@@ -37,10 +38,11 @@ use service_com_amazonaws_internetmonitor_internetmonitor20210603::ops::types::{
     INTERNET_EVENT_TYPE_VALUES, OPERATOR_VALUES, QUERY_TYPE_VALUES,
 };
 use service_com_amazonaws_internetmonitor_internetmonitor20210603::state::{
-    epoch_seconds, internet_event_resource_path, invalid_resource_id_message, seed_event_id,
-    service_state, HealthEventRecord, QueryRecord, INTERNET_EVENT_FEED_WINDOW,
-    INVALID_QUERY_ID_MESSAGE, INVALID_TIME_WINDOW_MESSAGE, QUERY_STATUS_QUEUED,
-    QUERY_STATUS_SUCCEEDED, SEEDED_INTERNET_EVENTS,
+    epoch_seconds, internet_event_not_found_message, internet_event_resource_path,
+    seed_event_id, service_state, HealthEventRecord, QueryRecord, INTERNET_EVENT_FEED_WINDOW,
+    INVALID_INTERNET_EVENT_ID_MESSAGE, INVALID_QUERY_ID_MESSAGE, INVALID_REQUEST_BODY_MESSAGE,
+    INVALID_TIME_WINDOW_MESSAGE, QUERY_STATUS_QUEUED, QUERY_STATUS_SUCCEEDED,
+    SEEDED_INTERNET_EVENTS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -572,8 +574,10 @@ async fn every_event_of_the_feed_is_readable_by_id() {
         );
     }
 
-    // An id the feed holds no event for is refused, named by its own resource path — one
-    // past the feed's last event included.
+    // An id the feed holds no event for is reported as the lookup miss it is — one past
+    // the feed's last event included. The id's FORM is irrelevant: every row below
+    // satisfies `InternetEventId` (len 1..255, pattern ^[a-zA-Z0-9-]+$), so the request is
+    // well-formed and only the lookup fails.
     for unknown in [
         "no-such-event".to_string(),
         seed_event_id(SEEDED_INTERNET_EVENTS),
@@ -587,18 +591,140 @@ async fn every_event_of_the_feed_is_readable_by_id() {
         )
         .await;
         assert_eq!(
-            status, 400,
-            "case {unknown:?}: expected 400, got {status} with {refused}"
+            status, 404,
+            "case {unknown:?}: expected 404, got {status} with {refused}"
         );
         assert_eq!(
             error_code(&refused),
-            "ValidationException",
-            "case {unknown:?}: expected ValidationException, got {refused}"
+            "ResourceNotFoundException",
+            "case {unknown:?}: expected ResourceNotFoundException, got {refused}"
         );
         assert_eq!(
             error_message(&refused),
-            invalid_resource_id_message(&internet_event_resource_path(&unknown)),
+            internet_event_not_found_message(&unknown),
             "case {unknown:?}: unexpected message in {refused}"
+        );
+    }
+}
+
+/// RULE: a `GetInternetEvent` whose `EventId` satisfies the constraints that member
+/// publishes but names no event of the feed is a lookup MISS — HTTP 404,
+/// `ResourceNotFoundException`, and the one message that names the member the event was
+/// addressed by plus the id the request carried. An id outside those constraints never
+/// reaches the lookup and stays the input-validation refusal this service words for that
+/// whole class.
+///
+/// The rows span what the rule generalises over: the id's shape (uuid, word, digits, a
+/// single character, the published maximum length), its case, and whether the feed once
+/// could have held it (one past its last seeded event). The constraints come from
+/// `smithy_query(query="operation",operation="GetInternetEvent")` — `InternetEventId`,
+/// length 1..255, pattern `^[a-zA-Z0-9-]+$`.
+#[tokio::test]
+async fn a_well_formed_event_id_the_feed_does_not_hold_is_reported_as_not_found() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = emulator_on(Arc::clone(&engine));
+
+    // Every row is inside the member's published constraints, so the lookup is what fails.
+    let well_formed: Vec<(&str, String)> = vec![
+        (
+            "a uuid",
+            "624c0d3a-9e08-4f16-870c-299a7925f7de".to_string(),
+        ),
+        ("a word", "no-such-event".to_string()),
+        ("digits only", "20210603".to_string()),
+        ("one character", "x".to_string()),
+        ("mixed case", "AWS-InternetEvent-Absent".to_string()),
+        (
+            "at the published maximum length",
+            "e".repeat(255),
+        ),
+        (
+            "one past the feed's last seeded event",
+            seed_event_id(SEEDED_INTERNET_EVENTS),
+        ),
+        (
+            "far past the feed's last seeded event",
+            seed_event_id(SEEDED_INTERNET_EVENTS * 10),
+        ),
+    ];
+
+    for (case, event_id) in well_formed {
+        let path = format!("{EVENTS_PATH}/{}", label(&event_id));
+        let (status, refused) = call(&router, "GET", &path, None).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected 404, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            internet_event_not_found_message(&event_id),
+            "case {case:?}: unexpected message in {refused}"
+        );
+        // The internal resource-key form is not part of the API, so no message states it.
+        assert!(
+            !error_message(&refused).contains(&internet_event_resource_path(&event_id)),
+            "case {case:?}: the resource-key form must not be stated, got {refused}"
+        );
+
+        // A refused read leaves the feed exactly as it was.
+        let (again, twice) = call(&router, "GET", &path, None).await;
+        assert_eq!(
+            (again, &twice),
+            (status, &refused),
+            "case {case:?}: a refused read must not change what a later caller sees"
+        );
+    }
+
+    // The boundary: an id OUTSIDE the member's published constraints is not a lookup miss
+    // at all. A character the pattern does not admit addresses no event, which this
+    // service refuses with the operation's own `ValidationException` and the sentence it
+    // words that identifier with; a length bound rejects no character, so it stays the
+    // generic input-validation class.
+    for (case, event_id, code, message) in [
+        (
+            "a character the pattern excludes",
+            "no_such_event".to_string(),
+            "ValidationException",
+            INVALID_INTERNET_EVENT_ID_MESSAGE,
+        ),
+        (
+            "a dot, which a monitor name admits and an event id does not",
+            "no.such.event".to_string(),
+            "ValidationException",
+            INVALID_INTERNET_EVENT_ID_MESSAGE,
+        ),
+        (
+            "one past the published maximum length",
+            "e".repeat(256),
+            "BadRequestException",
+            INVALID_REQUEST_BODY_MESSAGE,
+        ),
+    ] {
+        let (status, refused) = call(
+            &router,
+            "GET",
+            &format!("{EVENTS_PATH}/{}", label(&event_id)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            code,
+            "case {case:?}: expected {code}, got {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            message,
+            "case {case:?}: unexpected message in {refused}"
         );
     }
 }

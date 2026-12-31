@@ -8,7 +8,7 @@
 //! through to the stored configuration and answers that stored record, so a later describe
 //! reports the supplied values and not the ones the configuration was created with. Every
 //! member but the ARN is optional, so a member the request omits names no new value and
-//! leaves the stored one exactly as it was; the configuration's name and region (which the
+//! leaves the stored one exactly as it was; the configuration's name (which the
 //! ARN fixes) and its tags (which only the tagging operations write) are not an update's to
 //! move; and an ARN the store holds no Chime webhook configuration under is refused with
 //! the modelled 404 `ResourceNotFoundException` and persists nothing.
@@ -19,7 +19,7 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::wire::{Emulator, OTHER_REGION, REGION};
+use crate::wire::{Emulator, OTHER_REGION};
 
 /// The canonical emulator account id (`emulator_server::EMULATOR_ACCOUNT_ID`), spelled out
 /// here so the test pins the ARN a client actually sees.
@@ -46,8 +46,14 @@ fn baseline_tags() -> Value {
     json!([{"TagKey": "team", "TagValue": "ops"}])
 }
 
-/// A chat configuration's ARN carries the region it was created in
+/// A chat configuration is account-scoped, so its ARN carries an EMPTY region segment
 /// (`state::chime_webhook_configuration_arn`).
+fn expected_arn(configuration_name: &str) -> String {
+    format!("arn:aws:chatbot::{ACCOUNT}:chat-configuration/chime-webhook/{configuration_name}")
+}
+
+/// A region-QUALIFIED chat-configuration ARN: a well-formed `ChatConfigurationArn` this
+/// service never mints, because a chat configuration is account-scoped.
 fn arn_in_region(region: &str, configuration_name: &str) -> String {
     format!(
         "arn:aws:chatbot:{region}:{ACCOUNT}:chat-configuration/chime-webhook/{configuration_name}"
@@ -306,8 +312,8 @@ async fn successive_updates_each_build_on_the_configuration_the_previous_one_lef
 #[tokio::test]
 async fn an_update_is_addressed_by_arn_alone_whatever_region_it_is_signed_for() {
     let emulator = Emulator::new();
-    // A chat configuration is REGIONAL: its ARN carries the region it was created in and
-    // fully qualifies it, so a request signed for another region updates it just the same.
+    // A chat configuration is ACCOUNT-scoped: its ARN carries no region and fully
+    // qualifies it, so a request signed for another region updates it just the same.
     let created = create_baseline(&emulator, "signed-elsewhere").await;
     let arn = created["ChatConfigurationArn"]
         .as_str()
@@ -315,8 +321,8 @@ async fn an_update_is_addressed_by_arn_alone_whatever_region_it_is_signed_for() 
         .to_string();
     assert_eq!(
         arn,
-        arn_in_region(REGION, "signed-elsewhere"),
-        "the created ARN must carry the region the create was signed for, got {arn}"
+        expected_arn("signed-elsewhere"),
+        "the created ARN must carry an empty region segment, got {arn}"
     );
 
     let answer = emulator
@@ -365,15 +371,15 @@ async fn updating_an_arn_the_store_holds_no_chime_configuration_under_is_not_fou
     let unknown = [
         (
             "a name nothing was created under",
-            arn_in_region(REGION, "absent"),
+            expected_arn("absent"),
         ),
         (
-            "the created name in another region",
+            "the created name spelled with a region segment",
             arn_in_region(OTHER_REGION, "present"),
         ),
         (
             "a Slack channel configuration's ARN",
-            format!("arn:aws:chatbot:{REGION}:{ACCOUNT}:chat-configuration/slack-channel/present"),
+            format!("arn:aws:chatbot::{ACCOUNT}:chat-configuration/slack-channel/present"),
         ),
     ];
 

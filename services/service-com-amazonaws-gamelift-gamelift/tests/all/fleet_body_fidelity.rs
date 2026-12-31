@@ -286,7 +286,9 @@ async fn a_fleet_reports_the_launch_settings_either_spelling_configured() {
     let gamelift = GameLift::new();
     for (index, case) in cases.iter().enumerate() {
         let label = case.label;
-        let mut request = anywhere_fleet(&format!("launch-fleet-{index}"), &[CUSTOM_LOCATION]);
+        // A runtime configuration states the processes a MANAGED fleet's instances run, so
+        // every row here creates a managed fleet.
+        let mut request = ec2_fleet(&format!("launch-fleet-{index}"));
         for (member, value) in case
             .configuration
             .as_object()

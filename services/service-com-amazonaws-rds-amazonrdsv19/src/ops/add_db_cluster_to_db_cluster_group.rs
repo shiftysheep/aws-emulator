@@ -259,6 +259,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let group_engine = group.engine.clone();
         let group_backup_window = group.preferred_backup_window.clone();
         let group_backup_retention_period = group.backup_retention_period;
+        // The engine version the group's members already stand on, which a candidate has to
+        // reach ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::db_cluster_group_engine_version_floor`]).
+        let group_engine_version_floor = store.db_cluster_group_engine_version_floor(group);
 
         // "`DBClusterIdentifier` doesn't refer to an existing DB cluster" is the modelled 404,
         // worded as this front door words that fault where the call acts on the cluster itself.
@@ -292,6 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let cluster_arn = cluster.arn();
         let cluster_engine = cluster.engine.clone();
+        let cluster_engine_version = cluster.engine_version.clone();
         let cluster_maintenance_window = cluster.preferred_maintenance_window.clone();
         let cluster_backup_retention_period = cluster.backup_retention_period;
 
@@ -350,6 +354,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::CLUSTER_BACKUP_RETENTION_BELOW_CLUSTER_GROUP_MESSAGE,
                 ),
             );
+        }
+        // And the group's ENGINE-VERSION floor: its members are upgraded in waves to one engine
+        // version ("when the DB cluster group is upgraded, Amazon RDS upgrades its member DB
+        // clusters in waves"), so a candidate running a release below the lowest its members
+        // stand on — the version the group reports as its `MinEngineVersion` — is a member no
+        // wave of the group could carry. The refusal is the Query API's `InvalidParameterValue`:
+        // the cluster's own release is the value that cannot be taken, and the sentence names
+        // the release it has to reach ([`crate::state::cluster_below_cluster_group_minimum_version_message`]).
+        // Both versions are read from the STORED records, and a release this service publishes
+        // no order for is held to no floor rather than refused against one it cannot be compared
+        // with.
+        if let (Some(candidate), Some(floor)) =
+            (cluster_engine_version.as_deref(), group_engine_version_floor.as_deref())
+        {
+            let rank = |version: &str| {
+                crate::ops::describe_db_engine_versions::published_version_rank(
+                    &cluster_engine,
+                    version,
+                )
+            };
+            if let (Some(candidate_rank), Some(floor_rank)) = (rank(candidate), rank(floor)) {
+                if candidate_rank < floor_rank {
+                    return Err(
+                        AddDBClusterToDBClusterGroupError::invalid_parameter_value(
+                            crate::state::cluster_below_cluster_group_minimum_version_message(
+                                &cluster_engine,
+                                candidate,
+                                floor,
+                            ),
+                        ),
+                    );
+                }
+            }
         }
 
         // Every refusal is behind us, so the membership is ACCEPTED from here and written under

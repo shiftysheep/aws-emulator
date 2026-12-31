@@ -180,22 +180,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The modelled `NextToken` is wider than the resource names this service mints
-        // as page tokens, so a token it never issued is refused rather than served as
-        // an arbitrary suffix of the collection.
-        if input
-            .next_token
-            .as_deref()
-            .is_some_and(|token| !crate::state::is_issued_page_token(token))
-        {
-            return Err(ListIdMappingWorkflowsErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some("Invalid nextToken".to_string()),
-                },
-            )
-            .into());
-        }
-
+        // A `nextToken` the boundary validator accepted is OPAQUE continuation state: the
+        // page resumes at the first key at or after it ([`crate::state::page`]), whether
+        // or not this service is the one that minted it, so a client that carries a token
+        // across a restart or another process is served rather than refused.
         // A pure read over the store, in the map's own (name) order.
         let store = state.lock();
         let (workflow_summaries, next_token) = crate::state::page(

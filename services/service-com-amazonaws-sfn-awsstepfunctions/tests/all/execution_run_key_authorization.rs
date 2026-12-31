@@ -157,7 +157,7 @@ fn pending_deletion_sentence(key: &str, _role: &str) -> String {
 fn explicit_deny_sentence(key: &str, role_name: &str) -> String {
     format!(
         "User: arn:aws:sts::{ACCOUNT}:assumed-role/{role_name}/<session> is not authorized to \
-         perform: kms:Decrypt on resource: {key} with an explicit deny in a resource-based policy"
+         perform: kms:Decrypt on resource: {key} with an explicit deny in a resource-based policy."
     )
 }
 

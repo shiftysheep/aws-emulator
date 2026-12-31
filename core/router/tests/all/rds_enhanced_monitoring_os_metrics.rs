@@ -251,7 +251,7 @@ fn a_monitored_db_instance_publishes_os_metric_documents_until_its_interval_is_c
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 const CASE: &str = "a monitored postgres instance";
                 let monitored = monitored_instance(&router, CASE, "emu-em-watched").await;
                 // The WITNESS: a second monitored instance, which keeps publishing while the

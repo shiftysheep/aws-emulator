@@ -221,9 +221,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             acting_identity_arn, caller_region, is_aws_account_id, is_aws_region,
             is_environment_configuration_id, is_environment_name_characters, now_ms,
             too_many_environments_message, Environment, ResourceKind, AWS_ACCOUNT_ID_PATTERN,
-            AWS_REGION_PATTERN, DESCRIPTION_MOST_LEN, DOMAIN_STATUS_AVAILABLE,
-            ENVIRONMENT_BLUEPRINT_V1_ONLY_MESSAGE, ENVIRONMENT_CONFIGURATION_ID_PATTERN,
-            ENVIRONMENT_NAME_LEAST_LEN, ENVIRONMENT_NAME_MOST_LEN, ENVIRONMENT_NAME_PATTERN,
+            AWS_REGION_PATTERN, DEPLOYMENT_TYPE_CREATE, DESCRIPTION_MOST_LEN,
+            DOMAIN_STATUS_AVAILABLE, ENVIRONMENT_BLUEPRINT_V1_ONLY_MESSAGE,
+            ENVIRONMENT_CONFIGURATION_ID_PATTERN, ENVIRONMENT_NAME_LEAST_LEN,
+            ENVIRONMENT_NAME_MOST_LEN, ENVIRONMENT_NAME_PATTERN,
             ENVIRONMENT_PROFILE_OR_BLUEPRINT_REQUIRED_MESSAGE, ENVIRONMENT_SETTLE_MS,
             ENVIRONMENT_STATUS_CREATING, MAX_ENVIRONMENTS_PER_DOMAIN,
         };
@@ -498,7 +499,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deployment_order: input.deployment_order,
             environment_configuration_id: input.environment_configuration_id.clone(),
             environment_configuration_name: input.environment_configuration_name.clone(),
+            // An environment is created WITHOUT an environment role: this create takes none
+            // (smithy_query operation="CreateEnvironment"), and `AssociateEnvironmentRole` is
+            // what supplies one afterwards.
+            environment_role_arn: None,
             deployment_id,
+            // The deployment this create starts is the CREATE one; a change to the settled
+            // environment starts an UPDATE one of its own.
+            deployment_type: DEPLOYMENT_TYPE_CREATE.to_string(),
             // Provisioning is asynchronous: the call answers the status the real service
             // accepts an environment in, and the clock owes it the settled one.
             status: ENVIRONMENT_STATUS_CREATING.to_string(),

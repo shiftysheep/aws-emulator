@@ -1053,6 +1053,10 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
     /// copy per operation. Keeping this body short is what keeps the size of a binary linking
     /// every service of this workspace a count of its services rather than of their
     /// operations: this one is compiled once per operation served audited.
+    ///
+    /// It is a frame of its OWN rather than part of the handler above: folding the two into
+    /// one body was measured to grow a linked binary, because what the handler's own future
+    /// then has to carry across its await grows with it.
     fn served_call(
         &self,
         request_parameters: &serde_json::Value,
@@ -1107,7 +1111,9 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
 ///
 /// What the record MAKES of them — the code and sentence it reports, and whether the failure
 /// is an event at all — is decided where it is used, so none of that deciding is compiled per
-/// operation.
+/// operation. The fault is read field by field rather than handed over as ONE trait object
+/// because every variant's own reader would then have to be reachable through a vtable, which
+/// was measured to cost a linked binary more than the five reads above save it.
 struct ReadRefusal<'a> {
     shape_name: &'a str,
     http_status: u16,

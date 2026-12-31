@@ -23,7 +23,8 @@
 //! quoted as AWS publishes one for the member's shape
 //! ([`super::refusal_clauses::quoted_pattern`]), an enumerated set is stated in the order IAM publishes
 //! for that enum, and every element also has to be PRESENT, which is the requirement a list
-//! that is not `@sparse` carries for its elements.
+//! that is not `@sparse` carries for its elements — except for the element shapes AWS is
+//! recorded publishing a set of its own for ([`PUBLISHED_ELEMENT_SETS`]).
 
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{Violation, ViolationKind};
@@ -82,28 +83,83 @@ const SHAPES_DECLARING_A_LIST_OF_SCALARS: &[&Schema] = &[
     &crate::ops::types::PolicyParameter::SCHEMA,
 ];
 
-/// The `@pattern` the model declares for a POLICY DOCUMENT (`policyDocumentType`,
-/// `smithy_query(query="shape", shape="policyDocumentType")`), which every list of policy
-/// documents this model declares carries on its elements (`SimulationPolicyListType`'s member
-/// targets it).
-const POLICY_DOCUMENT_PATTERN: &str = r"^[\u0009\u000A\u000D\u0020-\u00FF]+$";
+/// The `@pattern` the model declares for a POLICY DOCUMENT (`policyDocumentType`), which every
+/// list of policy documents this model declares carries on its elements
+/// (`SimulationPolicyListType`'s member targets it). Read from the layer that owns the one
+/// spelling of that text ([`super::refusal_clauses::DECLARED_PRINTABLE_TEXT_CLASS`]), which
+/// several shapes of this model declare.
+const POLICY_DOCUMENT_PATTERN: &str = super::refusal_clauses::DECLARED_PRINTABLE_TEXT_CLASS;
 
-/// The expression AWS publishes for the ELEMENT of a list of policy documents, which states
-/// the printable range in two parts and leaves the C1 control block out of it. It is the
-/// expression a recorded refusal of such a list quotes, where a policy document supplied as a
-/// member of the input ITSELF publishes the class the model declares — two shapes of one
-/// model, published differently — so the reading is local to the element set.
+/// The expression AWS publishes for a POLICY DOCUMENT, which states the printable range in two
+/// parts and leaves the C1 control block out of it
+/// ([`super::refusal_clauses::PUBLISHED_POLICY_DOCUMENT_CLASS`], where the service's per-member
+/// readings of a published expression live). It is quoted both inside the set stated at a list
+/// of documents and in the clause for a document supplied as a member of the input itself, so
+/// it is spelled once for both.
 const PUBLISHED_POLICY_DOCUMENT_ELEMENT_PATTERN: &str =
-    r"[\u0009\u000A\u000D\u0020-\u007E\u00A1-\u00FF]+";
+    super::refusal_clauses::PUBLISHED_POLICY_DOCUMENT_CLASS;
 
-/// Whether `declared` is the constraint set of a POLICY DOCUMENT element.
+/// The `@pattern` the model declares for the VALUE of a delegation permission's policy
+/// parameter (`policyParameterValueType`, `smithy_query(query="shape",
+/// shape="policyParameterValueType")`), carried on the elements of the one list of them this
+/// model declares (`policyParameterValuesListType`).
+const POLICY_PARAMETER_VALUE_PATTERN: &str = r"^[ -~]+$";
+
+/// What AWS publishes about the ELEMENTS of one of this model's lists where it differs from the
+/// shared reading of the element shape's declared set.
+struct PublishedElementSet {
+    /// The expression the ELEMENT shape declares, which is what the entry is keyed by: it
+    /// identifies the element SHAPE, so one entry answers for every list of that shape this
+    /// model declares and at every position one is reached.
+    declared: &'static str,
+    /// The expression AWS quotes inside the set, or `None` to quote the one
+    /// [`super::refusal_clauses::quoted_pattern`] states for every other shape.
+    published: Option<&'static str>,
+    /// Whether the set also carries the requirement that an element be PRESENT.
+    states_the_presence_requirement: bool,
+}
+
+/// The element sets of this model AWS is recorded publishing differently from the shared
+/// reading, each keyed by the expression its element shape declares.
 ///
-/// Decided by the element shape's own `@pattern`, so it answers for every list of policy
-/// documents this model declares — the policies a simulation is given, the boundary policies
-/// beside them, the organization policies nested under one — rather than for one member.
-fn states_a_policy_document(declared: &[ViolationKind]) -> bool {
-    declared.iter().any(|kind| {
-        matches!(kind, ViolationKind::Pattern(pattern) if pattern == POLICY_DOCUMENT_PATTERN)
+/// SOURCE, for adding an entry: AWS's own refusal of a list whose element broke one of that
+/// shape's constraints, read for the two things it can differ in — the expression quoted inside
+/// the set, and whether the set ends with the requirement that an element be present. An
+/// element shape nobody has such a recording for is absent and is stated the shared way: the
+/// expression [`super::refusal_clauses::quoted_pattern`] states for it, and the presence
+/// requirement every list of this model carries, since none of them is declared `@sparse`
+/// (`tests/all/collection_element_constraint_sets.rs` reads those back).
+const PUBLISHED_ELEMENT_SETS: &[PublishedElementSet] = &[
+    // A POLICY DOCUMENT, on every list of them this model declares — the policies a simulation
+    // is given, the boundary policies beside them, the organization policies nested under one.
+    // A recorded refusal of such a list states the printable range in two parts and ends with
+    // the element shape's own constraints, with no presence requirement after them.
+    PublishedElementSet {
+        declared: POLICY_DOCUMENT_PATTERN,
+        published: Some(PUBLISHED_POLICY_DOCUMENT_ELEMENT_PATTERN),
+        states_the_presence_requirement: false,
+    },
+    // The VALUE of a delegation permission's policy parameter: a recorded refusal states the
+    // expression the shared reading already quotes for it and, again, nothing after the element
+    // shape's own constraints.
+    PublishedElementSet {
+        declared: POLICY_PARAMETER_VALUE_PATTERN,
+        published: None,
+        states_the_presence_requirement: false,
+    },
+];
+
+/// What AWS publishes about the element set `declared`, or `None` for an element shape this
+/// service states the shared way.
+///
+/// Decided by the element shape's own `@pattern`, so it answers for every list of that shape
+/// this model declares rather than for one member.
+fn published_element_set(declared: &[ViolationKind]) -> Option<&'static PublishedElementSet> {
+    declared.iter().find_map(|kind| match kind {
+        ViolationKind::Pattern(pattern) => PUBLISHED_ELEMENT_SETS
+            .iter()
+            .find(|published| published.declared == pattern),
+        _ => None,
     })
 }
 
@@ -121,13 +177,16 @@ pub(super) fn stated_clause(violation: &Violation) -> Option<String> {
             SHAPES_DECLARING_A_LIST_OF_SCALARS,
             member,
         )?;
-    let policy_documents = states_a_policy_document(&declared);
-    let mut requirements: Vec<String> = declared.into_iter().map(stated_requirement).collect();
+    let published = published_element_set(&declared);
+    let mut requirements: Vec<String> = declared
+        .into_iter()
+        .map(|kind| stated_requirement(kind, published))
+        .collect();
     // ...and the requirement the list itself carries for each of its elements: none of this
-    // model's lists is declared `@sparse`, so an element may not be null. A recorded refusal
-    // of a list of POLICY DOCUMENTS states its set without that requirement, so the set of
-    // such a list is the element shape's declared constraints and nothing beside them.
-    if !policy_documents {
+    // model's lists is declared `@sparse`, so an element may not be null. An element shape
+    // whose recorded set ENDS with the shape's own constraints states none
+    // ([`PUBLISHED_ELEMENT_SETS`]).
+    if published.is_none_or(|published| published.states_the_presence_requirement) {
         requirements.push(::service_common::validation_message::requirement(
             ViolationKind::MissingRequiredMember,
         ));
@@ -143,19 +202,23 @@ pub(super) fn stated_clause(violation: &Violation) -> Option<String> {
 /// constraint, with the two halves IAM spells differently applied — a `@pattern` quoted
 /// without the pair of anchors the model writes around a whole-value expression, and an
 /// enumerated set in the order IAM publishes for that enum.
-fn stated_requirement(kind: ViolationKind) -> String {
+///
+/// `published` is what AWS publishes about this element set, where it differs from those two
+/// shared readings ([`PUBLISHED_ELEMENT_SETS`]).
+fn stated_requirement(kind: ViolationKind, published: Option<&PublishedElementSet>) -> String {
     let stated = match kind {
         // The CHECK ran the model's pattern as written; only the rendering quotes the
         // expression this service publishes for the shape
         // ([`super::refusal_clauses::quoted_pattern`], which owns that one reading), except
-        // for the element of a list of POLICY DOCUMENTS, whose expression AWS publishes with
-        // the printable range split in two ([`PUBLISHED_POLICY_DOCUMENT_ELEMENT_PATTERN`]).
-        ViolationKind::Pattern(pattern) if pattern == POLICY_DOCUMENT_PATTERN => {
-            ViolationKind::Pattern(PUBLISHED_POLICY_DOCUMENT_ELEMENT_PATTERN.to_string())
-        }
-        ViolationKind::Pattern(pattern) => {
-            ViolationKind::Pattern(super::refusal_clauses::quoted_pattern(&pattern))
-        }
+        // for an element shape AWS publishes an expression of its own for inside the set.
+        ViolationKind::Pattern(pattern) => ViolationKind::Pattern(
+            published
+                .and_then(|published| published.published)
+                .map_or_else(
+                    || super::refusal_clauses::quoted_pattern(&pattern),
+                    str::to_owned,
+                ),
+        ),
         ViolationKind::EnumValue(allowed) => ViolationKind::EnumValue(
             match super::refusal_clauses::published_enum_order(&allowed) {
                 Some(published) => published.iter().map(|value| (*value).to_owned()).collect(),

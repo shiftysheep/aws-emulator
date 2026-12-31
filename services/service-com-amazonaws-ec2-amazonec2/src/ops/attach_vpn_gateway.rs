@@ -8,7 +8,10 @@
 //! is what every later reader reports.
 //!
 //! One gateway attaches one VPC at a time and one VPC holds one gateway, so a second
-//! attachment of either end is refused and nothing is written.
+//! attachment of either end is refused and nothing is written: the gateway's own second
+//! attachment is past its attachment LIMIT
+//! ([`crate::state::vpn_gateway_attachment_limit_exceeded`]), while a VPC that already holds
+//! another gateway is a conflict with that gateway.
 //!
 //! ## Shape of an operation
 //!
@@ -185,11 +188,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "You can attach one virtual private gateway to a VPC at a time" (Amazon VPC User
-        // Guide, "Site-to-Site VPN"): a gateway that already attaches a VPC has nothing to
-        // attach, and so has one whose VPC already holds another gateway — both are EC2's
-        // `Resource.AlreadyAssociated`, and nothing is written. A gateway whose attachment
-        // has been detached attaches nothing any more, so it does not stand in the way.
-        if let Some(attached_vpc) = store
+        // Guide, "Site-to-Site VPN"): a gateway that already attaches a VPC is at its
+        // ATTACHMENT LIMIT — one more VPC than it may hold — which EC2 answers under the
+        // gateway's own limit code
+        // ([`crate::state::vpn_gateway_attachment_limit_exceeded`]) rather than as a conflict
+        // with the resource on the other side. A VPC that already holds ANOTHER gateway is the
+        // mirror of that rule and keeps EC2's association refusal, the conflict being with the
+        // gateway already attached there. Nothing is written either way, and a gateway whose
+        // attachment has been detached attaches nothing any more, so it does not stand in the
+        // way.
+        if store
             .vpn_gateways
             .get(&input.vpn_gateway_id)
             .and_then(|record| {
@@ -201,12 +209,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .find(|attachment| !attachment_is_detached(attachment.state.as_deref()))
                     .and_then(|attachment| attachment.vpc_id.clone())
             })
+            .is_some()
         {
-            return Err(state::resource_already_associated(format!(
-                "The vpnGateway '{vpn_gateway_id}' is already attached to the vpc \
-                 '{attached_vpc}'",
-                vpn_gateway_id = input.vpn_gateway_id,
-            )));
+            return Err(state::vpn_gateway_attachment_limit_exceeded());
         }
         if let Some(holder) = store
             .vpn_gateways

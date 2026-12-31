@@ -4,13 +4,13 @@
 //!
 //! A cluster mode disabled group placed in a VPC of the account is reached at an endpoint of its
 //! WRITER's and one of its READER's, each published at an address of that role's own
-//! (`ReplicationGroupRecord::role_endpoint_address_of`) beside the port the group's engine accepts
-//! connections on — so the two endpoints differ in their address and in nothing else, and neither
-//! of them is a member's. WHICH member answers there is the role the member holds at the instant
-//! the connection is opened: that is what a client of the writer endpoint is served by, and what
-//! makes a failover move the writer onto the promoted member without the published value changing.
-//! The role's own DNS name inside that VPC ([`super::super::vpc_cache_node_names`]) answers the
-//! same router, for the client that resolved the name there.
+//! (`ReplicationGroupRecord::role_endpoint_address_of`) beside the port the member holding that
+//! role is reached on — so the two endpoints differ in their address and in nothing else, and
+//! neither of them is a member's. WHICH member answers there is the role the member holds at the
+//! instant the connection is opened: that is what a client of the writer endpoint is served by, and
+//! what makes a failover move the writer onto the promoted member without the published value
+//! changing. The role's own DNS name inside that VPC ([`super::super::vpc_cache_node_names`])
+//! answers the same router, for the client that resolved the name there.
 //!
 //! So the plane recorded under a role is not a member's own: it is this router, which reads the
 //! member holding the role out of the store on every connection and opens the connection to
@@ -137,12 +137,18 @@ const ROLES: [(Role, &str); 2] = [
 /// Record the two role endpoints of the group `replication_group_id` as addresses this emulator
 /// answers at, each routed to the member holding that role ([`RoleRouted`]).
 ///
-/// TWO authorities per role: the ADDRESS the control plane publishes for it
+/// TWO spellings per role: the ADDRESS the control plane publishes for it
 /// (`ReplicationGroupRecord::role_endpoint_address_of`, the address a client dials verbatim) and
 /// the NAME that role answers at inside the group's own VPC
 /// ([`vpc_cache_node_names::role_host`]), which a client there may resolve and dial instead. This
 /// one router answers both — so whichever role a client reaches this group by, it reaches the
 /// member holding that role now.
+///
+/// Each spelling is recorded at the port EVERY member of the group is served on, because the port
+/// a role endpoint publishes is the port the member holding that role is reached on
+/// (`NodeGroupRecord::primary_endpoint`): a failover moves the role onto a member served by
+/// another socket, so the pair the control plane publishes for the role is a pair this register
+/// holds whichever member holds it.
 ///
 /// Called once the group's members are served ([`super::serve_replication_group_holding`]), and
 /// only for a group placed in a VPC of the account: a group in no VPC of it publishes no endpoint
@@ -157,8 +163,8 @@ pub(super) fn publish_role_planes<Eng: Send + Sync + 'static>(
     let Some(planes) = DialablePlanes::of(engine) else {
         return;
     };
-    // The addresses each role answers at and the port its endpoints carry, read under one
-    // guard that is released before the register is written.
+    // The addresses and names each role answers at, and the ports a client reaches the group's
+    // members on, read under one guard that is released before the register is written.
     let named = {
         let store = state.lock();
         if store
@@ -172,8 +178,24 @@ pub(super) fn publish_role_planes<Eng: Send + Sync + 'static>(
             .replication_groups
             .get(replication_group_id)
             .filter(|group| group.cache_subnet_group_name.is_some())
-            .and_then(|group| {
-                let port = u16::try_from(group.port).ok()?;
+            .map(|group| {
+                // The PORTS a role endpoint is published at: the port each member of the group is
+                // served on, since the role carries the port of whichever member holds it. A group
+                // this emulator serves no member of falls back to the port its engine was
+                // configured on, which is all a client has for it.
+                let mut ports: Vec<u16> = group
+                    .node_groups
+                    .iter()
+                    .flat_map(|shard| shard.members.iter())
+                    .filter_map(|member| store.cache_clusters.get(&member.cache_cluster_id))
+                    .filter_map(|cluster| cluster.served_endpoint.as_ref())
+                    .filter_map(|served| u16::try_from(served.port).ok())
+                    .collect();
+                ports.sort_unstable();
+                ports.dedup();
+                if ports.is_empty() {
+                    ports.extend(u16::try_from(group.port).ok());
+                }
                 let answered = ROLES.map(|(_, label)| {
                     // ONE pair per role, read through the projection the control plane publishes
                     // it by (`ReplicationGroupRecord::role_endpoint_address_of`) beside the name
@@ -185,10 +207,10 @@ pub(super) fn publish_role_planes<Eng: Send + Sync + 'static>(
                         vpc_cache_node_names::role_host(group, label),
                     )
                 });
-                Some((answered, port))
+                (answered, ports)
             })
     };
-    let Some((answered, port)) = named else {
+    let Some((answered, ports)) = named else {
         return;
     };
     let records: Vec<OpenedPlanes> = ROLES
@@ -201,10 +223,15 @@ pub(super) fn publish_role_planes<Eng: Send + Sync + 'static>(
                 replication_group_id: replication_group_id.to_string(),
                 role,
             });
-            let authorities = [
-                addressing::host_port_authority(&host, port),
-                addressing::host_port_authority(&name, port),
-            ];
+            let authorities: Vec<String> = ports
+                .iter()
+                .flat_map(|port| {
+                    [
+                        addressing::host_port_authority(&host, *port),
+                        addressing::host_port_authority(&name, *port),
+                    ]
+                })
+                .collect();
             planes.opening(authorities, SIGNING_NAME, &routed)
         })
         .collect();

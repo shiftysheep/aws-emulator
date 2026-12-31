@@ -37,7 +37,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cost_optimization_hub::{
     assert_stated_rule_refusal, call, daily_period, day_text, enrolled_router, month_text,
-    monthly_period, months_after, months_before, ok, today,
+    monthly_period, months_after, months_before, ok, ok_on_day, today, DAY_ROLLOVER_ATTEMPTS,
 };
 
 /// The members a refusal about one bound of the period attributes itself to.
@@ -117,11 +117,17 @@ async fn refusal_message(
 
 /// A period inside the reported window, at one granularity: the bounds a case
 /// starts from before replacing the one it is about.
+///
+/// Both periods keep a margin of one interval inside the far edge of the window:
+/// the window is read from the clock here and again in the handler, so a period
+/// starting ON that edge would be outside it if the UTC day rolled over between
+/// the two, and the case would meet the window's refusal instead of the one it is
+/// about.
 fn inside_window(granularity: &str) -> (String, String) {
     if granularity == "Daily" {
         daily_period(3, 2)
     } else {
-        monthly_period(2, 1)
+        monthly_period(1, 1)
     }
 }
 
@@ -374,8 +380,10 @@ async fn a_period_reaching_before_the_reported_window_is_refused() {
 }
 
 /// The complement: every period inside the window, at either granularity, is
-/// reported rather than refused — the whole window, its last interval, and the
-/// interval at its far edge.
+/// reported rather than refused — nearly the whole window, its last interval, the
+/// interval one inside its far edge, and the present interval. The interval AT
+/// the far edge has its own table in `efficiency_metrics_window_edge`, which
+/// re-reads the clock for it.
 #[tokio::test]
 async fn every_period_inside_the_reported_window_is_served() {
     let router = enrolled_router().await;
@@ -387,17 +395,17 @@ async fn every_period_inside_the_reported_window_is_served() {
     // so a case ON the edge would flip if the UTC day rolled over between them.
     let mut served: Vec<(String, &str, String, String)> = Vec::new();
     for (case, (start, end)) in [
-        ("nearly the whole window", daily_period(89, 89)),
+        ("nearly the whole window", daily_period(88, 88)),
         ("the last day", daily_period(1, 1)),
-        ("the day at the far edge", daily_period(89, 1)),
+        ("the day one inside the far edge", daily_period(88, 1)),
         ("a fortnight", daily_period(20, 14)),
     ] {
         served.push((case.to_string(), "Daily", start, end));
     }
     for (case, (start, end)) in [
-        ("nearly the whole window", monthly_period(2, 2)),
+        ("nearly the whole window", monthly_period(1, 2)),
         ("the last whole month", monthly_period(1, 1)),
-        ("the month at the far edge", monthly_period(2, 1)),
+        ("the present month", monthly_period(0, 1)),
     ] {
         served.push((case.to_string(), "Monthly", start, end));
     }
@@ -520,8 +528,29 @@ fn points(group: &Value, case: &str) -> Vec<Value> {
 #[tokio::test]
 async fn a_series_ending_at_the_present_interval_is_served() {
     let router = enrolled_router().await;
-    let now = today();
 
+    for attempt in 1..=DAY_ROLLOVER_ATTEMPTS {
+        if a_series_ending_at_the_present_interval_on(&router, today())
+            .await
+            .is_some()
+        {
+            return;
+        }
+        assert!(
+            attempt < DAY_ROLLOVER_ATTEMPTS,
+            "case the present interval: the UTC day rolled over on every attempt at the periods"
+        );
+    }
+}
+
+/// The table above, over the day `now` — every bound and every series it expects
+/// taken from that ONE reading of the clock — or `None` where the UTC day rolled
+/// over between it and the handler's own reading, which moves the present
+/// interval on by one ([`ok_on_day`]).
+async fn a_series_ending_at_the_present_interval_on(
+    router: &MultiServiceRouter,
+    now: i64,
+) -> Option<()> {
     let cases = vec![
         Reaching {
             case: "the present day alone",
@@ -541,13 +570,10 @@ async fn a_series_ending_at_the_present_interval_is_served() {
             start: now - 13,
             end: now + 1,
         },
-        // Just inside the far edge of the daily window: the window is read from
-        // the clock here and again in the handler, so a case ON that edge would
-        // flip if the UTC day rolled over between the two.
         Reaching {
-            case: "nearly the whole window ending at the present day",
+            case: "the whole window ending at the present day",
             granularity: "Daily",
-            start: now - 88,
+            start: now - 89,
             end: now + 1,
         },
         Reaching {
@@ -578,16 +604,17 @@ async fn a_series_ending_at_the_present_interval_is_served() {
     } in cases
     {
         let case = format!("{granularity}, {case}");
-        let answered = ok(
-            &router,
+        let answered = ok_on_day(
+            router,
             "ListEfficiencyMetrics",
             &request(
                 granularity,
                 &bound(granularity, start),
                 &bound(granularity, end),
             ),
+            now,
         )
-        .await;
+        .await?;
         let group = only_group(&answered, &case);
         let reported: Vec<String> = points(&group, &case)
             .iter()
@@ -628,6 +655,7 @@ async fn a_series_ending_at_the_present_interval_is_served() {
             );
         }
     }
+    Some(())
 }
 
 /// The present interval's data point is prorated by exactly the rule every other
@@ -638,8 +666,29 @@ async fn a_series_ending_at_the_present_interval_is_served() {
 #[tokio::test]
 async fn the_present_interval_carries_the_same_share_as_its_peers() {
     let router = enrolled_router().await;
-    let now = today();
 
+    for attempt in 1..=DAY_ROLLOVER_ATTEMPTS {
+        if the_present_interval_carries_the_same_share_on(&router, today())
+            .await
+            .is_some()
+        {
+            return;
+        }
+        assert!(
+            attempt < DAY_ROLLOVER_ATTEMPTS,
+            "case the present interval's share: the UTC day rolled over on every attempt at \
+             the periods"
+        );
+    }
+}
+
+/// The table above, over the day `now`, or `None` where the UTC day rolled over
+/// between this suite reading the clock and the handler reading it again
+/// ([`ok_on_day`]).
+async fn the_present_interval_carries_the_same_share_on(
+    router: &MultiServiceRouter,
+    now: i64,
+) -> Option<()> {
     // Periods every interval of which covers the same share of a month: the days
     // of the present month up to and including today, each one day of that one
     // month, and the whole months of the monthly window, each a whole month.
@@ -666,16 +715,17 @@ async fn the_present_interval_carries_the_same_share_as_its_peers() {
     } in cases
     {
         let case = format!("{granularity}, {case}");
-        let answered = ok(
-            &router,
+        let answered = ok_on_day(
+            router,
             "ListEfficiencyMetrics",
             &request(
                 granularity,
                 &bound(granularity, start),
                 &bound(granularity, end),
             ),
+            now,
         )
-        .await;
+        .await?;
         let group = only_group(&answered, &case);
         let spends: Vec<f64> = points(&group, &case)
             .iter()
@@ -694,4 +744,5 @@ async fn the_present_interval_carries_the_same_share_as_its_peers() {
              got {spends:?}"
         );
     }
+    Some(())
 }

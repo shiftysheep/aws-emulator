@@ -95,6 +95,13 @@ const RESULTS_LOG_GROUP_REFUSAL: &str = "RESULTS_LOG_GROUP_INVALID: \
      experimentConfig.dataset.resultsLogGroup must start with /aws/cloudwatch/experiments/, \
      where the execution role writes and creates results log groups";
 
+/// The whole refusal a create whose HTTPS target carries a base URL the service cannot reach
+/// the target at earns, retyped here so the suite pins the wording a client reads rather than
+/// whatever the source happens to say.
+const TARGET_DEFINITION_REFUSAL: &str = "TARGET_DEFINITION_INVALID: \
+     target.definition.httpsEndpoint.baseUrl must be an https:// URL with a host and no \
+     userinfo, query or fragment";
+
 /// One emulator: one shared engine, the service mounted on a router, and the request
 /// metadata a handler reads.
 struct Omni {
@@ -269,6 +276,26 @@ fn https_target(service_name: &str, environment: &str, name: Option<&str>) -> Ex
         definition: TargetDefinition::httpsEndpoint(HttpsEndpointDefinition {
             base_url: format!("https://{service_name}.example.internal/v1"),
         }),
+    }
+}
+
+/// A target reached at `base_url` over HTTPS, whatever that URL spells.
+fn https_target_at(base_url: &str) -> ExperimentTarget {
+    ExperimentTarget {
+        name: Some("orders api".to_string()),
+        service_name: "checkout".to_string(),
+        environment: "beta".to_string(),
+        definition: TargetDefinition::httpsEndpoint(HttpsEndpointDefinition {
+            base_url: base_url.to_string(),
+        }),
+    }
+}
+
+/// The base URL an experiment's target is reached at, read back off a stored definition.
+fn target_base_url(target: &ExperimentTarget) -> Option<&str> {
+    match &target.definition {
+        TargetDefinition::httpsEndpoint(endpoint) => Some(endpoint.base_url.as_str()),
+        TargetDefinition::agentCoreRuntime(_) | TargetDefinition::Custom(_) => None,
     }
 }
 
@@ -607,6 +634,111 @@ async fn a_results_log_group_outside_the_service_namespace_is_refused() {
         assert!(
             listed.is_empty(),
             "case {log_group:?}: a refused create must persist nothing, got {:?}",
+            ids_of(&listed)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_target_base_url_outside_the_form_the_model_fixes_is_refused() {
+    // `HttpsEndpointDefinition$baseUrl` is "The base URL of the service. Must use https:// and
+    // cannot include userinfo, a query, or a fragment", so the admitted rows span what that
+    // form leaves free — the host, an explicit port, the depth of the path, a trailing
+    // separator — and each is persisted exactly as it was written.
+    for base_url in [
+        "https://example.com/orders",
+        "https://example.com",
+        "https://example.com/",
+        "https://orders.example.internal:8443/v1/orders",
+        "https://example.com/orders/v2/items",
+    ] {
+        let omni = Omni::new();
+        let created = omni
+            .create_experiment(&create_input(
+                https_target_at(base_url),
+                &held_log_group("alpha"),
+            ))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {base_url:?}: a bare https URL must be admitted, got {error:?}")
+            })
+            .experiment;
+        // ... and read back unchanged through the operation that reports the experiment.
+        let read = omni
+            .get_experiment(&created.experiment_id)
+            .await
+            .unwrap_or_else(|error| panic!("case {base_url:?}: the experiment reads back: {error:?}"))
+            .experiment;
+        assert_eq!(
+            target_base_url(&read.target),
+            Some(base_url),
+            "case {base_url:?}: expected the base URL to be persisted unchanged, got {:?}",
+            target_base_url(&read.target)
+        );
+    }
+
+    // The other two kinds of definition carry no base URL at all, so nothing about this rule
+    // applies to them: each is still admitted.
+    for (case, target) in [
+        ("an AgentCore runtime", agent_core_target("checkout", "prod", None)),
+        ("a target the caller drives itself", custom_target("checkout", "prod", None)),
+    ] {
+        let omni = Omni::new();
+        let created = omni
+            .create_experiment(&create_input(target, &held_log_group("alpha")))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: a definition carrying no base URL is admitted: {error:?}")
+            });
+        assert_well_formed_id(case, &created.experiment.experiment_id);
+    }
+
+    // The refused rows span each way a base URL can fall outside that form: another scheme, a
+    // query, either half of the userinfo, a fragment, the empty spelling of a query or a
+    // fragment, no host to reach at all, and text that is no URL.
+    for base_url in [
+        "http://example.com/orders",
+        "ftp://example.com/orders",
+        "https://example.com/orders?stage=beta",
+        "https://example.com/orders?",
+        "https://reviewer@example.com/orders",
+        "https://reviewer:secret@example.com/orders",
+        "https://example.com/orders#latest",
+        "https://example.com/orders#",
+        "https://",
+        "example.com/orders",
+        "orders",
+    ] {
+        let omni = Omni::new();
+        // Driven over the wire, so the WHOLE message a client reads is what is asserted.
+        let (status, body) = omni
+            .over_the_wire(
+                "CreateExperiment",
+                CREATE_EXPERIMENT_INPUT_SCHEMA,
+                &create_input(https_target_at(base_url), &held_log_group("alpha")),
+            )
+            .await;
+        let (code, message) = error_envelope(base_url, &body);
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "ValidationException"),
+            "case {base_url:?}: expected 400 ValidationException, got {status} {code:?}: \
+             {message:?}"
+        );
+        assert_eq!(
+            message, TARGET_DEFINITION_REFUSAL,
+            "case {base_url:?}: expected {TARGET_DEFINITION_REFUSAL:?}, got {message:?}"
+        );
+
+        // Nothing is created by the refused call.
+        let listed = omni
+            .list_experiments(&page_of(50))
+            .await
+            .expect("the listing is served")
+            .items;
+        assert!(
+            listed.is_empty(),
+            "case {base_url:?}: a refused create must persist nothing, got {:?}",
             ids_of(&listed)
         );
     }

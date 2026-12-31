@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this endpoint words a request whose COLLECTION member breaks the `@length` the model
-//! publishes for it, driven as `restJson1` requests through the same `MultiServiceRouter` the
-//! production emulator mounts — so what is asserted is what a signed AWS SDK request observes.
+//! How this endpoint words a request that breaks one of the model's own rules, driven as
+//! `restJson1` requests through the same `MultiServiceRouter` the production emulator mounts —
+//! so what is asserted is what a signed AWS SDK request observes.
 //!
 //! The rule under test ([`super`]): such a request is refused with HTTP 400 and the modelled
-//! `ValidationException`, carrying the constraint report whose clause QUOTES the collection the
-//! request carried — a map as `{<key>=<value>, …}` over its entries, a list as
-//! `[<element>, …]` — against the member's position alone, which is what every clause about a
-//! scalar still states.
-//!
-//! The rows span what the rule generalises over: which collection a clause is about (a map and
-//! a list), which bound it broke (a maximum, one entry past it, and a minimum, with nothing in
-//! it), which operation took the request (two creates and a read), and whether the refusal
-//! carries another member's clause beside it. The bounds are the model's:
-//! `smithy_query(query="operation",operation="CreateS3TableIntegration,CreateTelemetryRule,\
-//! ListResourceTelemetryForOrganization,CreateTelemetryPipeline")`.
+//! `ValidationException`, carrying the constraint report whose clause quotes the value the
+//! request carried — a map as `{<key>=<value>, …}`, a list as `[<element>, …]`, a scalar as
+//! its own text — at the endpoints that quote one, and names the member's POSITION alone at
+//! the endpoints of the connector and third-party telemetry-enrichment features, whatever the
+//! member, the depth it sits at and the requirement it broke.
 
 use ::std::sync::Arc;
 
@@ -38,8 +32,32 @@ const MIN_TAGS: usize = 1;
 const MAX_ACCOUNT_IDENTIFIERS: usize = 10;
 
 /// A role ARN satisfying `ResourceArn`'s own modelled `@length` and `@pattern`, so a refusal
-/// of one of these requests is a refusal of the collection member alone.
+/// of one of these requests is a refusal of the member under test alone.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/telemetry-s3-tables";
+
+/// A connector identifier of the form `ConnectorIdentifier` admits (`^[a-z0-9]+$` or an ARN),
+/// so a request carrying it is refused for the member under test and nothing else.
+const CONNECTOR_IDENTIFIER: &str = "a1b2c3d4e5";
+
+/// The longest management group id `AzureSubscriptionsQuery.ManagementGroupId` admits
+/// (`smithy_query(query="shape",shape="AzureSubscriptionsQuery")`, `@length` 1..90).
+const MAX_MANAGEMENT_GROUP_ID: usize = 90;
+
+/// The fewest storage accounts an Azure customer-managed flow-log scope may list: the
+/// `@length` minimum of `AzureCustomerManagedFlowLogs.StorageAccounts`
+/// (`smithy_query(query="shape",shape="AzureCustomerManagedFlowLogs")`).
+const MIN_STORAGE_ACCOUNTS: usize = 1;
+
+/// The fewest results a page may hold at every paging member of this model
+/// (`smithy_query(query="operation",operation="ListS3TableIntegrations,ListConnectors")`).
+const MIN_PAGE: usize = 1;
+
+/// The value set of `ThirdPartyTelemetryEnrichmentStatus` as a clause of this endpoint names
+/// it — the model's four values (`smithy_query(query="shape",\
+/// shape="ThirdPartyTelemetryEnrichmentStatus")`) in the order this endpoint states a value
+/// set in, which is not the order the model declares them
+/// (`src/service/value_set_order.rs`).
+const ENRICHMENT_STATUS_VALUE_SET: &str = "[Stopped, Initializing, Impaired, Running]";
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
 fn emulator() -> MultiServiceRouter {
@@ -146,19 +164,50 @@ fn quoted_account_identifiers(count: usize) -> String {
     format!("[{}]", account_identifiers(count).join(", "))
 }
 
+/// A `PutConnectorTelemetryManifest` body whose manifest breaks the storage-account list's own
+/// `@length` minimum and nothing else: the source scope admits an empty list
+/// (`AzureSources`, `@length` 0..100), and the flow-log scope is the one member under test.
+fn manifest_with_no_storage_account() -> Value {
+    json!({
+        "ConnectorIdentifier": CONNECTOR_IDENTIFIER,
+        "Manifest": {
+            "Source": { "Azure": [] },
+            "Infrastructure": {
+                "Azure": {
+                    "FlowLogs": { "CustomerManaged": { "StorageAccounts": [] } },
+                },
+            },
+        },
+    })
+}
+
+/// A `ListResourcesByConnector` body whose selector names a management group id one character
+/// past the longest the model admits, satisfying that member's `@pattern` so the refusal is
+/// about its length alone.
+fn selector_with_an_over_long_management_group() -> Value {
+    json!({
+        "ConnectorIdentifier": CONNECTOR_IDENTIFIER,
+        "Selector": {
+            "Azure": {
+                "Subscriptions": { "ManagementGroupId": "m".repeat(MAX_MANAGEMENT_GROUP_ID + 1) },
+            },
+        },
+    })
+}
+
 /// One row: the request, and the whole sentence this endpoint answers it with.
-struct Quoted {
+struct Refused {
     case: String,
     uri: &'static str,
     body: Value,
     expected: String,
 }
 
-/// Every row of the rule, built from the model's own bounds.
-fn quoted_rows() -> Vec<Quoted> {
+/// Every row of the quoting half of the rule, built from the model's own bounds.
+fn quoted_rows() -> Vec<Refused> {
     let over = MAX_TAGS + 1;
     vec![
-        Quoted {
+        Refused {
             case: format!("a create carrying {over} tags, one past the published maximum"),
             uri: "/CreateS3TableIntegration",
             body: json!({
@@ -172,7 +221,7 @@ fn quoted_rows() -> Vec<Quoted> {
                 quoted_tags(over)
             ),
         },
-        Quoted {
+        Refused {
             case: "a create carrying an empty tag map, under the published minimum".to_string(),
             uri: "/CreateS3TableIntegration",
             body: json!({
@@ -185,7 +234,7 @@ fn quoted_rows() -> Vec<Quoted> {
                  constraint: Member must have length greater than or equal to {MIN_TAGS}"
             ),
         },
-        Quoted {
+        Refused {
             case: format!("another create carrying {over} tags"),
             uri: "/CreateTelemetryRule",
             body: json!({
@@ -199,7 +248,7 @@ fn quoted_rows() -> Vec<Quoted> {
                 quoted_tags(over)
             ),
         },
-        Quoted {
+        Refused {
             case: format!(
                 "a read listing {} account identifiers, one past the published maximum",
                 MAX_ACCOUNT_IDENTIFIERS + 1
@@ -215,7 +264,7 @@ fn quoted_rows() -> Vec<Quoted> {
                 quoted_account_identifiers(MAX_ACCOUNT_IDENTIFIERS + 1)
             ),
         },
-        Quoted {
+        Refused {
             case: "a read listing no account identifier at all".to_string(),
             uri: "/ListResourceTelemetryForOrganization",
             body: json!({ "AccountIdentifiers": [] }),
@@ -224,10 +273,32 @@ fn quoted_rows() -> Vec<Quoted> {
                        to 1"
                 .to_string(),
         },
-        Quoted {
-            // The quoted clause beside a clause about a SCALAR member: the collection is
-            // quoted, the scalar's position is stated alone, and the two are counted and
-            // ordered by member path in the one envelope.
+        Refused {
+            // A SCALAR member of the operation's own input shape, quoted at the same endpoint
+            // as the collections above: the value half is the endpoint's, not the shape's.
+            case: format!("a read asking for {} results, under the published minimum", 0),
+            uri: "/ListS3TableIntegrations",
+            body: json!({ "MaxResults": 0 }),
+            expected: format!(
+                "1 validation error detected: Value '0' at 'maxResults' failed to satisfy \
+                 constraint: Member must have value greater than or equal to {MIN_PAGE}"
+            ),
+        },
+        Refused {
+            // A scalar member refused for its LENGTH, at a third endpoint that quotes.
+            case: "a create naming a pipeline shorter than the published minimum".to_string(),
+            uri: "/CreateTelemetryPipeline",
+            body: json!({
+                "Name": "ab",
+                "Configuration": { "Body": "source:\n  http: {}\nsink:\n  - cloudwatch_logs: {}\n" },
+            }),
+            expected: "1 validation error detected: Value 'ab' at 'name' failed to satisfy \
+                       constraint: Member must have length greater than or equal to 3"
+                .to_string(),
+        },
+        Refused {
+            // Two clauses of one envelope: a collection and a scalar, both quoted, counted
+            // and ordered by member path.
             case: format!("a read carrying {over} resource tags and a page size of {over}"),
             uri: "/ListResourceTelemetryForOrganization",
             body: json!({
@@ -235,27 +306,83 @@ fn quoted_rows() -> Vec<Quoted> {
                 "MaxResults": over,
             }),
             expected: format!(
-                "2 validation errors detected: Value at 'maxResults' failed to satisfy \
-                 constraint: Member must have value less than or equal to {MAX_TAGS}; Value \
-                 '{}' at 'resourceTags' failed to satisfy constraint: Member must have length \
-                 less than or equal to {MAX_TAGS}",
+                "2 validation errors detected: Value '{over}' at 'maxResults' failed to \
+                 satisfy constraint: Member must have value less than or equal to {MAX_TAGS}; \
+                 Value '{}' at 'resourceTags' failed to satisfy constraint: Member must have \
+                 length less than or equal to {MAX_TAGS}",
                 quoted_tags(over)
             ),
         },
     ]
 }
 
-#[tokio::test]
-async fn a_collection_outside_its_published_length_is_refused_quoting_what_was_submitted() {
-    let router = emulator();
-    for Quoted {
+/// Every row of the position-alone half of the rule: the endpoints of the connector and
+/// third-party telemetry-enrichment features, over the member kinds and requirement classes a
+/// clause of theirs can be about.
+fn position_alone_rows() -> Vec<Refused> {
+    vec![
+        Refused {
+            case: "a page size above the maximum a connector listing declares".to_string(),
+            uri: "/ListConnectors",
+            body: json!({ "MaxResults": 101 }),
+            expected: "1 validation error detected: Value at 'maxResults' failed to satisfy \
+                       constraint: Member must have value less than or equal to 100"
+                .to_string(),
+        },
+        Refused {
+            case: "a nested LIST under the published minimum, carried by a manifest".to_string(),
+            uri: "/PutConnectorTelemetryManifest",
+            body: manifest_with_no_storage_account(),
+            expected: format!(
+                "1 validation error detected: Value at \
+                 'manifest.infrastructure.azure.flowLogs.customerManaged.storageAccounts' \
+                 failed to satisfy constraint: Member must have length greater than or equal \
+                 to {MIN_STORAGE_ACCOUNTS}"
+            ),
+        },
+        Refused {
+            case: "a nested STRING past the published maximum, carried by a selector"
+                .to_string(),
+            uri: "/ListResourcesByConnector",
+            body: selector_with_an_over_long_management_group(),
+            expected: format!(
+                "1 validation error detected: Value at \
+                 'selector.azure.subscriptions.managementGroupId' failed to satisfy \
+                 constraint: Member must have length less than or equal to \
+                 {MAX_MANAGEMENT_GROUP_ID}"
+            ),
+        },
+        Refused {
+            case: "a status no value of the enumerated type names".to_string(),
+            uri: "/ListThirdPartyTelemetryEnrichments",
+            body: json!({ "Status": "Paused" }),
+            expected: format!(
+                "1 validation error detected: Value at 'status' failed to satisfy constraint: \
+                 Member must satisfy enum value set: {ENRICHMENT_STATUS_VALUE_SET}"
+            ),
+        },
+        Refused {
+            case: "a page size under the minimum an enrichment listing declares".to_string(),
+            uri: "/ListThirdPartyTelemetryEnrichments",
+            body: json!({ "MaxResults": 0 }),
+            expected: format!(
+                "1 validation error detected: Value at 'maxResults' failed to satisfy \
+                 constraint: Member must have value greater than or equal to {MIN_PAGE}"
+            ),
+        },
+    ]
+}
+
+/// Answer every row and assert the whole sentence, the code and the status.
+async fn refused(router: &MultiServiceRouter, rows: Vec<Refused>) {
+    for Refused {
         case,
         uri,
         body,
         expected,
-    } in quoted_rows()
+    } in rows
     {
-        let (status, response) = call(&router, uri, &body).await;
+        let (status, response) = call(router, uri, &body).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected a 400 from {uri}, got {status} {response:?}"
@@ -274,43 +401,23 @@ async fn a_collection_outside_its_published_length_is_refused_quoting_what_was_s
     }
 }
 
+/// RULE: at an endpoint that quotes the value, every clause states the value the request
+/// carried at the refused member, whatever the member's kind, its depth and the requirement
+/// it broke.
 #[tokio::test]
-async fn a_clause_about_a_scalar_member_still_states_its_position_alone() {
-    // The other side of the one exception: a member with a text rendering of its own is
-    // stated by POSITION, so quoting a collection cannot leak into any other clause.
+async fn an_endpoint_that_quotes_states_the_submitted_value() {
     let router = emulator();
-    let rows: Vec<(&str, &str, Value, &str)> = vec![
-        (
-            "a pipeline name shorter than the published minimum",
-            "/CreateTelemetryPipeline",
-            json!({
-                "Name": "ab",
-                "Configuration": { "Body": "source:\n  http: {}\nsink:\n  - cloudwatch_logs: {}\n" },
-            }),
-            "1 validation error detected: Value at 'name' failed to satisfy constraint: \
-             Member must have length greater than or equal to 3",
-        ),
-        (
-            "a page size above the published maximum",
-            "/ListResourceTelemetryForOrganization",
-            json!({ "MaxResults": 51 }),
-            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
-             Member must have value less than or equal to 50",
-        ),
-    ];
-    for (case, uri, body, expected) in rows {
-        let (status, response) = call(&router, uri, &body).await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected a 400 from {uri}, got {status} {response:?}"
-        );
-        assert_eq!(
-            reported(&response),
-            expected,
-            "case {case:?}: expected {expected:?}, got {:?}",
-            reported(&response)
-        );
-    }
+    refused(&router, quoted_rows()).await;
+}
+
+/// RULE: at the endpoints of the connector and third-party telemetry-enrichment features,
+/// every clause states the member's POSITION alone — a nested collection, a nested string, an
+/// enumerated member and a page size alike — and an enumerated member's value set is named in
+/// the order this endpoint states one in.
+#[tokio::test]
+async fn an_endpoint_that_states_the_position_quotes_no_value() {
+    let router = emulator();
+    refused(&router, position_alone_rows()).await;
 }
 
 #[tokio::test]
@@ -336,4 +443,83 @@ async fn a_collection_inside_its_published_length_reaches_the_handler() {
             .is_some_and(|arn| arn.contains(":observabilityadmin:")),
         "the served create reports the integration it minted, got {response:?}"
     );
+}
+
+/// RULE: which endpoints state a member by its position alone is the set of operations the
+/// two features declare, so every endpoint of a feature is worded alike and an endpoint of
+/// another feature is not caught by it.
+///
+/// The rows span what the rule generalises over: each of the two features, several operations
+/// of each (a create, a read, a listing and a write), operations of four other features, and
+/// a name that EMBEDS a listed feature's resource without being one of its operations.
+#[test]
+fn only_the_two_features_state_a_member_by_its_position() {
+    let rows: Vec<(&str, bool)> = vec![
+        ("CreateConnector", false),
+        ("ListConnectors", false),
+        ("GetConnectorTelemetrySetup", false),
+        ("PutConnectorTelemetryManifest", false),
+        ("ListResourcesByConnector", false),
+        ("ListThirdPartyTelemetryEnrichments", false),
+        ("StartThirdPartyTelemetryEnrichment", false),
+        ("CreateTelemetryRule", true),
+        ("UpdateTelemetryRule", true),
+        ("CreateS3TableIntegration", true),
+        ("ListS3TableIntegrations", true),
+        ("CreateTelemetryPipeline", true),
+        ("ListResourceTelemetryForOrganization", true),
+        ("GetTelemetryEnrichmentStatus", true),
+        ("StartTelemetryEnrichment", true),
+        ("ListConnectorlessResources", true),
+        ("GetThirdPartyTelemetryEnrichmentPolicy", true),
+    ];
+    for (operation, expected) in rows {
+        let quotes = super::quotes_the_value(operation);
+        assert_eq!(
+            quotes, expected,
+            "case {operation:?}: expected quotes_the_value {expected}, got {quotes}"
+        );
+    }
+}
+
+/// Where this service's Smithy model sits in the crate that ships it: the one place the set
+/// of operations it declares can be read from rather than listed again.
+const MODEL_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/smithy-model/com-amazonaws-observabilityadmin-observabilityadmin.json"
+);
+
+/// RULE: every endpoint named in the two feature lists is an operation the MODEL declares, so
+/// a name the model renames or drops fails here rather than silently wording that endpoint the
+/// other way.
+#[test]
+fn every_listed_endpoint_is_an_operation_the_model_declares() {
+    let source = ::std::fs::read_to_string(MODEL_PATH).expect("the model is readable");
+    let model: Value = ::serde_json::from_str(&source).expect("the model parses");
+    let shapes = model
+        .get("shapes")
+        .and_then(Value::as_object)
+        .expect("the model declares shapes");
+    let declared: Vec<String> = shapes
+        .iter()
+        .filter(|(_, shape)| shape.get("type").and_then(Value::as_str) == Some("operation"))
+        .map(|(id, _)| {
+            id.rsplit_once('#')
+                .map_or_else(|| id.clone(), |(_, name)| name.to_string())
+        })
+        .collect();
+    assert!(
+        !declared.is_empty(),
+        "expected the model to declare operations, found none"
+    );
+    for operation in super::CONNECTOR_ENDPOINTS
+        .iter()
+        .chain(super::THIRD_PARTY_ENRICHMENT_ENDPOINTS)
+    {
+        assert!(
+            declared.iter().any(|name| name == operation),
+            "case {operation:?}: expected an operation of that name in the model, which \
+             declares {declared:?}"
+        );
+    }
 }

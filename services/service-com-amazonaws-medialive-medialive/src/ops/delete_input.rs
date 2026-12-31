@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        let state_guard = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
         let now = ::std::time::SystemTime::now();
 
         // The id the path label carries is judged by the shared id grammar
@@ -168,7 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request for something absent.
         crate::state::numeric_id(&input.input_id).map_err(bad_request)?;
 
-        let mut state = state.lock();
+        let mut state = state_guard.lock();
         state.settle(now);
 
         if !state.inputs.contains_key(&input.input_id) {
@@ -190,6 +190,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
+
+        // An input a MediaConnect ROUTER OUTPUT still feeds is in use too: the connection is
+        // the output's to break ("to disconnect it, call the update operation and omit both
+        // fields while keeping this configuration object", on
+        // `MediaLiveInputRouterOutputConfiguration`), so the delete is refused while it
+        // stands, the refusal names the output that is connected, and the input survives it.
+        // Asked with this store's lock RELEASED, because the answer is the other service's
+        // (see `crate::state::router_connections`); the input's own record is read again
+        // afterwards, so the delete decides against the store as it stands then.
+        let arn = state.inputs.get(&input.input_id).map(|held| held.arn.clone());
+        drop(state);
+        let connected = arn
+            .as_deref()
+            .and_then(|arn| crate::state::router_output_still_connected(&*self.engine, arn));
+        if let Some(router_output_arn) = connected {
+            return Err(DeleteInputErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::connected_router_output_message(
+                    &router_output_arn,
+                )),
+            })
+            .into());
+        }
+        let mut state = state_guard.lock();
+        state.settle(now);
 
         // A detached input is deleted: it enters `DELETING` and the clock owes
         // the terminal `DELETED`, which `DescribeInput` then reports. The record
@@ -215,6 +239,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let deleted = state
             .delete_input_description(&input.input_id, now)
             .ok_or_else(unavailable)?;
+        drop(state);
+        // An accepted delete takes the input out of the account, so the outputs this service
+        // owns on the MediaConnect flows it named go with it: the flow it ingested through
+        // reports no output naming this input from now on
+        // (`crate::state::media_connect_managed_outputs`). Written with this store's lock
+        // RELEASED, and asking for NO flow, which is the remove side of the one
+        // reconciliation the create's add side goes through.
+        if let Some(arn) = arn.as_deref() {
+            crate::state::reconcile_managed_flow_outputs(&*self.engine, arn, &[]);
+        }
+        let deleted = crate::state::with_connected_router_outputs(&*self.engine, deleted);
         Ok(crate::state::input_description_output!(
             DescribeInputOutput,
             deleted

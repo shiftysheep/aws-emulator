@@ -43,6 +43,10 @@ fn message_message_not_found(message_id: &str, session_id: &str) -> String {
 #[derive(Debug)]
 struct Reply {
     status: u16,
+    /// The error shape, as `restJson1` conveys it: the `x-amzn-errortype` header. The BODY of
+    /// a failure carries the error shape's own modelled members and no discriminator of its
+    /// own (see `src/service.rs`'s protocol), so the header is where a client reads it.
+    error_type: String,
     body: Value,
 }
 
@@ -57,7 +61,11 @@ impl Reply {
 
     /// The status, error code and message of a refusal, as a client reads them.
     fn refusal(&self) -> (u16, String, String) {
-        (self.status, self.string("/__type"), self.string("/message"))
+        (
+            self.status,
+            self.error_type.clone(),
+            self.string("/message"),
+        )
     }
 }
 
@@ -100,13 +108,23 @@ impl Emulator {
         };
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
         let bytes = response.into_body();
         let body = if bytes.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
-        Reply { status, body }
+        Reply {
+            status,
+            error_type,
+            body,
+        }
     }
 
     /// One assistant, as its create persisted it.

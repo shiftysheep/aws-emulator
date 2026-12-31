@@ -18,11 +18,12 @@
 //!    leaves it in — "the association remains in the DISASSOCIATING state until ... all of the
 //!    gateway routes for the cluster are removed ... after which the association is deleted",
 //!    and no service of this emulator holds a gateway route, so the removal is carried out by
-//!    the call itself and the listing reports the association gone.
+//!    the call itself and the listing reports the association gone. It is IDEMPOTENT: a pair
+//!    this account holds no association between is answered with that same `INACTIVE` state
+//!    rather than refused, so teardown code may disassociate unconditionally.
 //! 4. A reference neither call can act on is refused with the modelled error of its class and
 //!    that class's own sentence, and nothing is written: a cluster this endpoint holds none of,
-//!    a cluster a delete left inactive, a gateway this account resolves none for, and a pair
-//!    this account holds no association between.
+//!    a cluster a delete left inactive, and a gateway this account resolves none for.
 //! 5. The listing reports the stored associations, filtered by gateway, by cluster and by
 //!    status, and paginated.
 //! 6. A gateway that still holds cluster associations cannot be deleted ("If associations
@@ -62,11 +63,10 @@ const CLUSTER_NOT_ACTIVE: &str = "Cluster was not ACTIVE.";
 const ASSOCIATION_DENIED: &str =
     "You are not authorized to perform this operation on the specified gateway, or it does not \
      exist.";
-const ASSOCIATION_NOT_FOUND: &str = "Gateway cluster association not found.";
 
 /// The sentence a delete of a gateway that still holds associations is refused with.
 const GATEWAY_HAS_ASSOCIATIONS: &str =
-    "Gateway has cluster associations. Disassociate all clusters first.";
+    "Cannot delete gateway with active cluster associations. Disassociate all clusters first.";
 
 /// The sentences the listing's own members earn, and the error they carry: a page size outside
 /// the range this listing serves, a cursor it never minted and a `status` filter naming a value
@@ -310,6 +310,36 @@ async fn a_disassociation_removes_the_association_and_reports_the_removal() {
     let cluster = "payments";
     let stored_gateway = create_gateway(&router, gateway, true, case).await;
     create_cluster(&router, cluster, case).await;
+
+    // A pair that was NEVER associated: the removal of an association that is not in force
+    // leaves the pair exactly as the call establishes it, so it is answered with the status of
+    // an association that is not in force rather than refused, and writes nothing.
+    let never = ok(
+        &router,
+        "DisassociateGatewayFromCluster",
+        json!({ "gateway": gateway, "cluster": cluster }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (
+            string(&never, "gatewayArn", case),
+            string(&never, "clusterArn", case),
+            string(&never, "status", case),
+        ),
+        (
+            stored_gateway.clone(),
+            cluster_arn(cluster),
+            INACTIVE.to_string()
+        ),
+        "case {case:?}: expected a never-associated pair to be answered as inactive, got {never}"
+    );
+    assert_eq!(
+        associations(&router, json!({}), case).await,
+        vec![],
+        "case {case:?}: expected the idempotent removal to have written nothing"
+    );
+
     associate(&router, gateway, cluster, case).await;
 
     let disassociated = ok(
@@ -341,9 +371,10 @@ async fn a_disassociation_removes_the_association_and_reports_the_removal() {
         "case {case:?}: expected the carried-out removal to leave no association"
     );
 
-    // And the pair this account now holds no association between is reported as the missing
-    // resource it is.
-    let (code, message) = refusal(
+    // And the pair this account now holds no association between is answered with that same
+    // state: removing an association that is not in force leaves the pair exactly as this call
+    // establishes it, so the call is idempotent and reports the inactive association it is.
+    let repeated = ok(
         &router,
         "DisassociateGatewayFromCluster",
         json!({ "gateway": gateway, "cluster": cluster }),
@@ -351,10 +382,22 @@ async fn a_disassociation_removes_the_association_and_reports_the_removal() {
     )
     .await;
     assert_eq!(
-        (code.as_str(), message.as_str()),
-        ("ResourceNotFoundException", ASSOCIATION_NOT_FOUND),
-        "case {case:?}: expected the removed association to be reported missing, got {code} with \
-         {message:?}"
+        (
+            string(&repeated, "gatewayArn", case),
+            string(&repeated, "clusterArn", case),
+            string(&repeated, "status", case),
+        ),
+        (
+            stored_gateway.clone(),
+            cluster_arn(cluster),
+            INACTIVE.to_string()
+        ),
+        "case {case:?}: expected the repeat to answer the pair as not associated, got {repeated}"
+    );
+    assert_eq!(
+        associations(&router, json!({}), case).await,
+        vec![],
+        "case {case:?}: expected the repeated removal to have written nothing"
     );
 
     // The pair can be associated again after the removal: the gateway and the cluster are both
@@ -425,13 +468,6 @@ async fn a_reference_neither_call_can_act_on_is_refused_and_stores_nothing() {
             request: json!({ "gateway": "nothing-holds-this", "cluster": "payments" }),
             code: "AccessDeniedException",
             message: ASSOCIATION_DENIED,
-        },
-        RefusalCase {
-            case: "a pair this account holds no association between",
-            operation: "DisassociateGatewayFromCluster",
-            request: json!({ "gateway": "edge", "cluster": "payments" }),
-            code: "ResourceNotFoundException",
-            message: ASSOCIATION_NOT_FOUND,
         },
         RefusalCase {
             case: "an ARN naming another Region's cluster",
@@ -683,30 +719,55 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
         );
     }
 
-    // A status filter naming a value the association's own enum does not publish is SERVED by
-    // this listing — it names a status no association is in, so it selects nothing — against the
-    // sibling gateway listings, which refuse theirs: a lower-case spelling of a published status,
-    // and a value that is no association status at all.
-    for (served_case, request) in [
-        ("a lower-case status filter", json!({ "status": ["active"] })),
+    // A status filter naming a value the association's own enum does not publish is REFUSED by
+    // this listing, exactly as the sibling gateway listings refuse theirs, naming the value the
+    // request carried: a lower-case spelling of a published status, and a value that is no
+    // association status at all.
+    for (refused_case, request, named) in [
+        (
+            "a lower-case status filter",
+            json!({ "status": ["active"] }),
+            "active",
+        ),
         (
             "a status filter naming no association status at all",
             json!({ "status": ["RETIRED"] }),
+            "RETIRED",
         ),
     ] {
-        let body = ok(
+        let (answered_code, answered) = refusal(
             &router,
             "ListGatewayClusterAssociations",
             request,
-            served_case,
+            refused_case,
         )
         .await;
         assert_eq!(
-            body["gatewayClusterAssociations"]
-                .as_array()
-                .map(Vec::len),
+            (answered_code.as_str(), answered.as_str()),
+            (
+                CLIENT_EXCEPTION,
+                format!("Invalid status filter value: {named}").as_str()
+            ),
+            "case {refused_case:?}: expected the refusal naming {named:?}, got {answered_code} \
+             with {answered:?}"
+        );
+    }
+
+    // A status filter the enum DOES publish is served, so the rows above are refused for the
+    // value they name and not for naming the member at all.
+    {
+        let body = ok(
+            &router,
+            "ListGatewayClusterAssociations",
+            json!({ "status": ["INACTIVE"] }),
+            "a published status no association is in",
+        )
+        .await;
+        assert_eq!(
+            body["gatewayClusterAssociations"].as_array().map(Vec::len),
             Some(0),
-            "case {served_case:?}: expected a served, empty listing, got {body}"
+            "case {case:?}: expected a served, empty listing for a published status no \
+             association is in, got {body}"
         );
     }
 

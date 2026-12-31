@@ -13,15 +13,18 @@
 //!   `PlatformBranchSummary$LifecycleState`), and a client filtering on the state
 //!   it was just told must not be refused its own value. A value in NEITHER
 //!   spelling is still refused.
-//! * A platform branch publishes every version of it the service has released:
-//!   the branch's current version, `Ready` and `Recommended`, and the release it
-//!   superseded, still `Ready` and launchable — which is what makes a minor
-//!   platform update available to an environment running the older one.
+//! * A platform branch has a single recommended platform version, and that is
+//!   the one a listing names for it: `Ready` and `Recommended`. The release it
+//!   superseded is still served by ARN, `Ready` and launchable — which is what
+//!   makes a minor platform update available to an environment running the older
+//!   one.
 //!
 //! The rows are the service's own catalog (`ListPlatformBranches`,
 //! `ListPlatformVersions`), read over the wire rather than written out here, so
 //! the rules are asserted over every branch and every state the catalog holds
 //! and not only over the ones the issue cited.
+
+use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 use crate::lifecycle::{Emulator, TEST_REGION};
 use crate::platform_branches::{branches, filter_params, full_catalog, list, Branch};
@@ -296,16 +299,18 @@ async fn a_tier_type_filter_selects_the_branches_supporting_the_tier() {
     }
 }
 
-/// Every branch that publishes a platform version publishes MORE THAN ONE, all
-/// `Ready`, with exactly one of them — the newest — its `Recommended` version.
-/// That is what makes a platform update available to an environment running any
-/// of the others.
+/// Every branch that a listing names a platform version for names exactly ONE —
+/// its `Ready`, `Recommended` release — while the release that version
+/// superseded is still served by ARN, `Ready` and carrying no life-cycle state.
+/// That older release is what makes a platform update available to an
+/// environment running it.
 #[tokio::test]
 async fn every_published_branch_offers_a_superseded_ready_version() {
     let emulator = Emulator::new();
     let catalog = full_catalog(&emulator).await;
 
     let mut branches_with_versions = 0usize;
+    let mut superseded_releases = 0usize;
     for branch in &catalog {
         let case = branch.branch_name.as_str();
         let versions = versions_of(&emulator, case).await;
@@ -316,58 +321,88 @@ async fn every_published_branch_offers_a_superseded_ready_version() {
         }
         branches_with_versions += 1;
 
-        assert!(
-            versions.len() >= 2,
-            "case {case:?}: a branch publishes the release its current version superseded \
-             beside it, got {:?}",
-            published(&versions)
-        );
-        for version in &versions {
-            assert_eq!(
-                version.status, READY,
-                "case {case:?}: every published version is launchable, so {} must be \
-                 {READY}, got {:?} for {}",
-                version.version, version.status, version.arn
-            );
-            assert!(
-                version
-                    .arn
-                    .ends_with(&format!("/{case}/{}", version.version)),
-                "case {case:?}: a version's ARN names its branch and itself, got {:?}",
-                version.arn
-            );
-        }
-        let recommended: Vec<&str> = versions
-            .iter()
-            .filter(|version| version.lifecycle_state == RECOMMENDED)
-            .map(|version| version.version.as_str())
-            .collect();
         assert_eq!(
-            recommended.len(),
+            versions.len(),
             1,
-            "case {case:?}: exactly one published version of a branch is its recommended one, \
-             got {:?}",
+            "case {case:?}: a branch has a single recommended platform version, so a listing \
+             names one, got {:?}",
             published(&versions)
         );
-        // And it is the NEWEST: every other published version orders below it.
-        for version in &versions {
-            if version.lifecycle_state == RECOMMENDED {
-                continue;
-            }
-            assert!(
-                eb_version_below(&version.version, recommended[0]),
-                "case {case:?}: the superseded version {:?} must order below the \
-                 recommended {:?}",
-                version.version,
-                recommended[0]
-            );
-        }
+        let recommended = &versions[0];
+        assert_eq!(
+            recommended.status, READY,
+            "case {case:?}: the recommended version is launchable, so {} must be {READY}, got \
+             {:?}",
+            recommended.version, recommended.status
+        );
+        assert_eq!(
+            recommended.lifecycle_state, RECOMMENDED,
+            "case {case:?}: a listed version is its branch's recommended one, got {:?}",
+            recommended.lifecycle_state
+        );
+        assert!(
+            recommended
+                .arn
+                .ends_with(&format!("/{case}/{}", recommended.version)),
+            "case {case:?}: a version's ARN names its branch and itself, got {:?}",
+            recommended.arn
+        );
+
+        // The release that version superseded: addressed by its own ARN, since a
+        // listing names only the recommended one.
+        let Some(superseded) = superseded_release(case) else {
+            continue;
+        };
+        superseded_releases += 1;
+        let arn = eb::state::platform_arn_of(TEST_REGION, case, &superseded);
+        let described = emulator
+            .call("DescribePlatformVersion", &[("PlatformArn", arn.as_str())])
+            .await;
+        assert_eq!(
+            described.status, 200,
+            "case {case:?}: the superseded release {superseded} must be served, got {} and body \
+             {}",
+            described.status, described.body
+        );
+        assert_eq!(
+            described.value("PlatformDescription/PlatformStatus"),
+            Some(READY),
+            "case {case:?}: the superseded release stays launchable, got {}",
+            described.body
+        );
+        assert_eq!(
+            described.value("PlatformDescription/PlatformLifecycleState"),
+            None,
+            "case {case:?}: only the newest release of a branch is its recommended one, got {}",
+            described.body
+        );
+        assert!(
+            eb_version_below(&superseded, &recommended.version),
+            "case {case:?}: the superseded version {superseded:?} must order below the \
+             recommended {:?}",
+            recommended.version
+        );
     }
     assert!(
         branches_with_versions > 1,
         "case \"catalog spread\": expected several branches to publish versions, got \
          {branches_with_versions}"
     );
+    assert!(
+        superseded_releases > 1,
+        "case \"catalog spread\": expected several branches to hold a superseded release, got \
+         {superseded_releases}"
+    );
+}
+
+/// The release the current version of the branch `branch_name` superseded, read
+/// from the service's own catalog — the version a listing no longer names but
+/// the service still serves.
+fn superseded_release(branch_name: &str) -> Option<String> {
+    eb::state::SOLUTION_STACKS
+        .iter()
+        .find(|stack| stack.branch_name == branch_name)
+        .and_then(|stack| stack.superseded_version())
 }
 
 /// The versions `published` carries, as the `(version, status, life-cycle state)` triples
@@ -411,12 +446,11 @@ async fn an_environment_launches_on_the_superseded_release() {
     let catalog = full_catalog(&emulator).await;
 
     // Three branches of the catalog, so the rule is not asserted on one row:
-    // the first branch that publishes versions, and the next two after it.
-    let mut rows: Vec<(String, Vec<PublishedVersion>)> = Vec::new();
+    // the first branches that hold a release their current version superseded.
+    let mut rows: Vec<(String, String)> = Vec::new();
     for branch in &catalog {
-        let versions = versions_of(&emulator, &branch.branch_name).await;
-        if versions.len() >= 2 {
-            rows.push((branch.branch_name.clone(), versions));
+        if let Some(superseded) = superseded_release(&branch.branch_name) {
+            rows.push((branch.branch_name.clone(), superseded));
         }
         if rows.len() == 3 {
             break;
@@ -425,7 +459,7 @@ async fn an_environment_launches_on_the_superseded_release() {
     assert_eq!(
         rows.len(),
         3,
-        "case \"catalog spread\": expected at least three branches publishing several versions"
+        "case \"catalog spread\": expected at least three branches holding a superseded release"
     );
 
     let created = emulator
@@ -440,16 +474,11 @@ async fn an_environment_launches_on_the_superseded_release() {
         created.status, created.body
     );
 
-    for (index, (branch_name, versions)) in rows.iter().enumerate() {
+    for (index, (branch_name, version)) in rows.iter().enumerate() {
         let case = branch_name.as_str();
-        // The superseded release: the one published version that is not the
-        // branch's recommended one.
-        let superseded = versions
-            .iter()
-            .find(|version| version.lifecycle_state != RECOMMENDED)
-            .unwrap_or_else(|| panic!("case {case:?}: the branch publishes a superseded release"));
-        let arn = &superseded.arn;
-        let version = &superseded.version;
+        // The superseded release, addressed by its own ARN: a listing names only
+        // the branch's recommended version.
+        let arn = &eb::state::platform_arn_of(TEST_REGION, branch_name, version);
 
         let described = emulator
             .call("DescribePlatformVersion", &[("PlatformArn", arn)])

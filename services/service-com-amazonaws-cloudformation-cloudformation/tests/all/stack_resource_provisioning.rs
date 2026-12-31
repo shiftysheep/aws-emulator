@@ -137,22 +137,78 @@ pub(crate) async fn s3_in(
 /// `s3://<bucket>/<key>` it carries whose key names a .zip, which is the form `CodeUri` and
 /// `ContentUri` take, so a suite stages exactly what its own template names and nothing else.
 pub(crate) async fn stage_code_objects(router: &MultiServiceRouter, case: &str, template: &str) {
-    for (bucket, key) in staged_locations(template) {
-        let created = s3(router, "PUT", &format!("/{bucket}"), b"").await;
+    stage_code_objects_in(router, REGION, case, template).await;
+}
+
+/// [`stage_code_objects`], staged at and signed for `region`'s own endpoint.
+///
+/// Amazon S3 serves a bucket only at the endpoint of the Region it was created in, and AWS Lambda
+/// reads a function's package out of the object store in the Region the function is created in, so
+/// a suite that deploys outside the default Region has to stage its packages THERE — the
+/// parameterised form of the staging above, for the same reason [`s3_in`] is the parameterised
+/// form of the target's one S3 caller.
+pub(crate) async fn stage_code_objects_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    template: &str,
+) {
+    // Each bucket is created ONCE, however many objects it holds: outside the Region where "if
+    // you re-create an existing bucket that you already own […] Amazon S3 returns 200 OK", a
+    // second create of a name the caller already owns is refused rather than served.
+    let locations = staged_locations(template);
+    let mut created_buckets: Vec<String> = Vec::new();
+    for (bucket, _) in &locations {
+        if created_buckets.contains(bucket) {
+            continue;
+        }
+        created_buckets.push(bucket.clone());
+        let created = s3_in(
+            router,
+            region,
+            crate::harness::AMBIENT_ACCESS_KEY_ID,
+            "PUT",
+            &format!("/{bucket}"),
+            created_in(region).as_bytes(),
+        )
+        .await;
         assert!(
             (200..300).contains(&created.status),
             "case {case:?}: the bucket {bucket} must be created first, got {} {}",
             created.status,
             created.body
         );
+    }
+    for (bucket, key) in &locations {
         let archive = package("index.py", "def handler(event, context):\n    return {}\n");
-        let staged = s3(router, "PUT", &format!("/{bucket}/{key}"), &archive).await;
+        let staged = s3_in(
+            router,
+            region,
+            crate::harness::AMBIENT_ACCESS_KEY_ID,
+            "PUT",
+            &format!("/{bucket}/{key}"),
+            &archive,
+        )
+        .await;
         assert!(
             (200..300).contains(&staged.status),
             "case {case:?}: the archive {key} must be staged first, got {} {}",
             staged.status,
             staged.body
         );
+    }
+}
+
+/// The `CreateBucket` body that puts a bucket in `region`: "buckets in Region us-east-1 have a
+/// LocationConstraint of null", so the default Region is asked for with no body at all and every
+/// other Region with its own name as the constraint.
+fn created_in(region: &str) -> String {
+    match region == REGION {
+        true => String::new(),
+        false => format!(
+            "<CreateBucketConfiguration><LocationConstraint>{region}\
+             </LocationConstraint></CreateBucketConfiguration>"
+        ),
     }
 }
 

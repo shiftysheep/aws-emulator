@@ -657,8 +657,8 @@ struct MockedErrorCase {
 /// catcher makes it `CAUGHT_ERROR` and carries the error output to its own `Next`,
 /// and a failure neither answers for is `FAILED`.
 ///
-/// Rows vary along the error the mock names — including the one name the catcher's
-/// documented wildcard does not take over — and the number of attempts the request
+/// Rows vary along the error the mock names — including the name the catcher's wildcard
+/// excludes for a closure the service observes — and the number of attempts the request
 /// says have already been taken, which is what crosses the retrier's `MaxAttempts`.
 #[tokio::test]
 async fn a_mocked_error_is_answered_by_the_state_s_own_retry_and_catch() {
@@ -697,13 +697,15 @@ async fn a_mocked_error_is_answered_by_the_state_s_own_retry_and_catch() {
         },
         MockedErrorCase {
             // "States.TaskFailed acts as a wildcard that matches any known error name
-            // except for States.Timeout": the one error this catcher does not take
-            // over, so the state fails with it.
-            case: "the one error the catcher's wildcard excludes",
+            // except for States.Timeout": that exception is a closure of the task's own
+            // CLOCK, which the service observes — a mocked error output names the error
+            // the work reported, nothing having been invoked and no clock having closed,
+            // so the wildcard answers for it under that name too.
+            case: "the name the wildcard excludes for a closure the service observed",
             error: "States.Timeout",
             taken: None,
-            status: "FAILED",
-            next_state: None,
+            status: "CAUGHT_ERROR",
+            next_state: Some("Recover"),
             interval: None,
         },
     ];
@@ -1017,7 +1019,7 @@ async fn a_mocked_result_must_conform_to_the_mocked_apis_schema() {
             MOCKED_TASK,
             r#"{"StatusCode":"200"}"#,
             None,
-            Some("Mock result schema validation error: Field 'StatusCode' must be an integer"),
+            Some("Mock result schema validation error: Field 'StatusCode' must be a number"),
         ),
         (
             "the AWS SDK family's spelling of the same operation",
@@ -1107,6 +1109,311 @@ async fn a_mocked_result_must_conform_to_the_mocked_apis_schema() {
                 );
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A mocked result stands in for the invocation's own answer
+// ---------------------------------------------------------------------------
+
+/// What a `mock.result` that is no JSON document at all is refused with.
+const MOCK_RESULT_NOT_JSON: &str = "Mocked result must be valid JSON";
+
+/// What a `Task` state's mocked result that is no JSON object is refused with.
+const MOCK_RESULT_NOT_AN_OBJECT: &str = "Mocked result must be a valid JSON object.";
+
+/// What a `Map` state's mocked result that is no array is refused with.
+const MOCK_RESULT_NOT_AN_ARRAY: &str = "Mocked result must be an array.";
+
+/// One row of the mocked-result shape table: the case, the state under test, the mocked
+/// result, the `fieldValidationMode` the mock names, and the refusal message — or `None`
+/// where the mock stands in for the invocation and is served.
+type MockShapeRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+/// A mocked result stands in for the state's own invocation, so it has to be the document
+/// that invocation produces: a `Task` state's answer DOCUMENT, a `Map` state's array of
+/// what its iterations produced — and, either way, a JSON document at all.
+///
+/// Rows span the JSON the mock carries (text no reader reads, an array, a number, a
+/// string, `null`, an object), the two state types whose invocation produces different
+/// documents, and the validation mode that judges the members of none of them (which does
+/// not make a document that stands in for no answer into one).
+#[tokio::test]
+async fn a_mocked_result_must_be_the_document_the_invocation_produces() {
+    const MOCKED_MAP: &str = r#"{"Type":"Map","ItemProcessor":{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"End":true}"#;
+    // (case, the state under test, the mocked result, the mode, the refusal — or `None`
+    // where the mock stands in for the invocation and is served)
+    let rows: [MockShapeRow; 9] = [
+        (
+            "a task's result that no JSON reader reads",
+            MOCKED_TASK,
+            "{not json",
+            Some("NONE"),
+            Some(MOCK_RESULT_NOT_JSON),
+        ),
+        (
+            "a map's result that no JSON reader reads",
+            MOCKED_MAP,
+            "[1,",
+            None,
+            Some(MOCK_RESULT_NOT_JSON),
+        ),
+        (
+            "a task's result that is an array",
+            MOCKED_TASK,
+            "[1]",
+            Some("NONE"),
+            Some(MOCK_RESULT_NOT_AN_OBJECT),
+        ),
+        (
+            "a task's result that is a number",
+            MOCKED_TASK,
+            "7",
+            Some("NONE"),
+            Some(MOCK_RESULT_NOT_AN_OBJECT),
+        ),
+        (
+            "a task's result that is a string",
+            MOCKED_TASK,
+            r#""done""#,
+            Some("NONE"),
+            Some(MOCK_RESULT_NOT_AN_OBJECT),
+        ),
+        (
+            "a task's result that is null",
+            MOCKED_TASK,
+            "null",
+            Some("NONE"),
+            Some(MOCK_RESULT_NOT_AN_OBJECT),
+        ),
+        (
+            "a task's result that is the answer document it stands in for",
+            MOCKED_TASK,
+            r#"{"Payload":{"sum":7}}"#,
+            Some("NONE"),
+            None,
+        ),
+        (
+            "a map's result that is an object",
+            MOCKED_MAP,
+            r#"{"ok":true}"#,
+            None,
+            Some(MOCK_RESULT_NOT_AN_ARRAY),
+        ),
+        (
+            "a map's result that is the array of its iterations",
+            MOCKED_MAP,
+            "[]",
+            None,
+            None,
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    for (case, definition, result, mode, refusal) in rows {
+        let mut mock = json!({ "result": result });
+        if let Some(mode) = mode {
+            mock["fieldValidationMode"] = json!(mode);
+        }
+        let (status, body) = emulator
+            .call(
+                "TestState",
+                &json!({
+                    "definition": definition,
+                    "input": "{}",
+                    "roleArn": ROLE_ARN,
+                    "mock": mock,
+                }),
+            )
+            .await;
+        let Some(expected) = refusal else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the mock to be served, got {status} with {body:?}"
+            );
+            continue;
+        };
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected a 400 ValidationException, got {status} with {body:?}"
+        );
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some(expected),
+            "case {case:?}: expected the message {expected:?}, got {body:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The members the state's own call owes
+// ---------------------------------------------------------------------------
+
+/// The name the ONE state a request carries alone is judged under, which is the name every
+/// subject of its refusal locates the state by — and the name the rows that NAME their
+/// state declare it under, so one location serves both forms.
+const SINGLE_STATE: &str = "StateName";
+
+/// The subject such a refusal states about a field the request at `location` owes.
+fn owed_subject(field: &str, location: &str) -> String {
+    format!(
+        "SCHEMA_VALIDATION_FAILED: The field '{field}' is required but was missing at {location}"
+    )
+}
+
+/// The subject such a refusal states about a field that names no member of the call.
+fn unsupported_subject(field: &str, location: &str) -> String {
+    format!(
+        "SCHEMA_VALIDATION_FAILED: The field \"{field}\" is not supported by Step Functions at \
+         {location}"
+    )
+}
+
+/// One row of the owed-member table: the case, the `Resource` the state names, its payload
+/// template, whether the request NAMES the state (so the definition is a whole state
+/// machine) rather than carrying it alone, and the subjects the refusal states — empty
+/// where the template carries every member its call needs, which is tested.
+type OwedRow = (&'static str, &'static str, fn() -> Value, bool, &'static [&'static str]);
+
+/// A `Task` state under test is reported for EVERY member the call its payload template
+/// builds owes, and a template that owes one is reported for THAT alone — the fields that
+/// name no member of the call being judged only once the request carries every member it
+/// needs.
+///
+/// Rows span the number of members a request can owe (one and two), both ways `TestState`
+/// is handed the state (carried alone — the walk that judges one state — and named inside
+/// a state machine), three integrations, a field that names no member of the call beside a
+/// template that owes members and beside one that owes none, and a template that carries
+/// everything its call needs, which is judged on its mocked result instead.
+#[tokio::test]
+async fn a_state_under_test_is_reported_for_every_member_its_call_owes() {
+    let rows: [OwedRow; 6] = [
+        (
+            // Two members at once, from the walk that judges ONE state: a state owing two
+            // is reported for both, as a definition carrying that state would be. The
+            // field naming no member of the read is not reported beside them.
+            "an item read owing both of its members, carried alone",
+            "arn:aws:states:::dynamodb:getItem",
+            || json!({ "FunctionName": "greet" }),
+            false,
+            &["Key", "TableName"],
+        ),
+        (
+            // The same field, in a template that carries every member the read needs:
+            // THAT is where a field naming no member of it is reported.
+            "the same read carrying both members beside that field",
+            "arn:aws:states:::dynamodb:getItem",
+            || {
+                json!({
+                    "TableName": "orders",
+                    "Key": { "pk": { "S": "o-1" } },
+                    "FunctionName": "greet",
+                })
+            },
+            false,
+            &["\"FunctionName\""],
+        ),
+        (
+            "a job run owing the job it runs, carried alone",
+            "arn:aws:states:::glue:startJobRun",
+            || json!({ "Arguments": { "--kind": "nightly" } }),
+            false,
+            &["JobName"],
+        ),
+        (
+            // The same walk over a state NAMED inside a state machine, owing two of the
+            // three members its call needs.
+            "a backup job owing all but its vault, named inside a machine",
+            "arn:aws:states:::aws-sdk:backup:startBackupJob",
+            || json!({ "BackupVaultName": "vault" }),
+            true,
+            &["ResourceArn", "IamRoleArn"],
+        ),
+        (
+            "a query owing the statement it runs, named inside a machine",
+            "arn:aws:states:::athena:startQueryExecution",
+            || json!({ "WorkGroup": "primary" }),
+            true,
+            &["QueryString"],
+        ),
+        (
+            "a read carrying every member its call needs",
+            "arn:aws:states:::dynamodb:getItem",
+            || json!({ "TableName": "orders", "Key": { "pk": { "S": "o-1" } } }),
+            false,
+            &[],
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    for (case, resource, template, names_the_state, subjects) in rows {
+        let state = json!({
+            "Type": "Task",
+            "Resource": resource,
+            "Parameters": template(),
+            "End": true,
+        });
+        let definition = match names_the_state {
+            true => json!({ "StartAt": SINGLE_STATE, "States": { SINGLE_STATE: state } }),
+            false => state,
+        };
+        let mut request = json!({
+            "definition": definition.to_string(),
+            "roleArn": ROLE_ARN,
+            // A mocked result the invoked operation's own output refuses, so a row
+            // reported for its DEFINITION proves the definition is judged first.
+            "mock": { "result": r#"{"Item":"not an object"}"# },
+        });
+        if names_the_state {
+            request["stateName"] = json!(SINGLE_STATE);
+        }
+        let (status, body) = emulator.call("TestState", &request).await;
+
+        if subjects.is_empty() {
+            // The template carries every member its call needs, so the definition is no
+            // longer what the request is refused for: the mocked result it carried is,
+            // which is what the definition being judged FIRST means.
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: expected the mocked result to be judged, got {status} with \
+                 {body:?}"
+            );
+            let actual = string(&body, "message");
+            assert_eq!(
+                actual, "Mock result schema validation error: Field 'Item' must be an object",
+                "case {case:?}: expected the mocked result's own refusal, got {actual:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "InvalidDefinition"),
+            "case {case:?}: expected a 400 InvalidDefinition, got {status} with {body:?}"
+        );
+        let location = format!("/States/{SINGLE_STATE}/Parameters");
+        // A field stated in double quotes is one that names no member of the call; every
+        // other is a member the request owes.
+        let stated: Vec<String> = subjects
+            .iter()
+            .map(|field| match field.strip_prefix('"').and_then(|f| f.strip_suffix('"')) {
+                Some(field) => unsupported_subject(field, &location),
+                None => owed_subject(field, &location),
+            })
+            .collect();
+        let expected = format!("Invalid State Machine Definition: '{}'", stated.join(", "));
+        let actual = string(&body, "message");
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {actual:?}"
+        );
     }
 }
 

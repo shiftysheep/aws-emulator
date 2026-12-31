@@ -226,25 +226,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every modelled constraint on this input is refused by the centralized walk
         // before this body runs: `KeyMaterialType` and `WrappingKeyAlgorithm` being
         // present, and both of those enums' value lists. What is left for this body is
-        // what the model cannot say: which wrapping key algorithm the material type a
-        // caller is preparing admits ("At this time, RSA_2048 is the allowed algorithm
-        // for TR-34 WrappedKeyBlock import. Additionally, RSA_2048, RSA_3072, RSA_4096
-        // are the allowed algorithms for RSA WrappedKeyCryptogram import",
-        // `WrappingKeyAlgorithm`'s own documentation), which the state module states
-        // once for both operations of this slice.
+        // what the model cannot say: that a wrapping key is an RSA key of one of the
+        // sizes `WrappingKeyAlgorithm`'s own documentation names ("RSA_2048, RSA_3072,
+        // RSA_4096"), which the state module states once for both operations of this
+        // slice.
         let state = crate::state::service_state(&*self.engine).ok_or_else(internal)?;
 
-        let admitted = crate::state::wrapping_key_algorithms(&input.key_material_type);
+        let admitted = crate::state::RSA_WRAPPING_KEY_ALGORITHMS;
         if !admitted.contains(&input.wrapping_key_algorithm.as_str()) {
             return Err(GetParametersForImportErrorModeled::ValidationException(
                 ValidationException {
-                    // Worded the way this service states a pair of attributes that
-                    // describe nothing together (`CreateKey`'s "KeyAlgorithm … is not
-                    // valid for the KeyUsage …"), naming the two members the request
-                    // carried rather than any value of one recorded call.
-                    message: Some(format!(
-                        "WrappingKeyAlgorithm {} is not valid for the KeyMaterialType {}.",
-                        input.wrapping_key_algorithm, input.key_material_type
+                    // An algorithm this operation does not support is refused by naming
+                    // the member that carried it, the value the REQUEST carried and this
+                    // operation — the one sentence both directions of the exchange word a
+                    // refused algorithm with (`crate::state::algorithm_not_valid_for`), so
+                    // the caller learns which input was wrong.
+                    message: Some(crate::state::algorithm_not_valid_for(
+                        "WrappingKeyAlgorithm",
+                        &input.wrapping_key_algorithm,
+                        Self::NAME,
                     )),
                 },
             )

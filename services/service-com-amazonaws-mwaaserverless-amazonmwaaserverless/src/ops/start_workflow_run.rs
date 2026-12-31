@@ -254,13 +254,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::configuration_dependencies::unassumable_execution_role`).
         // Resolving it is a call into another emulated service, so the version it reads
         // is taken under a guard of its own, which is released again before the ask — the
-        // shape `UpdateWorkflow` resolves its own dependencies in.
+        // shape `UpdateWorkflow` resolves its own dependencies in. The same guard reads
+        // what the ENVIRONMENT this run executes with is resolved from, because that too
+        // is settled by calls into another service, made below with nothing of this store
+        // held.
         //
         // Nothing is asked for a request that would admit NO run: a workflow or version
         // this endpoint does not hold is the lookup miss the admission below reports, a
         // workflow tearing down is its conflict, and a repeated `ClientToken` reports the
         // run it already started rather than being judged a second time.
-        let role_to_assume = {
+        let to_resolve = {
             let mut store = state.lock();
             store.advance_clock();
             let replaying = tokens
@@ -279,19 +282,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .workflow_in(&region, &input.workflow_arn)
                     .filter(|workflow| !workflow.is_deleting())
                     .and_then(|workflow| workflow.version(requested))
-                    .map(|version| version.snapshot.role_arn.clone())
+                    .map(|version| {
+                        (
+                            version.snapshot.role_arn.clone(),
+                            version.snapshot.environment.clone(),
+                            version.snapshot.workflow_definition.clone(),
+                        )
+                    })
             }
         };
-        if let Some(role_arn) = role_to_assume {
+        if let Some((role_arn, _, _)) = to_resolve.as_ref() {
             if let Some(refusal) =
                 crate::state::configuration_dependencies::unassumable_execution_role(
-                    ctx, &region, &role_arn,
+                    ctx, &region, role_arn,
                 )
                 .await
             {
                 return Err(StartWorkflowRunErrorModeled::ValidationException(refusal).into());
             }
         }
+
+        // The environment THIS run executes with: the variables the version it runs froze,
+        // plus the Apache Airflow variables its tasks look up, resolved through the secrets
+        // backend that version configures
+        // (`crate::state::airflow_variables::resolve_run_environment`). Resolved PER RUN —
+        // a version freezes the backend's configuration, never the values read through it,
+        // so a value that changed in the store since the last run reaches this one — and
+        // resolved HERE, with no store of this service held, because each lookup is a call
+        // into the service that holds the secret.
+        let run_environment = match to_resolve.as_ref() {
+            Some((_, environment, definition)) => {
+                crate::state::airflow_variables::resolve_run_environment(
+                    ctx,
+                    &region,
+                    environment.as_ref(),
+                    definition.as_deref(),
+                )
+                .await
+            }
+            None => crate::state::airflow_variables::RunEnvironment::default(),
+        };
 
         // The identity context THIS caller's request carries, which is what the run it
         // starts executes with beside the version's execution role — whatever `OnBehalfOf`
@@ -409,6 +439,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it however the workflow is updated afterwards.
         let execution = crate::state::workflow_execution::ExecutionPlan::of(
             version.snapshot.workflow_definition.as_deref(),
+            &run_environment,
         );
         // Where this run's output is exported: the log group that same version's
         // `LoggingConfiguration` names, frozen with the plan, so a run keeps the

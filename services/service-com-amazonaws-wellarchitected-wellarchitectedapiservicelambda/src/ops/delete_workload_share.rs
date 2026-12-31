@@ -230,7 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_none()
         {
             return Err(DeleteWorkloadShareErrorModeled::ResourceNotFoundException(
-                crate::state::workload_share_not_found(&input.workload_id, &input.share_id),
+                crate::state::share_not_found(&input.share_id),
             )
             .into());
         }

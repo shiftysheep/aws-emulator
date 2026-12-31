@@ -4,22 +4,22 @@
 //!
 //! The rule under test, one level above any single call:
 //!
-//! > A continuation token is a resumption cursor over ONE stream's fragment log, so it names
-//! > the LOWEST position in that log among the fragments the session it resumes has not been
-//! > handed: the read presenting it delivers every one of those fragments — answered in the
-//! > order this operation documents for the stream it returns, by fragment number — and
-//! > skips none of them, at the cost of repeating a chunk that sits between them in the log
+//! > A continuation token is a resumption cursor over ONE stream's NUMBERING: it names the
+//! > position in that numbering the session it was handed to has been delivered THROUGH, so
+//! > the read presenting it delivers exactly the fragments the stream numbered after that
+//! > position — answered in the order this operation documents for the stream it returns, by
+//! > fragment number — with none of them skipped and none of the chunks that session already
+//! > handed over repeated
 //! > (`GetMediaOutput$Payload`: "In the event your GetMedia call terminates, you can use this
 //! > continuation token in your next request to get the next chunk where the last request
-//! > terminated"). Every mutation of the log moves that cursor with it: a fragment the ingest
-//! > plane takes in CAPTURE order lands INSIDE the log — a reconnecting producer's session
-//! > legitimately names instants an earlier session already covered — and such a fragment is
-//! > media no session of that cursor chain has handed over, so the cursor resumes AT it
-//! > rather than past it; a fragment the per-stream ceiling evicts leaves the log, and the
-//! > cursors behind the gap it closed are renumbered with it. So the client that follows the
-//! > token channel — the only channel the model hands the token back through — is given every
-//! > chunk the stream numbered after the one it last read, exactly as the sibling
-//! > FRAGMENT_NUMBER cursor over that same numbering gives it
+//! > terminated"). A mutation of the log moves nothing: a fragment the ingest plane takes in
+//! > CAPTURE order lands INSIDE the log — a reconnecting producer's session legitimately names
+//! > instants an earlier session already covered — and carries a LATER number wherever it
+//! > lands, so it is media no session of that cursor chain has handed over and the cursor
+//! > delivers it; a fragment the per-stream ceiling evicts is simply no longer there to
+//! > deliver. So the client that follows the token channel — the only channel the model hands
+//! > the token back through — is given every chunk the stream numbered after the one it last
+//! > read, exactly as the sibling FRAGMENT_NUMBER cursor over that same numbering gives it
 //! > (`crate::get_media_fragment_number_cursor_across_an_out_of_order_ingest`).
 //!
 //! The rows span what the rule generalises over: how much media the log holds when the
@@ -42,20 +42,20 @@ use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use media::ops::get_media::ID_TAGS;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness, REGION};
-use crate::get_media::{in_fragment_number_order, read_kvs_tags, split_payload};
+use crate::get_media::{issued_fragment_number, read_kvs_tags, split_payload};
 
-/// `numbers`, in the order a `GetMedia` payload answers the chunks carrying them: by
-/// fragment number ([`in_fragment_number_order`]).
-fn answered_in_number_order(numbers: &[String]) -> Vec<String> {
-    in_fragment_number_order(numbers)
-        .into_iter()
-        .map(|at| numbers[at].clone())
-        .collect()
+/// The position in its stream's numbering that the fragment number `number` states — the
+/// ordinal of the fragment it names, which is what this suite keys its media bytes by.
+fn position_of(number: &str) -> u64 {
+    media::state::fragment_position_in(number).unwrap_or(u64::MAX)
 }
 
-/// One fragment number as a value, for the oracle's own comparison of the numbering.
-fn value_of(number: &str) -> u128 {
-    number.parse().unwrap_or(u128::MAX)
+/// `numbers`, in the order a `GetMedia` payload answers the chunks carrying them: by
+/// fragment number, which for one stream's numbers is by the position each states.
+fn answered_in_number_order(numbers: &[String]) -> Vec<String> {
+    let mut answered = numbers.to_vec();
+    answered.sort_by_key(|number| position_of(number));
+    answered
 }
 
 /// The chunks the session that resumes on the cursor handed out with fragment `own` must
@@ -63,15 +63,16 @@ fn value_of(number: &str) -> u128 {
 ///
 /// The rule as the client holding that cursor sees it: a whole-log read handed it every
 /// fragment the stream had numbered up to `own` and none numbered later, so the fragments
-/// still to deliver are exactly the ones numbered after `own` — wherever the log holds them.
-/// A session is a contiguous run of the log to its end, so it starts at the LOWEST index of
-/// those fragments, leaving none of them behind, and is answered in fragment-number order.
+/// still to deliver are exactly the ones numbered after `own` — wherever the log holds them
+/// — answered in fragment-number order.
 fn resumes_with(in_the_log: &[String], own: &str) -> Vec<String> {
-    let cursor = in_the_log
+    let after = position_of(own);
+    let left: Vec<String> = in_the_log
         .iter()
-        .position(|number| value_of(number) > value_of(own))
-        .unwrap_or(in_the_log.len());
-    answered_in_number_order(&in_the_log[cursor..])
+        .filter(|number| position_of(number) > after)
+        .cloned()
+        .collect();
+    answered_in_number_order(&left)
 }
 
 /// The epoch instant every capture instant in this suite is laid out from.
@@ -181,7 +182,14 @@ fn rows() -> Vec<Row> {
 /// The SERVER timestamp follows the order the fragments were received in, whatever their
 /// capture instants do: it is when this service accepted the fragment, which a reconnecting
 /// session cannot move backwards.
-fn produce(harness: &Harness, case: &str, stream: &str, number: usize, offset: u64) -> String {
+fn produce(
+    harness: &Harness,
+    case: &str,
+    stream: &str,
+    arn: &str,
+    number: usize,
+    offset: u64,
+) -> String {
     let state = media::state::service_state(&*harness.engine).expect("the media store");
     let mut store = state.lock();
     let minted = store
@@ -200,7 +208,7 @@ fn produce(harness: &Harness, case: &str, stream: &str, number: usize, offset: u
         .unwrap_or_else(|| panic!("case {case:?}: a registered stream must take media"));
     assert_eq!(
         minted,
-        number.to_string(),
+        issued_fragment_number(arn, number as u64),
         "case {case:?}: fragment numbers are minted in receive order, got {minted:?}"
     );
     minted
@@ -236,7 +244,7 @@ async fn a_cursor_resumes_with_every_fragment_an_out_of_order_ingest_added() {
         let case = row.case;
         let harness = Harness::new();
         let name = format!("cursor-order-probe-{index}");
-        harness.create_stream(&name).await;
+        let arn = harness.create_stream(&name).await;
         let addressing = serde_json::json!({ "StreamName": name });
 
         // The first session's media, written in capture order: the log it leaves is the
@@ -244,7 +252,7 @@ async fn a_cursor_resumes_with_every_fragment_an_out_of_order_ingest_added() {
         let mut captured: Vec<(usize, u64)> = Vec::new();
         for offset in row.first_session {
             let number = captured.len() + 1;
-            produce(&harness, case, &name, number, *offset);
+            produce(&harness, case, &name, &arn, number, *offset);
             captured.push((number, *offset));
         }
 
@@ -285,7 +293,7 @@ async fn a_cursor_resumes_with_every_fragment_an_out_of_order_ingest_added() {
         // session already covered.
         for offset in row.reconnected_session {
             let number = captured.len() + 1;
-            produce(&harness, case, &name, number, *offset);
+            produce(&harness, case, &name, &arn, number, *offset);
             captured.push((number, *offset));
         }
 
@@ -295,7 +303,7 @@ async fn a_cursor_resumes_with_every_fragment_an_out_of_order_ingest_added() {
         log_order.sort_by_key(|(_, offset)| *offset);
         let in_the_log: Vec<String> = log_order
             .iter()
-            .map(|(number, _)| number.to_string())
+            .map(|(number, _)| issued_fragment_number(&arn, *number as u64))
             .collect();
         // And the order a payload answers that run in: by fragment number, which is the
         // order `GetMedia` documents for the stream it returns.
@@ -338,7 +346,7 @@ async fn a_cursor_resumes_with_every_fragment_an_out_of_order_ingest_added() {
             // The invariant the cursor exists for: no fragment the stream numbered after the
             // chunk that carried the token is left out, wherever the log holds it.
             for number in &in_the_log {
-                if value_of(number) > value_of(own_number) {
+                if position_of(number) > position_of(own_number) {
                     assert!(
                         answered.contains(number),
                         "case {case:?}: resuming after fragment {own_number} skipped fragment \
@@ -370,7 +378,7 @@ async fn a_cursor_resumes_with_every_fragment_an_out_of_order_ingest_added() {
             let media: Vec<Vec<u8>> = expected
                 .iter()
                 .map(|number| {
-                    chunk_bytes(number.parse().expect("a decimal fragment number"))
+                    chunk_bytes(usize::try_from(position_of(number)).unwrap_or_default())
                 })
                 .collect();
             split_payload(
@@ -385,8 +393,8 @@ async fn a_cursor_resumes_with_every_fragment_an_out_of_order_ingest_added() {
 /// RULE (the same one, where the log is also EVICTING): a log at its per-stream ceiling
 /// drops a fragment to make room for the arriving one, and a cursor the reader already holds
 /// still resumes with every fragment the log holds that the stream numbered after the chunk
-/// which carried it — the eviction renumbers the cursors behind the gap it closed, and the
-/// capture-order insert hands the cursors it put a fragment behind that fragment.
+/// which carried it — the arriving fragment carries a later number wherever the capture order
+/// puts it, and the evicted one is simply no longer there to deliver.
 #[tokio::test]
 async fn a_cursor_survives_an_out_of_order_ingest_at_the_log_ceiling() {
     let ceiling = media::state::MAX_STORED_FRAGMENTS_PER_STREAM;
@@ -398,7 +406,7 @@ async fn a_cursor_survives_an_out_of_order_ingest_at_the_log_ceiling() {
 
     // Fill the log exactly to its ceiling, leaving room BEFORE the first capture instant.
     for number in 1..=ceiling {
-        produce(&harness, case, name, number, 1_000 * number as u64);
+        produce(&harness, case, name, &arn, number, 1_000 * number as u64);
     }
 
     // One cursor per chunk the log holds, handed out before anything moves.
@@ -429,7 +437,7 @@ async fn a_cursor_survives_an_out_of_order_ingest_at_the_log_ceiling() {
     // A fragment captured before every one held: it is taken at the oldest end, and the log
     // is already full, so the fragment behind it is what the ceiling evicts.
     let arriving = ceiling + 1;
-    produce(&harness, case, name, arriving, 0);
+    produce(&harness, case, name, &arn, arriving, 0);
 
     let order: Vec<String> = {
         let state = media::state::service_state(&*harness.engine).expect("the media store");
@@ -444,8 +452,8 @@ async fn a_cursor_survives_an_out_of_order_ingest_at_the_log_ceiling() {
             })
             .unwrap_or_default()
     };
-    let mut expected_order: Vec<String> = vec![arriving.to_string()];
-    expected_order.extend((2..=ceiling).map(|number| number.to_string()));
+    let mut expected_order: Vec<String> = vec![issued_fragment_number(&arn, arriving as u64)];
+    expected_order.extend((2..=ceiling).map(|number| issued_fragment_number(&arn, number as u64)));
     assert!(
         order == expected_order,
         "case {case:?}: expected the arriving fragment at the oldest end and the fragment \
@@ -463,7 +471,7 @@ async fn a_cursor_survives_an_out_of_order_ingest_at_the_log_ceiling() {
     for cursor_at in [0, ceiling / 2, ceiling - 1] {
         // The chunk that carried this cursor, hence the numbering its client had been
         // handed: the first read answered the log in fragment-number order.
-        let own = (cursor_at + 1).to_string();
+        let own = issued_fragment_number(&arn, cursor_at as u64 + 1);
         let expected = resumes_with(&order, &own);
         let token = cursors
             .get(cursor_at)
@@ -490,7 +498,7 @@ async fn a_cursor_survives_an_out_of_order_ingest_at_the_log_ceiling() {
         // The invariant: the fragment the reconnecting session added is media no read of
         // this cursor chain had handed over, so it reaches the client holding it.
         assert!(
-            answered.contains(&arriving.to_string()),
+            answered.contains(&issued_fragment_number(&arn, arriving as u64)),
             "case {case:?}: the cursor handed out with chunk {own} must hand over fragment \
              {arriving}, which arrived after it; it answered {} fragment(s) starting {:?}",
             answered.len(),

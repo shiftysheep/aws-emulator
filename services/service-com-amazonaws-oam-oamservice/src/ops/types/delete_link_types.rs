@@ -9,12 +9,74 @@
 
 use super::*;
 
+use ::aws_smithy_schema::serde::SerdeError;
+
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-oam-oamservice.json");
 
+/// `DeleteLink`'s input, exactly as the model declares it: the shape the generated
+/// `DELETE_LINK_INPUT_SCHEMA` describes, which is what routes the request, reads its
+/// body and carries every member's constraint traits.
+///
+/// The handler is given [`DeleteLinkRequest`] rather than this, for the reason stated
+/// there.
 #[smithy_macros::smithy(shape = "com.amazonaws.oam#DeleteLinkInput")]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteLinkInput {
     pub identifier: String,
+}
+
+/// How `DeleteLink` RECEIVES its request: [`DeleteLinkInput`]'s one member, with
+/// `Identifier`'s own modelled `@pattern` left for the handler to judge.
+///
+/// This operation's authorization decision is taken on the link resource KIND of this
+/// account and Region rather than on one named link (see [`crate::ops::delete_link`]),
+/// so it needs no resolvable identifier and comes BEFORE the identifier is judged — an
+/// order the framework's centralized walk cannot express, since a value outside a
+/// member's `@pattern` is refused by that walk before any handler runs. This is what
+/// lets such a value reach the handler, and it is the ONLY difference from the
+/// generated input: the member is read from, and written back through, the generated
+/// member schemas of `DeleteLinkInput::SCHEMA`, so the wire form is exactly what the
+/// model declares.
+#[derive(Debug, Clone, Default)]
+pub struct DeleteLinkRequest {
+    pub identifier: String,
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for DeleteLinkRequest {
+    fn serialize_members(
+        &self,
+        _s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), SerdeError> {
+        // What this writes is what the constraint walk validates, and `Identifier` is
+        // deliberately not written: its `@pattern` is the handler's to judge after it
+        // has taken the authorization decision. This input declares no other member, so
+        // the walk has nothing left to judge.
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for DeleteLinkRequest {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> Result<Self, SerdeError> {
+        let mut identifier: Option<String> = None;
+        // Driven by the generated schema, so the member a body key resolves to is
+        // decided by the model and not by this reader.
+        d.read_struct(DELETE_LINK_INPUT_SCHEMA, &mut |member, d| {
+            if member.member_name() == Some("Identifier") {
+                identifier = Some(d.read_string(member)?);
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            // `Identifier` is `@required` and there is no link for the authorization
+            // decision to be taken about without it, so an absent one is the
+            // framework's refusal, worded by `crate::service` as every other absent
+            // member of this service is.
+            identifier: identifier
+                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("Identifier"))?,
+        })
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.oam#DeleteLinkOutput")]

@@ -119,6 +119,10 @@ pub fn cluster_creator_access_entry(
         // No call carried an idempotency token for this entry: Amazon EKS created
         // it, not a `CreateAccessEntry` the caller retried.
         client_request_token: None,
+        // The cluster's creator holds this entry in its own right: no capability of
+        // the cluster is what it was filed for
+        // ([`AccessEntryRecord::capability_owner`]).
+        capability_owner: None,
         associated_policies: [(
             access_policy_arn(CLUSTER_ADMIN_ACCESS_POLICY_NAME),
             AssociatedPolicyRecord {

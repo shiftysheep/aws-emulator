@@ -339,6 +339,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             super::types::CREATE_BUCKET_INPUT_SCHEMA,
         );
 
+        // And the REDUNDANCY it asks the bucket to be kept with, withheld from the codec for a
+        // reason of its own ([`crate::service::wire::rejected_data_redundancy`]): the NAME a
+        // create asks for is judged before the document it carries, and the boundary refuses a
+        // value before any handler runs — so a create whose name S3 can hold no bucket under is
+        // answered about that name rather than about the value its configuration spelled. The
+        // element is dropped from the document the codec reads, so the member reaching this
+        // handler is absent and the text the request spelled is read from here
+        // ([`directory_placement`] answers the value's own refusal).
+        let rejected_redundancy = crate::service::wire::rejected_data_redundancy(
+            super::types::CREATE_BUCKET_INPUT_SCHEMA,
+        );
+
         // And the OBJECT OWNERSHIP setting it asks for, judged here for the same reason: the
         // refusal names the header and echoes the value as sent, which only this envelope can
         // carry — see [`crate::service::wire::rejected_object_ownership`], which is where the
@@ -540,6 +552,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )) != ConfiguredBucketKind::Directory
         {
             if let Some(refusal) = location_endpoint_refusal(
+                &input.bucket,
                 configuration,
                 rejected_constraint.as_deref(),
                 &endpoint_region,
@@ -550,7 +563,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let placement = directory_placement(&input.bucket, &endpoint_region, configuration)?;
+        let placement = directory_placement(
+            &input.bucket,
+            &endpoint_region,
+            configuration,
+            rejected_redundancy.is_some(),
+        )?;
 
         // The NAME a general purpose bucket comes into being under has to be one S3 can
         // CREATE a bucket under: every sentence of the published general purpose bucket
@@ -1113,6 +1131,7 @@ fn directory_placement(
     bucket: &str,
     endpoint_region: &str,
     configuration: Option<&CreateBucketConfiguration>,
+    rejected_redundancy: bool,
 ) -> Result<Option<crate::state::DirectoryBucketPlacement>, CreateBucketError> {
     let asks_for_directory = configuration
         .and_then(|configuration| configuration.bucket.as_ref())
@@ -1184,54 +1203,49 @@ fn directory_placement(
         };
     }
     if !asks_for_directory {
-        // Both containers, and the `Bucket` names no directory bucket: `BucketType` publishes
-        // the one value `Directory` (`smithy_query(query="shape",shape="BucketType")`), so a
-        // pair stating any other kind asks for a bucket placed in a zone that is not a
-        // directory bucket — a parameter that is not valid for this request.
-        return Err(invalid_request());
+        // Both containers, and the `Bucket` states no `Directory` type: `BucketType` publishes
+        // the one value `Directory` (`smithy_query(query="shape",shape="BucketType")`) and a
+        // value outside it is refused for that member before this runs
+        // (`crate::service::published_refusal`), so what is left here is a container stating no
+        // type at all — which S3 answers by naming the member the `Bucket` configuration is
+        // missing ([`missing_bucket_type`]), the same way it answers a configuration missing one
+        // of its placement containers.
+        return Err(missing_bucket_type());
     }
 
-    // The zone: `LocationInfo$Type` is an enum, so the boundary has already refused a value
-    // outside [`crate::state::LOCATION_TYPE_VALUES`]; what is left to require is that a
-    // zone was named at all, since nothing else says where the bucket goes.
-    let location_type = location
+    // The location TYPE, which a directory create has to STATE: "the location type is
+    // Availability Zone or Local Zone" (`LocationInfo`) is part of what the container that
+    // "specifies the location where the bucket will be created" says, so a `Location` naming no
+    // type states half a location — which S3 answers by naming the member the location
+    // configuration is missing ([`missing_location_type`], recorded behaviour, the same answer a
+    // configuration missing an element of the `Bucket` container earns), rather than choosing a
+    // kind of zone for the caller. `LocationInfo$Type` is an enum, so the boundary has already
+    // refused a value outside [`crate::state::LOCATION_TYPE_VALUES`], and a value spelled with
+    // nothing but layout states no type either.
+    let Some(location_type) = location
         .and_then(|location| location.r#type.as_deref())
-        .unwrap_or(crate::state::LOCATION_TYPE_AVAILABILITY_ZONE);
-    let Some(zone_id) = location
-        .and_then(|location| location.name.as_deref())
         .map(str::trim)
-        .filter(|zone_id| !zone_id.is_empty())
+        .filter(|location_type| !location_type.is_empty())
     else {
-        return Err(invalid_request());
+        return Err(missing_location_type());
     };
 
-    // The NAME has to name the zone the bucket is placed in: the zone segment of the name is
-    // what every client addressing the bucket reads the zonal endpoint out of, so a name
-    // naming another zone than the `Location` does describes no bucket this create could
-    // place.
+    // The zone the NAME states, which is the zone the bucket is placed in: the zone segment of
+    // the name is what every client addressing the bucket reads the zonal endpoint out of, and
+    // it is what the members below are judged against.
     //
     // Whether the name is a directory bucket's AT ALL is settled before this runs
     // ([`mismatched_configuration_kind`], which answers the document refusal a placement under
     // a general purpose name earns), and so is whether a name that IS one is spelled the way
     // those rules require and states a zone this endpoint can place a bucket in
-    // ([`directory_bucket_name_refusal`], which answers the NAME refusal for both) — so what
-    // is left here is the two halves of the request DISAGREEING, which S3 reports against the
-    // `Location` configuration's own `Name` ([`invalid_location_name`]): a client branching on
-    // "the name is malformed" against "the name and the location disagree" reads the two apart
-    // from the code.
+    // ([`directory_bucket_name_refusal`], which answers the NAME refusal for both).
     let Some((_, named_zone)) = crate::state::directory_bucket_name_parts(bucket) else {
         return Err(malformed_configuration_document());
     };
     let Some(zone_kind) = crate::state::express_one_zone_kind(endpoint_region, named_zone) else {
         return Err(invalid_bucket_name(bucket));
     };
-    if named_zone != zone_id {
-        return Err(invalid_location_name());
-    }
 
-    // The redundancy: the value the create named, or the one its location type implies.
-    // `BucketInfo$DataRedundancy` is an enum too, so a value outside its two is already
-    // refused; what is left to judge is whether the value states the redundancy the ZONE the
     // The REDUNDANCY the bucket is kept with, which a directory create has to STATE: "the
     // number of Zone (Availability Zone or Local Zone) that's used for redundancy for the
     // bucket" (`BucketInfo$DataRedundancy`) is part of what "the information about the bucket
@@ -1241,11 +1255,20 @@ fn directory_placement(
     // ([`missing_data_redundancy_element`], recorded behaviour, the same answer a configuration
     // missing either of the two placement containers earns), rather than choosing a redundancy
     // for the caller.
+    //
+    // A configuration that DID state one, naming nothing the member publishes, had that value
+    // withheld from the codec so this create's NAME could be judged first
+    // ([`crate::service::wire::rejected_data_redundancy`]) — `rejected_redundancy` is what tells
+    // such a request from one that stated no redundancy at all, and it is refused for the value
+    // it named rather than for an element it did send.
     let Some(data_redundancy) = configuration
         .and_then(|configuration| configuration.bucket.as_ref())
         .and_then(|info| info.data_redundancy.as_deref())
     else {
-        return Err(missing_data_redundancy_element());
+        return Err(match rejected_redundancy {
+            true => invalid_data_redundancy(),
+            false => missing_data_redundancy_element(),
+        });
     };
     // And the value has to name the redundancy the ZONE the bucket is placed in has.
     //
@@ -1258,6 +1281,29 @@ fn directory_placement(
     // ([`invalid_data_redundancy`]).
     if data_redundancy != crate::state::implied_data_redundancy(zone_kind) {
         return Err(invalid_data_redundancy());
+    }
+
+    // And the zone the LOCATION names, which has to be the zone the NAME states: a location
+    // naming another zone than the name does describes no bucket this create could place, which
+    // S3 reports against the `Location` configuration's own `Name` ([`invalid_location_name`]) —
+    // a client branching on "the name is malformed" against "the name and the location disagree"
+    // reads the two apart from the code. A `Location` naming no zone at all states half a
+    // location, which is answered by naming the member it is missing
+    // ([`missing_location_name`]); a `Name` spelled with nothing but layout names no zone
+    // either.
+    //
+    // Judged AFTER the redundancy, which is recorded behaviour: a configuration whose
+    // `DataRedundancy` is not the one the bucket's zone has is refused for that member even
+    // where the `Location` beside it names no zone.
+    let Some(zone_id) = location
+        .and_then(|location| location.name.as_deref())
+        .map(str::trim)
+        .filter(|zone_id| !zone_id.is_empty())
+    else {
+        return Err(missing_location_name());
+    };
+    if named_zone != zone_id {
+        return Err(invalid_location_name());
     }
 
     // And the LOCATION TYPE has to name the kind of zone the id beside it states, for the same
@@ -1278,21 +1324,23 @@ fn directory_placement(
     }))
 }
 
-/// The refusal S3 answers a create whose `CreateBucketConfiguration` names a combination it
-/// cannot carry out: `InvalidRequest` (400) with the sentence the model states for that
-/// shape ([`crate::state::INVALID_REQUEST_MESSAGE`]) — answered through the unmodelled
-/// channel because `CreateBucket` declares only the two name-in-use errors
-/// (`smithy_query(query="operation",operation="CreateBucket")`).
+/// The refusal S3 answers a create whose `CreateBucketConfiguration$Bucket` states no bucket
+/// TYPE: `InvalidRequest` (400) with the sentence naming the member the `Bucket` configuration
+/// is missing — its `Type`.
 ///
-/// The sentence is the modelled one verbatim, with nothing of the request interpolated into
-/// it: "a parameter or header in your request isn't valid. For details, see the description
-/// of this API operation" is what the shape states for every such combination, and an error
-/// message is a requirement rather than a place for a diagnostic of this emulator's own.
-fn invalid_request() -> CreateBucketError {
+/// "The type of bucket that will be created" (`BucketInfo$Type`) is what the container that
+/// states "the information about the bucket that will be created" says of it
+/// (`CreateBucketConfiguration$Bucket`), and nothing else in the document states it, so a
+/// container naming none states no bucket S3 could create. Recorded behaviour, and the sentence
+/// is FIXED text — the element it names is the one such a container can be missing, and nothing
+/// of the request is interpolated into it. Worded the way the other missing-element refusals of
+/// this document are ([`missing_location_type`], [`missing_data_redundancy_element`]): the
+/// caller adds that element rather than being sent to inspect a document that validates.
+fn missing_bucket_type() -> CreateBucketError {
     crate::scaffolded::Scaffolded::unmodeled(
         crate::state::INVALID_REQUEST_CODE,
         crate::state::INVALID_REQUEST_STATUS,
-        crate::state::INVALID_REQUEST_MESSAGE,
+        "Missing Bucket Type in Bucket Configuration.",
     )
 }
 
@@ -1520,6 +1568,48 @@ fn invalid_location_name() -> CreateBucketError {
     )
 }
 
+/// The refusal S3 answers a create whose `CreateBucketConfiguration$Location` states no location
+/// TYPE: `InvalidRequest` (400) with the sentence naming the member the location configuration
+/// is missing — its `Type`.
+///
+/// "The location type is Availability Zone or Local Zone" (`LocationInfo`) is part of what the
+/// container that places a directory bucket states, so a `Location` naming none states half a
+/// location. Recorded behaviour, and the sentence is FIXED text — the element it names is the
+/// one such a configuration can be missing, and nothing of the request is interpolated into it.
+/// Worded the way the other missing-element refusals of this document are
+/// ([`missing_location_name`], [`missing_data_redundancy_element`]): the caller adds that
+/// element rather than re-reading the whole document.
+fn missing_location_type() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_REQUEST_CODE,
+        crate::state::INVALID_REQUEST_STATUS,
+        "Missing Type in Location Configuration.",
+    )
+}
+
+/// The refusal S3 answers a create whose `CreateBucketConfiguration$Location` states no ZONE at
+/// all: `InvalidRequest` (400) with the sentence naming the member the location configuration
+/// is missing — its `Name`.
+///
+/// "For directory buckets, the name of the location is the Zone ID of the Availability Zone
+/// (AZ) or Local Zone (LZ) where the bucket will be created" (`LocationInfo$Name`), so a
+/// `Location` that states none places the bucket nowhere. Recorded behaviour words it the way
+/// the sibling members' refusals are worded ([`missing_data_redundancy_element`] names the
+/// element a `Bucket` container is missing): fixed text naming the member, with nothing of the
+/// request in it — so a caller adds that element rather than re-reading the whole document,
+/// which the catch-all invalid-parameter sentence the modelled shape states for itself
+/// ([`crate::state::INVALID_REQUEST_MESSAGE`]) would leave it to do.
+///
+/// A `Name` spelled with nothing but layout states no zone either: the value is the zone id and
+/// a zone id is no part of it.
+fn missing_location_name() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_REQUEST_CODE,
+        crate::state::INVALID_REQUEST_STATUS,
+        "Missing Name value in Location Configuration.",
+    )
+}
+
 /// The refusal S3 answers a create whose `CreateBucketConfiguration` states a redundancy the
 /// zone it places the bucket in does not have: `InvalidRequest` (400) with the sentence that
 /// names the member at fault — the `Bucket` configuration's `DataRedundancy`.
@@ -1537,9 +1627,22 @@ fn invalid_data_redundancy() -> CreateBucketError {
     crate::scaffolded::Scaffolded::unmodeled(
         crate::state::INVALID_REQUEST_CODE,
         crate::state::INVALID_REQUEST_STATUS,
-        "Invalid Data Redundancy value for Bucket configuration.",
+        INVALID_DATA_REDUNDANCY_MESSAGE,
     )
 }
+
+/// The `<Message>` S3 answers a create whose `CreateBucketConfiguration$Bucket` states a
+/// `DataRedundancy` it cannot keep the bucket with.
+///
+/// ONE sentence for that member however the value fails: a value outside the set
+/// `BucketInfo$DataRedundancy` publishes is withheld from the codec and answered here
+/// ([`crate::service::wire::rejected_data_redundancy`]), and so is a published value naming the
+/// redundancy the ZONE the bucket is placed in does not have — so a client reads one sentence
+/// for the member whichever way its value was wrong.
+///
+/// Fixed text, naming the member and neither the value sent nor the one the zone has.
+const INVALID_DATA_REDUNDANCY_MESSAGE: &str =
+    "Invalid Data Redundancy value for Bucket configuration.";
 
 /// The refusal S3 answers a create whose `CreateBucketConfiguration$Location` states a location
 /// TYPE the zone it names is not of: `InvalidRequest` (400) with the sentence that names the
@@ -1886,11 +1989,17 @@ fn location_constraint_not_valid_with_tagging(constraint: Option<&str>) -> Creat
 /// neither refusal is about a bucket that cannot come into being at all, so such a create is
 /// answered the name-in-use condition instead.
 ///
+/// A create whose NAME states a DIRECTORY bucket and that carries no document at all is
+/// answered neither: such a bucket is placed by the `Location` of a configuration this request
+/// did not send, so what it lacks is the BODY
+/// ([`crate::state::MISSING_REQUEST_BODY_CODE`], recorded behaviour).
+///
 /// A value outside the Regions the model publishes was withheld from the codec, so
 /// `rejected_constraint` carries the text the request spelled and stands in for the member it
 /// travelled in: this rule is about the location the create ASKED for, which is what the request
 /// said whether or not that names a Region S3 holds.
 fn location_endpoint_refusal(
+    bucket: &str,
     configuration: Option<&CreateBucketConfiguration>,
     rejected_constraint: Option<&str>,
     endpoint_region: &str,
@@ -1909,21 +2018,35 @@ fn location_endpoint_refusal(
     if names_tags(configuration) {
         return Some(location_constraint_not_valid_with_tagging(constraint));
     }
-    // A create that sent NO DOCUMENT AT ALL did not state a location anywhere, and the
-    // `CreateBucketConfiguration` is the only place it could have: an endpoint that cannot
-    // serve the Region an absent constraint stands for therefore has no value of the request to
-    // report against, so S3 answers it for the BODY it is missing — the code its error-responses
-    // list publishes for a request carrying no document where one is needed
-    // ([`crate::state::MISSING_REQUEST_BODY_CODE`], recorded behaviour) — rather than for a
-    // constraint the caller never named. A body that DID arrive and named another Region, or
-    // named no location among the members it carried, is reported against the constraint below.
-    if !crate::service::wire::request_carried_a_document() {
+    // A create whose NAME states a DIRECTORY bucket and that sent NO DOCUMENT AT ALL is refused
+    // for the BODY it is missing instead ([`crate::state::MISSING_REQUEST_BODY_CODE`] under that
+    // code's own published sentence, recorded behaviour). Such a create asks for no location
+    // constraint at all: a directory bucket is placed in a ZONE by the `Location` of its
+    // configuration — "this functionality is not supported for directory buckets"
+    // (`CreateBucketConfiguration$LocationConstraint`) — and that configuration is the only thing
+    // that can place it, so the endpoint the request reached is the endpoint such a create must
+    // use ("for directory buckets, you must make requests for this API operation to the Regional
+    // endpoint", this operation's own documentation) and what the request lacks is the document.
+    // A caller told its endpoint serves another Region would address the global endpoint, where no
+    // directory bucket can be created at all.
+    if bucket.ends_with(crate::state::DIRECTORY_BUCKET_SUFFIX)
+        && !crate::service::wire::request_carried_a_document()
+    {
         return Some(crate::scaffolded::Scaffolded::unmodeled(
             crate::state::MISSING_REQUEST_BODY_CODE,
             crate::state::INVALID_ARGUMENT_STATUS,
             crate::state::MISSING_REQUEST_BODY_MESSAGE,
         ));
     }
+    // Every other create that sent no document is judged by this same rule, and not for the body
+    // it did not send: `CreateBucketConfiguration` is not a required member of the request
+    // (`smithy_query(query="operation",operation="CreateBucket")`), so a create carrying none is
+    // a well-formed request that asks for the one Region the unspecified constraint stands for —
+    // and what the endpoint cannot serve is that Region, which is what recorded behaviour answers
+    // such a create about (the sentence reads "the unspecified location constraint" for it,
+    // [`crate::state::illegal_location_constraint_message`]). The body refusal would tell such a
+    // caller to resend with a document, which is not the remedy: the remedy is to name the
+    // constraint or to address the Region's own endpoint.
     Some(crate::scaffolded::Scaffolded::unmodeled(
         crate::state::ILLEGAL_LOCATION_CONSTRAINT_CODE,
         crate::state::INVALID_ARGUMENT_STATUS,

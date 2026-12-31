@@ -15,16 +15,16 @@ serializer or validator. The same mechanism is used by
 
 ## A playback configuration holds an ad buffet mode for live and for VOD content
 
-- **What AWS does**: the recorded `GetPlaybackConfiguration` 200 carries top-level
-  `LiveAdBuffetMode` and `VodAdBuffetMode`, each the configuration's stored mode for that
-  content kind. MediaTailor reports both on every read, including for a configuration
-  stored before the setting existed, the way it always reports `InsertionMode` and
-  `BeaconingConfiguration`. Recorded behaviour: the snapshot declares neither member and
-  no shape of either name; the recorded Put response and the recorded list item carry
-  neither, so the READ is the one surface they are declared on.
+- **What AWS does**: the recorded `GetPlaybackConfiguration` and `PutPlaybackConfiguration`
+  200s carry top-level `LiveAdBuffetMode` and `VodAdBuffetMode`, each the configuration's
+  stored mode for that content kind. MediaTailor reports both on every read and on the
+  write's own echo, including for a configuration stored before the setting existed, the way
+  it always reports `InsertionMode` and `BeaconingConfiguration`. Recorded behaviour: the
+  snapshot declares neither member and no shape of either name; the recorded list item
+  carries neither, so the list is the one surface they are not declared on.
 - **Where it is declared**: `src/ops/types/get_playback_configuration_types.rs` for the
-  read and `src/ops/types/put_playback_configuration_types.rs` for the write that
-  supplies them, each naming `local-additions.json`, which restates the members the
+  read and `src/ops/types/put_playback_configuration_types.rs` for the write — its request
+  and its response — each naming `local-additions.json`, which restates the members the
   snapshot declares for those two shapes against their own targets — so every length,
   range, value set, `jsonName` and `@required` marking is the snapshot's own — and adds
   the two. They are stored on the playback-configuration record
@@ -45,7 +45,7 @@ a nested structure serializes through that type's own declaration.
 
 `tests/all/playback_configuration.rs` pins the round trip over a table of writes (both
 sides named, one side named, neither) and that a read otherwise reports exactly what the
-write stored; `tests/all/playback_configuration_logging.rs` pins that the read is the only
-one of the three views carrying them. If the snapshot is ever refreshed with the two
+write stored; `tests/all/playback_configuration_logging.rs` pins that the list item is the
+one of the three views carrying neither. If the snapshot is ever refreshed with the two
 members, the local declarations should give way to it: drop the `model = …` arguments and
 delete the overlay.

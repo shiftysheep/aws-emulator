@@ -7,7 +7,9 @@
 //!
 //! Every mutable member is optional and an omitted one states nothing: the estimate
 //! keeps the `name` or `expiresAt` it had. An `identifier` no live estimate carries is
-//! `ResourceNotFoundException` (HTTP 404).
+//! `ResourceNotFoundException` (HTTP 404), and a `name` ANOTHER live estimate of the
+//! account already holds is `ConflictException` (HTTP 409): one name names at most one
+//! live estimate, whichever call sets it.
 //!
 //! Nothing here touches the estimate's usage, so its `totalCost` and the status over it
 //! (`crate::state::WorkloadEstimate::recompute_cost`) are carried through unchanged.
@@ -209,13 +211,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        if state.workload_estimate(&input.identifier).is_none() {
+            return Err(UpdateWorkloadEstimateErrorModeled::ResourceNotFoundException(
+                crate::state::workload_estimate_not_found(&input.identifier),
+            )
+            .into());
+        }
+
+        // One name names one of the account's live estimates, so a rename onto a name
+        // ANOTHER live estimate holds is refused rather than written — the same rule, and
+        // the same refusal, a create under a held name earns. Renaming an estimate to the
+        // name it already carries changes nothing and is not a conflict with itself.
+        if let Some(name) = &input.name {
+            if let Some(holder) = state.workload_estimate_named(name) {
+                if holder.id != input.identifier {
+                    let holder_id = holder.id.clone();
+                    return Err(UpdateWorkloadEstimateErrorModeled::ConflictException(
+                        ConflictException {
+                            message: crate::state::WORKLOAD_ESTIMATE_NAME_CONFLICT_MESSAGE
+                                .to_string(),
+                            // The estimate already holding the name, so the caller can
+                            // resolve the conflict against it.
+                            resource_id: holder_id,
+                            resource_type: crate::state::WORKLOAD_ESTIMATE_RESOURCE_TYPE
+                                .to_string(),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+
+        // Resolved again mutably; the estimate was found above and this guard holds the
+        // only lock on the store, so it is still there — and if it somehow were not, the
+        // caller is told so rather than panicked at.
         let Some(estimate) = state.workload_estimate_mut(&input.identifier) else {
             return Err(UpdateWorkloadEstimateErrorModeled::ResourceNotFoundException(
                 crate::state::workload_estimate_not_found(&input.identifier),
             )
             .into());
         };
-
         // Each mutable member is individually optional, so an omitted one leaves what
         // the estimate already carries rather than clearing it.
         if let Some(name) = &input.name {

@@ -84,12 +84,16 @@ const EARLIER_MONTH: &str = "2024-01";
 const LOWER_PRIMARY_ARN: &str = "arn:aws:billing::000000000000:billingview/alt-primary";
 const UPPER_PRIMARY_ARN: &str = "arn:aws:billing::000000000000:billingview/zeta-primary";
 
-/// The `message` every paginated read refuses an unusable `nextToken` with.
-const PAGE_TOKEN_REFUSAL: &str = "nextToken is not a token this service issued";
+/// The `message` every paginated read refuses an unusable `nextToken` with —
+/// the crate's own constant, so this suite cannot drift from the one wording
+/// every read states.
+const PAGE_TOKEN_REFUSAL: &str =
+    service_com_amazonaws_billing_awsbilling::state::PAGE_TOKEN_REFUSAL;
 
-/// The `ValidationExceptionReason` that refusal carries: the value for input the
-/// service cannot read back (`cannotParse`).
-const PAGE_TOKEN_REASON: &str = "cannotParse";
+/// The `ValidationExceptionReason` that refusal carries: the value for a refusal
+/// that names the offending request member.
+const PAGE_TOKEN_REASON: &str =
+    service_com_amazonaws_billing_awsbilling::state::VALIDATION_REASON_FIELD;
 
 /// The two instants the seeded billing-view segments meet at, and the ends of
 /// the period the segment read below asks about: two whole UTC months, so the
@@ -242,7 +246,11 @@ async fn create_view(router: &MultiServiceRouter, engine: &Arc<engine::InMemoryE
     let (status, created) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": "token-scope", "sourceViews": sources }),
+        &json!({
+            "name": "token-scope",
+            "sourceViews": sources,
+            "clientToken": "token-scope",
+        }),
     )
     .await;
     assert_eq!(
@@ -701,9 +709,9 @@ fn segments_over(arn: &str, begin: i64, end: i64) -> Value {
 /// message naming the member that carried the token and what the token was
 /// issued for, and a `fieldList` naming that member.
 ///
-/// Told apart from the refusal of a token no read issued ([`PAGE_TOKEN_REFUSAL`],
-/// `cannotParse`): this token IS one this service minted, and what makes it
-/// unusable is the sequence it is a cut point of.
+/// Told apart from the refusal of a token no read issued
+/// ([`PAGE_TOKEN_REFUSAL`]) by its message: this token IS one this service
+/// minted, and what makes it unusable is the sequence it is a cut point of.
 fn assert_other_sequence_refusal(case: &str, status: u16, refused: &Value, issued_for: &str) {
     assert_eq!(
         (status, error_code(refused).as_str()),

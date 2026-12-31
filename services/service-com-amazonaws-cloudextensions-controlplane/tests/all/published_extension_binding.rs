@@ -12,6 +12,9 @@
 //! * what a created entry reports about its extension is read from the catalog record: its
 //!   display name, the release the entry's policy selects, the specification of each
 //!   capability it approves, and one served interface per interface the release declares;
+//! * an entry that states no version policy is given the service's own — automatic updates
+//!   inside the extension's earliest published major line — and runs the newest release of
+//!   that line;
 //! * a `versionSelector` is a version PREFIX, so it binds the highest release it admits and
 //!   a selector no release satisfies is the modelled `ValidationException` naming
 //!   `versionPolicy.versionSelector`.
@@ -23,8 +26,8 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    call, create_entry, create_profile, emulator, error_code, field_constraint, id_of,
-    APPCONFIG_EXTENSION, SECRETS_EXTENSION,
+    call, create_entry, create_profile, default_version_binding, emulator, error_code,
+    field_constraint, id_of, APPCONFIG_EXTENSION, SECRETS_EXTENSION,
 };
 
 /// The name part of an `ExtensionId` — "its namespace and name joined by a colon" — which
@@ -115,13 +118,21 @@ async fn every_published_extension_can_be_bound_to_a_profile() {
             entry["extensionDisplayName"], published["displayName"],
             "case {id:?}: the display name is read from the catalog, got {entry}"
         );
+        let (default_policy, running) = default_version_binding(&router, id).await;
         assert_eq!(
-            entry["resolvedVersion"], published["version"],
-            "case {id:?}: an entry with no selector tracks the latest release, got {entry}"
+            entry["versionPolicy"], default_policy,
+            "case {id:?}: an entry that states no policy is given none, got {entry}"
         );
         assert_eq!(
-            entry["latestVersion"], published["version"],
-            "case {id:?}: the extension's latest release, got {entry}"
+            entry["resolvedVersion"],
+            json!(running),
+            "case {id:?}: an entry that constrains nothing runs the extension's newest \
+             release, got {entry}"
+        );
+        assert_eq!(
+            entry["latestVersion"],
+            json!(running),
+            "case {id:?}: the extension's latest released version, got {entry}"
         );
         assert_eq!(
             entry["name"],

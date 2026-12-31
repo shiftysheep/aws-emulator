@@ -6,7 +6,8 @@
 //! The rule: `AssociateWebACL` names two resources, and a failure to resolve one is
 //! not the same class as a failure to resolve the other. The ASSOCIATION TARGET
 //! (`ResourceArn`) belongs to another service, which WAF has to RETRIEVE it from, so
-//! a target that service holds nothing for is the propagation-aware
+//! a target that service reports nothing for and says nothing further about — every
+//! target below — is the propagation-aware
 //! `WAFUnavailableEntityException` — "WAF couldn't retrieve a resource that you
 //! specified for this operation … you might just need to wait a few minutes"
 //! (`smithy_query(query="shape",shape="WAFUnavailableEntityException")`), the class

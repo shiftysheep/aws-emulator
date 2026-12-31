@@ -2,11 +2,10 @@
 
 //! WHERE a holder of a minted OpenID Connect token dereferences the issuer that token names.
 //!
-//! RULE: the `iss` claim of every token an identity pool mints is an authority THIS emulator
-//! answers on — the endpoint the issuing request reached, else the endpoint this process is
-//! served at, and the issuer AWS documents for this service only where this process is served
-//! at no address at all — and this emulator serves that issuer's two documents, so the check a
-//! holder of the token makes completes: it reads `iss`, fetches
+//! RULE: the `iss` claim of every token an identity pool mints is the issuer AWS documents for
+//! this service — fixed text, no part of which comes from the address the issuing request
+//! reached the endpoint at — and this emulator serves that issuer's two documents, so the check
+//! a holder of the token makes completes: it reads `iss`, fetches
 //! `<iss>/.well-known/openid-configuration`, reads the `jwks_uri` that document announces and
 //! checks the signature against the key the token's `kid` names there (OpenID Connect Discovery
 //! 1.0 §4, RFC 7515 §5.2).
@@ -17,10 +16,12 @@
 //! Service reports, the trust policy's federated principal, the condition-key prefix — is fixed
 //! documented text and no address at all, so it does not move with the endpoint either.
 //!
-//! Why it matters: handing out an OpenID token is handing out a locator for the keys that
-//! verify it. An `iss` naming a host this emulator does not answer on cannot be dereferenced by
-//! any relying party, OIDC library or IAM OIDC provider configured from it, so the signature is
-//! unverifiable and no federation flow built on the token can be exercised.
+//! Why it matters: a relying party, an IAM OpenID Connect provider and a trust policy are all
+//! configured with the one issuer this service is documented under, and they check `iss`
+//! against it. An `iss` read off whatever address the mint was dialled at matches none of them,
+//! and the same federation would announce as many issuers as there are endpoints the pool is
+//! reached at. Handing out an OpenID token is also handing out a locator for the keys that
+//! verify it, so this emulator serves that issuer's documents itself.
 //!
 //! The rows differ along what the rule generalises over: the ADDRESS the issuing request is
 //! sent to (a loopback endpoint with a port, an IPv6 literal endpoint, a name under the
@@ -84,38 +85,36 @@ pub(crate) struct Address {
     pub(crate) case: &'static str,
     pub(crate) authority: Option<&'static str>,
     pub(crate) host: Option<&'static str>,
-    /// The issuer the mint announces for a request reaching this address: that address itself
-    /// where it is one of this emulator's own, and the documented issuer where it is not —
-    /// this harness is embedded in the test process, so it is served at no address of its own
-    /// to fall back to.
+    /// The issuer the mint announces for a request reaching this address: the documented one,
+    /// for every address, because no part of the claim comes from where the mint was reached.
     pub(crate) issuer: &'static str,
 }
 
 /// The addresses the mints below are reached at: the loopback forms a client on this machine
 /// dials this process at, the service's own regional endpoint host, and no address at all.
 ///
-/// The first three are addresses of this emulator, so a mint reached at one announces it; the
-/// last two address no host of this process, which is the caller that resolves AWS's own
-/// hostnames and is answered the documented issuer.
+/// Every one of them is answered the same documented issuer: the rows exist so that a claim
+/// derived from the address the mint was dialled at — in a `Host` header, an absolute-form
+/// target, or neither — is caught by one of them.
 pub(crate) fn addresses() -> Vec<Address> {
     vec![
         Address {
             case: "a loopback endpoint with a port",
             authority: Some("127.0.0.1:9297"),
             host: Some("127.0.0.1"),
-            issuer: "https://127.0.0.1:9297",
+            issuer: DOCUMENTED_ISSUER,
         },
         Address {
             case: "an IPv6 literal endpoint",
             authority: Some("[::1]:9297"),
             host: Some("::1"),
-            issuer: "https://[::1]:9297",
+            issuer: DOCUMENTED_ISSUER,
         },
         Address {
             case: "a name under the loopback zone",
             authority: Some("localhost.localdomain:9297"),
             host: Some("localhost.localdomain"),
-            issuer: "https://localhost.localdomain:9297",
+            issuer: DOCUMENTED_ISSUER,
         },
         Address {
             case: "this service's own regional endpoint host",
@@ -332,11 +331,11 @@ async fn assert_issuer_verifies_the_token(
     );
 }
 
-/// RULE: a minted token announces an issuer this emulator answers on — the address the mint was
-/// reached at, whichever operation minted it — and that issuer's documents, served by this
-/// emulator, verify the very token.
+/// RULE: a minted token announces the issuer this service is documented under, whichever
+/// address the mint was reached at and whichever operation minted it, and that issuer's
+/// documents, served by this emulator, verify the very token.
 #[tokio::test]
-async fn a_minted_tokens_issuer_is_served_here_and_verifies_it() {
+async fn a_minted_tokens_issuer_is_the_documented_one_and_verifies_it() {
     let emulator = Emulator::new();
     let pool_id = minting_pool(&emulator, "issuer-agreement").await;
     // The role the sibling suite's exchanges are made for is seeded from the same trust
@@ -371,8 +370,8 @@ async fn a_minted_tokens_issuer_is_served_here_and_verifies_it() {
                 .to_string();
             assert_eq!(
                 issuer, announced_by_this_address,
-                "case {case:?}: expected the issuer {announced_by_this_address:?} this emulator \
-                 answers on, got {issuer:?}"
+                "case {case:?}: expected the documented issuer \
+                 {announced_by_this_address:?}, got {issuer:?}"
             );
             // An issuer is a bare origin: the authority the holder dials and no path of its
             // own, so nothing of the pool, the identity or the request target reaches it.
@@ -381,16 +380,13 @@ async fn a_minted_tokens_issuer_is_served_here_and_verifies_it() {
                 2,
                 "case {case:?}: an announced issuer is an authority with no path, got {issuer:?}"
             );
-            // A mint that addressed no host of this emulator's own announces the documented
-            // issuer, which carries no part of the address it was dialled at.
-            if announced_by_this_address == DOCUMENTED_ISSUER {
-                if let Some(host) = host.filter(|host| !DOCUMENTED_ISSUER.contains(*host)) {
-                    assert!(
-                        !issuer.contains(host),
-                        "case {case:?}: no part of an address this emulator does not answer on \
-                         belongs in the announced issuer, got {issuer:?} for {host:?}"
-                    );
-                }
+            // No part of the address the mint was dialled at belongs in the claim.
+            if let Some(host) = host.filter(|host| !DOCUMENTED_ISSUER.contains(*host)) {
+                assert!(
+                    !issuer.contains(host),
+                    "case {case:?}: no part of the address the mint was reached at belongs in \
+                     the announced issuer, got {issuer:?} for {host:?}"
+                );
             }
 
             // What the issuer is FOR: the documents under it lead the holder to the key that

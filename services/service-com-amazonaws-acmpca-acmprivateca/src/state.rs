@@ -2530,9 +2530,8 @@ fn authority_key_identifier_extension(ca: &CertificateAuthorityRecord) -> Option
     })
 }
 
-/// How many bytes a derived key identifier carries: 160 bits, the length RFC 7093 section
-/// 2 derives from a SHA-256 digest and the length RFC 5280 section 4.2.1.2's own methods
-/// produce.
+/// How many bytes a derived key identifier carries: 160 bits, the width RFC 5280 section
+/// 4.2.1.2's first method produces.
 const KEY_IDENTIFIER_BYTES: usize = 20;
 
 /// The key identifier the certificates and CRLs this CA signs name as their authority key
@@ -2552,18 +2551,22 @@ pub fn issuer_key_identifier(ca: &CertificateAuthorityRecord) -> Option<OctetStr
     }
 }
 
-/// The key identifier of `public_key`: the leftmost 160 bits of the SHA-256 digest over its
-/// `subjectPublicKey` BIT STRING, which is method 1 of RFC 7093 section 2 ("Other methods of
-/// generating unique numbers are also acceptable", RFC 5280 section 4.2.1.2).
+/// The key identifier of `public_key`: the 160-bit digest of its `subjectPublicKey` BIT
+/// STRING value, excluding the tag, length and unused-bit count — method (1) of RFC 5280
+/// section 4.2.1.2, the derivation every reader of a certificate computes to check that a
+/// subject key identifier belongs to the key the certificate holds.
 ///
 /// The ONE derivation of a key identifier in this service, so the identifier a certificate
 /// publishes for a key and the identifier the certificates signed with that key name are the
-/// same value.
+/// same value. The digest is the one that method names: it identifies a key rather than
+/// standing for its integrity, and a certificate's identifier has to be the value every
+/// relying party derives for the same key, not one of this service's choosing.
 pub fn derived_key_identifier(public_key: &SubjectPublicKeyInfoOwned) -> Option<OctetString> {
-    OctetString::new(
-        &Sha256::digest(public_key.subject_public_key.raw_bytes())[..KEY_IDENTIFIER_BYTES],
-    )
-    .ok()
+    let digest = ::aws_lc_rs::digest::digest(
+        &::aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
+        public_key.subject_public_key.raw_bytes(),
+    );
+    OctetString::new(&digest.as_ref()[..KEY_IDENTIFIER_BYTES]).ok()
 }
 
 /// The key identifier `certificate` publishes as its subject key identifier (RFC 5280

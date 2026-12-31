@@ -27,7 +27,11 @@
 //! * the reset of an Elastic IP address's attribute resolves the allocation and the reverse DNS
 //!   record first, so an address carrying no record is answered the record's own not-found
 //!   refusal whatever the attribute was spelled, and the attribute is judged after it
-//!   (`crate::ops::reset_address_attribute`).
+//!   (`crate::ops::reset_address_attribute`);
+//! * the paginated REPORT of the attributes of an account's Elastic IP addresses answers no
+//!   refusal at all: that member NARROWS the report, so a value outside the catalog selects no
+//!   attribute and the read answers an empty `addressSet`
+//!   (`crate::ops::describe_addresses_attribute`).
 //!
 //! The exception is declared where each shape is, as the `skip_validation = ["Attribute"]` on
 //! that operation's input in `crate::ops::types`, which drops the constraint traits of that one
@@ -35,10 +39,9 @@
 //! at all is still refused `MissingParameter` by the framework's own reader
 //! ([`super::parameter_refusals`]).
 //!
-//! Two members keep the boundary's judgement, because neither names the attribute an operation
-//! ACTS ON: `DescribeAddressesAttribute`'s, which narrows a paginated REPORT of every address of
-//! the account, and `ResetFpgaImageAttribute`'s, whose handler holds no EC2 answer for a value
-//! outside its catalog (the only refusal recorded for it is for an ABSENT member).
+//! One member keeps the boundary's judgement: `ResetFpgaImageAttribute`'s, whose handler holds no
+//! EC2 answer for a value outside its catalog (the only refusal recorded for it is for an ABSENT
+//! member).
 //!
 //! This module holds no logic: it is where a reader of this front door finds the reason a
 //! refusal that would otherwise be worded here is deliberately absent, and the test below pins
@@ -243,6 +246,16 @@ mod tests {
                     RESET_ADDRESS_ATTRIBUTE_INPUT_SCHEMA,
                 ),
             ),
+            (
+                "DescribeAddressesAttribute",
+                violated_members(
+                    &DescribeAddressesAttributeInput {
+                        attribute: Some(UNPUBLISHED_ATTRIBUTE.to_string()),
+                        ..DescribeAddressesAttributeInput::default()
+                    },
+                    DESCRIBE_ADDRESSES_ATTRIBUTE_INPUT_SCHEMA,
+                ),
+            ),
         ];
 
         for (case, members) in &rows {
@@ -255,29 +268,37 @@ mod tests {
         }
         assert_eq!(
             rows.len(),
-            14,
+            15,
             "every input whose attribute parameter its handler judges must have a row here, \
              got {count}",
             count = rows.len()
         );
     }
 
-    /// The other half: a member that NARROWS a report rather than naming the attribute an
-    /// operation acts on keeps the boundary's judgement, so the exception above is not the
-    /// whole model.
+    /// The other half: a member the boundary is told to leave alone is left alone for that ONE
+    /// member only — every other member of the same input is still judged there, so the exception
+    /// is not a hole in the walk.
     #[test]
-    fn a_narrowing_attribute_member_is_still_judged_at_the_boundary() {
+    fn every_other_member_of_a_skipped_input_is_still_judged_at_the_boundary() {
         let members = violated_members(
             &DescribeAddressesAttributeInput {
                 attribute: Some(UNPUBLISHED_ATTRIBUTE.to_string()),
+                // Above the maximum `AddressMaxResults` publishes (1..1000).
+                max_results: Some(1001),
                 ..DescribeAddressesAttributeInput::default()
             },
             DESCRIBE_ADDRESSES_ATTRIBUTE_INPUT_SCHEMA,
         );
         assert!(
-            names_the_attribute(&members),
-            "the attribute that narrows a report of every address of the account is still held \
-             to its modelled catalog at the boundary, got the violations {members:?}"
+            !names_the_attribute(&members),
+            "the attribute that narrows a report is left to the handler, got {members:?}"
+        );
+        assert!(
+            members
+                .iter()
+                .any(|member| member.eq_ignore_ascii_case("maxResults")),
+            "the page size of the same input is still held to its published range at the \
+             boundary, got the violations {members:?}"
         );
     }
 

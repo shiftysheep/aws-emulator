@@ -143,9 +143,9 @@ async fn every_report_of_a_customer_gateway_carries_its_certificate_pinning_flag
             .concat(),
         ),
         (
-            "an IPv6 device with an extended ASN",
+            "a device with an extended ASN",
             vec![
-                param("IpAddress", "2001:db8::1"),
+                param("IpAddress", "198.51.100.7"),
                 param("BgpAsnExtended", "4200000000"),
             ],
         ),

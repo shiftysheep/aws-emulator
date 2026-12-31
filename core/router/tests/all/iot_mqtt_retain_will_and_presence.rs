@@ -525,7 +525,7 @@ const WILDCARD_ROWS: &[WildcardRow] = &[
 #[test]
 fn a_multi_level_wildcard_covers_only_the_levels_below_its_prefix() {
     on_the_emulator("iot-mqtt-wildcard-depth", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router, "the broker's address").await;
             for row in WILDCARD_ROWS {
                 let case = row.case;
@@ -582,7 +582,7 @@ fn a_multi_level_wildcard_covers_only_the_levels_below_its_prefix() {
 #[test]
 fn an_offline_persistent_session_keeps_only_what_was_published_at_qos_1() {
     on_the_emulator("iot-mqtt-offline-queue", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let case = "an offline persistent session";
             let address = discover(&router, case).await;
             let client_id = "resume-probe";
@@ -648,7 +648,7 @@ fn an_offline_persistent_session_keeps_only_what_was_published_at_qos_1() {
 #[test]
 fn a_retained_message_is_pushed_to_a_new_subscription_with_the_retain_flag() {
     on_the_emulator("iot-mqtt-retained-push", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let case = "a retained message on two wires";
             let address = discover(&router, case).await;
 
@@ -799,7 +799,7 @@ fn a_retained_message_is_pushed_to_a_new_subscription_with_the_retain_flag() {
 #[test]
 fn a_will_fires_on_an_ungraceful_close_and_not_on_a_clean_disconnect() {
     on_the_emulator("iot-mqtt-last-will", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let case = "a session with a will";
             let address = discover(&router, case).await;
 
@@ -888,7 +888,7 @@ fn a_will_fires_on_an_ungraceful_close_and_not_on_a_clean_disconnect() {
 #[test]
 fn presence_events_separate_a_clean_disconnect_from_a_client_id_takeover() {
     on_the_emulator("iot-mqtt-presence-events", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let case = "the reserved presence topics";
             let address = discover(&router, case).await;
 

@@ -370,7 +370,7 @@ fn a_metric_filter_over_the_exported_engine_log_counts_the_lines_the_engine_wrot
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let case = "the engine log of an exporting cluster";
                 let (address, port) =
                     available_cluster(&router, case, CLUSTER, &[POSTGRESQL_LOG_TYPE]).await;

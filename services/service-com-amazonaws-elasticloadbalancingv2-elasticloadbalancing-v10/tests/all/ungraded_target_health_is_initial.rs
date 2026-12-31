@@ -131,7 +131,7 @@ impl Row {
             Checks::FindNothing => (
                 INITIAL.to_string(),
                 INITIAL_HEALTH_CHECKING.to_string(),
-                "Health checks in progress".to_string(),
+                "Initial health checks in progress".to_string(),
             ),
             // "If the target state is healthy, a reason code is not provided", and no
             // description comes with it either.

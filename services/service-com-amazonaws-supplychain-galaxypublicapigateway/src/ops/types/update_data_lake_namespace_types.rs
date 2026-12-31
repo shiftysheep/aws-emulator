@@ -6,25 +6,20 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! ## `name` is kept off the boundary walk
+//! ## `name` is judged by the boundary walk
 //!
-//! The input below declares `skip_validation = ["name"]`, so the member's modelled
-//! `@length`/`@pattern` are not captured onto its schema and the framework's constraint
-//! walk does not apply them. The constraint is UNCHANGED — the handler holds the label to
-//! it, with the same clause at the same member path, once it has authorized the addressed
-//! instance. WHY the order matters, and what holds the restated constraint to the model, is
-//! [`crate::service::instance_authorization`]; `instanceId` and `description` keep their
-//! traits and are still refused at the boundary.
+//! The input below declares no `skip_validation`, so the member's modelled
+//! `@length`/`@pattern` are captured onto its schema and the framework's constraint
+//! walk applies them — before the addressed instance is authorized, which is the order the
+//! DATA LAKE API is recorded answering in ([`crate::service::instance_authorization`]).
+//! `instanceId` and `description` are judged there with it.
 #![allow(unused_imports)]
 
 use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json");
 
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.supplychain#UpdateDataLakeNamespaceRequest",
-    skip_validation = ["name"]
-)]
+#[smithy_macros::smithy(shape = "com.amazonaws.supplychain#UpdateDataLakeNamespaceRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateDataLakeNamespaceInput {
     pub instance_id: String,

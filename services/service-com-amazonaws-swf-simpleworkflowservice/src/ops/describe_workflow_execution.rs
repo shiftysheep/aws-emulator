@@ -133,7 +133,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeWorkflowExecutionErrorModeled::OperationNotPermittedFault(
@@ -144,44 +144,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let swept_at = crate::state::now();
-        let mut guard = state.lock();
-        // The description is built only after the service's own start-to-close reaping
-        // is materialised, so a run whose budget the clock already spent reports
-        // `executionStatus=CLOSED` with `closeStatus=TIMED_OUT` instead of staying OPEN
-        // forever.
-        guard.materialise_due_timeouts_in(&input.domain, swept_at);
-        // An `UnknownResourceFault` message names the resource the REQUEST asked for.
-        // This operation addresses one execution, so the execution is what the fault
-        // names — in the `WorkflowExecution=[workflowId=.., runId=..]` form every
-        // execution-scoped operation of this service uses — whether the lookup missed
-        // because the domain holds no such run or because this service holds no such
-        // domain. The domain the lookup was scoped to is never part of that clause.
-        let unknown_execution = || {
-            DescribeWorkflowExecutionErrorModeled::UnknownResourceFault(UnknownResourceFault {
-                message: Some(crate::state::unknown_execution_message(
-                    &input.execution.workflow_id,
-                    &input.execution.run_id,
-                )),
-            })
-        };
-        let domain = guard
-            .domains
-            .get(&input.domain)
-            .ok_or_else(unknown_execution)?;
-        let execution = domain
-            .executions
-            .get(&(
-                input.execution.workflow_id.clone(),
-                input.execution.run_id.clone(),
-            ))
-            .ok_or_else(unknown_execution)?;
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        let described = {
+            let mut guard = state.lock();
+            // The description is built only after the service's own start-to-close reaping
+            // is materialised, so a run whose budget the clock already spent reports
+            // `executionStatus=CLOSED` with `closeStatus=TIMED_OUT` instead of staying OPEN
+            // forever.
+            guard.materialise_due_timeouts_in(&input.domain, swept_at);
+            // An `UnknownResourceFault` message names the resource the REQUEST asked for.
+            // This operation addresses one execution, so the execution is what the fault
+            // names — in the `WorkflowExecution=[workflowId=.., runId=..]` form every
+            // execution-scoped operation of this service uses — whether the lookup missed
+            // because the domain holds no such run or because this service holds no such
+            // domain. The domain the lookup was scoped to is never part of that clause.
+            let unknown_execution = || {
+                DescribeWorkflowExecutionErrorModeled::UnknownResourceFault(
+                    UnknownResourceFault {
+                        message: Some(crate::state::unknown_execution_message(
+                            &input.execution.workflow_id,
+                            &input.execution.run_id,
+                        )),
+                    },
+                )
+            };
+            let domain = guard
+                .domains
+                .get(&input.domain)
+                .ok_or_else(unknown_execution)?;
+            let execution = domain
+                .executions
+                .get(&(
+                    input.execution.workflow_id.clone(),
+                    input.execution.run_id.clone(),
+                ))
+                .ok_or_else(unknown_execution)?;
 
-        Ok(DescribeWorkflowExecutionOutput {
-            execution_info: execution.info(),
-            execution_configuration: execution.effective_config.configuration(),
-            open_counts: execution.open_counts(),
-            latest_activity_task_timestamp: execution.latest_activity_task_timestamp,
-            latest_execution_context: execution.latest_execution_context.clone(),
-        })
+            DescribeWorkflowExecutionOutput {
+                execution_info: execution.info(),
+                execution_configuration: execution.effective_config.configuration(),
+                open_counts: execution.open_counts(),
+                latest_activity_task_timestamp: execution.latest_activity_task_timestamp,
+                latest_execution_context: execution.latest_execution_context.clone(),
+            }
+        };
+        // A close the reaping above materialised is a workflow-execution state change like
+        // any other, owed at its own instant whether or not anybody called: announcing it
+        // is part of materialising it (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
+
+        Ok(described)
     }
 }

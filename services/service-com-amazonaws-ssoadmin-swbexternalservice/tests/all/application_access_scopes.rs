@@ -150,7 +150,8 @@ impl Application {
     /// The `PortalOptions` a `DescribeApplication` of this row must report: the ones it
     /// sent, with the modelled default for `Visibility`
     /// (`smithy_query(query="shape",shape="ApplicationVisibility")` → `default:
-    /// "ENABLED"`) standing in where it sent none.
+    /// "ENABLED"`) standing in where it sent none, and the `Visible` boolean every reported
+    /// application carries beside it — the boolean form of that same visibility.
     fn expected_portal_options(&self) -> Value {
         let mut options = self
             .portal_options
@@ -159,6 +160,7 @@ impl Application {
         if options.get("Visibility").is_none() {
             options["Visibility"] = json!("ENABLED");
         }
+        options["Visible"] = json!(options["Visibility"] == json!("ENABLED"));
         options
     }
 

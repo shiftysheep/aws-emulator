@@ -249,10 +249,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // moves every later configuration one position on. So the cursor names
         // the configuration the previous page stopped after rather than a count
         // off the front, and the resumed page is the configurations whose target
-        // id sorts after it: `crate::state::resume_keyed_page`. It answers
-        // nothing for a cursor naming a position this sequence does not reach,
-        // which is a token this listing never minted and so the same refusal as
-        // one that does not decode at all.
+        // id sorts after it: `crate::state::resume_keyed_page`. A cursor that
+        // names a target id is served that suffix whatever became of the
+        // configuration it names — once that target has none stored, the suffix
+        // is the configurations sorting after its id, down to an empty page and
+        // no `nextToken` at the end of the walk. What the walk answers nothing
+        // for is a cursor that names NO target id and so resumes by a count off
+        // the front — one this listing never mints, every token it mints
+        // carrying the target id its page stopped at — whose position this
+        // sequence ends before: a token this listing never issued, and so the
+        // same refusal as one that does not decode at all.
         let served: Option<(Vec<OrganizationEnrollmentConfiguration>, Option<String>)> =
             crate::state::resume_keyed_page(
                 configurations,
@@ -284,9 +290,13 @@ fn invalid_parameter(message: String) -> ListOrganizationEnrollmentConfiguration
 }
 
 /// The refusal for a `nextToken` this operation did not issue: one that decodes
-/// to no cursor at all, or one naming a position the sequence this listing pages
-/// does not reach. The model's `NextToken` pattern cannot express "a token of
-/// mine", so the check is in the handler rather than at the boundary.
+/// to no cursor at all, or one that names no target id — so it resumes by a
+/// count off the front rather than after a configuration — and names a position
+/// the sequence this listing pages ends before. A cursor naming a target id is
+/// served the configurations sorting after it instead, even once that target
+/// has no configuration stored. The model's `NextToken` pattern cannot express
+/// "a token of mine", so the check is in the handler rather than at the
+/// boundary.
 fn unissued_token() -> ListOrganizationEnrollmentConfigurationsError {
     invalid_parameter(crate::state::constraint_report(
         "nextToken",

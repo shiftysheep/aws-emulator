@@ -54,8 +54,10 @@ const HANDLER_MODULE: &str = "lambda_function.py";
 const HANDLER: &str = "lambda_function.lambda_handler";
 
 /// The `DurableConfig$ExecutionTimeout` every function here runs under, in seconds: far
-/// longer than any row's wait, so nothing times out.
-const EXECUTION_TIMEOUT: u64 = 3_600;
+/// longer than any row's wait, so nothing times out, and inside the span one invocation of a
+/// function may run — a version whose execution may outlast that span takes asynchronous
+/// invocations only, and every row here invokes synchronously.
+const EXECUTION_TIMEOUT: u64 = 900;
 
 /// The function `Timeout`, in seconds: longer than any row's wait, so no run is cut off.
 const FUNCTION_TIMEOUT: u64 = 30;

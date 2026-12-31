@@ -71,10 +71,15 @@ fn entitled_application(emulator: &Emulator, access_scopes: &[&str]) -> String {
         status: identity_center::state::APPLICATION_STATUS_ENABLED.to_string(),
         assignment_required: identity_center::state::APPLICATION_ASSIGNMENT_REQUIRED_DEFAULT,
         user_background_session_status: None,
-        portal_options: identity_center::ops::types::PortalOptions {
-            sign_in_options: None,
-            visibility: identity_center::state::APPLICATION_VISIBILITY_ENABLED.to_string(),
-        },
+        portal_options: identity_center::state::portal_options_record(
+            identity_center::ops::types::PortalOptions {
+                sign_in_options: None,
+                visibility: identity_center::state::APPLICATION_VISIBILITY_ENABLED.to_string(),
+                // Decided by `portal_options_record` above, which is where the boolean form
+                // of the stored visibility is decided for every application.
+                visible: None,
+            },
+        ),
         created_date: ::aws_smithy_types::DateTime::from(SystemTime::now()),
         created_from: REGION.to_string(),
         tags: Vec::new(),

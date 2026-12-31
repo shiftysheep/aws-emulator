@@ -7,26 +7,29 @@
 //! resource is ACCEPTED at, dialled exactly as it was published, with nothing resolving, rewriting
 //! or re-spelling it on the way (`Endpoint`, "represents the information required for client
 //! programs to connect to a cache node"). Every endpoint a cache CLUSTER publishes — each
-//! `CacheNode$Endpoint` and its `ConfigurationEndpoint` — carries the port that cluster's ENGINE
-//! accepts connections on: the `Port` the create configured ("the port number on which each of the
-//! cache nodes accepts connections"), or the engine's own default where the create named none,
-//! which is the port `Endpoint$Port` reports ("the port number that the cache engine is listening
-//! on"), at an ADDRESS of that cache's own. The port belongs to the CACHE and not to this process's
-//! sockets, so what tells one cache's endpoints from another's is the address each carries, and the
-//! pair is reached through the register of the planes this emulator serves.
+//! `CacheNode$Endpoint` and its `ConfigurationEndpoint` — carries the pair the SOCKET this emulator
+//! serves that cluster on answers at: the host the core bound its listener on and the PORT the core
+//! assigned it, which is what `Endpoint$Port` reports ("the port number that the cache engine is
+//! listening on"). The core owns the bind interface and the port range
+//! (`vendor/server/src/listeners.rs` takes neither an address nor a port), so the `Port` the create
+//! configured ("the port number on which each of the cache nodes accepts connections") stays on the
+//! record — where the security-group rules guarding the cluster are read against it — and is not
+//! published: an endpoint carrying a port no socket of this process was assigned is a pair a client
+//! dialling exactly what it was told is refused at.
 //!
 //! The rows span what the rule generalises over: whether the create NAMED a `Port` and whether that
 //! port is the engine's own default or one of the client's choosing, which ENGINE the cluster runs
 //! (both spellings of the engine this emulator serves a RESP wire for), and whether the cluster was
 //! PLACED in a VPC of the account (a cache subnet group over the account's own subnets, guarded by
-//! a security group Amazon EC2 minted) or in no VPC at all. That port is also the port the
-//! security-group rules guarding the cluster are read against, which is why each row's rule names
-//! it — and [`crate::published_cache_endpoint_carries_the_configured_port`] is the sibling rule for
-//! a REPLICATION GROUP, whose members are several nodes over several sockets.
+//! a security group Amazon EC2 minted) or in no VPC at all. That configured port is also the port
+//! the security-group rules guarding the cluster are read against, which is why each row's rule
+//! names it — and [`crate::published_cache_endpoint_carries_the_configured_port`] is the sibling
+//! rule for a REPLICATION GROUP, whose members are several nodes over several sockets.
 //!
-//! The second test is the other half of the rule: the published port carries nothing of the RUN
-//! serving the cluster — two boots of the emulator, each binding its own sockets, publish the same
-//! configured port for the same cluster, and each boot's pair is reachable on that boot.
+//! The second test is the other half of the rule: the pair a cluster publishes is the pair the RUN
+//! serving it answers at — two boots of the emulator each bind their own sockets, and each publishes
+//! a pair ITS OWN sockets answer at, so a client of either boot reaches the cluster at what that
+//! boot handed it.
 //!
 //! Every session here is opened at the EXACT pair the control plane published, through the register
 //! of the planes this emulator serves ([`crate::cache_data_plane::open_in_vpc`], which asserts that
@@ -150,13 +153,12 @@ async fn available_cluster(emulator: &Emulator, row: &Row, security_group: &str)
     .await
 }
 
-/// Assert every `Port` the read `reply` carries is the port the cluster's ENGINE accepts
-/// connections on — the same figure on every endpoint that read publishes, because it is one
-/// property of the cluster — and answer it.
+/// Assert every `Port` the read `reply` carries is a port the socket serving the endpoint that
+/// carries it answers on — the same figure on every endpoint of a cluster served by ONE socket,
+/// because that is the one pair a connection to it is accepted at — and answer the first of them.
 ///
 /// `where_from` names the read, so a failure says WHICH projection published the wrong port.
-fn assert_every_port_is_the_engines(row: &Row, where_from: &str, reply: &Reply) -> String {
-    let expected = engine_port(row).to_string();
+fn assert_every_port_is_served(row: &Row, where_from: &str, reply: &Reply) -> String {
     let ports = reply.all("Port");
     assert!(
         !ports.is_empty(),
@@ -164,11 +166,18 @@ fn assert_every_port_is_the_engines(row: &Row, where_from: &str, reply: &Reply) 
         row.case,
         reply.body
     );
+    let expected = ports[0].to_string();
     for port in &ports {
+        assert!(
+            port.parse::<u16>().is_ok_and(|port| port > 0),
+            "case {:?} ({where_from}): every endpoint must carry the port the socket serving it \
+             answers on, got {ports:?}",
+            row.case
+        );
         assert_eq!(
             *port, expected,
-            "case {:?} ({where_from}): every endpoint must carry the port the cluster's engine \
-             accepts connections on ({expected}), got {ports:?}",
+            "case {:?} ({where_from}): a cluster served by one socket publishes that socket's \
+             port on every endpoint, got {ports:?}",
             row.case
         );
     }
@@ -215,7 +224,7 @@ async fn every_cluster_endpoint_is_a_pair_a_client_dials_and_is_served_at() {
     let mut endpoints: BTreeMap<String, String> = BTreeMap::new();
     for row in ROWS {
         let described = available_cluster(&emulator, row, &security_group).await;
-        let published = assert_every_port_is_the_engines(row, "the cluster's own read", &described);
+        let published = assert_every_port_is_served(row, "the cluster's own read", &described);
         let (address, port) = node_endpoint(&emulator, row.case, row.id).await;
         assert_eq!(
             port, published,
@@ -259,13 +268,12 @@ async fn every_cluster_endpoint_is_a_pair_a_client_dials_and_is_served_at() {
     }
 }
 
-/// RULE, the other half: the port a cluster publishes is a property of the CLUSTER and carries
-/// nothing of the run serving it. Two boots of the emulator each open their own listeners, on ports
-/// the core assigns per boot — the difference between one run and the next for a client that
-/// captured a cluster's endpoint once — and the port both of them publish for the same cluster is
-/// the port its create configured, at a pair each boot answers at.
+/// RULE, the other half: the pair a cluster publishes is the pair the sockets of the RUN serving it
+/// answer at. Two boots of the emulator each open their own listeners, on ports the core assigns per
+/// boot — the difference between one run and the next for a client that captured a cluster's
+/// endpoint once — and each boot publishes a pair ITS OWN sockets answer at.
 #[tokio::test]
-async fn every_boot_publishes_the_configured_port_at_a_pair_it_answers_at() {
+async fn every_boot_publishes_a_pair_its_own_sockets_answer_at() {
     // Each boot builds its own engine, so each binds its own sockets.
     let boots = [
         ("the first boot", Emulator::new()),
@@ -275,7 +283,7 @@ async fn every_boot_publishes_the_configured_port_at_a_pair_it_answers_at() {
     for (boot, emulator) in &boots {
         let security_group = placement(emulator, "per-boot-cache").await;
         let described = available_cluster(emulator, row, &security_group).await;
-        assert_every_port_is_the_engines(row, boot, &described);
+        assert_every_port_is_served(row, boot, &described);
         let (address, port) = node_endpoint(emulator, row.case, row.id).await;
         let what = format!("{boot}, the node endpoint of {}", row.id);
         let case = format!("{:?}: {what}", row.case);

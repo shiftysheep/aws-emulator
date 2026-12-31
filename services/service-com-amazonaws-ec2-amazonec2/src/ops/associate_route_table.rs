@@ -5,7 +5,9 @@
 //! gateway attached to the same VPC, with a stored route table of that VPC and answers the
 //! association's id and the state it starts in (see
 //! [`crate::state::ComAmazonawsEc2Amazonec2State::associate_subnet_with_route_table`] and
-//! [`crate::state::ComAmazonawsEc2Amazonec2State::associate_gateway_with_route_table`]).
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::associate_gateway_with_route_table`]). The
+//! association a SUBNET already holds with THAT table is answered as it stands, and only an
+//! association with another table conflicts.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -208,10 +210,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 // "Each subnet in your VPC must be associated with a route table" (Amazon VPC
                 // User Guide, "Route tables"), and with exactly one: an explicit association
-                // the subnet already has is refused rather than added beside the one that
-                // holds — changing which table a subnet uses is
+                // the subnet already has with ANOTHER table is refused rather than added
+                // beside the one that holds — changing which table a subnet uses is
                 // `ReplaceRouteTableAssociation`.
-                if store.route_table_associated_with_subnet(subnet_id).is_some() {
+                if store
+                    .route_table_associated_with_subnet(subnet_id)
+                    .is_some_and(|held_by| held_by != input.route_table_id)
+                {
                     return Err(state::resource_already_associated_with_route_table(
                         &input.route_table_id,
                     ));
@@ -240,12 +245,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 // One gateway's traffic follows ONE route table, so an edge association the
                 // gateway already has is refused rather than added beside it — moving a
-                // gateway onto another table is `ReplaceRouteTableAssociation`.
+                // gateway onto another table is `ReplaceRouteTableAssociation`. Unlike a
+                // subnet's, an edge association is PROVISIONED (it is answered `associating`
+                // and the clock owes it `associated`), so a second request for a pair that is
+                // already bound asks for a second provisioning rather than naming the
+                // association that already holds, and EC2 refuses it whichever table it names.
                 if store.route_table_associated_with_gateway(gateway_id).is_some() {
                     return Err(state::resource_already_associated_with_route_table(
                         &input.route_table_id,
                     ));
                 }
+            }
+        }
+
+        // The association the SUBNET already has with this table, if it has one: "the action
+        // returns an association ID, which you need in order to disassociate the route table
+        // later" (`AssociateRouteTable`), and the association the request asks for is already
+        // in force, so the call answers THAT association — its own id and the state the store
+        // holds it in — and writes nothing. A second record for one pair would leave the
+        // subnet associated twice with one table and give the caller an id its disassociate
+        // could not undo.
+        if let Endpoint::Subnet(subnet_id) = &endpoint {
+            if let Some(existing) =
+                store.route_table_association_of(&input.route_table_id, Some(subnet_id), None)
+            {
+                // A dry run of a request that WOULD have succeeded is still answered
+                // `DryRunOperation` rather than the association itself.
+                if input.dry_run.unwrap_or(false) {
+                    return Err(state::dry_run_operation());
+                }
+                return Ok(AssociateRouteTableOutput {
+                    association_id: existing.route_table_association_id,
+                    association_state: existing.association_state,
+                });
             }
         }
 

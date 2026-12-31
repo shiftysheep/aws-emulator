@@ -9,46 +9,40 @@
 //! ever handed, and what a client DOES with it is open a connection to it and send its traffic
 //! there.
 //!
-//! RULE: what that member carries is a HOST NAME — one DNS label per part, with no port, no
-//! scheme and no path — that NAMES the load balancer and that this emulator answers for. It is
-//! the name Elastic Load Balancing's own form gives this load balancer
-//! ([`published_dns_name`]), and nothing else: a client reads it as a name and uses it as one —
-//! it resolves it, concatenates it into a URL, points a Route 53 alias target at it, publishes
-//! it as a stack output — and a `host:port` authority is none of those things, since a name
-//! carrying a colon is no name a resolver or an alias target accepts and a URL built from it by
-//! concatenation carries two ports.
+//! RULE: what that member carries is the ONE address the client that was handed it can reach
+//! the load balancer at, and for every load balancer this emulator opens a socket for that is
+//! the `host:port` of that socket ([`LoadBalancerEndpoint::published_address`]) — the address
+//! the core says it is dialable at where its bind names one, and the address the create reached
+//! this emulator at, on that socket's own port, where the bind took every address of the
+//! machine and names none
+//! ([`::service_common::data_plane_addressing::published_listener_authority`], the workspace's
+//! one reading of the address a service publishes for a plane it serves on a core listener of
+//! its own). A client takes that value and OPENS A CONNECTION to it, so it has to be an address
+//! of this machine: the port travels in it because the core assigns the port of every socket it
+//! opens and cannot take the port a listener's scheme implies, so the socket's own port is what
+//! tells one load balancer's address from another's.
 //!
-//! The name NAMES the load balancer because a reader of that value reads the load balancer's
-//! own name and its SCHEME off it: `Scheme` is documented as the choice between "an
-//! Internet-facing load balancer with a DNS name that resolves to public IP addresses" and a
-//! load balancer "with a DNS name that resolves to private IP addresses", and the fixed
-//! [`INTERNAL_NAME_PREFIX`] ahead of the load balancer's own name is what says which — an
-//! `internal` load balancer's name carries it, an internet-facing one's does not. The bare
-//! interface a socket bound says none of that: it is the same host for every load balancer of
-//! this process at once, so nothing in it tells one load balancer's published name from
-//! another's.
+//! The NAME Elastic Load Balancing's own form gives this load balancer
+//! ([`published_dns_name`]) is kept BESIDE that address
+//! ([`LoadBalancerEndpoint::published_name`]), because a name of this emulator's own resolves
+//! nowhere on the machine a client outside this process runs on. It is what every resolver of
+//! this emulator answers with this load balancer's nodes ([`super::published_names`]), what a
+//! request carrying it as its host is served by on whatever endpoint of this emulator it
+//! arrives ([`crate::service::data_plane`]), and what `CanonicalHostedZoneName` reports for a
+//! load balancer whose scheme gives it an alias target
+//! ([`super::LoadBalancer::canonical_hosted_zone_name`]) — a Route 53 alias target is a NAME, so
+//! that member never carries a port.
 //!
-//! The name still leads BACK to this process, which is what the only address a Classic client
-//! is handed must do: it sits in the zone this emulator may announce a name of its own in
-//! ([`announced_zone`]) and never in a zone AWS serves its own endpoints in, a resolver of this
-//! emulator answers it with this load balancer's nodes ([`super::published_names`]), and a
-//! request carrying it as its host is served by this load balancer's own plane on whatever
-//! endpoint of this emulator it arrives ([`crate::service::data_plane`]).
+//! That name NAMES the load balancer, which is why it carries its SCHEME: `Scheme` is documented
+//! as the choice between "an Internet-facing load balancer with a DNS name that resolves to
+//! public IP addresses" and a load balancer "with a DNS name that resolves to private IP
+//! addresses", and the fixed [`INTERNAL_NAME_PREFIX`] ahead of the load balancer's own name is
+//! what says which — an `internal` load balancer's name carries it, an internet-facing one's
+//! does not. It sits in the zone this emulator may announce a name of its own in
+//! ([`announced_zone`]) and never in a zone AWS serves its own endpoints in, where a client that
+//! resolved it would be sent to genuine AWS infrastructure rather than to this process.
 //!
-//! The PORT of the socket opened for the load balancer is NOT part of the published value: the
-//! core assigns it, no name may carry it, and a client that dialled the name is served at the
-//! endpoint it reached this emulator at. It is kept beside the name
-//! ([`LoadBalancerEndpoint::dialled_authority`]) for the readers that need an address rather
-//! than a name — what a name of this emulator's own resolves to, and the socket a client of the
-//! emulator's own may dial directly.
-//!
-//! The same name is what `CanonicalHostedZoneName` reports for a load balancer whose scheme has
-//! an alias target ([`super::LoadBalancer::canonical_hosted_zone_name`]) — a Route 53 alias
-//! target is a NAME, so that member never carries a port either.
-//!
-//! A client handed a name in Elastic Load Balancing's real zone would be sent to genuine AWS
-//! infrastructure rather than to this process, which is why [`announced_zone`] never answers
-//! one. A load balancer of an emulator whose engine vends no listener at all has no socket to
+//! A load balancer of an emulator whose engine vends no listener at all has no socket to
 //! publish, and then the name alone is what the member carries: a value of the modelled shape
 //! for an emulator that can hand out no dialable address of any kind.
 //!
@@ -75,12 +69,16 @@
 
 use ::smithy_server_runtime::OperationContext;
 
-/// One load balancer's published address: the name it hands a client, the socket it was given,
-/// and the handle that keeps that socket's port open.
+/// One load balancer's published address: the address it hands a client, the name kept beside
+/// it, the socket it was given, and the handle that keeps that socket's port open.
 pub struct LoadBalancerEndpoint {
+    /// The ADDRESS this load balancer publishes as its `DNSName`: the `host:port` of the socket
+    /// opened for it, in the spelling the caller that is handed it can address, and the NAME
+    /// minted for it where this emulator could open it no socket at all (see the module docs).
+    published_address: String,
     /// The NAME Elastic Load Balancing's own form gives this load balancer
-    /// ([`published_dns_name`]) — the value it publishes as its `DNSName`, what the resolvers of
-    /// this emulator answer with its nodes, and what `CanonicalHostedZoneName` reports.
+    /// ([`published_dns_name`]), kept beside the address: what the resolvers of this emulator
+    /// answer with its nodes, and what `CanonicalHostedZoneName` reports.
     published_name: String,
     /// The `host:port` the CORE says the socket opened for this load balancer is dialable at —
     /// the address it BOUND — and `None` for a load balancer of an emulator whose engine vends
@@ -102,6 +100,7 @@ impl ::std::fmt::Debug for LoadBalancerEndpoint {
     /// the address its own socket answers at. `ResourceListener` is not `Debug`.
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         f.debug_struct("LoadBalancerEndpoint")
+            .field("published_address", &self.published_address)
             .field("published_name", &self.published_name)
             .field("dialled_authority", &self.dialled_authority)
             .finish_non_exhaustive()
@@ -109,9 +108,25 @@ impl ::std::fmt::Debug for LoadBalancerEndpoint {
 }
 
 impl LoadBalancerEndpoint {
-    /// The name a client reaches this load balancer by — its `DNSName`.
+    /// The ADDRESS a client reaches this load balancer at — the value it publishes as its
+    /// `DNSName`.
+    pub fn published_address(&self) -> &str {
+        &self.published_address
+    }
+
+    /// The NAME kept beside that address, which `CanonicalHostedZoneName` reports and every
+    /// resolver of this emulator answers with this load balancer's nodes.
     pub fn published_name(&self) -> &str {
         &self.published_name
+    }
+
+    /// Both values this load balancer publishes, as the create that minted them stores them on
+    /// the load balancer's own record.
+    pub fn published_values(&self) -> PublishedValues {
+        PublishedValues {
+            address: self.published_address.clone(),
+            name: self.published_name.clone(),
+        }
     }
 
     /// The `host:port` a client dials this load balancer at, and `None` for a load balancer
@@ -119,6 +134,20 @@ impl LoadBalancerEndpoint {
     pub fn dialled_authority(&self) -> Option<&str> {
         self.dialled_authority.as_deref()
     }
+}
+
+/// The two values one load balancer publishes: the ADDRESS its `DNSName` carries, and the NAME
+/// kept beside it (see the module docs).
+///
+/// They are stored on the load balancer's own record ([`super::LoadBalancer::dns_name`] and
+/// [`super::LoadBalancer::published_host`]), so every later read reports the values the create
+/// handed out rather than recomposing them.
+#[derive(Debug, Clone)]
+pub struct PublishedValues {
+    /// What the `DNSName` member carries.
+    pub address: String,
+    /// The name kept beside it.
+    pub name: String,
 }
 
 /// The label every Elastic Load Balancing name carries ahead of its zone, from the shape of
@@ -236,14 +265,35 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
         .as_ref()
         .map(::service_common::data_plane_addressing::listener_authority);
     // The NAME minted for this load balancer, carrying the `internal-` prefix for the scheme
-    // whose name resolves to private addresses and no port at all: the value it publishes as
-    // its `DNSName`, which is a host name and never an authority (see the module docs).
+    // whose name resolves to private addresses and no port at all: the value kept BESIDE the
+    // published address, which the resolvers of this emulator answer and an alias target names.
     let zone = announced_zone(ctx);
     let published_name = published_dns_name(region, load_balancer_name, scheme, &zone);
-    // WHOSE resource answers at the name published above and at the socket opened for it,
+    // The ADDRESS the member itself carries: the socket's own `host:port` in the spelling the
+    // caller that is handed it can address — a bind that names one address is published as it
+    // stands, and a bind that took every address of the machine is published at the address this
+    // create reached this emulator at, on this socket's own port (see the module docs). A load
+    // balancer this emulator could open no socket for has no such address, and the name minted
+    // for it is what the member carries.
+    let published_address = listener
+        .as_ref()
+        .map(|listener| {
+            ::service_common::data_plane_addressing::published_listener_authority(
+                listener,
+                ctx.parts(),
+            )
+        })
+        .unwrap_or_else(|| published_name.clone());
+    // WHOSE resource answers at the values published above and at the socket opened for it,
     // recorded where every reader of that question looks ([`announce_published_addresses`]).
-    let _announced = announce_published_addresses(engine, &published_name, &dialled_authority);
+    let _announced = announce_published_addresses(
+        engine,
+        &published_address,
+        &published_name,
+        &dialled_authority,
+    );
     LoadBalancerEndpoint {
+        published_address,
         published_name,
         dialled_authority,
         _listener: listener,
@@ -270,12 +320,14 @@ const SERVICE_SIGNING_NAME: &str = "elasticloadbalancing";
 /// answers there reads it back — a Route 53 alias target naming this load balancer's published
 /// address among them, which is held against the service whose resources the target zone holds.
 ///
-/// BOTH values are recorded: the NAME the control plane published — the one a client that was
-/// handed it resolves and addresses — and the address the core says the socket answers at, which
-/// a client of the emulator's own may dial directly. Nothing is recorded on an engine that vends
-/// no register, or for a load balancer this emulator could open no socket for.
+/// EVERY value is recorded: the ADDRESS the control plane published — the one a client that was
+/// handed it dials — the NAME kept beside it, which a client that resolves it addresses, and the
+/// address the core says the socket answers at, which a client of the emulator's own may dial
+/// directly. They collapse to one entry wherever they agree. Nothing is recorded on an engine
+/// that vends no register.
 fn announce_published_addresses<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    published_address: &str,
     published_name: &str,
     dialled_authority: &Option<String>,
 ) -> Vec<::service_common::published_data_planes::AnnouncedPlane> {
@@ -283,7 +335,8 @@ fn announce_published_addresses<Eng: Send + Sync + 'static>(
         return Vec::new();
     };
     let mut addresses: Vec<String> = Vec::new();
-    for address in ::std::iter::once(published_name.to_string())
+    for address in [published_address.to_string(), published_name.to_string()]
+        .into_iter()
         .chain(dialled_authority.clone())
         .filter(|address| !address.is_empty())
     {

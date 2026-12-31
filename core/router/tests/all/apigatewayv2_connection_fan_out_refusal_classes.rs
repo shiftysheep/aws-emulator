@@ -787,7 +787,7 @@ fn a_fan_outs_refusals_keep_every_other_connection_of_the_stage() {
                 .enable_time()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
                 let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
                 // What is under test is the answer each `ConnectionId` earns, not a signature.

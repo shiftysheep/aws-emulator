@@ -26,13 +26,22 @@ use crate::wire::{call, emulator_with_engine, ok, refused, REGISTRY_ID};
 
 /// The upload `upload_id`, as the store holds it.
 fn stored_upload(engine: &Arc<engine::InMemoryEngine>, upload_id: &str) -> state::LayerUpload {
+    held_upload(engine, upload_id)
+        .unwrap_or_else(|| panic!("upload {upload_id:?} is not in the store"))
+}
+
+/// The upload `upload_id` where this registry still holds one, and `None` where it holds none —
+/// what a caller addressing an upload the registry has dropped finds.
+fn held_upload(
+    engine: &Arc<engine::InMemoryEngine>,
+    upload_id: &str,
+) -> Option<state::LayerUpload> {
     state::service_state(&**engine)
         .expect("the ecr store is reachable from the engine the router was built over")
         .lock()
         .uploads
         .get(upload_id)
         .cloned()
-        .unwrap_or_else(|| panic!("upload {upload_id:?} is not in the store"))
 }
 
 /// `len` layer bytes that depend on `seed`: a deterministic spread over the whole byte
@@ -333,7 +342,8 @@ async fn a_part_is_accepted_only_for_an_upload_of_the_named_repository() {
     let other = given_upload(&router, "upload scoping", "other").await;
 
     // A repository that was created and then deleted: its name resolves to nothing, like
-    // one never created.
+    // one never created, and the upload opened against it went with it — an upload belongs
+    // to the repository it was initiated in.
     let gone = given_upload(&router, "upload scoping", "goneupload").await;
     ok(
         &router,
@@ -342,6 +352,11 @@ async fn a_part_is_accepted_only_for_an_upload_of_the_named_repository() {
         &json!({"repositoryName": "goneupload"}),
     )
     .await;
+    assert!(
+        held_upload(&engine, &gone).is_none(),
+        "case {:?}: the deleted repository's upload session must go with it, it is still held",
+        "a repository that was deleted after its upload was opened"
+    );
 
     let bytes = layer_bytes(5, 8);
     // A well-formed `UploadId` (8-4-4-4-12 hex) this registry never handed out.
@@ -401,7 +416,7 @@ async fn a_part_is_accepted_only_for_an_upload_of_the_named_repository() {
             "case {case:?}: expected {code}, got {:?}",
             answer.body
         );
-        for (name, upload_id) in [("mine", &mine), ("other", &other), ("gone", &gone)] {
+        for (name, upload_id) in [("mine", &mine), ("other", &other)] {
             let stored = stored_upload(&engine, upload_id);
             assert!(
                 stored.received_bytes.is_empty(),

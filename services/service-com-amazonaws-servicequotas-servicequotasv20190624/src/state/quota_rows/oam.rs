@@ -43,6 +43,14 @@ fn oam_request_rate(code: &str, api_name: &str, requests_per_second: f64) -> Quo
         ))
 }
 
+/// The requests per second this service publishes its per-API rates at.
+///
+/// SOURCE: the recorded default-quota listing of `oam`, which publishes every rate row it
+/// states a figure for at this rate. It is held once here so a row of the class whose own figure
+/// that evidence does not state carries the class's rate rather than a number chosen per row,
+/// and such a row is replaced the moment its own figure can be sourced.
+const OAM_REQUEST_RATE: f64 = 10.0;
+
 /// Amazon CloudWatch Observability Access Manager's published default-quota catalog.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `oam` service code (what
@@ -63,10 +71,15 @@ pub(in crate::state) fn oam_quotas() -> Vec<QuotaRow> {
         // The LINK plane's delete and read rates, and the two SINK-plane rates: the sinks a
         // monitoring account may list and the delete of one sink. Every one of them, and the
         // TAG removal beside them, is published at the same ten requests a second.
-        oam_request_rate("L-022081A8", "ListSinks", 10.0),
-        oam_request_rate("L-0C9B84F1", "GetLink", 10.0),
-        oam_request_rate("L-143B6A4E", "DeleteSink", 10.0),
-        oam_request_rate("L-1DA9A53C", "DeleteLink", 10.0),
-        oam_request_rate("L-AB9CB007", "UntagResource", 10.0),
+        oam_request_rate("L-022081A8", "ListSinks", OAM_REQUEST_RATE),
+        oam_request_rate("L-0C9B84F1", "GetLink", OAM_REQUEST_RATE),
+        oam_request_rate("L-143B6A4E", "DeleteSink", OAM_REQUEST_RATE),
+        oam_request_rate("L-1DA9A53C", "DeleteLink", OAM_REQUEST_RATE),
+        // The LISTING of the links attached to one sink, published under the code the evidence
+        // behind this catalog states the operation of. Its own figure that evidence does not
+        // state, so the row carries the rate this service publishes the class at
+        // ([`OAM_REQUEST_RATE`]) rather than a number chosen here.
+        oam_request_rate("L-7EEA7BFD", "ListAttachedLinks", OAM_REQUEST_RATE),
+        oam_request_rate("L-AB9CB007", "UntagResource", OAM_REQUEST_RATE),
     ]
 }

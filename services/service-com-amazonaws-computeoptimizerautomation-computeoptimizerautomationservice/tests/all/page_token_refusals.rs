@@ -32,7 +32,11 @@ use super::error_payloads::error_message;
 
 /// The requirement clause of a refusal of a token this service never issued, for
 /// the operation that was called.
-fn unissued_requirement(operation: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite about which cursors a walk REACHES
+/// ([`crate::page_cursor_reach`]) asserts the same refusal, so the two cannot
+/// drift apart over its wording.
+pub(crate) fn unissued_requirement(operation: &str) -> String {
     format!("Member must be a token returned by a previous {operation} call")
 }
 

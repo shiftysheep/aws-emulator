@@ -130,8 +130,37 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::assets::{self, StyleOptions};
-use crate::state::{ColorSchemeKind, MapStyleKind};
+use crate::service::validation;
+use crate::state::assets::{self, FieldFault, StyleOptions};
+use crate::state::{boundaries, ColorSchemeKind, MapStyleKind};
+
+/// `GetStyleDescriptorRequest$PoliticalView`'s modeled `@length` bounds, read
+/// with `smithy_query(query="operation", operation="GetStyleDescriptor")`. The
+/// member's `@pattern` says the same thing about its characters, and this
+/// operation states both in the one sentence
+/// [`validation::invalid_country_code`] words.
+const POLITICAL_VIEW_LENGTH: (usize, usize) = (2, 3);
+
+/// The map styles each option that is restricted to a SUBSET of them is valid
+/// for, from the member's OWN documentation (`smithy_query(query="doc",
+/// shape="GetStyleDescriptorRequest", member="PoiDensity")`, which states "This
+/// parameter is valid only for the Standard and Hybrid map styles").
+///
+/// Each row carries the reading that says whether the request ASKED for that
+/// option, so adding a row cannot leave one unread. A request that combines an
+/// option with a style it is not valid for is refused: the option would
+/// otherwise be silently dropped from a document that was asked to carry it.
+///
+/// Only the members whose documentation states such a restriction are listed.
+/// The remaining option members (`Terrain`, `ContourDensity`, `Traffic`,
+/// `TravelModes`, `Buildings`, `PoiCategories`) describe where an option takes
+/// EFFECT on a style rather than which styles accept it, and the service serves
+/// them for every style, so they are not refused here.
+type OptionAsked = fn(&GetStyleDescriptorInput) -> bool;
+const STYLE_ONLY_OPTIONS: &[(&str, &[&str], OptionAsked)] =
+    &[("PoiDensity", &["Standard", "Hybrid"], |input| {
+        input.poi_density.is_some()
+    })];
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -141,12 +170,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-geomaps-mapsservice.jso
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `GetStyleDescriptorError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.geomaps#GetStyleDescriptor")]
+// here — hence the `GetStyleDescriptorError` alias below.
+//
+// `ValidationException` is widened in through `extra_errors`: this SERVICE models
+// the shape (and `GetTile` and `GetStaticMap` list it), while this operation's own
+// `errors` list is empty, so a request this operation refuses can still be answered
+// in the modeled envelope — with the `Reason` and `FieldList` the model marks
+// `@required` — rather than in the scaffold's message-only one.
+#[smithy_macros::operation_error(
+    "com.amazonaws.geomaps#GetStyleDescriptor",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum GetStyleDescriptorErrorModeled {
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -211,69 +248,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        let Some(style) = MapStyleKind::from_wire(&input.style) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Style must be one of {}",
-                MAP_STYLE_VALUES.join(" | ")
-            )));
-        };
-        // `ColorScheme` is optional; `Light` is the scheme a style is served in
-        // when the request names none.
-        let scheme = match input.color_scheme.as_deref() {
-            None => ColorSchemeKind::Light,
-            Some(value) => match ColorSchemeKind::from_wire(value) {
-                Some(scheme) => scheme,
-                None => {
-                    return Err(crate::scaffolded::Scaffolded::validation(format!(
-                        "ColorScheme must be one of {}",
-                        COLOR_SCHEME_VALUES.join(" | ")
-                    )))
-                }
-            },
-        };
-
-        // The remaining knobs are enum- or list-of-enum-valued: a value outside
-        // the model's set is refused rather than quietly dropped from the
-        // document it was meant to change.
+        // The four members this operation words itself are checked before the
+        // first refusal is raised: a `ValidationException` lists EVERY field
+        // that failed, so a caller fixing a request sees all of them rather than
+        // one per attempt. What it hands back is the style and the colour scheme
+        // it resolved, so nothing below resolves them a second time.
         let travel_modes = input.travel_modes.clone().unwrap_or_default();
         let poi_categories = input.poi_categories.clone().unwrap_or_default();
-        let mut knobs: Vec<(&str, &str, &[&str])> = Vec::new();
-        for (name, value, allowed) in [
-            ("Terrain", input.terrain.as_deref(), TERRAIN_VALUES),
-            (
-                "ContourDensity",
-                input.contour_density.as_deref(),
-                CONTOUR_DENSITY_VALUES,
-            ),
-            ("Traffic", input.traffic.as_deref(), TRAFFIC_VALUES),
-            ("Buildings", input.buildings.as_deref(), BUILDINGS_VALUES),
-            ("PoiDensity", input.poi_density.as_deref(), POI_DENSITY_VALUES),
-        ] {
-            if let Some(value) = value {
-                knobs.push((name, value, allowed));
-            }
-        }
-        for mode in &travel_modes {
-            knobs.push(("TravelModes", mode, TRAVEL_MODE_VALUES));
-        }
-        for category in &poi_categories {
-            knobs.push(("PoiCategories", category, POI_CATEGORY_VALUES));
-        }
-        for (name, value, allowed) in knobs {
-            if !allowed.contains(&value) {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "{name} must be drawn from {}, got `{value}`",
-                    allowed.join(" | ")
+        let (style, scheme) = resolved_style(&input)?;
+        // An option a request asked for that this style does not support is a
+        // refusal, not a silently dropped knob: the caller asked for a document
+        // the service cannot compose.
+        for (member, styles, asked) in STYLE_ONLY_OPTIONS {
+            if asked(&input) && !styles.contains(&style.as_wire()) {
+                return Err(refuse(validation::field_validation_failed(
+                    member,
+                    validation::not_supported_for_style(member, None),
                 )));
             }
         }
 
         let catalog = state.lock();
         let Some(record) = catalog.styles.get(&(style, scheme)) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "no style descriptor is published for {}/{}",
-                style.as_wire(),
-                scheme.as_wire()
+            return Err(refuse(FieldFault::new(
+                "ColorScheme",
+                "FieldValidationFailed",
+                format!(
+                    "no style descriptor is published for {}/{}",
+                    style.as_wire(),
+                    scheme.as_wire()
+                ),
             )));
         };
         let options = StyleOptions {
@@ -300,4 +304,140 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             blob: Some(body),
         })
     }
+}
+
+/// The style and colour scheme this request names, or the refusal naming every
+/// member of it that failed.
+///
+/// These four members carry the service's own sentence, so they are checked
+/// here rather than at the request boundary (which words a broken constraint
+/// trait in the shared grammar: [`crate::service::validation`]). Every one of
+/// them is checked before the refusal is built, because a `ValidationException`
+/// lists them all in `FieldList`; `Message` and `Reason` state the first, which
+/// is the first member the model declares.
+fn resolved_style(
+    input: &GetStyleDescriptorInput,
+) -> Result<(MapStyleKind, ColorSchemeKind), GetStyleDescriptorError> {
+    let mut faults = Vec::new();
+    let style = MapStyleKind::from_wire(&input.style);
+    if style.is_none() {
+        faults.push(validation::field_validation_failed(
+            "Style",
+            validation::unsupported_map_style(&input.style),
+        ));
+    }
+    // `ColorScheme` is optional; `Light` is the scheme a style is served in when
+    // the request names none.
+    let scheme = match input.color_scheme.as_deref() {
+        None => Some(ColorSchemeKind::Light),
+        Some(value) => {
+            let resolved = ColorSchemeKind::from_wire(value);
+            if resolved.is_none() {
+                faults.push(validation::field_validation_failed(
+                    "ColorScheme",
+                    validation::unsupported_color_scheme(value, &input.style),
+                ));
+            }
+            resolved
+        }
+    };
+    if let Some(view) = input.political_view.as_deref() {
+        // TWO rules hold of this one member, so a value is checked against both
+        // and a value that breaks both earns a field entry for each.
+        //
+        // The first is what the value has to BE: two or three capitals, which is
+        // what the member's `@length` and `@pattern` together say an ISO country
+        // code is. A value that is not one is stated as the country code the
+        // member has to carry, so a caller reads the standards it must comply
+        // with rather than a regular expression.
+        let width = view.chars().count();
+        if !(POLITICAL_VIEW_LENGTH.0..=POLITICAL_VIEW_LENGTH.1).contains(&width)
+            || !view.chars().all(|character| character.is_ascii_uppercase())
+        {
+            faults.push(validation::field_validation_failed(
+                "PoliticalView",
+                validation::invalid_country_code("PoliticalView", view),
+            ));
+        }
+        // The second is which codes the service actually draws a view for: the
+        // published set, which the catalog of disputed territories carries and
+        // the member's own documentation names. A code outside it asks for a
+        // view no document can be composed in, and the match is case-sensitive,
+        // so a correctly spelled code in the wrong case breaks this rule too.
+        if !boundaries::supported_views().contains(&view) {
+            faults.push(validation::field_validation_failed(
+                "PoliticalView",
+                validation::unsupported_political_view(view, &input.style),
+            ));
+        }
+    }
+    // `PoiDensity` is the one option whose support depends on the style, so a
+    // value outside the model's set is stated the same way as a value the style
+    // does not support — naming the value that was asked for.
+    if let Some(value) = input.poi_density.as_deref() {
+        if !POI_DENSITY_VALUES.contains(&value) {
+            faults.push(validation::field_validation_failed(
+                "PoiDensity",
+                validation::not_supported_for_style("PoiDensity", Some(value)),
+            ));
+        }
+    }
+    match (style, scheme) {
+        // Nothing failed, so both resolved.
+        (Some(style), Some(scheme)) if faults.is_empty() => Ok((style, scheme)),
+        _ => Err(refuse_all(faults)),
+    }
+}
+
+/// Refuse the request with the service's own modeled `ValidationException`,
+/// filling the reason and field list the model declares room for.
+fn refuse(fault: FieldFault) -> GetStyleDescriptorError {
+    let message = fault.message.clone();
+    let reason = fault.reason.to_string();
+    asset_refusal(message, reason, vec![fault])
+}
+
+/// The refusal naming every member in `faults`.
+///
+/// A refusal with no field at all cannot be stated member-scoped, so it falls
+/// back to the one sentence the whole request earns; the callers above only
+/// reach this with at least one field.
+fn refuse_all(faults: Vec<FieldFault>) -> GetStyleDescriptorError {
+    let mut remaining = faults.into_iter();
+    let Some(stated) = remaining.next() else {
+        return asset_refusal(
+            "The request is not valid.".to_string(),
+            "Other".to_string(),
+            Vec::new(),
+        );
+    };
+    let message = stated.message.clone();
+    let reason = stated.reason.to_string();
+    let mut all = vec![stated];
+    all.extend(remaining);
+    asset_refusal(message, reason, all)
+}
+
+/// The modeled `ValidationException`, wrapped as an ASSET-ROUTE refusal: a
+/// style descriptor is a published static-asset address, so its refusal carries
+/// the store's cache directive — the answer for a style name is as stable as the
+/// style list itself. See `crate::service::wire`.
+pub(crate) fn asset_refusal(
+    message: String,
+    reason: String,
+    faults: Vec<FieldFault>,
+) -> GetStyleDescriptorError {
+    crate::scaffolded::Scaffolded::AssetRefusal(
+        GetStyleDescriptorErrorModeled::ValidationException(ValidationException {
+            message,
+            reason,
+            field_list: faults
+                .into_iter()
+                .map(|fault| ValidationExceptionField {
+                    name: fault.name,
+                    message: fault.message,
+                })
+                .collect(),
+        }),
+    )
 }

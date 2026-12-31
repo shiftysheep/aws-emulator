@@ -21,7 +21,9 @@
 //!    stable order, and `MaxResults`/`NextToken` page that set.
 //! 5. A package or a domain the Region does not hold resolves to nothing: an
 //!    unresolvable `PackageID` is refused as invalid input with the service's fixed
-//!    sentence, and an unresolvable `DomainName` as a missing resource that names it.
+//!    sentence, and an unresolvable `DomainName` with the domain's own
+//!    software-version precondition, which the control plane cannot confirm for a
+//!    name it holds no domain under.
 //! 6. An associate naming a package the domain ALREADY holds asks for no change
 //!    and is refused with the modelled 409 `ConflictException`, whatever status
 //!    the held association is in.
@@ -637,8 +639,10 @@ async fn a_resource_the_region_does_not_hold_is_not_found() {
 
     // Rows differ along WHICH half of the pair is absent, and in one row the
     // pair exists but in another Region. The two halves are refused differently:
-    // an id resolving to no package is a bad input VALUE, while a domain the
-    // Region does not hold is the missing resource this API reports by name.
+    // an id resolving to no package is a bad input VALUE, while a name this Region
+    // holds no domain under is one the control plane cannot confirm is on the
+    // latest service software, which is the precondition the associate reports
+    // about a domain (`super::package_feature_precondition`).
     for (case, id, name, region, status, class, message) in [
         (
             "a package id nothing minted",
@@ -654,9 +658,9 @@ async fn a_resource_the_region_does_not_hold_is_not_found() {
             package_id.clone(),
             "assoc-absent-dom".to_string(),
             REGION,
-            404,
-            "ResourceNotFoundException",
-            "Domain not found: assoc-absent-dom".to_string(),
+            400,
+            "ValidationException",
+            NOT_ON_LATEST_SOFTWARE.to_string(),
         ),
         (
             // The package is resolved first, so the Region that holds neither

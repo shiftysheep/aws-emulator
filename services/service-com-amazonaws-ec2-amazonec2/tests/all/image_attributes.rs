@@ -474,6 +474,13 @@ async fn agrees_with_the_image_describe_about_every_attribute() {
         );
 
         for (attribute, member) in attributes {
+            // "The time when the AMI was last used to launch an EC2 instance" is a fact about
+            // the OWNER's use of the image, so it is served only to the owner: the row for
+            // another account's image is the refusal table's
+            // (`the last launched time of another account's public image`).
+            if attribute == "lastLaunchedTime" && image_id == &images.partner_public {
+                continue;
+            }
             let case = format!("{attribute} of {image_id}");
             let (status, body) = describe(&router, image_id, attribute, &[]).await;
             assert_eq!(
@@ -631,6 +638,15 @@ async fn refuses_what_it_cannot_report() {
             status: 400,
             code: "AuthFailure",
             message: "Unauthorized attempt to access restricted resource".to_string(),
+        },
+        Refusal {
+            case: "the last launched time of another account's public image",
+            image_id: images.partner_public.clone(),
+            attribute: "lastLaunchedTime",
+            extra: Vec::new(),
+            status: 400,
+            code: "AuthFailure",
+            message: format!("Not authorized for image:{}", images.partner_public),
         },
         Refusal {
             case: "a dry run of a request that would have succeeded",

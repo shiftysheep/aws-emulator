@@ -1181,10 +1181,10 @@ pub struct StoredZone {
     /// hosted-zone read reports as the public-DNS fallback status inside `Features`.
     ///
     /// `None` for a zone no request has configured the feature on, which is how a zone
-    /// created without `CreateHostedZone$EnablePublicDNSFallback` starts: such a zone has no
-    /// setting of the feature, so no projection of it reports a status for the feature at all
-    /// ([`StoredZone::public_dns_fallback_setting_status`]), while the write path reads it as
-    /// a zone the feature is OFF for ([`StoredZone::public_dns_fallback_enabled`]). Held ON
+    /// created without `CreateHostedZone$EnablePublicDNSFallback` starts: the feature is off
+    /// for such a zone, which is how both the read path
+    /// ([`StoredZone::public_dns_fallback_setting_status`]) and the write path
+    /// ([`StoredZone::public_dns_fallback_enabled`]) read it. Held ON
     /// the zone, like the accelerated-recovery setting beside it, so deleting the zone takes
     /// its features with it and no second record can disagree about them.
     pub public_dns_fallback: Option<bool>,
@@ -1216,12 +1216,23 @@ pub struct StoredZone {
     /// `ChangeGuardrails` list is applied; `UpdateHostedZoneFeatures` is what changes the
     /// set afterwards. A guardrail Route 53 MANAGES itself is in no zone's set — no request
     /// may put it there ([`change_guardrails::is_always_on`]) — and is armed for every zone
-    /// it applies to regardless ([`change_guardrails::change_problems`]). Held ON the zone, like the signing flag and the tags beside it, so
+    /// it applies to regardless ([`change_guardrails::change_problems`]), which is why every
+    /// projection of such a zone reports it on. Held ON the zone, like the signing flag and the tags beside it, so
     /// deleting the zone takes its guardrail state with it and no second record can
     /// disagree about it; what a projection reports for one guardrail is derived from this
     /// set ([`StoredZone::change_guardrail_status`]), and so is what a change batch is
     /// held to (`crate::ops::change_resource_record_sets`).
     pub enabled_change_guardrails: BTreeSet<String>,
+    /// The change guardrails this zone holds a STATUS for, by name — whether that status is
+    /// on or off.
+    ///
+    /// A guardrail a request has set a status for is a guardrail OF the zone: turning one off
+    /// settles its status rather than taking it away, so the zone keeps reporting it, with
+    /// the off status ([`StoredZone::reports_change_guardrail`]). Written beside
+    /// [`StoredZone::enabled_change_guardrails`] by the one helper both the create and the
+    /// features update apply a request's list through ([`change_guardrails::apply`]), so the
+    /// two sets cannot disagree about which guardrails the zone has heard about.
+    pub configured_change_guardrails: BTreeSet<String>,
     /// When this zone was created, in milliseconds since the Unix epoch: where its change
     /// history begins, and the instant `RetentionStartsAt` reports for a zone whose tier
     /// includes Change History.
@@ -1355,11 +1366,11 @@ impl StoredZone {
     /// * a PRIVATE zone is "visible only in the VPCs that you specify"
     ///   (`HostedZoneConfig$PrivateZone`), and the feature documented FOR such a zone is
     ///   public DNS fallback, "supported only for private hosted zones"
-    ///   (`CreateHostedZone$EnablePublicDNSFallback`): what such a zone reports is what has
-    ///   been established on it — the fallback setting a request configured
-    ///   ([`StoredZone::public_dns_fallback_setting_status`]), the Change History its tier
-    ///   turned on, and each guardrail it has turned on — so a private zone nothing has
-    ///   configured reports an EMPTY container.
+    ///   (`CreateHostedZone$EnablePublicDNSFallback`): every private zone HAS that feature and
+    ///   reports the status it is in, off until a request turns it on
+    ///   ([`StoredZone::public_dns_fallback_setting_status`]), beside the Change History its
+    ///   tier turned on, each guardrail it has turned on and each guardrail the service keeps
+    ///   armed for it.
     ///
     /// `FailureReasons` is reported for NO zone: no features change this store accepts
     /// fails.
@@ -1373,7 +1384,8 @@ impl StoredZone {
                 .accelerated_recovery_setting_status()
                 .map(str::to_string),
             failure_reasons: None,
-            // The feature of a PRIVATE hosted zone: the setting a request established on it.
+            // The feature of a PRIVATE hosted zone: the status that zone's own setting leaves
+            // it in, off until a request turns it on.
             public_dns_fallback_status: self
                 .public_dns_fallback_setting_status()
                 .map(str::to_string),
@@ -1453,20 +1465,37 @@ impl StoredZone {
     /// zone is "visible only in the VPCs that you specify"
     /// (`HostedZoneConfig$PrivateZone`): it carries neither the guardrail that "applies only
     /// to public hosted zones" ([`change_guardrails::applies_to_zone`]) nor a status for a
-    /// check nothing has turned on for it, so what such a zone reports is the set it has
-    /// turned on.
+    /// check nothing has configured for it, so what such a zone reports is the set it holds a
+    /// status for — the ones it has turned on and the ones a request SET a status for
+    /// ([`StoredZone::configured_change_guardrails`]), a guardrail turned off being a listed
+    /// guardrail rather than an absent one — together with the checks the SERVICE keeps armed
+    /// for it ([`change_guardrails::managed_on_zone`]), which are guardrails of that zone
+    /// however little the zone's own set holds them.
     fn reports_change_guardrail(&self, guardrail: &str) -> bool {
         change_guardrails::applies_to_zone(guardrail, self.private_zone)
-            && (!self.private_zone || self.enabled_change_guardrails.contains(guardrail))
+            && (!self.private_zone
+                || change_guardrails::managed_on_zone(guardrail, self.private_zone)
+                || self.enabled_change_guardrails.contains(guardrail)
+                || self.configured_change_guardrails.contains(guardrail))
     }
 
-    /// The status of one change guardrail on this zone: the on status while the zone has
-    /// it turned on, the off status while it does not.
+    /// The status of one change guardrail on this zone: the on status while the service or
+    /// the zone has it turned on, the off status while neither does.
+    ///
+    /// A guardrail Route 53 MANAGES is on for every zone it applies to and cannot be turned
+    /// off ([`change_guardrails::managed_on_zone`]), so a projection reports it on from the
+    /// zone's first moment and keeps reporting it on across a tier change, which moves only
+    /// the guardrails a tier decides; every other guardrail is on exactly while the zone's own
+    /// set holds it. That is the same reading a change batch is held to
+    /// ([`change_guardrails::change_problems`]), so what a projection reports a guardrail as
+    /// is what the next change against the zone is judged by.
     ///
     /// Derived from the zone's own state, like [`StoredZone::serve_signature`] beside it,
     /// so whatever turns a guardrail on moves what every projection reports by itself.
     pub fn change_guardrail_status(&self, guardrail: &str) -> &'static str {
-        if self.enabled_change_guardrails.contains(guardrail) {
+        if change_guardrails::managed_on_zone(guardrail, self.private_zone)
+            || self.enabled_change_guardrails.contains(guardrail)
+        {
             CHANGE_GUARDRAIL_ENABLED
         } else {
             CHANGE_GUARDRAIL_DISABLED
@@ -1478,10 +1507,13 @@ impl StoredZone {
     ///
     /// The feature is "supported only for private hosted zones"
     /// (`CreateHostedZone$EnablePublicDNSFallback`), so a PUBLIC zone has no status of it at
-    /// all; a private zone has one once a request has established a setting on it
-    /// ([`StoredZone::public_dns_fallback`]) — the on status while the setting is on, the off
-    /// status while a request has turned it off — and none while nothing has configured it,
-    /// which is how a zone created without the member starts.
+    /// all; a PRIVATE zone HAS the feature, so every such zone reports "the current status of
+    /// public DNS fallback for the hosted zone"
+    /// (`HostedZoneFeatures$PublicDNSFallbackStatus`) from its first moment — the on status
+    /// while a request has left the setting on, and the off status while none has, which is
+    /// how a zone created without the member starts. That is the same reading the WRITE path
+    /// takes of a zone holding no setting ([`StoredZone::public_dns_fallback_enabled`]), so
+    /// what a projection reports is what a tier change is held against.
     ///
     /// Derived from the zone's own state, like [`StoredZone::serve_signature`] beside it, so
     /// whatever sets the feature moves what every projection reports by itself.
@@ -1489,12 +1521,10 @@ impl StoredZone {
         if !self.private_zone {
             return None;
         }
-        self.public_dns_fallback.map(|enabled| {
-            if enabled {
-                PUBLIC_DNS_FALLBACK_ENABLED
-            } else {
-                PUBLIC_DNS_FALLBACK_DISABLED
-            }
+        Some(if self.public_dns_fallback_enabled() {
+            PUBLIC_DNS_FALLBACK_ENABLED
+        } else {
+            PUBLIC_DNS_FALLBACK_DISABLED
         })
     }
 
@@ -2499,24 +2529,54 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
             .count()
     }
 
-    /// The first `ChildHealthChecks` entry of `config` that names no health
-    /// check in this store, or `None` when every entry names one.
+    /// Every `ChildHealthChecks` entry of `config` that names no health check of
+    /// this account a CALCULATED check can add up, in the order the configuration
+    /// names them — empty when every entry resolves.
     ///
     /// A CALCULATED health check is "healthy" as a function of its children
     /// (`HealthCheckConfig$ChildHealthChecks`), so a child it names has to be a
-    /// health check the account holds — the same rule on the create that
-    /// persists the list and on the update that replaces it. A configuration of
-    /// any other type names no children, so there is nothing to resolve.
-    pub fn missing_child_health_check(&self, config: &HealthCheckConfig) -> Option<String> {
+    /// health check the account holds AND one whose health Route 53 OBSERVES —
+    /// an endpoint it probes, an alarm it reads, a routing control it follows —
+    /// rather than one whose health is itself computed from other health checks.
+    /// An id that never named a health check, one whose health check was deleted
+    /// (both of which this store holds nothing under) and one naming a CALCULATED
+    /// health check therefore all resolve to nothing here. The same rule on the
+    /// create that persists the list and on the update that replaces it; a
+    /// configuration of any other type names no children, so there is nothing to
+    /// resolve.
+    ///
+    /// ALL of them rather than the first, because the sentence that states the
+    /// refusal ([`unresolved_child_health_checks_message`]) names the ids the
+    /// request got wrong: a caller naming two unusable children learns about both
+    /// from one refusal.
+    pub fn unresolved_child_health_checks(&self, config: &HealthCheckConfig) -> Vec<String> {
         if config.r#type != HEALTH_CHECK_TYPE_CALCULATED {
-            return None;
+            return Vec::new();
         }
         config
             .child_health_checks
             .iter()
             .flatten()
-            .find(|child| !self.health_checks.contains_key(child.as_str()))
+            .filter(|child| !self.resolves_as_a_child_health_check(child))
             .cloned()
+            .collect()
+    }
+
+    /// Whether `id` names a health check of this account that a CALCULATED health
+    /// check can add up: one the account holds, and one that is not itself
+    /// CALCULATED.
+    ///
+    /// The second half is the service's own, recorded, answer rather than anything
+    /// the model states: a create naming the id of a CALCULATED health check the
+    /// account HOLDS is answered the very sentence
+    /// [`unresolved_child_health_checks_message`] states, so the resolution a child
+    /// reference goes through is over the health checks whose health Route 53
+    /// observes — and a check whose health is itself derived from other health
+    /// checks is not one of them, however long it has existed.
+    fn resolves_as_a_child_health_check(&self, id: &str) -> bool {
+        self.health_checks
+            .get(id)
+            .is_some_and(|held| held.config.r#type != HEALTH_CHECK_TYPE_CALCULATED)
     }
 
     /// How many traffic policies the account holds right now.

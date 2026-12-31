@@ -59,13 +59,13 @@ fn endpoint_settle_delay() -> Duration {
 
 /// Whether `value` is a `domainName` this emulator PUBLISHES the endpoint under — "the domain
 /// name assigned to the endpoint" (source: `smithy_query(query="shape", shape="DomainName")`),
-/// which a client reads off the endpoint, resolves and dials, so it has to be a DNS host name
-/// that leads back to this emulator.
+/// a value of that shape's own form (`@length(4..256)`, `@pattern ^([a-z0-9-]+\.)+[a-z]+$`)
+/// which this emulator answers the endpoint under.
 ///
 /// Read through the service's own predicate for that member
-/// ([`is_a_published_endpoint_domain`]): a value of the modelled `DomainName` carrying this
-/// service's own label, in a zone of this emulator's own
-/// (`src/state/endpoint_domain.rs`).
+/// ([`is_a_published_endpoint_domain`]): the name it gives the endpoint in a zone of this
+/// emulator's own (`src/state/endpoint_domain.rs`), with the listener's `host:port` kept
+/// beside it.
 fn is_a_published_domain_name(value: &str) -> bool {
     is_a_published_endpoint_domain(value)
 }

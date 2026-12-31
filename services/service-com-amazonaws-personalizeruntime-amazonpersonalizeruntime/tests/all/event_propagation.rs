@@ -707,11 +707,14 @@ async fn items_put_through_the_ingestion_plane_become_recommendable_and_serve_th
     } in &rows
     {
         let properties: BTreeMap<&str, &str> = columns.iter().copied().collect();
-        let mut record = json!({ "itemId": item_id });
-        if !properties.is_empty() {
-            record["properties"] = json!(serde_json::to_string(&properties)
-                .unwrap_or_else(|error| panic!("case {case:?}: serialize properties: {error}")));
-        }
+        // Every metadata record carries a `properties` map, so a row with no columns at all
+        // carries the EMPTY map — "no columns", which is what the row is about, rather than
+        // "no map", which the put refuses for the record.
+        let record = json!({
+            "itemId": item_id,
+            "properties": serde_json::to_string(&properties)
+                .unwrap_or_else(|error| panic!("case {case:?}: serialize properties: {error}")),
+        });
         emulator
             .ingest(
                 ITEMS,

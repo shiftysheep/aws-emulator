@@ -10,10 +10,11 @@
 //!
 //! The rule types below are the ones whose truth this emulator can decide from the table's
 //! rows: a count of rows or columns, whether a column is there, how complete or unique a
-//! column's values are, how many distinct values it holds, and whether every row's value
-//! satisfies a condition. A rule of any other type is one this evaluation cannot decide, and
-//! answering it `None` is what makes the RUN report that it evaluated nothing rather than
-//! claim a pass or a fail nothing computed.
+//! column's values are, how many distinct values it holds, whether every row's value
+//! satisfies a condition, and whether a statistic measured over the rows is an ANOMALY beside
+//! the history that statistic already has ([`DqdlStatisticBounds`]). A rule of any other type
+//! is one this evaluation cannot decide, and answering it `None` is what makes the RUN report
+//! that it evaluated nothing rather than claim a pass or a fail nothing computed.
 
 use super::*;
 
@@ -105,9 +106,35 @@ fn metric_named(name: String, value: f64) -> Option<DqdlRuleMetric> {
         .then_some(DqdlRuleMetric { name, value })
 }
 
+/// The rule type that measures a statistic over the rows and asks whether what it measured is
+/// an ANOMALY beside that statistic's own history, as DQDL spells it.
+const DETECT_ANOMALIES_RULE: &str = "detectanomalies";
+
+/// The keyword a `DetectAnomalies` rule names the COLUMN its statistic is measured over
+/// after: `DetectAnomalies "Completeness" of "status"`.
+const OF_KEYWORD: &str = "of";
+
+/// What the datapoints a dataset's statistics ALREADY hold say a new measurement is expected
+/// to be: for each statistic, under the name its measurements are recorded by
+/// ([`dataset_metric`], [`column_metric`]), the span the model trained over that statistic's
+/// history predicts a datapoint inside
+/// ([`ComAmazonawsGlueAwsglueState::data_quality_statistic_spans`]).
+///
+/// A statistic this map holds no span for is one no model predicts anything about yet, and a
+/// measurement of it can be no anomaly.
+pub type DqdlStatisticBounds = ::std::collections::BTreeMap<String, (f64, f64)>;
+
 /// Check the DQDL rule `rule` against `rows`, or `None` when it is not a rule this
 /// evaluation can decide from them.
-pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcome> {
+///
+/// `history` is what the datapoints this dataset's statistics already hold predict of a new
+/// measurement, which is what an anomaly is judged against ([`DqdlStatisticBounds`]); every
+/// other rule type is decided by the rows alone.
+pub fn evaluate_dqdl_rule(
+    rule: &str,
+    rows: &TableRows,
+    history: &DqdlStatisticBounds,
+) -> Option<DqdlRuleOutcome> {
     let tokens = tokenize_dqdl_rule(rule)?;
     let (kind, rest) = tokens.split_first()?;
     let DqdlToken::Word(kind) = kind else {
@@ -224,9 +251,73 @@ pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcom
                 .collect();
             (cells.iter().all(|cell| condition.admits(*cell)), metrics)
         }
+        // The rule type that is about the dataset's own HISTORY: it measures a statistic over
+        // the rows and asks whether that measurement is an anomaly beside the datapoints the
+        // same statistic already holds. The measurement itself is the check's metric, so the
+        // run records it as a datapoint of that statistic like any other
+        // ([`crate::state::DataQualityProfileEntry`]) — which is what gives the statistic the
+        // history a later run's rule is judged against.
+        DETECT_ANOMALIES_RULE => {
+            let measured = anomaly_statistic(rest, rows)?;
+            // An anomaly is a measurement OUTSIDE the span the model trained over that
+            // statistic's history predicts. A statistic that span is not known for — one with
+            // no history, or one whose history predicts no span — has nothing a measurement
+            // can lie outside of, so the rule holds.
+            let inside = history
+                .get(&measured.name)
+                .is_none_or(|(lower, upper)| measured.value >= *lower && measured.value <= *upper);
+            (inside, vec![measured])
+        }
         _ => return None,
     };
     Some(DqdlRuleOutcome { passed, metrics })
+}
+
+/// The statistic a `DetectAnomalies` rule names, MEASURED over `rows` — or `None` for a rule
+/// naming a statistic this evaluation does not measure, or stating anything else besides.
+///
+/// DQDL names the statistic as a quoted name, and the column one measured over one column
+/// follows it (`DetectAnomalies "RowCount"`, `DetectAnomalies "Completeness" of "status"`), so
+/// the statistics read here are the ones the rule types of the same names measure — recorded
+/// under the SAME metric names, so a rule of either type adds a datapoint to one statistic.
+fn anomaly_statistic(tokens: &[DqdlToken], rows: &TableRows) -> Option<DqdlRuleMetric> {
+    let (named, rest) = tokens.split_first()?;
+    let statistic = match named {
+        DqdlToken::Text(statistic) | DqdlToken::Word(statistic) => statistic.clone(),
+        _ => return None,
+    };
+    // The column the statistic is measured over, where the rule names one.
+    let column = match rest {
+        [] => None,
+        [DqdlToken::Word(keyword), rest @ ..] if keyword.eq_ignore_ascii_case(OF_KEYWORD) => {
+            let (column, rest) = column_of(rest)?;
+            nothing_further(rest)?;
+            Some(column)
+        }
+        _ => return None,
+    };
+    match (statistic.to_ascii_lowercase().as_str(), column) {
+        ("rowcount", None) => dataset_metric(METRIC_ROW_COUNT, numeric(rows.rows.len())),
+        ("columncount", None) => dataset_metric(METRIC_COLUMN_COUNT, numeric(rows.columns.len())),
+        ("completeness", Some(column)) => {
+            let cells = rows.column_cells(&column)?;
+            column_metric(rows, &column, METRIC_COMPLETENESS, completeness(&cells))
+        }
+        ("uniqueness", Some(column)) => {
+            let cells = rows.column_cells(&column)?;
+            column_metric(rows, &column, METRIC_UNIQUENESS, uniqueness(&cells))
+        }
+        ("distinctvaluescount", Some(column)) => {
+            let cells = rows.column_cells(&column)?;
+            column_metric(
+                rows,
+                &column,
+                METRIC_DISTINCT_VALUES_COUNT,
+                numeric(distinct_values(&cells)),
+            )
+        }
+        _ => None,
+    }
 }
 
 /// A count as the number a condition is checked against.

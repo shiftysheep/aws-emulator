@@ -300,6 +300,66 @@ impl From<CreateFleetErrorModeled> for CreateFleetError {
     }
 }
 
+/// How a refusal words a member an Anywhere create may not carry: a member whose value travels
+/// as TEXT must be blank, and one that carries a structure or a list must be null.
+#[derive(Debug, Clone, Copy)]
+enum StatedValue {
+    Text,
+    Structured,
+}
+
+/// The one member of a MANAGED-only kind this request states, worded as the refusal states it,
+/// or `None` when it states none of them.
+///
+/// The model's own `CreateFleet` documentation splits its parameters by compute type: a managed
+/// EC2 fleet is created from "either `BuildId` or `ScriptId`", `EC2InboundPermissions`,
+/// `EC2InstanceType`, `FleetType` and a `RuntimeConfiguration`, and it is a managed fleet's
+/// INSTANCES that the new-session protection policy and the resource-creation limit policy
+/// govern — the game sessions a scale-down event may terminate and the sessions a player may
+/// create on them. An Anywhere fleet is created from `ComputeType`, `Locations` and `Name`:
+/// none of those properties describes compute it owns, so a request that states one of them
+/// beside `ComputeType` `ANYWHERE` is refused, naming the member it may not carry. The members
+/// are taken in the order the model declares them, so one request is always refused for the
+/// same member.
+fn managed_only_member_refusal(input: &CreateFleetInput) -> Option<String> {
+    [
+        ("BuildId", input.build_id.is_some(), StatedValue::Text),
+        ("ScriptId", input.script_id.is_some(), StatedValue::Text),
+        (
+            "EC2InstanceType",
+            input.ec2_instance_type.is_some(),
+            StatedValue::Text,
+        ),
+        (
+            "EC2InboundPermissions",
+            input.ec2_inbound_permissions.is_some(),
+            StatedValue::Structured,
+        ),
+        (
+            "NewGameSessionProtectionPolicy",
+            input.new_game_session_protection_policy.is_some(),
+            StatedValue::Text,
+        ),
+        (
+            "RuntimeConfiguration",
+            input.runtime_configuration.is_some(),
+            StatedValue::Structured,
+        ),
+        (
+            "ResourceCreationLimitPolicy",
+            input.resource_creation_limit_policy.is_some(),
+            StatedValue::Structured,
+        ),
+        ("FleetType", input.fleet_type.is_some(), StatedValue::Text),
+    ]
+    .into_iter()
+    .find(|(_, stated, _)| *stated)
+    .map(|(member, _, value)| match value {
+        StatedValue::Text => format!("The field '{member}' must be blank."),
+        StatedValue::Structured => format!("The field '{member}' must be null."),
+    })
+}
+
 /// The `CreateFleet` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -378,6 +438,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // be unreachable. Once that slice lands, an unknown build or script becomes the
         // modelled `NotFoundException` here.
         if compute_type == COMPUTE_TYPE_ANYWHERE {
+            // A property of MANAGED hosting is not a property an Anywhere fleet can hold, so a
+            // request stating one is refused before anything is minted or stored — naming the
+            // member it may not carry ([`managed_only_member_refusal`]).
+            if let Some(refusal) = managed_only_member_refusal(&input) {
+                return Err(invalid(&refusal));
+            }
             // An Anywhere fleet is defined by the locations it deploys to, and what this
             // branch checks is that the request carried some: so the refusal names THAT
             // constraint — the location configurations cannot be empty — rather than a

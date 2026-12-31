@@ -252,6 +252,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A profile belongs to the account's PROVISIONING CONFIGURATION record for this
+        // region — the record every provisioning-profile call resolves — and that record's
+        // store is bounded like every other per-region record of this service. A region it
+        // cannot take on is refused HERE, before anything of this call is written, rather
+        // than left holding a profile whose configuration record the store does not hold:
+        // the two must not disagree about a region that holds a profile. The record and the
+        // profile are both written below under this same hold of the lock.
+        if !store.record_provisioning_account_configuration(&region) {
+            drop(store);
+            audit(&akid, &region, "refused");
+            return Err(CreateProvisioningProfileErrorModeled::ThrottlingException(
+                ThrottlingException {
+                    message: Some(format!(
+                        "this service holds provisioning configuration for the maximum of {} \
+                         regions; it will not take on another",
+                        crate::state::MAX_CONFIGURED_REGIONS
+                    )),
+                },
+            )
+            .into());
+        }
+
         let sequence = store.take_sequence();
         // `ProvisioningProfileId` is `^[A-Za-z0-9-_]+$`, len 1..64, and the resource segment
         // of `ProvisioningProfileArn` is `[0-9a-zA-Z]+`, which the lowercase-hex opaque id

@@ -125,7 +125,7 @@ fn on_the_assembled_emulator(
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async move {
+            crate::sized_thread::driving(&runtime, async move {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(Arc::clone(&engine));
                 router.set_request_authentication(false);

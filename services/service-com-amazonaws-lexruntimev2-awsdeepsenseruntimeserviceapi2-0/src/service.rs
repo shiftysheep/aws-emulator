@@ -25,7 +25,9 @@
 //!   request: the model's sixth operation, `StartConversation`, carries a
 //!   `@streaming` event-stream input and output, whose generated `ErasedOperation`
 //!   shim declines the request, so a request for it is served by this file's
-//!   hand-authored copy of that operation instead.
+//!   hand-authored copy of that operation instead — and every other modelled
+//!   operation is served by the one the generated routing table names for it,
+//!   through the wrapper that names the request its answer answers (see below).
 //! - `override_refusal` — EDITED HERE: how this service words a request the
 //!   framework refused before any handler ran. It no longer returns the default
 //!   `None` for every refusal — a refusal that blames the bot identifier of a
@@ -44,11 +46,43 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! # The request every answer of this service names
+//!
+//! Every response AWS sends names the request it answered, in the `x-amzn-RequestId`
+//! header this `restJson1` protocol reports that id in — which is where an SDK reads
+//! the value it hands a client as the call's response metadata. The framework's REST
+//! renderers write the document and no such header (`vendor/` is read-only), so the
+//! report is wired at every layer an answer of this service can come out of, through
+//! the shared writer every emulated service reports through
+//! (`service_common::query_error_envelope`):
+//!
+//! - the operations [`Service::override_operation`] hands the router — the modelled
+//!   routing table through [`RequestIdScopedOperation`] and the hand-authored
+//!   event-stream operation through [`RequestIdScopingOperation`], which covers a
+//!   success, a modelled error and a constraint refusal raised while an operation was
+//!   being served;
+//! - [`RequestIdEnvelopeDefinition::header_only`], the definition wrapper
+//!   [`Service::definition`] hands back, which covers a response NO operation produced:
+//!   a routing failure, a transport failure detected up front, and a pre-dispatch
+//!   refusal.
+//!
+//! The id is DECIDED as the request is entered rather than as the answer is rendered,
+//! and held in scope for the whole walk
+//! (`service_common::query_error_envelope::served_request_id`), because a turn's handler
+//! needs it: the audio a conversation log stores for a spoken turn is named by the id
+//! the caller was answered under ([`crate::state::audio_log`]), so a client holding a
+//! response finds the audio of that very turn. Nothing else about a response changes:
+//! the status, the other headers and every byte of the body stay as the renderer wrote
+//! them.
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation,
-};
 use service_common::event_stream::EventStreamRoute;
+use service_common::query_error_envelope::{
+    RequestIdEnvelopeDefinition, RequestIdScopedOperation, RequestIdScopingOperation,
+};
+use smithy_server_runtime::{
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service, Violation,
+};
 use std::sync::Arc;
 
 /// The dotted path the validating walk gives the bot identifier every operation
@@ -105,7 +139,15 @@ pub(crate) mod bot_id_refusal {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with its three framework-level error renderers wrapped so a
+    /// response no operation of this service produced still names the request it answers
+    /// (see the module docs). Identity, the protocol and the operations are the generated
+    /// entry's, untouched.
+    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    /// Serves the modelled operations exactly as the generated routing table would, under
+    /// the one request id their answer names (see the module docs). Held, not built per
+    /// request: [`EmulatedService::override_operation`] hands back a borrow of it.
+    served: RequestIdScopedOperation,
     /// The hand-authored `StartConversation`, the model's one event-stream
     /// operation. The generated routing table holds a copy of it whose generated
     /// `ErasedOperation` shim DECLINES the request (its
@@ -114,7 +156,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// [`EventStreamRoute`] and routed by [`EmulatedService::override_operation`]
     /// — the seam the router consults before that table. Both reach the same
     /// sessions, because the sessions live in the shared engine.
-    start_conversation: EventStreamRoute<crate::ops::start_conversation::StartConversation<Eng>>,
+    ///
+    /// Wrapped under the same report as the modelled table, so the stream it serves names
+    /// the request it answers exactly as every other answer of this service does.
+    start_conversation: RequestIdScopingOperation<
+        EventStreamRoute<crate::ops::start_conversation::StartConversation<Eng>>,
+    >,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -123,10 +170,13 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            start_conversation: EventStreamRoute(
+            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
+                Arc::clone(&engine),
+            )),
+            served: RequestIdScopedOperation::header(),
+            start_conversation: RequestIdScopingOperation::header(EventStreamRoute(
                 crate::ops::start_conversation::StartConversation::new(engine),
-            ),
+            )),
         }
     }
 }
@@ -135,7 +185,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.
-        // The router reads it through this one accessor. Do not edit the entry.
+        // The router reads it through this one accessor. Do not edit the entry: what is
+        // handed back is the shared `RequestIdEnvelopeDefinition`, which reads identity,
+        // the protocol and the routing table straight off that entry and names the request
+        // on the three error renderers (see the module docs).
         &self.entry
     }
 
@@ -171,8 +224,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // request; a key the model does not name resolves to `None` exactly as it
         // does in the table, leaving the router's routing-error path unchanged.
         let key = self.entry.protocol().routing_key(req).ok()?;
-        (key == crate::ops::start_conversation::OPERATION)
-            .then_some(&self.start_conversation as &dyn ErasedOperation)
+        if key == crate::ops::start_conversation::OPERATION {
+            return Some(&self.start_conversation as &dyn ErasedOperation);
+        }
+        // Every other modelled operation is served by the one the generated table names
+        // for it, through the wrapper that decides the id its answer names the request by
+        // — the one place every answer of that table passes, so none of them can answer
+        // without naming the request it answered. A request the table does not answer
+        // declines here exactly as it would there, leaving the routing-error path (which
+        // names the request itself, through the entry above) unchanged.
+        self.entry
+            .routes(req)
+            .then_some(&self.served as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

@@ -593,7 +593,8 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
         match requested.filter(|_| profile.accept_role_session_name) {
             Some(name) => {
                 if !names_a_session(&name) {
-                    return Err(Refusal::Invalid(state::validation_message(
+                    return Err(Refusal::Invalid(state::validation_message_quoting(
+                        &name,
                         ROLE_SESSION_NAME_PARAMETER,
                         &format!(
                             "Member must have length between {MIN_SESSION_NAME_LENGTH} and \
@@ -795,15 +796,32 @@ impl RequestParameters {
     /// query string carries every value as text, so the text has to read as the integer the
     /// member is; a value that does not is refused as the wrong type rather than ignored.
     fn integer(&self, member: &str) -> Result<Option<i64>, Refusal> {
-        let not_an_integer = || {
-            Refusal::Invalid(state::validation_message(member, "Member must be an integer"))
+        let not_an_integer = |value: &str| {
+            Refusal::Invalid(state::validation_message_quoting(
+                value,
+                member,
+                "Member must be an integer",
+            ))
         };
         if let Some(text) = self.in_query(member, &[]) {
-            return text.trim().parse::<i64>().map(Some).map_err(|_| not_an_integer());
+            return text
+                .trim()
+                .parse::<i64>()
+                .map(Some)
+                .map_err(|_| not_an_integer(text.trim()));
         }
         match self.body.get(member) {
             None | Some(Value::Null) => Ok(None),
-            Some(value) => value.as_i64().map(Some).ok_or_else(not_an_integer),
+            Some(value) => value.as_i64().map(Some).ok_or_else(|| {
+                // The value as the member CARRIED it, not as JSON spells it: a string
+                // member's own text, so a clause quotes what the caller sent rather than
+                // the quotes around it, exactly as the query-string half above does.
+                let carried = match value.as_str() {
+                    Some(text) => text.to_string(),
+                    None => value.to_string(),
+                };
+                not_an_integer(&carried)
+            }),
         }
     }
 }
@@ -833,7 +851,8 @@ fn duration_seconds(asked: &RequestParameters, profile: &ProfileRecord) -> Resul
         None => profile_duration,
         Some(asked) => {
             if !(MIN_DURATION_SECONDS..=MAX_DURATION_SECONDS).contains(&asked) {
-                return Err(Refusal::Invalid(state::validation_message(
+                return Err(Refusal::Invalid(state::validation_message_quoting(
+                    &asked.to_string(),
                     DURATION_SECONDS_MEMBER,
                     &format!(
                         "Member must have value greater than or equal to \

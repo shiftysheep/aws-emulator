@@ -185,6 +185,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as st;
 
+        // The validator in front of this operation judges the request's PARAMETERS before
+        // the service sees it, and the secret an SFTP connector authenticates with is named
+        // by the ARN of that secret (`state::connector_user_secret`): a value outside that
+        // class is refused here, before any connector is minted for it.
+        if let Some(message) = st::user_secret_arn_refusal(input.sftp_config.as_ref()) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // `EgressType` is resolved FIRST: it is the member the documented cross-member
         // requirements below are stated against, so a request that names no
         // `EgressConfig` selects the modelled default `SERVICE_MANAGED` — which is what

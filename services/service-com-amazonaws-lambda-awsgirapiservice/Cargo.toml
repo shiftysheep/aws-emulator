@@ -72,6 +72,12 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # (`state::region_opt_in`). A cross-service READ of the account's own opt-in state over the
 # shared engine, which needs that service's state TYPE.
 service-com-amazonaws-account-account = { workspace = true }
+# The Lambda Core service, which OWNS the customer-managed RUNTIMES (`CreateRuntime`, which
+# persists the `Tags` of its request on the runtime's own record). A runtime is one of the
+# resources this service's `/2017-03-31/tags/{Resource}` operations address, so their reads and
+# writes of its tag set go to that service's own store over the shared engine
+# (`state::runtime_tags`), which needs that service's state TYPE.
+service-com-amazonaws-lambdacore-lambdacoreapiservice = { workspace = true }
 # An event source also carries a RESOURCE-based policy of its own, held by the service that
 # owns the source (`state::event_source_resource_policy`): a queue's `Policy` attribute lives
 # in the Amazon SQS store above, and a data stream's or a table stream's attached policy in
@@ -132,6 +138,11 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 ctr = "0.9"
+# The ASYMMETRIC key pairs that same `crypto` core module generates, and the signatures it
+# produces and checks with them (`state::execution::node::asymmetric`): a handler that signs a
+# token or verifies one draws the pair and signs with the library rather than with anything
+# written here, which is the same library the services holding asymmetric keys sign with.
+aws-lc-rs = "1"
 # The other two digest families the `crypto` core module a Node handler imports computes
 # (`state::execution::node::digest`), beside the SHA-2 one above, and the keyed form of all
 # of them. Taken from crates rather than written here: a digest is arithmetic a maintained
@@ -646,6 +657,11 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # lambda on ONE engine: a parameter a handler wrote is asserted where a client reads it,
 # through that service's own GetParameter.
 service-com-amazonaws-ssm-amazonssm = { workspace = true }
+# The Cloud Extensions control plane, mounted beside lambda on ONE engine for the suite that
+# drives the extension interface its runtime serves inside an execution environment: the profile
+# and the profile entry the runtime loads are created with that service's own operations, so what
+# the interface serves follows from what a client configured.
+service-com-amazonaws-cloudextensions-controlplane = { workspace = true }
 # The bus a publication made with an invocation's own credential is decided by, mounted
 # beside lambda on ONE engine: the event is asserted where a client sees it — off the queue
 # the matching rule targets — and the role policies that decide the publication are written

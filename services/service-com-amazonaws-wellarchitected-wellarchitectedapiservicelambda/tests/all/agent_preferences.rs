@@ -186,24 +186,40 @@ async fn the_organizational_surface_refuses_a_caller_outside_the_organization() 
 
     // An account that belongs to NO organization is entitled to none, and the refusal names
     // the organization this surface infers from the caller's identity, AWS Organizations
-    // holding no record of one to read. The expected id is spelled out here from the
-    // emulator's one account constant rather than read back out of the code under test, so a
-    // rendering that dropped the `o-` prefix or named another account would fail this row.
+    // holding no record of one to read. What the refusal has to name is an organization
+    // IDENTIFIER — the form AWS Organizations publishes one in, `o-` and ten characters of
+    // `[a-z0-9]` (`OrganizationId`'s `^o-[a-z0-9]{10,32}$`) — rather than the account number
+    // behind that prefix, which is a value of another namespace entirely.
     let standalone = get_report_data(&client, &ready).await;
     assert_eq!(
         (standalone.status, standalone.error_code.as_str()),
         (403, "AccessDeniedException"),
         "case \"an account in no organization\": expected the access denial, got {standalone:?}"
     );
-    let inferred_denial = format!(
-        "Caller is not authorized for organization o-{}",
-        engine::emulator_account_id()
+    let message = standalone
+        .body
+        .get("Message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let inferred = message
+        .strip_prefix("Caller is not authorized for organization ")
+        .unwrap_or_default()
+        .to_string();
+    let suffix = inferred.strip_prefix("o-").unwrap_or_default();
+    assert!(
+        suffix.len() == 10
+            && suffix
+                .chars()
+                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
+        "case \"an account in no organization\": the refusal must name an organization \
+         identifier in the published form, got {standalone:?}"
     );
-    assert_eq!(
-        standalone.body.get("Message").and_then(Value::as_str),
-        Some(inferred_denial.as_str()),
-        "case \"an account in no organization\": the refusal must name the organization the \
-         caller was judged against, got {standalone:?}"
+    assert_ne!(
+        suffix,
+        engine::emulator_account_id(),
+        "case \"an account in no organization\": an organization identifier is not the account \
+         number behind the 'o-' prefix, got {standalone:?}"
     );
 
     // An organization the caller IS in, with the integration still off: the refusal names

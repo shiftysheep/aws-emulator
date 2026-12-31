@@ -5,21 +5,35 @@
 //! WHY THIS LAYER EXISTS. `POST /tagResource`, `POST /untagResource` and
 //! `POST /listTagsForResource` are bound IDENTICALLY by this control plane and by
 //! `bedrock-data-automation` (`smithy_query(query="digest")` on either model), both sign
-//! as `bedrock`, and both are served on one local endpoint — AWS tells the two apart by
-//! endpoint HOST, which an emulator cannot read. The family's claim rule
-//! (`service_common::bedrock`) therefore gives the whole segment to ONE claimant, this
-//! service, so a request about a Bedrock Data Automation resource arrives here.
+//! as `bedrock`, and both are served on one local endpoint. Nothing in the request's PATH
+//! tells the two apart, so the family's claim rule (`service_common::bedrock`) gives the
+//! whole segment to ONE claimant, this service, and a request about a Bedrock Data
+//! Automation resource arrives here.
 //!
-//! WHAT DECIDES. The TARGET is named in the request's own body: `resourceARN`. Each of the
-//! two models admits only its OWN resources there — this model's `TaggableResourcesArn`
-//! admits a custom model, a guardrail, an inference profile and the rest of this plane's
-//! resources, while the other admits a blueprint, a data-automation project, a
-//! blueprint-optimization invocation and a data-automation library — so the ARN names
-//! which of the two planes holds the resource the call is about, and the planes' sets do
-//! not overlap. An ARN of a Bedrock Data Automation resource is therefore served out of
-//! THAT model: by its own `TaggableResourceArn` constraint, its own handler, its own
-//! refusal wording and its own store, exactly as it is under its own endpoint. Everything
-//! else stays this service's, as it was.
+//! WHAT DECIDES, in the two tiers AWS's own endpoints are told apart in:
+//!
+//! 1. the ENDPOINT the request addresses, where its host names one
+//!    (`service_common::bedrock::endpoint_named_by_host`) — AWS's own discriminator, so a
+//!    client pointed at one of the two endpoint hosts reaches that endpoint's service
+//!    whatever ARN it sends, including an ARN that endpoint itself refuses;
+//! 2. otherwise the TARGET named in the request's own body: `resourceARN`. Each of the two
+//!    models admits only its OWN resources there — this model's `TaggableResourcesArn`
+//!    admits a custom model, a guardrail, an inference profile and the rest of this plane's
+//!    resources beside a bare resource NAME, while the other admits a blueprint, a
+//!    data-automation project, a blueprint-optimization invocation and a data-automation
+//!    library — so the ARN names which of the two planes holds the resource the call is
+//!    about, and the planes' sets do not overlap. An ARN of a Bedrock Data Automation
+//!    resource is therefore served out of THAT model: by its own `TaggableResourceArn`
+//!    constraint, its own handler, its own refusal wording and its own store, exactly as it
+//!    is under its own endpoint.
+//!
+//! A value NEITHER model admits — one no `TaggableResourcesArn` of either plane can resolve
+//! — goes to the Data Automation plane too, because that is the plane whose refusal of such
+//! a value the corpus records: it quotes that model's own taggable-resource expression and
+//! states its clauses in that model's own order. The same tie-break the family rule takes
+//! for the `/tags/{resourceArn}` routes the two agent planes share, where the plane whose
+//! recorded refusal of an unadmitted ARN exists is the declared owner. Everything else stays
+//! this service's, as it was.
 //!
 //! WHY NOT EARLIER. `Service::can_handle` is handed the request's parts WITHOUT its body,
 //! so the ARN is not knowable where the claim is made; `Service::override_operation` is the
@@ -62,19 +76,34 @@ impl DataAutomationTagging<::engine::InMemoryEngine> {
         }
     }
 
-    /// Whether the request under the routing key `key` is a tagging call about a Bedrock
-    /// Data Automation resource, and so belongs to this front door.
+    /// Whether the request under the routing key `key` is a tagging call this front door
+    /// serves out of the Bedrock Data Automation model.
     ///
-    /// Both halves have to hold: the operation is one of the three tagging operations, and
-    /// the `resourceARN` the body carries addresses a resource of that service
-    /// (`bda::state::tagging::addresses_a_resource_of_this_service`, read off THAT model's
-    /// own taggable-resource alternation rather than from a list restated here). A request
-    /// whose body carries no readable `resourceARN` is NOT claimed: it is a malformed
-    /// request to this service's own operation, which answers the absent member itself.
+    /// The operation has to be one of the three tagging operations, and then the two tiers
+    /// the module header states decide: the ENDPOINT the request addresses where its host
+    /// names one of the two SHARERS of this segment, and otherwise the `resourceARN` the body
+    /// carries — which belongs to that plane when its own taggable-resource alternation
+    /// admits it (`bda::state::tagging::addresses_a_resource_of_this_service`, read off THAT
+    /// model rather than from a list restated here) AND when neither alternation does
+    /// ([`addresses_a_resource_of_this_plane`]). A request whose body carries no readable
+    /// `resourceARN` is NOT claimed: it is a malformed request to this service's own
+    /// operation, which answers the absent member itself.
     pub fn serves(&self, key: &str, req: &RtRequest) -> bool {
-        TAGGING_OPERATIONS.contains(&key)
-            && target_resource_arn(req)
-                .is_some_and(|arn| bda::state::tagging::addresses_a_resource_of_this_service(&arn))
+        if !TAGGING_OPERATIONS.contains(&key) {
+            return false;
+        }
+        match endpoint_addressed(req) {
+            // One of the two sharers' own endpoints: that sharer serves the call whatever
+            // ARN it carries.
+            Some(::service_common::bedrock::DATA_AUTOMATION) => true,
+            Some(::service_common::bedrock::CONTROL_PLANE) => false,
+            // No endpoint of either sharer — the emulator's own, or another member's, which
+            // names no sharer of THIS segment — so the target in the body decides.
+            _ => target_resource_arn(req).is_some_and(|arn| {
+                bda::state::tagging::addresses_a_resource_of_this_service(&arn)
+                    || !addresses_a_resource_of_this_plane(&arn)
+            }),
+        }
     }
 
     /// The Bedrock Data Automation operation the request names, or `None` when that model
@@ -142,6 +171,79 @@ fn target_resource_arn(req: &RtRequest) -> Option<String> {
     bda::service::tagging_target::resource_arn_in_body(req)
 }
 
+/// The member of the Bedrock family whose own ENDPOINT this request addresses, or `None`
+/// when its host names none — a loopback or IP endpoint, which is what a client pointed at
+/// the emulator sends.
+///
+/// The family's own reading of a host (`service_common::bedrock::endpoint_named_by_host`),
+/// so the endpoint tier of this front door and the one the family's claim rule takes for the
+/// `/tags` routes cannot read one host two ways.
+fn endpoint_addressed(req: &RtRequest) -> Option<&'static str> {
+    ::service_common::bedrock::endpoint_named_by_host(req.headers().get("host")?)
+}
+
+/// The `resource-type` fields THIS model's `TaggableResourcesArn` enumerates
+/// (`smithy_query(query="shape",shape="TaggableResourcesArn")`): the resources this plane's
+/// own tagging surface addresses.
+///
+/// Reference data about that shape, listed here because the alternation is what tells a
+/// value this plane can resolve from one it cannot — the same question the Data Automation
+/// crate answers for its own alternation
+/// (`bda::state::tagging::addresses_a_resource_of_this_service`), and the two sets are
+/// disjoint. The IDENTIFIER forms that expression states for each type are not re-judged
+/// here, exactly as the other plane's reading judges none: which PLANE holds the resource is
+/// what the type says, and whether the value satisfies the whole expression is the serving
+/// model's own constraint to answer.
+const TAGGABLE_RESOURCE_TYPES: &[&str] = &[
+    "fine-tuning-job",
+    "model-customization-job",
+    "custom-model",
+    "guardrail",
+    "automated-reasoning-policy",
+    "inference-profile",
+    "application-inference-profile",
+    "project",
+    "provisioned-model",
+    "model-invocation-job",
+    "model-evaluation-job",
+    "evaluation-job",
+    "model-import-job",
+    "imported-model",
+    "async-invoke",
+    "provisioned-model-v2",
+    "provisioned-model-reservation",
+    "prompt-router",
+    "custom-model-deployment",
+];
+
+/// Whether `resource_arn` addresses a resource of THIS plane: an ARN of the Bedrock
+/// namespace whose resource type is one this model's `TaggableResourcesArn` enumerates
+/// ([`TAGGABLE_RESOURCE_TYPES`]), or a bare resource NAME, which that same expression admits
+/// beside an ARN.
+fn addresses_a_resource_of_this_plane(resource_arn: &str) -> bool {
+    let Some(parsed) =
+        ::service_common::arn::parse_of(resource_arn, ::service_common::bedrock::ARN_NAMESPACE)
+    else {
+        return names_a_bare_resource(resource_arn);
+    };
+    let resource_type = parsed
+        .resource
+        .split_once('/')
+        .map_or(parsed.resource, |(resource_type, _id)| resource_type);
+    TAGGABLE_RESOURCE_TYPES.contains(&resource_type)
+}
+
+/// Whether `value` is a bare resource NAME as this model's `TaggableResourcesArn` spells one
+/// (`^[a-zA-Z0-9][a-zA-Z0-9\-]*$`, the first alternative of that expression): the form a
+/// custom model is addressed by its name in.
+fn names_a_bare_resource(value: &str) -> bool {
+    let mut characters = value.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && characters.all(|character| character.is_ascii_alphanumeric() || character == '-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,20 +257,32 @@ mod tests {
         req
     }
 
-    /// RULE: both halves decide — the request names one of the three tagging operations AND
-    /// its body's `resourceARN` addresses a resource of the Bedrock Data Automation model.
+    /// [`request`] addressed to the endpoint host `host`, as a client pointed at one of the
+    /// two real endpoints sends it.
+    fn request_to(path: &str, body: &str, host: &str) -> RtRequest {
+        let mut req = request(path, body);
+        req.headers_mut().insert("host", host.to_string());
+        req
+    }
+
+    /// RULE: the request names one of the three tagging operations, and then the
+    /// `resourceARN` its body carries decides — a resource of the Bedrock Data Automation
+    /// model, or a value NEITHER plane's taggable-resource alternation admits, is served
+    /// there; a resource of this plane's own, and a body naming no target at all, are not.
     ///
-    /// The rows span a blueprint and a project ARN (both that model's), this control
-    /// plane's own guardrail ARN and a bare resource name (neither), a body naming no
-    /// target at all, and an operation outside the three.
+    /// The rows span a blueprint and a project ARN (both that model's), this control plane's
+    /// own guardrail ARN and a bare resource name (both this plane's, the second through the
+    /// bare-name alternative of its own expression), an ARN of a type neither plane
+    /// addresses, a value that is no ARN at all, a body naming no target, and an operation
+    /// outside the three.
     #[test]
-    fn only_a_tagging_call_naming_that_services_resource_is_served_there() {
+    fn a_tagging_call_is_placed_by_the_resource_its_body_names() {
         let blueprint = "arn:aws:bedrock:us-west-2:000000000000:blueprint/83f78afe19be";
         let project =
             "arn:aws:bedrock:us-west-2:000000000000:data-automation-project/37ccb70b0000";
         let guardrail = "arn:aws:bedrock:us-west-2:000000000000:guardrail/abcdefabcdef";
         // (case, the routing key, the body, whether the front door serves it)
-        let rows: [(&str, &str, String, bool); 7] = [
+        let rows: [(&str, &str, String, bool); 9] = [
             (
                 "TagResource naming a blueprint",
                 "TagResource",
@@ -200,6 +314,19 @@ mod tests {
                 false,
             ),
             (
+                "ListTagsForResource naming an ARN of a type neither plane addresses",
+                "ListTagsForResource",
+                "{\"resourceARN\":\"arn:aws:sqs:us-west-2:000000000000:queue/orders\"}"
+                    .to_string(),
+                true,
+            ),
+            (
+                "ListTagsForResource naming a value that is no ARN at all",
+                "ListTagsForResource",
+                "{\"resourceARN\":\"arn:aws:bedrock:\"}".to_string(),
+                true,
+            ),
+            (
                 "TagResource naming no target at all",
                 "TagResource",
                 "{\"tags\":[]}".to_string(),
@@ -217,6 +344,72 @@ mod tests {
         let front_door = DataAutomationTagging::new(engine);
         for (case, key, body, expected) in rows {
             let actual = front_door.serves(key, &request("/tagResource", &body));
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected}, got {actual}"
+            );
+        }
+    }
+
+    /// RULE: the ENDPOINT the request addresses comes first — a client pointed at one of the
+    /// two endpoint hosts reaches that endpoint's service whatever ARN it sends, including
+    /// an ARN that endpoint itself refuses.
+    ///
+    /// The rows span both hosts against both planes' ARNs, a host naming neither (the
+    /// emulator's own endpoint, where the body decides) and a host naming a third member of
+    /// the family.
+    #[test]
+    fn the_endpoint_the_request_addresses_places_it_first() {
+        let blueprint = "arn:aws:bedrock:us-west-2:000000000000:blueprint/83f78afe19be";
+        let guardrail = "arn:aws:bedrock:us-west-2:000000000000:guardrail/abcdefabcdef";
+        // (case, the host, the resourceARN, whether the front door serves it)
+        let rows: [(&str, &str, &str, bool); 6] = [
+            (
+                "the data automation endpoint, naming its own resource",
+                "bedrock-data-automation.us-east-1.amazonaws.com",
+                blueprint,
+                true,
+            ),
+            (
+                "the data automation endpoint, naming this plane's resource",
+                "bedrock-data-automation.us-east-1.amazonaws.com",
+                guardrail,
+                true,
+            ),
+            (
+                "this plane's endpoint, naming its own resource",
+                "bedrock.us-east-1.amazonaws.com",
+                guardrail,
+                false,
+            ),
+            (
+                "this plane's endpoint, naming the other model's resource",
+                "bedrock.us-east-1.amazonaws.com",
+                blueprint,
+                false,
+            ),
+            (
+                "the emulator's own endpoint: the body decides",
+                "localhost:9297",
+                blueprint,
+                true,
+            ),
+            (
+                "another member's endpoint names neither sharer",
+                "bedrock-runtime.us-east-1.amazonaws.com",
+                blueprint,
+                true,
+            ),
+        ];
+
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let front_door = DataAutomationTagging::new(engine);
+        for (case, host, arn, expected) in rows {
+            let body = format!("{{\"resourceARN\":\"{arn}\"}}");
+            let actual = front_door.serves(
+                "ListTagsForResource",
+                &request_to("/listTagsForResource", &body, host),
+            );
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected}, got {actual}"

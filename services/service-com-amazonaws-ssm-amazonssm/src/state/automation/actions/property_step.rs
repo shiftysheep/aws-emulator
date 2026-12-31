@@ -33,8 +33,8 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::aws_api::
 };
 
 use super::super::runbook::{listed, rendered};
-use super::aws_api_step::{client_error, not_made, API_INPUT, SERVICE_INPUT};
-use super::{selectors, text_input, ActionOutcome, ClaimedAction, ACTION_CEILING};
+use super::aws_api_step::{not_made, API_INPUT, SERVICE_INPUT};
+use super::{selectors, text_input, ActionOutcome, ClaimedAction, RefusedCall, ACTION_CEILING};
 
 /// The step input naming the place in the API's answer the property is read from: "The
 /// response object path to the property" (`aws:assertAwsResourceProperty` inputs).
@@ -98,7 +98,7 @@ pub async fn run(
         Ok(answer) if (200..300).contains(&answer.status) => {
             read(claimed, &answer, &selector, &desired, waiting)
         }
-        Ok(answer) => ActionOutcome::Verification(client_error(&api, &answer)),
+        Ok(answer) => ActionOutcome::Refused(RefusedCall::new(&service, &api, &answer)),
         // A read that did not finish inside the step's own window established nothing about
         // the property: the step stays parked and the window is what ends it.
         Err(_) if super::window_closed(claimed) => ActionOutcome::NotRun(format!(

@@ -258,12 +258,12 @@ fn malformed_rows() -> Vec<(Call, String, String)> {
         (
             Call::DeleteSecondaryNetwork,
             "the null id in the long form",
-            "secnet-00000000000000000",
+            "sn-00000000000000000",
         ),
         (
             Call::DeleteSecondaryNetwork,
             "the short form, which this kind was never issued in",
-            "secnet-0123abcd",
+            "sn-0123abcd",
         ),
     ]
     .into_iter()
@@ -301,7 +301,7 @@ fn well_formed_rows() -> Vec<(Call, String, String)> {
         (
             Call::DeleteSecondaryNetwork,
             "a secondary network id in the long form",
-            "secnet-0123456789abcdef0",
+            "sn-0123456789abcdef0",
         ),
     ]
     .into_iter()

@@ -822,13 +822,18 @@ async fn the_missing_gateway_refusal_is_the_one_every_gateway_operation_states()
         }
 
         // The operations the documented contract of this one names, on the same ARN: one
-        // condition, one answer.
+        // condition, one answer. `GetGateway` is deliberately not among them — its own
+        // recordings refuse the request instead
+        // (`gateway_arn_refusal_depends_on_what_it_names`).
         let siblings: Vec<(&str, Value)> = vec![
-            ("GetGateway", json!({ "GatewayArn": arn })),
             ("DeleteGateway", json!({ "GatewayArn": arn })),
             (
                 "UpdateGatewayInformation",
                 json!({ "GatewayArn": arn, "GatewayDisplayName": "renamed" }),
+            ),
+            (
+                "GetBandwidthRateLimitSchedule",
+                json!({ "GatewayArn": arn }),
             ),
         ];
         for (operation, body) in &siblings {

@@ -172,7 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sentence ([`crate::state::ACCESS_DENIED`]): fixed text that discloses neither the
         // record it was asked about nor whether an association for it exists, so the 403 is no
         // oracle for which records are associated.
-        let Some(association) = state.associations.get_mut(&input.record_arn) else {
+        // The association is addressed by the ARN of the record it binds, and the store is
+        // keyed by the ARN the STORED record carries, so the request's ARN is resolved to
+        // that record first ([`crate::state::record_publisher_association_mut`]) — exactly as
+        // the create resolved it — rather than looked up as the label the request spelled.
+        let Some(association) = state.record_publisher_association_mut(&input.record_arn) else {
             return Err(
                 UpdatePublisherAssociationApprovalStatusErrorModeled::AccessDeniedException(
                     AccessDeniedException {
@@ -193,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 UpdatePublisherAssociationApprovalStatusErrorModeled::ConflictException(
                     ConflictException {
                         message: Some(crate::state::association_not_decidable_message(
-                            &input.record_arn,
+                            &association.record_arn,
                             &association.status,
                         )),
                     },

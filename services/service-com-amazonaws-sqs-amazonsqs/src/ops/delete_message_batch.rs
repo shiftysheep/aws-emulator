@@ -278,20 +278,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut successful = Vec::with_capacity(input.entries.len());
         let mut failed = Vec::new();
-        for (index, (entry, origin)) in input.entries.iter().zip(origins).enumerate() {
-            // An entry whose `ReceiptHandle` holds nothing supplied no value for a member
-            // it had to carry, which is that entry's own fault and names the member by its
-            // position in the request.
+        for (entry, origin) in input.entries.iter().zip(origins) {
+            // An entry whose `ReceiptHandle` holds nothing supplied no value for the member
+            // it had to carry, which is that entry's own fault: it is reported under the
+            // class this API words an unusable handle with, naming the parameter the entry
+            // did not carry (`sqs::absent_receipt_handle_batch_failure`).
             if entry.receipt_handle.is_empty() {
+                let (code, message) = sqs::absent_receipt_handle_batch_failure();
                 failed.push(BatchResultErrorEntry {
                     id: entry.id.clone(),
                     sender_fault: true,
-                    code: sqs::EMPTY_VALUE.to_string(),
-                    message: Some(sqs::empty_batch_entry_value_message(
-                        Self::NAME,
-                        index + 1,
-                        "ReceiptHandle",
-                    )),
+                    code: code.to_string(),
+                    message,
                 });
                 continue;
             }

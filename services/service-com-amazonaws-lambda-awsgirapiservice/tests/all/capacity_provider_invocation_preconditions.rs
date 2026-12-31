@@ -133,7 +133,7 @@ async fn create_managed_function(
     let mut body = json!({
         "FunctionName": name,
         "Role": ROLE,
-        "Runtime": "python3.12",
+        "Runtime": "python3.13",
         "Handler": "index.handler",
         "Timeout": 30,
         "Code": {

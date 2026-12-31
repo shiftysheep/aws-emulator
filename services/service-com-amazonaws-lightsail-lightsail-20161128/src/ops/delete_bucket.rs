@@ -312,17 +312,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
 
             // The bucket is gone as this call returns, which is why the operation it logs
-            // is answered terminal. The entry details the STORE the object-storage
-            // plane held it in, beside the bucket name its `resourceName` carries.
-            let operation = store.start_detailed_operation(
+            // is answered terminal. The call acted on the one resource the entry names,
+            // so the entry has no second party to detail and details nothing.
+            let operation = store.start_operation(
                 now,
                 crate::state::OPERATION_TYPE_DELETE_BUCKET,
-                crate::state::OperationSubject {
-                    resource_type: crate::state::RESOURCE_TYPE_BUCKET,
-                    resource_name: &input.bucket_name,
-                    location: &removed.bucket.location,
-                },
-                &removed.bucket.store_id,
+                crate::state::RESOURCE_TYPE_BUCKET,
+                &input.bucket_name,
+                &removed.bucket.location,
                 None,
             );
             // `operations` is a list because a Lightsail call can act on several

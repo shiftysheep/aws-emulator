@@ -13,7 +13,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sagemakerruntime_amazonsagemakerruntime::state::{
-    AsyncInvocation, InvocationOutcome,
+    AsyncInvocation, AsyncInvocationStatus, InvocationOutcome,
 };
 use service_com_amazonaws_sagemakerruntime_amazonsagemakerruntime::ComAmazonawsSagemakerruntimeAmazonsagemakerruntimeState as RuntimeState;
 
@@ -137,6 +137,20 @@ pub(crate) fn async_inference_config(s3_output_path: &str, s3_failure_path: Opti
     json!({ "AsyncInferenceConfig": { "OutputConfig": output_config } })
 }
 
+/// The endpoint configuration one route of [`routes`] needs of the endpoint it invokes.
+///
+/// An endpoint hosts ONE invocation type: a configuration carrying an `AsyncInferenceConfig`
+/// hosts the asynchronous one, and a real-time route invokes nothing against such an endpoint
+/// — so a rule asserted "for every route" gives each route an endpoint configured for the
+/// type that route is, rather than one endpoint no two routes could share.
+pub(crate) fn config_for(operation: &str, s3_output_path: &str) -> Value {
+    if operation == "InvokeEndpointAsync" {
+        async_inference_config(s3_output_path, None)
+    } else {
+        json!({})
+    }
+}
+
 /// This service's own asynchronous queue, as the next request would read it.
 pub(crate) fn async_queue(emulator: &Emulator) -> Vec<AsyncInvocation> {
     emulator
@@ -158,11 +172,28 @@ pub(crate) fn queued(emulator: &Emulator, inference_id: &str) -> Option<AsyncInv
         .cloned()
 }
 
-/// Materialise every outcome the clock already owes the queue, as a later request would.
-pub(crate) fn settle_queue(emulator: &Emulator, now: std::time::SystemTime) {
-    emulator
-        .engine
-        .state::<RuntimeState>()
-        .lock()
-        .settle_async_invocations(now);
+/// The queued submission made under `inference_id`, polled until the clock's own outcome has
+/// been materialised on it.
+///
+/// A submission's outcome falls due `ASYNC_OUTCOME_DUE_AFTER` the call that queued it and the
+/// delivery it owes is armed by that call, so what a test waits for is the CONDITION — the
+/// record read again in a loop until it leaves `InProgress` — rather than a span of the wall
+/// clock, and the deadline is generous so a loaded host cannot fail a case the clock would
+/// have served.
+pub(crate) async fn settled(emulator: &Emulator, inference_id: &str) -> AsyncInvocation {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        let record = queued(emulator, inference_id);
+        if let Some(record) = record
+            .filter(|record| record.status != AsyncInvocationStatus::InProgress)
+        {
+            return record;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {inference_id:?}: the submission's outcome must be materialised once the \
+             clock makes it due"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }

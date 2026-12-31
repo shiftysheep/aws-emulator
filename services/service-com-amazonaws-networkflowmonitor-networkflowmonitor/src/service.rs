@@ -28,8 +28,9 @@
 //!   model's.
 //! - `override_refusal` — EDITED HERE. How this service words a request the
 //!   framework refused before any handler ran: AWS's own envelope and clauses, with
-//!   an enum's admissible value set listed in ascending order of its values. See
-//!   [`in_sorted_enum_value_set_order`] and the inline note on that method.
+//!   an enum's admissible value set listed in the order the front door's own table of
+//!   those values is walked, and a member's `@pattern` clause ahead of its other
+//!   clauses. See [`as_this_service_states_them`] and the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -57,30 +58,42 @@ use std::sync::Arc;
 
 pub mod date_time_members;
 pub mod front_door;
+pub mod quoted_values;
 pub mod sdk_envelope;
 
-/// `refusal` with every enum requirement's value set listed in ASCENDING ORDER of
-/// its values, and every other violation exactly as the framework stated it.
+/// `refusal` as this service states it: every enum requirement's value set listed in the order
+/// the front door's own table of those values is walked, and a member's `@pattern` clause
+/// stated ahead of that member's other clauses.
 ///
-/// THE RULE: a constraint-validation message states the admissible set of an
-/// enumerated member sorted by value, not in the order the model happens to declare
-/// the enum in. The order is derived from the values themselves, so it holds for
-/// every enum this service declares — the monitor status a listing filters on, the
-/// metric and destination category a query is started with — rather than for the one
-/// member a recording covers. The re-ordering happens BEFORE the clauses are
-/// rendered, so the envelope, the error count, the member path, the echoed value and
-/// every other requirement still come from the one place that writes them, and the
-/// order itself is the fleet's one home for it
-/// (`service_common::validation_message::in_sorted_enum_order`).
+/// THE RULE has two halves, each about ORDER and nothing else:
 ///
-/// A refusal that carries no violation (an unauthenticated caller) is handed back as
-/// it came: there is nothing to re-order.
-fn in_sorted_enum_value_set_order(refusal: &Refusal) -> Refusal {
+/// * a constraint-validation message states the admissible set of an enumerated member in the
+///   order the hash table those values are held in is walked — ascending bucket of each
+///   value's own string hash — and not sorted, nor in the order the model happens to declare
+///   the enum in. The order is derived from the values themselves, so it belongs to the
+///   enumerated TYPE and holds for every enum this service declares — the monitor status a
+///   listing filters on, the metric and destination category a query is started with, the
+///   resource type a monitor's remote endpoint carries — rather than for the one member a
+///   recording covers.
+/// * where ONE member broke two constraints, the EXPRESSION it must match is reported before
+///   every other requirement of that member, because the expression is the shape of the value
+///   and every other requirement is a bound on it. The members themselves stay where the
+///   validating walk found them.
+///
+/// Both happen BEFORE the clauses are rendered, so the envelope, the error count, the member
+/// path, the echoed value and every other requirement still come from the one place that
+/// writes them, and each order itself is the fleet's one home for it
+/// (`service_common::validation_message::in_hashed_enum_order`,
+/// `service_common::validation_message::in_pattern_first_order`).
+///
+/// A refusal that carries no violation (an unauthenticated caller) is handed back as it came:
+/// there is nothing to re-order.
+fn as_this_service_states_them(refusal: &Refusal) -> Refusal {
     match refusal {
         Refusal::Invalid(violations) => Refusal::Invalid(
-            violations
-                .iter()
-                .map(::service_common::validation_message::in_sorted_enum_order)
+            ::service_common::validation_message::in_pattern_first_order(violations)
+                .into_iter()
+                .map(::service_common::validation_message::in_hashed_enum_order)
                 .collect(),
         ),
         other => other.clone(),
@@ -113,6 +126,10 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The quoting layer is built from the SAME shared engine the generated entry is built
+        // from, so a wrapped operation serves the one store and there is no second one.
+        let served =
+            sdk_envelope::SdkEnvelopeOperation::over(quoted_values::quoting_table(&engine));
         Self {
             // The SAME report for the responses an operation produced and the responses no
             // operation produced, so one request is named one way whichever layer answered.
@@ -120,7 +137,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 crate::ServiceDefinition::new(engine),
                 sdk_envelope::report,
             ),
-            served: sdk_envelope::SdkEnvelopeOperation,
+            served,
             // Only the members whose model declares `date-time`: the instants this service
             // REPORTS declare no format at all, so they are written in the protocol's own
             // form, and the resolution they carry is the record's
@@ -182,10 +199,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // framework's — a `@pattern` quoted WITHOUT the whole-value anchors a model
         // wraps the service's expression in (the check itself still uses the model's
         // expression as written), and a collection's `@length` clause stated without a
-        // value half.
+        // value half for a collection the shared walk could not render.
+        //
+        // The value a COLLECTION member's clause quotes is restored BEFORE this seam is
+        // reached, by the layer that still has the request ([`quoted_values`]): a list and a
+        // map have no scalar rendering, so the framework's walk stores its own size summary
+        // for one and the renderer above drops that half — while AWS quotes the collection
+        // itself.
         //
         // The one thing chosen here is the ORDER an enum's admissible value set is
-        // listed in (`in_sorted_enum_value_set_order`).
+        // listed in and the order one member's clauses are stated in
+        // (`as_this_service_states_them`).
         //
         // An authentication refusal keeps the framework's wording and its 403: it is
         // not an input-constraint failure, and the renderer declines it.
@@ -195,7 +219,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // is surfaced from the plane behind this front door and nothing follows that
         // clause — unlike the three conditions whose answer IS a surfaced call's own
         // (`crate::state::surfaced_refusal_message`).
-        ::service_common::aws_validation_refusal(&in_sorted_enum_value_set_order(refusal))
+        ::service_common::aws_validation_refusal(&as_this_service_states_them(refusal))
     }
 
     fn override_routing_error(

@@ -305,7 +305,7 @@ fn a_channels_ingestion_table_reports_what_its_data_plane_recorded() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a current-thread runtime");
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let rows: Vec<Row> = vec![
                 Row {
                     case: "one accepted event",
@@ -483,7 +483,7 @@ fn one_channels_ingests_say_nothing_about_another_channel() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a current-thread runtime");
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             const INGESTED_REGION: &str = "us-east-2";
             const REFUSED_REGION: &str = "ca-central-1";
             const UNTOUCHED_REGION: &str = "ap-northeast-1";

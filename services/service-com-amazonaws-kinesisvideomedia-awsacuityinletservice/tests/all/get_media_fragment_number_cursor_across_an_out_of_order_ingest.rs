@@ -33,7 +33,7 @@ use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use media::ops::get_media::ID_TAGS;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness, REGION};
-use crate::get_media::{in_fragment_number_order, read_kvs_tags, split_payload};
+use crate::get_media::{issued_fragment_number, read_kvs_tags, split_payload};
 
 /// The epoch instant every capture instant in this suite is laid out from.
 const BASE_MILLIS: u64 = 1_761_000_000_000;
@@ -70,17 +70,17 @@ fn after_fragment(number: &str) -> serde_json::Value {
 }
 
 /// `numbers`, in the order a `GetMedia` payload answers the chunks carrying them: by fragment
-/// number ([`in_fragment_number_order`]).
+/// number, which for one stream's numbers is by the position each states.
 fn answered_in_number_order(numbers: &[String]) -> Vec<String> {
-    in_fragment_number_order(numbers)
-        .into_iter()
-        .map(|at| numbers[at].clone())
-        .collect()
+    let mut answered = numbers.to_vec();
+    answered.sort_by_key(|number| value_of(number));
+    answered
 }
 
-/// One fragment number as a value, for the oracle's own comparison of the numbering.
-fn value_of(number: &str) -> u128 {
-    number.parse().unwrap_or(u128::MAX)
+/// The position in its stream's numbering that the fragment number `number` states — the
+/// ordinal of the fragment it names, which is the value this suite's oracle compares.
+fn value_of(number: &str) -> u64 {
+    media::state::fragment_position_in(number).unwrap_or(u64::MAX)
 }
 
 /// Produce one fragment captured `offset` milliseconds after [`BASE_MILLIS`] to `stream`,
@@ -89,7 +89,14 @@ fn value_of(number: &str) -> u128 {
 /// The SERVER timestamp follows the order the fragments were received in, whatever their
 /// capture instants do: it is when this service accepted the fragment, which a reconnecting
 /// session cannot move backwards.
-fn produce(harness: &Harness, case: &str, stream: &str, number: usize, offset: u64) -> String {
+fn produce(
+    harness: &Harness,
+    case: &str,
+    stream: &str,
+    arn: &str,
+    number: usize,
+    offset: u64,
+) -> String {
     let state = media::state::service_state(&*harness.engine).expect("the media store");
     let mut store = state.lock();
     let minted = store
@@ -108,7 +115,7 @@ fn produce(harness: &Harness, case: &str, stream: &str, number: usize, offset: u
         .unwrap_or_else(|| panic!("case {case:?}: a registered stream must take media"));
     assert_eq!(
         minted,
-        number.to_string(),
+        issued_fragment_number(arn, number as u64),
         "case {case:?}: fragment numbers are minted in receive order, got {minted:?}"
     );
     minted
@@ -197,10 +204,12 @@ fn rows() -> Vec<Row> {
 /// The fragment numbers the log holds, in the order it holds them: by capture instant, with
 /// the fragments of one instant in the order they were received (a stable sort of the receive
 /// order, which is what the ingest plane's capture-order insert leaves).
-fn log_order(captured: &[(usize, u64)]) -> Vec<String> {
+fn log_order(arn: &str, captured: &[(usize, u64)]) -> Vec<String> {
     let mut held = captured.to_vec();
     held.sort_by_key(|(_, offset)| *offset);
-    held.iter().map(|(number, _)| number.to_string()).collect()
+    held.iter()
+        .map(|(number, _)| issued_fragment_number(arn, *number as u64))
+        .collect()
 }
 
 /// RULE: a FRAGMENT_NUMBER read starts with the chunk after the fragment the caller named over
@@ -213,7 +222,7 @@ async fn a_fragment_number_read_delivers_every_later_numbered_chunk() {
         let case = row.case;
         let harness = Harness::new();
         let name = format!("number-cursor-probe-{index}");
-        harness.create_stream(&name).await;
+        let arn = harness.create_stream(&name).await;
         let addressing = serde_json::json!({ "StreamName": name });
 
         // Each entry is (fragment number, capture offset): the first session's media written
@@ -222,21 +231,22 @@ async fn a_fragment_number_read_delivers_every_later_numbered_chunk() {
         let mut captured: Vec<(usize, u64)> = Vec::new();
         for offset in row.first_session.iter().chain(row.reconnected_session) {
             let number = captured.len() + 1;
-            produce(&harness, case, &name, number, *offset);
+            produce(&harness, case, &name, &arn, number, *offset);
             captured.push((number, *offset));
         }
-        let in_the_log = log_order(&captured);
+        let in_the_log = log_order(&arn, &captured);
 
         // Every number the log holds, read as the fragment the session starts after.
         for after in &in_the_log {
             // The oracle: the chunks this read has to deliver are the ones numbered after
-            // `after`; the session is a contiguous run of the log to its end from the lowest
-            // index of those, answered in fragment-number order.
-            let cursor = in_the_log
-                .iter()
-                .position(|number| value_of(number) > value_of(after))
-                .unwrap_or(in_the_log.len());
-            let expected = answered_in_number_order(&in_the_log[cursor..]);
+            // `after`, answered in fragment-number order.
+            let expected = answered_in_number_order(
+                &in_the_log
+                    .iter()
+                    .filter(|number| value_of(number) > value_of(after))
+                    .cloned()
+                    .collect::<Vec<String>>(),
+            );
 
             let response = harness.get_media(&addressing, after_fragment(after)).await;
             assert_eq!(
@@ -282,7 +292,9 @@ async fn a_fragment_number_read_delivers_every_later_numbered_chunk() {
             // alone would not catch a chunk served under another's number.
             let delivered_media: Vec<Vec<u8>> = expected
                 .iter()
-                .map(|number| chunk_bytes(number.parse().expect("a decimal fragment number")))
+                .map(|number| {
+                    chunk_bytes(usize::try_from(value_of(number)).unwrap_or_default())
+                })
                 .collect();
             split_payload(
                 &format!("{case}: read after fragment {after}"),
@@ -302,14 +314,14 @@ async fn resuming_on_the_highest_number_seen_hands_over_what_was_minted_after_it
     let case = "resume on the highest number a whole-log read handed out";
     let harness = Harness::new();
     let name = "number-cursor-resume-probe";
-    harness.create_stream(name).await;
+    let arn = harness.create_stream(name).await;
     let addressing = serde_json::json!({ "StreamName": name });
 
     // Two in-order captures, read whole: the client's highest number seen is the newest.
     let mut captured: Vec<(usize, u64)> = Vec::new();
     for offset in [10_000u64, 30_000] {
         let number = captured.len() + 1;
-        produce(&harness, case, name, number, offset);
+        produce(&harness, case, name, &arn, number, offset);
         captured.push((number, offset));
     }
     let first = harness.get_media(&addressing, earliest()).await;
@@ -323,7 +335,10 @@ async fn resuming_on_the_highest_number_seen_hands_over_what_was_minted_after_it
     let seen = delivered_fragment_numbers(first.body());
     assert_eq!(
         seen,
-        vec!["1".to_string(), "2".to_string()],
+        vec![
+            issued_fragment_number(&arn, 1),
+            issued_fragment_number(&arn, 2)
+        ],
         "case {case:?}: the first read must hand over both chunks, got {seen:?}"
     );
     let highest_seen = seen
@@ -335,12 +350,16 @@ async fn resuming_on_the_highest_number_seen_hands_over_what_was_minted_after_it
     // A reconnecting session captures INSIDE the span the log already covers: the number it
     // mints is the newest, while the log takes it at the middle index.
     let number = captured.len() + 1;
-    produce(&harness, case, name, number, 20_000);
+    produce(&harness, case, name, &arn, number, 20_000);
     captured.push((number, 20_000));
-    let in_the_log = log_order(&captured);
+    let in_the_log = log_order(&arn, &captured);
     assert_eq!(
         in_the_log,
-        vec!["1".to_string(), "3".to_string(), "2".to_string()],
+        vec![
+            issued_fragment_number(&arn, 1),
+            issued_fragment_number(&arn, 3),
+            issued_fragment_number(&arn, 2)
+        ],
         "case {case:?}: the arriving capture must land between the two held, got {in_the_log:?}"
     );
 
@@ -358,14 +377,14 @@ async fn resuming_on_the_highest_number_seen_hands_over_what_was_minted_after_it
     );
     let answered = delivered_fragment_numbers(resumed.body());
     assert!(
-        answered.contains(&number.to_string()),
+        answered.contains(&issued_fragment_number(&arn, number as u64)),
         "case {case:?}: resuming after fragment {highest_seen} must hand over fragment \
          {number}, minted after it; it answered {answered:?}"
     );
 
     // And a read after the NEWEST number minted has nothing left to deliver, even though that
     // fragment sits at a lower index than one captured later.
-    let newest = number.to_string();
+    let newest = issued_fragment_number(&arn, number as u64);
     let past_the_end = harness.get_media(&addressing, after_fragment(&newest)).await;
     assert_eq!(
         status(&past_the_end),

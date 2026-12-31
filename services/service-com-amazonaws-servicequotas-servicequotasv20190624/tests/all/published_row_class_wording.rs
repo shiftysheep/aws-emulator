@@ -415,6 +415,12 @@ const METERED_COUNT_ROWS: &[(&str, &str, (i64, &str), &str)] = &[
         (5, "MINUTE"),
         "AcmeEndpoint",
     ),
+    (
+        "acm",
+        "External account bindings per ACME endpoint",
+        (5, "MINUTE"),
+        "ExternalAccountBindingsPerAcmeEndpoint",
+    ),
 ];
 
 /// The display name AWS's integrated-service inventory reports for a `ServiceCode`.

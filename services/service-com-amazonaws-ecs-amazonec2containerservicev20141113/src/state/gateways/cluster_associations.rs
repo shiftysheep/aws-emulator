@@ -17,6 +17,10 @@
 //!   associated with up to 5 gateways");
 //! * a disassociation removes it together with the GATEWAY ROUTES of the cluster that ran over
 //!   that gateway, and reports [`GATEWAY_ASSOCIATION_INACTIVE`] when that has been carried out —
+//!   which is also what it reports for a pair this account holds no association between, since
+//!   that pair is not associated either way round (see
+//!   [`ComAmazonawsEcsAmazonec2containerservicev20141113State::disassociate_gateway_from_cluster`])
+//!   —
 //!   `DisassociateGatewayFromCluster`: "The association remains in the DISASSOCIATING state
 //!   until you remove all of the gateway routes for the cluster by updating the associated
 //!   services ... after which the association is deleted". A route of this store is not a
@@ -48,22 +52,17 @@ pub const GATEWAY_ASSOCIATION_INACTIVE: &str = "INACTIVE";
 /// single cluster can be associated with up to 5 gateways."
 pub const MAX_GATEWAYS_PER_CLUSTER: usize = 5;
 
-/// `ResourceNotFoundException$message` for a disassociation of a gateway and a cluster this
-/// account holds no association between: the fixed sentence of the class, worded about the
-/// resource this call acts on as every other missing resource of this service is ("Cluster not
-/// found.", "Gateway not found.").
-pub const GATEWAY_ASSOCIATION_NOT_FOUND_MESSAGE: &str = "Gateway cluster association not found.";
-
 /// `ClientException$message` for a `DeleteGateway` of a gateway that still holds cluster
 /// associations.
 ///
 /// The model states the precondition and what to do about it on the operation itself ("the
 /// gateway must not have any cluster associations that are in the ACTIVE or DISASSOCIATING
 /// state. If associations exist, the operation fails; disassociate all clusters first"), so the
-/// refusal is that rule: fixed text naming nothing the request carried, as the other
+/// refusal is that rule: RECORDED wording, fixed text naming nothing the request carried — the
+/// associations that block the delete and the one thing to do about them — as the other
 /// precondition of that delete is worded ([`super::GATEWAY_DELETION_PROTECTED_MESSAGE`]).
 pub const GATEWAY_HAS_CLUSTER_ASSOCIATIONS_MESSAGE: &str =
-    "Gateway has cluster associations. Disassociate all clusters first.";
+    "Cannot delete gateway with active cluster associations. Disassociate all clusters first.";
 
 /// `ClientException$message` for an association a cluster has no room for: the limit as the
 /// operation's own doc states it, with the limit itself read off [`MAX_GATEWAYS_PER_CLUSTER`]
@@ -113,8 +112,6 @@ pub enum GatewayAssociationRefusal {
 pub enum GatewayDisassociationRefusal {
     /// The `gateway` reference resolves to no gateway this account holds.
     UnresolvableGateway,
-    /// Both references resolve, and this account holds no association between them.
-    NoAssociation,
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
@@ -170,8 +167,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     }
 
     /// Carry out the removal of the association between the gateway `gateway` names and the
-    /// cluster `cluster_arn` names, handing back the association it removed — in the status a
-    /// carried-out removal leaves it in ([`GATEWAY_ASSOCIATION_INACTIVE`]) — or the reason the
+    /// cluster `cluster_arn` names, handing back the association in the status a carried-out
+    /// removal leaves it in ([`GATEWAY_ASSOCIATION_INACTIVE`]) — or the reason the
     /// disassociation is refused with nothing removed.
     ///
     /// The removal takes the GATEWAY ROUTES of the pair with it ("until you remove all of the
@@ -180,6 +177,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// association is ([`super::super::gateway_routes`]). The record GOES in this call: that is
     /// what makes every later read of the pair report no association and what takes it out of
     /// every listing.
+    ///
+    /// IDEMPOTENT in the state it leaves, exactly as the associate is: a pair this account holds
+    /// no association between is not associated after this call either, which is the state the
+    /// call establishes — so it is answered with that state, the pair and the status of an
+    /// association that is not in force, rather than refused. Nothing is written for it. That is
+    /// what lets teardown code disassociate unconditionally, and it is why the only thing left
+    /// to refuse here is a `gateway` reference that names no gateway of this account at all:
+    /// there is then no gateway to report the pair of.
     pub fn disassociate_gateway_from_cluster(
         &mut self,
         gateway: &str,
@@ -189,11 +194,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let Some(gateway) = self.gateways.get_mut(&name) else {
             return Err(GatewayDisassociationRefusal::UnresolvableGateway);
         };
-        let Some(mut removed) = gateway.cluster_associations.remove(cluster_arn) else {
-            return Err(GatewayDisassociationRefusal::NoAssociation);
-        };
-        removed.status = GATEWAY_ASSOCIATION_INACTIVE.to_string();
-        Ok(removed.summary(&gateway.arn))
+        let mut association = gateway
+            .cluster_associations
+            .remove(cluster_arn)
+            .unwrap_or_else(|| GatewayClusterAssociationRecord {
+                cluster_arn: cluster_arn.to_string(),
+                status: GATEWAY_ASSOCIATION_INACTIVE.to_string(),
+            });
+        association.status = GATEWAY_ASSOCIATION_INACTIVE.to_string();
+        Ok(association.summary(&gateway.arn))
     }
 }
 

@@ -246,9 +246,24 @@ fn batch_entries(count: usize) -> Vec<Value> {
         .collect()
 }
 
-/// A `BatchWriteRecordEntry` for the one feature group.
-fn write_entry() -> Value {
-    json!({ "FeatureGroupName": GROUP, "Record": a_record() })
+/// A `BatchWriteRecordEntry` for the one feature group, writing the record identifier
+/// `index` names: each entry of a batch writes its OWN record, since two entries writing one
+/// identifier of one group are refused whatever the batch's length — which would answer a row
+/// about the list's own bound before that bound does.
+fn write_entry(index: usize) -> Value {
+    json!({
+        "FeatureGroupName": GROUP,
+        "Record": [
+            feature(IDENTIFIER_FEATURE, &format!("{RECORD}-{index}")),
+            feature(EVENT_TIME_FEATURE, EVENT_TIME),
+            feature("feature_a", "original")
+        ]
+    })
+}
+
+/// `count` such entries.
+fn write_entries(count: usize) -> Vec<Value> {
+    (0..count).map(write_entry).collect()
 }
 
 /// What a row expects of the answer.
@@ -381,7 +396,7 @@ fn rows() -> Vec<Row> {
             case: "BatchWriteRecord with one entry past the maximum",
             method: "POST",
             uri: "/BatchWriteRecord".to_string(),
-            body: Some(json!({ "Entries": vec![write_entry(); 26] })),
+            body: Some(json!({ "Entries": write_entries(26) })),
             path: "entries",
             expect: Expect::Outside("Member must have length less than or equal to 25"),
         },
@@ -391,7 +406,7 @@ fn rows() -> Vec<Row> {
             case: "BatchWriteRecord with exactly the maximum number of entries",
             method: "POST",
             uri: "/BatchWriteRecord".to_string(),
-            body: Some(json!({ "Entries": vec![write_entry(); 25] })),
+            body: Some(json!({ "Entries": write_entries(25) })),
             path: "entries",
             expect: Expect::Inside(200, ""),
         },

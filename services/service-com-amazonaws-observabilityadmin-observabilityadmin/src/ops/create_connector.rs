@@ -203,6 +203,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The presented access-key id is an identifier, never a secret: it is what the
         // audit record below attributes this state-changing call to.
         let principal = ::emulator_server::extract_akid(&ctx.parts().headers);
+
+        // A key in the namespace AWS keeps for the tags it sets itself is not a caller's
+        // to write, whichever member carries it, so a create submitting one stores
+        // NOTHING (`crate::state::reserved_tag_map_rejection`).
+        if let Some(refusal) = input
+            .tags
+            .as_ref()
+            .and_then(crate::state::reserved_tag_map_rejection)
+        {
+            ::tracing::info!(
+                target: "audit",
+                operation = Self::NAME,
+                outcome = "rejected-reserved-tag-key",
+                principal = %principal,
+                region = %region,
+                "refused a connector create"
+            );
+            return Err(CreateConnectorErrorModeled::ValidationException(refusal).into());
+        }
+
         let provider = crate::state::configuration_provider(&input.connector_configuration);
         let fingerprint = crate::state::connector_fingerprint(
             &input.name,

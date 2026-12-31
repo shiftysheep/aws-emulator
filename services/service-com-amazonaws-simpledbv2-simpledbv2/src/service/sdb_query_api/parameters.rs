@@ -73,6 +73,22 @@ impl QueryParameters {
             .map(|(_, value)| value.as_str())
     }
 
+    /// What the request STATED under `name`, trimmed, or `None` when it stated nothing —
+    /// because it carried no such parameter, or carried it with no characters
+    /// ([`states_nothing`]).
+    ///
+    /// This is the reading for every parameter whose PRESENCE a decision is taken on: the
+    /// action a request calls, the API version it names, the credential it presents, the
+    /// page it asks for. A parameter whose characters are the data the call carries — an
+    /// item or domain name, a pair a write submits — is read off [`Self::value`] instead,
+    /// since there the characters are the subject rather than evidence that the request
+    /// stated anything.
+    pub fn stated(&self, name: &str) -> Option<&str> {
+        self.value(name)
+            .map(str::trim)
+            .filter(|value| !states_nothing(value))
+    }
+
     /// The members of the indexed group `prefix`, in index order: for `Attribute`, every
     /// `Attribute.<N>.<Member>` field, grouped by `<N>`, each group paired with its own
     /// index so a refusal can name the parameter the request actually sent.
@@ -143,12 +159,32 @@ impl QueryParameters {
     }
 }
 
+/// Whether a parameter carrying `value` states NOTHING: one carrying no characters at all,
+/// or nothing but blanks.
+///
+/// The wire form this API arrives in has no way to leave a parameter out while still
+/// sending its name — `Expected.0.Exists=`, and a bare `Expected.0.Exists`, both decode to
+/// that name with an empty value — so a field with no characters in it is a field the
+/// request stated nothing under, and is read exactly as one the request did not carry. The
+/// one statement of that rule for this wire: every reader that asks whether the request
+/// stated a parameter asks it here, so no two of them can disagree about what a request
+/// carrying an empty field presented.
+pub fn states_nothing(value: &str) -> bool {
+    value.trim().is_empty()
+}
+
 /// Whether `value` is the Query API's spelling of true.
 ///
 /// The API documents a boolean parameter as `true` or `false`; the comparison is
 /// case-insensitive so a client that sends `True` is not read as having sent false.
-/// Anything else is not true, which is the parameter's own default for every boolean of
-/// this API (`Replace`, `Expected.Exists`, `ConsistentRead`).
+/// Anything else is not true.
+///
+/// For `Replace` and `ConsistentRead` that is also the parameter's own default, so a call
+/// stating neither is served exactly as one stating `false`. `Expected.Exists` has no such
+/// default here: this API refuses a condition that states no value for an `Exists` it does
+/// not state as false (`IncompleteExpectedExpression`), so WHETHER the request stated that
+/// parameter is read first ([`states_nothing`]) and only a parameter it did state is read
+/// here.
 pub fn is_true(value: &str) -> bool {
     value.trim().eq_ignore_ascii_case("true")
 }
@@ -243,5 +279,47 @@ mod tests {
         for case in ["false", "", "1", "yes"] {
             assert!(!is_true(case), "case {case:?}: must not read as true");
         }
+    }
+
+    #[test]
+    fn a_parameter_carrying_no_characters_states_nothing() {
+        for case in ["", " ", "\t", "  \t ", "\n"] {
+            assert!(
+                states_nothing(case),
+                "case {case:?}: a field carrying no characters must state nothing"
+            );
+        }
+        for case in ["false", "0", "a", " a ", "-"] {
+            assert!(
+                !states_nothing(case),
+                "case {case:?}: a field carrying characters must state them"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stated_parameter_is_the_one_the_request_carried_characters_under() {
+        let params = QueryParameters::of(&posted(
+            "Action=&Version= 2009-04-15 &NextToken=   &MaxNumberOfDomains=7",
+        ));
+        for (name, expected) in [
+            ("Action", None),
+            ("NextToken", None),
+            ("ItemName", None),
+            ("Version", Some("2009-04-15")),
+            ("MaxNumberOfDomains", Some("7")),
+        ] {
+            assert_eq!(
+                params.stated(name),
+                expected,
+                "case {name}: expected {expected:?} as the stated value, got {:?}",
+                params.stated(name)
+            );
+        }
+        assert_eq!(
+            params.value("Action"),
+            Some(""),
+            "case Action: the raw reading must still report the field the request carried"
+        );
     }
 }

@@ -70,6 +70,12 @@
 //! there is what `GetResources` discovers, and an ARN of a kind it tags naming a
 //! resource it holds none of is ITS not-found per-resource failure.
 //!
+//! AWS Network Firewall is linked in both halves too: a firewall, a firewall policy and a
+//! rule group each carry ONE tag set, that service's own, so a tag written here is what its
+//! `ListTagsForResource` reports, a tag written there is what `GetResources` discovers, and
+//! an ARN of a kind it tags naming a resource it holds none of is ITS not-found per-resource
+//! failure.
+//!
 //! The `apigateway` namespace is SHARED by two control planes, so [`visit`] offers
 //! an ARN of it to both: API Gateway's REST plane first, and — only for an ARN that
 //! plane does not address at all — API Gateway V2's. Each resolves against its own
@@ -97,6 +103,7 @@ use service_com_amazonaws_kms_trentservice as owner_kms;
 use service_com_amazonaws_lambda_awsgirapiservice as owner_lambda;
 use service_com_amazonaws_mediaconvert_mediaconvert as owner_mediaconvert;
 use service_com_amazonaws_mq_mq as owner_mq;
+use service_com_amazonaws_networkfirewall_networkfirewall_20201112 as owner_networkfirewall;
 use service_com_amazonaws_s3_amazons3 as owner_s3;
 use service_com_amazonaws_scheduler_awschronosservice as owner_scheduler;
 use service_com_amazonaws_secretsmanager_secretsmanager as owner_secretsmanager;
@@ -311,6 +318,7 @@ pub fn visit<Eng: Send + Sync + 'static>(
         "lambda" => lambda(engine, arn, change),
         "logs" => logs(engine, arn, change),
         "mq" => mq(engine, arn, change),
+        "network-firewall" => network_firewall(engine, arn, change),
         "s3" => s3(engine, arn, change),
         "scheduler" => scheduler(engine, arn, change),
         "secretsmanager" => secretsmanager(engine, arn, change),
@@ -603,6 +611,33 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
             record(
                 configuration.configuration_arn.clone(),
                 configuration.tags.clone(),
+            );
+        }
+    }
+    if let Some(state) = owner_networkfirewall::state::service_state(engine) {
+        // Every record kind that service holds a tag set for AND resolves a tagging ARN to —
+        // a firewall, a firewall policy and a rule group of either half of the service — each
+        // under the ARN it minted, which already carries the Region the resource lives in, so
+        // the caller's Region filter applies to these rows exactly as it does to any other
+        // owner's. There is nothing for the clock to owe this projection: that service drops a
+        // deleted record at once rather than over a span.
+        let state = state.lock();
+        for firewall in state.firewalls.values() {
+            record(
+                firewall.firewall_arn.clone(),
+                plain_tag_pairs!(firewall.tags.as_deref().unwrap_or_default()),
+            );
+        }
+        for policy in state.firewall_policies.values() {
+            record(
+                policy.policy_arn.clone(),
+                plain_tag_pairs!(policy.tags.as_deref().unwrap_or_default()),
+            );
+        }
+        for group in state.rule_groups.values() {
+            record(
+                group.rule_group_arn.clone(),
+                plain_tag_pairs!(group.tags.as_deref().unwrap_or_default()),
             );
         }
     }
@@ -2022,6 +2057,86 @@ fn mq<Eng: Send + Sync + 'static>(
     Resolution::Present {
         tags: Some(held.clone()),
     }
+}
+
+/// AWS Network Firewall: a firewall, a firewall policy or a rule group, whose tags are that
+/// resource's own — the record kinds that service holds a tag set for, which its own
+/// `TagResource`, `UntagResource` and `ListTagsForResource` address by the ARN it minted. So
+/// the set this API reads and writes IS the set its `ListTagsForResource` reports: a rule
+/// group created with `Tags` is discoverable here at once, a tag written here is what that
+/// listing returns, a key untagged there disappears from this API's answers, and a resource
+/// deleted there is out of them with no untag.
+///
+/// Which ARNs address a tag set of that service is ITS own test
+/// ([`owner_networkfirewall::state::taggable_resource_kind`], the one every one of its tag
+/// doors resolves through), so no second copy of that rule lives here to drift from it. An
+/// ARN of this namespace naming any OTHER kind of its resources addresses no tag set of its
+/// and stays [`Resolution::Unowned`], the answer every value no linked owner addresses gets,
+/// so [`crate::state`]'s own store stays its tag home.
+fn network_firewall<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &ParsedArn,
+    change: Option<&Change<'_>>,
+) -> Resolution {
+    /// That service's own refusal of a tagging ARN it holds no resource for: the MISSING
+    /// resource it is, worded by that service — its `ResourceNotFoundException`, the HTTP 400
+    /// its model classifies it at, and its one fixed sentence for the class, which quotes
+    /// nothing from the request.
+    fn missing() -> Resolution {
+        absent(
+            "ResourceNotFoundException",
+            owner_networkfirewall::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        )
+    }
+
+    let Some(state) = owner_networkfirewall::state::service_state(engine) else {
+        return Resolution::Unowned;
+    };
+    if owner_networkfirewall::state::taggable_resource_kind(&arn.arn).is_none() {
+        return Resolution::Unowned;
+    }
+    let mut state = state.lock();
+    // A tag write never brings a resource into being, so an ARN of a kind that service tags
+    // but holds no resource for is a per-resource failure rather than a new row anywhere.
+    let Some(held) = state.resource_tags(&arn.arn) else {
+        return missing();
+    };
+    let mut pairs: Tags = plain_tag_pairs!(held);
+    if let Some(change) = change {
+        if let Err(would_hold) = change.apply(&mut pairs) {
+            return Resolution::TooManyTags(would_hold);
+        }
+        // Applied through that service's OWN tag edits, which keep a record the change does
+        // not name at its position with its stored value (the reason `option_tag_list!` edits
+        // in place) and hold a write through this API to the same documented tag ceiling a
+        // write through its own `TagResource` is held to.
+        match change {
+            Change::Upsert { tags: upserts, .. } => {
+                let written: Vec<owner_networkfirewall::ops::types::Tag> = upserts
+                    .iter()
+                    .map(|(key, value)| owner_networkfirewall::ops::types::Tag {
+                        key: key.clone(),
+                        value: value.clone(),
+                    })
+                    .collect();
+                match state.apply_tags(&arn.arn, written) {
+                    Ok(()) => {}
+                    Err(owner_networkfirewall::state::TagWriteBreach::TooManyTags(
+                        would_hold,
+                    )) => return Resolution::TooManyTags(would_hold),
+                    Err(owner_networkfirewall::state::TagWriteBreach::NotFound) => {
+                        return missing()
+                    }
+                }
+            }
+            Change::Remove(keys) => {
+                if state.remove_tags(&arn.arn, keys).is_none() {
+                    return missing();
+                }
+            }
+        }
+    }
+    Resolution::Present { tags: Some(pairs) }
 }
 
 /// Amazon EventBridge Scheduler: a schedule GROUP, whose tags are the group's own — the

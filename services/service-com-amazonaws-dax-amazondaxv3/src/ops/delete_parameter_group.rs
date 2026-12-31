@@ -5,7 +5,7 @@
 //! Removes a stored parameter group, so a later `DescribeParameterGroups` no longer
 //! reports it. Two refusals keep the store consistent, and neither writes anything: the
 //! name the group to remove is addressed by is read as a parameter-group identifier
-//! (`crate::state::is_parameter_group_identifier`) before the store is consulted, so a
+//! (`crate::state::is_identifier`) before the store is consulted, so a
 //! name that is not one — the `default.<family>` name of a group this service provides
 //! included — is refused with `InvalidParameterValueException` carrying that rule, and
 //! "You cannot delete a parameter group if it is associated with any DAX clusters"
@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // breaks rather than on what the store holds. It is why a group this SERVICE
         // provides cannot be removed — it is named `default.` followed by its family, and a
         // dot is not an identifier character.
-        if !crate::state::is_parameter_group_identifier(&input.parameter_group_name) {
+        if !crate::state::is_identifier(&input.parameter_group_name) {
             return Err(
                 DeleteParameterGroupErrorModeled::InvalidParameterValueException(
                     crate::state::parameter_group_name_not_an_identifier(),

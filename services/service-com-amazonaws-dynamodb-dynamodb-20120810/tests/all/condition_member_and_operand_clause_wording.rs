@@ -315,8 +315,9 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
     // Each row: the case, the operation, a request whose `ConditionalOperator` is outside the
     // published set, and the WHOLE message it earns. The combining member is read by the
     // service's own check, which states the requirement alone on the table WALK — bare, since a
-    // read narrows a result rather than stating an intent — while the single-item PUT and the
-    // single-item DELETE name the member and the value they refused inside their own envelope.
+    // read narrows a result rather than stating an intent — and on the single-item PUT inside
+    // that write's own envelope, while the single-item DELETE names the member and the value it
+    // refused inside the same envelope.
     let requirement = format!(
         "Failed to satisfy constraint: Member must satisfy enum value set: \
          {CONDITIONAL_OPERATOR_REQUIREMENT_SET}"
@@ -333,7 +334,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
                 "a": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "x"}]},
                 "b": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "y"}]},
             }}),
-            requirement,
+            requirement.clone(),
         ),
         (
             "a single-item put",
@@ -341,7 +342,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
             json!({"TableName": TABLE, "Item": {"pk": {"S": "k3"}},
                    "ConditionalOperator": "XOR",
                    "Expected": {"a": {"Exists": false}, "b": {"Exists": false}}}),
-            named.clone(),
+            format!("{ENVELOPE}{requirement}"),
         ),
         (
             "a single-item delete",

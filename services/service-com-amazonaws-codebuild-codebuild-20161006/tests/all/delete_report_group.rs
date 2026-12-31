@@ -353,7 +353,8 @@ const RESULT_FILE: &str = "junit.xml";
 /// What CodeBuild refuses a delete with when the group still holds reports and the call did
 /// not ask for them to go with it — pinned here as the literal sentence, so the wording is
 /// asserted rather than recomputed from the handler's own constant.
-const HOLDS_REPORTS_MESSAGE: &str = "Before you delete a report group, you must delete its reports";
+const HOLDS_REPORTS_MESSAGE: &str =
+    "Report group could only be deleted after its reports are deleted";
 
 /// A buildspec whose build writes [`RESULT_DOCUMENT`] and declares it as `group_arn`'s raw
 /// data, so one build of it mints one report in that group.
@@ -543,6 +544,84 @@ async fn delete_reports_decides_what_becomes_of_the_reports_a_group_holds() {
             "case {case:?}: the group's reports must go with it"
         );
     }
+}
+
+/// RULE: the refusal CodeBuild answers a `DeleteReportGroup` that did not ask for the group's
+/// reports to go with it is ONE FIXED SENTENCE — the condition is a property of the group the
+/// request already named, so the sentence interpolates nothing of the request: not the group's
+/// name, not its ARN and not how many reports it holds. A client that branches on the refusal
+/// text to tell "this group still has reports" from any other `InvalidInputException`
+/// therefore reads the same text whichever group it addressed.
+///
+/// The rows differ along what the rule generalises over: the group's name — and so the ARN the
+/// request carries — and how many reports the group holds.
+#[tokio::test]
+async fn the_refusal_of_a_group_that_still_holds_reports_is_one_fixed_sentence() {
+    /// One row: the case, the group's name, and how many reports a build puts in it.
+    type Row = (&'static str, &'static str, usize);
+
+    let rows: [Row; 4] = [
+        ("a short name holding one report", "rg", 1),
+        ("a plain name holding one report", "rg-fixed-sentence", 1),
+        (
+            "a name carrying both separators, holding two reports",
+            "rg-fixed_sentence-2",
+            2,
+        ),
+        ("a digit-led name holding two reports", "7rg-fixed", 2),
+    ];
+
+    let mut sentences = Vec::new();
+    for (index, (case, name, reports)) in rows.into_iter().enumerate() {
+        // A store of its own per row: what a row proves must not depend on the row before it.
+        let router = emulator();
+        let group = create_report_group(
+            &router,
+            name,
+            "TEST",
+            json!({"exportConfigType": "NO_EXPORT"}),
+            None,
+        )
+        .await;
+        let minted = reports_built_into(
+            &router,
+            case,
+            &format!("rg-fixed-proj-{index}"),
+            &group,
+            reports,
+        )
+        .await;
+        assert_eq!(
+            minted.len(),
+            reports,
+            "case {case:?}: the group must hold {reports} report(s) before the delete, got \
+             {minted:?}"
+        );
+
+        let (status, body) = delete_report_group(&router, &group, Some(false)).await;
+        let message = body["message"].as_str().unwrap_or_default().to_string();
+        let error = error_type(&body);
+        assert_eq!(
+            (status, error.as_str(), message.as_str()),
+            (400, "InvalidInputException", HOLDS_REPORTS_MESSAGE),
+            "case {case:?}: unexpected refusal, got {status} with {body}"
+        );
+        // Nothing of the request is in the sentence: neither the group it named nor the ARN it
+        // carried.
+        assert!(
+            !message.contains(name) && !message.contains(&group),
+            "case {case:?}: the refusal must name neither {name:?} nor {group:?}, got \
+             {message:?}"
+        );
+        sentences.push(message);
+    }
+
+    // And it is the SAME sentence for every row, rather than one composed per group.
+    let first = sentences.first().cloned().unwrap_or_default();
+    assert!(
+        sentences.iter().all(|sentence| sentence == &first),
+        "every group's refusal must read identically, got {sentences:?}"
+    );
 }
 
 /// RULE: the resource-based policy attached to a report group cannot outlive the group,

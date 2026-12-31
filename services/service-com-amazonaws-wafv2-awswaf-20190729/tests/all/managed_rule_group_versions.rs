@@ -5,7 +5,10 @@
 //! The rule asserted here: `ListAvailableManagedRuleGroupVersions` reports, for the
 //! `(VendorName, Name)` pair a request names, the versions that pair's vendor
 //! offers — newest first, one page of at most `Limit` of them at a time, resumed
-//! after `NextMarker` — beside the name of the version its vendor currently sets as
+//! after `NextMarker`, which every non-empty page carries as the name of its own last
+//! version whether or not versions remain after it, so a paging loop ends on the empty
+//! page that follows the last one — beside the name of the
+//! version its vendor currently sets as
 //! the default. A pair no vendor publishes names nothing that exists. The versions
 //! come from the service's own managed-rule-group catalogue
 //! (`service_…::state::MANAGED_RULE_GROUP_CATALOGUE`), the same catalogue that
@@ -94,10 +97,10 @@ async fn every_catalogued_group_answers_the_versions_it_offers() {
                 "case {case:?}: expected the vendor's default version, got {response}"
             );
             assert_eq!(
-                response["NextMarker"],
-                json!(expected.last()),
+                response["NextMarker"].as_str(),
+                expected.last().map(String::as_str),
                 "case {case:?}: a non-empty page carries its last version's name as \
-                 NextMarker, got {response}"
+                 NextMarker, whether or not versions remain after it, got {response}"
             );
 
             // Each version reports WHEN its vendor last updated it, as the instant
@@ -127,10 +130,10 @@ async fn every_catalogued_group_answers_the_versions_it_offers() {
 }
 
 /// The versions page: at most `Limit` versions per call, resumed with the
-/// `NextMarker` of the previous page, and every non-empty page carries its last
-/// version's name as that marker — so the loop ends on the empty page that follows
-/// the last one. One row per page size, including one equal to and one larger than
-/// the whole list.
+/// `NextMarker` of the previous page — the name of that page's last version, which
+/// every non-empty page carries, so the loop ends on the EMPTY page after the last
+/// one. One row per page size, including one equal to and one larger than the whole
+/// list.
 #[tokio::test]
 async fn offered_versions_page_by_limit_and_next_marker() {
     let waf = Waf::new();
@@ -150,7 +153,7 @@ async fn offered_versions_page_by_limit_and_next_marker() {
         loop {
             pages += 1;
             assert!(
-                pages <= all_names.len() + 2,
+                pages <= all_names.len() + 3,
                 "case {case:?}: paging did not terminate after {pages} pages"
             );
             let mut body = request("REGIONAL", group.vendor_name, group.name);
@@ -181,7 +184,8 @@ async fn offered_versions_page_by_limit_and_next_marker() {
                 marker.as_deref(),
                 names.last().map(String::as_str),
                 "case {case:?}: page {pages} must carry its last version's name as \
-                 NextMarker, got {page}"
+                 NextMarker, and only the empty page that follows the ladder none, \
+                 got {page}"
             );
             if marker.is_none() {
                 break;
@@ -196,7 +200,7 @@ async fn offered_versions_page_by_limit_and_next_marker() {
         assert_eq!(
             pages,
             all_names.len().div_ceil(limit) + 1,
-            "case {case:?}: expected ceil({} / limit) pages plus the empty page that \
+            "case {case:?}: expected ceil({} / limit) pages and the one empty page that \
              ends the loop, got {pages}",
             all_names.len()
         );
@@ -405,13 +409,11 @@ async fn every_offered_version_can_be_pinned_by_a_web_acl_rule() {
             let case = format!("{}@{version}", group.name);
             let acl_name = format!("pinned-{index}");
             index += 1;
-            let statement = json!({
-                "ManagedRuleGroupStatement": {
-                    "VendorName": group.vendor_name,
-                    "Name": group.name,
-                    "Version": &version,
-                }
-            });
+            let mut statement = crate::managed_rule_groups::managed_statement(
+                group.vendor_name,
+                group.name,
+            );
+            statement["ManagedRuleGroupStatement"]["Version"] = json!(&version);
             let rules = json!([{
                 "Name": "managed",
                 "Priority": 0,

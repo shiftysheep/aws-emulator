@@ -183,6 +183,32 @@ pub async fn released_versions(router: &MultiServiceRouter, extension: &str) -> 
     listed["items"].as_array().cloned().unwrap_or_default()
 }
 
+/// What the service applies to an entry that states no version policy of its own, and the
+/// release the entry then runs — both derived from the extension's published release
+/// history (`ListExtensionVersions`) rather than listed in a suite: NO policy at all, since
+/// a request that states none constrains nothing, and the extension's NEWEST release as
+/// the one the entry tracks.
+///
+/// Here rather than in a suite because more than one suite creates an entry that states no
+/// version policy and has to say what the service then applies.
+pub async fn default_version_binding(
+    router: &MultiServiceRouter,
+    extension: &str,
+) -> (Value, String) {
+    let released: Vec<::semver::Version> = released_versions(router, extension)
+        .await
+        .iter()
+        .filter_map(|item| item["version"].as_str().map(str::to_string))
+        .filter_map(|version| ::semver::Version::parse(&version).ok())
+        .collect();
+    let running = released
+        .iter()
+        .max()
+        .unwrap_or_else(|| panic!("case {extension:?}: the catalog publishes no release"))
+        .to_string();
+    (Value::Null, running)
+}
+
 /// One value percent-escaped the way an AWS SDK escapes a single URI path segment or one
 /// query-parameter value: a resource ARN carries both `:` and `/`, and a non-greedy
 /// `@httpLabel` admits neither raw.

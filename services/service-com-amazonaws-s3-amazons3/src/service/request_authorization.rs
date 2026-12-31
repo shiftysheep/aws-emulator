@@ -161,6 +161,20 @@ use crate::state::{self, Bucket, Object, GET_OBJECT_ACTION, LIST_BUCKET_ACTION};
 /// one alone.
 pub const GET_OBJECT_VERSION_ACTION: &str = "s3:GetObjectVersion";
 
+/// The IAM action an ATTRIBUTES read that names NO `versionId` is authorized under: "if you do
+/// not pass a version ID in your request, you need the `s3:GetObject` and
+/// `s3:GetObjectAttributes` permissions" (`GetObjectAttributes`'s own documentation of its
+/// general purpose bucket permissions) — a permission of its own beside
+/// [`GET_OBJECT_ACTION`], so a caller holding only the read action may not have the object's
+/// attributes reported to it.
+pub const GET_OBJECT_ATTRIBUTES_ACTION: &str = "s3:GetObjectAttributes";
+
+/// The IAM action an ATTRIBUTES read that NAMES a `versionId` is authorized under: "if you
+/// pass a version ID in your request, you need both the `s3:GetObjectVersion` and
+/// `s3:GetObjectVersionAttributes` permissions" (same documentation), the version-scoped half
+/// of the pair above.
+pub const GET_OBJECT_VERSION_ATTRIBUTES_ACTION: &str = "s3:GetObjectVersionAttributes";
+
 /// The IAM action an object WRITE is authorized under: "you must have the `s3:PutObject`
 /// permission" (`PutObject`'s own documentation of its general purpose bucket permissions).
 pub const PUT_OBJECT_ACTION: &str = "s3:PutObject";
@@ -1543,6 +1557,71 @@ pub fn object_read_denial(
         &bucket.arn(name),
         &conditions,
     )
+}
+
+/// The IAM action a read of `version_id`'s ATTRIBUTES is authorized under: the version-scoped
+/// one for a read that NAMES a version and the plain one for a read that names none (see
+/// [`GET_OBJECT_ATTRIBUTES_ACTION`]) — the same rule [`get_object_action`] states for an
+/// object's bytes.
+#[must_use]
+pub fn get_object_attributes_action(version_id: Option<&str>) -> &'static str {
+    match version_id {
+        Some(_) => GET_OBJECT_VERSION_ATTRIBUTES_ACTION,
+        None => GET_OBJECT_ATTRIBUTES_ACTION,
+    }
+}
+
+/// Why S3 refuses a read of the ATTRIBUTES of `key` to the CREDENTIALED caller, or `None` when
+/// the policies in force leave that read to it.
+///
+/// An attributes read takes TWO permissions, not one: "if you do not pass a version ID in your
+/// request, you need the `s3:GetObject` and `s3:GetObjectAttributes` permissions" and "if you
+/// pass a version ID in your request, you need both the `s3:GetObjectVersion` and
+/// `s3:GetObjectVersionAttributes` permissions" (`GetObjectAttributes`'s own documentation), so
+/// the decision is taken over both and a refusal of EITHER refuses the read. The
+/// attributes action is asked FIRST, because it is the permission this operation publishes as
+/// its own: a document that refuses the whole family names it rather than the plain read.
+///
+/// Everything else is [`object_read_denial`]'s rule unchanged, including the one thing that
+/// keeps a refusal from saying whether the object is there: "if the object that you request
+/// does not exist, the error Amazon S3 returns depends on whether you also have the
+/// `s3:ListBucket` permission" (same documentation), so an address holding nothing is decided
+/// by what the caller may learn about the bucket's contents at all.
+///
+/// Asked BEFORE anything about the object is reported.
+#[must_use]
+pub fn object_attributes_denial(
+    caller: &Caller,
+    bucket: &Bucket,
+    name: &str,
+    key: &str,
+    version_id: Option<&str>,
+    addressed: Option<&Object>,
+) -> Option<String> {
+    // An address holding nothing is answered by the listing permission alone, exactly as a read
+    // of the same address is: the two cannot disagree about whether a caller is told the key is
+    // absent.
+    if addressed.is_none() {
+        return object_read_denial(caller, bucket, name, key, version_id, addressed);
+    }
+    let conditions = authorization::read_conditions();
+    let addressed_tags = AddressedTags::of(bucket).with_object(addressed);
+    let resource = state::object_arn(name, key);
+    [
+        get_object_attributes_action(version_id),
+        get_object_action(version_id),
+    ]
+    .into_iter()
+    .find_map(|action| {
+        denial(
+            caller,
+            bucket.policy.as_deref(),
+            &addressed_tags,
+            action,
+            &resource,
+            &conditions,
+        )
+    })
 }
 
 /// What a call DOES to a bucket's default-encryption configuration, which is what decides the

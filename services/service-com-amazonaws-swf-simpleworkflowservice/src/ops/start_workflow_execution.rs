@@ -6,7 +6,9 @@
 //! effective configuration ONCE (the request value where given, else the workflow
 //! type's registered default), and seeds its persisted history with
 //! `WorkflowExecutionStarted` (eventId 1) followed by `DecisionTaskScheduled`
-//! (eventId 2), leaving one open decision task.
+//! (eventId 2), leaving one open decision task. The run it opened is a workflow-execution
+//! state change, so it is announced on the account's default event bus
+//! (`crate::state::execution_events`) once the store's lock is released.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -215,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartWorkflowExecutionErrorModeled::OperationNotPermittedFault(
@@ -257,157 +259,167 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(crate::scaffolded::Scaffolded::validation)?;
         }
 
-        let mut guard = state.lock();
-        // A `workflowId` whose previous run the clock already closed is startable
-        // again, so the service's own start-to-close reaping is materialised before the
-        // already-started guard below reads the open-run index.
-        guard.materialise_due_timeouts_in(&input.domain, crate::state::now());
-        let Some(domain) = guard.domains.get_mut(&input.domain) else {
-            return Err(StartWorkflowExecutionErrorModeled::UnknownResourceFault(
-                UnknownResourceFault {
-                    message: Some(crate::state::unknown_domain_message(&input.domain)),
-                },
-            )
-            .into());
-        };
-
-        let type_key = (
-            input.workflow_type.name.clone(),
-            input.workflow_type.version.clone(),
-        );
-        let Some(workflow_type) = domain.workflow_types.get(&type_key).cloned() else {
-            return Err(StartWorkflowExecutionErrorModeled::UnknownResourceFault(
-                UnknownResourceFault {
-                    message: Some(crate::state::unknown_workflow_type_message(
-                        &input.workflow_type.name,
-                        &input.workflow_type.version,
-                    )),
-                },
-            )
-            .into());
-        };
-        if workflow_type.status != crate::state::STATUS_REGISTERED {
-            return Err(StartWorkflowExecutionErrorModeled::TypeDeprecatedFault(
-                TypeDeprecatedFault {
-                    message: Some(format!(
-                        "WorkflowType=[name={}, version={}]",
-                        workflow_type.name, workflow_type.version
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // One OPEN run per `workflowId` per domain: a start that collides with a run
-        // that is still open is the modelled already-started fault, never a second
-        // open run under the same id.
-        //
-        // The fault IDENTIFIES the incumbent: besides the code, it carries the
-        // `workflowExecution` of the run that holds the id — the requested `workflowId`
-        // with the `runId` taken from this service's own open-run index — which is what
-        // lets a caller that collided describe, signal or terminate that run without a
-        // separate visibility query. The recorded service answer pairs that identity
-        // with an EMPTY message, present rather than absent; do not "simplify" the
-        // message to `None`.
-        if let Some(open_run_id) = domain.open_by_workflow_id.get(&input.workflow_id) {
-            return Err(
-                StartWorkflowExecutionErrorModeled::WorkflowExecutionAlreadyStartedFault(
-                    WorkflowExecutionAlreadyStartedFault {
-                        message: Some(String::new()),
-                        workflow_execution: Some(WorkflowExecution {
-                            workflow_id: input.workflow_id.clone(),
-                            run_id: open_run_id.clone(),
-                        }),
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        let run_id = {
+            let mut guard = state.lock();
+            // A `workflowId` whose previous run the clock already closed is startable
+            // again, so the service's own start-to-close reaping is materialised before the
+            // already-started guard below reads the open-run index.
+            guard.materialise_due_timeouts_in(&input.domain, crate::state::now());
+            let Some(domain) = guard.domains.get_mut(&input.domain) else {
+                return Err(StartWorkflowExecutionErrorModeled::UnknownResourceFault(
+                    UnknownResourceFault {
+                        message: Some(crate::state::unknown_domain_message(&input.domain)),
                     },
                 )
-                .into(),
+                .into());
+            };
+
+            let type_key = (
+                input.workflow_type.name.clone(),
+                input.workflow_type.version.clone(),
             );
-        }
+            let Some(workflow_type) = domain.workflow_types.get(&type_key).cloned() else {
+                return Err(StartWorkflowExecutionErrorModeled::UnknownResourceFault(
+                    UnknownResourceFault {
+                        message: Some(crate::state::unknown_workflow_type_message(
+                            &input.workflow_type.name,
+                            &input.workflow_type.version,
+                        )),
+                    },
+                )
+                .into());
+            };
+            if workflow_type.status != crate::state::STATUS_REGISTERED {
+                return Err(StartWorkflowExecutionErrorModeled::TypeDeprecatedFault(
+                    TypeDeprecatedFault {
+                        message: Some(format!(
+                            "WorkflowType=[name={}, version={}]",
+                            workflow_type.name, workflow_type.version
+                        )),
+                    },
+                )
+                .into());
+            }
 
-        if domain.executions.len() >= crate::state::MAX_EXECUTIONS_PER_DOMAIN {
-            return Err(StartWorkflowExecutionErrorModeled::LimitExceededFault(
-                LimitExceededFault {
-                    message: Some(format!(
-                        "this emulator retains at most {} workflow executions per domain",
-                        crate::state::MAX_EXECUTIONS_PER_DOMAIN
-                    )),
-                },
-            )
-            .into());
-        }
+            // One OPEN run per `workflowId` per domain: a start that collides with a run
+            // that is still open is the modelled already-started fault, never a second
+            // open run under the same id.
+            //
+            // The fault IDENTIFIES the incumbent: besides the code, it carries the
+            // `workflowExecution` of the run that holds the id — the requested `workflowId`
+            // with the `runId` taken from this service's own open-run index — which is what
+            // lets a caller that collided describe, signal or terminate that run without a
+            // separate visibility query. The recorded service answer pairs that identity
+            // with an EMPTY message, present rather than absent; do not "simplify" the
+            // message to `None`.
+            if let Some(open_run_id) = domain.open_by_workflow_id.get(&input.workflow_id) {
+                return Err(
+                    StartWorkflowExecutionErrorModeled::WorkflowExecutionAlreadyStartedFault(
+                        WorkflowExecutionAlreadyStartedFault {
+                            message: Some(String::new()),
+                            workflow_execution: Some(WorkflowExecution {
+                                workflow_id: input.workflow_id.clone(),
+                                run_id: open_run_id.clone(),
+                            }),
+                        },
+                    )
+                    .into(),
+                );
+            }
 
-        // Each of these four must be defined either on the request or as a
-        // registration-time default; when neither has it, the start is refused with
-        // the modelled DefaultUndefinedFault ("The StartWorkflowExecution API action
-        // was called without the required parameters set").
-        //
-        // The fault's whole message is the NAME of the parameter that has no value, with
-        // no prose around it — the same form `DomainAlreadyExistsFault` uses for the
-        // domain it names — because that name is the one thing the refusal reports and
-        // what a caller reads to learn which parameter to supply.
-        let undefined = |member: &str| {
-            StartWorkflowExecutionErrorModeled::DefaultUndefinedFault(DefaultUndefinedFault {
-                message: Some(member.to_string()),
-            })
-        };
-        let task_list = requested_task_list
-            .or_else(|| workflow_type.default_task_list.clone())
-            .ok_or_else(|| undefined("taskList"))?;
-        let task_start_to_close_timeout = requested_task_timeout
-            .or_else(|| workflow_type.default_task_start_to_close_timeout.clone())
-            .ok_or_else(|| undefined("taskStartToCloseTimeout"))?;
-        let execution_start_to_close_timeout = requested_execution_timeout
-            .or_else(|| {
-                workflow_type
-                    .default_execution_start_to_close_timeout
-                    .clone()
-            })
-            .ok_or_else(|| undefined("executionStartToCloseTimeout"))?;
-        let child_policy = requested_child_policy
-            .or_else(|| workflow_type.default_child_policy.clone())
-            .ok_or_else(|| undefined("childPolicy"))?;
+            if domain.executions.len() >= crate::state::MAX_EXECUTIONS_PER_DOMAIN {
+                return Err(StartWorkflowExecutionErrorModeled::LimitExceededFault(
+                    LimitExceededFault {
+                        message: Some(format!(
+                            "this emulator retains at most {} workflow executions per domain",
+                            crate::state::MAX_EXECUTIONS_PER_DOMAIN
+                        )),
+                    },
+                )
+                .into());
+            }
 
-        let effective_config = crate::state::ExecutionConfig {
-            task_list,
-            task_priority: crate::state::non_empty(&input.task_priority)
-                .or_else(|| workflow_type.default_task_priority.clone()),
-            task_start_to_close_timeout,
-            execution_start_to_close_timeout,
-            child_policy,
-            lambda_role: crate::state::non_empty(&input.lambda_role)
-                .or_else(|| workflow_type.default_lambda_role.clone()),
-        };
-
-        let started_at = crate::state::now();
-        // The ONE place a run comes into existence: the stored record, its
-        // `WorkflowExecutionStarted` event and the first decision task SWF schedules as
-        // soon as an execution starts. A `ContinueAsNewWorkflowExecution` or
-        // `StartChildWorkflowExecution` decision starts its run through the same path,
-        // which is also where the per-domain run bound is enforced — the check above is
-        // this operation's own early refusal of a domain that is already full.
-        let run_id = domain
-            .start_run(
-                crate::state::NewRun {
-                    workflow_id: input.workflow_id.clone(),
-                    workflow_type: workflow_type.workflow_type(),
-                    input: input.input.clone(),
-                    tag_list: input.tag_list.clone().unwrap_or_default(),
-                    config: effective_config,
-                    // Only a decider's continue-as-new or a parent's child start carries
-                    // either of these, and this call is a client's own start.
-                    continued_execution_run_id: None,
-                    parent: None,
-                },
-                started_at,
-            )
-            .ok_or_else(|| {
-                StartWorkflowExecutionErrorModeled::LimitExceededFault(LimitExceededFault {
-                    message: Some(format!(
-                        "this emulator retains at most {} workflow executions per domain",
-                        crate::state::MAX_EXECUTIONS_PER_DOMAIN
-                    )),
+            // Each of these four must be defined either on the request or as a
+            // registration-time default; when neither has it, the start is refused with
+            // the modelled DefaultUndefinedFault ("The StartWorkflowExecution API action
+            // was called without the required parameters set").
+            //
+            // The fault's whole message is the NAME of the parameter that has no value,
+            // with no prose around it — the same form `DomainAlreadyExistsFault` uses for
+            // the domain it names — because that name is the one thing the refusal reports
+            // and what a caller reads to learn which parameter to supply.
+            let undefined = |member: &str| {
+                StartWorkflowExecutionErrorModeled::DefaultUndefinedFault(DefaultUndefinedFault {
+                    message: Some(member.to_string()),
                 })
-            })?;
+            };
+            let task_list = requested_task_list
+                .or_else(|| workflow_type.default_task_list.clone())
+                .ok_or_else(|| undefined("taskList"))?;
+            let task_start_to_close_timeout = requested_task_timeout
+                .or_else(|| workflow_type.default_task_start_to_close_timeout.clone())
+                .ok_or_else(|| undefined("taskStartToCloseTimeout"))?;
+            let execution_start_to_close_timeout = requested_execution_timeout
+                .or_else(|| {
+                    workflow_type
+                        .default_execution_start_to_close_timeout
+                        .clone()
+                })
+                .ok_or_else(|| undefined("executionStartToCloseTimeout"))?;
+            let child_policy = requested_child_policy
+                .or_else(|| workflow_type.default_child_policy.clone())
+                .ok_or_else(|| undefined("childPolicy"))?;
+
+            let effective_config = crate::state::ExecutionConfig {
+                task_list,
+                task_priority: crate::state::non_empty(&input.task_priority)
+                    .or_else(|| workflow_type.default_task_priority.clone()),
+                task_start_to_close_timeout,
+                execution_start_to_close_timeout,
+                child_policy,
+                lambda_role: crate::state::non_empty(&input.lambda_role)
+                    .or_else(|| workflow_type.default_lambda_role.clone()),
+            };
+
+            let started_at = crate::state::now();
+            // The ONE place a run comes into existence: the stored record, its
+            // `WorkflowExecutionStarted` event and the first decision task SWF schedules as
+            // soon as an execution starts. A `ContinueAsNewWorkflowExecution` or
+            // `StartChildWorkflowExecution` decision starts its run through the same path,
+            // which is also where the per-domain run bound is enforced — the check above is
+            // this operation's own early refusal of a domain that is already full. It is
+            // also where the state change this start publishes is recorded.
+            domain
+                .start_run(
+                    crate::state::NewRun {
+                        workflow_id: input.workflow_id.clone(),
+                        workflow_type: workflow_type.workflow_type(),
+                        input: input.input.clone(),
+                        tag_list: input.tag_list.clone().unwrap_or_default(),
+                        config: effective_config,
+                        // Only a decider's continue-as-new or a parent's child start carries
+                        // either of these, and this call is a client's own start.
+                        continued_execution_run_id: None,
+                        parent: None,
+                    },
+                    started_at,
+                )
+                .ok_or_else(|| {
+                    StartWorkflowExecutionErrorModeled::LimitExceededFault(LimitExceededFault {
+                        message: Some(format!(
+                            "this emulator retains at most {} workflow executions per domain",
+                            crate::state::MAX_EXECUTIONS_PER_DOMAIN
+                        )),
+                    })
+                })?
+        };
+        // The run this call opened — and every close the reaping above materialised —
+        // announced on the account's default event bus
+        // (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
 
         Ok(StartWorkflowExecutionOutput {
             run_id: Some(run_id),

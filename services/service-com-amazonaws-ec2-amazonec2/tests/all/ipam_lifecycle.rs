@@ -790,7 +790,7 @@ async fn a_client_token_makes_create_ipam_idempotent() {
 /// The rule: a request the service cannot satisfy is refused with the EC2 error code for
 /// what is wrong with it, and nothing is stored — a Region name that is not one is
 /// `InvalidParameterValue`, an operating Region with no name is `MissingParameter`, a value
-/// outside a modelled enum is the boundary validator's own `ValidationError`, and a `DryRun`
+/// outside a modelled enum is EC2's own `InvalidParameterValue`, and a `DryRun`
 /// that would have succeeded is `DryRunOperation`.
 #[tokio::test]
 async fn create_ipam_refuses_a_request_it_cannot_satisfy_and_stores_nothing() {
@@ -799,17 +799,17 @@ async fn create_ipam_refuses_a_request_it_cannot_satisfy_and_stores_nothing() {
         (
             "a tier the IpamTier enum does not define",
             vec![param("Tier", "premium")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a tier in the wrong case",
             vec![param("Tier", "Free")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a metered account the enum does not define",
             vec![param("MeteredAccount", "payer")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "an operating Region that is not a Region name",

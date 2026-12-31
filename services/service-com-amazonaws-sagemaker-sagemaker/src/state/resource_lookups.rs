@@ -49,17 +49,16 @@ impl ComAmazonawsSagemakerSagemakerState {
             .filter(|cluster| !cluster.is_released(now))
     }
 
-    /// How a cluster reference that resolved to no cluster is worded by the operation that
-    /// answers: [`cluster_not_found`] over `operation` and `identifier`.
+    /// How a cluster reference that resolved to no cluster is worded:
+    /// [`cluster_not_found`] over `identifier`.
     ///
     /// The one way every operation that resolves a cluster identifier — the readers, the
     /// delete, the node inventory, the node batches and the node-volume attachment — states
-    /// this fact, each asking for its OWN wording by its wire name (`Operation::NAME`), so no
-    /// handler spells a sentence itself and the operations that share a wording cannot
-    /// disagree about either half of it. The node lookup's own sentence
-    /// ([`CLUSTER_NODE_NOT_FOUND`]) is what stays distinct from all of them.
-    pub fn cluster_not_found(&self, operation: &str, identifier: &str) -> String {
-        cluster_not_found(operation, identifier)
+    /// this fact, so no handler spells the sentence itself and no two of them can disagree
+    /// about it. The node lookup's own sentence ([`CLUSTER_NODE_NOT_FOUND`]) is what stays
+    /// distinct from it.
+    pub fn cluster_not_found(&self, identifier: &str) -> String {
+        cluster_not_found(identifier)
     }
 
     /// The partner app whose ARN is `value`.

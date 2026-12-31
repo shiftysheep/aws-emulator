@@ -199,13 +199,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             drop(store);
             return Err(
                 StopThirdPartyTelemetryEnrichmentErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::ENRICHMENT_NOT_FOUND_MESSAGE.to_string()),
-                        resource_id: Some(input.telemetry_enrichment_identifier),
-                        resource_type: Some(
-                            crate::state::ENRICHMENT_RESOURCE_TYPE.to_string(),
-                        ),
-                    },
+                    crate::state::third_party_enrichment_not_found(
+                        input.telemetry_enrichment_identifier,
+                    ),
                 )
                 .into(),
             );

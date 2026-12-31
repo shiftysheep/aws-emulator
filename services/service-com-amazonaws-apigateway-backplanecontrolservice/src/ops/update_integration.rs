@@ -162,7 +162,7 @@
 use super::types::*;
 
 use super::put_integration::{
-    complete_integration, validate_integration, MAX_TEMPLATE_BYTES, PASSTHROUGH_BEHAVIORS,
+    canonical_passthrough_behavior, complete_integration, validate_integration, MAX_TEMPLATE_BYTES,
 };
 use crate::state::{
     patch_bool, patch_content_handling, patch_enum_string, patch_i32_checked,
@@ -276,18 +276,23 @@ fn apply_patch(entry: &mut GetIntegrationOutput, patch: &Patch) -> Result<(), Pa
         }
         // `passthroughBehavior` is a bare `String` in the model with a documented value
         // set, and the service fills one in, so it is set from that set and never cleared.
+        // A value of the set is recognised however it is CASED and stored in the set's own
+        // spelling ([`canonical_passthrough_behavior`]), so a
+        // reader of the patched record reports the behaviour the set names.
         "passthroughBehavior" => {
+            let mut behavior = entry.passthrough_behavior.clone().unwrap_or_default();
             if matches!(patch.op, PatchOpKind::Add | PatchOpKind::Replace) {
                 patch.require_single_valued()?;
                 let value = patch.require_value()?;
-                if !PASSTHROUGH_BEHAVIORS.contains(&value) {
+                let Some(canonical) = canonical_passthrough_behavior(value) else {
                     return Err(PatchFailure::BadRequest(
                         super::put_integration::invalid_passthrough_behavior(),
                     ));
-                }
+                };
+                behavior = canonical.to_string();
+            } else {
+                patch_required_string(&mut behavior, patch, MAX_STRING_CHARS)?;
             }
-            let mut behavior = entry.passthrough_behavior.clone().unwrap_or_default();
-            patch_required_string(&mut behavior, patch, MAX_STRING_CHARS)?;
             entry.passthrough_behavior = Some(behavior);
             Ok(())
         }

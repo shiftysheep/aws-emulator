@@ -18,7 +18,13 @@
 //!   ([`channel_destination_settings_error`]);
 //! * a pushed-to input's `Destinations` is the ingest endpoint each pipeline is
 //!   pushed to, so it carries at most the [`PIPELINES_PER_STANDARD_CLASS`]
-//!   entries the two-pipeline class has ([`push_destination_count_error`]).
+//!   entries the two-pipeline class has ([`push_destination_count_error`]);
+//! * a MediaConnect input's `MediaConnectFlows` is the flow each pipeline ingests
+//!   through — "you can specify as few as one Flow and presently, as many as two.
+//!   The only requirement is when you have more than one is that each Flow is in a
+//!   separate Availability Zone as this ensures your EML input is redundant to AZ
+//!   issues" — so it carries at most those same entries
+//!   ([`media_connect_flow_count_error`]).
 //!
 //! Both are cross-field rules the model states no constraint for, and both are
 //! checked by the operations that WRITE the list, before anything is stored, so a
@@ -104,4 +110,37 @@ pub fn push_destination_count_error(input: &InputRecord) -> Option<String> {
     push_ingest_protocol(input.input_type.as_deref())?;
     (input.destinations.len() > PIPELINES_PER_STANDARD_CLASS)
         .then(|| PUSH_DESTINATION_COUNT_MESSAGE.to_string())
+}
+
+/// The message a write refused because the input it would leave behind names more
+/// MediaConnect flows than its pipelines can ingest through carries.
+///
+/// FIXED text, worded as [`PUSH_DESTINATION_COUNT_MESSAGE`] words the same rule
+/// for the other per-pipeline ingest list of this service: it states the bound the
+/// list has, and neither the count the request carried nor the flows in it change
+/// what has to be true.
+pub const MEDIA_CONNECT_FLOW_COUNT_MESSAGE: &str =
+    "At least one flow and at most two flows required";
+
+/// The refusal the `MediaConnectFlows` of the input `input` would leave behind
+/// earns, or `None` when that list is one the input's pipelines can ingest
+/// through.
+///
+/// `MediaConnectFlows` is "a list of the MediaConnect Flows that you want to use in
+/// this input. You can specify as few as one Flow and presently, as many as two"
+/// (`smithy_query(query="shape",shape="CreateInputRequest",
+/// member="MediaConnectFlows")`), one flow per pipeline, so the ceiling is the
+/// [`PIPELINES_PER_STANDARD_CLASS`] count the two-pipeline class has and not
+/// anything the caller chooses. Checked by the operations that WRITE the list,
+/// before anything is stored, exactly as the pushed-to destination count is — so
+/// the per-flow work a named flow costs (the managed output each one is given, see
+/// [`super::media_connect_managed_outputs`]) is bounded by this rule rather than by
+/// what a request carried.
+///
+/// The FLOOR the same sentence states is deliberately not enforced here: an input
+/// that names no flow at all names no ingest list, which is the rule
+/// [`super::ingest_entry_error`] and the per-type ingest requirements own.
+pub fn media_connect_flow_count_error(input: &InputRecord) -> Option<String> {
+    (input.media_connect_flows.len() > PIPELINES_PER_STANDARD_CLASS)
+        .then(|| MEDIA_CONNECT_FLOW_COUNT_MESSAGE.to_string())
 }

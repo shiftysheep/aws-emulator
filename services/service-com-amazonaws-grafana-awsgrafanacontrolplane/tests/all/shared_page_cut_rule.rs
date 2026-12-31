@@ -14,9 +14,14 @@
 //! states only how its records are ordered, how a position is rendered as a token and
 //! which projection a page carries. This suite drives the shared path through one listing
 //! from each place that used to hold a copy of the loop: `ListWorkspaces` (the copy
-//! inlined in its handler), `ListPermissions` (the copy in the permissions module),
-//! `ListWorkspaceServiceAccounts` (the decimal-id copy) and `ListVersions` (the copy
-//! written as a slice cut).
+//! inlined in its handler), `ListPermissions` (the copy in the permissions module) and
+//! `ListWorkspaceServiceAccounts` (the decimal-id copy).
+//!
+//! `ListVersions` is not among them for the page CUT: it answers the whole set it serves in
+//! one page whatever `maxResults` it is given (`list_versions`). It is still driven here for
+//! the RESUME half of the rule, which it does share — a page resumes at the first version at
+//! or after the position its token named, including one whose own version has left the
+//! served set.
 //!
 //! The rows differ along what the rule generalises over: which listing is asked, how its
 //! records are ORDERED (the byte order of a workspace id, an identity's type-then-id
@@ -324,12 +329,6 @@ async fn fixture() -> (MultiServiceRouter, Vec<Listing>) {
             path: format!("/workspaces/{host}/serviceaccounts"),
             items: "serviceAccounts",
             token_of: id_token,
-        },
-        Listing {
-            case: "ListVersions",
-            path: "/versions".to_string(),
-            items: "grafanaVersions",
-            token_of: version_token,
         },
     ];
     (router, listings)

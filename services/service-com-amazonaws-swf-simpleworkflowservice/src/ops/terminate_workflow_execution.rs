@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TerminateWorkflowExecutionErrorModeled::OperationNotPermittedFault(
@@ -178,72 +178,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let closed_at = crate::state::now();
-        let mut guard = state.lock();
-        // A run the clock already closed is out of scope for a terminate, so the
-        // service's own start-to-close reaping is materialised before the lookup.
-        guard.materialise_due_timeouts_in(&input.domain, closed_at);
-        // The fault names the resource whose lookup failed: this call WRITES into the
-        // domain, so an absent domain is reported as the domain, and inside an existing
-        // one the unresolved resource is the execution — reported by `workflowId` alone,
-        // which is this operation's own form. Unlike `SignalWorkflowExecution`, whose
-        // message carries the pair when a run was addressed, the recorded answers for
-        // this operation and for `RequestCancelWorkflowExecution` name the `workflowId`
-        // alone even for a request that supplied a `runId`, so the form does not depend
-        // on how the execution was addressed here.
-        let unknown = || {
-            TerminateWorkflowExecutionErrorModeled::UnknownResourceFault(UnknownResourceFault {
-                message: Some(crate::state::unknown_execution_by_workflow_id_message(
-                    &input.workflow_id,
-                )),
-            })
-        };
-        let Some(domain) = guard.domains.get_mut(&input.domain) else {
-            return Err(TerminateWorkflowExecutionErrorModeled::UnknownResourceFault(
-                UnknownResourceFault {
-                    message: Some(crate::state::unknown_domain_message(&input.domain)),
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        {
+            let mut guard = state.lock();
+            // A run the clock already closed is out of scope for a terminate, so the
+            // service's own start-to-close reaping is materialised before the lookup.
+            guard.materialise_due_timeouts_in(&input.domain, closed_at);
+            // The fault names the resource whose lookup failed: this call WRITES into the
+            // domain, so an absent domain is reported as the domain, and inside an existing
+            // one the unresolved resource is the execution — reported by `workflowId` alone,
+            // which is this operation's own form. Unlike `SignalWorkflowExecution`, whose
+            // message carries the pair when a run was addressed, the recorded answers for
+            // this operation and for `RequestCancelWorkflowExecution` name the `workflowId`
+            // alone even for a request that supplied a `runId`, so the form does not depend
+            // on how the execution was addressed here.
+            let unknown = || {
+                TerminateWorkflowExecutionErrorModeled::UnknownResourceFault(
+                    UnknownResourceFault {
+                        message: Some(crate::state::unknown_execution_by_workflow_id_message(
+                            &input.workflow_id,
+                        )),
+                    },
+                )
+            };
+            let Some(domain) = guard.domains.get_mut(&input.domain) else {
+                return Err(TerminateWorkflowExecutionErrorModeled::UnknownResourceFault(
+                    UnknownResourceFault {
+                        message: Some(crate::state::unknown_domain_message(&input.domain)),
+                    },
+                )
+                .into());
+            };
+            // An omitted `runId` addresses the one run of this `workflowId` that is still
+            // open — which is also why terminating an already-closed run resolves to
+            // nothing and is an unknown resource.
+            let Some(run_id) = domain.resolve_run_id(&input.workflow_id, input.run_id.as_deref())
+            else {
+                return Err(unknown().into());
+            };
+            let Some(execution) = domain
+                .executions
+                .get_mut(&(input.workflow_id.clone(), run_id.clone()))
+            else {
+                return Err(unknown().into());
+            };
+            if !execution.is_open() {
+                return Err(unknown().into());
+            }
+
+            let child_policy = requested_child_policy
+                .unwrap_or_else(|| execution.effective_config.child_policy.clone());
+
+            // The ONE place a run closes: the close event and `closeStatus`, the
+            // `workflowId` released for a new start, the child policy applied to the
+            // children this run leaves behind (`childPolicy` "specifies the policy to use
+            // for the child workflow executions of this workflow execution if it is
+            // terminated"), and the parent run told what became of it.
+            domain.close_run(
+                &(input.workflow_id.clone(), run_id.clone()),
+                crate::state::RunClose::Terminated {
+                    reason: input.reason.clone(),
+                    details: input.details.clone(),
+                    // `cause` names what terminated the run: this call is an operator's own,
+                    // which is exactly the cause `WorkflowExecutionTerminatedCause` models
+                    // for it, beside the service's own `CHILD_POLICY_APPLIED` and
+                    // `EVENT_LIMIT_EXCEEDED`.
+                    cause: Some(crate::state::TERMINATED_CAUSE_OPERATOR_INITIATED.to_string()),
+                    child_policy: Some(child_policy),
                 },
-            )
-            .into());
-        };
-        // An omitted `runId` addresses the one run of this `workflowId` that is still
-        // open — which is also why terminating an already-closed run resolves to
-        // nothing and is an unknown resource.
-        let Some(run_id) = domain.resolve_run_id(&input.workflow_id, input.run_id.as_deref())
-        else {
-            return Err(unknown().into());
-        };
-        let Some(execution) = domain
-            .executions
-            .get_mut(&(input.workflow_id.clone(), run_id.clone()))
-        else {
-            return Err(unknown().into());
-        };
-        if !execution.is_open() {
-            return Err(unknown().into());
+                closed_at,
+            );
         }
-
-        let child_policy = requested_child_policy
-            .unwrap_or_else(|| execution.effective_config.child_policy.clone());
-
-        // The ONE place a run closes: the close event and `closeStatus`, the `workflowId`
-        // released for a new start, the child policy applied to the children this run
-        // leaves behind (`childPolicy` "specifies the policy to use for the child
-        // workflow executions of this workflow execution if it is terminated"), and the
-        // parent run told what became of it.
-        domain.close_run(
-            &(input.workflow_id.clone(), run_id.clone()),
-            crate::state::RunClose::Terminated {
-                reason: input.reason.clone(),
-                details: input.details.clone(),
-                // `cause` names what terminated the run: this call is an operator's own,
-                // which is exactly the cause `WorkflowExecutionTerminatedCause` models
-                // for it, beside the service's own `CHILD_POLICY_APPLIED` and
-                // `EVENT_LIMIT_EXCEEDED`.
-                cause: Some(crate::state::TERMINATED_CAUSE_OPERATOR_INITIATED.to_string()),
-                child_policy: Some(child_policy),
-            },
-            closed_at,
-        );
+        // The close this call recorded — and every close the reaping above materialised —
+        // announced on the account's default event bus
+        // (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
 
         Ok(TerminateWorkflowExecutionOutput)
     }

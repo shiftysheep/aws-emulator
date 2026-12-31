@@ -60,9 +60,22 @@ pub struct DashConfigurationForPut {
     pub origin_manifest_type: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#PutPlaybackConfigurationResponse")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mediatailor#PutPlaybackConfigurationResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct PutPlaybackConfigurationOutput {
+    /// The ad buffet mode the stored configuration holds for live content.
+    ///
+    /// The member is absent from the published model snapshot for this shape, which is
+    /// kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`). A write's answer is
+    /// the configuration it stored, so it reports the mode the read reports.
+    pub live_ad_buffet_mode: Option<String>,
+    /// The ad buffet mode the stored configuration holds for VOD content, declared for
+    /// the same reason as [`Self::live_ad_buffet_mode`].
+    pub vod_ad_buffet_mode: Option<String>,
     pub ad_decision_server_url: Option<String>,
     pub avail_suppression: Option<AvailSuppression>,
     pub bumper: Option<Bumper>,

@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RequestCancelWorkflowExecutionErrorModeled::OperationNotPermittedFault(
@@ -172,106 +172,112 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         let requested_at = crate::state::now();
-        let mut guard = state.lock();
-        // A run the clock already closed is out of scope for a cancel request, so the
-        // service's own start-to-close reaping is materialised before the lookup.
-        guard.materialise_due_timeouts_in(&input.domain, requested_at);
-        // The fault names the resource whose lookup failed: this call WRITES into the
-        // domain, so an absent domain is reported as the domain, and inside an existing
-        // one the unresolved resource is the execution — reported by `workflowId` alone,
-        // which is this operation's own form. Unlike `SignalWorkflowExecution`, whose
-        // message carries the pair when a run was addressed, the recorded answers for
-        // this operation and for `TerminateWorkflowExecution` name the `workflowId`
-        // alone even for a request that supplied a `runId`, so the form does not depend
-        // on how the execution was addressed here.
-        let unknown = || {
-            RequestCancelWorkflowExecutionErrorModeled::UnknownResourceFault(
-                UnknownResourceFault {
-                    message: Some(crate::state::unknown_execution_by_workflow_id_message(
-                        &input.workflow_id,
-                    )),
-                },
-            )
-        };
-        let Some(domain) = guard.domains.get_mut(&input.domain) else {
-            return Err(
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        {
+            let mut guard = state.lock();
+            // A run the clock already closed is out of scope for a cancel request, so the
+            // service's own start-to-close reaping is materialised before the lookup.
+            guard.materialise_due_timeouts_in(&input.domain, requested_at);
+            // The fault names the resource whose lookup failed: this call WRITES into the
+            // domain, so an absent domain is reported as the domain, and inside an existing
+            // one the unresolved resource is the execution — reported by `workflowId` alone,
+            // which is this operation's own form. Unlike `SignalWorkflowExecution`, whose
+            // message carries the pair when a run was addressed, the recorded answers for
+            // this operation and for `TerminateWorkflowExecution` name the `workflowId`
+            // alone even for a request that supplied a `runId`, so the form does not depend
+            // on how the execution was addressed here.
+            let unknown = || {
                 RequestCancelWorkflowExecutionErrorModeled::UnknownResourceFault(
                     UnknownResourceFault {
-                        message: Some(crate::state::unknown_domain_message(&input.domain)),
+                        message: Some(crate::state::unknown_execution_by_workflow_id_message(
+                            &input.workflow_id,
+                        )),
                     },
                 )
-                .into(),
-            );
-        };
-        // An omitted `runId` addresses the one run of this `workflowId` that is still
-        // open: "If the runId isn't specified, the WorkflowExecutionCancelRequested
-        // event is recorded in the history of the current open workflow execution with
-        // the specified workflowId in the domain."
-        let Some(run_id) = domain.resolve_run_id(&input.workflow_id, input.run_id.as_deref())
-        else {
-            return Err(unknown().into());
-        };
-        let key = (input.workflow_id.clone(), run_id);
-        let Some(execution) = domain.executions.get_mut(&key) else {
-            return Err(unknown().into());
-        };
-        // Only a "currently running workflow execution" can be asked to cancel; a run
-        // that has already closed is no longer available for this operation.
-        if !execution.is_open() {
-            return Err(unknown().into());
-        }
+            };
+            let Some(domain) = guard.domains.get_mut(&input.domain) else {
+                return Err(
+                    RequestCancelWorkflowExecutionErrorModeled::UnknownResourceFault(
+                        UnknownResourceFault {
+                            message: Some(crate::state::unknown_domain_message(&input.domain)),
+                        },
+                    )
+                    .into(),
+                );
+            };
+            // An omitted `runId` addresses the one run of this `workflowId` that is still
+            // open: "If the runId isn't specified, the WorkflowExecutionCancelRequested
+            // event is recorded in the history of the current open workflow execution with
+            // the specified workflowId in the domain."
+            let Some(run_id) = domain.resolve_run_id(&input.workflow_id, input.run_id.as_deref())
+            else {
+                return Err(unknown().into());
+            };
+            let key = (input.workflow_id.clone(), run_id);
+            let Some(execution) = domain.executions.get_mut(&key) else {
+                return Err(unknown().into());
+            };
+            // Only a "currently running workflow execution" can be asked to cancel; a run
+            // that has already closed is no longer available for this operation.
+            if !execution.is_open() {
+                return Err(unknown().into());
+            }
 
-        // A cancellation request is a LATCH on the run: once recorded it stays
-        // requested until the decider acts, and a run carries at most one of them. So a
-        // repeated request is accepted — the state it asks for is already recorded —
-        // and appends nothing. That also keeps the stored history from growing once per
-        // call for as long as a run stays open, the same memory bound
-        // [`crate::state::MAX_DOMAINS`] and [`crate::state::MAX_EXECUTIONS_PER_DOMAIN`]
-        // exist for.
-        if execution.cancel_requested {
-            return Ok(RequestCancelWorkflowExecutionOutput);
-        }
+            // A cancellation request is a LATCH on the run: once recorded it stays
+            // requested until the decider acts, and a run carries at most one of them. So a
+            // repeated request is accepted — the state it asks for is already recorded —
+            // and appends nothing. That also keeps the stored history from growing once per
+            // call for as long as a run stays open, the same memory bound
+            // [`crate::state::MAX_DOMAINS`] and [`crate::state::MAX_EXECUTIONS_PER_DOMAIN`]
+            // exist for.
+            if !execution.cancel_requested {
+                // Amazon SWF Quotas bounds one run's history, and a run that reaches that
+                // bound is TERMINATED by the service rather than grown further. This request
+                // records the cancel-requested event and the decision task that carries it
+                // to a decider, so a run without room for both is closed instead — and a
+                // closed run is out of this operation's scope, exactly as above.
+                if !execution.has_history_room_for(2) {
+                    domain.close_run(
+                        &key,
+                        crate::state::RunClose::event_limit_exceeded(),
+                        requested_at,
+                    );
+                    return Err(unknown().into());
+                }
+                let Some(execution) = domain.executions.get_mut(&key) else {
+                    return Err(unknown().into());
+                };
 
-        // Amazon SWF Quotas bounds one run's history, and a run that reaches that bound
-        // is TERMINATED by the service rather than grown further. This request records
-        // the cancel-requested event and the decision task that carries it to a decider,
-        // so a run without room for both is closed instead — and a closed run is out of
-        // this operation's scope, exactly as above.
-        if !execution.has_history_room_for(2) {
-            domain.close_run(
-                &key,
-                crate::state::RunClose::event_limit_exceeded(),
-                requested_at,
-            );
-            return Err(unknown().into());
+                // The run stays OPEN and keeps its close status absent: this call only
+                // "logically requests the cancellation of the workflow execution as a whole.
+                // It is up to the decider to take appropriate actions when it receives an
+                // execution history with this event." Recording the event and scheduling the
+                // decision task that carries it to a decider is the shared state path every
+                // requester of a cancellation takes.
+                execution.request_cancel(
+                    WorkflowExecutionCancelRequestedEventAttributes {
+                        // Both members describe a request made by ANOTHER execution's
+                        // `RequestCancelExternalWorkflowExecution` decision; this request
+                        // came straight from the caller, so there is no external execution
+                        // and no initiating event. `externalInitiatedEventId` models a
+                        // default of 0, which is that "no initiating event" value.
+                        external_workflow_execution: None,
+                        external_initiated_event_id: 0,
+                        // `cause` is set only when SWF generated the request itself ("If
+                        // set, indicates that the request to cancel the workflow execution
+                        // was automatically generated"), its one modelled value being
+                        // CHILD_POLICY_APPLIED. This call is the caller's own.
+                        cause: None,
+                    },
+                    requested_at,
+                );
+            }
         }
-        let Some(execution) = domain.executions.get_mut(&key) else {
-            return Err(unknown().into());
-        };
-
-        // The run stays OPEN and keeps its close status absent: this call only
-        // "logically requests the cancellation of the workflow execution as a whole. It
-        // is up to the decider to take appropriate actions when it receives an execution
-        // history with this event." Recording the event and scheduling the decision task
-        // that carries it to a decider is the shared state path every requester of a
-        // cancellation takes.
-        execution.request_cancel(
-            WorkflowExecutionCancelRequestedEventAttributes {
-                // Both members describe a request made by ANOTHER execution's
-                // `RequestCancelExternalWorkflowExecution` decision; this request
-                // came straight from the caller, so there is no external execution
-                // and no initiating event. `externalInitiatedEventId` models a
-                // default of 0, which is that "no initiating event" value.
-                external_workflow_execution: None,
-                external_initiated_event_id: 0,
-                // `cause` is set only when SWF generated the request itself ("If
-                // set, indicates that the request to cancel the workflow execution
-                // was automatically generated"), its one modelled value being
-                // CHILD_POLICY_APPLIED. This call is the caller's own.
-                cause: None,
-            },
-            requested_at,
-        );
+        // Every close the reaping above materialised, announced on the account's default
+        // event bus (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
 
         Ok(RequestCancelWorkflowExecutionOutput)
     }

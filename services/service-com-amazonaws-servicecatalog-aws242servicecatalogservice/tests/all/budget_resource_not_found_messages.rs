@@ -27,11 +27,24 @@
 //! deleted, or a stored record of a kind that carries no budget), and WHICH of the three
 //! operations asks. Every expected sentence is built from the row's own request and the
 //! ids the emulator minted, never from a literal captured from one run.
+//!
+//! The budget every row names is created in AWS Budgets first, on the same shared engine:
+//! the budget an association names is that service's own record, and the rule under test
+//! here is about the `ResourceId`, so the other half of the pair is one the account really
+//! holds (`tests/all/budget_existence_in_budgets.rs` is the suite about that half).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, create_portfolio, create_product, emulator, error_code, message};
+use crate::harness::{
+    call, create_budget, create_portfolio, create_product, emulator_with_budgets, error_code,
+    message,
+};
+
+/// The budget every row of this suite names. It is created in AWS Budgets before any row
+/// runs, because the budget an association names is that service's own record: with the
+/// account really holding it, what each row below is refused for is its `ResourceId` alone.
+const SEEDED_BUDGET: &str = "monthly-cloud-spend";
 
 /// The prefix a portfolio id carries, which is what tells a member taking "either a
 /// portfolio-id or a product-id" which of the two kinds it was handed.
@@ -59,11 +72,11 @@ fn resource_id_operations() -> [(&'static str, Value); 3] {
     [
         (
             "AssociateBudgetWithResource",
-            json!({"BudgetName": "monthly-cloud-spend"}),
+            json!({"BudgetName": SEEDED_BUDGET}),
         ),
         (
             "DisassociateBudgetFromResource",
-            json!({"BudgetName": "monthly-cloud-spend"}),
+            json!({"BudgetName": SEEDED_BUDGET}),
         ),
         ("ListBudgetsForResource", json!({})),
     ]
@@ -101,7 +114,7 @@ async fn assert_resource_not_found(router: &MultiServiceRouter, row: &str, resou
 /// `ListBudgetsForResource`: the positive control that the refusals below are keyed on
 /// stored state and not on the shape of the identifier.
 async fn associate_and_read_back(router: &MultiServiceRouter, case: &str, resource_id: &str) {
-    let budget = "monthly-cloud-spend";
+    let budget = SEEDED_BUDGET;
     let (status, body) = call(
         router,
         "AssociateBudgetWithResource",
@@ -133,7 +146,8 @@ async fn associate_and_read_back(router: &MultiServiceRouter, case: &str, resour
 
 #[tokio::test]
 async fn an_identifier_nothing_answers_to_is_refused_by_the_kind_it_names() {
-    let router = emulator();
+    let router = emulator_with_budgets();
+    create_budget(&router, SEEDED_BUDGET).await;
     // Seeded so the store is not empty: a refusal must come from the identifier resolving
     // to nothing, not from there being nothing at all.
     let portfolio_id = create_portfolio(&router, "nfm-portfolio", "acme", &[], "nfm-p").await;
@@ -203,7 +217,7 @@ async fn an_identifier_nothing_answers_to_is_refused_by_the_kind_it_names() {
         );
         assert_eq!(
             listed["Budgets"],
-            json!([{"BudgetName": "monthly-cloud-spend"}]),
+            json!([{"BudgetName": SEEDED_BUDGET}]),
             "case {case:?}: a refused call must change nothing, got {listed}"
         );
     }
@@ -211,7 +225,8 @@ async fn an_identifier_nothing_answers_to_is_refused_by_the_kind_it_names() {
 
 #[tokio::test]
 async fn an_identifier_whose_resource_was_deleted_is_refused_by_its_own_kind() {
-    let router = emulator();
+    let router = emulator_with_budgets();
+    create_budget(&router, SEEDED_BUDGET).await;
     let portfolio_id = create_portfolio(&router, "gone-portfolio", "acme", &[], "gone-p").await;
     let product_id = create_product(&router, "gone-product", "gone-r").await;
 
@@ -256,7 +271,8 @@ async fn an_identifier_whose_resource_was_deleted_is_refused_by_its_own_kind() {
 
 #[tokio::test]
 async fn an_identifier_of_a_record_that_carries_no_budget_is_refused_the_same_way() {
-    let router = emulator();
+    let router = emulator_with_budgets();
+    create_budget(&router, SEEDED_BUDGET).await;
 
     // A TagOption is a stored record addressed by an id of the same modelled `Id` shape,
     // and it is not a resource a budget hangs off: the lookup is of portfolios and

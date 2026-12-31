@@ -847,7 +847,7 @@ async fn an_attach_makes_the_attachment_a_detach_takes_down() {
         },
         AttachRow {
             case: "an attach at the last device index the instance type admits, asking for ENA \
-                   Express and a queue count",
+                   Express",
             device_index: INTERFACE_LIMIT - 1,
             extra: vec![
                 param("EnaSrdSpecification.EnaSrdEnabled", "true"),
@@ -855,9 +855,12 @@ async fn an_attach_makes_the_attachment_a_detach_takes_down() {
                     "EnaSrdSpecification.EnaSrdUdpSpecification.EnaSrdUdpEnabled",
                     "true",
                 ),
-                param("EnaQueueCount", "4"),
             ],
-            queue_count: Some("4"),
+            // No `EnaQueueCount`: a requested queue count is a configuration only a type whose
+            // adapter takes a CONFIGURABLE count serves (`NetworkInfo$FlexibleEnaQueuesSupport`),
+            // and this suite's type is not one — what an attach's queue count is held to, and what
+            // the attachment then reports for it, is covered in `ena_queue_counts.rs`.
+            queue_count: None,
         },
     ];
 

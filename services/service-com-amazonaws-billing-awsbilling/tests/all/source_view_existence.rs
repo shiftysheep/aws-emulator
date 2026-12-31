@@ -31,7 +31,8 @@
 use serde_json::{json, Value};
 
 use crate::billing_views::{
-    call, emulator_with_engine, error_code, plant_source_views, ABSENT_ARN, ACCOUNT_ID, PRIMARY_ARN,
+    call, emulator_with_engine, error_code, plant_source_views, setup_client_token, ABSENT_ARN,
+    ACCOUNT_ID, PRIMARY_ARN,
 };
 use crate::rejection_fidelity::message;
 
@@ -262,7 +263,11 @@ async fn both_writers_of_the_field_refuse_the_same_unresolvable_source_the_same_
         let (create_status, create_body) = call(
             &router,
             "CreateBillingView",
-            &json!({ "name": "pair-create", "sourceViews": row.sources }),
+            &json!({
+                "name": "pair-create",
+                "sourceViews": row.sources,
+                "clientToken": setup_client_token(case),
+            }),
         )
         .await;
         let (associate_status, associate_body) = call(

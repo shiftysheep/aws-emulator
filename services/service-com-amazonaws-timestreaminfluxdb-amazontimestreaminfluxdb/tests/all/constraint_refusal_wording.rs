@@ -309,9 +309,16 @@ async fn the_count_in_the_envelope_is_the_number_of_violated_members() {
             "case {case:?}: expected the message to carry {clause:?}, got {message:?}"
         );
     }
+    // The clauses are joined by a bare comma with no space: the next clause opens
+    // immediately after it.
     assert!(
-        message.contains("; "),
-        "case {case:?}: expected two clauses separated by '; ', got {message:?}"
+        message.contains(",Value at '"),
+        "case {case:?}: expected two clauses joined by a bare comma, got {message:?}"
+    );
+    assert!(
+        !message.contains("; "),
+        "case {case:?}: the framework's own clause separator must not reach the wire, got \
+         {message:?}"
     );
     assert!(
         !message.contains("19") && !message.contains("two_bad_members"),

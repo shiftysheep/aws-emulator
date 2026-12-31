@@ -342,6 +342,36 @@ const KLAVIYO_API_REVISION: &str = "2024-10-15";
 /// named after itself, which carries the key in place of the template's placeholder.
 const KLAVIYO_API_KEY_FORMAT: &str = "Klaviyo-API-Key {value}";
 
+/// The release of the Persona API this connector reads through, which is the version its
+/// requests state under that provider's own header.
+const PERSONA_API_VERSION: &str = "2023-01-05";
+
+/// The spellings the Persona API writes the keys of its documents in, as that provider names
+/// them: a key inflected to each of the three forms its own catalog publishes.
+const PERSONA_KEY_INFLECTIONS: &[PublishedValue] =
+    &[value("camel"), value("kebab"), value("snake")];
+
+/// The spelling of those three the provider writes when a request states none, which is the one
+/// this connector reads through unless a create states another.
+const PERSONA_KEY_INFLECTION: &str = "kebab";
+
+/// The media type the Rootly API reads and answers its documents in, which that provider names
+/// after the document format its own API speaks.
+const ROOTLY_MEDIA_TYPE: &str = "application/vnd.api+json";
+
+/// The base addresses of the Sentry API, one per region the provider serves an account's own
+/// data in.
+const SENTRY_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://us.sentry.io",
+        "The Sentry API for an account served in the United States.",
+    ),
+    described_value(
+        "https://de.sentry.io",
+        "The Sentry API for an account served in the European Union.",
+    ),
+];
+
 /// One row per connector read over its provider's own API whose published catalog the service
 /// records; see this module's own documentation for what a row holds.
 pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
@@ -488,6 +518,94 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "The API key Klaviyo issues for your account.",
             KLAVIYO_API_KEY_FORMAT,
         )]),
+    // The marketing platform: its API takes the APPLICATION the key was issued for and the key
+    // itself, each under a header the provider names after itself, and is served at the one
+    // address the provider runs the release this connector reads through on.
+    profile("ONTRAPORT")
+        .properties(&[published_base_address("https://api.ontraport.com/1")
+            .published()
+            .required()])
+        .credentials(&[
+            provider_credential(
+                "Api-Appid",
+                "The id Ontraport issues for the application this connection reads through.",
+            ),
+            provider_credential(
+                "Api-Key",
+                "The API key Ontraport issues for that application.",
+            ),
+        ]),
+    // The identity platform, read with the key its provider issues presented as a bearer token:
+    // every request states the release of that API the connector reads through and the spelling
+    // the provider writes the keys of its documents in.
+    profile("PERSONA")
+        .properties(&[
+            published_header(
+                "Key-Inflection",
+                "The spelling the Persona API writes the keys of its documents in.",
+                PERSONA_KEY_INFLECTION,
+            )
+            .admitting(PERSONA_KEY_INFLECTIONS),
+            published_header(
+                "Persona-Version",
+                "The version of the Persona API this connector reads through.",
+                PERSONA_API_VERSION,
+            ),
+            published_base_address("https://api.withpersona.com")
+                .published()
+                .required(),
+        ])
+        .credentials(&[bearer_credential(
+            "api_key",
+            "The API key Persona issues for your organization.",
+        )]),
+    // The incident-management platform, read with the key its provider issues presented as a
+    // bearer token: every request states the media type that provider's API reads and answers its
+    // documents in.
+    profile("ROOTLY")
+        .properties(&[
+            published_header(
+                "Content-Type",
+                "The media type the Rootly API reads and answers this connector's documents in.",
+                ROOTLY_MEDIA_TYPE,
+            ),
+            published_base_address("https://api.rootly.com")
+                .published()
+                .required(),
+        ])
+        .credentials(&[bearer_credential(
+            "api_key",
+            "The API key Rootly issues for your organization.",
+        )]),
+    // The application-monitoring platform, read with the token its provider issues presented as a
+    // bearer token, at the address of the region the account's data is served in.
+    profile("SENTRY")
+        .properties(&[base_address_among(SENTRY_ENDPOINTS)])
+        .credentials(&[bearer_credential(
+            "auth_token",
+            "The authentication token Sentry issues for your organization.",
+        )]),
+    // The project-tracking platform: its API takes the token it issues under a header the
+    // provider named after itself, which is the key the descriptor is named by as well.
+    profile("SHORTCUT")
+        .properties(&[published_base_address("https://api.app.shortcut.com/api/v3")
+            .published()
+            .required()])
+        .credentials(&[provider_credential(
+            "Shortcut-Token",
+            "The API token Shortcut issues for your workspace.",
+        )
+        .sent_as("Shortcut-Token")]),
+    // The session-analytics platform, read with the token its provider issues presented as a
+    // bearer token, at the one address that provider serves its API on.
+    profile("SMARTLOOK")
+        .properties(&[published_base_address("https://api.smartlook.cloud")
+            .published()
+            .required()])
+        .credentials(&[bearer_credential(
+            "apiToken",
+            "The API token Smartlook issues for your account.",
+        )]),
     // The customer-messaging platform: its API is called with an account's own user name and
     // password ([`REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS`](super::REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS)),
     // and every request states the TIER the connector reads the account's data through, under a
@@ -502,6 +620,55 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             .sent_as("X-Crisp-Tier"),
             published_base_address("https://api.crisp.chat"),
         ]),
+    // The test-automation platform: its API is called with an account's own user name and
+    // password ([`REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS`](super::REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS)),
+    // and a request addresses the WORKSPACE whose tests it reads in the query the connector
+    // writes.
+    profile("MABL")
+        .properties(&[
+            addressed_by(
+                "workspace_id",
+                "Enter the id of the mabl workspace this connection reads.",
+                PROPERTY_LOCATION_QUERY_PARAM,
+            )
+            .sent_as("workspace_id"),
+            published_base_address("https://api.mabl.com")
+                .published()
+                .required(),
+        ]),
+    // The CRM served on the account's own INSTANCE, called with an account's own user name and
+    // password: a request addresses the SPACE whose records it reads through a segment of the
+    // address, and the address the connector reaches is written over that instance's host.
+    profile("PIPELINER").properties(&[
+        addressed_by(
+            "SPACE_ID",
+            "Enter the id of the Pipeliner space this connection reads.",
+            PROPERTY_LOCATION_PATH,
+        ),
+        addressed_by(
+            "INSTANCE_HOST",
+            "Enter the host of the Pipeliner instance this connection reaches.",
+            PROPERTY_LOCATION_PATH,
+        ),
+        published_base_address("https://{INSTANCE_HOST}"),
+    ]),
+    // The customer-support platform served on the account's own BRAND, called with an account's
+    // own user name and password: the connector states the media type it accepts, and the address
+    // it reaches is written over the subdomain that brand is published under.
+    profile("REAMAZE").properties(&[
+        published_header(
+            "accept",
+            "The media type the Re:amaze API answers this connector in.",
+            JSON_MEDIA_TYPE,
+        ),
+        addressed_by(
+            "SUBDOMAIN",
+            "Enter the subdomain of the Re:amaze brand this connection reads.",
+            PROPERTY_LOCATION_PATH,
+        )
+        .supplied_at_connection_creation(),
+        published_base_address("https://{SUBDOMAIN}.reamaze.io/api/v1"),
+    ]),
     // The payroll platform, authorized through the provider's own authorization server: its API
     // states the version the connector reads through and the media type it accepts on every
     // request it makes, and is reached at the address of the environment the account lives on.

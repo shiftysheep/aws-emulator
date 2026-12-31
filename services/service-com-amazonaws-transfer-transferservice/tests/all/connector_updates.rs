@@ -144,7 +144,7 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
         }),
     )
     .await;
@@ -157,7 +157,7 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest() {
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
                 "SftpConfig": {
-                    "UserSecretId": "sftp-partner-credentials",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials",
                     "TrustedHostKeys": [],
                     "MaxConcurrentConnections": 1,
                     "OrderedUserSecretVersionStages": ["AWSCURRENT"],
@@ -183,7 +183,7 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest() {
                 "Url": "sftp://partner.example.com:2222",
                 "AccessRole": ROLE,
                 "SftpConfig": {
-                    "UserSecretId": "sftp-partner-credentials",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials",
                     "TrustedHostKeys": [],
                     "MaxConcurrentConnections": 1,
                     "OrderedUserSecretVersionStages": ["AWSCURRENT"],
@@ -259,13 +259,13 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest() {
             "an SftpConfig that names only the user secret MODIFIES that member and \
              leaves the rest of the configuration as it stands, which is what the \
              documented host-key provisioning sequence needs",
-            json!({"SftpConfig": {"UserSecretId": "sftp-partner-credentials"}}),
+            json!({"SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"}}),
             json!({
                 // Compared exactly: the trusted host keys, the secret version stages and
                 // the concurrency the previous row set are all still there, because this
                 // update names none of them.
                 "SftpConfig": {
-                    "UserSecretId": "sftp-partner-credentials",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials",
                     "MaxConcurrentConnections": 5,
                     "TrustedHostKeys": [
                         "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ==",
@@ -616,7 +616,7 @@ async fn an_egress_update_modifies_the_settings_the_connector_already_has() {
         "a VPC Lattice connector",
         json!({
             "AccessRole": ROLE,
-            "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
             "EgressConfig": {
                 "VpcLattice": {"ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN},
             },
@@ -717,7 +717,7 @@ async fn an_egress_update_modifies_the_settings_the_connector_already_has() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
         }),
     )
     .await;
@@ -794,7 +794,7 @@ async fn updates_whose_result_cannot_hold_together_are_refused_and_write_nothing
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
         }),
     )
     .await;
@@ -819,7 +819,7 @@ async fn updates_whose_result_cannot_hold_together_are_refused_and_write_nothing
         "a VPC Lattice SFTP connector",
         json!({
             "AccessRole": ROLE,
-            "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
             "EgressConfig": {
                 "VpcLattice": {"ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN},
             },
@@ -837,7 +837,7 @@ async fn updates_whose_result_cannot_hold_together_are_refused_and_write_nothing
         (
             "an AS2 connector given an SftpConfig would have two protocol configurations",
             &as2,
-            json!({"SftpConfig": {"UserSecretId": "sftp"}}),
+            json!({"SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"}}),
             "SftpConfig",
         ),
         (
@@ -855,7 +855,7 @@ async fn updates_whose_result_cannot_hold_together_are_refused_and_write_nothing
         (
             "MaxConcurrentConnections one past the published maximum of 5",
             &sftp,
-            json!({"SftpConfig": {"UserSecretId": "sftp", "MaxConcurrentConnections": 6}}),
+            json!({"SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp", "MaxConcurrentConnections": 6}}),
             "MaxConcurrentConnections",
         ),
     ];
@@ -916,7 +916,7 @@ async fn updating_a_connector_that_was_never_created_is_not_found() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
         }),
     )
     .await;
@@ -928,7 +928,7 @@ async fn updating_a_connector_that_was_never_created_is_not_found() {
         (
             "c-fffffffffffffffff",
             json!({
-                "SftpConfig": {"UserSecretId": "sftp", "MaxConcurrentConnections": 2},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp", "MaxConcurrentConnections": 2},
                 "IpAddressType": "DUALSTACK",
             }),
         ),

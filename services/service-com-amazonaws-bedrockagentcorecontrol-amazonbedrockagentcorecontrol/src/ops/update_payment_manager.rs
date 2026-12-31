@@ -230,6 +230,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(output);
         }
 
+        // The key a manager's connector material is wrapped under is fixed at the
+        // create: an update that names ANOTHER key is refused outright, before any
+        // authority on either key is asked about and with nothing written, because what
+        // is already stored stays sealed under the first key — "Once a KMS key is
+        // configured on a payment manager, it cannot be changed"
+        // (`crate::state::payment_manager_key_is_immutable`). An update that re-states
+        // the key the manager already runs under asks for no change and is accepted.
+        {
+            let store = state.lock();
+            let configured = store
+                .payment_managers
+                .get(&input.payment_manager_id)
+                .and_then(|record| record.kms_key_arn.clone());
+            if crate::state::changes_payment_manager_key(
+                configured.as_deref(),
+                input.kms_key_arn.as_deref(),
+            ) {
+                return Err(UpdatePaymentManagerErrorModeled::ValidationException(
+                    crate::state::payment_manager_key_is_immutable(),
+                )
+                .into());
+            }
+        }
+
         // The manager this request would reconfigure authenticates its inbound
         // callers against the identity provider its `authorizerConfiguration` names,
         // so that provider's discovery document is resolved before anything is
@@ -273,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             if let Some((payment_manager_arn, role_arn)) = fenced {
                 let region = crate::state::request_region(ctx.parts());
-                if let Some(refusal) = crate::state::key_refusal(
+                if let Some(refused) = crate::state::key_fault(
                     &*self.engine,
                     ctx,
                     &region,
@@ -287,18 +311,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .await
                 {
                     // WHICH class the payments plane answers a key it cannot use in is its
-                    // own — its recorded refusal is the access denial — but the SENTENCE is
-                    // the one the gate computed for what actually failed, so nothing states a
-                    // cause that did not occur (`CreatePaymentManager` words the same two
-                    // halves the same way).
+                    // own — its recorded refusal is the access denial — and the SENTENCE is
+                    // the one this plane words for what actually failed, in the wording of
+                    // THIS call: the manager is already there, so what an authority withheld
+                    // is the caller's permission on the key it is being pointed at, which is
+                    // a different sentence from the create's
+                    // (`crate::state::payment_manager_key_denial`).
                     return Err(UpdatePaymentManagerErrorModeled::AccessDeniedException(
-                        AccessDeniedException {
-                            message: Some(refusal.message().to_string()),
-                        },
+                        crate::state::payment_manager_key_denial(
+                            &refused,
+                            crate::state::PaymentManagerKeyUse::Update,
+                        ),
                     )
                     .into());
                 }
-                if let Some(refusal) = crate::state::key_refusal(
+                if crate::state::key_refusal(
                     &*self.engine,
                     ctx,
                     &region,
@@ -315,11 +342,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_role_alone(&role_arn),
                 )
                 .await
+                .is_some()
                 {
+                    // The same sentence the create words for the same fact: the execution
+                    // role the manager would run as cannot use the key, which is a property
+                    // of the manager being written rather than of the caller
+                    // (`crate::state::role_key_permission_message`).
                     return Err(UpdatePaymentManagerErrorModeled::ValidationException(
                         crate::state::key_validation(
-                            crate::state::KMS_KEY_ARN_MEMBER,
-                            refusal.message(),
+                            crate::state::ROLE_ARN_MEMBER,
+                            &crate::state::role_key_permission_message(kms_key_arn),
                         ),
                     )
                     .into());

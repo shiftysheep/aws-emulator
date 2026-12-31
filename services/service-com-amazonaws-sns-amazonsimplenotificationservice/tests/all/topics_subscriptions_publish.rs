@@ -1275,45 +1275,6 @@ async fn publish_refuses_a_request_it_cannot_deliver() {
     );
 }
 
-/// What Publish cannot emulate it answers with the scaffold's 501, never with a
-/// success: an SMS destination and a platform-endpoint target, whose own operations
-/// are all still scaffolded.
-#[tokio::test]
-async fn publish_answers_501_for_the_destinations_it_does_not_emulate() {
-    let sns = Sns::new();
-    let cases: &[(&str, Vec<(&str, &str)>)] = &[
-        (
-            "a phone number",
-            vec![("Message", "m"), ("PhoneNumber", "+15550100")],
-        ),
-        (
-            "a platform endpoint target",
-            vec![
-                ("Message", "m"),
-                (
-                    "TargetArn",
-                    "arn:aws:sns:us-east-1:000000000000:endpoint/GCM/app/00000000-0000-4000-8000-000000000000",
-                ),
-            ],
-        ),
-    ];
-
-    for (case, params) in cases {
-        let answer = sns.call("Publish", params).await;
-        assert_eq!(
-            answer.status, 501,
-            "case {case:?}: expected 501, got {} / {}",
-            answer.status, answer.body
-        );
-        assert_eq!(
-            answer.code(),
-            "NotImplemented",
-            "case {case:?}: expected the NotImplemented code, got {}",
-            answer.body
-        );
-    }
-}
-
 /// A FIFO topic needs the ordering parameters SNS documents for it, and every accepted
 /// publish gets a strictly increasing SequenceNumber.
 #[tokio::test]

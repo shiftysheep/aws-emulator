@@ -52,9 +52,16 @@ fn custom_action_arn(action_name: &str) -> String {
     format!("arn:aws:chatbot::{ACCOUNT}:custom-action/{action_name}")
 }
 
-/// A chat configuration is regional, so its ARN carries the region it lives in and the chat
-/// client it configures (`state::chat_configuration_arn`).
-fn chat_configuration_arn(region: &str, kind: &str, name: &str) -> String {
+/// A chat configuration is account-scoped, so the ARN a create mints carries an EMPTY
+/// region segment and names the chat client it configures
+/// (`state::chat_configuration_arn`).
+fn chat_configuration_arn(kind: &str, name: &str) -> String {
+    format!("arn:aws:chatbot::{ACCOUNT}:chat-configuration/{kind}/{name}")
+}
+
+/// The same ARN with a region segment filled in: a well-formed `AmazonResourceName` that
+/// no create of this service mints.
+fn chat_configuration_arn_in_region(region: &str, kind: &str, name: &str) -> String {
     format!("arn:aws:chatbot:{region}:{ACCOUNT}:chat-configuration/{kind}/{name}")
 }
 
@@ -317,10 +324,10 @@ async fn a_tagging_operation_refuses_an_unheld_arn_as_not_found_naming_the_arn()
     // whose resource type this service holds nothing of at all.
     let unknown = [
         custom_action_arn("never-created"),
-        chat_configuration_arn(REGION, "slack-channel", "never-created"),
-        chat_configuration_arn(REGION, "chime-webhook", "never-created"),
-        chat_configuration_arn(OTHER_REGION, "slack-channel", PRESENT),
-        chat_configuration_arn(OTHER_REGION, "chime-webhook", PRESENT),
+        chat_configuration_arn("slack-channel", "never-created"),
+        chat_configuration_arn("chime-webhook", "never-created"),
+        chat_configuration_arn_in_region(OTHER_REGION, "slack-channel", PRESENT),
+        chat_configuration_arn_in_region(OTHER_REGION, "chime-webhook", PRESENT),
         format!("arn:aws:chatbot:{REGION}:{ACCOUNT}:something-else/{PRESENT}"),
     ];
 
@@ -361,9 +368,9 @@ async fn a_slack_channel_configuration_words_delete_and_update_not_found_differe
     // the delete speaks of the Slack destination behind the channel, the update of the chat
     // configuration itself.
     let unknown = [
-        chat_configuration_arn(REGION, "slack-channel", "never-created"),
-        chat_configuration_arn(OTHER_REGION, "slack-channel", PRESENT),
-        chat_configuration_arn(REGION, "chime-webhook", PRESENT),
+        chat_configuration_arn("slack-channel", "never-created"),
+        chat_configuration_arn_in_region(OTHER_REGION, "slack-channel", PRESENT),
+        chat_configuration_arn("chime-webhook", PRESENT),
     ];
 
     let mut cases = Vec::new();
@@ -391,7 +398,7 @@ async fn a_slack_channel_configuration_words_delete_and_update_not_found_differe
     assert_refusals(&emulator, &cases).await;
 
     // The configuration that IS held is still there: the refusals deleted nothing.
-    let held_arn = chat_configuration_arn(REGION, "slack-channel", PRESENT);
+    let held_arn = chat_configuration_arn("slack-channel", PRESENT);
     let deleted = emulator
         .call(
             "/delete-slack-channel-configuration",
@@ -426,7 +433,7 @@ async fn a_create_for_a_resource_that_already_exists_conflicts_naming_its_arn() 
             ),
         },
         Case {
-            label: "a Slack channel configuration name the region already holds".to_string(),
+            label: "a Slack channel configuration name the account already holds".to_string(),
             path: "/create-slack-channel-configuration",
             request: slack_create(PRESENT),
             status: 409,
@@ -434,11 +441,11 @@ async fn a_create_for_a_resource_that_already_exists_conflicts_naming_its_arn() 
             message_member: "message",
             message: format!(
                 "Resource with arn {} already exists.",
-                chat_configuration_arn(REGION, "slack-channel", PRESENT)
+                chat_configuration_arn("slack-channel", PRESENT)
             ),
         },
         Case {
-            label: "a Chime webhook configuration name the region already holds".to_string(),
+            label: "a Chime webhook configuration name the account already holds".to_string(),
             path: "/create-chime-webhook-configuration",
             request: chime_create(PRESENT),
             status: 409,
@@ -446,24 +453,38 @@ async fn a_create_for_a_resource_that_already_exists_conflicts_naming_its_arn() 
             message_member: "message",
             message: format!(
                 "Resource with arn {} already exists.",
-                chat_configuration_arn(REGION, "chime-webhook", PRESENT)
+                chat_configuration_arn("chime-webhook", PRESENT)
             ),
         },
     ];
 
     assert_refusals(&emulator, &cases).await;
 
-    // The same names in ANOTHER region are free for the regional resources, so the conflict
-    // above was about the ARN and not about the name alone.
-    for (path, request) in [
-        ("/create-slack-channel-configuration", slack_create(PRESENT)),
-        ("/create-chime-webhook-configuration", chime_create(PRESENT)),
+    // Every one of these resources is ACCOUNT-scoped, so the same names are taken in every
+    // region too: a create signed for another region collides with the very same ARN.
+    for (path, request, arn) in [
+        (
+            "/create-slack-channel-configuration",
+            slack_create(PRESENT),
+            chat_configuration_arn("slack-channel", PRESENT),
+        ),
+        (
+            "/create-chime-webhook-configuration",
+            chime_create(PRESENT),
+            chat_configuration_arn("chime-webhook", PRESENT),
+        ),
     ] {
         let created = emulator.call_in_region(OTHER_REGION, path, &request).await;
         assert_eq!(
-            created.status, 200,
-            "case {path:?} in {OTHER_REGION}: expected 200, got {} with {}",
+            created.status, 409,
+            "case {path:?} in {OTHER_REGION}: expected 409, got {} with {}",
             created.status, created.body
+        );
+        assert_eq!(
+            created.message(),
+            format!("Resource with arn {arn} already exists."),
+            "case {path:?} in {OTHER_REGION}: the conflict must name the stored ARN, got {:?}",
+            created.message()
         );
     }
 }

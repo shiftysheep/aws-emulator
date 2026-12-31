@@ -3,8 +3,8 @@
 //! @op ListProfileObjects
 //! Reports the objects one profile has under one profile object type, in ascending
 //! unique-key order, one page at a time, optionally narrowed to the objects carrying a
-//! given index value. A domain, or an object type within it, the store does not hold is
-//! `ResourceNotFoundException` (404).
+//! given index value. A domain, an object type within it, or a profile of it the store
+//! does not hold is `ResourceNotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -188,6 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !domain.object_types.contains_key(&input.object_type_name) {
                 return Err(not_found(crate::state::listed_object_type_not_found(
                     &input.object_type_name,
+                )));
+            }
+            // `ProfileId` addresses one profile OF THIS DOMAIN, so an id the domain never
+            // minted (or no longer holds) names no resource and is refused rather than
+            // reported as a profile holding nothing: a client has to be able to tell a
+            // dangling id from an empty page.
+            if !domain.profiles.contains_key(&input.profile_id) {
+                return Err(not_found(crate::state::addressed_profile_not_found(
+                    &input.profile_id,
                 )));
             }
 

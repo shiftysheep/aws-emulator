@@ -136,13 +136,15 @@ async fn a_request_is_counted_as_processed_only_where_a_target_was_chosen() {
     // The move to `active` the clock owes the load balancer, placed rather than slept for.
     settle(&engine, &lb_arn, SystemTime::now() - Duration::from_secs(1));
 
-    // The registration is one the load balancer sends requests to, so the two forward rows
-    // below are forwards to a CHOSEN target rather than to a group with nothing in it.
+    // The registration is one the load balancer sends requests to — nothing of this emulator
+    // serves the checked port at the address, so the checks settle it `unhealthy` and a group
+    // with no healthy target of its own routes to all of them — so the two forward rows below
+    // are forwards to a CHOSEN target rather than to a group with nothing in it.
     health_reaching(
         &router,
         "the workload's own address",
         &registered_group,
-        "healthy",
+        "unhealthy",
     )
     .await;
 

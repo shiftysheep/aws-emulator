@@ -18,7 +18,15 @@
 //! (HTTP 400) naming what is missing
 //! ([`crate::state::ComAmazonawsEntityresolutionAwsveniceserviceState::missing_schema_mappings`],
 //! the one reading `UpdateMatchingWorkflow` shares), so no workflow here holds a reference
-//! to a schema mapping that does not exist.
+//! to a schema mapping that does not exist. Two more refusals the request earns from its
+//! OWN values, both before anything is minted or stored: a `tags` key outside `TagKey`'s
+//! modelled `@length` ([`crate::state::tag_key_refusal`]) and more rules than the
+//! `matchPurpose` the request carries admits
+//! ([`crate::state::identifier_generation_rule_count_refusal`], which
+//! `UpdateMatchingWorkflow` applies identically). An `outputSourceConfig` entry that says
+//! nothing about `applyNormalization` is stored with the service's own default for the
+//! flag ([`crate::state::stored_output_source_config`]), so what this response and every
+//! later read report is the flag the workflow's runs act on.
 //!
 //! ## Shape of an operation
 //!
@@ -207,6 +215,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // Two refusals this request earns from its OWN values, both decided before
+        // anything is read, minted or stored, so nothing is created for a request AWS
+        // refuses and the name it named stays free: a tag key outside `TagKey`'s modelled
+        // `@length` (the one modelled constraint class the validating walk ahead of a
+        // handler never reports, see [`crate::state::tag_key_refusal`]), and more rules
+        // than the `matchPurpose` the request carries admits
+        // ([`crate::state::identifier_generation_rule_count_refusal`]).
+        if let Some(message) = input
+            .tags
+            .as_ref()
+            .and_then(|tags| crate::state::tag_key_refusal(crate::state::TAGS_MEMBER, tags))
+            .or_else(|| {
+                crate::state::identifier_generation_rule_count_refusal(
+                    &input.resolution_techniques,
+                )
+            })
+        {
+            return Err(CreateMatchingWorkflowErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
 
         // Authorization comes FIRST, before anything is minted or stored: a caller whose
@@ -237,6 +270,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The workflow RUNS AS the role the request names, so the role is resolved
         // against this account's IAM BEFORE anything is minted or stored, and awaited
         // with no store guard held. Only what IAM ANSWERED refuses the request.
+        //
+        // "This account's IAM" is the IAM service mounted on this SAME shared engine,
+        // asked over the emulator's own in-process callback
+        // (`smithy_server_runtime::OperationContext::callback`): nothing here opens a
+        // socket, resolves a host or leaves this process.
         if let Some(message) =
             crate::state::role_refusal(ctx, &region, Some(&input.role_arn)).await
         {
@@ -329,7 +367,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             workflow_name: workflow_name.clone(),
             description: input.description,
             input_source_config: input.input_source_config,
-            output_source_config: input.output_source_config,
+            // An output source that says nothing about `applyNormalization` is stored
+            // with the service's own default for the flag, so what this response and
+            // every later read report is the flag the workflow's runs act on.
+            output_source_config: crate::state::stored_output_source_config(
+                input.output_source_config,
+            ),
             resolution_techniques: input.resolution_techniques,
             incremental_run_config: input.incremental_run_config,
             role_arn: input.role_arn,

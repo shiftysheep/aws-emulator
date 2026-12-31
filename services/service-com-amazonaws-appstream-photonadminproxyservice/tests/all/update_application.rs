@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use crate::applications::{create_app_block, expected_metadata, without_icon_url};
 use crate::refusal_messages::{
     not_found_sentence, pattern_violation_sentence, refusal, APP_BLOCK_ARN_PATTERN,
+    APP_BLOCK_NOT_FOUND_STATUS,
 };
 use crate::stack_fleet_lifecycle::{assert_error, Emulator};
 
@@ -493,7 +494,7 @@ async fn an_app_block_arn_that_addresses_no_app_block_is_not_found() {
             case,
             "UpdateApplication",
             json!({ "Name": "rebound", "AppBlockArn": arn, "Description": "not applied" }),
-            400,
+            APP_BLOCK_NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         )
         .await;

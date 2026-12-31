@@ -886,7 +886,7 @@ async fn the_fleets_computes_are_listed_once_each_narrowed_and_paged() {
             "ListCompute",
             json!({"FleetId": &fleet_id, "NextToken": token}),
             "InvalidRequestException",
-            "NextToken is not a pagination token this service issued.",
+            "Invalid NextToken",
             label,
         )
         .await;

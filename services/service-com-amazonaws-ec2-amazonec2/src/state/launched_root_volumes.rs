@@ -451,6 +451,37 @@ impl ComAmazonawsEc2Amazonec2State {
         // leaves it: the launch path that resolved one has already been through the same
         // reading, so applying it again changes nothing there.
         let ebs = self.encrypted_by_default_in(ebs, &region);
+        // "Volumes that are created from encrypted snapshots are also automatically encrypted"
+        // (`CreateSnapshot`): the volume this launch creates restores the snapshot its block
+        // device names, so the encryption state and the KEY that snapshot carries are the
+        // volume's own unless the device asks for more — read through the SAME two readings
+        // `CreateVolume` gives its own request ([`super::restored_device_is_encrypted`] and
+        // [`super::restored_device_kms_key`]), so a volume restored from one snapshot reports
+        // the same posture whichever path created it. The snapshot is resolved among the ones
+        // the account can SEE, which includes the public ones the AMI catalogue restores from
+        // ([`Self::visible_snapshot_restore_source`]).
+        let restored_from = ebs
+            .snapshot_id
+            .as_deref()
+            .and_then(|snapshot_id| self.visible_snapshot_restore_source(snapshot_id, Instant::now()));
+        let encrypted = ebs.encrypted == Some(true)
+            || super::restored_device_is_encrypted(
+                restored_from.as_ref().and_then(|source| source.encrypted),
+            );
+        let kms_key_id = super::restored_device_kms_key(
+            ebs.kms_key_id.as_deref(),
+            restored_from
+                .as_ref()
+                .and_then(|source| source.kms_key_id.as_deref()),
+            encrypted,
+        );
+        // "If you create a volume from a snapshot and you don't specify a volume size, the
+        // default is the snapshot size" (`CreateVolumeRequest$Size` states the rule for every
+        // volume restored from one): a device that names no size takes the size of the data it
+        // really restores, so the volume a launch mints reports it rather than nothing.
+        let volume_size = ebs
+            .volume_size
+            .or_else(|| restored_from.as_ref().and_then(|source| source.volume_size));
         let volume_type = ebs
             .volume_type
             .clone()
@@ -466,7 +497,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // is built, on exactly the terms `CreateVolume` charges them and
         // [`Self::remove_volume`] gives them back ([`volume_payload_bytes`], the one
         // definition of that charge).
-        let retained_bytes = volume_payload_bytes(&volume_tags, ebs.kms_key_id.as_deref(), None);
+        let retained_bytes = volume_payload_bytes(&volume_tags, kms_key_id.as_deref(), None);
         let view = VolumeView {
             volume_id: Some(volume_id.clone()),
             volume_arn: Some(::engine::emulator_arn(
@@ -478,7 +509,7 @@ impl ComAmazonawsEc2Amazonec2State {
             availability_zone: Some(zone_name.to_string()),
             availability_zone_id: zone_id_for_zone_name(zone_name),
             create_time: Some(system_time_to_date_time(now)),
-            size: ebs.volume_size,
+            size: volume_size,
             // "The number of I/O operations per second (IOPS)" and "the throughput that the
             // volume supports": the mapping's own, or — for a type whose IOPS the mapping
             // does not provision — the figure that type's own documented performance gives
@@ -489,7 +520,7 @@ impl ComAmazonawsEc2Amazonec2State {
             // another type's documented default.
             iops: ebs
                 .iops
-                .or_else(|| default_volume_iops(&volume_type, ebs.volume_size)),
+                .or_else(|| default_volume_iops(&volume_type, volume_size)),
             throughput: ebs.throughput.or(if provisions_throughput(&volume_type) {
                 Some(DEFAULT_GP3_THROUGHPUT)
             } else {
@@ -511,8 +542,8 @@ impl ComAmazonawsEc2Amazonec2State {
             // reports the TRIM support its own type defaults to
             // ([`super::default_trim_on_attach`]).
             trim_on_attach: Some(trim_on_attach.to_string()),
-            encrypted: Some(ebs.encrypted.unwrap_or(false)),
-            kms_key_id: ebs.kms_key_id.clone(),
+            encrypted: Some(encrypted),
+            kms_key_id: kms_key_id.clone(),
             // The tags the launch asked for on the volumes it creates, which is this one:
             // they are the volume's OWN tags from the moment it exists, so every reader of
             // them — the volume's describe, the tag report and the account's tagged-resource

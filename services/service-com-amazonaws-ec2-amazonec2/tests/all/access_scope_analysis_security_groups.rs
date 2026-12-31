@@ -181,11 +181,13 @@ async fn start(case: &str, router: &MultiServiceRouter, scope_id: &str) -> Strin
 }
 
 /// One finding of an analysis, as the test reads it: the components of the path it matched, in
-/// the order they were reported, each as (sequence number, the component's own id), and the
-/// port ranges the security group rules on those components admit.
+/// the order they were reported, each as (sequence number, the component's own id, the
+/// direction of the security group rule it carries, where it carries one), and the port ranges
+/// the INGRESS rules on those components admit — the rules that let the packet in where it
+/// arrived.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReportedFinding {
-    components: Vec<(Option<String>, Option<String>)>,
+    components: Vec<(Option<String>, Option<String>, Option<String>)>,
     admitted_ports: Vec<(Option<String>, Option<String>)>,
 }
 
@@ -194,7 +196,16 @@ impl ReportedFinding {
     fn component_ids(&self) -> Vec<String> {
         self.components
             .iter()
-            .filter_map(|(_, id)| id.clone())
+            .filter_map(|(_, id, _)| id.clone())
+            .collect()
+    }
+
+    /// Each component as the HOP it is: its id beside the direction of the rule read there, so
+    /// one group read in both directions is two hops while a component crossed once is one.
+    fn hops(&self) -> Vec<(Option<String>, Option<String>)> {
+        self.components
+            .iter()
+            .map(|(_, id, direction)| (id.clone(), direction.clone()))
             .collect()
     }
 }
@@ -242,14 +253,18 @@ async fn findings(
             .descendants()
             .filter(|node| node.is_element() && child(*node, "sequenceNumber").is_some())
         {
+            let rule = child(item, "securityGroupRule");
+            let direction = rule.and_then(|rule| child_text(rule, "direction"));
             components.push((
                 child_text(item, "sequenceNumber"),
                 child(item, "component").and_then(|component| child_text(component, "id")),
+                direction.clone(),
             ));
-            if let Some(rule) = child(item, "securityGroupRule") {
-                if let Some(range) = child(rule, "portRange") {
-                    admitted_ports
-                        .push((child_text(range, "from"), child_text(range, "to")));
+            // The ports the rule that ADMITTED the packet names: the ingress rule read where
+            // the packet arrived, not the egress rule read where it left.
+            if direction.as_deref() == Some("ingress") {
+                if let Some(range) = rule.and_then(|rule| child(rule, "portRange")) {
+                    admitted_ports.push((child_text(range, "from"), child_text(range, "to")));
                 }
             }
         }
@@ -366,7 +381,8 @@ async fn an_analysis_reports_only_the_paths_the_security_groups_admit() {
 
         // RULE 1: no reported path ENDS at the interface whose group admits nothing — a path
         // leaving it is another matter, since what a group admits is what reaches the interface
-        // it is attached to.
+        // it is attached to, and a new group "allows all outbound traffic", so the group a
+        // packet LEAVES through may well be that one.
         for finding in &reported {
             let ids = finding.component_ids();
             assert!(
@@ -375,9 +391,13 @@ async fn an_analysis_reports_only_the_paths_the_security_groups_admit() {
                  {ids:?} of {body}"
             );
             assert!(
-                !ids.contains(&closed_group),
-                "case {case:?}: {closed_group} admits nothing, so no path passes it: {ids:?} of \
-                 {body}"
+                !finding
+                    .hops()
+                    .iter()
+                    .any(|(id, direction)| id.as_ref() == Some(&closed_group)
+                        && direction.as_deref() == Some("ingress")),
+                "case {case:?}: {closed_group} admits nothing, so no path is let IN by a rule \
+                 of it: {ids:?} of {body}"
             );
         }
         // RULE 1: the admitted interface IS reported, both from the source and from the other
@@ -408,7 +428,7 @@ async fn an_analysis_reports_only_the_paths_the_security_groups_admit() {
             let sequence: Vec<Option<String>> = finding
                 .components
                 .iter()
-                .map(|(number, _)| number.clone())
+                .map(|(number, _, _)| number.clone())
                 .collect();
             let ordered: Vec<Option<String>> = (1..=finding.components.len())
                 .map(|position| Some(position.to_string()))
@@ -418,8 +438,9 @@ async fn an_analysis_reports_only_the_paths_the_security_groups_admit() {
                 "case {case:?}: the components are numbered in sequence order, got {sequence:?}"
             );
             // RULE 3: the subnet's network ACL filters a packet crossing it ONCE, so a path
-            // between two interfaces of one subnet reports no component twice.
-            let mut seen = ids.clone();
+            // between two interfaces of one subnet reports no hop twice — a group read in both
+            // directions being two hops, which is two rules rather than one component twice.
+            let mut seen = finding.hops();
             seen.sort();
             let before = seen.len();
             seen.dedup();

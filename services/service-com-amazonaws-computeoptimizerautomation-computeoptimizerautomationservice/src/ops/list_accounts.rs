@@ -252,9 +252,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // later account one position on. So the cursor names the account the
         // previous page stopped after rather than a count off the front, and the
         // resumed page is the accounts whose id sorts after it:
-        // `crate::state::resume_keyed_page`. It answers nothing for a cursor
-        // naming a position this sequence does not reach, which is a token this
-        // listing never minted and so the same refusal as one that does not
+        // `crate::state::resume_keyed_page`. A cursor that names an account id
+        // is served that suffix whatever became of the account it names — once
+        // that account has left the sequence, the suffix is the accounts sorting
+        // after its id, down to an empty page and no `nextToken` at the end of
+        // the walk. What the walk answers nothing for is a cursor that names NO
+        // account id and so resumes by a count off the front — one this listing
+        // never mints, every token it mints carrying the account id its page
+        // stopped at — whose position this sequence ends before: a token this
+        // listing never issued, and so the same refusal as one that does not
         // decode at all.
         let served: Option<(Vec<AccountInfo>, Option<String>)> = crate::state::resume_keyed_page(
             accounts,
@@ -275,8 +281,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The modelled 400 (`InvalidParameterValueException`), for a `nextToken` this
-/// operation did not issue. The model's `NextToken` pattern cannot express "a
-/// token of mine", so the check is in the handler rather than at the boundary.
+/// operation did not issue: one that decodes to no cursor at all, or one that
+/// names no account id — so it resumes by a count off the front rather than
+/// after an account — and names a position the sequence this listing pages ends
+/// before. A cursor naming an account id is served the accounts sorting after it
+/// instead, even once that account has left the sequence. The model's
+/// `NextToken` pattern cannot express "a token of mine", so the check is in the
+/// handler rather than at the boundary.
 fn unissued_token() -> ListAccountsError {
     ListAccountsErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
         message: Some(crate::state::constraint_report(

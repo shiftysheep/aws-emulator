@@ -251,6 +251,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // answered with for the list this modification leaves it holding, and the VPC
             // those same records name as their owner.
             record.vpc_id = zones.vpc_of(input.subnet_ids.iter().map(String::as_str));
+            // And which of them are DUAL-STACK subnets, read off the same records
+            // ([`crate::state::DbSubnetGroupRecord::ipv6_subnet_ids`]).
+            record.ipv6_subnet_ids = zones.dual_stack_among(&input.subnet_ids);
             record.subnet_ids = input.subnet_ids;
             record.subnet_zones = zones.into_zones_by_subnet();
             if let Some(description) = input.db_subnet_group_description {

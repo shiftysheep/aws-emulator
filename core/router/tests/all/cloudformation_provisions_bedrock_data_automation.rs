@@ -87,10 +87,12 @@ const LIBRARY_ACTIVE: &str = "ACTIVE";
 
 /// The clauses the owning service's refusal of a `type` outside its enumerated set carries: the
 /// member path, and the value set itself — `smithy_query(query="shape",shape="Type")` lists
-/// exactly DOCUMENT, IMAGE, AUDIO and VIDEO, in that order.
+/// DOCUMENT, IMAGE, AUDIO and VIDEO, which that service states in the order it lists any value
+/// set in (`services/service-com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice/src/service/validation.rs`
+/// states that rule).
 const ENUM_CLAUSE: &str =
     "Value at 'type' failed to satisfy constraint: Member must satisfy enum value set: \
-     [DOCUMENT, IMAGE, AUDIO, VIDEO]";
+     [AUDIO, VIDEO, IMAGE, DOCUMENT]";
 
 /// The SDK diagnostic that service's refusal is reported inside, and the handler class a
 /// refused create of an invalid request falls in.

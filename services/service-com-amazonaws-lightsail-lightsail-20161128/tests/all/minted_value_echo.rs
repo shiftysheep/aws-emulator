@@ -1,116 +1,99 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether a value the SERVICE minted publishes a string the CALLER chose — and
-//! how a suite states that it does not.
+//! Which ACCOUNT a value the service minted publishes — and how a suite states
+//! that it is not the caller's.
 //!
-//! A support code names the resource behind the record: the account the service
-//! holds that resource in, a `/`, and the identifier that service knows it by,
-//! which for a bucket's store is the handle the object-storage plane holds it
-//! under — `crate::state::support_code` over
-//! `crate::state::backing_bucket_store_id`, the store type ahead of a one-way
-//! digest of a record id drawn per process, so the digest's characters differ on
-//! every run of a suite.
-//! Searching such a value for a caller-chosen name therefore answers two
-//! different things: for a name the code's own alphabet cannot spell it answers
-//! "never", and for one that alphabet CAN spell it answers "whichever digest this
-//! run drew" — a three-character name of nothing but hexadecimal digits turns up
-//! inside a seventeen-character digest about once in a few thousand runs. An
-//! assertion whose outcome is drawn with the digest is no assertion, so the
-//! absence of the name is stated the two ways that hold for EVERY digest the
-//! service can mint:
+//! A support code names the resource behind the record: the account the
+//! Lightsail service holds that resource in, a `/`, and the identifier the
+//! service running it addresses it by (`crate::state::support_code`). The first
+//! field is therefore the SERVICE's own account — a customer never holds the
+//! stores, volumes and machines behind their Lightsail resources in their own
+//! account, which is why those resources are reached through support rather than
+//! directly — so a code that carried the account the call was signed for would
+//! name nothing the support team can look up, and a client comparing codes
+//! across accounts would read the caller back instead of the resource.
 //!
-//! * the code is never the one the NAME would have produced — neither the name
-//!   taken as the backing identifier nor the name digested as a record id, the
-//!   two ways a caller's name could reach a support code at all; and
-//! * the code carries the name NOWHERE, asserted for a name no digest spells,
-//!   which is where finding it is evidence of a copy rather than a coincidence.
+//! [`assert_support_code_names_the_service_account`] is `pub(crate)` so every
+//! suite that reads a support code holds it to this one statement rather than
+//! each carrying a copy of it.
 //!
-//! [`assert_support_code_publishes_no_name`] is `pub(crate)` so the bucket
-//! suites (`bucket_lifecycle.rs`, `bucket_store_identity.rs`) hold a support
-//! code to this one statement wherever they read one, rather than each carrying
-//! a copy of it.
+//! The rows span what the rule generalises over: the KIND of resource whose code
+//! is read — one whose backing resource is addressed by a name (a bucket's
+//! object store, a key pair) and one addressed by an id the backing service
+//! issues (a disk's block storage volume) — and, for the bucket, the length and
+//! alphabet of the caller-chosen name.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 use crate::instance_lifecycle::Emulator;
 
-/// Whether a published code can spell `value`, so finding `value` inside one
-/// says nothing about where it came from.
-///
-/// The alphabet is the code's own: the handle a bucket's support code names is
-/// the store type (`bucket`) ahead of a hex-encoded digest written in the ten
-/// digits and `a`..`f` in lower case, the two joined by `-`. A value carrying any
-/// other character — a letter the type and the digest both leave out, an
-/// upper-case letter — is one no handle holds, and no bucket name carries the `/`
-/// the code's account field is followed by. The empty value is spelled by every
-/// digest.
-pub(crate) fn a_digest_can_spell(value: &str) -> bool {
-    value
-        .chars()
-        .all(|c| matches!(c, '0'..='9' | 'a'..='f' | '-') || "bucket".contains(c))
-}
+/// How many decimal digits the account a support code names carries: 12, as
+/// every AWS account number does.
+const ACCOUNT_DIGITS: usize = 12;
 
-/// Assert the support `code` of a bucket publishes nothing of the caller-chosen
-/// `name`, whatever digest this run minted — the module's two statements, in
-/// that order.
-pub(crate) fn assert_support_code_publishes_no_name(case: &str, code: &str, name: &str) {
-    for (how, derived) in [
-        ("the name taken as the identifier", state::support_code(name)),
-        (
-            "the name digested as a record id",
-            state::support_code(&state::backing_bucket_store_id(name)),
-        ),
-    ] {
-        assert_ne!(
-            code, derived,
-            "case {case}: a support code names the store the service minted for this bucket, so \
-             it is never the code {how} would have produced, got {code:?}"
-        );
-    }
+/// The account the emulator signs its calls for (`engine::EMULATOR_ACCOUNT_ID`),
+/// which every ARN carries and no support code may.
+const CALLER_ACCOUNT: &str = "000000000000";
+
+/// Assert `code` is a support code of the published form — the account the
+/// service holds the backing resource in, a `/`, and the identifier that service
+/// addresses it by — and that the account it names is not the caller's.
+pub(crate) fn assert_support_code_names_the_service_account(case: &str, code: &str) {
+    let (account, named) = code.split_once('/').unwrap_or_else(|| {
+        panic!("case {case}: expected an account, a '/' and the backing identifier, got {code:?}")
+    });
     assert!(
-        a_digest_can_spell(name) || !code.contains(name),
-        "case {case}: the name the caller chose belongs to the name member, not to the support \
-         code, got {code:?}"
+        account.len() == ACCOUNT_DIGITS && account.chars().all(|c| c.is_ascii_digit()),
+        "case {case}: expected {ACCOUNT_DIGITS} decimal digits of account, got {code:?}"
+    );
+    assert_ne!(
+        account, CALLER_ACCOUNT,
+        "case {case}: a support code names the account the service holds the backing resource \
+         in, not the account the call was signed for, got {code:?}"
+    );
+    assert!(
+        !named.is_empty() && !named.chars().any(char::is_whitespace),
+        "case {case}: expected the backing identifier after the account, got {code:?}"
     );
 }
 
-/// One create case: the name the caller chose, and what makes that name a case.
+/// One resource whose support code is read: the case, and what makes it a case.
 struct Row {
     case: &'static str,
+    /// The bucket name the row creates, which is also the name its object store
+    /// is served under.
     name: &'static str,
 }
 
 /// The names, spanning what the rule generalises over: the alphabet the name is
-/// written in — one a digest spells and one it cannot — and its length at both
-/// bounds the modelled `BucketName` admits (length 3..54, pattern
-/// `^[a-z0-9][a-z0-9-]{1,52}[a-z0-9]$`, from
+/// written in and its length at both bounds the modelled `BucketName` admits
+/// (length 3..54, pattern `^[a-z0-9][a-z0-9-]{1,52}[a-z0-9]$`, from
 /// `smithy_query(query="shape",shape="BucketName")`).
 const ROWS: &[Row] = &[
     Row {
-        case: "the shortest name the model admits, every character one a digest spells",
+        case: "the shortest name the model admits",
         name: "abc",
     },
     Row {
-        case: "a digits-only name, likewise spelled by a digest",
+        case: "a digits-only name",
         name: "012345",
     },
     Row {
-        case: "the longest name the model admits, every character one a digest spells",
+        case: "the longest name the model admits",
         name: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbe",
     },
     Row {
-        case: "a hyphenated name carrying letters no digest spells",
+        case: "a hyphenated name",
         name: "minted-value-echo-bucket",
     },
 ];
 
-/// RULE: a bucket's support code names the store handle the service minted for
-/// it, so no name a caller can choose reaches it — whatever alphabet
-/// or length that name is written in — and the stored record answers the same
-/// code a later read reports.
+/// RULE: the support code of every bucket an account holds names the SERVICE's
+/// account and the name the bucket's store is served under, whatever alphabet or
+/// length the caller's name is written in — and the stored record answers the
+/// same code a later read reports.
 #[tokio::test]
-async fn no_caller_chosen_bucket_name_reaches_the_support_code() {
+async fn a_bucket_support_code_names_the_service_account_and_the_served_name() {
     // ONE account holding every row, so each case is made against a store that
     // already holds the rows before it.
     let emulator = Emulator::new();
@@ -125,7 +108,12 @@ async fn no_caller_chosen_bucket_name_reaches_the_support_code() {
             .await;
         let bucket = created["bucket"].clone();
         let code = support_code(case, &bucket);
-        assert_support_code_publishes_no_name(case, &code, row.name);
+        assert_support_code_names_the_service_account(case, &code);
+        assert!(
+            code.ends_with(&format!("/{}", row.name)),
+            "case {case}: expected the code to name the bucket's store by the name its endpoint \
+             serves it under, got {code:?}"
+        );
 
         // The round trip: the record the create reported is the one the reader
         // answers from, so the same code is published by both.
@@ -141,40 +129,66 @@ async fn no_caller_chosen_bucket_name_reaches_the_support_code() {
     }
 }
 
-/// RULE: a value is one a published code can spell exactly when every character
-/// of it is one the store type or its digest is written in — a lower-case
-/// hexadecimal digit, a letter of the type, or the `-` the two are joined by — so
-/// it is a value whose presence inside a code says nothing.
-#[test]
-fn a_digest_spells_a_value_exactly_when_every_character_is_one_a_code_is_written_in() {
-    // The rows walk the alphabet from both sides: values a digest can produce
-    // (the bucket names of [`ROWS`] among them) and values it cannot, each
-    // differing in the one character that decides the case.
-    let cases: &[(&str, bool)] = &[
-        ("", true),
-        ("abc", true),
-        ("012345", true),
-        ("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbe", true),
-        ("0123456789abcdef", true),
-        // The `-` the store type and its digest are joined by is one of its
-        // characters too, and so is every letter of the type itself.
-        ("abc-", true),
-        ("bucket", true),
-        // One character past the alphabet is enough: `g`, or the same digits in
-        // upper case, which a hex-encoded digest never carries.
-        ("abcg", false),
-        ("ABC", false),
-        ("storage-one", false),
-        ("minted-value-echo-bucket", false),
-        ("zzz", false),
-    ];
-    for (value, expected) in cases {
-        let actual = a_digest_can_spell(value);
-        assert_eq!(
-            actual, *expected,
-            "case {value:?}: expected a_digest_can_spell to answer {expected}, got {actual}"
+/// RULE: the account a support code names is the SERVICE's own whichever kind of
+/// resource reports it, so the codes of resources whose backing resource is
+/// addressed by a name and of one addressed by an id the backing service issues
+/// all open with the same account — and none of them with the caller's.
+#[tokio::test]
+async fn every_kind_of_record_names_the_one_service_account() {
+    let emulator = Emulator::new();
+
+    let bucket = emulator
+        .ok(
+            "CreateBucket",
+            json!({"bucketName": "minted-echo-accounts", "bundleId": "small_1_0"}),
+        )
+        .await["bucket"]
+        .clone();
+    let key_pair = emulator
+        .ok("CreateKeyPair", json!({"keyPairName": "minted-echo-kp"}))
+        .await["keyPair"]
+        .clone();
+    let disk = emulator
+        .ok(
+            "CreateDisk",
+            json!({
+                "diskName": "minted-echo-disk",
+                "availabilityZone": "us-east-1a",
+                "sizeInGb": 8,
+            }),
+        )
+        .await["operations"][0]
+        .clone();
+    assert_eq!(
+        disk["resourceName"].as_str(),
+        Some("minted-echo-disk"),
+        "expected the disk create to log an entry for the disk, got {disk:?}"
+    );
+    let disk_record = emulator
+        .ok("GetDisk", json!({"diskName": "minted-echo-disk"}))
+        .await["disk"]
+        .clone();
+
+    let mut accounts = std::collections::BTreeSet::new();
+    for (case, record) in [
+        ("the bucket's store, addressed by name", &bucket),
+        ("the key pair, addressed by name", &key_pair),
+        ("the disk's volume, addressed by its own id", &disk_record),
+    ] {
+        let code = support_code(case, record);
+        assert_support_code_names_the_service_account(case, &code);
+        accounts.insert(
+            code.split_once('/')
+                .map(|(account, _)| account.to_string())
+                .unwrap_or_default(),
         );
     }
+    assert_eq!(
+        accounts.len(),
+        1,
+        "expected every backing resource to be held in the ONE account the service holds them \
+         in, got {accounts:?}"
+    );
 }
 
 /// The `supportCode` of `record`, asserted present.

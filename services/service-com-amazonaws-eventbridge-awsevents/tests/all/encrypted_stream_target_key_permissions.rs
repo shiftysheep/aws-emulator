@@ -255,7 +255,7 @@ const NO_IDENTITY_POLICY: &str =
     "because no identity-based policy allows the kms:GenerateDataKey action";
 
 /// The closing clause KMS words when the KEY's own policy explicitly denies it.
-const RESOURCE_POLICY_DENY: &str = "with an explicit deny in a resource-based policy";
+const RESOURCE_POLICY_DENY: &str = "with an explicit deny in a resource-based policy.";
 
 /// `message` with each request id it reports replaced by `<id>`, asserting on the
 /// way that each one has the 8-4-4-4-12 form an AWS request id carries: the ids

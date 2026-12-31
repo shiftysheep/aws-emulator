@@ -177,8 +177,13 @@ fn merged_lists(
 
 /// The `name` one entry of a list carries, and `None` for an entry that is no object or
 /// carries none.
+///
+/// It is the merge key the core types declare for such a list, so it is read once here for
+/// every reading in this tree that matches two lists' entries up — the three-way reconcile
+/// of an add-on's own software among them
+/// ([`super::kubernetes_workloads::with_client_changes`]).
 #[must_use]
-fn name_of(entry: &::serde_json::Value) -> Option<&str> {
+pub(super) fn name_of(entry: &::serde_json::Value) -> Option<&str> {
     entry.get("name").and_then(::serde_json::Value::as_str)
 }
 

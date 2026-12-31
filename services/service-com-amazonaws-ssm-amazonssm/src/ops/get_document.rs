@@ -362,7 +362,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetDocumentOutput {
             name: Some(record.name.clone()),
-            created_date: Some(crate::state::wire_instant(version.created_date)),
+            // The DOCUMENT's own instant, which every read of its identity reports
+            // ([`crate::state::DocumentRecord::created_date`]) — not the instant the version
+            // whose content this read returns was published, which the version listing
+            // reports.
+            created_date: Some(crate::state::wire_instant(record.created_date())),
             display_name: version.display_name.clone(),
             version_name: version.version_name.clone(),
             document_version: Some(version.version.to_string()),

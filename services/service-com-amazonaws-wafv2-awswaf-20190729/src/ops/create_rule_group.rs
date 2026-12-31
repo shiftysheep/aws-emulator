@@ -242,16 +242,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A regular expression a rule carries has to BE a regular expression, by the
-        // same judgement the pattern-set path makes: an expression that does not parse
-        // is refused here, before any rule is stored, and the refusal names it.
-        if let Some(pattern) =
-            crate::state::unparseable_rule_regex(input.rules.as_deref().unwrap_or_default())
+        // A regular expression a rule carries has to be one WAF HOLDS and can inspect
+        // requests with, by the same judgement the pattern-set path makes
+        // (`crate::state::rule_regex_refusal`): an expression past the per-pattern
+        // character quota, and one that does not parse, are both refused here, before any
+        // rule is stored.
+        if let Some(refusal) =
+            crate::state::rule_regex_refusal(input.rules.as_deref().unwrap_or_default())
         {
-            return Err(CreateRuleGroupErrorModeled::WAFInvalidParameterException(
-                crate::state::invalid_regex_exception(crate::state::FIELD_STATEMENT, pattern),
-            )
-            .into());
+            return Err(refusal
+                .refuse(
+                    CreateRuleGroupErrorModeled::WAFLimitsExceededException,
+                    CreateRuleGroupErrorModeled::WAFInvalidParameterException,
+                )
+                .into());
         }
 
         // "You cannot use a rule group reference statement inside another rule

@@ -18,7 +18,8 @@
 //!   modelled `InvalidParameterValueException`, never an empty page, while an `Engine`
 //!   the service does not run at all is the modelled
 //!   `InvalidParameterCombinationException` naming it;
-//! * `DefaultOnly` reports the greatest minor version of each parameter group family;
+//! * `DefaultOnly` reports the default of the scope the request named: one version per
+//!   engine, or the greatest minor version of a family a pinned major version names;
 //! * the listing pages over the whole catalog in catalog order for any `MaxResults` the
 //!   service's page-size window admits;
 //! * describing engine versions is a READ: it changes nothing a later caller sees.
@@ -297,15 +298,36 @@ async fn a_combination_naming_no_offered_version_is_refused() {
     }
 }
 
-/// `DefaultOnly` reports the default of each parameter group family: the greatest minor
-/// version the catalog offers for that engine and major version. Checked unfiltered and
-/// per engine, against the defaults computed from the catalog itself.
+/// `DefaultOnly` reports the default of the SCOPE the request named: an engine has
+/// exactly one default version — the greatest release the catalog offers for it — while a
+/// request that pinned an engine and MAJOR version combination (through a version or a
+/// parameter group family) asks for that family's default, the greatest minor version of
+/// it. Checked unfiltered, per engine, and per family, against the defaults computed from
+/// the catalog itself.
 #[tokio::test]
-async fn default_only_reports_the_latest_version_of_each_family() {
+async fn default_only_reports_the_default_of_the_scope_the_request_named() {
     let router = router();
     let catalog = catalog(&router).await;
 
-    let defaults = |within: &[Reported]| -> Vec<Reported> {
+    // The greatest release of each engine inside `within`: the default of an ENGINE.
+    let engine_defaults = |within: &[Reported]| -> Vec<Reported> {
+        within
+            .iter()
+            .filter(|entry| {
+                let case = format!("{} {}", entry.engine, entry.version);
+                let parts = version_parts(&entry.version, &case);
+                !catalog.iter().any(|other| {
+                    let other_case = format!("{} {}", other.engine, other.version);
+                    other.engine == entry.engine
+                        && version_parts(&other.version, &other_case) > parts
+                })
+            })
+            .cloned()
+            .collect()
+    };
+    // The greatest minor version of each family inside `within`: the default of a
+    // FAMILY, which is the scope a pinned major version names.
+    let family_defaults = |within: &[Reported]| -> Vec<Reported> {
         within
             .iter()
             .filter(|entry| {
@@ -321,10 +343,8 @@ async fn default_only_reports_the_latest_version_of_each_family() {
             .collect()
     };
 
-    let mut rows: Vec<(Value, Vec<Reported>)> = vec![(
-        json!({ "DefaultOnly": true }),
-        defaults(&catalog),
-    )];
+    let mut rows: Vec<(Value, Vec<Reported>)> =
+        vec![(json!({ "DefaultOnly": true }), engine_defaults(&catalog))];
     let mut engines: Vec<String> = catalog.iter().map(|entry| entry.engine.clone()).collect();
     engines.sort();
     engines.dedup();
@@ -334,12 +354,44 @@ async fn default_only_reports_the_latest_version_of_each_family() {
             .filter(|entry| &entry.engine == engine)
             .cloned()
             .collect();
+        // ONE default per engine: the answer a client resolving "the default version of
+        // this engine" gets is a single entry.
+        let default_of_engine = engine_defaults(&of_engine);
+        assert_eq!(
+            default_of_engine.len(),
+            1,
+            "case {engine:?}: an engine has exactly one default version, got \
+             {default_of_engine:?}"
+        );
         rows.push((
             json!({ "Engine": engine, "DefaultOnly": true }),
-            defaults(&of_engine),
+            default_of_engine,
         ));
         // `DefaultOnly: false` is the default the model declares: it narrows nothing.
         rows.push((json!({ "Engine": engine, "DefaultOnly": false }), of_engine));
+    }
+    // A request that pins a major version — by family, and by a version of that family —
+    // asks for that family's own default instead.
+    let mut families: Vec<String> = catalog.iter().map(|entry| entry.family.clone()).collect();
+    families.sort();
+    families.dedup();
+    for family in &families {
+        let of_family: Vec<Reported> = catalog
+            .iter()
+            .filter(|entry| &entry.family == family)
+            .cloned()
+            .collect();
+        let default_of_family = family_defaults(&of_family);
+        rows.push((
+            json!({ "ParameterGroupFamily": family, "DefaultOnly": true }),
+            default_of_family.clone(),
+        ));
+        for entry in &of_family {
+            rows.push((
+                json!({ "EngineVersion": entry.version, "DefaultOnly": true }),
+                family_defaults(std::slice::from_ref(entry)),
+            ));
+        }
     }
 
     for (request, want) in rows {

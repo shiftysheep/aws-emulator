@@ -31,6 +31,10 @@ hex = { workspace = true }
 # provisioning of the Amazon SNS topic an assistant streams chat messages through, which
 # `CreateAssistant` and `DeleteAssistant` drive over the in-process callback.
 service-common = { path = "../common" }
+# Amazon AppIntegrations OWNS the DataIntegration a knowledge base's `appIntegrations`
+# source names, so `CreateKnowledgeBase` resolves that reference through that service's own
+# read-only seam (`state::app_integrations_source`) before it stores one.
+service-com-amazonaws-appintegrations-amazonappintegrationservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -182,37 +182,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Same gateway rule as every instance-scoped call, asked through the module that
         // states it: an `instanceId` naming no instance of this account is refused by the
-        // authorization step, before the addressed dataset is looked up at all.
-        if let Some(message) =
-            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
-        {
+        // authorization step, before the addressed dataset is looked up at all. It is asked
+        // AFTER the modelled constraints of the request, the `namespace` and `name` labels
+        // included: on this API the boundary walk judges those labels, so a malformed one
+        // never reaches here (see [`crate::service::instance_authorization`]). The sentence
+        // is the DATA LAKE's own, which is the API serving this route.
+        if let Some(message) = crate::service::instance_authorization::data_lake_instance_refusal(
+            &store,
+            &input.instance_id,
+        ) {
             return Err(UpdateDataLakeDatasetErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
-
-        // Inside an authorized instance, the NAME labels are held to their own modelled
-        // constraints — the same clauses the boundary walk states for every other member,
-        // stated here because these labels are judged AFTER the authorization above (see
-        // [`crate::service::instance_authorization`]). Both are judged together, so a
-        // request breaking both is refused about both.
-        if let Some(message) = crate::service::instance_authorization::resource_name_refusals(&[
-            (
-                &crate::service::instance_authorization::DATA_LAKE_NAMESPACE_NAME,
-                "namespace",
-                &input.namespace,
-            ),
-            (
-                &crate::service::instance_authorization::DATA_LAKE_DATASET_NAME,
-                "name",
-                &input.name,
-            ),
-        ]) {
-            return Err(UpdateDataLakeDatasetErrorModeled::ValidationException(
-                ValidationException {
                     message: Some(message),
                 },
             )

@@ -41,14 +41,22 @@ type PatternRow = (&'static str, &'static str, &'static str);
 
 /// A definition whose one `Task` state, named `state`, asks for the run-a-job pattern
 /// through `resource`.
+///
+/// The payload template carries the members the call that `Resource` names cannot be made
+/// without (`state::integration::REQUIRED_PARAMETERS`), so no row is refused for the
+/// request its template builds rather than for the PATTERN it asked for.
 fn parent_definition(state: &str, resource: &str, child_arn: &str) -> String {
+    let parameters = match resource.contains(":athena:") {
+        true => json!({ "QueryString": "SELECT 1" }),
+        false => json!({ "StateMachineArn": child_arn, "Input": {} }),
+    };
     json!({
         "StartAt": state,
         "States": {
             state: {
                 "Type": "Task",
                 "Resource": resource,
-                "Parameters": { "StateMachineArn": child_arn, "Input": {} },
+                "Parameters": parameters,
                 "End": true,
             }
         }

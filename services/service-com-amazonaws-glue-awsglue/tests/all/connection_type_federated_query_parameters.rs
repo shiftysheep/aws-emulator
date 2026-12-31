@@ -118,7 +118,7 @@ const PARAMETER_ROWS: &[ParameterRow] = &[
         member: "AthenaConnectionProperties",
         key: "kerberos_auth_enabled",
         display_name: "Kerberos authentication",
-        description: "Kerberos auth enabled",
+        description: "Kerberos authentication enabled or not",
         order: 5,
     },
     ParameterRow {

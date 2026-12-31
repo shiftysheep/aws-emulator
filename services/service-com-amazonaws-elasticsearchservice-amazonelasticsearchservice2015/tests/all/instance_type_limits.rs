@@ -33,6 +33,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::ops::types::E_S_PARTITION_INSTANCE_TYPE_VALUES;
 use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state as es;
+use service_com_amazonaws_opensearch_amazonopensearchservice::state as opensearch;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{call_in, router, Answer};
@@ -176,7 +177,7 @@ async fn a_published_instance_type_reports_a_limit_block_for_every_role_it_serve
         (
             "the warm tier",
             "7.10",
-            "ultrawarm1.xlarge.elasticsearch",
+            "ultrawarm1.large.elasticsearch",
             &[ROLE_ULTRA_WARM],
         ),
     ];
@@ -655,14 +656,33 @@ async fn each_role_publishes_its_documented_node_range() {
 }
 
 /// RULE: every instance type a REQUEST may name on this surface is one the shared catalog
-/// publishes, so there is a catalog entry behind every answer this surface can be asked for.
+/// publishes, bar the sizes the service has WITHDRAWN since the modelled snapshot was taken —
+/// so there is a catalog entry behind every answer this surface can be asked for, and none
+/// behind a size neither surface publishes any more.
 #[test]
 fn every_nameable_instance_type_is_one_the_catalog_publishes() {
+    // The shared catalog names the withdrawn sizes in its own spelling, so they are read back
+    // in this surface's one ([`es::catalog_instance_type`] is that translation the other way).
+    let withdrawn: Vec<String> = opensearch::WITHDRAWN_MODELLED_INSTANCE_TYPES
+        .iter()
+        .map(|instance_type| opensearch::legacy_instance_type(instance_type))
+        .collect();
     for instance_type in E_S_PARTITION_INSTANCE_TYPE_VALUES {
-        assert!(
+        let published = !withdrawn.iter().any(|value| value == instance_type);
+        assert_eq!(
             es::publishes_instance_type(instance_type),
+            published,
             "case {instance_type:?}: a type this surface admits must be one the catalog \
-             publishes"
+             publishes unless the service has withdrawn its size"
         );
     }
+
+    // Not vacuous: the snapshot really does declare a size the service has withdrawn.
+    assert!(
+        withdrawn
+            .iter()
+            .any(|value| E_S_PARTITION_INSTANCE_TYPE_VALUES.contains(&value.as_str())),
+        "case the modelled value set: expected it to declare a withdrawn size, got \
+         {withdrawn:?}"
+    );
 }

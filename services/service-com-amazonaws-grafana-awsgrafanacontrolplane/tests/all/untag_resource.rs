@@ -8,9 +8,10 @@
 //! a key it does not carry leaves the stored set as it was (the operation is
 //! `@idempotent`), and every key the request does not name is kept. The readers
 //! (`ListTagsForResource`, `DescribeWorkspace`, `ListWorkspaces`) then report the
-//! remaining set. A `resourceArn` naming no workspace this store holds is a
-//! `ResourceNotFoundException`, and one that names no Grafana workspace at all is a
-//! `ValidationException`; neither removes anything. A served tag removal answers 204 No
+//! remaining set. A `resourceArn` naming no workspace this store holds is refused by the
+//! tag plane's own `NotFoundException`, and one that names no Grafana workspace at all is
+//! refused in that plane's bad-request class; neither removes anything. A served tag removal
+//! answers 204 No
 //! Content with no body: its output structure declares no member, so there is nothing for
 //! a caller to parse.
 //!
@@ -470,7 +471,9 @@ async fn a_removed_key_can_be_associated_again() {
 }
 
 /// An ARN of the right form naming a workspace this store does not hold (never created,
-/// or deleted) is a `ResourceNotFoundException` naming the workspace.
+/// or deleted) is refused by the TAG PLANE's own not-found class: the code
+/// `NotFoundException` with the fixed sentence "Resource was not found", which names
+/// neither the id nor the account.
 #[tokio::test]
 async fn an_arn_naming_no_stored_workspace_is_a_resource_not_found() {
     let router = emulator();
@@ -500,6 +503,11 @@ async fn an_arn_naming_no_stored_workspace_is_a_resource_not_found() {
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 
+    // The tag plane's own refusal: its class, and the one fixed sentence it states —
+    // spelled out here rather than imported, so a wrong code or wording fails.
+    const NOT_FOUND_CODE: &str = "NotFoundException";
+    const NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
     for (case, id) in [
         ("a workspace id that was never minted", "g-ffffffffff".to_string()),
         ("a workspace that was deleted", created),
@@ -513,47 +521,70 @@ async fn an_arn_naming_no_stored_workspace_is_a_resource_not_found() {
         );
         assert_eq!(
             answer.error_code(),
-            "ResourceNotFoundException",
-            "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            NOT_FOUND_CODE,
+            "case {case:?}: expected {NOT_FOUND_CODE}, got {:?}",
             answer.body
         );
         assert_eq!(
-            answer.body["resourceId"].as_str(),
-            Some(id.as_str()),
-            "case {case:?}: the refusal must name the workspace, got {:?}",
+            answer.body["message"].as_str(),
+            Some(NOT_FOUND_MESSAGE),
+            "case {case:?}: expected the tag plane's fixed sentence, got {:?}",
+            answer.body
+        );
+        assert!(
+            !answer.body.to_string().contains(id.as_str()),
+            "case {case:?}: the refusal must disclose no workspace id, got {:?}",
             answer.body
         );
     }
 }
 
-/// `resourceArn` must name a Grafana workspace: the only resource this service tags.
-/// Every other form is refused with the modelled `ValidationException`, and the refusal
-/// removes nothing.
+/// `resourceArn` must name a Grafana workspace: the only resource this service tags. The
+/// TAG PLANE refuses every other value in its own bad-request class — one sentence for a
+/// value it could not read as an ARN at all and another for an ARN it read that names no
+/// resource of this service — and the refusal removes nothing.
 #[tokio::test]
 async fn an_arn_that_names_no_grafana_workspace_is_refused_and_removes_nothing() {
+    /// The tag plane's two sentences and its class, spelled out here rather than imported.
+    const BAD_SYNTAX: &str = "Invalid input resource arn: bad syntax";
+    const INVALID_ARN: &str = "Invalid input resource arn";
+    const BAD_REQUEST_CODE: &str = "BadRequestException";
+
     let router = emulator();
     let start = pairs(&[("env", "dev"), ("team", "observability")]);
     let id = create_workspace(&router, &start).await;
 
+    // (case, the value sent, the sentence the plane states for it)
     let cases = vec![
-        ("not an ARN at all", id.clone()),
-        ("an ARN of another service", format!("arn:aws:s3:{REGION}:{ACCOUNT}:/workspaces/{id}")),
+        ("not an ARN at all", id.clone(), BAD_SYNTAX),
+        (
+            "an ARN of another service",
+            format!("arn:aws:s3:{REGION}:{ACCOUNT}:/workspaces/{id}"),
+            INVALID_ARN,
+        ),
         (
             "a Grafana ARN naming another resource type",
             format!("arn:aws:grafana:{REGION}:{ACCOUNT}:/dashboards/{id}"),
+            INVALID_ARN,
         ),
         (
             "a workspaces ARN whose id is not a workspace id",
             format!("arn:aws:grafana:{REGION}:{ACCOUNT}:/workspaces/not-an-id"),
+            INVALID_ARN,
         ),
         (
             "a Grafana ARN with no resource section",
             format!("arn:aws:grafana:{REGION}:{ACCOUNT}:"),
+            INVALID_ARN,
         ),
-        ("an ARN with too few fields", format!("arn:aws:grafana:/workspaces/{id}")),
+        (
+            "an ARN with too few fields",
+            format!("arn:aws:grafana:/workspaces/{id}"),
+            BAD_SYNTAX,
+        ),
     ];
 
-    for (case, arn) in cases {
+    for (case, arn, sentence) in cases {
         let answer = untag(&router, &arn, &keys(&["env"])).await;
         assert_eq!(
             answer.status, 400,
@@ -562,8 +593,14 @@ async fn an_arn_that_names_no_grafana_workspace_is_refused_and_removes_nothing()
         );
         assert_eq!(
             answer.error_code(),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {:?}",
+            BAD_REQUEST_CODE,
+            "case {case:?}: expected {BAD_REQUEST_CODE}, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.body["message"].as_str(),
+            Some(sentence),
+            "case {case:?}: expected the tag plane's sentence for this class, got {:?}",
             answer.body
         );
     }

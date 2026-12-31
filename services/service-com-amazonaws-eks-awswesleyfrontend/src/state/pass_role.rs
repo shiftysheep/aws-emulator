@@ -243,6 +243,36 @@ pub const POD_IDENTITY_TRUST_POLICY_REFUSAL: &str =
 pub const CAPABILITY_ROLE_PRINCIPALS: &[&str] =
     &[CAPABILITY_SERVICE_PRINCIPAL, EKS_SERVICE_PRINCIPAL];
 
+/// Every action Amazon EKS performs on a capability's role in the call it assumes
+/// it with: the assume itself, and the session tags the capability plane attaches to
+/// the session it makes as that role.
+///
+/// A trust policy that withholds either is a role no capability could run as, so
+/// both are asked about ([`capability_role_trust_refusal`]) and both are named in the
+/// refusal a role that withholds one earns
+/// ([`capability_role_trust_policy_refusal`]).
+pub const CAPABILITY_ROLE_TRUST_ACTIONS: &[&str] = &[
+    ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION,
+    "sts:TagSession",
+];
+
+/// The refusal a capability `roleArn` that Amazon EKS cannot assume for the
+/// capability earns — a role whose trust policy grants the capability plane fewer
+/// than all of [`CAPABILITY_ROLE_TRUST_ACTIONS`], and a role IAM holds no record of.
+///
+/// Fixed text with no variable part: the only values in it are the rule's own — the
+/// actions the trust policy must grant and the service principal it must grant them
+/// to — which are read from the constants that state them rather than written out a
+/// second time. Nothing of the request is echoed, not even the role.
+#[must_use]
+pub fn capability_role_trust_policy_refusal() -> String {
+    format!(
+        "The trust policy for the provided role is invalid. The policy must include {} \
+         actions granting access to the AWS service {CAPABILITY_SERVICE_PRINCIPAL}",
+        CAPABILITY_ROLE_TRUST_ACTIONS.join(" and ")
+    )
+}
+
 /// The EC2 error code for a subnet id no subnet of the account carries.
 pub const EC2_INVALID_SUBNET_ID_NOT_FOUND: &str = "InvalidSubnetID.NotFound";
 

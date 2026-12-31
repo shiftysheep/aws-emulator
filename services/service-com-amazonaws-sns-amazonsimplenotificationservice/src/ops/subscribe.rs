@@ -249,7 +249,7 @@ fn endpoint_matches_protocol(protocol: &str, endpoint: &str) -> bool {
         // What tells an `application` protocol's endpoint from a topic or
         // platform-application ARN of the same service is the endpoint resource the
         // shared prefix names.
-        "application" => names(endpoint, "sns", state::PLATFORM_ENDPOINT_PREFIX),
+        "application" => state::names_a_platform_endpoint(endpoint),
         "lambda" => names(endpoint, "lambda", LAMBDA_FUNCTION_PREFIX),
         "firehose" => names(endpoint, "firehose", FIREHOSE_STREAM_PREFIX),
         _ => false,
@@ -757,7 +757,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> Subscribe<Eng> {
         }
         // The filter policy and its scope are judged against EACH OTHER, which neither
         // per-attribute rule above can do on its own.
-        if let Some(message) = state::filter_policy_pair_refusal(&would_hold) {
+        if let Some(message) = state::filter_policy_pair_refusal(
+            &would_hold,
+            state::AttributeMember::Map,
+        ) {
             return Err(SubscribeErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message),

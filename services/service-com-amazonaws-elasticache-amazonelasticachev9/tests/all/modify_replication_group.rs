@@ -240,9 +240,16 @@ async fn a_setting_the_pending_shape_cannot_hold_is_applied_at_once_and_read_bac
         AppliedCase {
             // "When Durability is set to default, the service resolves the
             // actual durability": the resolved value is what
-            // `EffectiveDurability` reports.
+            // `EffectiveDurability` reports. A durability setting is made at
+            // create only on a cluster mode enabled group running a node type
+            // that offers it, which is the shape this row's group has.
             case: "durability back to default",
-            extra: &[("Durability", "sync")],
+            extra: &[
+                ("Durability", "sync"),
+                ("ClusterMode", "enabled"),
+                ("NumNodeGroups", "1"),
+                ("CacheNodeType", "cache.m7g.large"),
+            ],
             modify: &[("Durability", "default")],
             expected: &[
                 ("ReplicationGroup/Durability", "default"),
@@ -310,16 +317,18 @@ async fn a_setting_the_pending_shape_cannot_hold_is_applied_at_once_and_read_bac
             format!("applied-{index}")
         };
         create_group(&emulator, case.case, &id, case.extra).await;
-        std::thread::sleep(PAST_TRANSITION);
+        // The group takes the modify once the clock has carried it to
+        // `available`, reached by looking again rather than by waiting a span.
+        poll_group_available(&emulator, case.case, &id).await;
 
         let answered = modify_accepted(&emulator, case.case, &id, case.modify).await;
         assert_reports(case.case, "the answer", &answered, case.expected);
 
         // The answer and a later describe are both built from the one stored
         // group, so they cannot disagree — and the change outlives the
-        // transition the asynchronous rows start.
-        std::thread::sleep(PAST_TRANSITION);
-        let described = describe_group(&emulator, case.case, &id).await;
+        // transition the asynchronous rows start, which is looked for rather
+        // than waited out.
+        let described = poll_group_available(&emulator, case.case, &id).await;
         assert_reports(case.case, "a later describe", &described, case.expected);
         assert_eq!(
             described.text("ReplicationGroup/Status"),

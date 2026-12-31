@@ -390,16 +390,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to run as a standalone DB cluster" — before it is deleted. The membership is the
         // group's own record, read through the one reading of it this service has, and the
         // refusal is the same modelled state fault a cluster that still holds DB instances
-        // earns.
-        if store
-            .db_cluster_group_of_member(&region, &cluster_arn)
-            .is_some()
-        {
+        // earns, naming the cluster by its immutable resource id and the group that holds it
+        // ([`crate::state::cluster_is_a_cluster_group_member_message`]).
+        if let Some(group) = store.db_cluster_group_of_member(&region, &cluster_arn) {
+            let message = crate::state::cluster_is_a_cluster_group_member_message(
+                &resource_id,
+                &group.identifier,
+            );
             return Err(DeleteDBClusterErrorModeled::InvalidDBClusterStateFault(
                 InvalidDBClusterStateFault {
-                    message: Some(
-                        crate::state::CLUSTER_STILL_IN_A_CLUSTER_GROUP_MESSAGE.to_string(),
-                    ),
+                    message: Some(message),
                 },
             )
             .into());

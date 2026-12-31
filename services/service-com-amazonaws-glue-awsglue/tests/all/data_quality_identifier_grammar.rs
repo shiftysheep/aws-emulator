@@ -218,7 +218,9 @@ async fn a_well_formed_pair_is_resolved_instead_of_refused_as_malformed() {
             ),
             (
                 "GetDataQualityModel",
-                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
+                // The training-status read is addressed BY the profile, so the profile this
+                // account never issued is what it reports as missing, naming the id.
+                messages::data_profile_not_found(&profile),
             ),
         ] {
             let (status, answer) = call(

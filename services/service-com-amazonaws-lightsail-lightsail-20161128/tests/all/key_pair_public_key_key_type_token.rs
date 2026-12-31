@@ -9,12 +9,12 @@
 //! dispatched by the multi-service router, so the modelled-constraint walk and
 //! the handlers are exercised rather than bypassed.
 //!
-//! The rule under test: a member documented as a base64-encoded key carries the
-//! key's base64 and NOTHING else, so no key-type token stands in front of it —
-//! the token is text, not base64, and a value carrying it is one a base64 decoder
-//! refuses. Putting the token back is the CONSUMER's step: the algorithm name,
-//! one space and the reported value are the key's OpenSSH line, which the
-//! OpenSSH text reader takes and which names the key the value carries. The
+//! The rule under test: the member carries the key's OpenSSH public key LINE —
+//! the key-type token, a space and the key's base64 — so an OpenSSH text reader
+//! takes the value AS IT STANDS: a client writes it into an `authorized_keys`
+//! entry or a `.pub` file without working out which label belongs in front of
+//! it. The label is the one the KEY reports, so the two agree; no comment field
+//! follows the key, a comment naming the key's owner rather than the key. The
 //! service's own reader of a submitted public key takes the reported value
 //! unchanged, so a reported pair imports again exactly as it was reported.
 //!
@@ -139,14 +139,14 @@ async fn published_fingerprint(
         .to_string()
 }
 
-/// RULE: a reported public half carries no key-type token — it is the key's
-/// base64 alone — and the token a consumer puts in front of it makes the key's
-/// OpenSSH line, which the OpenSSH text reader takes and which names the key the
-/// value carries. The service's own reader of a submitted public key takes that
-/// same reported value, publishing for the pair it holds the fingerprint that
-/// key's DER public half determines.
+/// RULE: a reported public half carries the key's OpenSSH public key line — the
+/// key-type token, a space and the key's base64 — so the OpenSSH text reader
+/// takes the value as it stands, the token it opens with is the one the key
+/// itself reports, and no comment follows the key. The service's own reader of a
+/// submitted public key takes that same reported value, publishing for the pair
+/// it holds the fingerprint that key's DER public half determines.
 #[tokio::test]
-async fn a_reported_public_key_carries_no_key_type_token() {
+async fn a_reported_public_key_carries_its_key_type_token() {
     for row in ROWS {
         // One emulator per row: a row's calls are the first of their kind on a
         // fresh account, which is what mints the pairs they report.
@@ -155,28 +155,28 @@ async fn a_reported_public_key_carries_no_key_type_token() {
         for (name, reported) in row.report(&emulator).await {
             let case = &format!("{}, pair {name}", row.case);
 
-            // The value opens straight into the key material: the defect this
-            // rule is about is a text label standing in a base64 member.
+            // The value opens with the key type a consumer needs in front of the
+            // key material: the defect this rule is about is a bare body an SSH
+            // tool cannot parse.
+            let body = reported.strip_prefix(&format!("{SSH_RSA} ")).unwrap_or_else(|| {
+                panic!("case {case}: expected the {SSH_RSA} key type before the key, got {reported:?}")
+            });
             assert!(
-                !reported.starts_with(SSH_RSA),
-                "case {case}: expected no key type before the key, got {reported:?}"
-            );
-            assert!(
-                !reported.chars().any(char::is_whitespace),
-                "case {case}: expected one base64 token, got {reported:?}"
+                !body.chars().any(char::is_whitespace),
+                "case {case}: expected the key's base64 after the key type and nothing else, got \
+                 {reported:?}"
             );
 
-            // Read by the crate that implements the OpenSSH text formats once
-            // the CONSUMER has put the algorithm name back — the step a client
-            // writing an `authorized_keys` entry, a `.pub` file or an
-            // `ssh-import-id` input performs on the member.
-            let line = format!("{SSH_RSA} {reported}");
-            let key = ::ssh_key::PublicKey::from_openssh(&line).unwrap_or_else(|error| {
+            // Read by the crate that implements the OpenSSH text formats from
+            // the value AS REPORTED — the step a client writing an
+            // `authorized_keys` entry, a `.pub` file or an `ssh-import-id` input
+            // performs with it.
+            let key = ::ssh_key::PublicKey::from_openssh(&reported).unwrap_or_else(|error| {
                 panic!(
-                    "case {case}: expected {line:?} to be read as an SSH public key: {error}"
+                    "case {case}: expected {reported:?} to be read as an SSH public key: {error}"
                 )
             });
-            // The token the consumer put back is the one the KEY reports, read
+            // The token the value opens with is the one the KEY reports, read
             // off the key rather than assumed, so the label and the key agree.
             assert_eq!(
                 key.algorithm().as_str(),

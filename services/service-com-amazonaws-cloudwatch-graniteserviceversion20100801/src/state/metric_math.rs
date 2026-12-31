@@ -35,6 +35,26 @@ pub struct MathSeries {
     /// series that still IS a metric's series carries it: every series an operator or a
     /// function computes is a new series, which no detector was created for.
     pub metric: Option<SeriesMetric>,
+    /// What the DATA SOURCE that served this series said about THIS series, when it is one a
+    /// connector returned rather than a value computed from others ([`SourceReport`]).
+    pub source: Option<SourceReport>,
+}
+
+/// What a data source said about ONE of the series it answered with: the status that result
+/// carried and the messages reported beside it.
+///
+/// "A GetMetricData call returns an array of MetricDataResult structures. Each of these
+/// structures includes the data points for that metric, along with the timestamps of those data
+/// points and other identifying information" (`MetricDataResult`) — `StatusCode` and `Messages`
+/// are members of the RESULT, so an account of one result belongs to the series that result
+/// carried and to no other. A report whose `status` is `None` is a result the source itself
+/// reported as complete.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceReport {
+    /// The modelled `StatusCode` the source's own result carried, when it was not `Complete`.
+    pub status: Option<String>,
+    /// The `(Code, Value)` pairs that result reported beside its data.
+    pub messages: Vec<(String, String)>,
 }
 
 /// The metric one series was retrieved for: the identity of the stored series, and the
@@ -58,12 +78,19 @@ impl MathSeries {
             label: label.into(),
             points,
             metric: None,
+            source: None,
         }
     }
 
     /// The same series, remembering the metric it was retrieved for.
     pub fn of_metric(mut self, metric: SeriesMetric) -> Self {
         self.metric = Some(metric);
+        self
+    }
+
+    /// The same series, remembering what the DATA SOURCE that served it said about it.
+    pub fn of_source(mut self, source: SourceReport) -> Self {
+        self.source = Some(source);
         self
     }
 }
@@ -753,6 +780,25 @@ pub fn parse(expression: &str) -> Result<Expression, MathError> {
     Ok(parsed)
 }
 
+/// The characters that BREAK A LINE, each of which ends the one line a quoted string of an
+/// expression is written on: the two a client sends a raw newline as, the vertical tab and form
+/// feed that end a line with them, and the three the Unicode line-breaking classes add (next
+/// line, line separator, paragraph separator).
+///
+/// A STRING LITERAL of this language is written on one line, so none of them is a character such
+/// a literal may carry and an expression carrying one inside a quoted argument is refused rather
+/// than read as text with a line break in it ([`tokenize`]). BETWEEN tokens they are whitespace
+/// like any other, which is how an expression is written across several lines; horizontal
+/// whitespace separates tokens wherever it stands.
+const LINE_BREAKS: [char; 7] = [
+    '\n', '\r', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}',
+];
+
+/// Whether `character` breaks the line a quoted string is written on ([`LINE_BREAKS`]).
+fn breaks_the_line(character: char) -> bool {
+    LINE_BREAKS.contains(&character)
+}
+
 /// Split an expression into its tokens.
 #[allow(clippy::too_many_lines)]
 fn tokenize(expression: &str) -> Result<Vec<Token>, MathError> {
@@ -770,6 +816,12 @@ fn tokenize(expression: &str) -> Result<Vec<Token>, MathError> {
                 let mut text = String::new();
                 let mut closed = false;
                 while let Some(&character) = characters.get(index) {
+                    // A quoted string is written on ONE line: a character that breaks the line
+                    // is no character of a string literal, so the expression carrying it is
+                    // refused rather than read as text with a break in it ([`LINE_BREAKS`]).
+                    if breaks_the_line(character) {
+                        return Err(MathError::new("Invalid syntax"));
+                    }
                     index += 1;
                     if character == current {
                         closed = true;
@@ -1353,6 +1405,7 @@ impl<'a> Evaluation<'a> {
                 label: series.label,
                 points: Vec::new(),
                 metric: None,
+                source: None,
             };
         }
         let mut points = Vec::with_capacity(series.points.len());
@@ -1372,6 +1425,7 @@ impl<'a> Evaluation<'a> {
             points,
             // A transformed series is a new series, not the metric's own.
             metric: None,
+            source: None,
         }
     }
 
@@ -1503,6 +1557,7 @@ impl<'a> Evaluation<'a> {
                 label: series.label,
                 points: Vec::new(),
                 metric: None,
+                source: None,
             };
         }
         // Both sides' time stamps, in time order: this series' own points, plus the keys only
@@ -1548,6 +1603,7 @@ impl<'a> Evaluation<'a> {
             points,
             // A combined series is a new series, not the metric's own.
             metric: None,
+            source: None,
         }
     }
 
@@ -2011,6 +2067,7 @@ impl<'a> Evaluation<'a> {
                 label: series.label,
                 points: Vec::new(),
                 metric: None,
+                source: None,
             };
         }
         let mut points = Vec::with_capacity(series.points.len());
@@ -2028,6 +2085,7 @@ impl<'a> Evaluation<'a> {
             points,
             // A series of time fields is a new series, not the metric's own.
             metric: None,
+            source: None,
         }
     }
 
@@ -2062,6 +2120,7 @@ impl<'a> Evaluation<'a> {
                 label: series.label.clone(),
                 points: Vec::new(),
                 metric: None,
+                source: None,
             };
         }
         let mut points = Vec::with_capacity(series.points.len());
@@ -2103,6 +2162,7 @@ impl<'a> Evaluation<'a> {
             points,
             // A sequence function's series is a new series, not the metric's own.
             metric: None,
+            source: None,
         }
     }
 
@@ -2510,6 +2570,7 @@ fn fill_series(series: &MathSeries, grid: &[f64], mode: &FillMode) -> MathSeries
         points,
         // A filled series is a new series, not the metric's own.
         metric: None,
+        source: None,
     }
 }
 

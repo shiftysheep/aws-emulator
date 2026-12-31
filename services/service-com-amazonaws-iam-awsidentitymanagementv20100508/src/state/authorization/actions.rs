@@ -583,5 +583,13 @@ pub const GET_WORKLOAD_IDENTITY_TEMPLATE: &str = "iam:GetWorkloadIdentityTemplat
 pub const GET_WORKLOAD_IDENTITY_TEMPLATE_ATTESTATION_POLICY: &str =
     "iam:GetWorkloadIdentityTemplateAttestationPolicy";
 
+/// `iam:PutWorkloadIdentityTemplateAttestationPolicy`.
+pub const PUT_WORKLOAD_IDENTITY_TEMPLATE_ATTESTATION_POLICY: &str =
+    "iam:PutWorkloadIdentityTemplateAttestationPolicy";
+
+/// `iam:DeleteWorkloadIdentityTemplateAttestationPolicy`.
+pub const DELETE_WORKLOAD_IDENTITY_TEMPLATE_ATTESTATION_POLICY: &str =
+    "iam:DeleteWorkloadIdentityTemplateAttestationPolicy";
+
 /// `iam:DeleteWorkloadIdentityTemplate`.
 pub const DELETE_WORKLOAD_IDENTITY_TEMPLATE: &str = "iam:DeleteWorkloadIdentityTemplate";

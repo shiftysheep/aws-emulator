@@ -161,11 +161,14 @@ async fn create_slo(router: &MultiServiceRouter, name: &str, key_attributes: &Va
 ///
 /// The rows differ along what the rule generalises over: whether `Type` is absent or carries
 /// an unusable value, the SIZE of the map (one entry to the modelled maximum of four), WHICH
-/// other attributes it names (`Name`, `Environment`, `ResourceType`, `Identifier`), the
-/// CASING of the key (`type` is not `Type`) and the kind of near miss in the value (an
-/// unknown type, a documented type in the wrong case, a documented type with a trailing
-/// space, a documented type with a plural, and an `AWS::` type that is not one of the two).
-/// Each row is sent to all four reads.
+/// other attributes it names (`Name`, `Environment`, `ResourceType`, `Identifier`) and the
+/// kind of near miss in the value (an unknown type, a documented type in the wrong case, a
+/// documented type with a trailing space, a documented type with a plural, and an `AWS::` type
+/// that is not one of the two). Each row is sent to all four reads.
+///
+/// A map carrying a NAME that is no attribute of the entity model at all — `Type` spelled in
+/// another case among them — is a different rule, answered before this one and covered by
+/// `collection_member_constraint_clauses`.
 #[tokio::test]
 async fn an_identity_that_names_no_entity_type_is_refused_by_every_entity_read() {
     /// The requirement a map with NO `Type` violates: the identity names no kind of object.
@@ -175,11 +178,6 @@ async fn an_identity_that_names_no_entity_type_is_refused_by_every_entity_read()
          [AWS::Resource, AWS::Service, RemoteService, Resource, Service]";
 
     let cases: Vec<(&str, Value, &str)> = vec![
-        (
-            "no Type at all: a single mis-spelled attribute",
-            json!({ "Colour": "blue" }),
-            ABSENT,
-        ),
         ("no Type: the name alone", json!({ "Name": "checkout" }), ABSENT),
         (
             "no Type: the environment alone",
@@ -198,11 +196,6 @@ async fn an_identity_that_names_no_entity_type_is_refused_by_every_entity_read()
                 "Identifier": "orders-table",
                 "Environment": "eks:prod/default"
             }),
-            ABSENT,
-        ),
-        (
-            "the key is lower-case 'type', which is a different attribute",
-            json!({ "type": "Service", "Name": "checkout", "Environment": "eks:prod/default" }),
             ABSENT,
         ),
         (
@@ -405,10 +398,13 @@ async fn an_identity_that_names_the_documented_minimum_is_served() {
 /// The rows differ along what the rule generalises over: the `Type` (all five documented
 /// values, so both halves of the member's per-type list are covered), WHICH applicable
 /// attribute is missing (`Name`, `Environment`, `ResourceType`, `Identifier`, and both of a
-/// pair at once), the SIZE of the map (one entry to the modelled maximum of four), whether
+/// pair at once), the SIZE of the map (one entry to the modelled maximum of four) and whether
 /// the attributes it does carry are ones its own `Type` makes applicable (a service identity
-/// carrying a resource's pair, and the reverse), and the CASING of an applicable attribute's
-/// key (`name` is not `Name`). Each row is sent to all four reads.
+/// carrying a resource's pair, and the reverse). Each row is sent to all four reads.
+///
+/// An applicable attribute's key spelled in another CASE names no attribute of the entity
+/// model at all, which is the rule answered before this one
+/// (`collection_member_constraint_clauses`).
 #[tokio::test]
 async fn an_identity_short_of_the_documented_minimum_is_refused_by_every_entity_read() {
     /// The requirement a map that does not carry `attribute` violates.
@@ -435,11 +431,6 @@ async fn an_identity_short_of_the_documented_minimum_is_refused_by_every_entity_
         (
             "a service placed but not named",
             json!({ "Type": "Service", "Environment": "eks:prod/default" }),
-            vec![missing("Name")],
-        ),
-        (
-            "a service identity whose Name key is lower-case, a different attribute",
-            json!({ "Type": "Service", "name": "checkout", "Environment": "eks:prod/default" }),
             vec![missing("Name")],
         ),
         (

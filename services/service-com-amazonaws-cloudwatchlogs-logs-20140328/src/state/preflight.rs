@@ -301,3 +301,92 @@ pub fn log_group_identifier_length_refusal(identifier: &str) -> Option<String> {
         })
         .then(crate::service::log_name_length_message)
 }
+
+/// The separator a saved query definition's name puts it in a FOLDER with: `name` is "A name
+/// for the query definition [...] You can use the name to create a folder structure for your
+/// queries. To create a folder, use a forward slash (/) to prefix your query name with a
+/// folder name" (`smithy_query(query="doc",shape="PutQueryDefinitionRequest",member="name")`).
+const QUERY_DEFINITION_FOLDER_SEPARATOR: char = '/';
+
+/// How CloudWatch Logs refuses a query-definition name PREFIX that is not a folder path: a
+/// prefix is read as folder names joined by [`QUERY_DEFINITION_FOLDER_SEPARATOR`], so one that
+/// opens or closes with the separator, or that runs two of them together, names a folder with
+/// no name and selects nothing.
+///
+/// Fixed text, carrying nothing of the prefix submitted; the service states it under the
+/// member's own name in the sentence rather than the member's spelling.
+pub const QUERY_DEFINITION_NAME_PREFIX_FOLDER_MESSAGE: &str =
+    "QueryNamePrefix parameter can not starts or ends with '/' and must not contains \
+     consecutive '/'";
+
+/// Why CloudWatch Logs refuses a `queryDefinitionNamePrefix` before it enumerates anything, or
+/// `None` for a prefix it reads as a folder path.
+///
+/// The refusal carries the AWS SDK's own envelope clause
+/// ([`with_sdk_error_envelope`]), because this is one of the sentences the service words that
+/// way, and travels under the parameter error the read declares
+/// ([`ENVELOPE_INVALID_PARAMETER`]).
+pub fn query_definition_name_prefix_refusal(prefix: &str) -> Option<String> {
+    let separator = QUERY_DEFINITION_FOLDER_SEPARATOR;
+    let consecutive = format!("{separator}{separator}");
+    (prefix.starts_with(separator)
+        || prefix.ends_with(separator)
+        || prefix.contains(&consecutive))
+    .then(|| {
+        with_sdk_error_envelope(
+            QUERY_DEFINITION_NAME_PREFIX_FOLDER_MESSAGE,
+            ENVELOPE_INVALID_PARAMETER,
+        )
+    })
+}
+
+/// How CloudWatch Logs refuses a log-group identifier a surface reads as an ARN and was handed
+/// something that is not one: the value could not be parsed as an ARN at all, which is what the
+/// sentence says. Fixed text, carrying nothing of the value.
+pub const LOG_GROUP_ARN_UNPARSABLE_MESSAGE: &str = "Could not parse LogGroup as a valid ARN.";
+
+/// How CloudWatch Logs refuses an ARN of this service that names something other than a log
+/// group: the ARN parses, and no log group name can be taken out of it, which is what the
+/// sentence says — quoting the ARN it was handed, the one value it carries.
+pub fn log_group_arn_without_a_name_message(arn: &str) -> String {
+    format!("Failed to extract log group name from arn: {arn}")
+}
+
+/// How CloudWatch Logs refuses a log-group ARN of another PARTITION: an ARN is reachable only
+/// through its own partition's endpoints, so one of another partition names no log group this
+/// endpoint can reach, and the refusal states the partition the request had to name.
+///
+/// Fixed text whose ONE variable part is the partition this endpoint serves, read off an ARN
+/// this service mints rather than spelled here ([`is_log_group_arn_form`]).
+pub fn cross_partition_log_group_arn_message(partition: &str) -> String {
+    format!("Invalid LogGroup ARN. Expected partition: {partition}")
+}
+
+/// Why CloudWatch Logs refuses a log group identifier a surface reads as an ARN ALONE, or
+/// `None` for one it resolves to a log group of this endpoint.
+///
+/// `StartLiveTail$logGroupIdentifiers` is "An array where each item in the array is a log group
+/// to include in the Live Tail session" and every recorded refusal of one reads the item as an
+/// ARN: a bare NAME is not an ARN at all ([`LOG_GROUP_ARN_UNPARSABLE_MESSAGE`]), and an ARN is
+/// then held to the endpoint it was sent to and to the resource it names — another partition
+/// ([`cross_partition_log_group_arn_message`]), another Region
+/// ([`cross_region_log_group_arn_message`]), or a resource of this service that is not a log
+/// group ([`log_group_arn_without_a_name_message`]) each name no log group this session could
+/// tail.
+///
+/// `region` is the Region the request is served in, taken from its own credential scope
+/// ([`request_region`]) rather than from the value being judged.
+pub fn log_group_arn_identifier_refusal(identifier: &str, region: &str) -> Option<String> {
+    let Some(parsed) = ::service_common::arn::parse(identifier) else {
+        return Some(LOG_GROUP_ARN_UNPARSABLE_MESSAGE.to_string());
+    };
+    let partition = emulator_arn_partition();
+    if parsed.partition != partition {
+        return Some(cross_partition_log_group_arn_message(&partition));
+    }
+    if parsed.region != region {
+        return Some(cross_region_log_group_arn_message(region));
+    }
+    (!is_log_group_arn_form(identifier))
+        .then(|| log_group_arn_without_a_name_message(identifier))
+}

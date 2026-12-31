@@ -87,6 +87,10 @@ const APPLICATION_OPTIONS: &str = "aws:elasticbeanstalk:application";
 /// The namespace of the health system an environment runs and how the agent on
 /// its instances reports.
 const HEALTH_REPORTING: &str = "aws:elasticbeanstalk:healthreporting:system";
+/// The namespace of the MANAGED platform updates an environment takes: the
+/// window they run in, which a caller chooses, and the role the service runs
+/// them under, which the service itself holds.
+const MANAGED_ACTIONS: &str = "aws:elasticbeanstalk:managedactions";
 
 /// The logical ids Elastic Beanstalk's environment stack gives the resources the
 /// rows name: the two an environment's instances are launched from (a saved
@@ -237,6 +241,67 @@ const INVENTORY: &[InventoryRow] = &[
         environment_resource: "",
         defaulted: false,
         resolved_by_the_service: true,
+    },
+    // The DOCUMENT that agent reports against is the service's for the same
+    // reason: the service generates it for the agent it runs, so it is the layer
+    // behind the option whether or not a value stands there yet.
+    InventoryRow {
+        namespace: HEALTH_REPORTING,
+        option_name: "ConfigDocument",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: true,
+    },
+    // The role an environment's MANAGED platform updates run under is the
+    // service-linked one the service itself assumes, so it is the service's as
+    // well — while the window those updates run in is a caller's to choose, and
+    // is owed to no layer until one does.
+    InventoryRow {
+        namespace: MANAGED_ACTIONS,
+        option_name: "ServiceRoleForManagedUpdates",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: true,
+    },
+    InventoryRow {
+        namespace: MANAGED_ACTIONS,
+        option_name: "PreferredStartTime",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: false,
+    },
+    // The Spot purchase: the On-Demand BASE is the capacity the group the
+    // service provisions runs whatever Spot capacity a configuration asks for
+    // beyond it, so it is the service's; whether that group buys Spot capacity
+    // at all, and what it pays for it, only a configuration says — the reference
+    // publishes no value the platform version puts in force for either, so both
+    // are in the set at no value and owed to no layer.
+    InventoryRow {
+        namespace: INSTANCES,
+        option_name: "SpotFleetOnDemandBase",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: true,
+    },
+    InventoryRow {
+        namespace: INSTANCES,
+        option_name: "EnableSpot",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: false,
+    },
+    InventoryRow {
+        namespace: INSTANCES,
+        option_name: "SpotMaxPrice",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: false,
     },
 ];
 

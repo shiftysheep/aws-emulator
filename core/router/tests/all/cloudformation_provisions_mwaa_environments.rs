@@ -949,17 +949,18 @@ const REFUSED: &[Refused] = &[
         stack_name: "mwaa-environment-bad-class",
         name: "airflow-bad-class",
         properties: unknown_class_properties,
-        sentence: "mw1.nano is not a supported EnvironmentClass. Valid values: mw1.micro, \
-                   mw1.small, mw1.medium, mw1.large, mw1.xlarge, mw1.2xlarge.",
+        sentence: "The environment class is invalid: mw1.nano.Please refer to AWS \
+                   documentation for the supported classes.",
     },
-    // An Apache Airflow version it does not run, which is the same rule over another member.
+    // An Apache Airflow version it has taken out of support, which is the same rule over
+    // another member.
     Refused {
         case: "an Apache Airflow version the service does not run",
         stack_name: "mwaa-environment-bad-version",
         name: "airflow-bad-version",
         properties: unknown_version_properties,
-        sentence: "1.10.12 is not a supported AirflowVersion. Valid values: 2.7.2, 2.8.1, \
-                   2.9.2, 2.10.1, 2.10.3, 2.11.0, 3.0.6.",
+        sentence: "The Airflow version has been deprecated: 1.10.12. Please refer to AWS \
+                   documentation for the supported versions.",
     },
     // A worker floor above its own ceiling describes a fleet that cannot be provisioned.
     Refused {
@@ -967,7 +968,8 @@ const REFUSED: &[Refused] = &[
         stack_name: "mwaa-environment-bad-fleet",
         name: "airflow-bad-fleet",
         properties: inverted_fleet_properties,
-        sentence: "MinWorkers must be less than or equal to MaxWorkers.",
+        sentence: "The minimum number of workers you specify must be less than, or equal to, \
+                   the maximum.",
     },
 ];
 

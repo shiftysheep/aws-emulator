@@ -218,10 +218,35 @@ async fn call_as(
     }
 }
 
+/// The query string a row that names no devices of its own targets with.
+///
+/// Every create names the devices it rolls out to — a target list or a target query string —
+/// so a row varying along some OTHER member still carries one of the two; the create that
+/// carries neither is refused, which `tests/all/referenced_resource_preconditions.rs` owns.
+const TARGET_QUERY_STRING: &str = "attributes.brand:acme";
+
 /// The minimal create request: the two members the model marks `@required`
-/// (`smithy_query(query="operation",operation="CreateOtaTask")` -> `S3Url`, `OtaType`).
+/// (`smithy_query(query="operation",operation="CreateOtaTask")` -> `S3Url`, `OtaType`) and
+/// the target query string every create carries one of ([`TARGET_QUERY_STRING`]).
 fn minimal_create(ota_type: &str) -> Value {
-    json!({"S3Url": "s3://fleet-updates/firmware-1.0.bin", "OtaType": ota_type})
+    json!({
+        "S3Url": "s3://fleet-updates/firmware-1.0.bin",
+        "OtaType": ota_type,
+        "OtaTargetQueryString": TARGET_QUERY_STRING,
+    })
+}
+
+/// `body` with [`TARGET_QUERY_STRING`] added when it names neither a target list nor a query
+/// string of its own, so a table row stays about the member it varies.
+fn targeted(mut body: Value) -> Value {
+    let named = body
+        .get("Target")
+        .is_some_and(|target| target.as_array().is_some_and(|list| !list.is_empty()))
+        || body.get("OtaTargetQueryString").is_some();
+    if !named {
+        body["OtaTargetQueryString"] = json!(TARGET_QUERY_STRING);
+    }
+    body
 }
 
 /// `CreateOtaTask` on `request`, asserting the modelled 201, the shape of the generated id
@@ -345,7 +370,7 @@ async fn a_read_projects_what_the_create_stored() {
     // targeting a device by its ARN").
     let cases: Vec<(&str, Value, &str)> = vec![
         (
-            "only the required members",
+            "the smallest request this service accepts",
             minimal_create("ONE_TIME"),
             OTA_STATUS_IN_PROGRESS,
         ),
@@ -504,6 +529,12 @@ async fn a_read_projects_what_the_create_stored() {
             OTA_STATUS_SCHEDULED,
         ),
     ];
+
+    // Each row names the devices it rolls out to, whichever member it varies along.
+    let cases: Vec<(&str, Value, &str)> = cases
+        .into_iter()
+        .map(|(case, body, status)| (case, targeted(body), status))
+        .collect();
 
     let mut ids = BTreeSet::new();
     for (case, request, expected_status) in &cases {
@@ -897,6 +928,7 @@ async fn a_create_naming_an_absent_reference_is_refused_and_stores_nothing() {
         "Target": [thing_arn],
         "TaskConfigurationId": configuration,
     });
+
     create(&router, "stored references", accepted).await;
     assert_eq!(
         engine.state::<ServiceState>().lock().ota_tasks.len(),
@@ -1022,12 +1054,12 @@ async fn a_replayed_client_token_answers_with_the_first_record() {
         (
             "a token using every admitted character class",
             "aZ9=_-".to_string(),
-            json!({
+            targeted(json!({
                 "S3Url": "s3://fleet-updates/firmware-1.1.bin",
                 "OtaType": "CONTINUOUS",
                 "Description": "retry safe",
                 "OtaSchedulingConfig": {"StartTime": FUTURE_START},
-            }),
+            })),
         ),
         (
             "a token at the published length maximum",

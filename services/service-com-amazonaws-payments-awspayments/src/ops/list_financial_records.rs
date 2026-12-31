@@ -9,9 +9,10 @@
 //!
 //! * `types` selects by the record's type, and is required, so a record of a type
 //!   the request did not name is never returned;
-//! * `settlementStatuses`, when present, selects by the record's settlement status —
-//!   which is the status mapping the model documents, so `OPEN` is exactly the
-//!   outstanding and processing records;
+//! * `settlementStatuses` selects by the record's settlement status — which is the
+//!   status mapping the model documents, so `OPEN` is exactly the outstanding and
+//!   processing records — and an omitted member is read as the set the model
+//!   documents its absence to mean, every declared status;
 //! * `issuedAfter` is inclusive and `issuedBefore` is exclusive, so the window is
 //!   half-open and two adjacent windows return each record once;
 //! * `sortBy` has one member, `ISSUED_AT`, and `sortOrder` defaults to `DESCENDING`
@@ -237,6 +238,14 @@ const MAX_PAGE_SIZE: i32 = 100;
 /// the operation's own documentation says ("with the newest first by default").
 const DEFAULT_SORT_ORDER: SortOrder = SortOrder::Descending;
 
+/// The settlement statuses a request that names none is served for.
+///
+/// `ListFinancialRecordsRequest$settlementStatuses` documents it: "when you omit this
+/// member, the operation returns records with both settlement statuses", and
+/// `SettlementStatus` closes on exactly those two members, so the absent member means
+/// the whole declared set.
+const DEFAULT_SETTLEMENT_STATUSES: &[SettlementStatus] = SettlementStatus::ALL;
+
 /// Which records a request selects, and in which order — the request's filters,
 /// read once, in the forms the held records are compared against.
 struct Filter {
@@ -244,9 +253,10 @@ struct Filter {
     /// the model closes its value set, so the framework refuses both an absent list
     /// and a member outside the set before this handler runs.
     types: Vec<FinancialRecordType>,
-    /// The settlement statuses to return, or `None` to return both — "when you omit
-    /// this member, the operation returns records with both settlement statuses".
-    settlement_statuses: Option<Vec<SettlementStatus>>,
+    /// The settlement statuses to return: the set the request named, or — when it
+    /// named none — [`DEFAULT_SETTLEMENT_STATUSES`], the set the model documents its
+    /// absence to mean.
+    settlement_statuses: Vec<SettlementStatus>,
     /// The earliest instant to return records for, inclusive.
     issued_after: Option<DateTime>,
     /// The latest instant to return records for, exclusive.
@@ -282,7 +292,7 @@ impl Filter {
             }
         }
         let settlement_statuses = match &input.settlement_statuses {
-            None => None,
+            None => DEFAULT_SETTLEMENT_STATUSES.to_vec(),
             Some(wire_statuses) => {
                 let mut statuses = Vec::new();
                 for wire in wire_statuses {
@@ -296,7 +306,7 @@ impl Filter {
                         }
                     }
                 }
-                Some(statuses)
+                statuses
             }
         };
         // `sortBy` closes on one member, so reading it decides nothing — but a value
@@ -357,8 +367,7 @@ impl Filter {
         self.types.contains(&record.record_type())
             && self
                 .settlement_statuses
-                .as_ref()
-                .is_none_or(|statuses| statuses.contains(&record.settlement_status()))
+                .contains(&record.settlement_status())
             && self
                 .issued_after
                 .is_none_or(|after| record.issued_key() >= records::instant_key(&after))
@@ -370,6 +379,12 @@ impl Filter {
     /// The scope of the question this filter asks, under `operation`'s name, so a
     /// `nextToken` minted under it resumes only this filter set and ordering.
     ///
+    /// Every part is the value the request MEANS, not the text it sent: a member the
+    /// request omits reaches this filter already resolved to what the model documents
+    /// its absence to mean (the ordering, the settlement statuses), so asking one
+    /// question with a member spelled out and asking it with the member left out are
+    /// one scope.
+    ///
     /// The types and the settlement statuses are sorted into their canonical order
     /// first: both lists are modelled `uniqueItems`, so they are SETS, and the same
     /// set sent in a different order is the same question.
@@ -379,7 +394,6 @@ impl Filter {
         let mut statuses: Vec<&str> = self
             .settlement_statuses
             .iter()
-            .flatten()
             .map(|status| status.as_str())
             .collect();
         statuses.sort_unstable();
@@ -447,11 +461,12 @@ const ISSUED_BEFORE_MUST_BE_LATER: &str = "issuedBefore must be later than issue
 
 /// A 400 `ValidationException`: the request named a `nextToken` this listing cannot
 /// resume from — a token that cannot be read, or one minted for another filter set.
-fn invalid_pagination_token(_refused: InvalidPaginationToken) -> ListFinancialRecordsError {
-    ListFinancialRecordsErrorModeled::ValidationException(ValidationException {
-        message: InvalidPaginationToken::MESSAGE.to_string(),
-        reason: InvalidPaginationToken::REASON.to_string(),
-        field_list: None,
-    })
+/// The refusal itself is the one all three paginated operations state
+/// ([`refusals::invalid_pagination_token`]); this operation only wraps it in its own
+/// error enum.
+fn invalid_pagination_token(refused: InvalidPaginationToken) -> ListFinancialRecordsError {
+    ListFinancialRecordsErrorModeled::ValidationException(refusals::invalid_pagination_token(
+        refused,
+    ))
     .into()
 }

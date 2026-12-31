@@ -46,6 +46,10 @@ webm-iterable = "0.7"
 # instant it states as the hexadecimal text that token's own spelling carries; the stamp
 # itself is the shared page-token authenticator of `service-common`.
 hex = { workspace = true }
+# Digests the stream identity and the fields a FRAGMENT NUMBER states, so a number this
+# service issues names the one stream it was issued for and reads back as the position it
+# states (`src/state/fragment_number.rs`).
+sha2 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -54,7 +58,6 @@ emulator-core-build-support = { workspace = true }
 # Declares one suite per `tests/all/<name>.rs` from `tests/all/main.rs`, so a new suite
 # is picked up by being added.
 automod = { workspace = true }
-sha2 = { workspace = true }
 # Amazon SNS, mounted beside this plane in the fragment-notification suite: a stream's
 # `NotificationConfiguration` names a topic of that service, and the notification a
 # persisted fragment owes is asserted where a consumer sees it — on that topic.

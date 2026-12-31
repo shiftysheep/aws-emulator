@@ -1233,3 +1233,148 @@ async fn a_refresh_starts_only_under_monitors_that_exist_and_are_not_sounding() 
         );
     }
 }
+
+/// One row of the monitor-COUNT table: how many monitors the specification names, and whether
+/// the account holds an alarm for each of them.
+struct MonitorCount {
+    case: &'static str,
+    /// How many names the `AlarmSpecification` carries.
+    named: usize,
+    /// Whether an alarm is created for each name: a specification OVER the cap is refused on
+    /// the list it states, so the cap is pinned both where the names resolve and where they
+    /// do not.
+    created: bool,
+}
+
+impl MonitorCount {
+    /// Whether the refresh starts: the specification is inside the cap and every name it
+    /// carries resolves to an alarm of the account.
+    fn starts(&self) -> bool {
+        self.named <= autoscaling::state::refresh_alarms::MAX_MONITORS && self.created
+    }
+}
+
+/// A refresh is watched against at most the number of monitors the member publishes.
+///
+/// The rule: "the names of one or more CloudWatch alarms to monitor for the instance refresh.
+/// You can specify up to 10 alarms"
+/// (`smithy_query(query="doc",shape="AlarmSpecification",member="Alarms")`), so a
+/// specification naming more than that many is refused with the sentence that states the cap
+/// ([`autoscaling::state::refresh_alarms::too_many_monitors_message`]) and creates nothing —
+/// judged on the list the request states, before any name in it is resolved against the
+/// account's own CloudWatch store.
+///
+/// The rows differ along what the rule generalises over: how many monitors the specification
+/// names (none, one, the cap itself, one past it and further past it) and whether the account
+/// holds an alarm for each of them.
+#[tokio::test]
+async fn a_refresh_is_watched_against_at_most_the_monitors_the_member_publishes() {
+    let cap = autoscaling::state::refresh_alarms::MAX_MONITORS;
+    let rows = [
+        MonitorCount {
+            case: "no monitor named at all",
+            named: 0,
+            created: true,
+        },
+        MonitorCount {
+            case: "one monitor",
+            named: 1,
+            created: true,
+        },
+        MonitorCount {
+            case: "the cap itself",
+            named: cap,
+            created: true,
+        },
+        MonitorCount {
+            case: "one monitor past the cap, every name an alarm of the account",
+            named: cap + 1,
+            created: true,
+        },
+        MonitorCount {
+            case: "one monitor past the cap, no name an alarm of the account",
+            named: cap + 1,
+            created: false,
+        },
+        MonitorCount {
+            case: "well past the cap",
+            named: cap + 5,
+            created: false,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        // One emulator per row, exactly as the monitor table above takes one.
+        let router = router_with_cloudwatch();
+        let group = format!("asg-monitor-count-{index}");
+        create_empty_group(&router, &group).await;
+
+        let names: Vec<String> = (0..row.named)
+            .map(|position| format!("count-{index}-{position}"))
+            .collect();
+        if row.created {
+            for name in &names {
+                monitor_in_state(&router, row.case, name, "OK").await;
+            }
+        }
+
+        let mut params: Vec<(String, String)> = vec![
+            ("AutoScalingGroupName".to_string(), group.clone()),
+            ("Strategy".to_string(), "Rolling".to_string()),
+        ];
+        for (position, name) in names.iter().enumerate() {
+            params.push((
+                format!(
+                    "Preferences.AlarmSpecification.Alarms.member.{}",
+                    position + 1
+                ),
+                name.clone(),
+            ));
+        }
+        let borrowed = crate::support::borrowed(&params);
+        let (status, body) = query(&router, "StartInstanceRefresh", &borrowed).await;
+
+        if row.starts() {
+            assert_eq!(
+                status, 200,
+                "case {:?}: expected the refresh to start, got {status}: {body}",
+                row.case
+            );
+            let (reported, _) = newest_refresh(&router, &group).await;
+            assert_eq!(
+                reported.len(),
+                1,
+                "case {:?}: the group reports the refresh it started, got {reported:?}",
+                row.case
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected the specification to be refused, got {status}: {body}",
+            row.case
+        );
+        assert_eq!(
+            tag_value(&body, "Code"),
+            "ValidationError",
+            "case {:?}: expected the ValidationError code, got {body}",
+            row.case
+        );
+        let expected = autoscaling::state::refresh_alarms::too_many_monitors_message();
+        assert_eq!(
+            xml_unescape(&tag_value(&body, "Message")),
+            expected,
+            "case {:?}: expected {expected:?}, got {body}",
+            row.case
+        );
+        // Nothing was created: the refused specification leaves the group with no refresh at
+        // all, so nothing is in flight for a later caller to find.
+        let (reported, _) = newest_refresh(&router, &group).await;
+        assert!(
+            reported.is_empty(),
+            "case {:?}: a refused specification leaves no refresh behind, got {reported:?}",
+            row.case
+        );
+    }
+}

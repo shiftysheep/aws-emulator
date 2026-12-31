@@ -11,7 +11,10 @@
 //! (`crate::state::SOURCED_KNOWLEDGE_BASE_TYPES`) cannot be created without a
 //! `sourceConfiguration`: the model documents that member as the source of exactly those
 //! types, so a create of one that carries none describes no content at all and is refused
-//! with the modelled `ValidationException` (HTTP 400).
+//! with the modelled `ValidationException` (HTTP 400). A source that names another
+//! service's resource — an Amazon AppIntegrations DataIntegration — is resolved with that
+//! service before anything is stored, and a reference that resolves to nothing is the same
+//! modelled refusal (`crate::state::app_integrations_source`).
 //!
 //! ## Shape of an operation
 //!
@@ -191,6 +194,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let region = crate::state::request_region(&ctx.parts().headers);
+
+        // A knowledge base whose source is an AppIntegrations DataIntegration is a
+        // REFERENCE to another service's resource, and that service is the one that knows
+        // whether it holds it: the reference is resolved there before anything is
+        // committed here, and one that resolves to nothing is refused rather than stored
+        // (`crate::state::app_integrations_source`). It is answered before this store is
+        // locked at all — both because it takes the other store's guard, and because a
+        // request naming a source that does not exist describes no content whatever this
+        // store holds.
+        if let Some(message) = crate::state::unresolved_source(
+            &*self.engine,
+            input.source_configuration.as_ref(),
+        ) {
+            return Err(CreateKnowledgeBaseErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // A knowledge base of a type whose content comes from OUTSIDE this service is

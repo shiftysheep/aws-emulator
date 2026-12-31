@@ -405,7 +405,14 @@ fn eks_resolves_its_subnets_against_ec2_and_its_connector_role_against_iam() {
                 (
                     "capability-role",
                     None,
-                    trust_policy("Allow", "\"sts:AssumeRole\"", "\"eks.amazonaws.com\""),
+                    // The plane that runs a capability assumes its role WITH the session
+                    // tags it attaches, so a role a capability can use trusts Amazon EKS
+                    // for both actions of that assume.
+                    trust_policy(
+                        "Allow",
+                        "[\"sts:AssumeRole\",\"sts:TagSession\"]",
+                        "\"eks.amazonaws.com\"",
+                    ),
                 ),
             ];
             for (name, path, policy) in &fixtures {
@@ -623,10 +630,16 @@ fn eks_resolves_its_subnets_against_ec2_and_its_connector_role_against_iam() {
                          InvalidParameterException, got {answer:?}"
                     );
                     let message = answer.message();
+                    assert_eq!(
+                        message,
+                        service_com_amazonaws_eks_awswesleyfrontend::state::capability_role_trust_policy_refusal(),
+                        "case {case:?}: the refusal must be the fixed trust-policy sentence \
+                         the service states, got {message:?}"
+                    );
                     assert!(
-                        message.contains(capability_role.as_str()),
-                        "case {case:?}: the refusal must name the role at fault, got \
-                         {message:?}"
+                        !message.contains(capability_role.as_str()),
+                        "case {case:?}: that sentence states the rule and echoes nothing of \
+                         the request, got {message:?}"
                     );
                     assert_eq!(
                         read.status, 404,

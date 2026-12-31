@@ -340,6 +340,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // WHAT THE QUEUE COUNTS THIS VERSION'S INTERFACES ASK FOR ARE, read off the parameters this
+        // version will HOLD — the ones it inherited included — through the one reading of a
+        // template's counts `CreateLaunchTemplate` takes
+        // ([`crate::state::validate_launch_template_ena_queue_counts`]), before anything is stored
+        // and before the `DryRun` verdict.
+        crate::state::validate_launch_template_ena_queue_counts(&data)?;
+
         // "You must specify at least one parameter for the launch template data"
         // (`smithy_query(query="shape",shape="RequestLaunchTemplateData")`). The member is
         // `clientOptional`, so the boundary validator lets an empty one through, and a version

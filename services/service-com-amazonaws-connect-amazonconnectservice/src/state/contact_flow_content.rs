@@ -94,6 +94,14 @@ const FLOW_ACTION_MEMBERS: [&str; 2] = ["Identifier", "Type"];
 /// message.
 const INVALID_PROPERTY_PREFIX: &str = "Invalid property value. Path: ";
 
+/// The fixed text the same validation states a REQUIRED property an action does not carry in,
+/// followed by that property's own path inside the submitted content.
+///
+/// The sibling of [`INVALID_PROPERTY_PREFIX`], and the distinction is the one the two
+/// sentences draw: a property that is there and wrong is an invalid value, while a property
+/// an action's type requires and the action does not carry is a missing one.
+const MISSING_PROPERTY_PREFIX: &str = "Action is missing required property. Path: ";
+
 /// The path a problem names when the offending value is the WHOLE content — a content that
 /// is not even a JSON object, so no property inside it can be pointed at. The request member
 /// that carries the document is then the only property there is to name.
@@ -116,25 +124,141 @@ fn invalid_property_problem(path: &str) -> ProblemDetail {
     }
 }
 
+/// One problem detail, for one required property an action does not carry: Connect's fixed
+/// [`MISSING_PROPERTY_PREFIX`] followed by `path`.
+fn missing_property_problem(path: &str) -> ProblemDetail {
+    ProblemDetail {
+        message: Some(format!("{MISSING_PROPERTY_PREFIX}{path}")),
+    }
+}
+
+/// The properties one ACTION TYPE requires, by the path (or paths) each one can be carried
+/// under inside that action.
+///
+/// An action's type decides what it takes: a block that reads one profile's object of one type
+/// has to be told WHICH profile and WHICH type, or there is nothing for it to read — so Amazon
+/// Connect refuses a flow whose action does not carry them rather than storing a flow that
+/// cannot run. The entry is the Customer Profiles object-read block of the Amazon Connect Flow
+/// language (Amazon Connect Administrator Guide, "Customer profiles block"), whose two required
+/// properties are the ones that block cannot be run without; a type not named here states no
+/// required property this service can check, so an action of it is accepted whatever it
+/// carries. A type is added here only once what its own properties are is established, because
+/// a property required in error refuses a flow Amazon Connect stores.
+///
+/// One property may be carried under more than ONE member — the object type under either the
+/// flow language's `ObjectType` or the operation's own `ObjectTypeName` — and carrying it under
+/// any of them satisfies the requirement, which is the same set the runtime reads it from
+/// ([`super::contact_flow_execution`]). The FIRST path is the one a refusal names, so a block
+/// carrying the property under none of them is pointed at the member the flow language spells.
+///
+/// Each path is relative to the action object, so the path a refusal reports is that path
+/// under the action's own index in the submitted document.
+const REQUIRED_ACTION_PROPERTIES: [(&str, &[&[&str]]); 1] = [(
+    "GetCustomerProfileObject",
+    &[
+        &["Parameters.ProfileRequestData.ProfileId"],
+        &[
+            "Parameters.ProfileRequestData.ObjectType",
+            "Parameters.ProfileRequestData.ObjectTypeName",
+        ],
+    ],
+)];
+
+/// The paths of the required properties the actions of `content` do not carry, in the order
+/// the document declares the actions and [`REQUIRED_ACTION_PROPERTIES`] states the properties;
+/// empty for a content whose every action carries what its type requires.
+///
+/// A path is the property's position inside the submitted content —
+/// `Actions[0].Parameters.ProfileRequestData.ProfileId` — so a caller is pointed at its own
+/// document and not at a fixed member. A property is carried when the action declares it under
+/// any of the members it may travel in, with a value that is not empty: a member present but
+/// blank names nothing either.
+fn missing_property_paths(content: &str) -> Vec<String> {
+    let Ok(::serde_json::Value::Object(document)) =
+        ::serde_json::from_str::<::serde_json::Value>(content)
+    else {
+        return Vec::new();
+    };
+    let mut paths: Vec<String> = Vec::new();
+    let actions = document
+        .get("Actions")
+        .and_then(::serde_json::Value::as_array);
+    for (position, action) in actions.into_iter().flatten().enumerate() {
+        let Some(kind) = action.get("Type").and_then(::serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some((_, required)) = REQUIRED_ACTION_PROPERTIES
+            .iter()
+            .find(|(named, _)| *named == kind)
+        else {
+            continue;
+        };
+        for carried_under in *required {
+            if carried_under
+                .iter()
+                .all(|path| !carries_property(action, path))
+            {
+                let named = carried_under.first().copied().unwrap_or_default();
+                paths.push(format!("{}.{named}", action_path(position)));
+            }
+        }
+    }
+    paths
+}
+
+/// Whether `action` carries the property at `path` — each `.`-separated step reached in turn,
+/// and the value it ends at being something rather than nothing.
+///
+/// Every step goes through `get`, so an action that declares none of the path is reported as
+/// not carrying the property rather than reached into: nothing here can fail on a content a
+/// caller controls.
+fn carries_property(action: &::serde_json::Value, path: &str) -> bool {
+    let mut at = action;
+    for step in path.split('.') {
+        let Some(next) = at.get(step) else {
+            return false;
+        };
+        at = next;
+    }
+    match at {
+        ::serde_json::Value::Null => false,
+        ::serde_json::Value::String(text) => !text.is_empty(),
+        _ => true,
+    }
+}
+
 /// The problems a PUBLISHED flow's content is refused with: empty for a content the service
 /// accepts, otherwise one [`ProblemDetail`] per offending property of the submitted document.
 ///
 /// A content is accepted when it is a document of the Amazon Connect Flow language — a JSON
 /// object declaring [`FLOW_DOCUMENT_MEMBERS`], whose `Actions` is a non-empty list of objects
-/// each declaring [`FLOW_ACTION_MEMBERS`] under a distinct identifier, and whose `StartAction`
-/// names one of those actions.
+/// each declaring [`FLOW_ACTION_MEMBERS`] under a distinct identifier, whose `StartAction`
+/// names one of those actions, and each of whose actions carries the properties its own type
+/// requires ([`REQUIRED_ACTION_PROPERTIES`]).
 ///
 /// "The PUBLISHED status will initiate validation on the content. SAVED does not initiate
 /// validation of the content" (the model's `ContactFlowStatus`-carrying members): a caller
 /// reaches this only for the writes that publish, so a flow kept in `SAVED` is stored
-/// whatever its content says. The checks are structural and bounded by the document the
-/// request carried — the flow language's own required members, not a list of action types —
-/// so a flow the service has never seen the actions of is still accepted.
+/// whatever its content says. The checks are bounded by the document the request carried —
+/// the flow language's own required members and the required properties of the action types
+/// this service knows — so a flow whose actions are all of types stating no required property
+/// is still accepted.
+///
+/// The document's own structure is judged first and the actions' required properties after
+/// it, so a content wrong in both ways reports the outermost problems first; the list stays
+/// inside the modelled `Problems` maximum ([`MAX_PROBLEMS`]) whichever check filled it.
 pub fn flow_content_problems(content: &str) -> Vec<ProblemDetail> {
-    flow_content_problem_paths(content)
+    let mut problems: Vec<ProblemDetail> = flow_content_problem_paths(content)
         .iter()
         .map(|path| invalid_property_problem(path))
-        .collect()
+        .collect();
+    problems.extend(
+        missing_property_paths(content)
+            .iter()
+            .map(|path| missing_property_problem(path)),
+    );
+    problems.truncate(MAX_PROBLEMS);
+    problems
 }
 
 /// The paths of the properties a flow content is wrong at, bounded by [`MAX_PROBLEMS`]; empty
@@ -471,10 +595,111 @@ mod tests {
         }
     }
 
+    /// A content whose action does not carry a property its own TYPE requires is refused with
+    /// that property's path inside the submitted document, under Connect's missing-property
+    /// sentence — and an action carrying everything its type requires is accepted.
+    ///
+    /// The rows walk every required property of every type [`REQUIRED_ACTION_PROPERTIES`]
+    /// names, each left out in turn, including under an action that is not the first; a
+    /// property present but blank; and an action of a type stating no required property, which
+    /// is accepted whatever it carries.
+    #[test]
+    fn an_action_missing_a_property_its_type_requires_is_refused_with_that_propertys_path() {
+        let whole = r#"{"Identifier":"read","Type":"GetCustomerProfileObject","Parameters":
+            {"ProfileRequestData":{"ProfileId":"$.Customer.ProfileId","ObjectType":"CTR",
+            "UseLatest":"true"}}}"#;
+        let flow = |actions: &str| {
+            format!(r#"{{"Version":"2019-10-30","StartAction":"read","Actions":[{actions}]}}"#)
+        };
+        let cases: Vec<(&str, String, Vec<&str>)> = vec![
+            ("an action carrying everything its type requires", flow(whole), vec![]),
+            (
+                "no ProfileId",
+                flow(
+                    r#"{"Identifier":"read","Type":"GetCustomerProfileObject","Parameters":
+                       {"ProfileRequestData":{"ObjectType":"CTR","UseLatest":"true"}}}"#,
+                ),
+                vec!["Actions[0].Parameters.ProfileRequestData.ProfileId"],
+            ),
+            (
+                "no ObjectType",
+                flow(
+                    r#"{"Identifier":"read","Type":"GetCustomerProfileObject","Parameters":
+                       {"ProfileRequestData":{"ProfileId":"abc","UseLatest":"true"}}}"#,
+                ),
+                vec!["Actions[0].Parameters.ProfileRequestData.ObjectType"],
+            ),
+            (
+                "the object type under the operation's own member name",
+                flow(
+                    r#"{"Identifier":"read","Type":"GetCustomerProfileObject","Parameters":
+                       {"ProfileRequestData":{"ProfileId":"abc","ObjectTypeName":"CTR"}}}"#,
+                ),
+                vec![],
+            ),
+            (
+                "a ProfileId that is present but blank",
+                flow(
+                    r#"{"Identifier":"read","Type":"GetCustomerProfileObject","Parameters":
+                       {"ProfileRequestData":{"ProfileId":"","ObjectType":"CTR"}}}"#,
+                ),
+                vec!["Actions[0].Parameters.ProfileRequestData.ProfileId"],
+            ),
+            (
+                "no ProfileRequestData at all",
+                flow(
+                    r#"{"Identifier":"read","Type":"GetCustomerProfileObject","Parameters":{}}"#,
+                ),
+                vec![
+                    "Actions[0].Parameters.ProfileRequestData.ProfileId",
+                    "Actions[0].Parameters.ProfileRequestData.ObjectType",
+                ],
+            ),
+            (
+                "a LATER action missing one",
+                flow(
+                    r#"{"Identifier":"first","Type":"UpdateContactAttributes","Parameters":
+                       {"Attributes":{"branch":"success"}},
+                       "Transitions":{"NextAction":"read"}},
+                       {"Identifier":"read","Type":"GetCustomerProfileObject","Parameters":
+                       {"ProfileRequestData":{"ProfileId":"abc"}}}"#,
+                ),
+                vec!["Actions[1].Parameters.ProfileRequestData.ObjectType"],
+            ),
+            (
+                "an action of a type stating no required property",
+                flow(
+                    r#"{"Identifier":"read","Type":"DisconnectParticipant","Parameters":{}}"#,
+                ),
+                vec![],
+            ),
+        ];
+        for (case, content, expected) in cases {
+            let reported = missing_property_paths(&content);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the missing paths {expected:?}, got {reported:?}"
+            );
+            let problems = flow_content_problems(&content);
+            let messages: Vec<String> = problems
+                .iter()
+                .map(|problem| problem.message.clone().unwrap_or_default())
+                .collect();
+            let wanted: Vec<String> = expected
+                .iter()
+                .map(|path| format!("Action is missing required property. Path: {path}"))
+                .collect();
+            assert_eq!(
+                messages, wanted,
+                "case {case:?}: expected the missing-property sentences {wanted:?}, got \
+                 {messages:?}"
+            );
+        }
+    }
+
     /// One row of the label table: the case, the label, and the flow id and content it names
     /// (or `None` for a label that names no content).
     type LabelRow = (&'static str, String, Option<(&'static str, ContactFlowContentView)>);
-
     /// A `ContactFlowId` label names a flow id and WHICH of that flow's two contents it
     /// addresses: the bare id and the flow's ARN address the published content, either of them
     /// with the `:$SAVED` qualifier the draft, and any other qualifier — a flow version, which

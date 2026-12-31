@@ -177,6 +177,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A table's auto scaling settings live in Application Auto Scaling, and this report
+        // is the describe of the scalable targets and the scaling policies that hold them,
+        // made on the CALLER'S behalf — "To define permissions for
+        // `GetTableAutoScalingSettings`, you must allow the following two actions in the IAM
+        // policy statement's `Action` element: `application-autoscaling:DescribeScalableTargets`,
+        // `application-autoscaling:DescribeScalingPolicies`". So the caller's own permission
+        // for them is decided FIRST, ahead of looking at the table the request named, exactly
+        // where AWS decides it.
+        crate::state::auto_scaling_authorization::authorize(
+            &*self.engine,
+            ctx,
+            crate::state::auto_scaling_authorization::READING_ACTIONS,
+            crate::state::auto_scaling_authorization::SETTINGS_RESOURCE,
+        )
+        .map_err(GetTableAutoScalingSettingsErrorModeled::AccessDeniedException)?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetTableAutoScalingSettingsErrorModeled::InternalServerException(
                 InternalServerException {

@@ -147,6 +147,15 @@ pub const INTEGRATION_RESPONSE_HEADER_PREFIX: &str = "integration.response.heade
 /// [`INTEGRATION_RESPONSE_HEADER_PREFIX`].
 pub const INTEGRATION_RESPONSE_BODY_PREFIX: &str = "integration.response.body.";
 
+/// The WHOLE backend body as a mapping expression names it: `integration.response.body` with
+/// no JSON expression after it.
+///
+/// The general case of the prefixed form above — `integration.response.body.{JSON-expression}`
+/// names one field of the backend body, and this names the body itself — so a response
+/// parameter may be mapped from either. The model types the map value as a bare `String` and
+/// declares no pattern for it, so both forms are read here.
+pub const INTEGRATION_RESPONSE_BODY_SOURCE: &str = "integration.response.body";
+
 /// The prefix a mapping expression that reads one value of the CALL'S CONTEXT carries:
 /// `context.<variable>` — the request id, the api id, the account id, the stage, the
 /// verb, the caller's address, every `$context` variable API Gateway documents for a
@@ -186,8 +195,9 @@ pub fn static_mapping_literal(value: &str) -> Option<&str> {
 /// Whether `value` is one of the forms a `responseParameters` value may take: a static
 /// value in single quotes, an `integration.response.header.{name}` expression naming a
 /// valid header, an `integration.response.body.{JSON-expression}` expression carrying
-/// a JSON expression "without the `$` prefix", a `context.<variable>` expression naming
-/// one value of the call's context, or a `stageVariables.<name>` expression naming one
+/// a JSON expression "without the `$` prefix", `integration.response.body` naming the whole
+/// backend body ([`INTEGRATION_RESPONSE_BODY_SOURCE`]), a `context.<variable>` expression
+/// naming one value of the call's context, or a `stageVariables.<name>` expression naming one
 /// variable of the invoked stage.
 ///
 /// The header name's character set is the HTTP field-name token of RFC 9110 §5.1, which
@@ -210,6 +220,10 @@ pub fn is_integration_response_mapping_value(value: &str) -> bool {
     if let Some(expression) = value.strip_prefix(INTEGRATION_RESPONSE_BODY_PREFIX) {
         return !expression.is_empty() && !expression.starts_with('$');
     }
+    // The WHOLE body, which the prefixed form above is the one-field case of.
+    if value == INTEGRATION_RESPONSE_BODY_SOURCE {
+        return true;
+    }
     // A context variable is addressed by its member path (`requestId`,
     // `identity.sourceIp`, `authorizer.claims.sub`) and a stage variable by its name, so
     // the only rule either spelling carries is that it names something at all.
@@ -224,24 +238,17 @@ pub fn is_integration_response_mapping_value(value: &str) -> bool {
 /// The `BadRequestException` message for a `responseParameters` value that is none of the
 /// forms the member publishes; see [`is_integration_response_mapping_value`].
 ///
-/// The VALUE side of a response parameter mapping keeps its own sentence, naming the forms
-/// it admits: no recording of this service states a refusal of it, so the structured
-/// validation-result envelope the recordings DO state for the mapping expression a request
-/// names as the parameter (`super::put_method::invalid_mapping_expression`, used for this
-/// member's KEYS through [`invalid_response_parameter`]) is not claimed for this class
-/// until one does.
+/// A mapping expression this service cannot read is stated in ONE envelope whichever member
+/// carried it — the validator's own result, with no warnings and the one finding naming the
+/// expression (`super::put_method::invalid_mapping_expression`, which this member's KEYS are
+/// refused through as well) — so the VALUE side of a response parameter mapping is worded by
+/// that same sentence rather than by a second one of its own.
 ///
 /// `pub` because `UpdateIntegrationResponse` writes the same member under the same rule, so
 /// the two operations cannot disagree on how a value outside the documented forms is
 /// stated.
 pub fn invalid_integration_response_mapping(value: &str) -> String {
-    format!(
-        "Invalid mapping expression specified: {value}; an integration response parameter \
-         value must be a static value enclosed in single quotes, \
-         {INTEGRATION_RESPONSE_HEADER_PREFIX}{{name}}, \
-         {INTEGRATION_RESPONSE_BODY_PREFIX}{{JSON-expression}}, \
-         {CONTEXT_MAPPING_PREFIX}{{variable}} or {STAGE_VARIABLE_MAPPING_PREFIX}{{name}}"
-    )
+    super::put_method::invalid_mapping_expression(value)
 }
 
 /// Every method response header the method response keyed by `status_code` DECLARES, by the

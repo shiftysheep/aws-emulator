@@ -17,10 +17,14 @@
 //! `@length`), how deep the member sits (a request member, a member of a filter
 //! structure), the number of elements that failed in one request, and whether the
 //! rule that broke belongs to the element or to the collection.
+//!
+//! The top-level `Message` states the FIRST of the rules the `FieldList` enumerates
+//! (`length_constraint_wording`), so a refusal naming several elements is asserted
+//! here on the whole list plus that one sentence.
 
 use serde_json::{json, Value};
 
-use crate::places_catalog::{error_message, field_entries, Call, Emulator, VALIDATION_EXCEPTION};
+use crate::places_catalog::{assert_stated_clauses, Call, Emulator};
 
 /// A whole-world `Filter.BoundingBox`, so a SearchText row carries the search area
 /// that operation requires and is refused on the member it is here for.
@@ -41,38 +45,9 @@ fn clause(field: &str, rule: &str) -> Clause {
 
 /// Assert the whole refusal: HTTP 400, the modelled error code, a `FieldList`
 /// naming each offending element once with its own rule, and a top-level `Message`
-/// stating every clause.
+/// stating the first of those rules ([`crate::places_catalog::assert_stated_clauses`]).
 fn assert_elements_named(case: &str, call: &Call, expected: &[Clause]) {
-    assert_eq!(
-        call.status,
-        400,
-        "case {case}: expected HTTP 400, got {} with {}",
-        call.status,
-        String::from_utf8_lossy(&call.body)
-    );
-    assert_eq!(
-        call.error_code(),
-        VALIDATION_EXCEPTION,
-        "case {case}: expected the modelled ValidationException, got {:?}",
-        call.error_code()
-    );
-    assert_eq!(
-        field_entries(call),
-        expected.to_vec(),
-        "case {case}: expected the field list {expected:?}, got {:?}",
-        field_entries(call)
-    );
-    let expected_message = expected
-        .iter()
-        .map(|(_, stated)| stated.as_str())
-        .collect::<Vec<_>>()
-        .join("; ");
-    assert_eq!(
-        error_message(call),
-        expected_message,
-        "case {case}: expected the message {expected_message:?}, got {:?}",
-        error_message(call)
-    );
+    assert_stated_clauses(case, call, expected);
 }
 
 /// A row of the field-path table: a request outside the contract, and the elements
@@ -190,7 +165,8 @@ async fn a_constraint_a_list_element_breaks_names_that_element_by_its_position()
         Row {
             // A `@length` on the element shape: `CountryCode` is `@length 2..3`. No
             // string satisfies that pattern and breaks that length, so the element
-            // breaks both rules — and both clauses point at the same position.
+            // is outside BOTH rules — and each is an entry of its own, pointing at
+            // the same position, with the first of them stated as the `Message`.
             case: "autocomplete-filter-include-countries-short-element",
             path: "/v2/autocomplete",
             body: json!({
@@ -198,10 +174,7 @@ async fn a_constraint_a_list_element_breaks_names_that_element_by_its_position()
                 "Filter": {"IncludeCountries": ["US", "U"]},
             }),
             expected: vec![
-                clause(
-                    "Filter.IncludeCountries[1]",
-                    "must have a length of at least 2",
-                ),
+                clause("Filter.IncludeCountries[1]", "must have length at least 2"),
                 clause(
                     "Filter.IncludeCountries[1]",
                     "must match regex ^([A-Z]{2}|[A-Z]{3})$",
@@ -232,7 +205,7 @@ async fn a_rule_no_single_element_broke_keeps_the_bare_member_path() {
             case: "reverse-geocode-three-element-position",
             path: "/v2/reverse-geocode",
             body: json!({"QueryPosition": [-122.3493, 47.6205, 10.0]}),
-            expected: vec![clause("QueryPosition", "must have a length of at most 2")],
+            expected: vec![clause("QueryPosition", "must have length at most 2")],
         },
         Row {
             // `CountryCodeList` is `@length 1..100`: an empty list breaks the
@@ -242,7 +215,7 @@ async fn a_rule_no_single_element_broke_keeps_the_bare_member_path() {
             body: json!({"QueryText": "Space", "Filter": {"IncludeCountries": []}}),
             expected: vec![clause(
                 "Filter.IncludeCountries",
-                "must have a length of at least 1",
+                "must have length at least 1",
             )],
         },
         Row {

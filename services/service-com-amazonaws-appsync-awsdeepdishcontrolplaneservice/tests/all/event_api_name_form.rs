@@ -22,9 +22,11 @@
 //! rows sit at each published bound of the length and span the whole character class.
 //!
 //! Two further rows hold the rule's EDGES, so the refusal stays the one the recordings show
-//! per operation rather than becoming the service's answer to every malformed member: a
-//! `name` the request omits entirely keeps AppSync's own `BadRequestException`, and a data
-//! source's `name` outside ITS target shape's expression keeps that code too.
+//! per member rather than becoming one answer to every malformed member: a `name` the request
+//! omits entirely is refused by the validation in FRONT of the operation — the request then
+//! carries no value whose form could be judged — with that layer's own absent-member clause,
+//! and a data source's `name` outside ITS target shape's expression keeps AppSync's own
+//! `BadRequestException`.
 //!
 //! The harness (`call`, `router`, `Answer`) is the error-contract suite's; the `eventConfig`
 //! builder is the Event-API suite's.
@@ -351,9 +353,10 @@ async fn a_name_inside_the_declared_form_round_trips_through_both_operations() {
     }
 }
 
-/// RULE's EDGE: the framework's code answers the FORM of this member's value only. A
-/// `name` the request omits altogether, and a data source's `name` outside its own target
-/// shape's expression, keep AppSync's own `BadRequestException`.
+/// RULE's EDGE: the FORM of a value is judged only where the request carries one. A `name`
+/// the request omits altogether is refused by the validation in front of the operation, which
+/// states the absent member itself; a data source's `name` outside its own target shape's
+/// expression keeps AppSync's own `BadRequestException`.
 #[tokio::test]
 async fn the_refusals_this_surface_does_not_restate_keep_the_services_own_error() {
     let router = router();
@@ -374,13 +377,15 @@ async fn the_refusals_this_surface_does_not_restate_keep_the_services_own_error(
         .await;
         assert_eq!(
             (answer.status, answer.error_type.as_str()),
-            (REFUSED_STATUS, BAD_REQUEST),
-            "case {case:?} with no name at all: expected {REFUSED_STATUS} {BAD_REQUEST}, \
-             got {answer:?}"
+            (REFUSED_STATUS, VALIDATION_EXCEPTION),
+            "case {case:?} with no name at all: expected {REFUSED_STATUS} \
+             {VALIDATION_EXCEPTION}, got {answer:?}"
         );
         assert_eq!(
-            answer.message, "Invalid name given.",
-            "case {case:?} with no name at all: expected the service's own sentence, got \
+            answer.message,
+            "1 validation error detected: Value at 'name' failed to satisfy constraint: Member \
+             must not be null",
+            "case {case:?} with no name at all: expected the absent-member clause, got \
              {answer:?}"
         );
     }

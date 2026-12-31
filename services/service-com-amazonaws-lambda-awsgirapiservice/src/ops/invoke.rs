@@ -682,6 +682,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `ModeNotSupportedException` is "the Lambda function doesn't support the invocation
+        // mode requested. For example, calling Invoke with InvocationType=RequestResponse on a
+        // function configured for asynchronous-only invocation": a DURABLE version whose
+        // execution may run longer than any single invocation of a function may is exactly
+        // such a configuration — its work spans invocations, so no response of this call could
+        // carry the result the synchronous mode asks for. It is refused here, before anything
+        // runs, is started or is metered, rather than answered with the result of one run
+        // (see [`crate::state::durable_invocation_mode_refusal`]).
+        if let Some(message) = crate::state::durable_invocation_mode_refusal(
+            resolved_config.durable_config.as_ref(),
+            &invocation_type,
+            &record.versioned_arn(&executed_version),
+        ) {
+            return Err(InvokeErrorModeled::ModeNotSupportedException(
+                ModeNotSupportedException {
+                    r#type: None,
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "Tenant isolation mode allows for invocation to be sent to a corresponding
         // execution environment dedicated to a specific tenant ID": a function configured
         // that way has no un-tenanted environment to run in, so an invocation of it that

@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-kafka-kafka.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.kafka#CreateClusterRequest")]
+// `NumberOfBrokerNodes` is the member whose modelled `@range` this OPERATION judges
+// itself, because WHEN it is judged is part of the answer: a count below the window
+// is refused from the request alone, while a count above it is answered only once the
+// broker node group's placement has been resolved, so a create that is wrong about
+// both is refused about the placement (`crate::state::broker_count_floor_violation`
+// and its ceiling counterpart). The boundary walk runs before all of that and can
+// name no member at all, so `skip_validation` drops this member's constraint traits
+// from it; every other member of this shape is still validated there.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.kafka#CreateClusterRequest",
+    skip_validation = ["NumberOfBrokerNodes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateClusterInput {
     pub broker_node_group_info: BrokerNodeGroupInfo,

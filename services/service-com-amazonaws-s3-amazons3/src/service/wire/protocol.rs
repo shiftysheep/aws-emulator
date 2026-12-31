@@ -337,6 +337,19 @@ impl ServerProtocol for UnwrappedXmlRestXml {
             if rejected_location_constraint(input_schema).is_some() {
                 normalized = Some(EMPTY_CREATE_BUCKET_CONFIGURATION.to_vec());
             }
+            // And the other value of that same document the operation rather than the boundary
+            // refuses: a redundancy naming nothing `BucketInfo$DataRedundancy` publishes is
+            // withheld from the codec by DROPPING its element alone, the rest of the
+            // configuration travelling on, so `CreateBucket` judges the NAME it is asked to mint
+            // before it answers the value — a name S3 can hold no bucket under is refused for
+            // that name whatever the document says — and then answers the member's own refusal.
+            // See [`rejected_data_redundancy`].
+            let current: &[u8] = normalized.as_deref().unwrap_or(body);
+            if rejected_data_redundancy(input_schema).is_some() {
+                if let Some(document) = without_element(current, DATA_REDUNDANCY_MEMBER) {
+                    normalized = Some(document);
+                }
+            }
             // And an EIGHTH, for the two values of a NOTIFICATION document that Amazon S3
             // judges itself. A document naming an event or a filter rule name the published
             // vocabulary does not carry is withheld from the codec whole — replaced by
@@ -423,6 +436,24 @@ impl ServerProtocol for UnwrappedXmlRestXml {
                     .any(|element| holds(current, format!("<{element}").as_bytes()))
             {
                 if let Some(document) = unstated_retention_periods_as_zero(current) {
+                    normalized = Some(document);
+                }
+            }
+            // And a THIRTEENTH, for an element whose published schema BOUNDS the figure it
+            // states at neither end: the lexical space such an element carries a figure in is
+            // unbounded, where the member it binds is a 32-bit integer, so a figure past that
+            // width is one the codec cannot build and the whole document would be refused for
+            // a schema it satisfies. S3 serves such a document, so the figure is folded onto
+            // the value the member holds ([`unbounded_integers_at_the_member_width`]). Scoped
+            // by the elements of that catalog, as the timestamp fold above is scoped by its
+            // own, and the byte scan comes first, so only a document that carries such an
+            // element at all is walked.
+            let current: &[u8] = normalized.as_deref().unwrap_or(body);
+            if XML_UNBOUNDED_INTEGER_DOCUMENT_ELEMENTS
+                .iter()
+                .any(|element| holds(current, format!("<{element}").as_bytes()))
+            {
+                if let Some(document) = unbounded_integers_at_the_member_width(current) {
                     normalized = Some(document);
                 }
             }

@@ -144,10 +144,12 @@ impl RegistryReference {
     /// The `ImageIdentifier` this reference resolves through, which is the identifier
     /// `BatchGetImage` would carry for the same pull.
     ///
-    /// Reachable inside this store, so a sibling reading of a reference resolves it exactly
-    /// as the pull does ([`super::image_program`]) rather than assembling an identifier of
-    /// its own.
-    pub(in crate::state) fn identifier(&self) -> ImageIdentifier {
+    /// Public, so a service that resolves an image against this registry resolves it exactly
+    /// as the pull does — this store's own sibling reading ([`super::image_program`]) and
+    /// another service's alike — rather than assembling an identifier of its own out of the
+    /// `tag` and `digest` beside it.
+    #[must_use]
+    pub fn identifier(&self) -> ImageIdentifier {
         ImageIdentifier {
             image_digest: self.digest.clone(),
             image_tag: self.tag.clone(),

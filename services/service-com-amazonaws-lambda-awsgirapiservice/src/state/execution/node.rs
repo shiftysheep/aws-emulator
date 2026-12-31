@@ -121,8 +121,17 @@ mod wasm_global;
 /// The symmetric ciphers that same core module is served by.
 mod cipher;
 
+/// The asymmetric key pairs and signatures that same core module is served by.
+mod asymmetric;
+
 /// `Intl` and the local time zone a run reads its clock in.
 mod intl;
+
+/// The locale data that `Intl` formats with.
+mod locale_data;
+
+/// The `Temporal` global the release lines that define it carry.
+mod temporal;
 
 /// What a managed runtime reports about the components its own Node build is made of.
 mod release_components;
@@ -265,6 +274,10 @@ const RUNTIME_WEB_UNIT: &str = "node:internal/webglobals";
 /// The unit the source of the `WebAssembly` namespace is compiled as ([`wasm_global`]), held
 /// under the same internal module namespace for the same reason.
 const RUNTIME_WASM_UNIT: &str = "node:internal/wasm";
+
+/// The unit the source of the `Temporal` global is compiled as ([`temporal`]), held under the
+/// same internal module namespace for the same reason.
+const RUNTIME_TEMPORAL_UNIT: &str = "node:internal/temporal";
 
 /// The unit the source of the ASYNC CONTEXT manager is compiled as ([`async_context`]),
 /// held under that same internal namespace: the store a call is made under is a facility of
@@ -500,7 +513,7 @@ impl Standing {
             evaluate_runtime_unit(&ctx, RUNTIME_ENTRY_UNIT, runtime::RUNTIME_SOURCE)?;
             // `Intl` and the local-zone reading of `Date`, which stand on the zone database the
             // host looks a zone's offset up in ([`intl`]).
-            evaluate_runtime_unit(&ctx, RUNTIME_INTL_UNIT, intl::INTL_SOURCE)?;
+            evaluate_runtime_unit(&ctx, RUNTIME_INTL_UNIT, &intl::intl_source())?;
             // The WHATWG globals the runtime defines beside the language's own
             // ([`web_globals`]), installed before a line of the package is loaded — which is
             // where a managed runtime has them, so a module BODY that reads one reads it.
@@ -508,7 +521,19 @@ impl Standing {
             // The `WebAssembly` namespace ([`wasm_global`]), over the engine installed above:
             // a managed runtime holds that name on the global object too, so a module BODY
             // that compiles a WebAssembly module compiles it.
-            evaluate_runtime_unit(&ctx, RUNTIME_WASM_UNIT, wasm_global::WASM_GLOBAL_SOURCE)
+            evaluate_runtime_unit(&ctx, RUNTIME_WASM_UNIT, wasm_global::WASM_GLOBAL_SOURCE)?;
+            // `Temporal`, for the release lines whose own Node build defines it as a global
+            // ([`temporal`]): a line that defines it has the name on the global object before
+            // a line of the package is loaded, and a line that does not has no such name at
+            // all.
+            if temporal::carried_by(&node_major(request.runtime)) {
+                evaluate_runtime_unit(
+                    &ctx,
+                    RUNTIME_TEMPORAL_UNIT,
+                    temporal::TEMPORAL_SOURCE,
+                )?;
+            }
+            Ok(())
         });
         if let Err(error) = prepared {
             return Err(failed(error));
@@ -651,6 +676,12 @@ struct Session {
     /// What a CHILD PROCESS of this environment reports the MACHINE it runs on to be
     /// ([`super::guest_machine`]), written by the host when an invocation is bound.
     machine: Mutex<super::guest_machine::MachineFacts>,
+    /// The STREAM SOCKETS the invocation in flight has opened ([`super::guest_socket`]): one
+    /// connection per socket, each carried to the protocol handler of a plane this emulator
+    /// opened or to this emulator's own endpoint. They belong to the ENVIRONMENT because the
+    /// seam holds them, and every one is closed when the invocation that opened it ends
+    /// ([`Self::release`]), so no connection outlives its run.
+    sockets: super::guest_socket::Sockets,
 }
 
 impl Session {
@@ -691,6 +722,60 @@ impl Session {
     fn release(&self) {
         *self.access.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.live.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        // ... and every connection that invocation opened, which gives it back its whole byte
+        // and connection budget: nothing it opened stays open between invocations.
+        self.sockets.release();
+    }
+
+    /// ONE call the invocation in flight made on a SOCKET of its own
+    /// ([`super::guest_socket`]): the connections are this environment's, WHERE one may be
+    /// opened is decided by the register of the planes this emulator has opened and by the VPC
+    /// the function is attached to, and the plane's own handler runs on the async runtime the
+    /// invocation's seam holds. An invocation with no seam reaches no plane and no VPC, which
+    /// is what a run with no seam is.
+    fn socket_call(&self, verb: &str, document: &str) -> String {
+        let refused = |detail: &str| {
+            ::serde_json::json!({
+                // A run with no seam, or one whose budget is spent, has NO network to reach
+                // anything over — which the guest reads as the network being down rather than
+                // as an address nothing answers at ([`core_modules`]'s `net`).
+                "error": { "kind": "unavailable", "errno": ::serde_json::Value::Null,
+                    "message": detail }
+            })
+            .to_string()
+        };
+        let Some(bounds) = self.bounds() else {
+            return refused("no invocation is running, so no connection was opened");
+        };
+        if bounds.stopped().is_some() {
+            return refused("the run's budget is spent");
+        }
+        let Some(access) = self.access() else {
+            return refused(
+                "this invocation was given no seam to open a connection on, so none was opened",
+            );
+        };
+        let dialing = access.dialing();
+        let served = access.authoritative_dns();
+        let inside = access.inside_vpc();
+        let api = access.api_endpoint();
+        let listening = access.machine_listeners();
+        self.sockets.answered(
+            super::guest_socket::Reachable {
+                dialing: dialing.as_ref(),
+                served: served.as_ref(),
+                inside: inside.as_ref(),
+                api: Some(&api),
+                region: Some(access.region()),
+                listening: listening.as_ref(),
+            },
+            &access.runtime(),
+            verb,
+            document,
+            // Never past what the RUN has left: no call on a socket outlasts the invocation
+            // that made it.
+            bounds.remaining(),
+        )
     }
 
     /// Where the invocation in flight hands each write of its answer over, for one delivered
@@ -1311,6 +1396,48 @@ fn install_host(
             }),
         )
         .map_err(|error| format!("the cipher names could not be installed: {error}"))?;
+    // The ASYMMETRIC key pairs and the signatures that same module produces and checks with
+    // them ([`asymmetric`]): a key crosses as the PEM text the node interface hands a caller,
+    // and a message and a signature as hex. Drawing a pair and signing with one are the
+    // library's work, bounded in host memory as every other computation of this surface is.
+    globals
+        .set(
+            "__hostGenerateKeyPair",
+            Func::from(|kind: String, parameters: String| {
+                asymmetric::generate_key_pair(&kind, &parameters)
+            }),
+        )
+        .map_err(|error| format!("the key generator could not be installed: {error}"))?;
+    globals
+        .set(
+            "__hostPrivateKeyDetails",
+            Func::from(|key: String| asymmetric::private_key_details(&key)),
+        )
+        .map_err(|error| format!("the key reader could not be installed: {error}"))?;
+    globals
+        .set(
+            "__hostSign",
+            Func::from(
+                |key: String, digest: String, message: String, probabilistic: bool| {
+                    asymmetric::sign(&key, &digest, &message, probabilistic)
+                },
+            ),
+        )
+        .map_err(|error| format!("the signer could not be installed: {error}"))?;
+    globals
+        .set(
+            "__hostVerify",
+            Func::from(
+                |key: String,
+                 digest: String,
+                 message: String,
+                 signature: String,
+                 probabilistic: bool| {
+                    asymmetric::verify(&key, &digest, &message, &signature, probabilistic)
+                },
+            ),
+        )
+        .map_err(|error| format!("the verifier could not be installed: {error}"))?;
     // The KEY DERIVATION the same module computes, the same way: the parts travel as one
     // list and the length beside them ([`digest::hkdf`]).
     globals
@@ -1776,6 +1903,21 @@ fn install_host(
             ),
         )
         .map_err(|error| format!("the HTTP seam could not be installed: {error}"))?;
+    // The STREAM SOCKETS a handler opens ITSELF, which is what the `net` and `tls` core
+    // modules are served by ([`super::guest_socket`]): a handler reaching a database, a cache,
+    // a broker or an endpoint of this emulator opens one with them. WHERE a connection may go,
+    // how many one invocation may hold and how many bytes it may carry are all that seam's;
+    // the bounds that are this run's — the span one call may wait, clamped to what the run has
+    // left — are read from the invocation's own session, where no guest code reaches them.
+    let dialing = Arc::clone(session);
+    globals
+        .set(
+            "__hostSocket",
+            Func::from(move |verb: String, document: String| {
+                dialing.socket_call(&verb, &document)
+            }),
+        )
+        .map_err(|error| format!("the socket seam could not be installed: {error}"))?;
     Ok(())
 }
 
@@ -2300,6 +2442,14 @@ impl Loader for RuntimeLoader {
         path: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js>> {
+        // A module whose named imports the runtime can see will not bind is refused with the
+        // error the node runtime words for that failure, raised as the exception the load
+        // fails with — the same way a specifier that resolves to nothing is
+        // ([`import_not_found`]). Raising it HERE is what puts that wording on the error
+        // itself, which is what code that CAUGHT the failed import reads.
+        if let Some(refusal) = module_refusal(ctx, path) {
+            return Err(ctx.throw(refusal));
+        }
         let source: Option<String> = runtime_call(ctx, "moduleSource", (path.to_string(),))
             .map_err(|_| rquickjs::Error::new_loading(path.to_string()))?;
         let Some(source) = source else {
@@ -2307,6 +2457,17 @@ impl Loader for RuntimeLoader {
         };
         Module::declare(ctx.clone(), path.to_string(), source)
     }
+}
+
+/// The error the runtime refuses to declare the module at `path` with, or `None` where it has
+/// no such refusal — which is every module but one whose own named imports it can read and see
+/// are not bound ([`runtime`]'s `moduleRefusal`).
+fn module_refusal<'js>(ctx: &Ctx<'js>, path: &str) -> Option<Value<'js>> {
+    let refusal: Value<'js> = runtime_call(ctx, "moduleRefusal", (path.to_string(),)).ok()?;
+    if refusal.is_null() || refusal.is_undefined() {
+        return None;
+    }
+    Some(refusal)
 }
 
 /// The run's budget, as the engine's interrupt handler spends it.

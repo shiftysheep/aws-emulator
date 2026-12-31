@@ -596,11 +596,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 crate::state::imported_key_pair(&key_spec, &opened)
             }
-            // A key-encapsulation key's material is the mechanism's own key object, and
-            // nothing reachable from here reads one out of imported bytes, so the import
-            // is answered as not implemented rather than refusing correct material as
-            // incorrect.
-            crate::state::MaterialKind::MlKemKeyPair => {
+            // A key-encapsulation key's material is the mechanism's own key object, and a
+            // post-quantum signing key's is the signature scheme's, and nothing reachable
+            // from here reads either out of imported bytes, so the import is answered as
+            // not implemented rather than refusing correct material as incorrect.
+            crate::state::MaterialKind::MlKemKeyPair | crate::state::MaterialKind::MlDsaKeyPair => {
                 return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
                     "ImportKeyMaterial for a {key_spec} KMS key"
                 )));

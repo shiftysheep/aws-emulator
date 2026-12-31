@@ -9,10 +9,11 @@
 //! while an alarm that names a `SlidingWindow`, or no window at all, keeps the rolling range
 //! that advances each time it is evaluated, whose periods are counted back from the end the clock
 //! has carried that range to. Where the two differ is both WHERE the boundary between two periods
-//! falls and WHICH of those periods an evaluation grades: an aligned grid grades a period only
-//! once it has CLOSED, the aligned period the clock is in being still published into, while a
-//! rolling range advances INTO the granule the clock is in — which is why it grades a period an
-//! aligned grid has not reached, the period the clock is in included.
+//! falls and WHICH of those periods an evaluation grades: neither grid grades a period before it
+//! has CLOSED, the period the clock is in being still published into, and what a rolling range
+//! buys is that its boundaries move a storage granule at a time rather than waiting for the next
+//! boundary of the alarm's own period — which is why it grades a period an aligned grid has not
+//! reached.
 //!
 //! "The evaluation window that an alarm uses to select the range of metric data that it
 //! evaluates each time it runs. This is a union type. Set exactly one of its members,
@@ -38,11 +39,13 @@
 //! stated in (absent, an IANA name, a fixed offset ahead of UTC, a fixed offset behind it, and
 //! an offset-prefixed identifier), whether that zone's offset shifts the boundaries off the ones
 //! UTC would put them at, and how many periods the alarm evaluates. The second test is the half
-//! of the rule that tells the two windows apart on ONE period, which only the clock can show: a
-//! datapoint published into the period the clock is IN decides the sliding twin at its next
-//! evaluation, while the aligned alarm reaches no verdict over that period until it has closed. The
-//! third is the other face of that difference: a rolling range's periods are counted back from the
-//! end the clock has carried it to, so it grades a closed minute that lies inside the aligned
+//! of the rule both windows obey on ONE period, which only the clock can show: a
+//! datapoint published into the period the clock is IN decides NEITHER alarm until that period has
+//! closed — where the alarm's period is the granule its series has values at, the two grids are the
+//! same grid. The
+//! third is the face of the difference between them: a rolling range's periods are counted back from
+//! the newest granule boundary the clock has passed, so it grades a closed minute that lies inside
+//! the aligned
 //! period the clock is still in — which the aligned grid has not reached. The fourth is the zone
 //! half: a window naming a zone in one of the documented forms is created and aligned on that
 //! zone's clock, and one naming a value in none of them — including an offset the documented
@@ -440,14 +443,15 @@ const REGULAR_RESOLUTION_SECS: f64 = 60.0;
 ///
 /// A sliding window "advances each time the alarm is evaluated, forming a rolling time window"
 /// (`smithy_query(query="shape",shape="EvaluationWindow")`), so where its range ends is decided by
-/// the clock the evaluation ran on: the end of the granule that clock is in, the granularity being
-/// the one the series is stored at — the minute of a regular-resolution series, or the alarm's own
-/// period where that is finer. It is read from the instant the evaluation's OWN record
+/// the clock the evaluation ran on: the newest boundary of the granule that clock is in that it has
+/// PASSED — the granule being the one the series is stored at, the minute of a regular-resolution
+/// series, or the alarm's own period where that is finer — since the granule the clock is inside is
+/// still being published into. It is read from the instant the evaluation's OWN record
 /// says it queried the series at, so the grid a twin's instants are checked against is the one its
 /// evaluation really ran on.
 fn rolling_range_end(query_date: f64, period: f64) -> f64 {
     let granularity = period.min(REGULAR_RESOLUTION_SECS);
-    (query_date / granularity).floor() * granularity + granularity
+    (query_date / granularity).floor() * granularity
 }
 
 /// Whether `instant` is a boundary of the grid of `period`-wide windows one of whose boundaries
@@ -726,8 +730,53 @@ const OPEN_PERIOD_ROW: Row = Row {
     breaching_periods_back: &[0],
 };
 
+/// Assert that one alarm, once it has reached `ALARM`, was decided over the period opening at
+/// `open_start` and only AFTER that period closed.
+async fn assert_decided_after_the_period_closed(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    open_start: f64,
+    closes_at: f64,
+) {
+    let reported = awaited_alarm(router, case, name).await;
+    assert_eq!(
+        state_of(&reported),
+        Some("ALARM"),
+        "case {case:?}: the datapoint published into that period decides the alarm once the period \
+         closes, got {reported}"
+    );
+    let record = reason_data(case, &reported);
+    assert_eq!(
+        graded_instants(&record),
+        vec![open_start],
+        "case {case:?}: the verdict rests on the datapoint of that period ({open_start}), got \
+         {record}"
+    );
+    let start_date = instant_of(case, &record, "startDate");
+    assert!(
+        (start_date - open_start).abs() < DOCUMENT_INSTANT_TOLERANCE_SECS,
+        "case {case:?}: the record opens its span at the boundary the period began at \
+         ({open_start}), got {start_date} in {record}"
+    );
+    let query_date = instant_of(case, &record, "queryDate");
+    assert!(
+        query_date >= closes_at,
+        "case {case:?}: the verdict was reached only after the period closed, so the query \
+         instant ({query_date}) must be at or after {closes_at}, got {record}"
+    );
+    let updated = alarm_stamp(&reported, "StateUpdatedTimestamp").unwrap_or_else(|| {
+        panic!("case {case:?}: expected a StateUpdatedTimestamp, got {reported}")
+    });
+    assert!(
+        updated >= closes_at,
+        "case {case:?}: the state was written after the period closed, so {updated} must be \
+         at or after {closes_at}, got {reported}"
+    );
+}
+
 #[tokio::test]
-async fn only_the_aligned_window_waits_for_the_period_the_clock_is_in_to_close() {
+async fn neither_window_grades_the_period_the_clock_is_in() {
     let router = build_router();
     let period = f64::from(MINUTE_PERIOD);
     let aligned = "aligned-open-period";
@@ -768,91 +817,35 @@ async fn only_the_aligned_window_waits_for_the_period_the_clock_is_in_to_close()
     }
     wait_for_evaluation();
 
-    // The SLIDING twin has decided: its range advances into the period the datapoint was published
-    // into, so the evaluation that publish made due grades it as it stands. Looked for in a loop,
-    // so what the case waits on is the verdict rather than a span of this host's clock.
-    let case = "the sliding twin, over the period the clock is in";
-    let reported = awaited_alarm(&router, case, twin).await;
-    assert_eq!(
-        state_of(&reported),
-        Some("ALARM"),
-        "case {case:?}: the datapoint of the open period ({open_start} .. {closes_at}) decides a \
-         sliding window at its next evaluation, got {reported}"
-    );
-    let record = reason_data(case, &reported);
-    assert_eq!(
-        graded_instants(&record),
-        vec![open_start],
-        "case {case:?}: the verdict rests on the datapoint of that period ({open_start}), got \
-         {record}"
-    );
-    let updated = alarm_stamp(&reported, "StateUpdatedTimestamp")
-        .unwrap_or_else(|| panic!("case {case:?}: expected a StateUpdatedTimestamp, got {reported}"));
-    // Checked while that period is still OPEN: on a host so loaded that it closed first there is
-    // nothing for this half to say, and what is never admitted is the ALIGNED verdict below.
+    // NEITHER alarm has decided while that period is open: it is still being published into, so no
+    // window of either grid grades that datapoint yet. Where the alarm's period IS the granule the
+    // series has values at, the two grids are the same grid. Read while that period is still open
+    // — a host so loaded that it closed between the publish and this read has already shown the
+    // other half of the rule below.
     if now_secs() < closes_at {
-        assert!(
-            updated < closes_at,
-            "case {case:?}: the state was written inside the period it was decided over, so \
-             {updated} must be before {closes_at}, got {reported}"
-        );
+        for (case, name) in [
+            ("the aligned alarm, while its period is open", aligned),
+            ("the sliding twin, while its period is open", twin),
+        ] {
+            let held = described(&router, case, name).await;
+            assert_eq!(
+                state_of(&held),
+                Some("INSUFFICIENT_DATA"),
+                "case {case:?}: expected INSUFFICIENT_DATA over the period the clock is in \
+                 ({open_start} .. {closes_at}), got {held}"
+            );
+        }
     }
 
-    // The ALIGNED alarm has NOT decided: the aligned period the clock is in is still being
-    // published into, so no window of its grid grades that datapoint yet.
-    let case = "the aligned alarm, while its period is open";
-    let held = described(&router, case, aligned).await;
-    // Read while that period is still OPEN. A host so loaded that the period closed between the
-    // publish and this read has already shown the other half of the rule below.
-    if now_secs() < closes_at {
-        assert_eq!(
-            state_of(&held),
-            Some("INSUFFICIENT_DATA"),
-            "case {case:?}: expected INSUFFICIENT_DATA over the aligned period the clock is in \
-             ({open_start} .. {closes_at}), got {held}"
-        );
-    }
-
-    // Once that period has closed, the aligned alarm too is decided by the same datapoint, over
-    // the same period — looked for in a loop until it reports it — and its record names the
-    // boundary the period began at, not the instant the datapoint was published at, and was
-    // queried only after the close.
-    {
-        let case = "the aligned alarm, once its period has closed";
-        let reported = awaited_alarm(&router, case, aligned).await;
-        assert_eq!(
-            state_of(&reported),
-            Some("ALARM"),
-            "case {case:?}: the datapoint published into that period decides the alarm, got \
-             {reported}"
-        );
-        let record = reason_data(case, &reported);
-        assert_eq!(
-            graded_instants(&record),
-            vec![open_start],
-            "case {case:?}: the verdict rests on the datapoint of that period \
-             ({open_start}), got {record}"
-        );
-        let start_date = instant_of(case, &record, "startDate");
-        assert!(
-            (start_date - open_start).abs() < DOCUMENT_INSTANT_TOLERANCE_SECS,
-            "case {case:?}: the record opens its span at the boundary the period began at \
-             ({open_start}), got {start_date} in {record}"
-        );
-        let query_date = instant_of(case, &record, "queryDate");
-        assert!(
-            query_date >= closes_at,
-            "case {case:?}: the verdict was reached only after the period closed, so the query \
-             instant ({query_date}) must be at or after {closes_at}, got {record}"
-        );
-        let updated = alarm_stamp(&reported, "StateUpdatedTimestamp").unwrap_or_else(|| {
-            panic!("case {case:?}: expected a StateUpdatedTimestamp, got {reported}")
-        });
-        assert!(
-            updated >= closes_at,
-            "case {case:?}: the state was written after the period closed, so {updated} must be \
-             at or after {closes_at}, got {reported}"
-        );
+    // Once that period has closed, BOTH alarms are decided by the same datapoint, over the same
+    // period — looked for in a loop until each reports it — and each record names the boundary the
+    // period began at, not the instant the datapoint was published at, and was queried only after
+    // the close.
+    for (case, name) in [
+        ("the aligned alarm, once its period has closed", aligned),
+        ("the sliding twin, once its period has closed", twin),
+    ] {
+        assert_decided_after_the_period_closed(&router, case, name, open_start, closes_at).await;
     }
 }
 

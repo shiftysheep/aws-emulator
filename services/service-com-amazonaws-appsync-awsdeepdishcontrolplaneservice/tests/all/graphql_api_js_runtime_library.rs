@@ -188,6 +188,22 @@ fn helpers() -> Vec<Helper> {
             json!({"escaped": "a\\nb", "matched": true, "unmatched": false}),
         ),
         row(
+            // Every character a JavaScript string literal cannot carry verbatim: both quotes,
+            // the forward slash a closing script tag would end the script at, the backslash
+            // that introduces an escape, and the two control characters written as escapes.
+            "every character a JavaScript literal cannot carry, escaped at once",
+            "escapedWhole",
+            "{escaped: util.escapeJavaScript(\"say \\\"hi\\\" & it's a/b\\\\c\\n\\tend\")}"
+                .to_string(),
+            json!({"escaped": "say \\\"hi\\\" & it\\'s a\\/b\\\\c\\n\\tend"}),
+        ),
+        row(
+            "text with nothing to escape, which comes back as it went in",
+            "escapedPlain",
+            "{escaped: util.escapeJavaScript('plain text 123')}".to_string(),
+            json!({"escaped": "plain text 123"}),
+        ),
+        row(
             "the epoch readings of one instant, and the ISO 8601 text of it",
             "clock",
             format!(

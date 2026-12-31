@@ -230,8 +230,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_capacity_units("MinACU", min_acu)
                 .map_err(CreateDBShardGroupError::invalid_parameter_value)?;
         }
-        crate::state::check_capacity_range(input.min_acu, input.max_acu)
-            .map_err(CreateDBShardGroupError::invalid_parameter_combination)?;
+        // The capacity RANGE the two members would stand as is checked further down, once the
+        // primary DB cluster the request names has been resolved: a reference that resolves to
+        // nothing is what the call cannot be made against at all, so it is answered first.
         // The tags are stored request data, so the list and each entry are bounded before
         // any of it is kept.
         let tags = input.tags.unwrap_or_default();
@@ -259,6 +260,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let db_cluster_identifier = cluster.identifier.clone();
+        // The capacity range the shard group would scale between: `MinACU` is "the minimum
+        // capacity" and `MaxACU` the maximum, so a minimum above the maximum names no range at
+        // all. Checked HERE rather than beside the per-member checks above, because it is a
+        // precondition on the request's own pair of members and the cluster this request is made
+        // against has to resolve first — the same order `ModifyDBShardGroup` reads the pair in,
+        // after the record it is applied to.
+        crate::state::check_capacity_range(input.min_acu, input.max_acu)
+            .map_err(CreateDBShardGroupError::invalid_parameter_combination)?;
         // The shard groups of an Aurora Limitless Database cluster are provisioned INTO
         // that cluster, so the cluster has to be one a shard group can be put in: only a
         // cluster that is up, or one still being created that the shard group comes up with,

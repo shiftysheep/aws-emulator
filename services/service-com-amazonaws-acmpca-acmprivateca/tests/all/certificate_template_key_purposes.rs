@@ -7,12 +7,14 @@
 //! certificate" (`IssueCertificateRequest$TemplateArn`), and a template is a named set of
 //! X.509 extensions: every published definition states the `basicConstraints` of the
 //! certificate it defines and the `keyUsage` of the key it certifies, and the kinds that
-//! certify a key for a NAMED purpose state an `extendedKeyUsage` as well. So the certificate
+//! certify a key for a NAMED purpose state an `extendedKeyUsage` as well, critical where that
+//! kind's definition marks it so. So the certificate
 //! issued under a template carries exactly the extensions that template defines — a CA
 //! certificate the usages an authority needs (certificate signing, CRL signing, digital
 //! signature) and no key purpose, an end-entity certificate the usages and the purposes its
-//! kind is for — while a blank kind, whose content an `ApiPassthrough` fills in, and a kind
-//! outside the published catalog define none.
+//! kind is for — while a blank kind, whose content an `ApiPassthrough` fills in, defines
+//! nothing beyond the basic constraints its own name announces, and a kind outside the
+//! published catalog defines none at all.
 //!
 //! The rows span the published `TemplateArn` catalog ("For a list of TemplateArn values
 //! supported by Amazon Web Services Private CA, see Understanding Certificate Templates",
@@ -122,31 +124,28 @@ fn asserted_key_usage(certificate: &Certificate, case: &str) -> Vec<&'static str
         .collect()
 }
 
-/// The key purposes `certificate` names, as their dotted object identifiers; none when it
-/// carries no `extendedKeyUsage`.
-fn named_key_purposes(certificate: &Certificate, case: &str) -> Vec<String> {
+/// The key purposes `certificate` names, as their dotted object identifiers, with whether the
+/// extension is critical; none and `false` when it carries no `extendedKeyUsage`.
+fn named_key_purposes(certificate: &Certificate, case: &str) -> (Vec<String>, bool) {
     let Some(carried) = extension(certificate, EXTENDED_KEY_USAGE_OID) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
-    // Not critical, so a relying party that does not recognise a purpose may still accept
-    // the certificate.
-    assert!(
-        !carried.critical,
-        "case {case:?}: extended key usage is not critical, got {carried:?}"
-    );
     let purposes = ExtendedKeyUsage::from_der(carried.extn_value.as_bytes()).unwrap_or_else(
         |error| panic!("case {case:?}: expected a DER extended key usage: {error}"),
     );
-    purposes
-        .0
-        .iter()
-        .map(::std::string::ToString::to_string)
-        .collect()
+    (
+        purposes
+            .0
+            .iter()
+            .map(::std::string::ToString::to_string)
+            .collect(),
+        carried.critical,
+    )
 }
 
-/// One row: the template a request names, the `keyUsage` bits the certificate must assert and
-/// the key purposes it must name.
-type Row<'a> = (&'a str, Option<&'a str>, &'a [&'a str], &'a [&'a str]);
+/// One row: the template a request names, the `keyUsage` bits the certificate must assert, the
+/// key purposes it must name and whether that `extendedKeyUsage` is critical.
+type Row<'a> = (&'a str, Option<&'a str>, &'a [&'a str], &'a [&'a str], bool);
 
 /// THE RULE: the certificate issued under a template carries the key usage and the key
 /// purposes that template defines.
@@ -161,48 +160,58 @@ async fn an_issued_certificate_carries_the_key_purposes_its_template_defines() {
             None,
             &["digitalSignature", "keyEncipherment"],
             &[TLS_SERVER_AUTHENTICATION, TLS_CLIENT_AUTHENTICATION],
+            false,
         ),
         (
             "the end-entity default named explicitly",
             Some("arn:aws:acm-pca:::template/EndEntityCertificate/V1"),
             &["digitalSignature", "keyEncipherment"],
             &[TLS_SERVER_AUTHENTICATION, TLS_CLIENT_AUTHENTICATION],
+            false,
         ),
         (
             "the client-authentication kind",
             Some("arn:aws:acm-pca:::template/EndEntityClientAuthCertificate/V1"),
             &["digitalSignature", "keyEncipherment"],
             &[TLS_CLIENT_AUTHENTICATION],
+            false,
         ),
         (
             "the server-authentication kind, passing the API through",
             Some("arn:aws:acm-pca:::template/EndEntityServerAuthCertificate_APIPassthrough/V1"),
             &["digitalSignature", "keyEncipherment"],
             &[TLS_SERVER_AUTHENTICATION],
+            false,
         ),
+        // The kinds that certify a key for ONE signing purpose constrain the certificate to
+        // it: their definition marks the extension critical.
         (
             "the code-signing kind",
             Some("arn:aws:acm-pca:::template/CodeSigningCertificate/V1"),
             &["digitalSignature"],
             &[CODE_SIGNING],
+            true,
         ),
         (
             "the OCSP-signing kind",
             Some("arn:aws:acm-pca:::template/OCSPSigningCertificate/V1"),
             &["digitalSignature"],
             &[OCSP_SIGNING],
+            true,
         ),
         (
             "the root CA kind",
             Some("arn:aws:acm-pca:::template/RootCACertificate/V1"),
             &["digitalSignature", "keyCertSign", "cRLSign"],
             &[],
+            false,
         ),
         (
             "a subordinate CA of depth zero",
             Some("arn:aws:acm-pca:::template/SubordinateCACertificate_PathLen0/V1"),
             &["digitalSignature", "keyCertSign", "cRLSign"],
             &[],
+            false,
         ),
         (
             "a subordinate CA of depth two, passing the CSR through",
@@ -212,17 +221,17 @@ async fn an_issued_certificate_carries_the_key_purposes_its_template_defines() {
             ),
             &["digitalSignature", "keyCertSign", "cRLSign"],
             &[],
+            false,
         ),
-        // A blank kind defines nothing of its own: an `ApiPassthrough` is what fills such a
-        // certificate in.
+        // A blank kind defines nothing of its own apart from the basic constraints its name
+        // announces: an `ApiPassthrough` is what fills such a certificate in.
         (
             "a blank end-entity kind",
             Some("arn:aws:acm-pca:::template/BlankEndEntityCertificate_APIPassthrough/V1"),
             &[],
             &[],
+            false,
         ),
-        // ... and one whose name says it defines critical basic constraints defines that one
-        // extension and no other.
         (
             "a blank subordinate CA kind that names critical basic constraints",
             Some(
@@ -231,19 +240,31 @@ async fn an_issued_certificate_carries_the_key_purposes_its_template_defines() {
             ),
             &[],
             &[],
+            false,
+        ),
+        (
+            "a blank subordinate CA kind that names no extension beside them",
+            Some(
+                "arn:aws:acm-pca:::template/\
+                 BlankSubordinateCACertificate_PathLen0_APIPassthrough/V1",
+            ),
+            &[],
+            &[],
+            false,
         ),
         (
             "a template kind outside the published ones",
             Some("arn:aws:acm-pca:::template/NoSuchCertificateKind/V1"),
             &[],
             &[],
+            false,
         ),
     ];
 
     // Issue every row first, then read each certificate back.
     let mut issued: Vec<(&Row<'static>, String)> = Vec::new();
     for row in &rows {
-        let (case, template, _, _) = row;
+        let (case, template, _, _, _) = row;
         let mut body = json!({
             "CertificateAuthorityArn": ca,
             "Csr": blob(&csr_pem(&format!("key-purpose-leaf-{}", issued.len()))),
@@ -258,18 +279,22 @@ async fn an_issued_certificate_carries_the_key_purposes_its_template_defines() {
     }
 
     for (row, certificate_arn) in &issued {
-        let (case, _, usage, purposes) = row;
+        let (case, _, usage, purposes, critical) = row;
         let certificate = served_certificate(&emulator, case, &ca, certificate_arn).await;
         let asserted = asserted_key_usage(&certificate, case);
         assert_eq!(
             asserted, *usage,
             "case {case:?}: expected the key usage {usage:?}, got {asserted:?}"
         );
-        let named = named_key_purposes(&certificate, case);
+        let (named, named_critical) = named_key_purposes(&certificate, case);
         let expected: Vec<String> = purposes.iter().map(|oid| (*oid).to_string()).collect();
         assert_eq!(
             named, expected,
             "case {case:?}: expected the key purposes {expected:?}, got {named:?}"
+        );
+        assert_eq!(
+            named_critical, *critical,
+            "case {case:?}: expected extendedKeyUsage critical={critical}, got {named_critical}"
         );
     }
 }

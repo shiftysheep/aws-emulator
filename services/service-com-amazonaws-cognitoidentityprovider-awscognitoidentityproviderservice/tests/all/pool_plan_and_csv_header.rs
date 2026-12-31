@@ -228,11 +228,13 @@ const GATED_CONFIGURATIONS: [GatedConfiguration; 6] = [
     },
     GatedConfiguration {
         // `SignInPolicyType`: "To activate this setting, your user pool must be
-        // in the Essentials tier or higher."
+        // in the Essentials tier or higher." A first factor other than the
+        // password is passwordless sign-in, the feature the pool's own half of
+        // selection-based sign-in activates.
         case: "choice-based sign-in with a one-time password factor",
         refused_on: &["LITE"],
         without_a_plan: "ESSENTIALS",
-        feature: "Choice Based Authentication",
+        feature: "Passwordless Sign-In",
         members: || {
             json!({
                 "Policies": {
@@ -246,7 +248,7 @@ const GATED_CONFIGURATIONS: [GatedConfiguration; 6] = [
         case: "choice-based sign-in with passkeys",
         refused_on: &["LITE"],
         without_a_plan: "ESSENTIALS",
-        feature: "Choice Based Authentication",
+        feature: "Passwordless Sign-In",
         members: || {
             json!({
                 "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": ["PASSWORD", "WEB_AUTHN"] } },

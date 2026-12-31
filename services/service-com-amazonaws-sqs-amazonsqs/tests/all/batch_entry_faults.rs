@@ -7,9 +7,11 @@
 //! The RULES asserted here, each over a TABLE of inputs rather than one example:
 //!
 //! * a batch entry whose REQUIRED member is supplied with no value is that entry's own
-//!   `EmptyValue` fault, whose message names the member by its path in the request
+//!   fault, and its siblings are still acted on: a `MessageBody` with no value is the
+//!   `EmptyValue` fault whose message names the member by its path in the request
 //!   (`<Operation>RequestEntry.<n>.<Member>`, `<n>` the entry's one-based place in
-//!   `Entries`), and its siblings are still acted on;
+//!   `Entries`), while a `ReceiptHandle` with no value is the handle class, naming the
+//!   parameter the entry did not carry;
 //! * on a FIFO queue a `SendMessageBatch` entry the queue will not take refuses the WHOLE
 //!   request, with nothing enqueued, because enqueuing the siblings would let the caller's
 //!   retry of that entry land after them;
@@ -100,9 +102,16 @@ async fn received_handles(router: &MultiServiceRouter, url: &str, count: usize) 
     handles
 }
 
-/// A member supplied with no value is the ENTRY's fault, named by its place in the
-/// request. Rows differ along the operation (and therefore the member), the width of the
-/// batch and WHERE in it the empty-valued entry sits.
+/// A member supplied with no value is the ENTRY's fault, reported in that entry's own
+/// result while every sibling is acted on. Rows differ along the operation (and therefore
+/// the member), the width of the batch and WHERE in it the empty-valued entry sits.
+///
+/// WHICH fault it is belongs to the member: a body supplied with no value is the
+/// `EmptyValue` fault naming the member by its place in the request, and a receipt handle
+/// supplied with no value is reported under the class this API words an unusable handle
+/// with — the class a consumer branches on to drop or re-receive the message — naming the
+/// parameter the entry did not carry, which is the sentence the single-message form of the
+/// same call is refused with.
 #[tokio::test]
 async fn an_entry_supplying_no_value_for_a_required_member_fails_alone() {
     // (case, operation, the member the entry leaves empty, the batch's width, the
@@ -186,8 +195,14 @@ async fn an_entry_supplying_no_value_for_a_required_member_fails_alone() {
             1,
             "case {operation}, {case}: expected exactly one failed entry, got {answer}"
         );
-        assert_eq!(
-            failure(&answer, &format!("e{empty_at}")),
+        // What the entry's own result reports for the member it supplied no value for.
+        let expected = if *member == "ReceiptHandle" {
+            (
+                RECEIPT_HANDLE_IS_INVALID.to_string(),
+                true,
+                format!("The request must contain the parameter {member}."),
+            )
+        } else {
             (
                 EMPTY_VALUE.to_string(),
                 true,
@@ -195,9 +210,13 @@ async fn an_entry_supplying_no_value_for_a_required_member_fails_alone() {
                     "No Value Found for {operation}RequestEntry.{}.{member}.",
                     empty_at + 1
                 ),
-            ),
-            "case {operation}, {case}: expected the sender's empty-value fault naming the \
-             member by its place in the request, got {answer}"
+            )
+        };
+        assert_eq!(
+            failure(&answer, &format!("e{empty_at}")),
+            expected,
+            "case {operation}, {case}: expected the sender's fault for the member it supplied \
+             no value for, got {answer}"
         );
 
         // The empty-valued entry changed nothing: a send did not enqueue it, and a delete

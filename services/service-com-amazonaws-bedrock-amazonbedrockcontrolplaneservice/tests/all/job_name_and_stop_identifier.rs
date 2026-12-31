@@ -33,8 +33,6 @@
 //! The requests go through `crate::support` — the ONE harness every suite in this crate
 //! drives the emulator with.
 
-use std::time::{Duration, Instant};
-
 use serde_json::{json, Value};
 
 use crate::support::{emulator, label, Emulator, Reply, ACCOUNT, REGION};
@@ -54,16 +52,8 @@ fn already_exists(family: Family, job_name: &str) -> String {
 /// What this service answers for a `jobIdentifier` it cannot read as the job's ARN.
 const ARN_INVALID: &str = "The provided ARN is invalid.";
 
-/// `AdvancedPromptOptimizationJobStatus` values a stop itself produces.
-const STOPPING: &str = "Stopping";
+/// `AdvancedPromptOptimizationJobStatus` the stop itself settles a job in.
 const STOPPED: &str = "Stopped";
-
-/// How long a case polls a job for before it concludes the move the clock owes is stuck: an
-/// absolute bound, generous next to the span this service arms.
-const POLL_BUDGET: Duration = Duration::from_secs(45);
-
-/// How long a case waits between two reads of a job while it polls it.
-const POLL_STEP: Duration = Duration::from_millis(50);
 
 /// A `CreateAdvancedPromptOptimizationJob` body under `job_name`.
 fn optimization_body(job_name: &str, models: usize) -> Value {
@@ -407,9 +397,8 @@ async fn a_stop_addressed_by_a_bare_job_id_is_refused() {
 /// RULE 4: a stop of an optimization job that is not in progress states the transition it
 /// failed, naming the job's ARN and the status the store holds it in.
 ///
-/// The rows span both non-running statuses a stop produces and both spellings the identifier
-/// admits, because the sentence is read off the STORED job rather than off what the request
-/// spelled.
+/// The rows span both spellings the identifier admits, because the sentence is read off the
+/// STORED job rather than off what the request spelled.
 #[tokio::test]
 async fn a_stop_of_a_job_that_cannot_be_stopped_states_the_transition() {
     let emu = emulator();
@@ -427,45 +416,36 @@ async fn a_stop_of_a_job_that_cannot_be_stopped_states_the_transition() {
         "the first stop must be accepted"
     );
 
-    // While the job is winding down, addressed by its ARN.
+    // The stop wound the job down inside the call that accepted it, so the job is already in
+    // the terminal status a further stop is refused on.
+    let read = read_optimization(&emu, &arn).await;
+    assert_eq!(
+        read.get("jobStatus"),
+        json!(STOPPED),
+        "the accepted stop must settle the job in {STOPPED}, got {:?}",
+        read.get("jobStatus")
+    );
+
+    // Addressed by its ARN.
     let while_stopping = stop_optimization(&emu, &arn).await;
     assert_eq!(
         (while_stopping.status, while_stopping.error.as_deref()),
         (400, Some("ValidationException")),
-        "case a stop while the job is {STOPPING}: it must be refused 400 ValidationException, \
-         got {} {:?}",
+        "case a stop of a {STOPPED} job, by its ARN: it must be refused 400 \
+         ValidationException, got {} {:?}",
         while_stopping.status,
         while_stopping.body
     );
-    let expected = format!("Job {arn} cannot be stopped because it is in {STOPPING} status");
+    let expected = format!("Job {arn} cannot be stopped because it is in {STOPPED} status");
     assert_eq!(
         while_stopping.text("message"),
         expected,
-        "case a stop while the job is {STOPPING}: expected {expected:?}, got {:?}",
+        "case a stop of a {STOPPED} job, by its ARN: expected {expected:?}, got {:?}",
         while_stopping.body
     );
 
-    // And once the CLOCK has carried it to `Stopped`, addressed by its bare id: the sentence
-    // names the job's own ARN all the same, and the status the store now holds.
-    let started = Instant::now();
-    loop {
-        let read = read_optimization(&emu, &arn).await;
-        assert_eq!(
-            read.status, 200,
-            "the job must stay readable while it is polled, got {} {:?}",
-            read.status, read.body
-        );
-        if read.get("jobStatus") == json!(STOPPED) {
-            break;
-        }
-        assert!(
-            started.elapsed() < POLL_BUDGET,
-            "a client polling the job must read it {STOPPED} inside {POLL_BUDGET:?}, last read \
-             {:?}",
-            read.get("jobStatus")
-        );
-        tokio::time::sleep(POLL_STEP).await;
-    }
+    // And addressed by its bare id: the sentence names the job's own ARN all the same, and
+    // the status the store holds.
     let while_stopped = stop_optimization(&emu, job_id_of(&arn)).await;
     assert_eq!(
         (while_stopped.status, while_stopped.error.as_deref()),

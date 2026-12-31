@@ -793,12 +793,12 @@ async fn a_search_pages_through_its_result() {
         );
         assert_eq!(
             error_code(&refused),
-            "InvalidParametersException",
+            "ValidationException",
             "case {case:?}: unexpected error in {refused}"
         );
         assert_eq!(
             message(&refused),
-            "PageToken is not a valid page token.",
+            format!("{token} is not a valid NextToken."),
             "case {case:?}: unexpected message in {refused}"
         );
     }

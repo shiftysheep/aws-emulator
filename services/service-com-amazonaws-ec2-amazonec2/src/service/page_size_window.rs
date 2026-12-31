@@ -11,9 +11,10 @@
 //! published range is answered with a page — the first page of the read, empty when the
 //! account holds nothing — rather than refused. That is recorded on each read named in
 //! [`PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE`], and it is recorded per read because EC2
-//! is not uniform here: the very same reads refuse a page size outside the OTHER end of the
-//! published range, which is why each entry names the end it covers rather than widening a
-//! read's window at both.
+//! is not uniform here: most of the very same reads refuse a page size outside the OTHER end of
+//! the published range, which is why each entry names the end it covers rather than widening a
+//! read's window at both — a read whose service holds a request to neither end carries one entry
+//! per end.
 //!
 //! A page size the read serves is answered by paging with the nearest size the read does page
 //! with — the smallest page it serves for one below the published floor, the largest for one
@@ -225,16 +226,51 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         published: 100,
         served_to: Some(crate::state::MANAGED_PREFIX_LIST_ENTRY_STATED_PAGE_SIZE_LIMIT),
     },
+    // `DescribeIamInstanceProfileAssociationsMaxResults` publishes 5..1000
+    // (`smithy_query(query="operation",operation="DescribeIamInstanceProfileAssociations")`); the
+    // service behind this read holds a request to NEITHER end of that range — a page above 1000
+    // and a page below 5 are both answered with a page — so it carries one entry per end, each
+    // answered with the nearest page size the read pages with.
+    ServedPageSize {
+        operation: "DescribeIamInstanceProfileAssociations",
+        bound: PageSizeBound::Largest,
+        published: 1000,
+        served_to: None,
+    },
+    ServedPageSize {
+        operation: "DescribeIamInstanceProfileAssociations",
+        bound: PageSizeBound::Smallest,
+        published: 5,
+        served_to: None,
+    },
 ];
 
 /// The end of `operation`'s published page-size range the read does not hold a request to, or
 /// `None` for every operation that is held to the whole range its member publishes.
+///
+/// A read recorded serving beyond BOTH ends of its published range has one entry per end, so this
+/// answers the first of them; the gate itself asks for the end a page size actually fell outside
+/// ([`serving_page_size`]).
 #[must_use]
 pub fn served_page_size(operation: &str) -> Option<ServedPageSize> {
     PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE
         .iter()
         .copied()
         .find(|served| served.operation == operation)
+}
+
+/// The entry that covers a request to `operation` asking for a page of `asked`, or `None` when
+/// that page size is one the read is held to.
+///
+/// Keyed by the operation AND the page size, because the record is per END of a published range: a
+/// read whose service holds a request to neither end carries one entry for each, and a page size
+/// is answered by the end it fell outside rather than by whichever entry comes first.
+#[must_use]
+pub fn serving_page_size(operation: &str, asked: i32) -> Option<ServedPageSize> {
+    PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE
+        .iter()
+        .copied()
+        .find(|served| served.operation == operation && served.serves(asked))
 }
 
 /// `req` with its page size held to the window `operation` really serves, or `None` when the
@@ -252,7 +288,8 @@ pub fn served_page_size(operation: &str) -> Option<ServedPageSize> {
 /// the list it is handed on with is the body, which is the presentation that reading takes first.
 #[must_use]
 pub fn held_to_the_served_window(operation: &str, req: &RtRequest) -> Option<RtRequest> {
-    let served = served_page_size(operation)?;
+    // Nothing is read off a request to a read that is held to its whole published range.
+    served_page_size(operation)?;
     // ONE walk over the list, under the bound every gate of this front door reads a request
     // under: the list is rebuilt whole — dropping a pair would change the request the operation
     // reads — so a list longer than that bound is left as sent rather than rewritten past it.
@@ -267,9 +304,7 @@ pub fn held_to_the_served_window(operation: &str, req: &RtRequest) -> Option<RtR
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(MAX_RESULTS_PARAMETER))
         .and_then(|(_, value)| value.trim().parse::<i32>().ok())?;
-    if !served.serves(asked) {
-        return None;
-    }
+    let served = serving_page_size(operation, asked)?;
     let page_size = served.published.to_string();
     let mut rewritten = ::form_urlencoded::Serializer::new(String::new());
     for (name, value) in &pairs {

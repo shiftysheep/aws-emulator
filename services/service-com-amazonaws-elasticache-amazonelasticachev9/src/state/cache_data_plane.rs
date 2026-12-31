@@ -1104,30 +1104,26 @@ fn group_member<'store>(
 /// accepted there ([`publishes_an_address_of_its_own`]), rather than at the address the socket
 /// itself answers on.
 ///
-/// `engine_port` is the port the cache's ENGINE accepts connections on for a cache whose
-/// endpoints carry it — every cache cluster and every member of a replication group, which
-/// `Endpoint$Port` reports as "the port number that the cache engine is listening on" and whose
-/// value is the `Port` the create configured. Such an endpoint publishes that port at an address of
-/// its own ([`own_node_address`]), because the port no longer tells one endpoint of the account
-/// from another, and a client reaches it through the register recorded below.
-///
 /// `wire` is the PROTOCOL the socket answers and the DATA it serves: the RESP server
 /// [`resp_wire`] serves over a keyspace, and the Memcached text protocol [`memcached_wire`]
 /// serves over one node's items. A member of a replication group is handed the GROUP's
 /// keyspace, which is what makes a replica answer what the primary wrote, and every other
 /// cache gets data of its own.
 ///
-/// `None` for a cache this emulator serves at a socket whose PORT is the one it publishes — a
-/// serverless cache's role, which no request configures a port for — which publishes the pair that
-/// socket ANSWERS at: the port the core assigned it, at the address the core says it is dialable
-/// at.
+/// Every cache this emulator serves publishes the pair its socket ANSWERS at — the port the core
+/// assigned it, at the address the core says it is dialable at — because a published endpoint is a
+/// pair a connection is ACCEPTED at, dialled exactly as it was handed over, and no socket of this
+/// process is bound on a port a request named. `Endpoint$Port` is "the port number that the cache
+/// engine is listening on", and for a cache this emulator serves that is the port its engine really
+/// listens on; the `Port` the create configured stays on the record
+/// (`CacheClusterRecord::engine_port`), which is the figure the security-group rules guarding the
+/// cache are read against ([`node_admission`]).
 pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
     identity: CacheIdentity,
     tls: bool,
     in_vpc: bool,
-    engine_port: Option<i32>,
     wire: CacheWire,
 ) -> Option<CacheDataPlane> {
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
@@ -1222,40 +1218,24 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
     let port = ::service_common::data_plane_addressing::addressed_port(Some(&authority))
         .unwrap_or_else(|| i32::from(listener.port()));
-    // WHAT the control plane publishes, and WHERE this cache then answers.
-    //
-    // For an endpoint whose port the create CONFIGURED — every cache cluster and every member of a
-    // replication group, whose `Endpoint$Port` is the port its engine accepts connections on — that
-    // port at an ADDRESS of this endpoint's own ([`own_node_address`]): the port is a property of
-    // the CACHE rather than of this process's sockets, so it no longer tells one endpoint of the
-    // account from another and the address is what does. A client reaches that pair through the
-    // register below, which is the vantage point such an endpoint is reachable from.
-    //
-    // The pair THIS SOCKET answers on — the port the core assigned it, at the host above — for an
-    // endpoint whose port is the socket's own: a serverless cache's role, which no request
-    // configures a port for, so the port the core assigned is the port its engine listens on, and
-    // an ORDINARY SOCKET of this machine reaches it. Under a bind that took every local address of
-    // the interface such an endpoint is published at an address of its own in the loopback block,
-    // which accepts a connection there too ([`publishes_an_address_of_its_own`]).
+    // WHAT the control plane publishes, and WHERE this cache then answers: the pair THIS SOCKET
+    // answers on — the port the core assigned it, at the host above — so an ORDINARY SOCKET of this
+    // machine reaches the cache at exactly the pair it was handed. Under a bind that took every
+    // local address of the interface the endpoint is published at an address of its own in the
+    // loopback block, which accepts a connection there too
+    // ([`publishes_an_address_of_its_own`]), so the nodes of one cache are told apart by address
+    // where the bind allows it and by port otherwise.
     //
     // Both the socket's own pair and the published one are recorded below as addresses this one
     // server answers at, so a client reaching either is reaching this cache and the pair it was
     // handed is never a third address no connection would be accepted at.
-    let endpoint = match engine_port.and_then(|engine_port| {
-        own_node_address(&host, port).map(|address| ServedEndpoint {
-            host: address,
-            port: engine_port,
-        })
-    }) {
-        Some(endpoint) => endpoint,
-        None => ServedEndpoint {
-            host: (in_vpc && publishes_an_address_of_its_own(listener.addr().ip()))
-                .then(|| own_node_address(&host, port))
-                .flatten()
-                .filter(|address| *address != host)
-                .unwrap_or_else(|| host.clone()),
-            port,
-        },
+    let endpoint = ServedEndpoint {
+        host: (in_vpc && publishes_an_address_of_its_own(listener.addr().ip()))
+            .then(|| own_node_address(&host, port))
+            .flatten()
+            .filter(|address| *address != host)
+            .unwrap_or_else(|| host.clone()),
+        port,
     };
     // The published pair is now recorded as one this emulator SERVES, so an in-process client
     // dialling it reaches this cache's own RESP server instead of being answered as a client of an
@@ -1488,17 +1468,13 @@ fn own_node_address(host: &str, port: i32) -> Option<String> {
 ///
 /// An endpoint is an address a connection to it is ACCEPTED at, and a socket bound on ONE address
 /// of an interface accepts a connection at that address and at no other. So under the one-address
-/// bind the core makes by default, and under any single address an operator names, an endpoint
-/// whose pair is its SOCKET's own carries the address that socket answers on — told apart from
-/// its siblings by the port the core assigned it — rather than an address a client dialling
-/// exactly what it was told is refused at. Where the bind takes every local address of the
-/// interface (`bound` unspecified) every address of the loopback block accepts a connection
-/// there, so the endpoint's own is published and a socket of the host reaches it too.
-///
-/// Asked only of an endpoint whose port is its socket's: an endpoint publishing the ENGINE's port
-/// is published at an address of its own whatever the bind, because the port no longer tells it
-/// apart from its siblings, and the register of the planes this emulator serves is what a
-/// connection to it is accepted through ([`own_node_address`]).
+/// bind the core makes by default, and under any single address an operator names, every endpoint
+/// carries the address its socket answers on — told apart from its siblings by the port the core
+/// assigned it — rather than an address a client dialling exactly what it was told is refused at.
+/// Where the bind takes every local address of the interface (`bound` unspecified) every address of
+/// the loopback block accepts a connection there, so the endpoint's own is published and a socket of
+/// the host reaches it too, which is what lets the nodes of one cache be told apart by ADDRESS where
+/// the bind allows it.
 fn publishes_an_address_of_its_own(bound: ::std::net::IpAddr) -> bool {
     bound.is_unspecified()
 }
@@ -1580,7 +1556,7 @@ pub async fn serve_cache_cluster_holding<Eng: Send + Sync + 'static>(
     let identity = CacheIdentity::CacheCluster {
         cache_cluster_id: cache_cluster_id.to_string(),
     };
-    let (protocol, tls, in_vpc, engine_port) = {
+    let (protocol, tls, in_vpc) = {
         let store = state.lock();
         let Some(cluster) = store.cache_clusters.get(cache_cluster_id) else {
             return;
@@ -1592,29 +1568,25 @@ pub async fn serve_cache_cluster_holding<Eng: Send + Sync + 'static>(
             protocol,
             cluster.transit_encryption_enabled.unwrap_or(false),
             cluster.cache_subnet_group_name.is_some(),
-            cluster.engine_port,
         )
     };
     if protocol == CacheProtocol::Memcached {
-        serve_memcached_nodes(engine, state, cache_cluster_id, tls, in_vpc, engine_port).await;
+        serve_memcached_nodes(engine, state, cache_cluster_id, tls, in_vpc).await;
         return;
     }
     if state.lock().cache_data_planes.get(&identity).is_some() {
         return;
     }
-    // The cluster's endpoints carry the port its ENGINE accepts connections on — the `Port` the
-    // create configured — at an ADDRESS of this cache's own, because that port is a property of
-    // the cache and not of this process's sockets ([`open_cache_data_plane`], which records the
-    // published pair as one this emulator answers at). Its names inside the account's VPC are
-    // recorded as addresses this same plane answers at ([`in_vpc_authorities`]), for the client
-    // there that resolved one.
+    // The cluster's endpoints carry the pair the socket serving it ANSWERS at, because a published
+    // endpoint is a pair a connection is accepted at ([`open_cache_data_plane`], which records it).
+    // Its names inside the account's VPC are recorded as addresses this same plane answers at
+    // ([`in_vpc_authorities`]), for the client there that resolved one.
     let Some(plane) = open_cache_data_plane(
         engine,
         state,
         identity.clone(),
         tls,
         in_vpc,
-        Some(engine_port),
         CacheWire::Resp(keyspace),
     )
     .await
@@ -1650,7 +1622,6 @@ async fn serve_memcached_nodes<Eng: Send + Sync + 'static>(
     cache_cluster_id: &str,
     tls: bool,
     in_vpc: bool,
-    engine_port: i32,
 ) {
     let node_ids: Vec<String> = {
         let store = state.lock();
@@ -1673,7 +1644,6 @@ async fn serve_memcached_nodes<Eng: Send + Sync + 'static>(
             identity.clone(),
             tls,
             in_vpc,
-            Some(engine_port),
             CacheWire::Memcached(None),
         )
         .await
@@ -1686,15 +1656,7 @@ async fn serve_memcached_nodes<Eng: Send + Sync + 'static>(
         }
         store.cache_data_planes.insert(&identity, plane);
     }
-    serve_memcached_configuration_endpoint(
-        engine,
-        state,
-        cache_cluster_id,
-        tls,
-        in_vpc,
-        engine_port,
-    )
-    .await;
+    serve_memcached_configuration_endpoint(engine, state, cache_cluster_id, tls, in_vpc).await;
 }
 
 /// Open the socket a Memcached cluster's CONFIGURATION endpoint is served on, over the items
@@ -1706,7 +1668,6 @@ async fn serve_memcached_configuration_endpoint<Eng: Send + Sync + 'static>(
     cache_cluster_id: &str,
     tls: bool,
     in_vpc: bool,
-    engine_port: i32,
 ) {
     let identity = CacheIdentity::CacheClusterConfiguration {
         cache_cluster_id: cache_cluster_id.to_string(),
@@ -1743,7 +1704,6 @@ async fn serve_memcached_configuration_endpoint<Eng: Send + Sync + 'static>(
         identity.clone(),
         tls,
         in_vpc,
-        Some(engine_port),
         CacheWire::Memcached(Some(items)),
     )
     .await
@@ -1806,7 +1766,7 @@ async fn serve_group_members<Eng: Send + Sync + 'static>(
     // no socket, and a member it could not open one for ends it — so it runs at most as
     // many times as the group has members, which the group's own quota bounds.
     loop {
-        let (identity, keyspace, tls, in_vpc, engine_port) = {
+        let (identity, keyspace, tls, in_vpc) = {
             let store = state.lock();
             let Some(group) = store.replication_groups.get(replication_group_id) else {
                 return;
@@ -1874,11 +1834,6 @@ async fn serve_group_members<Eng: Send + Sync + 'static>(
                 keyspace,
                 group.transit_encryption_enabled,
                 group.cache_subnet_group_name.is_some(),
-                // The port the GROUP's engine accepts connections on — "the port number on
-                // which each member of the replication group accepts connections" — which every
-                // member publishes, so what tells the group's members apart is the ADDRESS each
-                // of them carries: see [`open_cache_data_plane`].
-                group.port,
             )
         };
         let CacheIdentity::ReplicationGroupMember {
@@ -1895,7 +1850,6 @@ async fn serve_group_members<Eng: Send + Sync + 'static>(
             identity.clone(),
             tls,
             in_vpc,
-            Some(engine_port),
             CacheWire::Resp(keyspace),
         )
         .await
@@ -1983,15 +1937,14 @@ pub async fn serve_serverless_cache<Eng: Send + Sync + 'static>(
     let keyspace = match held {
         Some(keyspace) => keyspace,
         None => {
-            // No request configures a serverless cache's port, so each of its two endpoints
-            // keeps the pair its own socket answers on ([`open_cache_data_plane`]).
+            // Each endpoint keeps the pair its own socket answers on
+            // ([`open_cache_data_plane`]).
             let Some(plane) = open_cache_data_plane(
                 engine,
                 state,
                 writer.clone(),
                 true,
                 true,
-                None,
                 CacheWire::Resp(restored),
             )
             .await
@@ -2010,7 +1963,6 @@ pub async fn serve_serverless_cache<Eng: Send + Sync + 'static>(
             reader.clone(),
             true,
             true,
-            None,
             CacheWire::Resp(Some(keyspace)),
         )
         .await

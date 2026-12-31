@@ -171,25 +171,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Which contact this call names, through the ONE statement of the rule
-        // the model cannot express (`state::alternate_contact_type_target`),
-        // taken in the same place and the same order as every other operation
-        // carrying the member.
-        let contact_type =
-            crate::state::alternate_contact_type_target(&input.alternate_contact_type)
-                .map_err(GetAlternateContactErrorModeled::ValidationException)?;
-
         // The account this call acts on, through the one composition of the
         // account-target rule (`state::ComAmazonawsAccountAccountState::target_account`),
-        // decided BEFORE the contact is looked up: the caller's own account and
-        // an account this emulator holds no record of are both the modelled
-        // authorization refusal, because reporting "no contact of that type"
-        // for such an id would answer about an account the caller may not read
-        // at all. A REPORTING operation: the store is read, never written.
+        // taken WHOLE and FIRST — before this handler decides anything of its
+        // own about another input member, the order every operation of this
+        // service takes it in: the caller's own account and an account this
+        // emulator holds no record of are both the modelled authorization
+        // refusal, because answering anything about the contacts of such an id
+        // would answer about an account the caller may not read at all. A
+        // REPORTING operation: the store is read, never written.
         let store = state.lock();
         let account = store
             .target_account(input.account_id.as_deref())
             .map_err(GetAlternateContactErrorModeled::AccessDeniedException)?;
+
+        // Which contact this call names, through the ONE statement of the rule
+        // the model cannot express (`state::alternate_contact_type_target`),
+        // decided after the account target like every other refusal this
+        // service's handlers decide about an input member of their own.
+        let contact_type =
+            crate::state::alternate_contact_type_target(&input.alternate_contact_type)
+                .map_err(GetAlternateContactErrorModeled::ValidationException)?;
 
         match account.alternate_contacts.get(&contact_type) {
             Some(record) => Ok(GetAlternateContactOutput {

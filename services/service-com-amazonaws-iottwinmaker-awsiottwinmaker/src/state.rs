@@ -3192,6 +3192,14 @@ pub fn data_value_type(value: &crate::ops::types::DataValue) -> Option<&'static 
 /// value the property's type requires and the component the property belongs to,
 /// because that is the one thing a caller has to supply.
 ///
+/// An `expression` is the one member that contradicts no `dataType`: it is "an
+/// expression that produces the value" — a parameter reference to be RESOLVED
+/// rather than a value of a declared type — so a value carrying one carries a
+/// value of whatever type the property declares, and is handed on to be resolved
+/// instead of being refused. The expression itself is held to the modelled
+/// `Expression` bounds by the boundary validator, as every other member of the
+/// request is.
+///
 /// A definition declaring no `dataType` constrains the type of nothing, so only
 /// a value carrying no value at all is refused there — and it is refused for
 /// that, there being no declared type to name.
@@ -3211,6 +3219,11 @@ pub fn data_value_type_violation(
     definition: Option<&crate::ops::types::PropertyDefinitionRequest>,
     value: &crate::ops::types::DataValue,
 ) -> Option<String> {
+    // A value PRODUCED by an expression is a value of the property's declared
+    // type whatever that type is, so there is no type to contradict.
+    if value.expression.is_some() {
+        return None;
+    }
     let carried = data_value_type(value);
     let declared = definition
         .and_then(|definition| definition.data_type.as_ref())

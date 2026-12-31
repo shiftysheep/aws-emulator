@@ -243,15 +243,15 @@ pub(super) const INSTANCE_TYPE_RELEASE_SCOPES: &[(&str, OfferedReleases)] = &[(
 /// available on, whatever the engine version
 /// (`InstanceTypeDetails$EncryptionEnabled`).
 ///
-/// They are the families the service offered BEFORE the hardware generation those two
-/// features arrived with — the general-purpose, memory-optimized and storage-optimized
-/// families of the third generation (`m3`, `r3`, `i2`) and the burstable family beside
-/// them (`t2`) — and AWS publishes encryption at rest as unavailable on exactly those,
-/// which the recorded listings carry: a memory-optimized previous-generation entry is
-/// reported with the pair unsupported on a release that reports it supported for every
-/// current family. A family the service added later carries no such exception, so this
-/// table only ever names the generation that predates the feature.
-pub(super) const UNENCRYPTED_FAMILIES: [&str; 4] = ["m3", "r3", "i2", "t2"];
+/// AWS publishes encryption at rest as unavailable on the burstable previous generation
+/// (`t2`) and on the general-purpose and memory-optimized previous generations (`m3`,
+/// `r3`), and on no other family: the capability is published PER FAMILY rather than per
+/// hardware generation, so a previous-generation family outside this set is published with
+/// the pair SUPPORTED — the storage-optimized previous generations (`i2`, `d2`) are
+/// reported that way on every release that has the features, which is what the recorded
+/// listings carry. A family the service added later carries no such exception, so this
+/// table only ever names the three the service publishes it for.
+pub(super) const UNENCRYPTED_FAMILIES: [&str; 3] = ["m3", "r3", "t2"];
 
 /// Whether the instance family of `instance_type` is one both encryption features are
 /// available on at all — the hardware half of what
@@ -1047,14 +1047,15 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
         roles: ROLES_DATA_AND_MASTER,
         releases: OfferedReleases::Every,
     },
-    // The UltraWarm tier.
+    // The UltraWarm tier, which the service offers in TWO sizes: the modelled
+    // `OpenSearchPartitionInstanceType` snapshot declares a third (`ultrawarm1.xlarge`), and
+    // the catalog the service publishes carries neither that size's listing entry nor that
+    // value in the accepted set a refusal enumerates — a size the snapshot declares and the
+    // service does not publish, which is the one direction
+    // [`publishes_every_modelled_instance_type`] allows.
     CatalogFamily {
         family: ULTRAWARM_FAMILY,
-        instance_types: &[
-            "ultrawarm1.medium.search",
-            "ultrawarm1.large.search",
-            "ultrawarm1.xlarge.search",
-        ],
+        instance_types: &["ultrawarm1.medium.search", "ultrawarm1.large.search"],
         roles: ROLES_ULTRAWARM_ONLY,
         releases: OfferedReleases::SinceElasticsearch(ULTRAWARM_SINCE_ELASTICSEARCH),
     },
@@ -1225,59 +1226,72 @@ pub fn stated_instance_types() -> Vec<&'static str> {
     in_held_order(entered_instance_types(), instance_hardware_name)
 }
 
-/// Every instance type the service publishes in the order the tables above are FILLED with
-/// them: family by family in the order the service ADDED the families, each family's
-/// instance types smallest size first.
+/// The published instance types in the order the table holding them was FILLED: the sizes of
+/// the whole catalog smallest first, and the families of one size by name.
 ///
 /// Not an order anything is published in — it decides the order of two types that share a
-/// bucket and nothing else ([`in_held_order`]). There it is the ONLY thing that decides
-/// them, so it is read off the recorded listings rather than off a documentation page: a
-/// bucket the recordings show holding an older family beside a newer one lists the OLDER one
-/// FIRST — `r4.xlarge.search` ahead of `r6gd.16xlarge.search`, `r4.2xlarge.search` ahead of
-/// the Graviton4 compute-optimized family's `12xlarge` size, and `om2.2xlarge.search` ahead
-/// of that family's `8xlarge` — so what ranks a family is when the service added it rather
-/// than the spelling of its name.
+/// bucket and nothing else ([`in_held_order`]). There it is the ONLY thing that decides them,
+/// so it is read off the recorded listings rather than off a documentation page: a bucket the
+/// recordings show holding four entries lists the three `2xlarge` ones ahead of the
+/// `24xlarge` one and reads those three by family name, so the catalog is entered SIZE by
+/// size rather than family by family — the same reading a bucket holding one family's `large`
+/// entry beside another's `2xlarge` one gives.
 ///
-/// A hardware family's GENERATION is what dates it ([`family_generation`]): it is the number
-/// the family's name carries, and two families of one generation arrived together and are
-/// ranked by name, which decides nothing the recordings show.
+/// The SIZE is the one scale this crate expresses a per-size quantity against
+/// ([`size_normalization_factor`]), so "smallest first" is that factor ascending and not the
+/// spelling of the size token.
 fn entered_instance_types() -> Vec<&'static str> {
-    let mut families: Vec<&'static CatalogFamily> = INSTANCE_TYPE_CATALOG.iter().collect();
-    // One row per family, so the key is unique and no two rows can need their written order
-    // kept.
-    families.sort_unstable_by_key(|entry| (family_generation(entry.family), entry.family));
-    families
-        .into_iter()
+    let mut entered: Vec<&'static str> = INSTANCE_TYPE_CATALOG
+        .iter()
         .flat_map(CatalogFamily::published_types)
-        .collect()
+        .collect();
+    // Keyed on the size and then the family, which is unique per size, so no two entries can
+    // need their written order kept.
+    entered.sort_by(|left, right| {
+        size_rank(left)
+            .cmp(&size_rank(right))
+            .then_with(|| instance_family(left).cmp(&instance_family(right)))
+    });
+    entered
 }
 
-/// The generation of an instance family: the number its name carries (`r4` is the fourth,
-/// `c6g` and `r6gd` the sixth, `c8g` and `m8g` the eighth), and `0` for a family token that
-/// carries no number at all.
-///
-/// What it dates is when the service ADDED the family, which is all
-/// [`entered_instance_types`] needs of it.
-fn family_generation(family: &str) -> u32 {
-    family
-        .chars()
-        .skip_while(|character| !character.is_ascii_digit())
-        .take_while(char::is_ascii_digit)
-        .fold(0, |generation, digit| {
-            generation * 10 + digit.to_digit(10).unwrap_or_default()
-        })
+/// Where `instance_type`'s size sits on the published size ladder, as a rank rather than as
+/// the factor itself, so two sizes compare as whole numbers: a value carrying no published
+/// size token has no place on the ladder and takes the last one.
+fn size_rank(instance_type: &str) -> usize {
+    SIZE_NORMALIZATION_FACTORS
+        .iter()
+        .position(|(token, _)| Some(*token) == instance_type.split('.').nth(1))
+        .unwrap_or(SIZE_NORMALIZATION_FACTORS.len())
 }
 
-/// Whether the catalog publishes every value of `OpenSearchPartitionInstanceType`.
+/// The values the modelled `OpenSearchPartitionInstanceType` snapshot declares that the
+/// service no longer PUBLISHES: a size it has withdrawn, which the catalog therefore carries
+/// no entry for.
 ///
-/// The modelled value set is the model's own record of which instance types exist, so
-/// the service's catalog carries all of it and the families the service added since: a
-/// value the catalog did not carry would name no instance type at all, and the
-/// operations that resolve one against the catalog would refuse it. Held by this
-/// service's `instance_type_catalog` suite.
+/// A modelled value set is a snapshot of the catalog and goes stale in BOTH directions — it
+/// declares neither the families the service has published since nor their sizes, and it
+/// keeps declaring a size the service has stopped offering. The recorded accepted-value set a
+/// refusal enumerates is the service's own catalog, and it carries no entry for the warm
+/// tier's largest modelled size, so the catalog carries none either
+/// ([`publishes_every_modelled_instance_type`] states the one direction that still holds).
+/// A size withdrawn with its whole FAMILY is not one of these: the family is still published
+/// for the releases that offer it ([`WITHDRAWN_GENERATION_UNTIL_ELASTICSEARCH`]).
+pub const WITHDRAWN_MODELLED_INSTANCE_TYPES: &[&str] = &["ultrawarm1.xlarge.search"];
+
+/// Whether the catalog publishes every value of `OpenSearchPartitionInstanceType` the
+/// service still offers — every modelled value but the ones it has withdrawn
+/// ([`WITHDRAWN_MODELLED_INSTANCE_TYPES`]).
+///
+/// The modelled value set is the model's record of which instance types existed when it was
+/// taken, so the service's catalog carries all of it bar the withdrawn sizes, plus the
+/// families the service has added since: a still-offered value the catalog did not carry
+/// would name no instance type at all, and the operations that resolve one against the
+/// catalog would refuse it. Held by this service's `instance_type_catalog` suite.
 pub fn publishes_every_modelled_instance_type() -> bool {
     OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES
         .iter()
+        .filter(|instance_type| !WITHDRAWN_MODELLED_INSTANCE_TYPES.contains(instance_type))
         .all(|instance_type| publishes_instance_type(instance_type))
 }
 
@@ -1312,18 +1326,32 @@ pub fn offers_warm_storage(instance_type: &str) -> bool {
 /// service provisions one on and on no other.
 pub(super) const COORDINATOR_SIZE_CEILING: f64 = 96.0;
 
+/// The SMALLEST instance size the service publishes the dedicated-coordinator role on, as
+/// that size's normalization factor ([`size_normalization_factor`], where a `large` is four
+/// units).
+///
+/// A dedicated coordinator node routes and merges a request across the cluster, so the
+/// service provisions one from the `large` size up and publishes the role on no smaller
+/// size: the recorded listings carry the two hot-tier roles ALONE on the `medium` size of
+/// every coordinator-capable family — the smallest size those families are offered in —
+/// and the role beside them from `large` onwards. Like the ceiling, the figure is the
+/// emulator's own statement of published content; what it fixes is that the smallest size
+/// of a coordinator-capable family does not report the role.
+pub(super) const COORDINATOR_SIZE_FLOOR: f64 = 4.0;
+
 /// The instance FAMILIES the service publishes the dedicated-coordinator role on a WIDER
 /// set of sizes than [`COORDINATOR_SIZE_CEILING`], each with its own published ceiling.
 ///
 /// The ceiling is published per family exactly as the role set itself is
 /// ([`ROLES_WITH_COORDINATOR`]) and is read off the service's own listings: the recorded
-/// listing of a current release carries the role on the `16xlarge` size of the
-/// memory-optimized Graviton3 family — the largest size that family is offered in — while
-/// carrying the two other hot-tier roles alone on the `16xlarge` size of the
-/// compute-optimized Intel family of the same fleet, which is what makes the ceiling a
+/// listing of a current release carries the role on the `16xlarge` size of each
+/// coordinator-capable family of the GRAVITON3 generation — the largest size those families
+/// are offered in — while carrying the two other hot-tier roles alone on the `16xlarge` size
+/// of the Graviton4 and Intel families of the same fleet, which is what makes the ceiling a
 /// property of the family rather than of the size alone. A family not named here keeps the
 /// fleet's ceiling, so this table only ever WIDENS what a family publishes the role on.
-pub(super) const COORDINATOR_SIZE_CEILINGS: &[(&str, f64)] = &[("r7g", 128.0)];
+pub(super) const COORDINATOR_SIZE_CEILINGS: &[(&str, f64)] =
+    &[("m7g", 128.0), ("c7g", 128.0), ("r7g", 128.0)];
 
 /// The largest size `instance_type`'s family publishes the dedicated-coordinator role on:
 /// its own published ceiling where the catalog states one ([`COORDINATOR_SIZE_CEILINGS`]),
@@ -1346,8 +1374,9 @@ fn coordinator_size_ceiling(instance_type: &str) -> f64 {
 /// is not one of them — such a value names no instance type at all
 /// ([`publishes_instance_type`]), and nothing is published for it either way.
 fn offers_coordinator_role(instance_type: &str) -> bool {
-    size_normalization_factor(instance_type)
-        .is_some_and(|factor| factor <= coordinator_size_ceiling(instance_type))
+    size_normalization_factor(instance_type).is_some_and(|factor| {
+        factor >= COORDINATOR_SIZE_FLOOR && factor <= coordinator_size_ceiling(instance_type)
+    })
 }
 
 /// The roles an instance of `instance_type` can serve, in the order the catalog

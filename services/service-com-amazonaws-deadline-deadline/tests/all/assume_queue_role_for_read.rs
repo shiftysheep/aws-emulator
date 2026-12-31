@@ -83,16 +83,19 @@ fn credentials(case: &str, body: &Value) -> Value {
 
 /// One session of the account's registry: the principal it speaks for, the role it is of, how
 /// long it lasts and the scope that caps it.
-struct Minted {
-    identity_arn: String,
-    role_arn: Option<String>,
-    duration_seconds: i32,
-    scope: Option<String>,
+///
+/// `pub(crate)` so every suite about a vend of this service reads the one registry the same
+/// way.
+pub(crate) struct Minted {
+    pub(crate) identity_arn: String,
+    pub(crate) role_arn: Option<String>,
+    pub(crate) duration_seconds: i32,
+    pub(crate) scope: Option<String>,
 }
 
 /// The session the account's registry holds for `access_key_id` — the record a later request
 /// signed with the credential is resolved against.
-fn minted(case: &str, emulator: &Emulator, access_key_id: &str) -> Minted {
+pub(crate) fn minted(case: &str, emulator: &Emulator, access_key_id: &str) -> Minted {
     let registry = sts_state::service_state(emulator.engine())
         .expect("the account's session registry lives in this emulator's engine");
     let held = registry.lock();

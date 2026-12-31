@@ -197,6 +197,22 @@ impl Wire {
         input: &I,
         expected_status: u16,
     ) -> O {
+        self.answered(case, operation, input_schema, input, expected_status)
+            .await
+            .1
+    }
+
+    /// The same served call as [`Self::served`], with the BYTES it answered with beside the
+    /// decoded output: for a suite that reads one answer both as what the wire carried and
+    /// as the shape a client decodes.
+    pub async fn answered<I: SerializableStruct, O: DeserializableStruct>(
+        &self,
+        case: &str,
+        operation: &str,
+        input_schema: &Schema,
+        input: &I,
+        expected_status: u16,
+    ) -> (bytes::Bytes, O) {
         let (status, body) = self.call(operation, input_schema, input).await;
         assert_eq!(
             status, expected_status,
@@ -205,8 +221,9 @@ impl Wire {
         );
         let codec = CborCodec::default();
         let mut deserializer = codec.create_deserializer(&body);
-        O::deserialize(&mut deserializer)
-            .unwrap_or_else(|error| panic!("case {case:?}: {operation}'s output: {error}"))
+        let output = O::deserialize(&mut deserializer)
+            .unwrap_or_else(|error| panic!("case {case:?}: {operation}'s output: {error}"));
+        (body, output)
     }
 
     /// Require that `operation` REFUSES `input`, and return the status, error code
@@ -321,7 +338,48 @@ impl Wire {
         )
         .await
     }
+
+    /// Place the instants of the stored curation policy `id`: `created_at` at `created` and
+    /// `updated_at` at `updated`.
+    ///
+    /// Written through the SAME accessor the handlers read, so a suite can start a case from
+    /// a resource standing where no sequence of calls would leave one — an instant settled in
+    /// the past, or one the clock has not reached — rather than waiting for the clock.
+    pub fn hold_the_policy_at(
+        &self,
+        case: &str,
+        id: &str,
+        created: ::std::time::SystemTime,
+        updated: ::std::time::SystemTime,
+    ) {
+        let state = self.store();
+        let mut store = state.lock();
+        let record = store
+            .curation_policies
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("case {case:?}: the created policy is in the store"));
+        record.created_at = created;
+        record.updated_at = updated;
+    }
+
+    /// The same for the stored agent context `id`, both of whose instants are placed at `at`.
+    pub fn hold_the_agent_context_at(&self, case: &str, id: &str, at: ::std::time::SystemTime) {
+        let state = self.store();
+        let mut store = state.lock();
+        let record = store
+            .agent_contexts
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("case {case:?}: the created agent context is in the store"));
+        record.created_at = at;
+        record.updated_at = at;
+    }
 }
+
+/// A Cedar policy document, which `policyDocument` takes as "The policy's rules, as a Cedar
+/// policy document": the one every suite creates a curation policy with, so a case about
+/// something else is never about the document.
+pub const POLICY_DOCUMENT: &str =
+    "permit(principal, action, resource) when { context.entityCount <= 10 };";
 
 /// A SigV4 `Authorization` header whose credential scope names `vendor`, which is the
 /// routing key the router claims a request by. Nothing is verified: this router runs with
@@ -413,6 +471,39 @@ pub fn expected_connection_arn(id: &str) -> String {
 /// The epoch-seconds value of a modelled `Timestamp` the wire carried.
 pub fn seconds(at: ::aws_smithy_types::DateTime) -> f64 {
     at.as_secs_f64()
+}
+
+/// The epoch seconds one `Timestamp` member of a response carries ON THE WIRE.
+///
+/// Read off the BYTES of the item — the tag and the binary64 float every instant of this
+/// service is written as — rather than through a decoder, because what a suite asserts about
+/// is the value the response WROTE: a reader that turns the number back into an instant
+/// cannot tell a value quoted at one resolution from a value quoted at another.
+///
+/// One copy, so the suites that assert about a written instant cannot disagree over how it
+/// is read off the wire.
+pub fn wire_instant(case: &str, body: &[u8], member: &str) -> f64 {
+    // A CBOR text item shorter than 24 bytes: the major type for text, and the length.
+    let mut key = vec![0x60 | u8::try_from(member.len()).unwrap_or(0)];
+    key.extend_from_slice(member.as_bytes());
+    let at = body
+        .windows(key.len())
+        .position(|window| window == key)
+        .unwrap_or_else(|| panic!("case {case:?}: the response carries no {member:?} member"));
+    let value = &body[at + key.len()..];
+    assert!(
+        value.len() >= 10 && value[0] == 0xc1 && value[1] == 0xfb,
+        "case {case:?}: expected {member:?} to be written as a tagged binary64 epoch timestamp, \
+         got {:?}",
+        value
+            .iter()
+            .take(10)
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let mut bits = [0_u8; 8];
+    bits.copy_from_slice(&value[2..10]);
+    f64::from_be_bytes(bits)
 }
 
 /// The `__type` and `message` of an rpcv2Cbor error envelope, decoded as CBOR

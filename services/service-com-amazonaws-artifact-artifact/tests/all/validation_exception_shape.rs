@@ -183,7 +183,6 @@ async fn every_modelled_constraint_refusal_carries_the_whole_validation_exceptio
     //     ListComplianceInquiries.maxResults -> MaxResultsAttribute @httpQuery,
     //     @range(min: 1, max: 300)
     //   ListReports.nextToken -> NextTokenAttribute @httpQuery, @length(1..2048)
-    //   GetReportMetadata.reportVersion -> VersionAttribute @httpQuery, @range(min: 1)
     //   GetReportMetadata.reportId -> ReportId @httpQuery, @required
     //   GetReport.termToken -> ShortStringAttribute @httpQuery, @length(1..256),
     //     @pattern ^[a-zA-Z0-9_\-\s]*$
@@ -241,13 +240,6 @@ async fn every_modelled_constraint_refusal_carries_the_whole_validation_exceptio
             member: "nextToken",
         },
         Row {
-            case: "a version below its range".to_string(),
-            method: "GET",
-            uri: format!("/v1/report/getMetadata?reportId={report}&reportVersion=0"),
-            body: Bytes::new(),
-            member: "reportVersion",
-        },
-        Row {
             case: "a term token past its length".to_string(),
             method: "GET",
             uri: format!(
@@ -282,9 +274,15 @@ async fn every_modelled_constraint_refusal_carries_the_whole_validation_exceptio
             member: "resourceArn",
         },
         Row {
-            case: "a list of keys with an element below its length".to_string(),
+            case: "a list of keys past the list's length".to_string(),
             method: "DELETE",
-            uri: "/tags/tagged-thing?tagKeys=".to_string(),
+            uri: format!(
+                "/tags/tagged-thing?{}",
+                (0..=50)
+                    .map(|key| format!("tagKeys=key{key}"))
+                    .collect::<Vec<_>>()
+                    .join("&")
+            ),
             body: Bytes::new(),
             member: "tagKeys",
         },
@@ -299,10 +297,13 @@ async fn every_modelled_constraint_refusal_carries_the_whole_validation_exceptio
             body: Bytes::from(json!({ "tags": { "owner": "compliance" } }).to_string()),
             member: "resourceArn",
         },
-        // A member the shape requires, absent, is NOT a row: the router names no
-        // operation for a request that does not carry one (it answers its own "not
-        // implemented" for the method and path), so no refusal of this service's is
-        // reached for it.
+        // A member the shape requires, absent, is NOT a row: the front door resolves the
+        // presence of the parameters a route requires before this service judges any
+        // value, so such a request is refused there, in that door's own request shape
+        // (`uri_parameters_before_values.rs`), and no refusal of this service's is
+        // reached for it. Neither is a `reportVersion` outside `VersionAttribute`'s
+        // `@range`: a value that is not a version a report resource can have names no
+        // resource for that door to authorize, so it is refused there too.
     ];
 
     for row in rows {
@@ -366,18 +367,25 @@ async fn each_published_bound_is_served_and_every_value_outside_it_is_refused_in
     }
 
     // `VersionAttribute` is `@range(min: 1)` with no ceiling, so a version far above the
-    // published set is NOT a validation refusal: the rule follows the modelled bound.
+    // published set is NOT a validation refusal: the rule follows the modelled bound. A
+    // version BELOW it is not a version a report resource can have at all, so it names no
+    // resource for the front door to authorize and that door refuses it ahead of this
+    // service (`uri_parameters_before_values.rs` pins that class); what is asserted here
+    // is only that such a value is not one of this service's own refusals.
     let report = a_published_report_id(&router).await;
-    for refused in ["0", "-1", "-9007199254740991"] {
+    for outside in ["0", "-1", "-9007199254740991"] {
         let answer = get(
             &router,
-            &format!("/v1/report/getMetadata?reportId={report}&reportVersion={refused}"),
+            &format!("/v1/report/getMetadata?reportId={report}&reportVersion={outside}"),
         )
         .await;
-        assert_whole_refusal(
-            &format!("reportVersion={refused}"),
-            &answer,
-            &["reportVersion"],
+        assert_eq!(
+            (answer.status, answer.error_code()),
+            (401, "UnauthorizedException"),
+            "case reportVersion={outside}: a value no report version can take names no \
+             resource to authorize, got {} with {:?}",
+            answer.status,
+            answer.body
         );
     }
     let above = get(

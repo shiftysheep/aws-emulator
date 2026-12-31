@@ -113,6 +113,7 @@ mod private_ca;
 mod projections;
 mod public_delegation;
 mod public_issuance;
+mod requested_key_algorithm;
 /// The certificates another emulated service puts in this account on the account's behalf,
 /// and the one seam it issues and releases them through.
 pub mod service_managed_certificates;
@@ -128,6 +129,7 @@ pub use managed_key_envelope::*;
 pub use private_ca::*;
 pub use projections::*;
 pub use public_issuance::*;
+pub use requested_key_algorithm::*;
 pub use service_managed_certificates::{
     provision_service_managed_certificate, release_service_managed_certificate,
     ServiceManagedCertificateSpec,
@@ -4603,6 +4605,30 @@ fn default_transparency_logging(cert: &Certificate) -> &'static str {
     }
 }
 
+/// The `CertificateTransparencyLoggingPreference` a certificate reports: the value its
+/// options named, the default its own kind carries when they named none
+/// ([`default_transparency_logging`]) — and the disabled value for a certificate ACM does
+/// not record in a transparency log AT ALL, whatever was asked for it.
+///
+/// "ACM records all public certificates other than Amazon N2 certificates in a certificate
+/// transparency log" (`CertificateOptions$CertificateTransparencyLoggingPreference` doc),
+/// and "Amazon N2 certificates are not recorded in a certificate transparency log"
+/// (`RequestCertificateRequest$RootHierarchyType` doc): the preference is an opt-out from
+/// a log an Amazon N2 certificate never enters, so there is nothing for a request to opt
+/// into. The member is deprecated ("certificate transparency logging opt-out is no longer
+/// available", same doc) and a client reads it to decide whether a name appears in the
+/// public logs, so one that asked for logging on such a certificate is told what ACM does
+/// rather than what it asked.
+fn transparency_logging(cert: &Certificate) -> String {
+    if cert.is_amazon_n2() {
+        return TRANSPARENCY_LOGGING_DISABLED.to_string();
+    }
+    cert.options
+        .as_ref()
+        .and_then(|options| options.certificate_transparency_logging_preference.clone())
+        .unwrap_or_else(|| default_transparency_logging(cert).to_string())
+}
+
 /// A certificate's `CertificateOptions` as a response reports them: every preference
 /// the certificate carries, defaulted where the request named none, so a client that
 /// set one can read it back and one that set nothing sees what ACM applied.
@@ -4613,12 +4639,7 @@ fn default_transparency_logging(cert: &Certificate) -> &'static str {
 /// being validated by is reported per domain, in `DomainValidation$ValidationMethod`.
 pub fn certificate_options(cert: &Certificate) -> CertificateOptions {
     CertificateOptions {
-        certificate_transparency_logging_preference: Some(
-            cert.options
-                .as_ref()
-                .and_then(|options| options.certificate_transparency_logging_preference.clone())
-                .unwrap_or_else(|| default_transparency_logging(cert).to_string()),
-        ),
+        certificate_transparency_logging_preference: Some(transparency_logging(cert)),
         export: Some(export_option(cert)),
         validation_method: cert
             .options

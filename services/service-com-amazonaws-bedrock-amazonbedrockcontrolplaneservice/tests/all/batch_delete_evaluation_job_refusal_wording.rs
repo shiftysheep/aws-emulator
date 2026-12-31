@@ -26,7 +26,7 @@
 use serde_json::{json, Value};
 
 use crate::support::{
-    age_evaluation_job, emulator, job_id_of as job_id, label, Emulator, Reply, ACCOUNT, REGION,
+    emulator, job_id_of as job_id, label, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// The message Amazon Bedrock refuses a batch whose jobs are not all deletable with: fixed
@@ -42,21 +42,11 @@ const NOT_DELETABLE_MESSAGE: &str =
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/bedrock-evaluation";
 
 /// `EvaluationJobStatus` is `[InProgress, Completed, Failed, Stopping, Stopped, Deleting]`
-/// (`smithy_query(query="shape",shape="EvaluationJobStatus")`); these three are the
+/// (`smithy_query(query="shape",shape="EvaluationJobStatus")`); these two are the
 /// non-terminal ones a batch delete is refused for.
 const IN_PROGRESS: &str = "InProgress";
-const STOPPING: &str = "Stopping";
 const DELETING: &str = "Deleting";
 const STOPPED: &str = "Stopped";
-
-/// How long after a stop the job's move to [`STOPPED`] is owed, as the handler holds it.
-const STOP_SPAN: std::time::Duration =
-    service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::EVALUATION_JOB_STOPPED_AFTER;
-
-/// How much past a span a record is aged, so a row that needs a move the clock owes reads it
-/// strictly after the instant it was owed at — no wall-clock wait, so the row's outcome does
-/// not depend on how fast the host runs.
-const PAST_THE_DUE_INSTANT: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A second region, so a row's ARNs — and the region inside them — differ from the first's.
 const OTHER_REGION: &str = "eu-central-1";
@@ -142,9 +132,8 @@ async fn batch_delete(emu: &Emulator, region: &str, identifiers: &[String]) -> R
     .await
 }
 
-/// Walk a job to the terminal `Stopped` status: a caller stops it and the clock owes the
-/// move, which is reached by AGEING the stored record past the instant it was owed at rather
-/// than by waiting for it.
+/// Walk a job to the terminal `Stopped` status: a caller stops it, and the call that accepts
+/// the stop is what settles it.
 async fn given_stopped_job(emu: &Emulator, case: &str, region: &str, job_name: &str) -> String {
     let arn = given_job(emu, case, region, job_name).await;
     let stopped = stop_job(emu, region, &arn).await;
@@ -153,12 +142,11 @@ async fn given_stopped_job(emu: &Emulator, case: &str, region: &str, job_name: &
         "case {case:?}: the stop that seeds this row must be accepted, got {} {:?}",
         stopped.status, stopped.body
     );
-    age_evaluation_job(emu, &arn, STOP_SPAN + PAST_THE_DUE_INSTANT);
     let read = get_job(emu, region, &arn).await;
     assert_eq!(
         read.get("status"),
         json!(STOPPED),
-        "case {case:?}: the seeded job must be {STOPPED} once the stop span has passed, got {:?}",
+        "case {case:?}: the seeded job must be {STOPPED} from the stop onwards, got {:?}",
         read.get("status")
     );
     arn
@@ -169,8 +157,6 @@ async fn given_stopped_job(emu: &Emulator, case: &str, region: &str, job_name: &
 enum Walk {
     /// Created and left alone: the job is running.
     Created,
-    /// Stopped, and read before the stop span has passed: the job is winding down.
-    Stopping,
     /// Stopped, settled and then deleted: the job is already being deleted.
     Deleting,
 }
@@ -211,10 +197,10 @@ fn rows() -> Vec<Row> {
             region: REGION,
         },
         Row {
-            case: "a winding-down job, behind a deletable one",
-            name: "stopping-second",
-            walk: Walk::Stopping,
-            status: STOPPING,
+            case: "a job already being deleted, behind a deletable one",
+            name: "deleting-second",
+            walk: Walk::Deleting,
+            status: DELETING,
             batch: Batch::AfterADeletableJob,
             region: REGION,
         },
@@ -235,10 +221,10 @@ fn rows() -> Vec<Row> {
             region: OTHER_REGION,
         },
         Row {
-            case: "a winding-down job of another region, named on its own",
-            name: "stopping-other-region",
-            walk: Walk::Stopping,
-            status: STOPPING,
+            case: "a job already being deleted in another region, named on its own",
+            name: "deleting-other-region",
+            walk: Walk::Deleting,
+            status: DELETING,
             batch: Batch::Alone,
             region: OTHER_REGION,
         },
@@ -258,23 +244,10 @@ async fn the_refusal_of_a_non_deletable_batch_is_one_fixed_request_level_sentenc
         region,
     } in rows()
     {
-        // The deletable job is seeded FIRST: walking one to a terminal status ages its own
-        // record, which a job this row must read in a non-terminal status cannot sit
-        // through.
         let deletable =
             given_stopped_job(&emu, case, region, &format!("bystander-{job_name}")).await;
         let offending = match walk {
             Walk::Created => given_job(&emu, case, region, job_name).await,
-            Walk::Stopping => {
-                let arn = given_job(&emu, case, region, job_name).await;
-                let stopped = stop_job(&emu, region, &arn).await;
-                assert_eq!(
-                    stopped.status, 200,
-                    "case {case:?}: the stop that seeds this row must be accepted, got {} {:?}",
-                    stopped.status, stopped.body
-                );
-                arn
-            }
             Walk::Deleting => {
                 let arn = given_stopped_job(&emu, case, region, job_name).await;
                 let accepted = batch_delete(&emu, region, std::slice::from_ref(&arn)).await;

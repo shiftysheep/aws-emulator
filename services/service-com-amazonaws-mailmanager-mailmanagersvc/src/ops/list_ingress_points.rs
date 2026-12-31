@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListIngressPoints
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListIngressPoints`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListIngressPoints::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: reports the ingress endpoints this service's state holds, newest page first by
+//! `IngressPointId`, as the summary shape `IngressPoint` — the endpoint's id, its name, the
+//! status its provisioning has reached, its type, the address it receives mail at and the rule
+//! set and traffic policy attached to it. `PageSize` bounds one page and `NextToken` resumes at
+//! the endpoint the previous page stopped before; a token this service did not issue is refused
+//! with the modelled `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -73,6 +70,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The top of `PageSize`'s modelled `range(1..50)`, which is also the page a request naming no
+/// size takes.
+const MAX_PAGE_SIZE: i32 = 50;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -142,18 +143,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListIngressPoints` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListIngressPointsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListIngressPoints"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather than a
+            // 501, which would claim the operation is unwritten; this operation models no
+            // retryable error, so the refusal says the request was not served.
+            return Err(ListIngressPointsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                    reason: None,
+                },
+            )
+            .into());
+        };
+
+        // `PageSize` is modelled `range(1..50)`, so the boundary validator is the enforcement
+        // point and has already refused anything outside it; the modelled maximum stands in when
+        // the caller names none. The clamp is belt-and-braces for that unreachable case, so a
+        // page can never be zero-sized (an empty page carrying a `NextToken` would make a paging
+        // caller loop forever).
+        let requested = input
+            .page_size
+            .unwrap_or(MAX_PAGE_SIZE)
+            .clamp(1, MAX_PAGE_SIZE);
+        let page_size = usize::try_from(requested).unwrap_or(1);
+
+        // `@readonly`: this handler only reports what is stored. An endpoint's status is DERIVED
+        // from the instant its provisioning falls due, so reporting it writes nothing and a later
+        // caller sees exactly what this one saw.
+        let now = crate::state::now_millis();
+        let store = state.lock();
+
+        // A `NextToken` is this operation's own output, so it names an `IngressPointId` this
+        // service minted. Anything else is a token from another emulator run, one whose endpoint
+        // has since been deleted, or a value the caller invented: refused with the modelled
+        // `ValidationException` rather than answered with a plausible page the caller never asked
+        // for.
+        if let Some(token) = input.next_token.as_deref() {
+            if !store.ingress_points.contains_key(token) {
+                return Err(ListIngressPointsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "NextToken {token} is not a valid pagination token."
+                        )),
+                        reason: None,
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The endpoints are keyed by `IngressPointId` in a `BTreeMap`, so this walk is in one
+        // stable order and `NextToken` is simply the id to resume at — the range starts directly
+        // at that key rather than rescanning from the front. One extra record is taken to decide
+        // whether a further page exists, and is not reported.
+        let resume_from = input.next_token.clone().unwrap_or_default();
+        let mut page: Vec<&crate::state::IngressPointRecord> = store
+            .ingress_points
+            .range(resume_from..)
+            .map(|(_, record)| record)
+            .take(page_size.saturating_add(1))
+            .collect();
+
+        let next_token = page
+            .get(page_size)
+            .map(|record| record.ingress_point_id.clone());
+        page.truncate(page_size);
+
+        // `IngressPoint` is the SUMMARY shape of an ingress endpoint: it carries the id, the
+        // name, the status, the type, the published address and the two attachments, and not the
+        // authentication, network or TLS settings, which `GetIngressPoint` reports.
+        Ok(ListIngressPointsOutput {
+            ingress_points: Some(
+                page.into_iter()
+                    .map(|record| IngressPoint {
+                        ingress_point_id: record.ingress_point_id.clone(),
+                        ingress_point_name: record.ingress_point_name.clone(),
+                        status: record.status(now).to_string(),
+                        r#type: record.ingress_point_type.clone(),
+                        // The address the endpoint's own SMTP socket answers at, published
+                        // while the endpoint is `ACTIVE`, exactly as the single-endpoint read
+                        // publishes it.
+                        a_record: record.published_a_record(now),
+                        rule_set_id: Some(record.rule_set_id.clone()),
+                        traffic_policy_id: Some(record.traffic_policy_id.clone()),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

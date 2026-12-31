@@ -585,7 +585,8 @@ struct RefusalRow {
 /// configuration naming neither of its own members, one naming an empty value). The overlap
 /// rows differ in the DIRECTION of containment (a team folder inside the environment's, the
 /// environment's inside a team's, one team's inside another's) and in whether the folders
-/// are identical or nested.
+/// are identical or nested; each names the two overlapping folders most specific first, the
+/// nested folder being the one the caller has to move.
 fn refusal_rows() -> Vec<RefusalRow> {
     vec![
         RefusalRow {
@@ -608,8 +609,8 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 "Teams": team_map(&[team("team-a", "dags/team-a/")]),
             }),
             message: state::overlapping_dag_folders_message(
-                &state::environment_dag_folder(BUCKET, DAG_PATH),
                 &state::team_dag_folder("team-a", BUCKET, "dags/team-a/"),
+                &state::environment_dag_folder(BUCKET, DAG_PATH),
             ),
         },
         RefusalRow {
@@ -645,8 +646,8 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 ]),
             }),
             message: state::overlapping_dag_folders_message(
-                &state::team_dag_folder("team-a", BUCKET, "teams/team-a/"),
                 &state::team_dag_folder("team-b", BUCKET, "teams/team-a/nested/"),
+                &state::team_dag_folder("team-a", BUCKET, "teams/team-a/"),
             ),
         },
         RefusalRow {

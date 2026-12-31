@@ -628,7 +628,7 @@ pub fn tags_for_image_or_snapshot<E>(
             Some(named) if IMAGE_TAGGABLE_RESOURCES.contains(&named) => {}
             Some(other) => {
                 return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                    format!("'{other}' is not a valid resource type for tagging on {operation}"),
+                    super::untaggable_resource_type_message(other),
                 ));
             }
             None => {
@@ -1214,6 +1214,16 @@ pub const VOLUME_STATE_DELETED: &str = "deleted";
 /// this range, so the `NextToken` path behaves the same whether or not a page size was asked
 /// for.
 pub const RECYCLE_BIN_PAGE_SIZE_RANGE: (i32, i32) = (5, 500);
+
+/// The name a Recycle Bin report's PAGE SIZE is stated by in the refusal of the pair it cannot
+/// be sent with (`crate::state::invalid_parameter_combination_of`, which words that sentence
+/// beside its siblings): the form the CLI spells that member in, which is the one AWS's
+/// sentence for these reports states (the same spelling
+/// [`STORE_IMAGE_TASK_PAGE_SIZE_PARAMETER`] carries for the AMI store task).
+pub const RECYCLE_BIN_PAGE_SIZE_PARAMETER: &str = "max-results";
+
+/// The name a Recycle Bin report's AMI ID LIST is stated by, in the same spelling.
+pub const RECYCLE_BIN_IMAGE_IDS_PARAMETER: &str = "image-ids";
 
 /// The bytes one entry of the Recycle Bin holds.
 ///

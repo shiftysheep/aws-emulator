@@ -3,6 +3,9 @@
 //! @op StartArchiveSearch
 //! Initiates a search across emails in the specified archive.
 //!
+//! A filter naming an attribute no value of its enum names is refused before anything is
+//! resolved or submitted (`crate::state::archive_filter_values`).
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -153,6 +156,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The value sets the filter tree's enum members are drawn from are checked FIRST: a
+        // value outside a declared set is a fault in the request, which the request-validation
+        // layer refuses ahead of the service acting — so no archive is resolved and no job is
+        // submitted for a search filtering on something the service does not know
+        // (`crate::state::archive_filter_values`).
+        if let Some(report) =
+            crate::state::archive_filter_values::enum_value_set_refusal(input.filters.as_ref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(report));
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in this emulator: the service is always mounted on the shared
             // `InMemoryEngine`. Answered with a modelled retryable error rather than a

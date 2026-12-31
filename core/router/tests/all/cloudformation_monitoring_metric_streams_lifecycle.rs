@@ -852,7 +852,7 @@ fn a_monitoring_estates_whole_metric_stream_lifecycle_answers() {
                 .enable_all()
                 .build()
                 .expect("a runtime for the lifecycle");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 for row in ROWS {
                     lifecycle(row).await;
                 }

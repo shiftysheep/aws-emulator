@@ -5,8 +5,10 @@
 //! Removes the named tag keys from the resource its `resourceArn` names: each key the
 //! resource carries is dropped from that resource's own stored record and the answer is
 //! the modelled empty output. A key the resource does not carry is not an error — the
-//! call states which keys must be gone, so it is idempotent — while an ARN that names no
-//! resource this account and Region holds is refused `ResourceNotFoundException`.
+//! call states which keys must be gone, so it is idempotent. A `resourceArn` that is no
+//! address of this service is refused as request validation, and one that addresses no
+//! resource this account and Region holds is refused the ARN-addressed
+//! `ResourceNotFoundException`.
 //!
 //! Which record an ARN resolves to, and the tag set on it, live in the state's tag
 //! slice, shared with `TagResource` and `ListTagsForResource`.
@@ -175,12 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        let Some(tags) = store.resource_tags_mut(&input.resource_arn) else {
-            return Err(UntagResourceErrorModeled::ResourceNotFoundException(
-                st::tagged_resource_not_found(&input.resource_arn),
-            )
-            .into());
-        };
+        let tags = store.tagged_resource_mut(&input.resource_arn)?;
 
         // A key the resource does not carry is already absent, which is what the request
         // asks for: removing it is a no-op, not a failure.

@@ -201,7 +201,7 @@ async fn a_transfer_that_names_no_file_is_refused_with_one_fixed_text() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp-partner"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner"},
             }),
         )
         .await;
@@ -793,7 +793,7 @@ fn as2_config() -> Value {
 
 /// An SFTP configuration, for a row whose `Url` names an SFTP endpoint.
 fn sftp_config() -> Value {
-    json!({"SftpConfig": {"UserSecretId": "sftp-partner-credentials"}})
+    json!({"SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"}})
 }
 
 /// The `Url` values that name no endpoint an AS2 connector could ever connect to.

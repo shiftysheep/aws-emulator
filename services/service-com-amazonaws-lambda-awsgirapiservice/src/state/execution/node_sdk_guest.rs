@@ -239,66 +239,171 @@ fn name_list(names: &[String]) -> String {
 /// from the SERVICE'S OWN MODEL where this emulator holds one ([`exports::ClientExports::
 /// sdk_id`]), which is the statement of that name rather than a reconstruction of it.
 ///
-/// For a service whose model is not held here there is no id to read: the names below are the
-/// ones whose own package states a casing the package name cannot be read back into, and every
-/// other token is the name with its first letter upper-cased, which is what the SDK's own naming
-/// gives for a single-word id.
+/// For a service whose model is not held here there is no id to read, so the name is rebuilt
+/// from the token by the two things the lower-casing did: a SPACE of the id became a hyphen, so
+/// every hyphen-separated word of the token begins a word of the id and has its first letter
+/// upper-cased ([`titled`]); and a capital INSIDE a word was flattened, which no reading of the
+/// token can recover — so the ids carrying one are named by [`EXPORTED`], the published name of
+/// each package whose own word carries a capital the token cannot state.
 fn client_name(token: &str) -> String {
     let modelled = exports::client_exports(token).sdk_id.replace(' ', "");
     if !modelled.is_empty() {
         return format!("{modelled}Client");
     }
-    const EXPORTED: &[(&str, &str)] = &[
-        ("s3", "S3"),
-        ("appconfig", "AppConfig"),
-        ("appconfigdata", "AppConfigData"),
-        ("dynamodb", "DynamoDB"),
-        ("dynamodbstreams", "DynamoDBStreams"),
-        ("sqs", "SQS"),
-        ("sns", "SNS"),
-        ("sts", "STS"),
-        ("ssm", "SSM"),
-        ("kms", "KMS"),
-        ("iam", "IAM"),
-        ("ec2", "EC2"),
-        // The SDK publishes Amazon EC2 Auto Scaling as `@aws-sdk/client-auto-scaling`, whose
-        // client is `AutoScalingClient`.
-        ("auto-scaling", "AutoScaling"),
-        ("ecs", "ECS"),
-        ("ecr", "ECR"),
-        ("eks", "EKS"),
-        ("efs", "EFS"),
-        ("fsx", "FSx"),
-        ("rds", "RDS"),
-        ("rds-data", "RDSData"),
-        ("sfn", "SFN"),
-        ("ses", "SES"),
-        ("sesv2", "SESv2"),
-        ("eventbridge", "EventBridge"),
-        ("cloudwatch", "CloudWatch"),
-        ("cloudwatch-logs", "CloudWatchLogs"),
-        ("cloudwatch-events", "CloudWatchEvents"),
-        ("cloudformation", "CloudFormation"),
-        ("cloudfront", "CloudFront"),
-        ("api-gateway", "APIGateway"),
-        ("apigatewayv2", "ApiGatewayV2"),
-        ("apigatewaymanagementapi", "ApiGatewayManagementApi"),
-        ("secrets-manager", "SecretsManager"),
-        ("step-functions", "SFN"),
-        ("service-catalog", "ServiceCatalog"),
-        ("cognito-identity", "CognitoIdentity"),
-        ("cognito-identity-provider", "CognitoIdentityProvider"),
-    ];
     if let Some((_, named)) = EXPORTED.iter().find(|(package, _)| *package == token) {
         return format!("{named}Client");
     }
-    let mut characters = token.chars();
-    let head = characters
-        .next()
-        .map(|first| first.to_ascii_uppercase().to_string())
-        .unwrap_or_default();
-    format!("{head}{}Client", characters.as_str().replace('-', ""))
+    format!("{}Client", titled(token))
 }
+
+/// `token` with the first letter of each of its hyphen-separated words upper-cased and the
+/// hyphens dropped — the id a package name whose words carry no capital of their own was
+/// lower-cased from (`auto-scaling` is `AutoScaling`, `secrets-manager` is `SecretsManager`).
+fn titled(token: &str) -> String {
+    token
+        .split('-')
+        .map(|word| {
+            let mut characters = word.chars();
+            match characters.next() {
+                Some(first) => {
+                    format!("{}{}", first.to_ascii_uppercase(), characters.as_str())
+                }
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+/// The class each listed `@aws-sdk/client-<token>` package exports its client under, for the
+/// packages whose published name carries a capital INSIDE one of its words — the one thing the
+/// package name's lower-casing throws away, so the name has to be stated rather than derived.
+///
+/// Each row is that package's own published client class with its `Client` suffix dropped,
+/// which is the service's SDK id with the spaces taken out: `@aws-sdk/client-codebuild` exports
+/// `CodeBuildClient`, `@aws-sdk/client-sagemaker` exports `SageMakerClient`. A token absent from
+/// here is named by [`titled`], which is right for every id whose words begin their capitals.
+const EXPORTED: &[(&str, &str)] = &[
+    ("s3", "S3"),
+    ("appconfig", "AppConfig"),
+    ("appconfigdata", "AppConfigData"),
+    ("dynamodb", "DynamoDB"),
+    ("dynamodbstreams", "DynamoDBStreams"),
+    ("sqs", "SQS"),
+    ("sns", "SNS"),
+    ("sts", "STS"),
+    ("ssm", "SSM"),
+    ("kms", "KMS"),
+    ("iam", "IAM"),
+    ("ec2", "EC2"),
+    ("ecs", "ECS"),
+    ("ecr", "ECR"),
+    ("eks", "EKS"),
+    ("efs", "EFS"),
+    ("emr", "EMR"),
+    ("fsx", "FSx"),
+    ("rds", "RDS"),
+    ("rds-data", "RDSData"),
+    ("sfn", "SFN"),
+    ("ses", "SES"),
+    ("sesv2", "SESv2"),
+    ("swf", "SWF"),
+    ("waf", "WAF"),
+    ("wafv2", "WAFV2"),
+    ("qldb", "QLDB"),
+    ("mwaa", "MWAA"),
+    ("ram", "RAM"),
+    ("ivs", "IVS"),
+    ("sso", "SSO"),
+    ("sso-admin", "SSOAdmin"),
+    ("eventbridge", "EventBridge"),
+    ("cloudwatch", "CloudWatch"),
+    ("cloudwatch-logs", "CloudWatchLogs"),
+    ("cloudwatch-events", "CloudWatchEvents"),
+    ("cloudformation", "CloudFormation"),
+    ("cloudfront", "CloudFront"),
+    ("cloudtrail", "CloudTrail"),
+    ("cloudsearch", "CloudSearch"),
+    ("clouddirectory", "CloudDirectory"),
+    ("cloudhsm", "CloudHSM"),
+    ("cloudcontrol", "CloudControl"),
+    ("codebuild", "CodeBuild"),
+    ("codecommit", "CodeCommit"),
+    ("codedeploy", "CodeDeploy"),
+    ("codepipeline", "CodePipeline"),
+    ("codecatalyst", "CodeCatalyst"),
+    ("codeconnections", "CodeConnections"),
+    ("codeguruprofiler", "CodeGuruProfiler"),
+    ("codeguru-reviewer", "CodeGuruReviewer"),
+    ("codeguru-security", "CodeGuruSecurity"),
+    ("api-gateway", "APIGateway"),
+    ("apigatewayv2", "ApiGatewayV2"),
+    ("apigatewaymanagementapi", "ApiGatewayManagementApi"),
+    ("secrets-manager", "SecretsManager"),
+    ("step-functions", "SFN"),
+    ("applicationautoscaling", "ApplicationAutoScaling"),
+    ("application-auto-scaling", "ApplicationAutoScaling"),
+    ("application-insights", "ApplicationInsights"),
+    ("auto-scaling", "AutoScaling"),
+    ("auto-scaling-plans", "AutoScalingPlans"),
+    ("cost-explorer", "CostExplorer"),
+    ("database-migration-service", "DatabaseMigrationService"),
+    ("databrew", "DataBrew"),
+    ("dataexchange", "DataExchange"),
+    ("datapipeline", "DataPipeline"),
+    ("datasync", "DataSync"),
+    ("datazone", "DataZone"),
+    ("devicefarm", "DeviceFarm"),
+    ("direct-connect", "DirectConnect"),
+    ("docdb", "DocDB"),
+    ("elasticache", "ElastiCache"),
+    ("elastic-beanstalk", "ElasticBeanstalk"),
+    ("elastic-load-balancing", "ElasticLoadBalancing"),
+    ("elastic-load-balancing-v2", "ElasticLoadBalancingV2"),
+    ("elastic-transcoder", "ElasticTranscoder"),
+    ("frauddetector", "FraudDetector"),
+    ("gamelift", "GameLift"),
+    ("groundstation", "GroundStation"),
+    ("guardduty", "GuardDuty"),
+    ("healthlake", "HealthLake"),
+    ("kinesis-video", "KinesisVideo"),
+    ("kinesis-analytics", "KinesisAnalytics"),
+    ("lakeformation", "LakeFormation"),
+    ("machine-learning", "MachineLearning"),
+    ("managedblockchain", "ManagedBlockchain"),
+    ("marketplace-catalog", "MarketplaceCatalog"),
+    ("mediaconvert", "MediaConvert"),
+    ("medialive", "MediaLive"),
+    ("mediapackage", "MediaPackage"),
+    ("mediastore", "MediaStore"),
+    ("mediatailor", "MediaTailor"),
+    ("networkmanager", "NetworkManager"),
+    ("opensearch", "OpenSearch"),
+    ("opsworks", "OpsWorks"),
+    ("quicksight", "QuickSight"),
+    ("resource-groups", "ResourceGroups"),
+    ("resource-groups-tagging-api", "ResourceGroupsTaggingAPI"),
+    ("robomaker", "RoboMaker"),
+    ("route-53", "Route53"),
+    ("route-53-domains", "Route53Domains"),
+    ("route53resolver", "Route53Resolver"),
+    ("sagemaker", "SageMaker"),
+    ("securityhub", "SecurityHub"),
+    ("securitylake", "SecurityLake"),
+    ("serverlessapplicationrepository", "ServerlessApplicationRepository"),
+    ("service-catalog", "ServiceCatalog"),
+    ("service-quotas", "ServiceQuotas"),
+    ("servicediscovery", "ServiceDiscovery"),
+    ("storage-gateway", "StorageGateway"),
+    ("timestream-query", "TimestreamQuery"),
+    ("timestream-write", "TimestreamWrite"),
+    ("wellarchitected", "WellArchitected"),
+    ("workdocs", "WorkDocs"),
+    ("workmail", "WorkMail"),
+    ("workspaces", "WorkSpaces"),
+    ("xray", "XRay"),
+    ("cognito-identity", "CognitoIdentity"),
+    ("cognito-identity-provider", "CognitoIdentityProvider"),
+];
 
 /// The package the SDK publishes the DynamoDB document client under.
 const DOCUMENT_CLIENT_PACKAGE: &str = "@aws-sdk/lib-dynamodb";
@@ -1692,6 +1797,11 @@ mod tests {    use super::*;
     /// The token the package name carries is the one baked into the module, so the call a
     /// client makes names the service its own package does, and the client is exported
     /// under the name that package exports it by.
+    ///
+    /// The rows differ along what the naming generalises over: a service whose model this
+    /// emulator holds (the id is read from it), one whose published id carries a capital
+    /// INSIDE a word the package name flattened, one whose words the package name hyphenated,
+    /// and one whose id is a single plain word.
     #[test]
     fn the_client_names_the_service_its_package_does() {
         let cases: &[(&str, &str)] = &[
@@ -1703,6 +1813,22 @@ mod tests {    use super::*;
             ("secrets-manager", "SecretsManagerClient"),
             ("rds-data", "RDSDataClient"),
             ("scheduler", "SchedulerClient"),
+            // A capital inside a word, which the lower-cased package name cannot carry.
+            ("codebuild", "CodeBuildClient"),
+            ("codepipeline", "CodePipelineClient"),
+            ("cloudformation", "CloudFormationClient"),
+            ("cloudtrail", "CloudTrailClient"),
+            ("sagemaker", "SageMakerClient"),
+            ("elasticache", "ElastiCacheClient"),
+            ("quicksight", "QuickSightClient"),
+            // A space of the id, which the package name hyphenated: each word begins a word
+            // of the id.
+            ("resource-groups", "ResourceGroupsClient"),
+            ("service-quotas", "ServiceQuotasClient"),
+            ("kinesis-video", "KinesisVideoClient"),
+            // And a single plain word, which is its own id with the first letter raised.
+            ("polly", "PollyClient"),
+            ("translate", "TranslateClient"),
         ];
         for (token, exported) in cases {
             let id = format!("runtime:node_modules/@aws-sdk/client-{token}{ENTRY_SUBPATH}");

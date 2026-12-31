@@ -14,7 +14,10 @@
 //!   single entry for it.
 //! * `AdditionalFeatures` carries exactly one value (`Core`), and the model
 //!   documents no result member as gated behind it, so every result carries the
-//!   core fields the catalog holds for it.
+//!   core fields the catalog holds for it — and a request asking for it has asked
+//!   for nothing beyond the core result, so it stays in this operation's own
+//!   pricing tier
+//!   ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::pricing_bucket`]).
 //!
 //! ## Shape of an operation
 //!
@@ -318,7 +321,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let limit = crate::state::AUTOCOMPLETE_MAX_RESULTS.page_size(input.max_results);
         candidates.truncate(limit);
 
-        let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
+        // `AutocompleteAdditionalFeature` declares `Core` alone, so a request of
+        // this operation asks for nothing beyond the core result and is charged in
+        // this operation's own tier; the resolution is the shared one all the same.
+        let pricing_bucket = state.pricing_bucket(
+            Self::NAME,
+            input.intended_use.as_deref(),
+            crate::state::RequestedFeatures::new(input.additional_features.as_deref()),
+        );
 
         // Composing the items is the one part of this handler driven by the LENGTH
         // of the caller's query, so it runs OUTSIDE the catalog lock: the records it

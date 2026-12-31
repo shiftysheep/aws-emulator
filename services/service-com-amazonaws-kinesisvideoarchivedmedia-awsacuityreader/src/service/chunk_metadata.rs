@@ -17,9 +17,13 @@
 //! producer wrote is dropped, so the frames, the track declarations and the
 //! timecode scale of the served chunk are the archived ones.
 //!
-//! A timestamp tag states the instant in epoch MILLISECONDS, the unit the live
-//! chunks of the same stream state their `AWS_KINESISVIDEO_*` timestamps in, so
-//! one producer reads the archived chunks and the live ones by one rule.
+//! A timestamp tag states the instant as epoch SECONDS with three decimal
+//! places — the millisecond resolution the archive records a fragment at, in the
+//! unit this family carries a fragment instant in on the wire (the `PutMedia`
+//! producer start timestamp a producer sends, and the epoch seconds
+//! `ListFragments` reports a fragment's `ProducerTimestamp` and `ServerTimestamp`
+//! as). A chunk's tag and the fragment record the archive reports therefore name
+//! the same instant, down to the millisecond, for the same fragment number.
 
 use ::std::io::Cursor;
 
@@ -31,22 +35,22 @@ use crate::state::{epoch_millis, StoredFragment};
 /// - Fragment number returned in the chunk."
 pub(crate) const FRAGMENT_NUMBER_TAG: &str = "AWS_KINESISVIDEO_FRAGMENT_NUMBER";
 
-/// The tag naming when the service received the fragment:
-/// "AWS_KINESISVIDEO_SERVER_SIDE_TIMESTAMP - Server-side timestamp of the
-/// fragment."
-pub(crate) const SERVER_SIDE_TIMESTAMP_TAG: &str = "AWS_KINESISVIDEO_SERVER_SIDE_TIMESTAMP";
+/// The tag naming when the service received the fragment — the server-side
+/// timestamp of the fragment, under the name a reader client reads it by, which
+/// is also the one the live media plane of the same stream frames its chunks
+/// with.
+pub(crate) const SERVER_TIMESTAMP_TAG: &str = "AWS_KINESISVIDEO_SERVER_TIMESTAMP";
 
-/// The tag naming when the producer stamped it:
-/// "AWS_KINESISVIDEO_PRODUCER_SIDE_TIMESTAMP - Producer-side timestamp of the
-/// fragment."
-pub(crate) const PRODUCER_SIDE_TIMESTAMP_TAG: &str = "AWS_KINESISVIDEO_PRODUCER_SIDE_TIMESTAMP";
+/// The tag naming when the producer stamped it — the producer-side timestamp of
+/// the fragment, under the same reader-client name as its sibling above.
+pub(crate) const PRODUCER_TIMESTAMP_TAG: &str = "AWS_KINESISVIDEO_PRODUCER_TIMESTAMP";
 
 /// Every tag name this service writes into a served chunk, so a chunk that
 /// already carries them is re-served with one set rather than two.
 pub(crate) const METADATA_TAG_NAMES: &[&str] = &[
     FRAGMENT_NUMBER_TAG,
-    SERVER_SIDE_TIMESTAMP_TAG,
-    PRODUCER_SIDE_TIMESTAMP_TAG,
+    SERVER_TIMESTAMP_TAG,
+    PRODUCER_TIMESTAMP_TAG,
 ];
 
 /// The most EBML elements one served chunk is read for: the step budget of that
@@ -126,22 +130,39 @@ pub(crate) fn chunked_payload(sources: &[ChunkSource], ceiling: usize) -> Result
 /// The `SimpleTag` elements one fragment's metadata is carried in: its number
 /// and its two timestamps, in the order the payload documentation lists them.
 ///
-/// A tag value is TEXT, and a timestamp is stated in the unit the live chunks of
-/// the same stream state theirs in — the epoch milliseconds the media plane's
-/// own `AWS_KINESISVIDEO_*` timestamps carry — so one producer reads both planes
-/// by one rule, at the millisecond precision the archive records.
+/// A tag value is TEXT, and a timestamp is stated as the epoch seconds this
+/// family carries a fragment instant in, to the millisecond the archive recorded
+/// it at ([`epoch_seconds_text`]), so the instant a chunk states for a fragment
+/// and the one the archive reports for that same fragment number are one value.
 fn metadata_tags(source: &ChunkSource) -> Vec<MatroskaSpec> {
     [
         (FRAGMENT_NUMBER_TAG, source.fragment_number.clone()),
-        (SERVER_SIDE_TIMESTAMP_TAG, source.server_millis.to_string()),
         (
-            PRODUCER_SIDE_TIMESTAMP_TAG,
-            source.producer_millis.to_string(),
+            SERVER_TIMESTAMP_TAG,
+            epoch_seconds_text(source.server_millis),
+        ),
+        (
+            PRODUCER_TIMESTAMP_TAG,
+            epoch_seconds_text(source.producer_millis),
         ),
     ]
     .into_iter()
     .flat_map(|(name, value)| simple_tag(name, value))
     .collect()
+}
+
+/// `millis` since the Unix epoch as the seconds a timestamp tag states: the whole
+/// seconds, then the millisecond inside that second as three decimal places, so
+/// every instant is stated at one width and a whole second keeps its fraction.
+///
+/// Sign and magnitude, not a floored division: an instant BEFORE the epoch is a
+/// negative number of seconds whose fraction is the distance into the second it
+/// names, so `-500` milliseconds is half a second before the epoch and not one
+/// and a half.
+fn epoch_seconds_text(millis: i64) -> String {
+    let sign = if millis < 0 { "-" } else { "" };
+    let magnitude = millis.unsigned_abs();
+    format!("{sign}{}.{:03}", magnitude / 1_000, magnitude % 1_000)
 }
 
 /// One `SimpleTag` of a Matroska `Tag`: the name the metadata is read by and its

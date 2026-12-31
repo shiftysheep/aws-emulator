@@ -172,24 +172,78 @@ pub fn stream_has_queues_for_mode_change_message(stream_name: &str) -> String {
     )
 }
 
-/// The sentence a BATCH entry of the record surface states for a receipt handle the addressed
-/// queue holds no record under — one the service never minted, one a caller mangled, one whose
-/// delivery is over and one another queue minted, a sibling queue of the same stream included,
-/// since a handle is issued per delivery out of the queue that delivered.
+/// The sentence an ACKNOWLEDGEMENT batch states for a receipt handle the addressed queue holds no
+/// record under — one the service never minted, one a caller mangled, one whose delivery is over
+/// and one another queue minted, a sibling queue of the same stream included, since a handle is
+/// issued per delivery out of the queue that delivered.
 ///
-/// RECORDED: ONE sentence for that whole class, entirely FIXED text. Nothing of the request and
-/// nothing of this queue reaches it — not the value the entry carried, not how that value is
-/// written, not which record path the operation addresses and not how many entries the batch
-/// held — so a mangled word, an encoded token the service never minted and a handle a sibling
-/// queue issued are reported in the same words. The `ReceiptHandle` the entry reports beside the
-/// message is where a batching client reads WHICH entry was rejected
+/// RECORDED: entirely FIXED text, and the ONE sentence that whole class earns from both
+/// acknowledgements. Nothing of the request and nothing of this queue reaches it — not the value
+/// the entry carried, not how it is written and not which record path the operation addresses — so
+/// a forged word, a word carrying a space, a complete encoded token and a live handle of a sibling
+/// queue are all acknowledged-refused in the same words. The `ReceiptHandle` the entry reports
+/// beside the message is where a batching client reads WHICH entry was rejected
 /// ([`MAX_RECEIPT_HANDLE_LENGTH`] bounds that value ahead of any handler), and the `ErrorCode`
 /// beside it ([`ENTRY_ERROR_CODE_INVALID_ARGUMENT`]) is what a client reads the class off.
 ///
-/// THE one sentence for every batch operation of the surface — the two acknowledgements, the two
-/// visibility updates and the restore — so none of them words this fault differently from the
-/// others.
+/// What [`acknowledgement_entry_failure_message`] states for that class; the VISIBILITY updates and
+/// the RESTORE select between two sentences of their own on the FORM of the value
+/// ([`unresolvable_receipt_handle_message`]), which is what their own recorded answers state.
 pub const RECEIPT_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
+
+/// The sentence a VISIBILITY update or the RESTORE states for a receipt handle the addressed queue
+/// holds no record under whose value is written as no handle a receive hands out
+/// ([`written_as_a_receipt_handle_token`]).
+///
+/// RECORDED: entirely FIXED text — a value that is no such token is not quoted back, since there
+/// is no handle in it to quote; the entry's own `ReceiptHandle` member is where a batching client
+/// reads which entry was refused.
+pub const INPUT_RECEIPT_HANDLE_INVALID_MESSAGE: &str = "The input receipt handle is invalid.";
+
+/// The sentence a VISIBILITY update or the RESTORE states for a value written AS one of the
+/// opaque tokens a receive hands a handle out as ([`receipt_handle`]) that the addressed queue
+/// holds no record under: it reads as a handle, so the answer quotes it back.
+///
+/// RECORDED: fixed text around ONE variable part, the value the entry carried spelled exactly as
+/// the request wrote it — taken from the request and from nothing else. Recorded on both record
+/// paths of those three batches; the two ACKNOWLEDGEMENTS word the whole class in one fixed
+/// sentence instead ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
+pub fn receipt_handle_is_not_a_valid_handle_message(handle: &str) -> String {
+    format!("The input receipt handle \"{handle}\" is not a valid receipt handle.")
+}
+
+/// Whether `value` is written AS one of the opaque tokens a receive hands a receipt handle out as
+/// — the base64 encoding of a derived identifier ([`receipt_handle`]), so a non-empty value drawn
+/// entirely from that codec's alphabet: the ASCII alphanumerics and the three symbols base64 adds
+/// to them.
+///
+/// A test of the value's FORM alone, which is all the two sentences of the VISIBILITY updates and
+/// the RESTORE are selected on: whether this queue ever ISSUED the value is a different question,
+/// answered by the records it holds, and the ACKNOWLEDGEMENTS read neither question into their own
+/// sentence ([`acknowledgement_entry_failure_message`]).
+pub fn written_as_a_receipt_handle_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '='))
+}
+
+/// The sentence a VISIBILITY update or the RESTORE states for a receipt handle the addressed queue
+/// holds no record under, selected on the FORM of the value the entry carried and on nothing else:
+/// a value written as one of the tokens a receive hands out earns the quoted-handle sentence
+/// ([`receipt_handle_is_not_a_valid_handle_message`]), and every other value the fixed
+/// invalid-input sentence ([`INPUT_RECEIPT_HANDLE_INVALID_MESSAGE`]).
+///
+/// RECORDED on BOTH record paths with the same two templates, so which path the operation
+/// addresses is not an input to the choice, and neither is how many entries the batch carried —
+/// the choice is made per entry, from the entry's own value.
+pub fn unresolvable_receipt_handle_message(handle: &str) -> String {
+    if written_as_a_receipt_handle_token(handle) {
+        receipt_handle_is_not_a_valid_handle_message(handle)
+    } else {
+        INPUT_RECEIPT_HANDLE_INVALID_MESSAGE.to_string()
+    }
+}
 
 /// How a visibility update states the OTHER fault a receipt handle can carry: the handle is one
 /// this queue issued ([`Queue::issued_handle`]) and the record it named is no longer one a
@@ -224,19 +278,44 @@ pub fn receipt_handle_of_the_other_path_message(path: QueueRecordPath) -> String
     )
 }
 
-/// The sentence a batch entry of the record surface reports for a receipt handle the operation
-/// could not act on: the one sentence a handle the addressed queue holds no record under earns
+/// The sentence a VISIBILITY update or the RESTORE reports for a receipt handle the operation
+/// could not act on: the sentence the value's own FORM earns for a handle the addressed queue
+/// holds no record under ([`unresolvable_receipt_handle_message`]), and the other-path sentence
+/// for one whose record the other operation of the pair addresses.
+///
+/// `failure` is how the entry ended and `handle` the value it carried; the record path the
+/// operation addresses reaches the wording only through `failure`, and the value only through the
+/// unresolvable-handle choice, which is read off its form alone.
+///
+/// THE one owner of the entry message for those three batches — the two visibility updates and
+/// the restore — so no two of them word one entry failure differently. The two acknowledgements
+/// word that whole class in one fixed sentence instead
+/// ([`acknowledgement_entry_failure_message`]), which is what their own answers state.
+pub fn record_entry_failure_message(failure: RecordEntry, handle: &str) -> String {
+    match failure {
+        RecordEntry::OnTheOtherPath(on) => receipt_handle_of_the_other_path_message(on),
+        RecordEntry::Done | RecordEntry::HandleNotValid => {
+            unresolvable_receipt_handle_message(handle)
+        }
+    }
+}
+
+/// The sentence an ACKNOWLEDGEMENT batch reports for a receipt handle it could not act on: the ONE
+/// fixed sentence a handle the addressed queue holds no record under earns on this family
 /// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]), and the other-path sentence for one whose record the
 /// other operation of the pair addresses.
 ///
-/// `failure` is how the entry ended; the record path the operation addresses reaches the wording
-/// only through it, and the VALUE the entry carried reaches it not at all — that value travels in
-/// the entry's own `ReceiptHandle` member.
+/// RECORDED on the two acknowledgements: nothing of the entry selects the unresolvable-handle
+/// sentence and nothing of the entry reaches it — not how the value is WRITTEN, not whether another
+/// queue of the same stream genuinely issued it, not which record path the operation addresses and
+/// not how many entries the batch carried — so the value the entry carried is reported in its own
+/// `ReceiptHandle` member and nowhere else. That is where this family differs from the VISIBILITY
+/// updates and the RESTORE, which select between two sentences of their own on the value's form
+/// ([`record_entry_failure_message`]).
 ///
-/// THE one owner of the entry message for all five batch operations — the two acknowledgements,
-/// the two visibility updates and the restore — so no two of them word one entry failure
-/// differently.
-pub fn record_entry_failure_message(failure: RecordEntry) -> String {
+/// THE one owner of the entry message for both acknowledgements, so the live and the dead-letter
+/// one cannot word one fault differently from each other.
+pub fn acknowledgement_entry_failure_message(failure: RecordEntry) -> String {
     match failure {
         RecordEntry::OnTheOtherPath(on) => receipt_handle_of_the_other_path_message(on),
         RecordEntry::Done | RecordEntry::HandleNotValid => {
@@ -387,9 +466,9 @@ pub fn record_id(stream_arn: &str, shard_id: &str, sequence_number: &str) -> Str
 ///
 /// Handed out as ONE encoded token — the base64 encoding of the identifier the digest folds those
 /// three into. A value a request carries is matched against the handles the queue holds and
-/// against nothing else: how it is WRITTEN selects no record and no wording, since a value the
-/// queue holds no record under earns one sentence however it reads
-/// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]). What the handles this queue ISSUED decide is the other
+/// against nothing else: how it is WRITTEN selects no record, only which sentence the batch that
+/// could not resolve it states ([`unresolvable_receipt_handle_message`],
+/// [`written_as_a_receipt_handle_token`]). What the handles this queue ISSUED decide is the other
 /// sentence a visibility update states ([`RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE`]).
 pub fn receipt_handle(queue_arn: &str, record_id: &str, deliveries: u64) -> String {
     let seed = format!("{queue_arn}/{record_id}/{deliveries}");

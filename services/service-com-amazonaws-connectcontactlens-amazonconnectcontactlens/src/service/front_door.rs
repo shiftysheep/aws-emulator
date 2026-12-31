@@ -21,17 +21,25 @@
 //!    `InvalidRequestException` (HTTP 400) with the finding list AWS's body validator states
 //!    ([`super::invalid_request`]).
 //!
-//! Everything a request clears is served by the generated operation, which owns
+//! Everything a request clears is served by the operation itself, which owns
 //! deserialize -> validate -> handle -> serialize, its own telemetry and every modelled
 //! error; the session lookup and its `ResourceNotFoundException` are its handler's and stay
 //! there. A request this layer refuses never reaches it, so it reads nothing and reports
-//! nothing.
+//! nothing. The ONE requirement Contact Lens does not apply on the wire is answered here as
+//! well, by serving the request past that sequence's constraint walk
+//! ([`super::unapplied_condition_list_cap`]) — the only layer that can, since the walk runs
+//! ahead of every handler.
 //!
-//! The wrapper carries the operation TYPE — which names the action, pins the input schema the
-//! body is judged against and resolves the delegate — and a handle on the ONE shared engine,
-//! which is what the caller's identity and its policies are read through. Every request it
-//! delegates goes to the one operation instance the generated routing table built from that
-//! same engine, so there is no second instance of any operation and no second store.
+//! What the answer carries on the way out is this layer's too: a not-found answer of this
+//! service states three members beside the sentence that no shape of the model declares, and
+//! one of them names the resource the REQUEST addressed ([`super::not_found_envelope`]), which
+//! is readable only where the request is still in hand.
+//!
+//! The wrapper carries the operation — which names the action, pins the input schema the
+//! body is judged against, serves what the stages clear and is what a request served past the
+//! walk is handled by — and a handle on the ONE shared engine, which is what the caller's
+//! identity and its policies are read through, and which that operation was built from, so
+//! there is no second store.
 //!
 //! ## Why the shared front-door wrapper does not serve this door
 //!
@@ -43,17 +51,18 @@
 //! wrapper does not hold), and a body finding that depends on which members the request
 //! CARRIED, which a `BodyWording` cannot see because it is handed the violations alone. The
 //! shared module's own collecting walk IS reused, through [`super::invalid_request`], as are
-//! every sentence of its message and the IAM decision behind stage 2.
+//! every sentence of its message, the IAM decision behind stage 2, the two steps of serving a
+//! request past the walk ([`::service_common::past_the_walk`]) and the write of a member only
+//! this service knows ([`::service_common::error_detail_member`]).
 //!
-//! The MECHANICS below — a wrapper carrying the operation type and the engine, delegating
-//! through the generated routing table — are the shape `Gated<Op, Eng>` in
+//! The MECHANICS below — a wrapper carrying the operation and the engine — are the shape
+//! `Gated<Op, Eng>` in
 //! `services/service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice/src/service/authorization.rs`
 //! already has, and they carry no IAM or STS dependency. The right home for them is
 //! `service-common`, as a wrapper taking its stages as a parameter, with that service and
 //! this one migrated onto it; that is a change to appsync's crate and its suite as much as to
 //! this one, so it is left to the change that owns both rather than widened into this fix.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -62,21 +71,25 @@ use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, ServerHttpProtocol, Service,
 };
 
-use super::{authorization, instance_id, invalid_request};
+use super::{authorization, instance_id, invalid_request, not_found_envelope};
 
 /// One modelled operation, served behind the three stages above.
+///
+/// Carries the operation ITSELF rather than its type alone: the body stage may answer that the
+/// request is to be served PAST the framework's constraint walk (see
+/// [`super::unapplied_condition_list_cap`]), which is the operation's own `handle` called
+/// without that walk in front of it. The instance is built from the SAME shared engine as
+/// every other reader of this service's state, so what it reads and what the generated
+/// routing table's own instance would read is one store.
 pub(super) struct FrontDoor<Op, Eng> {
-    operation: PhantomData<fn() -> Op>,
+    operation: Op,
     engine: Arc<Eng>,
 }
 
 impl<Op, Eng> FrontDoor<Op, Eng> {
     /// Wrap one operation, judged against the identities and policies held in `engine`.
-    pub(super) fn new(engine: Arc<Eng>) -> Self {
-        Self {
-            operation: PhantomData,
-            engine,
-        }
+    pub(super) fn new(operation: Op, engine: Arc<Eng>) -> Self {
+        Self { operation, engine }
     }
 }
 
@@ -87,7 +100,9 @@ struct Refusal {
     code: &'static str,
 }
 
-impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for FrontDoor<Op, Eng> {
+impl<Op: Operation + ErasedOperation, Eng: Send + Sync + 'static> ErasedOperation
+    for FrontDoor<Op, Eng>
+{
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -96,74 +111,109 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for FrontDoor<Op
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let started = Instant::now();
+            // The ONE reading of the request's body in this layer: the three stages each need
+            // a member of it, and so does the envelope this service's not-found answer carries
+            // ([`not_found_envelope`]), which is stated over whatever was answered below.
+            let members = body_members(req);
             // Scoped so the borrowed `&dyn ErasedServiceDefinition` — which is not `Sync`,
             // while this future is — is dropped before the await below. The protocol itself
             // is.
-            let refused = {
+            let stage = {
                 let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
-                self.refuse(protocol, req, ctx)
+                self.stage(protocol, req, ctx, members.as_ref())
             };
-            if let Some(refusal) = refused {
-                // The row the framework sequence would have recorded for this request, so a
-                // refused one is not a hole in the telemetry series.
-                record_refusal::<Op>(ctx, started.elapsed(), &refusal);
-                return refusal.response;
-            }
-            // Served by the generated operation, reached through the routing table rather
-            // than through `override_operation`, which would route straight back here.
-            match svc.definition().routing_table().get(Op::NAME) {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key the
-                // generated table registered. Answer the framework's own no-such-operation
-                // response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
+            let answered = match stage {
+                Stage::Refused(refusal) => {
+                    // The row the framework sequence would have recorded for this request, so a
+                    // refused one is not a hole in the telemetry series.
+                    record_refusal::<Op>(ctx, started.elapsed(), &refusal);
+                    refusal.response
+                }
+                // Served by the operation's own deserialize -> validate -> handle -> serialize
+                // sequence, which owns its telemetry and every modelled error.
+                Stage::TheFrameworksWalk => self.operation.run(svc, req, ctx).await,
+                // The same sequence with the walk left out, for the one requirement this
+                // service does not apply. A body that does not READ as the input names no
+                // value to handle, so such a request is left to the sequence itself.
+                Stage::PastTheWalk => {
+                    match ::service_common::past_the_walk::served_past_the_walk(
+                        &self.operation,
+                        svc,
+                        req,
+                        ctx,
+                    )
+                    .await
+                    {
+                        Some(response) => response,
+                        None => self.operation.run(svc, req, ctx).await,
+                    }
+                }
+            };
+            // What this service's not-found answer carries beside the sentence, over whatever
+            // answered above: every other answer is returned byte for byte.
+            not_found_envelope::with_not_found_envelope(answered, members.as_ref())
         })
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         // The wrapper is not an operation of its own: the request is signed as the MODEL says
-        // for the operation it names, so authentication is decided by the modelled operation
-        // this wrapper stands in front of.
-        None
+        // for the operation it names, so the schemes answered here are the wrapped operation's
+        // OWN. Wrapping is what makes this delegation load-bearing — the runtime resolves a
+        // request's authentication requirement by asking the value the routing table holds,
+        // which is this wrapper, so answering anything of its own would decide authentication
+        // for an operation it only stands in front of.
+        ErasedOperation::auth_schemes(&self.operation)
     }
 }
 
+/// Which of the three ways this layer serves one request.
+enum Stage {
+    /// Refused by one of the stages, with the row it is recorded under.
+    Refused(Refusal),
+    /// Served by the framework's own sequence behind this layer.
+    TheFrameworksWalk,
+    /// Served past that sequence's constraint walk
+    /// ([`invalid_request::BodyStage::PastTheWalk`]).
+    PastTheWalk,
+}
+
 impl<Op: Operation, Eng: Send + Sync + 'static> FrontDoor<Op, Eng> {
-    /// The first stage that refuses this request, or `None` for one that reaches the
-    /// delegate. The order is the module's: the instance, then the caller, then the body.
-    fn refuse(
+    /// How this request leaves the three stages: refused by the first one that refuses it, or
+    /// served. The order is the module's: the instance, then the caller, then the body.
+    fn stage(
         &self,
         protocol: &dyn ServerHttpProtocol,
         req: &RtRequest,
         ctx: &OperationContext<'_>,
-    ) -> Option<Refusal> {
-        // The ONE reading of the request's body in this layer: the two stages ahead of the
-        // body each need a member of it, and a second reader could drift from this one.
-        let members = body_members(req);
+        members: Option<&::serde_json::Map<String, ::serde_json::Value>>,
+    ) -> Stage {
         // The stage is about an identifier the request NAMES: a request that names none at
         // all has nothing to resolve, and the member it left out is the body stage's own
         // refusal (`InstanceId` is `@required`), so such a request is passed through rather
         // than answered here.
-        if let Some(named) = instance_id::named_instance(members.as_ref()) {
+        if let Some(named) = instance_id::named_instance(members) {
             if !instance_id::resolves_to_instance(named) {
-                return Some(Refusal {
+                return Stage::Refused(Refusal {
                     response: instance_id::unauthorized_response(),
                     code: instance_id::UNAUTHORIZED_CODE,
                 });
             }
         }
-        let resource = authorization::judged_resource(ctx, members.as_ref());
+        let resource = authorization::judged_resource(ctx, members);
         if let Err(denial) = authorization::authorize(&*self.engine, ctx, Op::NAME, &resource) {
-            return Some(Refusal {
+            return Stage::Refused(Refusal {
                 response: authorization::refusal_response(protocol, &denial),
                 code: authorization::ACCESS_DENIED_CODE,
             });
         }
-        Some(Refusal {
-            response: invalid_request::modelled_refusal::<Op>(protocol, req, members.as_ref())?,
-            code: invalid_request::INVALID_REQUEST_CODE,
-        })
+        match invalid_request::judged::<Op>(protocol, req, members) {
+            invalid_request::BodyStage::Refused(response) => Stage::Refused(Refusal {
+                response: *response,
+                code: invalid_request::INVALID_REQUEST_CODE,
+            }),
+            invalid_request::BodyStage::TheFrameworksWalk => Stage::TheFrameworksWalk,
+            invalid_request::BodyStage::PastTheWalk => Stage::PastTheWalk,
+        }
     }
 }
 
@@ -216,4 +266,53 @@ fn record_refusal<Op: Operation>(
         ::smithy_server_runtime::RequestTelemetry::from_headers(&ctx.parts().headers)
             .into_metadata(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This layer, built the way [`super::super::EmulatedService::new`] builds it: the one
+    /// modelled operation of this service, behind the stages, on one shared engine.
+    fn front_door() -> FrontDoor<
+        crate::ops::list_realtime_contact_analysis_segments::ListRealtimeContactAnalysisSegments<
+            ::engine::InMemoryEngine,
+        >,
+        ::engine::InMemoryEngine,
+    > {
+        let engine = Arc::new(::engine::InMemoryEngine::new());
+        FrontDoor::new(
+            crate::ops::list_realtime_contact_analysis_segments::ListRealtimeContactAnalysisSegments::new(
+                Arc::clone(&engine),
+            ),
+            engine,
+        )
+    }
+
+    /// RULE: wrapping an operation must not change which schemes sign it — the schemes this
+    /// layer answers are the wrapped operation's own, which are the MODEL's.
+    ///
+    /// The runtime resolves a request's authentication requirement from the value the routing
+    /// table holds, which is this wrapper, so a wrapper answering schemes of its own would
+    /// decide authentication for an operation it only stands in front of.
+    #[test]
+    fn the_layer_answers_the_wrapped_operations_own_auth_schemes() {
+        let door = front_door();
+        let modelled = ErasedOperation::auth_schemes(
+            &crate::ops::list_realtime_contact_analysis_segments::ListRealtimeContactAnalysisSegments::new(
+                Arc::new(::engine::InMemoryEngine::new()),
+            ),
+        );
+        assert_eq!(
+            ErasedOperation::auth_schemes(&door),
+            modelled,
+            "expected the wrapped operation's own schemes {modelled:?}, got {:?}",
+            ErasedOperation::auth_schemes(&door)
+        );
+        assert!(
+            modelled.is_some_and(|schemes| !schemes.is_empty()),
+            "case \"the modelled schemes\": this operation is signed, so the layer must answer \
+             at least one scheme, got {modelled:?}"
+        );
+    }
 }

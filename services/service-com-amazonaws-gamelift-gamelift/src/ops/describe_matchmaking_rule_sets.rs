@@ -180,6 +180,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.tick(::std::time::SystemTime::now());
 
+        // `Names` SELECTS the rule sets to report, so it answers the whole named selection
+        // rather than a walk over the collection: the pagination parameters and a by-name read
+        // are mutually exclusive. Taken on the request, before any name is resolved, so a
+        // caller that paged a by-name read is told so rather than served one page of the
+        // selection it asked for in full.
+        if input.names.is_some() && (input.limit.is_some() || input.next_token.is_some()) {
+            return Err(invalid(
+                "Can't specify limit or nextToken when specifying ruleSetNames".to_string(),
+            ));
+        }
+
         // "A list of one or more matchmaking rule set names to retrieve details for": a
         // name is either the rule set's own name or its ARN, and a name that names NO
         // stored rule set is refused — the recorded service answers
@@ -222,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.next_token.as_deref(),
         ) else {
             return Err(invalid(
-                "NextToken is not a pagination token this service issued.".to_string(),
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
             ));
         };
         Ok(DescribeMatchmakingRuleSetsOutput {

@@ -53,10 +53,10 @@ const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 const SLACK_TEAM_ID: &str = "T0123ABCD";
 const SLACK_TEAM_NAME: &str = "Primary Workspace";
 
-/// A chat configuration's ARN carries the region it was created in and the chat client it
-/// configures (`state::chat_configuration_arn`).
+/// A chat configuration is account-scoped, so its ARN carries an EMPTY region segment and
+/// names the chat client it configures (`state::chat_configuration_arn`).
 fn chat_configuration_arn(kind: &str, configuration_name: &str) -> String {
-    format!("arn:aws:chatbot:{REGION}:{ACCOUNT}:chat-configuration/{kind}/{configuration_name}")
+    format!("arn:aws:chatbot::{ACCOUNT}:chat-configuration/{kind}/{configuration_name}")
 }
 
 /// A custom action's ARN is account-scoped, so its region segment is empty

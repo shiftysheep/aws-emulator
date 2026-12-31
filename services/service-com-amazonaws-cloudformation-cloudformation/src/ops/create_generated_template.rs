@@ -288,7 +288,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some((stack_id, resources)) => (Some(stack_id), resources),
             None => (None, Vec::new()),
         };
-        let resources = generated_resources(&stack_resources, input.resources.as_deref());
+        let resources =
+            generated_resources(&store, &region, &stack_resources, input.resources.as_deref());
         // Both modelled resource lists of this feature are `@length(max: 500)`, so a
         // generated template cannot hold — or report — more resources than that.
         if resources.len() > generated::MAX_GENERATED_TEMPLATE_RESOURCES {
@@ -344,6 +345,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// beside it — the rule [`crate::state::generated_template::fold`] holds for every resource
 /// a request contributes to a generated template.
 fn generated_resources(
+    store: &crate::state::ComAmazonawsCloudformationCloudformationState,
+    region: &str,
     stack_resources: &[crate::state::StoredResource],
     listed: Option<&[ResourceDefinition]>,
 ) -> Vec<crate::state::generated_template::GeneratedResource> {
@@ -355,6 +358,7 @@ fn generated_resources(
             resource_type: resource.resource_type.clone(),
             logical_resource_id: Some(resource.logical_id.clone()),
             resource_identifier: ::std::collections::BTreeMap::new(),
+            properties: ::serde_json::Map::new(),
         })
         .collect();
     for definition in listed.unwrap_or_default() {
@@ -368,8 +372,18 @@ fn generated_resources(
                     .iter()
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
+                properties: ::serde_json::Map::new(),
             },
         );
+    }
+    // "Creates a template from existing resources": each covered resource is declared with the
+    // configuration the resource IS IN, which the generation reads off it
+    // ([`crate::state::generated_template::modelled_properties`]) — so the template a read
+    // answers declares a resource a client can deploy rather than one stating only what
+    // identifies it.
+    for resource in &mut resources {
+        resource.properties =
+            crate::state::generated_template::modelled_properties(store, region, resource);
     }
     resources
 }

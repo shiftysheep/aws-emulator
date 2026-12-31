@@ -36,6 +36,7 @@ const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
         "AWSCloudFormationReadOnlyAccess",
         "Provides access to AWS CloudFormation via the AWS Management Console.",
     ),
+    ("AWSDenyAll", "Deny all access."),
     (
         "AWSLambdaBasicExecutionRole",
         "Provides write permissions to CloudWatch Logs.",

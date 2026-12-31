@@ -56,7 +56,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_common::chime_tags::ChimeTagDirectory;
-use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::service_state;
+use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::{
+    service_state, too_many_tags_message,
+};
 
 use crate::app_instance_lifecycle::{uri_encode, Emulator};
 
@@ -599,10 +601,14 @@ async fn a_tagging_call_this_service_cannot_serve_is_refused_and_writes_nothing(
 
     let (status, body) = tag(&emulator, &instance, &owned(&[("one-too-many", "v")])).await;
     assert_eq!(
-        (status, body["Code"].as_str()),
-        (400, Some("ResourceLimitExceeded")),
-        "case one tag past the maximum: expected the modelled resource-limit refusal, got \
-         {status} {body:?}"
+        (status, body["Code"].as_str(), body["Message"].as_str()),
+        (
+            400,
+            Some("BadRequest"),
+            Some(too_many_tags_message().as_str())
+        ),
+        "case one tag past the maximum: expected the family's refusal naming the resultant tag \
+         set, got {status} {body:?}"
     );
     let (status, listed) = list(&emulator, &instance).await;
     assert_eq!(
@@ -737,21 +743,13 @@ async fn create_time_tags_answer_to_the_per_resource_maximum_the_tagging_routes_
         );
 
         // The resource is at the maximum, so one more KEY is the write the maximum turns
-        // away: the modelled resource-limit refusal, wording the count the merge would have
-        // reached, and nothing written.
-        let refusal = format!(
-            "51 tags were requested for {arn}, which is more than the maximum of 50 tags per \
-             resource"
-        );
+        // away: the family's one over-ceiling refusal, and nothing written.
+        let refusal = too_many_tags_message();
         let (status, body) = tag(&emulator, &arn, &owned(&[("one-too-many", "v")])).await;
         assert_eq!(
             (status, body["Code"].as_str(), body["Message"].as_str()),
-            (
-                400,
-                Some("ResourceLimitExceeded"),
-                Some(refusal.as_str()),
-            ),
-            "case {case:?}: expected the modelled resource-limit refusal for one key past the \
+            (400, Some("BadRequest"), Some(refusal.as_str())),
+            "case {case:?}: expected the family's over-ceiling refusal for one key past the \
              maximum, got {status} {body:?}"
         );
         let (status, listed) = list(&emulator, &arn).await;

@@ -16,6 +16,11 @@
 //! quotes its own value. Nothing about either is this suite's subject beyond showing that
 //! the nesting does not reach them.
 //!
+//! WHETHER the requirements are nested at all is a property of the LIST and is recorded per
+//! member: one member of this surface — `PublishLayerVersion$CompatibleRuntimes` — is refused
+//! with its element's single requirement as the clause's whole requirement, FLAT, with no
+//! nested list and no presence clause, which is the other form the rows below span.
+//!
 //! The rows span what the rule generalises over: the operation that asked, whether the list
 //! member sits at the top level of the input or inside a structure the input nests, the
 //! constraint CLASSES the element shape declares (an enum value set; a length pair with a
@@ -103,6 +108,15 @@ fn instance_type_element_set() -> String {
          expression pattern: [a-zA-Z0-9\\.\\*\\-]+, {ELEMENT_NOT_NULL}]"
     )
 }
+
+/// Where `PublishLayerVersion` is bound, from
+/// `smithy_query(query="operation", operation="PublishLayerVersion")`
+/// (`POST /2018-10-31/layers/{LayerName}/versions`).
+const LAYER_VERSIONS_URI: &str = "/2018-10-31/layers/element-probe-layer/versions";
+
+/// A runtime identifier the `Runtime` enum does not hold
+/// (`smithy_query(query="shape", shape="Runtime")`).
+const UNKNOWN_RUNTIME: &str = "nodejs23.x";
 
 /// What a dispatched request answered.
 struct Answer {
@@ -397,6 +411,114 @@ async fn a_constraint_an_elements_value_broke_is_stated_at_its_collection() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn an_element_clause_recorded_flat_states_the_elements_requirement_alone() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+
+    // One version of the layer exists first, so what the refused publish did is visible as a
+    // version it did or did not mint.
+    let published = call(
+        &router,
+        "POST",
+        LAYER_VERSIONS_URI,
+        &json!({
+            "Content": { "ZipFile": "UEsDBAoAAAAAAA==" },
+            "CompatibleRuntimes": ["nodejs22.x"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        published.status,
+        201,
+        "the seed publish must be served, got {} {}",
+        published.status,
+        published.text()
+    );
+
+    let refused = call(
+        &router,
+        "POST",
+        LAYER_VERSIONS_URI,
+        &json!({
+            "Content": { "ZipFile": "UEsDBAoAAAAAAA==" },
+            "CompatibleRuntimes": [UNKNOWN_RUNTIME],
+        }),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error_code().as_str()),
+        (400, VALIDATION_EXCEPTION),
+        "expected 400 {VALIDATION_EXCEPTION}, got {} {}",
+        refused.status,
+        refused.text()
+    );
+    let message = refused.message();
+    // The clause's head is fixed text quoting the list the member held, and the requirement
+    // that follows is the element's enum value set and nothing around it.
+    let head = format!(
+        "1 validation error detected: Value '[{UNKNOWN_RUNTIME}]' at 'compatibleRuntimes' \
+         failed to satisfy constraint: Member must satisfy enum value set: ["
+    );
+    assert!(
+        message.starts_with(&head) && message.ends_with(']'),
+        "expected the flat clause opening {head:?}, got {message:?}"
+    );
+    for nested in ["Member must satisfy constraint: [", ELEMENT_NOT_NULL] {
+        assert!(
+            !message.contains(nested),
+            "expected no {nested:?} in the flat clause, got {message:?}"
+        );
+    }
+    // The bracketed listing is the element shape's own value set: every runtime the model's
+    // `Runtime` enum holds, and nothing else.
+    let listed: std::collections::BTreeSet<&str> = message[head.len()..message.len() - 1]
+        .split(", ")
+        .collect();
+    let modelled: std::collections::BTreeSet<&str> =
+        service_com_amazonaws_lambda_awsgirapiservice::ops::types::RUNTIME_VALUES
+            .iter()
+            .copied()
+            .collect();
+    assert_eq!(
+        listed, modelled,
+        "expected the clause to list the Runtime enum's values, got {message:?}"
+    );
+
+    // The refusal is instead of the version, not beside it: the layer still holds only the
+    // one version the seed published.
+    let listing = call(
+        &router,
+        "GET",
+        LAYER_VERSIONS_URI,
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(
+        listing.status,
+        200,
+        "the layer's versions must be readable, got {} {}",
+        listing.status,
+        listing.text()
+    );
+    let versions: Vec<i64> = listing
+        .json()
+        .get("LayerVersions")
+        .and_then(Value::as_array)
+        .map(|held| {
+            held.iter()
+                .filter_map(|version| version.get("Version").and_then(Value::as_i64))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        versions,
+        vec![1],
+        "expected the refused publish to mint no version, got {versions:?} {}",
+        listing.text()
+    );
 }
 
 #[tokio::test]

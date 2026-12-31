@@ -647,7 +647,7 @@ async fn a_process_name_outside_the_four_is_refused_with_the_reason_it_is_not_on
             json!(["Launch"]),
             format!(
                 "These Auto Scaling processes cannot be suspended during a deployment: 'Launch'. \
-                 {valid}"
+                 {valid} Remove them, and then try again."
             ),
         ),
         (
@@ -663,7 +663,7 @@ async fn a_process_name_outside_the_four_is_refused_with_the_reason_it_is_not_on
             json!(["Terminate", "HealthCheck"]),
             format!(
                 "These Auto Scaling processes cannot be suspended during a deployment: \
-                 'HealthCheck'. {valid}"
+                 'HealthCheck'. {valid} Remove them, and then try again."
             ),
         ),
     ];

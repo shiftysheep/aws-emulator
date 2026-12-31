@@ -7,11 +7,9 @@
 //! outside the alphabet the member is constrained to is refused with the
 //! constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no set at all — one no create minted, one minted under another detector,
-//! one whose delete has already been accepted and one whose retained deleted record a
-//! later delete evicted
-//! — is refused with the family's own absence wording in the client error this
-//! operation models
+//! that names no set at all — one no create minted, one minted under another detector
+//! and one a delete has already taken away
+//! — is refused with the family's own absence wording in the missing-resource class
 //! ([`crate::state::entity_set_not_found`]).
 //!
 //! This is the ONLY file to touch for this operation.
@@ -80,9 +78,9 @@
 //! ## Errors
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object. The envelope
-//!   every client rejection this operation answers is carried in, an entity-set id
-//!   that resolves to no record it holds included
-//!   ([`crate::state::entity_set_not_found`]).
+//!   the client rejections this operation answers about the REQUEST are carried in; an
+//!   entity-set id that resolves to no set the detector holds is a missing resource
+//!   instead ([`crate::state::entity_set_not_found`]).
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
 
 #[allow(unused_imports)]
@@ -228,17 +226,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.detector_id,
             )));
         };
-        // An id the detector holds no record for is one absence, reported the
+        // An id the detector holds no set for is one absence, reported the
         // way BOTH entity-set families report it
         // ([`crate::state::entity_set_not_found`]) rather than as a claim about the
-        // value's form or its owner. A set whose delete has already been ACCEPTED is
-        // that same absence: it is no longer one of the detector's holdings, so there
-        // is nothing for an update to write, and nothing walks a set on its way out
-        // back into use — its record is retained only to be REPORTED.
+        // value's form or its owner. A set a delete has already taken away is that
+        // same absence: the detector holds nothing for the id, so there is nothing for
+        // an update to write.
         let set = detector
             .trusted_entity_sets
-            .get(&input.trusted_entity_set_id)
-            .filter(|set| !set.is_deleting());
+            .get(&input.trusted_entity_set_id);
         let Some(set) = set else {
             return Err(crate::state::entity_set_not_found());
         };

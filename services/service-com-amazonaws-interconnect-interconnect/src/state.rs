@@ -768,13 +768,13 @@ pub fn idempotency_key(region: &str, token: &str) -> (String, String) {
 /// Two `Provider` values name the same partner on the same side of the union.
 ///
 /// The union has no derived equality (its variants are the two partner kinds), and
-/// `ListConnections`/`ListEnvironments` both filter on it.
+/// `ListConnections`/`ListEnvironments` both filter on it. What identifies a provider is
+/// the member it arrived in together with the name that member carries, which is exactly
+/// [`provider_member`]'s projection — so this reader compares those two projections
+/// rather than spelling the union's members a second time, and a member the model adds
+/// cannot be known to one reader of the union and unknown to another.
 pub fn provider_eq(left: &Provider, right: &Provider) -> bool {
-    match (left, right) {
-        (Provider::cloudServiceProvider(a), Provider::cloudServiceProvider(b))
-        | (Provider::lastMileProvider(a), Provider::lastMileProvider(b)) => a == b,
-        _ => false,
-    }
+    provider_member(left) == provider_member(right)
 }
 
 /// The `@length` the model gives the target of BOTH `Provider` members
@@ -864,12 +864,13 @@ fn attach_point_member(attach_point: &AttachPoint) -> (&'static str, &str) {
 
 /// Two `AttachPoint` values identify the same attach point, which is what the
 /// `ListConnections` `attachPoint` filter compares.
+///
+/// The comparison is of the two [`attach_point_member`] projections, for the reason
+/// [`provider_eq`] compares the sibling union's: the member an identifier arrived in and
+/// the identifier it carries are what identify an attach point, and they are spelled in
+/// that one helper rather than once per reader.
 pub fn attach_point_eq(left: &AttachPoint, right: &AttachPoint) -> bool {
-    match (left, right) {
-        (AttachPoint::directConnectGateway(a), AttachPoint::directConnectGateway(b))
-        | (AttachPoint::Arn(a), AttachPoint::Arn(b)) => a == b,
-        _ => false,
-    }
+    attach_point_member(left) == attach_point_member(right)
 }
 
 /// Two optional `RemoteAccountIdentifier` values carry the same identifying
@@ -877,8 +878,10 @@ pub fn attach_point_eq(left: &AttachPoint, right: &AttachPoint) -> bool {
 /// the remote party on.
 ///
 /// The union has no derived equality (a variant per kind of identifier the service
-/// accepts), so the comparison is per variant, the way [`attach_point_eq`] and
-/// [`provider_eq`] compare theirs.
+/// accepts), so the comparison is per variant — spelled here rather than through a
+/// projection helper, as the two unions that have one ([`provider_eq`],
+/// [`attach_point_eq`]) compare through theirs: this one models a single generic
+/// `identifier` member, so there is no second member its readers could disagree about.
 pub fn remote_account_eq(
     left: Option<&RemoteAccountIdentifier>,
     right: Option<&RemoteAccountIdentifier>,

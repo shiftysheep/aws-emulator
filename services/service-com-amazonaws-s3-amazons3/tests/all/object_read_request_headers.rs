@@ -33,7 +33,10 @@
 //! * "Specifies the byte range of the object to get" (`GetObjectRequest$Range`): the SPAN a
 //!   read asks for is resolved before the key it presents, so a request that both asks for
 //!   bytes outside the object and presents encryption parameters that do not apply to it is
-//!   answered with the 416 for the span — recorded behaviour for that pair.
+//!   answered with the 416 for the span — recorded behaviour for that pair. WHEN each of the
+//!   other questions about those parameters is answered — against the request, or against the
+//!   version the address holds — is pinned by
+//!   [`super::read_encryption_parameter_precedence`], which drives this suite's three reads.
 
 use ::base64::Engine as _;
 use ::md5::Digest as _;
@@ -93,8 +96,13 @@ async fn get_object_attributes_with(
 }
 
 /// Which of the three reads of an object a case drives.
+///
+/// `pub(crate)`, with [`READS`] and [`drive`]: the suite that pins WHEN each question about a
+/// read's encryption parameters is answered
+/// ([`super::read_encryption_parameter_precedence`]) drives all three reads through these
+/// rather than keeping a second harness for the same three calls.
 #[derive(Debug, Clone, Copy)]
-enum Read {
+pub(crate) enum Read {
     /// `GET /<bucket>/<key>` — the object itself.
     Object,
     /// `HEAD /<bucket>/<key>` — its metadata.
@@ -104,12 +112,12 @@ enum Read {
 }
 
 /// Every read of an object this service serves, as a case names it.
-const READS: [Read; 3] = [Read::Object, Read::Metadata, Read::Attributes];
+pub(crate) const READS: [Read; 3] = [Read::Object, Read::Metadata, Read::Attributes];
 
 /// Drive `read` against `key`, carrying `headers` — plus, for the attributes read, the
 /// `x-amz-object-attributes` that read requires, so what the case varies is the encryption
 /// header alone.
-async fn drive(
+pub(crate) async fn drive(
     router: &MultiServiceRouter,
     read: Read,
     name: &str,
@@ -227,9 +235,16 @@ async fn a_read_resolves_the_span_it_asks_for_before_the_key_it_presents() {
 
     // (case, the read, the range it asks for, the status and code it earns). The rows differ
     // along whether the span can be served at all and which of the two refusals the request
-    // earns, over both readers.
+    // earns, over both readers — and a METADATA read whose parameters do not DESCRIBE the
+    // version it addressed answers as a read of something that is not there, its response
+    // carrying no document to say which description was asked for
+    // ([`super::access_checks_before_encryption_keys`] pins that rule over its own table).
     for read in [Read::Object, Read::Metadata] {
         let unsatisfiable = format!("bytes={}-{}", BODY.len() + 10, BODY.len() + 20);
+        let inapplicable = match read {
+            Read::Metadata => (404, ""),
+            _ => (400, "InvalidRequest"),
+        };
         let rows: [(&str, &str, u16, &str); 2] = [
             (
                 "a range outside the object, beside a key the object has nothing to do with",
@@ -240,8 +255,8 @@ async fn a_read_resolves_the_span_it_asks_for_before_the_key_it_presents() {
             (
                 "a range the object can serve, beside that same key",
                 "bytes=0-1",
-                400,
-                "InvalidRequest",
+                inapplicable.0,
+                inapplicable.1,
             ),
         ];
         for (case, range, status, code) in rows {

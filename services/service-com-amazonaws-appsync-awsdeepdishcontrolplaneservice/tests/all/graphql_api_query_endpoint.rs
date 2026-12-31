@@ -199,6 +199,125 @@ async fn the_published_graphql_endpoint_is_the_socket_this_emulator_serves_it_on
 /// stored resolver's own code rather than from anything the request carried.
 const PING_MARKER: &str = "resolver-marker-ping";
 
+/// The name a `CustomRequestHandling` of this suite asks WAF to insert, and the value it
+/// gives it. WAF "prefixes this name `x-amzn-waf-`" when it inserts the header into the
+/// request (`smithy_query(query="shape",shape="CustomHTTPHeader")`), so the field the
+/// resolver reads is [`INSERTED_FIELD`].
+const INSERTED_HEADER: &str = "verdict";
+
+/// See [`INSERTED_HEADER`].
+const INSERTED_VALUE: &str = "allowed-by-the-rule";
+
+/// The request field the inserted header arrives as, which is the key a resolver reads it
+/// under in `ctx.request.headers` (lowercase, as HTTP gives it).
+const INSERTED_FIELD: &str = "x-amzn-waf-verdict";
+
+/// What the resolver below answers for a request carrying no such field: the request reached
+/// the API as it arrived, with nothing inserted into it.
+const NO_INSERTED_FIELD: &str = "bare";
+
+/// RULE: a request a web ACL in front of the API lets through an action that configures
+/// `CustomRequestHandling` reaches the API as the request CARRYING the headers that action
+/// inserts "into the web request", so the API's own resolver reads them among
+/// `ctx.request.headers` — exactly as the origin behind any other protected resource does —
+/// while a request no such action decided reaches it unchanged.
+///
+/// The rows span what the rule generalises over: which ACTION carried the handling (an
+/// `Allow` that ends the evaluation and a `Count` that does not, so the request reaches the
+/// API either way), a matching rule that inserts nothing, and the request the rule does not
+/// match at all, which the web ACL's own `DefaultAction` then decides.
+#[tokio::test]
+async fn an_allowed_request_reaches_the_api_carrying_the_headers_waf_inserted() {
+    let router = emulator();
+    let api = create_api(&router, "inserted-headers").await;
+    // The `ping` field answers the inserted field instead of its marker, so what the API
+    // read of the request is what the answer reports.
+    let (status, updated) = appsync(
+        &router,
+        "POST",
+        &format!("/v1/apis/{}/types/Query/resolvers/ping", api.api_id),
+        Some(json!({
+            "fieldName": "ping",
+            "kind": "UNIT",
+            "dataSourceName": DATA_SOURCE,
+            "code": format!(
+                "export function request(ctx) {{\n  \
+                   return {{payload: ctx.request.headers[\"{INSERTED_FIELD}\"] || \
+                 \"{NO_INSERTED_FIELD}\"}};\n\
+                 }}\n\
+                 export function response(ctx) {{ return ctx.result; }}"
+            ),
+            "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "UpdateResolver must answer 200, got {updated}");
+
+    // (case, the action the matching rule applies, whether the request carries the header
+    // that rule matches, what the resolver must read)
+    let rows: &[(&str, Value, bool, &str)] = &[
+        (
+            "an Allow that inserts a header, and the request it matches",
+            json!({"Allow": {"CustomRequestHandling": {"InsertHeaders": [
+                {"Name": INSERTED_HEADER, "Value": INSERTED_VALUE},
+            ]}}}),
+            true,
+            INSERTED_VALUE,
+        ),
+        (
+            "an Allow that inserts a header, and a request it does not match",
+            json!({"Allow": {"CustomRequestHandling": {"InsertHeaders": [
+                {"Name": INSERTED_HEADER, "Value": INSERTED_VALUE},
+            ]}}}),
+            false,
+            NO_INSERTED_FIELD,
+        ),
+        (
+            "a Count that inserts a header, and the request it matches",
+            json!({"Count": {"CustomRequestHandling": {"InsertHeaders": [
+                {"Name": INSERTED_HEADER, "Value": INSERTED_VALUE},
+            ]}}}),
+            true,
+            INSERTED_VALUE,
+        ),
+        (
+            "an Allow that inserts nothing, and the request it matches",
+            json!({"Allow": {}}),
+            true,
+            NO_INSERTED_FIELD,
+        ),
+    ];
+
+    for (index, (case, action, marked, expected)) in rows.iter().enumerate() {
+        let (arn, _) = create_web_acl(
+            &router,
+            &format!("inserts-headers-{index}"),
+            json!({"Allow": {}}),
+            json!([header_rule("inserting", action.clone())]),
+        )
+        .await;
+        waf_ok(
+            &router,
+            "AssociateWebACL",
+            json!({"ResourceArn": api.arn, "WebACLArn": arn}),
+        )
+        .await;
+
+        let mut fields: Vec<(&str, &str)> = vec![("x-api-key", api.api_key.as_str())];
+        if *marked {
+            fields.push((BLOCK_HEADER, BLOCK_VALUE));
+        }
+        let (status, answered) =
+            post_graphql(case, &api, &json!({"query": "query { ping }"}), &fields).await;
+        assert_eq!(
+            (status, answered["data"]["ping"].as_str()),
+            (200, Some(*expected)),
+            "case {case:?}: expected the resolver to read {expected:?} in \
+             {INSERTED_FIELD:?}, got {status} and {answered}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn each_selected_field_is_answered_by_the_resolver_attached_to_it() {
     let router = emulator();

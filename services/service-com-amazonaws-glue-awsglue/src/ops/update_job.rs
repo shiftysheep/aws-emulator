@@ -11,6 +11,11 @@
 //! checks below are the ones the MODEL cannot express, the same ones `CreateJob` makes
 //! of the same members.
 //!
+//! The submitted definition RUNS AS the `Role` it names, so an update HANDS Glue that role:
+//! the caller has to hold `iam:PassRole` for it, and one that does not is refused
+//! `AccessDeniedException` with nothing written, which leaves the stored job on the role it
+//! already had ([`crate::state::pass_role`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -89,9 +94,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `UpdateJobError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#UpdateJob")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#UpdateJob",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum UpdateJobErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     ConcurrentModificationException(ConcurrentModificationException),
     EntityNotFoundException(EntityNotFoundException),
     InternalServiceException(InternalServiceException),
@@ -205,6 +214,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(
                 crate::state::messages::job_definition_member_null_or_empty("Role"),
             ));
+        }
+
+        // The submitted definition RUNS AS the role it names, so an update hands Glue that
+        // role — the IAM action `iam:PassRole` on the ROLE, which AWS separates from the
+        // permission to update the job: a caller holding no `iam:PassRole` for the role the
+        // submitted definition names is refused, nothing is written, and the stored job stays
+        // on the role it already had (`crate::state::pass_role`). Decided before the stored
+        // job is looked up, so a refused update tells an unauthorized caller nothing about
+        // what the account holds.
+        if let Some(message) = crate::state::pass_role_refusal(
+            &*self.engine,
+            ctx,
+            update.role.as_deref().unwrap_or_default(),
+        ) {
+            return Err(UpdateJobErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
 
         // The command a definition names needs the script it runs: "Specifies the Amazon

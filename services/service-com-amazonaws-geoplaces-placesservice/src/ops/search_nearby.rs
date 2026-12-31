@@ -219,7 +219,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // register this service holds ([`crate::state::SUPPORTED_CATEGORY_IDS`]),
         // not free text: an entry naming no supported id names no category at all,
         // so the request is refused naming those entries rather than answered with
-        // the empty selection such an entry would make.
+        // the empty selection such an entry would make. The chain dimensions beside
+        // them name a register of the same kind.
         for invalid in [
             crate::state::check_category_ids(
                 crate::state::INCLUDE_CATEGORIES_MEMBER,
@@ -228,6 +229,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_category_ids(
                 crate::state::EXCLUDE_CATEGORIES_MEMBER,
                 filter.and_then(|filter| filter.exclude_categories.as_deref()),
+            ),
+            // Both chain dimensions name BUSINESS CHAIN IDS, which are the chains
+            // this service reports and no free text beside them
+            // ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::is_supported_business_chain_id`]):
+            // an entry naming no reported chain names no chain at all, so the
+            // request is refused naming those entries rather than answered with the
+            // empty selection such an entry would make.
+            state.check_business_chain_ids(
+                crate::state::INCLUDE_BUSINESS_CHAINS_MEMBER,
+                filter.and_then(|filter| filter.include_business_chains.as_deref()),
+            ),
+            state.check_business_chain_ids(
+                crate::state::EXCLUDE_BUSINESS_CHAINS_MEMBER,
+                filter.and_then(|filter| filter.exclude_business_chains.as_deref()),
             ),
         ] {
             if let Err(invalid) = invalid {
@@ -423,7 +438,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         Ok(SearchNearbyOutput {
-            pricing_bucket: state.pricing_bucket(Self::NAME, input.intended_use.as_deref()),
+            pricing_bucket: state.pricing_bucket(
+                Self::NAME,
+                input.intended_use.as_deref(),
+                features,
+            ),
             result_items: Some(result_items),
             next_token: page.next_token,
         })

@@ -166,6 +166,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Nothing this read reports is taken off the request's own address: every member,
+        // the `dnsName` the proxy publishes included, comes from the stored proxy record.
+        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetProxyErrorModeled::InternalServerException(
                 InternalServerException {
@@ -175,9 +178,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
-        // The name this proxy publishes as its `dnsName`: the host of the endpoint this
-        // emulator is served at (`crate::state::announced_dns_name`).
-        let dns_name = crate::state::announced_dns_name(ctx);
         let store = state.lock();
 
         let Some(proxy) = store.proxy(&input.proxy_identifier) else {
@@ -188,6 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        Ok(proxy.to_get_output(now, &dns_name))
+        Ok(proxy.to_get_output(now))
     }
 }

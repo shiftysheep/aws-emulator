@@ -5,10 +5,11 @@
 //! identically, on the ASSEMBLED router where both are mounted.
 //!
 //! RULE: a tagging request is held to the taggable-resource expression published by the
-//! ONE endpoint that claims it, and a value outside that expression is refused
-//! `400 ValidationException` quoting THAT expression — the member's own, with the `^`/`$`
-//! anchors a whole-value Smithy pattern wraps it in dropped and nothing else changed — so
-//! the requirement a refusal states is the predicate the endpoint applies, and every
+//! ONE endpoint that claims it, and a value outside that expression is refused HTTP 400
+//! quoting THAT expression — the member's own, with the `^`/`$`
+//! anchors a whole-value Smithy pattern wraps it in dropped and nothing else changed — under
+//! the error shape THAT endpoint names a refused parameter with, so the requirement a refusal
+//! states is the predicate the endpoint applies, and every
 //! resource type the expression names (a LAYER among them) reaches a handler instead of
 //! being refused for its form.
 //!
@@ -43,8 +44,16 @@ use crate::lambda_signing_name_routing::{
 /// Where all three tagging operations of both models are bound.
 const TAGS_URI: &str = "/2017-03-31/tags";
 
-/// The error shape a constraint refusal is answered with on these JSON protocols.
+/// The error shape the Lambda CONTROL PLANE answers a constraint refusal with on these JSON
+/// protocols.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The error shape Lambda MICROVMS names a refused parameter of its tagging operations with:
+/// "One of the parameters in the request is not valid", which all three of them model at
+/// `@httpError` 400 (`smithy_query(query="operation",
+/// operation="ListTags,TagResource,UntagResource",
+/// model_path="services/service-com-amazonaws-lambdamicrovms-lambdamicrovms/smithy-model/com-amazonaws-lambdamicrovms-lambdamicrovms.json")`).
+const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 
 /// The `Resource` requirement the Lambda CONTROL PLANE publishes: that member's own
 /// pattern, as the three tagging operations' inputs declare it
@@ -185,33 +194,38 @@ fn pattern_refusal(value: &str, expression: &str) -> String {
 }
 
 /// Every value outside the expression of the endpoint that claims it: (case, the value,
-/// the expression its refusal must quote).
-fn outside_the_claimed_expression() -> Vec<(&'static str, String, &'static str)> {
+/// the expression its refusal must quote, the error shape that endpoint names it with).
+fn outside_the_claimed_expression() -> Vec<(&'static str, String, &'static str, &'static str)> {
     vec![
         (
             "a label that is no ARN at all",
             "totally-not-an-arn".to_string(),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             "a bare function name, as a client that forgot the ARN sends",
             "tagging-probe".to_string(),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             "a bare layer name",
             "shared-layer".to_string(),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             "another service's ARN",
             format!("arn:aws:sqs:{REGION}:{ACCOUNT}:function:probe"),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             "a resource type no alternative names",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:alias:blue"),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             // `layer:([a-zA-Z0-9-_]+)` admits ONE segment of that class, so a dot in the
@@ -219,28 +233,33 @@ fn outside_the_claimed_expression() -> Vec<(&'static str, String, &'static str)>
             "a layer name carrying a character outside its class",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:shared.layer"),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             "a layer version ARN",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:shared-layer:1"),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             // `csc-[a-z0-9]{17}`: sixteen characters is one short of it.
             "a code signing configuration id a character short",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:code-signing-config:csc-0123456789abcdef"),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             "an event source mapping id that is no UUID",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:event-source-mapping:not-a-uuid"),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             // `\d{12}`: an account field of any other length falls outside it.
             "an account field that is not twelve digits",
             format!("arn:aws:lambda:{REGION}:12345:function:probe"),
             CONTROL_PLANE_EXPRESSION,
+            VALIDATION_EXCEPTION,
         ),
         (
             // A MicroVM image ARN is the MicroVMs endpoint's own resource, so ITS
@@ -249,11 +268,13 @@ fn outside_the_claimed_expression() -> Vec<(&'static str, String, &'static str)>
             "a MicroVM image id carrying a character outside its class",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:microvm-image:image.1"),
             MICROVMS_EXPRESSION,
+            INVALID_PARAMETER_VALUE,
         ),
         (
             "a MicroVM image ARN with neither region nor account",
             "arn:aws:lambda:::microvm-image:image-2".to_string(),
             MICROVMS_EXPRESSION,
+            INVALID_PARAMETER_VALUE,
         ),
     ]
 }
@@ -335,7 +356,7 @@ fn every_endpoints_expression_names_the_layer_alternative_among_its_resource_typ
 async fn a_label_outside_the_claiming_endpoints_expression_is_refused_quoting_it() {
     let router = router_with_all_four_on(&Arc::new(engine::InMemoryEngine::new()));
 
-    for (case, resource, expression) in outside_the_claimed_expression() {
+    for (case, resource, expression, shape) in outside_the_claimed_expression() {
         for operation in TAG_OPERATIONS {
             let answer = call_tag_operation(&router, operation, &resource).await;
             let case_name = format!("{case} on {}", operation.name);
@@ -346,8 +367,8 @@ async fn a_label_outside_the_claiming_endpoints_expression_is_refused_quoting_it
                     answer.error_type.as_str(),
                     answer.message.as_str()
                 ),
-                (400, VALIDATION_EXCEPTION, expected.as_str()),
-                "case {case_name:?} ({resource}): expected HTTP 400 {VALIDATION_EXCEPTION} \
+                (400, shape, expected.as_str()),
+                "case {case_name:?} ({resource}): expected HTTP 400 {shape} \
                  {expected:?}, got {} {} {}",
                 answer.status,
                 answer.error_type,
@@ -367,16 +388,12 @@ async fn an_arn_of_every_type_the_claiming_endpoints_expression_names_reaches_a_
             let case_name = format!("{case} on {}", operation.name);
             // The boundary admitted it: whatever the claiming endpoint then answers out of
             // its own state, it is not a refusal of this member's form.
-            assert_ne!(
-                answer.error_type, VALIDATION_EXCEPTION,
-                "case {case_name:?} ({resource}): the claiming endpoint's expression must \
-                 admit this ARN, got {} {} {}",
-                answer.status, answer.error_type, answer.body
-            );
             assert!(
                 !answer.message.contains("regular expression pattern"),
-                "case {case_name:?} ({resource}): expected no pattern requirement, got {} {}",
+                "case {case_name:?} ({resource}): the claiming endpoint's expression must \
+                 admit this ARN, got {} {} {}",
                 answer.status,
+                answer.error_type,
                 answer.body
             );
         }

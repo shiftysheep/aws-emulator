@@ -3835,15 +3835,20 @@ pub fn state_machine_alias_arn(state_machine_arn: &str, alias_name: &str) -> Str
 /// an alias.
 ///
 /// Such an ARN parses — what is wrong with it is the resource it names rather than its
-/// shape — so the refusal is the plain sentence about the alias the member addresses
-/// ([`invalid_alias_arn_message`]) rather than the envelope a diagnosis of an ARN's own
-/// shape is wrapped in.
+/// shape — so the refusal is a plain sentence about the alias the member addresses rather
+/// than the envelope a diagnosis of an ARN's own shape is wrapped in. WHICH sentence is
+/// the calling operation's own: `not_an_alias` is the wording that operation's recording
+/// carries, either the missing alias qualifier
+/// ([`missing_alias_qualifier_message`], the read and the delete) or the reference the
+/// member would not take ([`invalid_alias_arn_message`], the update) — one reading of the
+/// ARN, so no two operations can resolve one alias ARN differently.
 pub fn read_state_machine_alias_arn(
     arn: &str,
     endpoint_region: &str,
+    not_an_alias: fn(&str) -> String,
 ) -> Result<(String, String), String> {
     let parsed = read_state_machine_arn(arn, endpoint_region)?;
-    let not_an_alias = || invalid_alias_arn_message(arn);
+    let not_an_alias = || not_an_alias(arn);
     let Some(qualifier) = parsed.qualifier.as_deref() else {
         return Err(not_an_alias());
     };
@@ -3869,29 +3874,30 @@ pub fn read_state_machine_alias_arn(
 /// This is [`read_state_machine_alias_arn`] for the other qualified form, and the two
 /// are exclusive: a qualifier of nothing but digits is a version and never an alias.
 ///
-/// An ARN carrying NO qualifier is reported through
-/// [`missing_version_qualifier_message`], which states that one condition rather than
-/// the generic one: see that function for why.
+/// Every one of those forms is reported through [`missing_version_qualifier_message`],
+/// which names the VERSION QUALIFIER the ARN does not carry rather than diagnosing the
+/// ARN's shape: see that function for why, and for the recording of the alias-qualified
+/// form being answered that way.
 pub fn read_state_machine_version_arn(
     arn: &str,
     endpoint_region: &str,
 ) -> Result<(String, u32), String> {
     let parsed = read_state_machine_arn(arn, endpoint_region)?;
-    let not_a_version =
-        || invalid_arn_message(format!("Invalid ARN {STATE_MACHINE_RESOURCE} version: {arn}"));
-    let Some(qualifier) = parsed.qualifier.as_deref() else {
-        return Err(missing_version_qualifier_message(arn));
-    };
-    if parsed.label().is_some() {
-        return Err(not_a_version());
-    }
-    let Some(version) = qualifier_version(qualifier) else {
-        return Err(not_a_version());
+    let missing = || missing_version_qualifier_message(arn);
+    let qualifier = parsed
+        .qualifier
+        .as_deref()
+        // A LABELED ARN names a Distributed Map state rather than a state machine whose
+        // versions are published, so a qualifier written after a label names no version
+        // of anything either.
+        .filter(|_| parsed.label().is_none());
+    let Some(version) = qualifier.and_then(qualifier_version) else {
+        return Err(missing());
     };
     // The state machine is the ARN without the qualifier, which is its last
     // colon-delimited field — and a version number carries no colon.
     let Some((state_machine_arn, _)) = arn.rsplit_once(':') else {
-        return Err(not_a_version());
+        return Err(missing());
     };
     Ok((state_machine_arn.to_string(), version))
 }
@@ -4379,18 +4385,30 @@ pub fn invalid_encryption_reason(configuration: &EncryptionConfiguration) -> Opt
         return None;
     }
     if configuration.kms_key_id.is_some() {
-        return Some(format!(
-            "Invalid Encryption Configuration: Custom kmsKeyId is not allowed when selecting \
-             {ENCRYPTION_TYPE_AWS_OWNED_KEY}."
-        ));
+        return Some(customer_key_member_not_allowed("kmsKeyId"));
     }
     if configuration.kms_data_key_reuse_period_seconds.is_some() {
-        return Some(format!(
-            "Invalid Encryption Configuration: kmsDataKeyReusePeriodSeconds is not allowed when \
-             selecting {ENCRYPTION_TYPE_AWS_OWNED_KEY}."
+        return Some(customer_key_member_not_allowed(
+            "kmsDataKeyReusePeriodSeconds",
         ));
     }
     None
+}
+
+/// What the modelled `InvalidEncryptionConfiguration` says about a member of the
+/// CUSTOMER-managed key that a configuration selecting the AWS owned key still carried.
+///
+/// RECORDED text, and ONE sentence for every such member: the service states that a
+/// CUSTOM setting of the member is not allowed under the key type the request selected,
+/// and the only parts that vary are the member's own name and that key type — both read
+/// off the request rather than written per member. `kmsKeyId` names the customer key and
+/// `kmsDataKeyReusePeriodSeconds` "only applies to customer managed keys", so a
+/// configuration on the AWS owned key is refused the same way for either of them.
+fn customer_key_member_not_allowed(member: &str) -> String {
+    format!(
+        "Invalid Encryption Configuration: Custom {member} is not allowed when selecting \
+         {ENCRYPTION_TYPE_AWS_OWNED_KEY}."
+    )
 }
 
 /// Whether `value` names a KMS key the way `kmsKeyId` documents: "an alias, alias

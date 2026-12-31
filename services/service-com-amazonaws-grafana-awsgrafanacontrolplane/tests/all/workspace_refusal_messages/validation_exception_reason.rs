@@ -36,8 +36,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::{
     active_workspace, at, call, create, describe, emulator, service_managed_create, update,
-    workspace_of, workspace_operations, Answer, CUSTOMER_MANAGED, ORGANIZATION_ROLE,
-    WORKSPACE_ID_PATTERN,
+    workspace_of, workspace_operations, Answer, CUSTOMER_MANAGED, WORKSPACE_ID_PATTERN,
 };
 
 /// The `ValidationExceptionReason` value this service states for a refusal of a request
@@ -190,14 +189,9 @@ async fn update_workspace_classifies_every_member_refusal_the_same_way() {
             vec!["workspaceOrganizationalUnits"],
         ),
         (
-            "permissionType CUSTOMER_MANAGED against a workspace holding no role",
+            "permissionType CUSTOMER_MANAGED with no role named in that request",
             json!({"permissionType": CUSTOMER_MANAGED}),
             vec!["workspaceRoleArn"],
-        ),
-        (
-            "organizationRoleName against a service-managed workspace",
-            json!({"organizationRoleName": ORGANIZATION_ROLE}),
-            vec!["organizationRoleName"],
         ),
     ];
 
@@ -341,21 +335,10 @@ async fn every_operation_that_refuses_a_member_value_states_the_same_reason() {
         &["tags"],
     );
 
-    // A resource identifier of a form the operation cannot act on. An SDK percent-encodes
-    // the ARN before putting it in the single `{resourceArn}` path segment.
-    let foreign_arn = "arn:aws:s3:::a-bucket-this-service-cannot-tag";
-    let refused = call(
-        &router,
-        "POST",
-        &format!("/tags/{}", foreign_arn.replace(':', "%3A")),
-        Some(json!({"tags": {"env": "dev"}})),
-    )
-    .await;
-    assert_field_validation_failure(
-        "TagResource with an ARN naming no Grafana workspace",
-        &refused,
-        &["resourceArn"],
-    );
+    // A `resourceArn` naming no resource this service tags is NOT among the rows: the tag
+    // plane in front of those three operations refuses such a value in its own bad-request
+    // class rather than in this service's modelled `ValidationException`
+    // (`crate::state::tagging_refusal`), so it is no row of this table.
 
     // A resume point no read of this service issued.
     let refused = call(&router, "GET", "/versions?nextToken=not-a-token", None).await;

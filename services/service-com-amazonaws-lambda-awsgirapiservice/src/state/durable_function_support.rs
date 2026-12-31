@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What DURABILITY fixes about a function: the one property of it no update may introduce,
-//! and the asynchronous-invocation setting such a function does not take.
+//! What DURABILITY fixes about a function: the one property of it no update may introduce, the
+//! asynchronous-invocation setting such a function does not take, the invocation mode a version
+//! whose execution outlasts one invocation serves, and the deprecated entry point such a
+//! function is not invoked through.
 //!
 //! `DurableConfig` "Enables durable execution for the function"
 //! (`smithy_query(query="shape",shape="DurableConfig")`), and what it enables is a HANDLE on
 //! each invocation that outlives it — an execution with its own history, its own payload
 //! encryption and its own terminal status ([`super::durable_execution_record`]). That makes
 //! durability a property of the function's whole invocation path rather than one more
-//! configuration value, and two consequences follow, each of them a refusal AWS answers
+//! configuration value, and several consequences follow, each of them a refusal AWS answers
 //! rather than a setting it applies.
 //!
 //! # Durability is settled when the function is created
@@ -39,11 +41,25 @@
 //! `PutFunctionEventInvokeConfig` and `UpdateFunctionEventInvokeConfig`, so neither of them
 //! leaves a configuration behind that the reads would then report.
 //!
-//! Both sentences are AWS's own fixed text for their error class, carried by the modelled
-//! `InvalidParameterValueException` (400, "One of the parameters in the request is not
+//! Both of those sentences are AWS's own fixed text for their error class, carried by the
+//! modelled `InvalidParameterValueException` (400, "One of the parameters in the request is not
 //! valid"): neither has a variable part, because what each one refuses is the function being
 //! durable at all rather than any value the request carries, so nothing of the request is
 //! quoted into either.
+//!
+//! # A durable version whose execution outlasts one invocation is invoked asynchronously
+//!
+//! `ExecutionTimeout` bounds "the entire durable execution, not individual function
+//! invocations", so a durable configuration may let an execution run far longer than any one
+//! invocation of a function may ([`MAX_SINGLE_INVOCATION_SECONDS`]). A caller that asks such a
+//! version for a RESULT asks for an outcome no single invocation can deliver, so the
+//! synchronous mode is refused with the modelled `ModeNotSupportedException` (400, "the Lambda
+//! function doesn't support the invocation mode requested. For example, calling `Invoke` with
+//! `InvocationType=RequestResponse` on a function configured for asynchronous-only
+//! invocation") and only an asynchronous start is served
+//! ([`durable_invocation_mode_refusal`]). That sentence NAMES the version the invocation
+//! resolved to and the execution timeout that version holds, because the configuration which
+//! cannot serve the mode is that version's own.
 //!
 //! # A durable function is not invoked through `InvokeAsync`
 //!
@@ -76,6 +92,105 @@ pub const DURABLE_CONFIG_NOT_ADDABLE_MESSAGE: &str =
 /// Fixed text throughout, as AWS words this refusal.
 pub const DURABLE_DESTINATION_UNSUPPORTED_MESSAGE: &str =
     "You cannot add a destination configuration for a durable function.";
+
+/// The invocation type a SYNCHRONOUS invocation carries, as the model spells it
+/// (`smithy_query(query="shape",shape="InvocationType")`: `RequestResponse` is the default,
+/// "Lambda invokes your function synchronously").
+pub const SYNCHRONOUS_INVOCATION_TYPE: &str = "RequestResponse";
+
+/// The longest a SINGLE invocation of a function may run, in seconds: Lambda's published
+/// per-invocation quota, which is the one this service holds every `Timeout` to
+/// ([`super::MAX_TIMEOUT_SECONDS`], "Function timeout: 900 seconds (15 minutes)").
+///
+/// It is the span a caller waiting on a RESULT can be served inside, so it is the span a
+/// durable execution's own is weighed against ([`durable_async_only`]).
+pub const MAX_SINGLE_INVOCATION_SECONDS: i32 = super::MAX_TIMEOUT_SECONDS;
+
+/// Whether `durable_config` — the durable configuration of the VERSION an invocation resolved
+/// to — admits only ASYNCHRONOUS execution.
+///
+/// `ExecutionTimeout` is "the maximum time (in seconds) that a durable execution can run
+/// before timing out. This timeout applies to the entire durable execution, not individual
+/// function invocations" (`smithy_query(query="shape",shape="DurableConfig")`,
+/// `@range(min: 1, max: 31622400)`), so a durable configuration states how long the execution
+/// may run as a whole. An execution allowed to run longer than any single invocation of a
+/// function may ([`MAX_SINGLE_INVOCATION_SECONDS`]) cannot deliver its outcome inside one
+/// invocation's response at all: such a version runs its work ACROSS invocations, which is
+/// what an asynchronous start is for. A configuration naming no execution timeout runs under
+/// the longest the member admits ([`super::MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS`], the span
+/// `created_timeout_seconds` reads it as), so it is asynchronous-only as well, and a version
+/// configured for nothing durable is not.
+#[must_use]
+pub fn durable_async_only(durable_config: Option<&DurableConfig>) -> bool {
+    durable_config.is_some_and(|config| {
+        config
+            .execution_timeout
+            .unwrap_or(super::MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS)
+            > MAX_SINGLE_INVOCATION_SECONDS
+    })
+}
+
+/// The refusal an invocation owes for the mode it asked for, and `None` for every invocation
+/// the resolved version serves in the mode it named.
+///
+/// `durable_config` is the durable configuration of the version the invocation RESOLVED,
+/// `invocation_type` the mode the call asked for, and `version_arn` that resolved version — the
+/// one the refusal NAMES, because which version admits only asynchronous execution is a property
+/// of that version's own configuration and an alias may resolve to either kind.
+///
+/// Only the SYNCHRONOUS mode is weighed: an asynchronous start hands the work on rather than
+/// waiting for it, and the validating dry run runs nothing at all, so neither asks the
+/// resolved version for a result it cannot produce inside one invocation.
+///
+/// A READ of both: it decides, and changes neither.
+#[must_use]
+pub fn durable_invocation_mode_refusal(
+    durable_config: Option<&DurableConfig>,
+    invocation_type: &str,
+    version_arn: &str,
+) -> Option<String> {
+    let durable_config = durable_config?;
+    (invocation_type == SYNCHRONOUS_INVOCATION_TYPE && durable_async_only(Some(durable_config)))
+        .then(|| {
+            durable_async_only_message(
+                version_arn,
+                durable_config
+                    .execution_timeout
+                    .unwrap_or(super::MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS),
+            )
+        })
+}
+
+/// The WHOLE sentence a synchronous invocation of a version whose durable execution may run
+/// longer than one invocation of a function may is refused with: the version that cannot serve
+/// the mode, the span its configuration allows an execution, the span one invocation may run,
+/// and the mode a caller has to use instead.
+///
+/// Its variable parts are read from the resolved version and the emulator's state — the version
+/// the invocation resolved to and the execution timeout that version's own `DurableConfig`
+/// holds (the span [`super::MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS`] stands in for where the
+/// configuration names none, which is what `created_timeout_seconds` reads it as) — and never
+/// from any value the request carried.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, unit
+/// `lambda.durable-async-only-version-refuses-sync-invoke-rejected`, which records that the
+/// call is REFUSED — `400 ModeNotSupportedException` rather than the result of a run — and whose
+/// issue report states that the refusal NAMES THE VERSION; the replay harness discloses the
+/// emulator's own answer alone, so the whole sentence AWS words it with is not recorded
+/// anywhere this emulator can read. The STATUS, the CODE and the variable part are therefore the
+/// recording's, and the fixed text around them is this emulator's own, stated in the form the two
+/// refusals of a durable function this API date IS recorded wording use
+/// ([`DURABLE_CONFIG_NOT_ADDABLE_MESSAGE`] and [`DURABLE_DESTINATION_UNSUPPORTED_MESSAGE`]: what
+/// the caller cannot do, then the property of the function that rules it out). Whoever reads
+/// AWS's own fixed text for this refusal should replace it here.
+#[must_use]
+pub fn durable_async_only_message(version_arn: &str, execution_timeout: i32) -> String {
+    format!(
+        "You cannot invoke {version_arn} synchronously: its durable execution timeout of \
+         {execution_timeout} seconds is greater than the {MAX_SINGLE_INVOCATION_SECONDS} \
+         seconds a single invocation may run. Invoke it with InvocationType Event."
+    )
+}
 
 /// The sentence a durable function invoked through the deprecated `InvokeAsync` entry point is
 /// refused with: AWS's own fixed text for this error class, which the modelled exception's own

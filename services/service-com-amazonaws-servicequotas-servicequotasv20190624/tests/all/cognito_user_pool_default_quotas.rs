@@ -184,7 +184,7 @@ const ROWS: &[Row] = &[
     Row {
         quota_code: "L-7CDAF993",
         quota_name: "Resource servers per user pool",
-        value: 25.0,
+        value: 100.0,
         adjustable: true,
         kind: Published::Count {
             sentence: "The maximum number of resource servers per user pool. A resource server \
@@ -281,6 +281,29 @@ const ROWS: &[Row] = &[
             sentence: "The maximum number of identity providers per user pool.",
         },
     },
+    // The pool-RESOURCE READ category, served for the WHOLE ACCOUNT at the lowest
+    // account-plane rate this catalog publishes and shared by every operation of the
+    // category.
+    Row {
+        quota_code: "L-A01C9633",
+        quota_name: "Rate of UserPoolResourceRead requests per account",
+        value: 20.0,
+        adjustable: false,
+        kind: Published::CategoryRate {
+            category: "UserPoolResourceRead",
+        },
+    },
+    // The USER TOKEN category, served for ONE USER POOL and published as one an account may
+    // provision a rate limit within.
+    Row {
+        quota_code: "L-F21F8BB4",
+        quota_name: "Rate of UserToken requests",
+        value: 120.0,
+        adjustable: true,
+        kind: Published::CategoryRate {
+            category: "UserToken",
+        },
+    },
 ];
 
 /// Codes that resolve NOTHING for this service: the two descriptive stand-ins AWS never
@@ -289,11 +312,7 @@ const ROWS: &[Row] = &[
 /// SOURCE: the shape of an AWS-minted code (`L-` and eight hex characters, as
 /// `catalog_identity.rs` asserts over the whole catalog) for the stand-ins, and the rows
 /// `src/state/quota_rows/cognito_idp.rs` does NOT carry for the minted codes.
-const UNRESOLVED_CODES: &[&str] = &[
-    "UserPoolsPerAccount",
-    "AppClientsPerUserPool",
-    "L-F21F8BB4",
-];
+const UNRESOLVED_CODES: &[&str] = &["UserPoolsPerAccount", "AppClientsPerUserPool"];
 
 /// The `Description` AWS publishes for a category rate: fixed text whose only variable
 /// part is the category's own name, worded as the provisionable sentence for a rate AWS

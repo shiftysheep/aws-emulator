@@ -156,14 +156,15 @@ pub(crate) async fn set_key_policy(emulator: &Emulator, case: &str, key_arn: &st
     .await;
 }
 
-/// A KMS GRANT cannot name this service principal at all, which is why the key POLICY is the
-/// only authority the decision above reads: "to specify the grantee principal, use the Amazon
-/// Resource Name (ARN) of an Amazon Web Services principal"
-/// (`CreateGrantRequest$GranteePrincipal`), and a service principal is not one — so there is no
-/// grant for the alarm action's publish to draw permission from, however the key's owner writes
-/// it.
+/// A KMS grant CAN name this service principal — "if the grantee principal is an Amazon Web
+/// Services service, the GranteePrincipal field contains an Amazon Web Services service
+/// principal" (`GrantListEntry$GranteePrincipal`) — so KMS resolves such a grantee and answers
+/// the grant it minted, which `kms:ListGrants` then reports under that very member. The key
+/// POLICY is still the only authority the decision above reads, because none of those cases
+/// takes a grant at all: a grant is an authority a key owner adds, not one an alarm action
+/// brings with it.
 #[tokio::test]
-async fn a_grant_cannot_name_the_service_principal_an_alarm_action_publishes_as() {
+async fn a_grant_may_name_the_service_principal_an_alarm_action_publishes_as() {
     let emulator = emulator_with_kms();
     let case = "a grant to the service principal an alarm action publishes as";
     let key_arn = given_key(&emulator, case).await;
@@ -178,14 +179,29 @@ async fn a_grant_cannot_name_the_service_principal_an_alarm_action_publishes_as(
     )
     .await;
     assert_eq!(
-        status, 400,
-        "case {case:?}: KMS must refuse the grant, got {status} with {answered}"
+        status, 200,
+        "case {case:?}: KMS must resolve a service principal as a grantee, got {status} with \
+         {answered}"
     );
-    let code = answered["__type"].as_str().unwrap_or_default();
+    let grant_id = answered["GrantId"].as_str().unwrap_or_default();
     assert!(
-        code.ends_with("InvalidArnException"),
-        "case {case:?}: expected the refusal KMS answers a grantee that is no principal ARN, \
-         got {code:?} with {answered}"
+        !grant_id.is_empty(),
+        "case {case:?}: expected the grant KMS minted to carry a GrantId, got {answered}"
+    );
+    let listed = kms(&emulator, case, "ListGrants", &json!({"KeyId": key_arn})).await;
+    let grantees: Vec<&str> = listed["Grants"]
+        .as_array()
+        .map(|grants| {
+            grants
+                .iter()
+                .filter_map(|grant| grant["GranteePrincipal"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        grantees.contains(&CLOUDWATCH_PRINCIPAL),
+        "case {case:?}: expected the key's grants to report {CLOUDWATCH_PRINCIPAL:?} as a \
+         grantee, got {grantees:?}"
     );
 }
 

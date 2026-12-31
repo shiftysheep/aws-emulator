@@ -59,6 +59,11 @@ const INSUFFICIENT_POLICY: &str = "InsufficientDeliveryPolicyException";
 /// See [`INSUFFICIENT_POLICY`].
 const NO_SUCH_CHANNEL: &str = "NoSuchDeliveryChannelException";
 
+/// The object `PutDeliveryChannel` leaves in the bucket it takes: Config's writability
+/// probe, written when the CHANNEL is established rather than by any delivery, so the
+/// assertions below about what a DELIVERY writes leave it out.
+const WRITABILITY_PROBE_FILE: &str = "ConfigWritabilityCheckFile";
+
 /// Config, IAM, and optionally Amazon S3, over one shared engine.
 struct Emulator {
     router: MultiServiceRouter,
@@ -187,7 +192,11 @@ impl Emulator {
             });
     }
 
-    /// Every key `bucket` holds.
+    /// Every key `bucket` holds that a DELIVERY wrote.
+    ///
+    /// `PutDeliveryChannel` leaves Config's writability probe
+    /// ([`WRITABILITY_PROBE_FILE`]) in the bucket it takes, which is written when the
+    /// CHANNEL is established rather than by any delivery, so it is left out.
     async fn keys(&self, bucket: &str) -> Vec<String> {
         let listed = self
             .s3()
@@ -200,6 +209,7 @@ impl Emulator {
             .contents()
             .iter()
             .filter_map(|object| object.key().map(str::to_string))
+            .filter(|key| !key.ends_with(WRITABILITY_PROBE_FILE))
             .collect()
     }
 

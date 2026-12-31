@@ -628,3 +628,267 @@ async fn creating_past_the_estimate_quota_is_refused() {
         "expected the store to hold exactly the quota, got {stored}"
     );
 }
+
+/// The whole sentence a request replaying an `@idempotencyToken` a DIFFERENT request
+/// already used is refused with, stated HERE as the service answers it rather than read
+/// from the implementation. It is FIXED text: it names neither the token, nor the
+/// operation, nor the resource.
+const CLIENT_TOKEN_REUSE_MESSAGE: &str = "The client token provided was used in a \
+     previous different request. Update the client token and try again.";
+
+/// The whole sentence a call that would give a second live workload estimate a name the
+/// account already holds is refused with, stated HERE as the service answers it. Fixed
+/// text too: it does not quote the name.
+const NAME_CONFLICT_MESSAGE: &str = "A WorkloadEstimate with the provided name already \
+     exists for this account. Update the name of your estimate and try again.";
+
+/// One `BatchCreateWorkloadEstimateUsageEntry` of usage this service publishes a rate
+/// for, asked under `key` for `amount` units.
+fn priced_usage_entry(key: &str, amount: f64) -> Value {
+    json!({
+        "key": key,
+        "serviceCode": "AmazonEC2",
+        "usageType": "BoxUsage:m5.xlarge",
+        "operation": "RunInstances",
+        "usageAccountId": "000000000000",
+        "amount": amount,
+    })
+}
+
+/// RULE: a `clientToken` carrying a request that differs from the one it was first used
+/// for is not a retry, so it is refused with `ConflictException` (HTTP 409) under ONE
+/// fixed sentence — the same one whichever `@idempotencyToken` operation was called and
+/// whatever the token or the difference is, because the message states the service's
+/// condition rather than rendering the request.
+///
+/// The table spans the operation the token was sent to, the token's shape (`ClientToken`
+/// is `len 1..64` over printable ASCII) and which member of the request differs.
+#[tokio::test]
+async fn a_reused_client_token_is_refused_with_the_one_fixed_sentence() {
+    // Each row: a label, the token, and how to build the first and the differing request
+    // for one operation.
+    let tokens = [
+        "t",
+        "plain-token-1",
+        "~!@#$%^&*()_+punctuation",
+        "t234567890123456789012345678901234567890123456789012345678901234",
+    ];
+
+    for token in tokens {
+        let emulator = Emulator::new();
+        let estimate = create_estimate(&emulator, "token-holder").await;
+
+        // (operation, first request, the request that differs under the same token, what
+        // differs)
+        let cases: Vec<(&str, Value, Value, &str)> = vec![
+            (
+                "CreateWorkloadEstimate",
+                json!({ "name": "first-estimate", "clientToken": token }),
+                json!({ "name": "second-estimate", "clientToken": token }),
+                "name",
+            ),
+            (
+                "CreateBillScenario",
+                json!({ "name": "first-scenario", "clientToken": token }),
+                json!({ "name": "second-scenario", "clientToken": token }),
+                "name",
+            ),
+            (
+                "BatchCreateWorkloadEstimateUsage",
+                json!({
+                    "workloadEstimateId": estimate,
+                    "usage": [priced_usage_entry("a", 8.0)],
+                    "clientToken": token,
+                }),
+                json!({
+                    "workloadEstimateId": estimate,
+                    "usage": [priced_usage_entry("a", 16.0)],
+                    "clientToken": token,
+                }),
+                "usage amount",
+            ),
+        ];
+
+        for (operation, first, differing, differs_on) in cases {
+            let case = format!("{operation} token={token} differing={differs_on}");
+            let (status, body) = emulator.call(operation, first).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: expected the first call to answer 200, got {status} with {body}"
+            );
+
+            let (status, body) = emulator.call(operation, differing).await;
+            assert_eq!(
+                status, 409,
+                "case {case}: expected 409 for a token reused on another request, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ConflictException",
+                "case {case}: expected ConflictException, got {body}"
+            );
+            assert_eq!(
+                body["message"].as_str(),
+                Some(CLIENT_TOKEN_REUSE_MESSAGE),
+                "case {case}: expected the fixed token-reuse sentence, got {body}"
+            );
+        }
+    }
+}
+
+/// RULE: a workload-estimate name selects at most one of the account's LIVE estimates, so
+/// any call that would leave two live estimates sharing a name — a create under a held
+/// name, or a rename onto one — is refused with `ConflictException` (HTTP 409) and the
+/// one fixed sentence, stores nothing, and names the estimate already holding it; a name
+/// the account does not hold (including one that differs only in case, and one freed by a
+/// delete) is accepted.
+///
+/// The table spans the name's shape (`WorkloadEstimateName` is `len ..64`, pattern
+/// `^[a-zA-Z0-9-]+$`): the shortest, a hyphen-and-digit name, a mixed-case one and the
+/// longest the model accepts.
+#[tokio::test]
+async fn a_name_a_live_estimate_already_holds_is_refused() {
+    let names = [
+        "x",
+        "with-hyphens-and-9-digits",
+        "MixedCase123",
+        "a234567890123456789012345678901234567890123456789012345678901234",
+    ];
+
+    for name in names {
+        let emulator = Emulator::new();
+        let holder = create_estimate(&emulator, name).await;
+
+        // A second create under the held name is refused, and refused the same way
+        // however often it is tried and whatever `clientToken` it carries.
+        for attempt in 0..2 {
+            let mut request = json!({ "name": name });
+            if attempt == 1 {
+                request["clientToken"] = json!(format!("fresh-token-{attempt}"));
+            }
+            let (status, body) = emulator.call("CreateWorkloadEstimate", request).await;
+            assert_eq!(
+                status, 409,
+                "case name={name} attempt={attempt}: expected 409 for a held name, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ConflictException",
+                "case name={name} attempt={attempt}: expected ConflictException, got {body}"
+            );
+            assert_eq!(
+                body["message"].as_str(),
+                Some(NAME_CONFLICT_MESSAGE),
+                "case name={name} attempt={attempt}: expected the fixed name-conflict \
+                 sentence, got {body}"
+            );
+            assert_eq!(
+                body["resourceId"].as_str(),
+                Some(holder.as_str()),
+                "case name={name} attempt={attempt}: expected the conflict to name the \
+                 estimate already holding it, got {body}"
+            );
+            assert_eq!(
+                body["resourceType"].as_str(),
+                Some(state::WORKLOAD_ESTIMATE_RESOURCE_TYPE),
+                "case name={name} attempt={attempt}: expected the conflict to name the \
+                 resource type, got {body}"
+            );
+        }
+
+        // Nothing was stored for the refusals: one live estimate carries the name.
+        let holding: Vec<String> = emulator
+            .engine
+            .state::<ServiceState>()
+            .lock()
+            .workload_estimates
+            .iter()
+            .filter(|estimate| estimate.name == name)
+            .map(|estimate| estimate.id.clone())
+            .collect();
+        assert_eq!(
+            holding,
+            vec![holder.clone()],
+            "case name={name}: expected exactly the first estimate to hold the name, got \
+             {holding:?}"
+        );
+
+        // A name differing only in case is another name, so it is accepted.
+        let swapped: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else {
+                    c.to_ascii_uppercase()
+                }
+            })
+            .collect();
+        if swapped != name {
+            let (status, body) = emulator
+                .call("CreateWorkloadEstimate", json!({ "name": swapped }))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case name={name}: expected {swapped} to be a different name, got {status} \
+                 with {body}"
+            );
+        }
+
+        // A rename onto the held name is the same conflict; a rename of the holder onto
+        // the name it already carries is not a conflict with itself.
+        let other = create_estimate(&emulator, "neighbour-estimate").await;
+        let (status, body) = emulator
+            .call(
+                "UpdateWorkloadEstimate",
+                json!({ "identifier": other, "name": name }),
+            )
+            .await;
+        assert_eq!(
+            status, 409,
+            "case name={name}: expected a rename onto a held name to be refused, got \
+             {status} with {body}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(NAME_CONFLICT_MESSAGE),
+            "case name={name}: expected the fixed name-conflict sentence from the rename, \
+             got {body}"
+        );
+        let (status, body) = emulator
+            .call(
+                "UpdateWorkloadEstimate",
+                json!({ "identifier": holder, "name": name }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case name={name}: expected renaming an estimate to its own name to be \
+             accepted, got {status} with {body}"
+        );
+
+        // Once the holder is gone the name is free again.
+        let (status, body) = emulator
+            .call("DeleteWorkloadEstimate", json!({ "identifier": holder }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case name={name}: expected the delete to answer 200, got {status} with {body}"
+        );
+        let (status, body) = emulator
+            .call("CreateWorkloadEstimate", json!({ "name": name }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case name={name}: expected the freed name to be accepted, got {status} with \
+             {body}"
+        );
+        assert_eq!(
+            body["name"].as_str(),
+            Some(name),
+            "case name={name}: expected the re-created estimate to carry the name, got {body}"
+        );
+    }
+}

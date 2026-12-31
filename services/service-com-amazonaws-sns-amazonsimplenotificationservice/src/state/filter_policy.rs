@@ -180,6 +180,18 @@ const SUFFIX_OPERATOR: &str = "suffix";
 /// The operator that matches a string value without regard to case.
 const EQUALS_IGNORE_CASE_OPERATOR: &str = "equals-ignore-case";
 
+/// The sentence the reader states for an `equals-ignore-case` whose argument is not a
+/// string.
+///
+/// A case-folded equality compares TEXT, so its pattern is text: the service states that
+/// rule for the match type alone, naming neither the property the condition sits under nor
+/// the operand it rejected — exactly as it states the rule for the affix patterns
+/// ([`AFFIX_NOT_A_STRING`]) and for a presence test's flag ([`EXISTS_NOT_BOOLEAN`]).
+/// Recorded behaviour: a `FilterPolicy` whose `equals-ignore-case` carries a number is
+/// refused `400` / `InvalidParameter` with this reason and the position the reader stopped
+/// at.
+const EQUALS_IGNORE_CASE_NOT_A_STRING: &str = "equals-ignore-case match pattern must be a string";
+
 /// The operator that matches a string value against a PATTERN: "wildcard matching" (Amazon
 /// SNS Developer Guide, "Amazon SNS subscription filter policy"), whose argument is the
 /// pattern the value has to match, with `*` standing for any run of characters. The
@@ -205,7 +217,11 @@ const CIDR_OPERATOR: &str = "cidr";
 const EXISTS_OPERATOR: &str = "exists";
 
 /// The operator that holds when ANY of the policies it lists holds.
-const OR_OPERATOR: &str = "$or";
+///
+/// `pub(super)` because WHERE a policy nests is decided over the same relationship: the
+/// branches a `$or` lists are policies of their own, so a property inside one of them is as
+/// nested as a property at the document's root ([`super::filter_policy_is_nested`]).
+pub(super) const OR_OPERATOR: &str = "$or";
 
 /// Every operator the grammar above defines, which is also the vocabulary a policy is
 /// WRITTEN against: a condition naming anything else names a match SNS does not perform.
@@ -818,7 +834,12 @@ fn argument_refusal(
                 _ => not_a_string(),
             }
         }
-        EQUALS_IGNORE_CASE_OPERATOR => (!argument.is_string()).then(|| bad("a string")).flatten(),
+        EQUALS_IGNORE_CASE_OPERATOR => (!argument.is_string()).then(|| {
+            format!(
+                "{EQUALS_IGNORE_CASE_NOT_A_STRING}{}",
+                location(source, path, Read::Opening)
+            )
+        }),
         // A wildcard value is a string whose `*` stands for any run of characters, and
         // the language admits no two of them in a row.
         WILDCARD_OPERATOR => match argument.as_str() {
@@ -1352,6 +1373,15 @@ fn holds_a_leaf(value: &Value) -> bool {
 /// condition matching any element matches the attribute. A `Number` is the number it
 /// names, and every other textual type is its text. A `Binary` attribute carries bytes,
 /// which no filter condition names, so it holds no value to match.
+///
+/// What an attribute holds is decided by the type its publisher DECLARED, never by what its
+/// text happens to look like: only `String.Array` holds a list of values, so a `String`
+/// whose text reads as a JSON array carries one COMPOSITE rather than one value or several —
+/// and no filter condition compares a composite, so such an attribute satisfies none of them,
+/// a negated condition included. That is what tells a `String.Array` holding an unlisted
+/// member (admitted by `anything-but`) from a `String` holding the text of the same array
+/// (withheld), whose set would otherwise depend on whether the publisher's text happens to
+/// parse as JSON.
 fn attribute_values(value: &MessageAttributeValue) -> Vec<Value> {
     let Some(text) = value.string_value.as_deref() else {
         return Vec::new();
@@ -1374,6 +1404,13 @@ fn attribute_values(value: &MessageAttributeValue) -> Vec<Value> {
                 _ => as_text(),
             }
         }
+        // A `String` is ONE value, so its text is never read as the list a `String.Array`
+        // spells the same way: text that reads as a JSON array holds no value to compare
+        // (see the doc above).
+        super::STRING_DATA_TYPE => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Array(_)) => Vec::new(),
+            _ => as_text(),
+        },
         super::BINARY_DATA_TYPE => Vec::new(),
         _ => as_text(),
     }

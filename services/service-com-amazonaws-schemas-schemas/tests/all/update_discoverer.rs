@@ -27,7 +27,9 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_schemas_schemas::state::CODE_RESOURCE_NOT_FOUND;
+use service_com_amazonaws_schemas_schemas::state::{
+    CODE_MALFORMED_REQUEST, CODE_RESOURCE_NOT_FOUND, MALFORMED_REQUEST_MESSAGE,
+};
 
 use crate::discoverer_state::{discoverer_uri, source_arn, state_of, stop_uri, DISCOVERERS_URI};
 use crate::registry_schema_lifecycle::{Answer, Emulator, ACCOUNT, REGION};
@@ -517,11 +519,25 @@ async fn a_description_past_the_modelled_bound_is_refused_and_writes_nothing() {
         } else {
             assert_eq!(
                 answer.error_type(),
-                "ValidationException",
-                "case {:?}: a value outside a modelled bound is refused by the boundary \
-                 validator, got {:?}",
+                "BadRequestException",
+                "case {:?}: a value outside a modelled bound is refused with the one 400 \
+                 the model binds, got {:?}",
                 case.case,
                 answer.header("x-amzn-errortype")
+            );
+            assert_eq!(
+                answer.str_at("Code"),
+                CODE_MALFORMED_REQUEST,
+                "case {:?}: expected Code {CODE_MALFORMED_REQUEST}, got {:?}",
+                case.case,
+                answer.body
+            );
+            assert_eq!(
+                answer.str_at("Message"),
+                MALFORMED_REQUEST_MESSAGE,
+                "case {:?}: expected the service's fixed sentence, got {:?}",
+                case.case,
+                answer.body
             );
         }
 

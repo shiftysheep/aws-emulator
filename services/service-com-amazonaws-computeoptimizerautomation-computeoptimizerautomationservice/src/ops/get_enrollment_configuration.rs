@@ -8,7 +8,13 @@
 //! account — the one an organization enrollment configuration on it, or inherited from
 //! its OU or the organization root, supplies, else the one its own association set —
 //! and, for a member account of an organization, whether such a configuration enables
-//! Automation for it. `@readonly`: it stores nothing.
+//! Automation for it. `@readonly`: nothing it reports is taken from the request and no
+//! enrollment is configured here, and the only write the call makes is the one this
+//! service's store already owed — the stored organization enrollment configurations
+//! brought up to date with the organization and the opt-ins as they stand
+//! ([`crate::state::ObservedOrganization::observe`]). That write was owed from the
+//! instant an account became affected, whoever called next, and it is idempotent, so
+//! what this reader reports does not depend on who read before it.
 //!
 //! ## Shape of an operation
 //!

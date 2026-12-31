@@ -601,3 +601,147 @@ async fn update_user_pool_judges_the_key_it_would_leave_the_pool_with() {
         "case {case:?}: expected the pool to report the key the update named, got {stored}"
     );
 }
+
+/// RULE: which DECIDER a `KmsKeyArn` meets. The value names the key a pool's data
+/// would be sealed with, so a value SHORTER than the minimum
+/// `EncryptionKeyArnType` declares that still READS as an ARN
+/// (`smithy_query(query="shape",shape="EncryptionKeyArnType")`, `@length` 20..2048)
+/// is resolved against the key service and the write is refused as the key it does
+/// not resolve to, naming the resource the service was asked about. A value that is
+/// no ARN at all names no key to resolve, and one outside the member's declared
+/// expression or past its declared maximum keeps the constraint report, which states
+/// the member position and the rule the value missed.
+///
+/// The rows span what the rule generalises over: how far under the floor the
+/// ARN-shaped value sits and which of its fields carry what, the ways a value can be
+/// no ARN (a bare word, an empty value, a prefix that opens no ARN), the two other
+/// form rules that still refuse a value for its shape, and both operations that write
+/// a pool's key configuration.
+#[tokio::test]
+async fn a_key_arn_is_resolved_by_the_key_service_rather_than_held_to_its_declared_floor() {
+    let router = router();
+    let held = symmetric_key(&router, vec![account_statement(), cognito_statement(None)]).await;
+    let created = ok(
+        &router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": "encryption-key-form",
+            "KeyConfiguration": { "KeyType": "CUSTOMER_MANAGED_KEY", "KmsKeyArn": held.clone() },
+        }),
+    )
+    .await;
+    let user_pool_id = created["UserPool"]["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a created pool carries an id, got {created}"))
+        .to_string();
+
+    // (case, the identifier submitted) — each reads as an ARN and sits under the
+    // declared floor, so each is answered by the lookup that resolved no key.
+    let resolved: Vec<(&str, String)> = vec![
+        (
+            "an ARN one character under the declared length floor",
+            "arn:aws:kms:a:2:z/y".to_string(),
+        ),
+        (
+            "a far shorter ARN, well under that floor",
+            "arn:a:k:r:1:k".to_string(),
+        ),
+        (
+            "an ARN whose Region field the expression leaves empty",
+            "arn:aws:kms::1:k".to_string(),
+        ),
+    ];
+
+    for (case, identifier) in &resolved {
+        for operation in ["CreateUserPool", "UpdateUserPool"] {
+            let body = if operation == "CreateUserPool" {
+                json!({
+                    "PoolName": "encryption-key-form-refused",
+                    "KeyConfiguration": {
+                        "KeyType": "CUSTOMER_MANAGED_KEY",
+                        "KmsKeyArn": identifier,
+                    },
+                })
+            } else {
+                json!({
+                    "UserPoolId": user_pool_id.clone(),
+                    "KeyConfiguration": {
+                        "KeyType": "CUSTOMER_MANAGED_KEY",
+                        "KmsKeyArn": identifier,
+                    },
+                })
+            };
+            let (status, payload) = cognito(&router, operation, &body).await;
+            let expected = absent_message(identifier);
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (400, INVALID_PARAMETER.to_string(), expected.clone()),
+                "case {case:?} on {operation}: expected 400 {INVALID_PARAMETER} {expected:?}, got \
+                 {status} with {payload}"
+            );
+        }
+    }
+
+    // A value that names no key to resolve, and one the member's other form rules
+    // refuse, keep the constraint report.
+    let over_long_prefix = format!(
+        "arn:aws:kms:{REGION}:{}:key/",
+        engine::emulator_account_id()
+    );
+    for (case, identifier) in [
+        ("a bare word", "not-an-arn".to_string()),
+        ("no value at all", String::new()),
+        (
+            "a prefix that opens no ARN",
+            "aws:kms:key/0123456789abcdef".to_string(),
+        ),
+        (
+            "an ARN whose account field is no run of digits",
+            format!("arn:aws:kms:{REGION}:not-an-account:key/0123456789ab"),
+        ),
+        (
+            "an ARN one character past the declared length ceiling",
+            format!(
+                "{over_long_prefix}{}",
+                "k".repeat(2049 - over_long_prefix.len())
+            ),
+        ),
+    ] {
+        let (status, payload) = cognito(
+            &router,
+            "CreateUserPool",
+            &json!({
+                "PoolName": "encryption-key-form-malformed",
+                "KeyConfiguration": {
+                    "KeyType": "CUSTOMER_MANAGED_KEY",
+                    "KmsKeyArn": identifier,
+                },
+            }),
+        )
+        .await;
+        let message = error_message(&payload);
+        assert!(
+            status == 400
+                && error_code(&payload) == INVALID_PARAMETER
+                && message.contains("validation error")
+                && message.contains("at 'keyConfiguration.kmsKeyArn'"),
+            "case {case:?}: expected the constraint report naming the member, got {status} with \
+             {payload}"
+        );
+    }
+
+    // Nothing those refused writes named was stored: no pool under either name, and
+    // the pool the update addressed still reports the key its create named.
+    for refused in ["encryption-key-form-refused", "encryption-key-form-malformed"] {
+        assert!(
+            !pool_exists(&router, refused).await,
+            "a refused create must store no pool, got one named {refused:?}"
+        );
+    }
+    let stored = described_key_configuration(&router, &user_pool_id).await;
+    assert_eq!(
+        stored["KmsKeyArn"],
+        json!(held),
+        "a refused update must leave the stored key configuration alone, got {stored}"
+    );
+}

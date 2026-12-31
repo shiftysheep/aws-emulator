@@ -136,7 +136,11 @@ async fn create_view(
     let (status, created) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": name, "sourceViews": held }),
+        &json!({
+            "name": name,
+            "sourceViews": held,
+            "clientToken": crate::billing_views::setup_client_token(&format!("{case}-{name}")),
+        }),
     )
     .await;
     assert_eq!(
@@ -341,23 +345,36 @@ async fn a_caller_that_is_not_the_management_account_reads_the_fixed_sentence() 
     // `smithy_query(query="operation", operation="CreateBillingView")`: the name
     // at both modeled length bounds (1 and 128) and in several of the shapes its
     // pattern admits, with and without a description, naming one source view and
-    // the modeled maximum of ten, with tags, with a client token, and with a
-    // data filter expression. None of it reaches the message.
+    // the modeled maximum of ten, with tags, and with a data filter expression.
+    // Every one carries the idempotency token the operation requires, and none of
+    // it reaches the message.
     let shortest_name = "a".to_string();
     let longest_name = "n".repeat(128);
     let ten_sources: Vec<String> = (0..10).map(|i| source_arn(&format!("mgmt-{i}"))).collect();
     let requests: Vec<(&str, Value)> = vec![
         (
             "the shortest name the model admits",
-            json!({ "name": shortest_name, "sourceViews": [PRIMARY_ARN] }),
+            json!({
+                "name": shortest_name,
+                "sourceViews": [PRIMARY_ARN],
+                "clientToken": "shortest-name",
+            }),
         ),
         (
             "the longest name the model admits",
-            json!({ "name": longest_name, "sourceViews": [PRIMARY_ARN] }),
+            json!({
+                "name": longest_name,
+                "sourceViews": [PRIMARY_ARN],
+                "clientToken": "longest-name",
+            }),
         ),
         (
             "a name carrying spaces and the punctuation the pattern admits",
-            json!({ "name": "a view _+=.-@ 1", "sourceViews": [PRIMARY_ARN] }),
+            json!({
+                "name": "a view _+=.-@ 1",
+                "sourceViews": [PRIMARY_ARN],
+                "clientToken": "punctuated-name",
+            }),
         ),
         (
             "a described view",
@@ -365,17 +382,23 @@ async fn a_caller_that_is_not_the_management_account_reads_the_fixed_sentence() 
                 "name": "described",
                 "description": "a described view",
                 "sourceViews": [PRIMARY_ARN],
+                "clientToken": "described",
             }),
         ),
         (
             "the modeled maximum of ten source views",
-            json!({ "name": "ten-sources", "sourceViews": ten_sources }),
+            json!({
+                "name": "ten-sources",
+                "sourceViews": ten_sources,
+                "clientToken": "ten-sources",
+            }),
         ),
         (
             "a tagged view",
             json!({
                 "name": "tagged",
                 "sourceViews": [PRIMARY_ARN],
+                "clientToken": "tagged",
                 "resourceTags": [{ "key": "team", "value": "finance" }],
             }),
         ),
@@ -392,6 +415,7 @@ async fn a_caller_that_is_not_the_management_account_reads_the_fixed_sentence() 
             json!({
                 "name": "filtered",
                 "sourceViews": [PRIMARY_ARN],
+                "clientToken": "filtered",
                 "dataFilterExpression": {
                     "dimensions": { "key": "LINKED_ACCOUNT", "values": [ACCOUNT_ID] },
                 },
@@ -472,6 +496,7 @@ async fn the_gate_follows_the_organization_store_call_by_call() {
         let body = json!({
             "name": format!("call-by-call-{index}"),
             "sourceViews": [PRIMARY_ARN],
+            "clientToken": format!("call-by-call-{index}"),
         });
         let (status, got) = call(&router, "CreateBillingView", &body).await;
         if *served {
@@ -524,11 +549,19 @@ async fn the_management_account_itself_is_not_refused() {
     for (case, body) in [
         (
             "one source view",
-            json!({ "name": "admitted-one", "sourceViews": [PRIMARY_ARN] }),
+            json!({
+                "name": "admitted-one",
+                "sourceViews": [PRIMARY_ARN],
+                "clientToken": "admitted-one",
+            }),
         ),
         (
             "ten source views",
-            json!({ "name": "admitted-ten", "sourceViews": ten_sources }),
+            json!({
+                "name": "admitted-ten",
+                "sourceViews": ten_sources,
+                "clientToken": "admitted-ten",
+            }),
         ),
     ] {
         let (status, created) = call(&router, "CreateBillingView", &body).await;

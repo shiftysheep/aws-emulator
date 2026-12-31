@@ -1,33 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What `UpdateProvisionedLimit` answers a request that asks for the rate the
-//! account has ALREADY PROVISIONED for the identified limit, driven through the
+//! account HAS ALREADY PROVISIONED for the identified limit, driven through the
 //! router exactly as an SDK drives it (`POST /` with
 //! `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
 //!
-//! The rule under test: a request whose `RequestedLimitValue` is the rate this
-//! account has already provisioned for the identified limit provisions nothing, so
+//! The rule under test: a request whose `RequestedLimitValue` is a rate this
+//! account has already provisioned for the limit provisions
+//! nothing, so
 //! it is refused `InvalidParameterException` (HTTP 400) with the one sentence that
 //! states that relation — a sentence that interpolates no category, no rate and no
-//! bound — and stores nothing, however the account came to provision that rate. A
-//! limit the account has provisioned NOTHING for is in no such state, whatever
-//! rate it is enforced at: `GetProvisionedLimit` publishes "the rate that Amazon
+//! bound — and stores nothing, however the account came to hold that rate.
+//! `GetProvisionedLimit` publishes "the rate that Amazon
 //! Cognito currently enforces for your account" (`LimitType` in this service's
 //! model), which is the rate the limit's category includes at no additional cost
-//! until an adjustment stores one, so the FIRST request for that rate provisions
-//! it and is stored. Every other rate of the account's
+//! until an adjustment stores one — so on a limit the account has provisioned
+//! nothing for, the FIRST request for the published rate provisions it and is
+//! stored, and the refusal answers the one after it. Every other rate of the
+//! account's
 //! range — "the value must be between the default limit and your account-level
 //! maximum limit in Service Quotas" (`UpdateProvisionedLimit` in the same model)
 //! — moves the limit and is stored.
 //!
-//! What this suite adds to the ones beside it is HOW the account came to hold the
-//! rate it holds: the rows drive the gate on a limit no adjustment has moved,
+//! What this suite adds to the ones beside it is HOW the limit came to stand
+//! where it stands: the rows drive the gate on a limit no adjustment has moved,
 //! on one an adjustment raised, and on one an adjustment raised and then brought
 //! back DOWN to the rate its category includes — three different histories, two of
 //! which leave the limit publishing the very rate an untouched limit publishes. A
-//! gate decided on the rate in force rather than on what the account provisioned
-//! answers the first row the way it answers the third, though only the third has
-//! provisioned that rate.
+//! gate decided on the rate in force rather than on what the account has
+//! provisioned answers the first row's first send as a refusal, where this one
+//! provisions it.
 //!
 //! The rows span what the rule generalises over: every API category this account
 //! holds (whose included rates differ), each of those three histories, and
@@ -66,7 +68,7 @@ enum History {
 }
 
 #[tokio::test]
-async fn the_rate_the_account_provisioned_is_refused_however_it_came_to_provision_it() {
+async fn the_rate_in_force_is_refused_once_the_account_has_provisioned_it() {
     for history in [
         History::Untouched,
         History::RaisedOnce,
@@ -114,20 +116,23 @@ async fn the_rate_the_account_provisioned_is_refused_however_it_came_to_provisio
             );
             let in_force = rate_in_force(&case, &published);
 
-            // A limit the account has provisioned nothing for holds no rate of its
-            // own, so the first request for the published rate provisions it; from
-            // then on every send of that rate is refused.
-            if matches!(history, History::Untouched) {
+            // An account that already provisioned the published rate is refused
+            // every send of it; one that has provisioned nothing provisions that
+            // rate with its FIRST send and is refused every send after it.
+            let first_send = match history {
+                History::Untouched => 2,
+                History::RaisedOnce | History::RaisedThenReleased => 1,
+            };
+            if first_send == 2 {
                 assert_stored(
                     &router,
-                    &format!("{case} (the first send of the published rate {in_force})"),
+                    &format!("{case} (send 1 of {SENDS} of the published rate {in_force})"),
                     category,
                     in_force,
                 )
                 .await;
             }
-
-            for send in 1..=SENDS {
+            for send in first_send..=SENDS {
                 assert_refused_as_no_op(
                     &router,
                     &format!("{case} (send {send} of {SENDS} of the published rate {in_force})"),

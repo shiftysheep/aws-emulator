@@ -66,6 +66,7 @@
 //! evaluation folds an empty input into. A run the engine could not complete is recorded
 //! `Failed` rather than as an empty success.
 
+mod derived_schema;
 mod evaluation;
 
 pub use evaluation::{RunCancellation, RunPermit, MAX_RUN_WAIT, TELEMETRY_INSTANT_FIELD};
@@ -294,6 +295,31 @@ const MAX_VIEW_DEFINITIONS_READ: usize = 256;
 /// store holds nothing under, one a delete released among them.
 pub fn table_not_found_message(named: &str) -> String {
     format!("Error during planning: table '{named}' not found")
+}
+
+/// The whole text a refusal of a query that reads a column out of a relation IT defined which
+/// that relation does not produce carries.
+///
+/// A relation the statement defines — a sub-query in a `FROM` clause, a common table expression
+/// — produces exactly the columns its projection answers, so the planner resolves a reference
+/// into one against that column list and refuses a reference it cannot resolve before the
+/// statement runs ([`derived_schema`]). A datastore is read schema-on-read, so no column of one
+/// is a column that does not exist and nothing about it is refused here.
+///
+/// Recorded behavior: the planner's own SCHEMA fault — the fixed opening, the qualified column
+/// the statement named, and then the columns the relation does produce, qualified the same way
+/// and listed in the order it projects them, with a closing period. The qualified column comes
+/// from the query string; the valid list comes from the relation's own projection, so neither
+/// is a value of any one request. A relation that produces none is reported by the opening
+/// alone, since there is no list to give.
+pub fn no_field_named_message(column: &str, valid_fields: &[String]) -> String {
+    if valid_fields.is_empty() {
+        return format!("Schema error: No field named {column}.");
+    }
+    format!(
+        "Schema error: No field named {column}. Valid fields are {}.",
+        valid_fields.join(", ")
+    )
 }
 
 /// A telemetry query as persisted.
@@ -596,6 +622,16 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
             (None, None) => return Err(QUERY_MUST_NAME_A_DATASTORE.to_string()),
             (None, Some(datastore)) => datastore,
         };
+
+        // Every column the statement reads out of a relation IT defined has to be one that
+        // relation produces: the planner resolves a reference into a sub-query or a common
+        // table expression against the projection that relation is written as, so one it
+        // cannot resolve is refused before the statement runs rather than admitted as a run
+        // that then fails. Read after the relations are resolved, because a reference is
+        // resolved against relations the planner has already bound.
+        if let Some((column, valid_fields)) = derived_schema::unproduced_column(&statement) {
+            return Err(no_field_named_message(&column, &valid_fields));
+        }
 
         // The window the reading scans, over the statement AND the definitions it reads
         // through: a view carries the window of its own scan, so a query over one needs no

@@ -71,16 +71,21 @@
 //! ## Errors
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
-//!   wasn't found: the refusal for a well-formed `GatewayArn` the store holds no gateway
-//!   under, whether it was never created or has been deleted. Answered at HTTP 400 — not the
-//!   404 the shape declares — with `ErrorCode` [`crate::state::GATEWAY_NOT_FOUND`] and the
-//!   fixed sentence [`crate::state::GATEWAY_NOT_FOUND_MESSAGE`], which carries no part of
-//!   the request: all three parts are read off [`crate::state::MissingResource`], the one
-//!   place this service chooses how it refuses an ARN it holds no record under.
+//!   wasn't found. This trigger never answers it: AWS is recorded refusing a well-formed
+//!   `GatewayArn` of this endpoint that names no gateway as a REQUEST it will not act on —
+//!   the service-common `ValidationException` below — and not as a resource it looked for
+//!   and missed, so no path of this handler constructs the shape and
+//!   [`crate::state::MissingResource`] is not reached here.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
-//!   a `GatewayArn` that identifies no gateway of this endpoint at all: one whose region
-//!   segment is not this endpoint's, or whose resource type is not a gateway. `ErrorCode`
-//!   [`crate::state::INVALID_RESOURCE_ARN`].
+//!   both ways this trigger refuses a `GatewayArn`. For one that identifies no gateway of
+//!   this endpoint at all — a region segment that is not this endpoint's, or a resource type
+//!   that is not a gateway — with `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`]. And for
+//!   a well-formed `GatewayArn` of this endpoint the store holds no gateway under, whether it
+//!   was never created or has been deleted, with `ErrorCode`
+//!   [`crate::state::INVALID_PARAMETER`] and the fixed sentence
+//!   [`crate::state::INVALID_PARAMETER_MESSAGE`], composed by
+//!   [`crate::state::invalid_request_parameters`] — the one place this service composes that
+//!   refusal — and carrying no part of the request. NO update is triggered either way.
 //! * `InternalServerException` (HTTP 500) — the server failure this operation answers when
 //!   the engine it is mounted on holds no store for this service
 //!   ([`crate::state::service_state`] resolves none), so there is no state for the call to
@@ -203,14 +208,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let triggered =
             state.update_gateway_software_now(&input.gateway_arn, ::std::time::SystemTime::now());
         let Some(gateway) = triggered else {
-            // The status, the `ErrorCode` and the sentence come from
-            // `crate::state::MissingResource`, the one place this service chooses how it
-            // refuses an ARN it holds no record under — not from this handler, so every
-            // operation that resolves such an ARN answers the condition alike. This
-            // operation resolves exactly one resource type, so what is missing is the
-            // GATEWAY it was asked for, whatever resource type the ARN spells.
-            return Err(crate::state::MissingResource::Gateway.refusal(
-                UpdateGatewaySoftwareNowErrorModeled::ResourceNotFoundException,
+            // AWS answers this trigger on an ARN it holds no gateway under by refusing the
+            // REQUEST as carrying invalid parameters, so the arm is routed to
+            // `crate::state::invalid_request_parameters` — the one place this service
+            // composes that refusal — rather than to the missing-resource refusal the
+            // operations whose recordings report the resource missing take. Nothing was
+            // written: the store answered `None` without touching a record.
+            return Err(crate::state::invalid_request_parameters(
+                UpdateGatewaySoftwareNowErrorModeled::ValidationException,
             ));
         };
 

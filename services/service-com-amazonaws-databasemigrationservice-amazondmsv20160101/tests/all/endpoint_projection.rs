@@ -28,6 +28,31 @@ use crate::migration_task_slice::{error_code, text, Emulator, ACCOUNT, REGION};
 /// nowhere in any response.
 const SECRET: &str = "never-echoed-secret";
 
+/// Stands, in a row's expectation, for the endpoint's own `KmsKeyId`: the key a request that
+/// named none is given is the region's default DMS key, minted per run, so a row names the
+/// key by this placeholder and the case substitutes the one the endpoint reported.
+const ENDPOINT_KMS_KEY: &str = "<the endpoint's own KmsKeyId>";
+
+/// `expected` with every [`ENDPOINT_KMS_KEY`] placeholder replaced by `kms_key_id`.
+fn with_endpoint_key(expected: &Value, kms_key_id: &str) -> Value {
+    match expected {
+        Value::String(text) if text == ENDPOINT_KMS_KEY => Value::String(kms_key_id.to_string()),
+        Value::Object(members) => Value::Object(
+            members
+                .iter()
+                .map(|(name, value)| (name.clone(), with_endpoint_key(value, kms_key_id)))
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(
+            values
+                .iter()
+                .map(|value| with_endpoint_key(value, kms_key_id))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// One endpoint the projection is asserted over.
 struct Case {
     /// What this row varies.
@@ -237,11 +262,21 @@ fn cases() -> Vec<Case> {
                 "DatabaseName": "catalog",
                 "Username": "reader",
                 "AuthMechanism": "scram_sha_1",
+                // The settings the request did not name, at the defaults DMS applies:
+                // the login `AuthTypeValue` names (`MongoDbSettings$AuthType`), the
+                // document id "Default value is \"false\""
+                // (`MongoDbSettings$ExtractDocId`) and the endpoint's own encryption key
+                // ("then DMS uses your default encryption key",
+                // `MongoDbSettings$KmsKeyId`).
+                "AuthType": "password",
+                "ExtractDocId": "false",
+                "KmsKeyId": ENDPOINT_KMS_KEY,
             }),
         },
         Case {
             // An engine whose settings structure is nothing like a database
-            // connection: it is reported as the request supplied it.
+            // connection: it is reported as the request supplied it, with every setting
+            // DMS states a default for filled in.
             name: "s3 target",
             engine_name: "s3",
             endpoint_type: "target",
@@ -250,7 +285,20 @@ fn cases() -> Vec<Case> {
             extra: json!({
                 "S3Settings": { "BucketName": "landing-zone", "BucketFolder": "cdc" },
             }),
-            expected_settings: json!({ "BucketName": "landing-zone", "BucketFolder": "cdc" }),
+            expected_settings: json!({
+                "BucketName": "landing-zone",
+                "BucketFolder": "cdc",
+                // "NONE (the default)" (`S3Settings$CompressionType`), "The default is a
+                // comma" (`S3Settings$CsvDelimiter`), "The default is a carriage return"
+                // (`S3Settings$CsvRowDelimiter`), "This parameter defaults to true"
+                // (`S3Settings$EnableStatistics`) and "The default value is false"
+                // (`S3Settings$DatePartitionEnabled`).
+                "CompressionType": "NONE",
+                "CsvDelimiter": ",",
+                "CsvRowDelimiter": "\\n",
+                "EnableStatistics": true,
+                "DatePartitionEnabled": false,
+            }),
         },
         Case {
             name: "dynamodb target",
@@ -415,7 +463,7 @@ async fn endpoint_projection_reports_every_member_the_record_determines() {
             endpoint
                 .get(case.settings_member)
                 .unwrap_or(&Value::Null),
-            &case.expected_settings,
+            &with_endpoint_key(&case.expected_settings, &kms_key_id),
         );
 
         // No password a request carried is ever reported back.
@@ -609,7 +657,18 @@ fn modify_cases() -> Vec<ModifyCase> {
                     "BucketName": "landing",
                     "BucketFolder": "full-load",
                     "CsvDelimiter": "|",
+                    // The settings the endpoint runs with that neither call named: the
+                    // defaults DMS applies, which the fold leaves alone.
+                    "CsvRowDelimiter": "\\n",
+                    "CompressionType": "NONE",
+                    "EnableStatistics": true,
+                    "DatePartitionEnabled": false,
                 },
+                // The bag DMS publishes the effective settings as follows the settings:
+                // the folder and the column delimiter the modify named are in it.
+                "ExtraConnectionAttributes": "bucketFolder=full-load;bucketName=landing;\
+                     compressionType=NONE;csvDelimiter=|;csvRowDelimiter=\\n;\
+                     datePartitionEnabled=false;",
             }),
         },
         ModifyCase {
@@ -648,6 +707,10 @@ fn modify_cases() -> Vec<ModifyCase> {
                     "NestingLevel": "one",
                     "ServerName": "h2.example.internal",
                     "Port": 27017,
+                    // The settings neither call named, at the defaults DMS applies.
+                    "AuthType": "password",
+                    "ExtractDocId": "false",
+                    "KmsKeyId": ENDPOINT_KMS_KEY,
                 },
             }),
         },
@@ -744,7 +807,10 @@ async fn a_modified_endpoint_reports_the_values_it_last_accepted() {
 
         // "The modified endpoint": every member the call supplied carries the value it
         // supplied, and every other member still carries the one the create reported.
-        let expected = with_members(&before, &case.expected);
+        let expected = with_members(
+            &before,
+            &with_endpoint_key(&case.expected, &text(&before, "/KmsKeyId")),
+        );
         assert_eq!(
             after, expected,
             "case {:?}: expected the modify to answer with {expected}, got {after}",

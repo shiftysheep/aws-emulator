@@ -4,9 +4,11 @@
 //! mutating AmplifyBackend call leaves behind.
 //!
 //! The rule under test is that the operation REPORTS stored state — the same records
-//! `GetBackendJob` reads one at a time — narrowed by the request's `JobId`, `Operation`
-//! and `Status` filters, ordered newest first, and cut into pages of at most
-//! `MaxResults` with a `NextToken` that resumes exactly where the previous page stopped.
+//! `GetBackendJob` reads one at a time — scoped by (app, environment) alone, ordered
+//! newest first, and cut into pages of at most `MaxResults` with a `NextToken` that
+//! resumes exactly where the previous page stopped. The optional `JobId`, `Operation`
+//! and `Status` members are accepted and do NOT narrow the answer, and a `Status` the
+//! service's job-status vocabulary does not hold is refused.
 //! Each case drives the real wire path (`MultiServiceRouter::dispatch` with this one
 //! service registered), so the route templates, the `restJson1` codec, the modelled
 //! constraints and the handlers are exercised as a served request exercises them.
@@ -16,9 +18,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_amplifybackend_amplifybackend::state::{
-    JOB_COMPLETION_DELAY, JOB_STATUS_COMPLETED, JOB_STATUS_FAILED, JOB_STATUS_PENDING,
-    JOB_STATUS_RUNNING, OPERATION_CREATE_BACKEND, OPERATION_CREATE_BACKEND_AUTH,
-    OPERATION_DELETE_BACKEND,
+    JOB_COMPLETION_DELAY, JOB_STATUSES, JOB_STATUS_COMPLETED, JOB_STATUS_FAILED,
+    JOB_STATUS_PENDING, JOB_STATUS_RUNNING, OPERATION_CREATE_BACKEND,
+    OPERATION_CREATE_BACKEND_AUTH, OPERATION_DELETE_BACKEND, OPERATION_REMOVE_ALL_BACKENDS,
 };
 use service_com_amazonaws_amplifybackend_amplifybackend::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -26,6 +28,13 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The endpoint host an AmplifyBackend request addresses; its first label is the routing
 /// key the router claims the request by.
 const HOST: &str = "amplifybackend.us-east-1.amazonaws.com";
+
+/// The whole message a `Status` outside the service's job-status vocabulary is refused
+/// with: the service's fixed error-message prefix plus the sentence that names the member
+/// and enumerates the set it accepts. Written out here rather than taken from the
+/// handler's own builder, so a reordering or a rewording of either half is caught.
+const REFUSED_STATUS_MESSAGE: &str = "An error occurred while processing your request: \
+     status must be one of FAILED, COMPLETED, RUNNING, PENDING";
 
 /// `ListBackendJobsRequest$MaxResults` is modelled `@range{min:1,max:25}`; these are the
 /// published bounds, which the pagination cases walk and step past.
@@ -387,147 +396,250 @@ async fn listing_twice_reports_the_same_records() {
     }
 }
 
-/// `JobId`, `Operation` and `Status` narrow the reported records; a filter that matches
-/// nothing answers an EMPTY list, never a refusal and never the unfiltered set.
+/// `JobId`, `Operation` and `Status` are ACCEPTED and NOT APPLIED: whatever value they
+/// carry, the answer is the environment's whole job page, scoped by (app, environment)
+/// and the pagination window alone.
+///
+/// The rows differ along what the rule generalises over: WHICH member carries the value,
+/// whether the value matches a stored record, how many records it would have matched had
+/// it been applied, and how many of the three members the request names at once.
 #[tokio::test]
-async fn the_filters_narrow_the_reported_records() {
+async fn the_optional_filters_leave_the_listing_unchanged() {
     let router = router_with_apps(&["dfilter"]);
     let label = "filters";
-    // Two records are seeded and allowed to settle, so a third seeded afterwards is the
-    // only one still in flight: the `Status` rows below then span both states.
-    let settled = seed_all(
+    let seeded = seed_all(
         &router,
         label,
         "dfilter",
+        "staging",
+        &[Seed::CreateBackend, Seed::DeleteBackend, Seed::CreateBackend],
+    )
+    .await;
+    settle().await;
+
+    let (first_create, delete_job, second_create) = (
+        seeded[0].clone(),
+        seeded[1].clone(),
+        seeded[2].clone(),
+    );
+    // Newest first, which is what EVERY row below must report.
+    let mut whole_page = seeded.clone();
+    whole_page.reverse();
+
+    let unfiltered = list(&router, label, "dfilter", "staging", json!({})).await;
+    assert_eq!(
+        listed_ids(&unfiltered),
+        whole_page,
+        "case \"no filter\": expected {whole_page:?}, got {unfiltered}"
+    );
+
+    // Each row is a request document the service accepts. The `operation` values are
+    // this service's own operation names (`state::OPERATION_*`); the `status` values are
+    // its job statuses (`state::JOB_STATUSES`) — the value set the refusal below gates.
+    let rows: Vec<(&str, Value)> = vec![
+        ("no filter", json!({})),
+        (
+            "jobId of the oldest record",
+            json!({ "jobId": first_create }),
+        ),
+        (
+            "jobId of the newest record",
+            json!({ "jobId": second_create }),
+        ),
+        ("jobId no record carries", json!({ "jobId": "0" })),
+        (
+            "jobId that is a uuid this service never issues",
+            json!({ "jobId": "3f1c9a52-0b7e-4a61-9d2f-8c4b7e5a1d30" }),
+        ),
+        (
+            "operation two records carry",
+            json!({ "operation": OPERATION_CREATE_BACKEND }),
+        ),
+        (
+            "operation one record carries",
+            json!({ "operation": OPERATION_DELETE_BACKEND }),
+        ),
+        (
+            "operation no record carries",
+            json!({ "operation": OPERATION_CREATE_BACKEND_AUTH }),
+        ),
+        (
+            "another operation no record carries",
+            json!({ "operation": OPERATION_REMOVE_ALL_BACKENDS }),
+        ),
+        (
+            "status every record carries",
+            json!({ "status": JOB_STATUS_COMPLETED }),
+        ),
+        (
+            "status no record carries",
+            json!({ "status": JOB_STATUS_FAILED }),
+        ),
+        (
+            "another status no record carries",
+            json!({ "status": JOB_STATUS_PENDING }),
+        ),
+        (
+            "a third status no record carries",
+            json!({ "status": JOB_STATUS_RUNNING }),
+        ),
+        (
+            "all three members, each matching one record",
+            json!({
+                "jobId": delete_job,
+                "operation": OPERATION_DELETE_BACKEND,
+                "status": JOB_STATUS_COMPLETED
+            }),
+        ),
+        (
+            "all three members, none matching",
+            json!({
+                "jobId": "0",
+                "operation": OPERATION_CREATE_BACKEND_AUTH,
+                "status": JOB_STATUS_FAILED
+            }),
+        ),
+    ];
+
+    for (row, request) in rows {
+        let body = list(&router, row, "dfilter", "staging", request.clone()).await;
+        assert_eq!(
+            listed_ids(&body),
+            whole_page,
+            "case {row:?} ({request}): expected {whole_page:?}, got {body}"
+        );
+        assert!(
+            body.get("nextToken").is_none(),
+            "case {row:?} ({request}): a page that reached the end mints no token, got {body}"
+        );
+    }
+
+    // The pagination window still bounds the answer, and the window is all that does: a
+    // request naming a value no record carries is paged exactly like the unfiltered walk.
+    let body = list(
+        &router,
+        "a filtered first page",
+        "dfilter",
+        "staging",
+        json!({ "status": JOB_STATUS_FAILED, "maxResults": MIN_MAX_RESULTS }),
+    )
+    .await;
+    assert_eq!(
+        listed_ids(&body),
+        whole_page[..1].to_vec(),
+        "case \"a filtered first page\": expected the newest record alone, got {body}"
+    );
+    let token = field(&body, "nextToken").to_string();
+    assert!(
+        !token.is_empty(),
+        "case \"a filtered first page\": records remain, so a token is minted, got {body}"
+    );
+    let body = list(
+        &router,
+        "a filtered second page",
+        "dfilter",
+        "staging",
+        json!({ "status": JOB_STATUS_FAILED, "maxResults": MIN_MAX_RESULTS, "nextToken": token }),
+    )
+    .await;
+    assert_eq!(
+        listed_ids(&body),
+        whole_page[1..2].to_vec(),
+        "case \"a filtered second page\": expected the next record, got {body}"
+    );
+}
+
+/// A `Status` the service's job-status vocabulary does not hold is REFUSED — HTTP 400,
+/// the error code `ValidationException` and the sentence that enumerates the set — while
+/// every value the vocabulary does hold is answered normally, and the refusal leaves the
+/// environment's records untouched.
+#[tokio::test]
+async fn a_status_outside_the_job_status_set_is_refused() {
+    let router = router_with_apps(&["dstatus"]);
+    let label = "status set";
+    let seeded = seed_all(
+        &router,
+        label,
+        "dstatus",
         "staging",
         &[Seed::CreateBackend, Seed::DeleteBackend],
     )
     .await;
     settle().await;
-    let in_flight = seed(&router, label, "dfilter", "staging", Seed::CreateBackend).await;
+    let mut whole_page = seeded.clone();
+    whole_page.reverse();
 
-    let (create_backend_job, delete_backend_job) = (settled[0].clone(), settled[1].clone());
-    // Newest first: the in-flight record, then the delete record, then the first create.
-    let all = vec![
-        in_flight.clone(),
-        delete_backend_job.clone(),
-        create_backend_job.clone(),
-    ];
-
-    // Which in-flight status the newest record reports depends on how far the clock has
-    // moved since it was recorded, so the status rows below assert the PARTITION the
-    // filter makes rather than naming the phase the record is in.
-    let unfiltered = list(&router, label, "dfilter", "staging", json!({})).await;
-    let in_flight_status = listed(&unfiltered)
-        .first()
-        .map(|record| field(record, "status").to_string())
-        .unwrap_or_default();
-    assert!(
-        [JOB_STATUS_PENDING, JOB_STATUS_RUNNING].contains(&in_flight_status.as_str()),
-        "case \"the newest record\": a job that has not settled reports an in-flight status, got {in_flight_status:?}"
-    );
-
-    // Each row is a filter document and the job ids it must report, newest first.
-    let rows: Vec<(&str, Value, Vec<String>)> = vec![
-        ("no filter", json!({}), all.clone()),
-        (
-            "jobId of the oldest record",
-            json!({ "jobId": create_backend_job }),
-            vec![create_backend_job.clone()],
-        ),
-        (
-            "jobId of the newest record",
-            json!({ "jobId": in_flight }),
-            vec![in_flight.clone()],
-        ),
-        (
-            "jobId no record carries",
-            json!({ "jobId": "0" }),
-            Vec::new(),
-        ),
-        (
-            "operation CreateBackend",
-            json!({ "operation": OPERATION_CREATE_BACKEND }),
-            vec![in_flight.clone(), create_backend_job.clone()],
-        ),
-        (
-            "operation DeleteBackend",
-            json!({ "operation": OPERATION_DELETE_BACKEND }),
-            vec![delete_backend_job.clone()],
-        ),
-        (
-            "operation no record carries",
-            json!({ "operation": OPERATION_CREATE_BACKEND_AUTH }),
-            Vec::new(),
-        ),
-        (
-            "status no record carries",
-            json!({ "status": JOB_STATUS_FAILED }),
-            Vec::new(),
-        ),
-        (
-            "operation and status together",
-            json!({ "operation": OPERATION_DELETE_BACKEND, "status": JOB_STATUS_COMPLETED }),
-            vec![delete_backend_job.clone()],
-        ),
-        (
-            "a jobId that the status filter excludes",
-            json!({ "jobId": create_backend_job, "status": JOB_STATUS_FAILED }),
-            Vec::new(),
-        ),
-    ];
-
-    for (row, request, expected) in rows {
-        let body = list(&router, row, "dfilter", "staging", request.clone()).await;
-        assert_eq!(
-            listed_ids(&body),
-            expected,
-            "case {row:?} ({request}): expected {expected:?}, got {body}"
-        );
-    }
-
-    // The `Status` filter PARTITIONS the records: every record a status row reports
-    // carries that status, the two records that have settled are reported for COMPLETED,
-    // and the record still in flight is reported by exactly ONE status — whichever phase
-    // the clock has moved it to by then, which is why these rows read the partition rather
-    // than naming the phase.
-    let mut in_flight_hits = 0usize;
-    for status in [
-        JOB_STATUS_PENDING,
-        JOB_STATUS_RUNNING,
-        JOB_STATUS_COMPLETED,
-    ] {
+    // Accepted: every status the service names, spelled as it spells it.
+    for status in JOB_STATUSES {
         let body = list(
             &router,
             status,
-            "dfilter",
+            "dstatus",
             "staging",
             json!({ "status": status }),
         )
         .await;
-        for record in listed(&body) {
-            assert_eq!(
-                field(&record, "status"),
-                status,
-                "case {status:?}: every record reported for a status carries it, got {record}"
-            );
-        }
-        let reported = listed_ids(&body);
-        if status == JOB_STATUS_COMPLETED {
-            for settled_id in [&create_backend_job, &delete_backend_job] {
-                assert!(
-                    reported.contains(settled_id),
-                    "case {status:?}: a record that has settled is reported, got {reported:?}"
-                );
-            }
-        }
-        if reported.contains(&in_flight) {
-            in_flight_hits += 1;
-        }
+        assert_eq!(
+            listed_ids(&body),
+            whole_page,
+            "case {status:?}: a status the service names is accepted, got {body}"
+        );
     }
+
+    // Refused: anything else. The rows differ along HOW the value misses the set — a word
+    // that is no status, the lowercase and mixed-case spellings of ones that are, a
+    // truncation, a value padded with whitespace, and a status of another service's
+    // vocabulary.
+    let refused = [
+        "NOT_A_STATUS",
+        "completed",
+        "Completed",
+        "failed",
+        "running",
+        "pending",
+        "COMPLETE",
+        " COMPLETED",
+        "COMPLETED ",
+        "SUCCEEDED",
+    ];
+    for value in refused {
+        let (status, body) = call(
+            &router,
+            "POST",
+            "/backend/dstatus/job/staging",
+            Some(json!({ "status": value })),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {value:?}: a status outside the set is refused, got {status} {body}"
+        );
+        let wire_code = body
+            .get("__type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            wire_code.ends_with("ValidationException"),
+            "case {value:?}: expected ValidationException, got {wire_code:?} in {body}"
+        );
+        assert_eq!(
+            field(&body, "code"),
+            "ValidationException",
+            "case {value:?}: the body carries the error code, got {body}"
+        );
+        assert_eq!(
+            field(&body, "message"),
+            REFUSED_STATUS_MESSAGE,
+            "case {value:?}: expected the sentence that enumerates the set, got {body}"
+        );
+    }
+
+    // The refusals changed nothing: the environment still lists exactly its own jobs.
+    let body = list(&router, label, "dstatus", "staging", json!({})).await;
     assert_eq!(
-        in_flight_hits, 1,
-        "the record in flight is reported by exactly one status filter, got {in_flight_hits}"
+        listed_ids(&body),
+        whole_page,
+        "case {label:?}: the records survive every refusal, got {body}"
     );
 }
 

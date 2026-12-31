@@ -19,9 +19,10 @@
 //! * an `aws:waitForAwsResourceProperty` step reads the same way but WAITS: the execution
 //!   stays `InProgress` and the steps after it `Pending` until the property is at a desired
 //!   value, and it reaches `Success` once a client has put it there;
-//! * a step whose call the API REFUSES fails at the invocation of that call: the refusal the
-//!   called service worded is what its `FailureMessage` carries and what its
-//!   `FailureDetails` report under `VerificationErrorMessage`.
+//! * a step whose call the API REFUSES fails while that call was being invoked: the refusal
+//!   the called service worded is what its `FailureMessage` carries and what its
+//!   `FailureDetails` report under `VerificationErrorMessage`, classified as a failure of the
+//!   action rather than of a condition the step verified.
 //!
 //! An automation is `Pending` until the service picks it up, so the cases move the clock to
 //! that instant through the service's own state (`automation_step_actions::pick_up`) rather
@@ -100,6 +101,10 @@ struct AssertRow {
     status: &'static str,
     /// The `FailureMessage` the failing step must carry, when it fails.
     failure: Option<String>,
+    /// The `FailureDetails$FailureType` that failure must be classified as: a step whose own
+    /// condition did not hold is a `Verification` failure, and one whose call the API REFUSED
+    /// is a failure of the action that was being invoked.
+    failure_type: &'static str,
 }
 
 /// An `aws:assertAwsResourceProperty` step succeeds when the property it reads is at one of
@@ -132,6 +137,7 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
             }),
             status: "Success",
             failure: None,
+            failure_type: "",
         },
         AssertRow {
             case: "the last of several values the step desires",
@@ -143,6 +149,7 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
             }),
             status: "Success",
             failure: None,
+            failure_type: "",
         },
         AssertRow {
             case: "another member of the same answer",
@@ -154,6 +161,7 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
             }),
             status: "Success",
             failure: None,
+            failure_type: "",
         },
         AssertRow {
             case: "a value outside the one the step desires",
@@ -165,6 +173,7 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
             }),
             status: "Failed",
             failure: mismatch("observed-blue", "'wanted-green'"),
+            failure_type: "Verification",
         },
         AssertRow {
             case: "a value outside several the step desires",
@@ -176,6 +185,7 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
             }),
             status: "Failed",
             failure: mismatch("observed-blue", "'wanted-green', 'wanted-red'"),
+            failure_type: "Verification",
         },
         AssertRow {
             case: "a selector the answer holds no value at",
@@ -187,6 +197,7 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
             }),
             status: "Failed",
             failure: None,
+            failure_type: "",
         },
         AssertRow {
             case: "a call the API refuses",
@@ -203,6 +214,7 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
                  Automation Service Troubleshooting Guide for more diagnosis details."
                     .to_string(),
             ),
+            failure_type: "Action",
         },
     ];
 
@@ -212,6 +224,7 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
         inputs,
         status: expected,
         failure,
+        failure_type,
     } in rows
     {
         put(&router, GATE_PARAMETER, held).await;
@@ -247,19 +260,37 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
                 "case {case:?}: expected the step to report the mismatch Systems Manager words, \
                  got {confirm}"
             );
+            let reported = failure
+                .trim_start_matches("Step fails when it is Execute/Cancelling action. ")
+                .trim_end_matches(
+                    ". Please refer to Automation Service Troubleshooting Guide for more \
+                     diagnosis details.",
+                );
+            // A step whose own condition did not hold records that mismatch and nothing else;
+            // one whose call was REFUSED records the call it made beside the refusal. The
+            // refused row's `ExceptionMessage` is EMPTY because that is what the called service
+            // worded: Parameter Store's `ParameterNotFound` answer carries a code and no
+            // message, and the member reports the message that service sent rather than one
+            // composed here.
+            let expected_details = if failure_type == "Action" {
+                json!({
+                    "VerificationErrorMessage": [reported],
+                    "ExceptionMessage": [""],
+                    "ServiceName": ["ssm"],
+                    "APIName": ["GetParameter"],
+                    "StatusCode": ["400"],
+                })
+            } else {
+                json!({"VerificationErrorMessage": [reported]})
+            };
             assert_eq!(
                 confirm["FailureDetails"],
                 json!({
                     "FailureStage": "Invocation",
-                    "FailureType": "Verification",
-                    "Details": {"VerificationErrorMessage": [failure
-                        .trim_start_matches("Step fails when it is Execute/Cancelling action. ")
-                        .trim_end_matches(
-                            ". Please refer to Automation Service Troubleshooting Guide for more \
-                             diagnosis details."
-                        )]},
+                    "FailureType": failure_type,
+                    "Details": expected_details,
                 }),
-                "case {case:?}: expected the verification details of a refused step, got {confirm}"
+                "case {case:?}: expected the failure classified {failure_type}, got {confirm}"
             );
         }
     }

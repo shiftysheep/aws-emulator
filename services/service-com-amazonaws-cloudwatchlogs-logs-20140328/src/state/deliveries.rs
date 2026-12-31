@@ -441,6 +441,45 @@ pub fn delivery_destination_type_for_arn(arn: &str) -> Option<&'static str> {
 /// ([`crate::ops::types::DELIVERY_DESTINATION_TYPE_VALUES`]), never a string typed here.
 pub const TRACE_DELIVERY_DESTINATION_TYPE: &str = "XRAY";
 
+/// How CloudWatch Logs refuses a `roleArn` on a delivery destination that is not a trace one:
+/// "This parameter is supported only for X-Ray trace delivery destinations"
+/// (`PutDeliveryDestination$roleArn`). Fixed text whose one interpolation is that type as the
+/// model's enum spells it ([`TRACE_DELIVERY_DESTINATION_TYPE`]), so the sentence and the check
+/// name the same kind of destination.
+pub fn role_arn_unsupported_message() -> String {
+    format!("roleArn is only supported for {TRACE_DELIVERY_DESTINATION_TYPE} delivery destinations.")
+}
+
+/// How CloudWatch Logs refuses an `outputFormat` on a TRACE delivery destination: that member
+/// is "The format for the logs that this delivery destination will receive"
+/// (`PutDeliveryDestination$outputFormat`) and a trace destination receives traces rather than
+/// logs, so none of the formats applies to one.
+///
+/// Fixed text for the class, carrying nothing of the request — not the format it named and not
+/// the destination's name.
+pub const TRACE_DESTINATION_OUTPUT_FORMAT_MESSAGE: &str =
+    "XRay delivery destination does not support any output format.";
+
+/// How CloudWatch Logs refuses a put that carries `tags` for a delivery destination the
+/// account ALREADY holds: `tags` is "An optional list of key-value pairs to associate with the
+/// resource", which is a thing said as the resource is created — a later tag change is
+/// `TagResource`'s — so a put that would UPDATE a destination may not carry one.
+///
+/// Fixed text for the class, carrying neither the tags nor the destination's name. It travels
+/// under `ConflictException`, the error the operation declares for a put that collides with a
+/// resource that already exists.
+pub const TAGS_ON_UPDATE_MESSAGE: &str =
+    "Tags can only be provided when a resource is being created, not updated.";
+
+/// How CloudWatch Logs refuses a put that would give a delivery destination the account
+/// already holds a DIFFERENT `outputFormat`: the format is the shape the destination's
+/// receiver reads, which cannot be changed under the deliveries already pointing at it, so the
+/// refusal says to create another destination instead.
+///
+/// Fixed text for the class, carrying neither format and not the destination's name.
+pub const OUTPUT_FORMAT_UPDATE_MESSAGE: &str = "Update to existing Delivery Destination with new \
+     Output Format is not allowed. Please create a new Delivery Destination instead.";
+
 /// The ARN service namespace of CloudWatch Logs itself, the vendor whose
 /// `destinationResourceArn` must name a log group.
 pub(super) const CLOUDWATCH_LOGS_VENDOR: &str = "logs";

@@ -159,6 +159,10 @@ impl From<CreateWebFunctionRevisionErrorModeled> for CreateWebFunctionRevisionEr
     }
 }
 
+/// The member a constraint clause names this create's environment-variable map by, as the
+/// request spells it: the map sits on the revision's own service configuration.
+const ENVIRONMENT_VARIABLES_MEMBER: &str = "serviceConfig.environmentVariables";
+
 /// Refuse a create addressed at a web function this store does not hold in the Region the
 /// call was signed for. `key` is the identity the request's `functionName` resolved to;
 /// `identifier` is the value the request addressed the function by, which the refusal names
@@ -234,6 +238,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ValidationException { message },
             )
             .into());
+        }
+
+        // An environment-variable name outside the modelled key shape is refused before
+        // anything is read or stored: no walk ahead of this handler reports a map's KEY, so
+        // the key shape is applied here (`crate::state::map_key_constraints`).
+        if let Some(variables) = input.service_config.environment_variables.as_ref() {
+            if let Some(message) = crate::state::environment_variable_name_refusal(
+                ENVIRONMENT_VARIABLES_MEMBER,
+                variables,
+            ) {
+                return Err(CreateWebFunctionRevisionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

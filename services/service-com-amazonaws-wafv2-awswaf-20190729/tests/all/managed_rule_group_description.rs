@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    ManagedRuleGroupDescriptor, ManagedVersionState, PublishedRuleAction,
+    ManagedRuleGroupDescriptor, ManagedVersionState, PublishedManagedRule, PublishedRuleAction,
     MANAGED_RULE_GROUP_CATALOGUE,
 };
 
@@ -131,9 +131,11 @@ async fn every_catalogued_group_is_described_from_the_published_catalogue() {
                  default, got {response}"
             );
 
-            // One topic for every announced change, exactly as
-            // `DescribeAllManagedProducts` reports it.
-            let expected_topic = expected_topic();
+            // One topic for every announced change, for a group whose vendor offers
+            // it in named versions and so has version changes to announce; a group
+            // offered in no named versions names no topic at all and the member is
+            // absent.
+            let expected_topic = group.is_versioning_supported.then(expected_topic);
             assert_eq!(
                 response["SnsTopicArn"],
                 json!(expected_topic),
@@ -179,6 +181,7 @@ async fn every_catalogued_group_is_described_from_the_published_catalogue() {
                 .iter()
                 .filter_map(|rule| rule.label())
                 .chain(group.rule_named_labels())
+                .chain(group.published_labels.iter().copied())
                 .map(|label| format!("{namespace}{label}"))
                 .chain(group.token_labels.iter().map(|label| (*label).to_string()))
                 .collect();
@@ -204,10 +207,9 @@ async fn every_catalogued_group_is_described_from_the_published_catalogue() {
             let expected_consumed: BTreeSet<String> = group
                 .rules
                 .iter()
-                .filter_map(|rule| {
-                    rule.consumed_label()
-                        .map(|label| format!("{namespace}{label}"))
-                })
+                .filter_map(PublishedManagedRule::consumed_label)
+                .chain(group.matched_published_labels.iter().copied())
+                .map(|label| format!("{namespace}{label}"))
                 .collect();
             assert_eq!(
                 reported_labels(&response, "ConsumedLabels")

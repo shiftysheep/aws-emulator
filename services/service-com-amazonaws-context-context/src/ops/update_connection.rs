@@ -468,7 +468,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "A list replaces the stored list, and an empty list clears it."
             record.glue_connection_mappings = mappings;
         }
-        record.updated_at = now;
+        record.updated_at = crate::state::write_instant(now, record.updated_at);
 
         if publishes {
             // `publish`'s doc: "If true, AWS Context configures catalog synchronization.

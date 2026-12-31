@@ -439,6 +439,42 @@ pub fn node_type_family(node_type: &str) -> Option<&'static NodeTypeFamily> {
         })
 }
 
+/// The FAMILY segment of a published node type's name — `cache.r6gd.xlarge` is
+/// `r6gd` — or `None` when no published family carries that name.
+///
+/// Read off the catalogue family the name belongs to ([`node_type_family`]), so
+/// the segment is always one this service publishes rather than whatever a
+/// request wrote between the dots. The name is read case-insensitively, like
+/// [`is_published_node_type`]: the catalogue spells every node type in lowercase
+/// and a supplied node type is whatever the request wrote.
+pub fn node_type_family_segment(node_type: &str) -> Option<&'static str> {
+    node_type_family(&node_type.to_ascii_lowercase())
+        .and_then(|family| family.prefix.strip_prefix(NODE_TYPE_PREFIX))
+}
+
+/// The letter a BURSTABLE family's name begins with: the catalogue's general
+/// purpose group names T4g, T3, T2 (and the previous generation T1) beside the M
+/// families, and those are the burstable ones.
+const BURSTABLE_FAMILY_CLASS: char = 't';
+
+/// True when `node_type` belongs to one of the catalogue's burstable families;
+/// see [`BURSTABLE_FAMILY_CLASS`].
+pub fn is_burstable_node_type(node_type: &str) -> bool {
+    node_type_family_segment(node_type)
+        .is_some_and(|segment| segment.starts_with(BURSTABLE_FAMILY_CLASS))
+}
+
+/// True when `node_type` belongs to one of the catalogue's Graviton families.
+///
+/// The catalogue spells every Graviton family's generation with a trailing `g` —
+/// `m7g`, `m6g`, `r7g`, `r6g`, the burstable `t4g` and the data-tiering `r6gd` —
+/// which is what tells them apart from the families of the same classes that are
+/// not (`m5`, `m4`, `r5`, `r4`, `t3`).
+pub fn is_graviton_node_type(node_type: &str) -> bool {
+    node_type_family_segment(node_type)
+        .is_some_and(|segment| segment.ends_with('g') || segment.ends_with("gd"))
+}
+
 /// Whether a NEW cluster can be created on `node_type`: its family is one the
 /// catalogue does not hold apart under "Previous generation: (not recommended.
 /// Existing clusters are still supported but creation of new clusters is not

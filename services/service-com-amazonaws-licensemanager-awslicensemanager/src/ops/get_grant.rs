@@ -171,11 +171,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // `Version` picks one version of the grant. Only the version the create
-        // minted exists until `CreateGrantVersion` adds another, so any other
-        // version names nothing and is refused rather than answered with a
-        // different version's grant. The requested value is not echoed: the member
-        // carries no modelled length.
+        // The ARN and the `Version` resolve as ONE identity: `Version` picks one
+        // version of the grant, and only the version the create minted exists until
+        // `CreateGrantVersion` adds another. A pair that names no stored version
+        // therefore names no grant, and is refused in the sentence this service
+        // states for a grant ARN that names no such grant, over the ARN exactly as
+        // the request supplied it. The class stays the one a refused parameter value
+        // is answered under here: nothing recorded shows this service answering an
+        // unresolvable pair under the ARN branch's own class.
         if input
             .version
             .as_deref()
@@ -183,10 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(GetGrantErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
-                    message: Some(format!(
-                        "the grant '{}' has no such Version; its current version is '{}'",
-                        grant.arn, grant.version
-                    )),
+                    message: Some(crate::state::invalid_grant_arn_message(&input.grant_arn)),
                 },
             )
             .into());

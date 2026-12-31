@@ -377,8 +377,8 @@ fn stated_count_rule(name: &str) -> Option<&'static str> {
     }
 }
 
-/// How `States.Format` renders its template, and what it reports when the arguments it
-/// was handed are not one per `{}` occurrence in it.
+/// How `States.Format` renders its template, and what it reports when the template cannot
+/// be read or the arguments it was handed are not one per `{}` occurrence in it.
 ///
 /// `raw` carries each argument's own TEXT ([`apply_intrinsic`]), because the backslash
 /// escaping of `'`, `{`, `}` and `\` is syntax of that text: a brace pair is a
@@ -390,6 +390,11 @@ fn stated_count_rule(name: &str) -> Option<&'static str> {
 /// ([`argument_value`], [`without_escapes`]). A template or an argument that came from a
 /// path or a nested invocation is not invocation text, so a backslash in it is data of
 /// its own.
+///
+/// Every BARE `{` of the template opens a placeholder that the very next character has to
+/// close: a template that leaves one open is one the function cannot render at all, so
+/// the call fails with the sentence the service states for it
+/// ([`FORMAT_TEMPLATE_UNCLOSED`]) rather than rendering the broken template.
 ///
 /// RECORDED: a template that is not a string is rendered as the JSON text of the value it
 /// carries, and the placeholders are counted in THAT text — so the argument count is
@@ -413,7 +418,12 @@ fn format_rendered(arguments: &[Value], raw: &[String]) -> Result<Value, Invalid
                     rendered.push(escaped);
                 }
             }
-            '{' if characters.peek() == Some(&'}') => {
+            '{' => {
+                // A brace the next character does not close opens a placeholder the
+                // template never closes, which is no template this function renders.
+                if characters.peek() != Some(&'}') {
+                    return Err(Invalid::Function(FORMAT_TEMPLATE_UNCLOSED.to_string()));
+                }
                 characters.next();
                 let value = arguments.get(next).ok_or(Invalid::Arguments)?;
                 let written = raw.get(next).and_then(|text| quoted_literal(text));

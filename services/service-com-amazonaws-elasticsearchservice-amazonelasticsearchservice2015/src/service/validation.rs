@@ -48,9 +48,30 @@
 //!   it rejected ([`quoting_collections`]);
 //! * a `@pattern` requirement quotes the expression the service PUBLISHES for the member's
 //!   shape ([`crate::state::quoted_pattern`], the one home for that choice, which the
-//!   handler-stated clauses reach too).
+//!   handler-stated clauses reach too);
+//! * the two parts of a clause this API publishes for a SHAPE rather than deriving from the
+//!   model ([`published_clauses`]): the shape whose clause about a value past its length
+//!   ceiling states no value, and the requirement set stated at a collection member the input
+//!   shapes name only under the structure that holds it.
+//!
+//! Two things about the message as a WHOLE are this API's too:
+//!
+//! * the ORDER its clauses are stated in, which is by the member each names
+//!   ([`as_this_api_states_them`]) rather than the order the validating walk reached them in;
+//! * whether its clauses state the submitted values AT ALL, which is one answer for the whole
+//!   report ([`reports_no_value`]) rather than one per clause.
 //!
 //! Everything else keeps the framework's own clause, verbatim.
+//!
+//! ONE refusal of this surface is not a wording of the modelled constraints at all: a
+//! `CognitoOptions$RoleArn` that is not a well-formed IAM role ARN is refused for NOT BEING
+//! ONE ([`invalid_role_arn`], over the rule `crate::state::role_arn_refusal` states once for
+//! the handlers as well). That form rule holds for a value of any length, and the member's
+//! `@length` lower bound is a bound a value of the wrong form usually trips too, so the
+//! report is decided here — where the value the request carried is in hand — rather than
+//! being left to the length clause the boundary walk found.
+
+mod published_clauses;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -103,13 +124,20 @@ pub(super) const RENDERED_POSITIONS: usize = 1024;
 /// This front door echoes the value a member submitted while it has ONE thing to say about
 /// that member, and states the member and its requirements alone once it has several: what
 /// distinguishes the clauses of such a report is the requirement each names, and the value
-/// is the same in all of them. A member with one violation keeps the echo, whatever it
-/// carried and wherever it was bound — a URI label, a query parameter, a body member nested
-/// in a structure.
+/// is the same in all of them. Which members those are is read here, and whether a REPORT
+/// states any value at all is decided over them ([`reports_no_value`]).
+///
+/// A violation on a collection's ELEMENT is not counted: however many constraints the
+/// elements of one collection break, this API states them as ONE clause at the collection
+/// member over the element shape's whole set, so there is no repeated value half to drop —
+/// and the one clause quotes the collection the request carried.
 fn members_stated_without_their_value(violations: &[Violation]) -> BTreeSet<String> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut several: BTreeSet<String> = BTreeSet::new();
-    for violation in violations {
+    for violation in violations
+        .iter()
+        .filter(|violation| list_of_element(&violation.path).is_none())
+    {
         if !seen.insert(violation.path.as_str()) {
             several.insert(violation.path.clone());
         }
@@ -138,19 +166,112 @@ pub(super) fn refusal(
     if violations.is_empty() {
         return None;
     }
+    if let Some(stated) = invalid_role_arn(violations) {
+        return Some(stated);
+    }
     let lists = if violations.iter().any(needs_the_submitted_collection) {
         lists
     } else {
         HashMap::new()
     };
     let stated = quoting_collections(violations, &lists);
-    let without_value = members_stated_without_their_value(&stated);
-    ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding(
-        &in_hashed_value_set_order(&stated),
+    let states_no_value = reports_no_value(&stated);
+    ::service_common::validation_message::aws_validation_refusal_over_elements_stating_quoting_withholding_violations(
+        &as_this_api_states_them(&stated),
         &input_schemas(),
         crate::state::quoted_pattern,
-        |collection| lists.get(collection).cloned(),
-        |path| without_value.contains(path),
+        |collection| {
+            (!states_no_value)
+                .then(|| lists.get(collection).cloned())
+                .flatten()
+        },
+        |violation| states_no_value && violation.value.is_some(),
+        published_clauses::stated_element_set,
+    )
+}
+
+/// The refusal this API gives a Cognito role ARN that is not a well-formed IAM role ARN,
+/// when the boundary walk ALSO found that value outside the `@length` its shape declares —
+/// or `None` when no violation of this refusal names such a value.
+///
+/// The FORM rule is the service's own ([`crate::state::role_arn_refusal`], where the surface
+/// states it once for the handlers that store Cognito options too), and it is decided before
+/// the modelled constraints are worded because that is the reason the service gives: a value
+/// that is not a role ARN is refused for not being one, whatever its length, and the member's
+/// `@length` lower bound is a bound a value of the wrong FORM frequently trips as well.
+/// Wording the length clause instead would tell a caller to pad a value that cannot be made
+/// into a role ARN by padding.
+///
+/// It is stated over the value the REQUEST carried — the violation's own echo, restored to
+/// the caller's bytes by the collecting walk `crate::service::stated_refusal` runs — so the
+/// sentence names the ARN as supplied. The whole report is this one sentence: it is the
+/// reason the request was refused, not one clause among the modelled ones.
+fn invalid_role_arn(violations: &[Violation]) -> Option<Refused> {
+    let path = crate::state::cognito_role_arn_path();
+    let message = violations
+        .iter()
+        .filter(|violation| violation.path == path && !violation.sensitive)
+        .find_map(|violation| crate::state::role_arn_refusal(violation.value.as_deref()?))?;
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_string(),
+        message,
+    })
+}
+
+/// The error code this API answers a constraint refusal with on its JSON protocol, and the
+/// code the framework's own default picks there — named here so a message this module
+/// chooses always travels with its matching code.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// Whether the REPORT states no submitted value in any of its clauses.
+///
+/// This front door quotes the values a request submitted while it can quote EVERY one of
+/// them, and names the members and their requirements alone once it cannot quote one: the
+/// value half is a property of the report rather than of the clause it would sit in. Two
+/// things make a value unquotable, and either one decides the whole report:
+///
+/// * a member the request broke SEVERAL constraints of
+///   ([`members_stated_without_their_value`]) — what distinguishes those clauses is the
+///   requirement each names, and the value is the same in all of them;
+/// * a value past the ceiling of a shape whose published form states none
+///   ([`published_clauses::withholds_the_value_past_the_ceiling`]).
+///
+/// A clause about a member that was not there AT ALL keeps its own half: `Value null at
+/// '<member>' …` is about the request's SHAPE rather than about a value it carried, so there
+/// is no value in it to drop — which is what the `value.is_some()` half of the predicate
+/// above states.
+fn reports_no_value(violations: &[Violation]) -> bool {
+    let several = members_stated_without_their_value(violations);
+    violations.iter().any(|violation| {
+        several.contains(&violation.path)
+            || published_clauses::withholds_the_value_past_the_ceiling(violation)
+    })
+}
+
+/// `violations` as this API STATES them: ordered by the member each clause names, with every
+/// enumerated value set they report listed in the order this front door states one.
+///
+/// The value SET order is the order a hash table over the admitted values is walked
+/// ([`::service_common::validation_message::in_hashed_enum_order`], the fleet's one home for
+/// it), which is the order a recorded refusal of this surface lists a set in — the model
+/// declares `EngineType` `[OpenSearch, Elasticsearch]`
+/// (`smithy_query(query="shape",shape="EngineType")`) and codegen hands the walk the values
+/// sorted, so neither of those orders is what a clause states. MEMBERSHIP is untouched, and
+/// so is every other part of each violation: only the order inside the bracketed set changes.
+///
+/// The ORDER is the member path's ([`::service_common::validation_message::in_member_path_order`],
+/// the fleet's one home for it), not the order the validating walk reached the violations in —
+/// which is the input shape's member declaration order, a fact about the model rather than
+/// about the request. It is STABLE and over the path alone, so two requirements of ONE member
+/// keep the order the walk collected them in and only the members move; a constraint one of a
+/// collection's elements broke sorts under the element's path, which carries the collection
+/// member's own as its prefix, so it sorts where the member it is stated at does.
+fn as_this_api_states_them(violations: &[Violation]) -> Refusal {
+    Refusal::Invalid(
+        ::service_common::validation_message::in_member_path_order(violations)
+            .into_iter()
+            .map(::service_common::validation_message::in_hashed_enum_order)
+            .collect::<Vec<Violation>>(),
     )
 }
 
@@ -208,25 +329,6 @@ fn quoting_collections(violations: &[Violation], lists: &HashMap<String, String>
             quoting_an_empty_submitted_collection(quoted)
         })
         .collect()
-}
-
-/// `violations` with every enumerated value set they report listed in the order this front
-/// door states one.
-///
-/// The ORDER is the order a hash table over the admitted values is walked
-/// ([`::service_common::validation_message::in_hashed_enum_order`], the fleet's one home for
-/// it), which is the order a recorded refusal of this surface lists a set in — the model
-/// declares `EngineType` `[OpenSearch, Elasticsearch]`
-/// (`smithy_query(query="shape",shape="EngineType")`) and codegen hands the walk the values
-/// sorted, so neither of those orders is what a clause states. MEMBERSHIP is untouched, and
-/// so is every other part of the violation: only the order inside the bracketed set changes.
-fn in_hashed_value_set_order(violations: &[Violation]) -> Refusal {
-    Refusal::Invalid(
-        violations
-            .iter()
-            .map(::service_common::validation_message::in_hashed_enum_order)
-            .collect::<Vec<Violation>>(),
-    )
 }
 
 /// Every INPUT shape of this service, as the generated schema statics.

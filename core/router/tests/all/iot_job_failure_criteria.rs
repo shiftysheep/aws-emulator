@@ -299,7 +299,7 @@ const ABORT_ROWS: &[AbortRow] = &[
 #[test]
 fn a_jobs_abort_criteria_cancel_the_job_and_the_executions_still_queued() {
     on_the_emulator("iot-job-abort-criteria", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             for row in ABORT_ROWS {
                 let case = row.case;
                 let reporting = format!("{}-first", row.job_id);
@@ -503,7 +503,7 @@ const RETRY_ROWS: &[RetryRow] = &[
 #[test]
 fn a_jobs_retry_criteria_requeue_the_failures_they_cover_until_the_retries_are_spent() {
     on_the_emulator("iot-job-retry-criteria", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             for row in RETRY_ROWS {
                 let case = row.case;
                 let thing_name = format!("{}-device", row.job_id);
@@ -591,7 +591,7 @@ fn an_execution_its_retries_requeue_counts_towards_no_abort_until_they_are_spent
     const JOB_ID: &str = "retry-then-abort";
 
     on_the_emulator("iot-job-retry-then-abort", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let reporting = format!("{JOB_ID}-first");
             let waiting = format!("{JOB_ID}-second");
             create_thing(&router, CASE, &reporting).await;

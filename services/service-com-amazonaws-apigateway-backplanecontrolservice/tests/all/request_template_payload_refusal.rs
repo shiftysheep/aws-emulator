@@ -90,9 +90,10 @@ const ROWS: &[Row] = &[
         answered: r#"{"stage":"test"}"#,
     },
     Row {
-        case: "a request template naming a variable outside the language, which is the api's",
+        case: "a request template naming a transformation outside the language, which is the \
+               api's",
         path_part: "unnamed",
-        request_template: r#"{"statusCode": 200, "who": "$whatever.name"}"#,
+        request_template: r#"{"statusCode": 200, "who": "$util.validateProperty('a', 'b')"}"#,
         response_template: r#"{"who":"$input.path('$.who')"}"#,
         body: WHOLE,
         status: 500,

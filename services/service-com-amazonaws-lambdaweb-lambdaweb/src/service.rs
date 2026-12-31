@@ -23,16 +23,17 @@
 //!   things: its own modelled request space, and a request addressed to the name
 //!   one of its stored web function endpoints publishes ([`published_endpoint_host`]).
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. This service takes it for ONE request: a request addressed to the
-//!   name a web function endpoint publishes as its `domainName`, which names no
-//!   modelled operation at all and is served by that endpoint's own decision
-//!   ([`published_endpoint_host`]). Every other request resolves through the
-//!   generated routing table.
+//!   correctly. This service takes it for ONE request that names no modelled operation at
+//!   all: a request addressed to the name a web function endpoint publishes, served by
+//!   that endpoint's own decision ([`published_endpoint_host`]). Every other request is
+//!   served by the operation the generated routing table would resolve for it, behind the
+//!   shared quoted-refusals wrapper ([`submitted_values`]), which is no re-route.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. This service restates ONE thing in it: the order an
-//!   enumerated type's admissible values are listed in (`enum_value_sets`), which is
-//!   the order its own table of those values is walked rather than the model's
-//!   declaration order. Every other refusal keeps the framework's wording.
+//!   before any handler ran. What it states differently lives in ONE place
+//!   ([`stated_refusals`]): the expression a `@pattern` requirement names, where a
+//!   constraint broken by a collection's elements is reported, and the order an enumerated
+//!   type's admissible values are listed in (`enum_value_sets`). The code, the envelope,
+//!   the member paths and every other requirement stay the framework's.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -60,8 +61,16 @@ mod enum_value_sets;
 /// endpoint, and the endpoint decision that answers them.
 pub mod published_endpoint_host;
 
+/// How this service states a constraint refusal: the expression a `@pattern` requirement
+/// names, and where a constraint broken by a collection's elements is reported.
+pub mod stated_refusals;
+
+/// Every modelled operation, served so that a constraint clause quotes the value the request
+/// carried rather than the framework's own rendering of it.
+mod submitted_values;
+
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -88,6 +97,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Held in a field, built once, because `override_operation` hands back a reference
     /// borrowed from `&self`.
     published_endpoint: published_endpoint_host::PublishedEndpointHost<Eng>,
+    /// This service's modelled operations, each served behind the shared quoted-refusals
+    /// wrapper ([`submitted_values`]). Keyed by the routing key the protocol resolves — the
+    /// key the generated table is keyed by — so this resolves the operation that table
+    /// would and re-routes nothing.
+    submitted_values: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -104,6 +118,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
             published_endpoint: published_endpoint_host::PublishedEndpointHost::new(Arc::clone(
                 &engine,
             )),
+            submitted_values: submitted_values::operations(&engine),
             engine,
         }
     }
@@ -139,12 +154,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             crate::ROUTE_PATH_SEGMENTS,
             None,
         )
-        // And a PUBLISHED ENDPOINT's own traffic: a request addressed to the name an
-        // endpoint this service holds publishes as its `domainName`
-        // ([`published_endpoint_host::claims_parts`]). Such a request names no modelled
-        // operation and its host's first label names no service, so the front door could
-        // resolve no target service for it and answered `404 UnknownService`, for the one name
-        // this service told the caller to send its requests to.
+        // And a PUBLISHED ENDPOINT's own traffic: a request addressed to the NAME an endpoint
+        // this service holds is known by in a zone of this emulator's own, kept beside the
+        // address it publishes ([`published_endpoint_host::claims_parts`]). Such a request
+        // names no modelled operation and its host's first label names no service, so the
+        // front door could resolve no target service for it and answered `404 UnknownService`,
+        // for a name this service itself answers for.
         //
         // The claim is narrowed to an endpoint this store HOLDS, read from the one shared
         // store, rather than to a host or a path shape alone, so one request keeps one
@@ -175,20 +190,35 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // answer are decided by the one rule. The plane AUTHENTICATES the caller itself,
         // against the addressed endpoint's stored `authType` (see `can_handle` above and
         // [`published_endpoint_host`]); this seam decides routing alone.
-        match self.published_endpoint.claims(req) {
-            true => Some(&self.published_endpoint),
-            false => None,
+        if self.published_endpoint.claims(req) {
+            return Some(&self.published_endpoint);
         }
+        // Every other request is served by the operation the generated table resolves for it —
+        // NOT a re-route: the key is the one that table's own protocol reads, and the operation
+        // it names is the one served, behind the shared quoted-refusals wrapper
+        // ([`submitted_values`]) so a constraint clause that states a value states the one the
+        // caller submitted rather than the framework's elision or count summary of it. A key
+        // the model does not name resolves to `None` here exactly as it does in the generated
+        // table, so the router's routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.submitted_values.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. The ONE thing this service states differently is the
-        // order an enumerated type's admissible values are listed in; the code, the
-        // envelope, the clause and every other requirement stay the framework's, and
-        // a refusal carrying no enum clause is declined so the framework words it.
-        enum_value_sets::stated_refusal(refusal)
+        // service reword it. What this service states differently is stated in ONE place
+        // ([`stated_refusals`], which the wrapper in front of every modelled operation words
+        // its own answers through as well, so the two cannot drift): the expression a
+        // `@pattern` requirement names, where a constraint broken by a collection's elements
+        // is reported, and the order an enumerated type's admissible values are listed in.
+        // The code, the envelope, the member paths and every other requirement stay the
+        // framework's.
+        //
+        // No collection is quoted on this path: the collection a grouped clause states is the
+        // value that member HELD, which no violation carries and only the request can answer
+        // ([`submitted_values`], the layer that holds it).
+        stated_refusals::as_stated(refusal, &|_| None)
     }
 
     fn override_routing_error(

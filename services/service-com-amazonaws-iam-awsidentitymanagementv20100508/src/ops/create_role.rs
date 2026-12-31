@@ -502,13 +502,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // permissions that identity-based policies can grant to an entity", which is a
         // question asked of that policy's document, so a value naming no policy of the
         // account bounds nothing and the role is not created. Both readings are the shared
-        // ones every operation setting a boundary applies: the FORM of the member, under the
-        // one code a wrong managed-policy ARN form carries
+        // ones every operation setting a boundary applies: the FORM of the member, in the class
+        // the reading that rejected the value is answered as
         // (`crate::state::permissions_boundary_form_refusal`), and then the account's own
         // resolution (`crate::state::permissions_boundary_resolves`), so a dangling boundary
         // is refused in the same words whether a create carried it or a put set it.
         if let Some(boundary) = input.permissions_boundary.as_deref() {
-            if let Some(refusal) = crate::state::permissions_boundary_form_refusal(boundary) {
+            if let Some(refusal) =
+                crate::state::permissions_boundary_form_refusal(boundary, |message| {
+                    CreateRoleErrorModeled::InvalidInputException(InvalidInputException {
+                        message: Some(message),
+                    })
+                })
+            {
                 return Err(refusal);
             }
             // A boundary that resolves to no policy of the account "referenced a resource

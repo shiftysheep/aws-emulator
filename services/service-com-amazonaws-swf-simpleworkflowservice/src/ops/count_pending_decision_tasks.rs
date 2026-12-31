@@ -156,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CountPendingDecisionTasksErrorModeled::OperationNotPermittedFault(
@@ -172,34 +172,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         let now = crate::state::now();
-        let mut guard = state.lock();
-        // The count is taken only after the service's own start-to-close reaping is
-        // materialised: a timed-out run is closed, and a closed run has no task waiting
-        // in any list.
-        guard.materialise_due_timeouts_in(&input.domain, now);
-        // "Returns the estimated number of decision tasks in the specified task list ...
-        // If you specify a task list that no decision task was ever scheduled in then 0
-        // is returned." A task list is not a registered resource — it comes into being
-        // with the first task scheduled in it — so a name no task was ever scheduled
-        // under holds nothing, whether that is because the domain holds no such list or
-        // because it holds no such domain at all: either way the documented zero is the
-        // count of what is waiting.
-        //
-        // A deprecated domain is counted the same way: deprecation stops new
-        // registrations and starts, while the runs already in it keep their tasks.
-        //
-        // A decision task handed to a decider and not completed within its own
-        // `startToCloseTimeout` is timed out — and a replacement scheduled in the same
-        // list — at the instant that duration ran out, whether or not anybody calls.
-        // Counting materialises what the clock already made due, so the count reports
-        // the tasks waiting NOW rather than a view that expires unread; it decides
-        // nothing itself and takes no task out of any list.
-        let pending = match guard.domains.get_mut(&input.domain) {
-            Some(domain) => {
-                domain.expire_due_decision_tasks(now);
-                domain.pending_decision_tasks_on(&input.task_list.name)
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        let pending = {
+            let mut guard = state.lock();
+            // The count is taken only after the service's own start-to-close reaping is
+            // materialised: a timed-out run is closed, and a closed run has no task waiting
+            // in any list.
+            guard.materialise_due_timeouts_in(&input.domain, now);
+            // "Returns the estimated number of decision tasks in the specified task list ...
+            // If you specify a task list that no decision task was ever scheduled in then 0
+            // is returned." A task list is not a registered resource — it comes into being
+            // with the first task scheduled in it — so a name no task was ever scheduled
+            // under holds nothing, whether that is because the domain holds no such list or
+            // because it holds no such domain at all: either way the documented zero is the
+            // count of what is waiting.
+            //
+            // A deprecated domain is counted the same way: deprecation stops new
+            // registrations and starts, while the runs already in it keep their tasks.
+            //
+            // A decision task handed to a decider and not completed within its own
+            // `startToCloseTimeout` is timed out — and a replacement scheduled in the same
+            // list — at the instant that duration ran out, whether or not anybody calls.
+            // Counting materialises what the clock already made due, so the count reports
+            // the tasks waiting NOW rather than a view that expires unread; it decides
+            // nothing itself and takes no task out of any list.
+            match guard.domains.get_mut(&input.domain) {
+                Some(domain) => {
+                    domain.expire_due_decision_tasks(now);
+                    domain.pending_decision_tasks_on(&input.task_list.name)
+                }
+                None => 0,
             }
-            None => 0,
         };
 
         // `truncated` reports a count clipped to the most this API answers with. Every
@@ -207,6 +212,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored runs bounds this count too and it is not clipped in practice.
         let truncated = pending > crate::state::MAX_REPORTED_EXECUTION_COUNT;
         let reported = pending.min(crate::state::MAX_REPORTED_EXECUTION_COUNT);
+        // A close the reaping above materialised is a workflow-execution state change like
+        // any other, owed at its own instant whether or not anybody called: announcing it
+        // is part of materialising it (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
+
         Ok(CountPendingDecisionTasksOutput {
             count: i32::try_from(reported).unwrap_or(i32::MAX),
             truncated,

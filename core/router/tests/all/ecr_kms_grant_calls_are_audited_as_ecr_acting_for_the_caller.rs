@@ -21,9 +21,9 @@
 //! The rows span what the rule generalises over rather than the one call that motivated it:
 //! the ECR side covers a MUTATING call, a REPORTING call and a REFUSED one; the KMS side
 //! covers the read that resolves the key, the write that takes a grant and the write that
-//! retires one; and the encryption configuration spans both KMS encryption types against the
-//! S3-managed control, which authorizes nothing on a key of the account's and so is audited
-//! as nothing but its own `CreateRepository`.
+//! retires one; and the encryption configuration spans a repository encrypted under a key of
+//! the account's against the S3-managed control, which authorizes nothing on a key of the
+//! account's and so is audited as nothing but its own `CreateRepository`.
 //!
 //! No row writes a grant id, a key id, an event id or a request id: every one of those is
 //! generated per run, so each is read from what the service answered.
@@ -552,9 +552,9 @@ async fn the_kms_calls_an_encrypted_repository_needs_are_recorded_as_ecrs_calls_
             grants_on_the_key: true,
         },
         EncryptedRepository {
-            case: "dual-layer KMS encryption naming the account's key",
-            name: "audited-kms-dsse-repository",
-            encryption_type: "KMS_DSSE",
+            case: "KMS encryption naming the account's key, a second repository",
+            name: "audited-kms-second-repository",
+            encryption_type: "KMS",
             grants_on_the_key: true,
         },
         EncryptedRepository {

@@ -42,9 +42,9 @@ const OTHER_UNKNOWN_ID: &str = "22222222-3333-4444-5555-666666666666";
 
 // The expressions the service reports for the model's constrained string shapes: each
 // is that shape's `@pattern` with the `^`/`$` anchors dropped (Smithy pattern semantics
-// are a find, so the anchors are not part of the expression applied) and, for the two
-// that admit an ARN, the partition grammar `aws(-[a-z]{1,5}){0,3}` in place of the
-// model's `aws[a-z-]*` wildcard. Source:
+// are a find, so the anchors are not part of the expression applied) and nothing else — an
+// ARN pattern reports the partition GRAMMAR because that is the expression the service
+// applies. Source:
 // `smithy_query(query="shape",shape="ResourceId,IdentityStoreId,AttributePath,UserName,ExtensionName")`
 // and `smithy_query(query="shape",shape="ListUsersRequest")` for `NextToken`.
 const RESOURCE_ID_PATTERN: &str = r"(arn:aws(-[a-z]{1,5}){0,3}:identitystore:::(user|group|membership)/)?([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}";
@@ -62,7 +62,8 @@ const NEXT_TOKEN_PATTERN: &str = r"[-a-zA-Z0-9+=/:_]*";
 /// space) and U+3000 (ideographic space) — so they are written here as escapes the compiler
 /// turns back into those characters, and the class names keep the single backslash the model
 /// gives them.
-const SENSITIVE_TEXT_PATTERN: &str = "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r \u{a0}\u{3000}]+";
+const SENSITIVE_TEXT_PATTERN: &str =
+    "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\p{Cf}\\t\\n\\r \u{a0}\u{3000}]+";
 
 /// The modelled `UserName` length maximum (1..128) and the `GroupDisplayName` /
 /// `SensitiveStringType` maximum (1..1024).
@@ -151,6 +152,15 @@ fn element_requirement(max_len: usize, min_len: usize, pattern: &str) -> String 
          Member must have length greater than or equal to {min_len}, \
          Member must satisfy regular expression pattern: {pattern}, Member must not be null]"
     )
+}
+
+/// The whole message a value past the maximum of the ATTRIBUTE TEXT shape its member
+/// targets is refused with: a sentence about the attribute's size rather than a constraint
+/// clause, naming the attribute by its path with no list position in it.
+///
+/// `<path>: The attribute value of <path> is larger than max size <max>.`
+fn attribute_size(path: &str, max_len: usize) -> String {
+    format!("{path}: The attribute value of {path} is larger than max size {max_len}.")
 }
 
 #[tokio::test]
@@ -262,10 +272,7 @@ async fn a_constraint_violation_reports_the_expression_the_service_applies() {
             "a sensitive member of another operation",
             "CreateGroup",
             json!({ "IdentityStoreId": STORE, "DisplayName": long_display_name.clone() }),
-            one_error(&redacted_clause(
-                "displayName",
-                &format!("Member must have length less than or equal to {DISPLAY_NAME_MAX_LEN}"),
-            )),
+            attribute_size("displayName", DISPLAY_NAME_MAX_LEN),
         ),
         (
             "a numeric range, which quotes no pattern at all",
@@ -293,14 +300,14 @@ async fn a_constraint_violation_reports_the_expression_the_service_applies() {
             "case {case:?}: expected message {expected:?}, got {message:?}"
         );
         // The two rules the whole table shares: no anchor from the model trait, and no
-        // model-only partition wildcard, reaches a caller.
+        // partition wildcard, reaches a caller.
         assert!(
             !message.contains("pattern: ^") && !message.ends_with('$'),
             "case {case:?}: expected the reported pattern to be unanchored, got {message:?}"
         );
         assert!(
             !message.contains("aws[a-z-]*"),
-            "case {case:?}: expected the runtime partition form, got {message:?}"
+            "case {case:?}: expected the partition grammar, got {message:?}"
         );
     }
 
@@ -380,82 +387,100 @@ async fn an_attribute_value_is_refused_in_the_same_words_as_the_member_it_writes
     let long_text = "d".repeat(DISPLAY_NAME_MAX_LEN + 1);
     let long_user_name = "u".repeat(USER_NAME_MAX_LEN + 1);
 
-    // (case, operation, attribute path, value, the requirements the value fails). The
-    // empty string fails two of its member's constraints — the length minimum and the
-    // pattern, which admits no empty value — so those rows carry two.
-    let rows: Vec<(&str, &str, &str, String, Vec<String>)> = vec![
+    // (case, operation, attribute path, value, the message the service answers). The empty
+    // string fails two of its member's constraints — the pattern, which admits no empty
+    // value, and the length minimum — so those rows carry two clauses; a value past the
+    // maximum of the attribute text class is the attribute-size statement instead.
+    let rows: Vec<(&str, &str, &str, String, String)> = vec![
         (
             "a group description outside the sensitive text class",
             "UpdateGroup",
             "description",
             bell.clone(),
-            vec![pattern_requirement(SENSITIVE_TEXT_PATTERN)],
+            errors(&[redacted_clause(
+                "description",
+                &pattern_requirement(SENSITIVE_TEXT_PATTERN),
+            )]),
         ),
         (
             "a group display name carrying a space the class omits",
             "UpdateGroup",
             "displayName",
             en_quad,
-            vec![pattern_requirement(SENSITIVE_TEXT_PATTERN)],
+            errors(&[redacted_clause(
+                "displayName",
+                &pattern_requirement(SENSITIVE_TEXT_PATTERN),
+            )]),
         ),
         (
             "a group description past the modelled maximum length",
             "UpdateGroup",
             "description",
             long_text.clone(),
-            vec![max_length_requirement(DISPLAY_NAME_MAX_LEN)],
+            attribute_size("description", DISPLAY_NAME_MAX_LEN),
         ),
         (
             "a group display name below the modelled minimum length",
             "UpdateGroup",
             "displayName",
             String::new(),
-            vec![
-                min_length_requirement(TEXT_MIN_LEN),
-                pattern_requirement(SENSITIVE_TEXT_PATTERN),
-            ],
+            errors(&[
+                redacted_clause("displayName", &min_length_requirement(TEXT_MIN_LEN)),
+                redacted_clause("displayName", &pattern_requirement(SENSITIVE_TEXT_PATTERN)),
+            ]),
         ),
         (
             "a user name carrying a space, which its own class excludes",
             "UpdateUser",
             "userName",
             "ada lovelace".to_string(),
-            vec![pattern_requirement(USER_NAME_PATTERN)],
+            errors(&[redacted_clause(
+                "userName",
+                &pattern_requirement(USER_NAME_PATTERN),
+            )]),
         ),
         (
+            // `UserName` is no attribute of the text class: a value past ITS maximum is
+            // stated as the constraint clause the class's own members keep for a minimum.
             "a user name past its own, shorter maximum length",
             "UpdateUser",
             "userName",
             long_user_name,
-            vec![max_length_requirement(USER_NAME_MAX_LEN)],
+            errors(&[redacted_clause(
+                "userName",
+                &max_length_requirement(USER_NAME_MAX_LEN),
+            )]),
         ),
         (
             "a user locale outside the sensitive text class",
             "UpdateUser",
             "locale",
             bell.clone(),
-            vec![pattern_requirement(SENSITIVE_TEXT_PATTERN)],
+            errors(&[redacted_clause(
+                "locale",
+                &pattern_requirement(SENSITIVE_TEXT_PATTERN),
+            )]),
         ),
         (
             "a sub-attribute of a user's name past the modelled maximum length",
             "UpdateUser",
             "name.familyName",
             long_text.clone(),
-            vec![max_length_requirement(DISPLAY_NAME_MAX_LEN)],
+            attribute_size("name.familyName", DISPLAY_NAME_MAX_LEN),
         ),
         (
             "a user title below the modelled minimum length",
             "UpdateUser",
             "title",
             String::new(),
-            vec![
-                min_length_requirement(TEXT_MIN_LEN),
-                pattern_requirement(SENSITIVE_TEXT_PATTERN),
-            ],
+            errors(&[
+                redacted_clause("title", &min_length_requirement(TEXT_MIN_LEN)),
+                redacted_clause("title", &pattern_requirement(SENSITIVE_TEXT_PATTERN)),
+            ]),
         ),
     ];
 
-    for (case, operation, path, value, requirements) in rows {
+    for (case, operation, path, value, expected) in rows {
         let mut request = json!({
             "IdentityStoreId": STORE,
             "Operations": [{ "AttributePath": path, "AttributeValue": value }],
@@ -467,11 +492,6 @@ async fn an_attribute_value_is_refused_in_the_same_words_as_the_member_it_writes
         }
         let message =
             refusal_message(&router, operation, request, 400, "ValidationException", case).await;
-        let clauses: Vec<String> = requirements
-            .iter()
-            .map(|requirement| redacted_clause(path, requirement))
-            .collect();
-        let expected = errors(&clauses);
         assert_eq!(
             message, expected,
             "case {case:?}: expected message {expected:?}, got {message:?}"
@@ -1308,17 +1328,16 @@ async fn a_rejected_value_cannot_word_the_clause_it_is_rejected_by() {
 
     let expected = format!(
         "2 validation errors detected: {}; {}",
+        redacted_clause("userName", &pattern_requirement(USER_NAME_PATTERN)),
         redacted_clause(
             "userName",
             &format!("Member must have length less than or equal to {USER_NAME_MAX_LEN}")
         ),
-        redacted_clause("userName", &pattern_requirement(USER_NAME_PATTERN)),
     );
     assert_eq!(
         message, expected,
         "case {case:?}: expected message {expected:?}, got {message:?}"
-    );
-    assert!(
+    );    assert!(
         !message.contains("zzz") && !message.contains("at 'x'"),
         "case {case:?}: expected no fragment of the rejected value in the message, \
          got {message:?}"
@@ -1397,6 +1416,1166 @@ fn the_redacted_member_set_is_the_models_own_sensitive_set() {
         restated, from_model,
         "expected the redacted member set to be the model's own @sensitive set: \
          missing {:?}, extra {:?}",
+        from_model.difference(&restated).collect::<Vec<_>>(),
+        restated.difference(&from_model).collect::<Vec<_>>()
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Rule 4, 5 and 6: the attribute-size statement, the order a member's constraint classes
+// are stated in, and the clauses that quote a COLLECTION member or the parts of a request
+// the boundary walk does not visit. Each is asserted over a TABLE whose rows differ along
+// what the rule generalises over — the member, the operation, the shape it targets, the
+// constraint class, the form of the value — rather than over the one case a recording
+// pins.
+// ---------------------------------------------------------------------------------------
+
+/// A `UserName` for a row that has to carry one, distinct per row so no row collides with
+/// another row's uniqueness claim.
+fn row_user_name(case: &str) -> String {
+    format!(
+        "row-{}",
+        case.chars()
+            .map(|letter| if letter.is_alphanumeric() { letter } else { '-' })
+            .collect::<String>()
+    )
+}
+
+/// A value one character past the maximum the attribute text class declares.
+fn over_long_text() -> String {
+    "a".repeat(DISPLAY_NAME_MAX_LEN + 1)
+}
+
+/// Rule 4: a value past the maximum of the ATTRIBUTE TEXT shape its member targets is
+/// refused as the attribute's SIZE, naming the attribute by its path with no list position
+/// in it — and only a MAXIMUM, and only for that class.
+///
+/// Rows span the member's position (a top-level member, a sub-attribute of a structure
+/// member, a member inside a list element), the resource (a user, a group), the list the
+/// element belongs to, and the code path that noticed it (the request boundary for a
+/// modelled member, the attribute reader for an `AttributeOperation`'s value).
+#[tokio::test]
+async fn an_attribute_value_past_its_maximum_is_refused_as_the_attributes_size() {
+    let router = emulator();
+    let over = over_long_text();
+    let case = "a user to update";
+    let user = create_user(&router, STORE, "attribute-size", case).await;
+
+    // (case, operation, the member the request carries the value in, the attribute path the
+    // statement names)
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "a top-level member of a user",
+            "CreateUser",
+            json!({ "Locale": over }),
+            "locale",
+        ),
+        (
+            "another top-level member, whose shape is the same",
+            "CreateUser",
+            json!({ "Website": over }),
+            "website",
+        ),
+        (
+            "a sub-attribute of a structure member",
+            "CreateUser",
+            json!({ "Name": { "GivenName": over } }),
+            "name.givenName",
+        ),
+        (
+            "another sub-attribute of the same structure",
+            "CreateUser",
+            json!({ "Name": { "HonorificSuffix": over } }),
+            "name.honorificSuffix",
+        ),
+        (
+            "a member inside a list element, which names no position",
+            "CreateUser",
+            json!({ "Addresses": [{ "Formatted": over }] }),
+            "addresses.formatted",
+        ),
+        (
+            "a member of another list's element",
+            "CreateUser",
+            json!({ "Emails": [{ "Type": over }] }),
+            "emails.type",
+        ),
+        (
+            "a required member of a list element",
+            "CreateUser",
+            json!({ "Photos": [{ "Value": over }] }),
+            "photos.value",
+        ),
+        (
+            "a group's description",
+            "CreateGroup",
+            json!({ "Description": over }),
+            "description",
+        ),
+        (
+            "a group's display name, whose shape is the other text shape",
+            "CreateGroup",
+            json!({ "DisplayName": over }),
+            "displayName",
+        ),
+    ];
+
+    for (case, operation, members, path) in rows {
+        let mut request = json!({ "IdentityStoreId": STORE });
+        if operation == "CreateUser" {
+            request["UserName"] = json!(row_user_name(case));
+        } else if members.get("DisplayName").is_none() {
+            request["DisplayName"] = json!(row_user_name(case));
+        }
+        for (member, value) in members.as_object().expect("an object") {
+            request[member] = value.clone();
+        }
+        let message =
+            refusal_message(&router, operation, request, 400, "ValidationException", case).await;
+        let expected = attribute_size(path, DISPLAY_NAME_MAX_LEN);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+    }
+
+    // The same statement from the other code path: the value of an `AttributeOperation`,
+    // which the model types as a document the boundary walks nothing of.
+    let case = "an attribute an update writes";
+    let message = refusal_message(
+        &router,
+        "UpdateUser",
+        json!({
+            "IdentityStoreId": STORE,
+            "UserId": user,
+            "Operations": [{ "AttributePath": "nickName", "AttributeValue": over }],
+        }),
+        400,
+        "ValidationException",
+        case,
+    )
+    .await;
+    let expected = attribute_size("nickName", DISPLAY_NAME_MAX_LEN);
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected message {expected:?}, got {message:?}"
+    );
+
+    // The statement is about the BOUND: the same members at exactly the maximum are stored.
+    let at_bound = "a".repeat(DISPLAY_NAME_MAX_LEN);
+    for (case, member) in [
+        ("a locale at the maximum", "Locale"),
+        ("a website at the maximum", "Website"),
+    ] {
+        let mut request = json!({
+            "IdentityStoreId": STORE,
+            "UserName": row_user_name(case),
+        });
+        request[member] = json!(at_bound.clone());
+        ok(&router, "CreateUser", request, case).await;
+    }
+
+    // And only for that class: a member whose shape is not the attribute text class keeps
+    // the constraint clause for its own maximum, whichever operation carries it.
+    for (case, operation, request, expected) in [
+        (
+            "a user name, whose shape bounds it shorter",
+            "CreateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserName": "u".repeat(USER_NAME_MAX_LEN + 1),
+            }),
+            one_error(&redacted_clause(
+                "userName",
+                &max_length_requirement(USER_NAME_MAX_LEN),
+            )),
+        ),
+        (
+            "an attribute path, which is no attribute value at all",
+            "UpdateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserId": "a1b2c3d4-5678-90ab-cdef-aaaa11112222",
+                "Operations": [{
+                    "AttributePath": "p".repeat(256),
+                    "AttributeValue": "x",
+                }],
+            }),
+            one_error(&clause(
+                &"p".repeat(256),
+                "operations.1.member.attributePath",
+                &max_length_requirement(255),
+            )),
+        ),
+    ] {
+        let message =
+            refusal_message(&router, operation, request, 400, "ValidationException", case).await;
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// Rule 5: a member that failed several of its own constraints reports every one of them,
+/// in the order this API states the classes in — the `@length` bound first for the
+/// attribute text of a user or a group, the `@pattern` first for every other member.
+///
+/// Rows span the shape (a resource id, a pagination-free attribute path, the attribute text
+/// class), the bound that was broken (the minimum, the maximum) and the operation.
+#[tokio::test]
+async fn a_member_reports_every_constraint_it_failed_in_the_order_the_service_states_them() {
+    let router = emulator();
+    // An id past the `ResourceId` maximum whose ARN partition is outside the partition
+    // grammar too, so it fails the pattern as well as the length.
+    let over_long_id = format!(
+        "arn:aws{}:identitystore:::user/a1b2c3d4-5678-90ab-cdef-aaaa11112222",
+        "x".repeat(37)
+    );
+
+    // (case, operation, request, member path, the requirements in the order they are stated)
+    let rows: Vec<(&str, &str, Value, &str, Vec<String>)> = vec![
+        (
+            "a resource id past its maximum and outside its pattern",
+            "DeleteUser",
+            json!({ "IdentityStoreId": STORE, "UserId": over_long_id.clone() }),
+            "userId",
+            vec![
+                pattern_requirement(RESOURCE_ID_PATTERN),
+                max_length_requirement(100),
+            ],
+        ),
+        (
+            "the same shape on another operation, empty",
+            "DescribeGroup",
+            json!({ "IdentityStoreId": STORE, "GroupId": "" }),
+            "groupId",
+            vec![
+                pattern_requirement(RESOURCE_ID_PATTERN),
+                min_length_requirement(TEXT_MIN_LEN),
+            ],
+        ),
+        (
+            "an attribute path that is empty",
+            "UpdateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserId": "a1b2c3d4-5678-90ab-cdef-aaaa11112222",
+                "Operations": [{ "AttributePath": "", "AttributeValue": "x" }],
+            }),
+            "operations.1.member.attributePath",
+            vec![
+                pattern_requirement(ATTRIBUTE_PATH_PATTERN),
+                min_length_requirement(TEXT_MIN_LEN),
+            ],
+        ),
+    ];
+
+    for (case, operation, request, path, requirements) in rows {
+        let message =
+            refusal_message(&router, operation, request, 400, "ValidationException", case).await;
+        let clauses: Vec<String> = requirements
+            .iter()
+            .map(|requirement| {
+                if SENSITIVE_MEMBER_PATHS.contains(&path) {
+                    redacted_clause(path, requirement)
+                } else {
+                    clause(&value_of(&message, path), path, requirement)
+                }
+            })
+            .collect();
+        let expected = errors(&clauses);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+    }
+
+    // The attribute text class states its length bound FIRST, which is the other half of
+    // the same rule: the empty value of one of its members fails the minimum and the
+    // pattern, and the minimum is stated first.
+    let case = "an empty member of the attribute text class";
+    let message = refusal_message(
+        &router,
+        "CreateUser",
+        json!({ "IdentityStoreId": STORE, "UserName": "order-empty-text", "NickName": "" }),
+        400,
+        "ValidationException",
+        case,
+    )
+    .await;
+    let expected = errors(&[
+        redacted_clause("nickName", &min_length_requirement(TEXT_MIN_LEN)),
+        redacted_clause("nickName", &pattern_requirement(SENSITIVE_TEXT_PATTERN)),
+    ]);
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected message {expected:?}, got {message:?}"
+    );
+}
+
+/// The member paths whose value this service never echoes, for the rows above.
+const SENSITIVE_MEMBER_PATHS: &[&str] = &["nickName", "userName"];
+
+/// The value a clause of `message` quoted at `path`, so a row can assert the rest of the
+/// clause without restating a value the request built.
+fn value_of(message: &str, path: &str) -> String {
+    message
+        .split_once(&format!("' at '{path}'"))
+        .and_then(|(head, _)| head.rsplit_once("Value '"))
+        .map(|(_, value)| value.to_string())
+        .unwrap_or_default()
+}
+
+/// Rule 6, first half: a clause about a COLLECTION member quotes the collection the caller
+/// sent — rendered as its entries, with a `@sensitive` member of an entry withheld — and
+/// not the number of entries it held.
+///
+/// Rows span the collection (a list of structures, a list of ids), the constraint class
+/// (the list's own `@length`, its elements' constraints), the element shape and the
+/// operation.
+#[tokio::test]
+async fn a_refused_collection_member_quotes_the_collection_the_caller_sent() {
+    let router = emulator();
+    let case = "the resources a collection case needs";
+    let group = create_group(&router, STORE, "collection wording", case).await;
+    let user = create_user(&router, STORE, "collection-wording", case).await;
+
+    // A photo as the clause renders one: every member the model declares, in its order,
+    // with the text ones withheld.
+    let photo = "Photo(value=*** REDACTED ***, type=*** REDACTED ***, display=*** REDACTED ***, \
+                 primary=true)";
+    let photos: Vec<Value> = (0..4)
+        .map(|index| {
+            json!({
+                "Value": format!("https://example.invalid/{index}.png"),
+                "Type": "photo",
+                "Display": "a photo",
+                "Primary": true,
+            })
+        })
+        .collect();
+    // An email, whose shape declares one member fewer, and whose list is bounded at one.
+    let emails = json!([
+        { "Value": "ada@example.invalid", "Type": "Work", "Primary": true },
+        { "Value": "ada@example.test" },
+    ]);
+
+    // (case, operation, request, expected message)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a list of structures past its maximum",
+            "CreateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserName": "collection-photos",
+                "Photos": photos,
+            }),
+            one_error(&clause(
+                &format!("[{photo}, {photo}, {photo}, {photo}]"),
+                "photos",
+                &max_length_requirement(3),
+            )),
+        ),
+        (
+            "another list of structures, with a member absent from one entry",
+            "CreateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserName": "collection-emails",
+                "Emails": emails,
+            }),
+            one_error(&clause(
+                "[Email(value=*** REDACTED ***, type=*** REDACTED ***, primary=true), \
+                 Email(value=*** REDACTED ***, type=null, primary=false)]",
+                "emails",
+                &max_length_requirement(1),
+            )),
+        ),
+        (
+            "a list of ids whose ELEMENTS failed, quoted as the caller sent it",
+            "IsMemberInGroups",
+            json!({
+                "IdentityStoreId": STORE,
+                "MemberId": { "UserId": user.clone() },
+                "GroupIds": [group.clone(), "a1b2c3d4-5678-90ab-cdef-aaaa1111222g"],
+            }),
+            one_error(&clause(
+                &format!("[{group}, a1b2c3d4-5678-90ab-cdef-aaaa1111222g]"),
+                "groupIds",
+                &element_requirement(100, 1, RESOURCE_ID_PATTERN),
+            )),
+        ),
+    ];
+
+    for (case, operation, request, expected) in rows {
+        let message =
+            refusal_message(&router, operation, request, 400, "ValidationException", case).await;
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(" items'"),
+            "case {case:?}: expected the collection rather than its size, got {message:?}"
+        );
+    }
+
+    // The entries of a list of DOCUMENTS are rendered the same way, and the list bounded at
+    // 100 is quoted whole: one row with the entries the request sent.
+    let case = "a list of attribute operations past its maximum";
+    let operations: Vec<Value> = (0..101)
+        .map(|index| json!({ "AttributePath": "description", "AttributeValue": format!("v{index}") }))
+        .collect();
+    let rendered: Vec<String> = (0..101)
+        .map(|index| format!("AttributeOperation(attributePath=description, attributeValue=v{index})"))
+        .collect();
+    let message = refusal_message(
+        &router,
+        "UpdateGroup",
+        json!({
+            "IdentityStoreId": STORE,
+            "GroupId": group,
+            "Operations": operations,
+        }),
+        400,
+        "ValidationException",
+        case,
+    )
+    .await;
+    let expected = one_error(&clause(
+        &format!("[{}]", rendered.join(", ")),
+        "operations",
+        &max_length_requirement(100),
+    ));
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected message {expected:?}, got {message:?}"
+    );
+
+    // How large the entries are is the caller's too, so the quoted collection stops at a
+    // ceiling and states how many entries there were instead of the rest: the message a
+    // request can produce is bounded by this service and not by the request.
+    let case = "a list whose entries are longer than the quoted value may be";
+    let long_operations: Vec<Value> = (0..101)
+        .map(|index| {
+            json!({
+                "AttributePath": "description",
+                "AttributeValue": format!("{index}-{}", "v".repeat(1024)),
+            })
+        })
+        .collect();
+    let message = refusal_message(
+        &router,
+        "UpdateGroup",
+        json!({
+            "IdentityStoreId": STORE,
+            "GroupId": group,
+            "Operations": long_operations,
+        }),
+        400,
+        "ValidationException",
+        case,
+    )
+    .await;
+    assert!(
+        message.len() < 32 * 1024 && message.contains("... [101 entries]"),
+        "case {case:?}: expected the quoted collection to stop at its ceiling and state \
+         the entry count, got a {}-byte message",
+        message.len()
+    );
+    assert!(
+        message.ends_with(&format!(
+            "at 'operations'{CONSTRAINT_SEPARATOR}{}",
+            max_length_requirement(100)
+        )),
+        "case {case:?}: expected the clause to state the bound it broke, got {message:?}"
+    );
+}
+
+/// Rule 6, second half: the parts of a request the boundary walk does not visit are
+/// checked by this service and stated as the constraint SET they must satisfy — a map's
+/// KEYS, a union's member, and an element shape whose applied expression is narrower than
+/// the model snapshot's trait.
+#[tokio::test]
+async fn the_parts_the_boundary_does_not_walk_are_checked_and_stated_as_their_set() {
+    let router = emulator();
+    let case = "the resources a part case needs";
+    let group = create_group(&router, STORE, "unwalked parts", case).await;
+    let user = create_user(&router, STORE, "unwalked-parts", case).await;
+
+    // The key constraints `Extensions` declares, in the order a service states them; a map
+    // carries no null key, so no "must not be null" closes the set
+    // (`smithy_query(query="shape",shape="Extensions,ExtensionName")`).
+    let key_requirement = format!(
+        "Map keys must satisfy constraint: [Member must have length less than or equal to 50, \
+         Member must have length greater than or equal to 1, \
+         Member must satisfy regular expression pattern: {EXTENSION_NAME_PATTERN}]"
+    );
+    // (case, the extension key, the entries it maps to)
+    let keys: Vec<(&str, String, Value)> = vec![
+        (
+            "a key one character past the maximum",
+            format!("aws:identitystore:{}", "z".repeat(33)),
+            json!({ "employeeNumber": "40917" }),
+        ),
+        ("an empty key", String::new(), json!({})),
+        (
+            "a key outside the key shape's pattern",
+            "not:an:extension".to_string(),
+            json!({ "department": "research" }),
+        ),
+    ];
+    for (case, key, entries) in keys {
+        let user_name = row_user_name(case);
+        let message = refusal_message(
+            &router,
+            "CreateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserName": user_name.clone(),
+                "Extensions": { key.clone(): entries.clone() },
+            }),
+            400,
+            "ValidationException",
+            case,
+        )
+        .await;
+        let rendered_entries: Vec<String> = entries
+            .as_object()
+            .expect("an object")
+            .iter()
+            .map(|(member, value)| {
+                format!("{member}={}", value.as_str().unwrap_or_default())
+            })
+            .collect();
+        let expected = one_error(&clause(
+            &format!("{{{key}={{{}}}}}", rendered_entries.join(", ")),
+            "extensions",
+            &key_requirement,
+        ));
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+        // Nothing was created, so the name the refused request claimed is still free.
+        ok(
+            &router,
+            "CreateUser",
+            json!({ "IdentityStoreId": STORE, "UserName": user_name }),
+            case,
+        )
+        .await;
+    }
+
+    // The key the model's own pattern admits is stored.
+    let case = "the extension name the model admits";
+    ok(
+        &router,
+        "CreateUser",
+        json!({
+            "IdentityStoreId": STORE,
+            "UserName": row_user_name(case),
+            "Extensions": { "aws:identitystore:enterprise": { "department": "research" } },
+        }),
+        case,
+    )
+    .await;
+
+    // A `MemberId` is a UNION whose member targets `ResourceId`, which the walk does not
+    // visit: a value outside that shape is a bad REQUEST on every operation that names a
+    // member by one, not a member that is missing.
+    let over_long_id = format!("{}x", "a1b2c3d4-5678-90ab-cdef-aaaa11112222".repeat(3));
+    for (case, member_id, requirements) in [
+        (
+            "a member id past the maximum and outside the pattern",
+            over_long_id.clone(),
+            vec![
+                pattern_requirement(RESOURCE_ID_PATTERN),
+                max_length_requirement(100),
+            ],
+        ),
+        (
+            "an empty member id",
+            String::new(),
+            vec![
+                pattern_requirement(RESOURCE_ID_PATTERN),
+                min_length_requirement(1),
+            ],
+        ),
+    ] {
+        for operation in [
+            "CreateGroupMembership",
+            "GetGroupMembershipId",
+            "IsMemberInGroups",
+            "ListGroupMembershipsForMember",
+        ] {
+            let case = format!("{operation}, {case}");
+            let mut request = json!({
+                "IdentityStoreId": STORE,
+                "MemberId": { "UserId": member_id.clone() },
+            });
+            match operation {
+                "IsMemberInGroups" => request["GroupIds"] = json!([group.clone()]),
+                "CreateGroupMembership" | "GetGroupMembershipId" => {
+                    request["GroupId"] = json!(group.clone());
+                }
+                _ => {}
+            }
+            let message =
+                refusal_message(&router, operation, request, 400, "ValidationException", &case)
+                    .await;
+            let clauses: Vec<String> = requirements
+                .iter()
+                .map(|requirement| clause(&member_id, "memberId.userId", requirement))
+                .collect();
+            let expected = errors(&clauses);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected message {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    // The same operations serve the live user, so the refusals above come from the VALUE
+    // and not from always refusing a member.
+    for operation in ["IsMemberInGroups", "ListGroupMembershipsForMember"] {
+        let case = format!("{operation}, a member id inside its shape");
+        let mut request = json!({
+            "IdentityStoreId": STORE,
+            "MemberId": { "UserId": user.clone() },
+        });
+        if operation == "IsMemberInGroups" {
+            request["GroupIds"] = json!([group.clone()]);
+        }
+        ok(&router, operation, request, &case).await;
+    }
+}
+
+/// The element constraints `ApiRestrictSourceVpcs` applies, in the order a service states
+/// them: the entries are VPC ARNs (`smithy_query(query="shape",shape="VpcArn")` for the
+/// bounds, and the member's own documentation for the ARN form).
+fn vpc_arn_requirement() -> String {
+    element_requirement(
+        128,
+        12,
+        r"arn:aws(-[a-z]{1,5}){0,3}:ec2:[a-z]{2,4}(-[a-z]{1,10}){1,3}-[0-9]{1,2}:[0-9]{12}:vpc/vpc-([0-9a-f]){8}(([0-9a-f]){9})?",
+    )
+}
+
+/// A VPC the network configuration does not restrict access to: an entry that names a VPC
+/// but is no ARN is refused with the constraint set its elements must satisfy, over the
+/// list as the caller sent it, and the store stays under the configuration it was already
+/// under.
+///
+/// Rows span the form and the position of the offending entry: a bare VPC id of either
+/// length the id form admits, two of them, and one beside a valid ARN.
+#[tokio::test]
+async fn a_vpc_entry_that_is_not_an_arn_is_refused_with_its_element_constraints() {
+    let router = emulator();
+    let valid = format!(
+        "arn:aws:ec2:us-east-1:{}:vpc/vpc-0123abcd",
+        engine::emulator_account_id()
+    );
+    let rows: Vec<(&str, Vec<String>)> = vec![
+        ("a bare VPC id", vec!["vpc-0123abcd".to_string()]),
+        (
+            "a bare id in the longer form the id admits",
+            vec!["vpc-0123456789abcdef0".to_string()],
+        ),
+        (
+            "two bare ids",
+            vec![
+                "vpc-0123abcd".to_string(),
+                "vpc-0123456789abcdef0".to_string(),
+            ],
+        ),
+        (
+            "a valid ARN beside a bare id",
+            vec![valid.clone(), "vpc-0123abcd".to_string()],
+        ),
+    ];
+
+    for (case, entries) in rows {
+        let message = refusal_message(
+            &router,
+            "UpdateIdentityStore",
+            json!({
+                "IdentityStoreId": STORE,
+                "NetworkConfiguration": {
+                    "VpceAccessRequired": false,
+                    "ApiRestrictSourceVpcs": entries.clone(),
+                },
+            }),
+            400,
+            "ValidationException",
+            case,
+        )
+        .await;
+        let expected = one_error(&clause(
+            &format!("[{}]", entries.join(", ")),
+            "networkConfiguration.apiRestrictSourceVpcs",
+            &vpc_arn_requirement(),
+        ));
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+        // Nothing was configured: the store is still under the unrestricted configuration.
+        let described = ok(
+            &router,
+            "DescribeIdentityStore",
+            json!({ "IdentityStoreId": STORE }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            described["NetworkConfiguration"],
+            json!({ "VpceAccessRequired": false }),
+            "case {case:?}: expected the refused configuration to change nothing, got {described}"
+        );
+    }
+
+    // The ARN form of the same VPC is a value the member holds.
+    let case = "the ARN form of a VPC";
+    ok(
+        &router,
+        "UpdateIdentityStore",
+        json!({
+            "IdentityStoreId": STORE,
+            "NetworkConfiguration": {
+                "VpceAccessRequired": false,
+                "ApiRestrictSourceVpcs": [valid],
+            },
+        }),
+        case,
+    )
+    .await;
+}
+
+/// An `AlternateIdentifier` naming an attribute the resource is not uniquely identified by
+/// is refused as that attribute's uniqueness, whichever operation resolves by one and
+/// whatever the path's shape.
+///
+/// Rows span the operation, the resource class, and the form of the path: a multi-segment
+/// path the modelled `AttributePath` admits, another resource's unique attribute, and an
+/// attribute neither resolves by.
+#[tokio::test]
+async fn a_unique_attribute_the_resource_has_none_of_is_refused_as_that_attribute() {
+    let router = emulator();
+
+    for (operation, paths) in [
+        (
+            "GetGroupId",
+            ["displayName.value.text", "userName", "description"],
+        ),
+        (
+            "GetUserId",
+            ["userName.value.text", "displayName", "title"],
+        ),
+    ] {
+        for path in paths {
+            let case = format!("{operation} by {path}");
+            let message = refusal_message(
+                &router,
+                operation,
+                json!({
+                    "IdentityStoreId": STORE,
+                    "AlternateIdentifier": {
+                        "UniqueAttribute": { "AttributePath": path, "AttributeValue": "x" },
+                    },
+                }),
+                400,
+                "ValidationException",
+                &case,
+            )
+            .await;
+            let expected = format!("The attribute {path} is not a unique attribute");
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected message {expected:?}, got {message:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_attribute_text_member_set_is_the_models_own() {
+    // The attribute-size statement is stated of the members whose target is one of the
+    // model's two attribute TEXT shapes, which the renderer restates as a list of member
+    // names. This derives the same set from the model itself, so the restatement cannot
+    // drift from the model without a failing test.
+    let model: Value = serde_json::from_str(MODEL).expect("the service's model parses");
+    let shapes = model["shapes"]
+        .as_object()
+        .expect("the model carries a shape map");
+
+    // The two shapes are the ones that declare the attribute text class: length 1..1024 and
+    // the one pattern they share.
+    let text_shapes: BTreeSet<&str> = shapes
+        .iter()
+        .filter(|(_, shape)| {
+            shape["traits"]["smithy.api#length"]["max"].as_i64() == Some(1024)
+                && shape["traits"]
+                    .get("smithy.api#pattern")
+                    .and_then(Value::as_str)
+                    .is_some_and(|pattern| pattern.contains("\\p{L}"))
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(
+        text_shapes.len(),
+        2,
+        "expected the model to declare the two attribute text shapes, got {text_shapes:?}"
+    );
+
+    let mut from_model: BTreeSet<String> = BTreeSet::new();
+    for shape in shapes.values() {
+        let Some(members) = shape["members"].as_object() else {
+            continue;
+        };
+        for (name, member) in members {
+            if text_shapes.contains(member["target"].as_str().unwrap_or_default()) {
+                from_model.insert(lower_camel_member(name));
+            }
+        }
+    }
+
+    let restated: BTreeSet<String> =
+        identitystore::service::validation::ATTRIBUTE_TEXT_MEMBERS
+            .iter()
+            .map(|member| (*member).to_string())
+            .collect();
+    assert_eq!(
+        restated, from_model,
+        "expected the attribute text member set to be the model's own: missing {:?}, \
+         extra {:?}",
+        from_model.difference(&restated).collect::<Vec<_>>(),
+        restated.difference(&from_model).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn the_rendered_element_shapes_are_the_models_own() {
+    // A clause quotes a collection as its entries, which needs each element structure's
+    // members and the model's `@sensitive` answer for each — facts the runtime schema of a
+    // list member does not carry, so the renderer restates them. This derives the same
+    // facts from the model, so the restatement cannot drift from it silently.
+    let model: Value = serde_json::from_str(MODEL).expect("the service's model parses");
+    let shapes = model["shapes"]
+        .as_object()
+        .expect("the model carries a shape map");
+    let sensitive_shapes: BTreeSet<&str> = shapes
+        .iter()
+        .filter(|(_, shape)| shape["traits"].get("smithy.api#sensitive").is_some())
+        .map(|(id, _)| id.as_str())
+        .collect();
+
+    for (member, shape_name, members) in
+        identitystore::service::refused_request::element_shapes()
+    {
+        let declared = shape(&model, shape_name)["members"]
+            .as_object()
+            .unwrap_or_else(|| panic!("expected the model to declare the members of {shape_name}"));
+        let from_model: BTreeSet<(String, bool)> = declared
+            .iter()
+            .map(|(name, member)| {
+                let sensitive = sensitive_shapes
+                    .contains(member["target"].as_str().unwrap_or_default())
+                    || member["traits"].get("smithy.api#sensitive").is_some();
+                (name.clone(), sensitive)
+            })
+            .collect();
+        let restated: BTreeSet<(String, bool)> = members
+            .iter()
+            .map(|(name, sensitive)| ((*name).to_string(), *sensitive))
+            .collect();
+        assert_eq!(
+            restated, from_model,
+            "case {member:?}: expected the rendering of {shape_name} to state the model's \
+             own members: missing {:?}, extra {:?}",
+            from_model.difference(&restated).collect::<Vec<_>>(),
+            restated.difference(&from_model).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// Rule 1's other half: the expression a clause reports is the one that was APPLIED, so a
+/// value the model's looser trait admits and this API does not is refused — and refused
+/// with that expression.
+///
+/// The model spells the partition of an ARN as a wildcard admitting any string of
+/// lower-case letters after `aws`; what this API applies to the id it resolves a resource
+/// by is the partition grammar. Rows span the member (every scalar id member of this
+/// model's operations), the operation, and what the value breaks: the partition alone, the
+/// partition and the length together, and a partition the grammar does admit.
+#[tokio::test]
+async fn an_id_outside_the_applied_partition_grammar_is_refused_with_that_expression() {
+    let router = emulator();
+    let case = "the resources an applied-expression case needs";
+    let user = create_user(&router, STORE, "applied-expression", case).await;
+    let group = create_group(&router, STORE, "applied expression", case).await;
+
+    // An ARN of the live resource whose partition only the model's wildcard admits: every
+    // other segment of it is the form the pattern declares.
+    let in_wildcard_partition = |kind: &str, id: &str| {
+        format!("arn:awsxxxxxxxx:identitystore:::{kind}/{id}")
+    };
+
+    // (case, operation, the id member, the resource segment of an ARN, the live id)
+    let members: [(&str, &str, &str, &str, &str); 3] = [
+        ("DescribeUser", "DescribeUser", "UserId", "user", user.as_str()),
+        (
+            "DescribeGroup",
+            "DescribeGroup",
+            "GroupId",
+            "group",
+            group.as_str(),
+        ),
+        (
+            "DescribeGroupMembership",
+            "DescribeGroupMembership",
+            "MembershipId",
+            "membership",
+            UNKNOWN_ID,
+        ),
+    ];
+
+    for (case, operation, member, segment, id) in members {
+        let path = lower_camel_member(member);
+        // A partition the model's wildcard admits and the grammar does not: refused, with
+        // the expression that refused it.
+        let outside = in_wildcard_partition(segment, id);
+        let case_outside = format!("{case}: a partition only the model's wildcard admits");
+        let message = refusal_message(
+            &router,
+            operation,
+            json!({ "IdentityStoreId": STORE, member: outside.clone() }),
+            400,
+            "ValidationException",
+            &case_outside,
+        )
+        .await;
+        let expected = one_error(&clause(
+            &outside,
+            &path,
+            &pattern_requirement(RESOURCE_ID_PATTERN),
+        ));
+        assert_eq!(
+            message, expected,
+            "case {case_outside:?}: expected message {expected:?}, got {message:?}"
+        );
+
+        // The same value past the length maximum states both clauses, the pattern first.
+        let over = format!("arn:aws{}:identitystore:::{segment}/{UNKNOWN_ID}", "x".repeat(37));
+        let case_over = format!("{case}: past the maximum and outside the pattern");
+        let message = refusal_message(
+            &router,
+            operation,
+            json!({ "IdentityStoreId": STORE, member: over.clone() }),
+            400,
+            "ValidationException",
+            &case_over,
+        )
+        .await;
+        let expected = errors(&[
+            clause(&over, &path, &pattern_requirement(RESOURCE_ID_PATTERN)),
+            clause(&over, &path, &max_length_requirement(100)),
+        ]);
+        assert_eq!(
+            message, expected,
+            "case {case_over:?}: expected message {expected:?}, got {message:?}"
+        );
+
+        // And the ARN in a partition the grammar admits is a value this API resolves: the
+        // refusals above come from the EXPRESSION and not from refusing an ARN.
+        let case_inside = format!("{case}: a partition the grammar admits");
+        let (status, code, body) = call(
+            &router,
+            operation,
+            json!({
+                "IdentityStoreId": STORE,
+                member: format!("arn:aws-us-gov:identitystore:::{segment}/{id}"),
+            }),
+        )
+        .await;
+        assert!(
+            status == 200 || code.ends_with("ResourceNotFoundException"),
+            "case {case_inside:?}: expected the id to be resolved rather than refused, \
+             got {status} {code} with {body}"
+        );
+    }
+}
+
+/// A filter's value is held to the two classes this API checks text with, and each refusal
+/// states the class that refused it, at the member path that check names.
+///
+/// Rows span the character that puts the value outside a class — a control character,
+/// outside both; a format character, which only the narrower class excludes; and a space
+/// character the classes admit, which is searched for rather than refused — and both
+/// listings, because the rule belongs to the filter and not to one operation.
+#[tokio::test]
+async fn a_filter_value_is_refused_by_the_class_it_is_outside_of() {
+    let router = emulator();
+
+    for operation in ["ListUsers", "ListGroups"] {
+        let path = if operation == "ListUsers" {
+            "userName"
+        } else {
+            "displayName"
+        };
+
+        // Outside the class an ATTRIBUTE admits: the modelled member's own refusal, at the
+        // path the walk spells, quoting that class.
+        let case = format!("{operation}: a control character");
+        let message = refusal_message(
+            &router,
+            operation,
+            json!({
+                "IdentityStoreId": STORE,
+                "Filters": [{ "AttributePath": path, "AttributeValue": "a\u{b}b" }],
+            }),
+            400,
+            "ValidationException",
+            &case,
+        )
+        .await;
+        let expected = one_error(&redacted_clause(
+            "filters.1.member.attributeValue",
+            &pattern_requirement(SENSITIVE_TEXT_PATTERN),
+        ));
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+
+        // Inside that class and outside the one a FILTER is held to: this service's own
+        // refusal, at the filter's member path, quoting the narrower class.
+        for (case, value) in [
+            ("a zero-width space", "ada\u{200b}"),
+            ("a zero-width joiner", "a\u{200d}b"),
+        ] {
+            let case = format!("{operation}: {case}");
+            let message = refusal_message(
+                &router,
+                operation,
+                json!({
+                    "IdentityStoreId": STORE,
+                    "Filters": [{ "AttributePath": path, "AttributeValue": value }],
+                }),
+                400,
+                "ValidationException",
+                &case,
+            )
+            .await;
+            let expected = one_error(&redacted_clause(
+                "filters.1.attributeValue",
+                &pattern_requirement(FILTER_VALUE_PATTERN),
+            ));
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected message {expected:?}, got {message:?}"
+            );
+        }
+
+        // A value both classes admit is searched for: the refusals above come from the
+        // VALUE, not from refusing a filter.
+        let case = format!("{operation}: a value both classes admit");
+        ok(
+            &router,
+            operation,
+            json!({
+                "IdentityStoreId": STORE,
+                "Filters": [{ "AttributePath": path, "AttributeValue": "ada lovelace" }],
+            }),
+            &case,
+        )
+        .await;
+
+        // How many filters a request carries is the caller's, so the clauses one refusal
+        // states are held to the ceiling the framework's own walk collects under: a request
+        // carrying far more than that is answered with at most that many.
+        let case = format!("{operation}: more filters than one refusal states clauses");
+        let filters: Vec<Value> = (0..5 * MAX_VIOLATIONS)
+            .map(|_| json!({ "AttributePath": path, "AttributeValue": "ada\u{200b}" }))
+            .collect();
+        let message = refusal_message(
+            &router,
+            operation,
+            json!({ "IdentityStoreId": STORE, "Filters": filters }),
+            400,
+            "ValidationException",
+            &case,
+        )
+        .await;
+        let clauses = message.matches(CONSTRAINT_SEPARATOR).count();
+        assert!(
+            clauses > 0 && clauses <= MAX_VIOLATIONS,
+            "case {case:?}: expected at most {MAX_VIOLATIONS} clauses, got {clauses}"
+        );
+    }
+}
+
+/// The class a FILTER's value is held to: the model's own text class, which admits no
+/// Unicode format character — the one category the class an attribute admits adds to it.
+const FILTER_VALUE_PATTERN: &str = "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r \u{a0}\u{3000}]+";
+
+/// The most clauses one refusal of this service states, which is the ceiling the
+/// framework's own walk collects violations under
+/// (`service_common::validation::MAX_VIOLATIONS`).
+const MAX_VIOLATIONS: usize = 100;
+
+#[test]
+fn the_applied_id_members_are_the_models_own_resource_ids() {
+    // The expression this API applies to the id it resolves a resource by is applied to
+    // the members the renderer's table names, which it restates from the model. This
+    // derives the same set from the model — every member whose target is `ResourceId` —
+    // so a member a refreshed model adds is not left holding the model's looser trait.
+    // The two the table leaves out are the ones another layer holds to the same
+    // expression: the list member, whose elements the walk reports at the list member
+    // with its whole element constraint set, and the union's member, which the walk
+    // visits no value of (`crate::state::member_id_message`).
+    let model: Value = serde_json::from_str(MODEL).expect("the service's model parses");
+    let shapes = model["shapes"]
+        .as_object()
+        .expect("the model carries a shape map");
+    let resource_id = shapes
+        .keys()
+        .find(|id| short_name(id) == "ResourceId")
+        .expect("the model declares ResourceId")
+        .clone();
+
+    let mut from_model: BTreeSet<String> = BTreeSet::new();
+    for shape in shapes.values() {
+        // An exception's members are what a RESPONSE carries, and no request names a
+        // resource by one: `ResourceNotFoundException$ResourceId` reports the resource a
+        // call could not find.
+        if shape["traits"].get("smithy.api#error").is_some() {
+            continue;
+        }
+        let Some(members) = shape["members"].as_object() else {
+            continue;
+        };
+        for (name, member) in members {
+            if member["target"].as_str() == Some(resource_id.as_str()) {
+                from_model.insert(lower_camel_member(name));
+            }
+        }
+    }
+    // The list of ids: its ELEMENT targets `ResourceId`, which is the member the walk
+    // reports at.
+    from_model.insert("groupIds".to_string());
+
+    let mut restated: BTreeSet<String> = identitystore::state::APPLIED_ID_MEMBERS
+        .iter()
+        .map(|member| (*member).to_string())
+        .collect();
+    restated.insert("groupIds".to_string());
+    restated.insert("userId".to_string());
+    assert_eq!(
+        restated, from_model,
+        "expected the applied-expression members to be the model's own ResourceId \
+         members: missing {:?}, extra {:?}",
         from_model.difference(&restated).collect::<Vec<_>>(),
         restated.difference(&from_model).collect::<Vec<_>>()
     );

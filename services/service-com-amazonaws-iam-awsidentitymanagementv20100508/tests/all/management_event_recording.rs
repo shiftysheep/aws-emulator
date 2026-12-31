@@ -656,11 +656,9 @@ async fn a_withheld_member_is_omitted_from_a_record_entirely() {
         secret: certificate.private_key.clone(),
     });
 
-    // The private key a SAML provider decrypts assertions with.
-    let provider_key = format!(
-        "-----BEGIN PRIVATE KEY----- {} -----END PRIVATE KEY-----",
-        "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVph".repeat(30)
-    );
+    // The private key a SAML provider decrypts assertions with, from the crate's one generator
+    // of a key in the form `AddPrivateKey` takes (`tests/all/saml_private_key_form.rs`).
+    let provider_key = crate::saml_private_key_form::a_private_key();
     let (status, body) = audited
         .call(
             "CreateSAMLProvider",

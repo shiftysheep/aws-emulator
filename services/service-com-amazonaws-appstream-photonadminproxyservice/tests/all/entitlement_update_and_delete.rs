@@ -27,7 +27,7 @@
 use serde_json::{json, Value};
 
 use crate::entitlements::{
-    attributes, emulator_with_stack, entitlement, entitlement_rows, entitlements,
+    emulator_with_stack, entitlement, entitlement_rows, entitlements, one_attribute,
     NOT_FOUND_SENTENCE, STACK, STACK_KIND,
 };
 use crate::not_found_refusal_status::REFUSAL_STATUS;
@@ -70,18 +70,18 @@ fn update_rows() -> Vec<(&'static str, Value)> {
         ),
         (
             "one replacement attribute",
-            json!({ "Attributes": attributes(1) }),
+            json!({ "Attributes": one_attribute(0) }),
         ),
         (
-            "several replacement attributes",
-            json!({ "Attributes": attributes(4) }),
+            "another replacement attribute",
+            json!({ "Attributes": one_attribute(4) }),
         ),
         (
             "every member at once",
             json!({
                 "Description": "everything replaced",
                 "AppVisibility": "ASSOCIATED",
-                "Attributes": attributes(2),
+                "Attributes": one_attribute(2),
             }),
         ),
     ]

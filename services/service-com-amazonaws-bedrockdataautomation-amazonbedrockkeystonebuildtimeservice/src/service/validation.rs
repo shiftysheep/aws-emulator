@@ -8,20 +8,29 @@
 //! cross-service home for the envelope, the clauses, the member paths and the requirement
 //! sentences. This module makes only the choices that belong to a service.
 //!
-//! THE RULE this service states: a clause whose requirement is the SET OF ADMISSIBLE
-//! VALUES itself — a `@pattern` expression, or an enumerated type's value set — names the
-//! member path and that set, and states NO value; a clause whose requirement is a BOUND on
-//! the value (a `@length`, a `@range`) keeps the value half the framework renders. The set
-//! already says what the member admits, so the one value that missed it adds nothing, and a
-//! message built that way is bounded by the model instead of by the request. A `@pattern` is
-//! quoted as this service advertises the expression, WITHOUT the `^`/`$` a whole-value
-//! pattern wraps it in, and a clause about a member the model marks `@sensitive`
-//! ([`WITHHELD_MEMBERS`]) states no value whatever its requirement.
+//! THE RULE this service states: a clause names the member path and the requirement, and
+//! states NO VALUE at all — neither the bytes a present member submitted nor the literal
+//! `null` the framework writes for an absent one. The requirement already says what the
+//! member admits, so the one value that missed it adds nothing, and a message built that way
+//! is bounded by the model instead of by the request. A `@pattern` is quoted as this service
+//! advertises the expression, WITHOUT the `^`/`$` a whole-value pattern wraps it in.
 //!
-//! A clause about a member the request did not CARRY states no value either: there is no
-//! submitted value to state, so the clause is the member path and the requirement alone.
-//! The framework writes the literal `null` in that half — the slot it echoes a submitted
-//! value in — and this service drops it, the same drop it makes for the classes above.
+//! Two more choices follow from that one rule:
+//!
+//! * a constraint broken by one ELEMENT of a collection is stated at the COLLECTION member,
+//!   with the element shape's whole constraint set nested inside it
+//!   ([`super::element_constraints`]) — so one offending element and two are the same one
+//!   validation error about one member;
+//! * a member that broke SEVERAL of its constraints states the EXPRESSION it had to match
+//!   first and every bound on it after
+//!   ([`validation_message::in_pattern_first_order`]): the expression is the shape of the
+//!   value and a bound is a measure of it.
+//!
+//! An enumerated type's value set is stated in the order the SET's own hash table is walked
+//! ([`validation_message::in_hashed_enum_order`]) rather than in the order the model declares
+//! the type: the refusals of this service enumerate a two-value set in that order whichever
+//! way round the model lists it. The order is computed from the declared values alone, so it
+//! belongs to the enumerated TYPE and holds for every member carrying one.
 //!
 //! The member path a clause names is the model's own traversal to the offending member, so
 //! every segment of it is a member the request's shape has: `service_common::member_path`
@@ -42,11 +51,11 @@ mod member_path;
 use std::sync::LazyLock;
 
 use service_common::validation_message;
-use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
+use smithy_server_runtime::{Refusal, Refused, Violation};
 
-/// This service's Smithy model: the one source for which of its members are
-/// `@sensitive`, and so for which values a boundary refusal states none — and for the shape
-/// graph a refusal's member path is read against ([`member_path`]).
+/// This service's Smithy model: the shape graph a refusal's member paths are read against
+/// ([`member_path`]), and the one the constraint set a collection's elements are held to is
+/// read off ([`super::element_constraints`]).
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
 /// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
@@ -57,71 +66,60 @@ static MODEL_JSON: smithy_model_embed::CompressedModel =
         "/com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice.json.deflate"
     )));
 
-/// The members of this model whose value a refusal WITHHOLDS whatever its requirement, read
-/// off [`MODEL_JSON`] rather than listed here, so the decision cannot drift from the model
-/// as the model grows a `@sensitive` member.
-///
-/// This model marks the two resource NAMES (`BlueprintName`,
-/// `DataAutomationProjectName`), the library name beside them and the blueprint schema, so
-/// a request refused for the shape of a value it submitted is told which member and which
-/// requirement, and never handed that value back.
-static WITHHELD_MEMBERS: LazyLock<service_common::sensitive_members::WithheldMembers> =
-    LazyLock::new(|| {
-        service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON.as_str())
-    });
-
 /// The shape graph of [`MODEL_JSON`], which every member path a refusal names is read
 /// against ([`member_path`]), so a path states the traversal the model declares rather than
-/// the one the read of an absent member could name.
-static MODELLED_PATHS: LazyLock<member_path::ModelledPaths> =
+/// the one the read of an absent member could name — and which the constraints an element
+/// shape declares are read off ([`super::element_constraints`]).
+pub(super) static MODELLED_PATHS: LazyLock<member_path::ModelledPaths> =
     LazyLock::new(|| member_path::ModelledPaths::from_model(MODEL_JSON.as_str()));
-
-/// Whether the clause for `violation` states NO value.
-///
-/// True for the two classes whose requirement IS the set of values the member admits — a
-/// `@pattern` expression and an enumerated type's value set — for a member the request did
-/// not carry at all, which submitted no value to state, and for every violation of a member
-/// the model marks `@sensitive`.
-fn withholds_value(violation: &Violation) -> bool {
-    matches!(
-        violation.kind,
-        ViolationKind::Pattern(_)
-            | ViolationKind::EnumValue(_)
-            | ViolationKind::MissingRequiredMember
-    ) || WITHHELD_MEMBERS.withholds_value(&violation.path)
-}
 
 /// How this service states `refusal`, or `None` to keep the framework's own wording for
 /// anything that is not a constraint refusal (an unauthenticated caller keeps the
 /// framework's own code, status and words).
 pub fn refused(refusal: &Refusal) -> Option<Refused> {
-    validation_message::aws_validation_refusal_withholding_violations(
-        &at_modelled_paths(refusal),
-        withholds_value,
+    validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations_stating_clauses(
+        &as_this_service_states(refusal),
+        // The element sets this service states are read off its MODEL rather than off the
+        // operation input schemas the shared home reads: those answer for a collection bound
+        // as a top-level member of an input and not for one nested inside structures, which
+        // is where most of this model's constrained collections sit.
+        &[],
+        service_common::validation::unanchored,
+        // A clause states no value at all, a collection's rendering included.
+        |_collection| None,
+        |_violation| true,
+        super::element_constraints::element_set_clause,
     )
 }
 
-/// `refusal` with every member path it reports read back against the model
-/// ([`member_path`]). Nothing else about it changes: the violation's class, its value and
-/// its order are the framework's.
-fn at_modelled_paths(refusal: &Refusal) -> Refusal {
-    match refusal {
-        Refusal::Invalid(violations) => Refusal::Invalid(
-            violations
-                .iter()
-                .map(|violation| Violation {
-                    path: MODELLED_PATHS.modelled(&violation.path),
-                    ..violation.clone()
-                })
-                .collect(),
-        ),
-        other => other.clone(),
-    }
+/// `refusal` as this service STATES it: every member path read back against the model
+/// ([`member_path`]), every enumerated value set in the order this service lists one
+/// ([`validation_message::in_hashed_enum_order`]), and the violations in the order the
+/// clauses are stated ([`validation_message::in_pattern_first_order`]). Nothing else about
+/// it changes — the violation's class and its value are the framework's.
+fn as_this_service_states(refusal: &Refusal) -> Refusal {
+    let Refusal::Invalid(violations) = refusal else {
+        return refusal.clone();
+    };
+    let at_modelled_paths: Vec<Violation> = violations
+        .iter()
+        .map(|violation| Violation {
+            path: MODELLED_PATHS.modelled(&violation.path),
+            ..validation_message::in_hashed_enum_order(violation)
+        })
+        .collect();
+    Refusal::Invalid(
+        validation_message::in_pattern_first_order(&at_modelled_paths)
+            .into_iter()
+            .cloned()
+            .collect(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smithy_server_runtime::ViolationKind;
 
     /// One violation of `kind` at `path`, holding `value` — a framework refusal as the
     /// validating walk reports it.
@@ -168,8 +166,10 @@ mod tests {
         );
     }
 
+    /// RULE: a clause whose requirement is a BOUND states no value either — the member path
+    /// and the requirement are the whole clause, whatever class it is about.
     #[test]
-    fn a_bound_clause_keeps_the_value_the_framework_renders() {
+    fn a_bound_clause_states_no_value_either() {
         let refusal = Refusal::Invalid(vec![violation(
             "clientToken",
             ViolationKind::MinLength(33),
@@ -178,9 +178,9 @@ mod tests {
         let stated = refused(&refusal).expect("a constraint refusal is restated");
         assert_eq!(
             stated.message,
-            "1 validation error detected: Value 'abc' at 'clientToken' failed to satisfy \
+            "1 validation error detected: Value at 'clientToken' failed to satisfy \
              constraint: Member must have length greater than or equal to 33",
-            "expected a bound clause to keep its value, got {:?}",
+            "expected a bound clause to state no value, got {:?}",
             stated.message
         );
     }
@@ -200,6 +200,81 @@ mod tests {
             "expected a withheld member to state no value, got {:?}",
             stated.message
         );
+    }
+
+    /// RULE: an enumerated type's value set is stated in the order this service lists one —
+    /// the order the set's own hash table is walked — whichever order the walk handed the
+    /// values over in.
+    #[test]
+    fn an_enum_value_set_is_stated_in_the_order_this_service_lists_one() {
+        // (case, the values as the walk handed them over)
+        let rows: [(&str, [&str; 2]); 2] = [
+            ("declared owner-first", ["SERVICE", "ACCOUNT"]),
+            ("declared the other way round", ["ACCOUNT", "SERVICE"]),
+        ];
+        for (case, declared) in rows {
+            let refusal = Refusal::Invalid(vec![violation(
+                "resourceOwner",
+                ViolationKind::EnumValue(declared.iter().map(|v| (*v).to_string()).collect()),
+                Some("NEITHER"),
+            )]);
+            let stated = refused(&refusal).expect("a constraint refusal is restated");
+            assert_eq!(
+                stated.message,
+                "1 validation error detected: Value at 'resourceOwner' failed to satisfy \
+                 constraint: Member must satisfy enum value set: [ACCOUNT, SERVICE]",
+                "case {case:?}: expected the set in this service's own order, got {:?}",
+                stated.message
+            );
+        }
+    }
+
+    /// RULE: a member that broke several of its constraints states the EXPRESSION it had to
+    /// match first and the bounds on it after, whichever order the walk reported them in.
+    #[test]
+    fn the_expression_is_stated_before_the_bounds_of_one_member() {
+        let expression = "^arn:aws:bedrock:[a-z0-9-]*:[0-9]{12}:blueprint/[a-zA-Z0-9-]{12,36}$";
+        // (case, the violations as the walk reported them)
+        let rows: [(&str, Vec<Violation>); 2] = [
+            (
+                "the bound reported first",
+                vec![
+                    violation("resourceARN", ViolationKind::MinLength(20), Some("short")),
+                    violation(
+                        "resourceARN",
+                        ViolationKind::Pattern(expression.to_string()),
+                        Some("short"),
+                    ),
+                ],
+            ),
+            (
+                "the expression reported first",
+                vec![
+                    violation(
+                        "resourceARN",
+                        ViolationKind::Pattern(expression.to_string()),
+                        Some("short"),
+                    ),
+                    violation("resourceARN", ViolationKind::MinLength(20), Some("short")),
+                ],
+            ),
+        ];
+        let expected = format!(
+            "2 validation errors detected: Value at 'resourceARN' failed to satisfy \
+             constraint: Member must satisfy regular expression pattern: {}; Value at \
+             'resourceARN' failed to satisfy constraint: Member must have length greater \
+             than or equal to 20",
+            service_common::validation::unanchored(expression)
+        );
+        for (case, reported) in rows {
+            let stated =
+                refused(&Refusal::Invalid(reported)).expect("a constraint refusal is restated");
+            assert_eq!(
+                stated.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                stated.message
+            );
+        }
     }
 
     /// RULE: a clause about a member the request did not carry states NO value — the

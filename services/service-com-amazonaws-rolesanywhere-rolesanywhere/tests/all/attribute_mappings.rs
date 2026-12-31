@@ -1330,11 +1330,15 @@ const UNMINTED_UUID: &str = "00000000-0000-0000-0000-000000000000";
 /// nor the sorted order.
 const STATED_CERTIFICATE_FIELD_SET: &str = "[x509Subject, x509SAN, x509Issuer]";
 
-/// The admitted values of `TrustAnchorType` (declared `AWS_ACM_PCA, CERTIFICATE_BUNDLE,
-/// SELF_SIGNED_REPOSITORY`, `smithy_query(query="shape", shape="TrustAnchorType")`) in that
-/// same stated order.
-const STATED_TRUST_ANCHOR_TYPE_SET: &str =
-    "[CERTIFICATE_BUNDLE, AWS_ACM_PCA, SELF_SIGNED_REPOSITORY]";
+/// The admitted values of `TrustAnchorType` in the order this service states them.
+///
+/// The model declares three (`AWS_ACM_PCA, CERTIFICATE_BUNDLE, SELF_SIGNED_REPOSITORY`,
+/// `smithy_query(query="shape", shape="TrustAnchorType")`) and the service admits two of
+/// them: a trust anchor's source carries a certificate authority or it describes nothing, and
+/// the model ties a `SourceData` member to those two alone
+/// (`smithy_query(query="shape", shape="SourceData")`), so a refusal names the set a value
+/// had to be in rather than every value the type spells.
+const STATED_TRUST_ANCHOR_TYPE_SET: &str = "[CERTIFICATE_BUNDLE, AWS_ACM_PCA]";
 
 /// The admitted values of `NotificationEvent` (declared `CA_CERTIFICATE_EXPIRY,
 /// END_ENTITY_CERTIFICATE_EXPIRY`, `smithy_query(query="shape",
@@ -1672,7 +1676,7 @@ async fn a_resource_id_requirement_quotes_the_id_or_that_resources_arn() {
 
 /// Every refusal of a value outside an enumerated type lists that type's admitted values in
 /// the order this service states them, whatever member, operation, binding or depth carried
-/// the value — and lists exactly the values the model declares, nothing added or dropped.
+/// the value — and lists exactly the values this service admits, nothing added or dropped.
 #[tokio::test]
 async fn an_enum_requirement_lists_the_admitted_values_in_the_order_the_service_states_them() {
     let client = Client::new();
@@ -1681,8 +1685,8 @@ async fn an_enum_requirement_lists_the_admitted_values_in_the_order_the_service_
         assert_refused(&client, &case).await;
     }
 
-    // And the stated sets are permutations of what the model declares: the order moves, the
-    // membership does not.
+    // And the stated sets are the values the service ADMITS, listed once each: the order
+    // moves, the membership does not.
     let declared: Vec<(&str, &str, Vec<&str>)> = vec![
         (
             "CertificateField",
@@ -1690,9 +1694,11 @@ async fn an_enum_requirement_lists_the_admitted_values_in_the_order_the_service_
             CERTIFICATE_FIELDS.to_vec(),
         ),
         (
+            // Two of the three values the model declares: the service admits no source type
+            // the model ties no certificate data to.
             "TrustAnchorType",
             STATED_TRUST_ANCHOR_TYPE_SET,
-            vec!["AWS_ACM_PCA", "CERTIFICATE_BUNDLE", "SELF_SIGNED_REPOSITORY"],
+            vec!["AWS_ACM_PCA", "CERTIFICATE_BUNDLE"],
         ),
         (
             "NotificationEvent",
@@ -1705,18 +1711,18 @@ async fn an_enum_requirement_lists_the_admitted_values_in_the_order_the_service_
             vec!["ALL"],
         ),
     ];
-    for (shape, stated, modelled) in declared {
+    for (shape, stated, admitted) in declared {
         let mut listed: Vec<&str> = stated
             .trim_start_matches('[')
             .trim_end_matches(']')
             .split(", ")
             .collect();
         listed.sort_unstable();
-        let mut sorted = modelled.clone();
+        let mut sorted = admitted.clone();
         sorted.sort_unstable();
         assert_eq!(
             listed, sorted,
-            "case {shape:?}: the stated set must list exactly the values the model declares \
+            "case {shape:?}: the stated set must list exactly the values the service admits \
              {sorted:?}, got {listed:?}"
         );
     }
@@ -1781,13 +1787,11 @@ async fn a_refused_sensitive_member_states_the_published_pattern_without_its_val
 // ---------------------------------------------------------------------------------------
 
 /// The `@length` maximum of each bounded list these rows submit
-/// (`smithy_query(query="shape", shape="RoleArnList,ManagedPolicyList,TagList,TagKeyList,NotificationSettings")`:
-/// `RoleArnList` 0..250, `ManagedPolicyList` 0..50, `TagList` and `TagKeyList` 0..200,
-/// `NotificationSettings` 0..50).
+/// (`smithy_query(query="shape", shape="RoleArnList,ManagedPolicyList,TagList,TagKeyList")`:
+/// `RoleArnList` 0..250, `ManagedPolicyList` 0..50, `TagList` and `TagKeyList` 0..200).
 const ROLE_ARN_LIST_MAXIMUM: usize = 250;
 const MANAGED_POLICY_LIST_MAXIMUM: usize = 50;
 const TAG_LIST_MAXIMUM: usize = 200;
-const NOTIFICATION_SETTINGS_MAXIMUM: usize = 50;
 
 /// The requirement clause a list longer than its `@length` maximum states.
 fn at_most_requirement(maximum: usize) -> String {
@@ -2022,12 +2026,15 @@ async fn a_list_at_its_declared_maximum_is_served() {
 }
 
 /// A clause about a list the request's own elements cannot be quoted from states the
-/// requirement and NO value: a list whose elements the model marks `@sensitive`, a list of
-/// structures holding such values, and a list of structures that have no scalar rendering.
+/// requirement and NO value: a list whose elements the model marks `@sensitive`, and a list
+/// of structures holding such values — the one thing withheld from every clause of this
+/// service, and a collection quoting its elements would be the one place it could still be
+/// disclosed.
 ///
 /// The rows differ along what the rule generalises over: why the list is not quoted
-/// (sensitive elements, sensitive values inside a structure element, a structure element
-/// with no scalar rendering) and which operation carried it.
+/// (sensitive elements, sensitive values inside a structure element) and which operation
+/// carried it. A list that holds no such value IS quoted, element for element, wherever the
+/// walk can render it (`constraint_refusal_quotes_the_value`).
 #[tokio::test]
 async fn a_clause_about_a_list_that_is_not_quoted_states_the_requirement_alone() {
     let client = Client::new();
@@ -2037,9 +2044,6 @@ async fn a_clause_about_a_list_that_is_not_quoted_states_the_requirement_alone()
         .collect();
     let tags: Vec<Value> = (0..=TAG_LIST_MAXIMUM)
         .map(|index| json!({"key": format!("{secretish}-{index}"), "value": "held"}))
-        .collect();
-    let settings: Vec<Value> = (0..=NOTIFICATION_SETTINGS_MAXIMUM)
-        .map(|_| json!({"enabled": true, "event": "CA_CERTIFICATE_EXPIRY", "threshold": 10}))
         .collect();
 
     for (case, method, uri, body, member, maximum) in [
@@ -2064,17 +2068,6 @@ async fn a_clause_about_a_list_that_is_not_quoted_states_the_requirement_alone()
             }),
             "tags",
             TAG_LIST_MAXIMUM,
-        ),
-        (
-            "a list of structures",
-            "PATCH",
-            "/put-notifications-settings".to_string(),
-            json!({
-                "trustAnchorId": UNMINTED_UUID,
-                "notificationSettings": settings,
-            }),
-            "notificationSettings",
-            NOTIFICATION_SETTINGS_MAXIMUM,
         ),
     ] {
         let answer = client.send(method, &uri, Some(body)).await;

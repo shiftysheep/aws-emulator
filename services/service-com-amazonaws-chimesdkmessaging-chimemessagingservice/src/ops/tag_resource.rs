@@ -223,21 +223,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         match outcome {
             ::service_common::chime_tags::Tagged::Stored => Ok(TagResourceOutput),
-            // Past the tag count this model's `TagList` is bounded by, nothing is written
-            // and the modelled resource-limit refusal says so.
-            ::service_common::chime_tags::Tagged::TooManyTags(requested) => Err(
-                TagResourceErrorModeled::ResourceLimitExceededException(
-                    ResourceLimitExceededException {
-                        code: Some("ResourceLimitExceeded".to_string()),
-                        message: Some(format!(
-                            "{} tags were requested for {}, which is more than the maximum \
-                             of {} tags per resource",
-                            requested,
-                            input.resource_arn,
-                            crate::state::MAX_TAGS_PER_RESOURCE
-                        )),
-                    },
-                )
+            // Past the tag count this model's `TagList` is bounded by, nothing is written and
+            // the request is refused with the family's ONE answer for it: the modelled
+            // `BadRequestException` (HTTP 400) carrying the family's one sentence
+            // (`::service_common::chime_tags::resultant_tag_set_message`). The routes of this
+            // space are served by whichever member a request reached, so a resource earns the
+            // same refusal whichever one answered it — and a shape only this model declares
+            // would be a code the addressed member's own model never names.
+            ::service_common::chime_tags::Tagged::TooManyTags(_) => Err(
+                TagResourceErrorModeled::BadRequestException(BadRequestException {
+                    code: Some("BadRequest".to_string()),
+                    message: Some(::service_common::chime_tags::resultant_tag_set_message(
+                        crate::state::MAX_TAGS_PER_RESOURCE,
+                    )),
+                })
                 .into(),
             ),
         }

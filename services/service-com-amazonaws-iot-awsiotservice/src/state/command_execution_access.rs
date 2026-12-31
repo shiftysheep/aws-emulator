@@ -13,10 +13,10 @@
 //! * A value that is not an ARN at all carries no account to read it in, so it is a
 //!   MALFORMED member: the modelled `ValidationException` (HTTP 400) with
 //!   [`INVALID_COMMAND_EXECUTION_TARGET_MESSAGE`], which both operations answer.
-//! * A value that IS an ARN but names no device of the CALLER's own account — another
+//! * A value that IS an ARN but names a device OUTSIDE the caller's own account — another
 //!   account's ARN, another service's, another IoT resource type's or a `thing/` ARN whose
-//!   name no `/things/{thingName}` request could address — names no device, so it names no
-//!   command execution either. NEITHER operation models an access-denied error
+//!   name no `/things/{thingName}` request could address — names no device of the caller, so
+//!   it names no command execution either. NEITHER operation models an access-denied error
 //!   (`smithy_query(query="operation",operation="GetCommandExecution,DeleteCommandExecution")`),
 //!   so what each answers is read off the errors it models and off the layer that judges it:
 //!   the REPORT answers its modelled not-found for the `executionId` it was asked about,
@@ -24,18 +24,18 @@
 //!   front of the request's own shape, by the layer that answers an authorization decision
 //!   (`crate::service::command_execution_target`).
 //!
-//! What the account HOLDS of the device a well-formed ARN names is the other half of the
-//! question ([`command_execution_device`]): the thing REGISTRY holding a thing of that name,
-//! or the EXECUTION store holding an execution addressed to it. A command execution is
-//! addressed by its `targetArn` alone, so the record a start left is still addressed by that
-//! very ARN whether the registry never held the device or no longer holds it, and the device
-//! it names is one the account holds something of — which is what makes such a record
-//! deletable at all.
+//! What the account HOLDS of the device a well-formed ARN names does NOT enter either
+//! question. The device an own-account `thing/` ARN names is the caller's to address whether
+//! or not the thing REGISTRY holds a thing of that name and whether or not the EXECUTION
+//! store holds an execution addressed to it: a command execution is addressed by its
+//! `targetArn` alone, a start judges that ARN for its FORM only, and a thing can be deleted
+//! after the start — so making the address depend on what is stored under it would refuse a
+//! device for the very absence the operation is there to report (the removal: nothing to do;
+//! the report: its modelled not-found).
 //!
 //! The REPORT of one execution takes no such condition: `GetCommandExecution` answers from
 //! the execution store, so whether the device holds the named EXECUTION is the question it
-//! answers — as the modelled not-found error rather than as a permissions problem — and what
-//! the account otherwise holds of that device never enters it.
+//! answers — as the modelled not-found error rather than as a permissions problem.
 
 /// How this service refuses a command-execution `targetArn` that is no ARN at all.
 ///
@@ -76,9 +76,9 @@ fn arn_account(value: &str) -> Option<&str> {
 /// can name a device of the caller. Everything else is refused, as one of the two classes
 /// [`CommandExecutionTargetRefusal`] names.
 ///
-/// What the account HOLDS of the device this names is the other half of the question, and it
-/// is [`command_execution_device`]'s: this reading is the one every caller of that one starts
-/// from, and the one a reader of the ARN alone (a test of the vocabulary) asks.
+/// What the account HOLDS of the device this names does not enter it: the reading is the
+/// VALUE's alone, which is what every caller — the removal's authorization gate and the
+/// handler it fronts — asks.
 pub fn command_execution_target(
     target_arn: &str,
 ) -> Result<String, CommandExecutionTargetRefusal> {
@@ -95,42 +95,6 @@ pub fn command_execution_target(
     }
 }
 
-/// The device a REMOVAL of one command execution may delete from: the name its `targetArn`
-/// carries ([`command_execution_target`]) once this account is shown to HOLD something of that
-/// device, and otherwise why the value addresses none.
-///
-/// A `targetArn` of this account's own form still names no device a delete may address when
-/// the account holds nothing of it: neither a thing of that name in the REGISTRY, nor an
-/// execution addressed to it in the shared EXECUTION store. Such a device holds no execution
-/// to remove, and the removal models no not-found error, so the delete has nothing to do
-/// rather than something to refuse. The REPORT of one execution does not ask this question at
-/// all: it reads the execution store, which answers a device holding no such execution as the
-/// modelled not-found error.
-///
-/// The execution store counts because an execution is addressed by its `targetArn` alone: a
-/// start resolves only the command it names and judges that ARN for its FORM, so the record it
-/// leaves is addressed by that same ARN whether the registry never held the device or the
-/// thing was deleted afterwards, and the deleter of that record must resolve it. Requiring
-/// registry membership alone would make such a record permanently undeletable.
-///
-/// LOCK ORDER: the service's own store first, the shared execution store second — the order
-/// every writer of both keeps — and neither guard is held while the other is taken.
-pub fn command_execution_device<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
-    engine: &Eng,
-    target_arn: &str,
-) -> Result<String, CommandExecutionTargetRefusal> {
-    let thing_name = command_execution_target(target_arn)?;
-    let registered = registry_holds_device(engine, &thing_name).unwrap_or(false);
-    let addressed = || {
-        super::job_execution_store(engine)
-            .is_some_and(|store| !store.lock().executions_for(&thing_name).is_empty())
-    };
-    if registered || addressed() {
-        return Ok(thing_name);
-    }
-    Err(CommandExecutionTargetRefusal::NotInAccount)
-}
-
 /// Whether this account's thing REGISTRY holds a device named `thing_name`, and `None`
 /// when no registry of this service is in the assembly at all.
 ///
@@ -141,15 +105,12 @@ pub fn command_execution_device<Eng: ::std::marker::Send + ::std::marker::Sync +
 /// [`super::not_found::missing_job_target_thing_message`]. The registry is this service's
 /// own store, so the membership question is answered HERE rather than by another crate
 /// reaching into the map. A command-execution `targetArn` is NOT such a resolution: it names
-/// its device by the ARN alone, so this answer only ever adds to what the account holds of a
-/// device ([`command_execution_device`]) and never refuses one.
+/// its device by the ARN alone ([`command_execution_target`]), so this answer never enters
+/// which device such a request may address.
 ///
 /// `None` is not "no such device": it is a process in which this service's state cannot be
 /// reached, which a caller answers with its own modelled server error rather than by
 /// refusing a device it could not look up.
-///
-/// LOCK ORDER: this service's store is taken for this read ALONE and released before the
-/// caller takes the shared execution store — the order every writer of both keeps.
 pub fn registry_holds_device<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     thing_name: &str,
@@ -168,8 +129,8 @@ mod tests {
     /// RULE: only an IoT `thing/` ARN of this emulator's own account can name a device; a
     /// value that is no ARN is malformed, and every other ARN names no device of the account.
     /// This is the reading of the VALUE alone, which is where every caller starts; what the
-    /// account HOLDS of the device it names is `command_execution_device`'s question, driven
-    /// end to end in `tests/all/command_execution_read.rs`.
+    /// account HOLDS of the device it names does not enter it, driven end to end in
+    /// `tests/all/command_execution_read.rs`.
     ///
     /// The rows span what the rule generalises over: the resource type the ARN names, its
     /// service, its partition, its account, its region, whether the thing name is one a

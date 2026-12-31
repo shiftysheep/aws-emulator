@@ -250,15 +250,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A LOAD BALANCER target is reached only at a port one of its OWN listeners
             // holds: "if the target type is `alb`, the targeted Application Load Balancer
             // must have at least one listener whose port matches the target group port"
-            // (`TargetDescription$Port`). The group's port and the target's listeners are
-            // both this service's own records, so the rule is read under this one guard —
-            // before anything is resolved or stored, so a refused request registers nothing
-            // ([`crate::state::load_balancer_targets`]).
+            // (`TargetDescription$Port`) — or, as the refusal's own sentence adds, any port
+            // override the registration states for the target, which is the other port it
+            // would be reached at. The group's port, each target's own port and the target's
+            // listeners are all this service's own records, so the rule is read under this
+            // one guard — before anything is resolved or stored, so a refused request
+            // registers nothing ([`crate::state::load_balancer_targets`]).
             if target_type == crate::state::LOAD_BALANCER_TARGET_TYPE {
                 crate::state::check_load_balancer_targets(
                     &guard,
                     group_port,
-                    input.targets.iter().map(|target| target.id.as_str()),
+                    input
+                        .targets
+                        .iter()
+                        .map(|target| (target.id.as_str(), target.port)),
                 )
                 .map_err(|refusal| {
                     crate::scaffolded::Scaffolded::validation_error(refusal.message())
@@ -272,13 +277,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the target group protocol is GENEVE, the supported port is 6081"
         // (`TargetDescription$Port`) — the one reading of that rule, which
         // `CreateTargetGroup` applies to the port a target group STARTS on
-        // ([`crate::state::check_protocol_port`]). A target on any other port is one the
-        // load balancer could never route this group's traffic to, which is the modelled
-        // refusal for a target this target group cannot carry; it is raised before anything
-        // is resolved or stored, so a refused request registers nothing.
+        // ([`crate::state::check_registered_protocol_port`]). A target on any other port is
+        // one the load balancer could never route this group's traffic to, which is input the
+        // request has to fix; it is raised before anything is resolved or stored, so a batch
+        // carrying one such target registers none of its targets.
         for (_, port) in &requested {
-            if let Err(refusal) = crate::state::check_protocol_port(protocol.as_deref(), *port) {
-                return Err(invalid_target(refusal.message()));
+            if let Err(refusal) =
+                crate::state::check_registered_protocol_port(protocol.as_deref(), *port)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    refusal.message(),
+                ));
             }
         }
 

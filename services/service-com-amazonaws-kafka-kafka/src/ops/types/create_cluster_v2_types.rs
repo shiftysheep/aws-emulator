@@ -20,7 +20,15 @@ pub struct CreateClusterV2Input {
     pub serverless: Option<ServerlessRequest>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.kafka#ProvisionedRequest")]
+// `NumberOfBrokerNodes` carries `skip_validation` for the reason given on
+// `CreateClusterInput`: this operation judges the window itself, because a count
+// below it is refused from the request alone while a count above it is answered only
+// once the broker node group's placement has been resolved, and the boundary walk
+// runs before all of that and can name no member at all.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.kafka#ProvisionedRequest",
+    skip_validation = ["NumberOfBrokerNodes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ProvisionedRequest {
     pub broker_node_group_info: BrokerNodeGroupInfo,

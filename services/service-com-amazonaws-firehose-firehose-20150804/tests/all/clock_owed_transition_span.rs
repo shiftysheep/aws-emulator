@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The span this emulator owes every asynchronous Firehose transition, read over the
-//! `awsJson1_1` wire.
+//! The span this emulator owes the asynchronous CHANGES a client makes to a Firehose
+//! stream it already has, read over the `awsJson1_1` wire.
 //!
 //! The rule under test: a transition this service leaves to the clock is due a FIXED span
 //! after the call that starts it, and that span is long enough to be observed — a caller
 //! that reads the resource back a second or more after the starting call still sees the
 //! transient status, and the settled status appears only once the span has elapsed. The
-//! rule holds for every such transition the service has, so the rows below span them:
-//! the creation of a stream, the enabling of SSE a create asks for, the enabling and the
-//! disabling an encryption call starts, and the removal a delete starts.
+//! rule holds for every such transition of a stream that already exists, so the rows below
+//! span them: the enabling and the disabling an encryption call starts, and the removal a
+//! delete starts. Nothing the client does next is blocked on any of them settling.
 //!
 //! A span too short to outlast the work a caller does between the starting call and its
 //! read makes the transient status unobservable — a status the emulator then never shows,
@@ -17,6 +17,12 @@
 //! an absolute wait, deliberately NOT derived from the emulator's own constant, so
 //! shortening that constant fails this suite instead of silently making the transient
 //! status a race.
+//!
+//! The CREATION of a stream is the one asynchronous change this rule does not cover: every
+//! call a client makes next is refused until it settles, so the emulator owes it a span
+//! SHORTER than the call a client reads the stream back with
+//! (`state::CREATION_SETTLE_DELAY`). What a create leaves behind, and what the client's own
+//! next call then finds, is the sibling suite `created_stream_settles_for_its_client`.
 //!
 //! The harness (`Emulator`, `at`, `error_code`, `PAST_THE_TRANSITION`) is the lifecycle
 //! suite's, and the CMK fixture the start-encryption suite's: one copy of each.
@@ -30,10 +36,7 @@ use service_com_amazonaws_firehose_firehose_20150804::ops::types::shared_types::
     DELIVERY_STREAM_ENCRYPTION_STATUS_VALUES, DELIVERY_STREAM_STATUS_VALUES,
 };
 
-use crate::delivery_stream_encryption::key_arn;
-use crate::delivery_stream_lifecycle::{
-    at, error_code, s3_configuration, Emulator, PAST_THE_TRANSITION,
-};
+use crate::delivery_stream_lifecycle::{at, error_code, s3_configuration, Emulator};
 
 /// How long after the starting call the transient status must STILL be reported.
 ///
@@ -76,8 +79,6 @@ impl About {
 /// What has to exist, settled, before the call that starts the transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Before {
-    /// Nothing: the starting call is the create itself.
-    NoStream,
     /// A settled stream with SSE never asked for.
     Active,
     /// A settled stream with SSE in force, so there is something to disable.
@@ -102,50 +103,11 @@ struct TransitionCase {
     settled: Option<&'static str>,
 }
 
-/// Every transition this service leaves to the clock, one row each. The rows differ in the
-/// operation that starts the transition, the member it moves and the direction it moves
-/// it, which is what the rule generalises over.
+/// Every transition of an existing stream this service leaves to the clock, one row each.
+/// The rows differ in the operation that starts the transition, the member it moves and the
+/// direction it moves it, which is what the rule generalises over.
 fn transition_cases() -> Vec<TransitionCase> {
     vec![
-        TransitionCase {
-            case: "a created stream reaches ACTIVE",
-            stream: "span-created",
-            before: Before::NoStream,
-            operation: "CreateDeliveryStream",
-            request: json!({ "S3DestinationConfiguration": s3_configuration() }),
-            about: About::StreamStatus,
-            in_flight: "CREATING",
-            settled: Some("ACTIVE"),
-        },
-        TransitionCase {
-            case: "SSE under a service-owned CMK asked for at create",
-            stream: "span-created-encrypted",
-            before: Before::NoStream,
-            operation: "CreateDeliveryStream",
-            request: json!({
-                "S3DestinationConfiguration": s3_configuration(),
-                "DeliveryStreamEncryptionConfigurationInput": { "KeyType": "AWS_OWNED_CMK" },
-            }),
-            about: About::EncryptionStatus,
-            in_flight: "ENABLING",
-            settled: Some("ENABLED"),
-        },
-        TransitionCase {
-            case: "SSE under a customer managed CMK asked for at create",
-            stream: "span-created-customer-key",
-            before: Before::NoStream,
-            operation: "CreateDeliveryStream",
-            request: json!({
-                "S3DestinationConfiguration": s3_configuration(),
-                "DeliveryStreamEncryptionConfigurationInput": {
-                    "KeyType": "CUSTOMER_MANAGED_CMK",
-                    "KeyARN": key_arn("span-key"),
-                },
-            }),
-            about: About::EncryptionStatus,
-            in_flight: "ENABLING",
-            settled: Some("ENABLED"),
-        },
         TransitionCase {
             case: "SSE started after the create",
             stream: "span-start-encryption",
@@ -214,7 +176,6 @@ async fn reported_status(
 /// Put `case`'s stream in the state the starting call needs, settled.
 async fn settled_stream(emulator: &Emulator, case: &TransitionCase) {
     match case.before {
-        Before::NoStream => return,
         Before::Active => emulator.create_stream(case.stream, None).await,
         Before::Encrypted => {
             let (status, created) = emulator
@@ -236,8 +197,15 @@ async fn settled_stream(emulator: &Emulator, case: &TransitionCase) {
             );
         }
     }
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    emulator.await_active(case.stream).await;
     if case.before == Before::Encrypted {
+        emulator
+            .await_reported(
+                case.stream,
+                About::EncryptionStatus.path(),
+                "ENABLED",
+            )
+            .await;
         let settled =
             reported_status(emulator, case.stream, About::EncryptionStatus, case.case).await;
         assert_eq!(
@@ -284,7 +252,16 @@ async fn drive(case: TransitionCase) {
         case.operation
     );
 
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // And then it settles: the case looks again until the clock has made the transition
+    // due rather than waiting a fixed time for it.
+    match case.settled {
+        Some(settled) => {
+            emulator
+                .await_reported(case.stream, case.about.path(), settled)
+                .await;
+        }
+        None => emulator.await_removed(case.stream).await,
+    }
     let settled = reported_status(&emulator, case.stream, case.about, case.case).await;
     assert_eq!(
         settled.as_deref(),
@@ -296,7 +273,7 @@ async fn drive(case: TransitionCase) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_clock_owed_transition_is_observable_for_its_span() {
+async fn every_clock_owed_transition_of_an_existing_stream_is_observable_for_its_span() {
     // One emulator per row, each driven on its own task: the rows' waits overlap instead
     // of adding up, and no row's clock is spent by another row's calls.
     let mut running = Vec::new();

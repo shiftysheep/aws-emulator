@@ -224,13 +224,13 @@ async fn created_connectors_are_described_exactly_as_configured() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
             }),
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
                 "SftpConfig": {
-                    "UserSecretId": "sftp-partner-credentials",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials",
                     // The set of trusted keys the connector carries: EMPTY, because the
                     // request named none, and the order the credentials are read in at
                     // its default single stage.
@@ -294,7 +294,7 @@ async fn created_connectors_are_described_exactly_as_configured() {
              and Url stays null",
             json!({
                 "AccessRole": ROLE,
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
                 "EgressConfig": {
                     "VpcLattice": {"ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN},
                 },
@@ -311,7 +311,7 @@ async fn created_connectors_are_described_exactly_as_configured() {
                     },
                 },
                 "SftpConfig": {
-                    "UserSecretId": "sftp-partner-credentials",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials",
                     "TrustedHostKeys": [],
                     "MaxConcurrentConnections": 1,
                     "OrderedUserSecretVersionStages": ["AWSCURRENT"],
@@ -322,7 +322,7 @@ async fn created_connectors_are_described_exactly_as_configured() {
             "SFTP over VPC Lattice at the low end of PortNumber's modelled range (1)",
             json!({
                 "AccessRole": ROLE,
-                "SftpConfig": {"UserSecretId": "sftp", "MaxConcurrentConnections": 3},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp", "MaxConcurrentConnections": 3},
                 "EgressConfig": {
                     "VpcLattice": {
                         "ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN,
@@ -339,7 +339,7 @@ async fn created_connectors_are_described_exactly_as_configured() {
                     },
                 },
                 "SftpConfig": {
-                    "UserSecretId": "sftp",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp",
                     "TrustedHostKeys": [],
                     "MaxConcurrentConnections": 3,
                     "OrderedUserSecretVersionStages": ["AWSCURRENT"],
@@ -353,7 +353,7 @@ async fn created_connectors_are_described_exactly_as_configured() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "",
-                "SftpConfig": {"UserSecretId": "sftp", "TrustedHostKeys": []},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp", "TrustedHostKeys": []},
                 "EgressConfig": {
                     "VpcLattice": {
                         "ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN,
@@ -373,7 +373,7 @@ async fn created_connectors_are_described_exactly_as_configured() {
                     },
                 },
                 "SftpConfig": {
-                    "UserSecretId": "sftp",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp",
                     "TrustedHostKeys": [],
                     "MaxConcurrentConnections": 1,
                     "OrderedUserSecretVersionStages": ["AWSCURRENT"],
@@ -459,7 +459,7 @@ async fn a_connectors_arn_carries_the_region_the_request_was_signed_for() {
                 json!({
                     "AccessRole": ROLE,
                     "Url": "sftp://partner.example.com",
-                    "SftpConfig": {"UserSecretId": "sftp"},
+                    "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
                 }),
             )
             .await;
@@ -546,7 +546,7 @@ async fn a_connector_reports_its_egress_type_when_egress_is_a_choice_it_has() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
             }),
             Some("SERVICE_MANAGED"),
         ),
@@ -556,7 +556,7 @@ async fn a_connector_reports_its_egress_type_when_egress_is_a_choice_it_has() {
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com:2222",
                 "SftpConfig": {
-                    "UserSecretId": "sftp",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp",
                     "MaxConcurrentConnections": 5,
                     "TrustedHostKeys": ["ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ=="],
                 },
@@ -567,7 +567,7 @@ async fn a_connector_reports_its_egress_type_when_egress_is_a_choice_it_has() {
             "SFTP over VPC Lattice, the port left to its documented default",
             json!({
                 "AccessRole": ROLE,
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
                 "EgressConfig": {
                     "VpcLattice": {"ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN},
                 },
@@ -578,7 +578,7 @@ async fn a_connector_reports_its_egress_type_when_egress_is_a_choice_it_has() {
             "SFTP over VPC Lattice at the top of PortNumber's modelled range (65535)",
             json!({
                 "AccessRole": ROLE,
-                "SftpConfig": {"UserSecretId": "sftp", "MaxConcurrentConnections": 3},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp", "MaxConcurrentConnections": 3},
                 "EgressConfig": {
                     "VpcLattice": {
                         "ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN,
@@ -742,7 +742,7 @@ async fn a_connector_reports_the_members_the_service_settles() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
             }),
             Settled {
                 ip_address_type: "IPV4",
@@ -759,7 +759,7 @@ async fn a_connector_reports_the_members_the_service_settles() {
                 "Url": "sftp://partner.example.com:2222",
                 "IpAddressType": "DUALSTACK",
                 "SftpConfig": {
-                    "UserSecretId": "sftp-partner-credentials",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials",
                     "TrustedHostKeys": ["ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ=="],
                 },
             }),
@@ -780,7 +780,7 @@ async fn a_connector_reports_the_members_the_service_settles() {
                 "IpAddressType": "IPV4",
                 "SecurityPolicyName": "TransferSFTPConnectorSecurityPolicy-FIPS-2024-10",
                 "SftpConfig": {
-                    "UserSecretId": "sftp-partner-credentials",
+                    "UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials",
                     "TrustedHostKeys": [
                         "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ==",
                         "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY=",
@@ -805,7 +805,7 @@ async fn a_connector_reports_the_members_the_service_settles() {
              service assigns no addresses for it",
             json!({
                 "AccessRole": ROLE,
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp-partner-credentials"},
                 "EgressConfig": {
                     "VpcLattice": {"ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN},
                 },
@@ -960,7 +960,7 @@ async fn service_managed_egress_addresses_are_reported_for_every_region() {
                 json!({
                     "AccessRole": ROLE,
                     "Url": "sftp://partner.example.com",
-                    "SftpConfig": {"UserSecretId": "sftp"},
+                    "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
                 }),
             )
             .await;
@@ -999,7 +999,7 @@ async fn connectors_whose_members_cannot_hold_together_are_refused() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
         }),
     )
     .await;
@@ -1016,7 +1016,7 @@ async fn connectors_whose_members_cannot_hold_together_are_refused() {
                 "AccessRole": ROLE,
                 "Url": "https://partner.example.com/as2",
                 "As2Config": {"LocalProfileId": LOCAL_PROFILE},
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
             }),
             "SftpConfig",
         ),
@@ -1030,13 +1030,13 @@ async fn connectors_whose_members_cannot_hold_together_are_refused() {
         ),
         (
             "service-managed SFTP without a Url",
-            json!({"AccessRole": ROLE, "SftpConfig": {"UserSecretId": "sftp"}}),
+            json!({"AccessRole": ROLE, "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"}}),
             "Url",
         ),
         (
             "service-managed SFTP whose Url is the empty string: Url's len 0..255 admits \
              it, but it names no endpoint",
-            json!({"AccessRole": ROLE, "Url": "", "SftpConfig": {"UserSecretId": "sftp"}}),
+            json!({"AccessRole": ROLE, "Url": "", "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"}}),
             "Url",
         ),
         (
@@ -1044,7 +1044,7 @@ async fn connectors_whose_members_cannot_hold_together_are_refused() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
                 "EgressConfig": {
                     "VpcLattice": {"ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN},
                 },
@@ -1067,7 +1067,7 @@ async fn connectors_whose_members_cannot_hold_together_are_refused() {
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"UserSecretId": "sftp", "MaxConcurrentConnections": 6},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp", "MaxConcurrentConnections": 6},
             }),
             "MaxConcurrentConnections",
         ),
@@ -1117,7 +1117,7 @@ async fn connectors_whose_members_cannot_hold_together_are_refused() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
         }),
     )
     .await;
@@ -1150,7 +1150,7 @@ async fn describing_a_connector_that_was_never_created_is_not_found() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
         }),
     )
     .await;
@@ -1336,7 +1336,7 @@ async fn each_required_as2_config_member_is_required_on_its_own() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
         }),
     )
     .await;
@@ -1416,7 +1416,7 @@ async fn each_required_as2_config_member_is_required_on_its_own() {
         json!({
             "AccessRole": ROLE,
             "Url": "sftp://partner.example.com",
-            "SftpConfig": {"UserSecretId": "sftp"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
         }),
     )
     .await;
@@ -1584,7 +1584,7 @@ async fn a_url_that_names_no_endpoint_earns_the_sentence_for_its_own_condition()
         json!({
             "AccessRole": ROLE,
             "Url": stored_sftp_url,
-            "SftpConfig": {"UserSecretId": "sftp"},
+            "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
         }),
     )
     .await;
@@ -1604,7 +1604,7 @@ async fn a_url_that_names_no_endpoint_earns_the_sentence_for_its_own_condition()
 
     for row in malformed_urls() {
         let protocol_config = if row.sftp {
-            json!({"SftpConfig": {"UserSecretId": "sftp"}})
+            json!({"SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"}})
         } else {
             json!({"As2Config": {
                 "LocalProfileId": LOCAL_PROFILE,
@@ -1696,7 +1696,7 @@ async fn a_url_that_names_no_endpoint_earns_the_sentence_for_its_own_condition()
             json!({
                 "AccessRole": ROLE,
                 "Url": url,
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
             })
         } else {
             json!({
@@ -1730,7 +1730,7 @@ async fn a_url_that_names_no_endpoint_earns_the_sentence_for_its_own_condition()
             json!({
                 "AccessRole": ROLE,
                 "Url": url,
-                "SftpConfig": {"UserSecretId": "sftp"},
+                "SftpConfig": {"UserSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:sftp"},
             }),
         )
         .await;

@@ -175,8 +175,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A profile vends credentials for the roles it names, so every entry has to be
         // an IAM role ARN — judged by the shared rule every operation that accepts a
         // `roleArns` list judges one by.
-        if let Some((member, constraint)) = crate::state::role_arns_rejection(&input.role_arns) {
-            return Err(validation(&member, constraint));
+        if let Some((member, value, constraint)) =
+            crate::state::role_arns_rejection(&input.role_arns)
+        {
+            return Err(validation(&member, value, constraint));
         }
 
         // A resource's tag set is addressed by key and bounded by the per-resource
@@ -278,10 +280,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse the request with this operation's own modelled `ValidationException`
-/// (HTTP 400), worded the way the boundary validator words a constraint failure.
-fn validation(member: &str, constraint: &str) -> CreateProfileError {
+/// (HTTP 400), worded the way the boundary validator words a constraint failure: the
+/// rejected value, the member it sat at and the requirement it failed.
+fn validation(member: &str, value: &str, constraint: &str) -> CreateProfileError {
     CreateProfileErrorModeled::ValidationException(ValidationException {
-        message: Some(crate::state::validation_message(member, constraint)),
+        message: Some(crate::state::validation_message_quoting(
+            value, member, constraint,
+        )),
     })
     .into()
 }

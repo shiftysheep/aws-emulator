@@ -7,9 +7,12 @@
 //! operation's model allows, and a `maxResults` outside the published `1..=100` range is
 //! refused at the boundary rather than quietly repaired. Every list operation of this
 //! service resolves its page size that one way, so the rule has ONE home
-//! (`crate::state::page_size`) and this suite drives it through all five listings:
-//! `ListWorkspaces`, `ListVersions`, `ListPermissions`,
+//! (`crate::state::page_size`) and this suite drives it through the four listings that
+//! resolve a page size: `ListWorkspaces`, `ListPermissions`,
 //! `ListWorkspaceServiceAccounts` and `ListWorkspaceServiceAccountTokens`.
+//! `ListVersions` is not one of them: it answers the whole catalogue in one page whatever
+//! `maxResults` it is given (`list_versions`), while a value outside the published range is
+//! still refused at its boundary like every other listing's.
 //!
 //! The rows differ along what the rule generalises over: which listing is asked, how many
 //! records it serves, and the page size asked for (the published floor, sizes below, at
@@ -198,13 +201,6 @@ fn by_id(item: &Value) -> String {
         .to_string()
 }
 
-/// A `GrafanaVersionList` entry: the version string itself.
-fn by_version(item: &Value) -> String {
-    item.as_str()
-        .unwrap_or_else(|| panic!("a listed version must be a string, got {item:?}"))
-        .to_string()
-}
-
 /// A `PermissionEntry`: the identity whose role it reports.
 fn by_identity(item: &Value) -> String {
     let member = |name: &str| {
@@ -282,35 +278,9 @@ async fn listings() -> Vec<(MultiServiceRouter, Listing)> {
         ));
     }
 
-    // ListVersions: the catalogue the service publishes, whatever it holds.
-    {
-        let router = emulator();
-        let catalog = call(&router, "GET", "/versions", None).await;
-        assert_eq!(
-            catalog.status, 200,
-            "ListVersions must answer the catalogue this case pages over, got {} with {:?}",
-            catalog.status, catalog.body
-        );
-        let count = catalog.body["grafanaVersions"]
-            .as_array()
-            .map(Vec::len)
-            .unwrap_or_default();
-        assert!(
-            count > 1,
-            "the published catalogue must hold more than one version to page over, got {:?}",
-            catalog.body
-        );
-        out.push((
-            router,
-            Listing {
-                case: "ListVersions",
-                path: "/versions".to_string(),
-                items: "grafanaVersions",
-                key: by_version,
-                count,
-            },
-        ));
-    }
+    // ListVersions is NOT among the listings here: it answers the whole catalogue in one
+    // page whatever `maxResults` it is given (`list_versions`), so the page-size rule is not
+    // what resolves its answer.
 
     // ListWorkspaceServiceAccounts: five accounts on one workspace.
     {

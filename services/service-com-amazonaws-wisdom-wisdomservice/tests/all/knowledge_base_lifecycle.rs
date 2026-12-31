@@ -87,8 +87,13 @@ impl Reply {
     }
 }
 
-/// An emulator with just this service mounted on a fresh engine, driven in-process
-/// through the production router.
+/// An emulator with this service mounted on a fresh engine, driven in-process through the
+/// production router.
+///
+/// Amazon AppIntegrations is mounted beside it because a `sourceConfiguration` names a
+/// DataIntegration THAT service owns: a row carrying one creates it there first (see
+/// [`crate::app_integrations_data_integration`]), so the reference a case sends is one the
+/// owning service really holds.
 struct Emulator {
     router: MultiServiceRouter,
 }
@@ -100,8 +105,15 @@ impl Emulator {
         // Signatures are not what these tests are about; the router still routes by the
         // SigV4 credential scope below, which is also where an ARN's region comes from.
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        crate::app_integrations_data_integration::mount(&mut router, &engine);
         Self { router }
+    }
+
+    /// A DataIntegration Amazon AppIntegrations really holds, by the ARN it minted for it:
+    /// what a row carrying an `appIntegrations` source names.
+    async fn create_data_integration(&self) -> String {
+        crate::app_integrations_data_integration::create(&self.router, REGION, "kb-source").await
     }
 
     async fn send(&self, method: &str, uri: &str, body: Option<Value>) -> Reply {
@@ -204,11 +216,16 @@ struct KnowledgeBaseCase {
     tags: BTreeMap<String, String>,
     rendering_template_uri: Option<&'static str>,
     kms_key_id: Option<&'static str>,
-    app_integration_arn: Option<&'static str>,
+    /// Whether this row's create names an AppIntegrations DataIntegration as its source.
+    /// WHICH one it names is not a row's to choose: the ARN is the one the owning service
+    /// minted for the integration this emulator holds, handed in by the test.
+    app_integrations_source: bool,
 }
 
 impl KnowledgeBaseCase {
-    fn create_body(&self) -> Value {
+    /// This row's `CreateKnowledgeBase` body, naming `data_integration_arn` as its source
+    /// when the row carries one.
+    fn create_body(&self, data_integration_arn: &str) -> Value {
         let mut body = json!({ "name": self.name, "knowledgeBaseType": self.knowledge_base_type });
         if let Some(description) = &self.description {
             body["description"] = json!(description);
@@ -222,11 +239,18 @@ impl KnowledgeBaseCase {
         if let Some(kms_key_id) = self.kms_key_id {
             body["serverSideEncryptionConfiguration"] = json!({ "kmsKeyId": kms_key_id });
         }
-        if let Some(app_integration_arn) = self.app_integration_arn {
+        if self.app_integrations_source {
             body["sourceConfiguration"] =
-                json!({ "appIntegrations": { "appIntegrationArn": app_integration_arn } });
+                json!({ "appIntegrations": { "appIntegrationArn": data_integration_arn } });
         }
         body
+    }
+
+    /// The `appIntegrationArn` a read of this row's knowledge base must report: the one it
+    /// was created with, and none for a row that named no source.
+    fn reported_source(&self, data_integration_arn: &str) -> Option<String> {
+        self.app_integrations_source
+            .then(|| data_integration_arn.to_string())
     }
 }
 
@@ -248,7 +272,7 @@ fn knowledge_base_cases() -> Vec<KnowledgeBaseCase> {
                 .collect(),
             rendering_template_uri: None,
             kms_key_id: None,
-            app_integration_arn: None,
+            app_integrations_source: false,
         },
         KnowledgeBaseCase {
             label: "shortest legal name, no description, no tags",
@@ -258,7 +282,7 @@ fn knowledge_base_cases() -> Vec<KnowledgeBaseCase> {
             tags: BTreeMap::new(),
             rendering_template_uri: None,
             kms_key_id: None,
-            app_integration_arn: None,
+            app_integrations_source: false,
         },
         KnowledgeBaseCase {
             label: "longest legal name and description, several tags, external source",
@@ -274,9 +298,7 @@ fn knowledge_base_cases() -> Vec<KnowledgeBaseCase> {
             .collect(),
             rendering_template_uri: Some("https://example.test/articles/${Id}"),
             kms_key_id: None,
-            app_integration_arn: Some(
-                "arn:aws:app-integrations:ap-south-1:000000000000:data-integration/kb-source",
-            ),
+            app_integrations_source: true,
         },
         KnowledgeBaseCase {
             label: "mixed-case name with the punctuation the pattern admits, encrypted",
@@ -286,7 +308,7 @@ fn knowledge_base_cases() -> Vec<KnowledgeBaseCase> {
             tags: BTreeMap::new(),
             rendering_template_uri: None,
             kms_key_id: Some("arn:aws:kms:ap-south-1:000000000000:key/abcd1234"),
-            app_integration_arn: None,
+            app_integrations_source: false,
         },
     ];
     // Every modelled type, so the catalog is covered and not only the two types the rows
@@ -300,7 +322,7 @@ fn knowledge_base_cases() -> Vec<KnowledgeBaseCase> {
             tags: BTreeMap::new(),
             rendering_template_uri: None,
             kms_key_id: None,
-            app_integration_arn: None,
+            app_integrations_source: false,
         });
     }
     cases
@@ -312,6 +334,7 @@ fn assert_reported_knowledge_base(
     reply: &Reply,
     knowledge_base_id: &str,
     source: &str,
+    data_integration_arn: &str,
 ) {
     let label = case.label;
     assert_eq!(
@@ -387,12 +410,11 @@ fn assert_reported_knowledge_base(
     );
     let reported_source =
         reply.string("/knowledgeBase/sourceConfiguration/appIntegrations/appIntegrationArn");
+    let expected_source = case.reported_source(data_integration_arn);
     assert_eq!(
-        reported_source.as_deref(),
-        case.app_integration_arn,
-        "case {label:?} ({source}): expected the stored appIntegrationArn {:?}, got \
-         {reported_source:?}",
-        case.app_integration_arn
+        reported_source, expected_source,
+        "case {label:?} ({source}): expected the stored appIntegrationArn \
+         {expected_source:?}, got {reported_source:?}"
     );
     assert_eq!(
         reply.field("/knowledgeBase/lastContentModificationTime"),
@@ -409,10 +431,13 @@ fn assert_reported_knowledge_base(
 #[tokio::test]
 async fn a_created_knowledge_base_reads_back_by_id_and_by_arn() {
     let emulator = Emulator::new();
+    let data_integration_arn = emulator.create_data_integration().await;
 
     for case in knowledge_base_cases() {
         let label = case.label;
-        let created = emulator.create_knowledge_base(case.create_body()).await;
+        let created = emulator
+            .create_knowledge_base(case.create_body(&data_integration_arn))
+            .await;
         let knowledge_base_id = created
             .string("/knowledgeBase/knowledgeBaseId")
             .unwrap_or_else(|| panic!("case {label:?}: no knowledgeBaseId in {}", created.body));
@@ -421,10 +446,22 @@ async fn a_created_knowledge_base_reads_back_by_id_and_by_arn() {
             "case {label:?}: expected a lowercase-hex UUID knowledgeBaseId, got \
              {knowledge_base_id:?}"
         );
-        assert_reported_knowledge_base(&case, &created, &knowledge_base_id, "CreateKnowledgeBase");
+        assert_reported_knowledge_base(
+            &case,
+            &created,
+            &knowledge_base_id,
+            "CreateKnowledgeBase",
+            &data_integration_arn,
+        );
 
         let by_id = emulator.get_knowledge_base(&knowledge_base_id).await;
-        assert_reported_knowledge_base(&case, &by_id, &knowledge_base_id, "GetKnowledgeBase by id");
+        assert_reported_knowledge_base(
+            &case,
+            &by_id,
+            &knowledge_base_id,
+            "GetKnowledgeBase by id",
+            &data_integration_arn,
+        );
 
         let arn = expected_knowledge_base_arn(REGION, &knowledge_base_id);
         let by_arn = emulator.get_knowledge_base(&arn).await;
@@ -433,6 +470,7 @@ async fn a_created_knowledge_base_reads_back_by_id_and_by_arn() {
             &by_arn,
             &knowledge_base_id,
             "GetKnowledgeBase by ARN",
+            &data_integration_arn,
         );
     }
 }
@@ -455,7 +493,10 @@ async fn a_deleted_knowledge_base_is_gone() {
             // Each pass gets its own store, so a row's name (one row's is the longest
             // the model admits, which leaves no room for a suffix) is free every time.
             let emulator = Emulator::new();
-            let created = emulator.create_knowledge_base(case.create_body()).await;
+            let data_integration_arn = emulator.create_data_integration().await;
+            let created = emulator
+                .create_knowledge_base(case.create_body(&data_integration_arn))
+                .await;
             let knowledge_base_id = created
                 .string("/knowledgeBase/knowledgeBaseId")
                 .unwrap_or_else(|| {

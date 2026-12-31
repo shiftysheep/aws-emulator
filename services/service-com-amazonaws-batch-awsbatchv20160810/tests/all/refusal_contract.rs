@@ -835,8 +835,8 @@ async fn create_job_queue_states_the_service_environment_precondition() {
     }
 
     // The attachable environment is accepted, by name and by ARN, and reads back as the
-    // ARN it resolved to. A service environment serves ONE job queue, so the ARN form names
-    // a second environment created for it.
+    // ARN it resolved to. The ARN form names a second environment created for it, so each
+    // row's queue reads back the environment that row named.
     let second = batch
         .ok(
             "/v1/createserviceenvironment",

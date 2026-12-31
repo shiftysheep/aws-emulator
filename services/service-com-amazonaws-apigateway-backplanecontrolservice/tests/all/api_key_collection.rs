@@ -16,8 +16,8 @@
 //!   key in it: renaming, describing, enabling or disabling a key leaves it where it was;
 //! * it reports one `position`/`limit` page of that sequence at a time, over page sizes
 //!   across the documented range (default 25, maximum 500), each published bound and one
-//!   past each, crossed with every cursor the collection hands out — each of which is an
-//!   OPAQUE token naming the position its page reached — and a value naming no key of the
+//!   past each, crossed with every cursor the collection hands out — each of which is the
+//!   IDENTIFIER of the last key its page reported — and a value naming no key of the
 //!   collection is a bad request rather than an empty page;
 //! * `includeValues` decides whether the page carries each key's secret value, exactly as
 //!   `includeValue` does for a single key's read;
@@ -385,8 +385,9 @@ async fn get_api_keys_pages_through_creation_order_on_position_and_limit() {
     }
 
     // Crossed with every cursor the collection hands out: a cursor names the position the
-    // page it came from REACHED — as an OPAQUE token, which carries no key's id in readable
-    // form (`crate::api_key_collection_cursor`) — so a page resumes AFTER it, a cursor is
+    // page it came from REACHED — the id of that page's last key, which is how every
+    // `position`/`limit` collection of this control plane is walked
+    // (`crate::api_key_collection_cursor`) — so a page resumes AFTER it, a cursor is
     // handed back only while the sequence holds more, and the cursor of one position is the
     // same value whichever page hands it out.
     let cursors = resume_cursors(&gateway, "").await;
@@ -398,11 +399,10 @@ async fn get_api_keys_pages_through_creation_order_on_position_and_limit() {
     );
     for (start, cursor) in &cursors {
         let case = format!("GetApiKeys(position=<the cursor of index {start}>, limit=2)");
-        assert_ne!(
+        assert_eq!(
             Some(cursor.as_str()),
             ids.get(start.saturating_sub(1)).map(String::as_str),
-            "case {case}: a cursor is an opaque token rather than the id of the last key the \
-             page reported, got {cursor:?}"
+            "case {case}: a cursor is the id of the last key the page reported, got {cursor:?}"
         );
         let body = listed(&gateway, &format!("position={cursor}&limit=2")).await;
         let page = listed_ids(&body, &case);

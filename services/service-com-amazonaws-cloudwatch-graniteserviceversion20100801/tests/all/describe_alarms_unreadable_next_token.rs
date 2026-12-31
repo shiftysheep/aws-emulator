@@ -8,14 +8,17 @@
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a continuation carrying a cursor is
 //! served the REMAINDER of the listing from that position on, and an ABSENT (or empty) member asks
 //! for the beginning. This listing refuses no token, and a value carrying no cursor of its own
-//! names no position INSIDE this enumeration, so what it asks for is the END of it: the three
-//! alarm lists present and EMPTY with no token, whatever the request's other members select. The
-//! rule itself, over both listings of this service that serve such a token, is
-//! `crate::unresumable_page_token`'s.
+//! continues no walk this service is keeping: there is no position of one to resume, so the
+//! request is served exactly what the same request without the member is served — the first page
+//! of the selection its `AlarmNames`/`AlarmNamePrefix`/`StateValue`/`AlarmTypes` filters name, the
+//! token that page owes included. The rule itself, over both listings of this service that serve
+//! such a token, is `crate::unresumable_page_token`'s.
 //!
 //! What a client gets from it: a caller resuming with a stale, truncated, logged or rewritten
-//! token is told its walk is over instead of being handed the first page again — which would
-//! deliver the alarms it has already seen and never let the walk terminate.
+//! token is handed the data its filters select rather than a silent empty page it cannot tell from
+//! an account holding no alarm at all. A walk of this listing's OWN cursors is unaffected: every
+//! token it mints reads back as the alarm it names, so a real continuation still advances and
+//! still terminates.
 //!
 //! The rows span what the rule generalises over: the FORM the unplaceable value takes (a word, text
 //! that is no cursor, a hexadecimal cursor whose bytes are no text, an opaque base64 blob of
@@ -121,7 +124,7 @@ fn unreadable_tokens(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_place_ends_the_walk_it_belongs_to() {
+async fn a_next_token_this_listing_cannot_place_is_served_the_page_the_filters_select() {
     let router = build_router();
     for (name, topic) in [
         ("other-quiet", "delta"),
@@ -189,9 +192,10 @@ async fn a_next_token_this_listing_cannot_place_ends_the_walk_it_belongs_to() {
 
     for (selection, request, expected) in selections {
         let expected: Vec<String> = expected.iter().map(ToString::to_string).collect();
-        // What the selection answers with no token at all, which is the page the rows below must
-        // NOT be answered: they are answered the end of the enumeration instead.
+        // What the selection answers with no token at all, which is the page every row below is
+        // answered too.
         let baseline = ok(&router, "DescribeAlarms", &request).await;
+        let owed = next_token(&baseline);
         assert_eq!(
             listed(&baseline),
             expected,
@@ -201,23 +205,23 @@ async fn a_next_token_this_listing_cannot_place_ends_the_walk_it_belongs_to() {
         for (form, token) in &tokens {
             let case = format!("{selection} resumed with {form} ({token:?})");
             let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
-            // The value names no position inside this enumeration, so it asks for the END of it:
-            // no alarm, and no token for a page after this one.
+            // The value continues no walk of this listing, so the request is the unpaged request
+            // it would be without the member: the same alarms, and the same token owed after them.
             assert_eq!(
                 listed(&answered),
-                Vec::<String>::new(),
-                "case {case:?}: expected the empty page that ends the walk, got {answered}"
+                expected,
+                "case {case:?}: expected the first page of the selection {expected:?}, got \
+                 {answered}"
             );
             assert_eq!(
                 next_token(&answered),
-                None,
-                "case {case:?}: the page that ends a walk owes no token, got {answered}"
+                owed,
+                "case {case:?}: expected the first page's own token {owed:?}, got {answered}"
             );
             for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {
-                assert_eq!(
-                    answered.get(member).and_then(Value::as_array),
-                    Some(&vec![]),
-                    "case {case:?}: expected {member} present and empty, got {answered}"
+                assert!(
+                    answered.get(member).and_then(Value::as_array).is_some(),
+                    "case {case:?}: expected {member} present, got {answered}"
                 );
             }
             // Nothing was consumed: the same request answers the same page again, and the
@@ -225,8 +229,8 @@ async fn a_next_token_this_listing_cannot_place_ends_the_walk_it_belongs_to() {
             let again = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
             assert_eq!(
                 listed(&again),
-                Vec::<String>::new(),
-                "case {case:?}: expected the same empty page twice, got {again}"
+                expected,
+                "case {case:?}: expected the same page twice, got {again}"
             );
             let untouched = ok(&router, "DescribeAlarms", &request).await;
             assert_eq!(
@@ -239,12 +243,12 @@ async fn a_next_token_this_listing_cannot_place_ends_the_walk_it_belongs_to() {
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_place_ends_the_walk_over_a_filtered_selection() {
+async fn a_next_token_this_listing_cannot_place_is_served_a_filtered_selection_too() {
     // The recorded shape of the rule: a name list naming two alarms in DIFFERENT states, narrowed
     // by `StateValue`. "Specify this parameter to receive information only about alarms that are
     // currently in the state that you specify." (`DescribeAlarmsInput$StateValue`) — the selection
     // the filters name is what the read answers without a token, and a value it can read no cursor
-    // out of is answered the end of that enumeration however narrow it is.
+    // out of is answered that same selection however narrow it is.
     //
     // The states are forced rather than evaluated: "Temporarily sets the state of an alarm for
     // testing purposes." (`SetAlarmState`) — a metric alarm returns to its evaluated state
@@ -263,36 +267,60 @@ async fn a_next_token_this_listing_cannot_place_ends_the_walk_over_a_filtered_se
         .await;
     }
 
-    let request = json!({
-        "AlarmNames": ["filtered-ok", "filtered-alarm"],
-        "StateValue": "OK",
-    });
-    let expected = vec!["filtered-ok".to_string()];
-    let baseline = ok(&router, "DescribeAlarms", &request).await;
-    assert_eq!(
-        listed(&baseline),
-        expected,
-        "case \"no token\": expected the OK alarm of the list, got {baseline}"
-    );
-    for (form, token) in [
-        ("a word no cursor could be", "garbage-not-a-real-token"),
-        ("text that is no cursor", "not-a-cursor"),
-        ("an opaque blob of another service's form", "eyJuZXh0IjoiYSJ9"),
-    ] {
-        let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
+    // (case, the request without a token, the alarms that selection holds) — the whole name list,
+    // which the recordings read with no page size and with one wider than the list, and the same
+    // list narrowed to one of the two states.
+    let selections: Vec<(&str, Value, Vec<String>)> = vec![
+        (
+            "both alarms of the name list",
+            json!({"AlarmNames": ["filtered-ok", "filtered-alarm"]}),
+            vec!["filtered-alarm".to_string(), "filtered-ok".to_string()],
+        ),
+        (
+            "one alarm of the list, in a page wider than it",
+            json!({"AlarmNames": ["filtered-ok"], "MaxRecords": 5}),
+            vec!["filtered-ok".to_string()],
+        ),
+        (
+            "the name list narrowed to the OK alarm",
+            json!({"AlarmNames": ["filtered-ok", "filtered-alarm"], "StateValue": "OK"}),
+            vec!["filtered-ok".to_string()],
+        ),
+        (
+            "the name list narrowed to the ALARM alarm",
+            json!({"AlarmNames": ["filtered-ok", "filtered-alarm"], "StateValue": "ALARM"}),
+            vec!["filtered-alarm".to_string()],
+        ),
+    ];
+
+    for (selection, request, expected) in selections {
+        let baseline = ok(&router, "DescribeAlarms", &request).await;
         assert_eq!(
-            (listed(&answered), next_token(&answered)),
-            (Vec::<String>::new(), None),
-            "case {form:?}: expected the empty page that ends the walk, got {answered}"
+            listed(&baseline),
+            expected,
+            "case {selection:?}: expected the selection {expected:?}, got {baseline}"
+        );
+        for (form, token) in [
+            ("a word no cursor could be", "garbage-not-a-real-token"),
+            ("text that is no cursor", "not-a-real-token-xyz-123"),
+            ("an opaque blob of another service's form", "eyJuZXh0IjoiYSJ9"),
+        ] {
+            let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
+            assert_eq!(
+                (listed(&answered), next_token(&answered)),
+                (expected.clone(), None),
+                "case {selection:?} resumed with {form:?}: expected the same page as without the \
+                 token {expected:?}, got {answered}"
+            );
+        }
+        // The narrowed selection is still what the same request without a token reports.
+        let untouched = ok(&router, "DescribeAlarms", &request).await;
+        assert_eq!(
+            listed(&untouched),
+            expected,
+            "case {selection:?}: the selection must survive the readings, got {untouched}"
         );
     }
-    // The narrowed selection is still what the same request without a token reports.
-    let untouched = ok(&router, "DescribeAlarms", &request).await;
-    assert_eq!(
-        listed(&untouched),
-        expected,
-        "the narrowed selection must survive the readings, got {untouched}"
-    );
 }
 
 #[tokio::test]

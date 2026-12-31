@@ -44,7 +44,7 @@ fn seed_finished_run(
     let state = iotdeviceadvisor::state::service_state(&*emulator.engine)
         .expect("the service's store is reachable from the shared engine");
     let mut store = state.lock();
-    let id = iotdeviceadvisor::state::new_uuid();
+    let id = iotdeviceadvisor::state::new_resource_id();
     let created_at = SystemTime::now() - age;
     store.runs.insert(
         id.clone(),
@@ -409,9 +409,11 @@ async fn listing_suite_runs_pages_to_the_end() {
         );
     }
 
-    // One past each published bound: the modelled `range 1..50` refuses both.
+    // One past each published bound: the page size is the SERVICE's to decide, not a bound
+    // the request boundary refuses a listing by, so both are served — and the same way on
+    // either listing of this service.
     for out_of_range in ["0", "51"] {
-        let refused = emulator
+        let served = emulator
             .call(
                 "GET",
                 &format!("/suiteRuns?suiteDefinitionId={definition}&maxResults={out_of_range}"),
@@ -420,12 +422,25 @@ async fn listing_suite_runs_pages_to_the_end() {
             )
             .await;
         assert_eq!(
-            (refused.status, refused.error_code.as_deref()),
-            (400, Some("ValidationException")),
-            "case maxResults={out_of_range}: a value outside range 1..50 must be refused, \
+            (served.status, served.error_code.as_deref()),
+            (200, None),
+            "case maxResults={out_of_range}: a page size outside range 1..50 must be served, \
              got {} {}",
-            refused.status,
-            refused.body
+            served.status,
+            served.body
+        );
+        let listed = served
+            .member("suiteRunsList")
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case maxResults={out_of_range}: no listing in {}", served.body)
+            })
+            .len();
+        assert_eq!(
+            listed,
+            seeded.len(),
+            "case maxResults={out_of_range}: a page bounded by nothing holds every run, got \
+             {listed}"
         );
     }
 }

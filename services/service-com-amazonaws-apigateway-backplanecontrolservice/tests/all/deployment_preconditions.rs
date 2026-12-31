@@ -41,7 +41,11 @@ use crate::stage_lifecycle::get_stage;
 
 /// The modelled failure a refused request of this plane carries: a bad request is
 /// `BadRequestException` (HTTP 400).
-const BAD_REQUEST: (u16, &str) = (400, "BadRequestException");
+///
+/// `pub(crate)` with the helpers below for the sibling
+/// `create_deployment_stage_part_and_canary_content` suite, which drives the same two
+/// operations: one harness, so no two suites stand a deployable api up two ways.
+pub(crate) const BAD_REQUEST: (u16, &str) = (400, "BadRequestException");
 
 /// The fixed part of the sentence a canary release deployment that names no stage at all
 /// earns — the member absent, or present and empty. The value the request supplied follows
@@ -60,7 +64,7 @@ const EMPTY_STAGE_NAME: &str = "Stage name must be non-empty";
 const NO_INTEGRATION: &str = "No integration defined for method";
 
 /// `CreateDeployment` of `api` with `request`, as sent.
-async fn create_deployment(gateway: &Gateway, api: &str, request: Value) -> Answer {
+pub(crate) async fn create_deployment(gateway: &Gateway, api: &str, request: Value) -> Answer {
     gateway
         .call("POST", &format!("/restapis/{api}/deployments"), Some(request))
         .await
@@ -74,7 +78,12 @@ async fn create_stage(gateway: &Gateway, api: &str, request: Value) -> Answer {
 }
 
 /// Assert `answer` is the modelled failure `expected` carrying exactly `message`.
-fn assert_refusal(answer: &Answer, expected: (u16, &str), message: &str, case: &str) {
+pub(crate) fn assert_refusal(
+    answer: &Answer,
+    expected: (u16, &str),
+    message: &str,
+    case: &str,
+) {
     assert_failure(answer, expected.0, expected.1, case);
     assert_eq!(
         answer.body["message"].as_str(),
@@ -88,7 +97,7 @@ fn assert_refusal(answer: &Answer, expected: (u16, &str), message: &str, case: &
 /// authorization with a `MOCK` integration, the integration type that needs no backend
 /// ("for testing without actually invoking the backend", `IntegrationType`). Answers the
 /// API id and its root resource id.
-async fn deployable_api(gateway: &Gateway, name: &str) -> (String, String) {
+pub(crate) async fn deployable_api(gateway: &Gateway, name: &str) -> (String, String) {
     let (api, root) = create_api(gateway, name).await;
     put_method(gateway, &api, &root, "GET", json!({ "authorizationType": "NONE" })).await;
     put_integration(gateway, &api, &root, "GET", json!({ "type": "MOCK" })).await;
@@ -96,12 +105,12 @@ async fn deployable_api(gateway: &Gateway, name: &str) -> (String, String) {
 }
 
 /// The deployments of `api`, as the collection reports them.
-async fn deployments_of(gateway: &Gateway, api: &str, case: &str) -> Vec<String> {
+pub(crate) async fn deployments_of(gateway: &Gateway, api: &str, case: &str) -> Vec<String> {
     reported_ids(&get_deployments(gateway, api, "").await.body, case)
 }
 
 /// The number of stages `api` holds.
-async fn stage_count(gateway: &Gateway, api: &str, case: &str) -> usize {
+pub(crate) async fn stage_count(gateway: &Gateway, api: &str, case: &str) -> usize {
     page_items(&get_stages(gateway, api, "").await.body, case).len()
 }
 

@@ -765,6 +765,43 @@ pub fn connection_schema_version(
     }
 }
 
+/// The `ConnectionProperties` map the catalog STORES for a submitted one: every key folded to
+/// the canonical, upper-case form the catalog keys a connection property by.
+///
+/// `ConnectionProperties`' key targets `ConnectionPropertyKey`
+/// (`smithy_query(query="shape",shape="ConnectionProperties,ConnectionPropertyKey")`), an enum
+/// whose every value is spelled in UPPER CASE — and the keys the catalog publishes for a type a
+/// registration added are spelled the same way, the base address of a REST-reached type under
+/// [`BASE_URL_PROPERTY`] whatever the registration called its declaration. So the key a read
+/// answers is the upper-case one, whatever case the write supplied it in, and the property a
+/// client wrote is the property it reads back.
+///
+/// Folding here, where the definition is BUILT, is what makes the stored key independent of
+/// everything the connection's TYPE is resolved through: a connection whose custom type was
+/// deleted afterwards still answers its properties under the keys the catalog keys them by.
+///
+/// Two keys of the submitted map that fold together are ONE property, so one value is kept: the
+/// one sent under the canonical spelling itself where the map carries it, and otherwise the
+/// first of them in key order, so the stored definition never depends on how the request's map
+/// happened to be hashed.
+///
+/// The fold is applied to EVERY key the map carries, the ones a registration declared for a
+/// custom type included: the catalog publishes a declared property under an upper-case key too
+/// ([`BASE_URL_PROPERTY`] for the declaration `ConnectionPropertiesConfiguration$Url`), so the
+/// key space a connection's properties are stored in is one space rather than one per type.
+fn canonical_connection_properties(properties: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut submitted: Vec<(&String, &String)> = properties.iter().collect();
+    submitted.sort_by_key(|(key, _)| *key);
+    let mut canonical: HashMap<String, String> = HashMap::with_capacity(properties.len());
+    for (key, value) in submitted {
+        let folded = key.to_ascii_uppercase();
+        if folded == *key || !canonical.contains_key(&folded) {
+            canonical.insert(folded, value.clone());
+        }
+    }
+    canonical
+}
+
 /// A stored connection definition: the `Connection` every read projects, plus the tags the
 /// create carried.
 #[derive(Debug, Clone)]
@@ -826,7 +863,9 @@ impl ConnectionEntry {
                 description: input.description.clone(),
                 connection_type: Some(input.connection_type.clone()),
                 match_criteria: input.match_criteria.clone(),
-                connection_properties: Some(input.connection_properties.clone()),
+                connection_properties: Some(canonical_connection_properties(
+                    &input.connection_properties,
+                )),
                 spark_properties: input.spark_properties.clone(),
                 athena_properties: input.athena_properties.clone(),
                 python_properties: input.python_properties.clone(),

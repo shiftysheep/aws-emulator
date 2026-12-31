@@ -176,14 +176,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // app block this account holds is a resource that was not found — and no
         // application is created for it.
         if state.app_block_by_arn(&input.app_block_arn).is_none() {
-            return Err(CreateApplicationErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::app_block_not_found_message(
-                        &input.app_block_arn,
-                    )),
-                },
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::at_declared_status(
+                CreateApplicationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::app_block_not_found_message(
+                            &input.app_block_arn,
+                        )),
+                    },
+                ),
+            ));
         }
 
         // "The name of the application. This name is visible to users when display name

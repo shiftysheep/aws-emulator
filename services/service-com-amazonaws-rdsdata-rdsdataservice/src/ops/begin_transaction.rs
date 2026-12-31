@@ -221,6 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn refused(refusal: crate::state::preconditions::Refusal) -> BeginTransactionError {
     let message = Some(refusal.message());
     match refusal {
+        crate::state::preconditions::Refusal::ContentLengthExceeded(message) => {
+            return crate::scaffolded::Scaffolded::content_length_exceeded(message)
+        }
         crate::state::preconditions::Refusal::Validation(message) => {
             return crate::scaffolded::Scaffolded::validation(message)
         }

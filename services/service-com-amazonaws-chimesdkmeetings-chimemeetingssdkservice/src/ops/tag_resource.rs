@@ -208,13 +208,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match outcome {
             ::service_common::chime_tags::Tagged::Stored => Ok(TagResourceOutput {}),
             // Past the tag count this model's `TagList` is bounded by, nothing is written
-            // and the modelled too-many-tags refusal says so.
-            ::service_common::chime_tags::Tagged::TooManyTags(requested) => {
-                Err(TagResourceErrorModeled::TooManyTagsException(
-                    crate::state::too_many_tags(&input.resource_arn, requested),
+            // and the refusal reports that the RESULTANT set would be over this service's
+            // ceiling (`crate::state::resultant_tag_set_too_large`). The class is the
+            // modelled `BadRequestException`: the pairs the request carries are what does not
+            // match the service's restrictions, measured against the pairs the resource
+            // already holds.
+            ::service_common::chime_tags::Tagged::TooManyTags(_) => Err(
+                TagResourceErrorModeled::BadRequestException(
+                    crate::state::resultant_tag_set_too_large(),
                 )
-                .into())
-            }
+                .into(),
+            ),
         }
     }
 }

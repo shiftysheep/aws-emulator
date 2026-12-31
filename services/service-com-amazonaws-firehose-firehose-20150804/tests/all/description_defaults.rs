@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_firehose_firehose_20150804::ops::types::shared_types::DELIVERY_STREAM_ENCRYPTION_STATUS_VALUES;
 
 use crate::delivery_stream_lifecycle::{
-    at, s3_configuration, Emulator, BUCKET_ARN, PAST_THE_TRANSITION, REGION, ROLE_ARN,
+    at, s3_configuration, Emulator, BUCKET_ARN, REGION, ROLE_ARN,
 };
 
 /// One create, and the SSE state its stream must report before and after the enabling
@@ -111,9 +111,8 @@ async fn every_stream_reports_its_sse_state_whatever_the_create_asked_for() {
     let emulator = Emulator::new();
     let cases = encryption_cases();
 
-    // Each case is read back right after its OWN create: a create resolves the roles and
-    // keys it names against IAM and KMS before it answers, so creating every stream first
-    // would spend another case's enabling span before this one is read.
+    // Each case's creation is HELD right after its own create, so the read below sees the
+    // SSE state the create left rather than racing the emulator's creation span for it.
     for case in &cases {
         let mut request = json!({ "DeliveryStreamName": case.stream });
         request[case.destination_member] = case.destination.clone();
@@ -126,6 +125,7 @@ async fn every_stream_reports_its_sse_state_whatever_the_create_asked_for() {
             "case {:?}: create got {created:?}",
             case.stream
         );
+        emulator.hold_creation(case.stream);
 
         let encryption = encryption_of(&emulator, case.stream).await;
         assert!(
@@ -167,9 +167,15 @@ async fn every_stream_reports_its_sse_state_whatever_the_create_asked_for() {
         );
     }
 
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
-
     for case in &cases {
+        emulator.release_creation(case.stream);
+        emulator
+            .await_reported(
+                case.stream,
+                "DeliveryStreamDescription/DeliveryStreamEncryptionConfiguration/Status",
+                case.status_when_active,
+            )
+            .await;
         let encryption = encryption_of(&emulator, case.stream).await;
         assert_eq!(
             encryption["Status"],

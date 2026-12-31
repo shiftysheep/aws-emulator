@@ -207,7 +207,7 @@ async fn an_operation_that_names_no_key_is_gated_by_the_identity_policy_alone() 
             let expected = match verdict {
                 Verdict::ExplicitDeny => format!(
                     "User: {caller_arn} is not authorized to perform: {action} on resource: \
-                     {wildcard} with an explicit deny in an identity-based policy"
+                     {wildcard} with an explicit deny in an identity-based policy."
                 ),
                 _ => no_identity_policy(caller_arn, &action, &wildcard),
             };

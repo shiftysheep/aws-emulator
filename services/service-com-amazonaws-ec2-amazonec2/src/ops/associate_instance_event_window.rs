@@ -141,9 +141,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             event_window_association_target, instance_event_window_limit_exceeded,
-            instance_event_window_payload_bytes, one_event_window_target_kind_required,
-            require_event_window_target_capacity, require_event_window_target_id_count,
-            require_known_instances, require_one_event_window_target_kind, require_service_state,
+            instance_event_window_payload_bytes, instance_tag_already_targeted,
+            one_event_window_target_kind_required, require_event_window_target_capacity,
+            require_event_window_target_id_count, require_known_instances,
+            require_one_event_window_target_kind, require_service_state,
             unresolvable_addressed_instance_event_window_id, unresolvable_host_id,
             validate_event_window_target_tags, with_target_ids, with_target_tags,
             EventWindowTargetKind, INSTANCE_EVENT_WINDOW_STATE_ASSOCIATING, MAX_STORED_BYTES,
@@ -194,6 +195,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .any(|held_kind| held_kind != kind)
         {
             return Err(one_event_window_target_kind_required());
+        }
+
+        // "Only one event window can target a given instance tag" (the EC2 User Guide's "Event
+        // windows"): a tag decides which instances a window's events fall in, so a tag ANOTHER
+        // window already targets cannot be taken on here — that instance would otherwise sit in
+        // two windows at once. Asked of every tag the request names, against the windows the
+        // store holds ([`crate::state::event_window_targeting_instance_tag`]), before anything
+        // is written.
+        for tag in instance_tags {
+            let key = tag.key.as_deref().unwrap_or_default();
+            let value = tag.value.as_deref().unwrap_or_default();
+            if let Some(holder) = store.event_window_targeting_instance_tag(key, value, window_id) {
+                return Err(instance_tag_already_targeted(key, value, &holder));
+            }
         }
 
         // "Associates one or more targets with an event window": the call ADDS to the

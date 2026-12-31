@@ -115,13 +115,15 @@ pub(in crate::state) fn gameliftstreams_quotas() -> Vec<QuotaRow> {
         gpu_capacity("L-261849DF", "Gen5n", "eu-central-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-29F0D4B0", "Gen4n", "eu-north-1", NEW_LOCATION_GPUS),
         // The APPLICATION SIZE plane: the gibibytes one application may take, which this
-        // service publishes with the unit in the quota's own name and at the limit a source
-        // available here states for its code. The sentence AWS publishes under that code is
-        // not among that data, and this service has no SOURCED row of that shape — every
-        // sentence it states is a per-location capacity's — so the row publishes none rather
-        // than a wording chosen here, and it carries one the moment its own sentence can be
-        // sourced (see the module header).
-        quota("Application size (GiB)", 100.0).code("L-3E4E3BE1"),
+        // service publishes with the unit in the quota's own name, at the limit and with the
+        // sentence a source available here states for its code — a sentence that closes on
+        // what a gibibyte IS, which is why no sibling row's wording fits it.
+        quota("Application size (GiB)", 100.0)
+            .code("L-3E4E3BE1")
+            .describe(
+                "The maximum total size (in GiB) of an application, in this account. Note that \
+                 a gibibyte (GiB) equals 1024*1024*1024 bytes.",
+            ),
         gpu_capacity("L-3EEB31F4", "Gen6n", "us-east-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-57293BF5", "Gen6n", "ap-northeast-2", NEW_LOCATION_GPUS),
         gpu_capacity("L-71AE9182", "Gen6n", "ap-south-1", NEW_LOCATION_GPUS),
@@ -130,6 +132,19 @@ pub(in crate::state) fn gameliftstreams_quotas() -> Vec<QuotaRow> {
         gpu_capacity("L-9DE2CD9C", "Gen5n", "eu-west-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-D525546C", "Gen6e", "eu-central-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-D8F36457", "Gen6e", "us-east-1", NEW_LOCATION_GPUS),
+        // Two more locations of the same capacity class, each published under the code, for
+        // the stream class and the location a source available here states for it.
+        gpu_capacity("L-76A9DAF1", "Gen4n", "us-east-2", NEW_LOCATION_GPUS),
+        gpu_capacity("L-6A5970BF", "Gen6n", "ap-southeast-2", NEW_LOCATION_GPUS),
+        // The FILES one application may hold: a count of what the application contains rather
+        // than a capacity plane, published under the code and at the limit a source available
+        // here states for it. Its own sentence is not among that data, so it carries the form
+        // this service words its SOURCED application plane with (`L-3E4E3BE1`, the size one
+        // application may take) around what this one counts, and it is replaced the moment its
+        // own sentence can be sourced (see the module header).
+        quota("Files per application", 30_000.0)
+            .code("L-0597376F")
+            .describe("The maximum number of files in an application, in this account."),
     ]
 }
 

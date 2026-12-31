@@ -179,12 +179,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `ListTagsForResource` reports them and nothing else holds a second copy.
             // The response models no member, so the no-content status is the whole answer.
             Some(Ok(())) => Ok(TagResourceOutput {}),
-            // More tags than the modelled `TagMap` holds: refused as the boundary refuses
-            // the same trait, with nothing written.
-            Some(Err(violation)) => Err(TagResourceErrorModeled::ValidationException(
-                crate::state::validation_exception(&[violation]),
-            )
-            .into()),
+            // A tag set AWS refuses — more tags than the modelled `TagMap` holds, or more
+            // user tags than one resource may carry — answered as that refusal, with nothing
+            // written.
+            Some(Err(exception)) => {
+                Err(TagResourceErrorModeled::ValidationException(exception).into())
+            }
             None => Err(not_found()),
         }
     }

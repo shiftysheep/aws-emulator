@@ -289,8 +289,10 @@ async fn a_catalog_rows_description_is_its_whole_published_text() {
         ),
         // A lens whose published text this catalog does not hold: it reports no
         // `Description` at all, because the short form over its name would be this
-        // emulator's text about the lens rather than AWS's.
-        ("no-published-text", "iot", None, false),
+        // emulator's text about the lens rather than AWS's. (A lens described with one
+        // sentence of its OWN is pinned by `super::published_lens_content`, whose rows do not
+        // read a paragraph's shape.)
+        ("no-published-text", "machinelearning", None, false),
     ];
 
     let client = Client::new();

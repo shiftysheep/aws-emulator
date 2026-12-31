@@ -430,6 +430,50 @@ pub fn snapshot_payload_bytes(tags: &[Tag], description: Option<&str>) -> usize 
 }
 
 impl ComAmazonawsEc2Amazonec2State {
+    /// What a RESTORE reads off the snapshot `snapshot_id` as this account can SEE it, or
+    /// `None` for an id that names no snapshot visible to it.
+    ///
+    /// "The snapshots available to you include public snapshots, private snapshots that you
+    /// own, and private snapshots owned by other Amazon Web Services accounts for which you
+    /// have explicit create volume permissions" (`DescribeSnapshots`), and "all Amazon Web
+    /// Services accounts have create volume permissions" for a public one — so a restore
+    /// resolves more than the snapshots this account CREATED: the public snapshots the AMI
+    /// catalogue restores its devices from ([`Self::image_backing_snapshot_view`]) are ones a
+    /// volume can be cut from too, which is what makes a volume restored from a published
+    /// image's backing snapshot a request this service serves rather than refuses.
+    ///
+    /// The ONE resolution of a restore's source inside this store, so every path that restores
+    /// from a snapshot admits the same set of snapshots and reads the same facts off each one.
+    /// A snapshot the EBS DIRECT APIs hold lives in another service's store and is resolved by
+    /// the handler beside this ([`super::direct_api_snapshot`]), which builds the same facts.
+    pub fn visible_snapshot_restore_source(
+        &self,
+        snapshot_id: &str,
+        now: Instant,
+    ) -> Option<SnapshotRestoreSource> {
+        if let Some(record) = self.snapshots.get(snapshot_id) {
+            return Some(SnapshotRestoreSource {
+                volume_size: record.view.volume_size,
+                encrypted: record.view.encrypted,
+                kms_key_id: record.view.kms_key_id.clone(),
+                state: record.state_at(now).to_string(),
+                assembled_by_the_direct_api: false,
+            });
+        }
+        let view = self.image_backing_snapshot_view(snapshot_id)?;
+        Some(SnapshotRestoreSource {
+            volume_size: view.volume_size,
+            encrypted: view.encrypted,
+            kms_key_id: view.kms_key_id,
+            // A catalogue snapshot is reported with the state its own projection gives it,
+            // which is the `completed` of a snapshot an `available` image was published with.
+            state: view.state.unwrap_or_default(),
+            // It is a snapshot the publishing account created, not one a producer is still
+            // assembling through the EBS direct APIs.
+            assembled_by_the_direct_api: false,
+        })
+    }
+
     /// Whether another `count` snapshots fit inside the store's ceiling
     /// ([`MAX_STORED_SNAPSHOTS`]).
     ///

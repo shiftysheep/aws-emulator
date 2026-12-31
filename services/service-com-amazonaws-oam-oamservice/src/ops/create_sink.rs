@@ -153,11 +153,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // `Name`'s presence and its `^[a-zA-Z0-9_\.\-]{1,255}$` pattern, and `Tags`'
-        // 0..50 length, are modelled constraints, so the centralized walk has already
-        // refused anything outside them before this body runs — a bound as this
-        // service's `InvalidParameterException`, and an absent required property or a
-        // value outside the pattern as the request front end's own refusal, which
-        // `crate::service` words.
+        // 0..50 entry count, are modelled constraints, so the centralized walk has
+        // already refused anything outside them before this body runs — every one of
+        // them as the layer that validates the request BODY words it
+        // (`crate::service::schema_findings`), which for the tag ceiling is this
+        // service's own sentence about the tag set a resource may hold.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateSinkErrorModeled::InternalServiceFault(InternalServiceFault {
                 message: Some("the sink store is unavailable".to_string()),

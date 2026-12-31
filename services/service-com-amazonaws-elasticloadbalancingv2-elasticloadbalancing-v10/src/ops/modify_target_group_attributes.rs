@@ -209,6 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::attribute_refusal_spelling(&key),
                 )));
             }
+            // An attribute this target group carries but does not let a caller CHANGE is
+            // refused before anything is written
+            // ([`crate::state::check_target_group_attribute_is_modifiable`]).
+            crate::state::check_target_group_attribute_is_modifiable(group, &key)
+                .map_err(refuse)?;
             if key == crate::state::STICKINESS_TYPE {
                 // The sticky-session kind is judged against the set this group's own FAMILY
                 // admits rather than against the whole value set the catalog states for the

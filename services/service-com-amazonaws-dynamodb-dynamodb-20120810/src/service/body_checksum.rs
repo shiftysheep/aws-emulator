@@ -45,6 +45,22 @@ pub fn with_body_checksum_header(mut resp: RtResponse) -> RtResponse {
     resp
 }
 
+/// The response with the checksum it reports taken over the body as it NOW stands — for the
+/// one layer that replaces a body after it was stamped, which is the layer that encodes it
+/// for the transfer (`super::response_encoding`).
+///
+/// The header is specified over the bytes that are actually on the wire, so a response whose
+/// body changed under it would otherwise report the checksum of bytes no client receives. A
+/// response that reports no checksum is returned untouched: this restates one, it does not
+/// decide that a response has one.
+pub fn restated_over_the_body(mut resp: RtResponse) -> RtResponse {
+    if resp.headers().get(CHECKSUM_HEADER).is_none() {
+        return resp;
+    }
+    resp.headers_mut().remove(CHECKSUM_HEADER);
+    with_body_checksum_header(resp)
+}
+
 /// The CRC-32 of `body`, rendered as the unsigned decimal integer the header carries.
 fn body_checksum(body: &[u8]) -> String {
     let mut digest = crc32fast::Hasher::new();

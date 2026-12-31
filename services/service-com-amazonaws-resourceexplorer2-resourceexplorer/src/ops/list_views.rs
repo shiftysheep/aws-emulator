@@ -193,7 +193,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(|message| {
             ListViewsErrorModeled::ValidationException(ValidationException {
                 message,
-                field_list: None,
+                // Which parameter the sentence is about, as every paginated operation of
+                // this service reports it.
+                field_list: Some(crate::state::invalid_next_token_fields()),
             })
         })?;
         Ok(ListViewsOutput {

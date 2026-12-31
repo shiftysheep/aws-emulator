@@ -57,7 +57,7 @@ fn no_session_policy(principal: &str, action: &str, resource: &str) -> String {
 fn session_policy_deny(principal: &str, action: &str, resource: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {action} on resource: {resource} \
-         with an explicit deny in a session policy"
+         with an explicit deny in a session policy."
     )
 }
 

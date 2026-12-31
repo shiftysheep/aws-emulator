@@ -22,8 +22,9 @@
 //!
 //! The table below spans the class the rule generalises over: reads, writes, deletes and
 //! the tagging operations, over all three resource kinds this service names, crossed with
-//! the Regions a request is addressed to — plus the two operations whose own gate answers
-//! first, which is the carve-out the rule has to state.
+//! the Regions a request is addressed to — plus the operations whose own gate answers
+//! first, or whose recordings refuse the request itself, which is the carve-out the rule has
+//! to state.
 
 use std::collections::BTreeSet;
 
@@ -90,8 +91,10 @@ const MAPPINGS_NOT_CONFIGURED: Expected = (
     "HypervisorPropertyMappings is not configured for the Hypervisor",
 );
 
-/// The CARVE-OUT refusal of `TestHypervisorConfiguration`: the whole request is the
-/// configuration under test, so an unresolvable `GatewayArn` makes the REQUEST invalid —
+/// The CARVE-OUT refusal of the operations that refuse the whole REQUEST for an ARN naming
+/// no record: `TestHypervisorConfiguration`, whose whole request is the configuration under
+/// test, and the read and the software-update trigger whose recordings show that answer
+/// (`gateway_arn_refusal_depends_on_what_it_names`) —
 /// `ValidationException` at 400 with `ErrorCode` `InvalidParameter` (`INVALID_PARAMETER`).
 const INVALID_REQUEST: Expected = (
     400,
@@ -168,8 +171,8 @@ fn property_mappings() -> Value {
 }
 
 /// Every operation of this service that resolves one of its resource ARNs, paired with the
-/// refusal it states — the three missing-resource refusals for the operations that resolve
-/// the ARN, and each gated operation's own.
+/// refusal it states — the three missing-resource refusals for the operations whose
+/// recordings report the resource missing, and each other operation's own.
 ///
 /// That completeness claim is not kept by hand: `the_table_spans_every_arn_member_the_model_declares`
 /// below holds this table against the ARN input members this service's MODEL declares, the
@@ -186,7 +189,7 @@ fn rows() -> Vec<Row> {
             resource: "gateway",
             operation: "GetGateway",
             body: |arns| json!({ "GatewayArn": arns.gateway }),
-            expected: MISSING_GATEWAY,
+            expected: INVALID_REQUEST,
         },
         Row {
             resource: "gateway",
@@ -206,7 +209,7 @@ fn rows() -> Vec<Row> {
             resource: "gateway",
             operation: "UpdateGatewaySoftwareNow",
             body: |arns| json!({ "GatewayArn": arns.gateway }),
-            expected: MISSING_GATEWAY,
+            expected: INVALID_REQUEST,
         },
         Row {
             resource: "gateway",
@@ -397,9 +400,10 @@ async fn an_arn_naming_no_record_takes_the_refusal_its_own_operation_states() {
 /// refusal it states.
 type GatedRow = (&'static str, &'static str, fn(&Arns) -> Value, Expected);
 
-/// RULE (its carve-out half): the two operations whose own gate is asked BEFORE any
+/// RULE (its carve-out half): the operations whose own gate is asked BEFORE any
 /// existence lookup answer an ARN naming no record through that gate — never with a
-/// missing-resource refusal, which would reveal whether the ARN named a record at all.
+/// missing-resource refusal, which would reveal whether the ARN named a record at all — and
+/// so do the two whose recordings refuse the request itself.
 #[tokio::test]
 async fn a_gated_operation_answers_an_unresolvable_arn_through_its_own_gate() {
     let engine = build_engine();
@@ -407,7 +411,7 @@ async fn a_gated_operation_answers_an_unresolvable_arn_through_its_own_gate() {
     let before = store_snapshot(&engine);
 
     // (case, operation, the body naming nothing, that operation's gate refusal)
-    let gated: [GatedRow; 2] = [
+    let gated: [GatedRow; 4] = [
         (
             "a metadata sync of a hypervisor this service holds no record of",
             "StartVirtualMachinesMetadataSync",
@@ -418,6 +422,18 @@ async fn a_gated_operation_answers_an_unresolvable_arn_through_its_own_gate() {
             "a configuration test naming a gateway this service holds no record of",
             "TestHypervisorConfiguration",
             |arns| json!({ "GatewayArn": arns.gateway, "Host": arns.host }),
+            INVALID_REQUEST,
+        ),
+        (
+            "a read of a gateway this service holds no record of",
+            "GetGateway",
+            |arns| json!({ "GatewayArn": arns.gateway }),
+            INVALID_REQUEST,
+        ),
+        (
+            "a software-update trigger naming a gateway this service holds no record of",
+            "UpdateGatewaySoftwareNow",
+            |arns| json!({ "GatewayArn": arns.gateway }),
             INVALID_REQUEST,
         ),
     ];

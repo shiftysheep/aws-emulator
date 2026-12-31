@@ -659,7 +659,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .cloned();
             if let Some(existing) = existing {
                 // The repeat is the SAME create, so it answers the same way.
-                let view = created_view(
+                let view = crate::state::task_set_named_by_its_service(
                     guard.task_set_view(&existing, crate::state::TaskSetFields::all()),
                     &service.arn,
                 );
@@ -759,9 +759,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cluster_name: cluster_name.clone(),
             cluster_arn,
             service_name: service_name.clone(),
-            // The ARN this task set reports for its service, as a task set STORES it
-            // ([`crate::state::task_set_service_arn`]).
-            service_arn: crate::state::task_set_service_arn(&region, &service_name),
+            // The ARN this task set reports for its service, as a task set a CALLER created
+            // STORES it ([`crate::state::unqualified_service_arn`]).
+            service_arn: crate::state::unqualified_service_arn(&region, &service_name),
             external_id: input.external_id.clone(),
             // A created task set is not serving production traffic yet:
             // `UpdateServicePrimaryTaskSet` is what promotes one to `PRIMARY`.
@@ -821,8 +821,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&key)
             .expect("the task set was just inserted");
         // `CreateTaskSet` has no `include` member to narrow the response with, so the
-        // task set it just created is reported with the tags it was created with.
-        let view = created_view(
+        // task set it just created is reported with the tags it was created with — naming
+        // the service it was placed in as THAT SERVICE carries it
+        // ([`crate::state::task_set_named_by_its_service`]).
+        let view = crate::state::task_set_named_by_its_service(
             guard.task_set_view(stored, crate::state::TaskSetFields::all()),
             &service.arn,
         );
@@ -845,19 +847,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The `TaskSet` THIS operation answers with: the stored projection, with the ARN of the
-/// service the task set was placed in as THAT SERVICE carries it
-/// (`Service$serviceArn`).
-///
-/// Recorded behavior only. The ARN a task set reports for the service it exists in is the
-/// service's own — cluster segment and all — in the create's own answer and in
-/// `DescribeServices`' projection of a service's task sets, and the cluster-less form the
-/// record stores ([`crate::state::task_set_service_arn`]) in the reads that report a task set
-/// on its own. `TaskSet$serviceArn` is documented as nothing more than "The Amazon Resource
-/// Name (ARN) of the service the task set exists in", so which form each surface carries is
-/// recorded behaviour, which is why the record stores the one and the surfaces that say
-/// otherwise say so in one place each.
-fn created_view(mut view: TaskSet, service_arn: &str) -> TaskSet {
-    view.service_arn = Some(service_arn.to_string());
-    view
-}

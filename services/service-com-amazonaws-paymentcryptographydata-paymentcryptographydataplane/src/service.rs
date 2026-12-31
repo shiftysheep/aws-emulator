@@ -156,7 +156,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: validation::VALIDATION_EXCEPTION.to_string(),
-                message: validation::boundary_exception(violations)?.message,
+                message: validation::seam_exception(violations)?.message,
             }),
             _ => None,
         }

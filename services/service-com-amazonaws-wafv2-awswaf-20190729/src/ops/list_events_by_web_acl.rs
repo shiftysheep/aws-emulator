@@ -146,6 +146,104 @@ pub enum ListEventsByWebACLErrorModeled {
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
 pub type ListEventsByWebACLError = crate::scaffolded::Scaffolded<ListEventsByWebACLErrorModeled>;
 
+/// The input shape as the model names it
+/// (`smithy_query(query="operation",operation="ListEventsByWebACL")` →
+/// `ListEventsByWebACLRequest`), which is how WAF names the request in the refusal for an
+/// omission.
+const LIST_EVENTS_BY_WEB_ACL_REQUEST_SHAPE: &str = "ListEventsByWebACLRequest";
+
+/// The members this request carried, rendered as the omission refusal echoes them: the
+/// model's order, each value as the request sent it and `None` for a member it left out
+/// (`crate::state::critical_information_missing` renders that as null).
+///
+/// A member whose value is a structure or a list is rendered through the same structure
+/// and list renderings every other refusal of this service echoes a member with
+/// (`crate::state::rendered_structure`, `crate::state::rendered_list`), with a timestamp
+/// written as the RFC 3339 instant this service reads and reports one as.
+fn carried_members(input: &ListEventsByWebACLWireInput) -> Vec<(&'static str, Option<String>)> {
+    let instant = |value: &::aws_smithy_types::DateTime| {
+        value
+            .fmt(::aws_smithy_types::date_time::Format::DateTime)
+            .unwrap_or_else(|_| crate::state::ABSENT_VALUE_RENDERING.to_string())
+    };
+    vec![
+        ("Scope", input.scope.clone()),
+        ("WebAclArn", input.web_acl_arn.clone()),
+        (
+            "TimeWindow",
+            input.time_window.as_ref().map(|window| {
+                crate::state::rendered_structure(
+                    "TimeWindow",
+                    &[
+                        ("StartTime", Some(instant(&window.start_time))),
+                        ("EndTime", Some(instant(&window.end_time))),
+                    ],
+                )
+            }),
+        ),
+        (
+            "Filters",
+            input.filters.as_deref().map(|filters| {
+                crate::state::rendered_list(
+                    &filters
+                        .iter()
+                        .map(|filter| {
+                            crate::state::rendered_structure(
+                                "EventFilter",
+                                &[
+                                    ("Name", Some(filter.name.clone())),
+                                    (
+                                        "Values",
+                                        Some(crate::state::rendered_list(&filter.values)),
+                                    ),
+                                ],
+                            )
+                        })
+                        .collect::<Vec<String>>(),
+                )
+            }),
+        ),
+        (
+            "ApiPatternFilters",
+            input.api_pattern_filters.as_deref().map(|filters| {
+                crate::state::rendered_list(
+                    &filters
+                        .iter()
+                        .map(|filter| {
+                            crate::state::rendered_structure(
+                                "ApiPatternFilter",
+                                &[
+                                    ("Method", filter.method.clone()),
+                                    ("PathPattern", filter.path_pattern.clone()),
+                                    ("Port", Some(filter.port.to_string())),
+                                    (
+                                        "Domains",
+                                        filter
+                                            .domains
+                                            .as_deref()
+                                            .map(crate::state::rendered_list),
+                                    ),
+                                ],
+                            )
+                        })
+                        .collect::<Vec<String>>(),
+                )
+            }),
+        ),
+        ("Limit", input.limit.map(|limit| limit.to_string())),
+        ("NextMarker", input.next_marker.clone()),
+        ("SortOrder", input.sort_order.clone()),
+        ("SortBy", input.sort_by.clone()),
+        (
+            "Include",
+            input
+                .include
+                .as_deref()
+                .map(crate::state::rendered_list),
+        ),
+    ]
+}
+
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
@@ -178,7 +276,7 @@ impl<Eng> ListEventsByWebACL<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListEventsByWebACL<Eng>
 {
-    type Input = ListEventsByWebACLInput;
+    type Input = ListEventsByWebACLWireInput;
     type Output = ListEventsByWebACLOutput;
     type Error = ListEventsByWebACLError;
 
@@ -196,15 +294,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // later caller could see. `ctx` carries the request's own metadata: the endpoint
         // region the scope is judged against.
 
+        // `Scope` and `WebAclArn` are both `@required`, and a request that leaves one of
+        // them out asked about no web ACL at all: WAF reports the omission against the
+        // REQUEST — the request shape and every member it did or did not carry — rather
+        // than as the member-constraint envelope a bad VALUE gets, and under a code this
+        // model does not declare. The absence reaches here because this operation reads its
+        // input through `ListEventsByWebACLWireInput` (see that type).
+        let carried = carried_members(&input);
+        if input.scope.is_none() || input.web_acl_arn.is_none() {
+            let rendered: Vec<(&str, Option<&str>)> = carried
+                .iter()
+                .map(|(member, value)| (*member, value.as_deref()))
+                .collect();
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::critical_information_missing(
+                    LIST_EVENTS_BY_WEB_ACL_REQUEST_SHAPE,
+                    &rendered,
+                ),
+            ));
+        }
+        let scope = input.scope.clone().unwrap_or_default();
+        let web_acl_arn = input.web_acl_arn.clone().unwrap_or_default();
+
         // `Scope` is the namespace the web ACL and its events are resolved in, so the
         // VALUE is judged first: a value the `Scope` enum does not declare is no scope at
         // all, and nothing about the ARN can be read against it. (`Scope` is a modelled
         // enum, so the request boundary refuses such a value before this handler; the
         // branch states the invariant for a handler reached any other way.)
-        if !crate::state::is_known_scope(&input.scope) {
+        if !crate::state::is_known_scope(&scope) {
             return Err(
                 ListEventsByWebACLErrorModeled::WAFInvalidParameterException(
-                    crate::state::invalid_scope_exception(&input.scope),
+                    crate::state::invalid_scope_exception(&scope),
                 )
                 .into(),
             );
@@ -223,9 +343,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names does not live either. The same order the sibling operations addressing a
         // web ACL by ARN under a scope take (`crate::ops::get_event`,
         // `crate::ops::get_top_path_statistics_by_traffic`).
-        let arn = input.web_acl_arn.as_str();
+        let arn = web_acl_arn.as_str();
         if crate::state::arn_resource_kind(arn) != Some(crate::state::WEB_ACL_ARN_KIND)
-            || crate::state::arn_scope(arn) != Some(input.scope.as_str())
+            || crate::state::arn_scope(arn) != Some(scope.as_str())
         {
             return Err(
                 ListEventsByWebACLErrorModeled::WAFInvalidParameterException(
@@ -239,7 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request naming it anywhere else names a namespace this endpoint cannot act in
         // (`crate::service::requests::scope_served_here`).
         if let Err(refusal) =
-            crate::service::requests::scope_served_here(&input.scope, ctx.parts())
+            crate::service::requests::scope_served_here(&scope, ctx.parts())
         {
             return Err(
                 ListEventsByWebACLErrorModeled::WAFInvalidParameterException(refusal).into(),
@@ -270,7 +390,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (events, next_marker) = state
             .events_page(
                 &crate::state::EventsQuery {
-                    scope: &input.scope,
+                    scope: &scope,
                     web_acl_arn: Some(arn),
                     window: input.time_window.as_ref(),
                     filters: input.filters.as_deref(),

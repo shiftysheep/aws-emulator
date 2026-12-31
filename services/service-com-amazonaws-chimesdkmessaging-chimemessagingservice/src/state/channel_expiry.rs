@@ -181,7 +181,8 @@ pub fn delete_expired_channels<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        ChannelMessageRecord, ChannelRecord, ExpirationSettings, MessageIdempotencyLedger,
+        ChannelMessageRecord, ChannelRecord, ExpirationSettings, FlowCallbackIdempotencyLedger,
+        MessageIdempotencyLedger,
     };
     use super::{CREATED_TIMESTAMP_CRITERION, MILLIS_PER_EXPIRATION_DAY};
 
@@ -238,6 +239,7 @@ mod tests {
             channel_flow_arn: None,
             messages: last_message_millis.map(message).into_iter().collect(),
             message_idempotency: MessageIdempotencyLedger::default(),
+            flow_callback_idempotency: FlowCallbackIdempotencyLedger::default(),
             memberships: Vec::new(),
             sub_channels: Vec::new(),
             bans: Vec::new(),

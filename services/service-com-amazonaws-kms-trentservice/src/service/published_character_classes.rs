@@ -11,8 +11,9 @@
 //! `@pattern` requirement of the refusal envelope quoting the class as the front door
 //! PUBLISHES it, counted together with every other clause the same request earns — a value
 //! that breaks the class AND the member's declared `@length` is ONE refusal of two clauses —
-//! and the clause about the class is stated behind that member's bound clauses, exactly as a
-//! clause about a `@pattern` the model DOES declare is ([`super::stated_clause_order`]).
+//! and the clause about the class is stated on the same side of that member's bound clauses
+//! as a clause about a `@pattern` the model DOES declare would be, which is the member's own
+//! order and not the class's ([`super::stated_clause_order`]).
 //!
 //! A class belongs to the SHAPE a member targets, so it holds for every member of every
 //! operation that names a value of that shape, and the CHECK is a linear read of the value

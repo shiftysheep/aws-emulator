@@ -4,25 +4,27 @@
 //! over it and the notification the transition delivers — end to end over the wire, from
 //! `PutMetricData` through `DescribeAlarms` to the queue subscribed to the alarm's topic.
 //!
-//! ONE rule, asserted over a table: **a metric alarm whose evaluation window is the sliding one
-//! grades the period the clock is IN as it stands, so the whole chain from a datapoint published
-//! into that period to the state it decides and the actions that state invokes completes inside
-//! that period — whatever granularity the series is stored at, and whatever cadence the alarm is
-//! evaluated on.** A period is one bucket of observations — "CloudWatch aggregates all data points
-//! with time stamps that fall within each one-hour period"
-//! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — and the range a sliding window reads
-//! it over "advances each time the alarm is evaluated, forming a rolling time window", the window
-//! to choose "when you need the fastest detection"
-//! (`smithy_query(query="shape",shape="EvaluationWindow")`), so that bucket is graded over what has
-//! been published into it rather than held back for its boundary to pass.
+//! ONE rule, asserted over a table: **a metric alarm grades a period only once that period has
+//! CLOSED, so a burst published into the period the clock is IN is READABLE at once and decides
+//! nothing until that period's boundary has passed — after which the state it decides and the
+//! actions that state invokes follow — whatever granularity the series is stored at, and whatever
+//! cadence the alarm is evaluated on.** A period is one bucket of observations — "CloudWatch
+//! aggregates all data points with time stamps that fall within each one-hour period"
+//! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — and that bucket is still being
+//! published into while the clock is inside it, so an evaluation can conclude nothing of it:
+//! neither that it held nothing, nor that what it holds now is what it will hold. The range a
+//! sliding window reads "advances each time the alarm is evaluated, forming a rolling time window",
+//! the window to choose "when you need the fastest detection"
+//! (`smithy_query(query="shape",shape="EvaluationWindow")`), which is where its boundaries lie
+//! rather than which of its periods are graded.
 //!
-//! What the client sees is therefore ordered but not deferred: the reading is READABLE at once,
-//! because `GetMetricStatistics` "aggregates data points based on the length of the period that you
-//! specify" over whatever the store holds; and the alarm then moves to `ALARM` and executes "the
-//! actions to execute when this alarm transitions to the ALARM state from any other state"
-//! (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="AlarmActions")`) — an SNS topic
-//! here, whose subscribed queue is where a client sees the delivery — all of it before the period
-//! the burst fell in has closed.
+//! What the client sees is therefore ordered: the reading is READABLE at once, because
+//! `GetMetricStatistics` "aggregates data points based on the length of the period that you
+//! specify" over whatever the store holds; the alarm stays in the state the closed periods decided
+//! while the burst's own period is open; and once that period closes the alarm moves to `ALARM` and
+//! executes "the actions to execute when this alarm transitions to the ALARM state from any other
+//! state" (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="AlarmActions")`) — an SNS
+//! topic here, whose subscribed queue is where a client sees the delivery.
 //!
 //! The rows differ along what the rule generalises over: the granularity the series is stored at
 //! (regular, which is what another AWS service's series carries, and high resolution), the alarm's
@@ -31,8 +33,9 @@
 //!
 //! Nothing here is asserted about how long a step took: each wait polls for its CONDITION with a
 //! generous deadline, and what the ordering is measured against is the metric grid — the instant
-//! the period the burst landed in closes, read back off the alarm's own documents, which every
-//! row's burst leaves far more of ahead of it ([`BURST_ROOM_SECS`]) than the chain needs.
+//! the period the burst landed in closes, computed from the grid the series is stored on, which
+//! every row's burst leaves room ahead of it ([`BURST_ROOM_SECS`]) for the reading and the
+//! withheld verdict to be observed inside.
 
 use serde_json::{json, Value};
 
@@ -62,12 +65,12 @@ const OK: &str = "OK";
 const ALARM: &str = "ALARM";
 
 /// How much of the granule every row is graded on must still be ahead when its burst is published:
-/// enough for the burst, the read-back of the series, the verdict over the open period and the
-/// notification that verdict delivers to land while the period that burst fell in is STILL open.
-/// The chain the rule is about takes a few seconds of it — an evaluation falls due a short span
-/// after the publish that makes it due — so this is generous room rather than a deadline, and
-/// nothing below is asserted about how much of it was used.
-const BURST_ROOM_SECS: f64 = 25.0;
+/// enough for the burst, the read-back of the series and the reading of the state that burst has
+/// NOT yet moved to land while the period that burst fell in is STILL open. Those take a second or
+/// two of it — an evaluation falls due a short span after the publish that makes it due — so this
+/// is generous room rather than a deadline, and nothing below is asserted about how much of it was
+/// used.
+const BURST_ROOM_SECS: f64 = 12.0;
 
 /// The finest granule any row below is graded on, in seconds: the room above is asked for on this
 /// one, and every coarser granule here is a multiple of it, so a granule of this width with that
@@ -248,11 +251,11 @@ async fn read_series(emulator: &Emulator, row: &Row, index: usize, closes: f64) 
         .collect()
 }
 
-/// RULE: the publish, the verdict over it and the notification the transition delivers all happen
-/// inside the period being graded — the reading is readable at once, and the sliding window's
-/// range advances into that period rather than waiting for it to close.
+/// RULE: the burst is readable at once, decides nothing while the period it fell in is still open,
+/// and decides the alarm — and the notification its transition delivers — once that period has
+/// closed.
 #[tokio::test]
-async fn the_publish_grade_notify_chain_completes_inside_the_period_it_grades() {
+async fn the_open_period_is_withheld_until_it_closes_and_then_decides_the_alarm() {
     let emulator = emulator();
 
     // Every row watches its own series on ONE emulator, so each row's alarm settles in the state a
@@ -275,8 +278,8 @@ async fn the_publish_grade_notify_chain_completes_inside_the_period_it_grades() 
         );
     }
 
-    // The burst: every row publishes into the period the clock is in, with room left for the whole
-    // chain that follows it inside that period.
+    // The burst: every row publishes into the period the clock is in, with room left to read the
+    // series back and to read the state that burst has not yet moved inside that period.
     wait_for_period_room(FINEST_GRANULE_SECS, BURST_ROOM_SECS).await;
     let mut bursts: Vec<f64> = Vec::with_capacity(watched.len());
     for (row, index, _, _) in &watched {
@@ -301,10 +304,26 @@ async fn the_publish_grade_notify_chain_completes_inside_the_period_it_grades() 
         );
     }
 
-    // What the client cannot see yet is nothing: the period the burst fell in is graded over what
-    // has been published into it, so the verdict over that burst and the notification announcing it
-    // arrive while that period is still open — the state written before its close, and the
-    // subscribed queue holding exactly the one transition.
+    // What the client cannot see yet is the verdict: the period the burst fell in is still being
+    // published into, so nothing of it is graded and the alarm stays in the state its CLOSED
+    // periods decided. Read only while that period really is still open — a host slow enough to
+    // have crossed the boundary has closed the period, which the rule allows.
+    for ((row, _, name, _), closes) in watched.iter().zip(&bursts) {
+        let case = row.case;
+        if now_secs() >= *closes {
+            continue;
+        }
+        let reported = described(&emulator, case, name).await;
+        assert_eq!(
+            reported["StateValue"].as_str(),
+            Some(OK),
+            "case {case:?}: the period the burst fell in has not closed (it closes at {closes}), so \
+             nothing of it is graded and the alarm stays in {OK}, got {reported}"
+        );
+    }
+
+    // And once that period HAS closed, the same burst decides the alarm, and the transition
+    // delivers its notification: the verdict is withheld until the boundary, not withheld for good.
     for ((row, _, name, queue_url), closes) in watched.iter().zip(&bursts) {
         let case = row.case;
         let state = until_state(&emulator, name, ALARM).await;
@@ -316,9 +335,9 @@ async fn the_publish_grade_notify_chain_completes_inside_the_period_it_grades() 
         let updated = alarm_stamp(&reported, "StateUpdatedTimestamp")
             .unwrap_or_else(|| panic!("case {case:?}: no StateUpdatedTimestamp in {reported}"));
         assert!(
-            updated < *closes,
-            "case {case:?}: the state was written over the open period, so {updated} must be \
-             before that period closes (at {closes}), got {reported}"
+            updated >= *closes,
+            "case {case:?}: the burst's period is graded only once it has closed, so {updated} \
+             must be at or after that close (at {closes}), got {reported}"
         );
         let delivered = until_notified(&emulator, queue_url).await;
         assert_eq!(

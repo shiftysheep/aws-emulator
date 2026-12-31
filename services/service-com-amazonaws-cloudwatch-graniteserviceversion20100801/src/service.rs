@@ -265,20 +265,22 @@ impl EmulatedService<::engine::InMemoryEngine> {
         );
         // The other two reads of the metric data plane take a namespace from the caller too —
         // the one a query names and the one a catalogue listing filters by — so they are served
-        // through the same wrapper: what it adds for them is that a namespace the service
+        // through the same wrapper: what it adds for the LISTING is that a namespace the service
         // accepts is READ BACK rather than refused, so a series published into one can be
-        // retrieved and listed. The metric DATA read words its own refusals as the
-        // request-validation layer in front of the service words them
-        // ([`the_request_validation_fault`]), which is the class its recordings carry.
+        // retrieved and listed. The metric DATA read is the one operation that HOLDS a query's
+        // namespace to the member's own `@pattern` ([`is_unenforced_by_the_metric_data_read`]),
+        // and it words its own refusals as the request-validation layer in front of the service
+        // words them ([`the_request_validation_fault`]), which is the class its recordings carry.
         overridden.add_operation(
             "GetMetricData",
             served(
                 &engine,
-                JudgingTheValuesThisServiceEnforces::new(
+                JudgingTheValuesThisServiceEnforces::also_serving(
                     RenderingFloatsForTheWire::new(
                         crate::ops::get_metric_data::GetMetricData::new(Arc::clone(&engine)),
                     ),
                     the_request_validation_fault,
+                    is_unenforced_by_the_metric_data_read,
                 ),
             ),
         );
@@ -937,10 +939,11 @@ fn unusable_filter_value_refusal(
 /// WHICH HALVES the clause carries is a property of the operation too, and this read is the one
 /// that states NO value: `Value at '<member path>' failed to satisfy constraint: <requirement>`,
 /// whichever requirement was broken and whatever the request carried — where every other
-/// operation's clause quotes the submitted value ([`scalar_enum_refusal`]). Only that choice and
-/// the ORDER a value set is listed in are this service's: the envelope, the clauses, the
-/// requirements and the member paths are the shared renderer's and the framework's, so this and
-/// the walk behind it cannot drift.
+/// operation's clause quotes the submitted value ([`scalar_enum_refusal`]). Only that choice, the
+/// ORDER a value set is listed in and the EXPRESSION a `@pattern` requirement quotes
+/// ([`published_pattern::quoted_pattern`], the one rendering every pattern clause of this service
+/// carries) are this service's: the envelope, the clauses, the requirements and the member paths
+/// are the shared renderer's and the framework's, so this and the walk behind it cannot drift.
 fn the_request_validation_fault(
     violations: &[aws_smithy_schema_server::Violation],
 ) -> Option<Refused> {
@@ -951,8 +954,9 @@ fn the_request_validation_fault(
             .collect(),
     );
     let message =
-        service_common::validation_message::aws_validation_refusal_withholding_violations(
+        service_common::validation_message::aws_validation_refusal_withholding_violations_with(
             &stated,
+            published_pattern::quoted_pattern,
             |_| true,
         )?
         .message;
@@ -1557,7 +1561,9 @@ fn is_period(path: &str) -> bool {
 ///   (`crate::ops::put_metric_data`'s own check, which no model constraint expresses). A client
 ///   publishing into a leading-colon namespace is SERVED by AWS and can then read the series
 ///   back, so refusing the request here would make the data plane unusable for a namespace AWS
-///   holds data in.
+///   holds data in. The metric DATA read is the one operation that does hold a query's namespace
+///   to that pattern ([`is_unenforced_by_the_metric_data_read`]), which is the asymmetry AWS has
+///   between the write and aggregating path and the retrieving one.
 /// * a managed rule's TEMPLATE NAME and the RESOURCE it names: both members of a `ManagedRule`
 ///   entry are judged per ENTRY ([`is_managed_rule_entry_member`]) rather than as the shape of
 ///   the request — `PutManagedInsightRules` resolves the name against the catalog instead of
@@ -1738,6 +1744,30 @@ fn is_unenforced_by_the_managed_listing(
     violation: &aws_smithy_schema_server::Violation,
 ) -> bool {
     is_unenforced_constraint(violation) || is_resolvable_managed_listing_resource(violation)
+}
+
+/// The constraints the metric DATA read does not enforce: the service-wide set
+/// ([`is_unenforced_constraint`]) WITHOUT the metric namespace's own `@pattern`, which this one
+/// operation holds a request to.
+///
+/// The namespace a request names is a value the data plane accepts and reads back — a publish into
+/// a namespace the pattern does not admit is served, and the series it creates is then listed and
+/// aggregated — so every other operation that takes one serves it ([`is_metric_namespace`]). The
+/// retrieving read is the exception: the namespace it is given names the metric ONE QUERY of an
+/// array retrieves, and that member is held to the expression its shape declares, so a query
+/// naming a namespace outside it is refused with the member path the query sat at rather than
+/// answered from a series the caller can reach through the other reads.
+fn is_unenforced_by_the_metric_data_read(
+    violation: &aws_smithy_schema_server::Violation,
+) -> bool {
+    if matches!(
+        violation.kind,
+        aws_smithy_schema_server::ViolationKind::Pattern(_)
+    ) && is_metric_namespace(&violation.path)
+    {
+        return false;
+    }
+    is_unenforced_constraint(violation)
 }
 
 /// Whether `path` points at the namespace of a METRIC, which is the only member this service

@@ -246,12 +246,28 @@ struct IdentityMember {
     case: &'static str,
     sentence: fn(&str) -> String,
     extra: fn(&str) -> Vec<(String, String)>,
+    /// Whether the operation reads the ARN's SERVICE field before its own reading of the
+    /// member, so an ARN of another service never reaches the sentence above.
+    reads_the_service_field: bool,
+}
+
+/// AWS's fixed sentence for the stage that reads an ARN's SERVICE field: it names neither
+/// the member nor the value.
+const WRONG_SERVICE_IN_ARN: &str = "Invalid service in ARN";
+
+/// Whether `value` is a well-formed ARN naming a resource of another service than IAM — the
+/// stage read before a member's own reading of the resource it names.
+fn names_another_service(value: &str) -> bool {
+    let fields: Vec<&str> = value.splitn(6, ':').collect();
+    fields.len() == 6 && fields[0] == "arn" && fields[2] != "iam"
 }
 
 /// RULE 1: a member that must name ONE IAM user, group or role is refused 400
 /// `InvalidInput` with the sentence the OPERATION words that refusal in — the simulator's
 /// members name the value the request supplied, this listing states the entity ARN is not
-/// supported — whatever is wrong with the value.
+/// supported — whatever is wrong with the value. An ARN of another SERVICE is the exception
+/// where the operation reads that field first: it is refused by that stage instead, under the
+/// generic input code and in the stage's own fixed sentence.
 #[tokio::test]
 async fn a_member_naming_one_identity_is_refused_by_the_sentence_of_its_operation() {
     let router = router();
@@ -298,26 +314,31 @@ async fn a_member_naming_one_identity_is_refused_by_the_sentence_of_its_operatio
             case: "SimulatePrincipalPolicy.PolicySourceArn",
             sentence: arn_not_provided,
             extra: |_value: &str| Vec::new(),
+            reads_the_service_field: false,
         },
         IdentityMember {
             case: "SimulatePrincipalPolicy.CallerArn",
             sentence: arn_not_provided,
             extra: |value: &str| vec![param("CallerArn", value)],
+            reads_the_service_field: false,
         },
         IdentityMember {
             case: "GetContextKeysForPrincipalPolicy.PolicySourceArn",
             sentence: arn_not_provided,
             extra: |_value: &str| Vec::new(),
+            reads_the_service_field: false,
         },
         IdentityMember {
             case: "SimulateCustomPolicy.CallerArn",
             sentence: arn_not_provided,
             extra: |value: &str| vec![param("CallerArn", value)],
+            reads_the_service_field: false,
         },
         IdentityMember {
             case: "ListPoliciesGrantingServiceAccess.Arn",
             sentence: unsupported_entity,
             extra: |_value: &str| vec![param("ServiceNamespaces.member.1", "s3")],
+            reads_the_service_field: true,
         },
     ];
 
@@ -325,10 +346,25 @@ async fn a_member_naming_one_identity_is_refused_by_the_sentence_of_its_operatio
         case: member,
         sentence,
         extra: build,
+        reads_the_service_field,
     } in &members
     {
         for value in &values {
-            let expected = sentence(value);
+            // The stage that rejected the value decides both halves of the refusal: an ARN of
+            // another service is refused by the service stage, where it is read, and every
+            // other value reaches the member's own reading and carries that operation's
+            // sentence under its modelled code.
+            let service_stage = *reads_the_service_field && names_another_service(value);
+            let expected = if service_stage {
+                WRONG_SERVICE_IN_ARN.to_string()
+            } else {
+                sentence(value)
+            };
+            let expected_code = if service_stage {
+                "ValidationError"
+            } else {
+                "InvalidInput"
+            };
             let extra = build(value);
             let (status, body) = match *member {
                 "SimulatePrincipalPolicy.PolicySourceArn" => {
@@ -366,8 +402,8 @@ async fn a_member_naming_one_identity_is_refused_by_the_sentence_of_its_operatio
             );
             assert_eq!(
                 error_code(&body),
-                "InvalidInput",
-                "case {case:?}: expected InvalidInput, got {:?}: {body}",
+                expected_code,
+                "case {case:?}: expected {expected_code}, got {:?}: {body}",
                 error_code(&body)
             );
             let message = element(&body, "Message");

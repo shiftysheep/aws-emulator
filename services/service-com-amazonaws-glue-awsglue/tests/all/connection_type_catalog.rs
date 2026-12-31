@@ -90,7 +90,7 @@ const CATALOG_ROWS: &[CatalogRow] = &[
     CatalogRow {
         connection_type: "DOCUMENTDB",
         source: "Amazon DocumentDB",
-        authentication_types: &["BASIC"],
+        authentication_types: &["BASIC", "IAM"],
     },
     CatalogRow {
         connection_type: "KAFKA",

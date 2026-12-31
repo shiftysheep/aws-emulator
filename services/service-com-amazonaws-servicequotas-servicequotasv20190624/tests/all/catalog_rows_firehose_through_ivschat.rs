@@ -75,7 +75,7 @@ const CLOUDWATCH_USAGE: &str = "CloudWatch";
 const SES_USAGE: &str = "SES";
 const DIRECT_CONNECT_USAGE: &str = "Direct Connect";
 const EMR_CONTAINERS_USAGE: &str = "EMR Containers";
-const IVSCHAT_USAGE: &str = "IVS Chat";
+const IVSCHAT_USAGE: &str = "IVSChat";
 
 /// The resource type Amazon Data Firehose publishes its per-stream capacities against.
 const DELIVERY_STREAM: &str = "AWS::KinesisFirehose::DeliveryStream";
@@ -212,7 +212,7 @@ fn rows() -> Vec<Row> {
             adjustable: true,
             description: None,
             period: Some((5, "MINUTE")),
-            metric: Some(resource_count(RDS_USAGE, "DBShardGroups")),
+            metric: Some(resource_count(RDS_USAGE, "DBShardGroup")),
             context: None,
         },
         Row {
@@ -249,7 +249,7 @@ fn rows() -> Vec<Row> {
             quota_name: "Rate of GetMetricDataQueryDefinition requests",
             value: Some(5.0),
             unit: "None",
-            adjustable: true,
+            adjustable: false,
             description: Some(
                 "The maximum number of GetMetricDataQueryDefinition requests that you can \
                  make, per second, in this account in the current region.",
@@ -264,10 +264,13 @@ fn rows() -> Vec<Row> {
             quota_name: "Number of PromQL alarms",
             value: Some(15_000.0),
             unit: "None",
-            adjustable: true,
-            description: None,
+            adjustable: false,
+            description: Some(
+                "The maximum number of PromQL alarms that you can have in this account in the \
+                 current region.",
+            ),
             period: Some((5, "MINUTE")),
-            metric: None,
+            metric: Some(resource_count(CLOUDWATCH_USAGE, "PromQLAlarm")),
             context: None,
         },
         // ses — the EMAIL IDENTITY plane of the Region, counted by the service's resource-count
@@ -307,11 +310,11 @@ fn rows() -> Vec<Row> {
             value: Some(200.0),
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some("The maximum number of AWS Direct Connect gateways per account."),
             period: Some((5, "MINUTE")),
             metric: Some(resource_count(
                 DIRECT_CONNECT_USAGE,
-                "DirectConnectGatewaysPerAccount",
+                "DirectConnectGateway",
             )),
             context: None,
         },
@@ -419,7 +422,10 @@ fn rows() -> Vec<Row> {
             value: Some(50.0),
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of tags that can be placed on any resource with an ARN \
+                 (like workspace, entity, component type, etc.).",
+            ),
             period: None,
             metric: None,
             context: None,
@@ -481,11 +487,15 @@ fn rows() -> Vec<Row> {
             value: Some(200.0),
             unit: "Milliseconds",
             adjustable: false,
-            // The published text of this row is not among the data available here — the
-            // catalog words it around the `fallbackResult` the evidence names — so nothing
-            // about the sentence is pinned; its unit, limit, adjustability and absent window
-            // are.
-            description: None,
+            // The sentence the recorded listing states under this code, which names the
+            // Region the handlers are configured in and what the service does with a message
+            // once the timeout is exceeded.
+            description: Some(
+                "Timeout period in milliseconds for all your message review handlers in the \
+                 current AWS Region. If this is exceeded, the message is allowed or denied \
+                 depending on the value of the fallbackResult field you configured for the \
+                 message review handler.",
+            ),
             period: None,
             metric: None,
             context: None,
@@ -494,10 +504,13 @@ fn rows() -> Vec<Row> {
             service_code: "ivschat",
             quota_code: "L-2D7A45DA",
             quota_name: "Concurrent chat connections",
-            value: None,
+            value: Some(50_000.0),
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of concurrent chat connections per account, across all \
+                 your rooms in the current AWS region.",
+            ),
             period: Some((5, "MINUTE")),
             metric: Some(resource_count(IVSCHAT_USAGE, "ConcurrentChatConnections")),
             context: None,

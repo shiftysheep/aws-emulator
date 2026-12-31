@@ -97,6 +97,9 @@
 //!   InternalServerErrorException
 //! * `TooManyRequestsException` (HTTP 429) — Placeholder documentation for
 //!   TooManyRequestsException
+//! * `ConflictException` (HTTP 409) — widened in through `extra_errors` (see below): the role
+//!   this input assumes may not add the managed output to a MediaConnect flow the request
+//!   names, so the input is not created.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -107,16 +110,27 @@ use super::types::*;
 // `CreateInputError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `CreateInputError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.medialive#CreateInput")]
+// The operation's MODELED errors, plus the service's own `ConflictException`
+// widened in through `extra_errors`: taking a MediaConnect flow as an input's
+// ingest path adds an output to that flow UNDER the role the input assumes, so a
+// role whose permissions do not allow that action conflicts with the flow the
+// request names rather than making the request malformed. The shape is this
+// SERVICE's (`DeleteInput`, `UpdateInput` and `CreateChannel` all list it), so it
+// widens in rather than being invented. `#[operation_error]` otherwise accepts
+// only variants the model declares for this operation, so the scaffold's
+// `NotImplemented` cannot live here — hence the `CreateInputError` alias below.
+// An operation that models no errors generates an UNINHABITED enum here, which is
+// correct and expected: there is nothing to construct until the model says
+// otherwise.
+#[smithy_macros::operation_error(
+    "com.amazonaws.medialive#CreateInput",
+    extra_errors = ["ConflictException"]
+)]
 #[derive(Debug)]
 pub enum CreateInputErrorModeled {
     BadGatewayException(BadGatewayException),
     BadRequestException(BadRequestException),
+    ConflictException(ConflictException),
     ForbiddenException(ForbiddenException),
     GatewayTimeoutException(GatewayTimeoutException),
     InternalServerErrorException(InternalServerErrorException),
@@ -208,6 +222,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
 
+        // Naming a MediaConnect flow asks this service to add an output to that
+        // flow, which it does UNDER the role the input assumes (`RoleArn` is "the
+        // ARN of the role this input assumes during and after creation"). So the
+        // role's permissions decide whether the create can happen at all, and the
+        // question is put to IAM BEFORE this store is locked — the answer comes
+        // over the emulator's own in-process transport, and nothing of this
+        // account's input state is written until it is in hand
+        // (`crate::state::media_connect_managed_outputs`).
+        let named_flows = crate::state::named_flow_arns(
+            input.media_connect_flows.as_deref().unwrap_or_default(),
+        );
+        let withheld = crate::state::flow_withholding_managed_add_output(
+            ctx,
+            &region,
+            input.role_arn.as_deref(),
+            &named_flows,
+        )
+        .await;
+
         let mut state = state.lock();
         // The channel transitions the clock had already made due are what this
         // input's `AttachedChannels` is derived from, so materialise them first;
@@ -227,8 +260,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(str::to_string)
         {
             let created = state.input_description(&existing).ok_or_else(unavailable)?;
+            drop(state);
             return Ok(CreateInputOutput {
-                input: Some(created),
+                input: Some(crate::state::with_connected_router_outputs(
+                    &*self.engine,
+                    created,
+                )),
             });
         }
 
@@ -281,10 +318,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // A flow whose managed output this input's role may not add is refused
+        // before any id is minted and before anything is stored: the create cannot
+        // make the MediaConnect call the flow needs, so there is no input to
+        // create. The sentence names the flow the request asked for and nothing
+        // else.
+        if let Some(flow_arn) = withheld {
+            return Err(CreateInputErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::managed_add_output_denied_message(&flow_arn)),
+            })
+            .into());
+        }
+
         // The identity is minted only now, so a refused create spends no id.
         let id = state.mint_input_id();
         record.id = id.clone();
         record.arn = ::engine::emulator_arn("medialive", &region, &format!("input:{id}"));
+        let created_arn = record.arn.clone();
 
         state.inputs.insert(id.clone(), record);
         // Bounded, evicting write: a caller-chosen token can neither accumulate
@@ -296,8 +346,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.allocate_input_ingest_addresses(&id);
 
         let created = state.input_description(&id).ok_or_else(unavailable)?;
+        drop(state);
+        // Taking a MediaConnect flow as this input's ingest path adds the output this
+        // service owns on that flow, which MediaConnect stores and reports as the flow's own
+        // (`crate::state::media_connect_managed_outputs`). Written with this store's lock
+        // RELEASED, and only once the input exists, so the output names an input the account
+        // really holds.
+        crate::state::reconcile_managed_flow_outputs(&*self.engine, &created_arn, &named_flows);
+        // The MediaConnect router output connected to a router input is that service's to
+        // report, read with this store's lock released
+        // (`crate::state::router_connections`): a create connects nothing itself, so a new
+        // router input names an output only once one has been pointed at it.
         Ok(CreateInputOutput {
-            input: Some(created),
+            input: Some(crate::state::with_connected_router_outputs(
+                &*self.engine,
+                created,
+            )),
         })
     }
 }

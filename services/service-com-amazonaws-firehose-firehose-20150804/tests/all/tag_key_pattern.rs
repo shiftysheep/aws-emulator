@@ -50,28 +50,18 @@ use crate::delivery_stream_lifecycle::{
 };
 use crate::delivery_stream_tags::{create_tagged, list_tags, listed, owned};
 
-/// `TagKey`'s `@pattern` as the clause for a NAMED member quotes it: the expression the
-/// model spells, look-ahead and anchors included (see the `reserved_prefix_pattern_report`
-/// suite for the rule, and `refusal_messages` for the patterns whose anchoring IS
-/// normalised away, including the look-ahead one whose end anchor stands behind a run of
-/// any character).
+/// `TagKey`'s `@pattern` as a constraint clause quotes it, wherever that clause stands: the
+/// expression the model spells, look-ahead and anchors included (see the
+/// `reserved_prefix_pattern_report` suite for the rule, and `refusal_messages` for the
+/// patterns whose anchoring IS normalised away, including the look-ahead one whose end
+/// anchor stands behind a run of any character).
 const REPORTED_TAG_KEY_PATTERN: &str = r"^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
 
-/// The same expression as the constraint SET of a list's ELEMENT quotes it: without the
-/// look-ahead excluding the reserved prefix, because a set states the characters the
-/// element shape admits rather than the namespace held back from a caller.
-const ELEMENT_SET_TAG_KEY_PATTERN: &str = r"^[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
-
-/// The requirement clause `TagKey`'s pattern states at a NAMED member, worded by the suite
+/// The requirement clause `TagKey`'s pattern states, worded by the suite
 /// that owns this service's `@pattern` clause (`crate::refusal_messages::must_match`), so
 /// both suites expect one sentence for one constraint.
 fn must_match_tag_key_pattern() -> String {
     crate::refusal_messages::must_match(REPORTED_TAG_KEY_PATTERN)
-}
-
-/// The same clause inside the constraint set of a list's element.
-fn must_match_element_set_tag_key_pattern() -> String {
-    crate::refusal_messages::must_match(ELEMENT_SET_TAG_KEY_PATTERN)
 }
 
 /// The message a refusal of the tag key at the NAMED member `member` states: the one
@@ -97,7 +87,7 @@ pub(crate) fn element_refusal(member: &str) -> String {
         "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
          Member must satisfy constraint: [Member must have length less than or equal to \
          128, Member must have length greater than or equal to 1, {}]",
-        must_match_element_set_tag_key_pattern()
+        must_match_tag_key_pattern()
     )
 }
 

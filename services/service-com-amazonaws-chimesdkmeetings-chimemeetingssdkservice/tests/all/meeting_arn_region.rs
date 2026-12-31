@@ -12,7 +12,7 @@
 //! own Region and account. `MediaRegion`, documented as "The Region in which you create the
 //! meeting", is an independent request parameter: it is reported as supplied and is part of
 //! no value this service derives — the meeting's media endpoints (`MediaPlacement`) name
-//! the address the caller reached this emulator at, not a Region's host. The ARN is also
+//! the one endpoint this emulator serves its whole surface at, not a Region's host. The ARN is also
 //! the key the generic tagging routes address the meeting by, so the string a client builds
 //! addresses the meeting it created.
 //!
@@ -218,8 +218,8 @@ async fn a_meetings_arn_names_the_endpoint_region_and_its_media_region_scopes_no
                 meeting["MeetingArn"]
             );
             // `MediaRegion` is reported as supplied, and neither Region reaches a media
-            // endpoint: every one of them names the address this caller reached the
-            // emulator at, which `meeting_projection.rs` pins in full.
+            // endpoint: every one of them names the one endpoint this emulator serves its
+            // whole surface at, which `meeting_projection.rs` pins in full.
             assert_eq!(
                 string_member(&meeting, "MediaRegion"),
                 media_region,

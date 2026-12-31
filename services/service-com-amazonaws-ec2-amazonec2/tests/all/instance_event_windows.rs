@@ -615,11 +615,12 @@ async fn a_time_range_week_day_that_names_no_day_is_refused() {
     );
     // `InstanceEventWindowTimeRangeRequest$StartWeekDay` targets the modelled `WeekDay`
     // enum, so the boundary validator refuses a word outside it before the handler runs,
-    // naming the member and the enum's members.
+    // under EC2's own code for a parameter carrying a value it cannot use and naming the
+    // member and the enum's members.
     assert_eq!(
         error_code(&body),
-        "ValidationError",
-        "expected the boundary's refusal of the enum member, got body {body}"
+        "InvalidParameterValue",
+        "expected the refusal of the enum member, got body {body}"
     );
     let message = unescaped(&element(&body, "Message").unwrap_or_default());
     assert!(

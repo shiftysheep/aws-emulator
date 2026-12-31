@@ -40,6 +40,10 @@
 use ::std::collections::{BTreeMap, BTreeSet};
 use ::std::time::SystemTime;
 
+mod addon_conflict_resolution;
+
+pub use addon_conflict_resolution::{with_client_changes, RESOLVE_CONFLICTS_OVERWRITE};
+
 use super::kubernetes_lists::{listed, ListRequest};
 use super::kubernetes_metadata::ObjectMetadata;
 use super::kubernetes_fargate::ClusterCapacity;
@@ -298,6 +302,15 @@ pub struct WorkloadObject {
     /// containers in it — and the spec a read reports is the spec the create
     /// recorded.
     pub spec: ::serde_json::Value,
+    /// The spec Amazon EKS's install last APPLIED to this workload, for one an
+    /// add-on owns, and `None` for a workload a client created or one Amazon EKS is
+    /// to apply again in full.
+    ///
+    /// [`Self::spec`] is what the cluster RUNS, which a client can write too, so the
+    /// two together are what a reconcile reads to tell a change the client made from
+    /// one the add-on's own settings ask for
+    /// ([`addon_conflict_resolution::with_client_changes`]).
+    pub applied_spec: Option<::serde_json::Value>,
     /// The pods this workload runs, by name: the replicas it created, which are
     /// pods of the same namespace. What the workload reports in its `status` is
     /// counted off these.
@@ -613,6 +626,10 @@ impl ClusterObjects {
                 generation: FIRST_GENERATION,
                 metadata,
                 spec,
+                // A workload a client applied is the client's own document; no
+                // install of an Amazon EKS add-on applied one
+                // ([`WorkloadObject::applied_spec`]).
+                applied_spec: None,
                 pods: BTreeSet::new(),
                 managed_by: None,
                 // A workload a client applied is the client's to manage.
@@ -1269,6 +1286,18 @@ impl ClusterObjects {
                 &workload.service_account,
                 now,
             );
+            // And the IAM role the add-on was installed with is bound to that
+            // account, which is what a pod of it assumes for IAM roles for service
+            // accounts ([`ClusterObjects::bind_service_account_role`]). An add-on
+            // naming no role binds none: whatever the account carries is then the
+            // client's own.
+            if let Some(role_arn) = workload.service_account_role_arn.as_deref() {
+                self.bind_service_account_role(
+                    &workload.namespace,
+                    &workload.service_account,
+                    role_arn,
+                );
+            }
             let key = (workload.resource, workload.name.clone());
             let spec = workload.spec();
             let rolled = match self
@@ -1277,8 +1306,24 @@ impl ClusterObjects {
                 .and_then(|held| held.workloads.get_mut(&key))
             {
                 Some(held) => {
-                    let rolled = held.spec != spec;
-                    held.spec = spec;
+                    // What the reconcile leaves the cluster running. The object lives
+                    // in the cluster, where a CLIENT can write it too, so a field it
+                    // changed from what the install applied is a conflict the add-on's
+                    // own `resolveConflicts` decides
+                    // ([`addon_conflict_resolution`]): Amazon EKS writes its value
+                    // back over the change only where the add-on asked it to, and
+                    // otherwise reapplies what it desires AROUND the change. A
+                    // workload whose applied document is unknown — one Amazon EKS is
+                    // to apply again in full — takes the desired document whole.
+                    let reconciled = match held.applied_spec.as_ref() {
+                        Some(applied) if !workload.overwrites_client_changes => {
+                            with_client_changes(applied, &held.spec, &spec)
+                        }
+                        _ => spec.clone(),
+                    };
+                    let rolled = held.spec != reconciled;
+                    held.spec = reconciled;
+                    held.applied_spec = Some(spec);
                     // An install TAKES OVER the workload it finds: software a
                     // preserved removal left running on the cluster, and the workload
                     // of a bootstrapped add-on, are managed again by the add-on that
@@ -1316,6 +1361,7 @@ impl ClusterObjects {
                             resource_version,
                             generation: FIRST_GENERATION,
                             metadata: workload.object_metadata(),
+                            applied_spec: Some(spec.clone()),
                             spec,
                             pods: BTreeSet::new(),
                             managed_by: Some(workload.addon.clone()),
@@ -1744,6 +1790,11 @@ pub struct ManagedWorkload {
     /// The service account its pods run as: the one the add-on's own install
     /// creates in that namespace ([`AddonWorkloadRow::service_account`]).
     pub service_account: String,
+    /// The IAM role the add-on was installed with, which Amazon EKS binds to that
+    /// account — "an existing IAM role to bind to the add-on's service account"
+    /// (`CreateAddonRequest$serviceAccountRoleArn`) — and `None` for an add-on
+    /// installed with none.
+    pub service_account_role_arn: Option<String>,
     /// How many replicas it runs, for a workload that is not one per node.
     pub replicas: u64,
     /// The add-on that owns it.
@@ -1760,6 +1811,12 @@ pub struct ManagedWorkload {
     /// plane until the install settled reads a workload that has already converged
     /// rather than one whose pods only start once it has looked.
     pub applied_at: SystemTime,
+    /// Whether Amazon EKS writes its own value back over one a client changed on this
+    /// workload, which is what the add-on's `resolveConflicts` decides
+    /// ([`addon_conflict_resolution`]): true only where the add-on's install or its
+    /// last completed update asked for the changed value to be overwritten
+    /// ([`super::AddonRecord::resolve_conflicts`]).
+    pub overwrites_client_changes: bool,
 }
 
 impl ManagedWorkload {
@@ -2029,6 +2086,9 @@ pub fn managed_workloads(
                 name: installed.name.to_string(),
                 image: addon_image(installed.repository, &addon.addon_version, region),
                 service_account: installed.service_account.to_string(),
+                // The role the install bound to that account, which an update of the
+                // add-on's `serviceAccountRoleArn` moves with it.
+                service_account_role_arn: addon.service_account_role_arn.clone(),
                 // How many replicas the install runs: the count its
                 // `configurationValues` document asks for, or the count the build
                 // ships ([`installed_replica_count`]).
@@ -2041,6 +2101,10 @@ pub fn managed_workloads(
                 // that put the add-on at this version: what the install applied, it
                 // applied from there ([`ManagedWorkload::applied_at`]).
                 applied_at: addon.modified_at,
+                // What the install or the last completed update asked for a field a
+                // client changed to be resolved as.
+                overwrites_client_changes: addon.resolve_conflicts.as_deref()
+                    == Some(RESOLVE_CONFLICTS_OVERWRITE),
             });
         }
     }
@@ -2131,6 +2195,10 @@ fn bootstrapped_workloads(
                 name: shipped.name.to_string(),
                 image: addon_image(shipped.repository, &build.addon_version, region),
                 service_account: shipped.service_account.to_string(),
+                // Nothing binds a role to the account of an add-on Amazon EKS
+                // installed as it created the cluster: no install of this API named
+                // one.
+                service_account_role_arn: None,
                 // Nothing configures a self-managed add-on through this API, so it
                 // runs the count its build ships.
                 replicas: shipped.replicas,
@@ -2138,6 +2206,10 @@ fn bootstrapped_workloads(
                 // Amazon EKS installs them as it CREATES the cluster, so that is the
                 // instant they were applied from.
                 applied_at: cluster.created_at,
+                // Nothing asked for a resolution of a client's changes to a
+                // self-managed add-on: no install of this API configured it, so its
+                // software is reconciled around whatever the cluster holds.
+                overwrites_client_changes: false,
             });
         }
     }

@@ -135,7 +135,11 @@ async fn update_deletion_protection(
     let updated = ok(
         router,
         "UpdateGateway",
-        json!({ "gateway": reference, "deletionProtection": deletion_protection }),
+        json!({
+            "gateway": reference,
+            "infrastructureRoleArn": infrastructure_role(),
+            "deletionProtection": deletion_protection,
+        }),
         case,
     )
     .await;

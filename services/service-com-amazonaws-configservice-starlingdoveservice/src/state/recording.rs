@@ -300,6 +300,16 @@ const MAX_CHANGES_PER_PASS: usize = 200;
 /// `Suspended`).
 const VERSIONING_STATUS_ENABLED: &str = "Enabled";
 
+/// The versioning status a configuration item records for a bucket whose versioning has
+/// never been set.
+///
+/// Amazon S3 answers `GetBucketVersioning` for such a bucket WITHOUT a status — the member
+/// is absent, because the bucket has entered neither of the two states
+/// `BucketVersioningStatus` names — while the configuration item records the state the
+/// bucket is in, which for versioning never set is `Off`: the third value the recorded
+/// versioning block carries beside the two the API returns.
+const VERSIONING_STATUS_OFF: &str = "Off";
+
 /// One AWS managed Config rule this emulator evaluates.
 ///
 /// `identifier` is the `SourceIdentifier` Config knows the managed rule by
@@ -343,7 +353,7 @@ pub struct RecordedSubject<'a> {
 /// listed here is left unevaluated — Config records no verdict for it rather than a
 /// made-up one — which is why this table is the single statement of what this emulator
 /// can judge.
-pub const MANAGED_RULES: [ManagedRule; 5] = [
+pub const MANAGED_RULES: [ManagedRule; 7] = [
     ManagedRule {
         identifier: "S3_BUCKET_VERSIONING_ENABLED",
         resource_type: Some(S3_BUCKET_RESOURCE_TYPE),
@@ -353,6 +363,16 @@ pub const MANAGED_RULES: [ManagedRule; 5] = [
         identifier: "S3_BUCKET_SERVER_SIDE_ENCRYPTION_ENABLED",
         resource_type: Some(S3_BUCKET_RESOURCE_TYPE),
         verdict: bucket_encryption_verdict,
+    },
+    ManagedRule {
+        identifier: "S3_BUCKET_LOGGING_ENABLED",
+        resource_type: Some(S3_BUCKET_RESOURCE_TYPE),
+        verdict: bucket_logging_verdict,
+    },
+    ManagedRule {
+        identifier: "S3_BUCKET_REPLICATION_ENABLED",
+        resource_type: Some(S3_BUCKET_RESOURCE_TYPE),
+        verdict: bucket_replication_verdict,
     },
     ManagedRule {
         identifier: "ACM_CERTIFICATE_RSA_CHECK",
@@ -415,6 +435,26 @@ const BUCKET_VERSIONING_BLOCK: &str = "BucketVersioningConfiguration";
 /// The block Config records an S3 bucket's default encryption configuration under — the
 /// `GetBucketEncryption` answer.
 const BUCKET_ENCRYPTION_BLOCK: &str = "ServerSideEncryptionConfiguration";
+/// The block Config records an S3 bucket's server access logging configuration under — the
+/// `GetBucketLogging` answer — and the member of it that names the bucket the logs are
+/// delivered to (`LoggingEnabled$TargetBucket`: "specifies the bucket where you want Amazon
+/// S3 to store server access logs").
+const BUCKET_LOGGING_BLOCK: &str = "BucketLoggingConfiguration";
+/// See [`BUCKET_LOGGING_BLOCK`].
+const BUCKET_LOGGING_DESTINATION: &str = "destinationBucketName";
+/// The block Config records an S3 bucket's replication configuration under — the
+/// `GetBucketReplication` answer — the member of it that carries the rules that
+/// configuration states, and the member of one rule that says whether S3 applies it
+/// (`ReplicationRule$Status`: "specifies whether the rule is enabled").
+const BUCKET_REPLICATION_BLOCK: &str = "BucketReplicationConfiguration";
+/// See [`BUCKET_REPLICATION_BLOCK`].
+const BUCKET_REPLICATION_RULES: &str = "rules";
+/// See [`BUCKET_REPLICATION_BLOCK`].
+const BUCKET_REPLICATION_RULE_STATUS: &str = "status";
+
+/// The `ReplicationRuleStatus` a replication rule S3 applies carries
+/// (`com.amazonaws.s3#ReplicationRuleStatus`, whose values are `Enabled` and `Disabled`).
+const REPLICATION_RULE_STATUS_ENABLED: &str = "Enabled";
 
 /// The Region whose endpoint a bucket LISTING is read through to learn the bucket's creation
 /// date ([`observed_s3_buckets`]).
@@ -453,6 +493,42 @@ fn bucket_encryption_verdict(subject: &RecordedSubject<'_>) -> &'static str {
                     rule["applyServerSideEncryptionByDefault"]["sseAlgorithm"]
                         .as_str()
                         .is_some_and(|algorithm| !algorithm.is_empty())
+                })
+            }),
+    )
+}
+
+/// `S3_BUCKET_LOGGING_ENABLED` — "Checks whether logging is enabled for your S3 buckets.
+/// The rule is NON_COMPLIANT if logging is not enabled": COMPLIANT exactly while server
+/// access logging is in force for the bucket, which the recorder records in the
+/// [`BUCKET_LOGGING_BLOCK`] block from `GetBucketLogging` — a bucket logging is not enabled
+/// on carries no destination bucket there at all
+/// (`GetBucketLoggingOutput$LoggingEnabled` is absent for such a bucket).
+fn bucket_logging_verdict(subject: &RecordedSubject<'_>) -> &'static str {
+    verdict(
+        subject.recorded.block(BUCKET_LOGGING_BLOCK)[BUCKET_LOGGING_DESTINATION]
+            .as_str()
+            .is_some_and(|destination| !destination.is_empty()),
+    )
+}
+
+/// `S3_BUCKET_REPLICATION_ENABLED` — "Checks if your Amazon S3 buckets have replication
+/// rules enabled. The rule is NON_COMPLIANT if an S3 bucket does not have replication rules
+/// enabled": COMPLIANT exactly while the bucket's replication configuration states at least
+/// one rule S3 APPLIES, which the recorder records in the [`BUCKET_REPLICATION_BLOCK`]
+/// block from `GetBucketReplication`.
+///
+/// A bucket carrying no replication configuration has no rule to apply, and one whose every
+/// rule is `Disabled` has none in force ([`REPLICATION_RULE_STATUS_ENABLED`] is the status
+/// of a rule that is), so neither has replication enabled.
+fn bucket_replication_verdict(subject: &RecordedSubject<'_>) -> &'static str {
+    verdict(
+        subject.recorded.block(BUCKET_REPLICATION_BLOCK)[BUCKET_REPLICATION_RULES]
+            .as_array()
+            .is_some_and(|rules| {
+                rules.iter().any(|rule| {
+                    rule[BUCKET_REPLICATION_RULE_STATUS].as_str()
+                        == Some(REPLICATION_RULE_STATUS_ENABLED)
                 })
             }),
     )
@@ -1991,6 +2067,35 @@ async fn observed_s3_buckets(
                 continue;
             }
         };
+        // `GetBucketLogging`'s `LoggingEnabled`, absent for a bucket server access logging
+        // is not enabled on — which Amazon S3 reports by answering without one.
+        let logging = match client.get_bucket_logging().bucket(name).send().await {
+            Ok(answer) => answer.logging_enabled,
+            Err(error) => {
+                ::tracing::warn!(
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the configuration recorder could not read an S3 bucket's logging"
+                );
+                unread.insert(name.to_string());
+                continue;
+            }
+        };
+        // `GetBucketReplication`'s `ReplicationConfiguration`. A bucket that carries no
+        // replication configuration at all is reported by a refusal of Amazon S3's own
+        // ([`names_no_replication_configuration`]), which is an ANSWER about the bucket: it
+        // has no replication rule.
+        let replication = match client.get_bucket_replication().bucket(name).send().await {
+            Ok(answer) => answer.replication_configuration,
+            Err(error) if names_no_replication_configuration(&error) => None,
+            Err(error) => {
+                ::tracing::warn!(
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the configuration recorder could not read an S3 bucket's replication"
+                );
+                unread.insert(name.to_string());
+                continue;
+            }
+        };
         // `GetBucketTagging`'s `TagSet`: the tags a rule's scope can narrow by. A bucket
         // carrying no tag set at all is reported by a refusal of Amazon S3's own
         // ([`names_no_tag_set`]), which is an ANSWER about the bucket: it carries no tag.
@@ -2031,7 +2136,13 @@ async fn observed_s3_buckets(
         let mut supplementary: BTreeMap<String, String> = BTreeMap::new();
         supplementary.insert(
             BUCKET_VERSIONING_BLOCK.to_string(),
-            ::serde_json::json!({ "status": versioning }).to_string(),
+            // A bucket whose versioning has never been set is recorded as being in the
+            // state it IS in rather than as carrying no status at all
+            // ([`VERSIONING_STATUS_OFF`]).
+            ::serde_json::json!({
+                "status": versioning.as_deref().unwrap_or(VERSIONING_STATUS_OFF),
+            })
+            .to_string(),
         );
         supplementary.insert(
             BUCKET_ENCRYPTION_BLOCK.to_string(),
@@ -2042,6 +2153,26 @@ async fn observed_s3_buckets(
                         "applyServerSideEncryptionByDefault": { "sseAlgorithm": algorithm },
                     }))
                     .collect::<Vec<::serde_json::Value>>(),
+            })
+            .to_string(),
+        );
+        supplementary.insert(
+            BUCKET_LOGGING_BLOCK.to_string(),
+            ::serde_json::json!({
+                BUCKET_LOGGING_DESTINATION: logging
+                    .as_ref()
+                    .map(|logging| logging.target_bucket.clone()),
+                "logFilePrefix": logging
+                    .as_ref()
+                    .map(|logging| logging.target_prefix.clone()),
+            })
+            .to_string(),
+        );
+        supplementary.insert(
+            BUCKET_REPLICATION_BLOCK.to_string(),
+            ::serde_json::json!({
+                "roleARN": replication.as_ref().map(|replication| replication.role.clone()),
+                BUCKET_REPLICATION_RULES: recorded_replication_rules(replication.as_ref()),
             })
             .to_string(),
         );
@@ -2307,6 +2438,52 @@ const NO_TAG_SET_ERROR_CODE: &str = "NoSuchTagSet";
 /// bucket was never in (its tags dropped, its versioning unset).
 fn names_no_tag_set<E: ::aws_sdk_s3::error::ProvideErrorMetadata>(error: &E) -> bool {
     error.code() == Some(NO_TAG_SET_ERROR_CODE)
+}
+
+/// The error code Amazon S3 answers a read of a bucket's replication configuration with
+/// when the bucket carries none at all (`GetBucketReplication`'s own special error,
+/// `ReplicationConfigurationNotFoundError`). Like [`NO_TAG_SET_ERROR_CODE`] it STATES that
+/// the feature is not configured, rather than leaving it unread.
+const NO_REPLICATION_CONFIGURATION_ERROR_CODE: &str = "ReplicationConfigurationNotFoundError";
+
+/// Whether `error` is Amazon S3 ANSWERING that the bucket carries no replication
+/// configuration ([`NO_REPLICATION_CONFIGURATION_ERROR_CODE`]) — an observation of the
+/// bucket's replication, namely that it has none — as opposed to a read that failed and so
+/// says nothing about the bucket.
+fn names_no_replication_configuration<E: ::aws_sdk_s3::error::ProvideErrorMetadata>(
+    error: &E,
+) -> bool {
+    error.code() == Some(NO_REPLICATION_CONFIGURATION_ERROR_CODE)
+}
+
+/// The rules the recorded replication block carries: each rule of `configuration` as the
+/// configuration item records it — its identifier, the object scope it applies to, and
+/// whether Amazon S3 applies it — and no rule at all for a bucket that carries no
+/// replication configuration.
+//
+// `ReplicationRule$Prefix` is deprecated in the API in favour of `Filter` — "This member has
+// been deprecated. Please use Filter instead" — and the SDK marks the field so. It is still
+// what a rule written in the EARLIER schema states its object scope as, so a recorded item
+// carries it where the rule does.
+#[allow(deprecated)]
+fn recorded_replication_rules(
+    configuration: Option<&::aws_sdk_s3::types::ReplicationConfiguration>,
+) -> Vec<::serde_json::Value> {
+    configuration
+        .map(|configuration| {
+            configuration
+                .rules
+                .iter()
+                .map(|rule| {
+                    ::serde_json::json!({
+                        "id": rule.id,
+                        "prefix": rule.prefix,
+                        BUCKET_REPLICATION_RULE_STATUS: rule.status.as_str(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// An S3 client over the in-process callback, addressed to the endpoint of `region`.

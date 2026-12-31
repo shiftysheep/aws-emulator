@@ -123,7 +123,7 @@ async fn one_failing_member_beside_admitted_instance_types_reports_one_clause() 
                     "DedicatedMasterType": "r6g.large.elasticsearch",
                     "DedicatedMasterCount": 3,
                     "WarmEnabled": true,
-                    "WarmType": "ultrawarm1.xlarge.elasticsearch",
+                    "WarmType": "ultrawarm1.large.elasticsearch",
                     "WarmCount": 2
                 }
             })),

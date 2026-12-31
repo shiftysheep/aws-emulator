@@ -23,7 +23,9 @@
 
 use serde_json::{json, Value};
 
-use crate::places_catalog::{assert_member_refusal, assert_success, Emulator};
+use crate::places_catalog::{
+    assert_member_refusal, assert_success, with_world_search_area, Emulator,
+};
 
 /// One bounded numeric member of one operation, and the range it publishes.
 struct BoundedMember {
@@ -110,10 +112,13 @@ fn bounded_members() -> Vec<BoundedMember> {
 }
 
 /// `member`'s request carrying `value` in the member under test.
+///
+/// The body passes through [`with_world_search_area`]: an operation that requires
+/// a search area still requires one in a row that is about something else.
 fn body(member: &BoundedMember, value: i64) -> Value {
     let mut body = member.request.clone();
     body[member.member] = json!(value);
-    body
+    with_world_search_area(member.path, body)
 }
 
 /// Every bounded numeric member is SERVED at both of its published bounds: the

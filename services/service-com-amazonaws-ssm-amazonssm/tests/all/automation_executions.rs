@@ -349,7 +349,8 @@ fn one_step_runbook(action: &str, inputs: Value, flow: Value) -> Value {
 
 /// One row of a walk table: the start to make, the path the walk must take, the value the
 /// step's references must resolve to, and the status every step of the runbook must carry
-/// afterwards.
+/// afterwards — in the order a read reports them, which is the order the walk STARTED them in
+/// with the steps it never reached after those.
 struct WalkRow {
     case: &'static str,
     body: Value,
@@ -387,8 +388,8 @@ async fn an_automation_is_pending_until_it_is_picked_up_and_then_walks_one_path(
             resolved: "right",
             steps: vec![
                 ("decide", "Success"),
-                ("left", "Pending"),
                 ("right", "Success"),
+                ("left", "Pending"),
                 ("neither", "Pending"),
             ],
         },
@@ -399,9 +400,9 @@ async fn an_automation_is_pending_until_it_is_picked_up_and_then_walks_one_path(
             resolved: "elsewhere",
             steps: vec![
                 ("decide", "Success"),
+                ("neither", "Success"),
                 ("left", "Pending"),
                 ("right", "Pending"),
-                ("neither", "Success"),
             ],
         },
         WalkRow {
@@ -784,11 +785,10 @@ async fn a_failed_steps_on_failure_and_criticality_decide_the_walk() {
 }
 
 /// An `aws:sleep` step waits out its own span: the instant the wait is due at is the step's
-/// own, so the service's own clock carries the walk to it where it falls inside the span that
-/// clock reaches (`automation::OWN_CLOCK_HORIZON`) and the read already reports what the step
-/// came to, while a wait beyond that span leaves the execution `InProgress` at the step until
-/// the instant is reached. A span of no length is over as soon as the step is entered, and a
-/// span the step cannot read fails the step rather than being waited out for a guess.
+/// own and it keeps its value on the host's clock, so the execution stands at the step
+/// `InProgress` until that instant has arrived, however long or short the span. A span of no
+/// length is over as soon as the step is entered, and a span the step cannot read fails the
+/// step rather than being waited out for a guess.
 #[tokio::test]
 async fn a_sleep_step_waits_out_its_own_span() {
     let (router, engine) = service();
@@ -806,15 +806,14 @@ async fn a_sleep_step_waits_out_its_own_span() {
             "Success",
         ),
         (
-            // Inside the span the service's own clock carries, so the wait is already over
-            // when the execution is read.
+            // A span the wait is still inside, so the execution stands at the step.
             "a span of seconds",
             json!({"Duration": "PT30S"}),
-            "Success",
+            "InProgress",
             "Success",
         ),
         (
-            // Longer than that span, so the execution is left standing at the step.
+            // A longer span, standing at the step just the same.
             "a span of minutes and seconds",
             json!({"Duration": "PT2M30S"}),
             "InProgress",

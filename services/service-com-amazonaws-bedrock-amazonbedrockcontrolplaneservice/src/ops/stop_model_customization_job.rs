@@ -2,10 +2,11 @@
 
 //! @op StopModelCustomizationJob
 //!
-//! Winds down a running model customization job: the job moves to `Stopping` and the
-//! clock owes it `Stopped`. The record is the one `ops/create_model_customization_job.rs`
-//! wrote and `ops/get_model_customization_job.rs` reads. An identifier no stored job
-//! answers to is refused ([`unknown_job`]).
+//! Winds down a running model customization job: the wind-down is performed by this call,
+//! so the job reaches the terminal `Stopped` here — no training of it is in flight between
+//! two calls, so a stop has nothing left to carry out asynchronously. The record is the one
+//! `ops/create_model_customization_job.rs` wrote and `ops/get_model_customization_job.rs`
+//! reads. An identifier no stored job answers to is refused ([`unknown_job`]).
 //!
 //! ## Shape of an operation
 //!
@@ -189,8 +190,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Stopping is asynchronous, so the job is reported `Stopping` from here onwards and
-        // the clock owes it the terminal status.
+        // Stopping is performed by this call: the job has wound down by the time this
+        // answers, so it is reported in the terminal status from here onwards.
         job.stop(now);
         Ok(StopModelCustomizationJobOutput {})
     }

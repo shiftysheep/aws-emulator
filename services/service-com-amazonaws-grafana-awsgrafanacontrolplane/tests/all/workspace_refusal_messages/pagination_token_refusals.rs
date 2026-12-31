@@ -79,11 +79,15 @@ const UNMINTED_RECORD_ID: &str = "987654321";
 /// can see it expire, and well inside `secondsToLive`'s published range.
 const TOKEN_SECONDS_TO_LIVE: u32 = 3600;
 
-/// One paginated read, as a client reaches it: the operation's name and the request URI,
-/// already carrying the query parameters its scope needs.
+/// One paginated read, as a client reaches it: the operation's name, the request URI,
+/// already carrying the query parameters its scope needs, and whether `maxResults` CUTS its
+/// answer into pages.
 struct Read {
     operation: &'static str,
     uri: String,
+    /// `false` for a read that answers the whole set it serves in one page whatever
+    /// `maxResults` it is given, and so hands out no token at all (`ListVersions`).
+    cuts_pages: bool,
 }
 
 impl Read {
@@ -113,27 +117,33 @@ fn paginated_reads(fixtures: &Fixtures) -> Vec<Read> {
         Read {
             operation: "ListWorkspaces",
             uri: "/workspaces".to_string(),
+            cuts_pages: true,
         },
         Read {
             operation: "ListVersions",
             uri: "/versions".to_string(),
+            cuts_pages: false,
         },
         // The same read in its other scope: the versions one workspace can upgrade to.
         Read {
             operation: "ListVersions",
             uri: format!("/versions?workspace-id={workspace_id}"),
+            cuts_pages: false,
         },
         Read {
             operation: "ListWorkspaceServiceAccounts",
             uri: format!("/workspaces/{workspace_id}/serviceaccounts"),
+            cuts_pages: true,
         },
         Read {
             operation: "ListWorkspaceServiceAccountTokens",
             uri: format!("/workspaces/{workspace_id}/serviceaccounts/{service_account_id}/tokens"),
+            cuts_pages: true,
         },
         Read {
             operation: "ListPermissions",
             uri: format!("/workspaces/{workspace_id}/permissions"),
+            cuts_pages: true,
         },
     ]
 }
@@ -358,8 +368,10 @@ async fn every_paginated_read_refuses_an_unissued_token_with_the_modelled_shape(
     }
 }
 
-/// THE RULE from the other side: each read SERVES the token it issued, so the refusal is a
-/// judgement about the token rather than a blanket refusal of pagination.
+/// THE RULE from the other side: each read that CUTS its answer into pages serves the token
+/// it issued, so the refusal is a judgement about the token rather than a blanket refusal of
+/// pagination; a read that hands out no token at all answers its whole set in one page
+/// instead of a truncated one.
 #[tokio::test]
 async fn every_paginated_read_serves_the_token_it_issued() {
     let router = emulator();
@@ -373,6 +385,17 @@ async fn every_paginated_read_serves_the_token_it_issued() {
             "case {case:?}: a page of one must be served, got {} with {:?}",
             first.status, first.body
         );
+        if !read.cuts_pages {
+            // A read that cuts no pages owes no position: it served everything, so there is
+            // nothing for a later page to resume at.
+            assert!(
+                first.body[NEXT_TOKEN].is_null(),
+                "case {case:?}: a read that answers its whole set must carry no {NEXT_TOKEN}, \
+                 got {:?}",
+                first.body
+            );
+            continue;
+        }
         let token = first.body[NEXT_TOKEN]
             .as_str()
             .unwrap_or_else(|| {
@@ -527,6 +550,7 @@ async fn an_unissued_token_is_refused_before_the_scope_is_resolved() {
                     "/workspaces/{}/serviceaccounts/{UNMINTED_RECORD_ID}/tokens",
                     fixtures.workspace_id
                 ),
+                cuts_pages: true,
             }],
         ),
     ];

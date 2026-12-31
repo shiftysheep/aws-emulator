@@ -40,6 +40,9 @@ pub use chat_streaming::*;
 mod message_processing;
 pub use message_processing::*;
 
+mod shown_views;
+pub use shown_views::*;
+
 /// How long a connection token stays usable.
 ///
 /// `CreateParticipantConnection`'s own documentation: "The expiry time for the

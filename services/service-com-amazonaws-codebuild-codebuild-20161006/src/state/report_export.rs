@@ -219,9 +219,8 @@ pub fn report_raw_export(
 ///
 /// One export per run whose group is configured to export its raw data, keyed by the run's own
 /// identifier — the one the report the build is about to record will carry
-/// ([`super::report_uuid`], derived from the same build, group, position and instant), so a
-/// client that reads a report back finds its raw data where the report's own export
-/// configuration says it is.
+/// ([`super::report_uuid`], the build's own run identifier), so a client that reads a report
+/// back finds its raw data where the report's own export configuration says it is.
 ///
 /// Reads the store and writes nothing: the group each run belongs to is the one the account
 /// HOLDS ([`super::build_reports::held_group_of`]), and a group the build itself creates for a
@@ -233,18 +232,13 @@ pub fn report_exports(
     runs: &[super::ReportRun],
 ) -> Vec<ReportRawExport> {
     let mut exports = Vec::new();
-    for (sequence, run) in runs.iter().enumerate() {
+    for run in runs {
         let Some(group) =
             super::build_reports::held_group_of(state, run, &claimed.project_name)
         else {
             continue;
         };
-        let report_id = super::report_uuid(
-            &claimed.id,
-            &group.name,
-            i64::try_from(sequence).unwrap_or_default(),
-            claimed.due_millis,
-        );
+        let report_id = super::report_uuid(&claimed.id);
         if let Some(export) = report_raw_export(
             group.export_config.as_ref(),
             &group.name,

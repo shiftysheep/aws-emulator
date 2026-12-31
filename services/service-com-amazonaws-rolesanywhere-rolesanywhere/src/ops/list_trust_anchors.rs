@@ -165,7 +165,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(ListTrustAnchorsErrorModeled::ValidationException(
                         ValidationException {
-                            message: Some(crate::state::validation_message(
+                            message: Some(crate::state::validation_message_quoting(
+                                token,
                                 "nextToken",
                                 "Member must be a token returned by a previous ListTrustAnchors call",
                             )),
@@ -179,7 +180,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(page_size) = crate::state::page_size(input.page_size) else {
             return Err(ListTrustAnchorsErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(crate::state::non_positive_page_size_message()),
+                    message: Some(crate::state::non_positive_page_size_message(
+                        input.page_size.unwrap_or_default(),
+                    )),
                 },
             )
             .into());

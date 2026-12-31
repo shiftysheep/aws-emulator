@@ -249,6 +249,39 @@ async fn refused_while_owed(
     }
 }
 
+/// Hold the row's own due instant PAST the window every owed move of this service falls
+/// due inside, so the transitional status the accepting call reported is what the calls
+/// below read: the suite drives the clock rather than racing the span.
+fn hold_owed(
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+    cluster: &str,
+    accepted: Accepted,
+    update_id: Option<&str>,
+) {
+    let later = SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW;
+    if let Accepted::Change = accepted {
+        hold_addon_update(
+            engine,
+            cluster,
+            ADDON,
+            update_id.expect("an accepted UpdateAddon reports its update's id"),
+            later,
+        );
+        return;
+    }
+    let store = engine.state::<ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .addons
+        .get_mut(&(REGION.to_string(), cluster.to_string(), ADDON.to_string()))
+        .unwrap_or_else(|| panic!("the add-on {ADDON:?} of {cluster:?} must be in the store"));
+    match accepted {
+        Accepted::Install => record.active_at = Some(later),
+        Accepted::Removal => record.removed_at = Some(later),
+        Accepted::Change => unreachable!("the change is held above"),
+    }
+}
+
 /// Move the row's own due instant into the past, so the next call materialises the move
 /// the clock owed: the suite drives the clock rather than waiting for it.
 fn complete_now(
@@ -283,42 +316,35 @@ fn complete_now(
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the span a chosen move of this service is owed in is long enough for the
-// calls a client makes next to land inside it — a span of a millisecond is read
-// past by every one of them, which leaves the transitional status the accepting
-// call reported unreadable and the refusals that status carries unservable — and
-// short enough that the PROBE a client makes after the accepting call finds the
-// move settled, since a span that outlasts that probe costs the flow a whole poll
-// interval of that client's own per move.
+// RULE: the span a chosen move of this service is owed in is NON-ZERO — the move is owed
+// at a strictly later instant than the call that accepted it, so that call answers with
+// the transitional status and the refusals that status carries stand for the whole span —
+// and no longer than the gap before the accepting caller's NEXT request, so the probe a
+// client makes after that call finds the move settled: a span that outlasts the probe
+// costs the flow a whole poll interval of that client's own per move, and a flow of four
+// such moves then reaches no verdict at all inside one session.
 // ---------------------------------------------------------------------------
 
-/// The shortest span that still outlasts the calls a client makes next: those calls are
-/// answered in single-digit milliseconds, so this is more than an order of magnitude
-/// above them.
+/// The shortest gap there can be before the accepting caller's NEXT request: that caller
+/// has to be answered first, so nothing it sends arrives sooner than one round trip.
 ///
 /// WRITTEN OUT rather than named, so raising or lowering the constants this suite guards
 /// cannot keep it green.
-const SHORTEST_READABLE_SPAN: Duration = Duration::from_millis(100);
-
-/// The longest span a client's next probe still finds settled: a client that has just
-/// made the accepting call probes for the terminal status, and the gap before that probe
-/// is a client's own, so this is the second a slow one takes to come back. See
-/// [`SHORTEST_READABLE_SPAN`] for why it is written out.
-const LONGEST_UNPOLLED_SPAN: Duration = Duration::from_secs(1);
+const SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST: Duration = Duration::from_millis(10);
 
 #[test]
-fn the_span_a_driven_move_is_owed_in_outlasts_a_request() {
+fn the_span_a_driven_move_is_owed_in_closes_before_the_next_request() {
     assert!(
-        DRIVEN_MOVE_SETTLEMENT_DELAY >= SHORTEST_READABLE_SPAN,
-        "a move a client drives a flow through must stay owed for longer than the calls \
-         that flow makes next ({SHORTEST_READABLE_SPAN:?}), got \
-         {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
+        DRIVEN_MOVE_SETTLEMENT_DELAY > Duration::ZERO,
+        "a move a client drives a flow through is owed at a strictly later instant than \
+         the call that accepted it, got {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
     );
     assert!(
-        DRIVEN_MOVE_SETTLEMENT_DELAY <= LONGEST_UNPOLLED_SPAN,
-        "and no longer than the probe a client makes after the accepting call \
-         ({LONGEST_UNPOLLED_SPAN:?}): a span that outlasts it costs the flow a whole poll \
-         interval per move, got {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
+        DRIVEN_MOVE_SETTLEMENT_DELAY <= SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST,
+        "and it closes before the accepting caller's next request \
+         ({SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST:?}): a span that outlasts the probe after \
+         the accepting call costs the flow a whole poll interval per move, got \
+         {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
     );
     assert_eq!(
         DRIVEN_MOVE_SETTLEMENT_DELAY, CLUSTER_ACTIVATION_DELAY,
@@ -336,7 +362,7 @@ fn the_span_a_driven_move_is_owed_in_outlasts_a_request() {
 // RULE: the transitional status an accepted move answers with is what every call
 // made inside that move's span reads — the read, the listing, and the refusal
 // the status carries — because the move falls due one span AFTER the accepting
-// call rather than inside it.
+// call rather than inside it. The span is DRIVEN here ([`hold_owed`]), never raced.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -392,7 +418,9 @@ async fn an_accepted_move_is_still_owed_when_the_next_call_arrives() {
             "case {case:?}: expected the accepting call to report {reported:?}, got {answer:?}"
         );
 
-        // NO WAIT of any kind from here: these are the calls a client makes next.
+        // NO WAIT of any kind from here: these are the calls a client makes next, made
+        // with the move HELD where the accepting call left it.
+        hold_owed(&engine, &cluster, accepted, update_id.as_deref());
         let read_back = describe_addon(&router, &cluster, ADDON).await;
         assert_eq!(
             read_back.status, 200,
@@ -442,14 +470,13 @@ async fn an_accepted_move_is_still_owed_when_the_next_call_arrives() {
             ),
         }
 
-        // The due instant itself: one whole span after the call that accepted the move,
-        // which is the fact every assertion above follows from.
+        // The due instant itself: at a strictly later instant than the call that accepted
+        // the move, which is the fact every assertion above follows from.
         let due = owed_at(&engine, &cluster, accepted);
-        let earliest = accepted_at + DRIVEN_MOVE_SETTLEMENT_DELAY;
         assert!(
-            due >= earliest,
-            "case {case:?}: expected the move owed no earlier than {earliest:?} (one \
-             {DRIVEN_MOVE_SETTLEMENT_DELAY:?} span after the accepting call), got {due:?}"
+            due > accepted_at,
+            "case {case:?}: expected the move owed later than the accepting call \
+             ({accepted_at:?}), got {due:?}"
         );
 
         // And the move IS owed, not stuck: held into the past, the next call

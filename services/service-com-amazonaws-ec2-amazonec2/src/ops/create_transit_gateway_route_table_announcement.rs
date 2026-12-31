@@ -209,8 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account does not hold has no routes to advertise, and the announcement reports the
         // gateway that table belongs to, which is read off the stored table.
         let announcing_gateway_id = store
-            .transit_gateway_route_tables
-            .get(&input.transit_gateway_route_table_id)
+            .transit_gateway_route_table_in_service(&input.transit_gateway_route_table_id)
             .ok_or_else(|| {
                 state::invalid_transit_gateway_route_table_id_not_found(
                     &input.transit_gateway_route_table_id,

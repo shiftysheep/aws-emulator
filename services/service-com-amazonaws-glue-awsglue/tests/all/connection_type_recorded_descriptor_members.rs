@@ -182,12 +182,13 @@ const DESCRIPTOR_ROWS: &[DescriptorRow] = &[
         )
     },
     // The entity option, whose prose and operations are the connector's own and whose value is
-    // matched against the form such a name is written in.
+    // matched against the form such a name is written in — described by naming the product
+    // whose entities it has to be one of.
     DescriptorRow {
         description: Some("Select your Stripe entity."),
         required: Some(true),
         scopes: Some(&["READ"]),
-        validation: Some("Entry must be in entity name format"),
+        validation: Some("Entity name must be a valid Stripe entity."),
         ..row(
             "the entity of that product a job reads",
             "STRIPE",

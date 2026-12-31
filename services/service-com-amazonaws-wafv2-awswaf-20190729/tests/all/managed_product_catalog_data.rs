@@ -5,7 +5,8 @@
 //! The rule asserted here: a managed product is a vendor's publication read out of
 //! the service's own fixed catalogue, so every member a descriptor carries is the
 //! PUBLISHER's — a `ProductTitle` and the publisher's own `ProductDescription` on
-//! EVERY entry — and each member that names
+//! every entry a source available to the catalogue states them for, and no member at
+//! all where it states none — and each member that names
 //! something the publishing VENDOR owns (the product's
 //! identifier, the link to its product page, the ARN of the topic the vendor
 //! announces its changes on) is reported exactly as the catalogue publishes it,
@@ -64,11 +65,12 @@ fn published_pairs() -> Vec<(&'static str, &'static str)> {
 }
 
 /// The text a descriptor's display member carries, asserted against the model's
-/// constraints on `ProductTitle`/`ProductDescription`: present, non-empty, and
-/// carrying a non-whitespace character (`@length min 1`, `@pattern \S`).
+/// constraints on `ProductTitle`/`ProductDescription`: non-empty and carrying a
+/// non-whitespace character where the descriptor carries the member at all
+/// (`@length min 1`, `@pattern \S`; neither member is required).
 fn assert_published_text(product: &Value, member: &str, case: &str) {
     let Some(text) = product[member].as_str() else {
-        panic!("case {case:?}: every descriptor carries {member}, got {product}");
+        return;
     };
     assert!(
         !text.is_empty() && text.trim() == text && text.chars().any(|c| !c.is_whitespace()),
@@ -76,9 +78,19 @@ fn assert_published_text(product: &Value, member: &str, case: &str) {
     );
 }
 
+/// The same, for a member the catalogue states a published value of on every product
+/// of the family under test: there it must also be THERE.
+fn assert_published_text_is_present(product: &Value, member: &str, case: &str) {
+    assert!(
+        product[member].as_str().is_some(),
+        "case {case:?}: every descriptor of this family carries {member}, got {product}"
+    );
+    assert_published_text(product, member, case);
+}
+
 /// Every product of either family reports its publisher's display text — a
-/// `ProductTitle` and the `ProductDescription` its publisher states, on every
-/// entry — in both scopes, because a describe reports
+/// `ProductTitle` and the `ProductDescription` its publisher states, wherever a source
+/// available to the catalogue states them — in both scopes, because a describe reports
 /// what a product's publisher states about it and nothing this emulator worded.
 ///
 /// One row per published product of either vendor family, crossed with the two
@@ -106,22 +118,22 @@ async fn every_managed_product_reports_its_publishers_title_and_description() {
                 panic!("case {case:?}: the published product must be reported");
             };
             assert_published_text(product, "ProductTitle", &case);
-            // A summary is published text too, and AWS populates it on every product
-            // of either family: the member is never left out, and what it carries is
-            // the publisher's own words.
+            // A summary is published text too: what the member carries, wherever a
+            // descriptor carries it, is the publisher's own words.
             assert_published_text(product, "ProductDescription", &case);
         }
     }
 
     // Every product of the Amazon Web Services Managed Rules family is published with
-    // a summary, so none of those rows may be the omitted kind.
+    // both texts, so none of those rows may leave either member out.
     let all = all_products(&waf, SCOPES[0]).await;
     for group in MANAGED_RULE_GROUP_CATALOGUE {
         let case = format!("{}/{}", group.vendor_name, group.name);
         let Some(product) = product_of(&all, group.vendor_name, group.name) else {
             panic!("case {case:?}: the published rule set must be reported");
         };
-        assert_published_text(product, "ProductDescription", &case);
+        assert_published_text_is_present(product, "ProductTitle", &case);
+        assert_published_text_is_present(product, "ProductDescription", &case);
     }
 }
 

@@ -43,6 +43,10 @@ const WATERMARK_TIME: &str = "2026-05-01T00:00:00Z";
 /// The creation time of the image that watermark was attached from.
 const WATERMARK_SOURCE_TIME: &str = "2025-11-02T09:15:00Z";
 
+/// The page size the page-walk rule below reads the filtered set in: small enough that a
+/// published release line's builds span more than one page, whatever the catalog publishes.
+const PAGE_SIZE: usize = 2;
+
 /// One `DescribeImages` call carrying `params`, as its HTTP status and XML body.
 async fn describe(router: &MultiServiceRouter, params: &[(String, String)]) -> (u16, String) {
     super::ec2_query::call(router, REGION, "DescribeImages", params).await
@@ -1511,20 +1515,22 @@ async fn a_page_is_cut_from_the_filtered_set() {
         spec.name.starts_with("al2023-ami-minimal-") && spec.name.ends_with("-x86_64")
     });
     let expected = seeded.ids_for(&borrowed(&minimal_x86_64));
-    assert_eq!(
-        expected.len(),
-        3,
-        "the catalog must publish three builds for this page walk to span, got {expected:?}"
+    // More than one PAGE of them, which is what this walk is about — how many builds the
+    // catalog publishes of a line is the catalog's own business, not this rule's.
+    assert!(
+        expected.len() > PAGE_SIZE,
+        "the catalog must publish more than one page of builds for this walk to span, got \
+         {expected:?}"
     );
 
     let mut params = filters(&[("name", &["al2023-ami-minimal-2023.*-x86_64"])]);
-    params.push(param("MaxResults", "2"));
+    params.push(param("MaxResults", PAGE_SIZE.to_string()));
     let (status, body) = describe(&router, &params).await;
     assert_eq!(status, 200, "first page: got {status} with body {body}");
     let first = elements(&body, "imageId");
     assert_eq!(
         first,
-        expected[..2].to_vec(),
+        expected[..PAGE_SIZE].to_vec(),
         "first page: expected the first two minimal images, got {first:?}"
     );
     let token = elements(&body, "nextToken")
@@ -1533,13 +1539,13 @@ async fn a_page_is_cut_from_the_filtered_set() {
         .unwrap_or_else(|| panic!("first page: expected a NextToken in {body}"));
 
     let mut next = filters(&[("name", &["al2023-ami-minimal-2023.*-x86_64"])]);
-    next.push(param("MaxResults", "2"));
+    next.push(param("MaxResults", PAGE_SIZE.to_string()));
     next.push(param("NextToken", token));
     let second = described_ids(&router, "second page", &next).await;
     assert_eq!(
         second,
-        expected[2..].to_vec(),
-        "second page: expected the remaining minimal image, got {second:?}"
+        expected[PAGE_SIZE..(2 * PAGE_SIZE).min(expected.len())].to_vec(),
+        "second page: expected the next cut of the same filtered set, got {second:?}"
     );
 }
 

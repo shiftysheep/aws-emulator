@@ -556,25 +556,25 @@ async fn an_enable_that_names_no_accepted_mode_is_refused() {
             case: "an enable naming the empty string",
             params: vec![p("ImageBlockPublicAccessState", "")],
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
         Refusal {
             case: "an enable naming a word the catalog does not hold",
             params: vec![p("ImageBlockPublicAccessState", "block-some-sharing")],
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
         Refusal {
             case: "an enable naming the snapshot setting's block-all-sharing",
             params: vec![p("ImageBlockPublicAccessState", "block-all-sharing")],
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
         Refusal {
             case: "an enable naming the catalog member in the wrong case",
             params: vec![p("ImageBlockPublicAccessState", "Block-New-Sharing")],
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
     ];
 

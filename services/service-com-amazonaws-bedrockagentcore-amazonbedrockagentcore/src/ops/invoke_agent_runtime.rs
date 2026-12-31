@@ -468,6 +468,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // AgentCore manages without one, which has no instance of the account's to name, so
         // the run states no host and the engine's own loopback name answers.
         let mut environment = deployed.environment.clone();
+        let session_volumes: Vec<String> = deployed
+            .capacity_provider_volumes
+            .iter()
+            .map(|(volume_name, _)| volume_name.clone())
+            .collect();
         let session_host = deployed
             .capacity_provider_id
             .as_deref()
@@ -479,12 +484,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         capacity_provider_id,
                         agent_runtime_id: &addressed.agent_runtime_id,
                         runtime_session_id: &session_id,
+                        volume_names: &session_volumes,
                     },
                 )
             });
-        if let Some(host) = session_host {
+        // The filesystems this deployment mounts into the runtime, as the execution environment
+        // mounts them: each at its own `mountPath`, as large as the storage behind it — the
+        // persistent volume the session holds, for a mount of one.
+        let mounts = crate::state::agent_mounts(
+            &deployed,
+            session_host
+                .as_ref()
+                .map(|provisioned| provisioned.volumes.as_slice())
+                .unwrap_or_default(),
+        );
+        if let Some(host) = session_host.map(|provisioned| provisioned.host) {
             environment.insert(crate::state::SESSION_HOSTNAME_VARIABLE.to_string(), host);
         }
+
+        // WHO the agent runs as: the session of the runtime's own execution role, which every
+        // AWS call the deployed code makes is made by, and which the runtime publishes to that
+        // code in the reserved variables of its environment and at the metadata endpoint the
+        // environment answers ([`crate::state::agent_environment`]). The session is opened
+        // under the runtime's own id, so a service refusing one of the agent's calls names the
+        // runtime that made it.
+        let given = crate::state::agent_environment(
+            &*self.engine,
+            ctx,
+            &region,
+            &deployed.role_arn,
+            &addressed.agent_runtime_id,
+        );
+        crate::state::publish_runtime_environment(&mut environment, &region, &given);
+
+        // The parts of the session's filesystem this invocation works over: the one writable
+        // directory the runtime gives the deployed code, and each filesystem the environment
+        // really mounted into it — so what the agent left under one of them is what the next
+        // call of this session reads, and a path outside them is left exactly as it was
+        // ([`crate::state::session_files_after`]).
+        let served_roots: Vec<String> =
+            ::std::iter::once(crate::state::SESSION_STORAGE_ROOT.to_string())
+                .chain(mounts.iter().map(|mounted| mounted.path.clone()))
+                .collect();
 
         // One of the service's run slots, waited for only as long as [`PERMIT_WAIT`]: past
         // that the caller is throttled rather than left queueing behind other callers'
@@ -511,6 +552,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             user_id: input.runtime_user_id.as_deref(),
             invoked_arn: &input.agent_runtime_arn,
             environment: &environment,
+            mounts: &mounts,
+            given: &given,
             files: &files,
             // The invocations this session already delivered: the agent's process keeps what
             // they left in it until a stop ends the session, so they are delivered again
@@ -543,7 +586,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let left = match invoked.files.take() {
                 Some(reported) => crate::state::session_files_after(
                     &files,
-                    crate::state::SESSION_STORAGE_ROOT,
+                    &served_roots,
                     reported,
                 ),
                 None => files.clone(),

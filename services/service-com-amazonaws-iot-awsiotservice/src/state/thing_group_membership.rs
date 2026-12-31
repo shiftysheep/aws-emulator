@@ -346,6 +346,23 @@ impl super::ComAmazonawsIotAwsiotserviceState {
         Ok(())
     }
 
+    /// Release every thing-group membership the thing `thing_name` holds: the relation
+    /// disappears with the THING it is a membership of, exactly as it disappears with the
+    /// group ([`super::RegisteredThingGroup::members`]).
+    ///
+    /// A membership is a relation between two records this account holds, so a record that
+    /// is gone holds none: a reader of a group's things never reports a thing the registry
+    /// no longer holds, and a thing REGISTERED again under the same name starts in no group
+    /// at all rather than inheriting the memberships of the record it replaced. Called by
+    /// the delete of the thing itself, which is the one place a thing leaves the registry.
+    /// The BILLING-group membership needs no release here: it is kept on the thing's own
+    /// record ([`super::ThingConfiguration::billing_group_name`]) and so goes with it.
+    pub fn release_thing_group_memberships(&mut self, thing_name: &str) {
+        for group in self.thing_groups.values_mut() {
+            group.members.remove(thing_name);
+        }
+    }
+
     /// Update the groups the thing `thing_name` belongs to in ONE step: leave the
     /// groups in `thing_groups_to_remove`, then join the groups in
     /// `thing_groups_to_add`.

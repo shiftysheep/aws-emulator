@@ -128,7 +128,8 @@ impl ComAmazonawsVpclatticeMercurycontrolplaneState {
             | ResourceKind::ResourceConfiguration
             | ResourceKind::AccessLogSubscription
             | ResourceKind::ResourceGateway
-            | ResourceKind::ResourceAssociation => None,
+            | ResourceKind::ResourceAssociation
+            | ResourceKind::DomainVerification => None,
         }
     }
 

@@ -40,6 +40,11 @@
 //!   logical failure answers under one code; it travels through
 //!   [`crate::scaffolded::Scaffolded::validation_error`] because no shape in this
 //!   model carries that code.
+//! * a `Locale` the service does not serve — one naming no language the Amazon Web
+//!   Services Management Console publishes — is `400` with `<Code>ValidationError</Code>`
+//!   and the fixed message `Locale is not supported`, answered before the delegation
+//!   request the `EntityArn` names is resolved, because the fault is in the argument
+//!   rather than in the entity.
 //! * a delegation request the account does not hold is `404`
 //!   `<Code>NoSuchEntity</Code>` with the message
 //!   `DelegationRequest not found: <DelegationRequestId>` — the delegation-request
@@ -214,6 +219,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::ARN_WRONG_RESOURCE_TYPE,
             ));
         };
+
+        // "A string representing the locale to use for the summary generation. The supported
+        // locale strings are based on the Supported languages of the Amazon Web Services
+        // Management Console" — so the locale is an ARGUMENT of the request, and one naming a
+        // language no summary is generated in is refused before the entity the request
+        // addresses is resolved at all: the fault is in the argument, and a caller told the
+        // entity is missing would retry the same unserviceable locale. `localeType` bounds only
+        // the length of the value, so which tags the service serves is read through the one
+        // place this crate holds that reading (`crate::state::console_locale_supported`), and
+        // the refusal is the fixed sentence IAM states for it, under the code this operation
+        // answers a value it cannot accept with (see this module's header).
+        if input
+            .locale
+            .as_deref()
+            .is_some_and(|locale| !crate::state::console_locale_supported(locale))
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::LOCALE_NOT_SUPPORTED,
+            ));
+        }
 
         // A read: it reports the summary of the delegation request the account
         // HOLDS under that ARN, and writes nothing. The guard is scoped to the state

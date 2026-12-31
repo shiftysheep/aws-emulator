@@ -19,11 +19,11 @@
 //!   `InvalidArgumentException` enumerating the two legal combinations and then restating
 //!   what the request named: `Must either specify (1) AT_SEQUENCE_NUMBER or
 //!   AFTER_SEQUENCE_NUMBER and <member> or (2) TRIM_HORIZON or LATEST and no <member>.
-//!   Request specified <shardIteratorType> and <no <member>|<member>>.` — one sentence for
-//!   the one rule, with the member the request spells a sequence number with (this operation's
-//!   `StartingSequenceNumber`; the other reader of a shard spells it
+//!   Request specified <shardIteratorType> and <also a <member>|no <member>>.` — one sentence
+//!   for the one rule, with the member the request spells a sequence number with (this
+//!   operation's `StartingSequenceNumber`; the other reader of a shard spells it
 //!   `StartingPosition.SequenceNumber`, which [`crate::enhanced_fanout_subscriptions`]
-//!   pins);
+//!   pins), and the words `also a` where the request carried one the type reads none of;
 //! * an operation served only for an account holding a minimum throughput billing commitment
 //!   refuses an account that holds none with the modelled `ValidationException` `Account
 //!   <accountId> is not enabled for minimum throughput billing commitment` — the account id
@@ -330,7 +330,11 @@ async fn an_inconsistent_iterator_type_and_sequence_number_states_both_combinati
                  StartingSequenceNumber or (2) TRIM_HORIZON or LATEST and no \
                  StartingSequenceNumber. Request specified {shard_iterator_type} and \
                  {}StartingSequenceNumber.",
-                if carried_sequence_number { "" } else { "no " }
+                if carried_sequence_number {
+                    "also a "
+                } else {
+                    "no "
+                }
             );
             assert_eq!(
                 message, expected,

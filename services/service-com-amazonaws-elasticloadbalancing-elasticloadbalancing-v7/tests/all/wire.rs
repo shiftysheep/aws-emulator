@@ -487,6 +487,35 @@ pub(crate) async fn call_at_version(
     version: Option<&str>,
     params: &[(String, String)],
 ) -> Wire {
+    post(router, region, &[], action, version, params).await
+}
+
+/// POST one awsQuery action carrying `headers` as well — the fields a request states the
+/// address it REACHED this emulator at in (`Host`, and what a forwarding front end states).
+///
+/// A suite that varies where the caller reached this emulator sends its calls through this;
+/// [`call`] is the same call stating nothing of its own address, which is how every other
+/// suite's calls arrive.
+pub(crate) async fn call_reaching(
+    router: &MultiServiceRouter,
+    region: &str,
+    headers: &[(&str, &str)],
+    action: &str,
+    params: &[(String, String)],
+) -> Wire {
+    post(router, region, headers, action, Some(API_VERSION), params).await
+}
+
+/// The one request builder both of the above use: the signed awsQuery envelope, plus whatever
+/// headers the caller states.
+async fn post(
+    router: &MultiServiceRouter,
+    region: &str,
+    headers: &[(&str, &str)],
+    action: &str,
+    version: Option<&str>,
+    params: &[(String, String)],
+) -> Wire {
     let mut body = format!("Action={}", form_encode(action));
     if let Some(version) = version {
         body.push_str(&format!("&Version={}", form_encode(version)));
@@ -497,7 +526,7 @@ pub(crate) async fn call_at_version(
         body.push('=');
         body.push_str(&form_encode(value));
     }
-    let request = http::Request::builder()
+    let mut request = http::Request::builder()
         .method("POST")
         .uri("/")
         .header(
@@ -507,7 +536,11 @@ pub(crate) async fn call_at_version(
                  aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
             ),
         )
-        .header("content-type", "application/x-www-form-urlencoded")
+        .header("content-type", "application/x-www-form-urlencoded");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request
         .body(Bytes::from(body))
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
@@ -546,7 +579,8 @@ pub(crate) fn emulator_with_ec2_served_at(
 ///
 /// Every load balancer is given a socket of its own, and this is the address the CORE says that
 /// socket is dialable at — the same value the load balancer publishes as its `DNSName` under
-/// every bind that names one address, which is the bind the core makes here.
+/// every bind that names one address, which is the bind the core makes here
+/// (`service_common::data_plane_addressing::published_listener_authority` is the composition).
 pub(crate) fn dialled_authority(
     engine: &Arc<engine::InMemoryEngine>,
     region: &str,
@@ -564,24 +598,21 @@ pub(crate) fn dialled_authority(
         })
 }
 
-/// RULE: a load balancer publishes, as its `DNSName`, a HOST NAME that names it — the name
-/// Elastic Load Balancing's own form gives that load balancer — so the value carries no port, no
-/// scheme and no path, is written in one case, is one DNS label per part, and never sits in a
-/// zone AWS serves, which resolves nowhere near this process or, worse, at genuine AWS
-/// infrastructure. The port of the socket this emulator opened for the load balancer is no part
-/// of it ([`dialled_authority`] is that question): a client reads `DNSName` as a name and uses it
-/// as one — it resolves it, concatenates it into a URL and points an alias target at it — and a
-/// `host:port` authority is none of those things.
+/// RULE: a load balancer publishes, as its `DNSName`, the ONE address the client that was handed
+/// it can REACH that load balancer at — so the value is an authority a client dials as it stands:
+/// no scheme and no path, written in one case, never in a zone AWS serves (which resolves nowhere
+/// near this process or, worse, at genuine AWS infrastructure), and, for every load balancer this
+/// emulator opened a socket for, the `host:port` of that socket — a port of the interface the
+/// core binds its listeners on. The NAME Elastic Load Balancing's own form gives the load
+/// balancer is kept BESIDE it ([`published_name`], [`assert_published_name`]), because nothing on
+/// the machine a client outside this process runs on resolves a name this emulator minted.
 ///
 /// Asserted here, once, because every suite that reads a published address reads the same value:
-/// `DNSName` on the create and on every `DescribeLoadBalancers`. WHAT the name is built from —
-/// the `internal-` prefix for the `internal` scheme, the load balancer's own name, the generated
-/// id and the region — is the question of the suites that read it against the load balancer they
-/// created.
+/// `DNSName` on the create and on every `DescribeLoadBalancers`.
 pub(crate) fn assert_published_address(case: &str, published: &str) {
     assert!(
         !published.contains("://") && !published.contains('/'),
-        "case {case:?}: the published DNSName is a host name, not a URL, got {published:?}"
+        "case {case:?}: the published DNSName is an authority, not a URL, got {published:?}"
     );
     assert_eq!(
         published,
@@ -595,17 +626,16 @@ pub(crate) fn assert_published_address(case: &str, published: &str) {
              {published:?}"
         );
     }
-    assert_eq!(
-        service_common::data_plane_addressing::addressed_port(Some(published)),
-        None,
-        "case {case:?}: the published DNSName carries no port at all, got {published:?}"
-    );
-    let labels: Vec<&str> = published.split('.').collect();
     assert!(
-        labels.len() > 1,
-        "case {case:?}: a published name is a dotted host name, got {published:?}"
+        service_common::data_plane_addressing::authority_names_a_bound_socket(published),
+        "case {case:?}: the published DNSName must be an address this emulator answers on, got \
+         {published:?}"
     );
-    assert_dns_labels_or_address(case, published, published);
+    assert_dns_labels_or_address(
+        case,
+        service_common::data_plane_addressing::host_only(published),
+        published,
+    );
 }
 
 /// Every part of `host` is a DNS label, for a host that is a NAME: an IP literal is the other
@@ -630,10 +660,11 @@ fn assert_dns_labels_or_address(case: &str, host: &str, published: &str) {
     }
 }
 
-/// RULE: the name a load balancer publishes is answered by THAT load balancer's own socket: the
-/// published value is the load balancer's name ([`assert_published_address`]) and the socket
-/// kept beside it is an address of this emulator a client of its own can dial — a port of the
-/// interface the core binds its listeners on.
+/// RULE: the address a load balancer publishes IS the socket this emulator opened for THAT load
+/// balancer: the published value is an address a client dials as it stands
+/// ([`assert_published_address`]) and it is that socket's own `host:port`, which under the bind
+/// the core makes here — one that names a single address — is the value the core says the socket
+/// is dialable at.
 ///
 /// `published` is the value the create answered, `socket` the `host:port` the core says this
 /// load balancer's socket is dialable at ([`dialled_authority`]).
@@ -651,6 +682,10 @@ pub(crate) fn assert_published_address_reaches(case: &str, published: &str, sock
         ),
         "case {case:?}: the socket {socket:?} of {published:?} must be an address of the \
          interface this emulator binds its listeners on"
+    );
+    assert_eq!(
+        published, socket,
+        "case {case:?}: the published DNSName must be the socket opened for the load balancer"
     );
 }
 

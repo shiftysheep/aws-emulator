@@ -18,16 +18,17 @@
 //!   owns the capacity — is refused for being named at all, and no environment is created;
 //! * an `ec2Configuration` asking for a Kubernetes version Batch does not support is refused
 //!   before the Amazon EKS cluster the request names is resolved, in the sentence that says
-//!   HOW the version falls outside the window — one Batch has retired is upgraded, any other
-//!   one is simply not offered — and no environment is created, while a version inside the
-//!   window is accepted and settles with the selection it was created with;
+//!   HOW the version falls outside the window — one Batch offered and has retired is upgraded,
+//!   any other one is simply not offered — and no environment is created, while a version
+//!   inside the window is accepted and settles with the selection it was created with;
 //! * every Amazon ECS task a job definition describes must declare at least one essential
 //!   container ("all jobs must have at least one essential container"), wherever in the
 //!   definition that task arrived, and a definition whose task declares none registers no
 //!   revision;
-//! * a service environment serves ONE quota-management job queue: a create attaching a second
-//!   to the same environment is refused naming the environment and the queue already holding
-//!   it, and creates no queue;
+//! * a service environment is a pool several job queues may order, but only ONE queue may
+//!   manage it by dividing its capacity into quota shares: a create ordering an environment
+//!   such a queue already holds is refused naming the environment and that queue and creates
+//!   no queue, while a second queue over an environment nothing manages is created;
 //! * a submit whose job definition asks for a platform capability none of the queue's compute
 //!   environments can place is refused naming that capability, whatever state those
 //!   environments are in, and creates no job;
@@ -45,7 +46,7 @@ use crate::job_lifecycle::{
     describe_job, error_code, error_message, job_definition, job_queue, poll_interval, Batch,
 };
 use crate::refusal_contract::enveloped;
-use crate::service_job_submission::{sagemaker_queue, service_environment};
+use crate::service_job_submission::service_environment;
 
 /// The only client error this service's model declares, so the only code a refusal of one of
 /// its operations can carry (`smithy_query(query="operation", …)`).
@@ -320,12 +321,12 @@ async fn until_valid(batch: &Batch, case: &str, name: &str) -> Value {
 
 /// RULE: a Kubernetes version an `ec2Configuration` entry asks for is read against the window
 /// Batch supports, and HOW it falls outside that window decides the refusal — a version at or
-/// below the window that Amazon EKS once published is refused as DEPRECATED, pointing the
-/// caller at the published versions, while every other version outside it (ahead of the
-/// window, of another major line, or no Kubernetes version at all) is refused as one Batch
-/// does not offer — each inside Batch's frontend envelope, with `ClientException`/400 and
-/// nothing stored; a version inside the window, and an entry asking for none, is accepted and
-/// settles `VALID` reporting the selection it was created with.
+/// below the window that Batch itself once OFFERED is refused as DEPRECATED, pointing the
+/// caller at the published versions, while every other version outside it (older than Batch's
+/// first offering, ahead of the window, of another major line, or no Kubernetes version at all)
+/// is refused as one Batch does not offer — each inside Batch's frontend envelope, with
+/// `ClientException`/400 and nothing stored; a version inside the window, and an entry asking
+/// for none, is accepted and settles `VALID` reporting the selection it was created with.
 ///
 /// Rows vary along the version asked for: each end of the window and one inside it, each end
 /// of the retired range, one past the window on each side, another major line, and shapes that
@@ -354,18 +355,18 @@ async fn an_unsupported_image_kubernetes_version_is_refused() {
             Some(DEPRECATED_IMAGE_KUBERNETES_VERSION),
         ),
         (
-            "a version retired long ago",
+            "the oldest version Batch ever offered",
             Some("1.20"),
             Some(DEPRECATED_IMAGE_KUBERNETES_VERSION),
         ),
         (
-            "the oldest version Amazon EKS ever published",
-            Some("1.10"),
-            Some(DEPRECATED_IMAGE_KUBERNETES_VERSION),
+            "a version below the oldest Batch ever offered",
+            Some("1.19"),
+            Some(UNSUPPORTED_IMAGE_KUBERNETES_VERSION),
         ),
         (
-            "a version below the oldest ever published",
-            Some("1.9"),
+            "a version far below the oldest Batch ever offered",
+            Some("1.10"),
             Some(UNSUPPORTED_IMAGE_KUBERNETES_VERSION),
         ),
         (
@@ -614,82 +615,119 @@ async fn an_ecs_task_without_an_essential_container_registers_nothing() {
     }
 }
 
-/// RULE: a service environment serves ONE quota-management job queue, so a create that
-/// attaches a second queue to an environment another queue already holds is refused — naming
-/// the environment and the queue holding it — and no queue is created; another environment
-/// takes its own queue.
+/// RULE: a service environment is a pool several job queues may order — ordering one another
+/// queue already orders is accepted and the queue settles — but only ONE queue may MANAGE it by
+/// dividing its capacity into quota shares, so a create ordering an environment a
+/// quota-management queue already holds is refused, naming the environment and that queue, and
+/// creates no queue.
 ///
-/// Rows vary along how the second create NAMES the attached environment (by name and by ARN)
-/// and whether the environment is attached at all.
+/// Rows vary along what the queue already holding the environment is — one whose scheduling
+/// policy divides capacity by quota share, one carrying a fair-share policy, one carrying no
+/// policy at all — and along how the second create NAMES the environment (by name, by ARN).
 #[tokio::test]
-async fn a_service_environment_serves_one_quota_management_queue() {
+async fn only_a_quota_management_queue_holds_a_service_environment_alone() {
     let batch = Batch::new();
-    let attached = service_environment(&batch, "se-attached").await;
-    let free = service_environment(&batch, "se-free").await;
-    let free_by_arn = service_environment(&batch, "se-free-by-arn").await;
-    let holder = sagemaker_queue(&batch, "q-attached", "se-attached").await;
+    let quota_policy = batch
+        .ok(
+            "/v1/createschedulingpolicy",
+            json!({
+                "name": "sp-quota",
+                "quotaSharePolicy": {"idleResourceAssignmentStrategy": "FIFO"},
+            }),
+        )
+        .await;
+    let quota_policy = quota_policy["arn"].as_str().unwrap_or_default().to_string();
+    let fairshare_policy = batch
+        .ok(
+            "/v1/createschedulingpolicy",
+            json!({"name": "sp-fairshare", "fairsharePolicy": {}}),
+        )
+        .await;
+    let fairshare_policy = fairshare_policy["arn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
 
-    // (case, the environment the second create names, the queue already holding it)
-    let rows: Vec<(&str, &str, Option<&str>)> = vec![
+    // (case, the policy the holding queue carries, whether the environment is then exclusive)
+    let rows: Vec<(&str, Option<&str>, bool)> = vec![
         (
-            "the attached environment by name",
-            "se-attached",
-            Some(holder.as_str()),
+            "a holder that divides capacity by quota share",
+            Some(quota_policy.as_str()),
+            true,
         ),
         (
-            "the attached environment by ARN",
-            attached.as_str(),
-            Some(holder.as_str()),
+            "a holder carrying a fair-share policy",
+            Some(fairshare_policy.as_str()),
+            false,
         ),
-        ("an environment nothing holds, by name", "se-free", None),
-        (
-            "another environment nothing holds, by ARN",
-            free_by_arn.as_str(),
-            None,
-        ),
+        ("a holder carrying no scheduling policy", None, false),
     ];
-    assert_ne!(
-        free, free_by_arn,
-        "the two unattached environments are distinct, got {free:?} twice"
-    );
 
-    for (index, (case, reference, held_by)) in rows.iter().enumerate() {
-        let name = format!("q-second-{index}");
-        let (status, answered) = batch
-            .call(
-                "/v1/createjobqueue",
-                json!({
-                    "jobQueueName": &name,
-                    "priority": 1,
-                    "jobQueueType": state::JOB_QUEUE_TYPE_SAGEMAKER_TRAINING,
-                    "serviceEnvironmentOrder": [
-                        {"order": 1, "serviceEnvironment": reference},
-                    ],
-                }),
-            )
-            .await;
+    for (index, (case, policy, exclusive)) in rows.into_iter().enumerate() {
+        let environment = service_environment(&batch, &format!("se-held-{index}")).await;
+        let holder_name = format!("q-holder-{index}");
+        let mut holder_body = json!({
+            "jobQueueName": &holder_name,
+            "priority": 1,
+            "jobQueueType": state::JOB_QUEUE_TYPE_SAGEMAKER_TRAINING,
+            "serviceEnvironmentOrder": [{"order": 1, "serviceEnvironment": &environment}],
+        });
+        if let Some(policy) = policy {
+            holder_body["schedulingPolicyArn"] = json!(policy);
+        }
+        let holder = batch.ok("/v1/createjobqueue", holder_body).await;
+        let holder_arn = holder["jobQueueArn"].as_str().unwrap_or_default().to_string();
 
-        let Some(holder) = held_by else {
-            assert_eq!(
-                status, 200,
-                "case {case}: expected the create to be accepted, got {status} with {answered}"
+        // The second create names the environment by ARN and, in the next row, by name: both
+        // resolve to the one environment the holder holds.
+        for (form, reference) in [
+            ("by ARN", environment.clone()),
+            ("by name", format!("se-held-{index}")),
+        ] {
+            let name = format!("q-second-{index}-{form}", form = form.replace(' ', "-"));
+            let (status, answered) = batch
+                .call(
+                    "/v1/createjobqueue",
+                    json!({
+                        "jobQueueName": &name,
+                        "priority": 2,
+                        "jobQueueType": state::JOB_QUEUE_TYPE_SAGEMAKER_TRAINING,
+                        "serviceEnvironmentOrder": [
+                            {"order": 1, "serviceEnvironment": &reference},
+                        ],
+                    }),
+                )
+                .await;
+            let described = batch
+                .ok("/v1/describejobqueues", json!({"jobQueues": [&name]}))
+                .await;
+            if !exclusive {
+                assert_eq!(
+                    status, 200,
+                    "case {case} {form}: expected the second create to be accepted, got {status} \
+                     with {answered}"
+                );
+                assert_eq!(
+                    described["jobQueues"][0]["serviceEnvironmentOrder"][0]["serviceEnvironment"]
+                        .as_str(),
+                    Some(environment.as_str()),
+                    "case {case} {form}: expected the second queue over the same environment, \
+                     got {described}"
+                );
+                continue;
+            }
+            assert_bare(
+                &format!("{case} {form}"),
+                status,
+                &answered,
+                &state::service_environment_already_attached_message(&environment, &holder_arn),
             );
-            continue;
-        };
-        assert_bare(
-            case,
-            status,
-            &answered,
-            &state::service_environment_already_attached_message(&attached, holder),
-        );
-        let described = batch
-            .ok("/v1/describejobqueues", json!({"jobQueues": [&name]}))
-            .await;
-        assert_eq!(
-            described["jobQueues"].as_array().map(Vec::len),
-            Some(0),
-            "case {case}: a refused create stores no job queue, got {described}"
-        );
+            assert_eq!(
+                described["jobQueues"].as_array().map(Vec::len),
+                Some(0),
+                "case {case} {form}: a refused create stores no job queue, got {described}"
+            );
+        }
     }
 }
 

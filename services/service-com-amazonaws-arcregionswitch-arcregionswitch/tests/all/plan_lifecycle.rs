@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_arcregionswitch_arcregionswitch::state::{
-    EXECUTION_START_SPAN, MAX_PLANS, UNSUPPORTED_EXECUTION_REASON,
+    EXECUTION_START_SPAN, MAX_PLANS, PLAN_READ_NOT_FOUND_STATUS, UNSUPPORTED_EXECUTION_REASON,
 };
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
@@ -439,7 +439,8 @@ async fn created_plans_read_back_member_for_member_through_get_plan() {
     }
 }
 
-/// `GetPlan` for an ARN no plan is stored under is the modelled 404.
+/// `GetPlan` for an ARN no plan is stored under is the service's plan-not-found refusal,
+/// at the status this service answers a plan READ's unresolvable ARN with.
 #[tokio::test]
 async fn get_plan_for_an_unknown_arn_is_resource_not_found() {
     let router = router();
@@ -461,8 +462,9 @@ async fn get_plan_for_an_unknown_arn_is_resource_not_found() {
         );
         let (status, body) = call(&router, "GetPlan", &json!({"arn": arn})).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected 404, got {status} with {body}"
+            status,
+            PLAN_READ_NOT_FOUND_STATUS,
+            "case {case:?}: expected {PLAN_READ_NOT_FOUND_STATUS}, got {status} with {body}"
         );
         assert_eq!(
             error_code(&body),
@@ -1183,8 +1185,10 @@ async fn delete_plan_removes_the_plan_from_every_reader() {
 
     let (status, body) = call(&router, "GetPlan", &json!({"arn": doomed})).await;
     assert_eq!(
-        status, 404,
-        "case \"GetPlan after delete\": expected 404, got {status} with {body}"
+        status,
+        PLAN_READ_NOT_FOUND_STATUS,
+        "case \"GetPlan after delete\": expected {PLAN_READ_NOT_FOUND_STATUS}, got {status} with \
+         {body}"
     );
     assert_eq!(
         error_code(&body),
@@ -1259,8 +1263,21 @@ async fn a_plan_held_by_an_execution_cannot_be_deleted() {
     );
 
     // The hold is temporary, not a dead end: once the clock settles the execution into a
-    // state it never leaves, the plan is released and the delete succeeds.
-    tokio::time::sleep(EXECUTION_START_SPAN + Duration::from_millis(250)).await;
+    // state it never leaves, the plan is released and the delete succeeds. Wait for that
+    // CONDITION — the state the unperformable step decides — rather than for a duration,
+    // so nothing about the case depends on how fast the host runs.
+    let execution_id = started["executionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    poll_until_execution_state(
+        &router,
+        "delete once the execution finished",
+        &plan_arn,
+        &execution_id,
+        &["failed"],
+    )
+    .await;
     let (status, deleted) = call(&router, "DeletePlan", &json!({"arn": plan_arn})).await;
     assert_eq!(
         status, 200,
@@ -1268,8 +1285,10 @@ async fn a_plan_held_by_an_execution_cannot_be_deleted() {
     );
     let (status, gone) = call(&router, "GetPlan", &json!({"arn": plan_arn})).await;
     assert_eq!(
-        status, 404,
-        "case \"the plan after the delete\": expected 404, got {status} with {gone}"
+        status,
+        PLAN_READ_NOT_FOUND_STATUS,
+        "case \"the plan after the delete\": expected {PLAN_READ_NOT_FOUND_STATUS}, got {status} \
+         with {gone}"
     );
 }
 

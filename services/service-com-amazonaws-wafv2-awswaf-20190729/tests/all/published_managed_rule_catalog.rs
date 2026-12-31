@@ -367,7 +367,7 @@ async fn the_published_description_follows_the_group_through_every_page_size() {
 }
 
 /// The longest published ladder, as its vendor offers it: every version newest
-/// first, the page's own last version as `NextMarker`, and the vendor's default —
+/// first, the last of them as the page's `NextMarker`, and the vendor's default —
 /// the newest release on offer.
 #[tokio::test]
 async fn the_published_ladder_is_offered_newest_first_with_the_vendors_default() {
@@ -390,10 +390,10 @@ async fn the_published_ladder_is_offered_newest_first_with_the_vendors_default()
          {core}"
     );
     assert_eq!(
-        core["NextMarker"],
-        json!(expected.last()),
-        "case \"the core rule set's published ladder\": NextMarker must name the last \
-         version on the page, got {core}"
+        core["NextMarker"].as_str(),
+        expected.last().map(String::as_str),
+        "case \"the core rule set's published ladder\": a non-empty page carries its \
+         last version as NextMarker, got {core}"
     );
     assert_eq!(
         core["CurrentDefaultVersion"],

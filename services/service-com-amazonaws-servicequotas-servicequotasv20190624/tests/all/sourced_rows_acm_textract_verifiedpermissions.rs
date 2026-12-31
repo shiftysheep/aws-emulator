@@ -132,13 +132,15 @@ fn rows() -> Vec<PublishedRow> {
              account in the current region.",
         ),
         // The synchronous TEXT DETECTION is NOT pinned here: the recorded listing states the
-        // code and the operation but neither that row's own figure nor its own sentence, so
-        // the row carries the figure and the wording of its own class — a choice of the
-        // catalog rather than a published fact. The test below asserts the members that
-        // listing does state and nothing about those two.
-        // verifiedpermissions — four rates of the POLICY-STORE plane: named per Region per
-        // policy store, described per policy store, and published with neither window nor
-        // series, which is how this service publishes its rates.
+        // code, the operation and the row's own sentence but not that row's own figure, so the
+        // figure is a choice of the catalog's class rather than a published fact. The test
+        // below asserts the members that listing does state and nothing about the figure; the
+        // sentence is pinned by `published_rows_ssm_quicksetup_textract_verifiedpermissions.rs`.
+        // verifiedpermissions — three rates of the POLICY-STORE plane and one of the ACCOUNT
+        // plane: the first named per Region per policy store and described per policy store,
+        // the last named per Region per account and described with no plane at all, and all of
+        // them published with neither window nor series, which is how this service publishes
+        // its rates.
         published_row(
             "verifiedpermissions",
             "L-2AFF096D",
@@ -158,10 +160,10 @@ fn rows() -> Vec<PublishedRow> {
         published_row(
             "verifiedpermissions",
             "L-E1924570",
-            "GetPolicyStore requests per second per Region per policy store",
+            "GetPolicyStore requests per second per Region per account",
             10.0,
         )
-        .describe("The maximum number of GetPolicyStore requests per second per policy store."),
+        .describe("The maximum number of GetPolicyStore requests per second."),
         published_row(
             "verifiedpermissions",
             "L-F81CF58F",
@@ -250,12 +252,12 @@ async fn a_sourced_code_carries_every_member_of_its_own_quota() {
     }
 }
 
-/// RULE, for a code whose quota a source names but whose own LIMIT and TEXT it does not: the row
+/// RULE, for a code whose quota a source names but whose own LIMIT it does not: the row
 /// still answers that quota — the code resolves, carries the name, unit, adjustability, window
-/// and series the source does state, and publishes a limit and a sentence within their modelled
-/// bounds — because a code that resolves to nothing makes a quota the service publishes look
-/// nonexistent. The limit and the wording such a row carries are this catalog's own choice of its
-/// class's, so nothing is asserted about their content.
+/// and series the source does state, and publishes a limit within its modelled bounds —
+/// because a code that resolves to nothing makes a quota the service publishes look
+/// nonexistent. The limit such a row carries is this catalog's own choice of its class's, so
+/// nothing is asserted about its content.
 #[tokio::test]
 async fn a_code_whose_limit_no_source_states_still_answers_its_own_quota() {
     let engine = emulator();
@@ -265,7 +267,7 @@ async fn a_code_whose_limit_no_source_states_still_answers_its_own_quota() {
     // names the operation under this code and states no figure of its own for it. The name, the
     // unit, the adjustability, the one-second window and the operation's call count are the
     // THROTTLE class's own members, which every row of that class is published with; the figure
-    // and the sentence belong to the one row, so neither is pinned here.
+    // belongs to the one row, so it is not pinned here.
     let case = ("textract", "L-75788A8B");
     let quota_name = "DetectDocumentText throttle limit in transactions per second";
     let catalog = default_quotas_by_code(&caller, case.0).await;
@@ -304,8 +306,8 @@ async fn a_code_whose_limit_no_source_states_still_answers_its_own_quota() {
         (1..=DESCRIPTION_MAX_LENGTH).contains(&sentence.chars().count())
             && value > 0.0
             && value <= VALUE_MAX,
-        "case {}/{}: a row whose own figure and text no source states still publishes both \
-         within their modelled bounds, got {served}",
+        "case {}/{}: a row whose own figure no source states still publishes it within its \
+         modelled bounds, got {served}",
         case.0,
         case.1,
     );

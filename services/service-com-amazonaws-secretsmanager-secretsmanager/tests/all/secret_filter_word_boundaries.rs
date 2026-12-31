@@ -4,22 +4,22 @@
 //! the wire through the multi-service router.
 //!
 //! The rule under test, from `Filter$Key` (this service's Smithy model, which states
-//! the matching rule of every key a filter may carry): every documented key matches
-//! by PREFIX — `description` ("Prefix match, not case-sensitive") and `all` ("Breaks
-//! the filter value string into words and then searches all attributes for matches.
-//! Not case-sensitive.") differ from the rest only in ignoring case, and `all` in
-//! searching every attribute and requiring every word of one value. So a value's word
-//! selects a secret when an attribute of it, or any WORD of that attribute, starts
-//! with that word, and NOT when the word merely occurs inside a word of one: a
-//! secret whose name carries the searched characters in the middle of a word is a
-//! secret the caller did not ask for.
+//! the matching rule of every key a filter may carry): the two keys that search text
+//! differ in WHAT finding a word is. `description` is a "Prefix match, not
+//! case-sensitive", so a value selects a secret when the description, or any WORD of
+//! it, STARTS with it, and not when the value merely sits inside a word of it — a
+//! description is a sentence, and the word is the unit a prefix search of one selects
+//! by. `all` is documented not as a prefix match but as a search — it "[b]reaks the
+//! filter value string into words and then searches all attributes for matches. Not
+//! case-sensitive." — so each of its words selects a secret wherever that word OCCURS
+//! in an attribute, inside a word of one included.
 //!
-//! That distinction is what a client polling a filtered listing depends on. The
+//! That distinction is what a client searching a filtered listing depends on: the
 //! secrets below share a name prefix whose one word embeds `db`, `web` and `data`
 //! away from any word boundary — the shape of the unique prefix a client scopes its
-//! own secrets by — so a filter that searched anywhere inside an attribute would
-//! answer those three queries with the whole scope instead of the secrets that carry
-//! the word, and the client would wait for a set that never arrives.
+//! own secrets by — so those three queries reach every secret of the scope under
+//! `all`, while the same characters inside a description's word reach none under
+//! `description`.
 //!
 //! Every test is a TABLE over the class the rule generalises: the filter key, which
 //! attribute carries the match (name, description, tag key, tag value), where in the
@@ -42,8 +42,8 @@ use crate::secret_delete_metadata_and_filters::walked;
 ///
 /// Its second word — the shape of the unique suffix a client builds such a prefix
 /// from — carries `db`, `web` and `data` inside itself and at no word boundary, so a
-/// query for one of those words must select by the attribute that holds it as a word
-/// and not by this prefix.
+/// query for one of those words under `all` reaches every secret of the scope through
+/// this prefix, whichever secret carries that word as a word of its own.
 const SCOPE: &str = "boundary/x9dbwebdata5";
 
 /// The secrets every table below searches: the scope's three secrets, two of them
@@ -111,7 +111,7 @@ async fn selects(router: &MultiServiceRouter, filters: &Value, expected: &[&str]
 }
 
 #[tokio::test]
-async fn a_text_filter_selects_by_a_prefix_of_a_word_and_never_by_what_sits_inside_one() {
+async fn a_description_filter_matches_a_word_by_prefix_where_all_searches_inside_one() {
     let router = seeded().await;
     // The rows run over the two keys `Filter$Key` documents as searching text, over
     // the attribute that carries the match, over where the value sits in that
@@ -156,17 +156,28 @@ async fn a_text_filter_selects_by_a_prefix_of_a_word_and_never_by_what_sits_insi
         ("description, a word nothing describes", "description", "absent", &[]),
         ("all, a description word", "all", "gateway", &[APP_1]),
         ("all, a description word upper-cased", "all", "GATEWAY", &[APP_1]),
-        // `web`, `data` and `db` each sit inside the shared name prefix as well, away
-        // from any word boundary: these three rows are what tells a prefix-of-a-word
-        // search from a search of anywhere inside an attribute.
-        ("all, a tag value", "all", "web", &[APP_1]),
+        // The same three values the `description` rows above find nothing with, which
+        // is what tells the prefix match from the search: `web`, `data` and `db` each
+        // sit inside the word of the shared name prefix as well as in one secret's own
+        // tag or description, so under `all` they reach the whole scope.
         (
-            "all, a prefix shared by a description word and a tag value",
+            "all, a tag value the scope embeds",
+            "all",
+            "web",
+            &[APP_1, APP_2, DB_1],
+        ),
+        (
+            "all, a description word and a tag value the scope embeds",
             "all",
             "data",
-            &[APP_2, DB_1],
+            &[APP_1, APP_2, DB_1],
         ),
-        ("all, a word of a hyphenated name", "all", "db", &[DB_1]),
+        (
+            "all, a word of a hyphenated name the scope embeds",
+            "all",
+            "db",
+            &[APP_1, APP_2, DB_1],
+        ),
         (
             "all, a whole hyphenated tag key, its words ANDed",
             "all",
@@ -178,6 +189,12 @@ async fn a_text_filter_selects_by_a_prefix_of_a_word_and_never_by_what_sits_insi
             "all",
             "tier",
             &[APP_1, DB_1],
+        ),
+        (
+            "all, a word no attribute of the scope carries",
+            "all",
+            "absent",
+            &[],
         ),
         (
             "all, two words no secret carries together",
@@ -201,13 +218,13 @@ async fn a_text_filter_selects_by_a_prefix_of_a_word_and_never_by_what_sits_insi
             "all, the tail of the word of the shared name prefix",
             "all",
             "9dbwebdata5",
-            &[],
+            &[APP_1, APP_2, DB_1],
         ),
         (
             "all, the middle of the word of the shared name prefix",
             "all",
             "ebdat",
-            &[],
+            &[APP_1, APP_2, DB_1],
         ),
     ];
 

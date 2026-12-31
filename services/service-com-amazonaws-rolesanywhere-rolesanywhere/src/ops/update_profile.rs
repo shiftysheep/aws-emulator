@@ -187,13 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A submitted `roleArns` list is judged exactly as `CreateProfile` judges one,
         // and before anything is written, so a list naming something that is not an IAM
         // role never replaces a usable one.
-        if let Some((member, constraint)) = input
+        if let Some((member, value, constraint)) = input
             .role_arns
             .as_deref()
             .and_then(crate::state::role_arns_rejection)
         {
             return Err(UpdateProfileErrorModeled::ValidationException(ValidationException {
-                message: Some(crate::state::validation_message(&member, constraint)),
+                message: Some(crate::state::validation_message_quoting(
+                    value, &member, constraint,
+                )),
             })
             .into());
         }

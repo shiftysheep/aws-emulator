@@ -155,8 +155,19 @@ fn error_message(case: &str, body: &Value) -> String {
         .to_string()
 }
 
-/// How the gateway refuses a call whose `instanceId` names no instance of this account.
-fn expected_authorization_failure(instance_id: &str) -> String {
+/// The URI prefix the DATA LAKE API of this gateway serves its routes under, as the model's
+/// own `@http` patterns spell it, and the sentence that API states for a denial — the whole
+/// sentence is fixed, and it names neither the instance nor the account.
+const DATA_LAKE_URI_PREFIX: &str = "/api/datalake/";
+const DATA_LAKE_DENIAL_SENTENCE: &str = "Access denied, instance not belong to account";
+
+/// How the API serving `path` refuses a call whose `instanceId` names no instance of this
+/// account: the data lake states its own fixed sentence, every other API of this gateway the
+/// one naming the `instanceId` and the account.
+fn expected_authorization_failure(path: &str, instance_id: &str) -> String {
+    if path.starts_with(DATA_LAKE_URI_PREFIX) {
+        return DATA_LAKE_DENIAL_SENTENCE.to_string();
+    }
     format!(
         "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does not \
          belong to the account {}",
@@ -181,12 +192,13 @@ struct Refusal {
 }
 
 impl Refusal {
-    /// The gateway's step-2 refusal of an instance this account does not hold.
-    fn authorization(instance_id: &str) -> Self {
+    /// The gateway's step-2 refusal of an instance this account does not hold, worded by the
+    /// API serving `path`.
+    fn authorization(path: &str, instance_id: &str) -> Self {
         Self {
             status: 403,
             code: "AccessDeniedException",
-            message: expected_authorization_failure(instance_id),
+            message: expected_authorization_failure(path, instance_id),
         }
     }
 
@@ -306,7 +318,7 @@ async fn an_unresolvable_instance_outranks_every_rule_a_listing_states_itself() 
                 ),
             )
         } else {
-            Refusal::authorization(UNKNOWN_INSTANCE)
+            Refusal::authorization(&path, UNKNOWN_INSTANCE)
         };
         let (status, body) = emulator.list(&path, &format!("maxResults={under}")).await;
         assert_refused(&case, status, &body, &expected);
@@ -319,7 +331,7 @@ async fn an_unresolvable_instance_outranks_every_rule_a_listing_states_itself() 
             &case,
             status,
             &body,
-            &Refusal::authorization(UNKNOWN_INSTANCE),
+            &Refusal::authorization(&path, UNKNOWN_INSTANCE),
         );
 
         // Both at once: whichever of the handler's own rules would have fired, the address
@@ -365,7 +377,7 @@ async fn an_unresolvable_instance_outranks_every_rule_a_listing_states_itself() 
                 &case,
                 status,
                 &body,
-                &Refusal::authorization(UNKNOWN_INSTANCE),
+                &Refusal::authorization(&path, UNKNOWN_INSTANCE),
             );
         }
     }

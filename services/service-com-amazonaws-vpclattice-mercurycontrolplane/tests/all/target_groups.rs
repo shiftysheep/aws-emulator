@@ -61,9 +61,26 @@ pub(crate) async fn get_target_group(lattice: &Lattice, identifier: &str) -> Ans
         .await
 }
 
+/// The health check a target group whose type health-checks its targets is created with when
+/// the request states none: every member the service applies a value for, and no `port` —
+/// that member's default is "the port that a target receives traffic on", a property of the
+/// target rather than a value the create can fix.
+pub(crate) fn default_health_check() -> serde_json::Value {
+    serde_json::json!({
+        "enabled": true,
+        "protocol": "HTTP",
+        "protocolVersion": "HTTP1",
+        "path": "/",
+        "healthCheckIntervalSeconds": 30,
+        "healthCheckTimeoutSeconds": 5,
+        "healthyThresholdCount": 5,
+        "unhealthyThresholdCount": 2,
+        "matcher": { "httpCode": "200" },
+    })
+}
+
 /// Create a target group that must succeed, answering its id and ARN.
-async fn a_target_group(lattice: &Lattice, body: serde_json::Value) -> (String, String) {
-    let created = create_target_group(lattice, body.clone()).await;
+async fn a_target_group(lattice: &Lattice, body: serde_json::Value) -> (String, String) {    let created = create_target_group(lattice, body.clone()).await;
     assert_eq!(
         created.status, 201,
         "case fixture target group {body}: expected 201, got {} / {}",
@@ -105,13 +122,17 @@ async fn creating_target_groups_persists_them_and_both_identifier_forms_read_the
                 "config": { "protocol": "HTTP", "vpcIdentifier": A_VPC },
             }),
             // `port` documents "For HTTP, the default is 80", `protocolVersion` "The
-            // default is HTTP1" and `ipAddressType` "The default is IPV4".
+            // default is HTTP1" and `ipAddressType` "The default is IPV4"; a type that
+            // health-checks its targets is created with the whole default health-check
+            // block, and every target group reached at an address reports `dynamicSni`.
             serde_json::json!({
                 "protocol": "HTTP",
                 "port": 80,
                 "protocolVersion": "HTTP1",
                 "ipAddressType": "IPV4",
                 "vpcIdentifier": A_VPC,
+                "healthCheck": default_health_check(),
+                "dynamicSni": false,
             }),
         ),
         (
@@ -133,6 +154,8 @@ async fn creating_target_groups_persists_them_and_both_identifier_forms_read_the
                 "protocolVersion": "GRPC",
                 "ipAddressType": "IPV6",
                 "vpcIdentifier": A_VPC,
+                "healthCheck": default_health_check(),
+                "dynamicSni": false,
             }),
         ),
         (
@@ -151,18 +174,21 @@ async fn creating_target_groups_persists_them_and_both_identifier_forms_read_the
                     },
                 },
             }),
-            // The health check keeps what the caller sent and takes the defaults its
-            // members document for the rest ("The default path is /", protocol HTTP,
-            // timeout 5 s, healthy 5, unhealthy 2); no `ipAddressType` is filled in,
-            // because that member is supported only for an IP target group.
+            // The health check keeps what the caller sent and takes the defaults the
+            // service applies for the rest ("The default path is /", protocol HTTP,
+            // protocol version HTTP1, timeout 5 s, healthy 5, unhealthy 2); the address
+            // family is reported for every type whose targets are reached at an address,
+            // even though only an IP target group may SEND the member.
             serde_json::json!({
                 "protocol": "HTTPS",
                 "port": 8443,
                 "protocolVersion": "HTTP1",
+                "ipAddressType": "IPV4",
                 "vpcIdentifier": A_VPC,
                 "healthCheck": {
                     "enabled": true,
                     "protocol": "HTTP",
+                    "protocolVersion": "HTTP1",
                     "path": "/",
                     "healthCheckIntervalSeconds": 60,
                     "healthCheckTimeoutSeconds": 5,
@@ -170,6 +196,7 @@ async fn creating_target_groups_persists_them_and_both_identifier_forms_read_the
                     "unhealthyThresholdCount": 2,
                     "matcher": { "httpCode": "200-299" },
                 },
+                "dynamicSni": false,
             }),
         ),
         (
@@ -184,7 +211,9 @@ async fn creating_target_groups_persists_them_and_both_identifier_forms_read_the
                 "protocol": "HTTP",
                 "port": 80,
                 "protocolVersion": "HTTP1",
+                "ipAddressType": "IPV4",
                 "vpcIdentifier": A_VPC,
+                "dynamicSni": false,
             }),
         ),
     ];

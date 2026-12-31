@@ -55,6 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::control_catalog::{at_path, catalog_arn, catalog_kind_arn, drain, Emulator};
+use crate::controlcatalog_published_asset_library::serves_no_objective_set;
 
 /// One entry of the library whose published identity the catalog records.
 ///
@@ -1453,9 +1454,11 @@ async fn a_published_domain_arn_filters_the_objectives_under_it() {
         for page_size in [None, Some(1u32)] {
             let filtered = drain(&emulator, "/objectives", "Objectives", page_size, &body).await;
             assert!(
-                !filtered.is_empty(),
+                filtered.is_empty() == serves_no_objective_set(&arn),
                 "case {case} maxResults={page_size:?}: the domain's objectives must come \
-                 back for the published ARN the client harvested"
+                 back for the published ARN the client harvested, except the domains \
+                 `controlcatalog_published_asset_library`'s census names, got {} rows",
+                filtered.len()
             );
             for objective in &filtered {
                 assert_eq!(

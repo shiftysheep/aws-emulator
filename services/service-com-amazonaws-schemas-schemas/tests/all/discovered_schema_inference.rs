@@ -598,8 +598,10 @@ async fn an_event_that_is_not_a_json_object_is_refused() {
     let emulator = Emulator::new();
 
     // Rows: text that is not JSON at all, truncated JSON, and each JSON type that is
-    // not an object. The modelled `@length(min: 1)` on an entry refuses the empty
-    // string at the boundary, so that row asserts only the status.
+    // not an object. The empty string is among them: an entry's modelled length is not
+    // a request gate (see
+    // [`a_sample_at_or_past_the_modelled_sample_bounds_is_inferred_from`]), so the
+    // handler is what refuses an entry it cannot read as an event, whatever its length.
     let cases: Vec<(&str, &str, Option<&str>)> = vec![
         ("not JSON", "not json at all", Some("BadRequestException")),
         ("truncated object", "{\"a\":", Some("BadRequestException")),
@@ -609,7 +611,7 @@ async fn an_event_that_is_not_a_json_object_is_refused() {
         ("a JSON number", "42", Some("BadRequestException")),
         ("JSON null", "null", Some("BadRequestException")),
         ("JSON true", "true", Some("BadRequestException")),
-        ("the empty string", "", None),
+        ("the empty string", "", Some("BadRequestException")),
     ];
 
     for dialect in TYPE_VALUES {
@@ -789,8 +791,7 @@ async fn a_discovered_schema_round_trips_through_create_and_describe() {
 /// RULE: how many distinct objects one request may ask the inference to describe is
 /// bounded — each one becomes a named schema in the document — and a sample past the
 /// bound is refused with HTTP 400 before the document is written, while one at the bound
-/// is served. The sample's SIZE is the model's own bound, enforced before the handler
-/// runs.
+/// is served.
 #[tokio::test]
 async fn a_sample_past_what_one_request_may_ask_for_is_refused() {
     let emulator = Emulator::new();
@@ -808,8 +809,7 @@ async fn a_sample_past_what_one_request_may_ask_for_is_refused() {
     }
 
     // Rows: well under the bound, each side of it, and the same shape repeated across
-    // two events (which describes it once, not twice). The last row is the model's own
-    // bound on an entry's length, which the framework refuses before the handler.
+    // two events (which describes it once, not twice).
     for (case, events, expected) in [
         ("one object", vec![event_describing(0)], 200),
         (
@@ -840,11 +840,6 @@ async fn a_sample_past_what_one_request_may_ask_for_is_refused() {
             ],
             200,
         ),
-        (
-            "an entry past the length the model allows one",
-            vec![format!(r#"{{"m":"{}"}}"#, "x".repeat(100_001))],
-            400,
-        ),
     ] {
         let answer = emulator.discover_raw(&events, "OpenApi3").await;
         assert_eq!(
@@ -857,6 +852,180 @@ async fn a_sample_past_what_one_request_may_ask_for_is_refused() {
             assert!(
                 answer.body.get("Content").is_none(),
                 "case {case:?}: a refusal carries no Content"
+            );
+        }
+    }
+}
+
+/// The sample bounds the model documents, read from
+/// `smithy_query(query="operation",operation="GetDiscoveredSchema")`: `Events` is
+/// `@length(min: 1, max: 10)` and its entry shape
+/// `GetDiscoveredSchemaVersionItemInput` is `@length(min: 1, max: 100000)`.
+const MAX_SAMPLED_EVENTS: usize = 10;
+const MAX_SAMPLED_EVENT_BYTES: usize = 100_000;
+
+/// One event of exactly `bytes` characters, carrying a single string member.
+///
+/// `{"note":"…"}` is 11 characters around the padding, so the padding is what the
+/// requested length leaves for it.
+fn event_of_length(bytes: usize) -> String {
+    let envelope = r#"{"note":""#.len() + r#""}"#.len();
+    format!(
+        r#"{{"note":"{}"}}"#,
+        "q".repeat(bytes.saturating_sub(envelope))
+    )
+}
+
+/// RULE: the `@length` bounds the model writes on a discovery sample — the number of
+/// `Events` and the length of one entry — describe the sample the service supports;
+/// they are not a gate the request is refused at, so a sample at either maximum, and
+/// one past it, is inferred from and answered with the document. The one sample this
+/// operation refuses before it reads an event is a sample with no event in it, refused
+/// with 400 `BadRequestException`.
+#[tokio::test]
+async fn a_sample_at_or_past_the_modelled_sample_bounds_is_inferred_from() {
+    let emulator = Emulator::new();
+
+    // Rows differ along the two dimensions the bounds name — how many events the sample
+    // holds and how long one event is — at each published maximum, one past it, and far
+    // past it. The sampled event itself is the same one-member event throughout, so the
+    // document every row must yield is the same one.
+    let cases: Vec<(&str, usize, usize)> = vec![
+        ("one short event", 1, 24),
+        ("one event under the documented count", MAX_SAMPLED_EVENTS - 1, 24),
+        ("the documented maximum count", MAX_SAMPLED_EVENTS, 24),
+        ("one event past the documented count", MAX_SAMPLED_EVENTS + 1, 24),
+        ("far past the documented count", MAX_SAMPLED_EVENTS * 3, 24),
+        ("an entry one byte under the documented length", 1, MAX_SAMPLED_EVENT_BYTES - 1),
+        ("an entry at the documented length", 1, MAX_SAMPLED_EVENT_BYTES),
+        ("an entry one byte past the documented length", 1, MAX_SAMPLED_EVENT_BYTES + 1),
+        (
+            "the documented count of entries at the documented length",
+            MAX_SAMPLED_EVENTS,
+            MAX_SAMPLED_EVENT_BYTES,
+        ),
+        (
+            "one past both documented maxima",
+            MAX_SAMPLED_EVENTS + 1,
+            MAX_SAMPLED_EVENT_BYTES + 1,
+        ),
+    ];
+
+    for (case, count, bytes) in cases {
+        let events: Vec<String> = (0..count).map(|_| event_of_length(bytes)).collect();
+        for event in &events {
+            assert_eq!(
+                event.len(),
+                bytes,
+                "case {case:?}: the sampled event must be {bytes} characters long"
+            );
+        }
+        for dialect in TYPE_VALUES {
+            let answer = emulator.discover_raw(&events, dialect).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {dialect}/{case}: expected 200, got {} {:?}",
+                answer.status,
+                answer.body.get("Message").or(answer.body.get("__type"))
+            );
+            // The sample is not merely admitted, it is inferred from: the document
+            // describes the one member every sampled event carried.
+            let document = answer.document(case);
+            assert_eq!(
+                inferred(&document, dialect),
+                json!({
+                    "type": "object",
+                    "required": ["note"],
+                    "properties": {"note": {"type": "string"}},
+                }),
+                "case {dialect}/{case}: the sample must be inferred from, got {document:?}"
+            );
+        }
+    }
+
+    // A sample with no event in it describes nothing, so it is the one the service
+    // refuses: 400 with this service's modeled client error, and no document.
+    for dialect in TYPE_VALUES {        let answer = emulator.discover_raw(&[], dialect).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {dialect}/an empty sample: expected 400, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "BadRequestException",
+            "case {dialect}/an empty sample: expected BadRequestException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.str_at("Code"),
+            "MalformedRequest",
+            "case {dialect}/an empty sample: expected the MalformedRequest code, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.str_at("Message"),
+            "Malformed request.",
+            "case {dialect}/an empty sample: expected the service's refusal sentence, got {:?}",
+            answer.body
+        );
+        assert!(
+            answer.body.get("Content").is_none(),
+            "case {dialect}/an empty sample: a refusal carries no Content, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// RULE: how much sampled event text one discovery reads is bounded — every entry is
+/// parsed and unified in memory before a document is written — so a sample at that
+/// ceiling is inferred from and one past it is refused with HTTP 400 before an event is
+/// read, whatever the modelled bounds say about the sample's shape.
+#[tokio::test]
+async fn a_sample_past_what_one_discovery_reads_is_refused() {
+    let emulator = Emulator::new();
+
+    // The ceiling is the service's own constant, read from where it is declared, so
+    // these rows cannot drift from it.
+    let ceiling = service_com_amazonaws_schemas_schemas::state::MAX_SAMPLED_EVENT_BYTES;
+
+    // Rows: each side of the ceiling, and a sample that reaches it across many entries
+    // rather than one — it is the sample's total that is bounded, not one entry's share
+    // of it.
+    for (case, events, expected) in [
+        ("at the ceiling", vec![event_of_length(ceiling)], 200),
+        ("one byte past the ceiling", vec![event_of_length(ceiling + 1)], 400),
+        (
+            "at the ceiling across four entries",
+            (0..4).map(|_| event_of_length(ceiling / 4)).collect(),
+            200,
+        ),
+        (
+            "past the ceiling across four entries",
+            (0..4)
+                .map(|index| event_of_length(ceiling / 4 + usize::from(index == 0)))
+                .collect(),
+            400,
+        ),
+    ] {
+        let answer = emulator.discover_raw(&events, "OpenApi3").await;
+        assert_eq!(
+            answer.status, expected,
+            "case {case:?}: expected {expected}, got {} {:?}",
+            answer.status,
+            answer.body.get("Message").or(answer.body.get("__type"))
+        );
+        if expected == 400 {
+            assert_eq!(
+                answer.error_code(),
+                "BadRequestException",
+                "case {case:?}: expected BadRequestException, got {:?}",
+                answer.body
+            );
+            assert!(
+                answer.body.get("Content").is_none(),
+                "case {case:?}: a refusal carries no Content, got {:?}",
+                answer.body
             );
         }
     }

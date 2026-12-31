@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for WHICH of this service's two missing-resource sentences a call
-//! carries, decided by the CALL SITE rather than by the kind of resource the ARN names.
+//! carries, decided by the RESOURCE the report is about rather than by the route that looked it
+//! up.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what a
@@ -11,21 +12,23 @@
 //! Region is refused with the error the model defines for a resource the service does not hold
 //! (`ResourceNotFoundException`, HTTP 404; the shape carries one `message` member and no text,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and WHICH sentence that
-//! refusal carries follows the CALL SITE:
+//! refusal carries follows the RESOURCE reported missing:
 //!
-//! * a CONFIGURATION's own READ — the route whose whole subject is the single ARN the request
-//!   carries, which resolves nothing else (`GetDistributionConfiguration` and
-//!   `GetInfrastructureConfiguration` each take one required `@httpQuery` ARN and no other
-//!   member,
-//!   `smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`)
-//!   — quotes that ARN by itself and names no kind: "The resource ARN '<arn>' was not found.";
-//! * a call that resolves a configuration as a REQUIRED REFERENCE held by another subject
-//!   — a pipeline's reference to it, the target of an update, a tagging write — reports it as
-//!   the required resource it is, naming the kind its ARN identifies: "The following required
-//!   resource '<Kind>' cannot be found: '<arn>'."
+//! * a CONFIGURATION'S OWN READ — the route whose whole subject is the single
+//!   ARN the request carries, which resolves nothing else (`GetInfrastructureConfiguration`
+//!   takes one required `@httpQuery` ARN and no other member,
+//!   `smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`
+//!   shows the distribution family's read taking the same one member)
+//!   — quotes that ARN by itself and names no kind: "The resource ARN '<arn>' was not found.",
+//!   for either family;
+//! * every call that resolves a configuration FOR SOMETHING ELSE — a pipeline's reference to
+//!   it, the target of an update, a tagging write, the distribution family's own delete —
+//!   reports it as the required resource it is, naming the kind its ARN identifies: "The
+//!   following required resource '<Kind>' cannot be found: '<arn>'."
 //!
-//! Both have to hold at once, which is why the sentence cannot be one entry per resource type.
-//! The ARN, as the request carried it, is each sentence's only variable part beside the kind.
+//! Both have to hold at once, which is why one sentence cannot serve every refusal of the
+//! service. The ARN, as the request carried it, is each sentence's only variable part beside the
+//! kind.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names, why
 //! the ARN resolves to nothing (nothing ever created it, it was created and deleted, it was
@@ -117,6 +120,18 @@ struct Family {
     create_body: fn(&str) -> Value,
     /// The members an update of one carries beside the ARN and its client token.
     update_members: fn() -> Value,
+    /// Whether this family's OWN READ names the kind its ARN identifies or quotes that ARN
+    /// alone — both families quote the ARN alone.
+    read_names_kind: bool,
+}
+
+/// The sentence `family`'s own READ carries for `arn`.
+fn read_sentence_of(family: Family, arn: &str) -> String {
+    if family.read_names_kind {
+        kind_sentence(family.kind, arn)
+    } else {
+        arn_sentence(arn)
+    }
 }
 
 /// One `distributions` entry naming [`REGION`] as its target, with the AMI settings that are the
@@ -166,6 +181,7 @@ const DISTRIBUTION: Family = Family {
     update: "/UpdateDistributionConfiguration",
     create_body: distribution_create,
     update_members: distribution_update_members,
+    read_names_kind: false,
 };
 
 const INFRASTRUCTURE: Family = Family {
@@ -180,13 +196,8 @@ const INFRASTRUCTURE: Family = Family {
     update: "/UpdateInfrastructureConfiguration",
     create_body: infrastructure_create,
     update_members: infrastructure_update_members,
+    read_names_kind: false,
 };
-
-/// The sentence a CONFIGURATION's own READ carries for `arn`: both families' own reads quote
-/// the ARN the request carried and name no kind.
-fn read_sentence(arn: &str) -> String {
-    arn_sentence(arn)
-}
 
 /// The ARN a configuration of `family` named `name` carries in [`REGION`] under `account`.
 fn arn_of(family: Family, account: &str, name: &str) -> String {
@@ -272,8 +283,8 @@ async fn rows_of(router: &MultiServiceRouter, family: Family) -> Vec<(String, St
 }
 
 /// RULE, first half: a CONFIGURATION's own read reports an ARN the calling
-/// Region resolves nothing under by quoting that ARN alone, naming no kind, for either family
-/// — whatever the reason it resolves to
+/// Region resolves nothing under by quoting that ARN alone, for either family,
+/// whatever the reason it resolves to
 /// nothing and whatever form the ARN takes, and the ARN is the sentence's only variable part.
 #[tokio::test]
 async fn a_configuration_read_reports_the_arn_it_could_not_resolve() {
@@ -289,14 +300,14 @@ async fn a_configuration_read_reports_the_arn_it_could_not_resolve() {
                 "GET",
                 &format!("{}{arn}", family.read),
                 None,
-                &read_sentence(arn),
+                &read_sentence_of(family, arn),
             )
             .await;
 
             // Two rows differ in the ARN alone, so their sentences differ in the ARN alone:
             // strip the ARN out and what is left is one and the same fixed text.
             let skeleton = message.replace(arn.as_str(), "<arn>");
-            let fixed = read_sentence("<arn>");
+            let fixed = read_sentence_of(family, "<arn>");
             assert_eq!(
                 skeleton, fixed,
                 "case {case:?}: expected the fixed text {fixed:?}, got {skeleton:?}"
@@ -311,15 +322,15 @@ async fn a_configuration_read_reports_the_arn_it_could_not_resolve() {
             "GET",
             &format!("{}{arn}", family.read),
             None,
-            &read_sentence(arn),
+            &read_sentence_of(family, arn),
         )
         .await;
     }
 }
 
-/// RULE, second half and the discriminator: the SAME ARNs the read quotes by themselves are
-/// reported with the KIND they identify by every call that had to resolve one as a REQUIRED
-/// REFERENCE — a pipeline's reference to it, the target of its update, a tagging write on it.
+/// RULE, second half: the kind-naming sentence is not one route's — every call that had to
+/// resolve a configuration as a REQUIRED REFERENCE carries it too, for either family: a
+/// pipeline's reference to it, the target of its update, a tagging write on it.
 #[tokio::test]
 async fn a_lookup_that_resolves_a_configuration_as_a_reference_names_its_kind() {
     for family in [DISTRIBUTION, INFRASTRUCTURE] {
@@ -387,15 +398,15 @@ async fn a_lookup_that_resolves_a_configuration_as_a_reference_names_its_kind() 
             )
             .await;
 
-            // And the read of that very ARN, in the same store, carries that route's own
-            // sentence: the two sentences hold at once, selected by the call site.
+            // And the read of that very ARN, in the same store, quotes the ARN alone: the two
+            // sentences hold at once, selected by the route the lookup was made on.
             assert_reports_missing(
                 &router,
                 &format!("{} read on {row}", family.label),
                 "GET",
                 &format!("{}{arn}", family.read),
                 None,
-                &read_sentence(arn),
+                &read_sentence_of(family, arn),
             )
             .await;
         }

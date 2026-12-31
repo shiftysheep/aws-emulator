@@ -30,6 +30,13 @@ pub use device_pool_rules::rule_operand_refusal;
 /// `CreateUpload` publishes — and how an upload's reported status is read back off it.
 pub mod upload_content;
 
+/// The device fleet this service publishes: the devices `ListDevices` and `GetDevice`
+/// report, which no operation of the model creates or deletes.
+pub mod device_fleet;
+
+/// The device filter language both of those operations apply to that fleet.
+pub mod device_filters;
+
 /// The execution timeout a project gets when `CreateProject` is called without
 /// `defaultJobTimeoutMinutes`.
 ///
@@ -427,8 +434,8 @@ impl ComAmazonawsDevicefarmDevicefarm20150623State {
     /// An upload lives inside a project, so its ARN carries both ids
     /// (`upload:<project-id>/<upload-id>`) exactly as a network profile's does. The upload's
     /// own id is a freshly drawn GUID ([`new_resource_id`]) no upload the store holds is
-    /// published under — the object an upload's content is stored in names the upload by
-    /// that pair alone ([`upload_content::upload_content_key`]), so the pair has to name at
+    /// published under — the object an upload's content is stored in names the upload by its
+    /// ARN ([`upload_content::upload_content_key`]), so that pair of ids has to name at
     /// most one upload however many regions the store holds uploads in. The ARN is stored on
     /// the record and never recomputed.
     pub fn mint_upload_arn(&mut self, region: &str, project_arn: &str) -> String {

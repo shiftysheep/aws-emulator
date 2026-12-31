@@ -201,7 +201,7 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
             150.0,
             false,
         ),
-        quota("Resource servers per user pool", 25.0)
+        quota("Resource servers per user pool", 100.0)
             .code("L-7CDAF993")
             .describe(&format!(
                 "{}. A resource server is a server for access-protected resources.",
@@ -212,6 +212,21 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
             "UserAccountRecovery",
             PER_USER_POOL,
             30.0,
+            false,
+        ),
+        // The pool-RESOURCE READ category, whose rate AWS serves for the WHOLE ACCOUNT at 20
+        // requests per second: the category, the plane its own name states, the value and the
+        // one-second window the recorded listing reports under this code. That listing does
+        // not state whether the rate can be provisioned, so the row carries the
+        // NOT-provisionable adjustability of the class — the form every account-plane
+        // pool-management rate of this service carries (`L-B7575496`, `L-A412573D`,
+        // `L-12C4D74A`) — with the shared-quota sentence that goes with it, and is replaced
+        // the moment this code's own adjustability can be sourced.
+        cognito_user_pool_category_rate(
+            "L-A01C9633",
+            "UserPoolResourceRead",
+            PER_ACCOUNT,
+            20.0,
             false,
         ),
         // The app-client READ category, whose rate AWS serves for the WHOLE ACCOUNT as a
@@ -247,5 +262,14 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
         // chosen here, and is replaced the moment this code's own figure can be sourced.
         cognito_user_pool_category_rate("L-CFFBE34A", "UserPoolRead", PER_USER_POOL, 15.0, false),
         cognito_user_pool_category_rate("L-D6BD5178", "UserRead", PER_USER_POOL, 120.0, true),
+        // The USER TOKEN category, whose rate the recorded listing reports under this code
+        // as one an account may PROVISION a rate limit within — so the row carries the
+        // provisionable sentence of the class — on the plane the quota's own name states (no
+        // account suffix). That listing does not state the rate itself, so the row carries the
+        // figure this service publishes for the AUTHENTICATION plane the token category
+        // belongs to — the rate its sourced `UserAuthentication` row (`L-026ADBA3`) carries —
+        // rather than a number chosen here, and is replaced the moment this code's own figure
+        // can be sourced.
+        cognito_user_pool_category_rate("L-F21F8BB4", "UserToken", PER_USER_POOL, 120.0, true),
     ]
 }

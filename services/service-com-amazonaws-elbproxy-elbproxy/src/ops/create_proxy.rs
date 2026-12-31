@@ -6,7 +6,9 @@
 //! minted id, the ARN built from it, the configuration bytes the request
 //! submitted, the `configurationMetadata` taken over those bytes, and the network
 //! configuration resolved against the account's network; the `dnsName` it publishes is the
-//! host this emulator is served at; the response is rendered from the
+//! name minted for that proxy from its own identity — its addressability scheme, its name, the
+//! id its ARN carries and the Region — under the zone this emulator announces in; the response
+//! is rendered from the
 //! record that was just stored, so `GetProxy`, `GetProxyConfigurationContents` and
 //! `ListProxies` report the same values. The attributes it was handed are judged by the same
 //! reading `UpdateProxyAttributes` judges a later write by, so a proxy is only ever created
@@ -368,6 +370,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         let identity = crate::state::mint_identity(&region, &input.name, now);
+        // The name this proxy PUBLISHES as its `dnsName`, minted once here from the proxy
+        // itself: the addressability scheme the create asked for, the proxy's own name, the id
+        // its ARN carries and the Region it was created in, under the zone this emulator may
+        // announce a name of its own in (`crate::state::proxy_dns_name`). It is stored with the
+        // proxy, so every later read publishes this same value.
+        let published_host = crate::state::proxy_dns_name(
+            &input.name,
+            &identity.id,
+            crate::state::is_internal(
+                &network_configuration
+                    .ip_configuration
+                    .ip_addressing_configuration,
+            ),
+            &region,
+            &crate::state::announced_zone(ctx),
+        );
         let candidate = crate::state::Proxy {
             arn: identity.arn,
             name: input.name,
@@ -375,6 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             proxy_version: input.proxy_version,
             role_arn: input.role_arn,
             network_configuration,
+            published_host,
             created_at: now,
             // A create hands back a proxy that is still being built, so the clock owes it
             // `active` from here ([`crate::state::PROXY_READY_AFTER`]).
@@ -402,11 +421,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: input.client_token,
         };
 
-        // The name this proxy publishes as its `dnsName`: the host of the endpoint this
-        // emulator is served at, which is where a client that resolves the value reaches this
-        // process (`crate::state::announced_dns_name`).
-        let dns_name = crate::state::announced_dns_name(ctx);
-
         let mut store = state.lock();
 
         // `clientToken` is an `@idempotencyToken`, so the same create replayed is answered
@@ -414,7 +428,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = candidate.client_token.clone() {
             if let Some(existing) = store.proxy_of_client_token(&token) {
                 if existing.is_replay_of(&candidate) {
-                    return Ok(existing.to_create_output(now, &dns_name));
+                    return Ok(existing.to_create_output(now));
                 }
                 return Err(CreateProxyErrorModeled::ConflictException(ConflictException {
                     message: format!(
@@ -458,6 +472,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Render the response from the STORED record rather than from the value just built,
         // so a create can never report something a later read would not.
-        Ok(store.insert_proxy(candidate).to_create_output(now, &dns_name))
+        Ok(store.insert_proxy(candidate).to_create_output(now))
     }
 }

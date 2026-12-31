@@ -148,7 +148,7 @@
 use super::types::*;
 use crate::state::{
     self, CapabilityRecord, CAPABILITY_ACTIVATION_DELAY, CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE,
-    CAPABILITY_CONFIGURATION_MISMATCH_MESSAGE, CAPABILITY_ROLE_PRINCIPALS,
+    CAPABILITY_CONFIGURATION_MISMATCH_MESSAGE,
     CAPABILITY_STATUS_CREATING, CAPABILITY_TYPE_ACK, CAPABILITY_TYPE_ARGOCD,
     CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN, INVALID_CAPABILITY_NAME_MESSAGE,
 };
@@ -387,20 +387,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The cluster resolved, so the role it names can be resolved too: IAM holds the
         // role and its trust policy must let the Amazon EKS service principal assume it
         // ("This role must have a trust policy that allows the EKS service principal to
-        // assume it" — [`state::service_principal_trust_violation`]). A capability runs
+        // assume it" — [`state::capability_role_trust_refusal`]). A capability runs
         // outside the cluster, and the plane that runs it has its own principal under
         // that one name, so every principal Amazon EKS publishes for a capability role
-        // satisfies the rule ([`CAPABILITY_ROLE_PRINCIPALS`]). It runs with no lock
+        // satisfies the rule ([`CAPABILITY_ROLE_PRINCIPALS`]) — for every action that
+        // plane performs on the role, the session tags it attaches among them
+        // ([`crate::state::CAPABILITY_ROLE_TRUST_ACTIONS`]). It runs with no lock
         // held: it is a call out to another service.
-        if let Some(why) = state::service_principal_trust_violation(
-            ctx,
-            &region,
-            &input.role_arn,
-            CAPABILITY_ROLE_PRINCIPALS,
-        )
-        .await
+        if let Some(why) = state::capability_role_trust_refusal(ctx, &region, &input.role_arn).await
         {
-            return Err(invalid_parameter(format!("roleArn {why}")));
+            return Err(invalid_parameter(why));
         }
 
         let mut guard = store.lock();
@@ -579,6 +575,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let capability = record.to_capability();
         guard.capabilities.insert(key, record);
+        // The role this capability runs as is granted access to the cluster as the
+        // capability is created, so the grant is filed here rather than left to the
+        // next read ([`state::ComAmazonawsEksAwswesleyfrontendState::reconcile_capability_access_entries`]).
+        guard.reconcile_capability_access_entries(now);
 
         Ok(CreateCapabilityOutput {
             capability: Some(capability),

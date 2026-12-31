@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_mailmanager_mailmanagersvc::ops::types::RETENTION_PERIOD_VALUES;
+use service_com_amazonaws_mailmanager_mailmanagersvc::scaffolded;
 use service_com_amazonaws_mailmanager_mailmanagersvc::state::{
     self, ExportJobRecord, ARCHIVE_JOB_COMPLETION_MILLIS, EXPORT_STATE_COMPLETED,
     EXPORT_STATE_QUEUED, MAX_ARCHIVES, SEARCH_STATE_COMPLETED, SEARCH_STATE_QUEUED,
@@ -205,7 +206,8 @@ async fn create_then_get_round_trips_every_modelled_retention_period() {
     );
 }
 
-/// An `ArchiveId` the service never minted is a `ResourceNotFoundException` (404) on
+/// An `ArchiveId` the service never minted is a `ResourceNotFoundException`, at the status
+/// this service answers that class in (`scaffolded::RESOURCE_NOT_FOUND_STATUS`), on
 /// `GetArchive` — the operation that models it — for ids of every shape, and never a
 /// hollow 200.
 #[tokio::test]
@@ -227,8 +229,9 @@ async fn get_archive_refuses_an_unknown_id() {
     for case in cases {
         let (status, out) = harness.call("GetArchive", json!({ "ArchiveId": case })).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected GetArchive to answer 404, got {status} {out:?}"
+            status,
+            scaffolded::RESOURCE_NOT_FOUND_STATUS,
+            "case {case:?}: expected GetArchive to refuse the id, got {status} {out:?}"
         );
         assert_eq!(
             error_code(&out),
@@ -668,8 +671,9 @@ async fn mutating_an_unknown_archive_is_refused_with_a_modelled_error() {
             )
             .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected UpdateArchive to answer 404, got {status} {out:?}"
+            status,
+            scaffolded::RESOURCE_NOT_FOUND_STATUS,
+            "case {case:?}: expected UpdateArchive to refuse the id, got {status} {out:?}"
         );
         assert_eq!(
             error_code(&out),

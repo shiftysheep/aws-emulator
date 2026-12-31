@@ -283,7 +283,9 @@ async fn a_logging_configuration_needs_the_roles_log_delivery_permission() {
             continue;
         }
         let code = error_code(&answered);
-        let message = answered.get("message").and_then(Value::as_str);
+        // The authorization class is the framework's own, which carries its sentence under
+        // the capitalised member rather than the `message` the modelled errors declare.
+        let message = answered.get("Message").and_then(Value::as_str);
         assert_eq!(
             (status, code.as_str(), message),
             (

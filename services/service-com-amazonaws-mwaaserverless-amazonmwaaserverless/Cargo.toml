@@ -52,11 +52,28 @@ service-common = { path = "../common" }
 # (`state::origin_identity`), so the subject that request speaks for and how long that
 # sign-in lasts are read out of the portal's own store.
 service-com-amazonaws-sso-swbportalservice = { workspace = true }
+# The Secrets Manager client a run's Apache Airflow variable lookups are served by, over the
+# in-process callback into this same emulator: a workflow whose workers are configured with
+# the Secrets Manager secrets backend resolves each variable its tasks read through that
+# service's own `GetSecretValue` (`state::airflow_variables`).
+aws-sdk-secretsmanager = { version = "1", default-features = false }
+# The secrets backend's `variables_lookup_pattern` keyword argument is a regular expression
+# over the variable names the backend looks up at all, so a name it excludes is never asked
+# for (`state::airflow_variables`).
+regex = "1.13"
+# An Apache Airflow task's fields are Jinja templates, so the command a task declares is
+# RENDERED by a Jinja engine over the variables the run resolved, under this crate's own step,
+# depth and size bounds (`state::airflow_variables`). The same version the other service crate
+# that renders templates pins, so one engine is linked.
+minijinja = { version = "=2.13.0", default-features = false, features = ["builtins", "fuel", "serde", "std_collections", "unstable_machinery"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One `mod` per `tests/all/<name>.rs`, so a suite added there needs no declaration: the
+# crate's integration tests are the single `all` target rooted at `tests/all/main.rs`.
+automod = { workspace = true }
 # The mwaa-serverless tests mount the Amazon S3 service beside this one on a single
 # engine, because CreateWorkflow and UpdateWorkflow snapshot the workflow definition file
 # by calling it.
@@ -69,6 +86,11 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # awsQuery calls those tests create a role with (a trust policy document carries the
 # characters that have to be escaped).
 percent-encoding = "2.3"
+# Secrets Manager is mounted beside them for the suite whose rule is about the Apache
+# Airflow secrets backend: a run resolves each variable its tasks read through that
+# service's own `GetSecretValue`, so the value a task sees exists only because that
+# service holds it.
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 
 [lints]
 workspace = true

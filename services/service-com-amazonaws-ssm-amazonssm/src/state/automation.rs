@@ -23,11 +23,10 @@
 //! * `aws:sleep` waits out the span its `Duration` names, or until the instant its
 //!   `Timestamp` names, read with the one ISO 8601 reading this emulator has
 //!   (`service_common::iso8601_span`). That wait is the span the RUNBOOK asked for and it
-//!   keeps its value: the step is reported `InProgress` until that instant, which the
-//!   service's own clock carries the walk to where it falls inside the span that clock reaches
-//!   ([`AutomationExecutionRecord::materialize_due`], [`OWN_CLOCK_HORIZON`]) and a wait past
-//!   that span is left standing at the step for a caller to stop, signal or read it standing
-//!   there;
+//!   keeps its value on the HOST's clock: the step is reported `InProgress` and the execution
+//!   stands at it until that instant has arrived, so a caller can stop, signal or read the
+//!   execution standing there, whatever span the runbook asked for
+//!   ([`AutomationExecutionRecord::materialize_due`]);
 //! * `aws:changeInstanceState` brings the Amazon EC2 instances its `InstanceIds` name to
 //!   the state its `DesiredState` asks for, by calling THAT service — the instance is its
 //!   resource and the transition is its own — and the step is reported `InProgress` until
@@ -287,18 +286,36 @@ pub const FAILURE_STAGE_EXECUTION: &str = "Execution";
 /// own (same stages).
 pub const FAILURE_STAGE_INVOCATION: &str = "Invocation";
 
-/// The `FailureDetails$FailureType` of a step whose action could not be run at all ("Action,
-/// Permission, Throttling, Verification, Internal", `FailureDetails$FailureType`).
+/// The `FailureDetails$FailureType` of a step whose ACTION is what failed — it could not be run
+/// at all, or the service call it invoked was refused ("Action, Permission, Throttling,
+/// Verification, Internal", `FailureDetails$FailureType`).
 pub const FAILURE_TYPE_ACTION: &str = "Action";
 
-/// The `FailureDetails$FailureType` of a step the API it invoked refused, or whose asserted
-/// property was not at a value the step accepts: what the step came to was the VERIFYING of
-/// the call it made (same types).
+/// The `FailureDetails$FailureType` of a step whose action RAN and whose asserted property was
+/// not at a value the step accepts: nothing refused the call, so what did not hold is the
+/// condition the step verifies (same types).
 pub const FAILURE_TYPE_VERIFICATION: &str = "Verification";
 
-/// The `FailureDetails$Details` key the refusal text of a verification failure is reported
-/// under.
+/// The `FailureDetails$Details` key the text of what the step's call came to is reported under.
 pub const DETAIL_VERIFICATION_ERROR_MESSAGE: &str = "VerificationErrorMessage";
+
+/// The `FailureDetails$Details` keys a step's REFUSED call is reported under: the service the
+/// action called, the operation of it, the status its answer carried and the refusal itself.
+///
+/// A refused call is the step's own action failing ([`FAILURE_TYPE_ACTION`]), so what the
+/// failure records is the CALL that was made — which service, which operation, what came back
+/// and how that service worded it. Each value is read off the call and the answer rather than
+/// off the runbook that asked for it.
+pub const DETAIL_SERVICE: &str = "ServiceName";
+
+/// See [`DETAIL_SERVICE`].
+pub const DETAIL_API: &str = "APIName";
+
+/// See [`DETAIL_SERVICE`].
+pub const DETAIL_MESSAGE: &str = "ExceptionMessage";
+
+/// See [`DETAIL_SERVICE`].
+pub const DETAIL_STATUS_CODE: &str = "StatusCode";
 
 /// The `aws:branch` action: "aws:branch" runs a conditional branch over the execution's
 /// own values, from the Systems Manager Automation action reference.
@@ -471,29 +488,17 @@ pub fn claim_lease(action: &str) -> Duration {
 /// a runbook's own steps make.
 pub const MAX_STEP_ENTRIES: usize = MAX_STEP_RECORDS + runbook::MAX_RUNBOOK_STEPS * 2;
 
-/// How many instants of its OWN one execution's walk is carried over in one pass
-/// ([`AutomationExecutionRecord::materialize_due`]).
-///
-/// The instants such a pass carries are the pickup this emulator owes a start and the instants
-/// the steps it then walks are waiting for
-/// ([`AutomationExecutionRecord::next_instant_of_its_own`]), so a runbook of waits is carried one
-/// step at a time; the bound is past what the longest runbook asks for, and it is what keeps the
-/// pass finite whatever a record holds.
-pub const MAX_OWN_CLOCK_INSTANTS: usize = MAX_STEP_ENTRIES * 2;
-
 /// How far ahead of the host's clock one execution's own clock may run
 /// ([`AutomationExecutionRecord::materialize_due`]).
 ///
-/// CHOSEN, and the one bound on the walk's own clock. Inside it, an instant the execution is
-/// waiting for ITSELF is materialised rather than waited out: the pickup this emulator owes a
-/// start ([`PICKUP_DELAY`]), the end of the wait an `aws:sleep` asks for and the close of the
-/// window a step's `timeoutSeconds` gives it — nothing outside the record has to act for any of
-/// them, so what the step becomes there is already decided and a client polling for a terminal
-/// status is told it rather than being left to the host's clock. Past it the execution is left
-/// STANDING at the step, `InProgress`, for a caller to stop, signal or read it standing there:
-/// a wait of that length is one a client watches rather than one a poll of a few calls expects
-/// to see out. What the execution waits for ANOTHER party to do is never carried, however short
-/// its instant.
+/// CHOSEN, and the one bound on the walk's own clock. The instant it carries is the pickup this
+/// emulator owes a start ([`PICKUP_DELAY`]) — a span this emulator invented rather than one the
+/// caller asked for, so it is materialised rather than made a caller wait. A span the RUNBOOK
+/// declared is never carried: the wait an `aws:sleep` asks for and the window a step's
+/// `timeoutSeconds` gives it keep their value on the host's clock, so the execution stands at
+/// the step, `InProgress`, for a caller to stop, signal or read it standing there until that
+/// instant has arrived. What the execution waits for ANOTHER party to do is never carried
+/// either, however short its instant.
 pub const OWN_CLOCK_HORIZON: Duration = Duration::from_secs(120);
 
 /// How many step execution records ONE execution holds.
@@ -790,11 +795,37 @@ impl StepFailure {
         }
     }
 
-    /// A step the API it INVOKED refused, or whose asserted property was not at a value the
-    /// step accepts: the failure happened invoking that call and what it came to is the
-    /// verifying of it ([`FAILURE_STAGE_INVOCATION`], [`FAILURE_TYPE_VERIFICATION`]), so what
-    /// the call came to is reported as the detail of the failure beside being wrapped into
-    /// its message.
+    /// A step the API it INVOKED REFUSED: the failure happened while the step's action was
+    /// being invoked ([`FAILURE_STAGE_INVOCATION`]) and what failed is that action itself
+    /// ([`FAILURE_TYPE_ACTION`]) — the call never ran, so no condition of the step was verified
+    /// at all. The CALL is what the failure records: which service was called, which operation
+    /// of it, what its answer's status was and how that service worded the refusal
+    /// ([`DETAIL_SERVICE`]), which the step's own message wraps besides.
+    pub fn refused(refused: actions::RefusedCall) -> Self {
+        Self {
+            details: BTreeMap::from([
+                (
+                    DETAIL_VERIFICATION_ERROR_MESSAGE.to_string(),
+                    vec![refused.detail.clone()],
+                ),
+                (DETAIL_SERVICE.to_string(), vec![refused.service.clone()]),
+                (DETAIL_API.to_string(), vec![refused.api.clone()]),
+                (DETAIL_MESSAGE.to_string(), vec![refused.message.clone()]),
+                (
+                    DETAIL_STATUS_CODE.to_string(),
+                    vec![refused.status.to_string()],
+                ),
+            ]),
+            message: step_action_failure_message(&refused.detail),
+            stage: FAILURE_STAGE_INVOCATION.to_string(),
+            failure_type: FAILURE_TYPE_ACTION.to_string(),
+        }
+    }
+
+    /// A step whose action RAN and whose asserted property was not at a value the step accepts:
+    /// the call the step made was answered, so what did not hold is the condition the step
+    /// verifies ([`FAILURE_TYPE_VERIFICATION`]), reported in the same place the refusal of a
+    /// call is ([`Self::refused`]).
     pub fn verification(detail: String) -> Self {
         Self {
             details: BTreeMap::from([(
@@ -890,6 +921,13 @@ pub struct StepExecutionRecord {
     /// "If a step has begun execution, this contains the time the step started"
     /// (`StepExecution$ExecutionStartTime`).
     pub started_at: Option<SystemTime>,
+    /// Where this step falls in the order the walk STARTED this execution's steps: `0` for the
+    /// first step started, counted up as each further step is opened, and `None` for a step
+    /// nothing has started yet. The order the step executions are REPORTED in
+    /// ([`AutomationExecutionRecord::step_executions_in_order`]) — the order they ran, which the
+    /// instants alone do not give: one walk is carried over the instants the execution is
+    /// waiting for while the work parked steps are carried on by happens at the host's.
+    pub started_sequence: Option<usize>,
     /// "If a step has finished execution, this contains the time the execution ended"
     /// (`StepExecution$ExecutionEndTime`).
     pub ended_at: Option<SystemTime>,
@@ -988,6 +1026,7 @@ impl StepExecutionRecord {
             published_status: STATUS_PENDING.to_string(),
             inputs: BTreeMap::new(),
             started_at: None,
+            started_sequence: None,
             ended_at: None,
             due_at: None,
             failure_message: None,
@@ -1577,25 +1616,27 @@ impl AutomationExecutionRecord {
     }
 
     /// This execution's step executions in the order a report reads them: the order the
-    /// walk started them in, with the steps nothing has started yet after those, in the
-    /// runbook's own order.
+    /// walk STARTED them in ([`StepExecutionRecord::started_sequence`]), with the steps
+    /// nothing has started yet after those, in the runbook's own order.
     ///
     /// `reverse` reads that order backwards: "Indicates whether to list step executions in
     /// reverse order by start time" (`DescribeAutomationStepExecutionsRequest$ReverseOrder`).
-    /// Two steps started at the one instant — and two steps that have not started at all —
-    /// are ordered by their place in the runbook, which is what makes the order total and a
-    /// page of it resumable.
+    /// The order is the one the steps RAN in rather than the one their stored instants sort
+    /// by: a step the walk opened at an instant the execution was waiting for and a step
+    /// carried on at the host's own instant are stamped on two clocks, so comparing the
+    /// instants alone can read a run backwards. Steps no walk of this record started — the
+    /// fan-out steps of a rate-controlled parent — and steps that have not started at all are
+    /// ordered by their place in the record, which is what makes the order total and a page of
+    /// it resumable.
     pub fn step_executions_in_order(&self, reverse: bool) -> Vec<&StepExecutionRecord> {
         let mut ordered: Vec<(usize, &StepExecutionRecord)> =
             self.reported_steps().into_iter().enumerate().collect();
         ordered.sort_by(|(left_at, left), (right_at, right)| {
-            match (left.started_at, right.started_at) {
-                (Some(left_start), Some(right_start)) => left_start.cmp(&right_start),
-                (Some(_), None) => ::std::cmp::Ordering::Less,
-                (None, Some(_)) => ::std::cmp::Ordering::Greater,
-                (None, None) => ::std::cmp::Ordering::Equal,
-            }
-            .then_with(|| left_at.cmp(right_at))
+            left.started_at
+                .is_none()
+                .cmp(&right.started_at.is_none())
+                .then_with(|| left.started_sequence.cmp(&right.started_sequence))
+                .then_with(|| left_at.cmp(right_at))
         });
         let mut ordered: Vec<&StepExecutionRecord> =
             ordered.into_iter().map(|(_, step)| step).collect();
@@ -1727,22 +1768,21 @@ impl AutomationExecutionRecord {
     /// Owed whether or not anybody called, which is why a read may run it: nothing here
     /// depends on the request, only on the instant.
     ///
-    /// The instants carried AHEAD of the host's clock are the ones the execution is waiting for
-    /// ITSELF ([`Self::next_instant_of_its_own`]) and no further ahead than this clock reaches
-    /// ([`OWN_CLOCK_HORIZON`]): the pickup, whose span is this emulator's own, and the instant the
-    /// step the walk stands at is waiting for — the end of the wait an `aws:sleep` asks for and
-    /// the close of the window the step's `timeoutSeconds` gives it. Nothing outside this record
-    /// has to act for any of them, so what the step becomes there is already decided; carrying
-    /// them is what lets a client that starts a runbook and polls for a terminal status read the
-    /// outcome its steps came to. The spans themselves keep their value: the step records the
-    /// instants the runbook named, so what a read reports it started and ended at is the span the
-    /// runbook asked for.
+    /// The ONE span this emulator carries ahead of the host's clock is the pickup its start was
+    /// answered with ([`PICKUP_DELAY`]), as far ahead as this clock reaches
+    /// ([`OWN_CLOCK_HORIZON`]) — a span this emulator INVENTED for a transition the real service
+    /// makes without one, so it is materialised rather than made a caller wait, and the walk it
+    /// releases opens its first step at `now`: no span of this emulator's own is added to the
+    /// ones the runbook declared.
     ///
-    /// A wait PAST that horizon is not carried: such an execution is left standing at the step,
-    /// `InProgress`, which is what lets a caller stop it, signal it or read it standing there, and
-    /// what a `StopAutomationExecution` of a running automation is applied to. An automation whose
-    /// wait the host's clock has since passed is carried on at the instant it came due by the next
-    /// call, or by the clock this store runs for one ([`super::automation_bus_events`]).
+    /// Every span the RUNBOOK declared is reached on the host's clock — the wait an `aws:sleep`
+    /// asks for ([`StepExecutionRecord::due_at`]) and the window a step's own `timeoutSeconds`
+    /// gives it ([`StepExecutionRecord::timeout_at`]) keep their value, so an execution inside
+    /// one of them is left standing at the step, `InProgress`, which is what lets a caller stop
+    /// it, signal it or read it standing there, what a `StopAutomationExecution` of a running
+    /// automation is applied to and what the state-dependent refusals of a signal are defined
+    /// over. An automation whose wait the host's clock has since passed is carried on by the
+    /// next call, or by the clock this store runs for one ([`super::automation_bus_events`]).
     ///
     /// What the execution is waiting for ANOTHER party to do is not carried either, however short
     /// its instant: a step parked for a host run ([`actions`]), one waiting on an Amazon EC2
@@ -1751,71 +1791,7 @@ impl AutomationExecutionRecord {
     /// `InProgress` or `Waiting` until that party has acted, and its own window closes in host
     /// time.
     pub fn materialize_due(&mut self, now: SystemTime) {
-        let carry_until = now.checked_add(OWN_CLOCK_HORIZON);
-        let mut at = now;
-        for _ in 0..MAX_OWN_CLOCK_INSTANTS {
-            self.materialize_owed(at);
-            let Some(next) = self
-                .next_instant_of_its_own(at)
-                .filter(|next| carry_until.is_some_and(|until| *next <= until))
-            else {
-                return;
-            };
-            at = next;
-        }
-    }
-
-    /// The soonest instant after `at` that this execution's own clock may be carried to AHEAD of
-    /// the host's: the next instant the execution ITSELF is waiting for.
-    ///
-    /// Two kinds of instant answer here, and nothing else:
-    ///
-    /// * the pickup this emulator owes a start ([`PICKUP_DELAY`]), which is its own span;
-    /// * the instant the step the walk STANDS at is waiting for — the end of the wait an
-    ///   `aws:sleep` asks for ([`StepExecutionRecord::due_at`]) and the close of the window the
-    ///   step's own `timeoutSeconds` gives it ([`StepExecutionRecord::timeout_at`]), whichever
-    ///   comes first, because that is the one that decides what the step becomes.
-    ///
-    /// Both are instants NOTHING outside this record has to act for: the execution is waiting
-    /// only for them to arrive, so what it becomes there is already decided and a read reports
-    /// it rather than a status the host's clock has yet to reach. Carrying them is what lets a
-    /// client that starts a runbook and polls for a terminal status see the outcome its steps
-    /// came to, however the host's clock runs underneath.
-    ///
-    /// What the execution waits for ANOTHER party to do answers `None`, because the instant alone
-    /// decides nothing there: a step parked for a host run ([`actions`]), one waiting on an Amazon
-    /// EC2 transition ([`instance_state`]), an `aws:pause`, an `aws:approve` and an `Interactive`
-    /// execution's next step are carried by that party's own answer, and their windows close in
-    /// host time. A wait longer than this clock reaches ([`OWN_CLOCK_HORIZON`]) is not carried
-    /// either — [`Self::materialize_due`] holds the pass to that horizon — so an execution asked
-    /// to wait that long is left standing at the step for a caller to stop, signal or read it
-    /// standing there.
-    fn next_instant_of_its_own(&self, at: SystemTime) -> Option<SystemTime> {
-        if self.ended() || self.status == STATUS_WAITING {
-            return None;
-        }
-        // Nothing of the runbook has been entered yet: what the execution waits for is the
-        // service picking it up ([`PICKUP_DELAY`]), which is this record's own instant — for a
-        // rate-controlled parent too, whose children are released once it has been picked up.
-        if self.status == STATUS_PENDING {
-            return self.runnable_at.filter(|instant| *instant > at);
-        }
-        // A rate-controlled parent stands at no step of its own: each child carries its own
-        // clock and the parent's status is their aggregate
-        // ([`ComAmazonawsSsmAmazonssmState::advance_rate_control`]).
-        let step = self.steps.get(self.current?)?;
-        if step.host_action.is_some()
-            || step.instance_state.is_some()
-            || step.status == STATUS_WAITING
-            || is_terminal(&step.status)
-        {
-            return None;
-        }
-        [step.due_at, step.timeout_at]
-            .into_iter()
-            .flatten()
-            .filter(|instant| *instant > at)
-            .min()
+        self.materialize_owed(now);
     }
 
     /// Everything this execution's clock owes AT `now`, with nothing carried past it: the
@@ -1829,7 +1805,15 @@ impl AutomationExecutionRecord {
             let Some(runnable_at) = self.runnable_at else {
                 return;
             };
-            if now < runnable_at {
+            // The pickup is this emulator's OWN span, so it is materialised rather than waited
+            // out: an execution whose pickup falls inside the span this clock reaches
+            // ([`OWN_CLOCK_HORIZON`]) is picked up here, and the walk it releases runs at `now`
+            // — the spans the runbook's own steps declare are then waited out from the instant
+            // a caller is reading at, with nothing of this emulator's added to them.
+            if now
+                .checked_add(OWN_CLOCK_HORIZON)
+                .is_none_or(|reaches| runnable_at > reaches)
+            {
                 return;
             }
             self.status = STATUS_IN_PROGRESS.to_string();
@@ -2124,6 +2108,10 @@ impl AutomationExecutionRecord {
             .filter(|seconds| *seconds > 0)
             .and_then(|seconds| u64::try_from(seconds).ok())
             .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)));
+        // Where this step falls in the order the walk started this execution's steps, taken
+        // before the step is written and kept once taken: a step the walk RE-opens (a try of a
+        // step its `maxAttempts` gives another) was started where it was started.
+        let sequence = self.next_started_sequence();
         if let Some(step) = self.steps.get_mut(index) {
             step.inputs = resolved
                 .iter()
@@ -2131,9 +2119,21 @@ impl AutomationExecutionRecord {
                 .collect();
             step.status = STATUS_IN_PROGRESS.to_string();
             step.started_at = Some(now);
+            step.started_sequence = step.started_sequence.or(Some(sequence));
             step.timeout_at = timeout_at;
         }
         Ok(resolved)
+    }
+
+    /// The place in the started order the NEXT step this walk opens takes
+    /// ([`StepExecutionRecord::started_sequence`]): one past the furthest place any step of this
+    /// execution holds, and `0` where the walk has started none.
+    fn next_started_sequence(&self) -> usize {
+        self.steps
+            .iter()
+            .filter_map(|step| step.started_sequence)
+            .max()
+            .map_or(0, |held| held.saturating_add(1))
     }
 
     /// Decide an `aws:branch` step's choice and go where it points.
@@ -2855,8 +2855,13 @@ impl AutomationExecutionRecord {
             actions::ActionOutcome::Failed(why) => {
                 self.fail_step(index, now, step_action_failure_message(&why))
             }
-            // What failed the step was the VERIFYING of the call it made: the API refused it,
-            // or the property it asserted was not at a value the step accepts
+            // The API the step invoked REFUSED the call, so the step failed where its action
+            // was being invoked and what failed is that action ([`StepFailure::refused`]).
+            actions::ActionOutcome::Refused(refused) => {
+                self.fail_step_with(index, now, StepFailure::refused(refused))
+            }
+            // The call the step made was answered and the property it asserts was not at a
+            // value it accepts: what did not hold is the step's own condition
             // ([`StepFailure::verification`]).
             actions::ActionOutcome::Verification(detail) => {
                 self.fail_step_with(index, now, StepFailure::verification(detail))
@@ -3321,7 +3326,7 @@ impl AutomationExecutionRecord {
             execution_end_time: self.ended_at.map(crate::state::wire_instant),
             automation_execution_status: Some(self.status.clone()),
             step_executions: Some(
-                self.reported_steps()
+                self.step_executions_in_order(false)
                     .into_iter()
                     .map(|step| self.step_execution_report(step))
                     .collect(),

@@ -295,10 +295,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 .into());
             }
-            // The id is the caller's choice and is unique within its instance, so a
-            // second create of the same id under a NEW token is a conflict, not a
-            // replay: the stored user is left exactly as it was.
-            crate::state::InsertUser::AlreadyExists => {
+            // The id is the caller's OWN choice, so a create can name a user this store
+            // already holds — a retry of a create whose response was lost carries a freshly
+            // minted `ClientRequestToken`, so it arrives here rather than as a token replay.
+            // What decides the answer is whether the stored user is the very one this
+            // request would have minted: when every member this create persists already
+            // carries the value the request carries — those on the record
+            // ([`crate::state::AppInstanceUserRecord::holds_the_members_of`]) and the `Tags`
+            // the family's shared directory keeps for the ARN — the resource the caller
+            // asked for is already there exactly as asked for, so the create answers with
+            // its ARN and writes nothing at all.
+            //
+            // LOCK ORDER: the directory is taken while this store is held, the order
+            // [`crate::state::lock_store_and_tag_directory`] states for every call of this
+            // service that spans the two, and released again at the end of the guard.
+            crate::state::InsertUser::MatchesStoredUser
+                if tag_directory.lock().tags_of(&arn) == tags =>
+            {
+                return Ok(CreateAppInstanceUserOutput {
+                    app_instance_user_arn: Some(arn),
+                });
+            }
+            // A create that names the same id with any DIFFERENT member asks for ANOTHER
+            // user under an ARN that is already taken, which is the modelled conflict: the
+            // stored user is left exactly as it was.
+            crate::state::InsertUser::MatchesStoredUser
+            | crate::state::InsertUser::AlreadyExists => {
                 return Err(CreateAppInstanceUserErrorModeled::ConflictException(
                     ConflictException {
                         code: Some("Conflict".to_string()),
@@ -360,12 +382,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         if let Err(refusal) = written {
             return Err(
-                CreateAppInstanceUserErrorModeled::ResourceLimitExceededException(
-                    ResourceLimitExceededException {
-                        code: Some(refusal.code),
-                        message: Some(refusal.message),
-                    },
-                )
+                CreateAppInstanceUserErrorModeled::BadRequestException(BadRequestException {
+                    code: Some(refusal.code),
+                    message: Some(refusal.message),
+                })
                 .into(),
             );
         }

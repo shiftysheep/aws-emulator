@@ -43,13 +43,15 @@ const SUPPORTED_IMAGE_FORMATS: &[ImageFormat] = &[ImageFormat::Jpeg, ImageFormat
 
 /// The smallest an image asset may be on a side, in pixels.
 ///
-/// Data automation processes an image by analysing its content, so it publishes a floor
-/// below which an image carries no content to analyse. The behavioural corpus pins the
-/// rule at its extreme — a one-pixel image is refused as an invalid image rather than
-/// processed — and this is the floor this emulator enforces for the whole class; a
-/// recording of an image between this and the published figure would settle the number,
-/// and would change only this constant.
-pub const MIN_IMAGE_SIDE_PIXELS: u32 = 64;
+/// Data automation processes an image by analysing its content, and an image a single
+/// pixel across on a side carries no two-dimensional content to analyse: the behavioural
+/// corpus pins exactly that extreme — a one-pixel image is refused as an invalid image
+/// rather than processed — while an image larger than it, small as it may be, is
+/// processed. So the floor is that degenerate case and nothing above it: this module fails
+/// no job on an assumption ([`ImageVerdict::NotAnImage`] carries the same rule for an
+/// asset it cannot classify), and a floor chosen higher than what is known would refuse
+/// assets the service processes.
+pub const MIN_IMAGE_SIDE_PIXELS: u32 = 2;
 
 /// The largest an image asset may be on a side, in pixels.
 ///

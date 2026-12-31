@@ -1,29 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The Slack workspace EVERY channel-configuration write needs the account to have added,
-//! with the operation itself as a row of the table.
+//! The Slack workspace a channel-configuration ADD needs the account to have added, with
+//! the operation itself as a row of the table.
 //!
 //! The rule under test: a Slack channel configuration lives inside a Slack workspace the
-//! account has added, so each of `CreateSlackChannelConfiguration`,
-//! `UpdateSlackChannelConfiguration` and `DeleteSlackChannelConfiguration` resolves the
-//! `teamId` its request names in the account's workspace registry BEFORE the configuration
-//! the request identifies, and a `teamId` the registry does not hold is the modelled
-//! `ConflictException` (HTTP 409) — the condition that error's own documentation names
-//! first, over all three of those verbs: "Add, update, or delete a Slack channel
-//! configuration before you add a Slack workspace to your Amazon Web Services account"
-//! (`smithy_query(query="doc", shape="ConflictException")`). Each of the three binds that
-//! error (`smithy_query(query="operation",
+//! account has added, so `CreateSlackChannelConfiguration` resolves the `teamId` its request
+//! names in the account's workspace registry and a `teamId` the registry does not hold is
+//! the modelled `ConflictException` (HTTP 409) — the condition that error's own
+//! documentation names first: "Add, update, or delete a Slack channel configuration before
+//! you add a Slack workspace to your Amazon Web Services account"
+//! (`smithy_query(query="doc", shape="ConflictException")`). Each of the three writes binds
+//! that error (`smithy_query(query="operation",
 //! operation="CreateSlackChannelConfiguration,UpdateSlackChannelConfiguration,DeleteSlackChannelConfiguration",
 //! model_path="services/service-com-amazonaws-supportapp-supportapp/smithy-model/com-amazonaws-supportapp-supportapp.json")`).
 //!
-//! Inside a workspace the account HAS added, the two writes that act on a configuration
-//! which must already exist report the modelled `ResourceNotFoundException` (HTTP 404) for a
-//! `(teamId, channelId)` pair it holds no configuration for: that channel was never
-//! configured, which is a different thing to tell a caller than that the workspace was never
-//! added. So the one table here carries the OPERATION as a row value and drives each of the
-//! three through both sides of that branch, and the same operation on the same ids is served
-//! once the workspace holds the configuration — which is what makes every answer here one
-//! read off the account's persisted registry.
+//! `UpdateSlackChannelConfiguration` and `DeleteSlackChannelConfiguration` act on a
+//! configuration which must already exist, so each resolves the `(teamId, channelId)` pair
+//! it names and reports the modelled `ResourceNotFoundException` (HTTP 404) for a pair the
+//! account holds no configuration for — whether or not the workspace that pair names was
+//! ever added, since an account holding no such configuration has nothing to change or
+//! remove either way. So the one table here carries the OPERATION as a row value and drives
+//! each of the three through both sides of that branch, and the same operation on the same
+//! ids is served once the workspace holds the configuration — which is what makes every
+//! answer here one read off the account's persisted registry.
 //!
 //! The sibling suites run the same rule over what the account holds besides the named
 //! workspace and over the workspace delete that takes the precondition back
@@ -187,21 +186,28 @@ async fn arrange(case: &Case) -> Emulator {
 }
 
 #[tokio::test]
-async fn each_write_answers_the_conflict_until_the_workspace_is_added() {
+async fn each_write_is_refused_until_the_workspace_and_the_configuration_are_there() {
     for case in cases() {
         for write in Write::ALL {
             let label = format!("{} / {}", case.label, write.operation());
             let emulator = arrange(&case).await;
 
-            // Without the workspace, every one of the three writes is the documented
-            // conflict — twice, because a refused write changes nothing.
+            // Without the workspace, the ADD is the documented conflict while the two
+            // writes that need a configuration are the miss for the pair they named — twice,
+            // because a refused write changes nothing.
             for attempt in 1..=2 {
                 let reply = write.call(&emulator, &case.team_id, &case.channel_id).await;
-                assert_workspace_conflict(
-                    &format!("{label} / attempt {attempt}"),
-                    &case.team_id,
-                    &reply,
-                );
+                let attempted = format!("{label} / attempt {attempt}");
+                if write.needs_a_stored_configuration() {
+                    assert_channel_not_found(
+                        &attempted,
+                        &case.team_id,
+                        &case.channel_id,
+                        &reply,
+                    );
+                } else {
+                    assert_workspace_conflict(&attempted, &case.team_id, &reply);
+                }
             }
             assert!(
                 emulator
@@ -212,9 +218,9 @@ async fn each_write_answers_the_conflict_until_the_workspace_is_added() {
                 emulator.list(None).await.body
             );
 
-            // Adding the workspace is what moves the answer on: the two writes that need a
-            // configuration then report the miss for the channel the pair names, which the
-            // workspace holds none for.
+            // Adding the workspace is what moves the ADD's answer on: the two writes that
+            // need a configuration still report the miss for the channel the pair names,
+            // which the workspace holds none for.
             assert_eq!(
                 emulator.register_workspace(&case.team_id).await.status,
                 200,

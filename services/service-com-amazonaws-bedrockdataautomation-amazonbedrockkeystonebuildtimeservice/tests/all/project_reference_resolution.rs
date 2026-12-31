@@ -16,8 +16,13 @@
 //! The rows span what the rule generalises over: which member carries the reference, which
 //! resource kind it names, how that resource stands with the store (held, held at another
 //! stage, never minted, released), and — for a reference that resolves to nothing — the
-//! Region, account, partition and resource-id length of the ARN, at both published bounds
-//! of the modelled `@pattern`.
+//! account, partition and resource-id length of the ARN, at both published bounds of the
+//! modelled `@pattern`.
+//!
+//! A reference is resolved only once the input carrying it is ADMITTED, so a `libraryArn`
+//! whose Region label is not the one the request is signed for is answered by
+//! `crate::state::library_arn`'s rule instead of by the store's missing-resource sentence,
+//! exactly as it is wherever else that member is bound (`library_arn_region_admission`).
 //!
 //! Nothing here asserts on elapsed time: the one case that needs a settled removal polls
 //! for the CONDITION under a deadline far larger than the service's deletion span.
@@ -242,17 +247,14 @@ impl ReferenceCase {
 /// Well-formed `DataAutomationLibraryArn`s no create of this store ever minted, spanning the
 /// modelled `@pattern`
 /// `^arn:aws(|-cn|-iso|-iso-[a-z]|-us-gov):bedrock:[a-zA-Z0-9-]*:[0-9]{12}:data-automation-library/[a-zA-Z0-9-]{12,36}$`
-/// (source: `smithy_query(shape="DataAutomationLibraryItem")`): the Region the request is
-/// signed for and another one, two accounts, two partitions, and the resource id at each
-/// published bound of `{12,36}`.
-const UNMINTED_LIBRARY_ARNS: [(&str, &str); 5] = [
+/// (source: `smithy_query(shape="DataAutomationLibraryItem")`): two accounts, two partitions,
+/// and the resource id at each published bound of `{12,36}`. Every row names the Region the
+/// request is signed for, because that is the only ARN whose answer is about the store at
+/// all; the ones of another Region are [`ANOTHER_REGION_LIBRARY_ARNS`].
+const UNMINTED_LIBRARY_ARNS: [(&str, &str); 4] = [
     (
         "an unminted library in this Region",
         "arn:aws:bedrock:us-east-1:123456789012:data-automation-library/abcdefabcdef",
-    ),
-    (
-        "an unminted library in another Region",
-        "arn:aws:bedrock:eu-west-2:123456789012:data-automation-library/abcdefabcdef",
     ),
     (
         "an unminted library of another account",
@@ -260,12 +262,27 @@ const UNMINTED_LIBRARY_ARNS: [(&str, &str); 5] = [
     ),
     (
         "an unminted library in another partition",
-        "arn:aws-cn:bedrock:cn-north-1:123456789012:data-automation-library/abcdefabcdef",
+        "arn:aws-cn:bedrock:us-east-1:123456789012:data-automation-library/abcdefabcdef",
     ),
     (
         "an unminted library whose resource id is at the 36-character bound",
         "arn:aws:bedrock:us-east-1:123456789012:data-automation-library/\
          abcdefghijklmnopqrstuvwxyz0123456789",
+    ),
+];
+
+/// Well-formed `DataAutomationLibraryArn`s whose Region label is NOT the one the request is
+/// signed for: a fact about the INPUT, so a write answers them with the admission rule's
+/// sentence before it resolves anything against the store — never with the sentence for a
+/// library that happens to be missing.
+const ANOTHER_REGION_LIBRARY_ARNS: [(&str, &str); 2] = [
+    (
+        "a libraries[] reference of another Region",
+        "arn:aws:bedrock:eu-west-2:123456789012:data-automation-library/abcdefabcdef",
+    ),
+    (
+        "a libraries[] reference of another Region in another partition",
+        "arn:aws-cn:bedrock:cn-north-1:123456789012:data-automation-library/abcdefabcdef",
     ),
 ];
 
@@ -414,6 +431,16 @@ fn reference_cases(
             custom_output: None,
             library_configuration: Some(json!({ "libraries": [{ "libraryArn": arn }] })),
             refusal: Some(state::LIBRARY_ARN_NOT_FOUND_MESSAGE),
+        });
+    }
+    // The same member, carrying an ARN this endpoint does not admit at all: decided on the
+    // input, so the answer is the admission sentence whatever the store holds.
+    for (case, arn) in ANOTHER_REGION_LIBRARY_ARNS {
+        rows.push(ReferenceCase {
+            case,
+            custom_output: None,
+            library_configuration: Some(json!({ "libraries": [{ "libraryArn": arn }] })),
+            refusal: Some(state::library_arn::WRONG_REGION_MESSAGE),
         });
     }
     rows

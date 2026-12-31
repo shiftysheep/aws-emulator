@@ -52,6 +52,13 @@
 //!   gateway type and so the infrastructure the role would be passed for; a create that names
 //!   none is refused the pass of that role ([`CROSS_ACCOUNT_PASS_ROLE_MESSAGE`]), as an
 //!   authorization refusal. RECORDED behaviour.
+//! * **A `CreateGateway` or `UpdateGateway` whose `configuration` names no VARIANT.** The
+//!   member is there and settles nothing: this model declares exactly one variant for it, so a
+//!   configuration carrying none of it configures no gateway Amazon ECS serves and the variant
+//!   is what the request has to name
+//!   ([`crate::state::GATEWAY_CONFIGURATION_VARIANT_REQUIRED_MESSAGE`]). Such a body is no value
+//!   of the input shape at all, so it is stated here rather than by a handler that never runs
+//!   ([`variant_less_configuration_refusal`]).
 //!
 //! A member absent from the table below keeps exactly the refusal it had: there is no AWS
 //! sentence to put in its place.
@@ -153,8 +160,50 @@ pub(super) fn gateway_member_refusal(
                 .or_else(|| crate::state::gateway_cluster_reference_violation(cluster.as_deref()))
                 .map(WordedRefusal::invalid_parameter)
         }
+        GatewayRead::Unreadable => variant_less_configuration_refusal(operation, req),
         GatewayRead::Elsewhere => None,
     }
+}
+
+/// The refusal a gateway CREATE or UPDATE earns when the `configuration` it carries names no
+/// variant of the configuration union at all, and `None` for every other request this layer
+/// could not read.
+///
+/// The configuration is what settles the gateway's TYPE, and this model declares exactly one
+/// variant for it ([`crate::state::GATEWAY_CONFIGURATION_VARIANT`]) — so a `configuration`
+/// carrying none of it configures no gateway Amazon ECS serves, which Amazon ECS states as that
+/// member being required ([`crate::state::GATEWAY_CONFIGURATION_VARIANT_REQUIRED_MESSAGE`]),
+/// the parameter refusal it is. It is stated HERE because such a body cannot be read into the
+/// operation's input at all: a union with no member set is no value of that shape, so the
+/// request never reaches the handler and the framework would answer it as a shape-validation
+/// failure — a class no operation of this service declares and Amazon ECS never emits for a
+/// parameter.
+///
+/// What is asked of the body is structural: the member the request carries its configuration in,
+/// and whether the object under it names the variant. A `configuration` that DOES name the
+/// variant and is unreadable for some other reason is left exactly as it was, to the framework's
+/// own refusal.
+fn variant_less_configuration_refusal(operation: &str, req: &RtRequest) -> Option<WordedRefusal> {
+    if !matches!(operation, "CreateGateway" | "UpdateGateway") {
+        return None;
+    }
+    let body = req.body().bytes()?;
+    let ::serde_json::Value::Object(members) =
+        ::serde_json::from_slice::<::serde_json::Value>(body).ok()?
+    else {
+        return None;
+    };
+    let ::serde_json::Value::Object(configuration) = members.get(CONFIGURATION_MEMBER)? else {
+        return None;
+    };
+    configuration
+        .keys()
+        .all(|named| named != crate::state::GATEWAY_CONFIGURATION_VARIANT)
+        .then(|| {
+            WordedRefusal::invalid_parameter(
+                crate::state::GATEWAY_CONFIGURATION_VARIANT_REQUIRED_MESSAGE,
+            )
+        })
 }
 
 /// What this surface reads out of ONE request.
@@ -168,8 +217,12 @@ enum GatewayRead {
         gateway: Option<String>,
         cluster: Option<String>,
     },
-    /// Nothing this layer answers: an operation off this surface, or a body no read can take,
-    /// which is the framework's own refusal rather than this layer's question.
+    /// A body no read of this operation's input can take, for a reason other than a required
+    /// member it leaves out — which, for the two operations that carry a type-specific
+    /// CONFIGURATION, is what a `configuration` naming no variant of its union is
+    /// ([`variant_less_configuration_refusal`]), and otherwise the framework's own refusal.
+    Unreadable,
+    /// Nothing this layer answers: an operation off this surface.
     Elsewhere,
 }
 
@@ -204,7 +257,7 @@ fn gateway_request_read(
                     GatewayRead::References { gateway, cluster }
                 }
                 InputRead::AbsentMember(member) => GatewayRead::AbsentMember(member),
-                InputRead::Unreadable => GatewayRead::Elsewhere,
+                InputRead::Unreadable => GatewayRead::Unreadable,
             }
         };
     }

@@ -375,7 +375,7 @@ async fn prices_are_ordered_by_term_payment_option_size_and_class() {
         ("t3", ["nano", "micro", "small", "medium"].to_vec()),
         ("m5", ["large", "xlarge", "2xlarge", "12xlarge"].to_vec()),
         ("or1", ["medium", "large", "xlarge"].to_vec()),
-        ("ultrawarm1", ["medium", "large", "xlarge"].to_vec()),
+        ("ultrawarm1", ["medium", "large"].to_vec()),
     ];
     for (family, sizes) in ladders {
         for pair in sizes.windows(2) {

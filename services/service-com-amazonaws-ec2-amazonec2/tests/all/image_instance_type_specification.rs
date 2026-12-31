@@ -361,11 +361,12 @@ async fn an_entry_outside_what_the_member_publishes_is_refused_and_stores_nothin
 
     // Rows: (which rule is broken, the supported entries, the unsupported entries, the code
     // EC2 answers) — each spanning a different way an entry can fall outside the member's
-    // form. EC2 answers its own `InvalidParameter` for an entry outside that form, whichever
-    // half of it the entry missed and whichever side of dispatch measured it: the LENGTH half
-    // in a sentence of its own at either end of the bound, the characters in the clause that
-    // names the form. The rules the member states BESIDE its form — consecutive wildcards and
-    // uniqueness — keep this service's own parameter-value class.
+    // form. EC2 answers its own `InvalidParameter` for every way one of these NAMES is not a
+    // name, whichever half of the form the entry missed and whichever side of dispatch
+    // measured it: the LENGTH half in a sentence of its own at either end of the bound, the
+    // characters in the sentence that states the set, two wildcards in a row in the sentence
+    // that states that clause, and a name the request already sent in the sentence that states
+    // the uniqueness clause.
     let rows: Vec<(&str, Vec<&str>, Vec<&str>, &str)> = vec![
         (
             "an entry past the published length",
@@ -401,25 +402,25 @@ async fn an_entry_outside_what_the_member_publishes_is_refused_and_stores_nothin
             "consecutive wildcards",
             vec!["t3.**"],
             vec![],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "consecutive wildcards in the unsupported list",
             vec![],
             vec!["**"],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "an entry repeated within one list",
             vec!["t3.micro", "t3.micro"],
             vec![],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "an entry repeated across both lists",
             vec!["t3.*"],
             vec!["t3.*"],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
     ];
 
@@ -440,10 +441,15 @@ async fn an_entry_outside_what_the_member_publishes_is_refused_and_stores_nothin
     }
 }
 
-/// The refusal of an entry outside the pattern NAMES the pattern the member publishes, so a
-/// caller is told which form the value has to satisfy.
+/// The refusal of an entry outside the published set STATES THE RULE and echoes no part of the
+/// request: neither the entry at fault nor the member it arrived under, so the sentence is the
+/// same whichever list carried whichever value.
+///
+/// The sentence itself is asserted character for character by
+/// [`super::instance_type_and_security_group_name_sentences`]; this row is the invariant that
+/// goes with it — nothing of the request is reflected back.
 #[tokio::test]
-async fn the_pattern_refusal_names_the_published_pattern() {
+async fn the_pattern_refusal_states_the_rule_without_echoing_the_entry() {
     let (router, engine) = emulator();
     let image_id = seed_image(&engine, own_image("specification-pattern-sentence"));
 
@@ -455,13 +461,16 @@ async fn the_pattern_refusal_names_the_published_pattern() {
     );
     let message = error_message(&body);
     assert!(
-        message.contains(INSTANCE_TYPE_ENTRY_PATTERN),
-        "the refusal must name the published pattern {INSTANCE_TYPE_ENTRY_PATTERN:?}, got \
-         {message:?}"
+        message.starts_with("The instance type name isn't valid."),
+        "the refusal must state that the name is not valid, got {message:?}"
     );
     assert!(
-        message.contains("t3+micro"),
-        "the refusal must name the entry at fault, got {message:?}"
+        !message.contains("t3+micro") && !message.contains("upportedInstanceTypes"),
+        "the refusal must echo neither the entry nor the member, got {message:?}"
+    );
+    assert!(
+        !message.contains(INSTANCE_TYPE_ENTRY_PATTERN),
+        "the refusal states the set in words rather than as the pattern, got {message:?}"
     );
 }
 

@@ -103,7 +103,9 @@ const POLL: Duration = Duration::from_millis(100);
 
 /// Wait one [`POLL`] on `runtime`, which drives the emulator's own scheduled work.
 fn waited(runtime: &tokio::runtime::Runtime) {
-    runtime.block_on(async { tokio::time::sleep(POLL).await });
+    crate::sized_thread::driving(runtime, async {
+        tokio::time::sleep(POLL).await;
+    });
 }
 
 /// The `TargetHealthStateEnum` values this suite reads, from

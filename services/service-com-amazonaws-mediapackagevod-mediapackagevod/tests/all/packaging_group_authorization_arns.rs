@@ -219,14 +219,14 @@ fn refused_blocks() -> Vec<(String, Value, Value)> {
         rows.push((
             format!("cdnIdentifierSecret is {case}"),
             json!({ "cdnIdentifierSecret": value, "secretsRoleArn": GOOD_IAM_ROLE }),
-            json!({ "authorization.cdnIdentifierSecret": [secret_phrase()] }),
+            json!({ "authorization.CdnIdentifierSecret": [secret_phrase()] }),
         ));
     }
     for (case, value) in roles {
         rows.push((
             format!("secretsRoleArn is {case}"),
             json!({ "cdnIdentifierSecret": GOOD_SECRET, "secretsRoleArn": value }),
-            json!({ "authorization.secretsRoleArn": [role_phrase()] }),
+            json!({ "authorization.SecretsRoleArn": [role_phrase()] }),
         ));
     }
     // Both members wrong: one refusal reports both attributes, so the caller does
@@ -235,8 +235,8 @@ fn refused_blocks() -> Vec<(String, Value, Value)> {
         "both members are junk".to_string(),
         json!({ "cdnIdentifierSecret": "not-an-arn", "secretsRoleArn": "nope" }),
         json!({
-            "authorization.cdnIdentifierSecret": [secret_phrase()],
-            "authorization.secretsRoleArn": [role_phrase()],
+            "authorization.CdnIdentifierSecret": [secret_phrase()],
+            "authorization.SecretsRoleArn": [role_phrase()],
         }),
     ));
     rows

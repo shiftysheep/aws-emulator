@@ -244,62 +244,23 @@ impl<Eng> BatchDeleteImage<Eng> {
 
         let mut deleted = Vec::new();
         let mut failures = Vec::new();
-        // One answer per requested identifier, in request order. The resolution is the
-        // repository's own, so an identifier is read here exactly as every other
-        // operation that takes one reads it.
+        // One answer per requested identifier, in request order. The delete is the
+        // repository's own ([`crate::state::Repo::delete_image`]), so an identifier is
+        // resolved and acted on here exactly as the registry endpoint's own manifest
+        // delete resolves and acts on one.
         for id in &input.image_ids {
-            let (digest, tags, identifiers) = match repo.lookup_image(id) {
-                // What was deleted is reported from the STORED record: the image's own
-                // digest, and the tags that come off it — for a delete by digest, the
-                // `(digest, tag)` pairs the image was addressable by, so a caller learns
-                // every tag it has lost.
-                Ok(stored) => (
-                    stored.digest.clone(),
-                    stored.tags.clone(),
-                    stored.identifiers(),
-                ),
-                Err(failure) => {
-                    failures.push(ImageFailure {
-                        // The identifier is echoed exactly as requested: it is what lets
-                        // a caller match the failure back to its own entry.
-                        image_id: Some(id.clone()),
-                        failure_code: Some(failure.code().to_string()),
-                        failure_reason: Some(failure.reason().to_string()),
-                    });
-                    continue;
-                }
-            };
-
-            // "You can remove a tag from an image by specifying the image's tag in your
-            // request. When you remove the last tag from an image, the image is deleted
-            // from your repository. You can completely delete an image (and all of its
-            // tags) by specifying the image's digest in your request."
-            let removed_tag = id.image_tag.clone().filter(|_| id.image_digest.is_none());
-            match removed_tag {
-                Some(tag) => {
-                    repo.tag_index.remove(&tag);
-                    // A tag nothing publishes any more has no origin either.
-                    repo.forget_tag_origin(&tag);
-                    if let Some(image) = repo.images.get_mut(&digest) {
-                        image.tags.remove(&tag);
-                        // The last tag is gone, so the image goes with it.
-                        if image.tags.is_empty() {
-                            repo.images.remove(&digest);
-                        }
-                    }
-                    deleted.push(ImageIdentifier {
-                        image_digest: Some(digest),
-                        image_tag: Some(tag),
-                    });
-                }
-                None => {
-                    for tag in &tags {
-                        repo.tag_index.remove(tag);
-                        repo.forget_tag_origin(tag);
-                    }
-                    repo.images.remove(&digest);
-                    deleted.extend(identifiers);
-                }
+            match repo.delete_image(id) {
+                // What was deleted is reported from the STORED record: for a delete by
+                // digest the `(digest, tag)` pairs the image was addressable by, so a
+                // caller learns every tag it has lost.
+                Ok(identifiers) => deleted.extend(identifiers),
+                Err(failure) => failures.push(ImageFailure {
+                    // The identifier is echoed exactly as requested: it is what lets a
+                    // caller match the failure back to its own entry.
+                    image_id: Some(id.clone()),
+                    failure_code: Some(failure.code().to_string()),
+                    failure_reason: Some(failure.reason().to_string()),
+                }),
             }
         }
 

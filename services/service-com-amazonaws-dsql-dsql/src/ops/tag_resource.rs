@@ -25,13 +25,12 @@
 //! status.
 //!
 //! A caller-supplied tag has two ways of being one this service cannot hold, and
-//! both refuse the request in full, leaving the resource's tags unchanged: a key
-//! under the prefix AWS reserves for its own tags
-//! ([`crate::state::validate_tag_keys`]), answered with the modelled 400
-//! `ValidationException`, and a key or value outside the character set both tag
-//! shapes' `@pattern` admits
-//! ([`crate::state::validate_tag_character_set`]), answered with the 400 this
-//! service's frontend gives a request body it will not take.
+//! both refuse the request in full with the modelled 400 `ValidationException`,
+//! leaving the resource's tags unchanged: a key under the prefix AWS reserves for its
+//! own tags ([`crate::state::validate_tag_keys`]), and a key or value outside the
+//! length bounds and the character set `TagKey` and `TagValue` declare
+//! ([`crate::state::validate_tag_map_constraints`]), which is answered with the
+//! constraint report for the half of the entry that failed.
 //!
 //! ## Shape of an operation
 //!
@@ -204,18 +203,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal_server_error());
         };
 
-        // A tag key or value outside the character set both tag shapes' `@pattern`
-        // admits is not a tag this service can hold: the whole request is refused,
-        // before any resource is resolved or any pair applied. The boundary walk
-        // catches a VALUE that leaves the set (codegen captures a map's value
-        // constraints) and `crate::service`'s refusal path words it; a KEY it does not
-        // reach at all, so the pair is checked here, in the one place that words it.
-        crate::state::validate_tag_character_set(
+        // A tag key or value outside the constraints `TagKey` and `TagValue` declare
+        // is not a tag this service can hold: the whole request is refused, before
+        // any resource is resolved or any pair applied. The boundary walk catches a
+        // VALUE that leaves them (codegen captures a map's value constraints) and
+        // answers the same modelled refusal; a KEY it does not reach at all, so the
+        // pair is checked here, in the one place that words it.
+        if let Err(invalid) = crate::state::validate_tag_map_constraints(
+            crate::state::TAGS_MEMBER,
             input
                 .tags
                 .iter()
-                .flat_map(|(key, value)| [key.as_str(), value.as_str()]),
-        )?;
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        ) {
+            return Err(TagResourceErrorModeled::ValidationException(invalid).into());
+        }
 
         // `Arn`'s modelled pattern is only `^arn:.+$`, so an ARN naming another
         // service's resource reaches this handler. That is a bad request rather than

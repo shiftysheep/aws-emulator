@@ -19,10 +19,10 @@
 //! * a PRIVATE zone is "visible only in the VPCs that you specify"
 //!   (`HostedZoneConfig$PrivateZone`): the feature documented FOR such a zone is public DNS
 //!   fallback, "supported only for private hosted zones"
-//!   (`CreateHostedZone$EnablePublicDNSFallback`), and it reports what has been established
-//!   on it — the fallback setting a request configured, the Change History its tier turned
-//!   on, and each guardrail it has turned on — so a private zone nothing has configured
-//!   reports an EMPTY container.
+//!   (`CreateHostedZone$EnablePublicDNSFallback`), so it reports the status that feature is
+//!   in, off until a request turns it on, beside the Change History its tier turned on, each
+//!   guardrail it has turned on and each guardrail Route 53 manages for it — and nothing for
+//!   the features of a public zone, which it does not have.
 //!
 //! One zone read by one operation is ONE row of that class, so the table below spans it:
 //! both kinds of zone, one to three labels, with and without a comment, with a trailing dot
@@ -41,7 +41,8 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_ENABLED,
+    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
+    PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set and the readers come from the sibling hosted-zone suites, so
@@ -125,7 +126,8 @@ impl Row {
     }
 
     /// Whether this row's zone has no feature status at all to report, and so reports the
-    /// EMPTY container.
+    /// EMPTY container — which no zone of this table does, every zone having at least the
+    /// status of a feature its kind has.
     fn reports_nothing(&self) -> bool {
         self.accelerated.is_none()
             && self.fallback_status.is_none()
@@ -188,7 +190,7 @@ fn rows() -> [Row; 6] {
             fallback: false,
             requested: &[],
             accelerated: None,
-            fallback_status: None,
+            fallback_status: Some(PUBLIC_DNS_FALLBACK_DISABLED),
             history: None,
         },
         Row {
@@ -201,7 +203,7 @@ fn rows() -> [Row; 6] {
             fallback: false,
             requested: &[CONFIGURABLE_GUARDRAIL],
             accelerated: None,
-            fallback_status: None,
+            fallback_status: Some(PUBLIC_DNS_FALLBACK_DISABLED),
             history: None,
         },
         Row {
@@ -399,11 +401,11 @@ async fn every_projection_reports_a_status_for_exactly_the_features_the_zone_has
 #[tokio::test]
 async fn a_feature_configured_on_a_zone_is_what_its_projection_then_reports() {
     // The rule along the axis it generalises over: a member appears once the feature EXISTS
-    // on the zone, so a request that configures one moves the container from reporting
-    // nothing to reporting that feature's status — and the zone beside it in the same
-    // account, which nothing configured, still reports nothing. The rows are the private
-    // zones of the table, the kind whose container is empty until something configures a
-    // feature on it.
+    // on the zone, so a request that configures one moves the container from reporting the
+    // statuses the zone already had to reporting that feature's status too — and the zone
+    // beside it in the same account, which nothing configured, still reports only what it
+    // started with. The rows are the private zones of the table, the kind whose container
+    // carries the fewest members.
     let router = router();
     let rows = rows();
     // Two private zones of the same kind, under names of their own: a zone and a VPC are
@@ -429,7 +431,7 @@ async fn a_feature_configured_on_a_zone_is_what_its_projection_then_reports() {
     };
 
     // One guardrail turned on through the features update is a feature the zone then HAS, so
-    // the container that was empty reports exactly that entry.
+    // the container reports exactly that entry beside the ones it already carried.
     let created = create_row(&router, &subject, "held-contrast-configured").await;
     assert_eq!(
         created.status, 201,
@@ -437,11 +439,10 @@ async fn a_feature_configured_on_a_zone_is_what_its_projection_then_reports() {
         created.status, created.body
     );
     let zone_id = bare_zone_id(&created);
-    let empty = container_of("the configured zone before the update", &created);
-    assert!(
-        empty.trim().is_empty(),
-        "the configured zone before the update: a private zone nothing configured reports the \
-         empty container, got {empty:?}"
+    assert_container(
+        "the configured zone before the update",
+        &subject,
+        container_of("the configured zone before the update", &created),
     );
 
     let configured = call(
@@ -462,6 +463,12 @@ async fn a_feature_configured_on_a_zone_is_what_its_projection_then_reports() {
         configured.status, configured.body
     );
 
+    // The zone the update configured now carries that guardrail's entry too — the row it was
+    // created as, with the guardrail the update turned on.
+    let after = Row {
+        requested: &[CONFIGURABLE_GUARDRAIL],
+        ..private_row(&subject)
+    };
     for (reader, reply) in [
         ("GetHostedZone", get_zone(&router, &zone_id).await),
         (
@@ -470,25 +477,15 @@ async fn a_feature_configured_on_a_zone_is_what_its_projection_then_reports() {
         ),
     ] {
         let case = format!("the zone the guardrail was turned on for, projected by {reader}");
-        let container = container_of(&case, &reply);
-        let reported = read_guardrail_set(container);
-        let expected = Some(vec![(
-            CONFIGURABLE_GUARDRAIL.to_string(),
-            CHANGE_GUARDRAIL_ENABLED.to_string(),
-        )]);
-        assert_eq!(
-            reported, expected,
-            "case {case:?}: expected the guardrail entries {expected:?}, got {reported:?}; \
-             container {container:?}"
-        );
+        assert_container(&case, &after, container_of(&case, &reply));
     }
 
-    // The zone beside it reports nothing, so the member tracks the zone and not the account.
+    // The zone beside it reports only what it started with, so the member tracks the zone and
+    // not the account.
     let read = get_zone(&router, &untouched).await;
-    let container = container_of("the zone beside the configured one", &read);
-    assert!(
-        container.trim().is_empty(),
-        "the zone beside the configured one: nothing was configured on it, so it still \
-         reports the empty container, got {container:?}"
+    assert_container(
+        "the zone beside the configured one",
+        &contrast,
+        container_of("the zone beside the configured one", &read),
     );
 }

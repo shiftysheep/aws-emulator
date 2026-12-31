@@ -188,9 +188,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if state::is_reserved_security_group_name(group_name) {
             return Err(state::reserved_security_group_name(group_name));
         }
-        // A character beyond ASCII is a refusal of the PARAMETER, worded the one way this
-        // crate words that class ([`state::beyond_ascii_parameter_message`]), so a caller reads
-        // one sentence whichever member of whichever operation carried them.
+        // A character beyond ASCII is refused by the screen this API holds every parameter's
+        // text to, in the one sentence this crate words that class with
+        // ([`state::beyond_ascii_parameter_message`]) — the same sentence a key pair's name and
+        // a placement group's name earn — so a caller reads one sentence whichever member
+        // carried them, ahead of the rule this member's own validator states.
         if !group_name.is_ascii() {
             return Err(state::invalid_parameter_value(
                 state::beyond_ascii_parameter_message(
@@ -199,25 +201,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ));
         }
+        // A character outside the set the member publishes makes the value no security group
+        // name at all, and EC2 states that as the NAME being invalid: one sentence that states
+        // the whole valid-name rule ([`state::invalid_security_group_name_message`]), echoing
+        // nothing of the request.
         if !state::is_security_group_text(group_name) {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({group_name}) for parameter groupName is invalid. \
-                 Valid characters: a-z, A-Z, 0-9, spaces, and {punctuation}",
-                punctuation = state::SECURITY_GROUP_PUNCTUATION,
-            )));
+            return Err(state::invalid_parameter_value(
+                state::invalid_security_group_name_message(),
+            ));
         }
         if group_name.starts_with(state::SECURITY_GROUP_ID_PREFIX) {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({group_name}) for parameter groupName is invalid. \
-                 Group name cannot start with {prefix}",
-                prefix = state::SECURITY_GROUP_ID_PREFIX,
-            )));
+            return Err(state::invalid_parameter_value(
+                state::security_group_name_in_id_form_message(group_name),
+            ));
         }
 
         // "A description for the security group. Constraints: Up to 255 characters in
         // length. Valid characters: a-z, A-Z, 0-9, spaces, and ._-:/()#,@[]+=&;{}!$*"
         // (`$Description`) — the same alphabet and bound as the name, minus the `sg-`
-        // rule, which is a rule about ids and so is a rule about names only.
+        // rule, which is a rule about ids and so is a rule about names only. The two members
+        // are refused in DIFFERENT words: the name's own validator states its whole rule in one
+        // sentence ([`state::invalid_security_group_name_message`]), where the description is
+        // refused by the parameter screen that names the member and the bound — which is what
+        // the replayed recording of each carries.
         let description = input.description.as_str();
         if description.is_empty() {
             return Err(state::missing_parameter(
@@ -233,6 +239,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ));
         }
+        // A character beyond ASCII is refused by the screen this API holds every parameter's
+        // text to, the way the name's is, ahead of the member's own alphabet.
         if !description.is_ascii() {
             return Err(state::invalid_parameter_value(
                 state::beyond_ascii_parameter_message(

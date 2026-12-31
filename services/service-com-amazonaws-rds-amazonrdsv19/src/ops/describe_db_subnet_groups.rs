@@ -166,39 +166,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
-        let store = state.lock();
+        // The candidates are read under the guard and the guard is RELEASED with this scope:
+        // the owner of subnets is reached below through the in-process callback, which cannot be
+        // awaited while this service's one lock is held.
+        let candidates: Vec<crate::state::DbSubnetGroupRecord> = {
+            let store = state.lock();
 
-        // RDS is regional: a request sees only the DB subnet groups of the region it
-        // was signed for. A name that names no stored group is the modelled 404
-        // ("DBSubnetGroupName doesn't refer to an existing DB subnet group"), not an
-        // empty list — which is what lets a caller branch on "no such group". The name
-        // is folded the way `CreateDBSubnetGroup` stores it.
-        let candidates: Vec<crate::state::DbSubnetGroupRecord> = match &input.db_subnet_group_name
-        {
-            Some(requested) => {
-                let name = requested.to_ascii_lowercase();
-                let record = store
-                    .resolve_db_subnet_group(&region, &name)
-                    .ok_or_else(|| {
-                        DescribeDBSubnetGroupsError::from(
-                            DescribeDBSubnetGroupsErrorModeled::DBSubnetGroupNotFoundFault(
-                                DBSubnetGroupNotFoundFault {
-                                    message: Some(
-                                        crate::state::db_subnet_group_not_found_message(&name),
-                                    ),
-                                },
-                            ),
-                        )
-                    })?;
-                vec![record]
+            // RDS is regional: a request sees only the DB subnet groups of the region it
+            // was signed for. A name that names no stored group is the modelled 404
+            // ("DBSubnetGroupName doesn't refer to an existing DB subnet group"), not an
+            // empty list — which is what lets a caller branch on "no such group". The name
+            // is folded the way `CreateDBSubnetGroup` stores it.
+            match &input.db_subnet_group_name {
+                Some(requested) => {
+                    let name = requested.to_ascii_lowercase();
+                    let record = store
+                        .resolve_db_subnet_group(&region, &name)
+                        .ok_or_else(|| {
+                            DescribeDBSubnetGroupsError::from(
+                                DescribeDBSubnetGroupsErrorModeled::DBSubnetGroupNotFoundFault(
+                                    DBSubnetGroupNotFoundFault {
+                                        message: Some(
+                                            crate::state::db_subnet_group_not_found_message(&name),
+                                        ),
+                                    },
+                                ),
+                            )
+                        })?;
+                    vec![record]
+                }
+                None => store.visible_db_subnet_groups(&region),
             }
-            None => store.visible_db_subnet_groups(&region),
         };
 
-        let matching: Vec<(String, DBSubnetGroup)> = candidates
-            .into_iter()
-            .map(|record| (record.name.clone(), record.to_wire()))
-            .collect();
+        // WHICH network types each group supports is read from its subnets as the owner of
+        // subnets reports them NOW: a client associates an IPv6 CIDR block with a subnet after
+        // the group was created, and from then on the group "can support … the IPv4 and the IPv6
+        // protocols (DUAL)" — so the report asks EC2 for the group's own subnets rather than
+        // answering from the records this service kept when the group was written
+        // ([`crate::state::supported_network_types_of`]). A hop that could not be made is
+        // evidence of nothing, and the group then reports the types its stored subnets carry.
+        //
+        // The work is bounded by this service's own state and not by the request: one hop per
+        // group the Region holds (capped by its DB subnet group quota), each asking about at
+        // most the subnets one group may hold
+        // ([`crate::state::MAX_SUBNETS_PER_DB_SUBNET_GROUP`]).
+        let mut matching: Vec<(String, DBSubnetGroup)> = Vec::with_capacity(candidates.len());
+        for record in candidates {
+            let zones = crate::state::subnet_zones(ctx, &region, &record.subnet_ids).await;
+            let supported = match zones.every_subnet_is_addressed_in_ipv6(&record.subnet_ids) {
+                true => crate::state::supported_network_types_of(true),
+                false => record.supported_network_types(),
+            };
+            matching.push((record.name.clone(), record.to_wire_supporting(supported)));
+        }
 
         // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
         // token this codec could not have produced is refused: see `crate::state::paginate`.

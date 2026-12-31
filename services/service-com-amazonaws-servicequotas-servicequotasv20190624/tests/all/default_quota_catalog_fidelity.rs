@@ -285,6 +285,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("acm", "Certificate Manager"),
     ("agent-registry", "Agent Registry"),
     ("aiops", "Amazon AI Operations"),
+    // `AWS/Usage` publishes AWS Amplify Gen3's storage counts under the service's name with no
+    // space and no `AWS` prefix, which is the dimension value the recorded default-quota
+    // listing of `amplifygen3` carries on its source-upload storage row.
+    ("amplifygen3", "AmplifyGen3"),
     // `AWS/Usage` publishes CloudWatch Application Signals' call counts under the
     // feature's name WITHOUT the `Amazon` prefix the service catalog reports for the
     // code, which is the dimension value the recorded default-quota listing of
@@ -341,6 +345,11 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("elasticache", "ElastiCache"),
     ("elasticfilesystem", "EFS"),
     ("elasticloadbalancing", "Elastic Load Balancing"),
+    // `AWS/Usage` publishes Amazon EMR's API call counts under the service's FULL display
+    // name, `Amazon` prefix and all, which is the dimension value the recorded default-quota
+    // listing of `elasticmapreduce` carries on its rate rows — unlike the EKS and serverless
+    // planes of the same product below, whose counts carry the prefixless form.
+    ("elasticmapreduce", "Amazon EMR"),
     // `AWS/Usage` publishes Amazon EMR on EKS's API call counts under the service's two
     // words without the `Amazon` prefix, which is the dimension value the recorded
     // default-quota listing of `emr-containers` carries on its throttle rows.
@@ -377,10 +386,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("glacier", "Glacier"),
     ("glue", "Glue"),
     ("imagebuilder", "EC2 Image Builder"),
-    // `AWS/Usage` publishes Amazon IVS Chat's resource counts under the service's own display
-    // name, which is the dimension value the recorded default-quota listing of `ivschat`
-    // carries on its metered row.
-    ("ivschat", "IVS Chat"),
+    // `AWS/Usage` publishes Amazon IVS Chat's resource counts under the service's name as ONE
+    // word, which is the dimension value the recorded default-quota listing of `ivschat`
+    // carries on its metered row — a dimension value with a space in it selects no data at all.
+    ("ivschat", "IVSChat"),
     ("kinesis", "Kinesis Data Streams"),
     ("kms", "KMS"),
     ("lambda", "Lambda"),
@@ -411,6 +420,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // which is the dimension value the recorded default-quota listing of `osm` carries on its
     // rate rows — not the name of the `es` code, under which OpenSearch Service is integrated.
     ("osm", "OpenSearch Memory"),
+    // AWS Payment Cryptography publishes the call counts of its data plane under the service's
+    // own full display name, `AWS` prefix and all, which is the dimension value the recorded
+    // default-quota listing of `payment-cryptography` carries on its combined data-plane rate.
+    ("payment-cryptography", "AWS Payment Cryptography"),
     ("rds", "RDS"),
     // The RDS Data API's own call counts are published under the API's own display name
     // rather than under the service's, which is the dimension value the recorded
@@ -421,6 +434,14 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("secretsmanager", "Secrets Manager"),
     ("ses", "SES"),
     ("sns", "SNS"),
+    // `AWS/Usage` publishes AWS Systems Manager Incident Manager's call counts under the
+    // service's short two-word form, which is the dimension value the recorded default-quota
+    // listing of `ssm-incidents` carries on its rate rows.
+    ("ssm-incidents", "SSM Incidents"),
+    // `AWS/Usage` publishes the Quicksetup plane's call counts under the display name the
+    // integrated-service inventory registers for the code, which is the dimension value the
+    // recorded default-quota listing of `ssm-quicksetup` carries on its rate rows.
+    ("ssm-quicksetup", "AWS Systems Manager - Quicksetup"),
     ("timestream", "Timestream"),
     // `AWS/Usage` publishes Amazon Textract's call counts under the service's own name,
     // which is the dimension value the recorded default-quota listing of `textract` carries

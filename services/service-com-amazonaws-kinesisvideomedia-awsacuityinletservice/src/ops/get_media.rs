@@ -248,24 +248,35 @@ pub const UNDECODABLE_CONTINUATION_TOKEN_MESSAGE: &str = "Illegal embedded sign 
 /// from this service's state, like every other sentence this route refuses a value with.
 const START_TIMESTAMP_OUT_OF_RANGE: &str = "StartSelector.StartTimestamp is out of range.";
 
-/// `InvalidArgumentException` (HTTP 400) for a `StartSelector$AfterFragmentNumber` that
-/// names no fragment on the stream the request addressed.
+/// `InvalidArgumentException` (HTTP 400) for a `StartSelector$AfterFragmentNumber` that is
+/// no fragment number at all: the fixed sentence Kinesis Video Streams refuses a value whose
+/// VERSION it cannot read with, then the value the request sent.
 ///
-/// One condition — a fragment number the request carried that the stream's log does not
-/// hold — stated in this family's ONE sentence for it, rendered where that sentence is
-/// stated once for both read planes
-/// ([`::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state::invalid_fragment_numbers_message`]),
-/// exactly as a stream that is not there to serve is stated once for both. The sentence
-/// carries the offending number as the REQUEST sent it and nothing this service's state
-/// holds: not the stream's registered name, not its ARN, and not which fragments it does
-/// hold, so a refusal tells a caller which of its own values missed the requirement and
-/// nothing about the stream.
-fn invalid_fragment_number(after: &str) -> GetMediaError {
-    invalid_argument(
-        ::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state::invalid_fragment_numbers_message(
-            &[after],
-        ),
-    )
+/// A fragment number is an identifier the service ISSUES, and it states what it is
+/// ([`crate::state::fragment_position_of`]) — a version, the stream it belongs to, the
+/// position in that stream's numbering and a checksum over them — so a value of any other
+/// shape is refused for the first field that does not read rather than looked for in a log.
+/// The sentence carries the offending value as the REQUEST sent it and nothing this
+/// service's state holds: not the stream's registered name, not its ARN, and not which
+/// fragments it does hold.
+fn invalid_fragment_number_version(after: &str) -> GetMediaError {
+    invalid_argument(format!("Invalid version :  {after}"))
+}
+
+/// The sentence a `StartSelector$AfterFragmentNumber` that IS a fragment number but not one
+/// of the stream the request addressed is refused with.
+///
+/// Fixed text end to end: a number names one stream's fragment, so a number issued for
+/// another stream is a number whose checksum does not hold against this one, and what the
+/// caller has to know is that the value it presented is not a fragment of the stream it
+/// addressed — not which stream issued it, nor anything else about the streams this emulator
+/// serves.
+const FRAGMENT_NUMBER_OF_ANOTHER_STREAM_MESSAGE: &str = "Invalid checksum";
+
+/// `InvalidArgumentException` (HTTP 400) for a fragment number that is not one of the
+/// addressed stream's ([`FRAGMENT_NUMBER_OF_ANOTHER_STREAM_MESSAGE`]).
+fn invalid_fragment_number_checksum() -> GetMediaError {
+    invalid_argument(FRAGMENT_NUMBER_OF_ANOTHER_STREAM_MESSAGE)
 }
 
 /// `ResourceNotFoundException` (HTTP 404). The modelled shape documents exactly one
@@ -467,6 +478,26 @@ fn missing_companion(class: MissingCompanion, selector: &StartSelector) -> GetMe
     ))
 }
 
+/// The refusal of a selector that named a FRAGMENT NUMBER beside a start point of another
+/// kind: `InvalidArgumentException` (HTTP 400) stating which start point cannot be combined
+/// with which, and then the selector the request carried.
+///
+/// `AfterFragmentNumber` is the companion of ONE selector type — "FRAGMENT_NUMBER - Start
+/// with the chunk after a specific fragment. … you must also specify the AfterFragmentNumber
+/// parameter" — and of no other: a type that names its own starting chunk is not also told to
+/// start after a fragment, and "if you choose the NOW, EARLIEST, or CONTINUATION_TOKEN as the
+/// startSelectorType, you don't provide any additional information in the startSelector"
+/// (`smithy_query(query="shape", shape="StartSelector")`). A request carrying both says two
+/// different things about where the session starts, so it is refused rather than served from
+/// one of them with the other silently ignored.
+fn fragment_number_with_another_start(selector: &StartSelector) -> GetMediaError {
+    invalid_argument(format!(
+        "FRAGMENT_NUMBER can NOT be specified with {} : {}",
+        selector.start_selector_type.as_str(),
+        rendered_start_selector(selector)
+    ))
+}
+
 /// The `StartSelector` a request carried, rendered as a modelled structure renders: the
 /// shape's name over its four members, in the order the model declares them, each either
 /// the value the request stated for it or the one spelling of a member the request left
@@ -567,30 +598,52 @@ fn newest_stamp(
     fragments.iter().map(stamp).max().unwrap_or_default()
 }
 
-/// Where a session starts, given which of the log's fragments the read has to DELIVER:
-/// the LOWEST index of those fragments, and the end of the log when it has none to
+/// The chunks of one stream in the order a session delivers them: the indexes into
+/// `fragments`, ordered by the fragment number each chunk carries.
+///
+/// The returned stream's order is the operation's own: "Kinesis Video Streams then returns
+/// a stream of chunks in order by fragment number." That numbering is what a stream's chunks
+/// ARE a sequence in — one number is minted per fragment as it is taken in
+/// ([`crate::state::MediaStream::next_fragment_number`]) — while the log is held in one
+/// order only, by the instant the producer captured each fragment at
+/// ([`crate::state::MediaStream::fragments`]), which is not the numbering's wherever a
+/// producer session names instants an earlier one already covered. So every cursor this
+/// handler resolves is a place in THIS order and a session is a run of it, rather than a run
+/// of the vector: that is what makes a resumption hand over exactly the chunks the stream
+/// numbered after the one it stopped at, with none of them repeated and none skipped.
+///
+/// A stable sort, so two chunks whose numbers compare equal — which the stream's own
+/// numbering never mints, since a number names one chunk of a stream for its whole
+/// lifetime — keep the order the log holds them in rather than an arbitrary one.
+fn delivery_order(fragments: &[crate::state::Fragment]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..fragments.len()).collect();
+    order.sort_by(|left, right| {
+        fragment_number_order(
+            &fragments[*left].fragment_number,
+            &fragments[*right].fragment_number,
+        )
+    });
+    order
+}
+
+/// Where a session starts, given which of the stream's chunks the read has to DELIVER: the
+/// offset into `order` of the FIRST of them, and the end of the run when it has none to
 /// deliver.
 ///
-/// The one rule every cursor this handler resolves from a fragment's own properties
-/// follows. A session is a CONTIGUOUS run of the log to its end, and the log is held in one
-/// order only — by the instant the producer captured each fragment at
-/// ([`crate::state::MediaStream::fragments`]) — so for any OTHER property of a fragment
-/// index order and that property's order need not agree: the first fragment the read has to
-/// deliver can sit behind another it also has to deliver, and starting at the one named
-/// instead would leave that other fragment undelivered by every read of that kind. Taking
-/// the lowest index leaves none of them behind, at the cost of also re-delivering the
-/// chunks that sit between them in the log — which is the safe side, since a repeated chunk
-/// is media the client already has while a skipped one is media no read would ever hand it
-/// (the same reading the continuation tokens a session hands out follow). Where the log IS
-/// ordered by the property being read, that index is the only one that qualifies anyway.
+/// The one rule every cursor this handler resolves follows. A session is a run of the
+/// stream's chunks in fragment-number order to the end ([`delivery_order`]), so it starts at
+/// the earliest-numbered chunk it has to deliver and carries every chunk the stream numbered
+/// after that one — the chunks a read of that kind has to hand over are never left behind,
+/// and a chunk the session already delivered is never repeated.
 fn cursor_delivering(
+    order: &[usize],
     fragments: &[crate::state::Fragment],
     delivers: impl Fn(&crate::state::Fragment) -> bool,
 ) -> usize {
-    fragments
+    order
         .iter()
-        .position(delivers)
-        .unwrap_or(fragments.len())
+        .position(|index| fragments.get(*index).is_some_and(&delivers))
+        .unwrap_or(order.len())
 }
 
 /// Where a session starts when the chunk it has to start with is named by one of a
@@ -598,11 +651,12 @@ fn cursor_delivering(
 /// `wanted` resolves to ([`cursor_delivering`]).
 ///
 /// The chunks that CONTAIN the instant `wanted` are the ones carrying the newest stamp that
-/// is not after it, and the session delivers them and everything stamped later, so a run of
+/// is not after it, and the session delivers them and everything numbered later, so a run of
 /// fragments sharing one instant is delivered whole rather than reduced to its newest
 /// member. An instant older than every fragment carries no such stamp, so every fragment
 /// held is one the read has to deliver and the cursor lands on the earliest chunk.
 fn cursor_from_stamp(
+    order: &[usize],
     fragments: &[crate::state::Fragment],
     stamp: impl Fn(&crate::state::Fragment) -> i64,
     wanted: i64,
@@ -614,15 +668,15 @@ fn cursor_from_stamp(
             (at <= wanted).then_some(at)
         })
         .max();
-    cursor_delivering(fragments, |fragment| match covering {
+    cursor_delivering(order, fragments, |fragment| match covering {
         Some(covering) => stamp(fragment) >= covering,
         None => true,
     })
 }
 
 /// Where a session starts when the chunk it has to start with is THE LATEST CHUNK on the
-/// stream: the cursor of the ONE fragment this stream numbered last ([`cursor_delivering`]),
-/// and the end of a log that holds no chunk at all.
+/// stream: the cursor of the ONE fragment this stream numbered last, which is the last place
+/// in the delivery order, and the end of a log that holds no chunk at all.
 ///
 /// "NOW - Start with the latest chunk on the stream" names ONE chunk — the newest — which
 /// the model states beside "EARLIEST - Start with earliest available chunk on the stream",
@@ -635,68 +689,30 @@ fn cursor_from_stamp(
 /// ([`crate::service::put_media`]) — so resolving this from the newest stamp would start the
 /// session at the first chunk of the newest producer session rather than at its latest, and
 /// for a log one session wrote would answer the whole backlog an `EARLIEST` read answers.
-///
-/// The session still runs contiguously from there to the end of the log, as every cursor
-/// this handler resolves does ([`cursor_delivering`]): the log is held in capture order, so
-/// a chunk the producer captured after the latest-received one sits behind it in the log and
-/// is carried with it.
-fn cursor_at_the_latest_chunk(fragments: &[crate::state::Fragment]) -> usize {
-    let latest = fragments
-        .iter()
-        .map(|fragment| fragment.fragment_number.as_str())
-        .max_by(|left, right| fragment_number_order(left, right));
-    match latest {
-        Some(latest) => {
-            cursor_delivering(fragments, |fragment| fragment.fragment_number == latest)
-        }
-        None => fragments.len(),
-    }
+fn cursor_at_the_latest_chunk(order: &[usize]) -> usize {
+    order.len().saturating_sub(1)
 }
 
-/// Where a session starts when the chunk it has to start with is named by the fragment it
-/// starts AFTER: the cursor of the fragments this stream numbered after `after`
-/// ([`cursor_delivering`]).
+/// Where a session starts when the chunk it has to start with is named by the position in
+/// the stream's numbering it starts AFTER: the cursor of the chunks this stream numbered
+/// after `after` ([`cursor_delivering`]).
 ///
-/// "FRAGMENT_NUMBER - Start with the chunk after a specific fragment" makes the caller's
-/// value a resumption cursor over the stream's NUMBERING, so the chunks the read has to
-/// deliver are the ones whose number the stream minted after that one
-/// ([`fragment_number_order`] states that numbering's order). Numbers are minted in the
-/// order fragments are RECEIVED while the log is held in capture order
-/// ([`crate::state::MediaStream::fragments`]), so a fragment numbered later can sit at a
-/// lower index, which is why this is resolved like any other cursor over a property the
-/// index order need not run with rather than as the named fragment's own index plus one.
-fn cursor_after_fragment_number(fragments: &[crate::state::Fragment], after: &str) -> usize {
-    cursor_delivering(fragments, |fragment| {
-        fragment_number_order(&fragment.fragment_number, after) == ::std::cmp::Ordering::Greater
+/// The one resolution behind both of this operation's resumption cursors — "FRAGMENT_NUMBER
+/// - Start with the chunk after a specific fragment", whose position the request's own
+/// fragment number states, and "CONTINUATION_TOKEN - Read using the specified continuation
+/// token", whose position is the one the session holding that token was delivered through
+/// ([`crate::state::ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::record_continuation`]).
+/// Both express one intent over one numbering, so both answer the chunks the stream numbered
+/// after the named position and neither re-delivers one at or before it.
+fn cursor_after_position(
+    order: &[usize],
+    fragments: &[crate::state::Fragment],
+    after: u64,
+) -> usize {
+    cursor_delivering(order, fragments, |fragment| {
+        crate::state::fragment_position_in(&fragment.fragment_number)
+            .is_some_and(|position| position > after)
     })
-}
-
-/// The order the chunks of one session are WRITTEN into the payload: the offsets into
-/// `run`, the contiguous slice of the log the session delivers, ordered by the fragment
-/// number each of those chunks carries.
-///
-/// The returned stream's order is the operation's own: "Kinesis Video Streams then returns
-/// a stream of chunks in order by fragment number." WHICH chunks a session delivers is a
-/// contiguous run of the log the cursor names, and the log is held in one order only — by
-/// the instant the producer captured each fragment at
-/// ([`crate::state::MediaStream::fragments`]) — so the run's index order is not the
-/// numbering's wherever a producer session names instants an earlier one already covered.
-/// The payload is therefore written in this order and not in the order the run sits in the
-/// log, so a client stitching chunks by the documented ordering reads them as the
-/// documentation states.
-///
-/// A stable sort, so two chunks whose numbers compare equal — which the stream's own
-/// numbering never mints, since a number names one chunk of a stream for its whole
-/// lifetime — keep the order the log holds them in rather than an arbitrary one.
-fn delivery_order(run: &[crate::state::Fragment]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..run.len()).collect();
-    order.sort_by(|left, right| {
-        fragment_number_order(
-            &run[*left].fragment_number,
-            &run[*right].fragment_number,
-        )
-    });
-    order
 }
 
 /// Order two fragment numbers as the stream's numbering orders them: by the VALUE of the
@@ -1113,7 +1129,8 @@ const REQUESTED_FRAGMENT_NOT_FOUND: SessionStop = SessionStop {
 /// Where a resolved request's session starts, or why it stopped before a chunk.
 #[derive(Clone, Copy, Debug)]
 enum SessionStart {
-    /// The index in the stream's log of the first chunk the session delivers.
+    /// The offset into the stream's delivery order ([`delivery_order`]) of the first chunk
+    /// the session delivers.
     At(usize),
     /// The session started, and stopped on this condition with no chunk delivered.
     Stopped(SessionStop),
@@ -1138,9 +1155,12 @@ struct ResolvedSession {
     chunks: usize,
     /// The media bytes of those chunks, for the response buffer's allocation.
     bytes: usize,
-    /// The order those chunks are written into the payload: offsets into the run the
-    /// session delivers, in fragment-number order ([`delivery_order`]).
+    /// The chunks this session answers, in the order it answers them: log indexes in
+    /// fragment-number order ([`delivery_order`]).
     order: Vec<usize>,
+    /// The position in the stream's numbering each of those chunks is delivered THROUGH,
+    /// which is what the continuation token answered with it resumes after.
+    marks: Vec<u64>,
 }
 
 /// The `GetMedia` operation.
@@ -1248,8 +1268,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in the arm that resolves the cursor from it: each companion is decoded,
         // checked and refused THERE, which is what keeps a value no cursor resolution
         // looks at from deciding whether the read is served at all.
+        //
+        // `AfterFragmentNumber` is the one exception, and it is the service's own rule rather
+        // than the schema's: it names a STARTING CHUNK of its own, so a request pairing it
+        // with a type that names another start point states two of them and is refused
+        // ([`fragment_number_with_another_start`]) instead of being served from one with the
+        // other ignored.
         let selector = &input.start_selector;
         let selector_type = selector.start_selector_type.as_str();
+        if selector_type != "FRAGMENT_NUMBER" && selector.after_fragment_number.is_some() {
+            return Err(fragment_number_with_another_start(selector));
+        }
         match selector_type {
             "FRAGMENT_NUMBER" if selector.after_fragment_number.is_none() => {
                 return Err(missing_companion(
@@ -1304,6 +1333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             chunks,
             bytes,
             order,
+            marks,
         } = {
             // The stream is the Kinesis Video Streams control plane's resource, so it
             // is resolved in that registry in the shared engine; this store holds only
@@ -1332,6 +1362,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(invalid_endpoint());
             }
             let fragments = stream.fragments;
+            // The order this stream's chunks are a sequence in, which is the order a session
+            // delivers a run of ([`delivery_order`]): by the fragment number each carries, the
+            // numbering one number per received fragment is minted in, which the capture order
+            // the log is held in is not.
+            let delivered_in = delivery_order(fragments);
             // The instant the latest chunk on the stream reached this service: the GREATEST
             // server stamp the log carries and not the stamp of its last element, since the
             // log is held in capture order ([`crate::state::MediaStream::fragments`]) and
@@ -1349,34 +1384,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // last and not every fragment sharing the newest server millisecond
                 // ([`cursor_at_the_latest_chunk`] states that rule). An empty log carries no
                 // chunk at all, and its cursor sits at its end.
-                "NOW" => SessionStart::At(cursor_at_the_latest_chunk(fragments)),
+                "NOW" => SessionStart::At(cursor_at_the_latest_chunk(&delivered_in)),
                 // "FRAGMENT_NUMBER - Start with the chunk AFTER a specific fragment."
                 "FRAGMENT_NUMBER" => {
                     let after = selector.after_fragment_number.as_deref().unwrap_or_default();
-                    if fragments
-                        .iter()
-                        .any(|fragment| fragment.fragment_number == after)
-                    {
+                    // The value is read back as the identifier this service ISSUES: a
+                    // fragment number states the stream it belongs to and the position in
+                    // that stream's numbering, so the two ways it can fail to be a fragment
+                    // number of the addressed stream are the two sentences this route refuses
+                    // it with, decided from the value itself rather than from what the log
+                    // happens to hold ([`crate::state::fragment_position_of`]).
+                    let after = match stream.fragment_position(after) {
+                        Ok(position) => position,
+                        Err(crate::state::FragmentNumberFault::Version) => {
+                            return Err(invalid_fragment_number_version(after))
+                        }
+                        Err(crate::state::FragmentNumberFault::Checksum) => {
+                            return Err(invalid_fragment_number_checksum())
+                        }
+                    };
+                    if fragments.iter().any(|fragment| {
+                        crate::state::fragment_position_in(&fragment.fragment_number)
+                            == Some(after)
+                    }) {
                         // The chunks to deliver are the ones this stream numbered after the
                         // one the caller named, wherever the log holds them
-                        // ([`cursor_after_fragment_number`]).
-                        SessionStart::At(cursor_after_fragment_number(fragments, after))
-                    } else if stream.names_a_dropped_fragment(after) {
-                        // A number this stream MINTED whose chunk its log no longer
-                        // holds names a fragment of the stream that is not there to
-                        // start after: the documented condition, reported in the
-                        // payload of the session it stops rather than as a refusal of
-                        // the caller's value, which is not invalid.
-                        SessionStart::Stopped(REQUESTED_FRAGMENT_NOT_FOUND)
+                        // ([`cursor_after_position`]).
+                        SessionStart::At(cursor_after_position(&delivered_in, fragments, after))
                     } else {
-                        // A number no fragment of this stream was ever stored under
-                        // names nothing on it, so no session starts. The stream
-                        // exists, so this is an invalid argument and not the one
-                        // condition `ResourceNotFoundException` documents ("The
-                        // stream with the given name does not exist"). The sentence
-                        // states the fragment number the REQUEST carried and nothing
-                        // this store holds.
-                        return Err(invalid_fragment_number(after));
+                        // A number of THIS stream whose chunk its log does not hold names a
+                        // fragment of the stream that is not there to start after: the
+                        // documented condition, reported in the payload of the session it
+                        // stops rather than as a refusal of the caller's value, which is a
+                        // fragment number of this stream and so not invalid.
+                        SessionStart::Stopped(REQUESTED_FRAGMENT_NOT_FOUND)
                     }
                 }
                 // "PRODUCER_TIMESTAMP or SERVER_TIMESTAMP - Start with the chunk
@@ -1406,14 +1447,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         } else {
                             server_millis_of
                         };
-                    SessionStart::At(cursor_from_stamp(fragments, stamp, wanted))
+                    SessionStart::At(cursor_from_stamp(
+                        &delivered_in,
+                        fragments,
+                        stamp,
+                        wanted,
+                    ))
                 }
                 // "CONTINUATION_TOKEN - Read using the specified continuation token":
-                // the cursor is the one this service recorded when it minted the token,
-                // which the log keeps naming the first fragment the session it resumes
-                // has not been handed ([`crate::state::MediaStream::insert_fragment`]) —
-                // the same reading every cursor resolved here follows
-                // ([`cursor_delivering`]). A token it never minted (or one minted for
+                // the cursor is the one this service recorded when it minted the token —
+                // the position in this stream's numbering the session holding it was
+                // delivered THROUGH — so the read resumes with the chunks the stream
+                // numbered after that one, which is "the next chunk where the last request
+                // terminated" and never a chunk that session already had
+                // ([`cursor_after_position`]). A token it never minted (or one minted for
                 // another stream) names no chunk.
                 "CONTINUATION_TOKEN" => {
                     let token = selector.continuation_token.as_deref().unwrap_or_default();
@@ -1425,38 +1472,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     if store.continuation_token_has_expired(token, &stream.arn, now) {
                         return Err(expired_continuation_token());
                     }
-                    match store.continuation(token, &stream.arn) {
-                        Some(index) => SessionStart::At(index),
-                        // A cursor of THIS log whose fragment has since been dropped
-                        // still names a fragment of the stream —
-                        // one that is not there to resume at — which is the same
-                        // documented condition the fragment-number arm above reports,
-                        // and reported the same way.
-                        None if store.cursor_names_a_dropped_fragment(token, &stream.arn) => {
-                            SessionStart::Stopped(REQUESTED_FRAGMENT_NOT_FOUND)
+                    // A cursor of THIS log the session resuming on it is owed a dropped
+                    // chunk for still names fragments of the stream — ones that are not
+                    // there to resume with — which is the same documented condition the
+                    // fragment-number arm above reports, and reported the same way.
+                    if store.cursor_names_a_dropped_fragment(token, &stream.arn) {
+                        SessionStart::Stopped(REQUESTED_FRAGMENT_NOT_FOUND)
+                    } else {
+                        match store.continuation(token, &stream.arn) {
+                            Some(delivered_through) => SessionStart::At(cursor_after_position(
+                                &delivered_in,
+                                fragments,
+                                delivered_through,
+                            )),
+                            // A token this service cannot place on the stream at all is a
+                            // token it cannot decode, whatever text it carries.
+                            None => {
+                                return Err(invalid_argument(
+                                    UNDECODABLE_CONTINUATION_TOKEN_MESSAGE,
+                                ))
+                            }
                         }
-                        // A token this service cannot place on the stream at all is a
-                        // token it cannot decode, whatever text it carries.
-                        None => return Err(invalid_argument(UNDECODABLE_CONTINUATION_TOKEN_MESSAGE)),
                     }
                 }
                 // Every modelled selector type is handled above, and an unmodelled one
                 // was already refused.
                 _ => SessionStart::At(0),
             };
-            // A cursor at or past the end of the log names no chunk, which is an empty
-            // payload rather than a failure. A session an error stopped delivers none.
+            // A cursor at or past the end of the delivery order names no chunk, which is an
+            // empty payload rather than a failure. A session an error stopped delivers none.
             let start = match start {
-                SessionStart::At(index) => SessionStart::At(index.min(fragments.len())),
+                SessionStart::At(at) => SessionStart::At(at.min(delivered_in.len())),
                 stopped @ SessionStart::Stopped(_) => stopped,
             };
-            // How much of the log this session carries: one session's worth of media,
+            // How much of the stream this session carries: one session's worth of media,
             // and always at least one chunk so a stream of oversized fragments still
-            // makes progress.
+            // makes progress. Counted over the delivery order, which is the order the
+            // chunks are answered in.
             let mut chunks = 0usize;
             let mut bytes = 0usize;
-            if let SessionStart::At(start) = start {
-                for fragment in &fragments[start..] {
+            if let SessionStart::At(at) = start {
+                for index in delivered_in.get(at..).unwrap_or_default() {
+                    let Some(fragment) = fragments.get(*index) else {
+                        continue;
+                    };
                     let grown = bytes.saturating_add(fragment.chunk.len());
                     // The framing this chunk will carry counts against the session too:
                     // measuring media bytes alone would let a long run of tiny chunks
@@ -1471,14 +1530,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     chunks += 1;
                 }
             }
-            // The order those chunks are written into the payload: the documented order of
-            // the returned stream, which the run's own index order is not whenever a
-            // producer session named instants an earlier one already covered.
-            let order = match start {
-                SessionStart::At(start) => {
-                    delivery_order(&fragments[start..start.saturating_add(chunks)])
+            // The chunks this session answers, in the order it answers them: the stream's
+            // own, by fragment number ([`delivery_order`]), as log indexes — beside the
+            // position in the stream's numbering each of them is delivered THROUGH, which is
+            // what the continuation token answered with that chunk resumes after.
+            let (order, marks) = match start {
+                SessionStart::At(at) => {
+                    let order: Vec<usize> = delivered_in
+                        .get(at..at.saturating_add(chunks))
+                        .unwrap_or_default()
+                        .to_vec();
+                    let marks: Vec<u64> = order
+                        .iter()
+                        .map(|index| {
+                            fragments
+                                .get(*index)
+                                .and_then(|fragment| {
+                                    crate::state::fragment_position_in(&fragment.fragment_number)
+                                })
+                                .unwrap_or_default()
+                        })
+                        .collect();
+                    (order, marks)
                 }
-                SessionStart::Stopped(_) => Vec::new(),
+                SessionStart::Stopped(_) => (Vec::new(), Vec::new()),
             };
             ResolvedSession {
                 stream_name: stream.name.clone(),
@@ -1489,6 +1564,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 chunks,
                 bytes,
                 order,
+                marks,
             }
         };
 
@@ -1526,7 +1602,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // states it, and no media: the response was already answered 200, so the
         // condition reaches the client as the `Tags` element the session ends with.
         let start = match start {
-            SessionStart::At(index) => index,
+            SessionStart::At(at) => at,
             SessionStart::Stopped(stop) => {
                 drop(store);
                 tracing::debug!(
@@ -1546,51 +1622,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // One continuation token per emitted chunk, each resuming with the chunks of this
-        // session the client has not been handed yet — which is what makes two sequential
-        // calls deliver every chunk of the stream between them. A cursor names ONE position
-        // in the log, and the chunks a session has left can sit either side of the ones it
-        // already delivered once the two orders disagree, so the token a chunk carries names
-        // the LOWEST log position still to deliver after it: everything the session had left
-        // is then delivered by the read that resumes there, at the cost of repeating a chunk
-        // that sits behind it in the log — which is the safe side of "get the next chunk
-        // where the last request terminated", since a repeated chunk is media the client
-        // already has while a skipped one is media no read would ever hand it. The token the
-        // last chunk carries resumes past the whole run, where a session that delivered
-        // everything stops. Where the delivered order IS the log's own — every read of a log
-        // a single in-order producer wrote — that position is the one right after the chunk
-        // itself, so such a session repeats nothing.
-        //
-        // The cursor is recorded on the stream's own log, which moves it with the fragments
-        // every later write shifts and hands it the fragment a later write takes into the log
-        // BEHIND it, so the session it resumes still delivers media no read of that cursor
-        // chain would otherwise hand over
-        // ([`crate::state::MediaStream::insert_fragment`]).
-        //
-        // Walked once from the end of the run, so each chunk's resume position is the
-        // running lowest offset of the chunks behind it in the delivered order.
-        let mut resume_positions = vec![chunks; order.len()];
-        let mut lowest_left = chunks;
-        for delivered in (0..order.len()).rev() {
-            resume_positions[delivered] = lowest_left;
-            lowest_left = lowest_left.min(order[delivered]);
-        }
-        let tokens: Vec<String> = resume_positions
+        // One continuation token per emitted chunk, each resuming with the chunks the client
+        // has not been handed yet — which is what makes two sequential calls deliver every
+        // chunk of the stream between them. A chunk's token is recorded as the position in
+        // this stream's numbering the session has been delivered THROUGH once that chunk has
+        // been handed over, which is that chunk's own position: a session answers the stream's
+        // chunks in the order they are numbered ([`delivery_order`]), so the read that resumes
+        // on it is handed the chunks numbered after that one — "the next chunk where the last
+        // request terminated", with nothing the client already has repeated and nothing the
+        // stream numbered later skipped, whatever the log does between the two calls.
+        let tokens: Vec<String> = marks
             .iter()
-            .map(|resume_at| {
-                store.record_continuation(
-                    &stream_arn,
-                    stream_id,
-                    start.saturating_add(*resume_at),
-                    now,
-                )
+            .map(|delivered_through| {
+                store.record_continuation(&stream_arn, stream_id, *delivered_through, now)
             })
             .collect();
 
         // The payload: each stored chunk, carrying its own `Tags` element inside the
         // Segment its media sits in ([`push_framed_chunk`]). The media bytes are read
-        // once, straight out of the store. The slice is
-        // taken through `get`, so the cursor can only ever bound the run the block
+        // once, straight out of the store. Each chunk is
+        // taken through `get`, so the delivery order can only ever name the chunks the block
         // above measured under this same lock — and a registered stream with no log
         // here carries no chunk at all, which is the empty payload.
         let mut payload =
@@ -1598,35 +1649,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let emitted = store
             .streams
             .get(&stream_arn)
-            .map_or(&[][..], |stream| stream.fragments.as_slice())
-            .get(start..start.saturating_add(chunks));
-        debug_assert!(
-            emitted.is_some(),
-            "the stream and its cursor were resolved from this same locked store"
-        );
-        if let Some(fragments) = emitted {
-            for (offset, token) in order.iter().zip(&tokens) {
-                let Some(fragment) = fragments.get(*offset) else {
-                    debug_assert!(
-                        false,
-                        "the delivery order indexes the run it was computed from"
-                    );
-                    continue;
-                };
-                let server_millis = server_millis_of(fragment);
-                let pairs = kvs_tag_pairs(
-                    &fragment.fragment_number,
-                    server_millis,
-                    producer_millis_of(fragment),
-                    token,
-                    // "how far behind the chunk returned in the response is from the
-                    // latest chunk on the stream". Never negative: the stamp it is
-                    // measured from is the greatest the log carries, so no chunk's own
-                    // stamp is after it.
-                    newest_server_millis.saturating_sub(server_millis),
+            .map_or(&[][..], |stream| stream.fragments.as_slice());
+        for (index, token) in order.iter().zip(&tokens) {
+            let Some(fragment) = emitted.get(*index) else {
+                debug_assert!(
+                    false,
+                    "the delivery order indexes the log it was computed from"
                 );
-                push_framed_chunk(&mut payload, &fragment.chunk, &pairs);
-            }
+                continue;
+            };
+            let server_millis = server_millis_of(fragment);
+            let pairs = kvs_tag_pairs(
+                &fragment.fragment_number,
+                server_millis,
+                producer_millis_of(fragment),
+                token,
+                // "how far behind the chunk returned in the response is from the
+                // latest chunk on the stream". Never negative: the stamp it is
+                // measured from is the greatest the log carries, so no chunk's own
+                // stamp is after it.
+                newest_server_millis.saturating_sub(server_millis),
+            );
+            push_framed_chunk(&mut payload, &fragment.chunk, &pairs);
         }
         drop(store);
 

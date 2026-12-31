@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end cover for the ONE filter rule BOTH recommendation listings of this
-//! service apply — `ListRecommendations` over the account-level recommendations
-//! and `ListOrganizationRecommendations` over the organization-level ones — and
-//! for the ONE projection all four recommendation views report, driven over HTTP
-//! through the same `MultiServiceRouter` the emulator serves with.
+//! End-to-end cover for the ONE filter rule every read of this service that
+//! selects a stored recommendation applies, over the two listings that model the
+//! whole filter set — `ListRecommendations` over the account-level
+//! recommendations and `ListOrganizationRecommendations` over the
+//! organization-level ones — and for the ONE projection all four recommendation
+//! views report, driven over HTTP through the same `MultiServiceRouter` the
+//! emulator serves with.
+//!
+//! `ListRecommendationsForResource` applies that same rule to the recommendation
+//! behind each of its rows, over the two filters it models (`pillar` and the
+//! check equality it models as `checkArn`). Which reads select with the
+//! predicate is enumerated once, above it in `src/state.rs`; that read is driven
+//! against its sibling reads by `tests/all/list_filter_predicates.rs`, which is
+//! why the table below stays the two listings that carry the whole filter set.
 //!
 //! The filter rule, over a TABLE of filter combinations rather than one call per
 //! operation: a listing reports exactly the stored recommendations its filters

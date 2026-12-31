@@ -14,10 +14,12 @@
 //! cluster is already registered with is refused with `ValidationException`, since a
 //! virtual cluster maps 1:1 onto a Kubernetes namespace.
 //!
-//! The `containerProvider` itself names a cluster of ANOTHER service, so it is resolved
-//! against that service before anything is minted
-//! ([`crate::state::resolve_container_cluster`]): an id Amazon EKS holds no cluster for
-//! registers nothing and is refused with the modelled `ValidationException`.
+//! The `containerProvider` itself names a cluster of ANOTHER service, so the cluster AND
+//! the namespace the registration maps onto are both resolved against that service before
+//! anything is minted ([`crate::state::resolve_container_cluster`],
+//! [`crate::state::resolve_provider_namespace`]): an id Amazon EKS holds no cluster for,
+//! and a namespace that cluster does not hold, each register nothing and are refused with
+//! the modelled `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -207,6 +209,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // And the NAMESPACE of that cluster this registration would map onto is not a
+        // resource of this service either: it is an object of the cluster, so it is
+        // resolved against the service that holds it on the same terms
+        // ([`crate::state::resolve_provider_namespace`]) and before anything is minted. A
+        // registration on a namespace the cluster does not have could never run a job —
+        // there is nothing for Amazon EMR to be registered WITH — so it registers nothing
+        // and is refused, while a namespace that cannot be resolved at all grounds no
+        // refusal. A `containerProvider` naming no namespace maps onto none, so there is
+        // nothing to resolve for it.
+        if let Some(namespace) = crate::state::provider_namespace(&input.container_provider) {
+            if crate::state::resolve_provider_namespace(
+                &*self.engine,
+                &region,
+                &input.container_provider.id,
+                namespace,
+            ) == crate::state::NamespaceResolution::NotHeld
+            {
+                return Err(CreateVirtualClusterErrorModeled::ValidationException(
+                    ValidationException {
+                        // The one wording of a namespace the cluster does not hold
+                        // ([`crate::state::namespace_not_found_message`]): fixed text
+                        // around the namespace the request named.
+                        message: Some(crate::state::namespace_not_found_message(namespace)),
+                    },
+                )
+                .into());
+            }
+        }
         // The request this `clientToken` stands for, digested before the store is locked:
         // it depends on nothing in state, and the lock is what serialises racing creates
         // that share one token.
@@ -289,15 +319,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than refused by itself. A request whose `containerProvider` names no
         // namespace claims none, so there is nothing for it to collide with.
         if let Some(namespace) = crate::state::provider_namespace(&input.container_provider) {
-            if let Some(holder) = state
+            if state
                 .cluster_mapped_to_namespace(&region, &input.container_provider.id, namespace)
-                .map(|record| record.id.clone())
+                .is_some()
             {
                 return Err(CreateVirtualClusterErrorModeled::ValidationException(
                     ValidationException {
-                        message: Some(format!(
-                            "A virtual cluster already exists in the namespace {namespace} of container provider {}: {holder}",
-                            input.container_provider.id
+                        // The one wording of a pair that already carries a live virtual
+                        // cluster ([`crate::state::namespace_already_registered_message`]):
+                        // fixed text around the container cluster and the namespace the
+                        // request named, naming no virtual cluster of the account.
+                        message: Some(crate::state::namespace_already_registered_message(
+                            &input.container_provider.id,
+                            namespace,
                         )),
                     },
                 )

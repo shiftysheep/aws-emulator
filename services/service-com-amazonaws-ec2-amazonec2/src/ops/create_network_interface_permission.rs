@@ -26,6 +26,13 @@
 //!   `InvalidNetworkInterfaceID.NotFound`, and an interface another Amazon Web Services
 //!   service manages is not the account's to share
 //!   ([`crate::state::network_interface_cannot_be_shared`]);
+//! * the grantee has to be an account that may RECEIVE such a grant: "grants an Amazon Web
+//!   Services-authorized account permission" — an account outside that set is refused
+//!   `OperationNotPermitted` and nothing is recorded for it
+//!   ([`crate::state::account_may_receive_network_interface_permissions`],
+//!   [`crate::state::account_cannot_receive_cross_account_permissions`]), asked after the
+//!   interface so an id the account holds no interface for is refused for that id whatever
+//!   grantee the request names;
 //! * a request that would have succeeded and carries `DryRun` is answered `DryRunOperation`
 //!   and records nothing — "If you have the required permissions, the error response is
 //!   DryRunOperation" (`$DryRun`) — the point the delete answers the same flag at;
@@ -214,6 +221,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if interface.requester_managed == Some(true) {
             return Err(state::network_interface_cannot_be_shared(
                 network_interface_id,
+            ));
+        }
+
+        // WHO the grant is to, asked after the interface it is over has resolved — a request
+        // naming an interface this account holds no interface for is refused for that id
+        // whatever grantee it names. "Grants an Amazon Web Services-AUTHORIZED account
+        // permission to attach the specified network interface to an instance in their account"
+        // (`CreateNetworkInterfacePermission`): the grantee is an account enabled to receive
+        // such a grant rather than any account id a request can carry, so an account outside
+        // that set is refused and NOTHING is recorded for it — a client that reads a 200 here
+        // as "the grantee may now attach this interface" would otherwise be told a sharing
+        // posture the account does not have
+        // ([`state::account_may_receive_network_interface_permissions`] is what decides it).
+        if !state::account_may_receive_network_interface_permissions(aws_account_id) {
+            return Err(state::account_cannot_receive_cross_account_permissions(
+                aws_account_id,
             ));
         }
 

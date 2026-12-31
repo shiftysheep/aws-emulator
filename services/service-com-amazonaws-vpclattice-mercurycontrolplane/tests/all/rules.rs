@@ -687,6 +687,19 @@ async fn unknown_or_mis_parented_identifiers_are_404() {
     type Row = (&'static str, bool, String, String, String, &'static str, String);
     let cases: Vec<Row> = vec![
         (
+            // The LISTENER the rule would hang under is resolved first, on its own id, so a
+            // create naming NEITHER an existing service nor an existing listener is refused
+            // over the listener — the precedence, which a row naming only one absent
+            // resource cannot see.
+            "create under a service and a listener that both do not exist",
+            true,
+            absent_service.clone(),
+            absent_listener.clone(),
+            String::new(),
+            "Listener",
+            absent_listener.clone(),
+        ),
+        (
             "create under a service that does not exist",
             true,
             absent_service.clone(),

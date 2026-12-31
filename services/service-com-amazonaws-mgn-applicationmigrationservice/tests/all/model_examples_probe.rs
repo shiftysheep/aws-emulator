@@ -96,11 +96,7 @@ async fn a_listed_segment_fills_every_member_the_models_example_fills() {
     // code off, so it is read back in the modelled `LogicalID` form rather than merely present.
     let logical = member(case, item, "logicalID");
     assert!(
-        logical.starts_with(|character: char| character.is_ascii_alphabetic())
-            && logical
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || character == '-')
-            && (1..=255).contains(&logical.chars().count()),
+        crate::network_migration_mapper_segment_logical_ids::is_logical_id(logical),
         "case {case:?}: expected a logicalID in the modelled form (@length 1..255, @pattern \
          ^[a-zA-Z][a-zA-Z0-9-]*$), got {logical:?}"
     );

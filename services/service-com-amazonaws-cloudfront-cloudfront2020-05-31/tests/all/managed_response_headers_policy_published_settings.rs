@@ -120,7 +120,7 @@ const SECURITY_HEADERS: &[(&str, &str)] = &[
     ("XSSProtection/Protection", "true"),
     ("XSSProtection/ModeBlock", "true"),
     ("StrictTransportSecurity/Override", "false"),
-    ("StrictTransportSecurity/IncludeSubdomains", "true"),
+    ("StrictTransportSecurity/IncludeSubdomains", "false"),
     ("StrictTransportSecurity/Preload", "false"),
     (
         "StrictTransportSecurity/AccessControlMaxAgeSec",

@@ -1895,3 +1895,218 @@ async fn a_read_mixing_an_external_and_a_stored_property_reports_both() {
         "the whole of both halves fits one page, so the walk is over, got {read:?}"
     );
 }
+
+/// The greatest number of characters the modelled `Expression` admits
+/// (`@length(1..316)`, from `smithy_query(query="shape", shape="Expression")`),
+/// and the fewest an expression naming one parameter can be written in: the
+/// thirteen characters of `${Parameters.`, one letter of the parameter's name and
+/// the closing brace.
+const EXPRESSION_MAX: usize = 316;
+/// See [`EXPRESSION_MAX`].
+const EXPRESSION_MIN: usize = 15;
+
+/// A parameter reference of exactly `length` characters — `${Parameters.<name>}`,
+/// the form the modelled `Expression` pattern admits
+/// (`^(^\$\{Parameters\.[a-zA-z]+([a-zA-z_0-9]*)}$)$`) — so a row names the SIZE
+/// it is about rather than a literal.
+fn parameter_expression(length: usize) -> String {
+    let name = "v".repeat(length - EXPRESSION_MIN + 1);
+    let written = format!("${{Parameters.{name}}}");
+    assert_eq!(
+        written.chars().count(),
+        length,
+        "an expression of {length} characters must be written in {length}"
+    );
+    written
+}
+
+/// RULE: a `DataValue` carrying an `expression` carries "an expression that
+/// produces the value" — a parameter reference to be RESOLVED rather than a value
+/// of a declared type — so it is accepted for a time series property of ANY
+/// declared `dataType` and read back as what was written.
+///
+/// The rows differ along what the rule generalises over: the `dataType` the
+/// property declares (`STRING`, `DOUBLE`, `INTEGER`, `LONG`, `BOOLEAN` — a
+/// property of each, so no one scalar member is what makes a value acceptable)
+/// and the SIZE of the expression (the shortest reference the pattern admits, one
+/// in between, and the modelled maximum of 316 characters).
+#[tokio::test]
+async fn an_expression_value_is_written_to_a_property_of_any_data_type() {
+    let emulator = Emulator::new();
+    seed(&emulator).await;
+
+    // (case, the property's declared dataType, the property, the instant, the
+    //  length of the expression the entry writes)
+    let rows = [
+        ("STRING", "Status", T0, EXPRESSION_MAX),
+        ("DOUBLE", "Temp", T1, EXPRESSION_MIN),
+        ("INTEGER", "Count", T2, 64),
+        ("LONG", "Ticks", T3, EXPRESSION_MAX - 1),
+        ("BOOLEAN", "Online", T4, 128),
+    ];
+
+    for (data_type, property, time, length) in rows {
+        let case = format!("a {length}-character expression on a {data_type} property");
+        let expression = parameter_expression(length);
+        let written = emulator
+            .batch_put_property_values(
+                WORKSPACE,
+                json!([sensor_entry(
+                    property,
+                    json!([{"time": time, "value": {"expression": expression}}])
+                )]),
+            )
+            .await;
+        assert_eq!(
+            written.status, 200,
+            "case {case:?}: expected 200, got {written:?}"
+        );
+        assert_eq!(
+            written.member("errorEntries"),
+            &json!([]),
+            "case {case:?}: an expression is a value of the declared type, so the entry earns no \
+             error, got {written:?}"
+        );
+
+        let read = sensor_history(
+            &emulator,
+            property,
+            json!({"startTime": time, "endTime": time}),
+        )
+        .await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: expected 200 from the history, got {read:?}"
+        );
+        assert_eq!(
+            reported(&read),
+            vec![(time.to_string(), json!({"expression": expression}))],
+            "case {case:?}: expected the written expression back, got {read:?}"
+        );
+    }
+}
+
+/// RULE: an `expression` is held to the modelled `Expression` bounds like any
+/// other member — a value past the 316-character maximum is refused 400
+/// `ValidationException` whose clause quotes the expression the request carried
+/// WHOLE and names the member path it was sent at — and nothing of the batch is
+/// written.
+#[tokio::test]
+async fn an_expression_past_its_modelled_maximum_is_refused_quoting_it_whole() {
+    let emulator = Emulator::new();
+    seed(&emulator).await;
+
+    let expression = parameter_expression(EXPRESSION_MAX + 1);
+    let refused = emulator
+        .batch_put_property_values(
+            WORKSPACE,
+            json!([sensor_entry(
+                "Status",
+                json!([{"time": T0, "value": {"expression": expression}}])
+            )]),
+        )
+        .await;
+    assert_eq!(
+        (refused.status, refused.error_type.as_deref()),
+        (400, Some("ValidationException")),
+        "an expression past its maximum: expected a 400 ValidationException, got {refused:?}"
+    );
+    assert_eq!(
+        refused
+            .member("message")
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        format!(
+            "1 validation error detected: Value '{expression}' at \
+             'entries.1.member.propertyValues.1.member.value.expression' failed to satisfy \
+             constraint: Member must have length less than or equal to {EXPRESSION_MAX}"
+        ),
+        "the clause must quote the whole expression and name its member, got {refused:?}"
+    );
+
+    let read = sensor_history(&emulator, "Status", json!({"startTime": T0, "endTime": T0})).await;
+    assert_eq!(
+        reported(&read),
+        Vec::new(),
+        "a refused batch writes nothing, got {read:?}"
+    );
+}
+
+/// A `dataWriter` connector that refuses every entry whose value carries no
+/// parameter reference, echoing the `expression` it WAS handed — so an accepted
+/// entry is proof the expression reached the connector and a refused one names
+/// what arrived instead.
+const EXPRESSION_WRITER: &str = r#"
+def lambda_handler(event, context):
+    refusals = []
+    for entry in event["entries"]:
+        for value in entry.get("propertyValues", []):
+            expression = value.get("value", {}).get("expression", "")
+            if not expression.startswith("${Parameters."):
+                refusals.append({"errors": [{
+                    "errorCode": "NoParameterReference",
+                    "errorMessage": "the external store was handed %r" % (value.get("value"),),
+                    "entry": entry,
+                }]})
+                break
+    return {"errorEntries": refusals}
+"#;
+
+/// RULE: a value the entry carries is handed to the component type's `dataWriter`
+/// connector as the request wrote it, an `expression` included — the values of an
+/// externally stored property are set THROUGH that connector, so what it is
+/// handed is what the caller sent.
+///
+/// The connector refuses an entry whose value carries no parameter reference, so
+/// the accepted row is only accepted if the expression really arrived, and the
+/// refused row shows the probe discriminating rather than accepting everything.
+#[tokio::test]
+async fn an_expression_reaches_the_data_writer_connector() {
+    let emulator = connected(&[writer_name()], EXPRESSION_WRITER).await;
+
+    let expression = parameter_expression(EXPRESSION_MAX);
+    let accepted = emulator
+        .batch_put_property_values(
+            CONNECTED,
+            json!([{
+                "entityPropertyReference": {
+                    "entityId": CONNECTED_ENTITY,
+                    "componentName": CONNECTED_COMPONENT,
+                    "propertyName": "Temperature",
+                },
+                "propertyValues": [{"time": T0, "value": {"expression": expression}}],
+            }]),
+        )
+        .await;
+    assert_eq!(
+        accepted.status, 200,
+        "the expression write: expected 200, got {accepted:?}"
+    );
+    assert_eq!(
+        accepted.member("errorEntries"),
+        &json!([]),
+        "the connector accepts the entry it was handed the expression in, got {accepted:?}"
+    );
+
+    let refused = emulator
+        .batch_put_property_values(CONNECTED, json!([connected_entry("Temperature", 1.0)]))
+        .await;
+    assert_eq!(
+        refused.status, 200,
+        "a connector refusal is a per-entry report, not a failed call, got {refused:?}"
+    );
+    let reported: Vec<(String, String)> = refusals(&refused)
+        .into_iter()
+        .map(|(_, _, code, message)| (code, message))
+        .collect();
+    assert_eq!(
+        reported,
+        vec![(
+            "NoParameterReference".to_string(),
+            "the external store was handed {'doubleValue': 1.0}".to_string()
+        )],
+        "the connector refuses the entry carrying no parameter reference, got {refused:?}"
+    );
+}
+

@@ -124,7 +124,7 @@ async fn every_refusal_answers_at_its_shapes_status_unless_the_service_states_on
     let rows = vec![
         Row {
             case: "a gateway ARN this store holds no gateway under",
-            operation: "GetGateway",
+            operation: "GetBandwidthRateLimitSchedule",
             body: json!({ "GatewayArn": never_created_arn() }),
             shape: "ResourceNotFoundException",
             error_code: GATEWAY_NOT_FOUND,

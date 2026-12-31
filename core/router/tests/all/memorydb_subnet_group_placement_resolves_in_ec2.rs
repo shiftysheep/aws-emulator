@@ -7,16 +7,22 @@
 //! `UpdateSubnetGroup` names is resolved against the account's EC2 inventory before anything
 //! is written, and the group reports only what that inventory says:
 //!
-//! * `Subnet$SupportedNetworkTypes` is the network types the subnet's own ADDRESS FAMILIES
-//!   support — `ipv4` for a subnet with an IPv4 block, `ipv6` for one with an IPv6 block, and
-//!   both for one addressed in both, which is what that member's documentation calls a
-//!   dual-stack deployment — and `SubnetGroup$SupportedNetworkTypes` is the types EVERY
+//! * `Subnet$SupportedNetworkTypes` is the DEPLOYMENTS the subnet's own address
+//!   families can carry — `ipv4` for a subnet with an IPv4 block, `ipv6` for one with an IPv6
+//!   block, and `ipv4` beside `dual_stack` for one addressed in both, which are three of the
+//!   values the model's `NetworkType` enum declares and the three deployments that member's
+//!   documentation lists — and `SubnetGroup$SupportedNetworkTypes` is the types EVERY
 //!   subnet of the group supports, since a cluster is given addresses in whichever
 //!   subnet of the group MemoryDB places a node in. Every answer carrying a group reports them:
-//!   the create, the update and the describe alike.
+//!   the create, the update and the describe alike, each refreshed against EC2's record at the
+//!   time it answers, because a block can be associated with a subnet — or let go of again —
+//!   after the group naming it was written.
 //! * an identifier EC2 holds no subnet for is refused with the modelled
 //!   `InvalidParameterValueException` (HTTP 400) naming the offending identifiers, and the
-//!   request writes nothing.
+//!   request writes nothing;
+//! * a group places a cluster in ONE VPC, so a list whose subnets EC2 reports in different
+//!   VPCs is refused with the modelled `InvalidSubnet` (HTTP 400) naming the two subnets
+//!   that disagree, and writes nothing either.
 //!
 //! The suite lives beside the router because the network is EC2's: the VPCs and subnets below
 //! are minted by the real EC2 operations on the SAME engine that serves MemoryDB, so every
@@ -59,10 +65,12 @@ const REGION: &str = "us-west-2";
 /// The EC2 API version a client sends in an ec2Query body.
 const EC2_API_VERSION: &str = "2016-11-15";
 
-/// The network types the model's `NetworkType` enum declares for an address family, spelled
-/// out HERE rather than taken from the crate under test.
+/// The network types the model's `NetworkType` enum declares, spelled out HERE rather than
+/// taken from the crate under test: a subnet reports one per DEPLOYMENT its blocks can carry,
+/// so a subnet addressed in both families reports the dual-stack one beside its IPv4 one.
 const IPV4: &str = "ipv4";
 const IPV6: &str = "ipv6";
+const DUAL_STACK: &str = "dual_stack";
 
 /// The bounds of the page-size window `DescribeSubnetGroups` serves, and the sentence a size
 /// outside it is refused with — the service's own wording, spelled out here for the same
@@ -255,7 +263,7 @@ async fn ec2_network(
                 ],
             )
             .await;
-            network_types = vec![IPV4, IPV6];
+            network_types = vec![IPV4, DUAL_STACK];
         }
         subnets.push(Subnet {
             id: subnet_id,
@@ -483,6 +491,161 @@ async fn a_subnet_group_reports_the_network_types_ec2_holds_for_its_subnets() {
     }
 }
 
+/// The error a subnet group is refused with when the subnets it names are not all in one
+/// VPC, and the sentence that refusal carries — the service's own wording, spelled out here
+/// rather than read from the crate under test.
+const INVALID_SUBNET: &str = "InvalidSubnet";
+
+/// The sentence MemoryDB refuses two subnets of different VPCs with: fixed text around the
+/// two identifiers the request carried.
+fn different_vpcs_message(first: &str, other: &str) -> String {
+    format!("Subnets {first} and {other} are not in the same VPC.")
+}
+
+/// RULE: a subnet group places a cluster in ONE VPC, so a `SubnetIds` list whose subnets
+/// Amazon EC2 reports in different VPCs is refused with the modelled `InvalidSubnet` (HTTP
+/// 400) naming the two subnets that disagree — on the create and on the update alike —
+/// nothing is created, and a group that already exists keeps its own subnets.
+///
+/// The rows differ along what the rule generalises over: how many subnets the request
+/// names, which VPC each belongs to, where in the list the offending one sits, and whether
+/// the list spans two VPCs or three.
+#[tokio::test]
+async fn subnets_from_two_vpcs_are_refused_and_write_nothing() {
+    let router = emulator();
+    let (vpc_a, subnets_a) = ec2_network(&router, 76, &["us-west-2a", "us-west-2b"], 0).await;
+    let (_, subnets_b) = ec2_network(&router, 77, &["us-west-2a"], 0).await;
+    let (_, subnets_c) = ec2_network(&router, 78, &["us-west-2b"], 0).await;
+
+    // A group inside ONE VPC, so the refusals below can be checked against state an
+    // accepted request really left.
+    let case = "a group inside one VPC";
+    let held: Vec<&str> = subnets_a.iter().map(|subnet| subnet.id.as_str()).collect();
+    let created = served(
+        &router,
+        "CreateSubnetGroup",
+        &json!({ "SubnetGroupName": "one-vpc", "SubnetIds": held }),
+        case,
+    )
+    .await;
+    assert_placement(
+        &created["SubnetGroup"],
+        &subnets_a.iter().collect::<Vec<&Subnet>>(),
+        &vpc_a,
+        case,
+    );
+
+    // (case, the SubnetIds the request sends, the two identifiers the refusal must name)
+    let rows: Vec<(&str, Vec<&str>, (&str, &str))> = vec![
+        (
+            "one subnet from each of two VPCs",
+            vec![&subnets_a[0].id, &subnets_b[0].id],
+            (&subnets_a[0].id, &subnets_b[0].id),
+        ),
+        (
+            "the same pair in the other order",
+            vec![&subnets_b[0].id, &subnets_a[0].id],
+            (&subnets_b[0].id, &subnets_a[0].id),
+        ),
+        (
+            "two subnets of one VPC and then one of another",
+            vec![&subnets_a[0].id, &subnets_a[1].id, &subnets_b[0].id],
+            (&subnets_a[0].id, &subnets_b[0].id),
+        ),
+        (
+            "the offending subnet named first of three",
+            vec![&subnets_b[0].id, &subnets_a[0].id, &subnets_a[1].id],
+            (&subnets_b[0].id, &subnets_a[0].id),
+        ),
+        (
+            "subnets from three VPCs",
+            vec![&subnets_a[0].id, &subnets_b[0].id, &subnets_c[0].id],
+            (&subnets_a[0].id, &subnets_b[0].id),
+        ),
+    ];
+
+    for (index, (case, subnet_ids, (first, other))) in rows.iter().enumerate() {
+        let name = format!("two-vpcs-{index}");
+        let (status, refused) = memorydb(
+            &router,
+            "CreateSubnetGroup",
+            &json!({ "SubnetGroupName": name, "SubnetIds": subnet_ids }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, INVALID_SUBNET),
+            "case {case:?}: expected the modelled subnet refusal, got {status} with {refused}"
+        );
+        let message = error_message(&refused, case);
+        assert!(
+            message == different_vpcs_message(first, other)
+                || message == different_vpcs_message(other, first),
+            "case {case:?}: expected the sentence naming {first} and {other} in either \
+             order, got {message:?}"
+        );
+        // Nothing was created: the group the request named is in no listing, and the read
+        // of it is the modelled not-found fault.
+        let names = listed_names(&router, case).await;
+        assert_eq!(
+            names,
+            vec!["one-vpc".to_string()],
+            "case {case:?}: a refused create must leave the listing as it was"
+        );
+
+        // THE UPDATE follows the same rule, and leaves the group it names exactly as it
+        // was.
+        let (status, refused) = memorydb(
+            &router,
+            "UpdateSubnetGroup",
+            &json!({ "SubnetGroupName": "one-vpc", "SubnetIds": subnet_ids }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, INVALID_SUBNET),
+            "case {case:?}: an update spanning two VPCs must be refused the same way, got \
+             {status} with {refused}"
+        );
+        let message = error_message(&refused, case);
+        assert!(
+            message == different_vpcs_message(first, other)
+                || message == different_vpcs_message(other, first),
+            "case {case:?}: expected the same sentence from the update, got {message:?}"
+        );
+        let described = served(
+            &router,
+            "DescribeSubnetGroups",
+            &json!({ "SubnetGroupName": "one-vpc" }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            described["SubnetGroups"][0], created["SubnetGroup"],
+            "case {case:?}: a refused update must leave the group's placement alone, got \
+             {described}"
+        );
+    }
+
+    // A list of subnets that ARE all in one VPC is still served, so the rule refuses the
+    // mixture and not the shape of the request.
+    let case = "an update inside the one VPC";
+    let inside: Vec<&str> = vec![&subnets_a[1].id];
+    let updated = served(
+        &router,
+        "UpdateSubnetGroup",
+        &json!({ "SubnetGroupName": "one-vpc", "SubnetIds": inside }),
+        case,
+    )
+    .await;
+    assert_placement(
+        &updated["SubnetGroup"],
+        &[&subnets_a[1]],
+        &vpc_a,
+        case,
+    );
+}
+
 /// A `SubnetIds` entry EC2 holds no subnet for is refused with the modelled invalid-value
 /// error naming the offending identifiers, and the request writes nothing — on the create and
 /// on the update alike.
@@ -619,6 +782,249 @@ async fn subnet_ids_that_name_no_subnet_are_refused_and_write_nothing() {
              {described}"
         );
     }
+}
+
+/// The addressing a cluster asks for, and the error the service refuses a subnet group that
+/// cannot carry it with.
+const INVALID_VPC_STATE: &str = "InvalidVPCNetworkStateFault";
+
+/// The sentence MemoryDB refuses a cluster whose subnets carry no block of a family the
+/// requested network type needs with.
+fn without_cidr_message(network_type: &str, family: &str) -> String {
+    format!(
+        "Cannot create Cluster with requested network type:{network_type} without subnets with \
+         {family} cidr."
+    )
+}
+
+/// A node type MemoryDB publishes, and the ACL every account has, so a create below differs
+/// from its neighbours only in the addressing it asks for.
+const NODE_TYPE: &str = "db.t4g.small";
+
+/// An `ACLName` no ACL of the store uses: a create that gets PAST the network rule stops
+/// harmlessly at the ACL lookup, which is how each row below tells "the rule admitted this"
+/// from "the rule refused this".
+const ABSENT_ACL: &str = "no-acl-of-this-store";
+
+/// Ask MemoryDB to create a cluster in `subnet_group` with the addressing `network_type`, and
+/// answer `(error code, message)` — every row is refused, either by the network rule or by the
+/// ACL lookup past it.
+async fn create_cluster(
+    router: &MultiServiceRouter,
+    name: &str,
+    subnet_group: &str,
+    network_type: &str,
+    case: &str,
+) -> (String, String) {
+    let (status, answered) = memorydb(
+        router,
+        "CreateCluster",
+        &json!({
+            "ClusterName": name,
+            "NodeType": NODE_TYPE,
+            "ACLName": ABSENT_ACL,
+            "SubnetGroupName": subnet_group,
+            "NetworkType": network_type,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: every create below names an ACL no store holds, so none may be served, \
+         got {status} with {answered}"
+    );
+    (error_code(&answered), error_message(&answered, case))
+}
+
+/// RULE: a cluster is given its addresses in whichever subnet of its subnet group a node lands
+/// in, so every address family the requested `NetworkType` makes it reachable in must be one
+/// those subnets carry a block of — read from Amazon EC2, which owns them, at the time of the
+/// create. A type the subnets cannot carry is the modelled `InvalidVPCNetworkStateFault` and
+/// creates nothing; one they can carry reaches the rest of the create.
+#[tokio::test]
+async fn a_clusters_network_type_is_held_to_the_families_its_subnets_carry() {
+    let router = emulator();
+    // One IPv4-only subnet and one dual-stack subnet, each in its own VPC, so a group can be
+    // placed over either.
+    let (_, ipv4_subnets) = ec2_network(&router, 74, &["us-west-2a"], 0).await;
+    let (_, dual_subnets) = ec2_network(&router, 75, &["us-west-2a"], 1).await;
+    for (group, subnet) in [("ipv4-placed", &ipv4_subnets[0]), ("dual-placed", &dual_subnets[0])] {
+        served(
+            &router,
+            "CreateSubnetGroup",
+            &json!({ "SubnetGroupName": group, "SubnetIds": [subnet.id] }),
+            group,
+        )
+        .await;
+    }
+
+    // (case, the group, the type asked for, the refusal it must get — or None where the rule
+    // admits it and the create reaches the ACL lookup)
+    let rows: Vec<(&str, &str, &str, Option<String>)> = vec![
+        (
+            "dual-stack over subnets with no IPv6 block",
+            "ipv4-placed",
+            DUAL_STACK,
+            Some(without_cidr_message(DUAL_STACK, IPV6)),
+        ),
+        (
+            "IPv6-only over subnets with no IPv6 block",
+            "ipv4-placed",
+            IPV6,
+            Some(without_cidr_message(IPV6, IPV6)),
+        ),
+        ("IPv4 over IPv4 subnets", "ipv4-placed", IPV4, None),
+        ("dual-stack over dual-stack subnets", "dual-placed", DUAL_STACK, None),
+        ("IPv6-only over dual-stack subnets", "dual-placed", IPV6, None),
+        ("IPv4 over dual-stack subnets", "dual-placed", IPV4, None),
+    ];
+
+    for (index, (case, group, network_type, refusal)) in rows.iter().enumerate() {
+        let name = format!("addressed-{index}");
+        let answered = create_cluster(&router, &name, group, network_type, case).await;
+        let expected = match refusal {
+            Some(message) => (INVALID_VPC_STATE.to_string(), message.clone()),
+            None => (
+                "ACLNotFoundFault".to_string(),
+                format!("ACL {ABSENT_ACL} not found"),
+            ),
+        };
+        assert_eq!(
+            answered, expected,
+            "case {case:?}: expected the refusal this rule states for {network_type} over \
+             {group}"
+        );
+        // Nothing was created either way, so the next row starts from the same state.
+        let (status, described) = memorydb(
+            &router,
+            "DescribeClusters",
+            &json!({ "ClusterName": name }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&described).as_str()),
+            (400, "ClusterNotFoundFault"),
+            "case {case:?}: a refused create must persist no cluster, got {status} with \
+             {described}"
+        );
+    }
+
+    // THE FAMILIES ARE EC2'S TO CHANGE: an IPv6 block associated with the group's subnet after
+    // the group was written makes the very same dual-stack request pass the rule, and
+    // disassociating it refuses the request again — the rule reads that service's record rather
+    // than a placement frozen when the group was stored. The VPC below takes an
+    // Amazon-provided block while its subnet takes none, because a subnet's block is cut out of
+    // its VPC's.
+    let created_vpc = ec2(
+        &router,
+        "CreateVpc",
+        &[
+            ("CidrBlock", "10.76.0.0/16"),
+            ("AmazonProvidedIpv6CidrBlock", "true"),
+        ],
+    )
+    .await;
+    let tracked_vpc = element(&created_vpc, "vpcId");
+    let vpc_block = element(&created_vpc, "ipv6CidrBlock");
+    let tracked_subnet = element(
+        &ec2(
+            &router,
+            "CreateSubnet",
+            &[
+                ("VpcId", tracked_vpc.as_str()),
+                ("CidrBlock", "10.76.1.0/24"),
+                ("AvailabilityZone", "us-west-2a"),
+            ],
+        )
+        .await,
+        "subnetId",
+    );
+    served(
+        &router,
+        "CreateSubnetGroup",
+        &json!({ "SubnetGroupName": "tracked-placed", "SubnetIds": [&tracked_subnet] }),
+        "the group whose subnet's families change under it",
+    )
+    .await;
+
+    let case = "before any IPv6 block is associated";
+    let answered = create_cluster(&router, "tracked-before", "tracked-placed", DUAL_STACK, case).await;
+    assert_eq!(
+        answered,
+        (
+            INVALID_VPC_STATE.to_string(),
+            without_cidr_message(DUAL_STACK, IPV6),
+        ),
+        "case {case:?}: a subnet with no IPv6 block carries no dual-stack cluster"
+    );
+
+    let case = "an IPv6 block associated after the group was written";
+    let block = subnet_ipv6_block(&vpc_block, 0);
+    let association_id = element(
+        &ec2(
+            &router,
+            "AssociateSubnetCidrBlock",
+            &[
+                ("SubnetId", tracked_subnet.as_str()),
+                ("Ipv6CidrBlock", block.as_str()),
+            ],
+        )
+        .await,
+        "associationId",
+    );
+    // The group's own answer tracks it: what the group can carry is what its subnets carry NOW.
+    let described = served(
+        &router,
+        "DescribeSubnetGroups",
+        &json!({ "SubnetGroupName": "tracked-placed" }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        described["SubnetGroups"][0]["SupportedNetworkTypes"],
+        json!([IPV4, DUAL_STACK]),
+        "case {case:?}: the group must report the deployments its subnet can now carry, got \
+         {described}"
+    );
+    let answered = create_cluster(&router, "tracked-after", "tracked-placed", DUAL_STACK, case).await;
+    assert_eq!(
+        answered,
+        (
+            "ACLNotFoundFault".to_string(),
+            format!("ACL {ABSENT_ACL} not found"),
+        ),
+        "case {case:?}: the dual-stack create must get past the network rule once the subnet \
+         carries an IPv6 block"
+    );
+
+    let case = "the IPv6 block disassociated again";
+    ec2(
+        &router,
+        "DisassociateSubnetCidrBlock",
+        &[("AssociationId", association_id.as_str())],
+    )
+    .await;
+    let described = served(
+        &router,
+        "DescribeSubnetGroups",
+        &json!({ "SubnetGroupName": "tracked-placed" }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        described["SubnetGroups"][0]["SupportedNetworkTypes"],
+        json!([IPV4]),
+        "case {case:?}: a block the subnet let go of carries nothing, got {described}"
+    );
+    let answered = create_cluster(&router, "tracked-again", "tracked-placed", DUAL_STACK, case).await;
+    assert_eq!(
+        answered,
+        (
+            INVALID_VPC_STATE.to_string(),
+            without_cidr_message(DUAL_STACK, IPV6),
+        ),
+        "case {case:?}: the same create must be refused again once the block is let go of"
+    );
 }
 
 /// A `MaxResults` outside the window `DescribeSubnetGroups` serves is refused with the

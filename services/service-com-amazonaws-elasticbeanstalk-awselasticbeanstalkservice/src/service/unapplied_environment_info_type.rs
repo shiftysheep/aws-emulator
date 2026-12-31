@@ -38,8 +38,7 @@
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Service,
-    Violation, ViolationKind,
+    BoxFuture, ErasedOperation, Operation, OperationContext, Service, Violation, ViolationKind,
 };
 
 /// Whether `violation` states the one requirement this service does not apply: a value
@@ -120,19 +119,19 @@ impl<Op: Operation + ErasedOperation> ErasedOperation for ServedPastTheWalk<Op> 
     }
 }
 
-/// File one already-constructed operation behind this layer, under the operation's own
-/// [`Operation::NAME`] — the model-derived key the generated routing table uses.
-pub(super) fn serve<O: Operation + ErasedOperation + 'static>(
-    table: &mut OperationRoutingTable,
+/// Serve `operation` — already constructed, and already behind the audit recorder — past
+/// the walk when the walk's whole objection to the request is that value.
+///
+/// What [`crate::service::management_events::audited_table`] wraps the two rows whose input
+/// carries such a member in, so this layer is filed in one place: the audited call stays
+/// INSIDE it, which is what keeps a record reporting the operation's own input and outcome.
+pub(super) fn serving<O: Operation + ErasedOperation + 'static>(
     operation: O,
-) {
-    table.add_operation(
-        O::NAME,
-        Box::new(ServedPastTheWalk {
-            operation,
-            served: super::constraint_clauses::ServedOperation::of::<O>(),
-        }),
-    );
+) -> impl ErasedOperation + 'static {
+    ServedPastTheWalk {
+        operation,
+        served: super::constraint_clauses::ServedOperation::of::<O>(),
+    }
 }
 
 #[cfg(test)]

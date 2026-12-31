@@ -15,9 +15,10 @@
 //! The operations that mint a Managed API (`CreateManagedApi`) and associate one with a
 //! product (`AssociateManagedApis`) are still scaffolds, so nothing writes this map yet;
 //! `CreateProductApiPage` READS it, through the product the Managed API is associated
-//! with.
+//! with, and `ListManagedApis` reports the account's whole map one bounded page at a
+//! time.
 
-use crate::ops::types::{ApiId, ApiSignature, IdentifierParts};
+use crate::ops::types::{ApiId, ApiSignature, IdentifierParts, ManagedApiSummary};
 
 // The port an API reached over HTTPS listens on — the one this service already reads a
 // front door's published authority against (`super::api_inventory`), so the scheme a
@@ -147,6 +148,31 @@ impl ManagedApi {
             .chars()
             .take(OPERATION_NAME_MAX)
             .collect()
+    }
+
+    /// `createdAt`, in the modelled timestamp shape.
+    pub fn created_at(&self) -> ::aws_smithy_types::DateTime {
+        ::aws_smithy_types::DateTime::from_millis(self.created_at_millis)
+    }
+
+    /// `updatedAt`, in the modelled timestamp shape.
+    pub fn updated_at(&self) -> ::aws_smithy_types::DateTime {
+        ::aws_smithy_types::DateTime::from_millis(self.updated_at_millis)
+    }
+
+    /// This Managed API as one `ListManagedApis` item.
+    ///
+    /// Every member is read off this one record, so a listing and a read of the same
+    /// Managed API cannot disagree about the API it identifies or about when it was
+    /// minted and last changed.
+    pub fn summary(&self) -> ManagedApiSummary {
+        ManagedApiSummary {
+            managed_api_id: self.managed_api_id.clone(),
+            managed_api_arn: self.managed_api_arn.clone(),
+            api_signature: self.api_signature.clone(),
+            created_at: self.created_at(),
+            updated_at: self.updated_at(),
+        }
     }
 }
 

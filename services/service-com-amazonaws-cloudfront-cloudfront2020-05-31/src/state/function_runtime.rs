@@ -7,10 +7,11 @@
 //! held to the same quota, so it runs HERE too ([`run_connection_function`]) rather than on a
 //! second engine. Its programming model is the other one: the code runs over the connection
 //! CloudFront is deciding about, which this module puts in scope as the global `connection`
-//! and hands to a `handler` the code declares, and the DECISION it takes on that connection
-//! (`connection.allow()` or `connection.deny()`) is what the run produced — reported as the
-//! connection function's RESULT document, the connection status that decision set and the
-//! custom log data it carried ([`connection_decision_output`]).
+//! and hands to the connection handler the code declares, and the DECISION it takes on that
+//! connection (`connection.allow()` or `connection.deny()`) is what the run produced —
+//! reported as the connection function's RESULT document, the connection status that decision
+//! set and the custom log data the code attached to it with `connection.logCustomData(...)`
+//! ([`connection_decision_output`]).
 //!
 //! "CloudFront runs the function, passing it the event object that you provided, and returns
 //! the function's result (the modified event object) in the response. The response also
@@ -24,15 +25,19 @@
 //!
 //! A FRESH engine per run, so nothing of one run is reachable from the next: no global and
 //! no value outlives the call that made it. Inside that engine the code reaches the language,
-//! the console it logs through and the BUILT-IN MODULES its runtime provides
+//! the console it logs through, the GLOBALS its runtime provides ([`super::function_buffer`])
+//! and the BUILT-IN MODULES its runtime provides
 //! ([`super::function_builtin_modules`]) — and host functions for nothing else. Each of those
 //! host functions is a pure computation over what it is handed: the log writer, which only
-//! appends to this run's own captured lines, and the digest, keyed digest and byte renderings
-//! the `crypto` module is made of, which take an algorithm name and bytes and answer text.
+//! appends to this run's own captured lines, the digest, keyed digest and byte renderings
+//! the `crypto` module is made of, which take an algorithm name and bytes and answer text, and
+//! the two byte renderings `Buffer` is made of, which take text and answer bytes and the other
+//! way about.
 //! Every one of them is deleted from the global object inside the very call that hands it over
-//! — the console's before any of the caller's code is compiled, the modules' inside the one
-//! host call that builds the module asked for — so no line of the caller's code runs while any
-//! of them is reachable, and only the console's and the modules' own closures still hold them.
+//! — the console's and `Buffer`'s before any of the caller's code is compiled, the modules'
+//! inside the one host call that builds the module asked for — so no line of the caller's code
+//! runs while any of them is reachable, and only the console's, `Buffer`'s and the modules' own
+//! closures still hold them.
 //! A connection
 //! function's code also reaches the connection in scope, whose decisions answer the run
 //! through a channel the code cannot reach. The module loader installed for the runtime that
@@ -48,9 +53,12 @@
 //! * a WALL CLOCK ([`RUN_WALL_CLOCK`]) and a STEP budget ([`RUN_ENGINE_CHECKS`]), both spent
 //!   by the engine's own interrupt handler as it works, so code that never returns and code
 //!   that loops without allocating are each stopped;
-//! * a MEMORY ceiling ([`RUN_MEMORY_BYTES`]) and a JavaScript STACK ceiling
+//! * a MEMORY ceiling ([`FUNCTION_MEMORY_BYTES`]) and a JavaScript STACK ceiling
 //!   ([`RUN_STACK_BYTES`]), both the engine's own, so an allocation or a recursion past them
-//!   ends the run inside the engine rather than on the host's stack;
+//!   ends the run inside the engine rather than on the host's stack — the memory ceiling
+//!   measured from what the PREPARED environment holds, so what it bounds is the code's own
+//!   allocations, and a run that reaches it is reported as the memory stop CloudFront reports
+//!   ([`MEMORY_ERROR`]);
 //! * ceilings on what one run may REPORT: how many log lines ([`MAX_LOG_ENTRIES`]), how long
 //!   one line ([`MAX_LOG_ENTRY_BYTES`]) and how large the returned event object
 //!   ([`MAX_OUTPUT_BYTES`]) may be;
@@ -154,8 +162,19 @@ const CALLER_WAIT_CEILING: Duration = Duration::from_secs(5);
 /// work: code that diverges is stopped after the same amount of WORK on every machine.
 const RUN_ENGINE_CHECKS: u64 = 100_000;
 
-/// The heap one run's engine is built with.
-const RUN_MEMORY_BYTES: usize = 32 * 1024 * 1024;
+/// The heap the engine is PREPARED under, before the function's own memory cap is measured
+/// from what that preparation holds ([`FUNCTION_MEMORY_BYTES`]): generous, because what it
+/// bounds is this module's own environment rather than any of the caller's code.
+const RUN_SETUP_MEMORY_BYTES: usize = 32 * 1024 * 1024;
+
+/// The memory ONE FUNCTION may hold, beyond what the prepared environment already holds.
+///
+/// CloudFront's published quota for the memory a CloudFront function may use is 2 MB, and a
+/// function that holds more than that is terminated rather than slowed: the engine's own heap
+/// limit is set to this much above what the prepared environment measures
+/// ([`engine_held`]), so the cap bounds the CODE's allocations — an allocation past it fails
+/// inside the engine, and the run is reported as the memory stop ([`MEMORY_ERROR`]).
+pub const FUNCTION_MEMORY_BYTES: usize = 2 * 1024 * 1024;
 
 /// The JavaScript stack one run's engine is built with. Well inside the stack of the
 /// blocking thread the run happens on, so deep recursion in a function ends that run with
@@ -211,6 +230,12 @@ pub enum FunctionOutcome {
     /// declared no handler, it raised, it returned something that is not an event object, or
     /// a bound of this module stopped it.
     Failed(String),
+    /// The RUNTIME stopped the run itself, and this is the account it gives of that stop: the
+    /// memory cap it reached ([`MEMORY_ERROR`]), or the language token its version of the
+    /// language does not read ([`super::function_language`]). Reported as it stands, because
+    /// the code did not raise it: it is the runtime's own report and not an error the function
+    /// reported.
+    Fault(String),
     /// The code RAN and came back without answering, and nothing about it failed: a
     /// connection function that took no decision about the connection it was run over, and
     /// declared no handler to take one. There is nothing to report but the lines it logged
@@ -228,24 +253,30 @@ impl FunctionOutcome {
     /// all — which is no result, and is answered as the test having failed instead.
     ///
     /// A test result that is served at all reports BOTH halves of what a run produced: the
-    /// output document and the error message. A run that returned an event object reports it
+    /// output document and the error message. A run that returned its result reports it
     /// with NO error message — the empty string, which is what "there was no error" is said
-    /// with — and a run that failed reports its error message beside an EMPTY event object
-    /// ([`EMPTY_EVENT_OBJECT`]): the function's result IS the object it returned, so a run
-    /// that returned none produced no object, and nothing it did to the one it was handed
-    /// leaks past the failure. ONE mapping for every function test of this service, so the
-    /// two kinds of function report a run the same way.
-    pub fn reported(self) -> Result<ReportedRun, String> {
+    /// with — and a run that failed reports its error message beside the document a run that
+    /// produced no result of its own reports (`no_result`): the function's result IS what it
+    /// came back with, so a run that came back with none produced no result, and nothing it
+    /// did to what it was handed leaks past the failure. ONE mapping for every function test of
+    /// this service, so the two kinds of function report a run the same way — `subject` being
+    /// the sentence that names WHICH kind of function could not be run
+    /// ([`Model::failed_subject`]), and `no_result` the document that kind reports for a run
+    /// that produced none ([`Model::no_result_output`]).
+    pub fn reported(self, subject: &str, no_result: &str) -> Result<ReportedRun, String> {
         match self {
             // "Returns the function's result (the modified event object) in the response."
             Self::Returned(output) => Ok(ReportedRun::returned(output)),
             // "If the result of testing the function was an error, this field contains the
             // error message": the code ran and failed, which is a result the test reports
-            // with the error message of that failure rather than a server fault.
-            Self::Failed(message) => Ok(ReportedRun::failed(message)),
+            // with the error message of that failure rather than a server fault. What follows
+            // the sentence is the account the RUNTIME gave, as it gave it.
+            Self::Failed(message) => Ok(ReportedRun::failed(subject, &message, no_result)),
+            // The runtime stopped the run: its own report, said as it stands.
+            Self::Fault(fault) => Ok(ReportedRun::failed(subject, &fault, no_result)),
             // The code ran, came back without answering and failed at nothing: there is no
-            // object it produced to report, and no error either.
-            Self::Unanswered => Ok(ReportedRun::returned(EMPTY_EVENT_OBJECT.to_string())),
+            // result it produced to report, and no error either.
+            Self::Unanswered => Ok(ReportedRun::returned(no_result.to_string())),
             // The run did not happen at all, so there is no result to report and nothing is
             // known about the code.
             Self::Unavailable(reason) => Err(reason),
@@ -277,29 +308,45 @@ impl ReportedRun {
         }
     }
 
-    /// A run that failed with `message`, and so produced no event object of its own.
+    /// A run that failed with `reported`, and so produced no result of its own — which is what
+    /// `no_result` is the document of.
     ///
-    /// The reported message is the service's FIXED sentence for a function that could not be
-    /// run as it stands ([`FUNCTION_FAILED_SENTENCE`]) followed by `message`, the account the
-    /// runtime gave of the failure: the sentence says WHAT failed, which is the same for every
-    /// failure of every function, and the variable part says how.
-    fn failed(message: String) -> Self {
+    /// The reported message is the service's FIXED sentence for the kind of function that
+    /// could not be run as it stands (`subject`, [`FUNCTION_FAILED_SENTENCE`] or
+    /// [`CONNECTION_FUNCTION_FAILED_SENTENCE`]) followed by `reported`, the account of the
+    /// failure: the sentence says WHAT failed, which is the same for every failure of every
+    /// function of that kind, and the variable part says how.
+    fn failed(subject: &str, reported: &str, no_result: &str) -> Self {
         Self {
-            output: EMPTY_EVENT_OBJECT.to_string(),
-            error_message: format!("{FUNCTION_FAILED_SENTENCE}{message}"),
+            output: no_result.to_string(),
+            error_message: format!("{subject}{reported}"),
         }
     }
 }
 
-/// The fixed part of the error message a function test reports for a run that FAILED: the
+/// The fixed part of the error message a FUNCTION test reports for a run that FAILED: the
 /// sentence identifying the function as one that is invalid or could not run, which every
-/// such message opens with, and which the message the runtime gave is appended to.
+/// such message opens with, and which the account of the failure is appended to.
 ///
 /// It names no function, no run and no value, because it is the whole fixed text: everything
-/// about the particular failure is in the variable part that follows it.
+/// about the particular failure is in the variable part that follows it — the account the
+/// runtime gave, which for an error the code raised is that error as the language renders it
+/// (its kind, then what it said).
 pub const FUNCTION_FAILED_SENTENCE: &str =
     "The CloudFront function associated with the CloudFront distribution is invalid or could \
-     not run. Error: ";
+     not run. ";
+
+/// The same sentence for a CONNECTION function, which names the kind of function the run was
+/// of: the two kinds are different resources with different runtimes, so a caller reading the
+/// message of a failed run is told which one could not run.
+pub const CONNECTION_FUNCTION_FAILED_SENTENCE: &str =
+    "The Connection function associated with the CloudFront distribution is invalid or could \
+     not run. ";
+
+/// The account the runtime gives of a run it stopped because the function reached its memory
+/// cap ([`FUNCTION_MEMORY_BYTES`]): the kind of stop it was, named as CloudFront names it, and
+/// nothing of the allocation that reached it.
+pub const MEMORY_ERROR: &str = "MemoryError";
 
 /// The event object a run that produced none is reported with: the empty JSON object
 /// document.
@@ -319,6 +366,13 @@ pub struct FunctionRun {
     /// How long the engine spent compiling and running the code, which is what the reported
     /// compute utilization is measured from.
     pub elapsed: Duration,
+    /// The fixed sentence a FAILURE of this run is reported under, which names the kind of
+    /// function it was a run of ([`Model::failed_subject`]).
+    subject: &'static str,
+    /// The document this run reports for a result it produced NONE of
+    /// ([`Model::no_result_output`]), which is what a run that failed and a run that came back
+    /// without answering both report.
+    no_result: String,
 }
 
 impl FunctionRun {
@@ -335,12 +389,22 @@ impl FunctionRun {
         percentage.to_string()
     }
 
+    /// What a test result reports about this run, or the reason it did not happen at all: the
+    /// ONE mapping both function tests of this service report a run through
+    /// ([`FunctionOutcome::reported`]), under the sentence this run's kind of function states
+    /// its failures with.
+    pub fn reported(&self) -> Result<ReportedRun, String> {
+        self.outcome.clone().reported(self.subject, &self.no_result)
+    }
+
     /// A run that did not happen, carrying `reason`.
-    fn unavailable(reason: String) -> Self {
+    fn unavailable(reason: String, model: Model) -> Self {
         Self {
             outcome: FunctionOutcome::Unavailable(reason),
             logs: Vec::new(),
             elapsed: Duration::ZERO,
+            subject: model.failed_subject(),
+            no_result: model.no_result_output(""),
         }
     }
 }
@@ -359,7 +423,8 @@ enum Model {
     /// event object)" that call came back with ([`event_output`]).
     Handler,
     /// A connection function: the code runs over the connection it decides about, in scope as
-    /// the global `connection` and handed to a `handler` it may declare, and the result is the
+    /// the global `connection` and handed to the connection handler it may declare, and the
+    /// result is the
     /// DECISION it took on that connection, reported as the connection function's result
     /// document ([`connection_decision_output`]). Code that only decides is a whole connection
     /// function — and so is code that decides nothing, which is why taking no decision is not
@@ -370,10 +435,13 @@ enum Model {
 impl Model {
     /// What the result reports for a run whose answer was `text` (the JSON the engine
     /// rendered it as), or the message of an answer that cannot be reported.
-    fn output(self, text: &str) -> Result<String, String> {
+    ///
+    /// `attached` is the custom log data the run attached to the connection it decided about,
+    /// which a connection function's result carries beside the decision.
+    fn output(self, text: &str, attached: &str) -> Result<String, String> {
         match self {
             Self::Handler => event_output(text),
-            Self::ConnectionScript => connection_decision_output(text),
+            Self::ConnectionScript => connection_decision_output(text, attached),
         }
     }
 
@@ -383,12 +451,40 @@ impl Model {
     /// the run failing — the model states the function's result IS the event object it
     /// returns. A connection function that took no decision about the connection failed at
     /// nothing: the model requires no decision of a connection function, so a run that took
-    /// none produced no decision document — its logs and the time it spent, and neither an
-    /// output nor an error.
+    /// none produced no decision — its logs, the data it attached and the time it spent, and
+    /// neither an error nor a status.
     fn unanswered(self) -> FunctionOutcome {
         match self {
             Self::Handler => FunctionOutcome::Failed(UNSETTLED.to_string()),
             Self::ConnectionScript => FunctionOutcome::Unanswered,
+        }
+    }
+
+    /// The FIXED sentence a failure of a run under this model is reported with, which names
+    /// the kind of function the run was of: a CloudFront function
+    /// ([`FUNCTION_FAILED_SENTENCE`]) or a connection function
+    /// ([`CONNECTION_FUNCTION_FAILED_SENTENCE`]).
+    fn failed_subject(self) -> &'static str {
+        match self {
+            Self::Handler => FUNCTION_FAILED_SENTENCE,
+            Self::ConnectionScript => CONNECTION_FUNCTION_FAILED_SENTENCE,
+        }
+    }
+
+    /// The document a run under this model reports when it produced no result of its own — it
+    /// failed, or it came back without answering.
+    ///
+    /// A FUNCTION's result is the event object it returned, so a run that returned none
+    /// reports the object with no members in it ([`EMPTY_EVENT_OBJECT`]) — never a fragment of
+    /// the event object the request carried, which such a run did not return. A CONNECTION
+    /// function's result carries two things, the decision taken and the custom log data
+    /// attached to the connection, and the data is attached whether or not a decision follows
+    /// it: a run that took no decision reports the data it attached (`attached`) and no status
+    /// at all.
+    fn no_result_output(self, attached: &str) -> String {
+        match self {
+            Self::Handler => EMPTY_EVENT_OBJECT.to_string(),
+            Self::ConnectionScript => decision_document(None, attached),
         }
     }
 }
@@ -415,14 +511,19 @@ pub async fn run_function(
 ///
 /// A connection function is code of the same runtime, stored by the same create and held to
 /// the same quota as a CloudFront function, so it runs on the same engine under the same
-/// bounds ([`run_on_engine`]); what differs is the programming model: the code decides about
-/// the connection in scope, and the result is that decision rather than an event object.
-pub async fn run_connection_function(code: Vec<u8>, connection_object: String) -> FunctionRun {
+/// bounds ([`run_on_engine`]) and under the globals and the language version its stored
+/// runtime provides (`environment`); what differs is the programming model: the code decides
+/// about the connection in scope, and the result is that decision rather than an event object.
+pub async fn run_connection_function(
+    code: Vec<u8>,
+    connection_object: String,
+    environment: FunctionEnvironment,
+) -> FunctionRun {
     run_on_engine(
         code,
         connection_object,
         Model::ConnectionScript,
-        FunctionEnvironment::default(),
+        environment,
     )
     .await
 }
@@ -461,11 +562,14 @@ async fn run_on_engine(
     let permit = match waited {
         Ok(Ok(permit)) => permit,
         _ => {
-            return FunctionRun::unavailable(format!(
-                "every one of the {MAX_CONCURRENT_RUNS} run slots this emulator holds was \
-                 taken for {} seconds",
-                RUN_PERMIT_WAIT.as_secs()
-            ))
+            return FunctionRun::unavailable(
+                format!(
+                    "every one of the {MAX_CONCURRENT_RUNS} run slots this emulator holds was \
+                     taken for {} seconds",
+                    RUN_PERMIT_WAIT.as_secs()
+                ),
+                model,
+            )
         }
     };
     let running = ::tokio::task::spawn_blocking(move || {
@@ -475,13 +579,17 @@ async fn run_on_engine(
     });
     match ::tokio::time::timeout(CALLER_WAIT_CEILING, running).await {
         Ok(Ok(run)) => run,
-        Ok(Err(error)) => FunctionRun::unavailable(format!(
-            "the thread the function ran on did not finish: {error}"
-        )),
-        Err(_) => FunctionRun::unavailable(format!(
-            "the function was given up on after {} seconds",
-            CALLER_WAIT_CEILING.as_secs()
-        )),
+        Ok(Err(error)) => FunctionRun::unavailable(
+            format!("the thread the function ran on did not finish: {error}"),
+            model,
+        ),
+        Err(_) => FunctionRun::unavailable(
+            format!(
+                "the function was given up on after {} seconds",
+                CALLER_WAIT_CEILING.as_secs()
+            ),
+            model,
+        ),
     }
 }
 
@@ -501,15 +609,30 @@ fn run(
             FunctionOutcome::Failed(NOT_TEXT.to_string()),
             &collected,
             Duration::ZERO,
+            model,
         );
     };
+    // WHICH LANGUAGE the stored runtime reads this code in: a token of the later runtime's
+    // version does not parse under the earlier one, so such code never reaches the engine —
+    // the run is the parse failing, which the runtime reports as the token it stopped at
+    // ([`super::function_language`]).
+    if let Some(unsupported) =
+        super::function_language::unsupported_language_token(&source, environment.later_runtime)
+    {
+        return finished(
+            FunctionOutcome::Fault(unsupported),
+            &collected,
+            Duration::ZERO,
+            model,
+        );
+    }
     let runtime = match Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
-            return FunctionRun::unavailable(format!("the engine did not start: {error}"))
+            return FunctionRun::unavailable(format!("the engine did not start: {error}"), model)
         }
     };
-    runtime.set_memory_limit(RUN_MEMORY_BYTES);
+    runtime.set_memory_limit(RUN_SETUP_MEMORY_BYTES);
     runtime.set_max_stack_size(RUN_STACK_BYTES);
     // The MODULES this runtime provides, for code it loads as an ES module: the one built-in
     // `cloudfront` module, declared from this crate's own source with THIS run's key value
@@ -537,13 +660,32 @@ fn run(
     let context = match Context::full(&runtime) {
         Ok(context) => context,
         Err(error) => {
-            return FunctionRun::unavailable(format!("the engine did not start: {error}"))
+            return FunctionRun::unavailable(format!("the engine did not start: {error}"), model)
         }
     };
 
+    // The environment the code runs in, prepared before any of it is compiled: the console, the
+    // built-in modules and the globals this runtime provides.
+    if let Err(reason) = context.with(|ctx| prepare_environment(&ctx, &collected, environment)) {
+        return FunctionRun::unavailable(reason, model);
+    }
+    // The function's own MEMORY CAP, measured from what that prepared environment holds: from
+    // here on the engine refuses an allocation that would take the run more than
+    // [`FUNCTION_MEMORY_BYTES`] past it, so the cap bounds the caller's code rather than this
+    // module's environment.
+    runtime.set_memory_limit(engine_held(&runtime).saturating_add(FUNCTION_MEMORY_BYTES));
+
     let answer: Arc<Mutex<Option<Answered>>> = Arc::new(Mutex::new(None));
     let (invoked, mut elapsed) = context.with(|ctx| {
-        invoke(&ctx, &source, argument, &collected, &answer, model, environment)
+        invoke(
+            &ctx,
+            &source,
+            argument,
+            &collected,
+            &answer,
+            model,
+            environment,
+        )
     });
     // Code that has not answered yet may have queued the work that answers for it — a handler
     // that returned a promise, a script that decided inside one — and nothing else of this run
@@ -561,24 +703,34 @@ fn run(
 
     // The run is over, and nothing the engine does to tear itself down is the function's
     // work: the interrupt handler is taken off first, then any exception a bound left
-    // pending in the context is taken, so nothing of a stopped run is held at teardown.
+    // pending in the context is taken, so nothing of a stopped run is held at teardown. The
+    // memory cap is lifted for that teardown, which is this module's work and not the
+    // function's.
     runtime.set_interrupt_handler(None);
+    runtime.set_memory_limit(RUN_SETUP_MEMORY_BYTES);
     context.with(|ctx| drop(ctx.catch()));
 
     // The stop a bound latched: what the run came to is the stop.
     if let Some(breach) = breach {
-        return finished(FunctionOutcome::Failed(breach), &collected, elapsed);
+        return finished(
+            FunctionOutcome::Failed(breach),
+            &collected,
+            elapsed,
+            model,
+        );
     }
     let outcome = match invoked {
         Invoked::Unavailable(reason) => FunctionOutcome::Unavailable(reason),
-        Invoked::Failed(message) => FunctionOutcome::Failed(message),
+        Invoked::Failed(message) => memory_stop(FunctionOutcome::Failed(message)),
         Invoked::Settled | Invoked::Pending => {
             match answer.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-                Some(Answered::Returned(text)) => match model.output(&text) {
+                Some(Answered::Returned(text)) => match model.output(&text, &attached(&collected)) {
                     Ok(output) => FunctionOutcome::Returned(output),
                     Err(message) => FunctionOutcome::Failed(message),
                 },
-                Some(Answered::Raised(message)) => FunctionOutcome::Failed(message),
+                Some(Answered::Raised(message)) => {
+                    memory_stop(FunctionOutcome::Failed(message))
+                }
                 // Nothing came back through the channel at all: a connection function that
                 // took no decision of its own produced no decision document, and a handler
                 // that never settled is a run that failed ([`Model::unanswered`]).
@@ -586,22 +738,67 @@ fn run(
             }
         }
     };
-    finished(outcome, &collected, elapsed)
+    finished(outcome, &collected, elapsed, model)
 }
 
-/// The whole run: `outcome`, plus the lines it wrote and the time it spent.
+/// The whole run: `outcome`, plus the lines it wrote, the time it spent, the sentence a
+/// failure of a run under `model` is reported with and the document it reports when it
+/// produced no result of its own.
 fn finished(
     outcome: FunctionOutcome,
     collected: &Arc<Mutex<Collected>>,
     elapsed: Duration,
+    model: Model,
 ) -> FunctionRun {
     let collected = collected.lock().unwrap_or_else(PoisonError::into_inner);
     FunctionRun {
         outcome,
         logs: collected.logs.clone(),
         elapsed,
+        subject: model.failed_subject(),
+        no_result: model.no_result_output(&collected.attached),
     }
 }
+
+/// The custom log data the run has attached so far, read out of its own host state.
+fn attached(collected: &Arc<Mutex<Collected>>) -> String {
+    collected
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .attached
+        .clone()
+}
+
+/// How many bytes the engine holds right now, which the function's memory cap is measured
+/// from: the engine's own accounting of what it has allocated, which is the figure its heap
+/// limit is compared against.
+fn engine_held(runtime: &Runtime) -> usize {
+    usize::try_from(runtime.memory_usage().malloc_size).unwrap_or_default()
+}
+
+/// The run's answer where the engine refused an allocation because the memory cap was reached:
+/// the MEMORY stop, which is a stop the RUNTIME made rather than an error the code reported.
+///
+/// The engine reports a refused allocation by raising out of the allocation itself, as the
+/// internal fault it is, so a run that reached the cap comes back as a failure carrying the
+/// engine's own rendering of that fault and nothing else ([`ENGINE_OUT_OF_MEMORY`]) — compared
+/// WHOLE rather than searched for, so an error the caller's code raised that merely mentions
+/// memory is still reported as the error the code raised. What the result reports for the stop
+/// is [`MEMORY_ERROR`] and no output, because a function that reached the cap produced nothing.
+fn memory_stop(outcome: FunctionOutcome) -> FunctionOutcome {
+    match outcome {
+        FunctionOutcome::Failed(message) if message == ENGINE_OUT_OF_MEMORY => {
+            FunctionOutcome::Fault(MEMORY_ERROR.to_string())
+        }
+        other => other,
+    }
+}
+
+/// How the ENGINE renders an allocation it refused because the run's heap limit was reached:
+/// the internal fault it raises, as this module reads a raise back
+/// ([`raised_message`] — the error's kind, then what it said), and the WHOLE of what such a run
+/// reports.
+const ENGINE_OUT_OF_MEMORY: &str = "InternalError: out of memory";
 
 /// What the invocation itself came to, before the latch is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -625,9 +822,35 @@ enum Answered {
     Raised(String),
 }
 
-/// Prepare the engine for this run and invoke the code as `model` says, inside one engine
-/// context — and report what the invocation came to and how long the function's own work
-/// took.
+/// Prepare the ENVIRONMENT this run's code is compiled in, inside one engine context: the
+/// console it logs through, the built-in modules it loads with `require`, and the globals its
+/// stored runtime provides.
+///
+/// Everything here is in place before any of the caller's code is compiled, and none of it is
+/// the function's own work — so it happens before the function's memory cap is measured
+/// ([`run`]) and none of it is counted against that cap.
+fn prepare_environment(
+    ctx: &Ctx<'_>,
+    collected: &Arc<Mutex<Collected>>,
+    environment: &FunctionEnvironment,
+) -> Result<(), String> {
+    install_console(ctx, collected)?;
+    // The built-in modules the runtime provides beside the language, which the code loads with
+    // `require` ([`super::function_builtin_modules`]). Installed for both programming models: a
+    // connection function's code is code of the same runtime, so it reaches the same built-in
+    // modules.
+    install_builtin_modules(ctx)?;
+    // The GLOBALS the stored runtime provides beside the language: `Buffer` is the later
+    // runtime's, so code stored against the earlier one finds no such global
+    // ([`super::function_buffer`]).
+    if environment.later_runtime {
+        super::function_buffer::install_buffer(ctx)?;
+    }
+    Ok(())
+}
+
+/// Invoke the code as `model` says, inside one engine context — and report what the invocation
+/// came to and how long the function's own work took.
 fn invoke(
     ctx: &Ctx<'_>,
     source: &str,
@@ -637,19 +860,9 @@ fn invoke(
     model: Model,
     environment: &FunctionEnvironment,
 ) -> (Invoked, Duration) {
-    if let Err(reason) = install_console(ctx, collected) {
-        return (Invoked::Unavailable(reason), Duration::ZERO);
-    }
-    // The built-in modules the runtime provides beside the language, which the code loads with
-    // `require` ([`super::function_builtin_modules`]). Installed before any of the caller's
-    // code is compiled, as the console is, and for both programming models: a connection
-    // function's code is code of the same runtime, so it reaches the same built-in modules.
-    if let Err(reason) = install_builtin_modules(ctx) {
-        return (Invoked::Unavailable(reason), Duration::ZERO);
-    }
     match model {
         Model::Handler => invoke_handler(ctx, source, argument, answer, environment),
-        Model::ConnectionScript => invoke_script(ctx, source, argument, answer),
+        Model::ConnectionScript => invoke_script(ctx, source, argument, collected, answer),
     }
 }
 
@@ -669,6 +882,23 @@ fn settle_channel(answer: &Arc<Mutex<Option<Answered>>>) -> impl Fn(bool, String
                 Answered::Returned(text)
             });
         }
+    }
+}
+
+/// The channel the CUSTOM LOG DATA a run attaches travels to the host through, as a host
+/// function the engine can call.
+///
+/// Passed as an ARGUMENT to this module's own code rather than installed as a global, for the
+/// reason [`settle_channel`] is: the caller's code cannot reach it. What it appends is held in
+/// this run's own host state, under the cap the service publishes for it
+/// ([`Collected::attach`]), so the data a result reports is bounded however the code attached
+/// it — and is reported whether or not a decision followed it.
+fn attach_channel(collected: &Arc<Mutex<Collected>>) -> impl Fn(String) + 'static {
+    let held = Arc::clone(collected);
+    move |text: String| {
+        held.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .attach(&text);
     }
 }
 
@@ -877,13 +1107,15 @@ impl Loader for ProvidedLoader {
 /// A connection function is code that runs over the connection CloudFront is deciding about:
 /// this module puts that connection in scope before any of the caller's code is compiled —
 /// the connection object the request carried, carrying the two decisions the service lets code
-/// take on it, `allow()` and `deny()` — and TAKING one of them is what answers the run, so the
-/// result reports the connection STATUS that decision set and the custom log data it carried
-/// ([`CONNECTION_SOURCE`]).
+/// take on it, `allow()` and `deny()`, and the `logCustomData()` it attaches custom log data
+/// with — and TAKING one of those decisions is what answers the run, so the
+/// result reports the connection STATUS that decision set and the custom log data attached to
+/// the connection ([`CONNECTION_SOURCE`]).
 ///
 /// The code reaches that connection the way the runtime hands it over: as the global
-/// `connection` its body reads, and as the argument of the function its code DECLARES — under
-/// the name the runtime names, or as the single function that code declared
+/// `connection` its body reads, and as the argument of the function its code DECLARES — the
+/// connection handler the runtime calls, under either name the runtime names, or as the single
+/// function that code declared
 /// ([`DECLARED_SOURCE`]), since the function a connection function declares is the one the
 /// runtime calls. So the code runs first, and the function it declared is then called with the
 /// connection object, through the one invoker this module calls a handler through
@@ -897,6 +1129,7 @@ fn invoke_script(
     ctx: &Ctx<'_>,
     source: &str,
     connection_object: &str,
+    collected: &Arc<Mutex<Collected>>,
     answer: &Arc<Mutex<Option<Answered>>>,
 ) -> (Invoked, Duration) {
     // Held BEFORE any of the caller's code is compiled, for the reason the handler model's
@@ -925,10 +1158,12 @@ fn invoke_script(
         Err(unavailable) => return (unavailable, Duration::ZERO),
     };
     let settle = Func::from(settle_channel(answer));
+    let attach = Func::from(attach_channel(collected));
     if let Err(caught) = prepare
         .call::<_, ()>((
             connection.clone(),
             settle,
+            attach,
             CONNECTION_STATUS_ALLOWED,
             CONNECTION_STATUS_DENIED,
         ))
@@ -1004,7 +1239,9 @@ fn invoke_script(
 ///
 /// It is prepared before any of the caller's code is compiled: it records the globals that
 /// exist then, and the function it answers afterwards is one the CODE declared — the one the
-/// runtime names (`handler`) where the code declares that name, and otherwise the single
+/// runtime names ([`CONNECTION_HANDLER_NAME`], the entry point of a connection function, or
+/// the [`HANDLER_NAME`] a function's code declares) where the code declares that name, and
+/// otherwise the single
 /// function the code declared, which is the function it has to run. Code that declared no
 /// function, or more than one under names the runtime does not name, has declared no handler
 /// and answers `null`: there is nothing a caller said to call.
@@ -1017,8 +1254,10 @@ const DECLARED_SOURCE: &str = r#"
         before[key] = true;
     }
     return function () {
-        if (typeof globalThis.handler === "function") {
-            return globalThis.handler;
+        for (const named of ["connectionHandler", "handler"]) {
+            if (typeof globalThis[named] === "function") {
+                return globalThis[named];
+            }
         }
         let found = null;
         let declared = 0;
@@ -1035,6 +1274,11 @@ const DECLARED_SOURCE: &str = r#"
     };
 })()
 "#;
+
+/// The global a CONNECTION function's code declares and the runtime calls with the connection
+/// it is deciding about: the entry point of a connection function, the counterpart of the
+/// [`HANDLER_NAME`] a CloudFront function's code declares.
+pub const CONNECTION_HANDLER_NAME: &str = "connectionHandler";
 
 /// Run the engine's pending jobs until the returned promise settles, the queue empties, or a
 /// bound of this run ends it.
@@ -1131,46 +1375,37 @@ fn completed_event_object(text: &str, stated: &Map<String, Json>, defined: &[&st
 
 /// The result `ConnectionFunctionTestResult$ConnectionFunctionOutput` carries for a
 /// connection function whose run answered with `text` (the JSON the engine rendered that
-/// answer as).
+/// answer as), having attached `attached` to the connection it was run over.
 ///
 /// "The connection function output" is the connection function's RESULT: the DECISION the code
 /// took about the connection it was run over — the connection status it set
-/// ([`CONNECTION_STATUS_MEMBER`]) and the custom log data it was taken with
+/// ([`CONNECTION_STATUS_MEMBER`]) — and the CUSTOM LOG DATA it attached to that connection
 /// ([`CUSTOM_LOG_DATA_MEMBER`]) — and never the connection object the request carried, which
-/// is the test's INPUT. Both members are reported on every decision, the custom log data as
-/// the empty string where the code attached none, so a client reading either one finds it.
+/// is the test's INPUT. The custom log data is reported on every run, as the empty string where
+/// the code attached none, because it is attached whether or not a decision follows it; the
+/// status only where a decision was taken ([`decision_document`]).
 ///
 /// A run answers either by taking a decision on the connection in scope, which settles that
-/// document itself ([`CONNECTION_SOURCE`]), or by coming back with a result stating the status
-/// — and an answer that states no status at all is a run that took no decision, which has no
-/// result document to report ([`EMPTY_EVENT_OBJECT`]). A document past what this operation's
+/// status itself ([`CONNECTION_SOURCE`]), or by coming back with a result stating the status —
+/// and an answer that states no status at all is a run that took no decision, which reports
+/// what it attached and no status. A document past what this operation's
 /// documents carry ([`MAX_OUTPUT_BYTES`]) is the run failing, as an event object past it is.
-fn connection_decision_output(text: &str) -> Result<String, String> {
-    let Ok(Json::Object(answered)) = ::serde_json::from_str::<Json>(text) else {
-        return Ok(EMPTY_EVENT_OBJECT.to_string());
+fn connection_decision_output(text: &str, attached: &str) -> Result<String, String> {
+    let answered = match ::serde_json::from_str::<Json>(text) {
+        Ok(Json::Object(answered)) => answered,
+        _ => Map::new(),
     };
-    let Some(status) = answered
+    let status = answered
         .get(CONNECTION_STATUS_MEMBER)
         .and_then(Json::as_str)
-        .filter(|status| !status.is_empty())
-    else {
-        return Ok(EMPTY_EVENT_OBJECT.to_string());
-    };
-    let log_data = answered
+        .filter(|status| !status.is_empty());
+    // Custom log data a handler stated in the RESULT it came back with is data it attached to
+    // the connection too, so it follows what `logCustomData` attached before it.
+    let stated = answered
         .get(CUSTOM_LOG_DATA_MEMBER)
         .and_then(Json::as_str)
         .unwrap_or_default();
-    let document = Json::Object(Map::from_iter([
-        (
-            CONNECTION_STATUS_MEMBER.to_string(),
-            Json::String(status.to_string()),
-        ),
-        (
-            CUSTOM_LOG_DATA_MEMBER.to_string(),
-            Json::String(log_data.to_string()),
-        ),
-    ]))
-    .to_string();
+    let document = decision_document(status, &format!("{attached}{stated}"));
     if document.len() > MAX_OUTPUT_BYTES {
         return Err(format!(
             "The function answered with a connection decision of {} bytes, and at most \
@@ -1181,15 +1416,42 @@ fn connection_decision_output(text: &str) -> Result<String, String> {
     Ok(document)
 }
 
+/// The result document of a connection function run: the `status` a decision set, where one was
+/// taken, and the custom log data `attached` to the connection.
+///
+/// The custom log data is reported up to the cap the service publishes for it
+/// ([`MAX_CUSTOM_LOG_DATA_BYTES`]): data past that cap is TRUNCATED rather than the run
+/// refused, so a function that attaches more than the cap still decides about its connection
+/// and the decision is still reported. Applied HERE as well as where the data is attached, so
+/// data a handler stated in its result cannot take the report past the cap either.
+fn decision_document(status: Option<&str>, attached: &str) -> String {
+    let log_data = if attached.len() > MAX_CUSTOM_LOG_DATA_BYTES {
+        // Cut on a character boundary, so what is reported is still a string.
+        &attached[..boundary_at_or_below(attached, MAX_CUSTOM_LOG_DATA_BYTES)]
+    } else {
+        attached
+    };
+    let mut members = Map::new();
+    if let Some(status) = status {
+        members.insert(
+            CONNECTION_STATUS_MEMBER.to_string(),
+            Json::String(status.to_string()),
+        );
+    }
+    members.insert(
+        CUSTOM_LOG_DATA_MEMBER.to_string(),
+        Json::String(log_data.to_string()),
+    );
+    Json::Object(members).to_string()
+}
+
 /// The message a raise carries: the account the ENGINE gives of what was raised.
 ///
 /// A JavaScript error stringifies as its NAME and its message joined by `": "`
-/// (`Error.prototype.toString`), and the name is what tells a caller which KIND of failure
-/// the run had — a `SyntaxError` from code that does not parse is a different answer from an
-/// error the code threw itself — so the name is reported beside the message WHERE IT NAMES
-/// that kind. The name [`GENERIC_ERROR_NAME`] names none: it is the label the sentence every
-/// reported failure opens with already ends in ([`FUNCTION_FAILED_SENTENCE`]), so an error
-/// carrying it contributes only its message and the label is not said twice. An error
+/// (`Error.prototype.toString`), and that rendering is what a reported failure carries: the
+/// name says which KIND of failure the run had — a `SyntaxError` from code that does not parse
+/// is a different answer from an error the code threw itself — and the message says what it
+/// said. An error
 /// carrying only one of the two halves is reported as that one, and a raised value that is no
 /// error object at all as the engine renders that value.
 fn raised_message(caught: &::rquickjs::CaughtError<'_>) -> String {
@@ -1205,19 +1467,12 @@ fn raised_message(caught: &::rquickjs::CaughtError<'_>) -> String {
                 ("", "") => exception.to_string(),
                 ("", message) => message.to_string(),
                 (name, "") => name.to_string(),
-                (GENERIC_ERROR_NAME, message) => message.to_string(),
                 (name, message) => format!("{name}: {message}"),
             }
         }
         other => other.to_string(),
     }
 }
-
-/// The name a JavaScript error carries when it names no KIND of failure — the base `Error`
-/// constructor's own name, which is also the label [`FUNCTION_FAILED_SENTENCE`] ends in. A
-/// failure reported under this name is reported by its message alone, so the label the
-/// sentence already states is not repeated inside the variable part.
-const GENERIC_ERROR_NAME: &str = "Error";
 
 /// The error message reported for code that is not text at all, so no engine can read it.
 const NOT_TEXT: &str = "The function code is not valid UTF-8 text, so it cannot be compiled.";
@@ -1238,10 +1493,15 @@ const RETURNED_NO_EVENT_OBJECT: &str =
     "The function did not return an event object: a function must return the request or the \
      response object.";
 
-/// The log lines one run wrote, under this module's ceilings.
+/// What one run wrote and attached, under this module's ceilings: the lines it logged through
+/// the console, and the custom log data it attached to the connection it was run over.
 #[derive(Debug, Default)]
 struct Collected {
     logs: Vec<String>,
+    /// The CUSTOM LOG DATA this run has attached so far, under the cap the service publishes
+    /// for it ([`MAX_CUSTOM_LOG_DATA_BYTES`]). Held here, outside the engine, so a run that
+    /// failed after attaching data still reports what it attached.
+    attached: String,
 }
 
 impl Collected {
@@ -1263,6 +1523,23 @@ impl Collected {
             message
         };
         self.logs.push(kept.to_string());
+    }
+
+    /// Attach `data` to the custom log data this run has attached so far, under the published
+    /// cap: data past the cap is dropped rather than held, so however much a run attaches,
+    /// what this process holds for it is bounded — and cut on a character boundary, so what is
+    /// kept is still a string.
+    fn attach(&mut self, data: &str) {
+        let room = MAX_CUSTOM_LOG_DATA_BYTES.saturating_sub(self.attached.len());
+        if room == 0 {
+            return;
+        }
+        let kept = if data.len() > room {
+            &data[..boundary_at_or_below(data, room)]
+        } else {
+            data
+        };
+        self.attached.push_str(kept);
     }
 }
 
@@ -1336,17 +1613,15 @@ const CONSOLE_SOURCE: &str = r#"
 /// code that rebinds either cannot change how its own answer is rendered. A handler that
 /// returned a promise reports through the same channel when that promise settles.
 ///
-/// A raise is described by the account the error itself carries: its `message`, preceded by
-/// its `name` only where that name names the KIND of failure, so the kind reaches the caller
-/// beside its wording while the generic error label is not repeated inside the variable part
-/// of a reported message ([`FUNCTION_FAILED_SENTENCE`], [`GENERIC_ERROR_NAME`]). A raised
+/// A raise is described by the account the error itself carries: its `name` and its `message`,
+/// joined the way the language renders an error, so the KIND of failure reaches the caller
+/// beside its wording ([`FUNCTION_FAILED_SENTENCE`]). A raised
 /// value that is no error object is described as the engine renders it (`String(value)`), and
 /// a value whose conversion itself fails by one fixed sentence.
 const INVOKER_SOURCE: &str = r#"
 (function () {
     const stringify = JSON.stringify;
     const toText = String;
-    const genericName = toText(Error.prototype.name);
     const described = function (error) {
         try {
             const held = error === null || error === undefined;
@@ -1355,7 +1630,7 @@ const INVOKER_SOURCE: &str = r#"
             const named = name === undefined || name === null ? "" : toText(name);
             const said = message === undefined || message === null ? "" : toText(message);
             if (said.length > 0) {
-                if (named.length > 0 && named !== genericName) {
+                if (named.length > 0) {
                     return named + ": " + said;
                 }
                 return said;
@@ -1405,22 +1680,24 @@ const INVOKER_SOURCE: &str = r#"
 
 /// The code that puts the connection in scope: it installs the two DECISIONS the service lets
 /// a connection function take — `allow()`, which states that the connection may proceed, and
-/// `deny()`, which states that it may not — on the connection object the request carried, and
-/// binds that object as the global `connection` the code reads.
+/// `deny()`, which states that it may not — and the `logCustomData()` the code attaches its
+/// custom log data with, on the connection object the request carried, and binds that object as
+/// the global `connection` the code reads.
 ///
-/// Taking a decision ANSWERS the run with the connection function's RESULT document: the
-/// connection status that decision set ([`CONNECTION_STATUS_ALLOWED`] or
-/// [`CONNECTION_STATUS_DENIED`], handed in by the host rather than spelled here) and the
-/// CUSTOM LOG DATA the decision carried — the text the code passed to it, and the empty string
-/// where it passed none. Its two members are the ones the result is reported under
-/// ([`CONNECTION_STATUS_MEMBER`] and [`CUSTOM_LOG_DATA_MEMBER`], which
-/// [`connection_decision_output`] reads the answer back through). So what a caller reads is the
+/// Taking a decision ANSWERS the run with the connection status that decision set
+/// ([`CONNECTION_STATUS_ALLOWED`] or [`CONNECTION_STATUS_DENIED`], handed in by the host
+/// rather than spelled here), and `logCustomData()` attaches its text to the connection through
+/// a second channel of the host's ([`attach_channel`]) — so the data a run attached is held
+/// outside the engine and is reported whether or not a decision followed it
+/// ([`decision_document`]). So what a caller reads is the
 /// decision, never the connection the decision was taken on: a run that allowed a connection
 /// and a run that denied the same one report different documents, and a client reading the
 /// status can tell a deny-by-default function from an allowing one.
 ///
 /// The decisions are installed on the connection object the request carried, which is the one
-/// the code decides about and the one the handler it declares is called with.
+/// the code decides about and the one the connection handler it declares is called with — so
+/// the member of it the code reads to decide (the address the connection came from, what its
+/// handshake carried) is the one the caller submitted.
 ///
 /// An expression rather than a global, for the reason [`INVOKER_SOURCE`] is one: the caller's
 /// code can neither read it nor replace it, and it captures `JSON.stringify` and `String`
@@ -1432,22 +1709,22 @@ const CONNECTION_SOURCE: &str = r#"
 (function () {
     const stringify = JSON.stringify;
     const toText = String;
-    return function (connection, settle, allowed, denied) {
+    return function (connection, settle, attach, allowed, denied) {
+        const text = function (value) {
+            return value === undefined || value === null ? "" : toText(value);
+        };
         const decision = function (status) {
             return function (customLogData) {
-                let text;
+                let document;
                 try {
-                    text = stringify({
-                        connectionStatus: status,
-                        customLogData: customLogData === undefined || customLogData === null
-                            ? ""
-                            : toText(customLogData)
-                    });
+                    const stated = text(customLogData);
+                    if (stated.length > 0) { attach(stated); }
+                    document = stringify({ connectionStatus: status });
                 } catch (error) {
                     settle(true, toText(error));
                     return;
                 }
-                settle(false, text === undefined ? "null" : text);
+                settle(false, document === undefined ? "null" : document);
             };
         };
         const install = function (object) {
@@ -1458,6 +1735,12 @@ const CONNECTION_SOURCE: &str = r#"
             Object.defineProperty(object, "deny", {
                 enumerable: false,
                 value: decision(denied)
+            });
+            Object.defineProperty(object, "logCustomData", {
+                enumerable: false,
+                value: function (customLogData) {
+                    attach(text(customLogData));
+                }
             });
         };
         install(connection);
@@ -1487,6 +1770,15 @@ pub const CONNECTION_STATUS_MEMBER: &str = "connectionStatus";
 /// The member of a connection function's result document that carries the custom log data the
 /// decision was taken with — the empty string where the code attached none.
 pub const CUSTOM_LOG_DATA_MEMBER: &str = "customLogData";
+
+/// How much CUSTOM LOG DATA one connection function run may attach, in bytes.
+///
+/// CloudFront's published limit on the custom log data a connection function may add to the
+/// connection it decides about is 800 bytes, and data past it is TRUNCATED rather than refused:
+/// the decision is still taken and still reported, carrying as much of the attached data as the
+/// limit holds. Applied HERE, where the decision is read back off the run, so no code can
+/// report more than the limit however it attached it.
+pub const MAX_CUSTOM_LOG_DATA_BYTES: usize = 800;
 
 /// The run's budget, as the engine's interrupt handler spends it, and the latch that says
 /// which bound ended the run.

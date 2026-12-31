@@ -41,9 +41,7 @@ use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use media::ops::get_media::ID_TAGS;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness, REGION};
-use crate::get_media::{
-    in_fragment_number_order, read_ebml_element, read_kvs_tags, split_payload,
-};
+use crate::get_media::{issued_fragment_number, read_ebml_element, read_kvs_tags, split_payload};
 use crate::put_media_ingest::{cluster, ingest_headers, Container};
 
 /// The epoch instant every capture and receive instant in this suite is laid out from, on
@@ -117,6 +115,7 @@ fn produce(
     harness: &Harness,
     case: &str,
     stream: &str,
+    arn: &str,
     number: usize,
     capture_offset: u64,
     receive_offset: u64,
@@ -139,9 +138,18 @@ fn produce(
         .unwrap_or_else(|| panic!("case {case:?}: a registered stream must take media"));
     assert_eq!(
         minted,
-        number.to_string(),
+        issued_fragment_number(arn, number as u64),
         "case {case:?}: fragment numbers are minted in receive order, got {minted:?}"
     );
+}
+
+/// The position in its stream's numbering that the fragment number `number` states — the
+/// ordinal of the fragment it names, which is what a case's own media bytes are keyed by.
+fn position_of(case: &str, number: &str) -> usize {
+    let position = media::state::fragment_position_in(number).unwrap_or_else(|| {
+        panic!("case {case:?}: {number:?} must be a fragment number this service issued")
+    });
+    usize::try_from(position).unwrap_or_default()
 }
 
 /// One chunk a payload carried: the media bytes before its own `Tags` element, and the
@@ -198,51 +206,21 @@ fn numbers_of(chunks: &[DeliveredChunk]) -> Vec<String> {
     chunks.iter().map(|chunk| chunk.number.clone()).collect()
 }
 
-/// The fragment numbers the media log holds for the stream `arn` names, in the LOG's own
-/// (capture) order — the order a cursor names a position in, which is not the order a
-/// payload answers them in.
-fn log_order(harness: &Harness, arn: &str) -> Vec<String> {
-    let state = media::state::service_state(&*harness.engine).expect("the media store");
-    let store = state.lock();
-    store
-        .log_by_arn(arn)
-        .map(|log| {
-            log.fragments
-                .iter()
-                .map(|fragment| fragment.fragment_number.clone())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// `numbers`, in the order a payload answers the chunks carrying them: by fragment number
-/// ([`in_fragment_number_order`]).
-fn answered_in_number_order(numbers: &[String]) -> Vec<String> {
-    in_fragment_number_order(numbers)
-        .into_iter()
-        .map(|at| numbers[at].clone())
-        .collect()
-}
-
 /// Assert the rule over one payload: the numbers it delivered increase, and every chunk
 /// carries the media bytes the fragment it names was stored with.
 fn assert_in_fragment_number_order(case: &str, chunks: &[DeliveredChunk]) {
     let numbers = numbers_of(chunks);
-    let values: Vec<u128> = numbers
+    let positions: Vec<usize> = numbers
         .iter()
-        .map(|number| {
-            number.parse().unwrap_or_else(|_| {
-                panic!("case {case:?}: a fragment number must be decimal, got {number:?}")
-            })
-        })
+        .map(|number| position_of(case, number))
         .collect();
     assert!(
-        values.windows(2).all(|pair| pair[0] < pair[1]),
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
         "case {case:?}: the chunks must be answered in order by fragment number, got \
          {numbers:?}"
     );
     for chunk in chunks {
-        let number: usize = chunk.number.parse().unwrap_or_default();
+        let number = position_of(case, &chunk.number);
         assert_eq!(
             chunk.media,
             chunk_bytes(number),
@@ -265,7 +243,7 @@ async fn a_payload_answers_its_chunks_in_fragment_number_order() {
             probe += 1;
             let case = format!("{held} fragment(s), captured in the order {captures:?}");
             let name = format!("number-order-probe-{probe}");
-            harness.create_stream(&name).await;
+            let arn = harness.create_stream(&name).await;
             let addressing = serde_json::json!({ "StreamName": name });
 
             // The fragments, in RECEIVE order: fragment `number` is minted `number` and
@@ -275,6 +253,7 @@ async fn a_payload_answers_its_chunks_in_fragment_number_order() {
                     &harness,
                     &case,
                     &name,
+                    &arn,
                     index + 1,
                     *capture as u64 * CAPTURE_SPACING_MILLIS,
                     RECEIVE_OFFSET_MILLIS + index as u64 * CAPTURE_SPACING_MILLIS,
@@ -292,7 +271,9 @@ async fn a_payload_answers_its_chunks_in_fragment_number_order() {
             );
             let chunks = delivered(&case, whole.body());
             assert_in_fragment_number_order(&format!("{case} [EARLIEST]"), &chunks);
-            let every_number: Vec<String> = (1..=held).map(|number| number.to_string()).collect();
+            let every_number: Vec<String> = (1..=held as u64)
+                .map(|number| issued_fragment_number(&arn, number))
+                .collect();
             assert_eq!(
                 numbers_of(&chunks),
                 every_number,
@@ -322,12 +303,12 @@ async fn a_payload_answers_its_chunks_in_fragment_number_order() {
                     }),
                 ),
             ];
-            for number in 1..=held {
+            for number in 1..=held as u64 {
                 selectors.push((
                     format!("FRAGMENT_NUMBER after {number}"),
                     serde_json::json!({
                         "StartSelectorType": "FRAGMENT_NUMBER",
-                        "AfterFragmentNumber": number.to_string(),
+                        "AfterFragmentNumber": issued_fragment_number(&arn, number),
                     }),
                 ));
             }
@@ -365,11 +346,10 @@ async fn a_payload_answers_its_chunks_in_fragment_number_order() {
 /// every chunk the stream holds. The token the LAST chunk carried resumes where a session
 /// that delivered everything stops, which is an empty payload until something is produced.
 ///
-/// A cursor names ONE position in the log, so where the delivered order and the log's own
-/// disagree the run that position names can also carry a chunk the session already handed
-/// over: the rows below pin exactly which chunks each resumption answers, repeats
-/// included, because a repeated chunk is media the client already has while a skipped one
-/// is media no read would hand it at all.
+/// A cursor is a position in the stream's NUMBERING — the position the session holding it
+/// was delivered through — so what it resumes with is exactly the chunks numbered after
+/// that one, whatever order the log holds them in: no chunk the session already handed over
+/// is repeated and none it had left is skipped.
 #[tokio::test]
 async fn resuming_on_a_chunks_token_delivers_the_chunks_it_had_left() {
     let harness = Harness::new();
@@ -385,6 +365,7 @@ async fn resuming_on_a_chunks_token_delivers_the_chunks_it_had_left() {
                 &harness,
                 &case,
                 &name,
+                &arn,
                 index + 1,
                 *capture as u64 * CAPTURE_SPACING_MILLIS,
                 RECEIVE_OFFSET_MILLIS + index as u64 * CAPTURE_SPACING_MILLIS,
@@ -401,8 +382,6 @@ async fn resuming_on_a_chunks_token_delivers_the_chunks_it_had_left() {
         );
         let chunks = delivered(&case, whole.body());
         let answered = numbers_of(&chunks);
-        // The log's OWN order, which is what a cursor names a position in.
-        let in_the_log = log_order(&harness, &arn);
 
         for (delivered_so_far, chunk) in chunks.iter().enumerate() {
             let selector_case = format!("{case}: resuming after fragment {}", chunk.number);
@@ -426,11 +405,11 @@ async fn resuming_on_a_chunks_token_delivers_the_chunks_it_had_left() {
             assert_in_fragment_number_order(&selector_case, &resumed_chunks);
             let resumed_numbers = numbers_of(&resumed_chunks);
 
-            // Nothing the session had left is skipped: every chunk the first read had not
-            // handed over by the time this token was read is delivered by the read that
-            // resumes on it. And exactly WHICH chunks that read answers follows from the
-            // cursor being one log position: the run of the log from the lowest position
-            // any chunk still to deliver sits at, answered in fragment-number order.
+            // Nothing the session had left is skipped and nothing it had delivered is
+            // repeated: the chunks the first read had not handed over by the time this token
+            // was read are exactly what the read that resumes on it answers, because the
+            // cursor is the position in the stream's numbering the session was delivered
+            // through.
             let left: Vec<String> = answered[delivered_so_far + 1..].to_vec();
             for number in &left {
                 assert!(
@@ -439,17 +418,10 @@ async fn resuming_on_a_chunks_token_delivers_the_chunks_it_had_left() {
                      so the resumed session must carry it, got {resumed_numbers:?}"
                 );
             }
-            let resumes_at = left
-                .iter()
-                .filter_map(|number| in_the_log.iter().position(|held| held == number))
-                .min()
-                .unwrap_or(in_the_log.len());
-            let expected = answered_in_number_order(&in_the_log[resumes_at..]);
             assert_eq!(
-                resumed_numbers, expected,
-                "case {selector_case:?}: the token names the log position fragment(s) \
-                 {left:?} begin at, so the resumed session answers {expected:?}, got \
-                 {resumed_numbers:?}"
+                resumed_numbers, left,
+                "case {selector_case:?}: the token resumes after the chunk it was handed out \
+                 with, so the resumed session answers {left:?}, got {resumed_numbers:?}"
             );
             if left.is_empty() {
                 assert!(
@@ -567,7 +539,7 @@ async fn a_reconnecting_producers_media_is_read_back_in_fragment_number_order() 
         "case {case:?}: expected the three persisted fragments on the log, got {}",
         held.len()
     );
-    held.sort_by_key(|(number, _)| number.parse::<u128>().unwrap_or(u128::MAX));
+    held.sort_by_key(|(number, _)| media::state::fragment_position_in(number).unwrap_or(u64::MAX));
     let expected_media: Vec<&[u8]> = held.iter().map(|(_, chunk)| chunk.as_slice()).collect();
     let answered: Vec<String> = split_payload(case, read.body(), &expected_media)
         .iter()
@@ -575,7 +547,11 @@ async fn a_reconnecting_producers_media_is_read_back_in_fragment_number_order() 
         .collect();
     assert_eq!(
         answered,
-        vec!["1".to_string(), "2".to_string(), "3".to_string()],
+        vec![
+            issued_fragment_number(&arn, 1),
+            issued_fragment_number(&arn, 2),
+            issued_fragment_number(&arn, 3)
+        ],
         "case {case:?}: the three persisted fragments must be answered in order by \
          fragment number, got {answered:?}"
     );

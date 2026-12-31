@@ -472,59 +472,57 @@ async fn a_batch_update_reprices_the_line_and_the_estimate() {
     }
 }
 
-/// RULE: a delete removes every usage line whose id the request names from the estimate
-/// and lands the cost summed over the lines it left — and an id the estimate does not
-/// hold fails only that entry, in `errors`, while the ids that do resolve are still
-/// removed.
+/// RULE: a delete leaves every usage line whose id the request names absent from the
+/// estimate and lands the cost summed over the lines it left — and because the operation
+/// is `@idempotent`, an id the estimate does not hold (one it never held, or one an
+/// earlier delete already removed) is already in the state the request asks for and is
+/// ignored: `errors` comes back empty, carrying only lines a delete genuinely failed on.
 ///
 /// The table spans which of the stored lines the request names: one, all of them, none
-/// of them (an id nothing holds), and a mix of a stored id and an unknown one.
+/// of them (an id nothing holds), a mix of a stored id and an unknown one, several
+/// unknown ids, and the same request sent twice — the retry an idempotent delete invites.
 #[tokio::test]
 async fn a_batch_delete_removes_the_lines_and_rerolls_the_cost() {
-    // Each row: which seeded indexes to delete, how many unknown ids to add.
-    let cases: &[(&str, &[usize], usize)] = &[
-        ("one of two lines", &[0], 0),
-        ("the other of two lines", &[1], 0),
-        ("both lines", &[0, 1], 0),
-        ("an id nothing holds", &[], 1),
-        ("a stored id beside an unknown one", &[1], 1),
+    // Each row: which seeded indexes to delete, how many unknown ids to add, and whether
+    // the identical request is sent a second time.
+    let cases: &[(&str, &[usize], usize, bool)] = &[
+        ("one of two lines", &[0], 0, false),
+        ("the other of two lines", &[1], 0, false),
+        ("both lines", &[0, 1], 0, false),
+        ("an id nothing holds", &[], 1, false),
+        ("a stored id beside an unknown one", &[1], 1, false),
+        ("two ids nothing holds", &[], 2, false),
+        ("the same delete sent twice", &[0], 0, true),
+        ("both lines, then both again", &[0, 1], 1, true),
     ];
 
-    for (case, deleted, unknown) in cases {
+    for (case, deleted, unknown, repeated) in cases {
         let emulator = Emulator::new();
         let (estimate, ids, costs) = seed_two_lines(&emulator, "deleted").await;
 
         let mut request_ids: Vec<String> =
             deleted.iter().map(|index| ids[*index].clone()).collect();
-        for _ in 0..*unknown {
-            request_ids.push(UNKNOWN_LINE_ID.to_string());
+        for row in 0..*unknown {
+            // Each unknown id is well-formed and names no line this estimate ever held.
+            request_ids.push(unknown_line_id(row));
         }
-        let (status, body) = emulator
-            .call(
-                "BatchDeleteWorkloadEstimateUsage",
-                json!({ "workloadEstimateId": estimate, "ids": request_ids }),
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "case {case}: a per-entry failure is not a request failure; got {status} with {body}"
-        );
-        let errors = body["errors"].as_array().cloned().unwrap_or_default();
-        assert_eq!(
-            errors.len(),
-            *unknown,
-            "case {case}: expected {unknown} per-entry error(s), got {body}"
-        );
-        for error in &errors {
+        let attempts = if *repeated { 2 } else { 1 };
+        for attempt in 0..attempts {
+            let (status, body) = emulator
+                .call(
+                    "BatchDeleteWorkloadEstimateUsage",
+                    json!({ "workloadEstimateId": estimate, "ids": request_ids.clone() }),
+                )
+                .await;
             assert_eq!(
-                error["errorCode"].as_str(),
-                Some("NOT_FOUND"),
-                "case {case}: expected the NOT_FOUND code, got {body}"
+                status, 200,
+                "case {case} attempt={attempt}: expected 200, got {status} with {body}"
             );
-            assert_eq!(
-                error["id"].as_str(),
-                Some(UNKNOWN_LINE_ID),
-                "case {case}: expected the error to name the id it looked for, got {body}"
+            let errors = body["errors"].as_array().cloned().unwrap_or_default();
+            assert!(
+                errors.is_empty(),
+                "case {case} attempt={attempt}: expected no errors for ids that end up \
+                 absent either way, got {body}"
             );
         }
 
@@ -544,6 +542,13 @@ async fn a_batch_delete_removes_the_lines_and_rerolls_the_cost() {
             kept.iter().map(|index| costs[*index]).sum(),
         );
     }
+}
+
+/// A well-formed `ResourceId` (`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-\
+/// [a-f0-9]{12}$`) no line of a seeded estimate carries, the `row`-th of as many as a
+/// case needs.
+fn unknown_line_id(row: usize) -> String {
+    format!("0f9e8d7c-6b5a-4938-2716-05f4e3d2c1{row:02x}")
 }
 
 /// Fail unless `got` is `want` to a relative tolerance: a cost is a rate times an amount,
@@ -1293,7 +1298,6 @@ async fn an_expiry_in_the_past_is_refused_and_changes_nothing() {
 /// The `GetUsageLinesEstimatedCostErrorCode` values this service reports a line it could
 /// not answer under (smithy_query: `shape="GetUsageLinesEstimatedCostErrorCode"` →
 /// `[BAD_REQUEST, NOT_FOUND, CONFLICT, INTERNAL_SERVER_ERROR]`).
-const ERROR_CODE_NOT_FOUND: &str = "NOT_FOUND";
 const ERROR_CODE_CONFLICT: &str = "CONFLICT";
 
 /// One `GetUsageLinesEstimatedCostInput` for `case`, asked under `key`.
@@ -1401,7 +1405,8 @@ fn assert_quoted_as(label: &str, item: &Value, case: &PriceCase) {
 }
 
 /// Fail unless `error` is the `errors` entry `case` must be reported as: the key and the
-/// dimensions it was asked for, the error code, and a reason naming the usage.
+/// dimensions it was asked for, the error code of usage this service prices nothing for,
+/// and the one fixed sentence this service reports such usage with.
 fn assert_unpriceable(label: &str, error: &Value, case: &PriceCase) {
     for (member, expected) in [
         ("serviceCode", case.service_code),
@@ -1416,14 +1421,13 @@ fn assert_unpriceable(label: &str, error: &Value, case: &PriceCase) {
     }
     assert_eq!(
         error["errorCode"].as_str(),
-        Some(ERROR_CODE_NOT_FOUND),
+        Some(UNMATCHED_USAGE_CODE),
         "case {label:?}: expected the error code of a usage no rate is published for, got {error}"
     );
-    assert!(
-        error["errorMessage"]
-            .as_str()
-            .is_some_and(|message| message.contains(case.usage_type)),
-        "case {label:?}: expected the reason to name the usage that was not priced, got {error}"
+    assert_eq!(
+        error["errorMessage"].as_str(),
+        Some(UNMATCHED_USAGE_MESSAGE),
+        "case {label:?}: expected the fixed reason unmatched usage is reported with, got {error}"
     );
 }
 
@@ -1520,6 +1524,88 @@ async fn one_line_totals_that_line_on_every_rate_type() {
                 (entry_count(&body, "lineItems"), entry_count(&body, "errors")),
                 (priced, 1 - priced),
                 "case {label:?}: the single line is answered in exactly one list, got {body}"
+            );
+        }
+    }
+}
+
+/// RULE: usage this service's price list publishes no rate for is reported the SAME way
+/// wherever a caller meets it — the `BAD_REQUEST` code and one fixed sentence that reads
+/// nothing off the request, because the entry already echoes the three dimensions that
+/// were not matched — so a client classifying a per-entry failure gets one answer from
+/// `GetUsageLinesEstimatedCost` and from `BatchCreateWorkloadEstimateUsage` alike.
+///
+/// The rows are every unmatched triple of the price table: a usage type nothing is
+/// published for, one published only under another operation, a known usage type at a
+/// location nothing is published at, and one whose region prefix names no region.
+#[tokio::test]
+async fn unmatched_usage_is_reported_the_same_way_by_every_operation() {
+    let unpriced: Vec<&PriceCase> = PRICE_CASES.iter().filter(|c| c.cost.is_none()).collect();
+    assert!(
+        unpriced.len() >= 4,
+        "the price table must carry the unmatched half of the rule, got {}",
+        unpriced.len()
+    );
+
+    for case in unpriced {
+        let emulator = Emulator::new();
+        let estimate = create_estimate(&emulator, "unmatched").await;
+
+        // The quote reports the line it could not price, and the batch create reports the
+        // entry it could not store: one code and one sentence between them.
+        let quote = quoted(
+            &emulator,
+            case.case,
+            RATE_TYPES[0],
+            vec![usage_line("k0", case)],
+        )
+        .await;
+        let quoted_errors = entries_under(&quote, "errors", "k0");
+        assert_eq!(
+            quoted_errors.len(),
+            1,
+            "case {}: expected the unpriceable line reported once, got {quote}",
+            case.case
+        );
+        let (status, created) = emulator
+            .call(
+                "BatchCreateWorkloadEstimateUsage",
+                json!({
+                    "workloadEstimateId": estimate,
+                    "usage": [entry("k0", case)],
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {}: a per-entry failure is not a request failure; got {status} with \
+             {created}",
+            case.case
+        );
+        let created_errors = created["errors"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            created_errors.len(),
+            1,
+            "case {}: expected the unpriceable entry reported once, got {created}",
+            case.case
+        );
+
+        for (operation, error) in [
+            ("GetUsageLinesEstimatedCost", quoted_errors[0]),
+            ("BatchCreateWorkloadEstimateUsage", &created_errors[0]),
+        ] {
+            assert_eq!(
+                error["errorCode"].as_str(),
+                Some(UNMATCHED_USAGE_CODE),
+                "case {} ({operation}): expected the unmatched-usage code, got {error}",
+                case.case
+            );
+            assert_eq!(
+                error["errorMessage"].as_str(),
+                Some(UNMATCHED_USAGE_MESSAGE),
+                "case {} ({operation}): expected the fixed unmatched-usage sentence, got \
+                 {error}",
+                case.case
             );
         }
     }

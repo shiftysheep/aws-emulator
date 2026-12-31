@@ -255,12 +255,22 @@ const ROWS: &[PublishedRow] = &[
     published_row("rds", "L-ECDFB241", "Data API requests per second", 1000.0)
         .fixed()
         .period(1, "SECOND")
-        .metered(call_count(RDS_DATA_API_USAGE_SERVICE, "All")),
+        .metered(call_count(RDS_DATA_API_USAGE_SERVICE, "All"))
+        .describe(
+            "The maximum number of requests to the Data API per second allowed for this \
+             account in the current AWS Region. This quota only applies to Amazon Aurora \
+             Serverless v1 clusters.",
+        ),
     // The DB SHARD GROUP plane of the account: a count published over the FIVE-MINUTE window
-    // this service publishes it on, metered by the resource count of the plane's own series.
+    // this service publishes it on, metered by the resource count of the series the shard
+    // groups are counted as, with the sentence the recording states under the code.
     published_row("rds", "L-75AC651F", "DB shard groups", 5.0)
         .period(5, "MINUTE")
-        .metered(resource_count(RDS_USAGE_SERVICE, "DBShardGroups")),
+        .metered(resource_count(RDS_USAGE_SERVICE, "DBShardGroup"))
+        .describe(
+            "The maximum number of DB shard groups for Aurora Limitless Database in this \
+             account in the current Region",
+        ),
     published_row("rds", "L-CB9BE6F8", "Integrations", 100.0)
         .fixed()
         .period(1, "HOUR")

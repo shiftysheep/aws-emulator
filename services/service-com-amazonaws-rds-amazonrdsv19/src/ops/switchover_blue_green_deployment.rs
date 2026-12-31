@@ -13,6 +13,13 @@
 //!   and its automated backups — nothing about it is deleted here;
 //! * the green database takes the name production was reached by, so a client that resolves
 //!   production by name reaches the green environment from now on;
+//! * the TAG SET production carries moves onto the database that takes production's name
+//!   ([`take_over_the_production_tags`]): the green environment is kept in sync with production
+//!   while the deployment stands, so the switchover re-asserts production's tag set on it and
+//!   the tags staged on the green environment alone stop being carried, while the database
+//!   renamed out of the way keeps the tags it has always carried — a tag-scoped grant and a cost
+//!   allocation written about production therefore still reach it once the green environment has
+//!   taken production over;
 //! * the deployment records that production has moved, which is what decides the side that
 //!   serves reads only
 //!   ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::serves_reads_only_in_a_blue_green_deployment`]):
@@ -316,6 +323,7 @@ fn switch_over_instances(
         return Err(internal_failure(&blue_key.1));
     };
     blue.identifier = retired_identifier.clone();
+    let production_tags = blue.tags.clone();
     blue.engine_log.record(format!(
         "DB instance {blue_identifier} renamed to {retired_identifier}: production switched \
          over to {green_identifier}"
@@ -328,6 +336,7 @@ fn switch_over_instances(
         return Err(internal_failure(&green_key.1));
     };
     green.identifier = blue_identifier.to_string();
+    take_over_the_production_tags(&mut green.tags, production_tags);
     green.engine_log.record(format!(
         "DB instance {green_identifier} renamed to {blue_identifier}: the green environment \
          took over production from {retired_identifier}"
@@ -395,6 +404,7 @@ fn switch_over_clusters<Eng: Send + Sync + 'static>(
         return Err(internal_failure(&blue_key.1));
     };
     blue.identifier = retired_identifier.clone();
+    let production_tags = blue.tags.clone();
     blue.status = crate::state::DB_CLUSTER_STATUS_MODIFYING.to_string();
     blue.pending_status = Some(crate::state::PendingStatus::in_a_moment(
         crate::state::DB_CLUSTER_STATUS_AVAILABLE,
@@ -406,6 +416,7 @@ fn switch_over_clusters<Eng: Send + Sync + 'static>(
         return Err(internal_failure(&green_key.1));
     };
     green.identifier = blue_identifier.to_string();
+    take_over_the_production_tags(&mut green.tags, production_tags);
     green.status = crate::state::DB_CLUSTER_STATUS_MODIFYING.to_string();
     green.pending_status = Some(crate::state::PendingStatus::in_a_moment(
         crate::state::DB_CLUSTER_STATUS_AVAILABLE,
@@ -441,6 +452,21 @@ fn switch_over_clusters<Eng: Send + Sync + 'static>(
 /// reads straight after this call therefore still sees the switchover in progress on both the
 /// deployment and its databases; nothing sleeps for it.
 const SWITCHING_OVER_INSTANCE_STATUS: &str = crate::state::DB_INSTANCE_STATUS_MODIFYING;
+
+/// Put the tag set `production` carries on the database that is taking production's name over.
+///
+/// A deployment's two databases carry INDEPENDENT tag sets while it stands: the create copies the
+/// blue database's set onto the green one it clones
+/// ([`crate::ops::create_blue_green_deployment`]) and a later tag write against either ARN is a
+/// write about that database alone. The switchover is where production's set moves: it is
+/// asserted on the database that becomes production, so a tag staged on the green environment
+/// ALONE — one the environment carried while it was being tested — stops being carried, and a
+/// tag-scoped grant or a cost allocation written about production's tags reaches the database
+/// serving production from here on. The database renamed out of the way keeps the tags it has
+/// always carried: nothing is taken off it.
+fn take_over_the_production_tags(taking_over: &mut Vec<Tag>, production: Vec<Tag>) {
+    *taking_over = production;
+}
 
 /// Put the DB instance `record` into that status, with the settled one owed by the clock.
 fn begin_switchover_of_instance(record: &mut crate::state::DbInstanceRecord) {

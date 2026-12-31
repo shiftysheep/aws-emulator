@@ -6,8 +6,8 @@
 //! The rules pinned here:
 //!
 //! 1. a token that is no key of the schema being paged is refused as the invalid TOKEN
-//!    it is — the lead-in states the starting key invalid and the clause behind it states the
-//!    reason, the key schema not declaring that key; it names neither the attribute
+//!    it is — one fixed sentence stating the starting key invalid, with no reason clause behind
+//!    it; it names neither the attribute
 //!    nor the schema — whichever paged read carries it, whether it
 //!    names an attribute that schema declares no key for, carries a spare one beside the key,
 //!    leaves a declared key attribute out, or states one of them in another type than
@@ -40,10 +40,9 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// AWS's refusal of a starting key that is no key of the schema being paged — an
 /// attribute that schema declares no key for, a spare attribute beside the key, a declared
 /// key attribute left out, a declared key attribute stated in another type than the schema
-/// declares, or no attribute at all: the invalid-token lead-in over the clause the key schema
-/// states for a key that is not the one it declares.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// declares, or no attribute at all: the fixed invalid-token sentence, which is the whole
+/// message for that class.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// AWS's fixed sentence for a starting key that is a key of the schema but lies outside
 /// the PARTITION the query's condition selects.
@@ -360,7 +359,7 @@ async fn a_starting_key_outside_the_key_conditions_is_refused_as_out_of_boundari
 }
 
 #[tokio::test]
-async fn a_starting_key_that_is_no_key_of_the_schema_states_the_schema_reason() {
+async fn a_starting_key_that_is_no_key_of_the_schema_states_the_fixed_sentence() {
     let router = emulator();
     seed(&router).await;
 

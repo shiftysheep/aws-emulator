@@ -41,18 +41,22 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::bedrock_runtime_inference::post_json;
 
 /// The guardrail every row here applies.
-const GUARDRAIL_ID: &str = "abcd1234efgh";
+///
+/// `pub(crate)` with the helpers below for the same reason the inference harness is: a
+/// suite that has to apply a guardrail to a turn drives THIS one rather than growing a
+/// second copy of it.
+pub(crate) const GUARDRAIL_ID: &str = "abcd1234efgh";
 
 /// A version the control plane published beside the draft, so a row can apply a
 /// revision that is not the draft.
-const PUBLISHED_VERSION: &str = "1";
+pub(crate) const PUBLISHED_VERSION: &str = "1";
 
 /// The word the guardrail's word policy configures.
 const CONFIGURED_WORD: &str = "zephyrine";
 
 /// What the guardrail answers content it blocked on the input side with.
-const BLOCKED_INPUT: &str = "Sorry, the model cannot answer this question.";
-const BLOCKED_OUTPUT: &str = "Sorry, the model cannot answer with this text.";
+pub(crate) const BLOCKED_INPUT: &str = "Sorry, the model cannot answer this question.";
+pub(crate) const BLOCKED_OUTPUT: &str = "Sorry, the model cannot answer with this text.";
 
 /// A model this service serves the Converse API for.
 const MODEL_ID: &str = "amazon.nova-lite-v1:0";
@@ -70,7 +74,7 @@ fn emulator_with_engine() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
 
 /// A revision carrying the two blocked-messaging strings a guardrail is created
 /// with, which each row then configures the policy it is about on top of.
-fn revision() -> GuardrailPolicies {
+pub(crate) fn revision() -> GuardrailPolicies {
     GuardrailPolicies {
         blocked_input_messaging: BLOCKED_INPUT.to_string(),
         blocked_outputs_messaging: BLOCKED_OUTPUT.to_string(),
@@ -80,7 +84,7 @@ fn revision() -> GuardrailPolicies {
 
 /// Publish `policies` as both the guardrail's DRAFT and its published version, the
 /// way the control plane publishes a created guardrail and a version of it.
-fn publish(engine: &engine::InMemoryEngine, policies: GuardrailPolicies) {
+pub(crate) fn publish(engine: &engine::InMemoryEngine, policies: GuardrailPolicies) {
     let revisions = BTreeMap::from([
         (DRAFT_VERSION.to_string(), policies.clone()),
         (PUBLISHED_VERSION.to_string(), policies),
@@ -134,7 +138,7 @@ async fn converse(router: &MultiServiceRouter, case: &str, body: &Value) -> Valu
 }
 
 /// The text the turn answered with, its content blocks concatenated.
-fn answered(turn: &Value) -> String {
+pub(crate) fn answered(turn: &Value) -> String {
     turn["output"]["message"]["content"]
         .as_array()
         .cloned()
@@ -146,7 +150,7 @@ fn answered(turn: &Value) -> String {
 
 /// The custom words one assessment's word policy placed, as `(match, action,
 /// detected)`.
-fn placed_words(assessment: &Value) -> Vec<(String, String, bool)> {
+pub(crate) fn placed_words(assessment: &Value) -> Vec<(String, String, bool)> {
     assessment["wordPolicy"]["customWords"]
         .as_array()
         .cloned()

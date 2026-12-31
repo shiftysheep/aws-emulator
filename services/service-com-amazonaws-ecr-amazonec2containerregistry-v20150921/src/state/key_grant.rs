@@ -28,7 +28,7 @@
 //!
 //! Only a key the request NAMES is granted on: `AES256` "encrypts the images in the
 //! repository using an AES256 encryption algorithm" with Amazon S3-managed keys, and a `KMS`
-//! or `KMS_DSSE` configuration naming no key uses "the default Amazon Web Services managed KMS
+//! configuration naming no key uses "the default Amazon Web Services managed KMS
 //! key for Amazon ECR" (`smithy_query(query="shape",shape="EncryptionConfiguration")`), which
 //! is not the account's key to authorize on.
 //!
@@ -538,4 +538,24 @@ fn relayed_message(message: &str, code: &str, status: u16, request_id: &str) -> 
             request_id,
         },
     )
+}
+
+/// Why a create asking for an encryption posture this registry's repositories are not held in
+/// failed, as the sentence beneath the opening states it: the type the request named is not one
+/// a repository is encrypted under.
+///
+/// Fixed text with no variable parts — the type the caller asked for is not quoted back.
+const INVALID_ENCRYPTION_TYPE_REASON: &str = "Invalid repository encryption type.";
+
+/// What this service answers as the `KmsException`'s `message` for a create whose
+/// `encryptionConfiguration` names an encryption type no repository of this registry is
+/// encrypted under ([`super::repository_encryption_type_supported`]).
+///
+/// The same opening every KMS failure of an ECR action carries ([`RELAYED_OPENING`]) — the
+/// action the client asked for is the one that failed, and the posture it asked for is why —
+/// followed by this service's own reason ([`INVALID_ENCRYPTION_TYPE_REASON`]). Nothing of KMS
+/// is in it: the request never reached KMS, so no `kmsError` is reported beside it either.
+#[must_use]
+pub fn invalid_encryption_type_message() -> String {
+    format!("{RELAYED_OPENING}: {INVALID_ENCRYPTION_TYPE_REASON}")
 }

@@ -320,7 +320,12 @@ pub fn document_identifier(
 ) -> DocumentIdentifier {
     DocumentIdentifier {
         name: Some(record.name.clone()),
-        created_date: Some(crate::state::wire_instant(version.created_date)),
+        // "The date the SSM document was created" (`DocumentIdentifier$CreatedDate`): the
+        // DOCUMENT's own instant ([`DocumentRecord::created_date`]), the same one a describe
+        // of it reports, rather than the instant the version this row reports was published —
+        // a document Amazon has revised since it created it has versions younger than itself,
+        // and those instants are the version listing's own.
+        created_date: Some(crate::state::wire_instant(record.created_date())),
         display_name: version.display_name.clone(),
         owner: Some(record.owner.clone()),
         version_name: version.version_name.clone(),

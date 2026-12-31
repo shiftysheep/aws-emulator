@@ -129,6 +129,13 @@ struct ClusterManagedAttributes {
     /// reported as zero, as it is for an instance on any storage type that provisions none
     /// ([`default_storage_throughput`]).
     storage_throughput: i32,
+    /// `EngineVersion`: the version the CLUSTER runs. `CreateDBInstanceMessage$EngineVersion`
+    /// "doesn't apply to Amazon Aurora DB instances. The version number of the database engine
+    /// the DB instance uses is managed by the DB cluster", so a member runs whatever version
+    /// its cluster runs — the version it was created at and the one an engine-version
+    /// modification of the cluster moved every member to. `None` for a member whose cluster
+    /// this store no longer holds, which leaves the instance reporting its own.
+    engine_version: Option<String>,
     /// `MasterUsername`: the master user of the cluster, the only one a member has.
     master_username: Option<String>,
     /// `DBName`: the database the CLUSTER was created with, the only one a member has.
@@ -161,6 +168,7 @@ impl ClusterManagedAttributes {
                 })
             }),
             storage_throughput: 0,
+            engine_version: cluster.and_then(|cluster| cluster.engine_version.clone()),
             master_username: cluster.and_then(|cluster| cluster.master_username.clone()),
             db_name: cluster.and_then(|cluster| cluster.database_name.clone()),
             storage_encryption_type: cluster.map(DbClusterRecord::storage_encryption_type),
@@ -1629,7 +1637,17 @@ impl DbInstanceRecord {
             pending_modified_values: self.pending_modified_values(),
             upgrade_rollout_order: Some(DEFAULT_UPGRADE_ROLLOUT_ORDER.to_string()),
             multi_az: Some(self.multi_az),
-            engine_version: self.engine_version.clone(),
+            // The version the engine of this instance RUNS: a member of a cluster that manages
+            // its members' settings runs the version the CLUSTER runs — "the version number of
+            // the database engine the DB instance uses is managed by the DB cluster" — so the
+            // member follows its cluster, at create and after an engine-version modification of
+            // the cluster alike, and never a version resolved for the instance alone. An
+            // instance that belongs to no such cluster, and a member whose cluster this store no
+            // longer holds, report the version of their own record.
+            engine_version: cluster_managed
+                .as_ref()
+                .and_then(|managed| managed.engine_version.clone())
+                .or_else(|| self.engine_version.clone()),
             auto_minor_version_upgrade: Some(self.auto_minor_version_upgrade),
             // The replicas of this instance, in the order they were created, and the source
             // it replicates itself. Both are stored halves of one relationship

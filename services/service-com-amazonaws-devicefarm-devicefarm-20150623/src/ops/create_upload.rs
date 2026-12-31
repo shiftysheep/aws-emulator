@@ -233,8 +233,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The ARN and the locator are minted ONCE here and stored on the record; nothing
             // recomputes them per response.
             let arn = store.mint_upload_arn(&region, &input.project_arn);
-            let record = crate::state::UploadRecord {
-                url: crate::state::upload_content::upload_content_url(ctx, &arn),
+            let mut record = crate::state::UploadRecord {
+                // Filled in from the record itself just below: the locator names the upload's
+                // object by the project, the upload and the file name the record now carries.
+                url: None,
                 arn: arn.clone(),
                 project_arn: input.project_arn,
                 name: input.name,
@@ -247,6 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // creates in its own project is the caller's own.
                 category: crate::state::UPLOAD_CATEGORY_PRIVATE.to_string(),
             };
+            record.url = crate::state::upload_content::upload_content_url(ctx, &record);
 
             // The response is built from the record the store now HOLDS, through the entry
             // the insert hands back, so it can never report a value the store does not have.

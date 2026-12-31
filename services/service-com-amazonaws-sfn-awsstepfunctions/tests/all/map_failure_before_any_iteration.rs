@@ -133,12 +133,12 @@ async fn a_map_state_that_iterated_nothing_records_no_failure_of_its_iterations(
             iteration_failed: false,
         },
         Row {
-            case: "an items path the object input does not carry, which selects nothing",
+            case: "an items path naming a member the object input does not carry",
             declared: json!({ "ItemsPath": "$.items" }),
             input: json!({ "other": [1] }),
-            error: "States.Runtime",
-            cause: "Invalid path '$.items' : No results for path: $['items']",
-            names_its_state: true,
+            error: CONFLICT,
+            cause: r#"Unable to apply step "items" to input {"other":[1]}"#,
+            names_its_state: false,
             iteration_failed: false,
         },
         Row {

@@ -43,16 +43,14 @@ fn flow_not_found_sentence(name: &str, instance_id: &str) -> String {
     format!("Flow {name} does not exist in instance {instance_id}")
 }
 
-/// How this service refuses a call addressing a resource it holds no kind of record for.
-const RESOURCE_NOT_FOUND_SENTENCE: &str = "Resource not found.";
-
-/// How the gateway refuses a call whose ARN names a resource WITHIN an instance that is no
+/// How the gateway refuses a tagging call whose `resourceArn` names no resource of an
 /// instance of the calling account: that step is taken before the resource is looked up, so
-/// such a call is an authorization failure rather than the resource's own not-found. Written
+/// such a call is an authorization failure rather than the resource's own not-found — and
+/// the ARN-addressed routes name the `resourceArn` in it, not the instance. Written
 /// out here for the same reason as the sentence above.
-fn instance_authorization_failure(instance_id: &str) -> String {
+fn resource_authorization_failure(resource_arn: &str) -> String {
     format!(
-        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does \
+        "Authorization Failed (Public). The resourceArn {resource_arn} does not exist, or does \
          not belong to the account {ACCOUNT}"
     )
 }
@@ -627,7 +625,8 @@ struct RefusalRow {
 /// a flow ARN of an authorized instance that holds no such flow is a
 /// `ResourceNotFoundException` (404) carrying the sentence this service answers a read of a
 /// flow with. An ARN whose resource portion names no resource kind this service mints, or
-/// one of another account, gets the family's own sentence. Nothing is stored against any of
+/// one of another account, names no resource of this account either, so it is that same
+/// authorization failure. Nothing is stored against any of
 /// them.
 #[tokio::test]
 async fn an_arn_naming_no_stored_flow_is_refused() {
@@ -647,6 +646,15 @@ async fn an_arn_naming_no_stored_flow_is_refused() {
 
     // Rows differ along WHICH part of the ARN names nothing: the flow name, the instance the
     // flow form names, the account, and a resource portion of no kind at all.
+    let other_account_arn = format!(
+        "arn:aws:scn:{REGION}:123456789012:instance/{instance_id}/data-integration-flows/\
+         orders-flow"
+    );
+    let unminted_kind_arn = format!(
+        "{}/data-integration-flows/orders-flow/executions",
+        instance_arn(&instance_id)
+    );
+    let absent_instance_arn = flow_arn(absent_instance, "orders-flow");
     let rows = vec![
         RefusalRow {
             case: "a flow that was never created",
@@ -664,30 +672,24 @@ async fn an_arn_naming_no_stored_flow_is_refused() {
         },
         RefusalRow {
             case: "a flow of an instance no store holds",
-            arn: flow_arn(absent_instance, "orders-flow"),
+            sentence: resource_authorization_failure(&absent_instance_arn),
+            arn: absent_instance_arn,
             status: 403,
             code: "AccessDeniedException",
-            sentence: instance_authorization_failure(absent_instance),
         },
         RefusalRow {
             case: "a flow ARN of another account",
-            arn: format!(
-                "arn:aws:scn:{REGION}:123456789012:instance/{instance_id}/data-integration-flows/\
-                 orders-flow"
-            ),
-            status: 404,
-            code: "ResourceNotFoundException",
-            sentence: RESOURCE_NOT_FOUND_SENTENCE.to_string(),
+            sentence: resource_authorization_failure(&other_account_arn),
+            arn: other_account_arn,
+            status: 403,
+            code: "AccessDeniedException",
         },
         RefusalRow {
             case: "a resource portion of no kind this service mints",
-            arn: format!(
-                "{}/data-integration-flows/orders-flow/executions",
-                instance_arn(&instance_id)
-            ),
-            status: 404,
-            code: "ResourceNotFoundException",
-            sentence: RESOURCE_NOT_FOUND_SENTENCE.to_string(),
+            sentence: resource_authorization_failure(&unminted_kind_arn),
+            arn: unminted_kind_arn,
+            status: 403,
+            code: "AccessDeniedException",
         },
     ];
 

@@ -529,12 +529,18 @@ async fn get_media_for_fragment_list(
     .await
 }
 
-/// A fragment number as the number it is: the value is a numeric string, so the ordering
-/// a producer reads monotonicity off is the numeric one.
-fn as_number(case: &str, fragment_number: &str) -> u128 {
-    fragment_number
-        .parse::<u128>()
-        .unwrap_or_else(|_| panic!("case {case:?}: expected a numeric fragment number, got {fragment_number:?}"))
+/// A fragment number as the VALUE it spells, for the ordering a producer reads monotonicity
+/// off: the modelled `FragmentNumberString` is up to 128 digits, which no integer type on
+/// this platform holds, so the value is the count of significant digits and then those
+/// digits — the comparison the read planes make.
+fn as_number(case: &str, fragment_number: &str) -> (usize, String) {
+    assert!(
+        !fragment_number.is_empty()
+            && fragment_number.bytes().all(|digit| digit.is_ascii_digit()),
+        "case {case:?}: expected a decimal fragment number, got {fragment_number:?}"
+    );
+    let significant = fragment_number.trim_start_matches('0');
+    (significant.len(), significant.to_string())
 }
 
 /// The epoch milliseconds a JSON timestamp member names: the wire carries epoch seconds,
@@ -734,13 +740,13 @@ async fn every_acknowledged_fragment_is_read_back_by_its_minted_number() {
 
         // Monotonic: every number the later session minted is past every number minted
         // before it, so a consumer walking the archive forwards never goes back.
-        let mut previous = 0u128;
+        let mut previous = (0usize, String::new());
         for fragment in &fragments {
             let number = as_number(case, &fragment.number);
             assert!(
                 number > previous,
                 "case {case:?}: fragment numbers extend the stream monotonically, got \
-                 {number} after {previous}"
+                 {number:?} after {previous:?}"
             );
             previous = number;
         }

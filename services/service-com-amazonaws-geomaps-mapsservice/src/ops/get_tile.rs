@@ -5,9 +5,10 @@
 //! record in [`crate::state`], which decides the tile's format, its
 //! `Content-Type`, the zoom range it has tiles for and the pricing bucket the
 //! request is charged to; the tile's bytes are derived from that record and the
-//! requested `Z`/`X`/`Y`. A label no record carries is a
-//! `ResourceNotFoundException`, and a coordinate outside the record's range is
-//! a `ValidationException`.
+//! requested `Z`/`X`/`Y`. A label that names none of the published tilesets, and
+//! a coordinate outside the record's range, are both `ValidationException`s:
+//! `Tileset` is a closed set, so an unlisted name is a field that cannot be
+//! satisfied rather than a resource that might appear later.
 //!
 //! ## Shape of an operation
 //!
@@ -92,6 +93,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::assets::{self, FieldFault, TileCoord};
+// The one grammar this service states a refused request value in. The modeled
+// bounds of this request's members (`@length`, `@pattern`, the enum of
+// `AdditionalFeatures`) are enforced at the boundary and worded there; what this
+// handler adds are the rules the model cannot express.
+use crate::service::validation;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -178,37 +184,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog = state.lock();
+        // `Tileset` names one of a closed set this service publishes. A name
+        // outside it is a field validation failure, not a missing resource: no
+        // amount of waiting makes an unlisted tileset appear, and the refusal is
+        // what tells the caller which names exist.
         let Some(tileset) = catalog.tilesets.get(&input.tileset) else {
-            return Err(GetTileErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: format!("no tileset named `{}`", input.tileset),
-                },
-            )
-            .into());
+            let published: Vec<String> = catalog.tilesets.keys().cloned().collect();
+            return Err(refuse(validation::field_validation_failed(
+                "Tileset",
+                validation::one_of("Tileset", &published),
+            )));
         };
 
         let z = parse_coordinate("Z", &input.z).map_err(refuse)?;
         let x = parse_coordinate("X", &input.x).map_err(refuse)?;
         let y = parse_coordinate("Y", &input.y).map_err(refuse)?;
         if z < tileset.min_zoom || z > tileset.max_zoom {
-            return Err(refuse(FieldFault::new(
+            // The zoom the request addressed is outside the pyramid the
+            // addressed tileset serves. The sentence names the MEMBER and the
+            // interval its value had to land in — the tileset is what narrowed
+            // the interval, not what the caller got wrong.
+            return Err(refuse(validation::field_validation_failed(
                 "Z",
-                "FieldValidationFailed",
-                format!(
-                    "tileset `{}` has tiles for zoom {}..={}",
-                    tileset.id, tileset.min_zoom, tileset.max_zoom
-                ),
+                validation::between("Z", tileset.min_zoom, tileset.max_zoom),
             )));
         }
-        // A zoom level is a 2^z by 2^z grid of tiles, so a coordinate at or
-        // past that edge addresses no tile of this zoom.
+        // A zoom level is a 2^z by 2^z grid of tiles, so the highest tile a
+        // coordinate may address on either axis is one less than that.
         let axis = TileCoord::axis_tiles(z);
         for (name, value) in [("X", x), ("Y", y)] {
             if u64::from(value) >= axis {
-                return Err(refuse(FieldFault::new(
+                return Err(refuse(validation::field_validation_failed(
                     name,
-                    "FieldValidationFailed",
-                    format!("zoom {z} addresses tiles 0..{axis} on each axis"),
+                    validation::tile_axis_out_of_range(name, axis.saturating_sub(1)),
                 )));
             }
         }
@@ -216,13 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let additional = input.additional_features.clone().unwrap_or_default();
         for feature in &additional {
             if assets::additional_feature_layer(feature).is_none() {
-                return Err(refuse(FieldFault::new(
+                return Err(refuse(validation::field_validation_failed(
                     "AdditionalFeatures",
-                    "FieldValidationFailed",
-                    format!(
-                        "AdditionalFeatures must be drawn from {}, got `{feature}`",
-                        TILE_ADDITIONAL_FEATURE_VALUES.join(" | ")
-                    ),
+                    validation::enumerated_value("AdditionalFeatures", "TileAdditionalFeature"),
                 )));
             }
         }

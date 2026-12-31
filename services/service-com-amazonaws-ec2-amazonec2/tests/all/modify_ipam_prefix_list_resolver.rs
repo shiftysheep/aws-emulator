@@ -857,7 +857,7 @@ async fn the_modification_refuses_what_it_cannot_write() {
             extra: |_| vec![param("Rule.1.RuleType", "sometimes-cidr")],
             requested: None,
             status: 400,
-            code: "ValidationError",
+            code: INVALID_PARAMETER_VALUE,
         },
     ];
 

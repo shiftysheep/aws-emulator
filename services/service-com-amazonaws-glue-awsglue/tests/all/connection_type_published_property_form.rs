@@ -656,7 +656,9 @@ async fn a_client_applications_own_property_is_due_of_the_create_that_authorizes
         let read = describe(&router, connection_type).await;
         let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
         for (key, service_managed, required) in [
-            ("UserManagedClientApplicationClientId", false, false),
+            // The id of the caller's own client application is one the service holds none of,
+            // so a create that authorizes through that application names it.
+            ("UserManagedClientApplicationClientId", false, true),
             ("UserManagedClientApplicationClientSecret", false, false),
             // The credential the CALLER's own client application is presented with is one the
             // caller has to supply, which the catalog publishes beside the case it applies in.

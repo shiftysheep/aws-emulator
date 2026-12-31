@@ -15,14 +15,17 @@
 //! The two halves this suite pins, each on the create's own answer and on the read that
 //! follows it:
 //!
-//! 1. A zone nothing has established a feature on reports no member for one — so a PRIVATE
-//!    hosted zone, which is "visible only in the VPCs that you specify"
-//!    (`HostedZoneConfig$PrivateZone`) and whose features are all opt-in, projects the EMPTY
-//!    container, while a PUBLIC zone reports exactly the members such a zone has.
+//! 1. A zone reports a member for each feature it HAS and none for a feature it does not — so
+//!    a PRIVATE hosted zone, which is "visible only in the VPCs that you specify"
+//!    (`HostedZoneConfig$PrivateZone`), reports the status of public DNS fallback, "supported
+//!    only for private hosted zones" (`CreateHostedZone$EnablePublicDNSFallback`), off until
+//!    a request turns it on, and no status of the features a PUBLIC zone has, which reports
+//!    exactly the members such a zone has.
 //! 2. Each change guardrail's `Status` is the status THAT ZONE holds for it, so a zone no
-//!    request has turned a guardrail on for reports every published guardrail off — the two
-//!    checks over Route 53's own delegation data, which no request may configure, included —
-//!    and a guardrail a request DID turn on is the only one reported on.
+//!    request has turned a guardrail on for reports every guardrail it is free to configure
+//!    off, and a guardrail a request DID turn on is reported on — while the two checks over
+//!    Route 53's own delegation data, which no request may configure, are reported ON for
+//!    every zone they apply to, because the service keeps them armed there.
 //!
 //! One zone read by one operation is ONE row of that class, so the table below spans it:
 //! zones differing in public/private, in label count, in whether they carry a comment and in
@@ -37,7 +40,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_ENABLED,
+    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
 };
 
 use crate::hosted_zone_change_guardrails::{assert_set, update_guardrails};
@@ -68,14 +71,26 @@ const FOREIGN_REGION: &str = "eu-west-1";
 const CONFIGURABLE_GUARDRAIL: &str = "NS_OCCLUSION_CHECK";
 
 /// The guardrails Route 53 manages for every hosted zone, which no request may turn on or off
-/// — the ones the create and the read must therefore report OFF for a zone that was created
-/// with no guardrail list.
+/// — the ones the create and the read must therefore report ON for every zone they apply to,
+/// whatever the zone's create asked for.
 ///
 /// Source: `ChangeGuardrail$Name`, whose text for them is a check over Route 53's own
 /// name-server namespace ("rejects an NS record whose value looks like a Route 53 name server
 /// but isn't one") and over the delegations those name servers serve ("rejects an NS record
-/// that delegates a subdomain to Route 53 name servers that don't host it").
+/// that delegates a subdomain to Route 53 name servers that don't host it"), together with the
+/// refusal Route 53 answers a request naming either with ("... is managed by Route 53 and
+/// cannot be enabled or disabled for a hosted zone").
 const SERVICE_MANAGED_GUARDRAILS: [&str; 2] = ["NS_FORMAT_CHECK", "NS_DELEGATION_AUTHORITY_CHECK"];
+
+/// The guardrail of [`SERVICE_MANAGED_GUARDRAILS`] that applies to a zone of this kind: the
+/// delegation-authority check "applies only to public hosted zones" (`ChangeGuardrail$Name`),
+/// so a private zone has only the format check.
+fn service_managed_on(private: bool) -> Vec<&'static str> {
+    SERVICE_MANAGED_GUARDRAILS
+        .into_iter()
+        .filter(|guardrail| !private || *guardrail != "NS_DELEGATION_AUTHORITY_CHECK")
+        .collect()
+}
 
 /// One zone of the table: how it is created, and whether it is PRIVATE — which is what decides
 /// which features it has at all.
@@ -144,32 +159,26 @@ async fn create_row(router: &MultiServiceRouter, row: &ZoneRow, reference: &str)
 }
 
 /// Assert the ONE `Features` container a single-zone reply carries reports what a zone nothing
-/// has established a feature on has: nothing at all for a private zone, and for a public one
-/// the members such a zone has and no fallback status, which is a private zone's feature.
+/// has established a feature on has: for a private zone the fallback status such a zone's
+/// feature is in, off, and no accelerated-recovery status, which is a public zone's feature;
+/// for a public one the members such a zone has and no fallback status.
 fn assert_unconfigured_container(case: &str, reader: &str, reply: &Reply, private: bool) {
     let container = features_of(case, reply, 1)[0];
-    if private {
-        let elements = element_names(container);
-        assert!(
-            elements.is_empty(),
-            "case {case:?} read by {reader}: a private zone nothing established a feature on \
-             has no feature status to report, so its container is the empty element, got \
-             {elements:?} in {container:?}"
-        );
-        return;
-    }
     let fallback = element_text(container, PUBLIC_DNS_FALLBACK_STATUS);
-    assert!(
-        fallback.is_none(),
-        "case {case:?} read by {reader}: public DNS fallback is a private zone's feature, so a \
-         public zone reports no status for it, got {fallback:?} in {container:?}"
+    assert_eq!(
+        fallback.as_deref(),
+        private.then_some(PUBLIC_DNS_FALLBACK_DISABLED),
+        "case {case:?} read by {reader}: public DNS fallback is a private zone's feature, so \
+         such a zone reports it off until a request turns it on and a public one reports no \
+         status for it, got {fallback:?} in {container:?}"
     );
     let accelerated = element_text(container, "AcceleratedRecoveryStatus");
     assert_eq!(
         accelerated.as_deref(),
-        Some(ACCELERATED_RECOVERY_DISABLED),
+        (!private).then_some(ACCELERATED_RECOVERY_DISABLED),
         "case {case:?} read by {reader}: a public zone no features update has configured \
-         reports its accelerated recovery off, got {accelerated:?} in {container:?}"
+         reports its accelerated recovery off, and a private zone reports no status of that \
+         feature, got {accelerated:?} in {container:?}"
     );
 }
 
@@ -189,9 +198,9 @@ async fn an_unconfigured_zones_container_carries_only_the_features_that_zone_has
             row.case, created.status, created.body
         );
         assert_unconfigured_container(row.case, "CreateHostedZone", &created, row.private);
-        // Every published guardrail is the caller's to turn on, and this create named none, so
-        // each guardrail the zone HAS is reported off — the two Route 53 manages itself
-        // included, which no request may configure.
+        // Every guardrail the caller may configure is the caller's to turn on, and this create
+        // named none, so each of those the zone HAS is reported off — while the two Route 53
+        // manages itself, which no request may configure, are reported on.
         assert_set(row.case, "CreateHostedZone", &created, row.private, &[]);
 
         let zone_id = bare_zone_id(&created);
@@ -213,8 +222,9 @@ async fn a_guardrail_is_reported_on_exactly_for_the_zone_it_was_turned_on_for() 
     // The rule's second half, in both directions: the status a projection reports for a
     // guardrail is the one the ZONE holds, so turning one on moves what every projection of
     // THAT zone reports and nothing about the guardrails no request named — the two Route 53
-    // manages itself stay off, because they are no part of a zone's own set. Asserted for a
-    // public and a private zone, because which guardrails a zone HAS differs between them.
+    // manages itself stay ON, because the service keeps them armed whatever a request asks.
+    // Asserted for a public and a private zone, because which guardrails a zone HAS differs
+    // between them.
     let router = router();
     for (index, row) in zone_rows().iter().enumerate() {
         let created = create_row(&router, row, &format!("features-turned-on-{index}")).await;
@@ -245,27 +255,35 @@ async fn a_guardrail_is_reported_on_exactly_for_the_zone_it_was_turned_on_for() 
             row.private,
             &[CONFIGURABLE_GUARDRAIL],
         );
-        // The guardrails Route 53 manages itself are reported off even now: a request may not
-        // put one in a zone's set, so no zone ever reports one on.
+        // The guardrails Route 53 manages itself are reported ON before and after: the service
+        // keeps them armed for every zone they apply to, so what the request turned on changed
+        // nothing about them.
         let container = features_of(row.case, &read, 1)[0];
-        for guardrail in SERVICE_MANAGED_GUARDRAILS {
+        for guardrail in service_managed_on(row.private) {
             assert!(
-                !container.contains(&format!("<Name>{guardrail}</Name><Status>ENABLED</Status>")),
-                "case {:?}: {guardrail} is managed by Route 53, so no zone reports it on, got \
-                 {container:?}",
+                container.contains(&format!("<Name>{guardrail}</Name><Status>ENABLED</Status>")),
+                "case {:?}: {guardrail} is managed by Route 53 and armed for every zone it \
+                 applies to, so every projection reports it on, got {container:?}",
                 row.case
             );
         }
-        // A private zone's container held nothing before, and now holds exactly the guardrail
-        // that was turned on: the member appeared BECAUSE the state did.
+        // A private zone's container held the feature statuses of its kind before, and now
+        // holds the guardrail that was turned on beside them: the entry appeared BECAUSE the
+        // state did.
         if row.private {
             let elements = element_names(container);
             assert_eq!(
                 elements,
-                vec!["ChangeGuardrails", "ChangeGuardrail", "Name", "Status"],
-                "case {:?}: the only feature established on this zone is the one guardrail, so \
-                 its container carries that set and nothing else, got {elements:?} in \
-                 {container:?}",
+                vec![
+                    PUBLIC_DNS_FALLBACK_STATUS,
+                    "ChangeGuardrails",
+                    "ChangeGuardrail",
+                    "Name",
+                    "Status"
+                ],
+                "case {:?}: the only feature a request established on this zone is the one \
+                 guardrail, so its container carries that set beside the statuses its kind has \
+                 and nothing else, got {elements:?} in {container:?}",
                 row.case
             );
         }

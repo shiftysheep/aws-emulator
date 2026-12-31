@@ -1095,34 +1095,43 @@ pub fn default_log_group(name: &str) -> String {
 }
 
 /// The token a MicroVM not-found refusal names the ADDRESS by when the value the request
-/// carried is no label this API could hold a MicroVM under: fixed text, angle brackets
+/// carried is no address of a MicroVM of this API: fixed text, angle brackets
 /// included, naming no caller value (recorded AWS behaviour).
 ///
 /// It is a literal rather than a redaction: the service has no identifier to name, because
-/// the label it was addressed at reads as none ([`reads_as_a_microvm_label`]).
+/// the value it was addressed at reads as none ([`reads_as_a_microvm_label`]).
 pub const INVALID_MICROVM_IDENTIFIER: &str = "<invalid-microvm-id>";
 
-/// The widest label this API holds a resource of its own under, and the characters such a
-/// label is written with: `ImageName` is `@length(1..64)` with `@pattern ^[a-zA-Z0-9-_]+$`
+/// The widest handle this API holds a resource of its own under, and the characters such a
+/// handle is written with: `ImageName` is `@length(1..64)` with `@pattern ^[a-zA-Z0-9-_]+$`
 /// (`smithy_query(query="shape",shape="ImageName")`), the one name shape this model declares,
 /// while `MicrovmIdentifier` itself is `@length(1..256)` with no pattern at all — it admits
 /// an ARN as well, which is why the wider bound is the member's.
 const MAX_MICROVM_LABEL_CHARS: usize = 64;
 
-/// Whether `identifier` reads as a LABEL of this API: a value inside the width
-/// ([`MAX_MICROVM_LABEL_CHARS`]) and the alphabet a resource of this API is named under, as
-/// against one no identifier of it could be written as.
+/// Whether `identifier` is written in the ID FORM of this API: the kind prefix a `microvmId`
+/// carries ([`MICROVM_ID_PREFIX`]) followed by a handle inside the width
+/// ([`MAX_MICROVM_LABEL_CHARS`]) and the alphabet a resource of this API is named under — as
+/// against a value carrying no kind prefix at all, or one written out far past any handle this
+/// API mints, neither of which reads as an id of it.
+///
+/// Wider than [`is_minted_microvm_id`] on purpose, and recorded that way: the sentence names a
+/// value written like an id of this API (an id with a suffix, say) exactly as the request
+/// spelled it, and names the fixed token for a value that is no such address — a probe's own
+/// name, or a handle written out to the member's 256-character ceiling.
 fn reads_as_a_microvm_label(identifier: &str) -> bool {
-    !identifier.is_empty()
-        && identifier.chars().count() <= MAX_MICROVM_LABEL_CHARS
-        && identifier
+    let Some(handle) = identifier.strip_prefix(MICROVM_ID_PREFIX) else {
+        return false;
+    };
+    identifier.chars().count() <= MAX_MICROVM_LABEL_CHARS
+        && handle
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
-/// Whether the 404 for `identifier` names it: the value READS as a MicroVM of this API —
-/// either of the two address forms the member documents ([`addressed_microvm_id`]), or a
-/// label this API could hold one under ([`reads_as_a_microvm_label`]).
+/// Whether the 404 for `identifier` names it: the value READS as an ADDRESS of a MicroVM of
+/// this API — either of the two address forms the member documents ([`addressed_microvm_id`]),
+/// or the id form with a handle this API could write ([`reads_as_a_microvm_label`]).
 pub fn names_the_addressed_microvm(identifier: &str) -> bool {
     addressed_microvm_id(identifier).is_some() || reads_as_a_microvm_label(identifier)
 }
@@ -1131,15 +1140,16 @@ pub fn names_the_addressed_microvm(identifier: &str) -> bool {
 /// request carried.
 ///
 /// The sentence has TWO forms and which one it takes follows from whether the value READS
-/// as something this API could hold a MicroVM under ([`names_the_addressed_microvm`]): after
-/// the fixed text `MicroVM not found: ` an identifier this service could hold a MicroVM
-/// under is named exactly as the request spelled it — the id form, an ARN of its MicroVM
-/// resource type, and a label inside the width and alphabet this API names a resource with
-/// alike — while a value no identifier of it could be written as is named by the fixed
-/// [`INVALID_MICROVM_IDENTIFIER`] token (recorded AWS behaviour, which echoes a label of the
-/// width a name takes and states the token for one written out to the member's own 256
-/// character ceiling). That is the one signal the two conditions differ by — a value that is
-/// no identifier at all, as against an identifier naming a MicroVM that is absent or gone.
+/// as an ADDRESS of a MicroVM of this API ([`names_the_addressed_microvm`]): after the fixed
+/// text `MicroVM not found: ` a value written as one of its addresses is named exactly as the
+/// request spelled it — the id form (the kind prefix with a handle of the width this API
+/// writes one in, an id with a suffix included) and an ARN of its MicroVM resource type —
+/// while a value that is no such address is named by the fixed
+/// [`INVALID_MICROVM_IDENTIFIER`] token (recorded AWS behaviour, which echoes an address
+/// written in the id form and states the token both for a value carrying no kind prefix at
+/// all and for one written out to the member's own 256 character ceiling). That is the one
+/// signal the two conditions differ by — a value that is no address of this API, as against
+/// an address naming a MicroVM that is absent or gone.
 ///
 /// Every call addressed at a `microvmIdentifier` builds its 404 here, so the four
 /// instance operations and both endpoint-token mints cannot word one condition two ways.

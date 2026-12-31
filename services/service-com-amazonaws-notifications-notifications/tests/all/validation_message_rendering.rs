@@ -4,20 +4,26 @@
 //! driven over HTTP through the same multi-service router the emulator boots in
 //! production.
 //!
-//! Three rules are under test here, each in its own table:
+//! The rules under test here, each in its own table:
 //!
-//! * a numeric-bound (`@range`) violation names the member that failed and the bound it
-//!   broke and NEVER renders the number that was submitted, so two different rejected
-//!   values at one member produce the SAME message;
-//! * a `@pattern` violation names the member and the expression a value has to satisfy,
-//!   also WITHOUT the submitted value, and quotes the expression without the `^`/`$`
-//!   anchors the model wraps it in;
+//! * EVERY constraint a PRESENT member broke — a numeric bound (`@range`), a length bound
+//!   (`@length`), an enumerated type's value set and a regular expression (`@pattern`)
+//!   alike — is stated against the member that failed and the requirement it broke, and
+//!   NEVER renders the value that was submitted, so two different rejected values at one
+//!   member produce the SAME message and a caller's own bytes never travel back out in an
+//!   error body;
+//! * a `@pattern` requirement quotes the expression without the `^`/`$` anchors the model
+//!   wraps it in, and the expression it quotes is the one the front door decides by;
+//! * an enumerated type's value SET is listed in the order this front door walks its own
+//!   table of the admissible values, which belongs to the type and not to the member
+//!   carrying it;
 //! * a MAP member carrying more entries than its `@length` maximum is stated as the
 //!   schema layer's property-count finding over the count submitted and the modelled
 //!   maximum, not as a member-length clause.
 //!
-//! Every other violation class keeps the framework's wording, which does quote the
-//! submitted value (and `Value null at '<member>'` for an absent one).
+//! A member ABSENT from the request is the one clause that still states a value half: the
+//! `Value null at '<member>'` the framework writes for it, which is a fact of the
+//! request's shape rather than a rendering of anything a caller sent.
 //!
 //! The range table spans every operation of this service that binds a `maxResults` with a
 //! modelled `@range`, so the rows differ in the bounds themselves (`3..3`, `1..100`,
@@ -252,38 +258,13 @@ fn pattern_clause(member: &str, expression: &str) -> String {
     )
 }
 
-/// RULE: the numeric-bound and `@pattern` clauses withhold the submitted value; the
-/// remaining violation classes keep the framework's wording — a present-but-invalid
-/// value is quoted back as `Value '<value>' at '<member>'`, and an absent required
-/// member reads `Value null at '<member>'`.
+/// RULE: the one clause that still states a value half is the one for a member ABSENT from
+/// the request — the `null` the request's shape states, which is no rendering of a
+/// submitted value — and two violations in one request make ONE envelope whose clauses are
+/// each worded by their own class.
 #[tokio::test]
-async fn the_remaining_violation_classes_still_quote_the_value_they_refused() {
+async fn an_absent_member_is_stated_as_null_and_two_violations_make_one_envelope() {
     let emulator = Emulator::new();
-
-    // A `description` longer than its `@length` maximum: a scalar length clause is not
-    // one of the classes this service rewords, so it quotes the value back (the
-    // framework elides a long echo, so only the opening and the requirement are pinned).
-    let case = "a description past its length maximum";
-    let (status, refused) = emulator
-        .send(
-            "POST",
-            "/notification-configurations",
-            Some(serde_json::json!({ "name": "lengthy", "description": "d".repeat(257) })),
-        )
-        .await;
-    assert_eq!(
-        status, 400,
-        "case {case:?}: a value past its length maximum is refused with 400, got {refused:?}"
-    );
-    let stated = message(case, &refused);
-    assert!(
-        stated.starts_with("1 validation error detected: Value 'dddd")
-            && stated.ends_with(
-                "at 'description' failed to satisfy constraint: Member must have length less \
-                 than or equal to 256"
-            ),
-        "case {case:?}: the length clause still quotes the submitted value, got {stated:?}"
-    );
 
     // An absent required member: there is no submitted value to state. Asserted on
     // `RegisterNotificationHub`, whose `notificationHubRegion` the model marks
@@ -304,8 +285,8 @@ async fn the_remaining_violation_classes_still_quote_the_value_they_refused() {
         "case {case:?}: the absent-member form is unchanged, got {stated:?}"
     );
 
-    // Two reworded classes in one request: one envelope, each clause worded by its own
-    // class, neither quoting what was submitted. The asterisks are what the modelled
+    // Two classes in one request: one envelope, each clause worded by its own class,
+    // neither quoting what was submitted. The asterisks are what the modelled
     // `^[\w+-/=]+$` refuses — its `+-/` is a range over `+,-.` and `/`, so `*` sits just
     // below it — and they survive the query string as sent.
     let case = "a page size out of range beside a token outside its pattern";
@@ -631,4 +612,559 @@ async fn a_tag_map_past_its_maximum_is_refused_as_an_object_with_too_many_proper
         status, 404,
         "case at the maximum: a map AT the bound is no schema failure, got {status} {response:?}"
     );
+}
+
+/// RULE: a constraint broken by an ELEMENT of a collection is stated at the COLLECTION
+/// member — no position and no `member` step — with every requirement the element shape
+/// declares nested inside the clause, not just the one that failed: the member the request
+/// names is the collection, and what every element of it has to satisfy is the element
+/// shape's whole set. Two offending elements of one collection are one validation error
+/// about one member.
+///
+/// Catalog source: `smithy_query(query="shape",shape="Regions",
+/// model_path="services/service-com-amazonaws-notifications-notifications/smithy-model/com-amazonaws-notifications-notifications.json")`,
+/// whose member targets `Region` with `@length(2..25)` and
+/// `@pattern("^([a-z]{1,4})-([a-z]{1,15}-)+([0-9])$")`.
+#[tokio::test]
+async fn an_offending_element_is_stated_at_its_collection_with_the_elements_whole_set() {
+    let emulator = Emulator::new();
+
+    // The rows differ in WHICH of the element shape's constraints the request breaks, in how
+    // many elements break one, and in whether the collection also carries a value that
+    // satisfies every constraint — none of which the clause may depend on.
+    let rows: [(&str, Vec<&str>); 5] = [
+        (
+            "one element one character past the element maximum",
+            vec!["us-abcdefghijklmno-abcde-1"],
+        ),
+        ("one element outside the element pattern", vec!["US-EAST-1"]),
+        (
+            "one element under the element minimum and outside its pattern",
+            vec!["x"],
+        ),
+        (
+            "two offending elements, each breaking a different constraint",
+            vec!["US-EAST-1", "x"],
+        ),
+        (
+            "an offending element beside one that satisfies every constraint",
+            vec!["us-east-1", "US-EAST-1"],
+        ),
+    ];
+
+    let expected = format!(
+        "1 validation error detected: Value at 'regions' failed to satisfy constraint: Member \
+         must satisfy constraint: [Member must have length less than or equal to 25, Member \
+         must have length greater than or equal to 2, Member must satisfy regular expression \
+         pattern: {}]",
+        unanchored(r"^([a-z]{1,4})-([a-z]{1,15}-)+([0-9])$")
+    );
+
+    for (case, regions) in rows {
+        let (status, refused) = emulator
+            .send(
+                "POST",
+                "/event-rules",
+                Some(serde_json::json!({
+                    "notificationConfigurationArn": CONFIGURATION_ARN,
+                    "source": "aws.ec2",
+                    "eventType": "Demo Event",
+                    "regions": regions,
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: an offending element is refused with the modelled 400, got {refused:?}"
+        );
+        assert!(
+            error_code(&refused).contains("ValidationException"),
+            "case {case:?}: that refusal is a ValidationException, got {refused:?}"
+        );
+        let stated = message(case, &refused);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected message {expected:?}, got {stated:?}"
+        );
+        for offending in &regions {
+            assert!(
+                !stated.contains(&format!("'{offending}'")),
+                "case {case:?}: the message must not render the submitted value, got {stated:?}"
+            );
+        }
+    }
+}
+
+/// One request refused for ONE member outside its `@length` bound, and the requirement that
+/// refusal must state.
+struct BoundedMember {
+    case: &'static str,
+    method: &'static str,
+    /// The request URI, with the offending value already in it where the member is a
+    /// `@httpLabel` or an `@httpQuery`.
+    uri: String,
+    /// The request body, where the member travels in it.
+    body: Option<Value>,
+    /// The path the validating walk reports the violation at.
+    member: &'static str,
+    /// The requirement the clause states, as the framework words the bound that broke.
+    requirement: String,
+    /// The value the request carries at `member`, which the message must NOT contain —
+    /// `None` for a member whose value is a collection with no text of its own.
+    offending: Option<String>,
+}
+
+/// A `ManagedNotificationConfigurationOsArn` satisfying the pattern the model declares for
+/// it, so a row that requires one is refused for the member under test alone.
+const MANAGED_CONFIGURATION_ARN: &str = "arn:aws:notifications::123456789012:managed-notification-configuration/category/AWS-Health/sub-category/Billing";
+
+/// A `ManagedNotificationChildEventArn` satisfying its pattern: the managed configuration
+/// ARN with the `/event/<id>/child-event/<id>` segments the model appends.
+const MANAGED_CHILD_EVENT_ARN: &str = "arn:aws:notifications::123456789012:managed-notification-configuration/category/AWS-Health/sub-category/Billing/event/abcdefghij0123456789abcdefg/child-event/zyxwvutsrq9876543210zyxwvut";
+
+/// The length-bounded-member table. Rows differ in the bound itself (a list's floor of 1,
+/// and ceilings of 25, 36, 64, 128, 256 and 4096), in the shape the bound is on (a string
+/// and a LIST, which has no text of its own to quote), in which direction the bound was
+/// broken, and in where the member travels (a request body, a URI label, a query
+/// parameter). Catalog source:
+/// `smithy_query(query="operation",operation="CreateEventRule,CreateNotificationConfiguration,
+/// DeregisterNotificationHub,ListChannels,ListNotificationConfigurations",
+/// model_path="services/service-com-amazonaws-notifications-notifications/smithy-model/com-amazonaws-notifications-notifications.json")`,
+/// whose input members carry the `length` bounds each row names.
+fn length_bounded_members() -> Vec<BoundedMember> {
+    /// The ceiling clause for one bound.
+    fn at_most(max: usize) -> String {
+        format!("Member must have length less than or equal to {max}")
+    }
+
+    let over_long_event_type = "a".repeat(129);
+    let over_long_source = format!("aws.{}", "a".repeat(33));
+    let over_long_pattern = "a".repeat(4097);
+    let over_long_name = "n".repeat(65);
+    let over_long_description = "d".repeat(257);
+    // 26 characters, one past `Region`'s maximum, and inside its `@pattern` so the length
+    // is the only requirement the value breaks.
+    let over_long_region = "us-abcdefghijklmno-abcde-1".to_string();
+    let over_long_token = "A".repeat(4097);
+
+    vec![
+        BoundedMember {
+            case: "an eventType one character past its maximum",
+            method: "POST",
+            uri: "/event-rules".to_string(),
+            body: Some(serde_json::json!({
+                "notificationConfigurationArn": CONFIGURATION_ARN,
+                "source": "aws.ec2",
+                "eventType": over_long_event_type,
+                "regions": ["us-east-1"],
+            })),
+            member: "eventType",
+            requirement: at_most(128),
+            offending: Some(over_long_event_type.clone()),
+        },
+        BoundedMember {
+            case: "a source one character past its maximum",
+            method: "POST",
+            uri: "/event-rules".to_string(),
+            body: Some(serde_json::json!({
+                "notificationConfigurationArn": CONFIGURATION_ARN,
+                "source": over_long_source,
+                "eventType": "Demo Event",
+                "regions": ["us-east-1"],
+            })),
+            member: "source",
+            requirement: at_most(36),
+            offending: Some(over_long_source.clone()),
+        },
+        BoundedMember {
+            case: "an eventPattern one character past its maximum",
+            method: "POST",
+            uri: "/event-rules".to_string(),
+            body: Some(serde_json::json!({
+                "notificationConfigurationArn": CONFIGURATION_ARN,
+                "source": "aws.ec2",
+                "eventType": "Demo Event",
+                "eventPattern": over_long_pattern,
+                "regions": ["us-east-1"],
+            })),
+            member: "eventPattern",
+            requirement: at_most(4096),
+            offending: Some(over_long_pattern.clone()),
+        },
+        BoundedMember {
+            case: "an empty regions list, under the floor its list declares",
+            method: "POST",
+            uri: "/event-rules".to_string(),
+            body: Some(serde_json::json!({
+                "notificationConfigurationArn": CONFIGURATION_ARN,
+                "source": "aws.ec2",
+                "eventType": "Demo Event",
+                "regions": [],
+            })),
+            member: "regions",
+            requirement: "Member must have length greater than or equal to 1".to_string(),
+            offending: None,
+        },
+        BoundedMember {
+            case: "a configuration name one character past its maximum",
+            method: "POST",
+            uri: "/notification-configurations".to_string(),
+            body: Some(serde_json::json!({ "name": over_long_name, "description": "x" })),
+            member: "name",
+            requirement: at_most(64),
+            offending: Some(over_long_name.clone()),
+        },
+        BoundedMember {
+            case: "a description one character past its maximum",
+            method: "POST",
+            uri: "/notification-configurations".to_string(),
+            body: Some(
+                serde_json::json!({ "name": "lengthy", "description": over_long_description }),
+            ),
+            member: "description",
+            requirement: at_most(256),
+            offending: Some(over_long_description.clone()),
+        },
+        BoundedMember {
+            case: "a Region label one character past its maximum",
+            method: "DELETE",
+            uri: format!(
+                "/notification-hubs/{}",
+                encode_path_label(&over_long_region)
+            ),
+            body: None,
+            member: "notificationHubRegion",
+            requirement: at_most(25),
+            offending: Some(over_long_region.clone()),
+        },
+        BoundedMember {
+            case: "a pagination token one character past its maximum",
+            method: "GET",
+            uri: format!(
+                "/channels?notificationConfigurationArn={CONFIGURATION_ARN}&nextToken={over_long_token}"
+            ),
+            body: None,
+            member: "nextToken",
+            requirement: at_most(4096),
+            offending: Some(over_long_token.clone()),
+        },
+        BoundedMember {
+            case: "a listing filter's source one character past its maximum",
+            method: "GET",
+            uri: format!("/notification-configurations?eventRuleSource={over_long_source}"),
+            body: None,
+            member: "eventRuleSource",
+            requirement: at_most(36),
+            offending: Some(over_long_source),
+        },
+    ]
+}
+
+/// RULE: a value outside the `@length` bound its member declares is refused with the
+/// modelled `ValidationException` (HTTP 400) whose message names the member and the bound it
+/// broke — and nothing of the value that was submitted, however long that value was.
+#[tokio::test]
+async fn a_value_outside_its_length_bound_is_refused_naming_the_bound_and_not_the_value() {
+    let emulator = Emulator::new();
+
+    for row in length_bounded_members() {
+        let case = row.case;
+        let (status, refused) = emulator.send(row.method, &row.uri, row.body.clone()).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a value outside its length bound is refused with the modelled 400, got {refused:?}"
+        );
+        assert!(
+            error_code(&refused).contains("ValidationException"),
+            "case {case:?}: that refusal is a ValidationException, got {refused:?}"
+        );
+        let stated = message(case, &refused);
+        let expected = format!(
+            "1 validation error detected: Value at '{}' failed to satisfy constraint: {}",
+            row.member, row.requirement
+        );
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected message {expected:?}, got {stated:?}"
+        );
+        if let Some(offending) = &row.offending {
+            // A prefix as well as the whole value: the framework elides a long echo, so a
+            // message that still quoted one would carry its opening characters.
+            let prefix: String = offending.chars().take(16).collect();
+            assert!(
+                !stated.contains(offending.as_str()) && !stated.contains(&prefix),
+                "case {case:?}: the message must not render the submitted value, got {stated:?}"
+            );
+        }
+    }
+}
+
+/// One request refused for ONE member outside the value set of the enumerated type it
+/// targets.
+struct EnumeratedMember {
+    case: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    /// The path the validating walk reports the violation at.
+    member: &'static str,
+    /// The values the enumerated type admits, as the model declares them.
+    declared: &'static [&'static str],
+    /// The value the request carries at `member`, which the message must NOT contain.
+    offending: &'static str,
+}
+
+/// The enumerated-member table. Rows differ in the type (a two-value set, a three-value set,
+/// a four-value set and the fifteen-value locale set), in where the member travels (a URI
+/// label, a query parameter, a request body), and in whether the value submitted is a
+/// plausible member of the family or nothing like one. Catalog source:
+/// `smithy_query(query="shape",shape="AggregationDuration,AccountContactType,LocaleCode,
+/// NotificationConfigurationSubtype,NotificationConfigurationStatus",
+/// model_path="services/service-com-amazonaws-notifications-notifications/smithy-model/com-amazonaws-notifications-notifications.json")`.
+fn enumerated_members() -> Vec<EnumeratedMember> {
+    const AGGREGATION_DURATION: &[&str] = &["LONG", "SHORT", "NONE"];
+    const ACCOUNT_CONTACT_TYPE: &[&str] = &[
+        "ACCOUNT_PRIMARY",
+        "ACCOUNT_ALTERNATE_BILLING",
+        "ACCOUNT_ALTERNATE_OPERATIONS",
+        "ACCOUNT_ALTERNATE_SECURITY",
+    ];
+    const LOCALE_CODE: &[&str] = &[
+        "de_DE", "en_CA", "en_US", "en_UK", "es_ES", "fr_CA", "fr_FR", "id_ID", "it_IT", "ja_JP",
+        "ko_KR", "pt_BR", "tr_TR", "zh_CN", "zh_TW",
+    ];
+    const CONFIGURATION_SUBTYPE: &[&str] = &["ACCOUNT", "ADMIN_MANAGED"];
+    const CONFIGURATION_STATUS: &[&str] =
+        &["ACTIVE", "PARTIALLY_ACTIVE", "INACTIVE", "DELETING"];
+
+    vec![
+        EnumeratedMember {
+            case: "an aggregation duration outside its set, in the request body",
+            method: "POST",
+            uri: "/notification-configurations".to_string(),
+            body: Some(serde_json::json!({
+                "name": "aggregated",
+                "description": "x",
+                "aggregationDuration": "MEDIUM",
+            })),
+            member: "aggregationDuration",
+            declared: AGGREGATION_DURATION,
+            offending: "MEDIUM",
+        },
+        EnumeratedMember {
+            case: "an account contact outside its set, in a URI label",
+            method: "PUT",
+            uri: format!(
+                "/contacts/associate-managed-notification/{}",
+                encode_path_label("ACCOUNT_ALTERNATE_LEGAL")
+            ),
+            body: Some(serde_json::json!({
+                "managedNotificationConfigurationArn": MANAGED_CONFIGURATION_ARN,
+            })),
+            member: "contactIdentifier",
+            declared: ACCOUNT_CONTACT_TYPE,
+            offending: "ACCOUNT_ALTERNATE_LEGAL",
+        },
+        EnumeratedMember {
+            case: "a locale outside its set, in a query parameter",
+            method: "GET",
+            uri: format!(
+                "/managed-notification-child-events/{}?locale=en_GB",
+                encode_path_label(MANAGED_CHILD_EVENT_ARN)
+            ),
+            body: None,
+            member: "locale",
+            declared: LOCALE_CODE,
+            offending: "en_GB",
+        },
+        EnumeratedMember {
+            case: "a listing subtype outside its set, in a query parameter",
+            method: "GET",
+            uri: "/notification-configurations?subtype=PARTNER_MANAGED".to_string(),
+            body: None,
+            member: "subtype",
+            declared: CONFIGURATION_SUBTYPE,
+            offending: "PARTNER_MANAGED",
+        },
+        EnumeratedMember {
+            case: "a listing status outside its set, in a query parameter",
+            method: "GET",
+            uri: "/notification-configurations?status=PENDING".to_string(),
+            body: None,
+            member: "status",
+            declared: CONFIGURATION_STATUS,
+            offending: "PENDING",
+        },
+    ]
+}
+
+/// The set a clause states for one enumerated type: its admissible values in the order this
+/// front door walks its own table of them, which is derived from the values themselves
+/// (`service_common::validation_message::hashed_enum_order`, the tree's one home for that
+/// order) rather than listed here per type.
+fn stated_value_set(declared: &[&str]) -> String {
+    format!(
+        "[{}]",
+        service_common::validation_message::hashed_enum_order(declared).join(", ")
+    )
+}
+
+/// RULE: a value outside the set of the enumerated type its member targets is refused with
+/// the modelled `ValidationException` (HTTP 400) whose message names the member and the
+/// values that type admits — and nothing of the value that was submitted.
+#[tokio::test]
+async fn a_value_outside_its_enum_set_is_refused_naming_the_set_and_not_the_value() {
+    let emulator = Emulator::new();
+
+    for row in enumerated_members() {
+        let case = row.case;
+        let (status, refused) = emulator.send(row.method, &row.uri, row.body.clone()).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a value outside its enum set is refused with the modelled 400, got {refused:?}"
+        );
+        assert!(
+            error_code(&refused).contains("ValidationException"),
+            "case {case:?}: that refusal is a ValidationException, got {refused:?}"
+        );
+        let stated = message(case, &refused);
+        let expected = format!(
+            "1 validation error detected: Value at '{}' failed to satisfy constraint: Member \
+             must satisfy enum value set: {}",
+            row.member,
+            stated_value_set(row.declared)
+        );
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected message {expected:?}, got {stated:?}"
+        );
+        assert!(
+            !stated.contains(&format!("'{}'", row.offending)),
+            "case {case:?}: the message must not render the submitted value, got {stated:?}"
+        );
+        // Whatever the order, the SET is every value the type admits and nothing else.
+        for admitted in row.declared {
+            assert!(
+                stated.contains(admitted),
+                "case {case:?}: the set names {admitted:?}, got {stated:?}"
+            );
+        }
+    }
+}
+
+/// RULE (the orders this service's refusals are observed stating): the table walk above is
+/// not the order the model declares a type in, and two of this service's types pin which
+/// order it is.
+#[test]
+fn an_enum_value_set_is_stated_in_the_order_this_service_lists_it_in() {
+    for (case, declared, expected) in [
+        (
+            "AggregationDuration",
+            &["LONG", "SHORT", "NONE"][..],
+            "[NONE, SHORT, LONG]",
+        ),
+        (
+            "AccountContactType",
+            &[
+                "ACCOUNT_PRIMARY",
+                "ACCOUNT_ALTERNATE_BILLING",
+                "ACCOUNT_ALTERNATE_OPERATIONS",
+                "ACCOUNT_ALTERNATE_SECURITY",
+            ][..],
+            "[ACCOUNT_ALTERNATE_OPERATIONS, ACCOUNT_ALTERNATE_BILLING, ACCOUNT_PRIMARY, \
+             ACCOUNT_ALTERNATE_SECURITY]",
+        ),
+    ] {
+        let stated = stated_value_set(declared);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected the set stated as {expected:?}, got {stated:?}"
+        );
+    }
+}
+
+/// The expression a managed-notification channel identifier has to satisfy, as a refusal
+/// quotes it: the alternation the front door decides by, with the whole-value anchors
+/// dropped. It carries the additional-billing-contacts keyword beside the four
+/// single-contact ones — see `smithy-model/LOCAL-ADDITIONS.md` for where that alternation is
+/// declared and why.
+const MANAGED_CHANNEL_IDENTIFIER_EXPRESSION: &str = "(ACCOUNT_PRIMARY|ACCOUNT_ALTERNATE_BILLING|ACCOUNT_ALTERNATE_OPERATIONS|ACCOUNT_ALTERNATE_SECURITY|ACCOUNT_ADDITIONAL_BILLING_CONTACTS|arn:[a-z-]{3,10}:(chatbot|consoleapp|notifications-contacts):[a-zA-Z0-9-]*:[0-9]{12}:[a-zA-Z0-9-_.@]+/[a-zA-Z0-9/_.@:-]+)";
+
+/// The request `UpdateManagedNotificationChannelAssociation` is made with for one
+/// `channelIdentifier`.
+fn channel_association_update(identifier: &str) -> (&'static str, &'static str, Value) {
+    (
+        "PUT",
+        "/channels/update-managed-notification-channel-association",
+        serde_json::json!({
+            "managedNotificationConfigurationArn": MANAGED_CONFIGURATION_ARN,
+            "channelIdentifier": identifier,
+            "isSensitiveEventsSubscribed": true,
+        }),
+    )
+}
+
+/// RULE: the expression a refusal names is the one the front door decides by — a value the
+/// quoted alternation admits is NOT refused as shape-invalid, and one it does not admit is.
+/// The identifiers the alternation admits are the account-contact keywords and a channel
+/// ARN, and they reach the handler: `UpdateManagedNotificationChannelAssociation` is still a
+/// scaffold, so an admitted identifier answers that scaffold's own 501 rather than a 400,
+/// which is what "not refused as invalid" means here.
+#[tokio::test]
+async fn the_identifier_of_a_channel_association_is_decided_by_the_expression_its_refusal_names()
+{
+    let emulator = Emulator::new();
+
+    // Admitted: every account-contact keyword the expression lists, and a channel ARN.
+    for identifier in [
+        "ACCOUNT_PRIMARY",
+        "ACCOUNT_ALTERNATE_BILLING",
+        "ACCOUNT_ALTERNATE_OPERATIONS",
+        "ACCOUNT_ALTERNATE_SECURITY",
+        "ACCOUNT_ADDITIONAL_BILLING_CONTACTS",
+        "arn:aws:chatbot:us-east-1:123456789012:chat-configuration/slack/ops",
+    ] {
+        let (method, uri, body) = channel_association_update(identifier);
+        let (status, answered) = emulator.send(method, uri, Some(body)).await;
+        assert_ne!(
+            status, 400,
+            "case {identifier:?}: an identifier the expression admits is no validation failure, got {answered:?}"
+        );
+        assert!(
+            stated_message(&answered).is_none_or(|stated| !stated.contains("channelIdentifier")),
+            "case {identifier:?}: nothing is stated about the identifier, got {answered:?}"
+        );
+    }
+
+    // Refused: a keyword outside the alternation, the same keyword in the wrong case, and an
+    // ARN of a service that is no channel type.
+    for identifier in [
+        "ACCOUNT_ALTERNATE_LEGAL",
+        "account_additional_billing_contacts",
+        "arn:aws:sns:us-east-1:123456789012:a-topic",
+    ] {
+        let (method, uri, body) = channel_association_update(identifier);
+        let (status, refused) = emulator.send(method, uri, Some(body)).await;
+        assert_eq!(
+            status, 400,
+            "case {identifier:?}: an identifier outside the expression is refused with the modelled 400, got {refused:?}"
+        );
+        assert!(
+            error_code(&refused).contains("ValidationException"),
+            "case {identifier:?}: that refusal is a ValidationException, got {refused:?}"
+        );
+        let stated = message(identifier, &refused);
+        let expected = format!(
+            "1 validation error detected: {}",
+            pattern_clause("channelIdentifier", MANAGED_CHANNEL_IDENTIFIER_EXPRESSION)
+        );
+        assert_eq!(
+            stated, expected,
+            "case {identifier:?}: expected message {expected:?}, got {stated:?}"
+        );
+        assert!(
+            !stated.contains(&format!("'{identifier}'")),
+            "case {identifier:?}: the message must not render the submitted value, got {stated:?}"
+        );
+    }
 }

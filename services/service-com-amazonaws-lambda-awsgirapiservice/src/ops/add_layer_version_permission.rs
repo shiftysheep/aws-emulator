@@ -344,16 +344,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let added = statement.to_json();
         policy.statements.push(statement);
 
-        // The same accounting a function's policy is measured by: the document's bytes
-        // plus the per-statement cost the quota counts
+        // The same reading a function's policy is judged by: the quota is applied to the
+        // document this grant would leave stored, and the figure the refusal STATES is the
+        // policy-size accounting's own measure, which counts a cost beyond that document
         // (`crate::state::PolicyRecord::measured_size`).
-        let size = policy.measured_size();
-        if size > crate::state::MAX_POLICY_SIZE_BYTES {
+        if policy.exceeds_the_policy_quota() {
             return Err(
                 AddLayerVersionPermissionErrorModeled::PolicyLengthExceededException(
                     PolicyLengthExceededException {
                         r#type: None,
-                        message: Some(crate::state::policy_length_exceeded_message(size)),
+                        message: Some(crate::state::policy_length_exceeded_message(
+                            policy.measured_size(),
+                        )),
                     },
                 )
                 .into(),

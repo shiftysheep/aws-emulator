@@ -75,5 +75,36 @@ pub(in crate::state) fn network_security_manager_quotas() -> Vec<QuotaRow> {
                 "The maximum number of templates that each AWS WAF policy in this account can \
                  reference.",
             ),
+        // The POLICY plane of the account, which this service publishes as NOT adjustable like
+        // every other row of this catalog, at the name and limit the recorded listing states
+        // for its code and with the sentence of its own CLASS — the form this service's stated
+        // account planes (the template row above) are published in, with what this row counts
+        // in it.
+        quota("Policies per account", 100.0)
+            .code("L-1561EEAA")
+            .fixed()
+            .describe(
+                "The maximum number of policies that you can create in this account in the \
+                 current Region.",
+            ),
+        // The administrator PRIORITY LEVELS and the SNAPSHOTS of one resource, at the names and
+        // limits the recorded listing states for their codes and with the adjustability this
+        // service publishes every plane of its catalog at. Neither sentence is among the data
+        // available here, so each carries the counted-plane wording around the plane its own
+        // name states and is replaced the moment its own sentence can be sourced.
+        quota("Administrator priority levels", 10.0)
+            .code("L-1BA37BE6")
+            .fixed()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("administrator priority levels")
+            )),
+        quota("Snapshots per resource", 10.0)
+            .code("L-65C82484")
+            .fixed()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("snapshots per resource")
+            )),
     ]
 }

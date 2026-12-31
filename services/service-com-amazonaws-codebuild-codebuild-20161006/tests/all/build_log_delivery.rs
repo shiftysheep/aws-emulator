@@ -309,6 +309,36 @@ pub(crate) async fn delivered_messages(
     )
 }
 
+/// What every line a build's own RUNNER wrote into its log begins with, before the instant it
+/// wrote the line at — the marker that tells the runner's account of the build apart from the
+/// output of the commands it ran. The suite that pins that framing is
+/// `super::build_log_framing`.
+const RUNNER_MARKER: &str = "[Container] ";
+
+/// The LINES a client reads out of `messages`, the events a build delivered: each event
+/// without the newline that terminates it, and without the runner framing when the build's
+/// own runner wrote the line rather than one of its commands.
+///
+/// `pub(crate)`: every suite that reads a build's log back asks what the build WROTE, so the
+/// framing is read off in this one place rather than in each of them.
+pub(crate) fn logged_lines(messages: &[String]) -> Vec<String> {
+    messages
+        .iter()
+        .map(|message| {
+            let line = message.strip_suffix('\n').unwrap_or(message);
+            let Some(framed) = line.strip_prefix(RUNNER_MARKER) else {
+                return line.to_string();
+            };
+            // The instant the runner wrote the line at stands between the marker and the
+            // text: the calendar date and the time of day, one space-separated field each.
+            framed
+                .split_once(' ')
+                .and_then(|(_date, rest)| rest.split_once(' '))
+                .map_or_else(|| framed.to_string(), |(_time, text)| text.to_string())
+        })
+        .collect()
+}
+
 /// A `CreateProject` request for `name` running as `role`, with `buildspec` and `extra`'s
 /// members.
 pub(crate) fn project_body(name: &str, role: &str, buildspec: &str, extra: Value) -> Value {
@@ -400,11 +430,12 @@ async fn a_builds_output_is_delivered_where_the_build_says_it_went() {
                 panic!("case {case:?}: the build must report its stream, got {build}")
             })
             .to_string();
-        let messages = delivered_messages(&router, &group, &stream)
+        let delivered = delivered_messages(&router, &group, &stream)
             .await
             .unwrap_or_else(|| {
                 panic!("case {case:?}: CloudWatch Logs must hold {group}/{stream}")
             });
+        let messages = logged_lines(&delivered);
         for line in expected {
             assert!(
                 messages.iter().any(|message| message == line),
@@ -575,9 +606,9 @@ async fn a_build_whose_role_may_not_deliver_its_log_fails() {
                 );
             } else {
                 assert!(
-                    messages
-                        .as_ref()
-                        .is_some_and(|held| held.iter().any(|line| line == "the marker line")),
+                    messages.as_ref().is_some_and(|held| logged_lines(held)
+                        .iter()
+                        .any(|line| line == "the marker line")),
                     "case {case:?}: expected the build's own line in {group}/{stream}, \
                      got {messages:?}"
                 );

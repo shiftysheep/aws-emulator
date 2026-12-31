@@ -562,7 +562,7 @@ type Delivered = BTreeMap<String, (Vec<(String, String)>, bool)>;
 #[test]
 fn published_user_properties_reach_a_live_mqtt5_subscriber_in_order() {
     on_the_emulator("iot-mqtt5-user-properties-live", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             let (mut subscriber, _connack) =
                 Device::connect_v5("the MQTT 5 subscription", &address, "props-live-v5", true)
@@ -619,7 +619,7 @@ fn published_user_properties_reach_a_live_mqtt5_subscriber_in_order() {
 #[test]
 fn retained_user_properties_reach_a_subscription_made_afterwards() {
     on_the_emulator("iot-mqtt5-user-properties-retained", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             for row in ROWS {
                 publish(&router, row, true).await;
@@ -675,7 +675,7 @@ fn retained_user_properties_reach_a_subscription_made_afterwards() {
 #[test]
 fn queued_user_properties_reach_a_resumed_persistent_session() {
     on_the_emulator("iot-mqtt5-user-properties-queued", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             let client_id = "props-queued-v5";
             let case = "the persistent session";

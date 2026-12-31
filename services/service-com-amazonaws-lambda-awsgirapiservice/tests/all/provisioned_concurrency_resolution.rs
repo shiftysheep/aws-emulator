@@ -8,14 +8,17 @@
 //! single record — the `FunctionName` may be a bare name, a `function:`-prefixed name, a
 //! partial ARN or a full ARN, and the qualifier may be carried by the name as well as by
 //! the required `Qualifier` parameter — while two different qualifiers of one function
-//! (an alias and the version it invokes among them) are two different records.
+//! (a published version and an alias naming ANOTHER version among them) are two different
+//! records. An alias and the version it invokes are not such a pair: provisioned concurrency
+//! belongs to the version a qualifier resolves to, so one version carries ONE allocation and a
+//! second qualifier onto it is refused (`provisioned_concurrency_one_allocation_per_version.rs`).
 //!
 //! `provisioned_concurrency.rs` pins what a configuration reports and when; this suite
 //! pins that WHICH record a request reaches depends only on the qualifier it names and
 //! not on the form it names the function by. Its rows differ along that form (all four
 //! documented ones, each with and without the qualifier in the name) and along the
-//! qualifier (a published version, an alias of it). Nothing here sleeps: the allocation's
-//! due instant is moved into the past, which is what waiting would do.
+//! qualifier (a published version, an alias of another version). Nothing here sleeps: the
+//! allocation's due instant is moved into the past, which is what waiting would do.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -193,6 +196,29 @@ async fn create_alias(router: &MultiServiceRouter, function: &str, alias: &str, 
     );
 }
 
+/// `PublishVersion`: one more published version of `function`, so a function has two versions
+/// to tell apart — the one a qualifier names and the one an alias names.
+///
+/// The request states a `Description` of its own, which is part of the snapshot it asks to
+/// freeze: a publish that asks for nothing the newest version does not already hold is answered
+/// with that version rather than a new one.
+async fn publish_version(router: &MultiServiceRouter, function: &str) {
+    let answer = call(
+        router,
+        "POST",
+        &format!("{FUNCTIONS_URI}/{function}/versions"),
+        &json!({ "Description": "the version an alias names" }),
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        201,
+        "PublishVersion for {function:?} must succeed, got {} {}",
+        answer.status,
+        answer.text()
+    );
+}
+
 /// Move every stored function's activation instant into the past, so the next call sees
 /// the `Pending` -> `Active` transition the clock owes.
 fn settle_activation(engine: &Arc<engine::InMemoryEngine>) {
@@ -268,7 +294,11 @@ async fn every_documented_name_form_reaches_one_configuration() {
     let router = router_on(&engine);
     let function = "resolution-subject";
     create_published_function(&router, &engine, function).await;
-    create_alias(&router, function, "live", "1").await;
+    publish_version(&router, function).await;
+    // The alias names the SECOND version, so the two qualifiers under test resolve to two
+    // different versions: one version carries one allocation, so an alias to the version a
+    // qualifier already provisions could hold none of its own.
+    create_alias(&router, function, "live", "2").await;
 
     // One published version and one alias of it: two qualifiers, each addressed by every
     // documented form of the function's name.
@@ -352,15 +382,16 @@ async fn every_documented_name_form_reaches_one_configuration() {
     }
 }
 
-/// An alias and the version it invokes are two qualifiers, so they hold two records: a
-/// request resolves by the qualifier it names and by nothing else.
+/// Two qualifiers naming two versions are two records: a request resolves by the qualifier it
+/// names and by nothing else.
 #[tokio::test]
-async fn an_alias_and_the_version_it_invokes_hold_two_configurations() {
+async fn two_qualifiers_naming_two_versions_hold_two_configurations() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "resolution-alias";
     create_published_function(&router, &engine, function).await;
-    create_alias(&router, function, "live", "1").await;
+    publish_version(&router, function).await;
+    create_alias(&router, function, "live", "2").await;
 
     // Different amounts, so neither qualifier could report the other's by accident.
     let allocations: &[(&str, i64)] = &[("1", 4), ("live", 9)];
@@ -384,8 +415,8 @@ async fn an_alias_and_the_version_it_invokes_hold_two_configurations() {
         );
     }
 
-    // The alias's own record is unchanged by a call on the version it invokes, and the
-    // qualified name form reaches the same alias record as the parameter does.
+    // The alias's own record is unchanged by a call on the version the OTHER qualifier names,
+    // and the qualified name form reaches the same alias record as the parameter does.
     let replaced = put_config(&router, function, "1", 7).await;
     assert_eq!(
         replaced.status, 202,

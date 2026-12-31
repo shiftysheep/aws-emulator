@@ -211,9 +211,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created before that floor is as absent as one the store never held,
         // exactly as it is to the listings and to the step reader. That lookup
         // also materialises the status transition the clock already owed the
-        // event — the only write a read makes, due at the event's stored instant
-        // whether or not anybody called, so nothing here is advanced BECAUSE the
-        // event was read.
+        // event — the only write this read makes, due at the event's stored
+        // instant whether or not anybody called, so nothing here is advanced
+        // BECAUSE the event was read.
         let Some(event) = guard.events.retrievable_mut(&input.event_id, now) else {
             return Err(GetAutomationEventErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

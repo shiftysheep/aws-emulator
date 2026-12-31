@@ -10,28 +10,25 @@
 //! an address a client LOADS the integration from — a script element in a page, a build step
 //! that fetches it, a host allow-list entry something then loads from.
 //!
-//! The RULE asserted here: the member names WAF's own client application integration for the
-//! account and the Region the call was answered in — the account's integration id as the
-//! leading DNS label, that Region, the domain the integration is published in, and a path that
-//! repeats the SAME id and ends in the `/` a client appends an entry point to — so a client
-//! that splits the host on the published domain and one that reads the path segment recover the
-//! same integration id. The value is a property of the ACCOUNT and the Region: where this
-//! process happens to be served, and what host a client dialled it at, reach no part of it. And
-//! the integration is SERVED at the path that URL names, at whatever authority a fetch reaches
-//! this process at: a client whose resolution points the published host here loads the
-//! integration script from the URL exactly as published, so does one that fetches the same path
-//! at this emulator's own endpoint, and so does one that appends either entry point WAF's client
-//! application integration documents.
-//! Both halves are asserted on every row, because a published address whose path answers nothing
-//! serves no integration however well-formed the URL is.
+//! The RULE asserted here: the member names an address of THIS EMULATOR that serves the
+//! integration — the base this process announces its own addresses at for the call that
+//! reported it (the address a forwarding front end states the client dialled, else the one
+//! the request states, else the endpoint this process is served at), followed by the path the
+//! account's integration is served at: its integration id and the `/` a client appends an
+//! entry point to, carried once in the CAPTCHA form and twice in the intelligent-threat SDK
+//! one. A member whose whole purpose is to be FETCHED may not name a host in AWS's own zone:
+//! that name resolves to the real service, or to nothing at all, for every client of this
+//! emulator, so the integration could never be loaded from it.
+//! Both halves are asserted on every row, because a published address whose path answers
+//! nothing serves no integration however well-formed the URL is.
 //!
-//! The rows span what the rule generalises over — the Region the call was answered in, which is
-//! the one part of the URL a call decides, and the addressing the URL must NOT follow: the
-//! address this process is served at (an address literal, a named host, with and without a
-//! port, and no served port at all), the host a client dialled (one naming a service, one of
-//! this emulator's own, another port) and what a forwarding front end states. Each row then
-//! LOADS the integration from the path the answer published, and the entry points it serves are
-//! a table of their own.
+//! The rows span what the rule generalises over — the address this process is served at (an
+//! address literal, a named host, with and without a port, and no served port at all), the
+//! host a client dialled (one naming a service, one of this emulator's own, another port),
+//! what a forwarding front end states, and the Region the call was signed for, which reaches
+//! no part of the value because the integration is the ACCOUNT's. Each row then LOADS the
+//! integration from the path the answer published, and the entry points it serves are a table
+//! of their own.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -43,12 +40,9 @@ use crate::web_acl_lifecycle::visibility;
 /// the service's own constant.
 const INTEGRATION_ID_LENGTH: usize = 12;
 
-/// The domain WAF publishes the client application integration in, which the recorded
-/// `ApplicationIntegrationURL` carries as the fixed text of its authority
-/// (`https://<id>.<region>.captcha-sdk.awswaf.com/<id>/`). `OutputUrl` is an unconstrained
-/// string (`smithy_query(query="shape",shape="OutputUrl")`), so this is the recorded form and
-/// is spelled out here independently of the service's own constants.
-pub(crate) const INTEGRATION_DOMAIN: &str = "captcha-sdk.awswaf.com";
+/// The zone AWS publishes its own client application integration in, which a URL this
+/// emulator publishes must NOT name: a client of this emulator resolves nothing in it.
+pub(crate) const AWS_INTEGRATION_ZONE: &str = "awswaf.com";
 
 /// The Region most calls of this suite are signed for.
 const TEST_REGION: &str = "us-west-2";
@@ -217,60 +211,47 @@ fn url_parts(url: &str, case: &str) -> (String, String, String) {
     }
 }
 
-/// The host an authority names, without its `:port` and without an IPv6 literal's brackets.
-fn host_of(authority: &str) -> String {
-    let host = match authority.find(']') {
-        Some(end) => &authority[..=end],
-        None => authority.split(':').next().unwrap_or(authority),
-    };
-    host.trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_ascii_lowercase()
-}
-
-/// The port an authority names, where it names one.
-fn port_of(authority: &str) -> Option<&str> {
-    let after_host = match authority.find(']') {
-        Some(end) => &authority[end + 1..],
-        None => authority,
-    };
-    after_host.rsplit_once(':').map(|(_host, port)| port)
-}
-
-/// The integration id `url` carries, asserting the whole published form: WAF's own client
-/// application integration address for the account and the Region `expected_region` the call
-/// was answered in — the id as the leading DNS label, that Region, [`INTEGRATION_DOMAIN`], and
-/// the path that repeats the same id with its trailing `/`.
+/// The integration id `url` carries, asserting the whole published form: the base
+/// `expected_base` this emulator announced for the call, then a path of the account's
+/// integration id repeated `id_segments` times with its trailing `/`.
 ///
 /// Shared with the sibling suites that read the same member, so one reading of the published
 /// form covers every operation that reports it.
-pub(crate) fn asserted_published_form(url: &str, expected_region: &str, case: &str) -> String {
-    let (scheme, authority, path) = url_parts(url, case);
+pub(crate) fn asserted_published_form(
+    url: &str,
+    expected_base: &str,
+    id_segments: usize,
+    case: &str,
+) -> String {
+    let (_scheme, authority, path) = url_parts(url, case);
     let id = path
-        .strip_prefix('/')
-        .and_then(|segment| segment.strip_suffix('/'))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: the path must be the integration id and a trailing slash, got \
-                 {path:?} in {url:?}"
-            )
-        });
+        .trim_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_string();
     assert!(
         id.chars().count() == INTEGRATION_ID_LENGTH
             && id.chars().all(|digit| matches!(digit, '0'..='9' | 'a'..='f')),
-        "case {case:?}: the path segment must be the {INTEGRATION_ID_LENGTH}-character \
-         lowercase hex integration id, got {id:?} in {url:?}"
+        "case {case:?}: the first path segment must be the {INTEGRATION_ID_LENGTH}-character \
+         lowercase hex integration id, got {path:?} in {url:?}"
     );
-    // The leading label is the same id as the path segment, the Region follows it, and the
-    // domain is the one WAF publishes the integration in — asserted as one string, so a URL
-    // whose two id occurrences differ cannot pass.
+    // The whole published address, asserted as ONE string: the base this emulator announced
+    // for the call, and the id repeated as the published form carries it.
+    let segments = vec![id.as_str(); id_segments].join("/");
     assert_eq!(
-        format!("{scheme}://{authority}"),
-        format!("https://{id}.{expected_region}.{INTEGRATION_DOMAIN}"),
-        "case {case:?}: the URL must be WAF's integration address for this account and \
-         Region, got {url:?}"
+        url,
+        format!("{}/{segments}/", expected_base.trim_end_matches('/')),
+        "case {case:?}: the URL must be this emulator's own integration address, got {url:?}"
     );
-    id.to_string()
+    // A member a client FETCHES may not name AWS's own integration zone: nothing of it
+    // resolves for a client of this emulator.
+    assert!(
+        !authority.ends_with(AWS_INTEGRATION_ZONE),
+        "case {case:?}: the published address must be one this emulator answers on, got \
+         {url:?}"
+    );
+    id
 }
 
 /// Load the integration from the URL `url` an answer published, asserting that the address
@@ -295,14 +276,16 @@ async fn asserted_integration_is_served(emulator: &Emulator, url: &str, case: &s
             "case {case:?}: {address:?} must be served as a script, got {script:?}"
         );
         assert!(
-            script.body.contains("AwsWafIntegration"),
-            "case {case:?}: {address:?} must serve the client integration, got {script:?}"
+            script.body.contains("AwsWafIntegration") && script.body.contains("AwsWafCaptcha"),
+            "case {case:?}: {address:?} must serve the client integration, defining the \
+             CAPTCHA API a page that loads jsapi.js reads and the challenge API a page that \
+             loads challenge.js reads, got {script:?}"
         );
     }
 }
 
 /// The same integration, fetched at an authority of this emulator's own rather than at the
-/// published host: the path the URL names, at `authority`.
+/// one the row's answer published: the path the URL names, at `authority`.
 ///
 /// A client that resolves nothing but this emulator's endpoint has that address already, so
 /// the integration the published URL names has to be loadable there too.
@@ -320,92 +303,109 @@ async fn asserted_integration_is_served_at(
     let address = format!("https://{authority}/{path}jsapi.js");
     let script = emulator.fetch("GET", &address).await;
     assert!(
-        script.status == 200 && script.body.contains("AwsWafIntegration"),
+        script.status == 200
+            && script.body.contains("AwsWafIntegration")
+            && script.body.contains("AwsWafCaptcha"),
         "case {case:?}: {address:?} must serve the integration at this emulator's own \
          address, got {script:?}"
     );
 }
 
 /// One row: what it is, the base the emulator is served at, the Region the call is signed
-/// for, the host the client dialled, and the headers a front end added. The published URL
-/// follows the account's integration id and that Region; the addressing reaches no part of it.
+/// for, the host the client dialled, the headers a front end added, and the base this
+/// emulator therefore announces an address of its own at for that call.
 type AddressRow = (
     &'static str,
     &'static str,
     &'static str,
     &'static str,
     &'static [(&'static str, &'static str)],
+    &'static str,
 );
 
-/// RULE: the integration URL an answer publishes is WAF's own integration address for the
-/// account and the Region the call was answered in, whatever address this process is served at
-/// and whatever host the client dialled — and the integration is served at the path it names,
-/// both at the published address and at this emulator's own.
+/// The rows every assertion about WHERE the integration is published is read over: the
+/// addresses a call can be answered at, which is the only thing the published value depends
+/// on.
+///
+/// Held once so the two operations that report the member — the key listing and the web ACL
+/// read — are read over the SAME set of addresses: the member is composed from the request's
+/// own address at both call sites, so neither may be spanned narrower than the other.
+const ADDRESS_ROWS: &[AddressRow] = &[
+    (
+        "a client that dialled a host naming a service",
+        SERVED_BASE,
+        TEST_REGION,
+        "wafv2.example.com",
+        &[],
+        SERVED_BASE,
+    ),
+    (
+        "a client that dialled this emulator's own endpoint",
+        SERVED_BASE,
+        TEST_REGION,
+        SERVED_AUTHORITY,
+        &[],
+        SERVED_BASE,
+    ),
+    (
+        "a client that dialled another port than the one this process answers on",
+        SERVED_BASE,
+        TEST_REGION,
+        "127.0.0.1:9443",
+        &[],
+        "https://127.0.0.1:9443",
+    ),
+    (
+        "the address a front end states the client dialled",
+        SERVED_BASE,
+        TEST_REGION,
+        "wafv2.example.com",
+        &[(FORWARDED_HOST, "10.0.0.5:8443")],
+        "https://10.0.0.5:8443",
+    ),
+    (
+        "the scheme a front end states the client dialled over",
+        SERVED_BASE,
+        TEST_REGION,
+        "wafv2.example.com",
+        &[(FORWARDED_HOST, "10.0.0.5"), (FORWARDED_PROTO, "http")],
+        "http://10.0.0.5",
+    ),
+    (
+        "an emulator served at a named host rather than an address literal",
+        "https://wafv2-integration.invalid",
+        TEST_REGION,
+        "wafv2.example.com",
+        &[],
+        "https://wafv2-integration.invalid",
+    ),
+    (
+        "a call signed for another Region",
+        SERVED_BASE,
+        "eu-central-1",
+        "wafv2.example.com",
+        &[],
+        SERVED_BASE,
+    ),
+];
+
+/// RULE: the integration URL an answer publishes is an address of THIS EMULATOR that serves
+/// the integration — the base this process announces for the call, and the path the account's
+/// integration is served at — whatever Region the call was signed for.
 #[tokio::test]
 async fn the_published_integration_url_is_served_at_the_path_it_names() {
-    let rows: &[AddressRow] = &[
-        (
-            "a client that dialled a host naming a service",
-            SERVED_BASE,
-            TEST_REGION,
-            "wafv2.example.com",
-            &[],
-        ),
-        (
-            "a client that dialled this emulator's own endpoint",
-            SERVED_BASE,
-            TEST_REGION,
-            SERVED_AUTHORITY,
-            &[],
-        ),
-        (
-            "a client that dialled another port than the one this process answers on",
-            SERVED_BASE,
-            TEST_REGION,
-            "127.0.0.1:9443",
-            &[],
-        ),
-        (
-            "the address a front end states the client dialled",
-            SERVED_BASE,
-            TEST_REGION,
-            "wafv2.example.com",
-            &[(FORWARDED_HOST, "10.0.0.5:8443")],
-        ),
-        (
-            "the scheme a front end states the client dialled over",
-            SERVED_BASE,
-            TEST_REGION,
-            "wafv2.example.com",
-            &[(FORWARDED_HOST, "10.0.0.5"), (FORWARDED_PROTO, "http")],
-        ),
-        (
-            "an emulator served at a named host rather than an address literal",
-            "https://wafv2-integration.invalid",
-            TEST_REGION,
-            "wafv2.example.com",
-            &[],
-        ),
-        (
-            "a call signed for another Region",
-            SERVED_BASE,
-            "eu-central-1",
-            "wafv2.example.com",
-            &[],
-        ),
-    ];
-    for (case, base, region, host, forwarded) in rows {
+    for (case, base, region, host, forwarded, announced) in ADDRESS_ROWS {
         let emulator = Emulator::served_at(base);
         let url = published_url(&emulator, region, host, forwarded).await;
-        let id = asserted_published_form(&url, region, case);
+        let id = asserted_published_form(&url, announced, 1, case);
         asserted_integration_is_served(&emulator, &url, case).await;
         asserted_integration_is_served_at(&emulator, authority_of(base), &url, case).await;
 
         // The integration is the ACCOUNT's, so the same id whatever address the call was
-        // answered at: what a call decides is the Region label, not which integration the
-        // value names.
-        let again = published_url(&emulator, TEST_REGION, "wafv2.example.com", &[]).await;
-        let also = asserted_published_form(&again, TEST_REGION, case);
+        // answered at: what a call decides is where the integration is served from, not
+        // which integration the value names.
+        let again = published_url(&emulator, TEST_REGION, authority_of(base), &[]).await;
+        let also = asserted_published_form(&again, base, 1, case);
         assert_eq!(
             also, id,
             "case {case:?}: the integration id is the account's, got {also:?} against {id:?}"
@@ -413,18 +413,17 @@ async fn the_published_integration_url_is_served_at_the_path_it_names() {
     }
 }
 
-/// RULE, read the other way round: the published URL decomposes into WAF's own integration
-/// authority for the Region the call was answered in — the account's integration id, the
-/// Region and the published domain, with no port, since AWS serves that name on the scheme's
-/// own — and a single path segment that is the same integration id.
+/// RULE, read the other way round: the published URL decomposes into an authority this
+/// emulator answers on — never a host in AWS's own integration zone — and a path whose single
+/// segment is the account's integration id.
 ///
 /// Read by decomposing the URL rather than by composing the expected one, so the form is
-/// asserted twice over independently of [`asserted_published_form`]. The rows span the Region
-/// the call was answered in (three, one of them in another partition) and the address the
-/// emulator answers on — an address literal, a host an operator serves it under, with and
-/// without a port, and no served port at all — which reaches no part of the published value.
+/// asserted twice over independently of [`asserted_published_form`]. The rows span the
+/// address the emulator answers on — an address literal, a host an operator serves it under,
+/// with and without a port, and no served port at all — and the Region the call was answered
+/// in, which reaches no part of the published value.
 #[tokio::test]
-async fn the_published_authority_is_wafs_integration_host_for_the_region() {
+async fn the_published_authority_is_an_address_this_emulator_answers_on() {
     // (case, the base the emulator is served at, the Region the call is signed for)
     let rows: &[(&str, &str, &str)] = &[
         ("an emulator served on a loopback address", SERVED_BASE, TEST_REGION),
@@ -454,35 +453,28 @@ async fn the_published_authority_is_wafs_integration_host_for_the_region() {
         let emulator = Emulator::served_at(base);
         let url = published_url(&emulator, region, "wafv2.example.com", &[]).await;
         let (_scheme, authority, path) = url_parts(&url, case);
-        let published_id = path
-            .trim_start_matches('/')
-            .trim_end_matches('/')
-            .to_string();
-        assert_eq!(
-            host_of(&authority),
-            format!("{published_id}.{region}.{INTEGRATION_DOMAIN}"),
-            "case {case:?}: the published host is the account's integration id, the Region \
-             and WAF's integration domain, got {authority:?} in {url:?}"
-        );
-        assert_eq!(
-            port_of(&authority),
-            None,
-            "case {case:?}: WAF publishes the integration on the scheme's own port, so the \
-             authority names none, got {authority:?}"
-        );
+        let published_id = path.trim_matches('/').to_string();
         assert_eq!(
             published_id.chars().count(),
             INTEGRATION_ID_LENGTH,
             "case {case:?}: the single path segment is the account's integration id, got \
              {path:?} in {url:?}"
         );
-        // The value is the account's integration address, not a report of where this process
-        // happens to be served.
-        assert_ne!(
-            authority.as_str(),
+        assert_eq!(
+            authority,
             authority_of(base),
-            "case {case:?}: the published authority must not be this emulator's own listener \
-             address, got {authority:?}"
+            "case {case:?}: the published authority is the address this emulator answers on, \
+             got {authority:?} in {url:?}"
+        );
+        assert!(
+            !authority.ends_with(AWS_INTEGRATION_ZONE),
+            "case {case:?}: the published authority must not be a host in AWS's own \
+             integration zone, which no client of this emulator resolves, got {authority:?}"
+        );
+        assert!(
+            !url.contains(region),
+            "case {case:?}: the integration is the account's, so no part of the published \
+             value is the Region the call was answered in, got {url:?}"
         );
 
         // The path identifies the integration AND leads to it: a client dialling the
@@ -500,8 +492,8 @@ async fn the_published_authority_is_wafs_integration_host_for_the_region() {
 #[tokio::test]
 async fn the_integration_serves_the_entry_points_a_page_loads_it_by() {
     let emulator = Emulator::served_at(SERVED_BASE);
-    let url = published_url(&emulator, TEST_REGION, "wafv2.example.com", &[]).await;
-    let id = asserted_published_form(&url, TEST_REGION, "the URL");
+    let url = published_url(&emulator, TEST_REGION, SERVED_AUTHORITY, &[]).await;
+    let id = asserted_published_form(&url, SERVED_BASE, 1, "the URL");
     let elsewhere = format!(
         "https://{SERVED_AUTHORITY}/{}/jsapi.js",
         "0".repeat(INTEGRATION_ID_LENGTH)
@@ -515,6 +507,11 @@ async fn the_integration_serves_the_entry_points_a_page_loads_it_by() {
         (
             "the challenge JavaScript API",
             format!("{url}challenge.js"),
+            true,
+        ),
+        (
+            "the SDK form of the same integration",
+            format!("https://{SERVED_AUTHORITY}/{id}/{id}/challenge.js"),
             true,
         ),
         (
@@ -567,17 +564,17 @@ async fn the_integration_serves_the_entry_points_a_page_loads_it_by() {
         "case \"a write to the integration's address\": expected it not to be served, got \
          {written:?}"
     );
-    let after = published_url(&emulator, TEST_REGION, "wafv2.example.com", &[]).await;
+    let after = published_url(&emulator, TEST_REGION, SERVED_AUTHORITY, &[]).await;
     assert_eq!(
-        asserted_published_form(&after, TEST_REGION, "after a write"),
+        asserted_published_form(&after, SERVED_BASE, 1, "after a write"),
         id,
         "case \"after a write\": the account's integration must be unchanged, got {after:?}"
     );
 }
 
 /// RULE, on the other operation that reports the member: the URL `GetWebACL` publishes for a
-/// web ACL that integrates with its application is the same account integration, published for
-/// the Region whose namespace holds that web ACL and served at the path it names.
+/// web ACL that integrates with its application is the same account integration in its SDK
+/// form — the integration id twice — served at the path it names.
 #[tokio::test]
 async fn a_web_acl_read_publishes_the_same_served_integration() {
     let case = "a web ACL running a managed rule group that integrates with the application";
@@ -596,8 +593,9 @@ async fn a_web_acl_read_publishes_the_same_served_integration() {
                 // A web ACL integrates with its application either by having WAF inject the
                 // SDK — which only a global-namespace web ACL may ask for
                 // (`crate::challenge_sdk_injection_qualifying_rule`) — or by running a
-                // managed rule group that integrates that way, which is what this row does
-                // so the read stays in one Region.
+                // managed rule group in a configuration that asks the application to run
+                // WAF's own client SDK, which is what this row does so the read stays in one
+                // Region.
                 "Rules": crate::web_acl_application_integration::targeted_bot_control_rules(),
             }),
             host,
@@ -621,13 +619,97 @@ async fn a_web_acl_read_publishes_the_same_served_integration() {
     let url = read["ApplicationIntegrationURL"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the read must report an URL, got {read}"));
-    asserted_published_form(url, TEST_REGION, case);
+    let integration = asserted_published_form(url, SERVED_BASE, 2, case);
     asserted_integration_is_served(&emulator, url, case).await;
 
+    // Both members name the ONE integration of the account, each in the form its own caller
+    // loads: the CAPTCHA API from the listing, the SDK from the web ACL.
     let listed = published_url(&emulator, TEST_REGION, host, &[]).await;
     assert_eq!(
-        listed, url,
-        "case {case:?}: both operations publish the account's one integration URL, got \
+        asserted_published_form(&listed, SERVED_BASE, 1, case),
+        integration,
+        "case {case:?}: both operations publish the account's one integration, got \
          {listed:?} against {url:?}"
     );
+}
+
+/// RULE, over the SET of addresses a call can be answered at and over BOTH operations that
+/// report the member: every `ApplicationIntegrationURL` this service publishes is composed on
+/// the base this emulator announced for the call that reported it — the address a forwarding
+/// front end states the client dialled, else the one the request states, else the endpoint
+/// this process is served at — and the integration is served at the path that URL names.
+///
+/// The rows are the ones every other reading of the published address is spanned over
+/// ([`ADDRESS_ROWS`]), applied HERE to the web ACL read as well as to the key listing: the
+/// address is a property of the REQUEST rather than of the operation, so one reading of it
+/// covers both call sites and neither may fall back to a host of AWS's own — which is what a
+/// client of this emulator resolves nothing in — for any address a call can arrive at.
+#[tokio::test]
+async fn every_published_member_names_the_address_the_call_was_answered_at() {
+    for (case, base, region, host, forwarded, announced) in ADDRESS_ROWS {
+        let emulator = Emulator::served_at(base);
+        let name = "announced-integration-acl";
+        // A web ACL that runs a managed rule group in a configuration asking the application
+        // to run WAF's own client SDK, which is what makes the read report the member at all
+        // (`crate::web_acl_application_integration`).
+        let created = emulator
+            .call(
+                region,
+                "CreateWebACL",
+                json!({
+                    "Name": name,
+                    "Scope": "REGIONAL",
+                    "DefaultAction": { "Allow": {} },
+                    "VisibilityConfig": visibility(name),
+                    "Rules": crate::web_acl_application_integration::targeted_bot_control_rules(),
+                }),
+                host,
+                forwarded,
+            )
+            .await;
+        let id = created["Summary"]["Id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create must answer an Id, got {created}"))
+            .to_string();
+
+        let read = emulator
+            .call(
+                region,
+                "GetWebACL",
+                json!({ "Name": name, "Scope": "REGIONAL", "Id": id }),
+                host,
+                forwarded,
+            )
+            .await;
+        let sdk_url = read["ApplicationIntegrationURL"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the read must report an URL, got {read}"))
+            .to_string();
+        let sdk_integration = asserted_published_form(&sdk_url, announced, 2, case);
+        asserted_integration_is_served(&emulator, &sdk_url, case).await;
+
+        // The same call address, read through the other operation that publishes the member:
+        // the CAPTCHA form of the same account integration, on the same announced base.
+        let listed = published_url(&emulator, region, host, forwarded).await;
+        let captcha_integration = asserted_published_form(&listed, announced, 1, case);
+        asserted_integration_is_served(&emulator, &listed, case).await;
+        assert_eq!(
+            captcha_integration, sdk_integration,
+            "case {case:?}: both operations publish the account's one integration, got \
+             {listed:?} against {sdk_url:?}"
+        );
+
+        // Neither published address may name a host in AWS's own integration zone: a client
+        // of this emulator resolves nothing there, so the integration could never be loaded.
+        for (member, published) in [
+            ("ListAPIKeys.ApplicationIntegrationURL", &listed),
+            ("GetWebACL.ApplicationIntegrationURL", &sdk_url),
+        ] {
+            assert!(
+                !authority_of(published).ends_with(AWS_INTEGRATION_ZONE),
+                "case {case:?} / {member}: the published address must be one this emulator \
+                 answers on, got {published:?}"
+            );
+        }
+    }
 }

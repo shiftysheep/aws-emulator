@@ -561,12 +561,12 @@ async fn a_profile_id_no_run_minted_is_the_modelled_miss() {
             (
                 "GetDataQualityModel",
                 json!({ "ProfileId": profile_id }),
-                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
+                messages::data_profile_not_found(profile_id),
             ),
             (
                 "GetDataQualityModel with a statistic",
                 json!({ "ProfileId": profile_id, "StatisticId": &statistic }),
-                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
+                messages::data_profile_not_found(profile_id),
             ),
             (
                 "GetDataQualityModelResult",
@@ -706,16 +706,17 @@ async fn a_statistic_the_profile_does_not_hold_is_the_modelled_miss() {
     );
 }
 
-/// The training-status read answers ONE not-found class, whatever its address resolved
-/// nothing at: a `ProfileId` no run minted and a statistic the profile holds no datapoint of
-/// are both the model-result miss, which echoes nothing of the request.
+/// The training-status read tells the two misses of its address APART: a `ProfileId` no run
+/// minted is the profile itself missing, named in the refusal together with the id that was
+/// looked up, while a statistic the profile holds no datapoint of is the model-result miss,
+/// which echoes nothing of the request.
 ///
 /// The rows span the well-formed ids a profile miss takes — the recorded shape of a minted id,
 /// a shorter and a longer one, the bare prefix the grammar admits, and the id of a profile that
-/// exists with a character appended — beside the statistic ids a narrowing miss takes, so the
-/// one sentence is asserted over both addresses.
+/// exists with a character appended — beside the statistic ids a narrowing miss takes, so each
+/// sentence is asserted over the address it belongs to.
 #[tokio::test]
-async fn the_training_status_read_answers_one_not_found_class() {
+async fn the_training_status_read_names_the_profile_it_cannot_resolve() {
     let (router, engine) = emulator_with_s3();
     store_table(&router, "distinct", "1,ACTIVE\n2,ACTIVE\n").await;
     store_ruleset(&router, "distinct-ruleset", &["RowCount > 0"]).await;
@@ -768,20 +769,21 @@ async fn the_training_status_read_answers_one_not_found_class() {
             let message = error_message(&answer);
             assert_eq!(
                 message,
-                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND,
-                "case {case} by {addressing}: expected the model-result miss, got {answer}"
+                messages::data_profile_not_found(profile_id),
+                "case {case} by {addressing}: expected the profile miss, got {answer}"
             );
-            // The sentence states the class alone: no part of the request is echoed back.
+            // The sentence names the id that was looked up, so a caller learns which of the
+            // ids it sent resolved to nothing.
             assert!(
-                !message.contains(profile_id.as_str()),
-                "case {case} by {addressing}: expected the sentence to echo no id, got \
-                 {message:?}"
+                message.contains(profile_id.as_str()),
+                "case {case} by {addressing}: expected the sentence to name the requested \
+                 profile id, got {message:?}"
             );
         }
     }
 
     // The OTHER address on the same operation: the profile exists and the statistic it is
-    // narrowed by does not — the same sentence, with nothing of the request in it.
+    // narrowed by does not — the model-result miss, with nothing of the request in it.
     for (case, statistic_id) in [
         ("an id nothing minted", format!("{DATA_QUALITY_STATISTIC_ID_PREFIX}{}", "f".repeat(32))),
         ("the bare prefix", DATA_QUALITY_STATISTIC_ID_PREFIX.to_string()),

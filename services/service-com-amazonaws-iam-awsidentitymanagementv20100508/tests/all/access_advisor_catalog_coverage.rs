@@ -44,7 +44,7 @@ const NAMED_PREFIXES: &[(&str, bool)] = &[
     ("b2bi", false),
     ("cases", false),
     ("cassandra", true),
-    ("docdb-elastic", true),
+    ("docdb-elastic", false),
     ("elemental-activations", false),
     ("elemental-appliances-software", true),
     ("elemental-inference", true),

@@ -54,6 +54,10 @@ fn projected(published: &opensearch::Package) -> Package {
         // plugin packages on this wire too, so the stored value is reported as it
         // is rather than clamped to the enum this surface's snapshot declares.
         package_type: published.package_type.clone(),
+        // "User-specified description of the package": the description stored with
+        // THIS package, which for a published one is what the catalog publishes
+        // beside the id it publishes the package under — not the software's own
+        // description, which this model has no member for.
         package_description: published.description.clone(),
         source: PackageSource::default(),
         created_at: published.created_at,

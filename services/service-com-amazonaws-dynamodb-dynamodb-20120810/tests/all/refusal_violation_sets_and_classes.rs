@@ -39,13 +39,12 @@ use crate::emulator::{
     call, describe_when_active, emulator, error_code, error_type, message, ok, ACCOUNT, REGION,
 };
 
-/// The whole refusal an unusable resume token earns: the invalid-token lead-in over the clause
-/// the key schema states for a key that is not the one it declares.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// The whole refusal an unusable resume token earns: the fixed invalid-token sentence, with no
+/// reason clause behind it.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause the key schema states for a key that is not the one it declares, which is the
-/// REASON half of that message.
+/// The clause the key schema states for a key that is not the one it declares, which a
+/// `Key`-shaped member earns and this message does NOT carry.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The envelope that counts ONE clause.
@@ -272,8 +271,7 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
                 request["ExpressionAttributeValues"] = json!({":p": value.clone()});
             }
             // Every read states the one message for every token it cannot place in the schema
-            // it pages: the invalid-token lead-in over the clause the key schema states for a
-            // key that is not the one it declares.
+            // it pages: the fixed invalid-token sentence, with nothing behind it.
             let expected = START_KEY_INVALID;
             let stated = refusal(&router, &case, operation, request).await;
             assert_eq!(
@@ -281,9 +279,9 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} is the reason behind the \
-                 invalid-token lead-in, got {stated:?}"
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} stays out of the \
+                 invalid-token sentence, got {stated:?}"
             );
             // The message is fixed text for the class: nothing the token named reaches it.
             for named in ["pk", "sk", "gpk", "gsk", "spare", "other", INDEX] {
@@ -324,14 +322,15 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
 /// gives a value of `WriteRequests`, itself `@length{min:1,max:25}`).
 const MAX_WRITE_REQUESTS: usize = 25;
 
-/// RULE 2: a per-table list OUTSIDE that bound is refused AT THE ENTRY that carried it, naming
-/// the path down to that entry's collection and the end of the bound its list left.
+/// RULE 2: a per-table list OUTSIDE that bound breaks the MAP's own value constraint, so it is
+/// refused at the map member, with the submitted map quoted and the value shape's whole
+/// declared set stated.
 #[tokio::test]
-async fn a_batch_write_list_past_its_bound_states_the_entry_that_carried_it() {
+async fn a_batch_write_list_past_its_bound_states_the_map_value_constraint() {
     let router = seeded().await;
 
     // Each row: how many write requests the list carries, whether they are puts or deletes, and
-    // the key form the map holds the entry under — the clause names the entry's own collection
+    // the key form the map holds the entry under — the clause states the map's value constraint
     // whichever form the key took and whatever the list holds.
     let rows: [(&str, usize, bool); 4] = [
         ("one request past the bound, deletes", MAX_WRITE_REQUESTS + 1, false),
@@ -357,9 +356,14 @@ async fn a_batch_write_list_past_its_bound_states_the_entry_that_carried_it() {
             json!({"RequestItems": request_items.clone()}),
         )
         .await;
+        // The whole message: the counting envelope, the submitted map quoted in the object
+        // rendering, the member path the validator builds for the map, and the value shape's
+        // whole set — both ends of the bound, whichever end this list left.
         let expected = format!(
-            "{ONE_CLAUSE}Value at 'RequestItems.{PAIR}.member' failed to satisfy constraint: \
-             Member must have length less than or equal to {MAX_WRITE_REQUESTS}"
+            "{ONE_CLAUSE}Value '{}' at 'requestItems' failed to satisfy constraint: Map value \
+             must satisfy constraint: [Member must have length less than or equal to \
+             {MAX_WRITE_REQUESTS}, Member must have length greater than or equal to 1]",
+            crate::coral_value_rendering::write_request_items(&request_items)
         );
         assert_eq!(
             stated, expected,

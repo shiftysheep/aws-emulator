@@ -611,10 +611,13 @@ pub struct JobExecutionRecord {
     /// because the member documents "The timer is started when the job execution
     /// status is set to IN_PROGRESS", which is a later call.
     pub in_progress_timeout_minutes: Option<i64>,
-    /// The job document the device runs, when this emulator holds it. `None` for a
-    /// job whose document lives outside the emulator (`CreateJob$documentSource`
-    /// names an S3 object), which this emulator does not fetch and therefore does
-    /// not report.
+    /// The job document the device runs, RESOLVED: the job's own substitution
+    /// placeholders bound to its `documentParameters` and package attributes, and each
+    /// pre-signed-URL placeholder replaced by a download URL for the object it named.
+    /// Whether the job stated the document itself or named it with
+    /// `CreateJob$documentSource` makes no difference — the object that link names is
+    /// read at the create. `None` only for a job no document could be read for at all,
+    /// which reports none rather than inventing one.
     pub job_document: Option<String>,
     /// The ARN of the COMMAND this execution runs, for an execution a command start
     /// created (`iot-jobs-data`: `StartCommandExecution`); `None` for one a JOB

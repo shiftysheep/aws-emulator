@@ -320,9 +320,32 @@ pub(super) fn identifier_is_well_formed(value: &str, max_len: usize) -> bool {
 /// RDS itself answers a `MaxRecords` outside the documented window with ("Constraints:
 /// Minimum 20, maximum 100" is a constraint on the VALUE of a parameter) — rather than with
 /// a synthetic `ValidationException`, because the error code is what a client branches on.
+///
+/// The sentence pair ENDS at the maximum, with no period after it, which is how Amazon RDS
+/// words this refusal on every operation of this front door but the DB cluster SNAPSHOT
+/// report ([`check_max_records_terminated`]).
 pub fn check_max_records(max_records: Option<i32>) -> Result<usize, String> {
     check_max_records_in(max_records, &MAX_RECORDS_RANGE)
 }
+
+/// [`check_max_records`] with the refusal stated WITH the terminating period.
+///
+/// Amazon RDS does not word this refusal alike on every operation that answers it: the
+/// recorded refusal of a `DescribeDBClusterSnapshots` page size below the documented window
+/// closes the pair with a period, while every other recorded one ends at the maximum. A
+/// client that matches the sentence to tell a paging-argument error from the other
+/// `InvalidParameterValue` causes of its operation matches the text THAT operation states, so
+/// the ending is the operation's and the sentence itself stays single-homed below.
+pub fn check_max_records_terminated(max_records: Option<i32>) -> Result<usize, String> {
+    check_max_records_closing(max_records, &MAX_RECORDS_RANGE, TERMINATING_PERIOD)
+}
+
+/// How the page-size sentence CLOSES on the reports whose recorded refusal ends at the
+/// maximum, which is every report of this front door but one.
+const SENTENCE_ENDS_AT_THE_MAXIMUM: &str = "";
+
+/// How it closes on the DB cluster SNAPSHOT report ([`check_max_records_terminated`]).
+const TERMINATING_PERIOD: &str = ".";
 
 /// Refuse a `MaxRecords` outside `range`, for the operations whose own member documents
 /// a different bound than [`MAX_RECORDS_RANGE`] — `DescribeOrderableDBInstanceOptions`
@@ -332,15 +355,30 @@ pub fn check_max_records(max_records: Option<i32>) -> Result<usize, String> {
 /// The message is built from the request and the member's own documented window: the value
 /// rejected, the member it was sent for and the bounds it must lie between, in the wording
 /// Amazon RDS states that refusal with, so a caller can fix the request from the text alone.
+///
+/// The sentence carries NO terminating period: the wording is `Invalid value <value> for
+/// MaxRecords. Must be between <min> and <max>`, so a client matching the text exactly
+/// matches it.
 pub fn check_max_records_in(
     max_records: Option<i32>,
     range: &std::ops::RangeInclusive<i32>,
+) -> Result<usize, String> {
+    check_max_records_closing(max_records, range, SENTENCE_ENDS_AT_THE_MAXIMUM)
+}
+
+/// The one page-size reading behind every entry point above: the bounds, the default and the
+/// whole sentence, assembled here so no report can acquire a wording of its own beyond the
+/// `ending` it closes the sentence pair with.
+fn check_max_records_closing(
+    max_records: Option<i32>,
+    range: &std::ops::RangeInclusive<i32>,
+    ending: &str,
 ) -> Result<usize, String> {
     match max_records {
         None => Ok(DEFAULT_MAX_RECORDS),
         Some(value) if range.contains(&value) => Ok(value as usize),
         Some(value) => Err(format!(
-            "Invalid value {value} for MaxRecords. Must be between {} and {}.",
+            "Invalid value {value} for MaxRecords. Must be between {} and {}{ending}",
             range.start(),
             range.end()
         )),

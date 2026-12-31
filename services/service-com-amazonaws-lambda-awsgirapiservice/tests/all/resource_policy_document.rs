@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for the resource-policy document surface: `PutResourcePolicy`,
-//! `GetResourcePolicy` and `DeleteResourcePolicy`.
+//! `GetResourcePolicy` and `DeleteResourcePolicy`, and the per-statement removal that
+//! addresses what they stored (`RemovePermission`).
 //!
 //! The rule under test: each of these operations addresses ONE Lambda resource by the
 //! ARN in its path — a function, or a version or alias of one — and acts on that
@@ -10,8 +11,10 @@
 //! had ("This operation replaces any existing policy on the Lambda resource. If you
 //! previously added permissions using the AddPermission operation, the new policy
 //! overwrites those permissions"); `GetResourcePolicy` reports exactly that document and
-//! that revision; `DeleteResourcePolicy` removes it; and a `RevisionId` given to either
-//! writer must equal the stored policy's current one for the call to proceed.
+//! that revision; `DeleteResourcePolicy` removes it; a `RevisionId` given to either
+//! writer must equal the stored policy's current one for the call to proceed; and
+//! `RemovePermission` takes ONE statement of that same document out by its `StatementId`,
+//! because the writers keep one policy between them.
 //!
 //! Every row drives real HTTP requests through the router and reads the policy back, so a
 //! document that was answered but never stored fails here. The rows differ along what the
@@ -966,5 +969,238 @@ async fn one_resource_has_one_policy_whichever_operation_wrote_it() {
         vec!["put", "also-granted"],
         "case {:?}: expected the stored document to hold both statements, got {reported}",
         "a grant on top of the stored document"
+    );
+}
+
+/// One row of the removal table: the document a `PutResourcePolicy` stored, the statement id
+/// a `RemovePermission` then takes out of it, and the statement ids the policy keeps.
+struct RemovalCase {
+    /// The case name, which is also the function name.
+    name: &'static str,
+    /// The policy document the put stores.
+    document: Value,
+    /// The `StatementId` the removal names.
+    removed: &'static str,
+    /// The statement ids a read then reports, in document order.
+    kept: &'static [&'static str],
+}
+
+/// RULE: `PutResourcePolicy` and `AddPermission` write into ONE policy document, so a
+/// `StatementId` that document carries is one `RemovePermission` takes out of it — leaving
+/// every other statement where it was — and `ResourceNotFoundException` is reserved for a
+/// statement id the policy really does not hold.
+///
+/// The rows span what the rule generalises over: where the removed statement sits in the stored
+/// document (the first of several, the last, the only one), the two shapes the policy language
+/// admits for the `Statement` member (a list and a single object), and a statement the document
+/// gained from a later `AddPermission`.
+#[tokio::test]
+async fn a_removal_takes_a_statement_out_of_the_document_a_put_stored() {
+    let statement = |sid: &str, principal: &str| {
+        json!({
+            "Sid": sid,
+            "Effect": "Allow",
+            "Principal": { "Service": principal },
+            "Action": "lambda:InvokeFunction",
+        })
+    };
+    let cases = vec![
+        RemovalCase {
+            name: "removed-first",
+            document: json!({
+                "Version": "2012-10-17",
+                "Statement": [
+                    statement("first-grant", "s3.amazonaws.com"),
+                    statement("second-grant", "sns.amazonaws.com"),
+                    statement("third-grant", "events.amazonaws.com"),
+                ],
+            }),
+            removed: "first-grant",
+            kept: &["second-grant", "third-grant"],
+        },
+        RemovalCase {
+            name: "removed-last",
+            document: json!({
+                "Version": "2012-10-17",
+                "Statement": [
+                    statement("first-grant", "s3.amazonaws.com"),
+                    statement("second-grant", "sns.amazonaws.com"),
+                ],
+            }),
+            removed: "second-grant",
+            kept: &["first-grant"],
+        },
+        RemovalCase {
+            name: "removed-only-object",
+            document: json!({
+                "Version": "2012-10-17",
+                "Statement": statement("lone-grant", "s3.amazonaws.com"),
+            }),
+            removed: "lone-grant",
+            kept: &[],
+        },
+        RemovalCase {
+            name: "removed-only-listed",
+            document: json!({
+                "Version": "2012-10-17",
+                "Statement": [statement("lone-grant", "s3.amazonaws.com")],
+            }),
+            removed: "lone-grant",
+            kept: &[],
+        },
+    ];
+
+    for case in cases {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let router = router_on(&engine);
+        create_function(&router, case.name, false).await;
+        let arn = function_arn(case.name);
+        let written =
+            put_resource_policy(&router, &arn, &case.document.to_string(), None).await;
+        assert_eq!(
+            written.status,
+            200,
+            "case {:?}: expected HTTP 200 from PutResourcePolicy, got {} {}",
+            case.name,
+            written.status,
+            written.text()
+        );
+
+        // A statement id the document does not carry is the one refusal this operation keeps
+        // for a statement it cannot find.
+        let absent = call(
+            &router,
+            "DELETE",
+            &format!("{FUNCTIONS_URI}/{}/policy/never-granted", case.name),
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(
+            (absent.status, absent.error_code()),
+            (404, "ResourceNotFoundException".to_string()),
+            "case {:?}: expected the not-found for a statement id the document does not carry, \
+             got {} {}",
+            case.name,
+            absent.status,
+            absent.text()
+        );
+
+        let removed = call(
+            &router,
+            "DELETE",
+            &format!("{FUNCTIONS_URI}/{}/policy/{}", case.name, case.removed),
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(
+            removed.status,
+            204,
+            "case {:?}: expected HTTP 204 from RemovePermission, got {} {}",
+            case.name,
+            removed.status,
+            removed.text()
+        );
+
+        let read = get_resource_policy(&router, &arn).await;
+        if case.kept.is_empty() {
+            // A policy with no statements left is no policy: the resource holds none again.
+            assert_eq!(
+                (read.status, read.error_code()),
+                (404, "ResourceNotFoundException".to_string()),
+                "case {:?}: expected the resource to hold no policy once its last statement was \
+                 removed, got {} {}",
+                case.name,
+                read.status,
+                read.text()
+            );
+            continue;
+        }
+        let (reported, _) = policy_and_revision(case.name, &read);
+        let parsed: Value = serde_json::from_str(&reported).unwrap_or_else(|error| {
+            panic!("case {:?}: the policy is not JSON ({error}): {reported}", case.name)
+        });
+        let sids: Vec<&str> = parsed
+            .pointer("/Statement")
+            .and_then(Value::as_array)
+            .map(|statements| {
+                statements
+                    .iter()
+                    .filter_map(|statement| statement.get("Sid").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            sids,
+            case.kept.to_vec(),
+            "case {:?}: expected the statements {:?} to be kept, got {reported}",
+            case.name,
+            case.kept
+        );
+    }
+
+    // A statement the document gained from a later `AddPermission` is addressed the same way:
+    // the two writers keep one document, so what one of them added the removal takes out.
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    create_function(&router, "removed-added", false).await;
+    let arn = function_arn("removed-added");
+    let written = put_resource_policy(
+        &router,
+        &arn,
+        &json!({
+            "Version": "2012-10-17",
+            "Statement": [statement("stored-grant", "s3.amazonaws.com")],
+        })
+        .to_string(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        written.status,
+        200,
+        "case \"a grant added to a stored document\": expected HTTP 200, got {} {}",
+        written.status,
+        written.text()
+    );
+    let added = call(
+        &router,
+        "POST",
+        &format!("{FUNCTIONS_URI}/removed-added/policy"),
+        &json!({
+            "StatementId": "added-grant",
+            "Action": "lambda:InvokeFunction",
+            "Principal": "sns.amazonaws.com",
+        }),
+    )
+    .await;
+    assert_eq!(
+        added.status,
+        201,
+        "case \"a grant added to a stored document\": expected HTTP 201, got {} {}",
+        added.status,
+        added.text()
+    );
+    let removed = call(
+        &router,
+        "DELETE",
+        &format!("{FUNCTIONS_URI}/removed-added/policy/added-grant"),
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(
+        removed.status,
+        204,
+        "case \"a grant added to a stored document\": expected HTTP 204, got {} {}",
+        removed.status,
+        removed.text()
+    );
+    let (reported, _) = policy_and_revision(
+        "a grant added to a stored document",
+        &get_resource_policy(&router, &arn).await,
+    );
+    assert!(
+        reported.contains("\"stored-grant\"") && !reported.contains("\"added-grant\""),
+        "case \"a grant added to a stored document\": expected only the stored statement to be \
+         left, got {reported}"
     );
 }

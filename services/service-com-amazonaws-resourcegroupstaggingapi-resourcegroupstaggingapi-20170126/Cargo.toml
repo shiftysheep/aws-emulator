@@ -79,6 +79,12 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # with `Tags` is discoverable through `GetResources` and a tag written here is what MQ's
 # own `ListTags` reports.
 service-com-amazonaws-mq-mq = { workspace = true }
+# A Network Firewall firewall, firewall policy or rule group carries the tag set this API
+# reads and writes for the `network-firewall` namespace: `TagResource`/`UntagResource` there
+# and `TagResources`/`UntagResources` here edit ONE set, which is why a rule group created
+# with `Tags` is discoverable through `GetResources` and an ARN of a kind that service tags
+# but holds no resource for is reported with ITS not-found code instead of being tagged.
+service-com-amazonaws-networkfirewall-networkfirewall-20201112 = { workspace = true }
 # A CloudWatch Logs log group (and the other resources that service holds a tag set for)
 # carries the tag set this API reads and writes for the `logs` namespace:
 # `TagResource`/`UntagResource` there and `TagResources`/`UntagResources` here edit ONE

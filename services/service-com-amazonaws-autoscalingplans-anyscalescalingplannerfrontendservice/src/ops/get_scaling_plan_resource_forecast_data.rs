@@ -201,7 +201,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything the request names, so a caller whose identity-based policies do
+        // not allow this action is refused with `AccessDeniedException` and is told nothing
+        // about the forecast of the resource it named (`crate::service::authorization`).
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME)
+            .map_err(|denied| crate::scaffolded::Scaffolded::access_denied(denied.message()))?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(internal)?;
         let now = ::std::time::SystemTime::now();
 

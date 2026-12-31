@@ -115,6 +115,12 @@ pub struct DataQualityEvaluationPlan {
     pub rulesets: Vec<(String, String)>,
     /// Where the rows the rules are checked against live.
     pub table: TableDataPlan,
+    /// What the datapoints the data source's statistics ALREADY hold predict of a new
+    /// measurement, read off the store as the run was started
+    /// ([`ComAmazonawsGlueAwsglueState::data_quality_statistic_spans`]): it is what a rule
+    /// asking whether a measurement is an ANOMALY is decided against, and it is EMPTY for a
+    /// dataset no earlier run measured.
+    pub history: DqdlStatisticBounds,
 }
 
 /// How many rule CHECKS one run carries out: the product of the rules it evaluates and the
@@ -176,7 +182,7 @@ pub async fn evaluate_data_quality_rulesets(
                     messages::data_quality_too_much_to_evaluate(),
                 );
             }
-            let Some(outcome) = evaluate_dqdl_rule(&rule, &rows) else {
+            let Some(outcome) = evaluate_dqdl_rule(&rule, &rows, &plan.history) else {
                 ::tracing::debug!(
                     ruleset = %ruleset_name,
                     rule = ?rule,

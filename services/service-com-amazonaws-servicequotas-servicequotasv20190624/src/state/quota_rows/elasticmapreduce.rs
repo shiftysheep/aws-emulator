@@ -4,22 +4,47 @@
 
 use super::*;
 
+/// The `AWS/Usage` display name Amazon EMR publishes its call counts under, which is the
+/// `Service` dimension of every metered row of this service.
+///
+/// SOURCE: the `MetricDimensions` of the `UsageMetric` the recorded default-quota listing of
+/// this service code carries on its rate rows. It is the dimension VALUE a client puts in the
+/// `GetMetricData` query that reads the usage, never the `ServiceCode`.
+const EMR_USAGE_SERVICE: &str = "Amazon EMR";
+
+/// The `Description` this service publishes for a per-API REQUEST-RATE quota: the requests of
+/// the operation the row names that a caller may PERFORM each second, counted for this
+/// account in the current Region.
+///
+/// SOURCE: the recorded default-quota listing of this service code, whose rate rows open on
+/// exactly this sentence around the operation's own name. It is fixed text around that name,
+/// so every row of the class is described through this one function rather than by a sentence
+/// written out per row, and it is NOT the sentence other services word the same fact with
+/// ([`api_rate_description`], [`request_rate_description`]): pick the one the service's own
+/// recorded rows carry.
+fn emr_rate_description(api_name: &str) -> String {
+    format!(
+        "The maximum number of {api_name} requests per second that you can perform in this \
+         account in the current Region."
+    )
+}
+
 /// One per-API REQUEST-RATE quota of this service: the requests of one EMR operation that
 /// may be made per second.
 ///
 /// Every member of such a row but the operation's own name and the limit is the same across
-/// the class — counted with the `None` unit and published over the one-second window — so
-/// one constructor fills them and two rows of the class cannot drift apart. This service
+/// the class — counted with the `None` unit, published over the one-second window, metered by
+/// that operation's `AWS/Usage` `CallCount` ([`call_count_metric`]) under this service's
+/// display name and described by the class's own sentence ([`emr_rate_description`]) — so one
+/// constructor fills them and two rows of the class cannot drift apart. This service
 /// words such a quota as the SENTENCE that states the allowance, with the operation named in
 /// it, rather than with the terse `Rate of <Api> requests` phrase other services publish, so
 /// the `QuotaName` is built from that sentence around the operation's own name.
 ///
 /// SOURCE: the recorded default-quota listing of the `elasticmapreduce` service code, which
 /// states which `QuotaCode` throttles which operation, the wording each row is published
-/// under and the one-second window. The row publishes no `Description`: the sentence AWS
-/// publishes under those codes is not among the data available here, and this service states
-/// no sourced sentence whose class form one could be taken from (see the module header of
-/// [`super`]).
+/// under, the one-second window, the usage series each row's call count is published under
+/// and the sentence the class opens on.
 fn emr_api_rate(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
     quota(
         format!("The maximum number of {api_name} API requests that you can make per second."),
@@ -27,6 +52,8 @@ fn emr_api_rate(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
     )
     .code(code)
     .period(1, "SECOND")
+    .metric(call_count_metric(EMR_USAGE_SERVICE, api_name))
+    .describe(&emr_rate_description(api_name))
 }
 
 /// Amazon EMR's published default-quota catalog.
@@ -56,7 +83,17 @@ pub(in crate::state) fn elasticmapreduce_quotas() -> Vec<QuotaRow> {
         // its non-read paths at — the figure of the sourced `ListReleaseLabels` row — rather
         // than a number chosen here, and it is replaced the moment its own figure can be
         // sourced (see the module header of [`super`]).
-        emr_api_rate("L-27ABC861", "ListReleaseLabels", API_RATE),
+        // The release-label listing closes its published sentence on a SECOND one, which
+        // states what the operation retrieves: the recorded listing states that sentence under
+        // this code, so the row carries it after the class's own opening. The other two rows
+        // publish the class's sentence alone — their own closing sentence is not among the
+        // data available here, so none is worded for them (see the module header of
+        // [`super`]).
+        emr_api_rate("L-27ABC861", "ListReleaseLabels", API_RATE).describe(&format!(
+            "{} ListReleaseLabels retrieves release labels of Amazon EMR services in the \
+             region.",
+            emr_rate_description("ListReleaseLabels")
+        )),
         emr_api_rate("L-B810434D", "DescribeStep", 10.0),
         emr_api_rate("L-F0B1A0AC", "DeleteSecurityConfiguration", API_RATE),
     ]

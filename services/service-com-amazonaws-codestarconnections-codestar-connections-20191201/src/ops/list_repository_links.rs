@@ -175,16 +175,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The cursor is this service's own opaque token
         // ([`crate::state::encode_next_token`]); nothing else is a valid one. A value
         // that is not one names no page, which is a malformed input rather than an
-        // absent resource, so it is refused with the modeled `InvalidInputException`
-        // naming the member.
+        // absent resource, so it is refused with this surface's modeled
+        // `InvalidInputException` — carrying the one sentence every unusable cursor of
+        // this service is refused with, which neither names the member it arrived in nor
+        // echoes the token back.
         let resume_from = match input.next_token.as_deref() {
             None => 0,
             Some(token) => crate::state::decode_next_token(token).ok_or_else(|| {
                 ListRepositoryLinksErrorModeled::InvalidInputException(InvalidInputException {
-                    message: Some(format!(
-                        "The input is not valid. NextToken is not a pagination token \
-                         issued by this service: {token}"
-                    )),
+                    message: Some(crate::state::INVALID_PAGINATION_TOKEN_MESSAGE.to_string()),
                 })
             })?,
         };

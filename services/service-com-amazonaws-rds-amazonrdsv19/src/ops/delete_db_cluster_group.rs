@@ -269,7 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let deleting = match store.db_cluster_groups.get_mut(&key) {
             Some(record) => {
                 record.begin_deletion();
-                record.to_wire()
+                record.clone()
             }
             // Unreachable: the group was found above under this one hold of the store's guard,
             // which nothing has released since. Answered as the not-found fault the identifier
@@ -294,6 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(backup) = retained {
             store.retain_cluster_group_automated_backup(backup);
         }
+        let deleting = store.db_cluster_group_to_wire(&deleting);
 
         Ok(DeleteDBClusterGroupOutput {
             db_cluster_group: Some(deleting),

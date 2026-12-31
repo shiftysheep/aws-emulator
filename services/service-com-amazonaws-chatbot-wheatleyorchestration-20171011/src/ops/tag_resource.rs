@@ -21,6 +21,10 @@
 //!
 //! `ListTagsForResource` then reports the merged set.
 //!
+//! IAM decides the call BEFORE any of that ([`crate::service::authorization`]), on the
+//! resource the ARN names, the tags the request carries (`aws:RequestTag/<key>`,
+//! `aws:TagKeys`) and the tags that resource already holds (`aws:ResourceTag/<key>`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -175,7 +179,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // IAM first, on the chatbot resource the request addresses and the tags it carries:
+        // the decision is taken before the store is read or written, so a refused caller
+        // changes nothing and is told nothing about whether the resource exists.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::Asked::on(&input.resource_arn).with_request_tags(
+                input
+                    .tags
+                    .iter()
+                    .map(|tag| (tag.tag_key.clone(), tag.tag_value.clone())),
+            ),
+        )?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::InternalServiceError(InternalServiceError {
                 message: Some("the chatbot configuration store is unavailable".to_string()),

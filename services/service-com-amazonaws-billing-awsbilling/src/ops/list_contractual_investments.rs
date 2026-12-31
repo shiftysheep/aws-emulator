@@ -244,14 +244,9 @@ fn resume_key(
             &format!("the pagination token was issued for another {names}"),
         )),
         _ => Err(
-            ListContractualInvestmentsErrorModeled::ValidationException(ValidationException {
-                message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
-                reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
-                field_list: Some(vec![ValidationExceptionField {
-                    name: NEXT_TOKEN_FIELD.to_string(),
-                    message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
-                }]),
-            })
+            ListContractualInvestmentsErrorModeled::ValidationException(
+                crate::state::unusable_page_token(),
+            )
             .into(),
         ),
     }

@@ -393,30 +393,35 @@ enum RoleOutcome {
     /// The role is served: the function is created and runs as it, whether or not this
     /// emulator's IAM holds a record of the role.
     Served,
-    /// The value is past the bound AWS publishes for the member itself, so it is refused as the
-    /// invalid input it is, before the role is resolved at all.
-    PastTheMemberBound,
+    /// The value is longer than Lambda's own ARN reader constructs an ARN from, so no role can
+    /// be read out of it at all.
+    PastTheReadersCeiling,
+    /// The value is past the MEMBER's own modelled bound, so the request walk refuses it as the
+    /// invalid input it is, before any handler runs.
+    PastTheModelledBound,
     /// The value names a role NO account can hold — its name or its path is past IAM's own
     /// published bounds — so there is nothing for Lambda to assume.
     NoRoleToAssume,
 }
 
-/// RULE: a `Role` past the bound AWS publishes for the member is refused as invalid input; a
-/// value inside it whose name or path is past IAM's own published bounds names a role no
-/// account can hold, so there is nothing to assume; and a role inside both is served, whether
-/// or not this emulator's IAM holds a record of it.
+/// RULE: a `Role` longer than Lambda's ARN reader reads an ARN in is refused for the read it
+/// makes impossible, and one past the member's own modelled bound is refused by the request
+/// walk as invalid input; a value inside both whose name or path is past IAM's own published
+/// bounds names a role no account can hold, so there is nothing to assume; and a role inside
+/// all of them is served, whether or not this emulator's IAM holds a record of it.
 #[tokio::test]
 async fn an_execution_role_no_account_can_hold_is_refused() {
     let engine = std::sync::Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
     // IAM's published quotas: a role name is at most 64 characters and a role path at most
-    // 512, the slashes it is written with included ("IAM and AWS STS quotas"). The bound AWS
-    // publishes for the `Role` member itself is 1600 characters, narrower than the 10000 this
-    // model's snapshot carries for `RoleArn`.
+    // 512, the slashes it is written with included ("IAM and AWS STS quotas"). Lambda's own ARN
+    // reader constructs an ARN from at most 1600 characters, and the member's modelled bound is
+    // the 10000 this model's snapshot carries for `RoleArn`.
     const ROLE_NAME_MAX: usize = 64;
     const ROLE_PATH_MAX: usize = 512;
-    const ROLE_MEMBER_MAX: usize = 1600;
+    const READER_MAX: usize = 1600;
+    const MODELLED_MAX: usize = 10_000;
     // The fixed part of a role ARN of this account, which every value below is built on.
     let prefix = format!("arn:aws:iam::{ACCOUNT}:role/");
     // (case, the role ARN, what it is answered with)
@@ -452,20 +457,28 @@ async fn an_execution_role_no_account_can_hold_is_refused() {
             RoleOutcome::NoRoleToAssume,
         ),
         (
-            "a value at the bound AWS publishes for the member",
+            "a value at the ceiling the ARN reader reads an ARN in",
             format!(
                 "{prefix}{}",
-                "r".repeat(ROLE_MEMBER_MAX - prefix.chars().count())
+                "r".repeat(READER_MAX - prefix.chars().count())
             ),
             RoleOutcome::NoRoleToAssume,
         ),
         (
-            "one character past the bound AWS publishes for the member",
+            "one character past the ARN reader's ceiling",
             format!(
                 "{prefix}{}",
-                "r".repeat(ROLE_MEMBER_MAX - prefix.chars().count() + 1)
+                "r".repeat(READER_MAX - prefix.chars().count() + 1)
             ),
-            RoleOutcome::PastTheMemberBound,
+            RoleOutcome::PastTheReadersCeiling,
+        ),
+        (
+            "one character past the member's modelled bound",
+            format!(
+                "{prefix}{}",
+                "r".repeat(MODELLED_MAX - prefix.chars().count() + 1)
+            ),
+            RoleOutcome::PastTheModelledBound,
         ),
     ];
     for (index, (case, role, outcome)) in rows.iter().enumerate() {
@@ -495,12 +508,20 @@ async fn an_execution_role_no_account_can_hold_is_refused() {
                 );
                 continue;
             }
-            RoleOutcome::PastTheMemberBound => (
+            RoleOutcome::PastTheReadersCeiling => (
+                400,
+                INVALID_PARAMETER_VALUE.to_string(),
+                format!(
+                    "Could not construct arn object from role arn. Error : ARNs must be at \
+                     most {READER_MAX}: {role}"
+                ),
+            ),
+            RoleOutcome::PastTheModelledBound => (
                 400,
                 VALIDATION_EXCEPTION.to_string(),
                 format!(
                     "1 validation error detected: Value '{role}' at 'role' failed to satisfy \
-                     constraint: Member must have length less than or equal to {ROLE_MEMBER_MAX}"
+                     constraint: Member must have length less than or equal to {MODELLED_MAX}"
                 ),
             ),
             RoleOutcome::NoRoleToAssume => (

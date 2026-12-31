@@ -398,9 +398,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // operation), so what it answers is a CODE, and this service states that code
             // only where EC2's own words for the refusal are known: an absent `@required`
             // member is EC2's `MissingParameter` naming the member the request left out, a
-            // value outside a modelled catalog this service has recorded wording for is
-            // EC2's `InvalidParameterValue` with the sentence EC2 words for that parameter
-            // TYPE, a page size below the smallest its `@range` publishes is EC2's
+            // value outside a modelled catalog is EC2's `InvalidParameterValue` — with the
+            // sentence EC2 words for that parameter TYPE where this service has recorded it and
+            // AWS's own validation clause otherwise — a page size below the smallest its
+            // `@range` publishes is EC2's
             // `InvalidMaxResults`, one above the largest is EC2's `InvalidParameterValue`,
             // and a page size that is no page size at all — zero or negative — is EC2's
             // `InvalidParameter` ([`parameter_refusals`]).
@@ -421,10 +422,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 // answered without the request being made, so a value the request stated is
                 // never held to the rules the model declares for it — the verdict is stated
                 // around dispatch, where the request is at hand ([`dry_run`]), and this is
-                // where the refusal it stands in front of becomes known.
+                // where the refusal it stands in front of becomes known. What stands in FRONT of
+                // the verdict is a parameter this service reads for ITSELF, which is the one
+                // whose own sentence it has recorded — not the CLASS code it states for every
+                // value outside a declared catalog
+                // ([`parameter_refusals::refusal_worded_for_the_parameter`]).
                 dry_run::refused_against_a_modelled_value(
                     violations,
-                    worded_by_this_service.is_some(),
+                    parameter_refusals::refusal_worded_for_the_parameter(violations).is_some(),
                 );
                 // The RESOURCE the request names first: EC2 resolves the resource a request is
                 // OF — the form of its id, then whether the account holds anything under it —

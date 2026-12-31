@@ -113,6 +113,20 @@ const EXECUTION_ALREADY_EXISTS: &str = "ExecutionAlreadyExists";
 const SFN_ERROR_NAMESPACE: &str =
     service_com_amazonaws_sfn_awsstepfunctions::service::wire::SWF_SERVICE_MODEL_NAMESPACE;
 
+/// The shape id a relayed AUTHORIZATION refusal of that service carries, read off that
+/// service's own channel for the class rather than restated here.
+///
+/// That class is the framework's rather than one of the model's own shapes, which is why it
+/// is named in a namespace of its own instead of under [`SFN_ERROR_NAMESPACE`], and why its
+/// sentence travels under [`ACCESS_DENIED_DETAIL_MEMBER`] rather than the `message` the
+/// modelled shapes declare.
+const SFN_ACCESS_DENIED_SHAPE_ID: &str =
+    service_com_amazonaws_sfn_awsstepfunctions::scaffolded::ACCESS_DENIED_SHAPE_ID;
+
+/// The member that class states its sentence under: capitalised, as the framework envelope
+/// carries it.
+const ACCESS_DENIED_DETAIL_MEMBER: &str = "Message";
+
 /// The member `StartExecutionOutput` names the run it started in.
 const EXECUTION_ARN_MEMBER: &str = "executionArn";
 
@@ -912,10 +926,12 @@ async fn a_role_without_the_action_is_refused_by_step_functions_and_starts_nothi
     );
     assert_eq!(
         relayed[SHAPE_MEMBER],
-        json!(ACCESS_DENIED),
+        json!(SFN_ACCESS_DENIED_SHAPE_ID),
         "case {case:?}: expected the error the service named, got {relayed}"
     );
-    let detail = relayed[DETAIL_MEMBER].as_str().unwrap_or_default();
+    let detail = relayed[ACCESS_DENIED_DETAIL_MEMBER]
+        .as_str()
+        .unwrap_or_default();
     assert!(
         detail.contains(START_EXECUTION_ACTION) && detail.contains(&machine_arn),
         "case {case:?}: expected the service's own sentence about the refused action, got \

@@ -215,6 +215,14 @@ pub(crate) mod application_event;
 #[path = "publish/endpoint_delivery.rs"]
 pub(crate) mod endpoint_delivery;
 
+/// The destinations a publish addresses DIRECTLY rather than through the subscriptions of a
+/// topic — the device endpoint a `TargetArn` names and the phone number a `PhoneNumber` names
+/// — declared with a `#[path]` for the reason [`function_delivery`] is: each is resolved
+/// against a store of its own and neither fans a message out, so they are one concern of
+/// their own rather than more branches in this operation's destination walk.
+#[path = "publish/direct_destination.rs"]
+mod direct_destination;
+
 /// Refuse the request with `InvalidParameterException`, the error SNS uses for a
 /// parameter that "does not comply with the associated constraints".
 fn invalid_parameter(message: String) -> PublishError {
@@ -379,37 +387,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        if input.phone_number.is_some() {
-            // SMS delivery to a phone number is not emulated: the SMS sandbox,
-            // opt-out list and origination numbers are all still scaffolded, so
-            // answering 200 here would report a delivery that nothing performed.
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "Publish to a PhoneNumber",
-            ));
+        // The MEMBER a publish is addressed by says what KIND of destination it named, so
+        // each one is resolved by the rule for that kind rather than looked for among
+        // another kind's records: `PhoneNumber` names a number an SMS message is carried to,
+        // and a `TargetArn` naming a DEVICE ENDPOINT names "the EndpointArn […] returned when
+        // making a call with the CreatePlatformEndpoint action" (`Publish` doc) — both of
+        // which this operation answers for DIRECTLY ([`direct_destination`]), where a topic is
+        // answered by fanning the message out to its subscriptions.
+        if let Some(number) = input.phone_number.as_deref() {
+            return direct_destination::publish_to_phone_number(&*self.engine, &input, number);
+        }
+        let region = state::request_region(ctx.parts());
+        if let Some(target) = input.target_arn.as_deref() {
+            if state::names_a_platform_endpoint(target) {
+                return direct_destination::publish_to_endpoint(
+                    &*self.engine,
+                    &input,
+                    target,
+                    &region,
+                );
+            }
+            // A resource of THIS service that is neither a device endpoint nor a topic's name
+            // is neither of the two things this member addresses, so it names no destination
+            // at all ([`direct_destination::target_names_no_destination`]).
+            if let Some(message) = direct_destination::target_names_no_destination(target, &region)
+            {
+                return Err(invalid_parameter(message));
+            }
         }
 
-        // A TargetArn is either a topic ARN or a platform-endpoint ARN; platform
-        // endpoints are not emulated yet, so only the topic form is served.
+        // Every other destination is addressed as a TOPIC — `TargetArn` takes a topic ARN as
+        // well as a device endpoint's ("a message to an Amazon SNS topic […] or a message to a
+        // mobile platform endpoint (when you specify the TargetArn)", `Publish` doc) — so a
+        // value that is no endpoint reference is held to the very rules the `TopicArn` member
+        // is, under the member that carried it.
         let destination = input.topic_arn.clone().or_else(|| input.target_arn.clone());
         let Some(destination) = destination else {
             return Err(invalid_parameter(state::NO_DESTINATION_REFUSAL.to_string()));
         };
+        // The member that carried it, which every refusal below names.
+        let member = if input.topic_arn.is_some() {
+            "TopicArn"
+        } else {
+            "TargetArn"
+        };
         if state::topic_name_from_arn(&destination).is_none() {
             // Argument validation first: a destination that is not an ARN at all is
-            // bad input, whichever member carried it — not an unemulated endpoint
-            // kind and not a topic that does not exist.
-            let member = if input.topic_arn.is_some() {
-                "TopicArn"
-            } else {
-                "TargetArn"
-            };
+            // bad input — not a topic that does not exist.
             if let Some(message) = state::arn_refusal(member, &destination) {
                 return Err(invalid_parameter(message));
-            }
-            if input.target_arn.is_some() {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "Publish to a platform endpoint TargetArn",
-                ));
             }
             // A topic ARN carries the topic's NAME as its resource, so a value whose
             // resource is not a name a topic could ever have names no topic anywhere:
@@ -432,12 +458,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Services Region" (`Publish` doc): a destination naming another region names
         // nothing this endpoint publishes to, whichever member carried it — so it is
         // refused as bad input rather than read out of another region's state.
-        let member = if input.topic_arn.is_some() {
-            "TopicArn"
-        } else {
-            "TargetArn"
-        };
-        let region = state::request_region(ctx.parts());
         if let Some(message) = state::foreign_region_refusal(member, &destination, &region) {
             return Err(invalid_parameter(message));
         }
@@ -461,36 +481,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Every per-message rule, judged before any record is read — the same rules
-        // `PublishBatch` applies to each of its entries.
-        let request = MessageRequest {
-            message: &input.message,
-            subject: input.subject.as_deref(),
-            message_structure: input.message_structure.as_deref(),
-            message_group_id: input.message_group_id.as_deref(),
-            message_deduplication_id: input.message_deduplication_id.as_deref(),
-            message_attributes: input.message_attributes.as_ref(),
-        };
-        if let Some(reason) = state::message_refusal(request) {
-            return Err(invalid_parameter(reason));
-        }
-        // A message ATTRIBUTE SNS will not take is answered with the error the service
-        // names for that condition: a name, type or value fault is a parameter VALUE
-        // fault, and a character an attribute value may not carry is a parameter fault.
-        if let Some(refusal) = state::message_attributes_refusal(request) {
-            return Err(match refusal {
-                state::message_attributes::MessageAttributeRefusal::ParameterValue(message) => {
-                    PublishErrorModeled::InvalidParameterValueException(
-                        InvalidParameterValueException {
-                            message: Some(message),
-                        },
-                    )
-                    .into()
-                }
-                state::message_attributes::MessageAttributeRefusal::InvalidParameter(message) => {
-                    invalid_parameter(message)
-                }
-            });
+        // Every per-message rule, judged before any record is read — the same rules every
+        // other destination of this operation holds a message to.
+        if let Some(refusal) = message_rules_refusal(&input) {
+            return Err(refusal);
         }
 
         let Some(store) = crate::state::service_state(&*self.engine) else {
@@ -535,6 +529,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         deliver_to_endpoints(ctx, &*self.engine, &deliveries).await;
         Ok(output)
     }
+}
+
+/// Why SNS refuses this publish on its MESSAGE alone — the body, the subject, the ordering
+/// ids and the attributes published with it — or `None` when every documented per-member
+/// rule holds.
+///
+/// ARGUMENT validation: it reads no record, so it runs before the destination is resolved in
+/// the store, and it is SHARED by every destination this operation serves — a message is the
+/// same message whether it was addressed to a topic, to a device endpoint or to a phone
+/// number — as well as being the rules `PublishBatch` applies to each of its entries
+/// ([`state::message_refusal`]).
+fn message_rules_refusal(input: &PublishInput) -> Option<PublishError> {
+    let request = MessageRequest {
+        message: &input.message,
+        subject: input.subject.as_deref(),
+        message_structure: input.message_structure.as_deref(),
+        message_group_id: input.message_group_id.as_deref(),
+        message_deduplication_id: input.message_deduplication_id.as_deref(),
+        message_attributes: input.message_attributes.as_ref(),
+    };
+    if let Some(reason) = state::message_refusal(request) {
+        return Some(invalid_parameter(reason));
+    }
+    // A message ATTRIBUTE SNS will not take is answered with the error the service
+    // names for that condition: a name, type or value fault is a parameter VALUE
+    // fault, and a character an attribute value may not carry is a parameter fault.
+    state::message_attributes_refusal(request).map(|refusal| match refusal {
+        state::message_attributes::MessageAttributeRefusal::ParameterValue(message) => {
+            PublishErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
+                message: Some(message),
+            })
+            .into()
+        }
+        state::message_attributes::MessageAttributeRefusal::InvalidParameter(message) => {
+            invalid_parameter(message)
+        }
+    })
 }
 
 /// Record the publish in the store, and report the deliveries it owes to the SQS queues

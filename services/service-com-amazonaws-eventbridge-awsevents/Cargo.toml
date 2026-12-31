@@ -29,7 +29,15 @@ http = { workspace = true }
 # `raw_value`: reading a document as a raw value is how its well-formedness is
 # checked without descending into it, so a document at the published nesting
 # bound is read without the stack a recursive read of it would need.
-serde_json = { workspace = true, features = ["unbounded_depth", "raw_value"] }
+# `float_roundtrip`: a `numeric` comparison of this service compares the DOUBLES
+# two numerals name, so the parse has to give the double each numeral names —
+# the crate's default parse is a faster one that can land on the adjacent double,
+# which would make two distinct numbers compare equal (`state::event_pattern`).
+serde_json = { workspace = true, features = [
+    "unbounded_depth",
+    "raw_value",
+    "float_roundtrip",
+] }
 tracing = { workspace = true }
 # `base64`: a BASIC connection's `Authorization` header is the base64 of
 # `<user>:<password>` (RFC 7617), encoded by this crate rather than by hand

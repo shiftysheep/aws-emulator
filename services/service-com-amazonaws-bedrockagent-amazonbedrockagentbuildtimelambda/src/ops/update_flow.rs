@@ -142,7 +142,10 @@ pub enum UpdateFlowErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::update_flow::UpdateFlowError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type UpdateFlowError = crate::scaffolded::Scaffolded<UpdateFlowErrorModeled>;
+/// Widened by [`crate::state::Refusable`] so this operation can also answer the refusal this
+/// service words itself for a `customerEncryptionKeyArn` naming a key no data key can be drawn
+/// under (`crate::state::wire_refusals`).
+pub type UpdateFlowError = crate::state::Refusable<UpdateFlowErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -150,7 +153,7 @@ pub type UpdateFlowError = crate::scaffolded::Scaffolded<UpdateFlowErrorModeled>
 /// this operation is implemented.
 impl From<UpdateFlowErrorModeled> for UpdateFlowError {
     fn from(modeled: UpdateFlowErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::Refusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -190,7 +193,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateFlowErrorModeled::InternalServerException(
                 InternalServerException {
@@ -199,6 +201,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // Handing Amazon Bedrock the execution role the request names is the IAM
+        // action `iam:PassRole` performed on that ROLE — a permission of the
+        // CALLER, separate from the permission to make this call — so a principal
+        // the account's documents do not allow to lend that role out is refused
+        // before anything is resolved or written
+        // (`crate::service::authorization::pass_role_denial`).
+        if let Some(message) = crate::service::authorization::pass_role_denial(
+            &*self.engine,
+            ctx,
+            &input.execution_role_arn,
+        ) {
+            return Err(UpdateFlowErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         // The modelled `FlowIdentifier` admits a flow ARN or a bare flow id and
         // nothing else. The boundary validator lets other values through — the
@@ -214,6 +235,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
+
+        // An update RE-POINTS the flow at the key the request names, so that key is exercised
+        // exactly as a create exercises one: the data key the flow's material would be sealed
+        // under is DRAWN from it before anything is written
+        // (`crate::state::customer_managed_key`), and a key the key service will not draw one
+        // under refuses the update, leaving the flow on the key it already had. Asked with no
+        // guard of this service's store held.
+        if crate::state::customer_managed_key::key_cannot_be_used(
+            &*self.engine,
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            input.customer_encryption_key_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(crate::state::WireRefusal::key_cannot_be_used().into());
+        }
 
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();

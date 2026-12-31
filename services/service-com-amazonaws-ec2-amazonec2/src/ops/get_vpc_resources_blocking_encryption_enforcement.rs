@@ -194,11 +194,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A token naming the end of the report ([`END_OF_REPORT_CURSOR`]) is where a walk
         // stops: everything the report held was reported before that token was minted, so
-        // the request continuing it answers no resource and no token at all.
+        // the request continuing it answers no resource at all. It still carries a token,
+        // because every 2xx answer of this report carries one — what ends the walk is the
+        // EMPTY page rather than an absent token — and the token it carries names the end of
+        // the report again, so a client that follows it once more reads the same empty page
+        // instead of the report from its beginning.
         if start_at.as_deref() == Some(END_OF_REPORT_CURSOR) {
             return Ok(GetVpcResourcesBlockingEncryptionEnforcementOutput {
                 non_compliant_resources: Some(Vec::new()),
-                next_token: None,
+                next_token: Some(crate::state::encode_scoped_page_token(
+                    &input.vpc_id,
+                    END_OF_REPORT_CURSOR,
+                )),
             });
         }
 
@@ -259,14 +266,12 @@ const DEFAULT_MAX_RESULTS: usize = 1000;
 /// The cursor the LAST token of a report names: the end of the report itself, rather than
 /// a resource the next page starts at.
 ///
-/// EC2's recorded answer to this operation carries a `nextToken` even for a report that
-/// holds nothing more — the recorded response of a VPC whose `nonCompliantResourceSet` is
-/// EMPTY states a `nextToken` beside it — so this operation mints one there as well, and
-/// the null the member documents ("This value is null when there are no more items to
-/// return") arrives one request later, when that token is followed. Do not "simplify" this
-/// to omitting the token on the last page: that is the recorded behaviour this operation is
-/// held to, and the walk still ends, because the request continuing this cursor reports
-/// nothing and no token at all.
+/// EC2's recorded answers to this operation carry a `nextToken` on every 2xx — including the
+/// recorded response of a VPC whose `nonCompliantResourceSet` is EMPTY — so this operation
+/// mints one there as well, and a client reads the end of the walk off the EMPTY page rather
+/// than off an absent token. Do not "simplify" this to omitting the token on the last page:
+/// that is the recorded behaviour this operation is held to, and the walk still ends, because
+/// the request continuing this cursor reports nothing and names this same cursor again.
 ///
 /// The cursor inside it cannot collide with a resource id, because every id this service
 /// mints carries a `<prefix>-<hex>` shape. The token itself stays opaque — it travels inside

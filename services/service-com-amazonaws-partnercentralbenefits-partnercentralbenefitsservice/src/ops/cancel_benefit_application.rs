@@ -255,8 +255,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The write this call made, kept so a retry carrying the same `ClientToken`
         // answers success instead of the refusal this cancellation's own effect would
         // otherwise produce. The token is at most
-        // [`crate::state::MAX_CLIENT_TOKEN_LEN`] bytes — the modelled `@length(min: 1,
-        // max: 64)` the centralized walk refuses a longer one against.
+        // [`crate::state::MAX_CLIENT_TOKEN_LEN`] characters — the modelled
+        // `@length(min: 1, max: 64)` the centralized walk refuses a longer one against,
+        // counted in characters as that walk counts a `@length` on a string — and this
+        // operation's token carries `@pattern("^[a-zA-Z0-9-]{1,64}$")` beside it, so
+        // those characters are ASCII and the record holds as many bytes as characters.
         let revision = application.revision;
         let applied_at_millis = application.updated_at_millis;
         application.record_write(crate::state::AppliedWrite {

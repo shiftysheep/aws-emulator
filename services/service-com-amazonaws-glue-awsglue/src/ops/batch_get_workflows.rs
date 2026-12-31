@@ -152,7 +152,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // oversized one and a name too long to address a workflow are all refused at the
         // request boundary: reaching here, the only question per name is whether this
         // account holds a workflow under it.
-        let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
 
         // The only writes this read makes are the ones the CLOCK had already made due to
@@ -175,6 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // embedded interpreter ([`crate::state::job_script`]).
         let action_jobs: Vec<String> = {
             let mut store = state.lock();
+            // ONE instant, read WHERE THE STORE IS HELD: taking the guard waits for every
+            // other call of this service, so an instant read before the acquisition describes
+            // a store this call has not reached yet.
+            let now = ::std::time::SystemTime::now();
             let mut named = ::std::collections::BTreeSet::new();
             for name in &input.names {
                 store.settle_due_event_batches(&region, name, now);

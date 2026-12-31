@@ -282,46 +282,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // "You must include at least one of definition or roleArn or you will
-        // receive a MissingRequiredParameter error." The error's own message names
-        // the whole set of members an update may name alone
-        // ([`crate::state::UPDATE_NAMES_NO_MEMBER`]) — the definition, the role ARN,
-        // the logging configuration and the tracing configuration — and
-        // `encryptionConfiguration` is a member this call stores too, so a request
-        // naming any ONE of them asks for a change and is served. A request naming
-        // none of them asks for no change at all, which is what this error reports;
-        // `publish` and `versionDescription` are not changes to the state machine,
-        // so neither makes an update out of a request that changes nothing.
-        let names_an_update = input.definition.is_some()
-            || input.role_arn.is_some()
-            || input.logging_configuration.is_some()
-            || input.tracing_configuration.is_some()
-            || input.encryption_configuration.is_some();
-        if !names_an_update {
-            return Err(UpdateStateMachineErrorModeled::MissingRequiredParameter(
-                MissingRequiredParameter {
-                    message: Some(crate::state::UPDATE_NAMES_NO_MEMBER.to_string()),
-                },
-            )
-            .into());
-        }
-
-        // And one of those members is not one an update may name ALONE: the key an
-        // `encryptionConfiguration` names is what seals this state machine's
-        // definition, so the service is handed the definition it is to seal in the
-        // same request. A request that moves the encryption and names no definition is
-        // the same modelled error, stating THAT condition — the sentence names the
-        // definition by itself, where the one above names the four members an update
-        // may name instead of it, so the condition holds whichever of those the request
-        // carried beside the configuration
-        // ([`crate::state::UPDATE_ENCRYPTION_NEEDS_DEFINITION`]).
-        if input.encryption_configuration.is_some() && input.definition.is_none() {
-            return Err(UpdateStateMachineErrorModeled::MissingRequiredParameter(
-                MissingRequiredParameter {
-                    message: Some(crate::state::UPDATE_ENCRYPTION_NEEDS_DEFINITION.to_string()),
-                },
-            )
-            .into());
+        // A structure the request carried is read on its OWN members before anything
+        // else of the request is weighed: members that disagree with each other are a
+        // defect in that structure, which this operation models its own error for, and
+        // it is answered whatever OTHER member the request owes beside it — so a caller
+        // is told what is wrong with the configuration it sent rather than being sent to
+        // fetch a definition for a configuration this service will refuse anyway.
+        if let Some(configuration) = input.encryption_configuration.as_ref() {
+            if let Some(why) = crate::state::invalid_encryption_reason(configuration) {
+                return Err(
+                    UpdateStateMachineErrorModeled::InvalidEncryptionConfiguration(
+                        InvalidEncryptionConfiguration { message: Some(why) },
+                    )
+                    .into(),
+                );
+            }
         }
 
         // The same input rules `CreateStateMachine` applies, from the same place:
@@ -381,17 +356,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(crate::scaffolded::Scaffolded::access_denied(why));
             }
         }
+
+        // Then the state machine the request ADDRESSES: an ARN this account holds no
+        // state machine under names nothing for an update to change, which is the error
+        // this operation models for it — and it is answered BEFORE the members the
+        // request would have to carry to change anything, because which members an
+        // update owes is about what it would change in that record, so there is nothing
+        // to owe until the record is there to change. The store is read for that one
+        // fact and released; the update itself re-reads the record under its own lock,
+        // where a state machine being deleted is refused as the record it then IS.
+        if !state.lock().state_machines.contains_key(&input.state_machine_arn) {
+            return Err(UpdateStateMachineErrorModeled::StateMachineDoesNotExist(
+                StateMachineDoesNotExist {
+                    message: Some(crate::state::resource_error_message(
+                        crate::state::STATE_MACHINE_DOES_NOT_EXIST,
+                        &input.state_machine_arn,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // "You must include at least one of definition or roleArn or you will
+        // receive a MissingRequiredParameter error." The error's own message names
+        // the whole set of members an update may name alone
+        // ([`crate::state::UPDATE_NAMES_NO_MEMBER`]) — the definition, the role ARN,
+        // the logging configuration and the tracing configuration — and
+        // `encryptionConfiguration` is a member this call stores too, so a request
+        // naming any ONE of them asks for a change and is served. A request naming
+        // none of them asks for no change at all, which is what this error reports;
+        // `publish` and `versionDescription` are not changes to the state machine,
+        // so neither makes an update out of a request that changes nothing.
+        let names_an_update = input.definition.is_some()
+            || input.role_arn.is_some()
+            || input.logging_configuration.is_some()
+            || input.tracing_configuration.is_some()
+            || input.encryption_configuration.is_some();
+        if !names_an_update {
+            return Err(UpdateStateMachineErrorModeled::MissingRequiredParameter(
+                MissingRequiredParameter {
+                    message: Some(crate::state::UPDATE_NAMES_NO_MEMBER.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // And one of those members is not one an update may name ALONE: the key an
+        // `encryptionConfiguration` names is what seals this state machine's
+        // definition, so the service is handed the definition it is to seal in the
+        // same request. A request that moves the encryption and names no definition is
+        // the same modelled error, stating THAT condition — the sentence names the
+        // definition by itself, where the one above names the four members an update
+        // may name instead of it, so the condition holds whichever of those the request
+        // carried beside the configuration
+        // ([`crate::state::UPDATE_ENCRYPTION_NEEDS_DEFINITION`]).
+        if input.encryption_configuration.is_some() && input.definition.is_none() {
+            return Err(UpdateStateMachineErrorModeled::MissingRequiredParameter(
+                MissingRequiredParameter {
+                    message: Some(crate::state::UPDATE_ENCRYPTION_NEEDS_DEFINITION.to_string()),
+                },
+            )
+            .into());
+        }
         if let Some(configuration) = input.encryption_configuration.as_ref() {
-            if let Some(why) = crate::state::invalid_encryption_reason(configuration) {
-                return Err(
-                    UpdateStateMachineErrorModeled::InvalidEncryptionConfiguration(
-                        InvalidEncryptionConfiguration { message: Some(why) },
-                    )
-                    .into(),
-                );
-            }
-            // And the same gate over the KEY the configuration names, from the same
-            // place `CreateStateMachine` reads it: an update moves this state machine's
+            // The configuration's own members were read above, ahead of everything else
+            // the request carries. What is left is the KEY it names: the same gate
+            // `CreateStateMachine` applies, from the same place it reads it — an update
+            // moves this state machine's
             // definition and every later execution's data onto that key, so a key no
             // cryptographic operation can use is an invalid encryption configuration and
             // a caller KMS does not let mint a data key with it is refused the KMS

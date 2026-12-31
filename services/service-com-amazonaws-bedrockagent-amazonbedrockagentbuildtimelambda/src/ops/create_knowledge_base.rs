@@ -209,6 +209,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Handing Amazon Bedrock the role the request names is the IAM action
+        // `iam:PassRole` performed on that ROLE — a permission of the CALLER,
+        // separate from the permission to make this call — so a principal the
+        // account's documents do not allow to lend that role out is refused
+        // before anything the request names is resolved and before any record is
+        // written (`crate::service::authorization::pass_role_denial`).
+        if let Some(message) = crate::service::authorization::pass_role_denial(
+            &*self.engine,
+            ctx,
+            &input.role_arn,
+        ) {
+            return Err(CreateKnowledgeBaseErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Amazon Bedrock ACTS AS the role the request names — it reads the data
         // sources and writes the vector store as that role — so a role it cannot
         // assume is resolved first, before anything else the request names is
@@ -355,7 +374,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateKnowledgeBaseErrorModeled::ConflictException(
                 ConflictException {
                     message: Some(crate::state::knowledge_base_name_conflict_message(
-                        Self::NAME,
                         &input.name,
                     )),
                 },

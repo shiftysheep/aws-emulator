@@ -119,7 +119,7 @@ pub fn instance_type_entry_length_is_admitted(entry: &str) -> bool {
 /// type specification — of either list, pathed through its 1-based position.
 ///
 /// The LIST's own path is not one of them: a list given more entries than its own `@length`
-/// admits is a different rule, and keeps its own answer.
+/// admits is a different rule, and keeps its own answer ([`is_image_instance_type_list`]).
 pub fn is_image_instance_type_entry(path: &str) -> bool {
     [
         SUPPORTED_INSTANCE_TYPES_PARAMETER,
@@ -127,6 +127,49 @@ pub fn is_image_instance_type_entry(path: &str) -> bool {
     ]
     .iter()
     .any(|list| path.starts_with(&format!("{list}.")))
+}
+
+/// How many entries ONE list of a specification may carry: "maximum 100 entries"
+/// (`InstanceTypeSpecificationRequest$SupportedInstanceTypes`), which is also the `@length`
+/// maximum the member declares — so a request past it is refused by the boundary's walk before
+/// this handler runs, over the sentence below.
+pub const MAX_INSTANCE_TYPE_ENTRIES: usize = 100;
+
+/// Whether `path` names one of the two LISTS of an AMI's instance type specification itself,
+/// rather than an entry of one ([`is_image_instance_type_entry`]): the member a count bound is
+/// reported against.
+pub fn is_image_instance_type_list(path: &str) -> bool {
+    [
+        SUPPORTED_INSTANCE_TYPES_PARAMETER,
+        UNSUPPORTED_INSTANCE_TYPES_PARAMETER,
+    ]
+    .contains(&path)
+}
+
+/// How EC2 states a specification list given more entries than the member admits: `The number of
+/// instance types exceeds the maximum limit. You can specify up to <maximum> instance types in a
+/// single request.`
+///
+/// The whole sentence pair is fixed text and the one variable part is the LIMIT, which is the
+/// maximum the member's own `@length` publishes — read off the violation where the boundary
+/// words this refusal, so a member with another bound is refused with its own and no count the
+/// request sent is written into it.
+pub fn instance_type_list_limit_message(maximum: usize) -> String {
+    format!(
+        "The number of instance types exceeds the maximum limit. You can specify up to \
+         {maximum} instance types in a single request."
+    )
+}
+
+/// Refuse a specification list carrying more entries than the member admits: HTTP 400
+/// [`INVALID_PARAMETER`] — the code EC2 answers for this member's rules — over the sentence
+/// above.
+pub fn too_many_instance_type_entries<E>(maximum: usize) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        instance_type_list_limit_message(maximum),
+    )
 }
 
 /// How EC2 states an instance type name outside the length an entry takes: `Invalid instance
@@ -157,48 +200,75 @@ pub fn invalid_instance_type_name_length<E>(maximum: usize) -> Scaffolded<E> {
     )
 }
 
+/// How EC2 states an instance type name whose CHARACTERS fall outside the set its member
+/// publishes: `The instance type name isn't valid. Names can contain only alphanumeric
+/// characters ( A-Za-z0-9 ), underscores ( _ ), periods ( . ), asterisks ( * ), and hyphens
+/// ( - ).`
+///
+/// Entirely FIXED text: the sentence states the set the name is held to — the one
+/// [`INSTANCE_TYPE_ENTRY_PATTERN`] publishes, spelled out character class by character class —
+/// and names neither the value the request sent nor the member it arrived under, so nothing of
+/// the request is echoed into it.
+pub const INVALID_INSTANCE_TYPE_NAME_CHARACTERS_MESSAGE: &str =
+    "The instance type name isn't valid. Names can contain only alphanumeric characters \
+     ( A-Za-z0-9 ), underscores ( _ ), periods ( . ), asterisks ( * ), and hyphens ( - ).";
+
+/// How EC2 states an instance type name carrying two wildcards in a row: `The instance type
+/// name isn't valid. Consecutive wildcards ( * ) are not allowed.`
+///
+/// Entirely fixed text as well, stating the clause the member words that rule in
+/// ("consecutive wildcard characters (`**`) are not allowed" —
+/// `InstanceTypeSpecificationRequest$SupportedInstanceTypes`) and echoing no part of the
+/// request.
+pub const CONSECUTIVE_INSTANCE_TYPE_WILDCARDS_MESSAGE: &str =
+    "The instance type name isn't valid. Consecutive wildcards ( * ) are not allowed.";
+
 /// Refuse an instance type entry whose characters fall outside the form its member publishes:
-/// HTTP 400 [`INVALID_PARAMETER`] — the code EC2 answers for this parameter, which the recorded
-/// refusal of an entry outside the published pattern carries — naming the entry at fault, the
-/// parameter it arrived under and the form it has to take, so a caller is told which form the
-/// value has to satisfy.
+/// HTTP 400 [`INVALID_PARAMETER`] — the code EC2 answers for every way one of these names is
+/// not a name — over the one sentence it states that half of the form in
+/// ([`INVALID_INSTANCE_TYPE_NAME_CHARACTERS_MESSAGE`]).
 ///
 /// The LENGTH half of that form is refused on its own, in the sentence EC2 words for it
 /// ([`invalid_instance_type_name_length`]), so this answers the entries whose characters are at
-/// fault.
-pub fn invalid_instance_type_entry<E>(parameter: &str, entry: &str) -> Scaffolded<E> {
+/// fault and reports no bound the entry did not violate.
+pub fn invalid_instance_type_entry<E>() -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_PARAMETER,
         400,
-        format!(
-            "Invalid value '{entry}' for {parameter}. Each entry must be \
-             {MIN_INSTANCE_TYPE_ENTRY_CHARS}-{MAX_INSTANCE_TYPE_ENTRY_CHARS} characters and \
-             match the pattern {INSTANCE_TYPE_ENTRY_PATTERN}",
-            entry = echoed_resource_id(entry),
-        ),
+        INVALID_INSTANCE_TYPE_NAME_CHARACTERS_MESSAGE,
     )
 }
 
 /// Refuse an instance type entry carrying two wildcards in a row: HTTP 400
-/// `InvalidParameterValue`, in the clause the member states that rule in.
-pub fn consecutive_instance_type_wildcards<E>(parameter: &str, entry: &str) -> Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "Invalid value '{entry}' for {parameter}. Consecutive wildcard characters \
-         ({INSTANCE_TYPE_ENTRY_CONSECUTIVE_WILDCARDS}) are not allowed",
-        entry = echoed_resource_id(entry),
-    ))
+/// [`INVALID_PARAMETER`] — the same code every other way one of these names is not a name
+/// carries — over the sentence EC2 states that clause in
+/// ([`CONSECUTIVE_INSTANCE_TYPE_WILDCARDS_MESSAGE`]).
+pub fn consecutive_instance_type_wildcards<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        CONSECUTIVE_INSTANCE_TYPE_WILDCARDS_MESSAGE,
+    )
 }
 
-/// Refuse an instance type entry the request already sent: HTTP 400 `InvalidParameterValue`,
-/// in the clause the member states that rule in — "entries must be unique within each list and
-/// across both lists; duplicate entries cause the request to fail"
-/// (`InstanceTypeSpecificationRequest$SupportedInstanceTypes`).
-pub fn duplicate_instance_type_entry<E>(parameter: &str, entry: &str) -> Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "Invalid value '{entry}' for {parameter}. Entries must be unique within each list and \
-         across both lists",
-        entry = echoed_resource_id(entry),
-    ))
+/// How EC2 states an instance type name the request already sent: `The instance type name isn't
+/// valid. Duplicate instance type names are not allowed.`
+///
+/// Fixed text in the family's own opener: "entries must be unique within each list and across
+/// both lists; duplicate entries cause the request to fail"
+/// (`InstanceTypeSpecificationRequest$SupportedInstanceTypes`) is stated as the rule the second
+/// mention of a name breaks, with no part of the request in it.
+pub const DUPLICATE_INSTANCE_TYPE_NAME_MESSAGE: &str =
+    "The instance type name isn't valid. Duplicate instance type names are not allowed.";
+
+/// Refuse an instance type entry the request already sent: HTTP 400 [`INVALID_PARAMETER`] — the
+/// code every rule of this member is refused under — over the sentence above.
+pub fn duplicate_instance_type_entry<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        DUPLICATE_INSTANCE_TYPE_NAME_MESSAGE,
+    )
 }
 
 /// Read the specification a request asks to set into the shape the store holds, refusing any
@@ -229,10 +299,15 @@ pub fn requested_instance_type_specification<E>(
         .as_deref()
         .unwrap_or(&[]);
     let mut seen: BTreeSet<&str> = BTreeSet::new();
-    for (parameter, entries) in [
-        (SUPPORTED_INSTANCE_TYPES_PARAMETER, supported),
-        (UNSUPPORTED_INSTANCE_TYPES_PARAMETER, unsupported),
-    ] {
+    for entries in [supported, unsupported] {
+        // How many entries the LIST carries, before any entry of it is read: "maximum 100
+        // entries" is a rule about the list rather than about one name, so it is answered in
+        // the sentence EC2 words for that rule — the one the boundary's walk answers for a list
+        // past the `@length` the member declares, so a caller reads one code and one wording
+        // whichever side of dispatch counted the entries.
+        if entries.len() > MAX_INSTANCE_TYPE_ENTRIES {
+            return Err(too_many_instance_type_entries(MAX_INSTANCE_TYPE_ENTRIES));
+        }
         for entry in entries {
             // The LENGTH of the entry first, because EC2 words that half of the form in one
             // sentence of its own at either end of the bound — the one the boundary's walk
@@ -246,13 +321,13 @@ pub fn requested_instance_type_specification<E>(
                 ));
             }
             if !instance_type_entry_is_well_formed(entry) {
-                return Err(invalid_instance_type_entry(parameter, entry));
+                return Err(invalid_instance_type_entry());
             }
             if entry.contains(INSTANCE_TYPE_ENTRY_CONSECUTIVE_WILDCARDS) {
-                return Err(consecutive_instance_type_wildcards(parameter, entry));
+                return Err(consecutive_instance_type_wildcards());
             }
             if !seen.insert(entry.as_str()) {
-                return Err(duplicate_instance_type_entry(parameter, entry));
+                return Err(duplicate_instance_type_entry());
             }
         }
     }

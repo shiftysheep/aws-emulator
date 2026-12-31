@@ -67,13 +67,19 @@ pub(in crate::state) fn ses_quotas() -> Vec<QuotaRow> {
         // The EMAIL IDENTITY plane of the Region, under the code the recorded listing binds
         // that plane to, at the limit and under the whole `AWS/Usage` resource count it
         // states for it — a row of the same counted class as the two above, so it carries
-        // that class's five-minute window and its sentence around this plane's own phrase.
+        // that class's five-minute window. Its SENTENCE is the one that listing states under
+        // this code, which scopes the plane to THIS ACCOUNT in the current Region rather than
+        // to the Region alone, so it is cited here rather than taken from the class.
         ses_counted_plane(
             "L-5C01A92C",
             "Email identity count",
             "EmailIdentity",
             "email identities",
             10_000.0,
+        )
+        .describe(
+            "The maximum number of email identities that can exist for this account in the \
+             current Region.",
         ),
     ]
 }

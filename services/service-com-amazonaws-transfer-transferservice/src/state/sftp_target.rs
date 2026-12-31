@@ -264,19 +264,26 @@ pub async fn probe(
     // `UserSecretId` is "the identifier for the secret ... that contains the SFTP
     // user's private key, password, or both": the credentials the session offers are
     // read out of it, never taken from the request. The configuration check above has
-    // already refused a connector that names no secret, so the member is here.
+    // already refused a connector that names no secret, so the member is here. WHICH
+    // version of that secret they come out of is the connector's own ordered list of
+    // staging labels, walked in order ([`authenticated_credentials`]).
     let secret_id = config.user_secret_id.as_deref().unwrap_or_default();
-    let Some(credentials) = read_credentials(callback, region, secret_id).await else {
-        return Probe::refused(host_key, SFTP_SECRET_UNUSABLE);
+    let offered = authenticated_credentials(
+        callback,
+        state,
+        region,
+        &endpoint.server_id,
+        secret_id,
+        &st::ordered_version_stages(config),
+    )
+    .await;
+    let credentials = match offered {
+        Offered::Authenticated(credentials) => credentials,
+        // Credentials were read and the server admitted none of them.
+        Offered::Rejected => return Probe::refused(host_key, SFTP_CREDENTIALS_REJECTED),
+        // No listed version stage could be read as credentials at all.
+        Offered::Unreadable => return Probe::refused(host_key, SFTP_SECRET_UNUSABLE),
     };
-
-    let authenticated = {
-        let guard = state.lock();
-        authenticates(&guard, &endpoint.server_id, &credentials)
-    };
-    if !authenticated {
-        return Probe::refused(host_key, SFTP_CREDENTIALS_REJECTED);
-    }
 
     // The key the server presented has to be one the connector trusts, compared as
     // KEYS: two encodings of one key (a differing comment, say) are the same key, which
@@ -441,32 +448,93 @@ pub struct Credentials {
     pub password: Option<String>,
 }
 
-/// Read the SFTP user's credentials out of the secret `secret_id` names.
+/// What the connector's secret offered the session: the credentials a listed version
+/// stage held that the target server admitted, or why none were offered.
+enum Offered {
+    /// The credentials the session authenticated with.
+    Authenticated(Credentials),
+    /// Credentials were read, and the server admitted none of them.
+    Rejected,
+    /// No listed version stage could be read as an SFTP user's credentials at all.
+    Unreadable,
+}
+
+/// The credentials of the secret `secret_id` names that the server `server_id` ADMITS,
+/// looked for in the version stages `stages` lists, in that order.
 ///
-/// The secret's value is the documented
+/// `OrderedUserSecretVersionStages` is what says where the credentials come from: "when
+/// establishing a connection, the connector attempts to retrieve the SFTP user's
+/// credentials from each version stage in the order listed, and uses the first version it
+/// can successfully retrieve. This lets you rotate the user secret without interrupting
+/// connector operations." Rotation is what that order is FOR: a new version the remote
+/// server does not accept yet is exactly the case the second stage covers, so a stage is
+/// walked past both when the secret holds no version under it and when the version it
+/// holds is one the server does not authenticate — and the session is opened with the
+/// first version that does. A connector whose order lists one stage therefore offers that
+/// one version and nothing else.
+///
+/// The state lock is taken per candidate and RELEASED before the next version is read, so
+/// no other request of this service waits on Secrets Manager.
+async fn authenticated_credentials(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    state: &::engine::ServiceState<st::ComAmazonawsTransferTransferserviceState>,
+    region: &str,
+    server_id: &str,
+    secret_id: &str,
+    stages: &[&str],
+) -> Offered {
+    let mut read_any = false;
+    for stage in stages {
+        let Some(credentials) = read_credentials(callback, region, secret_id, stage).await else {
+            continue;
+        };
+        read_any = true;
+        let admitted = {
+            let guard = state.lock();
+            authenticates(&guard, server_id, &credentials)
+        };
+        if admitted {
+            return Offered::Authenticated(credentials);
+        }
+    }
+    if read_any {
+        Offered::Rejected
+    } else {
+        Offered::Unreadable
+    }
+}
+
+/// Read the SFTP user's credentials out of the version of the secret `secret_id` names
+/// that carries the staging label `stage`.
+///
+/// The value of that version is the documented
 /// `{"Username": ..., "PrivateKey": ..., "Password": ...}` document, of which the user
 /// name and at least one credential are what a session can be offered. `None` when the
-/// secret cannot be read at all or its value is not that document — neither is a
-/// credential this service may invent one for.
+/// secret holds no version under that label, when it cannot be read at all, or when the
+/// version read is not that document — none of which is a credential this service may
+/// invent one for.
 async fn read_credentials(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     secret_id: &str,
+    stage: &str,
 ) -> Option<Credentials> {
     let region = secret_region(secret_id, region);
     let answer = secrets_manager_client(callback, &region)
         .get_secret_value()
         .secret_id(secret_id)
+        .version_stage(stage)
         .send()
         .await;
     let value = match answer {
         Ok(value) => value,
         Err(error) => {
             // Visible to an operator: the test reports that the secret could not be
-            // read as credentials, and this is what says which answer it got.
+            // read as credentials, and this is what says which answer each listed
+            // stage got.
             ::tracing::info!(
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the secret an SFTP connector names could not be read"
+                "a version stage of the secret an SFTP connector names could not be read"
             );
             return None;
         }

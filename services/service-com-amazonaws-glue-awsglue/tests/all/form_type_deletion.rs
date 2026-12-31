@@ -31,7 +31,7 @@ use service_com_amazonaws_glue_awsglue::state::{AssetTypeEntry, ComAmazonawsGlue
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_document, emulator, emulator_on, error_code, error_message, ok,
+    call, emulator, emulator_on, error_code, error_message, ok,
 };
 
 /// Define `name` as an asset type of this catalog, declaring the `(form name, form type)`
@@ -125,11 +125,11 @@ async fn assert_read_misses(router: &MultiServiceRouter, case: &str, identifier:
         "case {case}: expected EntityNotFoundException for {identifier:?}, got {body}"
     );
     // The refusal's `Message` member, pinned exactly: the metadata form type surface carries
-    // the catalog's own refusal body around the sentence in that member, with the identifier
-    // from the request as its one variable part.
+    // the SENTENCE itself in that member, with the identifier from the request as its one
+    // variable part.
     assert_eq!(
         error_message(&body),
-        catalog_refusal_document(&format!("Metadata form type {identifier} not found.")),
+        format!("Metadata form type {identifier} not found."),
         "case {case}: unexpected refusal wording for {identifier:?}, got {body}"
     );
 }
@@ -715,7 +715,7 @@ async fn putting_an_asset_that_references_a_deleted_form_type_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            catalog_refusal_document(&format!("Metadata form type {missing} not found.")),
+            format!("Metadata form type {missing} not found."),
             "case {case}: the refusal must be worded as the form type surface words its \
              miss, got {body}"
         );

@@ -35,7 +35,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 
 use crate::cluster_lifecycle::BOOTSTRAP_MEMBERS;
 use crate::kafka_harness::{
-    pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    hold_until, pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Owed,
+    Reply, HELD_WINDOW, ACCOUNT, REGION,
 };
 
 /// `UpdateSecurity`, which the model binds to
@@ -308,6 +309,9 @@ async fn a_security_update_lands_once_the_clock_makes_it_due() {
         let encryption_before = member(&before, "/encryptionInfo");
 
         let reply = update(&emulator, arn, case.body(&version)).await;
+        // The transition the accepted update left owed is HELD, so the read below is
+        // taken inside the `UPDATING` phase however fast the host runs.
+        hold_until(&emulator, Owed::ClusterUpdate(arn), HELD_WINDOW);
         let mid = described(&emulator, case.name(), arn).await;
 
         assert_eq!(
@@ -438,6 +442,7 @@ async fn a_security_update_lands_once_the_clock_makes_it_due() {
     for ((case, arn), (version, expected_authentication, expected_encryption, operation_arn)) in
         cases.iter().zip(&arns).zip(&started)
     {
+        hold_until(&emulator, Owed::ClusterUpdate(arn), std::time::Duration::ZERO);
         poll_until_active(&emulator, arn, case.name()).await;
         let after = described(&emulator, case.name(), arn).await;
         assert_eq!(

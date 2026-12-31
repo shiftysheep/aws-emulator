@@ -89,15 +89,6 @@ const AUTHORIZATION_CODE: &str = "AUTHORIZATION_CODE";
 /// The grant that obtains a token with the client application's own credentials.
 const CLIENT_CREDENTIALS: &str = "CLIENT_CREDENTIALS";
 
-/// The grants the model declares, which a connector whose catalog records no grant of its own
-/// admits (`smithy_query(query="shape", shape="OAuth2GrantType")`).
-const ALL_MODELLED_GRANTS: &[&str] = &[
-    AUTHORIZATION_CODE,
-    CLIENT_CREDENTIALS,
-    "JWT_BEARER",
-    "REFRESH_TOKEN",
-];
-
 /// One row per shape of recorded OAuth2 entry: the endpoint a connector publishes one address
 /// for, the one it publishes two environments of, the one its create writes with a form of the
 /// connector's own, the scopes each provider asks its token for, the token the exchange obtains,
@@ -120,13 +111,13 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "ADOBEANALYTICS",
         key: "Scope",
         description: None,
-        display_name: Some("OAuth Scopes"),
+        display_name: Some("Scope"),
         default_value: Some(
             "openid,read_organizations,additional_info.projectedProductContext,\
              additional_info.job_function",
         ),
         required: false,
-        property_type: "USER_INPUT",
+        property_type: "READ_ONLY",
         grants: &[AUTHORIZATION_CODE],
         validated: false,
     },
@@ -175,9 +166,9 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         default_value: Some("https://oauth2.sky.blackbaud.com/token"),
         required: true,
         property_type: "USER_INPUT",
-        // A connector whose catalog records no grant of its own admits the modelled set, and
-        // the token endpoint every one of them obtains its token at is due of each.
-        grants: ALL_MODELLED_GRANTS,
+        // A connector whose catalog records no grant of its own is authorized the way every
+        // such connector is, so its token endpoint is due of a create that states THAT grant.
+        grants: &[AUTHORIZATION_CODE],
         validated: true,
     },
     Oauth2Row {
@@ -187,7 +178,9 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         description: Some("The Token URL used to access Domo instance."),
         display_name: None,
         default_value: Some("https://api.domo.com/oauth/token"),
-        required: false,
+        // The provider runs one token endpoint for every account, so the service supplies the
+        // address — and this entry records that every create of such a connection carries it.
+        required: true,
         property_type: "READ_ONLY",
         grants: &[CLIENT_CREDENTIALS],
         validated: false,
@@ -233,10 +226,10 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         key: "Scope",
         description: None,
-        display_name: Some("OAuth Scopes"),
+        display_name: Some("Scope"),
         default_value: Some("all-apis"),
         required: false,
-        property_type: "USER_INPUT",
+        property_type: "READ_ONLY",
         grants: &[CLIENT_CREDENTIALS],
         validated: false,
     },
@@ -245,10 +238,10 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "DOCUSIGNMONITOR",
         key: "Scope",
         description: None,
-        display_name: Some("OAuth Scopes"),
+        display_name: Some("Scope"),
         default_value: Some("extended"),
         required: false,
-        property_type: "USER_INPUT",
+        property_type: "READ_ONLY",
         grants: &[AUTHORIZATION_CODE],
         validated: false,
     },
@@ -257,10 +250,10 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "ASANA",
         key: "Scope",
         description: None,
-        display_name: Some("OAuth Scopes"),
+        display_name: Some("Scope"),
         default_value: Some("default"),
         required: false,
-        property_type: "USER_INPUT",
+        property_type: "READ_ONLY",
         grants: &[AUTHORIZATION_CODE],
         validated: false,
     },
@@ -382,11 +375,12 @@ async fn the_lakehouse_token_endpoint_publishes_the_form_its_workspace_address_t
                 )
             });
         // The addresses the form admits and the ones it does not: a workspace's identity
-        // endpoint, that same endpoint with a trailing separator, another provider's endpoint,
-        // and a path of the same workspace that issues no token.
+        // endpoint on each of the clouds the vendor serves a workspace on, another provider's
+        // endpoint, and a path of the same workspace that issues no token.
         for (address, admitted) in [
             ("https://dbc-12ab34cd-5e6f.cloud.databricks.com/oidc/v1/token", true),
-            ("https://my-workspace.cloud.databricks.com/oidc/v1/token/", true),
+            ("https://my-workspace.azuredatabricks.net/oidc/v1/token", true),
+            ("https://my-workspace.gcp.databricks.com/oidc/v1/token", true),
             ("https://api.domo.com/oauth/token", false),
             ("https://my-workspace.cloud.databricks.com/oidc/v2/token", false),
         ] {
@@ -476,7 +470,7 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         key: "BEARER_TOKEN",
         display_name: "Bearer token",
-        authentication_type: ("CUSTOM", "Custom Authentication"),
+        authentication_type: ("CUSTOM", "CUSTOM Authentication"),
     },
 ];
 
@@ -554,12 +548,12 @@ const FEDERATED_ROWS: &[FederatedRow] = &[
     FederatedRow {
         connection_type: "DB2",
         case: "a relational engine this service ships both a driver and a connector for",
-        connector_parameters: &[],
+        connector_parameters: DATABASE_QUERY_PARAMETERS,
     },
     FederatedRow {
         connection_type: "DB2AS400",
         case: "the same vendor's engine on its other platform",
-        connector_parameters: &[],
+        connector_parameters: DATABASE_QUERY_PARAMETERS,
     },
     FederatedRow {
         // The connector that queries a document store matches the names of its databases and
@@ -593,6 +587,11 @@ const FEDERATED_QUERY_SPILL: &[&str] = &[
     "spill_kms_key_id",
     "disable_spill_encryption",
 ];
+
+/// The parameters the connector that reads a RELATIONAL ENGINE takes beside that spill: the
+/// version of the engine, the scale a decimal value with none of its own is read at, and whether
+/// the services the connector calls are reached on their FIPS endpoints.
+const DATABASE_QUERY_PARAMETERS: &[&str] = &["database_version", "default_scale", "is_fips_enabled"];
 
 /// A type published as queryable through a federated catalog answers that query's own
 /// configuration: the Athena environment's property map is the spill the federated engine hands

@@ -96,6 +96,29 @@ fn logs_throttle_limit(api_name: &str, transactions_per_second: f64) -> QuotaRow
     .describe(&throttle_description(api_name, false))
 }
 
+/// One Amazon CloudWatch Logs API BURST quota: `<api> throttle limit in transactions per
+/// second in a burst`, the calls of that one operation that may arrive AT ONCE rather than the
+/// rate the service keeps up over a window.
+///
+/// Every member of such a row but the operation's own name and the limit is the same across the
+/// class: the burst wording of the name, the countable `None` unit, NO window and NO usage
+/// series of its own, a hard limit, and this service's throttle sentence with the burst clause
+/// in it. Those are the quota's PUBLISHED members, so one constructor fills them and two rows
+/// of the class cannot drift apart.
+///
+/// SOURCE: the recorded default-quota listing of `logs`, which states this name form, this
+/// adjustability, the absence of a window and this sentence on the bearer-token authentication
+/// burst below. A row whose sentence that listing states around the operation's OWN spelling
+/// rather than its hyphenated form overrides the sentence ([`throttle_description_of_call`]).
+fn logs_throttle_burst(api_name: &str, transactions_per_second: f64) -> QuotaRow {
+    quota(
+        format!("{api_name} throttle limit in transactions per second in a burst"),
+        transactions_per_second,
+    )
+    .fixed()
+    .describe(&throttle_description(api_name, true))
+}
+
 /// Amazon CloudWatch Logs's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `logs` service code, which states the
@@ -114,24 +137,18 @@ pub(in crate::state) fn logs_quotas() -> Vec<QuotaRow> {
         // once rather than a rate kept up over a window, so the row publishes the burst
         // wording of the name and of the sentence and no window of its own, which is what the
         // recorded listing carries for it.
-        quota(
-            "PutBearerTokenAuthentication throttle limit in transactions per second in a burst",
+        logs_throttle_burst(
+            "PutBearerTokenAuthentication",
             BURST_TRANSACTIONS_PER_SECOND,
         )
-        .code("L-FB8CE9B0")
-        .fixed()
-        .describe(&throttle_description("PutBearerTokenAuthentication", true)),
+        .code("L-FB8CE9B0"),
         // The BURST plane of the import-task read, published at the same rate and in the same
         // shape, with the call named in its sentence as the recorded listing states it under
         // this code: the operation's own spelling rather than the hyphenated form its siblings
         // carry.
-        quota(
-            "DescribeImportTasks throttle limit in transactions per second in a burst",
-            BURST_TRANSACTIONS_PER_SECOND,
-        )
-        .code("L-AF821D83")
-        .fixed()
-        .describe(&throttle_description_of_call("DescribeImportTasks", true)),
+        logs_throttle_burst("DescribeImportTasks", BURST_TRANSACTIONS_PER_SECOND)
+            .code("L-AF821D83")
+            .describe(&throttle_description_of_call("DescribeImportTasks", true)),
         // The SUSTAINED rate of the subscription-filter read, over the one-second window
         // and metered by that operation's own call count.
         logs_throttle_limit("DescribeSubscriptionFilters", THROTTLE_TRANSACTIONS_PER_SECOND)
@@ -164,5 +181,31 @@ pub(in crate::state) fn logs_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_phrase(
                 "log groups that can be scanned per Live Tail session",
             )),
+        // The sustained rates of the retention-policy write and of the metric-filter test: the
+        // first at the limit the recorded listing states for its code, the second whose own
+        // figure is not among the data available here and which therefore carries the rate this
+        // service publishes the class at ([`THROTTLE_TRANSACTIONS_PER_SECOND`]), replaced the
+        // moment its own figure can be sourced (see the module header).
+        logs_throttle_limit("PutRetentionPolicy", THROTTLE_TRANSACTIONS_PER_SECOND)
+            .code("L-0397E41F"),
+        logs_throttle_limit("TestMetricFilter", THROTTLE_TRANSACTIONS_PER_SECOND)
+            .code("L-1CD226BD"),
+        // The BURST plane of the import-task cancel, which the recorded listing publishes BELOW
+        // the rate the burst class carries, and the burst plane of the S3-table-integration
+        // disassociation, at the rate the class is published at. Each names its call in its
+        // sentence in the operation's OWN spelling, the form the recorded listing states for
+        // this service's import and integration bursts ([`throttle_description_of_call`]).
+        logs_throttle_burst("CancelImportTask", 1.0)
+            .code("L-F28F0852")
+            .describe(&throttle_description_of_call("CancelImportTask", true)),
+        logs_throttle_burst(
+            "DisassociateSourceFromS3TableIntegration",
+            BURST_TRANSACTIONS_PER_SECOND,
+        )
+        .code("L-035ED7CA")
+        .describe(&throttle_description_of_call(
+            "DisassociateSourceFromS3TableIntegration",
+            true,
+        )),
     ]
 }

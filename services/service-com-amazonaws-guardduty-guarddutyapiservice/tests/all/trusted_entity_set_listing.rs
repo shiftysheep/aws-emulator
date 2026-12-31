@@ -38,9 +38,7 @@ use crate::client_rejections::page_token_refusal;
 use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
-use crate::set_delete_terminality::{
-    assert_entity_set_absent, read_entity_set_until_deleted,
-};
+use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_INACTIVE,
     ENTITY_SET_TRANSITION_MILLIS, NEXT_TOKEN_MEMBER,
@@ -359,8 +357,6 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_and_reports_its_absence() 
     // Leaving the LIST is leaving the reader too: every id a cycle deleted answers the
     // service's absence from the instant its delete was served.
     for id in &gone {
-        read_entity_set_until_deleted(&router, &detector, "trustedentityset", id, "deleted cycles")
-            .await;
         let (status, body) = call(
             &router,
             "GET",

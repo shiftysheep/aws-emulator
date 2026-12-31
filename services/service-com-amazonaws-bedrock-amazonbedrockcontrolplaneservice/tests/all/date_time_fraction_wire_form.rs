@@ -31,7 +31,7 @@ use serde_json::Value;
 use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 
 use bedrock::ops::types::date_time_wire::date_time_text;
-use bedrock::state::CROSS_REGION_MODELS;
+use bedrock::state::published_cross_region_profiles;
 
 use crate::support::{emulator, label, Emulator, Reply, REGION};
 
@@ -184,8 +184,8 @@ async fn a_published_profile_reports_its_instants_at_the_precision_its_row_publi
 
     let mut spanned = 0_usize;
     let mut at_nanosecond_precision = 0_usize;
-    for published in CROSS_REGION_MODELS {
-        let profile_id = format!("us.{}", published.model_id);
+    for published in published_cross_region_profiles() {
+        let profile_id = format!("us.{}", published.model.model_id);
         // A model the us geography holds fewer than two copies of publishes no profile
         // there, and says nothing about the fraction of an instant.
         let Some(summary) = rows

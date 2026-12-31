@@ -227,8 +227,8 @@ fn element_clause(member: &str, constraints: &[String]) -> String {
 ///
 /// Every form describes exactly the values the constraint admits. A clause about an
 /// ELEMENT of a list states the element shape's whole constraint SET rather than the one
-/// clause that failed, and there the expression is stated without the reserved-prefix
-/// look-ahead ([`element_set_pattern`]).
+/// clause that failed, and the expression is quoted there the same way
+/// ([`constraint_requirement`] words every clause of such a set).
 fn reported_pattern(pattern: &str) -> String {
     let anchored_start = pattern.starts_with('^');
     let anchored_end = without_end_anchor(pattern).is_some();
@@ -265,52 +265,6 @@ fn reported_pattern(pattern: &str) -> String {
 /// The expression for a run of any characters, which is what an end a model left
 /// unanchored admits.
 const ANY_CHARACTER_RUN: &str = ".*";
-
-/// The characters a regular expression gives a meaning beyond themselves, so a group whose
-/// body carries none of them states a LITERAL string and nothing else.
-const EXPRESSION_METACHARACTERS: &[char] = &[
-    '\\', '^', '$', '.', '|', '?', '*', '+', '(', ')', '[', ']', '{', '}',
-];
-
-/// The requirement one violated constraint states inside the constraint SET of a list's
-/// ELEMENT, which quotes a `@pattern` one step short of the expression the model spells.
-///
-/// A set states what the element shape admits rather than what one value got wrong, and the
-/// reserved-PREFIX look-ahead ([`without_prefix_exclusion`]) is left out of it: that clause
-/// of the expression holds a namespace back from a caller instead of saying what the value
-/// is written with. Every other class is the clause [`constraint_requirement`] states.
-fn element_set_requirement(kind: &ViolationKind) -> Option<String> {
-    let ViolationKind::Pattern(pattern) = kind else {
-        return constraint_requirement(kind);
-    };
-    Some(format!(
-        "Member must satisfy regular expression pattern: {}",
-        element_set_pattern(pattern)
-    ))
-}
-
-/// A `@pattern` as the constraint SET of a list's element quotes it: without the
-/// reserved-prefix look-ahead the model may spell in front of it, and otherwise exactly as
-/// [`reported_pattern`] quotes it.
-fn element_set_pattern(pattern: &str) -> String {
-    without_prefix_exclusion(pattern).unwrap_or_else(|| reported_pattern(pattern))
-}
-
-/// `expression` without the PREFIX EXCLUSION it opens with — a negative look-ahead over a
-/// literal standing behind the start anchor — or `None` when it opens with none.
-///
-/// Such a look-ahead states a prefix the member may not open with, a namespace held back
-/// from a caller, rather than what the value is written with; the rest is kept as the model
-/// spells it, since the anchors the look-ahead stood behind still position what is left. A
-/// look-ahead over anything else is a clause about the value itself.
-fn without_prefix_exclusion(expression: &str) -> Option<String> {
-    let (excluded, rest) = expression
-        .strip_prefix('^')?
-        .strip_prefix("(?!")?
-        .split_once(')')?;
-    (!excluded.is_empty() && !excluded.contains(EXPRESSION_METACHARACTERS))
-        .then(|| format!("^{rest}"))
-}
 
 /// Whether `expression` ends in an UNBOUNDED run of any character (`.*` or `.+`). Such a
 /// run reaches a value's last character by itself, so an end anchor behind one states
@@ -758,7 +712,9 @@ pub(crate) fn check_tag_key_list(keys: &[String]) -> Result<(), String> {
 
 /// Every constraint the elements of a list of tag keys carry, in the order a refusal
 /// lists them: `TagKey`'s `@length(1..128)` and its `@pattern`
-/// (`smithy_query(query="shape", shape="TagKey")`).
+/// (`smithy_query(query="shape", shape="TagKey")`). Each clause is worded exactly as the
+/// clause about a named member is, so the expression the set quotes is the one the model
+/// spells, look-ahead included.
 fn tag_key_constraints() -> Vec<String> {
     [
         ViolationKind::MaxLength(TAG_KEY_MAX_LENGTH),
@@ -766,7 +722,7 @@ fn tag_key_constraints() -> Vec<String> {
         ViolationKind::Pattern(TAG_KEY_PATTERN.to_string()),
     ]
     .iter()
-    .filter_map(element_set_requirement)
+    .filter_map(constraint_requirement)
     .collect()
 }
 

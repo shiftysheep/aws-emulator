@@ -27,9 +27,8 @@
 //! is part of the error's contract. So the sentence here is LAMBDA's own text for this error
 //! class, as its documentation of invoking a tenant-isolated function words it — not a
 //! sentence composed by analogy with how another conditionally required member of this
-//! service is refused ("Runtime is required if the deployment package is a .zip file
-//! archive", which is the model's own wording of THAT requirement, quoted in
-//! [`crate::ops::create_function`]).
+//! service is refused ("Value 'runtime' is required, none supplied", the sentence RECORDED for
+//! THAT requirement, stated in [`super::required_member_message`]).
 //!
 //! It travels as the modelled `InvalidParameterValueException` (400, "One of the parameters
 //! in the request is not valid"), which is the error AWS answers this refusal with: RECORDED,
@@ -72,12 +71,22 @@
 //! * PROVISIONED CONCURRENCY, which keeps initialised environments of one qualifier warm for
 //!   whatever invocation arrives next — environments no tenant's invocation may be served in;
 //! * SNAPSTART, which serves every invocation from one snapshot of an initialised
-//!   environment, which is the opposite of an environment built per tenant.
+//!   environment, which is the opposite of an environment built per tenant;
+//! * an EVENT SOURCE MAPPING, which is "a Lambda resource that reads from an event source and
+//!   invokes a Lambda function" (`EventSourceMappingConfiguration`): its poller invokes the
+//!   function with the records it read and names no tenant at all, so every delivery it makes
+//!   would have to enter an environment dedicated to none — which is the same refusal an
+//!   invocation carrying no tenant gets ([`ABSENT_TENANT_ID_MESSAGE`]), answered where the
+//!   mapping is configured rather than left to a trigger that could never deliver. Its sentence
+//!   is the one every feature of this list carries, naming the EVENT SOURCE
+//!   ([`EVENT_SOURCE_FEATURE`]) and nothing of the request or of the function: what rules the
+//!   mapping out is the configuration being in force at all.
 //!
 //! Each is a property of the FUNCTION rather than of one operation, so the question is asked
 //! here and the operations that would configure one of them ask it — `CreateFunctionUrlConfig`,
-//! `PutProvisionedConcurrencyConfig`, and `CreateFunction`/`UpdateFunctionConfiguration` for
-//! the configuration that applies SnapStart.
+//! `PutProvisionedConcurrencyConfig`, `CreateEventSourceMapping`/`UpdateEventSourceMapping`
+//! for the mapping that targets the function, and `CreateFunction`/`UpdateFunctionConfiguration`
+//! for the configuration that applies SnapStart.
 
 use super::*;
 
@@ -166,11 +175,19 @@ pub const PROVISIONED_CONCURRENCY_FEATURE: &str = "Provisioned concurrency";
 /// (`FunctionConfiguration$SnapStart`).
 pub const SNAP_START_FEATURE: &str = "SnapStart";
 
+/// An EVENT SOURCE, as the refusal below names the feature a tenant-isolated function may not be
+/// the target of: what an event source mapping reads from, "a Lambda resource that reads from an
+/// event source and invokes a Lambda function"
+/// (`smithy_query(query="shape",shape="EventSourceMappingConfiguration")`) being the resource
+/// the create and the update that name such a function would leave behind.
+pub const EVENT_SOURCE_FEATURE: &str = "Event source";
+
 /// The refusal a request that would give the function `feature` owes when that function is
 /// tenant-isolated, and `None` when it is not.
 ///
 /// `feature` is the feature the request would configure, named as the model names it
-/// ([`FUNCTION_URL_FEATURE`], [`PROVISIONED_CONCURRENCY_FEATURE`], [`SNAP_START_FEATURE`]):
+/// ([`FUNCTION_URL_FEATURE`], [`PROVISIONED_CONCURRENCY_FEATURE`], [`SNAP_START_FEATURE`],
+/// [`EVENT_SOURCE_FEATURE`]):
 /// it is the ONE variable part of the sentence, because what the caller has to change is
 /// which of the two the function is to have, and the isolation itself cannot be changed after
 /// the function is created.
@@ -190,6 +207,12 @@ pub fn tenant_isolated_feature_refusal(
 /// "<runtime> is not supported for SnapStart enabled functions.") — over the phrase AWS's own
 /// recorded tenancy refusal names this configuration by ("The invoked function is enabled with
 /// tenancy configuration", [`ABSENT_TENANT_ID_MESSAGE`]).
+///
+/// RECORDED for the EVENT SOURCE: corpus `simparity-wire-aws-v1`, fixture
+/// `esm-sqs-to-tenant-isolated-function`, steps `task#8` and `task#12`, where the create and the
+/// update that would target such a function are both answered `400` with this sentence for
+/// [`EVENT_SOURCE_FEATURE`] — fixed text throughout, with nothing of the request or of the
+/// function in it.
 #[must_use]
 pub fn tenant_isolated_feature_message(feature: &str) -> String {
     format!("{feature} is not supported for functions enabled with tenancy configuration.")

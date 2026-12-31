@@ -911,11 +911,23 @@ async fn an_objects_lifetime_follows_the_resources_it_hangs_off() {
         status, 200,
         "case \"DeleteProfile\": expected 200, got {status} {body:?}"
     );
-    assert!(
-        listed(&emulator, "cascadedom", "Contact_Record", &gone)
-            .await
-            .is_empty(),
-        "case \"DeleteProfile\": the deleted profile's objects must go with it"
+    // The profile is gone, so the listing addressed at it names no resource at all: the
+    // objects went with it, and the id no longer resolves.
+    let (status, body) = list(
+        &emulator,
+        "cascadedom",
+        "Contact_Record",
+        &gone,
+        json!({}),
+        "",
+    )
+    .await;
+    let expected = format!("Profile {gone} is not found");
+    assert_eq!(
+        (status, error_code(&body), error_message(&body)),
+        (404, "ResourceNotFoundException", expected.as_str()),
+        "case \"DeleteProfile\": the deleted profile's objects must go with it, \
+         got {status} {body:?}"
     );
 
     // Merging the profile.
@@ -947,11 +959,21 @@ async fn an_objects_lifetime_follows_the_resources_it_hangs_off() {
         vec![moved],
         "case \"MergeProfiles\": the merged profile's objects belong to the main profile"
     );
-    assert!(
-        listed(&emulator, "cascadedom", "Contact_Record", &merged)
-            .await
-            .is_empty(),
-        "case \"MergeProfiles\": the merged profile holds nothing afterwards"
+    let (status, body) = list(
+        &emulator,
+        "cascadedom",
+        "Contact_Record",
+        &merged,
+        json!({}),
+        "",
+    )
+    .await;
+    let expected = format!("Profile {merged} is not found");
+    assert_eq!(
+        (status, error_code(&body), error_message(&body)),
+        (404, "ResourceNotFoundException", expected.as_str()),
+        "case \"MergeProfiles\": the absorbed profile is no longer a resource of the \
+         domain, got {status} {body:?}"
     );
 
     // Deleting the object type.
@@ -1152,21 +1174,24 @@ async fn the_object_operations_refuse_invalid_input_and_absent_resources() {
         );
     }
 
-    // A profile that holds no object of the type is an empty page, not a refusal: the
-    // listing reports the objects of a pair, and that pair holds none.
-    let (status, body) = list(
-        &emulator,
-        "baddom",
-        "Contact_Record",
-        "ffffffffffffffffffffffffffffffff",
-        json!({}),
-        "",
-    )
-    .await;
+    // A profile OF THE DOMAIN that holds no object of the type is an empty page, not a
+    // refusal: the listing reports the objects of a pair, and that pair holds none.
+    let (status, body) = list(&emulator, "baddom", "Contact_Record", &profile_id, json!({}), "").await;
     assert_eq!(
         (status, body.get("Items")),
         (200, Some(&json!([]))),
         "case \"a profile holding no object\": expected an empty page, got {status} {body:?}"
+    );
+
+    // An id the domain never minted names no profile, so it is refused rather than
+    // answered with that same empty page.
+    let unminted = "ffffffffffffffffffffffffffffffff";
+    let (status, body) = list(&emulator, "baddom", "Contact_Record", unminted, json!({}), "").await;
+    let expected = format!("Profile {unminted} is not found");
+    assert_eq!(
+        (status, error_code(&body), error_message(&body)),
+        (404, "ResourceNotFoundException", expected.as_str()),
+        "case \"an id the domain never minted\": expected a refusal, got {status} {body:?}"
     );
 
     // Every refused ingest above persisted nothing: a valid one is the only object the

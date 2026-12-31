@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP tests for the refusal envelope the ORGANIZATIONAL and PREFERENCE
-//! surfaces of this service answer a modelled input-constraint violation in.
+//! End-to-end HTTP tests for the refusal envelope the surfaces of this service that state
+//! one diagnostic per offending member answer a modelled input-constraint violation in — the
+//! ORGANIZATIONAL, PREFERENCE, agent-profile CONTEXT, recommendation GENERATION and
+//! recommendation ITEMS surfaces.
 //!
 //! The rule pinned here, over a TABLE of inputs rather than one recorded request: a request
 //! to one of those operations that breaks a modelled input constraint is refused `400
@@ -12,8 +14,12 @@
 //! member as the model declares it, then each step into the value: a list element's position
 //! and the collection step, then the element's own member) and its `Message` the diagnostic
 //! of the constraint class that member broke (an unsatisfied `@pattern`, either `@length`
-//! bound, a value outside an enumerated type's set, and a `@required` member the request does
-//! not carry).
+//! bound, either `@range` bound, a value outside an enumerated type's set, and a `@required`
+//! member the request does not carry).
+//!
+//! A value that IS an element of a collection has no member of its own below it, so the
+//! finding names the COLLECTION MEMBER the request carried and states that the member does
+//! not admit the value.
 //!
 //! Every request goes through the real `MultiServiceRouter`, so the boundary walk
 //! (deserialize, then constraint validation) is exercised exactly as it is in production —
@@ -42,6 +48,21 @@ const TOO_SHORT: &str = "Value is too short";
 const TOO_LONG: &str = "Value is too long";
 const NOT_PERMITTED: &str = "Value is not a permitted value";
 const REQUIRED: &str = "Field is required";
+const BELOW_MINIMUM: &str = "Value is below the minimum";
+const ABOVE_MAXIMUM: &str = "Value is above the maximum";
+const INVALID_VALUE: &str = "Value is invalid";
+
+/// A well-formed `AgentRecommendationArn` for this harness's signing Region that names no
+/// recommendation (`^arn:aws([a-z0-9-]+)?:wellarchitected:[a-z0-9-]{6,64}:\d{12}:agent-recommendation/<uuid>$`,
+/// `smithy_query(query="operation", operation="ListAgentRecommendationItems")`): a page size
+/// is judged before the path's resource is resolved, so a row about the page size needs no
+/// recommendation of its own.
+fn recommendation_arn() -> String {
+    format!(
+        "arn:aws:wellarchitected:{SIGNED_REGION}:123456789012:agent-recommendation/\
+         0123abcd-4567-89ef-0123-456789abcdef"
+    )
+}
 
 /// A `UUID`-shaped report id (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
 /// `smithy_query(query="operation", operation="GetAgentOrganizationalReport")`), so a
@@ -682,6 +703,168 @@ async fn a_request_that_satisfies_every_constraint_reaches_the_handler() {
         assert_ne!(
             answer.error_code, "ValidationException",
             "case {case:?}: a well-formed request must reach the handler, got {answer:?}"
+        );
+    }
+}
+
+/// A value outside a member's numeric `@range` is refused naming that member with the
+/// diagnostic for the bound it broke.
+///
+/// Rows differ along which bound was broken and how far past it the value is. Each published
+/// bound is also exercised ON the bound, where the value must not be refused.
+#[tokio::test]
+async fn a_value_outside_a_members_range_is_refused_with_the_bound_diagnostic() {
+    let client = Client::new();
+
+    // `ListAgentRecommendationItems$maxResults` is `@range(min: 1, max: 1000)`
+    // (`smithy_query(query="operation", operation="ListAgentRecommendationItems")`). The page
+    // size is measured before the ARN in the path is resolved, so these rows need no
+    // recommendation of their own.
+    let items = format!(
+        "/api/v1/agent-recommendations/{}/items",
+        encode_path_segment(&recommendation_arn())
+    );
+    let rows: Vec<DiagnosticCase> = vec![
+        (
+            "maxResults/one-below-the-minimum",
+            "GET",
+            format!("{items}?maxResults=0"),
+            None,
+            "maxResults",
+            BELOW_MINIMUM,
+        ),
+        (
+            "maxResults/far-below-the-minimum",
+            "GET",
+            format!("{items}?maxResults=-250"),
+            None,
+            "maxResults",
+            BELOW_MINIMUM,
+        ),
+        (
+            "maxResults/one-past-the-maximum",
+            "GET",
+            format!("{items}?maxResults=1001"),
+            None,
+            "maxResults",
+            ABOVE_MAXIMUM,
+        ),
+        (
+            "maxResults/far-past-the-maximum",
+            "GET",
+            format!("{items}?maxResults=20000"),
+            None,
+            "maxResults",
+            ABOVE_MAXIMUM,
+        ),
+    ];
+
+    for (case, method, uri, body, member, diagnostic) in rows {
+        let answer = client.send(method, &uri, body).await;
+        assert_field_diagnostics(case, &answer, &one_field(member, diagnostic));
+    }
+
+    // ON each published bound the page size is not refused at all: what the read then answers
+    // is its own suite's to pin — the ARN above names no recommendation, which is a 404.
+    for (case, asked) in [("at-the-minimum", 1), ("at-the-maximum", 1_000)] {
+        let answer = client
+            .send("GET", &format!("{items}?maxResults={asked}"), None)
+            .await;
+        assert_ne!(
+            answer.error_code, VALIDATION_EXCEPTION,
+            "case {case:?}: a page size on the published bound must reach the handler, got \
+             {answer:?}"
+        );
+    }
+}
+
+/// A value a COLLECTION carries that the collection's elements do not admit is refused naming
+/// the COLLECTION MEMBER — the element has no member of its own for a caller to fix — with
+/// the diagnostic for a value the member does not admit.
+///
+/// Rows differ along the form the unadmitted value takes (a token of no vocabulary, a
+/// published member lowercased, a value of a sibling type), along WHICH element of the list
+/// carries it, and along how many of them do: a finding names the member once however many
+/// elements broke the rule. The published values are also sent, where they must not be
+/// refused.
+#[tokio::test]
+async fn a_value_a_collection_carries_is_refused_naming_the_collection() {
+    let client = Client::new();
+
+    // `StartAgentRecommendationGeneration$scope` targets `Scope`, whose `pillars` is a
+    // `@length(1, 5)` `@uniqueItems` list of `Pillar` — `COST_OPTIMIZATION`, `SECURITY`,
+    // `RESILIENCE`, `PERFORMANCE`, `OPERATIONAL_EXCELLENCE` — and `types` is a `@required`
+    // `@length(1, 2)` list of `RecommendationType` (`smithy_query(query="operation",
+    // operation="StartAgentRecommendationGeneration")`, `smithy_query(query="shape",
+    // shape="Scope,Pillar,RecommendationType")`). Every row carries a `types` the model
+    // admits, so only the pillar rule is broken.
+    let generations = format!(
+        "/api/v1/agent-profiles/{}/generations",
+        encode_path_segment(&profile_arn("scoped-generation"))
+    );
+    let scoped = |pillars: Value| -> Option<Value> {
+        Some(json!({ "types": ["ARCHITECTURE"], "scope": { "pillars": pillars } }))
+    };
+
+    let rows: Vec<MemberCase> = vec![
+        (
+            "pillars/a-token-of-no-vocabulary",
+            "POST",
+            generations.clone(),
+            scoped(json!(["SUSTAINABILITY"])),
+            "scope.pillars",
+        ),
+        (
+            "pillars/a-published-member-lowercased",
+            "POST",
+            generations.clone(),
+            scoped(json!(["security"])),
+            "scope.pillars",
+        ),
+        (
+            "pillars/a-value-of-a-sibling-type",
+            "POST",
+            generations.clone(),
+            scoped(json!(["ARCHITECTURE"])),
+            "scope.pillars",
+        ),
+        (
+            "pillars/the-second-element",
+            "POST",
+            generations.clone(),
+            scoped(json!(["SECURITY", "SUSTAINABILITY"])),
+            "scope.pillars",
+        ),
+        (
+            "pillars/two-unadmitted-elements",
+            "POST",
+            generations.clone(),
+            scoped(json!(["SUSTAINABILITY", "GOVERNANCE"])),
+            "scope.pillars",
+        ),
+    ];
+
+    for (case, method, uri, body, member) in rows {
+        let answer = client.send(method, &uri, body).await;
+        assert_field_diagnostics(case, &answer, &one_field(member, INVALID_VALUE));
+    }
+
+    // Every pillar the type publishes is admitted, so the refusals above are about the value:
+    // what the request then answers is the generation surface's own, the profile above naming
+    // no stored profile.
+    for pillar in [
+        "COST_OPTIMIZATION",
+        "SECURITY",
+        "RESILIENCE",
+        "PERFORMANCE",
+        "OPERATIONAL_EXCELLENCE",
+    ] {
+        let answer = client
+            .send("POST", &generations, scoped(json!([pillar])))
+            .await;
+        assert_ne!(
+            answer.error_code, VALIDATION_EXCEPTION,
+            "case {pillar:?}: a published pillar must reach the handler, got {answer:?}"
         );
     }
 }

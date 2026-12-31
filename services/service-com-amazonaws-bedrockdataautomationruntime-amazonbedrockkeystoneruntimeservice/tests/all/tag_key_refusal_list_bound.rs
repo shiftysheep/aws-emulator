@@ -49,6 +49,12 @@ const TAG_KEY_PATTERN: &str = r"(?!aws:)[\p{L}\p{Z}\p{N}_.:/=+\-@]*";
 /// `@length(min: 0, max: 200)` (`smithy_query` shapes `TagList` / `TagKeyList`).
 const MAX_LIST_LENGTH: usize = 200;
 
+/// What a request whose resultant user-tag set would pass the tagging front end's ceiling
+/// is refused with — the other, independent limit on a list of whole tags, asserted here
+/// only where it decides the answer to a list at the modelled maximum.
+const USER_TAG_CEILING_MESSAGE: &str =
+    "Error processing tags: The resultant tag set must not have more than 50 user tags.";
+
 /// A tag key the modelled pattern refuses: it opens with the namespace the expression's
 /// leading look-ahead reserves, which is the half the request boundary cannot compile and
 /// a handler therefore applies.
@@ -207,12 +213,15 @@ async fn submit(router: &MultiServiceRouter, output: &str) -> String {
 }
 
 /// How one operation carries a list of tag keys: the request body built from the keys, the
-/// input path an element of that list reports at, and the collection member's own name.
+/// input path an element of that list reports at, the collection member's own name, and
+/// whether applying that list can GROW the resource's tag set (which the tagging front end
+/// holds to its own, smaller ceiling).
 struct Carrier {
     operation: &'static str,
     body: fn(&str, &[String]) -> Value,
     path: fn(usize) -> String,
     member: &'static str,
+    grows_the_tag_set: bool,
 }
 
 /// `TagResource` and `InvokeDataAutomationAsync` carry whole tags (`tags`);
@@ -224,18 +233,21 @@ const CARRIERS: [Carrier; 3] = [
         body: |arn, keys| json!({"resourceARN": arn, "tags": tags_of(keys)}),
         path: tags_key_path,
         member: "tags",
+        grows_the_tag_set: true,
     },
     Carrier {
         operation: "InvokeDataAutomationAsync",
         body: |_, keys| submission("s3://out-bucket/list-bound/", tags_of(keys)),
         path: tags_key_path,
         member: "tags",
+        grows_the_tag_set: true,
     },
     Carrier {
         operation: "UntagResource",
         body: |arn, keys| json!({"resourceARN": arn, "tagKeys": keys}),
         path: tag_keys_path,
         member: "tagKeys",
+        grows_the_tag_set: false,
     },
 ];
 
@@ -306,30 +318,50 @@ async fn a_malformed_tag_key_is_named_at_every_position_the_list_bound_admits() 
 #[tokio::test]
 async fn a_list_at_its_modelled_maximum_is_admitted_and_one_past_it_names_the_collection() {
     // The bound itself, from both sides: a list of well-formed keys AT the modelled maximum
-    // is admitted, and one element past it is refused — on the COLLECTION member, with no
-    // element position, because the list's length is what failed rather than any one of its
-    // elements. That is the same path rule read at the other end: a path names an element
-    // exactly when an element is at fault.
+    // passes the boundary walk, and one element past it is refused — on the COLLECTION
+    // member, with no element position, because the list's length is what failed rather
+    // than any one of its elements. That is the same path rule read at the other end: a
+    // path names an element exactly when an element is at fault.
+    //
+    // A list at the modelled maximum passing the walk is not the same as being accepted:
+    // the two operations that carry whole tags would GROW the resource's tag set by 200
+    // distinct keys, past the tagging front end's ceiling on a resultant set, so each of
+    // them answers that ceiling's own refusal instead — a different message, naming no
+    // member (the rule itself is asserted row by row in `resultant_tag_set_ceiling`).
+    // `UntagResource` removes keys and grows nothing, so its list at the maximum is
+    // accepted.
     let router = service();
 
     for carrier in &CARRIERS {
         let operation = carrier.operation;
 
-        // A fresh resource per carrier: `TagResource` at the bound fills the resource's tag
-        // list, so a shared one would make a later carrier's request a quota refusal rather
-        // than the admission under test.
+        // A fresh resource per carrier, so one carrier's edits cannot decide another's
+        // answer.
         let arn = submit(&router, &format!("s3://out-bucket/list-bound/{operation}/")).await;
 
         let at_bound = keys_with_offenders_at(MAX_LIST_LENGTH, &[]);
         let answer = call(&router, operation, (carrier.body)(&arn, &at_bound)).await;
-        assert_eq!(
-            answer.status,
-            200,
-            "case the list at its modelled maximum on {operation}: {MAX_LIST_LENGTH} \
-             well-formed keys are within the modelled bound, got {} / {}",
-            answer.status,
-            answer.body
-        );
+        if carrier.grows_the_tag_set {
+            assert_eq!(
+                (answer.status, answer.error_code(), answer.message()),
+                (400, "ValidationException", USER_TAG_CEILING_MESSAGE),
+                "case the list at its modelled maximum on {operation}: {MAX_LIST_LENGTH} \
+                 distinct keys are within the modelled bound, so the refusal must be the \
+                 resultant-set ceiling's and not the list's own length, got {} / {}",
+                answer.status,
+                answer.body
+            );
+        } else {
+            assert_eq!(
+                answer.status,
+                200,
+                "case the list at its modelled maximum on {operation}: {MAX_LIST_LENGTH} \
+                 well-formed keys are within the modelled bound and this operation grows no \
+                 tag set, got {} / {}",
+                answer.status,
+                answer.body
+            );
+        }
 
         let past_bound = keys_with_offenders_at(MAX_LIST_LENGTH + 1, &[]);
         let expected = expected_list_length_message(carrier.member);

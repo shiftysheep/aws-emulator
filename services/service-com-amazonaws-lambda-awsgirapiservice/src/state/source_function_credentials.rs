@@ -212,14 +212,29 @@ pub fn source_function_conditions<Eng: Send + Sync + 'static>(
         .unwrap_or_default()
 }
 
+/// `aws:SecureTransport` — "whether the request was sent using SSL" (the AWS General
+/// Reference's global condition keys) — and the value every request this endpoint serves
+/// carries for it.
+///
+/// An AWS API endpoint is reached over TLS and nothing else, so the key is `true` for every
+/// call a client makes to it and for every in-process call another emulated service makes.
+/// It travels with the DECISION rather than being read off the request, because the transport
+/// a request reached this process over is the emulator's own deployment detail and not a fact
+/// about the call AWS would have served; a statement conditioned on the key is therefore
+/// decided on the value AWS's own endpoint would have carried, rather than left undecidable —
+/// which, for a `Deny`, is read fail-closed and would refuse a call AWS serves.
+const SECURE_TRANSPORT_CONDITION: (&str, &str) = ("aws:SecureTransport", "true");
+
 /// The condition context a call is DECIDED under: the keys the request itself publishes a value
 /// for (`request_context`), with the keys the CREDENTIAL it was signed with fixes chained onto
-/// them.
+/// them, and the keys the ENDPOINT fixes for every call it serves
+/// ([`SECURE_TRANSPORT_CONDITION`]).
 ///
-/// The two readings are chained rather than merged, because a request and the credential it is
-/// signed with fix different keys: what the request carries is read off its own members, and
-/// what the credential carries is read off this directory, under the access key id in the
-/// request's credential scope — the one thing about a request a client cannot choose for itself.
+/// The readings are chained rather than merged, because a request, the credential it is
+/// signed with and the endpoint it reached fix different keys: what the request carries is read
+/// off its own members, what the credential carries is read off this directory, under the
+/// access key id in the request's credential scope — the one thing about a request a client
+/// cannot choose for itself — and what the endpoint carries is true of every call alike.
 /// Every service that authorizes a call a function's code made asks through here, so none of
 /// them has to know how the value was recorded.
 #[must_use]
@@ -237,6 +252,10 @@ pub fn decision_context<Eng: Send + Sync + 'static>(
             &access_key_id,
             SystemTime::now(),
         ))
+        .chain([(
+            SECURE_TRANSPORT_CONDITION.0.to_string(),
+            SECURE_TRANSPORT_CONDITION.1.to_string(),
+        )])
         .collect()
 }
 

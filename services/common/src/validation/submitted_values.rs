@@ -23,6 +23,17 @@ pub(super) struct SubmittedValues {
     pub(super) leaves: Vec<(String, String)>,
     /// Owned bytes recorded so far: path plus value, both caller-sized.
     pub(super) recorded: usize,
+    /// Whether this walk also notes, for each leaf it records, the `@pattern` the model
+    /// declares at that position. Off by default, so a caller that only reads values pays
+    /// neither the trait lookups nor the owned bookkeeping for them.
+    pub(super) patterns: bool,
+    /// For each recorded leaf whose position declares a `@pattern`: that leaf's index in
+    /// `leaves`, the expression as the model wrote it, and whether a clause about it may
+    /// quote the value. Empty unless `patterns`.
+    ///
+    /// An INDEX rather than a second copy of the path and the value: the leaf it speaks for
+    /// is the one this walk already recorded, so nothing of the request is held twice.
+    pub(super) patterned: Vec<(usize, &'static str, bool)>,
     /// Every member position reached, paired with its clause rendering — see
     /// [`submitted_renderings`]. Empty unless `renders`.
     pub(super) renderings: Vec<(String, Option<String>)>,
@@ -248,6 +259,20 @@ impl SubmittedValues {
         self.leaves.push((leaf_path, value.to_string()));
     }
 
+    /// [`Self::record`], noting against the leaf it records the `@pattern` the model declares
+    /// at this position — for a walk that was asked for them ([`Self::patterns`]), and only
+    /// where a leaf was recorded at all, since a note speaks for a leaf this walk holds.
+    pub(super) fn record_declaring(&mut self, schema: &Schema, value: Option<&str>) {
+        let at = self.leaves.len();
+        self.record(value);
+        if !self.patterns || self.leaves.len() == at {
+            return;
+        }
+        if let Some((pattern, sensitive)) = declared_pattern(schema) {
+            self.patterned.push((at, pattern, sensitive));
+        }
+    }
+
     /// Whether the position now being written is one this walk records a rendering for: a
     /// position whose rendering only its PARENT prints never is, and under
     /// [`RecordedPositions::CollectionsOnly`] neither is a leaf or a structure.
@@ -395,13 +420,13 @@ impl SubmittedValues {
         match self.begin_child(true) {
             Some(segment) => {
                 self.path.push(segment);
-                self.record(value);
+                self.record_declaring(schema, value);
                 self.produced_as(schema, rendering, clause);
                 self.path.pop();
                 self.end_child();
             }
             None => self.with_segment(schema, |this| {
-                this.record(value);
+                this.record_declaring(schema, value);
                 this.produced_as(schema, rendering, clause);
             }),
         }
@@ -574,6 +599,38 @@ pub(super) fn declared_members_of(shapes: DeclaringShapes, name: &str) -> Option
         .iter()
         .find(|shape| shape.shape_id().shape_name() == name)
         .map(|shape| declared_members(shape))
+}
+
+/// The `@pattern` the model declares at the position `schema` names, and whether a clause
+/// about that position may quote the value — `None` where the model declares no expression
+/// there.
+///
+/// Read off the position's OWN schema, which is what makes a walk of the built value reach a
+/// member of a structure a body nests however deep it sits: the member schema a codec writes a
+/// leaf against carries that member's constraints, and a collection member carries its ELEMENT
+/// shape's in the wrapper the validating walk reads them from too. The member's own expression
+/// is read first, so a collection is only ever read as its elements' — a collection declares no
+/// expression of its own.
+fn declared_pattern(schema: &Schema) -> Option<(&'static str, bool)> {
+    use ::aws_smithy_schema_server::constraints::{ElementConstraintsTrait, PatternTrait};
+
+    let traits = schema.traits()?;
+    if let Some(declared) = traits.get(&PatternTrait::TRAIT_ID) {
+        let pattern = declared.as_any().downcast_ref::<PatternTrait>()?.regex;
+        return Some((pattern, marked_sensitive(schema)));
+    }
+    let wrapper = traits.get(&ElementConstraintsTrait::TRAIT_ID)?;
+    let element = wrapper.as_any().downcast_ref::<ElementConstraintsTrait>()?;
+    let declared = element.inner().get(&PatternTrait::TRAIT_ID)?;
+    let pattern = declared.as_any().downcast_ref::<PatternTrait>()?.regex;
+    // A collection whose member or whose element shape is `@sensitive` holds no value a
+    // refusal may echo, the reading the validating walk applies to one too.
+    let sensitive = marked_sensitive(schema)
+        || element
+            .inner()
+            .get(&::aws_smithy_schema::traits::SensitiveTrait::TRAIT_ID)
+            .is_some();
+    Some((pattern, sensitive))
 }
 
 impl ShapeSerializer for SubmittedValues {

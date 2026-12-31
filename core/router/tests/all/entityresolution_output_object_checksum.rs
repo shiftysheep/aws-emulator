@@ -16,8 +16,9 @@
 //! `GetObject` and `HeadObject` answer `x-amz-checksum-crc64nvme` with
 //! `x-amz-checksum-type: FULL_OBJECT` to a read that enabled checksum retrieval ("to retrieve
 //! the checksum, this mode must be enabled", `GetObjectRequest$ChecksumMode`) and no checksum
-//! header at all to one that did not. Only the DEFAULT belongs to the store: an object whose
-//! writer named an algorithm is stored and reported under that algorithm unchanged.
+//! header at all to one that did not. Only the DEFAULT belongs to the store, which is why
+//! what a writer that NAMES an algorithm is stored under is pinned by the object store's own
+//! crate rather than here (see the note at the end of this file).
 //!
 //! Only a cross-service suite can pin that: the write belongs to Entity Resolution, the input
 //! table to the AWS Glue Data Catalog and every reading of the written object to Amazon S3,
@@ -74,12 +75,6 @@ const FULL_OBJECT: &str = "FULL_OBJECT";
 const MODE_HEADER: &str = "x-amz-checksum-mode";
 const ENABLED: &str = "ENABLED";
 
-/// `PutObject`'s own `ChecksumAlgorithm` header
-/// (`smithy_query(query="operation",operation="PutObject")` reports
-/// `ChecksumAlgorithm -> x-amz-sdk-checksum-algorithm`), which is how a write below NAMES an
-/// algorithm — and how the oracle asks Amazon S3 for the `CRC64NVME` of given bytes.
-const ALGORITHM_HEADER: &str = "x-amz-sdk-checksum-algorithm";
-
 /// Every `x-amz-checksum-*` header `GetObjectOutput` binds a `Checksum*` member to
 /// (`smithy_query(query="operation",operation="GetObject")` reports `ChecksumCRC32 ->
 /// x-amz-checksum-crc32`, `ChecksumCRC32C`, `ChecksumCRC64NVME`, `ChecksumSHA1`,
@@ -96,23 +91,6 @@ const CHECKSUM_HEADERS: [&str; 10] = [
     "x-amz-checksum-xxhash64",
     "x-amz-checksum-xxhash3",
     "x-amz-checksum-xxhash128",
-];
-
-/// Every value the `ChecksumAlgorithm` enum publishes
-/// (`smithy_query(query="shape",shape="ChecksumAlgorithm")` reports exactly these ten), each
-/// of which a write may NAME — so the round-trip below is asserted over the whole published
-/// set rather than over one algorithm.
-const CHECKSUM_ALGORITHMS: [&str; 10] = [
-    "CRC32",
-    "CRC32C",
-    "SHA1",
-    "SHA256",
-    "CRC64NVME",
-    "SHA512",
-    "MD5",
-    "XXHASH64",
-    "XXHASH3",
-    "XXHASH128",
 ];
 
 /// The CRC-64/NVME of the nine ASCII digits `123456789`, Base64 encoded as a checksum value
@@ -824,74 +802,13 @@ async fn a_matching_jobs_output_object_carries_the_stores_default_full_object_ch
     );
 }
 
-#[tokio::test]
-async fn a_write_that_names_an_algorithm_keeps_it_and_only_an_unnamed_one_takes_the_default() {
-    let router = emulator();
-    given_bucket(&router).await;
-
-    // One row per value the enum publishes, plus the write that names none.
-    let mut cases: Vec<(String, Option<&str>, &str)> = CHECKSUM_ALGORITHMS
-        .iter()
-        .map(|algorithm| {
-            (
-                format!("a write naming {algorithm}"),
-                Some(*algorithm),
-                *algorithm,
-            )
-        })
-        .collect();
-    cases.push((
-        "a write naming no algorithm at all".to_string(),
-        None,
-        DEFAULT_ALGORITHM,
-    ));
-
-    for (case, named, expected) in cases {
-        let key = format!("named/{}", named.unwrap_or("none").to_ascii_lowercase());
-        let body = format!("the object of {case}\n").into_bytes();
-        // A write that names an algorithm declares the digest under it too: "when you send
-        // this header, there must be a corresponding `x-amz-checksum` or `x-amz-trailer`
-        // header sent" (`PutObjectRequest$ChecksumAlgorithm`). The value is the one Amazon S3
-        // itself computes for these bytes under that algorithm ([`s3_checksum_of`]).
-        let declared = match named {
-            Some(algorithm) => Some((
-                format!("x-amz-checksum-{}", algorithm.to_ascii_lowercase()),
-                s3_checksum_of(&router, &case, algorithm, &key.replace('/', "-"), &body).await,
-            )),
-            None => None,
-        };
-        let mut headers: Vec<(&str, &str)> = Vec::new();
-        if let (Some(algorithm), Some((header, digest))) = (named, declared.as_ref()) {
-            headers.push((ALGORITHM_HEADER, algorithm));
-            headers.push((header.as_str(), digest.as_str()));
-        }
-        let written = s3(&router, "PUT", &format!("/{BUCKET}/{key}"), &headers, body).await;
-        assert_eq!(
-            written.status,
-            200,
-            "case {case:?}: the write must succeed, got {} {}",
-            written.status,
-            written.text()
-        );
-
-        let found = listing(&router, &case, &key).await;
-        let entry = blocks_of(&found, "Contents")
-            .into_iter()
-            .find(|entry| opt_element(entry, "Key").as_deref() == Some(key.as_str()))
-            .unwrap_or_else(|| panic!("case {case:?}: the listing must hold {key:?}, got {found}"));
-        let listed_algorithm = opt_element(entry, "ChecksumAlgorithm");
-        assert_eq!(
-            listed_algorithm.as_deref(),
-            Some(expected),
-            "case {case:?}: the listing must report ChecksumAlgorithm {expected}, got \
-             {listed_algorithm:?}"
-        );
-        let listed_type = opt_element(entry, "ChecksumType");
-        assert_eq!(
-            listed_type.as_deref(),
-            Some(FULL_OBJECT),
-            "case {case:?}: the listing must report ChecksumType {FULL_OBJECT}, got \
-             {listed_type:?}"
-        );
-    }
-}
+// The suite that used to close this file — a write that NAMES one of the published
+// `ChecksumAlgorithm` values keeps it, and only a write naming none takes the store's
+// default — is NOT here: it drove Amazon S3 alone (`PutObject` then `ListObjectsV2`, no
+// Entity Resolution and no AWS Glue), so it needed only the service that owns it, and that
+// crate's own target pins the same rule over the whole published set
+// (`services/service-com-amazonaws-s3-amazons3/tests/all/default_object_checksum.rs` for
+// the listing's `ChecksumAlgorithm`/`ChecksumType` and the default a write naming none
+// takes, and `.../write_response_identity.rs` for every value the enum publishes). A
+// single-service suite kept here would only add its compiled code to the one target that
+// links every service crate, whose code has to stay inside the link budget.

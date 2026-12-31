@@ -57,16 +57,24 @@
 //! maximum, which this service rejects as a request body it could not read
 //! ([`client_token_refusal`]).
 //!
+//! A THIRD is not worded here at all, because this seam cannot place it: a value outside an
+//! enumerated member's declared value set is refused where the request BODY is read, and
+//! `override_refusal` is handed the violations alone — with no operation and no request — so
+//! it cannot tell a body member from one bound to the URI. Every modelled operation is
+//! therefore served behind the body-reading layer [`body_door`] mounts, which reads each
+//! violated member's binding off that operation's own input schema.
+//!
 //! A sixth seam is taken as well: `override_protocol`, for the ONE thing about this
 //! service's wire the generic renderer cannot express — the body member a modelled failure
 //! reports its explanatory text in. See [`wire`].
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
 mod attachment_plane;
+mod body_door;
 pub mod chat_websocket;
 mod client_token_refusal;
 mod connection_type_refusal;
@@ -126,6 +134,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// of [`wire`]. Built once here because [`Service::override_protocol`] hands back a
     /// borrow and must never build one per request.
     protocol: wire::ParticipantRestJson,
+    /// Every modelled operation, served behind the layer that READS the request body and
+    /// refuses one it could not read the way this service refuses one ([`body_door`]). Keyed
+    /// by the routing key the generated entry's own protocol resolves, and built once here
+    /// over the SAME shared engine the generated entry threads into every operation.
+    front_door: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -135,8 +148,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            attachments: attachment_plane::AttachmentPlane::new(engine),
+            attachments: attachment_plane::AttachmentPlane::new(Arc::clone(&engine)),
             protocol: wire::ParticipantRestJson::new(),
+            front_door: body_door::table(&engine),
         }
     }
 }
@@ -184,8 +198,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // attachment is named. Naming an OPERATION for it is also what puts the request
         // through the router's own authentication, which is what holds a published URL to the
         // credential it carries. See `attachment_plane`.
-        crate::state::parse_attachment_path(::service_common::request_path(req.uri()))
-            .map(|_| &self.attachments as &dyn ErasedOperation)
+        if crate::state::parse_attachment_path(::service_common::request_path(req.uri()))
+            .is_some()
+        {
+            return Some(&self.attachments as &dyn ErasedOperation);
+        }
+        // Not a re-route either: the key is the one the generated table's own protocol
+        // resolves, and the operation it names is the one served — wrapped in the layer that
+        // READS the request body, so a value outside an enumerated member's set is refused as
+        // the body this service could not read rather than reported as a member constraint
+        // ([`body_door`]). A key the model does not name resolves to `None` here exactly as it
+        // does in the generated table, so the router's routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.front_door.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -198,6 +223,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // for the rest. Replace BOTH the code and the message: a client branches
         // on the code, so a message without its matching code is worse than
         // leaving both alone.
+        //
+        // What reaches this seam is what the body-reading layer in front of every operation
+        // declined ([`body_door`]): a refusal of a value the body CARRIED, or of one the
+        // request carries outside its body.
         //
         // Two refusals this service states itself, each with one fixed sentence of its own
         // rather than a report of the modelled bound:

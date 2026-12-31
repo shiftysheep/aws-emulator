@@ -6,12 +6,11 @@
 //! that key — "you must use the following headers … `x-amz-server-side-encryption-customer-key`"
 //! (`HeadObjectRequest$SSECustomerKey`) — and a `HEAD` response carries NO BODY, so a refusal of
 //! one can state neither a `<Code>` nor a `<Message>`: the status is the whole of what it says.
-//! A metadata read scoped to one PART of such an object and presenting NO key is therefore
-//! answered as a read of something that is not there — HTTP 404 with an empty body — because the
-//! part a `partNumber` addresses is a span of the object's representation, which only that key
-//! recovers. A read of the WHOLE object is a statement about the object rather than about a span
-//! of it and keeps the refusal every reader of that condition answers, and a read presenting a
-//! key that is not the object's own is described either way, as the authorization refusal (403).
+//! A metadata read presenting NO key is therefore answered as a read of something that is not
+//! there — HTTP 404 with an empty body — whether it asks for the WHOLE object or for one PART of
+//! it, because a part is a span of the object's representation and the representation itself is
+//! recovered by the same key. A read presenting a key that is not the object's own is described
+//! either way, as the authorization refusal (403).
 //!
 //! The GET of the same address is another matter: it has a document to word, so it carries S3's
 //! own `InvalidRequest` for a read presenting no key — that half of the rule is pinned by
@@ -53,8 +52,8 @@ type Row = (
 
 /// RULE: a metadata read of an object stored under a customer-provided key answers 403 when it
 /// presents another key, 200 (or 206, part-scoped) when it presents the object's own, and — when
-/// it presents NO key — the refusal of the condition for the whole object against 404 for one
-/// part of it.
+/// it presents NO key — the 404 of a read of something that is not there, for the whole object
+/// and for one part of it alike.
 ///
 /// The rows differ along WHICH key the read presents and along whether the read is scoped to
 /// the whole object or to one of its parts, which is the other way a read of such an object can
@@ -97,9 +96,9 @@ async fn a_metadata_read_of_a_customer_key_object_answers_by_the_key_it_presents
         (
             "presenting no key at all",
             Vec::new(),
-            400,
             404,
-            true,
+            404,
+            false,
             false,
         ),
     ];
@@ -118,8 +117,8 @@ async fn a_metadata_read_of_a_customer_key_object_answers_by_the_key_it_presents
                 "case {case:?} ({scope}): expected HTTP {status}, got {}",
                 headed.status
             );
-            // The key-less PART-scoped read states NO code at all: there is no error document,
-            // so the status is the whole of the answer.
+            // The key-less read states NO code at all, at either scope: there is no error
+            // document, so the status is the whole of the answer.
             assert_eq!(
                 !headed.error_code().is_empty(),
                 states_a_code,
@@ -129,8 +128,12 @@ async fn a_metadata_read_of_a_customer_key_object_answers_by_the_key_it_presents
         }
     }
 
-    // The 404 is the STATUS alone: the GET of that same address, which has a document to word,
-    // states S3's own code for a read presenting no key.
+    // The 404 is the STATUS alone and says nothing about WHY: the GET of that same address,
+    // which has a document to word, states S3's own code and sentence for a read presenting no
+    // key — which is what a reader that cannot open the object reads to report it SKIPPED
+    // rather than absent (the malware scan of such an object, in another service of this
+    // emulator, drives that consumer:
+    // `core/router/tests/all/guardduty_malware_protection_plan_wiring.rs`).
     let keyless = get_object(&router, name, "sealed.bin", "", &[]).await;
     assert_eq!(
         (keyless.status, keyless.error_code().as_str()),
@@ -142,9 +145,9 @@ async fn a_metadata_read_of_a_customer_key_object_answers_by_the_key_it_presents
         text(&keyless)
     );
 
-    // The part-scoped 404 is what a key the bucket holds nothing at answers too, so what tells
-    // the two apart is presenting the key: the object IS there, and a read that presents its key
-    // is served and reports the key it was sealed under.
+    // That 404 is what a key the bucket holds nothing at answers too, so what tells the two
+    // apart is presenting the key: the object IS there, and a read that presents its key is
+    // served and reports the key it was sealed under.
     let absent = send_bytes(
         &router,
         "HEAD",

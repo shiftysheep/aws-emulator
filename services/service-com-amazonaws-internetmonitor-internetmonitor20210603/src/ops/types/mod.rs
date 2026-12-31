@@ -21,6 +21,7 @@ pub mod get_internet_event_types;
 pub mod get_monitor_types;
 pub mod get_query_results_types;
 pub mod get_query_status_types;
+pub mod health_events_config_types;
 pub mod list_health_events_types;
 pub mod list_internet_events_types;
 pub mod list_monitors_types;
@@ -46,6 +47,8 @@ pub use get_monitor_types::*;
 pub use get_query_results_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_query_status_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use health_events_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_health_events_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

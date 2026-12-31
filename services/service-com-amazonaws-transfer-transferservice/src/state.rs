@@ -73,6 +73,7 @@ pub mod connector_endpoint_url;
 pub mod connector_plane;
 pub mod connector_protocol;
 pub mod connector_trusted_host_keys;
+pub mod connector_user_secret;
 pub mod identity_center;
 pub mod remote_storage;
 pub mod sftp_target;
@@ -104,6 +105,12 @@ pub use connector_trusted_host_keys::{
     trusted_host_key_algorithm_refused, ACCEPTED_TRUSTED_HOST_KEY_ALGORITHMS,
     INVALID_HOST_KEY_ALGORITHM,
 };
+
+/// Which values the member naming an SFTP connector's secret admits, and the order the
+/// connector reads that secret's versions in: their own concern, in
+/// [`connector_user_secret`], re-exported here beside the other connector rules the write
+/// path and the connection path read.
+pub use connector_user_secret::{ordered_version_stages, user_secret_arn_refusal};
 
 /// How a write resolves the imported certificates its `CertificateIds` REFERENCE, and
 /// the refusal for one that resolves to nothing: their own concern, in

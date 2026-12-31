@@ -143,6 +143,7 @@ pub fn stated_code_fault(fault: &CodeFault, code: &str) -> CodeFault {
         line,
         column,
         span: POSITION_SPAN,
+        stretch: POSITION_SPAN,
     }
 }
 

@@ -691,7 +691,7 @@ async fn a_refused_assignment_says_why_and_records_nothing() {
         (
             "neither the addresses nor a count",
             assign_params(&subject, &[], 0, false),
-            "MissingParameter",
+            "InvalidParameter",
         ),
         (
             "a negative count",
@@ -922,11 +922,10 @@ async fn naming_more_than_one_way_to_assign_states_the_whole_mutual_exclusion_ru
     let subnet = create_subnet(case, router, &vpc_id, "10.80.51.0/24").await;
     let interface = create_interface(case, router, &subnet, Some("10.80.51.100")).await;
 
-    /// The one sentence EC2 states the rule in: fixed text naming the four parameters as the
-    /// wire spells them, with no value of the request in it.
-    const EXPECTED: &str = "You may specify one and only one of privateIpAddressSet or \
-                            secondaryPrivateIpAddressCount or ipv4Prefixes or ipv4PrefixCount, \
-                            but not more than one of them.";
+    /// The one sentence EC2 states the rule in: fixed text naming the four parameters as that
+    /// sentence names them, with no value of the request in it.
+    const EXPECTED: &str = "Only one of privateIpAddressSet or privateIpAddressCount or \
+                            ipv4PrefixSet or ipv4PrefixCount can be specified.";
 
     // (case, the members the request carries beside the interface id)
     let named = param("PrivateIpAddress.1", "10.80.51.20");

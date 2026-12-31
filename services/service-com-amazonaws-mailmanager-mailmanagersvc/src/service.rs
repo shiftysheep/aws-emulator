@@ -56,7 +56,14 @@
 //! message's download target — are served from [`Service::override_routing_error`], which the
 //! router reaches without asking an authenticator, so those surfaces ask for the credential
 //! themselves before they serve: see [`upload_credential`].
+//!
+//! ## Whether IAM lets a request perform the action it asks for
+//!
+//! Authentication is the framework's; AUTHORIZATION is this service's, and it is taken inside
+//! the operation, before the request is validated or anything is stored, against the
+//! identity-based policies the caller carries: see [`authorization`].
 
+pub mod authorization;
 mod identifier_refusal;
 mod job_identifier;
 mod upload_credential;

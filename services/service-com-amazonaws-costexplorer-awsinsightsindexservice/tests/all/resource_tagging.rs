@@ -8,7 +8,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    MAX_USER_TAGS, RESERVED_TAG_KEY_PREFIX, SERVICE_ARN_PATTERN, USER_TAG_MAXIMUM_REFUSAL,
+    EMPTY_TAG_KEY_LIST_REFUSAL, MAX_USER_TAGS, RESERVED_TAG_KEY_PREFIX, SERVICE_ARN_PATTERN,
+    USER_TAG_MAXIMUM_REFUSAL,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -853,8 +854,10 @@ async fn untag_resource_drops_only_the_keys_it_names() {
     let resources = taggable_resources(&emulator, "untag").await;
 
     // The removal table: rows differ along which keys a request names relative to the set
-    // the resource holds — one of several, several at once, one it never held, none at
-    // all, and a key written with surrounding whitespace.
+    // the resource holds — one of several, several at once, one it never held, and a key
+    // written with surrounding whitespace. A request naming NO key is refused rather than
+    // served, which is
+    // [`untag_resource_must_name_at_least_one_key`]'s.
     let cases: Vec<RemovalCase> = vec![
         (
             "one key of several",
@@ -871,7 +874,6 @@ async fn untag_resource_drops_only_the_keys_it_names() {
             vec!["never-set"],
             vec![("seeded", "at-create")],
         ),
-        ("no key at all", vec![], vec![("seeded", "at-create")]),
         (
             "a key named with surrounding whitespace",
             vec![" seeded "],
@@ -926,5 +928,61 @@ async fn untag_resource_drops_only_the_keys_it_names() {
                 expected_tags(expected)
             );
         }
+    }
+}
+
+/// RULE: a request that names the tag keys to act on must name at least one — the model's
+/// `@length` admits the empty list, the service does not — so an empty list is refused 400
+/// `ValidationException` with Cost Explorer's fixed sentence for it and the resource keeps
+/// every tag it holds.
+///
+/// The rows span the resource types the tagging surface covers, a resource that holds tags
+/// and one that holds none, and the sizes either side of the floor: the empty list, and a
+/// list of one key (which is served, whether or not the resource holds that key).
+#[tokio::test]
+async fn untag_resource_must_name_at_least_one_key() {
+    let emulator = Emulator::start();
+    let tagged = taggable_resources(&emulator, "keyfloor").await;
+    let untagged_monitor = create_monitor(&emulator, "keyfloor-bare", tag_list(&[])).await;
+
+    let mut resources: Vec<(&str, String)> = tagged;
+    resources.push(("an anomaly monitor holding no tag", untagged_monitor));
+
+    for (kind, arn) in &resources {
+        let held = list_tags(&emulator, arn).await;
+        let (status, body) = emulator
+            .call(
+                "UntagResource",
+                &json!({"ResourceArn": arn, "ResourceTagKeys": Vec::<String>::new()}),
+            )
+            .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&body).as_str(),
+                error_message(&body).as_str()
+            ),
+            (400, "ValidationException", EMPTY_TAG_KEY_LIST_REFUSAL),
+            "case {kind:?}: expected the empty-key-list refusal, got {status}: {body}"
+        );
+        let after = list_tags(&emulator, arn).await;
+        assert_eq!(
+            after, held,
+            "case {kind:?}: a refused request changes no tag, expected {held:?}, got {after:?}"
+        );
+
+        // One key over the floor is served, whether or not the resource holds that key.
+        emulator
+            .ok(
+                "UntagResource",
+                &json!({"ResourceArn": arn, "ResourceTagKeys": ["never-set"]}),
+            )
+            .await;
+        let after = list_tags(&emulator, arn).await;
+        assert_eq!(
+            after, held,
+            "case {kind:?}: a key the resource does not hold removes nothing, expected \
+             {held:?}, got {after:?}"
+        );
     }
 }

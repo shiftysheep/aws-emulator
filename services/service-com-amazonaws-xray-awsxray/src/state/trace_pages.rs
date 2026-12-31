@@ -7,28 +7,28 @@
 //! results … the first page contains the most recent results, closest to the end
 //! of the time frame"
 //! (`smithy_query(query="shape",shape="GetTraceSummariesResult")`), so the pages
-//! of one query are the [`TRACE_PAGE_SECONDS`]-long STRETCHES OF THE REQUESTED
-//! WINDOW measured back from that window's own `EndTime`: the first page serves
-//! the last page-length of the window, each further page the page-length before
-//! it, and the stretch that reaches `StartTime` is the last page the query has.
-//! The FIRST page therefore always serves the WHOLE page-length that ends at the
-//! `EndTime` the request named, so a trace recorded moments before that bound is
-//! in the answer however WIDE the window is — a client that writes a segment and
-//! then asks what the last day holds reads it, exactly as the client asking what
-//! the last few minutes hold does — and nothing about what a query answers turns
-//! on where the absolute hour grid happens to fall inside the window asked about.
-//! A trace of an older stretch is never served on the same page as one of a newer
-//! stretch, whatever either page holds, so a caller that walks the query reads the
-//! newest results first and can stop once a page's own stretch of time falls
-//! before the point it cares about.
+//! of one query are the [`TRACE_PAGE_SECONDS`]-long BUCKETS OF THE CLOCK the
+//! requested window reaches over: the first page serves the bucket the window's
+//! own `EndTime` falls in, each further page the bucket before it, and the bucket
+//! that reaches `StartTime` is the last page the query has. The FIRST page
+//! therefore always serves up to the `EndTime` the request named, so a trace
+//! recorded moments before that bound is in the answer however WIDE the window is
+//! — a client that writes a segment and then asks what the last day holds reads
+//! it, exactly as the client asking what the last few minutes hold does. A trace
+//! of an older bucket is never served on the same page as one of a newer bucket,
+//! whatever either page holds, so a caller that walks the query reads the newest
+//! results first and can stop once a page's own stretch of time falls before the
+//! point it cares about — and two traces recorded in different clock buckets are
+//! never read off one page, whatever the hour happens to read when the query is
+//! made.
 //!
 //! A window no longer than ONE stretch is the same rule with nothing left to cut:
-//! it reaches back through no boundary of its own, so it is answered in ONE page
-//! carrying every trace it holds, whatever clock boundaries it happens to straddle
-//! and whatever the clock happens to read. The minutes-wide window a client reads
-//! just after writing is complete in its first answer instead of being deferred to
-//! a page the caller had no reason to ask for, and the identical short window
-//! answers the identical way whenever it is asked.
+//! it is shorter than the buckets the grid is drawn in, so it is answered in ONE
+//! page carrying every trace it holds, whatever clock boundary it happens to
+//! straddle and whatever the clock happens to read. The minutes-wide window a
+//! client reads just after writing is complete in its first answer instead of
+//! being deferred to a page the caller had no reason to ask for, and the identical
+//! short window answers the identical way whenever it is asked.
 //!
 //! Every page's own stretch lies inside the requested window by construction (it is
 //! clipped to `StartTime` and to `EndTime`), so no page ever selects a trace the
@@ -117,23 +117,22 @@ const TOKEN_SEPARATOR: char = ':';
 
 /// The most pages one window is cut into: the widest window a trace query serves
 /// ([`super::MAX_TRACE_SUMMARIES_WINDOW_HOURS`]) is that many page-lengths long,
-/// and a page is a page-length of the window itself. A wider window is refused
-/// before any page is cut, so the cap only bounds the walk below; it never
-/// decides an answer.
-const MAX_WINDOW_PAGES: usize = super::MAX_TRACE_SUMMARIES_WINDOW_HOURS as usize;
+/// and a page is one bucket of the clock, so such a window reaches over one bucket
+/// more than that whenever neither of its bounds sits on the grid. A wider window
+/// is refused before any page is cut, so the cap only bounds the walk below; it
+/// never decides an answer.
+const MAX_WINDOW_PAGES: usize = super::MAX_TRACE_SUMMARIES_WINDOW_HOURS as usize + 1;
 
 /// What a page reading its results out of the stretch `[start, end)` is LABELLED
 /// with — "the start time of this page of results": the start of the bucket of
 /// the clock that stretch ends in, which for a stretch shorter than one bucket is
 /// where the stretch itself begins.
 ///
-/// A stretch a whole page-length long is read out of the bucket of the clock it
-/// ends in, so the label is the start of that bucket — an instant inside the
-/// stretch, which for a stretch cut from the window's own end rather than from the
-/// grid need not be where that stretch begins; a shorter stretch ends in a bucket
-/// it does not fill and is read out as the stretch it is, so the label is the
-/// `start` it begins at. The model constrains no granularity for the member,
-/// so this is the granularity the service reports.
+/// A stretch a whole page-length long is one whole bucket of the clock, so the
+/// label is where that bucket — and therefore that stretch — begins; a shorter
+/// stretch ends in a bucket it does not fill and is read out as the stretch it is,
+/// so the label is the `start` it begins at. The model constrains no granularity
+/// for the member, so this is the granularity the service reports.
 ///
 /// The label is a function of the stretch ALONE: every page cut out of one stretch
 /// carries that stretch's one label, and the identical query reports the identical
@@ -200,8 +199,8 @@ pub struct WindowPage {
     /// the window: `0` is the page the window ends in, which is the first page.
     /// This is what a token names a page by.
     pub index: usize,
-    /// Where the page's own stretch starts: one page-length back from where it
-    /// ends, or the start of the requested window when that falls later. This
+    /// Where the page's own stretch starts: the start of the bucket of the clock
+    /// it reads, or the start of the requested window when that falls later. This
     /// SELECTS the traces the page carries; which instant the answer is LABELLED
     /// with is a separate question ([`WindowPage::approximate_time`]).
     pub start: f64,
@@ -209,22 +208,24 @@ pub struct WindowPage {
     /// window for the first page, and the start of the page before it after
     /// that.
     pub end: f64,
-    /// The index of the next page — the page-length before this one — while the
-    /// requested window reaches into one, and `None` for the page that reaches
-    /// the start of the window, after which the query has nothing left to serve.
+    /// The index of the next page — the bucket of the clock before this one —
+    /// while the requested window reaches into one, and `None` for the page that
+    /// reaches the start of the window, after which the query has nothing left to
+    /// serve.
     pub earlier: Option<usize>,
 }
 
-/// Where the `index`th page's own stretch BEGINS: `index + 1` page-lengths back
-/// from the `end` of the requested WINDOW.
+/// Where the `index`th page's own stretch BEGINS: `index` buckets of the clock
+/// back from the bucket the `end` of the requested WINDOW falls in.
 ///
-/// Measured from the window's own end rather than from a boundary of the clock,
-/// so the first page always serves the whole page-length that ends at the
-/// `EndTime` the request named: what a query answers then follows from the bounds
-/// the caller asked about, and a trace recorded just before that end is on the
-/// first page of a window of any width. Where each page is LABELLED is read off
-/// the clock's own buckets, which is a separate question
-/// ([`window_approximate_time`]).
+/// Read off the clock's own grid rather than measured back from the window's end,
+/// because a page of this read is one bucket of the clock: that is what makes two
+/// traces recorded in different buckets fall on different pages whatever the hour
+/// reads when the query is made, and it is the instant the page is then LABELLED
+/// with ([`window_approximate_time`]). The first page still serves up to the
+/// `EndTime` the request named — it is the bucket that bound falls in, clipped to
+/// it — so a trace recorded just before that end is on the first page of a window
+/// of any width.
 ///
 /// Both the start and the end of every page are read from this one expression,
 /// so the instant one page ends at is bit-for-bit the instant the page before it
@@ -237,15 +238,15 @@ pub struct WindowPage {
 /// far edge of that range answers rather than ending the request.
 fn page_start(end: f64, index: usize) -> f64 {
     #[allow(clippy::cast_precision_loss)]
-    let pages = (index + 1) as f64;
-    end - page_seconds() * pages
+    let buckets = index as f64;
+    bucket_start(end) - page_seconds() * buckets
 }
 
 /// How many pages the window `[start, end)` is served in.
 ///
 /// A window no longer than one page-length is ONE page; a longer one is one page
-/// per page-length it reaches back through from its own end, with the last page
-/// clipped to the start of the window ([`window_page`]).
+/// per bucket of the clock it reaches over, with the first page clipped to the
+/// end of the window and the last one to its start ([`window_page`]).
 ///
 /// Zero for a window that names no interval (an `EndTime` at or before the
 /// `StartTime`): there is no step to serve, which the caller answers as the one
@@ -266,7 +267,8 @@ pub fn window_page_count(start: f64, end: f64) -> usize {
     // The smallest number of pages whose last one reaches back to the start of the
     // window. Walked rather than divided, so the count cannot disagree with the
     // boundaries [`page_start`] produces and a sliver of the window be left on
-    // no page at all.
+    // no page at all. `page_start(end, 0)` is the start of the bucket `end` falls
+    // in, so a window that does not reach past it is the one page that bucket is.
     (1..MAX_WINDOW_PAGES)
         .find(|pages| page_start(end, *pages - 1) <= start)
         .unwrap_or(MAX_WINDOW_PAGES)
@@ -295,6 +297,9 @@ pub fn window_page(start: f64, end: f64, index: usize) -> Option<WindowPage> {
             earlier: None,
         });
     }
+    // The first page ends at the `EndTime` asked about rather than at the top of
+    // the bucket it falls in, the window naming no instant past it; every later
+    // page ends where the page ahead of it begins.
     Some(WindowPage {
         index,
         start: page_start(end, index).max(start),

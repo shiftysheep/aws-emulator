@@ -163,16 +163,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut state = state.lock();
 
-        // `IdempotencyToken` is `@idempotencyToken`: a token already spent on a
-        // constraint replays that constraint instead of minting a second one. A token
-        // whose constraint has since been deleted is no longer a replay and falls
-        // through to a fresh create.
-        if let Some(constraint) = state.replayed_constraint(&input.idempotency_token) {
-            return Ok(CreateConstraintOutput {
-                constraint_detail: Some(constraint.detail()),
-                constraint_parameters: Some(constraint.parameters.clone()),
-                status: Some(constraint.status(std::time::SystemTime::now()).to_string()),
-            });
+        // `IdempotencyToken` is `@idempotencyToken`: a token already spent on THIS request
+        // replays the constraint it created instead of minting a second one, while the same
+        // token spent on other parameters asks for a different constraint and is refused as
+        // a bad parameter (`crate::state::TOKEN_PARAMETER_MISMATCH`). A token whose
+        // constraint has since been deleted is no longer a replay and falls through to a
+        // fresh create.
+        let fingerprint = crate::state::request_fingerprint(&[
+            ("PortfolioId", &input.portfolio_id),
+            ("ProductId", &input.product_id),
+            ("Parameters", &input.parameters),
+            ("Type", &input.r#type),
+            ("Description", input.description.as_deref().unwrap_or_default()),
+            (
+                "AcceptLanguage",
+                input.accept_language.as_deref().unwrap_or_default(),
+            ),
+        ]);
+        match state.replayed_constraint(&input.idempotency_token, &fingerprint) {
+            crate::state::TokenedCreate::Replayed(constraint) => {
+                return Ok(CreateConstraintOutput {
+                    constraint_detail: Some(constraint.detail()),
+                    constraint_parameters: Some(constraint.parameters.clone()),
+                    status: Some(constraint.status(std::time::SystemTime::now()).to_string()),
+                })
+            }
+            crate::state::TokenedCreate::Mismatched => {
+                return Err(CreateConstraintErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
+                    },
+                )
+                .into())
+            }
+            crate::state::TokenedCreate::Fresh => {}
         }
 
         // "A constraint applies to a specific instance of a product within a certain
@@ -265,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let parameters = constraint.parameters.clone();
         let status = constraint.status(created_at);
         state.constraints.insert(id.clone(), constraint);
-        state.remember_constraint_token(input.idempotency_token, id);
+        state.remember_constraint_token(input.idempotency_token, id, fingerprint);
 
         Ok(CreateConstraintOutput {
             constraint_detail: Some(detail),

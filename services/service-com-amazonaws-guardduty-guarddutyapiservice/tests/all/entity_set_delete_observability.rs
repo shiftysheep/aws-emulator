@@ -19,11 +19,10 @@
 //! an `ExpectedBucketOwner`, the number of tags, the size of the name and the number of
 //! sets deleted under one detector:
 //!
-//! 1. A served delete is ACCEPTED and then REPORTED: from the first call after it the
-//!    read of that id answers 200 with a status the set's own enum carries for a
-//!    deletion (`DELETE_PENDING`, then the terminal `DELETED` the clock owes), while
-//!    the update and a second delete are refused with the entity sets' absence
-//!    refusal. Which is what lets a client confirm a deletion by reading the id back.
+//! 1. A served delete TAKES THE SET AWAY: from the first call after it the
+//!    read of that id is refused with the entity sets' absence refusal, as are the
+//!    update and a second delete. Which is what lets a client confirm a deletion by
+//!    reading the id back.
 //! 2. The set stops being one the detector HOLDS the instant the delete is served:
 //!    the listing stops naming it, an update and a second delete are refused
 //!    while a live sibling of the same family still reads back with the status its own
@@ -43,7 +42,7 @@ use crate::set_delete_terminality::{
     assert_entity_set_absent, ABSENT_SET_ID,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -273,9 +272,9 @@ impl Family {
     }
 
     /// Assert every one of a handful of consecutive calls on `set_id` answers what a
-    /// deleted set answers: the read reports the deletion, and the update and the
-    /// delete are refused the set the detector no longer holds — so the acceptance is
-    /// settled rather than a phase a caller can write its way out of.
+    /// deleted set answers: the read, the update and the delete are all refused the set
+    /// the detector no longer holds — so the removal is settled rather than a phase a
+    /// caller can write its way out of.
     async fn assert_deleted_everywhere(
         &self,
         router: &Router,
@@ -283,24 +282,12 @@ impl Family {
         set_id: &str,
         case: &str,
     ) {
-        // A delete is ACCEPTED when it is served, so the FIRST call after it already
-        // answers for a set the detector no longer holds: the update and a second
-        // delete are refused, while the READ reports the deletion itself — or, once the
-        // clock has taken the retained record away, the same absence. Nothing here
-        // waits: a write that still landed would be the defect.
+        // A delete takes the set away when it is served, so the FIRST call after it
+        // already answers for a set the detector no longer holds. Nothing here waits: a
+        // read that still answered, or a write that still landed, would be the defect.
         for attempt in 1..=REPEATED_CALLS {
             let (status, body) = self.get(router, detector_id, set_id).await;
-            let read_case = format!("{case}: read {attempt}");
-            if status == 200 {
-                let reported = body["status"].as_str().unwrap_or_default();
-                assert!(
-                    [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
-                    "case {read_case:?}: a read of a deleted set reports the deletion, got \
-                     {body:?}"
-                );
-            } else {
-                assert_entity_set_absent(&read_case, status, &body, set_id);
-            }
+            assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, set_id);
 
             let (status, body) = self.update_raw(router, detector_id, set_id).await;
             assert_entity_set_absent(&format!("{case}: update {attempt}"), status, &body, set_id);
@@ -316,7 +303,7 @@ impl Family {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_deleted_entity_set_reports_its_deletion_to_every_operation() {
+async fn a_deleted_entity_set_is_refused_to_every_operation() {
     for family in &FAMILIES {
         // Every row's store and deleted id, kept so the id a delete took away is
         // checked AGAIN at the end of the family's rows, after a replacement set was
@@ -355,8 +342,8 @@ async fn a_deleted_entity_set_reports_its_deletion_to_every_operation() {
 
             family.delete(&router, &detector_id, &set_id, case).await;
 
-            // Rule 1: the acceptance reaches every call on the id at once — the read
-            // reports the deletion while the update and a second delete are refused —
+            // Rule 1: the removal reaches every call on the id at once — the read, the
+            // update and a second delete are all refused —
             // however often they are repeated.
             family
                 .assert_deleted_everywhere(&router, &detector_id, &set_id, case)
@@ -466,7 +453,7 @@ async fn deleting_an_entity_set_leaves_its_live_siblings_alone() {
             "case {case:?}: the listing must name exactly the live set, got {listing:?}"
         );
 
-        // Every deleted id reports its own deletion and takes no write, while the
+        // Every deleted id is refused to every call, while the
         // live sibling is untouched by those refusals.
         for id in &deleted {
             family

@@ -23,7 +23,7 @@
 //! write path, the `@readonly` POST read path, the `@idempotent` DELETE, and the listing
 //! that resolves the ARN out of a FILTER rather than out of the URI), how the ARN came to
 //! be absent (never minted at all, versus minted by this emulator and then deleted — the
-//! create/delete/update lifecycle), the ARN's partition, region, account and resource-id
+//! create/delete/update lifecycle), the ARN's partition, account and resource-id
 //! length, and, for the write path, which of the request's other members are carried.
 
 use std::sync::Arc;
@@ -110,9 +110,12 @@ const PUBLIC_BLUEPRINT_ARN: &str =
 /// (source: `smithy_query(operation="UpdateDataAutomationProject")`) and name no project
 /// any create ever minted.
 ///
-/// The rows span the pattern: every partition it admits, a short and a long region, two
-/// accounts, and the resource id at both published bounds of `{12,36}` as well as in
-/// between.
+/// The rows span the pattern: every partition it admits, two accounts, and the resource id
+/// at both published bounds of `{12,36}` as well as in between. Every one of them carries
+/// the REGION the requests below are signed for, because an ARN naming another Region is
+/// refused before any lookup and so never reaches the refusal under test
+/// (`src/state/library_arn.rs` states that rule, and
+/// `tests/all/library_arn_region_admission.rs` is the suite for it).
 fn never_minted_arns() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -121,13 +124,13 @@ fn never_minted_arns() -> Vec<(&'static str, String)> {
         ),
         (
             "aws-cn partition, hyphenated resource id",
-            "arn:aws-cn:bedrock:cn-north-1:111111111111:data-automation-project/4d1f-2222-3333-4444"
+            "arn:aws-cn:bedrock:us-east-1:111111111111:data-automation-project/4d1f-2222-3333-4444"
                 .to_string(),
         ),
         (
             "aws-us-gov partition, resource id at the 36-character upper bound",
             format!(
-                "arn:aws-us-gov:bedrock:us-gov-west-1:222222222222:data-automation-project/{}",
+                "arn:aws-us-gov:bedrock:us-east-1:222222222222:data-automation-project/{}",
                 "abcdefghijklmnopqrstuvwxyz0123456789"
             ),
         ),

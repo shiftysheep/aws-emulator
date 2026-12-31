@@ -63,7 +63,7 @@ const VACATED: &[(&str, &str, &str)] = &[
     ("cloudtrail", "L-BEC68768", "Concurrent queries"),
     (
         "cloudtrail",
-        "L-1568E18E",
+        "L-9387CED7",
         "Transactions per second (TPS) for the StartDashboardRefresh API",
     ),
 ];

@@ -7,9 +7,11 @@
 //!
 //! When one submitted value breaks BOTH the expression its member is held to and a `@length`
 //! bound that member declares, the refusal is ONE `ValidationException` of two clauses, and
-//! the clause about the EXPRESSION is stated before the clause about the bound — at every
-//! member of the custom-key-store operations, whichever bound the value broke and whether the
-//! expression is one the model declares or a character class the front door publishes
+//! WHICH of the two leads is a property of the MEMBER the clauses name, not of the bound the
+//! value broke, of the operation that carries the member or of whether the expression is one
+//! the model declares or a character class the front door publishes: the custom key store's
+//! NEW NAME and the CloudHSM CLUSTER ID state their bound ahead of their expression, every
+//! other custom-key-store member states its expression ahead of its bounds
 //! (`crate::service::stated_clause_order`,
 //! `crate::service::published_character_classes`).
 //!
@@ -47,6 +49,10 @@ const CLUSTER_EXPRESSION: &str = "cluster-[2-7a-zA-Z]{11,16}";
 /// once.
 const SHORT_CLUSTER_ID: &str = "cluster-ABCDEFGHIJ";
 
+/// A cluster id one character past the 24 its shape admits, whose tail is seventeen
+/// characters long — so it breaks the ceiling and the expression at once.
+const LONG_CLUSTER_ID: &str = "cluster-abcdefghijkmnopqr";
+
 /// The clause a refusal states for a value outside an expression.
 fn pattern_clause(value: &str, member: &str, expression: &str) -> String {
     format!(
@@ -76,9 +82,9 @@ fn stated(clauses: &[String]) -> String {
 }
 
 /// A value breaking a member's expression and one of its `@length` bounds is refused with the
-/// expression clause first and the bound clause second.
+/// two clauses in that MEMBER's own order.
 #[tokio::test]
-async fn an_expression_clause_precedes_the_bound_clause_of_the_same_member() {
+async fn the_two_clauses_of_one_member_are_stated_in_that_members_order() {
     let router = router();
 
     // A new name one character past the 256 its shape admits, every character of which is
@@ -92,27 +98,27 @@ async fn an_expression_clause_precedes_the_bound_clause_of_the_same_member() {
     // (case, the operation, the request, the clauses in the order the refusal states them)
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
-            "an empty new name: the class, then its floor",
+            "an empty new name: its floor, then the class",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": ""}),
             vec![
-                pattern_clause("", "newCustomKeyStoreName", NAME_CLASS),
                 length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
+                pattern_clause("", "newCustomKeyStoreName", NAME_CLASS),
             ],
         ),
         (
-            // The CEILING of the same member falls behind the class as well, so the order is
+            // The CEILING of the same member leads the class as well, so the order is
             // the member's and not the bound's.
-            "a new name past its ceiling: the class, then its ceiling",
+            "a new name past its ceiling: its ceiling, then the class",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": &long_name}),
             vec![
-                pattern_clause(&long_name, "newCustomKeyStoreName", NAME_CLASS),
                 length_clause(
                     &long_name,
                     "newCustomKeyStoreName",
                     "length less than or equal to 256",
                 ),
+                pattern_clause(&long_name, "newCustomKeyStoreName", NAME_CLASS),
             ],
         ),
         (
@@ -135,16 +141,16 @@ async fn an_expression_clause_precedes_the_bound_clause_of_the_same_member() {
         (
             // A MODELLED expression rather than a published class, broken together with the
             // member's floor.
-            "a cluster id under its floor: the modelled expression, then its floor",
+            "a cluster id under its floor: its floor, then the modelled expression",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": short_cluster}),
             vec![
-                pattern_clause(short_cluster, "cloudHsmClusterId", CLUSTER_EXPRESSION),
                 length_clause(
                     short_cluster,
                     "cloudHsmClusterId",
                     "length greater than or equal to 19",
                 ),
+                pattern_clause(short_cluster, "cloudHsmClusterId", CLUSTER_EXPRESSION),
             ],
         ),
         (
@@ -152,12 +158,26 @@ async fn an_expression_clause_precedes_the_bound_clause_of_the_same_member() {
             "CreateCustomKeyStore",
             json!({"CustomKeyStoreName": "a key store", "CloudHsmClusterId": short_cluster}),
             vec![
-                pattern_clause(short_cluster, "cloudHsmClusterId", CLUSTER_EXPRESSION),
                 length_clause(
                     short_cluster,
                     "cloudHsmClusterId",
                     "length greater than or equal to 19",
                 ),
+                pattern_clause(short_cluster, "cloudHsmClusterId", CLUSTER_EXPRESSION),
+            ],
+        ),
+        (
+            // The CEILING of the same member leads the expression as well.
+            "a cluster id past its ceiling: its ceiling, then the modelled expression",
+            "UpdateCustomKeyStore",
+            json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": LONG_CLUSTER_ID}),
+            vec![
+                length_clause(
+                    LONG_CLUSTER_ID,
+                    "cloudHsmClusterId",
+                    "length less than or equal to 24",
+                ),
+                pattern_clause(LONG_CLUSTER_ID, "cloudHsmClusterId", CLUSTER_EXPRESSION),
             ],
         ),
         (
@@ -215,10 +235,10 @@ async fn an_expression_clause_precedes_the_bound_clause_of_the_same_member() {
 }
 
 /// A request breaking THREE members at once keeps the pairing: every clause is stated exactly
-/// once and each member's expression clause still precedes that member's bound clause,
-/// wherever the members themselves fall in the message.
+/// once and each member's two clauses still stand in that member's own order, wherever the
+/// members themselves fall in the message.
 #[tokio::test]
-async fn each_members_expression_clause_leads_its_own_bound_clause() {
+async fn each_members_clauses_keep_that_members_order() {
     let router = router();
     let short_cluster = SHORT_CLUSTER_ID;
 
@@ -249,17 +269,19 @@ async fn each_members_expression_clause_leads_its_own_bound_clause() {
         "case three broken members: expected six clauses, got {clauses:?}"
     );
 
-    // (the member, its expression clause, its bound clause)
+    // (the member, its expression clause, its bound clause, whether the bound leads)
     let members = [
         (
             "customKeyStoreId",
             pattern_clause("", "customKeyStoreId", ID_CLASS),
             length_clause("", "customKeyStoreId", "length greater than or equal to 1"),
+            false,
         ),
         (
             "newCustomKeyStoreName",
             pattern_clause("", "newCustomKeyStoreName", NAME_CLASS),
             length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
+            true,
         ),
         (
             "cloudHsmClusterId",
@@ -269,10 +291,11 @@ async fn each_members_expression_clause_leads_its_own_bound_clause() {
                 "cloudHsmClusterId",
                 "length greater than or equal to 19",
             ),
+            true,
         ),
     ];
 
-    for (member, expression, bound) in members {
+    for (member, expression, bound, bound_leads) in members {
         let at = |clause: &str| {
             clauses
                 .iter()
@@ -282,10 +305,11 @@ async fn each_members_expression_clause_leads_its_own_bound_clause() {
                 })
         };
         let (expression_at, bound_at) = (at(&expression), at(&bound));
-        assert!(
-            expression_at < bound_at,
-            "case {member:?}: expected the expression clause ahead of the bound clause, got \
-             them at {expression_at} and {bound_at} in {clauses:?}"
+        assert_eq!(
+            bound_at < expression_at,
+            bound_leads,
+            "case {member:?}: expected the bound clause to lead: {bound_leads}, got the \
+             expression at {expression_at} and the bound at {bound_at} in {clauses:?}"
         );
     }
 }

@@ -8,10 +8,10 @@
 //! data that's available for any other data collection activity"
 //! (`smithy_query(query="shape",shape="DataProtectionConfig")`) — so a component a
 //! protection names reads back from `GetSampledRequests` as what the protection's action
-//! produces: the fixed token `REDACTED` for `SUBSTITUTION` and a one-way hash for `HASH`
-//! ("Substitution example: `REDACTED`", "One-way hash example:
-//! `ade099751dEXAMPLEHASH2ea9f3393f80dd5d3bEXAMPLEHASH966ae0d3cd5a1e`",
-//! `DataProtection$Action`). Everything the protection does not name reads back exactly as
+//! produces: the fixed token `REDACTED` for `SUBSTITUTION` ("Substitution example:
+//! `REDACTED`", `DataProtection$Action`) and, for `HASH`, "a one-way hash" of the value —
+//! the SHA-256 digest of it, shown as the 44 characters the standard base64 alphabet
+//! renders those 32 bytes in. Everything the protection does not name reads back exactly as
 //! the client sent it, and the request is still INSPECTED as it arrived: protecting a
 //! component hides it from what WAF keeps, it does not stop a rule from matching on it.
 //!
@@ -196,9 +196,12 @@ fn header_of(sample: &Value, name: &str) -> String {
 }
 
 /// Whether `shown` is a one-way hash of something rather than a value a client wrote: the
-/// 64 hexadecimal characters the action's published example is long.
+/// 44 characters the standard base64 alphabet renders a 32-byte digest in, which is what
+/// a client that stores, compares or decodes the shown token reads.
 fn is_one_way_hash(shown: &str) -> bool {
-    shown.len() == 64 && shown.chars().all(|digit| digit.is_ascii_hexdigit())
+    shown.len() == 44
+        && ::base64::Engine::decode(&::base64::engine::general_purpose::STANDARD, shown)
+            .is_ok_and(|digest| digest.len() == 32)
 }
 
 /// A protected component reads back from a stored sample as what the protection's action
@@ -275,9 +278,20 @@ async fn a_protected_component_is_never_shown_as_the_client_sent_it() {
             _ => {
                 // The protected component shows a digest of the value WHEREVER it sat:
                 // on its own for a whole-component protection, and in place of the one
-                // value for a protection that names a key inside a component.
+                // value for a protection that names a key inside a component. The token
+                // itself carries the `=` base64 pads a digest with, so each piece is
+                // tested both whole and as the value of a `key=value` pair.
+                let hashed = shown
+                    .split(['?', '&', ';', ' '])
+                    .flat_map(|piece| {
+                        [
+                            piece,
+                            piece.split_once('=').map_or(piece, |(_key, value)| value),
+                        ]
+                    })
+                    .any(is_one_way_hash);
                 assert!(
-                    shown.split(['=', '?', '&', ';', ' ']).any(is_one_way_hash),
+                    hashed,
                     "case {:?}: expected a one-way hash of the value, got {shown:?}",
                     case.case
                 );

@@ -656,7 +656,7 @@ async fn the_document_always_reports_its_variants_and_its_light() {
         "",
         "traffic=All&buildings=Buildings3D",
         "terrain=Hillshade",
-        "terrain=Terrain3D&poi-density=Off",
+        "terrain=Terrain3D",
     ];
     let mut lights: BTreeSet<String> = BTreeSet::new();
     let mut advertised: BTreeSet<String> = BTreeSet::new();

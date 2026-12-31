@@ -4,9 +4,8 @@
 //!
 //! This module owns the persisted shape of every chat configuration and every custom
 //! action the service stores, plus the few helpers their handlers share (the ARN forms,
-//! which chatbot resource an ARN names, the request's region, and the record ->
-//! modelled-shape projections). Handlers reach it through [`service_state`]; nothing here
-//! is per-request.
+//! which chatbot resource an ARN names, and the record -> modelled-shape projections).
+//! Handlers reach it through [`service_state`]; nothing here is per-request.
 //!
 //! It also owns the registries of chat workspaces AUTHORIZED with the account — Slack
 //! workspaces, which a channel configuration has to name one of, and Microsoft Teams
@@ -27,10 +26,6 @@ use crate::ops::types::{
     CustomActionAttachment, CustomActionDefinition, SlackChannelConfiguration, SlackWorkspace, Tag,
     TeamsChannelConfiguration,
 };
-
-/// The region an ARN carries when the request is unsigned, so no SigV4 credential
-/// scope names one. `us-east-1` is the emulator-wide default region.
-pub const DEFAULT_REGION: &str = "us-east-1";
 
 /// The `chatbot` ARN service namespace (`OPERATIONS.md`: "ARN namespace: chatbot").
 ///
@@ -72,8 +67,8 @@ pub const MAX_ASSOCIATIONS_PER_CONFIGURATION: usize = MAX_PAGE_SIZE;
 /// response can carry, whatever the store holds.
 pub const MAX_PAGE_SIZE: usize = 100;
 
-/// The most Slack channel configurations this store holds AT ALL — across every
-/// region, so no request can carve out a fresh budget by signing for another one.
+/// The most Slack channel configurations this store holds AT ALL — the whole account's,
+/// so no request can carve out a fresh budget by signing for another region.
 ///
 /// AWS enforces a service quota on chat configurations per account; the model does not
 /// carry the number, so this bound is the emulator's own: it is what keeps repeated
@@ -104,9 +99,9 @@ pub const MAX_CHIME_WEBHOOK_CONFIGURATIONS: usize = MAX_PAGE_SIZE;
 /// emulator's memory without limit.
 pub const MAX_MICROSOFT_TEAMS_CHANNEL_CONFIGURATIONS: usize = MAX_PAGE_SIZE;
 
-// A `Describe` that names no `MaxResults` answers a region's configurations in ONE page
-// with no `NextToken`. That holds only while the store cannot hold more than one page,
-// so the two bounds are tied here rather than left to drift apart.
+// A `Describe` that names no `MaxResults` answers the account's configurations in ONE
+// page with no `NextToken`. That holds only while the store cannot hold more than one
+// page, so the two bounds are tied here rather than left to drift apart.
 const _: () = assert!(MAX_SLACK_CHANNEL_CONFIGURATIONS <= MAX_PAGE_SIZE);
 const _: () = assert!(MAX_CHIME_WEBHOOK_CONFIGURATIONS <= MAX_PAGE_SIZE);
 const _: () = assert!(MAX_MICROSOFT_TEAMS_CHANNEL_CONFIGURATIONS <= MAX_PAGE_SIZE);
@@ -393,6 +388,25 @@ impl ComAmazonawsChatbotWheatleyorchestration20171011State {
         self.chime_webhook_configurations
             .get_mut(chat_configuration_arn)
             .map(|record| &mut record.tags)
+    }
+
+    /// The tags the chatbot resource `arn` names HOLDS, or `None` when this store holds no
+    /// resource under that ARN.
+    ///
+    /// The ARN names the resource and its type, so the type decides which map the tags are
+    /// read from ([`chatbot_resource_kind`], the same reading the ARN-addressed tagging
+    /// operations take). It is the ONE place a caller that does not care which kind of
+    /// chatbot resource it addressed reads tags from — the authorization gate
+    /// ([`crate::service::authorization`]), which answers them as `aws:ResourceTag/<key>`.
+    pub fn resource_tags(&self, arn: &str) -> Option<&BTreeMap<String, String>> {
+        match chatbot_resource_kind(arn) {
+            ChatbotResourceKind::CustomAction => {
+                self.custom_actions.get(arn).map(|record| &record.tags)
+            }
+            ChatbotResourceKind::ChatConfiguration | ChatbotResourceKind::Other => {
+                self.chat_configuration_tags(arn)
+            }
+        }
     }
 
     /// The authorized workspace `slack_team_id` names, or `None` when no workspace with
@@ -776,9 +790,6 @@ impl MicrosoftTeamsConfiguredTeamRecord {
 pub struct SlackChannelConfigRecord {
     pub chat_configuration_arn: String,
     pub configuration_name: String,
-    /// The region the configuration lives in, the one its ARN names. Chat
-    /// configurations are regional, so a listing answers only its own region's.
-    pub region: String,
     pub slack_team_id: String,
     pub slack_team_name: String,
     pub slack_channel_id: String,
@@ -903,9 +914,6 @@ impl CustomActionRecord {
 pub struct ChimeWebhookConfigRecord {
     pub chat_configuration_arn: String,
     pub configuration_name: String,
-    /// The region the configuration lives in, the one its ARN names. Chat
-    /// configurations are regional, so a listing answers only its own region's.
-    pub region: String,
     pub webhook_description: String,
     pub webhook_url: String,
     pub iam_role_arn: String,
@@ -954,9 +962,6 @@ impl ChimeWebhookConfigRecord {
 pub struct MicrosoftTeamsChannelConfigRecord {
     pub chat_configuration_arn: String,
     pub configuration_name: String,
-    /// The region the configuration lives in, the one its ARN names. Chat
-    /// configurations are regional, so a listing answers only its own region's.
-    pub region: String,
     /// The Microsoft Teams channel the configuration delivers to.
     pub channel_id: String,
     pub channel_name: Option<String>,
@@ -1035,52 +1040,53 @@ pub fn custom_action_arn(action_name: &str) -> String {
 
 /// The `ChatConfigurationArn` of a chat configuration of kind `kind` (the ARN
 /// resource-path segment that names the chat client: `slack-channel`,
-/// `chime-webhook`): `arn:aws:chatbot:{region}:{account}:chat-configuration/{kind}/{name}`.
+/// `chime-webhook`): `arn:aws:chatbot::{account}:chat-configuration/{kind}/{name}`.
 ///
-/// Built through `emulator_server::emulator_arn`, so the account segment is the one
-/// canonical emulator account id and no ARN is assembled by hand.
+/// A chat configuration is scoped to the ACCOUNT, not to a region, so its ARN carries an
+/// EMPTY region segment — the form AWS Chatbot answers a create with, and one the model's
+/// `ChatConfigurationArn` pattern allows, its region segment being `[A-Za-z0-9_/.-]{0,63}`
+/// (`smithy_query` shape=ChatConfigurationArn), i.e. zero length included. One
+/// configuration name of one chat client is therefore one configuration for the whole
+/// account, whichever region a request is signed for, and every ARN-addressed operation
+/// (`Update`, `Delete`, `TagResource`, `ListTagsForResource`) and every listing answers
+/// the same configuration whatever region the request is addressed to.
 ///
-/// An ARN fully qualifies a configuration, its region included. That is why the
-/// ARN-addressed operations (`Update`, `Delete`, `TagResource`, `ListTagsForResource`)
-/// look a record up by ARN alone and ignore the signing region, while a listing — which
-/// has no ARN to go on — filters on the region the request is addressed to.
-pub fn chat_configuration_arn(region: &str, kind: &str, configuration_name: &str) -> String {
+/// Built through `emulator_server::emulator_arn` with the empty region that function
+/// documents for an account-scoped resource, so the account segment is the one canonical
+/// emulator account id and no ARN is assembled by hand.
+pub fn chat_configuration_arn(kind: &str, configuration_name: &str) -> String {
     ::emulator_server::emulator_arn(
         ARN_SERVICE,
-        region,
-        &format!("chat-configuration/{kind}/{configuration_name}"),
+        "",
+        &format!("{CHAT_CONFIGURATION_RESOURCE_TYPE}/{kind}/{configuration_name}"),
     )
 }
 
 /// The `ChatConfigurationArn` of a Slack channel configuration:
-/// `arn:aws:chatbot:{region}:{account}:chat-configuration/slack-channel/{name}`.
-pub fn slack_channel_configuration_arn(region: &str, configuration_name: &str) -> String {
-    chat_configuration_arn(region, CHAT_CONFIGURATION_KIND_SLACK, configuration_name)
+/// `arn:aws:chatbot::{account}:chat-configuration/slack-channel/{name}`.
+pub fn slack_channel_configuration_arn(configuration_name: &str) -> String {
+    chat_configuration_arn(CHAT_CONFIGURATION_KIND_SLACK, configuration_name)
 }
 
 /// The `ChatConfigurationArn` of an Amazon Chime webhook configuration:
-/// `arn:aws:chatbot:{region}:{account}:chat-configuration/chime-webhook/{name}`.
-pub fn chime_webhook_configuration_arn(region: &str, configuration_name: &str) -> String {
-    chat_configuration_arn(region, CHAT_CONFIGURATION_KIND_CHIME, configuration_name)
+/// `arn:aws:chatbot::{account}:chat-configuration/chime-webhook/{name}`.
+pub fn chime_webhook_configuration_arn(configuration_name: &str) -> String {
+    chat_configuration_arn(CHAT_CONFIGURATION_KIND_CHIME, configuration_name)
 }
 
 /// The `ChatConfigurationArn` of a Microsoft Teams channel configuration:
-/// `arn:aws:chatbot:{region}:{account}:chat-configuration/microsoft-teams-channel/{name}`.
-pub fn microsoft_teams_channel_configuration_arn(region: &str, configuration_name: &str) -> String {
-    chat_configuration_arn(
-        region,
-        CHAT_CONFIGURATION_KIND_MICROSOFT_TEAMS,
-        configuration_name,
-    )
+/// `arn:aws:chatbot::{account}:chat-configuration/microsoft-teams-channel/{name}`.
+pub fn microsoft_teams_channel_configuration_arn(configuration_name: &str) -> String {
+    chat_configuration_arn(CHAT_CONFIGURATION_KIND_MICROSOFT_TEAMS, configuration_name)
 }
 
-/// The prefix every Slack channel configuration ARN in `region` starts with: the same
+/// The prefix every Slack channel configuration ARN of this account starts with: the same
 /// ARN with an empty configuration name.
 ///
 /// A pagination cursor is one of these ARNs, so this is what tells a token this service
 /// issued from a string a caller made up.
-pub fn slack_channel_configuration_arn_prefix(region: &str) -> String {
-    slack_channel_configuration_arn(region, "")
+pub fn slack_channel_configuration_arn_prefix() -> String {
+    slack_channel_configuration_arn("")
 }
 
 /// The prefix every custom-action ARN of this account starts with: the same ARN with an
@@ -1090,28 +1096,51 @@ pub fn custom_action_arn_prefix() -> String {
     custom_action_arn("")
 }
 
-/// The prefix every Amazon Chime webhook configuration ARN in `region` starts with: the
-/// same ARN with an empty configuration name. As for the Slack prefix, this is what
-/// tells a pagination token this service issued from a string a caller made up.
-pub fn chime_webhook_configuration_arn_prefix(region: &str) -> String {
-    chime_webhook_configuration_arn(region, "")
+/// The ARN naming EVERY custom action of this account in `region`:
+/// `arn:aws:chatbot:{region}:{account}:custom-action/*`.
+///
+/// NOT the ARN of a stored action, and deliberately a different shape from one: an action's
+/// own ARN is account-scoped and carries an EMPTY Region ([`custom_action_arn`]), because
+/// that is the ARN AWS Chatbot answers a create with and the one every read addresses. This
+/// is the RESOURCE the authorization decision of a call that names no single action is taken
+/// against — the listing of them — and AWS's own recorded refusal of that call is what fixes
+/// its shape: the refusal of `chatbot:ListCustomActions` made outside a Region-conditioned
+/// grant names `custom-action/*` under the Region the call was MADE in, so that is what this
+/// mints. Every other shape was checked against that recording and is not what AWS states:
+/// the Region-less `custom-action/*`, the collection prefix `custom-action/`, the bare `*`
+/// and a sentence closing after the action with no resource clause at all.
+///
+/// The two shapes cannot be reconciled into one without contradicting a recording: an action
+/// the account HOLDS is addressed Region-lessly, and the listing's refusal names a Region. An
+/// action of this API that takes no resource of its own supports no resource-level permission
+/// ("Actions defined by AWS Chatbot", IAM Service Authorization Reference, which binds
+/// `ListCustomActions` to no resource type), so what grants it is a statement whose resource
+/// element covers everything — which covers this ARN as it covers any other — and region
+/// fencing itself is decided by `aws:RequestedRegion` in the condition context rather than by
+/// this ARN ([`crate::service::authorization`]).
+///
+/// `*` is IAM's any-run wildcard, and the ARN is minted through the same builder as every
+/// other ARN of this service rather than assembled here.
+pub fn custom_actions_arn(region: &str) -> String {
+    ::emulator_server::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{CUSTOM_ACTION_RESOURCE_TYPE}/*"),
+    )
 }
 
-/// The prefix every Microsoft Teams channel configuration ARN in `region` starts with:
+/// The prefix every Amazon Chime webhook configuration ARN of this account starts with:
 /// the same ARN with an empty configuration name. As for the Slack prefix, this is what
 /// tells a pagination token this service issued from a string a caller made up.
-pub fn microsoft_teams_channel_configuration_arn_prefix(region: &str) -> String {
-    microsoft_teams_channel_configuration_arn(region, "")
+pub fn chime_webhook_configuration_arn_prefix() -> String {
+    chime_webhook_configuration_arn("")
 }
 
-/// The region this request is addressed to: the SigV4 credential scope's region, or
-/// [`DEFAULT_REGION`] when the request carries no scope. Resources are regional, so
-/// this is the region an ARN minted for the request belongs to.
-pub fn request_region(parts: &::http::request::Parts) -> String {
-    ::emulator_server::sigv4_credential_scope(&parts.headers)
-        .map(|scope| scope.region)
-        .filter(|region| !region.is_empty())
-        .unwrap_or_else(|| DEFAULT_REGION.to_string())
+/// The prefix every Microsoft Teams channel configuration ARN of this account starts
+/// with: the same ARN with an empty configuration name. As for the Slack prefix, this is
+/// what tells a pagination token this service issued from a string a caller made up.
+pub fn microsoft_teams_channel_configuration_arn_prefix() -> String {
+    microsoft_teams_channel_configuration_arn("")
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

@@ -42,6 +42,16 @@ impl Provisioner {
             Self::KinesisStream => {
                 create_kinesis_stream(ctx, region, resource, propagated).await
             }
+            // `AWS::KinesisAnalyticsV2::Application` and `AWS::KinesisAnalyticsV2::Snapshot` each
+            // publish `Tags`, and `CreateApplication` and `CreateSnapshot` each take a `Tags`
+            // list of their own, so the resource a stack creates carries the tags CloudFormation
+            // gives it beside the ones the declaration asks for.
+            Self::KinesisAnalyticsV2Resource(
+                kinesisanalyticsv2_applications::Resource::Application,
+            ) => create_kinesisanalyticsv2_application(ctx, region, resource, propagated).await,
+            Self::KinesisAnalyticsV2Resource(kinesisanalyticsv2_applications::Resource::Snapshot) => {
+                create_kinesisanalyticsv2_snapshot(ctx, region, resource, propagated).await
+            }
             // `AWS::Kinesis::Channel` and `AWS::Kinesis::StreamConsumer` each publish `Tags`,
             // and `CreateChannel`/`RegisterStreamConsumer` each take a tag MAP of their own, so
             // the tags CloudFormation propagates travel on the create beside the declaration's.
@@ -2521,6 +2531,19 @@ impl Provisioner {
             // this emulator's own are.
             Self::TranslateResource(kind) => {
                 Box::pin(create_translate_resource(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
+            // The index and the view each publish `Tags`, and `CreateIndex` and `CreateView`
+            // each take the `TagMap` that model's own `TagMap` shape spells, so a resource a
+            // stack creates there carries the tags CloudFormation gives it beside the ones its
+            // declaration asks for. A DEFAULT-VIEW ASSOCIATION publishes no `Tags` property at
+            // all — it is the Region's pointer rather than a taggable resource — so no tag
+            // travels to one. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::ResourceExplorer(kind) => {
+                Box::pin(create_resource_explorer_resource(
                     ctx, region, kind, resource, propagated,
                 ))
                 .await

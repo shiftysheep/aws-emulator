@@ -167,20 +167,35 @@ impl NetworkConfigurationPrograms {
         if name != GUEST_IP_PROGRAM {
             return None;
         }
-        let asked = Invocation::read(arguments)?;
+        let asked = match Invocation::read(arguments)? {
+            // A word the utility's own grammar names no command of is NOT an operand: "Command
+            // … is unknown" is what `ip` answers for it, and reading it as the device or the
+            // address a command carries would report a request the machine never performed as
+            // one it did.
+            Read::UnknownCommand { object, word } => {
+                return Some(Self::unknown_command(object, &word))
+            }
+            Read::Asked(asked) => asked,
+        };
         match asked.what {
             Object::Address => match asked.action {
                 Action::Show => Some(self.shown_addresses(&asked)),
-                Action::Add => Some(self.configured(&asked, true)),
-                Action::Delete => Some(self.configured(&asked, false)),
-                // A route is what a `get` asks for; no address of a device is.
-                Action::Get => None,
+                Action::Add => Some(self.configured(&asked, Change::Add)),
+                Action::Replace => Some(self.configured(&asked, Change::Replace)),
+                Action::Delete => Some(self.configured(&asked, Change::Delete)),
+                Action::Flush => Some(self.flushed(&asked)),
+                // A route is what a `get` asks for, and a link is what a `set` is about; no
+                // address of a device is either.
+                Action::Get | Action::Set => None,
             },
             Object::Link => match asked.action {
                 Action::Show => Some(self.shown_links(&asked)),
-                // A link is brought up by its driver on this machine; nothing of a guest here
-                // changes one, so such an invocation is one that did not run.
-                Action::Add | Action::Delete | Action::Get => None,
+                Action::Set => self.link_state(&asked),
+                // A virtual link is one the machine's own driver has none of, so adding or
+                // removing one is an invocation that did not run.
+                Action::Add | Action::Replace | Action::Delete | Action::Flush | Action::Get => {
+                    None
+                }
             },
             Object::Route => match asked.action {
                 Action::Show => Some(self.shown_routes(&asked)),
@@ -188,8 +203,74 @@ impl NetworkConfigurationPrograms {
                 // A route a program of this guest adds is a route of the kernel's own table,
                 // which this emulator holds nothing of: the table a guest routes by is the one
                 // its network configures ([`Self::shown_routes`]).
-                Action::Add | Action::Delete => None,
+                Action::Add | Action::Replace | Action::Delete | Action::Flush | Action::Set => {
+                    None
+                }
             },
+        }
+    }
+
+    /// The diagnostic `ip` writes for a command word its own grammar names nothing of, as its
+    /// own failure: the object's help is what it points the caller at.
+    fn unknown_command(object: &'static str, word: &str) -> ProgramStreams {
+        ProgramStreams {
+            status: BAD_ARGUMENT,
+            output: Vec::new(),
+            errors: vec![format!(
+                "Command \"{word}\" is unknown, try \"ip {object} help\"."
+            )],
+        }
+    }
+
+    /// Whether the invocation's device is one the machine HAS, as the state a `link set` asks
+    /// for: every device of these machines is up from the moment its driver brought it up, so
+    /// asking for that state is a change the kernel has already made.
+    ///
+    /// Taking a device DOWN is a change this emulator holds nothing of — what a machine whose
+    /// interface is down reaches is a fact of the account's network, which this guest's own
+    /// records do not carry — so that form, and a form naming an attribute of the link, is
+    /// answered the way every other form this emulator performs nothing of is (`ip route add`,
+    /// `ip link add`): as a command that did not run.
+    fn link_state(&self, asked: &Invocation) -> Option<ProgramStreams> {
+        let named = asked.device.as_deref()?;
+        let state = asked.link_state.as_deref()?;
+        if self.device(named).is_none() {
+            return Some(Self::no_such_device(named));
+        }
+        (state == LINK_STATE_UP).then(|| ProgramStreams {
+            status: SUCCESS,
+            output: Vec::new(),
+            errors: Vec::new(),
+        })
+    }
+
+    /// Take EVERY address a program of this boot configured off the device the invocation names
+    /// (`ip addr flush dev <device>`), which is what a script that re-arms a machine runs first.
+    ///
+    /// The addresses it takes off are the ones a program CONFIGURED, for the same reason a
+    /// `delete` only reaches those ([`Self::configured`]): the address the interface record
+    /// holds is the machine's own configuration rather than something a program of its guest
+    /// put there.
+    fn flushed(&self, asked: &Invocation) -> ProgramStreams {
+        let Some(named) = asked.device.as_deref() else {
+            return ProgramStreams {
+                status: BAD_ARGUMENT,
+                output: Vec::new(),
+                errors: vec!["Not enough information: \"dev\" argument is required.".to_string()],
+            };
+        };
+        if self.device(named).is_none() {
+            return Self::no_such_device(named);
+        }
+        for written in self.services.configured_addresses_of(named) {
+            if let Some(address) = written.split('/').next() {
+                self.services.unconfigure_address(named, address);
+            }
+        }
+        ProgramStreams {
+            status: SUCCESS,
+            output: Vec::new(),
+            errors: Vec::new(),
         }
     }
 
@@ -207,11 +288,15 @@ impl NetworkConfigurationPrograms {
         }
     }
 
-    /// CONFIGURE `asked`'s address on its device (`add`), or take it off again (`delete`).
+    /// CONFIGURE `asked`'s address on its device (`add`, `replace`), or take it off again
+    /// (`delete`).
     ///
-    /// The kernel refuses an address the device already holds and the removal of one it does not
-    /// ("RTNETLINK answers: …"), which is what a script that configures an address twice reads.
-    fn configured(&self, asked: &Invocation, add: bool) -> ProgramStreams {
+    /// The kernel refuses an ADD of an address the device already holds and the removal of one it
+    /// does not ("RTNETLINK answers: …"), which is what a script that configures an address twice
+    /// reads; a REPLACE is "the same as add, except that if the address already exists it is
+    /// replaced" (`ip-address(8)`), so the script that re-arms a machine is answered the change
+    /// rather than the refusal.
+    fn configured(&self, asked: &Invocation, change: Change) -> ProgramStreams {
         let Some(named) = asked.device.as_deref() else {
             // "Device" is a required argument of both forms, so an invocation naming none is one
             // this utility performs nothing of.
@@ -238,36 +323,54 @@ impl NetworkConfigurationPrograms {
         // holds is the machine's own configuration, which no program of this guest takes off it,
         // so a request to remove one is answered the way the kernel answers a request for an
         // address it holds no configuration record of.
-        let already = if add {
-            self.addresses_of(device)
-                .iter()
-                .any(|configured| configured.address == address.address)
-        } else {
-            self.services
-                .configured_addresses_of(&device.name)
-                .iter()
-                .filter_map(|written| written.split('/').next())
-                .any(|configured| configured == address.address)
-        };
-        let recorded = if add {
-            if already {
+        let held_by_machine = self
+            .addresses_of(device)
+            .iter()
+            .any(|configured| configured.address == address.address);
+        let configured_now = self
+            .services
+            .configured_addresses_of(&device.name)
+            .iter()
+            .filter_map(|written| written.split('/').next())
+            .any(|configured| configured == address.address);
+        let recorded = match change {
+            Change::Add if held_by_machine => {
                 return ProgramStreams {
                     status: KERNEL_REFUSED,
                     output: Vec::new(),
                     errors: vec!["RTNETLINK answers: File exists".to_string()],
                 };
             }
-            self.services
-                .configure_address(named, &address.written(), MAX_CONFIGURED_ADDRESSES_PER_DEVICE)
-        } else {
-            if !already {
+            Change::Add => self.services.configure_address(
+                named,
+                &address.written(),
+                MAX_CONFIGURED_ADDRESSES_PER_DEVICE,
+            ),
+            // The address of the INTERFACE itself is the machine's own configuration rather than
+            // something a program of its guest put there, so a replace of it is answered the way
+            // the kernel answers a replace that found the address already exactly as asked: the
+            // device holds it, and there is nothing of this boot's own to record.
+            Change::Replace if held_by_machine && !configured_now => true,
+            Change::Replace => {
+                // What this boot configured for that address is REPLACED, so the prefix the
+                // invocation states is the one the device holds from now on.
+                if configured_now {
+                    self.services.unconfigure_address(named, &address.address);
+                }
+                self.services.configure_address(
+                    named,
+                    &address.written(),
+                    MAX_CONFIGURED_ADDRESSES_PER_DEVICE,
+                )
+            }
+            Change::Delete if !configured_now => {
                 return ProgramStreams {
                     status: KERNEL_REFUSED,
                     output: Vec::new(),
                     errors: vec!["RTNETLINK answers: Cannot assign requested address".to_string()],
                 };
             }
-            self.services.unconfigure_address(named, &address.address)
+            Change::Delete => self.services.unconfigure_address(named, &address.address),
         };
         if !recorded {
             // The machine has no record left to keep this address in, which is a change the
@@ -660,6 +763,18 @@ enum Object {
     Route,
 }
 
+impl Object {
+    /// The name `ip` calls this object by in the help it points a caller at for a command it
+    /// does not know.
+    fn help_name(self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::Link => "link",
+            Self::Route => "route",
+        }
+    }
+}
+
 /// WHAT it asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -667,12 +782,51 @@ enum Action {
     Show,
     /// `add`.
     Add,
+    /// `replace`, `change`: "the same as add, except that if the address already exists it is
+    /// replaced" (`ip-address(8)`) — the form an idempotent arming script configures an address
+    /// with.
+    Replace,
     /// `del`, `delete`.
     Delete,
+    /// `flush`: take the addresses a selection names off the device.
+    Flush,
     /// `get`: "get a single route to a destination and print its contents" (`ip-route(8)`),
     /// which is how every documented line that asks WHICH interface reaches an address is
     /// written.
     Get,
+    /// `set`: the attributes of a LINK — the state its driver holds it in.
+    Set,
+}
+
+/// What one invocation of `ip` asks this guest to do with an address: configure it, replace
+/// whatever the device holds for it, or take it off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// `add`: configure it, which the kernel refuses for an address the device already holds.
+    Add,
+    /// `replace`, `change`: configure it whether or not the device already holds it.
+    Replace,
+    /// `del`, `delete`: take it off again.
+    Delete,
+}
+
+/// The state a `link set` asks a device to be in, as that invocation states it.
+const LINK_STATE_UP: &str = "up";
+const LINK_STATE_DOWN: &str = "down";
+
+/// What reading one invocation's arguments came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Read {
+    /// The invocation the arguments state.
+    Asked(Invocation),
+    /// A word the grammar of that object names no command of, which is the utility's own
+    /// unknown-command failure rather than an operand of a command.
+    UnknownCommand {
+        /// The object's help name ([`Object::help_name`]).
+        object: &'static str,
+        /// The word itself, which the diagnostic quotes.
+        word: String,
+    },
 }
 
 /// One invocation of `ip`, as its arguments state it.
@@ -690,6 +844,9 @@ struct Invocation {
     destination: Option<String>,
     /// The address it states, for the forms that carry one.
     address: Option<ConfiguredAddress>,
+    /// The state a `link set` asks the device to be in ([`LINK_STATE_UP`], [`LINK_STATE_DOWN`]),
+    /// or `None` for a form that states none.
+    link_state: Option<String>,
     /// `-o`/`-oneline`: "output each record on a single line, replacing line feeds with the '\'
     /// character".
     one_line: bool,
@@ -702,7 +859,7 @@ impl Invocation {
     /// may be written with one or two leading dashes, and the protocol options (`-4`, `-6`) select
     /// the family an invocation is about. Only the IPv4 family is reported here, so an invocation
     /// asking for another one is one this utility performs nothing of.
-    fn read(arguments: &[String]) -> Option<Self> {
+    fn read(arguments: &[String]) -> Option<Read> {
         let mut one_line = false;
         let mut words: Vec<&str> = Vec::new();
         for argument in arguments {
@@ -728,17 +885,27 @@ impl Invocation {
             "route" | "rout" | "rou" | "ro" | "r" => Object::Route,
             _ => return None,
         };
-        let mut action = Action::Show;
         let mut device: Option<String> = None;
         let mut destination: Option<String> = None;
         let mut address: Option<ConfiguredAddress> = None;
-        let mut first = true;
+        let mut link_state: Option<String> = None;
+        // The FIRST word after the object is the COMMAND, and a word that names none of this
+        // object's commands is the utility's own unknown-command failure rather than an operand
+        // — an invocation naming no word at all asks for the listing.
+        let action = match words.next() {
+            None => Action::Show,
+            Some(word) => match command_of(what, word) {
+                Some(action) => action,
+                None => {
+                    return Some(Read::UnknownCommand {
+                        object: what.help_name(),
+                        word: word.to_string(),
+                    })
+                }
+            },
+        };
         while let Some(word) = words.next() {
             match word {
-                "show" | "list" | "ls" | "lst" if first => action = Action::Show,
-                "add" | "a" if first => action = Action::Add,
-                "del" | "delete" | "d" if first => action = Action::Delete,
-                "get" | "g" if first => action = Action::Get,
                 "dev" => device = Some(words.next()?.to_string()),
                 // The words a configuring invocation may carry beside the address: each names a
                 // property of the address the kernel derives itself here, so the value is read and
@@ -746,28 +913,57 @@ impl Invocation {
                 "brd" | "broadcast" | "scope" | "label" | "metric" | "peer" => {
                     words.next()?;
                 }
+                // The state a `link set` asks the device to be in, which is what that form is
+                // about.
+                LINK_STATE_UP | LINK_STATE_DOWN if action == Action::Set => {
+                    link_state = Some(word.to_string());
+                }
                 // An operand of a ROUTE invocation is the destination it is about: the address a
                 // `get` asks the route for, and the prefix a `show` is narrowed to.
                 other if what == Object::Route => destination = Some(other.to_string()),
-                // An operand of a `show` is the device it is about ("ip addr show eth0"), and one
-                // of an `add` or a `del` is the address to configure.
+                // An operand of a `show`, a `flush` or a `link set` is the device it is about
+                // ("ip addr show eth0"), and one of an `add`, a `replace` or a `del` is the
+                // address to configure.
                 other => match action {
-                    Action::Show | Action::Get => device = Some(other.to_string()),
-                    Action::Add | Action::Delete => {
+                    Action::Show | Action::Get | Action::Flush | Action::Set => {
+                        device = Some(other.to_string());
+                    }
+                    Action::Add | Action::Replace | Action::Delete => {
                         address = Some(ConfiguredAddress::read(other)?);
                     }
                 },
             }
-            first = false;
         }
-        Some(Self {
+        Some(Read::Asked(Self {
             what,
             action,
             device,
             destination,
             address,
+            link_state,
             one_line,
-        })
+        }))
+    }
+}
+
+/// The command `word` names of `what`'s own grammar, or `None` for a word that names none of
+/// them — which is the utility's own unknown-command failure.
+///
+/// Every command of an object is here whether or not this emulator performs it: a form it
+/// performs nothing of is answered as a command that did not run ([`EnvironmentPrograms::run`]'s
+/// `None`), which is not the same answer as a command the utility has never heard of.
+fn command_of(what: Object, word: &str) -> Option<Action> {
+    match (what, word) {
+        (_, "show" | "list" | "lst" | "ls" | "sh") => Some(Action::Show),
+        (_, "add") => Some(Action::Add),
+        (Object::Address | Object::Route, "a") => Some(Action::Add),
+        (Object::Address | Object::Route, "replace" | "change" | "chg") => Some(Action::Replace),
+        (_, "del" | "delete") => Some(Action::Delete),
+        (Object::Address | Object::Route, "d") => Some(Action::Delete),
+        (Object::Address, "flush" | "f") => Some(Action::Flush),
+        (Object::Route, "get" | "g") => Some(Action::Get),
+        (Object::Link, "set") => Some(Action::Set),
+        _ => None,
     }
 }
 

@@ -204,7 +204,7 @@ const EXPECTED: &[Published] = &[
         resource_type: "cluster",
         detail_type: DB_CLUSTER_EVENT,
         event_id: "RDS-EVENT-0170",
-        message: "DB cluster created",
+        message: "DB cluster created as a new cluster",
         category: "creation",
         detail_source_type: "DB_CLUSTER",
     },

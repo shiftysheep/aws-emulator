@@ -331,6 +331,25 @@ const LOG_STREAM_NAME_PATTERN: &str = r"^[^:*]*\z";
 /// (`minLength`), as both Amazon CloudWatch Logs types' schemas state them.
 const LOG_NAME_LENGTH: (usize, usize) = (1, 512);
 
+/// The expression both CloudFormation HOOK resource types hold their type-name `Alias` to
+/// (`AWS::CloudFormation::GuardHook` and `AWS::CloudFormation::LambdaHook` state the same one):
+/// three `::`-separated segments of 2 to 64 letters and digits each, the first of which may not
+/// begin with `aws` in any case — the namespace CloudFormation keeps for the extensions it
+/// publishes itself, which is why an alias in it is refused as a name no model of either type
+/// can state rather than as a name already taken.
+///
+/// The schema states that reservation as a NEGATIVE LOOKAHEAD over the whole name
+/// (`^(?!(?i)aws)…`). The matcher this stage compiles with is a linear-time engine, which has no
+/// lookahead, so the same language is spelled as the alternatives it admits: a first segment
+/// whose first character is not `a`, one whose second is not `w`, one whose third is not `s`,
+/// and `aw` itself — which between them are every 2-to-64-character segment that does not begin
+/// with those three letters.
+const HOOK_ALIAS_PATTERN: &str = concat!(
+    r"^(?i)(?:[b-z0-9][a-z0-9]{1,63}|a[a-vx-z0-9][a-z0-9]{0,62}",
+    r"|aw[a-rt-z0-9][a-z0-9]{0,61}|aw)",
+    r"::[a-z0-9]{2,64}::[a-z0-9]{2,64}\z"
+);
+
 /// The resource types whose model this stage validates — see the module docs for what a row
 /// carries and where it comes from.
 const TYPE_SCHEMAS: &[TypeSchema] = &[
@@ -383,6 +402,28 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
                 constraints: &[],
             },
         ],
+    },
+    // The two CloudFormation HOOK resource types: a resource of either ACTIVATES a Hook under
+    // the type-name `Alias` it states, and both schemas hold that alias to the same expression
+    // ([`HOOK_ALIAS_PATTERN`]) — the one property of either type whose value a model of it can
+    // break on its own.
+    TypeSchema {
+        type_name: "AWS::CloudFormation::GuardHook",
+        declared_properties: &[],
+        properties: &[PropertySchema {
+            property: "Alias",
+            declared: DeclaredType::Text,
+            constraints: &[Constraint::Pattern(HOOK_ALIAS_PATTERN)],
+        }],
+    },
+    TypeSchema {
+        type_name: "AWS::CloudFormation::LambdaHook",
+        declared_properties: &[],
+        properties: &[PropertySchema {
+            property: "Alias",
+            declared: DeclaredType::Text,
+            constraints: &[Constraint::Pattern(HOOK_ALIAS_PATTERN)],
+        }],
     },
     // `AWS::Logs::LogGroup`: the name's class and length, the retention catalogue and the
     // class set — the last two being the value sets Amazon CloudWatch Logs' own API publishes,

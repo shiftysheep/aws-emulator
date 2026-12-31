@@ -11,7 +11,7 @@ source instead, from a small overlay model beside the snapshot (`local-additions
 the declaration is generated the same way every modelled shape is — one member list, one set
 of constraint traits, no hand-written schema, serializer or validator.
 
-## `TaggableResource` admits a layer ARN
+## `TaggableResource` admits a layer ARN and a runtime ARN
 
 - **What AWS does**: the `Resource` label of the three tag operations
   (`ListTags` `GET`, `TagResource` `POST`, `UntagResource` `DELETE`, all bound to
@@ -24,26 +24,40 @@ of constraint traits, no hand-written schema, serializer or validator.
   `lambda-microvms-tag-error-paths`, steps `task#1`–`task#3` — where the sibling
   `lambdamicrovms` model, whose snapshot carries that alternative, is the published model
   that agrees with the recordings.
-- **What the snapshot declares**: the same pattern WITHOUT the `layer:` alternative. Held
-  to it, the request walk in front of these operations refuses a layer ARN the recorded
-  service answers, and the clause it quotes for every other refused value names an
-  alternation the service does not apply — the pattern is both the acceptance predicate
-  for the label and the requirement the refusal states, so the two cannot be allowed to
-  disagree.
+  The same label also SERVES a customer-managed RUNTIME
+  (`arn:<partition>:lambda:<region>:<account>:runtime/<name>`): tags are written on one and
+  read back from it. Recorded behaviour: corpus `simparity-behavioral-aws-v1`, unit
+  `lambda.tag-resource-on-a-runtime-replaces-an-existing-key-and-keeps-the-rest`, where a
+  `TagResource` on such an ARN replaces one key of the runtime's tag set and the following
+  `ListTags` on the same ARN reports the merged map. The refusal of a value outside the
+  pattern quotes the alternation WITHOUT that resource type, so the predicate the label is
+  accepted against is wider than the expression the refusal states — exactly as the layer
+  listings' compatibility filter admits more runtime identifiers than its published value set
+  names.
+- **What the snapshot declares**: the same pattern WITHOUT the `layer:` alternative and
+  without the runtime one. Held to it, the request walk in front of these operations refuses
+  a layer ARN and a runtime ARN the recorded service answers, and the clause it quotes for
+  every other refused value names an alternation the service does not apply — the pattern is
+  the acceptance predicate for the label, and a label the service serves cannot be refused by
+  it.
 - **Where it is declared**: `src/ops/types/list_tags_types.rs`,
   `src/ops/types/tag_resource_types.rs` and `src/ops/types/untag_resource_types.rs`, which
   hold the three operations' input types. Each is generated from `local-additions.json`,
   which restates its structure against the snapshot's own target shapes — so the label's
   length, the member being `@required`, the path binding, the `tagKeys` query binding and
   the tag map's own key and value constraints are captured exactly as the snapshot spells
-  them — with the alternation the service applies.
+  them — with the alternation the service applies. WHICH expression a refusal of that label
+  quotes is not a property of the model and lives where every other such rendering of this
+  service does, in `src/service/published_patterns.rs`
+  (`PUBLISHED_TAGGABLE_RESOURCE_PATTERN`).
 - **What else is in the overlay**: only the shapes those members target, and only as much
   of each as codegen reads.
 
 `tests/all/taggable_resource_alternation.rs` pins the two halves on the wire — every
 alternative the expression names reaching the handler, and every value outside it refused
 quoting that same expression — beside `tests/all/tag_resource_arn_constraint.rs`, which
-holds the whole message to AWS's envelope. If the snapshot is ever refreshed with the
+holds the whole message to AWS's envelope, and `tests/all/runtime_resource_tags.rs`, which
+pins the runtime class the predicate adds. If the snapshot is ever refreshed with the
 `layer:` alternative, the local declaration should give way to the modelled shape and the
 derives in those three types modules should go back to naming the snapshot alone.
 

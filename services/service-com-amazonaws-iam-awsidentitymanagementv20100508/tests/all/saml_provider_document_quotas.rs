@@ -104,9 +104,10 @@ fn document_with_keys(keys: usize) -> String {
 
 /// A private key body satisfying `privateKeyType` (len 1..16384, pattern
 /// `^[\u0009\u000A\u000D\u0020-\u00FF]+$`): "the private key must be a .pem file"
-/// (`CreateSAMLProvider$AddPrivateKey`).
-fn private_key(seed: &str) -> String {
-    format!("-----BEGIN PRIVATE KEY----- {seed} -----END PRIVATE KEY-----")
+/// (`CreateSAMLProvider$AddPrivateKey`), from the crate's one generator of a key in that form
+/// (`tests/all/saml_private_key_form.rs`). Each call generates its own key.
+fn private_key() -> String {
+    crate::saml_private_key_form::a_private_key()
 }
 
 /// One `CreateSAMLProvider` call carrying `document`.
@@ -281,7 +282,7 @@ async fn a_create_demanding_encrypted_assertions_without_a_key_is_refused() {
         },
         Row {
             case: "no mode with a key",
-            members: vec![param("AddPrivateKey", &private_key("no-mode"))],
+            members: vec![param("AddPrivateKey", &private_key())],
             served: true,
         },
         Row {
@@ -293,7 +294,7 @@ async fn a_create_demanding_encrypted_assertions_without_a_key_is_refused() {
             case: "the strict mode with a key",
             members: vec![
                 param("AssertionEncryptionMode", "Required"),
-                param("AddPrivateKey", &private_key("strict")),
+                param("AddPrivateKey", &private_key()),
             ],
             served: true,
         },
@@ -387,7 +388,7 @@ async fn an_update_that_would_leave_encryption_required_without_a_key_is_refused
         &keyless,
         &[
             param("AssertionEncryptionMode", "Required"),
-            param("AddPrivateKey", &private_key("same-request")),
+            param("AddPrivateKey", &private_key()),
         ],
     )
     .await;
@@ -437,7 +438,7 @@ async fn an_update_that_would_leave_encryption_required_without_a_key_is_refused
         &keyless,
         &[
             param("RemovePrivateKey", &held_key[0]),
-            param("AddPrivateKey", &private_key("rotated")),
+            param("AddPrivateKey", &private_key()),
         ],
     )
     .await;

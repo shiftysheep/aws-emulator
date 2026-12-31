@@ -105,6 +105,21 @@ fn validation(message: &str) -> ListAIAgentVersionsError {
     .into()
 }
 
+/// The modelled `ValidationException` (HTTP 400) carrying NO sentence at all.
+///
+/// What this listing answers a continuation token it cannot resume with. The endpoint words
+/// an unusable request parameter with a fixed sentence on the operations whose recorded
+/// answer carries one — the content SEARCH states
+/// `crate::state::MESSAGE_NEXT_TOKEN_INVALID` for a token it never issued — while THIS
+/// listing's recorded refusal of such a token states none: the status and the error shape
+/// are the whole answer. The shape travels in `x-amzn-errortype`, as `restJson1` conveys it
+/// (`crate::service`'s protocol), so a failure with no member value to report is the empty
+/// JSON document, which is what a caller reads here.
+fn validation_without_a_sentence() -> ListAIAgentVersionsError {
+    ListAIAgentVersionsErrorModeled::ValidationException(ValidationException { message: None })
+        .into()
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -209,14 +224,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A token this service did not mint, one it minted for another sequence (another
         // listing, or this listing of another AI agent), or one that carries no version
         // number, names no position: it is refused rather than silently read as "from the
-        // beginning".
+        // beginning", and this listing's refusal of one states no sentence at all
+        // ([`validation_without_a_sentence`]).
         let sequence = crate::state::cursor_sequence(&[Self::NAME, &agent.ai_agent_id]);
         let start_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 crate::state::decode_cursor_in(&sequence, token)
                     .and_then(|position| position.parse::<i64>().ok())
-                    .ok_or_else(|| validation(crate::state::MESSAGE_NEXT_TOKEN_INVALID))?,
+                    .ok_or_else(validation_without_a_sentence)?,
             ),
         };
 

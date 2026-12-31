@@ -49,8 +49,15 @@
 //!   the device its work again while their retries last, and the abort criteria cancel the
 //!   job and the executions still queued for it
 //!   (`service_common::iot_job_rollout`, reached from the device-facing update paths).
-//! * `documentSource` — that member names an S3 object this emulator does not fetch,
-//!   so the job's executions report no `jobDocument` rather than an invented one.
+//! * `documentSource` — "an S3 link, or S3 object URL, to the job document": the object it
+//!   names is FETCHED from the Amazon S3 this emulator serves, so the job it creates holds
+//!   the same document a job created with `document` holds and its executions carry one.
+//! * the job document's PRE-SIGNED URL placeholders — each names an S3 object the device
+//!   downloads, so the document is checked before anything is written (a placeholder that
+//!   is never closed, and an object `presignedUrlConfig.roleArn` may not read, are each the
+//!   modelled `InvalidRequestException`) and the copy a device is handed carries a URL
+//!   minted for that object instead of the placeholder
+//!   ([`crate::state::job_document`]).
 //!
 //! ## Shape of an operation
 //!
@@ -225,6 +232,35 @@ impl<Eng> CreateJob<Eng> {
     }
 }
 
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateJob<Eng> {
+    /// The role and the S3 URL of the FIRST pre-signed-URL placeholder of `document` whose
+    /// object `presigned_url_config.roleArn` may not read, and `None` when there is none.
+    ///
+    /// Written as one step of the handler rather than inline so the IAM store is taken,
+    /// read and released in one place — the question is asked of the IAM records in the
+    /// SAME shared engine, before this operation's own stores are locked, exactly as this
+    /// crate's other role pre-flights ask it (`ops::create_topic_rule`). A request stating
+    /// no role, or an engine with no IAM store to ask, establishes nothing about any
+    /// object, so neither bars the create.
+    fn unreadable_placeholder_object(
+        &self,
+        document: &str,
+        presigned_url_config: Option<&PresignedUrlConfig>,
+    ) -> Option<(String, String)> {
+        let role_arn = presigned_url_config?.role_arn.as_deref()?;
+        let iam = crate::state::rule_action_role::iam_state(&*self.engine)?;
+        let iam = iam.lock();
+        crate::state::job_document::presigned_url_placeholders(document)
+            .into_iter()
+            .find(|s3_url| {
+                crate::state::job_document::role_cannot_read_placeholder_object(
+                    &iam, role_arn, s3_url,
+                )
+            })
+            .map(|s3_url| (role_arn.to_string(), s3_url))
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateJob<Eng>
 {
@@ -274,6 +310,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into()
         };
+        // How a document that does not FIT once its placeholders are resolved is refused:
+        // one sentence for both resolutions a device's copy goes through, so the two
+        // cannot word the same ceiling differently.
+        let too_large = |length: usize| -> CreateJobError {
+            invalid(format!(
+                "the job document is {length} bytes once its substitution placeholders \
+                 are resolved; a job document may be at most {} bytes",
+                crate::state::MAX_JOB_DOCUMENT_BYTES
+            ))
+        };
 
         // "The job document. Required if you don't specify a value for
         // documentSource" / "The link is an Amazon S3 object URL and is required if
@@ -294,6 +340,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  executions when the job is created"
                     .to_string(),
             ));
+        }
+
+        // Every ARN this request mints, and every pre-signed URL the job's document ends up
+        // carrying, is scoped to the Region the request's SigV4 credential scope names, so
+        // the Region is read once, here.
+        let region = crate::state::request_region(ctx.parts());
+
+        // "An S3 link, or S3 object URL, to the job document": the document of a job created
+        // that way IS the content of the object that link names, so it is FETCHED from the
+        // Amazon S3 this emulator serves — over the emulator's own in-process transport,
+        // which opens no socket and resolves no name — and the job holds the same document a
+        // job created with `document` holds. A request carrying `document` states the
+        // document itself, and that is the one that stands.
+        let authored_document = match input.document.clone() {
+            Some(document) => Some(document),
+            None => match input.document_source.as_deref() {
+                Some(source) => {
+                    crate::state::job_document::document_at_source(ctx, &region, source).await
+                }
+                None => None,
+            },
+        };
+
+        // The document IS the work every targeted device will run, so it is read before any
+        // of it is deployed, and both refusals below are decided with nothing written — so a
+        // refused create leaves neither the job nor one execution of it behind:
+        //
+        // * a placeholder the document OPENS and never closes is a malformed document; the
+        //   device would be handed the literal, unresolved text instead of a value;
+        // * every pre-signed-URL placeholder names an S3 object the DEVICE downloads under
+        //   the role `presignedUrlConfig` supplies ("the ARN of an IAM role that grants
+        //   permission to download files from the S3 bucket where the job data/updates are
+        //   stored"), so a job naming an object that role may not read is a job whose devices
+        //   could never fetch it.
+        if let Some(document) = authored_document.as_deref() {
+            if crate::state::job_document::unterminated_placeholder(document) {
+                return Err(invalid(
+                    crate::state::job_document::UNTERMINATED_PLACEHOLDER_MESSAGE.to_string(),
+                ));
+            }
+            if let Some((role_arn, s3_url)) =
+                self.unreadable_placeholder_object(document, input.presigned_url_config.as_ref())
+            {
+                return Err(invalid(
+                    crate::state::job_document::presigned_url_permission_denied_message(
+                        &role_arn, &s3_url,
+                    ),
+                ));
+            }
         }
 
         // How a refusal of the targets is answered: one wording and one status per
@@ -400,13 +495,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|tag| (tag.key, tag.value))
             .collect();
 
-        let region = crate::state::request_region(ctx.parts());
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
         // The identity and the lifecycle come from the shared record's constructor (a
         // job that is rolling out), the rest from this request.
         let job = crate::state::RegisteredJob {
             description: input.description.clone(),
-            document: input.document.clone(),
+            // The document AS AUTHORED: the one the request carried, or the content of the
+            // object `documentSource` named, which is what makes a job created from a link
+            // report a document and hand one to its devices.
+            document: authored_document,
             document_source: input.document_source.clone(),
             targets: input.targets.clone(),
             // "Specifies whether the job will continue to run (CONTINUOUS), or will be
@@ -472,15 +569,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &job.document_parameters,
                     &package_attributes,
                 ) {
-                    Ok(resolved) => Some(resolved),
-                    Err(length) => {
-                        return Err(invalid(format!(
-                            "the job document is {length} bytes once its substitution \
-                             placeholders are resolved; a job document may be at most \
-                             {} bytes",
-                            crate::state::MAX_JOB_DOCUMENT_BYTES
-                        )));
-                    }
+                    // The copy a DEVICE is handed resolves one more kind of placeholder:
+                    // a pre-signed-URL placeholder names an S3 object the device has to
+                    // DOWNLOAD, and no device can resolve one itself, so each is replaced
+                    // by a URL minted for that object under the job's own
+                    // `presignedUrlConfig` span. A minted URL is LONGER than the
+                    // placeholder it replaces, so this resolution is held to the same
+                    // document ceiling and refused past it in the same sentence.
+                    Ok(resolved) => Some(
+                        crate::state::job_document::resolve_presigned_url_placeholders(
+                            &resolved,
+                            ctx,
+                            &region,
+                            job.presigned_url
+                                .as_ref()
+                                .and_then(|settings| settings.expires_in_sec),
+                        )
+                        .map_err(too_large)?,
+                    ),
+                    Err(length) => return Err(too_large(length)),
                 }
             }
             None => None,

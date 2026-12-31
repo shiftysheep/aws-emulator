@@ -32,7 +32,9 @@
 use serde_json::{json, Value};
 
 use crate::domain_profile_lifecycle::{error_code, error_message, Emulator};
-use crate::upload_job_processing::{create_job, field, reported, settled_job, start_job, upload_file};
+use crate::upload_job_processing::{
+    create_job, field, reported, settled_job, start_job, stop_job, upload_file,
+};
 
 /// The `UploadJobStatus` values a job that is not processing reports, named here only to
 /// show that NO such literal reaches the refusal's message
@@ -74,17 +76,6 @@ async fn get_stream(emulator: &Emulator, domain: &str) -> (u16, Value) {
 async fn disassociate(emulator: &Emulator, domain: &str) -> (u16, Value) {
     emulator
         .send("DELETE", &format!("/domains/{domain}/segment-streams"), None)
-        .await
-}
-
-/// `StopUploadJob`: `PUT /domains/{DomainName}/upload-jobs/{JobId}/stop`.
-async fn stop_job(emulator: &Emulator, domain: &str, job_id: &str) -> (u16, Value) {
-    emulator
-        .send(
-            "PUT",
-            &format!("/domains/{domain}/upload-jobs/{job_id}/stop"),
-            None,
-        )
         .await
 }
 

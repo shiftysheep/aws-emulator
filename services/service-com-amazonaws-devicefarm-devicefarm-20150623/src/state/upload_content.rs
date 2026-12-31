@@ -10,9 +10,25 @@
 //! is what this module publishes: a SigV4 query-signed `PUT` of one object in the bucket
 //! this service keeps one Region's upload content in ([`upload_content_bucket`]), served by
 //! the Amazon S3 this emulator holds. So the locator is followed exactly as a presigned
-//! Amazon S3 URL is — no credential of the caller's own, no header the URL did not bind, any
-//! body — and the store that answers it is the component that OWNS objects, which is what
+//! Amazon S3 URL is — no credential of the caller's own, no header beyond the ones the URL
+//! bound — and the store that answers it is the component that OWNS objects, which is what
 //! makes the content a later read serves real rather than reported.
+//!
+//! The object it names is addressed by the upload's OWN resource names
+//! ([`upload_content_key`]): the project the upload belongs to, the literal segment
+//! `uploads`, the upload itself and the file name it was registered under — each as the ARN
+//! or the name the API already published — so a client that parses the address recovers the
+//! project, the upload and the file from it. The bucket is the FIRST PATH SEGMENT of the
+//! signed address rather than a label of its host: this emulator answers on one endpoint,
+//! reached at the address a client is configured with and signed for as such, and a bucket
+//! label cannot be put in front of that — "both the virtual-hosted-style requests and the
+//! path-style requests are supported", and the path-style address is the one that is served
+//! wherever the endpoint is reached.
+//!
+//! What the locator BINDS is the media type the upload declared: a write admitted by an
+//! address signed over `content-type` is the write of that media type and no other, so an
+//! upload registered with a `contentType` holds its content store to it, while one
+//! registered without a media type to hold the write to binds no header at all.
 //!
 //! [`crate::ops::create_upload`] stands the bucket up for the locator it publishes and signs
 //! the address; nothing else in this service writes an upload's content.
@@ -78,8 +94,8 @@ const MAX_ARCHIVE_ENTRIES: usize = 4096;
 /// and bounded so an entry that claims to be huge costs no more than that.
 const MAX_ENTRY_PREFIX_BYTES: u64 = 64;
 
-/// The key prefix every object this service stores an upload's content under carries, so the
-/// bucket's namespace says what its objects are.
+/// The literal segment the key of an upload's content carries between the project the
+/// upload belongs to and the upload itself, so the address says what its objects are.
 const UPLOAD_CONTENT_KEY_PREFIX: &str = "uploads";
 
 /// The bucket this service keeps one Region's upload content in.
@@ -97,18 +113,46 @@ pub fn upload_content_bucket(region: &str) -> String {
     )
 }
 
-/// The key the content of the upload `arn` names is held under, or `None` for an ARN that
-/// names no upload of this service.
+/// The key the content of the upload `arn` of `project_arn`, registered under the file name
+/// `file_name`, is held under — or `None` when those three name no object of this service.
 ///
-/// ONE place states the form, so the address [`upload_content_url`] signs and the object
-/// [`stored_upload_content`] reads cannot disagree about it. The key carries the upload's own
-/// resource id (`<project-id>/<upload-id>`), which no two uploads the store holds share
+/// The key is the upload's own resource names, in the order the service publishes them: the
+/// ARN of the project the upload belongs to, the literal [`UPLOAD_CONTENT_KEY_PREFIX`]
+/// segment, the upload's own ARN, and the file name `CreateUpload` was given. Each part is
+/// a value this API already published, so a client that reads the address back recovers the
+/// project, the upload and the file name from it — and the ARN in it is one upload's alone
 /// ([`super::ComAmazonawsDevicefarmDevicefarm20150623State::mint_upload_arn`]), so one
 /// upload's content is never the object another upload's read serves.
+///
+/// ONE place states the form, so the address [`upload_content_url`] signs and the object
+/// [`stored_upload_content`] reads cannot disagree about it. `None` for an ARN naming no
+/// project or no upload of this service, and for a name that is not ONE file's: a name
+/// carrying the separator the model forbids it ([`super::UPLOAD_NAME_FORBIDDEN_SEPARATOR`]),
+/// or one that is a DOT SEGMENT, would address something other than a file under this
+/// upload's own prefix.
 #[must_use]
-pub fn upload_content_key(arn: &str) -> Option<String> {
-    let resource_id = super::devicefarm_resource_id(arn, UPLOAD_RESOURCE_TYPE)?;
-    Some(format!("{UPLOAD_CONTENT_KEY_PREFIX}/{resource_id}"))
+pub fn upload_content_key(project_arn: &str, arn: &str, file_name: &str) -> Option<String> {
+    let names_the_project =
+        super::devicefarm_resource_id(project_arn, super::PROJECT_RESOURCE_TYPE).is_some();
+    let names_the_upload = super::devicefarm_resource_id(arn, UPLOAD_RESOURCE_TYPE).is_some();
+    let one_file_name = !file_name.is_empty()
+        && !file_name.contains(super::UPLOAD_NAME_FORBIDDEN_SEPARATOR)
+        && !matches!(file_name, "." | "..");
+    (names_the_project && names_the_upload && one_file_name)
+        .then(|| format!("{project_arn}/{UPLOAD_CONTENT_KEY_PREFIX}/{arn}/{file_name}"))
+}
+
+/// The OBJECT one upload's content is held in: the bucket of the Region the upload's ARN
+/// names and the key under it, or `None` for a record naming no object of this service.
+///
+/// Every read and every write of an upload's content goes through this one reading of the
+/// address, so the object a published locator admits a write to is the object a later read
+/// serves back.
+#[must_use]
+pub fn upload_content_object(record: &super::UploadRecord) -> Option<(String, String)> {
+    let region = upload_region(&record.arn)?;
+    let key = upload_content_key(&record.project_arn, &record.arn, &record.name)?;
+    Some((upload_content_bucket(region), key))
 }
 
 /// The Region the content of the upload `arn` lives in: the one the upload's own ARN names.
@@ -119,38 +163,47 @@ fn upload_region(arn: &str) -> Option<&str> {
     ::service_common::arn::region_of(arn, "devicefarm")
 }
 
-/// Where the content of the upload `arn` is stored, as the modelled `url` member reports it:
-/// a SigV4 query-signed `PUT` of that upload's object, signed through the emulator's own
-/// signer for the store that serves it.
+/// Where the content of the upload `record` is stored, as the modelled `url` member reports
+/// it: a SigV4 query-signed `PUT` of that upload's object ([`upload_content_object`]), signed
+/// through the emulator's own signer for the store that serves it.
 ///
 /// Signing it through the framework's signer is what makes the published address both
 /// presigned and one this emulator ANSWERS: the signature covers the `PUT`, the object's
 /// address and the host this emulator is reachable at, so a caller follows the URL with no
 /// credential of its own, a caller that was never handed it cannot write the object, and the
-/// emulator's own front door verifies the signature before the store takes the content. A
-/// presigned Amazon S3 write binds no header, so the request verifies whatever body and
-/// whatever media type the caller sends with it.
+/// emulator's own front door verifies the signature before the store takes the content.
 ///
-/// `None` for an ARN that names no upload, and for an address that cannot be signed at all —
-/// which the optional member then reports as the absent URL it is rather than as a locator
-/// that leads nowhere.
+/// The signature BINDS the media type the upload declared, when it declared one: `content-type`
+/// goes into the signed headers, so the write the address admits is a write of that media type
+/// and a caller that declares another is not making the request this address was signed for.
+/// An upload registered with no content type — or with an empty one, which states no media type
+/// to hold a write to — binds no header, and its write verifies whatever the caller declares.
+/// The body is never bound either way: a presigned address is minted before there is one.
+///
+/// `None` for a record naming no object of this service, and for an address that cannot be
+/// signed at all — which the optional member then reports as the absent URL it is rather than
+/// as a locator that leads nowhere.
 #[must_use]
 pub fn upload_content_url(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    arn: &str,
+    record: &super::UploadRecord,
 ) -> Option<String> {
-    let region = upload_region(arn)?;
-    let path = format!(
-        "/{bucket}/{key}",
-        bucket = upload_content_bucket(region),
-        key = upload_content_key(arn)?,
-    );
-    let signed = ::smithy_server_runtime::SignedUrlRequest::new(
+    let region = upload_region(&record.arn)?;
+    let (bucket, key) = upload_content_object(record)?;
+    let path = format!("/{bucket}/{key}");
+    let mut signed = ::smithy_server_runtime::SignedUrlRequest::new(
         ::http::Method::PUT,
         OBJECT_STORE_SIGNING_NAME,
         &path,
     )
     .region(region);
+    let declared = record
+        .content_type
+        .as_deref()
+        .filter(|content_type| !content_type.is_empty());
+    if let Some(content_type) = declared {
+        signed = signed.header(::http::header::CONTENT_TYPE.as_str(), content_type);
+    }
     match ctx.url_signer().sign(signed, UPLOAD_URL_VALIDITY) {
         Ok(url) => Some(url.as_str().to_string()),
         Err(error) => {
@@ -210,7 +263,7 @@ pub async fn open_upload_content_store(
     }
 }
 
-/// Release the content stored for the upload `arn`, which `DeleteUpload` does after the
+/// Release the content stored for the upload `record`, which `DeleteUpload` does after the
 /// record leaves the store: an upload that is gone holds nothing, so the object it was
 /// reading its status off goes with it.
 ///
@@ -220,12 +273,14 @@ pub async fn open_upload_content_store(
 /// Call it with NO state guard held — it awaits.
 pub async fn release_upload_content(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    arn: &str,
+    record: &super::UploadRecord,
 ) {
-    let (Some(region), Some(key)) = (upload_region(arn), upload_content_key(arn)) else {
+    let (Some(region), Some((bucket, key))) = (
+        upload_region(&record.arn),
+        upload_content_object(record),
+    ) else {
         return;
     };
-    let bucket = upload_content_bucket(region);
     let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
     if let Err(error) = client
         .delete_object()
@@ -258,8 +313,8 @@ pub enum StoredContent {
     Unknown,
 }
 
-/// The content stored for the upload `arn`, read back through this emulator's own Amazon S3
-/// over the in-process callback (`::service_common::s3_client`, which opens no socket and
+/// The content stored for the upload `record`, read back through this emulator's own Amazon
+/// S3 over the in-process callback (`::service_common::s3_client`, which opens no socket and
 /// reaches nothing outside this process) — so the bytes a judgement reads are the bytes a
 /// client wrote to the published locator.
 ///
@@ -269,12 +324,14 @@ pub enum StoredContent {
 /// Call it with NO state guard held — it awaits.
 pub async fn stored_upload_content(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    arn: &str,
+    record: &super::UploadRecord,
 ) -> StoredContent {
-    let (Some(region), Some(key)) = (upload_region(arn), upload_content_key(arn)) else {
+    let (Some(region), Some((bucket, key))) = (
+        upload_region(&record.arn),
+        upload_content_object(record),
+    ) else {
         return StoredContent::Unknown;
     };
-    let bucket = upload_content_bucket(region);
     let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
     let described = match client
         .head_object()
@@ -793,52 +850,129 @@ mod tests {
         }
     }
 
-    /// The address a locator names is the upload's own object, in the bucket of the Region
-    /// the upload's ARN names — one key per upload, under this service's own prefix.
+    /// One row of the address table: the three parts an upload's object is addressed by, and
+    /// the object they address — or nothing, for parts naming no object of this service.
+    struct Address {
+        case: &'static str,
+        project_arn: String,
+        arn: String,
+        file_name: &'static str,
+        bucket: Option<String>,
+        key: Option<String>,
+    }
+
+    /// RULE: the object an upload's content is held in is addressed by the upload's own
+    /// published names — the project's ARN, the literal `uploads` segment, the upload's ARN
+    /// and the file name it was registered under — in the bucket of the Region the upload's
+    /// ARN names.
+    ///
+    /// The rows differ along what the rule generalises over: the Region, the form of the file
+    /// name, and the ways the three parts can name no object of this service (an ARN of
+    /// another resource type, an ARN of another service, and a name that is not one file's).
     #[test]
     fn the_content_address_is_the_uploads_own_object() {
         let account = ::engine::emulator_account_id();
-        // (case, upload ARN, expected bucket, expected key)
-        let rows: Vec<(&str, String, Option<String>, Option<String>)> = vec![
-            (
-                "an upload of us-west-2",
-                format!("arn:aws:devicefarm:us-west-2:{account}:upload:p-1/u-1"),
-                Some(format!("devicefarm-uploads-{account}-us-west-2")),
-                Some("uploads/p-1/u-1".to_string()),
-            ),
-            (
-                "an upload of another Region",
-                format!("arn:aws:devicefarm:eu-central-1:{account}:upload:p-2/u-2"),
-                Some(format!("devicefarm-uploads-{account}-eu-central-1")),
-                Some("uploads/p-2/u-2".to_string()),
-            ),
-            (
-                "an ARN of another resource type",
-                format!("arn:aws:devicefarm:us-west-2:{account}:project:p-3"),
-                None,
-                None,
-            ),
-            (
-                "an ARN of another service",
-                format!("arn:aws:s3:us-west-2:{account}:upload:p-4/u-4"),
-                None,
-                None,
-            ),
+        let project = |region: &str, id: &str| {
+            format!("arn:aws:devicefarm:{region}:{account}:project:{id}")
+        };
+        let upload = |region: &str, id: &str| {
+            format!("arn:aws:devicefarm:{region}:{account}:upload:{id}")
+        };
+        let rows: Vec<Address> = vec![
+            Address {
+                case: "an upload of us-west-2",
+                project_arn: project("us-west-2", "p-1"),
+                arn: upload("us-west-2", "p-1/u-1"),
+                file_name: "fixtures.dat",
+                bucket: Some(format!("devicefarm-uploads-{account}-us-west-2")),
+                key: Some(format!(
+                    "arn:aws:devicefarm:us-west-2:{account}:project:p-1/uploads/\
+                     arn:aws:devicefarm:us-west-2:{account}:upload:p-1/u-1/fixtures.dat"
+                )),
+            },
+            Address {
+                case: "an upload of another Region, named with spaces and dots",
+                project_arn: project("eu-central-1", "p-2"),
+                arn: upload("eu-central-1", "p-2/u-2"),
+                file_name: "my app 2.0.apk",
+                bucket: Some(format!("devicefarm-uploads-{account}-eu-central-1")),
+                key: Some(format!(
+                    "arn:aws:devicefarm:eu-central-1:{account}:project:p-2/uploads/\
+                     arn:aws:devicefarm:eu-central-1:{account}:upload:p-2/u-2/my app 2.0.apk"
+                )),
+            },
+            Address {
+                case: "an ARN of another resource type in the upload's place",
+                project_arn: project("us-west-2", "p-3"),
+                arn: project("us-west-2", "p-3"),
+                file_name: "fixtures.dat",
+                bucket: None,
+                key: None,
+            },
+            Address {
+                case: "an ARN of another service in the project's place",
+                project_arn: format!("arn:aws:s3:us-west-2:{account}:project:p-4"),
+                arn: upload("us-west-2", "p-4/u-4"),
+                file_name: "fixtures.dat",
+                bucket: None,
+                key: None,
+            },
+            Address {
+                case: "a name that is not one file's",
+                project_arn: project("us-west-2", "p-5"),
+                arn: upload("us-west-2", "p-5/u-5"),
+                file_name: "dir/fixtures.dat",
+                bucket: None,
+                key: None,
+            },
+            Address {
+                case: "no file name at all",
+                project_arn: project("us-west-2", "p-6"),
+                arn: upload("us-west-2", "p-6/u-6"),
+                file_name: "",
+                bucket: None,
+                key: None,
+            },
+            Address {
+                case: "a name that is a dot segment rather than a file",
+                project_arn: project("us-west-2", "p-7"),
+                arn: upload("us-west-2", "p-7/u-7"),
+                file_name: "..",
+                bucket: None,
+                key: None,
+            },
         ];
-        for (case, arn, bucket, key) in rows {
-            let region = upload_region(&arn).map(str::to_string);
-            let addressed = region.as_deref().map(upload_content_bucket);
-            // A bucket is only addressed for an ARN that names an upload at all, which is
-            // what the key answers.
-            let addressed = upload_content_key(&arn).and(addressed);
-            assert_eq!(
-                addressed, bucket,
-                "case {case:?}: expected the bucket {bucket:?}, got {addressed:?}"
-            );
-            let addressed_key = upload_content_key(&arn);
+        for Address {
+            case,
+            project_arn,
+            arn,
+            file_name,
+            bucket,
+            key,
+        } in rows
+        {
+            let addressed_key = upload_content_key(&project_arn, &arn, file_name);
             assert_eq!(
                 addressed_key, key,
                 "case {case:?}: expected the key {key:?}, got {addressed_key:?}"
+            );
+            // The reading every read and write of the content goes through answers the same
+            // address, bucket included — or nothing at all, for parts naming no object.
+            let record = crate::state::UploadRecord {
+                arn: arn.clone(),
+                project_arn: project_arn.clone(),
+                name: file_name.to_string(),
+                created: crate::state::now(),
+                r#type: "EXTERNAL_DATA".to_string(),
+                url: None,
+                content_type: None,
+                category: crate::state::UPLOAD_CATEGORY_PRIVATE.to_string(),
+            };
+            let addressed = upload_content_object(&record);
+            let expected = bucket.clone().zip(key.clone());
+            assert_eq!(
+                addressed, expected,
+                "case {case:?}: expected the object {expected:?}, got {addressed:?}"
             );
             if let Some(bucket) = &bucket {
                 assert!(

@@ -57,9 +57,10 @@ pub const REQUIREMENT_NOT_APPLICABLE: &str = "not_applicable";
 /// for the requirement."
 pub const REQUIREMENT_UNABLE_TO_ASSESS: &str = "unable_to_assess";
 
-/// The longest justification a decision may carry
-/// (`smithy_query(query="shape",shape="Justification")`: `@length` max 1024), named here
-/// because the refusal of a justification that is all whitespace states the same bound.
+/// The length a justification is held to
+/// (`smithy_query(query="shape",shape="Justification")`: `@length` min 1, max 1024), named here
+/// because the refusal of a declaration that carries no usable justification states the same
+/// bound.
 pub const JUSTIFICATION_LENGTH: (usize, usize) = (1, 1024);
 
 /// One decision as this store holds it: the reason it was declared for, who declared it and
@@ -218,30 +219,33 @@ pub fn justification_is_blank(justification: &str) -> bool {
     justification.trim().is_empty()
 }
 
-/// How this service states that a decision excluding a control or requirement was declared with
-/// no reason for it.
+/// How this service states that a decision excluding a control or requirement was declared
+/// without a usable reason for it.
 ///
-/// The sentence names the member the reason is carried in and the decision that requires it,
-/// both of them fixed text: nothing of the request is echoed back.
+/// One sentence answers the whole requirement, so it is stated the same way whether the
+/// declaration carried no justification at all or one that is nothing but whitespace: both break
+/// the single rule `PutControlStatusOverrideInput$justification` states for this decision
+/// ("Required when type is NOT_APPLICABLE, and must contain 1–1,024 characters that aren't all
+/// whitespace"). The decision the rule belongs to is [`TYPE_NOT_APPLICABLE`] and the bound is
+/// [`JUSTIFICATION_LENGTH`], the member's modelled `@length` — every part of the sentence is
+/// fixed text, so nothing of the request is echoed back, which matters because the member is
+/// `@sensitive`.
 pub fn justification_required_message() -> String {
-    format!("justification is required when type is {TYPE_NOT_APPLICABLE}")
-}
-
-/// How this service states that the reason a declaration carried is all whitespace.
-///
-/// The bound is interpolated from [`JUSTIFICATION_LENGTH`], the same constant the model
-/// declares for the member, so the sentence states the whole rule the member is held to.
-pub fn justification_blank_message() -> String {
     let (min, max) = JUSTIFICATION_LENGTH;
-    format!("justification must contain {min}-{max} characters that aren't all whitespace")
+    format!(
+        "A {TYPE_NOT_APPLICABLE} override requires a justification of {min} to {max} characters"
+    )
 }
 
 /// How this service states that a declaration REMOVING a decision carried a reason anyway.
 ///
 /// `PutControlStatusOverrideInput$justification`: "Omit it when type is NONE", because there is
-/// no decision left for a reason to belong to.
+/// no decision left for a reason to belong to. The sentence names the decision the rule belongs
+/// to, as the refusals of this member do, and echoes nothing of the request. Its FORM is taken
+/// from the refusal above, which is the one this service has an observed answer for; the wording
+/// of this half has not been observed, so it is the inference to revisit if one turns up.
 pub fn justification_not_allowed_message() -> String {
-    format!("justification must be omitted when type is {TYPE_NONE}")
+    format!("A {TYPE_NONE} override must not include a justification")
 }
 
 /// How this service states that the requirement a declaration named is not one of the control's.

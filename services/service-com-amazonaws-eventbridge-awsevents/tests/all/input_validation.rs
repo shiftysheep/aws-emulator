@@ -554,9 +554,12 @@ async fn put_targets_refuses_a_target_whose_arn_is_not_an_arn() {
 
 /// `Detail`, `DetailType` and `Source` are all required for an entry to name an
 /// event: an entry that does not provide one fails ON ITS OWN ROW, naming the first
-/// property it is missing in the order the entry documents them, whatever the rest of
+/// property it is missing in the fixed precedence `Source`, `DetailType`, `Detail`,
+/// whatever the rest of
 /// the batch looks like — so a request in which NO entry provides all three is
-/// answered 200 with every row failed rather than refused. The rows differ along
+/// answered 200 with every row failed rather than refused. A member is PROVIDED
+/// when the entry carries text for it, so only the EMPTY string counts as absent
+/// and whitespace is text the entry carries. The rows differ along
 /// which properties an entry omits and along how many entries the request carries.
 #[tokio::test]
 async fn put_events_requires_detail_detail_type_and_source_per_entry() {
@@ -584,37 +587,43 @@ async fn put_events_requires_detail_detail_type_and_source_per_entry() {
             json!({ "DetailType": "Order Created", "Detail": "{}" }),
             "Source",
         ),
-        ("none of the three", json!({}), "Detail"),
+        ("none of the three", json!({}), "Source"),
         (
             "only Detail",
             json!({ "Detail": "{}" }),
-            "DetailType",
+            "Source",
         ),
         (
             "only DetailType",
             json!({ "DetailType": "Order Created" }),
-            "Detail",
+            "Source",
         ),
         (
             "only Source",
             json!({ "Source": "com.demo.widgets" }),
-            "Detail",
+            "DetailType",
         ),
         (
-            // Whitespace names no source, so it counts as absent.
-            "a blank Source",
-            json!({ "Source": "   ", "DetailType": "Order Created", "Detail": "{}" }),
+            // The empty string carries no text, which is the one value
+            // indistinguishable from an absent member.
+            "an empty Source",
+            json!({ "Source": "", "DetailType": "Order Created", "Detail": "{}" }),
             "Source",
         ),
         (
-            "a blank DetailType",
-            json!({ "Source": "com.demo.widgets", "DetailType": " ", "Detail": "{}" }),
+            "an empty DetailType",
+            json!({ "Source": "com.demo.widgets", "DetailType": "", "Detail": "{}" }),
             "DetailType",
+        ),
+        (
+            "an empty Detail",
+            json!({ "Source": "com.demo.widgets", "DetailType": "Order Created", "Detail": "" }),
+            "Detail",
         ),
         (
             "nothing but a Time",
             json!({ "Time": 1_767_225_600_i64 }),
-            "Detail",
+            "Source",
         ),
     ];
 
@@ -677,7 +686,7 @@ async fn put_events_requires_detail_detail_type_and_source_per_entry() {
     // channel is where a property of an entry is reported however many entries have
     // one wrong.
     let every_entry_incomplete: Vec<(&str, Value, Vec<&str>)> = vec![
-        ("one entry with nothing at all", json!([{}]), vec!["Detail"]),
+        ("one entry with nothing at all", json!([{}]), vec!["Source"]),
         (
             "one entry without Detail",
             json!([{ "Source": "com.demo.widgets", "DetailType": "Order Created" }]),
@@ -708,7 +717,7 @@ async fn put_events_requires_detail_detail_type_and_source_per_entry() {
                 { "Detail": "{}" },
                 {},
             ]),
-            vec!["DetailType", "DetailType", "Detail"],
+            vec!["DetailType", "Source", "Source"],
         ),
     ];
 
@@ -756,33 +765,95 @@ async fn put_events_requires_detail_detail_type_and_source_per_entry() {
     }
 }
 
+/// One row of the `Detail` table: the case, the text the entry carries, and the
+/// (`ErrorCode`, `ErrorMessage`) it is failed with — `None` for a document this
+/// service publishes.
+type DetailRow = (&'static str, String, Option<(&'static str, &'static str)>);
+
 /// An entry whose `Detail` is not a JSON object is failed per entry under the
 /// documented `MalformedDetail` code ("The JSON provided is not valid"), with the
 /// wording this service uses for it. The rows span the JSON forms that are not an
-/// object — a non-JSON string, an array, a scalar, a truncated object — plus objects
+/// object — a non-JSON string, an array, a scalar, a truncated object — plus the
+/// integers no such document carries, the EMPTY string (which carries no text at
+/// all and so is the absent member rather than a malformed document), and objects
 /// as controls.
 #[tokio::test]
 async fn put_events_fails_an_entry_whose_detail_is_not_a_json_object() {
     let emulator = emulator();
+    /// What a `Detail` that is not a publishable document is failed with.
+    const MALFORMED: (&str, &str) = ("MalformedDetail", "Detail is malformed.");
+    /// What an entry carrying no `Detail` at all is failed with.
+    const ABSENT: (&str, &str) = (
+        "InvalidArgument",
+        "Parameter Detail is not valid. Reason: Detail is a required argument.",
+    );
 
-    // (case, the Detail text, the expected ErrorCode — None means accepted)
-    let rows: Vec<(&str, &str, Option<&str>)> = vec![
-        ("text that is not JSON at all", "not json", Some("MalformedDetail")),
-        ("a JSON array", "[1,2]", Some("MalformedDetail")),
-        ("a JSON string", "\"text\"", Some("MalformedDetail")),
-        ("a JSON number", "42", Some("MalformedDetail")),
-        ("a JSON boolean", "true", Some("MalformedDetail")),
-        ("JSON null", "null", Some("MalformedDetail")),
-        ("a truncated object", "{\"a\":1", Some("MalformedDetail")),
+    // (case, the Detail text, the expected (ErrorCode, ErrorMessage) — None means
+    //  accepted)
+    let rows: Vec<DetailRow> = vec![
+        ("text that is not JSON at all", "not json".to_string(), Some(MALFORMED)),
+        ("a JSON array", "[1,2]".to_string(), Some(MALFORMED)),
+        ("a JSON string", "\"text\"".to_string(), Some(MALFORMED)),
+        ("a JSON number", "42".to_string(), Some(MALFORMED)),
+        ("a JSON boolean", "true".to_string(), Some(MALFORMED)),
+        ("JSON null", "null".to_string(), Some(MALFORMED)),
+        ("a truncated object", "{\"a\":1".to_string(), Some(MALFORMED)),
         // Whitespace is no more a JSON object than any other non-object: the entry
         // carried `Detail`, and what it carried is malformed.
-        ("text that is only whitespace", "   ", Some("MalformedDetail")),
-        ("the empty string", "", Some("MalformedDetail")),
-        ("an empty object", "{}", None),
-        ("an object with members", r#"{"amount":1,"nested":{"k":[1,2]}}"#, None),
+        ("text that is only whitespace", "   ".to_string(), Some(MALFORMED)),
+        // The empty string carries no text, which is the one value
+        // indistinguishable from a member the entry did not include.
+        ("the empty string", String::new(), Some(ABSENT)),
+        // An integer of a document of this API is read as a signed 64-bit
+        // integer, so one past either end of that range is a number the document
+        // cannot carry.
+        (
+            "an integer one past the top of the signed 64-bit range",
+            "{\"total\":9223372036854775808}".to_string(),
+            Some(MALFORMED),
+        ),
+        (
+            "an integer one past the bottom of the signed 64-bit range",
+            "{\"total\":-9223372036854775809}".to_string(),
+            Some(MALFORMED),
+        ),
+        (
+            "an out-of-range integer nested inside a list",
+            "{\"totals\":[1,[18446744073709551616]]}".to_string(),
+            Some(MALFORMED),
+        ),
+        (
+            "the top of the signed 64-bit range",
+            format!("{{\"total\":{}}}", i64::MAX),
+            None,
+        ),
+        (
+            "the bottom of the signed 64-bit range",
+            format!("{{\"total\":{}}}", i64::MIN),
+            None,
+        ),
+        (
+            // Written as a FRACTION, which is read as a double and not as an
+            // integer, so the integer range is not what bounds it.
+            "a fraction well past the signed 64-bit range",
+            "{\"total\":1.8446744073709552e19}".to_string(),
+            None,
+        ),
+        (
+            // Digits that look out of range but sit inside a STRING are text.
+            "an out-of-range numeral inside a string",
+            "{\"total\":\"18446744073709551616\"}".to_string(),
+            None,
+        ),
+        ("an empty object", "{}".to_string(), None),
+        (
+            "an object with members",
+            r#"{"amount":1,"nested":{"k":[1,2]}}"#.to_string(),
+            None,
+        ),
     ];
 
-    for (case, detail, expected_code) in &rows {
+    for (case, detail, expected) in &rows {
         let (status, body) = call(
             &emulator,
             "PutEvents",
@@ -799,7 +870,7 @@ async fn put_events_fails_an_entry_whose_detail_is_not_a_json_object() {
             status, 200,
             "case {case:?}: expected 200 with a per-entry outcome, got {status} {body}"
         );
-        let expected_failures = usize::from(expected_code.is_some());
+        let expected_failures = usize::from(expected.is_some());
         assert_eq!(
             body["FailedEntryCount"],
             json!(expected_failures),
@@ -808,15 +879,30 @@ async fn put_events_fails_an_entry_whose_detail_is_not_a_json_object() {
         let entry = &body["Entries"][0];
         assert_eq!(
             entry.get("ErrorCode").and_then(Value::as_str),
-            *expected_code,
-            "case {case:?}: expected ErrorCode {expected_code:?}, got {entry}"
+            expected.map(|(code, _)| code),
+            "case {case:?}: expected ErrorCode {:?}, got {entry}",
+            expected.map(|(code, _)| code)
         );
-        if expected_code.is_some() {
-            let actual = entry.get("ErrorMessage").and_then(Value::as_str).unwrap_or_default();
-            assert_eq!(
-                actual, "Detail is malformed.",
-                "case {case:?}: expected \"Detail is malformed.\", got {actual:?}"
-            );
+        match expected {
+            Some((_, message)) => {
+                let actual = entry.get("ErrorMessage").and_then(Value::as_str).unwrap_or_default();
+                assert_eq!(
+                    actual, *message,
+                    "case {case:?}: expected {message:?}, got {actual:?}"
+                );
+                assert_eq!(
+                    entry.get("EventId"),
+                    None,
+                    "case {case:?}: a failed row carries no EventId, got {entry}"
+                );
+            }
+            None => assert!(
+                entry
+                    .get("EventId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty()),
+                "case {case:?}: an accepted entry carries an EventId, got {entry}"
+            ),
         }
     }
 }

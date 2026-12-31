@@ -2,8 +2,9 @@
 
 //! The id every Amplify UI Builder create mints, over every kind the service mints one for.
 //!
-//! The RULE: a resource this service mints an id for is given a version 4 UUID that no
-//! record of its kind already holds in the (`appId`, `environmentName`) addressed, so the
+//! The RULE: a resource this service mints an id for is given an id of its kind's entity-id
+//! shape that no record of its kind already holds in the (`appId`, `environmentName`)
+//! addressed, so the
 //! id reads the resource back in the app environment that minted it and no two live records
 //! of one kind in one app environment share an id.
 //!
@@ -153,25 +154,15 @@ impl Kind {
     }
 }
 
-/// `Component$id`, `Form$id`, `Theme$id` and `CodegenJob$id` all target the model's `Uuid`
-/// shape. Checked here against the textual form of a version 4 UUID rather than through the
-/// crate's own minting code, so an id that is not a UUID cannot make this suite pass.
-fn is_uuid_v4(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 36 {
-        return false;
+/// The prefix each kind's id is minted under; the shape itself is
+/// `crate::minted_entity_id_shape::is_entity_id`, spelled out there rather than taken from
+/// the crate's own minting code, so an id of another shape cannot make this suite pass.
+fn id_prefix(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Component | Kind::CodegenJob => "c-",
+        Kind::Form => "f-",
+        Kind::Theme => "t-",
     }
-    for (index, byte) in bytes.iter().enumerate() {
-        let ok = match index {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase(),
-        };
-        if !ok {
-            return false;
-        }
-    }
-    // Version nibble, then the variant nibble the RFC pins to one of 8, 9, a, b.
-    bytes[14] == b'4' && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
 }
 
 fn collection_uri(kind: Kind, app_id: &str, environment: &str) -> String {
@@ -195,12 +186,12 @@ fn scopes() -> [(&'static str, &'static str); 3] {
     ]
 }
 
-/// Every create of this service mints a version 4 UUID that is unused in the app
-/// environment it is minted into: the ids of one kind and scope are distinct, every one of
-/// them reads its own resource back there, and the ids stay distinct across the kinds and
-/// the scopes that share the store.
+/// Every create of this service mints an id of its kind's entity-id shape that is unused in
+/// the app environment it is minted into: the ids of one kind and scope are distinct, every
+/// one of them reads its own resource back there, and the ids stay distinct across the kinds
+/// and the scopes that share the store.
 #[tokio::test]
-async fn every_create_mints_an_unused_version_4_uuid_in_its_app_environment() {
+async fn every_create_mints_an_unused_entity_id_in_its_app_environment() {
     let router = emulator();
     let mut everything: BTreeSet<String> = BTreeSet::new();
 
@@ -227,8 +218,10 @@ async fn every_create_mints_an_unused_version_4_uuid_in_its_app_environment() {
 
                 let id = created.id();
                 assert!(
-                    is_uuid_v4(&id),
-                    "case {case:?}: expected a version 4 UUID id, got {id:?}"
+                    crate::minted_entity_id_shape::is_entity_id(id_prefix(kind), &id),
+                    "case {case:?}: expected an id of {:?} and 18 letters or digits, got \
+                     {id:?}",
+                    id_prefix(kind)
                 );
                 assert!(
                     !in_scope.contains(&id),

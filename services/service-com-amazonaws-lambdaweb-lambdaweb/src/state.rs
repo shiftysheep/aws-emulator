@@ -89,6 +89,11 @@ pub use stable_digest::*;
 mod tags;
 pub use tags::*;
 
+/// The constraints a MAP's KEY shape declares, which no walk ahead of a handler reports:
+/// a tag key's and an environment variable name's.
+mod map_key_constraints;
+pub use map_key_constraints::*;
+
 /// The region an emulated request is treated as having been made in when its
 /// SigV4 credential scope does not name one (an unsigned or anonymous request).
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -202,8 +207,12 @@ pub const STATE_FILTER_NAME: &str = "state";
 /// use"), and the work a create still owes is its initial REVISION's build and its initial
 /// endpoint's provisioning, each of which carries its own state.
 pub const FUNCTION_ACTIVE_REASON: &str = "The function is active.";
-/// `stateReason` while a revision is still being built.
-pub const REVISION_PENDING_REASON: &str = "The revision is being created.";
+/// `stateReason` while a revision is still being built: the sentence the service states for a
+/// revision whose build has been accepted and has not finished \u2014 fixed text, with no part of
+/// the request and no value of this run in it, matching the state's own documented meaning
+/// ("`Pending` \u2013 The revision is being built.", source:
+/// `smithy_query(query="shape", shape="RevisionState")`).
+pub const REVISION_PENDING_REASON: &str = "The revision is being built.";
 /// `stateReason` once a revision is built.
 pub const REVISION_ACTIVE_REASON: &str = "The revision is active.";
 
@@ -886,6 +895,22 @@ pub fn function_not_found_message(region: &str, identifier: &str) -> String {
     format!("The function {named} does not exist.")
 }
 
+/// AWS's `ValidationException` message for a `functionName` that is neither a legal web
+/// function NAME nor an ARN, with the value the request sent in single quotes.
+///
+/// The one sentence the service states for that whole class: the member takes either form —
+/// "You can specify either of the following: The function name… The function ARN." — so a
+/// value outside the name rule and outside the ARN form is neither of the two things the
+/// member accepts, and the message says exactly that. Fixed text apart from the value, which
+/// is echoed as the request carried it.
+///
+/// It is NOT the framework's per-violation clause: the model gives the member a length bound
+/// alone (1..256), which the boundary validator enforces and reports in that clause, while
+/// the narrower NAME rule is the service's own and is stated in the service's own words.
+pub fn invalid_function_name_message(identifier: &str) -> String {
+    format!("Invalid function name or ARN '{identifier}'")
+}
+
 /// Why `name` is not a legal `functionName`, or `None` when it is.
 ///
 /// The model bounds the member's length (1..256) only; this is the narrower rule
@@ -893,8 +918,14 @@ pub fn function_not_found_message(region: &str, identifier: &str) -> String {
 /// starting or ending with a hyphen or an underscore, at most
 /// [`FUNCTION_NAME_MAX_CHARS`] characters — which the boundary validator cannot
 /// enforce because the model carries no pattern for it.
+///
+/// Every clause of that rule earns the one sentence the service states for a value that is
+/// neither a name nor an ARN ([`invalid_function_name_message`]): which clause a value missed
+/// is not what the message reports, and the length bound it states is the model's own 256,
+/// reported by the boundary validator, not this 64-character service limit.
 pub fn function_name_violation(name: &str) -> Option<String> {
     resource_name_violation("functionName", name, FUNCTION_NAME_MAX_CHARS)
+        .map(|_| invalid_function_name_message(name))
 }
 
 /// Why `identifier` is not a legal value for the `member` a request ADDRESSES an
@@ -928,8 +959,14 @@ pub fn addressed_name_violation(
 /// Why the `functionName` a request addresses a stored web function by is outside the
 /// documented rule for the name form, or `None` when it is within it. Every operation
 /// that resolves a function applies this before the store lookup.
+///
+/// The sentence is the one the create states for the same member
+/// ([`invalid_function_name_message`]): a value past the name form's own bound is neither a
+/// function name nor an ARN, whichever operation it arrived at, so a client reads one message
+/// for one malformed identifier.
 pub fn addressed_function_name_violation(identifier: &str) -> Option<String> {
     addressed_name_violation("functionName", identifier, FUNCTION_NAME_MAX_CHARS)
+        .map(|_| invalid_function_name_message(identifier))
 }
 
 /// Why `name` is not a legal value for the `member` that names a resource of this

@@ -90,9 +90,8 @@ mod quota_refusal_resources;
 #[path = "workspace_refusal_messages/workspace_role_arn_condition.rs"]
 mod workspace_role_arn_condition;
 
-/// The same question asked of the cross-member condition `organizationRoleName` carries, on
-/// EVERY writer of a workspace record rather than the update alone: which records the member
-/// may reach the store on.
+/// What `organizationRoleName` DOES to a workspace record, on EVERY writer of one: which
+/// records the member is stored on, and what writing it leaves the rest of the record as.
 ///
 /// A child module of this suite for the same reason as the three above, and sharing the same
 /// `emulator`, `call` and `Answer`.
@@ -496,13 +495,16 @@ fn customer_managed_create() -> Value {
     })
 }
 
-/// THE RULE: `UpdateWorkspace` judges the cross-member conditions its request members
-/// document against the record the request would leave behind, and refuses the
-/// combinations they rule out with `ValidationException` naming the member at fault —
-/// `workspaceRoleArn` is required of a `CUSTOMER_MANAGED` workspace, and
-/// `organizationRoleName` is admitted only on one.
+/// THE RULE: `UpdateWorkspace` refuses a request that SETS `permissionType` to
+/// `CUSTOMER_MANAGED` without naming a `workspaceRoleArn` in that same request, with
+/// `ValidationException` naming the member at fault in this service's own sentence, and
+/// writes nothing.
 #[tokio::test]
 async fn update_workspace_refuses_the_member_combinations_the_model_rules_out() {
+    /// The sentence the service states for that refusal: fixed text, with no variable part.
+    const ROLE_REQUIRED: &str =
+        "When the permissionType is CUSTOMER_MANAGED a Workspace Role ARN should be provided.";
+
     // (case, the create the stored record comes from, the update, the member at fault)
     let cases: Vec<(&str, Value, Value, &str)> = vec![
         (
@@ -512,37 +514,32 @@ async fn update_workspace_refuses_the_member_combinations_the_model_rules_out() 
             "workspaceRoleArn",
         ),
         (
-            // The role is judged first, so the refusal names it even though the request
-            // also carries a member whose own condition the record would satisfy.
-            "the update turns a workspace holding no role customer managed, beside the \
-             Organizations role name only such a record admits",
-            service_managed_create(),
-            json!({"permissionType": CUSTOMER_MANAGED, "organizationRoleName": ORGANIZATION_ROLE}),
+            // The role has to be stated in THIS request: one an earlier call stored is not
+            // the role this request names.
+            "the update turns a workspace that already holds a role customer managed, \
+             without naming one",
+            service_managed_with_role_create(),
+            json!({"permissionType": CUSTOMER_MANAGED}),
             "workspaceRoleArn",
         ),
         (
-            "the same, alongside a member the conditions do not mention",
+            "the same, alongside a member the condition does not mention",
             service_managed_create(),
             json!({"permissionType": CUSTOMER_MANAGED, "workspaceDescription": "customer managed"}),
             "workspaceRoleArn",
         ),
         (
-            "organizationRoleName against a stored service-managed workspace",
+            "the same, alongside the Organizations role name",
             service_managed_create(),
-            json!({"organizationRoleName": ORGANIZATION_ROLE}),
-            "organizationRoleName",
+            json!({"permissionType": CUSTOMER_MANAGED, "organizationRoleName": ORGANIZATION_ROLE}),
+            "workspaceRoleArn",
         ),
         (
-            "organizationRoleName beside a role, with the permission type left alone",
-            service_managed_with_role_create(),
-            json!({"organizationRoleName": ORGANIZATION_ROLE, "workspaceRoleArn": UPDATED_ROLE}),
-            "organizationRoleName",
-        ),
-        (
-            "organizationRoleName with the service-managed permission type in one request",
+            "the customer-managed type re-stated on a record that already carries it, with \
+             no role named",
             customer_managed_create(),
-            json!({"permissionType": SERVICE_MANAGED, "organizationRoleName": ORGANIZATION_ROLE}),
-            "organizationRoleName",
+            json!({"permissionType": CUSTOMER_MANAGED}),
+            "workspaceRoleArn",
         ),
     ];
 
@@ -582,10 +579,10 @@ async fn update_workspace_refuses_the_member_combinations_the_model_rules_out() 
             named.iter().any(|name| name == member),
             "case {case:?}: the refusal must name {member} in its fieldList, got {named:?}"
         );
-        assert!(
-            refused.message().contains(member) && refused.message().contains(CUSTOMER_MANAGED),
-            "case {case:?}: the message must state the condition on {member} and \
-             {CUSTOMER_MANAGED}, got {:?}",
+        assert_eq!(
+            refused.message(),
+            ROLE_REQUIRED,
+            "case {case:?}: expected the service's own sentence, got {:?}",
             refused.message()
         );
 
@@ -601,10 +598,9 @@ async fn update_workspace_refuses_the_member_combinations_the_model_rules_out() 
 /// and the (JSON pointer, value) pairs `DescribeWorkspace` must report afterwards.
 type AcceptedCase = (&'static str, Value, Value, Vec<(&'static str, Value)>);
 
-/// THE RULE, from the other side: the conditions are judged on the POST-update record, so
-/// a request that satisfies them — with its own members, or with what an earlier call
-/// stored — is accepted and persisted, and an update naming neither member of a pair is
-/// never judged against them.
+/// THE RULE, from the other side: a request that names the role alongside the permission
+/// type it sets is accepted and persisted, a member the rule says nothing about is simply
+/// stored, and an update naming no permission type is never judged against the pair.
 #[tokio::test]
 async fn update_workspace_accepts_what_the_post_update_record_satisfies() {
     // (case, the create the stored record comes from, the update, what Describe must report)
@@ -619,9 +615,9 @@ async fn update_workspace_accepts_what_the_post_update_record_satisfies() {
             ],
         ),
         (
-            "the role the create stored satisfies the permission type on its own",
+            "the role the create stored, re-stated by the request that sets the type",
             service_managed_with_role_create(),
-            json!({"permissionType": CUSTOMER_MANAGED}),
+            json!({"permissionType": CUSTOMER_MANAGED, "workspaceRoleArn": CREATED_ROLE}),
             vec![
                 ("/permissionType", json!(CUSTOMER_MANAGED)),
                 ("/workspaceRoleArn", json!(CREATED_ROLE)),
@@ -634,6 +630,15 @@ async fn update_workspace_accepts_what_the_post_update_record_satisfies() {
             vec![
                 ("/organizationRoleName", json!(ORGANIZATION_ROLE)),
                 ("/permissionType", json!(CUSTOMER_MANAGED)),
+            ],
+        ),
+        (
+            "organizationRoleName on a workspace that is service managed",
+            service_managed_create(),
+            json!({"organizationRoleName": ORGANIZATION_ROLE}),
+            vec![
+                ("/organizationRoleName", json!(ORGANIZATION_ROLE)),
+                ("/permissionType", json!(SERVICE_MANAGED)),
             ],
         ),
         (

@@ -6,10 +6,10 @@
 //!
 //! RULE: every summary carries `DomainName` plus `RequestedValidationConfiguration` — the
 //! method the certificate was requested with, the status that validation stands at, and the
-//! challenge ARM of that method, carrying the evidence ACM minted for it — and carries
-//! `ActiveValidationConfiguration`, the configuration "currently in effect", exactly while one
-//! is: not on a read that follows the request straight away, and from the instant the
-//! requested configuration takes effect on, carrying that same evidence.
+//! challenge ARM of that method — and carries `ActiveValidationConfiguration`, the
+//! configuration "currently in effect", exactly while one is: not on a read that follows the
+//! request straight away, and from the instant the requested configuration takes effect on,
+//! which is where the CNAME ACM minted for a DNS-validated name is reported.
 //!
 //! The table spans what the rule generalises over: every modelled `ValidationMethod`
 //! and the absence of one, a public request (whose names nobody can prove control of)
@@ -82,9 +82,9 @@ async fn paged_summaries(
 
 /// Assert the member rule on one summary: `DomainName` plus the requested configuration,
 /// the configuration in effect beside it exactly while one is (`in_effect`), and the method,
-/// status and challenge arm the stored record implies — with EACH configuration the summary
-/// reports carrying the evidence ACM minted for the name, and the summary itself carrying none
-/// of it beside them.
+/// status and challenge arm the stored record implies — with the CNAME ACM minted for the name
+/// reported by the configuration in EFFECT, and the summary itself carrying none of it beside
+/// them.
 fn assert_configuration_member(
     case: &str,
     summary: &Value,
@@ -119,8 +119,8 @@ fn assert_configuration_member(
         );
 
         // The challenge lives under the arm of that same configuration, never beside it,
-        // and each configuration the summary reports carries the evidence ACM minted for
-        // the name.
+        // and the record ACM created for the name is reported by the configuration it is
+        // validating the name under.
         let challenge = &configuration["ValidationChallenge"];
         match method {
             "EMAIL" => {
@@ -145,17 +145,27 @@ fn assert_configuration_member(
                 );
             }
             "DNS" => {
-                // The arm of each reported configuration carries the CNAME ACM created for
-                // the name — `DnsValidationChallenge` "contains the CNAME record that you must
-                // add to your DNS configuration to validate domain ownership" — which is the
-                // record the certificate's own detail publishes at
-                // `DomainValidationOptions[*].ResourceRecord` too.
-                let record = &challenge["DnsValidationChallenge"]["ResourceRecord"];
+                // The arm names the method the name stands under under either member; the
+                // CNAME ACM created for the name — the record the certificate's own detail
+                // publishes at `DomainValidationOptions[*].ResourceRecord` — is reported by
+                // the configuration ACM is validating the name UNDER, so a configuration that
+                // has only been requested names the arm and reports nothing in it.
+                let arm = &challenge["DnsValidationChallenge"];
                 assert!(
-                    challenge["DnsValidationChallenge"].is_object(),
+                    arm.is_object(),
                     "case {case}: a DNS-validated domain names the DNS arm under {member}, got \
                      {summary}"
                 );
+                if !in_effect {
+                    assert_eq!(
+                        arm,
+                        &json!({}),
+                        "case {case}: {member} has only been requested, so its DNS arm reports \
+                         no record, got {summary}"
+                    );
+                    continue;
+                }
+                let record = &arm["ResourceRecord"];
                 assert_eq!(
                     record["Type"].as_str(),
                     Some("CNAME"),

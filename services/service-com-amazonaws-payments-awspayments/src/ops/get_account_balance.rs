@@ -244,12 +244,10 @@ fn unreadable_balance_type() -> GetAccountBalanceError {
 
 /// A 400 `ValidationException`: the request named a `nextToken` this balance cannot
 /// resume from — a token that cannot be read, or one minted for another balance
-/// type.
-fn invalid_pagination_token(_refused: InvalidPaginationToken) -> GetAccountBalanceError {
-    GetAccountBalanceErrorModeled::ValidationException(ValidationException {
-        message: InvalidPaginationToken::MESSAGE.to_string(),
-        reason: InvalidPaginationToken::REASON.to_string(),
-        field_list: None,
-    })
-    .into()
+/// type. The refusal itself is the one all three paginated operations state
+/// ([`refusals::invalid_pagination_token`]); this operation only wraps it in its own
+/// error enum.
+fn invalid_pagination_token(refused: InvalidPaginationToken) -> GetAccountBalanceError {
+    GetAccountBalanceErrorModeled::ValidationException(refusals::invalid_pagination_token(refused))
+        .into()
 }

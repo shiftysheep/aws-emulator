@@ -143,8 +143,8 @@ async fn list_for_task(
             );
         }
         entries.extend(page);
-        // The listing reports the token on every page it serves, EMPTY when no further page
-        // follows, so an empty token ends the walk exactly as an absent one does.
+        // The listing reports a token only while a further page follows, so a page carrying
+        // no token ends the walk.
         token = body["NextToken"]
             .as_str()
             .filter(|next| !next.is_empty())

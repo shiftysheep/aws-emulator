@@ -30,7 +30,7 @@ use service_com_amazonaws_kinesisvideo_kinesisvideo_20170930 as control_plane;
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::get_media::{read_past_the_published_rate, split_payload};
+use crate::get_media::{issued_fragment_number, read_past_the_published_rate, split_payload};
 use crate::put_media_ingest::{cluster, ingest_headers, Container};
 
 /// The signing region every request in this suite uses.
@@ -382,7 +382,7 @@ async fn a_timestamp_selector_starts_at_the_first_chunk_carrying_the_requested_i
             let case = format!("{} [{selector_type}]", row.case);
             let harness = Harness::new();
             let stream_name = format!("ts-cursor-{index}-{selector_type}");
-            harness.create_stream(&stream_name).await;
+            let arn = harness.create_stream(&stream_name).await;
 
             // The field the selector does NOT read carries distinct stamps far after
             // every requested instant, so a read of the wrong field cannot pass.
@@ -423,7 +423,7 @@ async fn a_timestamp_selector_starts_at_the_first_chunk_carrying_the_requested_i
             let expected_media: Vec<Vec<u8>> = chunks[row.expected_start..].to_vec();
             let got = delivered(&case, response.body(), &expected_media);
             let want: Vec<String> = (row.expected_start..row.stamps.len())
-                .map(|fragment| (fragment + 1).to_string())
+                .map(|fragment| issued_fragment_number(&arn, fragment as u64 + 1))
                 .collect();
             let numbers = numbers_of(&got);
             assert_eq!(
@@ -480,7 +480,7 @@ async fn a_requested_instant_resolves_the_cursor_at_the_millisecond_it_names() {
             let case = format!("the instant {wanted} ms after the base [{selector_type}]");
             let harness = Harness::new();
             let stream_name = format!("ts-millis-{index}-{selector_type}");
-            harness.create_stream(&stream_name).await;
+            let arn = harness.create_stream(&stream_name).await;
 
             // The field the selector does NOT read carries distinct stamps far after every
             // requested instant, so a read of the wrong field cannot pass.
@@ -520,7 +520,7 @@ async fn a_requested_instant_resolves_the_cursor_at_the_millisecond_it_names() {
             let got = delivered(&case, response.body(), &expected_media);
             let numbers = numbers_of(&got);
             let want: Vec<String> = (index..STAMPS.len())
-                .map(|fragment| (fragment + 1).to_string())
+                .map(|fragment| issued_fragment_number(&arn, fragment as u64 + 1))
                 .collect();
             assert_eq!(
                 numbers, want,
@@ -628,7 +628,11 @@ async fn one_ingest_sessions_fragments_are_read_from_the_first_of_their_shared_s
     let numbers = numbers_of(&got);
     assert_eq!(
         numbers,
-        vec!["1".to_string(), "2".to_string(), "3".to_string()],
+        vec![
+            issued_fragment_number(&arn, 1),
+            issued_fragment_number(&arn, 2),
+            issued_fragment_number(&arn, 3)
+        ],
         "case \"SERVER_TIMESTAMP on the session's instant\": expected the whole session, \
          got {numbers:?}"
     );
@@ -707,7 +711,7 @@ async fn two_clusters_on_one_timecode_are_both_read_from_their_producer_instant(
         let got = delivered(case, response.body(), &expected_media);
         let numbers = numbers_of(&got);
         let want: Vec<String> = (expected_start..stored.len())
-            .map(|fragment| (fragment + 1).to_string())
+            .map(|fragment| issued_fragment_number(&arn, fragment as u64 + 1))
             .collect();
         assert_eq!(
             numbers, want,
@@ -855,7 +859,7 @@ async fn a_timestamp_selector_omits_no_fragment_stamped_at_or_after_the_requeste
         for selector_type in ["PRODUCER_TIMESTAMP", "SERVER_TIMESTAMP"] {
             let harness = Harness::new();
             let stream_name = format!("ts-unordered-{index}-{selector_type}");
-            harness.create_stream(&stream_name).await;
+            let arn = harness.create_stream(&stream_name).await;
 
             // The field the selector does NOT read carries distinct stamps far after every
             // requested instant, so a read of the wrong field cannot pass.
@@ -920,7 +924,7 @@ async fn a_timestamp_selector_omits_no_fragment_stamped_at_or_after_the_requeste
                 let got = delivered(&case, response.body(), &expected_media);
                 let numbers = numbers_of(&got);
                 let want: Vec<String> = (expected_start..row.stamps.len())
-                    .map(|fragment| (fragment + 1).to_string())
+                    .map(|fragment| issued_fragment_number(&arn, fragment as u64 + 1))
                     .collect();
                 assert_eq!(
                     numbers, want,
@@ -931,7 +935,7 @@ async fn a_timestamp_selector_omits_no_fragment_stamped_at_or_after_the_requeste
                 // nothing stamped at or after the resolved instant is left undelivered.
                 for (fragment, stamp) in row.stamps.iter().copied().enumerate() {
                     if covering.is_none_or(|covering| stamp >= covering) {
-                        let number = (fragment + 1).to_string();
+                        let number = issued_fragment_number(&arn, fragment as u64 + 1);
                         assert!(
                             numbers.contains(&number),
                             "case {case:?}: fragment {number}, stamped at +{stamp} ms, is at or \
@@ -1046,7 +1050,10 @@ async fn a_server_timestamp_read_delivers_a_fragment_received_after_the_requeste
     let order = numbers_of(&held);
     assert_eq!(
         order,
-        vec!["1".to_string(), "2".to_string()],
+        vec![
+            issued_fragment_number(&arn, 1),
+            issued_fragment_number(&arn, 2)
+        ],
         "case \"read the whole log\": expected the chunks in fragment-number order, got \
          {order:?}"
     );
@@ -1059,7 +1066,7 @@ async fn a_server_timestamp_read_delivers_a_fragment_received_after_the_requeste
     // the first session's own read resolves to.
     let first_received = held
         .iter()
-        .find(|framing| framing.number == "1")
+        .find(|framing| framing.number == issued_fragment_number(&arn, 1))
         .map(|framing| framing.server_millis)
         .unwrap_or_default();
 
@@ -1105,14 +1112,36 @@ async fn a_server_timestamp_read_delivers_a_fragment_received_after_the_requeste
     let numbers = numbers_of(&got);
     assert_eq!(
         numbers,
-        vec!["1".to_string(), "2".to_string()],
+        vec![
+            issued_fragment_number(&arn, 1),
+            issued_fragment_number(&arn, 2)
+        ],
         "case \"SERVER_TIMESTAMP at the first session's instant\": every fragment received at \
          or after {first_received} must be delivered, got {numbers:?}"
     );
 
-    // And a read at the instant the MOST RECENTLY received chunk reached the service
-    // starts at that chunk, which the log holds at index 0, so it delivers the log whole
-    // too: the delivered run can only shrink as the requested instant moves later.
+    // And a read at the instant the MOST RECENTLY received chunk reached the service starts
+    // at the chunks stamped AT OR AFTER that instant and carries what the stream numbered
+    // after them, which is nothing: the delivered run can only shrink as the requested
+    // instant moves later.
+    //
+    // WHICH chunks those are is read off the stamps the log just reported, not assumed: the
+    // stamps are the instants the service really received the two ingests at, so the newest
+    // chunk is alone in that run only when the earlier ingest landed in an earlier
+    // millisecond — on a host that ran the two puts inside one millisecond both chunks are
+    // stamped at that instant and both belong to the run, which is the same rule either way.
+    let (expected_numbers, expected_media): (Vec<String>, Vec<Vec<u8>>) = held
+        .iter()
+        .zip(&answered_media)
+        .filter(|(framing, _)| framing.server_millis >= newest_server)
+        .map(|(framing, media)| (framing.number.clone(), media.clone()))
+        .unzip();
+    assert_eq!(
+        expected_numbers.last(),
+        Some(&issued_fragment_number(&arn, 2)),
+        "case \"SERVER_TIMESTAMP at the newest instant\": the chunk received at the newest \
+         instant must be the last one the stream numbered, got {expected_numbers:?}"
+    );
     let later = harness
         .get_media(
             stream_name,
@@ -1132,11 +1161,11 @@ async fn a_server_timestamp_read_delivers_a_fragment_received_after_the_requeste
     let later_numbers = numbers_of(&delivered(
         "SERVER_TIMESTAMP at the newest instant",
         later.body(),
-        &answered_media,
+        &expected_media,
     ));
     assert_eq!(
-        later_numbers, numbers,
-        "case \"SERVER_TIMESTAMP at the newest instant\": expected the chunks the read at \
-         {first_received} delivered ({numbers:?}), got {later_numbers:?}"
+        later_numbers, expected_numbers,
+        "case \"SERVER_TIMESTAMP at the newest instant\": expected the chunks received at that \
+         instant, {expected_numbers:?}, got {later_numbers:?}"
     );
 }

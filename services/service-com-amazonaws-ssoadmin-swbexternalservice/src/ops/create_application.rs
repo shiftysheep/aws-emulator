@@ -326,11 +326,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `PortalOptions$Visibility` carries the model's own `@default("ENABLED")`, so an
         // application created without portal options is stored with the visibility an
         // omitted member takes rather than with no visibility at all. Everything else of
-        // the caller's portal options is kept as sent.
-        let portal_options = input.portal_options.clone().unwrap_or(PortalOptions {
-            sign_in_options: None,
-            visibility: crate::state::APPLICATION_VISIBILITY_ENABLED.to_string(),
-        });
+        // the caller's portal options is kept as sent, and the boolean form of that
+        // visibility is decided by `crate::state::portal_options_record` — the one place
+        // either is decided — so the stored options cannot say the application is both
+        // visible and not visible in the access portal.
+        let portal_options = crate::state::portal_options_record(input.portal_options.clone().unwrap_or(
+            PortalOptions {
+                sign_in_options: None,
+                visibility: crate::state::APPLICATION_VISIBILITY_ENABLED.to_string(),
+                visible: None,
+            },
+        ));
         // The portal sign-in options this create would store, judged by the ONE validation
         // both writes that carry portal options share
         // (`crate::state::sign_in_options_refusal`, which states both rules the model

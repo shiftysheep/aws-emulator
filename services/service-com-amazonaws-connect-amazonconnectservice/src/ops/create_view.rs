@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateView
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateView`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED. Creates a view inside an instance — the record every reader of a view
+//! projects ([`crate::state::ViewRecord`]) and the resource a Show view flow block shows to
+//! the customer of a chat.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateView::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Everything reported is the stored record: the identifier is minted, the ARN hangs off the
+//! instance's own, the content is the one the request submitted and the checksum is derived
+//! from it. A create that PUBLISHES also publishes that content as the view's first version,
+//! which is what `$LATEST` then names; one that only SAVES associates the working copy alone.
 //!
 //! ## Shape of an operation
 //!
@@ -185,18 +184,140 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateView` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateViewErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateView"))
+        // A tag key inside the namespace AWS keeps for its own tags is not a key this request
+        // may write, and the whole request is refused for it — the crate's single tag-key
+        // check, judged from the request alone before any state is resolved.
+        crate::state::reject_reserved_tag_keys(input.tags.as_ref())?;
+        // The path label is judged BEFORE any state is resolved, by the one rule every
+        // operation whose addressed resource is an instance applies
+        // (`crate::state::instance_label_refusal`): a label that was never an identifier is a
+        // client-input fault whatever the store happens to hold.
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(CreateViewErrorModeled::InvalidRequestException(refusal).into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        let now = ::std::time::SystemTime::now();
+        let _ = ctx;
+
+        let mut store = state.lock();
+        // Minted before the instance is borrowed, so the borrow below is the only one. A
+        // refused create simply leaves its identifier unused.
+        let id = store.mint_resource_id();
+        let Some(instance) = store.instances.get_mut(&input.instance_id) else {
+            return Err(CreateViewErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        };
+
+        // "The view is idempotent if ClientToken is provided": a repeat of the request that
+        // created a view answers that view rather than minting a second one, and writes
+        // nothing.
+        if let Some(created) = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+            .and_then(|token| instance.view_created_with_token(token))
+        {
+            return Ok(CreateViewOutput {
+                view: created.to_view(reported_content(&created.status)),
+            });
+        }
+
+        // "The views will have a unique name for each connect instance." The refusal is the
+        // error shape's own documented sentence, which quotes no name: `ViewName` is
+        // `@sensitive`, so the value the request carried is not echoed back.
+        if instance.view_id_named(&input.name).is_some() {
+            return Err(CreateViewErrorModeled::DuplicateResourceException(
+                DuplicateResourceException {
+                    message: Some(
+                        crate::state::SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // The store is bounded: a view is kept for the life of its instance, so a create that
+        // would grow this instance's view map past the quota is refused rather than served.
+        if instance.views.len() >= crate::state::VIEWS_PER_INSTANCE_QUOTA {
+            return Err(CreateViewErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(crate::state::LIMIT_EXCEEDED_MESSAGE.to_string()),
+                    // The modelled `Reason` is a union of the attached-file reasons
+                    // (`smithy_query(query="shape",shape="ServiceQuotaExceededExceptionReason")`),
+                    // none of which is about a view, so this refusal states none.
+                    reason: None,
+                },
+            )
+            .into());
+        }
+
+        // "It performs basic content validation if the status is SAVED or full content
+        // validation if the status is set to PUBLISHED. An error is returned if validation
+        // fails." The one rule a content is held to here is the one the status itself states:
+        // a view that is PUBLISHED is a view something renders, and a content carrying no
+        // template renders nothing, so publishing one is refused as the parameter it is. What
+        // a template may SAY is the view language's own rule, which this model publishes
+        // nothing about, so a content carrying one stands as submitted.
+        let content = crate::state::ViewContentRecord::submitted(
+            input.content.template.clone(),
+            input.content.actions.clone(),
+        );
+        if input.status == crate::state::VIEW_STATUS_PUBLISHED
+            && content
+                .template
+                .as_deref()
+                .is_none_or(|template| template.trim().is_empty())
+        {
+            return Err(CreateViewErrorModeled::InvalidParameterException(
+                crate::state::invalid_parameter(CONTENT_PARAMETER),
+            )
+            .into());
+        }
+
+        let record = crate::state::ViewRecord {
+            description: input.description,
+            tags: crate::state::tags_in(input.tags),
+            client_token: input.client_token.filter(|token| !token.is_empty()),
+            ..crate::state::ViewRecord::created(
+                &instance.arn,
+                &id,
+                input.name,
+                &input.status,
+                content,
+                now,
+            )
+        };
+        let view = record.to_view(reported_content(&record.status));
+        instance.views.insert(id, record);
+
+        Ok(CreateViewOutput { view })
     }
+}
+
+/// The member the submitted content travels in, as the model spells it
+/// (`smithy_query(query="operation",operation="CreateView")` -> `Content`): what a refusal of
+/// that member names.
+const CONTENT_PARAMETER: &str = "Content";
+
+/// Which of a created view's contents the create REPORTS: the published one for a view it
+/// published, and the working copy for one it only saved — the content the create itself
+/// associated, which is what the caller just submitted.
+fn reported_content(status: &str) -> crate::state::ViewContentView {
+    if status == crate::state::VIEW_STATUS_PUBLISHED {
+        crate::state::ViewContentView::Latest
+    } else {
+        crate::state::ViewContentView::Saved
+    }
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for an engine that does not carry this
+/// service's store at all.
+fn store_unavailable() -> CreateViewError {
+    CreateViewErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
 }

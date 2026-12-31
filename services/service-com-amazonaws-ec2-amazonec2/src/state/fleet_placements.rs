@@ -246,6 +246,16 @@ pub struct FleetPoolView {
     /// number less the instances of the pool the instance store holds
     /// ([`ComAmazonawsEc2Amazonec2State::fleet_launch_errors`]).
     pub planned: usize,
+    /// Why NO instance of this pool could be launched, when the launch it describes is one
+    /// this account cannot make at all ([`ResolvedFleetPool::unlaunchable`]): the error code
+    /// and the sentence the fleet reports for it.
+    ///
+    /// Stored with the pool so the create and every later describe answer the same reason for
+    /// a pool that launched nothing — "information about the instances that could not be
+    /// launched by the fleet" (`CreateFleetResult$Errors`) — rather than the capacity shortfall
+    /// a pool that COULD launch is short by
+    /// ([`ComAmazonawsEc2Amazonec2State::fleet_launch_errors`]).
+    pub unlaunchable: Option<(String, String)>,
 }
 
 impl FleetPoolView {
@@ -1025,7 +1035,8 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// A pool the fleet asked for more instances than the instance store now holds for it is
     /// capacity this service could not provide, reported with EC2's own code for exactly
-    /// that ([`INSUFFICIENT_INSTANCE_CAPACITY`]). Derived from the SAME two facts a report of
+    /// that ([`INSUFFICIENT_INSTANCE_CAPACITY`]), while a pool that could launch NOTHING at all
+    /// reports the reason stored with it ([`FleetPoolView::unlaunchable`]). Derived from the SAME two facts a report of
     /// the fleet's instances is — what each pool was asked for
     /// ([`FleetPoolView::planned`]) and which of its instances the store holds — so a create
     /// and a later describe of one fleet cannot disagree about which launches failed.
@@ -1042,6 +1053,17 @@ impl ComAmazonawsEc2Amazonec2State {
                         launched.pool == index && self.instances.contains_key(&launched.instance_id)
                     })
                     .count();
+                // A pool that could launch NOTHING reports its own reason, whatever capacity
+                // was asked of it: the launches it could not make failed for that reason rather
+                // than for want of capacity.
+                if let Some((code, message)) = pool.unlaunchable.as_ref() {
+                    return Some(FleetLaunchError {
+                        launch_template_and_overrides: pool.launch_template_and_overrides.clone(),
+                        lifecycle: Some(pool.lifecycle.clone()),
+                        error_code: Some(code.clone()),
+                        error_message: Some(message.clone()),
+                    });
+                }
                 (placed < pool.planned).then(|| FleetLaunchError {
                     launch_template_and_overrides: pool.launch_template_and_overrides.clone(),
                     lifecycle: Some(pool.lifecycle.clone()),

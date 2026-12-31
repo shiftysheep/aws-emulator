@@ -329,9 +329,9 @@ fn next_wait_or_release(
         .map(|stored| stored.available_at)
         .min();
     // And a cluster that is ALREADY being health-checked but holds no series yet owes its
-    // first datapoint at once: the bring-up span is short ([`super::PROVISIONING_SPAN`]), so a
-    // cluster can become available between two passes of this clock and "available" and "has a
-    // series" are not the same question.
+    // first datapoint at once: a cluster becomes available on the span the store records for
+    // it ([`super::PROVISIONING_SPAN`]), which can fall between two passes of this clock, so
+    // "available" and "has a series" are not the same question.
     let unopened = store.clusters.iter().any(|stored| {
         is_checked(stored)
             && stored

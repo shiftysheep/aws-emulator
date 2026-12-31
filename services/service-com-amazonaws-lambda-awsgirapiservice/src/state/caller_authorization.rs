@@ -53,10 +53,16 @@
 //! [`super::invoke_authorization::ANY_RESOURCE`], as IAM writes
 //! the resource of such a request.
 //!
-//! This is the identity-based decision ALONE, which is the whole decision for a control-plane
-//! call: a resource-based policy of this service grants an INVOCATION of a function
-//! ([`super::invoke_authorization`], which evaluates both halves and is the gate those
-//! operations take), and no other resource of this service carries one.
+//! The decision is the UNION of what the principal's identity-based documents say and what the
+//! resource-based policy in force on the addressed resource says, which is the one evaluation
+//! this service's gates share ([`super::invoke_authorization`], whose `permits` this delegates
+//! to): "you can use resource-based policies to grant other accounts and Amazon Web Services
+//! services permissions to access your Lambda resources", and the actions such a statement
+//! grants are not only the invoking ones — a statement allowing a principal a management action
+//! on the function it is attached to is a grant of that action, so the call it permits is served
+//! whatever the caller's identity-based documents state. A resource that holds no policy of its
+//! own contributes nothing, so for every such resource the decision is the identity-based one.
+//! An explicit `Deny` in either kind of document refuses whatever the other grants.
 //!
 //! ## The callers this gate does not bound
 //!
@@ -74,14 +80,13 @@
 //! action and the resource each request is judged against. A handler is reached only by a call
 //! this decision permitted, so no handler takes it again.
 //!
-//! LOCK ORDER: the STS registry's lock and then the IAM store's are taken, each in turn, by
-//! the caller reading above — and BEFORE this service's own store lock, which is why the
-//! decision is taken ahead of the handler that would lock it. Neither of those services reads
-//! this one's state.
+//! LOCK ORDER: this service's own store lock is taken and released first, to read the policy in
+//! force on the addressed resource, and then the STS registry's lock and the IAM store's, each
+//! in turn by the caller reading above — never one inside another, and all of them before the
+//! handler that locks this service's store again, which is why the decision is taken ahead of
+//! it. Neither of those services reads this one's state.
 
-use ::service_common::iam_authorization::{self as iam, Decision};
-
-use super::invoke_authorization::{caller, Caller, ACTION_PREFIX};
+use super::invoke_authorization::ACTION_PREFIX;
 use crate::scaffolded::AccessDeniedException;
 
 /// The IAM action the operation `operation` is performed under — the ONE reading of that
@@ -135,67 +140,33 @@ pub fn authorize_caller<Eng: Send + Sync + 'static>(
     context: &[(String, String)],
     published: &[&str],
 ) -> Result<(), AccessDeniedException> {
-    // Beside what the request itself fixes, the call is decided under what the CREDENTIAL it was
-    // signed with fixes: a call a function's code made carries that function's ARN, which is
-    // what a grant narrowed to one function of a shared execution role turns on
-    // ([`crate::state::source_function_credentials`]).
-    let context = crate::state::decision_context(engine, ctx, context);
-    authorize_action(&caller(engine, ctx), action, resource, &context, published)
-}
-
-/// The decision itself, over a principal already read: separated from the reading above so it
-/// is a pure function of the documents, the action, the resource and the request's condition
-/// context.
-fn authorize_action(
-    caller: &Caller,
-    action: &str,
-    resource: &str,
-    context: &[(String, String)],
-    published: &[&str],
-) -> Result<(), AccessDeniedException> {
-    let refusal = |reason: &str| {
-        AccessDeniedException::new(iam::not_authorized_by_identity_policy(
-            &caller.arn,
-            action,
-            resource,
-            reason,
-        ))
-    };
-    // The principal spellings travel with the request because that is what a statement's
-    // `Principal` element is matched against; an identity-based document states no such
-    // element, so the decision rests on the action and the resource.
-    let request = iam::Request::new(action, resource, &caller.principals)
-        .with_context(context)
-        .with_published_keys(published);
-    let identity_said = iam::identity_decision(&caller.documents, &request);
-    // Taken FIRST: an explicit `Deny` in a document that CAN be read refuses the request
-    // whatever else the principal carries — including a grant this emulator cannot read, which
-    // only lifts the DEFAULT deny of a request no readable statement allows.
-    if identity_said == Decision::Denied {
-        return Err(refusal(iam::IDENTITY_POLICY_EXPLICIT_DENY));
-    }
-    if !(iam::is_allowed(identity_said, Decision::NotStated) || caller.identity_is_unbounded()) {
-        return Err(refusal(&iam::no_identity_policy_allows(action)));
-    }
-    // "A permissions boundary sets the maximum permissions that an identity-based policy can
-    // grant" (IAM, permissions boundaries): a grant the boundary does not also allow is not a
-    // permission the principal has. The account's own credential carries none.
-    if let Some(boundary) = &caller.boundary {
-        let reason = match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
-            Decision::Allowed => return Ok(()),
-            // An explicit deny is a fact about the boundary document, so the refusal names it;
-            // a boundary that merely states nothing withheld the grant the identity-based
-            // policies gave.
-            Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
-            Decision::NotStated => iam::no_permissions_boundary_allows(action),
-        };
-        return Err(refusal(&reason));
-    }
-    Ok(())
+    // The RESOURCE-BASED policy in force on the resource this request addresses, when it
+    // carries one: "you can use resource-based policies to grant other accounts and Amazon Web
+    // Services services permissions to access your Lambda resources", and the actions such a
+    // statement grants are not only the invoking ones — a statement allowing a principal a
+    // management action on the function it is attached to is a grant of that action. So the
+    // decision is the union both gates of this service take ([`super::invoke_authorization`]),
+    // over the very statements `AddPermission` and `PutResourcePolicy` wrote. A resource that
+    // holds no such policy contributes nothing and the decision rests on the identity-based
+    // documents alone.
+    let resource_policy = super::invoke_authorization::function_resource_policy(engine, resource);
+    super::invoke_authorization::permits(
+        engine,
+        ctx,
+        action,
+        resource,
+        resource_policy.as_deref(),
+        context,
+        published,
+    )
+    .map_err(AccessDeniedException::new)
 }
 
 #[cfg(test)]
 mod tests {
+    use ::service_common::iam_authorization as iam;
+
+    use super::super::invoke_authorization::Caller;
     use super::*;
 
     /// A principal holding `documents` and nothing else — no boundary, not the account's own
@@ -209,6 +180,29 @@ mod tests {
             account_credential: false,
             unreadable_attachment: false,
         }
+    }
+
+    /// The decision a CONTROL-PLANE request is taken by, over a principal already read and a
+    /// resource that carries the resource-based policy `resource_policy`: the one evaluation
+    /// both gates of this service share ([`super::super::invoke_authorization::decide`]), asked
+    /// here the way this gate asks it.
+    fn decided(
+        caller: &Caller,
+        action: &str,
+        resource: &str,
+        resource_policy: Option<&str>,
+        context: &[(String, String)],
+        published: &[&str],
+    ) -> Result<(), AccessDeniedException> {
+        super::super::invoke_authorization::decide(
+            caller,
+            action,
+            resource,
+            resource_policy,
+            context,
+            published,
+        )
+        .map_err(AccessDeniedException::new)
     }
 
     /// RULE: an explicit `Deny` about the request WINS over every `Allow` beside it, whatever
@@ -272,7 +266,7 @@ mod tests {
 
         for (case, documents, permitted) in rows {
             let held: Vec<&str> = documents.iter().map(String::as_str).collect();
-            let answered = authorize_action(&principal(&held), action, resource, &[], &[]);
+            let answered = decided(&principal(&held), action, resource, None, &[], &[]);
             match (permitted, answered) {
                 (true, Ok(())) => {}
                 (false, Err(denial)) => assert!(
@@ -336,7 +330,7 @@ mod tests {
                 .unwrap_or_default();
             let held = [document.as_str()];
             let answered =
-                authorize_action(&principal(&held), action, resource, &context, published);
+                decided(&principal(&held), action, resource, None, &context, published);
             match (served, answered) {
                 (true, Ok(())) => {}
                 (false, Err(denial)) => assert!(
@@ -346,6 +340,109 @@ mod tests {
                 ),
                 (expected, answered) => {
                     panic!("case {case:?}: expected served={expected}, got {answered:?}")
+                }
+            }
+        }
+    }
+
+    /// RULE: the resource-based policy in force on the addressed resource is part of the
+    /// decision for EVERY action a control-plane call is performed under, not only for the
+    /// invoking ones: a statement of it that allows the asking principal the action serves the
+    /// call on its own, an explicit `Deny` in it refuses whatever the identity-based documents
+    /// grant, and a resource that holds no policy leaves the identity-based decision standing.
+    ///
+    /// The rows span what the rule generalises over: the management actions a function carries
+    /// (a read, a configuration write and a delete), each asked with and without an
+    /// identity-based grant beside the resource policy, and the statements a policy can hold
+    /// about them (a grant of the action, a grant of another action, the service-wide grant, an
+    /// explicit deny, and no policy at all).
+    #[test]
+    fn a_resource_policy_statement_grants_the_control_plane_action_it_names() {
+        let session = "arn:aws:sts::000000000000:assumed-role/caller/session";
+        let resource = "arn:aws:lambda:us-west-2:000000000000:function:orders";
+        // The policy document a function holds, written as `AddPermission` and
+        // `PutResourcePolicy` write one: a `Principal` element naming the asking session.
+        let granting = |granted: &str| {
+            format!(
+                r#"{{"Version":"2012-10-17","Id":"default","Statement":[{{"Sid":"grant",
+                    "Effect":"Allow","Principal":{{"AWS":"{session}"}},"Action":"{granted}",
+                    "Resource":"{resource}"}}]}}"#
+            )
+        };
+        let denying = format!(
+            r#"{{"Version":"2012-10-17","Id":"default","Statement":[{{"Sid":"deny",
+                "Effect":"Deny","Principal":{{"AWS":"{session}"}},"Action":"lambda:*",
+                "Resource":"{resource}"}}]}}"#
+        );
+        let identity_allows_everything =
+            r#"{"Statement":[{"Effect":"Allow","Action":"lambda:*","Resource":"*"}]}"#;
+
+        // Every action a management call of this service is performed under is decided the
+        // same way, so the table asks each row of three of them.
+        let actions = [
+            "lambda:GetFunction",
+            "lambda:UpdateFunctionConfiguration",
+            "lambda:DeleteFunction",
+        ];
+        for action in actions {
+            // (case, the function's own policy, the identity-based documents, whether served)
+            let rows: Vec<(&str, Option<String>, Vec<&str>, bool)> = vec![
+                (
+                    "a resource-policy grant of the action, with no identity policy at all",
+                    Some(granting(action)),
+                    Vec::new(),
+                    true,
+                ),
+                (
+                    "a resource-policy grant of every action of this service",
+                    Some(granting("lambda:*")),
+                    Vec::new(),
+                    true,
+                ),
+                (
+                    "a resource-policy grant of ANOTHER action",
+                    Some(granting("lambda:ListTags")),
+                    Vec::new(),
+                    false,
+                ),
+                ("no resource policy at all", None, Vec::new(), false),
+                (
+                    "an identity-based grant with no resource policy",
+                    None,
+                    vec![identity_allows_everything],
+                    true,
+                ),
+                (
+                    "an explicit resource-policy deny over an identity-based grant",
+                    Some(denying.clone()),
+                    vec![identity_allows_everything],
+                    false,
+                ),
+            ];
+            for (case, policy, documents, served) in rows {
+                let case = format!("{case} for {action}");
+                let answered = decided(
+                    &principal(&documents),
+                    action,
+                    resource,
+                    policy.as_deref(),
+                    &[],
+                    &[],
+                );
+                match (served, answered) {
+                    (true, Ok(())) => {}
+                    (false, Err(denial)) => assert!(
+                        denial.message.starts_with(&format!(
+                            "User: {session} is not authorized to perform: {action} on resource: \
+                             {resource}"
+                        )),
+                        "case {case:?}: expected the refusal to name the principal, the action \
+                         and the resource, got {:?}",
+                        denial.message
+                    ),
+                    (expected, answered) => {
+                        panic!("case {case:?}: expected served={expected}, got {answered:?}")
+                    }
                 }
             }
         }

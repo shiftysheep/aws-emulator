@@ -243,6 +243,15 @@ pub const FIFO_ONLY_ATTRIBUTES: &[&str] = &[
 /// `CreateTopic` asking for a different value of it conflicts with the topic exactly as
 /// one asking for a different value of a written attribute does.
 pub fn reported_topic_attribute(topic: &TopicRecord, name: &str) -> Option<String> {
+    // The topic's KIND is the record's own (`TopicRecord::is_fifo`), fixed when the topic was
+    // minted, so it is answered from the record rather than from any value kept beside it —
+    // and ONLY a FIFO topic has the attribute at all: `GetTopicAttributesResponse$Attributes`
+    // lists `FifoTopic` under "The following attributes apply only to FIFO topics", so a
+    // standard topic reports none and a caller that tests for the attribute's PRESENCE reads
+    // the topic's kind off it.
+    if name == FIFO_TOPIC_ATTRIBUTE {
+        return topic.is_fifo.then(|| super::attribute_flag(true));
+    }
     if let Some(held) = topic.attributes.get(name) {
         return Some(held.clone());
     }

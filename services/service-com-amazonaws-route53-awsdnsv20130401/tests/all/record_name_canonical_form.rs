@@ -842,15 +842,15 @@ async fn one_name_and_type_hold_either_a_simple_record_set_or_a_routing_group() 
             "case {label}: the first record set must be created"
         );
 
-        // Each direction of the mix is refused in its own wording: a record set
-        // with a routing policy conflicts with what the name and type already
-        // answer, while a simple record set cannot be created at a name and
-        // type other record sets already hold.
-        let expected = if case.conflicting.is_some() {
+        // Each direction of the mix is refused in its own wording: a WEIGHTED member cannot
+        // be created where a non-weighted set already stands at the name and type, and a
+        // simple record set cannot be created at a name and type other record sets already
+        // hold.
+        let expected = if let Some((identifier, _)) = case.conflicting {
             format!(
-                "[RRSet of type {} with DNS name {} is not permitted as it conflicts with other \
-                 records with the same DNS name and type in zone {ZONE}.]",
-                case.rr_type, case.canonical
+                "[RRSet with DNS name {}, type {}, SetIdentifier {identifier} cannot be created \
+                 as a non-weighted set exists with the same name and type.]",
+                case.canonical, case.rr_type
             )
         } else {
             format!(

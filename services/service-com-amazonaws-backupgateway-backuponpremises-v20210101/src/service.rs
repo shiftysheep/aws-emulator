@@ -58,10 +58,12 @@
 //! is answered; see [`activation`] for the whole rule.
 
 mod activation;
+mod quoted_collections;
 
 use aws_smithy_schema_server::constraints::path as validation_path;
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
+    ViolationKind,
 };
 use std::sync::Arc;
 
@@ -235,6 +237,13 @@ fn envelope(clauses: &[String]) -> String {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same modelled operation the generated table holds for the one input that declares
+    /// a bounded collection, served so that a constraint clause about that member states the
+    /// collection the request carried ([`quoted_collections`]). Keyed by the routing key the
+    /// protocol resolves (the key the generated table uses) and built from the SAME shared
+    /// engine, so the wrapped operation reads and writes the one store. Held here because
+    /// [`Service::override_operation`] hands back a borrow of `self`.
+    quoting_submitted_collections: OperationRoutingTable,
     /// The SAME shared engine the generated entry threads into every operation.
     ///
     /// Held here because the [`activation`] handshake is answered from
@@ -251,6 +260,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            quoting_submitted_collections: quoted_collections::quoting_submitted_collections(
+                &engine,
+            ),
             engine,
         }
     }
@@ -298,8 +310,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        //
+        // NOT a re-route: the operation served is the one the generated routing table names
+        // for this request, wrapped so that a constraint clause about a collection member
+        // states the collection the request carried (see [`quoted_collections`]). The routing
+        // DECISION stays the model's — the key is resolved by the protocol of the framing this
+        // request named, the one the generated table is read with too — and a key this table
+        // does not hold declines here, leaving the generated table and the activation
+        // handshake below untouched. The wrapper declares the wrapped operation's own auth
+        // schemes, so nothing about signing changes.
+        let operation = self
+            .entry
+            .wire_protocol(req)
+            .protocol()
+            .routing_key(req)
+            .ok()?;
+        self.quoting_submitted_collections.get(operation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

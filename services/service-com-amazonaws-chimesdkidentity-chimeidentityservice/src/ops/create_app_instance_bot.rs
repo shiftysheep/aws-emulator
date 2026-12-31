@@ -340,12 +340,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         if let Err(refusal) = written {
             return Err(
-                CreateAppInstanceBotErrorModeled::ResourceLimitExceededException(
-                    ResourceLimitExceededException {
-                        code: Some(refusal.code),
-                        message: Some(refusal.message),
-                    },
-                )
+                CreateAppInstanceBotErrorModeled::BadRequestException(BadRequestException {
+                    code: Some(refusal.code),
+                    message: Some(refusal.message),
+                })
                 .into(),
             );
         }

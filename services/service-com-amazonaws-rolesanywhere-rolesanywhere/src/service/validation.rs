@@ -31,7 +31,10 @@
 //!   for that derivation) — and not in the order the model declares them in. The order is
 //!   COMPUTED from the values themselves, so it belongs to the enumerated TYPE: every
 //!   member targeting one enum is listed alike, in any operation and at any depth of the
-//!   request, and a type the model gains needs nothing added here.
+//!   request, and a type the model gains needs nothing added here. The values LISTED are the
+//!   ones this service admits, which for one type is fewer than the model declares
+//!   ([`crate::state::ADMITTED_SOURCE_TYPES`]): a refusal reports the set a value had to be
+//!   in, so it names no value the service would refuse in turn.
 //!
 //! Everything else stays the framework's: the counted envelope, the member paths, the
 //! value each clause echoes, every other requirement's wording and the error code, so this
@@ -46,7 +49,9 @@
 //! which words the whole refusal through [`refused`] below, so the two paths cannot state
 //! one constraint two ways.
 
-use ::service_common::validation_message::{aws_validation_refusal, in_hashed_enum_order};
+use ::service_common::validation_message::{
+    aws_validation_refusal, in_hashed_enum_order, in_stated_enum_order,
+};
 use ::smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
 /// The resources of this service a member can ADDRESS by an id the MODEL states alone, each
@@ -67,6 +72,20 @@ use ::smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 /// operation addressed it.
 const ADDRESSED_RESOURCES: &[(&str, &str)] = &[("subjectId", "subject")];
 
+/// The enumerated types this service admits FEWER values of than the model declares, each
+/// paired with the values it admits.
+///
+/// `TrustAnchorType` is the one: a trust anchor's source carries a certificate authority or
+/// it describes nothing, and the model ties a `SourceData` member to only two of the three
+/// values it declares ([`crate::state::ADMITTED_SOURCE_TYPES`] states the rule), so a value
+/// set naming the third would tell a caller a source type works that this service refuses.
+/// Matched as a SET, so every member targeting the type is narrowed alike whatever order
+/// the schema presented its values in.
+const ADMITTED_ENUM_VALUE_SETS: &[(&[&str], &[&str])] = &[(
+    crate::ops::types::TRUST_ANCHOR_TYPE_VALUES,
+    crate::state::ADMITTED_SOURCE_TYPES,
+)];
+
 /// How this service states `refusal`, or `None` to keep the framework's own wording.
 pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
@@ -86,7 +105,10 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
 /// addresses, never by the operation or the request, so they are applied here — in the one
 /// place every refusal of this service passes through — rather than per operation.
 pub(crate) fn stated(violation: &Violation) -> Violation {
-    let stated = in_hashed_enum_order(violation);
+    // The values a value-set clause NAMES are narrowed to the ones this service admits
+    // first, and the ORDER is decided after, because that order is a function of whatever
+    // set it is handed.
+    let stated = in_hashed_enum_order(&in_stated_enum_order(violation, ADMITTED_ENUM_VALUE_SETS));
     let ViolationKind::Pattern(declared) = &stated.kind else {
         return stated;
     };

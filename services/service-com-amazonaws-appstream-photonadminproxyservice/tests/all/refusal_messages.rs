@@ -46,6 +46,17 @@ pub(crate) fn not_found_sentence(kind: &str, name: &str) -> String {
     format!("The {kind} {name} for account {ACCOUNT} does not exist.")
 }
 
+/// The status an APP BLOCK not-found refusal leaves with: the 404 the
+/// `ResourceNotFoundException` shape DECLARES, which is what AppStream's app block surface
+/// answers — where a not-found about a stack, a fleet, an image or an image builder leaves
+/// with the 400 the sibling suite pins (`tests/all/not_found_refusal_status.rs`).
+///
+/// Shared with the suites that refuse an app block this account does not hold
+/// (`tests/all/app_blocks.rs`, `tests/all/app_block_deletion.rs`,
+/// `tests/all/applications.rs`, `tests/all/update_application.rs`,
+/// `tests/all/app_block_builder_app_block_associations.rs`), so every suite states it once.
+pub(crate) const APP_BLOCK_NOT_FOUND_STATUS: u16 = 404;
+
 /// AWS's `ResourceAlreadyExistsException` sentence for a name already taken. The two
 /// spaces after the account id are AWS's own.
 ///

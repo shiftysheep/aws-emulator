@@ -836,7 +836,7 @@ fn a_private_nodes_job_writes_objects_whose_events_reach_their_queue() {
             // One record per written key, on the destination the derived prefix is routed to,
             // each carrying the eTag and the size the stored object has.
             let mut derived_records: Vec<Record> = Vec::new();
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 records_until(
                     &router,
                     case,
@@ -881,7 +881,7 @@ fn a_private_nodes_job_writes_objects_whose_events_reach_their_queue() {
             // The other destination holds the one write its own prefix covers — the client's
             // source object — and nothing the job wrote.
             let mut incoming_records: Vec<Record> = Vec::new();
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 records_until(&router, case, &incoming_url, 1, &mut incoming_records).await;
             });
             let incoming = one_record(case, &incoming_records, SOURCE_KEY);
@@ -915,7 +915,7 @@ fn a_private_nodes_job_writes_objects_whose_events_reach_their_queue() {
             // sequencer for that key: the overwrite carries the new object's size and tag, the
             // delete is a removal.
             let mut later: Vec<Record> = Vec::new();
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 records_until(&router, case, &derived_url, 2, &mut later).await;
             });
             let after = runtime.block_on(async { listed(&router, case, DERIVED_PREFIX).await });
@@ -992,7 +992,7 @@ fn a_private_nodes_job_writes_objects_whose_events_reach_their_queue() {
             // And NOTHING else, over a hold read against those barriers: no second copy of any
             // record, nothing of the job's own writes on the destination scoped to the other
             // prefix, and nothing anywhere for the key no destination's filter covers.
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let until = Instant::now() + QUIET_WINDOW;
                 while Instant::now() < until {
                     drain(&router, case, &derived_url, &mut later).await;

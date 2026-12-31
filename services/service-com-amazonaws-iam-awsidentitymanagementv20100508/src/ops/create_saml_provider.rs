@@ -222,6 +222,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The private key must be a .pem file that uses AES-GCM or AES-CBC encryption
+        // algorithm to decrypt SAML assertions" (`$AddPrivateKey`), so a value that is not a
+        // readable private key is an invalid value for that parameter and nothing is created
+        // (`crate::state::invalid_private_key_refusal`, the one reading of that member this
+        // crate holds, which the update of a provider asks too).
+        if let Some(message) =
+            crate::state::invalid_private_key_refusal(input.add_private_key.as_deref())
+        {
+            return Err(CreateSAMLProviderErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A provider that DEMANDS encrypted assertions can read nothing without a key to
         // decrypt them with, and the private key the request uploads is the only thing it
         // would hold that can — so the two members have to hold together, and a request

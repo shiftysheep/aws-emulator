@@ -31,6 +31,11 @@
 //!   suppliers' identifiers for the place
 //!   ([`crate::state::CrossReferenceRecord`]).
 //!
+//! A request that asks for any of them is answered with data beside the core
+//! fields, so it is charged in the feature pricing tier the `PricingBucket`
+//! header announces, rather than in this operation's own tier
+//! ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::pricing_bucket`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -289,11 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let place_id = input.place_id.as_str();
         let Some((place, handle_view)) = state.resolve_place(place_id) else {
             return Err(GetPlaceErrorModeled::ValidationException(
-                crate::state::validation_exception(
-                    crate::state::REASON_CANNOT_PARSE,
-                    "PlaceId",
-                    crate::state::must_be_valid_id("PlaceId"),
-                ),
+                crate::state::invalid_id_exception("PlaceId"),
             )
             .into());
         };
@@ -334,7 +335,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The result text is rendered in the requested `Language`, falling back
             // to the entry's own.
             title: place.title_modeled_in(view, language),
-            pricing_bucket: state.pricing_bucket(Self::NAME, input.intended_use.as_deref()),
+            pricing_bucket: state.pricing_bucket(
+                Self::NAME,
+                input.intended_use.as_deref(),
+                features,
+            ),
             address: Some(place.address_modeled_in(view, language, naming)),
             // "Contains details about the postal code of the place": the details
             // of the code this place's own address holds.

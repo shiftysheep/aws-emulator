@@ -813,7 +813,7 @@ fn a_disabled_compute_environments_jobs_wait_until_it_is_reenabled() {
                 .worker_threads(2)
                 .build()
                 .expect("a multi-thread runtime");
-            runtime.block_on(async move {
+            crate::sized_thread::driving(&runtime, async move {
                 let emulator = &emulator;
                 // The estate: the queue a client watches its jobs on without polling, a network,
                 // the role the tasks are created with, the Batch service-linked role a client

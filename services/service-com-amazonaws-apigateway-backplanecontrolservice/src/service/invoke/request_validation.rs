@@ -23,15 +23,64 @@ use super::*;
 /// (`validateRequestParameters`, `validateRequestBody`, each `@default false`): a method
 /// that names none, or names one of the two flags only, is checked exactly as far as it
 /// declares — which is why the four modes differ in what they refuse. A
-/// `requestValidatorId` naming no validator of the API validates nothing: that is a
+/// `requestValidatorId` naming no validator of the collection validates nothing: that is a
 /// configuration this emulator cannot apply, and inventing a refusal for it would refuse
 /// requests AWS serves.
+///
+/// The validators are the ones the caller offers — the DEPLOYMENT's for a call this plane
+/// serves, the api's own for a request `TestInvokeMethod` simulates — never a second reading
+/// of its own; see [`ValidatedAgainst`].
 pub(super) fn declared_validator<'a>(
-    api: &'a RestApiEntry,
+    against: &ValidatedAgainst<'a>,
     method: Option<&MethodEntry>,
 ) -> Option<&'a crate::state::RequestValidatorEntry> {
-    api.request_validators
+    against
+        .request_validators
         .get(method?.request_validator_id.as_deref()?)
+}
+
+/// The records a request's own declarations are validated AGAINST: the `RequestValidator` a
+/// method names and the `Model` a validated payload is checked against, plus the api those
+/// records belong to (whose id is the resource URL a model's schema is identified by,
+/// [`model_schema_url`]).
+///
+/// Which COPY of those records a call is decided by is the caller's: a request this data plane
+/// serves is decided by the ones its stage's DEPLOYMENT captured — "a Deployment resource is a
+/// snapshot of your REST API configuration", so a validator deleted after the deployment is
+/// still enforced by the stage serving it — while a request `TestInvokeMethod` simulates is
+/// decided by the api as it NOW stands, which is the configuration that operation tests. One
+/// reading either way, so the two cannot disagree about what a validator admits.
+#[derive(Debug, Clone, Copy)]
+pub struct ValidatedAgainst<'a> {
+    /// The api those records belong to.
+    pub api_id: &'a str,
+    /// The `RequestValidator` records a method's `requestValidatorId` resolves against.
+    pub request_validators: &'a BTreeMap<String, crate::state::RequestValidatorEntry>,
+    /// The `Model` records a method's `requestModels` resolves against.
+    pub models: &'a BTreeMap<String, crate::state::ModelEntry>,
+}
+
+impl<'a> ValidatedAgainst<'a> {
+    /// The records the stage's DEPLOYMENT captured, which is what every call this data plane
+    /// serves is decided by.
+    #[must_use]
+    pub fn deployed(api_id: &'a str, deployment: &'a crate::state::DeploymentEntry) -> Self {
+        Self {
+            api_id,
+            request_validators: &deployment.request_validators,
+            models: &deployment.models,
+        }
+    }
+
+    /// The api's records as they NOW stand, which is what a SIMULATED request is decided by.
+    #[must_use]
+    pub fn live(api: &'a RestApiEntry) -> Self {
+        Self {
+            api_id: &api.id,
+            request_validators: &api.request_validators,
+            models: &api.models,
+        }
+    }
 }
 
 /// The refusal the PARAMETERS half of the method's request validator earns this call, or
@@ -48,11 +97,11 @@ pub(super) fn declared_validator<'a>(
 /// reached a socket or not — and it applies it through these two functions rather than a
 /// reading of its own.
 pub fn parameters_refusal(
-    api: &RestApiEntry,
+    against: &ValidatedAgainst<'_>,
     method: Option<&MethodEntry>,
     call: &MethodRequest,
 ) -> Option<GatewayRefusal> {
-    let validator = declared_validator(api, method)?;
+    let validator = declared_validator(against, method)?;
     if !validator.validate_request_parameters {
         return None;
     }
@@ -209,27 +258,28 @@ pub(super) fn declared_request_model<'m>(
 /// validator to the request a caller simulates, through this function and
 /// [`PendingBodyCheck::refusal`].
 pub fn pending_body_check(
-    api: &RestApiEntry,
+    against: &ValidatedAgainst<'_>,
     method: Option<&MethodEntry>,
     call: &MethodRequest,
 ) -> Option<PendingBodyCheck> {
-    let validator = declared_validator(api, method)?;
+    let validator = declared_validator(against, method)?;
     if !validator.validate_request_body {
         return None;
     }
     let model_name = declared_request_model(method?, call.media_type())?;
-    let schema = api.models.get(model_name)?.schema.as_deref()?.to_string();
+    let schema = against.models.get(model_name)?.schema.as_deref()?.to_string();
     // A schema composed of references to OTHER models of the API resolves them: API
     // Gateway identifies a model's schema by [`model_schema_url`], so a sibling the schema
     // REFERENCES BY THAT URL is carried over with it. Only a referenced sibling is, so the
     // work one request causes is bounded by the references the schema carries rather than
     // by how many models the API holds.
     let referenced = if schema.contains("$ref") {
-        api.models
+        against
+            .models
             .iter()
             .filter(|(name, _)| *name != model_name)
             .filter_map(|(name, sibling)| {
-                let url = model_schema_url(&api.id, name);
+                let url = model_schema_url(against.api_id, name);
                 let text = sibling.schema.clone()?;
                 schema.contains(&url).then_some((url, text))
             })
@@ -238,7 +288,7 @@ pub fn pending_body_check(
         Vec::new()
     };
     Some(PendingBodyCheck {
-        api_id: api.id.clone(),
+        api_id: against.api_id.to_string(),
         model_name: model_name.clone(),
         schema,
         referenced,
@@ -246,6 +296,15 @@ pub fn pending_body_check(
 }
 
 impl PendingBodyCheck {
+    /// The stored schema text this check validates a payload against.
+    ///
+    /// `pub(super)` for the one reader beside [`Self::refusal`]: the FINDINGS stated about a
+    /// payload ([`super::schema_findings`]) include one a rule's own declaration has to be
+    /// read for, and it is read off this same document rather than a second copy of it.
+    pub(super) fn schema_text(&self) -> &str {
+        &self.schema
+    }
+
     /// The refusal this request's payload earns against the model, or `None` when it
     /// satisfies it.
     ///

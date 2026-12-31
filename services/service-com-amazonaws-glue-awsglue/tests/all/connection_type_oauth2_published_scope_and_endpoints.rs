@@ -45,8 +45,9 @@ async fn describe(router: &MultiServiceRouter, connection_type: &str) -> Value {
     .await
 }
 
-/// The label the catalog publishes the scopes of an OAuth2 authorization under.
-const OAUTH_SCOPES_DISPLAY_NAME: &str = "OAuth Scopes";
+/// The label the catalog publishes the scopes of an OAuth2 authorization under: the member's
+/// own name, which is the name the model binds the value under.
+const OAUTH_SCOPES_DISPLAY_NAME: &str = "Scope";
 
 /// What a scope IS, as the catalog publishes the account of it: one account wherever this
 /// document reports the scopes, because the two keys name one value.
@@ -142,9 +143,11 @@ const SCOPE_ROWS: &[ScopeRow] = &[
 ];
 
 /// The scopes of an OAuth2 connection type are published as the catalog publishes that member —
-/// one account of what a scope is, one label, a value the caller states and travelling in the
-/// body of the exchange that asks for it — with the access the connection type's own entry
-/// records as the value it takes when a create states none.
+/// one account of what a scope is, one label and travelling in the body of the exchange that
+/// asks for it — with the access the connection type's own entry records as the value it takes
+/// when a create states none. A type whose entry PUBLISHES that access supplies it itself and
+/// the caller reads it; one whose entry records none is authorized for the access the caller
+/// states, so for such a type the value is the caller's.
 #[tokio::test]
 async fn the_scopes_of_an_oauth2_type_are_published_as_the_catalog_publishes_the_member() {
     let router = emulator();
@@ -153,6 +156,13 @@ async fn the_scopes_of_an_oauth2_type_are_published_as_the_catalog_publishes_the
         let case = row.case;
         let read = describe(&router, row.connection_type).await;
         let scope = &read["AuthenticationConfiguration"]["OAuth2Properties"]["Scope"];
+        // Who supplies the value follows whether this entry publishes the access its token is
+        // asked for.
+        let supplied_by = if row.scope.is_some() {
+            "READ_ONLY"
+        } else {
+            "USER_INPUT"
+        };
         assert_eq!(
             scope.get("DisplayName").and_then(Value::as_str),
             Some(OAUTH_SCOPES_DISPLAY_NAME),
@@ -165,12 +175,12 @@ async fn the_scopes_of_an_oauth2_type_are_published_as_the_catalog_publishes_the
         );
         assert_eq!(
             scope.get("PropertyType").and_then(Value::as_str),
-            Some("USER_INPUT"),
-            "case {case:?}: the scopes are a value the caller states, got {scope}"
+            Some(supplied_by),
+            "case {case:?}: expected the scopes supplied as {supplied_by}, got {scope}"
         );
         assert_eq!(
             string_list(scope, "PropertyTypes"),
-            vec!["USER_INPUT".to_string()],
+            vec![supplied_by.to_string()],
             "case {case:?}: the scopes state the one type they are supplied as, got {scope}"
         );
         assert_eq!(
@@ -327,9 +337,15 @@ const GOOGLE_TOKEN_URLS: &[(&str, bool)] = &[
 /// What a form the catalog publishes as a pattern requires of the value.
 const PUBLISHED_FORM_VALIDATION: &str = "Entry must match the regular expression.";
 
+/// What the form the rows of the Google products record requires of the value, as those rows
+/// word it: a valid token URL of that provider.
+const GOOGLE_TOKEN_URL_VALIDATION: &str = "entry must be a valid Google token url";
+
 /// One row of the recorded-form table: what the row is about, the type read, the member whose
-/// endpoint it reads, and the addresses the published form is read against.
+/// endpoint it reads, what the published form requires of the value, and the addresses it is
+/// read against.
 type FormRow = (
+    &'static str,
     &'static str,
     &'static str,
     &'static str,
@@ -349,22 +365,25 @@ async fn an_endpoint_whose_entry_records_a_form_keeps_what_the_configuration_pub
             "the authorization endpoint of a provider served per region",
             "INTERCOM",
             "AuthorizationCodeUrl",
+            PUBLISHED_FORM_VALIDATION,
             INTERCOM_ADDRESSES,
         ),
         (
             "the token endpoint of one vendor's ads connector",
             "GOOGLEADS",
             "TokenUrl",
+            GOOGLE_TOKEN_URL_VALIDATION,
             GOOGLE_TOKEN_URLS,
         ),
         (
             "the token endpoint of that vendor's spreadsheet connector",
             "GOOGLESHEETS",
             "TokenUrl",
+            GOOGLE_TOKEN_URL_VALIDATION,
             GOOGLE_TOKEN_URLS,
         ),
     ];
-    for (case, connection_type, member, addresses) in rows {
+    for (case, connection_type, member, requires, addresses) in rows {
         let read = describe(&router, connection_type).await;
         let endpoint = &read["AuthenticationConfiguration"]["OAuth2Properties"][*member];
         assert_eq!(
@@ -393,8 +412,9 @@ async fn an_endpoint_whose_entry_records_a_form_keeps_what_the_configuration_pub
         );
         assert_eq!(
             validation.get("Description").and_then(Value::as_str),
-            Some(PUBLISHED_FORM_VALIDATION),
-            "case {case:?}: expected what a published form requires of the value, got {endpoint}"
+            Some(*requires),
+            "case {case:?}: expected what this entry's published form requires of the value, got \
+             {endpoint}"
         );
         let patterns = string_list(validation, "Patterns");
         let pattern = Regex::new(&patterns[0]).unwrap_or_else(|error| {

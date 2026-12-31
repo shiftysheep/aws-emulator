@@ -16,8 +16,12 @@
 //! alarm that executed it. `ActionsEnabled` is the gate in front of all of it — "indicates
 //! whether actions should be executed during any changes to the alarm state"
 //! (`MetricAlarm$ActionsEnabled`) — so the same transition made after `DisableAlarmActions`
-//! opens nothing and accounts for nothing, and `EnableAlarmActions` restores it for the next
-//! one without opening the work item it withheld.**
+//! opens nothing and accounts for nothing, and `EnableAlarmActions` restores the EXECUTION for
+//! the next one without opening the work item it withheld.**
+//!
+//! What one execution leaves in OpsCenter is one work item per alarm per state: the sibling suite
+//! below owns that de-duplication, and it is why the execution this suite restores is accounted
+//! for against the work item the alarm already has open rather than against a second one.
 //!
 //! Two services have to agree for that to hold — CloudWatch executes the action, Systems Manager
 //! holds the work item — and the create CloudWatch makes is an in-process call addressed the way
@@ -45,7 +49,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // them rather than a second copy of each.
 use crate::cloudwatch_alarm_action_reaches_its_subscribed_queue::{cw, router};
 use crate::cloudwatch_alarm_ssm_ops_item_action::{
-    action_items, history_data, ops_items_of, until_ops_items, until_recorded, OPS_ITEM_SOURCE,
+    action_items, history_data, ops_item_title, ops_items_of, until_ops_items, until_recorded,
+    OPS_ITEM_SOURCE,
 };
 
 /// The account every ARN of this emulator names.
@@ -465,8 +470,9 @@ async fn an_ops_item_action_fires_from_the_list_of_the_state_the_alarm_moved_int
         let item = &opened[0];
         assert_eq!(
             item["Title"].as_str(),
-            Some(alarm.as_str()),
-            "case {case:?}: the OpsItem must be titled for the alarm that raised it, got {item}"
+            Some(ops_item_title(&alarm, row.state).as_str()),
+            "case {case:?}: the OpsItem must be titled for the alarm that raised it and the \
+             state it moved into, got {item}"
         );
         assert_eq!(
             item["Source"].as_str(),
@@ -506,23 +512,26 @@ async fn an_ops_item_action_fires_from_the_list_of_the_state_the_alarm_moved_int
         );
 
         // And back on: the switch was what withheld it, so the next transition into the same
-        // state opens the work item again — and the withheld one is not opened late.
+        // state executes the action again — and the withheld one is not opened late. The work
+        // item that transition asks for is the one this alarm still has open for this state, so
+        // it is REUSED rather than opened a second time (the de-duplication the sibling suite
+        // owns), which is what the second accounted execution leaves behind.
         switch_actions(&router, case, region, &alarm, true).await;
         force(&router, case, region, &alarm, other_state(row.state)).await;
         force(&router, case, region, &alarm, row.state).await;
-        let reopened = until_ops_items(&router, case, region, &alarm, 2).await;
-        assert_eq!(
-            reopened.len(),
-            2,
-            "case {case:?}: the transition made with the actions back on must open the work \
-             item, and only one more, got {reopened:?}"
-        );
         let accounted = until_recorded(&router, case, region, &alarm, EVERY_KIND, 2).await;
         assert_eq!(
             accounted.len(),
             2,
             "case {case:?}: the alarm must account for the second execution and no other, got \
              {accounted:?}"
+        );
+        let reopened = ops_items_of(&router, case, region, &alarm).await;
+        assert_eq!(
+            reopened.len(),
+            1,
+            "case {case:?}: the transition made with the actions back on must reuse the work \
+             item this alarm has open for this state, got {reopened:?}"
         );
     }
 }

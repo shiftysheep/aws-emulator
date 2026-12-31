@@ -38,7 +38,7 @@ use geoplaces::ops::search_text::{SearchText, SearchTextErrorModeled};
 use geoplaces::ops::suggest::{Suggest, SuggestErrorModeled};
 use geoplaces::ops::types::{
     AutocompleteInput, GeocodeInput, GeocodeQueryComponents, SearchTextFilter, SearchTextInput,
-    SuggestInput, ValidationException,
+    SuggestFilter, SuggestInput, ValidationException,
 };
 use geoplaces::scaffolded::Scaffolded;
 
@@ -131,9 +131,9 @@ fn refused_queries() -> Vec<(String, String, bool)> {
 /// and lists.
 fn rule(floor_broken: bool) -> String {
     if floor_broken {
-        format!("'{MEMBER}' must have a length of at least {QUERY_TEXT_MIN}")
+        format!("'{MEMBER}' must have length at least {QUERY_TEXT_MIN}")
     } else {
-        format!("'{MEMBER}' must have a length of at most {QUERY_TEXT_MAX}")
+        format!("'{MEMBER}' must have length at most {QUERY_TEXT_MAX}")
     }
 }
 
@@ -375,6 +375,13 @@ impl Handler {
                 .handle(
                     SuggestInput {
                         query_text: query.to_string(),
+                        // Suggest requires exactly one member saying WHERE to
+                        // search, as SearchText does; the whole-world box names one
+                        // without excluding any place the catalog holds.
+                        filter: Some(SuggestFilter {
+                            bounding_box: Some(WORLD_BOX.to_vec()),
+                            ..SuggestFilter::default()
+                        }),
                         ..SuggestInput::default()
                     },
                     &ctx,

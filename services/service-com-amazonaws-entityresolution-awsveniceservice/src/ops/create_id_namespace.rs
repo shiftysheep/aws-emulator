@@ -208,6 +208,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // A tag key outside `TagKey`'s modelled `@length` is refused BEFORE anything is
+        // read, minted or stored: the constraint is a property of the REQUEST, and the
+        // validating walk ahead of this handler reports every modelled constraint except
+        // the ones a map's KEY shape declares (see [`crate::state::tag_key_refusal`]).
+        if let Some(message) = input
+            .tags
+            .as_ref()
+            .and_then(|tags| crate::state::tag_key_refusal(crate::state::TAGS_MEMBER, tags))
+        {
+            return Err(CreateIdNamespaceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
 
         // Authorization comes FIRST, before anything is minted or stored: a caller whose

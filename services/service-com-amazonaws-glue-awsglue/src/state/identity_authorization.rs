@@ -175,7 +175,21 @@ fn refused(caller: &Caller, action: &str, resource: &str) -> Option<String> {
     // `Principal` element would be matched against; an identity-based document states no such
     // element, so the decision below rests on the action and the resource.
     let request = iam::Request::new(action, resource, &caller.principals);
-    let identity_said = iam::identity_decision(&caller.documents, &request);
+    refusal_reason(caller, &request, action)
+}
+
+/// The same reading for a request the caller BUILT — one carrying a condition context, which is
+/// how a HAND-OVER of a role is decided ([`super::pass_role`]) — so every gate of this service
+/// reads the documents in force on a principal by one rule rather than by two.
+///
+/// `action` is the fully qualified IAM action the request asks for, which the reason clause names
+/// where nothing granted it.
+pub(super) fn refusal_reason(
+    caller: &Caller,
+    request: &iam::Request<'_>,
+    action: &str,
+) -> Option<String> {
+    let identity_said = iam::identity_decision(&caller.documents, request);
     // Taken FIRST, so an explicit `Deny` in a document that CAN be read refuses the request
     // whatever else the principal carries — including a grant this emulator cannot read, which
     // only lifts the DEFAULT deny of a request no readable statement allows.
@@ -191,7 +205,7 @@ fn refused(caller: &Caller, action: &str, resource: &str) -> Option<String> {
     // grant" (IAM, permissions boundaries): a grant the boundary does not also allow is not a
     // permission the principal has.
     if let Some(boundary) = &caller.boundary {
-        if iam::identity_decision(::std::slice::from_ref(boundary), &request) != Decision::Allowed {
+        if iam::identity_decision(::std::slice::from_ref(boundary), request) != Decision::Allowed {
             return Some(iam::no_permissions_boundary_allows(action));
         }
     }
@@ -199,14 +213,17 @@ fn refused(caller: &Caller, action: &str, resource: &str) -> Option<String> {
 }
 
 /// The principal a request speaks for, and everything the decision is made from.
+///
+/// `pub(super)` so the gate that decides a HAND-OVER of a role ([`super::pass_role`]) is taken
+/// about the same principal, read the same way, as every other decision of this service.
 #[derive(Debug, Clone)]
-struct Caller {
+pub(super) struct Caller {
     /// The principal's ARN, as `sts:GetCallerIdentity` reports it — which IAM entity's policies
     /// are the ones in force is read off it.
-    arn: String,
+    pub(super) arn: String,
     /// Every spelling of the principal: the session ARN STS reports, and the ARN of the IAM role
     /// behind an assumed-role session.
-    principals: Vec<String>,
+    pub(super) principals: Vec<String>,
     /// The identity-based policy documents in force on the principal.
     documents: Vec<String>,
     /// The permissions boundary in force on the principal, when it carries one whose document
@@ -247,7 +264,10 @@ impl Caller {
 }
 
 /// The principal this request speaks for, with the identity-based policies in force on it.
-fn caller<Eng: Send + Sync + 'static>(
+///
+/// `pub(super)` for the reason [`Caller`] is: one credential speaks for one principal whatever
+/// this service is asked.
+pub(super) fn caller<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Caller {

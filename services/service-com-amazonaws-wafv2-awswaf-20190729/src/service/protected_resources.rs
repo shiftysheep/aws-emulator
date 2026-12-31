@@ -14,8 +14,15 @@
 //! service answers that it holds no such resource is refused by the ASSOCIATION
 //! (`AssociateWebACL`), which is the call that has to reach the resource itself, as a
 //! target it could not RETRIEVE — the propagation-aware "WAF couldn't retrieve a
-//! resource that you specified for this operation" (`WAFUnavailableEntityException`),
-//! whatever kind of resource the ARN names. The reads of a BINDING this
+//! resource that you specified for this operation" (`WAFUnavailableEntityException`).
+//! The one answer that is MORE than that is an absence the owning service can state: a
+//! form whose ARN addresses the resource INSIDE another resource of the same service —
+//! a REST API stage, which is named under its API
+//! (`arn:partition:apigateway:region::/restapis/api-id/stages/stage-name`) — is
+//! definitely absent when that service holds the resource it is named under and no such
+//! member of it, which WAF reports as the terminal "your resource doesn't exist"
+//! (`WAFNonexistentItemException`) rather than as something to retry
+//! ([`Retrieved::AbsentFromItsParent`]). The reads of a BINDING this
 //! service holds (`GetWebACLForResource`, `DisassociateWebACL`) report the binding's
 //! own absence as the terminal `WAFNonexistentItemException`, whatever the kind. Either
 //! way the
@@ -70,8 +77,14 @@ use crate::service::owning_service_reads::{
 pub enum Retrieved {
     /// The owning service answered with the resource, so WAF can act on it.
     Held,
-    /// The owning service answered that it holds no such resource.
+    /// The owning service answered that it holds no such resource, and nothing further:
+    /// WAF asked for the resource and did not get it.
     Absent,
+    /// The owning service answered that it holds no such resource AND that it holds the
+    /// resource this one is addressed INSIDE — the API a REST API stage is named under —
+    /// so the target's absence is one that service stated rather than one WAF merely
+    /// could not resolve.
+    AbsentFromItsParent,
     /// Nothing answered about the resource: the owning service is not part of this
     /// emulator, the ARN carries no Region to ask in, or the hop failed.
     Unknown,
@@ -80,9 +93,17 @@ pub enum Retrieved {
 impl Retrieved {
     /// `true` when WAF must refuse the call because the resource is not there.
     ///
-    /// ONLY [`Self::Absent`] — the one outcome an owning service actually reported.
+    /// Both absences — the one an owning service stated about a resource it holds the
+    /// parent of and the one it merely reported — are the resource not being there; what
+    /// they differ in is [`Self::absence_is_stated`].
     pub fn is_absent(self) -> bool {
-        self == Self::Absent
+        matches!(self, Self::Absent | Self::AbsentFromItsParent)
+    }
+
+    /// `true` when the owning service did not just fail to hand the resource over but
+    /// STATED its absence, because it holds the resource this one is addressed inside.
+    pub fn absence_is_stated(self) -> bool {
+        self == Self::AbsentFromItsParent
     }
 }
 
@@ -216,7 +237,11 @@ async fn load_balancer(
 /// Whether API Gateway holds the stage `stage_name` of the REST API `rest_api_id`.
 ///
 /// `GetStage` answers `NotFoundException` for a stage it holds none of, which is the
-/// ABSENT answer.
+/// ABSENT answer — and it answers the same for every stage name of an api-id that
+/// service holds nothing for, so WHICH of the two absences this is comes from asking it
+/// for the API the stage is named under: an API it holds and no such stage of it is an
+/// absence that service STATED ([`Retrieved::AbsentFromItsParent`]), while an API it
+/// holds nothing for leaves the stage a resource nothing could be retrieved about.
 async fn api_gateway_stage(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -235,7 +260,21 @@ async fn api_gateway_stage(
         Err(error) => match error.as_service_error() {
             Some(::aws_sdk_apigateway::operation::get_stage::GetStageError::NotFoundException(
                 _,
-            )) => Retrieved::Absent,
+            )) => match client.get_rest_api().rest_api_id(rest_api_id).send().await {
+                Ok(_) => Retrieved::AbsentFromItsParent,
+                // The API itself is not there, or nothing answered about it. The stage's
+                // absence is not in doubt either way — `GetStage` is what stated it — so
+                // what this read decides is only WHICH absence it is, and an answer that
+                // decides nothing leaves the weaker of the two: a target nothing could be
+                // retrieved about, never a target that looks present.
+                Err(error) => {
+                    ::tracing::debug!(
+                        error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                        "the API the absent stage is named under is not one its owner handed over"
+                    );
+                    Retrieved::Absent
+                }
+            },
             _ => unanswered(&error),
         },
     }

@@ -3,13 +3,15 @@
 //! End-to-end cover for `DeleteTransitGatewayRouteTable`, driven over `ec2Query` (README.md
 //! / OPERATIONS.md "Wire protocol").
 //!
-//! The rule under test: deleting a transit gateway route table takes that table out of the
-//! store together with everything stored as a PART of it — the route propagations into it
-//! and the prefix list references it held, whose bytes go back to the store's budget — and
-//! answers the removed table in the `deleting` member of its own state catalog, so no later
-//! reader resolves it; a table one of its transit gateway's default roles names, and a table
-//! an attachment is still associated with, are refused instead with their own code while
-//! nothing is removed.
+//! The rule under test: deleting a transit gateway route table takes everything stored as a
+//! PART of that table out of the store — the route propagations into it and the prefix list
+//! references it held, whose bytes go back to the store's budget — and leaves the table itself
+//! in the `deleting` member of its own state catalog with the clock owing it that catalog's
+//! TERMINAL `deleted`, in which it stays READABLE: the describe still answers with it and a
+//! repeat delete is accepted and reports it, while every operation that would act on a route
+//! table refuses it as not found. A table one of its transit gateway's default roles names, and
+//! a table an attachment is still associated with, are refused instead with their own code
+//! while nothing is deleted.
 //!
 //! Each row of the success table is a distinct input along what that rule generalises over:
 //! how many tags the deleted table carries, whether it is still `pending` or already
@@ -41,6 +43,9 @@ const DRY_RUN_STATUS: u16 = 412;
 /// catalog by the assertion in [`a_delete_removes_the_table_and_everything_stored_in_it`],
 /// which requires it to be one of `TransitGatewayRouteTableState`'s members.
 const DELETING: &str = "deleting";
+
+/// The TERMINAL state the clock then owes it, from the same catalog and pinned the same way.
+const DELETED: &str = "deleted";
 
 /// Long enough past [`TRANSITION_DELAY`] that a move the clock owes is certainly due.
 fn past_the_transition() -> Duration {
@@ -183,13 +188,45 @@ fn snapshot(engine: &engine::InMemoryEngine) -> Snapshot {
     }
 }
 
-/// Whether the store still owes `route_table_id` a clock-driven state move.
+/// Whether the store still owes `route_table_id` a clock-driven state move — either end of a
+/// table's life: the `available` a create owes it, or the terminal `deleted` a delete does.
 fn owes_a_move(engine: &engine::InMemoryEngine, route_table_id: &str) -> bool {
+    let state = engine.state::<Ec2State>();
+    let store = state.lock();
+    store
+        .transit_gateway_route_table_available_at
+        .contains_key(route_table_id)
+        || store
+            .transit_gateway_route_table_delete_at
+            .contains_key(route_table_id)
+}
+
+/// The bytes the stored record of `route_table_id` itself is charged, which stay charged for
+/// as long as the terminal record is held — `None` when the store holds no such table.
+fn record_bytes(engine: &engine::InMemoryEngine, route_table_id: &str) -> Option<usize> {
     engine
         .state::<Ec2State>()
         .lock()
-        .transit_gateway_route_table_available_at
-        .contains_key(route_table_id)
+        .transit_gateway_route_tables
+        .get(route_table_id)
+        .map(ec2::state::transit_gateway_route_table_payload_bytes)
+}
+
+/// The state `DescribeTransitGatewayRouteTables` reports for `route_table_id`, or `None` when
+/// the describe does not answer with that table at all.
+async fn described_state(
+    case: &str,
+    router: &MultiServiceRouter,
+    route_table_id: &str,
+) -> Option<String> {
+    let body = invoke_ok(
+        case,
+        router,
+        "DescribeTransitGatewayRouteTables",
+        &[param("TransitGatewayRouteTableIds.1", route_table_id)],
+    )
+    .await;
+    element(&body, "state")
 }
 
 /// `count` distinct tags, for the row that asks for as many as EC2 documents per resource.
@@ -430,38 +467,81 @@ async fn a_delete_removes_the_table_and_everything_stored_in_it() {
             "case {name:?}: expected the tags the deleted table carried, got {body}"
         );
 
-        // The store is back to exactly what it held before the table was created: the table,
-        // its propagations and its references are gone, their bytes are back in the budget,
-        // and the records of the other route table are untouched.
+        // Everything stored IN the table is gone and its bytes are back in the budget, while
+        // the table's own record stays — in the state a delete puts it into — and the records
+        // of the other route table are untouched.
         let after = snapshot(&engine);
         assert_eq!(
-            after, before,
-            "case {name:?}: the delete must leave the store as it was before the table was \
-             created, expected {before:?}, got {after:?}"
+            after.propagations, before.propagations,
+            "case {name:?}: the delete must take the propagations into the table with it, \
+             expected {before:?}, got {after:?}"
+        );
+        assert_eq!(
+            after.prefix_list_references, before.prefix_list_references,
+            "case {name:?}: the delete must take the prefix list references of the table with \
+             it, expected {before:?}, got {after:?}"
+        );
+        let mut expected_tables = before.route_tables.clone();
+        expected_tables.push(route_table_id.clone());
+        expected_tables.sort();
+        assert_eq!(
+            after.route_tables, expected_tables,
+            "case {name:?}: a deleted table stays readable, so the store must still hold its \
+             record, expected {expected_tables:?}, got {after:?}"
+        );
+        let held = record_bytes(&engine, &route_table_id).unwrap_or_else(|| {
+            panic!("case {name:?}: the store must still hold the deleted table's record")
+        });
+        assert_eq!(
+            after.stored_bytes,
+            before.stored_bytes + held,
+            "case {name:?}: only the record the store still holds may stay charged, expected \
+             {} bytes, got {}",
+            before.stored_bytes + held,
+            after.stored_bytes
         );
         assert!(
-            !owes_a_move(&engine, &route_table_id),
-            "case {name:?}: the clock must owe a removed table nothing, and it still owes \
-             {route_table_id:?} a move"
+            owes_a_move(&engine, &route_table_id),
+            "case {name:?}: the clock must owe {route_table_id:?} its move to the terminal \
+             state"
         );
 
-        // Every later reader of that id refuses it, so the removal is not just the answer of
-        // one call — while the other route table of the same gateway still reads back.
+        // The describe still answers with the table, in the state the delete left it in, and a
+        // repeat delete is accepted and reports it — while every operation that would act on
+        // the table refuses it, and the other route table of the same gateway still reads back.
+        assert_eq!(
+            described_state(name, &router, &route_table_id)
+                .await
+                .as_deref(),
+            Some(DELETING),
+            "case {name:?}: the describe must answer with the table a delete is under way for"
+        );
+        let repeated = invoke_ok(
+            name,
+            &router,
+            "DeleteTransitGatewayRouteTable",
+            &table_param(&route_table_id),
+        )
+        .await;
+        assert_eq!(
+            element(&repeated, "state").as_deref(),
+            Some(DELETING),
+            "case {name:?}: a repeat delete must report the table as it stands, got {repeated}"
+        );
         for action in [
-            "DescribeTransitGatewayRouteTables",
             "GetTransitGatewayRouteTablePropagations",
             "GetTransitGatewayPrefixListReferences",
-            "DeleteTransitGatewayRouteTable",
+            "CreateTransitGatewayRoute",
         ] {
-            let params = if action == "DescribeTransitGatewayRouteTables" {
-                vec![param("TransitGatewayRouteTableIds.1", &route_table_id)]
-            } else {
-                table_param(&route_table_id)
-            };
+            let mut params = table_param(&route_table_id);
+            if action == "CreateTransitGatewayRoute" {
+                params.push(param("DestinationCidrBlock", "10.9.0.0/16"));
+                params.push(param("Blackhole", "true"));
+            }
             let (status, body) = invoke(&router, action, &params).await;
             assert_eq!(
                 status, 400,
-                "case {name:?}: {action} must refuse the removed table, got {status} with \
+                "case {name:?}: {action} must refuse the deleted table, got {status} with \
                  body {body}"
             );
             assert_eq!(
@@ -472,21 +552,27 @@ async fn a_delete_removes_the_table_and_everything_stored_in_it() {
             );
         }
         let body = invoke_ok(name, &router, "DescribeTransitGatewayRouteTables", &[]).await;
+        let mut listed = elements(&body, "transitGatewayRouteTableId");
+        listed.sort();
         assert_eq!(
-            elements(&body, "transitGatewayRouteTableId"),
-            vec![default_route_table_id.clone()],
-            "case {name:?}: only the deleted table may be gone, got {body}"
+            listed, expected_tables,
+            "case {name:?}: the describe must carry every table the account holds, got {body}"
         );
 
-        // The move the clock owed the table before the delete never lands, because it went
-        // with the record: the table does not reappear in any state.
+        // The move the clock owed the table lands whether or not anybody calls again: it
+        // reaches the TERMINAL state of its catalog and stays readable in it.
         tokio::time::sleep(past_the_transition()).await;
-        let body = invoke_ok(name, &router, "DescribeTransitGatewayRouteTables", &[]).await;
         assert_eq!(
-            elements(&body, "transitGatewayRouteTableId"),
-            vec![default_route_table_id],
-            "case {name:?}: a removed table must not come back once the clock passes its \
-             move, got {body}"
+            described_state(name, &router, &route_table_id)
+                .await
+                .as_deref(),
+            Some(DELETED),
+            "case {name:?}: the clock must take the table to its terminal state"
+        );
+        assert!(
+            !owes_a_move(&engine, &route_table_id),
+            "case {name:?}: the clock must owe a table in its terminal state nothing, and it \
+             still owes {route_table_id:?} a move"
         );
     }
 }
@@ -650,9 +736,16 @@ async fn a_delete_that_is_not_admissible_is_refused_and_removes_nothing() {
         "expected the state of a delete, got {body}"
     );
     assert!(
-        !snapshot(&engine)
+        snapshot(&engine)
             .route_tables
             .contains(&free_table.to_string()),
-        "the delete that followed the dry run must remove the table"
+        "a deleted table stays readable, so its record must still be held"
+    );
+    assert_eq!(
+        described_state("the table a dry run names", &router, &free_table)
+            .await
+            .as_deref(),
+        Some(DELETING),
+        "the delete that followed the dry run must put the table on its way out"
     );
 }

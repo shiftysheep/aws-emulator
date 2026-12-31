@@ -45,19 +45,25 @@ struct CreateCase {
     /// Whether the create describes the table's metadata, which is what gives
     /// the table a metadata file to report.
     metadata: bool,
-    /// `encryptionConfiguration`, as `(sseAlgorithm, kmsKeyArn)`.
-    encryption: Option<(&'static str, Option<&'static str>)>,
+    /// `encryptionConfiguration`, as `(sseAlgorithm, whether it names a KMS
+    /// key)`. The key ITSELF is minted by KMS in the row's own Region when the
+    /// case runs, because a create naming `aws:kms` is served only for a key KMS
+    /// resolves in the Region the request was made against.
+    encryption: Option<(&'static str, bool)>,
     storage_class: Option<&'static str>,
     tags: &'static [(&'static str, &'static str)],
 }
 
-/// A KMS key ARN of the form the modeled `kmsKeyArn` pattern accepts
-/// (`^(arn:aws[-a-z0-9]*:kms:[-a-z0-9]*:[0-9]{12}:key/.+)$`).
-const KMS_KEY_ARN: &str =
-    "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+/// A KMS key of `region`, minted by KMS's OWN `CreateKey`, so a configuration
+/// naming `aws:kms` names a key that service answers for.
+async fn kms_key_in(emulator: &Emulator, region: &str) -> String {
+    emulator.create_kms_key(region).await
+}
 
 impl CreateCase {
-    fn table_request(&self) -> Value {
+    /// A table create's body, with `kms_key` — a key KMS holds in this row's
+    /// Region — as the `kmsKeyArn` of a configuration that names one.
+    fn table_request(&self, kms_key: &str) -> Value {
         let mut request = Map::new();
         request.insert("name".to_string(), json!(self.table));
         // `format` is required and `ICEBERG` is the only value the modeled
@@ -81,11 +87,11 @@ impl CreateCase {
                 }),
             );
         }
-        if let Some((algorithm, key)) = self.encryption {
+        if let Some((algorithm, names_a_key)) = self.encryption {
             let mut configuration = Map::new();
             configuration.insert("sseAlgorithm".to_string(), json!(algorithm));
-            if let Some(key) = key {
-                configuration.insert("kmsKeyArn".to_string(), json!(key));
+            if names_a_key {
+                configuration.insert("kmsKeyArn".to_string(), json!(kms_key));
             }
             request.insert(
                 "encryptionConfiguration".to_string(),
@@ -135,7 +141,7 @@ fn create_cases() -> Vec<CreateCase> {
             namespace: "sales_eu".to_string(),
             table: "daily_orders".to_string(),
             metadata: true,
-            encryption: Some(("AES256", None)),
+            encryption: Some(("AES256", false)),
             storage_class: Some("STANDARD"),
             tags: &[("team", "analytics")],
         },
@@ -146,7 +152,7 @@ fn create_cases() -> Vec<CreateCase> {
             namespace: "20260101".to_string(),
             table: "20260102".to_string(),
             metadata: true,
-            encryption: Some(("aws:kms", Some(KMS_KEY_ARN))),
+            encryption: Some(("aws:kms", true)),
             storage_class: Some("INTELLIGENT_TIERING"),
             tags: &[("env", "prod"), ("owner", "finance"), ("cost-center", "4711")],
         },
@@ -158,7 +164,7 @@ fn create_cases() -> Vec<CreateCase> {
             namespace: format!("n{}", "_a".repeat(127)),
             table: format!("t{}", "_b".repeat(127)),
             metadata: false,
-            encryption: Some(("AES256", None)),
+            encryption: Some(("AES256", false)),
             storage_class: None,
             tags: &[("snapshot", "")],
         },
@@ -318,12 +324,13 @@ async fn a_created_namespace_and_table_are_readable_field_for_field() {
 
         // CreateTable mints and persists the table's identity.
         let before = now_seconds();
+        let kms_key = kms_key_in(&emulator, case.region).await;
         let created_table = emulator
             .create_table(
                 case.region,
                 &bucket_arn,
                 &case.namespace,
-                &case.table_request(),
+                &case.table_request(&kms_key),
             )
             .await;
         assert_eq!(

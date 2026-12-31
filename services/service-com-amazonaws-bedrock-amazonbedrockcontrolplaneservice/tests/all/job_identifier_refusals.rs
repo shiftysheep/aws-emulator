@@ -407,7 +407,6 @@ fn given_customization_job(emu: &Emulator, name: &str) -> (String, String) {
         custom_model_tags: Vec::new(),
         status: bedrock::state::MODEL_CUSTOMIZATION_JOB_STATUS_IN_PROGRESS,
         completed_due_at: Some(now + bedrock::state::MODEL_CUSTOMIZATION_JOB_COMPLETE_AFTER),
-        stopped_due_at: None,
         created_at: now,
         last_modified_at: now,
         ended_at: None,

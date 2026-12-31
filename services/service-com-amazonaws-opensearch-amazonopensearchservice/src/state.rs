@@ -419,7 +419,7 @@ use crate::ops::types::{
 /// version-less create runs and the one a refusal offers as the newest retry. A release
 /// the service does not offer is therefore not projected from here by extrapolating the
 /// line one minor further.
-pub const SUPPORTED_ENGINE_VERSIONS: [&str; 36] = [
+pub const SUPPORTED_ENGINE_VERSIONS: [&str; 37] = [
     "Elasticsearch_1.5",
     "Elasticsearch_2.3",
     "Elasticsearch_5.1",
@@ -456,6 +456,7 @@ pub const SUPPORTED_ENGINE_VERSIONS: [&str; 36] = [
     "OpenSearch_3.3",
     "OpenSearch_3.5",
     "OpenSearch_3.7",
+    "OpenSearch_3.9",
 ];
 
 /// The published catalog in the order the service PUBLISHES it: newest release first,
@@ -880,6 +881,19 @@ pub fn tagged_resource_absent() -> ValidationException {
 /// package's import starts its own, shorter one ([`PACKAGE_COPY`]).
 pub const PROVISIONING: Duration = Duration::from_millis(500);
 
+/// How long a client WAITING for a resource of this service to come up leaves between two
+/// reads of it.
+///
+/// Not a window anything rests in: the measure the windows a CREATE rests a new resource in
+/// are sized against ([`DOMAIN_PROVISIONING`]). A client that creates a resource and waits
+/// for it polls the read that reports its status, and the gap it leaves between two of those
+/// polls decides what a window longer than the gap looks like from outside — every read the
+/// client takes falls inside the window, so a wait of a few polls ends in a give-up for a
+/// resource that was a moment from being due, rather than in the settled record. Stated once,
+/// and in terms of the client rather than of the work, because that is what the sizing is
+/// about: the work itself is already done when the create answers.
+pub const READINESS_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
 /// How long the copy a package's content import starts is OUTSTANDING: the window the
 /// package rests `COPYING` in before the clock owes it the status that copy leaves it in.
 ///
@@ -911,10 +925,10 @@ pub const PACKAGE_COPY: Duration = Duration::from_millis(500);
 /// service software deployment, and the tear-down a `DeleteDomain` started.
 ///
 /// The provisioning a `CreateDomain` starts is named separately
-/// ([`DOMAIN_PROVISIONING`]) and owed the SAME span: a caller that issues a change to a
-/// domain it already holds is told the change is in flight and comes back for it, and so is
-/// a caller waiting for a domain to APPEAR — the domain rests in the status the create
-/// answered with until the clock owes it the cluster.
+/// ([`DOMAIN_PROVISIONING`]) and owed a SHORTER span, for the reason that constant states:
+/// what this window is for is the refusal a caller that issues a change to a domain it
+/// already holds gets, while what that one is for is the WAIT a caller that created a domain
+/// is in, which converges on a read rather than on a refusal.
 ///
 /// Longer than [`PROVISIONING`] because of what this window is FOR: a domain with work in
 /// flight ([`Domain::work_in_flight`]) refuses the calls that would report its nodes or
@@ -933,17 +947,27 @@ pub const DOMAIN_WORK: Duration = Duration::from_secs(3);
 /// configuration change that create opened rests in flight with it, before either is owed
 /// the settled record.
 ///
-/// The SAME span work on a domain that already exists is owed ([`DOMAIN_WORK`]), and
-/// deliberately NOT zero. A domain is answered in a non-terminal status, so the state it
-/// rests in is part of what the service reports: the processing status a waiter polls, the
-/// pre-terminal status of the change being applied, the properties being modified, the
+/// ONE readiness-poll interval ([`READINESS_POLL_INTERVAL`]) — the span that satisfies both
+/// of the bounds this window has at once.
+///
+/// It is deliberately NOT zero. A domain is answered in a non-terminal status, so the state
+/// it rests in is part of what the service reports: the processing status a waiter polls,
+/// the pre-terminal status of the change being applied, the properties being modified, the
 /// per-option `Processing` state, the health of a cluster that cannot be measured yet, the
 /// node census that has nothing to count, and the refusal a second change to a domain with
 /// work in flight gets. None of that is observable to the caller's next call if the window
 /// has already closed by the time the create answers, so the window stays open for as long
-/// as a client takes to make that call and read the answer. OpenSearch Service takes many
-/// minutes; the due instant is stored on the record and materialised by whichever later
-/// call reads it — nothing sleeps.
+/// as a client takes to make that call and read the answer.
+///
+/// And it is deliberately no LONGER than the gap a waiting client leaves between two reads
+/// of the domain. A client that creates a domain waits for it by polling `DescribeDomain`
+/// for the pair it was told to wait for — the configuration no longer being processed, with
+/// an address published — and a window longer than that gap is one every read of a short
+/// wait falls inside, so the wait ends in a give-up rather than in the settled descriptor.
+/// OpenSearch Service takes many minutes over the provisioning itself, and a client written
+/// against that service therefore gives its whole wait only a handful of polls when its own
+/// budget is short; the due instant is stored on the record and materialised by whichever
+/// later call reads it — nothing sleeps.
 ///
 /// The address such a domain publishes is the one thing the span does not hold back:
 /// `CreateDomain` opens the domain's own listener before it answers
@@ -951,7 +975,7 @@ pub const DOMAIN_WORK: Duration = Duration::from_secs(3);
 /// descriptors withhold it until the cluster behind it is up ([`Domain::cluster_exists`]) —
 /// a caller polling for the presence of an endpoint reads the readiness signal it looks
 /// like.
-pub const DOMAIN_PROVISIONING: Duration = DOMAIN_WORK;
+pub const DOMAIN_PROVISIONING: Duration = READINESS_POLL_INTERVAL;
 
 /// How long work the service applies to a RUNNING cluster by DEPLOYING it anew takes before
 /// the clock owes its outcome: the deployment an `UpdateDomainConfig` that gives a provisioned

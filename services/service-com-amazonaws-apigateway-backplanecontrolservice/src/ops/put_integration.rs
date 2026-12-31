@@ -561,6 +561,26 @@ pub fn complete_integration(integration: &mut GetIntegrationOutput) {
 /// "The valid value is one of the following: WHEN_NO_MATCH … WHEN_NO_TEMPLATES … NEVER".
 pub const PASSTHROUGH_BEHAVIORS: &[&str] = &["WHEN_NO_MATCH", "WHEN_NO_TEMPLATES", "NEVER"];
 
+/// The value of that set `requested` names, in the set's OWN spelling, or `None` for a value
+/// the set does not hold.
+///
+/// `Integration$passthroughBehavior` is a bare `String` in the model with a documented value
+/// set, and API Gateway recognises a value of that set however it is CASED — the member names
+/// a behaviour rather than carrying free text — and stores and reports it in the set's own
+/// spelling. Only a value no entry of the set matches is outside it, which is what
+/// [`invalid_passthrough_behavior`] is the sentence for.
+///
+/// One reading for every call that sets the member — the integration `PutIntegration` creates,
+/// the one `UpdateIntegration` patches, and the one an imported definition materialises — so
+/// no two of them disagree about which values are known or how a known one is stored.
+#[must_use]
+pub fn canonical_passthrough_behavior(requested: &str) -> Option<&'static str> {
+    PASSTHROUGH_BEHAVIORS
+        .iter()
+        .copied()
+        .find(|known| known.eq_ignore_ascii_case(requested))
+}
+
 /// The refusal for a `passthroughBehavior` outside that set.
 ///
 /// API Gateway's own sentence for it: ENTIRELY FIXED text — it names the member in the
@@ -826,7 +846,15 @@ fn integration_of(
         passthrough_behavior: Some(
             input
                 .passthrough_behavior
-                .clone()
+                .as_deref()
+                // Stored in the value set's own spelling whatever case the request sent it
+                // in ([`canonical_passthrough_behavior`]); a value the set does not hold at
+                // all is kept as sent, so the record is refused below for the value it
+                // actually named.
+                .map(|requested| {
+                    canonical_passthrough_behavior(requested)
+                        .map_or_else(|| requested.to_string(), str::to_string)
+                })
                 .unwrap_or_else(|| DEFAULT_PASSTHROUGH_BEHAVIOR.to_string()),
         ),
         content_handling: input.content_handling.clone(),
@@ -1084,6 +1112,9 @@ pub fn validate_integration(
         if !is_integration_request_parameter(destination) {
             return Err(super::put_method::invalid_mapping_expression(destination));
         }
+        if !is_integration_request_mapping_value(source) {
+            return Err(super::put_method::invalid_mapping_expression(source));
+        }
         if super::put_method::is_method_request_parameter(source)
             && !declares_method_request_parameter(method, resource_path, source)
         {
@@ -1121,6 +1152,49 @@ pub const INTEGRATION_REQUEST_PARAMETER_PREFIX: &str = "integration.request.";
 /// ([`super::put_method::names_a_request_parameter`]), with this side's prefix.
 pub fn is_integration_request_parameter(key: &str) -> bool {
     super::put_method::names_a_request_parameter(key, INTEGRATION_REQUEST_PARAMETER_PREFIX)
+}
+
+/// Whether `value` is one of the SOURCES an integration request parameter may be mapped from:
+/// "a method request parameter value or static value that must be enclosed within single
+/// quotes" (`Integration$requestParameters`) — the static value, a
+/// `method.request.{location}.{name}` parameter of the method, the client's BODY whole or by a
+/// JSON expression over it ([`super::put_method::METHOD_REQUEST_BODY_SOURCE`]), one value of
+/// the call's context (`context.{variable}`) or one variable of the invoked stage
+/// (`stageVariables.{name}`).
+///
+/// An expression outside that grammar names nothing at any invocation, so it is refused here
+/// rather than deployed to fail or to pass an unknown value on; the forms are the ones the data
+/// plane resolves, so one grammar is read in one place on both sides
+/// (`crate::service::invoke::integration_mapping::mapped_request_parameter`). The two sources
+/// that are values of the CALL rather than of the method (`context.`, `stageVariables.`) are
+/// the same two a RESPONSE parameter may name
+/// ([`super::put_integration_response::is_integration_response_mapping_value`]), because API
+/// Gateway's parameter-mapping grammar accepts them wherever it accepts a mapping expression.
+///
+/// `pub` because `UpdateIntegration` patches the same member under the same rule.
+pub fn is_integration_request_mapping_value(value: &str) -> bool {
+    use super::put_integration_response::{CONTEXT_MAPPING_PREFIX, STAGE_VARIABLE_MAPPING_PREFIX};
+    use super::put_method::{METHOD_REQUEST_BODY_PREFIX, METHOD_REQUEST_BODY_SOURCE};
+
+    if super::put_integration_response::is_static_mapping_value(value)
+        || super::put_method::is_method_request_parameter(value)
+        || value == METHOD_REQUEST_BODY_SOURCE
+    {
+        return true;
+    }
+    // A JSON expression over the body, "without the `$` prefix", as the response side's own
+    // body source is written.
+    if let Some(expression) = value.strip_prefix(METHOD_REQUEST_BODY_PREFIX) {
+        return !expression.is_empty() && !expression.starts_with('$');
+    }
+    // A context variable is addressed by its member path and a stage variable by its name, so
+    // the only rule either spelling carries is that it names something at all.
+    for prefix in [CONTEXT_MAPPING_PREFIX, STAGE_VARIABLE_MAPPING_PREFIX] {
+        if let Some(name) = value.strip_prefix(prefix) {
+            return !name.is_empty();
+        }
+    }
+    false
 }
 
 /// Whether the mapping expression `source` names a method request parameter the method at

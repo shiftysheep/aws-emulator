@@ -22,8 +22,8 @@
 use serde_json::json;
 
 use super::build_log_delivery::{
-    buildspec, codebuild, delivered_messages, emulator, project_body, role_stating, settled_build,
-    LOG_ACTIONS,
+    buildspec, codebuild, delivered_messages, emulator, logged_lines, project_body, role_stating,
+    settled_build, LOG_ACTIONS,
 };
 use super::project_build_lifecycle::REGION;
 
@@ -122,6 +122,7 @@ async fn a_builds_log_names_each_command_before_what_that_command_wrote() {
         let stream = build["logs"]["streamName"].as_str().unwrap_or_default();
         let messages = delivered_messages(&router, group, stream)
             .await
+            .map(|delivered| logged_lines(&delivered))
             .unwrap_or_else(|| {
                 panic!("case {case:?}: CloudWatch Logs must hold {group}/{stream}, got {build}")
             });
@@ -197,6 +198,7 @@ async fn the_log_names_the_commands_of_every_phase_the_build_ran() {
     let stream = build["logs"]["streamName"].as_str().unwrap_or_default();
     let messages = delivered_messages(&router, group, stream)
         .await
+        .map(|delivered| logged_lines(&delivered))
         .unwrap_or_else(|| panic!("case {case:?}: CloudWatch Logs must hold {group}/{stream}"));
     for command in ["echo installing", "echo preparing", "echo building"] {
         assert!(

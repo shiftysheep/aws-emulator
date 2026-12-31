@@ -94,6 +94,7 @@ const HOST_OWNED_HEADERS: &[&str] = &[
     "upgrade",
     "proxy-authorization",
     SIGN_AS_HEADER,
+    SIGNED_PAYLOAD_HEADER,
 ];
 
 /// The headers the host decides for a request the HANDLER signed itself
@@ -112,6 +113,7 @@ const CONNECTION_HEADERS: &[&str] = &[
     "upgrade",
     "proxy-authorization",
     SIGN_AS_HEADER,
+    SIGNED_PAYLOAD_HEADER,
 ];
 
 /// The header a handler's own SIGNER states a request is to be SIGNED in, and which service
@@ -131,6 +133,18 @@ const CONNECTION_HEADERS: &[&str] = &[
 /// same question. Every other address is signed as the invocation's identity whether or not
 /// the handler asked, as it was before.
 pub(super) const SIGN_AS_HEADER: &str = "x-amz-emulator-sign-as";
+
+/// The header that same signer states the PAYLOAD it signed over in, as the digest of those
+/// bytes.
+///
+/// A signature covers the body a request carried WHEN IT WAS SIGNED, so a request whose body is
+/// replaced after the signer ran is no longer the request that was signed. The signer holds no
+/// secret to compute a signature with, so what it leaves is the statement above plus this
+/// commitment to the payload it was asked to cover — which is what an interface that verifies a
+/// signature itself reads such a request against
+/// ([`super::cloud_extensions_interface`]). Like the statement, it is the host's own
+/// ([`HOST_OWNED_HEADERS`], [`CONNECTION_HEADERS`]) and never travels with the request.
+pub(super) const SIGNED_PAYLOAD_HEADER: &str = "x-amz-emulator-signed-payload";
 
 /// The service and Region the handler's own signer asked for a signature under
 /// ([`SIGN_AS_HEADER`]), or `None` for a request it asked no signature for.
@@ -238,10 +252,11 @@ pub struct Sending<'a> {
     pub sandbox: Option<&'a super::runtime_api::Sandbox>,
     /// The seam an interface this emulator serves INSIDE that sandbox makes its OWN calls
     /// through, for a request addressed at the extension surface of the environment
-    /// ([`super::parameters_secrets_extension`]): that extension serves the value it was asked
-    /// for by CALLING the service that holds it, as the invocation's own identity, through the
-    /// very seam the handler's SDK calls go through. `None` for a run that was given no such
-    /// seam, where that interface has nothing to read a value through.
+    /// ([`super::parameters_secrets_extension`]) or at an interface the Cloud Extensions Runtime
+    /// serves there ([`super::cloud_extensions_interface`]): each of them serves the value it
+    /// was asked for by CALLING the service that holds it, as the invocation's own identity,
+    /// through the very seam the handler's SDK calls go through. `None` for a run that was given
+    /// no such seam, where those interfaces have nothing to read a value through.
     pub serving: Option<&'a super::aws_api::AwsAccess>,
     /// The register of the names the SERVICES of this emulator published for their own
     /// resources, so a URL whose host is a name its owning service publishes NOTHING under
@@ -409,6 +424,33 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
     if let Some(access) = sending.serving {
         match super::parameters_secrets_extension::answered(
             &super::parameters_secrets_extension::Serving {
+                access,
+                request: &super::runtime_api::Requested {
+                    method: &method,
+                    url: sending.url,
+                    headers: sending.headers,
+                    body: sending.body,
+                    sandbox: sending.sandbox,
+                },
+                within: sending.within,
+            },
+        )
+        .await
+        {
+            super::runtime_api::Reached::Answered(answered) => return Ok(answered),
+            // Every request that interface serves is answered; it holds none and it publishes
+            // no lifecycle event of the environment for a caller to wait on.
+            super::runtime_api::Reached::AwaitingEvent(_)
+            | super::runtime_api::Reached::NeverAnswered
+            | super::runtime_api::Reached::Elsewhere => {}
+        }
+        // And the EXTENSION INTERFACE the Cloud Extensions Runtime serves on the loopback port
+        // IT publishes, for the same reason and through the same seam: the runtime loads the
+        // profile the environment names, serves the interfaces that profile's entries bind, and
+        // performs each call it serves by calling the service that holds the value
+        // ([`super::cloud_extensions_interface`]).
+        match super::cloud_extensions_interface::answered(
+            &super::cloud_extensions_interface::Serving {
                 access,
                 request: &super::runtime_api::Requested {
                     method: &method,

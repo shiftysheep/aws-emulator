@@ -161,7 +161,12 @@ mod tests {
     /// service really mints, under a group name carrying a colon of its own.
     #[test]
     fn a_report_arn_is_judged_as_an_arn_and_then_as_a_report_id() {
-        let minted = super::super::report_uuid("proj:0001", "group", 0, 1_700_000_000_000);
+        // The id a run carries is the build's own ([`super::super::report_uuid`]), so the id
+        // this row mints is minted the way a build's is.
+        let minted = super::super::report_uuid(&format!(
+            "proj:{}",
+            super::super::build_uuid("proj", 1, 1_700_000_000_000)
+        ));
         let accepted = [
             ("a minted report id", super::super::report_arn(REGION, "group", &minted)),
             (

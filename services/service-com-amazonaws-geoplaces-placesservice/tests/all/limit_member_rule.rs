@@ -27,7 +27,9 @@
 
 use serde_json::{json, Value};
 
-use crate::places_catalog::{assert_member_refusal, assert_success, items, Emulator, WORLD_BOX};
+use crate::places_catalog::{
+    assert_member_refusal, assert_success, items, with_world_search_area, Emulator, WORLD_BOX,
+};
 
 /// How many entries of the list a limit bounds a response carries.
 fn result_items(body: &Value) -> usize {
@@ -113,12 +115,15 @@ fn limit_members() -> Vec<LimitMember> {
 }
 
 /// `member`'s request with the limit added when the row names one.
+///
+/// The body passes through [`with_world_search_area`]: an operation that requires
+/// a search area still requires one in a row that is about the limit.
 fn body(member: &LimitMember, asked: Option<i64>) -> Value {
     let mut body = member.request.clone();
     if let Some(asked) = asked {
         body[member.member] = json!(asked);
     }
-    body
+    with_world_search_area(member.path, body)
 }
 
 /// How long the bounded list is when `member` is asked for `asked`.

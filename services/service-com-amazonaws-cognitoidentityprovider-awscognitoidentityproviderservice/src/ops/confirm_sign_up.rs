@@ -320,6 +320,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !user.enabled {
                 return Err(not_authorized("User is disabled."));
             }
+            let username = user.username.clone();
+            // The requests one user may make of this operation in an hour are
+            // BOUNDED, and the request past the cap is refused rather than
+            // served ([`crate::state::CappedOperation::hourly_cap`]). Asked of
+            // the user the request RESOLVED to, so a cap holds for that user
+            // alone and another user of the same pool is served; asked before
+            // the account's own state is judged, so the capped call reads and
+            // writes nothing of the user — its registration, its code and the
+            // attempts against that code are left exactly as they were.
+            if guard.record_hourly_attempt(
+                &user_pool_id,
+                &username,
+                crate::state::CappedOperation::ConfirmSignUp,
+                now,
+            ) == crate::state::HourlyAttempt::Capped
+            {
+                return Err(attempt_limit_exceeded());
+            }
+            // The borrow above ended with the counter, so the stored user is
+            // read again for the state this confirmation is judged against.
+            let user = guard
+                .pool(&user_pool_id)
+                .and_then(|pool| pool.user(&username))
+                .ok_or_else(internal_error)?;
             // This operation "confirms the account of a new user" (its own doc): an
             // account something already confirmed is not one a code confirms again.
             if user.status != crate::state::UserStatus::Unconfirmed {
@@ -328,7 +352,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     user.status.as_str()
                 )));
             }
-            let username = user.username.clone();
 
             // "The optional session ID from a `SignUp` API request. You can sign in a
             // user directly from the sign-up process with the `USER_AUTH`
@@ -678,6 +701,18 @@ fn not_authorized(message: &str) -> ConfirmSignUpError {
 fn operation_not_enabled_in_region() -> ConfirmSignUpError {
     ConfirmSignUpErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
         message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `LimitExceededException` for a user that has already been
+/// served its hourly cap of confirmations
+/// ([`crate::state::ATTEMPT_LIMIT_EXCEEDED_MESSAGE`]): "this exception is thrown
+/// when a user exceeds the limit for a requested Amazon Web Services resource"
+/// (this operation's own modelled error).
+fn attempt_limit_exceeded() -> ConfirmSignUpError {
+    ConfirmSignUpErrorModeled::LimitExceededException(LimitExceededException {
+        message: Some(crate::state::ATTEMPT_LIMIT_EXCEEDED_MESSAGE.to_string()),
     })
     .into()
 }

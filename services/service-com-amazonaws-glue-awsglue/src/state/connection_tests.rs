@@ -19,14 +19,14 @@ use super::*;
 /// endpoint, the file, document, stream and network kinds, a Marketplace or customer-supplied
 /// connector, and the two view-validation kinds — and, beside them, the per-source connectors
 /// of the UNIFIED connection surface (`SALESFORCE`, `SERVICENOW`, `BIGQUERY`, `POSTGRESQL`,
-/// one per source). RECORDED behaviour: a test of a connection of a legacy kind is refused
-/// with the service's modelled `ValidationException`, which is a restriction on the KIND
-/// and so is read off this one list wherever the definition under test came from. The
-/// SENTENCE it is reported with names the kind the operation DOES serve, worded once per
-/// request form — [`messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS`] for an
-/// inline definition and
-/// [`messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS`] for the stored
-/// connection a name addresses.
+/// one per source). RECORDED behaviour: a test of a connection of a legacy kind is refused,
+/// which is a restriction on the KIND and so is read off this one list wherever the definition
+/// under test came from. What it is REPORTED with is the request form's: an inline definition
+/// states the kind as a value of the request, so it is refused as invalid input naming that
+/// kind ([`messages::test_connection_unsupported_connection_type`]), while a request that
+/// named a stored connection carried no such value and is answered the service's
+/// `ValidationException` restricting the operation itself
+/// ([`messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS`]).
 pub const LEGACY_CONNECTION_TYPES: [&str; 9] = [
     "JDBC",
     "SFTP",

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDevice
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDevice`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDevice::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the one device of the fleet this service publishes
+//! ([`crate::state::device_fleet`]) that the requested ARN names, and writes nothing — the
+//! same table `ListDevices` pages over, so a listed device and a read one cannot disagree.
 //!
 //! ## Shape of an operation
 //!
@@ -141,18 +136,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDevice` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDeviceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDevice"))
+        // The fleet is the service's OWN published catalog: a device is not held per account,
+        // so neither the request's other metadata nor the per-account store answers for one.
+        let _ = (ctx, &self.engine);
+        // The model constrains `arn` only to `^arn:aws:devicefarm:.+$`, so an ARN naming
+        // another Device Farm resource type reaches here: that is a bad argument, not a
+        // missing device.
+        if !crate::state::device_fleet::is_device_arn(&input.arn) {
+            return Err(GetDeviceErrorModeled::ArgumentException(ArgumentException {
+                message: Some(crate::state::invalid_arn_message(&input.arn)),
+            })
+            .into());
+        }
+
+        // A device ARN the fleet does not publish — an id no device of it carries, or an
+        // account segment that is not this emulator's — names no device at all.
+        let Some(device) = crate::state::device_fleet::published_device(&input.arn) else {
+            return Err(GetDeviceErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::arn_not_found_message(
+                    crate::state::device_fleet::DEVICE_RESOURCE_TYPE,
+                    &input.arn,
+                )),
+            })
+            .into());
+        };
+
+        Ok(GetDeviceOutput {
+            device: Some(device),
+        })
     }
 }

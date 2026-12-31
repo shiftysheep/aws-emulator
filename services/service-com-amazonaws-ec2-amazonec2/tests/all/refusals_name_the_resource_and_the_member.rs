@@ -407,16 +407,26 @@ async fn a_second_association_names_the_route_table_the_request_asked_for() {
     }
 
     // Rows differing along which endpoint the second association binds and WHICH table it
-    // names: the one already holding the association, and another table of the same VPC — so
-    // the id in the sentence can only have come from the request.
-    for (case, endpoint) in [
-        ("a subnet already explicitly associated", param("SubnetId", &subnet)),
-        ("a gateway already associated", param("GatewayId", &gateway)),
+    // names. A SUBNET naming the table that already holds it asks for the association that is
+    // already in force, which is answered as it stands rather than refused, so the rows here
+    // are the ones that really do CONFLICT: another table for the subnet, and either table for
+    // a gateway, whose association is provisioned afresh by every call.
+    for (case, endpoint, tables) in [
+        (
+            "a subnet already explicitly associated",
+            param("SubnetId", &subnet),
+            vec![("naming another table of the same VPC", &other_table)],
+        ),
+        (
+            "a gateway already associated",
+            param("GatewayId", &gateway),
+            vec![
+                ("naming the table that already holds it", &holding_table),
+                ("naming another table of the same VPC", &other_table),
+            ],
+        ),
     ] {
-        for (which, table) in [
-            ("naming the table that already holds it", &holding_table),
-            ("naming another table of the same VPC", &other_table),
-        ] {
+        for (which, table) in tables {
             refused(
                 &format!("{case}, {which}"),
                 &router,
@@ -431,6 +441,23 @@ async fn a_second_association_names_the_route_table_the_request_asked_for() {
             .await;
         }
     }
+
+    // And the association a subnet already holds with THAT table is answered as it stands: the
+    // same association id, rather than a refusal or a second record.
+    let again = ok(
+        "a subnet naming the table that already holds it",
+        &router,
+        "AssociateRouteTable",
+        &[
+            param("RouteTableId", &holding_table),
+            param("SubnetId", &subnet),
+        ],
+    )
+    .await;
+    assert!(
+        element(&again, "associationId").is_some(),
+        "the association that already holds must be answered, got {again}"
+    );
 }
 
 // ---------------------------------------------------------------------------

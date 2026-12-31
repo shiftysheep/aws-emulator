@@ -200,6 +200,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::ARN_WRONG_RESOURCE_TYPE`). A well-formed SAML provider ARN
         // naming no held provider is the DIFFERENT answer the entity-absent error carries,
         // the same split `GetSAMLProvider` and `ListSAMLProviderTags` make on this member.
+        // The reading that comes FIRST, before the store is consulted and before the value is
+        // asked whether it is an ARN at all: a provider NAME past the length IAM publishes for
+        // one names no provider that could ever exist, so it is a value IAM's ARN parser cannot
+        // read rather than a provider the account does not hold — stated in the one sentence
+        // that reading states (`crate::state::unreadable_saml_provider_arn`).
+        if let Some(refusal) = crate::state::unreadable_saml_provider_arn(&input.saml_provider_arn)
+        {
+            return Err(refusal);
+        }
         if !crate::state::is_arn(&input.saml_provider_arn) {
             return Err(TagSAMLProviderErrorModeled::InvalidInputException(
                 InvalidInputException {

@@ -15,6 +15,8 @@
 //! The rows differ along the rule class the payload breaks — a numeric bound either way,
 //! either EXCLUSIVE numeric bound, a divisor, a required property, a declared type, a string
 //! length either way, a regular expression, an enumerated value, an element count, a
+//! property count either way, an excluded schema, a property no declaration or expression of
+//! the schema admits, a property dependency, a
 //! distinctness and a choice of schemas — because the wording is per class.
 //!
 //! The findings are the sentences `service_common`'s one writer of them states
@@ -38,8 +40,10 @@ const JSON: &str = "application/json";
 const FINDING_STEP: &str = "Request body does not match model schema for content type ";
 
 /// The schema every row's payload is validated against: one bounded number, two bounded
-/// strings, a patterned string, an enumerated string and a bounded, distinct array — one
-/// property per rule class a row breaks, so a row's payload breaks exactly one of them.
+/// strings, a patterned string, an enumerated string and a bounded, distinct array, plus the
+/// objects whose own rules the property-count, excluded-schema, undeclared-property and
+/// dependency rows break — one property per rule class a row breaks, so a row's payload
+/// breaks exactly one of them.
 fn bounded_schema() -> Value {
     json!({
         "$schema": "http://json-schema.org/draft-04/schema#",
@@ -74,6 +78,29 @@ fn bounded_schema() -> Value {
                     { "type": "integer", "maximum": 100 },
                     { "type": "integer" }
                 ],
+            },
+            // An object the schema bounds by how many properties it carries, at both ends.
+            "pair": { "type": "object", "minProperties": 2, "maxProperties": 3 },
+            // A value the schema EXCLUDES a schema for: the `not` rule, whose whole content
+            // is that the instance must not match what it names.
+            "flag": { "not": { "type": "boolean" } },
+            // An object that admits the properties it declares and nothing else.
+            "strict": {
+                "type": "object",
+                "properties": { "a": { "type": "string" } },
+                "additionalProperties": false,
+            },
+            // ...and one that admits the properties an EXPRESSION covers and nothing else,
+            // which is what makes a member outside every pattern an undeclared one.
+            "prefixed": {
+                "type": "object",
+                "patternProperties": { "^x-": { "type": "string" } },
+                "additionalProperties": false,
+            },
+            // An object one of whose properties makes ANOTHER a requirement.
+            "payment": {
+                "type": "object",
+                "dependencies": { "card": ["cvv"] },
             },
         },
     })
@@ -178,6 +205,74 @@ async fn the_validators_finding_words_the_rule_the_payload_broke() {
             "a value matching two branches of a choice of three",
             r#"{"price":10,"any_of_three":200}"#,
             "[instance failed to match exactly one schema (matched 2 out of 3)]",
+        ),
+        // A count of PROPERTIES is stated as the two counts and nothing else, at either end.
+        (
+            "an object carrying fewer properties than the schema requires",
+            r#"{"price":10,"pair":{"one":1}}"#,
+            "[object has too few properties (found 1 but schema requires at least 2)]",
+        ),
+        (
+            "an object carrying no property at all",
+            r#"{"price":10,"pair":{}}"#,
+            "[object has too few properties (found 0 but schema requires at least 2)]",
+        ),
+        (
+            "an object carrying more properties than the schema admits",
+            r#"{"price":10,"pair":{"a":1,"b":2,"c":3,"d":4}}"#,
+            "[object has too many properties (found 4 but schema requires at most 3)]",
+        ),
+        // An EXCLUDED schema the instance matched states the match and nothing about the
+        // value.
+        (
+            "a value matching the schema its own schema excludes",
+            r#"{"price":10,"flag":true}"#,
+            "[instance matched a schema which it should not have]",
+        ),
+        (
+            "another value matching that excluded schema",
+            r#"{"price":10,"flag":false}"#,
+            "[instance matched a schema which it should not have]",
+        ),
+        // A property the schema admits no place for is named as the instance carried it.
+        (
+            "a property the object's schema does not declare",
+            r#"{"price":10,"strict":{"team":"x"}}"#,
+            r#"[object instance has properties which are not allowed by the schema: ["team"]]"#,
+        ),
+        (
+            "a property outside every expression the object's schema admits",
+            r#"{"price":10,"prefixed":{"team":"x"}}"#,
+            r#"[object instance has properties which are not allowed by the schema: ["team"]]"#,
+        ),
+        // A property an EXPRESSION covers is checked against what that expression declares,
+        // and the finding names the instance's own JSON type: an integral number is the
+        // `integer` of JSON Schema's type vocabulary, a fractional one a `number`.
+        (
+            "a pattern-covered property of the wrong type",
+            r#"{"price":10,"prefixed":{"x-team":12}}"#,
+            "[instance type (integer) does not match any allowed primitive type \
+             (allowed: [\"string\"])]",
+        ),
+        (
+            "an integral number where the schema admits a string",
+            r#"{"price":10,"name":5}"#,
+            "[instance type (integer) does not match any allowed primitive type \
+             (allowed: [\"string\"])]",
+        ),
+        (
+            "a fractional number where the schema admits a string",
+            r#"{"price":10,"name":5.5}"#,
+            "[instance type (number) does not match any allowed primitive type \
+             (allowed: [\"string\"])]",
+        ),
+        // A property whose presence makes another a requirement states the property that
+        // carries the requirement, what it requires, and what is missing.
+        (
+            "a property whose dependency the object leaves out",
+            r#"{"price":10,"payment":{"card":"4111"}}"#,
+            "[property \"card\" of object has missing property dependencies \
+             (schema requires [\"cvv\"]; missing: [\"cvv\"])]",
         ),
     ];
 

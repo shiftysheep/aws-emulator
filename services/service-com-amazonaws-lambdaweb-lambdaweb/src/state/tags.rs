@@ -26,13 +26,22 @@ pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 /// AWS's `ValidationException` message for a tag key set this service refuses
 /// itself.
 ///
-/// One FIXED sentence with no variable parts: it covers every rule it lists —
-/// the reserved key namespace ([`RESERVED_TAG_KEY_PREFIX`]), an empty key and a
-/// key named twice — and it names neither the offending key nor the member it
-/// arrived in. That is deliberately NOT the framework's per-violation clause,
-/// which quotes the value and its member path: those rules are the request
-/// boundary's, judged against the model, while this one is the service's own and
-/// is stated in the service's own words.
+/// One FIXED sentence with no variable parts, and it names neither the offending
+/// key nor the member it arrived in. That is deliberately NOT the framework's
+/// per-violation clause, which quotes the value and its member path: the rule it
+/// states — the reserved key namespace ([`RESERVED_TAG_KEY_PREFIX`]) — is the
+/// SERVICE's own, judged where the model cannot express it, while a rule of the
+/// model's is judged against the model and stated in the framework's words.
+///
+/// Its wording also lists an empty key and a key named twice, which AWS words
+/// into the same sentence; neither reaches this rule here. An empty key is not a
+/// value of the modelled `TagKey` at all, so the KEY SHAPE refuses it first and
+/// states the counted map-key clause for it
+/// ([`super::map_key_constraints::tag_key_constraint_refusal`], which every write
+/// path applies ahead of this one, because what a key may BE is the model's
+/// answer and this sentence covers only what the model does not say); and a key
+/// named twice cannot arrive, since the request's own object collapses it to one
+/// entry before any handler sees the map.
 pub const INVALID_TAG_KEYS_MESSAGE: &str = "One or more of your tags are invalid. Please ensure \
      none of your tag keys start with \"aws:\", none are empty, and there are no duplicate tag \
      keys.";
@@ -58,6 +67,11 @@ pub fn is_reserved_tag_key(key: &str) -> bool {
 /// one reserved key among valid ones applies none of them — and, since the
 /// refusal states one fixed sentence, which key tripped it changes neither the
 /// answer nor the order the keys are looked at in.
+///
+/// What a key may BE is not this rule's question: that is the modelled key shape's
+/// ([`super::map_key_constraints::tag_key_constraint_refusal`]), applied by every
+/// write path ahead of this one, so a key outside the shape earns the counted
+/// map-key clause and a key inside it is judged here for the namespace it sits in.
 pub fn tag_map_violation<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<String> {
     keys.into_iter()
         .any(is_reserved_tag_key)

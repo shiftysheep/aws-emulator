@@ -511,3 +511,218 @@ impl Environment {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The store scope the processes of these environments are keyed by
+    /// ([`ProcessIdentity::of_generation`]). Named for this suite, so a start
+    /// recorded here is a start of no other suite's process.
+    const SCOPE: &str = "the transition-settling suite's own store";
+
+    /// The request every transition below is started by, which its completion
+    /// event is attributed to.
+    const REQUEST: &str = "the transition-settling request";
+
+    /// The managed action one row starts, as Elastic Beanstalk describes the
+    /// action it carries out itself.
+    const MANAGED_ACTION: &str = "An update of the environment's platform";
+
+    /// An environment a client has already polled to `Ready`: the state every
+    /// transition below acts on, since each of them is an operation on an
+    /// environment that is already running.
+    fn settled_environment(environment_id: &str) -> Environment {
+        let mut environment = Environment::launching(EnvironmentLaunch {
+            environment_id: environment_id.to_string(),
+            environment_name: environment_id.to_string(),
+            sequence: 1,
+            region: "us-west-2",
+            cname_prefix: environment_id.to_string(),
+            cname_prefix_stated: false,
+            application_name: "the transition-settling application",
+            // A release of its own, so the rows cover an environment whose
+            // instances are running an application at all.
+            version_label: Some("v1".to_string()),
+            solution_stack_name: None,
+            platform_arn: None,
+            template_name: None,
+            description: None,
+            tier: None,
+            option_settings: Vec::new(),
+            operations_role: None,
+            tags: Vec::new(),
+            environment_links: Vec::new(),
+            request_id: REQUEST,
+        });
+        // The launch the clock owes, read at the instant it came due rather than
+        // waited out.
+        environment.materialize_due(Instant::now() + STATUS_TRANSITION_SPAN, SCOPE);
+        assert_eq!(
+            environment.status, STATUS_READY,
+            "the rows start from a settled environment, this one reports {:?}",
+            environment.status
+        );
+        environment
+    }
+
+    /// One transition this module owns: the call that starts it, the status the
+    /// environment reports while it runs, and the status and completion event the
+    /// clock owes it.
+    struct Row {
+        case: &'static str,
+        environment_id: &'static str,
+        /// The status `DescribeEnvironments` reports while the transition runs.
+        in_flight: &'static str,
+        /// The status the clock settles it in.
+        settled: &'static str,
+        /// The message the completion event records.
+        completion: String,
+        /// The call that starts the transition.
+        begin: fn(&mut Environment),
+    }
+
+    /// RULE: every status change this service owes an environment is due on the
+    /// CLOCK alone — one [`STATUS_TRANSITION_SPAN`] after the call that started
+    /// it — and no in-process application running on the environment's instances
+    /// can hold it past that, so a client polling any of these operations is
+    /// answered the settled status within a span it can poll out. The one
+    /// exception the module states is a DEPLOYMENT that lands a release
+    /// ([`Environment::begin_update`], which alone sets
+    /// [`PendingStatus::waits_for_the_application`]); every other transition
+    /// settles whatever the application is doing.
+    ///
+    /// The rows span the transitions the module owns — the rebuild, the
+    /// application-server restart, the cancellation, the managed action Elastic
+    /// Beanstalk carries out itself and the termination — each driven with a start
+    /// of the application OUTSTANDING on the generation a wait would consult, so a
+    /// row really is in the state that would stall it.
+    #[test]
+    fn every_transition_the_clock_owes_settles_whatever_the_application_does() {
+        let rows = [
+            Row {
+                case: "a rebuild",
+                environment_id: "e-settling-rebuild",
+                in_flight: STATUS_UPDATING,
+                settled: STATUS_READY,
+                completion: "rebuildEnvironment completed successfully.".to_string(),
+                begin: |environment| environment.begin_rebuild(REQUEST),
+            },
+            Row {
+                case: "an application-server restart",
+                environment_id: "e-settling-restart",
+                in_flight: STATUS_UPDATING,
+                settled: STATUS_READY,
+                completion: "restartAppServer completed successfully.".to_string(),
+                begin: |environment| environment.begin_app_server_restart(REQUEST),
+            },
+            Row {
+                case: "a cancelled update",
+                environment_id: "e-settling-abort",
+                in_flight: STATUS_ABORTING,
+                settled: STATUS_READY,
+                completion: "abortEnvironmentUpdate completed successfully.".to_string(),
+                begin: |environment| environment.begin_abort(REQUEST),
+            },
+            Row {
+                case: "a managed action",
+                environment_id: "e-settling-managed",
+                in_flight: STATUS_UPDATING,
+                settled: STATUS_READY,
+                completion: format!("{MANAGED_ACTION} completed successfully."),
+                begin: |environment| environment.begin_managed_action(REQUEST, MANAGED_ACTION),
+            },
+            Row {
+                case: "a termination",
+                environment_id: "e-settling-terminate",
+                in_flight: STATUS_TERMINATING,
+                settled: STATUS_TERMINATED,
+                completion: "terminateEnvironment completed successfully.".to_string(),
+                begin: |environment| environment.begin_termination(REQUEST),
+            },
+        ];
+
+        for row in rows {
+            let case = row.case;
+            let mut environment = settled_environment(row.environment_id);
+            (row.begin)(&mut environment);
+            // The application the transition leaves on the instances has been
+            // ASKED to start and has not come up — recorded under the generation
+            // a wait CONSULTS, which is the one past the generation the instances
+            // are running ([`Environment::waits_for_the_application_at`]).
+            let starting = ProcessIdentity::of_generation(
+                &environment,
+                SCOPE,
+                environment.app_process_generation.saturating_add(1),
+            );
+            record_process_start_requested(&starting);
+            assert!(
+                process_start_outstanding(&starting),
+                "case {case:?}: the row needs an outstanding start, the register reports none"
+            );
+
+            // What the call itself leaves the environment reporting, and what it
+            // owes: a change that waits for no application of this emulator's.
+            assert_eq!(
+                environment.status, row.in_flight,
+                "case {case:?}: expected the call to report {:?}, got {:?}",
+                row.in_flight, environment.status
+            );
+            let waits = environment
+                .pending_status
+                .as_ref()
+                .is_some_and(|pending| pending.waits_for_the_application);
+            assert!(
+                !waits,
+                "case {case:?}: only a deployment landing a release may wait for the \
+                 application, this change is {:?}",
+                environment.pending_status
+            );
+
+            // The span is never zero: a caller reading the environment straight
+            // after the call still sees the status the transition is in, and the
+            // state errors that go with it.
+            let accepted = Instant::now();
+            let early = environment.materialize_due(accepted, SCOPE);
+            assert!(
+                early.is_none(),
+                "case {case:?}: the change must not be settled before its span has passed, it \
+                 completed with {early:?}"
+            );
+            assert_eq!(
+                environment.status, row.in_flight,
+                "case {case:?}: expected the environment to still report {:?}, got {:?}",
+                row.in_flight, environment.status
+            );
+
+            // And once the clock has made the move due — read at that instant
+            // rather than waited out — it is settled, with the completion event
+            // the call's activity records, whatever the application on the
+            // instances is doing.
+            let completed = environment.materialize_due(accepted + STATUS_TRANSITION_SPAN, SCOPE);
+            let completed = completed.unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the change to settle once its span had passed, the \
+                     environment reports {:?} and holds {:?}",
+                    environment.status, environment.pending_status
+                )
+            });
+            assert_eq!(
+                environment.status, row.settled,
+                "case {case:?}: expected {:?}, got {:?}",
+                row.settled, environment.status
+            );
+            assert_eq!(
+                completed.message, row.completion,
+                "case {case:?}: expected the completion event {:?}, got {:?}",
+                row.completion, completed.message
+            );
+            assert_eq!(
+                completed.request_id, REQUEST,
+                "case {case:?}: the completion belongs to the request that started the change, \
+                 got {:?}",
+                completed.request_id
+            );
+        }
+    }
+}

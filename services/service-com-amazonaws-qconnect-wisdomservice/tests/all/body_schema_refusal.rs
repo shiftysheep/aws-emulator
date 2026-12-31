@@ -74,7 +74,6 @@ pub const VALIDATION: &str = "ValidationException";
 /// `len 1..4096`.
 const NAME_MAX: usize = 255;
 const QUICK_RESPONSE_NAME_MAX: usize = 100;
-const TAG_VALUE_MAX: usize = 256;
 const MAX_RESULTS_MAX: i64 = 100;
 const NEXT_TOKEN_MAX: usize = 4096;
 
@@ -187,18 +186,27 @@ fn body_rows() -> Vec<Row> {
             code: BAD_REQUEST,
         },
         Row {
-            case: "CreateAssistant with a tag value one past the Tags value maximum \
+            // A tag value UNDER the `Tags` value minimum: the bound the resource-tagging
+            // layer holds a tag value to admits it (that layer states no minimum of its
+            // own), so this refusal is still the body validator's. A value past the
+            // MAXIMUM is that layer's own, stated at the member it names the tags a
+            // request adds — see `tests/all/tag_value_and_quick_response_refusals.rs`.
+            case: "CreateAssistant with a tag value under the Tags value minimum \
                    (inside a map)",
             method: "POST",
             uri: "/assistants".to_string(),
             body: Some(json!({
                 "name": "door-row-4",
                 "type": "AGENT",
-                "tags": {"stage": "v".repeat(TAG_VALUE_MAX + 1)}
+                "tags": {"stage": ""}
             })),
             code: BAD_REQUEST,
         },
         Row {
+            // The quick-response write is served in FRONT of the body validator, so its
+            // own `@length` refusal is the service's modelled one
+            // (`tests/all/tag_value_and_quick_response_refusals.rs`); what is refused
+            // here is the session create's own token.
             case: "CreateSession with a clientToken under the ClientToken minimum",
             method: "POST",
             uri: format!("/assistants/{ID}/sessions"),
@@ -225,16 +233,6 @@ fn body_rows() -> Vec<Row> {
                 "searchExpression": {
                     "filters": [{"field": "NAME", "operator": "CONTAINS", "value": "x"}]
                 }
-            })),
-            code: BAD_REQUEST,
-        },
-        Row {
-            case: "CreateQuickResponse (scaffolded) with a name one past its own maximum",
-            method: "POST",
-            uri: format!("/knowledgeBases/{ID}/quickResponses"),
-            body: Some(json!({
-                "name": "q".repeat(QUICK_RESPONSE_NAME_MAX + 1),
-                "content": {"content": "hello"}
             })),
             code: BAD_REQUEST,
         },
@@ -284,6 +282,20 @@ fn service_rows() -> Vec<Row> {
             method: "POST",
             uri: "/assistants".to_string(),
             body: Some(json!({"name": "service-row-3"})),
+            code: VALIDATION,
+        },
+        Row {
+            // The quick-response write is served in FRONT of the body validator — its own
+            // recorded refusal of an over-long member is the service's modelled one — so a
+            // `@length` bound broken in ITS body is the service's to state, whichever
+            // member carried the value.
+            case: "CreateQuickResponse with a name one past its own maximum",
+            method: "POST",
+            uri: format!("/knowledgeBases/{ID}/quickResponses"),
+            body: Some(json!({
+                "name": "q".repeat(QUICK_RESPONSE_NAME_MAX + 1),
+                "content": {"content": "hello"}
+            })),
             code: VALIDATION,
         },
         Row {

@@ -627,9 +627,10 @@ async fn a_delete_naming_an_unknown_instance_is_refused_by_authorization() {
         "case \"unknown instance\": expected an AccessDeniedException envelope, got {body}"
     );
     let message = message_of("unknown instance", &body);
-    assert!(
-        message.contains(unknown),
-        "case \"unknown instance\": the gateway sentence must name the instanceId, got {message:?}"
+    assert_eq!(
+        message, "Access denied, instance not belong to account",
+        "case \"unknown instance\": expected the data lake's own denial sentence, got \
+         {message:?}"
     );
 
     // The namespace of the instance that DOES exist is untouched.

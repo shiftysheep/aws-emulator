@@ -173,8 +173,9 @@ pub(crate) fn is_cloudfront_token(value: &str) -> bool {
     }
 }
 
-/// Whether `value` has the shape of an Amazon S3 canonical user id: 64 lowercase hex
-/// characters, the form a bucket policy or ACL grantee takes.
+/// Whether `value` has the shape of the canonical user id of an origin access identity:
+/// [`S3_CANONICAL_USER_ID_LEN`] lowercase hex characters, the form a bucket policy or ACL
+/// grantee takes.
 fn is_s3_canonical_user_id(value: &str) -> bool {
     value.len() == S3_CANONICAL_USER_ID_LEN
         && value
@@ -205,8 +206,8 @@ pub(crate) fn assert_identity(answer: &Answer, config: &Config, context: &str) -
     let canonical = member(root, "S3CanonicalUserId", case, raw);
     assert!(
         is_s3_canonical_user_id(&canonical),
-        "case {case} ({context}): expected a 64-character lowercase hex S3 canonical user \
-         id, got {canonical:?}"
+        "case {case} ({context}): expected a lowercase hex S3 canonical user id of \
+         {S3_CANONICAL_USER_ID_LEN} characters, got {canonical:?}"
     );
 
     assert_config(

@@ -73,6 +73,19 @@ aws-sdk-sfn = { version = "1", default-features = false }
 # (`WebhookDetails$SecretArn`), so it is created, rotated and deleted there
 # rather than held here (`state::webhook_secret`).
 aws-sdk-secretsmanager = { version = "1", default-features = false }
+# IAM and STS, read through their OWN state accessors by `state::authorization`: who a
+# request speaks for is the record STS reports for its access key id, and what that
+# principal may do is the set of documents IAM holds for it — so this service's
+# authorization decision is taken over exactly what those two services wrote.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The KMS store holds the customer managed key an event bus is encrypted under:
+# whether the CALLER may put that key to the use a request makes of it is KMS's
+# own decision over the key's policy, the caller's identity-based policies and
+# the grants in force, and the data key a bus seals its events with is sealed in
+# that service's OWN store — so neither is a second copy of a key's state
+# (`state::event_bus_key_access`).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a new suite is picked up by
@@ -82,18 +95,10 @@ automod = { workspace = true }
 # because a delivery is asserted where a client sees it: on the queue the
 # subscriber's target names.
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
-# AWS KMS, mounted beside this service on one engine in the encryption-key
-# suite: whether a bus's `KmsKeyIdentifier` names a key that exists is KMS's
-# answer, so the rule can only be asserted with a KMS to ask.
-service-com-amazonaws-kms-trentservice = { workspace = true }
 # Amazon SNS, mounted beside this service in the topic-target suite: a delivery
 # to a topic is asserted where a client sees it, on a queue subscribed to that
 # topic.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
-# IAM, mounted beside this service in the topic-target suite: what the role a
-# subscriber delivers under may do is IAM's answer, so the rule can only be
-# asserted with an IAM to ask.
-service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # AWS Step Functions, mounted beside this service in the state-machine-target
 # suite: a delivery to a state machine is asserted where a client sees it, in
 # the executions that machine holds.

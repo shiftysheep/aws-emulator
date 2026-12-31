@@ -27,7 +27,7 @@ use service_com_amazonaws_controlcatalog_controlcatalog::state::ComAmazonawsCont
 
 use crate::catalog_resource_identity::{in_partition, PARTITIONS};
 use crate::control_catalog::{drain, error_code, Emulator};
-use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
+use crate::controlcatalog_published_asset_library::serves_no_child_set;
 use crate::pagination_token_spelling::INVALID_NEXT_TOKEN;
 use crate::validation_messages::message_of;
 
@@ -130,9 +130,9 @@ async fn a_filter_token_resumes_the_narrowed_sequence_on_both_filtered_listings(
             let whole = drain(&emulator, listing.route, listing.items_key, None, &body).await;
             let case = format!("{} narrowed to {parent}", listing.route);
             assert!(
-                whole.is_empty() == serves_no_common_control_set(parent),
-                "case {case:?}: every published {} has items under it, except the objective \
-                 `controlcatalog_published_asset_library`'s census names, got {} rows",
+                whole.is_empty() == serves_no_child_set(parent),
+                "case {case:?}: every published {} has items under it, except the parents \
+                 `controlcatalog_published_asset_library`'s censuses name, got {} rows",
                 listing.kind,
                 whole.len()
             );

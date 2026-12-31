@@ -158,6 +158,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let region = crate::state::request_region(ctx);
+        // THE IDENTIFIER'S RULE FIRST: a value no user name can ever be is refused as the
+        // parameter VALUE it is, in the one sentence every name of this kind is refused
+        // by, rather than reported as a user that happens to be missing.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::User,
+            &input.user_name,
+        ) {
+            return Err(UpdateUserErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // A user name is a case-insensitive identifier, so the name this request
         // updates is folded exactly as the store is keyed.
         let user_name = crate::state::fold_name(&input.user_name);
@@ -298,6 +312,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored value alone, so an update is a patch and never a re-create. Every
         // refusal is already behind us, so from here the update is applied in full.
         if let Some(access_string) = input.access_string {
+            // The engine release the replacement requires, read off the string the
+            // request sent, before the canonical form collapses anything in it.
+            user.access_string_engine_version =
+                crate::state::access_string_minimum_engine_version(&access_string).to_string();
             // The service canonicalises the ACL rule list before storing it, through
             // the one rule `CreateUser` stores it with, so the form a user reports does
             // not depend on which call last wrote it.

@@ -23,11 +23,15 @@
 //! exist). ONE condition is what a call carries — a call naming a second attribute to hold
 //! the write to is refused rather than evaluated — and the condition is evaluated BEFORE
 //! anything is written, so a refused call leaves the item exactly as it was.
+//!
+//! Which of the two forms a condition takes is read off the members the request STATED: a
+//! member it carries with no characters states nothing on this wire, so it is read exactly
+//! as one the request left out ([`stated_member`]).
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
 
 use super::envelope::{self, QueryApiError};
-use super::parameters::{is_true, QueryParameters};
+use super::parameters::{is_true, states_nothing, QueryParameters};
 use super::{
     required_domain_name, required_item_name, within_text_bound, write_refusal, SimpleDbQueryApi,
 };
@@ -261,6 +265,25 @@ fn optional_member<'g>(
     Ok(Some(value))
 }
 
+/// One member of an `Expected.N` condition as the request STATED it: `None` when the
+/// request left the member out OR carried it with no characters
+/// ([`states_nothing`]), since on this wire a field carrying none states nothing.
+///
+/// Every member of a condition is read through this: which FORM a condition takes is read
+/// off which members the request stated, so a field the request left blank must not be
+/// read as a value, a name or a boolean the caller never gave. The characters a stated
+/// member does carry are reported as they arrived, untrimmed — a condition's value is
+/// compared against what the item holds, and this API holds an attribute value as the
+/// bytes the caller wrote.
+fn stated_member<'g>(
+    group: &::std::collections::BTreeMap<&str, &'g str>,
+    index: u32,
+    member: &str,
+) -> Result<Option<&'g str>, QueryApiError> {
+    Ok(optional_member(group, EXPECTED_GROUP, index, member)?
+        .filter(|value| !states_nothing(value)))
+}
+
 /// One `Expected.N` condition a write has to satisfy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Condition {
@@ -275,12 +298,12 @@ enum Condition {
 ///
 /// A conditional write of this API is about ONE attribute: the API publishes
 /// `MultipleExpectedNames` for a call that names a second one, so a second condition is
-/// refused rather than evaluated beside the first. Every condition names its attribute
-/// ([`member`] on `Expected.N.Name` is required), so a second condition IS a second
-/// `Expected.N.Name`, and the group is read in index order, so the condition a call keeps
-/// is the lowest-numbered one it sent. Each group's name is read — bytes and all — before
-/// the call is refused for carrying a second condition, so a name this API does not admit
-/// is refused on the bound whichever position in the group carried it.
+/// refused rather than evaluated beside the first. Every condition names its attribute (a
+/// condition stating no `Expected.N.Name` is `MissingParameter`), so a second condition IS
+/// a second `Expected.N.Name`, and the group is read in index order, so the condition a
+/// call keeps is the lowest-numbered one it sent. Each group's name is read — bytes and
+/// all — before the call is refused for carrying a second condition, so a name this API
+/// does not admit is refused on the bound whichever position in the group carried it.
 ///
 /// The two forms are exclusive, which is what the API's own refusals say: a condition
 /// that both names a value and expects the attribute to be absent is
@@ -290,15 +313,25 @@ enum Condition {
 /// A condition names an attribute and, in one form, the value that attribute holds, so
 /// both are held to the bytes this API admits for an attribute name and an attribute
 /// value, exactly as the pairs the same call writes are.
+///
+/// Which form a condition takes is read off the members the request STATED
+/// ([`stated_member`]): a member the request carries with no characters states nothing, so
+/// it is read exactly as one the request left out — an empty `Exists` states no boolean (a
+/// condition that stated a value is that value condition, and one that stated none is the
+/// `IncompleteExpectedExpression` this API publishes for an `Exists` it was not told was
+/// false), an empty `Value` states no value, and an empty `Name` names no attribute, which
+/// is the `MissingParameter` an absent one is.
 fn submitted_condition(parameters: &QueryParameters) -> Result<Option<Condition>, QueryApiError> {
     let mut submitted: Option<Condition> = None;
     for (index, group) in parameters.indexed_members(EXPECTED_GROUP) {
-        let name = member(&group, EXPECTED_GROUP, index, NAME_MEMBER)?;
+        let name = stated_member(&group, index, NAME_MEMBER)?.ok_or_else(|| {
+            envelope::missing_parameter(&format!("{EXPECTED_GROUP}.{index}.{NAME_MEMBER}"))
+        })?;
         if submitted.is_some() {
             return Err(envelope::multiple_expected_names());
         }
-        let value = optional_member(&group, EXPECTED_GROUP, index, VALUE_MEMBER)?;
-        let exists = group.get(EXISTS_MEMBER).copied();
+        let value = stated_member(&group, index, VALUE_MEMBER)?;
+        let exists = stated_member(&group, index, EXISTS_MEMBER)?;
         submitted = Some(match (value, exists) {
             (Some(_), Some(exists)) if !is_true(exists) => {
                 return Err(envelope::exists_and_expected_value())

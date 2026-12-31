@@ -502,12 +502,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|search| search.matches(&group.name))
             })
             // "Filters the results by log group class to include only log groups of the
-            // specified class."
+            // specified class", where two spellings name one class
+            // ([`crate::state::log_group_class_filter_selects`]).
             .filter(|group| {
-                input
-                    .log_group_class
-                    .as_deref()
-                    .is_none_or(|class| group.log_group_class == class)
+                input.log_group_class.as_deref().is_none_or(|class| {
+                    crate::state::log_group_class_filter_selects(class, &group.log_group_class)
+                })
             });
         let groups = aggregate_counts(selected, &input.group_by, input.data_sources.as_deref());
         let first = match &cursor {

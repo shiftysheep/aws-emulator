@@ -200,6 +200,63 @@ pub async fn post_bytes_in(
     (response.status().as_u16(), response.body().to_vec())
 }
 
+/// `SetQueueAttributes` for `url` whose `Attributes` map is written in EXACTLY the order
+/// `entries` gives, as the answer's status and parsed body.
+///
+/// Which of several faulty attributes a request is refused for depends in part on the order the
+/// request wrote its entries in, so a suite driving that rule cannot build the map from a `Value`
+/// of its own — serializing a map could re-order the entries. The body is written here entry by
+/// entry (`"Name":"Value"`, both halves quoted as JSON) and posted verbatim
+/// ([`post_bytes`]), which is the one way a suite can choose the order on the wire.
+pub async fn set_attributes_in_order(
+    router: &MultiServiceRouter,
+    url: &str,
+    entries: &[(&str, &str)],
+) -> (u16, Value) {
+    let body = format!(
+        "{{\"QueueUrl\":{},\"Attributes\":{{{}}}}}",
+        Value::from(url),
+        written_attributes(entries)
+    );
+    answered_verbatim(router, "SetQueueAttributes", body).await
+}
+
+/// The same for a `CreateQueue` of `name`.
+pub async fn create_queue_in_order(
+    router: &MultiServiceRouter,
+    name: &str,
+    entries: &[(&str, &str)],
+) -> (u16, Value) {
+    let body = format!(
+        "{{\"QueueName\":{},\"Attributes\":{{{}}}}}",
+        Value::from(name),
+        written_attributes(entries)
+    );
+    answered_verbatim(router, "CreateQueue", body).await
+}
+
+/// The `Attributes` members of a request body, in the order `entries` gives them.
+fn written_attributes(entries: &[(&str, &str)]) -> String {
+    entries
+        .iter()
+        .map(|(name, value)| format!("{}:{}", Value::from(*name), Value::from(*value)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// One request posted VERBATIM, as its status and parsed body.
+async fn answered_verbatim(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: String,
+) -> (u16, Value) {
+    let (status, answer) = post_bytes(router, operation, body.into_bytes()).await;
+    (
+        status,
+        serde_json::from_slice(&answer).unwrap_or(Value::Null),
+    )
+}
+
 /// The request header a query-compatible SDK opts into the legacy query error report
 /// with, and the value it carries. Named here so the suites that drive that report and
 /// the ones that drive a native JSON client cannot spell the opt-in differently.

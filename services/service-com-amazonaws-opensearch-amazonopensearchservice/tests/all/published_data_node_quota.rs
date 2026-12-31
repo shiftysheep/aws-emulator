@@ -197,7 +197,7 @@ async fn each_role_and_class_publishes_its_own_range() {
         ),
         (
             "the warm tier at its largest size",
-            "ultrawarm1.xlarge.search",
+            "ultrawarm1.large.search",
             "ultra_warm",
             WARM_RANGE,
         ),

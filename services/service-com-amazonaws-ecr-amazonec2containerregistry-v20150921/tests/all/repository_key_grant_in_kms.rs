@@ -32,12 +32,11 @@
 //! service it DEPENDS on and nothing else, so it lives in this crate's own test binary rather
 //! than in the router's, which links every service crate of the workspace at once.
 //!
-//! The rows span what the rule generalises over: the KMS encryption type (`KMS`, `KMS_DSSE`),
-//! the FORM of the key selector the request names the key by (its ARN, its key id, an alias
-//! of it — all three forms `EncryptionConfiguration$kmsKey` admits), and the configurations
-//! that name no key of the account's at all. No row writes a grant id, a key id or a
-//! creation date: every one of those is generated per run, so each is read from what KMS
-//! reported.
+//! The rows span what the rule generalises over: the FORM of the key selector the request
+//! names the key by (its ARN, its key id, an alias of it — all three forms
+//! `EncryptionConfiguration$kmsKey` admits), and the configurations that name no key of the
+//! account's at all. No row writes a grant id, a key id or a creation date: every one of those
+//! is generated per run, so each is read from what KMS reported.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -330,9 +329,9 @@ async fn a_key_encrypted_repository_takes_and_retires_its_grants_on_the_key() {
             alias.to_string(),
         ),
         (
-            "dual-layer KMS encryption naming the key by its ARN",
-            "grant-dsse-by-key-arn",
-            "KMS_DSSE",
+            "KMS encryption naming the key by its ARN again, for a second repository",
+            "grant-by-key-arn-again",
+            "KMS",
             key_arn.clone(),
         ),
     ];
@@ -553,9 +552,9 @@ async fn a_repository_that_names_no_key_of_the_accounts_takes_no_grant() {
             Some(json!({"encryptionType": "KMS"})),
         ),
         (
-            "dual-layer KMS encryption naming no key",
-            "kms-dsse-with-no-key",
-            Some(json!({"encryptionType": "KMS_DSSE"})),
+            "KMS encryption naming no key, for a second repository of the same account",
+            "kms-with-no-key-again",
+            Some(json!({"encryptionType": "KMS"})),
         ),
         (
             "no encryption configuration at all",
@@ -598,8 +597,7 @@ async fn a_repository_that_names_no_key_of_the_accounts_takes_no_grant() {
 /// named by each form `EncryptionConfiguration$kmsKey` admits (its ARN, its key id, an alias);
 /// a key ARN of another Region (which this Region's endpoint can never hold); and a key KMS
 /// holds but that is disabled, where it is taking the grant rather than resolving the key that
-/// is refused — and in the KMS encryption type the create names, since the relayed refusal is
-/// the same whichever of them asked for the key.
+/// is refused.
 #[tokio::test]
 async fn a_key_that_cannot_be_granted_on_refuses_the_create() {
     let router = emulator();
@@ -644,7 +642,7 @@ async fn a_key_that_cannot_be_granted_on_refuses_the_create() {
         (
             "a key ID of this Region that KMS resolves no key for",
             "refused-absent-key-id",
-            "KMS_DSSE",
+            "KMS",
             absent_id.to_string(),
             "NotFoundException",
         ),
@@ -665,7 +663,7 @@ async fn a_key_that_cannot_be_granted_on_refuses_the_create() {
         (
             "a key of this Region the owner has disabled",
             "refused-disabled-key",
-            "KMS_DSSE",
+            "KMS",
             disabled_key.clone(),
             "DisabledException",
         ),

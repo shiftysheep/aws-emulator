@@ -151,8 +151,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         // A pure read: it returns the stored record and changes nothing, so a later
         // caller sees exactly what this one did. The `MediaPlacement` it reports is
-        // composed for THIS request, on the address this caller reached the emulator at,
-        // which is the same set the create announced to a caller reached there.
+        // composed at projection time on the one endpoint this emulator serves its whole
+        // surface at — not on the host this request carried — so it is the same set the
+        // create announced and the same set every other reader is told.
         let store = state.lock();
         let Some(stored) = store.meetings.get(&input.meeting_id) else {
             return Err(GetMeetingErrorModeled::NotFoundException(

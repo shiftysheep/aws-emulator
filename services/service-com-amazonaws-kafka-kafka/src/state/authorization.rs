@@ -82,23 +82,24 @@
 //! ARN names ([`TargetReading::decided_by_the_targets_account`]). The caller's own
 //! identity-based decision is taken for it exactly as for every other target.
 //!
-//! The MANAGEMENT of a client VPC connection made over the surface clients REACH a
-//! cluster over is decided one step further ([`no_resource_policy_for_cluster`]).
+//! The CONFIGURATION of the surface clients REACH a cluster over, and the MANAGEMENT
+//! of a client VPC connection made over it, are decided one step further
+//! ([`no_resource_policy_for_cluster`]).
 //! Multi-VPC private connectivity is the surface a cluster's own resource-based
 //! policy is attached for, and the document that can grant such a call lives ON the
 //! target cluster: a cluster this endpoint holds no record of carries no document at
 //! all, so the call reaches no grant and the answer is the authorization refusal
 //! naming the ARN as submitted, rather than a report of what this registry holds.
-//! `RejectClientVpcConnection` is decided that way, its own modelled error set
-//! declaring no not-found refusal at all, so reporting an absence is not an answer
-//! within its contract; `CreateVpcConnection`'s own target is decided the same way
+//! `UpdateConnectivity` — which reconfigures that surface, the schemes its multi-VPC
+//! private half admits included — and `RejectClientVpcConnection` are decided that
+//! way, as this service's recorded answers for an absent cluster on that surface
+//! show; `CreateVpcConnection`'s own target is decided the same way
 //! for a value it can hold no document on, and answered as an absence for a
 //! reference this endpoint simply holds no cluster under
 //! ([`authorize_target_cluster`]) — its target being named in the BODY rather than
-//! ADDRESSED in a path label. Every operation whose own model DECLARES the not-found
-//! refusal answers a cluster reference of the caller's own account that resolves to
-//! nothing with that modelled absence instead, whichever part of the cluster it acts
-//! on — the connectivity its clients reach it over among them.
+//! ADDRESSED in a path label. Every operation that acts on ANY OTHER part of a
+//! cluster answers a cluster reference of the caller's own account that resolves to
+//! nothing with the modelled absence instead.
 //!
 //! [`CLUSTER_POLICY_ACTIONS`] is a different question and stays as Amazon MSK
 //! publishes it: it names the actions a STORED document is evaluated for once the
@@ -109,9 +110,9 @@
 //! submitted ARN: an action outside that list is still an action no document of this
 //! endpoint's can allow over a cluster it holds no record of.
 //!
-//! A call that CHANGES or REPORTS any part of a cluster of the CALLER'S OWN account —
-//! its storage, its brokers, its monitoring, its security, its version, the
-//! connectivity its clients reach it over (`UpdateConnectivity`), its own
+//! A call that CHANGES or REPORTS any part of a cluster of the CALLER'S OWN account
+//! OTHER than that surface — its storage, its brokers, its monitoring, its security,
+//! its version, its own
 //! description — rests on the caller's own identity-based documents, which are in
 //! force whether or not the cluster exists, so an absence there is answered as the
 //! absence it is: the modelled `NotFoundException` with this service's fixed
@@ -709,10 +710,9 @@ fn no_grant_for_cluster<Eng: Send + Sync + 'static>(
 }
 
 /// The refusal a call over the surface CLIENTS CONNECT TO a cluster OVER earns when
-/// this endpoint holds no cluster under the ARN it named, for a call whose own
-/// modelled error set declares no not-found refusal to report that absence with: the
-/// management of a client connection made over that surface's multi-VPC private half
-/// (`RejectClientVpcConnection`).
+/// this endpoint holds no cluster under the ARN it named: the CONFIGURATION of that
+/// surface (`UpdateConnectivity`) and the management of a client connection made over
+/// its multi-VPC private half (`RejectClientVpcConnection`).
 ///
 /// That surface — the schemes a cluster's multi-VPC private connections admit, and
 /// the connections themselves — is the one a cluster's own
@@ -728,10 +728,10 @@ fn no_grant_for_cluster<Eng: Send + Sync + 'static>(
 /// submitted ARN before the registry is resolved, which is a decision about the VALUE
 /// rather than about the stored document [`CLUSTER_POLICY_ACTIONS`] names the actions
 /// of. A call that configures any OTHER part of a cluster of the caller's own account
-/// — its storage, its brokers, its monitoring, its security, the connectivity its
-/// clients reach it over — rests on that caller's own identity-based documents, which
-/// are in force whether or not the cluster exists, so it reports an absent target as
-/// the absence it is ([`crate::state::resource_not_found`]).
+/// — its storage, its brokers, its monitoring, its security, its configuration — rests
+/// on that caller's own identity-based documents, which are in force whether or not
+/// the cluster exists, so it reports an absent target as the absence it is
+/// ([`crate::state::resource_not_found`]).
 ///
 /// `operation` is the caller's own `Operation::NAME`, so the action can never drift
 /// from the operation taking the decision, and the principal is the one the

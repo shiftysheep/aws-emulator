@@ -13,14 +13,14 @@
 //! the next. What does NOT differ, and is what this suite pins:
 //!
 //! 1. Every character of an issued token is inside the modelled class AND inside the
-//!    alphanumeric class AWS's own tokens for this service are drawn from, which admits
-//!    neither the `-` nor the `_` of a URL-safe alphabet, and no `+` either (a `+` is
-//!    form-decoded to a space in a query component, and a space is outside the pattern) — so
-//!    the value a client stores, logs, re-encodes or validates against that pattern is the
-//!    value it was handed. The model's own `@pattern` is wider than that on both counts: the
-//!    `+` exclusion comes from this emulator's wire (the framework decodes a query component
-//!    the `application/x-www-form-urlencoded` way), the `-`/`_` exclusion from the character
-//!    class the recorded AWS token for this service is drawn from. The token's BYTES are
+//!    base64url class AWS's own tokens for this service are handed out in, which admits
+//!    neither the `+` nor the `/` of the standard base64 alphabet and no `=` padding either
+//!    (a `+` is form-decoded to a space in a query component, and a space is outside the
+//!    pattern) — so the value a client stores, logs, re-encodes or validates against that
+//!    pattern is the value it was handed. The model's own `@pattern` is wider than that on
+//!    both counts: the `+` exclusion comes from this emulator's wire (the framework decodes a
+//!    query component the `application/x-www-form-urlencoded` way), the base64url class from
+//!    the form the recorded AWS token for this service is handed out in. The token's BYTES are
 //!    per-run and are asserted nowhere here.
 //! 2. ONE rendering, for every paginated read of the service: the token is the CANONICAL
 //!    rendering of the bytes it carries — decoding it and rendering those bytes again
@@ -46,7 +46,7 @@
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE};
 use base64::Engine as _;
-use data_encoding::{BASE32, BASE32_NOPAD, BASE64};
+use data_encoding::{BASE32, BASE32_NOPAD, BASE64, BASE64URL_NOPAD};
 use serde_json::{json, Value};
 
 use super::workload_harness::{
@@ -197,9 +197,9 @@ async fn page_of(
 }
 
 /// The codings `token` is the CANONICAL rendering in, by the name a failing assertion calls
-/// each: the base32 one this service's tokens are drawn from (`A-Z2-7`), and the base64
-/// alphabets `NextToken`'s own pattern spans — the standard one (`A-Za-z0-9+/`) and the
-/// URL-safe one (`A-Za-z0-9-_`).
+/// each: the base64url one this service's tokens are handed out in (`A-Za-z0-9-_`), and the
+/// other alphabets `NextToken`'s own pattern spans — standard base64 (`A-Za-z0-9+/`) and
+/// base32 (`A-Z2-7`).
 ///
 /// Canonical means the round trip closes in that coding: the token decodes, and rendering the
 /// bytes it decoded to reproduces the token character for character, so a value that dropped
@@ -210,6 +210,7 @@ async fn page_of(
 fn canonical_codings(token: &str) -> Vec<&'static str> {
     let mut codings = Vec::new();
     for (name, coding) in [
+        ("base64url", &BASE64URL_NOPAD),
         ("base32", &BASE32_NOPAD),
         ("base32-padded", &BASE32),
         ("base64", &BASE64),
@@ -335,7 +336,7 @@ async fn every_paginated_read_renders_its_next_token_in_one_canonical_form() {
         });
 
         // Rule 1: every character is inside the member's modelled class, and inside the
-        // alphanumeric class a Well-Architected continuation token is drawn from.
+        // base64url class a Well-Architected continuation token is handed out in.
         assert!(
             !issued.is_empty()
                 && issued
@@ -344,9 +345,11 @@ async fn every_paginated_read_renders_its_next_token_in_one_canonical_form() {
             "case {first:?}: a NextToken must satisfy ^[A-Za-z0-9+/=_-]+$, got {issued:?}"
         );
         assert!(
-            issued.chars().all(|c| c.is_ascii_alphanumeric()),
-            "case {first:?}: a NextToken must be drawn from the alphanumeric class alone \
-             ('-', '_' and '+' are outside the form AWS hands out), got {issued:?}"
+            issued
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
+            "case {first:?}: a NextToken must be drawn from the base64url class alone \
+             ('+', '/' and the '=' padding are outside the form AWS hands out), got {issued:?}"
         );
 
         // Rule 2: a canonical rendering, in a coding shared with every other read.

@@ -3,14 +3,16 @@
 //! The BODY a 400 of this service carries for four refusal classes, each driven over a table of
 //! requests rather than over one:
 //!
-//! 1. an `ExclusiveStartKey` that is no key of the schema being paged earns the fixed lead-in
-//!    "The provided starting key is invalid" over the clause the key schema states for a key
-//!    that is not the one it declares — whichever paged read carries
+//! 1. an `ExclusiveStartKey` that is no key of the schema being paged earns the fixed sentence
+//!    "The provided starting key is invalid" ALONE, with no reason clause behind it — whichever
+//!    paged read carries
 //!    it, whichever schema it is read through and however the token differs from that schema;
-//! 2. a legacy COMBINING member outside its value set is refused by naming the member path and
+//! 2. a legacy COMBINING member outside its value set is refused in the form the write that
+//!    carried it states: the keyed update and the keyed delete name the member path and
 //!    the value the request carried, over the set the member's own enum declares
 //!    (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
-//!    `AND OR`), on every SINGLE-ITEM write that carries one;
+//!    `AND OR`), while the single-item put states the requirement alone over the set that form
+//!    publishes;
 //! 3. a refusal that reports two members at once lists their clauses in the order the served
 //!    operation's input declares those members, so a paged read whose table name breaks the form
 //!    that member takes beside a capacity member outside its set states the NAME's clause first
@@ -25,8 +27,9 @@
 //!    rendering of its write requests, `at '`, the member
 //!    path the request validator builds, `' failed to satisfy constraint: ` and the constraint
 //!    sentence — so a caller reads the member path and the offending value
-//!    out of the message, for the form the map's KEYS must take. EITHER END of the bound on the
-//!    write-request LIST one entry carried is a fact of that entry's collection instead, so it is
+//!    out of the message, for the form the map's KEYS must take and for a VALUE holding more
+//!    writes than one may. A list carrying NO write at all is a fact of that entry's collection
+//!    instead, so it is
 //!    stated at the path down to that collection and echoes nothing (`smithy_query(query="shape",
 //!    shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives a key of `TableArn` and a
 //!    value of `WriteRequests`, `@length{min:1,max:25}`).
@@ -65,12 +68,12 @@ const ABSENT: &str = "RecordedRefusalAbsent";
 
 /// AWS's whole refusal of a resume token that is no key of the schema being paged, written out
 /// here rather than read off the crate under test so the WORDING is what these rows are held to:
-/// the invalid-token lead-in over the key schema's own mismatch clause.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// the fixed invalid-token sentence, with no reason clause behind it.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause a `Key` MEMBER that is not the table's primary key earns, which is also the REASON
-/// half of the message above: one key schema, one mismatch clause.
+/// The clause a `Key` MEMBER that is not the table's primary key earns, which the message above
+/// does NOT carry: one key schema, two members read through it, and only the `Key` member's
+/// refusal states the mismatch.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The longest an ENTRY of a filtered export's substitution map may be, in bytes: the documented
@@ -196,8 +199,8 @@ async fn a_cursor_that_is_no_key_of_the_schema_states_the_fixed_class_message() 
                 "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {status} with {body}"
             );
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the key schema's own clause is the reason behind the lead-in, \
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the key schema's own clause stays out of this sentence, \
                  got {stated:?}"
             );
         }
@@ -273,13 +276,21 @@ async fn a_combining_member_outside_its_set_is_refused_as_each_write_words_it() 
                 _ => request["Key"] = json!({"pk": {"S": "one"}, "sk": {"N": "1"}}),
             }
             let (status, body) = call(&router, operation, request).await;
-            // Every single-item write names the member path and the value it refused
-            // (`tests/all/legacy_conditional_operator_refusals.rs` reads that form back beside
-            // the requirement-alone form the table walk states).
-            let expected = format!(
-                "1 validation error detected: Value '{value}' at 'conditionalOperator' failed \
-                 to satisfy constraint: Member must satisfy enum value set: [AND, OR]"
-            );
+            // The keyed UPDATE and the keyed DELETE name the member path and the value they
+            // refused, while the single-item PUT states the requirement alone over the set that
+            // form publishes
+            // (`tests/all/legacy_conditional_operator_refusals.rs` reads both forms back beside
+            // the one the table walk states).
+            let expected = if operation == "PutItem" {
+                "1 validation error detected: Failed to satisfy constraint: Member must satisfy \
+                 enum value set: [ALL, OR]"
+                    .to_string()
+            } else {
+                format!(
+                    "1 validation error detected: Value '{value}' at 'conditionalOperator' failed \
+                     to satisfy constraint: Member must satisfy enum value set: [AND, OR]"
+                )
+            };
             assert_eq!(
                 (status, error_code(&body).as_str(), message(&body).as_str()),
                 (400, "ValidationException", expected.as_str()),
@@ -494,57 +505,59 @@ const MOST_WRITE_REQUESTS: usize = 25;
 /// about that member itself name.
 const REQUEST_ITEMS_PATH: &str = "requestItems";
 
-/// That member as the model spells it on the wire, which is how the path down to ONE ENTRY's
-/// collection names it.
-const REQUEST_ITEMS_PATH_WIRE: &str = "RequestItems";
+/// Which rendering of the submitted map a clause about the MAP quotes.
+#[derive(Clone, Copy, Debug)]
+enum Quoted {
+    /// The object rendering this service's request validator states a refused structure value
+    /// in, which a clause about the map's VALUES carries.
+    ObjectRendering,
+    /// The JSON the request carried, which a clause about the map's KEYS carries — a map key
+    /// being a JSON property name.
+    SubmittedJson,
+}
 
 #[tokio::test]
 async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
     let router = seeded().await;
 
-    // Each row: the case, the map the request sends, and the clause it earns. A constraint on
-    // the map's own KEYS is a fact of the map, so its clause quotes the submitted map at the
-    // map's member path; a bound on the write-request LIST one entry carried is a fact of that
-    // entry's collection, so its clause names the path down to it and echoes nothing.
+    // Each row: the case, the map the request sends, and which rendering its clause quotes. Both
+    // constraints of the member are facts of the MAP — the form its KEYS must take and the bound
+    // its VALUES are held to — so each clause quotes the submitted map at the map's member path;
+    // what parts them is the rendering: the JSON the request carried for a refused KEY, and the
+    // OBJECT rendering of its write requests for the value bound.
     let put = |at: usize| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}});
     let delete = |at: usize| json!({"DeleteRequest": {"Key": {"pk": {"S": format!("k{at}")}}}});
-    let at_the_entry = |requirement: &str| {
-        Some(format!(
-            "1 validation error detected: Value at '{REQUEST_ITEMS_PATH_WIRE}.{TABLE}.member' \
-             failed to satisfy constraint: {requirement}"
-        ))
-    };
-    let rows: Vec<(&str, Value, Option<String>)> = vec![
+    let rows: Vec<(&str, Value, Quoted)> = vec![
         (
             "one entry one put past the maximum",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS).map(put).collect::<Vec<Value>>()}),
-            at_the_entry("Member must have length less than or equal to 25"),
+            Quoted::ObjectRendering,
         ),
         (
             "one entry one delete past the maximum",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS).map(delete).collect::<Vec<Value>>()}),
-            at_the_entry("Member must have length less than or equal to 25"),
+            Quoted::ObjectRendering,
         ),
         (
             "one entry past the maximum mixing puts and deletes",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS)
                 .map(|at| if at % 2 == 0 { put(at) } else { delete(at) })
                 .collect::<Vec<Value>>()}),
-            at_the_entry("Member must have length less than or equal to 25"),
+            Quoted::ObjectRendering,
         ),
         (
             "one entry carrying no write at all",
             json!({TABLE: Vec::<Value>::new()}),
-            at_the_entry("Member must have length greater than or equal to 1"),
+            Quoted::ObjectRendering,
         ),
         (
             "a key that names no table",
             json!({"ab": [put(0), delete(1)]}),
-            None,
+            Quoted::SubmittedJson,
         ),
     ];
 
-    for (case, request_items, at_the_entry) in rows {
+    for (case, request_items, quoted_as) in rows {
         let (status, body) = call(
             &router,
             "BatchWriteItem",
@@ -557,15 +570,6 @@ async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
             (400, "ValidationException"),
             "case {case:?}: expected the constraint refusal, got {status} with {body}"
         );
-        if let Some(expected) = at_the_entry {
-            // A bound on what ONE ENTRY carried: the path down to that entry's collection, the
-            // end of the bound it left, and nothing of the writes it held.
-            assert_eq!(
-                stated, expected,
-                "case {case:?}: expected {expected:?}, got {stated:?}"
-            );
-            continue;
-        }
         // The template a constraint on the MAP takes: the counting envelope, the quoted value,
         // the member path and the constraint sentence, in that order.
         assert!(
@@ -577,13 +581,24 @@ async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
             panic!("case {case:?}: expected the member path {REQUEST_ITEMS_PATH:?} behind the \
                     quoted value, got {stated:?}")
         });
-        // The quoted value is the submitted map in the OBJECT rendering of its write requests:
-        // both members of every request, the one it carried rendered and the other unset.
         let value = &stated["1 validation error detected: Value '".len()..quoted];
-        for part in ["WriteRequest(putRequest=", ", deleteRequest=", "pk=AttributeValue("] {
+        let parts: [&str; 3] = match quoted_as {
+            // The map's VALUE constraint quotes the object rendering: both members of every
+            // request, the one it carried rendered and the other unset — and the entry's own
+            // brackets alone where the list it carried is empty.
+            Quoted::ObjectRendering => [
+                "WriteRequest(putRequest=",
+                ", deleteRequest=",
+                "pk=AttributeValue(",
+            ],
+            // A refused KEY quotes the map as the JSON the request carried it as, every member
+            // under the name the model spells it on the wire.
+            Quoted::SubmittedJson => [r#""PutRequest":"#, r#""DeleteRequest":"#, r#""pk":{"S":"#],
+        };
+        for part in parts {
             assert!(
                 value.contains(part) || value.ends_with("=[]}"),
-                "case {case:?}: expected the object rendering to carry {part:?}, got {value:?}"
+                "case {case:?}: expected the quoted map to carry {part:?}, got {value:?}"
             );
         }
         assert!(

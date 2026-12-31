@@ -22,8 +22,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use service_com_amazonaws_notifications_notifications::state::{
     not_found_message, ARN_IDENTIFIER_LABEL, CONFIGURATION_STATUS_ACTIVE,
-    CONFIGURATION_STATUS_INACTIVE, EVENT_RULE_MUTATION_RESOURCE_LABEL, EVENT_RULE_RESOURCE_LABEL,
-    EVENT_RULE_TRANSITION_SPAN, MAX_EVENT_RULES_PER_CONFIGURATION,
+    CONFIGURATION_STATUS_INACTIVE, EVENT_RULE_RESOURCE_LABEL, EVENT_RULE_TRANSITION_SPAN,
+    MAX_EVENT_RULES_PER_CONFIGURATION,
 };
 
 use crate::harness::{
@@ -383,11 +383,11 @@ async fn a_delete_removes_exactly_the_rule_its_arn_names() {
         assert_eq!(
             again["message"],
             json!(not_found_message(
-                EVENT_RULE_MUTATION_RESOURCE_LABEL,
+                EVENT_RULE_RESOURCE_LABEL,
                 ARN_IDENTIFIER_LABEL,
                 &target
             )),
-            "case {label:?}: the mutation's refusal states the resource that was looked up, got {again:?}"
+            "case {label:?}: the delete's refusal states the resource that was looked up, got {again:?}"
         );
         assert_eq!(
             stored_event_rule_count(&emulator),
@@ -584,7 +584,7 @@ async fn a_delete_of_an_arn_no_rule_is_stored_under_is_not_found() {
         assert_eq!(
             refused["message"],
             json!(not_found_message(
-                EVENT_RULE_MUTATION_RESOURCE_LABEL,
+                EVENT_RULE_RESOURCE_LABEL,
                 ARN_IDENTIFIER_LABEL,
                 &arn
             )),

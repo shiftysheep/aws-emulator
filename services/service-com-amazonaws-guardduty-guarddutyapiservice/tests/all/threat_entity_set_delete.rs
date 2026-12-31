@@ -16,13 +16,12 @@
 //! call:
 //!
 //! 1. `DeleteThreatEntitySet` takes the set off the detector the instant it
-//!    answers, and the deletion is then REPORTED: `GetThreatEntitySet` keeps answering
-//!    on the id it named with the deletion's own status and settles on the terminal
-//!    `DELETED`, whatever status the set was in when
+//!    answers: `GetThreatEntitySet` refuses the id it named from that instant on,
+//!    whatever status the set was in when
 //!    the delete arrived and whatever the create stored, so a client confirming the
-//!    removal by polling the read reaches that terminal status. A SECOND delete has
-//!    nothing left to take, so it is refused — the entity-set families' absence
-//!    refusal, the one client rejection this service answers.
+//!    removal by reading the id back sees it at once. A SECOND delete has
+//!    nothing left to take, so it is refused the same way — the entity-set families'
+//!    absence refusal, the missing-resource class GuardDuty answers such an id with.
 //! 2. The delete is PERSISTED and is observable on the detector: its own `UpdatedAt`
 //!    moves on the first delete and not on a refused repeat.
 //! 3. A deleted set is no longer one GuardDuty keeps, so it occupies none of the
@@ -44,8 +43,8 @@ use crate::detector_lifecycle::{
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED,
-    ENTITY_SET_INACTIVE, THREAT_ENTITY_SETS_PER_DETECTOR, THREAT_ENTITY_SET_ID_MEMBER,
+    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
+    THREAT_ENTITY_SETS_PER_DETECTOR, THREAT_ENTITY_SET_ID_MEMBER,
 };
 
 /// The error class every client rejection on this service carries in the body's
@@ -168,31 +167,17 @@ async fn read_until_status(
 }
 
 /// Assert `id` names a set this detector no longer HOLDS, and that the answer does not
-/// move between reads: the delete was accepted, so the read reports the deletion
-/// through to its terminal status and every later read agrees on it.
-///
-/// The read is polled until that status — the wait ends on that
-/// CONDITION, never on a fixed pause — so a never-ending wait is reported as the defect
-/// it is; once the retained record has been evicted the read is refused instead, which
-/// ends the wait too.
+/// move between reads: the delete took the set away, so every read of that id is the
+/// family's absence refusal and reports no entity set at all.
 async fn assert_no_longer_held(router: &Router, detector_id: &str, id: &str, case: &str) {
-    read_until_status(router, detector_id, id, ENTITY_SET_DELETED, case).await;
     for attempt in 1..=REPEATED_READS {
         let (status, body) = get_set(router, detector_id, id).await;
         let row = format!("{case}: read {attempt}");
-        if status == 200 {
-            assert_eq!(
-                body["status"].as_str().unwrap_or_default(),
-                ENTITY_SET_DELETED,
-                "case {row:?}: the terminal status of a deletion is terminal, got {body:?}"
-            );
-        } else {
-            assert_entity_set_absent(&row, status, &body, id);
-            assert!(
-                body.get("status").is_none(),
-                "case {row:?}: a refused read must report no entity set, got {body:?}"
-            );
-        }
+        assert_entity_set_absent(&row, status, &body, id);
+        assert!(
+            body.get("status").is_none(),
+            "case {row:?}: a refused read must report no entity set, got {body:?}"
+        );
     }
 }
 
@@ -402,9 +387,8 @@ async fn a_delete_takes_the_set_off_the_detector_at_once() {
 
         deleted(&router, &detector_id, &set_id, case).await;
 
-        // Rule 1: the delete took the set off the detector and the deletion is then
-        // REPORTED, so the read settles on its terminal status — which is what ends a
-        // confirm-delete poll — and does not move afterwards.
+        // Rule 1: the delete took the set off the detector, so the read of that id is
+        // the family's absence from that instant and does not move afterwards.
         assert_no_longer_held(&router, &detector_id, &set_id, case).await;
 
         // Rule 2: the detector holds one fewer sub-resource, so its own UpdatedAt

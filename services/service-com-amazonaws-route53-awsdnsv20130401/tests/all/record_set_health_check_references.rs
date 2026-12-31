@@ -21,10 +21,11 @@
 //! carries, the change action (`CREATE` and `UPSERT`), and how many references one batch
 //! carries.
 //!
-//! The refusal half varies the FORM of the id that resolves to nothing — one of the shape
-//! this service mints, one in another service's shape, a bare word, and the id of a health
-//! check that was deleted — and checks that such a batch is applied in no part, which is what
-//! "change batches are considered transactional changes" requires.
+//! The refusal half varies the FORM of the id that resolves to nothing — several of the shape
+//! this service mints that no create minted, and the id of a health check that was deleted —
+//! and checks that such a batch is applied in no part, which is what "change batches are
+//! considered transactional changes" requires. A value that is no id FORM at all is a fault in
+//! the batch rather than an unresolved reference, which the last test holds it to.
 //!
 //! Every test drives the service through the real router, using the same harness the other
 //! record-set and health-check suites use.
@@ -358,12 +359,15 @@ async fn an_id_that_names_no_health_check_refuses_the_whole_batch() {
     .await;
     let held_id = health_check_id(&held, "the held health check");
 
-    // The ids differ along form and length: one of the shape this service mints, one in
-    // another service's form, a bare word, and the id of a deleted health check.
+    // The ids differ along what makes them resolve to nothing, each of them an id FORM a
+    // health check is identified by: one of the shape this service mints that no create
+    // minted, two more of that shape, and the id of a health check that was deleted. A value
+    // in NO such form names no health check and could name none, so it is a fault in the
+    // batch rather than an unresolved reference, and the sibling test below holds it to that.
     for (case, missing) in [
         ("an unminted id of the form this service mints", "01234567-89ab-cdef-0123-456789abcdef".to_string()),
-        ("an id in another service's form", "Z1D633PJN98FT9".to_string()),
-        ("a bare word", "not-an-id".to_string()),
+        ("the all-zero id of that form", "00000000-0000-0000-0000-000000000000".to_string()),
+        ("the all-f id of that form", "ffffffff-ffff-ffff-ffff-ffffffffffff".to_string()),
         ("the id of a deleted health check", gone_id.clone()),
     ] {
         let refused =
@@ -430,4 +434,58 @@ async fn an_id_that_names_no_health_check_refuses_the_whole_batch() {
         "expected HTTP 200 for the reference that resolves, got {} with body {}",
         applied.status, applied.body
     );
+}
+
+#[tokio::test]
+async fn an_id_that_is_no_health_check_id_form_refuses_the_batch_as_invalid() {
+    // Where the rule above stops: a `HealthCheckId` that is no id FORM at all could name no
+    // health check of any account, so the batch carrying it is INVALID (400
+    // `InvalidChangeBatch`) rather than a reference that failed to resolve (404
+    // `NoSuchHealthCheck`) — and none of it is written. The rows differ along HOW the value
+    // misses the form a health check is identified by.
+    let router = router();
+    let zone_id = create_zone_ok(&router, ZONE, "health-check-refs-malformed").await;
+
+    for (case, malformed) in [
+        ("an id in another service's form", "Z1D633PJN98FT9"),
+        ("a bare word", "not-an-id"),
+        ("the minted form in upper case", "81BA592B-D627-4286-A628-D1253A8D491A"),
+        ("a group one digit short", "01234567-89ab-cdef-0123-456789abcde"),
+        ("a digit outside the hexadecimal alphabet", "0123456z-89ab-cdef-0123-456789abcdef"),
+    ] {
+        let refused = submit(
+            &router,
+            &zone_id,
+            &change_of(&ROWS[0], ROWS[0].action, malformed),
+        )
+        .await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected HTTP 400 for the HealthCheckId {malformed:?}, got {} with \
+             body {}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error_code(),
+            "InvalidChangeBatch",
+            "case {case:?}: expected InvalidChangeBatch for {malformed:?}, got {:?}; body {}",
+            refused.error_code(),
+            refused.body
+        );
+        assert_eq!(
+            refused.first("Error/Message"),
+            Some("[Invalid Health Check ID.]"),
+            "case {case:?}: expected the batch-fault sentence, got body {}",
+            refused.body
+        );
+
+        // The batch was applied in no part.
+        let listed = read_back(&router, &zone_id, ROWS[0].name, ROWS[0].rr_type).await;
+        assert_ne!(
+            listed.first("ResourceRecordSet/Name"),
+            Some(ROWS[0].name),
+            "case {case:?}: the refused batch must create no record set, got body {}",
+            listed.body
+        );
+    }
 }

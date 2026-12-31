@@ -182,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ListGameServerGroupsErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(
-                        "NextToken is not a pagination token this service issued.".to_string(),
+                        crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
                     ),
                 },
             )

@@ -118,15 +118,15 @@ pub fn operation_details_report_progress(operation_type: &str) -> bool {
 /// recorded entries detail: an access key is not a resource of the modelled
 /// `ResourceType` enum, so the entry has no name of its own to give. Every other
 /// call that acted on the one resource its entry names has nothing to detail, so
-/// its entry reports [`OPERATION_DETAILS_NONE`]. A call that acted WITH a second
-/// party — an attach, a detach, a snapshot of a resource, a firewall rule, an
-/// add-on — details it from the call that knows it, through
-/// [`ComAmazonawsLightsailLightsail20161128State::start_detailed_operation`], and
-/// so do the calls that act on a BUCKET: the plane that serves them details the
-/// store it acted on ([`backing_bucket_store_id`]), never the bucket name the
-/// entry's `resourceName` already carries. An entry whose plane reports the
-/// progress of its own work ([`operation_details_report_progress`]) reports that
-/// instead.
+/// its entry reports [`OPERATION_DETAILS_NONE`] — as the entries of the calls
+/// that act on a BUCKET itself do, the bucket being the one resource those calls
+/// act on and the name its `resourceName` already carries. A call that acted WITH
+/// a second party — an attach, a detach, a snapshot of a resource, a firewall
+/// rule, an add-on, the resource a bucket's access was set for — details it from
+/// the call that knows it, through
+/// [`ComAmazonawsLightsailLightsail20161128State::start_detailed_operation`]. An
+/// entry whose plane reports the progress of its own work
+/// ([`operation_details_report_progress`]) reports that instead.
 pub fn operation_details_of_call(operation_type: &str) -> &str {
     if operation_acts_on_a_bucket_access_key(operation_type) {
         operation_type

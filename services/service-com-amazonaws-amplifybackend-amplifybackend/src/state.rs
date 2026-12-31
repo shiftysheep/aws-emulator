@@ -487,6 +487,55 @@ pub const JOB_STATUS_COMPLETED: &str = "COMPLETED";
 /// A job that ended with an `Error`.
 pub const JOB_STATUS_FAILED: &str = "FAILED";
 
+/// Every job status this service names, in the order it enumerates them when it refuses a
+/// value outside the set.
+///
+/// Recorded behaviour, not modelled: the members that carry a job status are bare
+/// `__string`s with no `@enum`, but the service accepts only these four spellings from a
+/// caller and refuses anything else, so this is the vocabulary a request may name as well
+/// as the one a response reports.
+pub const JOB_STATUSES: [&str; 4] = [
+    JOB_STATUS_FAILED,
+    JOB_STATUS_COMPLETED,
+    JOB_STATUS_RUNNING,
+    JOB_STATUS_PENDING,
+];
+
+/// Whether `status` is one of [`JOB_STATUSES`].
+///
+/// CASE-SENSITIVE: the lowercase spelling of a listed status is not that status, which is
+/// what the recorded service answers.
+pub fn job_status_is_known(status: &str) -> bool {
+    JOB_STATUSES.contains(&status)
+}
+
+/// The message a request naming a job status outside [`JOB_STATUSES`] is refused with:
+/// [`ERROR_MESSAGE_PREFIX`] plus the sentence that names the member and enumerates the set.
+///
+/// Recorded behaviour, not modelled. The sentence states the RULE and quotes nothing back,
+/// so the same text answers every value outside the set; the set is rendered from
+/// [`JOB_STATUSES`] so the message cannot drift from the values the service accepts.
+pub fn job_status_message() -> String {
+    prefixed(format!("status must be one of {}", JOB_STATUSES.join(", ")))
+}
+
+/// Refuse the request when it names a job `status` outside [`JOB_STATUSES`]: HTTP 400 with
+/// the error code `ValidationException`, which the model does not declare, so it is raised
+/// through the crate's own [`crate::scaffolded::Scaffolded::validation`] channel — the same
+/// channel every other recorded client-input refusal of this service uses.
+///
+/// A request that names no status is accepted: the member is optional. Generic over the
+/// operation's modelled error enum, so one rule serves every operation that reads a job
+/// status from the request and cannot be worded two ways.
+pub fn require_job_status<E>(status: Option<&str>) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    match status {
+        Some(value) if !job_status_is_known(value) => Err(
+            crate::scaffolded::Scaffolded::validation(job_status_message()),
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// How long a freshly recorded job stays [`JOB_STATUS_PENDING`] before it reports
 /// [`JOB_STATUS_RUNNING`].
 ///

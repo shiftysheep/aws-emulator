@@ -721,10 +721,9 @@ fn fleet_and_instance_tags(
             ));
         };
         if !taggable.contains(&resource_type) {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "'{resource_type}' is not a valid resource type for tagging on {operation} \
-                 for a fleet of type '{fleet_type}'"
-            )));
+            return Err(Scaffolded::invalid_parameter_value(
+                crate::state::untaggable_resource_type_message(resource_type),
+            ));
         }
         if resource_type == RESOURCE_TYPE_FLEET {
             fleet_specifications.push(specification.clone());

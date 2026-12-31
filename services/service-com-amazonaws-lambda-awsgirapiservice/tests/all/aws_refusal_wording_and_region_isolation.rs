@@ -933,7 +933,13 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
     let one_variable_punctuation = rendered_environment_bytes(&[("", "")]);
     let at_budget = "v".repeat(ENVIRONMENT_QUOTA - bulk.len() - one_variable_punctuation);
     let over_budget = "v".repeat(ENVIRONMENT_QUOTA - bulk.len() - one_variable_punctuation + 1);
-    let two_over = json!({ "AA": over_budget.clone(), "BB": over_budget.clone() });
+    // Spread over two variables the set is still past the budget while each value is about
+    // half of it, which keeps the UPDATE's request body inside the 5120-byte envelope ceiling
+    // this control plane measures a body against before it reads it as an input
+    // (`service::request_quota`): past that ceiling the request is refused on its SIZE and the
+    // environment is never measured, which `tests/all/control_plane_request_ceiling.rs` pins.
+    let half_over = "v".repeat(ENVIRONMENT_QUOTA / 2);
+    let two_over = json!({ "AA": half_over.clone(), "BB": half_over.clone() });
     let rows: Vec<(&str, Value, Option<String>)> = vec![
         ("an empty set", json!({}), None),
         (
@@ -956,13 +962,13 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
             )),
         ),
         (
-            "far over the budget, spread over two variables",
+            "past the budget, spread over two variables",
             two_over.clone(),
             Some(format!(
                 "{OPENING} exceeded the 4KB limit. Measured size: {} bytes",
-                // Two two-byte names and two values of the same length, each one past the
-                // budget on its own, inside the one rendering they travel in.
-                rendered_environment_bytes(&[("AA", &over_budget), ("BB", &over_budget)])
+                // Two two-byte names and two values of the same length, each about half the
+                // budget, inside the one rendering they travel in.
+                rendered_environment_bytes(&[("AA", &half_over), ("BB", &half_over)])
             )),
         ),
         (

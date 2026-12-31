@@ -45,13 +45,11 @@ const CERTIFICATE_BUNDLE_PEM: &str = include_str!("../data/certificate_authority
 /// The Region the suite signs for.
 const REGION: &str = "eu-central-1";
 
-/// Every value the modelled `TrustAnchorType` enum accepts, in the order the model lists
-/// them (`smithy_query(query="shape", shape="TrustAnchorType")`).
-const TRUST_ANCHOR_TYPES: [&str; 3] = [
-    "AWS_ACM_PCA",
-    "CERTIFICATE_BUNDLE",
-    "SELF_SIGNED_REPOSITORY",
-];
+/// Every `sourceType` this service ADMITS, in the order the model lists them: the two
+/// values `TrustAnchorType` declares that the model ties a `SourceData` member to
+/// (`smithy_query(query="shape", shape="TrustAnchorType,SourceData")`). A trust anchor
+/// cannot be created for the third, so no enablement case can carry it.
+const TRUST_ANCHOR_TYPES: [&str; 2] = ["AWS_ACM_PCA", "CERTIFICATE_BUNDLE"];
 
 /// The wording a refusal carries when the trust anchor `EnableTrustAnchor` ADDRESSES by
 /// `trustAnchorId` is not stored: wholly fixed text, the tail this service words an
@@ -191,8 +189,7 @@ fn acm_pca_arn(suffix: &str) -> String {
 /// A `Source` of this type carrying the certificate data member the model ties to it:
 /// `x509CertificateData` is "Included for trust anchors of type `CERTIFICATE_BUNDLE`"
 /// and `acmPcaArn` "Included for trust anchors of type `AWS_ACM_PCA`"
-/// (`smithy_query(query="shape", shape="SourceData")`); the model ties neither member to
-/// `SELF_SIGNED_REPOSITORY`, so a bundle stands in there.
+/// (`smithy_query(query="shape", shape="SourceData")`).
 fn source(source_type: &str, suffix: &str) -> Value {
     let source_data = if source_type == "AWS_ACM_PCA" {
         json!({"acmPcaArn": acm_pca_arn(suffix)})
@@ -330,7 +327,7 @@ fn create_body(name: &str, source_type: &str, created_enabled: Option<bool>) -> 
 /// list projection; writing it again is still a success reporting `true`.
 ///
 /// The rows differ along what the rule generalises over: the `sourceType` the stored
-/// anchor carries (every value the modelled enum lists), the flag the anchor held before
+/// anchor carries (every value this service admits), the flag the anchor held before
 /// the call (each entry of [`PRIORS`]), and how many times the flag is written (once, then
 /// again on an anchor that already holds it).
 #[tokio::test]

@@ -148,10 +148,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The `libraryArn` this job is addressed through has to be one this endpoint admits:
-        // refused on the INPUT, before any lookup, with the rule and the sentence
-        // single-homed in `crate::state::library_arn`.
+        // The `libraryArn` this job is addressed through, and the `jobArn` itself, have to be
+        // ARNs this endpoint admits: refused on the INPUT, before any lookup, with the rule
+        // and the sentences single-homed in `crate::state::library_arn`.
         if let Some(refusal) = crate::state::library_arn::region_refusal(ctx, &input.library_arn) {
+            return Err(
+                GetDataAutomationLibraryIngestionJobErrorModeled::ValidationException(refusal)
+                    .into(),
+            );
+        }
+        if let Some(refusal) =
+            crate::state::library_arn::ingestion_job_region_refusal(ctx, &input.job_arn)
+        {
             return Err(
                 GetDataAutomationLibraryIngestionJobErrorModeled::ValidationException(refusal)
                     .into(),

@@ -51,7 +51,10 @@
 //! member, whose element shape's constraints that walk reads off the collection member
 //! itself. A member of a NESTED structure is reached once the caller NAMES that structure's
 //! shape ([`NestedBodyShapes`], taken by [`unapplied_violations_under`]), because a member
-//! schema carries its member's name and type rather than its target shape's members. A map
+//! schema carries its member's name and type rather than its target shape's members — or,
+//! where the nesting is one the REQUEST shapes rather than one a caller can list, by walking
+//! the BUILT VALUE and reading each leaf's own schema
+//! ([`violations_outside_the_applied_class_everywhere`]). A map
 //! KEY is not reached, because the walk captures it as a path segment rather than as a leaf
 //! of its own — a gap of that walk rather than of the engine behind `@pattern`, and so not
 //! this module's.
@@ -94,6 +97,14 @@
 //! buys a linear read and no matching, and each violation is reported as the member's
 //! DECLARED expression so the service that words the clause stays the one place deciding
 //! which expression a clause quotes.
+//!
+//! Where the member carrying such an expression sits inside a structure the body nests at a
+//! depth the REQUEST chooses — an action inside a rule inside a statement nested in another
+//! statement — no list of positions can name it, and
+//! [`violations_outside_the_applied_class_everywhere`] is that same class applied over the
+//! positions of the BUILT VALUE instead: the schema a codec writes each leaf against is that
+//! member's own and carries the expression declared for it
+//! ([`crate::validation::submitted_leaves_declaring_patterns`]).
 //!
 //! # The shorthand classes an expression is read with
 //!
@@ -145,7 +156,8 @@ use aws_smithy_schema_server::constraints::{
 use smithy_server_runtime::{Operation, ServerHttpProtocol};
 
 use crate::validation::{
-    quoted_echo, read_input, submitted_leaves, ReadInput, SubmittedEcho, MAX_VIOLATIONS,
+    quoted_echo, read_input, submitted_leaves, submitted_leaves_declaring_patterns, ReadInput,
+    SubmittedEcho, MAX_VIOLATIONS,
 };
 
 /// The step budget ONE match of one caller value may spend.
@@ -1435,6 +1447,116 @@ fn outside_the_applied_class(
                 kind: ViolationKind::Pattern(position.pattern.to_string()),
                 value: (!position.sensitive).then(|| quoted_echo(&value).into_owned()),
                 sensitive: position.sensitive,
+            },
+            echo,
+        ));
+    }
+    violations
+}
+
+/// Every value of `req` outside the applied class at ANY position of the built input — the
+/// input's own members, the elements of a collection on one, and the members of every
+/// structure the body nests, at whatever depth they sit.
+///
+/// [`violations_outside_the_applied_class`] reads the positions off the operation's input
+/// SCHEMA, which names its own members and no further, so a service whose model declares the
+/// member carrying such an expression inside a nested structure names that structure's shape
+/// ([`NestedBodyShapes`]). Where the structure is reached through a tree whose shape and depth
+/// the REQUEST chooses — an action nested in a rule nested in a statement nested in another
+/// statement — no list of positions can name it, so this walks the BUILT VALUE instead: the
+/// schema a codec writes each leaf against is that member's own, and carries the expression the
+/// model declares for it ([`crate::validation::submitted_leaves_declaring_patterns`]).
+///
+/// Everything else is [`violations_outside_the_applied_class`]'s and reads identically: each
+/// violation names the member path the validating walk reports that position at and the
+/// member's DECLARED expression, beside the ECHO of the value the caller submitted — withheld
+/// for a `@sensitive` member. A value the boundary itself refuses is left out, so a service
+/// stating both sets together never names one value twice, and the same aggregate budget every
+/// evaluation here is held to applies ([`MAX_EVALUATED_VALUES`]).
+///
+/// The one cost of reaching every position is that the request is READ to find them: there is
+/// no schema to decide off first, because the positions the class may reach are the ones the
+/// request itself carries.
+#[must_use]
+// Inlined, for the reason the entry points above are: this body hands the shared walk the
+// operation's own read and schema and does nothing else.
+#[inline(always)]
+pub fn violations_outside_the_applied_class_everywhere<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    applied: AppliedClass,
+) -> Vec<(Violation, SubmittedEcho)> {
+    violations_outside_the_applied_class_everywhere_read(
+        read_input::<Op::Input>,
+        Op::INPUT_SCHEMA,
+        protocol,
+        req,
+        applied,
+    )
+}
+
+/// [`violations_outside_the_applied_class_everywhere`] with the operation's INPUT SCHEMA and
+/// the read of its input handed over, so nothing in this body is about the operation's own
+/// type — the reason every walk of this module is split that way.
+fn violations_outside_the_applied_class_everywhere_read(
+    read: ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    applied: AppliedClass,
+) -> Vec<(Violation, SubmittedEcho)> {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
+        return Vec::new();
+    };
+    let built = read(&mut *deserializer);
+    // The deserializer borrows the request and the input it built does not, so it is dropped
+    // here and the walk below holds the input alone.
+    drop(deserializer);
+    let Ok(input) = built else {
+        return Vec::new();
+    };
+    outside_the_applied_class_everywhere(&*input, schema, applied)
+}
+
+/// Every value of `input` the class `applied` names for its position's declared expression
+/// refuses, over every position of the built value that declares one.
+fn outside_the_applied_class_everywhere(
+    input: &dyn SerializableStruct,
+    schema: &'static Schema,
+    applied: AppliedClass,
+) -> Vec<(Violation, SubmittedEcho)> {
+    let mut violations = Vec::new();
+    let mut evaluated = 0usize;
+    for leaf in submitted_leaves_declaring_patterns(input, schema) {
+        let Some(class) = applied(leaf.pattern) else {
+            continue;
+        };
+        if evaluated >= MAX_EVALUATED_VALUES {
+            break;
+        }
+        evaluated += 1;
+        // A value the boundary refuses is already a clause of the refusal the collecting
+        // walk built: restating it here would name one member's one broken requirement twice.
+        if refused_at_the_boundary(leaf.pattern, &leaf.value) {
+            continue;
+        }
+        // The applied class accounts for the WHOLE value: it is the class the service's own
+        // validator holds the member to, so a value it does not admit is refused however much
+        // of it the class would have matched.
+        if class(&leaf.value) {
+            continue;
+        }
+        let echo = if leaf.sensitive {
+            SubmittedEcho::Unrendered
+        } else {
+            SubmittedEcho::Rendered(leaf.value.clone())
+        };
+        violations.push((
+            Violation {
+                path: leaf.path,
+                kind: ViolationKind::Pattern(leaf.pattern.to_string()),
+                value: (!leaf.sensitive).then(|| quoted_echo(&leaf.value).into_owned()),
+                sensitive: leaf.sensitive,
             },
             echo,
         ));

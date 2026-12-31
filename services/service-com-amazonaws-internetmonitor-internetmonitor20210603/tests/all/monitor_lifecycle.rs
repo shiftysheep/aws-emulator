@@ -1539,28 +1539,33 @@ async fn the_reads_of_the_query_and_internet_event_surface_answer_from_state() {
 
     // Both of these were the crate's last scaffolds. Neither answers 501 any more: each
     // resolves what the request names against the store and refuses what it cannot
-    // resolve with the modelled 400 `ValidationException`. What each one SERVES is
-    // covered end to end by `crate::feed_and_query_results`.
-    let cases: Vec<(&str, &str, String, Option<Value>)> = vec![
+    // resolve with the shape that condition calls for — the modelled 400
+    // `ValidationException` for a query id that belongs to no query of the monitor, and
+    // the modelled 404 `ResourceNotFoundException` for a well-formed event id the global
+    // feed holds no event for. What each one SERVES is covered end to end by
+    // `crate::feed_and_query_results`.
+    let cases: Vec<(&str, &str, String, Option<Value>, u16)> = vec![
         (
             "GetQueryResults",
             "GET",
             "/v20210603/Monitors/untouched-monitor/Queries/some-query-id/Results".to_string(),
             None,
+            400,
         ),
         (
             "GetInternetEvent",
             "GET",
             "/v20210603/InternetEvents/no-such-event".to_string(),
             None,
+            404,
         ),
     ];
 
-    for (case, method, path, body) in cases {
+    for (case, method, path, body, expected) in cases {
         let (status, response) = call(&router, method, &path, body).await;
         assert_eq!(
-            status, 400,
-            "case {case}: expected 400, got {status} with {response}"
+            status, expected,
+            "case {case}: expected {expected}, got {status} with {response}"
         );
     }
 }

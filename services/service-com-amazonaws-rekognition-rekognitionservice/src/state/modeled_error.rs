@@ -529,3 +529,20 @@ pub fn dataset_is_not_ready_to_delete(status: &str) -> ResourceInUseException {
          dataset operation has completed."
     ))
 }
+
+/// The fixed text a dataset that is on its way OUT is refused a change of its entries with,
+/// with the status it really holds taken from the store.
+///
+/// A dataset whose deletion has been asked for is one "if you try to access [it] after it is
+/// deleted, you get a `ResourceNotFoundException` exception"
+/// (`smithy_query(query="doc",shape="DeleteDataset")`) — so while that deletion is under way
+/// the dataset is being used by an operation of its own, which is the condition
+/// `ResourceInUseException` — "the specified resource is already being used" — is the class
+/// `UpdateDatasetEntries` declares for. It is worded the way this service words the mirror
+/// refusal a caller has to wait out ([`dataset_is_not_ready_to_delete`]).
+pub fn dataset_is_not_ready_to_update(status: &str) -> ResourceInUseException {
+    ResourceInUseException::with_message(format!(
+        "The dataset cannot be updated while its status is {status}. Please try again once the \
+         dataset operation has completed."
+    ))
+}

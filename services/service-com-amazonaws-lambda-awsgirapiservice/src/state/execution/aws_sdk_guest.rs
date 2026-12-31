@@ -203,13 +203,16 @@ pub fn runtime_modules() -> Vec<PackageModule> {
     .collect()
 }
 
-/// [`BOTOCORE_AUTH_SOURCE`] with the header the runtime reads a requested signature off
-/// written into it ([`super::guest_http::SIGN_AS_HEADER`]).
+/// [`BOTOCORE_AUTH_SOURCE`] with the two headers the runtime reads a requested signature off
+/// written into it ([`super::guest_http::SIGN_AS_HEADER`] and
+/// [`super::guest_http::SIGNED_PAYLOAD_HEADER`]).
 fn botocore_auth_source() -> String {
-    BOTOCORE_AUTH_SOURCE.replace(
-        "__SIGN_AS_HEADER__",
-        super::guest_http::SIGN_AS_HEADER,
-    )
+    BOTOCORE_AUTH_SOURCE
+        .replace("__SIGN_AS_HEADER__", super::guest_http::SIGN_AS_HEADER)
+        .replace(
+            "__SIGNED_PAYLOAD_HEADER__",
+            super::guest_http::SIGNED_PAYLOAD_HEADER,
+        )
 }
 
 /// What the paginator of one operation of the service `service` names drives, as the document
@@ -933,21 +936,48 @@ class AWSRequest:
 /// handler that reads the header back finds the request as it left it.
 ///
 /// WHERE it records it: in the request's own `context`, which botocore's signer writes too,
-/// AND in the one header the runtime reads such a statement off
-/// ([`super::guest_http::SIGN_AS_HEADER`], written in by [`botocore_auth_source`]) — because
+/// AND in the two headers the runtime reads such a statement off
+/// ([`super::guest_http::SIGN_AS_HEADER`] and [`super::guest_http::SIGNED_PAYLOAD_HEADER`],
+/// written in by [`botocore_auth_source`]) — because
 /// the headers are what an HTTP client carries to the runtime, and for the one address whose
 /// request is otherwise sent exactly as stated (a function URL, where whether the caller
 /// presented a credential IS the endpoint's decision) that statement is how a signed request
-/// is told from an unsigned one. The header is the host's own and never travels with the
-/// request.
+/// is told from an unsigned one. Beside the service and Region, the statement carries the DIGEST
+/// of the payload the signature was asked over, because a signature covers the body a request
+/// carried when it was signed: a request whose body is replaced afterwards is no longer the
+/// request that was signed, which is what an interface verifying one reads it against
+/// ([`super::cloud_extensions_interface`]). Both headers are the host's own and neither travels
+/// with the request.
 const BOTOCORE_AUTH_SOURCE: &str = r#"
 """Signing one request a handler built itself."""
+
+import hashlib
 
 _SIGNING_CONTEXT = "emulator_signing"
 
 # The header the runtime reads a REQUESTED signature off: the service and the Region the
 # signer named. It is the runtime's own and never travels with the request.
 _SIGN_AS_HEADER = "__SIGN_AS_HEADER__"
+
+# The header the signer states the PAYLOAD it signed over in, as the digest of those bytes: a
+# signature covers the body the request carried when it was signed, so a request whose body is
+# replaced afterwards is no longer the request that was signed. It is the runtime's own too, and
+# never travels with the request.
+_SIGNED_PAYLOAD_HEADER = "__SIGNED_PAYLOAD_HEADER__"
+
+
+def _payload(request):
+    """The bytes the request carries as its body, as the signer is handed them."""
+    body = getattr(request, "body", None)
+    if body is None:
+        body = getattr(request, "data", None)
+    if body is None:
+        return b""
+    if isinstance(body, str):
+        return body.encode("utf-8")
+    if isinstance(body, (bytes, bytearray)):
+        return bytes(body)
+    return str(body).encode("utf-8")
 
 
 class BaseSigner:
@@ -980,13 +1010,14 @@ class SigV4Auth(BaseSigner):
             "region": self.region_name,
         }
         # And on the request itself, where an HTTP client carries it to the runtime that
-        # signs it.
+        # signs it, with the digest of the payload the signature was asked over beside it.
         headers = getattr(request, "headers", None)
         if headers is not None:
             headers[_SIGN_AS_HEADER] = "%s %s" % (
                 self.service_name or "",
                 self.region_name or "",
             )
+            headers[_SIGNED_PAYLOAD_HEADER] = hashlib.sha256(_payload(request)).hexdigest()
         return request
 
 

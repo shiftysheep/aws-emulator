@@ -172,25 +172,120 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `IdempotencyToken` is `@idempotencyToken`: "If multiple requests differ only
         // by the idempotency token, the same response is returned for each repeated
-        // request" — so a token already seen REPLAYS the product it created, together
-        // with the artifact that create minted, rather than minting a second product. A
-        // token whose product has since been deleted is no longer a replay and falls
-        // through to a fresh create.
-        //
-        // The replay keys on the TOKEN ALONE, deliberately: this operation's model
-        // declares no mismatch error (InvalidParameters, LimitExceeded and
-        // TagOptionNotMigrated), so there is no faithful way to refuse a token reused
-        // with different members.
-        if let Some(product) = state.replayed_product(&input.idempotency_token) {
-            return Ok(CreateProductOutput {
-                product_view_detail: Some(product.detail(std::time::SystemTime::now())),
-                provisioning_artifact_detail: product
-                    .provisioning_artifacts
-                    .values()
-                    .next()
-                    .map(crate::state::ProvisioningArtifact::detail),
-                tags: Some(product.tag_list()),
-            });
+        // request" — so a token already spent on THIS request replays the product it
+        // created, together with the artifact that create minted, rather than minting a
+        // second product, while the same token spent on other parameters asks for a
+        // different product and is refused as a bad parameter
+        // (`crate::state::TOKEN_PARAMETER_MISMATCH`). A token whose product has since been
+        // deleted is no longer a replay and falls through to a fresh create.
+        let artifact = input.provisioning_artifact_parameters.as_ref();
+        let connection = input
+            .source_connection
+            .as_ref()
+            .and_then(|connection| connection.connection_parameters.code_star.as_ref());
+        let fingerprint = crate::state::request_fingerprint(&[
+            ("Name", &input.name),
+            ("Owner", &input.owner),
+            ("Description", input.description.as_deref().unwrap_or_default()),
+            ("Distributor", input.distributor.as_deref().unwrap_or_default()),
+            (
+                "SupportDescription",
+                input.support_description.as_deref().unwrap_or_default(),
+            ),
+            ("SupportEmail", input.support_email.as_deref().unwrap_or_default()),
+            ("SupportUrl", input.support_url.as_deref().unwrap_or_default()),
+            ("ProductType", &input.product_type),
+            (
+                "Tags",
+                &crate::state::rendered_pairs(
+                    input
+                        .tags
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|tag| (tag.key.as_str(), tag.value.as_str())),
+                ),
+            ),
+            (
+                "ProvisioningArtifactParameters.Name",
+                artifact
+                    .and_then(|properties| properties.name.as_deref())
+                    .unwrap_or_default(),
+            ),
+            (
+                "ProvisioningArtifactParameters.Description",
+                artifact
+                    .and_then(|properties| properties.description.as_deref())
+                    .unwrap_or_default(),
+            ),
+            (
+                "ProvisioningArtifactParameters.Type",
+                artifact
+                    .and_then(|properties| properties.r#type.as_deref())
+                    .unwrap_or_default(),
+            ),
+            (
+                "ProvisioningArtifactParameters.Info",
+                &crate::state::rendered_map(
+                    artifact
+                        .and_then(|properties| properties.info.as_ref())
+                        .into_iter()
+                        .flatten()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                ),
+            ),
+            (
+                "ProvisioningArtifactParameters.DisableTemplateValidation",
+                match artifact.is_some_and(|properties| properties.disable_template_validation) {
+                    true => "true",
+                    false => "false",
+                },
+            ),
+            (
+                "SourceConnection.Type",
+                input
+                    .source_connection
+                    .as_ref()
+                    .and_then(|connection| connection.r#type.as_deref())
+                    .unwrap_or_default(),
+            ),
+            (
+                "SourceConnection.ConnectionParameters.CodeStar",
+                &crate::state::rendered_list(connection.into_iter().flat_map(|code_star| {
+                    [
+                        code_star.connection_arn.as_str(),
+                        code_star.repository.as_str(),
+                        code_star.branch.as_str(),
+                        code_star.artifact_path.as_str(),
+                    ]
+                })),
+            ),
+            (
+                "AcceptLanguage",
+                input.accept_language.as_deref().unwrap_or_default(),
+            ),
+        ]);
+        match state.replayed_product(&input.idempotency_token, &fingerprint) {
+            crate::state::TokenedCreate::Replayed(product) => {
+                return Ok(CreateProductOutput {
+                    product_view_detail: Some(product.detail(std::time::SystemTime::now())),
+                    provisioning_artifact_detail: product
+                        .provisioning_artifacts
+                        .values()
+                        .next()
+                        .map(crate::state::ProvisioningArtifact::detail),
+                    tags: Some(product.tag_list()),
+                })
+            }
+            crate::state::TokenedCreate::Mismatched => {
+                return Err(CreateProductErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
+                    },
+                )
+                .into())
+            }
+            crate::state::TokenedCreate::Fresh => {}
         }
 
         // A product's first version comes either from `ProvisioningArtifactParameters`
@@ -216,30 +311,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The `Info` map that IS the template source must also NAME a source this
-        // service can resolve. `ProvisioningArtifactProperties$Info` states the
-        // contract: "Specify the template source with one of the following options, but
-        // not both. Keys accepted: [ LoadTemplateFromURL, ImportFromPhysicalId ]", with
-        // `LoadTemplateFromURL` "the URL of the CloudFormation template in Amazon S3 or
-        // GitHub in JSON format" and `ImportFromPhysicalId` "the physical id of the
-        // resource that contains the template. Currently only supports CloudFormation
-        // stack arn". A map that breaks that contract names no readable template, which
-        // is the same `InvalidParametersException` as above.
-        if let Some(info) = input
-            .provisioning_artifact_parameters
-            .as_ref()
-            .and_then(|properties| properties.info.as_ref())
-            .filter(|info| !info.is_empty())
-        {
-            if let Some(violation) = template_source_violation(info) {
-                return Err(CreateProductErrorModeled::InvalidParametersException(
-                    InvalidParametersException {
-                        message: Some(violation),
-                    },
-                )
-                .into());
-            }
-        }
+        // The `Info` map that IS the template source is judged by the bound the model puts
+        // on it, and its ENTRIES are not judged at create time at all. Recorded behavior:
+        // a create whose `Info` carries entries beyond the documented keys (`Extra001` in
+        // the recording, beside the source key) is answered HTTP 200 with the product and
+        // its first version — so the documented "Keys accepted: [ LoadTemplateFromURL,
+        // ImportFromPhysicalId ]" says where the source is NAMED, not which entries the map
+        // may hold. What the named source points at is resolved where a launch reads the
+        // template (`crate::state::template_source`, which reads the URL first and the
+        // physical id for a version that names one instead), so the map the request carried
+        // is stored as it arrived and a source this service cannot fetch is reported by the
+        // operation that reads it.
 
         // Only the artifact the request DESCRIBES is created here. A Repo product's
         // first artifact is whatever a sync fetches from the connected repository, and
@@ -302,11 +384,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // admit.
                     r#type: artifact_properties
                         .r#type
-                        .or_else(|| artifact_type_for_product_type(&input.product_type)),
+                        .or_else(|| crate::state::artifact_type_for_product_type(&input.product_type)),
                     // A created version can be provisioned, and nothing has deprecated it.
                     active: true,
                     guidance: crate::state::ARTIFACT_GUIDANCE_DEFAULT.to_string(),
                     created_time,
+                    // The version this create mints is being created too, so the clock
+                    // owes it the same transition `CreateProvisioningArtifact` answers
+                    // `CREATING` for; this operation's output carries no `Status` member
+                    // for it, so nothing reports that status here.
+                    available_at: created_time + crate::state::ARTIFACT_AVAILABLE_AFTER,
                     info: artifact_properties
                         .info
                         .unwrap_or_default()
@@ -368,7 +455,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(crate::state::ProvisioningArtifact::detail);
         let tag_list = product.tag_list();
         state.products.insert(id.clone(), product);
-        state.remember_product_token(input.idempotency_token, id);
+        state.remember_product_token(input.idempotency_token, id, fingerprint);
 
         Ok(CreateProductOutput {
             product_view_detail: Some(product_view_detail),
@@ -378,81 +465,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The `Info` key naming a template to read from a URL
-/// (`ProvisioningArtifactProperties$Info`: "Keys accepted: [ `LoadTemplateFromURL`,
-/// `ImportFromPhysicalId` ]").
-const LOAD_TEMPLATE_FROM_URL: &str = "LoadTemplateFromURL";
 
-/// The `Info` key naming the physical id of a resource that contains the template.
-const IMPORT_FROM_PHYSICAL_ID: &str = "ImportFromPhysicalId";
-
-/// Why this `Info` map names no template this service can read, or `None` when it
-/// names one.
-///
-/// Two rules, both from `ProvisioningArtifactProperties$Info`'s own documentation:
-/// every key must be one of the two it accepts ("Keys accepted: [
-/// `LoadTemplateFromURL`, `ImportFromPhysicalId` ]"), and a `LoadTemplateFromURL` must
-/// be what that key takes — "the URL of the CloudFormation template in Amazon S3 or
-/// GitHub in JSON format". What the template CONTAINS is not judged here: reading it
-/// would mean fetching a document from outside the emulator, which this emulator does
-/// not do; nor is the FORM of an `ImportFromPhysicalId`, which names a resource only
-/// the stack behind it could resolve.
-fn template_source_violation(info: &std::collections::HashMap<String, String>) -> Option<String> {
-    if let Some(unknown) = info
-        .keys()
-        .find(|key| key.as_str() != LOAD_TEMPLATE_FROM_URL && key.as_str() != IMPORT_FROM_PHYSICAL_ID)
-    {
-        return Some(format!(
-            "Invalid ProvisioningArtifactParameters.Info key {unknown}: accepted keys are \
-             [{LOAD_TEMPLATE_FROM_URL}, {IMPORT_FROM_PHYSICAL_ID}]"
-        ));
-    }
-    if let Some(url) = info.get(LOAD_TEMPLATE_FROM_URL) {
-        if !is_template_url(url) {
-            return Some(format!(
-                "Invalid {LOAD_TEMPLATE_FROM_URL} {url}: it must be the http or https URL of the \
-                 template document"
-            ));
-        }
-    }
-    // `ImportFromPhysicalId`'s value is a physical resource id, which this service
-    // cannot resolve without the stack it names, so its FORM is not judged here — only
-    // that the key is one the model accepts and that it is not given beside the other.
-    None
-}
-
-/// Whether `value` is an absolute `http`/`https` URL with a host and a non-empty
-/// path — the form `LoadTemplateFromURL` takes ("the URL of the CloudFormation
-/// template in Amazon S3 or GitHub").
-fn is_template_url(value: &str) -> bool {
-    let Some(rest) = value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    match rest.split_once('/') {
-        Some((host, path)) => !host.is_empty() && !path.is_empty(),
-        None => false,
-    }
-}
-
-/// The `ProvisioningArtifactType` that bears the same name as `product_type`, or `None`
-/// when the two enums do not share that name.
-///
-/// `ProductType` is CLOUD_FORMATION_TEMPLATE | MARKETPLACE | TERRAFORM_OPEN_SOURCE |
-/// TERRAFORM_CLOUD | EXTERNAL and `ProvisioningArtifactType` is CLOUD_FORMATION_TEMPLATE
-/// | MARKETPLACE_AMI | MARKETPLACE_CAR | TERRAFORM_OPEN_SOURCE | TERRAFORM_CLOUD |
-/// EXTERNAL (`smithy_query query="shape" shape="ProductType,ProvisioningArtifactType"`),
-/// so every product type but MARKETPLACE names an artifact type too.
-fn artifact_type_for_product_type(product_type: &str) -> Option<String> {
-    const SHARED: &[&str] = &[
-        "CLOUD_FORMATION_TEMPLATE",
-        "TERRAFORM_OPEN_SOURCE",
-        "TERRAFORM_CLOUD",
-        "EXTERNAL",
-    ];
-    SHARED
-        .contains(&product_type)
-        .then(|| product_type.to_string())
-}

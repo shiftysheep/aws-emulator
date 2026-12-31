@@ -164,6 +164,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // WHAT the runs are performed against, decided on the same footing: the target
+        // definition carries the address the service reaches the target at, so a base URL that
+        // names no reachable service is a parameter specified incorrectly, whatever
+        // configuration or name the request asked for
+        // ([`crate::state::target_definition_rejection`]). Read before anything is inserted,
+        // because "the target and type cannot" be changed afterwards.
+        if let Some(reason) = crate::state::target_definition_rejection(&input.target) {
+            audit(ctx, &results_log_group, "refused_target_definition_invalid");
+            return Err(CreateExperimentErrorModeled::ValidationException(
+                ValidationException {
+                    message: reason,
+                    error_code: None,
+                },
+            )
+            .into());
+        }
+
         // "Retrying with the same token returns the original" — the `@idempotencyToken` a
         // create carries makes a retry answer the experiment that token already created
         // rather than minting a second one. A token whose experiment has since been deleted

@@ -41,9 +41,17 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+/// How this service words a request the framework refused before any handler ran: where a
+/// constraint broken inside a collection is stated, which value the clause quotes, and the
+/// order an enumerated type's values are listed in.
+mod stated_constraints;
+/// Every operation, served behind the shared wrapper that reads the collection a grouped
+/// clause quotes off the request ([`stated_constraints`] words it).
+mod submitted_collections;
 
 /// This service's own `aws.api#service$endpointPrefix`, the name that identifies it
 /// among the six services that sign as `chime`.
@@ -61,6 +69,13 @@ const OWN_ENDPOINT_PREFIX: &str = "messaging-chime";
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same modelled operations the generated table holds, each served so that a
+    /// constraint clause states the collection and the value the REQUEST carried
+    /// ([`submitted_collections`]). Keyed by the routing key the protocol resolves — the key
+    /// the generated table uses — and built from the SAME shared engine, so a wrapped
+    /// operation reads and writes the one store. Built once here, never per request, because
+    /// [`Service::override_operation`] hands back a borrow of it.
+    served: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -79,6 +94,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
             crate::state::publish_owned_resource_kinds(&directory);
         }
         Self {
+            served: submitted_collections::operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -138,12 +154,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: every request is served by the operation the generated table
+        // resolves for it — the key below is the one that table's own protocol reads, and the
+        // operation it names is the one served — behind the shared wrapper that reads the
+        // collection a constraint clause quotes off the request
+        // ([`submitted_collections`]), which no wording seam is handed. A key the model does
+        // not name resolves to `None` here exactly as it does in the generated table, so the
+        // router's routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.served.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -155,8 +174,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // requirement clause — so the whole body below is the two RENDERINGS that
         // envelope's interpolated slots take, stated once in `service-common` for
         // every service on a JSON protocol (this one answers restJson1) rather than
-        // spelled here. See [`stated_refusal`].
-        stated_refusal(refusal)
+        // spelled here. See [`stated_constraints`].
+        stated_constraints::stated(refusal)
     }
 
     fn override_routing_error(
@@ -186,48 +205,4 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let _ = error;
         None
     }
-}
-
-/// `refusal` stated the way this service states a boundary constraint refusal, or `None`
-/// for a refusal that is not one (an unauthenticated caller keeps the framework's 403 and
-/// its wording).
-///
-/// The envelope is the framework's and is NOT restated here: same HTTP 400, same
-/// `ValidationException` code, same `N validation error(s) detected: ` prefix, same
-/// `Value '<value>' at '<member>' failed to satisfy constraint: <requirement>` clause, same
-/// member paths and same requirement sentences. What this service states is the RENDERING
-/// of two of that clause's interpolated slots, and each is a value a client matches on
-/// verbatim:
-///
-/// * the REQUIREMENT slot for a `@pattern`: the expression is quoted as the API publishes
-///   it, WITHOUT the `^` / `$` the model wraps it in to turn Smithy's find into a
-///   whole-value match. That pair is how a model spells "the whole value matches", not part
-///   of the character grammar the service publishes, so a client that lifts the expression
-///   out of the message and re-validates locally gets the one the API documents rather than
-///   a doubly anchored one. The CHECK is unchanged: it still runs the model's pattern as
-///   written, anchors included.
-/// * the VALUE slot for a COLLECTION whose `@length` a request broke: a list or a map is
-///   quoted as the wire rendering of the collection the request carried (`[]` for an empty
-///   list, `{}` for an empty map), never as the walk's own `<n> items` / `<n> entries`
-///   summary of it — text no caller sent and no client can match the submitted value
-///   against. This seam is handed the violations and not the request they were found in, so
-///   the collections it can state are the ones that summary determines completely, which is
-///   the shared rule for this layer; a summary of any OTHER size needs the request's own
-///   elements, and the clause then names the member and the requirement and quotes nothing,
-///   which is the one thing that slot can report about a collection it cannot render.
-///
-/// Both renderings are shared by every service on a JSON protocol (this one answers
-/// restJson1), so both are reached in `service-common` rather than spelled here, and they
-/// cover every constrained member of every operation this service models — not the members
-/// a recording happened to break.
-fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
-    let Refusal::Invalid(violations) = refusal else {
-        return None;
-    };
-    let stated = violations
-        .iter()
-        .cloned()
-        .map(::service_common::validation_message::quoting_an_empty_submitted_collection)
-        .collect();
-    ::service_common::validation_message::aws_validation_refusal(&Refusal::Invalid(stated))
 }

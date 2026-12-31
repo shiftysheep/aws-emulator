@@ -168,15 +168,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`smithy_query(query="doc", shape="ListNotificationsInput", member="ResourceArn")`):
         // the two selectors name resources of DIFFERENT kinds, so a request setting both
         // asks two questions at once and is refused rather than answered by one of them.
-        // The finding is reported on both members, because either one is the caller's to
-        // drop.
+        // The sentence names both members, because either one is the caller's to drop, and
+        // the refusal carries no per-member finding: the rule is the relationship between
+        // the members rather than a bound on either one's value, so there is nothing for a
+        // client to look in `Fields` for and `Reason` is carried holding no value.
         if input.workload_id.is_some() && input.resource_arn.is_some() {
-            let fields: Vec<(String, String)> = [WORKLOAD_ID_MEMBER, RESOURCE_ARN_MEMBER]
-                .into_iter()
-                .map(|member| (member.to_string(), ONE_SELECTOR_MESSAGE.to_string()))
-                .collect();
             return Err(ListNotificationsErrorModeled::ValidationException(
-                crate::state::field_validation_exception(&fields),
+                crate::state::unstated_reason_exception(crate::state::only_one_member_sentence(&[
+                    WORKLOAD_ID_MEMBER,
+                    RESOURCE_ARN_MEMBER,
+                ])),
             )
             .into());
         }
@@ -328,13 +329,6 @@ const WORKLOAD_ID_MEMBER: &str = "WorkloadId";
 
 /// The member a selector finding names (`ListNotificationsInput$ResourceArn`).
 const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
-
-/// The sentence a request naming BOTH selectors is refused with: the rule the model states
-/// for them ("Only one of WorkloadID or ResourceARN should be specified",
-/// `smithy_query(query="doc", shape="ListNotificationsInput", member="ResourceArn")`), in
-/// the member spellings this API uses. One sentence for both members, because the rule is
-/// the relationship between them rather than a bound on either one's value.
-const ONE_SELECTOR_MESSAGE: &str = "Only one of WorkloadId or ResourceArn should be specified.";
 
 /// One resource whose lens reviews this report covers.
 ///

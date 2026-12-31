@@ -2607,9 +2607,35 @@ const IF_RANGE_HEADER: &str = "if-range";
 /// The value `query` states for the parameter `name`, for an operation whose input really
 /// binds that parameter — `None` for one that binds nothing from it, so no reading is ever
 /// made of a parameter another operation's query happens to carry under the same name.
+///
+/// The value is read the way the HTTP BINDING reads one ([`bound_query_spelling`]), because
+/// that is the text the member would have been bound to: a parameter this layer judges is
+/// judged in place of the codec, so the two have to read one query string one way or a value
+/// the codec cannot read reaches it anyway.
 fn bound_query_value(query: &str, input_schema: &Schema, name: &str) -> Option<String> {
     query_member(input_schema, name)?;
-    super::sigv4::query_parameter(query, name)
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(parameter, _)| bound_query_spelling(parameter) == name)
+        .map(|(_, value)| bound_query_spelling(value))
+}
+
+/// `text` as the HTTP query binding reads it: percent-decoded, with `+` standing for the SPACE
+/// it encodes.
+///
+/// A query component is `application/x-www-form-urlencoded`, where "the plus sign is
+/// interpreted as a space" — which is how the framework's own query binding reads a name and a
+/// value, so a parameter whose value this layer withholds from that binding has to be read the
+/// same way: `+1` is the text ` 1`, which is no integer, and judging it as the two characters
+/// `+1` would hand the codec a value it can only report as a parse failure of a Rust type.
+/// The plus goes back to a space BEFORE the escapes are decoded, so `%2B` stays the plus it
+/// encodes (the one reading `crate::state::url_decoded` makes of an encoded copy source).
+fn bound_query_spelling(text: &str) -> String {
+    match text.contains('+') {
+        true => super::sigv4::percent_decoded(&text.replace('+', " ")),
+        false => super::sigv4::percent_decoded(text),
+    }
 }
 
 /// The INPUT member `input_schema` binds to the request query parameter `name`, or `None` for
@@ -2854,6 +2880,53 @@ pub(crate) fn rejected_location_constraint(input_schema: &Schema) -> Option<Stri
 /// `CreateBucketConfiguration` as the `@httpPayload`) — the one document that carries a
 /// location constraint.
 const CREATE_BUCKET_CONFIGURATION_MEMBER: &str = "CreateBucketConfiguration";
+
+/// The member a create's configuration states the redundancy the bucket is kept with in, as the
+/// model declares it and as restXml spells its element
+/// (`smithy_query(query="shape",shape="BucketInfo")` reports `DataRedundancy`).
+pub(crate) const DATA_REDUNDANCY_MEMBER: &str = "DataRedundancy";
+
+/// The `<DataRedundancy>` the request's own document stated that is outside the set the model
+/// publishes for it, or `None` for a request that stated a published value, none at all, or no
+/// document.
+///
+/// The judgement the boundary would have made, made where the operation makes every other
+/// judgement about the bucket it is asked to create — the same seam the location constraint is
+/// judged through ([`rejected_location_constraint`]): the NAME a create asks for is judged
+/// before the document it carries (`crate::ops::create_bucket`), and a value the boundary
+/// refuses is refused before any handler runs, so a create whose name S3 can hold no bucket
+/// under would be answered about its document instead of about its name. The value is withheld
+/// from the codec ([`without_element`] drops the element and leaves the rest
+/// of the configuration for the codec to read), so the handler sees the member as ABSENT and
+/// tells the two apart by this reading.
+///
+/// An element the document states with NO TEXT in it names no redundancy either, and is read
+/// here as the empty value it states: the text reading cannot report one (an element with no
+/// text has no text event to read), so the document is walked for the element itself
+/// ([`states_element`], the same XML reader the codec reads it with).
+///
+/// The set is the GENERATED one the model's own enum produced
+/// ([`crate::ops::types::DATA_REDUNDANCY_VALUES`]), the same set the validating walk judges the
+/// member by, so the two cannot drift and nothing outside it is ever stored.
+///
+/// `input_schema` is the operation's own, so the judgement is made only for an operation whose
+/// document declares that member — every other operation's request is untouched.
+pub(crate) fn rejected_data_redundancy(input_schema: &Schema) -> Option<String> {
+    if !carries_xml_document_payload(input_schema)
+        || !input_schema
+            .members()
+            .iter()
+            .any(|member| member.member_name() == Some(CREATE_BUCKET_CONFIGURATION_MEMBER))
+    {
+        return None;
+    }
+    let spelled = spelled_in_request(DATA_REDUNDANCY_MEMBER).or_else(|| {
+        request_document()
+            .filter(|document| states_element(document, DATA_REDUNDANCY_MEMBER))
+            .map(|_| String::new())
+    })?;
+    (!crate::ops::types::DATA_REDUNDANCY_VALUES.contains(&spelled.as_str())).then_some(spelled)
+}
 
 /// The document the codec is handed in place of a create configuration naming a location S3
 /// cannot create a bucket in: the container with no member in it, exactly as a website
@@ -3979,6 +4052,41 @@ pub fn withheld_query_value(parameter: &str) -> Option<String> {
             .iter()
             .find(|(withheld, _)| withheld == parameter)
             .map(|(_, value)| value.clone())
+    })
+}
+
+/// The PAGE BOUNDS this service takes as a QUERY PARAMETER, as S3's refusal of one names the
+/// argument it rejected — every count a listing of this service bounds a page by
+/// ([`QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER`] is where each is withheld from the codec).
+const PAGE_BOUND_PARAMETERS: [&str; 6] = [
+    crate::state::MAX_KEYS_ARGUMENT,
+    crate::state::MAX_UPLOADS_ARGUMENT,
+    crate::state::MAX_PARTS_ARGUMENT,
+    crate::state::MAX_BUCKETS_ARGUMENT,
+    crate::state::MAX_DIRECTORY_BUCKETS_ARGUMENT,
+    crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT,
+];
+
+/// The PAGE BOUND the request this thread is serving stated with text that states no count at
+/// all, as `(the parameter, the text as sent)` — or `None` for a request stating none, and for
+/// one whose bounds are all readable as counts.
+///
+/// Read off the values WITHHELD from the codec ([`withheld_query_value`]), through the one
+/// reading of which text states no integer ([`crate::state::withholds_integer_argument`], with
+/// the EMPTY text left out: a bound stated with no text at all bounds no page and such a
+/// request is served, which is why it is withheld and not refused).
+///
+/// What this is for: a listing whose page bound states no count is refused for the PAGE BOUND
+/// before any other parameter of the same request — recorded behaviour, and the order the
+/// listings themselves judge the pair in (`crate::ops::list_objects_v2`). The handlers answer
+/// that refusal for themselves; this is the one place the refusal can also be answered where
+/// the BOUNDARY would otherwise speak first about another parameter of the same listing
+/// (`crate::service::unreadable_page_bound_refusal` words it).
+pub(crate) fn unreadable_page_bound() -> Option<(&'static str, String)> {
+    PAGE_BOUND_PARAMETERS.into_iter().find_map(|parameter| {
+        let value = withheld_query_value(parameter)?;
+        (!value.is_empty() && crate::state::withholds_integer_argument(&value))
+            .then_some((parameter, value))
     })
 }
 

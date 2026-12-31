@@ -376,7 +376,16 @@ async fn a_quoted_pattern_is_the_expression_the_whole_value_must_match() {
             case: "an expression the model anchors INSIDE each alternative is quoted verbatim",
             method: "POST",
             path: "/untagResource".to_string(),
-            body: Some(json!({ "resourceARN": "not a taggable arn!!", "tagKeys": ["Team"] })),
+            // A guardrail ARN of this plane, whose identifier is outside the
+            // `guardrail/[a-z0-9]+` the expression states for that type: the resource TYPE is
+            // one this plane's tagging surface addresses, so the call is this service's (the
+            // segment is shared with `bedrock-data-automation`, which serves a target neither
+            // plane addresses — `src/service/data_automation_tagging.rs` states that rule),
+            // and the value still misses the expression.
+            body: Some(json!({
+                "resourceARN": "arn:aws:bedrock:us-east-1:000000000000:guardrail/NOT-LOWER-CASE",
+                "tagKeys": ["Team"],
+            })),
             member: "resourceARN",
             expression: TAGGABLE_RESOURCE_ARN,
         },

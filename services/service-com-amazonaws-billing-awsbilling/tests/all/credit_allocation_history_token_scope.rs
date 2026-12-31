@@ -47,7 +47,8 @@ const SCOPE_CREDIT_FILTER: &str = "credit filter";
 /// which a token minted for ANOTHER selection must not be answered with: that
 /// token IS one this service minted, and what makes it unusable is the sequence
 /// it is a cut point of.
-const UNUSABLE_TOKEN_REFUSAL: &str = "nextToken is not a token this service issued";
+const UNUSABLE_TOKEN_REFUSAL: &str =
+    service_com_amazonaws_billing_awsbilling::state::PAGE_TOKEN_REFUSAL;
 
 /// The `ValidationExceptionReason` a refusal about a member carries.
 const REASON_FIELD: &str = "fieldValidationFailed";

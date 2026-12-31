@@ -7,10 +7,10 @@
 //! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a value no position of this
-//! enumeration can be placed for names no position INSIDE it: this read, which refuses no token,
-//! answers the END of the enumeration the request names — every reported list present and EMPTY
-//! with no token (`crate::unresumable_page_token`). WHICH selection the request
-//! names is no part of that
+//! enumeration can be placed for continues no walk this service is keeping: this read, which
+//! refuses no token, answers it the first page of the selection the request names, the page the
+//! same request without the member is served (`crate::unresumable_page_token`). WHICH selection the
+//! request names is no part of that
 //! decision, so the rule holds for the relationship selections too — "the operation returns
 //! information about the \"children\" alarms of the alarm you specify"
 //! (`DescribeAlarmsInput$ChildrenOfAlarmName`) and "the composite alarms that have AlarmRule
@@ -19,8 +19,8 @@
 //! nothing else.
 //!
 //! What a client gets from it: a walker of a composite alarm's tree that replays a stale,
-//! truncated, logged or rewritten token is told that walk is over rather than being handed the
-//! related alarms it has already seen, which it would then walk again.
+//! truncated, logged or rewritten token is handed the related alarms that walk selects rather than
+//! a silent empty page it cannot tell from an alarm with no relationships at all.
 //!
 //! The rows span what the rule generalises over: WHICH relationship the request asks for and how
 //! many alarms of which kinds it holds (a composite alarm's two metric children and its composite
@@ -134,9 +134,9 @@ async fn given_alarm_tree(router: &MultiServiceRouter) {
 ///
 /// Every cursor this listing mints is hexadecimal text, so none of these carries one: a word is no
 /// hexadecimal value at all, `fffe` is hexadecimal whose bytes are no text, and the blobs are the
-/// forms a token travels in between systems. Each names no position of the relationship it was
-/// asked for, so each is read as an absent member. The EMPTY member is offered
-/// separately below, because it is no continuation at all — `NextToken` declares no constraint, so
+/// forms a token travels in between systems. Each continues no relationship walk this service is
+/// keeping, so each is read as an absent member — as the EMPTY member, offered
+/// separately below, is too: `NextToken` declares no constraint, so
 /// an empty value satisfies the schema and the only page it can name is the first.
 fn carrying_no_cursor(minted: &str) -> Vec<(String, String)> {
     vec![
@@ -174,7 +174,7 @@ fn request(member: &str, named: &str, page_size: Option<i64>) -> Value {
 }
 
 #[tokio::test]
-async fn a_next_token_a_relationship_read_cannot_place_ends_the_walk() {
+async fn a_next_token_a_relationship_read_cannot_place_is_served_its_first_page() {
     let router = build_router();
     given_alarm_tree(&router).await;
 
@@ -272,25 +272,25 @@ async fn a_next_token_a_relationship_read_cannot_place_ends_the_walk() {
                 )
                 .await;
                 // The answer is a page, not a refusal: every list the read reports is present,
-                // and the value names no position inside the relationship's enumeration, so what
-                // it asks for is the END of it — every list empty, and no token.
+                // and the value continues no walk of this relationship, so what it asks for is
+                // the page the same request without the member asks for.
                 for member in MEMBERS {
-                    assert_eq!(
-                        answered.get(member).and_then(Value::as_array),
-                        Some(&vec![]),
-                        "case {case:?}: expected {member} present and empty, got {answered}"
+                    assert!(
+                        answered.get(member).and_then(Value::as_array).is_some(),
+                        "case {case:?}: expected {member} present, got {answered}"
                     );
                 }
                 assert_eq!(
-                    next_token(&answered),
-                    None,
-                    "case {case:?}: the page that ends a walk owes no token, got {answered}"
+                    page(&answered),
+                    expected,
+                    "case {case:?}: expected the first page of the relationship {expected:?}, got \
+                     {answered}"
                 );
             }
 
-            // The EMPTY member is no continuation at all and asks for the FIRST page, which is
-            // what tells the pages above apart: they answer a value carrying no cursor of this
-            // read's own.
+            // The EMPTY member is no continuation at all and asks for the FIRST page too, which
+            // is the page every value above is answered: this read tells a cursor of its own apart
+            // from everything else, and nothing else apart from an absent member.
             let empty = ok(
                 &router,
                 "DescribeAlarms",
@@ -319,7 +319,7 @@ async fn a_next_token_a_relationship_read_cannot_place_ends_the_walk() {
 #[tokio::test]
 async fn a_cursor_a_relationship_read_minted_still_resumes_where_it_points() {
     // The other half of the rule: a token that IS readable names a position, so a relationship
-    // walk advances through the alarms it holds rather than ending early — which is what makes the
+    // walk advances through the alarms it holds rather than restarting — which is what makes the
     // pages above an answer to the UNREADABLE value and not to every token. Rows differ along the
     // relationship walked and the page size it uses.
     let router = build_router();

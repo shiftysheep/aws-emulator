@@ -1097,8 +1097,9 @@ fn token_exception(operation: &str, reason: &str) -> String {
     format!("Pagination token exception in operation '{operation}': {reason}")
 }
 
-/// The reason clause a token whose wrapper does not decode at all is refused with.
-const DECODING_REASON: &str = "decoding error; possible tampering detected";
+/// The reason clause a token carrying no encryption schema version at all is refused with —
+/// one whose characters are not the token encoding, or one too short to hold the version.
+const DECODING_REASON: &str = "invalid payload (no encryption schema version)";
 /// The reason clause a token whose sealed payload does not open is refused with.
 const DECRYPTION_REASON: &str = "decryption error";
 
@@ -2644,10 +2645,12 @@ async fn a_pattern_refusal_quotes_the_expression_the_api_publishes() {
         bearer: CREATOR.to_string(),
         clause: pattern_clause("not-an-arn", "appInstanceArn", PUBLISHED_CHIME_ARN_PATTERN),
     });
-    // A member of the same shape as the one above, in the same body, so the rule is not
-    // keyed to one member name.
+    // A member of the same shape as the one above, in a LIST in the same body: a constraint
+    // one ELEMENT of a list broke is stated at the LIST, quoting the collection the request
+    // carried and nesting the element shape's whole declared set — so the rule is not keyed to
+    // one member name, and the expression is still the published one inside that set.
     cases.push(BoundaryCase {
-        label: "CreateChannel: a MemberArn element in the body".to_string(),
+        label: "CreateChannel: a MemberArns element in the body".to_string(),
         method: "POST",
         uri: "/channels".to_string(),
         body: Some(json!({
@@ -2657,11 +2660,11 @@ async fn a_pattern_refusal_quotes_the_expression_the_api_publishes() {
             "MemberArns": ["not-an-arn"],
         })),
         bearer: CREATOR.to_string(),
-        clause: pattern_clause(
-            "not-an-arn",
-            // The walk numbers a list's positions from 1.
-            "memberArns.1.member",
-            PUBLISHED_CHIME_ARN_PATTERN,
+        clause: format!(
+            "Value '[not-an-arn]' at 'memberArns' failed to satisfy constraint: Member must \
+             satisfy constraint: [Member must have length less than or equal to 1600, Member \
+             must have length greater than or equal to 5, Member must satisfy regular \
+             expression pattern: {PUBLISHED_CHIME_ARN_PATTERN}, Member must not be null]"
         ),
     });
 

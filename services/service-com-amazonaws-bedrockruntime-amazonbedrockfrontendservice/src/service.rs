@@ -98,6 +98,10 @@ mod apply_guardrail_body;
 /// does not declare, written over the body the framework's serializer rendered.
 mod converse_usage_body;
 
+/// Whether IAM lets a request run the inference it asks for: the decision every
+/// model-invocation operation takes before anything is generated for the call.
+pub mod inference_authorization;
+
 use crate::ops::converse_stream::ConverseStream;
 use crate::ops::invoke_model_with_bidirectional_stream::InvokeModelWithBidirectionalStream;
 use crate::ops::invoke_model_with_response_stream::InvokeModelWithResponseStream;

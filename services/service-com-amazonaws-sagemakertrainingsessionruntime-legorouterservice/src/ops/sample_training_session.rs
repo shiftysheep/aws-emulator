@@ -9,8 +9,8 @@
 //! the session, else the base model the control plane recorded for it — and every refusal
 //! around it come from persisted session state
 //! ([`crate::state::resolve_sample_checkpoint`]); the body that arrives is then the
-//! model's to judge ([`crate::state::inference_request`]), which is where a request
-//! naming no model is refused.
+//! model's to judge ([`crate::state::inference_request`]), which is where a request the
+//! model cannot serve is refused.
 //!
 //! No language model runs inside this emulator, so the text of the chat completion it
 //! answers ([`crate::state::chat_completion_body`]) says exactly that; everything around
@@ -208,6 +208,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this comes after resolution: "The service passes the request and response bodies
         // to and from the model without modification."
         let request = crate::state::inference_request(input.body.as_deref()).map_err(refuse)?;
+        // There is no stream to deliver a fault in band on this surface, so a body asking
+        // for more per-token alternatives than one token can be reported with is one of the
+        // operation's own errors.
+        if let Some(message) = request.logprobs_over_limit() {
+            return Err(refuse(crate::state::SampleRefusal::Validation(message)));
+        }
         let Some(completion) = crate::state::chat_completion(&request, &served_model, now) else {
             return Err(SampleTrainingSessionErrorModeled::InternalServerException(
                 InternalServerException {

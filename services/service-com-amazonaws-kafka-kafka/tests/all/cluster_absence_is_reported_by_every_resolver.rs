@@ -9,13 +9,15 @@
 //! the reference it was handed and reports one this endpoint's Region holds no cluster
 //! under as the absence it is — HTTP 404 `NotFoundException`, the service's one fixed
 //! not-found sentence, the member that carried the reference named in
-//! `invalidParameter` — whichever part of the cluster the call acts on, the
-//! connectivity its clients reach it over included. The permission such a call rests on
+//! `invalidParameter` — whichever part of the cluster the call acts on. The permission
+//! such a call rests on
 //! is the caller's own identity-based document, which is in force whether or not the
 //! cluster exists, so an absent cluster is never reported as a decision about
 //! permissions; and because it is not, the code the caller reads back is one the
 //! operation's own modelled error set declares, which is what an SDK's typed
-//! exception dispatch can match.
+//! exception dispatch can match. The one surface outside the rule is the one clients
+//! CONNECT TO a cluster over, whose calls a document attached to the cluster grants
+//! (`connectivity_absent_cluster_refusal.rs` owns those).
 //!
 //! The rows differ along what the rule generalises over: the OPERATION that resolves
 //! the reference (every cluster-addressed operation of this service whose model
@@ -88,26 +90,10 @@ impl Resolver {
 }
 
 /// Every cluster-addressed operation of this service whose model declares
-/// `NotFoundException`, with that declared error set.
+/// `NotFoundException` and whose grant rests on the CALLER's own documents, with that
+/// declared error set.
 fn resolvers() -> Vec<Resolver> {
     vec![
-        Resolver {
-            operation: "UpdateConnectivity",
-            method: "PUT",
-            uri: "/v1/clusters/{}/connectivity",
-            body: Some(json!({
-                "currentVersion": VERSION_TOKEN,
-                "connectivityInfo": { "publicAccess": { "type": "SERVICE_PROVIDED_EIPS" } },
-            })),
-            modelled_errors: &[
-                "BadRequestException",
-                "ForbiddenException",
-                "InternalServerErrorException",
-                "NotFoundException",
-                "ServiceUnavailableException",
-                "UnauthorizedException",
-            ],
-        },
         Resolver {
             operation: "DescribeCluster",
             method: "GET",
@@ -324,9 +310,7 @@ async fn every_cluster_resolver_reports_an_absent_cluster_as_the_absence() {
     // CONTROL: the cluster this endpoint DOES hold is reported to each of those calls
     // as the cluster it is — neither absent nor a decision about permissions — so the
     // rows above are answers about the target rather than about a service refusing
-    // everything. What each call then makes of the request is its own suite's; the
-    // connectivity writer is followed through here, accepted and read back through the
-    // cluster's own reader once the clock has made its change due.
+    // everything. What each call then makes of the request is its own suite's.
     for resolver in resolvers() {
         let body = resolver.body.as_ref().map(|body| {
             let mut body = body.clone();
@@ -353,27 +337,5 @@ async fn every_cluster_resolver_reports_an_absent_cluster_as_the_absence() {
             reply.status,
             reply.body
         );
-        if resolver.operation == "UpdateConnectivity" {
-            assert_eq!(
-                reply.status, 200,
-                "case \"a cluster this endpoint holds\"/UpdateConnectivity: expected the update \
-                 to be accepted, got {} {}",
-                reply.status, reply.body
-            );
-            let settled = poll_until_active(&emulator, &live, "the accepted update").await;
-            assert_ne!(
-                settled, live_version,
-                "case \"a cluster this endpoint holds\": an accepted update must move the \
-                 cluster's version, got {settled:?}"
-            );
-            let described = emulator.describe(&live).await;
-            assert_eq!(
-                described.at("/clusterInfo/brokerNodeGroupInfo/connectivityInfo/publicAccess/type"),
-                &json!("SERVICE_PROVIDED_EIPS"),
-                "case \"a cluster this endpoint holds\": expected the applied connectivity to \
-                 read back, got {}",
-                described.body
-            );
-        }
     }
 }

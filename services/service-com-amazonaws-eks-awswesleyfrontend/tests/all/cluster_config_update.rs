@@ -224,6 +224,25 @@ async fn update_config(
     .await
 }
 
+/// Hold the cluster `name` where its create left it — still being created — so the state
+/// refusals of that span are READ rather than raced: every move this service's clock owes
+/// a record falls due inside the gap before the accepting caller's next request, so a
+/// suite that has to observe one mid-move drives the clock.
+fn hold_creating(engine: &Arc<engine::InMemoryEngine>, name: &str) {
+    crate::wire::hold_cluster_activation(engine, REGION, name, crate::wire::not_yet_due());
+}
+
+/// Drive the clock PAST the instant the cluster `name` was owed `ACTIVE` at, so the next
+/// call materialises that move — the release of [`hold_creating`].
+fn release_creating(engine: &Arc<engine::InMemoryEngine>, name: &str) {
+    crate::wire::hold_cluster_activation(
+        engine,
+        REGION,
+        name,
+        SystemTime::now() - Duration::from_secs(1),
+    );
+}
+
 /// Wait out the span the clock owes a newly created cluster before it is `ACTIVE`,
 /// plus a margin so the test does not race the due instant.
 async fn settle_creation() {
@@ -978,7 +997,7 @@ async fn a_change_that_cannot_be_made_is_refused_with_its_own_modelled_error() {
 /// it `ACTIVE`.
 #[tokio::test]
 async fn a_cluster_that_is_not_active_cannot_take_a_change() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let created = create(&router, "not-yet-active").await;
     assert_eq!(
         created.status, 200,
@@ -990,6 +1009,7 @@ async fn a_cluster_that_is_not_active_cannot_take_a_change() {
         "setup: a new cluster is CREATING, got {:?}",
         created.cluster()["status"]
     );
+    hold_creating(&engine, "not-yet-active");
 
     let body = serde_json::json!({ "deletionProtection": true });
     let refused = update_config(&router, "not-yet-active", &body).await;
@@ -1003,7 +1023,7 @@ async fn a_cluster_that_is_not_active_cannot_take_a_change() {
         "expected InvalidRequestException for a non-ACTIVE cluster, got {reported:?}"
     );
 
-    settle_creation().await;
+    release_creating(&engine, "not-yet-active");
     let accepted = update_config(&router, "not-yet-active", &body).await;
     assert_eq!(
         accepted.status, 200,
@@ -1015,7 +1035,7 @@ async fn a_cluster_that_is_not_active_cannot_take_a_change() {
 /// absorbed: the idempotency token is what tells the two apart.
 #[tokio::test]
 async fn one_update_at_a_time_and_a_retried_call_is_absorbed() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let created = create(&router, "one-at-a-time").await;
     assert_eq!(
         created.status, 200,
@@ -1035,6 +1055,15 @@ async fn one_update_at_a_time_and_a_retried_call_is_absorbed() {
     assert_eq!(
         first.status, 200,
         "expected 200 from the first UpdateClusterConfig, got {first:?}"
+    );
+    // The update is HELD in flight, so the rows that read a cluster with one running
+    // read it rather than racing the span it completes in.
+    crate::wire::hold_cluster_update(
+        &engine,
+        REGION,
+        "one-at-a-time",
+        &first.update_id(),
+        crate::wire::not_yet_due(),
     );
 
     // The SDK resends the same `clientRequestToken` when it retries, so the retry is
@@ -1078,8 +1107,15 @@ async fn one_update_at_a_time_and_a_retried_call_is_absorbed() {
         "expected ResourceInUseException while an update runs, got {reported:?}"
     );
 
-    // And once the first update has completed, the cluster takes another.
-    settle_update().await;
+    // And once the first update has completed, the cluster takes another: the clock is
+    // driven past the instant that update was owed its terminal status at.
+    crate::wire::hold_cluster_update(
+        &engine,
+        REGION,
+        "one-at-a-time",
+        &first.update_id(),
+        SystemTime::now() - Duration::from_secs(1),
+    );
     let third = update_config(
         &router,
         "one-at-a-time",

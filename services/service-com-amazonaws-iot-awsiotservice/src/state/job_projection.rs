@@ -214,15 +214,41 @@ pub fn job_progress(job: &RegisteredJob, executions: &JobExecutionStore, now: i6
     for record in executions.executions_of_job(&job.job_id) {
         tally.count(record, now);
     }
-    job_progress_from_tally(job, &tally)
+    job_progress_from_tally(job, &tally, now)
+}
+
+/// When the rollout of a job that has NO executions at all is finished with: one rollout
+/// span after the job was created.
+///
+/// A job's fan-out is work the service carries out after the call that schedules it returns
+/// (`service_common::iot_job_executions::JobExecutionRecord::progress_counted_at` defers an
+/// execution's own count by the same span), so the rollout of a job whose targets name no
+/// device is finished a span after the create rather than at the instant of it: a caller
+/// reading straight after `CreateJob` still sees the job in the status its creator recorded,
+/// and is handed the finished one from that instant on, whether or not anybody asked in
+/// between.
+fn rolled_out_at(job: &RegisteredJob) -> i64 {
+    job.created_at
+        .saturating_add(::service_common::iot_job_executions::ROLLOUT_SPAN_SECONDS)
 }
 
 /// [`job_progress`] for a job whose executions are ALREADY counted
 /// ([`tally_job_executions`]) — the one place the rules above are applied, so a reader of
 /// one job and a reader of every job report one status for one record.
-pub fn job_progress_from_tally(job: &RegisteredJob, tally: &JobExecutionTally) -> JobProgress {
-    let completed =
-        !job.is_terminal() && job.is_snapshot() && tally.total > 0 && tally.pending == 0;
+pub fn job_progress_from_tally(
+    job: &RegisteredJob,
+    tally: &JobExecutionTally,
+    now: i64,
+) -> JobProgress {
+    // A SNAPSHOT job is finished once NONE of its executions is still pending — including a
+    // job that has no execution at all, which is a job whose targets named no device: "will
+    // be complete after all those things specified as targets have completed the job"
+    // (`Job$targetSelection`) is satisfied by every one of no things, so there is nothing
+    // left for the job to wait on and it completes on its own. The one difference is WHEN:
+    // a job with executions is finished when its last execution finished, and a job with
+    // none when its own rollout was ([`rolled_out_at`]).
+    let rolled_out = tally.total > 0 || now >= rolled_out_at(job);
+    let completed = !job.is_terminal() && job.is_snapshot() && tally.pending == 0 && rolled_out;
     let status = if completed {
         iot_jobs::JOB_STATUS_COMPLETED.to_string()
     } else {
@@ -239,8 +265,9 @@ pub fn job_progress_from_tally(job: &RegisteredJob, tally: &JobExecutionTally) -
     let is_concurrent = status != iot_jobs::JOB_STATUS_COMPLETED;
     JobProgress {
         status,
-        // The job was completed when its last execution finished.
-        completed_at: completed.then_some(tally.finished_at).flatten(),
+        // The job was completed when its last execution finished, and a job no execution
+        // was ever created for when its own rollout was ([`rolled_out_at`]).
+        completed_at: completed.then(|| tally.finished_at.unwrap_or_else(|| rolled_out_at(job))),
         details: tally.details.clone(),
         is_concurrent,
     }

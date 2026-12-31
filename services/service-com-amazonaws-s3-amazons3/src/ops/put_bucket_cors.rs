@@ -6,6 +6,12 @@
 //! replacing whatever the bucket held, and answers 200 with an empty body. `GetBucketCors`
 //! reads the same state back.
 //!
+//! A rule's `MaxAgeSeconds` is read over the whole lexical space the published schema gives
+//! that element, which the 32-bit width of the member it binds does not narrow: a cache time
+//! past that width is a document S3 serves, and the rule is stored at the figure the member
+//! holds (`crate::service::wire`'s document normalisation does the folding, before the codec
+//! reads the document).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

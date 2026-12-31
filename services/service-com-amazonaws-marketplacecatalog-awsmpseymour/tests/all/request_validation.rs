@@ -51,9 +51,10 @@ const REGION: &str = "eu-west-1";
 
 /// The syntax the service publishes for a catalog NAME, written out here rather than
 /// read from the crate so a wrong implementation cannot make this suite pass by quoting
-/// its own pattern. It is WIDER in characters and narrower in length than the modelled
-/// `Catalog` `@pattern` (`^[a-zA-Z]+$`, `@length 1..64`), which is why the model's
-/// pattern cannot be what a caller is told to satisfy.
+/// its own pattern. It is the modelled `Catalog` `@pattern` character for character,
+/// whose own `{1,47}` is the length a catalog name may be; the member is judged by a
+/// handler so that a value outside it carries the modelled `ValidationException` and its
+/// 422 rather than the request boundary's own status.
 const CATALOG_PATTERN: &str =
     r"^(?![.-])(?!.*[.-]{2})(?![0-9]+\.[0-9.]+$)[a-zA-Z0-9.-]{1,47}(?<![.-])$";
 

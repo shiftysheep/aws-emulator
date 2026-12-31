@@ -241,9 +241,8 @@ impl UserSelector {
                     .iter()
                     .find(|supported| supported.eq_ignore_ascii_case(&attribute.attribute_path))
                     .ok_or_else(|| {
-                        Self::validation(format!(
-                            "AlternateIdentifier.UniqueAttribute.AttributePath must be one of {}",
-                            USER_UNIQUE_ATTRIBUTE_PATHS.join(", ")
+                        Self::validation(crate::state::not_a_unique_attribute_message(
+                            &attribute.attribute_path,
                         ))
                     })?;
                 // Both supported attributes are string-typed in the model (`UserName`,

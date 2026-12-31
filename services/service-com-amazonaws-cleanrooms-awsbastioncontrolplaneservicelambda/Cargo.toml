@@ -42,6 +42,9 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # analysis can import are the workspace's own in-memory ones, and every bound (wall clock,
 # steps, memory, recursion, output size) lives in host code no analysis can reach.
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# Carries this service's own Smithy model into the build compressed, so the refusal wording
+# can read which of its members are `@sensitive` (`service::withheld_members`).
+smithy-model-embed = { path = "../smithy-model-embed" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
@@ -83,6 +86,8 @@ parquet = { version = "60.2", default-features = false, features = [
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Writes the facts-only, compressed copy of the model `service::withheld_members` embeds.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # `sha2`/`base64`: the digest an artifact's hash is expected to carry, computed in the test

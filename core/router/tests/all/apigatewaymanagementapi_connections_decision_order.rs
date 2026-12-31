@@ -438,7 +438,9 @@ fn each_connections_decision_is_taken_before_every_later_one() {
                 .enable_time()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async { the_ladder().await });
+            crate::sized_thread::driving(&runtime, async {
+                the_ladder().await;
+            });
         })
         .expect("spawn the sized thread")
         .join()

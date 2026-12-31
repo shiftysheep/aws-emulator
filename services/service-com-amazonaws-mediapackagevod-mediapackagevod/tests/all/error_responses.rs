@@ -377,13 +377,13 @@ async fn an_empty_id_is_attributed_to_the_id_member() {
         assert_shape(&answer, case, UNPROCESSABLE);
         assert_eq!(
             answer.errors(),
-            json!({ "id": ["must not be empty"] }),
+            json!({ "id": [vod::NO_VALUE_PHRASE] }),
             "case {case:?}: expected the violation attributed to `id`, got {}",
             answer.errors()
         );
         assert_eq!(
             answer.message(),
-            "id must not be empty",
+            format!("id {}", vod::NO_VALUE_PHRASE),
             "case {case:?}: expected the member-and-constraint message, got {:?}",
             answer.message()
         );

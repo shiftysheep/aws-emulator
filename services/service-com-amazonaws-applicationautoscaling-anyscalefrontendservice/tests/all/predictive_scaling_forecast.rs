@@ -918,25 +918,35 @@ async fn a_predictive_configuration_takes_only_the_modelled_enum_values() {
     // ForecastAndScale) and `PredictiveScalingMaxCapacityBreachBehavior` (HonorMaxCapacity |
     // IncreaseMaxCapacity) — and the forecast READS the breach behaviour, so a value outside
     // the enum cannot be stored to be resolved later.
-    let rows: &[(&str, &str, &str, u16)] = &[
-        ("the other mode", "Mode", "ForecastAndScale", 200),
-        ("a mode outside the enum", "Mode", "ForecastAndHope", 400),
+    //
+    // `MaxCapacityBuffer` is "required if the `MaxCapacityBreachBehavior` property is set to
+    // `IncreaseMaxCapacity`, and cannot be used otherwise", so the row naming that behaviour
+    // names a buffer with it; that pairing itself is pinned by
+    // [`crate::policy_configuration_pairings`].
+    let rows: &[(&str, &str, &str, Option<i64>, u16)] = &[
+        ("the other mode", "Mode", "ForecastAndScale", None, 200),
+        ("a mode outside the enum", "Mode", "ForecastAndHope", None, 400),
         (
             "the other breach behaviour",
             "MaxCapacityBreachBehavior",
             "IncreaseMaxCapacity",
+            Some(10),
             200,
         ),
         (
             "a breach behaviour outside the enum",
             "MaxCapacityBreachBehavior",
             "RaiseTheRoof",
+            None,
             400,
         ),
     ];
-    for (case, member, value, expected) in rows {
+    for (case, member, value, buffer, expected) in rows {
         let mut configuration = metric_pair_configuration();
         configuration[*member] = json!(value);
+        if let Some(buffer) = buffer {
+            configuration["MaxCapacityBuffer"] = json!(buffer);
+        }
         let mut request = target.clone();
         request["PolicyName"] = json!("enumerated");
         request["PolicyType"] = json!("PredictiveScaling");

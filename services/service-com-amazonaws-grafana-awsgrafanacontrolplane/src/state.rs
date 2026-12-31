@@ -57,6 +57,25 @@ pub use pattern_refusal::{pattern_sentence, value_outside_pattern};
 pub mod server_fault;
 pub use server_fault::ServerFault;
 
+/// The DNS names a workspace PUBLISHES for its own Grafana endpoint, and the address each one
+/// resolves to, as the resolvers of this emulator ask for them.
+pub mod published_names;
+pub use published_names::register_published_names;
+
+/// WHAT a `CreateWorkspace` `clientToken` names — the workspace its create minted and the
+/// fingerprint of the request it was presented with — so a reuse is judged as a retry or as
+/// a conflict.
+pub mod idempotent_create;
+pub use idempotent_create::{create_fingerprint, IdempotentCreate};
+
+/// The error CHANNEL the `/tags/{resourceArn}` operations answer through, and the class the
+/// resource-tagging layer in front of them refuses an ARN naming no resource in.
+pub mod tagging_refusal;
+pub use tagging_refusal::{
+    TaggingError, INVALID_RESOURCE_ARN, TAG_BAD_SYNTAX_SENTENCE, TAG_NOT_FOUND_CODE,
+    TAG_NOT_FOUND_SENTENCE,
+};
+
 /// The Grafana versions this emulator supports, OLDEST FIRST.
 ///
 /// This is the emulator's single statement of the supported set: the catalogue
@@ -95,10 +114,9 @@ pub const DEFAULT_WORKSPACE_CONFIGURATION: &str = "{}";
 /// The labels the host AMAZON MANAGED GRAFANA publishes for a workspace carries after the
 /// workspace's own id: `<workspaceId>.grafana-workspace.<region>.amazonaws.com`.
 ///
-/// That host resolves nowhere near this process, so it is NOT what this emulator announces
-/// ([`announced_endpoint`] is): it is kept because this emulator also ANSWERS it, for a
-/// client whose own resolver points the name here — the second addressing
-/// [`crate::service::workspace_api`] serves ([`workspace_id_at_endpoint_host`]).
+/// It is what every projection of a workspace ANNOUNCES as its `endpoint`
+/// ([`announced_endpoint`]) and what this emulator READS BACK off a request addressed to
+/// that name ([`workspace_id_at_endpoint_host`]), so one spelling serves both directions.
 pub const WORKSPACE_ENDPOINT_LABEL: &str = "grafana-workspace";
 
 /// The DNS suffix an AWS endpoint host ends in, after the region label.
@@ -341,7 +359,19 @@ pub const MAX_TAG_VALUE_LENGTH: usize = 256;
 
 /// The resource-type segment of an Amazon Managed Grafana workspace ARN:
 /// `arn:aws:grafana:<region>:<account>:/workspaces/<workspace-id>`.
+///
+/// It is also the first path segment of every route this service binds beneath the
+/// collection (`smithy_query(query="digest")`), which is what
+/// [`crate::service::identity_gate`] reads a workspace out of.
 pub const WORKSPACE_ARN_RESOURCE_TYPE: &str = "workspaces";
+
+/// The first path segment of the TAG PLANE's one route, `/tags/{resourceArn}`, shared by
+/// `TagResource`, `UntagResource` and `ListTagsForResource`.
+pub const TAG_PLANE_SEGMENT: &str = "tags";
+
+/// The first path segment of the version catalogue's route, `/versions`, which names a
+/// workspace in a query parameter rather than in its path.
+pub const VERSIONS_PLANE_SEGMENT: &str = "versions";
 
 /// This service's `arnNamespace` (`smithy_query(query="service_info")`): the
 /// service segment of every ARN it publishes, and the prefix of every IAM action
@@ -922,17 +952,18 @@ impl Workspace {
     }
 
     /// The `WorkspaceDescription` the create / describe / update / delete
-    /// operations return, announced on an emulator reached at `authority`.
+    /// operations return, announced in the `region` the request was served in.
     ///
-    /// The endpoint is composed per read rather than stored, because what it has to name is
-    /// an address the client READING it can dial ([`announced_endpoint`]).
-    pub fn to_description(&self, authority: &str) -> WorkspaceDescription {
+    /// The endpoint is composed per read rather than stored, because what it names is this
+    /// workspace's own DNS name in the region the reading request was signed for
+    /// ([`announced_endpoint`]).
+    pub fn to_description(&self, region: &str) -> WorkspaceDescription {
         WorkspaceDescription {
             account_access_type: Some(self.account_access_type.clone()),
             created: ::aws_smithy_types::DateTime::from(self.created),
             data_sources: self.data_sources.clone(),
             description: self.description.clone(),
-            endpoint: workspace_endpoint(authority),
+            endpoint: workspace_endpoint(&self.id, region),
             grafana_version: self.grafana_version.clone(),
             id: self.id.clone(),
             modified: ::aws_smithy_types::DateTime::from(self.modified),
@@ -976,13 +1007,13 @@ impl Workspace {
         }
     }
 
-    /// The `WorkspaceSummary` projection `ListWorkspaces` returns, announced on an emulator
-    /// reached at `authority` (see [`Workspace::to_description`]).
-    pub fn to_summary(&self, authority: &str) -> WorkspaceSummary {
+    /// The `WorkspaceSummary` projection `ListWorkspaces` returns, announced in the
+    /// `region` the request was served in (see [`Workspace::to_description`]).
+    pub fn to_summary(&self, region: &str) -> WorkspaceSummary {
         WorkspaceSummary {
             created: ::aws_smithy_types::DateTime::from(self.created),
             description: self.description.clone(),
-            endpoint: workspace_endpoint(authority),
+            endpoint: workspace_endpoint(&self.id, region),
             grafana_version: self.grafana_version.clone(),
             id: self.id.clone(),
             modified: ::aws_smithy_types::DateTime::from(self.modified),
@@ -1131,10 +1162,10 @@ pub struct ComAmazonawsGrafanaAwsgrafanacontrolplaneState {
     /// `ListWorkspaces` the stable total order its pagination token indexes
     /// into — ids sort in the order they were minted.
     pub workspaces: BTreeMap<String, Workspace>,
-    /// A `CreateWorkspace` `clientToken` to the workspace that token created,
-    /// so a repeated create answers with the first workspace instead of a
-    /// second one.
-    pub idempotency_tokens: HashMap<String, String>,
+    /// A `CreateWorkspace` `clientToken` to the create that token names: the workspace it
+    /// created, and the FINGERPRINT of the request it was presented with, so a replay
+    /// carrying different parameters is refused rather than minting a second workspace.
+    pub idempotency_tokens: HashMap<String, IdempotentCreate>,
     /// The counter workspace ids are minted from.
     pub workspace_id_seq: u64,
 }
@@ -1217,7 +1248,8 @@ impl ComAmazonawsGrafanaAwsgrafanacontrolplaneState {
             .collect();
         for id in released {
             self.workspaces.remove(&id);
-            self.idempotency_tokens.retain(|_, held| held != &id);
+            self.idempotency_tokens
+                .retain(|_, held| held.workspace_id != id);
         }
     }
 }
@@ -1225,17 +1257,15 @@ impl ComAmazonawsGrafanaAwsgrafanacontrolplaneState {
 /// The workspace id the endpoint host `host` names, or `None` when `host` is not a
 /// workspace endpoint host of this service at all.
 ///
-/// The host Amazon Managed Grafana itself publishes for a workspace,
-/// `<workspaceId>.grafana-workspace.<region>.amazonaws.com`, read back: the first label must
-/// be a `WorkspaceId`, the next must be [`WORKSPACE_ENDPOINT_LABEL`], and the host must end
-/// in [`AWS_ENDPOINT_SUFFIX`] with a region label between them. Any `:port` a client
-/// carried in its `Host` header is cut off first, and the comparison is
+/// The host Amazon Managed Grafana publishes for a workspace, and the one every projection
+/// of a workspace announces ([`announced_endpoint::workspace_endpoint`]), read back: the
+/// first label must be a `WorkspaceId`, the next must be [`WORKSPACE_ENDPOINT_LABEL`], and
+/// the host must end in [`AWS_ENDPOINT_SUFFIX`] with a region label between them. Any
+/// `:port` a client carried in its `Host` header is cut off first, and the comparison is
 /// case-insensitive because a DNS name is.
 ///
-/// That host is NOT what this emulator ANNOUNCES ([`announced_endpoint`] is): nothing here
-/// answers for a name in a zone Amazon Web Services publishes its own endpoints in, so a
-/// client handed one would leave this emulator entirely. It is read because this emulator
-/// still ANSWERS it, for a client whose own resolver points the name at this process.
+/// This is what says WHICH workspace a Grafana HTTP API request to the announced endpoint
+/// addresses, exactly as it does on the real service.
 pub fn workspace_id_at_endpoint_host(host: &str) -> Option<String> {
     let host = host.rsplit('@').next().unwrap_or(host);
     let host = host.split(':').next().unwrap_or(host);
@@ -1628,6 +1658,29 @@ pub fn workspace_in_flight(workspace: &Workspace) -> Option<ConflictException> {
         })
 }
 
+/// The modelled `ConflictException` for a `CreateWorkspace` that presented a `clientToken`
+/// already bound to a create carrying DIFFERENT parameters.
+///
+/// `clientToken` is `@idempotencyToken` on an `@idempotent` operation, so the token NAMES
+/// one create: presenting it with other parameters asks for a second create under a name
+/// that is already spoken for, which is the inconsistent state `ConflictException`
+/// (`@httpError` 409) is modelled for. Nothing is minted for such a request, and the
+/// workspace the token already names is left exactly as it was.
+///
+/// The sentence is FIXED text, naming neither the token nor the parameters that differed:
+/// `resourceId` and `resourceType` describe the resource the error is associated with, which
+/// is the workspace the token is already bound to.
+pub fn duplicate_create_request(workspace_id: &str) -> ConflictException {
+    ConflictException {
+        message: DUPLICATE_CREATE_REQUEST.to_string(),
+        resource_id: workspace_id.to_string(),
+        resource_type: WORKSPACE_RESOURCE_TYPE.to_string(),
+    }
+}
+
+/// The sentence [`duplicate_create_request`] states: fixed text, with no variable part.
+pub const DUPLICATE_CREATE_REQUEST: &str = "Duplicate request for workspace";
+
 /// The modelled `ServiceQuotaExceededException` for a request that would take a
 /// quota of this service past its bound.
 ///
@@ -1995,72 +2048,34 @@ pub fn organizational_units_required(
     })
 }
 
-/// The modelled `ValidationException` for a request that would leave
-/// `organizationRoleName` on a workspace whose `permissionType` is not
-/// `CUSTOMER_MANAGED`, or `None` when the record the request leaves behind admits the
-/// member.
+/// The modelled `ValidationException` for a request that SETS `permissionType` to
+/// `CUSTOMER_MANAGED` without naming a `workspaceRoleArn` in that same request, or `None`
+/// when the request does not set that permission type or does name the role.
 ///
-/// The member "can only be used with a workspace that has the `permissionType` set to
-/// `CUSTOMER_MANAGED`", which is a condition on the RECORD and not on the call that
-/// writes it: every writer of a workspace judges the member against the permission type
-/// its own request leaves behind — the one it sets, or the one already stored — so a
-/// combination one writer refuses cannot reach the store through another for
-/// `DescribeWorkspace` to report. A member an earlier call stored keeps the record it was
-/// admitted on, because no writer moves a record away from `PERMISSION_TYPE_CUSTOMER_MANAGED`
-/// — `UpdateWorkspaceRequest$permissionType` reserves that conversion to the console — so
-/// the member each call carries is what each call has to judge. `reason` is
-/// `FIELD_VALIDATION_FAILED` and the field list names the member at fault, exactly as this
-/// service's other member refusals do.
-pub fn organization_role_name_not_permitted(
-    organization_role_name: Option<&str>,
-    permission_type_after: &str,
-) -> Option<ValidationException> {
-    if organization_role_name.is_none() || permission_type_after == PERMISSION_TYPE_CUSTOMER_MANAGED
-    {
-        return None;
-    }
-    Some(ValidationException {
-        message: format!(
-            "organizationRoleName can only be used with a workspace whose \
-             permissionType is {PERMISSION_TYPE_CUSTOMER_MANAGED}"
-        ),
-        reason: "FIELD_VALIDATION_FAILED".to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: "organizationRoleName".to_string(),
-            message: format!(
-                "permitted only when permissionType is {PERMISSION_TYPE_CUSTOMER_MANAGED}"
-            ),
-        }]),
-    })
-}
-
-/// The modelled `ValidationException` for a request that would leave a workspace whose
-/// `permissionType` is `CUSTOMER_MANAGED` holding NO `workspaceRoleArn`, or `None` when
-/// the record the request leaves behind satisfies the member.
+/// `permissionType` states the rule as one about the CALL: a request that specifies
+/// `CUSTOMER_MANAGED` "must also specify a `workspaceRoleArn` for a role that you will manage
+/// for the workspace to use when accessing those datasources and notification channels". So
+/// the pair is judged on what THE REQUEST carries, not on what the record would end up
+/// holding: a caller switching a workspace to customer managed has to state the role
+/// explicitly rather than inherit one an earlier call stored, which is what keeps it from
+/// binding the workspace to a role it never named. Both writers of the record \u2014
+/// `CreateWorkspace`, whose `permissionType` the model marks `@required`, and
+/// `UpdateWorkspace`, which carries it only when the request sets it \u2014 make that judgement
+/// through this one construction.
 ///
-/// `workspaceRoleArn` states the condition as one on the RECORD — "If this workspace has
-/// `permissionType` `CUSTOMER_MANAGED`, then this role is required" — and
-/// `permissionType` states it from the call's side, that a create through this API "must
-/// also specify a `workspaceRoleArn`". So every writer of a workspace judges the pair
-/// against the permission type and the role its own request leaves behind — the ones it
-/// sets, or the ones already stored — and a combination one writer refuses cannot reach
-/// the store through another for `DescribeWorkspace` to report. `reason` is
-/// `FIELD_VALIDATION_FAILED` and the field list names the member at fault, exactly as
-/// this service's other member refusals do.
+/// `reason` is `FIELD_VALIDATION_FAILED` and the field list names the member at fault,
+/// exactly as this service's other member refusals do.
 pub fn workspace_role_arn_required(
-    permission_type_after: &str,
-    workspace_role_arn_after: Option<&str>,
+    permission_type_set: Option<&str>,
+    workspace_role_arn_set: Option<&str>,
 ) -> Option<ValidationException> {
-    if permission_type_after != PERMISSION_TYPE_CUSTOMER_MANAGED
-        || workspace_role_arn_after.is_some()
+    if permission_type_set != Some(PERMISSION_TYPE_CUSTOMER_MANAGED)
+        || workspace_role_arn_set.is_some()
     {
         return None;
     }
     Some(ValidationException {
-        message: format!(
-            "workspaceRoleArn is required when permissionType is \
-             {PERMISSION_TYPE_CUSTOMER_MANAGED}"
-        ),
+        message: WORKSPACE_ROLE_ARN_REQUIRED.to_string(),
         reason: "FIELD_VALIDATION_FAILED".to_string(),
         field_list: Some(vec![ValidationExceptionField {
             name: "workspaceRoleArn".to_string(),
@@ -2068,6 +2083,10 @@ pub fn workspace_role_arn_required(
         }]),
     })
 }
+
+/// The sentence [`workspace_role_arn_required`] states: fixed text, with no variable part.
+pub const WORKSPACE_ROLE_ARN_REQUIRED: &str =
+    "When the permissionType is CUSTOMER_MANAGED a Workspace Role ARN should be provided.";
 
 /// The modelled `ValidationException` for a `vpcConfiguration` one of whose id lists
 /// carries the same id twice, or `None` when every entry of both lists is distinct.
@@ -2160,22 +2179,50 @@ pub fn out_of_bounds_tag_in<'a>(
         .find_map(|(key, value)| out_of_bounds_tag(key, value))
 }
 
-/// The modelled `ValidationException` for a `resourceArn` that names no taggable
-/// Grafana resource.
+/// The modelled `ValidationException` for a `licenseType` outside the value set
+/// `LicenseType` declares.
 ///
-/// `ValidationException$reason` is `FIELD_VALIDATION_FAILED`, and the field list
-/// names the member at fault, exactly as the other refusals in this service do.
-pub fn not_a_workspace_arn(arn: &str) -> ValidationException {
+/// `AssociateLicense$licenseType` and `DisassociateLicense$licenseType` are both
+/// `@httpLabel` members targeting `LicenseType`
+/// (`smithy_query(query="operation",operation="AssociateLicense,DisassociateLicense")`), so
+/// a value outside that enum is refused before either handler reads anything. Recorded
+/// behaviour: the service states that refusal about the LICENCE rather than in the generic
+/// member-constraint sentence — the fixed text below followed by the value the request's own
+/// path segment carried, which is the only variable part.
+///
+/// `reason` is `FIELD_VALIDATION_FAILED` and the field list names the member at fault,
+/// exactly as this service's other member refusals do.
+pub fn license_type_invalid(member: &str, license_type: &str) -> ValidationException {
     ValidationException {
-        message: format!("{arn} is not the ARN of an Amazon Managed Grafana workspace"),
+        message: format!("{INVALID_LICENSE_TYPE} {license_type}"),
         reason: "FIELD_VALIDATION_FAILED".to_string(),
         field_list: Some(vec![ValidationExceptionField {
-            name: "resourceArn".to_string(),
-            message: format!(
-                "must be an ARN of the form arn:aws:grafana:<region>:<account>:/{WORKSPACE_ARN_RESOURCE_TYPE}/<workspaceId>"
-            ),
+            name: member.to_string(),
+            message: format!("{INVALID_LICENSE_TYPE} {license_type}"),
         }]),
     }
+}
+
+/// The fixed part of [`license_type_invalid`]'s sentence; the value from the request follows
+/// it.
+pub const INVALID_LICENSE_TYPE: &str = "License type requested is invalid. Requested license \
+                                        type:";
+
+/// The member both licence operations carry the licence type in, and the only member this
+/// service states [`license_type_invalid`] for.
+pub const LICENSE_TYPE_MEMBER: &str = "licenseType";
+
+/// Whether `value` READS as an ARN at all: six colon-separated fields of which the first is
+/// `arn`, whatever they name.
+///
+/// What it tells apart is the tag plane's two refusals of a `resourceArn`: a value it could
+/// not read as an ARN is a refusal of the value's SYNTAX, while one it read and resolved to
+/// no resource of this service is a refusal of what that ARN names (see
+/// [`tagging_refusal`]). Neither the partition, the service, the region nor the account is
+/// matched here — that is what [`workspace_id_in_arn`] decides.
+pub fn reads_as_an_arn(value: &str) -> bool {
+    let mut fields = value.splitn(6, ':');
+    fields.next() == Some("arn") && fields.clone().count() == 5
 }
 
 /// The modelled `ValidationException` for a `nextToken` that `operation` never issued.

@@ -487,28 +487,6 @@ fn map_key_clause(quoted: Option<&str>) -> String {
     )
 }
 
-/// The attribute-value frame that OBJECT rendering writes a value in: every field of the
-/// service's own attribute value object, in its order, `field` carrying `value` and every
-/// other unset. Written out here rather than read off the crate under test, so the RENDERING
-/// is what these rows are held to.
-fn attribute_value_frame(field: &str, value: &str) -> String {
-    const FIELDS: [&str; 16] = [
-        "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
-        "dOUBLESET", "m", "l", "nULL", "bOOL",
-    ];
-    let rendered: Vec<String> = FIELDS
-        .iter()
-        .map(|declared| {
-            if *declared == field {
-                format!("{declared}={value}")
-            } else {
-                format!("{declared}=null")
-            }
-        })
-        .collect();
-    format!("AttributeValue({})", rendered.join(", "))
-}
-
 #[tokio::test]
 async fn a_request_items_key_that_addresses_no_table_is_refused_as_a_map_key() {
     let router = emulator();
@@ -563,9 +541,8 @@ async fn a_request_items_key_that_addresses_no_table_is_refused_as_a_map_key() {
         )
         .await;
         let written = format!(
-            "{{{key}=[WriteRequest(putRequest=PutRequest(item={{pk={}}}, \
-             workloadProfileName=null), deleteRequest=null)]}}",
-            attribute_value_frame("s", "one")
+            "{{{}:[{{\"PutRequest\":{{\"Item\":{{\"pk\":{{\"S\":\"one\"}}}}}}}}]}}",
+            serde_json::Value::String(key.clone())
         );
         assert_eq!(
             (code.as_str(), stated.as_str()),

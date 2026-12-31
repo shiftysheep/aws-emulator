@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProvisioningArtifact
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProvisioningArtifact`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProvisioningArtifact::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +154,213 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProvisioningArtifact` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProvisioningArtifactErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProvisioningArtifact"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let mut state = state.lock();
+        let now = std::time::SystemTime::now();
+
+        // `IdempotencyToken` is `@idempotencyToken`: "if multiple requests differ only by
+        // the idempotency token, the same response is returned for each repeated request"
+        // — so a token already spent on THIS request REPLAYS the version it minted rather
+        // than minting a second one, while the same token spent on other parameters asks
+        // for a different version and is refused as a bad parameter
+        // (`crate::state::TOKEN_PARAMETER_MISMATCH`), the one reading of a spent token
+        // every create of this service makes. A token whose version has since been deleted
+        // is no longer a replay and falls through to a fresh create.
+        let fingerprint = crate::state::request_fingerprint(&[
+            ("ProductId", &input.product_id),
+            (
+                "Parameters.Name",
+                input.parameters.name.as_deref().unwrap_or_default(),
+            ),
+            (
+                "Parameters.Description",
+                input.parameters.description.as_deref().unwrap_or_default(),
+            ),
+            (
+                "Parameters.Type",
+                input.parameters.r#type.as_deref().unwrap_or_default(),
+            ),
+            (
+                "Parameters.Info",
+                &crate::state::rendered_map(
+                    input
+                        .parameters
+                        .info
+                        .as_ref()
+                        .into_iter()
+                        .flatten()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                ),
+            ),
+            (
+                "Parameters.DisableTemplateValidation",
+                match input.parameters.disable_template_validation {
+                    true => "true",
+                    false => "false",
+                },
+            ),
+            (
+                "AcceptLanguage",
+                input.accept_language.as_deref().unwrap_or_default(),
+            ),
+        ]);
+        match state.replayed_provisioning_artifact(&input.idempotency_token, &fingerprint) {
+            crate::state::TokenedCreate::Replayed(artifact) => return Ok(created(artifact, now)),
+            crate::state::TokenedCreate::Mismatched => {
+                return Err(
+                    CreateProvisioningArtifactErrorModeled::InvalidParametersException(
+                        InvalidParametersException {
+                            message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
+                        },
+                    )
+                    .into(),
+                )
+            }
+            crate::state::TokenedCreate::Fresh => {}
+        }
+
+        // "Creates a provisioning artifact (also known as a version) for the specified
+        // product": the version lives ON that product, so a `ProductId` naming none this
+        // account holds has nothing to carry the version.
+        let Some(product) = state.products.get(&input.product_id) else {
+            return Err(
+                CreateProvisioningArtifactErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::product_not_found_message(&input.product_id)),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A version IS a template source: `ProvisioningArtifactProperties$Info` is where
+        // this request names it, and unlike `CreateProduct` this operation takes no
+        // `SourceConnection` to name one instead — so a request carrying no `Info` at all
+        // describes no version, which is the parameter error it models. A map that names
+        // one takes the same reading `CreateProduct` makes of the same member: its ENTRIES
+        // are not judged at create time (recorded behavior there: entries beyond the
+        // documented keys are served), the map being bounded at 1..100 entries by the
+        // request walk, and what the named source points at is resolved where a launch reads
+        // the template (`crate::state::template_source`).
+        let info: std::collections::BTreeMap<String, String> = input
+            .parameters
+            .info
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if info.is_empty() {
+            return Err(
+                CreateProvisioningArtifactErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(NO_TEMPLATE_SOURCE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The versions one product may carry, weighed before anything is stored, so a
+        // caller cannot grow the product past the bound by repeating the call. Unlike
+        // `CopyProduct`, this operation models the limit error.
+        if product.provisioning_artifacts.len() >= crate::state::MAX_PROVISIONING_ARTIFACTS_PER_PRODUCT
+        {
+            return Err(
+                CreateProvisioningArtifactErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "A product cannot carry more than {} provisioning artifacts.",
+                            crate::state::MAX_PROVISIONING_ARTIFACTS_PER_PRODUCT
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The product's own `ProductType`, read before the store is borrowed mutably: a
+        // version the request gives no `Type` carries the product's, where that name is
+        // also a `ProvisioningArtifactType` value.
+        let product_type = product.product_type.clone();
+
+        let artifact_id = state.next_provisioning_artifact_id();
+        let artifact = crate::state::ProvisioningArtifact {
+            id: artifact_id.clone(),
+            name: input.parameters.name,
+            description: input.parameters.description,
+            // The version's own `Type` when the request names one; otherwise the
+            // product's `ProductType`, but only where that name is also a
+            // `ProvisioningArtifactType` value, and `None` for a product type that names
+            // no artifact type rather than a value the model does not admit — the same
+            // derivation `CreateProduct` makes for the version it mints.
+            r#type: input
+                .parameters
+                .r#type
+                .or_else(|| crate::state::artifact_type_for_product_type(&product_type)),
+            // A created version can be provisioned, and nothing has deprecated it.
+            active: true,
+            guidance: crate::state::ARTIFACT_GUIDANCE_DEFAULT.to_string(),
+            created_time: now,
+            // "Creation has started; the version is not ready for use": the request is
+            // answered in the non-terminal `Status`, and the clock owes the transition to
+            // the terminal one.
+            available_at: now + crate::state::ARTIFACT_AVAILABLE_AFTER,
+            info,
+            // A created version is a copy of nothing, so it carries no copy lineage;
+            // only `CopyProduct` records one.
+            copied_from: None,
+            // A self-service action is associated with a version by an explicit call, so
+            // a version a create minted carries none.
+            service_action_ids: std::collections::BTreeSet::new(),
+        };
+        let output = created(&artifact, now);
+        // The version is attached to its product, which is the one place a version is
+        // stored and the one `ListProvisioningArtifacts` and every other read of the
+        // product's versions reads it from. The store has not been unlocked since the
+        // product was resolved above, so this is that same product, borrowed mutably.
+        let Some(product) = state.products.get_mut(&input.product_id) else {
+            return Err(
+                CreateProvisioningArtifactErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::product_not_found_message(&input.product_id)),
+                    },
+                )
+                .into(),
+            );
+        };
+        product.provisioning_artifacts.insert(artifact_id.clone(), artifact);
+        state.remember_provisioning_artifact_token(
+            input.idempotency_token,
+            artifact_id,
+            fingerprint,
+        );
+
+        Ok(output)
+    }
+}
+
+/// The sentence a request that names no template source at all is refused with: this
+/// operation's `Parameters` carries the `Info` map that IS the source, and there is no
+/// other member it could be named in. All fixed text — it names the member and nothing
+/// from the request.
+const NO_TEMPLATE_SOURCE: &str = "Parameters.Info cannot be null";
+
+
+/// This operation's answer for `artifact`: the version itself, the template source it was
+/// created with, and the `Status` of the create — derived from the clock, so the answer
+/// to a replay reports what the version has reached by then rather than what the first
+/// call answered.
+fn created(
+    artifact: &crate::state::ProvisioningArtifact,
+    now: std::time::SystemTime,
+) -> CreateProvisioningArtifactOutput {
+    CreateProvisioningArtifactOutput {
+        provisioning_artifact_detail: Some(artifact.detail()),
+        // "Specify the template source with one of the following options": where the
+        // version's template is read from, as a read of the version reports it rather than
+        // as the create named it (`crate::state::reported_artifact_info`).
+        info: Some(crate::state::reported_artifact_info(&artifact.info)),
+        status: Some(artifact.status(now).to_string()),
     }
 }

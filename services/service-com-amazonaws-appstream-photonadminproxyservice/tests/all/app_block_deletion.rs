@@ -22,7 +22,7 @@
 
 use serde_json::{json, Value};
 
-use crate::refusal_messages::refusal;
+use crate::refusal_messages::{refusal, APP_BLOCK_NOT_FOUND_STATUS};
 use crate::stack_fleet_lifecycle::Emulator;
 
 /// The account every emulator ARN and every refusal sentence names.
@@ -226,7 +226,7 @@ async fn an_app_block_an_application_holds_may_not_be_deleted_until_it_is_releas
                 case,
                 operation,
                 request,
-                400,
+                APP_BLOCK_NOT_FOUND_STATUS,
                 "ResourceNotFoundException",
             )
             .await;
@@ -268,7 +268,7 @@ async fn a_name_this_account_holds_no_app_block_under_is_not_found() {
             name,
             "DeleteAppBlock",
             json!({ "Name": name }),
-            400,
+            APP_BLOCK_NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         )
         .await;

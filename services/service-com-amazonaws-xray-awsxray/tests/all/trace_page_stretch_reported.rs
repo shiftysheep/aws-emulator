@@ -53,9 +53,9 @@ struct Row {
 }
 
 /// Windows spanning both branches of the rule and every placement of a bound on
-/// the clock's own buckets. `pages` counts the page-lengths the window reaches
-/// back through from its own end, which is what decides how many pages an empty
-/// store answers it in.
+/// the clock's own buckets. `pages` counts the page-length buckets of the clock
+/// the window reaches over, which is what decides how many pages an empty store
+/// answers it in.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -83,10 +83,12 @@ fn rows() -> Vec<Row> {
             pages: 1,
         },
         Row {
+            // One page-length off the grid reaches over two buckets of the clock,
+            // so it is two pages.
             label: "exactly one page-length, neither bound on a boundary",
             start: 1_500.0,
             end: 1_500.0 + HOUR,
-            pages: 1,
+            pages: 2,
         },
         Row {
             label: "a second more than one page-length, starting on a boundary",
@@ -101,10 +103,13 @@ fn rows() -> Vec<Row> {
             pages: 3,
         },
         Row {
+            // Four page-lengths off the grid reach over five buckets: the two
+            // partial ones at the window's ends and the three whole ones between
+            // them.
             label: "four page-lengths, neither bound on a boundary",
             start: 2_700.0,
             end: 2_700.0 + 4.0 * HOUR,
-            pages: 4,
+            pages: 5,
         },
         Row {
             label: "the widest window the read serves",

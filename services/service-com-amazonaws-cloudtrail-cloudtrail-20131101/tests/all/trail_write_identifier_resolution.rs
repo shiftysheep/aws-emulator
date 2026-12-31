@@ -12,12 +12,13 @@
 //! that resolves NO trail is `TrailNotFoundException` — so neither refusal swallows the
 //! other.
 //!
-//! What decides which of the two a cross-Region write gets is the FORM of the identifier,
-//! because the form decides what it resolves: a trail ARN carries a Region, so it names the
-//! trail of that name created in THAT Region — from every Region, since the ARN pins the
-//! one it is in — and nothing when that Region homes none; a bare name carries no Region, so
-//! it names the trail of that name the called Region can address, which beyond its home
-//! Region is only the shadow copy of a trail applying to all Regions.
+//! What decides which of the two a cross-Region write gets is what the CALLED Region
+//! resolves, which is the trails created there plus the shadow copy of every trail applying
+//! to all Regions: a trail ARN carries a Region, so it names the trail of that name created
+//! in THAT Region — and names it from another Region only where that trail reaches there,
+//! which a single-Region trail never does; a bare name carries no Region, so it names the
+//! trail of that name the called Region can address, which beyond its home Region is only
+//! the shadow copy of a trail applying to all Regions.
 //!
 //! The rows span that class along what the rule generalises over: the operation (the two
 //! whose not-found refusals state different subjects — a trail's ARN and its bare name),
@@ -117,10 +118,10 @@ fn home_region_message(called_region: &str, home_region: &str) -> String {
 }
 
 /// An identifier that resolves no trail at all is refused as a trail that does not exist —
-/// a name no Region homes, an ARN pinning a Region that homes none, and the bare name of a
-/// single-Region trail homed elsewhere — while an identifier that DOES resolve a trail of
-/// another Region, by that trail's own ARN or as a multi-Region trail's shadow copy, is
-/// refused with that trail's home Region.
+/// a name no Region homes, an ARN pinning a Region that homes none, and a single-Region
+/// trail homed elsewhere by either form of its identifier — while an identifier that DOES
+/// resolve a trail the called Region does not home, which is a multi-Region trail's shadow
+/// copy there, is refused with that trail's home Region.
 #[tokio::test]
 async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
     // The Region a trail of the name under test is homed in, and a third Region that
@@ -195,7 +196,10 @@ async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
                 "the home-Region ARN of a single-Region trail, called from elsewhere",
                 away_region,
                 single_region_arn.clone(),
-                Refusal::HomeRegion,
+                Refusal::NotFound {
+                    name: single_region_name.to_string(),
+                    arn: single_region_arn.clone(),
+                },
             ),
         ];
 

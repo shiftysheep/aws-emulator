@@ -361,10 +361,10 @@ async fn a_placed_members_node_is_published_at_an_own_address_and_named_by_its_v
                 );
             }
             assert_eq!(
-                across.insert(address.clone(), what.clone()),
+                across.insert(format!("{address}:{port}"), what.clone()),
                 None,
-                "case {:?}: {what} is {address:?}, which another node of the account already \
-                 publishes",
+                "case {:?}: {what} is {address:?}:{port}, which another node of the account \
+                 already publishes",
                 row.case
             );
 

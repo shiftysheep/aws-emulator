@@ -1611,7 +1611,7 @@ async fn sample_training_session_answers_from_the_sessions_checkpoint() {
         (
             "a well-formed ARN the session never wrote",
             format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:model-package/elsewhere/1"),
-            404,
+            400,
         ),
         ("an ARN that is not one", "checkpoint-1".to_string(), 400),
     ] {
@@ -1877,8 +1877,8 @@ async fn the_streaming_inference_call_refuses_what_the_synchronous_one_refuses()
         (
             "a well-formed ARN the session never wrote",
             format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:model-package/elsewhere/1"),
-            404,
-            "ResourceNotFoundException",
+            400,
+            "ValidationException",
         ),
         (
             "an ARN that is not one",

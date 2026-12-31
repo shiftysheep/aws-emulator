@@ -34,7 +34,7 @@ use webm_iterable::matroska_spec::{Master, MatroskaSpec};
 use webm_iterable::WebmIterator;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness};
-use crate::get_media::split_payload;
+use crate::get_media::{issued_fragment_number, split_payload};
 use crate::put_media_ingest::{cluster, ingest_headers, Cluster, Container};
 
 /// The epoch instant every capture instant in this suite is laid out from, on a whole
@@ -370,7 +370,7 @@ async fn each_chunks_metadata_is_carried_inside_that_chunks_segment() {
 
     for (index, row) in ROWS.iter().enumerate() {
         let name = format!("tag-placement-{index}");
-        harness.create_stream(&name).await;
+        let arn = harness.create_stream(&name).await;
         let frames = ingest(&harness, row.case, &name, row.clusters).await;
 
         let read = harness
@@ -399,7 +399,9 @@ async fn each_chunks_metadata_is_carried_inside_that_chunks_segment() {
             .iter()
             .map(|chunk| chunk.tag(FRAGMENT_NUMBER_TAG))
             .collect();
-        let expected: Vec<String> = (1..=row.clusters.len()).map(|at| at.to_string()).collect();
+        let expected: Vec<String> = (1..=row.clusters.len() as u64)
+            .map(|at| issued_fragment_number(&arn, at))
+            .collect();
         assert_eq!(
             numbers, expected,
             "case {:?}: expected the minted fragment numbers in order, got {numbers:?}",
@@ -439,7 +441,7 @@ async fn each_chunks_metadata_is_carried_inside_that_chunks_segment() {
 async fn every_selector_answers_its_chunks_framed_inside_their_segments() {
     let harness = Harness::new();
     let name = "tag-placement-selectors";
-    harness.create_stream(name).await;
+    let arn = harness.create_stream(name).await;
     let frames = ingest(
         &harness,
         "selectors",
@@ -479,7 +481,7 @@ async fn every_selector_answers_its_chunks_framed_inside_their_segments() {
             "FRAGMENT_NUMBER",
             serde_json::json!({
                 "StartSelectorType": "FRAGMENT_NUMBER",
-                "AfterFragmentNumber": "1",
+                "AfterFragmentNumber": issued_fragment_number(&arn, 1),
             }),
             Delivered::Exactly(2),
         ),
@@ -540,7 +542,7 @@ async fn media_that_is_no_matroska_document_still_carries_its_framing() {
     for held in [1usize, media.len()] {
         let case = format!("{held} opaque chunk(s)");
         let name = format!("opaque-media-{held}");
-        harness.create_stream(&name).await;
+        let arn = harness.create_stream(&name).await;
         harness.produce(Some(&name), None, &media[..held]);
 
         let response = harness
@@ -563,7 +565,7 @@ async fn media_that_is_no_matroska_document_still_carries_its_framing() {
         for (index, chunk) in chunks.iter().enumerate() {
             assert_eq!(
                 chunk.tag(FRAGMENT_NUMBER_TAG),
-                (index + 1).to_string(),
+                issued_fragment_number(&arn, index as u64 + 1),
                 "case {case:?}: chunk {index} must state the fragment number it was stored \
                  under, got {:?}",
                 chunk.tags

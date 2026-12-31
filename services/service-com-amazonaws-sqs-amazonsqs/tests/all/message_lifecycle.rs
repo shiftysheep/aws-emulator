@@ -976,28 +976,36 @@ async fn message_attribute_names_select_exactly_what_was_asked_for() {
 }
 
 /// Members `SendMessage` cannot honour are refused by name, not accepted and silently
-/// dropped on a 200: the list-valued message attributes and the value-less one the model
-/// documents as "Not implemented. Reserved for future use.", and the FIFO-only member a
-/// standard queue has no meaning for.
+/// dropped on a 200: the list-valued message attributes the model documents as "Not
+/// implemented. Reserved for future use." — which the operation answers as a list value it
+/// does not support — the value-less attribute, and the FIFO-only member a standard queue has
+/// no meaning for.
 #[tokio::test]
 async fn send_message_refuses_the_members_it_cannot_honour() {
     let sqs = Emulator::new();
     let url = sqs.create_queue("refusal-queue").await;
 
-    let attributes: [(&str, Value); 3] = [
+    // (label, the attribute map, the class the refusal carries)
+    let attributes: [(&str, Value, &str); 3] = [
         (
             "StringListValues",
             json!({ "many": { "DataType": "String.Array", "StringListValues": ["a", "b"] } }),
+            "UnsupportedOperation",
         ),
         (
             "BinaryListValues",
             json!({ "many": { "DataType": "Binary.Array", "BinaryListValues": ["3q2+7w=="] } }),
+            "UnsupportedOperation",
         ),
         // No value at all: there is no transport-type byte for "nothing", so SQS
         // defines no digest encoding for it.
-        ("no value", json!({ "empty": { "DataType": "String" } })),
+        (
+            "no value",
+            json!({ "empty": { "DataType": "String" } }),
+            "InvalidParameterValue",
+        ),
     ];
-    for (label, attribute) in &attributes {
+    for (label, attribute, code) in &attributes {
         let (status, answer) = sqs
             .call(
                 "SendMessage",
@@ -1010,7 +1018,7 @@ async fn send_message_refuses_the_members_it_cannot_honour() {
             .await;
         assert_eq!(
             (status, error_code(&answer).as_str()),
-            (400, "InvalidParameterValue"),
+            (400, *code),
             "case {label}: expected a refusal, got {status} {answer:?}"
         );
     }

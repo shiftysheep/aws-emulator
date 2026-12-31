@@ -21,7 +21,12 @@
 //! * `CheckpointDelay`: "if you specify a value for `CheckpointPercentages` and not for
 //!   `CheckpointDelay`, the `CheckpointDelay` defaults to `3600` (1 hour)", so a refresh
 //!   that stated thresholds runs under a delay either way
-//!   ([`DEFAULT_CHECKPOINT_DELAY`]).
+//!   ([`DEFAULT_CHECKPOINT_DELAY`]);
+//! * `ScaleInProtectedInstances` and `StandbyInstances`: each member's own enumeration
+//!   documents the behaviour the refresh runs under when the request names none — "Wait
+//!   (default)" on both — which is the behaviour this service really applies to a member of
+//!   either class ([`super::refresh_members::stated_behavior`] reads an unstated member as
+//!   that one).
 //!
 //! So a client that reads a running refresh back is told the effective value of each,
 //! never an absent member it would have to know the default of. The preferences are
@@ -31,9 +36,8 @@
 //!
 //! Every member the request DID state is kept exactly as written, including the ones this
 //! service applies no default to (`CheckpointPercentages`, `MaxHealthyPercentage`,
-//! `ScaleInProtectedInstances`, `StandbyInstances`, `BakeTime`): the group has no value of
-//! its own for any of them, so a refresh that states none runs under the service's own
-//! behaviour rather than a value invented here.
+//! `BakeTime`): the group has no value of its own for any of them, so a refresh that states
+//! none runs under the service's own behaviour rather than a value invented here.
 
 use crate::ops::types::{AlarmSpecification, RefreshPreferences};
 
@@ -118,6 +122,19 @@ pub fn effective(
     }
     preferences.skip_matching = Some(preferences.skip_matching.unwrap_or(DEFAULT_SKIP_MATCHING));
     preferences.auto_rollback = Some(preferences.auto_rollback.unwrap_or(DEFAULT_AUTO_ROLLBACK));
+    // The behaviour the refresh runs under for each class of member whose replacement needs
+    // the caller's leave: the one the request named, or the one that member's own enumeration
+    // documents as its default — which is the behaviour the refresh really applies to such a
+    // member ([`super::refresh_members::scale_in_protected_behavior`] and
+    // [`super::refresh_members::standby_behavior`] read an unstated member as that one), so a
+    // client reading the refresh back is told what it is doing rather than nothing at all.
+    if preferences.scale_in_protected_instances.is_none() {
+        preferences.scale_in_protected_instances =
+            Some(super::refresh_members::BEHAVIOR_WAIT.to_string());
+    }
+    if preferences.standby_instances.is_none() {
+        preferences.standby_instances = Some(super::refresh_members::BEHAVIOR_WAIT.to_string());
+    }
     if preferences.alarm_specification.is_none() {
         preferences.alarm_specification = Some(AlarmSpecification { alarms: None });
     }

@@ -509,8 +509,8 @@ async fn the_hop_limit_range_is_the_documented_one() {
 ///
 /// The rows differ along what makes the request bad: a word outside a setting's own
 /// catalog, the empty string and a catalog member in the wrong case, all refused by the
-/// modelled enum constraint before the handler runs and so carrying the boundary's
-/// `ValidationError`; a modify that names no setting at all, which asks for no
+/// modelled enum constraint before the handler runs and so carrying EC2's own
+/// `InvalidParameterValue`; a modify that names no setting at all, which asks for no
 /// modification and is refused with EC2's `MissingParameter`; and a dry run of each
 /// operation, which "would have succeeded" and so is refused with `DryRunOperation`. Every
 /// one is a 400 or a 412 — never a 501, which would say the operation is unimplemented.
@@ -527,21 +527,21 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
             "ModifyInstanceMetadataDefaults",
             vec![param("HttpTokens", "mandatory")],
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "the empty string",
             "ModifyInstanceMetadataDefaults",
             vec![param("HttpEndpoint", "")],
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a catalog member in the wrong case",
             "ModifyInstanceMetadataDefaults",
             vec![param("InstanceMetadataTags", "Enabled")],
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             // The hop limit is an integer member, so the word every enum setting takes for

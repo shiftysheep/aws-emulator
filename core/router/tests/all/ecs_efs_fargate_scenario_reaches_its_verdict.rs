@@ -449,6 +449,19 @@ fn efs_configuration(definition: &Value) -> Value {
     definition["volumes"][0]["efsVolumeConfiguration"].clone()
 }
 
+/// The same configuration as the STORED revision reports it: every member the registration
+/// declared, with the one member Amazon ECS resolves filled in —
+/// `EFSVolumeConfiguration$rootDirectory`, "If this parameter is omitted, the root of the Amazon
+/// EFS volume will be used. Specifying `/` will have the same effect as omitting this
+/// parameter."
+fn stored_efs_configuration(declared: &Value) -> Value {
+    let mut stored = declared.clone();
+    if stored.get("rootDirectory").is_none() {
+        stored["rootDirectory"] = json!("/");
+    }
+    stored
+}
+
 /// The volume configuration every revision of the chain mounts the file system through.
 fn volume(file_system_id: &str, access_point_id: &str) -> Value {
     json!({
@@ -1020,7 +1033,7 @@ async fn the_shared_file_system_chain_reaches_a_verdict() {
         .await;
         assert_eq!(
             efs_configuration(&described["taskDefinition"]),
-            mounted["efsVolumeConfiguration"],
+            stored_efs_configuration(&mounted["efsVolumeConfiguration"]),
             "case {case:?}: expected {family} to echo the volume configuration it was \
              registered with, got {described}"
         );
@@ -1158,7 +1171,8 @@ struct Echo {
 
 /// RULE: a stored revision reports the `efsVolumeConfiguration` it was registered with, member
 /// for member — the file system, the transit encryption, the port, the root directory and the
-/// authorization configuration's access point and IAM setting — and nothing it was not given.
+/// authorization configuration's access point and IAM setting — and nothing it was not given,
+/// save the one member Amazon ECS resolves for it ([`stored_efs_configuration`]).
 ///
 /// The rows span the forms that configuration takes: with and without an access point, with and
 /// without the IAM setting, transit encryption on, off and omitted, a transit encryption port,
@@ -1264,7 +1278,7 @@ async fn a_stored_revision_echoes_its_efs_volume_configuration() {
             let reported = efs_configuration(definition);
             assert_eq!(
                 reported,
-                volume["efsVolumeConfiguration"],
+                stored_efs_configuration(&volume["efsVolumeConfiguration"]),
                 "case {case:?}: expected {operation} to echo the volume configuration it was \
                  registered with, got {reported}",
                 case = row.case,

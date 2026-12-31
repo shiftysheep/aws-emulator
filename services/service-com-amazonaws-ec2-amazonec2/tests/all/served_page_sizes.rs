@@ -14,7 +14,8 @@
 //!    ([`service_com_amazonaws_ec2_amazonec2::service::page_size_window::PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE`]),
 //!    so the table below is read from it rather than written out twice;
 //! 2. the OTHER end of the same read's range still refuses, so the record widens one end of a
-//!    window rather than removing it;
+//!    window rather than removing it — and a read recorded at BOTH ends, which has no other end
+//!    left, still refuses a value that is no page size at all;
 //! 3. a page size the published range admits is served, and a value that is no page size at all
 //!    — a negative one — is still refused, so neither the rewriting the rule needs nor the
 //!    clamp changes what a well-formed request is answered.
@@ -74,6 +75,10 @@ const RESULT_ELEMENT: &[(&str, &str)] = &[
     ("DescribeDeclarativePoliciesReports", "reportSet"),
     ("GetImageFindings", "imageFindingSet"),
     ("GetManagedPrefixListEntries", "entrySet"),
+    (
+        "DescribeIamInstanceProfileAssociations",
+        "iamInstanceProfileAssociationSet",
+    ),
 ];
 
 /// The result element `operation` carries its page in.
@@ -184,16 +189,25 @@ async fn a_page_size_the_read_serves_is_answered_with_a_page() {
 async fn the_other_end_of_the_published_range_still_refuses() {
     let router = emulator();
     for served in PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE {
+        // A read whose service holds a request to NEITHER end of its published range carries one
+        // entry per end, so it has no other end left: what it still refuses is a value that is no
+        // page size at all.
+        let served_at_both_ends = PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE
+            .iter()
+            .filter(|other| other.operation == served.operation)
+            .count()
+            > 1;
         // The end of the range the record does NOT cover is the one a request still has to
         // stay inside. The bound itself comes from the model, so each read states its own.
-        let (max_results, published) = match served.bound {
+        let (max_results, published) = match (served_at_both_ends, served.bound) {
+            (true, _) => (-1_i64, "window"),
             // A read whose FLOOR is served beyond is still held to its published ceiling,
             // which this suite reads off the model through the request it sends: a page size
             // far above any page EC2 serves is outside every one of them.
-            PageSizeBound::Smallest => (1_000_001_i64, "ceiling"),
+            (false, PageSizeBound::Smallest) => (1_000_001_i64, "ceiling"),
             // A read whose CEILING is served beyond is still held to its published floor, and
             // a negative page size is no page size at all for any of them.
-            PageSizeBound::Largest => (-1_i64, "floor"),
+            (false, PageSizeBound::Largest) => (-1_i64, "floor"),
         };
         let case = format!(
             "{} with MaxResults={max_results} past its published {published}",

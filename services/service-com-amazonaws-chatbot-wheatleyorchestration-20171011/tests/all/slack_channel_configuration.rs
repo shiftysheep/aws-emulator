@@ -94,14 +94,18 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// A region-QUALIFIED chat-configuration ARN: a well-formed `ChatConfigurationArn` this
+/// service never mints, because a chat configuration is account-scoped.
 fn arn_in_region(region: &str, configuration_name: &str) -> String {
     format!(
         "arn:aws:chatbot:{region}:{ACCOUNT}:chat-configuration/slack-channel/{configuration_name}"
     )
 }
 
+/// The ARN a create mints: AWS Chatbot is partition-scoped, so the region segment is
+/// EMPTY.
 fn expected_arn(configuration_name: &str) -> String {
-    arn_in_region(REGION, configuration_name)
+    format!("arn:aws:chatbot::{ACCOUNT}:chat-configuration/slack-channel/{configuration_name}")
 }
 
 /// One row of the create table: the request body, and the configuration it must leave
@@ -427,7 +431,7 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
     create_ok(&router, &minimal_create("paged-1")).await;
     create_ok(&router, &minimal_create("paged-2")).await;
 
-    // A cursor is one of this region's configuration ARNs; every row below is a string
+    // A cursor is one of this account's configuration ARNs; every row below is a string
     // that is not one, however well formed it looks.
     let cases: Vec<(&str, String)> = vec![
         ("not base64 at all", "not-a-token".to_string()),
@@ -436,7 +440,7 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
             aws_smithy_types::base64::encode("AAAA"),
         ),
         (
-            "base64 of an ARN from another region's scan",
+            "base64 of a region-qualified ARN this service never mints",
             aws_smithy_types::base64::encode(arn_in_region("eu-west-1", "paged-1")),
         ),
         (
@@ -824,13 +828,14 @@ async fn an_arn_no_configuration_was_ever_created_for_is_not_found() {
 }
 
 #[tokio::test]
-async fn a_configuration_belongs_to_the_region_its_request_was_signed_for() {
+async fn a_configuration_is_account_scoped_whatever_region_its_request_was_signed_for() {
     let router = router();
-    // Chat configurations are regional, so ONE name can exist once per region and each
-    // instance is only listed in its own.
+    // Chat configurations are account-scoped, so ONE name is ONE configuration for the
+    // whole account: the first create mints it and every later one, signed for whatever
+    // region, collides with it and every region lists the same single configuration.
     let regions = ["us-east-1", "eu-west-1", "ap-southeast-2"];
 
-    for region in regions {
+    for (index, region) in regions.iter().enumerate() {
         let (status, body) = call_in_region(
             &router,
             region,
@@ -838,16 +843,29 @@ async fn a_configuration_belongs_to_the_region_its_request_was_signed_for() {
             &minimal_create("shared-name"),
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "region {region:?}: the same name in another region is not a conflict, got \
-             {status} with {body}"
-        );
-        assert_eq!(
-            body["ChannelConfiguration"]["ChatConfigurationArn"],
-            json!(arn_in_region(region, "shared-name")),
-            "region {region:?}: the minted ARN must carry the signing region, got {body}"
-        );
+        if index == 0 {
+            assert_eq!(
+                status, 200,
+                "region {region:?}: the first create of the name must succeed, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                body["ChannelConfiguration"]["ChatConfigurationArn"],
+                json!(expected_arn("shared-name")),
+                "region {region:?}: the minted ARN must carry an empty region segment, got {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 409,
+                "region {region:?}: the same name is the same configuration, so the create \
+                 must be refused, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ConflictException",
+                "region {region:?}: expected a ConflictException, got {body}"
+            );
+        }
     }
 
     for region in regions {
@@ -863,13 +881,13 @@ async fn a_configuration_belongs_to_the_region_its_request_was_signed_for() {
         assert_eq!(
             listed.len(),
             1,
-            "region {region:?}: a listing holds only its own region's configurations, got \
+            "region {region:?}: the account holds one configuration under that name, got \
              {body}"
         );
         assert_eq!(
             listed[0]["ChatConfigurationArn"],
-            json!(arn_in_region(region, "shared-name")),
-            "region {region:?}: the listed configuration must be this region's, got {body}"
+            json!(expected_arn("shared-name")),
+            "region {region:?}: every region lists the account's one configuration, got {body}"
         );
     }
 }

@@ -14,8 +14,8 @@
 //!    status the share stands in — and no share of ANOTHER lens. Rows cross several shapes
 //!    of lens and all three kinds of principal `SharedWith` publishes.
 //! 2. The list narrows by `SharedWithPrefix` and by `Status` over every published
-//!    `ShareStatus` member, and two identical reads report the same page: a read changes
-//!    nothing a later caller sees.
+//!    `ShareStatus` member the FILTER accepts, refuses the one it does not, and two
+//!    identical reads report the same page: a read changes nothing a later caller sees.
 //! 3. At any `MaxResults` the pages enumerate every share exactly once and the last page
 //!    carries no `NextToken`; a `NextToken` this service did not issue is a 400 rather than
 //!    an empty page.
@@ -66,6 +66,12 @@ const SHARE_STATUSES: [&str; 8] = [
     "REJECTED",
     "REVOKED",
 ];
+
+/// The one member of that set this read's `Status` FILTER does not accept: the accepted
+/// values the recorded refusal publishes for the filter are `PENDING, EXPIRED, ACCEPTED,
+/// REJECTED, ASSOCIATING, ASSOCIATED, FAILED`, so a share may be held in this status and the
+/// filter still cannot be asked for it.
+const UNFILTERABLE_SHARE_STATUS: &str = "REVOKED";
 
 /// The `ShareStatus` a share carries while it waits on the invitation its recipient has to
 /// answer, the `PENDING` member of that same enum.
@@ -326,6 +332,16 @@ async fn listing_narrows_by_prefix_and_status_and_never_changes_what_a_later_cal
 
     for status in SHARE_STATUSES {
         let listed = list_shares(&client, &arn, &format!("Status={status}")).await;
+        // The one status the filter does not accept is refused rather than answered with a
+        // page, however many shares are held in it.
+        if status == UNFILTERABLE_SHARE_STATUS {
+            assert_eq!(
+                (listed.status, listed.error_code.as_str()),
+                (400, "ValidationException"),
+                "case {status:?}: a status outside the accepted set is refused, got {listed:?}"
+            );
+            continue;
+        }
         let found = summaries(&listed, status);
         if status == NEW_SHARE_STATUS {
             assert_eq!(

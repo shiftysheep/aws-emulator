@@ -13,7 +13,9 @@
 //!    `ValidationException` (HTTP 400): one envelope sentence counting the violations,
 //!    one clause per violation naming the member as a JSON pointer spelled the way the
 //!    model spells it and the requirement that member failed — a `@pattern` quoted as the
-//!    model states it — and the same clause in a `ValidationException$fieldList` entry per
+//!    model states it, a `@range` and a `@length` stated as the whole interval the model
+//!    declares, and a `@length` clause naming the length the check COUNTED besides — and
+//!    the same clause in a `ValidationException$fieldList` entry per
 //!    member. No value the caller submitted is echoed anywhere in it.
 //! 2. A request the codec cannot READ into the modelled input shape broke no modelled
 //!    rule: it is a serialization failure, announced as such in `x-amzn-errortype`, which
@@ -281,18 +283,31 @@ fn envelope(clauses: &[String]) -> String {
     }
 }
 
-/// The clause one violated member contributes: its JSON pointer and the requirement.
-fn clause(pointer: &str, requirement: &str) -> String {
-    format!("Value at '{pointer}' failed to satisfy constraint: {requirement}")
+/// The clause one violated member contributes: what it names of the value, its JSON
+/// pointer and the requirement.
+///
+/// A clause about a `@length` names the LENGTH the check counted in front of the member,
+/// which is the one measurement of its own value a caller is handed back; every other class
+/// names nothing of the value at all.
+fn clause(pointer: &str, stated_length: Option<usize>, requirement: &str) -> String {
+    let subject = match stated_length {
+        Some(length) => format!("Value with length {length} "),
+        None => "Value ".to_string(),
+    };
+    format!("{subject}at '{pointer}' failed to satisfy constraint: {requirement}")
 }
 
 /// Assert that `answer` is the modelled `ValidationException` stating exactly `clauses` —
 /// the envelope as the `message`, and one `fieldList` entry per clause under the pointer
 /// it names.
-fn assert_validation(case: &str, answer: &Answer, pointers_and_requirements: &[(&str, String)]) {
+fn assert_validation(
+    case: &str,
+    answer: &Answer,
+    pointers_and_requirements: &[(&str, Option<usize>, String)],
+) {
     let clauses: Vec<String> = pointers_and_requirements
         .iter()
-        .map(|(pointer, requirement)| clause(pointer, requirement))
+        .map(|(pointer, stated_length, requirement)| clause(pointer, *stated_length, requirement))
         .collect();
     assert_eq!(
         (answer.status, answer.code(), answer.error_type.as_str()),
@@ -308,7 +323,7 @@ fn assert_validation(case: &str, answer: &Answer, pointers_and_requirements: &[(
     let expected: Vec<(String, String)> = pointers_and_requirements
         .iter()
         .zip(&clauses)
-        .map(|((pointer, _), clause)| ((*pointer).to_string(), clause.clone()))
+        .map(|((pointer, _, _), clause)| ((*pointer).to_string(), clause.clone()))
         .collect();
     let fields = answer
         .field_list()
@@ -427,7 +442,7 @@ async fn an_absent_required_member_is_refused_with_its_pointer_and_a_field_list(
             &answer,
             // `MissingRequiredMember` is the one requirement the validation framework
             // words this way.
-            &[(pointer, "Member must not be null".to_string())],
+            &[(pointer, None, "Member must not be null".to_string())],
         );
     }
 }
@@ -452,15 +467,28 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
     let encrypt_uri = format!("/keys/{}/encrypt", encoded(&encrypt_key.arn));
 
     // The constraint classes the model declares on this service's inputs, one row each:
-    // `@range` at and past each published bound, `@length` under its minimum, `@pattern`,
-    // and an enumerated value set. A `@range` requirement states the WINDOW the model
-    // declares at that member — every `@range` of this model bounds its member on both
-    // sides, and what a caller has to satisfy is the interval — while every other class
-    // states the validation framework's own sentence; the submitted value appears in NONE
-    // of them, which is what keeps a `@sensitive` member's value (`MessageData`,
-    // `PlainText`, `PrimaryAccountNumber`) out of a refusal.
+    // `@range` at and past each published bound, `@length` outside each of its bounds,
+    // `@pattern`, and an enumerated value set. A `@range` and a `@length` requirement each
+    // state the WINDOW the model declares at that member — what a caller has to satisfy is
+    // the interval, not the one bound it crossed — and a `@length` clause names the length
+    // the check counted besides, which is a MEASUREMENT of the value; every other class
+    // states the validation framework's own sentence. The submitted VALUE appears in none of
+    // them, which is what keeps a `@sensitive` member's value (`MessageData`, `PlainText`,
+    // `PrimaryAccountNumber`, a PIN block) out of a refusal.
     let hex = hex_data(8);
-    let rows: Vec<(&str, &str, Value, &str, String, String)> = vec![
+    let pin_block = hex_chars(33);
+    // (case, the URI, the body, the pointer, the length the clause states, the requirement,
+    // the submitted value no refusal may echo)
+    type ConstraintRow<'a> = (
+        &'a str,
+        &'a str,
+        Value,
+        &'a str,
+        Option<usize>,
+        String,
+        String,
+    );
+    let rows: Vec<ConstraintRow<'_>> = vec![
         (
             // `IntegerRangeBetween4And12`, one below the published minimum. The bound a
             // window names is a number of its own, so each row below submits a length no
@@ -476,6 +504,7 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
                 "PinDataLength": 3,
             }),
             "/PinDataLength",
+            None,
             "Member must be between 4 and 12, inclusive".to_string(),
             "3".to_string(),
         ),
@@ -490,6 +519,7 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
                 "MacLength": 33,
             }),
             "/MacLength",
+            None,
             "Member must be between 4 and 32, inclusive".to_string(),
             "33".to_string(),
         ),
@@ -504,6 +534,7 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
                 "ValidationDataLength": 6,
             }),
             "/ValidationDataLength",
+            None,
             "Member must be between 3 and 5, inclusive".to_string(),
             "6".to_string(),
         ),
@@ -518,11 +549,13 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
                 "ValidationDataLength": 2,
             }),
             "/ValidationDataLength",
+            None,
             "Member must be between 3 and 5, inclusive".to_string(),
             "2".to_string(),
         ),
         (
-            // `PrimaryAccountNumberType`, shorter than its published minimum of 12.
+            // `PrimaryAccountNumberType`, shorter than its published minimum of 12: the
+            // clause states the interval and the length the check counted.
             "VerifyCardValidationData with a short PrimaryAccountNumber",
             "/cardvalidationdata/verify",
             json!({
@@ -532,8 +565,72 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
                 "VerificationAttributes": {"CardVerificationValue2": {"CardExpiryDate": "0123"}},
             }),
             "/PrimaryAccountNumber",
-            "Member must have length greater than or equal to 12".to_string(),
+            Some(11),
+            "Member must have length between 12 and 19, inclusive".to_string(),
             "17123456789".to_string(),
+        ),
+        (
+            // `EncryptedPinBlockType`, one character past its published maximum of 32, on a
+            // `@sensitive` member: the LENGTH is stated, the value is not.
+            "VerifyPinData with a 33-character EncryptedPinBlock",
+            "/pindata/verify",
+            json!({
+                "VerificationKeyIdentifier": key.arn,
+                "EncryptionKeyIdentifier": key.arn,
+                "VerificationAttributes": {"VisaPin": {
+                    "PinVerificationKeyIndex": 1,
+                    "VerificationValue": "1234",
+                }},
+                "PinBlockFormat": "ISO_FORMAT_0",
+                "PrimaryAccountNumber": CARD,
+                "EncryptedPinBlock": pin_block.clone(),
+            }),
+            "/EncryptedPinBlock",
+            Some(33),
+            "Member must have length between 16 and 32, inclusive".to_string(),
+            pin_block.clone(),
+        ),
+        (
+            // `HexLengthBetween2And4`, one character past its maximum, NESTED two levels
+            // down inside the card data union.
+            "VerifyCardValidationData with a 5-character ApplicationTransactionCounter",
+            "/cardvalidationdata/verify",
+            json!({
+                "KeyIdentifier": key.arn,
+                "PrimaryAccountNumber": CARD,
+                "ValidationData": "123",
+                "VerificationAttributes": {"DynamicCardVerificationValue": {
+                    "PanSequenceNumber": "01",
+                    "CardExpiryDate": "0930",
+                    "ServiceCode": "201",
+                    "ApplicationTransactionCounter": "3A7C9",
+                }},
+            }),
+            "/VerificationAttributes/DynamicCardVerificationValue/ApplicationTransactionCounter",
+            Some(5),
+            "Member must have length between 2 and 4, inclusive".to_string(),
+            "3A7C9".to_string(),
+        ),
+        (
+            // `NumberLengthEquals2`, a member the model pins to ONE exact length: the
+            // interval is that length on both sides rather than the bound that failed.
+            "GenerateAuthRequestCryptogram with a 3-digit PanSequenceNumber",
+            "/cryptogram/generate",
+            json!({
+                "KeyIdentifier": key.arn,
+                "MajorKeyDerivationMode": "EMV_OPTION_A",
+                "SessionKeyDerivationAttributes": {"Mastercard": {
+                    "PrimaryAccountNumber": CARD,
+                    "PanSequenceNumber": "012",
+                    "ApplicationTransactionCounter": "006D",
+                    "UnpredictableNumber": "1A2B3C4D",
+                }},
+                "TransactionData": hex.clone(),
+            }),
+            "/SessionKeyDerivationAttributes/Mastercard/PanSequenceNumber",
+            Some(3),
+            "Member must have length between 2 and 2, inclusive".to_string(),
+            "012".to_string(),
         ),
         (
             // `MessageDataType`'s `@pattern`, quoted exactly as the model states it —
@@ -546,6 +643,7 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
                 "GenerationAttributes": {"Algorithm": "ISO9797_ALGORITHM1"},
             }),
             "/MessageData",
+            None,
             format!("Member must satisfy regular expression pattern: {HEX_PATTERN}"),
             "zzzz".to_string(),
         ),
@@ -558,14 +656,15 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
                 "EncryptionAttributes": {"Symmetric": {"Mode": "CBC"}},
             }),
             "/PlainText",
+            None,
             format!("Member must satisfy regular expression pattern: {HEX_PATTERN}"),
             "zzzz".to_string(),
         ),
     ];
 
-    for (case, uri, body, pointer, requirement, submitted) in rows {
+    for (case, uri, body, pointer, stated_length, requirement, submitted) in rows {
         let answer = data_json(&router, uri, &body).await;
-        assert_validation(case, &answer, &[(pointer, requirement)]);
+        assert_validation(case, &answer, &[(pointer, stated_length, requirement)]);
         assert!(
             !answer.message().contains(&submitted),
             "case {case}: the refusal must not echo the submitted value {submitted}, \
@@ -603,10 +702,12 @@ async fn several_violated_members_are_counted_once_and_listed_each() {
         &[
             (
                 "/MessageData",
+                None,
                 format!("Member must satisfy regular expression pattern: {HEX_PATTERN}"),
             ),
             (
                 "/MacLength",
+                None,
                 "Member must be between 4 and 32, inclusive".to_string(),
             ),
         ],

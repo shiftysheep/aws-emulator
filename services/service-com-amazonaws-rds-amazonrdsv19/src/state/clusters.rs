@@ -336,6 +336,11 @@ pub struct DbClusterRecord {
     /// whose stop this service's clock has made due, each of which reports the `stopped`
     /// status and no stream configuration at all.
     pub activity_stream: Option<ActivityStream>,
+    /// The settings a modification the caller did NOT ask to apply immediately staged for this
+    /// cluster's next maintenance window ([`DeferredClusterModification`]) — what
+    /// `PendingModifiedValues` reports until the clock applies them. `None` for a cluster with
+    /// nothing staged.
+    pub deferred_modification: Option<DeferredClusterModification>,
 }
 
 /// Emulator resource guard, NOT an AWS quota: how many performed backtracks one DB cluster
@@ -479,6 +484,29 @@ impl DbClusterRecord {
     /// step before it was due, so a read that comes after the whole progression reports where
     /// the clock has taken it rather than one step per read.
     pub(super) fn settle(&mut self, now: Instant) -> bool {
+        // A modification the caller left for the maintenance window, or asked for as soon as
+        // possible, is applied when that window comes round or that instant passes
+        // ([`DeferredClusterModification::is_due`]) — whatever the cluster's status is doing,
+        // exactly as the instance side applies its own staged settings. Until then the cluster
+        // runs under the values it has and reports the staged ones as pending.
+        if self
+            .deferred_modification
+            .as_ref()
+            .is_some_and(|staged| staged.is_due(Some(&self.preferred_maintenance_window), now))
+        {
+            if let Some(staged) = self.deferred_modification.take() {
+                staged.apply(self);
+            }
+        }
+        // A staged record left with nothing in it identifies no change, so it is dropped rather
+        // than reported as a pending modification with no subelement.
+        if self
+            .deferred_modification
+            .as_ref()
+            .is_some_and(DeferredClusterModification::is_empty)
+        {
+            self.deferred_modification = None;
+        }
         // The Aurora Serverless v1 scaling a capacity call set in motion settles on its own
         // clock, whatever the cluster's status is doing: the capacity a cluster runs on is
         // not its status ([`ServerlessV1Capacity`]).
@@ -529,6 +557,37 @@ impl DbClusterRecord {
             }
         }
         false
+    }
+
+    /// `PendingModifiedValues`: what this service has accepted for the cluster and not finished
+    /// applying, "returned only when there are pending changes".
+    ///
+    /// Two things are pending. A modification the caller did not ask to apply immediately is
+    /// staged for the next maintenance window and is pending until that window comes round
+    /// ([`DeferredClusterModification`]) — the structure's own documentation, "changes that will
+    /// be applied during the next maintenance window". And a cluster whose own provisioning
+    /// request SUPPLIED a master credential has that credential pending until it is up, which is
+    /// what `ClusterPendingModifiedValues$MasterUserPassword` ("the master credentials for the DB
+    /// cluster") reports, masked because the member is `@sensitive`
+    /// ([`MASKED_PENDING_MASTER_USER_PASSWORD`]).
+    ///
+    /// A cluster with neither reports NO element: unlike the DB instance envelope, the recorded
+    /// cluster envelope carries the element only where something is pending.
+    pub fn pending_modified_values(&self) -> Option<ClusterPendingModifiedValues> {
+        let provisioning_credential =
+            self.status == DB_CLUSTER_STATUS_CREATING && self.master_user_password.is_some();
+        let staged = self
+            .deferred_modification
+            .as_ref()
+            .filter(|staged| !staged.is_empty());
+        if staged.is_none() && !provisioning_credential {
+            return None;
+        }
+        let mut values = staged.map(DeferredClusterModification::to_wire).unwrap_or_default();
+        if provisioning_credential {
+            values.master_user_password = Some(MASKED_PENDING_MASTER_USER_PASSWORD.to_string());
+        }
+        Some(values)
     }
 
     /// `ActivityStreamStatus` for this cluster's database activity stream: the status the
@@ -1409,23 +1468,20 @@ impl DbClusterRecord {
             // different Amazon Web Services account": nothing here clones one.
             cross_account_clone: Some(false),
             tag_list: Some(self.tags.clone()),
-            // `PendingModifiedValues` is "returned only when there are pending changes".
-            // Every change this service accepts for a cluster is written to the stored
-            // record at once, so the only change still in flight is the one the CREATE is
-            // applying: a cluster being provisioned with a master credential has that
-            // credential pending until it is up, masked because the member is
-            // `@sensitive` — the same reading the DB instance envelope follows
-            // ([`DbInstanceRecord::pending_modified_values`]).
+            // `PendingModifiedValues` is "returned only when there are pending changes", and
+            // "specific changes are identified by subelements". Two things are pending on a
+            // cluster. A modification the caller did not ask to apply immediately is held for
+            // the next maintenance window and is pending until that window comes round
+            // ([`DeferredClusterModification`], the structure's own documentation: "changes
+            // that will be applied during the next maintenance window"). And a cluster whose
+            // own provisioning request supplied a master credential has that credential pending
+            // until it is up, masked because the member is `@sensitive` — the same reading the
+            // DB instance envelope follows ([`DbInstanceRecord::pending_modified_values`]).
             // `Capacity`: "the current capacity of an Aurora Serverless v1 DB cluster" — the
             // ACUs such a cluster is running on, and nothing at all for a cluster of any
             // other kind, which has no such capacity ([`Self::reported_capacity`]).
             capacity: self.reported_capacity(),
-            pending_modified_values: (self.status == DB_CLUSTER_STATUS_CREATING
-                && self.master_user_password.is_some())
-            .then(|| ClusterPendingModifiedValues {
-                master_user_password: Some(MASKED_PENDING_MASTER_USER_PASSWORD.to_string()),
-                ..ClusterPendingModifiedValues::default()
-            }),
+            pending_modified_values: self.pending_modified_values(),
             // The DB CLUSTER GROUP this cluster is a member of and the upgrade wave it holds
             // in it, both "returned only for a DB cluster that belongs to a DB cluster group" —
             // read off that group's own member list ([`ClusterMembership::cluster_group`]), so

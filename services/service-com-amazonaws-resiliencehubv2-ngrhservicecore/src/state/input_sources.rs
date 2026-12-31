@@ -199,6 +199,25 @@ impl ComAmazonawsResiliencehubv2NgrhservicecoreState {
         self.input_sources.get_mut(service_arn)
     }
 
+    /// The input source a replayed `clientToken` names for `service_arn`, and `None` when the
+    /// call states no token, states one no create has used, or names a source that has since
+    /// been deleted.
+    ///
+    /// `clientToken` is an `@idempotencyToken`, so a repeat of the same call returns the
+    /// source the first one created rather than creating a second one. Read once here because
+    /// the create consults it twice — before it asks another component whether the source may
+    /// be written at all, and again under the guard it writes within — so the two readings
+    /// cannot drift.
+    pub fn replayed_input_source(
+        &self,
+        service_arn: &str,
+        client_token: Option<&str>,
+    ) -> Option<String> {
+        let sources = self.input_sources_for(service_arn)?;
+        let replayed = sources.idempotency.get(client_token?)?;
+        sources.sources.contains_key(replayed).then(|| replayed.clone())
+    }
+
     /// The collection a create stores into, opened empty the first time `service_arn` gets
     /// an input source. Only a create reaches this, and a create resolves a live service
     /// first, so no collection is ever opened for an ARN that names no service.

@@ -518,8 +518,9 @@ async fn sampled_ids(xray: &Xray, window: (f64, f64), rate: f64) -> Vec<String> 
         );
     }
     // What the WINDOW reports, walked across every page the query serves it in:
-    // the pages are steps of the window measured back from its end, so a window
-    // longer than one step reports its earlier traces on a later page.
+    // the pages are the page-length buckets of the clock the window reaches over,
+    // so a window reaching over more than one reports its earlier traces on a
+    // later page.
     reported_trace_ids(&pages)
 }
 

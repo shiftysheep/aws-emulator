@@ -61,6 +61,8 @@
 pub mod data_plane;
 mod data_plane_authorization;
 mod lambda_target;
+mod reported_dynamic_sni;
+pub mod request_validation;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -73,26 +75,33 @@ use std::sync::Arc;
 /// Restated here because a reworded refusal replaces the code and the message together.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// `violation` with its `@pattern` requirement quoted the way this service quotes one:
-/// the expression without the whole-value anchors the model writes around it
-/// (`service_common::validation::unanchored`, the shared home for that rendering, which
-/// `crate::state::reported_pattern` renders a handler-checked pattern through too).
-/// Every other violation is left exactly as the framework's walk reported it.
+/// `violation` with its `@pattern` requirement quoted the way this service quotes one: the
+/// expression the WHOLE VALUE has to match (`service_common::validation::whole_value_expression`,
+/// the shared home for that rendering, which `crate::state::reported_pattern` renders a
+/// handler-checked pattern through too). Every other violation is left exactly as the
+/// framework's walk reported it.
 ///
-/// Only the RENDERING drops the anchors: the check the walk ran used the model's pattern
-/// as written, so a value that merely contains a match is still refused.
+/// Only the RENDERING is restated: the check the walk ran used the model's pattern as
+/// written, so a value that merely contains a match is still refused.
 fn requoting_pattern(violation: &Violation) -> Violation {
     let ViolationKind::Pattern(pattern) = &violation.kind else {
         return violation.clone();
     };
     Violation {
-        kind: ViolationKind::Pattern(::service_common::validation::unanchored(pattern)),
+        kind: ViolationKind::Pattern(::service_common::validation::whole_value_expression(
+            pattern,
+        )),
         ..violation.clone()
     }
 }
 
 /// State a request the framework refused before any handler ran the way this service
 /// states it, or `None` to keep the framework's own wording.
+///
+/// A refusal of a MODELLED OPERATION's input never reaches here: it is answered in front of
+/// the operation, in the modelled `ValidationException` with the `reason` and `fieldList`
+/// members this envelope cannot carry ([`request_validation`]). What is left for this seam is
+/// a refusal of a request no modelled operation serves.
 ///
 /// The envelope (`N validation error(s) detected: `), the clause
 /// `Value '<value>' at '<member path>' failed to satisfy constraint: <requirement>`, the
@@ -135,6 +144,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// `date-time` member at the width this control plane answers one in. Built ONCE here
     /// because [`Service::override_protocol`] hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeRestJson,
+    /// Serves every modelled operation of this service, stating a refusal of its input in
+    /// the modelled `ValidationException` ([`request_validation`]) and reporting on a target
+    /// group's own answer the configuration member the live wire carries beside the modelled
+    /// ones ([`reported_dynamic_sni`]). Built once here because
+    /// [`Service::override_operation`] hands back a borrow of it.
+    validation: reported_dynamic_sni::ServedResponse,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -147,6 +162,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
             data_plane_unsigned: data_plane::DataPlane::unsigned(Arc::clone(&engine)),
             data_plane_signed: data_plane::DataPlane::signed(Arc::clone(&engine)),
             protocol: ::service_common::date_time_json::DateTimeRestJson::milliseconds(),
+            validation: reported_dynamic_sni::ServedResponse::new::<::engine::InMemoryEngine>(),
             engine,
         }
     }
@@ -208,6 +224,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                     return Some(mounting as _);
                 }
             }
+        }
+        // Every MODELLED operation is served through the input-validation layer, which states
+        // a refused input in that operation's own `ValidationException` — with the `reason`
+        // the model requires and the `fieldList` a client reads the offending member out of —
+        // and hands a request it faults nothing in to the generated routing table untouched
+        // ([`request_validation`]). Around it sits the one rewrite of a rendered SUCCESS body
+        // this service needs: a target group's answer carries a configuration member this
+        // model snapshot declares nowhere ([`reported_dynamic_sni`]). A request that addresses
+        // no modelled operation is left to the framework, which answers it exactly as before.
+        if self.validation.serves(&self.entry, req) {
+            return Some(&self.validation as _);
         }
         None
     }

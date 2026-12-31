@@ -27,7 +27,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_geoplaces_placesservice::state::opaque_token;
 
 use crate::places_catalog::{
-    assert_member_refusal, assert_success, distance, items, place_ids, position, text, Emulator,
+    assert_member_refusal, assert_success, distance, items, place_ids, position, text,
+    with_world_search_area, Emulator,
 };
 use crate::search_text_query_id_other_members::{country, merged, world_area};
 use crate::shared_search_area::metres_between;
@@ -68,7 +69,9 @@ fn anchor_circle() -> Value {
 /// for — the `Title` the suggestion reports, which is the query a SearchText
 /// request naming the term by hand would send.
 async fn minted(emulator: &Emulator, case: &str, query: &str, shape: &Value) -> (String, String) {
-    let body = merged(&json!({"QueryText": query}), shape);
+    // Suggest requires exactly one member saying WHERE to search, so a shape that
+    // names none is given the whole-world box, which excludes no place.
+    let body = with_world_search_area(SUGGEST, merged(&json!({"QueryText": query}), shape));
     let call = emulator.post(SUGGEST, &body).await;
     assert_success(case, &call);
     let suggested = call.json();
@@ -1153,6 +1156,6 @@ async fn an_id_whose_retained_context_no_request_could_ask_for_is_refused() {
         "past-the-id-ceiling",
         &call,
         "QueryId",
-        &format!("'QueryId' must have a length of at most {QUERY_ID_MAX}"),
+        &format!("'QueryId' must have length at most {QUERY_ID_MAX}"),
     );
 }

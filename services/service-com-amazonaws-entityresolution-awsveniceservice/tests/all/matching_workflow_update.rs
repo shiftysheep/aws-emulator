@@ -28,6 +28,14 @@
 //! `enableTransitiveMatching`) over absent and present in BOTH directions, the shape of
 //! `resolutionTechniques` (rule-based, rule-condition, provider), and the
 //! `workflowName` over the modelled `EntityName` length maximum.
+//!
+//! Two further rules both writers share are covered here beside the update loop: the
+//! rule ceiling a `matchPurpose` sets — `RuleBasedProperties$rules` is modelled
+//! `length 1..25` and a workflow whose `matchPurpose` is `IDENTIFIER_GENERATION` is
+//! held to fewer than that, so a list past the narrower ceiling is refused with
+//! `ValidationException` (HTTP 400) and nothing is written — and the default the
+//! service fills for an `outputSourceConfig` entry that says nothing about
+//! `applyNormalization`, so a reader reports the flag a run acts on rather than silence.
 
 use std::thread::sleep;
 use std::time::Duration;
@@ -367,13 +375,32 @@ async fn seed_schemas(emulator: &Emulator, case: &str, schemas: &[String]) {
     }
 }
 
+/// `expected`'s `outputSourceConfig` as the service STORES it: an output source that
+/// says nothing about `applyNormalization` takes the service's own default for the flag
+/// (`true`), so the member a request omits is reported rather than absent. Every other
+/// member is stored exactly as the request carried it.
+fn stored_output_source_config(expected: &Value) -> Value {
+    let mut sources = expected.clone();
+    for source in sources.as_array_mut().into_iter().flatten() {
+        if source.get("applyNormalization").is_none() {
+            source["applyNormalization"] = json!(true);
+        }
+    }
+    sources
+}
+
 /// Assert every configuration member of `actual` is what `expected` carries — which
-/// also pins that a member `expected` OMITS is absent from `actual`.
+/// also pins that a member `expected` OMITS is absent from `actual`, bar the one the
+/// service fills a default for ([`stored_output_source_config`]).
 fn assert_configuration(case: &str, from: &str, expected: &Value, actual: &Value) {
     for member in CONFIG_MEMBERS {
+        let want = match (member, expected.get(member)) {
+            (&"outputSourceConfig", Some(sources)) => Some(stored_output_source_config(sources)),
+            (_, other) => other.cloned(),
+        };
         assert_eq!(
             actual.get(member),
-            expected.get(member),
+            want.as_ref(),
             "case {case:?}: {from} must answer {member} exactly as the update carried \
              it, got {actual:?}"
         );
@@ -692,6 +719,194 @@ async fn an_incremental_run_config_is_refused_for_the_provider_resolution_type()
                 "GetMatchingWorkflow",
                 &incremental_body(&case, None),
                 &after.body,
+            );
+        }
+    }
+}
+
+/// `RuleBasedProperties$rules` is modelled `length min 1 max 25`
+/// (`smithy_query(query="shape",shape="RuleBasedProperties")`), and a workflow whose
+/// `matchPurpose` is `IDENTIFIER_GENERATION` is held to a NARROWER ceiling than that.
+const MAX_IDENTIFIER_GENERATION_RULES: usize = 15;
+
+/// The modelled `RuleList` maximum, which is the ceiling every other `matchPurpose` is
+/// held to.
+const MAX_RULES: usize = 25;
+
+/// The whole modelled `MatchPurpose` catalog
+/// (`smithy_query(query="shape",shape="MatchPurpose")`).
+const MATCH_PURPOSES: &[&str] = &["IDENTIFIER_GENERATION", "INDEXING"];
+
+/// The refusal a rule list past the identifier-generation ceiling earns, pinned here as
+/// a literal so this suite checks the wire text independently of the service crate's own
+/// constant. It is entirely fixed: no part of the request appears in it.
+const RULE_CEILING_MESSAGE: &str =
+    "Length of Rules cannot be more than 15 if matchPurpose is IDENTIFIER_GENERATION";
+
+/// `count` distinct rules, each a `Rule` of the modelled shape
+/// (`ruleName` + `matchingKeys`).
+fn rules(count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| json!({ "ruleName": format!("rule{index}"), "matchingKeys": ["name"] }))
+            .collect(),
+    )
+}
+
+/// One rule-based configuration: which `matchPurpose` it carries and how many rules.
+struct RuleCountCase {
+    case: String,
+    match_purpose: Option<&'static str>,
+    rules: usize,
+    /// Whether the ceiling that `matchPurpose` sets admits that many rules.
+    admitted: bool,
+}
+
+/// The table: the WHOLE modelled `MatchPurpose` catalog plus "the member absent",
+/// crossed with the rule counts either ceiling turns on — the modelled minimum of one,
+/// the narrower ceiling and one past it, and the modelled maximum of 25.
+fn rule_count_cases() -> Vec<RuleCountCase> {
+    let mut cases = Vec::new();
+    for match_purpose in [None, Some(MATCH_PURPOSES[0]), Some(MATCH_PURPOSES[1])] {
+        for count in [
+            1,
+            MAX_IDENTIFIER_GENERATION_RULES,
+            MAX_IDENTIFIER_GENERATION_RULES + 1,
+            MAX_RULES,
+        ] {
+            let identifier_generation = match_purpose == Some("IDENTIFIER_GENERATION");
+            cases.push(RuleCountCase {
+                case: format!(
+                    "{count} rules with matchPurpose {}",
+                    match_purpose.unwrap_or("absent")
+                ),
+                match_purpose,
+                rules: count,
+                admitted: !identifier_generation || count <= MAX_IDENTIFIER_GENERATION_RULES,
+            });
+        }
+    }
+    cases
+}
+
+/// A matching-workflow body for one rule-count row, as a body for either writer.
+fn rule_count_body(case: &RuleCountCase, schema: &str, workflow_name: Option<&str>) -> Value {
+    let mut rule_based = json!({
+        "rules": rules(case.rules),
+        "attributeMatchingModel": "ONE_TO_ONE",
+    });
+    if let Some(match_purpose) = case.match_purpose {
+        rule_based["matchPurpose"] = json!(match_purpose);
+    }
+    let mut body = json!({
+        "inputSourceConfig": [
+            { "inputSourceARN": glue_table_arn(schema), "schemaName": schema },
+        ],
+        "outputSourceConfig": [{
+            "outputS3Path": "s3://er-output/rule-count",
+            "output": [{ "name": "id" }],
+        }],
+        "resolutionTechniques": {
+            "resolutionType": "RULE_MATCHING",
+            "ruleBasedProperties": rule_based,
+        },
+        "roleArn": role_arn(),
+    });
+    if let Some(name) = workflow_name {
+        body["workflowName"] = json!(name);
+    }
+    body
+}
+
+#[tokio::test]
+async fn the_rule_ceiling_its_match_purpose_sets_bounds_both_matching_workflow_writers() {
+    for (index, case) in rule_count_cases().into_iter().enumerate() {
+        // One emulator per row, so what a refused create left behind is this row's own
+        // doing and nothing a sibling row stored.
+        let emulator = Emulator::new();
+        let label = case.case.as_str();
+        let schema = format!("rulecount_{index}");
+        seed_schemas(&emulator, label, std::slice::from_ref(&schema)).await;
+        let name = format!("wf-rulecount-{index}");
+
+        // The CREATE path.
+        let created = emulator
+            .create_matching_workflow(&rule_count_body(&case, &schema, Some(&name)))
+            .await;
+        if case.admitted {
+            assert_eq!(
+                created.status, 200,
+                "case {label:?}: a rule count its matchPurpose admits must be created, \
+                 got {created:?}"
+            );
+        } else {
+            assert_error(label, &created, 400, "ValidationException");
+            assert_eq!(
+                string_member(&created.body, "message"),
+                RULE_CEILING_MESSAGE,
+                "case {label:?}: expected the ceiling's own text, got {:?}",
+                created.body
+            );
+            // Nothing was created for it, so the name the refused request named is
+            // still free — and the reader says so.
+            let read = emulator.get_matching_workflow(&name).await;
+            assert_error(label, &read, 404, "ResourceNotFoundException");
+            assert_eq!(
+                string_member(&read.body, "message"),
+                MATCHING_WORKFLOW_NOT_FOUND,
+                "case {label:?}: expected the reader's own not-found text, got {:?}",
+                read.body
+            );
+        }
+
+        // The UPDATE path, over a workflow whose stored configuration every ceiling
+        // admits, so only the update under test can be refused.
+        let baseline = RuleCountCase {
+            case: format!("{label}: the baseline"),
+            match_purpose: Some("INDEXING"),
+            rules: 1,
+            admitted: true,
+        };
+        let seeded = emulator
+            .create_matching_workflow(&rule_count_body(&baseline, &schema, Some("wf-baseline")))
+            .await;
+        assert_eq!(
+            seeded.status, 200,
+            "case {label:?}: expected HTTP 200 from CreateMatchingWorkflow, got {seeded:?}"
+        );
+        let before = emulator.get_matching_workflow("wf-baseline").await;
+
+        let updated = emulator
+            .update_matching_workflow("wf-baseline", &rule_count_body(&case, &schema, None))
+            .await;
+        if case.admitted {
+            assert_eq!(
+                updated.status, 200,
+                "case {label:?}: expected HTTP 200 from UpdateMatchingWorkflow, got {updated:?}"
+            );
+            assert_eq!(
+                updated.body["resolutionTechniques"]["ruleBasedProperties"]["rules"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(case.rules),
+                "case {label:?}: the update must store every rule it carried, got {:?}",
+                updated.body
+            );
+        } else {
+            assert_error(label, &updated, 400, "ValidationException");
+            assert_eq!(
+                string_member(&updated.body, "message"),
+                RULE_CEILING_MESSAGE,
+                "case {label:?}: the update must word the refusal the same way, got {:?}",
+                updated.body
+            );
+            // A refused update writes nothing at all — not even the `updatedAt` stamp.
+            let after = emulator.get_matching_workflow("wf-baseline").await;
+            assert_eq!(
+                after.body, before.body,
+                "case {label:?}: a refused update must leave the workflow unchanged, \
+                 got {:?}",
+                after.body
             );
         }
     }

@@ -33,7 +33,7 @@
 use serde_json::{json, Value};
 
 use super::delivery_stream_lifecycle::{
-    error_code, error_message, s3_configuration, Emulator, BUCKET_ARN, PAST_THE_TRANSITION, REGION,
+    error_code, error_message, s3_configuration, Emulator, BUCKET_ARN, REGION,
     ROLE_ARN,
 };
 
@@ -268,7 +268,7 @@ async fn a_well_formed_role_arn_is_admitted_in_every_member_that_takes_one() {
         // destination the create minted.
         if member.operation == "UpdateDestination" {
             emulator.create_stream(&name, None).await;
-            tokio::time::sleep(PAST_THE_TRANSITION).await;
+            emulator.await_active(&name).await;
         }
         let (status, answered) = emulator
             .call(member.operation, (member.request)(&name, ROLE_ARN))
@@ -365,7 +365,7 @@ struct Row {
 enum Stream {
     /// No stream of that name was ever created.
     Absent,
-    /// Created and left inside its creation span, so it is still `CREATING`.
+    /// Created and held while it is still being created, so it is still `CREATING`.
     Creating,
     /// Created and settled.
     Active,
@@ -460,10 +460,10 @@ async fn an_argument_fault_is_answered_before_the_stream_is_resolved() {
         let name = format!("argument-first-{index}");
         match setup {
             Stream::Absent => {}
-            Stream::Creating => emulator.create_stream(&name, None).await,
+            Stream::Creating => emulator.create_stream_in_flight(&name).await,
             Stream::Active => {
                 emulator.create_stream(&name, None).await;
-                tokio::time::sleep(PAST_THE_TRANSITION).await;
+                emulator.await_active(&name).await;
             }
         }
 

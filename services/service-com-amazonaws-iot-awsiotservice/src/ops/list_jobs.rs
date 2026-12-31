@@ -272,6 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let progress = crate::state::job_progress_from_tally(
                 job,
                 tallies.get(&job.job_id).unwrap_or(&no_executions),
+                now,
             );
             // `targetSelection`: "Specifies whether the job will continue to run
             // (CONTINUOUS), or will be complete after all those things specified as

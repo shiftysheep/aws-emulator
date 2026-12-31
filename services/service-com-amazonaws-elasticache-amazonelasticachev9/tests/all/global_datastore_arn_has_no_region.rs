@@ -63,7 +63,9 @@ async fn create_primary(emulator: &Emulator, row: &Row) {
             &params(&[
                 ("ReplicationGroupId", row.primary),
                 ("ReplicationGroupDescription", "a primary of this suite"),
-                ("CacheNodeType", "cache.t3.micro"),
+                // A Global datastore is not offered on the burstable node families, so
+                // every primary of this suite runs one that carries it.
+                ("CacheNodeType", "cache.m5.large"),
             ]),
         )
         .await;

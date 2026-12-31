@@ -1688,6 +1688,19 @@ pub struct DocumentRecord {
     /// (`DocumentDescription$Owner`): the account for a document a caller created here,
     /// and [`PUBLISHED_DOCUMENT_OWNER`] for one Systems Manager publishes.
     pub owner: String,
+    /// "The date when the document was created" — the DOCUMENT's own instant, which is what
+    /// every read of its IDENTITY reports ([`DocumentRecord::created_date`]).
+    ///
+    /// Held per DOCUMENT rather than read off a version, because the two are different
+    /// facts: a version carries the instant THAT version was published
+    /// ([`DocumentVersionRecord::created_date`]), and a document that has been revised
+    /// since it was created has versions younger than itself. For a document a caller
+    /// created here the two coincide — the create mints the document and its first version
+    /// at one instant, and an update carries that instant onto the version it appends — and
+    /// for one Systems Manager publishes each is the catalogue's own datum
+    /// ([`PublishedDocument::created_date_millis`] beside
+    /// [`PublishedDocument::published_versions`]).
+    pub created_date: SystemTime,
     /// Every version this document holds, oldest first and the newest last. Never empty
     /// for a record that is in the store.
     pub versions: Vec<DocumentVersionRecord>,
@@ -1876,24 +1889,22 @@ impl DocumentRecord {
     /// same member of `DocumentIdentifier`, `DocumentVersionInfo` and `GetDocumentResult`,
     /// each documented as the date the DOCUMENT was created).
     ///
-    /// The instant the create ran, which is the instant the document's FIRST version was
-    /// minted at: the versions are held oldest first, and an update appends one rather than
-    /// replacing it, so adding a version leaves this where the create put it. It is also the
-    /// date the version an update appends CARRIES ([`crate::ops::update_document`]), so every
-    /// read of a document a caller created reports this one instant — a listing, a describe,
-    /// a describe of any single version and the version listing alike — and a client that
-    /// keys or sorts documents by it sees it stay put as the document gains versions. A
-    /// document Systems Manager PUBLISHES is the other case: the catalogue dates each
-    /// revision by when Amazon published it
-    /// ([`PublishedDocument::created_date_millis`]), and those dates are the versions' own.
+    /// The DOCUMENT's own instant ([`DocumentRecord::created_date`] the field), which is
+    /// what every read of the document's identity reports — a listing, a describe, and the
+    /// read of a version's content — and never the instant a VERSION of it was published,
+    /// which is the version listing's own datum ([`DocumentVersionRecord::created_date`]).
     ///
-    /// A document in the store always holds a version, so the fallback is unreachable; it is
-    /// the epoch rather than the clock, because a date read off the clock at READ time would
-    /// be a different one on every call.
+    /// For a document a caller created here that is the instant the create ran, which is also
+    /// the date the version an update appends CARRIES
+    /// ([`crate::ops::update_document`]), so every read of such a document reports one
+    /// instant and a client that keys or sorts documents by it sees it stay put as the
+    /// document gains versions. A document Systems Manager PUBLISHES is the other case: it
+    /// was created once, before any account read it, and Amazon has revised it since, so the
+    /// catalogue carries the document's instant beside the instant of each revision
+    /// ([`PublishedDocument::created_date_millis`], [`PublishedDocument::published_versions`])
+    /// and the two differ wherever Amazon republished it.
     pub fn created_date(&self) -> SystemTime {
-        self.versions
-            .first()
-            .map_or(::std::time::UNIX_EPOCH, |first| first.created_date)
+        self.created_date
     }
 
     /// The number "the latest version of the document" carries.
@@ -2051,11 +2062,12 @@ impl DocumentRecord {
             display_name: version.display_name.clone(),
             version_name: version.version_name.clone(),
             owner: Some(self.owner.clone()),
-            // "The date when the document was created": the version's own date, which for a
-            // document a caller created is the DOCUMENT's creation instant — the date an
-            // update leaves on the version it appends ([`Self::created_date`]) — and for one
-            // Systems Manager publishes is the date the catalogue publishes that revision at.
-            created_date: Some(crate::state::wire_instant(version.created_date)),
+            // "The date when the document was created": the DOCUMENT's own instant
+            // ([`Self::created_date`]), which is what a read of the document reports whichever
+            // version it selects. The instant a VERSION was published is that version's own
+            // datum and is what the version listing reports
+            // ([`super::document_version_listing`]).
+            created_date: Some(crate::state::wire_instant(self.created_date())),
             status: Some(version.status.clone()),
             // "A message returned by Amazon Web Services Systems Manager that explains
             // the Status value", which it sets for a failure; nothing here failed.

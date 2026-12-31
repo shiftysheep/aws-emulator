@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteHypervisor
-//! Deletes a hypervisor: removes the record [`crate::state`] holds for the ARN and hands
-//! back the ARN that was removed. This is the ONLY file to touch for this operation.
+//! Deletes a hypervisor: removes the record [`crate::state`] holds for the ARN and, with it,
+//! every virtual-machine record of that hypervisor's inventory — a machine is a machine ON a
+//! hypervisor, so once the hypervisor is gone its inventory went with it, the AWS tags a
+//! client wrote on those machines included
+//! ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::remove_hypervisor`])
+//! — and hands back the ARN of the hypervisor that was removed, the one ARN this response
+//! carries. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -186,13 +191,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The ARN comes back off the REMOVED record, so a success says what was really
-        // deleted. An ARN with no record — never imported, or deleted by an earlier call
-        // — is the `ResourceNotFoundException` the model declares for this operation,
-        // which this service answers for a hypervisor at HTTP 400 with `ErrorCode`
-        // `HypervisorNotFound` (`crate::state::MissingResource`); @idempotent describes
-        // the effect of repeating the call, not a success for a resource that is not
-        // there.
+        // The ARN comes back off the REMOVED record, so a success says which hypervisor was
+        // really deleted — and that ARN is the whole of this output, while the call destroys
+        // more records than the one it names: `remove_hypervisor` takes with it every
+        // virtual-machine record of this hypervisor's inventory, the AWS tags a client wrote
+        // on them through `TagResource` included, because a machine is a machine ON a
+        // hypervisor and this service holds no inventory for a hypervisor it no longer has.
+        // The model gives this output one member, so no part of the response names them;
+        // what a client sees afterwards is `ListVirtualMachines` reporting none for the ARN
+        // and `GetVirtualMachine`, `ListTagsForResource`, `TagResource` and `UntagResource`
+        // answering the missing-machine refusal for each machine that inventory held
+        // (`crate::state::MissingResource::VirtualMachine`, the cause `get_virtual_machine`'s
+        // own census enumerates). An ARN with no record — never imported, or deleted by an
+        // earlier call — is the `ResourceNotFoundException` the model declares for this
+        // operation, which this service answers for a hypervisor at HTTP 400 with `ErrorCode`
+        // `HypervisorNotFound` (`crate::state::MissingResource`); @idempotent describes the
+        // effect of repeating the call, not a success for a resource that is not there. A
+        // refused call removes NOTHING, inventory included.
         let removed = state.lock().remove_hypervisor(&input.hypervisor_arn);
         let Some(removed) = removed else {
             return Err(crate::state::MissingResource::Hypervisor.refusal(

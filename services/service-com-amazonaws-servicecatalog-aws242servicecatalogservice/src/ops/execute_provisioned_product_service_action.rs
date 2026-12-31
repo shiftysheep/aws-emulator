@@ -170,13 +170,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `ExecuteToken` is `@idempotencyToken` and required: "an idempotency token
             // that uniquely identifies the execute request", so a REPEAT of the request
             // that started an execution answers that execution's own record instead of
-            // running the action a second time.
-            if let Some(record) =
-                state.replayed_service_action_execution(&input.execute_token, now)
-            {
-                return Ok(ExecuteProvisionedProductServiceActionOutput {
-                    record_detail: Some(record.detail(now)),
-                });
+            // running the action a second time, while the same token spent on other
+            // parameters identifies a different request and is refused as a bad parameter
+            // (`crate::state::TOKEN_PARAMETER_MISMATCH`).
+            //
+            // `Parameters` maps each parameter name to a LIST of values, so each entry's
+            // value renders as that list in the request's own order inside a map that
+            // renders in key order.
+            let parameters: Vec<(String, String)> = input
+                .parameters
+                .iter()
+                .flatten()
+                .map(|(key, values)| {
+                    (
+                        key.clone(),
+                        crate::state::rendered_list(values.iter().map(String::as_str)),
+                    )
+                })
+                .collect();
+            let fingerprint = crate::state::request_fingerprint(&[
+                ("ProvisionedProductId", &input.provisioned_product_id),
+                ("ServiceActionId", &input.service_action_id),
+                (
+                    "Parameters",
+                    &crate::state::rendered_map(
+                        parameters
+                            .iter()
+                            .map(|(key, values)| (key.as_str(), values.as_str())),
+                    ),
+                ),
+                (
+                    "AcceptLanguage",
+                    input.accept_language.as_deref().unwrap_or_default(),
+                ),
+            ]);
+            match state.replayed_service_action_execution(
+                &input.execute_token,
+                &fingerprint,
+                now,
+            ) {
+                crate::state::TokenedCreate::Replayed(record) => {
+                    return Ok(ExecuteProvisionedProductServiceActionOutput {
+                        record_detail: Some(record.detail(now)),
+                    })
+                }
+                crate::state::TokenedCreate::Mismatched => {
+                    return Err(token_parameter_mismatch())
+                }
+                crate::state::TokenedCreate::Fresh => {}
             }
 
             // The provisioned product the action is executed ON, addressed by id alone. One
@@ -258,6 +299,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 product_id: provisioned.product_id.clone(),
                 provisioning_artifact_id: provisioned.provisioning_artifact_id.clone(),
                 path_id: provisioned.path_id.clone(),
+                // The action is executed on what the provisioned product's launch stood
+                // up, so the Region and the DEPLOYMENT this record reports are that
+                // launch's: the record of an execution reports the resources it was
+                // performed on beside the action it ran.
+                region: provisioned.region.clone(),
+                deployment: provisioned.deployment(),
                 created_time: now,
                 // The execution is not instantaneous, and when it completes is not this
                 // service's to decide: the record is answered in the non-terminal status
@@ -300,7 +347,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stored.record_ids.push(record_id.clone());
             }
             state
-                .remember_service_action_execution_token(input.execute_token, record_id.clone());
+                .remember_service_action_execution_token(
+                    input.execute_token,
+                    record_id.clone(),
+                    fingerprint,
+                );
 
             // "A map of all self-service action parameters and their values": the values
             // the request supplied, which the automation runs with. Whether they are the
@@ -400,6 +451,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record_detail: Some(record_detail),
         })
     }
+}
+
+/// This operation's refusal of an idempotency token already spent on a request with other
+/// parameters: a bad parameter — the token identifies a request this one is not — worded the
+/// one way every operation of this service words it
+/// ([`crate::state::TOKEN_PARAMETER_MISMATCH`]).
+fn token_parameter_mismatch() -> ExecuteProvisionedProductServiceActionError {
+    ExecuteProvisionedProductServiceActionErrorModeled::InvalidParametersException(
+        InvalidParametersException {
+            message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
+        },
+    )
+    .into()
 }
 
 /// This operation's not-found error, carrying the sentence the resource that could not be

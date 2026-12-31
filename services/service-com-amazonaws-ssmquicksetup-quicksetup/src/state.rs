@@ -253,16 +253,26 @@ pub const MAX_SCAN_ENTRIES: usize = 1_000;
 
 /// `Filter` keys `ListConfigurationManagers` accepts.
 ///
-/// The model documents no key catalog, so the keys are the listed shape's own
-/// string-valued members — `ConfigurationManagerSummary` — whose values the modelled
-/// `FilterValues` pattern (`^[A-Za-z0-9+=@_\/\s-]*$`) can express. `ManagerArn` is
-/// not among them: an ARN carries `:`, which that pattern refuses, so no filter value
-/// can ever name one.
-pub const MANAGER_FILTER_KEYS: &[&str] = &["Name", "Description"];
+/// The model documents no key catalog, so the catalog is recorded behaviour: this
+/// listing narrows on the configuration TYPE its managers deploy and on nothing else,
+/// and every other key is refused naming this set ([`filter_key_rejection`]). A manager
+/// holds its type in the configuration definitions it deploys, which is where the key is
+/// read from ([`ConfigurationManagerRecord::filter_field`]).
+pub const MANAGER_FILTER_KEYS: &[&str] = &["ConfigurationType"];
+
+/// The `Filter` key [`MANAGER_FILTER_KEYS`] accepts, as a definition's own member name
+/// spells the value it narrows on.
+pub const FILTER_KEY_CONFIGURATION_TYPE: &str = "ConfigurationType";
 
 /// `Filter` keys `ListConfigurations` accepts: the string-valued members of
-/// `ConfigurationSummary`, for the same reason as [`MANAGER_FILTER_KEYS`]. The
-/// manager is named by this operation's own `ManagerArn` member instead.
+/// `ConfigurationSummary`, whose values the modelled `FilterValues` pattern
+/// (`^[A-Za-z0-9+=@_\/\s-]*$`) can express. No recording covers THIS operation's
+/// accepted-key catalog — only the managers' ([`MANAGER_FILTER_KEYS`]) — so this set is
+/// derived from the shape it lists rather than observed, while the sentence it is named in
+/// ([`allowed_filters_message`]) is the recorded one. The manager is named by this
+/// operation's own
+/// `ManagerArn` member instead, and `ManagerArn` is no key of either listing: an ARN
+/// carries `:`, which that pattern refuses, so no filter value can ever name one.
 ///
 /// `TypeVersion` IS among them even though the stored spelling of a version carries a
 /// `.`, which that pattern refuses: a configuration version has several spellings (a
@@ -488,13 +498,12 @@ impl QuickSetupTypeEntry {
 /// bound neither the membership nor the versions (which is also why `Type` is modelled
 /// as a patterned string rather than an enum).
 ///
-/// This list is both the DISCOVERY catalog `ListQuickSetupTypes` publishes and the
-/// set of configuration types a configuration definition may name: Quick Setup
-/// deploys a service-owned template per type, so a type the service does not offer
-/// resolves to no template and cannot be deployed. `Type` is modelled as a patterned
-/// string rather than an enum only because the set is versioned out of band, so the
-/// membership check lives in [`quick_setup_type_rejection`] instead of at the
-/// modelled boundary.
+/// This list is the DISCOVERY catalog `ListQuickSetupTypes` publishes. It is NOT a set
+/// a configuration definition's `Type` is held to: the model constrains that member by
+/// its `@pattern` alone, declares no "unknown type" error for it, and recorded behaviour
+/// shows a definition naming a type outside this catalog accepted — so nothing here
+/// refuses a `Type`, and a definition is judged on the parameters it provides instead
+/// ([`configuration_parameters_rejection`]).
 ///
 /// It is the authority for VERSIONS too, not only for types: each entry carries the
 /// version history of that type's template ([`QuickSetupTypeEntry::versions`]), the
@@ -674,30 +683,6 @@ pub fn quick_setup_type_entry(type_: &str) -> Option<&'static QuickSetupTypeEntr
         .find(|entry| entry.type_ == type_)
 }
 
-/// Why the value of a configuration-type member is unacceptable, or `None` when this
-/// service offers that Quick Setup configuration type.
-///
-/// A configuration definition's `Type` selects the service-owned template Quick Setup
-/// deploys, so the set of acceptable values is exactly the catalog the service
-/// publishes ([`QUICK_SETUP_TYPE_CATALOG`], what `ListQuickSetupTypes` answers): a
-/// pattern-valid string the catalog does not carry names no template, so it is
-/// refused at validation rather than minting a manager that could never deploy.
-///
-/// The one place the rule lives, so every member that names a configuration type
-/// refuses the same values. The message names the member and the requirement, the way
-/// this service's other refusals do, and renders the offending value only where
-/// [`echoed_clause`] allows.
-pub fn quick_setup_type_rejection(member: &str, value: &str) -> Option<String> {
-    if quick_setup_type_entry(value).is_some() {
-        return None;
-    }
-    Some(format!(
-        "{member} must name a Quick Setup configuration type this service offers \
-         (one of the types ListQuickSetupTypes publishes){}",
-        echoed_clause(member, value)
-    ))
-}
-
 /// The published configuration version a definition of `type_` is deployed at when it
 /// names `requested`, or why that version cannot be served.
 ///
@@ -725,14 +710,12 @@ pub fn resolve_type_version(
     requested: Option<&str>,
 ) -> Result<String, String> {
     let Some(entry) = quick_setup_type_entry(type_) else {
-        // The value rendered here is the definition's `Type`, which the model marks
-        // neither `@sensitive` itself nor through any shape on the path to it
-        // (`SENSITIVE_MEMBERS`), so it stays echoable — bounded like any other echo.
-        return Err(format!(
-            "{member} cannot be resolved because '{}' is not a Quick Setup configuration \
-             type this service offers",
-            echoed_value(type_)
-        ));
+        // A type outside the published catalog is not refused — the model constrains
+        // `Type` by its `@pattern` alone and recorded behaviour shows such a definition
+        // accepted — and it publishes no version history to resolve against, so the
+        // definition is deployed at the version the request named and, where it named
+        // none, at the first version this service ships a template at.
+        return Ok(requested.unwrap_or(FIRST_TYPE_VERSION).to_string());
     };
     let Some(requested) = requested else {
         return Ok(entry.latest_version().to_string());
@@ -1146,9 +1129,10 @@ pub fn deployment_target_count<P: ConfigurationParameters + ?Sized>(parameters: 
 /// caller sent.
 ///
 /// A `type_` the catalog does not publish carries no documented table, and so no
-/// per-type requirement: it is refused for the type itself
-/// ([`quick_setup_type_rejection`]) rather than for the parameters of a template this
-/// service does not deploy.
+/// per-type requirement: such a definition is held to the requirements EVERY type's
+/// table states — somewhere to deploy to and the Regions to deploy into — and to
+/// nothing more, because the parameters of a template this service does not ship are
+/// not known.
 pub fn configuration_parameters_rejection<P: ConfigurationParameters + ?Sized>(
     member: &str,
     parameters: &P,
@@ -1610,7 +1594,10 @@ pub fn merged_parameters(
 
 /// One configuration definition of a stored manager, with the `Id` the service
 /// assigned it.
-#[derive(Debug, Clone)]
+///
+/// Compared by value because a listing narrows on the configuration TYPE a manager's
+/// definitions deploy ([`FilterField::ConfigurationTypes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigurationDefinitionRecord {
     /// Service-assigned, matching the modelled `^[a-z0-9-]{1,20}$` id pattern that
     /// `UpdateConfigurationDefinition` binds on its `{Id}` label.
@@ -1753,8 +1740,7 @@ impl ConfigurationManagerRecord {
     /// ([`FilterField::Text`]). Borrowed, so matching allocates nothing.
     pub fn filter_field(&self, key: &str) -> Option<FilterField<'_>> {
         match key {
-            "Name" => self.name.as_deref().map(FilterField::Text),
-            "Description" => Some(FilterField::Text(&self.description)),
+            FILTER_KEY_CONFIGURATION_TYPE => Some(FilterField::ConfigurationTypes(&self.definitions)),
             _ => None,
         }
     }
@@ -2338,50 +2324,72 @@ static IAM_ROLE_ARN: ::std::sync::LazyLock<::regex::Regex> = ::std::sync::LazyLo
     ::regex::Regex::new(IAM_ROLE_ARN_PATTERN).expect("the IAM role ARN form is a valid expression")
 });
 
+/// The form a configuration VERSION takes, as the model states it for one
+/// (`UpdateConfigurationDefinitionInput$TypeVersion`'s `@pattern`): a major and an optional
+/// minor of up to three digits each, or the [`TYPE_VERSION_LATEST`] alias.
+///
+/// The model states it as a `@pattern` on the member of the UPDATE alone, so the boundary
+/// can apply it there and not on the create's own `ConfigurationDefinitionInput$TypeVersion`
+/// — which carries the same value and is resolved against the same published history
+/// ([`resolve_type_version`]). It is therefore applied to both, where every other constraint
+/// on a member's value is applied ([`crate::service::request_constraints`]).
+pub const TYPE_VERSION_FORM: &str = r"^\d{1,3}(\.\d{1,3})?$|^LATEST$";
+
+/// [`TYPE_VERSION_FORM`] compiled once, by the engine [`IAM_ROLE_ARN`] is compiled by.
+static TYPE_VERSION: ::std::sync::LazyLock<::regex::Regex> = ::std::sync::LazyLock::new(|| {
+    ::regex::Regex::new(TYPE_VERSION_FORM).expect("the configuration version form is valid")
+});
+
 /// Why the value of an `IAMRoleArn` member is unacceptable, or `None` when it matches
-/// [`IAM_ROLE_ARN_PATTERN`].
+/// [`IAM_ROLE_ARN_PATTERN`] — the CLAUSE alone, for the layer that counts it beside every
+/// other clause one request earns ([`crate::service::request_constraints`]).
 ///
 /// The one place the rule lives, so every `IAMRoleArn` member of this service refuses
 /// the same values: `UpdateServiceSettings$ExplorerEnablingRoleArn` and
 /// `ConfigurationDefinitionInput$LocalDeploymentAdministrationRoleArn`.
-///
-/// `path` is the member's VALIDATION PATH, and the message is
-/// [`value_constraint_message`]'s: a value outside the form a member's own shape names
-/// is refused in the words every other constraint refusal of this endpoint carries.
-pub fn iam_role_arn_rejection(path: &str, value: &str) -> Option<String> {
-    (!IAM_ROLE_ARN.is_match(value))
-        .then(|| value_constraint_message(path, value, IAM_ROLE_ARN_PATTERN))
+pub fn iam_role_arn_clause(path: &str, value: &str) -> Option<String> {
+    form_clause(path, value, IAM_ROLE_ARN_PATTERN, &IAM_ROLE_ARN)
 }
 
-/// The message the boundary layer states for `value` at `path` being outside `pattern`:
-/// the counted envelope over one clause naming the member path, the value submitted and
-/// the expression it had to match.
+/// Why the value of a configuration-VERSION member is unacceptable, or `None` when it takes
+/// the form [`TYPE_VERSION_FORM`] states — the clause alone, as [`iam_role_arn_clause`]
+/// states one.
+pub fn type_version_form_clause(path: &str, value: &str) -> Option<String> {
+    form_clause(path, value, TYPE_VERSION_FORM, &TYPE_VERSION)
+}
+
+/// The CLAUSE a value outside the FORM its own shape names earns, stated at the member's
+/// validation `path`, or `None` when `admits` matches it.
 ///
-/// Nothing about the sentence is written here. The clause and the requirement half are
-/// the framework's own ([`::aws_smithy_schema_server::Violation::message`]), the
-/// envelope around it and the quoting of the expression — without the anchor pair a
-/// whole-value pattern is wrapped in — are the cross-service validation renderings' (the
-/// same two `crate::service` answers `override_refusal` on). So a constraint this service
-/// applies ITSELF, because its model states the form as a reference rather than as a
-/// `@pattern`, is refused in exactly the words a constraint the centralized walk could
-/// apply is.
-///
-/// The value is bounded by [`echoed_value`] before it reaches the clause, which is the
-/// contract the framework's own violations carry.
-pub fn value_constraint_message(path: &str, value: &str, pattern: &str) -> String {
-    let clause = ::aws_smithy_schema_server::Violation {
-        path: path.to_string(),
-        kind: ::aws_smithy_schema_server::ViolationKind::Pattern(
-            ::service_common::validation::unanchored(pattern),
-        ),
-        value: Some(echoed_value(value)),
-        // No `IAMRoleArn` member of this model takes its data from a `@sensitive` shape
-        // ([`SENSITIVE_MEMBERS`]), so the clause states the value the request sent.
-        sensitive: false,
+/// `path` is the member's VALIDATION PATH, and the clause is the framework's own
+/// ([`::aws_smithy_schema_server::Violation::message`]) over the expression quoted without
+/// the anchor pair a whole-value pattern is wrapped in — so a constraint this service
+/// applies ITSELF, because its model states the form somewhere other than as a `@pattern` on
+/// the member carrying it, is refused in exactly the words a constraint the centralized walk
+/// applies is, and quotes the value the request carried as a clause of that envelope always
+/// does.
+fn form_clause(
+    path: &str,
+    value: &str,
+    form: &str,
+    admits: &::regex::Regex,
+) -> Option<String> {
+    if admits.is_match(value) {
+        return None;
     }
-    .message();
-    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
-        .unwrap_or(clause)
+    Some(
+        ::aws_smithy_schema_server::Violation {
+            path: path.to_string(),
+            kind: ::aws_smithy_schema_server::ViolationKind::Pattern(
+                ::service_common::validation::unanchored(form),
+            ),
+            value: Some(value.to_string()),
+            // Neither form is named by a member that takes its data from a `@sensitive`
+            // shape ([`SENSITIVE_MEMBERS`]), so the clause states the value the request sent.
+            sensitive: false,
+        }
+        .message(),
+    )
 }
 
 /// The characters an opaque token this service mints is written in: the lowercase
@@ -2686,12 +2694,21 @@ pub fn filter_key_rejection(filters: Option<&[Filter]>, supported: &[&str]) -> O
     }
     let unsupported = filters
         .iter()
-        .find(|filter| !supported.contains(&filter.key.as_str()))?;
-    Some(format!(
-        "Filters carries key '{}', which this operation does not filter on; accepted keys are [{}]",
-        unsupported.key,
-        supported.join(", ")
-    ))
+        .any(|filter| !supported.contains(&filter.key.as_str()));
+    // Recorded behaviour: the refusal of a key the listing does not narrow on states the
+    // keys it DOES narrow on and nothing of the key the request sent — wholly fixed text
+    // around this operation's own accepted-key catalog.
+    unsupported.then(|| allowed_filters_message(supported))
+}
+
+/// The sentence a listing refuses an unaccepted `Filter` key with: the keys it accepts,
+/// bracketed, and nothing of the request.
+///
+/// Stated once so both listings word one refusal alike; `supported` is the catalog the
+/// operation reads its filters from ([`MANAGER_FILTER_KEYS`],
+/// [`CONFIGURATION_FILTER_KEYS`]).
+pub fn allowed_filters_message(supported: &[&str]) -> String {
+    format!("Allowed filters are: [{}]", supported.join(", "))
 }
 
 /// The value one record holds for the field a `Filter` key names, and HOW a filter
@@ -2710,6 +2727,11 @@ pub enum FilterField<'r> {
     /// filterable member of both summary shapes except the configuration version — an
     /// id, a name, a description, a configuration type, an account, a Region.
     Text(&'r str),
+    /// The configuration types the definitions of one manager deploy: a filter value
+    /// names this field when ANY of them deploys that type, because a manager is the
+    /// deployment of every definition it holds and narrowing on a type that one of them
+    /// deploys is what selects it.
+    ConfigurationTypes(&'r [ConfigurationDefinitionRecord]),
     /// The configuration version of a record deploying `type_`: a filter value names
     /// `version` when it resolves to it against the versions `type_` publishes
     /// ([`QuickSetupTypeEntry::published_version`]) — the one place the version rule
@@ -2731,14 +2753,19 @@ impl FilterField<'_> {
     pub fn named_by(self, wanted: &str) -> bool {
         match self {
             Self::Text(value) => wanted == value,
-            // A stored configuration always names a type the catalog publishes
-            // ([`quick_setup_type_rejection`] refuses any other), so the catalog is
-            // what resolves the requested spelling — the ONE implementation of the
-            // version rule. A type it does not publish has no version history to
-            // resolve against, so no value names a version of it.
-            Self::TypeVersion { type_, version } => quick_setup_type_entry(type_)
-                .and_then(|entry| entry.published_version(wanted))
-                .is_some_and(|published| published == version),
+            // A type the catalog publishes is what resolves a requested version
+            // spelling — the ONE implementation of the version rule. A type it does not
+            // publish has no version history to resolve against, so only the spelling
+            // the definition was deployed under names its version there.
+            Self::ConfigurationTypes(definitions) => definitions
+                .iter()
+                .any(|definition| definition.type_ == wanted),
+            Self::TypeVersion { type_, version } => match quick_setup_type_entry(type_) {
+                Some(entry) => entry
+                    .published_version(wanted)
+                    .is_some_and(|published| published == version),
+                None => wanted == version,
+            },
         }
     }
 }

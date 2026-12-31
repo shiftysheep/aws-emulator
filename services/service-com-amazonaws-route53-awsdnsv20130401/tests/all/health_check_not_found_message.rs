@@ -23,6 +23,11 @@
 //! The harness (`router`, `call`, `Reply`) and the request builders come from the
 //! suites that own those operations, so these tests drive the service through the
 //! same router a socket-served request goes through.
+//!
+//! Where the sentence STOPS is asserted beside it: a change batch carrying a
+//! `HealthCheckId` that is no health-check id FORM at all names no health check
+//! and could name none, so it is refused as a fault in the batch rather than
+//! reported as a health check that does not exist.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -230,28 +235,24 @@ async fn a_record_set_naming_a_missing_health_check_reports_the_same_sentence() 
     // The wording belongs to the FACT (no health check of this account has that
     // id), not to the operation that ran into it: a change batch that references
     // a health check reports a missing one in the same sentence the readers do.
-    // The rows differ along the id form, as above.
+    // The rows differ along the id, each of them an id FORM this service mints
+    // and no create minted — a reference that could resolve and does not, which
+    // is what `NoSuchHealthCheck` reports; an id in no such form is a fault in
+    // the batch itself and is refused by the sibling test below.
     let router = router();
     let zone = create_zone_ok(&router, "health-check-reference.example.com", "msg-rrset").await;
 
     for id in [
         "3f0c1d2e-4b5a-6978-8a9b-0c1d2e3f4a5b",
-        "x",
-        "Z1D633PJN98FT9",
+        "00000000-0000-0000-0000-000000000000",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
     ] {
         let case = format!("a record set naming the health check {id:?}");
-        let change = format!(
-            "<Change><Action>CREATE</Action><ResourceRecordSet>\
-             <Name>probe.health-check-reference.example.com</Name><Type>A</Type><TTL>60</TTL>\
-             <ResourceRecords><ResourceRecord><Value>192.0.2.10</Value></ResourceRecord>\
-             </ResourceRecords><HealthCheckId>{id}</HealthCheckId>\
-             </ResourceRecordSet></Change>"
-        );
-        let reply = call(
+        let reply = change_naming_health_check(
             &router,
-            "POST",
-            &format!("/2013-04-01/hostedzone/{zone}/rrset"),
-            &change_batch_body(&change, None),
+            &zone,
+            "probe.health-check-reference.example.com",
+            id,
         )
         .await;
         assert_eq!(
@@ -273,6 +274,81 @@ async fn a_record_set_naming_a_missing_health_check_reports_the_same_sentence() 
             "case {case:?}: expected message {expected:?}, got {got:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_record_set_naming_an_id_of_no_health_check_form_is_a_batch_fault() {
+    // Where the sentence above STOPS: a value that is no health-check id form at
+    // all could name no health check, so it is a fault in the change batch — 400
+    // `InvalidChangeBatch` — rather than a reference that failed to resolve. The
+    // rows differ along HOW the value misses the form: another resource kind's
+    // id, a bare word, the minted form in upper case, one with a group of the
+    // wrong width and one carrying a digit outside the hexadecimal alphabet.
+    let router = router();
+    let zone = create_zone_ok(&router, "health-check-form.example.com", "form-rrset").await;
+
+    for (case, id) in [
+        ("a hosted-zone id", "Z1D633PJN98FT9"),
+        ("a bare word", "not-an-id"),
+        ("a single character", "x"),
+        (
+            "the minted form in upper case",
+            "81BA592B-D627-4286-A628-D1253A8D491A",
+        ),
+        (
+            "a group of the wrong width",
+            "3f0c1d2e-4b5a-6978-8a9b-0c1d2e3f4a5",
+        ),
+        (
+            "a digit outside the hexadecimal alphabet",
+            "3f0c1d2g-4b5a-6978-8a9b-0c1d2e3f4a5b",
+        ),
+    ] {
+        let reply =
+            change_naming_health_check(&router, &zone, "probe.health-check-form.example.com", id)
+                .await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: expected HTTP 400 for the id {id:?}, got {} with body {}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error_code(),
+            "InvalidChangeBatch",
+            "case {case:?}: expected InvalidChangeBatch for the id {id:?}, got {:?}; body {}",
+            reply.error_code(),
+            reply.body
+        );
+        let got = message_of(&reply, case);
+        assert_eq!(
+            got, "[Invalid Health Check ID.]",
+            "case {case:?}: expected the batch-fault sentence, got {got:?}"
+        );
+    }
+}
+
+/// A one-change batch creating the record set `name` that references the health
+/// check `id`, against the hosted zone `zone`.
+async fn change_naming_health_check(
+    router: &MultiServiceRouter,
+    zone: &str,
+    name: &str,
+    id: &str,
+) -> crate::hosted_zone_records::Reply {
+    let change = format!(
+        "<Change><Action>CREATE</Action><ResourceRecordSet>\
+         <Name>{name}</Name><Type>A</Type><TTL>60</TTL>\
+         <ResourceRecords><ResourceRecord><Value>192.0.2.10</Value></ResourceRecord>\
+         </ResourceRecords><HealthCheckId>{id}</HealthCheckId>\
+         </ResourceRecordSet></Change>"
+    );
+    call(
+        router,
+        "POST",
+        &format!("/2013-04-01/hostedzone/{zone}/rrset"),
+        &change_batch_body(&change, None),
+    )
+    .await
 }
 
 #[tokio::test]

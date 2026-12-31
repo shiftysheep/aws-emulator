@@ -510,6 +510,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::AUTH_TOKEN_NEEDS_TRANSIT_ENCRYPTION_MESSAGE.to_string(),
                 ));
             }
+            // A password is access control, and the MIGRATION in-transit
+            // encryption mode still admits clear-text connections, so the two
+            // cannot hold together; see
+            // `crate::state::TRANSIT_ENCRYPTION_PREFERRED_WITH_ACCESS_CONTROL_MESSAGE`.
+            // Judged before the password itself, because it is the pair of
+            // members that cannot hold rather than anything about the value.
+            if transit_encryption_mode.as_deref()
+                == Some(crate::state::TRANSIT_ENCRYPTION_PREFERRED)
+            {
+                return Err(invalid_combination(
+                    crate::state::TRANSIT_ENCRYPTION_PREFERRED_WITH_ACCESS_CONTROL_MESSAGE
+                        .to_string(),
+                ));
+            }
             if let Some(message) = crate::state::auth_token_refusal(token) {
                 return Err(invalid_value(message));
             }
@@ -569,15 +583,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // because nothing may hold the store across an await. A name no group of
         // this account holds leaves the flag off here and is answered with the
         // modelled not-found where the group is resolved for storing.
-        let parameter_group_cluster_mode = match input.cache_parameter_group_name.as_deref() {
-            Some(name) => {
-                let store = state.lock();
-                store
-                    .parameter_group(name)
-                    .is_some_and(|group| group.cluster_mode_on())
-            }
-            None => false,
-        };
+        let parameter_group_cluster_mode_on: Option<bool> =
+            match input.cache_parameter_group_name.as_deref() {
+                Some(name) => {
+                    let store = state.lock();
+                    store
+                        .parameter_group(name)
+                        .map(|group| group.cluster_mode_on())
+                }
+                None => None,
+            };
         let requested_cluster_mode = input.cluster_mode.as_deref();
         if num_node_groups > 1 && requested_cluster_mode == Some(crate::state::SETTING_DISABLED) {
             return Err(invalid_combination(format!(
@@ -586,7 +601,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  enabled."
             )));
         }
-        if parameter_group_cluster_mode
+        if parameter_group_cluster_mode_on == Some(true)
             && requested_cluster_mode == Some(crate::state::SETTING_DISABLED)
         {
             return Err(invalid_combination(format!(
@@ -598,7 +613,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         let cluster_enabled = num_node_groups > 1
-            || parameter_group_cluster_mode
+            || parameter_group_cluster_mode_on == Some(true)
             || requested_cluster_mode == Some(crate::state::SETTING_ENABLED);
         let cluster_mode = requested_cluster_mode
             .unwrap_or(if cluster_enabled {
@@ -607,6 +622,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::SETTING_DISABLED
             })
             .to_string();
+
+        // What the request asks the NODE TYPE for, judged here — before anything
+        // of the account is resolved — because each of these rules is a fact of
+        // the request's own members and of the catalogue this service publishes,
+        // so a request AWS refuses for its shape is never answered with a
+        // not-found for a resource it names beside it.
+        //
+        // A node type the request did not name is resolved from the primary
+        // cluster below, and every rule here is applied again to the resolved
+        // one; a node type it did name is held to the catalogue first, so a
+        // value that names no node type at all is refused as that rather than by
+        // a rule about what node types offer.
+        if let Some(node_type) = input.cache_node_type.as_deref() {
+            if let Err(message) =
+                crate::ops::list_allowed_node_type_modifications::validate_node_type(node_type)
+            {
+                return Err(invalid_value(message));
+            }
+        }
+        if let Some(message) = crate::state::data_tiering_refusal(
+            input.cache_node_type.as_deref(),
+            input.data_tiering_enabled,
+        ) {
+            return Err(invalid_combination(message));
+        }
+        // A durability setting is offered only on a cluster mode enabled group,
+        // and only on the node types that carry it
+        // (`crate::state::durability_refusal`); each half has its own refusal
+        // class, and the cluster mode half is settled first because it is about
+        // the topology the request asked for rather than about any node.
+        if let Some(refusal) = crate::state::durability_refusal(
+            input.durability.as_deref(),
+            cluster_enabled,
+            input.cache_node_type.as_deref(),
+        ) {
+            return Err(durability_rejection(refusal));
+        }
 
         // How many clusters each shard has. `NumCacheClusters` counts the
         // clusters of the one shard a cluster mode disabled group has — it "is
@@ -1103,19 +1155,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         };
-        // The in-transit encryption choice is the caller's to make on the engine
-        // lines ElastiCache publishes no default for
-        // (`crate::state::engine_requires_transit_encryption_choice`): a create
-        // that leaves `TransitEncryptionEnabled` out on one of them is refused
-        // with the member it left out, BEFORE anything of the group is stored,
-        // so no group exists under the identifier a refused create named.
-        if input.transit_encryption_enabled.is_none()
-            && crate::state::engine_requires_transit_encryption_choice(&engine)
-        {
-            return Err(invalid_value(crate::state::must_specify_value_message(
-                crate::state::TRANSIT_ENCRYPTION_ENABLED_MEMBER,
-            )));
-        }
         let requested_engine_version = input.engine_version.clone();
         let engine_version = input
             .engine_version
@@ -1149,6 +1188,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
         }
+        // A family covers one version LINE of its engine, so the group a request
+        // names has to be of the family of the version it ASKS for: a group of
+        // another line of the same engine carries that line's parameters, which
+        // the clusters of the version named would not have. A create that names
+        // no version asks for no particular line — the service resolves one for
+        // it, which is what the default group below is resolved from — and a
+        // version no published family covers is refused there.
+        if let (Some((_, family)), Some(named)) = (
+            requested_parameter_group.as_ref(),
+            requested_engine_version.as_deref(),
+        ) {
+            if let Some(expected) = crate::state::parameter_group_family(&engine, named) {
+                if expected != family {
+                    return Err(invalid_combination(
+                        crate::state::parameter_group_family_mismatch_message(expected, family),
+                    ));
+                }
+            }
+        }
+        // The other half of the reading of cluster mode above: cluster mode IS
+        // the parameter group's `cluster-enabled`, so a group that is to run
+        // cluster mode cannot be joined to a parameter group holding any other
+        // value for it — the group a request NAMES has to turn it on, whatever
+        // else asked for cluster mode. A request that names no group joins the
+        // default of its own family, resolved below. Judged after the family
+        // above, because a group of the wrong family is the wrong group whatever
+        // value it holds.
+        if cluster_enabled && parameter_group_cluster_mode_on == Some(false) {
+            return Err(invalid_combination(
+                crate::state::CLUSTER_ENABLED_MUST_BE_YES_MESSAGE.to_string(),
+            ));
+        }
         // The encryption features belong to the ENGINE BUILD, so a version below
         // the first release of its engine that supports them cannot carry
         // encryption at all — the same rule `CreateCacheCluster` applies, stated
@@ -1180,19 +1251,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // "Data tiering is only supported for replication groups using the r6gd
-        // node type. This parameter must be set to true when using r6gd nodes."
-        let r6gd = cache_node_type
-            .as_deref()
-            .is_some_and(|node_type| node_type.contains(crate::state::DATA_TIERING_NODE_TYPE));
-        let data_tiering = input.data_tiering_enabled.unwrap_or(r6gd);
-        if data_tiering != r6gd {
-            return Err(invalid_combination(format!(
-                "DataTieringEnabled is {data_tiering} and the node type is {}: data tiering is \
-                 supported only on the {} node type, and must be enabled on it.",
-                cache_node_type.as_deref().unwrap_or("unset"),
-                crate::state::DATA_TIERING_NODE_TYPE
-            )));
+        // The two node-type rules, applied to the node type the group RESOLVED —
+        // the one the request named, else the primary cluster's — so a create
+        // that names neither a node type nor a setting it contradicts is judged
+        // on what its clusters would really run. Both are the same rules the
+        // request's own node type was held to above.
+        if let Some(message) = crate::state::data_tiering_refusal(
+            cache_node_type.as_deref(),
+            input.data_tiering_enabled,
+        ) {
+            return Err(invalid_combination(message));
+        }
+        let data_tiering = crate::state::resolved_data_tiering(
+            cache_node_type.as_deref(),
+            input.data_tiering_enabled,
+        );
+        if let Some(refusal) = crate::state::durability_refusal(
+            input.durability.as_deref(),
+            cluster_enabled,
+            cache_node_type.as_deref(),
+        ) {
+            return Err(durability_rejection(refusal));
         }
 
         // The subnet group the group's clusters are placed in has to be one this
@@ -1636,6 +1715,19 @@ fn invalid_combination(message: String) -> CreateReplicationGroupError {
         },
     )
     .into()
+}
+
+/// The modelled refusal a `Durability` setting this group cannot carry is
+/// answered with: each half of that rule has its own class — the cluster mode it
+/// needs is a parameter COMBINATION, the node type it is offered on a parameter
+/// VALUE — and the sentence of each comes from
+/// [`crate::state::DurabilityRefusal`], so the handler names neither.
+fn durability_rejection(refusal: crate::state::DurabilityRefusal) -> CreateReplicationGroupError {
+    let message = refusal.message().to_string();
+    match refusal {
+        crate::state::DurabilityRefusal::NeedsClusterMode => invalid_combination(message),
+        crate::state::DurabilityRefusal::NodeType => invalid_value(message),
+    }
 }
 
 /// Where the `member_index`-th cluster (the primary first) of a node group

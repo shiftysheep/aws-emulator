@@ -82,6 +82,9 @@ async fn a_key_whose_modes_of_use_do_not_permit_the_operation_names_that_key() {
             },
         ),
         (
+            // The incoming leg names DUKPT rather than the symmetric scheme: a move whose
+            // two legs both name `Symmetric` is refused for the key PAIR it asks for
+            // before either key's modes are judged, so it would not reach this gate.
             "ReEncryptData whose outgoing key cannot encrypt",
             USAGE_DATA_ENCRYPTION,
             "Encrypt",
@@ -90,7 +93,9 @@ async fn a_key_whose_modes_of_use_do_not_permit_the_operation_names_that_key() {
                 json!({
                     "OutgoingKeyIdentifier": subject,
                     "CipherText": "0011223344556677",
-                    "IncomingEncryptionAttributes": {"Symmetric": {"Mode": "ECB"}},
+                    "IncomingEncryptionAttributes": {
+                        "Dukpt": {"KeySerialNumber": "FFFF9876543210E00001", "Mode": "ECB"},
+                    },
                     "OutgoingEncryptionAttributes": {"Symmetric": {"Mode": "ECB"}},
                 })
             },

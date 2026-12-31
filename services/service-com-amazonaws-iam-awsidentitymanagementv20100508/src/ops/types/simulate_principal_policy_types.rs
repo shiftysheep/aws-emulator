@@ -38,7 +38,21 @@ pub enum PolicyIdentifier {
     InlinePolicyIdentifier(InlinePolicyIdentifierType),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iam#InlinePolicyIdentifierType")]
+// `PolicyName` and `AttachmentName` carry `skip_validation`: these two members are the
+// MATCH EXPRESSION a `PolicyExclusionList` entry selects the policies to leave out of a
+// simulation by, not the name a policy or an entity is created under — "wildcard characters
+// in the entity name can match multiple entities, so a single identifier can select more
+// than one attached inline policy" (`InlinePolicyIdentifierType`) — so each admits IAM's
+// wildcards beside the character class the name shapes they target publish, which that class
+// excludes. `skip_validation` drops only these two members' constraint traits from the
+// request-boundary walk; the form an identifier is admitted within, and the published length
+// both members declare, are taken by the handler instead
+// (`crate::ops::simulate_principal_policy`), which refuses one outside it with the
+// `InvalidInput` the member documents for a syntactically invalid identifier.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iam#InlinePolicyIdentifierType",
+    skip_validation = ["PolicyName", "AttachmentName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct InlinePolicyIdentifierType {
     pub policy_name: String,

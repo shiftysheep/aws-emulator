@@ -129,6 +129,93 @@ async fn a_fifo_topic_reports_its_content_based_deduplication_setting() {
     }
 }
 
+/// A topic reports `FifoTopic` only where its KIND gives the attribute meaning: a FIFO topic
+/// reports the flag in the canonical form, and a standard topic reports NO such entry —
+/// whatever the create's own attribute map said about it, since the kind is what the create
+/// asked for and never a value kept beside it.
+///
+/// The rows differ along what the rule generalises over: how the create spelled the flag (its
+/// two words, in either case, and absent), and whether the topic was created once or
+/// re-created with the flag carried — the recorded case being a standard topic re-created
+/// with `FifoTopic` of `false`.
+#[tokio::test]
+async fn a_topic_reports_its_kind_only_where_the_kind_gives_the_attribute_meaning() {
+    let sns = Sns::new();
+
+    // (case, the topic's name, the attributes it is created with, what `FifoTopic` must read)
+    let rows: &[ProjectionCase<'_>] = &[
+        ("a standard topic created with no attributes", "kind-plain", &[], None),
+        (
+            "a standard topic created with the flag cleared",
+            "kind-false",
+            &[("FifoTopic", "false")],
+            None,
+        ),
+        (
+            "a standard topic created with the flag cleared in upper case",
+            "kind-false-upper",
+            &[("FifoTopic", "FALSE")],
+            None,
+        ),
+        (
+            "a FIFO topic asked for by the flag",
+            "kind-true.fifo",
+            &[("FifoTopic", "true")],
+            Some("true"),
+        ),
+        (
+            "a FIFO topic asked for by the flag in upper case",
+            "kind-true-upper.fifo",
+            &[("FifoTopic", "TRUE")],
+            Some("true"),
+        ),
+    ];
+
+    for (case, name, attributes, expected) in rows {
+        let arn = given_topic(&sns, case, name, attributes).await;
+        let actual = reported(&sns, case, &arn, "FifoTopic").await;
+        assert_eq!(
+            actual.as_deref(),
+            *expected,
+            "case {case:?}: expected FifoTopic {expected:?}, got {actual:?}"
+        );
+    }
+
+    // A RE-create of a standard topic carrying the cleared flag is the same request made
+    // twice: it answers the topic that is there, and leaves it reporting no kind at all.
+    let first = given_topic(&sns, "the first create", "kind-recreated", &[]).await;
+    let again = given_topic(
+        &sns,
+        "the re-create carrying the cleared flag",
+        "kind-recreated",
+        &[("FifoTopic", "false")],
+    )
+    .await;
+    assert_eq!(
+        again, first,
+        "a re-create must answer the topic that is already there, got {again:?} after {first:?}"
+    );
+    let reported_kind = reported(&sns, "the re-create", &again, "FifoTopic").await;
+    assert_eq!(
+        reported_kind, None,
+        "a standard topic re-created with the flag cleared must report no FifoTopic, got \
+         {reported_kind:?}"
+    );
+    let stored = sns.state();
+    let stored = stored.lock();
+    let topic = stored.topics.get(&again).expect("the topic must be stored");
+    assert!(
+        !topic.is_fifo,
+        "the re-created topic must still be standard, got is_fifo {}",
+        topic.is_fifo
+    );
+    assert!(
+        !topic.attributes.contains_key("FifoTopic"),
+        "a standard topic must keep no FifoTopic value beside its kind, got {:?}",
+        topic.attributes
+    );
+}
+
 /// `SetTopicAttributes` moves the read-back of the setting, and clearing it leaves the
 /// topic reporting the documented default.
 #[tokio::test]

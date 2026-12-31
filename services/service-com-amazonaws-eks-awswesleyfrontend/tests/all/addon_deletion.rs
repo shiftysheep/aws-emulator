@@ -166,7 +166,7 @@ fn owned_association_ids(addon: &serde_json::Value) -> Vec<String> {
 /// `CREATING` and the rest settled into `ACTIVE`).
 #[tokio::test]
 async fn a_deleted_addon_answers_the_record_that_left_and_is_then_gone() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     active_cluster(&router, "deleted-addons").await;
 
     // (case, create body, preserve, whether to wait the add-on into ACTIVE)
@@ -281,9 +281,16 @@ async fn a_deleted_addon_answers_the_record_that_left_and_is_then_gone() {
         );
 
         // The removal is ASYNCHRONOUS: the call that accepted it reports the add-on
-        // in `DELETING`, and a MUTATION sent straight after still finds the add-on of
-        // the cluster in the way — an install of the same name conflicts with the one
-        // on its way out.
+        // in `DELETING`, and a MUTATION that arrives while the clock still owes that
+        // removal finds the add-on of the cluster in the way — an install of the same
+        // name conflicts with the one on its way out. The removal is HELD there rather
+        // than raced ([`crate::addon_transitional_state::hold_addon_move`]).
+        crate::addon_transitional_state::hold_addon_move(
+            &engine,
+            "deleted-addons",
+            addon_name,
+            crate::wire::not_yet_due(),
+        );
         let while_deleting = create_addon(
             &router,
             "deleted-addons",
@@ -297,7 +304,14 @@ async fn a_deleted_addon_answers_the_record_that_left_and_is_then_gone() {
         );
 
         // Once the clock has finished the removal the add-on has left the store and
-        // neither read finds it any more: looked for by LOOKING AGAIN.
+        // neither read finds it any more: the clock is driven past the instant that
+        // removal was owed at and the absence is looked for by LOOKING AGAIN.
+        crate::addon_transitional_state::hold_addon_move(
+            &engine,
+            "deleted-addons",
+            addon_name,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(1),
+        );
         let after = read_until(
             case,
             "the accepted removal to finish",

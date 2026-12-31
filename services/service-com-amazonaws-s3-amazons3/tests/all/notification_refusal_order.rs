@@ -18,8 +18,9 @@
 //! * A destination reference no ARN can be read out of is refused with the fixed
 //!   "could not be parsed" sentence; one that IS written as an ARN and does not satisfy the form
 //!   its member publishes is refused by QUOTING that form.
-//! * An `Id` past the published limit on its length is refused as a document that does not
-//!   validate against the schema that limit is a restriction of, naming no argument.
+//! * An `Id` past the published limit on its length is refused as the argument it is, in a
+//!   sentence stating that limit and with the `<ArgumentName>` / `<ArgumentValue>` pair naming
+//!   the member and echoing the identifier as sent.
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the wire
 //! behaviour a client sees: status, code, message and the error document's own members.
@@ -195,12 +196,13 @@ async fn a_container_breaking_two_rules_is_refused_for_the_one_s3_reports_first(
                 &[UNPUBLISHED_EVENT],
                 &[],
             )]),
-            // The `Id`'s length is a restriction the published schema declares on that
-            // element, so an identifier past it is a document that did not validate against
-            // the schema — the code whose sentence states exactly that, naming no argument.
-            code: "MalformedXML",
-            message: MALFORMED_XML_MESSAGE.to_string(),
-            argument: (None, None),
+            // The `Id`'s length is a rule about that VALUE, so an identifier past it is refused
+            // as the argument it is: the sentence states the published limit and the pair names
+            // the member and echoes the identifier as sent
+            // ([`super::notification_id_length`] drives that rule over its class).
+            code: "InvalidArgument",
+            message: format!("ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}"),
+            argument: pair("Id", Some(&long_id)),
         },
         OrderRow {
             case: "a reference outside the member's form beside an unpublished event",
@@ -434,9 +436,9 @@ async fn an_id_at_the_published_limit_is_stored_and_one_past_it_is_refused() {
         String::from_utf8_lossy(&accepted.body)
     );
 
-    // … and every identifier past it is refused as a document that does not validate against
-    // the schema the published limit is a restriction of, which names no argument. The rows
-    // differ along what the restriction generalises over: how far past the limit the
+    // … and every identifier past it is refused as the ARGUMENT it is, in a sentence stating
+    // the published limit and with the pair naming the member and echoing the identifier as
+    // sent. The rows differ along what the rule generalises over: how far past the limit the
     // identifier is, and whether its characters are one byte each or several — the limit is
     // stated in CHARACTERS, so a multi-byte identifier is judged by the same count.
     let widths: [(&str, String); 4] = [
@@ -474,7 +476,13 @@ async fn an_id_at_the_published_limit_is_stored_and_one_past_it_is_refused() {
         )
         .await;
         match id.chars().count() > MAX_NOTIFICATION_ID_CHARS {
-            true => assert_refused(case, &refused, "MalformedXML", MALFORMED_XML_MESSAGE, (None, None)),
+            true => assert_refused(
+                case,
+                &refused,
+                "InvalidArgument",
+                &format!("ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}"),
+                (Some("Id"), Some(id)),
+            ),
             false => assert_eq!(
                 refused.status,
                 200,

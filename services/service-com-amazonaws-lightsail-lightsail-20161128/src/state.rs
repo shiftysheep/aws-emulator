@@ -1435,10 +1435,11 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 resource_type: RESOURCE_TYPE_BUCKET,
                 resource_name: bucket.name.clone(),
                 location: bucket.location.clone(),
-                // The object-storage plane serves this release, so the entry
-                // details the STORE the access was taken away from — the same
-                // detail the call that sets that access by hand records.
-                details: bucket.store_id.clone(),
+                // The release joins the bucket whose record changed to the
+                // resource whose access was taken back, so the entry details
+                // that counterpart — the same detail the call that sets the
+                // access by hand records on the entry keyed to the bucket.
+                details: name.to_string(),
             });
         }
         released.extend(self.release_alarms_monitoring(RESOURCE_TYPE_INSTANCE, name));
@@ -2190,10 +2191,10 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 resource_type: RESOURCE_TYPE_BUCKET,
                 resource_name: bucket.name.clone(),
                 location: bucket.location.clone(),
-                // The object-storage plane serves this release, so the entry
-                // details the STORE whose configuration changed — the same
-                // detail the update that changes it by hand records.
-                details: bucket.store_id.clone(),
+                // The write is the one `UpdateBucket` makes on the bucket the
+                // entry names and on nothing else, so the entry details nothing
+                // — the same detail the update that makes it by hand records.
+                details: operation_details_of_call(OPERATION_TYPE_UPDATE_BUCKET).to_string(),
             });
         }
         released

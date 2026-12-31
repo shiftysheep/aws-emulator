@@ -33,7 +33,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::wire::{
-    call, catalog_refusal_document, constraint_message, emulator, error_code, error_message, ok,
+    call, constraint_message, emulator, error_code, error_message, ok,
     ACCOUNT_ID,
 };
 
@@ -476,11 +476,14 @@ async fn a_form_type_name_outside_the_member_earns_the_surfaces_own_report() {
             vec![pattern_requirement()],
         ),
         (
+            // Two requirements at once, so this row is also where the ORDER the clauses about
+            // one member are stated in is visible: the expression first, then the bound on the
+            // value it describes (`crate::constraint_clause_order` is that rule's own suite).
             "the empty string",
             String::new(),
             vec![
-                "Member must have length greater than or equal to 1".to_string(),
                 pattern_requirement(),
+                "Member must have length greater than or equal to 1".to_string(),
             ],
         ),
         (
@@ -555,14 +558,12 @@ fn constraint_report(requirements: &[String]) -> String {
     format!("{detected}: {}", clauses.join("; "))
 }
 
-/// The `Message` a duplicate glossary TERM name is refused with: the catalog's own refusal
-/// body around the sentence that names the term's name and the glossary it was asked for in,
+/// The `Message` a duplicate glossary TERM name is refused with: the SENTENCE that names the
+/// term's name and the glossary it was asked for in,
 /// since a term's name identifies it within one glossary and is free in every other.
 /// Written here independently of the service, so the suite pins the wording.
 fn duplicate_term_message(glossary: &str, name: &str) -> String {
-    catalog_refusal_document(&format!(
-        "A glossary term with name '{name}' already exists in glossary '{glossary}'."
-    ))
+    format!("A glossary term with name '{name}' already exists in glossary '{glossary}'.")
 }
 
 // ---------------------------------------------------------------------------

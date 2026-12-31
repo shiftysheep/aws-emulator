@@ -10,13 +10,14 @@
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
 //! attribute whose entry carried it — the one part taken from the request. The CLAUSE is the
-//! same on every write that carries the map, and so is the FORM each FAMILY of it takes: a
-//! clause about the COMPARISON an entry names is a violation of the parameters of the member a
+//! same on every write that carries the map, and so is the FORM it takes: every clause about an
+//! entry of that map is a violation of the parameters of the member a
 //! write states its CONDITION through, counted inside the `<N> validation error(s) detected: `
-//! envelope on all three writes, while a clause about the EXPECTATION an entry states (`Value`
-//! beside `Exists`) is the condition code's own sentence and is stated bare on all three.
+//! envelope on all three writes — the clause about the COMPARISON an entry names, the one about
+//! the EXPECTATION it states (`Value` beside `Exists`) and the one about an entry that states no
+//! expectation at all alike.
 //! The comparison clauses, raised by the same checks about the
-//! legacy filter of a READ, are stated bare there too: a read narrows a result rather than
+//! legacy filter of a READ, are stated bare there: a read narrows a result rather than
 //! stating an intent.
 //!
 //! The rows span what the rule generalises over:
@@ -121,21 +122,18 @@ impl Write {
     }
 }
 
-/// The whole message a write states a clause about an `Expected` entry in, per FAMILY:
-/// `Expected` is the member each of them states its condition through, so a clause about the
-/// COMPARISON an entry names is counted by every one of them — and so is one about an entry
-/// that states NO expectation at all — while a clause about an expectation the entry DOES state
-/// is the condition code's own sentence and is stated bare ([`Family`]).
-fn message_for(clause: &str, family: Family) -> String {
-    match family {
-        Family::Expectation => clause.to_string(),
-        Family::NoExpectation | Family::Comparison => format!("{ENVELOPE}{clause}"),
-    }
+/// The whole message a write states a clause about an `Expected` entry in: `Expected` is the
+/// member each of them states its condition through, so EVERY clause about one of its entries is
+/// counted in that write's envelope — the COMPARISON an entry names, the expectation it states
+/// and an entry that states no expectation at all alike ([`Family`] records which part of the
+/// entry a row is about).
+fn message_for(clause: &str, _family: Family) -> String {
+    format!("{ENVELOPE}{clause}")
 }
 
 /// Which part of an `Expected` entry a clause is about, kept as a column of the table below so
-/// each row states which of the families it exercises — which is what decides whether the
-/// clause is counted in the write's envelope.
+/// each row states which of the families it exercises — one sentence per family, all of them
+/// counted in the write's envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
     /// The members an expectation is STATED through: `Value` beside `Exists`.
@@ -148,9 +146,8 @@ enum Family {
 
 /// RULE: every clause of the `Expected`-entry shape family is the same sentence on all three
 /// writes — the comparison family and the expectation family alike, with the attribute the
-/// entry was keyed by as the one variable part — and each is stated in the form its own family
-/// takes: the comparison family and the entry that states no expectation counted in that
-/// write's validation envelope, the expectation family bare.
+/// entry was keyed by as the one variable part — and each is counted in that write's validation
+/// envelope, whichever part of the entry it is about.
 #[tokio::test]
 async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() {
     let router = seeded().await;

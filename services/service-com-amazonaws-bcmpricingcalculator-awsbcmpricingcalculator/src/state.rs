@@ -132,6 +132,28 @@ pub const WORKLOAD_ESTIMATE_STATUS_ACTION_NEEDED: &str = "ACTION_NEEDED";
 /// WorkloadEstimate`), as the bill-scenario handlers name theirs `BillScenario`.
 pub const WORKLOAD_ESTIMATE_RESOURCE_TYPE: &str = "WorkloadEstimate";
 
+/// The reason a request replaying an `@idempotencyToken` a DIFFERENT request already
+/// used is refused with.
+///
+/// RECORDED behaviour: the sentence is entirely FIXED — it names neither the token, nor
+/// the operation, nor the resource — so it is one constant rather than a rendering, and
+/// one constant for every `@idempotencyToken` operation of this service, which is what
+/// makes it operation-independent. The resource the token already created is still
+/// reported, in the members modelled for it (`resourceId`, with its kind in
+/// `resourceType`).
+pub const CLIENT_TOKEN_REUSE_MESSAGE: &str = "The client token provided was used in a \
+     previous different request. Update the client token and try again.";
+
+/// The reason a create naming a workload-estimate name the account already holds is
+/// refused with.
+///
+/// RECORDED behaviour: the sentence is entirely FIXED — it does not quote the name — so
+/// it is one constant rather than a rendering. The estimate already holding the name is
+/// reported in the members modelled for it (`resourceId` and `resourceType`).
+pub const WORKLOAD_ESTIMATE_NAME_CONFLICT_MESSAGE: &str = "A WorkloadEstimate with the \
+     provided name already exists for this account. Update the name of your estimate and \
+     try again.";
+
 /// What the `resourceType` member of a modelled error names ONE usage line of a
 /// workload estimate as: that line's own Smithy shape name
 /// (`com.amazonaws.bcmpricingcalculator#WorkloadEstimateUsageItem`), as the
@@ -1312,6 +1334,23 @@ impl ComAmazonawsBcmpricingcalculatorAwsbcmpricingcalculatorState {
     /// The workload estimate with this id, mutably.
     pub fn workload_estimate_mut(&mut self, id: &str) -> Option<&mut WorkloadEstimate> {
         self.workload_estimates.iter_mut().find(|e| e.id == id)
+    }
+
+    /// The LIVE workload estimate this account holds under `name`, or `None` when no
+    /// estimate carries it.
+    ///
+    /// A workload-estimate name selects at most one estimate of an account, so a call
+    /// that would give a second live estimate the same name is refused as a conflict
+    /// ([`WORKLOAD_ESTIMATE_NAME_CONFLICT_MESSAGE`]). It reads the live collection
+    /// rather than a second index of names, so a name freed by a delete (or by the
+    /// expiry [`Self::purge_expired`] materialises) is available again with nothing to
+    /// keep in step.
+    ///
+    /// The comparison is exact: `WorkloadEstimateName` is `^[a-zA-Z0-9-]+$` and this
+    /// service answers the name back as it was written, so two names differing in case
+    /// are two names.
+    pub fn workload_estimate_named(&self, name: &str) -> Option<&WorkloadEstimate> {
+        self.workload_estimates.iter().find(|e| e.name == name)
     }
 
     /// The tags of the resource `arn` addresses, or `None` when this store holds no

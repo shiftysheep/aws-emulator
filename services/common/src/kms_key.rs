@@ -42,8 +42,15 @@
 //! change that owns its service. Nothing new should build the client or re-decide the answer by
 //! hand: the client itself is public ([`kms_client`], and [`kms_client_in_session`] for a
 //! cryptographic call a service makes on its caller's behalf), so a service with another
-//! question for KMS — the authorization a grant records, a key policy — asks it over the same
-//! hop.
+//! question for KMS — the authorization a grant records — asks it over the same hop, and the
+//! KEY POLICY, the one such question several services already ask, is read here
+//! ([`key_policy`]) so no further crate takes the KMS SDK on for that one call. The per-crate
+//! readers of a key policy that predate it (`state::kms_key_grant` in
+//! `service-com-amazonaws-cloudwatchlogs-logs-20140328`, `state::customer_managed_key` in
+//! `service-com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol`,
+//! `state::dataset_kms_key` in `service-com-amazonaws-cloudwatch-graniteserviceversion20100801`
+//! and `state::export_access` in `service-com-amazonaws-rds-amazonrdsv19`) are to be migrated
+//! onto it the same way.
 
 /// Whether KMS ANSWERED that this account and Region hold no key the identifier `identifier`
 /// resolves to.
@@ -465,6 +472,46 @@ pub async fn key_use_refusal(
     Some(key_state_sentence(key_arn, state))
 }
 
+/// The key policy AWS KMS holds for the key `identifier` names, or `None` when KMS stated none.
+///
+/// The question a service asks when what it has to decide is whether a PRINCIPAL may use the key
+/// — "in a key policy, the value of the Resource element is `*`, which means this KMS key" (KMS
+/// Developer Guide, *Key policies*), so the document KMS answers with is the resource-based half
+/// of that decision, which the tree's one evaluation of a policy document
+/// ([`crate::iam_authorization::resource_decision`]) then reads. Asked over the same hop, and
+/// with the same reading of the identifier, as every other question here
+/// ([`endpoint_holding`]), so the policy judged is the policy of the key the caller named —
+/// however the identifier named it.
+///
+/// `None` — establish nothing, refuse nothing — for everything that is NOT KMS stating a policy,
+/// for the reasons the module docs give: a key of another account, an emulator with no KMS
+/// mounted, and any other failure to ask.
+///
+/// A READ: it asks, and changes nothing in KMS.
+pub async fn key_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    request_region: &str,
+    identifier: &str,
+) -> Option<String> {
+    let client = endpoint_holding(ctx, request_region, identifier)?;
+    match client.get_key_policy().key_id(identifier).send().await {
+        Ok(answer) => answer.policy().map(str::to_string),
+        // Visible to an operator: an answer nothing can be read from establishes nothing, so
+        // without this line it would be indistinguishable from a key whose policy admits the
+        // caller. The caller's own value is rendered in its escaped `Debug` form, so an
+        // identifier carrying a newline cannot forge a log line.
+        Err(error) => {
+            ::tracing::debug!(
+                kms_key = ?identifier,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "KMS stated no key policy for the key this request names, so the key is not \
+                 judged against one"
+            );
+            None
+        }
+    }
+}
+
 /// What a `DescribeKey` KMS REFUSED said ABOUT THE KEY: the error class it answered under, the
 /// sentence it worded, the HTTP status that answer carried and the identifier of that answer.
 ///
@@ -583,6 +630,24 @@ fn relayed_refusal(
 #[must_use]
 pub fn key_state_sentence(key_arn: &str, key_state: &str) -> String {
     format!("{key_arn} is {}.", key_state_prose(key_state))
+}
+
+/// How KMS words a refusal caused by the key's own `KeyUsage`: the key's ARN, the usage the key
+/// carries and the operation that refused it — "the KeyUsage value of the KMS key is incompatible
+/// with the API operation"
+/// (`smithy_query(query="doc",shape="InvalidKeyUsageException",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
+///
+/// The same sentence the key service words that refusal with over its own record of the key
+/// (`state::wrong_key_usage_message` of `service-com-amazonaws-kms-trentservice`, which takes that
+/// record): stated here for a service that holds only what `DescribeKey` ANSWERED about the key
+/// ([`DescribedKey`]) and relays the key service's reason to its own caller, so the two cannot
+/// word one refusal differently.
+///
+/// The variable parts are the key the request named, the usage KMS reported it under and the
+/// operation asked of it; the rest is fixed for the class.
+#[must_use]
+pub fn key_usage_sentence(key_arn: &str, key_usage: &str, operation: &str) -> String {
+    format!("{key_arn} key usage is {key_usage} which is not valid for {operation}.")
 }
 
 /// A `KeyState` value as prose: its camel-case words, lowercased and separated by spaces, so a
@@ -793,6 +858,35 @@ mod tests {
             assert_eq!(
                 sentence, expected,
                 "case {state:?}: expected {expected:?}, got {sentence:?}"
+            );
+        }
+    }
+
+    /// RULE: the sentence a key-USAGE refusal states is the key's ARN, the usage the key
+    /// carries and the operation that refused it, and a full stop — the wording the key service
+    /// itself states that refusal in, whichever usage and whichever operation are in conflict.
+    ///
+    /// The rows differ along what the rule generalises over: the `KeyUsage` the key holds and
+    /// the operation asked of it.
+    #[test]
+    fn a_key_usage_refusal_names_the_usage_and_the_operation() {
+        let key_arn = "arn:aws:kms:eu-west-1:000000000000:key/a-key";
+        // (the key's own `KeyUsage`, the operation asked of it)
+        // Source: `smithy_query(query="shape",shape="KeyUsageType")` of the key service's
+        // model for the usages, and its own cryptographic operations for the names asked.
+        let rows: [(&str, &str); 4] = [
+            ("SIGN_VERIFY", "GenerateDataKey"),
+            ("ENCRYPT_DECRYPT", "Sign"),
+            ("GENERATE_VERIFY_MAC", "GenerateDataKey"),
+            ("KEY_AGREEMENT", "Encrypt"),
+        ];
+        for (key_usage, operation) in rows {
+            let expected =
+                format!("{key_arn} key usage is {key_usage} which is not valid for {operation}.");
+            let sentence = key_usage_sentence(key_arn, key_usage, operation);
+            assert_eq!(
+                sentence, expected,
+                "case {key_usage:?}/{operation:?}: expected {expected:?}, got {sentence:?}"
             );
         }
     }

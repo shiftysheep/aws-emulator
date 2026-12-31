@@ -26,11 +26,21 @@
 //! declares one. Nothing else about the document is rewritten, so a policy read back after a
 //! grant is the one the bucket carries.
 //!
+//! What the two statements are BOUND by differs with the service that writes them
+//! ([`DeliveryScope`]): the grant of a service whose resource lives in one Region is scoped to
+//! that account's logging there, while the grant of a service whose resource lives in no one
+//! Region is bounded by the canned ACL the delivered objects carry alone — the shape AWS
+//! documents for Global Accelerator's flow logs, whose accelerator is in no Region for a source
+//! ARN to name. The principal, the actions, the locations and the merge are the same either way.
+//!
 //! Amazon S3 is reached through the one construction of that client this crate holds
-//! ([`crate::s3_client`]), so nothing here opens a socket or leaves the process, and the write
-//! is BEST EFFORT, as every vended-logs side effect is: a destination the object store will
+//! ([`crate::s3_client`]), whose transport is the emulator's own in-process one — that client is
+//! what makes the hop open no socket and resolve no name, and it signs with the emulator's own
+//! credentials rather than with anything from a caller's request. The write is BEST EFFORT, as
+//! every vended-logs side effect is: a destination the object store will
 //! not answer about is traced rather than failing a configuration the service has already
-//! accepted.
+//! accepted. A destination whose Region the service does not hold is addressed at the global
+//! endpoint ([`granted_wherever_it_lives`]), which serves a bucket wherever it lives.
 //!
 //! The copies that predate this module — one per service that grants a log delivery on a
 //! bucket (`service-com-amazonaws-ec2-amazonec2`'s `state::flow_log_s3_delivery`,
@@ -113,6 +123,26 @@ enum CarriedPolicy {
     Unknown,
 }
 
+/// What BOUNDS a delivery grant beyond the location it covers.
+///
+/// AWS writes the vended-logs grant of a service whose resource lives in ONE Region scoped to
+/// that account's logging there, and the grant of a service whose resource lives in no one
+/// Region — a global service, whose destination carries no Region to scope by — bounded by the
+/// canned ACL the delivered objects have to be written with alone. Both grant the same
+/// principal the same two actions over the same location; what differs is the conditions the
+/// statements carry, so WHICH of the two a service writes travels with the grant rather than
+/// being decided here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryScope<'region> {
+    /// Bound to the logging of this account in `region`: both statements carry
+    /// `aws:SourceAccount` and `aws:SourceArn` beside the write's canned-ACL condition.
+    AccountLogging { region: &'region str },
+    /// Bound by the canned ACL the delivered objects carry alone: the write states
+    /// `s3:x-amz-acl` and the ACL check states no condition at all — the document AWS publishes
+    /// for the flow logs of a global resource, which has no Region for a source ARN to name.
+    DeliveredObjectAcl,
+}
+
 /// Write the permissions the log delivery needs into the own policy of the bucket `location`
 /// names.
 ///
@@ -127,10 +157,59 @@ pub async fn granted(
     account_id: &str,
     location: DeliveredLocation<'_>,
 ) -> bool {
-    let client = crate::s3_client::s3_client(ctx.callback(), region);
+    granted_over(
+        &crate::s3_client::s3_client(ctx.callback(), region),
+        account_id,
+        location,
+        DeliveryScope::AccountLogging { region },
+    )
+    .await
+}
+
+/// [`granted`] for a service that holds the destination bucket by NAME alone — a global
+/// service's logging destination, which states no Region to address the store at.
+///
+/// Amazon S3 serves a bucket at the endpoint of the Region it lives in and refuses a request
+/// signed for another Region for its authorization header, so a grant that would have to GUESS
+/// that Region is written at the GLOBAL endpoint instead
+/// ([`crate::s3_client::s3_global_client`]), which serves a bucket wherever it lives — the
+/// mirror of [`crate::vended_logs::delivered_object_wherever_it_lives`], which is how the files
+/// this grant admits are then written. `scope` is what bounds the grant
+/// ([`DeliveryScope`]). Call it with NO state guard held: it awaits.
+pub async fn granted_wherever_it_lives(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    account_id: &str,
+    location: DeliveredLocation<'_>,
+    scope: DeliveryScope<'_>,
+) -> bool {
+    granted_over(
+        &crate::s3_client::s3_global_client(ctx.callback()),
+        account_id,
+        location,
+        scope,
+    )
+    .await
+}
+
+/// The ONE amendment every grant above makes, over the client the hop is addressed with: read
+/// the document the bucket carries, merge the grants into it, and put it back.
+///
+/// Both calls name `account_id` as the bucket's EXPECTED OWNER, so the amendment is made only to a
+/// bucket the object store itself holds for the account whose records are delivered into it: "if
+/// the account ID that you provide does not match the actual owner of the bucket, the request
+/// fails with the HTTP status code 403 Forbidden (access denied)"
+/// (`PutBucketPolicyRequest$ExpectedBucketOwner`). A bucket of any other owner is left exactly as
+/// it is, whatever name a configuration gave.
+async fn granted_over(
+    client: &::aws_sdk_s3::Client,
+    account_id: &str,
+    location: DeliveredLocation<'_>,
+    scope: DeliveryScope<'_>,
+) -> bool {
     let carried = match client
         .get_bucket_policy()
         .bucket(location.bucket)
+        .expected_bucket_owner(account_id)
         .send()
         .await
     {
@@ -166,7 +245,7 @@ pub async fn granted(
         // owner wrote. Nothing is written, and the read that failed is already traced.
         CarriedPolicy::Unknown => return false,
     };
-    let merged = merged_delivery_grants(carried, location, region, account_id);
+    let merged = merged_delivery_grants_scoped(carried, location, scope, account_id);
     let document = match ::serde_json::to_string(&merged) {
         Ok(document) => document,
         Err(error) => {
@@ -177,6 +256,7 @@ pub async fn granted(
     if let Err(error) = client
         .put_bucket_policy()
         .bucket(location.bucket)
+        .expected_bucket_owner(account_id)
         .policy(document)
         .send()
         .await
@@ -203,8 +283,32 @@ pub fn merged_delivery_grants(
     region: &str,
     account_id: &str,
 ) -> ::serde_json::Value {
+    merged_delivery_grants_scoped(
+        carried,
+        location,
+        DeliveryScope::AccountLogging { region },
+        account_id,
+    )
+}
+
+/// [`merged_delivery_grants`] for a grant bounded by `scope` rather than by this account's
+/// logging in one Region — the two differ in the CONDITIONS their statements carry and in
+/// nothing else, so one merge writes both.
+#[must_use]
+pub fn merged_delivery_grants_scoped(
+    carried: Option<::serde_json::Value>,
+    location: DeliveredLocation<'_>,
+    scope: DeliveryScope<'_>,
+    account_id: &str,
+) -> ::serde_json::Value {
     let bucket_arn = bucket_arn(location.partition, location.bucket);
-    let source_arn = delivery_source_arn(location.partition, region, account_id);
+    let source_arn = match scope {
+        DeliveryScope::AccountLogging { region } => {
+            Some(delivery_source_arn(location.partition, region, account_id))
+        }
+        DeliveryScope::DeliveredObjectAcl => None,
+    };
+    let source_arn = source_arn.as_deref();
     let delivered = delivered_objects_arn(&bucket_arn, location.key_prefix, account_id);
     let mut document = match carried {
         Some(::serde_json::Value::Object(document)) => document,
@@ -221,11 +325,11 @@ pub fn merged_delivery_grants(
     for (action, grant) in [
         (
             DELIVERY_ACL_CHECK_ACTION,
-            delivery_acl_check_grant(&bucket_arn, &source_arn, account_id),
+            delivery_acl_check_grant(&bucket_arn, source_arn, account_id),
         ),
         (
             DELIVERY_WRITE_ACTION,
-            delivery_write_grant(&delivered, &source_arn, account_id),
+            delivery_write_grant(&delivered, source_arn, account_id),
         ),
     ] {
         match statements
@@ -317,47 +421,79 @@ fn named_values(element: Option<&::serde_json::Value>) -> Vec<String> {
 /// The statement granting the delivery the write of the objects the records land in.
 ///
 /// The conditions are what bound the grant: the objects have to be written so their content
-/// belongs to the bucket's owner, and the delivery has to be acting for this account's own
-/// logging ([`delivery_source_arn`]).
+/// belongs to the bucket's owner, and — where the grant names a source at all
+/// ([`bound_to_the_source`]) — the delivery has to be acting for this account's own logging
+/// ([`delivery_source_arn`]).
 fn delivery_write_grant(
     delivered: &str,
-    source_arn: &str,
+    source_arn: Option<&str>,
     account_id: &str,
 ) -> ::serde_json::Value {
-    ::serde_json::json!({
+    let mut grant = ::serde_json::json!({
         "Sid": DELIVERY_WRITE_SID,
         "Effect": ALLOW_EFFECT,
         "Principal": { "Service": LOG_DELIVERY_SERVICE_PRINCIPAL },
         "Action": DELIVERY_WRITE_ACTION,
         "Resource": delivered,
         "Condition": {
-            "StringEquals": {
-                "s3:x-amz-acl": BUCKET_OWNER_FULL_CONTROL,
-                "aws:SourceAccount": account_id,
-            },
-            "ArnLike": { "aws:SourceArn": source_arn },
+            "StringEquals": { "s3:x-amz-acl": BUCKET_OWNER_FULL_CONTROL },
         },
-    })
+    });
+    bound_to_the_source(&mut grant, source_arn, account_id);
+    grant
 }
 
 /// The statement granting the delivery the read of the destination bucket's ACL, which it
 /// makes against the bucket itself rather than against any object of it.
+///
+/// It carries no condition of its own beyond the source the grant names, there being no object
+/// write for the canned ACL to bound.
 fn delivery_acl_check_grant(
     bucket_arn: &str,
-    source_arn: &str,
+    source_arn: Option<&str>,
     account_id: &str,
 ) -> ::serde_json::Value {
-    ::serde_json::json!({
+    let mut grant = ::serde_json::json!({
         "Sid": DELIVERY_ACL_CHECK_SID,
         "Effect": ALLOW_EFFECT,
         "Principal": { "Service": LOG_DELIVERY_SERVICE_PRINCIPAL },
         "Action": DELIVERY_ACL_CHECK_ACTION,
         "Resource": bucket_arn,
-        "Condition": {
-            "StringEquals": { "aws:SourceAccount": account_id },
-            "ArnLike": { "aws:SourceArn": source_arn },
-        },
-    })
+    });
+    bound_to_the_source(&mut grant, source_arn, account_id);
+    grant
+}
+
+/// Bind `grant` to the account and the source ARN the delivery acts under, where the grant
+/// names one at all: a grant bounded by the delivered objects' canned ACL alone names no
+/// source, and is left exactly as it was written.
+fn bound_to_the_source(
+    grant: &mut ::serde_json::Value,
+    source_arn: Option<&str>,
+    account_id: &str,
+) {
+    let (Some(source_arn), Some(written)) = (source_arn, grant.as_object_mut()) else {
+        return;
+    };
+    let condition = written
+        .entry("Condition".to_string())
+        .or_insert_with(|| ::serde_json::json!({}));
+    let Some(condition) = condition.as_object_mut() else {
+        return;
+    };
+    let string_equals = condition
+        .entry("StringEquals".to_string())
+        .or_insert_with(|| ::serde_json::json!({}));
+    if let Some(string_equals) = string_equals.as_object_mut() {
+        string_equals.insert(
+            "aws:SourceAccount".to_string(),
+            ::serde_json::Value::String(account_id.to_string()),
+        );
+    }
+    condition.insert(
+        "ArnLike".to_string(),
+        ::serde_json::json!({ "aws:SourceArn": source_arn }),
+    );
 }
 
 /// The ARN of the destination bucket itself, in the partition its own ARN named.
@@ -369,8 +505,12 @@ fn bucket_arn(partition: &str, bucket: &str) -> String {
 /// prefix the destination addressed, the segment every delivered log object sits under
 /// ([`DELIVERED_LOGS_KEY_SEGMENT`]) and the account whose logs they are.
 fn delivered_objects_arn(bucket_arn: &str, key_prefix: &str, account_id: &str) -> String {
-    let under = if key_prefix.is_empty() {
-        String::new()
+    // ONE separator between the prefix and the segment below it: a prefix that already ends in
+    // the separator supplies its own, which is what leaves a destination addressed by the
+    // separator ALONE keying its objects under the doubled separator the layout then has
+    // (`<bucket>//AWSLogs/<account>`) rather than under a third one.
+    let under = if key_prefix.is_empty() || key_prefix.ends_with('/') {
+        key_prefix.to_string()
     } else {
         format!("{key_prefix}/")
     };
@@ -513,6 +653,74 @@ mod tests {
                     ],
                 }),
                 "case {case:?}: expected the two grants over {granted:?}, got {document}"
+            );
+        }
+    }
+
+    /// RULE: a grant bounded by the delivered objects' canned ACL alone names no source — the
+    /// write carries that one condition and the ACL check carries none — and the location it
+    /// covers takes exactly ONE separator between the key prefix and the segment below it,
+    /// whichever way the prefix ends.
+    #[test]
+    fn a_grant_bounded_by_the_object_acl_names_no_source() {
+        // (case, the key prefix the destination addressed, the granted location)
+        let rows = [
+            (
+                "a destination naming the bucket alone",
+                "",
+                "arn:aws:s3:::edge-flow-logs/AWSLogs/000000000000/*",
+            ),
+            (
+                "a destination naming one key prefix",
+                "edge-flows",
+                "arn:aws:s3:::edge-flow-logs/edge-flows/AWSLogs/000000000000/*",
+            ),
+            (
+                // A prefix that is the separator alone: the layout below it then carries the
+                // doubled separator, not a third one.
+                "a destination addressed by the separator alone",
+                "/",
+                "arn:aws:s3:::edge-flow-logs//AWSLogs/000000000000/*",
+            ),
+            (
+                "a destination whose prefix already ends in the separator",
+                "team/edge/",
+                "arn:aws:s3:::edge-flow-logs/team/edge/AWSLogs/000000000000/*",
+            ),
+        ];
+        for (case, key_prefix, granted) in rows {
+            let document = merged_delivery_grants_scoped(
+                None,
+                location("edge-flow-logs", key_prefix),
+                DeliveryScope::DeliveredObjectAcl,
+                ACCOUNT,
+            );
+            assert_eq!(
+                document,
+                ::serde_json::json!({
+                    "Version": POLICY_VERSION,
+                    "Id": DELIVERY_POLICY_DOCUMENT_ID,
+                    "Statement": [
+                        {
+                            "Sid": DELIVERY_ACL_CHECK_SID,
+                            "Effect": ALLOW_EFFECT,
+                            "Principal": { "Service": LOG_DELIVERY_SERVICE_PRINCIPAL },
+                            "Action": DELIVERY_ACL_CHECK_ACTION,
+                            "Resource": "arn:aws:s3:::edge-flow-logs",
+                        },
+                        {
+                            "Sid": DELIVERY_WRITE_SID,
+                            "Effect": ALLOW_EFFECT,
+                            "Principal": { "Service": LOG_DELIVERY_SERVICE_PRINCIPAL },
+                            "Action": DELIVERY_WRITE_ACTION,
+                            "Resource": granted,
+                            "Condition": {
+                                "StringEquals": { "s3:x-amz-acl": BUCKET_OWNER_FULL_CONTROL },
+                            },
+                        },
+                    ],
+                }),
+                "case {case:?}: expected the two unscoped grants over {granted:?}, got {document}"
             );
         }
     }

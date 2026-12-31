@@ -208,8 +208,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // A name that has versions and no layer resource holds no description to update, so
-        // it is answered as a layer this account does not hold — the same reading `GetLayer`
-        // states for such a name.
+        // it is answered as a layer this account does not hold — the same reading, and the
+        // same sentence naming the layer, that `GetLayer` states for such a name.
         let Some(record) = store
             .layer_at(&region, &name, now)
             .filter(|record| record.resource.is_some())
@@ -217,7 +217,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateLayerErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    message: Some(crate::state::layer_not_found_message(
+                        &crate::state::layer_arn(&region, &name),
+                    )),
                 },
             )
             .into());

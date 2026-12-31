@@ -176,7 +176,7 @@ async fn enabling_flow_logs_without_a_destination_is_refused_and_changes_nothing
     // into it — so a row varying the other member's value, or the accelerator it is
     // called on, must not change a character of it.
     let bucket_missing = "Flow logs s3 bucket should not be empty.";
-    let prefix_missing = "Flow logs s3 prefix should not be empty.";
+    let prefix_missing = "Flow logs prefix should not be empty.";
     let rows: [(&str, Value, &str); 7] = [
         (
             "flag alone",
@@ -448,7 +448,7 @@ async fn a_destination_is_mutable_while_flow_logs_are_off_and_then_enables_them(
         let expected_message = if bucket.is_empty() {
             Some("Flow logs s3 bucket should not be empty.")
         } else if prefix.is_empty() {
-            Some("Flow logs s3 prefix should not be empty.")
+            Some("Flow logs prefix should not be empty.")
         } else {
             None
         };
@@ -646,7 +646,7 @@ async fn an_update_sets_only_the_members_it_carries_on_a_custom_routing_accelera
         (
             "empty prefix",
             json!({ "FlowLogsS3Prefix": "" }),
-            "Flow logs s3 prefix should not be empty.",
+            "Flow logs prefix should not be empty.",
         ),
         (
             "both emptied",

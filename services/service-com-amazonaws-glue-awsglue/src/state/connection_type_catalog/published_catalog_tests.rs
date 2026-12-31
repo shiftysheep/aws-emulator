@@ -13,10 +13,10 @@ use super::*;
 /// Every account of an authentication mechanism a connector's row records names a mechanism the
 /// entry of that same connection type admits.
 ///
-/// The account and the LABEL of a mechanism are published together
-/// ([`authentication_type_label`](super::authentication_type_label)), so a row recording an
-/// account for a mechanism the entry does not admit changes neither: it is a row the catalog
-/// keeps and no read answers.
+/// The account of a mechanism is published beside the value that names it
+/// ([`authentication_type_description`](super::authentication_type_description)), so a row
+/// recording an account for a mechanism the entry does not admit changes neither: it is a row
+/// the catalog keeps and no read answers.
 #[test]
 fn every_recorded_account_of_a_mechanism_names_one_its_entry_admits() {
     for profile in CONNECTOR_PROFILES

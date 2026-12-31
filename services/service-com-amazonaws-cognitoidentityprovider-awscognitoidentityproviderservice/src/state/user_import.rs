@@ -641,6 +641,7 @@ fn place_row(
         software_token_key: None,
         pending_software_token_key: None,
         password_attempts: PasswordAttempts::default(),
+        hourly_attempts: HourlyAttempts::default(),
         web_authn_mfa_enabled: None,
         auth_events: Vec::new(),
         minted_event_id: None,

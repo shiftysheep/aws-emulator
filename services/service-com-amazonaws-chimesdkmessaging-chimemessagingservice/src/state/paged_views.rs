@@ -404,7 +404,11 @@ mod tests {
 
         // A value no store sealed: no cursor at all, reported as the step that failed.
         for (case, token, refusal) in [
-            ("not the token encoding", "!!!!", NextTokenRefusal::Decoding),
+            (
+                "not the token encoding",
+                "!!!!",
+                NextTokenRefusal::NoSchemaVersion,
+            ),
             (
                 "an envelope schema this service never issues",
                 "enp6",

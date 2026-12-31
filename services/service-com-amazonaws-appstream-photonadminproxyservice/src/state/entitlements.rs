@@ -51,6 +51,30 @@ pub fn entitlement_not_found_message() -> String {
     format!("The requested {ENTITLEMENT_KIND} does not exist.")
 }
 
+/// How many user attributes ONE entitlement may carry.
+///
+/// `EntitlementAttributeList` is modelled `@length` min 1, so the model itself refuses an
+/// entitlement with none; the maximum of one is AppStream's own, stated by the sentence
+/// [`entitlement_attributes_size_message`] words. The same window holds wherever an
+/// entitlement's attributes are stated — `CreateEntitlement` and `UpdateEntitlement` alike —
+/// because it is a property of the entitlement rather than of one call.
+pub const ENTITLEMENT_ATTRIBUTES_SIZE: usize = 1;
+
+/// AWS's sentence for a request stating more attributes than an entitlement may carry:
+/// `Entitlement attributes size must be 1.`
+///
+/// Entirely fixed text — it states the size an entitlement's attribute list has to be and
+/// echoes nothing of the request, not the count it carried and not the attributes themselves.
+pub fn entitlement_attributes_size_message() -> String {
+    format!("Entitlement attributes size must be {ENTITLEMENT_ATTRIBUTES_SIZE}.")
+}
+
+/// Why `attributes` may not be written onto an entitlement, or `None` for a list of exactly
+/// the size one may carry.
+pub fn entitlement_attributes_refusal(attributes: &[EntitlementAttribute]) -> Option<String> {
+    (attributes.len() != ENTITLEMENT_ATTRIBUTES_SIZE).then(entitlement_attributes_size_message)
+}
+
 /// How many entitlements one `DescribeEntitlements` page carries.
 ///
 /// The model declares `MaxResults` and `NextToken` on that read but publishes no page

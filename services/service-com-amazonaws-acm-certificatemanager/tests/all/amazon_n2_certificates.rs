@@ -60,6 +60,17 @@ const CLIENT_AUTH_ONLY: &str = "CLIENT_AUTH_ONLY";
 /// the catalog is not asserted against itself.
 const N2_KEY_ALGORITHMS: &[&str] = &["RSA_2048", "EC_prime256v1", "EC_secp384r1"];
 
+/// The sentence ACM refuses an Amazon N2 request whose `KeyAlgorithm` is outside
+/// [`N2_KEY_ALGORITHMS`] with: the rejected algorithm and the root hierarchy it was named
+/// for, both taken from the request. Written out here rather than read from the service,
+/// so the wording is not asserted against itself.
+fn n2_key_algorithm_refusal(key_algorithm: &str, root_hierarchy_type: &str) -> String {
+    format!(
+        "Key algorithm {key_algorithm} is not supported for root hierarchy type \
+         {root_hierarchy_type}."
+    )
+}
+
 /// Seconds in a day, for the documented validity periods below.
 const DAY: f64 = 24.0 * 60.0 * 60.0;
 
@@ -213,6 +224,12 @@ async fn an_amazon_n2_request_records_its_root_hierarchy_and_usage_profile() {
     for row in rows {
         // A fresh store per row, so one row's certificate cannot explain another's.
         let router = router();
+        assert!(
+            N2_KEY_ALGORITHMS.contains(&row.key_algorithm),
+            "case {}: the row's own algorithm must be one an N2 request may name, got {}",
+            row.case,
+            row.key_algorithm
+        );
         let arn = request_certificate(
             &router,
             &n2_body(
@@ -562,10 +579,17 @@ async fn an_amazon_n2_request_outside_its_documented_rules_is_refused() {
                 "RootHierarchyType": "N2_AMAZON_MANAGED",
                 "KeyAlgorithm": "RSA_4096",
             }),
-            format!(
-                "An Amazon N2 certificate request must specify a KeyAlgorithm of {}.",
-                N2_KEY_ALGORITHMS.join(", ")
-            ),
+            n2_key_algorithm_refusal("RSA_4096", ROOT_HIERARCHY_TYPES[0]),
+        ),
+        (
+            "another key algorithm outside the supported set, on the cross-signed root",
+            json!({
+                "DomainName": "p521.amazon-n2.example.com",
+                "ValidationMethod": "DNS",
+                "RootHierarchyType": "N2_SFG2_AMAZON_MANAGED",
+                "KeyAlgorithm": "EC_secp521r1",
+            }),
+            n2_key_algorithm_refusal("EC_secp521r1", ROOT_HIERARCHY_TYPES[1]),
         ),
     ];
 

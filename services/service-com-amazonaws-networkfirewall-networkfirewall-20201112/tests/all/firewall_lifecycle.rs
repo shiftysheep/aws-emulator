@@ -1623,8 +1623,9 @@ async fn conflicting_identifiers_and_foreign_tokens_are_refused() {
 }
 
 /// RULE: an operation this emulator has not implemented answers HTTP 501, never
-/// an empty success — a transit gateway-attached firewall is a different resource
-/// with its own lifecycle, and none of its operations is implemented.
+/// an empty success — a transit gateway-attached firewall and an internet
+/// gateway-attached one are different resources with their own lifecycles, and
+/// none of their operations is implemented.
 #[tokio::test]
 async fn an_unimplemented_firewall_mode_answers_501() {
     let harness = Harness::new();
@@ -1648,15 +1649,16 @@ async fn an_unimplemented_firewall_mode_answers_501() {
             "SubnetMappings": [{ "SubnetId": "subnet-0123abcd" }],
             "AvailabilityZoneChangeProtection": true,
         }),
+        // An internet gateway firewall is the kind "Amazon Web Services Network
+        // Security Manager creates and manages for a VPC": a different resource
+        // again, and one nothing here creates. (A PROXY MODE firewall — the one a
+        // `VpcEndpoint` names — IS implemented; see `proxy_mode_firewalls`.)
         json!({
-            "FirewallName": "proxy-fw",
+            "FirewallName": "igw-fw",
             "FirewallPolicyArn": policy_arn,
-            "NoSourcePreservation": true,
-            "NatGatewayMappings": [{ "NatGatewayId": "nat-0123abcd" }],
-            "VpcEndpoint": {
-                "VpcId": "vpc-0123abcd",
-                "SubnetMappings": [{ "SubnetId": "subnet-0123abcd" }],
-            },
+            "VpcId": "vpc-0123abcd",
+            "SubnetMappings": [{ "SubnetId": "subnet-0123abcd" }],
+            "IgwFirewallConfiguration": { "EnforcementMode": "POLICY_CONTROLLED" },
         }),
     ];
 

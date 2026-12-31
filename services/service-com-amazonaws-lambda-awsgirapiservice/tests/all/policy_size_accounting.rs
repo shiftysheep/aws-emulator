@@ -4,12 +4,14 @@
 //! `PolicyLengthExceededException` states, and what the published 20 KB quota is applied
 //! to.
 //!
-//! The rule under test: the figure is the final policy's MEASURED size — the bytes of the
-//! document the store would hold (the `Version`/`Id` envelope, every statement already in
-//! it and the statement being added) plus the fixed per-statement cost the policy-size
-//! accounting counts on top of each statement's own compact JSON — and the grant that
-//! pushes that measure past the quota is the one refused, with that same measure named in
-//! the message.
+//! The rule under test: the figure the `PolicyLengthExceededException` states is the final
+//! policy's MEASURED size — the bytes of the document the store would hold (the `Version`/`Id`
+//! envelope, every statement already in it and the statement being added) plus the fixed
+//! per-statement cost the policy-size accounting counts on top of each statement's own compact
+//! JSON — while the quota itself is applied to the STATEMENTS the policy would hold: their own
+//! compact JSON, summed. So grants are accepted while their statements fit inside the quota,
+//! the grant whose statements pass it is refused, and a policy whose statements fit while the
+//! document a read wraps them in does not is served.
 //!
 //! It is asserted over a table whose rows differ in how large each statement is, so the
 //! refusal lands after a different number of grants in each: a row of four big statements
@@ -335,13 +337,21 @@ async fn the_stated_size_counts_the_final_document_and_every_statement_in_it() {
             "case {case:?}: expected the stated size past the {MAX_POLICY_SIZE_BYTES} byte \
              quota, got {stated}"
         );
-        // The accepted side is bounded by the same measure, not by the document's bytes.
+        // The accepted side is bounded by the STATEMENTS the policy holds: every grant whose
+        // statements still fit inside the quota is admitted, whatever the document they are
+        // wrapped in then measures, and the grant whose statements pass it is the one refused.
         let per_statement = beyond_document / statements;
-        let held_measure = document.len() + per_statement * accepted;
         assert!(
-            held_measure <= MAX_POLICY_SIZE_BYTES,
-            "case {case:?}: the {accepted} accepted grants measure {held_measure}, past the \
-             {MAX_POLICY_SIZE_BYTES} byte quota"
+            statement_bytes * accepted <= MAX_POLICY_SIZE_BYTES,
+            "case {case:?}: the {accepted} accepted grants hold {} bytes of statements, past the \
+             {MAX_POLICY_SIZE_BYTES} byte quota",
+            statement_bytes * accepted
+        );
+        assert!(
+            statement_bytes * statements > MAX_POLICY_SIZE_BYTES,
+            "case {case:?}: the refused grant's {statements} statements hold {} bytes, inside the \
+             {MAX_POLICY_SIZE_BYTES} byte quota",
+            statement_bytes * statements
         );
         counts.push((*case, statements, per_statement));
     }
@@ -363,6 +373,135 @@ async fn the_stated_size_counts_the_final_document_and_every_statement_in_it() {
         "every row must measure {STATEMENT_OVERHEAD_BYTES} bytes per statement beyond the \
          document, got (case, statements, cost per statement) {counts:?}"
     );
+}
+
+/// Where the resource-policy operations are bound
+/// (`smithy_query(query="operation", operation="PutResourcePolicy")`).
+const RESOURCE_POLICY_URI: &str = "/2026-07-09/resource-policy";
+
+/// The ARN a function of `name` carries in the Region every request here is signed for.
+fn function_arn(name: &str) -> String {
+    format!("arn:aws:lambda:us-east-1:000000000000:function:{name}")
+}
+
+/// RULE: the quota bounds the STATEMENTS a policy holds and not the document a read wraps
+/// them in — so grants are served while their statements fit inside it, and where the envelope
+/// and the separators between statements take that document past the quota, the policy a read
+/// gives back is longer than a `PutResourcePolicy` may carry and putting it back verbatim is
+/// refused for the bound on the member itself.
+///
+/// The rows differ in how large each statement is, so the quota is reached after a different
+/// number of grants in each and the document overshoots it by a different amount: a row of
+/// small statements wraps many of them in separators, a row of large ones few.
+#[tokio::test]
+async fn grants_are_served_while_their_statements_fit_inside_the_quota() {
+    let cases: &[(&str, usize)] = &[
+        ("statements of about 0.1 KB", 60),
+        ("statements of about 0.3 KB", 280),
+        ("statements of about 1.2 KB", 1_200),
+    ];
+    for (case, padding) in cases {
+        let router = router();
+        create_function(&router, "bulky").await;
+        // Fixed-width statement ids, so every statement renders to the same number of bytes.
+        let body = |index: usize| {
+            json!({
+                "StatementId": format!("stmt-{index:04}"),
+                "Action": "lambda:InvokeFunction",
+                "Principal": "s3.amazonaws.com",
+                "SourceArn": format!("arn:aws:s3:::{}", "b".repeat(*padding)),
+            })
+        };
+        let mut accepted = 0usize;
+        let mut statement_bytes = 0usize;
+        for index in 0..600usize {
+            let answer = call(
+                &router,
+                "POST",
+                &format!("{FUNCTIONS_URI}/bulky/policy"),
+                &body(index),
+            )
+            .await;
+            if answer.status != 201 {
+                break;
+            }
+            accepted += 1;
+            statement_bytes = answer
+                .string("Statement")
+                .unwrap_or_else(|| panic!("case {case:?}: no Statement member in {}", answer.text()))
+                .len();
+        }
+        assert!(
+            accepted > 1,
+            "case {case:?}: expected several statements to fit inside the quota, got {accepted}"
+        );
+
+        // Every served grant left the policy's statements inside the quota, and the one that
+        // would have passed it is the one refused.
+        let held = statement_bytes * accepted;
+        assert!(
+            held <= MAX_POLICY_SIZE_BYTES && held + statement_bytes > MAX_POLICY_SIZE_BYTES,
+            "case {case:?}: expected the {accepted} served grants to hold the most statement \
+             bytes the {MAX_POLICY_SIZE_BYTES} byte quota admits, got {held}"
+        );
+
+        // The document those statements are read back as carries the envelope and a separator
+        // between each pair of them, so it measures more than the statements do. Putting it
+        // back verbatim is refused exactly when it is longer than the member admits.
+        let document = call(
+            &router,
+            "GET",
+            &format!("{FUNCTIONS_URI}/bulky/policy"),
+            &Value::Null,
+        )
+        .await
+        .string("Policy")
+        .unwrap_or_else(|| panic!("case {case:?}: the read must report the stored document"));
+        assert!(
+            document.len() > held,
+            "case {case:?}: expected the document to wrap the {held} statement bytes in an \
+             envelope, got {}",
+            document.len()
+        );
+        let put_back = call(
+            &router,
+            "PUT",
+            &format!("{RESOURCE_POLICY_URI}/{}", function_arn("bulky")),
+            &json!({ "Policy": document }),
+        )
+        .await;
+        if document.len() > MAX_POLICY_SIZE_BYTES {
+            assert_eq!(
+                put_back.status,
+                400,
+                "case {case:?}: expected a {} byte document put back verbatim to be refused, got \
+                 {} {}",
+                document.len(),
+                put_back.status,
+                put_back.text()
+            );
+            assert!(
+                put_back
+                    .string("message")
+                    .or_else(|| put_back.string("Message"))
+                    .unwrap_or_default()
+                    .contains(&MAX_POLICY_SIZE_BYTES.to_string()),
+                "case {case:?}: expected the refusal to state the {MAX_POLICY_SIZE_BYTES} byte \
+                 bound, got {}",
+                put_back.text()
+            );
+        } else {
+            assert_eq!(
+                put_back.status,
+                200,
+                "case {case:?}: expected a {} byte document put back verbatim to be stored, got \
+                 {} {}",
+                document.len(),
+                put_back.status,
+                put_back.text()
+            );
+        }
+    }
 }
 
 /// The same accounting measures a layer version's policy, the other grant this quota

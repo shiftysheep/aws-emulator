@@ -21,8 +21,9 @@
 //!
 //! Beside the client, this module holds the one thing a service POINTED AT a bucket needs
 //! before it stores that destination: whether Amazon S3 holds the bucket at all
-//! ([`bucket_is_absent`]) — and the one rule every write of this hop follows, that the object
-//! it stores carries the properties the SERVICE set and no others
+//! ([`bucket_is_absent`]), and whether it holds it for the account whose records would be
+//! delivered into it ([`bucket_is_unusable_by`]) — and the one rule every write of this hop
+//! follows, that the object it stores carries the properties the SERVICE set and no others
 //! ([`DeclaredMediaTypeOnly`]).
 
 use smithy_server_runtime::EmbeddedEmulator;
@@ -119,6 +120,45 @@ pub async fn bucket_is_absent_over(
             crate::s3_object_read::answered_refusal(&error)
                 == crate::s3_object_read::ObjectRead::Absent
         }
+    }
+}
+
+/// Whether `account_id` CANNOT use the bucket `name`: Amazon S3 answers either that it holds no
+/// such bucket, or that the bucket is not that account's.
+///
+/// The two halves a service pointed at a destination has to establish before it stores one — that
+/// the bucket is there, and that it belongs to the account whose records would be delivered into
+/// it — so neither is left to an assumption. The ownership half is asked the way Amazon S3
+/// documents it, with the expected bucket owner on the question itself: "if the account ID that
+/// you provide does not match the actual owner of the bucket, the request fails with the HTTP
+/// status code 403 Forbidden (access denied)" (`HeadBucketRequest$ExpectedBucketOwner`) — so what
+/// is compared is the owner the object store itself holds for the bucket, rather than anything the
+/// asking service decides about a name.
+///
+/// Addressed at Amazon S3's GLOBAL endpoint, which serves a bucket wherever it lives: a service
+/// that holds a destination's NAME but not the Region it lives in would otherwise be answered
+/// about the address it guessed rather than about the bucket. `false` for every answer that is
+/// neither of the two above, on [`bucket_is_absent`]'s own terms: an answer that establishes
+/// nothing about the bucket is not a refusal of the caller.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn bucket_is_unusable_by(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    account_id: &str,
+    name: &str,
+) -> bool {
+    match s3_global_client(ctx.callback())
+        .head_bucket()
+        .bucket(name)
+        .expected_bucket_owner(account_id)
+        .send()
+        .await
+    {
+        Ok(_) => false,
+        Err(error) => matches!(
+            crate::s3_object_read::answered_refusal(&error),
+            crate::s3_object_read::ObjectRead::Absent | crate::s3_object_read::ObjectRead::Denied
+        ),
     }
 }
 

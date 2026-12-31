@@ -167,28 +167,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exist gets. The layer, and so the sentence, is `refusal_wording`'s to decide.
         //
         // The destination is filed under `EventDestinationName`, so a blank or absent one
-        // names nothing to create: a parameter this service's validation cannot use. Which
-        // values the member's shape admits is `types::member_form`'s to state
-        // (`NonEmptyString`, for every member targeting it). The name is stored EXACTLY as
-        // sent — trimming is only how blankness is detected, because `Update`/`Delete`
-        // resolve the destination by the raw `{EventDestinationName}` path label.
-        let named_destination = input
-            .event_destination_name
-            .filter(|name| super::types::member_form::is_non_empty_string(name));
+        // names nothing to create: a parameter this service's validation cannot use. That
+        // both of those are the one finding, and which values the member's shape admits, is
+        // `types::member_form`'s to state (`needed_member` over `NonEmptyString`, for every
+        // member targeting it). The name is stored EXACTLY as sent — trimming is only how
+        // blankness is detected, because `Update`/`Delete` resolve the destination by the
+        // raw `{EventDestinationName}` path label.
+        let named_destination = super::types::member_form::needed_member(
+            input.event_destination_name,
+            super::types::member_form::is_non_empty_string,
+        );
         let unusable: Vec<(&str, super::types::refusal_wording::Unusable)> = [
             super::types::refusal_wording::unusable_label(input.configuration_set_name.as_str())
                 .map(|why| ("ConfigurationSetName", why)),
-            named_destination.is_none().then_some((
-                "EventDestinationName",
-                super::types::refusal_wording::Unusable::Unreadable,
-            )),
+            named_destination
+                .as_ref()
+                .err()
+                .map(|why| ("EventDestinationName", *why)),
         ]
         .into_iter()
         .flatten()
         .collect();
 
         let destination_name = match named_destination {
-            Some(name) if unusable.is_empty() => name,
+            Ok(name) if unusable.is_empty() => name,
             // Either parameter unusable: ONE refusal, naming every one of them. Both arms
             // that reach here recorded a finding, so a sentence is always worded.
             _ => {

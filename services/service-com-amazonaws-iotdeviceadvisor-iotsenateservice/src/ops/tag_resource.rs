@@ -171,6 +171,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let tags: ::std::collections::BTreeMap<String, String> =
             input.tags.into_iter().collect();
+        // What a TAG the request names has to satisfy. The tag map carries `skip_validation`
+        // (see `crate::ops::types::tag_resource_types`), so each entry is judged here — the
+        // KEY, the one constraint class no boundary walk can reach, and the VALUE — by the
+        // same rule the create judges a tag set by (`crate::state::tag_set`).
+        if let Some(violation) = crate::state::tag_violation(crate::state::TAG_MAP_MEMBER, &tags)
+        {
+            return Err(trail.refused(
+                TagResourceErrorModeled::ValidationException(ValidationException {
+                    message: Some(violation),
+                })
+                .into(),
+            ));
+        }
         // The keys the caller named, counted before the merge consumes them: a map carries
         // each key once, so this is how many the call asked to set.
         let named = tags.len();

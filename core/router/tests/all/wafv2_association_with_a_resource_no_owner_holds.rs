@@ -7,8 +7,9 @@
 //! well-formed ARN of a documented resource form whose owning service holds no such resource
 //! with HTTP 400 and that answer's one fixed sentence, and binds nothing — the ASSOCIATION
 //! (`AssociateWebACL`), which is the call that has to RETRIEVE the resource itself, as a
-//! target it could not retrieve (`WAFUnavailableEntityException`, whatever KIND of resource
-//! the ARN names), and the reads of a binding
+//! target it could not retrieve (`WAFUnavailableEntityException`) wherever that service
+//! reported the absence and nothing more, as every kind below does — and the reads of a
+//! binding
 //! this service holds (`GetWebACLForResource`, `DisassociateWebACL`) with
 //! `WAFNonexistentItemException` for every kind, the binding being what does not exist for
 //! them.**
@@ -48,7 +49,7 @@ pub(crate) const NONEXISTENT_ITEM_SENTENCE: &str =
     "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
 
 /// The same, for `WAFUnavailableEntityException` — the class the ASSOCIATION answers for an
-/// unresolvable ARN, whatever kind of resource it names.
+/// ARN whose owner reported that it holds no such resource and nothing more.
 pub(crate) const UNAVAILABLE_ENTITY: &str = "WAFUnavailableEntityException";
 pub(crate) const UNAVAILABLE_ENTITY_SENTENCE: &str =
     "AWS WAF couldn’t retrieve the resource that you requested. Retry your request.";
@@ -319,8 +320,8 @@ struct Kind {
     case: &'static str,
     /// The `ResourceType` this kind is listed under (`ResourceType`'s own value set).
     resource_type: &'static str,
-    /// The class the ASSOCIATION refuses an unresolvable ARN of this kind with, which the
-    /// catalogue of protected-resource forms carries per kind.
+    /// The class the ASSOCIATION refuses an unresolvable ARN of this kind with, which follows
+    /// what its owner's answer about the resource said.
     absent_association: &'static str,
     /// A resource of this kind the service that owns it really holds.
     held: String,
@@ -414,8 +415,9 @@ pub(crate) async fn refused_as(
 
 /// Across three kinds of protected resource, each owned by a different service: the resource
 /// its owner holds is bound, and an ARN of the same kind naming no resource is refused by the
-/// association write in the class its KIND carries — the terminal nonexistent-resource one
-/// for a load balancer, the retrieval one for the other two — and by both reads as a binding
+/// association write in the class the owner's answer about it calls for — the retrieval one
+/// for all three, whose owners report the absence and nothing more — and
+/// by both reads as a binding
 /// that does not exist, leaving the web ACL in front of exactly the resources that were bound.
 #[tokio::test]
 async fn an_arn_no_owning_service_holds_is_refused_across_the_association_surface() {

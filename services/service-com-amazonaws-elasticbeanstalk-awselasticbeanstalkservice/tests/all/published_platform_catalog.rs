@@ -11,12 +11,15 @@
 //!    platform whose whole branch history has retired, which is published under
 //!    its own platform name — so a `PlatformName` filter reports that platform's
 //!    branches instead of an empty list.
-//! 2. `ListPlatformVersions` reports `PlatformLifecycleState` on EVERY summary:
-//!    `PlatformSummary$PlatformLifecycleState` documents "Possible values:
-//!    `recommended` | empty" and "If an empty value is returned, the platform
-//!    version is supported but isn't the recommended one for its branch", so the
-//!    member is present with an empty value on a version that is not its
-//!    branch's recommended one and carries the state on the one that is.
+//! 2. The managed catalog publishes ONE version per platform branch — the
+//!    branch's single recommended release
+//!    (`PlatformDescription$PlatformLifecycleState`: "Each platform branch has a
+//!    single recommended platform version, typically the most recent one") — so
+//!    every summary `ListPlatformVersions` serves reports
+//!    `PlatformLifecycleState` `Recommended`, `DescribePlatformVersion` reports
+//!    the same value for the same ARN, and the release that version superseded
+//!    is served by ARN (`Ready`, launchable, with no life-cycle state) without
+//!    being listed.
 //! 3. Every `CustomAmiList` entry of a published platform version names its
 //!    virtualization type AND the machine image the version runs for that type:
 //!    the entry for the virtualization type the version ships an image for
@@ -214,82 +217,238 @@ async fn a_legacy_platform_publishes_the_branches_aws_publishes_for_it() {
     }
 }
 
-/// The `PlatformBranchName` and `PlatformVersion` of one `PlatformSummary`, with
-/// the `PlatformLifecycleState` elements it carries — the EMPTY one included,
-/// since "absent" and "present and empty" are different answers here.
-fn summaries(answer: &Answer) -> Vec<(String, String, Vec<String>)> {
+/// One listed platform version: its branch, its version, its ARN and the
+/// `PlatformLifecycleState` elements the summary carries — an EMPTY element
+/// included, since "absent" and "present and empty" are different answers here.
+struct Listed {
+    branch_name: String,
+    version: String,
+    arn: String,
+    lifecycle_states: Vec<String>,
+}
+
+fn summaries(answer: &Answer) -> Vec<Listed> {
     answer
         .elements_at("PlatformSummaryList/member")
         .into_iter()
-        .map(|member| {
-            (
-                member.value("PlatformBranchName").unwrap_or_default().to_string(),
-                member.value("PlatformVersion").unwrap_or_default().to_string(),
-                member
-                    .values_at_including_empty("PlatformLifecycleState")
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-            )
+        .map(|member| Listed {
+            branch_name: member
+                .value("PlatformBranchName")
+                .unwrap_or_default()
+                .to_string(),
+            version: member
+                .value("PlatformVersion")
+                .unwrap_or_default()
+                .to_string(),
+            arn: member.value("PlatformArn").unwrap_or_default().to_string(),
+            lifecycle_states: member
+                .values_at_including_empty("PlatformLifecycleState")
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
         })
         .collect()
 }
 
+/// `PlatformStatus` of a platform version an environment can be launched on,
+/// from `PlatformDescription$PlatformStatus` ("Possible values: `Creating` |
+/// `Failed` | `Ready` | `Deleting` | `Deleted`").
+const READY: &str = "Ready";
+
+/// One listing the rule below is asserted over: the parameters of a
+/// `ListPlatformVersions` request, and whether it is meant to select the WHOLE
+/// managed catalog.
+struct ListingCase {
+    case: &'static str,
+    params: &'static [(&'static str, &'static str)],
+    whole_catalog: bool,
+}
+
+/// The listings the rule spans: the unfiltered catalog, the AWS-owned subset a
+/// client picking a platform reads, and the documented
+/// `PlatformLifecycleState = recommended` filter — whose value
+/// `PlatformFilter$Values` spells in lower case while a response reports it
+/// capitalized, so the filter is driven in the documented spelling. Each must
+/// report the same set: the managed catalog names one version per branch.
+const LISTINGS: &[ListingCase] = &[
+    ListingCase {
+        case: "unfiltered",
+        params: &[],
+        whole_catalog: true,
+    },
+    ListingCase {
+        case: "PlatformOwner = AWSElasticBeanstalk",
+        params: &[
+            ("Filters.member.1.Type", "PlatformOwner"),
+            ("Filters.member.1.Operator", "="),
+            ("Filters.member.1.Values.member.1", "AWSElasticBeanstalk"),
+        ],
+        whole_catalog: true,
+    },
+    ListingCase {
+        case: "PlatformLifecycleState = recommended",
+        params: &[
+            ("Filters.member.1.Type", "PlatformLifecycleState"),
+            ("Filters.member.1.Operator", "="),
+            ("Filters.member.1.Values.member.1", "recommended"),
+        ],
+        whole_catalog: true,
+    },
+];
+
 #[tokio::test]
-async fn every_listed_version_reports_whether_it_is_its_branchs_recommended_one() {
+async fn every_listed_version_is_its_branchs_recommended_release() {
     let emulator = Emulator::new();
+
+    // The recommended version of a branch is the newest release the catalog
+    // holds for it, computed from the catalog rather than from the response.
+    let recommended: BTreeMap<&str, &str> = eb::state::SOLUTION_STACKS
+        .iter()
+        .map(|stack| (stack.branch_name, stack.platform_version))
+        .collect();
+
+    for ListingCase {
+        case,
+        params,
+        whole_catalog,
+    } in LISTINGS
+    {
+        let answer = emulator.call("ListPlatformVersions", params).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected 200 from ListPlatformVersions, got {} and body {}",
+            answer.status, answer.body
+        );
+        let listed = summaries(&answer);
+        assert!(
+            !listed.is_empty(),
+            "case {case:?}: expected the published catalog to report platform versions, got body \
+             {}",
+            answer.body
+        );
+
+        let mut branches: BTreeSet<&str> = BTreeSet::new();
+        for summary in &listed {
+            let row = &format!("{case}: {} v{}", summary.branch_name, summary.version);
+            assert_eq!(
+                summary.lifecycle_states.len(),
+                1,
+                "case {row:?}: every summary reports exactly one PlatformLifecycleState element, \
+                 got {:?}",
+                summary.lifecycle_states
+            );
+            assert_eq!(
+                summary.lifecycle_states[0], RECOMMENDED,
+                "case {row:?}: a listed version is its branch's recommended release, got {:?}",
+                summary.lifecycle_states
+            );
+            let newest = recommended
+                .get(summary.branch_name.as_str())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {row:?}: expected the branch to be one the catalog publishes, got \
+                         {:?}",
+                        summary.branch_name
+                    )
+                });
+            assert_eq!(
+                &summary.version, newest,
+                "case {row:?}: expected the branch's newest release {newest:?}, got {:?}",
+                summary.version
+            );
+            assert!(
+                branches.insert(summary.branch_name.as_str()),
+                "case {row:?}: a branch is named by exactly one summary, got a second one"
+            );
+
+            // The same ARN described reports the same state, so a client that
+            // read the summary needs no second read to learn it.
+            let described = emulator
+                .call(
+                    "DescribePlatformVersion",
+                    &[("PlatformArn", summary.arn.as_str())],
+                )
+                .await;
+            assert_eq!(
+                described.status, 200,
+                "case {row:?}: expected 200 from DescribePlatformVersion, got {} and body {}",
+                described.status, described.body
+            );
+            assert_eq!(
+                described.value("PlatformDescription/PlatformLifecycleState"),
+                Some(RECOMMENDED),
+                "case {row:?}: the description must agree with the summary, got body {}",
+                described.body
+            );
+        }
+
+        if *whole_catalog {
+            assert_eq!(
+                branches,
+                recommended.keys().copied().collect::<BTreeSet<&str>>(),
+                "case {case:?}: expected one summary per published branch"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_superseded_release_is_served_by_arn_but_is_not_listed() {
+    let emulator = Emulator::new();
+
     let answer = emulator.call("ListPlatformVersions", &[]).await;
     assert_eq!(
         answer.status, 200,
         "case \"unfiltered\": expected 200 from ListPlatformVersions, got {} and body {}",
         answer.status, answer.body
     );
-
-    // The recommended version of a branch is the newest release the catalog
-    // publishes for it, computed from the catalog rather than from the response.
-    let recommended: BTreeMap<&str, &str> = eb::state::SOLUTION_STACKS
-        .iter()
-        .map(|stack| (stack.branch_name, stack.platform_version))
+    let listed: BTreeSet<String> = summaries(&answer)
+        .into_iter()
+        .map(|summary| summary.arn)
         .collect();
 
-    let listed = summaries(&answer);
-    assert!(
-        !listed.is_empty(),
-        "case \"unfiltered\": expected the published catalog to report platform versions, got \
-         body {}",
-        answer.body
-    );
-    let mut states: BTreeSet<String> = BTreeSet::new();
-    for (branch_name, platform_version, lifecycle_states) in &listed {
-        let case = &format!("{branch_name} v{platform_version}");
-        assert_eq!(
-            lifecycle_states.len(),
-            1,
-            "case {case:?}: every summary reports exactly one PlatformLifecycleState element, \
-             got {lifecycle_states:?}"
-        );
-        let state = lifecycle_states[0].as_str();
-        let expected = match recommended.get(branch_name.as_str()) {
-            Some(newest) if *newest == platform_version.as_str() => RECOMMENDED,
-            // A release its branch's newest one superseded is supported but is
-            // not the recommended version, so the member carries no value.
-            _ => "",
+    let mut superseded_releases = 0usize;
+    for stack in eb::state::SOLUTION_STACKS {
+        let Some(superseded) = stack.superseded_version() else {
+            continue;
         };
-        assert_eq!(
-            state, expected,
-            "case {case:?}: expected PlatformLifecycleState {expected:?}, got {state:?}"
+        superseded_releases += 1;
+        let case = &format!("{} v{superseded}", stack.branch_name);
+        let arn = eb::state::platform_arn_of(TEST_REGION, stack.branch_name, &superseded);
+        assert!(
+            !listed.contains(&arn),
+            "case {case:?}: the release a branch's current version superseded is not part of the \
+             published inventory, got it listed"
         );
-        states.insert(state.to_string());
+
+        // It is still a platform version the service serves in full: that is
+        // what an environment already running it reads, and the state a minor
+        // platform update starts from.
+        let described = emulator
+            .call("DescribePlatformVersion", &[("PlatformArn", arn.as_str())])
+            .await;
+        assert_eq!(
+            described.status, 200,
+            "case {case:?}: expected 200 from DescribePlatformVersion, got {} and body {}",
+            described.status, described.body
+        );
+        assert_eq!(
+            described.value("PlatformDescription/PlatformStatus"),
+            Some(READY),
+            "case {case:?}: a superseded release stays launchable, got body {}",
+            described.body
+        );
+        assert_eq!(
+            described.value("PlatformDescription/PlatformLifecycleState"),
+            None,
+            "case {case:?}: only a branch's newest release is its recommended one, got body {}",
+            described.body
+        );
     }
-    // Both answers are reachable in the published catalog, so neither branch of
-    // the rule above is asserted only in theory.
-    assert_eq!(
-        states,
-        [RECOMMENDED.to_string(), String::new()]
-            .into_iter()
-            .collect::<BTreeSet<String>>(),
-        "case \"unfiltered\": expected both a recommended and a superseded version to be \
-         listed, got the states {states:?}"
+    assert!(
+        superseded_releases > 1,
+        "case \"catalog spread\": expected several branches to hold a superseded release, got \
+         {superseded_releases}"
     );
 }
 

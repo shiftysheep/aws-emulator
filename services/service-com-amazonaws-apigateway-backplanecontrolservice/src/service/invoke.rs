@@ -103,11 +103,12 @@
 //! its `disableExecuteApiEndpoint`, its customized gateway responses and its
 //! `binaryMediaTypes` are each captured at `CreateDeployment`
 //! ([`crate::state::DeploymentEntry::policy`]) — so changing one of them leaves live traffic
-//! answering exactly as it did until the api is deployed again. What a deployment does NOT
-//! hold is the records a method names BY ID — its `Authorizer`, its `RequestValidator`, the
-//! `Model` a validator checks a payload against: those are read from the api as it stands.
-//! That is a narrowing of the snapshot rule, stated here rather than hidden: editing one of
-//! them takes effect at the stage without a redeploy, where AWS would want one.
+//! answering exactly as it did until the api is deployed again. So are the records a method
+//! names BY ID — its `Authorizer`, its `RequestValidator` and the `Model` a validator checks a
+//! payload against ([`crate::state::DeploymentEntry::request_validators`]) — so deleting a
+//! validator, editing a model's schema or changing an authorizer's `identitySource` reaches a
+//! serving stage only once the api is deployed again, and two stages on two deployments hold
+//! two configurations at once.
 //!
 //! A step that resolves nothing is answered the way API Gateway answers it: through the
 //! API's GATEWAY RESPONSE for the matching response type ([`GatewayRefusal`]), so a
@@ -1897,6 +1898,11 @@ async fn serving<Eng: Send + Sync + 'static>(
             // empty map to resolve against — with the canary's `stageVariableOverrides`
             // applied over it where the canary is serving this request ([`canary_release`]).
             let stage_variables = release.stage_variables.clone();
+            // WHICH release this request was served out of travels to what the stage REPORTS
+            // about it, because the decision is drawn per request and nothing in the answer
+            // names it ([`stage_logs::Recorded::served_deployment_id`]).
+            recorded.served_deployment_id = Some(release.deployment_id.clone());
+            recorded.canary_request = release.canary;
 
             // WHERE this call arrived, read ONCE: the endpoint the request was addressed to,
             // which every value naming that endpoint is read from — `$context.domainName`,
@@ -1912,6 +1918,12 @@ async fn serving<Eng: Send + Sync + 'static>(
                     // the id the deployment holds the resource under, which is the one
                     // `CreateResource` reported for it.
                     resource_id: deployed_resource.map_or("", |resource| resource.id.as_str()),
+                    // The DEPLOYMENT this request is served out of, and whether the canary
+                    // served it: the release decided for this very request
+                    // ([`canary_release`]), which is what `$context.deploymentId` and
+                    // `$context.isCanaryRequest` report.
+                    deployment_id: &release.deployment_id,
+                    canary: release.canary,
                     // The path the CLIENT addressed within the api, which `$context.path`
                     // reports stage-qualified: the template `matched_path` carries a
                     // parameter's name, and the path asked for carries its value.
@@ -1960,7 +1972,8 @@ async fn serving<Eng: Send + Sync + 'static>(
             );
             recorded.presented_client_certificate = presented;
 
-            let declared_header_names = declared_header_spellings(api, deployed_method);
+            let declared_header_names =
+                declared_header_spellings(&deployment.authorizers, deployed_method);
             let mut call = MethodRequest::of_request(
                 req,
                 // What a mapping template of this call renders against: the method request as
@@ -2049,6 +2062,11 @@ async fn serving<Eng: Send + Sync + 'static>(
             let published = match authorization_refusal(
                 engine,
                 api,
+                // The authorizers the DEPLOYMENT captured, like every other member this plane
+                // serves a request by: changing an authorizer's `identitySource` reaches this
+                // caller only once the api is deployed again
+                // ([`crate::state::DeploymentEntry::authorizers`]).
+                &deployment.authorizers,
                 deployed_method,
                 authorization_type,
                 req,
@@ -2206,7 +2224,13 @@ async fn serving<Eng: Send + Sync + 'static>(
             // request the method declares invalid never gets to the backend. The PARAMETERS
             // half is decided here, from the request's own query string and headers; the BODY
             // half is prepared here and decided below, off the lock.
-            if let Some(refusal) = parameters_refusal(api, deployed_method, &call) {
+            //
+            // The validator and the model are the DEPLOYMENT's, like every other member this
+            // plane serves a request by: a stage keeps enforcing what its deployment captured,
+            // so deleting a validator or editing a model's schema reaches live traffic only
+            // once the api is deployed again ([`ValidatedAgainst::deployed`]).
+            let validated_against = ValidatedAgainst::deployed(&api.id, deployment);
+            if let Some(refusal) = parameters_refusal(&validated_against, deployed_method, &call) {
                 break 'planned Planned::answered(recorded_refusal(
                     recorded,
                     Some(deployed_responses),
@@ -2214,7 +2238,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     refusal,
                 ));
             }
-            let pending_body = pending_body_check(api, deployed_method, &call);
+            let pending_body = pending_body_check(&validated_against, deployed_method, &call);
 
             // The STAGE's own cache, which answers this call instead of its integration when
             // the cluster holds an entry for it: WHICH entry, for how long, and what became
@@ -3880,7 +3904,27 @@ fn mapped_response_value(
             .and_then(|(_, values)| values.first().cloned());
     }
     if let Some(expression) = value.strip_prefix(INTEGRATION_RESPONSE_BODY_PREFIX) {
-        return integration_body_value(expression, document?);
+        // A JSON expression naming no field of what the backend answered carries the EMPTY
+        // value, so the header is SENT and carries nothing: the mapping named a source the
+        // answer has, a field of it that this answer does not, which is a value of this call
+        // rather than a mapping that resolves nothing.
+        return Some(
+            document
+                .and_then(|document| integration_body_value(expression, document))
+                .unwrap_or_default(),
+        );
+    }
+    // The WHOLE body the backend answered, which the prefixed form above is the one-field
+    // case of: the header carries that payload as the text it is, and nothing for an answer
+    // that carried none.
+    if value == crate::ops::put_integration_response::INTEGRATION_RESPONSE_BODY_SOURCE {
+        return Some(
+            answer
+                .payload
+                .as_deref()
+                .map(|payload| String::from_utf8_lossy(payload).into_owned())
+                .unwrap_or_default(),
+        );
     }
     if let Some(variable) = value.strip_prefix(CONTEXT_MAPPING_PREFIX) {
         return inputs.context.get(variable).cloned();
@@ -4531,10 +4575,11 @@ fn reported_header_name(name: &str, declared: &BTreeMap<String, String>) -> Stri
 /// the api about a header its clients send, so each states the spelling that header arrives
 /// under; see [`reported_header_name`] for what is done with it.
 ///
-/// The authorizers are the api's own, read as the authorization step reads them, and the method
+/// The authorizers are the ones the call is authorized against — the DEPLOYMENT's, read as the
+/// authorization step reads them — and the method
 /// is the DEPLOYED one, read like every other member this plane serves a request by.
 fn declared_header_spellings(
-    api: &RestApiEntry,
+    authorizers: &BTreeMap<String, crate::state::AuthorizerEntry>,
     method: Option<&MethodEntry>,
 ) -> BTreeMap<String, String> {
     let mut declared: BTreeMap<String, String> = BTreeMap::new();
@@ -4548,7 +4593,7 @@ fn declared_header_spellings(
         };
         declared.insert(name.to_ascii_lowercase(), name.to_string());
     };
-    for authorizer in api.authorizers.values() {
+    for authorizer in authorizers.values() {
         for source in authorizer
             .identity_source
             .as_deref()

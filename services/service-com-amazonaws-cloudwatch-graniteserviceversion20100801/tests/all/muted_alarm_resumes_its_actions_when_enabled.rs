@@ -5,9 +5,9 @@
 //! once they are back on.
 //!
 //! ONE rule, asserted over a table: **an alarm whose `ActionsEnabled` is false EVALUATES exactly
-//! like any other — the evaluated range of its sliding window advances with the evaluation, so a
-//! datapoint published into the period the clock is in moves the alarm to `ALARM` at the next
-//! evaluation, inside the granule that datapoint landed in — while no action of it runs, so its
+//! like any other — a breaching datapoint in the newest window of its period that has CLOSED moves
+//! it to `ALARM`, over a window that had closed before the evaluation queried the series — while no
+//! action of it runs, so its
 //! history holds no `Action` item at all; and after `EnableAlarmActions` the NEXT transition into
 //! `ALARM` executes the list configured for that state and records one `Action` item per action,
 //! whose summary is "Successfully executed action " and the action's own ARN.**
@@ -22,7 +22,8 @@
 //! "If you don't set `EvaluationWindow`, the alarm uses a `SlidingWindow` by default"
 //! (`smithy_query(query="shape",shape="EvaluationWindow")`), which "advances each time the alarm is
 //! evaluated, forming a rolling time window … Choose a sliding window when you need the fastest
-//! detection", so the period the clock is in is graded as it stands. `EnableAlarmActions` takes
+//! detection", so its boundaries move with the clock while the periods it grades are the ones that
+//! have closed. `EnableAlarmActions` takes
 //! `AlarmNames` and answers nothing (`smithy_query(query="operation",operation="EnableAlarmActions")`),
 //! and what an executed action leaves behind is an `AlarmHistoryItem` of `HistoryItemType`
 //! `Action` ("The type of alarm history item",
@@ -39,9 +40,8 @@
 //! watching a service writes, a multiple of it whose period spans several of the minutes its series
 //! is stored at, and the shortest high-resolution cadence there is) and the granularity the series
 //! is stored at. Every wait polls for its CONDITION with a generous deadline; the window the
-//! verdict was taken over is held against the instant the evaluation queried the series at only
-//! when that evaluation ran in the same granule as the publish, which the metric grid decides
-//! rather than the speed of the host.
+//! verdict was taken over is held against the instant the evaluation queried the series at, which
+//! the metric grid decides rather than the speed of the host.
 
 use std::time::Instant;
 
@@ -49,8 +49,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    alarm_history_items, build_router, described_alarm, document_instant_secs, now_secs, ok,
-    AlarmKind, LOOK_INTERVAL, REGION, WORK_WAIT,
+    alarm_history_items, build_router, described_alarm, document_instant_secs, graded_window_stamp,
+    ok, AlarmKind, LOOK_INTERVAL, REGION, WORK_WAIT,
 };
 
 /// The customer namespace every row publishes into, and the metric inside it.
@@ -64,11 +64,6 @@ const ACCOUNT: &str = "000000000000";
 /// it.
 const THRESHOLD: f64 = 1.0;
 const BREACHING_VALUE: f64 = 5.0;
-
-/// The granularity a REGULAR-resolution series is stored at, in seconds: "Setting this to 60
-/// specifies this metric as regular resolution, which CloudWatch stores at 1-minute resolution."
-/// (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`).
-const REGULAR_RESOLUTION_SECS: f64 = 60.0;
 
 /// How far apart two instants may read and still be the same instant: a document holds an instant
 /// to the MILLISECOND, so one it writes for a computed instant is that instant rounded.
@@ -113,13 +108,6 @@ const ROWS: &[Row] = &[
 ];
 
 impl Row {
-    /// The granularity this row's series is read at, in seconds: the minute, or the alarm's own
-    /// period where that is finer.
-    #[allow(clippy::cast_precision_loss)]
-    fn granule_secs(self) -> f64 {
-        (self.period as f64).clamp(1.0, REGULAR_RESOLUTION_SECS)
-    }
-
     /// The dimension set this row publishes and watches under: its own, so one row's series is no
     /// other's.
     fn dimensions(self) -> Value {
@@ -169,22 +157,22 @@ fn muted_alarm(row: &Row, name: &str, action: &str) -> Value {
     })
 }
 
-/// Publish one breaching datapoint of a row's series with NO time stamp, the way a client
-/// publishes what is happening now — "If you do not specify a time stamp, the time stamp of the
-/// data point is the time that `PutMetricData` was called"
-/// (`smithy_query(query="doc",shape="MetricDatum",member="Timestamp")`) — and answer the instant it
-/// was published at.
+/// Publish one breaching datapoint of a row's series, stamped inside the newest window of the
+/// row's own period that has CLOSED — the window an evaluation grades, since the window the clock
+/// is in is still being published into — and answer the instant it was stamped at.
 async fn publish_breaching(router: &MultiServiceRouter, row: &Row) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let at = graded_window_stamp(row.period as f64);
     let mut datum = json!({
         "MetricName": METRIC,
         "Dimensions": row.dimensions(),
         "Value": BREACHING_VALUE,
         "Unit": "Count",
+        "Timestamp": at,
     });
     if let Some(resolution) = row.storage_resolution {
         datum["StorageResolution"] = json!(resolution);
     }
-    let at = now_secs();
     ok(
         router,
         "PutMetricData",
@@ -297,9 +285,9 @@ async fn until_executed(router: &MultiServiceRouter, name: &str) -> Vec<String> 
     }
 }
 
-/// RULE: a muted alarm still evaluates and reaches `ALARM` inside the granule its breach landed in
-/// while executing nothing, and the first transition after `EnableAlarmActions` executes its
-/// `AlarmActions` and records one `Action` item naming each.
+/// RULE: a muted alarm still evaluates and reaches `ALARM` over the breach in the newest window
+/// that has closed while executing nothing, and the first transition after `EnableAlarmActions`
+/// executes its `AlarmActions` and records one `Action` item naming each.
 #[tokio::test]
 async fn a_muted_alarm_evaluates_and_resumes_its_actions_when_they_are_enabled() {
     let router = build_router();
@@ -309,8 +297,7 @@ async fn a_muted_alarm_evaluates_and_resumes_its_actions_when_they_are_enabled()
         let action = policy_arn(index);
         ok(&router, "PutMetricAlarm", &muted_alarm(row, &name, &action)).await;
 
-        // The breach: published with no time stamp of its own, into the period the clock is in.
-        let granule = row.granule_secs();
+        // The breach: stamped inside the newest window of the row's period that has closed.
         let published_at = publish_breaching(&router, row).await;
 
         // THE FIRST HALF: the muted alarm evaluates. It reports ALARM over the breach while its
@@ -327,29 +314,24 @@ async fn a_muted_alarm_evaluates_and_resumes_its_actions_when_they_are_enabled()
             "case {case:?}: the alarm reports its actions as off while it reaches that state, got \
              {alarm}"
         );
-        // And the window that verdict was taken over was still OPEN when the evaluation queried
-        // the series: the rolling range advanced INTO the period the breach landed in rather than
-        // waiting for its boundary. Held against the record only where that evaluation ran in the
-        // same granule as the publish — on a host so loaded that the granule turned over first, the
-        // range had advanced past it and there is nothing for this half to say.
+        // And the window that verdict was taken over had CLOSED when the evaluation queried the
+        // series: a window the clock is still inside is still being published into, so no verdict
+        // rests on it.
         let record = decision_record(case, &alarm);
         let query_date = instant_of(case, &record, "queryDate");
-        if (published_at / granule).floor() == (query_date / granule).floor() {
-            #[allow(clippy::cast_precision_loss)]
-            let period = row.period as f64;
-            let graded = graded_instants(&record);
-            let newest = graded.iter().copied().reduce(f64::max).unwrap_or_else(|| {
-                panic!("case {case:?}: expected the record to name the window it graded, got {record}")
-            });
-            assert!(
-                newest <= query_date + INSTANT_TOLERANCE_SECS
-                    && query_date < newest + period,
-                "case {case:?}: the verdict was taken over the window [{newest}, {}) the breach \
-                 landed in, which the evaluation queried the series at {query_date} from inside, \
-                 got {record}",
-                newest + period
-            );
-        }
+        #[allow(clippy::cast_precision_loss)]
+        let period = row.period as f64;
+        let graded = graded_instants(&record);
+        let newest = graded.iter().copied().reduce(f64::max).unwrap_or_else(|| {
+            panic!("case {case:?}: expected the record to name the window it graded, got {record}")
+        });
+        assert!(
+            newest <= published_at && newest + period <= query_date + INSTANT_TOLERANCE_SECS,
+            "case {case:?}: the verdict was taken over a window [{newest}, {}) that had closed \
+             before the evaluation queried the series at {query_date}, and that the breach stamped \
+             at {published_at} is no older than, got {record}",
+            newest + period
+        );
 
         // And nothing of it ran: a muted transition executes no action, so the history holds no
         // Action item however often the alarm is re-graded while it is watched.

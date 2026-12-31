@@ -606,6 +606,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             &crate::state::flow_resource_fragment(flow_suffix, &input.name),
         );
+        // The flow's own generated id, which its SOURCES' ARNs are minted under: a source is
+        // a sub-resource of its flow, so both ARNs carry the one identity
+        // (`crate::state::source_resource_fragment`).
+        let flow_id = crate::state::resource_id_of(&flow_arn)
+            .unwrap_or_default()
+            .to_string();
 
         // A source's name is resolved — and the source materialised — through
         // `crate::state`, so a source this create stores is indistinguishable from one
@@ -622,7 +628,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             let suffix = store.next_suffix();
             source_names.insert(name.clone());
-            sources.push(StoredSource::from_set_request(request, name, &region, suffix));
+            sources.push(StoredSource::from_set_request(
+                request, name, &region, &flow_id, suffix,
+            ));
         }
 
         // `SourcePriority$PrimarySource` is "the name of the source you choose as the

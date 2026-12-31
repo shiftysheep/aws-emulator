@@ -1676,14 +1676,15 @@ mod telemetry_query;
 
 pub use telemetry_query::{
     decode_telemetry_query_row_page_token, encode_telemetry_query_row_page_token,
-    mint_telemetry_query_id, session_not_found_message, table_not_found_message,
-    time_range_not_bounded_message, view_bind_failure_message, AdmittedQuery, RunCancellation,
-    RunPermit, StoredTelemetryQuery, TelemetryScan, DEFAULT_DATASTORE,
-    DEFAULT_RESULT_ROWS_PER_PAGE, INVALID_SQL, INVALID_SQL_VALIDATION, MAX_RUN_WAIT,
-    QUERY_MUST_BE_A_SELECT_QUERY, QUERY_MUST_BE_ONE_STATEMENT, QUERY_MUST_NAME_A_DATASTORE,
-    QUERY_STATUS_COMPLETE, QUERY_STATUS_FAILED, REQUEST_THROTTLED_MESSAGE,
-    SESSION_TERMINATED_MESSAGE, TELEMETRY_DATASTORES, TELEMETRY_INSTANT_FIELD,
-    TELEMETRY_QUERY_NOT_FOUND_MESSAGE, TELEMETRY_QUERY_RESOURCE_TYPE, TELEMETRY_QUERY_RETAINED,
+    mint_telemetry_query_id, no_field_named_message, session_not_found_message,
+    table_not_found_message, time_range_not_bounded_message, view_bind_failure_message,
+    AdmittedQuery, RunCancellation, RunPermit, StoredTelemetryQuery, TelemetryScan,
+    DEFAULT_DATASTORE, DEFAULT_RESULT_ROWS_PER_PAGE, INVALID_SQL, INVALID_SQL_VALIDATION,
+    MAX_RUN_WAIT, QUERY_MUST_BE_A_SELECT_QUERY, QUERY_MUST_BE_ONE_STATEMENT,
+    QUERY_MUST_NAME_A_DATASTORE, QUERY_STATUS_COMPLETE, QUERY_STATUS_FAILED,
+    REQUEST_THROTTLED_MESSAGE, SESSION_TERMINATED_MESSAGE, TELEMETRY_DATASTORES,
+    TELEMETRY_INSTANT_FIELD, TELEMETRY_QUERY_NOT_FOUND_MESSAGE, TELEMETRY_QUERY_RESOURCE_TYPE,
+    TELEMETRY_QUERY_RETAINED,
 };
 
 /// The telemetry records a datastore of this account holds, and the ingest path a record
@@ -1781,11 +1782,11 @@ pub use experiment::{
     decode_experiment_page_token, encode_experiment_page_token, experiment_arn,
     experiment_config_rejection, experiment_details, log_group_lookup_denied_message,
     mint_experiment_id, results_log_group_lookup_is_withheld, same_experiment_config,
-    target_config_of, StoredExperiment, DEFAULT_EXPERIMENT_PAGE_SIZE, DELETED_RUN_MEMORY,
-    EXPERIMENT_ARN_RESOURCE_TYPE, EXPERIMENT_ID_PREFIX, EXPERIMENT_ID_SUFFIX_LENGTH,
-    EXPERIMENT_QUOTA, EXPERIMENT_RESOURCE_TYPE, RESULTS_LOG_GROUP_INVALID,
-    RESULTS_LOG_GROUP_LOOKUP_ACTION, RESULTS_LOG_GROUP_PREFIX,
-    UPDATE_EXPERIMENT_MEMBER_REQUIRED,
+    target_config_of, target_definition_rejection, StoredExperiment,
+    DEFAULT_EXPERIMENT_PAGE_SIZE, DELETED_RUN_MEMORY, EXPERIMENT_ARN_RESOURCE_TYPE,
+    EXPERIMENT_ID_PREFIX, EXPERIMENT_ID_SUFFIX_LENGTH, EXPERIMENT_QUOTA,
+    EXPERIMENT_RESOURCE_TYPE, RESULTS_LOG_GROUP_INVALID, RESULTS_LOG_GROUP_LOOKUP_ACTION,
+    RESULTS_LOG_GROUP_PREFIX, TARGET_DEFINITION_INVALID, UPDATE_EXPERIMENT_MEMBER_REQUIRED,
 };
 
 /// The runs an experiment holds, the reading of the experiment that is taken off them and
@@ -1818,14 +1819,22 @@ pub use experiment_run_report::{
     RUN_SOURCE_REPORTED, RUN_TARGET_KIND_MISMATCH, RUN_TERMINAL,
 };
 
+/// The RULE a run is judged by: the hash that identifies its content, and the gates a
+/// completion checks it against — its own, plus the one the service applies to a rule that
+/// bounds the unscored share in no other way.
+mod experiment_run_rule;
+
+pub use experiment_run_rule::{
+    checked_gates, rule_content_hash, rule_with_content_hash, DEFAULT_NOT_SCORED_RATE_MAX,
+};
+
 /// What a run's cases make of it: the case summary and the evaluator metrics every read of a
 /// run reports, and the verdict its rule's gates decide when it ends. A reading of the cases
 /// the run holds, like the readings an experiment takes off its runs.
 mod experiment_run_outcome;
-
 pub use experiment_run_outcome::{
-    case_summary, evaluator_metrics, run_verdict, RunOutcome, VERDICT_DID_NOT_FINISH,
-    VERDICT_FAILED, VERDICT_PASSED, VERDICT_REASON_STOPPED,
+    case_summary, evaluator_metrics, run_checks, run_verdict, RunOutcome, VERDICT_DID_NOT_FINISH,
+    VERDICT_FAILED, VERDICT_PASSED, VERDICT_REASON_STOPPED, VERDICT_REASON_TEXT_PASSED,
 };
 
 /// The records a completed run writes to its experiment's results log group, rendered off the

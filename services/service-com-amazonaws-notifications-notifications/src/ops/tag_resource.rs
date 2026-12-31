@@ -162,16 +162,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Tags live ON the configuration record, so the arn has to name one:
         // an arn the store does not hold has no tag set to write to, whatever
         // its shape. ("This is only supported for NotificationConfigurations".)
-        let record = store.configurations.get_mut(&input.arn).ok_or_else(|| {
-            TagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::not_found_message(
-                    crate::state::CONFIGURATION_RESOURCE_LABEL,
-                    crate::state::ARN_IDENTIFIER_LABEL,
-                    &input.arn,
-                ),
-                resource_id: input.arn.clone(),
-            })
-        })?;
+        // The refusal is the shared tagging plane's own, which is the code and
+        // the sentence this operation's recorded answer carries
+        // ([`crate::state::TAGGED_RESOURCE_NOT_FOUND_CODE`]).
+        let record = store
+            .configurations
+            .get_mut(&input.arn)
+            .ok_or_else(crate::state::tagged_resource_not_found)?;
 
         // The merge is all-or-nothing, so the resulting size is checked before
         // the first insert: a record carrying more than `TagMap`'s modelled

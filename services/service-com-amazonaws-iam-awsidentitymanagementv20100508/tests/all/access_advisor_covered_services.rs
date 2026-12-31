@@ -79,7 +79,6 @@ const COVERED: &[(&str, &str)] = &[
     ("autoscaling", "Amazon EC2 Auto Scaling"),
     ("cassandra", "Amazon Keyspaces (for Apache Cassandra)"),
     ("discovery", "AWS Application Discovery Service"),
-    ("docdb-elastic", "Amazon DocumentDB Elastic Clusters"),
     ("ec2", "Amazon EC2"),
     ("elasticmapreduce", "Amazon Elastic MapReduce"),
     (
@@ -106,7 +105,8 @@ const COVERED: &[(&str, &str)] = &[
 /// directory-data prefix beside `ds`, the EBS direct-API prefix beside `ec2`, the
 /// instance-connect prefix beside `ec2` and the EKS authentication prefix beside `eks` — plus
 /// the prefix one product's cases capability is published under (`cases`, beside the
-/// `connect` prefix of the service itself)
+/// `connect` prefix of the service itself), the elastic-cluster prefix of the document
+/// database beside the database prefix carrying its cluster actions (`docdb-elastic`)
 /// and the activation and support prefixes of the appliance family
 /// whose own two services ARE covered. That
 /// is why the published set and the reported set are not one set.
@@ -122,6 +122,7 @@ const UNCOVERED: &[(&str, &str)] = &[
     ("aws-marketplace", "AWS Marketplace"),
     ("b2bi", "AWS B2B Data Interchange"),
     ("cases", "Amazon Connect Cases"),
+    ("docdb-elastic", "Amazon DocumentDB Elastic Clusters"),
     ("ds-data", "AWS Directory Service Data"),
     ("ebs", "Amazon Elastic Block Store"),
     ("ec2-instance-connect", "Amazon EC2 Instance Connect"),

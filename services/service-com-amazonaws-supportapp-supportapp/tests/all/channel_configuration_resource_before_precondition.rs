@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH refusal a Slack channel configuration write draws: the Slack workspace the
-//! request names is settled before the configuration it identifies.
+//! WHICH refusal a Slack channel configuration write draws: the configuration the request
+//! identifies is what the two writes that act on an existing one resolve.
 //!
-//! The rule under test: a Slack channel configuration lives inside a Slack workspace the
-//! account has added, so `UpdateSlackChannelConfiguration` and
-//! `DeleteSlackChannelConfiguration` resolve the `teamId` their request names in the
-//! account's workspace registry first — a `teamId` it does not hold is the modelled
-//! `ConflictException` (HTTP 409), the condition that error's documentation names over
-//! "Add, update, or delete a Slack channel configuration before you add a Slack workspace
-//! to your Amazon Web Services account"
-//! (`smithy_query(query="doc", shape="ConflictException")`). Only inside a workspace the
-//! registry holds is the `(teamId, channelId)` pair resolved, where a pair the account holds
-//! no configuration for is the modelled `ResourceNotFoundException` (HTTP 404) — "The
+//! The rule under test: `UpdateSlackChannelConfiguration` and
+//! `DeleteSlackChannelConfiguration` act on a configuration that must ALREADY EXIST, so
+//! each resolves the `(teamId, channelId)` pair its request names and a pair the account
+//! holds no configuration for is the modelled `ResourceNotFoundException` (HTTP 404) — "The
 //! specified resource is missing or doesn't exist, such as an account alias, Slack channel
 //! configuration, or Slack workspace configuration" (`smithy_query(query="operation",
 //! operation="UpdateSlackChannelConfiguration,DeleteSlackChannelConfiguration",
 //! model_path="services/service-com-amazonaws-supportapp-supportapp/smithy-model/com-amazonaws-supportapp-supportapp.json")`):
-//! that channel was never configured in a workspace the account does have.
+//! that channel was never configured, which is the same answer whether or not the account
+//! has added the workspace the pair names. The ADD is the write the account's workspace
+//! registry gates: it has no configuration to resolve, so a `teamId` the registry does not
+//! hold is the modelled `ConflictException` (HTTP 409), the condition that error's
+//! documentation names over "Add, update, or delete a Slack channel configuration before you
+//! add a Slack workspace to your Amazon Web Services account"
+//! (`smithy_query(query="doc", shape="ConflictException")`).
 //!
 //! The rows differ along what the rule generalises over: which of the three writes is
 //! called, what the account holds about the named workspace (nothing, a registration, a
@@ -28,9 +28,7 @@
 
 use serde_json::{json, Value};
 
-use crate::channel_configuration_workspace_precondition::{
-    assert_workspace_conflict, create_body, update_body,
-};
+use crate::channel_configuration_workspace_precondition::{create_body, update_body};
 use crate::error_message_templates::{not_found, refusal};
 use crate::slack_channel_configurations::{role_arn, Emulator, Reply};
 
@@ -192,19 +190,15 @@ fn assert_miss(case: &str, team_id: &str, channel_id: &str, reply: &Reply) {
     );
 }
 
-/// Assert the refusal a write on `case`'s pair must draw: the conflict while the account
-/// does not hold the workspace the request names, the configuration miss once it does.
+/// Assert the refusal a write on `case`'s pair must draw: the account holds no
+/// configuration for it, whatever its registry holds about the workspace, so it is the
+/// configuration miss in every row.
 fn assert_refusal(label: &str, case: &Case, reply: &Reply) {
-    match case.registry {
-        Registry::Never | Registry::Deleted => {
-            assert_workspace_conflict(label, &case.team_id, reply);
-        }
-        Registry::Registered => assert_miss(label, &case.team_id, &case.channel_id, reply),
-    }
+    assert_miss(label, &case.team_id, &case.channel_id, reply);
 }
 
 #[tokio::test]
-async fn a_write_is_refused_for_the_workspace_before_the_configuration() {
+async fn a_write_resolves_the_configuration_whatever_the_registry_holds() {
     for case in cases() {
         let emulator = arrange(&case).await;
 
@@ -248,7 +242,7 @@ async fn a_write_is_refused_for_the_workspace_before_the_configuration() {
 
 #[tokio::test]
 async fn the_add_path_still_answers_the_documented_conflict() {
-    // The ADD is judged by the same precondition: it has no workspace to add a
+    // The ADD is the write the registry gates: it has no workspace to add a
     // configuration to, so it is the modelled 409 — and once the workspace is registered
     // the very same request is served, which is what makes the two answers distinguishable
     // to a caller.

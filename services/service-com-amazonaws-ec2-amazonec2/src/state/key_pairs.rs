@@ -246,18 +246,35 @@ pub fn key_pair_limit_exceeded<E>() -> Scaffolded<E> {
     )
 }
 
-/// Refuse a value a request gave as a key pair ID that is not one: HTTP 400
-/// `InvalidParameterValue`, worded as EC2 words a value it cannot read as a key pair id —
-/// the fixed `Invalid value '…' for keyPairId.` with the REQUEST's own value in it, cut
-/// down to length by [`echoed_resource_id`] the way every echoed id of this crate is.
+/// Refuse a value a request gave as a key pair ID that is not one, where the operation's own
+/// recorded refusal names the PARAMETER: HTTP 400 `InvalidParameterValue` with the fixed
+/// `Invalid value '…' for keyPairId.` and the REQUEST's own value in it, cut down to length by
+/// [`echoed_resource_id`] the way every echoed id of this crate is.
 ///
 /// Separate from [`invalid_key_pair_id_not_found`], which is a well-formed id the account
 /// holds no key pair under: EC2 reads the FORM of an id before it looks one up, so a caller
-/// can tell a value that is not a key pair id from a key pair that is gone.
+/// can tell a value that is not a key pair id from a key pair that is gone. And separate from
+/// [`invalid_key_pair_id_malformed_expecting_key`], which is the OTHER sentence the same code
+/// carries for the same fault — WHICH of the two an operation answers is a fact of that
+/// operation, recorded with it.
 pub fn invalid_key_pair_id_value<E>(key_pair_id: &str) -> Scaffolded<E> {
     invalid_parameter_value(format!(
         "Invalid value '{}' for keyPairId.",
         echoed_resource_id(key_pair_id)
+    ))
+}
+
+/// Refuse the same fault in the sentence that quotes the value as an ID and names the form it
+/// should have had: HTTP 400 `InvalidParameterValue` with [`invalid_id_message`]'s
+/// `Invalid id: "<value>"` followed by `(expecting "key-...")`.
+///
+/// ONE wording for every `Invalid id` refusal of this crate, whatever the id kind
+/// ([`invalid_id_message`]), with this kind's own prefix as the form expected — the same pair
+/// an AMI id is refused with ([`invalid_ami_id_malformed_expecting_ami`]).
+pub fn invalid_key_pair_id_malformed_expecting_key<E>(key_pair_id: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "{} (expecting \"{KEY_PAIR_ID_PREFIX}-...\")",
+        invalid_id_message(key_pair_id)
     ))
 }
 
@@ -311,7 +328,7 @@ pub enum KeyPairSelector<'a> {
     Id(&'a str),
     /// The key pair's name, the request naming no id.
     Name(&'a str),
-    /// Both, which must name one and the same key pair.
+    /// Both, where the ID names the key pair and the name beside it narrows nothing.
     IdAndName {
         /// The id the request named.
         key_pair_id: &'a str,
@@ -324,10 +341,11 @@ pub enum KeyPairSelector<'a> {
 /// it can read.
 ///
 /// Both members are optional in the model, so a request naming NEITHER is refused
-/// `MissingParameter`, and each member it does name is read for its own form before any
-/// lookup: an id that is not a key pair id ([`invalid_key_pair_id_value`]) and a name
-/// outside what EC2 publishes for one ([`validate_key_pair_name`]) are complaints about the
-/// request, which is why they are answered whatever the store holds.
+/// [`MISSING_PARAMETER`] naming both members it could have carried, and each member it does
+/// name is read for its own form before any lookup: an id that is not a key pair id
+/// ([`invalid_key_pair_id_malformed_expecting_key`]) and a name outside what EC2 publishes for
+/// one ([`validate_key_pair_name`]) are complaints about the request, which is why they are
+/// answered whatever the store holds.
 ///
 /// ec2Query carries an omitted member and an empty one identically, so an empty value names
 /// nothing either way.
@@ -339,7 +357,7 @@ pub fn key_pair_selector<'a, E>(
     let key_name = key_name.filter(|value| !value.is_empty());
     if let Some(key_pair_id) = key_pair_id {
         if !key_pair_id_is_well_formed(key_pair_id) {
-            return Err(invalid_key_pair_id_value(key_pair_id));
+            return Err(invalid_key_pair_id_malformed_expecting_key(key_pair_id));
         }
     }
     if let Some(key_name) = key_name {
@@ -347,7 +365,7 @@ pub fn key_pair_selector<'a, E>(
     }
     match (key_pair_id, key_name) {
         (None, None) => Err(missing_parameter(
-            "The request must contain either the parameter KeyName or KeyPairId",
+            "The request must contain either the parameter keyName or keyPairId",
         )),
         (Some(key_pair_id), None) => Ok(KeyPairSelector::Id(key_pair_id)),
         (None, Some(key_name)) => Ok(KeyPairSelector::Name(key_name)),
@@ -543,11 +561,12 @@ impl ComAmazonawsEc2Amazonec2State {
     /// operation that takes both reads them the same way: an id names the key pair stored
     /// under it IN the Region the request was signed for
     /// ([`Self::key_pair_in_region`]), a name the one key pair of that Region holding it
-    /// ([`Self::key_pair_id_for_name`]), and
-    /// the two given TOGETHER must name the SAME key pair — honouring the id and ignoring a
-    /// name that disagrees would act on a key pair the request did not ask for, which is
-    /// the reading [`resolve_security_group_id`] already gives that pair for a security
-    /// group. The name is compared byte for byte, key pair names being case-sensitive.
+    /// ([`Self::key_pair_id_for_name`]), and the two given TOGETHER name the key pair the ID
+    /// names: an id names ONE key pair for as long as that pair exists, while a name is only
+    /// unique among the pairs the Region holds right now, so the id is the precise identifier
+    /// of the pair and the name beside it narrows nothing. The name is still read for its own
+    /// FORM ([`key_pair_selector`]), which is a complaint about the request rather than about
+    /// which pair it names.
     ///
     /// Whether an answer of `None` is a refusal or nothing to do is the CALLER's question:
     /// a read refuses it ([`invalid_key_pair_name_not_found`]), a delete has nothing left
@@ -558,26 +577,11 @@ impl ComAmazonawsEc2Amazonec2State {
         selector: KeyPairSelector<'_>,
     ) -> Result<Option<String>, Scaffolded<E>> {
         match selector {
-            KeyPairSelector::Id(key_pair_id) => Ok(self
+            KeyPairSelector::Id(key_pair_id)
+            | KeyPairSelector::IdAndName { key_pair_id, .. } => Ok(self
                 .key_pair_in_region(region, key_pair_id)
                 .and_then(|record| record.info.key_pair_id.clone())),
             KeyPairSelector::Name(key_name) => Ok(self.key_pair_id_for_name(region, key_name)),
-            KeyPairSelector::IdAndName {
-                key_pair_id,
-                key_name,
-            } => {
-                let Some(record) = self.key_pair_in_region(region, key_pair_id) else {
-                    // Nothing is stored under the id, so there is no key pair for the two
-                    // members to disagree about: the request names none.
-                    return Ok(None);
-                };
-                if record.info.key_name.as_deref() != Some(key_name) {
-                    return Err(invalid_parameter_combination(format!(
-                        "The key pair '{key_pair_id}' is not named '{key_name}'"
-                    )));
-                }
-                Ok(Some(key_pair_id.to_string()))
-            }
         }
     }
 

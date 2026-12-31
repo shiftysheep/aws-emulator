@@ -29,17 +29,23 @@
 //! endpoint it decides against are the ones those services wrote.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sagemakerruntime_amazonsagemakerruntime::ComAmazonawsSagemakerruntimeAmazonsagemakerruntimeState as RuntimeState;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{async_inference_config, async_invocations, invocations, response_stream};
+use crate::harness::{async_invocations, config_for, invocations, response_stream};
 
 /// The Region every call below is signed for unless the case varies it, and so the Region
 /// the endpoint ARN a decision is taken against carries.
 const REGION: &str = "us-east-1";
+
+/// How long a deployment of this suite is polled for the status it has to reach, and how
+/// often. What the poll waits for is the CONDITION, re-read in a loop, so a loaded host
+/// cannot fail a setup the clock would have served.
+const IN_SERVICE_BUDGET: Duration = Duration::from_secs(120);
+const IN_SERVICE_POLL: Duration = Duration::from_millis(10);
 
 /// A second Region, for the case that varies which Region the caller signed for.
 const OTHER_REGION: &str = "eu-west-3";
@@ -217,8 +223,8 @@ impl Aws {
     }
 
     /// The same invocation with the response HEADERS, which is where restJson1 names the error
-    /// shape of a refusal.
-    async fn invoke_parts(
+    /// shape of a refusal — and where the asynchronous route reports the two locations.
+    pub(crate) async fn invoke_parts(
         &self,
         access_key_id: &str,
         region: &str,
@@ -370,9 +376,9 @@ impl Aws {
         text
     }
 
-    /// Deploy `endpoint` (model -> configuration -> endpoint, with the asynchronous output
-    /// path the asynchronous route needs) and wait until the clock owes it `InService`.
-    async fn deploy(&self, endpoint: &str) {
+    /// Deploy `endpoint` (model -> configuration -> endpoint, with `extra` merged into the
+    /// configuration body) and wait until the clock owes it `InService`.
+    async fn deploy(&self, endpoint: &str, extra: Value) {
         let model = format!("{endpoint}-model");
         let config = format!("{endpoint}-config");
         self.control(
@@ -392,11 +398,7 @@ impl Aws {
                 "InstanceType": "ml.m5.large",
             }],
         });
-        for (member, value) in async_inference_config(OUTPUT_PATH, None)
-            .as_object()
-            .cloned()
-            .unwrap_or_default()
-        {
+        for (member, value) in extra.as_object().cloned().unwrap_or_default() {
             config_body[member] = value;
         }
         self.control("CreateEndpointConfig", &config_body).await;
@@ -405,17 +407,26 @@ impl Aws {
             &json!({ "EndpointName": endpoint, "EndpointConfigName": config }),
         )
         .await;
-        // Long enough to pass the control plane's own `Creating -> InService` span.
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        let described = self
-            .control("DescribeEndpoint", &json!({ "EndpointName": endpoint }))
-            .await;
-        assert_eq!(
-            described["EndpointStatus"].as_str(),
-            Some("InService"),
-            "setup {endpoint}: the endpoint must be InService before it is invoked, got \
-             {described}"
-        );
+        // The control plane owes the endpoint its `Creating -> InService` transition a fixed
+        // span after `CreateEndpoint`, so what this waits for is the CONDITION — the status
+        // re-read in a loop until it holds — rather than a span of the wall clock, and the
+        // deadline is generous so a loaded host cannot fail a setup the clock would have
+        // served.
+        let deadline = Instant::now() + IN_SERVICE_BUDGET;
+        loop {
+            let described = self
+                .control("DescribeEndpoint", &json!({ "EndpointName": endpoint }))
+                .await;
+            if described["EndpointStatus"].as_str() == Some("InService") {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "setup {endpoint}: the endpoint must be InService before it is invoked; last \
+                 read {described}"
+            );
+            tokio::time::sleep(IN_SERVICE_POLL).await;
+        }
     }
 
     /// Hold `role_name` in IAM through its own `CreateRole`, trusting `trust`, with `policies`
@@ -659,11 +670,14 @@ fn assert_denied(
 #[tokio::test]
 async fn every_route_is_decided_against_the_callers_identity_policies() {
     let aws = Aws::new();
-    let endpoint = "authz-ep";
-    aws.deploy(endpoint).await;
-    let arn = endpoint_arn(REGION, endpoint);
 
     for (route_index, route) in ROUTES.iter().enumerate() {
+        // One endpoint per route, configured for the invocation type that route is: an
+        // endpoint carrying an `AsyncInferenceConfig` hosts the asynchronous type alone.
+        let endpoint = format!("authz-ep-{route_index}");
+        aws.deploy(&endpoint, config_for(route.operation, OUTPUT_PATH))
+            .await;
+        let arn = endpoint_arn(REGION, &endpoint);
         let action = format!("{ACTION_PREFIX}:{}", route.operation);
         for (grant_index, grant) in GRANTS.iter().enumerate() {
             let case = format!("{} / {}", route.operation, grant.case);
@@ -675,7 +689,7 @@ async fn every_route_is_decided_against_the_callers_identity_policies() {
                 .await;
             let before = aws.recorded();
             let answer = aws
-                .invoke(&caller.access_key_id, REGION, route, endpoint)
+                .invoke(&caller.access_key_id, REGION, route, &endpoint)
                 .await;
             if grant.allowed {
                 assert_eq!(
@@ -710,17 +724,19 @@ async fn every_route_is_decided_against_the_callers_identity_policies() {
 #[tokio::test]
 async fn a_missing_grant_and_a_missing_endpoint_are_different_ordered_refusals() {
     let aws = Aws::new();
-    let deployed = "ordered-ep";
-    aws.deploy(deployed).await;
     let denied = aws.assumed_role("smrt-ordered-denied", &[]).await;
 
-    for route in ROUTES {
+    for (index, route) in ROUTES.iter().enumerate() {
+        // One endpoint per route, configured for the invocation type that route is.
+        let deployed = format!("ordered-ep-{index}");
+        aws.deploy(&deployed, config_for(route.operation, OUTPUT_PATH))
+            .await;
         // (case, the endpoint the call addresses, the status and code a PERMITTED caller
         // gets for it)
         let rows: &[(&str, &str, u16, &str)] = &[
             (
                 "an endpoint the account hosts",
-                deployed,
+                &deployed,
                 route.served_status,
                 "",
             ),
@@ -778,10 +794,12 @@ async fn a_missing_grant_and_a_missing_endpoint_are_different_ordered_refusals()
 #[tokio::test]
 async fn the_resource_carries_the_region_the_call_was_signed_for() {
     let aws = Aws::new();
-    let endpoint = "region-ep";
-    aws.deploy(endpoint).await;
 
     for (index, route) in ROUTES.iter().enumerate() {
+        // One endpoint per route, configured for the invocation type that route is.
+        let endpoint = format!("region-ep-{index}");
+        aws.deploy(&endpoint, config_for(route.operation, OUTPUT_PATH))
+            .await;
         let action = format!("{ACTION_PREFIX}:{}", route.operation);
         let caller = aws
             .assumed_role(
@@ -789,12 +807,14 @@ async fn the_resource_carries_the_region_the_call_was_signed_for() {
                 &[statement(
                     "Allow",
                     &[action.as_str()],
-                    &endpoint_arn(REGION, endpoint),
+                    &endpoint_arn(REGION, &endpoint),
                 )],
             )
             .await;
 
-        let served = aws.invoke(&caller.access_key_id, REGION, route, endpoint).await;
+        let served = aws
+            .invoke(&caller.access_key_id, REGION, route, &endpoint)
+            .await;
         let case = format!("{} / the Region the grant names", route.operation);
         assert_eq!(
             served.status, route.served_status,
@@ -804,14 +824,14 @@ async fn the_resource_carries_the_region_the_call_was_signed_for() {
         );
 
         let refused = aws
-            .invoke(&caller.access_key_id, OTHER_REGION, route, endpoint)
+            .invoke(&caller.access_key_id, OTHER_REGION, route, &endpoint)
             .await;
         assert_denied(
             &refused,
             &format!("{} / another Region", route.operation),
             &caller.arn,
             route.operation,
-            &endpoint_arn(OTHER_REGION, endpoint),
+            &endpoint_arn(OTHER_REGION, &endpoint),
             false,
         );
     }

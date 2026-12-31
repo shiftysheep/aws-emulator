@@ -736,11 +736,10 @@ fn cluster_readers(cluster: &str) -> Vec<(&'static str, Value)> {
 
 /// RULE: every operation that cannot resolve the HyperPod cluster its `ClusterName` names
 /// refuses it with the modelled `ResourceNotFound`, worded by the FORM the identifier arrived
-/// in and by the operation that answered: a NAME is answered `Cluster with name
+/// in: a NAME is answered `Cluster with name
 /// <ClusterName> not found` — the identifier the request carried, unquoted, with no trailing
 /// period and no class — from every operation alike, and an ARN is answered the fixed
-/// condition, behind the class that answers for it where the cluster's own REPORT is what
-/// refuses.
+/// condition, with no class in front of it, from every operation alike too.
 #[tokio::test]
 async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
     let region = "us-east-1";
@@ -764,9 +763,9 @@ async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
         ),
         (
             // The ARN form echoes no identifier back — a cluster's ARN carries the minted
-            // cluster id rather than a name anyone chose — so a fixed sentence answers it:
-            // the cluster's own REPORT names the class that answers for the fact in front of
-            // the condition, and the node inventory states the condition alone.
+            // cluster id rather than a name anyone chose — so one fixed sentence answers it
+            // from every operation that resolves it: the condition, with no raising class in
+            // front of it.
             "an ARN whose id nothing holds",
             sagemaker_arn(region, "cluster", "0123456789ab"),
         ),
@@ -776,12 +775,10 @@ async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
         for (operation, body) in cluster_readers(&identifier) {
             let case = format!("{case}/{operation}");
             let (status, refused) = emulator.call_in(region, operation, &body).await;
-            let expected = if !identifier.starts_with("arn:") {
-                format!("Cluster with name {identifier} not found")
-            } else if operation == "DescribeCluster" {
-                "ClusterNotExistsException: Specified cluster not found".to_string()
-            } else {
+            let expected = if identifier.starts_with("arn:") {
                 "Specified cluster not found".to_string()
+            } else {
+                format!("Cluster with name {identifier} not found")
             };
             assert_refusal(&case, status, &refused, "ResourceNotFound", &expected);
             assert!(

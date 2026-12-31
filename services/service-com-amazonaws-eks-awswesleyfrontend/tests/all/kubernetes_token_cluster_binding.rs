@@ -461,10 +461,12 @@ async fn signed_call(
         .get("x-amzn-errortype")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    let request_id = crate::wire::named_request(&response);
     Answer {
         status,
         error_type,
         body,
+        request_id,
     }
 }
 

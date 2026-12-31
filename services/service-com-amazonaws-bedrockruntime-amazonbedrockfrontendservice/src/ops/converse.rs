@@ -288,6 +288,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let started = ::std::time::Instant::now();
+        // IAM's decision stands in FRONT of this call: `Converse` performs the
+        // `bedrock:InvokeModel` action on the inference target the request named, so a
+        // caller whose identity-based policies do not allow that action on that target is
+        // refused here — before the model is resolved, before a turn is composed, and so
+        // before anything is generated, logged or metered for it
+        // (`crate::service::inference_authorization`).
+        crate::service::inference_authorization::authorize_invocation(
+            &*self.engine,
+            ctx,
+            crate::service::inference_authorization::INVOKE_MODEL,
+            &input.model_id,
+        )
+        .map_err(ConverseErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ConverseErrorModeled::InternalServerException(
                 InternalServerException {

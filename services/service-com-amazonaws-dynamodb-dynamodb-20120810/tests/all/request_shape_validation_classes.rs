@@ -130,28 +130,6 @@ fn map_key_clause(quoted: Option<&str>) -> String {
     )
 }
 
-/// The attribute-value frame the OBJECT rendering writes a value in: every field of the
-/// service's own attribute value object, in its order, `field` carrying `value` and every
-/// other unset. Written out here rather than read off the crate under test, so the RENDERING
-/// is what these rows are held to.
-fn attribute_value_frame(field: &str, value: &str) -> String {
-    const FIELDS: [&str; 16] = [
-        "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
-        "dOUBLESET", "m", "l", "nULL", "bOOL",
-    ];
-    let rendered: Vec<String> = FIELDS
-        .iter()
-        .map(|declared| {
-            if *declared == field {
-                format!("{declared}={value}")
-            } else {
-                format!("{declared}=null")
-            }
-        })
-        .collect();
-    format!("AttributeValue({})", rendered.join(", "))
-}
-
 #[tokio::test]
 async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
     let router = emulator();
@@ -234,12 +212,11 @@ async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
         );
     }
 
-    // The batched WRITE's clause quotes its own map in the OBJECT rendering the service's
-    // request validator states a refused structure value with
-    // (`crate::state::rendered_batch_write_request_items`): the ONE rendering a clause about
-    // THAT member carries, whichever constraint of it was broken — the bound its values are
-    // held to included (`tests/all/map_value_bound_clause.rs` pins that clause). The batched
-    // READ's own map is quoted as the JSON above.
+    // The batched WRITE's clause quotes its own map as the JSON the request carried it as,
+    // exactly as the READ's above: a map KEY is a JSON property name whichever operation carried
+    // the map, and the OBJECT rendering the service's request validator states a refused
+    // structure value with is what a clause about the bound its VALUES are held to carries
+    // instead (`tests/all/map_value_bound_clause.rs` pins that clause).
     let (status, body) = call(
         &router,
         "BatchWriteItem",
@@ -247,11 +224,7 @@ async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
     )
     .await;
     let said = message(&body);
-    let expected = map_key_clause(Some(&format!(
-        "{{ab=[WriteRequest(putRequest=PutRequest(item={{pk={}}}, workloadProfileName=null), \
-         deleteRequest=null)]}}",
-        attribute_value_frame("s", "a")
-    )));
+    let expected = map_key_clause(Some(r#"{"ab":[{"PutRequest":{"Item":{"pk":{"S":"a"}}}}]}"#));
     assert_eq!(
         (status, said.as_str()),
         (400, expected.as_str()),
@@ -271,12 +244,8 @@ async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
     .await;
     let said = message(&body);
     let expected = map_key_clause(Some(&format!(
-        "{{{BATCHED}=[WriteRequest(putRequest=PutRequest(item={{pk={}}}, \
-         workloadProfileName=null), deleteRequest=null)], \
-         ab=[WriteRequest(putRequest=null, deleteRequest=DeleteRequest(key={{pk={}}}, \
-         workloadProfileName=null))]}}",
-        attribute_value_frame("s", "b"),
-        attribute_value_frame("s", "a")
+        "{{\"{BATCHED}\":[{{\"PutRequest\":{{\"Item\":{{\"pk\":{{\"S\":\"b\"}}}}}}}}],\
+         \"ab\":[{{\"DeleteRequest\":{{\"Key\":{{\"pk\":{{\"S\":\"a\"}}}}}}}}]}}"
     )));
     assert_eq!(
         (status, said.as_str()),
@@ -1525,7 +1494,7 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
         (
             400,
             "1 validation error detected: Failed to satisfy constraint: Member must satisfy \
-             enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]"
+             enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]"
                 .to_string()
         ),
         "case \"one self-checked member alone\": expected that check's own sentence, got \

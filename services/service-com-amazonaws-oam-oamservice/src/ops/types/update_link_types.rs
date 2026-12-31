@@ -28,26 +28,26 @@ pub struct UpdateLinkInput {
     pub include_tags: Option<bool>,
 }
 
-/// How `UpdateLink` RECEIVES its request: [`UpdateLinkInput`]'s members, with
-/// `ResourceTypes` carried as "present" or "absent" and its bounds left for the
-/// handler to enforce.
+/// How `UpdateLink` RECEIVES its request: [`UpdateLinkInput`]'s members, with `Identifier`'s
+/// own modelled `@pattern` and `ResourceTypes`' bounds left for the handler to judge.
 ///
-/// `UpdateLink` decides AUTHORIZATION on the link `Identifier` names before it judges
-/// anything else the request carries (see [`crate::ops::update_link`]), and the
-/// framework's centralized walk cannot express that order: an absent `@required`
-/// member is refused as the body is read, and a value outside a member's `@length` is
-/// refused by the walk that follows — both before any handler runs. `UpdateLinkInput`
-/// cannot hold "no `ResourceTypes` at all" either, because the model marks the member
-/// `@required`. This is what lets both reach the handler, and it is the ONLY
-/// difference from the generated input: every member is read from, and written back
-/// through, the generated member schemas of `UpdateLinkInput::SCHEMA`, so the wire
-/// form and every other member's constraints are exactly what the model declares.
+/// `UpdateLink` decides AUTHORIZATION on the link resource KIND of this account and Region
+/// before it judges anything the request carries (see [`crate::ops::update_link`]), and the
+/// framework's centralized walk cannot express that order: an absent `@required` member is
+/// refused as the body is read, and a value outside a member's `@pattern` or `@length` is
+/// refused by the walk that follows — both before any handler runs. `UpdateLinkInput` cannot
+/// hold "no `ResourceTypes` at all" either, because the model marks the member `@required`.
+/// This is what lets both reach the handler, and it is the ONLY difference from the generated
+/// input: every member is read from, and written back through, the generated member schemas
+/// of `UpdateLinkInput::SCHEMA`, so the wire form and every other member's constraints are
+/// exactly what the model declares.
 ///
-/// `ResourceTypes` is therefore the one member the pre-handler walk does not see, and
-/// the handler enforces its presence (the request front end's own refusal for a body
-/// missing a required property) and its modelled `@length(1..50)` / `@uniqueItems`
-/// bounds (`InvalidParameterException`), and its elements' enum membership (again that
-/// front end's), itself, after the authorization decision.
+/// `Identifier` and `ResourceTypes` are therefore the two members the pre-handler walk does
+/// not see. The decision the handler takes first needs no resolvable identifier — it is taken
+/// on the whole resource kind — so an identifier the modelled pattern does not admit is
+/// refused by that decision rather than by a complaint about its shape; `ResourceTypes`'
+/// presence and its modelled `@length(1..50)` / `@uniqueItems` / element enum rules are then
+/// reported as the request body's own schema findings, after it.
 #[derive(Debug, Clone, Default)]
 pub struct UpdateLinkRequest {
     pub identifier: String,
@@ -80,12 +80,10 @@ impl ::aws_smithy_schema::serde::SerializableStruct for UpdateLinkRequest {
         &self,
         s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
     ) -> Result<(), SerdeError> {
-        // What this writes is what the constraint walk validates. `Identifier`'s
-        // `@pattern` and anything `LinkConfiguration` declares are written, and so
-        // refused before the handler as on every other operation; `ResourceTypes` is
-        // deliberately not, because its bounds are the handler's to report after it
-        // has decided whether the caller may act on the link at all.
-        s.write_string(Self::member("Identifier")?, self.identifier.as_str())?;
+        // What this writes is what the constraint walk validates. Anything
+        // `LinkConfiguration` declares is written, and so refused before the handler as on
+        // every other operation; `Identifier` and `ResourceTypes` are deliberately not,
+        // because the authorization decision comes before either is judged at all.
         if let Some(link_configuration) = &self.link_configuration {
             s.write_struct(Self::member("LinkConfiguration")?, link_configuration)?;
         }

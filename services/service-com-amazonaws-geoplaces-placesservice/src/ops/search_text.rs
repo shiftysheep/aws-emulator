@@ -179,9 +179,12 @@ impl From<SearchTextErrorModeled> for SearchTextError {
 
 /// The two ways a request names the query to run, as the model spells them:
 /// "Exactly one of the following fields must be set: QueryText or QueryId"
-/// (`SearchTextRequest$QueryId`). `QueryId` is named first because that is the
-/// member whose presence the rule is stated about.
-const QUERY_GROUP: [&str; 2] = ["QueryId", "QueryText"];
+/// (`SearchTextRequest$QueryId`). The group is written in the order
+/// `SearchTextRequest` DECLARES its members — `QueryText` before `QueryId` — which
+/// is the order the refusal names them in, because a refusal that spans a group of
+/// members states the group as the model presents it rather than in an order of its
+/// own.
+const QUERY_GROUP: [&str; 2] = ["QueryText", "QueryId"];
 
 /// The members a request may not set BESIDE a `QueryId`.
 ///
@@ -370,11 +373,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(resumed) => Some(resumed),
                     None => {
                         return Err(SearchTextErrorModeled::ValidationException(
-                            crate::state::validation_exception(
-                                crate::state::REASON_CANNOT_PARSE,
-                                "QueryId",
-                                crate::state::must_be_valid_id("QueryId"),
-                            ),
+                            crate::state::invalid_id_exception("QueryId"),
                         )
                         .into())
                     }
@@ -576,7 +575,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             page_size,
         );
 
-        let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
+        let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
+        let pricing_bucket =
+            state.pricing_bucket(Self::NAME, input.intended_use.as_deref(), features);
 
         // Composing the items is the part of this handler driven by the LENGTH of
         // the caller's query — splitting its text into the tokens the result
@@ -588,7 +589,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::page_records(state, &page.items)
         });
 
-        let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
         // The query is tokenized ONCE for the whole response, and the language a
         // result's text is rendered in is resolved against it: "a list of BCP 47
         // compliant language codes for the results to be rendered in. If there is

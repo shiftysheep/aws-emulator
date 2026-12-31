@@ -21,8 +21,11 @@ use super::*;
 /// the USER GROUP list of a call's query attributes (`L-78CBE960`), the THESAURI one account
 /// may hold (`L-408FF1D0`), the DEVELOPER EDITION indexes it may hold (`L-51C776DF`), the
 /// COLLAPSED result items a query expands (`L-25C6FEE8`), the FEATURED documents of one
-/// featured-results set (`L-2BF8365C`), the SORT configurations of a query (`L-543AB3EE`) and
-/// the DATA SOURCES of a developer-edition index (`L-7BC65C3F`). The rest of this service's
+/// featured-results set (`L-2BF8365C`), the SORT configurations of a query (`L-543AB3EE`), the
+/// DATA SOURCES of a developer-edition index (`L-7BC65C3F`), the FEATURED RESULTS SETS of one
+/// index (`L-22D37218`), the QUERY CAPACITY units of the account (`L-332A3A1A`), the FILE SIZE
+/// one ingested file may have (`L-C108EA1B`, published in `Megabytes`) and the string LIST SIZE
+/// one ingestion attribute may carry (`L-5D790B76`). The rest of this service's
 /// published catalog names no code this catalog can cite for the quota it publishes, so it is
 /// left to the default-quota-set gap rather than published under a code this catalog would be
 /// guessing at — the index plane this catalog once published under a descriptive stand-in
@@ -109,25 +112,52 @@ pub(in crate::state) fn kendra_quotas() -> Vec<QuotaRow> {
         quota("Collapsed results to expand", 20.0)
             .code("L-25C6FEE8")
             .describe(&maximum_number_phrase("collapsed result items to expand")),
-        // The FEATURED documents of one featured-results set, the SORT configurations of a
-        // query and the DATA SOURCES of a developer-edition index — the last a HARD limit of
-        // that edition. Each row's name and limit are the ones the recorded listing states for
-        // its code; none of their own sentences is among the data available here, so each
-        // carries this service's counted-plane wording around the plane its own name states
-        // and is replaced the moment its own sentence can be sourced (see the module header).
+        // The FEATURED documents of one featured-results set, at the name and limit the
+        // recorded listing states for its code; its own sentence is not among the data
+        // available here, so it carries this service's counted-plane wording around the plane
+        // its own name states and is replaced the moment its own sentence can be sourced (see
+        // the module header).
         described(
             "L-2BF8365C",
             "Featured documents per featured results set",
             "featured documents per featured results set",
             4.0,
         ),
-        described("L-543AB3EE", "Sort configurations", "sort configurations", 3.0),
+        // The SORT configurations of a query and the DATA SOURCES of a developer-edition index
+        // (a HARD limit of that edition), each with the sentence the recorded listing states
+        // under its code: the sort plane's is this service's counted-plane phrase with NO
+        // closing stop, and the data-source plane's counts the sources PER developer edition
+        // index and closes with one.
+        quota("Sort configurations", 3.0)
+            .code("L-543AB3EE")
+            .describe(&maximum_number_phrase("sort configurations")),
+        quota("Data sources (developer edition)", 5.0)
+            .code("L-7BC65C3F")
+            .fixed()
+            .describe("The maximum number of data sources per developer edition index."),
+        // The FEATURED RESULTS SETS of one index and the QUERY CAPACITY units of the account,
+        // at the names and limits the recorded listing states for their codes. Neither row's
+        // own sentence is among the data available here, so each carries this service's
+        // counted-plane wording around the plane its own name states (see the module header).
         described(
-            "L-7BC65C3F",
-            "Data sources (developer edition)",
-            "data sources of a developer edition index",
-            5.0,
-        )
-        .fixed(),
+            "L-22D37218",
+            "Featured results sets per index",
+            "featured results sets per index",
+            50.0,
+        ),
+        described("L-332A3A1A", "Query capacity units", "query capacity units", 100.0),
+        // The FILE SIZE one ingested file may have: a size like the thesaurus file and the
+        // extracted text above, so it is published in megabytes and carries the sentence this
+        // service publishes a measured FILE SIZE with — `The maximum <what is measured> in MB.`
+        quota("File size", 50.0)
+            .code("L-C108EA1B")
+            .unit("Megabytes")
+            .describe("The maximum file size in MB."),
+        // The string LIST SIZE one ingestion attribute may carry, counted rather than measured,
+        // which carries the sentence this service publishes a measured LIST SIZE with — the
+        // form of the user-group list plane above, around this row's own plane.
+        quota("Ingestion attributes string list size", 10.0)
+            .code("L-5D790B76")
+            .describe("The maximum ingestion attributes string list size."),
     ]
 }

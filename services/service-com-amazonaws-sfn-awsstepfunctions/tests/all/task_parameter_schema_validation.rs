@@ -131,10 +131,10 @@ struct Refused {
     field: &'static str,
     meant: Option<&'static str>,
     /// Whether that field is the ONLY defect the definition carries, so the refusal
-    /// states its subject alone. `false` where the member written in the other case is
-    /// one the invoked operation REQUIRES, which the request then does not carry — a
-    /// second subject of the same refusal, from the other half of the same rule
-    /// (`state::integration::REQUIRED_PARAMETERS`).
+    /// states its subject alone. Every row's template carries the members its call cannot
+    /// be made without, because a request that OWES one is reported for that member alone
+    /// (`state::integration::REQUIRED_PARAMETERS`), so the mis-cased field is the only
+    /// defect left — `false` only where the definition carries a second one of its own.
     sole: bool,
 }
 
@@ -160,15 +160,23 @@ async fn a_member_written_in_another_case_is_refused_for_an_optimized_integratio
             sole: true,
         },
         Refused {
-            // The same over another awsQuery service's send.
+            // The same over another awsQuery service's send. The correctly spelled member
+            // is written beside the mis-cased one, because a request owing a member is
+            // reported for that member instead.
             case: "a send naming its queue in camelCase",
             resource: "arn:aws:states:::sqs:sendMessage",
             member: "Parameters",
             language: None,
-            template: || json!({ "queueUrl": QUEUE_URL, "MessageBody": "hello" }),
+            template: || {
+                json!({
+                    "QueueUrl": QUEUE_URL,
+                    "queueUrl": QUEUE_URL,
+                    "MessageBody": "hello",
+                })
+            },
             field: "queueUrl",
             meant: Some("QueueUrl"),
-            sole: false,
+            sole: true,
         },
         Refused {
             // A service whose protocol carries its request as a document rather than a
@@ -178,10 +186,16 @@ async fn a_member_written_in_another_case_is_refused_for_an_optimized_integratio
             resource: "arn:aws:states:::dynamodb:getItem",
             member: "Parameters",
             language: None,
-            template: || json!({ "tableName": "orders", "Key": { "pk": { "S": "o-1" } } }),
+            template: || {
+                json!({
+                    "TableName": "orders",
+                    "tableName": "orders",
+                    "Key": { "pk": { "S": "o-1" } },
+                })
+            },
             field: "tableName",
             meant: Some("TableName"),
-            sole: false,
+            sole: true,
         },
         Refused {
             // A member of a model that spells its members in lowerCamel, written in
@@ -287,18 +301,18 @@ async fn a_member_written_in_another_case_is_refused_for_an_optimized_integratio
 
         // And so does `UpdateStateMachine`: the same definition is refused the same way
         // when it is submitted as an UPDATE of a state machine that already exists, so
-        // the published definition is left as it was.
+        // the published definition is left as it was. The state machine it updates is
+        // created from a definition that asks for no call at all, so nothing about ITS
+        // request can decide the refusal below.
         let standing = emulator
             .call(
                 "CreateStateMachine",
                 &json!({
                     "name": format!("standing-{index}"),
-                    "definition": task_with(
-                        row.resource,
-                        "Comment",
-                        json!("a template-free task"),
-                        row.language,
-                    )
+                    "definition": json!({
+                        "StartAt": "Notify",
+                        "States": { "Notify": { "Type": "Pass", "End": true } },
+                    })
                     .to_string(),
                     "roleArn": ROLE_ARN,
                 }),
@@ -404,10 +418,11 @@ async fn a_member_under_a_spelling_its_own_family_writes_is_created() {
             template: || json!({ "QueueUrl": QUEUE_URL, "MessageBody": "hello" }),
         },
         Accepted {
-            // A `Task` that declares no template at all passes its own input on as the
-            // request, so there is no field to judge.
+            // A `Task` that declares no template at all for a call that requires no member
+            // of its request passes its own input on as the request, so there is no field
+            // to judge.
             case: "a task that declares no template",
-            resource: "arn:aws:states:::sns:publish",
+            resource: "arn:aws:states:::codebuild:startBuild",
             member: "Comment",
             language: None,
             template: || json!("no template at all"),

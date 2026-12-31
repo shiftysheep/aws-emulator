@@ -192,19 +192,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateRegexPatternSetErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
-        // Each submitted expression has to BE a regular expression: the modelled
-        // constraints on a `RegexString` bound its length only, so whether the text
-        // parses is judged here, before any state is written, and an expression that
-        // does not parse is the parameter WAF does not accept. Nothing is created,
-        // so no listing reports the name the refused request asked for.
-        if let Some(pattern) = crate::state::unparseable_regex(&input.regular_expression_list) {
-            return Err(CreateRegexPatternSetErrorModeled::WAFInvalidParameterException(
-                crate::state::invalid_regex_exception(
-                    crate::state::FIELD_REGEX_PATTERN_SET,
-                    pattern,
-                ),
-            )
-            .into());
+        // Each submitted expression has to be one WAF HOLDS and can inspect requests
+        // with: the per-pattern character quota bounds how long it may be, and whether
+        // the text parses at all is this service's own judgement, since the modelled
+        // constraints on a `RegexString` bound its length only
+        // (`crate::state::regex_list_refusal`). Both are judged before any state is
+        // written, so no listing reports the name the refused request asked for.
+        if let Some(refusal) = crate::state::regex_list_refusal(
+            &input.regular_expression_list,
+            crate::state::FIELD_REGEX_PATTERN_SET,
+        ) {
+            return Err(refusal
+                .refuse(
+                    CreateRegexPatternSetErrorModeled::WAFLimitsExceededException,
+                    CreateRegexPatternSetErrorModeled::WAFInvalidParameterException,
+                )
+                .into());
         }
 
         // A tag key under the prefix AWS reserves for its own system tags is refused

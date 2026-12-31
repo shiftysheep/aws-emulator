@@ -29,7 +29,10 @@
 //!
 //! What `PutIndexPolicy` itself admits — including the field-per-policy quota a document past
 //! the bound is refused by — is `tests/all/index_policy_puts.rs`; everything here is read
-//! back over the wire.
+//! back over the wire. The entries of the categories NO index policy names a field in — the
+//! `DEFAULT` fields and the ones a group is no longer indexed by — are
+//! `tests/all/field_index_categories.rs`, so every case here reads the `CUSTOM` entries of
+//! the answer.
 
 use std::time::Duration;
 
@@ -105,10 +108,13 @@ fn reported(index: &Value) -> Reported {
     )
 }
 
-/// The field indexes one request reports, asserting the operation answers in one page (it
-/// mints no `nextToken`) and that every entry is a `CUSTOM` one, the category a field index
-/// policy's fields are in.
-async fn described(logs: &Logs, identifiers: &[&str], categories: Option<&[&str]>) -> Vec<Value> {
+/// Every field index one request reports, asserting the operation answers in one page (it
+/// mints no `nextToken`).
+async fn described_all(
+    logs: &Logs,
+    identifiers: &[&str],
+    categories: Option<&[&str]>,
+) -> Vec<Value> {
     let mut body = json!({"logGroupIdentifiers": identifiers});
     if let Some(categories) = categories {
         body["indexCategories"] = json!(categories);
@@ -118,19 +124,22 @@ async fn described(logs: &Logs, identifiers: &[&str], categories: Option<&[&str]
         page.get("nextToken").is_none(),
         "case {identifiers:?}: {OP} answers in one page, got a nextToken in {page}"
     );
-    let indexes = page
-        .get("fieldIndexes")
+    page.get("fieldIndexes")
         .and_then(Value::as_array)
         .unwrap_or_else(|| panic!("case {identifiers:?}: {OP} must return fieldIndexes, got {page}"))
-        .clone();
-    for index in &indexes {
-        assert_eq!(
-            member(index, "indexCategory"),
-            CUSTOM,
-            "case {identifiers:?}: a field a policy names is a {CUSTOM} index, got {index}"
-        );
-    }
-    indexes
+        .clone()
+}
+
+/// The `CUSTOM` field indexes one request reports — the fields a field index policy names,
+/// which every case below is about. The categories an index policy does NOT name a field in —
+/// the `DEFAULT` fields and the ones a group is no longer indexed by — are
+/// `tests/all/field_index_categories.rs`.
+async fn described(logs: &Logs, identifiers: &[&str], categories: Option<&[&str]>) -> Vec<Value> {
+    described_all(logs, identifiers, categories)
+        .await
+        .into_iter()
+        .filter(|index| member(index, "indexCategory") == CUSTOM)
+        .collect()
 }
 
 /// The triples one request reports, sorted, so a case compares SETS rather than an order it

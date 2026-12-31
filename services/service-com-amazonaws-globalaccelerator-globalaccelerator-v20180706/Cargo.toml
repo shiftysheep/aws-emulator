@@ -36,6 +36,9 @@ emulator-core-build-support = { workspace = true }
 # picks up a suite by its existing rather than by a declaration list.
 automod = { workspace = true }
 sha2 = { workspace = true }
+# The account's object store, mounted beside this service so a flow-log destination is created
+# and read back through Amazon S3's own operations.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # `tokio::time::sleep` for the test that waits out an accelerator's deployment.
 tokio = { workspace = true, features = ["time"] }
 

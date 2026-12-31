@@ -149,7 +149,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         quota_code: "L-25F0DE0E",
         quota_name: "Rate of GetMetricDataQueryDefinition requests",
         value: 5.0,
-        adjustable: true,
+        adjustable: false,
         one_second_window: true,
         counted_resource: None,
         five_minute_window: false,
@@ -182,8 +182,8 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         counted_resource: None,
         five_minute_window: false,
         throttled_api: Some("PutInsightRule"),
-        description: "The maximum number of PutInsightRule requests that you can make, per \
-                      second, in this account in the current region.",
+        description: "The maximum number of PutInsightRule requests you can make, per second \
+                      in this account.",
     },
     PublishedRow {
         quota_code: "L-787E531D",
@@ -296,8 +296,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
     // The ALARM MUTE RULE plane: a COUNT of the rules one account holds rather than a rate,
     // so it publishes the `AWS/Usage` `ResourceCount` series of the rule resource and the
     // five-minute window those counts are published over instead of a call-count series and
-    // the rate class's one-second window. CLASS-DERIVED: its sentence is the one this catalog
-    // words a counted plane with (see `src/state/quota_rows/monitoring.rs`).
+    // the rate class's one-second window.
     PublishedRow {
         quota_code: "L-6411EBD9",
         quota_name: "Number of Alarm Mute Rules",
@@ -307,8 +306,8 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         counted_resource: Some("AlarmMuteRule"),
         five_minute_window: false,
         throttled_api: None,
-        description: "The maximum number of alarm mute rules in this account in the current \
-                      Region.",
+        description: "The maximum number of Alarm Mute Rules that you can have in this account \
+                      in the current region.",
     },
     // The one row of this catalog that is NOT a rate: a plain count of the canaries an
     // account may hold in a Region, so it publishes neither a window nor a usage metric.
@@ -323,20 +322,34 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         throttled_api: None,
         description: "The maximum number of canaries per account per region.",
     },
-    // The PromQL ALARM plane: a COUNT published over the five-minute window this service
-    // reports its counts on, and with no usage series at all — the one row of this catalog
-    // that carries a window without carrying a series. CLASS-DERIVED: its sentence is the one
-    // this catalog words a counted plane with (see `src/state/quota_rows/monitoring.rs`).
+    // The PromQL ALARM plane: a COUNT metered by the `AWS/Usage` `ResourceCount` series of
+    // the alarm resource over the five-minute window those counts are published on, published
+    // as a hard limit.
     PublishedRow {
         quota_code: "L-857D2C24",
         quota_name: "Number of PromQL alarms",
         value: 15_000.0,
-        adjustable: true,
+        adjustable: false,
         one_second_window: false,
-        counted_resource: None,
+        counted_resource: Some("PromQLAlarm"),
         five_minute_window: true,
         throttled_api: None,
-        description: "The maximum number of PromQL alarms.",
+        description: "The maximum number of PromQL alarms that you can have in this account in \
+                      the current region.",
+    },
+    // The COMPOSITE ALARM write's rate, published under its own code at three calls a second:
+    // a row of the same per-API rate class as the reads above.
+    PublishedRow {
+        quota_code: "L-515B0B71",
+        quota_name: "Rate of PutCompositeAlarm requests",
+        value: 3.0,
+        adjustable: true,
+        one_second_window: true,
+        counted_resource: None,
+        five_minute_window: false,
+        throttled_api: Some("PutCompositeAlarm"),
+        description: "The maximum number of PutCompositeAlarm requests that you can make, per \
+                      second, in this account in the current region.",
     },
 ];
 

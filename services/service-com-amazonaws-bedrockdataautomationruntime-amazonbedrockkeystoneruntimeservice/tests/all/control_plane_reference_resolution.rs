@@ -9,9 +9,11 @@
 //! service, which this emulator serves on the same engine. The job's work IS that
 //! project's output configuration (or that blueprint's schema), so the reference is
 //! resolved against the owning service's store before a job is minted, and a reference
-//! that resolves to nothing is refused with the operation's own modelled
-//! `ValidationException` (HTTP 400) — the only client-fault error either invoke operation
-//! declares — with nothing persisted.
+//! that resolves to nothing is refused at HTTP 400 with nothing persisted: a project
+//! reference in the access-denied class (`AccessDeniedException`, the one answer that
+//! covers both an absent project and one the caller may not use, so the refusal is no
+//! oracle for which project ids an account holds), a blueprint reference in the
+//! validation class (`ValidationException`).
 //!
 //! The rows span what the rule generalises over, not one request: which member carries the
 //! reference, how many references a submission carries, whether the resource was never
@@ -53,9 +55,16 @@ const PROFILE_ARN: &str =
 enum Expectation {
     /// HTTP 200 with an `invocationArn`, and a job the reader can resolve.
     Accepted,
-    /// HTTP 400 `ValidationException` carrying this message, and nothing persisted.
-    Refused(&'static str),
+    /// HTTP 400 with this error code and this message, and nothing persisted.
+    Refused(&'static str, &'static str),
 }
+
+/// The error code an unresolved PROJECT reference is refused in: AWS collapses "absent"
+/// and "not yours" into one access-denied answer on this path.
+const PROJECT_REFUSAL_CODE: &str = "AccessDeniedException";
+
+/// The error code an unresolved BLUEPRINT reference is refused in.
+const BLUEPRINT_REFUSAL_CODE: &str = "ValidationException";
 
 /// One row of the resolution table.
 struct ReferenceCase {
@@ -341,7 +350,7 @@ async fn a_submission_resolves_every_referenced_project_and_blueprint() {
                     unknown_project_arn("000000000000", REGION, "never-created"),
             }),
             blueprints: Value::Null,
-            expected: Expectation::Refused(PROJECT_NOT_FOUND_MESSAGE),
+            expected: Expectation::Refused(PROJECT_REFUSAL_CODE, PROJECT_NOT_FOUND_MESSAGE),
         },
         ReferenceCase {
             case: "a project in another account and Region".to_string(),
@@ -350,13 +359,13 @@ async fn a_submission_resolves_every_referenced_project_and_blueprint() {
                     unknown_project_arn("123456789012", "eu-west-2", "someone_elses"),
             }),
             blueprints: Value::Null,
-            expected: Expectation::Refused(PROJECT_NOT_FOUND_MESSAGE),
+            expected: Expectation::Refused(PROJECT_REFUSAL_CODE, PROJECT_NOT_FOUND_MESSAGE),
         },
         ReferenceCase {
             case: "a project that was created and then deleted".to_string(),
             configuration: json!({"dataAutomationProjectArn": released_project}),
             blueprints: Value::Null,
-            expected: Expectation::Refused(PROJECT_NOT_FOUND_MESSAGE),
+            expected: Expectation::Refused(PROJECT_REFUSAL_CODE, PROJECT_NOT_FOUND_MESSAGE),
         },
         ReferenceCase {
             case: "an AWS-owned project, which no account store holds".to_string(),
@@ -388,7 +397,7 @@ async fn a_submission_resolves_every_referenced_project_and_blueprint() {
             blueprints: json!([{
                 "blueprintArn": unknown_blueprint_arn("000000000000", REGION, "aaaaaaaaaaaa"),
             }]),
-            expected: Expectation::Refused(BLUEPRINT_NOT_FOUND_MESSAGE),
+            expected: Expectation::Refused(BLUEPRINT_REFUSAL_CODE, BLUEPRINT_NOT_FOUND_MESSAGE),
         },
         ReferenceCase {
             case: "three blueprints, the last of them unknown".to_string(),
@@ -398,13 +407,13 @@ async fn a_submission_resolves_every_referenced_project_and_blueprint() {
                 {"blueprintArn": video_blueprint},
                 {"blueprintArn": unknown_blueprint_arn("123456789012", "us-east-1", "bbbbbbbbbbbbbbbb")},
             ]),
-            expected: Expectation::Refused(BLUEPRINT_NOT_FOUND_MESSAGE),
+            expected: Expectation::Refused(BLUEPRINT_REFUSAL_CODE, BLUEPRINT_NOT_FOUND_MESSAGE),
         },
         ReferenceCase {
             case: "a blueprint that was created and then deleted".to_string(),
             configuration: Value::Null,
             blueprints: json!([{"blueprintArn": released_blueprint}]),
-            expected: Expectation::Refused(BLUEPRINT_NOT_FOUND_MESSAGE),
+            expected: Expectation::Refused(BLUEPRINT_REFUSAL_CODE, BLUEPRINT_NOT_FOUND_MESSAGE),
         },
         ReferenceCase {
             case: "AWS-owned public blueprints only".to_string(),
@@ -462,7 +471,7 @@ async fn a_submission_resolves_every_referenced_project_and_blueprint() {
                     read.status, read.body
                 );
             }
-            Expectation::Refused(message) => {
+            Expectation::Refused(code, message) => {
                 assert_eq!(
                     answer.status, 400,
                     "case {name:?}: expected 400, got {} / {}",
@@ -470,8 +479,8 @@ async fn a_submission_resolves_every_referenced_project_and_blueprint() {
                 );
                 assert_eq!(
                     answer.error_code(),
-                    "ValidationException",
-                    "case {name:?}: expected ValidationException, got {}",
+                    code,
+                    "case {name:?}: expected {code}, got {}",
                     answer.body
                 );
                 assert_eq!(
@@ -581,8 +590,10 @@ async fn the_synchronous_invoke_resolves_the_same_references() {
 
     // A reference that resolves to nothing is a CLIENT error on this operation too, so it
     // is refused before the 501 this still-unimplemented operation answers for a
-    // submission it cannot serve.
-    let refusals: Vec<(&str, Value, Value, &str)> = vec![
+    // submission it cannot serve — and in the SAME class as on the asynchronous
+    // operation, because the class is the shared helper's decision rather than one
+    // handler's.
+    let refusals: Vec<(&str, Value, Value, &str, &str)> = vec![
         (
             "unknown project",
             json!({
@@ -590,16 +601,18 @@ async fn the_synchronous_invoke_resolves_the_same_references() {
                     unknown_project_arn("000000000000", REGION, "sync-never-created"),
             }),
             Value::Null,
+            PROJECT_REFUSAL_CODE,
             PROJECT_NOT_FOUND_MESSAGE,
         ),
         (
             "unknown blueprint",
             Value::Null,
             json!([{"blueprintArn": unknown_blueprint_arn("000000000000", REGION, "cccccccccccc")}]),
+            BLUEPRINT_REFUSAL_CODE,
             BLUEPRINT_NOT_FOUND_MESSAGE,
         ),
     ];
-    for (name, configuration, blueprints, message) in &refusals {
+    for (name, configuration, blueprints, code, message) in &refusals {
         let answer = call_runtime(
             &router,
             "InvokeDataAutomation",
@@ -613,8 +626,8 @@ async fn the_synchronous_invoke_resolves_the_same_references() {
         );
         assert_eq!(
             answer.error_code(),
-            "ValidationException",
-            "case {name:?}: expected ValidationException, got {}",
+            *code,
+            "case {name:?}: expected {code}, got {}",
             answer.body
         );
         assert_eq!(

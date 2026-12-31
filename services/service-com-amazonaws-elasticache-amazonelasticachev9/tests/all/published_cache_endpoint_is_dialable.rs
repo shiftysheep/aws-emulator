@@ -6,13 +6,12 @@
 //! RULE: an endpoint a service publishes for a resource is an address a connection to that
 //! resource is accepted at, dialled exactly as it was published — with nothing resolving,
 //! rewriting or re-spelling it on the way. Each node of a cache cluster or a replication group
-//! is published at an ENDPOINT of its own, carrying the port the cache's engine accepts
-//! connections on (`Port`, or the engine's own default) at an address of that node's own — so N
-//! nodes are N endpoints a client reaches N different backends at — and the client that dials one
-//! is code this emulator runs inside the cache's VPC, which reaches it through the register of the
-//! planes this emulator serves. A SERVERLESS cache is reached through a VPC endpoint in the
-//! account's own subnets, so its two endpoints are reached the same way, each carrying the pair
-//! the socket serving its role answers at.
+//! is published at an ENDPOINT of its own, carrying the pair the socket serving that node answers
+//! at — so N nodes are N endpoints a client reaches N different backends at — and one client that
+//! dials one is code this emulator runs inside the cache's VPC, which reaches it through the
+//! register of the planes this emulator serves. A SERVERLESS cache is reached through a VPC
+//! endpoint in the account's own subnets, so its two endpoints are reached the same way, each
+//! carrying the pair the socket serving its role answers at.
 //!
 //! The rows span what the rule generalises over: WHICH kind of cache published the endpoint (a
 //! cache cluster's node endpoint, a replication group's primary and its members' node
@@ -37,14 +36,15 @@
 //! publishes, dialled at once.
 //!
 //! WHICH client reaches a cache, stated plainly, because the choice above is a consequence of the
-//! addressing and not of this suite: a cache cluster's and a replication group's endpoints carry
-//! the port the cache's engine accepts connections on, which is no port of this process's own
-//! sockets, so the register of the planes this emulator serves is what a connection to the exact
-//! published pair is accepted through — the way the code this emulator runs inside the cache's
-//! VPC, the vantage point such an endpoint is reachable from at all, opens one. A SERVERLESS
-//! cache's two endpoints carry the pairs their own sockets answer at, which a socket of this
-//! machine dials as well ([`crate::serverless_cache_endpoint_answers_a_host_socket`] drives that
-//! end of it).
+//! addressing and not of this suite: an ElastiCache endpoint is reachable from inside the cache's
+//! VPC alone, so the register of the planes this emulator serves is the client this suite uses
+//! throughout — the way the code this emulator runs there opens one — and a REPLICATION GROUP's two
+//! ROLE endpoints, which have no socket of their own and are published at an address of the role's
+//! own, are reachable that way and no other. Every endpoint whose pair is its SOCKET's — every
+//! cache cluster's and every group member's, beside a serverless cache's two roles — is reached by
+//! an ordinary socket of this machine as well
+//! ([`crate::published_cache_endpoint_answers_an_ordinary_socket`] and
+//! [`crate::serverless_cache_endpoint_answers_a_host_socket`] drive that end of it).
 
 use std::collections::BTreeSet;
 

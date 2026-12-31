@@ -581,10 +581,12 @@ pub(crate) async fn assume_role_for_pod_identity(
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
     });
+    let request_id = crate::wire::named_request(&response);
     crate::wire::Answer {
         status,
         error_type,
         body,
+        request_id,
     }
 }
 

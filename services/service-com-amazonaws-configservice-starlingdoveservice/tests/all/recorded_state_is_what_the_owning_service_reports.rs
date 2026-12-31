@@ -49,6 +49,11 @@ const ENCRYPTION_BLOCK: &str = "ServerSideEncryptionConfiguration";
 /// (`com.amazonaws.s3#BucketVersioningStatus`, whose values are `Enabled` and `Suspended`).
 const ENABLED: &str = "Enabled";
 
+/// The versioning state a bucket whose versioning has never been set is IN, which Amazon S3
+/// reports by answering `GetBucketVersioning` without a status at all and the configuration
+/// item records as the state it is.
+const OFF: &str = "Off";
+
 /// The error code Amazon S3 answers a read of the tag set of a bucket carrying none with:
 /// "GetBucketTagging has the following special error: Error code: NoSuchTagSet" (that
 /// operation's own documentation).
@@ -199,8 +204,10 @@ async fn tags_s3_reports(case: &str, emulator: &Emulator, bucket: &str) -> BTree
     }
 }
 
-/// The versioning status Amazon S3 reports for `bucket`, absent for a bucket whose
-/// versioning has never been set.
+/// The versioning state Amazon S3 reports `bucket` to be in: the status its answer carries,
+/// and [`OFF`] for a bucket whose versioning has never been set — which Amazon S3 reports by
+/// answering without a status, that bucket having entered neither of the two states
+/// `BucketVersioningStatus` names.
 async fn versioning_s3_reports(case: &str, emulator: &Emulator, bucket: &str) -> Option<String> {
     let answer = emulator
         .s3()
@@ -211,7 +218,12 @@ async fn versioning_s3_reports(case: &str, emulator: &Emulator, bucket: &str) ->
         .unwrap_or_else(|error| {
             panic!("case {case:?}: reading {bucket}'s versioning must answer, got {error:?}")
         });
-    answer.status().map(|status| status.as_str().to_string())
+    Some(
+        answer
+            .status()
+            .map(|status| status.as_str().to_string())
+            .unwrap_or_else(|| OFF.to_string()),
+    )
 }
 
 /// The default encryption algorithms Amazon S3 reports in force on `bucket`, one per rule
@@ -332,7 +344,7 @@ async fn item_matches_s3(case: &str, emulator: &Emulator, bucket: &str, item: &V
     assert_eq!(
         recorded_versioning(item),
         reported_versioning,
-        "case {case:?}: the item must record the versioning status Amazon S3 reports \
+        "case {case:?}: the item must record the versioning state Amazon S3 reports \
          ({reported_versioning:?}), got {item}"
     );
     let reported_encryption = encryption_s3_reports(case, emulator, bucket).await;

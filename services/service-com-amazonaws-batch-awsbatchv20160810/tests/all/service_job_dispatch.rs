@@ -47,7 +47,7 @@ const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 const SAGEMAKER_TRAINING: &str = "SAGEMAKER_TRAINING";
 
 /// The bucket a dispatched training job writes its model artifact to.
-const BUCKET: &str = "batch-service-job-output";
+pub(crate) const BUCKET: &str = "batch-service-job-output";
 
 /// A bucket nothing creates, so the run that writes there fails its upload leg.
 const ABSENT_BUCKET: &str = "batch-service-job-no-such-bucket";
@@ -89,12 +89,12 @@ fn authorization(service: &str) -> String {
 
 /// Batch, SageMaker AI and Amazon S3 on ONE shared engine, the way the router mounts every
 /// service.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -113,7 +113,7 @@ impl Emulator {
     }
 
     /// One Batch call, as a client makes it: `POST /v1/<operation>` with a JSON body.
-    async fn batch(&self, uri: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn batch(&self, uri: &str, body: Value) -> (u16, Value) {
         let request = http::Request::builder()
             .method("POST")
             .uri(format!("https://batch.{REGION}.amazonaws.com{uri}"))
@@ -129,7 +129,7 @@ impl Emulator {
     }
 
     /// One Batch call that must be served.
-    async fn batch_ok(&self, uri: &str, body: Value) -> Value {
+    pub(crate) async fn batch_ok(&self, uri: &str, body: Value) -> Value {
         let (status, answered) = self.batch(uri, body).await;
         assert_eq!(
             status, 200,
@@ -139,7 +139,7 @@ impl Emulator {
     }
 
     /// One SageMaker AI call, as a client makes it: `awsJson1_1` with `X-Amz-Target`.
-    async fn sagemaker(&self, operation: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn sagemaker(&self, operation: &str, body: Value) -> (u16, Value) {
         let request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -156,7 +156,7 @@ impl Emulator {
     }
 
     /// `PUT /<bucket>` against the emulator's own Amazon S3 front door — `CreateBucket`.
-    async fn given_bucket(&self, bucket: &str) {
+    pub(crate) async fn given_bucket(&self, bucket: &str) {
         let request = http::Request::builder()
             .method("PUT")
             .uri(format!("https://s3.{REGION}.amazonaws.com/{bucket}"))
@@ -186,7 +186,7 @@ fn decoded(body: &[u8]) -> Value {
 }
 
 /// A `SAGEMAKER_TRAINING` service environment and a queue over it; answers the queue's name.
-async fn environment_and_queue(emulator: &Emulator, suffix: &str) -> String {
+pub(crate) async fn environment_and_queue(emulator: &Emulator, suffix: &str) -> String {
     let environment = format!("se-{suffix}");
     let queue = format!("jq-{suffix}");
     emulator
@@ -218,7 +218,7 @@ async fn environment_and_queue(emulator: &Emulator, suffix: &str) -> String {
 /// `named` decides whether the payload names the training job itself; `output` is the bucket
 /// its model artifact goes to; `complete` decides whether it carries the
 /// `AlgorithmSpecification` that service requires to know what to run.
-fn payload(named: Option<&str>, output: &str, complete: bool) -> String {
+pub(crate) fn payload(named: Option<&str>, output: &str, complete: bool) -> String {
     payload_for(named, output, complete, INSTANCE_COUNT)
 }
 
@@ -248,7 +248,12 @@ fn payload_for(named: Option<&str>, output: &str, complete: bool, instances: i64
 }
 
 /// Submit one service job; answers its `jobId`.
-async fn submit(emulator: &Emulator, queue: &str, job_name: &str, request: &str) -> String {
+pub(crate) async fn submit(
+    emulator: &Emulator,
+    queue: &str,
+    job_name: &str,
+    request: &str,
+) -> String {
     let accepted = emulator
         .batch_ok(
             "/v1/submitservicejob",
@@ -267,7 +272,7 @@ async fn submit(emulator: &Emulator, queue: &str, job_name: &str, request: &str)
 }
 
 /// `DescribeServiceJob` once.
-async fn described(emulator: &Emulator, case: &str, job_id: &str) -> Value {
+pub(crate) async fn described(emulator: &Emulator, case: &str, job_id: &str) -> Value {
     let (status, body) = emulator
         .batch("/v1/describeservicejob", json!({ "jobId": job_id }))
         .await;
@@ -279,12 +284,17 @@ async fn described(emulator: &Emulator, case: &str, job_id: &str) -> Value {
 }
 
 /// The `status` a read reports.
-fn status_of(detail: &Value) -> String {
+pub(crate) fn status_of(detail: &Value) -> String {
     detail["status"].as_str().unwrap_or_default().to_string()
 }
 
 /// Look again until `job_id` reports `wanted`, answering the read that saw it.
-async fn polled_until_status(emulator: &Emulator, case: &str, job_id: &str, wanted: &str) -> Value {
+pub(crate) async fn polled_until_status(
+    emulator: &Emulator,
+    case: &str,
+    job_id: &str,
+    wanted: &str,
+) -> Value {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let detail = described(emulator, case, job_id).await;

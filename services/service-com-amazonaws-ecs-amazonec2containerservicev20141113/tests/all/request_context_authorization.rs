@@ -65,7 +65,11 @@ fn document(statements: Vec<Value>) -> String {
 /// The refusal IAM words for a principal nothing granted `action` on `resource` to — the
 /// sentence every default deny of this emulator's shared evaluator carries, whichever service
 /// publishes the action.
-fn default_deny(principal: &str, action: &str, resource: &str) -> String {
+///
+/// `pub(crate)`: the sibling suite that drives the SAME hand-over through the role a service
+/// names for its load balancer ([`crate::load_balancer_role_hand_over`]) asserts this one
+/// sentence, so the two read it from here rather than each spelling it.
+pub(crate) fn default_deny(principal: &str, action: &str, resource: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {action} on resource: {resource} \
          because no identity-based policy allows the {action} action"

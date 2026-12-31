@@ -30,7 +30,14 @@
 //!   than about the constraint: [`served_operation`] is the operation the request was
 //!   routed to, put in scope before the walk begins and read back by the refusal seam, which
 //!   the framework hands no request. WHAT a service concludes from the operation stays with
-//!   that service — the name is all this module knows.
+//!   that service — the name is all this module knows. A third thing travels the same way,
+//!   for the refusal wording that is a fact about the REQUEST: [`served_collection_at`] is the
+//!   COLLECTION the request carried at a member path, put in scope by the wrapper
+//!   [`RestatedRefusalOperation::reading_collections`] builds and read back by the refusal
+//!   seam. It is the one half of a clause the violations do not carry: a collection's
+//!   `@length` is checked on the member, before the walk descends into the elements, so the
+//!   walk records only how large it was. WHICH operations are read, and what a service
+//!   concludes from a collection, stay with that service ([`SubmittedCollections`]).
 //! * [`RestatedRefusalOperation`] — the wrapper itself, which delegates to the routed
 //!   operation and hands the response, the request and whatever was noted to the service's own
 //!   restatement ([`Restatement`]). What that restatement DOES is the service's: the body
@@ -70,6 +77,7 @@
 //! covered by its own suite. Nothing new should inline the plumbing again — call this module.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use serde_json::{Map, Value};
@@ -105,7 +113,51 @@ tokio::task_local! {
     /// stated: either the request was not refused at all, or it was refused for something no
     /// member of the input explains.
     static STATED_REFUSAL: RefCell<Option<StatedRefusal>>;
+
+    /// The COLLECTIONS the request this task is serving carried, rendered as a constraint
+    /// clause quotes one and keyed by the member path the framework's validating walk reports
+    /// each at — put in scope by the wrapper
+    /// [`RestatedRefusalOperation::reading_collections`] builds, before that walk begins, and
+    /// read back through [`served_collection_at`].
+    ///
+    /// Owned, because the renderings are built from a request the scope outlives no part of,
+    /// and a task-local cannot carry that borrow. Empty for a request whose operation the
+    /// service reads no collections for, and for one the codec could not read.
+    static SERVED_COLLECTIONS: HashMap<String, String>;
 }
+
+/// The COLLECTION the request being served carried at `path`, rendered as a constraint clause
+/// quotes one, for the refusal seam the framework hands no request.
+///
+/// What it is for: a list's and a map's `@length` is checked ON the member, before the
+/// validating walk descends into the elements, so the only rendering that walk has for the
+/// rejected value is a summary of its size and the collection itself never reaches the
+/// violation. A service whose clause quotes that collection reads it here.
+///
+/// `None` outside a request served through a wrapper that puts the collections in scope
+/// ([`RestatedRefusalOperation::reading_collections`]), and for a member path that walk
+/// rendered no collection at — the fail-safe direction, where the clause keeps whatever the
+/// framework wrote.
+#[must_use]
+pub fn served_collection_at(path: &str) -> Option<String> {
+    SERVED_COLLECTIONS
+        .try_with(|collections| collections.get(path).cloned())
+        .ok()
+        .flatten()
+}
+
+/// How a service reads the COLLECTIONS one request carried, for the wrapper that puts them in
+/// scope: the operation the request was routed to, the protocol it is served in and the request
+/// itself, answered with the renderings keyed by member path.
+///
+/// A plain function pointer, for the reason [`Restatement`] is one. The reading itself belongs
+/// to the service because only it can name the operation TYPE whose input schema the request is
+/// read against (`crate::validation`'s collecting walk takes it as a type parameter), and
+/// because WHICH of its operations pay for a second read of the request is its own choice — the
+/// same choice `crate::submitted_collections::StatedClauseTable` leaves to a service.
+/// An operation it answers an empty map for pays nothing.
+pub type SubmittedCollections =
+    fn(&str, &dyn ServerHttpProtocol, &RtRequest) -> HashMap<String, String>;
 
 /// How a service ANSWERS one refusal it stated, once the response exists: it is handed the
 /// protocol the service renders in and the status the framework answered with, and answers the
@@ -276,13 +328,39 @@ fn routed<'s, 'q>(
 #[derive(Debug, Clone, Copy)]
 pub struct RestatedRefusalOperation {
     restate: Restatement,
+    /// Whether the COLLECTIONS the request carried are put in scope for the refusal seam
+    /// ([`served_collection_at`]), and how they are read. `None` reads none, so a service that
+    /// quotes no collection pays for no second read of a request.
+    collections: Option<SubmittedCollections>,
 }
 
 impl RestatedRefusalOperation {
     /// The wrapper that answers through `restate`.
     #[must_use]
     pub const fn new(restate: Restatement) -> Self {
-        Self { restate }
+        Self {
+            restate,
+            collections: None,
+        }
+    }
+
+    /// [`Self::new`], with the COLLECTIONS the request carried in scope for the service's
+    /// refusal seam ([`served_collection_at`]), read through `collections`.
+    ///
+    /// For a service one of whose clauses states something no violation carries — the
+    /// COLLECTION a clause about a collection member is about, which the framework's walk
+    /// summarises as its size — so the words can only be composed with the request beside the
+    /// violations. The reading costs a second read of the request for every operation it
+    /// answers a collection for, which is why it is this constructor rather than the default.
+    #[must_use]
+    pub const fn reading_collections(
+        restate: Restatement,
+        collections: SubmittedCollections,
+    ) -> Self {
+        Self {
+            restate,
+            collections: Some(collections),
+        }
     }
 }
 
@@ -300,13 +378,20 @@ impl ErasedOperation for RestatedRefusalOperation {
                 // framework answers an unroutable request rather than guessed at.
                 return svc.definition().routing_error_response(req);
             };
+            let collections = self
+                .collections
+                .map(|read| read(operation, served_protocol(svc), req))
+                .unwrap_or_default();
             SERVED_OPERATION
                 .scope(
                     operation.to_string(),
-                    NOTED_REFUSAL.scope(RefCell::new(None), async move {
-                        let resp = op.run(svc, req, ctx).await;
-                        (self.restate)(req, resp, noted_refusal())
-                    }),
+                    SERVED_COLLECTIONS.scope(
+                        collections,
+                        NOTED_REFUSAL.scope(RefCell::new(None), async move {
+                            let resp = op.run(svc, req, ctx).await;
+                            (self.restate)(req, resp, noted_refusal())
+                        }),
+                    ),
                 )
                 .await
         })

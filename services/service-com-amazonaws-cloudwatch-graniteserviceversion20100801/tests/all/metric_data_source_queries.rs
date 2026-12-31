@@ -50,7 +50,10 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
 /// after it, which is how a caller picks the fault a connector reports. The `lag` mode answers a
 /// series only after waiting the number of seconds the call passed after it, which is how a row
 /// puts a connector on either side of CloudWatch's own integration time limit
-/// (`crate::metric_data_source_integration_deadline`).
+/// (`crate::metric_data_source_integration_deadline`). The `pad` mode answers its series beside as
+/// many bytes as the call passed after it, which is how a row puts a connector's answer on either
+/// side of the response size one invocation carries
+/// (`crate::metric_data_source_response_size`).
 const CONNECTOR_SOURCE: &str = r#"
 def lambda_handler(event, context):
     request = event.get("GetMetricDataRequest") or {}
@@ -71,6 +74,16 @@ def lambda_handler(event, context):
     if mode == "lag":
         import time
         time.sleep(float(arguments[1] if len(arguments) > 1 else 12))
+    if mode == "pad":
+        return {
+            "MetricDataResults": [{
+                "StatusCode": "Complete",
+                "Label": "connector pad",
+                "Timestamps": [start, start + period],
+                "Values": [1.0, 2.0],
+            }],
+            "Padding": "x" * int(arguments[1] if len(arguments) > 1 else 0),
+        }
     return {"MetricDataResults": [{
         "StatusCode": "Complete",
         "Label": "connector " + str(mode),

@@ -204,11 +204,15 @@ fn updates() -> Vec<(&'static str, Value)> {
 ///
 /// Only the members `update` CARRIES are overlaid; `Visibility` is carried over from
 /// `before` because `UpdateApplicationPortalOptions` has no member that could change it.
+/// Each one is overlaid TWICE — on the response's own flat member and on the `Application`
+/// envelope that repeats the same record — because the two are projections of one stored
+/// application and an update moves it in both at once.
 fn expected_after(before: &Value, update: &Value) -> Value {
     let mut expected = before.clone();
     for member in ["Name", "Description", "Status"] {
         if let Some(value) = update.get(member) {
             expected[member] = value.clone();
+            expected["Application"][member] = value.clone();
         }
     }
     if let Some(sign_in_options) = update
@@ -216,6 +220,7 @@ fn expected_after(before: &Value, update: &Value) -> Value {
         .and_then(|options| options.get("SignInOptions"))
     {
         expected["PortalOptions"]["SignInOptions"] = sign_in_options.clone();
+        expected["Application"]["PortalOptions"]["SignInOptions"] = sign_in_options.clone();
     }
     expected
 }

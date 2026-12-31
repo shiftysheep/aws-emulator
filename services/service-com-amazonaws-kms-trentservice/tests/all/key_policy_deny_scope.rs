@@ -96,7 +96,7 @@ fn deny_to(principal: &str, actions: Value, resource: &str) -> Value {
 fn explicit_deny(principal: &str, action: &str, resource: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {action} on resource: {resource} \
-         with an explicit deny in a resource-based policy"
+         with an explicit deny in a resource-based policy."
     )
 }
 

@@ -269,7 +269,7 @@ fn seed_in_progress_run(emulator: &Emulator, definition_id: &str) -> (String, St
     let state = iotdeviceadvisor::state::service_state(&*emulator.engine)
         .expect("the service's store is reachable from the shared engine");
     let mut store = state.lock();
-    let id = iotdeviceadvisor::state::new_uuid();
+    let id = iotdeviceadvisor::state::new_resource_id();
     let arn = run_arn(definition_id, &id);
     let now = std::time::SystemTime::now();
     store.runs.insert(

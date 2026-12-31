@@ -85,6 +85,16 @@ pub struct FunctionFacts {
     /// layer is mounted ([`super::super::parameters_secrets_extension`]). Empty for an
     /// environment that mounts none.
     pub layers: Vec<String>,
+    /// The function's own ENVIRONMENT VARIABLES, as its configuration names them — the very
+    /// map the runtime of this environment exports to the code running in it
+    /// ([`super::super::runtime_environment`]).
+    ///
+    /// They are read here because a variable is how an extension running in the environment is
+    /// TOLD WHAT TO SERVE: the Cloud Extensions Runtime loads the profile
+    /// `AWS_CLOUDEXTENSIONS_PROFILE` names and serves the interfaces that profile's entries
+    /// bind ([`super::super::cloud_extensions_interface`]). Empty for an environment whose
+    /// function configures none.
+    pub variables: ::std::collections::BTreeMap<String, String>,
 }
 
 /// ONE extension registered in this sandbox.
@@ -285,6 +295,7 @@ mod tests {
             architecture: "x86_64".to_string(),
             restored_from_a_snapshot: false,
             layers: Vec::new(),
+            variables: ::std::collections::BTreeMap::new(),
         }
     }
 

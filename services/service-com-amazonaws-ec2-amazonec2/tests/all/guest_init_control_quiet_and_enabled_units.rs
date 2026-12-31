@@ -17,8 +17,9 @@
 //! has no file for.
 //!
 //! The rows span what the rules generalise over: which spelling of the option the invocation
-//! carries, which verb it is asked of, which unit it is asked about, and which documented form
-//! installed and started that unit.
+//! carries, which verb it is asked of, which unit it is asked about, which documented form
+//! installed and started that unit, and — for the fetch of the agent's own installer — how the
+//! invocation spells the path it saves it at.
 
 use std::time::{Duration, Instant};
 
@@ -201,12 +202,19 @@ async fn a_quiet_invocation_of_the_control_program_writes_nothing() {
 /// of this account's store, so a fetch of one is answered by the artifact that address serves
 /// whichever documented transfer program asked for it — and running that artifact installs the
 /// agent and starts its unit.
+///
+/// The destination such a fetch names is read in every spelling its client takes it in: as the
+/// word after the option, joined to it, and with the single-letter options GROUPED behind one
+/// `-` with the one that carries the destination last ("one or more options without
+/// option-arguments, followed by at most one option that takes an option-argument, should be
+/// accepted when grouped behind one '-' delimiter", POSIX Utility Syntax Guidelines) — so the
+/// artifact lands at the path the boot program then makes executable and runs.
 #[tokio::test]
 async fn the_published_installer_is_fetched_by_the_programs_its_procedure_names() {
     // Rows differ along the documented program and address spelling the procedure fetches the
     // installer with: the object command of the AWS CLI over the bucket's `s3://` address, the
     // downloader over its HTTPS address, and the transfer program saving it under a path of
-    // its own.
+    // its own — and, for each client, along how the invocation spells the destination.
     let rows: &[(&str, String)] = &[
         (
             "the AWS CLI's object copy over the bucket's s3 address",
@@ -226,6 +234,27 @@ async fn the_published_installer_is_fetched_by_the_programs_its_procedure_names(
             "#!/bin/bash\ncurl -o /tmp/install \
              https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install\n\
              chmod +x /tmp/install\n/tmp/install auto\n"
+                .to_string(),
+        ),
+        (
+            "the transfer program with its destination grouped behind its other flags",
+            "#!/bin/bash\ndnf install -y ruby\ncurl -fsSo /tmp/cd-install \
+             https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install\n\
+             chmod +x /tmp/cd-install && /tmp/cd-install auto\n"
+                .to_string(),
+        ),
+        (
+            "the transfer program with its destination joined to the grouped option",
+            "#!/bin/bash\ncurl -sSLo/opt/agent-install \
+             https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install\n\
+             chmod +x /opt/agent-install\n/opt/agent-install auto\n"
+                .to_string(),
+        ),
+        (
+            "the downloader with its destination grouped behind its quiet flag",
+            "#!/bin/bash\nwget -qO /var/tmp/agent-install \
+             https://aws-codedeploy-us-west-2.s3.us-west-2.amazonaws.com/latest/install\n\
+             chmod +x /var/tmp/agent-install && /var/tmp/agent-install auto\n"
                 .to_string(),
         ),
     ];

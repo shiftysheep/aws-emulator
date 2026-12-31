@@ -324,6 +324,10 @@ async fn a_created_event_api_is_answered_from_the_record_the_reader_reports() {
             http, realtime,
             "case {case:?}: expected the two endpoints on sockets of their own, got {api:?}"
         );
+        assert_ne!(
+            http, realtime,
+            "case {case:?}: expected the two endpoints on sockets of their own, got {api:?}"
+        );
 
         // The configuration comes back as it was sent: every provider and every
         // auth-mode list, in order.
@@ -449,21 +453,21 @@ async fn an_identical_request_creates_a_second_independent_api() {
 /// type the API's own providers do not set up is refused, on every one of the three
 /// lists, and the refused create persists nothing.
 ///
-/// The refusal is AppSync's own fixed sentence naming the CALL that list authorizes
+/// The refusal is AppSync's own fixed sentence naming the AUTHORIZATION that list carries
 /// (`state::invalid_event_config_auth_message`), so it states neither the member nor the
 /// type the request named.
 #[tokio::test]
 async fn an_auth_mode_outside_the_configured_providers_is_refused() {
     let router = router();
 
-    // The rows differ along the member that carries the offending mode — with the call
-    // its refusal names, as the model's three lists map onto AppSync's sentence — and
-    // along the type it names: every modelled type the one configured provider does not
-    // set up.
-    for (member, call) in [
-        ("connectionAuthModes", "connect"),
-        ("defaultPublishAuthModes", "publish"),
-        ("defaultSubscribeAuthModes", "subscribe"),
+    // The rows differ along the member that carries the offending mode — with the
+    // authorization its refusal names it by, which AppSync words per list rather than
+    // alike — and along the type it names: every modelled type the one configured provider
+    // does not set up.
+    for (member, authorization) in [
+        ("connectionAuthModes", "connect auth"),
+        ("defaultPublishAuthModes", "default publish auth"),
+        ("defaultSubscribeAuthModes", "default subscribe auth type"),
     ] {
         for unconfigured in AUTHENTICATION_TYPES.iter().filter(|ty| **ty != "API_KEY") {
             let case = format!("{member} naming {unconfigured}");
@@ -488,8 +492,8 @@ async fn an_auth_mode_outside_the_configured_providers_is_refused() {
             );
             assert_eq!(
                 answer.message,
-                format!("Event API configuration {call} auth contains an invalid auth type."),
-                "case {case}: expected the sentence naming the {call} call, got {answer:?}"
+                format!("Event API configuration {authorization} contains an invalid auth type."),
+                "case {case}: expected the sentence naming {authorization:?}, got {answer:?}"
             );
             assert!(
                 !answer.message.contains(member) && !answer.message.contains(*unconfigured),

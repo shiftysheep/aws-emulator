@@ -167,8 +167,9 @@ impl Emulator {
     /// work the services own — a load balancer's own health-check clock among it — runs while
     /// a row waits for what that work decides.
     fn rest(&self, span: Duration) {
-        self.runtime
-            .block_on(async move { ::tokio::time::sleep(span).await });
+        crate::sized_thread::driving(&self.runtime, async move {
+            ::tokio::time::sleep(span).await;
+        });
     }
 
     /// One request at `signing_name`'s endpoint, as `(status, body)`.

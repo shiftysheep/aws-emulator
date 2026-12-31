@@ -173,6 +173,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // A delete this account has ALREADY asked for is accepted and answers the table in the
+        // state it is in — `deleting` while the move is still owed, the terminal `deleted`
+        // once it has been made — rather than being refused: that work is under way or done,
+        // so a retry or a cleanup that runs twice is told so, exactly as a repeat
+        // `DeleteTransitGateway` is ([`crate::ops::delete_transit_gateway`]). Answered before
+        // the parts below are asked about, because a table on its way out holds none of them.
+        if store.transit_gateway_route_table_deletion_was_recorded(route_table_id) {
+            if input.dry_run.unwrap_or(false) {
+                return Err(state::dry_run_operation());
+            }
+            return Ok(DeleteTransitGatewayRouteTableOutput {
+                transit_gateway_route_table: Some(route_table),
+            });
+        }
+
         // A DEFAULT route table is the transit gateway's own rather than the caller's: the
         // gateway's create is what made it ("we create a default transit gateway route table
         // and use it as the default association route table", `CreateTransitGateway`) and the
@@ -217,32 +232,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::dry_run_operation());
         }
 
-        let Some(mut deleted) = remove_transit_gateway_route_table(&mut store, route_table_id)
+        let Some(deleted) = store.begin_transit_gateway_route_table_deletion(route_table_id)
         else {
             // Unreachable: the table was resolved above and the store is locked throughout.
-            // Kept so a removal that found nothing can never read as a 200 over a table the
-            // store still holds.
+            // Kept so a delete that found nothing can never read as a 200 over a table the
+            // store never moved.
             return Err(state::internal_error(
-                "the transit gateway route table checked a moment ago could not be removed",
+                "the transit gateway route table checked a moment ago could not be deleted",
             ));
         };
         // "Information about the deleted transit gateway route table"
         // (`DeleteTransitGatewayRouteTableResult$TransitGatewayRouteTable`) as this call
         // leaves it: the `TransitGatewayRouteTableState` member a deletion puts a table into
-        // is `deleting`, so that is the state the answer carries rather than the one the
-        // table held before the call.
-        deleted.state = Some(TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETING.to_string());
+        // is `deleting`, which is the state the one writer of that move left on the record —
+        // so the answer carries the stored state rather than one written here.
         Ok(DeleteTransitGatewayRouteTableOutput {
             transit_gateway_route_table: Some(deleted),
         })
     }
 }
-
-/// A transit gateway route table a delete has been asked for: the
-/// `TransitGatewayRouteTableState` enum's `deleting` member
-/// (`smithy_query(query="shape",shape="TransitGatewayRouteTableState")`), which is the state
-/// this operation answers the table it removed with.
-const TRANSIT_GATEWAY_ROUTE_TABLE_STATE_DELETING: &str = "deleting";
 
 /// The refusal a route table one of its gateway's default roles names answers: HTTP 400
 /// `IncorrectState`, naming the table, the role it holds and the gateway that owns it.
@@ -266,73 +274,4 @@ fn default_route_table_of_its_gateway(
             .unwrap_or_default(),
         transit_gateway_id = route_table.transit_gateway_id.as_deref().unwrap_or_default(),
     ))
-}
-
-/// Take the route table `route_table_id` out of the store, with everything stored as a PART
-/// of that table, and answer the record as it was held — or `None` when the store holds no
-/// such table.
-///
-/// What goes with the table, and why:
-///
-/// * the `available` move the clock may still have owed it, so nothing can move a table the
-///   store no longer holds into a state;
-/// * the route propagations into it and the prefix list references it held, which are entries
-///   IN that table and name no other — a table the store does not hold holds no entries, and
-///   leaving them would keep their bytes charged against the store's budget for ever.
-///
-/// Each removal gives back exactly the bytes its own writer charged
-/// ([`crate::state::transit_gateway_route_table_payload_bytes`],
-/// [`crate::state::STORED_RECORD_OVERHEAD_BYTES`] and
-/// [`crate::state::transit_gateway_prefix_list_reference_payload_bytes`]), so the charge and
-/// the release cannot drift apart.
-fn remove_transit_gateway_route_table(
-    store: &mut crate::state::ComAmazonawsEc2Amazonec2State,
-    route_table_id: &str,
-) -> Option<TransitGatewayRouteTable> {
-    use crate::state;
-
-    let route_table = store.transit_gateway_route_tables.remove(route_table_id)?;
-    store.release_stored_bytes(state::transit_gateway_route_table_payload_bytes(
-        &route_table,
-    ));
-    store
-        .transit_gateway_route_table_available_at
-        .remove(route_table_id);
-    // The static routes the table held, which are resources OF it and name no other table.
-    store.remove_transit_gateway_routes_of(route_table_id);
-
-    let propagations: Vec<(String, String)> = store
-        .transit_gateway_propagations
-        .keys()
-        .filter(|(table, _)| table == route_table_id)
-        .cloned()
-        .collect();
-    for key in propagations {
-        if store.transit_gateway_propagations.remove(&key).is_some() {
-            store.release_stored_bytes(state::STORED_RECORD_OVERHEAD_BYTES);
-        }
-    }
-
-    let references: Vec<(String, String)> = store
-        .transit_gateway_prefix_list_references
-        .keys()
-        .filter(|(table, _)| table == route_table_id)
-        .cloned()
-        .collect();
-    for (table, prefix_list_id) in references {
-        if store
-            .transit_gateway_prefix_list_references
-            .remove(&(table.clone(), prefix_list_id.clone()))
-            .is_some()
-        {
-            store.release_stored_bytes(
-                state::transit_gateway_prefix_list_reference_payload_bytes(
-                    &table,
-                    &prefix_list_id,
-                ),
-            );
-        }
-    }
-
-    Some(route_table)
 }

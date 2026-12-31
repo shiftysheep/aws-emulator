@@ -4,11 +4,11 @@
 //! reports, end to end over the wire.
 //!
 //! ONE rule, asserted over a table: **a period an evaluation reports as graded is one its range
-//! really covered, so the instant it reports as the one it queried the series at falls INSIDE the
-//! span that range ends with: every period the record names opens at or before that instant, and
-//! the newest of them ends no later than the end of the granule that instant falls in** —
-//! `startDate <= evaluatedDatapoints[].timestamp <= queryDate < max(evaluatedDatapoints[].timestamp)
-//! + period + granule` in the machine-readable half of the decision ("An explanation for the alarm
+//! really covered AND one that had CLOSED when it ran, so the instant it reports as the one it
+//! queried the series at is a watermark the whole graded span lies behind: every period the record
+//! names opens at or before that instant, and the newest of them ENDS at or before it** —
+//! `startDate <= evaluatedDatapoints[].timestamp < max(evaluatedDatapoints[].timestamp) + period <=
+//! queryDate` in the machine-readable half of the decision ("An explanation for the alarm
 //! state, in JSON format.", `smithy_query(query="shape",shape="MetricAlarm")`), and in the
 //! same document as `DescribeAlarmHistory` records it ("Data about the alarm, in JSON format.",
 //! `smithy_query(query="shape",shape="AlarmHistoryItem")`).
@@ -16,8 +16,9 @@
 //! A period is aggregated into one datapoint out of EVERY observation stamped inside it —
 //! "CloudWatch aggregates all data points with time stamps that fall within each one-hour period"
 //! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — so which period an observation
-//! belongs to is decided by its own time stamp, and a period an evaluation grades is one its
-//! rolling range has already reached. That is what makes the query instant a watermark a client
+//! belongs to is decided by its own time stamp, and a period an evaluation grades is one whose own
+//! boundary has passed: a period the clock is still inside is still being published into, so what
+//! it holds now is not what it will hold. That is what makes the query instant a watermark a client
 //! can reconcile an alarm decision against the metric data with.
 //!
 //! The rows differ along what the rule generalises over: the length of the period (10, 20, 30 and
@@ -25,15 +26,17 @@
 //! a window, the comparison operator, the state the evaluation computed, how many windows it
 //! grades and how many of them hold a real datapoint, and the `TreatMissingData` arm. The second
 //! test is the other side of the same rule: a datapoint published into the period the clock is in
-//! is graded by the next evaluation, that range advancing into the period rather than waiting for
-//! its boundary to pass.
+//! decides nothing while that period is open, and is graded by the first evaluation after its
+//! boundary has passed.
+
+use std::time::Instant;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     build_router, document_instant_secs, graded_window_stamp, now_secs, ok, wait_for_evaluation,
-    wait_for_period_room,
+    wait_for_period_room, LOOK_INTERVAL, WORK_WAIT,
 };
 
 /// The customer namespace every row of the table watches.
@@ -247,14 +250,11 @@ fn graded_instants(record: &Value) -> Vec<f64> {
 }
 
 /// Assert THE RULE over one decision record: every period it says it graded is one the range it
-/// read covered — opening at or before the instant the evaluation queried the series at, and the
-/// newest of them ending no later than the end of the granule that instant falls in — and every
-/// instant it names is the start of one of the alarm's periods.
+/// read covered and one that had CLOSED — opening at or before the instant the evaluation queried
+/// the series at, and ENDING at or before it — and every instant it names is the start of one of
+/// the alarm's periods.
 fn assert_query_is_the_watermark(case: &str, what: &str, record: &Value, period: f64) {
     let query_date = instant_of(case, record, "queryDate");
-    // The granule the rolling range of these alarms is read at is the period itself: every period
-    // below is no wider than the minute a regular-resolution series has values at.
-    let range_end = (query_date / period).ceil() * period;
     assert_eq!(
         record.get("period").and_then(Value::as_f64),
         Some(period),
@@ -273,9 +273,9 @@ fn assert_query_is_the_watermark(case: &str, what: &str, record: &Value, period:
              queried the series at ({query_date}), got {instant} in {record}"
         );
         assert!(
-            instant + period <= range_end + INSTANT_TOLERANCE_SECS,
-            "case {case:?}: {what} must not report a period reaching past the end of the range it \
-             read ({range_end}), got the bucket ending {} in {record}",
+            instant + period <= query_date + INSTANT_TOLERANCE_SECS,
+            "case {case:?}: {what} must not report a period that had not closed when it queried \
+             the series ({query_date}), got the bucket ending {} in {record}",
             instant + period
         );
     }
@@ -392,11 +392,33 @@ async fn an_alarms_query_instant_falls_inside_the_range_the_record_reports() {
 const SHORTEST_PERIOD_SECS: i32 = 10;
 
 /// How much of the period must still be ahead when the datapoint is published: enough for the
-/// evaluation the publish makes due to be read while that period is STILL OPEN.
+/// state to be read back while that period is STILL OPEN.
 const OPEN_WINDOW_ROOM_SECS: f64 = 5.0;
 
+/// The metric alarm `name` as `DescribeAlarms` reports it.
+async fn described(router: &MultiServiceRouter, name: &str) -> Value {
+    let described = ok(router, "DescribeAlarms", &json!({"AlarmNames": [name]})).await;
+    described["MetricAlarms"][0].clone()
+}
+
+/// Look at `name` until it reports `wanted`, and answer the document it then read — a wait on the
+/// CONDITION with a generous deadline, so nothing here depends on how fast the host gets from a
+/// period's boundary to the evaluation that follows it.
+async fn until_state(router: &MultiServiceRouter, name: &str, wanted: &str) -> Value {
+    let deadline = Instant::now() + WORK_WAIT;
+    loop {
+        let alarm = described(router, name).await;
+        if alarm.get("StateValue").and_then(Value::as_str) == Some(wanted)
+            || Instant::now() >= deadline
+        {
+            return alarm;
+        }
+        tokio::time::sleep(LOOK_INTERVAL).await;
+    }
+}
+
 #[tokio::test]
-async fn a_datapoint_of_the_period_the_clock_is_in_is_graded_by_the_next_evaluation() {
+async fn a_datapoint_of_the_period_the_clock_is_in_is_graded_once_that_period_closes() {
     let router = build_router();
     let name = "unclosed-period";
     let period = f64::from(SHORTEST_PERIOD_SECS);
@@ -428,20 +450,31 @@ async fn a_datapoint_of_the_period_the_clock_is_in_is_graded_by_the_next_evaluat
     )
     .await;
 
-    // The rolling range advances into the period that datapoint landed in, so the evaluation the
-    // publish made due grades it as it stands — and the instant it reports is the start of the
+    // While the period that datapoint landed in is still open it is still being published into, so
+    // nothing of it is graded and the breach cannot have decided the alarm. Read only while that
+    // period really is still open — a host slow enough to have crossed the boundary has closed it,
+    // which is the other half of the rule.
+    if now_secs() < open_window_start + period {
+        let reported = described(&router, name).await;
+        assert_ne!(
+            reported.get("StateValue").and_then(Value::as_str),
+            Some("ALARM"),
+            "the period the datapoint landed in closes at {}, so while the clock is inside it \
+             nothing of it is graded; got {reported}",
+            open_window_start + period
+        );
+    }
+
+    // And once that period HAS closed, the first evaluation after its boundary grades exactly the
     // bucket the datapoint was really stamped in.
-    wait_for_evaluation();
-    let described = ok(&router, "DescribeAlarms", &json!({"AlarmNames": [name]})).await;
-    let reported = &described["MetricAlarms"][0];
+    let reported = until_state(&router, name, "ALARM").await;
     assert_eq!(
         reported.get("StateValue").and_then(Value::as_str),
         Some("ALARM"),
-        "the datapoint of the period the clock is in must be graded by the evaluation its publish \
-         made due, got {reported}"
+        "the datapoint must be graded once the period it landed in has closed, got {reported}"
     );
     let case = "a datapoint published into the period the clock was in";
-    let record = reason_data(case, reported);
+    let record = reason_data(case, &reported);
     assert_eq!(
         graded_instants(&record),
         vec![open_window_start],

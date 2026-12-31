@@ -29,6 +29,7 @@ pub mod action_resource_types;
 pub mod attached_policy_order;
 pub mod authorization;
 pub mod clearable_setting;
+pub mod console_locales;
 pub mod credential_report;
 pub mod deleted_entity_principals;
 pub mod emulator_clock;
@@ -61,6 +62,7 @@ pub mod role_templates;
 /// What this account knows about a role having been USED, which is the detail a reader of a
 /// role reports as its `RoleLastUsed`: recorded by the service that acted as the role.
 pub mod role_use;
+pub mod saml_provider_arn_identity;
 /// The trust-policy document a service-linked role carries: the text the linked service
 /// publishes for its own role, which is not uniform across services.
 pub mod service_linked_role_trust_documents;
@@ -103,6 +105,7 @@ pub use account_summary::*;
 pub use action_resource_types::*;
 pub use attached_policy_order::*;
 pub use clearable_setting::*;
+pub use console_locales::*;
 pub use credential_report::*;
 pub use deleted_entity_principals::*;
 pub use emulator_clock::*;
@@ -129,6 +132,7 @@ pub use policy_statement_grammar::*;
 pub use reported_entities::*;
 pub use reported_services::*;
 pub use role_templates::*;
+pub use saml_provider_arn_identity::*;
 pub use service_linked_role_trust_documents::*;
 pub use service_specific_credential_mint::*;
 pub use signin_session_duration::*;
@@ -2645,8 +2649,9 @@ pub const ARN_UNPARSEABLE: &str = "Invalid ARN:  Could not be parsed!";
 
 /// Whether `value` is an ARN whose IDENTIFIER is past the length IAM publishes for the
 /// resource it addresses, whichever of the resources a member taking an ARN can be given —
-/// an identity ([`entity_arn_identifier_past_published_length`]) or a managed policy
-/// ([`policy_arn_identifier_past_published_length`]).
+/// an identity ([`entity_arn_identifier_past_published_length`]), a managed policy
+/// ([`policy_arn_identifier_past_published_length`]) or a SAML provider
+/// ([`saml_provider_arn_identifier_past_published_length`]).
 ///
 /// The reading that comes FIRST wherever one member admits an ARN of more than one resource
 /// kind, stated once here so such a member cannot read the two kinds differently. A value
@@ -2657,6 +2662,7 @@ pub const ARN_UNPARSEABLE: &str = "Invalid ARN:  Could not be parsed!";
 pub fn arn_identifier_past_published_length(value: &str) -> bool {
     entity_arn_identifier_past_published_length(value)
         || policy_arn_identifier_past_published_length(value)
+        || saml_provider_arn_identifier_past_published_length(value)
 }
 
 /// How IAM refuses a value that IS a well-formed ARN but names a resource the member
@@ -2667,6 +2673,30 @@ pub fn arn_identifier_past_published_length(value: &str) -> bool {
 /// `EntityArn` of the wrong resource type with, shared from here for the same reason
 /// [`ARN_UNPARSEABLE`] is.
 pub const ARN_WRONG_RESOURCE_TYPE: &str = "Invalid resource type in ARN";
+
+/// The service namespace every ARN this service addresses a resource of carries in its third
+/// field — IAM's own (`arn:<partition>:iam::<account>:<resource>`).
+const IAM_SERVICE_NAMESPACE: &str = "iam";
+
+/// How IAM refuses a value that IS a well-formed ARN but names a resource of ANOTHER SERVICE
+/// than the one whose resources the member addresses.
+///
+/// The counterpart of [`ARN_WRONG_RESOURCE_TYPE`] one stage earlier: IAM reads an ARN field by
+/// field, so the SERVICE that owns the named resource is decided before its resource type is,
+/// and each stage states its own fixed sentence. Measured wording, and it quotes neither the
+/// member nor the value. Which stages a member is read in follows from that member's own
+/// recorded answers, exactly as [`ARN_UNPARSEABLE`]'s layer does.
+pub const ARN_WRONG_SERVICE: &str = "Invalid service in ARN";
+
+/// Whether the ARN `value` names a resource of another service than IAM.
+///
+/// Read through this crate's one ARN parse, so the service field is taken the same way every
+/// other reading of an ARN takes it. A value that is not a well-formed ARN at all answers
+/// `false`: it named no service to be the wrong one, and the reading that rejects it is the
+/// parser's own ([`is_arn`], [`arn_identifier_past_published_length`]).
+pub fn arn_names_another_service(value: &str) -> bool {
+    ::service_common::arn::parse(value).is_some_and(|parsed| parsed.vendor != IAM_SERVICE_NAMESPACE)
+}
 
 /// How IAM refuses an ARN supplied for a member that names a TEMPLATE when that ARN
 /// carries an account number.

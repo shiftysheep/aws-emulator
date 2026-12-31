@@ -24,9 +24,13 @@
 //! page-size and absent-member refusals are `refusal_wording`, and the
 //! broker-level state refusals are `cluster_delete_state_guard`.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
-use crate::kafka_harness::{pct, ClusterRequest, Emulator, Reply, ACCOUNT, REGION};
+use crate::kafka_harness::{
+    hold_until, pct, poll_until_active, ClusterRequest, Emulator, Owed, Reply, ACCOUNT, REGION,
+};
 
 /// What MSK answers an operation that models `NotFoundException` for a reference
 /// it holds no resource for: fixed text end to end. The apostrophe is U+2019, as
@@ -585,7 +589,10 @@ async fn the_bootstrap_endpoint_reader_refuses_a_cluster_without_brokers_in_the_
     ];
 
     for (case, request) in rows {
-        let arn = emulator.create_ok(&request).await;
+        // The cluster is held in the phase it was created in, so the refusal below
+        // and the read that names the state it quotes are both taken inside that
+        // one phase however long each call takes.
+        let arn = emulator.create_held_creating(&request).await;
         let reply = emulator.bootstrap_brokers(&arn).await;
         assert_eq!(
             (reply.status, reply.error_code()),
@@ -616,6 +623,18 @@ async fn the_bootstrap_endpoint_reader_refuses_a_cluster_without_brokers_in_the_
             !reply.error_message().contains(arn.as_str()),
             "case {case}: the refusal must not echo the ARN, got {:?}",
             reply.error_message()
+        );
+
+        // And the phase ENDS: once the activation is due the same reader is served,
+        // so the refusal belongs to the phase and not to the cluster.
+        hold_until(&emulator, Owed::ClusterActivation(&arn), Duration::ZERO);
+        poll_until_active(&emulator, &arn, case).await;
+        let served = emulator.bootstrap_brokers(&arn).await;
+        assert_eq!(
+            served.status, 200,
+            "case {case}: expected the bootstrap reader to be served once the cluster is ACTIVE, \
+             got {} {}",
+            served.status, served.body
         );
     }
 }

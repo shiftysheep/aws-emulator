@@ -360,32 +360,35 @@ async fn one_budget_is_spent_across_the_queries_of_a_request_in_order() {
 }
 
 #[tokio::test]
-async fn a_budget_above_the_datapoints_one_page_answers_with_is_capped_at_them() {
+async fn the_ceiling_itself_is_the_widest_budget_one_page_answers_with() {
     let router = build_router();
     let end = window_end();
     // "a total of as many as 100,800 data points" (`GetMetricData`) — the datapoints of a
     // request's range one page answers with, which is also the default `MaxDatapoints` takes.
     const PAGE: u64 = 100_800;
-    // Two minute slots more than one page carries, so a budget above the ceiling still leaves
-    // the range to a second page: the range is wider than a page, not the budget's to widen.
+    // Two minute slots more than one page carries, so even the widest budget leaves the range to
+    // a second page: the range is wider than a page, not the budget's to widen.
     let slots = PAGE + 2;
     #[allow(clippy::cast_precision_loss)]
     let start = end - slots as f64 * 60.0;
 
-    // The rows differ along how far above the ceiling the budget reaches: just past it, the
-    // widest value the member's own type carries, and the ceiling itself as the control.
+    // The rows differ along how the request names that budget: the ceiling itself, and no budget
+    // at all — which takes the same number as its documented default. A budget ABOVE the ceiling
+    // is no page size at all and is refused against that bound
+    // (`crate::metric_data_datapoint_budget_ceiling`).
     for (case, budget) in [
-        ("the ceiling itself", PAGE),
-        ("one datapoint past it", PAGE + 1),
-        ("the widest budget the member can carry", u64::from(i32::MAX.unsigned_abs())),
+        ("the ceiling itself", Some(PAGE)),
+        ("no budget at all, which takes the default", None),
     ] {
-        let request = json!({
+        let mut request = json!({
             "MetricDataQueries": [query("m1", "Capped", 60, "Maximum")],
             "StartTime": start,
             "EndTime": end,
             "ScanBy": "TimestampAscending",
-            "MaxDatapoints": budget,
         });
+        if let Some(budget) = budget {
+            request["MaxDatapoints"] = json!(budget);
+        }
         let first = ok(&router, "GetMetricData", &request).await;
         let statuses: Vec<String> = answered(&first)
             .into_iter()

@@ -20,7 +20,8 @@
 //!   none reports none;
 //! * `OutputKeys` selects among them ("if none are provided, the API will return all
 //!   outputs of the provisioned product") and `PageSize`/`PageToken` page over the
-//!   selection without dropping or repeating one;
+//!   selection without dropping or repeating one, while a key the provisioned product
+//!   holds no output for is refused as a wrong parameter naming that key;
 //! * a provisioned product no provisioning of which has SUCCEEDED yet has no outputs to
 //!   report, and the question is refused rather than answered with an empty list;
 //! * terminating a provisioned product tears that stack down, unless the request asks for
@@ -608,10 +609,9 @@ async fn output_keys_select_and_the_page_size_bounds_what_is_reported() {
         "case {case:?}: expected the four declared outputs beside the launch's stack, got {all:?}"
     );
 
-    // One key, two keys, the key the launch's own stack is reported under, and a key the
-    // stack declares no output for: the keys SELECT, so a key that names nothing selects
-    // nothing.
-    let selections: [(&str, Vec<&str>, Vec<&str>); 5] = [
+    // One key, two keys, and the key the launch's own stack is reported under: the keys
+    // SELECT among the outputs the provisioned product holds.
+    let selections: [(&str, Vec<&str>, Vec<&str>); 3] = [
         ("one key", vec!["Beta"], vec!["Beta"]),
         ("two keys", vec!["Alpha", "Delta"], vec!["Alpha", "Delta"]),
         (
@@ -619,12 +619,6 @@ async fn output_keys_select_and_the_page_size_bounds_what_is_reported() {
             vec![STACK_ARN_OUTPUT],
             vec![STACK_ARN_OUTPUT],
         ),
-        (
-            "a key no output carries",
-            vec!["Gamma", "Epsilon"],
-            vec!["Gamma"],
-        ),
-        ("only keys no output carries", vec!["Epsilon"], vec![]),
     ];
     for (selection, keys, wanted) in selections {
         let mut request = addressed.clone();
@@ -643,6 +637,42 @@ async fn output_keys_select_and_the_page_size_bounds_what_is_reported() {
         assert_eq!(
             reported, wanted,
             "case {case:?}/{selection}: expected {wanted:?} for keys {keys:?}, got {reported:?}"
+        );
+    }
+
+    // A key the provisioned product holds no output for is not a selection of nothing: it
+    // is a wrong parameter, and the refusal names the member and the keys that are not
+    // among the product's outputs, in the order the request listed them.
+    let refused_rows: [(&str, Vec<&str>, &str); 3] = [
+        ("only a key no output carries", vec!["Epsilon"], "Epsilon"),
+        (
+            "a key no output carries beside one that is",
+            vec!["Gamma", "Epsilon"],
+            "Epsilon",
+        ),
+        (
+            "two keys no output carries",
+            vec!["Zeta", "Epsilon"],
+            "Zeta, Epsilon",
+        ),
+    ];
+    for (selection, keys, named) in refused_rows {
+        let mut request = addressed.clone();
+        request["OutputKeys"] = json!(keys);
+        let (status, body) = get_outputs(&router, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}/{selection}: expected {request} to be refused, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParametersException",
+            "case {case:?}/{selection}: expected the modelled parameter error, got {body}"
+        );
+        assert_eq!(
+            message(&body),
+            format!("Invalid OutputKeys: {named}"),
+            "case {case:?}/{selection}: expected the refusal to name {named}, got {body}"
         );
     }
 
@@ -719,8 +749,13 @@ async fn output_keys_select_and_the_page_size_bounds_what_is_reported() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidParametersException",
-        "case {case:?}/bad token: expected the parameter error, got {body}"
+        "ValidationException",
+        "case {case:?}/bad token: expected the token's own validation refusal, got {body}"
+    );
+    assert_eq!(
+        message(&body),
+        "not-a-token is not a valid NextToken.",
+        "case {case:?}/bad token: expected the unissued-token sentence, got {body}"
     );
 }
 

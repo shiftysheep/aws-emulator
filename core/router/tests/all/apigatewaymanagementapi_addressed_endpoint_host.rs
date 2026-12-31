@@ -365,7 +365,9 @@ fn one_addressed_endpoint_is_read_by_the_stage_authority_and_the_connection_scop
                 .enable_io()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async { every_addressing_is_read_once().await });
+            crate::sized_thread::driving(&runtime, async {
+                every_addressing_is_read_once().await;
+            });
         })
         .expect("spawn the sized thread")
         .join()

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDesignation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDesignation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDesignation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +138,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDesignation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDesignationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDesignation"))
+        let _ = ctx;
+        use crate::state::{
+            not_permitted_message, now_ms, ResourceKind, DESIGNATION_DELETION_PROTECTED_MESSAGE,
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteDesignationErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, as it does for every domain-scoped call: a permission is
+        // held ON a domain, so a caller holds none on an identifier this store serves no
+        // domain for, and the request is denied before any resource is resolved rather than
+        // reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(DeleteDesignationErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The domain and the designation are resolved by the very rules `GetDesignation`
+        // reads them by, so a designation a delete has already removed, one of another domain
+        // and one nothing created are all answered the same way.
+        let domain = store
+            .live_domain_mut(&input.domain_identifier)
+            .ok_or_else(|| {
+                DeleteDesignationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+        let protected = domain
+            .designations
+            .get(&input.identifier)
+            .map(|designation| designation.deletion_protection)
+            .ok_or_else(|| {
+                DeleteDesignationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Designation.not_found_message(),
+                    },
+                )
+            })?;
+
+        // "The call fails if the designation has deletionProtection enabled" (smithy_query
+        // query="doc" shape="DeleteDesignation"): the request conflicts with the state the
+        // designation is in, and it stays readable until an update clears the protection.
+        // Checked BEFORE the removal, so a refused delete leaves the store as it was. The
+        // operation's other documented blocker — a project member still holding the
+        // designation — has no record to read here: a membership naming a designation
+        // resource is not something this service stores yet, so no member holds one.
+        if protected {
+            return Err(DeleteDesignationErrorModeled::ConflictException(
+                ConflictException {
+                    message: DESIGNATION_DELETION_PROTECTED_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // The designation is GONE from the domain that held it, so every report of it — the
+        // read, the listing — answers from a store that no longer has it.
+        domain.designations.remove(&input.identifier);
+        Ok(DeleteDesignationOutput {})
     }
 }

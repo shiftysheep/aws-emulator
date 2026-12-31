@@ -513,6 +513,38 @@ fn resolved_change(
                     architecture = instance.architecture,
                 )));
             }
+            // And the interfaces the instance ALREADY holds have to be ones the new type's cards
+            // can serve: the ENA queues an attachment was given are a configuration of the card
+            // the instance's type publishes, so a resize to a type whose card hands one interface
+            // fewer queues than an attached one holds ("the maximum number of the ENA queues for
+            // each interface", `NetworkCardInfo$MaximumEnaQueueCountPerInterface`) would leave the
+            // instance with an interface its hardware could not carry, and no count is silently
+            // reduced. Refused in the sentence of THIS class
+            // ([`crate::state::ena_queue_count_above_instance_type_maximum`]) — the request names
+            // no count of its own, so what the refusal is about is the type it asks for — naming
+            // that type, the card and the figure the type publishes; an attachment that holds no
+            // count of its own takes the new type's default and bounds nothing.
+            for attachment in store
+                .attached_network_interface_records(instance_id)
+                .into_iter()
+                .filter_map(|interface| interface.attachment.as_ref())
+            {
+                let Some(count) = attachment.ena_queue_count else {
+                    continue;
+                };
+                let network_card_index = attachment.network_card_index.unwrap_or_default();
+                if let Some(maximum) =
+                    state::ena_queue_limit_per_interface(&requested, network_card_index)
+                {
+                    if count > maximum {
+                        return Err(state::ena_queue_count_above_instance_type_maximum(
+                            network_card_index,
+                            maximum,
+                            &requested,
+                        ));
+                    }
+                }
+            }
             bytes.charge = requested.len();
             bytes.refund = instance.instance_type.len();
             Change::InstanceType(requested)

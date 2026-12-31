@@ -15,15 +15,18 @@ use std::time::Duration;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     cluster_not_found_message, CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE,
-    CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE, CLUSTER_ACTIVATION_DELAY,
-    MAX_CAPABILITIES_PER_CLUSTER, RESOURCE_NOT_FOUND_MESSAGE,
+    CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE, MAX_CAPABILITIES_PER_CLUSTER,
+    RESOURCE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 // The harness every suite in this test binary shares, declared once in
 // `tests/all/wire.rs`: the router under test, one request, and the answer reduced
 // to what a client branches on.
-use crate::wire::{call, emulator, encode_label, is_uuid_shaped, read_until, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, hold_cluster_activation,
+    hold_cluster_creating, is_uuid_shaped, read_until, Answer,
+};
 
 const REGION: &str = "us-west-2";
 
@@ -360,8 +363,10 @@ async fn a_created_capability_reads_back_exactly_as_stored() {
             capability(&created)["health"]
         );
 
-        // THE ROUND TRIP: the describe is the same object, status aside (which the
-        // clock may already have moved).
+        // THE ROUND TRIP: the describe is the same object, status aside — and the
+        // software version that goes with it, which a capability reports once the clock
+        // has carried it to its running status and which the create therefore answers
+        // without.
         let described = describe_capability(&router, cluster, name).await;
         assert_eq!(
             described.status, 200,
@@ -372,6 +377,7 @@ async fn a_created_capability_reads_back_exactly_as_stored() {
         for value in [&mut from_create, &mut from_describe] {
             if let Some(object) = value.as_object_mut() {
                 object.remove("status");
+                object.remove("version");
             }
         }
         assert_eq!(
@@ -974,9 +980,10 @@ async fn a_new_capability_reports_creating_and_becomes_active_once_the_clock_owe
 /// `tests/all/capability_reported_facts.rs` covers.
 #[tokio::test]
 async fn a_cluster_that_is_not_active_yet_cannot_take_a_capability() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     // Rows differ along the cluster name, created and then used immediately — within
-    // the CREATING span the clock owes the cluster.
+    // the CREATING span the clock owes the cluster, which is DRIVEN rather than raced
+    // ([`hold_cluster_creating`]).
     for cluster in ["too-soon", "Too_Soon-2"] {
         let created = call(
             &router,
@@ -995,6 +1002,7 @@ async fn a_cluster_that_is_not_active_yet_cannot_take_a_capability() {
             created.status, 200,
             "case {cluster:?}: setup CreateCluster, got {created:?}"
         );
+        hold_cluster_creating(&engine, REGION, cluster);
 
         let answer = create_capability(&router, cluster, &minimal_request("early", "KRO")).await;
         assert_eq!(
@@ -1003,7 +1011,14 @@ async fn a_cluster_that_is_not_active_yet_cannot_take_a_capability() {
             "case {cluster:?}: a CREATING cluster cannot take a capability, got {answer:?}"
         );
 
-        tokio::time::sleep(CLUSTER_ACTIVATION_DELAY + Duration::from_millis(250)).await;
+        // The clock is moved PAST the instant the cluster was owed `ACTIVE` at, so the
+        // next call materialises that move rather than the case waiting for it.
+        hold_cluster_activation(
+            &engine,
+            REGION,
+            cluster,
+            std::time::SystemTime::now() - Duration::from_secs(1),
+        );
         let later = create_capability(&router, cluster, &minimal_request("early", "KRO")).await;
         assert_eq!(
             later.status, 200,

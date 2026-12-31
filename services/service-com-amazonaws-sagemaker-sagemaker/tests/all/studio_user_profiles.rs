@@ -422,10 +422,10 @@ async fn describe_user_profile_replays_exactly_what_create_user_profile_stored()
                 continue;
             }
             if member == "UserSettings" {
-                // Every setting the create carried is replayed as stored, beside the one
-                // member SageMaker resolves for every profile; the suite that drives a
-                // profile's settings (`tests/all/studio_user_profile_identity`) pins which
-                // value that member takes.
+                // Every setting the create carried is replayed as stored, and nothing else:
+                // the suite that drives a profile's settings
+                // (`tests/all/studio_user_profile_identity`) pins that a create naming none is
+                // read back with no `UserSettings` member at all.
                 let settings = described
                     .get(member)
                     .and_then(Value::as_object)

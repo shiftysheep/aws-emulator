@@ -423,6 +423,19 @@ fn rsa_scheme(padding_type: &str) -> Option<key_store::RsaEncryptionScheme> {
     Some(scheme)
 }
 
+/// How this service states that an asymmetric decryption did not produce a plaintext: the
+/// one sentence every such failure is refused with, naming neither the key nor the padding
+/// type nor anything else of the request.
+///
+/// A ciphertext carries nothing that says which key or which padding produced it, so the
+/// only thing the service learns from the failure is that THIS key under THIS padding does
+/// not open it — and a sentence that named either would let a caller probe, one refusal at a
+/// time, which key and padding combination a ciphertext it holds belongs to. So the refusal
+/// is value-free, and the caller is pointed at the two things it can change.
+pub const ASYMMETRIC_DECRYPT_FAILED: &str =
+    "Asymmetric decrypt operation failed. Please try again with the correct ciphertext and \
+     decryption parameters.";
+
 /// How this service states what the key store refused an RSA computation with.
 fn rsa_refused(
     key: &key_store::StoredKey,
@@ -443,11 +456,14 @@ fn rsa_refused(
             longest * crypto::HEX_CHARACTERS_PER_BYTE,
             key.key_attributes.key_algorithm
         )),
-        key_store::RsaRefusal::NotThisCiphertext => KeyRefusal::NotUsable(format!(
-            "The data provided is not a ciphertext of key {} with PaddingType \
-             {padding_type}.",
-            key.key_arn
-        )),
+        // Recorded behaviour: a ciphertext the named key cannot unwrap under the named
+        // padding is refused with ONE sentence that carries no value at all — neither the
+        // key nor the padding — because naming either would tell a caller which key and
+        // padding a ciphertext it holds belongs to, which is exactly what unwrapping it
+        // would have told it.
+        key_store::RsaRefusal::NotThisCiphertext => {
+            KeyRefusal::NotUsable(ASYMMETRIC_DECRYPT_FAILED.to_string())
+        }
         key_store::RsaRefusal::Failed => KeyRefusal::Unavailable(format!(
             "The asymmetric computation under key {} could not be performed.",
             key.key_arn

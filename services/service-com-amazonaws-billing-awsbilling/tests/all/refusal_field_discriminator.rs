@@ -83,6 +83,7 @@ fn rows() -> Vec<Row> {
             request: json!({
                 "name": "inverted-period",
                 "sourceViews": [PRIMARY_ARN],
+                "clientToken": "inverted-period",
                 "dataFilterExpression": {
                     "timeRange": { "beginDateInclusive": 2, "endDateInclusive": 1 },
                 },

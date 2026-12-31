@@ -795,3 +795,132 @@ pub(super) fn unstated_retention_periods_as_zero(document: &[u8]) -> Option<Vec<
 /// The count a retention-period element stating no number at all is re-spelled as — see
 /// [`unstated_retention_periods_as_zero`].
 pub(super) const NO_PERIOD: &str = "0";
+
+/// Every ELEMENT a request document of this service states a figure in whose published schema
+/// BOUNDS it at neither end, under the name restXml writes it with.
+///
+/// One element today: a cors rule's cache time ("the time in seconds that your browser is to
+/// cache the preflight response for the specified resource", `CORSRule$MaxAgeSeconds`), which
+/// the model types `integer` and bounds by nothing at all — the shape carries no `@range`
+/// (`smithy_query(query="shape",shape="CORSRule")`). Every other integer element of these
+/// documents states a figure its own member bounds — a retention period, a transition day, an
+/// object size, a page bound — and a figure outside such a bound is that member's own refusal,
+/// which must keep stating the limit it broke rather than being folded onto one.
+///
+/// The fold below is keyed on the element name, so this is the catalog that says which elements
+/// it may touch: an element naming anything else keeps its text exactly as the client sent it.
+pub const XML_UNBOUNDED_INTEGER_DOCUMENT_ELEMENTS: &[&str] = &["MaxAgeSeconds"];
+
+/// `document` with the text of every [`XML_UNBOUNDED_INTEGER_DOCUMENT_ELEMENTS`] element that
+/// states a figure past the WIDTH of the member it binds re-spelled as the figure that member
+/// holds, or `None` when none of them states one (in which case nothing is rewritten and the
+/// original bytes are used).
+///
+/// The lexical space the published schema gives such an element is that of an XML integer —
+/// "a finite-length sequence of decimal digits with an optional leading sign", which is
+/// UNBOUNDED (`crate::state::document_states_an_integer` names that source) — while the member
+/// it binds is a 32-bit `integer`, so a figure written in that space and past that width is a
+/// value the codec cannot build and the whole document would be refused for a schema it
+/// satisfies. S3 SERVES such a document, so the figure is folded onto the largest (or, for a
+/// negative one, the smallest) value the member carries and the request is served under it —
+/// the reading this service already gives a page bound stated past its member's type
+/// (`crate::state::states_a_page_bound_past_the_type`).
+///
+/// Only the TEXT of an element the catalog names changes, and only when that text states an
+/// integer at all: text in no spelling of one is left exactly as it arrived, so the document
+/// really does not validate against the published schema and earns that refusal instead.
+pub(super) fn unbounded_integers_at_the_member_width(document: &[u8]) -> Option<Vec<u8>> {
+    fold_element_text(
+        document,
+        XML_UNBOUNDED_INTEGER_DOCUMENT_ELEMENTS,
+        &|raw| {
+            let spelled = ::std::str::from_utf8(raw).ok()?.trim();
+            // A figure the member's own type holds is handed to the codec exactly as it
+            // arrived, and text that is no integer at all is left for the refusal it earns.
+            if !crate::state::document_states_an_integer(spelled)
+                || spelled.parse::<i32>().is_ok()
+            {
+                return None;
+            }
+            let held = match spelled.starts_with('-') {
+                true => i32::MIN,
+                false => i32::MAX,
+            };
+            Some(held.to_string())
+        },
+    )
+}
+
+/// Whether `document` STATES an element named `element` — a start tag or a self-closing one of
+/// that name, wherever it arrives.
+///
+/// What tells an element the document carries with NO TEXT in it from one it never named: the
+/// text reading ([`super::spelled_in_request`]) answers `None` for both, an element with no text
+/// having no text event to read. Walked with the same XML reader the codec reads a document
+/// with, so markup that merely MENTIONS the name — a comment, a CDATA section — states no
+/// element, which a byte scan of the document could not tell apart.
+pub(super) fn states_element(document: &[u8], element: &str) -> bool {
+    let mut reader = Reader::from_reader(document);
+    reader.config_mut().trim_text(false);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(start)) if start.name().as_ref() == element.as_bytes() => return true,
+            Ok(Event::Empty(empty)) if empty.name().as_ref() == element.as_bytes() => return true,
+            // A document the XML reader cannot walk states nothing this reading reports: such a
+            // body is refused as the document it is not before anything reads it
+            // ([`super::xml_well_formedness_violation`]).
+            Ok(Event::Eof) | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// `document` with every element named `element` — and everything inside it — DROPPED, or
+/// `None` when it names none (in which case nothing is rewritten and the original bytes are
+/// used).
+///
+/// What WITHHOLDS one value of a document from the codec while leaving the rest of the document
+/// for it to read: a value the OPERATION rather than the boundary refuses has to reach the
+/// handler unparsed, and the members beside it still state what the request asked for. The
+/// element is matched by NAME, which is what the codec matches it by too, and every other
+/// element, attribute, comment and CDATA section is written back exactly as it arrived.
+///
+/// The codec is then handed a document whose member is ABSENT, which is what a handler reading
+/// the withheld value tells from a request that really stated none
+/// (`super::spelled_in_request` is where that value still exists).
+pub(super) fn without_element(document: &[u8], element: &str) -> Option<Vec<u8>> {
+    let mut reader = Reader::from_reader(document);
+    reader.config_mut().trim_text(false);
+    let mut writer = Writer::new(Vec::new());
+    let mut dropped = false;
+    // How many elements of that name the walk is INSIDE, whose own children go with them: a
+    // count rather than a flag, so an element of the same name nested inside one being dropped
+    // ends the drop with its OWN end tag and not with the outer element's.
+    let mut dropping = 0usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(start)) if start.name().as_ref() == element.as_bytes() => {
+                dropped = true;
+                dropping += 1;
+            }
+            Ok(Event::Empty(empty)) if empty.name().as_ref() == element.as_bytes() => {
+                dropped = true;
+            }
+            Ok(Event::End(end)) if end.name().as_ref() == element.as_bytes() => {
+                dropping = dropping.saturating_sub(1);
+            }
+            Ok(_) if dropping > 0 => {}
+            Ok(other) => {
+                // The writer writes into a `Vec`, which cannot fail to be written to; a write
+                // that somehow did fail leaves the document exactly as it arrived, which is the
+                // same answer this walk gives for a document it cannot read.
+                writer.write_event(other).ok()?;
+            }
+            // A document the XML reader cannot walk is left for the framework's own parser to
+            // refuse, so the refusal a client sees is the framework's.
+            Err(_) => return None,
+        }
+    }
+    dropped.then(|| writer.into_inner())
+}

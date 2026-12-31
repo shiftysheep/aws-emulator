@@ -362,6 +362,13 @@ pub const CORE_PARAMETER_VALIDATOR_INPUT_SHAPES: &[&str] = &[
     // to answer the same sentence — one code and one wording whichever side of dispatch found
     // the absence.
     "ImportKeyPairRequest",
+    // The VPC PEERING CONNECTION is one of those original VPC objects, and the accept names
+    // the connection by the one member it takes: a request that carries none of it is refused
+    // by the core parameter validator, naming the parameter as the wire spells it. The create
+    // beside it already answers that same sentence from inside its own handler for the peer
+    // VPC it resolves as absent ([`crate::ops::create_vpc_peering_connection`]), so both sides
+    // of this surface word one sentence.
+    "AcceptVpcPeeringConnectionRequest",
 ];
 
 /// The parameter EC2 names the security groups a reference report is asked about by.
@@ -796,6 +803,16 @@ pub enum PageSizeWording {
         /// full where the constraint walk reports only the bound that was missed.
         published: (i32, i32),
     },
+    /// `Maximum results allowed are between <minimum> and <maximum>` — the sentence that states
+    /// the whole range of page sizes the read allows and nothing of the request at all, with no
+    /// stop at the end. It states BOTH bounds, so it is the surface's answer whichever end the
+    /// value fell outside, and it is the sentence this crate already words for a page size
+    /// outside a published range ([`max_results_allowed_between_message`]).
+    MaximumResultsAllowedWithinRange {
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
+        /// full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
 }
 
 impl PageSizeWording {
@@ -988,6 +1005,9 @@ impl PageSizeWording {
                 "The value for '{parameter}' is not valid. Specify a value between {minimum} and \
                  {maximum}.{value}"
             ),
+            Self::MaximumResultsAllowedWithinRange {
+                published: (minimum, maximum),
+            } => max_results_allowed_between_message(minimum, maximum),
         }
     }
 }
@@ -1676,6 +1696,44 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             published: INSTANCE_CREDIT_SPECIFICATION_PAGE_SIZE_RANGE,
         },
     },
+    // The read of an Elastic IP address's ATTRIBUTES states the whole window of page sizes the
+    // service behind it serves, with the floor stated exclusively
+    // ([`ADDRESS_ATTRIBUTE_STATED_PAGE_SIZE_WINDOW`], whose ceiling is also the largest page it
+    // serves — [`ENFORCED_PAGE_SIZE_MAXIMUMS`] — below the maximum its `AddressMaxResults`
+    // publishes), under EC2's own page-size code. The sentence states both bounds, so it is this
+    // read's answer whichever end the value fell outside.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeAddressesAttributeRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::SpecifiedMaximumResultsWithinWindow {
+            stated: ADDRESS_ATTRIBUTE_STATED_PAGE_SIZE_WINDOW,
+        },
+    },
+    // The LAUNCH TEMPLATE read states the whole range of page sizes it allows and nothing of the
+    // request (`DescribeLaunchTemplatesMaxResults`, `@range` 1..200, so the bounds it states are
+    // its own — [`LAUNCH_TEMPLATE_PAGE_SIZE_RANGE`]), under the code EC2 answers for a parameter
+    // carrying a value it cannot use rather than this service's own page-size code.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeLaunchTemplatesRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::MaximumResultsAllowedWithinRange {
+            published: LAUNCH_TEMPLATE_PAGE_SIZE_RANGE,
+        },
+    },
+    // The NAT GATEWAY read is refused at AWS's MODEL layer: its answer is that layer's own
+    // validation clause for the value, naming the page size in the lowerCamel the wire spells it
+    // (`DescribeNatGatewaysMaxResults`, `@range` 5..1000, so the bound the clause states is its
+    // own), under EC2's code for a parameter the service cannot use.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeNatGatewaysRequest",
+        below_smallest_code: INVALID_PARAMETER,
+        above_largest_code: INVALID_PARAMETER,
+        wording: PageSizeWording::ValidationClause {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
 ];
 
 /// The `(minimum, maximum)` page size the INSTANCE CREDIT SPECIFICATION read publishes: the
@@ -1766,6 +1824,26 @@ pub const INSTANCE_IMAGE_METADATA_PAGE_SIZE_RANGE: (i32, i32) = (1, 1000);
 /// to be GREATER than. Kept beside the wording it belongs to so the two cannot drift apart.
 pub const IPV6_POOLS_STATED_PAGE_SIZE_WINDOW: (i32, i32) = (0, 10);
 
+/// The `(exclusive floor, inclusive ceiling)` the read of an Elastic IP address's ATTRIBUTES
+/// STATES in its page-size sentence, and whose ceiling is the largest page it serves
+/// ([`ENFORCED_PAGE_SIZE_MAXIMUMS`]).
+///
+/// AWS words that sentence with these bounds, which are not the ones the member's own `@range`
+/// publishes (`AddressMaxResults`, 1..1000): the service behind the read pages with no page larger
+/// than the ceiling here, and the sentence states the floor as the value a page size has to be
+/// GREATER than. Kept beside the wording it belongs to so the two cannot drift apart.
+pub const ADDRESS_ATTRIBUTE_STATED_PAGE_SIZE_WINDOW: (i32, i32) = (0, 100);
+
+/// The `(minimum, maximum)` page size the LAUNCH TEMPLATE read publishes: the `@range` of
+/// `DescribeLaunchTemplatesMaxResults`, the shape its `MaxResults` targets
+/// (`smithy_query(query="operation",operation="DescribeLaunchTemplates")`), which is also the
+/// range its own refusal states.
+///
+/// Named beside the wording that STATES it, because that sentence carries the whole range while
+/// the constraint walk reports only the bound a value missed — so the bound enforced and the
+/// bounds stated cannot drift apart.
+pub const LAUNCH_TEMPLATE_PAGE_SIZE_RANGE: (i32, i32) = (1, 200);
+
 /// The largest page the Elastic IP address TRANSFER read serves.
 ///
 /// Its `MaxResults` publishes a `@range` maximum of 1000
@@ -1800,6 +1878,10 @@ pub const ENFORCED_PAGE_SIZE_MAXIMUMS: &[(&str, i32)] = &[
     (
         "DescribeIpv6PoolsRequest",
         IPV6_POOLS_STATED_PAGE_SIZE_WINDOW.1,
+    ),
+    (
+        "DescribeAddressesAttributeRequest",
+        ADDRESS_ATTRIBUTE_STATED_PAGE_SIZE_WINDOW.1,
     ),
 ];
 
@@ -2235,9 +2317,17 @@ pub fn max_results_outside_published_range<E>(
     minimum: i32,
     maximum: i32,
 ) -> crate::scaffolded::Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "Maximum results allowed are between {minimum} and {maximum}"
-    ))
+    invalid_parameter_value(max_results_allowed_between_message(minimum, maximum))
+}
+
+/// That same sentence on its own: `Maximum results allowed are between <minimum> and <maximum>`.
+///
+/// The ONE definition of it, so the handlers that answer it for a page size they resolve
+/// themselves ([`max_results_outside_published_range`]) and the reads whose recorded wording it is
+/// ([`PageSizeWording::MaximumResultsAllowedWithinRange`]) cannot word it differently. Both bounds
+/// are the ones that read publishes, so a read whose range differs states its own numbers.
+pub fn max_results_allowed_between_message(minimum: i32, maximum: i32) -> String {
+    format!("Maximum results allowed are between {minimum} and {maximum}")
 }
 
 /// How EC2 refuses an instance count outside the range the action publishes: the absolute

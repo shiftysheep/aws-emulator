@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_arcregionswitch_arcregionswitch::state::{
-    MAX_TAGS_PER_PLAN, TAG_KEY_MAX_LENGTH, TAG_VALUE_MAX_LENGTH,
+    self, MAX_TAGS_PER_PLAN, TAG_KEY_MAX_LENGTH, TAG_VALUE_MAX_LENGTH,
 };
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
@@ -481,9 +481,12 @@ async fn a_sequence_of_tag_and_untag_calls_is_reported_as_its_net_effect() {
 }
 
 /// Every tagging operation refuses an ARN no plan is stored under with the modelled
-/// `ResourceNotFoundException` (HTTP 404) — including one whose plan was deleted.
+/// `ResourceNotFoundException` — including one whose plan was deleted — at the status its
+/// own class of operation answers that refusal at: the READ of a plan's tags at
+/// `state::PLAN_READ_NOT_FOUND_STATUS`, the two writes at the status the shape's
+/// `@httpError` names.
 #[tokio::test]
-async fn tagging_an_arn_no_plan_is_stored_under_is_refused_with_404() {
+async fn tagging_an_arn_no_plan_is_stored_under_is_refused_as_not_found() {
     let router = router();
     let live = create_tagged_plan(
         &router,
@@ -540,9 +543,11 @@ async fn tagging_an_arn_no_plan_is_stored_under_is_refused_with_404() {
                 _ => json!({"arn": arn}),
             };
             let (status, body) = call(&router, operation, &request).await;
+            let expected = state::plan_not_found_status(operation);
             assert_eq!(
-                status, 404,
-                "case {case:?}: {operation} on {arn} expected 404, got {status} with {body}"
+                status, expected,
+                "case {case:?}: {operation} on {arn} expected {expected}, got {status} with \
+                 {body}"
             );
             assert_eq!(
                 error_code(&body),

@@ -135,14 +135,30 @@ as a client would, not through this crate:
 // invoke through this service. `tests/all/endpoint_invocation.rs` does precisely this.
 ```
 
-A real endpoint runs a customer-owned inference container — customer code in a container
-image, which a generated emulator does not run. So NOTHING here computes a prediction:
-an invocation that resolves is answered with the modelled `ModelError` (HTTP 424) saying
-no container returned an inference, never a synthesised `Body`; and an accepted
-asynchronous submission leaves `InProgress` for the modelled failure state once its
-outcome falls due, never a `Completed` claiming an output object nothing wrote.
+A real endpoint runs a customer-owned inference container, and what that container has to
+work with is what the deployed artifact holds — the model's own parameters, or the model's
+own inference code. So that is what answers an invocation here: the artifact the variant's
+model names is read out of this emulator's own Amazon S3 and applied to the caller's own
+payload (`crate::state::inference`, over the control plane's own serving path). Where
+there is nothing to compute from — a variant whose model names no artifact, an artifact
+that cannot be read or holds no model, a payload the model cannot be applied to — the
+answer is the modelled `ModelError` (HTTP 424) naming the condition that stopped the
+invocation, never a synthesised `Body`.
+
+An accepted asynchronous submission is the same work, delivered the way the asynchronous
+API delivers it (`crate::state::async_inference`): the payload its `InputLocation`
+addresses (or its inline `Body`) is read, the model behind the endpoint is applied to those
+exact bytes, and the response object is written at the `OutputLocation` the 202 reported
+once the clock makes the submission's outcome due — or the failure object at its
+`FailureLocation`, where nothing answered it. Never a `Completed` claiming an output object
+nothing wrote.
+
+An endpoint hosts ONE invocation type: a configuration carrying an `AsyncInferenceConfig`
+hosts the asynchronous one, so both real-time routes refuse an invocation of such an
+endpoint with the modelled `ValidationError` (HTTP 400,
+`crate::state::async_only_endpoint_refusal`).
 
 `InvokeEndpointWithResponseStream` is HAND-AUTHORED (the scaffold generator declines a
 `@streaming` event-stream output — see `src/ops/SKIPPED_STUBS.md`) and is routed through
-`Service::override_operation` in `src/service.rs`. It frames no event stream: a
-`PayloadPart` carries the model's own output, and nothing produced one.
+`Service::override_operation` in `src/service.rs`. It frames the same bytes
+`InvokeEndpoint` answers as the `PayloadPart` events of its response stream.

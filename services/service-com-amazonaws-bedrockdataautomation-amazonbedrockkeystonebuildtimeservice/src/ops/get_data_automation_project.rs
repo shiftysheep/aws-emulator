@@ -143,7 +143,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The `projectArn` has to be one this endpoint admits: refused on the INPUT, before
+        // any lookup, with the rule and the sentence single-homed in
+        // `crate::state::library_arn`.
+        if let Some(refusal) =
+            crate::state::library_arn::project_region_refusal(ctx, &input.project_arn)
+        {
+            return Err(GetDataAutomationProjectErrorModeled::ValidationException(refusal).into());
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetDataAutomationProjectError::Modeled(
                 GetDataAutomationProjectErrorModeled::InternalServerException(

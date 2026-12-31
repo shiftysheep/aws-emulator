@@ -62,8 +62,13 @@ use crate::function_concurrency::{
 /// versions from `1`.
 const FIRST_VERSION: &str = "1";
 
-/// The alias every row that needs a second qualifier creates.
+/// The alias every row that needs a second qualifier creates, and the version it names:
+/// provisioned concurrency belongs to the version a qualifier resolves to, so the alias names
+/// a version of its own — one version carries one allocation, so an alias to the version a row
+/// already provisioned could hold none.
 const ALIAS: &str = "live";
+/// See [`ALIAS`].
+const ALIAS_VERSION: &str = "2";
 
 /// The function under test in every table.
 const SUBJECT: &str = "quota-rule-subject";
@@ -309,7 +314,8 @@ async fn subject_with_qualifiers(
     create_function(router, name).await;
     make_activation_due(engine);
     publish_version(router, name, 1).await;
-    create_alias(router, name, ALIAS, FIRST_VERSION).await;
+    publish_version(router, name, 2).await;
+    create_alias(router, name, ALIAS, ALIAS_VERSION).await;
     make_activation_due(engine);
 }
 

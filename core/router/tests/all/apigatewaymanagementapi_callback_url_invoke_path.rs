@@ -428,7 +428,7 @@ fn only_the_whole_invoke_path_of_a_deployed_stage_is_served() {
                 .enable_io()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(Arc::clone(&engine));
                 // Signature verification belongs to the emulator, not to this check.

@@ -392,6 +392,16 @@ impl ClusterRecord {
             let pending = update.pending_config.take();
             if let Some(pending) = pending {
                 pending.apply(self);
+                // An update that leaves the cluster relying only on access entries
+                // takes away the `aws-auth` ConfigMap that Amazon EKS's own grant
+                // lived in, so completing it is what files the access entry for the
+                // service-linked role
+                // ([`ClusterRecord::file_service_linked_role_access_entry`]) — the
+                // same entry a create in that mode files. It was owed at the
+                // update's own instant whether or not anybody called, and filing it
+                // twice is not possible: the call leaves a cluster that already
+                // holds the entry exactly as it is.
+                self.file_service_linked_role_access_entry(now);
             }
             // An update of the cluster's own control plane only starts from an
             // `ACTIVE` cluster and took it out of that status to make the change,

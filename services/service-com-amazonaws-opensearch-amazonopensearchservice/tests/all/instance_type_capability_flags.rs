@@ -74,7 +74,10 @@ pub(crate) const ADVANCED_SECURITY_RELEASE: (u32, u32) = (6, 7);
 /// tier.
 ///
 /// The expectations are the FAMILY's: the two encryption features are unavailable on the
-/// generation that predates them (`m3`, `r3`, `i2`) and on the `t2` family beside it, and
+/// burstable previous generation (`t2`) and on the general-purpose and memory-optimized
+/// previous generations (`m3`, `r3`) and available on every other family — the
+/// storage-optimized previous generations (`i2`, `d2`) among them, since the capability is
+/// published per family rather than per hardware generation — and
 /// the warm tier is offered on every family except the burstable ones (`t2`, `t3`, `t4g`)
 /// and the warm tier's OWN family, which is not a hot tier UltraWarm attaches to — the warm
 /// answer being the one the create path reads. The burstable previous generation is sampled
@@ -86,7 +89,7 @@ const CAPABILITIES: [(&str, bool, bool); 13] = [
     ("m3.medium.search", false, true),
     ("m3.2xlarge.search", false, true),
     ("r3.8xlarge.search", false, true),
-    ("i2.2xlarge.search", false, true),
+    ("i2.2xlarge.search", true, true),
     ("t2.small.search", false, false),
     ("t3.medium.search", true, false),
     ("t4g.small.search", true, false),

@@ -10,15 +10,25 @@
 //! transition: a work item at the SEVERITY the ARN names, in the CATEGORY it names when it
 //! names one, naming the alarm that raised it.
 //!
-//! WHAT the OpsItem says is read off the transition and nothing else: its title is the alarm's
-//! own name, its origin is the fixed name OpsCenter records for an alarm-raised work item
-//! ([`OPS_ITEM_SOURCE`]), its description is the state the alarm moved to beside the reason the
-//! alarm gave for moving ([`ops_item_description`]), and the alarm itself is the RELATED
-//! RESOURCE the item carries under the service-defined operational-data key for one
-//! ([`related_resources`]). The severity and the category are the action's own, taken from the
-//! ARN rather than chosen here, so an ARN naming a severity or a category Systems Manager does
-//! not support is refused BY that service and the refusal is what the alarm's history records
-//! — nothing is invented for it and no OpsItem is reported that OpsCenter does not hold.
+//! WHAT the OpsItem says is read off the transition and nothing else: its title names the alarm
+//! and the state it moved into ([`ops_item_title`]), its origin is the fixed name OpsCenter
+//! records for an alarm-raised work item ([`OPS_ITEM_SOURCE`]), its description is the state the
+//! alarm moved to beside the reason the alarm gave for moving ([`ops_item_description`]), and the
+//! alarm itself is the RELATED RESOURCE the item carries under the service-defined
+//! operational-data key for one ([`related_resources`]). The severity and the category are the
+//! action's own, taken from the ARN rather than chosen here, so an ARN naming a severity or a
+//! category Systems Manager does not support is refused BY that service and the refusal is what
+//! the alarm's history records — nothing is invented for it and no OpsItem is reported that
+//! OpsCenter does not hold.
+//!
+//! ONE work item accounts for one alarm standing in one state, however many times the alarm
+//! enters it: the create carries the DEDUPLICATION string OpsCenter deduplicates work items by
+//! ("use the `/aws/dedup` key in `OperationalData`", `CreateOpsItemRequest$OperationalData`), so
+//! an alarm re-entering a state whose work item is still being worked reuses that item instead of
+//! opening a second one, and an alarm entering it after the item has been resolved or closed
+//! opens a new one. Which of the two happened is OpsCenter's to say — it answers the create that
+//! deduplicated with the id of the item already open — and either way the action was carried out,
+//! so neither is recorded as a failed delivery ([`execute`]).
 //!
 //! Systems Manager is reached the way any other service is reached from here: over the AWS SDK
 //! driven on the in-process callback ([`smithy_server_runtime::OperationContext::callback`]),
@@ -63,6 +73,15 @@ const MAX_OPS_ITEM_DESCRIPTION: usize = 2048;
 /// `/aws/resources` key in `OperationalData` to specify a related resource in the request"
 /// (`CreateOpsItemRequest$OperationalData`).
 const RELATED_RESOURCES_KEY: &str = "/aws/resources";
+
+/// The operational-data key an OpsItem carries its deduplication string under: "use the
+/// `/aws/dedup` key in `OperationalData` to specify a deduplication string"
+/// (`CreateOpsItemRequest$OperationalData`).
+const DEDUP_KEY: &str = "/aws/dedup";
+
+/// The member of that key's document which carries the string itself, as the key's own
+/// documented example writes it (`{"dedupString": "<string>"}`).
+const DEDUP_STRING_MEMBER: &str = "dedupString";
 
 /// The member each entry of that key's document names a resource by, as the documented example
 /// of the key writes it (`[{"arn": "<resource arn>"}]`).
@@ -130,6 +149,7 @@ pub async fn execute(
     notification: &super::AlarmNotification,
 ) -> Option<String> {
     let action = of_action_arn(arn)?;
+    let title = ops_item_title(&notification.alarm_name, &notification.new_state_value);
     // The Region ends up in the endpoint URL this hop is addressed on, so it is read under the
     // Region grammar every model states for the field rather than as arbitrary text.
     let Some(region) = ::service_common::arn::region_label(action.region) else {
@@ -139,11 +159,21 @@ pub async fn execute(
     };
     let mut create = ::service_common::ssm_client::ssm_client(callback, region)
         .create_ops_item()
-        .title(notification.alarm_name.as_str())
+        .title(title.clone())
         .description(ops_item_description(notification))
         .source(OPS_ITEM_SOURCE)
         .severity(action.severity)
-        .set_category(action.category.map(str::to_string));
+        .set_category(action.category.map(str::to_string))
+        // WHICH work item this is: the one this alarm has open for THIS state, so a further
+        // entry into it while that item is still being worked is the same work item rather than
+        // a second one.
+        .operational_data(
+            DEDUP_KEY,
+            ::aws_sdk_ssm::types::OpsItemDataValue::builder()
+                .value(dedup_document(&title))
+                .r#type(SEARCHABLE_STRING)
+                .build(),
+        );
     // The alarm is the resource this work item is ABOUT, which is what the related-resource
     // key carries. An alarm whose own ARN this store does not hold names no resource, so the
     // key is left off rather than written empty.
@@ -156,11 +186,42 @@ pub async fn execute(
                 .build(),
         );
     }
-    create
-        .send()
-        .await
-        .err()
-        .map(|error| super::action_failure(&error))
+    match create.send().await {
+        Ok(_) => None,
+        // The work item this alarm has open for this state IS the outcome the action asks for:
+        // OpsCenter answering the create with the id of the item already open is the
+        // deduplication the create asked for, not a delivery that failed.
+        Err(error)
+            if error.as_service_error().is_some_and(
+                ::aws_sdk_ssm::operation::create_ops_item::CreateOpsItemError::is_ops_item_already_exists_exception,
+            ) =>
+        {
+            None
+        }
+        Err(error) => Some(super::action_failure(&error)),
+    }
+}
+
+/// The document the deduplication key carries, in the form the key's own documented example
+/// writes (`{"dedupString": "<string>"}`).
+fn dedup_document(dedup_string: &str) -> String {
+    Value::Object(
+        [(
+            DEDUP_STRING_MEMBER.to_string(),
+            Value::from(dedup_string),
+        )]
+        .into_iter()
+        .collect(),
+    )
+    .to_string()
+}
+
+/// "A short heading that describes the nature of the OpsItem"
+/// (`CreateOpsItemRequest$Title`) for a work item an alarm action opened: the alarm that raised
+/// it, quoted, and the state it moved into — the transition the item is about and nothing of the
+/// request that materialised it.
+fn ops_item_title(alarm_name: &str, new_state_value: &str) -> String {
+    format!("CloudWatch alarm - '{alarm_name}' is in {new_state_value} state")
 }
 
 /// The document the related-resource key carries: the resources the OpsItem is about, each
@@ -258,6 +319,51 @@ mod tests {
             assert_eq!(
                 found, expected,
                 "case {case:?}: expected {expected:?} for {arn:?}, got {found:?}"
+            );
+        }
+    }
+
+    /// RULE: the work item an alarm action opens is titled for the alarm that raised it and the
+    /// state it moved into, and the item it DEDUPLICATES against is the one that alarm has open
+    /// for that same state — so the title and the dedup string carry the same two variable parts
+    /// and nothing of the call that materialised the transition.
+    ///
+    /// The rows span the modelled `StateValue` values a transition can be into
+    /// (`SetAlarmStateInput$StateValue`: ALARM | INSUFFICIENT_DATA | OK) and alarm names written
+    /// the ways `AlarmName` admits.
+    #[test]
+    fn the_work_item_is_titled_for_the_alarm_and_the_state_it_moved_into() {
+        for (case, alarm, state, expected) in [
+            (
+                "an alarm entering its alarming state",
+                "fleet-health",
+                "ALARM",
+                "CloudWatch alarm - 'fleet-health' is in ALARM state",
+            ),
+            (
+                "the same alarm returning to health",
+                "fleet-health",
+                "OK",
+                "CloudWatch alarm - 'fleet-health' is in OK state",
+            ),
+            (
+                "an alarm with no data to grade it",
+                "Queue Depth/prod",
+                "INSUFFICIENT_DATA",
+                "CloudWatch alarm - 'Queue Depth/prod' is in INSUFFICIENT_DATA state",
+            ),
+        ] {
+            let titled = ops_item_title(alarm, state);
+            assert_eq!(
+                titled, expected,
+                "case {case:?}: expected {expected:?}, got {titled:?}"
+            );
+            let deduped = dedup_document(&titled);
+            assert_eq!(
+                deduped,
+                ::serde_json::json!({"dedupString": expected}).to_string(),
+                "case {case:?}: expected the dedup key to carry that same work item, got \
+                 {deduped:?}"
             );
         }
     }

@@ -47,8 +47,11 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::addon_catalog_publication::schema_root;
 use crate::addon_deletion::delete_addon;
 use crate::addon_lifecycle::{create_addon, default_cluster_version, describe_addon};
+use crate::addon_transitional_state::hold_addon_move;
 use crate::addon_versions::describe_addon_versions;
-use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, error_code, not_yet_due, read_until, Answer,
+};
 
 /// The region every request in this suite is signed for.
 const REGION: &str = "us-west-2";
@@ -261,7 +264,7 @@ async fn declares_root_key(
 
 #[tokio::test]
 async fn the_whole_addon_lifecycle_is_answerable_one_call_after_another() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     // The rows differ along the add-on asked for, so the sequence is not keyed to
     // one add-on: a per-node workload, a replicated one, and one of the add-ons
@@ -300,8 +303,10 @@ async fn the_whole_addon_lifecycle_is_answerable_one_call_after_another() {
         );
 
         // An install of the same add-on again is a CONFLICT, not a parameter error.
-        // It is sent straight after the install, with no read in between, so it is
-        // judged against the add-on the install left in `CREATING`.
+        // It is judged against the add-on the install left in `CREATING`, which is HELD
+        // there rather than raced: every move of this service falls due before the next
+        // request the accepting caller sends ([`hold_addon_move`]).
+        hold_addon_move(&engine, &cluster, addon, not_yet_due());
         let again = create_addon(&router, &cluster, &serde_json::json!({ "addonName": addon })).await;
         assert_eq!(
             again.status, 409,
@@ -349,7 +354,13 @@ async fn the_whole_addon_lifecycle_is_answerable_one_call_after_another() {
 
         // The read-back and the listing find it from the call that created it — and
         // the install settles once the clock owes it, which is reached by LOOKING
-        // AGAIN.
+        // AGAIN once the instant it was owed at is in the past.
+        hold_addon_move(
+            &engine,
+            &cluster,
+            addon,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(1),
+        );
         let described = read_until(
             addon,
             "the install to settle",
@@ -379,9 +390,9 @@ async fn the_whole_addon_lifecycle_is_answerable_one_call_after_another() {
             "case {addon:?}: ListAddons lists the installed add-on, got {listed:?}"
         );
 
-        // The delete answers the add-on in `DELETING`, and an install of it sent
-        // straight after is still in the way until the clock has finished the
-        // removal.
+        // The delete answers the add-on in `DELETING`, and an install of it sent while
+        // the clock still owes the removal is still in the way: the removal is HELD
+        // there rather than raced ([`hold_addon_move`]).
         let deleted = delete_addon(&router, &cluster, addon, None).await;
         assert_eq!(
             deleted.status, 200,
@@ -393,6 +404,7 @@ async fn the_whole_addon_lifecycle_is_answerable_one_call_after_another() {
             "case {addon:?}: the delete answers the add-on in DELETING, got {:?}",
             deleted.addon()["status"]
         );
+        hold_addon_move(&engine, &cluster, addon, not_yet_due());
         let reinstall = create_addon(&router, &cluster, &serde_json::json!({ "addonName": addon })).await;
         assert_eq!(
             reinstall.status, 409,
@@ -406,6 +418,12 @@ async fn the_whole_addon_lifecycle_is_answerable_one_call_after_another() {
 
         // Once the clock has finished the removal the cluster holds it no more, and
         // the same install is taken again.
+        hold_addon_move(
+            &engine,
+            &cluster,
+            addon,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(1),
+        );
         let gone = read_until(
             addon,
             "the accepted removal to finish",

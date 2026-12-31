@@ -272,6 +272,36 @@ async fn each_provided_definition_is_readable_by_name() {
         ("_last_agent_id", "{CTR.AgentId}", "LAST_OCCURRENCE"),
         ("_last_channel", "{CTR.Channel}", "LAST_OCCURRENCE"),
         ("_last_error_faced", "{CTR.ErrorFaced}", "LAST_OCCURRENCE"),
+        // The item entries naming the LAST one a customer interacted with read the same
+        // order attributes the frequent ones do, at their most recent occurrence.
+        (
+            "_last_interacted_item_id",
+            "{_order.ItemId}",
+            "LAST_OCCURRENCE",
+        ),
+        (
+            "_last_interacted_item_title",
+            "{_order.ItemTitle}",
+            "LAST_OCCURRENCE",
+        ),
+        (
+            "_last_search_query",
+            "{_webAnalytics.SearchQuery}",
+            "LAST_OCCURRENCE",
+        ),
+        // The device a customer last used: the standard object type the service defines for
+        // one, read at its most recent occurrence.
+        ("_last_used_browser", "{_device.Browser}", "LAST_OCCURRENCE"),
+        (
+            "_last_used_device_type",
+            "{_device.DeviceType}",
+            "LAST_OCCURRENCE",
+        ),
+        (
+            "_last_visited_page",
+            "{_webAnalytics.Page}",
+            "LAST_OCCURRENCE",
+        ),
     ];
     assert_eq!(
         rows.len(),
@@ -575,6 +605,36 @@ async fn the_provided_definitions_report_the_display_metadata_of_the_service() {
             "Last error faced",
             Some("Returns the last error faced by the customer."),
         ),
+        (
+            "_last_interacted_item_id",
+            "Last interacted item id",
+            Some("Returns the customer's last interacted item id."),
+        ),
+        (
+            "_last_interacted_item_title",
+            "Last interacted item title",
+            Some("Returns the customer's last interacted item title."),
+        ),
+        (
+            "_last_search_query",
+            "Last search query",
+            Some("Returns the last search query of the customer."),
+        ),
+        (
+            "_last_used_browser",
+            "Last used device browser",
+            Some("Returns the last used browser by the customer."),
+        ),
+        (
+            "_last_used_device_type",
+            "Last used device type",
+            Some("Returns the last used device type by the customer."),
+        ),
+        (
+            "_last_visited_page",
+            "Last visited web page",
+            Some("Returns the last visited web page by the customer."),
+        ),
     ];
     assert_eq!(
         rows.len(),
@@ -713,6 +773,9 @@ async fn a_provided_name_is_taken_in_every_domain() {
         "_last_agent_id",
         "_last_channel",
         "_last_error_faced",
+        "_last_interacted_item_title",
+        "_last_used_device_type",
+        "_last_visited_page",
     ] {
         let (label, sentence) = provided_metadata(case);
 

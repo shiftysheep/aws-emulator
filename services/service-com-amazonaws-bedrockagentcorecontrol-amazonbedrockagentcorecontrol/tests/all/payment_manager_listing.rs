@@ -733,13 +733,16 @@ async fn the_listing_follows_the_store_and_changes_nothing() {
     );
 
     // An update is reported by the listing off the same record: the members it changed, the
-    // status it moved the manager to and the instant of the write.
+    // status it moved the manager to and the instant of the write. The KEY is not among them
+    // — a manager keeps the key it was created with, and an update naming another one is
+    // refused — so the update re-states the key the manager already runs under, which asks
+    // for no change at all.
     let (status, updated) = update_manager(
         &router,
         &held,
         &json!({
             "description": "as updated",
-            "kmsKeyArn": OTHER_KMS_KEY_ARN,
+            "kmsKeyArn": KMS_KEY_ARN,
             "roleArn": OTHER_ROLE_ARN,
         }),
     )
@@ -762,7 +765,7 @@ async fn the_listing_follows_the_store_and_changes_nothing() {
         ),
         (
             "as updated",
-            OTHER_KMS_KEY_ARN,
+            KMS_KEY_ARN,
             OTHER_ROLE_ARN,
             STATUS_UPDATING,
         ),

@@ -127,6 +127,14 @@ pub(crate) async fn send<Eng: Send + Sync + 'static>(
     use ::aws_smithy_runtime_api::client::http::HttpConnector as _;
 
     let mut request = request;
+    // The credential THIS call presents is the one it is signed with: any `Authorization` the
+    // request already carried — a header a REQUEST interceptor set on the transformed request
+    // (`super::interceptors::set_interceptor_headers`) above all — is REMOVED first, so the
+    // signature this call is made with is the only credential in it. A request carrying two
+    // would present a credential the signature does not cover, which the called endpoint
+    // refuses; what an interceptor hands a target reached WITHOUT a credential of the
+    // gateway's own travels on untouched ([`send_unsigned`]).
+    request.headers_mut().remove(::http::header::AUTHORIZATION);
     // The session of the gateway's role this one call is made with, where one can be
     // minted: the called endpoint resolves the principal it speaks for and its own
     // authorization decides the call.

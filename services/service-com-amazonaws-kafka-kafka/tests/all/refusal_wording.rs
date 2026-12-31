@@ -26,11 +26,12 @@ use super::kafka_harness::{ClusterRequest, Emulator};
 /// * `MaxResults` (`ListConfigurations`, `ListVpcConnections`, `ListReplicators`) —
 ///   `range` 1..100.
 /// * `ClusterName` (`CreateCluster`) — `length` 1..64.
-/// * `NumberOfBrokerNodes` (`CreateCluster`) — `range` 1..15.
+/// * `NumberOfBrokerNodes` (`CreateCluster`) — `range` 1..15, whose window the
+///   OPERATION judges itself (`broker_count_range_refusal.rs`), so a row carries it
+///   only beside another member's bound.
 const MAX_RESULTS_MIN: i64 = 1;
 const MAX_RESULTS_MAX: i64 = 100;
 const CLUSTER_NAME_MAX_LENGTH: usize = 64;
-const BROKER_NODES_MIN: i64 = 1;
 const BROKER_NODES_MAX: i64 = 15;
 
 /// The sentence Amazon MSK refuses a parameter it will not accept with: fixed
@@ -90,10 +91,6 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
     short_name_body["clusterName"] = json!("");
     let mut long_name_body = valid_cluster_body("placeholder");
     long_name_body["clusterName"] = json!(too_long_name);
-    let mut too_many_brokers = valid_cluster_body("too-many-brokers");
-    too_many_brokers["numberOfBrokerNodes"] = json!(BROKER_NODES_MAX + 1);
-    let mut too_few_brokers = valid_cluster_body("too-few-brokers");
-    too_few_brokers["numberOfBrokerNodes"] = json!(BROKER_NODES_MIN - 1);
     let mut no_broker_group = valid_cluster_body("no-broker-group");
     let _ = no_broker_group
         .as_object_mut()
@@ -103,7 +100,10 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
     // sentence, so a refusal cannot be read as a count of what went wrong.
     let mut two_violations = valid_cluster_body("placeholder");
     two_violations["clusterName"] = json!(too_long_name);
-    two_violations["numberOfBrokerNodes"] = json!(BROKER_NODES_MAX + 1);
+    let _ = two_violations
+        .as_object_mut()
+        .expect("the CreateCluster body is a JSON object")
+        .remove("kafkaVersion");
 
     let rows = vec![
         Row {
@@ -195,8 +195,8 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             body: Some(two_violations),
             expected: INVALID_REQUEST_BODY,
             submitted: Submitted {
-                paths: vec!["clusterName", "numberOfBrokerNodes"],
-                values: vec![too_long_name.clone(), (BROKER_NODES_MAX + 1).to_string()],
+                paths: vec!["clusterName", "kafkaVersion"],
+                values: vec![too_long_name.clone()],
             },
         },
         Row {
@@ -224,25 +224,23 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             },
         },
         Row {
-            case: "CreateCluster numberOfBrokerNodes above the modelled maximum",
-            method: "POST",
-            uri: "/v1/clusters".to_string(),
-            body: Some(too_many_brokers),
-            expected: INVALID_REQUEST_BODY,
+            // A number outside a modelled `range`, on the one such member of this
+            // service whose own rule its operation does not state: a topic's
+            // partition count and a cluster's broker count are judged by their
+            // handlers (`broker_count_range_refusal.rs`,
+            // `cluster_create_enum_token_refusal.rs`), where a replicator's page
+            // size is read against the shape the operation declares.
+            case: "ListReplicators maxResults above the modelled maximum",
+            method: "GET",
+            uri: format!(
+                "/replication/v1/replicators?maxResults={}",
+                MAX_RESULTS_MAX + 1
+            ),
+            body: None,
+            expected: PARAMETERS_NOT_VALID,
             submitted: Submitted {
-                paths: vec!["numberOfBrokerNodes"],
-                values: vec![(BROKER_NODES_MAX + 1).to_string()],
-            },
-        },
-        Row {
-            case: "CreateCluster numberOfBrokerNodes below the modelled minimum",
-            method: "POST",
-            uri: "/v1/clusters".to_string(),
-            body: Some(too_few_brokers),
-            expected: INVALID_REQUEST_BODY,
-            submitted: Submitted {
-                paths: vec!["numberOfBrokerNodes"],
-                values: vec![(BROKER_NODES_MIN - 1).to_string()],
+                paths: vec!["maxResults"],
+                values: vec![(MAX_RESULTS_MAX + 1).to_string()],
             },
         },
     ];

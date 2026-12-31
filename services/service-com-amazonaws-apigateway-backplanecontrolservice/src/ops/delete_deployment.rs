@@ -79,6 +79,17 @@ use super::types::*;
 pub const DEPLOYMENT_IN_USE: &str =
     "Active stages pointing to this deployment must be moved or deleted";
 
+/// The `BadRequestException` message for a delete of a deployment no stage points at
+/// directly but which a stage's CANARY still serves.
+///
+/// The same refusal as [`DEPLOYMENT_IN_USE`] for a hold of a different kind, and it says
+/// which: a stage holds a deployment through `canarySettings.deploymentId` as well as
+/// through its own `deploymentId`, and clearing that hold means moving or removing the
+/// CANARY rather than the stage. The clause naming the canary settings is what tells the
+/// caller which of the two it has to clear.
+pub const DEPLOYMENT_HELD_BY_A_CANARY: &str =
+    "Active stages with canary settings pointing to this deployment must be moved or deleted";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -204,13 +215,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that stage pointing at a record no read of the API can resolve. Which stages are
         // associated is read from stored stages through the one helper that decides it,
         // `RestApiEntry::stage_names_using_deployment`.
-        if !api
-            .stage_names_using_deployment(&input.deployment_id)
-            .is_empty()
-        {
+        //
+        // WHICH hold blocks the delete is what the refusal states: a stage pointing at the
+        // deployment itself has to be moved or deleted, while a deployment held only by a
+        // stage's CANARY is cleared by moving or removing that canary, which is the hold
+        // [`DEPLOYMENT_HELD_BY_A_CANARY`] names.
+        let held_by = api.stage_names_using_deployment(&input.deployment_id);
+        if !held_by.is_empty() {
+            // Every stage holding it holds it through its canary alone, or at least one
+            // points at the deployment itself.
+            let by_a_canary_alone = api
+                .stage_names_whose_canary_alone_uses_deployment(&input.deployment_id)
+                .len()
+                == held_by.len();
             return Err(DeleteDeploymentErrorModeled::BadRequestException(
                 BadRequestException {
-                    message: Some(DEPLOYMENT_IN_USE.to_string()),
+                    message: Some(if by_a_canary_alone {
+                        DEPLOYMENT_HELD_BY_A_CANARY.to_string()
+                    } else {
+                        DEPLOYMENT_IN_USE.to_string()
+                    }),
                 },
             )
             .into());

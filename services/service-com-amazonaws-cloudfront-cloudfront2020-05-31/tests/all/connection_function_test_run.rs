@@ -44,7 +44,9 @@
 //! is handed — because the result is a property of the RUN rather than of any one script.
 
 use ::serde_json::Value as Json;
-use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::MAX_OUTPUT_BYTES;
+use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
+    MAX_CUSTOM_LOG_DATA_BYTES, MAX_OUTPUT_BYTES,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::connection_function_lifecycle::{
@@ -69,10 +71,11 @@ const STAGE_LIVE: &str = "LIVE";
 /// it is stale rather than malformed.
 const UNHELD_VERSION_TOKEN: &str = "E1ABCDEFGHIJKL";
 
-/// The document a result reports for a run that produced none: the empty JSON object. A
+/// The document a result reports for a run that produced none: the custom log data it
+/// attached, which is the empty string for a run that attached none, and no status at all — a
 /// literal here rather than the crate's own constant, so a wrong constant in the crate cannot
 /// make these assertions pass.
-const EMPTY_OUTPUT_DOCUMENT: &str = "{}";
+const EMPTY_OUTPUT_DOCUMENT: &str = r#"{"customLogData":""}"#;
 
 /// A connection object a client submits: the connection a connection function decides about,
 /// carrying the viewer and the TLS details of it. Its content is the CALLER's, so what a row
@@ -917,11 +920,12 @@ async fn a_test_persists_nothing() {
     );
 }
 
-/// One run cannot make an unbounded answer out of a small request: a decision whose custom log
-/// data is past the published output ceiling is reported as a run that FAILED, with the ceiling
-/// named and the empty output document beside it.
+/// One run cannot make an unbounded answer out of a small request: the custom log data a
+/// decision carries is capped, so data far past that cap is TRUNCATED to it — the decision is
+/// still taken and still reported, and the document served stays bounded however much the code
+/// attached.
 #[tokio::test]
-async fn a_decision_past_the_output_ceiling_is_a_failed_run() {
+async fn a_decision_past_the_custom_log_data_cap_is_truncated_to_it() {
     let router = emulator();
     let verbose = format!(
         "connection.allow('x'.repeat({}));\n",
@@ -939,20 +943,36 @@ async fn a_decision_past_the_output_ceiling_is_a_failed_run() {
     .await;
     assert_eq!(
         answer.status, 200,
-        "a run that answered with too large a decision is still a run, got {} with {}",
+        "a run that attached too much is still a run, got {} with {}",
         answer.status, answer.raw
-    );
-    assert_eq!(
-        result_text(answer.root(), "ConnectionFunctionOutput").unwrap_or_default(),
-        EMPTY_OUTPUT_DOCUMENT,
-        "a decision past the ceiling must not be served: {}",
-        answer.raw
     );
     let message =
         result_text(answer.root(), "ConnectionFunctionErrorMessage").unwrap_or_default();
+    assert_eq!(
+        message, "",
+        "attaching more than the cap is not a failure, got {message:?}"
+    );
+    let output = result_text(answer.root(), "ConnectionFunctionOutput").unwrap_or_default();
+    let document = json(output, "a decision past the cap");
+    assert_eq!(
+        document.pointer("/connectionStatus").and_then(Json::as_str),
+        Some(STATUS_ALLOWED),
+        "the decision must stand, got {output}"
+    );
+    let logged = document
+        .pointer("/customLogData")
+        .and_then(Json::as_str)
+        .unwrap_or_default();
+    assert_eq!(
+        logged.len(),
+        MAX_CUSTOM_LOG_DATA_BYTES,
+        "expected the attached data truncated to the {MAX_CUSTOM_LOG_DATA_BYTES} byte cap, got \
+         {} bytes",
+        logged.len()
+    );
     assert!(
-        message.contains(&MAX_OUTPUT_BYTES.to_string()),
-        "expected the reported error to name the {MAX_OUTPUT_BYTES} byte ceiling, got \
-         {message:?}"
+        output.len() < MAX_OUTPUT_BYTES,
+        "expected a bounded document, got {} bytes",
+        output.len()
     );
 }

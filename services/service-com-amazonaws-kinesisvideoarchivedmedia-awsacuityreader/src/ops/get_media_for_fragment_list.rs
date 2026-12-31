@@ -13,9 +13,9 @@
 //!   writes.
 //! * `Payload` is "a sequence of chunks from the specified stream": the
 //!   archived media of the requested fragments, in the order the request lists
-//!   them, each chunk carrying the per-fragment metadata tags the payload
-//!   documentation states the returned chunks include — the fragment number and
-//!   the two timestamps ([`chunk_metadata`], the module below).
+//!   them, each chunk carrying the per-fragment metadata tags a reader client
+//!   maps a chunk back to its fragment by — the fragment number and the two
+//!   recorded timestamps ([`chunk_metadata`], the module below).
 //! * Fragment numbers that name no fragment on the stream are
 //!   `InvalidArgumentException` (400), listing every one of them.
 //! * `ContentType` is the archive's own container content type, held on the

@@ -22,6 +22,11 @@
 //! cannot grow one resource's stored tag map without end. A request naming only keys the
 //! resource already carries changes no count, so re-tagging is never refused by it.
 //!
+//! A tag key in the reserved `aws:` namespace ([`crate::state::reserved_tags`]) is refused
+//! the way the resource-tagging plane in front of this operation refuses one — the class
+//! `BadRequestException`, HTTP 400 — and the WHOLE request is refused, so none of its pairs
+//! is written.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -121,7 +126,11 @@ pub enum TagResourceErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::tag_resource::TagResourceError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type TagResourceError = crate::scaffolded::Scaffolded<TagResourceErrorModeled>;
+///
+/// The second channel is the resource-tagging plane's own
+/// ([`crate::state::reserved_tags`]): this operation is served by that plane, which refuses
+/// a reserved tag key with an error class no shape of this model declares.
+pub type TagResourceError = crate::state::reserved_tags::TaggingError<TagResourceErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -129,7 +138,9 @@ pub type TagResourceError = crate::scaffolded::Scaffolded<TagResourceErrorModele
 /// this operation is implemented.
 impl From<TagResourceErrorModeled> for TagResourceError {
     fn from(modeled: TagResourceErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::reserved_tags::TaggingError::Scaffolded(
+            crate::scaffolded::Scaffolded::Modeled(modeled),
+        )
     }
 }
 
@@ -232,6 +243,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(unauthorized());
         };
         let tags = input.tags.unwrap_or_default();
+
+        // A tag key in the `aws:` namespace is reserved for Amazon Web Services, so no
+        // request of a customer's may set one. The WHOLE request is refused — before any
+        // pair is written — so a request carrying one reserved key leaves none of its tags
+        // behind. The rule itself lives with the other tagging rules, because `CreateIndex`
+        // and `CreateView` write caller-supplied tags onto the same resources.
+        // A tag key in the `aws:` namespace is reserved for Amazon Web Services, so no
+        // request of a customer's may set one. The WHOLE request is refused — before any
+        // pair is written — so a request carrying one reserved key leaves none of its tags
+        // behind. The rule itself lives with the other tagging rules, because `CreateIndex`
+        // and `CreateView` write caller-supplied tags onto the same resources, and it is a rule
+        // about a CALLER's request: the records a provisioning service keeps about the
+        // resources it creates arrive on the in-process path no client can send on
+        // (`crate::state::reserved_tags::tag_key_origin`).
+        if crate::state::reserved_tags::holds_reserved_tag_key(
+            tags.keys(),
+            crate::state::reserved_tags::tag_key_origin(ctx),
+        ) {
+            return Err(TagResourceError::reserved_tag_key());
+        }
 
         // What the resource would hold AFTER the merge: the keys it already carries plus
         // the ones this request adds. The bound is on the STORED map, which outlives the

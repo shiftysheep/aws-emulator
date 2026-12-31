@@ -8,8 +8,9 @@
 //! 1. a create answers HTTP 200 carrying its result document — every create this service
 //!    implements, whatever members the request carries and whichever region it is signed
 //!    for;
-//! 2. a resource AWS Chatbot scopes to the ACCOUNT is named by an ARN with an EMPTY region
-//!    segment, so the custom action one create mints is the same resource a request signed
+//! 2. a resource AWS Chatbot scopes to the ACCOUNT — a custom action and a chat
+//!    configuration of any chat client — is named by an ARN with an EMPTY region
+//!    segment, so the resource one create mints is the same resource a request signed
 //!    for any other region addresses;
 //! 3. an optional member the request did not name is LEFT OUT of the write's answer
 //!    rather than serialized as its type's zero value, so a client cannot mistake
@@ -241,6 +242,237 @@ async fn a_minted_custom_action_arn_carries_an_empty_region_segment() {
                 json!(arn),
                 "case {action_name:?}: the stored action must report its own ARN, got {}",
                 read.body
+            );
+        }
+    }
+}
+
+/// The configuration names rule 2 is asserted over for a chat configuration: the published
+/// `ConfigurationName` bounds (`smithy_query` shape=ConfigurationName: len 1..128, pattern
+/// `^[A-Za-z0-9-_]+$`) and the charset in between.
+fn configuration_names() -> Vec<String> {
+    vec![
+        "a".to_string(),
+        "n".repeat(128),
+        "Mixed_Case-9".to_string(),
+        "0123456789".to_string(),
+    ]
+}
+
+/// The chat clients a chat configuration can configure, each with the ARN resource-path
+/// segment that names it, the create that mints one and the read that answers it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChatClient {
+    SlackChannel,
+    ChimeWebhook,
+    MicrosoftTeamsChannel,
+}
+
+const CHAT_CLIENTS: [ChatClient; 3] = [
+    ChatClient::SlackChannel,
+    ChatClient::ChimeWebhook,
+    ChatClient::MicrosoftTeamsChannel,
+];
+
+/// The Microsoft Teams team and tenant the Teams rows configure a channel in, authorized
+/// through the out-of-band state seam.
+const TEAMS_TENANT_ID: &str = "44444444-4444-4444-4444-444444444444";
+const TEAMS_TEAM_ID: &str = "55555555-5555-4555-8555-555555555555";
+
+impl ChatClient {
+    /// The ARN resource-path segment naming this chat client.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::SlackChannel => "slack-channel",
+            Self::ChimeWebhook => "chime-webhook",
+            Self::MicrosoftTeamsChannel => "microsoft-teams-channel",
+        }
+    }
+
+    /// The create's path and the member its result document carries.
+    fn create(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SlackChannel => (
+                "/create-slack-channel-configuration",
+                "ChannelConfiguration",
+            ),
+            Self::ChimeWebhook => (
+                "/create-chime-webhook-configuration",
+                "WebhookConfiguration",
+            ),
+            Self::MicrosoftTeamsChannel => (
+                "/create-ms-teams-channel-configuration",
+                "ChannelConfiguration",
+            ),
+        }
+    }
+
+    /// A create request for a configuration named `configuration_name`, carrying only the
+    /// required members.
+    fn create_request(self, configuration_name: &str) -> Value {
+        match self {
+            Self::SlackChannel => json!({
+                "ConfigurationName": configuration_name,
+                "SlackTeamId": SLACK_TEAM_ID,
+                "SlackChannelId": "C0123ABCD",
+                "IamRoleArn": IAM_ROLE_ARN,
+            }),
+            Self::ChimeWebhook => json!({
+                "ConfigurationName": configuration_name,
+                "WebhookDescription": "Ops/Room",
+                "WebhookUrl": "https://hooks.chime.aws/incomingwebhooks/abc-123?token=tok-456",
+                "SnsTopicArns": ["arn:aws:sns:us-east-1:000000000000:alerts"],
+                "IamRoleArn": IAM_ROLE_ARN,
+            }),
+            Self::MicrosoftTeamsChannel => json!({
+                "ConfigurationName": configuration_name,
+                "ChannelId": "19%3aminimal%40thread.tacv2",
+                "TeamId": TEAMS_TEAM_ID,
+                "TenantId": TEAMS_TENANT_ID,
+                "IamRoleArn": IAM_ROLE_ARN,
+            }),
+        }
+    }
+
+    /// The read's path and the output member carrying its list of configurations.
+    fn read(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SlackChannel => (
+                "/describe-slack-channel-configurations",
+                "SlackChannelConfigurations",
+            ),
+            Self::ChimeWebhook => (
+                "/describe-chime-webhook-configurations",
+                "WebhookConfigurations",
+            ),
+            Self::MicrosoftTeamsChannel => (
+                "/list-ms-teams-channel-configurations",
+                "TeamChannelConfigurations",
+            ),
+        }
+    }
+}
+
+/// This service mounted alone, with the Slack workspace AND the Microsoft Teams team the
+/// chat-configuration rows need authorized.
+fn emulator_for_every_chat_client() -> Emulator {
+    let emulator = emulator();
+    chatbot::state::authorize_microsoft_teams_team(
+        &*emulator.engine,
+        TEAMS_TENANT_ID,
+        TEAMS_TEAM_ID,
+        Some("Wire Shape Team"),
+    )
+    .expect("the shared engine holds the chatbot store");
+    emulator
+}
+
+#[tokio::test]
+async fn a_minted_chat_configuration_arn_carries_an_empty_region_segment() {
+    // Rule 2 over the OTHER account-scoped resource of this service: a chat configuration.
+    // The rows span what the rule generalises over — each chat client the service
+    // configures, and the published configuration-name bounds and charset — and each row is
+    // created from a different signing region, so a region the ARN carried would show.
+    for client in CHAT_CLIENTS {
+        for (index, configuration_name) in configuration_names().into_iter().enumerate() {
+            // A fresh store per row: a chat configuration is account-scoped, so one name is
+            // one configuration of that client for the whole account.
+            let emulator = emulator_for_every_chat_client();
+            let signing_region = if index % 2 == 0 { REGION } else { OTHER_REGION };
+            let case = format!("{client:?}/{configuration_name} in {signing_region}");
+
+            let (create_path, result_member) = client.create();
+            let created = emulator
+                .call_in_region(
+                    signing_region,
+                    create_path,
+                    &client.create_request(&configuration_name),
+                )
+                .await;
+            assert_eq!(
+                created.status, 200,
+                "case {case}: expected HTTP 200, got {} with {}",
+                created.status, created.body
+            );
+            let arn = created.body[result_member]["ChatConfigurationArn"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case}: no ChatConfigurationArn in {}", created.body)
+                })
+                .to_string();
+            assert_eq!(
+                arn,
+                format!(
+                    "arn:aws:chatbot::{ACCOUNT}:chat-configuration/{}/{configuration_name}",
+                    client.kind()
+                ),
+                "case {case}: the minted ARN must carry no region, got {arn:?}"
+            );
+
+            // Read as an ARN rather than as a string: the region is the fourth segment, and
+            // it is empty.
+            let segments: Vec<&str> = arn.split(':').collect();
+            assert_eq!(
+                segments.get(3).copied(),
+                Some(""),
+                "case {case}: the ARN's region segment must be empty, got {arn:?}"
+            );
+
+            // The ARN the create answered is the one the store holds: the configuration
+            // reads back under it from either region.
+            let (read_path, list_member) = client.read();
+            for region in [REGION, OTHER_REGION] {
+                let read = emulator.call_in_region(region, read_path, &json!({})).await;
+                assert_eq!(
+                    read.status, 200,
+                    "case {case}: {read_path} must answer 200 in {region}, got {} with {}",
+                    read.status, read.body
+                );
+                let listed: Vec<&str> = read.body[list_member]
+                    .as_array()
+                    .unwrap_or_else(|| {
+                        panic!("case {case}: no {list_member} list in {}", read.body)
+                    })
+                    .iter()
+                    .map(|configuration| {
+                        configuration["ChatConfigurationArn"]
+                            .as_str()
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                assert_eq!(
+                    listed,
+                    vec![arn.as_str()],
+                    "case {case}: {read_path} in {region} must answer the account's one \
+                     configuration, got {}",
+                    read.body
+                );
+            }
+
+            // One name is ONE configuration for the account: the same create signed for the
+            // other region collides with that very ARN rather than minting a second one.
+            let other_region = if signing_region == REGION {
+                OTHER_REGION
+            } else {
+                REGION
+            };
+            let again = emulator
+                .call_in_region(
+                    other_region,
+                    create_path,
+                    &client.create_request(&configuration_name),
+                )
+                .await;
+            assert_eq!(
+                again.status, 409,
+                "case {case}: a second create in {other_region} must conflict, got {} with {}",
+                again.status, again.body
+            );
+            assert_eq!(
+                again.message(),
+                format!("Resource with arn {arn} already exists."),
+                "case {case}: the conflict must name the stored ARN, got {:?}",
+                again.message()
             );
         }
     }

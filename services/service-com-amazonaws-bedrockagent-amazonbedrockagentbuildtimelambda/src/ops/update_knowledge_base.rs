@@ -192,7 +192,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateKnowledgeBaseErrorModeled::InternalServerException(
                 InternalServerException {
@@ -201,6 +200,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // Handing Amazon Bedrock the role the request names is the IAM action
+        // `iam:PassRole` performed on that ROLE — a permission of the CALLER,
+        // separate from the permission to make this call — so a principal the
+        // account's documents do not allow to lend that role out is refused
+        // before anything is resolved or written, the same step
+        // `CreateKnowledgeBase` takes for the same member, since this operation
+        // re-sends it (`crate::service::authorization::pass_role_denial`).
+        if let Some(message) = crate::service::authorization::pass_role_denial(
+            &*self.engine,
+            ctx,
+            &input.role_arn,
+        ) {
+            return Err(UpdateKnowledgeBaseErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         // Amazon Bedrock ACTS AS the role the request names, so an update that
         // would leave the knowledge base under a role it cannot assume is
@@ -310,7 +329,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateKnowledgeBaseErrorModeled::ConflictException(
                 ConflictException {
                     message: Some(crate::state::knowledge_base_name_conflict_message(
-                        Self::NAME,
                         &input.name,
                     )),
                 },

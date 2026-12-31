@@ -62,14 +62,14 @@ fn webhook_url_of_length(total: usize) -> String {
 /// The prefix of a `chatbot` chat-configuration ARN, up to the configuration name
 /// (`state::chime_webhook_configuration_arn`).
 const CHAT_CONFIGURATION_ARN_PREFIX: &str =
-    "arn:aws:chatbot:us-east-1:000000000000:chat-configuration/chime-webhook/";
+    "arn:aws:chatbot::000000000000:chat-configuration/chime-webhook/";
 
 /// A `ChatConfigurationArn` whose resource segment — everything after the account id — is
 /// `resource_segment` characters long. `ChatConfigurationArn`'s pattern admits a resource
 /// segment of at most 1024 characters (`[A-Za-z0-9][A-Za-z0-9:_/+=,@.-]{0,1023}`), so this
 /// is how a row sits at that published bound and one past it.
 fn chat_configuration_arn_with_resource_segment(resource_segment: usize) -> String {
-    let account_prefix = "arn:aws:chatbot:us-east-1:000000000000:";
+    let account_prefix = "arn:aws:chatbot::000000000000:";
     let name_prefix = CHAT_CONFIGURATION_ARN_PREFIX
         .strip_prefix(account_prefix)
         .expect("the ARN prefix carries the account id");

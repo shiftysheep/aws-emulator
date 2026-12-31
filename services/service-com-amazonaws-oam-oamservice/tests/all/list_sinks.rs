@@ -5,7 +5,10 @@
 //! The rule under test: `ListSinks` reports exactly the STORED sinks of the Region the
 //! request was signed for — each member read off that sink's own stored record — walked
 //! in one stable order and cut into pages no longer than the page size the caller asked
-//! for, with a `NextToken` on every page but the last and none on it.
+//! for, with a `NextToken` on every page but the last and none on it. A `NextToken`
+//! the service did not issue for the enumeration being walked is refused with HTTP 400,
+//! the error code `ValidationException` and one fixed message, whatever is wrong with
+//! the token and whether or not a page size is supplied beside it.
 //!
 //! Every case drives the real wire path (the production `MultiServiceRouter`,
 //! restJson1 serialization, the modelled-constraint walk and the handlers), so what is
@@ -21,6 +24,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::sinks_and_links::{
     call, call_as, create_sink_ok, emulator, emulator_on, error_code, field, ACCOUNT, AKID,
+    INVALID_PAGINATION_TOKEN,
 };
 
 /// A second access key id. A sink belongs to the monitoring ACCOUNT, not to the
@@ -33,12 +37,6 @@ const OTHER_AKID: &str = "AKIDOAMTEST2";
 /// carries `range { min: 1, max: 100 }`. It is also the page size the handler applies
 /// when the request omits `MaxResults`.
 const MAX_RESULTS_MAX: i64 = 100;
-
-/// The constant message `ListSinks` answers an unusable pagination token with, as
-/// `src/ops/list_sinks.rs`'s `decode_page_token` states it: a fixed string that names
-/// nothing from the request.
-const INVALID_PAGINATION_TOKEN: &str =
-    "NextToken is not a pagination token this ListSinks call can resume";
 
 /// Every item `ListSinks` reports in `region` for `akid`, read one page at a time with
 /// `max_results`, asserting the page contract as it walks: no page is longer than asked
@@ -356,8 +354,10 @@ async fn list_sinks_refuses_a_page_size_or_token_it_cannot_honour() {
         );
     }
 
-    // One step outside either bound is a modelled-constraint violation, which this
-    // service words as `InvalidParameterException` (`src/service.rs`).
+    // One step outside either bound is a rule of the request BODY's schema, which the
+    // layer that validates that body refuses with its own code and findings
+    // (`src/service/schema_findings.rs`); `tests/all/refusal_classes.rs` pins the
+    // findings themselves.
     for max_results in [0, MAX_RESULTS_MAX + 1] {
         let (status, got) = call(
             &router,
@@ -372,18 +372,41 @@ async fn list_sinks_refuses_a_page_size_or_token_it_cannot_honour() {
         );
         assert_eq!(
             error_code(&got),
-            "InvalidParameterException",
+            "BadRequestException",
             "MaxResults {max_results}: got {got:?}"
         );
     }
 
-    // A token the service cannot resume is refused with HTTP 400, the modelled
-    // `InvalidParameterException` and the constant message, whatever is wrong with it.
+    // A token the service cannot resume is refused with HTTP 400 `ValidationException`
+    // and the constant message, whatever is wrong with it and whether or not a page
+    // size is supplied beside it.
     let token_600 = "a".repeat(600);
     let refusals: &[(&str, Value)] = &[
         (
             "a NextToken that is not hexadecimal",
             json!({ "NextToken": "not-a-token" }),
+        ),
+        // A base64-shaped token, the form a caller that kept a token from some other
+        // API is most likely to hand over.
+        (
+            "a base64-shaped NextToken no call issued",
+            json!({ "NextToken": "c2ltMnJlYWwtdG9rZW4tbmV2ZXItaXNzdWVk" }),
+        ),
+        // The same token with a page size beside it: the refusal does not depend on
+        // MaxResults.
+        (
+            "an unissued NextToken alongside MaxResults",
+            json!({ "MaxResults": 1, "NextToken": "c2ltMnJlYWwtdG9rZW4tbmV2ZXItaXNzdWVk" }),
+        ),
+        // Hexadecimal, but the bytes it decodes to are not text at all.
+        (
+            "a NextToken whose bytes are not UTF-8",
+            json!({ "NextToken": "ff" }),
+        ),
+        // The right Region and a separator, but an id no sink id could be.
+        (
+            "a NextToken whose id carries an excluded character",
+            json!({ "NextToken": hex::encode("us-west-2:not a uuid") }),
         ),
         // Hexadecimal, decodes to text, but names no Region to resume.
         (
@@ -413,7 +436,7 @@ async fn list_sinks_refuses_a_page_size_or_token_it_cannot_honour() {
         );
         assert_eq!(
             error_code(&got),
-            "InvalidParameterException",
+            "ValidationException",
             "case {case:?}: got {got:?}"
         );
         assert_eq!(
@@ -486,7 +509,7 @@ async fn a_page_token_resumes_only_the_enumeration_it_was_issued_for() {
         );
         assert_eq!(
             error_code(&got),
-            "InvalidParameterException",
+            "ValidationException",
             "case {elsewhere:?}: got {got:?}"
         );
         assert_eq!(

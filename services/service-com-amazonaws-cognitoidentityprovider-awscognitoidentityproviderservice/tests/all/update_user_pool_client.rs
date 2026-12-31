@@ -250,9 +250,12 @@ struct UpdateCase {
 /// `EnablePropagateAdditionalUserContextData` default to `false`,
 /// `RefreshTokenValidity` "can't" be the modelled `0` the deserializer applies —
 /// "Amazon Cognito overrides the value with the default value of 30 days" —
-/// `AuthSessionValidity` is the minimum of its modelled 3..15 range, and an app
-/// client always carries a `TokenValidityUnits` block, empty when no unit was
-/// named. `ExplicitAuthFlows` has
+/// and an app client always carries a `TokenValidityUnits` block, empty when no
+/// unit was named. `AuthSessionValidity` is NOT reset: an update that names no
+/// challenge-session window leaves the app client with the one it was configured
+/// with ([`rich_create_request`] asks for the top of its modelled 3..15 range),
+/// which `app_client_challenge_window_on_update.rs` asserts over a table.
+/// `ExplicitAuthFlows` has
 /// a documented default for a CREATE — the set a NEW app client starts with —
 /// so an update that names no flows leaves the app client with NONE of them
 /// rather than putting that create-time set back, and a configuration list
@@ -271,7 +274,7 @@ fn reset_to_defaults() -> Vec<(&'static str, Value)> {
         ("AllowedOAuthFlows", Value::Null),
         ("AllowedOAuthScopes", Value::Null),
         ("AnalyticsConfiguration", Value::Null),
-        ("AuthSessionValidity", json!(3)),
+        ("AuthSessionValidity", json!(15)),
         ("RefreshTokenRotation", Value::Null),
         ("RefreshTokenValidity", json!(30)),
         ("AllowedOAuthFlowsUserPoolClient", json!(false)),

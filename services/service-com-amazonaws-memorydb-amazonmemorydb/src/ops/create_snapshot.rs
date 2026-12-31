@@ -190,9 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         // The request's tag keys are refused before the snapshot is taken: `Tag$Key` may
-        // not be null, and the `aws:` prefix is reserved for AWS. The COUNT needs no
-        // check here: `Tags` is modelled `len 0..200`, which is also this service's
-        // per-resource tag quota, so a longer list is refused before this handler runs.
+        // not be null, and the `aws:` prefix is reserved for AWS.
         if let Some(message) = crate::state::tags_rejection(input.tags.as_ref()) {
             return Err(CreateSnapshotErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
@@ -201,7 +199,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // And the COUNT the request would leave on the snapshot: the per-resource tag
+        // quota is this service's rather than the model's (`TagList`'s `@length` bounds
+        // one REQUEST, not a resource), so it is enforced here, before anything is taken.
+        if let Some(message) = crate::state::created_tags_quota_rejection(input.tags.as_ref()) {
+            return Err(CreateSnapshotErrorModeled::TagQuotaPerResourceExceeded(
+                TagQuotaPerResourceExceeded {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         let snapshot_name = crate::state::fold_name(&input.snapshot_name);
+        // `ClusterName` names a resource too, so it is held to the SAME identifier rule
+        // before it is resolved: a value no cluster name can ever be is the parameter
+        // VALUE it is, told apart from a cluster that simply does not exist, and nothing
+        // is read or captured for it.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::Cluster,
+            &input.cluster_name,
+        ) {
+            return Err(CreateSnapshotErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // `ClusterName` names a resource, so it is folded the way the cluster store is
         // keyed: the snapshot is taken of the same cluster whatever letter case the
         // request spelled it in.

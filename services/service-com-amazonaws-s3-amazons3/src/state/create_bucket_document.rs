@@ -49,14 +49,15 @@ pub const CREATE_BUCKET_DOCUMENT_SCHEMA: &[(&str, &[&str])] = &[
 /// The children [`CREATE_BUCKET_DOCUMENT_SCHEMA`]'s containers REQUIRE.
 ///
 /// `Tag$Key` and `Tag$Value` are the `required` members of a tag in the closure above: a tag
-/// naming neither of them states no key-value pair at all. The `Bucket` container's `Type` is
-/// required by the PUBLISHED schema rather than by the model — recorded behaviour refuses a
-/// configuration whose `Bucket` states no type as a document that did not validate, where one
-/// that does state it and leaves the `Location` out is told which element is missing instead
-/// (`crate::ops::create_bucket`) — and it is the member that says what kind of bucket the
-/// configuration asks for, which nothing else in the document states.
+/// naming neither of them states no key-value pair at all.
+///
+/// The `Bucket` container's `Type` is NOT here, though a directory create has to state it: a
+/// configuration whose `Bucket` names no type is refused by NAMING that member
+/// (`crate::ops::create_bucket`, recorded behaviour, the same answer a configuration missing
+/// either placement container earns) rather than as a document that did not validate — the
+/// document is well formed and what it is missing is an element the caller adds.
 pub const CREATE_BUCKET_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] =
-    &[("Bucket", "Type"), ("Tag", "Key"), ("Tag", "Value")];
+    &[("Tag", "Key"), ("Tag", "Value")];
 
 /// The one child of [`CREATE_BUCKET_DOCUMENT_SCHEMA`] a container may name MORE THAN ONCE: the
 /// tags of the tag list, which are its one LIST member.

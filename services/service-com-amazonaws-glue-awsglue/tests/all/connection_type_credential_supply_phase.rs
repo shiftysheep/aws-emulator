@@ -144,6 +144,10 @@ struct Row {
     /// the service where the row records that, and the create where the endpoint is the
     /// tenant's own — whether the catalog writes out what such an address looks like or not.
     token_endpoint_supplied_by_the_service: bool,
+    /// Whether this connector's own catalog PUBLISHES the access its token is asked for, which
+    /// is what decides who supplies the scopes: the service where its row records that access,
+    /// and the caller where the row records none.
+    access_published_by_the_service: bool,
 }
 
 /// One row per shape of credential set, over types reached in different ways.
@@ -154,6 +158,7 @@ const ROWS: &[Row] = &[
         oauth2: true,
         credentials: true,
         token_endpoint_supplied_by_the_service: false,
+        access_published_by_the_service: true,
     },
     Row {
         case: "a shipped SaaS connector taking an account's credentials beside OAuth2",
@@ -163,6 +168,7 @@ const ROWS: &[Row] = &[
         // The instance serves its own token endpoint, so its row records that the create
         // writes the address even though the catalog writes out what one looks like.
         token_endpoint_supplied_by_the_service: false,
+        access_published_by_the_service: false,
     },
     Row {
         case: "a record stream reached by a driver, three credential kinds and no OAuth2",
@@ -170,6 +176,7 @@ const ROWS: &[Row] = &[
         oauth2: false,
         credentials: true,
         token_endpoint_supplied_by_the_service: false,
+        access_published_by_the_service: false,
     },
     Row {
         case: "a connector whose provider runs one token endpoint for everyone",
@@ -177,6 +184,7 @@ const ROWS: &[Row] = &[
         oauth2: true,
         credentials: true,
         token_endpoint_supplied_by_the_service: true,
+        access_published_by_the_service: false,
     },
     Row {
         case: "a vendor token, one credential kind of its own",
@@ -184,6 +192,7 @@ const ROWS: &[Row] = &[
         oauth2: false,
         credentials: true,
         token_endpoint_supplied_by_the_service: false,
+        access_published_by_the_service: false,
     },
     Row {
         case: "an Amazon Web Services service reached as the caller",
@@ -191,6 +200,7 @@ const ROWS: &[Row] = &[
         oauth2: false,
         credentials: false,
         token_endpoint_supplied_by_the_service: false,
+        access_published_by_the_service: false,
     },
 ];
 
@@ -440,18 +450,24 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
             );
         }
 
-        // The code the caller carries back is a value the caller supplies; the scopes the token
-        // is asked for are a value the caller may state for itself, taking the access the
-        // connector asks for when it states none.
+        // The code the caller carries back is a value the caller supplies; the access the
+        // connector's own entry publishes for its token is supplied by the service, and where
+        // its entry publishes none the access is the caller's to state.
         assert_eq!(
             string_list(&oauth2["AuthorizationCode"], "PropertyTypes"),
             vec!["USER_INPUT".to_string()],
             "case {case:?}: AuthorizationCode is a value the caller states, got {oauth2}"
         );
+        let access_supplied_by = if row.access_published_by_the_service {
+            READ_ONLY
+        } else {
+            "USER_INPUT"
+        };
         assert_eq!(
             string_list(&oauth2["Scope"], "PropertyTypes"),
-            vec!["USER_INPUT".to_string()],
-            "case {case:?}: the scopes asked for are stated by the caller, got {oauth2}"
+            vec![access_supplied_by.to_string()],
+            "case {case:?}: the access asked for is supplied as {access_supplied_by}, got \
+             {oauth2}"
         );
         assert_eq!(
             oauth2["AuthorizationCode"]
@@ -477,10 +493,10 @@ struct Expected {
 /// The whole OAuth2 descriptor set of a shipped OAuth2 connector, written out per key so a
 /// descriptor typed the wrong way is caught here and not only inferred from the answer's own
 /// `PropertyTypes`: the grant, the authorization-code leg's code, the redirect it comes back
-/// to, the scopes the token is asked for and the client application the caller manages are the
-/// caller's; the provider's endpoints, the prompt the user is shown and the client application
-/// this service registered are the service's own. The PHASE is the one the catalog records
-/// per member: every value the authorization exchange itself consumes — the provider's
+/// to and the client application the caller manages are the caller's; the provider's endpoints,
+/// the access a published token is asked for, the prompt the user is shown and the client
+/// application this service registered are the service's own. The PHASE is the one the catalog
+/// records per member: every value the authorization exchange itself consumes — the provider's
 /// endpoints, the scopes, the prompt and the choice of client application — is due in that
 /// exchange, and the rest when the connection is created.
 const EXPECTED_OAUTH2: &[Expected] = &[
@@ -509,9 +525,11 @@ const EXPECTED_OAUTH2: &[Expected] = &[
         property_type: "USER_INPUT",
         phase: CONNECTION_CREATION,
     },
+    // The access this connector's own entry publishes for its token is supplied by the service
+    // and read by the caller.
     Expected {
         key: "Scope",
-        property_type: "USER_INPUT",
+        property_type: READ_ONLY,
         phase: AUTHENTICATION,
     },
     Expected {
@@ -583,10 +601,12 @@ async fn the_oauth2_descriptors_of_a_shipped_connector_are_the_expected_set() {
     let router = emulator();
     // A connector whose provider's token endpoint the catalog publishes, and one it records
     // none for, whose caller writes it instead — each row stating how that endpoint's own
-    // address is supplied, since the catalog records that per connector.
-    for (connection_type, token_url_supplied_by) in
-        [("ZOOM", READ_ONLY), ("ADOBEANALYTICS", "USER_INPUT")]
-    {
+    // address and the access its token is asked for are supplied, since the catalog records
+    // each per connector.
+    for (connection_type, token_url_supplied_by, access_supplied_by) in [
+        ("ZOOM", READ_ONLY, "USER_INPUT"),
+        ("ADOBEANALYTICS", "USER_INPUT", READ_ONLY),
+    ] {
         let case = connection_type;
         let read = describe(&router, connection_type).await;
         let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
@@ -598,11 +618,11 @@ async fn the_oauth2_descriptors_of_a_shipped_connector_are_the_expected_set() {
         {
             // The connection carries the token endpoint's address from its creation whoever
             // writes it, so only the way the value is supplied follows the catalog's own
-            // record of it.
-            let (property_type, phase) = if *key == "TokenUrl" {
-                (token_url_supplied_by, CONNECTION_CREATION)
-            } else {
-                (*property_type, *phase)
+            // record of it; the access the token is asked for follows the same record.
+            let (property_type, phase) = match *key {
+                "TokenUrl" => (token_url_supplied_by, CONNECTION_CREATION),
+                "Scope" => (access_supplied_by, AUTHENTICATION),
+                _ => (*property_type, *phase),
             };
             let descriptor = &oauth2[key];
             assert_eq!(

@@ -356,7 +356,9 @@ fn read_until(
         if settled(&reported, &held) || Instant::now() >= deadline {
             return (reported, held);
         }
-        runtime.block_on(async { tokio::time::sleep(POLL).await });
+        crate::sized_thread::driving(runtime, async {
+            tokio::time::sleep(POLL).await;
+        });
     }
 }
 

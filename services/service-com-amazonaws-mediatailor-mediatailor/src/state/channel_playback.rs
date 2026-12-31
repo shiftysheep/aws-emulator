@@ -40,14 +40,14 @@ const CHANNEL_ASSEMBLY_LABEL: &str = "channel-assembly";
 
 /// This service's own DNS label, which is its modelled `arnNamespace` and the label its
 /// regional endpoints sit under.
-const SERVICE_DNS_LABEL: &str = "mediatailor";
+pub const SERVICE_DNS_LABEL: &str = "mediatailor";
 
 /// The partition DNS suffix a single-stack AWS endpoint sits under (the `aws` partition's
 /// `dnsSuffix`), and the one its dual-stack (IPv4 and IPv6) counterpart sits under (the
 /// `dualStackDnsSuffix` the model's `standardRegionalEndpoints.partitionSpecialCases.aws`
 /// names: `https://mediatailor.{region}.{dualStackDnsSuffix}`).
-const SINGLE_STACK_DNS_SUFFIX: &str = "amazonaws.com";
-const DUAL_STACK_DNS_SUFFIX: &str = "api.aws";
+pub const SINGLE_STACK_DNS_SUFFIX: &str = "amazonaws.com";
+pub const DUAL_STACK_DNS_SUFFIX: &str = "api.aws";
 
 /// How many characters the two generated labels of a channel-assembly host are written
 /// as: the channel's own label, long enough that it names exactly one channel, and the
@@ -62,6 +62,22 @@ pub const ASSEMBLY_SUBDOMAIN_LABEL_CHARS: usize = 6;
 /// The characters a generated host label is written in: the lowercase letters and digits,
 /// which is what a DNS label carries.
 const LABEL_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+
+/// The address THIS process answers on, as a data plane of this service ANNOUNCES it to
+/// the request in `ctx` — and `None` for a request that has none to be announced, which
+/// is a caller that addressed one of AWS's own hosts on an emulator served on no port at
+/// all (see the module docs).
+///
+/// The ONE reading of that question for this service: the address the requesting caller
+/// reached this process at, and behind it the endpoint this emulator is served on, for a
+/// caller whose own address says nothing about where this process answers.
+pub fn announced_own_authority(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Option<String> {
+    let base = ctx.endpoint();
+    ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(ctx.parts())
+        .or_else(|| ::service_common::data_plane_addressing::served_endpoint_authority(base.as_str()))
+}
 
 /// The two hosts one channel's playback URLs sit on — the single-stack one and its
 /// dual-stack counterpart — each an authority with no scheme and no path.
@@ -83,14 +99,7 @@ impl PlaybackHosts {
         region: &str,
         channel_arn: &str,
     ) -> Self {
-        let base = ctx.endpoint();
-        let own = ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
-            ctx.parts(),
-        )
-        .or_else(|| {
-            ::service_common::data_plane_addressing::served_endpoint_authority(base.as_str())
-        });
-        match own {
+        match announced_own_authority(ctx) {
             Some(authority) => Self {
                 single_stack: authority.clone(),
                 dual_stack: authority,

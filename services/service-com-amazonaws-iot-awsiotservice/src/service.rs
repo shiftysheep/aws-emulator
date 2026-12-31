@@ -364,8 +364,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizationGate<Eng> {
             // so a `targetArn` naming a device outside this account is refused here rather
             // than through the clause another member's value would earn
             // ([`command_execution_target`]).
-            if let Some(refused) = command_execution_target::refusal(&*self.engine, operation, req)
-            {
+            if let Some(refused) = command_execution_target::refusal(operation, req) {
                 return refused;
             }
             match self

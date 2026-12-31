@@ -158,6 +158,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A tag key holding nothing but whitespace names no tag, and the modelled
+        // `TagKey` pattern admits one (its class carries the Unicode separator
+        // category) so the boundary walk cannot refuse it. Checked before
+        // anything is removed, exactly as the reserved namespace is.
+        let blank = crate::state::whitespace_only_tag_keys(
+            input.tag_keys.iter().map(String::as_str),
+        );
+        if !blank.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::whitespace_only_tag_keys_message(&blank),
+            ));
+        }
+
         // A tag key in the reserved `aws:` namespace belongs to AWS, which a
         // caller may no more delete than set, and the modelled `TagKey` pattern
         // admits `:` so the boundary walk cannot refuse it. Checked before

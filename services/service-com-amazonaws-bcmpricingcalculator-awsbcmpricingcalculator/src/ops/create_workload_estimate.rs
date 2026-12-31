@@ -19,6 +19,11 @@
 //! second one. A token carrying a request the first call did not make is
 //! `ConflictException` (HTTP 409) rather than a replay of someone else's answer.
 //!
+//! A workload-estimate name selects at most one estimate of an account, so a request
+//! naming a name a LIVE estimate already holds is `ConflictException` (HTTP 409) too
+//! rather than a second estimate under that name; the name is free again once the
+//! estimate holding it is deleted or has expired.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -232,9 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::Replay::Mismatch(created) => {
                 return Err(CreateWorkloadEstimateErrorModeled::ConflictException(
                     ConflictException {
-                        message: "this clientToken was already used for a different \
-                                  CreateWorkloadEstimate request"
-                            .to_string(),
+                        message: crate::state::CLIENT_TOKEN_REUSE_MESSAGE.to_string(),
                         // The estimate the token already created, so the caller can
                         // resolve the conflict against it.
                         resource_id: created.first().cloned().unwrap_or_default(),
@@ -244,6 +247,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
             crate::state::Replay::Fresh => {}
+        }
+
+        // One name names one of the account's live estimates, so a name a live estimate
+        // already holds is a conflict with THAT estimate rather than a second estimate
+        // under the same name. Checked after the token, because a genuine retry of the
+        // first call is answered with the estimate that call created and must not be
+        // refused for the name it gave it.
+        if let Some(holder) = state.workload_estimate_named(&input.name) {
+            return Err(CreateWorkloadEstimateErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::WORKLOAD_ESTIMATE_NAME_CONFLICT_MESSAGE.to_string(),
+                    // The estimate already holding the name, so the caller can resolve
+                    // the conflict against it.
+                    resource_id: holder.id.clone(),
+                    resource_type: crate::state::WORKLOAD_ESTIMATE_RESOURCE_TYPE.to_string(),
+                },
+            )
+            .into());
         }
 
         if state.workload_estimates.len() >= crate::state::MAX_WORKLOAD_ESTIMATES {

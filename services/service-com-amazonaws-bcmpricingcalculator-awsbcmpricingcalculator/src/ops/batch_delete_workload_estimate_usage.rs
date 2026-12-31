@@ -7,9 +7,11 @@
 //! and of its usage report the collection the delete left behind.
 //!
 //! A `workloadEstimateId` no live estimate carries is `ResourceNotFoundException` (HTTP
-//! 404) for the whole request. An `id` that estimate does not hold belongs to ONE entry,
-//! so it is reported in `errors` against that id while the other ids are still removed,
-//! which is what the per-entry `errors` list is modelled for.
+//! 404) for the whole request. The operation is `@idempotent`, so an `id` the estimate
+//! does not hold — one it never held, or one an earlier call already removed — is already
+//! in the state the request asks for and is a no-op: `errors` reports only the lines this
+//! call genuinely failed to delete, so a repeated delete answers exactly as the first one
+//! did.
 //!
 //! ## Shape of an operation
 //!
@@ -173,25 +175,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        let mut errors = Vec::new();
-        for id in &input.ids {
-            let before = estimate.usage.len();
-            estimate.usage.retain(|line| &line.id != id);
-            if estimate.usage.len() == before {
-                // An id this estimate holds no line for is this ENTRY's failure, not the
-                // request's, reported against the id it named with the
-                // `WorkloadEstimateUpdateUsageErrorCode` value for a subject that is not
-                // there (smithy_query `shape="WorkloadEstimateUpdateUsageErrorCode"`:
-                // `BAD_REQUEST | NOT_FOUND | CONFLICT | INTERNAL_SERVER_ERROR`).
-                errors.push(BatchDeleteWorkloadEstimateUsageError2 {
-                    id: Some(id.clone()),
-                    error_code: Some("NOT_FOUND".to_string()),
-                    error_message: Some(format!(
-                        "this workload estimate holds no usage line {id}"
-                    )),
-                });
-            }
-        }
+        // Every id the request names ends up absent from the estimate, which is what the
+        // delete asks for: an id the estimate holds is removed, and one it does not hold
+        // is already gone.
+        estimate
+            .usage
+            .retain(|line| !input.ids.iter().any(|id| id == &line.id));
 
         // The estimate's cost is the sum over the lines it holds, which this call just
         // changed: an estimate left holding nothing costs nothing.
@@ -201,7 +190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.prune_idempotency();
 
         Ok(BatchDeleteWorkloadEstimateUsageOutput {
-            errors: Some(errors),
+            // `errors` carries the lines a delete genuinely FAILED on, and nothing here
+            // can fail: the estimate was resolved above and every id the request names is
+            // absent from it afterwards, whether this call removed it or it was never
+            // there. That is what makes a repeated delete — the retry an `@idempotent`
+            // operation invites — answer exactly as the first one did.
+            errors: Some(Vec::new()),
         })
     }
 }

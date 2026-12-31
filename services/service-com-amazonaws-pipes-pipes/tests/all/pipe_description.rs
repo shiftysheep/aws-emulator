@@ -13,10 +13,14 @@
 //! text, and the longest `PipeDescription` allows. Every assertion goes through
 //! `MultiServiceRouter::dispatch` — the one path a socket-served request takes — reusing the
 //! harness `pipe_lifecycle` and `pipe_update` already own.
+//!
+//! A second rule about the same member is here: the `@pattern` `PipeDescription` declares is a
+//! repetition of the atom that matches every character EXCEPT a line terminator, so a
+//! description carrying one is no value that member admits and both writes refuse it.
 
 use serde_json::{json, Value};
 
-use crate::pipe_lifecycle::{create, describe, minimal_body, router, PAST_SETTLE};
+use crate::pipe_lifecycle::{create, describe, minimal_body, resting, router, PAST_SETTLE};
 use crate::pipe_update::update;
 
 const ROLE: &str = "arn:aws:iam::000000000000:role/pipes-role";
@@ -100,6 +104,156 @@ async fn create_pipe_stores_an_empty_description_as_no_description() {
             row.case,
             row.reported,
             described.member("Description")
+        );
+    }
+}
+
+/// Every line terminator the expression grammar AWS validates with names, each with the name a
+/// case reads by. Source: the grammar's own LineTerminator production — a line feed, a carriage
+/// return, a line separator and a paragraph separator — which is what an expression's `.`
+/// matches none of.
+const LINE_TERMINATORS: &[(&str, char)] = &[
+    ("line-feed", '\n'),
+    ("carriage-return", '\r'),
+    ("line-separator", '\u{2028}'),
+    ("paragraph-separator", '\u{2029}'),
+];
+
+/// Whitespace a reader might take for a line break and that grammar does NOT name: a value
+/// carrying one of these stays on one line and is stored as sent.
+const NOT_TERMINATORS: &[(&str, char)] = &[
+    ("tab", '\t'),
+    ("form-feed", '\u{000C}'),
+    ("vertical-tab", '\u{000B}'),
+    ("next-line", '\u{0085}'),
+];
+
+/// The clause a value its member's expression does not account for is refused with: the
+/// front-door `@pattern` finding, quoting the expression the model declares and the value the
+/// caller submitted. `PipeDescription`'s expression, written out here rather than read off the
+/// crate (`smithy_query(query="shape",shape="PipeDescription")`).
+fn pattern_clause(value: &str) -> String {
+    format!("[ECMA 262 regex \"^.*$\" does not match input string \"{value}\"]")
+}
+
+/// The descriptions the rule refuses: each terminator that grammar names, in each place one can
+/// sit in a value, paired with the name its case reads by.
+fn refused_descriptions() -> Vec<(String, String)> {
+    let mut refused = Vec::new();
+    for (name, terminator) in LINE_TERMINATORS {
+        for (place, value) in [
+            ("in-the-middle", format!("orders{terminator}feed")),
+            ("at-the-start", format!("{terminator}orders feed")),
+            ("at-the-end", format!("orders feed{terminator}")),
+            ("as-the-whole-value", terminator.to_string()),
+            ("twice", format!("a{terminator}b{terminator}c")),
+        ] {
+            refused.push((format!("{name}-{place}"), value));
+        }
+    }
+    refused
+}
+
+/// RULE: a `Description` is held to its member's modelled expression as the engine AWS
+/// validates with reads it — the expression has to account for the WHOLE value, and its `.`
+/// matches every character EXCEPT a line terminator — so a description carrying one is refused
+/// 400 `ValidationException` quoting the expression and the value, and no pipe is written for
+/// it.
+///
+/// The rows span what the rule generalises over: each terminator that grammar names, and each
+/// place one can sit in a value (its start, its middle, its end, the whole value, a pair of
+/// them).
+#[tokio::test]
+async fn create_pipe_refuses_a_description_carrying_a_line_terminator() {
+    let router = router();
+    for (index, (case, sent)) in refused_descriptions().into_iter().enumerate() {
+        let name = format!("refuseddesc{index}");
+        let mut body = minimal_body(SOURCE, TARGET);
+        body["Description"] = json!(sent);
+        let created = create(&router, &name, body).await;
+        assert_eq!(
+            (created.status, created.error_code.as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: CreatePipe must refuse the description {sent:?}, got {created:?}"
+        );
+        assert_eq!(
+            created.message(),
+            pattern_clause(&sent),
+            "case {case:?}: expected the pattern clause for {sent:?}, got {created:?}"
+        );
+        let described = describe(&router, &name).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
+    }
+}
+
+/// RULE: the same requirement on the OTHER write that carries a description — `UpdatePipe`
+/// refuses one carrying a line terminator in the same words, and the description the pipe
+/// already holds is left exactly as it was.
+#[tokio::test]
+async fn update_pipe_refuses_a_description_carrying_a_line_terminator() {
+    let router = router();
+    let name = "updaterefuseddesc";
+    let mut body = minimal_body(SOURCE, TARGET);
+    body["Description"] = json!("before");
+    let created = create(&router, name, body).await;
+    assert_eq!(
+        created.status, 200,
+        "the fixture pipe must be created, got {created:?}"
+    );
+    // The pipe has to be RESTING before an update, or the move already in flight answers the
+    // modelled conflict instead; the condition is polled rather than a span waited out.
+    resting(&router, name).await;
+
+    for (case, sent) in refused_descriptions() {
+        let updated = update(
+            &router,
+            name,
+            json!({"RoleArn": ROLE, "Description": sent}),
+        )
+        .await;
+        assert_eq!(
+            (updated.status, updated.error_code.as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: UpdatePipe must refuse the description {sent:?}, got {updated:?}"
+        );
+        assert_eq!(
+            updated.message(),
+            pattern_clause(&sent),
+            "case {case:?}: expected the pattern clause for {sent:?}, got {updated:?}"
+        );
+        let described = describe(&router, name).await;
+        assert_eq!(
+            described.member("Description"),
+            &json!("before"),
+            "case {case:?}: a refused UpdatePipe must have left the stored description, got \
+             {described:?}"
+        );
+    }
+}
+
+/// RULE: the converse — whitespace that is no line terminator keeps the value on one line, so
+/// such a description is accepted and read back byte for byte.
+#[tokio::test]
+async fn a_description_carrying_other_whitespace_is_stored_as_sent() {
+    let router = router();
+    for (index, (case, blank)) in NOT_TERMINATORS.iter().enumerate() {
+        let name = format!("blankdesc{index}");
+        let sent = format!("orders{blank}feed");
+        let mut body = minimal_body(SOURCE, TARGET);
+        body["Description"] = json!(sent);
+        let created = create(&router, &name, body).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreatePipe must accept the description {sent:?}, got {created:?}"
+        );
+        let described = describe(&router, &name).await;
+        assert_eq!(
+            described.member("Description"),
+            &json!(sent),
+            "case {case:?}: DescribePipe must report the description as sent, got {described:?}"
         );
     }
 }

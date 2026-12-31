@@ -522,7 +522,7 @@ fn a_connections_call_is_served_only_where_iam_allows_manage_connections() {
                 .enable_io()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(Arc::clone(&engine));
                 // Signature verification belongs to the emulator, not to this check: what is
@@ -636,7 +636,7 @@ fn a_call_at_the_apis_own_socket_is_authorized_on_that_apis_stage() {
                 .enable_io()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(Arc::clone(&engine));
                 router.set_request_authentication(false);

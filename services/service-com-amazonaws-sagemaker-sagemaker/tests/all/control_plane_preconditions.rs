@@ -1429,9 +1429,9 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
             "AttachClusterNodeVolume",
             json!({"ClusterArn": absent_arn, "NodeId": node, "VolumeId": volume}),
             "ResourceNotFound",
-            // The ATTACH words an ARN that resolves to no cluster with the class that answers
-            // for the fact in front of the condition, as the cluster's own report does.
-            sm::cluster_not_exists(),
+            // An ARN that resolves to no cluster is worded the CONDITION alone, as every
+            // cluster lookup of this crate words it.
+            sm::arn_cluster_not_found(),
         ),
         (
             "describe: an unknown node of a cluster addressed by name",

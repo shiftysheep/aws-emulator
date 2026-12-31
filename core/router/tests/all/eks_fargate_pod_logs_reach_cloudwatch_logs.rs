@@ -300,7 +300,9 @@ fn streams_until(
         if held.len() >= count {
             return held;
         }
-        runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
         held = streams_of(router, runtime, group);
     }
     held
@@ -324,7 +326,9 @@ fn events_until(
         if held.len() >= count {
             return held;
         }
-        runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
         held = events_of(router, runtime, group, stream);
     }
     held
@@ -624,7 +628,9 @@ fn pod_that_wrote(
         if read.body["status"]["phase"] != json!("Pending") {
             return;
         }
-        runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+        crate::sized_thread::driving(runtime, async {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        });
     }
     panic!("{what}: the pod {pod:?} never had its containers started");
 }

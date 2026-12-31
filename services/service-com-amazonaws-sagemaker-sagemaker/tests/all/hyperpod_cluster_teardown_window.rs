@@ -429,9 +429,9 @@ async fn a_completed_teardown_leaves_nothing_to_address() {
                 );
                 assert_eq!(
                     message(&refused),
-                    // A name reaches the control plane's directory from every operation
-                    // alike; for an ARN the wording is the answering operation's own.
-                    sm::cluster_not_found(target, &identifier),
+                    // A name reaches the control plane's directory and an ARN the one fixed
+                    // condition — from every operation alike.
+                    sm::cluster_not_found(&identifier),
                     "case {:?} by_arn={by_arn} {target}: refusal message, got {refused}",
                     row.case
                 );

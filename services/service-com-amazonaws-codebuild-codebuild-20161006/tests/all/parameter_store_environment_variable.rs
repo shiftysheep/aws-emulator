@@ -44,8 +44,8 @@ use sha2::{Digest, Sha256};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::build_log_delivery::{
-    codebuild, delivered_messages, json_call, project_body, put_role_policy, role_stating,
-    settled_build, LOG_ACTIONS,
+    codebuild, delivered_messages, json_call, logged_lines, project_body, put_role_policy,
+    role_stating, settled_build, LOG_ACTIONS,
 };
 
 /// Systems Manager's `X-Amz-Target` prefix, from that service's own OPERATIONS.md.
@@ -652,6 +652,7 @@ async fn the_resolved_value_is_withheld_from_the_delivered_log() {
     let stream = build["logs"]["streamName"].as_str().unwrap_or_default();
     let delivered = delivered_messages(&router, group, stream)
         .await
+        .map(|messages| logged_lines(&messages))
         .unwrap_or_else(|| panic!("case {case:?}: CloudWatch Logs must hold {group}/{stream}"));
     for row in [
         ("the value written alone", RESOLVED_VALUE_MASK.to_string()),

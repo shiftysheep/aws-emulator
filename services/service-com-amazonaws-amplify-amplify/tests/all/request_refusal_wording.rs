@@ -13,7 +13,9 @@
 //!    writes around it: `^d[a-z0-9]+$` is stated `d[a-z0-9]+`. The pair is what is
 //!    dropped, so an expression that carries only one of the two anchors is quoted as
 //!    the model declares it. The CHECK is unchanged — the value still has to satisfy the
-//!    model's own expression.
+//!    model's own expression. The expressions this service publishes exactly as the model
+//!    declares them keep their pair instead, which is the other half of the rule and has its
+//!    own table (`tests/all/branch_backend_binding.rs`, rule 4).
 //! 2. An enumerated type's value set is stated in the order THIS SERVICE publishes for
 //!    that type, which is not the order the model declares its members in. The order
 //!    belongs to the TYPE, so every member targeting one enum states it the same way in

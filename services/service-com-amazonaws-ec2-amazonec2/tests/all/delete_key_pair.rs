@@ -391,37 +391,37 @@ async fn delete_key_pair_refuses_a_request_it_cannot_read() {
             "neither member",
             Vec::new(),
             "MissingParameter",
-            "The request must contain either the parameter KeyName or KeyPairId".to_string(),
+            "The request must contain either the parameter keyName or keyPairId".to_string(),
         ),
         (
             "an id whose digits are too few",
             vec![param("KeyPairId", "key-123")],
             "InvalidParameterValue",
-            "Invalid value 'key-123' for keyPairId.".to_string(),
+            "Invalid id: \"key-123\" (expecting \"key-...\")".to_string(),
         ),
         (
             "an id of another resource kind",
             vec![param("KeyPairId", "vpc-0fedcba987654321f")],
             "InvalidParameterValue",
-            "Invalid value 'vpc-0fedcba987654321f' for keyPairId.".to_string(),
+            "Invalid id: \"vpc-0fedcba987654321f\" (expecting \"key-...\")".to_string(),
         ),
         (
             "an id in upper case",
             vec![param("KeyPairId", "key-0FEDCBA987654321F")],
             "InvalidParameterValue",
-            "Invalid value 'key-0FEDCBA987654321F' for keyPairId.".to_string(),
+            "Invalid id: \"key-0FEDCBA987654321F\" (expecting \"key-...\")".to_string(),
         ),
         (
             "an id with no digits at all",
             vec![param("KeyPairId", "key-")],
             "InvalidParameterValue",
-            "Invalid value 'key-' for keyPairId.".to_string(),
+            "Invalid id: \"key-\" (expecting \"key-...\")".to_string(),
         ),
         (
             "a key pair name given as the id",
             vec![param("KeyPairId", held_name)],
             "InvalidParameterValue",
-            format!("Invalid value '{held_name}' for keyPairId."),
+            format!("Invalid id: \"{held_name}\" (expecting \"key-...\")"),
         ),
         (
             // One character past "up to 255 ASCII characters"
@@ -443,18 +443,6 @@ async fn delete_key_pair_refuses_a_request_it_cannot_read() {
             "Value for parameter KeyName is invalid. \
              Character sets beyond ASCII are not supported."
                 .to_string(),
-        ),
-        (
-            "an id and a name naming two different key pairs",
-            vec![param("KeyPairId", &held_id), param("KeyName", other_name)],
-            "InvalidParameterCombination",
-            format!("The key pair '{held_id}' is not named '{other_name}'"),
-        ),
-        (
-            "an id beside a name no key pair of that id carries",
-            vec![param("KeyPairId", &other_id), param("KeyName", "not-its-name")],
-            "InvalidParameterCombination",
-            format!("The key pair '{other_id}' is not named 'not-its-name'"),
         ),
     ];
 
@@ -487,6 +475,30 @@ async fn delete_key_pair_refuses_a_request_it_cannot_read() {
             "case {case:?}: both held key pairs must survive a refused delete, got {held:?}"
         );
     }
+
+    // An id and a name that belong to two DIFFERENT key pairs name the pair the ID names: an id
+    // names one key pair for as long as it exists, while a name is unique only among the pairs
+    // the Region holds now, so the id is the precise identifier and the name narrows nothing.
+    let (status, body) = delete(
+        &router,
+        &[param("KeyPairId", &held_id), param("KeyName", other_name)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "an id and a name of different key pairs name the id's pair, got {status} with body \
+         {body}"
+    );
+    assert_eq!(
+        element(&body, "keyPairId").as_deref(),
+        Some(held_id.as_str()),
+        "the delete reports the key pair its id named, got {body}"
+    );
+    let held = described_ids("an id and a name of different key pairs", &router).await;
+    assert!(
+        !held.contains(&held_id) && held.contains(&other_id),
+        "the id's pair is gone and the pair the NAME belongs to is untouched, got {held:?}"
+    );
 }
 
 /// RULE: `DryRun` "checks whether you have the required permissions for the action, without
@@ -519,10 +531,9 @@ async fn a_dry_run_delete_removes_nothing() {
             vec![param("KeyPairId", "key-0fedcba987654321f")],
         ),
         (
-            // The flag is answered before the one check of this operation that reads state —
-            // whether an id and a name given together name the same stored key pair — so a
-            // pair that does NOT agree is answered the flag too, and only the real call made
-            // without the flag is refused (which the refusal table drives).
+            // An id and a name that name two different key pairs name no one key pair, so a
+            // real call has nothing to remove and answers success; under the flag it is
+            // answered the flag, as every readable request is.
             "an id beside a name the key pair of that id does not carry",
             vec![
                 param("KeyPairId", &held_id),

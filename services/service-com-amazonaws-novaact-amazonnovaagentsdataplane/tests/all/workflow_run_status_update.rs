@@ -116,10 +116,11 @@ pub(crate) async fn read_run(emulator: &Emulator, definition_name: &str, run_id:
 
 /// Put the stored run on its way out, in the store.
 ///
-/// `DeleteWorkflowRun` is not implemented yet, and the delete of the run's definition — which
-/// does move the runs under it — makes the whole definition stop resolving after the span the
-/// clock owes, which is not what a case about a status write is for. `pub(crate)` so both
-/// suites that need a run in `DELETING` reach it the same way.
+/// `DeleteWorkflowRun` starts a removal the clock then owes, and the delete of the run's
+/// definition — which does move the runs under it — makes the whole definition stop
+/// resolving after that span, neither of which is what a case about a status WRITE is for:
+/// this leaves the run in `DELETING` with no removal owed. `pub(crate)` so both suites that
+/// need a run in `DELETING` reach it the same way.
 pub(crate) fn put_on_its_way_out(
     emulator: &Emulator,
     case: &str,

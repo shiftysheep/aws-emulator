@@ -11,10 +11,10 @@
 //! is part of what makes a value read as an identity's ARN at all: a value of the identity FORM
 //! whose id is outside that grammar names no identity the family could ever hold, and is
 //! refused as a value an identity-typed member cannot be read from — AWS's fixed sentence "An
-//! invalid ARN was supplied for the input parameter.", carried by the error class the operation
-//! answers for an unusable input ARN: the modelled `BadRequestException` (400) where the
-//! operation ACTS on the identity the member names, and the modelled `ForbiddenException` (403)
-//! where the read is SCOPED to that identity and discloses nothing about one it cannot resolve.
+//! invalid ARN was supplied for the input parameter.", carried by the error class an unusable
+//! input ARN owes: the modelled `BadRequestException` (400), whether the operation ACTS on the
+//! identity the member names or is a read SCOPED to it, because a value no ARN of that kind can
+//! be read from is a defect in the REQUEST rather than a decision about access to anything.
 //!
 //! A value INSIDE the grammar DOES name an identity, so it is weighed against what the family
 //! holds instead: an identity nothing registered is refused "An invalid app instance user ARN
@@ -157,12 +157,12 @@ async fn an_identity_arn_is_read_only_where_its_id_is_one_an_identity_can_carry(
         assert_eq!(
             scoped,
             (
-                403,
-                "ForbiddenException".to_string(),
+                400,
+                "BadRequestException".to_string(),
                 INVALID_ARN.to_string()
             ),
-            "case {case:?}: an id outside the grammar must be refused as a scope the read will \
-             not disclose, got {scoped:?}"
+            "case {case:?}: an id outside the grammar must be refused on the input of the read \
+             scoped to it, got {scoped:?}"
         );
     }
 }

@@ -13,11 +13,13 @@
 //!    API and API-key operations, which screen one (an operation that only RESOLVES a
 //!    reference answers the not-found for every value it cannot resolve — see
 //!    `crate::type_plane_api_resolution`);
-//! 2. a member the model rules out outright — absent though required, or outside the
-//!    member's modelled `@range` — is AppSync's own `BadRequestException` (400)
-//!    naming that member, and the whole modelled range when it has one; asserted on
-//!    every `@range` member this service's model declares, on each published bound
-//!    and one past each, and on absent members at the top level and nested;
+//! 2. a member the model rules out outright is refused where the rule about it lives: a value
+//!    outside the member's modelled `@range` is AppSync's own `BadRequestException` (400)
+//!    naming that member and the whole modelled range, while a member ABSENT though required
+//!    never reaches the operation and is refused by the validation in front of it, with the
+//!    generic `ValidationException` (400) and the constraint sentence naming the member's own
+//!    path; asserted on every `@range` member this service's model declares, on each
+//!    published bound and one past each, and on absent members at the top level and nested;
 //! 3. a value outside an enumerated type's value set is reported by member path and
 //!    permitted value set, WITHOUT echoing the rejected value, while every other
 //!    constraint class keeps its echo;
@@ -460,16 +462,18 @@ async fn a_value_outside_a_modelled_range_names_the_limit_and_the_range() {
     }
 }
 
-/// Rule 2b: a required member absent from the request is refused the same way — the
-/// service's own `BadRequestException` naming that member.
+/// Rule 2b: a required member ABSENT from the request is refused by the validation in front
+/// of the operation instead — the generic `ValidationException` with the constraint sentence
+/// naming that member's own path, because a request omitting a member of the input SHAPE
+/// never reaches the operation at all.
 ///
 /// The rows span a top-level member and a member nested inside a structure, on two
-/// operations; the refusal names the member itself, never the path it sits on.
+/// operations; the clause names the member by the path it sits on.
 #[tokio::test]
-async fn an_absent_required_member_is_named_by_appsyncs_own_refusal() {
+async fn an_absent_required_member_is_named_by_the_validating_layer() {
     let router = router();
 
-    // (label, method, path, body, the name the refusal must use for the member).
+    // (label, method, path, body, the member path the clause must name).
     let rows: Vec<(&str, &str, &str, Value, &str)> = vec![
         (
             "CreateGraphqlApi without authenticationType",
@@ -492,7 +496,7 @@ async fn an_absent_required_member_is_named_by_appsyncs_own_refusal() {
                 });
                 body
             },
-            "dataSourceLevelMetricsBehavior",
+            "enhancedMetricsConfig.dataSourceLevelMetricsBehavior",
         ),
         (
             "CreateApi without eventConfig",
@@ -513,9 +517,7 @@ async fn an_absent_required_member_is_named_by_appsyncs_own_refusal() {
                 });
                 body
             },
-            // AppSync's own label for `operationLevelMetricsConfig` is short of the
-            // member's plural; `service::REFUSAL_LABELS` holds that vocabulary.
-            "operationLevelMetricConfig",
+            "enhancedMetricsConfig.operationLevelMetricsConfig",
         ),
     ];
 
@@ -526,13 +528,16 @@ async fn an_absent_required_member_is_named_by_appsyncs_own_refusal() {
             "case {label:?}: expected status 400, got {answer:?}"
         );
         assert_eq!(
-            answer.error_type, "BadRequestException",
-            "case {label:?}: expected error type BadRequestException, got {answer:?}"
+            answer.error_type, "ValidationException",
+            "case {label:?}: expected error type ValidationException, got {answer:?}"
         );
         assert_eq!(
             answer.message,
-            format!("Invalid {named} given."),
-            "case {label:?}: expected the refusal to name {named:?}, got {answer:?}"
+            format!(
+                "1 validation error detected: Value at '{named}' failed to satisfy constraint: \
+                 Member must not be null"
+            ),
+            "case {label:?}: expected the clause to name {named:?}, got {answer:?}"
         );
     }
 }

@@ -133,12 +133,6 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// The port the cache of `row` accepts its clients' connections on: the `Port` the create named, or
-/// the engine's own default where it named none.
-fn engine_port(row: &Row) -> i32 {
-    row.port.unwrap_or_else(|| state::default_port(row.engine))
-}
-
 /// Stand up the cache subnet group the placed rows sit in.
 async fn subnet_group(emulator: &Emulator) {
     let subnets = account_subnet_ids(emulator).await;
@@ -255,7 +249,6 @@ async fn every_published_cache_endpoint_is_an_address_this_emulator_serves_at_th
 
     for row in ROWS {
         available_cache(&emulator, row).await;
-        let expected_port = engine_port(row).to_string();
 
         // Every read that publishes an endpoint of this cache: the cache's own read, and — for a
         // replication group — each member cluster's read of the same node.
@@ -309,12 +302,13 @@ async fn every_published_cache_endpoint_is_an_address_this_emulator_serves_at_th
                      {address:?}",
                     row.case
                 );
-                // The PORT: the one the cache's engine was configured to accept connections on,
-                // on every endpoint of the cache.
-                assert_eq!(
-                    port, expected_port,
-                    "case {:?}: {endpoint} must carry the port this cache's engine accepts \
-                     connections on, got {port:?}",
+                // The PORT: the one the socket serving that endpoint was assigned, which is the
+                // port a client dials, since no socket of this process is bound on a port a
+                // request named.
+                assert!(
+                    port.parse::<u16>().is_ok_and(|port| port > 0),
+                    "case {:?}: {endpoint} must carry the port the socket serving it answers on, \
+                     got {port:?}",
                     row.case
                 );
                 // And the pair answers: a client dialling exactly what it was handed reaches a
@@ -329,10 +323,10 @@ async fn every_published_cache_endpoint_is_an_address_this_emulator_serves_at_th
                     row.case
                 );
                 dialled += 1;
-                // Two caches of the account are never reached at one pair: the port is a
-                // property of the cache, so the ADDRESS is what tells the endpoints of two
-                // caches apart. One cache publishing the same pair through two reads of the same
-                // endpoint is the point of the projection.
+                // Two caches of the account are never reached at one pair: each is served by a
+                // socket of its own, so the PAIR is what tells the endpoints of two caches apart.
+                // One cache publishing the same pair through two reads of the same endpoint is the
+                // point of the projection.
                 let owner = across.entry(format!("{address}:{port}")).or_insert(row.id);
                 assert_eq!(
                     *owner, row.id,

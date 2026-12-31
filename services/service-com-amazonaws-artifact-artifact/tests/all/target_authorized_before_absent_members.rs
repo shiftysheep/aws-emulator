@@ -13,9 +13,10 @@
 //! The second half of the rule is that the order is ONLY an order: once the target is
 //! authorized, the absent required member is still refused, in whichever envelope its
 //! binding belongs to — the gateway's 400 `BadRequestException` for a body-bound member,
-//! the service's own 400 `ValidationException` for one the URI carries. Either way the
-//! request is JUDGED: a request that addresses a modelled operation is never answered as
-//! an operation this emulator does not serve, however incomplete it is.
+//! which it could not bind, and the same door's 400 `BadRequestException` naming the
+//! parameter for one the URI carries, which it resolved the presence of and did not find.
+//! Either way the request is JUDGED: a request that addresses a modelled operation is never
+//! answered as an operation this emulator does not serve, however incomplete it is.
 //!
 //! Which members a row can leave out comes from the model
 //! (`smithy_query(query="operation", operation="GetReport")` and
@@ -36,9 +37,6 @@ use super::harness::{call, emulator, Answer, CATALOG};
 const UNAUTHORIZED: (u16, &str, &str) = (401, "UnauthorizedException", "Unauthorized");
 /// The front door's request-body refusal.
 const INVALID_BODY: (u16, &str, &str) = (400, "BadRequestException", "Invalid request body");
-
-/// `ValidationException`'s `reason` for a member the request's values failed.
-const FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
 
 /// An `InquiryId` satisfying `^compliance-inquiry-[a-zA-Z0-9]{16}$`: a target the front
 /// door can parse, so a row using it is judged on what else it carried. It names no
@@ -250,9 +248,11 @@ async fn a_required_member_left_out_is_still_refused_once_the_target_is_authoriz
     let router = emulator();
     let published = CATALOG[0].id;
 
-    // A URI-bound required member the request omits: the service's own modelled refusal,
-    // naming the member in the message and in `fieldList`. The rows differ along which
-    // member is left out and whether the operation names a target at all.
+    // A URI-bound required member the request omits: the front door resolves the presence
+    // of the parameters a route requires before it judges any value, so the refusal is
+    // that door's own 400 and it NAMES the parameter the request did not carry. The rows
+    // differ along which member is left out and whether the operation names a target at
+    // all.
     let uri_bound = [
         (
             "GetReport on a published report, omitting termToken",
@@ -275,41 +275,14 @@ async fn a_required_member_left_out_is_still_refused_once_the_target_is_authoriz
     ];
     for (case, method, uri, member) in uri_bound {
         let answer = call(&router, method, &uri, bytes::Bytes::new()).await;
-        assert_eq!(
-            answer.status, 400,
-            "case {case:?}: expected HTTP 400, got {} with {:?}",
-            answer.status, answer.body
-        );
-        assert_eq!(
-            answer.error_code(),
-            "ValidationException",
-            "case {case:?}: a URI-bound member is the service's own to refuse, got {:?}",
-            answer.body
-        );
-        assert_eq!(
-            answer.body["reason"].as_str(),
-            Some(FIELD_VALIDATION_FAILED),
-            "case {case:?}: expected reason {FIELD_VALIDATION_FAILED}, got {:?}",
-            answer.body
-        );
-        assert!(
-            message(&answer).contains(member),
-            "case {case:?}: the message must name {member}, got {:?}",
-            answer.body
-        );
-        let named: Vec<&str> = answer.body["fieldList"]
-            .as_array()
-            .map_or_else(Vec::new, |fields| {
-                fields
-                    .iter()
-                    .filter_map(|field| field["name"].as_str())
-                    .collect()
-            });
-        assert_eq!(
-            named,
-            vec![member],
-            "case {case:?}: expected one fieldList entry naming {member}, got {:?}",
-            answer.body
+        assert_refused(
+            case,
+            &answer,
+            (
+                400,
+                "BadRequestException",
+                &format!("Missing required request parameters: [{member}]"),
+            ),
         );
     }
 

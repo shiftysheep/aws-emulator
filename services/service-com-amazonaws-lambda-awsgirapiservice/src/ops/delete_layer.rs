@@ -197,6 +197,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "If the layer name has versions but no layer resource, `DeleteLayer` returns
         // `ResourceNotFoundException`" — and so does a name the account holds nothing under.
+        // Both are answered the sentence that NAMES the layer the request asked about
+        // (`crate::state::layer_not_found_message`).
         let Some(record) = store
             .layer_at(&region, &name, now)
             .filter(|record| record.resource.is_some())
@@ -204,7 +206,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DeleteLayerErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    message: Some(crate::state::layer_not_found_message(
+                        &crate::state::layer_arn(&region, &name),
+                    )),
                 },
             )
             .into());

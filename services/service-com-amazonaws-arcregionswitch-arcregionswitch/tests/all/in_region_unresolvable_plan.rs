@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The status the Region-scoped (`...InRegion`) reads answer an unresolvable plan `arn`
+//! The refusal the Region-scoped (`...InRegion`) reads answer an unresolvable plan `arn`
 //! with.
 //!
 //! The rule under test: a Region-scoped read whose `arn` resolves to no plan from the
 //! Region the call reached answers the service's not-found refusal — the modelled
 //! `ResourceNotFoundException` shape, its wire error code and its message, built from the
-//! ARN the request carried — at HTTP status 400, while the Region-agnostic reads answer
-//! the same shape, code and message at the 404 the shape's `@httpError` names. The status
-//! is the only difference between the two classes of read.
+//! ARN the request carried — at the status this service answers a plan READ's unresolvable
+//! ARN with, the same status its Region-agnostic sibling answers it at. What separates the
+//! two classes of read is WHICH ARNs resolve, not how the refusal is answered.
 //!
 //! An `arn` resolves from a Region when a plan is stored under it AND that plan's own
 //! `regions` names the Region: a plan carries exactly two (`RegionList`,
@@ -22,7 +22,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_arcregionswitch_arcregionswitch::state::{
-    plan_not_found_message, IN_REGION_NOT_FOUND_STATUS,
+    plan_not_found_message, PLAN_READ_NOT_FOUND_STATUS,
 };
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
@@ -37,13 +37,8 @@ use crate::route53_health_checks::{health_check_step, record_sets};
 const REGION_SCOPED_READS: &[&str] = &["GetPlanInRegion", "ListRoute53HealthChecksInRegion"];
 
 /// The Region-agnostic reads of the same plan, which resolve an ARN account-wide: the
-/// control for the rule, since only the status may differ.
+/// control for the rule, since they answer the same refusal the same way.
 const REGION_AGNOSTIC_READS: &[&str] = &["GetPlan", "ListRoute53HealthChecks"];
-
-/// The status a Region-agnostic read answers the same refusal with: the one
-/// `ResourceNotFoundException`'s `@httpError` names
-/// (`smithy_query(query="shape", shape="ResourceNotFoundException", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`).
-const MODELLED_NOT_FOUND_STATUS: u16 = 404;
 
 /// A `CreatePlan` request for a plan covering `regions`, with one `Route53HealthCheck`
 /// step so the Region-scoped list has something to report when the `arn` does resolve.
@@ -167,7 +162,7 @@ async fn a_region_scoped_read_refuses_an_arn_no_plan_is_stored_under_at_the_in_r
                     operation,
                     region,
                     &arn,
-                    IN_REGION_NOT_FOUND_STATUS,
+                    PLAN_READ_NOT_FOUND_STATUS,
                 )
                 .await;
             }
@@ -238,7 +233,7 @@ async fn a_region_scoped_read_refuses_a_stored_plan_from_a_region_it_does_not_co
                     operation,
                     region,
                     &arn,
-                    IN_REGION_NOT_FOUND_STATUS,
+                    PLAN_READ_NOT_FOUND_STATUS,
                 )
                 .await;
             }
@@ -261,11 +256,11 @@ async fn a_region_scoped_read_refuses_a_stored_plan_from_a_region_it_does_not_co
     }
 }
 
-/// The control: the Region-agnostic reads answer the SAME shape, code and message at the
-/// status the model gives that shape, and report a stored plan from any Region at all —
-/// so the Region-scoped status is what the rule is about, not the refusal itself.
+/// The control: the Region-agnostic reads answer the SAME shape, code, message and status,
+/// and report a stored plan from any Region at all — so what the rule is about is which
+/// ARNs a Region-scoped read resolves, not the refusal itself.
 #[tokio::test]
-async fn a_region_agnostic_read_answers_the_same_refusal_at_the_modelled_status() {
+async fn a_region_agnostic_read_answers_the_same_refusal_the_same_way() {
     let router = router();
     let arn = create_plan(&router, "global", ["eu-west-1", "eu-central-1"]).await;
 
@@ -294,7 +289,7 @@ async fn a_region_agnostic_read_answers_the_same_refusal_at_the_modelled_status(
                 operation,
                 "us-east-1",
                 &missing,
-                MODELLED_NOT_FOUND_STATUS,
+                PLAN_READ_NOT_FOUND_STATUS,
             )
             .await;
         }

@@ -20,9 +20,13 @@
 //!    way" (`smithy_query(query="doc",shape="GetWebACLResponse",member="ApplicationIntegrationURL")`),
 //!    so the read reports the account's integration URL for a web ACL that integrates with
 //!    the application it protects — one that has WAF inject the SDK, or one whose rules run
-//!    a managed rule group of the intelligent-threat-mitigation kind — and leaves the
-//!    member out for one that does not. The URL itself is WAF's own integration address for
-//!    the Region whose namespace holds the web ACL, which the sibling suite
+//!    a managed rule group in a configuration that asks the application to run WAF's own
+//!    client SDK ("your web ACL must also contain at least one of the following qualifying
+//!    managed rule groups. WAF Bot Control qualifies only at the `TARGETED` inspection
+//!    level, not at `COMMON`",
+//!    `smithy_query(query="doc",shape="AssociationConfig",member="ChallengeJavascriptSdkInjection")`)
+//!    — and leaves the member out for one that does not. The URL itself is this emulator's
+//!    own address for the account's integration, which the sibling suite
 //!    `crate::captcha_integration_endpoint` is the one reading of.
 //!
 //! Each rule is asserted over a TABLE spanning the class rather than the one request that
@@ -33,13 +37,19 @@
 //! mentions are covered beside the one it does.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_wafv2_awswaf_20190729::ops::types::INSPECTION_LEVEL_VALUES;
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
     ManagedRuleGroupDescriptor, MANAGED_RULE_GROUP_CATALOGUE,
 };
 
 use crate::captcha_integration_endpoint::asserted_published_form;
-use crate::managed_rule_groups::managed_statement;
-use crate::web_acl_lifecycle::{endpoint_region, visibility, Waf};
+use crate::managed_rule_groups::{managed_statement, required_group_configs};
+use crate::web_acl_lifecycle::{visibility, Waf};
+
+/// The base an emulator mounted in a test process and served on no port of its own reports
+/// for itself (`smithy_server_runtime::UNSERVED_URL_BASE`), which is therefore the base it
+/// announces its own addresses at for every call of the rows that use [`Waf::new`].
+const UNSERVED_BASE: &str = ::smithy_server_runtime::UNSERVED_URL_BASE;
 
 /// How many lowercase hex characters the account's integration id carries — the width the
 /// recorded `ApplicationIntegrationURL` publishes it at, spelled out here independently of
@@ -47,9 +57,9 @@ use crate::web_acl_lifecycle::{endpoint_region, visibility, Waf};
 const INTEGRATION_ID_LENGTH: usize = 12;
 
 /// The base address the emulator of
-/// [`a_web_acl_integration_url_is_the_accounts_integration_address`] is served at, which the
-/// URL it publishes does NOT carry: the member names WAF's own integration address for the
-/// account, not the endpoint the read was answered at.
+/// [`a_web_acl_integration_url_is_the_accounts_integration_address`] is served at, which is
+/// the address the URL it publishes carries: the member names an integration this emulator
+/// SERVES, so it is published on the address the read was answered at.
 const SERVED_BASE: &str = "https://wafv2-integration.invalid";
 
 /// One `AssociationConfig` to save and read back.
@@ -195,10 +205,10 @@ async fn get_web_acl(waf: &Waf, scope: &str, name: &str, id: &str) -> Value {
 }
 
 /// The integration id the URL `url` publishes, asserting the published form through the
-/// sibling suite's own reading of it: WAF's integration authority for the account and the
-/// Region `region` whose namespace holds the web ACL, then the same id as the path.
-fn asserted_integration_id(url: &str, region: &str, case: &str) -> String {
-    let id = asserted_published_form(url, region, case);
+/// sibling suite's own reading of it: the base `base` this emulator announced for the read,
+/// then the account's integration id twice, which is the SDK form `GetWebACL` publishes.
+fn asserted_integration_id(url: &str, base: &str, case: &str) -> String {
+    let id = asserted_published_form(url, base, 2, case);
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
@@ -298,7 +308,7 @@ async fn an_association_config_reads_back_as_it_was_saved() {
             let url = read["ApplicationIntegrationURL"]
                 .as_str()
                 .unwrap_or_default();
-            asserted_integration_id(url, endpoint_region(row.scope), case);
+            asserted_integration_id(url, UNSERVED_BASE, case);
         }
     }
 }
@@ -358,15 +368,20 @@ async fn a_read_modify_write_keeps_the_sdk_injection_setting() {
     );
 }
 
-/// A web ACL whose rules run a managed rule group of the intelligent-threat-mitigation kind
-/// integrates with the application through that group's SDK, so `GetWebACL` reports the
-/// integration URL for it — and for a group of any other kind it does not.
+/// A web ACL whose rules run a managed rule group in a configuration that asks the
+/// application to run WAF's own client SDK integrates with that application, so `GetWebACL`
+/// reports the integration URL for it — and for a group run in any other configuration, or in
+/// none at all, it does not.
 ///
-/// The table is the WHOLE published catalogue
-/// (`service_…::state::MANAGED_RULE_GROUP_CATALOGUE`, whose
-/// `is_advanced_managed_rule_set` is the "advanced set of protections, such as the … rule
-/// groups that are used for WAF intelligent threat mitigation" of
-/// `ManagedProductDescriptor$IsAdvancedManagedRuleSet`), one row per group.
+/// Two tables. The first is the WHOLE published catalogue
+/// (`service_…::state::MANAGED_RULE_GROUP_CATALOGUE`), one row per group, each run with NO
+/// `ManagedRuleGroupConfigs`: nothing in such a web ACL asks a page to load the SDK, whichever
+/// group it runs. The second is the configurations that DO ask for it — "your web ACL must
+/// also contain at least one of the following qualifying managed rule groups. WAF Bot Control
+/// qualifies only at the `TARGETED` inspection level, not at `COMMON`"
+/// (`smithy_query(query="doc",shape="AssociationConfig",member="ChallengeJavascriptSdkInjection")`)
+/// — crossed with every `InspectionLevel` the model declares, so the level that qualifies is
+/// told from the one that does not by the table rather than by a single row.
 #[tokio::test]
 async fn the_integration_url_follows_the_rule_groups_a_web_acl_runs() {
     let waf = Waf::new();
@@ -375,10 +390,16 @@ async fn the_integration_url_follows_the_rule_groups_a_web_acl_runs() {
         let ManagedRuleGroupDescriptor {
             vendor_name,
             name: group_name,
-            is_advanced_managed_rule_set,
             ..
         } = group;
-        let case = format!("{vendor_name}/{group_name}");
+        let case = format!("{vendor_name}/{group_name} run with no configuration");
+        // A group whose statement cannot be SAVED without its own configuration is no row
+        // of this table at all: that refusal is pinned by
+        // [`crate::managed_rule_group_required_configuration`], and the configurations such
+        // a group does take are rows of the second table below.
+        if required_group_configs(vendor_name, group_name).is_some() {
+            continue;
+        }
         let name = format!("integration-group-acl-{index}");
         let created = waf
             .ok(
@@ -400,27 +421,103 @@ async fn the_integration_url_follows_the_rule_groups_a_web_acl_runs() {
             .to_string();
 
         let read = get_web_acl(&waf, scope, &name, &id).await;
+        assert!(
+            read["ApplicationIntegrationURL"].is_null(),
+            "case {case:?}: a group run with no configuration asks no page to load the SDK, \
+             so the read must carry no integration URL, got {read}"
+        );
+    }
+
+    // The configurations a group that cannot run without one takes, and the ones that DO
+    // put a qualifying group in force, each on its own web ACL.
+    let mut rows: Vec<(String, &str, Value, bool)> = vec![
+        (
+            "the account-takeover-prevention group".to_string(),
+            "AWSManagedRulesATPRuleSet",
+            json!({ "AWSManagedRulesATPRuleSet": { "LoginPath": "/login" } }),
+            true,
+        ),
+        (
+            "the account-creation-fraud-prevention group".to_string(),
+            "AWSManagedRulesACFPRuleSet",
+            json!({
+                "AWSManagedRulesACFPRuleSet": {
+                    "CreationPath": "/signup",
+                    "RegistrationPagePath": "/register",
+                    "RequestInspection": {
+                        "PayloadType": "JSON",
+                        "UsernameField": { "Identifier": "/user" },
+                        "PasswordField": { "Identifier": "/password" },
+                    },
+                }
+            }),
+            true,
+        ),
+        (
+            "the anti-DDoS group, which asks no page to load the SDK".to_string(),
+            "AWSManagedRulesAntiDDoSRuleSet",
+            json!({
+                "AWSManagedRulesAntiDDoSRuleSet": {
+                    "ClientSideActionConfig": {
+                        "Challenge": { "UsageOfAction": "DISABLED" }
+                    }
+                }
+            }),
+            false,
+        ),
+    ];
+    for level in INSPECTION_LEVEL_VALUES {
+        rows.push((
+            format!("Bot Control at InspectionLevel {level}"),
+            "AWSManagedRulesBotControlRuleSet",
+            json!({ "AWSManagedRulesBotControlRuleSet": { "InspectionLevel": level } }),
+            *level == "TARGETED",
+        ));
+    }
+    for (index, (case, group_name, config, integrates)) in rows.into_iter().enumerate() {
+        let name = format!("integration-config-acl-{index}");
+        let mut statement = managed_statement("AWS", group_name);
+        statement["ManagedRuleGroupStatement"]["ManagedRuleGroupConfigs"] = json!([config]);
+        let created = waf
+            .ok(
+                "CreateWebACL",
+                create_request(
+                    &name,
+                    scope,
+                    None,
+                    json!([managed_rule("runs-the-group", statement)]),
+                ),
+            )
+            .await;
+        let id = created["Summary"]["Id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create must answer an Id, got {created}"))
+            .to_string();
+        let read = get_web_acl(&waf, scope, &name, &id).await;
         assert_eq!(
             !read["ApplicationIntegrationURL"].is_null(),
-            *is_advanced_managed_rule_set,
-            "case {case:?}: a web ACL running this group must {} an integration URL, got \
-             {read}",
-            if *is_advanced_managed_rule_set {
-                "carry"
-            } else {
-                "carry no"
-            }
+            integrates,
+            "case {case:?}: a web ACL running this configuration must {} an integration URL, \
+             got {read}",
+            if integrates { "carry" } else { "carry no" }
         );
+        if integrates {
+            asserted_integration_id(
+                read["ApplicationIntegrationURL"].as_str().unwrap_or_default(),
+                UNSERVED_BASE,
+                &case,
+            );
+        }
     }
 }
 
-/// The integration URL a read publishes is WAF's own client application integration address
-/// for the account and the Region whose namespace holds the web ACL, it carries the account's
-/// own integration id as both its leading label and its path, and it is the one value both
-/// operations that report the member publish.
+/// The integration URL a read publishes names the ACCOUNT's one integration — the same
+/// integration id whichever emulator answered and whichever operation reported it — served on
+/// the address the read was answered at.
 ///
-/// The second emulator is served at ANOTHER address: the published value is a property of the
-/// account and the Region, so it does not move with the endpoint that answered the read.
+/// The second emulator is served at ANOTHER address: the integration is the account's, so the
+/// id does not move with the endpoint that answered the read, while the address the member
+/// publishes it at is each emulator's own, because that is where the integration is served.
 #[tokio::test]
 async fn a_web_acl_integration_url_is_the_accounts_integration_address() {
     let case = "an emulator served at its own base address";
@@ -446,10 +543,11 @@ async fn a_web_acl_integration_url_is_the_accounts_integration_address() {
     let url = read["ApplicationIntegrationURL"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the read must report an URL, got {read}"));
-    let id_in_url = asserted_integration_id(url, endpoint_region(scope), case);
+    let id_in_url = asserted_integration_id(url, SERVED_BASE, case);
 
-    // An emulator served at ANOTHER address publishes the SAME integration address: the
-    // integration is the account's, and where this process answers is no part of the value.
+    // An emulator served at ANOTHER address publishes the SAME integration, at its own
+    // address: the integration is the account's, and where this process answers is where
+    // that integration is loaded from.
     let elsewhere_case = "an emulator served at another address";
     let elsewhere = Waf::new();
     let created_elsewhere = elsewhere
@@ -476,21 +574,16 @@ async fn a_web_acl_integration_url_is_the_accounts_integration_address() {
             panic!("case {elsewhere_case:?}: the read must report an URL, got {read_elsewhere}")
         });
     let id_elsewhere_in_url =
-        asserted_integration_id(url_elsewhere, endpoint_region(scope), elsewhere_case);
+        asserted_integration_id(url_elsewhere, UNSERVED_BASE, elsewhere_case);
     assert_eq!(
         id_elsewhere_in_url, id_in_url,
         "case {elsewhere_case:?}: the integration the URL names is the account's, got \
          {id_elsewhere_in_url:?} against {id_in_url:?}"
     );
-    assert_eq!(
-        url_elsewhere, url,
-        "case {elsewhere_case:?}: the published URL is the account's integration address, so \
-         an emulator served elsewhere publishes the same value, got {url_elsewhere:?} against \
-         {url:?}"
-    );
 
-    // The same account, so the same id: both operations that report the member publish the
-    // one integration URL.
+    // The same account, so the same integration: both operations that report the member
+    // name it, each in the form its own caller loads — the SDK form for the web ACL, the
+    // CAPTCHA form for the key listing.
     let listed = waf
         .ok("ListAPIKeys", json!({ "Scope": scope }))
         .await;
@@ -498,11 +591,11 @@ async fn a_web_acl_integration_url_is_the_accounts_integration_address() {
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the listing must report an URL, got {listed}"));
     assert_eq!(
-        listed_url, url,
-        "case {case:?}: both operations report the account's one integration URL, got \
+        asserted_published_form(listed_url, SERVED_BASE, 1, case),
+        id_in_url,
+        "case {case:?}: both operations report the account's one integration, got \
          {listed_url:?} against {url:?}"
     );
-    asserted_integration_id(listed_url, endpoint_region(scope), case);
     assert_eq!(
         id_in_url.chars().count(),
         INTEGRATION_ID_LENGTH,

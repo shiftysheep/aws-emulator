@@ -647,7 +647,7 @@ async fn the_create_refuses_what_it_cannot_store() {
             case: "a registry outside the modelled enum",
             params: valid(&[param("Rir", "afrinic")]),
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
         RefusalCase {
             case: "an organization handle left empty",

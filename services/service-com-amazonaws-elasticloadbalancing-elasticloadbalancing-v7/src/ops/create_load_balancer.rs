@@ -335,12 +335,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // across it.
         may_hold_another(&state.lock(), &region, &input.load_balancer_name)?;
 
-        // The name this load balancer publishes and the socket this emulator serves it at.
-        // `DNSName` is "the DNS name of the load balancer" — a host NAME, which is what a client
-        // handed it resolves, dials and points an alias target at — so what the modelled member
-        // carries is the name minted for this load balancer, with no port of any socket in it
-        // ([`crate::state::LoadBalancerEndpoint`]). A create this request goes on to refuse
-        // drops the socket again with the record that holds it.
+        // The address this load balancer publishes and the socket this emulator serves it at.
+        // `DNSName` is "the DNS name of the load balancer" — the ONE address a Classic client is
+        // handed and then opens its connection to — so what the modelled member carries is the
+        // `host:port` of the socket opened for this load balancer, with the NAME minted for it
+        // kept beside it ([`crate::state::LoadBalancerEndpoint`]). A create this request goes on
+        // to refuse drops the socket again with the record that holds it.
         let endpoint = crate::state::open_load_balancer_endpoint(
             &*self.engine,
             ctx,
@@ -354,11 +354,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Read again under the lock the insert itself holds: another create may have taken the
         // name, or the region's last slot, while this one's socket was being opened.
         may_hold_another(&guard, &region, &input.load_balancer_name)?;
-        // What this load balancer PUBLISHES as its `DNSName`, settled above, so every reader
-        // reports the one name for this load balancer. What is published is what the store
-        // KEPT — the record already held under this (region, name) is the one every published
-        // value comes from — so a caller is never told a name that was withdrawn again.
-        let published_name =
+        // What this load balancer PUBLISHES as its `DNSName` and the name kept beside it, both
+        // settled above, so every reader reports the one address and the one name for this load
+        // balancer. What is published is what the store KEPT — the record already held under this
+        // (region, name) is the one every published value comes from — so a caller is never told
+        // an address that was withdrawn again.
+        let published =
             guard.remember_endpoint(&region, &input.load_balancer_name, endpoint);
         // The default health check targets the instance port of the first listener.
         let health_check = crate::state::HealthCheckConfig::default_for_instance_port(
@@ -369,8 +370,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut record = crate::state::LoadBalancer {
             name: input.load_balancer_name.clone(),
             canonical_hosted_zone_name_id: crate::state::hosted_zone_id(&region),
-            dns_name: published_name.clone(),
-            published_host: published_name.clone(),
+            dns_name: published.address.clone(),
+            published_host: published.name.clone(),
             scheme,
             created_time: ::std::time::SystemTime::now(),
             listeners,
@@ -446,7 +447,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         Ok(CreateLoadBalancerOutput {
-            dns_name: Some(published_name),
+            dns_name: Some(published.address),
         })
     }
 }

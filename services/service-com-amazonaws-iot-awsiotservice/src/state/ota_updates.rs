@@ -175,17 +175,24 @@ pub const MIN_PRESIGNED_URL_EXPIRY_SEC: u64 = 60;
 /// 60 - 3600").
 pub const MAX_PRESIGNED_URL_EXPIRY_SEC: u64 = 3600;
 
-/// How long the pre-signed download URLs of one update stay valid: the lifetime the
-/// request asked for, held inside the range the member documents, and the documented
-/// default for a request that asked for none.
+/// How long a pre-signed download URL stays valid: the lifetime the request asked for, held
+/// inside the range the member documents, and `default_seconds` for a request that asked for
+/// none.
 ///
 /// `ExpiresInSeconds` carries no modelled range, so a value outside the documented one
 /// reaches here; it is held at the nearer published bound rather than minting a URL that
-/// has already expired or outlives what the member promises.
-fn presigned_url_lifetime(expires_in_sec: Option<i64>) -> Duration {
+/// has already expired or outlives what the member promises. The RANGE is the one both
+/// pre-signed-URL members of this service publish ("Valid values are 60 - 3600"); only the
+/// DEFAULT differs per member, which is why the caller supplies it
+/// ([`DEFAULT_PRESIGNED_URL_EXPIRY_SEC`] here,
+/// [`super::job_document::DEFAULT_JOB_PRESIGNED_URL_EXPIRY_SEC`] for a job's own).
+pub(crate) fn presigned_url_lifetime(
+    expires_in_sec: Option<i64>,
+    default_seconds: u64,
+) -> Duration {
     let seconds = expires_in_sec
         .map(|value| u64::try_from(value).unwrap_or(MIN_PRESIGNED_URL_EXPIRY_SEC))
-        .unwrap_or(DEFAULT_PRESIGNED_URL_EXPIRY_SEC)
+        .unwrap_or(default_seconds)
         .clamp(MIN_PRESIGNED_URL_EXPIRY_SEC, MAX_PRESIGNED_URL_EXPIRY_SEC);
     Duration::from_secs(seconds)
 }
@@ -199,11 +206,10 @@ fn presigned_url_lifetime(expires_in_sec: Option<i64>) -> Duration {
 /// a client of this emulator can follow, which the host AWS serves its own buckets at is
 /// not — a device sent there leaves the emulator and downloads nothing — and it has to
 /// carry a signature this emulator verifies, which a hand-written `X-Amz-Expires` is not.
-/// Both come from the framework's URL signer: it signs for the base URL this emulator is
-/// reached on, and the object's bucket and key travel in the PATH, the way a path-style
-/// Amazon S3 URL carries them. The lifetime is [`presigned_url_lifetime`] and the Region
-/// signed for is the one the update was created in, so the link's credential scope names
-/// the same Region as the update's own ARN.
+/// Both come from the ONE pre-signed object URL this service mints
+/// ([`super::thing_registration_reports::presigned_object_url`]). The lifetime is
+/// [`presigned_url_lifetime`] and the Region signed for is the one the update was created
+/// in, so the link's credential scope names the same Region as the update's own ARN.
 ///
 /// "The S3 bucket version" is carried as the `versionId` query Amazon S3 reads a pinned
 /// version from, and only when the location pins one.
@@ -218,31 +224,14 @@ fn ota_file_download_url(
 ) -> Option<String> {
     let bucket = location.bucket.as_deref()?;
     let key = location.key.as_deref()?;
-    let path = format!("/{bucket}/{key}");
-    let mut request = ::smithy_server_runtime::SignedUrlRequest::new(
-        ::smithy_server_runtime::http::Method::GET,
-        super::thing_registration_reports::S3_SIGNING_NAME,
-        &path,
-    )
-    .region(region);
-    if let Some(version) = location.version.as_deref() {
-        request = request.query("versionId", version);
-    }
-    Some(
-        match ctx
-            .url_signer()
-            .sign(request, presigned_url_lifetime(expires_in_sec))
-        {
-            Ok(signed) => signed.as_str().to_string(),
-            // The lifetime is held inside the signer's own range and the Region is
-            // narrowed before it gets here, so this is unreachable in practice; the
-            // object is still served at that address, so the address is what the entry
-            // states rather than no location at all. The endpoint is `scheme://host[:port]`
-            // with no path of its own, and a trailing separator is dropped so the object's
-            // path is the only one the URL carries.
-            Err(_) => format!("{}{path}", ctx.endpoint().as_str().trim_end_matches('/')),
-        },
-    )
+    Some(super::thing_registration_reports::presigned_object_url(
+        ctx,
+        bucket,
+        key,
+        Some(region),
+        location.version.as_deref(),
+        presigned_url_lifetime(expires_in_sec, DEFAULT_PRESIGNED_URL_EXPIRY_SEC),
+    ))
 }
 
 /// Write the code-signing material a requested file carries into its document entry.

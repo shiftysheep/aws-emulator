@@ -6,8 +6,9 @@
 //! service validates ITSELF is refused with its OWN modelled client-input error
 //! — `BadRequestException`, HTTP 400, which every operation declares — and, for
 //! the member classes it words itself (a table bucket name, a table name, a
-//! namespace name, a namespace naming more than one part, a table bucket ARN, a
-//! taggable resource's ARN), with one FIXED sentence that takes nothing from the
+//! name a create did not supply at all, a namespace name, a namespace naming
+//! more than one part, a storage class, a table bucket ARN, a taggable
+//! resource's ARN), with one FIXED sentence that takes nothing from the
 //! request. The same holds of the conflict a resident namespace name answers
 //! with, which is the other refusal this service states as fixed text.
 //!
@@ -49,6 +50,11 @@ const PARAMETER_VALIDATION: &str = "ValidationException";
 const INVALID_BUCKET_NAME: &str =
     "The specified bucket name isn't valid. Specify a different bucket name, and then try again.";
 const INVALID_TABLE_NAME: &str = "The specified table name is not valid.";
+
+/// The sentence the service states for a table name that was not supplied at all
+/// — a different class from the one above, and it closes with no period.
+const TABLE_NAME_NOT_SPECIFIED: &str = "A table name is not specified";
+const INVALID_STORAGE_CLASS: &str = "The specified storage class is not valid.";
 const MULTIPART_NAMESPACE: &str = "Multipart namespaces are not supported.";
 const INVALID_NAMESPACE_NAME: &str =
     "The specified namespace name isn’t valid. Specify a different namespace name, and then try \
@@ -161,11 +167,14 @@ fn fixed_sentence_cases() -> Vec<RefusalCase> {
             message: INVALID_TABLE_NAME,
         },
         RefusalCase {
+            // The empty string: the one value the modelled length rules out at
+            // its lower end, which supplies NO name rather than an unacceptable
+            // one, and is stated as such.
             label: "a table name under the modelled minimum length".to_string(),
             method: "PUT",
             path: format!("/tables/{}/resident", encode(&arn)),
             body: Some(table_request("")),
-            message: INVALID_TABLE_NAME,
+            message: TABLE_NAME_NOT_SPECIFIED,
         },
         RefusalCase {
             label: "a table name one character over the modelled maximum".to_string(),
@@ -214,6 +223,20 @@ fn fixed_sentence_cases() -> Vec<RefusalCase> {
             path: format!("/namespaces/{}", encode(&arn)),
             body: Some(json!({ "namespace": ["n".repeat(256)] })),
             message: INVALID_NAMESPACE_NAME,
+        },
+        RefusalCase {
+            // The storage class a table is created in: a value outside the
+            // modelled enumerated set is a class this service has no storage
+            // for, and it states so itself.
+            label: "a storage class outside the modelled enumerated set".to_string(),
+            method: "PUT",
+            path: format!("/tables/{}/resident", encode(&arn)),
+            body: Some(json!({
+                "name": "resident",
+                "format": "ICEBERG",
+                "storageClassConfiguration": { "storageClass": "ULTRA" },
+            })),
+            message: INVALID_STORAGE_CLASS,
         },
     ];
 
@@ -327,21 +350,17 @@ async fn a_refusal_this_service_states_no_sentence_for_is_the_parameter_validato
     // for that class, which `invalid_input_refusals.rs` pins.)
     let cases = [
         (
-            "a storage class outside the modelled enum",
-            "PUT",
-            format!("/tables/{}/resident", encode(&arn)),
-            Some(json!({
-                "name": "resident",
-                "format": "ICEBERG",
-                "storageClassConfiguration": { "storageClass": "ULTRA" },
-            })),
-            "storageClass",
-        ),
-        (
             "a create missing the required table bucket name",
             "PUT",
             "/buckets".to_string(),
             Some(json!({})),
+            "name",
+        ),
+        (
+            "a table create missing the required table name",
+            "PUT",
+            format!("/tables/{}/resident", encode(&arn)),
+            Some(json!({ "format": "ICEBERG" })),
             "name",
         ),
     ];

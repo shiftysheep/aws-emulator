@@ -41,7 +41,39 @@
 //! policy operation and no policy member — so the decision here is the identity-based one
 //! alone. The resource an operation is judged against is the ARN of the chatbot resource
 //! the request NAMES, built from what the request carried rather than from a stored
-//! record, so the decision does not depend on whether that resource exists.
+//! record, so the decision does not depend on whether that resource exists. A call that
+//! addresses NO single custom action — the listing of them, which names none — is judged
+//! against the ARN naming every custom action of the Region it was made in
+//! ([`crate::state::custom_actions_arn`]).
+//!
+//! ## The condition context
+//!
+//! A statement's `Condition` is decided from the values the REQUEST carries for the keys it
+//! names, so every decision here is taken with the keys this gate can answer for
+//! ([`PUBLISHED_CONDITION_KEYS`]):
+//!
+//! * `aws:ResourceTag/<key>` — one entry per tag the ADDRESSED chatbot resource holds, read
+//!   from this service's own store ([`crate::state::ComAmazonawsChatbotWheatleyorchestration20171011State::resource_tags`]),
+//!   which is what lets a grant or a guard written over a resource's tags decide the way IAM
+//!   decides it;
+//! * `aws:RequestTag/<key>` and `aws:TagKeys` — the tags the REQUEST itself carries, which
+//!   is what a tag-on-create or a tagging call is scoped by;
+//! * `aws:RequestedRegion` — the Region the request was made in, read off its own credential
+//!   scope ([`request_region`]).
+//!
+//! They are PUBLISHED, so a request that carries no value for one of them answers that it
+//! has none rather than leaving the clause undecided: a `Null` guard over a tag key the
+//! addressed resource does not hold holds, and one over a key it does hold does not. A key
+//! outside that set is a key this emulator does not model, and a statement conditioned on it
+//! stays undecided — which never grants and never weakens a deny.
+//!
+//! ## Tag on create
+//!
+//! "To allow users to tag resources on creation, they must have permissions to use the
+//! action that creates the resource as well as the tagging action" (IAM, tagging AWS
+//! resources): a create carrying `Tags` is therefore judged twice
+//! ([`authorize_create`]) — on the create's own action and on this service's tagging action
+//! — and a principal allowed only the first creates nothing.
 //!
 //! ## The callers this gate does not bound
 //!
@@ -77,9 +109,105 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 /// `arnNamespace` — the same string every ARN it publishes spells.
 pub const ACTION_PREFIX: &str = crate::state::ARN_SERVICE;
 
+/// The global condition key carrying the Region the request was made in ("`aws:RequestedRegion`
+/// — the AWS Region that was called in the request", IAM global condition context keys).
+const REQUESTED_REGION_KEY: &str = "aws:RequestedRegion";
+
+/// The global condition key family carrying the tags the ADDRESSED resource holds
+/// ("`aws:ResourceTag/tag-key` — compares the tag key-value pair that you specify in the
+/// policy with the key-value pair attached to the resource"), written up to and including
+/// the separator its members are named after.
+const RESOURCE_TAG_PREFIX: &str = "aws:ResourceTag/";
+
+/// The global condition key family carrying the tags the REQUEST carries
+/// ("`aws:RequestTag/tag-key` — compares the tag key-value pair that was passed in the
+/// request"), written the same way.
+const REQUEST_TAG_PREFIX: &str = "aws:RequestTag/";
+
+/// The global condition key carrying one value per tag KEY the request names
+/// ("`aws:TagKeys` — compares the tag keys in a request"), which is what IAM's set
+/// qualifiers compare against.
+const TAG_KEYS_KEY: &str = "aws:TagKeys";
+
+/// The condition keys this gate answers for, whether or not one request carries a value for
+/// each: a key named here that the request has no value for answers that it has none, while
+/// a key outside this set leaves its statement undecided. See the module docs.
+const PUBLISHED_CONDITION_KEYS: &[&str] = &[
+    REQUESTED_REGION_KEY,
+    RESOURCE_TAG_PREFIX,
+    REQUEST_TAG_PREFIX,
+    TAG_KEYS_KEY,
+];
+
+/// The longest Region token [`request_region`] accepts: every published Region name is far
+/// shorter.
+const MAX_REGION_LEN: usize = 32;
+
+/// The Region a request whose credential scope names none was made in: the emulator's own
+/// default, which is the Region its endpoint answers for.
+const DEFAULT_REGION: &str = "us-east-1";
+
+/// What a request ASKS for, as the decision needs it: the chatbot resource it addresses and
+/// the tags it carries, which is what the condition context is built from.
+#[derive(Debug, Clone, Default)]
+pub struct Asked {
+    /// The ARN of the chatbot resource the request NAMES, or — for a request that names no
+    /// single one — the ARN of the resources it reads (see the module docs).
+    resource: String,
+    /// The tags the request itself carries, as `(key, value)` pairs — the values of
+    /// `aws:RequestTag/<key>`.
+    request_tags: Vec<(String, String)>,
+    /// Every tag KEY the request names: the keys of the tags it carries, and the keys an
+    /// untagging request removes. The values of `aws:TagKeys`.
+    tag_keys: Vec<String>,
+}
+
+impl Asked {
+    /// A request addressing the chatbot resource `resource` names and carrying no tags.
+    #[must_use]
+    pub fn on(resource: &str) -> Self {
+        Self {
+            resource: resource.to_string(),
+            ..Self::default()
+        }
+    }
+
+    /// The same request, carrying the tags `tags` names — the values of
+    /// `aws:RequestTag/<key>`, whose keys are also values of `aws:TagKeys`.
+    #[must_use]
+    pub fn with_request_tags<I>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
+        let tags: Vec<(String, String)> = tags.into_iter().collect();
+        self.tag_keys
+            .extend(tags.iter().map(|(key, _value)| key.clone()));
+        self.request_tags = tags;
+        self
+    }
+
+    /// The same request, naming the tag keys `keys` holds — an untagging request's own
+    /// keys, which are values of `aws:TagKeys` exactly as a carried tag's key is.
+    #[must_use]
+    pub fn with_tag_keys<I>(mut self, keys: I) -> Self
+    where
+        I: IntoIterator<Item = String>,
+    {
+        self.tag_keys.extend(keys);
+        self
+    }
+
+    /// Whether this request carries tags of its own, which is what makes it a tag-on-create
+    /// ([`authorize_create`]).
+    #[must_use]
+    pub fn carries_tags(&self) -> bool {
+        !self.request_tags.is_empty()
+    }
+}
+
 /// Authorize this request, where `operation` is the operation's own name
-/// ([`smithy_server_runtime::Operation::NAME`]) and `resource` the ARN of the chatbot
-/// resource the request NAMES.
+/// ([`smithy_server_runtime::Operation::NAME`]) and `asked` what the request asks for: the
+/// ARN of the chatbot resource it NAMES, and the tags it carries.
 ///
 /// `Ok(())` for a request IAM permits (and for every caller this gate does not bound, see
 /// the module docs); the refusal otherwise, which `?` lifts into any operation's error
@@ -88,20 +216,26 @@ pub const ACTION_PREFIX: &str = crate::state::ARN_SERVICE;
 /// Resolving the caller goes through STS's own `resolve_caller`, which first materialises
 /// the session expiries the clock has already made due; that write is owed at the same
 /// instant whether or not anybody called, which is why a REPORTING operation of this
-/// service may take this decision too.
+/// service may take this decision too. The tags of the addressed resource are READ from
+/// this service's own store and given up again before the operation runs, so this decision
+/// changes nothing a later caller sees.
 pub fn authorize<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     operation: &str,
-    resource: &str,
+    asked: &Asked,
 ) -> Result<(), AccessDeniedException> {
-    let action = format!("{ACTION_PREFIX}:{operation}");
+    let action = iam::iam_action(ACTION_PREFIX, operation);
+    let resource = asked.resource.as_str();
     let caller = caller(engine, ctx);
+    let context = condition_context(engine, ctx, asked);
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
     // such element, and this service publishes no resource-based policy (see the module
-    // docs), so the decision below rests on the action and the resource.
-    let request = iam::Request::new(&action, resource, &caller.principals);
+    // docs), so the decision below rests on the action, the resource and the context.
+    let request = iam::Request::new(&action, resource, &caller.principals)
+        .with_context(&context)
+        .with_published_keys(PUBLISHED_CONDITION_KEYS);
     let identity_said = iam::identity_decision(&caller.documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
@@ -112,7 +246,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
             &caller.arn,
             &action,
             resource,
-            "with an explicit deny in an identity-based policy",
+            iam::IDENTITY_POLICY_EXPLICIT_DENY,
         ));
     }
     let granted =
@@ -122,7 +256,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
             &caller.arn,
             &action,
             resource,
-            &format!("because no identity-based policy allows the {action} action"),
+            &iam::no_identity_policy_allows(&action),
         ));
     }
     // "A permissions boundary sets the maximum permissions that an identity-based policy
@@ -134,30 +268,110 @@ pub fn authorize<Eng: Send + Sync + 'static>(
             // An explicit deny is a fact about the boundary document, so the refusal names
             // it; a boundary that merely states nothing withheld the grant the
             // identity-based policies gave.
-            Decision::Denied => "with an explicit deny in a permissions boundary".to_string(),
-            Decision::NotStated => {
-                format!("because no permissions boundary allows the {action} action")
-            }
+            Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
+            Decision::NotStated => iam::no_permissions_boundary_allows(&action),
         };
         return Err(not_authorized(&caller.arn, &action, resource, &reason));
     }
     Ok(())
 }
 
+/// Authorize a CREATE, which may carry tags of its own.
+///
+/// "To allow users to tag resources on creation, they must have permissions to use the
+/// action that creates the resource as well as the tagging action" (IAM, tagging AWS
+/// resources): a create carrying `Tags` is judged on BOTH, on the resource the create would
+/// mint, so a principal allowed only the create is refused and creates nothing. A create
+/// carrying no tag asks for no tagging and is judged on its own action alone.
+///
+/// The tagging action's name is read off this service's own tagging operation rather than
+/// spelled here, so the two cannot drift apart.
+pub fn authorize_create<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    asked: &Asked,
+) -> Result<(), AccessDeniedException> {
+    authorize(engine, ctx, operation, asked)?;
+    if asked.carries_tags() {
+        authorize(engine, ctx, tagging_operation::<Eng>(), asked)?;
+    }
+    Ok(())
+}
+
+/// The name of the operation that tags a chatbot resource, which is the action a tag-on-create
+/// also needs ([`authorize_create`]).
+fn tagging_operation<Eng: Send + Sync + 'static>() -> &'static str {
+    <crate::ops::tag_resource::TagResource<Eng> as ::smithy_server_runtime::Operation>::NAME
+}
+
+/// The condition keys this request carries values for: the tags the ADDRESSED resource
+/// holds, the tags the request itself names, and the Region it was made in. See the module
+/// docs for why nothing else is in it.
+fn condition_context<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    asked: &Asked,
+) -> Vec<(String, String)> {
+    let mut context = vec![(REQUESTED_REGION_KEY.to_string(), request_region(ctx))];
+    // A READ of this service's own store, taken and given up again before the operation
+    // runs, so it changes nothing a later caller sees.
+    if let Some(state) = crate::state::service_state(engine) {
+        let store = state.lock();
+        if let Some(tags) = store.resource_tags(&asked.resource) {
+            for (key, value) in tags {
+                context.push((format!("{RESOURCE_TAG_PREFIX}{key}"), value.clone()));
+            }
+        }
+    }
+    for (key, value) in &asked.request_tags {
+        context.push((format!("{REQUEST_TAG_PREFIX}{key}"), value.clone()));
+    }
+    for key in &asked.tag_keys {
+        context.push((TAG_KEYS_KEY.to_string(), key.clone()));
+    }
+    context
+}
+
+/// The Region this request was made in, which is the value `aws:RequestedRegion` answers
+/// with: the Region of the credential scope the request was signed under.
+///
+/// A request whose scope carries no Region, or one the ARN grammar (`[a-zA-Z0-9-]+`, and
+/// short enough to be a published Region name) cannot hold, was made in the emulator's
+/// default Region — the one its endpoint answers for.
+///
+/// `pub` so a handler whose resource is the Region's own ([`crate::state::custom_actions_arn`])
+/// reads the Region the same way the condition context does.
+pub fn request_region(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+    ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
+        .map(|scope| scope.region)
+        .filter(|region| {
+            !region.is_empty()
+                && region.len() <= MAX_REGION_LEN
+                && region
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        .unwrap_or_else(|| DEFAULT_REGION.to_string())
+}
+
 /// The refusal IAM states an authorization failure with: who was refused, which action,
 /// on which resource, and which of IAM's two rules refused it. Every value in it comes
 /// from the request and from the stored policies — the principal from the credential the
 /// request presented, the action from the operation it named, the resource from the ARN it
-/// addressed.
+/// addressed, or — where it addressed no single one — of the resources it reads.
+///
+/// The sentence itself is the shared one every service's gate states a refusal with
+/// ([`iam::not_authorized_by_identity_policy`]), so IAM's wording lives in one place rather
+/// than being spelled again here.
 fn not_authorized(
     principal: &str,
     action: &str,
     resource: &str,
     reason: &str,
 ) -> AccessDeniedException {
-    AccessDeniedException::new(format!(
-        "User: {principal} is not authorized to perform: {action} on resource: \
-         {resource} {reason}"
+    AccessDeniedException::new(iam::not_authorized_by_identity_policy(
+        principal, action, resource, reason,
     ))
 }
 

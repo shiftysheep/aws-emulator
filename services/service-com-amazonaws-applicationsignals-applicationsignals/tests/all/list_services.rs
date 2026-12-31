@@ -608,48 +608,33 @@ async fn the_account_selector_selects_this_account_or_nothing() {
 }
 
 /// A time range that does not run forwards is refused with `ValidationException` (HTTP 400)
-/// naming BOTH instants, in whichever documented form they were sent.
+/// and the one fixed sentence, which names NEITHER instant.
 ///
 /// The rows differ along the relation between the bounds (inverted, equal), the wire form
-/// they were sent in (epoch seconds, RFC-3339 `date-time`) and the calendar date, so the
-/// stated rendering is pinned on instants whose weekday is independently known: epoch
-/// second 1000000000 is Sunday 2001-09-09 01:46:40 UTC, 946684800 Saturday 2000-01-01.
+/// they were sent in (epoch seconds, RFC-3339 `date-time`) and the calendar date the bounds
+/// fall on — epoch second 1000000000 is 2001-09-09 01:46:40 UTC, 946684800 2000-01-01 — so
+/// the one sentence is pinned as the answer to every such period rather than to one of them.
 #[tokio::test]
 async fn a_range_that_does_not_run_forwards_is_refused() {
+    // The whole message is fixed text: a refused period states the RELATION between its
+    // bounds, and the bounds themselves are values the caller already holds.
+    const ORDERING_REFUSAL: &str = "Start time cannot be later than the end time";
+
     let cases = [
-        (
-            "inverted, epoch seconds",
-            "1788660000",
-            "1788650000",
-            "Invalid start time Sun Sep 06 02:00:00 UTC 2026 and end time \
-             Sat Sep 05 23:13:20 UTC 2026 provided: start time must be before end time",
-        ),
+        ("inverted, epoch seconds", "1788660000", "1788650000"),
         (
             "inverted, date-time",
             "2026-09-06T02%3A00%3A00Z",
             "2026-09-05T23%3A13%3A20Z",
-            "Invalid start time Sun Sep 06 02:00:00 UTC 2026 and end time \
-             Sat Sep 05 23:13:20 UTC 2026 provided: start time must be before end time",
         ),
-        (
-            "equal bounds span no time",
-            "1000000000",
-            "1000000000",
-            "Invalid start time Sun Sep 09 01:46:40 UTC 2001 and end time \
-             Sun Sep 09 01:46:40 UTC 2001 provided: start time must be before end time",
-        ),
-        (
-            "inverted across a year boundary",
-            "946684800",
-            "946598400",
-            "Invalid start time Sat Jan 01 00:00:00 UTC 2000 and end time \
-             Fri Dec 31 00:00:00 UTC 1999 provided: start time must be before end time",
-        ),
+        ("equal bounds span no time", "1000000000", "1000000000"),
+        ("inverted across a year boundary", "946684800", "946598400"),
     ];
 
     let router = router();
     seed(&router).await;
-    for (case, start, end, message) in cases {
+    for (case, start, end) in cases {
+        let message = ORDERING_REFUSAL;
         let (status, answer) = call(
             &router,
             "GET",

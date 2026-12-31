@@ -3,18 +3,17 @@
 //! WHICH page of a `GetTraceSummaries` walk a trace is served on, end to end over
 //! the wire (the `Xray` harness in [`super::xray_wire`]).
 //!
-//! RULE: a page of this read is one page-length STRETCH of the requested window,
-//! measured back from that window's own `EndTime` — "the start time of this page of
-//! results" and "the first page
+//! RULE: a page of this read is one page-length BUCKET OF THE CLOCK the requested
+//! window reaches over — "the start time of this page of results" and "the first page
 //! contains the most recent results, closest to the end of the time frame"
 //! (`smithy_query(query="shape",shape="GetTraceSummariesResult",
 //! model_path="services/service-com-amazonaws-xray-awsxray/smithy-model/com-amazonaws-xray-awsxray.json")`)
 //! — so the page a trace lands on follows from WHEN it falls in the window and
 //! from nothing else: not from how many summaries the query selects, not from how
 //! many traces the narrowing term excludes, and not from how crowded a newer
-//! stretch is. A stretch holding more summaries than one page carries is served over
-//! as many pages as it takes, every one of them reading that one stretch, before
-//! the walk steps back to the stretch before it.
+//! bucket is. A bucket holding more summaries than one page carries is served over
+//! as many pages as it takes, every one of them reading that one bucket, before
+//! the walk steps back to the bucket before it.
 //!
 //! What this adds to its siblings: the walks in
 //! [`super::trace_summaries_hourly_page_walk`] serve a window holding only traces

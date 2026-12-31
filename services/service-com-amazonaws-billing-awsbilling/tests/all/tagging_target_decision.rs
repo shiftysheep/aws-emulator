@@ -51,9 +51,10 @@ const MANAGED_NOT_TAGGABLE: &str = "Managed billing views cannot be tagged";
 /// exist (`state::RESOURCE_NOT_FOUND_MESSAGE`).
 const RESOURCE_NOT_FOUND: &str = "Resource not found";
 
-/// The `ValidationException$reason` a member-level refusal carries
-/// (`state::VALIDATION_REASON_FIELD`).
-const REASON_FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
+/// The `ValidationException$reason` the managed-view refusal carries
+/// (`state::VALIDATION_REASON_OTHER`): the refusal is about the resource the ARN
+/// addresses, not about a member that fell outside a declared constraint.
+const REASON_OTHER: &str = "other";
 
 /// The `ResourceNotFoundException$resourceType` reported for a billing view
 /// (`state::BILLING_VIEW_RESOURCE_TYPE`).
@@ -171,8 +172,8 @@ async fn every_tagging_operation_refuses_a_managed_view_identically() {
             );
             assert_eq!(
                 body["reason"].as_str(),
-                Some(REASON_FIELD_VALIDATION_FAILED),
-                "case {case:?}/{operation}: expected the field-validation reason, got {body:?}"
+                Some(REASON_OTHER),
+                "case {case:?}/{operation}: expected the resource-level reason, got {body:?}"
             );
             assert_eq!(
                 (

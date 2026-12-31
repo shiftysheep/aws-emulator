@@ -165,6 +165,16 @@ pub fn ota_task_not_found_on_read(identifier: &str) -> ResourceNotFoundException
     }
 }
 
+/// How a `CreateOtaTask` states that the request named NO devices to roll out to: neither
+/// the target list nor the target query string, one of which it has to carry.
+///
+/// FIXED text, quoting no request value: the sentence names the two members the caller may
+/// supply, which is how the recorded refusal of a create carrying neither words it. It is an
+/// INPUT requirement — judged on what the request carries alone — so it is settled before any
+/// reference the request names is resolved against the store.
+pub const OTA_TASK_TARGET_REQUIRED_MESSAGE: &str =
+    "Provide at least target list or query string for OTA task";
+
 /// How a `CreateOtaTask` states that the `S3Url` it carried is not one this service can take
 /// an artifact from: the fixed sentence AWS words an S3 fault OF THE REQUEST with, followed
 /// by the detail that came back about the URL.

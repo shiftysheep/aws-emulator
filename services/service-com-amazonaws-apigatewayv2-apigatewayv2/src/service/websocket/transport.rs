@@ -49,9 +49,10 @@
 //!    its refusal carries rather than reaching a backend ([`refused`]): a client data frame
 //!    that is not text, and a message past the frame quota ([`MAX_FRAME_BYTES`]) or the
 //!    per-message ceiling ([`MAX_MESSAGE_BYTES`]).
-//! 4. The CLOSE, which invokes the `$disconnect` route's integration and ends the
-//!    connection's record: from then on its `ConnectionId` addresses a connection that no
-//!    longer exists.
+//! 4. The CLOSE, which ends the connection's record and then invokes the `$disconnect`
+//!    route's integration: the connection stops existing the moment it disconnects, so from
+//!    the close on its `ConnectionId` addresses a connection that no longer exists — for that
+//!    integration as for every other caller of the `@connections` API.
 //!
 //! # The same connection through another front door
 //!
@@ -1381,8 +1382,9 @@ async fn admission(plane: &WebSocketPlane, call: &ConnectionRequest<'_>) -> Deci
         }
     };
     let Some(connect) = offered.connect else {
-        // No `$connect` route: there is nothing to refuse the connection, and no integration
-        // was sent the connection request — and so nothing selected a subprotocol either.
+        // No `$connect` route, or one that dispatches the connection request to nothing: there
+        // is nothing to refuse the connection, and no integration was sent the connection
+        // request — and so nothing selected a subprotocol either.
         metrics.served(route, CallOutcome::Served);
         return Decided::admitted(admitted(connection, ROUTE_SUCCEEDED_STATUS, None));
     };
@@ -1625,7 +1627,7 @@ fn offered(
             caller_identity,
         },
         authorizer,
-        connect: integration::select_route_key(deployed, dispatch::CONNECT_ROUTE_KEY),
+        connect: integration::select_lifecycle_route(deployed, dispatch::CONNECT_ROUTE_KEY),
         // Whether the stage this handshake addressed publishes a per-route series for the
         // route that serves a connection request, read under this same lock.
         per_route_connect: metrics::publishes_per_route(stage, dispatch::CONNECT_ROUTE_KEY)
@@ -1750,8 +1752,8 @@ fn internal_server_error() -> Refusal {
 const INTERNAL_MESSAGE: &str = "Internal server error";
 
 /// Carry one established connection: register it, dispatch every frame the client sends,
-/// write every payload posted to it, invoke the `$disconnect` route when it ends, and forget
-/// it.
+/// write every payload posted to it, and when it ends forget it and invoke the `$disconnect`
+/// route — in that order, the connection having stopped existing when it disconnected.
 ///
 /// Every message the connection carries is METERED on the stage that admitted it — each frame
 /// the client sent, and each frame written back to it, a reply and an out-of-band push alike
@@ -1843,6 +1845,19 @@ async fn carry_frames<S>(
                 metrics.message(None);
             }
             frame = incoming.next() => {
+                // The CLIENT was active on this connection: a frame it sent is traffic on the
+                // socket, whatever the frame carries, so the registry's `LastActiveAt` is
+                // restamped before the frame is classified — a message, a ping, a close and a
+                // frame this plane refuses are each the client having sent something, and a
+                // caller reaping idle connections has to see this one as active. `ConnectedAt`
+                // is the handshake's own instant and stays where it is.
+                if matches!(frame, Some(Ok(_))) {
+                    connections::mark_client_active(
+                        &registry,
+                        &connection_id,
+                        SystemTime::now(),
+                    );
+                }
                 let body = match frame {
                     Some(Ok(Message::Text(text))) => text.as_str().to_string(),
                     // A WEBSOCKET api carries TEXT messages: a client DATA frame of any
@@ -1975,9 +1990,17 @@ async fn carry_frames<S>(
             None
         }
     };
-    // The CLOSE is a call of this connection too: the `$disconnect` route's own integration
-    // is invoked with it, before the connection's record goes, so a handler that reads the
-    // registry still sees the connection it is being told about.
+    // The connection has ENDED, and it stops existing the moment it does: its record goes
+    // FIRST, so from here its id addresses a connection that no longer exists — which is
+    // `GoneException` from each of the three `@connections` operations, the `$disconnect`
+    // route's own integration included. "API Gateway invokes [the `$disconnect` route] when a
+    // client disconnects from your API", i.e. after the disconnect, so a handler that posts to
+    // the id it is being told about is refused `410` exactly as a backend that posts to any
+    // other ended connection is, which is what has it prune its own registry row. The id stays
+    // ISSUED, so it is never refused as one that never existed.
+    connections::close_connection(&registry, &connection_id);
+    // The CLOSE is a call of this connection too: the `$disconnect` route's own integration is
+    // invoked with it, over a connection that has already gone.
     let (status_code, reason) = closed.unwrap_or((None, None));
     let logged = disconnected(
         &state,
@@ -1994,10 +2017,6 @@ async fn carry_frames<S>(
     // The STAGE's record of the close, which is the third route execution of a session that
     // ran.
     access_logs::delivered(&state, &callback, &connection, &logged).await;
-    // The connection has ended: its record goes, so its id addresses a connection that no
-    // longer exists — which is `GoneException` from each of the three `@connections`
-    // operations. The id stays ISSUED, so it is never refused as one that never existed.
-    connections::close_connection(&registry, &connection_id);
     tracing::info!(%api_id, %connection_id, "a WebSocket connection is closed");
     // And then nothing the client wrote is left unread on the socket, so it is not reset on its
     // way out: a client that comes back to the connection and only then writes — the frame it
@@ -2012,7 +2031,9 @@ async fn carry_frames<S>(
 ///
 /// "API Gateway invokes [the `$disconnect` route] when a client disconnects from your API",
 /// and the close is a one-way call: nothing can be sent back over a socket that has ended, so
-/// what the integration replied is logged and never answered. The call is a message of the
+/// what the integration replied is logged and never answered. The connection is already GONE
+/// by then ([`carry_frames`]), so a `PostToConnection` or a `GetConnection` this integration
+/// makes for the id it is told about is answered `410 GoneException`. The call is a message of the
 /// stage like the others, and the integration that served it reports how long it took.
 ///
 /// The close is a route execution whether or not the api holds a `$disconnect` route, so it
@@ -2041,13 +2062,12 @@ async fn disconnected(
         let store = state.lock();
         integration::deployed(&store, &connection.api_id, &connection.stage_name).and_then(
             |(_api, stage, deployed)| {
-                integration::select_route_key(deployed, dispatch::DISCONNECT_ROUTE_KEY).map(
-                    |selected| {
+                integration::select_lifecycle_route(deployed, dispatch::DISCONNECT_ROUTE_KEY)
+                    .map(|selected| {
                         let per_route = metrics::publishes_per_route(stage, &selected.route_key)
                             .then(|| selected.route_key.clone());
                         (selected, per_route)
-                    },
-                )
+                    })
             },
         )
     };

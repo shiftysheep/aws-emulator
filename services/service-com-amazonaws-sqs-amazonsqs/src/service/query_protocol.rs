@@ -337,7 +337,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryServedApi<Eng> {
             }
             let served = named_action(req).and_then(|action| self.served.get(action));
             let answered = match served {
-                Some(operation) => operation.run(svc, req, ctx).await,
+                Some(operation) => {
+                    // An attribute whose type the request states NOWHERE states the empty
+                    // type, whichever form the request arrived in: the operation is handed
+                    // the request that states it, exactly as it is on the JSON path
+                    // ([`super::absent_attribute_type`]).
+                    let supplied =
+                        super::absent_attribute_type::with_the_absent_attribute_type_supplied(req);
+                    let read = supplied.as_ref().unwrap_or(req);
+                    operation.run(svc, read, ctx).await
+                }
                 // Unreachable through `override_operation`, which hands a request here
                 // only once this table has answered for its `Action`.
                 None => svc.definition().routing_error_response(req),

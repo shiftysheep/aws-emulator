@@ -233,6 +233,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // 1. What the REQUEST alone settles, before the campaign is resolved.
         //
+        //    FIRST, the modelled constraints on the request's MAP entries the boundary walk
+        //    does not measure: a map's KEY, which that walk captures as a path segment and
+        //    never checks ([`crate::state::map_key_clause`]). They are constraints of the
+        //    MODEL, so they are answered in the boundary's own envelope and code and ahead of
+        //    every rule this handler measures — a key the model does not admit is a malformed
+        //    request whatever the campaign turns out to be.
+        if let Some(message) = registry::map_key_refusal(&[
+            registry::map_key_clause(registry::CONTEXT_PATH, input.context.as_ref()),
+            registry::map_key_clause(registry::FILTER_VALUES_PATH, input.filter_values.as_ref()),
+            registry::map_key_clause(
+                registry::METADATA_COLUMNS_PATH,
+                input.metadata_columns.as_ref(),
+            ),
+        ]) {
+            return Err(GetPersonalizedRankingError::validation(message));
+        }
+        //
         //    `inputList`'s length is a fact about the REQUEST — "If you are including
         //    metadata in recommendations, the maximum is 50. Otherwise, the maximum is
         //    500." — so it is checked BEFORE the campaign is resolved: a list past the

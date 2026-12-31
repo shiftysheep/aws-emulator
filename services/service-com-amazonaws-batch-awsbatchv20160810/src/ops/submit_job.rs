@@ -39,8 +39,12 @@
 //!
 //! Parts of the surface this slice does NOT implement answer 501 rather than accept a
 //! request they would then answer wrongly: `nodeOverrides` (a multi-node parent whose
-//! children nothing would create), and `ecsPropertiesOverride` (the merge of a submit's task
-//! overrides into the definition's task is not built here).
+//! children nothing would create).
+//!
+//! A submit's `ecsPropertiesOverride` IS applied: the definition's Amazon ECS task is merged
+//! with it, by task position and by container name, and the merge is stored on the JOB alone
+//! (`state::effective_ecs_properties`), so `DescribeJobs` reports the overridden task while
+//! the registered revision `DescribeJobDefinitions` reports stays as it was.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -308,10 +312,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "SubmitJob with nodeOverrides",
                 ));
             }
-            if input.ecs_properties_override.is_some() {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "SubmitJob with ecsPropertiesOverride",
-                ));
+
+            // `RetryStrategy$attempts`: "The number of times to move a job to the RUNNABLE
+            // status. You can specify between 1 and 10 attempts." A submit's own retry
+            // strategy "overrides the retry strategy defined" in the job definition, so the
+            // same bound binds here; the member targets a plain `Integer`, so the bound is
+            // applied in the handler. It is a fact of the REQUEST, so it is answered BEFORE
+            // the job definition the submit names is resolved — a caller whose attempts are
+            // out of range is told that, rather than being told its definition is missing —
+            // with the sentence this service words the range in
+            // ([`batch::retry_attempts_range_message`]), inside the frontend envelope.
+            if input
+                .retry_strategy
+                .as_ref()
+                .and_then(|strategy| strategy.attempts)
+                .is_some_and(|attempts| {
+                    !(batch::MIN_RETRY_ATTEMPTS..=batch::MAX_RETRY_ATTEMPTS).contains(&attempts)
+                })
+            {
+                return Err(SubmitJobErrorModeled::ClientException(
+                    batch::client_exception_enveloped(batch::retry_attempts_range_message()),
+                )
+                .into());
             }
 
             // AWS resolves the JOB DEFINITION before the job queue: a submit naming
@@ -441,27 +463,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
 
-            // `RetryStrategy$attempts`: "The number of times to move a job to the RUNNABLE
-            // status. You can specify between 1 and 10 attempts." A submit's own retry
-            // strategy "overrides the retry strategy defined" in the job definition, so
-            // the same bound binds here; the member targets a plain `Integer`.
-            if let Some(attempts) = input
-                .retry_strategy
-                .as_ref()
-                .and_then(|strategy| strategy.attempts)
-                .filter(|attempts| {
-                    !(batch::MIN_RETRY_ATTEMPTS..=batch::MAX_RETRY_ATTEMPTS).contains(attempts)
-                })
-            {
-                return Err(SubmitJobErrorModeled::ClientException(batch::client_exception(
-                    format!(
-                        "retryStrategy.attempts {attempts} must be between {} and {}",
-                        batch::MIN_RETRY_ATTEMPTS, batch::MAX_RETRY_ATTEMPTS
-                    ),
-                ))
-                .into());
-            }
-
             // AWS documents the bound on `SubmitJob$dependsOn`: "A job can depend upon a
             // maximum of 20 jobs." Checked before the ids are resolved, so one request can
             // never add an unbounded number of dependency edges to the store.
@@ -556,10 +557,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.eks_properties_override.as_ref(),
                 ),
                 // And the Amazon ECS task it runs as, for a definition whose body is one: the
-                // revision's own `ecsProperties`, which is what `DescribeJobs` reports for the
-                // job (`state::described_ecs_properties`) and what it reserves capacity for
-                // (`state::ecs_task_resource_requirements`).
-                ecs_properties: definition.ecs_properties.clone(),
+                // revision's own `ecsProperties` with this submit's `ecsPropertiesOverride`
+                // applied over it (`state::effective_ecs_properties`), which is what
+                // `DescribeJobs` reports for the job (`state::described_ecs_properties`) and
+                // what it reserves capacity for (`state::ecs_task_resource_requirements`).
+                ecs_properties: batch::effective_ecs_properties(
+                    definition.ecs_properties.as_ref(),
+                    input.ecs_properties_override.as_ref(),
+                ),
                 retry_strategy: input.retry_strategy.or(definition.retry_strategy),
                 timeout: input.timeout.or(definition.timeout),
                 depends_on: input.depends_on,

@@ -556,8 +556,10 @@ async fn removing_a_decision_leaves_every_other_decision_in_place() {
 /// nothing, so the decision the project already held is still the one a read reports.
 ///
 /// The rows span what the rule generalises over: which half of the reason rule was broken, which
-/// whitespace a blank reason is made of, where the decision was addressed, and a requirement the
-/// control does not hold.
+/// whitespace a blank reason is made of and how much of it, where the decision was addressed, and
+/// a requirement the control does not hold. A declaration that carries no reason at all and one
+/// that carries only whitespace break the SAME requirement, so both expect the one sentence that
+/// states it.
 #[tokio::test]
 async fn a_refused_declaration_keeps_the_decision_the_project_held() {
     /// One case: its name, the declaration as the request carries it, and the message it is
@@ -566,7 +568,7 @@ async fn a_refused_declaration_keeps_the_decision_the_project_held() {
         &'static str,
         Option<&'static str>,
         &'static str,
-        Option<&'static str>,
+        Option<String>,
         String,
     );
 
@@ -579,45 +581,77 @@ async fn a_refused_declaration_keeps_the_decision_the_project_held() {
             state::control_decisions::justification_required_message(),
         ),
         (
+            "no-reason-at-all-on-a-requirement",
+            Some(REQUIREMENTS[0]),
+            "NOT_APPLICABLE",
+            None,
+            state::control_decisions::justification_required_message(),
+        ),
+        (
             "one-space",
             None,
             "NOT_APPLICABLE",
-            Some(" "),
-            state::control_decisions::justification_blank_message(),
+            Some(" ".to_string()),
+            state::control_decisions::justification_required_message(),
         ),
         (
             "a-tab",
             None,
             "NOT_APPLICABLE",
-            Some("\t"),
-            state::control_decisions::justification_blank_message(),
+            Some("\t".to_string()),
+            state::control_decisions::justification_required_message(),
         ),
         (
             "a-newline-on-a-requirement",
             Some(REQUIREMENTS[1]),
             "NOT_APPLICABLE",
-            Some("\n"),
-            state::control_decisions::justification_blank_message(),
+            Some("\n".to_string()),
+            state::control_decisions::justification_required_message(),
         ),
         (
             "mixed-whitespace",
             None,
             "NOT_APPLICABLE",
-            Some(" \t \n "),
-            state::control_decisions::justification_blank_message(),
+            Some(" \t \n ".to_string()),
+            state::control_decisions::justification_required_message(),
+        ),
+        // Whitespace the request spells with characters outside ASCII — a no-break space and an
+        // ideographic space — is whitespace all the same, and so is a reason made of as much of
+        // it as the member's modelled `@length` max allows: the refusal does not vary with what
+        // the request carried.
+        (
+            "a-no-break-space",
+            None,
+            "NOT_APPLICABLE",
+            Some("\u{a0}\u{3000}".to_string()),
+            state::control_decisions::justification_required_message(),
+        ),
+        (
+            "whitespace-at-the-maximum-length",
+            None,
+            "NOT_APPLICABLE",
+            Some(" ".repeat(state::control_decisions::JUSTIFICATION_LENGTH.1)),
+            state::control_decisions::justification_required_message(),
         ),
         (
             "a-reason-with-a-removal",
             None,
             "NONE",
-            Some(REASON),
+            Some(REASON.to_string()),
+            state::control_decisions::justification_not_allowed_message(),
+        ),
+        (
+            "a-reason-with-a-removal-on-a-requirement",
+            Some(REQUIREMENTS[0]),
+            "NONE",
+            Some(REASON.to_string()),
             state::control_decisions::justification_not_allowed_message(),
         ),
         (
             "a-requirement-of-another-control",
             Some("REQ-404"),
             "NOT_APPLICABLE",
-            Some(REASON),
+            Some(REASON.to_string()),
             state::control_decisions::requirement_not_in_control_message("REQ-404", CONTROL_ID),
         ),
     ];
@@ -635,7 +669,7 @@ async fn a_refused_declaration_keeps_the_decision_the_project_held() {
 
         let refused = declare(
             &emulator,
-            &declaration(&environment, target, decision, justification),
+            &declaration(&environment, target, decision, justification.as_deref()),
         )
         .await;
         assert_failure(case, &refused, 400, VALIDATION, &message);
@@ -661,24 +695,21 @@ async fn a_refused_declaration_keeps_the_decision_the_project_held() {
 
 /// RULE: each refusal states the rule the member is held to, as a sentence of its own, with the
 /// values the request carried taken from the request — pinned as literals here, so a change of
-/// wording is visible rather than only being compared against itself.
+/// wording is visible rather than only being compared against itself. The refusals of the reason
+/// a decision carries name the DECISION the rule belongs to and the bound the member is modelled
+/// with, and carry nothing of the request, because the reason is sensitive.
 #[test]
 fn each_refusal_states_its_own_rule() {
     let rows = [
         (
-            "a missing reason",
+            "a reason the decision requires, missing or whitespace alone",
             state::control_decisions::justification_required_message(),
-            "justification is required when type is NOT_APPLICABLE",
-        ),
-        (
-            "a reason of whitespace alone",
-            state::control_decisions::justification_blank_message(),
-            "justification must contain 1-1024 characters that aren't all whitespace",
+            "A NOT_APPLICABLE override requires a justification of 1 to 1024 characters",
         ),
         (
             "a reason sent with a removal",
             state::control_decisions::justification_not_allowed_message(),
-            "justification must be omitted when type is NONE",
+            "A NONE override must not include a justification",
         ),
         (
             "a requirement the control does not hold",

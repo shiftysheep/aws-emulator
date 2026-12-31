@@ -378,6 +378,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .new_db_cluster_identifier
             .as_ref()
             .map(|requested| requested.to_ascii_lowercase());
+        // `ApplyImmediately`: "specifies whether the modifications in this request are
+        // asynchronously applied as soon as possible, regardless of the
+        // `PreferredMaintenanceWindow` setting for the DB cluster. … By default, this parameter
+        // is disabled" — so a request that carries none leaves its deferrable settings for the
+        // window, exactly as one that disables it does.
+        let apply_immediately = input.apply_immediately == Some(true);
 
         // The documented constraints of the values this request carries, refused with the
         // Query API error code the real service answers each with.
@@ -539,6 +545,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // RDS is regional: only the region the request was signed for is in scope.
         let key = (region.clone(), identifier.clone());
 
+        // WHICH network types the DB subnet group this call leaves the cluster in supports, as
+        // the owner of subnets reports its subnets NOW: a `NetworkType` is "determined by the
+        // `DBSubnetGroup` specified for the DB cluster", and a client can associate an IPv6 CIDR
+        // block with those subnets after the group was created — so the question is asked of EC2
+        // rather than of the records this service kept when the group was written, the same
+        // reading `DescribeDBSubnetGroups` answers with
+        // ([`crate::state::supported_network_types_of`]). Asked HERE, before the refusal block's
+        // guard, because the hop cannot be made under it, and only for a request that asks to
+        // move the network type at all.
+        let network_type_support = match &input.network_type {
+            None => None,
+            Some(_) => {
+                let group = {
+                    let store = state.lock();
+                    let named = input.db_subnet_group_name.clone().or_else(|| {
+                        store
+                            .db_clusters
+                            .get(&key)
+                            .and_then(|cluster| cluster.db_subnet_group_name.clone())
+                    });
+                    named.and_then(|named| store.resolve_db_subnet_group(&region, &named))
+                };
+                match group {
+                    None => None,
+                    Some(group) => {
+                        let zones =
+                            crate::state::subnet_zones(ctx, &region, &group.subnet_ids).await;
+                        let supported =
+                            match zones.every_subnet_is_addressed_in_ipv6(&group.subnet_ids) {
+                                true => crate::state::supported_network_types_of(true),
+                                false => group.supported_network_types(),
+                            };
+                        Some((group.name.clone(), supported))
+                    }
+                }
+            }
+        };
+
         // Everything this modification is REFUSED for is decided here, under the state
         // lock, and the lock is released at the end of this block: the managed master user
         // secret is minted, rotated or deleted through Secrets Manager below, and a state
@@ -567,6 +611,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let engine = current.engine.clone();
         let current_engine_version = current.engine_version.clone();
         let status = current.status.clone();
+        // The engine MODE the cluster is in now: the setting the capacity-range rule below is
+        // judged against.
+        let current_engine_mode = current.engine_mode.clone();
         // The Aurora Serverless v2 scaling configuration the cluster carries NOW, which a
         // rescale states its changes over ([`crate::state::merged_serverless_v2_scaling`]).
         let current_serverless_v2_scaling = current.serverless_v2_scaling.clone();
@@ -714,6 +761,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
                 .into());
+            }
+        }
+        // `NetworkType` is "determined by the `DBSubnetGroup` specified for the DB cluster", and
+        // a DB subnet group "can support only the IPv4 protocol or the IPv4 and the IPv6
+        // protocols (DUAL)" — so a modification to a network type the group the cluster is
+        // PLACED in does not support is one its network cannot take: the modelled
+        // `NetworkTypeNotSupported`, naming that group, the type asked for and the types the
+        // group does support ([`crate::state::network_type_not_supported_message`]). The types
+        // are the ones the owner of subnets reports for that group's subnets now
+        // (`network_type_support` above), and the refusal is decided before anything is written,
+        // so a refused modification leaves the cluster on the network type it had.
+        if let (Some(network_type), Some((group_name, supported))) =
+            (&input.network_type, &network_type_support)
+        {
+            if !crate::state::supports_network_type_of(supported, network_type) {
+                return Err(ModifyDBClusterErrorModeled::NetworkTypeNotSupported(
+                    NetworkTypeNotSupported {
+                        message: Some(crate::state::network_type_not_supported_message(
+                            group_name,
+                            network_type,
+                            supported,
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+        // `ScalingConfiguration` "contains the scaling configuration of an Aurora Serverless v1
+        // DB cluster", which is a capacity range only a cluster in the `serverless` engine mode
+        // has ([`crate::state::is_serverless_v1_cluster`]): a request that carries one for any
+        // other cluster is a combination of members that cannot hold together — the Query API's
+        // `InvalidParameterCombination` — rather than a capacity range stored on a cluster that
+        // would never report one. Judged against the mode this call leaves the cluster in, so
+        // one request may both move a cluster into that mode and set its capacity range.
+        if input.scaling_configuration.is_some() {
+            let engine_mode = input
+                .engine_mode
+                .clone()
+                .unwrap_or_else(|| current_engine_mode.clone());
+            if !crate::state::is_serverless_v1_cluster(&engine, &engine_mode) {
+                return Err(ModifyDBClusterError::invalid_parameter_combination(
+                    crate::state::SCALING_CONFIGURATION_NOT_SERVERLESS_V1_MESSAGE,
+                ));
             }
         }
         // The version the cluster RUNS once the modification is applied: the same
@@ -986,22 +1076,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // connections on, and the identifier its endpoints are named after. Every other
         // setting here is applied to the stored record at once and leaves nothing pending,
         // so the cluster keeps the status it had.
+        //
+        // An engine version this call only STAGES takes nothing out of service yet: the cluster
+        // goes on running the version it has and reports the staged one as pending until the
+        // window applies it.
         let takes_the_cluster_out_of_service = renamed_to.is_some()
-            || input.engine_version.is_some()
+            || (input.engine_version.is_some() && apply_immediately)
             || input.engine_mode.is_some()
             || input.port.is_some()
             || input.db_cluster_instance_class.is_some();
 
-        // Every supplied setting is written onto the stored record. The settings RDS
-        // defers to the maintenance window when `ApplyImmediately` is disabled are applied
-        // immediately here: this slice keeps no pending-modified-values set for a cluster,
-        // so deferring a change would mean dropping it.
+        // The settings this request HOLDS for the next maintenance window, for a request that
+        // did not ask for its modifications as soon as possible: `ApplyImmediately` "specifies
+        // whether the modifications in this request are asynchronously applied as soon as
+        // possible, regardless of the PreferredMaintenanceWindow setting for the DB cluster. If
+        // this parameter is disabled, changes to the DB cluster are applied during the next
+        // maintenance window", and WHICH settings those are is the `ClusterPendingModifiedValues`
+        // structure itself ([`crate::state::DeferredClusterModification`], whose module states
+        // the two members that structure carries and the documentation exempts).
+        let held_for_the_window = (!apply_immediately).then(|| {
+            crate::state::DeferredClusterModification {
+                engine_version: resolved_engine_version.clone(),
+                backup_retention_period: input.backup_retention_period,
+                storage_type: input.storage_type.clone(),
+                allocated_storage: input.allocated_storage,
+                iops: input.iops,
+                iam_database_authentication_enabled: input.enable_iam_database_authentication,
+                // Left for the window: a request that asked for nothing immediately owes this
+                // service no instant at all.
+                apply_at: None,
+            }
+        });
+        // "The modifications in this request are asynchronously applied as soon as possible": a
+        // request that asks for its OWN changes at once changes nothing about what an earlier
+        // modification left staged for the window — the recorded service goes on reporting that
+        // as pending — so nothing is pulled forward here. What DOES end a staged change is a
+        // request that applies the setting itself, which the withdrawal below reads off the
+        // record once this request's own settings are in place.
         let mut changed = false;
+
+        // Every setting the request supplied is written onto the stored record — except the ones
+        // held for the maintenance window above, which the cluster goes on reporting as pending
+        // until the clock applies them ([`crate::state::DbClusterRecord::settle`]).
         if let Some(renamed) = renamed_to {
             changed |= renamed != record.identifier;
             record.identifier = renamed;
         }
-        if let Some(value) = resolved_engine_version {
+        if let Some(value) = resolved_engine_version.filter(|_| apply_immediately) {
             changed = true;
             record.engine_version = Some(value);
         }
@@ -1009,7 +1130,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             changed = true;
             record.engine_mode = value;
         }
-        if let Some(value) = input.backup_retention_period {
+        if let Some(value) = input.backup_retention_period.filter(|_| apply_immediately) {
             changed = true;
             record.backup_retention_period = value;
         }
@@ -1045,15 +1166,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             changed = true;
             record.backtrack_window = value;
         }
-        if let Some(value) = input.storage_type {
+        if let Some(value) = input.storage_type.filter(|_| apply_immediately) {
             changed = true;
             record.storage_type = Some(value);
         }
-        if let Some(value) = input.iops {
+        if let Some(value) = input.iops.filter(|_| apply_immediately) {
             changed = true;
             record.iops = Some(value);
         }
-        if let Some(value) = input.allocated_storage {
+        if let Some(value) = input.allocated_storage.filter(|_| apply_immediately) {
             changed = true;
             record.allocated_storage = Some(value);
         }
@@ -1077,7 +1198,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             changed = true;
             record.http_endpoint_enabled = value;
         }
-        if let Some(value) = input.enable_iam_database_authentication {
+        if let Some(value) = input
+            .enable_iam_database_authentication
+            .filter(|_| apply_immediately)
+        {
             changed = true;
             record.iam_database_authentication_enabled = value;
         }
@@ -1215,6 +1339,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             changed = true;
             if let Some(secret) = &mut record.master_user_secret {
                 secret.rotating();
+            }
+        }
+        // The settings this request held for the next maintenance window, staged onto the record
+        // now that the ones it applies are in place, and joined with whatever an earlier
+        // modification left staged ([`crate::state::DeferredClusterModification::stage`]).
+        if let Some(held) = held_for_the_window {
+            record
+                .deferred_modification
+                .get_or_insert_with(crate::state::DeferredClusterModification::default)
+                .stage(held);
+        }
+        // What is staged is then read against the record as it now stands: a value the cluster is
+        // ALREADY running under identifies no change — `PendingModifiedValues` reports "changes
+        // that will be applied during the next maintenance window" — so a modification that
+        // applied one of those settings itself leaves nothing pending for it, while every other
+        // staged setting stays queued for the window. A record left with nothing in it is
+        // dropped, since the element is "returned only when there are pending changes".
+        if let Some(mut staged) = record.deferred_modification.take() {
+            staged.withdraw_values_already_live(&record);
+            if !staged.is_empty() {
+                changed = true;
+                record.deferred_modification = Some(staged);
             }
         }
 

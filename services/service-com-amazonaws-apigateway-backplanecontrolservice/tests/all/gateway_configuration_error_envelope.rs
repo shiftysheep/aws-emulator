@@ -15,10 +15,10 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH side of the integration the
 //! template that could not be rendered sits on (the request, the response), WHY it could not be
-//! rendered (a reference naming a stage variable the stage does not define, a loop asked for one
-//! pass past the ceiling a `#foreach` makes) and — as the control the refusal is weighed
-//! against — the same loop asked for exactly the passes the ceiling admits, which is SERVED with
-//! the document it folded.
+//! rendered (a reference naming a `$util` transformation whose output this emulator does not
+//! state, a loop asked for one pass past the ceiling a `#foreach` makes) and — as the control the
+//! refusal is weighed against — the same loop asked for exactly the passes the ceiling admits,
+//! which is SERVED with the document it folded.
 //!
 //! Every case drives both ways a caller reaches a method: an unsigned request to the api's own
 //! invoke host, and `TestInvokeMethod`, which is where the log the rule is about is reported.
@@ -96,18 +96,18 @@ fn rows() -> Vec<Row> {
             stated: None,
         },
         Row {
-            case: "a response template naming a stage variable the stage does not define",
-            path_part: "undefined-response-variable",
+            case: "a response template naming a transformation this emulator does not perform",
+            path_part: "unperformed-response-transformation",
             request_template: STATUS_ONLY.to_string(),
-            response_template: r#"{"named": "$stageVariables.undefined"}"#.to_string(),
+            response_template: r#"{"named": "$util.validateProperty('a', 'b')"}"#.to_string(),
             status: 500,
             body: CONFIGURATION_ERROR_BODY.to_string(),
             stated: Some(UNABLE_TO_TRANSFORM_RESPONSE),
         },
         Row {
-            case: "a request template naming a stage variable the stage does not define",
-            path_part: "undefined-request-variable",
-            request_template: r#"{"statusCode": 200, "named": "$stageVariables.undefined"}"#
+            case: "a request template naming a transformation this emulator does not perform",
+            path_part: "unperformed-request-transformation",
+            request_template: r#"{"statusCode": 200, "named": "$util.validateProperty('a', 'b')"}"#
                 .to_string(),
             response_template: r#"{"served": true}"#.to_string(),
             status: 500,

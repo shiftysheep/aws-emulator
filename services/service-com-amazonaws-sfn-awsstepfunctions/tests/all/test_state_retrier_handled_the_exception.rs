@@ -171,7 +171,7 @@ async fn the_retrier_that_handled_the_exception_is_reported_however_many_attempt
     let emulator = Emulator::new();
     for row in rows {
         let definition = format!(
-            r#"{{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke",{},"End":true}}"#,
+            r#"{{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{{"FunctionName":"greet"}},{},"End":true}}"#,
             row.handlers
         );
         let answered = emulator

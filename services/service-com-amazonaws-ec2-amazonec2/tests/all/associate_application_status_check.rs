@@ -798,6 +798,20 @@ async fn bad_requests_are_refused_with_the_services_own_codes() {
 
     let one_instance = instance_fields(std::slice::from_ref(&instance_id));
     let too_long_key = "k".repeat(MAX_TAG_KEY_CHARS + 1);
+    // A check the account has DELETED: still reported while its deletion grace period runs,
+    // and no longer something an association can be made with.
+    let deleted_check_id = create_check(&router, &[]).await;
+    let (status, body) = ec2_query::call(
+        &router,
+        REGION,
+        "DeleteApplicationStatusCheck",
+        &[p("ApplicationStatusCheckId", deleted_check_id.clone())],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "deleting a check must succeed, got {status} with body {body}"
+    );
 
     let refusals = vec![
         // A value that is no application status check id at all, in each of the ways one can
@@ -866,6 +880,16 @@ async fn bad_requests_are_refused_with_the_services_own_codes() {
             status: 400,
             code: "InvalidApplicationStatusCheckId.NotFound",
             names: "asc-12345678".to_string(),
+        },
+        // A check the account DELETED monitors nothing, so there is nothing to associate with
+        // it — the same answer a check the account never held gets.
+        Refusal {
+            label: "a check inside its deletion grace period",
+            check_id: deleted_check_id.clone(),
+            params: one_instance.clone(),
+            status: 400,
+            code: "InvalidApplicationStatusCheckId.NotFound",
+            names: deleted_check_id.clone(),
         },
         // "You must specify either TargetTagAssociations or InstanceIds, but not both."
         Refusal {

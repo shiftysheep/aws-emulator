@@ -175,7 +175,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::exclusive_sli_configs_refusal(
             input.sli_config.as_ref(),
             input.request_based_sli_config.as_ref(),
-        ) {
+        )
+        // Every attribute map the config nests is held to the GRAMMAR its key shape declares,
+        // which no boundary walk applies, exactly as on create
+        // ([`crate::state::sli_config_attribute_key_refusal`]). It runs before the record is
+        // resolved, so a refused update reads and writes nothing.
+        .or_else(|| {
+            crate::state::sli_config_attribute_key_refusal(
+                input.sli_config.as_ref(),
+                input.request_based_sli_config.as_ref(),
+            )
+        }) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 

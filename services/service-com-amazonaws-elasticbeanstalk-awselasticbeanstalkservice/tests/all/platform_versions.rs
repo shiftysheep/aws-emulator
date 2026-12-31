@@ -300,9 +300,9 @@ async fn the_catalogue_spans_branches_versions_and_lifecycle_states() {
         arns(&all)
     );
 
-    // Only the newest version of a branch is its recommended one, so a branch
-    // holding more than one version must report a non-recommended member: the
-    // empty `PlatformLifecycleState` has to be reachable.
+    // A branch has a single recommended platform version, and that is the one a
+    // listing names for it — so each branch reports exactly one summary, and it
+    // is the branch's newest release.
     let mut branches: Vec<&str> = all
         .iter()
         .map(|summary| summary.branch_name.as_str())
@@ -503,9 +503,9 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
         // model documents the filter VALUE for this attribute in lower case
         // (`PlatformFilter$Values`: "PlatformLifecycleState: recommended") while
         // the state is REPORTED capitalized, so both spellings name the one
-        // state. The term NARROWS the catalogue: a branch publishes the release
-        // its current version superseded beside it, and only the current one is
-        // the branch's recommended version.
+        // state. A branch has a single recommended platform version and that is
+        // the one a listing names for it, so the term selects the managed
+        // catalogue entire and only a custom version is left out.
         FilterCase {
             case: "PlatformLifecycleState Recommended, operator defaulted",
             params: &[
@@ -513,7 +513,7 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
                 ("Filters.member.1.Values.member.1", "Recommended"),
             ],
             holds: |summary| summary.lifecycle_state == "Recommended",
-            narrows: true,
+            narrows: false,
         },
         FilterCase {
             case: "PlatformLifecycleState recommended, the documented filter spelling",
@@ -523,7 +523,7 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
                 ("Filters.member.1.Values.member.1", "recommended"),
             ],
             holds: |summary| summary.lifecycle_state == "Recommended",
-            narrows: true,
+            narrows: false,
         },
         FilterCase {
             case: "PlatformLifecycleState != recommended",

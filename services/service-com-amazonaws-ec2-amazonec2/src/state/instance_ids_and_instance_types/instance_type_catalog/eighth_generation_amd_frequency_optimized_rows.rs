@@ -105,7 +105,10 @@ pub(super) static EIGHTH_GENERATION_AMD_FREQUENCY_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .interfaces(3)
         .ipv4_per_interface(20)
         .ena_queues(2)
-        .ena_queue_limits(6, 2)
+        // The eight queues this size's card holds across the interfaces attached to it, as the
+        // family's row publishes them, and the two vCPUs of the size as the most one interface may
+        // be given.
+        .ena_queue_limits(8, 2)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .flexible_ena_queues(true)
         .efa(NO_EFA_INTERFACES)
@@ -183,7 +186,7 @@ pub(super) static EIGHTH_GENERATION_AMD_FREQUENCY_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .network_bandwidth(37.5, 37.5)
         .interfaces(10)
         .ipv4_per_interface(40)
-        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
+        .ena_queues(FREQUENCY_OPTIMIZED_SHARED_HOST_ENA_QUEUES)
         .ena_queue_limits(96, 32)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .flexible_ena_queues(true)

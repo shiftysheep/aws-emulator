@@ -188,9 +188,10 @@ const RSA_MODULUS_BYTES: usize = 2048 / 8;
 ///
 /// The CONTAINER: ONE `-----BEGIN CERTIFICATE-----` … `-----END CERTIFICATE-----` block whose
 /// every line — the two encapsulation boundaries and every base64 line between them — is
-/// terminated by CRLF, the ending API Gateway writes a generated client certificate's armour
-/// with (RFC 7468 section 2 admits either), so a loader that reads the member, or a digest
-/// taken of it to pin the certificate, reads those bytes and nothing else between its lines.
+/// SEPARATED by CRLF, the ending API Gateway writes a generated client certificate's armour
+/// with (RFC 7468 section 2 admits either), with nothing after the end boundary — so a loader
+/// that reads the member, or a digest taken of it to pin the certificate, reads those bytes and
+/// nothing else between or after its lines.
 ///
 /// The CERTIFICATE: base64 that decodes to a DER SEQUENCE spanning every decoded byte, parsing
 /// as an X.509 certificate signed under [`SHA256_WITH_RSA_ENCRYPTION`] over a
@@ -202,13 +203,14 @@ fn assert_pem_certificate(pem: &str, case: &str) {
         "case {case}: expected the PEM to open with {PEM_BEGIN:?} and a CRLF, got {pem:?}"
     );
     assert!(
-        pem.ends_with(&format!("{PEM_END}{PEM_LINE_ENDING}")),
-        "case {case}: expected the PEM to close with {PEM_END:?} and a CRLF, got {pem:?}"
+        pem.ends_with(PEM_END),
+        "case {case}: expected the PEM to end at {PEM_END:?} with no separator after it, got \
+         {pem:?}"
     );
     assert_eq!(
         pem.matches('\n').count(),
         pem.matches(PEM_LINE_ENDING).count(),
-        "case {case}: expected every PEM line terminated by a CRLF and nothing else, got {pem:?}"
+        "case {case}: expected every PEM line separated by a CRLF and nothing else, got {pem:?}"
     );
     assert_eq!(
         (pem.matches(PEM_BEGIN).count(), pem.matches(PEM_END).count()),

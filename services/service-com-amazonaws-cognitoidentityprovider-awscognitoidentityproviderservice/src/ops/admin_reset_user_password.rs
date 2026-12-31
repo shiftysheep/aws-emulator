@@ -324,9 +324,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminResetUserPas
                 destination,
             } => (attribute, destination),
             // "The `admin_only` option prevents self-service account recovery"
-            // (`RecoveryOptionType`), so this pool begins no code-based reset.
+            // (`RecoveryOptionType`), so this pool begins no code-based reset — and the
+            // caller refused here is the ADMINISTRATOR, who is told what the pool leaves
+            // it to do rather than the end user's guidance to contact one
+            // ([`crate::state::ADMIN_ONLY_RECOVERY_ADMINISTRATOR_MESSAGE`]).
             crate::state::RecoveryDestination::AdminOnly => {
-                return Err(not_authorized(crate::state::ADMIN_ONLY_RECOVERY_MESSAGE));
+                return Err(not_authorized(
+                    crate::state::ADMIN_ONLY_RECOVERY_ADMINISTRATOR_MESSAGE,
+                ));
             }
             // A user holding no verified address has nowhere for a reset code to go, so
             // there is no reset to begin.

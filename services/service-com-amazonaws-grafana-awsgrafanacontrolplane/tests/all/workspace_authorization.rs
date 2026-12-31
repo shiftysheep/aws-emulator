@@ -42,6 +42,22 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 use smithy_server_runtime::MultiServiceRouter;
 
+/// WHICH CONDITION KEYS this gate answers for, and the one decision a request can need
+/// BESIDES its own action: the tags a `CreateWorkspace` passes, judged as IAM judges them.
+///
+/// A child module of this suite rather than a suite of its own so that it shares this one's
+/// router, its seeded identities and its policy helpers — so a grant is put in force and a
+/// refusal read exactly the same way there as here.
+#[path = "workspace_authorization/request_tag_condition.rs"]
+mod request_tag_condition;
+
+/// WHICH ACTIONS one call authorizes when it reads more than the resource its own name
+/// addresses: `ListVersions` naming a workspace.
+///
+/// A child module of this suite for the same reason.
+#[path = "workspace_authorization/workspace_scoped_reads.rs"]
+mod workspace_scoped_reads;
+
 /// The Region every call below is signed for, and so the Region of every ARN a refusal
 /// names.
 const REGION: &str = "eu-west-1";

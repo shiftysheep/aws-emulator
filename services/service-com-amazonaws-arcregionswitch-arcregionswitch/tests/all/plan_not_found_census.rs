@@ -13,10 +13,11 @@
 //! a plan ARN and the set omits is an operation a change to the sentence would silently
 //! reach.
 //!
-//! Only the status differs between them: the one `ResourceNotFoundException`'s
-//! `@httpError` names, except for the Region-scoped (`...InRegion`) reads, which answer
-//! the same shape and sentence at `state::IN_REGION_NOT_FOUND_STATUS`
-//! ([`crate::in_region_unresolvable_plan`] is the suite about that status).
+//! Only the status differs between them: the READS of a plan
+//! (`state::PLAN_READ_OPERATIONS`) answer it at `state::PLAN_READ_NOT_FOUND_STATUS`, and
+//! every other operation of the set at the one `ResourceNotFoundException`'s `@httpError`
+//! names ([`crate::in_region_unresolvable_plan`] is the suite about the Region-scoped
+//! reads, and [`crate::plan_read_not_found_status`] the one about that split).
 //!
 //! The cases span the set: every operation the model addresses by plan ARN, each over a
 //! table of ARNs no plan is stored under whose rows differ along WHY the ARN resolves to
@@ -49,8 +50,13 @@ const MODEL: &str =
 const PLAN_ARN_SHAPE: &str = "com.amazonaws.arcregionswitch#PlanArn";
 
 /// The status `ResourceNotFoundException`'s `@httpError` names
-/// (`smithy_query(query="shape", shape="ResourceNotFoundException", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`).
+/// (`smithy_query(query="shape", shape="ResourceNotFoundException", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`),
+/// which every plan-addressed operation that is not a READ of the plan answers the refusal
+/// at.
 const MODELLED_NOT_FOUND_STATUS: u16 = 404;
+
+/// The status the READS of a plan answer the refusal at.
+const READ_NOT_FOUND_STATUS: u16 = state::PLAN_READ_NOT_FOUND_STATUS;
 
 /// The Regions every plan this suite creates covers; the first is the Region the requests
 /// are scoped to.
@@ -118,7 +124,7 @@ fn absent_execution_id() -> String {
 /// for `TagResource`, `resourceTagKeys` for `UntagResource` and
 /// `workflows`/`executionRole` for `UpdatePlan`.
 ///
-/// Both Region-scoped reads answer the refusal at the Region-scoped status; every other
+/// The READS of a plan answer the refusal at [`READ_NOT_FOUND_STATUS`]; every other
 /// operation answers it at the status the error shape's `@httpError` names.
 fn census_requests() -> Vec<Addressed> {
     vec![
@@ -146,12 +152,12 @@ fn census_requests() -> Vec<Addressed> {
         Addressed {
             operation: "GetPlan",
             extra: || json!({}),
-            status: MODELLED_NOT_FOUND_STATUS,
+            status: READ_NOT_FOUND_STATUS,
         },
         Addressed {
             operation: "GetPlanEvaluationStatus",
             extra: || json!({}),
-            status: MODELLED_NOT_FOUND_STATUS,
+            status: READ_NOT_FOUND_STATUS,
         },
         Addressed {
             operation: "GetPlanExecution",
@@ -161,7 +167,7 @@ fn census_requests() -> Vec<Addressed> {
         Addressed {
             operation: "GetPlanInRegion",
             extra: || json!({}),
-            status: state::IN_REGION_NOT_FOUND_STATUS,
+            status: READ_NOT_FOUND_STATUS,
         },
         Addressed {
             operation: "ListPlanExecutionEvents",
@@ -171,22 +177,22 @@ fn census_requests() -> Vec<Addressed> {
         Addressed {
             operation: "ListPlanExecutions",
             extra: || json!({}),
-            status: MODELLED_NOT_FOUND_STATUS,
+            status: READ_NOT_FOUND_STATUS,
         },
         Addressed {
             operation: "ListRoute53HealthChecks",
             extra: || json!({}),
-            status: MODELLED_NOT_FOUND_STATUS,
+            status: READ_NOT_FOUND_STATUS,
         },
         Addressed {
             operation: "ListRoute53HealthChecksInRegion",
             extra: || json!({}),
-            status: state::IN_REGION_NOT_FOUND_STATUS,
+            status: READ_NOT_FOUND_STATUS,
         },
         Addressed {
             operation: "ListTagsForResource",
             extra: || json!({}),
-            status: MODELLED_NOT_FOUND_STATUS,
+            status: READ_NOT_FOUND_STATUS,
         },
         Addressed {
             operation: "StartPlanExecution",

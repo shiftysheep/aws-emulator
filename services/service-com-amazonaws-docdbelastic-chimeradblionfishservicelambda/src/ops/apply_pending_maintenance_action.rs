@@ -349,7 +349,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stopping, stopped or restarting, cannot take the operation, so the request is
         // refused with the access conflict this operation models (HTTP 409) and nothing is
         // recorded on any of its pending actions. The store is locked across the check and
-        // the write below, so of two overlapping calls exactly one is accepted.
+        // the write below, so the status this call judges is the status it writes against.
+        //
+        // That is all the gate gives this operation: recording an opt-in schedules the
+        // action, it starts no change on the cluster, so the cluster is left in the same
+        // settled available status it was served from. A further opt-in therefore meets the
+        // same open gate and is accepted, recording its own schedule over the one standing
+        // before it — only a call that itself moves the cluster into a transient status for
+        // the in-flight span (`UpdateCluster`, through `begin_transition`) makes the call
+        // behind it meet this refusal.
         state::ensure_modifiable(record)
             .map_err(ApplyPendingMaintenanceActionErrorModeled::ConflictException)?;
 

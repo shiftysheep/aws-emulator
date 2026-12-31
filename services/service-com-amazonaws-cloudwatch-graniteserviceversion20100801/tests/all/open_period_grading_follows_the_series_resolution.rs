@@ -9,22 +9,22 @@
 //! Setting this to 60 specifies this metric as regular resolution, which CloudWatch stores at
 //! 1-minute resolution."
 //! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`) — and it decides
-//! nothing about WHEN that period is graded: a sliding window's range advances with the evaluation,
-//! so the period the clock is in is graded over what has been published into it whatever resolution
-//! the series is stored at.**
+//! nothing about WHEN that period is graded: the period the clock is in is still being published
+//! into, so no evaluation grades it whatever resolution the series is stored at, and the alarm
+//! reports the verdict over the newest period that has CLOSED.**
 //!
 //! A period is one bucket of observations — "CloudWatch aggregates all data points with time
 //! stamps that fall within each one-hour period"
 //! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — so a regular-resolution reading
 //! stands for the whole minute it was published in while a high-resolution one stands for its own
-//! second, and the two land in different windows of a sub-minute grid. Either of them is graded by
-//! the evaluation whose rolling range has advanced into the window it landed in, which for the
-//! window the clock is in is the next one to run.
+//! second, and the two land in different windows of a sub-minute grid. Neither of them is graded
+//! until the window it landed in has closed.
 //!
 //! What each row asserts, therefore, is both halves: the window `GetMetricStatistics` reports the
 //! breaching reading in ("aggregates data points based on the length of the period that you
-//! specify"), which is the resolution's doing, and the state the alarm reports over that window
-//! while it is the open one, which is not.
+//! specify"), which is the resolution's doing, and the state the alarm reports while that window is
+//! still the open one, which is not — the verdict over the newest closed window, which that reading
+//! is no part of.
 //!
 //! The rows differ along what the rule generalises over: the resolutions the series holds (regular
 //! only, high only, and both at once), how wide the alarm's period is against them (a sub-minute
@@ -210,7 +210,10 @@ async fn publish(
 }
 
 /// Declare `row`'s alarm: one period of look-back, so the state it reports is the verdict over the
-/// newest window the evaluation graded and nothing else.
+/// newest window the evaluation graded and nothing else. `notBreaching` is the missing-data arm, so
+/// a window holding nothing is "treated as being within the threshold"
+/// (`PutMetricAlarmInput$TreatMissingData`) and the state is `OK` whether the newest CLOSED window
+/// holds a healthy reading or none at all — either way, not the breach of the open one.
 async fn declare(router: &smithy_server_runtime::MultiServiceRouter, row: &Row, name: &str) {
     let mut body = json!({
         "AlarmName": name,
@@ -268,16 +271,17 @@ async fn read_windows(
 }
 
 /// RULE: the resolution a reading is stored at decides which period it lands in, and the period the
-/// clock is in is graded over what it holds whatever that resolution is.
+/// clock is in is graded by nothing whatever that resolution is.
 #[tokio::test]
-async fn the_resolution_places_the_reading_and_the_open_period_is_graded_regardless() {
+async fn the_resolution_places_the_reading_and_the_open_period_is_graded_by_nothing() {
     for row in ROWS {
         let router = build_router();
         let period = f64::from(row.period);
-        // Both publishes and the read of the state they decide happen inside ONE period of this
-        // row's alarm, so the reading it put in the open period is still in the open one when the
-        // evaluation runs.
-        wait_for_period_room(period, PERIOD_ROOM_SECS).await;
+        // Both publishes and the read of the state they decide happen inside ONE storage GRANULE of
+        // this row's series — the minute, or the alarm's own period where that is finer — which is
+        // the step a rolling range's end moves in, so the window the breaching reading was put in is
+        // still the open one when the evaluation runs.
+        wait_for_period_room(period.clamp(1.0, 60.0), PERIOD_ROOM_SECS).await;
         let at = now_secs();
         let read_from = at - period * 4.0;
 
@@ -310,9 +314,10 @@ async fn the_resolution_places_the_reading_and_the_open_period_is_graded_regardl
         let reported = alarm["MetricAlarms"][0].clone();
         let state = reported["StateValue"].as_str().unwrap_or_default();
         assert_eq!(
-            state, "ALARM",
-            "case {:?}: with a breaching reading in the period the clock is in, expected the alarm \
-             to report ALARM (that period being graded as it stands), got {state:?} with {:?}",
+            state, "OK",
+            "case {:?}: a breaching reading in the period the clock is in is graded by nothing, so \
+             the alarm reports the verdict over the newest CLOSED period (OK), got {state:?} with \
+             {:?}",
             row.case,
             reported["StateReason"].as_str().unwrap_or_default(),
         );

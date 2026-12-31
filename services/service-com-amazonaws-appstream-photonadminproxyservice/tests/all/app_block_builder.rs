@@ -640,20 +640,21 @@ async fn a_builders_tags_live_on_its_own_record() {
     }
 
     // Tags belong TO a builder, so an ARN addressing none is refused with AWS's
-    // sentence for that resource kind.
+    // sentence for that resource kind, naming the ARN the request supplied.
     let emulator = Emulator::new();
     for name in names() {
         let case = format!("tags of the absent {name:?}");
+        let arn = builder_arn("us-east-1", &name);
         let message = refusal(
             &emulator,
             &case,
             "ListTagsForResource",
-            json!({ "ResourceArn": builder_arn("us-east-1", &name) }),
+            json!({ "ResourceArn": arn.clone() }),
             400,
             "ResourceNotFoundException",
         )
         .await;
-        let expected = not_found_sentence(KIND, &name);
+        let expected = not_found_sentence(KIND, &arn);
         assert_eq!(
             message, expected,
             "case {case:?}: expected message {expected:?}, got {message:?}"

@@ -1345,3 +1345,485 @@ async fn the_rules_two_halves_in_order_answer_what_the_whole_composition_answers
         }
     }
 }
+
+// The three alternate-contact operations reach the same rule, and the member
+// they carry beside the account id is the one `refusable_rows` cannot hold:
+// `AlternateContactType` is a modelled enum, so a value outside its value set is
+// refused by the request BOUNDARY, which the rule places ahead of everything a
+// handler decides. The rows below pin both ends of that order on all three
+// operations — the account target answered whole and first for every value the
+// boundary admits, and the boundary's own refusal for every value it does not,
+// whatever the account target would have been.
+
+/// The values `AlternateContactType` admits, in the order the model declares
+/// them, from `smithy_query(query="shape", shape="AlternateContactType")` —
+/// spelled out here, not imported, so a wrong set in the implementation cannot
+/// make these tests pass.
+const ALTERNATE_CONTACT_TYPES: [&str; 3] = ["BILLING", "OPERATIONS", "SECURITY"];
+
+/// The modelled error code and HTTP status of an alternate contact that is not
+/// set: `ResourceNotFoundException` at HTTP 404
+/// (`smithy_query(query="operation", operation="GetAlternateContact")`).
+const CONTACT_NOT_FOUND: (u16, &str) = (404, "ResourceNotFoundException");
+
+/// The one sentence this service states for an alternate contact that is not
+/// set, spelled out rather than imported for the same reason as the value set.
+const CONTACT_NOT_FOUND_MESSAGE: &str = "No contact of the inputted alternate contact type found.";
+
+/// The dotted position the boundary's refusal states for the member: the member
+/// name in lowerCamel.
+const CONTACT_TYPE_POSITION: &str = "at 'alternateContactType'";
+
+/// Values outside the modelled value set, one per form a client gets wrong: an
+/// unknown token, an admitted value in the wrong case, an admitted value padded
+/// with whitespace, the empty string, an admitted value with a character
+/// appended, and a value of another enum this service models.
+const INADMISSIBLE_CONTACT_TYPES: [(&str, &str); 6] = [
+    ("an unknown token", "BOGUS"),
+    ("an admitted value lower-cased", "billing"),
+    ("an admitted value padded with spaces", " SECURITY "),
+    ("the empty string", ""),
+    ("an admitted value with a character appended", "OPERATIONSX"),
+    ("a value of another enum in this service", "ENABLED_BY_DEFAULT"),
+];
+
+/// One alternate-contact row: a label, the operation's URI, its request body for
+/// the account the row names (`None` being the standalone call, which omits the
+/// member) and the contact type it names, and whether its account-id member may
+/// bring the record into existence.
+type ContactRow = (
+    &'static str,
+    &'static str,
+    fn(Option<&str>, &str) -> Value,
+    bool,
+);
+
+/// A `PutAlternateContact` body whose every member but the contact type
+/// satisfies its modelled constraints, so what a row varies is the contact type
+/// alone.
+fn alternate_contact(contact_type: &str) -> Value {
+    json!({
+        "AlternateContactType": contact_type,
+        "Name": "Ada Lovelace",
+        "Title": format!("{contact_type} Lead"),
+        "EmailAddress": "ada@example.com",
+        "PhoneNumber": "+12065550100",
+    })
+}
+
+/// The three operations carrying `AlternateContactType`: one reporting, one
+/// writing on a record that must already exist, one writing on a record its
+/// account-id member may create — so the rows span all three ways this service's
+/// handlers reach the account-target rule.
+fn alternate_contact_rows() -> Vec<ContactRow> {
+    vec![
+        (
+            "GetAlternateContact",
+            "/getAlternateContact",
+            |account, contact_type| {
+                with_account(
+                    json!({"AlternateContactType": contact_type}),
+                    "AccountId",
+                    account,
+                )
+            },
+            false,
+        ),
+        (
+            "DeleteAlternateContact",
+            "/deleteAlternateContact",
+            |account, contact_type| {
+                with_account(
+                    json!({"AlternateContactType": contact_type}),
+                    "AccountId",
+                    account,
+                )
+            },
+            false,
+        ),
+        (
+            "PutAlternateContact",
+            "/putAlternateContact",
+            |account, contact_type| with_account(alternate_contact(contact_type), "AccountId", account),
+            true,
+        ),
+    ]
+}
+
+/// The account-target rule is taken WHOLE and FIRST by the three
+/// alternate-contact operations too: for every value `AlternateContactType`
+/// admits, a request that is also an account-target refusal answers the
+/// IDENTICAL 403 the bare request for that account earns — never the 200 a
+/// stored contact would report, never the 404 an unset one would, and never a
+/// record brought into existence.
+#[tokio::test]
+async fn an_account_target_refusal_outranks_every_alternate_contact_outcome() {
+    let router = emulator();
+    let own = default_account_id().to_string();
+
+    // One contact IS stored on the caller's own account, under the first type
+    // alone: a handler that answered about the contact before resolving the
+    // account would report 200 for that type and 404 for the other two, so both
+    // outcomes the rule outranks are present.
+    let stored_type = ALTERNATE_CONTACT_TYPES[0];
+    let stored = call(
+        &router,
+        "/putAlternateContact",
+        alternate_contact(stored_type),
+    )
+    .await;
+    assert_eq!(
+        stored.status, 200,
+        "case {stored_type:?}: the standalone put must store the contact, got {} with {:?}",
+        stored.status, stored.body
+    );
+
+    let bare_own = call(&router, "/getAccountInformation", json!({"AccountId": own})).await;
+    assert_eq!(
+        (bare_own.status, bare_own.error_code()),
+        DENIED,
+        "case \"bare own account\": the bare request must be the account-target refusal, \
+         got {} with {:?}",
+        bare_own.status,
+        bare_own.body
+    );
+    let self_target = bare_own.refusal(&own);
+
+    for contact_type in ALTERNATE_CONTACT_TYPES {
+        for (label, uri, body, _creates) in alternate_contact_rows() {
+            let case = format!("{label} for {contact_type} naming the caller's own account");
+            let answer = call(&router, uri, body(Some(&own), contact_type)).await;
+            assert_eq!(
+                (answer.status, answer.error_code()),
+                DENIED,
+                "case {case:?}: expected {DENIED:?} rather than an answer about the contact, \
+                 got {} with {:?}",
+                answer.status,
+                answer.body
+            );
+            let observed = answer.refusal(&own);
+            assert_eq!(
+                observed, self_target,
+                "case {case:?}: expected the same refusal as the bare request \
+                 ({self_target:?}), got {observed:?}"
+            );
+        }
+    }
+
+    // The rule's other cause, on the two operations whose account-id member does
+    // not bring the record into existence: an account this emulator holds no
+    // record of.
+    for account_id in UNKNOWN_ACCOUNTS {
+        let bare = call(
+            &router,
+            "/getAccountInformation",
+            json!({"AccountId": account_id}),
+        )
+        .await;
+        assert_eq!(
+            (bare.status, bare.error_code()),
+            DENIED,
+            "case {account_id:?}: the bare request must be the account-target refusal, \
+             got {} with {:?}",
+            bare.status,
+            bare.body
+        );
+        let no_record = bare.refusal(account_id);
+
+        for (label, uri, body, creates) in alternate_contact_rows() {
+            if creates {
+                // No such cause reaches it: its account-id member creates the
+                // record instead of being refused for it.
+                continue;
+            }
+            for contact_type in ALTERNATE_CONTACT_TYPES {
+                let case = format!("{label} for {contact_type} on the unknown account {account_id}");
+                let answer = call(&router, uri, body(Some(account_id), contact_type)).await;
+                assert_eq!(
+                    (answer.status, answer.error_code()),
+                    DENIED,
+                    "case {case:?}: expected {DENIED:?} rather than an answer about the contact, \
+                     got {} with {:?}",
+                    answer.status,
+                    answer.body
+                );
+                let observed = answer.refusal(account_id);
+                assert_eq!(
+                    observed, no_record,
+                    "case {case:?}: expected the same refusal as the bare request \
+                     ({no_record:?}), got {observed:?}"
+                );
+            }
+        }
+    }
+
+    // Nothing any of those refusals wrote: no refused call created a record, and
+    // the one stored contact is still exactly as it was stored — so no refused
+    // delete removed it either.
+    for account_id in UNKNOWN_ACCOUNTS {
+        let after = call(
+            &router,
+            "/getAccountInformation",
+            json!({"AccountId": account_id}),
+        )
+        .await;
+        assert_eq!(
+            (after.status, after.error_code()),
+            DENIED,
+            "case {account_id:?}: no refused call may have created a record, got {} with {:?}",
+            after.status,
+            after.body
+        );
+    }
+    let read = call(
+        &router,
+        "/getAlternateContact",
+        json!({"AlternateContactType": stored_type}),
+    )
+    .await;
+    assert_eq!(
+        read.status, 200,
+        "case {stored_type:?}: the stored contact must still read back, got {} with {:?}",
+        read.status, read.body
+    );
+    for member in [
+        "Name",
+        "Title",
+        "EmailAddress",
+        "PhoneNumber",
+        "AlternateContactType",
+    ] {
+        assert_eq!(
+            read.body["AlternateContact"][member],
+            alternate_contact(stored_type)[member],
+            "case {stored_type:?}: {member} must be the stored one, got {:?}",
+            read.body["AlternateContact"][member]
+        );
+    }
+}
+
+/// The member those three carry is a modelled enum, so a value outside its value
+/// set is refused by the request BOUNDARY — HTTP 400 stating the constraint, the
+/// offending value and its position — and that refusal precedes the whole
+/// account-target rule: the same 400 whether the account target would have
+/// resolved, would have been refused for either of its causes, or would have
+/// created the record. The handler's own statement of that rule is therefore
+/// never what answers a request, so it can neither outrank the account target
+/// nor be outranked by it.
+#[tokio::test]
+async fn an_inadmissible_contact_type_is_refused_before_the_account_target() {
+    let router = emulator();
+    let own = default_account_id().to_string();
+    let known = UNKNOWN_ACCOUNTS[3];
+    let created = call(
+        &router,
+        "/putAccountName",
+        json!({"AccountName": "Contact Member", "AccountId": known}),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "the member account's record must be created, got {} with {:?}",
+        created.status, created.body
+    );
+
+    // The constraint clause the boundary states for this member, built from the
+    // value set the model declares.
+    let clause = format!(
+        "failed to satisfy constraint: Member must satisfy enum value set: [{}]",
+        ALTERNATE_CONTACT_TYPES.join(", ")
+    );
+
+    let targets: [(&str, Option<&str>); 4] = [
+        ("the standalone call", None),
+        ("the caller's own account", Some(own.as_str())),
+        ("an account with no record", Some(UNKNOWN_ACCOUNTS[0])),
+        ("an account the store holds", Some(known)),
+    ];
+
+    for (target, account) in targets {
+        for (form, value) in INADMISSIBLE_CONTACT_TYPES {
+            for (label, uri, body, _creates) in alternate_contact_rows() {
+                let case = format!("{label} with {form} on {target}");
+                let answer = call(&router, uri, body(account, value)).await;
+                assert_eq!(
+                    (answer.status, answer.error_code()),
+                    REFUSED_MEMBER,
+                    "case {case:?}: expected {REFUSED_MEMBER:?}, got {} with {:?}",
+                    answer.status,
+                    answer.body
+                );
+                assert!(
+                    answer.message().contains(&clause),
+                    "case {case:?}: the message must state {clause:?}, got {:?}",
+                    answer.message()
+                );
+                assert!(
+                    answer.message().contains(CONTACT_TYPE_POSITION),
+                    "case {case:?}: the message must state {CONTACT_TYPE_POSITION:?}, got {:?}",
+                    answer.message()
+                );
+                let echo = format!("Value '{value}'");
+                assert!(
+                    answer.message().contains(&echo),
+                    "case {case:?}: the message must echo {echo:?}, got {:?}",
+                    answer.message()
+                );
+            }
+        }
+    }
+
+    // None of those refusals reached the store: the account with no record still
+    // has none, and the account the store holds has no contact of any type.
+    let after = call(
+        &router,
+        "/getAccountInformation",
+        json!({"AccountId": UNKNOWN_ACCOUNTS[0]}),
+    )
+    .await;
+    assert_eq!(
+        (after.status, after.error_code()),
+        DENIED,
+        "case \"after the refusals\": no refused call may have created a record, got {} with {:?}",
+        after.status,
+        after.body
+    );
+    for contact_type in ALTERNATE_CONTACT_TYPES {
+        let read = call(
+            &router,
+            "/getAlternateContact",
+            json!({"AccountId": known, "AlternateContactType": contact_type}),
+        )
+        .await;
+        assert_eq!(
+            (read.status, read.error_code()),
+            CONTACT_NOT_FOUND,
+            "case {contact_type:?}: no refused put may have stored a contact, got {} with {:?}",
+            read.status,
+            read.body
+        );
+    }
+}
+
+/// The other side of that order: once the account target resolves, each of the
+/// three answers about the contact the admitted type names — the modelled 404
+/// while nothing of that type is stored, 200 for the put that stores it, the
+/// stored members read back member for member, and the 404 again once the delete
+/// removed it. So the 403 above is the rule's ORDER and not a refusal that
+/// swallowed the contact lookup.
+#[tokio::test]
+async fn the_alternate_contact_outcome_is_answered_once_the_account_target_resolves() {
+    let router = emulator();
+    let member_account = UNKNOWN_ACCOUNTS[2];
+
+    // The account the rows name holds no record at all yet, so the put's own
+    // half of the rule is what brings it into existence.
+    let before = call(
+        &router,
+        "/getAccountInformation",
+        json!({"AccountId": member_account}),
+    )
+    .await;
+    assert_eq!(
+        (before.status, before.error_code()),
+        DENIED,
+        "case {member_account:?}: the account must hold no record before the put, got {} \
+         with {:?}",
+        before.status,
+        before.body
+    );
+
+    for contact_type in ALTERNATE_CONTACT_TYPES {
+        let request = json!({"AccountId": member_account, "AlternateContactType": contact_type});
+
+        let case = format!("PutAlternateContact for {contact_type} on {member_account}");
+        let put = call(
+            &router,
+            "/putAlternateContact",
+            with_account(
+                alternate_contact(contact_type),
+                "AccountId",
+                Some(member_account),
+            ),
+        )
+        .await;
+        assert_eq!(
+            put.status, 200,
+            "case {case:?}: expected 200, got {} with {:?}",
+            put.status, put.body
+        );
+
+        // The creating half ran: the record now exists, which the reporting
+        // composition resolves to that very account.
+        let exists = call(
+            &router,
+            "/getAccountInformation",
+            json!({"AccountId": member_account}),
+        )
+        .await;
+        assert_eq!(
+            (
+                exists.status,
+                exists.body["AccountId"].as_str().unwrap_or_default()
+            ),
+            (200, member_account),
+            "case {case:?}: the put must have brought the record into existence, got {} \
+             with {:?}",
+            exists.status,
+            exists.body
+        );
+
+        let case = format!("GetAlternateContact for {contact_type} on {member_account}");
+        let read = call(&router, "/getAlternateContact", request.clone()).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: expected 200, got {} with {:?}",
+            read.status, read.body
+        );
+        for member in [
+            "Name",
+            "Title",
+            "EmailAddress",
+            "PhoneNumber",
+            "AlternateContactType",
+        ] {
+            assert_eq!(
+                read.body["AlternateContact"][member],
+                alternate_contact(contact_type)[member],
+                "case {case:?}: {member} must be the stored one, got {:?}",
+                read.body["AlternateContact"][member]
+            );
+        }
+
+        let case = format!("DeleteAlternateContact for {contact_type} on {member_account}");
+        let deleted = call(&router, "/deleteAlternateContact", request.clone()).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: expected 200, got {} with {:?}",
+            deleted.status, deleted.body
+        );
+
+        // The type is unset again, which both operations that report on it say
+        // with the one modelled not-found of this service.
+        for (label, uri) in [
+            ("GetAlternateContact", "/getAlternateContact"),
+            ("DeleteAlternateContact", "/deleteAlternateContact"),
+        ] {
+            let case = format!("{label} for {contact_type} after the delete");
+            let answer = call(&router, uri, request.clone()).await;
+            assert_eq!(
+                (answer.status, answer.error_code()),
+                CONTACT_NOT_FOUND,
+                "case {case:?}: expected {CONTACT_NOT_FOUND:?}, got {} with {:?}",
+                answer.status,
+                answer.body
+            );
+            assert_eq!(
+                answer.message(),
+                CONTACT_NOT_FOUND_MESSAGE,
+                "case {case:?}: expected the one not-found sentence, got {:?}",
+                answer.message()
+            );
+        }
+    }
+}

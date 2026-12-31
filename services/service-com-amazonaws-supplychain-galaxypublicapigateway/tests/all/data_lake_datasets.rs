@@ -853,17 +853,14 @@ async fn a_create_without_a_schema_is_refused_and_persists_nothing() {
     }
 }
 
-/// The sentence the gateway refuses an instance-scoped call whose `instanceId` names no
+/// The sentence the DATA LAKE API refuses a call whose `instanceId` names no
 /// instance of this account with, written out HERE rather than read from the crate so a
 /// drift in the handlers' wording fails this suite instead of travelling with it. Its
-/// SOURCE is the recorded wire response of such a call: everything is fixed except the
-/// `instanceId` the request carries and the account the call was served for.
-fn instance_authorization_failure_sentence(instance_id: &str) -> String {
-    format!(
-        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does not \
-         belong to the account {}",
-        engine::emulator_account_id()
-    )
+/// SOURCE is the recorded wire response of such a call: the whole sentence is fixed, and it
+/// carries neither the `instanceId` the request named nor the account the call was served
+/// for.
+fn instance_authorization_failure_sentence() -> String {
+    "Access denied, instance not belong to account".to_string()
 }
 
 /// One row of the refusal-ordering table: the case, the triple the create addresses, the
@@ -888,6 +885,8 @@ struct OrderingRow {
 /// namespace the dataset would live in was found (`ResourceNotFoundException`, 404). A
 /// caller whose address names nothing is told THAT, whatever its body carries, so omitting
 /// the value only changes the answer for a request that could otherwise have been served.
+/// A value the MODEL constrains is not one of those rules: on this API the boundary walk
+/// judges it, so it is answered before the authorization step.
 #[tokio::test]
 async fn a_handlers_own_request_rule_is_judged_after_the_address_resolves() {
     let emulator = Emulator::new();
@@ -922,7 +921,7 @@ async fn a_handlers_own_request_rule_is_judged_after_the_address_resolves() {
             name: "probe",
             status: 403,
             shape: "AccessDeniedException",
-            message: Some(instance_authorization_failure_sentence(&unknown_instance)),
+            message: Some(instance_authorization_failure_sentence()),
             served_with_a_schema: false,
         },
         OrderingRow {
@@ -930,9 +929,12 @@ async fn a_handlers_own_request_rule_is_judged_after_the_address_resolves() {
             instance_id: unknown_instance.clone(),
             namespace: "default",
             name: "Probe-1",
-            status: 403,
-            shape: "AccessDeniedException",
-            message: Some(instance_authorization_failure_sentence(&unknown_instance)),
+            // The model's own constraint on the label, which this API judges at the
+            // boundary: the caller is told to correct the name even though the instance it
+            // addressed is none of this account's.
+            status: 400,
+            shape: "ValidationException",
+            message: Some(name_pattern_clause.clone()),
             served_with_a_schema: false,
         },
         OrderingRow {
@@ -942,7 +944,7 @@ async fn a_handlers_own_request_rule_is_judged_after_the_address_resolves() {
             name: "probe",
             status: 403,
             shape: "AccessDeniedException",
-            message: Some(instance_authorization_failure_sentence(&unknown_instance)),
+            message: Some(instance_authorization_failure_sentence()),
             served_with_a_schema: false,
         },
         OrderingRow {

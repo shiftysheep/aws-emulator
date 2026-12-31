@@ -24,6 +24,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Value};
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
+use service_com_amazonaws_s3_amazons3 as s3;
 use smithy_server_runtime::MultiServiceRouter;
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -157,12 +158,30 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     pub(crate) fn new() -> Self {
+        Self::assembled(false)
+    }
+
+    /// The emulator with Amazon S3 mounted beside the two Lex planes — the way the
+    /// assembled emulator runs them — for the suite whose subject is the audio a
+    /// conversation log stores in a bucket: the object is written through Amazon S3's own
+    /// operation, so it is listed and fetched back through them too
+    /// ([`Self::send_object_store`]).
+    pub(crate) fn with_object_store() -> Self {
+        Self::assembled(true)
+    }
+
+    /// The two Lex planes on one shared engine, and the object store beside them where
+    /// `object_store` says so, behind the router every front door uses.
+    fn assembled(object_store: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signatures are the framework's business, not this suite's.
         router.set_request_authentication(false);
         router.register_service(EmulatedService::new(Arc::clone(&engine)));
         router.register_service(lexmodels::EmulatedService::new(Arc::clone(&engine)));
+        if object_store {
+            router.register_service(s3::EmulatedService::new(Arc::clone(&engine)));
+        }
         Self { engine, router }
     }
 
@@ -382,6 +401,37 @@ impl Emulator {
             "models-v2-lex.us-east-1.amazonaws.com",
         )
         .await
+    }
+
+    /// Dispatch one request to Amazon S3, which answers on its own endpoint host and
+    /// under its own signing name — path-style, which is what the emulated object store
+    /// routes on. Only reachable where the emulator was built with it
+    /// ([`Self::with_object_store`]).
+    pub(crate) async fn send_object_store(&self, method: &str, path: &str) -> Reply {
+        let host = "s3.us-east-1.amazonaws.com";
+        let mut builder = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header(
+                "authorization",
+                "AWS4-HMAC-SHA256 \
+                 Credential=AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request, \
+                 SignedHeaders=host, Signature=0123456789abcdef",
+            )
+            .header("host", host);
+        builder = builder.header("content-type", "application/octet-stream");
+        let request = builder
+            .body(Bytes::new())
+            .expect("the test request is well formed");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let body = response.into_body();
+        Reply {
+            status,
+            headers,
+            body,
+        }
     }
 
     async fn dispatch(

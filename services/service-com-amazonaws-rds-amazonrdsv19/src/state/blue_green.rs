@@ -81,8 +81,22 @@ const MINTED_IDENTIFIER_TOKEN_LEN: usize = 16;
 /// bound is refused for its length alone.
 const MAX_IDENTIFIER_TOKEN_LEN: usize = 255 - BLUE_GREEN_IDENTIFIER_PREFIX.len();
 
-/// The ARN resource type of a blue/green deployment.
-const ARN_RESOURCE_TYPE: &str = "blue-green-deployment";
+/// The ARN resource type of a blue/green deployment, as "Resource types defined by Amazon RDS"
+/// (IAM Service Authorization Reference) spells it:
+/// `arn:${Partition}:rds:${Region}:${Account}:deployment:${BlueGreenDeploymentIdentifier}`.
+const ARN_RESOURCE_TYPE: &str = "deployment";
+
+/// `arn:aws:rds:<region>:<account>:deployment:<identifier>` — the ARN form Amazon
+/// RDS gives a blue/green deployment, which is also the value
+/// `SwitchoverBlueGreenDeployment$BlueGreenDeploymentIdentifier` and its siblings accept in
+/// place of the identifier, and the resource an IAM decision about such a call is taken over.
+pub fn blue_green_deployment_arn(region: &str, identifier: &str) -> String {
+    emulator_server::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{ARN_RESOURCE_TYPE}:{identifier}"),
+    )
+}
 
 /// The identifier this service assigns a new blue/green deployment: the published
 /// `bgd-<token>` form, with the token minted as every other server-assigned token of this
@@ -153,6 +167,25 @@ pub fn blue_green_deployment_not_found_message(named: &str) -> String {
         "Blue Green Deployment '{}' doesn't exist.",
         blue_green_deployment_identifier_of(named)
     )
+}
+
+/// The key of the tag Amazon RDS puts on the database it provisions in a deployment's GREEN
+/// environment, naming the deployment that provisioned it.
+///
+/// The key is fixed text in the `aws:` namespace that `Tag$Key` reserves for the tags AWS
+/// assigns itself ([`super::RESERVED_TAG_PREFIXES`]), so no caller can write or shadow it, and
+/// its value is the deployment's own identifier — which is what lets a client tell a staging
+/// database apart from an ordinary one, and a tag-filter query or a tag-conditioned grant select
+/// a deployment's members.
+pub const BLUE_GREEN_DEPLOYMENT_ID_TAG_KEY: &str = "aws:rds:BlueGreenDeploymentId";
+
+/// That service tag for the deployment `identifier` names
+/// ([`BLUE_GREEN_DEPLOYMENT_ID_TAG_KEY`]).
+pub fn blue_green_deployment_id_tag(identifier: &str) -> Tag {
+    Tag {
+        key: Some(BLUE_GREEN_DEPLOYMENT_ID_TAG_KEY.to_string()),
+        value: Some(identifier.to_string()),
+    }
 }
 
 /// The identifier of the database this service creates in the GREEN environment for a
@@ -267,11 +300,7 @@ impl BlueGreenDeploymentRecord {
 
     /// The deployment's ARN, from the stored region and identifier.
     pub fn arn(&self) -> String {
-        emulator_server::emulator_arn(
-            ARN_NAMESPACE,
-            &self.region,
-            &format!("{ARN_RESOURCE_TYPE}:{}", self.identifier),
-        )
+        blue_green_deployment_arn(&self.region, &self.identifier)
     }
 
     /// Whether a delete has already been accepted for this deployment, so it is on its

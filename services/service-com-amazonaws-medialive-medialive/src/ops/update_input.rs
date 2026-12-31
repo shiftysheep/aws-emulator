@@ -193,7 +193,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        let state_guard =
+            crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
 
         // The id the path label carries is judged by the shared id grammar
         // ([`crate::state::numeric_id`]) before the lookup: a value outside the
@@ -202,7 +203,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request for something absent.
         crate::state::numeric_id(&input.input_id).map_err(bad_request)?;
 
-        let mut state = state.lock();
+        // A request that NAMES MediaConnect flows asks this service to add the output each
+        // of them ingests through, which it does under the role the input assumes — exactly
+        // as a create does, so the same right decides it
+        // (`crate::state::media_connect_managed_outputs`). The role is the one this write
+        // leaves on the input: the request's where it carries one, else the one the input
+        // already holds, read under a lock this hands back before the IAM hop is made, since
+        // that hop goes out over the emulator's own transport.
+        let requested_flows = crate::state::named_flow_arns(
+            input.media_connect_flows.as_deref().unwrap_or_default(),
+        );
+        let withheld = if requested_flows.is_empty() {
+            None
+        } else {
+            let role_arn = match input.role_arn.clone() {
+                Some(role_arn) => Some(role_arn),
+                None => state_guard
+                    .lock()
+                    .live_input(&input.input_id)
+                    .and_then(|held| held.role_arn.clone()),
+            };
+            crate::state::flow_withholding_managed_add_output(
+                ctx,
+                &crate::state::request_region(ctx.parts()),
+                role_arn.as_deref(),
+                &requested_flows,
+            )
+            .await
+        };
+
+        let mut state = state_guard.lock();
         // The channel transitions the clock had already made due decide both the
         // input's reported `State` and whether a channel using it has stopped, so
         // materialise them first: each was owed at that instant whether or not
@@ -318,6 +348,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A flow whose managed output this input's role may not add is refused
+        // before the merged record is stored, so a rejected update leaves the
+        // input exactly as it was — the same refusal, with the same sentence, a
+        // create that cannot make that call earns.
+        if let Some(flow_arn) = withheld {
+            return Err(UpdateInputErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::managed_add_output_denied_message(&flow_arn)),
+            })
+            .into());
+        }
+
         state.inputs.insert(input.input_id.clone(), record);
 
         // A destination slot this update added needs its ingest address, and one
@@ -330,9 +371,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let updated = state
             .input_description(&input.input_id)
             .ok_or_else(unavailable)?;
+        let input_arn = state
+            .inputs
+            .get(&input.input_id)
+            .map(|held| held.arn.clone());
+        let named_flows = state
+            .inputs
+            .get(&input.input_id)
+            .map(|held| crate::state::named_flow_arns(&held.media_connect_flows))
+            .unwrap_or_default();
+        drop(state);
 
+        // The outputs this service owns on MediaConnect flows follow the flows the STORED
+        // input now names: a write that adds a flow gains one on it, one that drops a flow
+        // takes that flow's away, and one that changes neither leaves both alone. The same
+        // reconciliation the create and the delete go through, so no two of them can disagree
+        // about which outputs this input owns (`crate::state::media_connect_managed_outputs`).
+        if let Some(arn) = input_arn.as_deref() {
+            crate::state::reconcile_managed_flow_outputs(&*self.engine, arn, &named_flows);
+        }
+
+        // The MediaConnect router output connected to a router input is that service's to
+        // report, read with this store's lock released
+        // (`crate::state::router_connections`): this update cannot change the connection,
+        // which is broken by an update of the OUTPUT.
         Ok(UpdateInputOutput {
-            input: Some(updated),
+            input: Some(crate::state::with_connected_router_outputs(
+                &*self.engine,
+                updated,
+            )),
         })
     }
 }

@@ -310,6 +310,49 @@ pub fn undefined_route_target_message(route_id: &str, route_key: &str) -> String
     )
 }
 
+/// The WEBSOCKET route keys a CONNECTION's own lifecycle reaches rather than a message the
+/// client sent: the opening handshake and the close.
+///
+/// `$connect` is the route "API Gateway invokes when a client connects to your API" and
+/// `$disconnect` the one it invokes "when a client disconnects from your API": neither is
+/// selected by an api's `RouteSelectionExpression`, so neither carries a message to dispatch.
+/// The catch-all is NOT one of them — `$default` is "invoke[d] if the route selection
+/// expression cannot be evaluated or if no matching route is found", which is a message like
+/// any other.
+pub const WEBSOCKET_LIFECYCLE_ROUTE_KEYS: &[&str] = &[
+    super::route_request_parameters::CONNECT_ROUTE_KEY,
+    DISCONNECT_ROUTE_KEY,
+];
+
+/// Whether a route NAMES a target at all — the integration the call it matched is DISPATCHED
+/// to.
+///
+/// `Target` is an optional member of every writer of a route (`CreateRoute$Target`), and the
+/// empty string names no integration either, so both forms are a route wired to nothing: no
+/// integration runs for the call such a route serves. The ONE reading of that question, shared
+/// by the deployment's precondition ([`route_target_required_to_deploy`]) and by the data plane
+/// that performs a route, so "wired to nothing" cannot mean two things.
+pub fn names_a_route_target(target: Option<&str>) -> bool {
+    !target.unwrap_or_default().is_empty()
+}
+
+/// Whether a deployment of an api of `protocol_type` requires the route keyed `route_key` to
+/// name a target before it can publish it.
+///
+/// A target is what a route DISPATCHES the call it matched to, so it is required of exactly the
+/// routes that dispatch one. A WEBSOCKET api serves a MESSAGE only through the target of the
+/// route that message selected — there is no other backend path for a frame — so a route of
+/// that api which could be selected by a message and names no target could never answer one,
+/// and the deployment that would publish it is refused. The CONNECTION LIFECYCLE keys
+/// ([`WEBSOCKET_LIFECYCLE_ROUTE_KEYS`]) dispatch no message: `$connect` is evaluated at the
+/// opening handshake, where the route's own `AuthorizationType` and authorizer gate the client
+/// whether or not anything runs behind them, so a route carrying only an authorization is a
+/// route API Gateway deploys and serves. An HTTP api requires a target of no route at all: its
+/// data plane answers a request matching a route that names no integration.
+pub fn route_target_required_to_deploy(protocol_type: &str, route_key: &str) -> bool {
+    protocol_type == WEBSOCKET_PROTOCOL_TYPE && !WEBSOCKET_LIFECYCLE_ROUTE_KEYS.contains(&route_key)
+}
+
 /// How API Gateway words the refusal of a stage write whose `RouteSettings` map is keyed by a
 /// route key the api being staged holds no route for.
 ///
@@ -629,6 +672,57 @@ mod tests {
             assert_eq!(
                 worded, expected,
                 "case {name:?}: expected {expected:?}, got {worded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_route_that_dispatches_a_message_has_to_name_a_target() {
+        // (the api's protocol, the route key, whether a deployment requires a target of it).
+        // The rows span what the rule generalises over: the protocol, the two WEBSOCKET
+        // lifecycle keys, the catch-all (a message like any other), a custom selector key —
+        // including one the issue did not cite — and a key written as a request line. The
+        // lifecycle keys are the ones `RESERVED_WEBSOCKET_ROUTE_KEYS` holds beside
+        // `$default`, read from the keys API Gateway documents for the connection's own
+        // lifecycle.
+        let rows = [
+            (WEBSOCKET_PROTOCOL_TYPE, "$connect", false),
+            (WEBSOCKET_PROTOCOL_TYPE, "$disconnect", false),
+            (WEBSOCKET_PROTOCOL_TYPE, DEFAULT_ROUTE_KEY, true),
+            (WEBSOCKET_PROTOCOL_TYPE, "sendMessage", true),
+            (WEBSOCKET_PROTOCOL_TYPE, "whoami", true),
+            (WEBSOCKET_PROTOCOL_TYPE, "GET /items", true),
+            // An HTTP api's data plane answers a request matching a route wired to nothing,
+            // so a deployment of one requires a target of no key at all — the lifecycle keys
+            // of the other protocol included.
+            (HTTP_PROTOCOL_TYPE, DEFAULT_ROUTE_KEY, false),
+            (HTTP_PROTOCOL_TYPE, "GET /items", false),
+            (HTTP_PROTOCOL_TYPE, "$connect", false),
+        ];
+        for (protocol_type, route_key, required) in rows {
+            let weighed = super::route_target_required_to_deploy(protocol_type, route_key);
+            assert_eq!(
+                weighed, required,
+                "case ({protocol_type:?}, {route_key:?}): expected the target requirement to \
+                 be {required}, got {weighed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_route_names_a_target_only_where_one_was_written() {
+        // The rows span the forms the member takes: absent, the empty string (a target that
+        // names no integration), and a reference to an integration of the api.
+        let rows = [
+            (None, false),
+            (Some(""), false),
+            (Some("integrations/abc1234"), true),
+        ];
+        for (target, names_one) in rows {
+            let weighed = super::names_a_route_target(target);
+            assert_eq!(
+                weighed, names_one,
+                "case {target:?}: expected naming a target to be {names_one}, got {weighed}"
             );
         }
     }

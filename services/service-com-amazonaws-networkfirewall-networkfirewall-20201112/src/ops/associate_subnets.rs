@@ -12,6 +12,10 @@
 //! `UpdateToken` when the mapping set changed — so a following `DescribeFirewall`
 //! reports the union. A stale `UpdateToken` is refused with `InvalidTokenException`,
 //! and a firewall carrying `SubnetChangeProtection` with `InvalidOperationException`.
+//! `NatGatewayCreateMappings` is refused with `InvalidRequestException` for a firewall that
+//! is not a proxy mode one, the member being a setting of such a firewall alone, and an
+//! association on a PROXY MODE firewall — which needs a NAT gateway created for each zone it
+//! adds — still answers 501.
 //!
 //! ## Shape of an operation
 //!
@@ -317,9 +321,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AssociateSubnets<
             return Ok(None);
         };
         // A request this call will refuse instantiates nothing: the NAT gateway
-        // mappings are refused in `attach` below, so no firewall endpoint is
-        // created for a request that does not land.
-        if input.nat_gateway_create_mappings.is_some() {
+        // mappings and a proxy mode firewall are both refused in `attach` below,
+        // so no firewall endpoint is created for a request that does not land.
+        if input.nat_gateway_create_mappings.is_some() || record.is_proxy_mode() {
             return Ok(None);
         }
         if record.subnet_change_protection
@@ -381,20 +385,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AssociateSubnets<
 
         // "You can't specify this for a firewall that isn't a proxy mode
         // firewall" (`AssociateSubnetsRequest$NatGatewayCreateMappings`): the
-        // member asks this service to create the NAT gateways of a proxy mode
-        // firewall for the Availability Zones being added, and every firewall it
-        // holds is a firewall-endpoint one — `CreateFirewall` refuses a proxy
-        // mode firewall — so there is no such firewall for the request to name
-        // and no NAT gateway to create. Refused rather than ignored, and refused
-        // AFTER the firewall is resolved, because the rule is a property of the
-        // firewall the request named.
-        if input.nat_gateway_create_mappings.is_some() {
+        // member asks this service to create the NAT gateways of a PROXY MODE
+        // firewall for the Availability Zones being added, so it means nothing for
+        // a firewall created the VPC-attached way, which proxies through no NAT
+        // gateway at all — the refusal names the setting such a firewall would
+        // have to have been created with
+        // (`crate::state::NAT_GATEWAYS_NOT_PROXY_MODE_MESSAGE`). Refused rather
+        // than ignored, and refused AFTER the firewall is resolved, because the
+        // rule is a property of the firewall the request named.
+        if input.nat_gateway_create_mappings.is_some() && !record.is_proxy_mode() {
             return Err(AssociateSubnetsErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(crate::state::NAT_GATEWAYS_NOT_PROXY_MODE_MESSAGE.to_string()),
                 },
             )
             .into());
+        }
+        // Growing a PROXY MODE firewall is a different change: "for a proxy mode firewall,
+        // you must specify one mapping for each Availability Zone in `SubnetMappings`, and no
+        // other Availability Zones", so each added zone needs a firewall endpoint AND a NAT
+        // gateway created for it, and nobody has written that here. Answer "not written yet"
+        // rather than associating a zone whose traffic would have nowhere to leave through.
+        if record.is_proxy_mode() {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "AssociateSubnets for a proxy mode firewall",
+            ));
         }
 
         let now = ::std::time::SystemTime::now();

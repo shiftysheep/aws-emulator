@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Which ADDRESS a MicroVM not-found refusal names: the identifier the request carried, or
-//! the fixed token for a label no identifier of this API could be written as.
+//! the fixed token for a value that is no address of a MicroVM of this API.
 //!
 //! Every call addressed at a `microvmIdentifier` (`@length` 1..256, no `@pattern` —
 //! `smithy_query(query="operation",operation="GetMicrovm,SuspendMicrovm,ResumeMicrovm,\
 //! TerminateMicrovm,CreateMicrovmAuthToken,CreateMicrovmShellAuthToken")`) answers one
 //! `ResourceNotFoundException` sentence built in one place, and that sentence has two forms:
-//! a value the service reads as a MicroVM of this API — one of the two address forms the
-//! member documents, or a label inside the width and alphabet a resource of this API is
-//! named under (`ImageName` is `@length(1..64)` `@pattern ^[a-zA-Z0-9-_]+$`) — is named
-//! exactly as the request spelled it, while one no identifier of it could be written as is
-//! named by a fixed token and no caller value reaches the body.
+//! a value written as one of this API's addresses — an ARN of its MicroVM resource type
+//! carrying an id, or the ID FORM (the kind prefix `microvm-` with a handle inside the width
+//! and alphabet a resource of this API is named under; `ImageName` is `@length(1..64)`
+//! `@pattern ^[a-zA-Z0-9-_]+$`) — is named exactly as the request spelled it, while a value
+//! that is no such address is named by a fixed token and no caller value reaches the body.
 //!
-//! The rows below span the shapes a label can take — both documented identifier forms, the
-//! kind prefix with a remainder that is no UUID, the other spellings of a UUID, an ARN of
-//! another vendor or another resource type, a bare word, and both bounds of the admitted
-//! length — rather than the one shape any single probe happens to send. The wire harness
-//! (`emulator`, `call`, `as_uri_value`) is the one `microvm_lifecycle` owns.
+//! The rows below span the shapes a value can take — both documented identifier forms, the
+//! kind prefix with a remainder that is no UUID, the other spellings of a UUID, a value with
+//! no kind prefix at all, an ARN of another vendor or another resource type, both bounds of
+//! the width a handle is written in, and both bounds of the admitted length — rather than the
+//! one shape any single probe happens to send. The wire harness (`emulator`, `call`,
+//! `as_uri_value`) is the one `microvm_lifecycle` owns.
 //!
 //! That a MicroVM which EXISTS still resolves through both identifier forms is
 //! `microvm_lifecycle::identifiers_resolve_by_id_or_by_the_stored_arn_only`'s subject: the
@@ -31,7 +32,7 @@ use crate::microvm_lifecycle::{as_uri_value, call, emulator, ACCOUNT, REGION};
 /// The fixed text every one of these refusals opens with.
 const NOT_FOUND_PREFIX: &str = "MicroVM not found: ";
 
-/// The token the sentence ends in for a label no identifier of this API could be written as:
+/// The token the sentence ends in for a value that is no address of a MicroVM of this API:
 /// fixed text, angle brackets included, naming no caller value.
 const INVALID_IDENTIFIER: &str = "<invalid-microvm-id>";
 
@@ -93,6 +94,13 @@ fn absent_id(uuid: &str) -> String {
     format!("microvm-{uuid}")
 }
 
+/// A label of `length` characters built from an alphabet that travels a URI path unchanged,
+/// carrying the kind prefix a `microvmId` is written with.
+fn prefixed_filler(length: usize) -> String {
+    let handle = filler(length.saturating_sub("microvm-".len()));
+    format!("microvm-{handle}")
+}
+
 /// A label of `length` characters built from an alphabet that travels a URI path unchanged.
 fn filler(length: usize) -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789-";
@@ -118,9 +126,8 @@ async fn refusal(
 }
 
 /// Every label this suite sends, with the address the refusal must name for it: `Some(value)`
-/// for a label the service reads as a MicroVM of this API — the refusal names it exactly as
-/// sent — and `None` for one no identifier of it could be written as, which the fixed token
-/// stands in for.
+/// for a value written as an address of a MicroVM of this API — the refusal names it exactly
+/// as sent — and `None` for one that is no such address, which the fixed token stands in for.
 fn rows() -> Vec<(&'static str, String, Option<String>)> {
     let absent = absent_id("00000000-0000-0000-0000-000000000000");
     let drawn = absent_id("3f2504e0-4f89-41d3-9a0c-0305e82c3301");
@@ -149,23 +156,8 @@ fn rows() -> Vec<(&'static str, String, Option<String>)> {
             format!("arn:aws-cn:lambda:cn-north-1:{ACCOUNT}:microvm:{drawn}"),
             Some(format!("arn:aws-cn:lambda:cn-north-1:{ACCOUNT}:microvm:{drawn}")),
         ),
-        // Labels inside the width and alphabet this API names a resource under: each is a
-        // label it could hold a MicroVM under, so each is named as sent.
-        (
-            "a bare word",
-            "no-such-microvm".to_string(),
-            Some("no-such-microvm".to_string()),
-        ),
-        (
-            "the shortest label the member admits",
-            filler(1),
-            Some(filler(1)),
-        ),
-        (
-            "a label of another service's id form",
-            "mvm-00000000deadbeef".to_string(),
-            Some("mvm-00000000deadbeef".to_string()),
-        ),
+        // Values written in the ID FORM with a handle this API could write: each reads as an
+        // address of a MicroVM, so each is named as sent.
         (
             "the kind prefix with no remainder",
             "microvm-".to_string(),
@@ -175,6 +167,11 @@ fn rows() -> Vec<(&'static str, String, Option<String>)> {
             "the kind prefix with a remainder that is no UUID",
             format!("microvm-{}", "0".repeat(36)),
             Some(format!("microvm-{}", "0".repeat(36))),
+        ),
+        (
+            "an id with a suffix, as a client builds an absent one",
+            format!("{drawn}-absent"),
+            Some(format!("{drawn}-absent")),
         ),
         (
             "the kind prefix with an unhyphenated UUID",
@@ -187,14 +184,24 @@ fn rows() -> Vec<(&'static str, String, Option<String>)> {
             Some(absent_id("3F2504E0-4F89-41D3-9A0C-0305E82C3301")),
         ),
         (
-            "the label at the width a name of this API is bounded by",
-            filler(64),
-            Some(filler(64)),
+            "the id form at the width a handle of this API is bounded by",
+            prefixed_filler(64),
+            Some(prefixed_filler(64)),
         ),
-        // And the labels no identifier of this API could be written as: one past that width,
-        // the longest the member admits, and the ARN forms that address nothing.
-        ("one character past that width", filler(65), None),
+        // And the values that are no address of this API: one carrying no kind prefix, one
+        // whose handle is past that width, the longest the member admits, and the ARN forms
+        // that address nothing.
+        ("a bare word", "no-such-microvm".to_string(), None),
+        ("the shortest label the member admits", filler(1), None),
+        (
+            "a label of another service's id form",
+            "mvm-00000000deadbeef".to_string(),
+            None,
+        ),
+        ("a label at that width carrying no kind prefix", filler(64), None),
+        ("the id form one character past that width", prefixed_filler(65), None),
         ("the longest label the member admits", filler(256), None),
+        ("the longest label the member admits, prefixed", prefixed_filler(256), None),
         (
             "an ARN of this service carrying no id form",
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:microvm:not-an-id"),
@@ -219,10 +226,10 @@ fn rows() -> Vec<(&'static str, String, Option<String>)> {
 }
 
 /// RULE: the 404 a MicroVM-addressed call answers names the `microvmIdentifier` the request
-/// carried, exactly as sent, when that value READS as a MicroVM of this API — the id form
-/// this service mints, an ARN of its MicroVM resource type carrying such an id, or a label
-/// inside the width and alphabet a resource of this API is named under — and otherwise ends
-/// in the fixed `<invalid-microvm-id>` token, naming no caller value at all.
+/// carried, exactly as sent, when that value is written as an ADDRESS of a MicroVM of this
+/// API — the id form this service mints a handle in, an id with a suffix included, or an ARN
+/// of its MicroVM resource type carrying such an id — and otherwise ends in the fixed
+/// `<invalid-microvm-id>` token, naming no caller value at all.
 #[tokio::test]
 async fn a_not_found_names_the_identifier_only_when_it_reads_as_a_microvm_address() {
     let router = emulator();

@@ -48,7 +48,8 @@ fn per_bot_part_created_description(counted: &str, scope: &str) -> String {
 /// SLOT TYPE values and synonyms one bot locale may carry (`L-824BBA1D`), the values and
 /// synonyms of ONE custom slot type (`L-52297D95`), the CUSTOM SLOT TYPES one bot locale may
 /// carry (`L-3D56827F`), the SLOTS one bot locale may carry (`L-9030FC28`), the CHARACTERS
-/// one sample utterance may carry (`L-4F321B43`) and the VERSIONS one bot may have
+/// one sample utterance may carry (`L-4F321B43`), the CHARACTERS one custom slot type VALUE
+/// may carry (`L-9E828085`) and the VERSIONS one bot may have
 /// (`L-BCD96794`), the SLOTS one intent may carry (`L-311093B9`), the sample-utterance
 /// CHARACTERS one bot locale may carry in total (`L-606F3490`) and the CHANNEL ASSOCIATIONS
 /// one bot alias may carry (`L-DA28F59B`) — the hard limits of a bot definition, which AWS
@@ -141,22 +142,39 @@ pub(in crate::state) fn lex_quotas() -> Vec<QuotaRow> {
                 "sample utterances",
                 "slot",
             )),
+        // The total sample-utterance CHARACTERS of one bot locale, with the sentence the
+        // recorded listing states under its code: a voice of its own, which states what the
+        // characters may be USED for and names every part of the definition the budget spans
+        // rather than counting the characters of one part.
         quota(
             "Total characters in sample utterances per bot locale (V2)",
             200_000.0,
         )
         .code("L-606F3490")
         .fixed()
-        .describe(&per_bot_part_description(
-            "characters in sample utterances",
-            "locale per bot",
-        )),
+        .describe(
+            "The maximum number of characters that you can use per locale per bot for all \
+             intent and slot sample utterances in this account in the current Region.",
+        ),
         quota("Bot channel associations per bot alias (V2)", 10.0)
             .code("L-DA28F59B")
             .fixed()
             .describe(&per_bot_part_created_description(
                 "bot channel associations",
                 "bot alias",
+            )),
+        // The CHARACTERS one custom slot type VALUE may carry, at the limit and the
+        // adjustability the recorded listing states for its code: a hard limit of the bot
+        // definition, like the characters of a sample utterance above. Its own sentence is not
+        // among the data available here, so it carries the HOLD voice its own plane's sourced
+        // sibling — the characters of a sample utterance — is published in, around the part its
+        // own name states (see the module header).
+        quota("Characters per custom slot type value (V2)", 500.0)
+            .code("L-9E828085")
+            .fixed()
+            .describe(&per_bot_part_description(
+                "characters",
+                "custom slot type value",
             )),
     ]
 }

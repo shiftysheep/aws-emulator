@@ -252,11 +252,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         );
                     }
                     crate::state::SubnetPlacement::Refused(
-                        crate::state::SubnetRefusal::NotAllowed(message),
+                        crate::state::SubnetRefusal::DifferentVpcs(first, other),
                     ) => {
-                        return Err(UpdateSubnetGroupErrorModeled::SubnetNotAllowedFault(
-                            SubnetNotAllowedFault {
-                                message: Some(message),
+                        // A change naming subnets of two VPCs is refused in the words the
+                        // create refuses one with — a group places a cluster in ONE VPC —
+                        // and the stored group keeps the subnets it had.
+                        return Err(UpdateSubnetGroupErrorModeled::InvalidSubnet(
+                            InvalidSubnet {
+                                message: Some(crate::state::different_vpcs_message(
+                                    &first, &other,
+                                )),
                             },
                         )
                         .into());

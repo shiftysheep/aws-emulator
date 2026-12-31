@@ -36,8 +36,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, emulator, error_message, ok, ok_as, refused, refused_as, string, MISSING_STORE,
-    NOT_FOUND, STORE,
+    call, emulator, error_message, ok, ok_as, refused, refused_as, string, vpc_arn,
+    MISSING_STORE, NOT_FOUND, STORE,
 };
 /// The crate under test, aliased so the recorded fixed text of an identity-store
 /// not-found can be named rather than restated (`crate::harness` names the status).
@@ -666,11 +666,13 @@ async fn an_update_records_the_principal_that_made_it() {
 /// Rule 4: `UpdateUser` refuses an attribute path it cannot change, and the user is
 /// left exactly as it was.
 ///
-/// Rows are the kinds of path a client can name that an update does not own: the
-/// resource's identifiers (`userId` — the issue's case), its ARN, the store it lives
-/// in, its revision, the attributes an identity provider owns, its audit members, a
-/// sub-path into a multi-valued attribute (which AWS resolves with JMESPath and this
-/// emulator does not evaluate), and an attribute a user simply does not have.
+/// Rows are the kinds of path a client can name that an update does not own, in the two
+/// classes AWS words differently: an attribute the user HAS but an update cannot change
+/// (`userId` — the issue's case — its ARN, the store it lives in, its revision, the
+/// attributes an identity provider owns, its audit members), refused for the UPDATE it asks
+/// for; and a path the user's schema has no attribute for (a sub-path into a multi-valued
+/// attribute, which AWS resolves with JMESPath and this emulator does not evaluate, and an
+/// attribute a user simply does not have), refused as the unknown path it is.
 #[tokio::test]
 async fn an_update_refuses_an_attribute_path_it_cannot_change() {
     let router = emulator();
@@ -679,20 +681,29 @@ async fn an_update_refuses_an_attribute_path_it_cannot_change() {
     let other = create_user(&router, "AKIDIMMUTABLE", "other", case).await;
     let before = describe_user(&router, &user, case).await;
 
-    let rows: [(&str, Value); 10] = [
-        ("userId", json!(other.clone())),
-        ("UserId", json!(other.clone())),
-        ("userArn", json!(format!("arn:aws:identitystore:::user/{other}"))),
-        ("identityStoreId", json!("d-9999999999")),
-        ("revision", json!("7")),
-        ("externalIds", json!([{ "Issuer": "idp", "Id": "x" }])),
-        ("createdAt", json!("2026-01-01T00:00:00Z")),
-        ("createdBy", json!("someone")),
-        ("emails.value", json!("ada@example.com")),
-        ("favouriteColour", json!("blue")),
+    // `true` where the path names an attribute the user has and an update cannot change.
+    let rows: [(&str, Value, bool); 10] = [
+        ("userId", json!(other.clone()), true),
+        ("UserId", json!(other.clone()), true),
+        (
+            "userArn",
+            json!(format!("arn:aws:identitystore:::user/{other}")),
+            true,
+        ),
+        ("identityStoreId", json!("d-9999999999"), true),
+        ("revision", json!("7"), true),
+        (
+            "externalIds",
+            json!([{ "Issuer": "idp", "Id": "x" }]),
+            true,
+        ),
+        ("createdAt", json!("2026-01-01T00:00:00Z"), true),
+        ("createdBy", json!("someone"), true),
+        ("emails.value", json!("ada@example.com"), false),
+        ("favouriteColour", json!("blue"), false),
     ];
 
-    for (path, value) in rows {
+    for (path, value, declared) in rows {
         let case = format!("UpdateUser {path}");
         let body = refused(
             &router,
@@ -707,9 +718,13 @@ async fn an_update_refuses_an_attribute_path_it_cannot_change() {
             &case,
         )
         .await;
+        let expected = match declared {
+            true => format!("Updates for AttributePath: {path} is not supported"),
+            false => format!("Invalid Attribute Path: {path} does not support in schema"),
+        };
         assert_eq!(
             error_message(&body),
-            format!("Updates for AttributePath: {path} is not supported"),
+            expected,
             "case {case:?}: expected the refusal to name the requested path, got {body}"
         );
         let after = describe_user(&router, &user, &case).await;
@@ -747,14 +762,14 @@ async fn an_update_refuses_an_attribute_path_it_cannot_change() {
     // The group side of the same rule.
     let group = create_group(&router, "AKIDIMMUTABLE", "immutable-group", "seed").await;
     let before = describe_group(&router, &group, "seed").await;
-    for path in [
-        "groupId",
-        "groupArn",
-        "identityStoreId",
-        "revision",
-        "externalIds",
-        "createdBy",
-        "members",
+    for (path, declared) in [
+        ("groupId", true),
+        ("groupArn", true),
+        ("identityStoreId", true),
+        ("revision", true),
+        ("externalIds", true),
+        ("createdBy", true),
+        ("members", false),
     ] {
         let case = format!("UpdateGroup {path}");
         let body = refused(
@@ -770,9 +785,13 @@ async fn an_update_refuses_an_attribute_path_it_cannot_change() {
             &case,
         )
         .await;
+        let expected = match declared {
+            true => format!("Updates for AttributePath: {path} is not supported"),
+            false => format!("Invalid Attribute Path: {path} does not support in schema"),
+        };
         assert_eq!(
             error_message(&body),
-            format!("Updates for AttributePath: {path} is not supported"),
+            expected,
             "case {case:?}: expected the refusal to name the requested path, got {body}"
         );
         assert_eq!(
@@ -1239,7 +1258,7 @@ async fn configure_identity_store(
 /// so every row also proves that what the previous one set — and this one leaves out — was
 /// cleared rather than carried over. They differ along whether a VPC endpoint is required,
 /// which of the three lists are present, how many entries each holds and which form an
-/// entry takes: a bare VPC id of either admitted length, a VPC ARN, an IPv4 range, a
+/// entry takes: the ARN of a VPC whose id is of either admitted length, an IPv4 range, a
 /// single address, an IPv6 range.
 #[tokio::test]
 async fn an_update_replaces_the_whole_network_configuration_and_a_describe_reports_it() {
@@ -1250,19 +1269,19 @@ async fn an_update_replaces_the_whole_network_configuration_and_a_describe_repor
             json!({ "VpceAccessRequired": true }),
         ),
         (
-            "one VPC, by its bare id",
+            "one VPC",
             json!({
                 "VpceAccessRequired": true,
-                "ApiRestrictSourceVpcs": ["vpc-0123abcd"],
+                "ApiRestrictSourceVpcs": [vpc_arn("vpc-0123abcd")],
             }),
         ),
         (
-            "two VPCs, one written as an ARN and one as the longer id",
+            "two VPCs, one of them named by the longer id form",
             json!({
                 "VpceAccessRequired": true,
                 "ApiRestrictSourceVpcs": [
-                    format!("arn:aws:ec2:us-east-1:{}:vpc/vpc-0123abcd", account_id()),
-                    LONG_VPC_ID,
+                    vpc_arn("vpc-0123abcd"),
+                    vpc_arn(LONG_VPC_ID),
                 ],
             }),
         ),
@@ -1296,7 +1315,7 @@ async fn an_update_replaces_the_whole_network_configuration_and_a_describe_repor
             "every list at once",
             json!({
                 "VpceAccessRequired": true,
-                "ApiRestrictSourceVpcs": ["vpc-0123abcd", LONG_VPC_ID],
+                "ApiRestrictSourceVpcs": [vpc_arn("vpc-0123abcd"), vpc_arn(LONG_VPC_ID)],
                 "ApiAllowSourceIps": ["10.1.0.0/16"],
                 "ScimAllowSourceIps": ["10.2.0.0/16", "2001:db8::/32"],
             }),
@@ -1432,11 +1451,11 @@ async fn a_configuration_outside_the_published_constraints_is_refused_and_change
     // of a change.
     let held = json!({
         "VpceAccessRequired": true,
-        "ApiRestrictSourceVpcs": ["vpc-0123abcd"],
+        "ApiRestrictSourceVpcs": [vpc_arn("vpc-0123abcd")],
     });
     configure_identity_store(&router, STORE, held.clone(), STORE, "held").await;
 
-    let rows: [(&str, Value, bool); 8] = [
+    let rows: [(&str, Value, bool); 9] = [
         (
             "one range, the published minimum",
             json!({
@@ -1483,7 +1502,17 @@ async fn a_configuration_outside_the_published_constraints_is_refused_and_change
             "a VPC id that is not one",
             json!({
                 "VpceAccessRequired": false,
-                "ApiRestrictSourceVpcs": ["vpc-zzzzzzzz"],
+                "ApiRestrictSourceVpcs": [vpc_arn("vpc-zzzzzzzz")],
+            }),
+            false,
+        ),
+        (
+            // The entries are VPC ARNs: a bare id names a VPC but is no ARN, so it is
+            // outside the expression this member's entries are held to.
+            "a VPC named by its bare id rather than by its ARN",
+            json!({
+                "VpceAccessRequired": false,
+                "ApiRestrictSourceVpcs": ["vpc-0123abcd"],
             }),
             false,
         ),
@@ -1613,7 +1642,7 @@ async fn a_describe_reports_the_addressed_stores_identity_and_records_no_store()
     .await;
     let uuid_configuration = json!({
         "VpceAccessRequired": false,
-        "ApiRestrictSourceVpcs": ["vpc-0123abcd"],
+        "ApiRestrictSourceVpcs": [vpc_arn("vpc-0123abcd")],
         "ScimAllowSourceIps": ["2001:db8::/32"],
     });
     configure_identity_store(

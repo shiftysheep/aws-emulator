@@ -152,7 +152,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // A `projectArn` this listing resolves out of its FILTER is the same modelled member
+        // every other occurrence of it is, so it takes the same admission check, decided on
+        // the INPUT before anything is looked up: an ARN naming another Region addresses
+        // nothing this endpoint can serve, and is never answered as a project that happens to
+        // be missing. The rule and its sentence are single-homed in
+        // `crate::state::library_arn`.
+        if let Some(refusal) = input.project_filter.as_ref().and_then(|filter| {
+            crate::state::library_arn::project_region_refusal(ctx, &filter.project_arn)
+        }) {
+            return Err(ListBlueprintsErrorModeled::ValidationException(refusal).into());
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListBlueprintsError::Modeled(ListBlueprintsErrorModeled::InternalServerException(
                 InternalServerException {

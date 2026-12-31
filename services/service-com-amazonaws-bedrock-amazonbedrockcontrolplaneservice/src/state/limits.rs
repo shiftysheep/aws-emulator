@@ -540,27 +540,16 @@ pub const EVALUATION_JOB_STATUS_IN_PROGRESS: &str = "InProgress";
 
 /// `EvaluationJobStatus` — the job is winding down because a caller stopped it.
 ///
-/// The status `StopEvaluationJob` moves a running job to: stopping a job is asynchronous,
-/// so this is the non-terminal status the job carries from the call that asks for the stop
-/// until the stop has taken effect. See [`EVALUATION_JOB_STATUS_IN_PROGRESS`] for the
-/// value list.
+/// A value of the modelled enum this emulator never REPORTS: the evaluation a job runs is
+/// performed in-process inside one call, so a stop has nothing left in flight to wind down
+/// and settles the job in [`EVALUATION_JOB_STATUS_STOPPED`] within the call that accepts it
+/// ([`crate::state::EvaluationJobRecord::stop`]). See [`EVALUATION_JOB_STATUS_IN_PROGRESS`]
+/// for the value list.
 pub const EVALUATION_JOB_STATUS_STOPPING: &str = "Stopping";
 
-/// `EvaluationJobStatus` once the stop has taken effect — the terminal status the
-/// non-terminal [`EVALUATION_JOB_STATUS_STOPPING`] is owed its move to, after
-/// [`EVALUATION_JOB_STOPPED_AFTER`].
+/// `EvaluationJobStatus` once the stop has taken effect — the terminal status the call that
+/// accepts a stop settles the job in.
 pub const EVALUATION_JOB_STATUS_STOPPED: &str = "Stopped";
-
-/// How long after `StopEvaluationJob` a job's `Stopping` status is owed its move to
-/// [`EVALUATION_JOB_STATUS_STOPPED`].
-///
-/// CHOSEN, not documented: AWS publishes no duration for stopping an evaluation job (the
-/// real stop has to wind down inference that is already in flight), so this is the
-/// emulator's span. It is non-zero, so a caller that reads the job straight after stopping
-/// it still observes the `Stopping` status the real service reports; and it is materialised
-/// from the stored due instant on the next call that touches the record rather than waited
-/// on, so no handler sleeps.
-pub const EVALUATION_JOB_STOPPED_AFTER: Duration = Duration::from_millis(500);
 
 /// `EvaluationJobStatus` — the job ran to completion: the terminal status a job whose run
 /// was performed reports, and one of the statuses a batch delete accepts a job in.
@@ -622,7 +611,7 @@ pub const EVALUATION_JOB_DELETABLE_STATUSES: [&str; 3] = [
 /// move to being gone.
 ///
 /// CHOSEN, not documented: AWS publishes no duration for deleting an evaluation job, so this
-/// is the emulator's span, built the way [`EVALUATION_JOB_STOPPED_AFTER`] is. It is
+/// is the emulator's span, built the way [`EVALUATION_JOB_DELETED_AFTER`] is. It is
 /// non-zero, so a caller that reads a job straight after the delete still observes the
 /// `Deleting` status the response reported; and it is materialised from the stored due
 /// instant on the next call that touches the record rather than waited on, so no handler
@@ -683,27 +672,16 @@ pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_IN_PROGRESS: &str = "InProgres
 /// `AdvancedPromptOptimizationJobStatus` — the job is winding down because a caller
 /// stopped it.
 ///
-/// The status `StopAdvancedPromptOptimizationJob` moves a running job to: stopping a job is
-/// asynchronous, so this is the non-terminal status the job carries from the call that asks
-/// for the stop until the stop has taken effect. See
+/// A value of the modelled enum this emulator never REPORTS: no optimization of a job is in
+/// flight between two calls, so a stop has nothing left to wind down and settles the job in
+/// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED`] within the call that accepts it
+/// ([`crate::state::AdvancedPromptOptimizationJobRecord::stop`]). See
 /// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_IN_PROGRESS`] for the value list.
 pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPING: &str = "Stopping";
 
 /// `AdvancedPromptOptimizationJobStatus` once the stop has taken effect — the terminal
-/// status the non-terminal [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPING`] is owed its
-/// move to, after [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER`].
+/// status the call that accepts a stop settles the job in.
 pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED: &str = "Stopped";
-
-/// How long after `StopAdvancedPromptOptimizationJob` a job's `Stopping` status is owed its
-/// move to [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED`].
-///
-/// CHOSEN, not documented: AWS publishes no duration for stopping an advanced prompt
-/// optimization job, so this is the emulator's span, the one
-/// [`EVALUATION_JOB_STOPPED_AFTER`] uses for the same kind of wind-down. It is non-zero, so
-/// a caller that reads the job straight after stopping it still observes the `Stopping`
-/// status the real service reports; and it is materialised from the stored due instant on
-/// the next call that touches the record rather than waited on, so no handler sleeps.
-pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER: Duration = Duration::from_millis(500);
 
 /// `AdvancedPromptOptimizationJobStatus` — the optimization ran over every entry of the
 /// submitted input.
@@ -1292,14 +1270,16 @@ pub const MODEL_CUSTOMIZATION_JOB_STATUS_COMPLETED: &str = "Completed";
 
 /// `ModelCustomizationJobStatus` — the job is winding down because a caller stopped it.
 ///
-/// The status `StopModelCustomizationJob` moves a running job to: stopping a job is
-/// asynchronous, so this is the non-terminal status the job carries from the call that asks
-/// for the stop until the stop has taken effect.
+/// A value of the modelled enum this emulator never REPORTS: no training of a customization
+/// job is in flight between two calls, so a stop has nothing left to wind down and settles
+/// the job in [`MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED`] within the call that accepts it
+/// ([`crate::state::ModelCustomizationJobRecord::stop`]). It is named because a job CARRYING
+/// it is a job a stop has taken over
+/// ([`crate::state::ModelCustomizationJobRecord::is_stopped`]).
 pub const MODEL_CUSTOMIZATION_JOB_STATUS_STOPPING: &str = "Stopping";
 
 /// `ModelCustomizationJobStatus` once the stop has taken effect — the terminal status the
-/// non-terminal one above is owed its move to, after
-/// [`MODEL_CUSTOMIZATION_JOB_STOPPED_AFTER`].
+/// call that accepts a stop settles the job in.
 pub const MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED: &str = "Stopped";
 
 /// How long after `CreateModelCustomizationJob` a job's non-terminal `status` is owed its
@@ -1312,14 +1292,6 @@ pub const MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED: &str = "Stopped";
 /// materialised from the stored due instant on the next call that touches the record rather
 /// than waited on, so no handler sleeps.
 pub const MODEL_CUSTOMIZATION_JOB_COMPLETE_AFTER: Duration = Duration::from_millis(500);
-
-/// How long after `StopModelCustomizationJob` a job's `Stopping` status is owed its move to
-/// [`MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED`].
-///
-/// CHOSEN, not documented: AWS publishes no duration for stopping a customization job (the
-/// real stop has to wind down training that is already running), so this is the emulator's
-/// span — materialised from the stored due instant, exactly as the completion one is.
-pub const MODEL_CUSTOMIZATION_JOB_STOPPED_AFTER: Duration = Duration::from_millis(500);
 
 /// `CustomizationType` — tuning a base model on labelled data, and the customization a
 /// create that names none runs.

@@ -31,6 +31,7 @@ pub struct WorkspaceRequest {
     pub workspace_name: Option<String>,
     pub ipv6_address: Option<String>,
     pub agentic_persona_configuration_id: Option<String>,
+    pub iam_properties: Option<IamProperties>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#CreateWorkspacesResult")]

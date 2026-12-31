@@ -48,7 +48,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::*;
-use crate::ops::types::{ResourceNotFoundException, ServiceQuotaExceededException};
+use crate::ops::types::{
+    ResourceNotFoundException, ServiceQuotaExceededException, ValidationException,
+};
 
 /// The `ResourceType` a modelled refusal names an organization centralization rule by:
 /// the hyphen-separated token its ARN carries
@@ -180,11 +182,7 @@ impl TaggedResourceKind {
                 resource_id: Some(arn.to_string()),
                 resource_type: Some(self.resource_type().to_string()),
             },
-            Self::ThirdPartyEnrichment => ResourceNotFoundException {
-                message: Some(ENRICHMENT_NOT_FOUND_MESSAGE.to_string()),
-                resource_id: Some(arn.to_string()),
-                resource_type: Some(self.resource_type().to_string()),
-            },
+            Self::ThirdPartyEnrichment => third_party_enrichment_not_found(arn.to_string()),
         }
     }
 }
@@ -230,6 +228,67 @@ fn tagged_resource_write_not_found(
         resource_id: Some(arn.to_string()),
         resource_type: kind.map(|kind| kind.resource_type().to_string()),
     }
+}
+
+/// The tag-key prefix that belongs to the tags Amazon Web Services sets itself.
+///
+/// A tag key under this prefix names a system tag: it is not a caller's to set, to change
+/// or to remove on any taggable resource, so EVERY caller-facing tag write that carries one
+/// is refused whole. The keys AWS itself puts there are ordinary tags of the resource once
+/// set, which is why nothing on the READ path filters them
+/// ([`reported_tag_map`]) — the rule is about WHO may write such a key, not about which keys
+/// a resource may hold or a read may report.
+///
+/// `TagKey`'s own `@pattern` (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`,
+/// `smithy_query(query="shape",shape="TagKey")`) admits `:` at any position, so such a key
+/// is syntactically well formed and the modelled constraints cannot refuse it: the refusal
+/// is this rule, applied by the handler before anything is stored.
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// Whether `key` lies in the namespace [`RESERVED_TAG_KEY_PREFIX`] reserves.
+///
+/// Compared without regard to case: the namespace is AWS's however a caller spells it, so a
+/// key opening with `AWS:` names it exactly as one opening with `aws:` does. A key whose
+/// first bytes are not a prefix boundary (a shorter key, or one whose leading character is
+/// multi-byte) is outside the namespace.
+pub fn is_reserved_tag_key(key: &str) -> bool {
+    key.get(..RESERVED_TAG_KEY_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX))
+}
+
+/// The sentence a tag write carrying a reserved key is refused with.
+///
+/// Entirely fixed text: it names the reserved prefix and nothing of the request, so the
+/// refusal reports neither the offending key nor the resource it was aimed at.
+pub fn reserved_tag_key_message() -> String {
+    format!("Tags starting with '{RESERVED_TAG_KEY_PREFIX}' are reserved for AWS use")
+}
+
+/// The modelled refusal a caller-facing tag write takes when ANY key it submits lies in the
+/// reserved namespace, and `None` when every submitted key is the caller's own to write.
+///
+/// Asked BEFORE the store is touched, and over the whole submitted key set, so a request
+/// carrying one such key applies none of its tags.
+pub fn reserved_tag_key_rejection(
+    keys: &mut dyn Iterator<Item = &str>,
+) -> Option<ValidationException> {
+    for key in keys {
+        if is_reserved_tag_key(key) {
+            return Some(ValidationException {
+                message: Some(reserved_tag_key_message()),
+                ..Default::default()
+            });
+        }
+    }
+    None
+}
+
+/// [`reserved_tag_key_rejection`] over the `Tags` map an operation submits — a create's own
+/// map as much as a tag write's, both being tags a CALLER asks this service to set.
+pub fn reserved_tag_map_rejection(
+    tags: &HashMap<String, String>,
+) -> Option<ValidationException> {
+    reserved_tag_key_rejection(&mut tags.keys().map(String::as_str))
 }
 
 /// The most tags one resource of this service holds.
@@ -682,5 +741,106 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// RULE: a tag key lies in the namespace reserved for the tags AWS sets itself exactly
+    /// when it OPENS with that prefix, in any letter case, and a caller-facing tag write
+    /// carrying such a key anywhere in its key set is refused whole with the fixed sentence
+    /// that names the prefix.
+    ///
+    /// The rows span what the rule generalises over: the prefix alone, a key under it, its
+    /// spellings in other letter cases, keys that stop short of it or only resemble it, a
+    /// key carrying the prefix somewhere other than at the start, and a key whose leading
+    /// character is multi-byte, so the prefix read is a boundary read rather than a byte
+    /// slice.
+    #[test]
+    fn a_tag_key_is_reserved_exactly_when_it_opens_with_the_reserved_prefix() {
+        let rows: [(&str, &str, bool); 13] = [
+            ("the reserved prefix alone", RESERVED_TAG_KEY_PREFIX, true),
+            ("a key under the reserved prefix", "aws:owner", true),
+            ("a deeper key under it", "aws:tag:domain", true),
+            ("the prefix in upper case", "AWS:owner", true),
+            ("the prefix in mixed case", "Aws:Owner", true),
+            ("a key one character short of the prefix", "aws", false),
+            ("the prefix's letters with other punctuation", "aws-owner", false),
+            ("a longer word opening with the prefix's letters", "awsome:owner", false),
+            ("the prefix after another segment", "team:aws:owner", false),
+            ("the prefix behind a leading space", " aws:owner", false),
+            ("a plain key", "env", false),
+            ("a key with colons but no reserved head", "a:b:c", false),
+            ("a key whose leading character is multi-byte", "équipe:coût", false),
+        ];
+
+        for (case, key, reserved) in rows {
+            assert_eq!(
+                is_reserved_tag_key(key),
+                reserved,
+                "case {case:?} ({key:?}): expected reserved={reserved}, got {}",
+                is_reserved_tag_key(key)
+            );
+
+            // One submitted key set per row, with the row's key among keys that are the
+            // caller's own: one reserved key anywhere refuses the whole write.
+            let submitted: HashMap<String, String> = [
+                (key.to_string(), "written".to_string()),
+                ("env".to_string(), "prod".to_string()),
+            ]
+            .into_iter()
+            .collect();
+            let refusal = reserved_tag_map_rejection(&submitted);
+            assert_eq!(
+                refusal.is_some(),
+                reserved,
+                "case {case:?} ({key:?}): expected a refusal={reserved}, got {refusal:?}"
+            );
+            if let Some(refusal) = refusal {
+                let expected = reserved_tag_key_message();
+                assert_eq!(
+                    refusal.message.as_deref(),
+                    Some(expected.as_str()),
+                    "case {case:?} ({key:?}): expected the message {expected:?}, got {:?}",
+                    refusal.message
+                );
+            }
+
+            // The removal path reads the same rule off the same key.
+            let keys = [key.to_string()];
+            let refusal = reserved_tag_key_rejection(&mut keys.iter().map(String::as_str));
+            assert_eq!(
+                refusal.is_some(),
+                reserved,
+                "case {case:?} ({key:?}) as a removal: expected a refusal={reserved}, got \
+                 {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: a tag READ reports every key the addressed resource holds verbatim — a key in
+    /// the reserved namespace included, that namespace being closed to a caller's WRITES
+    /// and not to what a resource may hold or a read may report.
+    #[test]
+    fn a_read_reports_a_key_of_the_reserved_namespace_the_resource_holds() {
+        let held: BTreeMap<String, String> = [
+            ("aws:tag:domain".to_string(), "prod".to_string()),
+            (RESERVED_TAG_KEY_PREFIX.to_string(), "bare".to_string()),
+            ("env".to_string(), "probe".to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        let reported = reported_tag_map(&held);
+        for (key, value) in &held {
+            assert_eq!(
+                reported.get(key),
+                Some(value),
+                "case {key:?}: expected the read to report {value:?}, got {:?}",
+                reported.get(key)
+            );
+        }
+        assert_eq!(
+            reported.len(),
+            held.len(),
+            "expected every held tag reported and nothing else, got {reported:?}"
+        );
     }
 }

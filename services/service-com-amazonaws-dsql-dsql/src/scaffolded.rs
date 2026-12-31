@@ -328,13 +328,12 @@ pub enum Scaffolded<E> {
     /// wire code `crate::state::BAD_REQUEST_CODE` and the sentence for the class alone.
     ///
     /// Reach for this ONLY where the recorded behaviour of this service answers that
-    /// code rather than a modelled error: the tag map refusals its REST frontend takes
+    /// code rather than a modelled error: the tag map refusal its REST frontend takes
     /// before any operation's own errors are reachable — a map over `TagMap`'s entry
-    /// count, which `crate::service`'s refusal path words, and a tag key or value
-    /// outside the character set both tag shapes' pattern admits, which
-    /// `crate::state::validate_tag_character_set` words. Every other bad request of this
-    /// service is the modelled `ValidationException`, which carries a `reason` a client
-    /// branches on.
+    /// count, which `crate::service`'s refusal path words. Every other bad request of
+    /// this service is the modelled `ValidationException`, which carries a `reason` a
+    /// client branches on — the text inside a tag map included
+    /// (`crate::state::validate_tag_map_constraints`).
     BadRequestException(BadRequestException),
 }
 

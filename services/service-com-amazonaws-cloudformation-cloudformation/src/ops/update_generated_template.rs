@@ -276,6 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .iter()
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect(),
+                    properties: ::serde_json::Map::new(),
                 },
             );
         }
@@ -294,6 +295,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     resource.resource_identifier = found.resource_identifier.clone();
                 }
             }
+        }
+
+        // The generation this update starts reads each covered resource's own model off the
+        // resource that exists, exactly as the create's does
+        // ([`generated::modelled_properties`]): the resources the record covers have just
+        // changed, so the models are read for the set this generation renders.
+        for resource in &mut resources {
+            resource.properties = generated::modelled_properties(&store, &region, resource);
         }
 
         // Both modelled resource lists of this feature are `@length(max: 500)`, so an update

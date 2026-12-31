@@ -361,9 +361,21 @@ fn entry_shape_problem(
 /// ("When Route 53 rejects a `ChangeResourceRecordSets` request because of this protection,
 /// the error message includes the comment") and the call that lifts the protection, so the
 /// operator reading it learns both why the set is pinned and what to do about it. The name,
-/// the type and the comment are the variable parts: the first two name the record set the
-/// change was about and the third is the stored protection's own.
-pub fn change_problem(zone: &StoredZone, record_name: &str, rr_type: &str) -> Option<String> {
+/// the type, the SET IDENTIFIER and the comment are the variable parts: the first three name
+/// the record set the change was about and the last is the stored protection's own.
+///
+/// `set_identifier` is the identifier the CHANGE's own record set carries, which
+/// "differentiates among multiple resource record sets that have the same combination of name
+/// and type" (`ResourceRecordSet$SetIdentifier`): a protection pins a name and type, so a
+/// batch may be refused over several members of one protected group, and the clause is what
+/// tells those refusals apart. A record set that carries none is named by its name and type
+/// alone, there being nothing else to tell it from.
+pub fn change_problem(
+    zone: &StoredZone,
+    record_name: &str,
+    rr_type: &str,
+    set_identifier: Option<&str>,
+) -> Option<String> {
     let protection = zone.protections.get(&ProtectionKey::of(record_name, rr_type))?;
     let comment = protection
         .comment
@@ -371,9 +383,14 @@ pub fn change_problem(zone: &StoredZone, record_name: &str, rr_type: &str) -> Op
         .map_or_else(String::new, |comment| {
             format!(" Protection comment: \"{comment}\".")
         });
+    let set_identifier = set_identifier
+        .filter(|id| !id.is_empty())
+        .map(|id| format!(", SetIdentifier {id}"))
+        .unwrap_or_default();
     Some(format!(
-        "RRSet with DNS name {}, type {rr_type} is protected and cannot be changed.{comment} \
-         Call DeleteResourceRecordSetProtections for this record set before changing it.",
+        "RRSet with DNS name {}, type {rr_type}{set_identifier} is protected and cannot be \
+         changed.{comment} Call DeleteResourceRecordSetProtections for this record set before \
+         changing it.",
         protection.record_name
     ))
 }

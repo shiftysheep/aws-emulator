@@ -324,7 +324,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     summary: fresh_summary(&input.run_id, info, control_run_id.clone(), at),
                     detail: crate::state::ReportedRun {
                         producer: Some(info.producer.clone()),
-                        rule: info.rule.clone(),
+                        // "Output only; ignored on input" (`ExperimentRule$contentHash`): the
+                        // rule is held with the hash of its OWN content, whatever hash the
+                        // creating call carried for it.
+                        rule: info
+                            .rule
+                            .clone()
+                            .map(crate::state::rule_with_content_hash),
                         control: info.control.clone(),
                         evaluators: info.evaluators.clone().unwrap_or_default(),
                         target: Some(info.target.clone().unwrap_or_else(|| {
@@ -430,7 +436,7 @@ fn fresh_summary(
         rule_content_hash: info
             .rule
             .as_ref()
-            .and_then(|rule| rule.content_hash.clone()),
+            .map(crate::state::rule_content_hash),
         metadata: info.metadata.clone(),
         description: info.description.clone(),
         // "Statistics from the agent's spans for the run, read after the run ended"

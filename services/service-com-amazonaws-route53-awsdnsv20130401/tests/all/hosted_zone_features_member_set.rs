@@ -14,9 +14,9 @@
 //! * a PRIVATE zone is "visible only in the VPCs that you specify"
 //!   (`HostedZoneConfig$PrivateZone`): the one feature documented for such a zone is public
 //!   DNS fallback, "supported only for private hosted zones"
-//!   (`CreateHostedZone$EnablePublicDNSFallback`), and it reports a status of a feature only
-//!   once something has established one on it — so a private zone nothing has configured
-//!   carries an EMPTY container;
+//!   (`CreateHostedZone$EnablePublicDNSFallback`), so it reports the status that feature is
+//!   in — off until a request turns it on — beside an entry for each guardrail that applies
+//!   to it, and no status of a feature only a public zone has;
 //! * no projection carries `FailureReasons`, because no features change this
 //!   store accepts fails, nor the member its kind of zone has no feature for.
 //!
@@ -41,8 +41,15 @@ use crate::resource_tags::element_text;
 use crate::vpc_associations::{bare_zone_id, get_zone};
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, ACCELERATED_RECOVERY_ENABLED,
+    ACCELERATED_RECOVERY_DISABLED, ACCELERATED_RECOVERY_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
 };
+
+/// The member of `HostedZoneFeatures` only a PRIVATE zone carries: public DNS fallback is
+/// "supported only for private hosted zones" (`CreateHostedZone$EnablePublicDNSFallback`), so
+/// such a zone reports "the current status of public DNS fallback for the hosted zone"
+/// (`HostedZoneFeatures$PublicDNSFallbackStatus`) — the off status until a request turns it
+/// on — and a public zone reports no status of it.
+const MEMBER_ONLY_A_PRIVATE_ZONE_CARRIES: &str = "PublicDNSFallbackStatus";
 
 /// The member of `HostedZoneFeatures` only a zone the feature APPLIES to carries:
 /// accelerated recovery lets a caller "update DNS records in your public hosted zone even
@@ -53,9 +60,16 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 const MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES: &str = "AcceleratedRecoveryStatus";
 
 /// The members of `HostedZoneFeatures` a PUBLIC single-zone projection carries, whatever
-/// else is configured on the zone: the Change History status its tier decides and the
-/// guardrail set of the service's catalog.
-const MEMBERS_EVERY_PUBLIC_ZONE_CARRIES: [&str; 2] = ["ChangeHistory", "ChangeGuardrails"];
+/// else is configured on the zone: the Change History status its tier decides.
+///
+/// The guardrail set is carried by every zone — a private one reports the entries that apply
+/// to it — so it is asserted apart ([`MEMBERS_EVERY_ZONE_CARRIES`]).
+const MEMBERS_EVERY_PUBLIC_ZONE_CARRIES: [&str; 1] = ["ChangeHistory"];
+
+/// The members of `HostedZoneFeatures` EVERY single-zone projection carries: the guardrail
+/// set, which a public zone reports the whole catalog in and a private zone the entries that
+/// apply to it — the checks Route 53 keeps armed for it among them.
+const MEMBERS_EVERY_ZONE_CARRIES: [&str; 1] = ["ChangeGuardrails"];
 
 /// The member of `HostedZoneFeatures` no single-zone projection carries: the failure
 /// reasons of a features change that failed.
@@ -130,6 +144,12 @@ fn assert_member_set(case: &str, container: &str, private: bool) {
             "case {case:?}: no projection reports {member}, got {container:?}"
         );
     }
+    for member in MEMBERS_EVERY_ZONE_CARRIES {
+        assert!(
+            container.contains(&format!("<{member}>")),
+            "case {case:?}: {member} is reported for every zone, got {container:?}"
+        );
+    }
     for member in MEMBERS_EVERY_PUBLIC_ZONE_CARRIES {
         let carried = container.contains(&format!("<{member}>"));
         assert_eq!(
@@ -146,16 +166,16 @@ fn assert_member_set(case: &str, container: &str, private: bool) {
         "case {case:?}: {MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES} is reported for every zone the \
          feature applies to and for no private one, got {container:?}"
     );
-    // A private zone nothing has configured a feature on has no status to report at all, so
-    // its container is the EMPTY one — the public-DNS fallback status, the one member
-    // documented for such a zone, appears only once a request establishes the setting.
-    if private {
-        assert!(
-            container.trim().is_empty(),
-            "case {case:?}: a private zone nothing configured reports an empty Features \
-             container, got {container:?}"
-        );
-    }
+    // The one member documented FOR a private zone: such a zone has the feature, so it
+    // reports the status it is in, off until a request turns it on, and a public zone — which
+    // the feature is not supported for — reports none.
+    let fallback = element_text(container, MEMBER_ONLY_A_PRIVATE_ZONE_CARRIES);
+    assert_eq!(
+        fallback.as_deref(),
+        private.then_some(PUBLIC_DNS_FALLBACK_DISABLED),
+        "case {case:?}: {MEMBER_ONLY_A_PRIVATE_ZONE_CARRIES} is reported for every private zone \
+         and for no public one, got {fallback:?} in {container:?}"
+    );
 }
 
 #[tokio::test]

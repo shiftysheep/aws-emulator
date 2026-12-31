@@ -321,6 +321,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // signatures, so this answers success without restating them.
         profile.revoke(&input.reason, input.effective_time, revoked_by, now);
 
+        // A revoked profile signs nothing either, so it gives up the certificate
+        // its `signingMaterial` names in the shared directory AWS Certificate
+        // Manager reports the resources using a certificate from
+        // (`crate::state::certificate_consumers`).
+        crate::state::certificate_consumers::record_certificate_consumers(
+            &*self.engine,
+            &store,
+            &region,
+            &input.profile_name,
+            now,
+        );
+
         Ok(RevokeSigningProfileOutput)
     }
 }

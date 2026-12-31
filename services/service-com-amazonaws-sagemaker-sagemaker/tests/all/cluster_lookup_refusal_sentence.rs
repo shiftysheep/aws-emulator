@@ -3,19 +3,18 @@
 //! End-to-end wire tests for the SENTENCE every HyperPod cluster lookup states when the
 //! identifier a request addresses the cluster by resolves to no cluster of the account.
 //!
-//! RULE: a refusal of a HyperPod cluster this account does not hold carries the sentence the
-//! OPERATION that answered words the fact in, under the modelled not-found code
+//! RULE: a refusal of a HyperPod cluster this account does not hold carries the sentence
+//! SageMaker words that fact in, under the modelled not-found code
 //! (`ResourceNotFound`,
 //! HTTP 400, the only error these operations model: smithy_query query="operation"
-//! operation="DescribeCluster,AttachClusterNodeVolume"). SageMaker does not word this fact
-//! uniformly: the cluster's own report and the node-volume attachment name the class that
-//! answers for it and then the condition — `ClusterNotExistsException: Specified cluster not
-//! found` — while the delete, the node inventory and the node batches state the condition
-//! alone — `Specified cluster not found`. Either way the ARN is echoed nowhere. A NAME,
+//! operation="DescribeCluster,AttachClusterNodeVolume"). An ARN carries only the minted
+//! cluster id, so it is answered the fixed CONDITION — `Specified cluster not found` — from
+//! every operation that resolves one, with no raising class in front of it and the ARN
+//! echoed nowhere. A NAME,
 //! whichever operation carries it, is resolved in the control plane's own directory, which
 //! answers `Cluster
-//! with name <identifier> not found`, the identifier as the request sent it and no class at
-//! all. What stays distinct under the one not-found code is the NODE lookup's own sentence.
+//! with name <identifier> not found`, the identifier as the request sent it. What stays
+//! distinct under the one not-found code is the NODE lookup's own sentence.
 //! Neither sentence varies with what else the account holds, which is the
 //! `cluster_directory_refusal_class` suite's table.
 //!
@@ -48,31 +47,33 @@ const REGION: &str = "us-east-1";
 /// the identifier it carried and not about an empty store.
 const HELD: &str = "hyperpod-held";
 
-/// The whole sentence the operations that state the condition ALONE answer with when they are
-/// handed an ARN naming no cluster: no raising class in front of it. Spelled out here rather
-/// than read off the crate under test, so the rows assert the wording AWS uses.
+/// The whole sentence every operation that resolves a cluster ARN answers with when that ARN
+/// names no cluster: the condition, with no raising class in front of it. Spelled out here
+/// rather than read off the crate under test, so the rows assert the wording AWS uses.
 pub(crate) const ARN_CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
-/// And the whole sentence the operations that name the raising class answer with: the
-/// class, then the same condition.
-pub(crate) const CLASS_PREFIXED_CLUSTER_NOT_FOUND: &str =
-    "ClusterNotExistsException: Specified cluster not found";
-
-/// The class token that opens the class-naming sentence, which is what a client that tests the
-/// refusal with `startswith` (or splits it on `": "`) reads. Spelled out here rather than read
-/// off the crate under test.
+/// An exception class is what the refusal must NOT carry: the class travels in the error
+/// CODE, so a sentence that named one in front of the condition would be the emulator's own
+/// wording rather than the service's. Spelled out here so the rows can assert its absence.
 pub(crate) const CLUSTER_NOT_EXISTS_CLASS: &str = "ClusterNotExistsException";
 
-/// Which of the two sentences `operation` states for an ARN naming no cluster of the account.
+/// Which sentence `operation` states for an ARN naming no cluster of the account.
 ///
-/// The cluster's own report and the node-volume attachment name the class; every other
-/// operation that resolves a cluster ARN — the delete, the node inventory and the node
-/// batches — states the condition alone. Stated once here so every suite that predicts a
-/// cluster refusal reads the same table.
+/// The same one from every operation that resolves a cluster ARN — the cluster's own report,
+/// the delete, the node inventory, the node batches and the node-volume attachment alike.
+/// Stated once here so every suite that predicts a cluster refusal reads the same table, and
+/// keyed by operation so a row still names the operation it is about.
 pub(crate) fn arn_cluster_sentence(operation: &str) -> &'static str {
     match operation {
-        "DescribeCluster" | "AttachClusterNodeVolume" => CLASS_PREFIXED_CLUSTER_NOT_FOUND,
-        _ => ARN_CLUSTER_NOT_FOUND,
+        "DescribeCluster"
+        | "AttachClusterNodeVolume"
+        | "DeleteCluster"
+        | "ListClusterNodes"
+        | "BatchAddClusterNodes"
+        | "BatchDeleteClusterNodes"
+        | "BatchRebootClusterNodes"
+        | "BatchReplaceClusterNodes" => ARN_CLUSTER_NOT_FOUND,
+        other => panic!("{other} resolves no cluster identifier, so it words no such refusal"),
     }
 }
 
@@ -270,7 +271,7 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
         (
             "the cluster half",
             json!({ "ClusterArn": &absent_arn, "NodeId": &node.instance_id, "VolumeId": VOLUME }),
-            CLASS_PREFIXED_CLUSTER_NOT_FOUND,
+            ARN_CLUSTER_NOT_FOUND,
         ),
         (
             "the node half, a short instance id",
@@ -289,7 +290,7 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
     }
 
     assert_ne!(
-        CLASS_PREFIXED_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
+        ARN_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
         "case the two halves: a caller that cannot tell the sentences apart learns nothing"
     );
 
@@ -308,17 +309,16 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
     );
 }
 
-/// THE RULE's class token: it belongs to the OPERATION that answered, so the cluster's own
-/// report and the node-volume attachment state the one sentence — the class, then the
-/// condition — while the delete, the node inventory and the node batches, handed the same ARN,
-/// state the condition alone.
-/// Both forms end in the one condition and echo the ARN nowhere.
+/// THE RULE across the surface: every operation that resolves a cluster ARN answers the ONE
+/// condition for an ARN this account holds no cluster for — the cluster's own report, the
+/// delete, the node inventory, the node batches and the node-volume attachment alike — and
+/// the sentence echoes the ARN nowhere.
 ///
 /// The rows differ along the operation resolving the identifier (every implemented one, both
 /// kinds of subject) and along the ARN the identifier is, so a sentence that varied with
 /// anything else fails here.
 #[tokio::test]
-async fn the_arn_lookups_class_token_stands_in_every_operations_sentence() {
+async fn every_operations_arn_refusal_states_the_one_condition() {
     let emulator = Emulator::new();
     let (held_arn, _nodes) = in_service_cluster(&emulator, HELD, &[("workers", "ml.m5.large", 1)]).await;
 
@@ -366,19 +366,19 @@ async fn the_arn_lookups_class_token_stands_in_every_operations_sentence() {
     );
 }
 
-/// THE RULE as a CLIENT reads it: the class token is the discriminator, so for one ARN this
-/// account holds no cluster for, the operations AWS words with the class answer a sentence that
-/// splits on `": "` into exactly that class and the very condition the operations AWS words
-/// bare answer — and nothing else of the request. A client testing the refusal for the class
-/// token therefore recognises the unknown-cluster case from each of those operations, and never
-/// mistakes the node refusal for it.
+/// THE RULE as a CLIENT reads it: no refusal of this family names the exception class that
+/// raised it — the class travels in the error CODE — so for one ARN this account holds no
+/// cluster for, every operation that resolves it answers the bare condition and nothing else
+/// of the request. A client matching the refusal on equality therefore recognises the
+/// unknown-cluster case from each of those operations, and never mistakes the node refusal
+/// for it.
 ///
-/// The rows differ along the operation resolving the identifier (every implemented one, both
-/// wordings) and along the absent ARN, and the node arm of the one operation that can miss on
-/// either half is asserted beside them, so a wording that followed the IDENTIFIER rather than
-/// the operation fails here.
+/// The rows differ along the operation resolving the identifier (every implemented one) and
+/// along the absent ARN, and the node arm of the one operation that can miss on either half
+/// is asserted beside them, so a sentence that varied with the operation or with the
+/// identifier fails here.
 #[tokio::test]
-async fn the_class_token_opens_the_sentence_of_the_operations_that_name_it() {
+async fn no_operations_cluster_refusal_names_the_class_that_raised_it() {
     let emulator = Emulator::new();
     let (held_arn, nodes) =
         in_service_cluster(&emulator, HELD, &[("workers", "ml.m5.large", 1)]).await;
@@ -391,10 +391,9 @@ async fn the_class_token_opens_the_sentence_of_the_operations_that_name_it() {
         format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:cluster/0a1b2c3d4e5f"),
         format!("arn:aws-us-gov:sagemaker:us-gov-west-1:{ACCOUNT}:cluster/beefbeefbeef"),
     ];
-    // Both wordings have to be observed, or a table that collapsed to one sentence would pass
-    // these rows by stating it everywhere.
-    let mut naming_the_class = 0_usize;
-    let mut stating_the_condition = 0_usize;
+    // Every operation that resolves a cluster ARN has to be observed, so a table that
+    // answered one of them differently cannot pass these rows unseen.
+    let mut refusals = 0_usize;
     for identifier in &absent_arns {
         for (operation, body) in cluster_operations(identifier) {
             let (status, refused) = emulator.call(operation, &body).await;
@@ -405,38 +404,33 @@ async fn the_class_token_opens_the_sentence_of_the_operations_that_name_it() {
                  with {refused}"
             );
             let reported = message(&refused);
-            let names_class = arn_cluster_sentence(operation) == CLASS_PREFIXED_CLUSTER_NOT_FOUND;
-            if names_class {
-                naming_the_class += 1;
-                assert_eq!(
-                    reported.split_once(": "),
-                    Some((CLUSTER_NOT_EXISTS_CLASS, CLUSTER_NOT_FOUND)),
-                    "case {identifier}/{operation}: the sentence splits into the class and the \
-                     condition, got {reported:?}"
-                );
-            } else {
-                stating_the_condition += 1;
-                assert_eq!(
-                    reported, CLUSTER_NOT_FOUND,
-                    "case {identifier}/{operation}: expected the condition alone, got \
-                     {reported:?}"
-                );
-                assert!(
-                    !reported.contains(CLUSTER_NOT_EXISTS_CLASS),
-                    "case {identifier}/{operation}: this operation names no class, got \
-                     {reported:?}"
-                );
-            }
+            refusals += 1;
+            assert_eq!(
+                reported,
+                arn_cluster_sentence(operation),
+                "case {identifier}/{operation}: expected the condition alone, got {reported:?}"
+            );
+            assert!(
+                !reported.contains(CLUSTER_NOT_EXISTS_CLASS),
+                "case {identifier}/{operation}: no operation names the class that raised it, \
+                 got {reported:?}"
+            );
+            assert!(
+                !reported.contains(": "),
+                "case {identifier}/{operation}: the sentence carries no class prefix, got \
+                 {reported:?}"
+            );
         }
     }
     assert!(
-        naming_the_class > 0 && stating_the_condition > 0,
-        "case the two wordings: both must be observed, got {naming_the_class} class-naming and \
-         {stating_the_condition} bare refusals"
+        refusals >= 2 * 8,
+        "case the whole surface: every cluster lookup of both ARNs must be observed, got \
+         {refusals} refusals"
     );
 
-    // The NODE arm of the operation that can miss on either half: the same code, and a sentence
-    // carrying no class at all, so the class token tells the halves apart.
+    // The NODE arm of the operation that can miss on either half: the same code, and a
+    // DIFFERENT sentence, which is what tells the halves apart now that neither names a
+    // class.
     let (status, refused) = emulator
         .call(
             "AttachClusterNodeVolume",

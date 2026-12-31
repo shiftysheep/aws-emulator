@@ -23,43 +23,24 @@
 //! answered BEFORE any record is written, so a write this refuses leaves nothing readable.
 //!
 //! What the policy has to say is read by the tree's ONE evaluation of a policy document
-//! against `(action, resource, principal, context)`
-//! (`service_common::iam_authorization`), so a grant written here is judged exactly as the
-//! object store itself judges one: a statement allowing this service's principal the listing
-//! on the bucket, whose conditions hold for the account the artifacts are stored for.
+//! against `(action, resource, principal, context)`, over the ONE hop into Amazon S3 both of
+//! this service's bucket probes make ([`super::bucket_policy_probe`]), so a grant written here
+//! is judged exactly as the object store itself judges one: a statement allowing this service's
+//! principal the listing on the bucket, whose conditions hold for the account the artifacts are
+//! stored for.
 //!
 //! Nothing is refused where Amazon S3 could not be asked at all — an emulator assembled with
 //! no object store beside this service, or any other failure to reach it: "the account holds
 //! no such bucket" and "the owner of buckets could not be asked" are two different answers,
 //! and only the first refuses a stack.
 
-use ::service_common::iam_authorization::{resource_decision, Decision, Request};
-
 use crate::ops::types::AgentAccessConfig;
 
-use super::WireRefusal;
-
-/// The service principal WorkSpaces Applications uploads a session's artifacts as — the
-/// identity a bucket policy has to grant for those uploads to reach the bucket, and the one
-/// this service's own documentation of such a bucket names.
-const AGENT_ARTIFACT_SERVICE_PRINCIPAL: &str = "appstream.amazonaws.com";
+use super::{bucket_policy_answer, bucket_policy_grants, PolicyAnswer, WireRefusal};
 
 /// The Amazon S3 action the probe asks about: listing the bucket, which is what the service
 /// does to the bucket before it accepts it as the place artifacts go.
 const LIST_BUCKET_ACTION: &str = "s3:ListBucket";
-
-/// The condition key a grant to a SERVICE principal is written against — the account the
-/// service is acting for, which is the confused-deputy guard such a grant carries and the one
-/// the documented bucket policy for this feature conditions on.
-const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
-
-/// The error code Amazon S3 answers a read of the policy of a bucket that carries none with:
-/// the bucket is there and no document is, so nothing grants the listing.
-const NO_SUCH_BUCKET_POLICY_CODE: &str = "NoSuchBucketPolicy";
-
-/// The error code Amazon S3 answers for a name it holds no bucket under: the account does not
-/// own such a bucket, which is the other half of the one refusal below.
-const NO_SUCH_BUCKET_CODE: &str = "NoSuchBucket";
 
 /// The sentence this service refuses an artifact bucket it cannot reach with. The fixed text
 /// is everything but the quoted bucket name, which is the name the request's
@@ -102,9 +83,9 @@ pub fn agent_artifact_bucket_name(arn: &str) -> Option<&str> {
 /// no such bucket, or its policy does not allow this service to list it — or `None` when the
 /// configuration stores no artifacts, names no bucket, or names one the service can reach.
 ///
-/// Called by a write BEFORE it takes this service's store, so no guard is held across the
-/// hop. ONE hop: the policy in force on the bucket is read once and the grant is decided from
-/// it here.
+/// The hop into Amazon S3 and the reading of the document it answers are the shared probe's
+/// ([`super::bucket_policy_answer`]); what this adds is the ACTION the listing is, the resource
+/// it is taken on and AWS's sentence for this refusal.
 pub async fn agent_artifact_bucket_refusal(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -112,92 +93,30 @@ pub async fn agent_artifact_bucket_refusal(
 ) -> Option<WireRefusal> {
     let arn = agent_artifact_bucket_arn(config?)?;
     let bucket = agent_artifact_bucket_name(arn)?;
-    match artifact_bucket_listing(ctx, region, bucket, arn).await {
+    match bucket_policy_answer(ctx, region, bucket, LIST_BUCKET_ACTION, arn).await {
         // A grant Amazon S3 reports, and a question it did not answer at all, each leave the
         // write to go ahead: only what the object store SAID refuses one.
-        BucketListing::Granted | BucketListing::Unanswered => None,
-        BucketListing::Withheld => Some(WireRefusal::invalid_parameter_value(
+        PolicyAnswer::Granted | PolicyAnswer::Unanswered => None,
+        PolicyAnswer::Withheld => Some(WireRefusal::invalid_parameter_value(
             agent_artifact_bucket_message(bucket),
         )),
-    }
-}
-
-/// What Amazon S3 established about this service listing the artifact bucket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BucketListing {
-    /// The policy in force on the bucket allows this service the listing.
-    Granted,
-    /// Amazon S3 answered that nothing allows it: the account holds no such bucket, the
-    /// bucket carries no policy at all, or the policy it carries does not grant the listing.
-    Withheld,
-    /// Amazon S3 established nothing — there is no object store to ask, or the read failed.
-    Unanswered,
-}
-
-/// Read the policy in force on `bucket` from Amazon S3 and decide the listing from it.
-async fn artifact_bucket_listing(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    bucket: &str,
-    bucket_arn: &str,
-) -> BucketListing {
-    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
-    match client.get_bucket_policy().bucket(bucket).send().await {
-        Ok(answer) => match answer.policy.as_deref() {
-            Some(document) if bucket_policy_grants_artifact_listing(document, bucket_arn) => {
-                BucketListing::Granted
-            }
-            // A bucket whose document says nothing about this service's listing, and one
-            // Amazon S3 reports carrying no document at all, grant it alike: nothing.
-            _ => BucketListing::Withheld,
-        },
-        Err(error) => {
-            use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
-            match error.code() {
-                Some(NO_SUCH_BUCKET_POLICY_CODE | NO_SUCH_BUCKET_CODE) => BucketListing::Withheld,
-                _ => {
-                    // At `warn`: a stack whose artifact bucket was never resolved against the
-                    // owner of buckets is worth seeing, and this IS why. The caller's own
-                    // value is rendered in its escaped `Debug` form, so a name carrying a
-                    // newline cannot forge a log line.
-                    ::tracing::warn!(
-                        bucket = ?bucket,
-                        %region,
-                        error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                        "the artifact bucket a stack's agent access configuration names could \
-                         not be resolved against Amazon S3"
-                    );
-                    BucketListing::Unanswered
-                }
-            }
-        }
     }
 }
 
 /// Whether the bucket policy `document` allows this service's principal to list the bucket
 /// `bucket_arn` names.
 ///
-/// The decision is the tree's own evaluation of a resource-based document
-/// (`service_common::iam_authorization::resource_decision`), asked for the action on the
-/// BUCKET itself — which is the resource `s3:ListBucket` is taken on — as the principal the
-/// uploads are made by, carrying the account those uploads are made for. A document that
-/// grants some other action, names some other principal, covers some other resource or
-/// conditions the grant on something this call does not carry states no grant of THIS
-/// listing, and is withheld.
+/// The decision is the shared reading of a resource-based document
+/// ([`super::bucket_policy_grants`]), asked for the action on the BUCKET itself — which is the
+/// resource `s3:ListBucket` is taken on.
 pub fn bucket_policy_grants_artifact_listing(document: &str, bucket_arn: &str) -> bool {
-    let principals = [AGENT_ARTIFACT_SERVICE_PRINCIPAL.to_string()];
-    let context = [(
-        SOURCE_ACCOUNT_KEY.to_string(),
-        ::emulator_server::emulator_account_id().to_string(),
-    )];
-    let request =
-        Request::new(LIST_BUCKET_ACTION, bucket_arn, &principals).with_context(&context);
-    resource_decision(document, &request) == Decision::Allowed
+    bucket_policy_grants(document, LIST_BUCKET_ACTION, bucket_arn)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{APPSTREAM_SERVICE_PRINCIPAL, SOURCE_ACCOUNT_KEY};
 
     /// The bucket every row below is written over, and its ARN.
     const BUCKET: &str = "agent-artifacts";
@@ -216,7 +135,7 @@ mod tests {
     fn documented_grant() -> ::serde_json::Value {
         ::serde_json::json!({
             "Effect": "Allow",
-            "Principal": { "Service": AGENT_ARTIFACT_SERVICE_PRINCIPAL },
+            "Principal": { "Service": APPSTREAM_SERVICE_PRINCIPAL },
             "Action": LIST_BUCKET_ACTION,
             "Resource": bucket_arn(),
             "Condition": {
@@ -243,7 +162,7 @@ mod tests {
                 "the listing granted with no condition at all",
                 policy(::serde_json::json!({
                     "Effect": "Allow",
-                    "Principal": { "Service": AGENT_ARTIFACT_SERVICE_PRINCIPAL },
+                    "Principal": { "Service": APPSTREAM_SERVICE_PRINCIPAL },
                     "Action": [LIST_BUCKET_ACTION, "s3:GetObject", "s3:PutObject"],
                     "Resource": [bucket_arn(), format!("{}/*", bucket_arn())],
                 })),
@@ -253,7 +172,7 @@ mod tests {
                 "every Amazon S3 action granted by wildcard",
                 policy(::serde_json::json!({
                     "Effect": "Allow",
-                    "Principal": { "Service": AGENT_ARTIFACT_SERVICE_PRINCIPAL },
+                    "Principal": { "Service": APPSTREAM_SERVICE_PRINCIPAL },
                     "Action": "s3:*",
                     "Resource": "*",
                 })),
@@ -263,7 +182,7 @@ mod tests {
                 "a statement naming no Resource, which covers the bucket it is attached to",
                 policy(::serde_json::json!({
                     "Effect": "Allow",
-                    "Principal": { "Service": AGENT_ARTIFACT_SERVICE_PRINCIPAL },
+                    "Principal": { "Service": APPSTREAM_SERVICE_PRINCIPAL },
                     "Action": LIST_BUCKET_ACTION,
                 })),
                 true,
@@ -286,7 +205,7 @@ mod tests {
                         documented_grant(),
                         {
                             "Effect": "Deny",
-                            "Principal": { "Service": AGENT_ARTIFACT_SERVICE_PRINCIPAL },
+                            "Principal": { "Service": APPSTREAM_SERVICE_PRINCIPAL },
                             "Action": LIST_BUCKET_ACTION,
                             "Resource": bucket_arn(),
                         },
@@ -299,7 +218,7 @@ mod tests {
                 "a grant of the object actions only",
                 policy(::serde_json::json!({
                     "Effect": "Allow",
-                    "Principal": { "Service": AGENT_ARTIFACT_SERVICE_PRINCIPAL },
+                    "Principal": { "Service": APPSTREAM_SERVICE_PRINCIPAL },
                     "Action": ["s3:GetObject", "s3:PutObject"],
                     "Resource": format!("{}/*", bucket_arn()),
                 })),
@@ -309,7 +228,7 @@ mod tests {
                 "the listing granted over the objects rather than the bucket",
                 policy(::serde_json::json!({
                     "Effect": "Allow",
-                    "Principal": { "Service": AGENT_ARTIFACT_SERVICE_PRINCIPAL },
+                    "Principal": { "Service": APPSTREAM_SERVICE_PRINCIPAL },
                     "Action": LIST_BUCKET_ACTION,
                     "Resource": format!("{}/*", bucket_arn()),
                 })),
@@ -319,7 +238,7 @@ mod tests {
                 "the listing granted over another bucket",
                 policy(::serde_json::json!({
                     "Effect": "Allow",
-                    "Principal": { "Service": AGENT_ARTIFACT_SERVICE_PRINCIPAL },
+                    "Principal": { "Service": APPSTREAM_SERVICE_PRINCIPAL },
                     "Action": LIST_BUCKET_ACTION,
                     "Resource": "arn:aws:s3:::other-artifacts",
                 })),
@@ -354,7 +273,7 @@ mod tests {
                 "the grant conditioned on another account",
                 policy(::serde_json::json!({
                     "Effect": "Allow",
-                    "Principal": { "Service": AGENT_ARTIFACT_SERVICE_PRINCIPAL },
+                    "Principal": { "Service": APPSTREAM_SERVICE_PRINCIPAL },
                     "Action": LIST_BUCKET_ACTION,
                     "Resource": bucket_arn(),
                     "Condition": { "StringEquals": { SOURCE_ACCOUNT_KEY: elsewhere } },

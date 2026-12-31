@@ -88,7 +88,9 @@
 //! pre-handler renderer does not know and its synthetic shape has no member for. It owns the
 //! same response-level rewrite as the renames above (the same bodies left alone, the same
 //! `content-length` correction), so a service states only which members its wire carries and
-//! what class they hold. [`with_error_body_list_member`] is that same writer for a member
+//! what class they hold. [`with_error_body_json_members`] is that same writer for a member the
+//! wire reports as something other than a string — an envelope's own copy of the HTTP status,
+//! which is a number. [`with_error_body_list_member`] is it for a member
 //! holding a LIST OF STRUCTURES rather than one string — the per-field list a validation
 //! refusal states its member complaints in, which that renderer has no channel for either.
 //!
@@ -270,12 +272,32 @@ pub fn error_body_with_members(
     modelled_shapes: &[&str],
     members: &[(&str, &str)],
 ) -> Option<Vec<u8>> {
+    let valued: Vec<(&str, Value)> = members
+        .iter()
+        .map(|(member, value)| (*member, Value::String((*value).to_string())))
+        .collect();
+    error_body_with_json_members(body, modelled_shapes, &valued)
+}
+
+/// [`error_body_with_members`] for a member whose value is NOT a string: each pair carries the
+/// JSON value the member holds, so a member the wire reports as a NUMBER (an error envelope's
+/// own copy of the HTTP status) is written as one rather than as text a client would have to
+/// parse.
+///
+/// The same body is owned and the same bodies are left alone as there, and the write is
+/// idempotent and non-destructive per member for the same reason: a member the body already
+/// carries keeps the value IT holds.
+pub fn error_body_with_json_members(
+    body: &[u8],
+    modelled_shapes: &[&str],
+    members: &[(&str, Value)],
+) -> Option<Vec<u8>> {
     let mut document = modelled_error_document(body, modelled_shapes)?;
     let object: &mut Map<String, Value> = document.as_object_mut()?;
     let mut written = false;
     for (member, value) in members {
         if !object.contains_key(*member) {
-            object.insert((*member).to_string(), Value::String((*value).to_string()));
+            object.insert((*member).to_string(), value.clone());
             written = true;
         }
     }
@@ -299,6 +321,21 @@ pub fn with_error_body_members(
 ) -> RtResponse {
     with_rewritten_body(resp, |body| {
         error_body_with_members(body, modelled_shapes, members)
+    })
+}
+
+/// `resp` with each member of `members` present on its error body, written as the JSON value it
+/// holds ([`error_body_with_json_members`]).
+///
+/// The same responses are left untouched, byte for byte, as by [`with_error_body_members`].
+#[must_use]
+pub fn with_error_body_json_members(
+    resp: RtResponse,
+    modelled_shapes: &[&str],
+    members: &[(&str, Value)],
+) -> RtResponse {
+    with_rewritten_body(resp, |body| {
+        error_body_with_json_members(body, modelled_shapes, members)
     })
 }
 
@@ -772,6 +809,44 @@ mod tests {
             body.as_bytes(),
             "a success body must be byte-identical"
         );
+    }
+
+    /// RULE: a member whose value is not a string is written as the JSON value it holds, and
+    /// is still written per member and non-destructively.
+    ///
+    /// The rows span the classes a member can hold beside a string — a number, a boolean and
+    /// `null` — and a member the renderer already stated.
+    #[test]
+    fn a_member_the_wire_reports_as_a_number_is_written_as_one() {
+        let members = [
+            ("statusCode", Value::from(400)),
+            ("retryable", Value::from(true)),
+            ("detail", Value::Null),
+        ];
+        // (case, the body, what the answer carries under each member)
+        for (case, body, expected) in [
+            (
+                "no member present",
+                r#"{"__type":"BadRequestException","Message":"no"}"#,
+                [Value::from(400), Value::from(true), Value::Null],
+            ),
+            (
+                "one member already stated by the renderer",
+                r#"{"__type":"BadRequestException","statusCode":404}"#,
+                [Value::from(404), Value::from(true), Value::Null],
+            ),
+        ] {
+            let rewritten = error_body_with_json_members(body.as_bytes(), &SHAPES, &members)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a rewrite"));
+            let object = decoded(rewritten);
+            for ((member, _), expected) in members.iter().zip(expected) {
+                assert_eq!(
+                    object.get(*member),
+                    Some(&expected),
+                    "case {case:?}: expected {expected:?} under {member:?}, got {object:?}"
+                );
+            }
+        }
     }
 
     /// RULE: every element of the named list member names its own shape, and only an element

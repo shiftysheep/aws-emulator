@@ -320,10 +320,12 @@ const QUERY_END: f64 = ALIGNED + 600.0;
 /// One query whose pages are walked with the tokens the service itself issued.
 struct PagingCase {
     label: &'static str,
-    /// How many traces each page-length STRETCH of the window holds, counted
-    /// back from the end of the window: `per_step[0]` is the stretch the window
-    /// ends in, which is the first page. Its length is how many stretches the
-    /// window is wide.
+    /// How many traces each page-length BUCKET of the clock the window reaches
+    /// over holds, counted back from the end of the window: `per_step[0]` is the
+    /// bucket the window ends in, which is the first page. Its length is how many
+    /// page-lengths the window is wide; the window's own bounds being off the
+    /// grid, it reaches back into one bucket more than that
+    /// ([`expected_pages`]), which holds nothing.
     per_step: Vec<usize>,
 }
 
@@ -362,14 +364,20 @@ fn paging_cases() -> Vec<PagingCase> {
     ]
 }
 
-/// How many pages the walk takes: one per stretch of the window — the query pages
-/// on through a stretch that held nothing — and as many as it takes for a stretch
-/// holding more summaries than one page carries.
+/// How many pages the walk takes: one per bucket of the clock the window reaches
+/// over — the query pages on through a bucket that held nothing — and as many as
+/// it takes for a bucket holding more summaries than one page carries.
+///
+/// A case's window is as many page-lengths wide as it has steps and neither of
+/// its bounds sits on the grid ([`QUERY_END`]), so it reaches back into the
+/// bucket before its last whole one too: that is the one trailing page, and it
+/// holds nothing, every seeded trace sitting inside a bucket of its own.
 fn expected_pages(per_step: &[usize]) -> usize {
     per_step
         .iter()
         .map(|held| held.div_ceil(TRACE_SUMMARIES_PAGE_SIZE).max(1))
-        .sum()
+        .sum::<usize>()
+        + 1
 }
 
 /// Store the traces `case` describes, and answer their ids in the order the
@@ -425,10 +433,10 @@ async fn a_token_this_service_issued_still_resumes_the_query() {
             "case {label:?}: paging with the tokens this service issued must yield every trace \
              once, got {seen:?}"
         );
-        // One page per page-length of the window, counted back from its own
-        // `EndTime`: each step of the case is one such page-length, and the
-        // window the case asks about is exactly as many of them long, so the
-        // traces it seeded fill every page the walk has.
+        // One page per page-length bucket of the clock the window reaches over:
+        // each step of the case is one such bucket, and the window the case asks
+        // about reaches over as many of them as it has steps plus the partial one
+        // its own off-grid start falls in.
         let due = expected_pages(&case.per_step);
         assert_eq!(
             pages.len(),

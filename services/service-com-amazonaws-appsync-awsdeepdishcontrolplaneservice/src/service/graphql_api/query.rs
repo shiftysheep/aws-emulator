@@ -18,7 +18,10 @@
 //!    — this module holds no second reading of a rule tree. A terminating action is answered
 //!    HERE and nothing of the API is reached: a `Block` with no `CustomResponse` is the
 //!    `403` AppSync's own edge answers, carrying the one error AppSync words it with
-//!    ([`WAF_FORBIDDEN_ERROR_TYPE`], [`WAF_FORBIDDEN_MESSAGE`]).
+//!    ([`WAF_FORBIDDEN_ERROR_TYPE`], [`WAF_FORBIDDEN_MESSAGE`]). A request it let through an
+//!    action that configures `CustomRequestHandling` reaches the API carrying the headers
+//!    that action inserts into it, which is what a resolver reads among its request's own
+//!    fields.
 //! 2. The AUTHORIZATION the request presents, by the rule AppSync applies to a call on a
 //!    GraphQL API ([`super::refused`]): the same rule the API's real-time endpoint
 //!    applies to a connection, over the same members.
@@ -478,9 +481,21 @@ async fn served_api_request(
             crate::state::API_NOT_FOUND_MESSAGE,
         );
     };
-    if let Some(refused) = refused_by_web_acl(context, &arn, parts, body) {
-        return refused;
-    }
+    // The WEB ACL in front of the API decides before anything of the API is reached. A
+    // request it ALLOWED (or only counted) through an action that configures
+    // `CustomRequestHandling` reaches the API as the request CARRYING the headers that
+    // action inserts "into the web request", so the resolver reads them among
+    // `ctx.request.headers` exactly as the origin behind any other protected resource
+    // does; a request it refused is answered here and nothing of the API is reached.
+    let served_with_inserted_headers;
+    let parts = match web_acl_decision(context, &arn, parts, body) {
+        EdgeOutcome::Refused(refused) => return refused,
+        EdgeOutcome::Unchanged => parts,
+        EdgeOutcome::Allowed(inserted) => {
+            served_with_inserted_headers = parts_with_headers(parts, &inserted);
+            &served_with_inserted_headers
+        }
+    };
     // The material this endpoint may DECIDE this call on: what the request presents, less
     // the material it cannot check from a client declaring an origin of another site
     // ([`checkable_material`]).
@@ -1053,23 +1068,42 @@ fn request_fields(headers: &::http::HeaderMap) -> JsonMap<String, Json> {
         .collect()
 }
 
-/// What the web ACL in front of this API decided about this request, or `None` when it let
-/// the request through to the API — which is also what a request with no web ACL in front of
-/// it meets.
+/// What the web ACL in front of this API decided about this request.
 ///
 /// The decision is WAFv2's own: this hands it the request as that service inspects one
 /// ([`waf_edge::InspectedRequest`]) and renders the answer it gets back. The two stores are
 /// locked one after the other and never at the same time, and the wafv2 side locks nothing
 /// of this service's, so the two cannot deadlock.
-fn refused_by_web_acl(
+enum EdgeOutcome {
+    /// The web ACL did not let the request through: this is the answer WAF's decision
+    /// produced for it, and nothing of the API is reached.
+    Refused(::http::Response<Full<Bytes>>),
+    /// The request reaches the API exactly as it arrived — which is also what a request
+    /// with no web ACL in front of it meets.
+    Unchanged,
+    /// The request reaches the API carrying the headers the deciding action's
+    /// `CustomRequestHandling` inserts into it, each already named as WAF names an
+    /// inserted header (`waf_edge::INSERTED_HEADER_PREFIX`).
+    Allowed(Vec<(String, String)>),
+}
+
+/// [`EdgeOutcome`] for one request, from the web ACL `AssociateWebACL` put in front of the
+/// API `arn` names; [`EdgeOutcome::Unchanged`] when none is.
+fn web_acl_decision(
     context: &PlaneContext,
     arn: &str,
     parts: &::http::request::Parts,
     body: &[u8],
-) -> Option<::http::Response<Full<Bytes>>> {
-    let decision = waf_edge::decide(&*context.engine, arn, &inspected_request(parts, body))?;
+) -> EdgeOutcome {
+    let Some(decision) = waf_edge::decide(&*context.engine, arn, &inspected_request(parts, body))
+    else {
+        return EdgeOutcome::Unchanged;
+    };
     if decision.action.is_allow() {
-        return None;
+        if decision.inserted_headers.is_empty() {
+            return EdgeOutcome::Unchanged;
+        }
+        return EdgeOutcome::Allowed(decision.inserted_headers);
     }
     ::tracing::info!(
         api_id = %context.api_id,
@@ -1080,7 +1114,7 @@ fn refused_by_web_acl(
     // status, the headers and the body are the web ACL's own, and this endpoint's envelope
     // is not used, because AppSync never produced the response.
     if let Some(custom) = decision.custom_response {
-        return Some(with_headers(
+        return EdgeOutcome::Refused(with_headers(
             edge_response(custom),
             &decision.response_headers,
         ));
@@ -1092,7 +1126,7 @@ fn refused_by_web_acl(
     // integration reads. The interstitial ITSELF is a script WAF serves from its own
     // endpoint, which this emulator serves none of, so the answer carries the status and the
     // same envelope rather than a page nothing produced.
-    Some(with_headers(
+    EdgeOutcome::Refused(with_headers(
         error_response(
             decision.action.default_status().unwrap_or(FORBIDDEN_STATUS),
             WAF_FORBIDDEN_ERROR_TYPE,
@@ -1100,6 +1134,36 @@ fn refused_by_web_acl(
         ),
         &decision.response_headers,
     ))
+}
+
+/// `parts` carrying `inserted` as well: the request the API goes on to serve, which is the
+/// one a `CustomRequestHandling` inserted its headers into.
+///
+/// A header name or value WAF inserts is not restricted to what a request can carry, so one
+/// the wire cannot hold is left off rather than failing the request — the same reading
+/// [`with_headers`] applies to a response. Everything else of the request is the request as it
+/// arrived, extensions included, so the only difference the API sees is the inserted fields.
+fn parts_with_headers(
+    parts: &::http::request::Parts,
+    inserted: &[(String, String)],
+) -> ::http::request::Parts {
+    let mut rebuilt = parts.clone();
+    for (name, value) in inserted {
+        match (
+            ::http::HeaderName::from_bytes(name.as_bytes()),
+            ::http::HeaderValue::from_str(value),
+        ) {
+            (Ok(name), Ok(value)) => {
+                rebuilt.headers.insert(name, value);
+            }
+            _ => ::tracing::warn!(
+                %name,
+                "the web acl inserted a header a request cannot carry, and it is left off \
+                 the request"
+            ),
+        }
+    }
+    rebuilt
 }
 
 /// The request as WAFv2 inspects it: every component a `FieldToMatch` can name.

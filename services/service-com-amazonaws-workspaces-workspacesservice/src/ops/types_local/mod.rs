@@ -11,12 +11,14 @@
 //!   (`smithy-model/LOCAL-ADDITIONS.md`).
 //!
 //! What cannot live in `types/mod.rs` is its DECLARATION. That file carries
-//! `@generated`: a model update rewrites it from the model and lists exactly the
-//! modules the generator rendered, so a refresh drops every hand-authored module's
-//! `mod` line from it and the crate stops building — which is what the update this
+//! `@generated`: a model update rewrites it from the model, so a `mod` line edited
+//! into it is lost and the crate stops building — which is what the update this
 //! module was added for did. The `mod` line lives here instead, in a module the
 //! generator does not write, declared from `src/service.rs`: the one file this
-//! crate's scaffold emits once and never regenerates.
+//! crate's scaffold emits once and never regenerates. An update that renders a
+//! `mod local;` hookup for THIS module into `types/mod.rs` has it removed again:
+//! the same file declared from two modules is two distinct types, and the shape is
+//! one (`smithy-model/LOCAL-ADDITIONS.md`).
 //!
 //! The module keeps its file where it is (a file at a generated path without the
 //! `@generated` marker is hand-written, and an update neither overwrites nor

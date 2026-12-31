@@ -19,7 +19,10 @@
 //! as a counted plane; rows published both ways round on `Adjustable`, including a service
 //! that publishes one class both ways; limits from 1 to 2 000 000; rows measured in
 //! `Gigabytes` and `Megabytes` beside the unitless counts; and a rate class metered by an
-//! `AWS/Usage` call count over a one-second window, published at two different allowances.
+//! `AWS/Usage` call count over a one-second window, published at two different allowances. The
+//! aggregate control-plane rate of `mq` and the two per-account-per-Region planes of
+//! `network-firewall` are pinned to the sentences the recorded listing of those codes states,
+//! which is what they publish now that it does.
 //!
 //! SOURCE for every expectation: AWS's published default-quota data for each `ServiceCode`
 //! (what `aws service-quotas list-aws-default-service-quotas --service-code <code>` reports)
@@ -279,7 +282,14 @@ fn rows() -> Vec<PublishedRow> {
         published_row("mq", "L-8113B3FA", "Security groups per broker", 5.0)
             .fixed()
             .describe("The maximum number of security groups per broker."),
-        published_row("mq", "L-D9C3728B", "API rate limit", 15.0).fixed(),
+        published_row("mq", "L-D9C3728B", "API rate limit", 15.0)
+            .fixed()
+            .describe(
+                "The API rate limit, aggregated per AWS account, across all Amazon MQ APIs to \
+                 maintain service bandwidth. This doesn't apply to ActiveMQ or RabbitMQ broker \
+                 messaging APIs. For example, Amazon MQ doesn't throttle the sending or \
+                 receiving of messages.",
+            ),
         // neptune-graph — the per-API rate class, documented by the operation it throttles and
         // the region the calls are made in, published at two allowances.
         neptune_graph_rate("L-BAD55E25", "Rate of TagResource API requests", "TagResource", 25.0)
@@ -354,8 +364,10 @@ fn rows() -> Vec<PublishedRow> {
         )
         .fixed()
         .describe("The maximum number of firewalls that can use the same firewall policy."),
-        published_row("network-firewall", "L-DBC1A782", "Resource filters", 50.0),
-        published_row("network-firewall", "L-801F8132", "TLS configurations", 20.0),
+        published_row("network-firewall", "L-DBC1A782", "Resource filters", 50.0)
+            .describe("The maximum number of resource filters per account per Region."),
+        published_row("network-firewall", "L-801F8132", "TLS configurations", 20.0)
+            .describe("The maximum number of TLS configurations per account per Region."),
         // network-security-manager — the fixed scope, deployment and template planes, worded
         // by what a deployment references and what the account creates.
         published_row(

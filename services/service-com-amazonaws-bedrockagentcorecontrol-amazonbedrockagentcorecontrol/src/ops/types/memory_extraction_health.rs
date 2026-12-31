@@ -26,6 +26,15 @@
 //! The count is not a rendering: it is read off the memory record the store holds
 //! (`crate::state::MemoryRecord`), so every operation that reports a `Memory` reports the
 //! same failures, and a strategy reports its own.
+//!
+//! AFTER A MODEL REFRESH. The refresh rewrites `types/shared_types.rs` from the model, so
+//! both structures come back with the derive on them and WITHOUT the `extraction_health`
+//! field the model declares no member for. The repair is to take that attribute off both
+//! shapes again and to restore that field on each, last, beside the modelled ones.
+//! `tests/all/hand_declared_shape_members_follow_the_model.rs` reads the model's member list
+//! off the model file and asserts the member reported beyond it is exactly this one — and
+//! fails naming the repair if the model ever declares it itself, which is when these
+//! declarations should give way to the derive again.
 
 use crate::ops::types::{
     IndexedKey, Memory, MemoryRecordSchema, MemoryStrategy, NamespaceKeyEntry,

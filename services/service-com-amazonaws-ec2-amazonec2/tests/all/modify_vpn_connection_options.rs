@@ -44,7 +44,7 @@ const REGION: &str = "us-east-1";
 /// The code the REQUEST BOUNDARY answers a value outside a modelled enum with, before any
 /// handler runs: `TunnelBandwidth` targets the `VpnTunnelBandwidth` enum, so the catalog it
 /// publishes is enforced there rather than in the operation.
-const BOUNDARY_ENUM_VIOLATION: &str = "ValidationError";
+const BOUNDARY_ENUM_VIOLATION: &str = "InvalidParameterValue";
 
 /// The BGP ASN of the customer gateway device every connection here runs to, inside the range
 /// `CreateCustomerGatewayRequest$BgpAsn` publishes.

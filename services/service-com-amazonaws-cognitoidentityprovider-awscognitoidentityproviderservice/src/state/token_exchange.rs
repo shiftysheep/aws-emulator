@@ -502,12 +502,18 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             }
             // What AUTHENTICATED the sign-in behind the presented token, which an
             // identity token states beside the user's own claims, exactly as that
-            // sign-in's own identity token did ([`Authentication::id_token_claims`]).
-            if issued_token_type == IssuedTokenType::Id {
-                members.extend(
-                    Authentication::of_recorded(&exchange.authentication)
-                        .id_token_claims(&acr_configuration),
-                );
+            // sign-in's own identity token did ([`Authentication::id_token_claims`]);
+            // the LEVEL those methods met is stated by an issued access token too, as
+            // that sign-in's own access token states it
+            // ([`Authentication::access_token_claims`]).
+            let authentication = Authentication::of_recorded(&exchange.authentication);
+            match issued_token_type {
+                IssuedTokenType::Id => {
+                    members.extend(authentication.id_token_claims(&acr_configuration));
+                }
+                IssuedTokenType::Access => {
+                    members.extend(authentication.access_token_claims(&acr_configuration));
+                }
             }
             members.extend(attribute_claims);
         }

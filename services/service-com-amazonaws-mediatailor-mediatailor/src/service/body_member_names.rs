@@ -259,7 +259,6 @@ pub fn served_operations<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Opera
         list_vod_sources::ListVodSources,
         put_channel_policy::PutChannelPolicy,
         put_function::PutFunction,
-        put_playback_configuration::PutPlaybackConfiguration,
         start_channel::StartChannel,
         stop_channel::StopChannel,
         tag_resource::TagResource,
@@ -269,6 +268,20 @@ pub fn served_operations<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Opera
         update_program::UpdateProgram,
         update_source_location::UpdateSourceLocation,
         update_vod_source::UpdateVodSource,
+    );
+    // The playback-configuration write is served behind ONE layer more than its siblings: it
+    // states a member whose value the model refuses in that operation's own words, which the
+    // service-level refusal seam cannot (see
+    // [`crate::service::playback_configuration_refusals`]). Everything else about it is every
+    // other operation's — the body rule above and the request-id report — because that layer
+    // is an `Operation` too, so `serve` wraps and keys it exactly as it does the rest.
+    serve(
+        &mut table,
+        crate::service::playback_configuration_refusals::MemberWordedRefusals::new(
+            crate::ops::put_playback_configuration::PutPlaybackConfiguration::new(Arc::clone(
+                engine,
+            )),
+        ),
     );
     table
 }

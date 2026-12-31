@@ -8,7 +8,9 @@
 //! of the same record cannot be judged differently.
 //!
 //! An entry this data plane cannot write — its `FeatureGroupName` resolves to no feature
-//! group, or its `Record` does not hold together against the group's definition (no value
+//! group, its `TargetStores` name a store that group was not created with
+//! ([`crate::state::disabled_target_stores_refusal`]), or its `Record` does not hold
+//! together against the group's definition (no value
 //! for the group's own record-identifier or event-time feature, an unreadable event time, a
 //! feature the group's schema does not declare, a value in the wrong value member), or a
 //! feature value posted under one of the names Feature Store reserves
@@ -21,10 +23,12 @@
 //! and such an entry is written NOWHERE — neither online nor into the group's OfflineStore
 //! — so the retry the response invites is the record's first write, exactly as a
 //! capacity-refused `PutRecord` writes nothing.
-//! A value no declared `FeatureType` can hold is the one record-level defect that is NOT
-//! one entry's own: it is a malformed value in the request, so the WHOLE call answers the
+//! A value no declared `FeatureType` can hold is one of the two record-level defects that are
+//! NOT one entry's own: it is a malformed value in the request, so the WHOLE call answers the
 //! modelled `ValidationError` and no entry of it is written
-//! ([`crate::state::unparseable_value`]).
+//! ([`crate::state::unparseable_value`]). The other is two entries writing ONE record
+//! identifier to ONE feature group, which states two records for one row and is refused the
+//! same way ([`crate::state::duplicate_record_identifier`]).
 //! The request-level `TtlDuration` applies to every entry that names none of its own, and
 //! an entry's own `TtlDuration` overrides it; an entry under neither is stored under the
 //! default TTL its feature group's `OnlineStoreConfig` configures.
@@ -263,6 +267,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Each entry is a full over-write of the record its identifier names, so two entries
+        // writing ONE identifier of ONE feature group state two different records for one
+        // row: that is a defect of the request itself, refused whole with the modelled
+        // `ValidationError` before anything is written, rather than resolved by letting
+        // whichever entry was applied last survive. Two entries name one feature group when
+        // they name the same GROUP — the resolution above, so the bare name and the ARN of
+        // one group are one group here as they are everywhere else in this crate — and one
+        // identifier when the value of that group's own record-identifier feature is the
+        // same ([`crate::state::posted_record_identifier`], the reading each entry's write
+        // makes below). An entry whose group does not resolve, or whose record states no
+        // identifier this plane can read, carries no (group, identifier) pair to repeat and
+        // is left to the per-entry failure it earns below.
+        let mut written_rows: std::collections::HashSet<(&str, &str)> =
+            std::collections::HashSet::new();
+        for (entry, resolved) in input.entries.iter().zip(&resolved) {
+            let Ok(group) = resolved else { continue };
+            let Some(identifier) =
+                crate::state::posted_record_identifier(&group.definition, &entry.record)
+            else {
+                continue;
+            };
+            if !written_rows.insert((group.definition.name.as_str(), identifier)) {
+                return Err(validation(crate::state::duplicate_record_identifier(
+                    identifier,
+                    &entry.feature_group_name,
+                )));
+            }
+        }
+
         // ONE critical section for the whole batch, so a batch is never half-visible to
         // a concurrent reader. Nothing below can panic — each entry's failure is recorded
         // and the loop goes on to the next entry — and nothing inside the block awaits, so
@@ -313,6 +346,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     continue;
                 }
             };
+
+            // A store the entry's feature group was not created with is not a store the
+            // record can be written to, so the entry is refused — as that ONE entry's
+            // failure, leaving its siblings written — rather than accepted as a write that
+            // lands nowhere ([`crate::state::disabled_target_stores_refusal`]). Read once
+            // the entry's group has resolved, because which stores exist is the group
+            // DEFINITION's statement and nothing the request carries.
+            if let Some(message) = crate::state::disabled_target_stores_refusal(
+                definition,
+                entry.target_stores.as_ref(),
+            ) {
+                errors.push(entry_error(
+                    entry,
+                    crate::state::VALIDATION_ERROR_CODE,
+                    message,
+                ));
+                continue;
+            }
 
             // The entry's record is read against the group's DEFINITION by the same
             // preparation `PutRecord` uses, so a record written in a batch is read

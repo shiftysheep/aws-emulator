@@ -4670,10 +4670,12 @@ pub use paging::CreatedInOrder;
 /// The grammar a route key of an api of each protocol is written in, and the form the
 /// service stores an accepted one in — see [`route_key`].
 pub use route_key::{
-    invalid_route_key_path_parts_message, normalized_route_key, reused_route_key_variable_message,
-    route_key_grammar_message, undefined_route_target_message, validate_route_key,
+    invalid_route_key_path_parts_message, names_a_route_target, normalized_route_key,
+    reused_route_key_variable_message, route_key_grammar_message,
+    route_target_required_to_deploy, undefined_route_target_message, validate_route_key,
     DEFAULT_ROUTE_KEY, DISCONNECT_ROUTE_KEY, GREEDY_VARIABLE_POSITION,
     RESERVED_WEBSOCKET_ROUTE_KEYS, ROUTE_KEY_NOT_FORMATTED_PROPERLY, ROUTE_KEY_PATH_PART_PATTERN,
+    WEBSOCKET_LIFECYCLE_ROUTE_KEYS,
 };
 
 /// The effective form of a routing rule's actions, with each omitted optional setting

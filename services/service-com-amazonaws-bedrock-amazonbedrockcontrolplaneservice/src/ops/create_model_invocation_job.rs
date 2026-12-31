@@ -514,8 +514,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_request_token: input.client_request_token.clone(),
             role_arn: input.role_arn,
             model_id: input.model_id,
-            input_data_config: input.input_data_config,
-            output_data_config: input.output_data_config,
+            // The S3 configurations as the job RECORDS them: what the request carried, with the
+            // account that owns each named bucket resolved where the request stated none
+            // ([`crate::state::job_s3_locations::recorded_input_data_config`]) — so the record
+            // `GetModelInvocationJob` reads back and `ListModelInvocationJobs` reports states
+            // which account's bucket this job reads and writes.
+            input_data_config: crate::state::job_s3_locations::recorded_input_data_config(
+                input.input_data_config,
+            ),
+            output_data_config: crate::state::job_s3_locations::recorded_output_data_config(
+                input.output_data_config,
+            ),
             vpc_config: input.vpc_config,
             timeout_duration_in_hours: input.timeout_duration_in_hours,
             // "The number of hours after which to force the batch inference job to time
@@ -565,8 +574,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             success_record_count: 0,
             error_record_count: 0,
             run_owed,
-            // No stop has been asked for, so nothing owes the job its wind-down.
-            stopped_due_at: None,
             submit_time: now,
             last_modified_at: now,
             ended_at: None,

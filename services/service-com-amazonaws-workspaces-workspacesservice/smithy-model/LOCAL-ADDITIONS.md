@@ -70,13 +70,16 @@ a refresh already:
   the snapshot still resolves the type through `types/mod.rs`. A refresh that writes
   it again needs that one edit again — until the snapshot declares the member
   itself, when the local declaration goes away entirely.
-- A refresh also rewrites the `@generated` `src/ops/types/mod.rs` from the model,
-  listing exactly the modules the generator rendered — which drops the `mod` line
-  of a hand-authored module and stops the crate building. That line therefore lives
-  in `src/ops/types_local/mod.rs`, a module the generator does not write, declared
-  from `src/service.rs` (emitted once and never regenerated) and reached as
-  `crate::service::types_local`. The file itself stays beside the shapes it is
-  rendered with, so the `#[path]` there points back into `types/`.
+- A refresh also rewrites the `@generated` `src/ops/types/mod.rs` from the model. That
+  line therefore lives in `src/ops/types_local/mod.rs`, a module the generator does not
+  write, declared from `src/service.rs` (emitted once and never regenerated) and reached
+  as `crate::service::types_local`. The file itself stays beside the shapes it is
+  rendered with, so the `#[path]` there points back into `types/`. A refresh writes a
+  `mod local;` hookup for `types_local/` into `types/mod.rs` as well, and that hookup has
+  to go again: it declares the SAME file a second time, which would give the crate two
+  `WorkspaceProperties` types — one reached through `types::*`, one through
+  `crate::service::types_local` — and make every use of the name ambiguous. The suite
+  below pins that there is only one.
 - `smithy_model!` reads the overlay during macro expansion, and a file a proc
   macro reads is invisible to cargo. `workspace_properties_types.rs` therefore
   `include_str!`s the overlay as well, so editing it recompiles the declaration —

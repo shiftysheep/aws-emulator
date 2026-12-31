@@ -48,21 +48,32 @@ impl EndpointEvent {
         }
     }
 
-    /// The event's own name, which the published document carries under `EventType`: the name
-    /// the attribute's own documentation gives the notifications it configures —
-    /// "`EventEndpointCreated` – Topic ARN to which `EndpointCreated` event notifications are
-    /// sent", and likewise `EndpointDeleted` and `EndpointUpdate`.
+    /// The event's own name, which the published document carries under both members that
+    /// name the event ([`EVENT_TYPE_MEMBER`] and [`TYPE_MEMBER`]): the name the attribute's
+    /// own documentation gives the notifications it configures — "`EventEndpointCreated` –
+    /// Topic ARN to which `EndpointCreated` event notifications are sent", and likewise
+    /// `EndpointDeleted` and `EndpointUpdated`.
+    ///
+    /// It is the lifecycle's name with the attribute's own `Event` prefix dropped, so the
+    /// name a consumer routes on is the one the attribute that configured the topic names.
     const fn event_type(self) -> &'static str {
         match self {
             Self::Created => "EndpointCreated",
             Self::Deleted => "EndpointDeleted",
-            Self::Updated => "EndpointUpdate",
+            Self::Updated => "EndpointUpdated",
         }
     }
 }
 
 /// The member naming which lifecycle change the document reports.
 const EVENT_TYPE_MEMBER: &str = "EventType";
+
+/// The other member naming it: every event document SNS publishes carries the event's name
+/// under `Type` as well, which is the member a consumer of an SNS-published document routes
+/// on (the notification envelope names its own kind there too). The two carry ONE value —
+/// [`EndpointEvent::event_type`] — so a consumer reading either member reads the same event
+/// name.
+const TYPE_MEMBER: &str = "Type";
 
 /// The member naming the endpoint the change was made to.
 const ENDPOINT_ARN_MEMBER: &str = "EndpointArn";
@@ -146,10 +157,12 @@ pub(crate) async fn publish<Eng: Send + Sync + 'static>(
 /// The JSON document ONE endpoint-lifecycle event is published as.
 fn document(event: EndpointEvent, application_arn: &str, endpoint_arn: &str) -> String {
     let mut members = ::serde_json::Map::new();
-    members.insert(
-        EVENT_TYPE_MEMBER.to_string(),
-        ::serde_json::Value::from(event.event_type()),
-    );
+    for member in [EVENT_TYPE_MEMBER, TYPE_MEMBER] {
+        members.insert(
+            member.to_string(),
+            ::serde_json::Value::from(event.event_type()),
+        );
+    }
     members.insert(
         ENDPOINT_ARN_MEMBER.to_string(),
         ::serde_json::Value::from(endpoint_arn),
@@ -175,9 +188,9 @@ fn document(event: EndpointEvent, application_arn: &str, endpoint_arn: &str) -> 
 mod tests {
     use super::*;
 
-    /// Every event's document names the lifecycle it reports and the endpoint it is about, and
-    /// each lifecycle is read out of its OWN application attribute: the rows differ along the
-    /// lifecycle the event reports.
+    /// Every event's document names the lifecycle it reports — under BOTH members that carry
+    /// the event's name — and the endpoint it is about, and each lifecycle is read out of its
+    /// OWN application attribute: the rows differ along the lifecycle the event reports.
     #[test]
     fn each_lifecycle_has_its_own_attribute_event_name_and_document() {
         let application = "arn:aws:sns:us-east-1:000000000000:app/GCM/registry";
@@ -199,7 +212,7 @@ mod tests {
                 "an attribute write",
                 EndpointEvent::Updated,
                 "EventEndpointUpdated",
-                "EndpointUpdate",
+                "EndpointUpdated",
             ),
         ] {
             assert_eq!(
@@ -208,14 +221,23 @@ mod tests {
                 "case {case}: expected the topic to come from {attribute}, got {}",
                 event.topic_attribute()
             );
+            // The event's name is the attribute's with the `Event` prefix dropped, which is
+            // what makes the two members below routable against the configured attribute.
+            assert_eq!(
+                attribute.strip_prefix("Event"),
+                Some(event_type),
+                "case {case}: expected {attribute} to configure the {event_type} event"
+            );
             let document: ::serde_json::Value =
                 ::serde_json::from_str(&document(event, application, endpoint))
                     .unwrap_or_else(|error| panic!("case {case}: not JSON ({error})"));
-            assert_eq!(
-                document[EVENT_TYPE_MEMBER].as_str(),
-                Some(event_type),
-                "case {case}: expected EventType {event_type}, got {document}"
-            );
+            for member in [EVENT_TYPE_MEMBER, TYPE_MEMBER] {
+                assert_eq!(
+                    document[member].as_str(),
+                    Some(event_type),
+                    "case {case}: expected {member} {event_type}, got {document}"
+                );
+            }
             assert_eq!(
                 document[ENDPOINT_ARN_MEMBER].as_str(),
                 Some(endpoint),
@@ -225,6 +247,11 @@ mod tests {
                 document[RESOURCE_MEMBER].as_str(),
                 Some(application),
                 "case {case}: expected Resource {application}, got {document}"
+            );
+            assert_eq!(
+                document[SERVICE_MEMBER].as_str(),
+                Some(SERVICE_NAME),
+                "case {case}: expected Service {SERVICE_NAME}, got {document}"
             );
         }
     }

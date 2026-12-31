@@ -269,6 +269,15 @@ fn configuration_sentence(violation: &Violation) -> Option<&'static str> {
         ("strategy", ViolationKind::EnumValue(_)) => {
             Some(crate::state::INVALID_COMPACTION_STRATEGY_MESSAGE)
         }
+        // The storage class a table or a table bucket is stored in: the model
+        // targets this member at the `StorageClass` enum, so a value outside
+        // that set names no storage this service has. Read off the LEAF, so the
+        // one sentence answers every operation carrying a
+        // `storageClassConfiguration` — the two creates and the put that sets a
+        // bucket's default.
+        ("storageClass", ViolationKind::EnumValue(_)) => {
+            Some(crate::state::INVALID_STORAGE_CLASS_MESSAGE)
+        }
         _ => None,
     }
 }
@@ -320,10 +329,18 @@ fn fixed_sentence(violation: &Violation) -> Option<&'static str> {
         ("name" | "newName", ViolationKind::Pattern(pattern)) if pattern == TABLE_NAME_PATTERN => {
             Some(crate::state::INVALID_TABLE_NAME_MESSAGE)
         }
-        (
-            "name" | "newName",
-            ViolationKind::MinLength(TABLE_NAME_MIN) | ViolationKind::MaxLength(TABLE_NAME_MAX),
-        ) => Some(crate::state::INVALID_TABLE_NAME_MESSAGE),
+        // The one value `TableName`'s length rules out at its LOWER end is the
+        // empty string, which carries no name at all rather than an unacceptable
+        // one — so the request named no table, and the sentence says that rather
+        // than telling the caller to correct characters it never sent. The bound
+        // is what tells this member apart from a table BUCKET's name, whose own
+        // minimum is three.
+        ("name" | "newName", ViolationKind::MinLength(TABLE_NAME_MIN)) => {
+            Some(crate::state::TABLE_NAME_NOT_SPECIFIED_MESSAGE)
+        }
+        ("name" | "newName", ViolationKind::MaxLength(TABLE_NAME_MAX)) => {
+            Some(crate::state::INVALID_TABLE_NAME_MESSAGE)
+        }
         // The open table format a table is created in: the model targets this
         // member at the `OpenTableFormat` enum and makes it `@required`, so a
         // request either names a format the service has or names none — and
@@ -333,6 +350,14 @@ fn fixed_sentence(violation: &Violation) -> Option<&'static str> {
             "format",
             ViolationKind::EnumValue(_) | ViolationKind::MissingRequiredMember,
         ) => Some(crate::state::INVALID_OPEN_TABLE_FORMAT_MESSAGE),
+        // The VALUE of a tag: the model bounds the `Tags` map's value shape
+        // (`TagValue`, `@length(0, 256)`), and a value past that bound is one
+        // this service will not record. The violation's first path segment is
+        // the map member, so one arm covers every operation that carries tags
+        // and every key a request spelled.
+        ("tags", ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)) => {
+            Some(crate::state::INVALID_TAG_VALUE_LENGTH_MESSAGE)
+        }
         // Anything the model rules out INSIDE the metadata document — a sort
         // direction or null order outside its enumerated set, a value outside a
         // declared bound — makes the document one this service will not create a
@@ -385,8 +410,8 @@ fn stated_sentence(violation: &Violation) -> Option<String> {
 /// * a class this service validates itself — the names a create gives a
 ///   resource, the ARNs an operation is addressed by, the encryption, format and
 ///   metadata members it will not act on, and the members of a configuration's
-///   value (its status, its compaction strategy, the numbers a maintenance task
-///   counts in) — is
+///   value (its status, its storage class, its compaction strategy, the numbers
+///   a maintenance task counts in) — is
 ///   the service's own refusal: its modelled `BadRequestException`, worded with
 ///   the one sentence it states that class with;
 /// * every other class is refused by the parameter validator in front of the

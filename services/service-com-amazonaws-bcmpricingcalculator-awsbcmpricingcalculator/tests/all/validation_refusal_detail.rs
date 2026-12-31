@@ -36,8 +36,9 @@ use service_com_amazonaws_bcmpricingcalculator_awsbcmpricingcalculator::state;
 use crate::bill_scenario_lifecycle::{error_code, Emulator};
 use crate::field_list_value_subject::{field_list, field_message, NULL, WITHHELD};
 use crate::validation_refusal_framing::{
-    clause, envelope, error_message, pattern_requirement, ARN_PATTERN, NAME_PATTERN,
-    PATTERN_ONLY_ARN, PATTERN_ONLY_RESOURCE_ID, RESOURCE_ID_PATTERN, TAG_VALUE_PATTERN,
+    clause, envelope, error_message, pattern_requirement, usage_line, ARN_PATTERN,
+    LIST_USAGE_FILTER_NAMES, MATCH_OPTIONS, NAME_PATTERN, PATTERN_ONLY_ARN,
+    PATTERN_ONLY_RESOURCE_ID, RESOURCE_ID_PATTERN, TAG_VALUE_PATTERN, VALID_RESOURCE_ID,
 };
 
 /// The `ValidationExceptionReason` value a refusal of a named member reports: the model's
@@ -199,12 +200,12 @@ fn cases() -> Vec<Case> {
                 Field {
                     name: "name",
                     absent: false,
-                    requirement: "Member must have length less than or equal to 64".to_string(),
+                    requirement: pattern_requirement(NAME_PATTERN),
                 },
                 Field {
                     name: "name",
                     absent: false,
-                    requirement: pattern_requirement(NAME_PATTERN),
+                    requirement: "Member must have length less than or equal to 64".to_string(),
                 },
             ],
         },
@@ -233,6 +234,67 @@ fn cases() -> Vec<Case> {
                 name: "tags.team",
                 absent: false,
                 requirement: pattern_requirement(TAG_VALUE_PATTERN),
+            }],
+        },
+        Case {
+            case: "a @range minimum on a usage line, named by its position in the list",
+            operation: "GetUsageLinesEstimatedCost",
+            request: json!({
+                "rateType": "BEFORE_DISCOUNTS",
+                "usage": [usage_line(-1.0)],
+            }),
+            fields: vec![Field {
+                name: "usage.1.member.amount",
+                absent: false,
+                // The bound as the model declares it at the `double` it bounds
+                // (smithy_query: `shape="GetUsageLinesEstimatedCostAmount"` → `@range`
+                // min `0.0`).
+                requirement: "Member must have value greater than or equal to 0.0".to_string(),
+            }],
+        },
+        Case {
+            case: "a @range minimum on the second usage line of the same request",
+            operation: "GetUsageLinesEstimatedCost",
+            request: json!({
+                "rateType": "AFTER_DISCOUNTS",
+                "usage": [usage_line(1.5), usage_line(-0.25)],
+            }),
+            fields: vec![Field {
+                name: "usage.2.member.amount",
+                absent: false,
+                requirement: "Member must have value greater than or equal to 0.0".to_string(),
+            }],
+        },
+        Case {
+            case: "an enum value outside a modelled value set, nested in a filter",
+            operation: "ListBillEstimateInputUsageModifications",
+            request: json!({
+                "billEstimateId": VALID_RESOURCE_ID,
+                "filters": [{
+                    "name": "SERVICE_CODE",
+                    "values": ["AmazonEC2"],
+                    "matchOption": "ENDS_WITH",
+                }],
+            }),
+            fields: vec![Field {
+                name: "filters.1.member.matchOption",
+                absent: false,
+                requirement: format!("Member must satisfy enum value set: [{MATCH_OPTIONS}]"),
+            }],
+        },
+        Case {
+            case: "an enum value outside the filter-name set of the same filter",
+            operation: "ListBillEstimateInputUsageModifications",
+            request: json!({
+                "billEstimateId": VALID_RESOURCE_ID,
+                "filters": [{ "name": "REGION", "values": ["us-east-1"] }],
+            }),
+            fields: vec![Field {
+                name: "filters.1.member.name",
+                absent: false,
+                requirement: format!(
+                    "Member must satisfy enum value set: [{LIST_USAGE_FILTER_NAMES}]"
+                ),
             }],
         },
     ]

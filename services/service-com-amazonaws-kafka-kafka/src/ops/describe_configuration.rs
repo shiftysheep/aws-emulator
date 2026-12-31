@@ -21,15 +21,20 @@
 //! is no Region at all is the earlier parameter refusal (400,
 //! [`crate::state::BAD_REQUEST_MESSAGE`]).
 //!
-//! Behind that gate, ONE condition, one refusal: an `Arn` of THIS endpoint's
-//! region that resolves to no configuration — not shaped like an MSK
-//! configuration ARN, never minted, or deleted and gone — is a
-//! `BadRequestException` (400) carrying
-//! [`crate::state::CONFIGURATION_ARN_NOT_FOUND_MESSAGE`], the one
-//! envelope every operation of the configuration family reports an unresolvable
-//! configuration reference with
-//! ([`crate::state::configuration_arn_not_found`]). One lookup decides
-//! it, since only an ARN the registry minted can resolve at all.
+//! Behind that gate, one lookup and two refusals for an `Arn` of THIS endpoint's
+//! region that resolves to no configuration. While the ARN is merely absent from
+//! the ARN-keyed store — not shaped like an MSK configuration ARN, never minted,
+//! or deleted and gone while the name it held is still free — it is a reference
+//! the request got wrong: a `BadRequestException` (400) carrying
+//! [`crate::state::CONFIGURATION_ARN_NOT_FOUND_MESSAGE`]. Once the NAME it held
+//! belongs to a newer configuration the same ARN names a resource that was
+//! replaced, which is the service's missing-resource answer
+//! (`NotFoundException`, 404, [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]), so a
+//! superseded handle reads as gone rather than as a caller error. The selection
+//! is the family's one
+//! ([`crate::state::unresolvable_configuration_reference`]), taken from the
+//! registry's own record of what it held
+//! ([`crate::state::ComAmazonawsKafkaKafkaState::configuration_arn_superseded`]).
 //!
 //! Authentication and authorization are NOT this handler's business: the emulator
 //! verifies every request signature centrally (see `AGENTS.md`), so the modelled
@@ -218,15 +223,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // removal, which the lookup below applies without pruning anything, so
         // this read leaves the registry exactly as it found it.
         let state = state.lock();
-        // ONE condition, one refusal: an `Arn` that resolves to no configuration
-        // of this endpoint's region is the configuration family's
-        // unresolvable-reference bad request, whether it is malformed, never
-        // minted, deleted and gone, or another region's. Since only an ARN the
-        // registry minted can resolve at all, one lookup decides it.
+        // ONE lookup, two refusals: an `Arn` that resolves to no configuration
+        // of this endpoint's region is refused as the reference it is — the
+        // configuration family's unresolvable-reference bad request while the
+        // ARN is merely absent (malformed, never minted, or deleted while the
+        // name it held is still free), and the service's missing-resource
+        // answer once that name belongs to a NEWER configuration, so an ARN
+        // that has been superseded reads as a resource that is gone
+        // ([`crate::state::unresolvable_configuration_reference`]).
         let Some(configuration) = state.configuration_in(&region, &input.arn, now) else {
-            return Err(DescribeConfigurationErrorModeled::BadRequestException(
-                crate::state::configuration_arn_not_found(),
-            )
+            use crate::state::configuration_arn::ArnRegionRefusal;
+            return Err(match crate::state::unresolvable_configuration_reference(
+                state.configuration_arn_superseded(&region, &input.arn, now),
+            ) {
+                ArnRegionRefusal::NotFound(error) => {
+                    DescribeConfigurationErrorModeled::NotFoundException(error)
+                }
+                ArnRegionRefusal::BadRequest(error) => {
+                    DescribeConfigurationErrorModeled::BadRequestException(error)
+                }
+            }
             .into());
         };
         // Rendered through the ONE rendering of a stored configuration, so this

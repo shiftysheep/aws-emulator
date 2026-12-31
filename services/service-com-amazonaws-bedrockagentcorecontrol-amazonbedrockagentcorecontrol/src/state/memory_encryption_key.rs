@@ -147,6 +147,12 @@ pub struct GrantFor<'a> {
     /// to this service's own regional endpoint name at the key's Region ([`via_service`]) —
     /// which a caller that cannot know that Region in advance leaves to the call.
     pub grantee_service_principal: Option<&'a str>,
+    /// The KMS operations the grant permits: what the resource's own use of the key needs and
+    /// no more, which differs by resource family — a memory's data is wrapped and unwrapped
+    /// ([`GRANT_OPERATIONS`]), while a policy engine's holder of the key also reads the key
+    /// and re-encrypts under it
+    /// ([`super::policy_engine_key_grants::POLICY_ENGINE_GRANT_OPERATIONS`]).
+    pub operations: &'a [&'a str],
 }
 
 /// One grant a memory holds on the customer managed key its data is encrypted under.
@@ -351,8 +357,8 @@ pub async fn take<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 .encryption_context_subset(grant_for.context_key, grant_for.resource_arn)
                 .build(),
         );
-    for operation in GRANT_OPERATIONS {
-        request = request.operations(::aws_sdk_kms::types::GrantOperation::from(operation));
+    for operation in grant_for.operations {
+        request = request.operations(::aws_sdk_kms::types::GrantOperation::from(*operation));
     }
     let created = match request.send().await {
         Ok(created) => created,

@@ -183,12 +183,11 @@ fn addresses_the_root_path(req: &RtRequest) -> bool {
         .is_empty()
 }
 
-/// The `Action` the request names, trimmed, or `None` when it names none.
+/// The `Action` the request names, trimmed, or `None` when it names none — including a
+/// request that carries the parameter with no characters, which names no action
+/// ([`parameters::states_nothing`]).
 fn named_action(parameters: &QueryParameters) -> Option<&str> {
-    parameters
-        .value(ACTION_PARAMETER)
-        .map(str::trim)
-        .filter(|action| !action.is_empty())
+    parameters.stated(ACTION_PARAMETER)
 }
 
 /// The action of THIS API that `action` names, in this crate's own spelling, or `None`
@@ -246,7 +245,7 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
         let request_id = ::service_common::query_error_envelope::new_request_id();
         let parameters = QueryParameters::of(req);
         let now = SystemTime::now();
-        let action = parameters.value(ACTION_PARAMETER).unwrap_or_default().trim();
+        let action = named_action(&parameters).unwrap_or_default();
         let served = self.answer(action, &parameters, now, &request_id);
         match served {
             Ok(response) => {
@@ -269,7 +268,9 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
     /// The version is checked next and for every action: a request naming a version no
     /// Amazon SimpleDB API declares is for an API this endpoint does not serve, whatever
     /// action it goes on to name. A request naming NO version has stated nothing to
-    /// disagree with and is served as this API's own version, which is the only one here.
+    /// disagree with and is served as this API's own version, which is the only one here —
+    /// and a request carrying the parameter with no characters names none either
+    /// ([`parameters::states_nothing`]), so it is served exactly as one that left it out.
     fn answer(
         &self,
         action: &str,
@@ -280,7 +281,7 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
         if action.is_empty() {
             return Err(envelope::missing_action());
         }
-        if let Some(version) = parameters.value(VERSION_PARAMETER) {
+        if let Some(version) = parameters.stated(VERSION_PARAMETER) {
             if version != API_VERSION {
                 return Err(envelope::no_such_version(version));
             }

@@ -248,6 +248,33 @@ pub fn step_object_cli<Eng: Send + Sync + 'static>(
     })
 }
 
+/// The program a read of a location LAKE FORMATION governs is made through: the same object
+/// program, presenting the credential the framework hands this emulator's handlers rather than a
+/// session of the work's own role.
+///
+/// Lake Formation vends the credentials a governed location's data is read with — a principal it
+/// grants `SELECT` reads the table's data through them and needs no Amazon S3 permission of its
+/// own on it — so a read of such a table is not made as the role the work runs as. In this
+/// emulator those are the credential every in-process call between two of its services presents,
+/// which is what [`HeldCredential::Emulator`] carries.
+///
+/// `None` where there is no async runtime to dispatch a call on, exactly as [`step_object_cli`]
+/// answers none then.
+#[must_use]
+pub fn governed_object_cli(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> Option<StepObjectCli> {
+    Some(StepObjectCli {
+        callback: ctx.callback().clone(),
+        runtime: ::tokio::runtime::Handle::try_current().ok()?,
+        region: region.to_string(),
+        credential: HeldCredential::Emulator,
+        spent: ::std::sync::Arc::new(::std::sync::Mutex::new(Duration::ZERO)),
+        encryption: None,
+    })
+}
+
 /// ONE object as a listing of the store reports it: its key, the bytes it holds and the instant
 /// of its last write, which is what a filesystem over the store reports for that path.
 #[derive(Debug, Clone)]

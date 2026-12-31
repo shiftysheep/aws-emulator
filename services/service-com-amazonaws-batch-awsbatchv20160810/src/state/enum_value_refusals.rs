@@ -102,6 +102,17 @@ const STATE_MEMBER: &str = "state";
 /// the member AWS refuses as a JOB QUEUE state.
 const JOB_QUEUE_STATE_OPERATIONS: [&str; 2] = ["CreateJobQueue", "UpdateJobQueue"];
 
+/// The operations whose refusal of a `resourceRequirements` entry's `type` AWS Batch states
+/// WITHOUT the frontend envelope: the job plane's SUBMIT, where the entry arrives in
+/// `containerOverrides` and is read by the validator of the submit itself.
+///
+/// Recorded for `SubmitJob` carrying a `containerOverrides.resourceRequirements` type outside
+/// `ResourceType`: the sentence arrives alone, with neither the
+/// `Error executing request, Exception : ` opening nor the `, RequestId: <id>` close — the same
+/// bare form that operation's other refusals of what the request named carry (`JobQueue <name>
+/// not found.`) — where the registration's own frontend is recorded wrapping it.
+const BARE_RESOURCE_TYPE_OPERATIONS: [&str; 1] = ["SubmitJob"];
+
 /// The operations whose `state` member targets `QuotaShareState` or
 /// `ServiceEnvironmentState` (`smithy_query(query="operation",
 /// operation="CreateQuotaShare,UpdateQuotaShare,CreateServiceEnvironment,UpdateServiceEnvironment")`),
@@ -272,10 +283,23 @@ fn recorded_detail(refused: &RefusedEnumValue<'_>) -> Option<EnumValueRefusal> {
         // `RegisterJobDefinition`'s `containerProperties.resourceRequirements` and for its
         // `nodeProperties.nodeRangeProperties[].container.resourceRequirements` in the same
         // words, so one sentence serves the member wherever a container carries it — the
-        // rejected value LEADS it.
-        (TYPE_MEMBER, Some(RESOURCE_REQUIREMENTS_MEMBER)) => Some(wrapped(format!(
-            "{value} is not a supported type for resourceRequirement."
-        ))),
+        // rejected value LEADS it. The ENVELOPE around it is the raising validator's: the
+        // registration's frontend wraps it, while the validator reading a SUBMIT's container
+        // overrides states it alone ([`BARE_RESOURCE_TYPE_OPERATIONS`]), the way that
+        // operation's other refusals of what the request named are recorded bare.
+        (TYPE_MEMBER, Some(RESOURCE_REQUIREMENTS_MEMBER)) => {
+            let detail = format!("{value} is not a supported type for resourceRequirement.");
+            Some(
+                if refused
+                    .operation
+                    .is_some_and(|operation| BARE_RESOURCE_TYPE_OPERATIONS.contains(&operation))
+                {
+                    bare(detail)
+                } else {
+                    wrapped(detail)
+                },
+            )
+        }
         // `Device$permissions` (`DeviceCgroupPermission`). Recorded for
         // `RegisterJobDefinition`'s `containerProperties.linuxParameters.devices`: a
         // definition can expose many devices, each with several permissions, so the sentence
@@ -718,15 +742,18 @@ mod tests {
         }
     }
 
-    /// RULE (the envelope is recorded per sentence): the validator reading a
-    /// `jobStateTimeLimitActions` entry and the service-job plane's own listing state their
-    /// sentence ALONE, while every other member's is wrapped by the frontend that raised it.
+    /// RULE (the envelope is recorded per sentence, and per OPERATION where two validators of
+    /// one member differ): the validator reading a `jobStateTimeLimitActions` entry, the
+    /// service-job plane's own listing and a SUBMIT's container-override resource requirements
+    /// state their sentence ALONE, while every other member's — and the same resource
+    /// requirement on a registration — is wrapped by the frontend that raised it.
     #[test]
     fn each_sentence_carries_the_envelope_it_is_recorded_with() {
         let actions = declared(&["CANCEL", "TERMINATE"]);
         let states = declared(&["RUNNABLE"]);
         let statuses = declared(&["SUBMITTED", "RUNNING"]);
         let queue_states = declared(&["ENABLED", "DISABLED"]);
+        let resource_types = declared(&["GPU", "VCPU", "MEMORY"]);
         let service_queue =
             br#"{"jobQueueType":"SAGEMAKER_TRAINING","serviceEnvironmentOrder":[{"order":1}]}"#;
         let compute_queue = br#"{"computeEnvironmentOrder":[{"order":1}]}"#;
@@ -811,6 +838,32 @@ mod tests {
                         .in_request("CreateJobQueue", b"{}"),
                 ),
                 "Invalid job queue state PAUSED. Valid states are [ENABLED, DISABLED].",
+                true,
+            ),
+            (
+                "a resource-requirement type on a SUBMIT's container overrides",
+                enum_value_refusal(
+                    &RefusedEnumValue::new(
+                        "containerOverrides.resourceRequirements.1.member.type",
+                        Some("DISK"),
+                        &resource_types,
+                    )
+                    .in_request("SubmitJob", b"{}"),
+                ),
+                "DISK is not a supported type for resourceRequirement.",
+                false,
+            ),
+            (
+                "the same member on a REGISTRATION, whose frontend wraps it",
+                enum_value_refusal(
+                    &RefusedEnumValue::new(
+                        "containerProperties.resourceRequirements.1.member.type",
+                        Some("DISK"),
+                        &resource_types,
+                    )
+                    .in_request("RegisterJobDefinition", b"{}"),
+                ),
+                "DISK is not a supported type for resourceRequirement.",
                 true,
             ),
         ];

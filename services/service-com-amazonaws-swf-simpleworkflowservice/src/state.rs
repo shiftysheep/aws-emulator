@@ -16,6 +16,12 @@ use std::time::Duration;
 mod lambda_task;
 pub use lambda_task::*;
 
+// The EventBridge events a workflow execution's own state changes are published as. A child
+// module of its own because, like the Lambda task above, it is a part of this store that
+// reaches another service.
+mod execution_events;
+pub use execution_events::*;
+
 use ::aws_smithy_types::DateTime;
 use ::sha2::{Digest, Sha256};
 
@@ -1608,10 +1614,13 @@ impl Execution {
     /// Close this run as `close` describes, as of `at`: the one close event that kind of
     /// close records, and `executionStatus=CLOSED` with the matching `closeStatus`.
     ///
+    /// Answers the `eventId` of the close event it recorded, which is what the state change
+    /// the close publishes is identified by ([`execution_events`]).
+    ///
     /// Reached only through [`Domain::close_run`], which is what also drops the run from
     /// its domain's open-run index and tells its parent run; closing it here alone would
     /// leave those two records disagreeing with this one.
-    fn close(&mut self, at: DateTime, close: RunClose) {
+    fn close(&mut self, at: DateTime, close: RunClose) -> i64 {
         self.status = EXECUTION_STATUS_CLOSED.to_string();
         self.close_status = Some(close.close_status().to_string());
         self.close_timestamp = Some(at);
@@ -1621,10 +1630,11 @@ impl Execution {
         // takes it out of its counter. A decision task scheduled and never answered is
         // still outstanding at the instant the run closes, so it stays counted.
         let child_policy = self.effective_config.child_policy.clone();
-        self.append_event(at, close.event(child_policy));
+        let closed_by = self.append_event(at, close.event(child_policy));
         // No task of a closed run can time out or report again, so the progress reports
         // kept only to measure a live task's heartbeat clock are dropped with the run.
         self.activity_task_heartbeats.clear();
+        closed_by
     }
 
     /// Whether this run's history can take `events` more events and still hold the one
@@ -2560,6 +2570,12 @@ pub struct Domain {
     /// [`new_run_id`]. Strictly increasing and never reused, so no two runs of this
     /// domain can be given the same `runId`.
     pub next_run_sequence: u64,
+    /// The workflow-execution state changes this domain has recorded and not yet published
+    /// onto the account's default event bus ([`ExecutionStateChange`]). Written by the one
+    /// place a run opens ([`Domain::start_run`]) and the one place a run closes
+    /// ([`Domain::close_run`]), drained by the call that answers next
+    /// ([`publish_execution_state_changes`]).
+    pub pending_execution_state_changes: VecDeque<ExecutionStateChange>,
 }
 
 impl Domain {
@@ -2577,6 +2593,7 @@ impl Domain {
             executions: HashMap::new(),
             open_by_workflow_id: HashMap::new(),
             next_run_sequence: 0,
+            pending_execution_state_changes: VecDeque::new(),
         }
     }
 
@@ -2821,7 +2838,7 @@ impl Domain {
             activity_task_heartbeats: HashMap::new(),
         };
 
-        execution.append_event(
+        let started_event_id = execution.append_event(
             at,
             EventAttributes::WorkflowExecutionStarted(Box::new(
                 WorkflowExecutionStartedEventAttributes {
@@ -2853,10 +2870,14 @@ impl Domain {
         // the run begins with exactly one open decision task.
         execution.schedule_decision_task_if_idle(at);
 
-        self.executions
-            .insert((run.workflow_id.clone(), run_id.clone()), execution);
+        let key = (run.workflow_id.clone(), run_id.clone());
+        self.executions.insert(key.clone(), execution);
         self.open_by_workflow_id
             .insert(run.workflow_id, run_id.clone());
+        // The run's status has changed — it now exists and is OPEN — which is the state
+        // change this domain publishes onto the account's default event bus, built off the
+        // stored record this method has just written (see [`execution_events`]).
+        self.record_execution_state_change(&key, started_event_id);
         Some(run_id)
     }
 
@@ -2900,7 +2921,11 @@ impl Domain {
                 parent: execution.parent.clone(),
                 parent_initiated_event_id: execution.parent_initiated_event_id,
             };
-            execution.close(at, close);
+            let closed_by = execution.close(at, close);
+            // The run's status has changed to CLOSED: the state change this domain
+            // publishes onto the account's default event bus, built off the stored record
+            // the close has just written (see [`execution_events`]).
+            self.record_execution_state_change(&key, closed_by);
             self.release_open_run(&key.0, &key.1);
             if applies_child_policy {
                 self.apply_child_policy(&key, &child_policy, at, &mut pending);

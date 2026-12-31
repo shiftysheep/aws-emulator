@@ -879,35 +879,44 @@ async fn an_arn_naming_no_held_identity_is_refused() {
     // another service's resource, IAM resources of other types, an IAM ARN carrying a
     // region, one carrying no account, and one whose name is empty. Every row is at
     // least the 20 characters `arnType` requires, so the boundary validator passes it
-    // to the handler.
+    // to the handler. The CODE follows the reading that rejected the value: an ARN naming
+    // a resource of ANOTHER SERVICE is refused one stage earlier than the identity
+    // readings, in the fixed sentence IAM states for that stage, while every value that
+    // reaches this member's own reading carries the operation's modelled code.
     let invalid = [
-        ("not an ARN at all", "a-string-of-twenty-c".to_string()),
+        ("not an ARN at all", "a-string-of-twenty-c".to_string(), "InvalidInput"),
         (
             "another service's resource",
             "arn:aws:s3:::my-bucket-name/key".to_string(),
+            "ValidationError",
         ),
         (
             "an IAM managed policy",
             format!("arn:aws:iam::{account}:policy/ReadOnly"),
+            "InvalidInput",
         ),
         (
             "an IAM instance profile",
             format!("arn:aws:iam::{account}:instance-profile/Build"),
+            "InvalidInput",
         ),
         (
             "an IAM ARN carrying a region",
             format!("arn:aws:iam:us-east-1:{account}:user/alice"),
+            "InvalidInput",
         ),
         (
             "an IAM ARN carrying no account",
             "arn:aws:iam:::user/alice-with-a-long-name".to_string(),
+            "InvalidInput",
         ),
         (
             "a user ARN with an empty name",
             format!("arn:aws:iam::{account}:user/"),
+            "InvalidInput",
         ),
     ];
-    for (case, candidate) in invalid {
+    for (case, candidate, expected_code) in invalid {
         let (status, body) = granting(&router, &candidate, &["s3"], None).await;
         assert_eq!(
             status, 400,
@@ -915,8 +924,8 @@ async fn an_arn_naming_no_held_identity_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {case:?}: expected the modelled awsQuery code, got {body}"
+            expected_code,
+            "case {case:?}: expected the code of the reading that rejected the value, got {body}"
         );
     }
 

@@ -1294,7 +1294,13 @@ async fn a_pool_write_cannot_assign_a_key_in_the_reserved_namespace() {
                 "case {case_update:?}: the reserved namespace must be refused, got {status} \
                  with {payload}"
             );
-            stored.clone()
+            // The entries both sets share, which are the ones the pool holds
+            // under the same value the new set assigns.
+            stored
+                .iter()
+                .filter(|(key, value)| carried.get(*key) == Some(*value))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
         } else {
             assert_eq!(
                 status, 200,

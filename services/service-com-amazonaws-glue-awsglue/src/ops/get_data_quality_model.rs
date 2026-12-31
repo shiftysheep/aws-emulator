@@ -10,8 +10,9 @@
 //! ([`crate::state::DataQualityProfileEntry`]) — so the read resolves the profile the
 //! `ProfileId` addresses, narrows it to one statistic where the request names one, and
 //! reports the training the clock has reached. A `ProfileId` no run minted is a miss of the
-//! profile this read is addressed by, named in the refusal; a `StatisticId` the profile holds
-//! no datapoint of resolves to no model result at all.
+//! profile this read is addressed by, named in the refusal together with the id that was
+//! looked up; a `StatisticId` the profile holds no datapoint of resolves to no model result at
+//! all, which is the other class this read answers.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -203,16 +204,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         // `ProfileId` is `@required` with `length 1..255`, so reaching here the only question
         // is whether any run of this account minted it. An id the service never handed out
-        // resolves no model to report on, and this read answers that the model RESULT was not
-        // found — the same sentence the narrowing below answers, quoting no part of the
-        // request (RECORDED): the model reads of this surface state one class for every
-        // address they resolve no model at.
+        // resolves NO PROFILE — the address this read is made by — so the refusal names the
+        // profile it could not find and the id it was asked for (RECORDED), which is what
+        // tells a caller a profile was never issued apart from a statistic whose model has
+        // produced nothing yet (the model-result class the narrowing below answers with).
         let Some(profile) = store.data_quality_profile(&input.profile_id) else {
             return Err(GetDataQualityModelErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(
-                        crate::state::messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
-                    ),
+                    message: Some(crate::state::messages::data_profile_not_found(
+                        &input.profile_id,
+                    )),
                     from_federation_source: None,
                 },
             )

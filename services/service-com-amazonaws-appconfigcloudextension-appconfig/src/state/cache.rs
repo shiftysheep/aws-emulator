@@ -99,7 +99,9 @@ impl CachedConfiguration {
     /// The content a read serves: a freeform profile's bytes unchanged, and a feature
     /// flag profile's flags rendered as JSON with NO request context — every flag
     /// resolved exactly as `GetFlag` resolves it for a request that sent no context
-    /// ([`CachedFlag::resolve`]), so the document and the per-flag answer cannot
+    /// ([`CachedFlag::resolve`]) and rendered from that resolution
+    /// ([`ResolvedFlag::document_entry`], which carries the selected variant's name
+    /// beside the flag's own values), so the document and the per-flag answer cannot
     /// disagree.
     ///
     /// Derived on every read rather than stored beside the flags, so the bytes served
@@ -150,6 +152,13 @@ impl CachedConfiguration {
         let digest = Sha256::digest(content);
         let leading = &digest[..REVISION_DIGEST_BYTES];
         ::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(leading)
+    }
+
+    /// Whether this profile holds a FLAG DOCUMENT at all, which is what decides whether a
+    /// flag read of it can answer anything: a profile whose content is not a flag document
+    /// holds no flag under any key, however flag-shaped that content happens to be.
+    pub fn holds_flags(&self) -> bool {
+        matches!(&self.profile, CachedProfile::FeatureFlags(_))
     }
 
     /// The flag `key` of this profile, or `None` when the profile configures no such

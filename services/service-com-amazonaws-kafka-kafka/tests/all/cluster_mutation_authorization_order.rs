@@ -90,6 +90,13 @@ struct Mutation {
     /// What follows the `ClusterArn` path label in the operation's URI.
     suffix: &'static str,
     members: Value,
+    /// Whether the grant for this call can rest on a document attached to the TARGET
+    /// cluster — true for the surface clients CONNECT TO a cluster over, which such a
+    /// document is attached for. A PERMITTED caller is then still refused for a
+    /// target this endpoint holds no cluster under, the document that could grant it
+    /// living on the cluster, where every other mutation reports the absence
+    /// ([`crate::connectivity_absent_cluster_refusal`] owns that answer in full).
+    granted_by_the_targets_own_document: bool,
 }
 
 impl Mutation {
@@ -125,26 +132,32 @@ fn mutations() -> Vec<Mutation> {
             method: "PUT",
             suffix: "/storage",
             members: json!({ "volumeSizeGB": 2000 }),
+            granted_by_the_targets_own_document: false,
         },
         Mutation {
             operation: "UpdateBrokerCount",
             method: "PUT",
             suffix: "/nodes/count",
             members: json!({ "targetNumberOfBrokerNodes": 6 }),
+            granted_by_the_targets_own_document: false,
         },
         Mutation {
             operation: "UpdateMonitoring",
             method: "PUT",
             suffix: "/monitoring",
             members: json!({ "enhancedMonitoring": "PER_BROKER" }),
+            granted_by_the_targets_own_document: false,
         },
         // The call that CONFIGURES the surface clients REACH the cluster over, which
-        // IAM refuses the same way ahead of the service.
+        // IAM refuses the same way ahead of the service — and whose grant a document
+        // attached to that cluster can carry, so a PERMITTED caller handed a target
+        // this endpoint holds no cluster under is refused all the same.
         Mutation {
             operation: "UpdateConnectivity",
             method: "PUT",
             suffix: "/connectivity",
             members: json!({ "connectivityInfo": { "publicAccess": { "type": "DISABLED" } } }),
+            granted_by_the_targets_own_document: true,
         },
     ]
 }
@@ -217,8 +230,10 @@ async fn call_as(
 /// RULE: the decision comes FIRST, so a caller it refuses is told it is not
 /// authorized and nothing about the target — the identical refusal for a cluster
 /// this endpoint holds and for an ARN it holds nothing for — while a caller it
-/// permits reaches the operation's own answer: the not-found sentence for the ARN
-/// nothing is held under, and the update accepted for the cluster that is.
+/// permits reaches the operation's own answer: for an ARN nothing is held under, the
+/// not-found sentence where the grant rests on the caller's own documents and the
+/// resource-policy refusal where it rests on one attached to the target cluster, and
+/// the update accepted for the cluster that is there.
 #[tokio::test]
 async fn an_unauthorized_caller_is_refused_before_the_cluster_is_resolved() {
     let emulator = Emulator::new();
@@ -280,22 +295,35 @@ async fn an_unauthorized_caller_is_refused_before_the_cluster_is_resolved() {
         }
 
         // A caller the decision PERMITS is the one told about the target: the grant
-        // for a cluster mutation of the caller's own account rests on that caller's
-        // own documents, which hold whether or not the cluster is there, so a
+        // for a mutation of any part of a cluster of the caller's own account but the
+        // surface its clients connect to it over rests on that caller's own
+        // documents, which hold whether or not the cluster is there, so a
         // well-formed ARN this endpoint holds no cluster for is answered as the
-        // absence it is.
+        // absence it is — while the connectivity configuration, which a document
+        // attached to the cluster grants, reaches no grant for such a target.
         given_role_inline_policy(&emulator.engine, ROLE, Some(&document("Allow", &action)));
         let missed = call_as(&emulator, SESSION_KEY_ID, &mutation, &absent, &version).await;
-        assert_eq!(
-            (missed.status, missed.error_code(), missed.error_message()),
-            (
+        let expected = match mutation.granted_by_the_targets_own_document {
+            false => (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE,
-                RESOURCE_NOT_FOUND_MESSAGE
+                RESOURCE_NOT_FOUND_MESSAGE.to_string(),
             ),
+            true => (
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED_CODE,
+                no_resource_policy_message(&principal, &action, &absent),
+            ),
+        };
+        assert_eq!(
+            (
+                missed.status,
+                missed.error_code(),
+                missed.error_message().to_string()
+            ),
+            expected,
             "case \"an allow of this action\" / \"an ARN it holds nothing for\" / {operation}: \
-             expected {NOT_FOUND_STATUS} {NOT_FOUND_CODE} {RESOURCE_NOT_FOUND_MESSAGE:?}, \
-             got {} {}",
+             expected {expected:?}, got {} {}",
             missed.status,
             missed.body
         );

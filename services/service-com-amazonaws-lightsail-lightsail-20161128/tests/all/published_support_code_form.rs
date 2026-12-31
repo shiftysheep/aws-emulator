@@ -26,17 +26,17 @@
 //!   `support_code_published_form.rs`); the form a client reads is this one's.
 //! * `Operation$operationDetails` (string) — "Details about the operation
 //!   (Debian-1GB-Ohio-1)" — is a member BESIDE `Operation$resourceName`, which
-//!   already names the resource the entry is keyed to. The entries the
-//!   object-storage plane writes detail the STORE that plane acted on, which it
-//!   holds under a name of its own — published as that name, and
-//!   never a name or an identifier the caller already holds.
+//!   already names the resource the entry is keyed to. A call that acted on that
+//!   one resource has no second party to detail, so its entry details nothing; a
+//!   call that JOINS two resources details, on each entry, the counterpart its
+//!   own resource was joined to — never the name that entry already carries.
 //!
 //! The rows span what the rules generalise over: the KIND of resource that
 //! carries a support code, and so the kind of backing resource the code is keyed
-//! to (a volume, a machine, a store an object-storage plane holds, a key pair the
-//! backing service addresses by name, and the public address a reservation
-//! holds), and, for the detail, the kind of call that plane serves (a create, a
-//! grant, a revoke and a delete).
+//! to (a volume, a machine, the object store a bucket's endpoint serves, a key
+//! pair the backing service addresses by name, and the public address a
+//! reservation holds), and, for the detail, the kind of call that plane serves (a
+//! create, a grant, a revoke and a delete).
 //!
 //! Beside `published_identity_members.rs` and `bucket_store_identity.rs`, which
 //! state what the two members are KEYED to: this suite states the form a client
@@ -76,28 +76,8 @@ const BUNDLE: &str = "nano_3_0";
 /// The plan the published object-storage catalog carries.
 const BUCKET_BUNDLE: &str = "small_1_0";
 
-/// How many hexadecimal characters the object-storage plane's own name for a
-/// store carries after its type prefix — the form the handle a bucket's store is
-/// held under, which `Operation$operationDetails` reports, is published in: the
-/// type-prefixed form every backing resource is addressed by, and none of the
-/// forms a digest or a minted record id is written in.
-const STORE_HANDLE_HEX: usize = 17;
-
 /// How many decimal digits the account a support code names carries.
 const ACCOUNT_DIGITS: usize = 12;
-
-/// Whether `value` is the plane's own name for a store: a store type, a `-` and
-/// [`STORE_HANDLE_HEX`] lowercase hexadecimal characters — no account field, no
-/// name a client chose, and none of the forms a digest or a minted record id is
-/// written in.
-fn is_store_handle(value: &str) -> bool {
-    value.split_once('-').is_some_and(|(prefix, hex)| {
-        !prefix.is_empty()
-            && prefix.chars().all(|c| c.is_ascii_lowercase())
-            && hex.len() == STORE_HANDLE_HEX
-            && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-    })
-}
 
 /// Assert `code` is a support code of the published form — an account of
 /// [`ACCOUNT_DIGITS`] decimal digits, a `/`, and the identifier the service that
@@ -142,7 +122,7 @@ struct Row {
 /// The table: one row per kind of backing resource a support code is keyed to.
 const ROWS: &[Row] = &[
     Row {
-        case: "a bucket, whose store an object-storage plane holds",
+        case: "a bucket, whose object store its endpoint serves under its name",
         kind: Kind::Bucket,
         name: "opaque-code-bucket",
     },
@@ -316,11 +296,11 @@ async fn every_published_support_code_addresses_the_resource_behind_the_record()
     );
 }
 
-/// RULE: every entry the object-storage plane writes details the store it acted
-/// on, by the name that plane holds the store under, and never a resource name
-/// the entry — or its counterpart — already carries as `resourceName`.
+/// RULE: every entry an object-storage call writes details the counterpart the
+/// call joined its resource to, and nothing at all where the call acted on the
+/// one bucket the entry already names as `resourceName`.
 #[tokio::test]
-async fn every_bucket_plane_entry_details_a_store_in_the_opaque_form() {
+async fn every_bucket_plane_entry_details_its_counterpart_or_nothing() {
     let emulator = Emulator::new();
     let bucket = "opaque-detail-bucket";
     let instance = "opaque-detail-host";
@@ -337,9 +317,8 @@ async fn every_bucket_plane_entry_details_a_store_in_the_opaque_form() {
             json!({"bucketName": bucket, "bundleId": BUCKET_BUNDLE}),
         )
         .await;
-    // (the case, the call's entries, the names those entries already carry)
-    let mut answered: Vec<(&str, Value, Vec<&str>)> =
-        vec![("the create of the bucket", created, vec![bucket])];
+    // (the case, the call's entries)
+    let mut answered: Vec<(&str, Value)> = vec![("the create of the bucket", created)];
     for access in ["allow", "deny"] {
         let set = emulator
             .ok(
@@ -354,7 +333,6 @@ async fn every_bucket_plane_entry_details_a_store_in_the_opaque_form() {
                 "a revoke of that access"
             },
             set,
-            vec![bucket, instance],
         ));
     }
     answered.push((
@@ -362,11 +340,9 @@ async fn every_bucket_plane_entry_details_a_store_in_the_opaque_form() {
         emulator
             .ok("DeleteBucket", json!({"bucketName": bucket}))
             .await,
-        vec![bucket],
     ));
 
-    let mut details: BTreeSet<String> = BTreeSet::new();
-    for (case, body, names) in answered {
+    for (case, body) in answered {
         let entries = body["operations"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case}: expected an operations list, got {body:?}"))
@@ -375,6 +351,10 @@ async fn every_bucket_plane_entry_details_a_store_in_the_opaque_form() {
             !entries.is_empty(),
             "case {case}: expected the call to log at least one entry, got {body:?}"
         );
+        // A call that joins the bucket and the instance logs one entry per
+        // resource, each detailing the other; a call that acts on the bucket
+        // alone logs one entry, detailing nothing.
+        let joins_two = entries.len() == 2;
         for entry in entries {
             let detail = entry["operationDetails"]
                 .as_str()
@@ -382,29 +362,24 @@ async fn every_bucket_plane_entry_details_a_store_in_the_opaque_form() {
                     panic!("case {case}: expected the entry to report its detail, got {entry:?}")
                 })
                 .to_string();
-            assert!(
-                is_store_handle(&detail),
-                "case {case}: expected the store the plane acted on, by the name that plane holds \
-                 it under, got {detail:?}"
+            let keyed_to = entry["resourceName"].as_str().unwrap_or_default().to_string();
+            let expected = if !joins_two {
+                String::new()
+            } else if keyed_to == bucket {
+                instance.to_string()
+            } else {
+                bucket.to_string()
+            };
+            assert_eq!(
+                detail, expected,
+                "case {case}: expected the entry keyed to {keyed_to:?} to detail {expected:?}, \
+                 got {entry:?}"
             );
-            for named in &names {
-                assert_ne!(
-                    detail.as_str(),
-                    *named,
-                    "case {case}: the entry details the work beside the resource its \
-                     resourceName names, got {entry:?}"
-                );
-            }
-            details.insert(detail);
+            assert_ne!(
+                detail, keyed_to,
+                "case {case}: the entry details the work beside the resource its resourceName \
+                 names, got {entry:?}"
+            );
         }
     }
-
-    // One bucket, one store: every entry of this bucket's calls details the same
-    // handle, from the create through the delete.
-    assert_eq!(
-        details.len(),
-        1,
-        "case the entries of one bucket's calls: expected every entry to detail the one store \
-         that bucket is held in, got {details:?}"
-    );
 }

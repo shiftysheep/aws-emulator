@@ -189,21 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        if input
-            .next_token
-            .as_deref()
-            .is_some_and(|token| !crate::state::is_issued_provider_service_token(token))
-        {
-            return Err(ListProviderServicesErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some("Invalid nextToken".to_string()),
-                },
-            )
-            .into());
-        }
-
         // A pure read over the catalog, in its own
-        // (`providerName/providerServiceName`) key order.
+        // (`providerName/providerServiceName`) key order. A `nextToken` the boundary
+        // validator accepted is OPAQUE continuation state: the page resumes at the first
+        // catalog key at or after it ([`crate::state::page`]), whether or not this service
+        // is the one that minted it.
         let store = state.lock();
         let (provider_service_summaries, next_token) = crate::state::page(
             store

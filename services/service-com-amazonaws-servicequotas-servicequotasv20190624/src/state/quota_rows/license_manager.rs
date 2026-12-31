@@ -124,5 +124,36 @@ pub(in crate::state) fn license_manager_quotas() -> Vec<QuotaRow> {
         )
         .code("L-F6FC7130")
         .describe(&tracking_description("account")),
+        // The RULESETS of one asset group, published as a hard limit the way the account's own
+        // ruleset plane is, and the license-configuration ASSOCIATIONS of one resource, which
+        // AWS publishes as adjustable. Each row's name, limit and adjustability are the ones
+        // the recorded listing states for its code; neither sentence is among the data
+        // available here, so each carries this service's counted-TOTAL wording around the plane
+        // its own name states (see the module header of [`super`]).
+        quota("License asset rulesets per asset group", 5.0)
+            .code("L-60C1FE55")
+            .fixed()
+            .describe(&total_number_description(
+                "license asset rulesets per asset group",
+            )),
+        quota("License configuration associations per resource", 10.0)
+            .code("L-0B08C8C5")
+            .describe(&total_number_description(
+                "license configuration associations per resource",
+            )),
+        // The ACCOUNTS one organization may have under License Manager — the largest limit this
+        // catalog publishes — and the UPDATES one report generator may take in a day, at the
+        // names and limits the recorded listing states for their codes and in the same
+        // counted-TOTAL wording.
+        quota("Number of accounts per organization for License Manager", 15_000.0)
+            .code("L-FD8F1E79")
+            .describe(&total_number_description(
+                "accounts per organization for License Manager",
+            )),
+        quota("Number of updates for a report generator per day", 25.0)
+            .code("L-908B54DF")
+            .describe(&total_number_description(
+                "updates for a report generator per day",
+            )),
     ]
 }

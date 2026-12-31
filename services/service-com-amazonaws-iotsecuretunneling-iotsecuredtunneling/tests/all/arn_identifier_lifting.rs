@@ -4,13 +4,20 @@
 //!
 //! The rule, asserted over a class of caller-supplied strings rather than over
 //! one request: an identifier is lifted out of a caller string only when that
-//! whole string addresses a tunnel — a well-formed resource ARN (read through
+//! whole string ADDRESSES a tunnel — a well-formed resource ARN (read through
 //! `service_common::arn`, the workspace's one caller-supplied-ARN parse) whose
 //! namespace is the `iot` one a tunnel is addressed in, whose Region label and
 //! account are the ones that own the regional resource, and whose resource is a
-//! `tunnel` carrying an id `TunnelId` admits. A string failing any of those
-//! names no tunnel resource, so the only identifier the request offered is the
-//! string itself and the message names that.
+//! `tunnel` naming an id at all. A string failing any of those names no tunnel
+//! resource, so the only identifier the request offered is the string itself and
+//! the message names that.
+//!
+//! WHAT the id's text is, is not part of that rule: `TunnelId`'s modelled pattern
+//! bounds the `tunnelId` MEMBER an operation takes, while the resource field of a
+//! caller-supplied `resourceArn` is bounded only by `AmazonResourceName`'s own
+//! `@length`. So a tunnel ARN whose resource field carries text no `tunnelId`
+//! member would be accepted with still addresses that tunnel, and the refusal
+//! names the resource the caller addressed rather than the address it wrote.
 //!
 //! Driven over the wire through the `MultiServiceRouter`, for each of the three
 //! ARN-addressed operations (`ListTagsForResource`, `TagResource`,
@@ -134,8 +141,9 @@ async fn an_id_is_lifted_only_out_of_a_string_that_addresses_a_tunnel() {
 
     // `TunnelId`'s modelled pattern, from
     // `smithy_query(query="shape", shape="com.amazonaws.iotsecuretunneling#TunnelId")`:
-    // `^[a-zA-Z0-9_\-+=:]{1,128}$` — so the rows below walk its punctuation,
-    // each published length bound and one past the ceiling.
+    // `^[a-zA-Z0-9_\-+=:]{1,128}$` — so the rows below walk its punctuation and
+    // each published length bound, and then past them, since the resource field
+    // of an ARN is not held to that member's pattern at all.
     let longest_id = "z".repeat(128);
     let too_long_id = "z".repeat(129);
 
@@ -182,6 +190,16 @@ async fn an_id_is_lifted_only_out_of_a_string_that_addresses_a_tunnel() {
             "the longest id the pattern admits",
             format!("arn:aws:iot:{REGION}:{ACCOUNT}:tunnel/{longest_id}"),
             Names::LiftedId(longest_id.clone()),
+        ),
+        (
+            "an id carrying a character no `tunnelId` member would admit",
+            format!("arn:aws:iot:{REGION}:{ACCOUNT}:tunnel/abc def"),
+            Names::LiftedId("abc def".to_string()),
+        ),
+        (
+            "an id one character past that member's length ceiling",
+            format!("arn:aws:iot:{REGION}:{ACCOUNT}:tunnel/{too_long_id}"),
+            Names::LiftedId(too_long_id.clone()),
         ),
         // ---- strings that address NO tunnel: the supplied string is named ----
         (
@@ -241,16 +259,6 @@ async fn an_id_is_lifted_only_out_of_a_string_that_addresses_a_tunnel() {
         (
             "the resource type with no separator",
             format!("arn:aws:iot:{REGION}:{ACCOUNT}:tunnel"),
-            Names::SuppliedString,
-        ),
-        (
-            "an id carrying a character the pattern excludes",
-            format!("arn:aws:iot:{REGION}:{ACCOUNT}:tunnel/abc def"),
-            Names::SuppliedString,
-        ),
-        (
-            "an id one character past the pattern's ceiling",
-            format!("arn:aws:iot:{REGION}:{ACCOUNT}:tunnel/{too_long_id}"),
             Names::SuppliedString,
         ),
         (

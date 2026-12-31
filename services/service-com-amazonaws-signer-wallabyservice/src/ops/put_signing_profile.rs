@@ -22,6 +22,10 @@
 //! `ValidationException` and stores no profile: those keys are the ones
 //! `TagResource` writes, held to the same modelled `TagKey` rule.
 //!
+//! A profile that names a certificate is recorded as a resource USING that
+//! certificate, which is the fact AWS Certificate Manager reports and protects the
+//! certificate by (see [`crate::state::certificate_consumers`]).
+//!
 //! The `platformId` is resolved against the signing-platform catalog
 //! `GetSigningPlatform` / `ListSigningPlatforms` publish: an id that catalog holds
 //! no entry for names no platform, so the create is refused 404
@@ -403,6 +407,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly what a later Get, List or StartSigningJob resolves.
         let profile_name = record.profile_name.clone();
         store.insert_profile(&region, record);
+
+        // The certificate this profile signs with belongs to AWS Certificate
+        // Manager, which reports the resources using one and protects it while any
+        // of them does — and it cannot see this store, so the new profile is
+        // recorded as a consumer of that certificate in the one shared directory
+        // both services reach (`crate::state::certificate_consumers`).
+        crate::state::certificate_consumers::record_certificate_consumers(
+            &*self.engine,
+            &store,
+            &region,
+            &profile_name,
+            now,
+        );
         let stored = store
             .profile(&region, &profile_name)
             .expect("the profile just inserted is in the store");

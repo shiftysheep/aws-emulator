@@ -98,6 +98,14 @@ pub mod body_door;
 /// call says.
 pub mod content_route;
 
+/// What the TAGS a request carries have to satisfy, and how the resource-tagging layer in
+/// front of this endpoint states a refusal of one whose value is past its bound.
+pub mod tag_entry_bounds;
+
+/// The one modelled requirement this endpoint does not apply on the wire: the `@length`
+/// minimum of a message template's attribute values.
+pub mod unenforced_attribute_minimum;
+
 /// How long a signature over a request to this endpoint stays usable, and how a request
 /// presented past that window is refused.
 mod signature_window;
@@ -172,6 +180,57 @@ fn as_this_endpoint_lists_it(violation: &Violation) -> Violation {
         return stated;
     }
     ::service_common::validation_message::in_sorted_enum_order(violation)
+}
+
+/// The member a message template's CONTENT document travels at, on each write that carries
+/// one (`smithy_query(query="operation",operation="CreateMessageTemplate,UpdateMessageTemplate")`),
+/// as a violation path spells a step.
+const MESSAGE_TEMPLATE_CONTENT: &str = "content";
+
+/// Every channel branch that document is written under
+/// (`smithy_query(query="shape",shape="MessageTemplateContentProvider")`: the union declares
+/// `email`, `sms`, `push` and `whatsApp`, one per channel subtype).
+///
+/// The branch is what tells a message template's content from another resource's member of
+/// the same name — a quick response carries its own body at `content.content`, which is not a
+/// message template's content document at all.
+const MESSAGE_TEMPLATE_CONTENT_CHANNELS: &[&str] = &["email", "sms", "push", "whatsApp"];
+
+/// The member carrying the CHECKSUM of that same document
+/// (`smithy_query(query="doc",shape="CreateMessageTemplateVersionRequest",member="messageTemplateContentSha256")`:
+/// "The checksum value of the message template content … calculated by content, language,
+/// `defaultAttributes` and `Attachments` of the message template").
+const MESSAGE_TEMPLATE_CONTENT_SHA256: &str = "messageTemplateContentSha256";
+
+/// Whether a constraint refusal reported at `path` states NO value: the value is a message
+/// template's own CONTENT, or the checksum computed over it.
+///
+/// A template's content is the message text its caller wrote, and this endpoint does not echo
+/// it back in a refusal: a clause about a member inside that document names the member path
+/// and the requirement and nothing else. The model carries that rule itself on nearly every
+/// member of the document — the push, SMS, WhatsApp and email bodies, their subjects, titles
+/// and URLs all target `@sensitive` shapes, which the framework's own walk already withholds
+/// (`smithy_query(query="shape",shape="PushADMMessageTemplateContent,EmailMessageTemplateContent")`)
+/// — and the two members it does not mark are withheld on the same ground: an email header's
+/// `name` is caller content inside that same document, and the content CHECKSUM is computed
+/// from the document, so quoting either discloses what the document holds.
+///
+/// Everything else keeps the value half the framework's walk stored, which is what an AWS
+/// constraint clause quotes.
+///
+/// The legacy Amazon Connect Wisdom view of this same endpoint
+/// (`services/service-com-amazonaws-wisdom-wisdomservice`) needs no copy of this decision: its
+/// model declares no message-template operation at all, so no request it serves can carry
+/// either document.
+fn withholds_refused_value(path: &str) -> bool {
+    if path == MESSAGE_TEMPLATE_CONTENT_SHA256 {
+        return true;
+    }
+    let mut steps = path.split('.');
+    steps.next() == Some(MESSAGE_TEMPLATE_CONTENT)
+        && steps
+            .next()
+            .is_some_and(|channel| MESSAGE_TEMPLATE_CONTENT_CHANNELS.contains(&channel))
 }
 
 /// Every member of this model that declares `@timestampFormat("date-time")`, by the
@@ -268,15 +327,28 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     content_data_plane: data_plane::ContentDataPlane<Eng>,
     /// This service's wire protocol: `restJson1`, with the timestamp members this model
     /// declares `@timestampFormat("date-time")` on ([`DATE_TIME_MEMBERS`]) carried in that
-    /// declared form.
+    /// declared form, and a FAILURE carrying the error shape's own modelled members and
+    /// nothing else.
     ///
     /// The JSON codec resolves a timestamp's wire form from the member schema alone and the
     /// generated schemas carry no member-level format, so the declared one is supplied at
     /// this seam — the workspace's one place that correction lives
-    /// (`service_common::date_time_json`). Held here because
-    /// [`Service::override_protocol`] hands back a borrow, so the protocol is built once,
-    /// at construction, and never per request.
-    protocol: ::service_common::date_time_json::DateTimeRestJson,
+    /// (`service_common::date_time_json`).
+    ///
+    /// The other half is the one `restJson1` states about a failure: the error SHAPE travels
+    /// in `x-amzn-errortype`, so the body carries the shape's own modelled members and no
+    /// discriminator of its own — the `__type` member belongs to the AWS JSON protocol family,
+    /// which has no such header — and a failure with no member value to report is therefore
+    /// the empty JSON document. The framework's shared renderer writes that discriminator into
+    /// every JSON error body, so the correction is taken here, from the workspace's one home
+    /// for it (`service_common::rest_json_error_body`), composed over the timestamp codec
+    /// because this endpoint needs both.
+    ///
+    /// Held here because [`Service::override_protocol`] hands back a borrow, so the protocol
+    /// is built once, at construction, and never per request.
+    protocol: ::service_common::rest_json_error_body::ServedErrorBodyOver<
+        ::service_common::date_time_json::DateTimeRestJson,
+    >,
     /// The SAME shared engine the generated entry threads into every operation.
     ///
     /// Held here because [`Service::can_handle`] decides whether this view holds the
@@ -304,8 +376,8 @@ impl EmulatedService<::engine::InMemoryEngine> {
             create_session_authorization:
                 crate::ops::create_session::CreateSessionAuthorization::new(Arc::clone(&engine)),
             content_data_plane: data_plane::ContentDataPlane::new(Arc::clone(&engine)),
-            protocol: ::service_common::date_time_json::DateTimeRestJson::for_members(
-                DATE_TIME_MEMBERS,
+            protocol: ::service_common::rest_json_error_body::ServedErrorBodyOver::over(
+                ::service_common::date_time_json::DateTimeRestJson::for_members(DATE_TIME_MEMBERS),
             ),
             entry: data_plane::DataPlaneRefusal::new(
                 signature_window::SignatureExpiryDefinition::new(crate::ServiceDefinition::new(
@@ -563,9 +635,10 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // value in the body in the first place.
         //
         // The sentence is stated by the workspace's ONE renderer of an AWS constraint
-        // refusal, `service_common::aws_validation_refusal`: it keeps the framework's
-        // envelope, its member paths, its error count and every other requirement, and
-        // restates only the two renderings that are AWS's rather than the framework's — a
+        // refusal, `service_common::validation_message::aws_validation_refusal_withholding`:
+        // it keeps the framework's envelope, its member paths, its error count and every
+        // other requirement, and restates only the two renderings that are AWS's rather than
+        // the framework's — a
         // `@pattern` quoted without the whole-value anchors a model wraps the service's
         // expression in, and a collection's `@length` clause stated without a value half. A
         // member this model marks `@sensitive` states no value either, which the framework
@@ -573,8 +646,13 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // refused query, prompt or message never travels back in an error body.
         //
         // The one thing chosen here is the ORDER an enumerated type's admissible set is
-        // listed in — see [`in_lexicographic_enum_order`].
-        ::service_common::aws_validation_refusal(&in_lexicographic_enum_order(refusal))
+        // listed in — see [`in_lexicographic_enum_order`] — and WHICH members state no value
+        // at all beside the member path and the requirement ([`withholds_refused_value`]):
+        // the ones carrying a message template's own content, or the checksum over it.
+        ::service_common::validation_message::aws_validation_refusal_withholding(
+            &in_lexicographic_enum_order(refusal),
+            withholds_refused_value,
+        )
     }
 
     fn override_routing_error(

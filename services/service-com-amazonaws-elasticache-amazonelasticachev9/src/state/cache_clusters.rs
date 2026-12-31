@@ -224,24 +224,25 @@ pub struct CacheClusterRecord {
     ///
     /// The port a VPC security group rule guarding this cluster names, so it is
     /// the port the rules guarding it are read against
-    /// ([`crate::state::node_admission`]); the port published beside the name
-    /// ElastiCache's own zone would carry for a cluster this emulator serves no
-    /// wire for; and the port EVERY endpoint of a cache this emulator serves
-    /// publishes, each at an address of its own, because such a cache has to tell
-    /// its endpoints apart by address once the port is a property of the cache
-    /// rather than of this process's sockets
-    /// ([`crate::state::open_cache_data_plane`]).
+    /// ([`crate::state::node_admission`]): the `Port` the create configured ("the
+    /// port number on which each of the cache nodes accepts connections"), or the
+    /// engine's own default where it named none. It is NOT the port this cluster's
+    /// endpoints publish — that is the port the socket serving the cluster was
+    /// assigned ([`crate::state::open_cache_data_plane`]), because a published
+    /// endpoint has to be a pair a connection is accepted at and no socket of this
+    /// process is bound on a port a request named.
     pub engine_port: i32,
     /// The endpoint this emulator PUBLISHES for this cluster once it has opened a
     /// socket for it, which the data plane [`crate::state::cache_data_plane`]
-    /// serves: this cache's own address at the port its engine was configured to
-    /// accept connections on ([`crate::state::open_cache_data_plane`] resolves it).
+    /// serves: the pair that socket ANSWERS at — the host the core bound it on and
+    /// the port the core assigned it ([`crate::state::open_cache_data_plane`]
+    /// resolves it).
     ///
     /// Every endpoint of this cluster is that pair: a published endpoint has to be
     /// one a client can reach, and this is the one it reaches. `None` for
-    /// a cluster this emulator serves no data plane for (a Memcached cluster,
-    /// whose clients speak another protocol, or an engine that vends no
-    /// listeners), which keeps the name ElastiCache's own zone would carry.
+    /// a cluster this emulator opened no socket for (an engine it serves no wire
+    /// for, or one that vends no listeners), which keeps the name ElastiCache's own
+    /// zone would carry.
     pub served_endpoint: Option<ServedEndpoint>,
     /// The digests of the auth tokens that authenticate a client of this cluster;
     /// see [`crate::state::credential_digest`]. Empty for a cluster with no
@@ -400,10 +401,9 @@ impl CacheClusterRecord {
     /// * a node served by a socket of its OWN — every node of a Memcached cluster, which
     ///   replicate nothing — publishes the address that socket's plane answers at
     ///   ([`Self::publish_served_node_endpoint`]);
-    /// * a node of a cluster served by ONE socket is published at the address that plane
+    /// * a node of a cluster served by ONE socket is published at the pair that plane
     ///   answers at ([`CacheClusterRecord::served_endpoint`], the pair
-    ///   [`crate::state::open_cache_data_plane`] resolved), carrying the port its cache's
-    ///   engine was configured on;
+    ///   [`crate::state::open_cache_data_plane`] resolved);
     /// * and a node this emulator has opened no socket for yet is published at an
     ///   address of this emulator's own derived from the name ElastiCache gives it;
     ///   see [`Self::configuration_endpoint_address`].

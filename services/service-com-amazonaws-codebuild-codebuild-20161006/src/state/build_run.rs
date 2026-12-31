@@ -69,7 +69,7 @@ use super::{
     artifact_upload, build_cache, build_secrets, build_source, now_millis, BuildRun, BuildSeed,
     ComAmazonawsCodebuildCodebuild20161006State,
 };
-use crate::ops::types::{Build, BuildArtifacts, BuildPhase, PhaseContext, ProjectArtifacts};
+use crate::ops::types::{Build, BuildArtifacts, PhaseContext, ProjectArtifacts};
 
 /// What a build whose run did not come back at all reports, as the phase that provisions it
 /// states the condition. AWS publishes no sentence for it — a real build environment is a
@@ -667,6 +667,10 @@ async fn withheld_log_delivery(
 /// workspace's one vended-logs write (`::service_common::cloudwatch_logs`). A build whose
 /// delivery is DISABLED names no group or stream and nothing is delivered.
 ///
+/// Each record is delivered as the LINE it is, terminated by its newline
+/// ([`super::build_log_lines::delivered_events`]), so a consumer that reassembles the log out
+/// of the event messages reads it back as the build wrote it.
+///
 /// Whether the build's service role lets CodeBuild deliver there at all is decided before the
 /// build runs ([`withheld_log_delivery`]), so a build that got this far has a stream its role
 /// may write.
@@ -686,43 +690,12 @@ async fn deliver_log(
     else {
         return;
     };
-    ::service_common::cloudwatch_logs::delivered_over(callback, region, group, stream, records)
+    let events = super::build_log_lines::delivered_events(records);
+    ::service_common::cloudwatch_logs::delivered_over(callback, region, group, stream, &events)
         .await;
 }
 
-/// The lines the build's AGENT contributes to its log for `phases`: the state each phase it
-/// reached ended in, and the context a phase that did not succeed carries.
-///
-/// A CodeBuild log is not only what the commands wrote: the agent writes the phase
-/// transitions and the context of a phase that failed into the same stream, which is what
-/// makes the log readable as the account of why a build ended as it did — including a build
-/// whose commands never ran, whose whole account is the phase that stopped it. The two lines
-/// are the agent's own (`Phase complete: <phase> State: <state>` and `Phase context status
-/// code: <code> Message: <message>`); every value in them is the phase's own. A phase whose
-/// context reports NOTHING (the empty context a phase that ended cleanly carries) has
-/// nothing for the second line to say, so none is written for it.
-fn agent_lines(phases: &[BuildPhase]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for phase in phases {
-        let Some(phase_type) = phase.phase_type.as_deref() else {
-            continue;
-        };
-        if let Some(state) = phase.phase_status.as_deref() {
-            lines.push(format!("Phase complete: {phase_type} State: {state}"));
-        }
-        for context in phase.contexts.iter().flatten() {
-            let status_code = context.status_code.clone().unwrap_or_default();
-            let message = context.message.clone().unwrap_or_default();
-            if status_code.is_empty() && message.is_empty() {
-                continue;
-            }
-            lines.push(format!(
-                "Phase context status code: {status_code} Message: {message}"
-            ));
-        }
-    }
-    lines
-}
+
 
 /// What to record for one claimed build, WHATEVER its run came to: what the run answered
 /// ([`perform`]), and the build's own `FAULT` when the task performing it was LOST.
@@ -988,17 +961,17 @@ async fn perform<Eng: Send + Sync + 'static>(
             };
         }
     };
-    // What the commands wrote, and what the agent says about the phases they ran in, goes
+    // What the commands wrote, and what the runner says about the phases they ran in, goes
     // where the build says its output goes — before anything else is decided about the
     // build: the log is how a client reads WHY a build ended as it did, including a build
-    // that ended at the phase that just failed. A value the environment RESOLVED is withheld
-    // from what is delivered, however a command of the build came to write it
+    // that ended at the phase that just failed. The two are already ONE account, in the order
+    // the build produced it ([`super::run_commands`] writes the runner's own lines around
+    // each phase's output). A value the environment RESOLVED is withheld from what is
+    // delivered, however a command of the build came to write it
     // ([`build_secrets::masked_records`]).
-    let mut records = run.written.clone();
-    records.extend(agent_lines(&run.phases));
     let records = build_secrets::masked_records(
         &[&resolved_variables, &resolved_spec_variables],
-        &records,
+        &run.written,
     );
     // As WHOM this build writes everything it puts in the object store: the role it runs as,
     // and the session CodeBuild assumes that role in for it — the same principal every other

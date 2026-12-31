@@ -56,7 +56,6 @@ use ec2::state::{
     IP_ADDRESS_TYPE_DUALSTACK, IP_ADDRESS_TYPE_IPV4, IP_ADDRESS_TYPE_IPV6,
     SecurityGroupSpec,
     SubnetSpec, TRANSITION_DELAY, availability_zones_in_region,
-    instance_connect_endpoint_dns_name, instance_connect_endpoint_fips_dns_name,
     instance_connect_endpoint_id_is_well_formed,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -69,7 +68,7 @@ use super::ec2_query::{
 use super::wire::{child, child_text, document};
 
 /// The Region every call here is signed for; the zone names and ids the assertions use are
-/// derived from it, and it is the Region the endpoints' ARNs and DNS names name.
+/// derived from it, and it is the Region the endpoints' ARNs name.
 const REGION: &str = "us-east-1";
 
 /// The IPv6 CIDR block the dual-stack and the IPv6-only seeded subnets carry.
@@ -305,8 +304,15 @@ struct EndpointRow {
     arn: String,
     owner_id: String,
     state: String,
-    dns_name: String,
-    fips_dns_name: String,
+    /// Which of the two hostname members the body publishes, by their wire names — EMPTY for
+    /// an endpoint that announces none, which is what this emulator reports.
+    published_names: Vec<String>,
+    /// "The message for the current state" as the body carries it: `None` when the member is
+    /// absent and `Some("")` for the empty message AWS reports while nothing has failed.
+    state_message: Option<String>,
+    /// The interface ids of `networkInterfaceIdSet`: `None` when the member is absent and
+    /// `Some(vec![])` for the empty set.
+    network_interface_ids: Option<Vec<String>>,
     vpc_id: String,
     subnet_id: String,
     availability_zone: String,
@@ -364,8 +370,15 @@ fn endpoint_rows(case: &str, body: &str) -> Vec<EndpointRow> {
             arn: text_of(node, "instanceConnectEndpointArn"),
             owner_id: text_of(node, "ownerId"),
             state: text_of(node, "state"),
-            dns_name: text_of(node, "dnsName"),
-            fips_dns_name: text_of(node, "fipsDnsName"),
+            published_names: ["dnsName", "fipsDnsName"]
+                .into_iter()
+                .filter(|member| child(node, member).is_some())
+                .map(str::to_string)
+                .collect(),
+            state_message: child(node, "stateMessage")
+                .map(|message| message.text().unwrap_or_default().to_string()),
+            network_interface_ids: child(node, "networkInterfaceIdSet")
+                .map(|_| set_items(node, "networkInterfaceIdSet")),
             vpc_id: text_of(node, "vpcId"),
             subnet_id: text_of(node, "subnetId"),
             availability_zone: text_of(node, "availabilityZone"),
@@ -457,8 +470,11 @@ async fn a_created_endpoint_round_trips_through_the_describe() {
         ),
         owner_id: engine::EMULATOR_ACCOUNT_ID.to_string(),
         state: STATE_CREATE_IN_PROGRESS.to_string(),
-        dns_name: created.dns_name.clone(),
-        fips_dns_name: created.fips_dns_name.clone(),
+        // No hostname is announced for an endpoint being created, and the two members AWS
+        // sends empty at that point are sent — present and empty, not absent.
+        published_names: Vec::new(),
+        state_message: Some(String::new()),
+        network_interface_ids: Some(Vec::new()),
         vpc_id: fixture.vpc_id.clone(),
         subnet_id: fixture.ipv4_subnet.clone(),
         availability_zone: zones[0].zone_name.clone(),
@@ -485,21 +501,14 @@ async fn a_created_endpoint_round_trips_through_the_describe() {
         "case {case:?}: a created endpoint carries a create time, got {created:?}"
     );
 
-    // The DNS names are DERIVED from the endpoint's id and the Region it was created in,
-    // which is what makes them stable across reads and unique per endpoint.
-    for (member, value) in [
-        ("dnsName", &created.dns_name),
-        ("fipsDnsName", &created.fips_dns_name),
-    ] {
+    // The DNS names are NOT published: this emulator serves no EC2 Instance Connect Endpoint
+    // data plane, so an endpoint announces no hostname a client could resolve to it.
+    for member in ["dnsName", "fipsDnsName"] {
         assert!(
-            value.starts_with(&format!("{}.", created.id)) && value.contains(REGION),
-            "case {case:?}: expected {member} to name the endpoint and the Region, got {value:?}"
+            !created.published_names.iter().any(|name| name == member),
+            "case {case:?}: expected no {member} on a created endpoint, got {created:?}"
         );
     }
-    assert_ne!(
-        created.dns_name, created.fips_dns_name,
-        "case {case:?}: the FIPS name is a different name, got {created:?}"
-    );
 
     // RULE 1: the describe reports the store, so it answers exactly what was stored — and
     // reading twice does not change it.
@@ -520,7 +529,7 @@ async fn a_created_endpoint_round_trips_through_the_describe() {
         );
     }
 
-    // A second endpoint gets its own id, ARN and DNS names.
+    // A second endpoint gets its own id and ARN.
     let other = create_endpoint(
         &fixture.router,
         "a second endpoint in the dual-stack subnet",
@@ -532,8 +541,8 @@ async fn a_created_endpoint_round_trips_through_the_describe() {
         "two endpoints must not share an id, got {other:?} and {created:?}"
     );
     assert_ne!(
-        other.dns_name, created.dns_name,
-        "two endpoints must not share a DNS name, got {other:?} and {created:?}"
+        other.arn, created.arn,
+        "two endpoints must not share an ARN, got {other:?} and {created:?}"
     );
     // The endpoint's network facts come from its SUBNET, not from the request.
     assert_eq!(
@@ -1430,58 +1439,6 @@ async fn a_replay_may_name_the_same_security_groups_in_any_order() {
     );
 }
 
-/// One row of the DNS-suffix table: a Region and the DNS suffix its partition publishes.
-///
-/// The suffixes are the `dnsSuffix` each partition publishes in the AWS SDK partition
-/// metadata (`endpoints.json`), the same source the crate's `NON_COMMERCIAL_PARTITIONS`
-/// table names: `aws` and `aws-us-gov` `amazonaws.com`, `aws-cn` `amazonaws.com.cn`,
-/// `aws-iso` `c2s.ic.gov`, `aws-iso-b` `sc2s.sgov.gov`, `aws-iso-e` `cloud.adc-e.uk`,
-/// `aws-iso-f` `csp.hci.ic.gov`. Every partition is covered, not only the Region the rest
-/// of this suite calls in.
-const DNS_SUFFIX_TABLE: [(&str, &str); 7] = [
-    ("eu-central-1", "amazonaws.com"),
-    ("cn-northwest-1", "amazonaws.com.cn"),
-    ("us-gov-east-1", "amazonaws.com"),
-    ("us-iso-west-1", "c2s.ic.gov"),
-    ("us-isob-east-1", "sc2s.sgov.gov"),
-    ("us-isof-south-1", "csp.hci.ic.gov"),
-    ("eu-isoe-west-1", "cloud.adc-e.uk"),
-];
-
-/// An endpoint's `DnsName` and `FipsDnsName` name the endpoint, the Region it was created
-/// in, and the DNS suffix of THAT REGION'S PARTITION — so an endpoint outside the
-/// commercial partition does not report a commercial name. This is the rule the created
-/// endpoint's names in [`a_created_endpoint_round_trips_through_the_describe`] are one row
-/// of; the table below spans every partition the crate knows.
-#[test]
-fn the_endpoint_dns_names_carry_the_regions_partition_suffix() {
-    let endpoint_id = format!("{INSTANCE_CONNECT_ENDPOINT_ID_PREFIX}0123456789abcdef0");
-    assert!(
-        instance_connect_endpoint_id_is_well_formed(&endpoint_id),
-        "the table's endpoint id must be a well-formed one, got {endpoint_id:?}"
-    );
-
-    for (region, suffix) in DNS_SUFFIX_TABLE {
-        let plain = instance_connect_endpoint_dns_name(&endpoint_id, region);
-        let fips = instance_connect_endpoint_fips_dns_name(&endpoint_id, region);
-        for (member, name) in [("DnsName", &plain), ("FipsDnsName", &fips)] {
-            assert!(
-                name.starts_with(&format!("{endpoint_id}.")),
-                "case {region:?}/{member}: expected the name to start with the endpoint id \
-                 {endpoint_id:?}, got {name:?}"
-            );
-            assert!(
-                name.ends_with(&format!(".{region}.{suffix}")),
-                "case {region:?}/{member}: expected the name to end in the Region and its \
-                 partition's DNS suffix {suffix:?}, got {name:?}"
-            );
-        }
-        assert_ne!(
-            plain, fips,
-            "case {region:?}: the FIPS name is a different name from the plain one"
-        );
-    }
-}
 
 // ---------------------------------------------------------------------------
 // RULE 6: a delete starts a clock-owed deletion of the endpoint it names

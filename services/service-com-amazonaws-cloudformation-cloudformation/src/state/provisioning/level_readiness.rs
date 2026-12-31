@@ -92,6 +92,10 @@ pub(super) async fn settle(
                     region,
                     &pending.physical_resource_id,
                     Some(&pending.declared),
+                    // Nothing of a CREATE is carried out as an operation of the owning
+                    // service's own, so there is no operation this wait asks about
+                    // ([`Stabilising::awaited_operation`]).
+                    None,
                     // This level's resources were just CREATED by this walk, so there is no
                     // previous configuration anything could be put back to
                     // ([`super::StackProvenance::putting_back`]).
@@ -144,8 +148,9 @@ pub(super) async fn settle(
                     physical_resource_id: pending.physical_resource_id.clone(),
                     reported_state: state,
                     // The wait is the OWNING SERVICE's answer about the resource, so there is
-                    // no provider request it is for.
+                    // no provider request it is for, and no operation of its own either.
                     provider_request: None,
+                    awaited_operation: None,
                 });
                 ResourceTransition::record_completed(
                     &mut outcome.transitions,

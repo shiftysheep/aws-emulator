@@ -246,7 +246,7 @@ fn a_commit_adds_its_rows_to_what_another_writer_committed_meanwhile() {
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 for door in DOORS {
                     let cluster = provisioned(&router, door.cluster, door.secret).await;
                     let mut session =

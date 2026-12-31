@@ -3,12 +3,12 @@
 //! The EXPRESSION a constraint report quotes for a member whose `@pattern` opens with a
 //! negative look-ahead, over the `awsJson1_1` wire.
 //!
-//! The rule under test: a clause about a NAMED member quotes the `@pattern` the model
-//! spells for it, look-around and anchors included — a look-around is positioned by the
-//! anchor it stands behind, so an expression without it describes another language than the
-//! constraint enforces. The constraint SET of a list's ELEMENT is the one clause that
-//! quotes it one step short: a set states the characters the element shape admits, so the
-//! look-ahead holding the reserved `aws:` namespace back from a caller is left out of it.
+//! The rule under test: a clause about a member whose `@pattern` opens with a negative
+//! look-ahead quotes the expression the model spells for it, look-around and anchors
+//! included — a look-around is positioned by the anchor it stands behind, so an expression
+//! without it describes another language than the constraint enforces. That holds wherever
+//! the clause stands: about a NAMED member, and inside the constraint SET a list's ELEMENT
+//! is stated by.
 //!
 //! `TagKey` (`smithy_query(query="shape", shape="TagKey")`:
 //! `^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$`) is the one shape of this service whose
@@ -34,12 +34,9 @@ use crate::delivery_stream_tags::{create_tagged, owned};
 // both suites state one constraint in one sentence.
 use crate::refusal_messages::must_match;
 
-/// `TagKey`'s expression as a clause about a NAMED member quotes it: the model's own text.
+/// `TagKey`'s expression as a clause quotes it, wherever that clause stands: the model's
+/// own text.
 const SPELLED: &str = r"^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
-
-/// The same expression as the constraint SET of a list's element quotes it: the characters
-/// alone, without the look-ahead the model spells in front of them.
-const IN_AN_ELEMENT_SET: &str = r"^[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
 
 /// A tag key the constraint does not admit, one way per row.
 struct KeyCase {
@@ -97,7 +94,7 @@ struct Request {
 }
 
 #[tokio::test]
-async fn a_named_member_quotes_the_expression_the_model_spells_and_an_element_set_drops_its_look_ahead(
+async fn every_clause_quotes_the_expression_the_model_spells(
 ) {
     let emulator = Emulator::new();
     create_tagged(&emulator, "quoted-pattern", &owned(&[("env", "prod")])).await;
@@ -105,14 +102,14 @@ async fn a_named_member_quotes_the_expression_the_model_spells_and_an_element_se
     for case_row in keys_outside_the_constraint() {
         let key = case_row.key.as_str();
         // Every member that takes a tag key, as a list ELEMENT and as a NAMED member: the
-        // quoted expression is the SHAPE's, so the member may not change which expression
-        // is quoted — only an element SET states it without the look-ahead.
+        // quoted expression is the SHAPE's, so neither the member nor the kind of clause
+        // changes which expression is quoted.
         let mut requests: Vec<Request> = vec![
             Request {
                 operation: "UntagDeliveryStream",
                 body: json!({ "DeliveryStreamName": "quoted-pattern", "TagKeys": [key] }),
                 quotes_the_expression: true,
-                quoted_as: IN_AN_ELEMENT_SET,
+                quoted_as: SPELLED,
             },
             Request {
                 operation: "TagDeliveryStream",
@@ -151,6 +148,54 @@ async fn a_named_member_quotes_the_expression_the_model_spells_and_an_element_se
                 request.quotes_the_expression
             );
         }
+    }
+}
+
+/// RULE, as the WHOLE sentence a client reads: the constraint set a list element is stated
+/// by quotes the modelled expression, look-ahead included — so the language the refusal
+/// advertises is the one the operation enforces, and a key the quoted expression admits is
+/// never refused by it.
+///
+/// The rows differ along the way the element breaks the element shape's constraints: a
+/// character the class leaves out, the reserved prefix the look-ahead excludes, and a length
+/// past the bound — every one of which is stated by the same set.
+#[tokio::test]
+async fn the_element_set_sentence_quotes_the_modelled_expression() {
+    let emulator = Emulator::new();
+    create_tagged(&emulator, "element-set-sentence", &owned(&[("env", "prod")])).await;
+
+    // The sentence as AWS words it for this refusal class, spelled out here in full rather
+    // than built from the code under test: the count, the list member the element was
+    // submitted at, and `TagKey`'s whole constraint set — its `@length` bounds and the
+    // `@pattern` the model spells (`smithy_query(query="shape", shape="TagKey")`).
+    let expected = "1 validation error detected: Value at 'tagKeys' failed to satisfy \
+                    constraint: Member must satisfy constraint: [Member must have length \
+                    less than or equal to 128, Member must have length greater than or \
+                    equal to 1, Member must satisfy regular expression pattern: \
+                    ^(?!aws:)[\\p{L}\\p{Z}\\p{N}_.:\\/=+\\-@%]*$]";
+
+    for (case, key) in [
+        ("a character the class leaves out", "bad*key".to_string()),
+        ("the reserved prefix the look-ahead excludes", "aws:owner".to_string()),
+        ("one character past the length ceiling", "k".repeat(129)),
+    ] {
+        let (status, refused) = emulator
+            .call(
+                "UntagDeliveryStream",
+                json!({ "DeliveryStreamName": "element-set-sentence", "TagKeys": [key] }),
+            )
+            .await;
+        assert_eq!(status, 400, "case {case:?}: got {status} {refused:?}");
+        let code = error_code(&refused);
+        assert_eq!(
+            code, "ValidationException",
+            "case {case:?}: expected the request-shape code, got {code:?} in {refused:?}"
+        );
+        let message = error_message(&refused);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
     }
 }
 

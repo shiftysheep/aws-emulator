@@ -450,18 +450,17 @@ fn replication_update_body(region: &str, account: &str) -> Value {
 
 /// RULE 2: the replicator surface states behind its framing of the parameter at fault the
 /// refusals it makes about one — the version an unresolvable `ReplicatorArn`
-/// leaves naming nothing, the version a replicator has moved past, and the reference its
-/// READERS resolve no replicator for, which carries the service's one absence sentence
-/// behind that same framing whatever the ARN spells and whether or not this endpoint ever
-/// held the replicator, where the cluster-keyed families of rule 1 state that sentence alone.
+/// leaves naming nothing and the version a replicator has moved past — while the reference
+/// its READERS resolve no replicator for carries the service's one absence sentence WHOLE,
+/// exactly as the cluster-keyed families of rule 1 state it, whatever the ARN spells and
+/// whether or not this endpoint ever held the replicator.
 #[tokio::test]
 async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
     let emulator = Emulator::new();
     let unreadable_version = parameter_fault_only(CURRENT_VERSION_MEMBER);
-    // The absence of the replicator the ARN names is the service's one sentence, behind this
-    // surface's own framing of the member that carried the reference, which `invalidParameter`
-    // names beside it.
-    let absent = format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}");
+    // The absence of the replicator the ARN names is the service's one sentence, whole, with
+    // the member that carried the reference named in `invalidParameter` alone.
+    let absent = RESOURCE_NOT_FOUND.to_string();
 
     // Every way a well-formed replicator ARN can name no replicator of the endpoint
     // asked, as `(case, ARN, the endpoint's Region, the account the ARN names)`.

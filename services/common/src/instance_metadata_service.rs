@@ -46,6 +46,7 @@
 //! no network to reach one over.
 
 use ::std::fmt::Debug;
+use ::std::time::SystemTime;
 
 use crate::posix_shell_session::{EnvironmentPrograms, ProgramFiles, ProgramOutcome};
 
@@ -82,6 +83,84 @@ pub const METADATA_TOKEN_HEADER: &str = "x-aws-ec2-metadata-token";
 /// The prefix of every metadata path that publishes a node FACT.
 pub const METADATA_PREFIX: &str = "/latest/meta-data";
 
+/// The path under [`METADATA_PREFIX`] that lists the role a workload runs as, and under which
+/// that role's own credentials are published ("the role name" / "the temporary security
+/// credentials associated with the role", Amazon EC2 User Guide, "Instance metadata
+/// categories").
+pub const SECURITY_CREDENTIALS_PREFIX: &str = "iam/security-credentials";
+
+/// What the `Code` of a served credential document carries, and the `Type` of credential it
+/// is, as AWS's own document spells them.
+pub const ROLE_CREDENTIALS_SUCCESS: &str = "Success";
+/// See [`ROLE_CREDENTIALS_SUCCESS`].
+pub const ROLE_CREDENTIALS_TYPE: &str = "AWS-HMAC";
+
+/// The CREDENTIAL a metadata service publishes for the role a workload runs as: the session
+/// some service of this emulator holds for that role, and when it was minted and stops being
+/// valid.
+///
+/// Carries no debug form: what a reading of it answers is a credential, so there is no
+/// formatting of this type for one to reach a log through.
+pub struct RoleCredentials<'a> {
+    /// The access key id, which is where the service serving a call reads WHO made it.
+    pub access_key_id: &'a str,
+    /// Its secret.
+    pub secret_access_key: &'a str,
+    /// The session token a temporary credential is served only with.
+    pub session_token: &'a str,
+    /// When the session was minted, which the document's `LastUpdated` carries.
+    pub issued_at: SystemTime,
+    /// When it stops being valid, which its `Expiration` carries — `None` for a session whose
+    /// holder knows no expiry, whose document then states none rather than an invented one.
+    pub expires_at: Option<SystemTime>,
+}
+
+/// The DOCUMENT a metadata service serves under the role's own name
+/// ([`SECURITY_CREDENTIALS_PREFIX`]), as AWS's own document carries it.
+///
+/// ONE statement of those member names and of the two words above, for every node and
+/// environment of this emulator that publishes a role's credentials to the workload running as
+/// it: a service that composed its own would drift from the others on a member name, on the
+/// `Code` a client checks, or on the timestamp form it renders.
+#[must_use]
+pub fn role_credentials_document(credentials: &RoleCredentials<'_>) -> String {
+    let mut document = ::serde_json::Map::new();
+    document.insert("Code".to_string(), ROLE_CREDENTIALS_SUCCESS.into());
+    document.insert(
+        "LastUpdated".to_string(),
+        metadata_timestamp(credentials.issued_at).into(),
+    );
+    document.insert("Type".to_string(), ROLE_CREDENTIALS_TYPE.into());
+    document.insert(
+        "AccessKeyId".to_string(),
+        credentials.access_key_id.to_string().into(),
+    );
+    document.insert(
+        "SecretAccessKey".to_string(),
+        credentials.secret_access_key.to_string().into(),
+    );
+    document.insert(
+        "Token".to_string(),
+        credentials.session_token.to_string().into(),
+    );
+    if let Some(expires_at) = credentials.expires_at {
+        document.insert(
+            "Expiration".to_string(),
+            metadata_timestamp(expires_at).into(),
+        );
+    }
+    ::serde_json::Value::Object(document).to_string()
+}
+
+/// An instant as a metadata document stamps one: the `date-time` form every timestamp this
+/// emulator publishes travels in.
+#[must_use]
+pub fn metadata_timestamp(at: SystemTime) -> String {
+    ::aws_smithy_types::DateTime::from(at)
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_default()
+}
+
 /// The status the client exits with when it could not connect to the address at all
 /// (`CURLE_COULDNT_CONNECT`), which is what a node whose metadata endpoint is turned off
 /// answers: there is nothing listening for it.
@@ -110,7 +189,6 @@ pub const WRITE_ERROR: i32 = 23;
 
 /// How many bytes one session token is minted out of.
 const TOKEN_BYTES: usize = 32;
-
 /// The statuses a node's metadata service ANSWERS a request with, which is what a client asked
 /// to report the response code reports and what `-f`/`--fail` decides on. They are the ones the
 /// Amazon EC2 User Guide publishes for the service ("Instance metadata and user data", the
@@ -125,13 +203,13 @@ const TOKEN_BYTES: usize = 32;
 ///   leaves the service unable to serve it;
 /// * a token request carrying a forwarding header is forbidden, the service's own defence
 ///   against a request that reached it through a proxy ([`FORWARDED_FOR_HEADER`]).
-const SERVED: u16 = 200;
-const BAD_REQUEST: u16 = 400;
+pub const SERVED: u16 = 200;
+pub const BAD_REQUEST: u16 = 400;
 const UNAUTHORIZED: u16 = 401;
 const FORBIDDEN: u16 = 403;
-const NOT_FOUND: u16 = 404;
-const METHOD_NOT_ALLOWED: u16 = 405;
-const SERVICE_UNAVAILABLE: u16 = 503;
+pub const NOT_FOUND: u16 = 404;
+pub const METHOD_NOT_ALLOWED: u16 = 405;
+pub const SERVICE_UNAVAILABLE: u16 = 503;
 
 /// The header a proxy names the client it forwarded a request for in.
 ///
@@ -151,11 +229,11 @@ pub const FIRST_ERROR_STATUS: u16 = 400;
 
 /// The media type the metadata service serves every value as, which is what a client asked for
 /// the media type of the answer reports.
-const SERVED_MEDIA_TYPE: &str = "text/plain";
+pub const SERVED_MEDIA_TYPE: &str = "text/plain";
 
 /// The method a read is made with, and the one a session token is asked for with.
-const GET_METHOD: &str = "GET";
-const PUT_METHOD: &str = "PUT";
+pub const GET_METHOD: &str = "GET";
+pub const PUT_METHOD: &str = "PUT";
 
 /// The lifetimes a token request may state, in seconds: the header's value is "the lifetime of
 /// the token, in seconds. The maximum is 21,600 seconds (6 hours)", and the shortest one a
@@ -222,7 +300,11 @@ pub fn metadata_client(published: Box<dyn PublishedInstanceMetadata>) -> Box<dyn
 /// a token. Nothing derives it from the node — a token is a credential of the session, not a
 /// fact of the node — and `None` is a token that was not minted at all rather than a
 /// predictable one.
-fn minted_token() -> Option<String> {
+///
+/// The ONE mint of this interface's tokens, for every node and environment of this emulator
+/// that answers the token path.
+#[must_use]
+pub fn minted_token() -> Option<String> {
     let mut bytes = [0_u8; TOKEN_BYTES];
     ::aws_lc_rs::rand::fill(&mut bytes).ok()?;
     Some(::aws_smithy_types::base64::encode(bytes))

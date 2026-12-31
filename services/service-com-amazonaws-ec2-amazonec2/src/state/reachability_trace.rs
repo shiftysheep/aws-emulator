@@ -129,6 +129,11 @@ pub struct PathTrace {
     /// (`$ForwardPathComponents`): the hops this trace walked, in the order the packet meets
     /// them, with the explanation of a packet that stopped attached to the hop it stopped at.
     pub forward_path_components: Vec<PathComponent>,
+    /// "The components in the path from destination to source"
+    /// (`NetworkInsightsAnalysis$ReturnPathComponents`): the hops the REPLY crosses, which a
+    /// packet that got through has and one that stopped on the way does not — empty for every
+    /// trace that reached no destination.
+    pub return_path_components: Vec<PathComponent>,
     /// "The explanations" (`$Explanations`) — empty for a packet that got through.
     ///
     /// Each one names the COMPONENT that stopped the packet, the packet's own fields and the
@@ -354,19 +359,60 @@ struct PathWalk {
     components: Vec<PathComponent>,
     /// "The explanations" (`$Explanations`).
     explanations: Vec<Explanation>,
+    /// The packet this walk follows, as every hop of it reports that packet
+    /// ("the inbound header" / "the outbound header", `PathComponent$InboundHeader` /
+    /// `$OutboundHeader`). ONE packet crosses the whole path and this trace rewrites no
+    /// address on the way, so both headers of every hop are this one description of it, and a
+    /// hop that states its own keeps it.
+    header: Option<AnalysisPacketHeader>,
+    /// The subnet and the VPC the hops being pushed sit in ("the subnet" / "the component
+    /// VPC", `PathComponent$Subnet` / `$Vpc`), as the components that name them: a hop is
+    /// reported with the network it is part of, so a client reads WHERE on the path each
+    /// component sits. Set to the end of the path whose side is being walked
+    /// ([`PathWalk::walking_at`]).
+    subnet: Option<AnalysisComponent>,
+    /// The VPC of [`PathWalk::subnet`].
+    vpc: Option<AnalysisComponent>,
 }
 
 impl PathWalk {
     /// Add one hop, numbered by its POSITION in the walk: "the sequence number"
     /// (`PathComponent$SequenceNumber`) counts the hops from one, so a caller reading the
     /// forward path meets them in the order the packet did and no hop can be numbered twice.
+    ///
+    /// The members every hop of one walk shares — the packet it carries and the network the
+    /// hop sits in — are filled in here where the hop itself states none, so no builder can
+    /// forget them and no two builders can state them differently.
     fn hop(&mut self, component: PathComponent) {
         let sequence_number = i32::try_from(self.components.len().saturating_add(1))
             .unwrap_or(i32::MAX);
-        self.components.push(PathComponent {
-            sequence_number: Some(sequence_number),
-            ..component
-        });
+        let mut component = component;
+        component.sequence_number = Some(sequence_number);
+        if component.inbound_header.is_none() {
+            component.inbound_header.clone_from(&self.header);
+        }
+        if component.outbound_header.is_none() {
+            component.outbound_header.clone_from(&self.header);
+        }
+        if component.subnet.is_none() {
+            component.subnet.clone_from(&self.subnet);
+        }
+        if component.vpc.is_none() {
+            component.vpc.clone_from(&self.vpc);
+        }
+        self.components.push(component);
+    }
+
+    /// Say which END of the path the hops pushed from here on sit at, so each of them reports
+    /// that end's subnet and VPC ([`PathWalk::subnet`]).
+    fn walking_at(
+        &mut self,
+        store: &ComAmazonawsEc2Amazonec2State,
+        endpoint: &PathEndpoint,
+        region: &str,
+    ) {
+        self.subnet = Some(store.analysis_component(&endpoint.subnet_id, region));
+        self.vpc = Some(store.analysis_component(&endpoint.vpc_id, region));
     }
 
     /// Add the hop the packet STOPPED at, carrying the explanation of why, and answer the
@@ -381,6 +427,8 @@ impl PathWalk {
         PathTrace {
             network_path_found: Some(false),
             forward_path_components: ::std::mem::take(&mut self.components),
+            // A packet that never arrived has no reply, so there is no return path.
+            return_path_components: Vec::new(),
             explanations: ::std::mem::take(&mut self.explanations),
             alternate_path_hints: Vec::new(),
         }
@@ -404,6 +452,7 @@ impl PathWalk {
         PathTrace {
             network_path_found: Some(false),
             forward_path_components: ::std::mem::take(&mut self.components),
+            return_path_components: Vec::new(),
             explanations: ::std::mem::take(&mut self.explanations),
             alternate_path_hints: vec![hint],
         }
@@ -411,10 +460,40 @@ impl PathWalk {
 
     /// The trace of a packet that crossed every component on the path: the destination is
     /// reachable, and there is nothing to explain.
+    ///
+    /// Such a packet is REPLIED to, and the reply crosses the components it crossed in the
+    /// opposite order — a security group is "stateful", so "responses to allowed inbound
+    /// traffic are allowed to flow out" and the reply needs no rule of its own (Amazon VPC
+    /// User Guide, "Security groups") — which is what
+    /// `NetworkInsightsAnalysis$ReturnPathComponents` reports, renumbered from one in the
+    /// order the reply meets them.
+    ///
+    /// So each hop of the return path is its forward hop's COMPONENT and the network that hop
+    /// sits in, carrying the REPLY: its headers are the forward packet's with the two ends
+    /// exchanged, and the rule read for the forward packet is left off, because no rule of that
+    /// component is what admits the reply.
     fn through(&mut self) -> PathTrace {
+        let forward_path_components = ::std::mem::take(&mut self.components);
+        let return_path_components = forward_path_components
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(position, component)| PathComponent {
+                sequence_number: Some(
+                    i32::try_from(position.saturating_add(1)).unwrap_or(i32::MAX),
+                ),
+                inbound_header: component.inbound_header.as_ref().map(replied_header),
+                outbound_header: component.outbound_header.as_ref().map(replied_header),
+                // The rules of the forward direction are not what carries the reply.
+                acl_rule: None,
+                security_group_rule: None,
+                ..component.clone()
+            })
+            .collect();
         PathTrace {
             network_path_found: Some(true),
-            forward_path_components: ::std::mem::take(&mut self.components),
+            forward_path_components,
+            return_path_components,
             explanations: ::std::mem::take(&mut self.explanations),
             alternate_path_hints: Vec::new(),
         }
@@ -443,6 +522,7 @@ fn released_end() -> PathTrace {
     PathTrace {
         network_path_found: None,
         forward_path_components: Vec::new(),
+        return_path_components: Vec::new(),
         explanations: Vec::new(),
         alternate_path_hints: Vec::new(),
     }
@@ -616,28 +696,57 @@ impl ComAmazonawsEc2Amazonec2State {
             .unwrap_or_else(|| source.address.clone());
         let to_destination = PacketPeer::at_address(&destination_address);
         let from_source = PacketPeer::at_address(&source_address);
-        let mut walk = PathWalk::default();
+        let mut walk = PathWalk {
+            // The packet every hop of this walk carries, in the one description of it.
+            header: Some(analysis_packet_header(
+                &source_address,
+                &destination_address,
+                packet,
+            )),
+            ..PathWalk::default()
+        };
+        walk.walking_at(self, source, packet.region);
 
-        // 1. The source interface itself, and the route its subnet has for the destination.
-        //    "The outbound header" (`PathComponent$OutboundHeader`) is reported on the hop the
-        //    packet LEAVES: the analysis followed one packet, so the hop the packet starts at
-        //    says which packet it was — its protocol, the addresses it runs between and the
-        //    destination port it is sent to.
-        let mut departure = self.endpoint_component(source);
-        departure.outbound_header = Some(analysis_packet_header(
-            &source_address,
-            &destination_address,
+        // 1. The source interface itself.
+        walk.hop(self.endpoint_component(source, packet.region));
+
+        // 2. The source's own groups, outbound: "a security group has an outbound rule that
+        //    allows all outbound traffic" unless the caller narrowed it. The rule is evaluated
+        //    where the packet LEAVES, so the group is the hop right after the source and
+        //    before the route that forwards the packet, and the GROUP that admitted it is a hop
+        //    of its own carrying that rule — the same way the destination's own group is
+        //    reported below, so a client reads both ends' rules off the components that hold
+        //    them.
+        match self.security_groups_admit(
+            &source.security_groups,
+            true,
+            &to_destination,
+            &destination.security_groups,
             packet,
-        ));
-        walk.hop(departure);
+        ) {
+            Some((group_id, atom)) => walk.hop(self.security_group_component(
+                &group_id,
+                DIRECTION_EGRESS,
+                &atom,
+                packet.region,
+            )),
+            None => {
+                let explanation =
+                    security_group_explanation(self, source, DIRECTION_EGRESS, &to_destination, packet);
+                return walk.stopped(PathComponent::default(), explanation);
+            }
+        }
+
+        // 3. The route the source subnet has for the destination — without one the packet is
+        //    not forwarded at all.
         match self.route_delivering_to_address(
             &source.subnet_id,
             &source.vpc_id,
             &destination_address,
         ) {
             Some((route_table_id, route)) => {
-                walk.hop(route_component(&route_table_id, &route));
-                // 1b. The FIREWALL ENDPOINT that route sends the packet to, where it names one:
+                walk.hop(self.route_component(&route_table_id, &route, packet.region));
+                // 3b. The FIREWALL ENDPOINT that route sends the packet to, where it names one:
                 //     a packet that follows such a route crosses the firewall before it reaches
                 //     the destination, so the firewall is a hop of the path and its own verdict
                 //     decides whether the packet goes on ([`Self::firewall_hop`]).
@@ -656,29 +765,12 @@ impl ComAmazonawsEc2Amazonec2State {
             None => {
                 // Nothing forwards the packet out of the source subnet to where the
                 // destination is.
-                let explanation = self.no_route_explanation(source, &to_destination, None);
+                let explanation = self.no_route_explanation(source, &to_destination, None, packet.region);
                 return walk.stopped(PathComponent::default(), explanation);
             }
         }
 
-        // 2. The source's own groups, outbound: "a security group has an outbound rule that
-        //    allows all outbound traffic" unless the caller narrowed it.
-        if self
-            .security_groups_admit(
-                &source.security_groups,
-                true,
-                &to_destination,
-                &destination.security_groups,
-                packet,
-            )
-            .is_none()
-        {
-            let explanation =
-                security_group_explanation(source, DIRECTION_EGRESS, &to_destination, packet);
-            return walk.stopped(PathComponent::default(), explanation);
-        }
-
-        // 3. and 4. The two subnets' network ACLs, each in the direction the packet crosses
+        // 4. and 5. The two subnets' network ACLs, each in the direction the packet crosses
         //    it, each a hop of the forward path naming the ACL and the entry that matched. A
         //    network ACL is "an optional layer of security for your VPC that acts as a firewall
         //    for controlling traffic in and out of one or more subnets" (Amazon VPC User Guide,
@@ -698,17 +790,13 @@ impl ComAmazonawsEc2Amazonec2State {
             }
         }
 
-        // 5. The destination's own groups, inbound — the rule a caller authorizes to let the
+        // 6. The destination's own groups, inbound — the rule a caller authorizes to let the
         //    packet in. The GROUP that admitted it is a hop of its own, carrying that rule, so
         //    the path a client reads passes the group that opened it, and the hop the packet is
         //    DELIVERED at reports the packet that arrived there
         //    (`PathComponent$InboundHeader`).
-        let mut destination_component = self.endpoint_component(destination);
-        destination_component.inbound_header = Some(analysis_packet_header(
-            &source_address,
-            &destination_address,
-            packet,
-        ));
+        walk.walking_at(self, destination, packet.region);
+        let destination_component = self.endpoint_component(destination, packet.region);
         match self.security_groups_admit(
             &destination.security_groups,
             false,
@@ -717,12 +805,18 @@ impl ComAmazonawsEc2Amazonec2State {
             packet,
         ) {
             Some((group_id, atom)) => {
-                walk.hop(security_group_component(&group_id, DIRECTION_INGRESS, &atom));
+                walk.hop(self.security_group_component(
+                    &group_id,
+                    DIRECTION_INGRESS,
+                    &atom,
+                    packet.region,
+                ));
                 walk.hop(destination_component);
                 walk.through()
             }
             None => {
                 let explanation = security_group_explanation(
+                    self,
                     destination,
                     DIRECTION_INGRESS,
                     &from_source,
@@ -750,22 +844,40 @@ impl ComAmazonawsEc2Amazonec2State {
         outbound: bool,
         packet: &TracedPacket<'_>,
     ) -> PathTrace {
-        let mut walk = PathWalk::default();
+        let mut walk = PathWalk {
+            // The packet this walk follows: one end of it is a gateway, which carries no
+            // address of its own, so the addresses are the ones the path named and the
+            // interface's own ([`analysis_packet_header`]).
+            header: Some(analysis_packet_header(
+                packet
+                    .source_ip
+                    .as_deref()
+                    .unwrap_or(if outbound { &interface.address } else { EVERY_IPV4_ADDRESS }),
+                packet
+                    .destination_ip
+                    .as_deref()
+                    .unwrap_or(if outbound { EVERY_IPV4_ADDRESS } else { &interface.address }),
+                packet,
+            )),
+            ..PathWalk::default()
+        };
+        walk.walking_at(self, interface, packet.region);
         // The end the packet starts at.
         if outbound {
-            walk.hop(self.endpoint_component(interface));
+            walk.hop(self.endpoint_component(interface, packet.region));
         } else {
-            walk.hop(gateway_component(gateway));
+            walk.hop(self.gateway_component(gateway, packet.region));
         }
         let Some((route_table_id, route)) =
             self.route_to_gateway(&interface.subnet_id, &interface.vpc_id, &gateway.component_id)
         else {
             // The subnet neither reaches that gateway nor is reached through it.
             let peer = PacketPeer::in_range(EVERY_IPV4_ADDRESS);
-            let explanation = self.no_route_explanation(interface, &peer, Some(gateway));
+            let explanation =
+                self.no_route_explanation(interface, &peer, Some(gateway), packet.region);
             return walk.stopped(PathComponent::default(), explanation);
         };
-        walk.hop(route_component(&route_table_id, &route));
+        walk.hop(self.route_component(&route_table_id, &route, packet.region));
         // Where the packet's other end is: the address the path named for that end, and
         // otherwise the whole range the route to the gateway forwards, a gateway carrying no
         // address of its own.
@@ -787,19 +899,29 @@ impl ComAmazonawsEc2Amazonec2State {
         // another group as its source matches nothing on this path.
         let peer_groups: Vec<GroupIdentifier> = Vec::new();
         if outbound {
-            if self
-                .security_groups_admit(
-                    &interface.security_groups,
-                    true,
-                    &peer,
-                    &peer_groups,
-                    packet,
-                )
-                .is_none()
-            {
-                let explanation =
-                    security_group_explanation(interface, DIRECTION_EGRESS, &peer, packet);
-                return walk.stopped(PathComponent::default(), explanation);
+            match self.security_groups_admit(
+                &interface.security_groups,
+                true,
+                &peer,
+                &peer_groups,
+                packet,
+            ) {
+                Some((group_id, atom)) => walk.hop(self.security_group_component(
+                    &group_id,
+                    DIRECTION_EGRESS,
+                    &atom,
+                    packet.region,
+                )),
+                None => {
+                    let explanation = security_group_explanation(
+                        self,
+                        interface,
+                        DIRECTION_EGRESS,
+                        &peer,
+                        packet,
+                    );
+                    return walk.stopped(PathComponent::default(), explanation);
+                }
             }
             if let Some(stopped) =
                 self.cross_network_acl(&mut walk, interface, true, &peer, packet)
@@ -807,13 +929,13 @@ impl ComAmazonawsEc2Amazonec2State {
                 return stopped;
             }
             // The gateway the packet leaves through.
-            walk.hop(gateway_component(gateway));
+            walk.hop(self.gateway_component(gateway, packet.region));
             return walk.through();
         }
         if let Some(stopped) = self.cross_network_acl(&mut walk, interface, false, &peer, packet) {
             return stopped;
         }
-        let arrival = self.endpoint_component(interface);
+        let arrival = self.endpoint_component(interface, packet.region);
         match self.security_groups_admit(
             &interface.security_groups,
             false,
@@ -822,13 +944,18 @@ impl ComAmazonawsEc2Amazonec2State {
             packet,
         ) {
             Some((group_id, atom)) => {
-                walk.hop(security_group_component(&group_id, DIRECTION_INGRESS, &atom));
+                walk.hop(self.security_group_component(
+                    &group_id,
+                    DIRECTION_INGRESS,
+                    &atom,
+                    packet.region,
+                ));
                 walk.hop(arrival);
                 walk.through()
             }
             None => {
                 let explanation =
-                    security_group_explanation(interface, DIRECTION_INGRESS, &peer, packet);
+                    security_group_explanation(self, interface, DIRECTION_INGRESS, &peer, packet);
                 walk.stopped(arrival, explanation)
             }
         }
@@ -848,15 +975,18 @@ impl ComAmazonawsEc2Amazonec2State {
     ) -> Option<PathTrace> {
         let verdict =
             self.network_acl_verdict(&endpoint.subnet_id, &endpoint.vpc_id, egress, peer, packet)?;
+        // The hops from here on sit in THIS end's subnet, which is the one whose ACL the
+        // packet is crossing.
+        walk.walking_at(self, endpoint, packet.region);
         // "The network ACL rule" (`PathComponent$AclRule`) beside the ACL that holds it: a
         // client walking the forward path reads WHICH entry admitted the packet off this hop,
         // so the hop is reported whether the entry admitted it or stopped it.
-        let hop = acl_component(&verdict);
+        let hop = self.acl_component(&verdict, packet.region);
         if verdict.admits {
             walk.hop(hop);
             return None;
         }
-        let explanation = acl_explanation(&verdict, endpoint, egress, peer, packet);
+        let explanation = acl_explanation(self, &verdict, endpoint, egress, peer, packet);
         Some(walk.stopped(hop, explanation))
     }
 
@@ -868,15 +998,17 @@ impl ComAmazonawsEc2Amazonec2State {
         interface: &PathEndpoint,
         peer: &PacketPeer,
         gateway: Option<&GatewayEndpoint>,
+        region: &str,
     ) -> Explanation {
         let mut explanation = Explanation {
             explanation_code: Some(EXPLANATION_NO_ROUTE_TO_DESTINATION.to_string()),
-            subnet: Some(component_of(&interface.subnet_id)),
+            subnet: Some(self.analysis_component(&interface.subnet_id, region)),
             subnet_route_table: self
                 .subnet_route_table(&interface.subnet_id, &interface.vpc_id)
-                .map(|route_table_id| component_of(&route_table_id)),
-            vpc: Some(component_of(&interface.vpc_id)),
-            component: gateway.map(|gateway| component_of(&gateway.component_id)),
+                .map(|route_table_id| self.analysis_component(&route_table_id, region)),
+            vpc: Some(self.analysis_component(&interface.vpc_id, region)),
+            component: gateway
+                .map(|gateway| self.analysis_component(&gateway.component_id, region)),
             ..Explanation::default()
         };
         peer.explain(&mut explanation);
@@ -1149,12 +1281,128 @@ impl ComAmazonawsEc2Amazonec2State {
     /// One end of the path as a hop of the forward path: the interface the packet is at, the
     /// subnet it sits in and that subnet's VPC. The hop is numbered by the walk that pushes it
     /// ([`PathWalk::hop`]).
-    fn endpoint_component(&self, endpoint: &PathEndpoint) -> PathComponent {
+    fn endpoint_component(&self, endpoint: &PathEndpoint, region: &str) -> PathComponent {
         PathComponent {
-            component: Some(component_of(&endpoint.component_id)),
-            attached_to: Some(component_of(&endpoint.network_interface_id)),
-            subnet: Some(component_of(&endpoint.subnet_id)),
-            vpc: Some(component_of(&endpoint.vpc_id)),
+            component: Some(self.analysis_component(&endpoint.component_id, region)),
+            attached_to: Some(self.analysis_component(&endpoint.network_interface_id, region)),
+            subnet: Some(self.analysis_component(&endpoint.subnet_id, region)),
+            vpc: Some(self.analysis_component(&endpoint.vpc_id, region)),
+            ..PathComponent::default()
+        }
+    }
+
+    /// The resource `id` as the [`AnalysisComponent`] a path component or an explanation names
+    /// it by: "the ID of the component", "the Amazon Resource Name (ARN) of the component" and
+    /// "the name of the analysis component" (`AnalysisComponent$Id` / `$Arn` / `$Name`).
+    ///
+    /// ONE derivation of all three, so every component of every hop and every explanation
+    /// names a resource the same way:
+    ///
+    /// * the ARN is the one this account's resource of that id carries — the id's own PREFIX
+    ///   says which resource type the ARN spells
+    ///   ([`crate::service::addressed_resources::resource_type_of`], the crate's one reading of
+    ///   that), and a value of a kind that reading does not place carries no ARN rather than a
+    ///   made-up one;
+    /// * the name is what the resource is CALLED: a security group's own `GroupName`, and for
+    ///   every other kind the `Name` tag it carries ([`RESOURCE_NAME_TAG_KEY`], the crate's one
+    ///   reading of a resource's console name), which is the name a console shows. A
+    ///   resource with neither is reported by its id alone.
+    pub(super) fn analysis_component(&self, id: &str, region: &str) -> AnalysisComponent {
+        AnalysisComponent {
+            id: Some(id.to_string()),
+            arn: crate::service::addressed_resources::resource_type_of(id).map(|resource_type| {
+                ::engine::emulator_arn("ec2", region, &format!("{resource_type}/{id}"))
+            }),
+            name: self.analysis_component_name(id),
+        }
+    }
+
+    /// What the resource `id` names is CALLED ([`Self::analysis_component`] says which name
+    /// that is), or `None` for one that is called nothing.
+    fn analysis_component_name(&self, id: &str) -> Option<String> {
+        if let Some(group) = self.security_groups.get(id) {
+            return group.group_name.clone().filter(|name| !name.is_empty());
+        }
+        let tags: Option<&[Tag]> = if let Some(subnet) = self.subnets.get(id) {
+            subnet.tags.as_deref()
+        } else if let Some(vpc) = self.vpcs.get(id) {
+            vpc.tags.as_deref()
+        } else if let Some(acl) = self.network_acls.get(id) {
+            acl.tags.as_deref()
+        } else if let Some(route_table) = self.route_tables.get(id) {
+            route_table.tags.as_deref()
+        } else if let Some(interface) = self.network_interfaces.get(id) {
+            interface.tag_set.as_deref()
+        } else {
+            return self
+                .instances
+                .get(id)
+                .and_then(|instance| instance.tags.get(RESOURCE_NAME_TAG_KEY).cloned())
+                .filter(|name| !name.is_empty());
+        };
+        tags.unwrap_or_default()
+            .iter()
+            .find(|tag| tag.key.as_deref() == Some(RESOURCE_NAME_TAG_KEY))
+            .and_then(|tag| tag.value.clone())
+            .filter(|name| !name.is_empty())
+    }
+
+    /// The route `route`, in the table `route_table_id`, as a hop of the forward path: the
+    /// table that forwarded the packet and the route it followed.
+    fn route_component(
+        &self,
+        route_table_id: &str,
+        route: &Route,
+        region: &str,
+    ) -> PathComponent {
+        PathComponent {
+            component: Some(self.analysis_component(route_table_id, region)),
+            route_table_route: Some(analysis_route(route)),
+            ..PathComponent::default()
+        }
+    }
+
+    /// One network ACL the packet crosses as a hop of the forward path: "the component"
+    /// (`PathComponent$Component`) is the ACL itself and "the network ACL rule"
+    /// (`$AclRule`) the first of its numbered entries that matched — which is how a client
+    /// reading the forward path learns WHICH entry decided, rather than only that an ACL was
+    /// crossed. An ACL that matched no entry at all carries no rule to report.
+    fn acl_component(&self, verdict: &AclVerdict, region: &str) -> PathComponent {
+        PathComponent {
+            component: Some(self.analysis_component(&verdict.acl_id, region)),
+            acl_rule: verdict.entry.as_ref().map(analysis_acl_rule),
+            ..PathComponent::default()
+        }
+    }
+
+    /// The SECURITY GROUP whose rule decided the packet as a hop of the forward path: "the
+    /// component" (`PathComponent$Component`) is the group itself and "the security group
+    /// rule" (`$SecurityGroupRule`) the rule of it that admitted the packet — which is how a
+    /// client reading the path learns WHY the path is open, and WHICH group to narrow to close
+    /// it.
+    ///
+    /// A group is a component of the path in its own right, beside the interface it is attached
+    /// to: the packet crosses the group, so the group is a hop, and the rule is reported on the
+    /// hop that IS that group rather than on the interface beyond it.
+    fn security_group_component(
+        &self,
+        group_id: &str,
+        direction: &str,
+        atom: &SecurityGroupRuleAtom,
+        region: &str,
+    ) -> PathComponent {
+        PathComponent {
+            component: Some(self.analysis_component(group_id, region)),
+            security_group_rule: Some(analysis_security_group_rule(group_id, direction, atom)),
+            ..PathComponent::default()
+        }
+    }
+
+    /// The end of a path that is a GATEWAY as a hop of the forward path: the gateway the packet
+    /// enters or leaves the VPC through, which carries no subnet and no interface of its own.
+    fn gateway_component(&self, gateway: &GatewayEndpoint, region: &str) -> PathComponent {
+        PathComponent {
+            component: Some(self.analysis_component(&gateway.component_id, region)),
             ..PathComponent::default()
         }
     }
@@ -1426,33 +1674,9 @@ pub(super) fn address_is_not_internet_routable(address: &str) -> bool {
     }
 }
 
-/// The route `route`, in the table `route_table_id`, as a hop of the forward path: the table
-/// that forwarded the packet and the route it followed.
-fn route_component(route_table_id: &str, route: &Route) -> PathComponent {
-    PathComponent {
-        component: Some(component_of(route_table_id)),
-        route_table_route: Some(analysis_route(route)),
-        ..PathComponent::default()
-    }
-}
-
-/// One network ACL the packet crosses as a hop of the forward path: "the component"
-/// (`PathComponent$Component`) is the ACL itself and "the network ACL rule"
-/// (`$AclRule`) the first of its numbered entries that matched — which is how a client reading
-/// the forward path learns WHICH entry decided, rather than only that an ACL was crossed. An
-/// ACL that matched no entry at all carries no rule to report.
-fn acl_component(verdict: &AclVerdict) -> PathComponent {
-    PathComponent {
-        component: Some(component_of(&verdict.acl_id)),
-        acl_rule: verdict.entry.as_ref().map(analysis_acl_rule),
-        ..PathComponent::default()
-    }
-}
-
 /// The PACKET a hop of the path crosses, as the [`AnalysisPacketHeader`] a path component
 /// reports it by: the addresses it runs between, its protocol, and the destination port it is
 /// sent to where the path names one.
-///
 /// "The outbound header" / "the inbound header" (`PathComponent$OutboundHeader` /
 /// `$InboundHeader`) describe the packet as it LEAVES a hop and as it ARRIVES at one; this trace
 /// follows ONE packet and rewrites no address on the way, so both are this one header. A path
@@ -1477,32 +1701,17 @@ fn analysis_packet_header(
     }
 }
 
-/// The SECURITY GROUP whose rule admitted the packet as a hop of the forward path: "the
-/// component" (`PathComponent$Component`) is the group itself and "the security group rule"
-/// (`$SecurityGroupRule`) the rule of it that admitted the packet — which is how a client
-/// reading the path learns WHY the path is open, and WHICH group to narrow to close it.
-///
-/// A group is a component of the path in its own right, beside the interface it is attached to:
-/// the packet crosses the group, so the group is a hop, and the rule is reported on the hop that
-/// IS that group rather than on the interface beyond it.
-fn security_group_component(
-    group_id: &str,
-    direction: &str,
-    atom: &SecurityGroupRuleAtom,
-) -> PathComponent {
-    PathComponent {
-        component: Some(component_of(group_id)),
-        security_group_rule: Some(analysis_security_group_rule(group_id, direction, atom)),
-        ..PathComponent::default()
-    }
-}
-
-/// The end of a path that is a GATEWAY as a hop of the forward path: the gateway the packet
-/// enters or leaves the VPC through, which carries no subnet and no interface of its own.
-fn gateway_component(gateway: &GatewayEndpoint) -> PathComponent {
-    PathComponent {
-        component: Some(component_of(&gateway.component_id)),
-        ..PathComponent::default()
+/// The REPLY to the packet `header` describes: the same protocol and the same port ranges,
+/// with the two ends exchanged — the reply leaves where the packet arrived and arrives where it
+/// left — which is what a hop of the return path reports
+/// ([`PathWalk::through`]).
+fn replied_header(header: &AnalysisPacketHeader) -> AnalysisPacketHeader {
+    AnalysisPacketHeader {
+        source_addresses: header.destination_addresses.clone(),
+        destination_addresses: header.source_addresses.clone(),
+        source_port_ranges: header.destination_port_ranges.clone(),
+        destination_port_ranges: header.source_port_ranges.clone(),
+        protocol: header.protocol.clone(),
     }
 }
 
@@ -1510,6 +1719,7 @@ fn gateway_component(gateway: &GatewayEndpoint) -> PathComponent {
 /// matched first, the subnet and VPC it filters, the direction it was read in and the packet's
 /// own fields.
 fn acl_explanation(
+    store: &ComAmazonawsEc2Amazonec2State,
     verdict: &AclVerdict,
     endpoint: &PathEndpoint,
     egress: bool,
@@ -1518,10 +1728,10 @@ fn acl_explanation(
 ) -> Explanation {
     let mut explanation = Explanation {
         explanation_code: Some(EXPLANATION_SUBNET_ACL_RESTRICTION.to_string()),
-        acl: Some(component_of(&verdict.acl_id)),
+        acl: Some(store.analysis_component(&verdict.acl_id, packet.region)),
         acl_rule: verdict.entry.as_ref().map(analysis_acl_rule),
-        subnet: Some(component_of(&endpoint.subnet_id)),
-        vpc: Some(component_of(&endpoint.vpc_id)),
+        subnet: Some(store.analysis_component(&endpoint.subnet_id, packet.region)),
+        vpc: Some(store.analysis_component(&endpoint.vpc_id, packet.region)),
         direction: Some(
             if egress {
                 DIRECTION_EGRESS
@@ -1538,20 +1748,10 @@ fn acl_explanation(
     explanation
 }
 
-/// The resource `id` as the [`AnalysisComponent`] a path component or an explanation names it
-/// by: the id alone, every component this trace walks being a resource of this account whose
-/// ARN the stored record does not carry.
-fn component_of(id: &str) -> AnalysisComponent {
-    AnalysisComponent {
-        id: Some(id.to_string()),
-        arn: None,
-        name: None,
-    }
-}
-
 /// The explanation of a packet no security group rule of `endpoint` admits: the groups that
 /// were read, the direction they were read in, and the packet's own fields.
 fn security_group_explanation(
+    store: &ComAmazonawsEc2Amazonec2State,
     endpoint: &PathEndpoint,
     direction: &str,
     peer: &PacketPeer,
@@ -1559,17 +1759,19 @@ fn security_group_explanation(
 ) -> Explanation {
     let mut explanation = Explanation {
         explanation_code: Some(EXPLANATION_ENI_SG_RULES_MISMATCH.to_string()),
-        network_interface: Some(component_of(&endpoint.network_interface_id)),
+        network_interface: Some(
+            store.analysis_component(&endpoint.network_interface_id, packet.region),
+        ),
         security_groups: Some(
             endpoint
                 .security_groups
                 .iter()
                 .filter_map(|group| group.group_id.as_deref())
-                .map(component_of)
+                .map(|group_id| store.analysis_component(group_id, packet.region))
                 .collect(),
         ),
-        subnet: Some(component_of(&endpoint.subnet_id)),
-        vpc: Some(component_of(&endpoint.vpc_id)),
+        subnet: Some(store.analysis_component(&endpoint.subnet_id, packet.region)),
+        vpc: Some(store.analysis_component(&endpoint.vpc_id, packet.region)),
         direction: Some(direction.to_string()),
         port: packet.port,
         protocols: Some(vec![packet.protocol.to_string()]),

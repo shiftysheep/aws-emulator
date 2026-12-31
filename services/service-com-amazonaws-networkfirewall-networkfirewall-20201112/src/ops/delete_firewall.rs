@@ -5,7 +5,9 @@
 //! firewall endpoints it carried in Amazon EC2 (`crate::state::firewall_endpoints`),
 //! releases
 //! its firewall policy association, and refuses a delete-protected firewall and one whose
-//! endpoints a VPC route table still sends traffic to.
+//! endpoints a VPC route table still sends traffic to. `DeleteAssociatedNatGateways` deletes
+//! the NAT gateways of a PROXY MODE firewall in Amazon EC2 (`crate::state::nat_gateways`) and
+//! is refused for a firewall that is not one.
 //!
 //! ## Shape of an operation
 //!
@@ -217,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let (deleted, removed) = self.remove_firewall(&input)?;
+        let (deleted, removed, cascaded) = self.remove_firewall(&input)?;
         // Every endpoint of this firewall goes with it — the ones the record named and the
         // ones Amazon EC2 still holds for its endpoint service — so nothing of the firewall's
         // is left holding the VPC it filtered in.
@@ -235,6 +237,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => removed,
         };
         crate::state::firewall_endpoints::remove(ctx, &peers, &region, removed).await;
+        // A cascade delete takes the firewall's NAT gateways with it, and those are Amazon
+        // EC2's resources too, so they go away THERE — after the record, for the same reason
+        // its endpoints do (`crate::state::nat_gateways::remove`).
+        crate::state::nat_gateways::remove(ctx, &peers, &region, cascaded).await;
         Ok(deleted)
     }
 }
@@ -296,7 +302,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteFirewall<En
     }
 
     /// Remove the firewall the request names, and answer the response alongside the firewall
-    /// endpoints Amazon EC2 is to delete.
+    /// endpoints Amazon EC2 is to delete and the NAT gateways a cascade delete takes with
+    /// them.
     ///
     /// Split out of `handle` because this is the part that holds the store guard, and it is
     /// SYNCHRONOUS: the hop that deletes those endpoints runs after it with no guard held.
@@ -304,7 +311,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteFirewall<En
     fn remove_firewall(
         &self,
         input: &DeleteFirewallInput,
-    ) -> Result<(DeleteFirewallOutput, Vec<String>), DeleteFirewallError> {
+    ) -> Result<(DeleteFirewallOutput, Vec<String>, Vec<String>), DeleteFirewallError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DeleteFirewallErrorModeled::InternalServerError(InternalServerError {
@@ -326,17 +333,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteFirewall<En
         // "You can't specify `TRUE` for a firewall that isn't a proxy mode
         // firewall" (`DeleteFirewallRequest$DeleteAssociatedNatGateways`): the
         // member asks this service to cascade-delete the NAT gateways a PROXY
-        // MODE firewall proxies through, and every firewall it holds preserves
-        // the source IP address of its traffic — `CreateFirewall` refuses a
-        // firewall created with `NoSourcePreservation` — so there is no gateway
-        // of the named firewall's to cascade. Refused rather than ignored, and
-        // refused AFTER the firewall is resolved, because the rule is a property
-        // of the firewall the request named and the refusal carries that
+        // MODE firewall proxies through, and a firewall created the VPC-attached
+        // way preserves the source IP address of its traffic — it proxies through
+        // no NAT gateway — so there is no gateway of the named firewall's to
+        // cascade. Refused rather than ignored, and refused AFTER the firewall is
+        // resolved, because the rule is a property of the firewall the request
+        // named and the refusal carries that
         // firewall's own ARN ([`crate::state::nat_gateway_cascade_preserves_source_message`]).
         // A request naming a firewall this store does not hold falls through to
         // the miss below: there is no firewall for the rule to be a property of.
         if input.delete_associated_nat_gateways {
-            if let Some(record) = state.firewalls.get(&key) {
+            if let Some(record) = state.firewalls.get(&key).filter(|record| !record.is_proxy_mode())
+            {
                 return Err(DeleteFirewallErrorModeled::InvalidRequestException(
                     InvalidRequestException {
                         message: Some(
@@ -396,8 +404,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteFirewall<En
         // Read before the attachments are re-stamped: the endpoints Amazon EC2 holds for
         // this firewall are the ones it is asked to delete once the record is gone.
         let removable = record.instantiated_endpoints();
+        // The NAT gateways of a proxy mode firewall the request asked to cascade: "Network
+        // Firewall detaches the NAT gateways from the firewall and keeps them. This is the
+        // default" (`DeleteFirewallRequest$DeleteAssociatedNatGateways`), so a delete that
+        // did not ask for the cascade leaves them in the account and only this one takes them
+        // away.
+        let cascaded = if input.delete_associated_nat_gateways {
+            record.attached_nat_gateways()
+        } else {
+            Vec::new()
+        };
         for sync_state in record.sync_states.values_mut() {
             sync_state.attachment_status = crate::state::ATTACHMENT_DELETING.to_string();
+            for attachment in &mut sync_state.nat_gateway_attachments {
+                attachment.status =
+                    crate::state::nat_gateways::NAT_GATEWAY_DELETING.to_string();
+            }
         }
         // The delete released the firewall's tags with the firewall, so the
         // response reports an empty tag collection rather than the set it held
@@ -410,6 +432,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteFirewall<En
                 firewall_status: Some(record.to_firewall_status()),
             },
             removable,
+            cascaded,
         ))
     }
 }

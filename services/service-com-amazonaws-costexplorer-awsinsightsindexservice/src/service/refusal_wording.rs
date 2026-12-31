@@ -54,11 +54,13 @@
 
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{envelope, Violation, ViolationKind};
+use service_common::submitted_collections::declaring_member;
 use service_common::validation::SubmittedEcho;
 use service_common::validation_message::{
     aws_validation_refusal_over_elements_stating_quoting_withholding_violations,
     element_constraint_set, element_set_requirement, hashed_enum_order, in_hashed_enum_order,
-    in_pattern_first_order, quoting_the_submitted_collection, requirement,
+    in_pattern_first_order, quoting_the_submitted_collection, quoting_the_whole_submitted_value,
+    requirement,
 };
 use smithy_server_runtime::{Refusal, Refused};
 use std::collections::HashMap;
@@ -141,6 +143,28 @@ pub const TAG_CHARACTER_SET_REFUSAL: &str = "Tags can only contain letters, numb
 /// takes — rather than one list's positions.
 const RESOURCE_TAG_PATTERN: &str = r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$";
 
+/// What Cost Explorer answers a resource tag KEY that carries no characters at all.
+///
+/// Wholly FIXED text: it names the member class and the one value it rejects, and carries no
+/// part of the request.
+pub const EMPTY_TAG_KEY_REFUSAL: &str = "ResourceTag key can't be an empty string";
+
+/// The `@length` floor `ResourceTagKey` declares (`smithy_query(query="shape",
+/// shape="ResourceTagKey")`: `@length(1, 128)`) — the one constraint an empty key breaks, and
+/// the constraint [`EMPTY_TAG_KEY_REFUSAL`] is this service's words for.
+const RESOURCE_TAG_KEY_MIN_LENGTH: i64 = 1;
+
+/// The member whose empty key Cost Explorer answers with [`EMPTY_TAG_KEY_REFUSAL`]: the key
+/// list the untagging surface takes, as the MODEL names it.
+///
+/// ONE member rather than every member targeting the tag-key shape: the key of a tag the
+/// TAGGING surface carries keeps the front door's generic constraint report, which states the
+/// floor at that member's own path. The floor alone cannot select the member either — other
+/// shapes of this model declare a `@length` minimum of one — so the row is tied to BOTH the
+/// member and the constraint, which is what stops the sentence from spreading to a
+/// same-floored member of an unrelated shape.
+const EMPTY_TAG_KEY_PATHS: &[&str] = &["resourceTagKeys"];
+
 /// The `@pattern` of `YearMonthDay`, the shape both members of every `DateInterval` target
 /// (`smithy_query(query="shape", shape="YearMonthDay")`).
 const YEAR_MONTH_DAY_PATTERN: &str = r"^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}:\d{2}Z)?$";
@@ -156,6 +180,19 @@ const PUBLISHED_YEAR_MONTH_DAY_PATTERN: &str = r"(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2
 /// (`smithy_query(query="shape", shape="Arn")`, which also declares `@length(20, 2048)`).
 const ARN_PATTERN: &str = r"^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$";
 
+/// The `@pattern` of this model's FREE-TEXT shapes — `GenericString`, `TagKey` and the
+/// `Value` a filter expression's `Values` list holds (`smithy_query(query="shape",
+/// shape="Values")`, whose member declares it beside `@length(0, 1024)`).
+///
+/// The character class admits every character, so no value a caller can send breaks it: the
+/// expression is only ever QUOTED, inside the constraint set a clause stated at a collection
+/// member nests ([`service_element_set`]), and never reported as a broken constraint.
+const FREE_TEXT_PATTERN: &str = r"^[\S\s]*$";
+
+/// The expression Cost Explorer PUBLISHES for a free-text shape: the declared one without the
+/// `^`…`$` pair the model writes around it, which is the form its own constraint sets quote.
+const PUBLISHED_FREE_TEXT_PATTERN: &str = r"[\S\s]*";
+
 /// The expressions Cost Explorer PUBLISHES other than as the model writes them, each paired
 /// with the model's own.
 ///
@@ -168,17 +205,19 @@ const ARN_PATTERN: &str = r"^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-
 ///   expression a HANDLER's refusal of an ARN of another namespace quotes
 ///   (`crate::state::SERVICE_ARN_PATTERN`), so the two layers cannot advertise two different
 ///   rules for one member;
-/// * the date a period is made of is published without that pair as well.
+/// * the date a period is made of is published without that pair as well;
+/// * so is the free-text class every unconstrained string of this model declares.
 ///
 /// Every other expression of this model is published exactly as the model writes it, anchors
 /// included — the timestamp `ZonedDateTime` and the recommendation detail id among them — so
-/// this is a table of the two rather than a rule over anchors.
+/// this is a table of the three rather than a rule over anchors.
 ///
 /// The CHECK always ran the model's pattern as written: a row only decides how the expression
 /// is QUOTED BACK.
 const PUBLISHED_PATTERNS: &[(&str, &str)] = &[
     (ARN_PATTERN, SERVICE_ARN_PATTERN),
     (YEAR_MONTH_DAY_PATTERN, PUBLISHED_YEAR_MONTH_DAY_PATTERN),
+    (FREE_TEXT_PATTERN, PUBLISHED_FREE_TEXT_PATTERN),
 ];
 
 /// How a clause of this service quotes a `@pattern` back: the expression Cost Explorer
@@ -192,6 +231,28 @@ fn quoted_pattern(declared: &str) -> String {
             || declared.to_string(),
             |(_, published)| (*published).to_string(),
         )
+}
+
+/// The expressions of this model Cost Explorer publishes NO form of: the ones it answers in
+/// its own words at EVERY member that carries them, naming the admissible characters or the
+/// kind of value rather than quoting a regular expression.
+///
+/// Both are rows of [`service_sentence`] matched on the expression alone, with no member path
+/// or operation narrowing them, so no refusal of this service ever quotes either expression —
+/// which makes the requirement one the service does not state at all. A clause stating a
+/// collection member's whole element constraint set therefore leaves it out
+/// ([`service_element_set`]), because that set is read off the MODEL and so would otherwise
+/// advertise a requirement this service never cites.
+///
+/// Every other expression is published, as the model writes it or in the form
+/// [`PUBLISHED_PATTERNS`] gives it — including the date a period is made of, whose own sentence
+/// is narrowed to the two members a period has, leaving every other date member quoting it.
+const UNPUBLISHED_PATTERNS: &[&str] = &[RESOURCE_TAG_PATTERN, BILLING_VIEW_ARN_PATTERN];
+
+/// Whether `declared` is an expression this service publishes no form of
+/// ([`UNPUBLISHED_PATTERNS`]).
+fn unpublished(declared: &str) -> bool {
+    UNPUBLISHED_PATTERNS.contains(&declared)
 }
 
 /// `violation` with its `@pattern` requirement quoting the expression this service publishes
@@ -375,6 +436,11 @@ fn service_sentence(violation: &Violation) -> Option<String> {
         ViolationKind::Pattern(pattern) if pattern == RESOURCE_TAG_PATTERN => {
             Some(TAG_CHARACTER_SET_REFUSAL.to_string())
         }
+        // A tag KEY with no characters at all: the service says a key cannot be empty
+        // instead of stating the `@length` floor that makes it so.
+        ViolationKind::MinLength(RESOURCE_TAG_KEY_MIN_LENGTH) if names_a_resource_tag_key(path) => {
+            Some(EMPTY_TAG_KEY_REFUSAL.to_string())
+        }
         // Either member of a request's time period, for an operation that words the date
         // rule itself: the service names the member's role in the period and the date format
         // it accepts (see [`TIME_PERIOD_STATED_BY`], above).
@@ -392,6 +458,42 @@ fn service_sentence(violation: &Violation) -> Option<String> {
 
 /// The validation path of `GetDimensionValuesRequest$Context`.
 const CONTEXT_PATH: &str = "context";
+
+/// Whether `path` names the key list whose empty element Cost Explorer words itself
+/// ([`EMPTY_TAG_KEY_PATHS`]).
+///
+/// The member is reached THROUGH a list, so the steps the validating walk takes through one
+/// are dropped before the member is read ([`modelled_path`]): a key is the same member of the
+/// same shape whichever position of the list carried it.
+fn names_a_resource_tag_key(path: &str) -> bool {
+    let named = modelled_path(path);
+    EMPTY_TAG_KEY_PATHS.contains(&named.as_str())
+}
+
+/// The step a validating walk takes through a collection, after the position or key it
+/// reached (`aws_smithy_schema_server::constraints::path`).
+const COLLECTION_STEP: &str = "member";
+
+/// `path` with the steps a validating walk takes THROUGH a list removed — a 1-based position
+/// and the [`COLLECTION_STEP`] after it — so a member is named as the MODEL declares it
+/// however deep in a list it sat.
+///
+/// Only a position written in digits is dropped, and only together with the step that follows
+/// it, so a map entry whose KEY a caller wrote in digits is the one path this reading cannot
+/// tell from a position — and this model declares no map, so no such path exists.
+fn modelled_path(path: &str) -> String {
+    let mut named: Vec<&str> = Vec::new();
+    let mut segments = path.split('.').peekable();
+    while let Some(segment) = segments.next() {
+        let is_position = !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit());
+        if is_position && segments.peek() == Some(&COLLECTION_STEP) {
+            segments.next();
+            continue;
+        }
+        named.push(segment);
+    }
+    named.join(".")
+}
 
 /// Whether `violation` is a granularity outside the set the `Granularity` enum declares —
 /// the third refusal whose sentence follows the OPERATION the request named rather than the
@@ -464,10 +566,37 @@ fn service_value_set(violation: &Violation) -> Violation {
     in_hashed_enum_order(violation)
 }
 
+/// The structures this model NESTS below an operation's own members that declare a collection
+/// member of their own.
+///
+/// A member schema carries its own target shape's TYPE and not the members of the shape it
+/// targets (`aws_smithy_schema::Schema::member_name`), so a collection reached BELOW an
+/// input's own members — a filter expression's `MatchOptions` or `Values`, reported at
+/// `<member>.…​.matchOptions` — is not reachable from the operation's input shape at all and is
+/// read off the declaring structure's own schema instead ([`nested_element_set`]).
+///
+/// One entry per structure of this model that declares a collection member, read off the model
+/// rather than off the operations whose refusals a recording covers: the rule is the service's
+/// and not one operation's, and a member path no shape here declares a collection of
+/// constrained scalars at keeps the framework's own clause. The lookup is by the member's LAST
+/// step (`declaring_member`), which is what makes the agreement [`element_constraint_set`]
+/// requires the thing that decides it: two of these shapes declaring one name with DIFFERENT
+/// element constraints answer `None` rather than a guessed set.
+const NESTED_COLLECTION_SHAPES: &[&Schema] = &[
+    crate::ops::types::ANOMALY_SUBSCRIPTION_SCHEMA,
+    crate::ops::types::COST_CATEGORY_SPLIT_CHARGE_RULE_SCHEMA,
+    crate::ops::types::COST_CATEGORY_SPLIT_CHARGE_RULE_PARAMETER_SCHEMA,
+    crate::ops::types::COST_CATEGORY_VALUES_SCHEMA,
+    crate::ops::types::DIMENSION_VALUES_SCHEMA,
+    crate::ops::types::PRODUCT_ATTRIBUTE_VALUES_SCHEMA,
+    crate::ops::types::SAVINGS_PLANS_PURCHASE_ANALYSIS_CONFIGURATION_SCHEMA,
+    crate::ops::types::TAG_VALUES_SCHEMA,
+];
+
 /// The requirement a clause states at the collection member `collection` of the operation
 /// whose input shape is `input_schema`, for a constraint one of that collection's ELEMENTS
-/// broke — or `None` when that member's element shape declares no constraint set, which keeps
-/// the clause the framework renders.
+/// broke — or `None` when that member's element shape declares no constraint set this service
+/// states, which keeps the clause the framework renders.
 ///
 /// The set itself and the wrapper around it are the shared ones
 /// ([`element_constraint_set`] reads the element shape's WHOLE declared set off the model,
@@ -481,9 +610,21 @@ fn service_value_set(violation: &Violation) -> Violation {
 /// carried it is a scalar or an element of a collection. The listing order is the fleet's one
 /// derivation of it over the values themselves ([`hashed_enum_order`], which is what
 /// [`in_hashed_enum_order`] states a reported set with), so the two cannot drift apart.
+///
+/// Two things about WHICH constraints the set holds are this service's:
+///
+/// * a collection the operation's input shape does not declare itself is looked up in the
+///   structure that DOES declare it ([`nested_element_set`]), so the depth a collection sits
+///   at does not decide whether its elements are grouped;
+/// * an expression this service PUBLISHES NO FORM OF ([`UNPUBLISHED_PATTERNS`]) is left out,
+///   because a clause can only state an expression the service quotes. The set left with no
+///   requirement at all keeps the framework's clause, the fail-safe direction.
 fn service_element_set(input_schema: &'static Schema, collection: &str) -> Option<String> {
-    let stated: Vec<String> = element_constraint_set(&[input_schema], collection)?
+    let declared = element_constraint_set(&[input_schema], collection)
+        .or_else(|| nested_element_set(collection))?;
+    let stated: Vec<String> = declared
         .into_iter()
+        .filter(|declared| !matches!(declared, ViolationKind::Pattern(p) if unpublished(p)))
         .map(|declared| match declared {
             // The CHECK ran the model's expression as written; only how it is quoted back is
             // this service's.
@@ -499,7 +640,18 @@ fn service_element_set(input_schema: &'static Schema, collection: &str) -> Optio
             other => requirement(other),
         })
         .collect();
-    Some(element_set_requirement(&stated))
+    (!stated.is_empty()).then(|| element_set_requirement(&stated))
+}
+
+/// The constraint set the ELEMENT shape of a collection NESTED below an operation's own
+/// members declares, read off the structure that declares that collection
+/// ([`NESTED_COLLECTION_SHAPES`]).
+///
+/// The member is looked up by the LAST step of its path, the name the declaring structure
+/// knows it by (`declaring_member`, the fleet's one spelling of that step), since a nested
+/// member is declared by the structure holding it rather than by the operation's input.
+fn nested_element_set(collection: &str) -> Option<Vec<ViolationKind>> {
+    element_constraint_set(NESTED_COLLECTION_SHAPES, declaring_member(collection))
 }
 
 /// The sentence that names a member and the values it supports, built from the member's
@@ -633,7 +785,11 @@ pub fn request_refusal(
     let stated: Vec<Violation> = echoed
         .into_iter()
         .map(|(violation, echo)| {
-            quoting_the_submitted_collection(service_value_set(&violation), echo)
+            // The whole value first, then the collection: the two restore DISJOINT clauses
+            // — one whose value half the framework elided, and one whose value half is the
+            // framework's own summary of a collection's size — so neither can undo the other.
+            let stated = quoting_the_whole_submitted_value(service_value_set(&violation), &echo);
+            quoting_the_submitted_collection(stated, echo)
         })
         .collect();
     aws_validation_refusal_over_elements_stating_quoting_withholding_violations(
@@ -1222,8 +1378,12 @@ mod tests {
             (
                 "a member failing a pattern this service does not word itself",
                 violation(
-                    "searchString",
-                    ViolationKind::Pattern("^[\\S\\s]*$".to_string()),
+                    "recommendationDetailId",
+                    // The `@pattern` of `RecommendationDetailId` (`smithy_query(query="shape",
+                    // shape="RecommendationDetailId")`), published as the model writes it.
+                    ViolationKind::Pattern(
+                        r"^[\S\s]{8}-[\S\s]{4}-[\S\s]{4}-[\S\s]{4}-[\S\s]{12}$".to_string(),
+                    ),
                 ),
             ),
         ];
@@ -1241,7 +1401,7 @@ mod tests {
     /// same expression at every member targeting it, and is the model's own text for a shape
     /// this service publishes no expression of its own for.
     ///
-    /// The table spans the two shapes with an expression of their own (reached at member
+    /// The table spans the three shapes with an expression of their own (reached at member
     /// paths the issue did not cite as well, one of them nested inside a structure), the
     /// shapes published as the model writes them, and a date-shaped member that takes no
     /// sentence of the service's.
@@ -1303,9 +1463,9 @@ mod tests {
                 RECOMMENDATION_DETAIL_ID_PATTERN,
             ),
             (
-                "a free-text member, published as the model writes it",
-                violation("searchString", ViolationKind::Pattern(r"^[\S\s]*$".to_string())),
-                r"^[\S\s]*$",
+                "a free-text member, published without the anchors the model writes",
+                violation("searchString", ViolationKind::Pattern(FREE_TEXT_PATTERN.to_string())),
+                r"[\S\s]*",
             ),
         ];
 

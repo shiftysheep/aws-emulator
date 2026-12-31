@@ -11,6 +11,16 @@
 //! the non-terminal `CREATING` status, which
 //! the clock moves to `VALID`.
 //!
+//! What those compute resources may STATE is judged before anything is resolved or stored
+//! (`crate::state::compute_resource_request_detail`): a member that belongs to Amazon EC2
+//! capacity alone does not apply to Fargate capacity, an `ec2Configuration` entry's
+//! `imageIdOverride` is bounded in length, and a launch template override may target only
+//! instance types the resources' own `instanceTypes` covers, with no two overrides overlapping
+//! once families are expanded. The launch template those resources REFERENCE is an Amazon EC2
+//! resource, so the create resolves it through that service's own API before it stores anything
+//! and relays what that service answered for one it does not hold
+//! (`crate::state::launch_templates`).
+//!
 //! An environment this service orchestrates with Amazon ECS — managed or unmanaged — is
 //! backed by a cluster of THAT service, so the create provisions one there and records the ARN
 //! Amazon ECS answered with, which is what `DescribeComputeEnvironments` reports as
@@ -252,6 +262,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .compute_resources
             .as_ref()
             .and_then(batch::unsupported_image_kubernetes_version_detail)
+        {
+            return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                batch::client_exception_enveloped(detail),
+            )
+            .into());
+        }
+        // THE REQUEST'S OWN RULES FIRST: what the capacity the `computeResources` names may
+        // state at all, and the bounds of the values it stated, are facts of the REQUEST
+        // ([`batch::compute_resource_request_detail`]) — nothing the request names has to be
+        // resolved to judge them — so they are answered before the launch template and the
+        // cluster below are asked for, and nothing is stored.
+        if let Some(detail) = input
+            .compute_resources
+            .as_ref()
+            .and_then(batch::compute_resource_request_detail)
+        {
+            return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                batch::client_exception_enveloped(detail),
+            )
+            .into());
+        }
+        // THE LAUNCH TEMPLATE IS RESOLVED BEFORE ANYTHING IS STORED: it is an Amazon EC2
+        // resource, so the create asks that service for it here, with no lock held, and relays
+        // what it answered for a template it does not hold inside this call's own envelope
+        // (`state::launch_templates`).
+        if let Err(detail) = batch::resolve_compute_resource_launch_templates(
+            ctx.callback(),
+            &region,
+            input.compute_resources.as_ref(),
+        )
+        .await
         {
             return Err(CreateComputeEnvironmentErrorModeled::ClientException(
                 batch::client_exception_enveloped(detail),

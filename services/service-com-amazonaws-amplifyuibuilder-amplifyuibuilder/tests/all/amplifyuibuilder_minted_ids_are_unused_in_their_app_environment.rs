@@ -4,8 +4,8 @@
 //! `tests/all/` only because the crate's layout check refuses an undeclared file there,
 //! and an empty module compiles to nothing.
 //!
-//! The suite it used to carry — every Amplify UI Builder create mints a version 4 UUID
-//! unused in the app environment it is minted into — needs that service alone, and its
+//! The suite it used to carry — every Amplify UI Builder create mints an entity id unused
+//! in the app environment it is minted into — needs that service alone, and its
 //! crate's own test target is automod-rooted now, so it lives with the crate that owns
 //! it, at
 //! `services/service-com-amazonaws-amplifyuibuilder-amplifyuibuilder/tests/all/minted_ids_are_unused_in_their_app_environment.rs`,

@@ -57,6 +57,10 @@ const DECISION_AT: &str = "/connectionStatus";
 const STATUS_ALLOWED: &str = "ALLOWED";
 const STATUS_DENIED: &str = "DENIED";
 
+/// The document a run that took NO decision reports: the custom log data it attached — the
+/// empty string where it attached none — and no status at all, because no decision was taken.
+const NO_DECISION_DOCUMENT: &str = r#"{"customLogData":""}"#;
+
 /// Every rule below is asserted over these runs.
 fn decision_table() -> Vec<Decision> {
     vec![
@@ -308,9 +312,9 @@ async fn a_test_reports_the_decision_the_code_took() {
             }
             None => {
                 assert_eq!(
-                    output, "{}",
-                    "case {case}: a run that took no decision reports no decision document, \
-                     got {output}"
+                    output, NO_DECISION_DOCUMENT,
+                    "case {case}: a run that took no decision reports no status, only the \
+                     custom log data it attached, got {output}"
                 );
             }
         }
@@ -388,7 +392,7 @@ async fn a_renderer_the_code_installed_is_held_to_the_run_s_bounds() {
     );
     let output = result_text(answer.root(), "ConnectionFunctionOutput").unwrap_or_default();
     assert_eq!(
-        output, "{}",
+        output, NO_DECISION_DOCUMENT,
         "a run a bound stopped reports no decision, got {output}"
     );
     let message = result_text(answer.root(), "ConnectionFunctionErrorMessage").unwrap_or_default();

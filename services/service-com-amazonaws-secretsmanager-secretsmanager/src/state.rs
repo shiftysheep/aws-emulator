@@ -1668,14 +1668,14 @@ pub fn matches_filter(view: SecretView<'_>, filter: &Filter) -> bool {
 /// for each of those words: a value whose separators join two words names those two
 /// words, and all of them have to be found for the secret to be selected.
 ///
-/// Finding one word is the same thing for both keys: every key `Filter$Key`
-/// documents matches by PREFIX, and the two text keys differ from the rest only in
-/// ignoring case — and `all` in searching every attribute rather than one. So a word
-/// is found where an attribute, or any WORD of it, starts with it
-/// ([`matches_text`]) — a description, a hyphenated name and a tag key are each a
-/// sentence, and the word is the unit a prefix search of one selects by. A word that
-/// merely occurs INSIDE a word of an attribute is not found: the characters of a
-/// name's random suffix are no reason to select a secret the caller did not ask for.
+/// What FINDING one word is differs between them, as their documented rules do.
+/// `description` is "Prefix match", so a word is found where the description, or any
+/// WORD of it, starts with it ([`matches_text`]): a description is a sentence, and the
+/// word is the unit a prefix search of one selects by. `all` is documented not as a
+/// prefix match but as a SEARCH — it "searches all attributes for matches" — so a word
+/// is found wherever it OCCURS in an attribute ([`contains_ignoring_case`]), inside a
+/// word of one included: the characters a caller searches for are as much part of a
+/// generated name or identifier as of a word of its own.
 ///
 /// Every key matches against the attribute as this service REPORTS it, and an
 /// attribute a secret has no value for matches no value of its key: a filter
@@ -1720,9 +1720,11 @@ fn matches_filter_value(view: SecretView<'_>, key: &str, value: &str) -> bool {
             } else {
                 searched
             };
-            searched
-                .iter()
-                .all(|word| attributes.iter().any(|attribute| matches_text(attribute, word)))
+            searched.iter().all(|word| {
+                attributes
+                    .iter()
+                    .any(|attribute| contains_ignoring_case(attribute, word))
+            })
         }
         // A key the model does not name matches nothing.
         _ => false,
@@ -1760,7 +1762,9 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// The attributes the `all` filter key searches.
+/// The attributes the `all` filter key searches: the attributes this service reports for
+/// the secret that carry TEXT a caller searches by — its name, the Region it is held in,
+/// its description, the service that owns it and its tag keys and values.
 fn searchable_attributes(view: SecretView<'_>) -> Vec<&str> {
     let SecretView { secret, content } = view;
     let mut attributes = vec![secret.name.as_str(), secret.region.as_str()];
@@ -1771,6 +1775,24 @@ fn searchable_attributes(view: SecretView<'_>) -> Vec<&str> {
         attributes.extend(tag.value.as_deref());
     }
     attributes
+}
+
+/// Whether `needle` OCCURS anywhere in `haystack`, ignoring ASCII case — what the key
+/// that "searches all attributes for matches" (`Filter$Key`, this service's Smithy
+/// model) finds a searched word by.
+///
+/// Compares BYTES at each offset rather than folding the case of either operand into a
+/// new string: both are request- or state-derived and may be long, and a byte window of
+/// a UTF-8 string is compared without ever slicing it at a character boundary it does not
+/// have. Case folding is ASCII-only, as `eq_ignore_ascii_case` makes it, the same reach
+/// the prefix match beside it has.
+fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
+    let (haystack, needle) = (haystack.as_bytes(), needle.as_bytes());
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    (0..=haystack.len() - needle.len())
+        .any(|start| haystack[start..start + needle.len()].eq_ignore_ascii_case(needle))
 }
 
 /// A prefix match that ignores ASCII case.
@@ -2251,10 +2273,12 @@ pub fn resource_policy_check_failures(policy: &Value) -> Vec<(&'static str, &'st
 /// like the syntax refusal, one constant sentence that names no part of the document.
 ///
 /// Reserved for an identifier the policy language READS as a principal and this
-/// service cannot serve ([`names_unsupported_policy_principal`]), and for one that reads
-/// as no principal of any account at all ([`names_an_unusable_policy_principal`]): a caller
-/// is told to name a different principal either way, which is what the recorded refusal of
-/// each carries.
+/// service cannot serve: one naming no identity of any account
+/// ([`names_an_unusable_policy_principal`]) and one naming an identity of an account this
+/// emulator does not serve ([`names_unsupported_policy_principal`]) alike — a caller is
+/// told to name a different principal either way. A principal element written in a form
+/// the language reads NO principal in ([`names_an_unreadable_policy_principal`]) is a
+/// document that failed to parse, and carries the syntax sentence instead.
 pub const VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE: &str =
     "This resource policy contains an unsupported principal.";
 
@@ -2272,9 +2296,9 @@ pub const VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE: &str =
 /// is resolved here.
 ///
 /// A caller asking WHY a document was refused is answered for the stronger
-/// condition first: an identifier that is no principal at all
-/// ([`names_an_unusable_policy_principal`]) is a syntax failure, and only a
-/// document whose principals all read as principals is judged for support here.
+/// condition first: an identifier naming no account at all
+/// ([`names_an_unusable_policy_principal`]) is the unsupported principal under its own
+/// reading, and only a document whose principals all name an account is judged here.
 pub fn names_unsupported_policy_principal(policy: &Value) -> bool {
     account_policy_principals(policy)
         .iter()
@@ -2294,9 +2318,14 @@ pub fn names_unsupported_policy_principal(policy: &Value) -> bool {
 /// A weaker reading than [`names_unsupported_policy_principal`]: a resource policy
 /// is how a secret is shared with another account ("Permissions policy examples",
 /// `PutResourcePolicyRequest$ResourcePolicy`), so an identity in an account this
-/// emulator does not serve still READS as a principal — an attach stores it. What reads
-/// as no principal anywhere is a bare role name, a half-written ARN or a number
+/// emulator does not serve still names an account — an attach stores it. What names no
+/// account anywhere is a bare role name, a half-written ARN or a number
 /// that is no account id.
+///
+/// Asked AFTER the reading of the FORM a principal element is written in
+/// ([`names_an_unreadable_policy_principal`]): the identifiers read here are the ones the
+/// policy language reads a principal in, which is what makes an answer here a statement
+/// about the principal rather than about the document.
 pub fn names_an_unusable_policy_principal(policy: &Value) -> bool {
     account_policy_principals(policy)
         .iter()

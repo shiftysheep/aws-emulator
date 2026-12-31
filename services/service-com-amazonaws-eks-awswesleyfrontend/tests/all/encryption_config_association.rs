@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    unsupported_encryption_resource, CLUSTER_ACTIVATION_DELAY, ENCRYPTION_ALREADY_ENABLED,
-    ENCRYPTION_KEY_ARN_INVALID, UPDATE_COMPLETION_DELAY,
+    CLUSTER_ACTIVATION_DELAY, ENCRYPTION_ALREADY_ENABLED, ENCRYPTION_KEY_ARN_INVALID,
+    UNSUPPORTED_ENCRYPTION_RESOURCE, UPDATE_COMPLETION_DELAY,
 };
 use service_com_amazonaws_eks_awswesleyfrontend::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -51,11 +51,19 @@ impl Answer {
 /// The emulator under test: one shared engine, one service, authentication off so a
 /// test signs nothing (the credential scope below is still parsed for its region).
 fn emulator() -> MultiServiceRouter {
+    emulator_with_engine().0
+}
+
+/// The same emulator, with the engine handle a case needs to DRIVE the clock: every
+/// move this service owes a record falls due inside the gap before the accepting
+/// caller's next request, so a case that has to observe one mid-move holds its due
+/// instant rather than racing the span ([`crate::wire::hold_cluster_activation`]).
+fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(engine));
-    router
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
 }
 
 async fn call(
@@ -216,6 +224,31 @@ fn association_of(encryption_config: serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "encryptionConfig": encryption_config })
 }
 
+/// The configuration a cluster REPORTS for a requested one: every entry that named no
+/// `resources` carries the single value that member supports
+/// (`smithy_query(query="doc", shape="com.amazonaws.eks#EncryptionConfig",
+/// member="resources")`: "the only supported value is `secrets`"), and the provider the
+/// request named is kept as it arrived.
+fn as_stored(requested: &serde_json::Value) -> serde_json::Value {
+    let entries = requested.as_array().cloned().unwrap_or_default();
+    serde_json::Value::Array(
+        entries
+            .into_iter()
+            .map(|mut entry| {
+                let named = entry
+                    .get("resources")
+                    .is_some_and(|resources| {
+                        resources.as_array().is_some_and(|list| !list.is_empty())
+                    });
+                if !named {
+                    entry["resources"] = serde_json::json!(["secrets"]);
+                }
+                entry
+            })
+            .collect(),
+    )
+}
+
 /// Wait out the span the clock owes a newly created cluster before it is `ACTIVE`,
 /// plus a margin so the test does not race the due instant.
 async fn settle_creation() {
@@ -277,7 +310,7 @@ fn is_uuid_v4(id: &str) -> bool {
 /// deprecated `resources` member is supplied at all.
 #[tokio::test]
 async fn an_association_starts_an_update_that_completes_onto_the_cluster() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     let cases: Vec<(&str, &str, serde_json::Value)> = vec![
         (
@@ -410,9 +443,10 @@ async fn an_association_starts_an_update_that_completes_onto_the_cluster() {
             "case {case:?}: expected the requested keyArn in the update param, got {reported:?}"
         );
 
-        // The update is asynchronous: a MUTATION sent straight after it still meets
-        // the update in flight — the cluster takes one at a time — which is what makes
-        // the window it runs in non-zero.
+        // The update is asynchronous: a MUTATION that arrives while the clock still owes
+        // it meets the update in flight — the cluster takes one at a time. The window is
+        // DRIVEN rather than raced ([`crate::wire::hold_every_owed_move`]).
+        crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
         let refused = associate(&router, name, &requested).await;
         assert_eq!(
             (refused.status, refused.error_type.as_deref()),
@@ -423,6 +457,7 @@ async fn an_association_starts_an_update_that_completes_onto_the_cluster() {
 
         // And the update completes once the clock owes it, which is reached by LOOKING
         // AGAIN rather than by waiting the span out.
+        crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
         let polled = describe_update_until_successful(&router, name, &id).await;
         assert_eq!(
             polled.status, 200,
@@ -454,7 +489,7 @@ async fn an_association_starts_an_update_that_completes_onto_the_cluster() {
         );
         assert_eq!(
             cluster.cluster()["encryptionConfig"],
-            *encryption_config,
+            as_stored(encryption_config),
             "case {case:?}: expected the associated configuration on the cluster, got {:?}",
             cluster.cluster()["encryptionConfig"]
         );
@@ -538,7 +573,7 @@ async fn a_started_update_reads_back_and_settles_to_successful() {
         let cluster = describe(&router, name).await;
         assert_eq!(
             cluster.cluster()["encryptionConfig"],
-            *encryption_config,
+            as_stored(encryption_config),
             "case {case:?}: expected the associated configuration on the cluster, got {:?}",
             cluster.cluster()["encryptionConfig"]
         );
@@ -656,6 +691,10 @@ async fn an_invalid_encryption_config_is_refused_and_persists_nothing() {
         ENCRYPTION_ALREADY_ENABLED, "Encryption is already enabled on the cluster",
         "the already-enabled sentence must stay the one Amazon EKS states"
     );
+    assert_eq!(
+        UNSUPPORTED_ENCRYPTION_RESOURCE, "Invalid k8s resource for encryption",
+        "the unsupported-resource sentence must stay the one Amazon EKS states"
+    );
     let created = create(&router, name).await;
     assert_eq!(
         created.status, 200,
@@ -754,7 +793,7 @@ async fn an_invalid_encryption_config_is_refused_and_persists_nothing() {
                 "resources": ["configmaps"],
                 "provider": { "keyArn": key_arn_in(REGION) },
             }]),
-            unsupported_encryption_resource("configmaps"),
+            UNSUPPORTED_ENCRYPTION_RESOURCE.to_string(),
         ),
         (
             "secrets plus an unsupported resource",
@@ -762,7 +801,7 @@ async fn an_invalid_encryption_config_is_refused_and_persists_nothing() {
                 "resources": ["secrets", "configmaps"],
                 "provider": { "keyArn": key_arn_in(REGION) },
             }]),
-            unsupported_encryption_resource("configmaps"),
+            UNSUPPORTED_ENCRYPTION_RESOURCE.to_string(),
         ),
     ];
 
@@ -929,7 +968,7 @@ async fn a_create_judges_its_encryption_config_by_the_same_rule() {
         let described = describe(&router, &name).await;
         assert_eq!(
             described.cluster()["encryptionConfig"],
-            *encryption_config,
+            as_stored(encryption_config),
             "case {case:?}: expected the created configuration to read back, got {:?}",
             described.cluster()["encryptionConfig"]
         );
@@ -982,7 +1021,7 @@ async fn a_create_judges_its_encryption_config_by_the_same_rule() {
 
 #[tokio::test]
 async fn a_cluster_takes_one_encryption_association_at_a_time_and_only_once() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     let config = |key: &str| {
         association_of(serde_json::json!([{
@@ -1002,6 +1041,7 @@ async fn a_cluster_takes_one_encryption_association_at_a_time_and_only_once() {
             created.status, 200,
             "case {case:?}: expected 200 from CreateCluster, got {created:?}"
         );
+        crate::wire::hold_cluster_creating(&engine, REGION, name);
         let refused = associate(&router, name, &config("k1")).await;
         assert_eq!(
             refused.status, 400,
@@ -1030,6 +1070,9 @@ async fn a_cluster_takes_one_encryption_association_at_a_time_and_only_once() {
         "the first association must be accepted, got {started:?}"
     );
     let id = started.update_id();
+    // That update is HELD in flight, so the rows that read a cluster with one running
+    // drive the clock rather than racing the span it completes in.
+    crate::wire::hold_cluster_update(&engine, REGION, name, &id, crate::wire::not_yet_due());
 
     // A retry of that same call — same token — is the same update, not a second one.
     let retried = associate(&router, name, &first).await;
@@ -1064,7 +1107,14 @@ async fn a_cluster_takes_one_encryption_association_at_a_time_and_only_once() {
         );
     }
 
-    settle_update().await;
+    // The clock is driven PAST the instant that update was owed its terminal status at.
+    crate::wire::hold_cluster_update(
+        &engine,
+        REGION,
+        name,
+        &id,
+        std::time::SystemTime::now() - Duration::from_secs(1),
+    );
 
     // The retry is still absorbed once the update has completed: the token names that
     // update for as long as it is held.

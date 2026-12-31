@@ -97,9 +97,9 @@ fn all_zones() -> Vec<Param> {
 async fn local_zones_are_reported_to_a_request_that_asks_for_every_zone() {
     // (case, the Region, how many Local Zone groups it publishes)
     let cases: [(&str, &str, usize); 3] = [
-        ("a Region publishing two groups", "us-west-2", 2),
-        ("a Region publishing one group", "eu-central-1", 1),
-        ("a Region publishing none", "ap-southeast-2", 0),
+        ("a Region publishing several groups", "us-west-2", 5),
+        ("a Region publishing two groups", "eu-central-1", 2),
+        ("a Region publishing none", "ap-northeast-3", 0),
     ];
 
     for (case, region, group_count) in cases {

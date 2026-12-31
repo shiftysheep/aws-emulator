@@ -186,6 +186,24 @@ pub fn default_domain_prefix(branch_name: &str) -> String {
 /// label's alphabet becomes in a [`default_domain_prefix`].
 const LABEL_HYPHEN: char = '-';
 
+/// Is `display_name` already drawn from the ALPHABET [`default_domain_prefix`] draws a name
+/// into — letters, digits and the hyphen?
+///
+/// The question a SUPPLIED `displayName` is held to, and the same alphabet the derivation
+/// uses, read here rather than restated: the value is the label of the branch site's host
+/// ([`hosted_branch_host`]) and the segment that names the branch in its site's path
+/// ([`hosted_site_path`]), so a value carrying anything else names a site no visitor can
+/// address. A value the derivation would change is therefore not one a caller may choose.
+///
+/// The EMPTY value is left to the caller: `DisplayName` is modelled `length 0..255`
+/// (`smithy_query(query="shape",shape="Branch")`), so the empty value is the member's own and
+/// says the branch carries no prefix of its own rather than one outside the alphabet.
+pub fn is_default_domain_prefix(display_name: &str) -> bool {
+    display_name
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || character == LABEL_HYPHEN)
+}
+
 /// The path one branch's site answers at on this emulator's own endpoint: the app's own
 /// prefix ([`hosting_plane_prefix`]) and the branch's display name, which is the label that
 /// names the branch wherever a default domain announces one.

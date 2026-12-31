@@ -16,6 +16,11 @@
 //! WHICH optional members it carries, since omitting an optional member and supplying it
 //! are two different requests whatever was supplied.
 //!
+//! A `kmsKeyArn` the request carries is RESOLVED against AWS KMS before any of that: the
+//! domain's data is wrapped under that key, so a key KMS would perform no cryptographic
+//! operation with — one whose lifecycle state admits none, or whose kind can perform none —
+//! is refused and no domain is created ([`key_unusable_for_encryption`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -90,8 +95,10 @@
 //!   `TagResource` bound the same count on the same set.
 //! * `ValidationException` (HTTP 400) — widened in through `extra_errors` (see below):
 //!   this SERVICE models the shape, this operation's own `errors` list does not name it,
-//!   and it is the error BOTH of this handler's client-input refusals are surfaced as —
-//!   the account-wide Domain cap, and a `tags` entry this service does not accept: one
+//!   and it is the error EVERY one of this handler's client-input refusals is surfaced as —
+//!   the account-wide Domain cap, a `kmsKeyArn` naming a key AWS KMS would perform no
+//!   cryptographic operation with ([`key_unusable_for_encryption`]), and a `tags` entry
+//!   this service does not accept: one
 //!   outside the modelled `TagKey`/`TagValue` lengths (key 1..128 characters, value
 //!   0..256), or one whose key lies in the reserved
 //!   `crate::state::RESERVED_TAG_KEY_PREFIX` namespace. Both entry rules are refused
@@ -162,6 +169,59 @@ const ONBOARDING_GENERATION_MEMBER: ::aws_smithy_schema::Schema =
 /// What `CreateDomain` answers: the modelled `CreateDomainOutput` plus the recorded
 /// top-level `accountId` and `onboardingGeneration`.
 pub type CreateDomainResponse = crate::state::RecordedMembers<CreateDomainOutput>;
+
+/// How this service words a refusal of a customer managed key whose LIFECYCLE STATE admits no
+/// cryptographic use: the fixed text with the key the request named in it, and nothing else.
+///
+/// RECORDED behaviour: the model declares only the `KmsKeyArn` pattern on this member, so the
+/// rule that a key has to be usable before a domain is created under it is not a modelled
+/// constraint — it is the sentence this plane states, with the one variable part being the key
+/// identifier the request carried, which that pattern admits only as the key's own ARN.
+#[must_use]
+pub fn key_not_enabled_message(key_arn: &str) -> String {
+    format!("KMS key '{key_arn}' is not enabled")
+}
+
+/// The cryptographic operations a key has to be able to perform for a domain's data to be
+/// wrapped under it, named as AWS KMS names them (`KeyUsageType`'s `ENCRYPT_DECRYPT` member).
+const ENCRYPT_DECRYPT: &str = "ENCRYPT_DECRYPT";
+
+/// How this service words a refusal of a customer managed key whose KIND cannot perform those
+/// operations at all — the counterpart of [`key_not_enabled_message`], for the other way a key
+/// a request names is one no data key can be generated under.
+#[must_use]
+pub fn key_cannot_encrypt_message(key_arn: &str) -> String {
+    format!("KMS key '{key_arn}' does not support {ENCRYPT_DECRYPT} operations")
+}
+
+/// Why the customer managed key `key_arn` is not one this domain's data can be encrypted
+/// under, as this plane words it — and `None` where nothing AWS KMS answered says it is not.
+///
+/// The facts are KMS's own, read through the one lookup every service of this emulator puts a
+/// caller-supplied key identifier through ([`service_common::kms_key::described_key`]), so this
+/// handler neither builds a client nor re-reads the identifier by hand. Two answers refuse the
+/// request, in the order KMS itself settles them: a `KeyState` that admits no cryptographic use
+/// at all, and — for a key whose state admits use — a kind of key no data key can be generated
+/// under, which is anything other than a symmetric `ENCRYPT_DECRYPT` key.
+///
+/// Everything else establishes nothing and so refuses nothing: a key KMS reported as usable,
+/// an answer it stated no fact in, a key this emulator's KMS does not hold, and an emulator
+/// with no KMS mounted to ask. A READ — it asks and judges, and changes nothing.
+async fn key_unusable_for_encryption(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    key_arn: &str,
+) -> Option<String> {
+    let ::service_common::kms_key::KeyAnswer::Described(described) =
+        ::service_common::kms_key::described_key(ctx, region, key_arn).await
+    else {
+        return None;
+    };
+    if described.state_that_admits_no_use().is_some() {
+        return Some(key_not_enabled_message(key_arn));
+    }
+    (!described.is_symmetric_encryption()).then(|| key_cannot_encrypt_message(key_arn))
+}
 
 /// The STORED record as this operation's response.
 ///
@@ -325,6 +385,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The account this create is signed for, which is the account that will own the
         // domain and the one the cap below is measured against.
         let account_id = crate::state::owning_account_id();
+
+        // The customer managed key this create would encrypt the domain's data under, RESOLVED
+        // against AWS KMS before anything is read or written: the member's `@pattern` can say
+        // only that a value is shaped like a key ARN, never that KMS would generate a data key
+        // under the key it names, so a key whose state admits no cryptographic use or whose
+        // kind can perform none is refused here — as the client-input failure this service
+        // models — rather than leaving a durable domain standing on a key that cannot wrap its
+        // data. Judged BEFORE the store is reached, so a refusal writes nothing, and outside
+        // the store's lock, because the lookup is a call to another service.
+        if let Some(key_arn) = input.kms_key_arn.as_deref() {
+            if let Some(detail) = key_unusable_for_encryption(ctx, &region, key_arn).await {
+                return Err(CreateDomainErrorModeled::ValidationException(
+                    crate::state::invalid_request(detail),
+                )
+                .into());
+            }
+        }
 
         let mut store = state.lock();
         // The one preamble every handler shares: everything the CLOCK already made due,

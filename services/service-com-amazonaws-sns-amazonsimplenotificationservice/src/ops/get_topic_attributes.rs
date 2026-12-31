@@ -244,8 +244,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // Every other attribute the topic holds — the KMS key id of an encrypted
         // topic, a delivery policy, a FIFO topic's deduplication settings — reported
-        // because its owner set it, and only then.
+        // because its owner set it, and only then. The topic's KIND is not one of them: it
+        // is the record's own property rather than a value kept in the map, so it is
+        // projected below from the record itself.
         for (name, value) in &topic.attributes {
+            if name == state::FIFO_TOPIC_ATTRIBUTE {
+                continue;
+            }
             let name = TopicAttributeName::from(name.clone());
             attributes.entry(name).or_insert_with(|| value.clone());
         }
@@ -269,6 +274,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             attributes
                 .entry(state::CONTENT_BASED_DEDUPLICATION_ATTRIBUTE.into())
                 .or_insert_with(|| reported(state::CONTENT_BASED_DEDUPLICATION_ATTRIBUTE));
+            // The topic's own KIND is reported the same way, and for the same reason it is
+            // reported at all: `FifoTopic` is one of the attributes that "apply only to FIFO
+            // topics" (`GetTopicAttributesResponse$Attributes` doc), so a standard topic
+            // answers NO such entry and a client testing for the attribute's presence reads
+            // the topic's kind off it.
+            attributes
+                .entry(state::FIFO_TOPIC_ATTRIBUTE.into())
+                .or_insert_with(|| reported(state::FIFO_TOPIC_ATTRIBUTE));
         }
         // A topic whose owner has configured a message archive also reports where the
         // replayable window starts: "BeginningArchiveTime – The earliest starting point

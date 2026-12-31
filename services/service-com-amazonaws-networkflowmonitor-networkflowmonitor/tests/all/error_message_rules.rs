@@ -13,10 +13,11 @@
 //! `ResourceNotFoundException`.
 //!
 //! RULE 2 (a value outside an enum): a boundary constraint refusal states the
-//! admissible set of an enumerated member in ASCENDING ORDER of its values, not in
-//! the order the model declares the enum in. Every other part of the clause — the
-//! envelope, the member path, the echoed value, and the requirement of every other
-//! constraint class — is the framework's and is unchanged.
+//! admissible set of an enumerated member in the order the hash table those values are
+//! held in is WALKED — ascending bucket of each value's own string hash — and not in
+//! the order the model declares the enum in, nor sorted by value. Every other part of
+//! the clause — the envelope, the member path, the echoed value, and the requirement of
+//! every other constraint class — is the framework's and is unchanged.
 //!
 //! RULE 3 (how every client-error refusal CLOSES): a refusal the FRONT DOOR decides itself
 //! states its sentence and NOTHING after it, while one this service SURFACES from the plane
@@ -53,7 +54,8 @@
 //! Each suite is a TABLE whose rows differ along what the rule generalizes over:
 //! rule 1 over the resource type, the operation that reports it, the identifier's
 //! form and length, and the Region the request is signed for; rule 2 over the enum
-//! (its value count, and whether sorted order differs from declared order), the
+//! (its value count, and whether the walked order differs from declared order and from
+//! sorted order), the
 //! member, and whether the member is bound to the query string, to the body, or to a
 //! structure nested inside a list in the body; rule 3 over the error class and its
 //! status (400, 402, 403, 404, 409), the operation that answers it, the plane it
@@ -91,7 +93,12 @@ fn scope_not_found(region: &str, scope_id: &str) -> String {
 
 /// The whole message one constraint refusal carries: the framework's envelope over
 /// one clause naming the echoed value, the member path and the requirement.
-fn one_validation_error(value: &str, member: &str, requirement: &str) -> String {
+///
+/// `pub(crate)` because the suite that spans the VALUE half and the CLAUSE ORDER of the same
+/// message builds its expectations from the same one spelling
+/// (`crate::constraint_clause_value_and_order`), so the two cannot drift on what "the whole
+/// message" is.
+pub(crate) fn one_validation_error(value: &str, member: &str, requirement: &str) -> String {
     format!(
         "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
          constraint: {requirement}"
@@ -147,7 +154,14 @@ fn assert_not_found(case: &str, answer: &crate::harness::Answer, expected_messag
 
 /// A `ValidationException` answer: 400, that code, and the SENTENCE the rule states — the
 /// closing a surfaced condition's message takes is rule 3's, asserted by rule 3's own suites.
-fn assert_validation(case: &str, answer: &crate::harness::Answer, expected_message: &str) {
+///
+/// `pub(crate)` for the reason [`one_validation_error`] is: one spelling of what a constraint
+/// refusal has to be, shared with `crate::constraint_clause_value_and_order`.
+pub(crate) fn assert_validation(
+    case: &str,
+    answer: &crate::harness::Answer,
+    expected_message: &str,
+) {
     assert_eq!(
         answer.status, 400,
         "case {case:?}: expected HTTP 400, got {} with body {}",
@@ -347,18 +361,20 @@ async fn the_reported_arn_is_the_arn_the_resource_carried() {
     );
 }
 
-/// RULE 2: an enum's admissible set is listed in ascending order of its values.
+/// RULE 2: an enum's admissible set is listed in the order the table of those values is
+/// walked.
 ///
 /// The value sets below are the model's own, read with
 /// `smithy_query(query="shape",shape="MonitorStatus,MonitorMetric,
 /// WorkloadInsightsMetric,DestinationCategory")`, and each row carries them BOTH as
 /// the model declares them and as the message must list them, so a row asserts the
 /// order rather than merely the membership. The rows differ along the enum (3, 4, 5
-/// and 7 values; declared order differing from sorted order in every one), the member,
+/// and 7 values; declared order differing from the walked order in every one, and the
+/// walked order differing from sorted order in three of them), the member,
 /// and where the member is bound: a query-string member, two body members of different
 /// operations, and a member of a structure nested inside a list in the body.
 #[tokio::test]
-async fn an_enum_value_set_is_listed_in_ascending_order() {
+async fn an_enum_value_set_is_listed_in_walked_order() {
     const BAD: &str = "NOT_A_REAL_VALUE";
     let window = json!({ "startTime": "2026-01-01T00:00:00Z", "endTime": "2026-01-01T01:00:00Z" });
     let start = |member: &str, value: &str| {
@@ -391,9 +407,9 @@ async fn an_enum_value_set_is_listed_in_ascending_order() {
             ],
             listed: &[
                 "DATA_TRANSFERRED",
-                "RETRANSMISSIONS",
-                "ROUND_TRIP_TIME",
                 "TIMEOUTS",
+                "ROUND_TRIP_TIME",
+                "RETRANSMISSIONS",
             ],
             method: "POST",
             uri: "/monitors/any-monitor/topContributorsQueries".to_string(),
@@ -413,12 +429,12 @@ async fn an_enum_value_set_is_listed_in_ascending_order() {
             ],
             listed: &[
                 "AMAZON_DYNAMODB",
+                "INTER_VPC",
+                "UNCLASSIFIED",
+                "INTER_REGION",
+                "INTRA_AZ",
                 "AMAZON_S3",
                 "INTER_AZ",
-                "INTER_REGION",
-                "INTER_VPC",
-                "INTRA_AZ",
-                "UNCLASSIFIED",
             ],
             method: "POST",
             uri: "/monitors/any-monitor/topContributorsQueries".to_string(),
@@ -428,7 +444,7 @@ async fn an_enum_value_set_is_listed_in_ascending_order() {
             case: "WorkloadInsightsMetric, a body member of the scope-wide query",
             member: "metricName",
             declared: &["TIMEOUTS", "RETRANSMISSIONS", "DATA_TRANSFERRED"],
-            listed: &["DATA_TRANSFERRED", "RETRANSMISSIONS", "TIMEOUTS"],
+            listed: &["DATA_TRANSFERRED", "TIMEOUTS", "RETRANSMISSIONS"],
             method: "POST",
             uri: "/workloadInsights/00000000-0000-4000-8000-000000000001/topContributorsQueries"
                 .to_string(),
@@ -453,9 +469,21 @@ async fn an_enum_value_set_is_listed_in_ascending_order() {
         );
         assert!(
             !answer.text("message").contains(&enum_value_set(row.declared)),
-            "case {case:?}: expected the sorted value set, got the declared order in {:?}",
+            "case {case:?}: expected the walked value set, got the declared order in {:?}",
             answer.text("message")
         );
+        // Nor is it the values sorted, wherever the two differ: the order is the table's,
+        // and a sorted listing only coincides with it for a set whose buckets happen to
+        // ascend by value.
+        let mut sorted: Vec<&str> = row.declared.to_vec();
+        sorted.sort_unstable();
+        if sorted != row.listed {
+            assert!(
+                !answer.text("message").contains(&enum_value_set(&sorted)),
+                "case {case:?}: expected the walked value set, got the sorted order in {:?}",
+                answer.text("message")
+            );
+        }
     }
 }
 
@@ -1904,23 +1932,28 @@ async fn a_nested_pattern_requirement_drops_its_anchors_too() {
 }
 
 /// RULE 5's companion rendering, which the same shared renderer owns: a COLLECTION that
-/// broke its own `@length` is stated with NO value half — `Value at '<member>' …` —
-/// because a list and a map have no scalar rendering to quote, while a SCALAR member's
-/// clause keeps the value it carried.
+/// broke its own `@length` is stated with the collection the request CARRIED as its value
+/// half — `Value '[]' at '<member>' …` for an empty one — exactly as a SCALAR member's
+/// clause states the value it carried.
 ///
 /// The rows are the two sides of that boundary on members the model bounds: `targets` on
 /// `CreateScope` (`@length(1..1000)` on the list,
 /// `smithy_query(query="operation",operation="CreateScope")`) sent empty, and
-/// `maxResults` on `ListScopes` (`@range(1..25)`) sent one past its maximum.
+/// `maxResults` on `ListScopes` (`@range(1..25)`) sent one past its maximum. The whole
+/// class of collection renderings is spanned by
+/// `constraint_clause_value_and_order.rs`.
 #[tokio::test]
-async fn a_collection_length_clause_states_no_value_and_a_scalar_clause_states_its_own() {
+async fn a_collection_length_clause_states_the_collection_and_a_scalar_clause_its_own_value() {
     let emulator = Emulator::new();
 
     assert_validation(
         "an empty targets list, one below the declared minimum",
         &emulator.create_scope(json!({ "targets": [] })).await,
-        "1 validation error detected: Value at 'targets' failed to satisfy constraint: \
-         Member must have length greater than or equal to 1",
+        &one_validation_error(
+            "[]",
+            "targets",
+            "Member must have length greater than or equal to 1",
+        ),
     );
 
     assert_validation(

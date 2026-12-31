@@ -232,7 +232,9 @@ async fn a_pillar_outside_the_lens_is_refused_naming_the_parameter() {
 ///
 /// The rows span three operations and three forms of refused value (a value of a sibling
 /// type, a published member lowercased, a word no type publishes), beside one `PillarId`
-/// row judged against lens content — the two halves of the class in one table.
+/// row judged against lens content — the two halves of the class in one table. A parameter
+/// whose accepted set the SERVICE publishes is worded differently, naming the parameter and
+/// listing them; `super::published_filter_refusals` pins that form.
 #[tokio::test]
 async fn a_refused_parameter_is_worded_the_same_whatever_publishes_its_set() {
     let client = Client::new();
@@ -249,10 +251,10 @@ async fn a_refused_parameter_is_worded_the_same_whatever_publishes_its_set() {
             "LensStatusType",
         ),
         (
-            "ListLenses$LensStatus/published-member-lowercased",
+            "ListProfiles$ProfileOwnerType/published-member-lowercased",
             "GET",
-            "/lenses?LensStatus=draft".to_string(),
-            "LensStatusType",
+            "/profileSummaries?ProfileOwnerType=self".to_string(),
+            "ProfileOwnerType",
         ),
         (
             "ListWorkloadShares$Status/value-of-no-published-member",

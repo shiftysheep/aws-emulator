@@ -58,7 +58,11 @@ const GROUP_REFERENCES: [&str; 6] = [
 
 /// A file of this crate's source, read from disk rather than embedded, so a census over a
 /// directory spans whatever that directory holds rather than a list compiled in here.
-fn crate_file(relative: &str) -> String {
+///
+/// Reachable from the sibling suites: a case elsewhere that reads this crate's own source
+/// reads it through this one reader rather than a second copy of it
+/// (`instance_refusal_census_is_one_size.rs` is one).
+pub(crate) fn crate_file(relative: &str) -> String {
     let path = format!("{}/{relative}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("expected to read {path}: {err}"))
@@ -166,7 +170,9 @@ fn names(text: &str, operation: &str) -> bool {
 /// A comment paragraph of a source file: a run of comment lines (`//`, `///` or `//!`) with
 /// their marker taken off, joined, broken wherever an empty comment line or a line of code
 /// ends it — the unit a statement of one fact is written in.
-fn comment_paragraphs(source: &str) -> Vec<String> {
+///
+/// Reachable from the sibling suites for the same reason [`crate_file`] is.
+pub(crate) fn comment_paragraphs(source: &str) -> Vec<String> {
     let mut paragraphs: Vec<String> = Vec::new();
     let mut current: Vec<&str> = Vec::new();
     for line in source.lines() {

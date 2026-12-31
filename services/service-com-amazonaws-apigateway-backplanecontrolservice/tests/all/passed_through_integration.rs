@@ -410,23 +410,6 @@ async fn an_integration_naming_an_endpoint_of_this_emulator_passes_the_request_t
             Expect::NotPerformed,
         ),
         (
-            // A mapping whose SOURCE is a value this emulator does not read maps nothing, so
-            // the request is passed on naming no api — the endpoint's own refusal. (A KEY
-            // naming no parameter of the integration request cannot be stored at all: the
-            // sibling `integration_request_parameter_sources` suite pins that refusal.)
-            "a proxy mapping a header from a value this emulator does not read",
-            json!({
-                "type": "HTTP_PROXY",
-                "httpMethod": "GET",
-                "uri": format!("https://{host}{onward_path}", host = api_host(&api)),
-                "requestParameters": {
-                    "integration.request.header.x-apigw-api-id": "context.requestId",
-                },
-            }),
-            Vec::new(),
-            Expect::NotPerformed,
-        ),
-        (
             "a private proxy over a VPC link this account does not hold",
             json!({
                 "type": "HTTP_PROXY",

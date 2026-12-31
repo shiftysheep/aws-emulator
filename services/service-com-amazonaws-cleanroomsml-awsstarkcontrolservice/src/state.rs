@@ -56,6 +56,15 @@ pub mod resource_authorization;
 /// location that configuration points at.
 pub mod ml_output_location;
 
+/// Which combinations of a container-log policy's own members Clean Rooms ML admits, and the
+/// sentences a request pairing them the other way is refused with.
+pub mod container_logs_policy;
+
+/// Whether the container image a configured model algorithm names is in the registry that
+/// would have to be pulled from, and the sentence a create naming an absent one is refused
+/// with.
+pub mod container_image;
+
 // Clean Rooms' own store, which is where a membership lives: Clean Rooms ML
 // resources are created under a membership, and a membership is a Clean Rooms
 // resource, so this service reads one from the service that owns it rather than
@@ -1377,19 +1386,6 @@ impl ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState {
             .values()
             .filter(|model| model.training_dataset_arn == arn)
             .map(|model| model.arn.clone())
-            .collect()
-    }
-
-    /// The ARNs of the persisted configured model algorithm ASSOCIATIONS that point
-    /// at the configured model algorithm `arn` names — the dependency
-    /// `DeleteConfiguredModelAlgorithm` documents ("You can't delete a configured
-    /// model algorithm if there are any associated configured model algorithms in a
-    /// collaboration").
-    pub fn configured_model_algorithm_associations_depending_on(&self, arn: &str) -> Vec<String> {
-        self.configured_model_algorithm_associations
-            .values()
-            .filter(|association| association.configured_model_algorithm_arn == arn)
-            .map(|association| association.arn.clone())
             .collect()
     }
 

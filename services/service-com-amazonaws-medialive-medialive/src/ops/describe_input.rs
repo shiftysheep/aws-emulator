@@ -207,6 +207,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(crate::state::not_found_message("Input", &input.input_id)),
             })
         })?;
+        drop(state);
+
+        // `RouterSettings$Destinations[].RouterOutputArn` is the MediaConnect router output
+        // connected to this input, which that service owns: read with this store's lock
+        // released, through the one place this crate reads it
+        // (`crate::state::router_connections`).
+        let described = crate::state::with_connected_router_outputs(&*self.engine, described);
 
         Ok(crate::state::input_description_output!(
             DescribeInputOutput,

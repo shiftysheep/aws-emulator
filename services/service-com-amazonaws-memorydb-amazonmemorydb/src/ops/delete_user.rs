@@ -149,6 +149,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let region = crate::state::request_region(ctx);
+        // THE IDENTIFIER'S RULE FIRST: a value no user name can ever be is refused as the
+        // parameter VALUE it is, in the one sentence every name of this kind is refused
+        // by, rather than reported as a user that happens to be missing.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::User,
+            &input.user_name,
+        ) {
+            return Err(DeleteUserErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // A user name is a case-insensitive identifier, so the name this request
         // deletes is folded exactly as the store is keyed.
         let user_name = crate::state::fold_name(&input.user_name);

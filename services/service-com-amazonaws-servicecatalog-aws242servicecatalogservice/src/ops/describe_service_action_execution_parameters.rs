@@ -149,11 +149,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The provisioned product the parameters are resolved FOR, addressed by id
             // alone. One that resolves to nothing — never stored, or terminated — leaves
-            // nothing to resolve against.
+            // nothing to resolve against. This read names the resource it could not
+            // resolve by its MODELLED SHAPE name, the single CamelCase token
+            // ([`crate::state::KIND_PROVISIONED_PRODUCT_SHAPE`]), as the stack-instances
+            // read of a provisioned product does and the reads that word it in prose do
+            // not: Service Catalog words a not-found per operation.
             let Some(provisioned) = state.provisioned_product(&input.provisioned_product_id, now)
             else {
                 return Err(not_found(crate::state::not_found_message(
-                    crate::state::KIND_PROVISIONED_PRODUCT,
+                    crate::state::KIND_PROVISIONED_PRODUCT_SHAPE,
                     &input.provisioned_product_id,
                 )));
             };

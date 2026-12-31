@@ -79,14 +79,16 @@ pub fn resolved_destination_sse_algorithm<'a>(
 /// key the request named, and resolving it either way would leave the caller believing its
 /// output is sealed under something it is not. So such a request is REFUSED, with the
 /// `ValidationException` this surface answers a request it cannot serve with and the documented
-/// rule as its sentence: the member that may not be carried, the member that rules it out and
-/// the value that does so — the member names as the model spells them and the algorithm as the
-/// request stated it, with nothing of the key the request named. It is a BARE sentence, with
-/// neither the counted envelope nor a parameter-value opening, because that is how this
-/// surface's own refusals read ([`INVALID_BULK_OPERATION_ARN`],
-/// [`BULK_OPERATION_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`]): what is wrong is a pair of
+/// rule as its sentence: the request was not a valid one ([`INVALID_REQUEST_PREFIX`]) and then
+/// the pair of members it cannot carry together — the member that may not be carried, the
+/// member that rules it out and the value that does so, each member named by the whole path it
+/// stands at (the configuration block it belongs to and the member inside it, as the model
+/// spells both) and the algorithm quoted. It is FIXED text: the value is the one algorithm the
+/// rule is about ([`DEFAULT_S3_SSE_ALGORITHM`]), never the key the request named, so nothing of
+/// the request is echoed. It carries no counted envelope, because what is wrong is a pair of
 /// members the request cannot carry together rather than one member's value failing a declared
-/// bound.
+/// bound — which is how this surface's other refusals read ([`INVALID_BULK_OPERATION_ARN`],
+/// [`BULK_OPERATION_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`]).
 ///
 /// `None` for every pair that CAN be served: the algorithm alone, the key alone (an output
 /// sealed under that key, which is the resolution [`resolved_destination_sse_algorithm`]
@@ -98,11 +100,23 @@ pub fn output_encryption_defect(
     let named_a_key = s3_sse_kms_key_id.is_some();
     (named_a_key && s3_sse_algorithm == Some(DEFAULT_S3_SSE_ALGORITHM)).then(|| {
         RequestError::Validation(format!(
-            "S3SseKmsKeyId cannot be specified when S3SseAlgorithm is \
-             {DEFAULT_S3_SSE_ALGORITHM}"
+            "{INVALID_REQUEST_PREFIX}Cannot provide \
+             {OUTPUT_CONFIGURATION_MEMBER}.{S3_SSE_KMS_KEY_ID_MEMBER} when \
+             {OUTPUT_CONFIGURATION_MEMBER}.{S3_SSE_ALGORITHM_MEMBER} is \
+             '{DEFAULT_S3_SSE_ALGORITHM}'"
         ))
     })
 }
+
+/// The configuration block those two members stand in, and the members themselves, as the model
+/// spells all three (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#OutputS3Configuration")` gives `S3SseAlgorithm` and
+/// `S3SseKmsKeyId`, carried by `StartBulkPutItems$OutputS3Configuration`) — the sentence above
+/// names each member by its whole path, so a caller is told which configuration block is at
+/// fault rather than only which member name.
+const OUTPUT_CONFIGURATION_MEMBER: &str = "OutputS3Configuration";
+const S3_SSE_ALGORITHM_MEMBER: &str = "S3SseAlgorithm";
+const S3_SSE_KMS_KEY_ID_MEMBER: &str = "S3SseKmsKeyId";
 
 /// What a request that named an encryption for the objects it writes ASKED the destination
 /// for, in the object store's own `ServerSideEncryption` values — `None` for a request that

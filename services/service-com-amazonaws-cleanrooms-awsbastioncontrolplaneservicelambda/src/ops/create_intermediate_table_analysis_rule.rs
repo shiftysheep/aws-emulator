@@ -265,6 +265,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The policy's own combination rule, the one the configured-table plane keeps too: a
+        // control a custom policy states about a QUERY cannot be configured when
+        // `allowedAnalyses` allows only jobs — the model states that caveat on the same two
+        // members of this shape (`crate::state::control_barred_from_a_job_only_policy`).
+        if let Some(control) = st::custom_controls_of_intermediate_table_policy(
+            &input.analysis_rule_policy,
+        )
+        .as_ref()
+        .and_then(st::control_barred_from_a_job_only_policy)
+        {
+            return Err(
+                CreateIntermediateTableAnalysisRuleErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(st::control_barred_from_a_job_only_policy_message(control)),
+                        reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                        field_list: Some(vec![ValidationExceptionField {
+                            name: control.to_string(),
+                            message: st::control_barred_from_a_job_only_policy_message(control),
+                        }]),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The `(intermediate table, analysis rule type)` pair is the rule's identity, so a second
         // create under a type the table already holds a rule for asks for a configuration the
         // stored table is already in; `UpdateIntermediateTableAnalysisRule` is what replaces its

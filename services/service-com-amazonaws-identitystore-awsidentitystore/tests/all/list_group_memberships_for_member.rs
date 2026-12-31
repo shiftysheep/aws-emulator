@@ -499,7 +499,7 @@ async fn a_member_this_identity_store_does_not_hold_is_reported_as_not_found() {
         (
             "an id no resource carries",
             STORE.to_string(),
-            "a1b2c3d4-5678-90ab-cdef-example22222".to_string(),
+            "a1b2c3d4-5678-90ab-cdef-aaaa22222222".to_string(),
             "USER",
         ),
         (

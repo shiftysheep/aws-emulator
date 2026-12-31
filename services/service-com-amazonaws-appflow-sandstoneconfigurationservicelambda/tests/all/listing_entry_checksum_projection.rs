@@ -441,7 +441,7 @@ impl Emulator {
                 "case {case:?}: expected the newest run of {flow_name:?} to reach a terminal \
                  status, got {runs:?}"
             );
-            std::thread::sleep(BETWEEN_READS);
+            tokio::time::sleep(BETWEEN_READS).await;
         }
     }
 }

@@ -743,11 +743,11 @@ async fn refuses_every_request_that_cannot_be_signed() {
     }
 }
 
-/// The signature schemes a KMS key can be created for and no library in this workspace
-/// produces a signature with: ML-DSA, whose key pair is not generated here at all, and
-/// the SM2DSA of GM/T 0003-2012. Such a request is answered as not implemented rather
-/// than with bytes that are not a signature — the same answer `GetPublicKey` gives for
-/// an ML-DSA key.
+/// The signature schemes a KMS key can be created for and nothing here produces a
+/// signature with: ML-DSA, whose key pair this store holds but whose scheme no operation
+/// drives yet, and the SM2DSA of GM/T 0003-2012, whose key pair no library in this
+/// workspace signs with. Such a request is answered as not implemented rather than with
+/// bytes that are not a signature.
 const UNSUPPORTED_CASES: &[(&str, &str)] = &[
     ("ML_DSA_44", "ML_DSA_SHAKE_256"),
     ("ML_DSA_65", "ML_DSA_SHAKE_256"),

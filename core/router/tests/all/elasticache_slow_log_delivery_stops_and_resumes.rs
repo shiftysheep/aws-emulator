@@ -5,10 +5,11 @@
 //!
 //! The rule stays pinned, on both sides of it:
 //!
-//! * the delivery itself, and the arms it is turned on, off and on again over, are
-//!   `elasticache_slow_log_delivery_to_cloudwatch_logs.rs`, whose third test takes the
-//!   client's own axis "across the arms a delivery is turned on, off and on again over",
-//!   beside the threshold, depth and `LogFormat` axes of the same rule;
+//! * the delivery itself, and the arms it is turned on, off and on again over, are the
+//!   ElastiCache crate's own `tests/all/slow_log_delivery_into_the_log_group.rs` (both
+//!   `LogFormat` values, all three arms, read back through CloudWatch Logs' own
+//!   `FilterLogEvents`), beside `tests/all/slow_log_delivery_only_where_configured.rs` for the
+//!   threshold and depth axes of the same rule;
 //! * the STATUS each of those arms leaves behind, and its convergence on the service's own
 //!   clock, is the ElastiCache crate's own
 //!   `tests/all/log_delivery_join_terminal_answers.rs` and

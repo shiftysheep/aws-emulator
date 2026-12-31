@@ -522,7 +522,7 @@ fn report_body(row: &Row, status: &str) -> Value {
 #[test]
 fn a_command_execution_is_delivered_to_its_device_and_driven_by_the_devices_report() {
     on_the_emulator("iot-command-reserved-topics", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             for row in ROWS {
                 let case = row.case;
@@ -810,7 +810,7 @@ fn a_report_the_service_cannot_apply_is_refused_on_the_rejected_topic() {
     const ABSENT_EXECUTION: &str = "no-such-execution";
 
     on_the_emulator("iot-command-reserved-topic-refusals", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             let target = format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:thing/{THING_NAME}");
             let command = format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:command/{COMMAND_ID}");

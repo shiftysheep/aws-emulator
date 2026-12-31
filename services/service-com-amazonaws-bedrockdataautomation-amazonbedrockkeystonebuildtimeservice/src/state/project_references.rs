@@ -24,6 +24,13 @@
 //! update's own 404 stays what it already is: the answer for the `projectArn` the call
 //! ADDRESSES, resolved before this one.
 //!
+//! A reference is RESOLVED only once the input carrying it is admitted: a `libraryArn` of a
+//! configuration states the same modelled `DataAutomationLibraryArn` as every other
+//! occurrence of that member, so it takes [`super::library_arn`]'s admission check first
+//! ([`library_reference_region_refusal`]), and an ARN naming another Region earns that
+//! module's sentence rather than this module's missing-resource one — which the rule there
+//! says must never answer that condition.
+//!
 //! What each reference is resolved against is the ONE question this crate already owns for
 //! it — [`super::ComAmazonawsBedrockdataautomationAmazonbedrockkeystonebuildtimeserviceState::names_unknown_blueprint`]
 //! for a blueprint and
@@ -73,6 +80,24 @@ pub fn library_references(
         .and_then(|configuration| configuration.libraries.as_ref())
         .into_iter()
         .flatten()
+}
+
+/// The refusal a call whose `dataAutomationLibraryConfiguration` names a library of another
+/// Region answers, or `None` when this endpoint admits every `libraryArn` it carries.
+///
+/// The admission rule and its sentence are [`super::library_arn`]'s; this walks the member's
+/// occurrences in the one place the configuration's library references are already read, and
+/// answers for the FIRST occurrence the endpoint does not admit, because one inadmissible
+/// ARN is already the answer (the modelled `libraries` list carries at most one,
+/// `smithy_query(query="shape",shape="DataAutomationLibraryConfiguration")`). Decided on the
+/// INPUT, so a caller takes it before anything is looked up or written.
+#[must_use]
+pub fn library_reference_region_refusal(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    library_configuration: Option<&DataAutomationLibraryConfiguration>,
+) -> Option<ValidationException> {
+    library_references(library_configuration)
+        .find_map(|item| super::library_arn::region_refusal(ctx, &item.library_arn))
 }
 
 impl ServiceState {

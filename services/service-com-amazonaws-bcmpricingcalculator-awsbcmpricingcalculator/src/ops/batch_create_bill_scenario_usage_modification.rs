@@ -320,9 +320,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     BatchCreateBillScenarioUsageModificationErrorModeled::ConflictException(
                         ConflictException {
-                            message: "this clientToken was already used for a different \
-                                      BatchCreateBillScenarioUsageModification request"
-                                .to_string(),
+                            message: crate::state::CLIENT_TOKEN_REUSE_MESSAGE.to_string(),
                             // The resource the token already created, so the caller can
                             // resolve the conflict against it.
                             resource_id: created

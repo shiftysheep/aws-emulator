@@ -53,8 +53,10 @@ const HANDLER: &str = "lambda_function.lambda_handler";
 const FUNCTION_TIMEOUT: u64 = 120;
 
 /// The `DurableConfig$ExecutionTimeout` every execution here runs under, in seconds: far longer
-/// than anything a row waits for, so no execution of these tests ends on its own timeout.
-const EXECUTION_TIMEOUT: u64 = 3_600;
+/// than anything a row waits for, so no execution of these tests ends on its own timeout, and
+/// inside the span one invocation of a function may run — a version whose execution may outlast
+/// that span takes asynchronous invocations only, and the parent here is invoked synchronously.
+const EXECUTION_TIMEOUT: u64 = 900;
 
 /// How long a test waits for a condition it polls for before giving up: generous, because what
 /// it waits for is a condition and not a span — the loop looks again until the condition holds.

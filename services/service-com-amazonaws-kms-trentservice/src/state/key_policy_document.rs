@@ -91,11 +91,20 @@ pub const MAX_KEY_POLICY_CHARACTERS: usize = 32 * 1024;
 ///
 /// * it is an IAM JSON policy document — a JSON object carrying a `Statement`,
 ///   either one statement object or a non-empty list of them, each with an `Effect`
-///   of `Allow` or `Deny`;
+///   of `Allow` or `Deny`, naming only member names the language defines, declaring
+///   (where it declares a `Version` at all) one of the versions the language defines, and
+///   declaring in each element only values the language can read: actions and condition
+///   keys prefaced by the vendor whose action or key each is, and resources named by their
+///   ARN or by the wildcard;
 /// * "each statement in the key policy must contain one or more principals", which
 ///   is the criterion that separates a KEY policy from an identity policy;
 /// * a statement that holds its grant under a `Condition` states comparisons the policy
 ///   language can perform ([`states_readable_conditions`]).
+///
+/// The first criterion is the tree's one reading of the resource-policy grammar
+/// (`::service_common::iam_policy::resource_policy_defect`), so a document KMS reads is a
+/// document every other emulated service that attaches a resource policy reads — with the
+/// ONE clause KMS's own documentation exempts left out, below.
 ///
 /// What it deliberately does NOT refuse is a statement missing `Action` or
 /// `Resource`: "if either of the required `Resource` or `Action` elements are
@@ -112,6 +121,37 @@ pub fn is_well_formed_key_policy(policy: &str) -> bool {
     let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(policy) else {
         return false;
     };
+    // The shared grammar, minus the one clause a key policy is documented not to need:
+    // a statement naming no `Action` is ineffective rather than malformed.
+    if ::service_common::iam_policy::resource_policy_defect_of(&document)
+        .is_some_and(|defect| defect != ::service_common::iam_policy::PolicyDefect::MissingAction)
+    {
+        return false;
+    }
+    // The reading of the validator every service that ATTACHES a policy document runs,
+    // minus its version clause: that validator requires a document to DECLARE a `Version`,
+    // while the language lets one omit it and the grammar above already refuses a document
+    // declaring a version the language does not define. What is left of it is the two
+    // clauses the grammar does not state — every member name is one the language defines,
+    // at the document's top level and inside each statement, and every action element names
+    // actions the language can read — neither of which describes a grant any policy engine
+    // could enforce.
+    if ::service_common::iam_policy::attached_policy_defect(policy, |_| true).is_some_and(
+        |defect| defect != ::service_common::iam_policy::AttachedPolicyDefect::UndefinedVersion,
+    ) {
+        return false;
+    }
+    // The VALUES those elements declare, read against the same language in ONE pass
+    // (`identity_policy_value_defect`): the policy version, the two effect words, the
+    // vendor an action or a condition key is prefaced by, and whether each resource is
+    // named by an ARN or by the wildcard. Every one of those is a clause of the LANGUAGE
+    // rather than of an identity policy — it reads only the values a document declares and
+    // requires no element of its own — which is why it reads a key policy's values too,
+    // and reading them through it is what keeps this service and every other one that
+    // attaches a policy from differing about what a resource or an action may be.
+    if ::service_common::iam_policy::identity_policy_value_defect(policy).is_some() {
+        return false;
+    }
     let Some(object) = document.as_object() else {
         return false;
     };
@@ -150,7 +190,9 @@ pub fn is_well_formed_key_policy(policy: &str) -> bool {
 /// by a name outside that set, in any other spelling of one of them included, states a
 /// comparison nothing can perform, and a `Condition` that is not a block of clauses at all
 /// keys no comparison: either way the document describes a grant no policy engine could
-/// enforce, which is not a document KMS stores.
+/// enforce, which is not a document KMS stores. A clause whose comparison is not a BLOCK OF
+/// KEYS either — the condition keys the operator compares, each with the values it compares
+/// them against — states no comparison for the same reason.
 fn states_readable_conditions(
     statement: &::serde_json::Map<String, ::serde_json::Value>,
 ) -> bool {
@@ -160,7 +202,9 @@ fn states_readable_conditions(
     let Some(clauses) = block.as_object() else {
         return false;
     };
-    clauses.keys().all(|clause| names_a_comparison(clause))
+    clauses
+        .iter()
+        .all(|(clause, compared)| names_a_comparison(clause) && compared.is_object())
 }
 
 /// Whether `clause` names a comparison the IAM JSON policy language defines: one of its

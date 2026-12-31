@@ -504,12 +504,20 @@ async fn an_accepted_invocation_starts_the_durable_execution_it_addresses() {
     }
 }
 
-/// One row of the repeat table: the payload the start carried, and the payload the second
-/// invocation carries under the same name.
+/// One row of the repeat table: the payload the start carried, the payload the second
+/// invocation carries under the same name, and whether the two name the same work.
 struct RepeatCase {
     case: &'static str,
     first: &'static [u8],
     second: &'static [u8],
+}
+
+impl RepeatCase {
+    /// Whether the repeat carries the input the execution was STARTED with, which is what
+    /// makes it a repeat of that execution rather than other work under its name.
+    fn is_the_same_work(&self) -> bool {
+        self.first == self.second
+    }
 }
 
 /// The rows: a repeat with the identical payload (empty and non-empty), one carrying no payload
@@ -551,14 +559,15 @@ fn repeat_cases() -> Vec<RepeatCase> {
 }
 
 /// RULE: a second invocation naming an execution the function already holds starts no duplicate
-/// and is answered that execution's own ARN, whatever payload it carries.
+/// — it is answered that execution's own ARN where it carries the input the execution was
+/// started with, and refused with the modelled `DurableExecutionAlreadyStartedException` (409),
+/// naming that execution, where it carries any other input. Either way the held execution keeps
+/// the input it was started with and nothing runs a second time.
 ///
-/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
-/// `lambda.invoke-with-a-paused-execution-name-returns-it-and-starts-none` and
-/// `lambda.invoke-with-paused-execution-name-returns-existing-execution`, where such an
-/// invocation is answered the existing execution and starts none. The name another TENANT holds
-/// is the one the modelled `DurableExecutionAlreadyStartedException` is answered for, which
-/// `durable_execution_tenant_namespace` pins.
+/// The rows differ along what the rule generalises over: the payload the repeat carries against
+/// the one the start carried (identical, empty on either side, differing by one value and by its
+/// shape). The name another TENANT holds is refused too, carrying nothing of that tenant's
+/// execution, which `durable_execution_tenant_namespace` pins.
 #[tokio::test]
 async fn a_repeat_of_a_live_execution_name_starts_no_duplicate() {
     for case in repeat_cases() {
@@ -585,20 +594,42 @@ async fn a_repeat_of_a_live_execution_name_starts_no_duplicate() {
         );
 
         let repeat = invoke(&router, function, "", "Event", Some(name), case.second).await;
-        // "Lambda returns the existing execution instead of creating a duplicate": the repeat is
-        // answered the handle of the execution the name already addresses.
-        assert_eq!(
-            (repeat.status, repeat.header(DURABLE_EXECUTION_ARN_HEADER)),
-            (202, Some(arn.clone())),
-            "case {:?}: the repeat must answer the execution already started, got {} {}",
-            case.case,
-            repeat.status,
-            String::from_utf8_lossy(&repeat.body)
-        );
+        if case.is_the_same_work() {
+            // "Lambda returns the existing execution instead of creating a duplicate": the
+            // repeat is answered the handle of the execution the name already addresses.
+            assert_eq!(
+                (repeat.status, repeat.header(DURABLE_EXECUTION_ARN_HEADER)),
+                (202, Some(arn.clone())),
+                "case {:?}: the repeat must answer the execution already started, got {} {}",
+                case.case,
+                repeat.status,
+                String::from_utf8_lossy(&repeat.body)
+            );
+        } else {
+            // Another input under a name the function already holds is work the name does not
+            // stand for, so the name is reported as taken by the execution it names.
+            assert_eq!(
+                (repeat.status, repeat.error_code()),
+                (409, "DurableExecutionAlreadyStartedException".to_string()),
+                "case {:?}: the repeat must be refused the name, got {} {}",
+                case.case,
+                repeat.status,
+                String::from_utf8_lossy(&repeat.body)
+            );
+            assert_eq!(
+                repeat
+                    .string("message")
+                    .or_else(|| repeat.string("Message")),
+                Some(format!("Execution already started: {arn}")),
+                "case {:?}: the refusal must name the execution already started, got {}",
+                case.case,
+                String::from_utf8_lossy(&repeat.body)
+            );
+        }
 
         // The function holds the ONE execution of that name the first invocation started, and
-        // the repeat performed nothing a second time: a de-duplicated invocation is not a
-        // second invocation.
+        // the second invocation performed nothing: neither a de-duplicated invocation nor a
+        // refused one is a second invocation.
         let listed = list(&router, function, &format!("?DurableExecutionName={name}")).await;
         assert_eq!(
             executions(&listed)

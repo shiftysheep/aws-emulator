@@ -573,7 +573,9 @@ static CREATE_CLUSTER_V2_ENUM_MEMBERS: &[EnumMemberRule] = &[
 ];
 
 /// The network type a CREATE asks for, read as the wire carries it (a string) and
-/// judged by the rule a create admits one by.
+/// judged by the rule a create admits one by — which leaves a member carrying no
+/// value, and one carrying no string at all, to the modelled walk, that being a body
+/// the create could not read as its shape (`crate::state::create_connectivity`).
 fn created_network_type(submitted: &serde_json::Value) -> Option<(&'static str, String)> {
     crate::state::network_type_violation(submitted.as_str()?)
 }

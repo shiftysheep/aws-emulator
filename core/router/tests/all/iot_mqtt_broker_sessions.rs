@@ -402,7 +402,7 @@ where
 #[test]
 fn a_discovered_endpoint_accepts_an_mqtt_connection_the_connection_apis_report() {
     on_the_emulator("iot-mqtt-broker-sessions", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             for row in ROWS {
                 let case = row.case;
                 let address = discover(&router, case, row.endpoint_type).await;
@@ -675,7 +675,7 @@ fn a_discovered_endpoint_accepts_an_mqtt_connection_the_connection_apis_report()
 #[test]
 fn a_clients_own_disconnect_leaves_the_session_its_kind_prescribes() {
     on_the_emulator("iot-mqtt-broker-disconnect", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             // The rows span the two session kinds: the filter a persistent session resumes,
             // and the clean session that keeps nothing.
             let rows: &[(&'static str, bool, &'static str)] = &[
@@ -778,7 +778,7 @@ fn a_clients_own_disconnect_leaves_the_session_its_kind_prescribes() {
 #[test]
 fn the_published_endpoint_serves_the_https_api_beside_mqtt() {
     on_the_emulator("iot-mqtt-broker-https", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let case = "the HTTPS half of the published address";
             let address = discover(&router, case, Some("iot:Data-ATS")).await;
             // A request made on the published address itself, over its own socket, rather
@@ -845,7 +845,7 @@ fn the_published_endpoint_serves_the_https_api_beside_mqtt() {
 #[test]
 fn a_delivery_confirmation_is_the_clients_own_acknowledgement() {
     on_the_emulator("iot-mqtt-broker-confirmation", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let case = "a client that acknowledges its delivery";
             let address = discover(&router, case, Some("iot:Data-ATS")).await;
             let (mut device, _connack) =

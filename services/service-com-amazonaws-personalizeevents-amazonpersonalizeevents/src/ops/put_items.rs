@@ -7,15 +7,20 @@
 //! [`crate::state`] are the whole result of the call.
 //!
 //! A repeated `itemId` REPLACES the record stored for it — the latest call for an id is
-//! that record, not a second one. The `datasetArn` must resolve to a dataset this
-//! emulator knows, and that dataset must be an ITEMS dataset — the type the ARN's last
-//! segment names. Either fault is the same field-level refusal of `datasetArn`
-//! (`InvalidInputException`, 400, "Invalid datasetArn", with nothing from the request or
-//! from state in it), and a dataset marked in use is `ResourceInUseException`, 409 —
-//! answered only for a dataset of the type this put serves, since an ARN naming a dataset
-//! of another type is unservable however long the busy flag stays set.
-//! `properties` must be a JSON object
-//! (`InvalidInputException`, 400). Item metadata documents no reserved property keys —
+//! that record, not a second one. The `datasetArn` must NAME an ITEMS dataset — the type the
+//! ARN's last segment states — which is asked of the submitted string first of all, and it
+//! must then resolve to a dataset this emulator knows. Either fault is the same field-level
+//! refusal of `datasetArn` (`InvalidInputException`, 400, "Invalid datasetArn", with nothing
+//! from the request or from state in it), and a dataset marked in use is
+//! `ResourceInUseException`, 409 — answered only for a dataset of the type this put serves,
+//! since an ARN naming a dataset of another type is unservable however long the busy flag
+//! stays set.
+//! Every submitted record is judged BEFORE the `datasetArn` is resolved: an item carrying
+//! no `properties` at all is refused "Item properties needs to be specified.", one whose
+//! `properties` are not JSON "Invalid JSON for item properties." and one whose `properties`
+//! are JSON that is not an object "Invalid JSON object for item properties."
+//! (`InvalidInputException`, 400), whatever the submitted ARN resolves to. Item metadata
+//! documents no reserved property keys —
 //! that rule belongs to the two event streams — so a key named like an event field is
 //! accepted here. Each record's `properties` are then the COLUMNS of the dataset's own
 //! schema in another spelling, so they are validated against it: a column the schema

@@ -59,7 +59,13 @@ cql3-parser = "0.4.2"
 # The verifier of the service-specific credential a Cassandra client authenticates with:
 # `CreateServiceSpecificCredential(ServiceName=cassandra.amazonaws.com)` mints it in IAM, so
 # IAM's own store is what the data plane asks whether a presented credential was issued.
+# IAM's store is also where the identity-based policies an auto scaling request is judged
+# against live (`state::auto_scaling_authorization`).
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The SESSION store: the principal a request signed with temporary credentials speaks for is
+# the session STS minted that key for, which is the identity an auto scaling request's
+# permissions are read for (`state::auto_scaling_authorization`).
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

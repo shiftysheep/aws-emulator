@@ -386,8 +386,21 @@ pub fn namespace_arn(region: &str, instance_id: &str, name: &str) -> String {
     )
 }
 
-/// How this service's gateway refuses an instance-scoped call whose `instanceId` names
-/// no instance of this account.
+/// How the DATA LAKE API of this gateway refuses a call whose `instanceId` names no
+/// instance of this account (`AccessDeniedException`, HTTP 403).
+///
+/// Its SOURCE is the recorded wire response of a data-lake call addressed to an instance
+/// that is not the account's: the data lake answers its OWN denial sentence, which is
+/// FIXED — it interpolates neither the `instanceId` the request named nor the account the
+/// request was served for, so the refusal discloses nothing about either. That is what
+/// distinguishes it from the sentence the data-integration API of the same gateway states
+/// for the same condition ([`instance_authorization_failure_message`]): the denial is
+/// worded by the API that serves the route, so each of them is stated once, here, and the
+/// handlers of neither can drift into a sentence of their own.
+pub const DATA_LAKE_INSTANCE_DENIAL_MESSAGE: &str = "Access denied, instance not belong to account";
+
+/// How the DATA-INTEGRATION API of this gateway refuses an instance-scoped call whose
+/// `instanceId` names no instance of this account.
 ///
 /// Its SOURCE is the recorded wire response of such a call: the gateway authorizes
 /// against the instance resource BEFORE looking the addressed resource up, so a request
@@ -395,11 +408,32 @@ pub fn namespace_arn(region: &str, instance_id: &str, name: &str) -> String {
 /// `AccessDeniedException`) rather than as a not-found. The whole sentence is fixed
 /// except the `instanceId`, which comes from the request, and the account id, which is
 /// the identity the request was served for. Stated once, here, so the instance-scoped
-/// operations cannot drift into several sentences for one refusal.
+/// operations of that API cannot drift into several sentences for one refusal.
 pub fn instance_authorization_failure_message(instance_id: &str) -> String {
     format!(
         "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does not \
          belong to the account {}",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// How a TAGGING operation refuses a `resourceArn` that names no resource of an instance
+/// this account holds (`AccessDeniedException`, HTTP 403).
+///
+/// Its SOURCE is the recorded wire response of a tagging call carrying a well-formed ARN of
+/// an instance that is not the account's: the ARN-addressed routes report the AUTHORIZATION
+/// outcome and never confirm whether the resource exists, so this one sentence answers an
+/// ARN naming nothing and an ARN of another account alike. The whole sentence is fixed
+/// except the `resourceArn`, echoed exactly as the request's path spelled it, and the
+/// account id, which is the identity the request was served for. It is the ARN-addressed
+/// form of the sentence the instance-scoped routes of the same API state
+/// ([`instance_authorization_failure_message`]) — the member the route addresses its
+/// resource by is the one the refusal names. Stated once, here, so the tagging operations
+/// cannot drift into several sentences for one refusal.
+pub fn resource_authorization_failure_message(resource_arn: &str) -> String {
+    format!(
+        "Authorization Failed (Public). The resourceArn {resource_arn} does not exist, or does \
+         not belong to the account {}",
         ::engine::emulator_account_id()
     )
 }

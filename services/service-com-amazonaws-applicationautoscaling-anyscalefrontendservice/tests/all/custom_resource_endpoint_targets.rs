@@ -16,7 +16,8 @@
 //!
 //! The rows differ along what the rule generalises over: a stage that serves the document, one
 //! that was never deployed, a resource id whose host no endpoint of this emulator serves at
-//! all, and one that is no URL at all — and, for the stage that serves it, a window the
+//! all, and one that is no URL at all — which addresses no endpoint, so the triple it is part of
+//! names no resource this service could scale — and, for the stage that serves it, a window the
 //! capacity is inside of (which moves nothing) beside one whose floor is above it.
 //!
 //! The second suite below pins what the movement a floor owes LOOKS LIKE at the endpoint and in
@@ -71,6 +72,11 @@ const SUCCESSFUL: &str = "Successful";
 /// The permissions a registration that could not invoke the endpoint reports.
 const MISSING_PERMISSIONS: &str =
     "User is missing the following permissions: execute-api:Invoke:PATCH, execute-api:Invoke:GET";
+
+/// How this service states a triple whose three members do not describe one resource between
+/// them, which is what an id addressing no endpoint at all leaves this namespace with.
+const UNSUPPORTED_TRIPLE: &str =
+    "Unsupported service namespace, resource type or scalable dimension";
 
 /// Application Auto Scaling, Amazon API Gateway — which serves the endpoint — and the two
 /// services a registration also touches, over ONE engine.
@@ -445,8 +451,8 @@ struct Row {
     address: Address,
     /// The window the registration declares.
     window: (i64, i64),
-    /// `true` when the registration is accepted.
-    accepted: bool,
+    /// The sentence a REFUSED registration answers with, or `None` when it is accepted.
+    refused_with: Option<&'static str>,
     /// The capacity the movement sets, for a row whose window the endpoint's capacity is
     /// outside of; `None` for a row that moves nothing.
     moved_to: Option<i64>,
@@ -457,42 +463,45 @@ const ROWS: &[Row] = &[
         case: "the deployed stage, with the reported capacity inside the window",
         address: Address::Deployed,
         window: (1, 4),
-        accepted: true,
+        refused_with: None,
         moved_to: None,
     },
     Row {
         case: "the deployed stage, with a floor above the reported capacity",
         address: Address::Deployed,
         window: (3, 6),
-        accepted: true,
+        refused_with: None,
         moved_to: Some(3),
     },
     Row {
         case: "the deployed stage, with a ceiling below the reported capacity",
         address: Address::Deployed,
         window: (1, 1),
-        accepted: true,
+        refused_with: None,
         moved_to: Some(1),
     },
     Row {
         case: "a stage of the api that was never deployed",
         address: Address::Undeployed,
         window: (3, 4),
-        accepted: false,
+        refused_with: Some(MISSING_PERMISSIONS),
         moved_to: None,
     },
     Row {
         case: "a URL no endpoint of this emulator serves",
         address: Address::Unserved,
         window: (1, 4),
-        accepted: true,
+        refused_with: None,
         moved_to: None,
     },
+    // An id that addresses no endpoint at all names no resource this service could scale, so
+    // the triple it is part of is unsupported — the rule the
+    // `namespace_resource_id_validation` suite pins over the forms such an id takes.
     Row {
         case: "an id that is no URL at all",
         address: Address::NotAnEndpoint,
         window: (1, 4),
-        accepted: true,
+        refused_with: Some(UNSUPPORTED_TRIPLE),
         moved_to: None,
     },
 ];
@@ -610,7 +619,7 @@ async fn a_custom_resource_target_is_registered_only_on_an_endpoint_this_service
         )
         .await;
 
-        if !row.accepted {
+        if let Some(refusal) = row.refused_with {
             assert_eq!(
                 status, 400,
                 "case {case:?}: expected HTTP 400, got {status} {body:?}"
@@ -622,8 +631,8 @@ async fn a_custom_resource_target_is_registered_only_on_an_endpoint_this_service
             );
             let message = error_message(&body);
             assert_eq!(
-                message, MISSING_PERMISSIONS,
-                "case {case:?}: expected {MISSING_PERMISSIONS:?}, got {message:?}"
+                message, refusal,
+                "case {case:?}: expected {refusal:?}, got {message:?}"
             );
             let registered = targets(&router, &resource_id).await;
             assert!(

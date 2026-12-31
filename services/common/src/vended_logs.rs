@@ -158,6 +158,35 @@ pub async fn delivered_object_wherever_it_lives(
     .await
 }
 
+/// [`delivered_object_body_over`] for a destination that states the bucket's NAME but not the
+/// Region it lives in, as [`delivered_object_wherever_it_lives`] is for [`delivered_object`].
+///
+/// The body-and-media-type write at the GLOBAL endpoint, which serves a bucket wherever it
+/// lives: a destination named by an Amazon S3 ARN, whose Region field is empty, carries no
+/// Region to address the write with, and a deliverer whose file is not the gzipped
+/// newline-delimited one still puts it through the one write of this module rather than
+/// building the hop itself. `content_type` is the media type the object declares, and `None`
+/// leaves the store to record its own default.
+///
+/// `true` once the object is in the bucket, `false` when it could not be written. Call it with NO
+/// state guard held — it awaits.
+pub async fn delivered_object_body_wherever_it_lives(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    bucket: &str,
+    key: &str,
+    body: Vec<u8>,
+    content_type: Option<&str>,
+) -> bool {
+    put_object(
+        &crate::s3_client::s3_global_client(ctx.callback()),
+        bucket,
+        key,
+        body,
+        content_type,
+    )
+    .await
+}
+
 /// The ONE framing every delivery of a gzipped log file above makes: the records as the gzip
 /// stream a reader fetches, or `None` once the failure has been reported — no object at all is
 /// more honest than one a reader cannot decompress ([`gzipped`]).

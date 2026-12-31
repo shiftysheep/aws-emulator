@@ -330,9 +330,9 @@ async fn an_untagged_workload_reports_an_empty_tag_map() {
 }
 
 /// A workload always has a discovery configuration, and its Trusted Advisor
-/// integration status is `DISABLED` until somebody enables it. A workload somebody DID
-/// configure discovery for identifies its resources by some mode, so its configuration
-/// reports the mode it was given or the service's default. Rows differ along which
+/// integration status is `DISABLED` until somebody enables it. The resource-definition
+/// mode is neither required nor defaulted, so it is reported only where the request set
+/// it. Rows differ along which
 /// members of the configuration the request supplies. Status values come from
 /// `smithy_query(query="shape", shape="TrustedAdvisorIntegrationStatus")` and the
 /// resource-definition values from `shape="DefinitionType"`.
@@ -346,21 +346,17 @@ async fn discovery_config_reports_the_default_trusted_advisor_status() {
             None,
             json!({"TrustedAdvisorIntegrationStatus": "DISABLED"}),
         ),
+        // The status alone: the mode nobody named is not reported, so "no mode chosen"
+        // stays distinguishable from a mode the caller did choose.
         (
             "explicitly-disabled",
             Some(json!({"TrustedAdvisorIntegrationStatus": "DISABLED"})),
-            json!({
-                "TrustedAdvisorIntegrationStatus": "DISABLED",
-                "WorkloadResourceDefinition": ["WORKLOAD_METADATA"],
-            }),
+            json!({"TrustedAdvisorIntegrationStatus": "DISABLED"}),
         ),
         (
             "enabled",
             Some(json!({"TrustedAdvisorIntegrationStatus": "ENABLED"})),
-            json!({
-                "TrustedAdvisorIntegrationStatus": "ENABLED",
-                "WorkloadResourceDefinition": ["WORKLOAD_METADATA"],
-            }),
+            json!({"TrustedAdvisorIntegrationStatus": "ENABLED"}),
         ),
         // Only the resource definition supplied: the status is still defaulted, and the
         // definition is kept as given.

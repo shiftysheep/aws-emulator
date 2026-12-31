@@ -259,6 +259,7 @@ pub(crate) fn hidden_input(case: &str, document: &str, name: &str) -> String {
 /// machine-to-machine client for the `client_credentials` grant, a resource server defining
 /// the scopes that client may authorize, and one user that can sign in at its pages.
 pub(crate) struct Hosted {
+    pub(crate) user_pool_id: String,
     pub(crate) domain: String,
     pub(crate) client_id: String,
     pub(crate) client_secret: String,
@@ -366,6 +367,7 @@ pub(crate) async fn hosted_pool(
     )
     .await;
     Hosted {
+        user_pool_id,
         domain: domain.to_string(),
         client_id: client["UserPoolClient"]["ClientId"]
             .as_str()

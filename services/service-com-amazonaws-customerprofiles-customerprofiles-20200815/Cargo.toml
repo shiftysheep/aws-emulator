@@ -32,8 +32,12 @@ tracing = { workspace = true }
 # `^[a-f0-9]{32}$` the model requires.
 uuid = { version = "1", features = ["v4"] }
 # `ProfileObjectUniqueKey` is a digest over the ingested object's identity, so the same
-# object ingested twice is one record; `hex` renders that digest.
+# object ingested twice is one record; `base64` renders that digest in the standard, padded
+# alphabet the service hands the key out in.
 sha2 = { workspace = true }
+base64 = "0.22"
+# The hexadecimal text an opaque pagination token and this service's own 32-character ids
+# are written with.
 hex = { workspace = true }
 # The digest an upload target's write presents its data key under
 # (`x-amz-server-side-encryption-customer-key-MD5`), which the service checks it against.

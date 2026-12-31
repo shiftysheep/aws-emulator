@@ -119,9 +119,9 @@ use crate::state::{
     LAUNCH_PERMISSION_GROUP_ALL, MAX_IMAGE_LAUNCH_PERMISSION_MODIFICATIONS, MAX_STORED_BYTES,
     aws_account_id_is_well_formed, dry_run_operation, echoed_resource_id,
     fields_for_multiple_attribute_types, invalid_user_id_malformed, missing_wire_parameter_message,
-    organization_arn_is_well_formed, organizational_unit_arn_is_well_formed, request_region,
-    require_own_modifiable_image, require_service_state, resource_limit_exceeded,
-    unrecognized_attribute,
+    no_attributes_specified, organization_arn_is_well_formed,
+    organizational_unit_arn_is_well_formed, request_region, require_own_modifiable_image,
+    require_service_state, resource_limit_exceeded, unrecognized_attribute,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -343,16 +343,10 @@ enum AttributeChange {
 impl AttributeChange {
     /// The change `input` asks for, refused when the request does not describe exactly one.
     fn read<E>(input: &ModifyImageAttributeInput) -> Result<Self, Scaffolded<E>> {
-        // "The name of the attribute to modify. Valid values: description | imdsSupport |
-        // launchPermission": a word outside that catalog names an attribute this action does not
-        // modify, which is refused before anything else is read.
-        if let Some(named) = input.attribute.as_deref() {
-            if !MODIFIABLE_IMAGE_ATTRIBUTES.contains(&named) {
-                return Err(unrecognized_attribute());
-            }
-        }
         // "Not supported" (`$ProductCodes`): a request that carries the product codes of an AMI
-        // has named an attribute this action does not modify, the same as naming it by word.
+        // has named an attribute this action does not modify, and names it with a payload of its
+        // own, which is the one cause this surface answers the unrecognized-attribute sentence
+        // for.
         if input.product_codes.iter().flatten().next().is_some() {
             return Err(unrecognized_attribute());
         }
@@ -427,6 +421,25 @@ impl AttributeChange {
         .filter_map(|(carried, attribute)| carried.then_some(attribute))
         .collect();
 
+        // "The name of the attribute to modify. Valid values: description | imdsSupport |
+        // launchPermission": a word outside that catalog names an attribute this action does
+        // not modify — `tpmSupport`, `kernel` and the rest of the `ImageAttributeName` catalog
+        // are set when the AMI is REGISTERED and never afterwards — so a request that names
+        // one and carries no attribute this action does write describes no modification at
+        // all, which EC2 answers as a request that specified no attributes
+        // ([`crate::state::no_attributes_specified`]). A request that names such a word BESIDE
+        // an attribute it does write has named two attribute types, one of them unwritable,
+        // and keeps the unrecognized-attribute sentence.
+        if let Some(named) = input.attribute.as_deref() {
+            if !MODIFIABLE_IMAGE_ATTRIBUTES.contains(&named) {
+                return Err(if carried.is_empty() {
+                    no_attributes_specified()
+                } else {
+                    unrecognized_attribute()
+                });
+            }
+        }
+
         // The attribute this call modifies: the one the request named, or the one it carried a
         // value for. A request that describes two of them is refused naming the attributes IT
         // named, in the order the request's own members are declared.
@@ -437,9 +450,10 @@ impl AttributeChange {
             (Some(named), [_] | []) => named,
             (None, [carried]) => *carried,
             (_, []) => {
-                return Err(Scaffolded::missing_parameter(
-                    "The request must contain a value for the attribute it modifies",
-                ));
+                // The request named the AMI and said nothing to change about it: the attribute
+                // members are each optional, so what is wrong is the combination of parameters
+                // the request carries rather than one it left out.
+                return Err(no_attributes_specified());
             }
             (_, carried) => return Err(fields_for_multiple_attribute_types(carried)),
         };

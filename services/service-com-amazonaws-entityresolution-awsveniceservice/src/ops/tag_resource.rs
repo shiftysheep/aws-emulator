@@ -166,6 +166,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // A tag key outside `TagKey`'s modelled `@length` is refused BEFORE the resource
+        // is looked up: the constraint is a property of the REQUEST, and the validating
+        // walk ahead of this handler reports every modelled constraint except the ones a
+        // map's KEY shape declares (see [`crate::state::tag_key_refusal`]).
+        if let Some(message) = crate::state::tag_key_refusal(crate::state::TAGS_MEMBER, &input.tags)
+        {
+            return Err(TagResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
         let Some(slot) = store.resource_tags_mut(&input.resource_arn) else {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(

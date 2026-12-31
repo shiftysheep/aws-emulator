@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    published_instance_types, stated_instance_types,
+    published_instance_types, stated_instance_types, WITHDRAWN_MODELLED_INSTANCE_TYPES,
 };
 
 use super::constraint_refusal_messages::{clause, message, report, value_set};
@@ -182,13 +182,15 @@ async fn the_stated_set_is_the_catalog_the_listing_serves() {
         .split(", ")
         .collect();
 
-    // Nothing the model declares is dropped: a value the boundary admits is always one
-    // the stated set names.
+    // Nothing the model declares is dropped, bar the sizes the service has WITHDRAWN since
+    // the snapshot was taken: a value the boundary admits and the service still offers is
+    // always one the stated set names, and a withdrawn one is named by neither surface.
     for modelled in OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES {
-        assert!(
+        assert_eq!(
             listed.contains(modelled),
-            "case {modelled:?}: a modelled instance type must still be stated as accepted, \
-             got {} values",
+            !WITHDRAWN_MODELLED_INSTANCE_TYPES.contains(modelled),
+            "case {modelled:?}: a modelled instance type the service still offers must be \
+             stated as accepted, got {} values",
             listed.len()
         );
     }

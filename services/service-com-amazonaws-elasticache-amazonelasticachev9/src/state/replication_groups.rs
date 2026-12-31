@@ -150,6 +150,123 @@ pub const AUTH_TOKEN_PRINTABLE_ASCII: ::std::ops::RangeInclusive<char> = ' '..='
 /// This parameter must be set to true when using r6gd nodes."
 pub const DATA_TIERING_NODE_TYPE: &str = "r6gd";
 
+/// Whether `node_type` is one of the node types data tiering is supported on —
+/// the [`DATA_TIERING_NODE_TYPE`] family, whatever its size.
+pub fn node_type_stores_on_ssd(node_type: &str) -> bool {
+    node_type
+        .to_ascii_lowercase()
+        .contains(DATA_TIERING_NODE_TYPE)
+}
+
+/// `None` when the data-tiering setting a request named (`None` when it named
+/// none) holds together with the node type the resource would run, else the
+/// sentence the request is refused with.
+///
+/// ONE rule, in both directions, as `DataTieringEnabled` states it: "Data
+/// tiering is only supported for replication groups using the r6gd node type.
+/// This parameter must be set to true when using r6gd nodes." Each direction has
+/// its own sentence, and in each the one variable part is the node type the
+/// request named; the rest is fixed text.
+///
+/// A request that names no node type at all names nothing for this rule to
+/// judge: the node type is what data tiering is a property of, so there is
+/// nothing to refuse until one is resolved.
+pub fn data_tiering_refusal(node_type: Option<&str>, requested: Option<bool>) -> Option<String> {
+    let node_type = node_type?;
+    let ssd = node_type_stores_on_ssd(node_type);
+    match (resolved_data_tiering(Some(node_type), requested), ssd) {
+        (true, false) => Some(format!(
+            "Data tiering is not supported for the node type {node_type}."
+        )),
+        (false, true) => Some(format!(
+            "When using the {node_type} node type, you must enable data tiering."
+        )),
+        _ => None,
+    }
+}
+
+/// The data-tiering setting a resource is created with: what the request named,
+/// else what its node type carries — data tiering "must be set to true when
+/// using r6gd nodes", so a create on that family that names nothing has it on,
+/// and every other create has it off.
+pub fn resolved_data_tiering(node_type: Option<&str>, requested: Option<bool>) -> bool {
+    requested.unwrap_or_else(|| node_type.is_some_and(node_type_stores_on_ssd))
+}
+
+/// Whether a durability setting is offered on `node_type`.
+///
+/// Durability is offered on the Graviton general purpose, compute optimized and
+/// memory optimized node types — the catalogue's Graviton families
+/// ([`crate::ops::list_allowed_node_type_modifications::is_graviton_node_type`])
+/// other than the burstable ones, whose shared capacity cannot carry it.
+pub fn node_type_offers_durability(node_type: &str) -> bool {
+    crate::ops::list_allowed_node_type_modifications::is_graviton_node_type(node_type)
+        && !crate::ops::list_allowed_node_type_modifications::is_burstable_node_type(node_type)
+}
+
+/// Why a `Durability` setting cannot be made on a replication group of the shape
+/// a request asks for; see [`durability_refusal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DurabilityRefusal {
+    /// The group would not run cluster mode: the two members cannot hold
+    /// together, so it is the parameter COMBINATION it is
+    /// (`InvalidParameterCombinationException`), with
+    /// [`DURABILITY_NEEDS_CLUSTER_MODE_MESSAGE`].
+    NeedsClusterMode,
+    /// The group would run a node type durability is not offered on: the bad
+    /// parameter VALUE (`InvalidParameterValueException`), with
+    /// [`DURABILITY_NODE_TYPE_MESSAGE`].
+    NodeType,
+}
+
+impl DurabilityRefusal {
+    /// The sentence this refusal is worded with.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NeedsClusterMode => DURABILITY_NEEDS_CLUSTER_MODE_MESSAGE,
+            Self::NodeType => DURABILITY_NODE_TYPE_MESSAGE,
+        }
+    }
+}
+
+/// How ElastiCache refuses a durability setting asked for on a group that is not
+/// cluster mode enabled: wholly fixed text, with nothing of the request in it
+/// and no trailing stop.
+pub const DURABILITY_NEEDS_CLUSTER_MODE_MESSAGE: &str =
+    "Durability is supported only when cluster mode is enabled";
+
+/// How ElastiCache refuses a durability setting asked for on a node type that
+/// does not offer it: wholly fixed text, naming neither the node type nor the
+/// ones that do.
+pub const DURABILITY_NODE_TYPE_MESSAGE: &str =
+    "Durability is not supported for the node type selected. Please select a supported node type.";
+
+/// `None` when a `Durability` setting may be made on a group that runs
+/// `node_type` with cluster mode `cluster_enabled`, else why it may not.
+///
+/// A request that names no durability setting asks for none, so nothing is
+/// refused; a request that names one — whichever value `Durability` accepts —
+/// asks for the feature, which is offered only on a cluster mode enabled group
+/// ([`DURABILITY_NEEDS_CLUSTER_MODE_MESSAGE`]) running a node type that carries
+/// it ([`node_type_offers_durability`]). A node type that is not resolved yet is
+/// not judged here.
+pub fn durability_refusal(
+    durability: Option<&str>,
+    cluster_enabled: bool,
+    node_type: Option<&str>,
+) -> Option<DurabilityRefusal> {
+    durability?;
+    if !cluster_enabled {
+        return Some(DurabilityRefusal::NeedsClusterMode);
+    }
+    match node_type {
+        Some(node_type) if !node_type_offers_durability(node_type) => {
+            Some(DurabilityRefusal::NodeType)
+        }
+        _ => None,
+    }
+}
+
 /// The `enabled` / `disabled` of `AutomaticFailoverStatus`, `MultiAZStatus` and
 /// `DataTieringStatus` (`smithy_query(query="shape", shape="MultiAZStatus")`).
 pub const SETTING_ENABLED: &str = "enabled";
@@ -329,35 +446,15 @@ pub fn normalize_replication_group_engine(
     }
 }
 
-/// Whether a replication group running `engine` has to be told, explicitly,
-/// whether its connections are encrypted in transit.
+/// How ElastiCache refuses a cache that asks for the MIGRATION in-transit
+/// encryption mode together with access control by password.
 ///
-/// `TransitEncryptionEnabled` is a `BooleanOptional` with no modelled `@default`,
-/// and the default its documentation publishes is scoped to ONE engine line:
-/// "This parameter is valid only if the Engine parameter is redis, the
-/// EngineVersion parameter is 3.2.6, 4.x or later … Default: false". Valkey is
-/// not that line — the member publishes no default for it, the way
-/// `AtRestEncryptionEnabled` publishes a different one for it ("Default: true
-/// when using Valkey, false when using Redis OSS") — so a create that names
-/// that engine without stating the choice is refused rather than served with a
-/// choice the service made for it, which is what
-/// [`must_specify_value_message`] states over
-/// [`TRANSIT_ENCRYPTION_ENABLED_MEMBER`].
-pub fn engine_requires_transit_encryption_choice(engine: &str) -> bool {
-    engine.eq_ignore_ascii_case(ENGINE_VALKEY)
-}
-
-/// How ElastiCache refuses a create that leaves a choice it will not make for
-/// the caller unmade: fixed text whose one variable part is the MEMBER the
-/// request left out.
-pub fn must_specify_value_message(member: &str) -> String {
-    format!("You must specify a value (true or false) for the parameter {member}.")
-}
-
-/// The member [`must_specify_value_message`] names on a create whose engine
-/// line requires the in-transit encryption choice; see
-/// [`engine_requires_transit_encryption_choice`].
-pub const TRANSIT_ENCRYPTION_ENABLED_MEMBER: &str = "TransitEncryptionEnabled";
+/// `TransitEncryptionMode` `preferred` is the step a migration passes through,
+/// in which a client may still connect in clear text; an `AuthToken` is the
+/// password such a connection would carry, so the two cannot hold together.
+/// Wholly fixed text, with nothing of the request in it.
+pub const TRANSIT_ENCRYPTION_PREFERRED_WITH_ACCESS_CONTROL_MESSAGE: &str =
+    "Transit encryption preferred is not supported with access control enabled clusters.";
 
 /// `None` when `token` satisfies every documented `AuthToken` constraint, else
 /// the sentence the request is refused with: a password is "only printable ASCII
@@ -540,23 +637,6 @@ impl NodeGroupMemberRecord {
     }
 }
 
-/// The endpoint this emulator serves `member` at, for a group placed in a VPC of the account
-/// — and `None` for a group in no VPC of it, or a member this emulator serves no socket for.
-///
-/// The PORT a role endpoint carries comes from here: the port the client of the member holding
-/// that role reaches it on, which is the one the member's own endpoint already carries.
-fn in_vpc_served_member<'store>(
-    group: &ReplicationGroupRecord,
-    member: &NodeGroupMemberRecord,
-    clusters: &'store BTreeMap<String, CacheClusterRecord>,
-) -> Option<&'store ServedEndpoint> {
-    group.cache_subnet_group_name.as_deref()?;
-    clusters
-        .get(&member.cache_cluster_id)?
-        .served_endpoint
-        .as_ref()
-}
-
 /// One node group (shard) of a replication group, as this emulator persists it.
 #[derive(Debug, Clone)]
 pub struct NodeGroupRecord {
@@ -724,11 +804,12 @@ impl NodeGroupRecord {
     /// A group placed in a VPC of the account is reached at an endpoint of the ROLE's own,
     /// published at the address this emulator answers for that role ([`in_vpc_role_endpoint`])
     /// and served by whichever member holds the role when a connection is opened
-    /// ([`crate::state::role_routing`]) — so the published value does not move when a failover
-    /// moves the role, exactly as the DNS name AWS publishes for that role does not. A group in no VPC of the account is reached at the address of the member
-    /// currently holding the primary role, where this emulator serves that member's data plane
-    /// ([`CacheClusterRecord::served_endpoint`]), and a group this emulator serves no data
-    /// plane for at all keeps the role's own address.
+    /// ([`crate::state::role_routing`], which records that pair as one this emulator answers at)
+    /// — so the published value does not move when a failover moves the role, exactly as the DNS
+    /// name AWS publishes for that role does not. A group in no VPC of the account is reached at
+    /// the address of the member currently holding the primary role, where this emulator serves
+    /// that member's data plane ([`CacheClusterRecord::served_endpoint`]), and a group this
+    /// emulator serves no data plane for at all keeps the role's own address.
     pub(super) fn primary_endpoint(
         &self,
         group: &ReplicationGroupRecord,
@@ -739,8 +820,8 @@ impl NodeGroupRecord {
             .iter()
             .find(|member| member.current_role == ROLE_PRIMARY);
         primary
-            .and_then(|member| {
-                in_vpc_role_endpoint(group, member, clusters, vpc_cache_node_names::WRITER_LABEL)
+            .and_then(|_| {
+                in_vpc_role_endpoint(self, group, clusters, vpc_cache_node_names::WRITER_LABEL)
             })
             .or_else(|| primary.and_then(|member| served_member_endpoint(member, clusters)))
             .unwrap_or_else(|| Endpoint {
@@ -771,8 +852,8 @@ impl NodeGroupRecord {
                     .find(|member| member.current_role == ROLE_PRIMARY)
             });
         reader
-            .and_then(|member| {
-                in_vpc_role_endpoint(group, member, clusters, vpc_cache_node_names::READER_LABEL)
+            .and_then(|_| {
+                in_vpc_role_endpoint(self, group, clusters, vpc_cache_node_names::READER_LABEL)
             })
             .or_else(|| reader.and_then(|member| served_member_endpoint(member, clusters)))
             .unwrap_or_else(|| Endpoint {
@@ -784,25 +865,44 @@ impl NodeGroupRecord {
     }
 }
 
-/// The endpoint ONE ROLE of a group placed in a VPC of the account is published at: the DNS name
-/// that role answers at inside that VPC ([`ReplicationGroupRecord::role_endpoint_address_of`]),
-/// at the port the member currently holding that role is reached on.
+/// The endpoint this emulator serves `member` at, for a group placed in a VPC of the account
+/// — and `None` for a group in no VPC of it, or a member this emulator serves no socket for.
+fn in_vpc_served_member<'store>(
+    group: &ReplicationGroupRecord,
+    member: &NodeGroupMemberRecord,
+    clusters: &'store BTreeMap<String, CacheClusterRecord>,
+) -> Option<&'store ServedEndpoint> {
+    group.cache_subnet_group_name.as_deref()?;
+    clusters
+        .get(&member.cache_cluster_id)?
+        .served_endpoint
+        .as_ref()
+}
+
+/// The endpoint ONE ROLE of a group placed in a VPC of the account is published at: the address
+/// this emulator answers for that role ([`ReplicationGroupRecord::role_endpoint_address_of`]), at a
+/// port the group's own members are served on.
 ///
 /// A role endpoint belongs to the GROUP and to no member of it: which member answers there is
 /// whichever holds the role at the instant a connection is opened
-/// ([`crate::state::role_routing`], where that name is recorded as an address this emulator
-/// answers at), so a failover moves what answers without moving the published value — exactly
-/// what the DNS name AWS gives the role does. The name itself is what that VPC's own resolver
-/// answers with the address of the member holding the role ([`vpc_cache_node_names`]), so a
-/// client there resolves it and reaches that member.
+/// ([`crate::state::role_routing`], where that pair and the role's name inside the VPC are both
+/// recorded as addresses this emulator answers at — at EVERY port the group's members are served
+/// on), so a failover moves what answers without moving the published value — exactly what the DNS
+/// name AWS gives the role does. The PORT is therefore the LEAST of the ports this shard's members
+/// are served on rather than the port of whichever member holds the role: the role's endpoint is
+/// answered at any of them, and a client that captured the value before a failover has to reach the
+/// promoted member at the very pair it was handed. That the address is the ROLE's own is also what
+/// keeps the writer's endpoint and the reader's two DIFFERENT endpoints, which the model makes them
+/// (`NodeGroup$PrimaryEndpoint` beside `NodeGroup$ReaderEndpoint`): the members of one group are
+/// served by sockets of this one process, which the core binds on one address.
 ///
 /// `None` for a group in no VPC of the account — no endpoint of the role's own is served for
 /// one, so its role endpoints carry the address of the member holding the role — for a cluster
-/// mode ENABLED group, which is reached through its own `ConfigurationEndpoint`, and for a role
-/// whose holder this emulator serves no socket for.
+/// mode ENABLED group, which is reached through its own `ConfigurationEndpoint`, and for a shard
+/// this emulator serves no member of.
 fn in_vpc_role_endpoint(
+    shard: &NodeGroupRecord,
     group: &ReplicationGroupRecord,
-    member: &NodeGroupMemberRecord,
     clusters: &BTreeMap<String, CacheClusterRecord>,
     label: &str,
 ) -> Option<Endpoint> {
@@ -811,10 +911,15 @@ fn in_vpc_role_endpoint(
     if group.cluster_enabled {
         return None;
     }
-    let served = in_vpc_served_member(group, member, clusters)?;
+    let port = shard
+        .members
+        .iter()
+        .filter_map(|member| in_vpc_served_member(group, member, clusters))
+        .map(|served| served.port)
+        .min()?;
     Some(Endpoint {
         address: Some(group.role_endpoint_address_of(label)),
-        port: Some(served.port),
+        port: Some(port),
     })
 }
 

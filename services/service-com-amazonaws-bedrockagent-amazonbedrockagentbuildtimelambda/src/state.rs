@@ -199,6 +199,10 @@ mod inline_document_metadata;
 /// IAM records.
 mod service_role;
 
+/// The refusal this service words for a customer managed key that cannot be used, and the
+/// error channel that carries it at the status the recorded answer carries.
+mod wire_refusals;
+
 /// The vector store a knowledge base is bound to, and the embedding model that
 /// writes into it.
 mod vector_store;
@@ -267,6 +271,11 @@ pub use resource_policies::*;
 pub use service_role::*;
 pub use tagged_resources::*;
 pub use vector_store::*;
+pub use wire_refusals::*;
+
+/// Whether the CUSTOMER MANAGED key a resource is written under can really be used to encrypt
+/// it, answered by drawing the data key its material would be sealed under.
+pub mod customer_managed_key;
 
 /// What an ingestion records in the bound vector index beside the vector: the published
 /// knowledge-base metadata fields a retrieval reads a chunk back from.

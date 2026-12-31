@@ -559,7 +559,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // now and is owed its completion once the span has passed.
             status: crate::state::MODEL_CUSTOMIZATION_JOB_STATUS_IN_PROGRESS,
             completed_due_at: Some(now + crate::state::MODEL_CUSTOMIZATION_JOB_COMPLETE_AFTER),
-            stopped_due_at: None,
             created_at: now,
             last_modified_at: now,
             ended_at: None,

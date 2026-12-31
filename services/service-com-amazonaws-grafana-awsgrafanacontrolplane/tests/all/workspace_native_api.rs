@@ -5,22 +5,26 @@
 //! emulator answers that workspace's Grafana HTTP API on.
 //!
 //! The rule under test: `WorkspaceDescription$endpoint` and `WorkspaceSummary$endpoint`
-//! carry an ADDRESS this emulator is reached at — the bare `host[:port]` the request arrived
-//! on, port included, with no scheme and no path — and never a host in a zone Amazon Web
-//! Services publishes its own endpoints in, which nothing here answers for. Every operation
-//! that reports a workspace reports that one value for it, every workspace of one emulator
-//! is announced at the one address it answers on, and a client that splices a Grafana route
-//! onto the value (`https://<endpoint>/api/org`, the splice the member's own documentation
-//! invites) reaches the Grafana HTTP API of the workspace its credential names rather than
-//! leaving this emulator.
+//! carry the workspace's own DNS NAME — the workspace id, the fixed `grafana-workspace`
+//! label, the region the request was served in, and the DNS suffix an endpoint of this
+//! provider sits beneath — as a bare host with no scheme, no port and no path. Every
+//! operation that reports a workspace reports that one value for it, two workspaces of one
+//! emulator are announced at two different names because the name carries the id, the value
+//! does not depend on which address the control-plane request itself arrived at, and a client
+//! that splices a Grafana route onto the value (`https://<endpoint>/api/org`, the splice the
+//! member's own documentation invites) reaches the Grafana HTTP API of the workspace the
+//! name states. The name is one this emulator RESOLVES as well as answers: mounting the service
+//! records it as the publisher of its workspaces' endpoint names
+//! (`crate::state::register_published_names`), so a resolver of this emulator answers the
+//! announced name with the address that API is served at.
 //!
 //! The rows differ along the address the control-plane call reached this emulator at
 //! (loopback by address on two ports, loopback by name, an IPv6 literal, a routable private
-//! address, a host naming the real service's own endpoint, and no `Host` at all), along the
-//! projection the endpoint was read from (`CreateWorkspace`, `DescribeWorkspace`,
-//! `UpdateWorkspace`, the `ListWorkspaces` summary and `DeleteWorkspace`), along the
-//! workspace, of which there are two per row, and along the region the create was signed
-//! for — which the announced address does not depend on.
+//! address, a host naming the real service's own endpoint, and no `Host` at all) — none of
+//! which the announced name depends on — along the projection the endpoint was read from
+//! (`CreateWorkspace`, `DescribeWorkspace`, `UpdateWorkspace`, the `ListWorkspaces` summary
+//! and `DeleteWorkspace`), along the workspace, of which there are two per row, and along the
+//! region the create was signed for, which the announced name's region label is read from.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,12 +34,6 @@ use serde_json::{json, Value};
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::state::LIFECYCLE_TRANSITION;
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
-
-/// The base URL an emulator that is served on no port at all reports for itself
-/// ([`smithy_server_runtime::UNSERVED_URL_BASE`] without its scheme): the address announced
-/// to a client that reached this process without naming an address of it, which is the truth
-/// about a router no port is bound for rather than a name of the real service's.
-const UNSERVED_AUTHORITY: &str = "emulator.invalid";
 
 /// How long a case waits for a status the clock owes a workspace before giving up. Far
 /// above the transition span, so a loaded host still reaches it; nothing asserts on how
@@ -52,11 +50,17 @@ struct Answer {
 }
 
 fn emulator() -> MultiServiceRouter {
+    mounted().0
+}
+
+/// The same emulator, with the shared engine it was mounted on — which is where the register of
+/// published resource names lives, so a case can ask what the announced endpoint RESOLVES to.
+fn mounted() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(engine));
-    router
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
 }
 
 /// A SigV4 credential scope naming this service in `region`: it is what routes a
@@ -68,18 +72,10 @@ fn signed_for(region: &str) -> String {
     )
 }
 
-/// The endpoint a workspace is announced at by an emulator reached at `authority`, spelled
-/// out here independently of the crate's own constants: the authority the request arrived
-/// on, and nothing else.
-fn expected_endpoint(authority: &str) -> String {
-    authority.to_string()
-}
-
-/// The endpoint PATH this emulator also answers a workspace's Grafana API at — the
-/// addressing that names the workspace in the address rather than through the credential a
-/// request presents.
-fn workspace_path_endpoint(authority: &str, id: &str) -> String {
-    format!("{authority}/_aws/grafana/{id}")
+/// The endpoint the workspace `id` is announced at in `region`, spelled out here
+/// independently of the crate's own constants: its own DNS name, and nothing else.
+fn expected_endpoint(id: &str, region: &str) -> String {
+    format!("{id}.grafana-workspace.{region}.amazonaws.com")
 }
 
 /// The `Host` header and the request path a client builds to reach `route` under the
@@ -225,92 +221,75 @@ async fn await_active(
     }
 }
 
-/// The addresses a client reaches this emulator at, and the authority each one is announced
-/// as: the address itself, except where the request named no address of this emulator — no
-/// `Host` at all, the real service's own endpoint host, or a name of an operator's own,
-/// each of which names a service or nothing of this process — where the base of an emulator
-/// served on no port is announced.
-fn client_addresses() -> [(&'static str, &'static str, &'static str); 8] {
+/// The addresses a client reaches this emulator's CONTROL PLANE at. The announced endpoint
+/// is a fact about the workspace and the region, so none of them may change it: the rows are
+/// here to show exactly that, and they span loopback by address and by name, an IPv6
+/// literal, a routable private address, a name of an operator's own, the real service's own
+/// endpoint host, and a request carrying no `Host` at all.
+fn client_addresses() -> [(&'static str, &'static str); 8] {
     [
-        (
-            "loopback by address, the default port",
-            "127.0.0.1:9297",
-            "127.0.0.1:9297",
-        ),
-        (
-            "loopback by address, another port",
-            "127.0.0.1:34567",
-            "127.0.0.1:34567",
-        ),
-        ("loopback by name", "localhost:9297", "localhost:9297"),
-        ("an IPv6 loopback literal", "[::1]:9297", "[::1]:9297"),
-        (
-            "a routable private address",
-            "10.1.2.3:8443",
-            "10.1.2.3:8443",
-        ),
-        (
-            "a name of an operator's own",
-            "emu.internal.example:8443",
-            UNSERVED_AUTHORITY,
-        ),
+        ("loopback by address, the default port", "127.0.0.1:9297"),
+        ("loopback by address, another port", "127.0.0.1:34567"),
+        ("loopback by name", "localhost:9297"),
+        ("an IPv6 loopback literal", "[::1]:9297"),
+        ("a routable private address", "10.1.2.3:8443"),
+        ("a name of an operator's own", "emu.internal.example:8443"),
         (
             "the real service's own endpoint host",
             "grafana.us-west-2.amazonaws.com",
-            UNSERVED_AUTHORITY,
         ),
-        ("no Host header at all", "", UNSERVED_AUTHORITY),
+        ("no Host header at all", ""),
     ]
 }
 
 #[tokio::test]
 async fn every_projection_reports_the_one_endpoint_the_workspace_is_announced_at() {
-    // The regions the creates are signed for: the announced address must not depend on the
-    // region, so consecutive rows are read in different ones.
+    // The regions the creates are signed for: the announced name carries the region as its
+    // third label, so consecutive rows are read in different ones.
     let regions = ["eu-west-1", "us-west-2", "ap-southeast-3"];
-    for (index, (case, host, authority)) in client_addresses().into_iter().enumerate() {
+    for (index, (case, host)) in client_addresses().into_iter().enumerate() {
         let region = regions[index % regions.len()];
         let router = emulator();
 
         // Two workspaces, so a projection reporting the other record's address cannot
-        // pass; one emulator answers both at the one address it is reached at.
+        // pass: the name carries the workspace's own id, so the two differ.
         let (first_id, first_created_endpoint) =
             create_workspace(&router, region, host, "monitoring").await;
         let (second_id, second_created_endpoint) =
             create_workspace(&router, region, host, "reporting").await;
-        assert_eq!(
+        assert_ne!(
             first_created_endpoint, second_created_endpoint,
-            "case {case:?} in {region:?}: both workspaces are announced at the one address \
-             this emulator answers on, got {first_created_endpoint:?} and \
-             {second_created_endpoint:?}"
+            "case {case:?} in {region:?}: each workspace is announced at a name carrying its \
+             own id, got {first_created_endpoint:?} for both"
         );
 
         for (which, id, created_endpoint) in [
             ("the first workspace", &first_id, &first_created_endpoint),
             ("the second workspace", &second_id, &second_created_endpoint),
         ] {
-            let want = expected_endpoint(authority);
+            let want = expected_endpoint(id, region);
             assert_eq!(
                 created_endpoint, &want,
-                "case {case:?}/{which:?} in {region:?}: CreateWorkspace must announce an \
-                 address this emulator is reached at, expected {want:?}, got \
-                 {created_endpoint:?}"
+                "case {case:?}/{which:?} in {region:?}: CreateWorkspace must announce the \
+                 workspace's own DNS name, expected {want:?}, got {created_endpoint:?}"
             );
-            // No name in a zone Amazon Web Services publishes its own endpoints in: a
-            // client handed one leaves this emulator entirely.
-            for forbidden in [".amazonaws.com", ".api.aws", ".on.aws"] {
-                assert!(
-                    !created_endpoint.contains(forbidden),
-                    "case {case:?}/{which:?} in {region:?}: an announced endpoint carries no \
-                     {forbidden:?}, got {created_endpoint:?}"
-                );
-            }
-            // No scheme, exactly as the value the real service announces carries none, so
-            // the splice a client performs on it stays a well-formed URL.
+            // The first three labels are what a client parses the workspace id and the
+            // region back out of.
+            let labels: Vec<&str> = created_endpoint.split('.').collect();
+            assert_eq!(
+                &labels[..3],
+                &[id.as_str(), "grafana-workspace", region],
+                "case {case:?}/{which:?} in {region:?}: the first three labels must name the \
+                 workspace, the fixed label and the region, got {created_endpoint:?}"
+            );
+            // No scheme and no port, exactly as the value the real service announces carries
+            // none, so the splice a client performs on it stays a well-formed URL.
             assert!(
-                !created_endpoint.contains("://"),
+                !created_endpoint.contains("://")
+                    && !created_endpoint.contains(':')
+                    && !created_endpoint.contains('/'),
                 "case {case:?}/{which:?} in {region:?}: an announced endpoint carries no \
-                 scheme, got {created_endpoint:?}"
+                 scheme, port or path, got {created_endpoint:?}"
             );
 
             // An update is accepted only once the workspace is up, so wait for the status
@@ -323,18 +302,10 @@ async fn every_projection_reports_the_one_endpoint_the_workspace_is_announced_at
                 described.status, described.body
             );
 
-            // And the announced address is one this emulator answers that workspace's
-            // Grafana HTTP API on: addressed with the workspace's own path beneath that
-            // same authority, where the address names the workspace, the request is refused
-            // by the Grafana API for want of a credential rather than by the router for
-            // naming nothing it serves.
-            let unauthenticated = native(
-                &router,
-                &workspace_path_endpoint(created_endpoint, id),
-                "/api/org",
-                None,
-            )
-            .await;
+            // And the announced name is one this emulator answers that workspace's Grafana
+            // HTTP API on: a request to it carrying no credential is refused by the Grafana
+            // API for want of one rather than by the router for naming nothing it serves.
+            let unauthenticated = native(&router, created_endpoint, "/api/org", None).await;
             assert_eq!(
                 unauthenticated.status, 401,
                 "case {case:?}/{which:?} in {region:?}: the announced endpoint must serve the \
@@ -395,7 +366,7 @@ async fn every_projection_reports_the_one_endpoint_the_workspace_is_announced_at
                 deleted.status, deleted.body
             );
 
-            // One address, reported by every projection that carries it.
+            // One name, reported by every projection that carries it.
             for (projection, reported) in [
                 ("DescribeWorkspace", &described.body["workspace"]["endpoint"]),
                 ("UpdateWorkspace", &updated.body["workspace"]["endpoint"]),
@@ -413,39 +384,148 @@ async fn every_projection_reports_the_one_endpoint_the_workspace_is_announced_at
     }
 }
 
+/// The announced endpoint is a name something in this emulator RESOLVES: the service records
+/// itself as the publisher of its workspaces' endpoint names when it is mounted, so a resolver
+/// of this emulator answers the very name the control plane handed out with the address the
+/// Grafana HTTP API behind it is served at.
+///
+/// The rows differ along what the rule generalises over: a workspace the account holds, a
+/// well-formed id it does not, a name of the zone that names no workspace at all, and a
+/// workspace whose accepted deletion has fallen due — after which its own name no longer
+/// resolves.
+#[tokio::test]
+async fn the_announced_endpoint_is_a_name_this_emulator_resolves() {
+    use ::service_common::published_resource_names::{
+        PublishedNameAnswer, PublishedResourceNameRegister,
+    };
+
+    let (router, engine) = mounted();
+    let region = "eu-west-1";
+    let host = "127.0.0.1:9297";
+    let register =
+        PublishedResourceNameRegister::of(&*engine).expect("the engine vends the register");
+
+    let (id, endpoint) = create_workspace(&router, region, host, "resolvable").await;
+    assert_eq!(
+        endpoint,
+        expected_endpoint(&id, region),
+        "the create must announce the workspace's own DNS name, got {endpoint:?}"
+    );
+
+    // The published name resolves to the interface this emulator is bound on, which is where
+    // the workspace's Grafana HTTP API is served.
+    let resolved = register.addresses_of(&endpoint);
+    assert_eq!(
+        resolved,
+        vec![::emulator_server::DEFAULT_BIND_ADDRESS],
+        "case \"the announced endpoint\": expected the address this emulator is bound on, got \
+         {resolved:?}"
+    );
+
+    // A well-formed workspace id the account does not hold is a name the zone establishes does
+    // NOT exist, rather than one nothing could answer for.
+    let unminted = expected_endpoint("g-ffffffffff", region);
+    assert!(
+        matches!(
+            register.answer(&unminted),
+            Some(PublishedNameAnswer::Nonexistent(_))
+        ),
+        "case \"an id the account does not hold\": expected the name to be established absent, \
+         got {:?}",
+        register.answer(&unminted)
+    );
+
+    // A name of no workspace at all is one this service says nothing about, so the resolver
+    // that asked goes on with its own reading of it.
+    for outside in [
+        format!("grafana-workspace.{region}.amazonaws.com"),
+        format!("grafana.{region}.amazonaws.com"),
+    ] {
+        assert_eq!(
+            register.answer(&outside),
+            None,
+            "case {outside:?}: expected a name this service says nothing about"
+        );
+    }
+
+    // And once the removal the clock owes the workspace has fallen due, its own name stops
+    // resolving: the register is answered out of the live store, never out of a copy.
+    await_active(&router, region, host, &id).await;
+    let deleted = call(
+        &router,
+        region,
+        host,
+        "DELETE",
+        &format!("/workspaces/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status, 202,
+        "the delete must be accepted, got {} with {:?}",
+        deleted.status, deleted.body
+    );
+    let deadline = Instant::now() + STATUS_DEADLINE;
+    loop {
+        if register.addresses_of(&endpoint).is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case \"a released workspace\": its name must stop resolving, still answered {:?}",
+            register.answer(&endpoint)
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// The announced endpoint serves the workspace's Grafana HTTP API end to end: a credential
-/// the control plane minted for a workspace, presented at the announced address, is answered
-/// from that workspace's record — and since one emulator announces one address, the
-/// credential is what says which workspace a request there addresses.
+/// the control plane minted for a workspace, presented at that workspace's announced name, is
+/// answered from that workspace's own record — and since the name carries the workspace, a
+/// credential of ANOTHER workspace presented there authenticates nothing.
 ///
 /// This is the flow a client that reads `endpoint` performs, and the rows differ along the
-/// address the client reached this emulator at — every one of which must lead back here —
-/// and along which of the two workspaces' credentials is presented.
+/// address the client reached the control plane at and along which of the two workspaces'
+/// credentials is presented where.
 #[tokio::test]
 async fn a_client_following_the_announced_endpoint_reaches_the_workspaces_grafana_api() {
-    for (case, host, authority) in client_addresses() {
+    for (case, host) in client_addresses() {
         let router = emulator();
         let region = "us-west-2";
         let (id, endpoint) = create_workspace(&router, region, host, "observability").await;
         let (other_id, other_endpoint) = create_workspace(&router, region, host, "reporting").await;
         assert_eq!(
             endpoint,
-            expected_endpoint(authority),
-            "case {case:?}: the create must announce an address of this emulator, got \
+            expected_endpoint(&id, region),
+            "case {case:?}: the create must announce the workspace's own DNS name, got \
              {endpoint:?}"
         );
-        assert_eq!(
+        assert_ne!(
             other_endpoint, endpoint,
-            "case {case:?}: one emulator announces one address, got {endpoint:?} and \
-             {other_endpoint:?}"
+            "case {case:?}: each workspace is announced at its own name, got {endpoint:?} \
+             for both"
         );
         await_active(&router, region, host, &id).await;
         await_active(&router, region, host, &other_id).await;
 
-        for (which, workspace_id, organization) in [
-            ("the first workspace", &id, "observability"),
-            ("the second workspace", &other_id, "reporting"),
-        ] {
+        // (which, the workspace, its announced name, its organization, the OTHER name)
+        let rows = [
+            (
+                "the first workspace",
+                &id,
+                &endpoint,
+                "observability",
+                &other_endpoint,
+            ),
+            (
+                "the second workspace",
+                &other_id,
+                &other_endpoint,
+                "reporting",
+                &endpoint,
+            ),
+        ];
+        for (which, workspace_id, own_endpoint, organization, foreign_endpoint) in rows {
             let key = call(
                 &router,
                 region,
@@ -464,18 +544,13 @@ async fn a_client_following_the_announced_endpoint_reaches_the_workspaces_grafan
                 key.status, key.body
             );
             let secret = key.body["key"].as_str().unwrap_or_default().to_string();
+            let bearer = format!("Bearer {secret}");
 
-            let org = native(
-                &router,
-                &endpoint,
-                "/api/org",
-                Some(&format!("Bearer {secret}")),
-            )
-            .await;
+            let org = native(&router, own_endpoint, "/api/org", Some(&bearer)).await;
             assert_eq!(
                 org.status, 200,
                 "case {case:?}/{which}: the minted key must authenticate at the announced \
-                 endpoint {endpoint:?}, got {} with {:?}",
+                 endpoint {own_endpoint:?}, got {} with {:?}",
                 org.status, org.body
             );
             assert_eq!(
@@ -487,9 +562,19 @@ async fn a_client_following_the_announced_endpoint_reaches_the_workspaces_grafan
             assert_eq!(
                 org.body["name"],
                 json!(organization),
-                "case {case:?}/{which}: the credential must reach the organization \
+                "case {case:?}/{which}: the announced name must reach the organization \
                  {organization:?}, read off the workspace record, got {:?}",
                 org.body
+            );
+
+            // The name says WHICH workspace is addressed, so a credential of one workspace
+            // authenticates nothing at another's name.
+            let foreign = native(&router, foreign_endpoint, "/api/org", Some(&bearer)).await;
+            assert_eq!(
+                foreign.status, 401,
+                "case {case:?}/{which}: a credential of one workspace must not authenticate \
+                 at {foreign_endpoint:?}, got {} with {:?}",
+                foreign.status, foreign.body
             );
         }
     }

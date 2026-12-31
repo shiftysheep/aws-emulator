@@ -13,15 +13,14 @@
 //! increments many connections send to one key are applied one at a time, so each reply is the
 //! counter's next value and none of them is lost or handed out twice.
 //!
-//! WHICH endpoints these are, and why the clients differ: a REPLICATION GROUP's endpoints carry the
-//! port the group's engine was configured to accept connections on
-//! ([`crate::published_cache_endpoint_carries_the_configured_port`]), which is no port of this
-//! process's own sockets, so the exact pair they publish is reached through the register of the
+//! WHICH endpoints these are, and why the clients differ: every endpoint of a cache this emulator
+//! serves carries the pair the socket serving it answers at, which an ordinary client of this
+//! machine dials ([`crate::published_cache_endpoint_answers_an_ordinary_socket`] dials one of every
+//! kind). The exception is a REPLICATION GROUP's two ROLE endpoints, which have no socket of their
+//! own: they are published at an address of the role's own and reached through the register of the
 //! planes this emulator serves, the way the code this emulator runs inside the cache's VPC opens a
-//! connection ([`crate::published_cache_endpoint_is_dialable`] dials each of them). The endpoints
-//! under test here are the ones whose port IS their socket's, which a client of this machine dials
-//! — a serverless cache's two roles, and a cache cluster's own endpoints
-//! ([`crate::published_cache_endpoint_is_a_pair_a_client_dials`]).
+//! connection ([`crate::published_cache_endpoint_is_dialable`] dials each of them). The cache under
+//! test here is a SERVERLESS one, whose two roles are served TLS-only.
 //!
 //! WHO is served at such an endpoint is the cache's security groups' to say, and the port those
 //! rules are read against is the port the cache ENGINE accepts connections on

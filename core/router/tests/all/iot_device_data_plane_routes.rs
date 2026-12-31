@@ -25,7 +25,7 @@ const THING_NAME: &str = "data-endpoint-device";
 #[test]
 fn the_published_data_endpoint_serves_this_planes_routes() {
     on_the_emulator("iot-data-endpoint-routes", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             // The call that publishes the account's data endpoint, which is also the one
             // that opens its socket.
             let authority = discover(&router).await;

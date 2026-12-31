@@ -496,21 +496,21 @@ async fn a_put_under_a_stored_name_replaces_its_parameters() {
             vec![("env", "prod"), ("team", "obs")],
         ),
         (
-            "replaced by a log-group destination with a new format and new tags",
+            // A put that UPDATES a destination may carry neither tags nor another output
+            // format (`tests/all/delivery_destination_update_rules.rs`), so a replacement
+            // names the resource alone.
+            "replaced by a log-group destination that names no format",
             json!({
                 "name": name,
                 "deliveryDestinationConfiguration": {"destinationResourceArn": LOG_GROUP_ARN},
-                "outputFormat": "w3c",
-                "tags": {"env": "staging"},
             }),
             json!({
                 "name": name,
                 "arn": delivery_destination_arn(REGION, name),
                 "deliveryDestinationType": "CWL",
                 "deliveryDestinationConfiguration": {"destinationResourceArn": LOG_GROUP_ARN},
-                "outputFormat": "w3c",
             }),
-            vec![("env", "staging")],
+            vec![("env", "prod"), ("team", "obs")],
         ),
         (
             "replaced by a trace destination, which configures no resource",
@@ -521,7 +521,7 @@ async fn a_put_under_a_stored_name_replaces_its_parameters() {
                 "deliveryDestinationType": TRACE,
                 "roleArn": ROLE_ARN,
             }),
-            vec![("env", "staging")],
+            vec![("env", "prod"), ("team", "obs")],
         ),
     ];
 

@@ -8,7 +8,8 @@
 //! because no model records them. Timestream for InfluxDB answers such a request
 //! `400 ValidationException` (every operation that takes input declares it,
 //! `smithy_query(query="operation", operation="CreateDbInstance")`) with a message built
-//! from three parts, and all three differ from what the framework renders by default:
+//! from several parts, and every one of them differs from what the framework renders by
+//! default:
 //!
 //! 1. the ENVELOPE is `<N> validation error(s) detected: `, where the parenthesised `(s)`
 //!    is fixed text this service emits whatever `N` is — the framework instead inflects the
@@ -19,10 +20,25 @@
 //! 3. a clause names the member and the requirement and states NO value — neither the
 //!    value the request submitted nor the `null` the framework writes for a member that was
 //!    absent. `Value at '<member path>' failed to satisfy constraint: <requirement>` is the
-//!    whole clause, for every constraint class and every member shape.
+//!    whole clause, for every constraint class and every member shape BUT one;
+//! 4. that one is a value outside an ENUMERATED type's value set, which is stated by NAMING
+//!    the member instead of quoting its path behind the constraint marker
+//!    ([`::service_common::validation_message::member_named_clause`]), with the admissible
+//!    values listed in the order the layer in front of this service walks the table it
+//!    holds them in ([`::service_common::validation_message::in_tabled_enum_order`]) rather
+//!    than in the order the model declares them;
+//! 5. two clauses of one message are JOINED by a bare comma with no space after it
+//!    ([`CLAUSE_SEPARATOR`]), where the framework separates them with `; `.
 //!
-//! Nothing else is reworded: the member path, the requirement sentences and the separator
-//! between clauses are the framework's and
+//! One finding of that walk is not stated in the envelope at all: a `tags` entry outside
+//! the bounds the modelled `RequestTagMap` declares is a refusal of that PARAMETER, named
+//! by the layer that checks it ([`crate::scaffolded::INVALID_PARAMETER_VALUE_CODE`]) over
+//! one fixed sentence, so it is answered ahead of the envelope and in the same words the
+//! handler-side check of the same map states ([`crate::state::check_request_tags`], which
+//! is where the KEYS are checked, the boundary walk covering only the values).
+//!
+//! Nothing else is reworded: the member path and the requirement sentences are the
+//! framework's and
 //! [`::service_common::validation_message`]'s, so this service cannot drift from the rest
 //! of the tree on any of them. The clause's own value half is dropped through that module's
 //! [`::service_common::validation_message::valueless_clause`], the one spelling of that
@@ -31,17 +47,29 @@
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use ::smithy_server_runtime::{Refusal, Refused};
 
+use crate::scaffolded::{INVALID_PARAMETER_VALUE_CODE, INVALID_TAG_VALUE_MESSAGE};
+
 /// The error code this service answers a constraint refusal with: the `ValidationException`
 /// every operation that takes input declares (HTTP 400). Supplied with the message, so a
 /// client branches on the code that matches the words it is shown.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
+/// The path segment that separates the `tags` member from the key of one entry of it: what
+/// the validating walk reports a finding about a map ENTRY at, which for this service's
+/// `RequestTagMap` is the entry's own key (`tags.<key>`).
+///
+/// Every operation of this service carries its tag map at the member `tags`, so a finding
+/// at a path opening this way is a finding about one tag rather than about the map itself —
+/// the map's own `@length` is reported at the bare member name and stays in the envelope.
+const TAG_ENTRY_PATH_PREFIX: &str = "tags.";
+
 /// The fixed text of the envelope, after the count: the literal parenthesised `(s)` is part
 /// of it and is emitted for one violation as well as for many.
 const ENVELOPE_SUFFIX: &str = " validation error(s) detected: ";
 
-/// What separates two clauses of one message.
-const CLAUSE_SEPARATOR: &str = "; ";
+/// What separates two clauses of one message: a bare comma, with no space after it —
+/// fixed text of this service's envelope, emitted between every pair of clauses.
+const CLAUSE_SEPARATOR: &str = ",";
 
 /// State `refusal` the way this service states it, or `None` to keep the framework's own
 /// wording.
@@ -55,6 +83,15 @@ pub fn constraint_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
+    // A finding about one TAG is a refusal of that parameter rather than a clause of the
+    // constraint envelope, so it is answered first and on its own: a request whose tags the
+    // model does not admit is told about its tags whatever else it carried.
+    if violations.iter().any(states_a_tag_entry) {
+        return Some(Refused {
+            code: INVALID_PARAMETER_VALUE_CODE.to_owned(),
+            message: INVALID_TAG_VALUE_MESSAGE.to_owned(),
+        });
+    }
     let clauses: Vec<String> = violations
         .iter()
         // Bounded by the same ceiling the framework's own walk collects violations under,
@@ -62,10 +99,7 @@ pub fn constraint_refusal(refusal: &Refusal) -> Option<Refused> {
         // one request chooses.
         .take(::service_common::validation::MAX_VIOLATIONS)
         .map(requoted)
-        .map(|violation| {
-            ::service_common::validation_message::valueless_clause(&violation)
-                .unwrap_or_else(|| violation.message())
-        })
+        .map(|violation| clause(&violation))
         .collect();
     if clauses.is_empty() {
         return None;
@@ -78,6 +112,32 @@ pub fn constraint_refusal(refusal: &Refusal) -> Option<Refused> {
             clauses.join(CLAUSE_SEPARATOR)
         ),
     })
+}
+
+/// Whether `violation` is a finding about one ENTRY of a request's tag map rather than
+/// about any other member — see [`TAG_ENTRY_PATH_PREFIX`].
+fn states_a_tag_entry(violation: &Violation) -> bool {
+    violation.path.starts_with(TAG_ENTRY_PATH_PREFIX)
+}
+
+/// One violation as this service states it.
+///
+/// A value outside an enumerated type's value set is stated by NAMING the member, which
+/// leaves no place for the constraint marker or for the value the caller sent — over the
+/// set in the order this service's front door walks the table it holds those values in.
+/// Both are the tree's own readings of those two facts, so neither the clause form nor the
+/// order is spelled here. Every other class keeps the clause that quotes the member's path
+/// behind the marker, with its value half dropped.
+fn clause(violation: &Violation) -> String {
+    if matches!(violation.kind, ViolationKind::EnumValue(_)) {
+        let listed = ::service_common::validation_message::in_tabled_enum_order(violation);
+        return ::service_common::validation_message::member_named_clause(
+            &listed.path,
+            &::service_common::validation_message::requirement(listed.kind),
+        );
+    }
+    ::service_common::validation_message::valueless_clause(violation)
+        .unwrap_or_else(|| violation.message())
 }
 
 /// `violation` with its `@pattern` requirement requoted the way this service quotes one:
@@ -180,6 +240,154 @@ mod tests {
                 refused.message
             );
         }
+    }
+
+    /// RULE: two clauses of one message are joined by [`CLAUSE_SEPARATOR`] — a bare comma,
+    /// with no space after it — so a client splitting the sentence to enumerate the
+    /// failing members reads the same clauses AWS states.
+    ///
+    /// The rows span what the rule generalises over: how MANY clauses the message carries
+    /// (one, which is joined to nothing, and more than one), since the joiner is the only
+    /// text between them.
+    #[test]
+    fn clauses_of_one_message_are_joined_by_a_bare_comma() {
+        let broken = |path: &str| violation(path, ViolationKind::MinLength(1), Some(""));
+        let clause = |path: &str| {
+            format!("Value at '{path}' failed to satisfy constraint: Member must have length greater than or equal to 1")
+        };
+        for (case, paths) in [
+            ("one clause", vec!["resourceArn"]),
+            ("two clauses", vec!["resourceArn", "name"]),
+            ("three clauses", vec!["resourceArn", "name", "identifier"]),
+        ] {
+            let violations = paths.iter().map(|path| broken(path)).collect();
+            let refused = constraint_refusal(&Refusal::Invalid(violations))
+                .unwrap_or_else(|| panic!("case {case:?}: a constraint refusal must be stated"));
+            let expected = format!(
+                "{} validation error(s) detected: {}",
+                paths.len(),
+                paths
+                    .iter()
+                    .map(|path| clause(path))
+                    .collect::<Vec<String>>()
+                    .join(",")
+            );
+            assert_eq!(
+                refused.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refused.message
+            );
+        }
+    }
+
+    /// RULE: a value outside an enumerated type's value set is stated by NAMING the member
+    /// — with no constraint marker and no quoted path — over the type's values in the order
+    /// the layer in front of this service walks the table it holds them in, rather than in
+    /// the order the model declares them.
+    ///
+    /// The rows span what the rule generalises over: WHICH enumerated type the member
+    /// targets (three of this model's, at different value counts), so the order is a fact
+    /// about the set and not about one member, and the member NAME, which is taken from the
+    /// path the walk reports. Every value set is the model's own
+    /// (`smithy_query(query="shape", shape="ResourceDeploymentType,NetworkType,DbStorageType")`).
+    #[test]
+    fn an_enum_value_set_names_the_member_and_is_listed_in_the_services_own_order() {
+        for (case, member, declared, expected) in [
+            (
+                "ResourceDeploymentType, as RestoreFromDbBackup declares it",
+                "deploymentType",
+                vec!["SINGLE_AZ", "WITH_MULTIAZ_STANDBY", "MULTI_NODE_READ_REPLICAS"],
+                "1 validation error(s) detected: Member deploymentType must satisfy enum \
+                 value set: [SINGLE_AZ, MULTI_NODE_READ_REPLICAS, WITH_MULTIAZ_STANDBY]",
+            ),
+            (
+                "NetworkType, a two-value set",
+                "networkType",
+                vec!["IPV4", "DUAL"],
+                "1 validation error(s) detected: Member networkType must satisfy enum value \
+                 set: [IPV4, DUAL]",
+            ),
+            (
+                "DbStorageType, a three-value set of one prefix",
+                "dbStorageType",
+                vec![
+                    "InfluxIOIncludedT1",
+                    "InfluxIOIncludedT2",
+                    "InfluxIOIncludedT3",
+                ],
+                "1 validation error(s) detected: Member dbStorageType must satisfy enum \
+                 value set: [InfluxIOIncludedT3, InfluxIOIncludedT2, InfluxIOIncludedT1]",
+            ),
+        ] {
+            let kind = ViolationKind::EnumValue(
+                declared.iter().map(|value| (*value).to_owned()).collect(),
+            );
+            let refused = constraint_refusal(&Refusal::Invalid(vec![violation(
+                member,
+                kind,
+                Some("NOT_A_MEMBER"),
+            )]))
+            .unwrap_or_else(|| panic!("case {case:?}: a constraint refusal must be stated"));
+            assert_eq!(
+                refused.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refused.message
+            );
+            assert!(
+                !refused.message.contains("failed to satisfy constraint"),
+                "case {case:?}: an enum clause carries no constraint marker, got {:?}",
+                refused.message
+            );
+        }
+    }
+
+    /// RULE: a finding about one ENTRY of a request's tag map is refused as that PARAMETER,
+    /// under the parameter-value class and the one fixed sentence, rather than as a clause
+    /// of the constraint envelope — and a finding about the tag MAP itself stays in the
+    /// envelope, the map's own `@length` being a constraint on the member and not on a tag.
+    #[test]
+    fn a_refused_tag_entry_is_stated_as_the_parameter_it_is() {
+        for (case, path) in [
+            ("a tag whose value is too long", "tags.env"),
+            ("a tag whose key carries a dot", "tags.cost.centre"),
+        ] {
+            let refused = constraint_refusal(&Refusal::Invalid(vec![violation(
+                path,
+                ViolationKind::MaxLength(256),
+                Some("x"),
+            )]))
+            .unwrap_or_else(|| panic!("case {case:?}: a constraint refusal must be stated"));
+            assert_eq!(
+                refused.code, INVALID_PARAMETER_VALUE_CODE,
+                "case {case:?}: expected the parameter-value class, got {:?}",
+                refused.code
+            );
+            assert_eq!(
+                refused.message, INVALID_TAG_VALUE_MESSAGE,
+                "case {case:?}: expected the fixed sentence, got {:?}",
+                refused.message
+            );
+        }
+
+        let case = "the tag map's own @length minimum";
+        let refused = constraint_refusal(&Refusal::Invalid(vec![violation(
+            "tags",
+            ViolationKind::MinLength(1),
+            Some(""),
+        )]))
+        .unwrap_or_else(|| panic!("case {case:?}: a constraint refusal must be stated"));
+        assert_eq!(
+            refused.code, VALIDATION_EXCEPTION,
+            "case {case:?}: expected the modelled code, got {:?}",
+            refused.code
+        );
+        assert_eq!(
+            refused.message,
+            "1 validation error(s) detected: Value at 'tags' failed to satisfy constraint: \
+             Member must have length greater than or equal to 1",
+            "case {case:?}: got {:?}",
+            refused.message
+        );
     }
 
     /// RULE: a refusal that is not about the request's values keeps the framework's wording.

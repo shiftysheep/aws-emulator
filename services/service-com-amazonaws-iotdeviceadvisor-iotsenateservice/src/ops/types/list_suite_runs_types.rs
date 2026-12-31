@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsenateservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iotdeviceadvisor#ListSuiteRunsRequest")]
+// `skip_validation` names the page size, for the reason given on
+// `ListSuiteDefinitionsInput`: the page size is the SERVICE's to decide, not a bound the
+// request boundary refuses a listing by, and both listings of this service take it from the
+// one paging rule (`crate::state::page_request`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iotdeviceadvisor#ListSuiteRunsRequest",
+    skip_validation = ["maxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListSuiteRunsInput {
     pub suite_definition_id: Option<String>,

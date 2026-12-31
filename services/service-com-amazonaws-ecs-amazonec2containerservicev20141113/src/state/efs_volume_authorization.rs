@@ -55,9 +55,11 @@ const CLIENT_WRITE_ACTION: &str = "elasticfilesystem:ClientWrite";
 /// "Using IAM to control file system data access").
 const ACCESS_POINT_ARN_CONDITION_KEY: &str = "elasticfilesystem:AccessPointArn";
 
-/// The `EFSAuthorizationConfigIAM` value that turns IAM authorization ON, from that enum
-/// (`smithy_query(query="shape",shape="EFSAuthorizationConfigIAM")` -> `ENABLED`, `DISABLED`).
-const IAM_AUTHORIZATION_ENABLED: &str = "ENABLED";
+/// The `EFSAuthorizationConfigIAM` value that turns IAM authorization ON, which is the one value
+/// either feature member of an Amazon EFS volume configuration carries when it is on
+/// ([`crate::state::EFS_FEATURE_ENABLED`], where that pair is spelled for every rule about either
+/// member).
+const IAM_AUTHORIZATION_ENABLED: &str = crate::state::EFS_FEATURE_ENABLED;
 
 /// What the task role lets ONE mount of an Amazon EFS volume do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

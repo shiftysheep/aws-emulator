@@ -265,6 +265,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
+        // THE IDENTIFIERS' RULE FIRST: every name this request carries is held to the
+        // rule every name of its kind is held to, before any of them is resolved — the
+        // cluster this call acts on, the ACL it would attach and the parameter group it
+        // would repoint to. A parameter group is read through the rule that also admits
+        // the service's own `default.<family>` groups, which are legal values here.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::Cluster,
+            &input.cluster_name,
+        )
+        .or_else(|| {
+            input.acl_name.as_deref().and_then(|acl_name| {
+                crate::state::resource_name_rejection(crate::state::ResourceKind::Acl, acl_name)
+            })
+        })
+        .or_else(|| {
+            input
+                .parameter_group_name
+                .as_deref()
+                .and_then(|group_name| {
+                    crate::state::parameter_group_name_rejection(
+                        crate::state::ResourceKind::ParameterGroup,
+                        group_name,
+                    )
+                })
+        }) {
+            return Err(UpdateClusterErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // Every name this request carries is folded the way the stores are keyed, so a
         // reference written in mixed case resolves to the one resource.
         let cluster_name = crate::state::fold_name(&input.cluster_name);
@@ -287,9 +319,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // A replacement `MaintenanceWindow` is judged by the same rule the create path reads,
         // before anything is locked or written: a window the service does not accept leaves
-        // the cluster with the window it already had.
-        if let Some(message) =
-            crate::state::maintenance_window_rejection(input.maintenance_window.as_deref())
+        // the cluster with the window it already had. So is every other VALUE this update
+        // carries — the notification target's form, the snapshot window's form and how many
+        // days of automatic snapshots the cluster may keep — each through the one rule every
+        // write path that takes the member reads, so a value `CreateCluster` refuses cannot
+        // be stored by an update instead.
+        if let Some(message) = [
+            crate::state::maintenance_window_rejection(input.maintenance_window.as_deref()),
+            crate::state::snapshot_window_format_rejection(input.snapshot_window.as_deref()),
+            crate::state::sns_topic_arn_rejection(input.sns_topic_arn.as_deref()),
+            crate::state::snapshot_retention_limit_rejection(input.snapshot_retention_limit),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
         {
             return Err(UpdateClusterErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
@@ -447,6 +490,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
                 .into());
+            }
+        }
+
+        // THE COMBINATIONS THIS UPDATE WOULD LEAVE THE CLUSTER IN, judged once the cluster is
+        // resolved and before anything is applied: each pair is read from the member this
+        // request supplied where it supplied one and from the cluster's own value where it did
+        // not, so a patch cannot leave a cluster in a combination a create could never have
+        // made. Refused here, so the cluster is left exactly as it was.
+        let (held_maintenance_window, held_snapshot_window, held_network_type, held_ip_discovery) =
+            state
+                .clusters
+                .get(&cluster_name)
+                .map(|cluster| {
+                    (
+                        cluster.maintenance_window.clone(),
+                        cluster.snapshot_window.clone(),
+                        cluster.network_type.clone(),
+                        cluster.ip_discovery.clone(),
+                    )
+                })
+                .expect("the cluster was just resolved under the same lock");
+        let maintenance_window = input
+            .maintenance_window
+            .clone()
+            .or(held_maintenance_window);
+        let snapshot_window = input.snapshot_window.clone().or(held_snapshot_window);
+        let ip_discovery = input.ip_discovery.clone().or(held_ip_discovery);
+        if let Some(message) = [
+            crate::state::window_overlap_rejection(
+                maintenance_window.as_deref(),
+                snapshot_window.as_deref(),
+            ),
+            // The addressing the cluster is DISCOVERED through against the addressing it is
+            // REACHABLE at: `UpdateCluster` has no `NetworkType` member, so the network type
+            // is the cluster's own and only the discovery half can move.
+            crate::state::ip_discovery_rejection(
+                held_network_type.as_deref(),
+                ip_discovery.as_deref(),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+        {
+            return Err(UpdateClusterErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // And the parameter group the cluster would run with has to hold settings for the
+        // engine this update LEAVES it running, exactly as the create pairs the two: the group
+        // is the one this request repoints at where it repoints, else the one the cluster
+        // already runs with.
+        if let Some(family) = requested_parameter_group_name
+            .as_deref()
+            .map(str::to_string)
+            .or_else(|| {
+                state
+                    .clusters
+                    .get(&cluster_name)
+                    .and_then(|cluster| cluster.parameter_group_name.clone())
+            })
+            .and_then(|name| state.parameter_groups.get(&name))
+            .map(|group| group.family.clone())
+        {
+            if let Some(message) = crate::state::parameter_group_engine_rejection(
+                &family,
+                effective_engine.as_deref(),
+            ) {
+                return Err(
+                    UpdateClusterErrorModeled::InvalidParameterCombinationException(
+                        InvalidParameterCombinationException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                );
             }
         }
 

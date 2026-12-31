@@ -117,7 +117,18 @@ struct Quoting {
     /// ([`super::unreadable_values`]).
     input_schema: &'static ::aws_smithy_schema::Schema,
     read: super::unreadable_values::ReadInput,
+    /// The members of that operation's request that cannot be sent TOGETHER, read off the
+    /// request the walk refused ([`super::member_combinations`]).
+    combination: CombinationRefusal,
 }
+
+/// The combination refusal one refused request earns, bound to one operation's input
+/// schema ([`super::member_combinations::violation_refusal`]).
+type CombinationRefusal = fn(
+    &dyn ::smithy_server_runtime::ServerHttpProtocol,
+    &RtRequest,
+    &[Violation],
+) -> Option<::smithy_server_runtime::Refused>;
 
 /// How a wrapper restates the clauses that refuse one request: the collecting walk bound
 /// to one operation's input schema, followed by the two restoring rules
@@ -155,6 +166,7 @@ impl<Op: Operation> QuotingSubmittedValues<Op> {
                 operation_name: Op::NAME,
                 input_schema: Op::INPUT_SCHEMA,
                 read: super::unreadable_values::reading_the_input_of::<Op>,
+                combination: super::member_combinations::violation_refusal::<Op>,
             },
         }
     }
@@ -176,6 +188,7 @@ impl<Op> QuotingSubmittedValues<Op> {
                 operation_name: S::NAME,
                 input_schema: S::INPUT_SCHEMA,
                 read: super::unreadable_values::reading_the_input_of::<S>,
+                combination: super::member_combinations::violation_refusal::<S>,
             },
         }
     }
@@ -254,16 +267,28 @@ fn run_quoting<'r>(
             None => (quoting.restate)(svc.definition().protocol(), req),
         };
         if let Some(Refusing { violations, restated, stated_here, lists }) = restated {
-            // The ARN screen first: the member this operation names an EXECUTION in,
-            // carrying a value that is not a well-formed ARN of this service, is the
-            // modelled `InvalidArn`, whatever modelled bound the same value also falls
-            // outside of; every other ARN member is reported by that bound
-            // ([`super::arn_syntax`]). It is asked of EVERY refusal this layer
-            // collected, not only of one whose clause it restates, because the
-            // order the two are screened in is not a property of how a clause
-            // renders.
+            // The ARN screen first: the member the operation being served addresses its
+            // resource by, where that operation reads its ARN ahead of the request's
+            // bounds, carrying a value that is not a well-formed ARN of the kind it
+            // addresses, is the modelled `InvalidArn`, whatever modelled bound the same
+            // value also falls outside of; every other operation's ARN member is
+            // reported by that bound ([`super::arn_syntax`]). It is asked of EVERY
+            // refusal this layer collected, not only of one whose clause it restates,
+            // because the order the two are screened in is not a property of how a
+            // clause renders.
+            // Then the members that cannot be sent TOGETHER: what such a request broke is
+            // that it sent the pair at all, so the rule is stated on the members it
+            // carries and a legal value for one of them would be refused just the same —
+            // which is why it outranks the clause about the value one of them holds
+            // ([`super::member_combinations`]). The leaves are read only for a refusal
+            // this stage could answer.
+            let combination = match svc.override_protocol() {
+                Some(protocol) => (quoting.combination)(protocol, req, &violations),
+                None => (quoting.combination)(svc.definition().protocol(), req, &violations),
+            };
             let stated =
                 super::arn_syntax::invalid_arn_refusal(quoting.operation_name, &violations)
+                    .or(combination)
                     .or_else(|| {
                         (restated || !stated_here.is_empty() || !lists.is_empty())
                             .then(|| {

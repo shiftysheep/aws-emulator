@@ -304,7 +304,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every code a matcher the request carries names lies inside the range `Matcher`
         // publishes for that kind of code and this target group's load balancer family —
         // the ONE reading of those ranges in `crate::state`, which `CreateTargetGroup`
-        // applies to the check a target group STARTS with.
+        // applies to the check a target group STARTS with. And a target group whose protocol
+        // FIXES that criterion takes no matcher from the request at all, whatever codes it
+        // names ([`crate::state::check_custom_health_check_matcher`]).
+        crate::state::check_custom_health_check_matcher(
+            group.protocol.as_deref(),
+            requested_matcher.as_ref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         if let Some(matcher) = requested_matcher.as_ref() {
             crate::state::check_health_check_matcher(matcher, group.family())
                 .map_err(crate::scaffolded::Scaffolded::validation_error)?;

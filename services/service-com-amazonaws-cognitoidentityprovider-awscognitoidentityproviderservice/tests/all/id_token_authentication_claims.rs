@@ -6,8 +6,10 @@
 //! RULE: the identity token of a sign-in states the authentication methods that sign-in
 //! proved (`amr`, the references RFC 8176 §2 names them by, space-delimited where a sign-in
 //! proved several) and the pool's own name for the authentication context class those methods
-//! satisfy (`acr`) — and nothing of the authentication is stated on the ACCESS token, whose
-//! claims are what the token is authorized for.
+//! satisfy (`acr`) — and the ACCESS token of the same sign-in states that level too, since
+//! "Amazon Cognito reports the name of the level that a user meets in the `acr` token claim"
+//! (`smithy_query(query="shape",shape="AcrConfigurationType")`), while the METHODS stay the
+//! identity token's.
 //!
 //! "Amazon Cognito defines four fixed authentication context class reference (ACR) levels
 //! that represent increasing authentication assurance. The combination of authentication
@@ -324,19 +326,25 @@ async fn an_identity_token_states_the_methods_its_sign_in_proved_and_the_level_t
             row.context
         );
 
-        // The ACCESS token of the same sign-in states what it is authorized for, not how the
-        // user authenticated: neither claim is on it.
+        // The ACCESS token of the same sign-in reports the LEVEL that sign-in met, which is
+        // what a relying party authorizing on it reads the assurance off; the METHODS are the
+        // identity token's, so `amr` is not on it.
         let access_token = result["AccessToken"].as_str().unwrap_or_else(|| {
             panic!("case {case:?}: the sign-in mints an access token, got {result}")
         });
         let access_claims = claims_of(access_token);
-        for claim in [METHODS_CLAIM, CONTEXT_CLAIM] {
-            assert!(
-                access_claims.get(claim).is_none(),
-                "case {case:?}: expected no {claim:?} claim on the access token, got \
-                 {access_claims}"
-            );
-        }
+        assert_eq!(
+            access_claims.get(CONTEXT_CLAIM).and_then(Value::as_str),
+            Some(row.context),
+            "case {case:?}: expected the access token to report the level named {:?}, got \
+             {access_claims}",
+            row.context
+        );
+        assert!(
+            access_claims.get(METHODS_CLAIM).is_none(),
+            "case {case:?}: expected no {METHODS_CLAIM:?} claim on the access token, got \
+             {access_claims}"
+        );
 
         // A REFRESH of that sign-in mints another identity token of the SAME sign-in, so it
         // states the authentication that sign-in performed rather than restating none: the

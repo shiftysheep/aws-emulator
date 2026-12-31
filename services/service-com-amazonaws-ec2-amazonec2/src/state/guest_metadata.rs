@@ -462,12 +462,12 @@ impl GuestPrograms {
 /// when it publishes none there: a machine running as no profile, one whose role nothing
 /// minted credentials for, and a name that is not the role the credentials belong to.
 ///
-/// The members are the ones AWS's own document carries (Amazon EC2 User Guide, "Instance
-/// metadata categories"), each read off the minted session: its `Code` and `Type` are the
-/// words that document carries ([`super::ROLE_CREDENTIALS_SUCCESS`],
-/// [`super::ROLE_CREDENTIALS_TYPE`]), `LastUpdated` is when the session was minted and
+/// The document itself is composed through the ONE statement of that wire this workspace has
+/// ([`::service_common::instance_metadata_service::role_credentials_document`]): its members are
+/// the ones AWS's own document carries (Amazon EC2 User Guide, "Instance metadata categories"),
+/// each read off the minted session — `LastUpdated` is when the session was minted and
 /// `Expiration` when it stops being valid, and the three credential members are the token
-/// service's own — nothing here constructs an access key id, a secret or a token.
+/// service's own, nothing here constructing an access key id, a secret or a token.
 fn role_credentials(machine: &GuestMachine, role_name: &str) -> Option<Vec<String>> {
     let credentials = machine
         .instance_profile
@@ -476,16 +476,15 @@ fn role_credentials(machine: &GuestMachine, role_name: &str) -> Option<Vec<Strin
         .as_ref()
         .filter(|credentials| credentials.role_name == role_name)?;
     Some(vec![
-        ::serde_json::json!({
-            "Code": super::ROLE_CREDENTIALS_SUCCESS,
-            "LastUpdated": iso8601_utc(credentials.issued_at),
-            "Type": super::ROLE_CREDENTIALS_TYPE,
-            "AccessKeyId": credentials.access_key_id,
-            "SecretAccessKey": credentials.secret_access_key,
-            "Token": credentials.session_token,
-            "Expiration": iso8601_utc(credentials.expires_at),
-        })
-        .to_string(),
+        ::service_common::instance_metadata_service::role_credentials_document(
+            &::service_common::instance_metadata_service::RoleCredentials {
+                access_key_id: &credentials.access_key_id,
+                secret_access_key: &credentials.secret_access_key,
+                session_token: &credentials.session_token,
+                issued_at: credentials.issued_at,
+                expires_at: Some(credentials.expires_at),
+            },
+        ),
     ])
 }
 

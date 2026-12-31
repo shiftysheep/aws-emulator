@@ -235,6 +235,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialised, which is delivered on the refusal paths too.
         crate::state::experiment_logs::deliver(ctx, &region, deliveries).await;
 
+        // The stop is a MOVE of the experiment's status, so it is published onto the
+        // account's default event bus too — beside anything the settle above materialised,
+        // on the refusal paths as much as on the accepted one
+        // ([`crate::state::experiment_events`]).
+        crate::state::experiment_events::announce_experiment_state_changes(&self.engine, ctx).await;
+
         // Only now is the refusal, if there was one, the caller's answer: the write this
         // call owed the destination has already happened.
         let experiment = outcome?;

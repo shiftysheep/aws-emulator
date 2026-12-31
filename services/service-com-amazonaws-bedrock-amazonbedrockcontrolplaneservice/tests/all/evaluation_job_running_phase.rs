@@ -13,7 +13,7 @@
 //! state-dependent decision of that phase is taken on that running job: "Stops an evaluation
 //! job that is current being created or running"
 //! (`smithy_query(query="operation",operation="StopEvaluationJob")`), so the FIRST stop of a
-//! running job is accepted and walks it `Stopping` -> `Stopped`, and a second one is refused
+//! running job is accepted and settles it in `Stopped`, and a second one is refused
 //! 400 `ValidationException`; while "An evaluation job can only be deleted if it has
 //! following status FAILED, COMPLETED, and STOPPED"
 //! (`smithy_query(query="operation",operation="BatchDeleteEvaluationJob")`), so a batch
@@ -55,14 +55,12 @@ use crate::support::{
 /// (`smithy_query(query="shape",shape="EvaluationJobStatus")`).
 const IN_PROGRESS: &str = "InProgress";
 const COMPLETED: &str = "Completed";
-const STOPPING: &str = "Stopping";
 const STOPPED: &str = "Stopped";
 const DELETING: &str = "Deleting";
 
-/// The emulator's spans for running an evaluation and for winding one down, read off the
-/// constants the handlers store rather than restated here.
+/// The emulator's span for running an evaluation, read off the constant the handler stores
+/// rather than restated here.
 const COMPLETE_AFTER: Duration = bedrock::state::EVALUATION_JOB_COMPLETE_AFTER;
-const STOPPED_AFTER: Duration = bedrock::state::EVALUATION_JOB_STOPPED_AFTER;
 
 /// How far past a due instant a record is aged, so a row that asserts what the clock owes
 /// reads it strictly after the instant it was owed at.
@@ -408,27 +406,25 @@ async fn an_accepted_evaluation_job_is_running_and_its_first_stop_is_accepted() 
             stopped.body
         );
 
-        // The accepted stop winds the job down: the caller observes the transient status,
-        // so this span is not zero either.
-        let stopping = get_in_region(&emu, region, &arn).await;
-        assert_eq!(
-            stopping.get("status"),
-            json!(STOPPING),
-            "case {case:?}: an accepted stop moves the running job to {STOPPING}, got {:?}",
-            stopping.body
-        );
-
-        // Past the wind-down span AND past the completion the stop pre-empted: the job
-        // settles in the status the STOP leads to and never reports the one a completed run
-        // would have.
-        age(&emu, &arn, STOPPED_AFTER + COMPLETE_AFTER + PAST_THE_DUE_INSTANT);
+        // The accepted stop winds the job down inside the call that accepts it, so the very
+        // next read reports the terminal status the STOP leads to — never the one a completed
+        // run would have, even past the completion the stop pre-empted.
         let settled = get_in_region(&emu, region, &arn).await;
         assert_eq!(
             settled.get("status"),
             json!(STOPPED),
-            "case {case:?}: a stopped job settles {STOPPED} and never {COMPLETED}, got {:?}",
+            "case {case:?}: an accepted stop settles the running job in {STOPPED}, got {:?}",
             settled.body
         );
+        age(&emu, &arn, COMPLETE_AFTER + PAST_THE_DUE_INSTANT);
+        let later = get_in_region(&emu, region, &arn).await;
+        assert_eq!(
+            later.get("status"),
+            json!(STOPPED),
+            "case {case:?}: a stopped job stays {STOPPED} and never {COMPLETED}, got {:?}",
+            later.body
+        );
+        let settled = later;
 
         // Only now is a stop refused, and the refusal is worded with the identifier the
         // REQUEST carried.
@@ -532,7 +528,6 @@ async fn a_running_evaluation_job_is_refused_a_deletion_until_it_is_terminal() {
              accepted, got {} {:?}",
             stopped.status, stopped.body
         );
-        age(&emu, &arn, STOPPED_AFTER + PAST_THE_DUE_INSTANT);
         let terminal = get_in_region(&emu, region, &arn).await;
         assert_eq!(
             terminal.get("status"),

@@ -568,11 +568,10 @@ async fn a_create_naming_no_location_constraint_is_served_only_by_the_us_east_1_
         let refused = create_at_endpoint(&router, region, &bucket, &location_payload(None)).await;
         assert_eq!(
             refused.error_code(),
-            "MissingRequestBodyError",
-            "case {region:?}: a create naming no LocationConstraint cannot be served by a \
-             regional endpoint, and a create that sent no document at all states its location \
-             nowhere, so S3 answers it for the BODY it is missing (recorded behaviour), got \
-             {:?} with status {} and body {:?}",
+            "IllegalLocationConstraintException",
+            "case {region:?}: a create naming no LocationConstraint asks for the one Region the \
+             unspecified constraint means, which a regional endpoint cannot serve, so S3 \
+             answers it for that LOCATION, got {:?} with status {} and body {:?}",
             refused.error_code(),
             refused.status,
             String::from_utf8_lossy(&refused.body)

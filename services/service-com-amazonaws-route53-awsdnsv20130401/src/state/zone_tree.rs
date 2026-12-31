@@ -43,6 +43,14 @@ pub const WILDCARD_LABEL: &str = "*";
 /// name where that subdomain's own authority begins.
 pub const RECORD_TYPE_NS: &str = "NS";
 
+/// The `RRType` a zone's own AUTHORITY is held under, at its apex.
+///
+/// An `SOA` record set carries the zone's authority — the name server and the mailbox the
+/// zone is administered from, with the timers a resolver caches a negative answer by — so a
+/// zone holds exactly one, at the apex, beside the delegation above
+/// (`DeleteHostedZone`'s "the default SOA and NS records").
+pub const RECORD_TYPE_SOA: &str = "SOA";
+
 /// The name of the WILDCARD record set that answers for `name` of `rr_type`, when the zone
 /// holds one that covers it.
 ///

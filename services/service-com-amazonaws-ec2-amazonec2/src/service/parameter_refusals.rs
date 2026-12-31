@@ -15,7 +15,10 @@
 //!
 //! A refusal class whose EC2 wording this service has not recorded answers `None`, which keeps
 //! the framework's own code and its request-built clause rather than inventing a second dialect
-//! for a parameter whose EC2 words are not known.
+//! for a parameter whose EC2 words are not known. The one class this service states the CODE for
+//! throughout is a value outside a declared enum catalog: EC2 answers every one of those with the
+//! parameter-value code its clients branch on, so that code is stated for the class and only the
+//! sentence is left to the parameter.
 //!
 //! ## The input shape the refusal belongs to
 //!
@@ -74,7 +77,51 @@ fn input_being_read() -> Option<String> {
 /// LIST of values rather than about one value, which answers for every entry at fault
 /// ([`nonexistent_instance_types`]) and is therefore asked first.
 pub(super) fn ec2_refusal(violations: &[aws_smithy_schema_server::Violation]) -> Option<Refused> {
+    refusal_worded_for_the_parameter(violations).or_else(|| {
+        violations
+            .iter()
+            .find_map(catalog_value_refused_as_a_parameter_value)
+    })
+}
+
+/// EC2's own code and sentence for the refusal `violations` describe, where this service has
+/// recorded them FOR THE PARAMETER ITSELF, or `None` when none of them is such a refusal.
+///
+/// The half of [`ec2_refusal`] that says whether this service reads the value at fault for
+/// itself: a parameter whose refusal EC2 was recorded wording is one the service validates, which
+/// is why its refusal also stands in front of the `DryRun` verdict ([`super::dry_run`]). A value
+/// held only to the rule the MODEL declares is not, however the CLASS of its refusal is coded.
+pub(super) fn refusal_worded_for_the_parameter(
+    violations: &[aws_smithy_schema_server::Violation],
+) -> Option<Refused> {
     nonexistent_instance_types(violations).or_else(|| violations.iter().find_map(ec2_value_refusal))
+}
+
+/// EC2's own `InvalidParameterValue` over AWS's own validation clause, for a value outside a
+/// catalog the model declares whose PARAMETER has no recorded sentence of its own — or `None`
+/// for any other refusal.
+///
+/// EC2 declares no error shapes at all, and the code it answers a value its catalog does not hold
+/// with is the parameter-value one its clients branch on: never the framework's model-constraint
+/// code, which is no EC2 error code and which no EC2 client's error handling matches. The refusal
+/// CLASS is one — a parameter carrying a word the service does not take — so the code is stated
+/// for the class, while the SENTENCE stays AWS's own clause for the value
+/// (`aws_smithy_schema_server::envelope`, which names the member, the value the request sent and
+/// the value set it failed): that clause IS what AWS answers for the parameters whose own sentence
+/// is not recorded, so nothing of one run's request is written here. The clause is built from this
+/// violation alone, because EC2 reports one parameter at a time.
+fn catalog_value_refused_as_a_parameter_value(
+    violation: &aws_smithy_schema_server::Violation,
+) -> Option<Refused> {
+    matches!(
+        violation.kind,
+        aws_smithy_schema_server::ViolationKind::EnumValue(_)
+    )
+    .then(|| Refused {
+        code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+        message: aws_smithy_schema_server::envelope(::std::slice::from_ref(violation))
+            .unwrap_or_default(),
+    })
 }
 
 /// EC2's `InvalidInstanceType` for a request that asked the catalog about instance types it
@@ -284,7 +331,15 @@ fn nonexistent_instance_types(
 /// own `InvalidParameter` with the sentence it words for that rule
 /// ([`crate::state::instance_type_name_length_message`]), whose bound is read off the `@length`
 /// the violation reports — the same answer the reader that takes a specification apart gives for
-/// an entry outside the bound at either end.
+/// an entry outside the bound at either end. One of its two LISTS given more entries than the
+/// member admits is the same code over the sentence EC2 words for THAT rule
+/// ([`crate::state::instance_type_list_limit_message`]), whose limit is read off the violation
+/// the same way.
+///
+/// EVERY OTHER value outside a catalog the model declares is answered for its CLASS rather than
+/// for its parameter: EC2's own `InvalidParameterValue` over AWS's own validation clause for the
+/// value ([`catalog_value_refused_as_a_parameter_value`], which [`ec2_refusal`] answers once no
+/// parameter's own recorded sentence matched).
 pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation) -> Option<Refused> {
     use aws_smithy_schema_server::ViolationKind;
 
@@ -298,7 +353,7 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
     if let ViolationKind::EnumValue(allowed) = &violation.kind {
         let published: Vec<&str> = allowed.iter().map(String::as_str).collect();
         if let Some((code, message)) = crate::state::member_catalog_refusal(
-            &crate::state::parameter_member_name(&violation.path),
+            &crate::state::catalog_member_name(&violation.path),
             &published,
             violation.value.as_deref().unwrap_or_default(),
         ) {
@@ -773,6 +828,24 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             Some(Refused {
                 code: crate::state::INVALID_PARAMETER.to_string(),
                 message: crate::state::invalid_watermark_name_message(),
+            })
+        }
+        ViolationKind::MaxLength(maximum)
+            if crate::state::is_image_instance_type_list(&violation.path) =>
+        {
+            // One LIST of an AMI's instance type specification, given more entries than it
+            // admits: "maximum 100 entries"
+            // (`InstanceTypeSpecificationRequest$SupportedInstanceTypes`). EC2 answers its own
+            // `InvalidParameter` over the sentence it words for that rule
+            // ([`crate::state::instance_type_list_limit_message`], which the reader that takes a
+            // specification apart answers too), whose limit is read off the `@length` this
+            // violation reports rather than written here. Nothing of the request is echoed: the
+            // sentence states the limit, not the count that was sent.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER.to_string(),
+                message: crate::state::instance_type_list_limit_message(
+                    usize::try_from(*maximum).unwrap_or(crate::state::MAX_INSTANCE_TYPE_ENTRIES),
+                ),
             })
         }
         ViolationKind::MaxLength(maximum)

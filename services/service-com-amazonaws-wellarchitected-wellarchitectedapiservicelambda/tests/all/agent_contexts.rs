@@ -140,6 +140,57 @@ pub(crate) fn summary(answer: &Answer) -> &Value {
         .unwrap_or_else(|| panic!("expected a context member in {answer:?}"))
 }
 
+/// Whether a refusal this surface answered names `member` in its `Fields`: the CONTEXT
+/// surface states one diagnostic per offending member, so which member was at fault is a
+/// `Fields` entry rather than part of the sentence.
+///
+/// `pub(crate)` because every suite over that surface reads a refusal the same way.
+pub(crate) fn names_member(answer: &Answer, member: &str) -> bool {
+    answer
+        .body
+        .get("Fields")
+        .and_then(Value::as_array)
+        .is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|field| field.get("Name").and_then(Value::as_str) == Some(member))
+        })
+}
+
+/// `ResourceNotFoundException$ResourceType` for the agent profile a context operation
+/// resolves, as the CONTEXT surface names it, and the whole `Message` that refusal carries:
+/// FIXED TEXT, naming neither the ARN the request carried nor the account the lookup ran in.
+///
+/// `pub(crate)` because every suite over that surface asserts the same refusal.
+pub(crate) const CONTEXT_PROFILE_RESOURCE_TYPE: &str = "Profile";
+/// See [`CONTEXT_PROFILE_RESOURCE_TYPE`].
+pub(crate) const CONTEXT_PROFILE_NOT_FOUND_MESSAGE: &str = "Profile not found";
+
+/// The refusal a context operation naming a profile the store does not hold gets: 404
+/// `ResourceNotFoundException`, the surface's own fixed sentence, the ARN AS SENT in
+/// `ResourceId` and [`CONTEXT_PROFILE_RESOURCE_TYPE`] in `ResourceType`.
+pub(crate) fn assert_context_profile_missing(case: &str, answer: &Answer, profile_arn: &str) {
+    assert_eq!(
+        (answer.status, answer.error_code.as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: expected 404 ResourceNotFoundException, got {answer:?}"
+    );
+    assert_eq!(
+        (
+            answer.body.get("Message").and_then(Value::as_str),
+            answer.body.get("ResourceType").and_then(Value::as_str),
+            answer.body.get("ResourceId").and_then(Value::as_str),
+        ),
+        (
+            Some(CONTEXT_PROFILE_NOT_FOUND_MESSAGE),
+            Some(CONTEXT_PROFILE_RESOURCE_TYPE),
+            Some(profile_arn),
+        ),
+        "case {case:?}: expected the context surface's missing-profile refusal naming \
+         {profile_arn:?}, got {answer:?}"
+    );
+}
+
 /// The `items` a list answer carries. `pub(crate)` because the generation suite beside
 /// this one pages over its own list the same way.
 pub(crate) fn items(answer: &Answer) -> &[Value] {

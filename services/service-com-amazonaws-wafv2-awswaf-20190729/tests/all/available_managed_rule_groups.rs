@@ -121,20 +121,18 @@ async fn every_catalogued_group_is_listed_in_published_order() {
             );
         }
 
-        assert_eq!(
-            response["NextMarker"],
-            json!(MANAGED_RULE_GROUP_CATALOGUE.last().map(|group| group.name)),
-            "case {scope:?}: a non-empty page carries its last group's name as \
-             NextMarker, got {response}"
+        assert!(
+            response["NextMarker"].is_null(),
+            "case {scope:?}: a page that exhausts the catalogue carries no NextMarker, so \
+             a paging loop ends on it, got {response}"
         );
     }
 }
 
 /// The summaries page: at most `Limit` groups per call, resumed with the
-/// `NextMarker` of the previous page, and every non-empty page carries its last
-/// group's name as that marker — so the loop ends on the empty page that follows the
-/// last one. One row per page size, including one equal to and one larger than the
-/// whole catalogue.
+/// `NextMarker` of the previous page, and a marker only while groups remain after the
+/// page — so the loop ends ON the last page rather than one call later. One row per
+/// page size, including one equal to and one larger than the whole catalogue.
 #[tokio::test]
 async fn available_groups_page_by_limit_and_next_marker() {
     let waf = Waf::new();
@@ -171,11 +169,13 @@ async fn available_groups_page_by_limit_and_next_marker() {
             );
             seen.extend(names.iter().cloned());
             marker = page["NextMarker"].as_str().map(str::to_string);
+            let more_remain = seen.len() < all_names.len();
             assert_eq!(
                 marker.as_deref(),
-                names.last().map(String::as_str),
+                more_remain.then(|| names.last().map(String::as_str)).flatten(),
                 "case {case:?}: page {pages} must carry its last group's name as \
-                 NextMarker, got {page}"
+                 NextMarker while groups remain after it, and none once the catalogue \
+                 is exhausted, got {page}"
             );
             if marker.is_none() {
                 break;
@@ -189,9 +189,9 @@ async fn available_groups_page_by_limit_and_next_marker() {
         );
         assert_eq!(
             pages,
-            all_names.len().div_ceil(limit) + 1,
-            "case {case:?}: expected ceil({} / limit) pages plus the empty page that \
-             ends the loop, got {pages}",
+            all_names.len().div_ceil(limit),
+            "case {case:?}: expected ceil({} / limit) pages and no page beyond the one \
+             that exhausts the catalogue, got {pages}",
             all_names.len()
         );
     }

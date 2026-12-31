@@ -962,8 +962,9 @@ async fn deleted_uploads_are_gone_from_every_later_read() {
     let emu = Emulator::with_object_store();
     let project_arn = arn_of(&emu.create(&json!({ "name": "upload-teardown" })).await);
 
-    // Every upload of the table, each with the locator published for it.
-    let mut created: Vec<(&str, String, String)> = Vec::new();
+    // Every upload of the table, each with the file name it was registered under and the
+    // locator published for it.
+    let mut created: Vec<(&str, &str, String, String)> = Vec::new();
     for (case, name, upload_type) in UPLOADS_TO_DELETE {
         let (status, response) = emu
             .call(
@@ -981,11 +982,11 @@ async fn deleted_uploads_are_gone_from_every_later_read() {
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: the created upload carries no url: {upload}"))
             .to_string();
-        created.push((case, arn_of(&upload), url));
+        created.push((case, name, arn_of(&upload), url));
     }
 
     // One at a time: each delete releases its own upload and nothing else.
-    for (index, (case, arn, url)) in created.iter().enumerate() {
+    for (index, (case, name, arn, url)) in created.iter().enumerate() {
         let (status, response) = emu
             .call("GetUpload", REGION, &json!({ "arn": arn }))
             .await;
@@ -996,11 +997,12 @@ async fn deleted_uploads_are_gone_from_every_later_read() {
 
         // The locator this upload published really holds its content: the object store that
         // owns the object answers for it.
+        // The object is addressed by the upload's own published names: the project's ARN,
+        // the `uploads` segment, the upload's ARN and the file name it was registered under.
         let object = format!(
-            "/devicefarm-uploads-{account}-{region}/uploads/{id}",
+            "/devicefarm-uploads-{account}-{region}/{project_arn}/uploads/{arn}/{name}",
             account = engine::EMULATOR_ACCOUNT_ID,
             region = REGION.expect("the suite names a Region"),
-            id = resource_id(arn),
         );
         let (status, body) = emu
             .request_url("PUT", url, b"content for a released upload".to_vec(), None)
@@ -1055,7 +1057,7 @@ async fn deleted_uploads_are_gone_from_every_later_read() {
         }
 
         // Every upload not yet deleted still reads back.
-        for (other_case, other_arn, _) in created.iter().skip(index + 1) {
+        for (other_case, _other_name, other_arn, _) in created.iter().skip(index + 1) {
             let (status, response) = emu
                 .call("GetUpload", REGION, &json!({ "arn": other_arn }))
                 .await;

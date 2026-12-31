@@ -433,10 +433,12 @@ async fn after_a_delete_the_sub_resource_readers_report_the_function_as_absent()
 /// the service's own constant, so the test pins the bound.
 const ADDRESSED_NAME_MAX_CHARS: usize = 64;
 
-/// The sentence a value past that bound is refused with, naming the member that carried
-/// it — the sentence the create paths already state for the same clause of the same rule.
-fn too_long_message(member: &str) -> String {
-    format!("Member must have length less than or equal to {ADDRESSED_NAME_MAX_CHARS}: {member}")
+/// The sentence a value past that bound is refused with, naming the value the request sent —
+/// the sentence the create paths already state for the same member: a value outside the name
+/// form's rule is neither a function name nor an ARN, which is the one thing the member
+/// accepts.
+fn too_long_message(identifier: &str) -> String {
+    format!("Invalid function name or ARN '{identifier}'")
 }
 
 /// A name of exactly `len` characters satisfying every OTHER clause of the naming rule
@@ -521,8 +523,17 @@ fn endpoint_addressing_calls(function: &str, identifier: &str) -> Vec<Call> {
     ]
 }
 
-/// Assert `reply` is the modelled refusal of a `member` value past the documented bound.
-fn assert_name_too_long(case: &str, member: &str, reply: &Reply) {
+/// The sentence an `endpointName` past that bound is refused with, naming the member that
+/// carried it — the sentence the create paths state for the same clause of the same rule. The
+/// `functionName` sentence is its own ([`too_long_message`]): that member is the one a client
+/// addresses a function by in either form, and the service states one sentence for a value
+/// that is neither.
+fn member_too_long_message(member: &str) -> String {
+    format!("Member must have length less than or equal to {ADDRESSED_NAME_MAX_CHARS}: {member}")
+}
+
+/// Assert `reply` is the modelled refusal of an `identifier` value past the documented bound.
+fn assert_name_too_long(case: &str, identifier: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 400,
         "case {case}: expected HTTP 400, got {} with {:?}",
@@ -534,7 +545,30 @@ fn assert_name_too_long(case: &str, member: &str, reply: &Reply) {
         "case {case}: expected ValidationException, got {:?}",
         reply.body
     );
-    let expected = too_long_message(member);
+    let expected = too_long_message(identifier);
+    assert_eq!(
+        reply.string("message").as_deref(),
+        Some(expected.as_str()),
+        "case {case}: expected the message {expected:?}, got {:?}",
+        reply.body
+    );
+}
+
+/// Assert `reply` is the modelled refusal of a `member` value past the documented bound,
+/// stated as the sentence that names the member.
+fn assert_member_too_long(case: &str, member: &str, reply: &Reply) {
+    assert_eq!(
+        reply.status, 400,
+        "case {case}: expected HTTP 400, got {} with {:?}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        reply.error(),
+        "ValidationException",
+        "case {case}: expected ValidationException, got {:?}",
+        reply.body
+    );
+    let expected = member_too_long_message(member);
     assert_eq!(
         reply.string("message").as_deref(),
         Some(expected.as_str()),
@@ -570,7 +604,7 @@ async fn a_name_past_the_documented_bound_is_refused_by_every_operation_that_add
                 "{row} ({len} characters), carried by {} as functionName",
                 call.operation
             );
-            assert_name_too_long(&case, "functionName", &reply);
+            assert_name_too_long(&case, &name, &reply);
         }
     }
 
@@ -681,7 +715,7 @@ async fn the_bound_applies_to_the_name_form_only_and_never_to_the_arn_form() {
             );
             assert_ne!(
                 reply.string("message").as_deref(),
-                Some(too_long_message("functionName").as_str()),
+                Some(too_long_message(&arn).as_str()),
                 "case {case}: the ARN form carries the modelled bound only, got {:?}",
                 reply.body
             );
@@ -723,7 +757,7 @@ async fn the_endpoint_name_form_is_held_to_the_same_bound() {
                 "{row} ({len} characters), carried by {} as endpointName",
                 call.operation
             );
-            assert_name_too_long(&case, "endpointName", &reply);
+            assert_member_too_long(&case, "endpointName", &reply);
         }
     }
 

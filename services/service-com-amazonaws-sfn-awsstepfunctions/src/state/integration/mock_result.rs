@@ -53,17 +53,19 @@ pub enum SchemaType {
 
 impl SchemaType {
     /// The name a refusal states this type by, with the article it reads with: the
-    /// type the invoked model declares, which is the schema the mocked result is
-    /// validated against.
+    /// type the invoked model declares, stated as the JSON a document carries a value
+    /// of it in.
     ///
     /// RECORDED: a member declared as a MAP is stated as "an object", which is the JSON
     /// a map arrives as — and a `structure` arrives as that same JSON, so the two are
-    /// stated alike.
+    /// stated alike; an INTEGRAL member is stated as "a number", which is the one JSON
+    /// class every numeric member arrives as, so a floating-point member is stated the
+    /// same way. The sentence is about the JSON the result has to carry, which is why no
+    /// type is stated by the name the invoked model declares it under.
     pub fn stated(self) -> &'static str {
         match self {
             Self::String => "a string",
-            Self::Integer => "an integer",
-            Self::Double => "a double",
+            Self::Integer | Self::Double => "a number",
             Self::Boolean => "a boolean",
             Self::Map | Self::Structure => "an object",
             Self::List => "a list",

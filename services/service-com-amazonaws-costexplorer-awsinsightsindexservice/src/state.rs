@@ -28,6 +28,9 @@
 //! own record — so what a resource's tag set is, how it resolves from an ARN and how a
 //! tag request merges into it live in [`resource_tags`], once for every tagging operation.
 //!
+//! What a report's SEARCH TERM may be — the bound the service holds one to, and the refusal
+//! a longer term earns — is in [`search_terms`], once for every read that takes one.
+//!
 //! The billing-date helpers live here rather than in one operation's file: all five
 //! operations have to agree on what a `ZonedDateTime` means, and duplicating that across
 //! five handlers is how they would drift apart. The pagination cursor codec and the page
@@ -49,6 +52,7 @@ mod arn_shapes;
 mod date_interval;
 mod pagination;
 mod resource_tags;
+mod search_terms;
 
 pub use anomaly_references::{
     validate_monitor_arn, validate_monitor_arn_references, validate_subscription_arn,
@@ -80,7 +84,11 @@ pub use pagination::{
 };
 pub use resource_tags::{
     merged_tags, normalize_created_resource_tags, normalize_resource_tags, tags_without_keys,
-    unknown_tagged_resource, MAX_USER_TAGS, RESERVED_TAG_KEY_PREFIX, USER_TAG_MAXIMUM_REFUSAL,
+    unknown_tagged_resource, validate_tag_keys_to_remove, EMPTY_TAG_KEY_LIST_REFUSAL,
+    MAX_USER_TAGS, RESERVED_TAG_KEY_PREFIX, USER_TAG_MAXIMUM_REFUSAL,
+};
+pub use search_terms::{
+    validate_search_string, INVALID_QUERY_REFUSAL, SEARCH_TERM_LENGTH_REFUSED_AT,
 };
 
 use std::collections::BTreeMap;
@@ -659,9 +667,13 @@ pub fn validate_anomaly_monitor(monitor: &AnomalyMonitor) -> Result<(), String> 
             };
             if SELF_SUFFICIENT_MONITOR_DIMENSIONS.contains(&dimension) {
                 if specification.is_some() {
+                    // ONE sentence for both dimensions, the mirror of the one a TAG or
+                    // COST_CATEGORY monitor missing its specification earns below: Cost
+                    // Explorer names the member, the condition on it and the dimensions it
+                    // holds for, and nothing from the request.
                     return Err(format!(
-                        "MonitorSpecification must not be specified when MonitorDimension is \
-                         {dimension}"
+                        "MonitorSpecification must be null for {} dimensional monitors",
+                        SELF_SUFFICIENT_MONITOR_DIMENSIONS.join(" and ")
                     ));
                 }
                 return Ok(());

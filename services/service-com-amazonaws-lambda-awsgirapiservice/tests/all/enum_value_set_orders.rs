@@ -14,6 +14,10 @@
 //! the two members that target ONE of those enums — so the order is visibly the shape's and not
 //! the member's — and an enum this service states no order for, which keeps the model's
 //! declaration order because that is the only order there is evidence for.
+//!
+//! One MEMBER is the exception the rule is stated against: a refusal of a function's tracing
+//! mode names a value set that is not the values that member admits at all, which is recorded
+//! per member rather than per enum.
 
 use serde_json::{json, Value};
 
@@ -157,8 +161,8 @@ async fn a_value_set_is_stated_in_the_order_this_service_reports_that_enum_in() 
             value_set: "REFERENCE, COPY",
         },
         Row {
-            case: "the tracing mode a function is configured with, an enum with no recorded \
-                   order, which keeps the model's",
+            case: "the tracing mode a function is configured with, the one member whose \
+                   refusal names a set its own values do not make up",
             method: "POST",
             uri: "/2015-03-31/functions",
             body: || {
@@ -173,7 +177,9 @@ async fn a_value_set_is_stated_in_the_order_this_service_reports_that_enum_in() 
             },
             path: "tracingConfig.mode",
             value: "Passthrough",
-            value_set: "Active, PassThrough",
+            // The set this service was RECORDED naming at that member — neither mode of the
+            // model's `TracingMode` enum, and nothing derivable from it.
+            value_set: "event",
         },
     ];
 

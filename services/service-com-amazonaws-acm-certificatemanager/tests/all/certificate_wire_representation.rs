@@ -29,8 +29,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_import::{generate, import, import_body, Blueprint};
 use crate::certificate_lifecycle::{
-    call, describe, hold_pending_validations, request_certificate, router, router_with_engine,
-    KEY_ALGORITHMS,
+    call, describe, hold_pending_validations, request_body_under, request_certificate, router,
+    router_with_engine, KEY_ALGORITHMS,
 };
 use crate::certificate_validation_state_machine::{make_validation_due_now, PRIVATE_CA_ARN};
 
@@ -97,15 +97,15 @@ async fn the_detail_and_the_summary_report_one_key_algorithm() {
     let router = router();
 
     // One row per modelled `KeyAlgorithm`, each requested by name so the record's
-    // algorithm is the row's own.
+    // algorithm is the row's own — of the authority that issues a certificate under it
+    // ([`crate::certificate_lifecycle::request_body_under`]).
     for (token, descriptor) in ALGORITHM_DESCRIPTORS {
         let arn = request_certificate(
             &router,
-            &json!({
-                "DomainName": format!("{}.algorithm.probe-domain.com", descriptor.to_lowercase()),
-                "ValidationMethod": "DNS",
-                "KeyAlgorithm": token,
-            }),
+            &request_body_under(
+                &format!("{}.algorithm.probe-domain.com", descriptor.to_lowercase()),
+                token,
+            ),
         )
         .await;
 

@@ -1,0 +1,31 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.notifications#ManagedNotificationChannelIdentifier": {
+      "type": "string",
+      "traits": {
+        "smithy.api#pattern": "^(ACCOUNT_PRIMARY|ACCOUNT_ALTERNATE_BILLING|ACCOUNT_ALTERNATE_OPERATIONS|ACCOUNT_ALTERNATE_SECURITY|ACCOUNT_ADDITIONAL_BILLING_CONTACTS|arn:[a-z-]{3,10}:(chatbot|consoleapp|notifications-contacts):[a-zA-Z0-9-]*:[0-9]{12}:[a-zA-Z0-9-_.@]+/[a-zA-Z0-9/_.@:-]+)$"
+      }
+    },
+    "com.amazonaws.notifications#ManagedNotificationConfigurationOsArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#pattern": "^arn:[a-z-]{3,10}:notifications::[0-9]{12}:managed-notification-configuration/category/[a-zA-Z0-9\\-]{3,64}/sub-category/[a-zA-Z0-9\\-]{3,64}$"
+      }
+    },
+    "com.amazonaws.notifications#UpdateManagedNotificationChannelAssociationRequest": {
+      "type": "structure",
+      "members": {
+        "managedNotificationConfigurationArn": {
+          "target": "com.amazonaws.notifications#ManagedNotificationConfigurationOsArn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "channelIdentifier": {
+          "target": "com.amazonaws.notifications#ManagedNotificationChannelIdentifier",
+          "traits": { "smithy.api#required": {} }
+        },
+        "isSensitiveEventsSubscribed": { "target": "smithy.api#Boolean" }
+      }
+    }
+  }
+}

@@ -12,9 +12,11 @@
 //! all, and an inline configuration has to carry the credentials its `AuthenticationType`
 //! needs. The two refusals are deliberately different sentences, so a caller can tell a
 //! restriction on the kind of connection from a field it left out. The restriction on the
-//! kind is worded once per REQUEST FORM — the inline form's sentence names the operation and
-//! the stored form's names "This operation" — because the message is the only thing that
-//! tells a client which form was refused (`crate::state::messages`).
+//! kind is reported once per REQUEST FORM — the inline form refuses the `ConnectionType` the
+//! request STATED as invalid input, naming it, while a request that named a stored connection
+//! is past input validation and is answered the service's restriction on "this operation" —
+//! because the message is the only thing that tells a client which form was refused
+//! (`crate::state::messages`).
 //!
 //! Past both, the test is an attempt to reach the data source the definition points at.
 //! Where the connection carries CREDENTIALS, that source is outside this emulator, which
@@ -96,8 +98,8 @@
 //! * `ResourceNumberLimitExceededException` (HTTP 400) — A resource numerical limit was
 //!   exceeded.
 //! * `ValidationException` (HTTP 400) — widened in through `extra_errors` (see below): a value
-//!   could not be validated, which is the class a connection kind this operation does not serve
-//!   is refused with.
+//!   could not be validated, which is the class a STORED connection of a kind this operation
+//!   does not serve is refused with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -112,7 +114,8 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // `ValidationException` is a shape this SERVICE models
 // (`smithy_query(query="shape",shape="ValidationException")`, whose `Message` carries the
 // sentence) that this operation's own `errors` list does not name, and it is the class the
-// recorded wire answers a connection kind this operation does not serve with.
+// recorded wire answers a request that NAMED a stored connection of a kind this operation does
+// not serve with.
 #[smithy_macros::operation_error(
     "com.amazonaws.glue#TestConnection",
     extra_errors = ["ValidationException"]
@@ -228,17 +231,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `@required`, so what is left to read is the authentication configuration.
             (None, Some(inline)) => {
                 // The restriction on the KIND is answered first: a connection the operation
-                // does not support is refused whatever its configuration carries. The
-                // sentence is the INLINE form's — its subject is the operation's name — and
-                // the refusal is the request-validation class
-                // ([`crate::state::messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS`]).
+                // does not support is refused whatever its configuration carries. Here the
+                // kind is a value the REQUEST carried, so the refusal is the operation's own
+                // modelled input error and its sentence names the `ConnectionType` that was
+                // stated
+                // ([`crate::state::messages::test_connection_unsupported_connection_type`]).
                 if !crate::state::is_unified_connection_type(&inline.connection_type) {
-                    return Err(TestConnectionErrorModeled::ValidationException(
-                        ValidationException {
+                    return Err(TestConnectionErrorModeled::InvalidInputException(
+                        InvalidInputException {
                             message: Some(
-                                crate::state::messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS
-                                    .to_string(),
+                                crate::state::messages::test_connection_unsupported_connection_type(
+                                    &inline.connection_type,
+                                ),
                             ),
+                            from_federation_source: None,
                         },
                     )
                     .into());
@@ -339,7 +345,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .clone()
                     .unwrap_or_default();
                 // The same restriction on the kind, read off the stored definition: the rule
-                // is the connection's, not the request form's. The SENTENCE is the one the
+                // is the connection's, not the request form's. What is reported differs,
+                // because nothing the REQUEST carried is invalid — the connection it named
+                // exists, and the kind is the record's. The SENTENCE is the one the
                 // service states once a named connection has been found
                 // ([`crate::state::messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS`]),
                 // which differs from the inline form's, so a client that branches on the

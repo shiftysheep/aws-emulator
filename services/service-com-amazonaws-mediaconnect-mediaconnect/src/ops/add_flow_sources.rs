@@ -359,10 +359,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Nothing above wrote anything, so a refused request leaves the flow exactly as
         // it was. From here the whole batch is stored.
+        //
+        // Each source's ARN is minted under the FLOW's own generated id, the one the flow's
+        // ARN carries, because a source is a sub-resource of its flow
+        // (`crate::state::source_resource_fragment`).
+        let flow_id = crate::state::resource_id_of(&input.flow_arn)
+            .unwrap_or_default()
+            .to_string();
         let mut added = Vec::with_capacity(input.sources.len());
         for (request, name) in input.sources.iter().zip(names) {
             let suffix = store.next_suffix();
-            added.push(StoredSource::from_set_request(request, name, &region, suffix));
+            added.push(StoredSource::from_set_request(
+                request, name, &region, &flow_id, suffix,
+            ));
         }
         let Some(flow) = store.flows.get_mut(&input.flow_arn) else {
             return Err(internal_error(

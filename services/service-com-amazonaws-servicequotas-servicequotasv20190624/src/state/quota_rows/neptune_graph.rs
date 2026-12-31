@@ -38,8 +38,9 @@ fn neptune_graph_api_rate(code: &str, api_name: &str) -> QuotaRow {
 /// allowance each row is published at, and the `AWS/Usage` display name and dimensions each
 /// row's usage is metered by.
 ///
-/// The whole of this catalog is the per-API request-rate class, one row per operation the
-/// service throttles. Every row is published under the `L-` code AWS mints for it, in the
+/// The whole of this catalog but the provisioned-memory plane is the per-API request-rate
+/// class, one row per operation the service throttles. Every row is published under the `L-`
+/// code AWS mints for it, in the
 /// order the recorded listing publishes them; the operations whose code no source available
 /// here states are left to the default-quota-set gap, because the code is the only thing that
 /// says which operation a row throttles and a code minted here would resolve a quota AWS never
@@ -52,6 +53,31 @@ pub(in crate::state) fn neptune_graph_quotas() -> Vec<QuotaRow> {
         // rest of the class carries.
         neptune_graph_api_rate_at("L-ACC6671C", "CreateGraphSnapshot", 10.0),
         neptune_graph_api_rate("L-145FBBEC", "DeletePrivateGraphEndpoint"),
+        // The graph-creation rate, which the recorded listing publishes at the same lower
+        // allowance as the snapshot creation, and the import-task cancel, whose own allowance is
+        // not among the data available here and which therefore carries the one this service
+        // publishes the class at ([`API_RATE`]) rather than a figure chosen here, replaced the
+        // moment its own can be sourced (see the module header of [`super`]).
+        neptune_graph_api_rate_at("L-1A4D313F", "CreateGraph", 10.0),
+        neptune_graph_api_rate("L-CCA6A9D0", "CancelImportTask"),
+        // The PROVISIONED MEMORY one graph may be given: the one plane of this catalog that is
+        // not a request rate, so it publishes no window at all, and AWS meters it with the
+        // RESOURCE count of the graph's provisioned memory rather than with a call count. Its
+        // own sentence is not among the data available here, and this catalog's rate wording
+        // states a per-second allowance this plane has none of, so the row carries the plane its
+        // own name states in the catalog-wide MAXIMUM form and is replaced the moment its own
+        // sentence can be sourced (see the module header of [`super`]).
+        quota("Maximum provisioned memory for each graph", 1024.0)
+            .code("L-145975CA")
+            .describe("The maximum provisioned memory for each graph.")
+            .metric_without_period(usage_metric(
+                NEPTUNE_GRAPH_USAGE_SERVICE,
+                &[
+                    ("Class", "None"),
+                    ("Resource", "MaxProvisionedMemory"),
+                    ("Type", "Resource"),
+                ],
+            )),
     ]
 }
 

@@ -318,11 +318,13 @@ pub fn sns_caller_role_arn(sms_configuration: Option<&SmsConfigurationType>) -> 
 /// are published, and a `DescribeUserPool` -> `UpdateUserPool` round trip carries
 /// the same Region back.
 ///
-/// Only a configuration naming an Amazon SNS caller ([`sns_caller_role_arn`]) has
-/// an Amazon SNS integration to resolve a Region for: a pool that sends through
-/// Amazon Web Services End User Messaging instead
-/// (`SmsConfigurationType.EumsSms`), or that names no caller at all, is stored
-/// exactly as it was sent.
+/// Both delivery paths resolve a Region the same way: the Amazon SNS
+/// integration's `SnsRegion` and the End User Messaging configuration's own
+/// `Region` ([`eums_region_refusal`]) are each stored against `region` where the
+/// request names none, so a configuration that carries neither is still read
+/// back naming WHERE its messages go out. A configuration that names no caller
+/// at all has no delivery path to resolve a Region for and is stored exactly as
+/// it was sent.
 ///
 /// The ONE place that resolution is made, so every operation that writes a pool's
 /// SMS configuration — `CreateUserPool`, `UpdateUserPool` and
@@ -342,8 +344,60 @@ pub fn effective_sms_configuration(
         {
             sms.sns_region = Some(region.to_string());
         }
+        // The other delivery path resolves its Region the same way, and its
+        // member states the rule itself: "If you omit this parameter, Amazon
+        // Cognito uses the same Region as your user pool"
+        // (`EumsSmsConfigurationType.Region` in this service's model), so a
+        // configuration that names none is stored against the pool's own Region
+        // and every later read reports WHERE End User Messaging is called.
+        if let Some(eums) = sms.eums_sms.as_mut() {
+            if eums.region.as_deref().is_none_or(str::is_empty) {
+                eums.region = Some(region.to_string());
+            }
+        }
         sms
     })
+}
+
+/// The sentence an `EumsSms` configuration naming a Region other than the pool's
+/// own is refused with: fixed text whose variable parts are the pool's Region and
+/// the Region that pool may name — which, per the member above, is that same
+/// Region.
+#[must_use]
+pub fn eums_region_message(pool_region: &str) -> String {
+    format!("Invalid eumsRegion. Allowed EUMS region for {pool_region} is {pool_region}")
+}
+
+/// The refusal an `SmsConfiguration` owes a pool in `pool_region`, or `None`
+/// where its End User Messaging Region is one that pool may call.
+///
+/// The ONE Region a pool may call Amazon Web Services End User Messaging SMS in is
+/// its own: "If you omit this parameter, Amazon Cognito uses the same Region as
+/// your user pool. You can also set this parameter to your user pool's Region
+/// explicitly. Amazon Cognito rejects any other value with an
+/// `InvalidParameterException`" (`EumsSmsConfigurationType.Region` in this
+/// service's model).
+///
+/// Asked of the configuration the request CARRIED, before the pool is written,
+/// so a refused write leaves the stored configuration exactly as it was and
+/// creates no pool. A configuration that names no Region at all asks for the
+/// pool's own ([`effective_sms_configuration`]) and is admitted, as is one that
+/// names that Region explicitly, in whichever case it spells it.
+///
+/// Both the create and the update path ask this one function, so the two cannot
+/// admit different Regions.
+#[must_use]
+pub fn eums_region_refusal(
+    pool_region: &str,
+    sms_configuration: Option<&SmsConfigurationType>,
+) -> Option<String> {
+    let named = sms_configuration?
+        .eums_sms
+        .as_ref()?
+        .region
+        .as_deref()
+        .filter(|named| !named.is_empty())?;
+    (!named.eq_ignore_ascii_case(pool_region)).then(|| eums_region_message(pool_region))
 }
 
 /// Whether `sms_configuration` names a caller an SMS message can be sent through

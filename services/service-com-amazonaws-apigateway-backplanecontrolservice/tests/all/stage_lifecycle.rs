@@ -491,10 +491,12 @@ async fn deploying_to_an_existing_stage_points_that_stage_at_the_new_deployment(
     );
 
     // A second deployment to the same stage re-points it rather than creating a second
-    // stage of that name. The stage settings a request carries configure a stage this
-    // call CREATES ("the Stage resource ... to create"), so an existing stage keeps its
-    // own configuration — `UpdateStage` is the call that changes it — and this row sends
-    // settings that differ from the stage's to pin that.
+    // stage of that name. `variables` is documented as the variables "for the Stage resource
+    // that is ASSOCIATED WITH THE NEW DEPLOYMENT", so the ones this request carries become
+    // the stage's; the settings documented as the ones "of the Stage resource ... to create"
+    // (`stageDescription`, the cache cluster, `tracingEnabled`) configure a stage this call
+    // CREATES, so an existing stage keeps its own — `UpdateStage` is the call that changes
+    // them — and this row sends settings that differ from the stage's to pin both halves.
     let second = create_deployment(
         &gateway,
         &api,
@@ -523,7 +525,13 @@ async fn deploying_to_an_existing_stage_points_that_stage_at_the_new_deployment(
         "case CreateDeployment(redeploy): the stage is the same record, got {:?}",
         repointed.body["createdDate"]
     );
-    for member in ["description", "variables", "tracingEnabled"] {
+    assert_eq!(
+        repointed.body["variables"],
+        json!({ "table": "other" }),
+        "case CreateDeployment(redeploy): expected the request's variables on the stage, got {:?}",
+        repointed.body["variables"]
+    );
+    for member in ["description", "tracingEnabled"] {
         assert_eq!(
             repointed.body[member], created.body[member],
             "case CreateDeployment(redeploy): the stage keeps its own {member}, expected {:?}, got {:?}",

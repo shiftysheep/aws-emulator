@@ -43,6 +43,9 @@ aws-types = { version = "1", default-features = false }
 # Draws the GUID every Device Farm resource id this service mints is (`state::new_resource_id`),
 # so neither the bit layout nor the hyphenated rendering of a UUID is written here.
 uuid = { version = "1", features = ["v4"] }
+# Orders two operating-system versions by their numbering ("9" below "10"), which is how the
+# OS_VERSION device filter compares them, so no version parser is written here.
+version-compare = "0.2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

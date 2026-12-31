@@ -29,7 +29,8 @@
 use std::collections::BTreeMap;
 
 use crate::controlcatalog_published_asset_library::{
-    catalog_arn, domain_filter, emulator, listed_by_arn, member, PAGE_SIZES,
+    catalog_arn, domain_filter, emulator, listed_by_arn, member, serves_no_objective_set,
+    PAGE_SIZES,
 };
 
 /// One published domain and the objectives the publication puts under it.
@@ -37,8 +38,10 @@ use crate::controlcatalog_published_asset_library::{
 /// Source: the Control Catalog's own published taxonomy, as a recorded `ListDomains` /
 /// `ListObjectives` response carries it — the opaque identifier an entry's ARN holds and
 /// the name it is published under. `objectives` is empty for a domain whose catalogued
-/// objective set this project does not hold; such a domain still has to publish objectives,
-/// which the test below requires separately.
+/// objective set this project does not hold; such a domain still has to publish every
+/// objective whose published identifier this project DOES hold, which the test below
+/// requires separately — and none at all where it holds none of them
+/// (`controlcatalog_published_asset_library`'s census of those domains).
 struct PublishedDomain {
     identifier: &'static str,
     name: &'static str,
@@ -167,9 +170,11 @@ async fn every_published_domain_publishes_its_catalogued_objectives() {
             )
             .await;
             assert!(
-                !filtered.is_empty(),
+                filtered.is_empty() == serves_no_objective_set(&domain_arn),
                 "case {case}: a published domain publishes objectives, and they must come \
-                 back for the domain ARN a client harvested"
+                 back for the domain ARN a client harvested, except the domains \
+                 `controlcatalog_published_asset_library`'s census names, got {} rows",
+                filtered.len()
             );
 
             // Nothing the filter answers belongs to another domain, and nothing it answers

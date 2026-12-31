@@ -58,6 +58,10 @@ const SHORT_BAKE_SECONDS: &str = "4";
 const BAKE_TIME_MINIMUM: i64 = 0;
 const BAKE_TIME_MAXIMUM: i64 = 172_800;
 
+/// The same maximum as a request states it, for a row that sends it: the longest wait the
+/// model admits, which a refresh with nothing to update still waits none of.
+const BAKE_TIME_MAXIMUM_SECONDS: &str = "172800";
+
 /// What `DescribeInstanceRefreshes` reports for the newest refresh of a group.
 #[derive(Debug, Clone, Default)]
 struct ReportedRefresh {
@@ -511,7 +515,12 @@ struct Baked {
 /// Every row: a refresh asked to wait at the end of the replacement is reported `Baking`
 /// — every instance updated, not yet ended — until that wait has passed, and only then
 /// `Successful`. A refresh asked to wait nothing is complete as soon as it has replaced
-/// what it set out to.
+/// what it set out to, and so is one that had no instance to update at all: the wait stands
+/// at the END of the updating — "`Baking` - Waiting the specified bake time after an
+/// instance refresh has finished updating instances"
+/// (`smithy_query(query="doc",shape="InstanceRefresh",member="Status")`) — so a refresh of a
+/// group that was holding nothing to replace never enters it, whatever bake time it was
+/// started with, while still reporting that bake time on the record it finishes as.
 #[tokio::test]
 async fn a_refresh_asked_to_wait_at_the_end_bakes_before_it_succeeds() {
     let rows = [
@@ -531,9 +540,14 @@ async fn a_refresh_asked_to_wait_at_the_end_bakes_before_it_succeeds() {
             bake_time: Some(SHORT_BAKE_SECONDS),
         },
         Baked {
-            case: "a group holding no instance still waits the bake time it was given",
+            case: "a group holding no instance has nothing to update, so it waits no bake time",
             capacity: 0,
             bake_time: Some(SHORT_BAKE_SECONDS),
+        },
+        Baked {
+            case: "a group holding no instance and the published maximum bake time",
+            capacity: 0,
+            bake_time: Some(BAKE_TIME_MAXIMUM_SECONDS),
         },
         Baked {
             case: "two instances and the seconds a caller states",
@@ -553,14 +567,16 @@ async fn a_refresh_asked_to_wait_at_the_end_bakes_before_it_succeeds() {
             .unwrap_or_default();
         let started = start_refresh(&router, &name, &preferences).await;
 
-        // A bake time of nothing is nothing to wait: the refresh is never reported baking
-        // and succeeds as soon as it has replaced the group's instances.
-        let bakes = row.bake_time.is_some_and(|seconds| {
-            seconds
-                .parse::<i64>()
-                .expect("a bake time a case states is a number of seconds")
-                > BAKE_TIME_MINIMUM
-        });
+        // A bake time of nothing is nothing to wait, and a refresh with no instance to
+        // update never reaches the end of any updating: either way the refresh is never
+        // reported baking and succeeds as soon as it has replaced what it set out to.
+        let bakes = row.capacity > 0
+            && row.bake_time.is_some_and(|seconds| {
+                seconds
+                    .parse::<i64>()
+                    .expect("a bake time a case states is a number of seconds")
+                    > BAKE_TIME_MINIMUM
+            });
         if bakes {
             let baking = until_status(&router, &name, row.case, &["Baking"]).await.refresh;
             assert_eq!(
@@ -611,6 +627,13 @@ async fn a_refresh_asked_to_wait_at_the_end_bakes_before_it_succeeds() {
             "case {:?}: expected baking to be reported: {bakes}, saw {:?}",
             row.case,
             waited.seen
+        );
+        assert_eq!(
+            finished.bake_time,
+            row.bake_time.unwrap_or_default(),
+            "case {:?}: a succeeded refresh still reports the bake time it was started with, got \
+             {finished:?}",
+            row.case
         );
     }
 }

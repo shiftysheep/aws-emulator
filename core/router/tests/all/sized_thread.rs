@@ -11,6 +11,12 @@
 //! [`on_a_sized_thread`] hands the body to a NON-GENERIC inner driver as a trait object, so
 //! that machinery is compiled once for the whole target however many suites use it — the same
 //! shape `zz_sdb_probe::on_a_sized_thread` already states for the Amazon SimpleDB suite.
+//!
+//! [`driving`] is the same shape for the OTHER machinery a suite instantiates once per body:
+//! `tokio::runtime::Runtime::block_on` is generic over the future it drives, so every
+//! `runtime.block_on(async { … })` written inline compiles the whole current-thread scheduler
+//! entry into this target again, once per `async` block — and this target holds hundreds of
+//! them. Driving the body as a pinned trait object compiles that entry once instead.
 
 /// Run `cases` on a thread named `name` with `stack_size` bytes of stack, and fail the test
 /// with whatever it panicked with.
@@ -32,4 +38,27 @@ pub(crate) fn on_a_sized_thread(
             .expect("the suite runs to completion");
     }
     driven(name, stack_size, Box::new(cases));
+}
+
+/// Drive `body` to completion on `runtime`, exactly as `runtime.block_on(body)` does.
+///
+/// The future is pinned onto the heap and handed to a NON-GENERIC inner driver, so the
+/// current-thread scheduler entry `Runtime::block_on` expands to is compiled ONCE for this
+/// whole test target rather than once per `async` block a suite writes. Each caller
+/// contributes only the coercion.
+///
+/// A suite whose body yields a VALUE keeps `runtime.block_on` — the shared driver answers for
+/// the bodies that yield nothing, which is what a suite driving the emulator and asserting as
+/// it goes writes.
+pub(crate) fn driving(
+    runtime: &::tokio::runtime::Runtime,
+    body: impl std::future::Future<Output = ()>,
+) {
+    fn driven(
+        runtime: &::tokio::runtime::Runtime,
+        body: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>>,
+    ) {
+        runtime.block_on(body);
+    }
+    driven(runtime, Box::pin(body));
 }

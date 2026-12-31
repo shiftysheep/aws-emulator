@@ -219,22 +219,15 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
         // account's own gateways rather than a hard limit of one resource, so it carries
         // neither a resource scope nor a resource type, and it is metered with the service's
         // `AWS/Usage` resource count, which is what sets the five-minute window those counts
-        // are published over. The series that count is published under is the per-account
-        // form of the name this service's other metered gateway planes carry (`L-65FD60CB`,
-        // `L-9BCB4CD9`), and that listing states no sentence for the code, so the row carries
-        // the counted voice this service's sourced per-account rows are published in around
-        // this plane's own phrase; both are a form of this catalog rather than published
-        // facts, replaced the moment the row's own can be sourced.
+        // are published over. The series that count is published under is the RESOURCE TYPE
+        // the gateways are counted as, in the singular, and the sentence is the one the
+        // recorded listing states under the code, which names the service in full the way
+        // this service's own published text does — both cited rather than worded here.
         quota("Direct Connect gateways per account", 200.0)
             .code("L-62B7491E")
             .fixed()
-            .metric(directconnect_resource_count(
-                "DirectConnectGatewaysPerAccount",
-            ))
-            .describe(&format!(
-                "{}.",
-                maximum_number_phrase("Direct Connect gateways per account")
-            )),
+            .metric(directconnect_resource_count("DirectConnectGateway"))
+            .describe("The maximum number of AWS Direct Connect gateways per account."),
         // The TOTAL virtual-interface plane of one DEDICATED connection — every interface
         // type together, beside the public-or-private (`L-0B7EBFD7`) and transit
         // (`L-7B428EA3`) planes of the same resource: published under the code and with the

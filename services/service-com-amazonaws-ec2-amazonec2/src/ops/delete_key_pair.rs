@@ -151,11 +151,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // response is DryRunOperation" (`$DryRun`). That is also where the recorded contract
         // puts it for the operations this crate drives in
         // `tests/all/dry_run_before_resource_lookup.rs` — the flag is answered once the
-        // request's own members have been read and BEFORE any state is resolved, even when a
-        // check that reads state would have refused the call. The only such check here is
-        // the one that asks whether an id and a name given together name the same stored key
-        // pair, so under the flag that pair is answered `DryRunOperation` rather than looked
-        // up. Nothing is removed either way.
+        // request's own members have been read and BEFORE any state is resolved. Nothing is
+        // removed either way.
         if input.dry_run.unwrap_or(false) {
             return Err(state::dry_run_operation());
         }
@@ -168,8 +165,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`DeleteKeyPair`): this Region holds no public key under what this request
             // named, so the account is ALREADY in the state the call asked for and the delete
             // reports that it succeeded — the same answer a caller deleting twice, tearing
-            // down a key pair it never created, or naming another Region's key pair, gets. No key pair was removed, so there is no
-            // id to report with it.
+            // down a key pair it never created, or naming another Region's key pair, gets. No
+            // key pair was removed, so there is no id to report with it.
             return Ok(DeleteKeyPairOutput {
                 r#return: Some(true),
                 key_pair_id: None,

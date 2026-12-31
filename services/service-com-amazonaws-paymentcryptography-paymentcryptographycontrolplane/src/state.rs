@@ -34,7 +34,7 @@ use x509_cert::attr::AttributeTypeAndValue;
 use x509_cert::der::asn1::{Any, BitString, OctetString, SetOfVec};
 use x509_cert::der::oid::AssociatedOid;
 use x509_cert::der::{Decode, Encode, EncodePem, Tag as DerTag};
-use x509_cert::ext::pkix::BasicConstraints;
+use x509_cert::ext::pkix::{BasicConstraints, KeyUsage, KeyUsages};
 use x509_cert::ext::Extension;
 use x509_cert::name::{Name, RdnSequence, RelativeDistinguishedName};
 use x509_cert::serial_number::SerialNumber;
@@ -59,6 +59,8 @@ mod key_exchange_parameters;
 mod key_export;
 /// What `ImportKey` asks of this store: the key a caller's wrapped material carries.
 mod key_import;
+/// The public key a certificate carries into this store, and the trust it is held under.
+mod public_key_import;
 /// The ASC X9.143 (TR-31) key block an exported key is wrapped in.
 mod key_block;
 /// Which resource-based policy documents this service attaches to a key, and how it
@@ -105,8 +107,9 @@ pub use key_export::{
 pub use key_import::{ImportRejection, KeyImport};
 
 pub use key_exchange_parameters::{
-    mint_key_exchange_key, wrapping_key_algorithms, KeyExchangeDirection, KeyExchangeParameters,
-    EXPORT_TOKEN_PREFIX, IMPORT_TOKEN_PREFIX, KEY_EXCHANGE_PARAMETERS_VALIDITY,
+    algorithm_not_valid_for, mint_key_exchange_key, KeyExchangeDirection,
+    KeyExchangeParameters, EXPORT_TOKEN_PREFIX, IMPORT_TOKEN_PREFIX,
+    KEY_EXCHANGE_PARAMETERS_VALIDITY, KEY_MATERIAL_TYPE_KEY_CRYPTOGRAM,
     KEY_MATERIAL_TYPE_TR34_KEY_BLOCK, MAX_KEY_EXCHANGE_PARAMETERS, RSA_WRAPPING_KEY_ALGORITHMS,
     TOKEN_ID_LEN, TOKEN_REUSE_REMAINING, TR34_SIGNING_KEY_ALGORITHM,
 };
@@ -1886,13 +1889,35 @@ fn material_len(key_algorithm: &str) -> Option<usize> {
     Some(len)
 }
 
-/// How many leading bytes of the computed check value a KCV carries.
+/// How many leading bytes of the computed check value a KEYED check value carries.
 ///
-/// From `KeyCheckValueAlgorithm`'s own documentation, which says each computation
-/// retains "the 3 highest order bytes" / "the leftmost 3 bytes". The six hex
+/// From `KeyCheckValueAlgorithm`'s own documentation, which says each of those three
+/// computations retains "the 3 highest order bytes" / "the leftmost 3 bytes". The six hex
 /// characters that renders sit inside the modelled `KeyCheckValue` 4..16 length
 /// bound and satisfy its `^[0-9a-fA-F]+$` pattern.
 pub const KCV_BYTES: usize = 3;
+
+/// How many leading bytes of the SHA-1 digest a `SHA_1` check value carries.
+///
+/// The three keyed computations above are the ones that documentation gives a byte count
+/// for; a `SHA_1` check value is four bytes wide, as the eight uppercase hex characters
+/// the service answers for a key reported under that algorithm show. Eight characters sit
+/// inside the modelled `KeyCheckValue` 4..16 length bound too.
+pub const SHA_1_KCV_BYTES: usize = 4;
+
+/// How many leading bytes of the computed check value the KCV under `kcv_algorithm`
+/// carries: [`SHA_1_KCV_BYTES`] for the digest, [`KCV_BYTES`] for each keyed computation.
+pub fn kcv_bytes(kcv_algorithm: &str) -> usize {
+    match kcv_algorithm {
+        KCV_ALGORITHM_SHA_1 => SHA_1_KCV_BYTES,
+        _ => KCV_BYTES,
+    }
+}
+
+/// The `KeyCheckValueAlgorithm` whose check value is a digest of the key material rather
+/// than a computation keyed by it, from
+/// `smithy_query(query="shape",shape="KeyCheckValueAlgorithm")`.
+pub const KCV_ALGORITHM_SHA_1: &str = "SHA_1";
 
 /// The key check value of `material`, computed by `kcv_algorithm`, or `None` when
 /// that algorithm has no definition for a key of `key_algorithm`.
@@ -1918,14 +1943,15 @@ pub fn key_check_value(
         "ANSI_X9_24" => zero_block_cipher_check(key_algorithm, material)?,
         "CMAC" => cmac_check(key_algorithm, material)?,
         "HMAC" => hmac_check(key_algorithm, material)?,
-        "SHA_1" => Sha1::digest(material).to_vec(),
+        KCV_ALGORITHM_SHA_1 => Sha1::digest(material).to_vec(),
         // Unreachable: `KeyCheckValueAlgorithm` is a modelled enum.
         _ => return None,
     };
-    if digest.len() < KCV_BYTES {
+    let width = kcv_bytes(kcv_algorithm);
+    if digest.len() < width {
         return None;
     }
-    Some(hex::encode_upper(&digest[..KCV_BYTES]))
+    Some(hex::encode_upper(&digest[..width]))
 }
 
 /// ANSI X9.24: the TDES key encrypting a block of eight zero bytes, highest order
@@ -2083,6 +2109,7 @@ mod oid {
 /// certificate field cannot be encoded (an instant X.509 cannot represent, say).
 pub fn mint_certified_rsa_key(
     subject_common_name: &str,
+    subject_use: CertifiedKeyUse,
     key_size: ::aws_lc_rs::rsa::KeySize,
     not_before: SystemTime,
     not_after: SystemTime,
@@ -2098,7 +2125,7 @@ pub fn mint_certified_rsa_key(
         &root_name,
         &root.public_key_spki,
         (not_before, not_after),
-        true,
+        CertifiedKeyUse::Authority,
         &root,
     )?;
     let subject_certificate = certificate(
@@ -2106,7 +2133,7 @@ pub fn mint_certified_rsa_key(
         &subject_name,
         &certified.public_key_spki,
         (not_before, not_after),
-        false,
+        subject_use,
         &root,
     )?;
 
@@ -2163,18 +2190,77 @@ impl RsaKeyPairDer {
     }
 }
 
+/// What the key a certificate this service issues names may be used for: the `keyUsage`
+/// extension that certificate asserts (RFC 5280 section 4.2.1.3), and — for the authority
+/// — whether it may sign certificates at all (section 4.2.1.9).
+///
+/// Every certificate a caller is handed is issued for ONE purpose, which the operation
+/// that hands it out states: the TR-34 signing key signs the payload a later export
+/// builds, the wrapping key is the key material a caller encrypts under, a key agreement
+/// pair's public half agrees a shared key, and the root of the chain signs the
+/// certificates below it. A verifier that enforces key usage, as X.509 path validation
+/// does, needs that assertion present to use the certificate for the purpose at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertifiedKeyUse {
+    /// A certificate authority: it signs certificates and revocation lists, and nothing
+    /// else.
+    Authority,
+    /// The key makes digital signatures — a TR-34 signing key, and a key whose modes of
+    /// use name signing or verification.
+    DigitalSignature,
+    /// The key encrypts another key — a wrapping key, and a key whose modes of use name
+    /// wrapping or encryption.
+    KeyEncipherment,
+    /// The key agrees a shared secret with a counterparty — a key whose modes of use name
+    /// key derivation.
+    KeyAgreement,
+}
+
+impl CertifiedKeyUse {
+    /// Whether a certificate issued for this use may sign certificates, which is what
+    /// `basicConstraints` says (RFC 5280 section 4.2.1.9).
+    fn is_authority(self) -> bool {
+        self == Self::Authority
+    }
+
+    /// The `keyUsage` extension a certificate issued for this use carries.
+    ///
+    /// RFC 5280 section 4.2.1.3: a CA certificate asserts `keyCertSign` (and `cRLSign`,
+    /// for the lists it would publish), and every other certificate asserts the one bit
+    /// its own purpose names. The extension is marked critical, as that section says it
+    /// SHOULD be, so a verifier that enforces key usage cannot ignore it.
+    fn extension(self) -> Option<Extension> {
+        let mut usage = KeyUsage(Default::default());
+        match self {
+            Self::Authority => {
+                usage.0 |= KeyUsages::KeyCertSign;
+                usage.0 |= KeyUsages::CRLSign;
+            }
+            Self::DigitalSignature => usage.0 |= KeyUsages::DigitalSignature,
+            Self::KeyEncipherment => usage.0 |= KeyUsages::KeyEncipherment,
+            Self::KeyAgreement => usage.0 |= KeyUsages::KeyAgreement,
+        }
+        Some(Extension {
+            extn_id: KeyUsage::OID,
+            critical: true,
+            extn_value: OctetString::new(usage.to_der().ok()?).ok()?,
+        })
+    }
+}
+
 /// One X.509 certificate: `subject`, holding the public key `subject_public_key_spki`,
 /// issued by `issuer` for `validity` and signed by `signer`.
 ///
-/// `is_authority` marks the certificate as a certificate authority, which is what lets
-/// the root certificate in the chain sign the signing key certificate (RFC 5280 section
-/// 4.2.1.9).
+/// `subject_use` is what the certified key is for: it marks a certificate authority as
+/// one, which is what lets the root certificate in the chain sign the certificate below
+/// it (RFC 5280 section 4.2.1.9), and it is what the certificate's `keyUsage` extension
+/// asserts (section 4.2.1.3).
 fn certificate(
     issuer: &Name,
     subject: &Name,
     subject_public_key_spki: &[u8],
     validity: (SystemTime, SystemTime),
-    is_authority: bool,
+    subject_use: CertifiedKeyUse,
     signer: &RsaKeyPairDer,
 ) -> Option<String> {
     let algorithm = AlgorithmIdentifierOwned {
@@ -2196,7 +2282,10 @@ fn certificate(
             .ok()?,
         issuer_unique_id: None,
         subject_unique_id: None,
-        extensions: Some(vec![basic_constraints(is_authority)?]),
+        extensions: Some(vec![
+            basic_constraints(subject_use.is_authority())?,
+            subject_use.extension()?,
+        ]),
     };
     let signature = signer.sign(&tbs_certificate.to_der().ok()?)?;
     let certificate = Certificate {
@@ -2414,13 +2503,13 @@ mod tests {
                 stored.key_check_value_algorithm
             );
             assert!(
-                stored.key_check_value.len() == KCV_BYTES * 2
+                stored.key_check_value.len() == kcv_bytes(expected) * 2
                     && stored
                         .key_check_value
                         .bytes()
                         .all(|b| b.is_ascii_hexdigit()),
                 "{key_algorithm}: expected {} hex characters, got {:?}",
-                KCV_BYTES * 2,
+                kcv_bytes(expected) * 2,
                 stored.key_check_value
             );
         }
@@ -2596,13 +2685,15 @@ mod tests {
             "case HMAC HMAC_SHA256: expected the documented {documented}, got {computed:?}"
         );
 
-        // SHA_1: the digest of the material, leftmost three bytes — on the published
-        // SHA-1 of `abc`, `a9993e364706816aba3e25717850c26c9cd0d89d`.
+        // SHA_1: the digest of the material, leftmost FOUR bytes — on the published
+        // SHA-1 of `abc`, `a9993e364706816aba3e25717850c26c9cd0d89d`. The three keyed
+        // computations keep three bytes, as their own documentation says; a check value
+        // reported under SHA_1 is four bytes wide.
         let computed = key_check_value("SHA_1", "RSA_2048", b"abc");
         assert_eq!(
             computed.as_deref(),
-            Some("A9993E"),
-            "case SHA_1 of abc: expected the published A9993E, got {computed:?}"
+            Some("A9993E36"),
+            "case SHA_1 of abc: expected the published A9993E36, got {computed:?}"
         );
     }
 }

@@ -57,7 +57,11 @@ use super::*;
 
 /// The service principal a role has to trust for an Amazon EC2 instance to obtain a
 /// credential for it through its instance profile. See the module docs.
-const INSTANCE_PROFILE_PRINCIPAL: &str = "ec2.amazonaws.com";
+///
+/// It is also the service a caller hands a cluster's `JobFlowRole` TO, since that role is
+/// the instance profile the cluster's instances run under
+/// ([`crate::service::request_authorization::PASSED_ROLES`]).
+pub const INSTANCE_PROFILE_PRINCIPAL: &str = "ec2.amazonaws.com";
 
 /// What the work of ONE step holds for the AWS calls it makes.
 #[derive(Debug, Clone, PartialEq, Eq)]

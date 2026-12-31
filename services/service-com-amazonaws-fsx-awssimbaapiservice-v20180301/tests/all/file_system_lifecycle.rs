@@ -15,12 +15,15 @@ use std::time::Duration;
 /// The FSx for NetApp ONTAP peering and policy suites, which create their resources ON the
 /// file systems this suite's harness mints and reach that harness through it, the snapshot
 /// suite, which takes its snapshots of the volumes those file systems are created with, the
-/// data-repository-task suite, which runs its tasks on them, and the VPC-tenancy suite, which
-/// places them in the VPCs that admit a file system at all.
+/// data-repository-task suite, which runs its tasks on them, the VPC-tenancy suite, which
+/// places them in the VPCs that admit a file system at all, and the request-id suite, which
+/// tags and reads back the file systems the harness mints.
 ///
 /// Declared here rather than in `tests/all.rs`, which the merge gate refuses a fix that
 /// edits: a file under `tests/all/<suite>/` is declared by its own parent module, so this is
 /// where a new suite of this crate goes until the crate adopts the `automod` layout.
+#[path = "file_system_lifecycle/audited_request_ids.rs"]
+mod audited_request_ids;
 #[path = "file_system_lifecycle/data_repository_tasks.rs"]
 mod data_repository_tasks;
 #[path = "file_system_lifecycle/ontap_cluster_peers.rs"]
@@ -80,6 +83,11 @@ pub(crate) fn with_client_request_token(body: &Value) -> Value {
 pub(crate) struct Emulator {
     pub(crate) router: MultiServiceRouter,
     pub(crate) ec2: ::aws_sdk_ec2::Client,
+    /// The ONE engine both services above were built from — the store every service of this
+    /// emulator shares, which is where the account's management-event log lives as well. Held
+    /// so a suite whose rule is about what SERVING a call records can read that log through
+    /// the shared accessor rather than mounting a second service to read it back.
+    pub(crate) engine: Arc<engine::InMemoryEngine>,
     subnets: Vec<String>,
 }
 
@@ -195,6 +203,7 @@ pub(crate) async fn emulator() -> Emulator {
     Emulator {
         router,
         ec2,
+        engine,
         subnets,
     }
 }

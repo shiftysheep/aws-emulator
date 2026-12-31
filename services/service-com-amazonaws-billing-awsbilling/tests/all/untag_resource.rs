@@ -15,6 +15,10 @@
 //! * taggability is a property of the resource, so a managed billing view is
 //!   refused with 400 `ValidationException` and an ARN naming no stored resource
 //!   with 404 `ResourceNotFoundException`, and neither refusal removes anything.
+//!
+//! A request that names NO key is refused for its own shape before either of
+//! those decisions is taken, which is `request_shape_precedes_the_gates.rs`'s
+//! rule, so every row here names at least one key.
 
 use std::collections::BTreeMap;
 
@@ -61,6 +65,7 @@ async fn view_with_tags(
         &json!({
             "name": name,
             "sourceViews": [PRIMARY_ARN],
+            "clientToken": name,
             "resourceTags": tags
                 .iter()
                 .map(|(key, value)| json!({ "key": key, "value": value }))
@@ -114,11 +119,6 @@ fn untag_rows() -> Vec<UntagRow> {
             "every key the view carries",
             stored(&[("env", "prod"), ("team", "finance")]),
             keys(&["env", "team"]),
-        ),
-        (
-            "no keys at all",
-            stored(&[("env", "prod"), ("team", "finance")]),
-            keys(&[]),
         ),
         (
             "a key the view never carried",
@@ -312,8 +312,9 @@ async fn untagging_refuses_a_managed_view_and_an_unknown_resource() {
     );
 
     // An ARN naming no stored resource is the modeled 404, for every shape of
-    // absent id — including a request that names no keys at all, which would
-    // otherwise be a no-op.
+    // absent id. A request that names no tag keys never reaches this lookup —
+    // the request's own shape is decided first — so that case belongs to
+    // `request_shape_precedes_the_gates.rs` and every row here names a key.
     for (case, arn, keys) in [
         ("the absent arn", ABSENT_ARN.to_string(), vec!["env"]),
         (
@@ -327,7 +328,11 @@ async fn untagging_refuses_a_managed_view_and_an_unknown_resource() {
             format!("arn:aws:billing::{ACCOUNT_ID}:budget/none"),
             vec!["env"],
         ),
-        ("an absent arn and no keys", view_arn("gone"), vec![]),
+        (
+            "an absent arn and a key it never carried",
+            view_arn("gone"),
+            vec!["absent"],
+        ),
     ] {
         let (status, body) = call(
             &router,

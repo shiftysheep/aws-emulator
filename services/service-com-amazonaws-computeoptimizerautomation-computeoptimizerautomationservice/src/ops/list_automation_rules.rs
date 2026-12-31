@@ -234,7 +234,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // token already names, so each of them is still reported by a later page
         // instead of sliding into the prefix this walk has served and so into no
         // page of it. Only the rules the filters select are reported, and a rule
-        // the filters drop leaves its position unused for the same reason.
+        // the filters drop leaves its position unused for the same reason. A
+        // cursor naming a position is served the rules after it whatever became
+        // of the rule it names, down to an empty page and no `nextToken` at the
+        // end of the walk; the walk answers nothing only for a cursor that names
+        // NO position — one this listing never mints — and resumes by a count off
+        // the front the sequence ends before.
         let served: Option<(Vec<AutomationRule>, Option<String>)> =
             crate::state::resume_positioned_page(
                 guard
@@ -267,8 +272,10 @@ fn invalid_parameter(message: String) -> ListAutomationRulesError {
 }
 
 /// The modelled 400 for a `nextToken` this operation did not issue: one that
-/// decodes to no cursor at all, or one naming a position the sequence this
-/// listing pages does not reach.
+/// decodes to no cursor at all, or one that names no position — so it resumes by
+/// a count off the front rather than after a rule — and names a count the
+/// sequence this listing pages ends before. A cursor naming a position is served
+/// the rules after it instead, even once the rule it names has been deleted.
 fn unissued_token() -> ListAutomationRulesError {
     invalid_parameter(crate::state::constraint_report(
         "nextToken",

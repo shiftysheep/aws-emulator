@@ -150,13 +150,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(GetConfigurationErrorModeled::InternalServerException(
-                super::types::cache_unreachable(),
-            )
-            .into());
-        };
-
         let key = crate::state::CacheKey::new(
             input.application.as_str(),
             input.environment.as_str(),
@@ -167,31 +160,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // poll is on the Extension's interval, so it was owed at this instant even if nobody
         // had called, and it is the only thing that fills the entry this read answers from.
         // `ctx` says which Region's AppConfig the Extension reads, as every other reader of
-        // that control plane reads it.
-        crate::state::extension_poll::polled(
+        // that control plane reads it. What it answers is an owned copy of the entry, so the
+        // response is built with no guard held and the store is left exactly as it was.
+        let configuration = match crate::state::extension_poll::served(
             &*self.engine,
             &key,
             &::service_com_amazonaws_appconfig_amazonappconfig::state::request_region(ctx.parts()),
             ::std::time::SystemTime::now(),
-        );
-        // One read of the cache under its own guard, released at the end of this
-        // statement: the response is built from an owned copy, and the store is left
-        // exactly as it was.
-        let cached = state.lock().configuration(&key).cloned();
-        let Some(configuration) = cached else {
-            tracing::debug!(
-                operation = "GetConfiguration",
-                outcome = "ValidationException",
-                "refused a read of a triple the Extension holds no configuration for"
-            );
-            return Err(GetConfigurationErrorModeled::ValidationException(
-                super::types::no_cached_configuration(
-                    &key.application,
-                    &key.environment,
-                    &key.configuration,
-                ),
-            )
-            .into());
+        ) {
+            Ok(configuration) => configuration,
+            // A triple AWS AppConfig has nothing for is refused with what AppConfig reports
+            // it does not hold, which is what a client acts on.
+            Err(crate::state::Unserved::Missing { resource, message }) => {
+                tracing::debug!(
+                    operation = "GetConfiguration",
+                    outcome = "ValidationException",
+                    resource,
+                    "refused a read of a triple the Extension holds no configuration for"
+                );
+                return Err(GetConfigurationErrorModeled::ValidationException(
+                    super::types::unserved_configuration(resource, &message),
+                )
+                .into());
+            }
+            Err(crate::state::Unserved::Unreachable) => {
+                return Err(GetConfigurationErrorModeled::InternalServerException(
+                    super::types::cache_unreachable(),
+                )
+                .into());
+            }
         };
 
         // The served bytes are rendered once and the revision taken of them, so the two

@@ -24,6 +24,15 @@
 //! unconditionally, so the member's own deserializer has to exist for the output to compile.
 //! One member list produces both directions, so the two cannot disagree about a shape's
 //! wire layout.
+//!
+//! AFTER A MODEL REFRESH. The refresh rewrites `types/shared_types.rs` from the model, which
+//! puts `#[smithy_macros::smithy(shape = ...)]` back on each shape below — and the crate stops
+//! building, because the derive then emits a second schema and codec for a shape this module
+//! already carries one for. The repair is to take that attribute off each of these shapes
+//! again (leaving the structure itself where the refresh rendered it) and to bring the member
+//! lists here into agreement with the refreshed member list, member for member and in the
+//! model's order. `tests/all/hand_declared_shape_members_follow_the_model.rs` reads that
+//! member list off the model file, so it is what fails if a list here falls behind it.
 
 use crate::ops::types::{AgentRuntime, GatewayRateLimitDetail, HarnessEndpoint, LimitEntry};
 

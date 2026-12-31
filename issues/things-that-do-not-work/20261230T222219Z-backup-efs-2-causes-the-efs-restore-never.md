@@ -1,0 +1,52 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: backup__efs.efs-recovery-point-outlives-its-deleted-source-file-system backup__efs.efs-restore-copies-source-tags-only-when-requested backup__efs.restore-from-deleted-efs-recovery-point-rejected
+Issue-Key: backup__efs.efs-recovery-point-outlives-its-deleted-source-file-system|_poll#35|AssertionError|raise AssertionError(f"{what} never settled; last read was {value!r}")
+Issue-Key: backup__efs.efs-restore-copies-source-tags-only-when-requested|_poll#29|AssertionError|raise AssertionError(f"{what} never settled; last read was {value!r}")
+Issue-Key: backup__efs.restore-from-deleted-efs-recovery-point-rejected|_poll#25|AssertionError|raise AssertionError(f"{what} never settled; last read was {value!r}")
+Issue-Finder-Service: com.amazonaws.efs#MagnolioAPIService_v20150201
+Issue-Trace-Services: com.amazonaws.backup#CryoControllerUserManager com.amazonaws.efs#MagnolioAPIService_v20150201
+Issue-Commit: 4863fabc08be9b7a2636dc10bd065e7bf37027c2
+
+# backup__efs: 2 causes — the EFS restore never reaches an observable COMPLETED/available state inside a check's budget, and CopySourceTagsToRestoredResource=true restores a file system carrying no tags
+
+> _Note: this issue was identified against the code base at commit `4863fabc08be9b7a2636dc10bd065e7bf37027c2`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartRestoreJob
+
+## Description
+Two net-new root causes in the AWS Backup -> Amazon EFS restore path. Both are grounded in the three failing backup__efs restore checks; none of them is marked ALREADY FILED or OWNED, and no open issue covers the restore path (the nearest open ones are 20261230T182804Z-backup-dynamodb-iam-sts-backup-startbackupjob-settles-a-dynamodb-backup-job-terminal, which is about StartBackupJob of a DynamoDB table, and 20261229T143725Z-backup-fsx-startbackupjob-of-an-fsx-file-system; neither touches StartRestoreJob or the EFS arm).
+
+Cause 1 of 2 — the EFS restore sequence reaches no observable settled state, so all three restore checks end with no verdict.
+Failing checks: backup__efs.efs-recovery-point-outlives-its-deleted-source-file-system, backup__efs.efs-restore-copies-source-tags-only-when-requested, backup__efs.restore-from-deleted-efs-recovery-point-rejected.
+AWS: StartRestoreJob answers a RestoreJobId and the job it starts moves out of its transient status into a terminal one — Smithy: RestoreJobStatus = PENDING | RUNNING | COMPLETED | ABORTED | FAILED, DescribeRestoreJob reports Status, PercentDone, CompletionDate and CreatedResourceArn (model path services/service-com-amazonaws-backup-cryocontrollerusermanager/smithy-model/com-amazonaws-backup-cryocontrollerusermanager.json). The file system that restore creates in Amazon EFS likewise moves out of its transient phase — Smithy: LifeCycleState = creating | available | updating | deleting | deleted | error. A recovery point is independent of the resource it was taken of, so deleting the source file system does not stop its restore from completing (AWS Backup, 'Restoring an Amazon EFS file system' / 'Deleting backups').
+Emulator: every read either check obtains of those two transitions is the NON-settled one, and the check is killed before it can read again. DescribeRestoreJob answers 200 with Status 'PENDING', PercentDone '0.0', no CompletionDate and no CreatedResourceArn, read in the same second as the job's own CreationDate (efs-recovery-point-outlives-its-deleted-source-file-system). DescribeFileSystems(CreationToken=<the restore's token>) answers 200 with the restored file system in LifeCycleState 'creating' and never 'available' (efs-restore-copies-source-tags-only-when-requested, restore-from-deleted-efs-recovery-point-rejected). So no check ever observes COMPLETED + CreatedResourceArn, nor the restored file system available, and each dies on 'the restore job never settled' / 'the restored file system never settled'. The transitions themselves are clock-owed rather than work-owed in this path: services/service-com-amazonaws-backup-cryocontrollerusermanager/src/state/restore.rs:77 owes a started restore RESTORE_JOB_SETTLE_AFTER = 3 s, and services/service-com-amazonaws-efs-magnolioapiservice-v20150201/src/state.rs:315 owes a created file system CREATING_FOR = 500 ms, while the whole backup+restore sequence (role, vault, source file system, backup job, delete, restore) consumes the check's entire wall-clock budget before either is read a second time.
+Why: a client that starts an EFS restore and polls it the way AWS's own documentation and every SDK waiter do never observes the restore finish or the restored file system become mountable against this emulator; the restore is effectively unobservable, and nothing downstream of it (CreatedResourceArn, the restored file system's configuration, its tags) can be used.
+Fix: the restore arm of AWS Backup and the EFS resource it creates — the restore task in crate::ops::start_restore_job (Restoring::perform, which already pulls settles_at forward to the instant the resource was created) and the clock-owed phases it depends on (crate::state::restore RESTORE_JOB_SETTLE_AFTER; the EFS store's CREATING_FOR/materialize_due_transitions). The cross-service EFS restore has to converge to COMPLETED + available promptly enough that a polling client observes both.
+
+Cause 2 of 2 — a restore with CopySourceTagsToRestoredResource=true creates a file system carrying NO tags.
+Failing check: backup__efs.efs-restore-copies-source-tags-only-when-requested.
+AWS: Smithy, StartRestoreJob$CopySourceTagsToRestoredResource (Boolean2, default false): 'If this equals True, tags included in the backup will be copied to the restored resource. This can only be applied to backups created through Backup.' The tags included in a backup Backup took are the tags the protected resource carried when the backup ran, so a restore asked to copy them yields a file system whose DescribeFileSystems/DescribeTags report the source file system's tag set (here the two tags the source was created with).
+Emulator: the file system the copy-tags=true restore created is reported by DescribeFileSystems with 'Tags': [] — no tag of the source file system is on it, while the same request's restore is otherwise performed (a file system with the restore's CreationToken exists). The sibling restore with CopySourceTagsToRestoredResource=false is indistinguishable from it.
+Why: the member is the only control AWS gives over tag propagation on restore; with it ignored, tag-driven consumers of a restored file system — cost allocation, ABAC policies keyed on resource tags, tag-scoped backup selections — see an untagged resource, and a client cannot tell the copy-tags restore from the plain one.
+Fix: the tag capture a backup makes of the protected resource and the EFS arm of the restore that replays it — crate::state::captured_resource_tags as consumed by ops/start_backup_job.rs (the capture is merged into the recovery point's tags there) and state/efs_file_system.rs restore_file_system, which passes restore.source_tags to EFS CreateFileSystem only when copy_source_tags is set. Hypothesis: the capture has no EFS arm (the sibling resource question in state/protected_resource.rs has a DynamoDB arm only), so the recovery point of an EFS file system carries no source tags and there is nothing for the copy to put on the restored file system.
+
+## Evidence
+Cause 1:
+- backup__efs.efs-recovery-point-outlives-its-deleted-source-file-system — AssertionError: 'the restore job never settled; last read was {... 'RestoreJobId': <id>, 'Status': 'PENDING', 'PercentDone': '0.0', 'BackupSizeInBytes': 0, 'ResourceType': 'EFS', 'IsParent': False}' — HTTP 200, no CompletionDate, no CreatedResourceArn, CreationDate equal to the response date. Expected: Status reaches COMPLETED and CreatedResourceArn names the new file system.
+- backup__efs.restore-from-deleted-efs-recovery-point-rejected — AssertionError: 'the restored file system never settled; last read was [{... 'CreationToken': <restore token>, 'FileSystemId': fs-<hex>, 'LifeCycleState': 'creating', ...}]'. Expected: LifeCycleState 'available'.
+- backup__efs.efs-restore-copies-source-tags-only-when-requested — AssertionError: 'the file system restored with copy tags True never settled; last read was [{... 'LifeCycleState': 'creating', 'Tags': [], ...}]'. Expected: LifeCycleState 'available'.
+(Variable parts above — ids, tokens, timestamps — are per-run values; the requirement is the status/phase each read reports.)
+
+Cause 2:
+- Same last read as above for the copy-tags=true restore: DescribeFileSystems answers the restored file system with 'Tags': []. The source file system was created with two tags (a check marker and a restore-origin marker) and the backup of it was taken with StartBackupJob (no RecoveryPointTags). Expected: the restored file system carries the source's tags when CopySourceTagsToRestoredResource=true, and carries none when it is false — the check asserts exactly that difference and can never reach it.
+
+## Steps to Reproduce
+1. Create an EFS file system with tags and wait for LifeCycleState 'available'.
+2. Create a backup vault and run backup.start_backup_job(BackupVaultName=<vault>, ResourceArn=<file system ARN>, IamRoleArn=<role>); wait for the job to reach COMPLETED and take its RecoveryPointArn.
+3. backup.start_restore_job(RecoveryPointArn=<rp>, IamRoleArn=<role>, Metadata={'file-system-id': <source id>, 'newFileSystem': 'true', 'Encrypted': 'false', 'PerformanceMode': 'generalPurpose', 'CreationToken': <new token>}, CopySourceTagsToRestoredResource=True).
+4. Poll backup.describe_restore_job(RestoreJobId=<id>) — it answers Status 'PENDING', PercentDone '0.0' and no CreatedResourceArn; then poll efs.describe_file_systems(CreationToken=<new token>) — the restored file system stays in LifeCycleState 'creating' for every read the check gets (cause 1).
+5. Read the restored file system's tags (efs.describe_file_systems / efs.describe_tags): it carries none of the source's tags, though CopySourceTagsToRestoredResource was true (cause 2). Repeat step 3 with CopySourceTagsToRestoredResource=False and compare: the two restores are indistinguishable.
+6. Step 3 also reproduces after efs.delete_file_system(<source id>): the recovery point still restores, and the job still never leaves PENDING.

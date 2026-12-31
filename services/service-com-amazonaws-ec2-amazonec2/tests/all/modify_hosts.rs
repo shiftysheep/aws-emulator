@@ -24,7 +24,7 @@ use ec2::ops::types::{AUTO_PLACEMENT_VALUES, HOST_MAINTENANCE_VALUES, HOST_RECOV
 use ec2::state::{
     ALLOWS_MULTIPLE_INSTANCE_TYPES_OFF, ALLOWS_MULTIPLE_INSTANCE_TYPES_ON, INVALID_HOST_CONFIGURATION,
     INVALID_PARAMETER_VALUE, INVALID_REQUEST, MAX_RESOURCE_IDS, MISSING_PARAMETER,
-    availability_zones_in_region, unresolvable_host_ids_message,
+    availability_zones_in_region, unresolvable_host_id_item_fault,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -600,7 +600,7 @@ async fn an_id_naming_no_host_is_reported_unsuccessful() {
             vec![(
                 unresolvable.to_string(),
                 INVALID_HOST_ID_MALFORMED_ITEM_CODE.to_string(),
-                unresolvable_host_ids_message([unresolvable]),
+                unresolvable_host_id_item_fault(unresolvable).1,
             )],
             "case {unresolvable:?}: expected the unresolvable id reported, got {body}"
         );
@@ -662,7 +662,7 @@ async fn a_released_host_is_reported_unsuccessful() {
         vec![(
             released.clone(),
             INVALID_HOST_ID_MALFORMED_ITEM_CODE.to_string(),
-            unresolvable_host_ids_message([released.as_str()]),
+            unresolvable_host_id_item_fault(&released).1,
         )],
         "case {case:?}: expected the released host reported unsuccessful, got {body}"
     );

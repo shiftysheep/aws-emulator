@@ -406,10 +406,21 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             }
         }
         // The drain a `DeleteExpressGatewayService` started: "After all tasks stop, the
-        // service and infrastructure are permanently removed", so once the drain is due
-        // the record is gone — whether or not anybody called to look.
-        self.express_gateway_services
-            .retain(|_, service| service.removal_due_at.is_none_or(|due| due > now));
+        // service and infrastructure are permanently removed", so once the drain is due the
+        // service is INACTIVE — whether or not anybody called to look. The record is KEPT at
+        // that terminal status, exactly as a service deleted through `DeleteService` is
+        // ([`EXPRESS_GATEWAY_INACTIVE`]), so the caller waiting for the delete to finish reads
+        // it; the ECS service behind it reaches its own terminal status on the same clock.
+        for service in self.express_gateway_services.values_mut() {
+            if service.removal_due_at.is_some_and(|due| due <= now) {
+                service.removal_due_at = None;
+                service.status_code = EXPRESS_GATEWAY_INACTIVE.to_string();
+                // A service that keeps nothing running publishes no entry point, and the
+                // configurations it was running are no longer active.
+                service.configurations.clear();
+                service.ingress_paths.clear();
+            }
+        }
         // The update an `UpdateGateway` accepted: once it is due the change has been applied to
         // the load balancers the gateway manages, whether or not anybody called to look, so the
         // gateway reports the update complete (see [`super::gateways`]).
@@ -2889,7 +2900,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // controller that is not the ECS scheduler is where its tasks come from.
                 // Each is the projection the task-set operations answer with, `serviceArn`
                 // included: `TaskSet$serviceArn` is the ARN the task set STORES for the
-                // service it exists in ([`task_set_service_arn`] for a task set a caller
+                // service it exists in ([`unqualified_service_arn`] for a task set a caller
                 // created, the service's own for the one Amazon ECS mints itself), so one
                 // stored task set reads the same through every operation that reports it.
                 Some(

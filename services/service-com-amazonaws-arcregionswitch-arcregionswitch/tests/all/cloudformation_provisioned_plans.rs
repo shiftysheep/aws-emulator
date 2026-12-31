@@ -35,7 +35,9 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_arcregionswitch_arcregionswitch::state::DUPLICATE_REGIONS_MESSAGE;
+use service_com_amazonaws_arcregionswitch_arcregionswitch::state::{
+    DUPLICATE_REGIONS_MESSAGE, PLAN_READ_NOT_FOUND_STATUS,
+};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
 /// The Region every request here is signed for, and so the Region the stacks belong to.
@@ -769,7 +771,8 @@ async fn a_deployed_stack_creates_the_plan_arc_region_switch_reports() {
         );
         let (read, gone) = plan_of(&router, &arn).await;
         assert_eq!(
-            read, 404,
+            read,
+            PLAN_READ_NOT_FOUND_STATUS,
             "case {case:?}: expected the deleted plan to resolve to nothing, got {read} with \
              {gone}"
         );

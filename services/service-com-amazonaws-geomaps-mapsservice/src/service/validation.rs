@@ -14,12 +14,14 @@
 //! all, because the framework's refusal seam chooses only an error code and a
 //! message.
 //!
-//! So the two operations whose model declares `ValidationException`
-//! ([`crate::ops::get_tile`] and [`crate::ops::get_static_map`]) are mounted
-//! through [`ConstraintChecked`], which runs the SAME model-derived walk ahead
-//! of the operation and answers a violation with that operation's own modeled
-//! exception. Every other operation of this service models no error at all, so
-//! none of them may answer with an exception shape, and none is wrapped.
+//! So the operations that can answer with `ValidationException`
+//! ([`crate::ops::get_tile`], [`crate::ops::get_static_map`] and
+//! [`crate::ops::get_style_descriptor`], which widens the shape in through
+//! `extra_errors` because the SERVICE models it) are mounted through
+//! [`ConstraintChecked`], which runs the SAME model-derived walk ahead of the
+//! operation and answers a violation with that operation's own modeled
+//! exception. An operation that cannot carry the shape at all is not wrapped, so
+//! this layer never invents an exception shape for one.
 //!
 //! The wording is one grammar, in [`requirement`]: `'<Member>' must <clause>`,
 //! with the member spelled as the model spells it, the bound taken from the
@@ -44,6 +46,19 @@ use crate::ops::types::{ValidationException, ValidationExceptionField};
 /// `FieldValidationFailed` beside `Missing`, `CannotParse`, `UnknownField`,
 /// `UnknownOperation` and `Other`).
 const FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
+
+/// A [`FieldFault`](crate::state::assets::FieldFault) naming `member` and
+/// stating `requirement`, under the reason a value that failed a rule is
+/// reported with.
+///
+/// The one place a handler of this service turns a sentence from this module
+/// into the refusal it returns, so every refusal carries the same reason.
+pub fn field_validation_failed(
+    member: &str,
+    requirement: String,
+) -> crate::state::assets::FieldFault {
+    crate::state::assets::FieldFault::new(member, FIELD_VALIDATION_FAILED, requirement)
+}
 
 /// The clause `'<Member>' must …` is completed with, or `None` for a violation
 /// class this service has no recorded wording for.
@@ -84,6 +99,177 @@ fn requirement(
 /// [`crate::ops::get_static_map`] documents, so one grammar words both.
 pub fn length_at_most(member: &str, max: usize) -> String {
     sentence(member, &format!("must have length at most {max}"))
+}
+
+/// The `@pattern` arm, reachable by a handler that matches a modeled pattern
+/// itself (a path label it also reads a value out of).
+pub fn pattern(member: &str, expression: &str) -> String {
+    sentence(member, &format!("must match regex {expression}"))
+}
+
+/// The enum arm, for a handler that resolves a member's value against the
+/// model's own value list before the boundary walk would.
+pub fn enumerated_value(member: &str, enum_shape: &str) -> String {
+    sentence(
+        member,
+        &format!("must contain an enumerated value from {enum_shape}"),
+    )
+}
+
+/// The `@range` minimum arm, for a bound a handler enforces itself.
+pub fn at_least(member: &str, minimum: impl std::fmt::Display) -> String {
+    sentence(member, &format!("must not be less than {minimum}"))
+}
+
+/// The `@range` maximum arm, for a bound a handler enforces itself.
+pub fn at_most(member: &str, maximum: impl std::fmt::Display) -> String {
+    sentence(member, &format!("must not be greater than {maximum}"))
+}
+
+/// Both ends of a closed interval the SERVICE serves, for a member whose
+/// admissible values are narrowed by the resource the request addressed rather
+/// than by a bound the model declares: what the caller has to learn is the
+/// interval the value must land in, so the sentence states it.
+pub fn between(
+    member: &str,
+    minimum: impl std::fmt::Display,
+    maximum: impl std::fmt::Display,
+) -> String {
+    sentence(member, &format!("must be between {minimum} and {maximum}."))
+}
+
+// ---------------------------------------------------------------------------
+// The clauses no CONSTRAINT TRAIT states: a rule this service enforces that its
+// model cannot express. Each is the sentence the service itself states for it,
+// in the same `'<Member>' <clause>` shape where the subject is a member, and in
+// the service's own words where it is not.
+// ---------------------------------------------------------------------------
+
+/// A comma-separated position list whose entry count is not the one its member
+/// documents.
+///
+/// AWS counts the ENTRIES of the string — every comma-separated number, not
+/// every longitude,latitude pair — so a bounding box, which the member
+/// documents as "two pairs of coordinates", is four entries.
+pub fn exactly_entries(member: &str, entries: usize) -> String {
+    sentence(member, &format!("must have exactly {entries} entries."))
+}
+
+/// The same count, where the member documents a minimum rather than an exact
+/// number ("two or more pair of coordinates").
+pub fn at_least_entries(member: &str, entries: usize) -> String {
+    sentence(member, &format!("must have at least {entries} entries."))
+}
+
+/// The same count, where the member documents a maximum.
+pub fn at_most_entries(member: &str, entries: usize) -> String {
+    sentence(member, &format!("must have at most {entries} entries."))
+}
+
+/// A member whose value is outside a closed set the SERVICE publishes rather
+/// than one the model enumerates: the sentence lists the names that exist,
+/// because reading them off the refusal is the only way a caller learns them.
+pub fn one_of(member: &str, values: &[String]) -> String {
+    sentence(member, &format!("must be one of {}.", values.join(", ")))
+}
+
+/// A numeric member the service requires to be strictly positive, where the
+/// modeled `@range` admits zero.
+pub fn greater_than_zero(member: &str) -> String {
+    sentence(member, "must be greater than 0.")
+}
+
+/// A tile axis coordinate outside the pyramid the requested zoom addresses.
+///
+/// A zoom level is a `2^Zoom` by `2^Zoom` grid, so the highest addressable
+/// coordinate on either axis is `2^Zoom - 1`, which the sentence states both as
+/// the formula and as the number it works out to for this request's zoom. The
+/// axis is named bare: the subject is the coordinate, not the member's value.
+pub fn tile_axis_out_of_range(axis: &str, highest: u64) -> String {
+    format!("{axis} must be an integer in the range 0..2^Zoom-1 (0..{highest}).")
+}
+
+/// The documentation page the map-style refusal sends a caller to.
+const MAP_STYLES_GUIDE: &str =
+    "https://docs.aws.amazon.com/location/latest/developerguide/map-styles.html";
+
+/// A style token that names none of the published map styles.
+///
+/// One of the few refusals of this service that quotes the rejected token: a
+/// style, a colour scheme and a variant are labels naming a published asset
+/// family, not values of a `@sensitive` shape, and the sentence is only useful
+/// if it says which spelling was refused — the published names are
+/// case-sensitive.
+pub fn unsupported_map_style(value: &str) -> String {
+    format!(
+        "{value} is not a supported map style. For more information about the list of \
+         supported map styles, see {MAP_STYLES_GUIDE}."
+    )
+}
+
+/// A colour-scheme token no published asset family of `style` is drawn in.
+///
+/// Stated against the STYLE, because a colour scheme is published per style:
+/// which schemes exist is a property of the style that was asked for.
+pub fn unsupported_color_scheme(value: &str, style: &str) -> String {
+    format!("{value} is not a supported color scheme for style {style}.")
+}
+
+/// An option a request combined with a style that does not support it, or an
+/// option VALUE no style supports.
+///
+/// Which styles support which option is the model's own member documentation
+/// (`smithy_query(query="doc", shape="GetStyleDescriptorRequest",
+/// member="<Member>")`). The value is named when the VALUE is what no style has,
+/// and left out when the value is one the model declares and the STYLE is what
+/// does not support it.
+pub fn not_supported_for_style(member: &str, value: Option<&str>) -> String {
+    match value {
+        Some(value) => format!("{member} '{value}' is not supported for style."),
+        None => format!("{member} is not supported for style."),
+    }
+}
+
+/// Where the country codes themselves are published: the standard's own
+/// register, which is the list a caller checks a code against.
+const ISO_COUNTRY_CODES: &str = "https://www.iso.org/iso-3166-country-codes.html";
+
+/// The documentation page that lists the political views the service publishes.
+const POLITICAL_VIEWS_GUIDE: &str = "https://docs.aws.amazon.com/location/latest/developerguide/\
+     maps-localization-internationalization.html";
+
+/// A country-code member whose value is not an ISO 3166 country code.
+///
+/// The member carries a country code — two or three capitals, which is what its
+/// `@length` and `@pattern` together say — so the refusal states the standards
+/// the code has to comply with, names the token that does not, and points at
+/// the register those standards publish the codes in: it is the CODE that was
+/// not recognised, so the citation is the code list rather than this service's
+/// own documentation.
+pub fn invalid_country_code(member: &str, value: &str) -> String {
+    sentence(
+        member,
+        &format!(
+            "must contain a valid country code in compliance with ISO-3166-1-Alpha-2 or \
+             ISO-3166-1-Alpha-3 standards. {value} is not a valid country code. For more \
+             information on the supported country codes, see {ISO_COUNTRY_CODES}."
+        ),
+    )
+}
+
+/// A country code that names none of the political views published for `style`.
+///
+/// A second, independent rule on the same member: a value may be a well-formed
+/// country code and still not be a view the service draws, and a value that
+/// breaks both rules earns both sentences. Stated against the STYLE, like a
+/// colour scheme, because which views are published is a property of the style
+/// that was asked for, and it quotes the token as it was sent, because the
+/// published codes are case-sensitive.
+pub fn unsupported_political_view(value: &str, style: &str) -> String {
+    format!(
+        "{value} is not a supported political view for style {style}. For more information \
+         about the list of supported political views, see {POLITICAL_VIEWS_GUIDE}."
+    )
 }
 
 /// `'<Member>' <clause>`: the shape of every refusal this module words.
@@ -145,6 +331,47 @@ impl<Eng: Send + Sync + 'static> RefusesInvalidInput
         crate::ops::get_static_map::GetStaticMapErrorModeled::ValidationException(exception).into()
     }
 }
+
+impl<Eng: Send + Sync + 'static> RefusesInvalidInput
+    for crate::ops::get_style_descriptor::GetStyleDescriptor<Eng>
+{
+    /// Answered as an ASSET-ROUTE refusal: a style descriptor is a published
+    /// static-asset address, so its refusal carries the store's cache directive
+    /// — see [`crate::service::wire`].
+    fn validation_exception(exception: ValidationException) -> Self::Error {
+        crate::ops::get_style_descriptor::asset_refusal(
+            exception.message,
+            exception.reason,
+            exception
+                .field_list
+                .into_iter()
+                .map(|field| {
+                    crate::state::assets::FieldFault::new(
+                        &field.name,
+                        FIELD_VALIDATION_FAILED,
+                        field.message,
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The enumerated shapes `GetStyleDescriptor`'s members target, for the members
+/// this layer checks.
+///
+/// From `smithy_query(query="operation",operation="GetStyleDescriptor")`. Its
+/// `Style`, `ColorScheme`, `PoliticalView` and `PoiDensity` are not listed: each
+/// has a recorded sentence of its own, which that operation states, so they are
+/// kept off the boundary walk entirely.
+pub const GET_STYLE_DESCRIPTOR_ENUM_SHAPES: &[(&str, &str)] = &[
+    ("Terrain", "Terrain"),
+    ("ContourDensity", "ContourDensity"),
+    ("Traffic", "Traffic"),
+    ("TravelModes", "TravelMode"),
+    ("Buildings", "Buildings"),
+    ("PoiCategories", "PoiCategory"),
+];
 
 /// One operation, with the modeled constraints on its input checked ahead of it
 /// and a violation stated the way this service states it.

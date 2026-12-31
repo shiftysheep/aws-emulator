@@ -713,4 +713,58 @@ mod tests {
             );
         }
     }
+
+    /// RULE: a notification's `Event Message` is the sentence this service publishes for the
+    /// event it reports, carried verbatim — never a shortened retelling of it.
+    ///
+    /// The sentence is what a consumer matches on to tell one change of a source type from
+    /// another, so each row spells the expected sentence out here rather than reading it off
+    /// the table the renderer uses: a row whose published sentence was shortened in that
+    /// table cannot make this test pass. The rows span the db-cluster changes this service
+    /// records — the two ends of a cluster's life — each over an identifier and a Region of
+    /// its own, since none of the three is a variable part of the sentence.
+    #[test]
+    fn a_notification_carries_the_published_sentence_of_its_event() {
+        let rows: [(&str, LifecycleEvent, &str, &str, &str); 2] = [
+            (
+                "a DB cluster was created",
+                crate::state::events::DB_CLUSTER_CREATED,
+                "us-east-1",
+                "emu-notified-cluster",
+                "DB cluster created as a new cluster",
+            ),
+            (
+                "a DB cluster was deleted",
+                crate::state::events::DB_CLUSTER_DELETED,
+                "eu-west-1",
+                "emu-notified-other-cluster",
+                "DB cluster deleted",
+            ),
+        ];
+        for (case, event, region, identifier, expected) in rows {
+            let mut log = EventLog::default();
+            let record = log.record_at(
+                event,
+                identifier,
+                emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("cluster:{identifier}")),
+                ::aws_smithy_types::DateTime::from_secs(1_767_225_600),
+            );
+            let rendered = notification_document(&record, RDS_EVENT_REFERENCE);
+            let document: ::serde_json::Value =
+                ::serde_json::from_str(&rendered).expect("the notification is a JSON document");
+            let actual = document["Event Message"].as_str().unwrap_or_default();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the published sentence {expected:?}, got {actual:?} \
+                 in {rendered}"
+            );
+            // The row the control plane reports for the same change carries that one
+            // sentence too: the notification and the row are one record.
+            assert_eq!(
+                record.to_wire().message.unwrap_or_default(),
+                expected,
+                "case {case:?}: the reported row carries the same sentence, got {record:?}"
+            );
+        }
+    }
 }

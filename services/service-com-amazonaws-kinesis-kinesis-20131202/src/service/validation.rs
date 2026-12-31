@@ -40,8 +40,11 @@
 //!    expression, a range, a length or a value set — because which half a clause states follows
 //!    the MEMBER as its own INPUT SHAPE declares it, so the same member name in another
 //!    operation's input is a different member and may state the value. So does the clause of a
-//!    member whose value has no TEXT rendering at all — a BLOB, read off the MODEL
-//!    ([`BLOB_MEMBERS`]);
+//!    member whose SUBMITTED value has no TEXT rendering at all — a BLOB, read off the MODEL
+//!    ([`BLOB_MEMBERS`]) — while a BLOB member the request carried NO value for keeps the `null`
+//!    the framework writes for an absent one ([`submitted_blob`]): there is no rendering to drop
+//!    where no bytes were submitted, and `null` is what states that the member carried nothing
+//!    at all rather than something the bound excludes;
 //! 5a. a clause about a COLLECTION member's own `@length` quotes the collection the request
 //!    carried, including the one it carried no element in, which is quoted as the empty
 //!    rendering of its kind (`[]` for a list, `{}` for a map) — the value half is dropped
@@ -385,25 +388,34 @@ const WITHHELD_VALUE_INPUTS: &[&str] = &[
 ///   withholds the value of ([`WITHHELD_VALUE_INPUTS`]);
 /// * the member sits INSIDE a configuration every nested member of which this front door
 ///   withholds the value of ([`WITHHELD_VALUE_SUBTREES`]);
-/// * the member's value has no TEXT rendering at all — a BLOB, read off the MODEL
-///   ([`BLOB_MEMBERS`]) rather than off what the walk stored, so a caller's own string can
-///   never be taken for one. A clause about one states the member and the requirement alone,
-///   which is how this service already words the blob bound it applies itself
-///   ([`crate::state::data_too_long_message`]), so a bound the model carries and one the
-///   service applies read alike.
+/// * the value the request SUBMITTED has no TEXT rendering at all — a BLOB ([`submitted_blob`]).
+///   A clause about one states the member and the requirement alone, which is how this service
+///   already words the blob bound it applies itself ([`crate::state::data_too_long_message`]), so
+///   a bound the model carries and one the service applies read alike.
+///
+/// The first three rules are the front door's decision NOT TO DISCLOSE what a member carried, so
+/// they hold whether the request carried a value for it or not — an absent member of such a shape
+/// states no value either. The fourth is about the value itself having no text, so it holds only
+/// for a value that was there.
 fn withholds_value(input: Option<&str>, violation: &Violation) -> bool {
-    withholds_path(input, &violation.path)
+    withheld_input(input)
+        || withheld_member(input, &violation.path)
+        || inside_withheld_subtree(&violation.path)
+        || submitted_blob(violation)
 }
 
-/// Whether the clause for the member at `path`, found against the input shape named `input`,
-/// states no value — the same four rules [`withholds_value`] documents, read off the member PATH
-/// alone, so a clause built from the request ([`crate::service`]) and a clause built from a
-/// violation cannot disagree about which half a member states.
-fn withholds_path(input: Option<&str>, path: &str) -> bool {
-    blob_member(path)
-        || withheld_input(input)
-        || withheld_member(input, path)
-        || inside_withheld_subtree(path)
+/// Whether `violation` is about a BLOB value the request CARRIED: the member is a blob read off
+/// the MODEL ([`BLOB_MEMBERS`]) rather than off what the walk stored — so a caller's own string
+/// can never be taken for one — and the walk holds a rendering of it, which is what a clause has
+/// nothing to quote in place of.
+///
+/// A violation carrying NO rendering is one about a member the request supplied no value for, and
+/// an absent member submitted no bytes: the clause keeps the `null` the framework writes for it
+/// (`service_common::validation_message::valueless_clause` documents both halves), because that
+/// word is what says the member was not there at all. The question is the VALUE's and not the
+/// member's, which is why it is asked of the violation rather than of the path alone.
+fn submitted_blob(violation: &Violation) -> bool {
+    violation.value.is_some() && blob_member(&violation.path)
 }
 
 /// The collection members every member NESTED INSIDE an element of which states no value,

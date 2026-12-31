@@ -5,11 +5,13 @@
 //! concatenates it into a URL — so the value has to BE a name that client can use.
 //!
 //! RULE: `CreateAccessPointOutput$DNSName` is "the DNS name of the load balancer", reported
-//! again on every `LoadBalancerDescription`; what it carries is the NAME Elastic Load Balancing's
-//! own form gives that load balancer — a host name with no port at all — which is also the value
-//! `CanonicalHostedZoneName` reports for a load balancer whose scheme gives it an alias target,
-//! and the value that ENCODES the load balancer's scheme. `Scheme` is documented as the choice
-//! between "an Internet-facing
+//! again on every `LoadBalancerDescription`; what it carries is the ONE address the client that
+//! was handed it can reach the load balancer at — for every load balancer this emulator opens a
+//! socket for, that socket's own `host:port` — and the NAME Elastic Load Balancing's own form
+//! gives the load balancer is kept BESIDE it. That name is what `CanonicalHostedZoneName`
+//! reports for a load balancer whose scheme gives it an alias target, and it is the value that
+//! ENCODES the load balancer's scheme. `Scheme` is documented as the choice between "an
+//! Internet-facing
 //! load balancer with a DNS name that resolves to public IP addresses" and one "with a DNS name
 //! that resolves to private IP addresses", and the fixed `internal-` text ahead of the load
 //! balancer's own name is what a reader of that name reads the choice off: an `internal` load
@@ -17,7 +19,7 @@
 //! load balancer's own name, the id generated for it and the region.
 //!
 //! This suite asserts the rule the way a client experiences it: the published value is used
-//! verbatim — nothing is parsed out of it and no port is appended to it — as the authority of a
+//! verbatim — nothing is parsed out of it and nothing is appended to it — as the authority of a
 //! URL and as the `Host` of an unsigned request, both at this emulator's own endpoint and on a
 //! connection opened to the load balancer's own socket, and the load balancer that published it
 //! answers.
@@ -37,7 +39,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::wire::{
-    assert_published_address, assert_published_name, call, dial_http, dialled_authority,
+    assert_published_address_reaches, assert_published_name, call, dial_http, dialled_authority,
     emulator_with_ec2_served_at, front_door_status, kid_text, members, param, parse,
     published_name,
 };
@@ -244,18 +246,16 @@ async fn the_published_dns_name_is_dialled_as_it_stands() {
         let case = row.what;
         let published = create(&router, row).await;
 
-        // A host name of this emulator's own: no scheme, no path, no port, one case, and never
-        // a zone AWS serves.
-        assert_published_address(case, &published);
-        // It IS the name minted for the load balancer, which is what the scheme is read off.
+        // An address of this emulator's own: no scheme, no path, one case, never a zone AWS
+        // serves, and the socket this emulator opened for this very load balancer.
+        let socket = dialled_authority(&engine, row.region, row.name);
+        assert_published_address_reaches(case, &published, &socket);
+        // Beside it, the name minted for the load balancer, which is what the scheme is read
+        // off.
         let internal = row.scheme == Some("internal");
         let minted = published_name(&engine, row.region, row.name);
         assert_published_name(case, &minted, row.name, internal);
         assert_name_template(case, row, &minted);
-        assert_eq!(
-            published, minted,
-            "case {case:?}: the published value is the name minted for the load balancer"
-        );
 
         // Used verbatim as the request's `Host` at the address a client that was handed the
         // published value dials, which is the endpoint this emulator answers on.
@@ -267,13 +267,7 @@ async fn the_published_dns_name_is_dialled_as_it_stands() {
         );
         // And on a connection opened to the socket this emulator gave that load balancer, which
         // is the very address the create published.
-        let dialled = dial_http(
-            &dialled_authority(&engine, row.region, row.name),
-            &published,
-            "/",
-            None,
-        )
-        .await;
+        let dialled = dial_http(&socket, &published, "/", None).await;
         assert_eq!(
             dialled.status, NO_INSTANCE,
             "case {case:?}: a request carrying {published:?} as its Host must be answered by \
@@ -281,9 +275,9 @@ async fn the_published_dns_name_is_dialled_as_it_stands() {
             dialled.status
         );
 
-        // The value is the WHOLE authority of the URL a client builds from it: no scheme, no
-        // path, no port and no second address travel in it, so `http://<DNSName>/` addresses the
-        // load balancer on the port the scheme implies and nothing else.
+        // The value is the WHOLE authority of the URL a client builds from it: no scheme and no
+        // path travel in it, so `http://<DNSName>/` addresses the load balancer at the address
+        // it published and nothing else.
         let url = format!("http://{published}/");
         let parsed = url
             .parse::<http::Uri>()
@@ -295,8 +289,10 @@ async fn the_published_dns_name_is_dialled_as_it_stands() {
         );
         assert_eq!(
             parsed.port_u16(),
-            None,
-            "case {case:?}: the published value carries no port, so {url:?} names none"
+            service_common::data_plane_addressing::addressed_port(Some(&published))
+                .and_then(|port| u16::try_from(port).ok()),
+            "case {case:?}: the published value carries the socket's own port, so {url:?} \
+             names it"
         );
         assert_eq!(
             parsed.path(),

@@ -265,7 +265,7 @@ async fn create_function_with_versions(
     let mut body = json!({
         "FunctionName": name,
         "Role": ROLE,
-        "Runtime": "python3.12",
+        "Runtime": "python3.13",
         "Handler": "index.handler",
         "Publish": versions >= 1,
         "Code": { "ZipFile": base64::engine::general_purpose::STANDARD.encode(&package) },

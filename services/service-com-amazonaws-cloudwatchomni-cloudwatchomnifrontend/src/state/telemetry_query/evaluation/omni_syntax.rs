@@ -8,6 +8,9 @@
 //!
 //! * an ARRAY written out, `make_array(<v1>, …, <vn>)` — the engine's own library has no
 //!   function of that name, so the run failed on a projection the service answers rows for;
+//! * an array COUNTED OUT instead of written out, `range(<start>, <stop>, <step>)` — the same
+//!   kind of value over the whole numbers of a half-open interval, which the engine has no
+//!   function of that name for either;
 //! * that array expanded into ROWS from a select list, `SELECT unnest(<array>) AS v FROM …` —
 //!   one row per element, which the engine has no scalar reading of at all;
 //! * a relative window, `now() - INTERVAL '1' HOUR` — the engine's grammar has no interval
@@ -36,9 +39,9 @@
 //! a statement of both languages — so those rows are counted under exactly the bounds that hold
 //! every other run ([`super::MAX_RESULT_ROWS`], [`super::MAX_RESULT_BYTES`], the deadline and
 //! the step budget [`super::projected_rows`] arms, and the heap and page limits the database is
-//! opened with). The two engine names the rewriting needs admitted are a pure computation over
-//! the values they are handed: neither reaches a file, a host or anything but this run's own
-//! database, which is what lets the authorizer stay default-deny around them.
+//! opened with). The engine names the rewriting needs admitted are a pure computation over the
+//! values they are handed: none reaches a file, a host or anything but this run's own database,
+//! which is what lets the authorizer stay default-deny around them.
 
 use std::ops::ControlFlow;
 
@@ -54,12 +57,37 @@ use ::sqlparser::ast::{
 /// How the query language writes an ARRAY out: the constructor over the elements it holds.
 const ARRAY_CONSTRUCTOR: &str = "make_array";
 
+/// How the same language COUNTS an array out rather than writing it out: the whole numbers of
+/// a half-open interval.
+///
+/// `range(<stop>)` counts from zero, `range(<start>, <stop>)` from the start it names, and
+/// `range(<start>, <stop>, <step>)` by the step it names — the stop is excluded in every one of
+/// them, which is what makes `range(0, <n>)` the first `<n>` whole numbers.
+const RANGE_CONSTRUCTOR: &str = "range";
+
 /// How the same language expands one array into ROWS, one row per element.
 const ROW_EXPANSION: &str = "unnest";
 
 /// The engine's own constructor of the document it carries a collection as, which is what an
 /// array written out becomes.
 const ARRAY_DOCUMENT: &str = "json_array";
+
+/// The name the counting out of an interval is registered and called under, which answers that
+/// same document over the whole numbers the interval holds.
+///
+/// It carries the prefix every name this module puts in a statement of its own carries, so it is
+/// no name of the query language itself.
+const RANGE_DOCUMENT: &str = "__omni_range";
+
+/// How many elements one counted-out array may hold.
+///
+/// The elements are MATERIALISED as the document the engine carries a collection as, so this is
+/// what stops one call filling the process with a document it counted out rather than read —
+/// the same reason every other bound of a run exists ([`super::MAX_RESULT_ROWS`]). Far above
+/// any interval a reader counts out, and far below the engine's own ceiling on one value. An
+/// interval naming more elements than this fails the run rather than being counted out short,
+/// so no run answers rows over part of the interval the statement asked for.
+const MAX_RANGE_ELEMENTS: i64 = 100_000;
 
 /// The engine's own table function over that document, which is what reads one row per element.
 const ARRAY_ELEMENTS: &str = "json_each";
@@ -82,13 +110,18 @@ const EXPANSION_RELATION: &str = "__omni_unnest_";
 ///
 /// `json_array` is already one of the functions `services/common` names as permitted, so only
 /// the two names that list does not carry are here.
-pub(super) const ENGINE_FUNCTIONS: &[&str] = &[NONZERO_DIVISOR, ARRAY_ELEMENTS];
+pub(super) const ENGINE_FUNCTIONS: &[&str] = &[NONZERO_DIVISOR, RANGE_DOCUMENT, ARRAY_ELEMENTS];
 
 /// What a run that divided by zero records.
 ///
 /// Nothing of it reaches a caller — `GetTelemetryQueryResults` reports a failed run as its
 /// `status` and carries no message — so this is what the run is logged as.
 const DIVISION_BY_ZERO: &str = "a division by zero is no value";
+
+/// ... and what a run whose counted-out interval is no interval at all records, for the same
+/// reason: a step of zero counts out nothing, and an interval past the bound above is one this
+/// run does not materialise.
+const RANGE_IS_NOT_COUNTABLE: &str = "the interval counts out no array";
 
 /// How many nanoseconds each unit of a relative window counts in.
 ///
@@ -107,20 +140,20 @@ const UNIT_NANOS: &[(&str, i64)] = &[
 ];
 
 /// Register what the rewriting below needs the engine to have of its own: the check that makes
-/// a zero divisor fail the run.
+/// a zero divisor fail the run, and the counting out of an interval into the document this
+/// engine carries a collection as.
 ///
 /// INNOCUOUS, in the engine's own terms — it reaches nothing but the value it is handed — which
 /// is what lets a stored view's definition carry it under the untrusted schema a run confines a
 /// view's body to.
 pub(super) fn register_omni_syntax(connection: &Connection) -> ::rusqlite::Result<()> {
-    connection.create_scalar_function(
-        NONZERO_DIVISOR,
-        1,
-        FunctionFlags::SQLITE_UTF8
-            | FunctionFlags::SQLITE_DETERMINISTIC
-            | FunctionFlags::SQLITE_INNOCUOUS,
-        divisor_of,
-    )
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_INNOCUOUS;
+    connection.create_scalar_function(NONZERO_DIVISOR, 1, flags, divisor_of)?;
+    // Variadic, because the language writes the interval with one, two or three of its bounds;
+    // a call of any other arity counts out no array and fails the run.
+    connection.create_scalar_function(RANGE_DOCUMENT, -1, flags, counted_out_interval)
 }
 
 /// `statement` with every form of the query language the engine has no production for named
@@ -160,6 +193,11 @@ fn production_for(expression: &Expr) -> Option<Expr> {
         // the same elements.
         Expr::Function(function) if call_named(function, ARRAY_CONSTRUCTOR) => {
             Some(renamed(function, ARRAY_DOCUMENT))
+        }
+        // `range(<start>, <stop>, <step>)`: the same document, over the whole numbers of the
+        // interval those bounds name rather than over elements written out.
+        Expr::Function(function) if call_named(function, RANGE_CONSTRUCTOR) => {
+            Some(renamed(function, RANGE_DOCUMENT))
         }
         // `x / y` and `x % y`: the same operator over the same operands, with the divisor
         // checked, so a zero divisor fails the run instead of answering NULL.
@@ -518,6 +556,87 @@ fn divisor_of(context: &Context<'_>) -> ::rusqlite::Result<Value> {
         ValueRef::Text(bytes) => Value::Text(String::from_utf8_lossy(bytes).into_owned()),
         ValueRef::Blob(bytes) => Value::Blob(bytes.to_vec()),
     })
+}
+
+/// The document the whole numbers of one half-open interval are carried as, over the bounds the
+/// call was handed.
+///
+/// The bounds are read the way the query language writes them: `(<stop>)` counts from zero by
+/// one, `(<start>, <stop>)` from that start by one, and `(<start>, <stop>, <step>)` by that
+/// step — the stop excluded in every form, so the interval is half-open and an interval whose
+/// step never reaches the stop counts out nothing. An absent bound is no interval, which is the
+/// NULL the engine reads no rows out of rather than a fault; a step of zero, and an interval
+/// holding more elements than this run materialises, FAIL the run instead of answering an array
+/// that is not the one the statement asked for.
+fn counted_out_interval(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+    let bounds: Option<Vec<i64>> = (0..context.len())
+        .map(|index| whole_number_of(context.get_raw(index)))
+        .collect();
+    let Some(bounds) = bounds else {
+        return Ok(Value::Null);
+    };
+    let (start, stop, step) = match bounds.as_slice() {
+        [stop] => (0, *stop, 1),
+        [start, stop] => (*start, *stop, 1),
+        [start, stop, step] => (*start, *stop, *step),
+        _ => return Err(not_countable()),
+    };
+    if step == 0 || counted_elements(start, stop, step) > MAX_RANGE_ELEMENTS {
+        return Err(not_countable());
+    }
+    let mut document = String::from("[");
+    let mut counted = start;
+    while (step > 0 && counted < stop) || (step < 0 && counted > stop) {
+        if counted != start {
+            document.push(',');
+        }
+        document.push_str(&counted.to_string());
+        let Some(next) = counted.checked_add(step) else {
+            break;
+        };
+        counted = next;
+    }
+    document.push(']');
+    Ok(Value::Text(document))
+}
+
+/// How many whole numbers the half-open interval `start`..`stop` stepped by `step` holds.
+///
+/// Read BEFORE the interval is counted out, so an interval past the bound this run materialises
+/// is refused rather than counted out until it runs out of memory. A step of zero is no step and
+/// is decided by the caller of this.
+fn counted_elements(start: i64, stop: i64, step: i64) -> i64 {
+    if step == 0 || (step > 0 && start >= stop) || (step < 0 && start <= stop) {
+        return 0;
+    }
+    let span = i128::from(stop) - i128::from(start);
+    let counted = (span / i128::from(step)) + i128::from(span % i128::from(step) != 0);
+    i64::try_from(counted).unwrap_or(i64::MAX)
+}
+
+/// `value` as the whole number it is, or `None` where it is no bound of an interval at all.
+///
+/// A number written with a fractional part names the whole number it truncates to, which is what
+/// counting out whole numbers from it can mean; text and an absent value name no bound.
+fn whole_number_of(value: ValueRef<'_>) -> Option<i64> {
+    match value {
+        ValueRef::Integer(whole) => Some(whole),
+        #[allow(clippy::cast_possible_truncation)]
+        ValueRef::Real(approximate) => {
+            let truncated = approximate.trunc();
+            #[allow(clippy::cast_precision_loss)]
+            let fits = truncated.is_finite()
+                && truncated >= i64::MIN as f64
+                && truncated <= i64::MAX as f64;
+            fits.then_some(truncated as i64)
+        }
+        ValueRef::Null | ValueRef::Text(_) | ValueRef::Blob(_) => None,
+    }
+}
+
+/// The failure a call that counts out no array answers with.
+fn not_countable() -> ::rusqlite::Error {
+    ::rusqlite::Error::UserFunctionError(RANGE_IS_NOT_COUNTABLE.into())
 }
 
 /// Whether one value is the number zero, in whichever class the engine holds it.

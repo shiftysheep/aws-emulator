@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_timestreaminfluxdb_amazontimestreaminfluxdb as influxdb;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::db_instance_lifecycle::{call_in, ok, router, router_and_engine};
+use crate::db_instance_lifecycle::{call_in, ok, router, router_and_engine, NOT_FOUND_STATUS};
 
 /// How long a polling client waits before looking again. Short, because the rule is that no
 /// row ever waits at all: a row that sleeps even once has already failed its probe count.
@@ -663,7 +663,7 @@ async fn a_delete_and_identical_recreate_round_trip_costs_one_probe_per_round() 
             )
             .await;
             assert_eq!(
-                status, 404,
+                status, NOT_FOUND_STATUS,
                 "case {case:?}: the deleted id must stop resolving, got {status} with {gone}"
             );
             minted.push(id);

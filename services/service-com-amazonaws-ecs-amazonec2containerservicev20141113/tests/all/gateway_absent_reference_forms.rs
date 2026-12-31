@@ -260,6 +260,7 @@ async fn a_reference_that_names_one_gateway_resource_is_refused_as_the_gateway_t
         "UpdateGateway",
         json!({
             "gateway": held.clone(),
+            "infrastructureRoleArn": infrastructure_role(),
             "propagateTags": "GATEWAY",
         }),
         case,

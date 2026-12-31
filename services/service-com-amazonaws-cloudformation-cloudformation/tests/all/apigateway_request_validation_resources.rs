@@ -32,10 +32,11 @@ use crate::stack_lifecycle::{
     xml_text,
 };
 
-/// How many characters a minted request-validator id carries: API Gateway assigns a record of
-/// an api ten lowercase alphanumeric characters, the width its `RestApi` and `Resource` ids
-/// carry too.
-const VALIDATOR_ID_CHARACTERS: usize = 10;
+/// How many characters a minted request-validator id carries: API Gateway assigns a record
+/// held UNDER an api and addressed by its own short handle — a `Resource`, a `Model`, a
+/// `Deployment`, a `RequestValidator` — six lowercase alphanumeric characters, where the ten
+/// characters are the width of a `RestApi`'s own id.
+const VALIDATOR_ID_CHARACTERS: usize = 6;
 
 /// How many reads a row gives a stack to reach its terminal status in: a stack is owed that
 /// status once the services that own its resources report them ready, which only a read asks

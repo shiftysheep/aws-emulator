@@ -151,13 +151,37 @@ pub fn managed_login_feature_name(version: i32) -> String {
 }
 
 /// The feature a tier refusal names for choice-based (selection-based) sign-in:
-/// the pool's `SignInPolicy` and the app client's `ALLOW_USER_AUTH` flow are the
-/// two halves of ONE feature, and each documents the same floor — "To activate
-/// this setting, your user pool must be in the Essentials tier or higher"
-/// (`SignInPolicyType`, and `ALLOW_USER_AUTH` under
-/// `CreateUserPoolClient.ExplicitAuthFlows`) — so both halves are refused under
-/// this one name.
+/// the app client's `ALLOW_USER_AUTH` flow, which "covers username-password,
+/// secure remote password (SRP), passwordless, and passkey authentication" and
+/// documents the floor "To activate this setting, your user pool must be in the
+/// Essentials tier or higher" (`CreateUserPoolClient.ExplicitAuthFlows` in this
+/// service's model) — the client's half of selection-based sign-in, which is
+/// what a client configuration asks for.
 pub const CHOICE_BASED_SIGN_IN_FEATURE: &str = "Choice Based Authentication";
+
+/// The feature a tier refusal names for a pool whose `SignInPolicy` admits a
+/// first authentication factor OTHER than the password: the one-time password
+/// and hardware factors a sign-in can START with, which are the factors a user
+/// signs in with INSTEAD of a password —
+/// `SignInPolicyType.AllowedFirstAuthFactors` is "the sign-in methods that a
+/// user pool supports as the first factor. You can permit users to start
+/// authentication with a standard username and password, or with other one-time
+/// password and hardware factors" (this service's model).
+///
+/// The pool's own half of selection-based sign-in therefore names the
+/// passwordless feature it activates, while the app client's flow names the
+/// choice between factors it offers ([`CHOICE_BASED_SIGN_IN_FEATURE`]): the two
+/// halves share the floor and not the feature a refusal tells an operator to
+/// turn off.
+pub const PASSWORDLESS_SIGN_IN_FEATURE: &str = "Passwordless Sign-In";
+
+/// The feature a tier refusal names for a pool that configures its own ACR level
+/// names: `AcrConfigurationType` "Defines the custom names that Amazon Cognito
+/// reports for the four fixed authentication context class reference (ACR)
+/// levels in a user pool" (this service's model), which are the assurance levels
+/// a relying party raises an authentication to — the step-up authentication a
+/// pool's `acr` token claim reports.
+pub const STEP_UP_AUTHENTICATION_FEATURE: &str = "Step-Up Authentication";
 
 /// The feature a tier refusal names for threat protection: `UserPoolAddOnsType`
 /// carries "settings for activation of threat protection" (this service's
@@ -270,13 +294,16 @@ pub fn client_feature_plan_refusal(tier: &str, explicit_auth_flows: Option<&[Str
 /// each one states which plans serve it: `SignInPolicyType` ("the Essentials tier
 /// or higher"), `LambdaConfigType.PreTokenGenerationConfig` (token
 /// customization, one of the features `UserPoolTier` "determines the eligibility
-/// of the user pool for") and `UserPoolAddOnsType` (threat protection, served by
-/// every plan but one, [`THREAT_PROTECTION_PLANS`]) are the such members of a
+/// of the user pool for"), `UserPoolAddOnsType` (threat protection, served by
+/// every plan but one, [`THREAT_PROTECTION_PLANS`]) and `AcrConfigurationType`
+/// (the custom assurance-level names a pool reports) are the such members of a
 /// pool's configuration (this service's model). What each member asks FOR is what
 /// the gate reads, not whether the member is present: `UserPoolAddOns` asks for
 /// threat protection in every mode that runs it and for none in
 /// [`ADVANCED_SECURITY_MODE_OFF`], a `SignInPolicy` naming only
-/// [`PASSWORD_AUTH_FACTOR`] configures no further factor, and a
+/// [`PASSWORD_AUTH_FACTOR`] configures no further factor, an `AcrConfiguration`
+/// that spells out the default names overrides none
+/// ([`configures_acr_level_names`]), and a
 /// pre-token-generation trigger on the base version asks for nothing gated
 /// ([`configures_token_customization`]).
 ///
@@ -292,8 +319,9 @@ pub fn pool_feature_plan_refusal(
     policies: Option<&UserPoolPolicyType>,
     add_ons: Option<&UserPoolAddOnsType>,
     lambda_config: Option<&LambdaConfigType>,
+    acr_configuration: Option<&HashMap<String, AcrLevelConfigType>>,
 ) -> Option<String> {
-    pool_configuration_feature_plans(policies, add_ons, lambda_config)
+    pool_configuration_feature_plans(policies, add_ons, lambda_config, acr_configuration)
         .into_iter()
         .find(|(plans, _)| !plans.serves(tier))
         .map(|(_, feature)| features_need_disabling_message(tier, &feature))
@@ -305,7 +333,8 @@ pub fn pool_feature_plan_refusal(
 /// The gated members of a pool's configuration are `SignInPolicyType` ("the
 /// Essentials tier or higher"), `LambdaConfigType.PreTokenGenerationConfig`
 /// (token customization, which `UserPoolTier` "determines the eligibility of the
-/// user pool for") and `UserPoolAddOnsType` (threat protection) (this service's
+/// user pool for"), `UserPoolAddOnsType` (threat protection) and
+/// `AcrConfigurationType` (the custom assurance-level names) (this service's
 /// model), and what each asks FOR is what counts — not whether the member is
 /// present. Both the gate ([`pool_feature_plan_refusal`]) and the plan a create
 /// that names none is put on ([`effective_user_pool_tier_for_configuration`])
@@ -316,12 +345,24 @@ fn pool_configuration_feature_plans(
     policies: Option<&UserPoolPolicyType>,
     add_ons: Option<&UserPoolAddOnsType>,
     lambda_config: Option<&LambdaConfigType>,
+    acr_configuration: Option<&HashMap<String, AcrLevelConfigType>>,
 ) -> Vec<(FeaturePlans, String)> {
     let mut floors = Vec::new();
     if configures_choice_based_sign_in(policies) {
         floors.push((
             FeaturePlans::From(ESSENTIALS_USER_POOL_TIER),
-            CHOICE_BASED_SIGN_IN_FEATURE.to_string(),
+            PASSWORDLESS_SIGN_IN_FEATURE.to_string(),
+        ));
+    }
+    // The custom names a pool reports for the four fixed assurance levels are
+    // what its `acr` claim states, so a configuration that names a level
+    // anything other than that level's own default asks for step-up
+    // authentication ([`configures_acr_level_names`]), and a pool whose plan
+    // does not serve it keeps the names it had.
+    if configures_acr_level_names(acr_configuration) {
+        floors.push((
+            FeaturePlans::From(ESSENTIALS_USER_POOL_TIER),
+            STEP_UP_AUTHENTICATION_FEATURE.to_string(),
         ));
     }
     // Token customization is "access-token customization", one of the features
@@ -392,11 +433,12 @@ pub fn effective_user_pool_tier_for_configuration(
     policies: Option<&UserPoolPolicyType>,
     add_ons: Option<&UserPoolAddOnsType>,
     lambda_config: Option<&LambdaConfigType>,
+    acr_configuration: Option<&HashMap<String, AcrLevelConfigType>>,
 ) -> String {
     if let Some(requested) = requested {
         return requested;
     }
-    pool_configuration_feature_plans(policies, add_ons, lambda_config)
+    pool_configuration_feature_plans(policies, add_ons, lambda_config, acr_configuration)
         .into_iter()
         .fold(DEFAULT_USER_POOL_TIER, |plan, (plans, _)| {
             plans.cheapest_from(plan)

@@ -161,16 +161,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The arn is the only key: an arn no EventRule is stored under does not
         // exist, whatever its shape, so there is nothing to remove — a 404, not a
-        // silent success, naming the resource the way this service's refusal of a
-        // MUTATION of an EventRule names it. Removing the record also recomputes
-        // the source index of the configuration that owned it, so no listing
-        // filter still selects a configuration on a source none of its surviving
-        // rules has.
+        // silent success, naming the resource the way this service names an
+        // EventRule in every not-found refusal of one. Removing the record also
+        // recomputes the source index of the configuration that owned it, so no
+        // listing filter still selects a configuration on a source none of its
+        // surviving rules has.
         if store.remove_event_rule(&input.arn).is_none() {
             return Err(DeleteEventRuleErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: crate::state::not_found_message(
-                        crate::state::EVENT_RULE_MUTATION_RESOURCE_LABEL,
+                        crate::state::EVENT_RULE_RESOURCE_LABEL,
                         crate::state::ARN_IDENTIFIER_LABEL,
                         &input.arn,
                     ),

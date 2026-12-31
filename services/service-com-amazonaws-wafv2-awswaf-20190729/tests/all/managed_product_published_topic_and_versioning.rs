@@ -201,8 +201,8 @@ async fn a_products_topic_and_versioning_are_published_per_product() {
 }
 
 /// A product its vendor announces no changes for is published and referenceable all
-/// the same: it is reported by both describes, with its product-page link and its
-/// publisher's display text, and the pair it is identified by is KNOWN to the
+/// the same: it is reported by both describes, with its product-page link and every
+/// display text its publisher states, and the pair it is identified by is KNOWN to the
 /// service — a rule that runs it is refused as a subscription this account lacks,
 /// where a pair its vendor does not publish is refused as nothing to subscribe to.
 ///
@@ -231,8 +231,9 @@ async fn a_product_announced_on_no_topic_is_published_and_referenceable() {
                 panic!("case {case:?}: the seller's listing must be reported, got {all:?}");
             };
             // A Marketplace listing is published with a link to its product page and
-            // its publisher's own display text, whether or not anybody announces its
-            // changes.
+            // every display text its publisher states, whether or not anybody announces
+            // its changes; a text no source available to the catalogue states is left
+            // out of the descriptor rather than worded on its publisher's behalf.
             assert_eq!(
                 product["ProductLink"],
                 json!(listing.product_link),
@@ -240,9 +241,9 @@ async fn a_product_announced_on_no_topic_is_published_and_referenceable() {
                  {product}"
             );
             for member in ["ProductId", "ProductTitle", "ProductDescription"] {
-                let value = product[member].as_str().unwrap_or_default();
+                let value = product[member].as_str();
                 assert!(
-                    !value.is_empty() && value.trim() == value,
+                    value.is_none_or(|value| !value.is_empty() && value.trim() == value),
                     "case {case:?}: expected the published {member}, got {product}"
                 );
             }

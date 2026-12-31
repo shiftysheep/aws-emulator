@@ -915,13 +915,14 @@ async fn tag_and_untag_edit_the_stored_tag_map() {
 }
 
 #[tokio::test]
-async fn tagging_past_the_modelled_tag_bound_is_refused_and_changes_nothing() {
+async fn tagging_past_the_user_tag_ceiling_is_refused_and_changes_nothing() {
     let router = service();
-    let case = "a resource already carrying the maximum number of tags";
+    let case = "a resource already carrying the maximum number of user tags";
 
-    // The modelled `TagList` bound is `@length(min: 0, max: 200)` (smithy_query shape
-    // `TagList`), so a resource can hold 200 tags and no more.
-    let full: Vec<Value> = (0..200)
+    // The tagging front end's ceiling on a resultant tag set is 50 user tags, which no
+    // Smithy trait states (the modelled `TagList` bound is the separate, larger limit on
+    // one request's list), so a resource can hold 50 tags and no more.
+    let full: Vec<Value> = (0..50)
         .map(|i| json!({"key": format!("key{i:03}"), "value": format!("value{i:03}")}))
         .collect();
     let arn = submit(
@@ -938,11 +939,11 @@ async fn tagging_past_the_modelled_tag_bound_is_refused_and_changes_nothing() {
     .await;
     assert_eq!(
         list_tags(&router, case, &arn).await.len(),
-        200,
-        "case {case:?}: the submission must persist all 200 tags"
+        50,
+        "case {case:?}: the submission must persist all 50 tags"
     );
 
-    // Overwriting an existing key keeps the count at the bound, so it is allowed.
+    // Overwriting an existing key keeps the count at the ceiling, so it is allowed.
     let overwrite = call(
         &router,
         "TagResource",
@@ -955,13 +956,13 @@ async fn tagging_past_the_modelled_tag_bound_is_refused_and_changes_nothing() {
         overwrite.status, overwrite.body
     );
     let tags = list_tags(&router, case, &arn).await;
-    assert_eq!(tags.len(), 200, "case {case:?}: the count must stay at 200");
+    assert_eq!(tags.len(), 50, "case {case:?}: the count must stay at 50");
     assert!(
         tags.contains(&("key000".to_string(), "rewritten".to_string())),
         "case {case:?}: the overwrite must be visible"
     );
 
-    // One more distinct key would take it past the bound.
+    // One more distinct key would take the resultant set past the ceiling.
     let over = call(
         &router,
         "TagResource",
@@ -969,14 +970,14 @@ async fn tagging_past_the_modelled_tag_bound_is_refused_and_changes_nothing() {
     )
     .await;
     assert_eq!(
-        over.status, 402,
-        "case {case:?}: expected 402, got {} / {}",
+        over.status, 400,
+        "case {case:?}: expected 400, got {} / {}",
         over.status, over.body
     );
     assert_eq!(
         over.error_code(),
-        "ServiceQuotaExceededException",
-        "case {case:?}: expected ServiceQuotaExceededException, got {}",
+        "ValidationException",
+        "case {case:?}: expected ValidationException, got {}",
         over.body
     );
     let after = list_tags(&router, case, &arn).await;

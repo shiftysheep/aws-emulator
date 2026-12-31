@@ -12,6 +12,10 @@
 /// encrypt an archive's mail under — the question KMS, which owns keys, answers.
 pub mod archive_encryption_key;
 
+/// The value sets an archive filter's enum members are drawn from, and how a filter naming a
+/// value outside one is refused.
+pub mod archive_filter_values;
+
 /// What a read of ONE archived message reports of it: the `Metadata` of how it reached the
 /// archive, and the `Thread` of the conversation it belongs to.
 pub mod archived_message;
@@ -33,6 +37,10 @@ pub mod ingress_smtp;
 
 /// What one delivered message carries, and the metadata an archived copy of it reports.
 pub mod received_message;
+
+/// The role a rule's action assumes: which value is one, and how a value that is not is
+/// refused.
+pub mod rule_action_role;
 
 /// What the rule set attached to an ingress endpoint does with a message it accepted.
 pub mod rule_set_execution;
@@ -363,6 +371,27 @@ pub fn invalid_identifier_message(member: &str) -> String {
 /// and so by its `Message` member, exactly as the other half is
 /// (`crate::service::identifier_refusal`).
 pub const NO_RESOURCE_IDENTIFIER: &str = "No resource identifier provided";
+
+/// How this service refuses a value it will not take an ADD ON resource by.
+///
+/// The recorded wire answer for an `AddonInstanceId` that is not a well-formed Add On instance
+/// id, and entirely fixed text: it names neither the member nor the value it was handed, so a
+/// refusal echoes nothing of the request back. This surface reads the id ITSELF, ahead of the
+/// member's modelled bounds, which is why a value outside them is answered with this sentence
+/// rather than with the request-validation layer's counted report
+/// (`crate::service::identifier_refusal`). Carried by the modelled `ValidationException`
+/// (`@httpError 400`), and so by its `Message` member.
+pub const INVALID_RESOURCE_ID: &str = "Invalid resource id";
+
+/// How this service refuses an ARN-valued member whose value is longer than any ARN it reads.
+///
+/// The recorded wire answer for a rule action's role ARN past the 2048 characters the member
+/// admits, and entirely fixed text: it states neither the member nor the value, because what
+/// failed is that the value is not something the service's resource-ARN reader can read at all
+/// — a longer value is no more an ARN for being longer. A value the reader DOES read is
+/// answered by the role reading instead (`crate::state::rule_action_role`). Carried by the
+/// modelled `ValidationException` (`@httpError 400`), and so by its `Message` member.
+pub const INVALID_RESOURCE_ARN: &str = "Invalid resource arn";
 
 /// How every address-list import-job operation words the refusal of a `JobId` that
 /// resolves to no stored import job.
@@ -956,6 +985,21 @@ pub fn rule_set_not_found_message(rule_set_id: &str) -> String {
     format!("Rule set does not exist: {rule_set_id}")
 }
 
+/// How an operation that ATTACHES a rule set to another resource words the refusal of a
+/// `RuleSetId` that resolves to no stored rule set.
+///
+/// A different sentence from [`rule_set_not_found_message`], which is how a rule-set READ
+/// reports the rule set it was asked for: the whole message is fixed text and carries no id,
+/// because the attaching call names the rule set as one of several members rather than as the
+/// resource it addresses. Recorded behaviour, read from the refusal `CreateIngressPoint`
+/// answers for a rule set that has been deleted (in the behavioral corpus
+/// `simparity-behavioral-aws-v1`, check
+/// `mailmanager.create-ingress-point-naming-a-deleted-rule-set-or-traffic-policy-rejected`),
+/// carried by the modelled `ValidationException` — the only client-input error such a create
+/// models. The companion refusal of an absent traffic policy keeps that resource kind's own
+/// sentence ([`traffic_policy_not_found_message`]).
+pub const ATTACHED_RULE_SET_NOT_FOUND_MESSAGE: &str = "RuleSet does not exist";
+
 /// The most traffic policies this emulator keeps, i.e. its per-account traffic-policy quota.
 ///
 /// `CreateTrafficPolicy` models `ServiceQuotaExceededException` ("Occurs when an operation
@@ -1065,7 +1109,11 @@ pub const INGRESS_POINT_PROVISIONING_MILLIS: i64 = 3_000;
 /// the one `TlsPolicy` value (see `crate::ops::types::TLS_POLICY_VALUES`) under which no
 /// sender is refused for the TLS it offers, so it is the only default that cannot reject
 /// traffic the caller never asked to have rejected.
-pub const DEFAULT_TLS_POLICY: &str = "OPTIONAL";
+pub const DEFAULT_TLS_POLICY: &str = TLS_POLICY_OPTIONAL;
+
+/// The `TlsPolicy` value under which a sender is not refused for the TLS it offers, so a
+/// session may be carried in the clear; one of `crate::ops::types::TLS_POLICY_VALUES`.
+pub const TLS_POLICY_OPTIONAL: &str = "OPTIONAL";
 
 /// The `TlsPolicy` value the model documents as regional: "The FIPS value is only valid in US
 /// and Canada regions" (`CreateIngressPointRequest$TlsPolicy`).
@@ -1094,6 +1142,45 @@ pub fn default_network_configuration() -> NetworkConfiguration {
     NetworkConfiguration::PublicNetworkConfiguration(PublicNetworkConfiguration {
         ip_type: IP_TYPE_IPV4.to_string(),
     })
+}
+
+/// How this service words the refusal of a PUBLIC ingress endpoint that authenticates its
+/// senders and would answer them under an optional TLS policy.
+///
+/// The whole text is fixed: it names neither the id, the name nor the values the request
+/// carried — recorded behaviour, read from the refusal `CreateIngressPoint` answers for
+/// `Type` `AUTH` with `TlsPolicy` `OPTIONAL` on a public network. It is carried by the
+/// modelled `ValidationException`, the client-input error such a create models.
+pub const PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY: &str =
+    "Public Auth IngressPoint is not compatible with TlsPolicy Optional";
+
+/// Whether an ingress endpoint of `ingress_point_type`, on `network_configuration`, answering
+/// senders under `tls_policy`, is the combination this service refuses
+/// ([`PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY`]).
+///
+/// An endpoint that authenticates its senders ([`INGRESS_POINT_TYPE_AUTH`]) carries the
+/// credential of the account that owns it, so where that endpoint is reachable from the
+/// internet — a `PublicNetworkConfiguration`, which is also what an endpoint created without
+/// a network configuration carries ([`default_network_configuration`]) — the session it is
+/// authenticated over is TLS-REQUIRED: under [`TLS_POLICY_OPTIONAL`] a sender may present that
+/// credential in the clear. An endpoint reached only through a VPC endpoint is not open to the
+/// internet, so the combination is not refused there.
+///
+/// Both values are the EFFECTIVE ones — the member the request carried, or the value this
+/// service records for a request that carried none — so a create that states no TLS policy at
+/// all is read as the policy its endpoint would answer under rather than as no policy.
+#[must_use]
+pub fn refuses_public_auth_tls_policy(
+    ingress_point_type: &str,
+    network_configuration: &NetworkConfiguration,
+    tls_policy: &str,
+) -> bool {
+    ingress_point_type == INGRESS_POINT_TYPE_AUTH
+        && tls_policy == TLS_POLICY_OPTIONAL
+        && matches!(
+            network_configuration,
+            NetworkConfiguration::PublicNetworkConfiguration(_)
+        )
 }
 
 /// What an ingress endpoint authenticates a sender with, as this store keeps it: the
@@ -1302,14 +1389,16 @@ impl IngressPointRecord {
 /// How an ingress-endpoint operation words the refusal of an `IngressPointId` that resolves to
 /// no stored ingress endpoint.
 ///
-/// The fixed text is "Ingress point does not exist: " and the one variable part is the id the
-/// request named, copied verbatim. The corpus records no such refusal for this resource kind,
-/// so the wording follows the one this service states a resource-kind miss in elsewhere —
-/// [`rule_set_not_found_message`] and [`relay_not_found_message`], both read from recorded
-/// refusals — carried by the modelled `ResourceNotFoundException` ("Occurs when a requested
-/// resource is not found").
+/// The fixed text is "Resource <" followed by "> does not exist" — the angle brackets
+/// included — and the one variable part is the id the request named, copied verbatim between
+/// them: recorded behaviour, read from the refusal `GetIngressPoint` answers for an id no
+/// endpoint of this account carries. The sentence names the RESOURCE rather than the resource
+/// kind, which is how this surface words it; the kinds whose recordings name themselves keep
+/// their own sentence ([`rule_set_not_found_message`], [`relay_not_found_message`],
+/// [`traffic_policy_not_found_message`]). Carried by the modelled `ResourceNotFoundException`
+/// ("Occurs when a requested resource is not found").
 pub fn ingress_point_not_found_message(ingress_point_id: &str) -> String {
-    format!("Ingress point does not exist: {ingress_point_id}")
+    format!("Resource <{ingress_point_id}> does not exist")
 }
 
 /// The most relays this emulator keeps, i.e. its per-account relay quota.
@@ -1629,7 +1718,7 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
         self.archive_sequence = self.archive_sequence.wrapping_add(1);
         format!(
             "{ARCHIVE_ID_PREFIX}{}",
-            mint_id(self.archive_sequence, now_millis)
+            mint_id(IdKind::Archive, self.archive_sequence, now_millis)
         )
     }
 
@@ -1638,7 +1727,7 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     /// 1..255 length and `^[a-zA-Z0-9-]+$` pattern.
     pub fn mint_address_list_id(&mut self, now_millis: i64) -> String {
         self.address_list_sequence = self.address_list_sequence.wrapping_add(1);
-        mint_id(self.address_list_sequence, now_millis)
+        mint_id(IdKind::AddressList, self.address_list_sequence, now_millis)
     }
 
     /// Mint a fresh import-job `JobId`, the same way [`Self::mint_archive_id`] mints an
@@ -1646,7 +1735,7 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     /// length and `^[a-zA-Z0-9-]+$` pattern.
     pub fn mint_import_job_id(&mut self, now_millis: i64) -> String {
         self.import_job_sequence = self.import_job_sequence.wrapping_add(1);
-        mint_id(self.import_job_sequence, now_millis)
+        mint_id(IdKind::ImportJob, self.import_job_sequence, now_millis)
     }
 
     /// The search job `search_id` names, if this store still serves it, and why it does not
@@ -1714,7 +1803,7 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     /// shape declares no pattern).
     pub fn mint_search_id(&mut self, now_millis: i64) -> String {
         self.archive_search_sequence = self.archive_search_sequence.wrapping_add(1);
-        mint_id(self.archive_search_sequence, now_millis)
+        mint_id(IdKind::ArchiveSearch, self.archive_search_sequence, now_millis)
     }
 
     /// Mint a fresh `ArchivedMessageId` for a message arriving in an archive, the same way
@@ -1723,7 +1812,11 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     /// which every archive read takes a message by.
     pub fn mint_archived_message_id(&mut self, now_millis: i64) -> String {
         self.archived_message_sequence = self.archived_message_sequence.wrapping_add(1);
-        mint_id(self.archived_message_sequence, now_millis)
+        mint_id(
+            IdKind::ArchivedMessage,
+            self.archived_message_sequence,
+            now_millis,
+        )
     }
 
     /// Mint a fresh `RuleSetId`, the same way [`Self::mint_archive_id`] mints an archive id:
@@ -1731,7 +1824,7 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     /// shape declares no pattern).
     pub fn mint_rule_set_id(&mut self, now_millis: i64) -> String {
         self.rule_set_sequence = self.rule_set_sequence.wrapping_add(1);
-        mint_id(self.rule_set_sequence, now_millis)
+        mint_id(IdKind::RuleSet, self.rule_set_sequence, now_millis)
     }
 
     /// Mint a fresh `TrafficPolicyId`, the same way [`Self::mint_archive_id`] mints an
@@ -1739,7 +1832,7 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     /// 1..100 length (the shape declares no pattern).
     pub fn mint_traffic_policy_id(&mut self, now_millis: i64) -> String {
         self.traffic_policy_sequence = self.traffic_policy_sequence.wrapping_add(1);
-        mint_id(self.traffic_policy_sequence, now_millis)
+        mint_id(IdKind::TrafficPolicy, self.traffic_policy_sequence, now_millis)
     }
 
     /// Mint a fresh `RelayId`, the same way [`Self::mint_archive_id`] mints an archive id: 32
@@ -1747,7 +1840,7 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     /// `^[a-zA-Z0-9-]+$` pattern.
     pub fn mint_relay_id(&mut self, now_millis: i64) -> String {
         self.relay_sequence = self.relay_sequence.wrapping_add(1);
-        mint_id(self.relay_sequence, now_millis)
+        mint_id(IdKind::Relay, self.relay_sequence, now_millis)
     }
 
     /// Mint a fresh `IngressPointId`, the same way [`Self::mint_archive_id`] mints an archive
@@ -1755,7 +1848,7 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     /// (the shape declares no pattern).
     pub fn mint_ingress_point_id(&mut self, now_millis: i64) -> String {
         self.ingress_point_sequence = self.ingress_point_sequence.wrapping_add(1);
-        mint_id(self.ingress_point_sequence, now_millis)
+        mint_id(IdKind::IngressPoint, self.ingress_point_sequence, now_millis)
     }
 
     /// The tags of the Mail Manager resource `resource_arn` addresses, or `None` where this
@@ -1922,15 +2015,39 @@ pub enum TagWriteRefusal {
     QuotaExceeded,
 }
 
-/// The identifier minted for the `sequence`-th resource of its kind: 32 lowercase hex
+/// Which KIND of resource an id is minted for.
+///
+/// Every kind counts its own sequence, so the first archive, the first rule set and the
+/// first ingress point of a store all carry sequence 1: without the kind, two resources of
+/// different kinds created in the same millisecond mint the SAME id — which a read that
+/// takes an id as its continuation token (`ListIngressPoints`) then answers a page for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdKind {
+    Archive = 1,
+    AddressList = 2,
+    ImportJob = 3,
+    ArchiveSearch = 4,
+    ArchivedMessage = 5,
+    RuleSet = 6,
+    TrafficPolicy = 7,
+    Relay = 8,
+    IngressPoint = 9,
+}
+
+/// The identifier minted for the `sequence`-th resource of the kind `kind`: 32 lowercase hex
 /// characters.
 ///
-/// The low half is a bijection of that per-kind sequence number, so two resources can
-/// never share an id; the high half mixes in the creation instant so ids are not
-/// consecutive and a caller cannot derive the next one from the last.
-fn mint_id(sequence: u64, now_millis: i64) -> String {
-    let high = splitmix64((now_millis as u64) ^ sequence.rotate_left(32));
-    let low = splitmix64(sequence);
+/// The low half is a bijection of that kind and its per-kind sequence number — the two are
+/// packed into one integer, the kind above the counter, and [`splitmix64`] is injective — so
+/// two resources can never share an id, whether or not they are of the same kind; the high
+/// half mixes in the creation instant so ids are not consecutive and a caller cannot derive
+/// the next one from the last.
+fn mint_id(kind: IdKind, sequence: u64, now_millis: i64) -> String {
+    // The kind sits in the top sixteen bits, which no per-kind counter of a store this size
+    // can reach, so the packing stays injective.
+    let counted = sequence ^ ((kind as u64) << 48);
+    let high = splitmix64((now_millis as u64) ^ counted.rotate_left(32));
+    let low = splitmix64(counted);
     format!("{high:016x}{low:016x}")
 }
 
@@ -2443,4 +2560,57 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsMailmanagerMailmanagersvcState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No two resources of this store share an id, whichever KINDS they are and however
+    /// their creations fall against the clock.
+    ///
+    /// The case the kind exists for is the one a reader cannot tell apart: every kind counts
+    /// its own sequence, so the first resource of each kind carries sequence 1, and two
+    /// created in the same millisecond would otherwise mint one id — which
+    /// `ListIngressPoints`, whose continuation token IS an endpoint's id, then answers a page
+    /// for.
+    #[test]
+    fn two_resources_never_share_a_minted_id() {
+        let kinds = [
+            ("Archive", IdKind::Archive),
+            ("AddressList", IdKind::AddressList),
+            ("ImportJob", IdKind::ImportJob),
+            ("ArchiveSearch", IdKind::ArchiveSearch),
+            ("ArchivedMessage", IdKind::ArchivedMessage),
+            ("RuleSet", IdKind::RuleSet),
+            ("TrafficPolicy", IdKind::TrafficPolicy),
+            ("Relay", IdKind::Relay),
+            ("IngressPoint", IdKind::IngressPoint),
+        ];
+        // Every kind, the first few resources of each, and several instants — including one
+        // instant shared by every kind, which is the collision this guards.
+        let mut minted: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for now_millis in [0_i64, 1, 1_700_000_000_000, 1_700_000_000_001] {
+            for (name, kind) in kinds {
+                for sequence in 1..=4_u64 {
+                    let case = format!("{name}/{sequence} at {now_millis}");
+                    let id = mint_id(kind, sequence, now_millis);
+                    assert_eq!(
+                        id.chars().count(),
+                        32,
+                        "case {case}: expected 32 characters, got {id:?}"
+                    );
+                    assert!(
+                        id.chars().all(|character| character.is_ascii_hexdigit()
+                            && !character.is_ascii_uppercase()),
+                        "case {case}: expected lowercase hexadecimal, got {id:?}"
+                    );
+                    if let Some(already) = minted.insert(id.clone(), case.clone()) {
+                        panic!("case {case}: {already} already minted {id:?}");
+                    }
+                }
+            }
+        }
+    }
 }

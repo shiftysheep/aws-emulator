@@ -19,10 +19,12 @@
 //! error of this operation, as a client error at HTTP 400.
 //!
 //! The rows of the tables below differ along what the rule generalises over: which selector
-//! the request carries and in which FORM (a name or an ARN, named streams or prefixed ones, a
+//! the request carries and in which FORM (named streams or prefixed ones, a
 //! term pattern, a JSON pattern, a space-delimited pattern), how many log groups the session
 //! spans, how many events the selection admits relative to the update's ceiling, and which
-//! modelled constraint a refused request broke.
+//! modelled constraint a refused request broke. Every session names its log groups by ARN,
+//! which is how the member takes them: "Specify each log group by its ARN"
+//! (`StartLiveTailRequest$logGroupIdentifiers`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -389,8 +391,6 @@ struct Row {
     case: &'static str,
     /// Which stored groups the session names, by index into [`GROUPS`].
     groups: &'static [usize],
-    /// Whether the row names its groups by ARN rather than by name.
-    by_arn: bool,
     stream_names: Option<&'static [&'static str]>,
     stream_prefixes: Option<&'static [&'static str]>,
     filter_pattern: Option<&'static str>,
@@ -401,21 +401,13 @@ struct Row {
 /// The groups a row's indexes address.
 const GROUPS: [&str; 2] = [GROUP_A, GROUP_B];
 
-/// The selection table.
-static ROWS: [Row; 10] = [
+/// The selection table. Every row names its groups by ARN, which is how the member takes
+/// them: "Specify each log group by its ARN"
+/// (`StartLiveTailRequest$logGroupIdentifiers`).
+static ROWS: [Row; 8] = [
     Row {
-        case: "one group by name and no selector, so every event it ingests",
+        case: "one group and no selector, so every event it ingests",
         groups: &[0],
-        by_arn: false,
-        stream_names: None,
-        stream_prefixes: None,
-        filter_pattern: None,
-        delivered: &[0, 10, 20, 40],
-    },
-    Row {
-        case: "one group by ARN, which names the same group",
-        groups: &[0],
-        by_arn: true,
         stream_names: None,
         stream_prefixes: None,
         filter_pattern: None,
@@ -424,16 +416,6 @@ static ROWS: [Row; 10] = [
     Row {
         case: "two groups, both of whose events the session carries",
         groups: &[0, 1],
-        by_arn: false,
-        stream_names: None,
-        stream_prefixes: None,
-        filter_pattern: None,
-        delivered: &[0, 10, 20, 30, 40],
-    },
-    Row {
-        case: "two groups by ARN",
-        groups: &[0, 1],
-        by_arn: true,
         stream_names: None,
         stream_prefixes: None,
         filter_pattern: None,
@@ -442,7 +424,6 @@ static ROWS: [Row; 10] = [
     Row {
         case: "the log streams named, which is one of the group's two",
         groups: &[0],
-        by_arn: false,
         stream_names: Some(&[APP_ONE]),
         stream_prefixes: None,
         filter_pattern: None,
@@ -451,7 +432,6 @@ static ROWS: [Row; 10] = [
     Row {
         case: "a log stream prefix both the group's streams carry",
         groups: &[0],
-        by_arn: false,
         stream_names: None,
         stream_prefixes: Some(&["app-"]),
         filter_pattern: None,
@@ -460,7 +440,6 @@ static ROWS: [Row; 10] = [
     Row {
         case: "a log stream prefix no stream carries",
         groups: &[0],
-        by_arn: false,
         stream_names: None,
         stream_prefixes: Some(&["nothing-"]),
         filter_pattern: None,
@@ -469,7 +448,6 @@ static ROWS: [Row; 10] = [
     Row {
         case: "an unstructured term carried by three of the five events",
         groups: &[0, 1],
-        by_arn: false,
         stream_names: None,
         stream_prefixes: None,
         filter_pattern: Some("ERROR"),
@@ -478,7 +456,6 @@ static ROWS: [Row; 10] = [
     Row {
         case: "a JSON condition selecting one event",
         groups: &[0, 1],
-        by_arn: false,
         stream_names: None,
         stream_prefixes: None,
         filter_pattern: Some("{$.level = \"WARN\"}"),
@@ -487,7 +464,6 @@ static ROWS: [Row; 10] = [
     Row {
         case: "a space-delimited pattern on the first field",
         groups: &[0, 1],
-        by_arn: false,
         stream_names: None,
         stream_prefixes: None,
         filter_pattern: Some("[level = ERROR, ...]"),
@@ -526,17 +502,7 @@ async fn check_selection(row: &'static Row) {
         let (_wildcard, log_group_arn) = logs.group_arns(group).await;
         arns.push(log_group_arn);
     }
-    let identifiers: Vec<String> = row
-        .groups
-        .iter()
-        .map(|index| {
-            if row.by_arn {
-                arns[*index].clone()
-            } else {
-                GROUPS[*index].to_string()
-            }
-        })
-        .collect();
+    let identifiers: Vec<String> = row.groups.iter().map(|index| arns[*index].clone()).collect();
     let mut request = json!({"logGroupIdentifiers": identifiers});
     if let Some(names) = row.stream_names {
         request["logStreamNames"] = json!(names);
@@ -611,11 +577,7 @@ async fn check_selection(row: &'static Row) {
                 .iter()
                 .position(|group| *group == stored.group)
                 .unwrap_or_else(|| panic!("case {:?}: {} is a row group", row.case, stored.group));
-            let identifier = if row.by_arn {
-                arns[index].clone()
-            } else {
-                stored.group.to_string()
-            };
+            let identifier = arns[index].clone();
             (
                 stored.message.to_string(),
                 stored.stream.to_string(),
@@ -683,7 +645,7 @@ async fn a_session_delivers_nothing_a_group_held_before_it_opened() {
     let session = tail(
         case,
         &logs,
-        &json!({"logGroupIdentifiers": [GROUP_A]}),
+        &json!({"logGroupIdentifiers": [logs.group_arns(GROUP_A).await.1]}),
         {
             let later = later.clone();
             move |logs| async move { put(logs, later).await }
@@ -734,8 +696,13 @@ async fn two_open_sessions_each_get_what_their_own_selection_admits() {
 
     // One session narrowed to a single stream, one narrowed by a filter pattern over both
     // groups: the same events reach both and each keeps only its own.
-    let named = json!({"logGroupIdentifiers": [GROUP_A], "logStreamNames": [APP_ONE]});
-    let filtered = json!({"logGroupIdentifiers": [GROUP_A, GROUP_B], "logEventFilterPattern": "ERROR"});
+    let group_a = logs.group_arns(GROUP_A).await.1;
+    let group_b = logs.group_arns(GROUP_B).await.1;
+    let named = json!({"logGroupIdentifiers": [group_a], "logStreamNames": [APP_ONE]});
+    let filtered = json!({
+        "logGroupIdentifiers": [logs.group_arns(GROUP_A).await.1, group_b],
+        "logEventFilterPattern": "ERROR",
+    });
     let first = {
         let logs = Arc::clone(&logs);
         tokio::spawn(async move { logs.call_raw("StartLiveTail", &named).await })
@@ -830,7 +797,7 @@ async fn check_event_ceiling(case: &'static str, ingested: usize, expected: usiz
     let written: Vec<String> = (0..ingested)
         .map(|index| format!("event {index}"))
         .collect();
-    let request = json!({"logGroupIdentifiers": [group.clone()]});
+    let request = json!({"logGroupIdentifiers": [logs.group_arns(&group).await.1]});
     let session = tail(case, &logs, &request, {
         let group = group.clone();
         let written = written.clone();
@@ -909,7 +876,8 @@ async fn a_session_is_bounded_by_the_bytes_it_buffers() {
             )
         })
         .collect();
-    let session = tail(case, &logs, &json!({"logGroupIdentifiers": [group]}), {
+    let tailed = logs.group_arns(group).await.1;
+    let session = tail(case, &logs, &json!({"logGroupIdentifiers": [tailed]}), {
         let written = written.clone();
         move |logs| async move {
             for (index, message) in written.iter().enumerate() {
@@ -977,20 +945,68 @@ async fn a_session_is_bounded_by_the_bytes_it_buffers() {
 /// refused with.
 struct Refusal {
     case: &'static str,
-    /// The request body, built against the stored groups.
+    /// The request body, built against the stored groups. The argument is the ARN of the log
+    /// group the account held and deleted, for the rows that name one.
     request: fn(&str) -> Value,
     code: &'static str,
     message: &'static str,
 }
 
+/// Each stored group as a session must name it: "Specify each log group by its ARN"
+/// (`StartLiveTailRequest$logGroupIdentifiers`), in the Region the suite's credential scope
+/// names ([`crate::harness::REGION`]) and the account this emulator mints ARNs for. The
+/// refusal test below asserts each against the ARN the group itself reports, so a literal
+/// that drifted from it could not pass.
+const GROUP_A_ARN: &str = "arn:aws:logs:eu-west-2:000000000000:log-group:/aws/emulator/live-tail-a";
+/// See [`GROUP_A_ARN`].
+const GROUP_B_ARN: &str = "arn:aws:logs:eu-west-2:000000000000:log-group:/aws/emulator/live-tail-b";
+
 /// The refusal table. Every modelled error of this operation is a client error at HTTP
 /// 400, which [`Logs::refusal`] asserts for each row.
-const REFUSALS: [Refusal; 11] = [
+const REFUSALS: [Refusal; 15] = [
     Refusal {
-        case: "a log group name the account does not hold",
-        request: |_| json!({"logGroupIdentifiers": ["/aws/emulator/never-created"]}),
-        code: "ResourceNotFoundException",
-        message: "Provided LogGroup doesn't exist.",
+        case: "a bare log group name, which is no ARN at all",
+        request: |_| json!({"logGroupIdentifiers": [GROUP_A]}),
+        code: "InvalidParameterException",
+        message: "Could not parse LogGroup as a valid ARN.",
+    },
+    Refusal {
+        case: "a bare log group name beside an ARN",
+        request: |_| json!({"logGroupIdentifiers": [GROUP_A_ARN, GROUP_B]}),
+        code: "InvalidParameterException",
+        message: "Could not parse LogGroup as a valid ARN.",
+    },
+    Refusal {
+        case: "an ARN of another resource type of this service",
+        request: |_| json!({
+            "logGroupIdentifiers": [
+                "arn:aws:logs:eu-west-2:000000000000:destination:central"
+            ]
+        }),
+        code: "InvalidParameterException",
+        message: "Failed to extract log group name from arn: \
+                  arn:aws:logs:eu-west-2:000000000000:destination:central",
+    },
+    Refusal {
+        case: "a log group ARN of another Region",
+        request: |_| json!({
+            "logGroupIdentifiers": [
+                "arn:aws:logs:us-east-1:000000000000:log-group:/aws/emulator/live-tail-a"
+            ]
+        }),
+        code: "InvalidParameterException",
+        message: "Invalid LogGroup ARN. Cross-region requests are not supported. Region must \
+                  be: eu-west-2",
+    },
+    Refusal {
+        case: "a log group ARN of another partition",
+        request: |_| json!({
+            "logGroupIdentifiers": [
+                "arn:aws-cn:logs:eu-west-2:000000000000:log-group:/aws/emulator/live-tail-a"
+            ]
+        }),
+        code: "InvalidParameterException",
+        message: "Invalid LogGroup ARN. Expected partition: aws",
     },
     Refusal {
         case: "a log group ARN the account does not hold",
@@ -1005,7 +1021,7 @@ const REFUSALS: [Refusal; 11] = [
     Refusal {
         case: "one unknown log group among two the account holds",
         request: |deleted| {
-            json!({"logGroupIdentifiers": [GROUP_A, deleted, GROUP_B]})
+            json!({"logGroupIdentifiers": [GROUP_A_ARN, deleted, GROUP_B_ARN]})
         },
         code: "ResourceNotFoundException",
         message: "Provided LogGroup doesn't exist.",
@@ -1019,7 +1035,7 @@ const REFUSALS: [Refusal; 11] = [
     Refusal {
         case: "both log stream selectors at once",
         request: |_| json!({
-            "logGroupIdentifiers": [GROUP_A],
+            "logGroupIdentifiers": [GROUP_A_ARN],
             "logStreamNames": [APP_ONE],
             "logStreamNamePrefixes": ["app-"],
         }),
@@ -1030,7 +1046,7 @@ const REFUSALS: [Refusal; 11] = [
     Refusal {
         case: "named log streams across two log groups",
         request: |_| json!({
-            "logGroupIdentifiers": [GROUP_A, GROUP_B],
+            "logGroupIdentifiers": [GROUP_A_ARN, GROUP_B_ARN],
             "logStreamNames": [APP_ONE],
         }),
         code: "InvalidParameterException",
@@ -1040,7 +1056,7 @@ const REFUSALS: [Refusal; 11] = [
     Refusal {
         case: "log stream prefixes across two log groups",
         request: |_| json!({
-            "logGroupIdentifiers": [GROUP_A, GROUP_B],
+            "logGroupIdentifiers": [GROUP_A_ARN, GROUP_B_ARN],
             "logStreamNamePrefixes": ["app-"],
         }),
         code: "InvalidParameterException",
@@ -1084,7 +1100,7 @@ const REFUSALS: [Refusal; 11] = [
     Refusal {
         case: "a filter pattern that opens a bracketed form it does not close",
         request: |_| json!({
-            "logGroupIdentifiers": [GROUP_A],
+            "logGroupIdentifiers": [GROUP_A_ARN],
             "logEventFilterPattern": "{$.level = \"WARN\"",
         }),
         code: "InvalidParameterException",
@@ -1104,13 +1120,25 @@ const DELETED_GROUP: &str = "/aws/emulator/live-tail-deleted";
 async fn a_refused_session_answers_the_modelled_client_error() {
     let logs = Logs::new();
     given_groups_and_streams(&logs).await;
+    // The ARN each stored group reports, which is what the rows name them by: a literal that
+    // drifted from the ARN the service mints could not pass this.
+    for (group, literal) in [(GROUP_A, GROUP_A_ARN), (GROUP_B, GROUP_B_ARN)] {
+        let (_wildcard, log_group_arn) = logs.group_arns(group).await;
+        assert_eq!(
+            log_group_arn, literal,
+            "case {group}: the rows below name the group by the ARN it reports"
+        );
+    }
     logs.ok("CreateLogGroup", &json!({"logGroupName": DELETED_GROUP}))
         .await;
+    // The deleted group's ARN, read off the group while it is still there: a session names a
+    // log group by its ARN, and this row's group is one the account held and holds no longer.
+    let (_wildcard, deleted_arn) = logs.group_arns(DELETED_GROUP).await;
     logs.ok("DeleteLogGroup", &json!({"logGroupName": DELETED_GROUP}))
         .await;
 
     for row in &REFUSALS {
-        let request = (row.request)(DELETED_GROUP);
+        let request = (row.request)(&deleted_arn);
         let (code, message) = logs.refusal("StartLiveTail", &request).await;
         assert_eq!(
             code, row.code,

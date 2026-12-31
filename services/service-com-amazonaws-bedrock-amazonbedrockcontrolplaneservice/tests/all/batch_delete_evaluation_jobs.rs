@@ -51,7 +51,6 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/bedrock-evaluation";
 /// `EvaluationJobStatus` is `[InProgress, Completed, Failed, Stopping, Stopped, Deleting]`
 /// (`smithy_query(query="shape",shape="EvaluationJobStatus")`).
 const IN_PROGRESS: &str = "InProgress";
-const STOPPING: &str = "Stopping";
 const STOPPED: &str = "Stopped";
 const DELETING: &str = "Deleting";
 
@@ -59,10 +58,6 @@ const DELETING: &str = "Deleting";
 /// them.
 const DELETABLE: [&str; 3] =
     service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::EVALUATION_JOB_DELETABLE_STATUSES;
-
-/// How long after a stop the job's move to [`STOPPED`] is owed, as the handler holds it.
-const STOP_SPAN: std::time::Duration =
-    service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::EVALUATION_JOB_STOPPED_AFTER;
 
 /// How long after a batch delete the accepted job's removal is owed, as the handler holds
 /// it.
@@ -159,14 +154,9 @@ async fn batch_delete(emu: &Emulator, identifiers: &[String]) -> Reply {
     batch_delete_in_region(emu, REGION, identifiers).await
 }
 
-/// Walk a job to the terminal [`STOPPED`] status: a caller stops it and the clock owes the
-/// move. The only terminal status this emulator mints — reaching `Completed` or `Failed`
-/// would mean the inference and the metric computation ran.
-///
-/// The move the clock owes is reached by AGEING the stored record past the instant it was
-/// owed at ([`age_evaluation_job`]) rather than by waiting for that instant: the job's own
-/// timeline is untouched and only how much of it has elapsed changes, so what the read
-/// reports does not depend on how fast the host runs.
+/// Walk a job to the terminal [`STOPPED`] status: a caller stops it, and the call that accepts
+/// the stop is what settles it. The only terminal status this emulator mints — reaching
+/// `Completed` or `Failed` would mean the inference and the metric computation ran.
 async fn given_stopped_job(emu: &Emulator, region: &str, job_name: &str) -> String {
     let arn = given_job(emu, region, job_name).await;
     let stopped = stop_in_region(emu, region, &arn).await;
@@ -175,13 +165,11 @@ async fn given_stopped_job(emu: &Emulator, region: &str, job_name: &str) -> Stri
         "case {job_name:?}: the stop that seeds this row must be accepted, got {} {:?}",
         stopped.status, stopped.body
     );
-    age_evaluation_job(emu, &arn, STOP_SPAN + PAST_THE_DUE_INSTANT);
     let read = get_in_region(emu, region, &arn).await;
     assert_eq!(
         read.get("status"),
         json!(STOPPED),
-        "case {job_name:?}: the seeded job must be {STOPPED} once the stop span has passed, \
-         got {:?}",
+        "case {job_name:?}: the seeded job must be {STOPPED} from the stop onwards, got {:?}",
         read.get("status")
     );
     arn
@@ -360,8 +348,6 @@ async fn a_batch_delete_accepts_every_job_in_a_terminal_status() {
 enum Walk {
     /// Created and left alone: the job is running.
     Created,
-    /// Stopped, and read before the stop span has passed: the job is winding down.
-    Stopping,
     /// Stopped, settled and then deleted: the job is already being deleted.
     Deleting,
 }
@@ -374,7 +360,6 @@ async fn a_job_that_is_not_in_a_terminal_status_cannot_be_deleted() {
     // can reach, since `Completed` and `Failed` are terminal and deletable.
     let rows: Vec<(&str, Walk, &str)> = vec![
         ("a job that is still running", Walk::Created, IN_PROGRESS),
-        ("a job that is winding down", Walk::Stopping, STOPPING),
         ("a job already being deleted", Walk::Deleting, DELETING),
     ];
 
@@ -382,21 +367,9 @@ async fn a_job_that_is_not_in_a_terminal_status_cannot_be_deleted() {
         let job_name = case.replace(' ', "-");
         // A second, deletable job rides in the same batch, so the refusal is about the
         // STATUS of the job that is not deletable and not about the batch carrying one.
-        // Seeded FIRST because walking a job to a terminal status waits out the stop span,
-        // which a job this row leaves in a non-terminal status must not sit through.
         let bystander = given_stopped_job(&emu, REGION, &format!("bystander-{job_name}")).await;
         let arn = match walk {
             Walk::Created => given_job(&emu, REGION, &job_name).await,
-            Walk::Stopping => {
-                let arn = given_job(&emu, REGION, &job_name).await;
-                let stopped = stop_in_region(&emu, REGION, &arn).await;
-                assert_eq!(
-                    stopped.status, 200,
-                    "case {case:?}: the stop that seeds this row must be accepted, got {} {:?}",
-                    stopped.status, stopped.body
-                );
-                arn
-            }
             Walk::Deleting => {
                 let arn = given_stopped_job(&emu, REGION, &job_name).await;
                 let first = batch_delete(&emu, std::slice::from_ref(&arn)).await;

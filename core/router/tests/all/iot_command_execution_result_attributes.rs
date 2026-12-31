@@ -120,7 +120,7 @@ async fn subscribe_to_the_reserved_topics(device: &mut Device, thing_name: &str,
 #[test]
 fn a_device_reported_result_is_read_back_with_the_typed_attribute_it_carried() {
     on_the_emulator("iot-command-result-attributes", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             for row in ROWS {
                 let case = row.case;
@@ -249,7 +249,7 @@ fn a_result_value_carrying_no_attribute_the_shape_declares_is_refused() {
     ];
 
     on_the_emulator("iot-command-result-refusals", |router, runtime| {
-        runtime.block_on(async {
+        crate::sized_thread::driving(&runtime, async {
             let address = discover(&router).await;
             let target = format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:thing/{THING_NAME}");
             let command = format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:command/{COMMAND_ID}");

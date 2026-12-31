@@ -188,6 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names a SAML provider reaches the lookup, so a provider the account does not
         // hold is the DIFFERENT answer the entity-absent error carries — the same split
         // `GetSAMLProvider` and `ListSAMLProviderTags` make on this member.
+        // The reading that comes FIRST, before the store is consulted and before the value is
+        // asked whether it is an ARN at all: a provider NAME past the length IAM publishes for
+        // one names no provider that could ever exist, so it is a value IAM's ARN parser cannot
+        // read rather than a provider the account does not hold — stated in the one sentence
+        // that reading states (`crate::state::unreadable_saml_provider_arn`).
+        if let Some(refusal) = crate::state::unreadable_saml_provider_arn(&input.saml_provider_arn)
+        {
+            return Err(refusal);
+        }
         if !crate::state::is_arn(&input.saml_provider_arn) {
             return Err(DeleteSAMLProviderErrorModeled::InvalidInputException(
                 InvalidInputException {
@@ -233,15 +242,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .remove(&input.saml_provider_arn)
             .is_none()
         {
-            // What IAM holds for a SAML provider is the metadata manifest the create
-            // uploaded, so an ARN it holds none for is reported as that manifest not being
-            // found for the ARN — the wording every operation naming a provider by ARN
-            // uses for the absence.
+            // The DELETE words the absence as the provider itself not being found, naming the
+            // ARN the request addressed — the wording recorded for this operation, which is
+            // not the one the reads and the tag writes of a provider carry (those report the
+            // metadata MANIFEST as not found for the ARN). IAM words a missing entity per
+            // operation, and which sentence a caller sees is part of the wire contract of the
+            // operation it called, so the delete states its own
+            // (`crate::state::saml_provider_not_found_message`).
             return Err(DeleteSAMLProviderErrorModeled::NoSuchEntityException(
                 NoSuchEntityException {
-                    message: Some(format!(
-                        "Manifest not found for arn {}",
-                        input.saml_provider_arn
+                    message: Some(crate::state::saml_provider_not_found_message(
+                        &input.saml_provider_arn,
                     )),
                 },
             )

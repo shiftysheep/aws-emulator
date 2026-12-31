@@ -10,14 +10,14 @@
 //! whose `selectionCriteria` select it, which is the same policy `DescribeIndexPolicies`
 //! reports for that group.
 //!
-//! Each entry carries the field's name and the type its policy gives it, the `CUSTOM`
-//! category (the category of a field "you added manually to the field index policy"), and —
-//! because `FieldIndex$logGroupIdentifier` is where "if this field index appears in an index
-//! policy that applies only to a single log group, the ARN of that log group is displayed" —
-//! the group's ARN only for an index created by that group's OWN policy. An index an
-//! account-level policy creates is one entry for all the groups the request named, because
-//! the structure "describes one log event field that is used as an index in at least one
-//! index policy in this account".
+//! Each entry carries the field's name and the type its policy gives it, the category the
+//! field is indexed under, and — because `FieldIndex$logGroupIdentifier` is where "if this
+//! field index appears in an index policy that applies only to a single log group, the ARN of
+//! that log group is displayed" — the group's ARN only for an index created by that group's
+//! OWN policy. An index an account-level policy creates is one entry for all the groups the
+//! request named, because the structure "describes one log event field that is used as an
+//! index in at least one index policy in this account"; so is an index that appears in no
+//! policy at all, which is what a `DEFAULT` and an `INACTIVE` index are.
 //!
 //! The scan times come from the log data the index was in effect for: an entry's
 //! `lastScanTime` is the most recent ingestion into the groups it covers since its policy
@@ -26,15 +26,19 @@
 //! no such event matched carries neither, which is what an index policy put on a log group
 //! nothing has been written to since reports.
 //!
-//! Every index reported here is a `CUSTOM` one, so a request narrowed to the other
-//! categories alone reports none: an `AUTO` index is one "CloudWatch Logs indexes
-//! automatically based on your query patterns and usage", which nothing here observes; an
-//! `INACTIVE` one is a field "CloudWatch Logs indexed before but does not index now", of
-//! which no scan of this store leaves a record; and the `DEFAULT` fields a policy does not
-//! name are the `@`-prefixed generated ones, which are not values the modelled
-//! `FieldIndex$fieldIndexName` pattern (`^[\.\-_/#A-Za-z0-9]+$`) admits.
+//! Three of the four categories are reported here, which is what a request naming none asks
+//! for: the `CUSTOM` ones a field index policy names, the `DEFAULT` ones "CloudWatch Logs
+//! indexes by default" ([`crate::state::DEFAULT_FIELD_INDEXES`], generated fields of every log
+//! event rather than values a policy can name), and the `INACTIVE` ones a group "indexed
+//! before but does not index now" ([`crate::state::InactiveFieldIndex`]). A request narrowed
+//! to `AUTO` alone reports none: such an index is one "CloudWatch Logs indexes automatically
+//! based on your query patterns and usage", and nothing here observes a query pattern.
 //!
 //! It REPORTS: it reads the store and writes nothing.
+//!
+//! One answer is one page, bounded by the emulator's own ceiling on the field indexes it
+//! carries ([`crate::state::MAX_REPORTED_FIELD_INDEXES`]) as well as by the ceilings on the
+//! log data it scans below.
 //!
 //! ## Shape of an operation
 //!
@@ -163,6 +167,21 @@ const DEFAULT_INDEX_CATEGORIES: [&str; 3] = ["DEFAULT", "CUSTOM", "INACTIVE"];
 /// manually to the field index policy. CloudWatch Logs always indexes these fields."
 const CATEGORY_CUSTOM: &str = "CUSTOM";
 
+/// The category of a field CloudWatch Logs indexes without being asked to: "DEFAULT: Fields
+/// that CloudWatch Logs indexes by default" ([`crate::state::DEFAULT_FIELD_INDEXES`]).
+const CATEGORY_DEFAULT: &str = "DEFAULT";
+
+/// The category of a field a log group was indexed by and is not now: "INACTIVE: Fields that
+/// CloudWatch Logs indexed before but does not index now. This happens if you remove a field
+/// from the field index policy" ([`crate::state::InactiveFieldIndex`]).
+const CATEGORY_INACTIVE: &str = "INACTIVE";
+
+/// The type a field index carries where no policy document gave it one — the DEFAULT fields
+/// and so the retired ones whose policy named them in a plain `Fields` array: that array is
+/// "The array of field indexes to create", so what it creates is a field index rather than a
+/// facet ([`crate::state::FIELDS_ARRAY_INDEX_TYPE`]).
+const GENERATED_INDEX_TYPE: &str = crate::state::FIELDS_ARRAY_INDEX_TYPE;
+
 /// THE EMULATOR'S OWN CEILING on how many stored log events ONE request scans in all, not
 /// an AWS quota: a log group may hold everything ever ingested into it, and one request names
 /// as many as 100 groups. The NEWEST events of a group are the ones scanned, so the cut falls
@@ -199,12 +218,17 @@ struct ScannedEvent {
 /// One named log group's field indexes and the log events they were scanned against, taken
 /// out of the store in one pass so the scan itself runs with the lock released.
 struct ScannedGroup {
-    /// The `logGroupIdentifier` the group's entries carry: the group's ARN when the policy
-    /// in effect is its OWN, and nothing when it is an account-level one.
+    /// The `logGroupIdentifier` the group's `CUSTOM` entries carry: the group's ARN when the
+    /// policy in effect is its OWN, and nothing when it is an account-level one.
     log_group_identifier: Option<String>,
     /// The field indexes the policy in effect creates.
     fields: Vec<crate::state::IndexedField>,
-    /// The group's log events ingested since that policy was last updated.
+    /// When that policy was last updated: an event ingested before it is not one its indexes
+    /// were scanned for.
+    policy_effective_ms: i64,
+    /// The field indexes this group was indexed by and is not now.
+    inactive: Vec<crate::state::InactiveFieldIndex>,
+    /// The group's log events.
     events: Vec<ScannedEvent>,
 }
 
@@ -212,6 +236,8 @@ struct ScannedGroup {
 struct IndexScan {
     /// The field index's type, from the policy that creates it.
     index_type: String,
+    /// Which category the index is reported under.
+    category: &'static str,
     /// The most recent ingestion the index was scanned for, or `None` when nothing was
     /// ingested while it was in effect.
     last_scan_time: Option<i64>,
@@ -327,15 +353,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The index categories to return", defaulting to the three a response carries when
-        // the request names none. A field index policy's fields are the `CUSTOM` ones, so a
-        // request for other categories alone reports none of them.
+        // the request names none.
         let categories: Vec<&str> = match input.index_categories.as_deref() {
             Some(categories) if !categories.is_empty() => {
                 categories.iter().map(String::as_str).collect()
             }
             _ => DEFAULT_INDEX_CATEGORIES.to_vec(),
         };
-        let wants_custom = categories.contains(&CATEGORY_CUSTOM);
+        let wanted = |category: &str| categories.contains(&category);
 
         // "An array containing the names or ARNs of the log groups that you want to retrieve
         // field indexes for": an ARN resolves to the name the store is keyed by, and a group
@@ -380,9 +405,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 };
-                if !wants_custom {
-                    continue;
-                }
                 // "Only log groups in the Standard log class support field index policies",
                 // so no field index is in effect for a group in any other class.
                 if group.log_group_class != crate::state::INDEX_POLICY_LOG_GROUP_CLASS {
@@ -393,14 +415,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `DescribeIndexPolicies` reports for it: its own when it holds one ("Log
                 // group-level field index policies created with PutIndexPolicy override
                 // account-level field index policies"), otherwise the account-level
-                // `FIELD_INDEX_POLICY` that selects it.
+                // `FIELD_INDEX_POLICY` that selects it. A group under no policy at all still
+                // carries the categories no policy names — the DEFAULT fields and the ones it
+                // is no longer indexed by — so it is scanned like any other.
                 let (log_group_identifier, document, effective_ms) = match group
                     .index_policy
                     .as_ref()
                 {
                     Some(policy) => (
                         Some(group.log_group_arn.clone()),
-                        policy.policy_document.clone(),
+                        Some(policy.policy_document.clone()),
                         policy.last_update_time_ms,
                     ),
                     None => match crate::state::applicable_account_policy(
@@ -410,10 +434,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ) {
                         Some(policy) => (
                             None,
-                            policy.policy_document.clone(),
+                            Some(policy.policy_document.clone()),
                             policy.last_updated_time_ms,
                         ),
-                        None => continue,
+                        None => (None, None, 0),
                     },
                 };
 
@@ -421,16 +445,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // read them. A stored document went through that check when it was put, so
                 // one that no longer parses names no field index rather than refusing the
                 // read.
-                let fields =
-                    crate::state::check_field_index_policy_document(&document).unwrap_or_default();
-                if fields.is_empty() {
-                    continue;
-                }
+                let fields = document
+                    .as_deref()
+                    .map(crate::state::stored_field_indexes)
+                    .unwrap_or_default();
 
-                // The events the indexes were in effect for: "the earliest log event that
-                // matches this field index, AFTER the index policy that contains it was
-                // created", so an event ingested before the policy was last updated is not
-                // one this index was scanned for. Every stream of the group carries them.
+                // The events the indexes were scanned against. Every stream of the group
+                // carries them, and each is kept with the instant it was ingested, because
+                // "the earliest log event that matches this field index, AFTER the index
+                // policy that contains it was created" makes an event ingested before the
+                // policy was last updated one that policy's indexes were never scanned for —
+                // while a DEFAULT index, which no policy names, was in effect for all of them.
                 let mut events: Vec<ScannedEvent> = Vec::new();
                 for stream in group.streams.values() {
                     // The newest events are the ones scanned, so both ceilings cut the
@@ -440,9 +465,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             break;
                         }
                         walk_budget = walk_budget.saturating_sub(1);
-                        if event.ingestion_time < effective_ms {
-                            continue;
-                        }
                         event_budget = event_budget.saturating_sub(1);
                         byte_budget = byte_budget.saturating_sub(event.message.len());
                         // An index matches the FIELDS of an event, which are the fields of the
@@ -466,6 +488,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 scanned.push(ScannedGroup {
                     log_group_identifier,
                     fields,
+                    policy_effective_ms: effective_ms,
+                    inactive: group.inactive_field_indexes.clone(),
                     events,
                 });
             }
@@ -477,28 +501,108 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // index policy in this account" rather than in one log group's.
         let mut entries: BTreeMap<(Option<String>, String), IndexScan> = BTreeMap::new();
         let mut walked = 0usize;
+        // What ONE answer carries is bounded ([`crate::state::MAX_REPORTED_FIELD_INDEXES`]): a
+        // request names as many as 100 log groups, each with the fields its policy names, the
+        // fields it no longer indexes and the generated ones. A key the answer already holds
+        // keeps being accumulated into; a key past the ceiling is not taken up.
+        let room = |entries: &BTreeMap<(Option<String>, String), IndexScan>,
+                    key: &(Option<String>, String)| {
+            entries.len() < crate::state::MAX_REPORTED_FIELD_INDEXES || entries.contains_key(key)
+        };
         for group in &scanned {
             // "The most recent time that CloudWatch Logs scanned ingested log events to
             // search for this field index": every event taken was scanned for every index in
             // effect for its group, so the most recent scan is the most recent ingestion
-            // among them.
-            let last_scan_time = group
+            // among them — among the events a POLICY's index was in effect for, those
+            // ingested since it was last updated.
+            let last_scan_time = group.events.iter().map(|event| event.ingestion_time).max();
+            let policy_scan_time = group
                 .events
                 .iter()
                 .map(|event| event.ingestion_time)
+                .filter(|ingested| *ingested >= group.policy_effective_ms)
                 .max();
-            for field in &group.fields {
-                let entry = entries
-                    .entry((group.log_group_identifier.clone(), field.name.clone()))
-                    .or_insert_with(|| IndexScan {
+            if wanted(CATEGORY_CUSTOM) {
+                for field in &group.fields {
+                    let key = (group.log_group_identifier.clone(), field.name.clone());
+                    if !room(&entries, &key) {
+                        break;
+                    }
+                    let custom = || IndexScan {
                         index_type: field.index_type.clone(),
+                        category: CATEGORY_CUSTOM,
+                        last_scan_time: None,
+                        first_event_time: None,
+                        last_event_time: None,
+                    };
+                    let entry = entries.entry(key).or_insert_with(custom);
+                    // A field a policy names IS indexed now, so it is reported as the custom
+                    // index it is even where another group of this answer reports a field of
+                    // that name under a category of an index in no policy — which is what the
+                    // entry it replaces was, so nothing that entry carried is this index's.
+                    if entry.category != CATEGORY_CUSTOM {
+                        *entry = custom();
+                    }
+                    entry.last_scan_time = entry.last_scan_time.max(policy_scan_time);
+                }
+            }
+            // A DEFAULT field is a GENERATED field of every log event rather than a member of
+            // one's message, so every event the group holds was scanned for it and carries it:
+            // its scan window is the whole of the group's log data. It appears in no index
+            // policy, so it carries no log group identifier.
+            if wanted(CATEGORY_DEFAULT) {
+                for name in crate::state::DEFAULT_FIELD_INDEXES {
+                    let key = (None, name.to_string());
+                    if !room(&entries, &key) {
+                        break;
+                    }
+                    let entry = entries.entry(key).or_insert_with(|| IndexScan {
+                        index_type: GENERATED_INDEX_TYPE.to_string(),
+                        category: CATEGORY_DEFAULT,
                         last_scan_time: None,
                         first_event_time: None,
                         last_event_time: None,
                     });
-                entry.last_scan_time = entry.last_scan_time.max(last_scan_time);
+                    if entry.category != CATEGORY_DEFAULT {
+                        continue;
+                    }
+                    entry.last_scan_time = entry.last_scan_time.max(last_scan_time);
+                    let earliest = group.events.iter().map(|event| event.timestamp).min();
+                    let latest = group.events.iter().map(|event| event.timestamp).max();
+                    entry.first_event_time = match (entry.first_event_time, earliest) {
+                        (Some(held), Some(found)) => Some(held.min(found)),
+                        (held, found) => held.or(found),
+                    };
+                    entry.last_event_time = entry.last_event_time.max(latest);
+                }
+            }
+            // An INACTIVE index is one the group "indexed before but does not index now": it
+            // is in no policy either, and the last log events scanned for it were the ones
+            // ingested while it still was ([`crate::state::InactiveFieldIndex`]). What it
+            // matched while it was in effect is not recorded, so it reports no event times.
+            if wanted(CATEGORY_INACTIVE) {
+                for retired in &group.inactive {
+                    let key = (None, retired.name.clone());
+                    if !room(&entries, &key) {
+                        break;
+                    }
+                    let entry = entries.entry(key).or_insert_with(|| IndexScan {
+                        index_type: retired.index_type.clone(),
+                        category: CATEGORY_INACTIVE,
+                        last_scan_time: None,
+                        first_event_time: None,
+                        last_event_time: None,
+                    });
+                    if entry.category != CATEGORY_INACTIVE {
+                        continue;
+                    }
+                    entry.last_scan_time = entry.last_scan_time.max(Some(retired.retired_at_ms));
+                }
             }
 
+            if !wanted(CATEGORY_CUSTOM) {
+                continue;
+            }
             for event in &group.events {
                 // A yield every `SCAN_YIELD_INTERVAL` events, so a cancelled or timed-out
                 // request has somewhere to land mid-scan.
@@ -506,6 +610,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ::tokio::task::yield_now().await;
                 }
                 walked = walked.saturating_add(1);
+                // An event ingested before the policy in effect was last updated is not one
+                // that policy's indexes were scanned for.
+                if event.ingestion_time < group.policy_effective_ms {
+                    continue;
+                }
                 let parsed = ::serde_json::from_str::<::serde_json::Value>(&event.message).ok();
                 for field in &group.fields {
                     if !message_carries_field(parsed.as_ref(), &field.name) {
@@ -542,7 +651,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         first_event_time: scan.first_event_time,
                         last_event_time: scan.last_event_time,
                         r#type: Some(scan.index_type),
-                        index_category: Some(CATEGORY_CUSTOM.to_string()),
+                        index_category: Some(scan.category.to_string()),
                     })
                     .collect(),
             ),

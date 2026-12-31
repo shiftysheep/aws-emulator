@@ -84,6 +84,7 @@ fn wait_for(logical_id: &str, request_id: &str, response_url: &str) -> Stabilisi
             old_properties: None,
             response_url: response_url.to_string(),
         }),
+        awaited_operation: None,
     }
 }
 

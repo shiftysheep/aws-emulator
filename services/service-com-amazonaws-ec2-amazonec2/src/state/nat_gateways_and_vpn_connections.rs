@@ -36,8 +36,8 @@ pub fn invalid_secondary_subnet_id_not_found<E>(secondary_subnet_id: &str) -> Sc
 /// publishes no spelling for one; the recorded wire corpus does. AWS answers
 /// `secsub-00000000000000000` with `InvalidSecondarySubnetId.Malformed` rather than with the
 /// `UnknownParameter`/`InvalidParameterValue` it answers a value it cannot place at all, and
-/// the same recorded catalog probes `secnet-00000000000000000` and `afi-00000000000000000` —
-/// prefixes EC2 certainly issues ([`SECONDARY_NETWORK_ID_PREFIX`]) — and gets each
+/// the same recorded catalog probes `afi-00000000000000000` and
+/// `imgusgrpt-00000000000000000` — prefixes EC2 certainly issues — and gets each
 /// resource's own `.Malformed` back too. What those probes share is the ALL-ZERO long-form
 /// suffix, not an unknown prefix, so `secsub` is read as the prefix AWS issues for this
 /// resource and the suffix as what makes the probe malformed (see

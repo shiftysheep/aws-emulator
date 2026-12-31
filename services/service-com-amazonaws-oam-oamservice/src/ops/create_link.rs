@@ -182,11 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `LabelTemplate` (presence, 1..64), `ResourceTypes` (presence, 1..50 unique
         // `ResourceType` values), `SinkIdentifier` (presence, pattern) and `Tags`
-        // (0..50) are all modelled constraints, so the centralized walk has already
-        // refused anything outside them before this body runs — as this service's
-        // `InvalidParameterException`, or, for an absent required property and for a
-        // value outside a modelled `@pattern` or enum, as the request front end's own
-        // refusal, which `crate::service` words.
+        // (0..50 entries) are all modelled constraints, so the centralized walk has
+        // already refused anything outside them before this body runs — every one of
+        // them as the layer that validates the request BODY words it
+        // (`crate::service::schema_findings`), which for the tag ceiling is this
+        // service's own sentence about the tag set a resource may hold.
         //
         // A `SinkIdentifier` naming the OTHER resource kind cannot be authorized for
         // this action — the permission to attach a link is granted by the SINK's own

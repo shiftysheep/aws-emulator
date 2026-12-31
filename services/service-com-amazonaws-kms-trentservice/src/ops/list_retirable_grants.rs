@@ -233,13 +233,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You can specify any principal in your Amazon Web Services account", given as
         // the ARN of an AWS principal the same way `CreateGrant` takes one — "valid
         // principals include Amazon Web Services accounts, IAM users, IAM roles,
-        // federated users, and assumed role users". `PrincipalIdType`'s modelled pattern
-        // admits any word-ish string, so the ARN grammar is this handler's to read, which
-        // is exactly why the operation models `InvalidArnException`: a value that names
-        // no such identity selects nothing and is refused rather than answered with an
-        // empty page, which a caller cannot tell from a principal that holds no grants.
+        // federated users, and assumed role users" — or, for a grant held by an Amazon
+        // Web Services SERVICE, by the principal name that service is published under
+        // (`crate::state::names_a_grant_principal`, the same reading `CreateGrant` admits
+        // a grantee by, so a caller can select on the grantee it just read).
+        // `PrincipalIdType`'s modelled pattern admits any word-ish string, so the form is
+        // this handler's to read, which is exactly why the operation models
+        // `InvalidArnException`: a value that names no such identity selects nothing and
+        // is refused rather than answered with an empty page, which a caller cannot tell
+        // from a principal that holds no grants.
         if let Some(principal) = input.retiring_principal.as_deref() {
-            if !crate::state::names_a_principal_arn(principal) {
+            if !crate::state::names_a_grant_principal(principal) {
                 return Err(ListRetirableGrantsErrorModeled::InvalidArnException(
                     InvalidArnException {
                         message: Some(crate::state::invalid_principal_arn_message(principal)),
@@ -258,7 +262,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the `Marker` is read, because WHICH grants a marker resumes over is settled
             // by the principal: a caller told to fix its pagination token would retry the
             // same unanswerable request.
-            if !crate::state::authorization::account_holds_principal(&*self.engine, principal) {
+            //
+            // An AWS SERVICE principal is not an identity of the account at all — AWS
+            // holds it — so there is nothing of this account's to resolve it against and
+            // the question is not asked of it.
+            if !crate::state::names_a_service_principal(principal)
+                && !crate::state::authorization::account_holds_principal(&*self.engine, principal)
+            {
                 return Err(ListRetirableGrantsErrorModeled::InvalidArnException(
                     InvalidArnException {
                         message: Some(crate::state::unresolved_principal_message(principal)),

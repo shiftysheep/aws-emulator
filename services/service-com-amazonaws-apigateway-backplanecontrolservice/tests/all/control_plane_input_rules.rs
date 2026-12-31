@@ -157,9 +157,12 @@ fn path_part_rows() -> Vec<(&'static str, &'static str, bool)> {
 #[tokio::test]
 async fn a_path_part_is_one_segment_of_the_grammar_api_gateway_admits() {
     let gateway = Gateway::new();
-    let (api, root) = create_api(&gateway, "path-part-grammar").await;
 
-    for (case, path_part, admitted) in path_part_rows() {
+    for (index, (case, path_part, admitted)) in path_part_rows().into_iter().enumerate() {
+        // One api per row, so every row's part hangs off a ROOT and materialises the same
+        // path: a parent admits only one PATH VARIABLE child, so the two variable rows
+        // cannot share a parent (`create_resource::sibling_path_variable_clash`).
+        let (api, root) = create_api(&gateway, &format!("path-part-grammar-{index}")).await;
         let answer = gateway
             .call(
                 "POST",

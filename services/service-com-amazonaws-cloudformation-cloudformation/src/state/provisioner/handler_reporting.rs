@@ -185,6 +185,25 @@ impl Provisioner {
         if matches!(self, Self::DevOpsAgentAssociation) {
             return devops_agent_operation_failure(DEVOPSAGENT_ASSOCIATION, message);
         }
+        // The `AWS::ResourceExplorer2::View` provider opens an invalid-request refusal with its
+        // own account of what it could not do — "Could not create the view: " — before the
+        // exception its SDK raised. Recorded behaviour, read from the `ResourceStatusReason` of
+        // the failed resource of a stack whose view declares a `Filters.FilterString` carrying
+        // free-form text (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__resource-explorer-2.deploy-rex-view-free-text-filter-string-rejected`,
+        // whose reason reads `Resource handler returned message: "Could not create the view:
+        // <the service's sentence> (Service: ResourceExplorer2, Status Code: 400, Request ID: …)
+        // (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`), where
+        // that service's own API answers the sentence alone. The index's and the association's
+        // providers are not named here: which of the two ways a type reports a refusal is its
+        // own provider's.
+        if matches!(
+            self,
+            Self::ResourceExplorer(resource_explorer::Resource::View)
+        ) && class == super::provisioning::HANDLER_ERROR_INVALID_REQUEST
+        {
+            return format!("{COULD_NOT_CREATE_THE_VIEW}{message}");
+        }
         message.to_string()
     }
 
@@ -680,6 +699,23 @@ impl Provisioner {
             // of ([`super::glue_crawler_targets`]) is a declaration naming data that is not
             // there, so it is in the same position.
             Self::GlueCrawler => code == BUCKET_NOT_FOUND,
+            // An enclave certificate IAM role association is ACCESS between two resources of
+            // other services, and the resource this handler manages is that access: a
+            // certificate the certificate manager holds none under
+            // ([`enclave_certificate_associations::INVALID_CERTIFICATE_ARN_NOT_FOUND`], which
+            // Amazon EC2 answers after resolving the declared ARN against the service that owns
+            // the certificate) is a declaration naming a certificate that is not there, so it is
+            // in the same position. Recorded behaviour, read from the reason of the failed
+            // resource of a stack declaring such an association (in the behavioral corpus
+            // `simparity-behavioral-aws-v1`, check `acm__cloudformation__ec2__iam__s3.deploy-\
+            // ec2-enclave-certificate-iam-role-association-unknown-certificate-rejected`, whose
+            // reason closes `HandlerErrorCode: InvalidRequest`), and decided — as everywhere
+            // here — by the CODE that service answered rather than by its message, so every
+            // refusal it answers under that code is reported this way whichever certificate the
+            // declaration named.
+            Self::Ec2EnclaveCertificateIamRoleAssociation => {
+                code == enclave_certificate_associations::INVALID_CERTIFICATE_ARN_NOT_FOUND
+            }
             _ => false,
         };
         if references_another_resource {

@@ -7,8 +7,17 @@
 //! EC2 to instantiate the firewall endpoint of each subnet mapping
 //! (`crate::state::firewall_endpoints`), stores a `FirewallRecord` carrying the endpoints EC2
 //! minted keyed by the zone each subnet belongs to, associates it with an existing firewall
-//! policy, and reports the firewall and its status from that record. Transit gateway-attached
-//! and proxy-mode firewalls are not implemented and still answer 501.
+//! policy, and reports the firewall and its status from that record.
+//!
+//! IMPLEMENTED for PROXY MODE firewalls too — the ones a `VpcEndpoint` names: the same
+//! placement resolution over the endpoint subnets AND the `NatGatewayCreateMappings` subnets,
+//! the documented pairing of their Availability Zones enforced before anything is created
+//! (`crate::state::nat_gateways::mapped_zones`), one NAT gateway asked of Amazon EC2 per
+//! mapping and reported under that zone's `SyncStates` entry
+//! (`crate::state::nat_gateways`), and the firewall's `ProxySettings` and
+//! `TransparentFilteringNatScope` — the latter defaulted to `NAT_ALL` — stored and reported.
+//! Transit gateway-attached and internet gateway-attached firewalls are not implemented and
+//! still answer 501.
 //!
 //! ## Shape of an operation
 //!
@@ -248,26 +257,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A transit gateway-attached firewall (`TransitGatewayId`,
-        // `AvailabilityZoneMappings`, `AvailabilityZoneChangeProtection`), a
-        // proxy-mode one (`NatGatewayCreateMappings`, `VpcEndpoint`,
-        // `ProxySettings`) and an internet gateway-attached one
-        // (`IgwFirewallConfiguration`, `TransparentFilteringNatScope`) are
-        // different resources with their own status and attachment models, and
-        // none of the operations that manage them is implemented. Answer "not
-        // written yet" rather than storing a half-built record — or, for a member
-        // this handler would otherwise drop, succeeding with the input ignored.
+        // `AvailabilityZoneMappings`, `AvailabilityZoneChangeProtection`) and an
+        // internet gateway-attached one (`IgwFirewallConfiguration`) are different
+        // resources with their own status and attachment models, and none of the
+        // operations that manage them is implemented. Answer "not written yet"
+        // rather than storing a half-built record — or, for a member this handler
+        // would otherwise drop, succeeding with the input ignored.
         if input.transit_gateway_id.is_some()
             || input.availability_zone_mappings.is_some()
             || input.availability_zone_change_protection
-            || input.nat_gateway_create_mappings.is_some()
-            || input.vpc_endpoint.is_some()
-            || input.proxy_settings.is_some()
             || input.igw_firewall_configuration.is_some()
-            || input.transparent_filtering_nat_scope.is_some()
         {
             return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "CreateFirewall for a transit gateway-attached or proxy-mode firewall",
+                "CreateFirewall for a transit gateway-attached firewall",
             ));
+        }
+        // A PROXY MODE firewall is the one `VpcEndpoint` names — "the VPC and subnets for the
+        // endpoints of a proxy mode firewall. You use this in `CreateFirewall`" — and its NAT
+        // gateways, proxy listeners and transparent filtering scope are settings OF such a
+        // firewall, so a request carrying any of them without it names no VPC for them to go
+        // in (`crate::state::PROXY_MODE_VPC_ENDPOINT_MESSAGE`).
+        if input.vpc_endpoint.is_some() {
+            return self.create_proxy_firewall(input, ctx).await;
+        }
+        if input.nat_gateway_create_mappings.is_some()
+            || input.proxy_settings.is_some()
+            || input.transparent_filtering_nat_scope.is_some()
+        {
+            return Err(CreateFirewallErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::PROXY_MODE_VPC_ENDPOINT_MESSAGE.to_string()),
+                },
+            )
+            .into());
         }
 
         // Read out of the request rather than moved out of it, so the rest of `input`
@@ -285,41 +307,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        if subnet_mappings.is_empty() {
-            return Err(CreateFirewallErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some("SubnetMappings must name at least one subnet.".to_string()),
-                },
-            )
-            .into());
-        }
-        // One firewall endpoint per Availability Zone, so one subnet may appear
-        // only once: `Firewall$SubnetMappings` documents that "each must belong to
-        // a different Availability Zone".
-        let mut seen_subnets = ::std::collections::HashSet::new();
-        for mapping in &subnet_mappings {
-            if !seen_subnets.insert(mapping.subnet_id.as_str()) {
-                return Err(CreateFirewallErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(format!(
-                            "SubnetMappings names subnet {} more than once.",
-                            mapping.subnet_id
-                        )),
-                    },
-                )
-                .into());
-            }
-        }
-        if subnet_mappings.len() > crate::state::MAX_AVAILABILITY_ZONES {
-            return Err(CreateFirewallErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "A firewall can use at most {} subnets, one per Availability Zone.",
-                        crate::state::MAX_AVAILABILITY_ZONES
-                    )),
-                },
-            )
-            .into());
+        if let Some(refusal) = subnet_mapping_breach(&subnet_mappings) {
+            return Err(refusal);
         }
 
         let region = crate::state::request_region(ctx);
@@ -398,9 +387,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 vpc_id,
                 subnet_mappings,
                 zones,
+                proxy: None,
             },
             input,
             &mut instantiated,
+            &mut ::std::collections::HashMap::new(),
         );
         // Whatever the store answered, an endpoint no attachment took is one nothing uses:
         // it is deleted again rather than left behind in EC2.
@@ -424,6 +415,25 @@ struct FirewallPlacement {
     subnet_mappings: Vec<SubnetMapping>,
     /// The `FirewallStatus$SyncStates` key of each mapping, in the same order.
     zones: Vec<String>,
+    /// What makes this placement a PROXY MODE firewall's, or `None` for a VPC-attached one.
+    proxy: Option<ProxyPlacement>,
+}
+
+/// The proxy mode half of a [`FirewallPlacement`]: the `VpcEndpoint` the firewall's endpoints
+/// and NAT gateways go in, the NAT gateway mappings the request asked for, and the
+/// Availability Zone each of those mappings creates its gateway in
+/// (`crate::state::nat_gateways::mapped_zones`).
+///
+/// The zone at index `i` is the zone of the mapping at index `i`, and it is one of the zones
+/// the firewall has an endpoint in: that pairing is what the create checked before anything
+/// was created ([`crate::state::nat_gateways::ZONE_MISMATCH_MESSAGE`]).
+struct ProxyPlacement {
+    /// `Firewall$VpcEndpoint`.
+    vpc_endpoint: VpcEndpoint,
+    /// `Firewall$NatGatewayCreateMappings`.
+    nat_gateway_create_mappings: Vec<NatGatewayCreateMapping>,
+    /// The `FirewallStatus$SyncStates` key each of those mappings is attached under.
+    nat_zones: Vec<String>,
 }
 
 /// Map a placement the firewall's VPC or its Availability Zones refuse onto this operation's
@@ -459,7 +469,253 @@ fn placement_breach_error(
     .into()
 }
 
+/// Why the subnet mappings a firewall would hold its endpoints in are refused, or `None` when
+/// they are a set this service can place.
+///
+/// The one reading of the documented invariant on that list, whichever member carried it — the
+/// top-level `SubnetMappings` of a VPC-attached firewall or the `VpcEndpoint.SubnetMappings` of
+/// a proxy mode one: a firewall filters through the endpoints its mappings are, so the list
+/// must name at least one subnet; "each subnet must belong to a different Availability Zone in
+/// the VPC" (`CreateFirewallRequest$SubnetMappings`), so one subnet may appear only once; and
+/// a firewall spans at most [`crate::state::MAX_AVAILABILITY_ZONES`] zones, so a longer list
+/// asks for more endpoints than one firewall has
+/// (`LimitExceededException` — "doing so would violate a limit setting").
+fn subnet_mapping_breach(subnet_mappings: &[SubnetMapping]) -> Option<CreateFirewallError> {
+    if subnet_mappings.is_empty() {
+        return Some(
+            CreateFirewallErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some("SubnetMappings must name at least one subnet.".to_string()),
+            })
+            .into(),
+        );
+    }
+    let mut named = ::std::collections::HashSet::new();
+    for mapping in subnet_mappings {
+        if !named.insert(mapping.subnet_id.as_str()) {
+            return Some(
+                CreateFirewallErrorModeled::InvalidRequestException(InvalidRequestException {
+                    message: Some(format!(
+                        "SubnetMappings names subnet {} more than once.",
+                        mapping.subnet_id
+                    )),
+                })
+                .into(),
+            );
+        }
+    }
+    if subnet_mappings.len() > crate::state::MAX_AVAILABILITY_ZONES {
+        return Some(
+            CreateFirewallErrorModeled::LimitExceededException(LimitExceededException {
+                message: Some(format!(
+                    "A firewall can use at most {} subnets, one per Availability Zone.",
+                    crate::state::MAX_AVAILABILITY_ZONES
+                )),
+            })
+            .into(),
+        );
+    }
+    None
+}
+
+/// Map a NAT gateway placement the model refuses onto this operation's modelled errors.
+///
+/// Every case is a defect of the REQUEST against a documented rule of
+/// `NatGatewayCreateMapping` — a gateway in a zone the firewall has no endpoint in, a zone
+/// with no gateway, two gateways in one zone, a gateway asked for in a firewall endpoint
+/// subnet, or one subnet named twice — which the model classes `InvalidRequestException`
+/// (client, HTTP 400).
+fn nat_gateway_breach_error(
+    breach: crate::state::nat_gateways::NatGatewayBreach,
+) -> CreateFirewallError {
+    use crate::state::nat_gateways::NatGatewayBreach as Breach;
+    match breach {
+        Breach::ZoneMismatch => {
+            CreateFirewallErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::nat_gateways::ZONE_MISMATCH_MESSAGE.to_string()),
+            })
+        }
+        Breach::EndpointSubnet => {
+            CreateFirewallErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::nat_gateways::NAT_SUBNET_MESSAGE.to_string()),
+            })
+        }
+        Breach::RepeatedSubnet(subnet_id) => {
+            CreateFirewallErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(format!(
+                    "NatGatewayCreateMappings names subnet {subnet_id} more than once."
+                )),
+            })
+        }
+    }
+    .into()
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateFirewall<Eng> {
+    /// Create the PROXY MODE firewall `input` asks for: the branch `handle` takes for a
+    /// request carrying a `VpcEndpoint`.
+    ///
+    /// "Network Firewall creates the firewall endpoints and the firewall's NAT gateways in
+    /// this VPC" (`VpcEndpoint`), so this create resolves ONE placement — the VPC, the
+    /// endpoint subnets and the NAT gateway subnets together — against Amazon EC2, holds it
+    /// to the documented pairing of those subnets' Availability Zones
+    /// (`crate::state::nat_gateways::mapped_zones`), and only then asks EC2 for the firewall
+    /// endpoint of each endpoint subnet and the NAT gateway of each mapping. Nothing is
+    /// created before every refusal above has been answered, and anything created that the
+    /// store did not take is deleted again.
+    async fn create_proxy_firewall(
+        &self,
+        mut input: CreateFirewallInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<CreateFirewallOutput, CreateFirewallError> {
+        // Read out of the request rather than moved out of it, so the rest of `input` travels
+        // whole into the store step below. The branch is only taken when the member is there.
+        let Some(vpc_endpoint) = input.vpc_endpoint.take() else {
+            return Err(CreateFirewallErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::PROXY_MODE_VPC_ENDPOINT_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+        // A proxy mode firewall's VPC and subnets are the ones its `VpcEndpoint` names, so
+        // the VPC-attached placement members name a second placement it cannot also have.
+        if input.vpc_id.take().is_some() || input.subnet_mappings.take().is_some() {
+            return Err(CreateFirewallErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::PROXY_MODE_PLACEMENT_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "Specify one subnet for each Availability Zone" (`VpcEndpoint$SubnetMappings`), so
+        // the endpoint subnets are held to exactly what a VPC-attached firewall's mappings are
+        // held to.
+        let endpoint_mappings = vpc_endpoint.subnet_mappings.clone();
+        if let Some(refusal) = subnet_mapping_breach(&endpoint_mappings) {
+            return Err(refusal);
+        }
+
+        let region = crate::state::request_region(ctx);
+        // The ONE budget this request has for waiting on the rest of this emulator: the
+        // placement, every firewall endpoint and every NAT gateway come out of it, so the
+        // caller is answered after that one bound however many zones the firewall spans.
+        let peers = crate::state::peer_answers::Budget::new();
+        let vpc_id = vpc_endpoint.vpc_id.clone();
+        let endpoint_subnets: Vec<String> = endpoint_mappings
+            .iter()
+            .map(|mapping| mapping.subnet_id.clone())
+            .collect();
+        let nat_mappings: Vec<NatGatewayCreateMapping> = input
+            .nat_gateway_create_mappings
+            .clone()
+            .unwrap_or_default();
+        let nat_subnets: Vec<String> = nat_mappings
+            .iter()
+            .map(|mapping| mapping.subnet_id.clone())
+            .collect();
+        // One read for the whole placement: the firewall endpoints and the NAT gateways both
+        // go in subnets of this VPC, and whether this account can reach any of them is Amazon
+        // EC2's answer, not this service's. The VPC is answered first, a subnet being a
+        // resource of the VPC it sits in.
+        let mut asked = endpoint_subnets.clone();
+        asked.extend(nat_subnets.iter().cloned());
+        let resolved = match endpoints::resolve(ctx, &peers, &region, Some(&vpc_id), &asked).await {
+            endpoints::Placement::VpcUnreachable => {
+                return Err(CreateFirewallErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::VPC_INACCESSIBLE_MESSAGE.to_string()),
+                    },
+                )
+                .into())
+            }
+            endpoints::Placement::SubnetsUnreachable => {
+                return Err(CreateFirewallErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::SUBNETS_INACCESSIBLE_MESSAGE.to_string()),
+                    },
+                )
+                .into())
+            }
+            endpoints::Placement::Reachable(subnets) => subnets,
+            endpoints::Placement::Unanswered => ::std::vec::Vec::new(),
+        };
+
+        // The endpoint subnets take one Availability Zone each, in the VPC the firewall
+        // filters in, and each NAT gateway mapping takes the zone of one of those endpoints:
+        // "a NAT gateway that Network Firewall creates for a proxy mode firewall in one
+        // Availability Zone" (`NatGatewayCreateMapping`). Both are checked HERE, before
+        // anything is created and before anything is stored.
+        let zones = endpoints::placed_zones(
+            &region,
+            &vpc_id,
+            &endpoint_subnets,
+            &resolved,
+            &::std::collections::HashMap::new(),
+        )
+        .map_err(placement_breach_error)?;
+        let nat_zones = crate::state::nat_gateways::mapped_zones(
+            &zones,
+            &endpoint_subnets,
+            &nat_mappings,
+            &resolved,
+        )
+        .map_err(nat_gateway_breach_error)?;
+
+        let endpoint_service_id = endpoints::new_endpoint_service_id();
+        let service_name = endpoints::endpoint_service_name(&region, &endpoint_service_id);
+        let mut instantiated = endpoints::instantiate_all(
+            ctx,
+            &peers,
+            &region,
+            &vpc_id,
+            &service_name,
+            &endpoint_subnets,
+        )
+        .await;
+        // "The NAT gateway is a resource in your account" (`NatGatewayCreateMapping`), so it
+        // is created in Amazon EC2 — the service that owns it — and the attachments stored
+        // below report the ids EC2 minted (`crate::state::nat_gateways`).
+        let mut created = crate::state::nat_gateways::create_all(
+            ctx,
+            &peers,
+            &region,
+            &endpoint_service_id,
+            &nat_mappings,
+        )
+        .await;
+
+        let stored = Self::store(
+            &*self.engine,
+            &region,
+            endpoint_service_id,
+            FirewallPlacement {
+                vpc_id,
+                subnet_mappings: endpoint_mappings,
+                zones,
+                proxy: Some(ProxyPlacement {
+                    vpc_endpoint,
+                    nat_gateway_create_mappings: nat_mappings,
+                    nat_zones,
+                }),
+            },
+            input,
+            &mut instantiated,
+            &mut created,
+        );
+        // Whatever the store answered, an endpoint or a NAT gateway no attachment took is one
+        // nothing uses: each is deleted again rather than left behind in EC2.
+        endpoints::remove(ctx, &peers, &region, instantiated.into_values().collect()).await;
+        crate::state::nat_gateways::remove(
+            ctx,
+            &peers,
+            &region,
+            created.into_values().collect(),
+        )
+        .await;
+        stored
+    }
+
     /// Store the firewall the request describes, and project the response from the record it
     /// stored.
     ///
@@ -479,11 +735,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateFirewall<En
         placement: FirewallPlacement,
         input: CreateFirewallInput,
         instantiated: &mut ::std::collections::HashMap<String, String>,
+        created: &mut ::std::collections::HashMap<String, String>,
     ) -> Result<CreateFirewallOutput, CreateFirewallError> {
         let FirewallPlacement {
             vpc_id,
             subnet_mappings,
             zones,
+            proxy,
         } = placement;
         let Some(state) = crate::state::service_state(engine) else {
             return Err(
@@ -552,19 +810,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateFirewall<En
         let now = ::std::time::SystemTime::now();
         // Each attachment is keyed by the Availability Zone its own subnet belongs to, which
         // `handle` read off Amazon EC2 and checked for one endpoint per zone.
-        let sync_states = subnet_mappings
-            .iter()
-            .zip(zones)
-            .map(|(mapping, zone)| {
-                (
-                    zone,
-                    crate::state::new_sync_state(
-                        &mapping.subnet_id,
-                        instantiated.remove(&mapping.subnet_id),
-                    ),
-                )
-            })
-            .collect();
+        let mut sync_states: ::std::collections::HashMap<String, crate::state::SyncStateRecord> =
+            subnet_mappings
+                .iter()
+                .zip(zones)
+                .map(|(mapping, zone)| {
+                    (
+                        zone,
+                        crate::state::new_sync_state(
+                            &mapping.subnet_id,
+                            instantiated.remove(&mapping.subnet_id),
+                        ),
+                    )
+                })
+                .collect();
+        // A proxy mode firewall's zone also carries the NAT gateway its inspected traffic
+        // leaves through, attached under the zone the mapping was placed in — which is the
+        // zone of that zone's own firewall endpoint, the pairing `handle` checked.
+        if let Some(proxy) = &proxy {
+            for (mapping, zone) in proxy
+                .nat_gateway_create_mappings
+                .iter()
+                .zip(&proxy.nat_zones)
+            {
+                if let Some(sync_state) = sync_states.get_mut(zone) {
+                    sync_state.nat_gateway_attachments.push(
+                        crate::state::nat_gateways::NatGatewayAttachmentRecord::new(
+                            &mapping.subnet_id,
+                            created.remove(&mapping.subnet_id),
+                        ),
+                    );
+                }
+            }
+        }
+        // What the proxy mode members read back as: the `VpcEndpoint` and the mappings the
+        // request named, the proxy listeners it named, and the transparent filtering scope it
+        // named or the default the model documents for it ("if you don't specify a value, the
+        // firewall uses `NAT_ALL`"). A VPC-attached firewall carries none of them, whatever
+        // the request said: the branch that serves it has already refused every one.
+        let proxy_settings = proxy
+            .as_ref()
+            .and_then(|_| input.proxy_settings.clone());
+        let transparent_filtering_nat_scope = proxy.as_ref().map(|_| {
+            input
+                .transparent_filtering_nat_scope
+                .clone()
+                .unwrap_or_else(|| crate::state::nat_gateways::NAT_SCOPE_ALL.to_string())
+        });
+        let (vpc_endpoint, nat_gateway_create_mappings) = match proxy {
+            Some(proxy) => (
+                Some(proxy.vpc_endpoint),
+                Some(proxy.nat_gateway_create_mappings),
+            ),
+            None => (None, None),
+        };
+
         // The three protection members carry BOTH `@default false` and prose
         // saying the create "initializes this setting to TRUE". The default is
         // the normative one — it is what the wire contract makes an absent member
@@ -589,6 +889,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateFirewall<En
             enabled_analysis_types: crate::state::retained_analysis_types(
                 input.enabled_analysis_types,
             ),
+            // The proxy mode members, as resolved above.
+            vpc_endpoint,
+            nat_gateway_create_mappings,
+            proxy_settings,
+            transparent_filtering_nat_scope,
             status: crate::state::FIREWALL_PROVISIONING.to_string(),
             config_sync_state: crate::state::SYNC_IN_SYNC.to_string(),
             sync_states,

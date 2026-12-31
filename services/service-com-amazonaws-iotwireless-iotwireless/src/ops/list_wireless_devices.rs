@@ -213,9 +213,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             statistics,
         );
 
-        // A listing that served a page reports the token that continues it, empty when
-        // nothing follows; one that served no device reports none.
-        let next_token = crate::state::served_page_token(page.len(), next_token);
+        // The continuation token is the paginated output token: it is reported ONLY while a
+        // further page exists, so a terminal page carries no token member at all and a
+        // paginator that loops while the token is present terminates on it.
         Ok(ListWirelessDevicesOutput {
             next_token,
             wireless_device_list: Some(page),

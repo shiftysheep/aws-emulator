@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDevices
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDevices`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDevices::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the devices of the fleet this service publishes
+//! ([`crate::state::device_fleet`]) that every supplied filter selects, in ARN order, one
+//! page at a time, and writes nothing. The `nextToken` it emits is the device ARN the next
+//! page resumes from, so a resumed call continues exactly where the truncated page stopped.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +152,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDevices` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDevicesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDevices"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListDevicesErrorModeled::ServiceAccountException(
+                ServiceAccountException {
+                    message: Some("the Device Farm state store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // `arn` names the PROJECT the devices are listed for, and the model constrains it
+        // only to `^arn:aws:devicefarm:.+$` — so an ARN naming another Device Farm resource
+        // type reaches here, which is a bad argument, and a well-formed project ARN the
+        // store holds no project for is a missing entity. It narrows nothing by itself: the
+        // devices available to a project are the ones the service publishes to the account.
+        if let Some(arn) = input.arn.as_deref() {
+            if !crate::state::is_project_arn(arn) {
+                return Err(ListDevicesErrorModeled::ArgumentException(ArgumentException {
+                    message: Some(crate::state::invalid_arn_message(arn)),
+                })
+                .into());
+            }
+            if !state.lock().projects.contains_key(arn) {
+                return Err(ListDevicesErrorModeled::NotFoundException(NotFoundException {
+                    message: Some(crate::state::project_not_found_message(arn)),
+                })
+                .into());
+            }
+        }
+
+        // Every filter has to be one the service can apply before any device is selected:
+        // an attribute/operator pair the model does not give that attribute, or a value
+        // count its operator does not take, is a bad argument rather than a selection that
+        // matches nothing.
+        let filters = input.filters.unwrap_or_default();
+        if let Some(message) = filters
+            .iter()
+            .find_map(crate::state::device_filters::filter_refusal)
+        {
+            return Err(ListDevicesErrorModeled::ArgumentException(ArgumentException {
+                message: Some(message),
+            })
+            .into());
+        }
+
+        // Every token this operation hands out is the device ARN its page resumes from, so a
+        // token that is not one in FORM cannot have come from here: it is a bad argument,
+        // not a page, since seeking with it would answer from an arbitrary point in the
+        // fleet. The check is on the form only — a well-formed device ARN the fleet does not
+        // publish still resumes the scan from where that ARN sorts, which is what a
+        // resumable ARN-ordered page means.
+        let resume_from = match input.next_token {
+            None => String::new(),
+            Some(token) if crate::state::device_fleet::is_device_arn(&token) => token,
+            Some(token) => {
+                return Err(ListDevicesErrorModeled::ArgumentException(ArgumentException {
+                    message: Some(format!(
+                        "nextToken {token} is not a pagination token ListDevices issues"
+                    )),
+                })
+                .into());
+            }
+        };
+
+        // The fleet is published per region, exactly as every other Device Farm resource's
+        // ARN names the region it lives in.
+        let region = crate::state::request_region(ctx.parts());
+        let selected: Vec<(String, crate::state::device_fleet::FleetDevice)> =
+            crate::state::device_fleet::published_fleet(&region)
+                .into_iter()
+                .filter(|(arn, device)| {
+                    crate::state::device_filters::selects(device, arn, &filters)
+                })
+                .collect();
+        let (page, next_token) = crate::state::device_fleet::page_of(
+            &selected,
+            &resume_from,
+            crate::state::device_fleet::DEVICES_PAGE_SIZE,
+        );
+
+        Ok(ListDevicesOutput {
+            devices: Some(
+                page.iter()
+                    .map(|device| device.to_device(&region))
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

@@ -14,7 +14,7 @@
 //!
 //! The suites that call it: `dms_s3_full_load_task_run`,
 //! `dms_s3_full_load_target_listing`, `dms_s3_full_load_target_object_read` and
-//! `dms_s3_full_load_object_media_type`. Each keeps only what its OWN rule is about — the
+//! `dms_table_accounting`. Each keeps only what its OWN rule is about — the
 //! rows it is asserted over and the reads that rule is read through.
 //!
 //! It holds no `#[test]`: it is a module of this crate's one integration-test target, like

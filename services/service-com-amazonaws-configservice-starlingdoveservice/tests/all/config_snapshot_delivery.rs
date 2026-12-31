@@ -165,7 +165,12 @@ async fn await_settled_delivery(case: &str, emulator: &Emulator) -> Value {
     }
 }
 
-/// Every key the delivery bucket holds.
+/// The object `PutDeliveryChannel` leaves in the bucket it takes: Config's writability
+/// probe, written when the CHANNEL is established rather than by any delivery, so the
+/// assertions below about what a DELIVERY writes leave it out.
+const WRITABILITY_PROBE_FILE: &str = "ConfigWritabilityCheckFile";
+
+/// Every key the delivery bucket holds that a delivery wrote.
 async fn delivered_keys(case: &str, emulator: &Emulator, bucket: &str) -> Vec<String> {
     let listed = emulator
         .s3()
@@ -178,6 +183,7 @@ async fn delivered_keys(case: &str, emulator: &Emulator, bucket: &str) -> Vec<St
         .contents()
         .iter()
         .filter_map(|object| object.key().map(str::to_string))
+        .filter(|key| !key.ends_with(WRITABILITY_PROBE_FILE))
         .collect()
 }
 

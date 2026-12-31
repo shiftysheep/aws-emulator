@@ -149,13 +149,19 @@ fn reads_the_bounded_layer_name(operation: Option<&str>) -> bool {
 
 /// How this service quotes the expression of a `@pattern` requirement `operation` refused a
 /// value for: the 140-character reading's expression for a layer name where that operation
-/// reads it so, and the model's own text without the whole-value pair for everything else —
-/// including a clause [`as_published_constraint_for`] has already restated onto the unbounded
-/// spelling, which carries no whole-value pair to drop and so is quoted as written.
+/// reads it so, the published alternation for the tag operations' `Resource` label, whose
+/// predicate admits one resource type more than that alternation names
+/// ([`PUBLISHED_TAGGABLE_RESOURCE_PATTERN`]), and the model's own text without the whole-value
+/// pair for everything else — including a clause [`as_published_constraint_for`] has already
+/// restated onto the unbounded spelling, which carries no whole-value pair to drop and so is
+/// quoted as written.
 #[must_use]
 pub fn quoted_pattern_for(operation: Option<&str>, pattern: &str) -> String {
     if pattern == DECLARED_LAYER_NAME_PATTERN && reads_the_bounded_layer_name(operation) {
         return PUBLISHED_LAYER_NAME_PATTERN.to_string();
+    }
+    if pattern == DECLARED_TAGGABLE_RESOURCE_PATTERN {
+        return PUBLISHED_TAGGABLE_RESOURCE_PATTERN.to_string();
     }
     unanchored(pattern)
 }
@@ -163,6 +169,26 @@ pub fn quoted_pattern_for(operation: Option<&str>, pattern: &str) -> String {
 /// The number of characters the 140-character reading bounds a layer name at, published as
 /// that shape's `@length` maximum beside the grammar above.
 pub const PUBLISHED_LAYER_NAME_LENGTH: i64 = 140;
+
+/// The `@pattern` the `Resource` label of the three tag operations is DECLARED with — the
+/// acceptance predicate for that label, as this crate's overlay model states it
+/// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`).
+///
+/// Held as the KEY of the rendering below rather than as a check: the framework's own
+/// constraint walk judges a value against the member's schema, which carries this text.
+pub const DECLARED_TAGGABLE_RESOURCE_PATTERN: &str = r"^arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1}:\d{12}:(function:[a-zA-Z0-9-_]+(:(\$LATEST|[a-zA-Z0-9-_]+))?|layer:([a-zA-Z0-9-_]+)|code-signing-config:csc-[a-z0-9]{17}|event-source-mapping:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(capacity-provider|network-connector):[a-zA-Z0-9-_]{1,64}|runtime/[a-z0-9]([a-z0-9_.-]{0,126})?[a-z0-9])$";
+
+/// The expression a `Resource` constraint clause QUOTES, which is the alternation AWS's own
+/// refusals state: the same resource types, WITHOUT the runtime one and without the
+/// whole-value pair.
+///
+/// The predicate is wider than the published expression for this member, exactly as the
+/// compatibility filter's admitted set is wider than its published value set
+/// ([`super::accepted_runtimes`]): a RUNTIME is a taggable Lambda resource — its tags are
+/// written and read back — while the expression the service publishes for the label names the
+/// resource types it always did. A value outside the predicate is therefore refused quoting
+/// the published alternation, which is the requirement AWS states for it.
+pub const PUBLISHED_TAGGABLE_RESOURCE_PATTERN: &str = r"arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1}:\d{12}:(function:[a-zA-Z0-9-_]+(:(\$LATEST|[a-zA-Z0-9-_]+))?|layer:([a-zA-Z0-9-_]+)|code-signing-config:csc-[a-z0-9]{17}|event-source-mapping:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(capacity-provider|network-connector):[a-zA-Z0-9-_]{1,64})";
 
 /// [`PUBLISHED_LAYER_NAME_PATTERN`] as the expression a WHOLE value has to match, compiled
 /// once.
@@ -338,6 +364,86 @@ mod tests {
             assert_eq!(
                 stated, *expected,
                 "case {case:?}: expected the clause to quote {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: the `Resource` label of the tag operations is checked against the predicate the
+    /// overlay declares and refused quoting the expression the service publishes — which names
+    /// the same resource types bar the runtime one, so a value outside the predicate is told
+    /// the requirement AWS states for it.
+    #[test]
+    fn the_resource_predicate_admits_a_runtime_and_the_clause_quotes_the_published_set() {
+        let declared = ::regex::Regex::new(DECLARED_TAGGABLE_RESOURCE_PATTERN)
+            .expect("the declared expression compiles");
+        let published = ::regex::Regex::new(&format!("^(?:{PUBLISHED_TAGGABLE_RESOURCE_PATTERN})$"))
+            .expect("the published expression compiles");
+        // (case, the value, whether the predicate admits it, whether the published expression
+        // names it). The rows span the resource types the label addresses: one the published
+        // expression names too, the RUNTIME the predicate adds, the two runtime values outside
+        // the runtime name's own grammar, and a value no alternative admits.
+        let rows: &[(&str, &str, bool, bool)] = &[
+            (
+                "a function",
+                "arn:aws:lambda:us-west-2:000000000000:function:orders",
+                true,
+                true,
+            ),
+            (
+                "a layer",
+                "arn:aws:lambda:us-west-2:000000000000:layer:shared",
+                true,
+                true,
+            ),
+            (
+                "a runtime",
+                "arn:aws:lambda:us-west-2:000000000000:runtime/custom-base",
+                true,
+                false,
+            ),
+            (
+                "a runtime name carrying a character its grammar admits nowhere",
+                "arn:aws:lambda:us-west-2:000000000000:runtime/Custom-Base",
+                false,
+                false,
+            ),
+            (
+                "a runtime VERSION, which is not the runtime resource",
+                "arn:aws:lambda:us-west-2:000000000000:runtime/custom-base/version/1",
+                false,
+                false,
+            ),
+            (
+                "a resource type no alternative names",
+                "arn:aws:lambda:us-west-2:000000000000:alias:blue",
+                false,
+                false,
+            ),
+        ];
+        for (case, value, admitted, names) in rows {
+            assert_eq!(
+                declared.is_match(value),
+                *admitted,
+                "case {case:?}: expected the predicate to admit {value:?} = {admitted}, got {}",
+                declared.is_match(value)
+            );
+            assert_eq!(
+                published.is_match(value),
+                *names,
+                "case {case:?}: expected the published expression to name {value:?} = {names}, \
+                 got {}",
+                published.is_match(value)
+            );
+        }
+
+        // Whichever operation refused it, the clause quotes the published alternation — the
+        // predicate's own text, anchors and runtime branch included, is never stated.
+        for operation in [None, BOUNDED, TARGETED] {
+            let stated = quoted_pattern_for(operation, DECLARED_TAGGABLE_RESOURCE_PATTERN);
+            assert_eq!(
+                stated, PUBLISHED_TAGGABLE_RESOURCE_PATTERN,
+                "case {operation:?}: expected the published alternation to be quoted, got \
+                 {stated:?}"
             );
         }
     }

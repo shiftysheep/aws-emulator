@@ -101,6 +101,32 @@ pub async fn role_trust(
     role_arn: &str,
     principals: &[&str],
 ) -> RoleTrust {
+    role_trust_for_actions(
+        ctx,
+        region,
+        role_arn,
+        principals,
+        &[::service_common::iam_trust_policy::ASSUME_ROLE_ACTION],
+    )
+    .await
+}
+
+/// [`role_trust`] asked about every action the service performs on the role in the
+/// call it assumes it with, rather than about the assume alone.
+///
+/// A service that assumes a role WITH SESSION TAGS performs a further STS action on
+/// it in the same call (`sts:TagSession`), and a trust policy that withholds any one
+/// of them is a role that service cannot act as — so each action it performs is asked
+/// about, through the one evaluator every service shares
+/// (`service_common::iam_trust_policy::admits_service_principal_actions`), and the
+/// role admits the principal only when the document grants them all.
+pub async fn role_trust_for_actions(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    role_arn: &str,
+    principals: &[&str],
+    actions: &[&str],
+) -> RoleTrust {
     let Some(role_name) = iam_role_name(role_arn) else {
         return RoleTrust::Unanswered;
     };
@@ -119,8 +145,8 @@ pub async fn role_trust(
                 .and_then(::aws_sdk_iam::types::Role::assume_role_policy_document);
             let admitted = document.is_some_and(|document| {
                 principals.iter().any(|principal| {
-                    ::service_common::iam_trust_policy::admits_service_principal(
-                        document, principal,
+                    ::service_common::iam_trust_policy::admits_service_principal_actions(
+                        document, principal, actions,
                     )
                     .unwrap_or(false)
                 })
@@ -144,6 +170,43 @@ pub async fn role_trust(
             );
             RoleTrust::Unanswered
         }
+    }
+}
+
+/// Why the `roleArn` a managed capability runs as is not a role Amazon EKS can
+/// assume FOR that capability, or `None` when nothing IAM answered says so.
+///
+/// A capability's role is assumed by the plane that runs the capability, with the
+/// session tags that plane attaches, so the trust policy must let that principal
+/// perform every action of the assume ([`CAPABILITY_ROLE_TRUST_ACTIONS`]): a policy
+/// that grants only one of them is a role no capability could ever run as. The
+/// reading is the service's one reading ([`role_trust_for_actions`]); only the
+/// sentence differs, and it is the fixed one Amazon EKS answers this class with
+/// ([`capability_role_trust_policy_refusal`]).
+///
+/// A role IAM holds no record of draws that SAME sentence: a role Amazon EKS cannot
+/// assume for the capability is one refusal, and a caller cannot tell the two cases
+/// apart without a role it may not be allowed to read. As everywhere else in this
+/// module, an IAM this emulator could not ask grounds nothing, so silence refuses
+/// nothing.
+pub async fn capability_role_trust_refusal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    role_arn: &str,
+) -> Option<String> {
+    match role_trust_for_actions(
+        ctx,
+        region,
+        role_arn,
+        CAPABILITY_ROLE_PRINCIPALS,
+        CAPABILITY_ROLE_TRUST_ACTIONS,
+    )
+    .await
+    {
+        RoleTrust::Withholds | RoleTrust::NoSuchRole => {
+            Some(capability_role_trust_policy_refusal())
+        }
+        RoleTrust::Admits | RoleTrust::Unanswered => None,
     }
 }
 

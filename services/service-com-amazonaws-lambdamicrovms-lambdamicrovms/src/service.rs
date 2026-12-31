@@ -45,17 +45,26 @@
 //! ([`error_type_locator`]). That header belongs to the RESPONSE rather than to any
 //! modelled shape — no error shape of this model declares it, so no handler can set it —
 //! so it is completed at the two layers every response passes through: the per-operation
-//! wrapper `override_operation` hands back, for everything an operation answers, and the
-//! definition wrapper `definition` hands back, for a response no operation produced.
+//! wrapper `override_operation` hands back, for everything an operation of this service's OWN
+//! path space answers, and the definition wrapper `definition` hands back, for a response no
+//! operation produced. The operations bound to the tagging path space this model SHARES with
+//! the Lambda control plane name the bare shape instead, the form that endpoint answers for
+//! the very same URI ([`submitted_values`]).
 //!
-//! `override_operation` is taken for ONE further fact, stated in [`submitted_values`]: a
-//! constraint clause of this service quotes the value the REQUEST carried, which the
-//! wording seam cannot do because it is handed the violations alone.
+//! `override_operation` is taken for two further facts, stated in [`submitted_values`] and
+//! [`stated_refusals`]: a constraint clause of this service quotes the value the REQUEST
+//! carried, and states a constraint broken by a collection's ELEMENTS at the collection
+//! member — neither of which the wording seam can do, because it is handed the violations
+//! alone.
 
 /// How this service names, in `x-amzn-errortype`, the error shape a failure is refused
 /// with — the one form every failure of this service carries, whichever operation answered
 /// and whichever layer rendered it.
 pub mod error_type_locator;
+
+/// How this service STATES a constraint refusal whose clause is about a COLLECTION: where an
+/// element's broken constraint is reported, and which value that clause quotes.
+pub mod stated_refusals;
 
 /// Every modelled operation served so that a constraint clause quotes the value the REQUEST
 /// carried, rather than the framework's own shortened rendering of it.

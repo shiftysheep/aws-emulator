@@ -96,7 +96,8 @@
 //!
 //! * `ResourceNotFoundException` (HTTP 400) — a `logGroupIdentifiers` item names a log
 //!   group this account does not hold.
-//! * `InvalidParameterException` (HTTP 400) — a parameter is specified incorrectly: the
+//! * `InvalidParameterException` (HTTP 400) — a parameter is specified incorrectly: an item
+//!   of `logGroupIdentifiers` that is not a log group ARN this endpoint serves, the
 //!   two stream selectors together, a stream selector across several log groups, a
 //!   filter pattern that does not parse, or a value outside a modelled constraint.
 //! * `AccessDeniedException`, `InvalidOperationException`, `LimitExceededException`
@@ -215,8 +216,9 @@ impl<Eng: Send + Sync + 'static> StartLiveTail<Eng> {
         &self,
         protocol: &dyn ServerHttpProtocol,
         req: &Request,
+        region: &str,
     ) -> Result<Response, StartLiveTailErrorModeled> {
-        let (session, session_start) = self.open(protocol, req)?;
+        let (session, session_start) = self.open(protocol, req, region)?;
 
         // The body opens with the frame a client reads the OUTPUT shape out of, before any
         // frame of the session: `StartLiveTailResponse`'s only member is the stream itself,
@@ -275,6 +277,7 @@ impl<Eng: Send + Sync + 'static> StartLiveTail<Eng> {
         &self,
         protocol: &dyn ServerHttpProtocol,
         req: &Request,
+        region: &str,
     ) -> Result<
         (
             crate::state::live_tail::SessionHandle,
@@ -325,6 +328,17 @@ impl<Eng: Send + Sync + 'static> StartLiveTail<Eng> {
         let mut groups: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
         for identifier in &input.log_group_identifiers {
+            // Each item of `logGroupIdentifiers` is read as the log group ARN this surface
+            // takes, BEFORE anything is looked up: a bare name, an ARN of another partition or
+            // Region, and an ARN of another resource of this service each name no log group
+            // this endpoint could tail, so the item is refused as the parameter it is rather
+            // than resolved and reported missing
+            // ([`crate::state::log_group_arn_identifier_refusal`]).
+            if let Some(message) =
+                crate::state::log_group_arn_identifier_refusal(identifier, region)
+            {
+                return Err(invalid(message));
+            }
             let name = crate::state::log_group_name_from_identifier(identifier);
             let Some(group) = store.log_groups.get(name) else {
                 return Err(StartLiveTailErrorModeled::ResourceNotFoundException(
@@ -508,7 +522,10 @@ impl<Eng: Send + Sync + 'static> service_common::event_stream::EventStreamOperat
     ) -> BoxFuture<'r, Response> {
         Box::pin(async move {
             let protocol = svc.definition().protocol();
-            let response = match self.respond(protocol, req).await {
+            // The Region this session's log groups must live in, read off the request's own
+            // credential scope ([`crate::state::request_region`]).
+            let region = crate::state::request_region(ctx.parts());
+            let response = match self.respond(protocol, req, &region).await {
                 Ok(response) => response,
                 Err(error) => error_response(protocol, &error),
             };

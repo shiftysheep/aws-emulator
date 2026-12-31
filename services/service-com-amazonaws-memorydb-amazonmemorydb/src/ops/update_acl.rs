@@ -202,6 +202,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the MemoryDB store is unreachable on this engine",
             ));
         };
+        // THE IDENTIFIER'S RULE FIRST: a value no ACL name can ever be is refused as the
+        // parameter VALUE it is, in the one sentence every name of this kind is refused
+        // by, rather than reported as an ACL that happens to be missing.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::Acl,
+            &input.acl_name,
+        ) {
+            return Err(UpdateACLErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // Every name this request carries is folded the way the stores are keyed, so a
         // reference written in mixed case names the one resource. BOTH membership lists
         // are bounded and de-duplicated here, BEFORE the store is locked and before any
@@ -384,7 +398,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let clusters = state.clusters_using_acl(&acl_name);
         let minimum_engine_version = state.acl_minimum_engine_version(&user_names);
         let acl = &state.acls[&acl_name];
-        let response = acl.to_api(clusters, minimum_engine_version);
+        let response = acl.to_api(clusters, &minimum_engine_version);
         // The change this call made, recorded against the resource whose stored state
         // moved: an ACL's membership is held ONCE, on the ACL (`User$ACLNames` is
         // DERIVED from it), so a membership change is a change to the ACL. ONE EVENT

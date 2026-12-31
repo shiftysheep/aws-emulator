@@ -890,7 +890,7 @@ async fn the_documented_max_records_window_is_served_and_its_bounds_are_refused(
         );
         let message = text(&body, "Message");
         let expected = format!(
-            "Invalid value {max_records} for MaxRecords. Must be between {low} and {high}."
+            "Invalid value {max_records} for MaxRecords. Must be between {low} and {high}"
         );
         assert_eq!(
             message, expected,

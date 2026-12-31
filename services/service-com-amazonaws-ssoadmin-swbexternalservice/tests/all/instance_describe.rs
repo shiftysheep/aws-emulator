@@ -526,8 +526,9 @@ async fn a_described_instance_reports_only_the_members_the_service_holds_a_value
     /// The members every described instance carries, whatever kind it is and whatever phase
     /// it is read in: its identity and ownership, its lifecycle, the Regions it is enabled
     /// in, the encryption every instance has, the permission-set enablement every instance
-    /// has, and the instance view the response repeats as its `Instance` envelope.
-    const ALWAYS_REPORTED: [&str; 11] = [
+    /// has, the trusted-identity-propagation setting every instance has, and the instance
+    /// view the response repeats as its `Instance` envelope.
+    const ALWAYS_REPORTED: [&str; 12] = [
         "InstanceArn",
         "IdentityStoreId",
         "IdentityStoreArn",
@@ -538,6 +539,7 @@ async fn a_described_instance_reports_only_the_members_the_service_holds_a_value
         "Regions",
         "EncryptionConfigurationDetails",
         "PermissionSetsEnabled",
+        "SimplifiedTrustedIdentityPropagationEnabled",
         "Instance",
     ];
 

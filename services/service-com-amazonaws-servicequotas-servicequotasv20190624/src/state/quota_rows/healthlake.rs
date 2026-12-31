@@ -61,17 +61,14 @@ pub(in crate::state) fn healthlake_quotas() -> Vec<QuotaRow> {
             DATA_STORE_PLANE,
             10.0,
         ),
-        // The C-CDA file one SYNCHRONOUS conversion request may carry, which this service
-        // publishes MEASURED in megabytes rather than counted, at the limit a source
-        // available here states for this code. The sentence AWS publishes under the code is
-        // not among that data, so the row carries the form this service words its SOURCED
-        // size row with (`L-037097B2`, the combined size one job takes in) around the file
-        // this one measures, and it is replaced the moment its own sentence can be sourced
-        // (see the module header).
+        // The C-CDA input one SYNCHRONOUS conversion request may carry, which this service
+        // publishes MEASURED in megabytes rather than counted, at the limit and with the
+        // sentence a source available here states for this code — which words what is measured
+        // as the conversion request's INPUT.
         quota("Maximum C-CDA file size for sync conversion", 1.0)
             .code("L-89013F06")
             .unit("Megabytes")
-            .describe("The maximum size of a C-CDA file in a single synchronous conversion request."),
+            .describe("The maximum size of a C-CDA input in a synchronous conversion request."),
         quota("Rate of ValidateResource requests per data store", 1000.0)
             .code("L-A7AC6F3E")
             .describe(&format!(
@@ -81,13 +78,15 @@ pub(in crate::state) fn healthlake_quotas() -> Vec<QuotaRow> {
             )),
         // The per-ACCOUNT planes: the transformation PROFILES an account may hold, and the
         // rates of the transformation-profile listing path and the synchronous conversion
-        // path. The profile count is published at the limit a source available here states
-        // for its code; the sentence AWS publishes under that code is not among that data,
-        // and this service has no SOURCED counted row whose wording the class could be taken
-        // from — every sentence it states is a rate's or a size's — so the row publishes
-        // none rather than one worded here, and it carries one the moment its own sentence
-        // can be sourced (see the module header).
-        quota("Number of transformation profiles per account", 20.0).code("L-BDA4CDD8"),
+        // path. The profile count is published at the limit, as the hard limit and with the
+        // sentence a source available here states for its code: `Adjustable` is the member a
+        // client decides whether an increase can be asked for at all by, so it is published
+        // as that source states it rather than as the adjustable most rows of this catalog
+        // are.
+        quota("Number of transformation profiles per account", 20.0)
+            .code("L-BDA4CDD8")
+            .fixed()
+            .describe("The maximum number of transformation profiles per account."),
         // The per-data-store rate of the bulk-delete READ path, one more row of the rate
         // class above, published under the code, for the operation and at the limit a source
         // available here states for it.
@@ -117,6 +116,38 @@ pub(in crate::state) fn healthlake_quotas() -> Vec<QuotaRow> {
             ACCOUNT_PLANE,
             ACCOUNT_RATE,
         ),
+        // The transformation-profile READ and the transformation-job listing, two more rows
+        // of the rate class, each published under the code and with the name a source
+        // available here states for it; neither names a plane of its own, so each is counted
+        // on the account and carries the account-wide class's figure and sentence.
+        healthlake_rate(
+            "L-65C26560",
+            "Rate of GetDataTransformationProfile requests",
+            "GetDataTransformationProfile",
+            ACCOUNT_PLANE,
+            ACCOUNT_RATE,
+        ),
+        healthlake_rate(
+            "L-DD07DA73",
+            "Rate of ListDataTransformationJobs requests",
+            "ListDataTransformationJobs",
+            ACCOUNT_PLANE,
+            ACCOUNT_RATE,
+        ),
+        // The CSV planes of one transformation job: the size of one file it takes in, which
+        // this service publishes measured in megabytes, and the files that job may carry —
+        // each published under the code, with the name, in the unit and at the limit a source
+        // available here states for it. Neither plane's own sentence is among that data, and
+        // this service's sourced counted sentence is an account plane's rather than a job's,
+        // so the size row carries the form this service words its SOURCED size row with
+        // (`L-037097B2`, the combined size one job takes in) around what this one measures and
+        // the count row publishes none, each replaced the moment its own sentence can be
+        // sourced (see the module header).
+        quota("Size per CSV file in a transformation job", 50.0)
+            .code("L-6E92BF8D")
+            .unit("Megabytes")
+            .describe("The maximum size of a single source file in a bulk transformation job."),
+        quota("CSV files per transformation job", 20.0).code("L-D5D18989"),
     ]
 }
 

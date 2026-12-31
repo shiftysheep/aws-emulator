@@ -11,6 +11,16 @@
 //! versions) and the ARN and message helpers it reads; the recursive-loop bookkeeping kept
 //! on the record is [`crate::state::recursion`], which implements its own methods on it.
 
+/// WHICH qualifier of a function may carry a provisioned concurrency allocation — the overlap
+/// with another qualifier's allocation, and the weighted alias that carries none — lives in
+/// [`provisioned_qualifier`]; see the module's own header. Its rules are methods on the
+/// record, so a handler asks them of the record it resolved.
+pub mod provisioned_qualifier;
+pub use provisioned_qualifier::{
+    ALIAS_ON_PROVISIONED_VERSION_MESSAGE, VERSION_POINTED_BY_PROVISIONED_ALIAS_MESSAGE,
+    WEIGHTED_ALIAS_PROVISIONED_MESSAGE,
+};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
@@ -820,23 +830,20 @@ impl FunctionRecord {
     /// answers: "if you invoke a durable function using a name that already exists with the
     /// same payload, Lambda returns the existing execution instead of creating a duplicate."
     /// So a name this function already holds never starts a second execution and never
-    /// replaces the one held: the repeat is answered that execution's own ARN
-    /// ([`DurableExecutionStart::AlreadyStarted`]), whatever payload it carries — a second
-    /// payload describes nothing, because the execution it names is already running on the
-    /// input it was started with.
-    ///
-    /// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
-    /// `lambda.invoke-with-a-paused-execution-name-returns-it-and-starts-none` and
-    /// `lambda.invoke-with-paused-execution-name-returns-existing-execution`, where an
-    /// invocation naming an execution the function already holds is answered that execution's
-    /// `DurableExecutionArn` and starts none, rather than the
-    /// `DurableExecutionAlreadyStartedException` the member's own sentence describes for a
-    /// payload that differs.
+    /// replaces the one held, and what the repeat is ANSWERED with turns on the input it
+    /// carries: a repeat carrying the input the held execution was started with is that
+    /// execution's own ARN ([`DurableExecutionStart::AlreadyStarted`]), and a repeat carrying
+    /// any other input is [`DurableExecutionStart::NameAlreadyStarted`] — the name stands for
+    /// work the caller did not ask for, so it is reported as already taken rather than
+    /// silently answered for other work. That holds however the held execution stands: one
+    /// still open (waiting on a callback) and one already closed terminally are both an
+    /// execution the name is taken by.
     ///
     /// [`DurableExecutionStart::NameAlreadyStarted`] is the state the modelled
     /// `DurableExecutionAlreadyStartedException` describes — the name is taken within the
-    /// function and the execution holding it is not this caller's to be answered, which is a
-    /// name another TENANT holds
+    /// function by an execution this start is not a repeat of. It carries that execution's ARN
+    /// where the execution is the caller's own, and none where it is another TENANT's, since
+    /// nothing of that tenant's execution is this caller's to be told
     /// ([`FunctionRecord::start_durable_execution_for_tenant`]). A function already
     /// holding [`MAX_DURABLE_EXECUTIONS`] of them answers
     /// [`DurableExecutionStart::LimitExceeded`], the ceiling that keeps the map (and the
@@ -889,11 +896,16 @@ impl FunctionRecord {
             if held.tenant_id.as_deref() != tenant_id {
                 return DurableExecutionStart::NameAlreadyStarted(None);
             }
-            // The name is the execution's identity within the function, so a start under a name
-            // this tenant already holds is answered the execution already started whatever
-            // payload it carries: the repeat "returns the existing execution instead of
-            // creating a duplicate", and a second payload neither starts another execution nor
-            // redefines the input of the one that is already running.
+            // The name is the execution's identity within the function, and what a repeat is
+            // answered with turns on the INPUT it carries: a repeat carrying the input the
+            // execution was started with is that execution answered again, while a repeat
+            // carrying another input describes work the held name cannot stand for, so the
+            // name is reported as already taken by the execution it names.
+            if held.input_payload != payload {
+                return DurableExecutionStart::NameAlreadyStarted(Some(
+                    self.durable_execution_arn(held),
+                ));
+            }
             return DurableExecutionStart::AlreadyStarted(self.durable_execution_arn(held));
         }
         if self.durable_executions.len() >= MAX_DURABLE_EXECUTIONS {

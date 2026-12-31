@@ -6,16 +6,26 @@
 //! RULE, as the recorded data-plane responses of this service show it: a call addressed to
 //! a resource inside an AWS Supply Chain instance is answered in this order —
 //!
-//! 1. the request's IDENTIFIER labels and body members are held to the constraints the
+//! 1. the request's members are held to the constraints the
 //!    model declares for them, and a value outside one is `ValidationException` (HTTP 400)
 //!    naming that member. An `instanceId` or an `executionId` outside the modelled `UUID`
 //!    form is refused here: a value that is not of the form the service MINTS names nothing
-//!    it could authorize or look up;
+//!    it could authorize or look up. On the DATA LAKE routes the resource NAME labels are
+//!    held here too, which is what their recorded refusals show: a dataset listing whose
+//!    `namespace` label is outside that shape's expression is refused about that member even
+//!    when the `instanceId` it carries names no instance of the account;
 //! 2. the addressed INSTANCE is authorized, and an `instanceId` that names no instance of
-//!    the calling account is `AccessDeniedException` (HTTP 403) carrying the one sentence
-//!    this service states for that refusal
-//!    ([`crate::state::instance_authorization_failure_message`]);
-//! 3. only INSIDE an authorized instance is a resource NAME held to its own constraint. A
+//!    the calling account is `AccessDeniedException` (HTTP 403) carrying the sentence the API
+//!    SERVING the route states for that refusal — the data lake's own fixed sentence
+//!    ([`crate::state::DATA_LAKE_INSTANCE_DENIAL_MESSAGE`], asked through
+//!    [`data_lake_instance_refusal`]) on the data-lake routes, the data-integration sentence
+//!    naming the `instanceId` and the account
+//!    ([`crate::state::instance_authorization_failure_message`], asked through
+//!    [`instance_refusal`]) on the rest, and the ARN-addressed form of it
+//!    ([`crate::state::resource_authorization_failure_message`]) on the tagging routes, which
+//!    address their resource by a `resourceArn` rather than by an `instanceId`;
+//! 3. on the DATA-INTEGRATION routes, only INSIDE an authorized instance is a resource NAME
+//!    held to its own constraint. A
 //!    name addresses a resource WITHIN the instance, so it is only meaningful once the
 //!    instance is — which is why a caller naming no instance of its account is told that,
 //!    and not told to correct a resource name in a request that could not have been served
@@ -30,12 +40,19 @@
 //!    lake holds. A caller whose address names nothing is told THAT, not told to correct a
 //!    value of a request that could not have been served either way.
 //!
-//! The recorded refusals of the flow-execution routes pin both halves of that order: a call
+//! The recorded refusals of the flow-execution routes pin both halves of that order for the
+//! data-integration API: a call
 //! carrying a malformed `executionId` is refused about that member, while a call whose
 //! `flowName` is outside its modelled expression and whose `instanceId` names no instance of
 //! the account is refused as the authorization failure — the flow name is never mentioned.
 //! Both the single-run read and the listing of a flow's runs are recorded answering that
-//! way, so the order holds for the whole surface rather than for one route.
+//! way, so the order holds for that whole API rather than for one route. The data lake is
+//! recorded answering the mirror image: its dataset listing refuses a `namespace` outside the
+//! modelled expression about THAT member, for an `instanceId` naming no instance of the
+//! account — so on that API every modelled constraint of the request, name labels included,
+//! is judged at the boundary, before step 2. Which is why which labels a route holds back is
+//! a property of the API serving it ([`NAME_LABELS_KEPT_OFF_THE_WALK`]) rather than of
+//! whether the URI carries a name at all.
 //!
 //! A call that WRITES is answered by one further rule, which is about the addressed
 //! INSTANCE rather than about anything the request carries: an accepted deletion does not
@@ -51,9 +68,10 @@
 //! by it, is what makes that state observable.
 //!
 //! WHAT LIVES HERE is step 2 for the whole instance-scoped surface — the predicate every
-//! instance-scoped handler asks, [`instance_refusal`], which decides whether the addressed
-//! instance is one of this account's and states the one sentence the refusal carries — and
-//! step 3 for every route of that surface whose URI carries a resource NAME label: the
+//! instance-scoped handler asks ([`instance_refusal`] and its data-lake sibling
+//! [`data_lake_instance_refusal`]), which decides whether the addressed
+//! instance is one of this account's and states the sentence the refusal carries — and
+//! step 3 for every route that judges a resource NAME label after it: the
 //! constraint the label is held to once the instance is authorized
 //! ([`ResourceNameConstraint`]), and the clause it is refused with
 //! ([`resource_name_refusal`]). The boundary walk runs BEFORE any handler
@@ -77,28 +95,29 @@
 //! are those labels is not refused there at all — it is handed on, so the addressed instance is
 //! authorized before they are judged, which is the order this module exists for.
 //!
-//! The routes this covers are the ones that ask step 2 and address a resource of the
-//! authorized instance BY NAME, each holding back exactly the name labels ITS OWN URI
-//! carries: the four data-integration flow routes and the two flow-execution routes
-//! (`DataIntegrationFlowName`), the four data-lake namespace routes
-//! (`DataLakeNamespaceName`), and the five data-lake dataset routes — of which the four
-//! addressing ONE dataset carry both the namespace it lives in (`DataLakeNamespaceName`) and
-//! the dataset's own name (`DataLakeDatasetName`), while the listing of a namespace's
-//! datasets names no single dataset and so carries the namespace label alone
-//! (`DataLakeNamespaceName`). Every one of them asks step 2, so every one of them judges its
-//! name labels after it. A route whose only labels are identifiers the service mints (an
-//! `instanceId`, an `executionId`, an `eventId`) has no name to hold back; that each row of
+//! The routes this covers are the DATA-INTEGRATION ones that ask step 2 and address a
+//! resource of the authorized instance BY NAME, each holding back exactly the name labels ITS
+//! OWN URI carries: the four data-integration flow routes and the two flow-execution routes
+//! (`DataIntegrationFlowName`). Every one of them asks step 2, so every one of them judges
+//! its name labels after it. A route whose only labels are identifiers the service mints (an
+//! `instanceId`, an `executionId`, an `eventId`) has no name to hold back, and a DATA-LAKE
+//! route keeps its name labels ON the walk, so it holds none back either; that each row of
 //! the census below lists exactly the name labels the model's own `@http` URI spells for that
 //! route is held by
-//! [`tests::every_route_holds_back_exactly_the_name_labels_its_own_uri_carries`], and that no
-//! route this model publishes outside that census carries one at all by
+//! [`tests::every_route_holds_back_exactly_the_name_labels_its_own_uri_carries`], that every
+//! data-lake route's name labels are judged by the walk instead by
+//! [`tests::every_data_lake_name_label_is_judged_by_the_boundary_walk`], and that no other
+//! route this model publishes carries a name label at all by
 //! [`tests::a_route_whose_uri_names_no_resource_holds_nothing_back`].
 //!
 //! The TAGGING routes address their resource by an `AscResourceArn` rather than by URI
 //! labels, and an ARN of this service spells the instance the resource lives in — so they
 //! ask the same step 2 about that instance ([`arn_instance_refusal`]) before they look the
 //! addressed resource up, which is what makes a tag call and a read of the same resource
-//! report one refusal.
+//! report one refusal. Because the ARN is the whole address, that step covers an ARN naming
+//! the instance ITSELF and one naming nothing this account holds: those routes report the
+//! authorization outcome about the `resourceArn`, and confirm the existence of a resource
+//! only INSIDE an instance this account holds.
 //!
 //! A route carrying SEVERAL name labels judges them together ([`resource_name_refusals`]),
 //! in the order the model declares its members, so a request breaking more than one of them
@@ -109,11 +128,12 @@ use ::smithy_server_runtime::{Violation, ViolationKind};
 
 use crate::state::ComAmazonawsSupplychainGalaxypublicapigatewayState;
 
-/// The sentence an instance-scoped call is refused with when its `instanceId` names no
+/// The sentence an instance-scoped call of the DATA-INTEGRATION API is refused with when its
+/// `instanceId` names no
 /// instance of the calling account, or `None` for a call whose addressed instance IS one of
 /// this account's.
 ///
-/// This is step 2 of the order above, asked by every instance-scoped handler of this service
+/// This is step 2 of the order above, asked by every instance-scoped handler of that API
 /// before it looks the addressed resource up. The store is the only thing consulted: an
 /// instance this account holds is exactly an entry of
 /// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::instances`], whose records are all
@@ -128,7 +148,7 @@ pub(crate) fn instance_refusal(
     store: &ComAmazonawsSupplychainGalaxypublicapigatewayState,
     instance_id: &str,
 ) -> Option<String> {
-    if store.instances.contains_key(instance_id) {
+    if holds_instance(store, instance_id) {
         return None;
     }
     Some(crate::state::instance_authorization_failure_message(
@@ -136,37 +156,74 @@ pub(crate) fn instance_refusal(
     ))
 }
 
+/// The same step 2 for a route of the DATA LAKE API: the sentence that API refuses a call
+/// whose `instanceId` names no instance of the calling account with, or `None` for a call
+/// whose addressed instance IS one of this account's.
+///
+/// The DECISION is the one above — the store holds an instance of this account under that id,
+/// or it does not — and only the sentence differs, because the denial is worded by the API
+/// serving the route ([`crate::state::DATA_LAKE_INSTANCE_DENIAL_MESSAGE`]). Asked by every
+/// data-lake handler, so the namespace and dataset routes state one sentence between them.
+pub(crate) fn data_lake_instance_refusal(
+    store: &ComAmazonawsSupplychainGalaxypublicapigatewayState,
+    instance_id: &str,
+) -> Option<String> {
+    if holds_instance(store, instance_id) {
+        return None;
+    }
+    Some(crate::state::DATA_LAKE_INSTANCE_DENIAL_MESSAGE.to_string())
+}
+
+/// Whether `instance_id` names an instance of this account — the one decision every form of
+/// step 2 above makes, whichever sentence the API serving the route states for it.
+fn holds_instance(
+    store: &ComAmazonawsSupplychainGalaxypublicapigatewayState,
+    instance_id: &str,
+) -> bool {
+    store.instances.contains_key(instance_id)
+}
+
 /// The same step 2, for a call that addresses its resource by ARN rather than by an
-/// `instanceId` label: the sentence it is refused with when the ARN names a resource WITHIN
-/// an instance that is no instance of the calling account, or `None` when there is nothing
-/// to refuse about the instance.
+/// `instanceId` label: the sentence it is refused with when the ARN names no resource of an
+/// instance of the calling account, or `None` when there is nothing to refuse about the
+/// instance.
 ///
 /// An `AscResourceArn` of this service spells the instance the resource lives in
 /// ([`crate::state::tagged_resource`]), so a call carrying one is addressed to a resource
 /// inside an instance exactly as an instance-scoped route is, and the order above is the
 /// same: the instance is authorized before the resource within it is looked up. Which is
 /// why a namespace, dataset or flow ARN under an instance the store does not hold is the
-/// authorization failure, not the namespace's, the dataset's or the flow's own not-found —
-/// the refusal the read of that very resource answers with.
+/// authorization failure, not the namespace's, the dataset's or the flow's own not-found.
 ///
-/// An ARN naming the INSTANCE ITSELF addresses no resource inside an instance: the instance
-/// IS the resource the call addresses, and this service reports an id no instance of the
-/// account holds as that resource's own not-found ([`crate::ops::get_instance`]), so such an
-/// ARN has nothing refused here. Neither has an ARN whose resource portion names no resource
-/// kind this service mints, nor one of another account, which names no resource this
-/// emulator holds at all; both stay with the caller's not-found
-/// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::resource_not_found_message`]).
+/// The ARN is the WHOLE address of such a call, so this step covers two further ARNs the
+/// instance-scoped routes have no form of: one naming the INSTANCE ITSELF, whose existence is
+/// the very question the authorization answers, and one this service can read no resource of
+/// this account out of at all ([`crate::state::tagged_resource`] reads none) — an ARN of
+/// another account, or one whose resource portion names no resource kind this service mints.
+/// Both are refused here, because the sentence these routes state is about the `resourceArn`
+/// naming nothing of this account's ([`crate::state::resource_authorization_failure_message`])
+/// and covers exactly that. What stays a not-found is a resource missing INSIDE an instance
+/// this account holds: existence is reported only where the caller's own instance is the one
+/// addressed.
 pub(crate) fn arn_instance_refusal(
     store: &ComAmazonawsSupplychainGalaxypublicapigatewayState,
     resource_arn: &str,
 ) -> Option<String> {
-    let instance_id = match crate::state::tagged_resource(resource_arn)? {
-        crate::state::TaggedResource::Instance(_) => return None,
-        crate::state::TaggedResource::Namespace((instance_id, _))
-        | crate::state::TaggedResource::Dataset((instance_id, _, _))
-        | crate::state::TaggedResource::Flow((instance_id, _)) => instance_id,
+    let names_an_instance_of_this_account = match crate::state::tagged_resource(resource_arn) {
+        Some(
+            crate::state::TaggedResource::Instance(instance_id)
+            | crate::state::TaggedResource::Namespace((instance_id, _))
+            | crate::state::TaggedResource::Dataset((instance_id, _, _))
+            | crate::state::TaggedResource::Flow((instance_id, _)),
+        ) => holds_instance(store, &instance_id),
+        None => false,
     };
-    instance_refusal(store, &instance_id)
+    if names_an_instance_of_this_account {
+        return None;
+    }
+    Some(crate::state::resource_authorization_failure_message(
+        resource_arn,
+    ))
 }
 
 /// The sentence a call that asks to WRITE state addressed by an instance is refused with
@@ -399,7 +456,9 @@ type HeldBackRoute = (
 
 /// Every route of this service whose resource NAME labels are judged AFTER the addressed
 /// instance is authorized, and so kept off the boundary walk (`skip_validation` on its input
-/// type) — the routes the module header lists, each with the labels its URI carries.
+/// type) — the data-integration routes the module header lists, each with the labels its URI
+/// carries. A DATA LAKE route is not among them: that API judges its name labels at the
+/// boundary ([`DATA_LAKE_NAME_LABELS_ON_THE_WALK`]).
 ///
 /// This is what lets the clauses of those labels be restored into a refusal that happens
 /// before any handler runs ([`name_label_violations`]): the walk cannot state a constraint
@@ -438,6 +497,19 @@ const NAME_LABELS_KEPT_OFF_THE_WALK: &[HeldBackRoute] = &[
         crate::ops::types::LIST_DATA_INTEGRATION_FLOW_EXECUTIONS_INPUT_SCHEMA,
         &[("flowName", &DATA_INTEGRATION_FLOW_NAME)],
     ),
+];
+
+/// Every DATA LAKE route of this service, with the resource NAME labels its own URI carries:
+/// the labels the boundary walk judges, so a request breaking one is refused about that member
+/// before the addressed instance is authorized at all.
+///
+/// They are listed — rather than left implicit in the absence of a row above — because that is
+/// the half of the order this model cannot state: nothing on a generated schema says which API
+/// serves a route. Each row is held against its own input schema by
+/// [`tests::every_data_lake_name_label_is_judged_by_the_boundary_walk`], so a label taken off
+/// that walk again cannot stay listed here.
+#[cfg(test)]
+const DATA_LAKE_NAME_LABELS_ON_THE_WALK: &[HeldBackRoute] = &[
     (
         "CreateDataLakeNamespace",
         crate::ops::types::CREATE_DATA_LAKE_NAMESPACE_INPUT_SCHEMA,
@@ -625,11 +697,9 @@ mod tests {
     /// can neither claim a label a route's URI does not address its resource by nor drop one
     /// it does.
     ///
-    /// One row per listed route, so the cases span every name-label shape of this surface and
-    /// both label counts a URI of it carries: the routes addressing a resource directly under
-    /// an instance carry one, the four addressing a single data-lake dataset carry the
-    /// namespace they live in beside their own name, and the listing of a namespace's datasets
-    /// — which names no single dataset — carries the namespace alone. The expectation is read
+    /// One row per listed route, so the cases span both name-label member paths the
+    /// data-integration URIs spell (`name` on the flow routes, `flowName` on the
+    /// flow-execution ones). The expectation is read
     /// off the generated schema of THAT operation, so a model refresh that moves a label fails
     /// here rather than leaving the census behind.
     #[test]
@@ -661,13 +731,70 @@ mod tests {
         }
     }
 
+    /// RULE: a DATA LAKE route's resource NAME labels are judged by the boundary walk — its
+    /// member carries the constraint traits that walk reads, and the route holds nothing back —
+    /// so a request breaking one is refused about that member before the addressed instance is
+    /// authorized at all, which is the order that API is recorded answering in.
+    ///
+    /// One row per data-lake route, each held against THAT operation's own input schema, and
+    /// the rows span both label counts a data-lake URI carries: the namespace routes and the
+    /// dataset listing carry one name, the four addressing a single dataset carry the namespace
+    /// they live in beside the dataset's own name.
+    #[test]
+    fn every_data_lake_name_label_is_judged_by_the_boundary_walk() {
+        for (operation, schema, labels) in DATA_LAKE_NAME_LABELS_ON_THE_WALK {
+            let carried: Vec<String> = uri_labels(schema)
+                .into_iter()
+                .filter(|label| !MINTED_IDENTIFIER_LABELS.contains(&label.as_str()))
+                .collect();
+            let listed: Vec<String> = labels.iter().map(|(path, _)| (*path).to_string()).collect();
+            assert_eq!(
+                listed, carried,
+                "case {operation:?}: expected the name labels this route's URI carries \
+                 ({carried:?}), got {listed:?}"
+            );
+            for (path, constraint) in *labels {
+                let case = format!("{operation}${path}");
+                let member = reported_member(schema, path);
+                let traits = member
+                    .traits()
+                    .unwrap_or_else(|| panic!("case {case:?}: expected a member the walk judges"));
+                let length = traits
+                    .get(&LengthTrait::TRAIT_ID)
+                    .and_then(|held| held.as_any().downcast_ref::<LengthTrait>())
+                    .copied();
+                assert_eq!(
+                    length.map(|length| (length.min, length.max)),
+                    Some((Some(constraint.min_length), Some(constraint.max_length))),
+                    "case {case:?}: expected the walk to judge the modelled @length, got \
+                     {length:?}"
+                );
+                let pattern = traits
+                    .get(&PatternTrait::TRAIT_ID)
+                    .and_then(|held| held.as_any().downcast_ref::<PatternTrait>())
+                    .map(|declared| declared.regex);
+                assert_eq!(
+                    pattern,
+                    Some(constraint.pattern),
+                    "case {case:?}: expected the walk to judge the modelled @pattern, got \
+                     {pattern:?}"
+                );
+            }
+            let held = name_labels_kept_off_the_walk(operation);
+            assert!(
+                held.is_empty(),
+                "case {operation:?}: expected no held-back label, got {held:?}"
+            );
+        }
+    }
+
     /// The label an ARN-addressed route carries: a whole `AscResourceArn`, which SPELLS the
     /// instance the resource lives in rather than naming a resource of an instance already
     /// addressed, so those routes ask step 2 through [`arn_instance_refusal`] and hold no name
     /// label back.
     const ARN_LABEL: &str = "resourceArn";
 
-    /// Every route of this service the census does NOT list, with its own input schema: the
+    /// Every route of this service NEITHER table lists, with its own input schema: the
     /// routes addressed only by identifiers the service mints and the three addressed by an
     /// `AscResourceArn`.
     const ROUTES_OUTSIDE_THE_CENSUS: &[(&str, &::aws_smithy_schema::Schema)] = &[
@@ -717,10 +844,11 @@ mod tests {
     /// addressed solely by identifiers the service mints, or by a whole `AscResourceArn` —
     /// holds nothing back, and the census enumerates every route of this model that does.
     ///
-    /// The rows are every route the census leaves out, so the two tests together hold all 30
+    /// The rows are every route neither table above lists, so the three tests together hold
+    /// all 30
     /// routes this model publishes against their own `@http` URIs: a refresh that publishes a
-    /// name-labelled route would have to be listed in one table or the other, and listing it
-    /// here fails this test until the census covers it.
+    /// name-labelled route would have to be listed in one table or another, and listing it
+    /// here fails this test until one of them covers it.
     #[test]
     fn a_route_whose_uri_names_no_resource_holds_nothing_back() {
         for (operation, schema) in ROUTES_OUTSIDE_THE_CENSUS {

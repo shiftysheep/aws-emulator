@@ -45,8 +45,8 @@ use serde_json::json;
 
 use crate::quota_workflow::{
     call_count, client, codes_publishing, default_quotas, default_quotas_by_code, emulator,
-    published_row, served_facts, service_inventory, summed_resource_count, PublishedRow,
-    DESCRIPTION_MAX_LENGTH,
+    published_row, resource_count, served_facts, service_inventory, summed_resource_count,
+    PublishedRow, DESCRIPTION_MAX_LENGTH,
 };
 
 /// The ten catalogs whose rows this suite pins.
@@ -65,6 +65,7 @@ const SERVICE_CODES: &[&str] = &[
 
 /// The `AWS/Usage` DISPLAY names these services' usage is published under, which are the
 /// `Service` dimension of every metered row of their catalogs.
+const AMPLIFY_GEN3_USAGE: &str = "AmplifyGen3";
 const EMR_SERVERLESS_USAGE: &str = "EMR Serverless";
 const LOGS_USAGE: &str = "Logs";
 
@@ -94,7 +95,7 @@ fn rows() -> Vec<PublishedRow> {
         // amplifygen3 — two MEASURED quotas, in the two units this service publishes them in:
         // the timeout of one hosting-compute invocation in seconds, published as a HARD limit,
         // and the account's source upload storage in gigabytes over the five-minute window
-        // that row is published over.
+        // that row is published over, metered by the resource count of that storage.
         published_row(
             "amplifygen3",
             "L-2C5A1F23",
@@ -110,10 +111,14 @@ fn rows() -> Vec<PublishedRow> {
             50.0,
         )
         .unit("Gigabytes")
-        .period(5, "MINUTE"),
+        .period(5, "MINUTE")
+        .metered(resource_count(
+            AMPLIFY_GEN3_USAGE,
+            "TotalSourceUploadStorageGB",
+        )),
         // emr-serverless — the account's concurrency plane, metered by a resource count this
-        // service publishes SUMMED rather than taken at its largest, beside the flex plane at
-        // the same limit, which publishes no series this catalog can cite.
+        // service publishes SUMMED rather than taken at its largest, beside the FLEX plane at
+        // the same limit, metered by the flex series of the same shape.
         published_row(
             "emr-serverless",
             "L-D05C8A75",
@@ -126,7 +131,8 @@ fn rows() -> Vec<PublishedRow> {
             "L-1F2073CE",
             "Max concurrent flex vCPUs per account",
             16.0,
-        ),
+        )
+        .metered(summed_resource_count(EMR_SERVERLESS_USAGE, "vCPUFlex")),
         // inspector2 — a plane AWS publishes as NOT adjustable, beside the hard timeout of
         // amplifygen3 above.
         published_row("inspector2", "L-3CFEE10A", "Number of Suppression Rules", 500.0).fixed(),

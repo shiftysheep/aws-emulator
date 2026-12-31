@@ -33,6 +33,11 @@ service-common = { path = "../common" }
 # owns the transcript and the connection tokens a chat participant calls with, and its
 # own API has no call that creates a chat.
 service-com-amazonaws-connectparticipant-amazonconnectparticipantservicelambda = { workspace = true }
+# The event integration an `EVENT` integration association points at: Amazon AppIntegrations
+# owns that integration and the association a client makes of it, and its own API has no call
+# that creates such an association, so this service writes one through that service's own seam
+# (`state::event_integration_target`).
+service-com-amazonaws-appintegrations-amazonappintegrationservice = { workspace = true }
 # `hound`: the RIFF/WAVE container of the audio object a prompt is created from, and its
 # linear PCM and IEEE-float sample encodings, are read with this rather than by hand
 # (`state::prompt_audio`).
@@ -61,6 +66,11 @@ aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-toki
 # (`state::storage_encryption`). Only the generated client is needed — the emulator supplies
 # the transport.
 aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# `aws-sdk-customerprofiles`: a contact flow's Customer Profiles blocks read and write
+# profiles in the Customer Profiles domain the instance is integrated with, over the
+# emulator's in-process callback (`state::customer_profiles_blocks`). Only the generated
+# client is needed — the emulator supplies the transport.
+aws-sdk-customerprofiles = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

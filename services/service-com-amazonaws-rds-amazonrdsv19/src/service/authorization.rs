@@ -37,7 +37,7 @@
 //!
 //! Only the store LOOKUPS live here; neither the decision nor the sentence does.
 //!
-//! ## The action, and the resource it is judged over
+//! ## The action, the resource it is judged over, and that resource's tags
 //!
 //! The action is `rds:<OperationName>` ("Actions defined by Amazon RDS", IAM Service
 //! Authorization Reference), where the prefix is this service's `arnNamespace`
@@ -45,13 +45,29 @@
 //! covers every operation of it and nothing outside it.
 //!
 //! The resource is the one the REQUEST ADDRESSES ([`addressed_resource`]): the ARN of the
-//! database a request names at the member the model binds that resource's identifier to,
-//! which this Query wire carries as either "the user-supplied identifier or the Amazon
-//! Resource Name (ARN)" of it. Taking it from the request rather than from a stored record is
+//! resource a request names at the member the model binds that resource to
+//! ([`ADDRESSED_MEMBERS`]), which this Query wire carries as either "the user-supplied
+//! identifier or the Amazon Resource Name (ARN)" of it, or — where the member is documented as
+//! the resource's ARN itself — as that ARN. Taking it from the request rather than
+//! from a stored record is
 //! what lets the decision be taken BEFORE the resource is resolved, which is the order AWS
 //! takes it in: a caller no statement allows over that ARN is refused whether or not the
 //! database exists, so a refusal of the caller and the absence of a resource stay two
 //! different answers, and a grant scoped to one database does not reach a call about another.
+//!
+//! The CONDITION CONTEXT a request carries is the tags the addressed resource HOLDS, one
+//! `aws:ResourceTag/<key>` entry each ([`RESOURCE_TAG_PREFIX`], the global key family "compares
+//! the tag key-value pair that you specify in the policy with the key-value pair attached to
+//! the resource") and one entry under this service's OWN family for the resource type the ARN
+//! names ([`service_tag_family`], `rds:db-tag/<key>` for a DB instance): a statement's
+//! `Condition` over either family is then decided with the values
+//! the resource really carries, so a grant conditioned on a tag the addressed resource does not
+//! carry does not permit the call and a `Deny` so conditioned refuses it. The tags are read
+//! from the record this service already holds ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::resolve_tag_target`],
+//! the same resolution `ListTagsForResource` answers from), so the decision cannot drift from
+//! what a report of that resource's tags says. A request this gate resolved no resource ARN for
+//! carries no such value and publishes no key of those families: the gate does not know which
+//! resource the call is about, so nothing of it is declared answered.
 //!
 //! A request that addresses no single database of its own — a report over every instance, an
 //! account-wide read — is judged over [`EVERY_RESOURCE`], the resource IAM writes for such a
@@ -130,6 +146,13 @@ pub const EVERY_RESOURCE: &str = "*";
 /// branches on. A CLIENT fault, so the Query envelope reports it as `<Type>Sender</Type>`
 /// with HTTP 403 — the same code [`crate::scaffolded::Scaffolded::AccessDenied`] renders.
 pub const ACCESS_DENIED: &str = "AccessDenied";
+
+/// The condition key family the tags of the addressed resource are answered under:
+/// `aws:ResourceTag/<key>` "compares the tag key-value pair that you specify in the policy with
+/// the key-value pair attached to the resource" (AWS General Reference, global condition keys).
+/// This service publishes its OWN family beside it, named after the resource type
+/// ([`service_tag_family`]).
+const RESOURCE_TAG_PREFIX: &str = "aws:ResourceTag/";
 
 /// What a refusal names as the principal of a request whose session credential has already
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
@@ -233,6 +256,13 @@ pub fn authorize<Eng: Send + Sync + 'static>(
 ) -> Result<(), Denied> {
     let action = format!("{ACTION_PREFIX}:{operation}");
     let caller = caller(engine, ctx);
+    // The tags the addressed resource holds, read AFTER the two stores above and with this
+    // service's guard given up again before the decision is taken (see the module docs' lock
+    // order), and only for a request that addressed one resource.
+    let context = match resource {
+        Some(arn) => resource_tag_context(engine, ctx, arn),
+        None => Vec::new(),
+    };
     let documents = iam::prepare_documents(&caller.documents);
     let boundary = caller
         .boundary
@@ -244,23 +274,100 @@ pub fn authorize<Eng: Send + Sync + 'static>(
         boundary.as_deref(),
         &action,
         resource,
+        &context,
     )
 }
 
+/// The `aws:ResourceTag/<key>` and `rds:<type>-tag/<key>` entries the resource `arn` carries,
+/// one pair per tag stored on it, and none at all when this engine holds no state for this
+/// service or when `arn` names no resource of the request's own Region.
+///
+/// A READ of this service's own store, taken and given up again before the operation runs, so it
+/// changes nothing a later caller sees. A tag carrying no key addresses no condition key, and a
+/// tag carrying no value answers the empty string, which is the value such a tag has.
+fn resource_tag_context<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    arn: &str,
+) -> Vec<(String, String)> {
+    let Ok(region) = crate::state::request_region(ctx) else {
+        return Vec::new();
+    };
+    let Some(state) = crate::state::service_state(engine) else {
+        return Vec::new();
+    };
+    let store = state.lock();
+    let Ok(target) = store.resolve_tag_target(&region, arn) else {
+        return Vec::new();
+    };
+    let Some(tags) = store.tags_at(&target) else {
+        return Vec::new();
+    };
+    let service_family = service_tag_family(arn);
+    tags.iter()
+        .filter_map(|tag| {
+            let key = tag.key.as_deref().filter(|key| !key.is_empty())?;
+            let value = tag.value.clone().unwrap_or_default();
+            let mut entries = vec![(format!("{RESOURCE_TAG_PREFIX}{key}"), value.clone())];
+            // The same tag under this service's OWN key for the resource type it is attached
+            // to, which is the spelling an Amazon RDS policy written about a DB instance's or a
+            // DB cluster's tags uses ([`service_tag_family`]).
+            if let Some(family) = &service_family {
+                entries.push((format!("{family}{key}"), value));
+            }
+            Some(entries)
+        })
+        .flatten()
+        .collect()
+}
+
+/// This service's OWN resource-tag condition key family for the resource `arn` names, written up
+/// to the separator its members are named after: `rds:<resource type>-tag/`.
+///
+/// "Amazon RDS supports … `rds:<resource>-tag/<tag-key>`" (IAM Service Authorization Reference,
+/// condition keys for Amazon RDS): the family is named after the resource type as the ARN spells
+/// it — `rds:db-tag/<key>` for a DB instance, `rds:cluster-tag/<key>` for a DB cluster,
+/// `rds:pg-tag/<key>` for a DB parameter group — so one reading over the ARN's own resource-type
+/// field serves every family this service tags, and an ARN of a type this service keeps no
+/// records of carries none.
+fn service_tag_family(arn: &str) -> Option<String> {
+    let parsed = crate::state::parse_rds_resource_arn(arn)?;
+    crate::state::TaggedKind::from_arn_resource_type(parsed.resource_type)?;
+    Some(format!(
+        "{ACTION_PREFIX}:{}-tag/",
+        parsed.resource_type
+    ))
+}
+
 /// IAM's decision about `action` over `resource` — the ARN the request addressed, or every
-/// resource when `resource` is `None`.
+/// resource when `resource` is `None` — with `context` carrying the condition keys that
+/// resource answers for.
 fn decide(
     caller: &Caller,
     documents: &[iam::PreparedDocument],
     boundary: Option<&[iam::PreparedDocument]>,
     action: &str,
     resource: Option<&str>,
+    context: &[(String, String)],
 ) -> Result<(), Denied> {
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no such
-    // element, so the decision below rests on the action and the resource.
+    // element, so the decision below rests on the action, the resource and that resource's own
+    // condition keys.
     let judged = resource.unwrap_or(EVERY_RESOURCE);
-    let request = iam::Request::new(action, judged, &caller.principals);
+    let request = iam::Request::new(action, judged, &caller.principals).with_context(context);
+    // Only a request whose resource this gate resolved can declare the resource-tag families
+    // answered: for one judged over every resource the tags are not known, so a clause over a
+    // family stays undecided rather than being read as "the resource carries no such tag". The
+    // service's own family is the one named after the resource type the ARN carries
+    // ([`service_tag_family`]).
+    let service_family = resource.and_then(service_tag_family);
+    let mut published: Vec<&str> = Vec::new();
+    if resource.is_some() {
+        published.push(RESOURCE_TAG_PREFIX);
+        published.extend(service_family.as_deref());
+    }
+    let request = request.with_published_keys(&published);
     let identity_said = iam::identity_decision_prepared(documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
@@ -312,31 +419,111 @@ fn may_allow(
     resource.is_none() && iam::identity_may_allow_action(documents, action)
 }
 
-/// How this crate spells the ARN of one kind of database: `(region, identifier)` to the ARN
-/// Amazon RDS gives that database ([`crate::state::db_instance_arn`],
-/// [`crate::state::db_cluster_arn`]).
+/// How this crate spells the ARN of one kind of resource: `(region, identifier)` to the ARN
+/// Amazon RDS gives that resource ([`crate::state::db_instance_arn`],
+/// [`crate::state::db_cluster_arn`], [`crate::state::blue_green_deployment_arn`]).
 type ArnSpelling = fn(&str, &str) -> String;
 
-/// The members a request of this front door names the database it addresses by, each with
-/// this crate's own spelling of that database's ARN.
+/// What the value a member carries says about the resource the request addresses.
+///
+/// The model binds a resource to a member in one of two ways, and they read differently: a
+/// member documented as "the user-supplied identifier or the Amazon Resource Name (ARN)" names
+/// ONE kind of resource, so an identifier arriving on it is spelled into that kind's ARN, while a
+/// member documented as the resource's ARN itself carries the resource TYPE inside the value, so
+/// there is no kind to spell an identifier into.
+#[derive(Clone, Copy, Debug)]
+enum Addressed {
+    /// The member carries either form, with this crate's spelling of the kind it names.
+    IdentifierOrArn(ArnSpelling),
+    /// The member carries the ARN itself ("This value is an Amazon Resource Name (ARN)"): a
+    /// value that is no Amazon RDS ARN addresses no resource of this service, so the request is
+    /// judged over every resource and the operation refuses the value.
+    Arn,
+}
+
+impl Addressed {
+    /// The ARN the value `named` addresses, for a request signed for `region`, or `None` when
+    /// the value addresses no resource of this service.
+    ///
+    /// A value that is already an ARN of this service is judged as the ARN it is, so a request
+    /// naming a resource of another region or account is judged over THAT resource rather than
+    /// over one of this region's. Either way the identifier is folded to the case Amazon RDS
+    /// stores it in — identifiers are "stored as lowercase strings", and every other field of an
+    /// RDS ARN is already lowercase, so folding the whole value folds the identifier alone.
+    fn resource_arn(self, region: &str, named: &str) -> Option<String> {
+        let folded = named.to_ascii_lowercase();
+        if crate::state::parse_rds_resource_arn(&folded).is_some() {
+            return Some(folded);
+        }
+        match self {
+            Self::IdentifierOrArn(arn_of) => Some(arn_of(region, &folded)),
+            Self::Arn => None,
+        }
+    }
+}
+
+/// The members a request of this front door names the resource it addresses by, each with how
+/// the value arriving on it names that resource ([`Addressed`]).
 ///
 /// Source: the inputs of this model (`smithy_query(query="doc",
 /// shape="DescribeDBInstancesMessage",member="DBInstanceIdentifier")` reports "the
 /// user-supplied instance identifier or the Amazon Resource Name (ARN) of the DB instance",
-/// and `DescribeDBClustersMessage$DBClusterIdentifier` the same for a DB cluster). The ARN
-/// form is read wherever either member appears, because a value that IS an ARN of this
-/// service names the database it points at whichever operation carried it, and judging it as
-/// an identifier would judge the call over a database of this region that no request named.
-/// The two members are read in this order because a request carrying both (a DB instance
-/// created into a cluster) acts on the INSTANCE it names, which is the resource IAM judges
-/// such a call over.
-const DATABASE_MEMBERS: [(&str, ArnSpelling); 2] = [
-    (DB_INSTANCE_IDENTIFIER_MEMBER, crate::state::db_instance_arn),
+/// and `DescribeDBClustersMessage$DBClusterIdentifier` the same for a DB cluster;
+/// `SwitchoverBlueGreenDeploymentRequest$BlueGreenDeploymentIdentifier` is "the resource ID of
+/// the blue/green deployment", which the family's own reading also accepts as that
+/// deployment's ARN — [`crate::state::blue_green_deployment_identifier_of`]). The ARN
+/// form is read wherever any of these members appears, because a value that IS an ARN of this
+/// service names the resource it points at whichever operation carried it, and judging it as
+/// an identifier would judge the call over a resource of this region that no request named.
+///
+/// The last three carry the resource's ARN ITSELF, whichever family the resource belongs to:
+/// `ListTagsForResourceMessage$ResourceName` ("The Amazon RDS resource with tags to be listed.
+/// This value is an Amazon Resource Name (ARN)", the member its two sibling tag operations take
+/// their resource at), `StartActivityStreamRequest$ResourceArn` ("The Amazon Resource Name (ARN)
+/// of the DB cluster") and `ApplyPendingMaintenanceActionMessage$ResourceIdentifier` ("The RDS
+/// Amazon Resource Name (ARN) of the resource that the pending maintenance action applies to").
+/// A request addressing its resource that way is judged over that resource and with that
+/// resource's tags, exactly as one naming an identifier is: the member it arrived on does not
+/// change which resource the call is about.
+///
+/// The members are read in this order because a request carrying both database members (a DB
+/// instance created into a cluster) acts on the INSTANCE it names, which is the resource IAM
+/// judges such a call over.
+const ADDRESSED_MEMBERS: [(&str, Addressed); 6] = [
+    (
+        DB_INSTANCE_IDENTIFIER_MEMBER,
+        Addressed::IdentifierOrArn(crate::state::db_instance_arn),
+    ),
     (
         crate::state::DB_CLUSTER_IDENTIFIER_MEMBER,
-        crate::state::db_cluster_arn,
+        Addressed::IdentifierOrArn(crate::state::db_cluster_arn),
     ),
+    (
+        BLUE_GREEN_DEPLOYMENT_IDENTIFIER_MEMBER,
+        Addressed::IdentifierOrArn(crate::state::blue_green_deployment_arn),
+    ),
+    (RESOURCE_NAME_MEMBER, Addressed::Arn),
+    (RESOURCE_ARN_MEMBER, Addressed::Arn),
+    (RESOURCE_IDENTIFIER_MEMBER, Addressed::Arn),
 ];
+
+/// The member the tag operations name the resource they act on by, as this model spells it on
+/// the wire (`smithy_query(query="operation", operation="ListTagsForResource")`).
+const RESOURCE_NAME_MEMBER: &str = "ResourceName";
+
+/// The member the activity-stream operations name theirs by
+/// (`smithy_query(query="operation", operation="StartActivityStream")`).
+const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
+
+/// The member the pending-maintenance operations name theirs by
+/// (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")`).
+const RESOURCE_IDENTIFIER_MEMBER: &str = "ResourceIdentifier";
+
+/// The member a request names the blue/green deployment it addresses by, as this model spells
+/// it on the wire (`smithy_query(query="operation",
+/// operation="SwitchoverBlueGreenDeployment")`) — the member every operation of that family
+/// carries.
+const BLUE_GREEN_DEPLOYMENT_IDENTIFIER_MEMBER: &str = "BlueGreenDeploymentIdentifier";
 
 /// The member a request names the DB instance it addresses by, as this model spells it on the
 /// wire (`smithy_query(query="doc", shape="DescribeDBInstancesMessage",
@@ -344,14 +531,14 @@ const DATABASE_MEMBERS: [(&str, ArnSpelling); 2] = [
 /// [`crate::state::DB_CLUSTER_IDENTIFIER_MEMBER`], which is the DB cluster's.
 const DB_INSTANCE_IDENTIFIER_MEMBER: &str = "DBInstanceIdentifier";
 
-/// The ARN of the database `req` addresses, or `None` for a request that addresses no single
+/// The ARN of the resource `req` addresses, or `None` for a request that addresses no single
 /// one of them (a report over every instance, an account-wide read, a request about a
 /// resource of another kind).
 ///
 /// Read off the request's own form-encoded body through the Query wire's own reading of it,
-/// at the members this model binds a database identifier to ([`DATABASE_MEMBERS`]) — so the
+/// at the members this model binds a resource identifier to ([`ADDRESSED_MEMBERS`]) — so the
 /// decision rests on what the request stated and on nothing looked up, which is what lets it
-/// be taken before the database is resolved. A request whose credential scope names no AWS
+/// be taken before the resource is resolved. A request whose credential scope names no AWS
 /// region is judged over every resource instead: the region is half of every ARN this service
 /// mints, and such a request is refused for its scope by the operation that reads it.
 fn addressed_resource(
@@ -360,35 +547,19 @@ fn addressed_resource(
 ) -> Option<String> {
     let body = req.body().bytes()?;
     let region = crate::state::request_region(ctx).ok()?;
-    addressed_database(&region, body)
+    addressed_in(&region, body)
 }
 
-/// The ARN of the database the form-encoded body `body` names, for a request signed for
+/// The ARN of the resource the form-encoded body `body` names, for a request signed for
 /// `region` — the whole of the reading above, over the bytes alone.
-fn addressed_database(region: &str, body: &[u8]) -> Option<String> {
+fn addressed_in(region: &str, body: &[u8]) -> Option<String> {
     let pairs = ::aws_smithy_schema_server::parse_form_urlencoded(body);
-    DATABASE_MEMBERS.iter().find_map(|(member, arn_of)| {
-        pairs
+    ADDRESSED_MEMBERS.iter().find_map(|(member, addressed)| {
+        let (_, named) = pairs
             .iter()
-            .find(|(name, value)| name == member && !value.is_empty())
-            .map(|(_, named)| database_arn(region, *arn_of, named))
+            .find(|(name, value)| name == member && !value.is_empty())?;
+        addressed.resource_arn(region, named)
     })
-}
-
-/// The ARN the value `named` addresses, where `arn_of` is the ARN spelling of the kind of
-/// database the member it arrived on names.
-///
-/// A value that is already an ARN of this service is judged as the ARN it is, so a request
-/// naming a database of another region or account is judged over THAT database rather than
-/// over one of this region's. Either way the identifier is folded to the case Amazon RDS
-/// stores it in — identifiers are "stored as lowercase strings", and every other field of an
-/// RDS ARN is already lowercase, so folding the whole value folds the identifier alone.
-fn database_arn(region: &str, arn_of: ArnSpelling, named: &str) -> String {
-    let folded = named.to_ascii_lowercase();
-    match crate::state::parse_rds_resource_arn(&folded) {
-        Some(_) => folded,
-        None => arn_of(region, &folded),
-    }
 }
 
 /// The principal a request speaks for, and everything the decision is made from.
@@ -577,9 +748,20 @@ mod tests {
         action: &str,
         resource: Option<&str>,
     ) -> Result<(), Denied> {
+        decided_with(documents, action, resource, &[])
+    }
+
+    /// The decision over `documents` about `action` for a request that addressed `resource`
+    /// and carries `context` as that resource's condition keys.
+    fn decided_with(
+        documents: &[&str],
+        action: &str,
+        resource: Option<&str>,
+        context: &[(String, String)],
+    ) -> Result<(), Denied> {
         let caller = principal(documents);
         let prepared = iam::prepare_documents(&caller.documents);
-        decide(&caller, &prepared, None, action, resource)
+        decide(&caller, &prepared, None, action, resource, context)
     }
 
     /// RULE: a caller nothing readable bounds — the account's own published credential, a
@@ -611,7 +793,7 @@ mod tests {
                 let mut caller = principal(&documents);
                 unbind(&mut caller);
                 let prepared = iam::prepare_documents(&caller.documents);
-                let answered = decide(&caller, &prepared, None, action, None);
+                let answered = decide(&caller, &prepared, None, action, None, &[]);
                 assert_eq!(
                     answered.is_ok(),
                     permitted,
@@ -877,11 +1059,12 @@ mod tests {
         }
     }
 
-    /// RULE: the database a request is judged over is the one its input names at the member
-    /// the model binds a database identifier to, in either of the forms that member accepts —
-    /// the identifier or the ARN — and nothing at all for a request that names none.
+    /// RULE: the resource a request is judged over is the one its input names at the member
+    /// the model binds a resource to, in either of the forms that member accepts — the
+    /// identifier or the ARN, or the ARN alone where that is what the member carries — and
+    /// nothing at all for a request that names none.
     #[test]
-    fn the_addressed_database_is_the_one_the_request_names() {
+    fn the_addressed_resource_is_the_one_the_request_names() {
         let account = ::engine::emulator_account_id();
         let region = "us-east-1";
         // (case, the form-encoded body, the ARN the request is judged over)
@@ -914,10 +1097,60 @@ mod tests {
                 Some(format!("arn:aws:rds:{region}:{account}:cluster:fleet")),
             ),
             (
+                "a blue/green deployment named by its resource id",
+                "Action=SwitchoverBlueGreenDeployment&Version=2014-10-31\
+                 &BlueGreenDeploymentIdentifier=bgd-0123456789abcdef",
+                Some(format!(
+                    "arn:aws:rds:{region}:{account}:deployment:bgd-0123456789abcdef"
+                )),
+            ),
+            (
+                "a blue/green deployment named by ARN",
+                "Action=DeleteBlueGreenDeployment&Version=2014-10-31\
+                 &BlueGreenDeploymentIdentifier=arn%3Aaws%3Ards%3Aus-east-1%3A000000000000\
+                 %3Adeployment%3Abgd-0123456789abcdef",
+                Some(
+                    "arn:aws:rds:us-east-1:000000000000:deployment:bgd-0123456789abcdef"
+                        .to_string(),
+                ),
+            ),
+            (
                 "an instance created into a cluster, which names both",
                 "Action=CreateDBInstance&Version=2014-10-31&DBInstanceIdentifier=orders\
                  &DBClusterIdentifier=fleet&Engine=aurora-mysql&DBInstanceClass=db.r6g.large",
                 Some(format!("arn:aws:rds:{region}:{account}:db:orders")),
+            ),
+            (
+                "a tag report, which names its resource by ARN",
+                "Action=ListTagsForResource&Version=2014-10-31&ResourceName=\
+                 arn%3Aaws%3Ards%3Aus-east-1%3A000000000000%3Adb%3Aorders-green-ab12cd",
+                Some("arn:aws:rds:us-east-1:000000000000:db:orders-green-ab12cd".to_string()),
+            ),
+            (
+                "a tag write against a parameter group",
+                "Action=AddTagsToResource&Version=2014-10-31&ResourceName=\
+                 arn%3Aaws%3Ards%3Aus-east-1%3A000000000000%3Apg%3Afleet-params\
+                 &Tags.Tag.1.Key=owner&Tags.Tag.1.Value=platform",
+                Some("arn:aws:rds:us-east-1:000000000000:pg:fleet-params".to_string()),
+            ),
+            (
+                "an activity stream, which names its cluster by ARN",
+                "Action=StartActivityStream&Version=2014-10-31&ResourceArn=\
+                 arn%3Aaws%3Ards%3Aus-east-1%3A000000000000%3Acluster%3Afleet&Mode=async\
+                 &KmsKeyId=alias%2Faws%2Frds",
+                Some("arn:aws:rds:us-east-1:000000000000:cluster:fleet".to_string()),
+            ),
+            (
+                "a pending maintenance action, which names its resource by ARN",
+                "Action=ApplyPendingMaintenanceAction&Version=2014-10-31&ResourceIdentifier=\
+                 arn%3Aaws%3Ards%3Aus-east-1%3A000000000000%3Adb%3Aorders\
+                 &ApplyAction=system-update&OptInType=immediate",
+                Some("arn:aws:rds:us-east-1:000000000000:db:orders".to_string()),
+            ),
+            (
+                "a tag report whose ResourceName is no ARN at all",
+                "Action=ListTagsForResource&Version=2014-10-31&ResourceName=orders",
+                None,
             ),
             (
                 "a report over every instance",
@@ -938,13 +1171,140 @@ mod tests {
             ("no body at all", "", None),
         ];
         for (case, body, expected) in rows {
-            let actual = addressed_database(region, body.as_bytes());
+            let actual = addressed_in(region, body.as_bytes());
             assert_eq!(
                 actual.as_deref(),
                 expected.as_deref(),
                 "case {case:?}: expected the request judged over {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// RULE: a statement's `Condition` over `aws:ResourceTag/<key>` is decided with the tags the
+    /// ADDRESSED resource carries, so a grant conditioned on a tag that resource does not carry
+    /// permits nothing and a `Deny` so conditioned refuses the call; a request this gate
+    /// resolved no resource for publishes no key of the family, so such a clause stays undecided
+    /// there.
+    #[test]
+    fn a_tag_clause_is_decided_with_the_addressed_resources_own_tags() {
+        let deployment = format!(
+            "arn:aws:rds:us-east-1:{}:deployment:bgd-0123456789abcdef",
+            ::engine::emulator_account_id()
+        );
+        let action = format!("{ACTION_PREFIX}:SwitchoverBlueGreenDeployment");
+        let allow_under = |clause: &str| {
+            format!(
+                r#"{{"Statement":[{{"Effect":"Allow","Action":"rds:*","Resource":"*","Condition":{clause}}}]}}"#
+            )
+        };
+        let tagged = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            // Both spellings of the resource's tags, exactly as the gate answers them for an
+            // addressed resource: the global family and this service's own for the ARN's
+            // resource type.
+            pairs
+                .iter()
+                .flat_map(|(key, value)| {
+                    [
+                        (format!("{RESOURCE_TAG_PREFIX}{key}"), (*value).to_string()),
+                        (format!("rds:deployment-tag/{key}"), (*value).to_string()),
+                    ]
+                })
+                .collect()
+        };
+        // (case, the documents in force, the tags the addressed resource carries, permitted)
+        type TagRow = (&'static str, String, Vec<(String, String)>, bool);
+        let deny_over_stage = r#"{"Statement":[{"Effect":"Allow","Action":"rds:*","Resource":"*"},
+                        {"Effect":"Deny","Action":"rds:*","Resource":"*","Condition":
+                        {"StringEquals":{"aws:ResourceTag/stage":"prod"}}}]}"#;
+        let rows: &[TagRow] = &[
+            (
+                "the tag the grant requires, with the value it requires",
+                allow_under(r#"{"StringEquals":{"aws:ResourceTag/approval":"granted"}}"#),
+                tagged(&[("approval", "granted")]),
+                true,
+            ),
+            (
+                "the tag the grant requires carrying another value",
+                allow_under(r#"{"StringEquals":{"aws:ResourceTag/approval":"granted"}}"#),
+                tagged(&[("approval", "pending")]),
+                false,
+            ),
+            (
+                "a resource carrying no tag at all",
+                allow_under(r#"{"StringEquals":{"aws:ResourceTag/approval":"granted"}}"#),
+                Vec::new(),
+                false,
+            ),
+            (
+                "a resource carrying other tags only",
+                allow_under(r#"{"StringEquals":{"aws:ResourceTag/approval":"granted"}}"#),
+                tagged(&[("owner", "platform"), ("stage", "prod")]),
+                false,
+            ),
+            (
+                "a grant matching the tag by pattern",
+                allow_under(r#"{"StringLike":{"aws:ResourceTag/owner":"plat*"}}"#),
+                tagged(&[("owner", "platform")]),
+                true,
+            ),
+            (
+                "a grant requiring the tag to be present at all",
+                allow_under(r#"{"Null":{"aws:ResourceTag/approval":"false"}}"#),
+                tagged(&[("approval", "")]),
+                true,
+            ),
+            (
+                "a grant written under this service's own key family for the resource type",
+                allow_under(r#"{"StringEquals":{"rds:deployment-tag/approval":"granted"}}"#),
+                tagged(&[("approval", "granted")]),
+                true,
+            ),
+            (
+                "the same family requiring a value the resource does not carry",
+                allow_under(r#"{"StringEquals":{"rds:deployment-tag/approval":"granted"}}"#),
+                tagged(&[("approval", "pending")]),
+                false,
+            ),
+            (
+                "a wildcard allow with a tag-conditioned deny over the resource's own tag",
+                deny_over_stage.to_string(),
+                tagged(&[("stage", "prod")]),
+                false,
+            ),
+            (
+                "the same deny over a tag the resource does not carry",
+                deny_over_stage.to_string(),
+                tagged(&[("stage", "test")]),
+                true,
+            ),
+        ];
+        for (case, document, context, permitted) in rows {
+            let answered = decided_with(
+                &[document.as_str()],
+                &action,
+                Some(deployment.as_str()),
+                context,
+            );
+            assert_eq!(
+                answered.is_ok(),
+                *permitted,
+                "case {case:?}: expected permitted={permitted}, got {answered:?}"
+            );
+        }
+        // A request this gate resolved no resource for carries no resource tag and declares
+        // none: the clause is undecided, so the grant does not allow on its own — and the
+        // weaker question such a request is judged by is what then reaches the operation.
+        let undecided = decided_with(
+            &[allow_under(r#"{"StringEquals":{"aws:ResourceTag/approval":"granted"}}"#).as_str()],
+            &action,
+            None,
+            &[],
+        );
+        assert!(
+            undecided.is_ok(),
+            "case \"a request addressing no resource\": expected the grant of the action to reach \
+             the operation, got {undecided:?}"
+        );
     }
 
     /// RULE: a refusal of a request that addressed a database names that database, in the one

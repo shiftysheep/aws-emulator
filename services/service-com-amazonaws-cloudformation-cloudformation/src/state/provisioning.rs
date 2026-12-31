@@ -474,6 +474,10 @@ pub(super) mod iot_thing;
 /// ([`iot_topic_rule`]).
 pub(super) mod iot_topic_rule;
 mod lambda_alias;
+/// The CodeDeploy DEPLOYMENT that carries out a Lambda alias's traffic shift, for an alias
+/// whose declaration hands the shift to CodeDeploy with a `CodeDeployLambdaAliasUpdate`
+/// `UpdatePolicy` ([`codedeploy_alias_deployment`]).
+mod codedeploy_alias_deployment;
 mod lambda_event_invoke_config;
 /// `AWS::Lambda::EventSourceMapping`: the mapping a stack declares, created in AWS Lambda
 /// itself. Visible to the rest of this service's state because the type's NAME and the
@@ -589,6 +593,13 @@ mod step_functions_state_machine;
 /// provision them (the naming rules fit the alias's generated name to that service's bound,
 /// and the return-value rules name the two whose identity their create answers).
 pub(in crate::state) mod step_functions_versions_and_aliases;
+/// The two `AWS::WorkSpaces::*` types a stack declares — the CONNECTION ALIAS it redirects a
+/// client through and the IP ACCESS CONTROL GROUP it bounds a user's addresses with: created in
+/// Amazon WorkSpaces itself ([`workspaces_resources`]). Visible to the rest of this service's
+/// state because more than one module answers about those types (the identity in force is the
+/// one that service minted, the return-value catalogue publishes each type's attributes, and the
+/// replacement rules name the properties a resource of one cannot take anew).
+pub(in crate::state) mod workspaces_resources;
 
 /// Custom resources: the provider a template names in a resource's `ServiceToken`, the
 /// request CloudFormation sends it on every stack operation touching the resource, and the
@@ -1186,6 +1197,32 @@ pub struct StackProvenance {
     /// `RollbackStack`, `ContinueUpdateRollback`); `false` for every deployment of a submitted
     /// template, which is what `CreateStack`, `UpdateStack` and `ExecuteChangeSet` deploy.
     pub putting_back: bool,
+    /// The Lambda ALIASES of the template being deployed whose declaration hands their traffic
+    /// shift to a CodeDeploy DEPLOYMENT, with what each one's `UpdatePolicy` states
+    /// ([`crate::state::codedeploy_alias_update::DeclaredAliasUpdate`]).
+    ///
+    /// The walk reads it to decide how an alias's change is carried out AT ALL: such an alias
+    /// is not moved by CloudFormation — the deployment the policy asks for is what moves it,
+    /// and the resource's update is finished only when CodeDeploy reports that deployment
+    /// succeeded ([`codedeploy_alias_deployment`]).
+    ///
+    /// Read off the stack with the store locked ([`super::StoredStack::provenance`]) like every
+    /// other member here, so the walk is held to the policies the deployment in flight really
+    /// carries; EMPTY for a deployment that deploys RECORDS rather than declarations, which
+    /// holds no declaration to read a policy off.
+    pub alias_updates: Vec<super::codedeploy_alias_update::DeclaredAliasUpdate>,
+    /// The Auto Scaling GROUPS of the template being deployed whose `UpdatePolicy` states what
+    /// the update of the group itself does about its instances, with what each one's policy
+    /// states ([`crate::state::group_update_policy::DeclaredGroupUpdate`]).
+    ///
+    /// The walk reads it to decide what a changed group owes BESIDE its own configuration
+    /// change: a group whose policy asks for an instance refresh has one started in the owning
+    /// service for every change to the configuration it launches from, and a policy
+    /// CloudFormation refuses fails the group's update ([`instance_refresh`]).
+    ///
+    /// Read off the stack with the store locked, and EMPTY for a deployment that deploys
+    /// RECORDS rather than declarations, for the reason the alias updates above records.
+    pub group_updates: Vec<super::group_update_policy::DeclaredGroupUpdate>,
 }
 
 /// Whether THIS deployment is what puts back a resource whose change it could not carry
@@ -1428,6 +1465,13 @@ pub struct Stabilising {
     /// what ends its wait is the answer its provider PUTs to the request's `ResponseURL`
     /// rather than a read of an owning service. `None` for every other resource.
     pub provider_request: Option<custom_resource::ProviderRequest>,
+    /// The OPERATION of the owning service whose outcome ends this wait, where the change the
+    /// deployment asked for is carried out as an operation of that service's own rather than by
+    /// the call that answered: the CodeDeploy DEPLOYMENT moving a Lambda alias whose declaration
+    /// hands its traffic shift to CodeDeploy
+    /// ([`codedeploy_alias_deployment`]). `None` for every other resource, whose wait is that
+    /// service's answer about the resource itself.
+    pub awaited_operation: Option<String>,
 }
 
 /// What the service that owns a resource says about a resource it has CREATED: whether the
@@ -1698,6 +1742,12 @@ pub async fn advance_stabilisations_in(
                                 region,
                                 &barrier.physical_resource_id,
                                 declared.as_ref(),
+                                // The OPERATION of the owning service this wait is for, where
+                                // the change was carried out as one of its own
+                                // ([`super::stabilising::StabilisationBarrier::awaited_operation`]):
+                                // the CodeDeploy deployment moving a Lambda alias is the
+                                // deployment this pass asks about rather than the alias.
+                                barrier.awaited_operation.as_deref(),
                                 // Whether what the deployment that OPENED this wait asks for is
                                 // the configuration in force before a failed operation, which
                                 // is the question [`StackProvenance::putting_back`] answers at
@@ -2125,6 +2175,9 @@ impl ReplacedResource {
             physical_resource_id: self.physical_resource_id.clone(),
             reported_state: super::resource_status::DELETE_IN_PROGRESS.to_string(),
             provider_request: Some(self.as_provider_call().remembered(response_url)),
+            // What ends this wait is the provider's own answer, not an operation of an owning
+            // service ([`Stabilising::awaited_operation`]).
+            awaited_operation: None,
         }
     }
 }
@@ -2878,6 +2931,40 @@ pub fn declarations_in_flight(stack: &super::StoredStack) -> Declarations {
     match stack.pending_deployment.as_ref() {
         Some(deployment) => deployment.declarations.clone(),
         None => Declarations::new(),
+    }
+}
+
+/// The Lambda aliases of the operation IN FLIGHT on `stack` whose traffic shift its template
+/// hands to CodeDeploy ([`StackProvenance::alias_updates`]), or an EMPTY set for a deployment
+/// that deploys the stack's RECORDS rather than a template.
+///
+/// Read beside the declarations above and under the same lock, for the same reason.
+pub fn alias_updates_in_flight(
+    stack: &super::StoredStack,
+) -> Vec<super::codedeploy_alias_update::DeclaredAliasUpdate> {
+    match stack.pending_deployment.as_ref() {
+        Some(deployment) => deployment.alias_updates.clone(),
+        None => Vec::new(),
+    }
+}
+
+/// The Auto Scaling groups of the operation IN FLIGHT on `stack` whose `UpdatePolicy` states
+/// what the update of the group does about its instances ([`StackProvenance::group_updates`]),
+/// or an EMPTY set for a deployment that deploys the stack's RECORDS rather than a template.
+///
+/// Read beside the alias updates above and under the same lock, for the same reason.
+pub fn group_updates_in_flight(
+    stack: &super::StoredStack,
+) -> Vec<super::group_update_policy::DeclaredGroupUpdate> {
+    match stack.pending_deployment.as_ref() {
+        Some(deployment) => deployment.group_updates.clone(),
+        // A deployment that deploys the stack's RECORDS holds no declaration to read a policy
+        // off, and a record carries no resource attribute — so what governs it is the policy of
+        // the revision IN FORCE, which a rolled-back update has put back with the rest of the
+        // stack's configuration ([`super::StoredStack::group_update_policies`]). That is the
+        // policy the group's put-back is carried out under: the one the revision being put back
+        // declared, never the one the failed update submitted.
+        None => stack.group_update_policies.clone(),
     }
 }
 

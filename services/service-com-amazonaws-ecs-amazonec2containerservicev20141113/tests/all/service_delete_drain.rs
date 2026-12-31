@@ -248,8 +248,8 @@ async fn a_deleted_service_drains_with_its_task_sets_and_settles_on_the_clock() 
             assert_eq!(
                 string(task_set, "serviceArn", case),
                 format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/{}", row.name),
-                "case {case:?}: a task set reports the service ARN it stores, whichever \
-                 operation projects it, got {task_set}"
+                "case {case:?}: the task sets a delete projects name their service apart \
+                 from it, in the cluster-less form, got {task_set}"
             );
             assert_eq!(
                 string(task_set, "status", case),

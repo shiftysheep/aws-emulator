@@ -286,15 +286,21 @@ fn region_cases() -> Vec<RegionCase> {
             stored: json!({ "SnsCallerArn": SNS_CALLER_ARN, "SnsRegion": OTHER_REGION }),
         },
         RegionCase {
-            // The other delivery path: there is no Amazon SNS integration to resolve a Region
-            // for, so nothing is added.
-            case: "an End User Messaging caller, which is not an Amazon SNS integration",
+            // The other delivery path resolves its Region the same way, and its own member
+            // states the rule: "If you omit this parameter, Amazon Cognito uses the same
+            // Region as your user pool"
+            // (`smithy_query(query="shape",shape="EumsSmsConfigurationType")`).
+            case: "an End User Messaging caller, whose Region is the pool's own",
             region: REGION,
             sent: json!({
                 "EumsSms": { "CallerArn": EUMS_CALLER_ARN, "OriginationIdentity": "+15550100" }
             }),
             stored: json!({
-                "EumsSms": { "CallerArn": EUMS_CALLER_ARN, "OriginationIdentity": "+15550100" }
+                "EumsSms": {
+                    "CallerArn": EUMS_CALLER_ARN,
+                    "OriginationIdentity": "+15550100",
+                    "Region": REGION
+                }
             }),
         },
         RegionCase {

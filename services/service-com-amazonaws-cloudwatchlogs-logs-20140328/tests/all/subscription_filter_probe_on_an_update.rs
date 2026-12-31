@@ -15,9 +15,9 @@
 //! The rows differ along what the rule generalises over, how the grant that served the first put
 //! stopped being in force: replaced by a document covering another action of the destination's own
 //! service, replaced by one that denies the write outright, and deleted so the role's policy set is
-//! empty again. Each row's refusal carries this service's one fixed sentence for the kind of stream
-//! the destination names, whichever of those withheld the write — it reports nothing of the
-//! decision behind it. Each row then has
+//! empty again. Each row's refusal names the write that was withheld and the rule that withheld it,
+//! so the two revocations that leave the write uncovered read differently from the one that denies
+//! it outright. Each row then has
 //! the grant restored, which serves the identical put and applies the update, so the reading taken
 //! before the refusal is not a reading that could never move.
 //!
@@ -32,7 +32,8 @@ use crate::delivery_identity_authorization::statement;
 use crate::delivery_role_trust_spellings::trust;
 use crate::harness::error_code;
 use crate::subscription_filter_delivery_test_sentence::{
-    role_arn, DELIVERY_ACTION, FIXED_SENTENCE, INVALID_PARAMETER, SERVICE_PRINCIPAL,
+    no_identity_policy_allows, role_arn, withheld_sentence, DELIVERY_ACTION, IDENTITY_EXPLICIT_DENY,
+    INVALID_PARAMETER, SERVICE_PRINCIPAL,
 };
 use crate::subscription_fan_out::{stream_arn, Emulator, LOGS_TARGET_PREFIX};
 
@@ -95,10 +96,15 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The whole message the row's refusal carries: one fixed sentence, whichever document withheld the
-/// write.
-fn expected_message() -> &'static str {
-    FIXED_SENTENCE
+/// The whole message the row's refusal carries: the record the service could not deliver, closed by
+/// the rule that withheld the write — a statement denying it outright, or no document covering it at
+/// all.
+fn expected_message(row: &Row) -> String {
+    let reason = match row.revocation {
+        Revocation::ReplacedByADeny => IDENTITY_EXPLICIT_DENY.to_string(),
+        Revocation::ReplacedByAnotherAction | Revocation::Deleted => no_identity_policy_allows(),
+    };
+    withheld_sentence(&role_name(row.name), &stream_name(row.name), &reason)
 }
 
 /// RULE: the probe is made by EVERY put against what is in force at that put, and a put nothing
@@ -188,9 +194,9 @@ async fn a_refused_update_leaves_the_stored_filter_and_the_destination_untouched
             }
         }
 
-        // The identical put, carrying a changed pattern, is now refused with this service's own
-        // fixed sentence — the one it answers every test delivery it could not make with.
-        let expected = expected_message();
+        // The identical put, carrying a changed pattern, is now refused: the record the service
+        // could not deliver, closed by the rule that withheld the write.
+        let expected = expected_message(row);
         let (status, answered) = aws
             .call(
                 "logs",
@@ -205,7 +211,7 @@ async fn a_refused_update_leaves_the_stored_filter_and_the_destination_untouched
                 error_code(&answered).as_str(),
                 answered["message"].as_str().unwrap_or_default(),
             ),
-            (400, INVALID_PARAMETER, expected),
+            (400, INVALID_PARAMETER, expected.as_str()),
             "case {case:?}: expected 400 ({INVALID_PARAMETER}, {expected:?}), got {status} \
              {answered}"
         );

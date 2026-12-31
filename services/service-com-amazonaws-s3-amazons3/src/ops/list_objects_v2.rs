@@ -334,6 +334,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state is read off the same clock reading rather than off one per entry.
         let answered_at = ::std::time::SystemTime::now();
 
+        // The page bound this request asks for has to be one a page can be bounded by. The
+        // value is judged HERE rather than at the boundary because the refusal carries
+        // members of its own — the `<ArgumentName>` / `<ArgumentValue>` pair naming the
+        // parameter and the value as sent — see
+        // [`crate::service::wire::rejected_max_keys`], which is where the request's own query
+        // is read and which withholds such a value from the codec, and
+        // [`crate::state::max_keys_refusal`], which is the sentence S3 states for each way a
+        // value fails — one pair for every listing of what a bucket holds.
+        //
+        // Judged BEFORE the encoding method below: a listing carrying an unusable page bound
+        // beside an unusable encoding type is refused for the page bound (recorded behaviour on
+        // every listing that binds the pair), so a caller fixing what the refusal names gets
+        // past it.
+        if let Some((value, fault)) = crate::service::wire::rejected_max_keys(
+            ctx.parts(),
+            super::types::LIST_OBJECTS_V2_INPUT_SCHEMA,
+        ) {
+            let (argument, message) =
+                crate::state::max_keys_refusal(crate::state::MaxKeysListing::Objects, fault);
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                argument,
+                Some(&value),
+                message,
+            ));
+        }
+
         // `encoding-type` names the ONE value the model's `EncodingType` enum declares
         // (`url`), and the boundary refuses anything else before this handler runs; this
         // guard is what keeps a listing from answering 200 with its keys written verbatim
@@ -348,27 +374,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::INVALID_ENCODING_METHOD_MESSAGE,
                 ));
             }
-        }
-
-        // The page bound this request asks for has to be one a page can be bounded by. The
-        // value is judged HERE rather than at the boundary because the refusal carries
-        // members of its own — the `<ArgumentName>` / `<ArgumentValue>` pair naming the
-        // parameter and the value as sent — see
-        // [`crate::service::wire::rejected_max_keys`], which is where the request's own query
-        // is read and which withholds such a value from the codec, and
-        // [`crate::state::max_keys_refusal`], which is the sentence S3 states for each way a
-        // value fails — one pair for every listing of what a bucket holds.
-        if let Some((value, fault)) = crate::service::wire::rejected_max_keys(
-            ctx.parts(),
-            super::types::LIST_OBJECTS_V2_INPUT_SCHEMA,
-        ) {
-            let (argument, message) =
-                crate::state::max_keys_refusal(crate::state::MaxKeysListing::Objects, fault);
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                argument,
-                Some(&value),
-                message,
-            ));
         }
 
         // `MaxKeys` publishes no range of its own and a value that bounds no page is refused

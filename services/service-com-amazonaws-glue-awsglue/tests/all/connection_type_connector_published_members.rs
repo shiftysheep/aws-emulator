@@ -25,7 +25,6 @@
 
 use fancy_regex::Regex;
 use serde_json::{json, Value};
-use service_com_amazonaws_glue_awsglue::state::is_published_rest_connector;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{emulator, ok, string_list};
@@ -247,46 +246,26 @@ const AUTHENTICATION_ROWS: &[AuthenticationRow] = &[
 /// How the catalog words what each authentication type IS, in the `AllowedValues` of the
 /// `AuthenticationType` property of `connection_type`.
 ///
-/// The credentials a CONNECTOR defines the keys of are words the connector's own catalog
-/// records where it records any — the credential that connector authenticates with, named as
-/// the kind of authentication it is — so the wording is read per connection type and not per
-/// kind alone.
+/// A mechanism is named by the VALUE it is written as, followed by what it is: one mechanism
+/// is named one way wherever this document names it, whether the type is published by the
+/// protocol its connector speaks or under a vendor id of its own.
 ///
 /// A connector whose OWN catalog records an account of a mechanism publishes that account —
-/// a provider that names the credential it issues names the mechanism after it — and every
-/// other type is published with the account the catalog carries for the value: the value's own
-/// spelling followed by what it is for a type published BY THE PROTOCOL its connector speaks,
-/// whose document writes every mechanism as the value spells it, and the word the catalog names
-/// the mechanism by for a type published under a vendor id of its own.
+/// a provider that names the credential it issues names the mechanism after it — so the
+/// wording is read per connection type and not per kind alone.
 ///
 /// ONE copy, shared: `crate::connection_type_authentication_descriptor` walks every entry of
 /// the catalog against the same wording, so neither suite can expect a different one.
 pub fn published_wording(connection_type: &str, authentication_type: &str) -> &'static str {
-    if is_published_rest_connector(connection_type) {
-        return match authentication_type {
-            "CUSTOM" => "CUSTOM Authentication",
-            "OAUTH2" => "OAUTH2 Authentication",
-            "BASIC" => "BASIC Authentication",
-            "IAM" => "IAM Authentication",
-            other => panic!("the catalog publishes no other authentication type, got {other}"),
-        };
-    }
     match (connection_type, authentication_type) {
         // The work-tracking platform names the mechanism after the personal access token its
         // accounts issue, and the business-intelligence platform ends its own account of the
-        // OAuth2 mechanism with a full stop. The store platform and the product-analytics
-        // platform write the mechanism as the VALUE spells it, as a protocol-published
-        // connector's document does, though each is published under a vendor id of its own.
+        // OAuth2 mechanism with a full stop.
         ("ASANA", "CUSTOM") => "PAT Authentication",
         ("DOMO", "OAUTH2") => "OAUTH2 Authentication.",
-        ("WOOCOMMERCE", "CUSTOM") => "CUSTOM Authentication",
-        ("MIXPANEL", "BASIC") => "BASIC Authentication",
-        (_, "CUSTOM") => "Custom Authentication",
+        (_, "CUSTOM") => "CUSTOM Authentication",
         (_, "OAUTH2") => "OAUTH2 Authentication",
-        // An account's own user name and password are published as the WORD the kind is named
-        // by rather than as the value's own spelling, which is also the label the value is
-        // published under.
-        (_, "BASIC") => "Basic Authentication",
+        (_, "BASIC") => "BASIC Authentication",
         (_, "IAM") => "IAM Authentication",
         (_, other) => {
             panic!("the catalog publishes no other authentication type, got {other}")
@@ -294,19 +273,13 @@ pub fn published_wording(connection_type: &str, authentication_type: &str) -> &'
     }
 }
 
-/// The label the catalog publishes one authentication type under: the word an account's own
-/// credentials are named by, and the value as written for every other kind.
+/// The label the catalog publishes one authentication type under: the value as written, which
+/// is the only name such a value has.
 ///
-/// The label and the ACCOUNT of a mechanism are published together, so a connector whose own row
-/// records its provider's account of a mechanism names that mechanism as that account spells it
-/// — the value as written — rather than by the catalog's own word for it.
-pub fn published_label(connection_type: &str, authentication_type: &str) -> String {
-    let named_by_the_value =
-        published_wording(connection_type, authentication_type).starts_with(authentication_type);
-    match authentication_type {
-        "BASIC" if !named_by_the_value => "Basic".to_string(),
-        other => other.to_string(),
-    }
+/// The label and the ACCOUNT of a mechanism are published together, so every mechanism is
+/// named as the value spells it rather than by a word of the catalog's own.
+pub fn published_label(_connection_type: &str, authentication_type: &str) -> String {
+    authentication_type.to_string()
 }
 
 /// The authentication types a read publishes are the ones that connector is reached with, each

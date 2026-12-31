@@ -273,7 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // name that resolves to no lens at all is reported as the missing lens.
             None => {
                 let missing = if crate::state::is_published_official_lens(&input.lens_alias) {
-                    crate::state::lens_share_not_found(&input.lens_alias, &input.share_id)
+                    crate::state::share_not_found(&input.share_id)
                 } else {
                     crate::state::unknown_lens_not_found(&input.lens_alias)
                 };
@@ -294,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // belonging to no share.
         if store.remove_lens_share(&lens_id, &input.share_id).is_none() {
             return Err(DeleteLensShareErrorModeled::ResourceNotFoundException(
-                crate::state::lens_share_not_found(&input.lens_alias, &input.share_id),
+                crate::state::share_not_found(&input.share_id),
             )
             .into());
         }

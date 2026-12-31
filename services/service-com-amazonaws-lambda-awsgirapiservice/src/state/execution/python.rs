@@ -781,6 +781,30 @@ pub struct GuestEnvironment {
     pub console: Option<Arc<dyn GuestConsole>>,
     /// The NETWORK the requests this run sends itself travel on ([`GuestNetwork`]).
     pub network: Option<Arc<dyn GuestNetwork>>,
+    /// The WRITABLE FILESYSTEMS the caller MOUNTED into this run's environment beside the one
+    /// writable directory of its own storage, each at its own absolute path.
+    ///
+    /// They are served out of the environment's own storage
+    /// ([`super::guest_ephemeral`]), so a program reads and writes under a mount point exactly
+    /// as it does under the storage root, and each is a directory of the environment from the
+    /// moment it stands rather than one that appears when something writes there. A reading of
+    /// one reports the filesystem it IS — its own size and its own device, so a program asking
+    /// whether the mount point is a mount of its own is told it is. Empty for an invocation of a
+    /// FUNCTION, whose environment has the one writable directory Lambda gives it and no mount
+    /// of its own.
+    pub mounted_storage: Vec<MountedStorage>,
+}
+
+/// ONE writable filesystem a caller mounted into a run's environment
+/// ([`GuestEnvironment::mounted_storage`]).
+#[derive(Debug, Clone)]
+pub struct MountedStorage {
+    /// The absolute path it is mounted at.
+    pub path: String,
+    /// How large that filesystem IS, in bytes, which is what a filesystem reading of a path on
+    /// it reports. What it may really hold of this host is the run's own storage allowance,
+    /// exactly as the environment's own storage is bounded.
+    pub size_bytes: u64,
 }
 
 /// Written by hand rather than derived: every seam here is a live object of the caller's, and
@@ -792,6 +816,7 @@ impl ::std::fmt::Debug for GuestEnvironment {
             .field("programs", &self.programs.is_some())
             .field("console", &self.console.is_some())
             .field("network", &self.network.is_some())
+            .field("mounted_storage", &self.mounted_storage)
             .finish()
     }
 }
@@ -804,7 +829,16 @@ impl GuestEnvironment {
             programs: programs.map(Arc::clone),
             console: None,
             network: None,
+            mounted_storage: Vec::new(),
         }
+    }
+
+    /// The same environment, with the writable filesystems `mounted` mounted into it
+    /// ([`Self::mounted_storage`]).
+    #[must_use]
+    pub fn mounting(mut self, mounted: Vec<MountedStorage>) -> Self {
+        self.mounted_storage = mounted;
+        self
     }
 
     /// The same environment, with `console` watching what the run writes.
@@ -935,7 +969,9 @@ impl Prepared {
         // What a CHILD PROCESS of this environment reports the machine it runs on to be, written
         // before any of the function's own code is read ([`Session::stands_on`]).
         session.stands_on(request);
-        let input = match runtime_input(request, &session, storage_root) {            Ok(input) => input,
+        let input = match runtime_input(request, &session, storage_root, &environment.mounted_storage)
+        {
+            Ok(input) => input,
             Err(error) => {
                 return Err(Box::new(settled(
                     Completion::Internal(error),
@@ -2648,6 +2684,7 @@ fn runtime_input(
     request: &Run<'_>,
     session: &Session,
     storage_root: &str,
+    storage_mounts: &[MountedStorage],
 ) -> Result<String, String> {
     // The entries of the deployment package and the entries the function's LAYERS mount are
     // two MOUNTS of the execution environment, so they are handed over apart: each is
@@ -2763,6 +2800,17 @@ fn runtime_input(
         // execution environment for every invocation of a function and the machine's own root
         // for the program of a guest this emulator holds ([`run_against_rooted`]).
         "storageRoot": storage_root,
+        // ... and the writable filesystems the caller MOUNTED into this environment beside that
+        // storage, each at its own absolute path and as large as the filesystem it is
+        // ([`GuestEnvironment::mounted_storage`]): empty for every invocation of a function,
+        // which has that one writable directory alone.
+        "storageMounts": storage_mounts
+            .iter()
+            .map(|mounted| ::serde_json::json!({
+                "path": mounted.path,
+                "sizeBytes": mounted.size_bytes,
+            }))
+            .collect::<Vec<::serde_json::Value>>(),
         "ephemeralStorageBytes": request.budget.ephemeral_bytes,
         "ephemeralWritableBytes": request
             .budget

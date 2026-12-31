@@ -2,8 +2,10 @@
 
 //! @op DeleteCluster
 //! IMPLEMENTED: moves the stored cluster into deletion, so a following
-//! `DescribeClusters` no longer reports it as a live cluster. The notes below are the
-//! scaffold's, kept for the next reader.
+//! `DescribeClusters` no longer reports it as a live cluster, and releases the security
+//! group the create provisioned for its HSMs in the service that owns security groups
+//! (`crate::state`'s `ec2_security_group`). The notes below are the scaffold's, kept for
+//! the next reader.
 //!
 //! Nothing else about `DeleteCluster` is asserted here — this file is the ONLY one to
 //! touch for this operation.
@@ -153,9 +155,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Deleting the cluster needs nothing from `ctx`: the cluster is named by the
-        // request and held in the store.
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteClusterErrorModeled::CloudHsmInternalFailureException(
                 CloudHsmInternalFailureException {
@@ -168,51 +167,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        store.settle(now);
+        // The guard is SCOPED: the group this teardown releases is another service's
+        // resource, so the hop that releases it is made with this store released.
+        let (deleted, security_group) = {
+            let mut store = state.lock();
+            store.settle(now);
 
-        let cluster = store
-            .live_resource_mut(&input.cluster_id)
-            .ok_or_else(|| cluster_not_found(&input.cluster_id))?;
+            let cluster = store
+                .live_resource_mut(&input.cluster_id)
+                .ok_or_else(|| cluster_not_found(&input.cluster_id))?;
 
-        // "Before you can delete a cluster, you must delete all HSMs in the cluster."
-        if !cluster.hsms.is_empty() {
-            let hsm_ids: Vec<&str> = cluster
-                .hsms
-                .iter()
-                .map(|hsm| hsm.hsm_id.as_str())
-                .collect::<Vec<&str>>();
-            return Err(
-                DeleteClusterErrorModeled::CloudHsmInvalidRequestException(
-                    CloudHsmInvalidRequestException {
-                        message: Some(format!(
-                            "cluster {} still contains the HSMs {}; delete them before \
-                             deleting the cluster",
-                            input.cluster_id,
-                            hsm_ids.join(", ")
-                        )),
-                    },
-                )
-                .into(),
-            );
+            // "Before you can delete a cluster, you must delete all HSMs in the cluster."
+            if !cluster.hsms.is_empty() {
+                let hsm_ids: Vec<&str> = cluster
+                    .hsms
+                    .iter()
+                    .map(|hsm| hsm.hsm_id.as_str())
+                    .collect::<Vec<&str>>();
+                return Err(
+                    DeleteClusterErrorModeled::CloudHsmInvalidRequestException(
+                        CloudHsmInvalidRequestException {
+                            message: Some(format!(
+                                "cluster {} still contains the HSMs {}; delete them before \
+                                 deleting the cluster",
+                                input.cluster_id,
+                                hsm_ids.join(", ")
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            cluster.state = crate::state::CLUSTER_DELETE_IN_PROGRESS.to_string();
+            cluster.state_message = None;
+            // DELETE_IN_PROGRESS is not terminal: the cluster is owed DELETED.
+            cluster.pending = Some(crate::state::Pending::after(
+                now,
+                crate::state::Owed::ToState(crate::state::CLUSTER_DELETED),
+            ));
+            // DELETED is a state a cluster REPORTS, so the record stays describable in it
+            // from here on; the instant is only what orders the store's own reclamation.
+            cluster.deleted_at = Some(now);
+            // The id of the group provisioned for this cluster's HSMs, which the teardown
+            // below releases. The record KEEPS it: the cluster goes on reporting the
+            // placement it had, exactly as it goes on reporting its subnets and its VPC,
+            // and this call is answered with the cluster as it stands.
+            let security_group = cluster.security_group.clone();
+
+            let deleted = cluster.to_shape();
+            // Adding this record is what can take the store past the number of deleted
+            // clusters it keeps, so the ones deleted longest ago go now — never this one.
+            store.reclaim_excess_deleted_clusters();
+            (deleted, security_group)
+        };
+
+        // A security group provisioned for a cluster's HSMs lives exactly as long as that
+        // cluster, so the teardown this call starts takes it out of the service that OWNS
+        // security groups. ONE hop, with no caller-sized value in it.
+        if let Some(group_id) = security_group.as_deref() {
+            crate::state::release_cluster_security_group(ctx, &region, group_id).await;
         }
-
-        cluster.state = crate::state::CLUSTER_DELETE_IN_PROGRESS.to_string();
-        cluster.state_message = None;
-        // DELETE_IN_PROGRESS is not terminal: the cluster is owed DELETED.
-        cluster.pending = Some(crate::state::Pending::after(
-            now,
-            crate::state::Owed::ToState(crate::state::CLUSTER_DELETED),
-        ));
-        // DELETED is a state a cluster REPORTS, so the record stays describable in it
-        // from here on; the instant is only what orders the store's own reclamation.
-        cluster.deleted_at = Some(now);
-
-        let deleted = cluster.to_shape();
-        // Adding this record is what can take the store past the number of deleted
-        // clusters it keeps, so the ones deleted longest ago go now — never this one.
-        store.reclaim_excess_deleted_clusters();
 
         Ok(DeleteClusterOutput {
             cluster: Some(deleted),

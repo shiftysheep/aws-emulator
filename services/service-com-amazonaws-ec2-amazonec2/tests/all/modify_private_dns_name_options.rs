@@ -696,13 +696,12 @@ const REFUSALS: &[Refused] = &[
     },
     Refused {
         // The modelled `HostnameType` enum constraint refuses a non-member BEFORE the
-        // handler runs, with the boundary's own code for a value outside a declared
-        // constraint.
+        // handler runs, under EC2's own code for a parameter carrying a value it cannot use.
         case: "a hostname type the model does not define",
         instance_id: None,
         names: &[("PrivateDnsHostnameType", "instance-name")],
         status: 400,
-        code: "ValidationError",
+        code: "InvalidParameterValue",
         message: None,
     },
     Refused {
@@ -710,7 +709,7 @@ const REFUSALS: &[Refused] = &[
         instance_id: None,
         names: &[("PrivateDnsHostnameType", "IP-Name")],
         status: 400,
-        code: "ValidationError",
+        code: "InvalidParameterValue",
         message: None,
     },
     Refused {

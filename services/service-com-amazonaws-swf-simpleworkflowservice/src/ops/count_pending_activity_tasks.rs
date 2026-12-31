@@ -154,7 +154,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CountPendingActivityTasksErrorModeled::OperationNotPermittedFault(
@@ -170,29 +170,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         let swept_at = crate::state::now();
-        let mut guard = state.lock();
-        // The count is taken only after the service's own start-to-close reaping is
-        // materialised: a timed-out run is closed, and a closed run has no task waiting
-        // in any list.
-        guard.materialise_due_timeouts_in(&input.domain, swept_at);
-        // "Returns the estimated number of activity tasks in the specified task list ...
-        // If you specify a task list that no activity task was ever scheduled in then 0
-        // is returned." A task list is not a registered resource — it comes into being
-        // with the first task scheduled in it — so a name no task was ever scheduled
-        // under holds nothing, whether that is because the domain holds no such list or
-        // because it holds no such domain at all: either way the documented zero is the
-        // count of what is waiting. A deprecated domain is counted the same way:
-        // deprecation stops new registrations and starts, while the runs already in it
-        // keep their tasks.
-        let pending = guard
-            .domains
-            .get(&input.domain)
-            .map_or(0, |domain| domain.pending_activity_tasks_on(&input.task_list.name));
+        // The store's own work is scoped to this block, which is where its guard is given
+        // back: a lock over state shared between requests must not be held across the
+        // announcement below.
+        let pending = {
+            let mut guard = state.lock();
+            // The count is taken only after the service's own start-to-close reaping is
+            // materialised: a timed-out run is closed, and a closed run has no task waiting
+            // in any list.
+            guard.materialise_due_timeouts_in(&input.domain, swept_at);
+            // "Returns the estimated number of activity tasks in the specified task list ...
+            // If you specify a task list that no activity task was ever scheduled in then 0
+            // is returned." A task list is not a registered resource — it comes into being
+            // with the first task scheduled in it — so a name no task was ever scheduled
+            // under holds nothing, whether that is because the domain holds no such list or
+            // because it holds no such domain at all: either way the documented zero is the
+            // count of what is waiting. A deprecated domain is counted the same way:
+            // deprecation stops new registrations and starts, while the runs already in it
+            // keep their tasks.
+            guard.domains.get(&input.domain).map_or(0, |domain| {
+                domain.pending_activity_tasks_on(&input.task_list.name)
+            })
+        };
 
         // `truncated` reports a count clipped to the most this API answers with, the
         // same bound every `Count*` operation of this service reports at.
         let truncated = pending > crate::state::MAX_REPORTED_EXECUTION_COUNT;
         let reported = pending.min(crate::state::MAX_REPORTED_EXECUTION_COUNT);
+        // A close the reaping above materialised is a workflow-execution state change like
+        // any other, owed at its own instant whether or not anybody called: announcing it
+        // is part of materialising it (`crate::state::execution_events`).
+        crate::state::publish_execution_state_changes(ctx, &*self.engine).await;
+
         Ok(CountPendingActivityTasksOutput {
             count: i32::try_from(reported).unwrap_or(i32::MAX),
             truncated,

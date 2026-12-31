@@ -214,6 +214,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // "Use this parameter to filter your results to only the query definitions that have
+        // names that start with the prefix you specify": a prefix is read as a folder path
+        // (`crate::state::query_definition_name_prefix_refusal`), so one that is not a folder
+        // path is refused before anything is enumerated rather than matched as a plain string.
+        if let Some(message) = input
+            .query_definition_name_prefix
+            .as_deref()
+            .and_then(crate::state::query_definition_name_prefix_refusal)
+        {
+            return Err(invalid(&message));
+        }
+
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(cursor) = Cursor::decode(token) else {

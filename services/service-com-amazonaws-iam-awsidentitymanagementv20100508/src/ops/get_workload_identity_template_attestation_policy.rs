@@ -180,7 +180,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // directly, and a template carrying no attestation policy answers the same absence —
         // "a template created without one admits nothing until a policy is set"
         // (`CreateWorkloadIdentityTemplate$AttestationPolicy`), so there is no policy to
-        // report.
+        // report. The two are one code but not one sentence: the refusal names the entity that
+        // is MISSING, which is the policy once the template has been resolved and the template
+        // only when the ARN resolves to none
+        // (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_template_attestation_policy_absence`).
         let policy = store
             .workload_identity_templates
             .get(&input.workload_identity_template_arn)
@@ -189,9 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetWorkloadIdentityTemplateAttestationPolicyErrorModeled::NoSuchEntityException(
                     NoSuchEntityException {
-                        message: Some(crate::state::workload_identity_template_not_found(
-                            &input.workload_identity_template_arn,
-                        )),
+                        message: Some(
+                            store.workload_identity_template_attestation_policy_absence(
+                                &input.workload_identity_template_arn,
+                            ),
+                        ),
                     },
                 )
                 .into(),

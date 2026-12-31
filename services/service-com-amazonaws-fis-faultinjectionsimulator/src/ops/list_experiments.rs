@@ -216,6 +216,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configured — see [`crate::state::experiment_logs`].
         crate::state::experiment_logs::deliver(ctx, &region, deliveries).await;
 
+        // The state changes the settle above materialised, published onto the account's
+        // default event bus ([`crate::state::experiment_events`]).
+        crate::state::experiment_events::announce_experiment_state_changes(&self.engine, ctx).await;
+
         Ok(ListExperimentsOutput {
             experiments: Some(page.entries),
             next_token: page.next_token,

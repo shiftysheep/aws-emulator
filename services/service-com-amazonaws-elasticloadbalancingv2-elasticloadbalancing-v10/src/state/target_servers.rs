@@ -21,8 +21,11 @@
 //! ([`crate::service::instance_target`]), and so is each periodic HEALTH CHECK of the
 //! registration ([`super::host_counts`]) — so what one target answers cannot be read two ways.
 //!
-//! Every read here is made with NO guard of this store held and changes nothing: asking a
-//! server for a document moves no status of the target, consumes no quota and bumps no counter.
+//! Every read here is made with NO guard of this store held: asking a server for a document moves
+//! no status of the target, consumes no quota and bumps no counter. The one thing it leaves behind
+//! is the line the guest's own server LOGS for the request it answered, in that machine's own
+//! storage ([`instance_guest`]) — the account of a request that really arrived, which is where a
+//! caller reads back who reached the workload.
 //!
 //! # What the answer is worth
 //!
@@ -55,6 +58,14 @@ pub struct TargetAnswer {
 /// request for `path` with `method` on `port` — `None` when nothing of this emulator is
 /// listening there, which is a connection that cannot be made rather than a response.
 ///
+/// `from` is the address the connection carrying the request was opened FROM, as the end that
+/// accepts it reads one off it ([`super::node_source_address`], which states which address that
+/// is). A workload another service started runs its own code to answer, and that code reads the
+/// address off its connection ([`::service_common::served_http_addresses::ServesHttp::serve_from`]),
+/// so a handler written to answer or to log by source is given the one the connection really came
+/// from; an instance of this account records it in the line its own server LOGS for the request
+/// ([`instance_guest`]). `None` is a caller that can name no source at all.
+///
 /// The published record is read first and the account's own instances after it: a workload
 /// another service started at that address is what answers there, and an instance holding the
 /// address answers for one nothing published a server for.
@@ -66,9 +77,10 @@ pub fn answered<Eng: Send + Sync + 'static>(
     port: i32,
     method: &str,
     path: &str,
+    from: Option<&str>,
 ) -> Option<TargetAnswer> {
-    published_workload(engine, target_type, target_id, port, method, path)
-        .or_else(|| instance_guest(engine, target_type, target_id, port, method, path))
+    published_workload(engine, target_type, target_id, port, method, path, from)
+        .or_else(|| instance_guest(engine, target_type, target_id, port, method, path, from))
 }
 
 /// The ports the workload the registration `target_id` of a `target_type` group names is
@@ -128,12 +140,13 @@ fn published_workload<Eng: Send + Sync + 'static>(
     port: i32,
     method: &str,
     path: &str,
+    from: Option<&str>,
 ) -> Option<TargetAnswer> {
     if target_type != IP_TARGET_TYPE {
         return None;
     }
     let (answer, holds_what_it_serves) =
-        ServedAddresses::of(engine)?.served(target_id, port, method, path)?;
+        ServedAddresses::of(engine)?.served_from(target_id, port, method, path, from)?;
     Some(TargetAnswer {
         answer,
         holds_what_it_serves,
@@ -151,6 +164,12 @@ fn published_workload<Eng: Send + Sync + 'static>(
 /// Such a guest HOLDS what it serves: what an instance of this account runs is what its own user
 /// data installed and started, and the documents under the root it serves are the ones that same
 /// program wrote — the whole account of the workload, which this emulator models.
+///
+/// And the guest's own server LOGS the request it answered, as it logs every request it answers
+/// (`ec2::state::ComAmazonawsEc2Amazonec2State::record_instance_guest_request`): the address the
+/// load balancer opened the connection from is that line's first field, so a caller can read back
+/// WHO reached the workload. That write is the server's account of a request it really answered,
+/// in the machine's own storage, and it moves no status, quota or counter of the target.
 fn instance_guest<Eng: Send + Sync + 'static>(
     engine: &Eng,
     target_type: &str,
@@ -158,6 +177,7 @@ fn instance_guest<Eng: Send + Sync + 'static>(
     port: i32,
     method: &str,
     path: &str,
+    from: Option<&str>,
 ) -> Option<TargetAnswer> {
     // Nothing of this emulator reports what the account's instances run, so there is no server
     // behind the registration to connect to.
@@ -181,6 +201,23 @@ fn instance_guest<Eng: Send + Sync + 'static>(
     let reached = store.instance_guest_server_at(&instance_id, port)?;
     drop(store);
     let answered = reached.answered(method, path);
+    // ... and the server LOGGED it, where it logs every request it answers. The guard is taken
+    // again for the write, so the run above held none of Amazon EC2's while the workload answered.
+    // A connection whose source nothing here could name is left unlogged rather than recorded
+    // under an address this emulator invented for it.
+    if let Some(from) = from {
+        state.lock().record_instance_guest_request(
+            &instance_id,
+            port,
+            &::service_common::static_web_servers::AnsweredRequest {
+                client: from,
+                method,
+                path,
+                status: answered.status,
+                at: ::std::time::SystemTime::now(),
+            },
+        );
+    }
     Some(TargetAnswer {
         answer: AddressAnswer {
             status: answered.status,

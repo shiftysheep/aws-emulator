@@ -33,8 +33,8 @@ use crate::acme_domain_validation_lifecycle::{describe_validation, endpoint_body
 use crate::acme_endpoint_url_reaches_the_caller::call_at;
 use crate::certificate_domain_validations::PRIVATE_CA_ARN;
 use crate::certificate_lifecycle::{
-    call, describe, hold_pending_validations, request_certificate, router_with_engine,
-    validation_zone, REGION,
+    call, describe, hold_pending_validations, put_validation_configurations_in_effect_now,
+    request_certificate, router_with_engine, validation_zone, REGION,
 };
 use crate::certificate_validation_state_machine::make_validation_due_now;
 use crate::published_validation_target_and_instants::described_targets;
@@ -361,11 +361,12 @@ async fn an_acme_prevalidation_publishes_its_target_in_the_validation_zone() {
 
 /// RULE, read through the operation a client polls for the state of its validations: the
 /// target a client publishes is ONE target in the zone this service answers challenges
-/// from, whether the client reads it off the challenge once ACM created the record or off
-/// the certificate's own detail — the challenge never names a target of its own.
+/// from, whether the client reads it off the challenge of the configuration ACM is validating
+/// the name under or off the certificate's own detail — the challenge never names a target of
+/// its own, and a configuration that has only been requested names no target at all.
 #[tokio::test]
 async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
-    let (router, _engine) = router_with_engine();
+    let (router, engine) = router_with_engine();
     let names = row_names(ADDRESSES.len());
     let arn = request_certificate(
         &router,
@@ -405,25 +406,72 @@ async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
             .map(|(_, value)| value.clone())
             .unwrap_or_else(|| panic!("case {domain}: no described validation in {detail:?}"));
         assert_target_in_validation_zone(&domain, &described);
-        assert_listed_challenge(&domain, summary, &described);
+        assert_listed_challenge(&domain, summary, &described, false);
+    }
+
+    // The record a challenge reports is reported by the configuration ACM is validating the
+    // name UNDER, so the comparison above is made again from the instant that configuration
+    // is in effect — where the arm does carry the target, which must still be the detail's.
+    put_validation_configurations_in_effect_now(&engine);
+    let (status, in_effect) = call(
+        &router,
+        "ListCertificateDomainValidations",
+        &json!({ "CertificateArn": arn }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "ListCertificateDomainValidations must succeed once the configuration is in effect, got \
+         {status} {in_effect}"
+    );
+    let summaries = in_effect["DomainValidationSummaryList"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        summaries.len(),
+        detail.len(),
+        "every covered name is summarised once the configuration is in effect, got {in_effect}"
+    );
+    for summary in &summaries {
+        let domain = summary["DomainName"].as_str().unwrap_or_default().to_string();
+        let described = detail
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&domain))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| panic!("case {domain}: no described validation in {detail:?}"));
+        assert_listed_challenge(&domain, summary, &described, true);
     }
 }
 
-/// Assert one summary's DNS challenge arm is named, and that the target it carries once
-/// ACM has created the record is the very one the certificate's detail reports — never a
-/// second target of its own.
-fn assert_listed_challenge(domain: &str, summary: &Value, target: &str) {
-    let challenge = &summary["RequestedValidationConfiguration"]["ValidationChallenge"]
-        ["DnsValidationChallenge"];
+/// Assert one summary's DNS challenge arm is named, and — for a configuration that is
+/// `in_effect` — that the target it carries is the very one the certificate's detail reports,
+/// never a second target of its own. A configuration that has only been REQUESTED reports that
+/// arm with no record at all, which is what the `in_effect` false rows assert.
+fn assert_listed_challenge(domain: &str, summary: &Value, target: &str, in_effect: bool) {
+    let member = if in_effect {
+        "ActiveValidationConfiguration"
+    } else {
+        "RequestedValidationConfiguration"
+    };
+    let challenge = &summary[member]["ValidationChallenge"]["DnsValidationChallenge"];
     assert!(
         challenge.is_object(),
-        "case {domain}: the listed challenge names DNS validation, got {summary}"
+        "case {domain}: the listed challenge names DNS validation under {member}, got {summary}"
     );
-    if let Some(listed) = challenge["ResourceRecord"]["Value"].as_str() {
+    let listed = challenge["ResourceRecord"]["Value"].as_str();
+    if !in_effect {
         assert_eq!(
-            listed, target,
-            "case {domain}: the created record the challenge carries is the one the detail \
-             reports, got {summary}"
+            listed, None,
+            "case {domain}: the configuration has only been requested, so its arm reports no \
+             record, got {summary}"
         );
+        return;
     }
+    assert_eq!(
+        listed,
+        Some(target),
+        "case {domain}: the created record the challenge carries is the one the detail \
+         reports, got {summary}"
+    );
 }

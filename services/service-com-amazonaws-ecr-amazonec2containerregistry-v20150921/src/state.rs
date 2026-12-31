@@ -37,6 +37,30 @@ pub const DEFAULT_ENCRYPTION_TYPE: &str = S3_MANAGED_ENCRYPTION_TYPE;
 /// belongs to.
 pub const S3_MANAGED_ENCRYPTION_TYPE: &str = "AES256";
 
+/// The encryption type that encrypts a repository's contents with a KMS key: "server-side
+/// encryption with Key Management Service key stored in KMS"
+/// (`smithy_query(query="shape", shape="EncryptionType")`).
+pub const KMS_ENCRYPTION_TYPE: &str = "KMS";
+
+/// The encryption types a REPOSITORY of this registry is created under: the Amazon S3-managed
+/// one and the single-layer KMS one.
+///
+/// `EncryptionType` is wider than this — it carries the dual-layer KMS posture as well
+/// ([`DSSE_ENCRYPTION_TYPE`]) — but a repository is not created under every type the enum
+/// spells: a create asking for one outside this set is refused with the `KmsException`
+/// `CreateRepository` models, carrying this service's own reason for it
+/// (`key_grant::invalid_encryption_type_message`), and nothing is stored. A repository creation
+/// template is held to the same two values, which is why it refuses the dual-layer posture
+/// before it stores anything either (`parameter_clause::dsse_encryption_not_supported`).
+pub const REPOSITORY_ENCRYPTION_TYPES: &[&str] = &[S3_MANAGED_ENCRYPTION_TYPE, KMS_ENCRYPTION_TYPE];
+
+/// Whether a repository of this registry is created under `encryption_type` at all
+/// ([`REPOSITORY_ENCRYPTION_TYPES`]).
+#[must_use]
+pub fn repository_encryption_type_supported(encryption_type: &str) -> bool {
+    REPOSITORY_ENCRYPTION_TYPES.contains(&encryption_type)
+}
+
 /// The ceiling on how many repositories this store holds, how many images one
 /// repository holds, and how many tags point into one repository: the three caps that
 /// bound caller-driven growth.
@@ -1155,22 +1179,15 @@ impl ImageLookupFailure {
     ///
     /// One fixed sentence per failure class, interpolating nothing from the request: the
     /// entry that failed is carried in `ImageFailure$imageId`, so a client reading the
-    /// reason matches it with a constant string. The regex the malformed-digest text
-    /// states is the model's own digest pattern (`LayerDigest`,
-    /// `^[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+$`, checked by [`is_layer_digest`]).
-    ///
-    /// A public registry answers the classes it shares with this one in the same words
-    /// (`service-com-amazonaws-ecrpublic-spencerfrontendservice`'s
-    /// `state::IdentifierProblem::failure_reason`); keep the two in step.
+    /// reason matches it with a constant string. The malformed-digest text quotes the
+    /// expression this registry holds an image digest to, which is the one [`image_digest`]
+    /// states and tests membership of.
     pub fn reason(self) -> &'static str {
         match self {
             Self::MissingDigestAndTag => {
                 "Invalid request parameters: both tag and digest cannot be null"
             }
-            Self::InvalidImageDigest => {
-                "Invalid request parameters: image digest should satisfy the regex \
-                 '[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+'"
-            }
+            Self::InvalidImageDigest => image_digest::INVALID_IMAGE_DIGEST_REASON,
             Self::ImageNotFound => "Requested image not found",
             Self::ImageTagDoesNotMatchDigest => {
                 "Invalid request parameters: given tag does not map to the given digest"
@@ -2028,9 +2045,9 @@ impl Repo {
         if id
             .image_digest
             .as_deref()
-            // The same `<algorithm>:<hex>` form a layer digest has: a content digest is
-            // one shape, whatever it addresses.
-            .is_some_and(|digest| !is_layer_digest(digest))
+            // The grammar this registry holds an image digest to, which is also the
+            // expression a refused digest is reported with (`state/image_digest.rs`).
+            .is_some_and(|digest| !image_digest::admits(digest))
         {
             return Err(ImageLookupFailure::InvalidImageDigest);
         }
@@ -4049,6 +4066,25 @@ pub fn manifest_media_type(manifest: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// The media type a pushed manifest is STORED under, and therefore the one every read of the
+/// image reports: the type the DOCUMENT declares about itself, and the type the request stated
+/// only for a document that declares none.
+///
+/// The document decides, because it is the document that is stored: "The media type of the
+/// image manifest. If you push an image manifest that does not contain the `mediaType` field,
+/// you must specify the `imageManifestMediaType` in the request."
+/// (`smithy_query(query="doc", shape="PutImageRequest", member="imageManifestMediaType")`) — the
+/// request parameter TYPES a manifest that types nothing itself, rather than overriding one that
+/// does. `stated_by_the_request` is that parameter on the API's own push and the `Content-Type`
+/// a registry client declares its manifest under, which carries the same fact; both are held to
+/// the one rule here, so an image pushed either way reports the type its manifest declares.
+pub fn stored_manifest_media_type(
+    manifest: &str,
+    stated_by_the_request: Option<String>,
+) -> Option<String> {
+    manifest_media_type(manifest).or(stated_by_the_request)
+}
+
 /// The media type of a Docker image manifest V2 schema 2 \u2014 one of the two interchangeable
 /// image-manifest schemas, and one of the values `BatchGetImage`'s `acceptedMediaTypes`
 /// documents.
@@ -4586,6 +4622,20 @@ pub use pull_through_cache_upstream::*;
 /// What one stored image answers about itself — the inherent behaviour of [`ImageRecord`] — in
 /// `state/image_record.rs`. The type itself stays here beside the store it lives in.
 mod image_record;
+/// The grammar an image DIGEST is held to, and the expression a digest outside it is reported
+/// with, in `state/image_digest.rs`. Declared (and not glob re-exported, so a caller names the
+/// grammar it asks about) here, so it is reached as `crate::state::image_digest::…` like every
+/// other part of this store.
+pub mod image_digest;
+/// Removing one stored IMAGE from a repository — what a delete of an image identifier does,
+/// whichever plane it arrives on — in `state/image_removal.rs`. Declared here (it adds inherent
+/// behaviour to [`Repo`] and names nothing of its own), so a handler reaches it on the record
+/// like every other part of this store.
+mod image_removal;
+/// Removing a REPOSITORY from this registry, with everything scoped to it, in
+/// `state/repository_removal.rs`. Declared here (it adds inherent behaviour to the store and
+/// names nothing of its own), so a handler reaches it on the store like every other part of it.
+mod repository_removal;
 /// Reading a lifecycle policy document and evaluating it against a repository's images, in
 /// `state/lifecycle_policy_document.rs`. Declared and re-exported here, so a handler reaches
 /// it as `crate::state::…` like every other part of this store.

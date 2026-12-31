@@ -378,11 +378,11 @@ impl Xray {
     /// Every page of the `GetTraceSummaries` query `query`, in the order the
     /// service serves them.
     ///
-    /// The pages of one query are STEPS of its own window measured back from
-    /// the window's own end, so which page a trace falls on follows from the
+    /// The pages of one query are the page-length buckets of the clock its own
+    /// window reaches over, so which page a trace falls on follows from the
     /// window the request asks about — a reader asking what a WINDOW holds
     /// follows `NextToken` until the service stops issuing one, which for a
-    /// window no longer than one step is after the first page. `query` is the
+    /// window shorter than one bucket is after the first page. `query` is the
     /// request body every page is asked with, carrying whatever else the query
     /// states (a `TimeRangeType`, a `SamplingStrategy`, a filter expression);
     /// the token is the only member this walk sets.

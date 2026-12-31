@@ -49,8 +49,8 @@
 //!    partition the listing through `nextToken`, a `nextToken` from nowhere refused, and no
 //!    job of another region listed.
 //! 8. **`StopModelInvocationJob` winds a job down that has not finished**: whichever
-//!    unfinished status the job holds when the stop arrives, it moves to `Stopping`, the
-//!    clock owes it the terminal `Stopped`, and it is owed neither its start nor its
+//!    unfinished status the job holds when the stop arrives, the call that accepts the stop
+//!    settles it in the terminal `Stopped`, and it is owed neither its start nor its
 //!    completion any more — while a further stop of a job a stop has already taken over
 //!    changes nothing and is answered the same way, and an identifier no stored job answers
 //!    to is refused.
@@ -111,10 +111,6 @@ const BEGINS_AFTER: Duration =
 const COMPLETE_AFTER: Duration =
     service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::MODEL_INVOCATION_JOB_COMPLETE_AFTER;
 
-/// How long after a stop was accepted the job is owed its move to `Stopped`.
-const STOPPED_AFTER: Duration =
-    service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::MODEL_INVOCATION_JOB_STOPPED_AFTER;
-
 /// A margin on top of a settle span, so a read lands after the instant the move was owed
 /// rather than exactly on it.
 const MARGIN: Duration = Duration::from_millis(150);
@@ -139,7 +135,6 @@ const COMPLETED: &str = "Completed";
 const PARTIALLY_COMPLETED: &str = "PartiallyCompleted";
 const FAILED: &str = "Failed";
 const EXPIRED: &str = "Expired";
-const STOPPING: &str = "Stopping";
 const STOPPED: &str = "Stopped";
 
 /// The `ModelInvocationJobStatus` values a batch inference job is FINISHED in, read off the
@@ -256,7 +251,6 @@ fn age_job(emu: &Emulator, arn: &str, by: Duration) {
         &mut job.scheduled_due_at,
         &mut job.in_progress_due_at,
         &mut job.completed_due_at,
-        &mut job.stopped_due_at,
     ] {
         if let Some(instant) = due.as_mut() {
             *instant -= by;
@@ -306,7 +300,6 @@ fn finish_job(emu: &Emulator, arn: &str, status: &'static str) {
     job.scheduled_due_at = None;
     job.in_progress_due_at = None;
     job.completed_due_at = None;
-    job.stopped_due_at = None;
     job.run_owed = false;
     job.ended_at = Some(ended);
     job.last_modified_at = ended;
@@ -637,13 +630,29 @@ async fn a_submitted_job_round_trips_through_both_identifier_spellings() {
                 ("jobName", "jobName"),
                 ("roleArn", "roleArn"),
                 ("modelId", "modelId"),
-                ("inputDataConfig", "inputDataConfig"),
-                ("outputDataConfig", "outputDataConfig"),
             ] {
                 assert_eq!(
                     member(case, body, member_name),
                     member(case, &row.body, request_member),
                     "case {case}: the read must report {member_name} as the create carried it"
+                );
+            }
+            // The two S3 configurations are reported as the job RECORDS them: what the create
+            // carried, with `s3BucketOwner` resolved to the account that owns the bucket the URI
+            // names where the request stated none — "the ID of the Amazon Web Services account
+            // that owns the S3 bucket containing the input/output data"
+            // (`smithy_query(query="shape",shape="ModelInvocationJobS3InputDataConfig")`), which
+            // the suite `model_invocation_job_bucket_owner` holds the whole rule for.
+            for (member_name, nested) in [
+                ("inputDataConfig", "s3InputDataConfig"),
+                ("outputDataConfig", "s3OutputDataConfig"),
+            ] {
+                let mut expected = member(case, &row.body, member_name);
+                expected[nested]["s3BucketOwner"] = json!(ACCOUNT);
+                assert_eq!(
+                    member(case, body, member_name),
+                    expected,
+                    "case {case}: the read must report {member_name} as the job recorded it"
                 );
             }
             assert_eq!(
@@ -1980,59 +1989,38 @@ async fn a_stop_winds_down_a_job_that_has_not_finished() {
             stopped.body
         );
 
-        // The stop is what moves the job, and the move is PERSISTED: stopping is
-        // asynchronous, so the caller observes the transient status first.
-        let stopping = get(&emu, &arn).await;
+        // The stop is what moves the job, and the move is PERSISTED: the wind-down is
+        // performed by the call that accepts it, so the job is terminal from here onwards.
+        let done = get(&emu, &arn).await;
         assert_eq!(
-            text(case, &stopping.body, "status"),
-            STOPPING,
-            "case {case}: a stop moves an unfinished job to {STOPPING}, got {:?}",
-            stopping.body.get("status")
+            text(case, &done.body, "status"),
+            STOPPED,
+            "case {case}: a stop settles an unfinished job in {STOPPED}, got {:?}",
+            done.body.get("status")
         );
-        assert_eq!(
-            stopping.body.get("endTime"),
-            None,
-            "case {case}: a job that has not reached a terminal status has no endTime, got {:?}",
-            stopping.body.get("endTime")
-        );
-        let asked = instant(case, &stopping.body, "lastModifiedTime");
+        let asked = instant(case, &done.body, "lastModifiedTime");
         assert!(
             asked >= asked_at - 0.001,
             "case {case}: the stop is the job's last change, so it is stamped no earlier than \
              the call at {asked_at}, got {asked}"
         );
         assert_eq!(
-            instant(case, &stopping.body, "submitTime"),
+            instant(case, &done.body, "submitTime"),
             submitted,
             "case {case}: a stop leaves the submission instant alone"
         );
         assert!(
-            listed_arns(case, &list(&emu, &format!("statusEquals={STOPPING}")).await)
+            listed_arns(case, &list(&emu, &format!("statusEquals={STOPPED}")).await)
                 .contains(&arn),
-            "case {case}: the listing must report the status the read does, so {STOPPING} must \
+            "case {case}: the listing must report the status the read does, so {STOPPED} must \
              carry {arn}"
         );
 
-        // The terminal status is owed by the CLOCK, at the instant it was owed.
-        tokio::time::sleep(STOPPED_AFTER + MARGIN).await;
-        let done = get(&emu, &arn).await;
-        assert_eq!(
-            text(case, &done.body, "status"),
-            STOPPED,
-            "case {case}: the stop settles on {STOPPED} once its span has passed, got {:?}",
-            done.body.get("status")
-        );
         let ended = instant(case, &done.body, "endTime");
-        assert!(
-            ended >= asked + STOPPED_AFTER.as_secs_f64() - 0.001,
-            "case {case}: the stop must be stamped at the instant it was owed ({}), got {ended} \
-             against a stop at {asked}",
-            STOPPED_AFTER.as_secs_f64()
-        );
         assert_eq!(
-            instant(case, &done.body, "lastModifiedTime"),
-            ended,
-            "case {case}: reaching the terminal status is the job's last change"
+            ended, asked,
+            "case {case}: the stop ended the job at the instant it was accepted, got {ended} \
+             against a last change at {asked}"
         );
         let again = get(&emu, &arn).await;
         for stamped in ["submitTime", "lastModifiedTime", "endTime"] {
@@ -2054,7 +2042,6 @@ async fn a_stop_winds_down_a_job_that_has_not_finished() {
             ("scheduled", stopped_record.scheduled_due_at),
             ("in progress", stopped_record.in_progress_due_at),
             ("completed", stopped_record.completed_due_at),
-            ("stopped", stopped_record.stopped_due_at),
         ] {
             assert_eq!(
                 due, None,
@@ -2090,16 +2077,15 @@ async fn a_stop_winds_down_a_job_that_has_not_finished() {
 async fn a_further_stop_of_a_job_a_stop_has_taken_over_changes_nothing() {
     let emu = emulator();
 
-    // A job a stop has already been accepted for is in — or on its way to — the very status
-    // this call asks for, so each further stop is the one already carried out rather than a
-    // stop of something that finished another way. The rows span both statuses such a job
-    // holds: winding down, and carried to its end by the clock. Every row addresses the job by
-    // its ARN, the one spelling this operation reads its `jobIdentifier` as.
+    // A job a stop has already been accepted for is in the very status this call asks for, so
+    // each further stop is the one already carried out rather than a stop of something that
+    // finished another way. Every row addresses the job by its ARN, the one spelling this
+    // operation reads its `jobIdentifier` as.
     // (case, the status the further stops arrive in)
     for (index, (case, status)) in [
-        ("a job winding down, stopped again by its ARN", STOPPING),
+        ("a job the stop has ended, stopped again by its ARN", STOPPED),
         (
-            "a job the stop has carried to its end, stopped again by its ARN",
+            "a job the stop has ended, stopped a third time by its ARN",
             STOPPED,
         ),
     ]
@@ -2117,11 +2103,6 @@ async fn a_further_stop_of_a_job_a_stop_has_taken_over_changes_nothing() {
             "case {case}: the stop of an unfinished job must be accepted, got {} {:?}",
             accepted.status, accepted.body
         );
-        if status == STOPPED {
-            // Ageing the stored record brings the span the stop stands over, so the job is
-            // read in the status the clock owes it without sleeping through it.
-            age_job(&emu, &arn, STOPPED_AFTER + MARGIN);
-        }
 
         let before = get(&emu, &arn).await;
         assert_eq!(
@@ -2374,7 +2355,7 @@ async fn a_stop_of_an_identifier_no_stored_job_answers_to_is_refused() {
     );
     let status = text("the job of the other region", &read.body, "status");
     assert!(
-        status != STOPPING && status != STOPPED,
+        status != STOPPED,
         "a refused stop must wind no job down, got {status:?}"
     );
 }

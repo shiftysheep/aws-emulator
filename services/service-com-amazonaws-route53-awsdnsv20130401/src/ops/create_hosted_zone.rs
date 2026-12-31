@@ -627,9 +627,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carry, through the ONE helper the features update applies a list with — so what a
         // create may ask for and what an update may ask for cannot drift apart.
         let mut enabled_change_guardrails = change_guardrails::on_a_new_zone(private_zone);
+        // The guardrails the new zone holds a STATUS for: the ones it starts with turned on,
+        // and every one the create's list names, whichever status it asks for.
+        let mut configured_change_guardrails = enabled_change_guardrails.clone();
         if let Some(requested) = input.change_guardrails.as_deref() {
             change_guardrails::apply(
                 &mut enabled_change_guardrails,
+                &mut configured_change_guardrails,
                 requested,
                 tier,
                 &id,
@@ -682,8 +686,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             accelerated_recovery: None,
             // "Specifies whether to enable public DNS fallback for the hosted zone"
             // (`CreateHostedZone$EnablePublicDNSFallback`): the setting the create asks for,
-            // and no setting at all for a request that asks for nothing — such a zone has no
-            // status of the feature to report.
+            // and no setting at all for a request that asks for nothing — a zone the feature
+            // is off for, which is the status a private zone's projection then reports
+            // (`StoredZone::public_dns_fallback_setting_status`).
             public_dns_fallback: input.enable_public_dns_fallback,
             // `CreateHostedZone` carries no deletion-protection input, so a zone is
             // created with the protection off.
@@ -701,6 +706,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The guardrail statuses the create asks for, over the set Route 53 turns on for
             // a new zone of this kind.
             enabled_change_guardrails,
+            configured_change_guardrails,
             // `CreateHostedZone` carries no protection input; a record set is protected
             // afterwards, through `CreateResourceRecordSetProtections`.
             protections: BTreeMap::new(),

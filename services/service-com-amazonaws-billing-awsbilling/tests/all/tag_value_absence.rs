@@ -144,7 +144,12 @@ async fn create_view(
     let (status, body) = call(
         router,
         "CreateBillingView",
-        &json!({ "name": name, "sourceViews": [PRIMARY_ARN], "resourceTags": entries }),
+        &json!({
+            "name": name,
+            "sourceViews": [PRIMARY_ARN],
+            "clientToken": name,
+            "resourceTags": entries,
+        }),
     )
     .await;
     assert_eq!(

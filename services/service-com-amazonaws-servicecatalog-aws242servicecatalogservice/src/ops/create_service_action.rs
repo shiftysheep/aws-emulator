@@ -157,15 +157,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut state = state.lock();
 
-        // `IdempotencyToken` is `@idempotencyToken`: "If multiple requests differ only
+        // `IdempotencyToken` is `@idempotencyToken`: "if multiple requests differ only
         // by the idempotency token, the same response is returned for each repeated
-        // request" — so a token already seen REPLAYS the action it created rather than
-        // minting a second one. A token whose action has since been deleted is no longer
-        // a replay and falls through to a fresh create.
-        if let Some(action) = state.replayed_service_action(&input.idempotency_token) {
-            return Ok(CreateServiceActionOutput {
-                service_action_detail: Some(action.detail()),
-            });
+        // request" — so a token already spent on THIS request replays the action it
+        // created rather than minting a second one, while the same token spent on other
+        // parameters is a different request and is refused
+        // (`crate::state::TOKEN_PARAMETER_MISMATCH`). A token whose action has since been
+        // deleted is no longer a replay and falls through to a fresh create.
+        let fingerprint = crate::state::request_fingerprint(&[
+            ("Name", &input.name),
+            ("DefinitionType", &input.definition_type),
+            (
+                "Definition",
+                &crate::state::rendered_map(
+                    input
+                        .definition
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                ),
+            ),
+            ("Description", input.description.as_deref().unwrap_or_default()),
+            (
+                "AcceptLanguage",
+                input.accept_language.as_deref().unwrap_or_default(),
+            ),
+        ]);
+        match state.replayed_service_action(&input.idempotency_token, &fingerprint) {
+            crate::state::TokenedCreate::Replayed(action) => {
+                return Ok(CreateServiceActionOutput {
+                    service_action_detail: Some(action.detail()),
+                })
+            }
+            crate::state::TokenedCreate::Mismatched => return Err(token_parameter_mismatch()),
+            crate::state::TokenedCreate::Fresh => {}
         }
 
         // The account's self-service-action quota. Refused before anything is stored, so
@@ -197,10 +221,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let detail = action.detail();
         state.service_actions.insert(id.clone(), action);
-        state.remember_service_action_token(input.idempotency_token, id);
+        state.remember_service_action_token(input.idempotency_token, id, fingerprint);
 
         Ok(CreateServiceActionOutput {
             service_action_detail: Some(detail),
         })
     }
+}
+
+/// This operation's refusal of an idempotency token already spent on a request with other
+/// parameters: a bad parameter — the token names a request this one is not — worded the one
+/// way every operation of this service words it
+/// ([`crate::state::TOKEN_PARAMETER_MISMATCH`]).
+fn token_parameter_mismatch() -> CreateServiceActionError {
+    CreateServiceActionErrorModeled::InvalidParametersException(InvalidParametersException {
+        message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
+    })
+    .into()
 }

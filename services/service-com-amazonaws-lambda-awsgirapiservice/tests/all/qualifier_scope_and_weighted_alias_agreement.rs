@@ -654,8 +654,7 @@ const QUEUE_B: &str = "arn:aws:sqs:us-east-1:000000000000:dlq-b";
 
 /// The sentences a weighted alias whose two versions disagree is refused with, written out
 /// here rather than imported from the emulator so a wrong value there fails a row.
-const DEAD_LETTER_MISMATCH: &str =
-    "Specified versions must be associated with the same dead letter queue configuration";
+const DEAD_LETTER_MISMATCH: &str = "Specified versions must be configured with the same DLQ target";
 /// See [`DEAD_LETTER_MISMATCH`].
 const ROLE_MISMATCH: &str = "Specified versions must be associated with the same execution role";
 

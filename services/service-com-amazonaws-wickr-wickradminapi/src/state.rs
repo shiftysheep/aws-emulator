@@ -198,10 +198,20 @@ pub fn field_validation_error(field: &str, reason: &str) -> crate::ops::types::V
 /// A network has to have at least one security group for `BatchCreateUser` to
 /// reference, and a real Wickr network is created with its default group already
 /// present.
-pub const DEFAULT_SECURITY_GROUP_ID: &str = "0";
+///
+/// RECORDED behaviour decides its WIDTH: `SecurityGroup$id` is a `GenericString`
+/// the model constrains in no way, and the ids the wire carries are wide values
+/// rather than the first few of a 1-based counter, so the group id space of this
+/// service is the same eight-digit space a `networkId` is drawn from and the
+/// seeded group takes its low end ([`FIRST_SECURITY_GROUP_ID`] mints from one
+/// past it).
+pub const DEFAULT_SECURITY_GROUP_ID: &str = "10000000";
 
 /// The name of that seeded group.
-pub const DEFAULT_SECURITY_GROUP_NAME: &str = "Default";
+///
+/// RECORDED behaviour, the model naming no name for it: the wire reports the
+/// group a network is created with under this name, in lower case.
+pub const DEFAULT_SECURITY_GROUP_NAME: &str = "default";
 
 /// `UserStatus.PENDING` (1): "The user has been invited to the network but has
 /// not yet accepted their invitation." The other value `UserStatus` declares,
@@ -247,30 +257,17 @@ pub const MIGRATION_STATE_COMPLETED: i32 = 2;
 /// transitions it cannot ground.
 pub const NETWORK_STANDING_GOOD: i32 = 2;
 
-/// The tag key the service itself sets on every network, holding the network's
-/// own ARN.
+/// The tag set a network comes into being with: the pairs the create asked to
+/// apply and nothing else.
 ///
-/// RECORDED behaviour: the recorded read of a network carries a tag set with this
-/// one service-set entry in it, whose value is the same ARN the record reports as
-/// `networkArn`. The KEY is fixed; the value is the network's own ARN, never a
-/// literal. It is the tag set a network comes into being with and nothing more:
-/// this API publishes no reserved tag key, so the tagging operations change this
-/// entry exactly as they change any other.
-pub const NETWORK_TAG_RESOURCE_ARN: &str = "resourceArn";
-
-/// The tag set a network comes into being with: the one entry the service sets
-/// itself, naming the network's own ARN.
-///
-/// Built from the record's ARN, so the entry and `networkArn` cannot disagree, and
-/// stored on the record rather than derived per read, so the tagging operations
-/// have one place to change.
-pub fn service_set_network_tags(network_arn: &str) -> BTreeMap<String, String> {
-    [(
-        NETWORK_TAG_RESOURCE_ARN.to_string(),
-        network_arn.to_string(),
-    )]
-    .into_iter()
-    .collect()
+/// `NetworkTags` is "a map of tag keys and values associated with a Wickr network"
+/// and the tagging operations report that map, so every entry in it is one a
+/// caller put there: the service sets no key of its own, and what names the
+/// network is `Network$networkArn`, not an entry inside its tags.
+pub fn created_network_tags(
+    requested: Option<::std::collections::HashMap<String, String>>,
+) -> BTreeMap<String, String> {
+    requested.unwrap_or_default().into_iter().collect()
 }
 
 /// Length of the premium free trial, in days.
@@ -377,9 +374,9 @@ pub struct NetworkRecord {
     pub free_trial_expiration: Option<String>,
     pub migration_state: i32,
     pub encryption_key_arn: Option<String>,
-    /// The network's tags, by key. Starts as the service-set entry every network
-    /// comes into being with ([`service_set_network_tags`]) plus whatever the
-    /// create asked to apply, and is what the tagging operations change.
+    /// The network's tags, by key. Starts as the pairs the create asked to apply
+    /// ([`created_network_tags`]) and is what the tagging operations change: every
+    /// entry is a caller's own, the service setting none of its own.
     pub tags: BTreeMap<String, String>,
 }
 
@@ -424,6 +421,41 @@ const SETTING_TYPE_BOOLEAN: &str = "boolean";
 /// strings.
 const SETTING_TYPE_STRING: &str = "string";
 
+/// `Setting$type` for a setting whose value is a WHOLE NUMBER — the mode a
+/// network's read-receipt status names.
+///
+/// RECORDED behaviour, `Setting$type` enumerating only "e.g., 'boolean',
+/// 'string', 'number'": the recorded wire types the read-receipt mode `int`, so
+/// that is the spelling this API publishes for an integral setting value.
+const SETTING_TYPE_INT: &str = "int";
+
+/// The modes `ReadReceiptConfig$status` names, in the order the model's `Status`
+/// enum declares them (`smithy_query(query="shape",shape="Status")`: DISABLED,
+/// ENABLED, FORCE_ENABLED).
+///
+/// The POSITION of a status in this list is the mode number the settings
+/// projection reports it as, which is how the recorded wire reports the setting:
+/// DISABLED as 0, ENABLED as 1, FORCE_ENABLED as 2.
+pub const READ_RECEIPT_STATUSES: [&str; 3] = ["DISABLED", "ENABLED", "FORCE_ENABLED"];
+
+/// `ReadReceiptConfig$status` for a network nobody has configured: the first mode
+/// the model declares, which is the one a network reports until an administrator
+/// turns read receipts on.
+pub const READ_RECEIPT_STATUS_DEFAULT: &str = READ_RECEIPT_STATUSES[0];
+
+/// The mode number `status` names, or `None` when it names no mode the model
+/// declares.
+///
+/// One place, so the projection and anything judging a submitted status cannot
+/// disagree about which numbers the modes are.
+#[must_use]
+pub fn read_receipt_mode(status: &str) -> Option<i32> {
+    READ_RECEIPT_STATUSES
+        .iter()
+        .position(|mode| *mode == status)
+        .and_then(|index| i32::try_from(index).ok())
+}
+
 /// `ConsentPopupConfig$closeButtonLabel`: "Defaults to \"Acknowledge\" if not
 /// provided."
 pub const CONSENT_POPUP_CLOSE_BUTTON_LABEL_DEFAULT: &str = "Acknowledge";
@@ -442,17 +474,25 @@ const OPTION_DATA_RETENTION: &str = "dataRetention";
 /// The `optionName` of `NetworkSettings$enableTrustedDataFormat`.
 const OPTION_ENABLE_TRUSTED_DATA_FORMAT: &str = "enableTrustedDataFormat";
 
-/// The `optionName` of `ConsentPopupConfig$enabled`.
-const OPTION_CONSENT_POPUP_ENABLED: &str = "consentPopup.enabled";
+/// The `optionName` of `NetworkSettings$consentPopup`.
+///
+/// The popup is ONE setting named by that member, whose value is the popup
+/// document: `Setting$value` is "the current value of the setting as a string",
+/// so a setting whose value is a structure carries it serialized as JSON
+/// ([`consent_popup_document`]) rather than as one entry per leaf.
+const OPTION_CONSENT_POPUP: &str = "consentPopup";
 
-/// The `optionName` of `ConsentPopupConfig$header`.
-const OPTION_CONSENT_POPUP_HEADER: &str = "consentPopup.header";
+/// `ConsentPopupConfig$enabled`, as the popup document names it.
+const POPUP_MEMBER_ENABLED: &str = "enabled";
 
-/// The `optionName` of `ConsentPopupConfig$content`.
-const OPTION_CONSENT_POPUP_CONTENT: &str = "consentPopup.content";
+/// `ConsentPopupConfig$header`, as the popup document names it.
+const POPUP_MEMBER_HEADER: &str = "header";
 
-/// The `optionName` of `ConsentPopupConfig$closeButtonLabel`.
-const OPTION_CONSENT_POPUP_CLOSE_BUTTON_LABEL: &str = "consentPopup.closeButtonLabel";
+/// `ConsentPopupConfig$content`, as the popup document names it.
+const POPUP_MEMBER_CONTENT: &str = "content";
+
+/// `ConsentPopupConfig$closeButtonLabel`, as the popup document names it.
+const POPUP_MEMBER_CLOSE_BUTTON_LABEL: &str = "closeButtonLabel";
 
 /// One network's network-level settings — every leaf of the modelled
 /// `NetworkSettings` shape, flattened, so the operation that writes them and the
@@ -474,18 +514,18 @@ pub struct NetworkSettingsRecord {
 }
 
 /// The network-level settings a network is created with: sending anonymized
-/// client metrics "for service improvement and troubleshooting" is on, and an
-/// administrator turns it off.
+/// client metrics "for service improvement and troubleshooting" is on, an
+/// administrator turns it off, and read receipts are at the first mode the
+/// model's `Status` enum declares.
 ///
 /// Nothing else is set. Each remaining setting belongs to a feature that is
-/// configured per network — a retention bot, an OpenTDF configuration, a read
-/// receipt mode, a consent popup — so until one is configured the network has no
-/// value for it to report.
+/// configured per network — a retention bot, an OpenTDF configuration, a consent
+/// popup — so until one is configured the network has no value for it to report.
 impl Default for NetworkSettingsRecord {
     fn default() -> Self {
         Self {
             enable_client_metrics: Some(true),
-            read_receipt_status: None,
+            read_receipt_status: Some(READ_RECEIPT_STATUS_DEFAULT.to_string()),
             data_retention: None,
             enable_trusted_data_format: None,
             consent_popup_enabled: None,
@@ -543,19 +583,28 @@ impl NetworkSettingsRecord {
         }
     }
 
-    /// This record as the modelled `SettingsList`: one `Setting` per leaf that has
-    /// a value, named by its path through `NetworkSettings`, in the order the model
-    /// declares the members.
+    /// This record as the modelled `SettingsList`: one `Setting` per setting of
+    /// `NetworkSettings` the network has a value for, named by the MEMBER that
+    /// carries it, in the order the model declares the members.
     ///
     /// `Setting$value` is a string whatever the setting's type, and "boolean values
-    /// are represented as 'true' or 'false'" (`Setting$value` documentation).
+    /// are represented as 'true' or 'false'" (`Setting$value` documentation): a
+    /// setting the model types as a structure therefore carries that structure
+    /// serialized as JSON under the member's own name, and one it types as an enum
+    /// of modes carries the MODE NUMBER of the named mode
+    /// ([`READ_RECEIPT_STATUSES`]), so a client reads one value per member of the
+    /// shape it wrote.
     pub fn settings_view(&self) -> Vec<crate::ops::types::Setting> {
         let mut settings = Vec::new();
         if let Some(metrics) = self.enable_client_metrics {
             settings.push(boolean_setting(OPTION_ENABLE_CLIENT_METRICS, metrics));
         }
-        if let Some(status) = self.read_receipt_status.as_deref() {
-            settings.push(string_setting(OPTION_READ_RECEIPT_STATUS, status));
+        if let Some(mode) = self
+            .read_receipt_status
+            .as_deref()
+            .and_then(read_receipt_mode)
+        {
+            settings.push(int_setting(OPTION_READ_RECEIPT_STATUS, mode));
         }
         if let Some(retention) = self.data_retention {
             settings.push(boolean_setting(OPTION_DATA_RETENTION, retention));
@@ -563,22 +612,40 @@ impl NetworkSettingsRecord {
         if let Some(trusted) = self.enable_trusted_data_format {
             settings.push(boolean_setting(OPTION_ENABLE_TRUSTED_DATA_FORMAT, trusted));
         }
-        if let Some(enabled) = self.consent_popup_enabled {
-            settings.push(boolean_setting(OPTION_CONSENT_POPUP_ENABLED, enabled));
-        }
-        if let Some(header) = self.consent_popup_header.as_deref() {
-            settings.push(string_setting(OPTION_CONSENT_POPUP_HEADER, header));
-        }
-        if let Some(content) = self.consent_popup_content.as_deref() {
-            settings.push(string_setting(OPTION_CONSENT_POPUP_CONTENT, content));
-        }
-        if let Some(label) = self.consent_popup_close_button_label.as_deref() {
-            settings.push(string_setting(
-                OPTION_CONSENT_POPUP_CLOSE_BUTTON_LABEL,
-                label,
-            ));
+        if let Some(popup) = self.consent_popup_document() {
+            settings.push(string_setting(OPTION_CONSENT_POPUP, &popup));
         }
         settings
+    }
+
+    /// The consent popup this network has configured, as the JSON document
+    /// `consentPopup`'s setting value carries — or `None` for a network nothing has
+    /// configured a popup on, which has no value for that setting at all.
+    ///
+    /// The document carries the members of `ConsentPopupConfig` the network holds a
+    /// value for, under the member names the model declares, so a client parses the
+    /// value and reads back the popup it wrote.
+    fn consent_popup_document(&self) -> Option<String> {
+        let mut document = ::serde_json::Map::new();
+        if let Some(enabled) = self.consent_popup_enabled {
+            document.insert(POPUP_MEMBER_ENABLED.to_string(), enabled.into());
+        }
+        for (member, value) in [
+            (POPUP_MEMBER_HEADER, self.consent_popup_header.as_deref()),
+            (POPUP_MEMBER_CONTENT, self.consent_popup_content.as_deref()),
+            (
+                POPUP_MEMBER_CLOSE_BUTTON_LABEL,
+                self.consent_popup_close_button_label.as_deref(),
+            ),
+        ] {
+            if let Some(value) = value {
+                document.insert(member.to_string(), value.into());
+            }
+        }
+        if document.is_empty() {
+            return None;
+        }
+        Some(::serde_json::Value::Object(document).to_string())
     }
 }
 
@@ -588,6 +655,16 @@ fn boolean_setting(option_name: &str, value: bool) -> crate::ops::types::Setting
         option_name: option_name.to_string(),
         value: value.to_string(),
         r#type: SETTING_TYPE_BOOLEAN.to_string(),
+    }
+}
+
+/// One whole-number setting, rendered as the modelled `Setting`: the number as
+/// its decimal text, which is what `Setting$value` carries whatever the type.
+fn int_setting(option_name: &str, value: i32) -> crate::ops::types::Setting {
+    crate::ops::types::Setting {
+        option_name: option_name.to_string(),
+        value: value.to_string(),
+        r#type: SETTING_TYPE_INT.to_string(),
     }
 }
 
@@ -612,83 +689,436 @@ pub struct SecurityGroupRecord {
     pub modified_at: i64,
     /// The group's own configuration, as the modelled `SecurityGroupSettings`.
     ///
-    /// Every member of that shape is optional, so a setting nothing has given a
-    /// value is not part of the group's configuration at all — the same reading
-    /// [`NetworkSettingsRecord`] takes for the network-level settings. The group a
-    /// new network is seeded with therefore carries no setting value until
-    /// something sets one.
+    /// A group comes into being carrying the service's own defaults for the policy
+    /// every group has one of ([`default_security_group_settings`]) — the
+    /// federation mode and the two suspension thresholds — with whatever the
+    /// create named written over them; every other member is optional and is not
+    /// part of the group's configuration until something sets it.
     pub settings: crate::ops::types::SecurityGroupSettings,
 }
 
 /// The first group id a network's store mints.
 ///
-/// `SecurityGroup$id` is a `GenericString` the model constrains in no way, and
-/// every network is seeded with [`DEFAULT_SECURITY_GROUP_ID`] (`0`), so ids a
-/// caller's create is handed start one past it and no minted id can collide with
-/// the default group.
-const FIRST_SECURITY_GROUP_ID: u32 = 1;
+/// Every network is seeded with [`DEFAULT_SECURITY_GROUP_ID`], so ids a caller's
+/// create is handed start one past it and no minted id can collide with the
+/// default group.
+const FIRST_SECURITY_GROUP_ID: u32 = 10_000_001;
+
+/// The last group id the eight-digit space those ids are drawn from can express.
+const LAST_SECURITY_GROUP_ID: u32 = 99_999_999;
 
 /// The values `federationMode` names, as its documentation enumerates them:
 /// "0 (none), 1 (federated - all networks), 2 (restricted - only permitted
 /// networks)".
 pub const FEDERATION_MODES: [i32; 3] = [0, 1, 2];
 
+/// `SecurityGroupSettings$federationMode` a group comes into being with.
+///
+/// RECORDED behaviour, the model documenting no default: a group created with an
+/// empty settings request federates locally rather than with no network at all,
+/// which is the second mode the documentation names — 1 (federated - all
+/// networks) — and is the mode that sits beside the global federation the same
+/// default policy enables.
+pub const DEFAULT_FEDERATION_MODE: i32 = FEDERATION_MODES[1];
+
+/// `SecurityGroupSettings$forceDeviceLockout` a group comes into being with: "the
+/// number of failed login attempts before data stored on the device is reset".
+///
+/// RECORDED behaviour, the model documenting no default: a group created with an
+/// empty settings request reports a device threshold ABOVE ONE, so a group is
+/// created with a device-reset policy already in force rather than with none.
+pub const DEFAULT_FORCE_DEVICE_LOCKOUT: i32 = 9;
+
+/// `SecurityGroupSettings$lockoutThreshold` a group comes into being with: "the
+/// number of failed password attempts before a user account is locked out".
+///
+/// RECORDED behaviour, from the same recording: it is strictly greater than
+/// [`DEFAULT_FORCE_DEVICE_LOCKOUT`], which is the relation `forceDeviceLockout`
+/// states ("Should be less than lockoutThreshold") — the device is reset before
+/// the account is locked out.
+pub const DEFAULT_LOCKOUT_THRESHOLD: i32 = 10;
+
+/// `SecurityGroupSettings$maxTtl` a group comes into being with: the longest a
+/// message lives before it is deleted from every device, in seconds (90 days).
+///
+/// RECORDED behaviour, the model documenting no default: a group created with an
+/// empty settings request already carries a message expiry, so messages of a new
+/// group expire rather than living for ever.
+pub const DEFAULT_MAX_TTL_SECONDS: i64 = 7_776_000;
+
+/// `SecurityGroupSettings$maxBor` a group comes into being with: no
+/// burn-on-read window, so a message is not deleted on being read until an
+/// administrator sets one.
+pub const DEFAULT_MAX_BOR_SECONDS: i32 = 0;
+
+/// `SecurityGroupSettings$maxUploadSize` a group comes into being with, in bytes
+/// (1 GiB) — the largest file a member may send.
+///
+/// A member the model does not declare on `SecurityGroupSettings`; the wire
+/// carries it beside `maxAutoDownloadSize`.
+pub const DEFAULT_MAX_UPLOAD_SIZE_BYTES: i64 = 1_073_741_824;
+
+/// `SecurityGroupSettings$maxAutoDownloadSize` a group comes into being with: the
+/// larger of the two values that member documents ("Valid Values [512000
+/// (low_quality), 7340032 (high_quality)]").
+pub const DEFAULT_MAX_AUTO_DOWNLOAD_SIZE_BYTES: i64 = 7_340_032;
+
+/// `ShredderSettings$intensity` a group comes into being with: one of the values
+/// that member documents ("Must be one of [0, 20, 60, 100]"), the rate in
+/// MB/minute the shredder runs at on a client.
+pub const DEFAULT_SHREDDER_INTENSITY: i32 = 60;
+
+/// `SecurityGroupSettings$ssoMaxIdleMinutes` and
+/// `SecurityGroupSettings$maxNonSsoSessionMinutes` a group comes into being with:
+/// no session bound at all ("Set to 0 to disable"), the network's own SSO
+/// configuration being what imposes one.
+pub const DEFAULT_SESSION_MINUTES: i32 = 0;
+
+/// The settings every security group comes into being with: the service's whole
+/// default policy, which is what a group created without naming a setting
+/// carries.
+///
+/// `SecurityGroupSettings` is "the comprehensive configuration settings that
+/// define capabilities and restrictions for members of this security group", and
+/// a group is created FULLY CONFIGURED rather than empty: every capability the
+/// shape names has a value from the moment the group exists, so a client can read
+/// a new group's effective policy, diff it, or compute a legal next value for a
+/// threshold. Every member is written out, with no `..` rest, so a member this
+/// shape gains cannot silently be left out of the policy.
+///
+/// The two members left unset are the two the recorded wire does not carry at all
+/// (`enableFileDownload` and `isAtoEnabled`): a group reports them only once
+/// something sets them.
+#[must_use]
+pub fn default_security_group_settings() -> crate::ops::types::SecurityGroupSettings {
+    crate::ops::types::SecurityGroupSettings {
+        always_reauthenticate: Some(false),
+        // A feature list the group carries no entry of until an administrator adds
+        // one — an empty list, not an absent member.
+        atak_package_values: Some(Vec::new()),
+        calling: Some(default_calling_settings()),
+        check_for_updates: Some(true),
+        enable_atak: Some(false),
+        enable_crash_reports: Some(true),
+        // The two members the recorded wire does not carry: not part of the
+        // default policy, and reported only once something sets them.
+        enable_file_download: None,
+        enable_guest_federation: Some(false),
+        enable_notification_preview: Some(true),
+        enable_open_access_option: Some(false),
+        enable_restricted_global_federation: Some(false),
+        files_enabled: Some(true),
+        force_device_lockout: Some(DEFAULT_FORCE_DEVICE_LOCKOUT),
+        force_open_access: Some(false),
+        force_read_receipts: Some(true),
+        global_federation: Some(true),
+        is_ato_enabled: None,
+        is_link_preview_enabled: Some(true),
+        location_allow_maps: Some(true),
+        location_enabled: Some(true),
+        max_auto_download_size: Some(DEFAULT_MAX_AUTO_DOWNLOAD_SIZE_BYTES),
+        max_bor: Some(DEFAULT_MAX_BOR_SECONDS),
+        max_ttl: Some(DEFAULT_MAX_TTL_SECONDS),
+        message_forwarding_enabled: Some(true),
+        password_requirements: Some(default_password_requirements()),
+        presence_enabled: Some(true),
+        quick_responses: Some(Vec::new()),
+        show_master_recovery_key: Some(true),
+        shredder: Some(default_shredder_settings()),
+        sso_max_idle_minutes: Some(DEFAULT_SESSION_MINUTES),
+        max_non_sso_session_minutes: Some(DEFAULT_SESSION_MINUTES),
+        federation_mode: Some(DEFAULT_FEDERATION_MODE),
+        lockout_threshold: Some(DEFAULT_LOCKOUT_THRESHOLD),
+        // The three federation allow-lists: a group permits no named network
+        // until an administrator names one, which is an empty list rather than an
+        // absent member.
+        permitted_networks: Some(Vec::new()),
+        permitted_wickr_aws_networks: Some(Vec::new()),
+        permitted_wickr_enterprise_networks: Some(Vec::new()),
+    }
+}
+
+/// The calling permissions a group comes into being with: every kind of call its
+/// members may start is allowed, and no call is forced onto TCP.
+///
+/// `CallingSettings$canVideoCall` is "valid only when audio call (canStart11Call)
+/// is enabled", so the two are enabled together.
+#[must_use]
+pub fn default_calling_settings() -> crate::ops::types::CallingSettings {
+    crate::ops::types::CallingSettings {
+        can_start11_call: Some(true),
+        can_video_call: Some(true),
+        force_tcp_call: Some(false),
+    }
+}
+
+/// The shredder configuration a group comes into being with: the feature is on,
+/// a member may run it by hand, and it runs at [`DEFAULT_SHREDDER_INTENSITY`].
+#[must_use]
+pub fn default_shredder_settings() -> crate::ops::types::ShredderSettings {
+    crate::ops::types::ShredderSettings {
+        can_process_manually: Some(true),
+        intensity: Some(DEFAULT_SHREDDER_INTENSITY),
+    }
+}
+
 /// The settings a group created with `requested` carries.
 ///
 /// `SecurityGroupSettingsRequest` is "a subset of SecurityGroupSettings
 /// containing only the modifiable federation and security settings", and each of
 /// its members is the same-named member of `SecurityGroupSettings`, so a created
-/// group carries exactly the settings the request named and nothing else.
+/// group carries the settings the request named written over the ones every group
+/// comes into being with ([`default_security_group_settings`]) — a member the
+/// request leaves out keeps the service's default for it, whichever member it is.
 pub fn requested_security_group_settings(
     requested: &crate::ops::types::SecurityGroupSettingsRequest,
 ) -> crate::ops::types::SecurityGroupSettings {
+    let defaults = default_security_group_settings();
     crate::ops::types::SecurityGroupSettings {
-        lockout_threshold: requested.lockout_threshold,
-        permitted_networks: requested.permitted_networks.clone(),
-        enable_guest_federation: requested.enable_guest_federation,
-        global_federation: requested.global_federation,
-        federation_mode: requested.federation_mode,
-        enable_restricted_global_federation: requested.enable_restricted_global_federation,
-        permitted_wickr_aws_networks: requested.permitted_wickr_aws_networks.clone(),
-        permitted_wickr_enterprise_networks: requested.permitted_wickr_enterprise_networks.clone(),
-        ..Default::default()
+        lockout_threshold: requested.lockout_threshold.or(defaults.lockout_threshold),
+        permitted_networks: requested
+            .permitted_networks
+            .clone()
+            .or(defaults.permitted_networks),
+        enable_guest_federation: requested
+            .enable_guest_federation
+            .or(defaults.enable_guest_federation),
+        global_federation: requested.global_federation.or(defaults.global_federation),
+        federation_mode: requested.federation_mode.or(defaults.federation_mode),
+        enable_restricted_global_federation: requested
+            .enable_restricted_global_federation
+            .or(defaults.enable_restricted_global_federation),
+        permitted_wickr_aws_networks: requested
+            .permitted_wickr_aws_networks
+            .clone()
+            .or(defaults.permitted_wickr_aws_networks),
+        permitted_wickr_enterprise_networks: requested
+            .permitted_wickr_enterprise_networks
+            .clone()
+            .or(defaults.permitted_wickr_enterprise_networks),
+        ..default_security_group_settings()
     }
 }
 
-/// Why a requested `securityGroupSettings` was refused — the member to name and
-/// the reason to state — or `None` when the settings are ones this service
-/// accepts.
+/// The member a refusal of a `federationMode` naming no mode names.
+pub const FEDERATION_MODE_FIELD: &str = "federationMode";
+
+/// How this API words the refusal of a setting whose value names nothing the
+/// setting admits: the member it arrived on, and nothing of the value.
+#[must_use]
+pub fn invalid_setting_value_message(member: &str) -> String {
+    format!("invalid value for {member}")
+}
+
+/// Why this API will not accept a `securityGroupSettings`.
 ///
-/// Both rules come from the member documentation, which is where they live: the
-/// shapes carry no constraint trait that could have refused either value before
-/// a handler ran, so the service owns them.
+/// Each rule comes from the member documentation, which is where they live: the
+/// shapes carry no constraint trait that could have refused any of these values
+/// before a handler ran, so the service owns them — and each is refused in the
+/// class that rule's own refusal travels in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityGroupSettingsProblem {
+    /// `federationMode` names no mode the documentation enumerates, so it names no
+    /// mode at all: a value the API does not admit for that member, refused as the
+    /// BAD REQUEST it is, naming the member and nothing of the value.
+    FederationMode,
+    /// The account suspension threshold (`lockoutThreshold`) is not above the
+    /// device suspension threshold (`forceDeviceLockout`), which
+    /// `forceDeviceLockout` requires ("Should be less than lockoutThreshold"): the
+    /// device would never be reset before the account was locked out.
+    LockoutThreshold,
+    /// `enableRestrictedGlobalFederation` without `globalFederation`: it narrows
+    /// global federation, so there is nothing for it to narrow.
+    RestrictedGlobalFederation,
+}
+
+impl SecurityGroupSettingsProblem {
+    /// Whether this refusal is the BAD REQUEST class (HTTP 400) rather than the
+    /// field-level validation class (HTTP 422) the other refusals of a member
+    /// travel in.
+    #[must_use]
+    pub fn is_bad_request(&self) -> bool {
+        matches!(self, Self::FederationMode)
+    }
+
+    /// The input member this refusal is about.
+    #[must_use]
+    pub fn field(&self) -> &'static str {
+        match self {
+            Self::FederationMode => FEDERATION_MODE_FIELD,
+            Self::LockoutThreshold => "lockoutThreshold",
+            Self::RestrictedGlobalFederation => "enableRestrictedGlobalFederation",
+        }
+    }
+
+    /// The sentence this refusal states. Each is entirely FIXED text but for the
+    /// member it names, so a refusal carries no part of the submitted settings.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::FederationMode => invalid_setting_value_message(FEDERATION_MODE_FIELD),
+            // RECORDED behaviour, the model stating no sentence for it: the service
+            // words this one in the terms its console names the two thresholds by —
+            // the account suspension threshold and the device suspension threshold.
+            Self::LockoutThreshold => "New account suspension threshold must be greater than the \
+                                       current device suspension threshold."
+                .to_string(),
+            Self::RestrictedGlobalFederation => {
+                "enableRestrictedGlobalFederation requires globalFederation to be enabled"
+                    .to_string()
+            }
+        }
+    }
+
+    /// The modelled `ValidationError` body this refusal travels in, for the classes
+    /// that are not the bad-request one.
+    #[must_use]
+    pub fn validation_error(&self) -> crate::ops::types::ValidationError {
+        match self {
+            // RECORDED behaviour: this one is stated as the error's own sentence,
+            // with no member named beside it.
+            Self::LockoutThreshold => crate::ops::types::ValidationError {
+                reasons: None,
+                message: Some(self.message()),
+            },
+            // Every other member-level refusal of this service is its `reasons`
+            // list, which is what [`field_validation_error`] states.
+            other => field_validation_error(other.field(), &other.message()),
+        }
+    }
+}
+
+/// Why a `securityGroupSettings` was refused, or `None` when the settings are ones
+/// this service accepts.
+///
+/// Stated over `SecurityGroupSettings` — the shape a stored group's settings
+/// carry, and the superset `SecurityGroupSettingsRequest` names "a subset of" —
+/// so the configuration a group is created with and the configuration an update
+/// leaves it in are judged by ONE rule: what is refused is the settings the group
+/// would end up carrying, not whichever members a single request named.
 pub fn security_group_settings_problem(
-    requested: &crate::ops::types::SecurityGroupSettingsRequest,
-) -> Option<(&'static str, String)> {
+    settings: &crate::ops::types::SecurityGroupSettings,
+) -> Option<SecurityGroupSettingsProblem> {
     // `federationMode` names one of a closed set of modes, so a number outside
     // that set names no mode at all.
-    if let Some(mode) = requested
+    if settings
         .federation_mode
-        .filter(|mode| !FEDERATION_MODES.contains(mode))
+        .is_some_and(|mode| !FEDERATION_MODES.contains(&mode))
     {
-        let allowed = FEDERATION_MODES.map(|mode| mode.to_string()).join(", ");
-        return Some((
-            "federationMode",
-            format!("federationMode must be one of {allowed}, got {mode}"),
-        ));
+        return Some(SecurityGroupSettingsProblem::FederationMode);
+    }
+    // The device is reset before the account is locked out, so the account
+    // threshold has to sit strictly above the device one.
+    if let (Some(lockout), Some(device)) = (settings.lockout_threshold, settings.force_device_lockout)
+    {
+        if lockout <= device {
+            return Some(SecurityGroupSettingsProblem::LockoutThreshold);
+        }
     }
     // `enableRestrictedGlobalFederation` "requires globalFederation to be
     // enabled": it narrows global federation, so there is nothing for it to
-    // narrow unless the same request enables global federation too.
-    if requested.enable_restricted_global_federation == Some(true)
-        && requested.global_federation != Some(true)
+    // narrow unless global federation is enabled beside it.
+    if settings.enable_restricted_global_federation == Some(true)
+        && settings.global_federation != Some(true)
     {
-        return Some((
-            "enableRestrictedGlobalFederation",
-            "enableRestrictedGlobalFederation requires globalFederation to be enabled".to_string(),
-        ));
+        return Some(SecurityGroupSettingsProblem::RestrictedGlobalFederation);
     }
     None
+}
+
+/// The settings a group holding `stored` ends up with when an update names
+/// `update`.
+///
+/// `UpdateSecurityGroup` "updates the properties of an existing security group …
+/// such as its name or settings", and every member of `SecurityGroupSettings` is
+/// optional, so a member the request names is written as it stands and a member
+/// it leaves out keeps the value already stored — the same reading
+/// [`NetworkSettingsRecord::merge`] takes for the network-level settings. A
+/// structure or list member is ONE member: naming it writes that value whole,
+/// rather than merging into the one stored under it.
+///
+/// Every member is written out, with no `..` rest, so a member this shape gains
+/// cannot be silently left out of an update.
+pub fn merged_security_group_settings(
+    stored: &crate::ops::types::SecurityGroupSettings,
+    update: &crate::ops::types::SecurityGroupSettings,
+) -> crate::ops::types::SecurityGroupSettings {
+    crate::ops::types::SecurityGroupSettings {
+        always_reauthenticate: update
+            .always_reauthenticate
+            .or(stored.always_reauthenticate),
+        atak_package_values: update
+            .atak_package_values
+            .clone()
+            .or_else(|| stored.atak_package_values.clone()),
+        calling: update.calling.clone().or_else(|| stored.calling.clone()),
+        check_for_updates: update.check_for_updates.or(stored.check_for_updates),
+        enable_atak: update.enable_atak.or(stored.enable_atak),
+        enable_crash_reports: update.enable_crash_reports.or(stored.enable_crash_reports),
+        enable_file_download: update.enable_file_download.or(stored.enable_file_download),
+        enable_guest_federation: update
+            .enable_guest_federation
+            .or(stored.enable_guest_federation),
+        enable_notification_preview: update
+            .enable_notification_preview
+            .or(stored.enable_notification_preview),
+        enable_open_access_option: update
+            .enable_open_access_option
+            .or(stored.enable_open_access_option),
+        enable_restricted_global_federation: update
+            .enable_restricted_global_federation
+            .or(stored.enable_restricted_global_federation),
+        files_enabled: update.files_enabled.or(stored.files_enabled),
+        force_device_lockout: update.force_device_lockout.or(stored.force_device_lockout),
+        force_open_access: update.force_open_access.or(stored.force_open_access),
+        force_read_receipts: update.force_read_receipts.or(stored.force_read_receipts),
+        global_federation: update.global_federation.or(stored.global_federation),
+        is_ato_enabled: update.is_ato_enabled.or(stored.is_ato_enabled),
+        is_link_preview_enabled: update
+            .is_link_preview_enabled
+            .or(stored.is_link_preview_enabled),
+        location_allow_maps: update.location_allow_maps.or(stored.location_allow_maps),
+        location_enabled: update.location_enabled.or(stored.location_enabled),
+        max_auto_download_size: update
+            .max_auto_download_size
+            .or(stored.max_auto_download_size),
+        max_bor: update.max_bor.or(stored.max_bor),
+        max_ttl: update.max_ttl.or(stored.max_ttl),
+        message_forwarding_enabled: update
+            .message_forwarding_enabled
+            .or(stored.message_forwarding_enabled),
+        password_requirements: update
+            .password_requirements
+            .clone()
+            .or_else(|| stored.password_requirements.clone()),
+        presence_enabled: update.presence_enabled.or(stored.presence_enabled),
+        quick_responses: update
+            .quick_responses
+            .clone()
+            .or_else(|| stored.quick_responses.clone()),
+        show_master_recovery_key: update
+            .show_master_recovery_key
+            .or(stored.show_master_recovery_key),
+        shredder: update.shredder.clone().or_else(|| stored.shredder.clone()),
+        sso_max_idle_minutes: update.sso_max_idle_minutes.or(stored.sso_max_idle_minutes),
+        max_non_sso_session_minutes: update
+            .max_non_sso_session_minutes
+            .or(stored.max_non_sso_session_minutes),
+        federation_mode: update.federation_mode.or(stored.federation_mode),
+        lockout_threshold: update.lockout_threshold.or(stored.lockout_threshold),
+        permitted_networks: update
+            .permitted_networks
+            .clone()
+            .or_else(|| stored.permitted_networks.clone()),
+        permitted_wickr_aws_networks: update
+            .permitted_wickr_aws_networks
+            .clone()
+            .or_else(|| stored.permitted_wickr_aws_networks.clone()),
+        permitted_wickr_enterprise_networks: update
+            .permitted_wickr_enterprise_networks
+            .clone()
+            .or_else(|| stored.permitted_wickr_enterprise_networks.clone()),
+    }
 }
 
 /// Per-service state for com-amazonaws-wickr-wickradminapi. A handler reaches it through [`service_state`].
@@ -772,6 +1202,9 @@ impl ComAmazonawsWickrWickradminapiState {
             .entry(network_id.to_string())
             .or_default();
         let next = FIRST_SECURITY_GROUP_ID.checked_add(*minted)?;
+        if next > LAST_SECURITY_GROUP_ID {
+            return None;
+        }
         *minted = minted.checked_add(1)?;
         Some(next.to_string())
     }
@@ -864,6 +1297,20 @@ impl ComAmazonawsWickrWickradminapiState {
         self.security_groups.get(network_id)?.get(group_id)
     }
 
+    /// The same security group, to change: the record `group_id` names under
+    /// `network_id`, if this store holds one.
+    ///
+    /// Resolves exactly as [`Self::security_group_of`] does — a group of a
+    /// network that is gone is no group here either — so what an update may write
+    /// to and what a read reports are the same record.
+    pub fn security_group_of_mut(
+        &mut self,
+        network_id: &str,
+        group_id: &str,
+    ) -> Option<&mut SecurityGroupRecord> {
+        self.security_groups.get_mut(network_id)?.get_mut(group_id)
+    }
+
     /// The security groups of `network_id`, in group id order.
     pub fn security_groups_of(&self, network_id: &str) -> Vec<SecurityGroupRecord> {
         self.security_groups
@@ -900,8 +1347,8 @@ impl ComAmazonawsWickrWickradminapiState {
         &self,
         network_id: &str,
         record: &SecurityGroupRecord,
-    ) -> crate::ops::types::SecurityGroup {
-        crate::ops::types::SecurityGroup {
+    ) -> crate::service::types_local::security_group_wire::SecurityGroup {
+        crate::service::types_local::security_group_wire::SecurityGroup {
             active_members: clamp_to_i32(self.active_members_of(network_id, &record.group_id)),
             bot_members: clamp_to_i32(self.bot_members_of(network_id, &record.group_id)),
             // The GUID of the Active Directory group this one mirrors, which a
@@ -915,7 +1362,7 @@ impl ComAmazonawsWickrWickradminapiState {
             // instant past what that width expresses is reported as the largest
             // one it does rather than wrapping into the past.
             modified: i32::try_from(record.modified_at).unwrap_or(i32::MAX),
-            security_group_settings: record.settings.clone(),
+            security_group_settings: record.settings.clone().into(),
         }
     }
 

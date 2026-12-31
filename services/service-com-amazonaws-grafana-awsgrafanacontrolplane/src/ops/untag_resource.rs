@@ -94,9 +94,11 @@ pub enum UntagResourceErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::untag_resource::UntagResourceError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type UntagResourceError = crate::scaffolded::Scaffolded<UntagResourceErrorModeled>;
+/// (`crate::ops::untag_resource::UntagResourceError`). This is a TAG-PLANE endpoint, so the
+/// channel is the shared [`crate::state::TaggingError`]: the scaffold wrapper (this
+/// operation's modelled errors, and the refusals that wrapper words) plus the tag plane's
+/// own not-found refusal, which this model declares on no shape.
+pub type UntagResourceError = crate::state::TaggingError<UntagResourceErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -104,7 +106,7 @@ pub type UntagResourceError = crate::scaffolded::Scaffolded<UntagResourceErrorMo
 /// this operation is implemented.
 impl From<UntagResourceErrorModeled> for UntagResourceError {
     fn from(modeled: UntagResourceErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -168,22 +170,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "Currently, the only resource that can be tagged is workspaces", so an ARN
-        // naming anything else names nothing this service holds tags for — the same
-        // refusal `TagResource` and `ListTagsForResource` answer.
+        // naming anything else names nothing this service holds tags for — the same refusal
+        // `TagResource` and `ListTagsForResource` answer, in the tag plane's own
+        // bad-request class.
         let Some(id) = crate::state::workspace_id_in_arn(&input.resource_arn) else {
-            return Err(UntagResourceErrorModeled::ValidationException(
-                crate::state::not_a_workspace_arn(&input.resource_arn),
-            )
-            .into());
+            return Err(if crate::state::reads_as_an_arn(&input.resource_arn) {
+                UntagResourceError::invalid_resource_arn()
+            } else {
+                UntagResourceError::malformed_resource_arn()
+            });
         };
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // The tag plane's own not-found class, for the reason `TagResource` states.
         let Some(workspace) = store.settled_mut(id, now) else {
-            return Err(UntagResourceErrorModeled::ResourceNotFoundException(
-                crate::state::workspace_not_found(id),
-            )
-            .into());
+            return Err(UntagResourceError::not_found());
         };
 
         // Removing the association of a key the resource does not carry drops nothing

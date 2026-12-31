@@ -30,27 +30,29 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::control_catalog::{at_path, by_arn, catalog_kind_arn, drain, Emulator};
-use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
+use crate::controlcatalog_published_asset_library::{
+    serves_no_common_control_set, serves_no_objective_set,
+};
 use crate::published_catalog_identity::{PublishedEntry, DOMAIN, PUBLISHED_ENTRIES};
 
 /// Rows of the ontology the Control Catalog publishes — `domain -> objective ->
-/// common control` — one per published domain.
+/// common control` — one per published domain whose objectives this project can name.
 ///
 /// Source: the common-control library Amazon Web Services publishes for the Control
 /// Catalog, as this emulator serves it in
 /// `src/state/published_ontology.rs` (that module records the provenance of the table
-/// and of the ARN identifiers). The rows deliberately reach into the corners of the
-/// ontology rather than its first entries: the legal domain's privacy obligations, the
-/// supplier objectives of the vendor and supply chain management domain and the training
-/// objective of the security-strategy domain are exactly the slices a sampled catalog
-/// leaves empty.
+/// and of the ARN identifiers). An entry is served only under the identifier the library
+/// publishes it under, so the rows are drawn from the domains whose published objective
+/// identifiers this project holds; the domains it holds none for serve no objectives at
+/// all (`controlcatalog_published_asset_library`'s census), and the rows reach into the
+/// corners of what IS published rather than its first entries.
 ///
 /// `(domain name, objective name, common control name)`.
 const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
     (
         "Asset management",
-        "Asset handling",
-        "Removable media handling",
+        "Asset loss prevention, response, and recovery",
+        "Asset damage prevention and response",
     ),
     (
         "Business continuity and recovery",
@@ -58,9 +60,9 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
         "Fault tolerance and redundancy",
     ),
     (
-        "Data protection",
-        "Data loss prevention",
-        "Sensitive data discovery",
+        "Business continuity and recovery",
+        "Crisis and emergency management",
+        "Emergency communications systems",
     ),
     (
         "Data protection",
@@ -73,29 +75,29 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
         "Secrets generation and vaulting",
     ),
     (
-        "Log monitoring and accountability",
-        "Monitoring and alerting",
-        "Clock synchronization",
+        "Data protection",
+        "Data retention and disposal",
+        "Secure disposal of data",
     ),
     (
-        "Network security",
-        "Network traffic control",
-        "Outbound traffic restriction",
+        "Data protection",
+        "Data anonymization, tokenization, masking, and redaction",
+        "Masking techniques",
     ),
     (
-        "Physical security",
-        "Environmental protection",
-        "Fire detection and suppression",
-    ),
-    (
-        "Secure development lifecycle and change management",
-        "Endpoint protection",
-        "Application allowlisting",
+        "Asset management",
+        "Asset maintenance",
+        "Asset maintenance scheduling",
     ),
     (
         "Secure development lifecycle and change management",
-        "Release management",
-        "Artifact integrity verification",
+        "Change management",
+        "Rollback and recovery procedures",
+    ),
+    (
+        "Identity and access management",
+        "Identity governance and administration (IGA)",
+        "System-level account interactive logon",
     ),
     (
         "Incident management",
@@ -103,16 +105,20 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
         "Incident containment and response",
     ),
     (
-        "Vendor and supply chain management",
-        "Supplier monitoring",
-        "Supplier access termination",
+        "Incident management",
+        "Incident investigation and response",
+        "Evidence preservation procedures and chain of custody",
     ),
     (
-        "Security strategy, governance, and compliance",
-        "Security awareness and training",
-        "Phishing simulation",
+        "Data protection",
+        "Cryptographic key management",
+        "Key recovery",
     ),
-    ("Legal", "Data subject rights", "Data subject request handling"),
+    (
+        "Asset management",
+        "Asset classification",
+        "Asset labeling",
+    ),
 ];
 
 /// The maximum page size `ListCommonControls` admits: the top of the modeled
@@ -229,12 +235,15 @@ async fn every_published_domain_serves_its_objectives_and_their_common_controls(
     }
 }
 
-/// No published domain or objective is an empty slice of the catalog: every domain has
-/// objectives, every objective has common controls, and the per-objective filters
-/// partition the whole common-control population.
+/// No published domain or objective is an empty slice of the catalog, except the parents
+/// whose published children this project cannot name: every other domain has objectives,
+/// every other objective has common controls, and the per-objective filters partition the
+/// whole common-control population.
 ///
 /// The rows here are generated from the catalog the service serves, so the rule is
-/// checked over every entry rather than the fourteen named above.
+/// checked over every entry rather than the fourteen named above; which parents serve no
+/// child set is `controlcatalog_published_asset_library`'s censuses, read here so a parent
+/// that empties for any other reason still fails.
 #[tokio::test]
 async fn no_published_domain_or_objective_answers_with_an_empty_slice() {
     let emulator = Emulator::new();
@@ -290,8 +299,10 @@ async fn no_published_domain_or_objective_answers_with_an_empty_slice() {
         )
         .await;
         assert!(
-            !objectives.is_empty(),
-            "case domain {domain_name}: a published domain carries objectives"
+            objectives.is_empty() == serves_no_objective_set(domain_arn),
+            "case domain {domain_name}: a published domain carries objectives, except the \
+             ones `controlcatalog_published_asset_library`'s census names, got {} rows",
+            objectives.len()
         );
         objectives_seen += objectives.len();
 
@@ -368,36 +379,39 @@ async fn no_published_domain_or_objective_answers_with_an_empty_slice() {
     );
 }
 
-/// The published common-control population is larger than one maximum-sized page, so a
-/// paginated walk does not terminate on its first page — and walking it with the
-/// maximum page size visits every entry exactly once, in the same order as the
-/// smallest.
+/// The published common-control population is larger than one page of a paginated walk,
+/// so the walk does not terminate on its first page — and walking it with the maximum page
+/// size visits every entry exactly once, in the same order as the smallest.
+///
+/// The page the walk is pinned on is HALF the modeled maximum: the library this project
+/// holds the published identity of is larger than that page and smaller than the modeled
+/// maximum, and an entry is served only under the identifier the library publishes it
+/// under, so filling a maximum-sized page is not something the served population can be
+/// asserted to do without serving entries under ARNs the catalog never issued.
 #[tokio::test]
-async fn the_common_control_population_outgrows_one_maximum_sized_page() {
+async fn the_common_control_population_outgrows_one_page_of_the_walk() {
     let emulator = Emulator::new();
+    let page_size = MAX_LIST_COMMON_CONTROLS_RESULTS / 2;
 
     let first_page = emulator
-        .ok(
-            &format!("/common-controls?maxResults={MAX_LIST_COMMON_CONTROLS_RESULTS}"),
-            "{}",
-        )
+        .ok(&format!("/common-controls?maxResults={page_size}"), "{}")
         .await;
     let returned = first_page["CommonControls"]
         .as_array()
         .map(Vec::len)
         .unwrap_or_default();
     assert_eq!(
-        returned, MAX_LIST_COMMON_CONTROLS_RESULTS as usize,
-        "case maxResults={MAX_LIST_COMMON_CONTROLS_RESULTS}: the published catalog fills a \
-         maximum-sized page, got {returned} entries"
+        returned, page_size as usize,
+        "case maxResults={page_size}: the published catalog fills a page of this size, got \
+         {returned} entries"
     );
     assert!(
         first_page
             .get("NextToken")
             .and_then(Value::as_str)
             .is_some(),
-        "case maxResults={MAX_LIST_COMMON_CONTROLS_RESULTS}: entries remain after a full \
-         page, so a usable NextToken must come back: {first_page:?}"
+        "case maxResults={page_size}: entries remain after a full page, so a usable \
+         NextToken must come back: {first_page:?}"
     );
 
     // Each page size spans the whole population, in one order.
@@ -418,9 +432,32 @@ async fn the_common_control_population_outgrows_one_maximum_sized_page() {
         );
     }
     assert!(
-        whole.len() > MAX_LIST_COMMON_CONTROLS_RESULTS as usize,
-        "the published catalog holds more common controls than one page: {} entries",
+        whole.len() > (MAX_LIST_COMMON_CONTROLS_RESULTS / 2) as usize,
+        "the published catalog holds more common controls than one page of the walk: {} \
+         entries",
         whole.len()
+    );
+    // The modeled ceiling is still exercised: a page of the maximum size the model admits
+    // carries the whole served population and ends the walk, because that population is
+    // smaller than the ceiling.
+    let ceiling = emulator
+        .ok(
+            &format!("/common-controls?maxResults={MAX_LIST_COMMON_CONTROLS_RESULTS}"),
+            "{}",
+        )
+        .await;
+    assert_eq!(
+        ceiling["CommonControls"].as_array().map(Vec::len),
+        Some(whole.len()),
+        "case maxResults={MAX_LIST_COMMON_CONTROLS_RESULTS}: the modeled maximum page must \
+         carry all {} served common controls, got {:?}",
+        whole.len(),
+        ceiling["CommonControls"].as_array().map(Vec::len)
+    );
+    assert!(
+        ceiling.get("NextToken").and_then(Value::as_str).is_none(),
+        "case maxResults={MAX_LIST_COMMON_CONTROLS_RESULTS}: nothing remains after the \
+         whole population, so no NextToken may come back: {ceiling:?}"
     );
 }
 
@@ -501,33 +538,34 @@ async fn listdomains_serves_exactly_the_published_domain_set() {
 /// `(objective name, the published identifier of that domain)`.
 ///
 /// Source: the paragraph each domain is published with, as the published-identity table
-/// records it — configuration management and the systems it is applied to under the secure
-/// development lifecycle domain, vulnerability management and the assessments that find it
-/// under the risk-management domain, the suppliers an organization depends on under the
-/// vendor and supply chain management domain, security governance policies and the people
-/// screened for and trained on them under the security-strategy domain, the obligations the
-/// law imposes under the legal domain, and the data a backup holds or encryption protects
-/// under the data protection domain. The rows span six published domains and both the
-/// objectives whose published identifier is recorded and those served under a minted one.
+/// records it — the changes a system is put through under the secure development lifecycle
+/// domain, the assets an organization holds under the asset management domain, the
+/// continuity of the business and the recovery of a disaster under the business continuity
+/// domain, the identities and the entitlements they hold under the identity and access
+/// management domain, the investigation and the measurement of an incident under the
+/// incident management domain, and the data a backup holds or encryption protects under
+/// the data protection domain. The rows span six published domains, and every objective in
+/// them is one the library publishes an identifier for — an objective this project cannot
+/// name that way is not served at all, so there is no row for one.
 const DOMAIN_SCOPE_ROWS: &[(&str, &str)] = &[
-    ("Configuration baselines", "eyrstdrz8kmo28x5j8vgal6au"),
-    ("Endpoint protection", "eyrstdrz8kmo28x5j8vgal6au"),
     ("Change management", "eyrstdrz8kmo28x5j8vgal6au"),
+    ("Asset inventory management", "d4msesd9vvmzmmuvlv06m92uq"),
+    ("Asset lifecycle management", "d4msesd9vvmzmmuvlv06m92uq"),
+    ("Business continuity", "33mjpzadrlwo1by3c1012ai5i"),
+    ("Disaster recovery", "33mjpzadrlwo1by3c1012ai5i"),
+    ("Identity management", "avh1ncrx6oyndrbsv0rfywvat"),
     (
-        "Patch and vulnerability management",
-        "70qzkmyi2s3oxheokg6jqqiy7",
+        "Identity governance and administration (IGA)",
+        "avh1ncrx6oyndrbsv0rfywvat",
     ),
-    ("Supplier risk assessment", "22ctir35fm1yojdh1sr4iucq7"),
-    ("Supplier monitoring", "22ctir35fm1yojdh1sr4iucq7"),
-    ("Policy management", "bqimrxnye01kph8z4lvy0ndp8"),
-    ("Personnel security", "bqimrxnye01kph8z4lvy0ndp8"),
     (
-        "Security awareness and training",
-        "bqimrxnye01kph8z4lvy0ndp8",
+        "Incident investigation and response",
+        "acslzu9jr992jv4hjejegjnf0",
     ),
-    ("Privacy notice and consent", "1yz9ep0ymkt1vufn0y3kyyhzv"),
-    ("Data subject rights", "1yz9ep0ymkt1vufn0y3kyyhzv"),
-    ("Compliance management", "1yz9ep0ymkt1vufn0y3kyyhzv"),
+    (
+        "Incident reporting and communication",
+        "acslzu9jr992jv4hjejegjnf0",
+    ),
     ("Data backup and recovery", "884eyhr622uy73h6i1mjb9lfb"),
     ("Data encryption", "884eyhr622uy73h6i1mjb9lfb"),
     (

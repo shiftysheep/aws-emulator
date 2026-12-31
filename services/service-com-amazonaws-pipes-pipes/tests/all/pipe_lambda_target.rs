@@ -368,7 +368,8 @@ async fn a_lambda_function_target_is_invoked_once_per_polled_batch() {
         },
         Row {
             // Several records and no `BatchSize` named: the backlog is polled under the one
-            // value in force, so the count of invocations it comes to is that value's own.
+            // value in force — a Lambda function is handed the whole batch, so that value is
+            // the service's own default and the three records come to ONE invocation.
             case: "three-records-default-batch-size",
             records: 3,
             batch_size: None,
@@ -460,8 +461,9 @@ async fn a_lambda_function_target_is_invoked_once_per_polled_batch() {
 
         // The batches the backlog is polled in, and therefore the invocations it comes to:
         // one per batch, whatever each batch holds. A row that names no `BatchSize` is polled
-        // under the one value the service has in force
-        // (`crate::pipe_lifecycle::DEFAULT_BATCH_SIZE`), so this count is what proves that
+        // under the number this pipe has in force — a Lambda function is handed the whole
+        // batch per delivery, so that number is the service's own default
+        // (`crate::pipe_lifecycle::DEFAULT_BATCH_SIZE`), and this count is what proves that
         // number is the size the poller actually takes and not just a size a read reports.
         let batches = batch_sizes(
             row.records,

@@ -610,7 +610,7 @@ async fn a_second_create_of_one_layer_conflicts() {
         );
         assert_eq!(
             answer.message(),
-            format!("Layer already exists: {}", layer_arn(name)),
+            format!("Layer {} already exists", layer_arn(name)),
             "case {case:?}: expected the conflict to name the layer's ARN, got {:?}",
             answer.message()
         );
@@ -664,9 +664,8 @@ async fn a_name_with_versions_and_no_layer_resource_carries_no_layer() {
             );
             assert_eq!(
                 answer.message(),
-                "The resource you requested does not exist.",
-                "case {case:?}: expected this service's own sentence for an absent resource, got \
-                 {:?}",
+                format!("Layer not found: {}", layer_arn(name)),
+                "case {case:?}: expected the refusal to name the layer that is missing, got {:?}",
                 answer.message()
             );
         }
@@ -770,8 +769,9 @@ struct UpdateCase {
 }
 
 /// RULE: `UpdateLayer` takes the description its member states — keeping the current one when
-/// it states none and removing it for the empty string — and opens the update window the
-/// clock closes.
+/// it states none and taking the EMPTY STRING as the value it is, which every read of the
+/// layer then reports as the empty string rather than leaving the member out — and opens the
+/// update window the clock closes.
 #[tokio::test]
 async fn an_update_states_the_description_and_opens_the_window_the_clock_closes() {
     // One row per form the member admits (`UpdateLayerRequest$Description`: "If you don't
@@ -786,7 +786,7 @@ async fn an_update_states_the_description_and_opens_the_window_the_clock_closes(
         UpdateCase {
             name: "b-empty-description",
             description: Some(""),
-            expected: None,
+            expected: Some(""),
         },
         UpdateCase {
             name: "c-no-description",

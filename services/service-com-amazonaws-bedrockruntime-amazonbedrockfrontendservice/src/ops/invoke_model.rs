@@ -237,6 +237,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // When serving this request began: the span `InvocationLatency` is the
         // measurement of, as the streaming surface times its own.
         let started = ::std::time::Instant::now();
+        // IAM's decision stands in FRONT of this call: `InvokeModel` performs the
+        // `bedrock:InvokeModel` action on the inference target the request named, so a
+        // caller whose identity-based policies do not allow that action on that target is
+        // refused here — before the model is resolved and before the body is read, so
+        // nothing is generated, logged or metered for it
+        // (`crate::service::inference_authorization`).
+        crate::service::inference_authorization::authorize_invocation(
+            &*self.engine,
+            ctx,
+            crate::service::inference_authorization::INVOKE_MODEL,
+            &input.model_id,
+        )
+        .map_err(InvokeModelErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(InvokeModelErrorModeled::InternalServerException(
                 InternalServerException {

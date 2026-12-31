@@ -1162,22 +1162,34 @@ async fn sorting_paging_and_the_access_level_follow_the_model() {
 
     // Rows differ along WHICH member is unsupported: the sort field, the access-level
     // value, the filter key, a page token this service did not mint, and more search
-    // terms than one search may carry.
+    // terms than one search may carry. The token is refused as a validation failure of
+    // the token itself, which is how every paginated read of this service refuses one.
     let too_many_terms: Vec<String> = (0..21).map(|i| format!("name:term-{i}")).collect();
-    for (case, request) in [
-        ("a sort field the model does not list", json!({"SortBy": "createdTime"})),
+    for (case, request, code) in [
+        (
+            "a sort field the model does not list",
+            json!({"SortBy": "createdTime"}),
+            "InvalidParametersException",
+        ),
         (
             "an access level value other than self",
             json!({"AccessLevelFilter": {"Key": "Account", "Value": "everyone"}}),
+            "InvalidParametersException",
         ),
         (
             "a filter key other than SearchQuery",
             json!({"Filters": {"Name": ["alpha-stack"]}}),
+            "InvalidParametersException",
         ),
-        ("a page token we did not mint", json!({"PageToken": "bogus"})),
+        (
+            "a page token we did not mint",
+            json!({"PageToken": "bogus"}),
+            "ValidationException",
+        ),
         (
             "more search terms than a search may carry",
             json!({"Filters": {"SearchQuery": too_many_terms}}),
+            "InvalidParametersException",
         ),
     ] {
         let (status, refused) = call(&router, "SearchProvisionedProducts", &request).await;
@@ -1187,7 +1199,7 @@ async fn sorting_paging_and_the_access_level_follow_the_model() {
         );
         assert_eq!(
             error_code(&refused),
-            "InvalidParametersException",
+            code,
             "case {case:?}: unexpected error in {refused}"
         );
     }

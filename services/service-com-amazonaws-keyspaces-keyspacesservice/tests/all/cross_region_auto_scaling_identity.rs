@@ -129,6 +129,10 @@ async fn assert_region_holds_its_own(
         "/resourceArn",
         &json!(keyspaces::table_arn(region, keyspace, table)),
     );
+    // Whether this Region configured any auto scaling for these names at all, which is what
+    // decides whether there is an `autoScalingSpecification` to report the capacities under.
+    let holds_settings =
+        settings.read.is_some() || settings.write.is_some() || settings.disables_the_rest;
     for capacity in keyspaces::TableCapacity::ALL {
         let member = reported_member(capacity);
         let base = format!("/autoScalingSpecification/{member}");
@@ -150,10 +154,13 @@ async fn assert_region_holds_its_own(
                     &json!(target),
                 );
             }
-            // A capacity this Region turned auto scaling OFF for is a setting it holds; one
-            // it never configured has no settings in this Region at all, whatever another
-            // Region configured under the same names.
-            None if settings.disables_the_rest => {
+            // A capacity this Region turned auto scaling OFF for, and a capacity it never
+            // configured while configuring the other, are reported the same way: auto
+            // scaling is off for that capacity, and a table that HAS settings reports BOTH
+            // of its capacities. A Region that configured nothing for these names reports no
+            // `autoScalingSpecification` at all, whatever another Region configured under
+            // the same names.
+            None if holds_settings => {
                 assert_member(&name, &body, &format!("{base}/autoScalingDisabled"), &json!(true));
             }
             None => assert_member(&name, &body, &base, &Value::Null),

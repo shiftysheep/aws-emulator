@@ -2,7 +2,9 @@
 
 //! @op DisassociateGatewayFromCluster
 //! Implemented: the association the request names is removed from this service's state, and
-//! the removal is answered with the status it leaves the association in.
+//! the removal is answered with the status it leaves the association in — which is the status
+//! a pair this account holds no association between is answered with too, since removing an
+//! association that is not in force leaves the pair exactly as this call establishes it.
 //!
 //! ## Shape of an operation
 //!
@@ -216,6 +218,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no service of this store holds one, so there is none left to remove. What the call
         // answers is therefore the association it removed, in the status a carried-out removal
         // leaves it in.
+        //
+        // A pair this account holds no association between is answered with that same state
+        // rather than refused: removing an association that is not in force leaves the pair
+        // exactly as this call establishes it, so the call is idempotent for such a pair and
+        // reports it as the inactive association it is
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::disassociate_gateway_from_cluster`]).
+        // What is left to refuse is a `gateway` reference this account resolves no gateway of
+        // its own for, which names no pair at all.
         let association = guard
             .disassociate_gateway_from_cluster(&input.gateway, &cluster_arn)
             .map_err(|refusal| -> Self::Error {
@@ -224,21 +234,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // refusal this surface publishes for a gateway it will not act on.
                     crate::state::GatewayDisassociationRefusal::UnresolvableGateway => {
                         crate::state::GatewayWireRefusal::reference_denied().into()
-                    }
-                    // Both references resolve and this account holds no association between
-                    // them: there is no resource for this call to remove, which is the
-                    // condition this operation alone of the pair models an error for
-                    // (`ResourceNotFoundException`: "The specified resource wasn't found").
-                    crate::state::GatewayDisassociationRefusal::NoAssociation => {
-                        DisassociateGatewayFromClusterErrorModeled::ResourceNotFoundException(
-                            ResourceNotFoundException {
-                                message: Some(
-                                    crate::state::GATEWAY_ASSOCIATION_NOT_FOUND_MESSAGE
-                                        .to_string(),
-                                ),
-                            },
-                        )
-                        .into()
                     }
                 }
             })?;

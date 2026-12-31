@@ -88,8 +88,8 @@ fn ingest(
         )
         .unwrap_or_else(|| panic!("case {case:?}: a registered stream must take media"));
     assert_eq!(
-        minted,
-        number.to_string(),
+        media::state::fragment_position_in(&minted),
+        Some(number as u64),
         "case {case:?}: fragment numbers are minted in receive order, got {minted:?}"
     );
     minted
@@ -121,7 +121,12 @@ async fn live_plane_numbers(
     );
     let media: Vec<Vec<u8>> = expected
         .iter()
-        .map(|number| chunk_bytes(number.parse::<usize>().unwrap_or_default()))
+        .map(|number| {
+            chunk_bytes(
+                usize::try_from(media::state::fragment_position_in(number).unwrap_or_default())
+                    .unwrap_or_default(),
+            )
+        })
         .collect();
     let slices: Vec<&[u8]> = media.iter().map(Vec::as_slice).collect();
     split_payload(case, response.body(), &slices)
@@ -207,14 +212,17 @@ fn rows() -> Vec<Row> {
 
 /// The numbers `held` fragments were minted under, in the order their VALUES put them: the
 /// order both planes have to read the stream's numbering in.
-fn in_value_order(held: usize) -> Vec<String> {
-    (1..=held).map(|number| number.to_string()).collect()
+fn in_value_order(arn: &str, held: usize) -> Vec<String> {
+    (1..=held as u64)
+        .map(|position| media::state::fragment_number_text(arn, position))
+        .collect()
 }
 
 /// The same numbers in the order their SPELLINGS put them — what a plane comparing the text
-/// rather than the value would answer.
-fn in_spelling_order(held: usize) -> Vec<String> {
-    let mut numbers = in_value_order(held);
+/// rather than the value would answer. A stream issues its numbers at one width, so the two
+/// orders coincide; the rows below assert the value order either way.
+fn in_spelling_order(arn: &str, held: usize) -> Vec<String> {
+    let mut numbers = in_value_order(arn, held);
     numbers.sort();
     numbers
 }
@@ -229,7 +237,7 @@ async fn both_read_planes_read_one_streams_numbering_in_one_order() {
         let case = row.case;
         let harness = harness_with_the_archive_plane();
         let name = format!("one-fragment-number-order-{index}");
-        harness.create_stream(&name).await;
+        let arn = harness.create_stream(&name).await;
         // The archive serves a stream only while the control-plane registry holds it
         // active, so the read waits for that status the way a client does.
         harness.wait_until_active(&name).await;
@@ -249,7 +257,7 @@ async fn both_read_planes_read_one_streams_numbering_in_one_order() {
         }
 
         let held = row.captured_at.len();
-        let expected = in_value_order(held);
+        let expected = in_value_order(&arn, held);
         let live = live_plane_numbers(&harness, case, &addressing, &expected).await;
         let archived = archive_plane_numbers(&harness, case, &addressing).await;
 
@@ -266,7 +274,7 @@ async fn both_read_planes_read_one_streams_numbering_in_one_order() {
 
         // Where a spelling order differs from the value order — which it does as soon as the
         // numbering crosses a digit boundary — neither plane may answer the spelling one.
-        let spelled = in_spelling_order(held);
+        let spelled = in_spelling_order(&arn, held);
         if spelled != expected {
             for (plane, answered) in [("the live plane", &live), ("the archive plane", &archived)] {
                 assert_ne!(

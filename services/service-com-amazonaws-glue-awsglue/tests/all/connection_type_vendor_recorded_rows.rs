@@ -669,10 +669,7 @@ async fn a_credential_key_carries_its_own_connectors_account_of_the_value() {
     ];
     // The sentence every family states for a half of an account's own credential, which a
     // connector recording prose of its own does NOT answer.
-    let shared = [
-        "The username to connect to the data source.",
-        "The password to connect to the data source.",
-    ];
+    let shared = ["Enter your username.", "Enter your password."];
 
     for (connection_type, member, keys, records_its_own) in rows {
         let read = describe(&router, connection_type).await;

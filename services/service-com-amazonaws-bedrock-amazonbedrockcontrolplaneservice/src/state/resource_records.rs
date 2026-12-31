@@ -247,16 +247,11 @@ pub struct EvaluationJobRecord {
     /// The due INSTANT, not a timer, for the same reason
     /// [`ModelImportJobRecord::completed_due_at`] is one.
     pub completed_due_at: Option<SystemTime>,
-    /// When [`Self::status`] is owed its move to [`EVALUATION_JOB_STATUS_STOPPED`], or
-    /// `None` while no stop is in flight.
-    ///
-    /// The due INSTANT, not a timer, for the same reason
-    /// [`ModelImportJobRecord::completed_due_at`] is one.
-    pub stopped_due_at: Option<SystemTime>,
     /// When this job, which a batch delete accepted, is owed its removal from the store —
     /// and `None` while no delete has asked for one.
     ///
-    /// The due INSTANT, not a timer, for the same reason [`Self::stopped_due_at`] is one.
+    /// The due INSTANT, not a timer, for the same reason
+    /// [`ModelImportJobRecord::completed_due_at`] is one.
     pub deleted_due_at: Option<SystemTime>,
     pub created_at: SystemTime,
     /// When the job last changed, which is the creation instant until something changes
@@ -275,17 +270,18 @@ impl EvaluationJobRecord {
         self.status == EVALUATION_JOB_STATUS_IN_PROGRESS
     }
 
-    /// Move this job to [`EVALUATION_JOB_STATUS_STOPPING`] and record when the stop is owed
-    /// its move to [`EVALUATION_JOB_STATUS_STOPPED`].
+    /// Move this job to the terminal [`EVALUATION_JOB_STATUS_STOPPED`]: the wind-down
+    /// `StopEvaluationJob` asks for is performed by the call that accepts it.
     ///
-    /// The caller's own write, asked for by `StopEvaluationJob` — not a clock transition:
-    /// [`Self::settle`] is what materialises the one the clock owes. The completion the
-    /// clock owed a running job is no longer owed once the run is being wound down, so it
-    /// is dropped here.
+    /// The caller's own write, and the WHOLE of it: the evaluation this emulator performs is
+    /// performed in-process inside one call ([`evaluation_run::run_evaluation`]), so between
+    /// two calls no run of this job is ever in flight — a stop therefore has nothing left to
+    /// wind down and the job has FINISHED stopping by the time the stop answers. The
+    /// completion the clock owed a running job is no longer owed once the run has been wound
+    /// down, so it is dropped here.
     pub fn stop(&mut self, now: SystemTime) {
-        self.status = EVALUATION_JOB_STATUS_STOPPING;
+        self.status = EVALUATION_JOB_STATUS_STOPPED;
         self.completed_due_at = None;
-        self.stopped_due_at = Some(now + EVALUATION_JOB_STOPPED_AFTER);
         self.last_modified_at = now;
         // The run it was accepted for is being wound down, so the records it would have
         // evaluated are not evaluated and nothing is saved for them — and there is nothing
@@ -490,22 +486,17 @@ impl EvaluationJobRecord {
 
     /// Materialise the status move the clock has already made due at `now`: the move of a job
     /// to the status it was headed for ([`Self::terminal_status`], the one its run established
-    /// where a run has ended and the one an accepted job is headed for where none has), or a
-    /// stopping job's to [`EVALUATION_JOB_STATUS_STOPPED`].
+    /// where a run has ended and the one an accepted job is headed for where none has).
     ///
     /// The only write a reporting operation on this resource makes: it was owed at the due
     /// instant even if nobody had called, which is why that instant — not `now` — is the
-    /// one the job reports as its last modification. At most one of the two is pending,
-    /// since a stop drops the completion the clock owed the run it wound down.
+    /// one the job reports as its last modification. A job a caller STOPPED is owed no move
+    /// at all: the stop dropped the completion the clock owed it and settled the job itself
+    /// ([`Self::stop`]).
     pub fn settle(&mut self, now: SystemTime) {
         if let Some(due) = self.completed_due_at.filter(|due| now >= *due) {
             self.status = self.terminal_status;
             self.completed_due_at = None;
-            self.last_modified_at = due;
-        }
-        if let Some(due) = self.stopped_due_at.filter(|due| now >= *due) {
-            self.status = EVALUATION_JOB_STATUS_STOPPED;
-            self.stopped_due_at = None;
             self.last_modified_at = due;
         }
     }
@@ -550,17 +541,11 @@ pub struct AdvancedPromptOptimizationJobRecord {
     pub tags: Vec<Tag>,
     /// `AdvancedPromptOptimizationJobStatus`.
     pub status: &'static str,
-    /// When [`Self::status`] is owed its move to
-    /// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED`], or `None` while no stop is in
-    /// flight.
-    ///
-    /// The due INSTANT, not a timer, for the same reason
-    /// [`EvaluationJobRecord::stopped_due_at`] is one.
-    pub stopped_due_at: Option<SystemTime>,
     /// When this job, which a batch delete accepted, is owed its removal from the store —
     /// and `None` while no delete has asked for one.
     ///
-    /// The due INSTANT, not a timer, for the same reason [`Self::stopped_due_at`] is one.
+    /// The due INSTANT, not a timer, for the same reason
+    /// [`ModelImportJobRecord::completed_due_at`] is one.
     pub deleted_due_at: Option<SystemTime>,
     pub created_at: SystemTime,
     /// When the job last changed, which is the creation instant until something changes it.
@@ -596,23 +581,23 @@ impl AdvancedPromptOptimizationJobRecord {
         self.status == ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_IN_PROGRESS
     }
 
-    /// Whether a stop has already taken this job over: it is winding down, or has wound
-    /// down.
+    /// Whether a stop has already taken this job over: it has wound down.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.status == ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPING
             || self.status == ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED
     }
 
-    /// Move this job to [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPING`] and record
-    /// when the stop is owed its move to
-    /// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED`].
+    /// Move this job to the terminal [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED`]:
+    /// the wind-down `StopAdvancedPromptOptimizationJob` asks for is performed by the call
+    /// that accepts it.
     ///
-    /// The caller's own write, asked for by `StopAdvancedPromptOptimizationJob` — not a
-    /// clock transition: [`Self::settle`] is what materialises the one the clock owes.
+    /// The caller's own write, and the WHOLE of it, for the reason
+    /// [`EvaluationJobRecord::stop`] gives: no optimization of this job is in flight between
+    /// two calls, so a stop has nothing left to wind down and the job has FINISHED stopping
+    /// by the time the stop answers.
     pub fn stop(&mut self, now: SystemTime) {
-        self.status = ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPING;
-        self.stopped_due_at = Some(now + ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER);
+        self.status = ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED;
         self.last_modified_at = now;
     }
 
@@ -644,20 +629,6 @@ impl AdvancedPromptOptimizationJobRecord {
     #[must_use]
     pub fn is_removal_due(&self, now: SystemTime) -> bool {
         self.deleted_due_at.is_some_and(|due| now >= due)
-    }
-
-    /// Materialise the move to [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED`] the
-    /// clock has already made due at `now`.
-    ///
-    /// The only write a reporting operation on this resource makes: it was owed at the due
-    /// instant even if nobody had called, which is why that instant — not `now` — is the
-    /// one the job reports as its last modification.
-    pub fn settle(&mut self, now: SystemTime) {
-        if let Some(due) = self.stopped_due_at.filter(|due| now >= *due) {
-            self.status = ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED;
-            self.stopped_due_at = None;
-            self.last_modified_at = due;
-        }
     }
 }
 
@@ -1008,9 +979,6 @@ pub struct ModelCustomizationJobRecord {
     /// The due INSTANT, not a timer, for the same reason
     /// [`ModelImportJobRecord::completed_due_at`] is one.
     pub completed_due_at: Option<SystemTime>,
-    /// When [`Self::status`] is owed its move to
-    /// [`MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED`], or `None` while no stop is in flight.
-    pub stopped_due_at: Option<SystemTime>,
     pub created_at: SystemTime,
     /// When the job last changed: the creation instant until something changes it, and the
     /// instant a transition was owed once the status has moved.
@@ -1026,25 +994,27 @@ impl ModelCustomizationJobRecord {
         self.status == MODEL_CUSTOMIZATION_JOB_STATUS_IN_PROGRESS
     }
 
-    /// Whether a stop has already taken this job over: it is winding down, or it has
-    /// wound down.
+    /// Whether a stop has already taken this job over: it has wound down.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.status == MODEL_CUSTOMIZATION_JOB_STATUS_STOPPING
             || self.status == MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED
     }
 
-    /// Move this job to [`MODEL_CUSTOMIZATION_JOB_STATUS_STOPPING`] and record when the
-    /// stop is owed its move to [`MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED`].
+    /// Move this job to the terminal [`MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED`]: the
+    /// wind-down `StopModelCustomizationJob` asks for is performed by the call that accepts
+    /// it.
     ///
-    /// The caller's own write, asked for by `StopModelCustomizationJob` — not a clock
-    /// transition. The training it was running is being wound down, so the job is owed no
-    /// completion any more and mints no custom model.
+    /// The caller's own write, and the WHOLE of it, for the reason
+    /// [`EvaluationJobRecord::stop`] gives: no training of this job is in flight between two
+    /// calls, so a stop has nothing left to wind down and the job has FINISHED stopping by
+    /// the time the stop answers. The job is owed no completion any more and mints no custom
+    /// model.
     pub fn stop(&mut self, now: SystemTime) {
-        self.status = MODEL_CUSTOMIZATION_JOB_STATUS_STOPPING;
-        self.stopped_due_at = Some(now + MODEL_CUSTOMIZATION_JOB_STOPPED_AFTER);
+        self.status = MODEL_CUSTOMIZATION_JOB_STATUS_STOPPED;
         self.completed_due_at = None;
         self.last_modified_at = now;
+        self.ended_at = Some(now);
     }
 }
 
@@ -1091,6 +1061,12 @@ pub const MODEL_INVOCATION_TYPE_CONVERSE: &str = "Converse";
 
 /// `ModelInvocationJobStatus` — a batch inference job a user asked to stop, while that
 /// stop is still being carried out: "Stopping – This job is being stopped by a user".
+///
+/// A value of the modelled enum this emulator never REPORTS: the inference a batch job runs
+/// is performed in-process inside one call, so a stop has nothing left in flight to wind down
+/// and settles the job in [`MODEL_INVOCATION_JOB_STATUS_STOPPED`] within the call that
+/// accepts it ([`ModelInvocationJobRecord::stop`]). It is named because a job CARRYING it is
+/// a job whose stop was accepted ([`MODEL_INVOCATION_JOB_STOP_ACCEPTED_STATUSES`]).
 pub const MODEL_INVOCATION_JOB_STATUS_STOPPING: &str = "Stopping";
 
 /// `ModelInvocationJobStatus` — the terminal status of a batch inference job a user
@@ -1169,13 +1145,6 @@ pub const MODEL_INVOCATION_JOB_STOPPABLE_STATUSES: &[&str] = &[
     MODEL_INVOCATION_JOB_STATUS_SCHEDULED,
     MODEL_INVOCATION_JOB_STATUS_IN_PROGRESS,
 ];
-
-/// How long after `StopModelInvocationJob` accepted the stop a batch inference job is owed
-/// its move from [`MODEL_INVOCATION_JOB_STATUS_STOPPING`] to
-/// [`MODEL_INVOCATION_JOB_STATUS_STOPPED`]. Chosen for the reason
-/// [`MODEL_INVOCATION_JOB_BEGINS_AFTER`] is, and non-zero so a caller reading the job
-/// straight after the stop still sees the status the stop recorded.
-pub const MODEL_INVOCATION_JOB_STOPPED_AFTER: Duration = Duration::from_millis(500);
 
 /// How long after it was submitted a batch inference job is owed its move from
 /// [`MODEL_INVOCATION_JOB_STATUS_SUBMITTED`] to
@@ -1401,9 +1370,6 @@ pub struct ModelInvocationJobRecord {
     /// [`MODEL_INVOCATION_JOB_STATUS_COMPLETED`], or `None` once the job has reached a
     /// terminal status.
     pub completed_due_at: Option<SystemTime>,
-    /// When [`Self::status`] is owed its move to
-    /// [`MODEL_INVOCATION_JOB_STATUS_STOPPED`], or `None` while no stop is in flight.
-    pub stopped_due_at: Option<SystemTime>,
     /// `submitTime` — when the job was submitted.
     pub submit_time: SystemTime,
     /// `lastModifiedTime`: the submission instant until something changes the job, and the
@@ -1442,22 +1408,24 @@ impl ModelInvocationJobRecord {
         !self.is_stoppable() && !self.stop_already_accepted()
     }
 
-    /// Move this job to [`MODEL_INVOCATION_JOB_STATUS_STOPPING`] and record when the stop
-    /// is owed its move to [`MODEL_INVOCATION_JOB_STATUS_STOPPED`].
+    /// Move this job to the terminal [`MODEL_INVOCATION_JOB_STATUS_STOPPED`]: the wind-down
+    /// `StopModelInvocationJob` asks for is performed by the call that accepts it.
     ///
-    /// The caller's own write, asked for by `StopModelInvocationJob` — not a clock
-    /// transition. The inference it was queued for or running is being wound down, so none
-    /// of the transitions the submission armed ([`ModelInvocationJobClock::armed_at`]) is
-    /// owed any more.
+    /// The caller's own write, and the WHOLE of it: the inference this emulator performs for
+    /// a batch job is performed in-process inside one call
+    /// ([`model_invocation_run::run_batch_inference`]), so between two calls no run of this
+    /// job is ever in flight — a stop therefore has nothing left to wind down and the job has
+    /// FINISHED stopping by the time the stop answers. None of the transitions the submission
+    /// armed ([`ModelInvocationJobClock::armed_at`]) is owed any more.
     pub fn stop(&mut self, now: SystemTime) {
-        self.status = MODEL_INVOCATION_JOB_STATUS_STOPPING;
+        self.status = MODEL_INVOCATION_JOB_STATUS_STOPPED;
         self.validating_due_at = None;
         self.scheduled_due_at = None;
         self.in_progress_due_at = None;
         self.completed_due_at = None;
-        self.stopped_due_at = Some(now + MODEL_INVOCATION_JOB_STOPPED_AFTER);
         self.last_modified_at = now;
-        // The run it was queued for is being wound down, so the records it would have
+        self.ended_at = Some(now);
+        // The run it was queued for is wound down, so the records it would have
         // processed are not processed and nothing is written for them.
         self.run_owed = false;
     }
@@ -1559,8 +1527,8 @@ impl ModelInvocationJobRecord {
     ///
     /// The stages are SEQUENTIAL and their instants strictly increasing, so the walk stops at
     /// the first stage still ahead of `now` and never materialises a later stage before an
-    /// earlier one. The stop a caller asked for is owed the same way, from the instant
-    /// [`Self::stop`] recorded.
+    /// earlier one. A job a caller STOPPED is owed no stage at all: the stop dropped every
+    /// instant the submission armed and settled the job itself ([`Self::stop`]).
     ///
     /// No move is materialised before its span has elapsed, which is why the instant it was
     /// owed at — not `now` — is the one the job reports as its last modification and its
@@ -1602,13 +1570,6 @@ impl ModelInvocationJobRecord {
             // the output prefix are there for the read that first reports a terminal status.
             self.status = self.terminal_status;
             self.completed_due_at = None;
-            self.ended_at = Some(due);
-            self.last_modified_at = due;
-            return;
-        }
-        if let Some(due) = self.stopped_due_at.filter(|due| now >= *due) {
-            self.status = MODEL_INVOCATION_JOB_STATUS_STOPPED;
-            self.stopped_due_at = None;
             self.ended_at = Some(due);
             self.last_modified_at = due;
         }

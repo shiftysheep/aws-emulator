@@ -585,40 +585,42 @@ pub const MIN_RESOURCE_TYPES: usize = 1;
 /// The upper bound of that same `@length`.
 pub const MAX_RESOURCE_TYPES: usize = 50;
 
-/// Why `resource_types` is not a `ResourceTypesInput` the model admits, or `None` when
-/// it is one.
+/// The body validator's refusal for the member `member` of `schema` holding `values`, or
+/// `None` when the list satisfies every rule that member's schema declares.
 ///
-/// Every clause is a modelled `@length`/`@uniqueItems` constraint of that list, and the
-/// refusal names the member, the rule and what the request sent for it, so a caller can
-/// fix the request from the text alone. For an operation whose `ResourceTypes` the
-/// centralized pre-handler walk sees, this is a second check of what that walk already
-/// refuses; for `UpdateLink`, whose authorization decision comes first, it is the only
-/// one (see [`crate::ops::types::UpdateLinkRequest`]).
+/// The judgement is the MODEL's, by the very walk that refuses a request before a handler
+/// runs ([`list_member_violations`]), and the wording is the one the layer in front of this
+/// service states for what that walk found ([`crate::service`]'s front door): a list outside
+/// its declared `@length` states the two counts, one with a repeated element states that
+/// rule, and an element outside its enumerated type states the value and the set. So an
+/// operation that has to judge one of its members ITSELF — `UpdateLink`, whose authorization
+/// decision comes first (see [`crate::ops::types::UpdateLinkRequest`]) — answers exactly what
+/// that layer answers for the same list on every other operation.
 ///
-/// Enum MEMBERSHIP is deliberately not one of the clauses: a value outside a modelled
-/// enum is the request front end's refusal rather than the service's, and is worded by
-/// [`unmodelled_enum_rejection`].
-pub fn resource_types_rejection(resource_types: &[String]) -> Option<String> {
-    if resource_types.len() < MIN_RESOURCE_TYPES {
-        return Some(format!(
-            "ResourceTypes must name at least {MIN_RESOURCE_TYPES} resource type"
-        ));
+/// `None` as well for a violation that layer states no finding about, so a refusal is never
+/// reported half in its voice.
+pub fn list_member_rejection(
+    schema: &'static ::aws_smithy_schema::Schema,
+    member: &str,
+    values: &[String],
+) -> Option<crate::scaffolded::BadRequestException> {
+    let violations = list_member_violations(schema, member, values);
+    if violations.is_empty() {
+        return None;
     }
-    if resource_types.len() > MAX_RESOURCE_TYPES {
-        return Some(format!(
-            "ResourceTypes names {} resource types, past the {MAX_RESOURCE_TYPES} this list \
-             admits",
-            resource_types.len()
-        ));
-    }
-    let mut seen = BTreeSet::new();
-    if resource_types
+    let findings: Option<Vec<String>> = violations
         .iter()
-        .any(|resource_type| !seen.insert(resource_type.as_str()))
-    {
-        return Some("ResourceTypes must not name one resource type twice".to_string());
-    }
-    None
+        .map(|violation| {
+            let echo = match violation.value.as_deref() {
+                Some(value) => ::service_common::validation::SubmittedEcho::Rendered(
+                    value.to_string(),
+                ),
+                None => ::service_common::validation::SubmittedEcho::Absent,
+            };
+            ::service_common::validation_message::schema_finding(violation, &echo)
+        })
+        .collect();
+    Some(invalid_request_body(&findings?))
 }
 
 /// The most bytes of sink policy document this emulator will attach to a sink.
@@ -670,6 +672,29 @@ pub const TAGGED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 /// the refusal says only that: the offending value is not echoed, so nothing of the
 /// request reaches the message.
 pub const INVALID_TAGGING_ARN_MESSAGE: &str = "Invalid input resource arn: bad syntax";
+
+/// The message every paginated operation of this service refuses a `NextToken` it
+/// cannot resume with.
+///
+/// Entirely fixed text: the refusal is about the token not being one the enumeration
+/// being walked can resume from, so nothing of the submitted token — nor the Region,
+/// the account or the resource the request named — reaches the message.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token";
+
+/// The refusal a paginated operation answers a `NextToken` it cannot resume with:
+/// HTTP 400, error code `ValidationException`, message
+/// [`INVALID_PAGINATION_TOKEN_MESSAGE`].
+///
+/// `NextToken` is modelled opaque throughout this service — no length, no pattern —
+/// so a token the service did not issue for the enumeration being walked is a request
+/// that is wrong in a way the model cannot express, and no operation's modelled error
+/// list names the pagination-token refusal at all. That is what
+/// [`crate::scaffolded::Scaffolded::validation`] exists for, and it is the code and
+/// status this service answers for every reject path of every page-token decoder, with
+/// or without a page size beside the token.
+pub fn invalid_pagination_token<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::validation(INVALID_PAGINATION_TOKEN_MESSAGE)
+}
 
 /// The tag-key namespace Amazon Web Services keeps for its own tags.
 ///
@@ -889,10 +914,61 @@ pub fn require_resource_kind(
     identifier: &str,
     kind: ResourceKind,
 ) -> Result<(), crate::scaffolded::AccessDeniedException> {
-    if id_from_arn(identifier, kind.other().arn_prefix()).is_some() {
+    if names_resource_kind(identifier, kind.other()) {
         return Err(explicit_deny(operation, identifier));
     }
     Ok(())
+}
+
+/// Whether `identifier` names one of this service's ARNs for the resource kind `kind`.
+///
+/// Whether a value NAMES a resource is what decides which scope an authorization decision
+/// about it is taken in ([`require_named_resource`]), and it is a question about the ARN's
+/// shape rather than about the store: nothing is looked up.
+pub fn names_resource_kind(identifier: &str, kind: ResourceKind) -> bool {
+    id_from_arn(identifier, kind.arn_prefix()).is_some()
+}
+
+/// The authorization decision an operation acting on `kind` takes on the resource
+/// `identifier` NAMES, before the identifier's own syntax is judged.
+///
+/// Ahead of the modelled `@pattern`, because the decision does not depend on it — which is
+/// why the operations that take it read their identifier past the centralized walk (see
+/// [`crate::ops::types::DeleteLinkRequest`]). The resource the decision is taken on is the
+/// one the value names, and that is what decides the answer:
+///
+/// * an ARN of the OTHER resource kind names a resource this action never applies to, so
+///   the decision refuses and reports that ARN ([`require_resource_kind`]);
+/// * an ARN of the kind this operation DOES act on names a resource this action can apply
+///   to, so the decision admits it and whatever is wrong with the value's syntax is the
+///   body validator's finding about it ([`member_rejection`]) — the same finding that
+///   layer states for the same value on an operation whose decision comes later;
+/// * a value that names no ARN of this service at all leaves the decision no resource to
+///   be scoped to, so it is taken on the kind's own scope for this Region and refuses
+///   ([`explicit_deny`] over [`resource_kind_wildcard`]) — which discloses nothing about
+///   what is stored, since no lookup has happened.
+///
+/// A value the model admits is left to the store, which is what resolves a bare id or a
+/// resource's name.
+pub fn require_named_resource<E>(
+    operation: &str,
+    schema: &'static ::aws_smithy_schema::Schema,
+    member: &str,
+    identifier: &str,
+    kind: ResourceKind,
+    region: &str,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    require_resource_kind(operation, identifier, kind)?;
+    if member_admits(schema, member, identifier) {
+        return Ok(());
+    }
+    // `member_rejection` answers `None` only for a value the body validator states no
+    // finding about, or one past what such a finding will quote, which leaves the
+    // decision's own refusal as the one answer.
+    match member_rejection(schema, member, identifier) {
+        Some(refused) if names_resource_kind(identifier, kind) => Err(refused.into()),
+        _ => Err(explicit_deny(operation, &resource_kind_wildcard(region, kind)).into()),
+    }
 }
 
 /// How much of a caller-supplied enum value a refusal echoes.
@@ -908,7 +984,11 @@ const MAX_ECHOED_ENUM_VALUE: usize = 64;
 /// finds, so a rule a handler has to judge for itself reads to a caller exactly like
 /// one that walk refused.
 pub fn invalid_request_body_message(clauses: &[String]) -> String {
-    format!("Invalid request body: [{}]", clauses.join(", "))
+    format!(
+        "{}: {}",
+        ::service_common::front_door::INVALID_REQUEST_BODY,
+        ::service_common::validation_message::bracketed_findings(clauses)
+    )
 }
 
 /// That front end's refusal, carrying [`invalid_request_body_message`].
@@ -925,11 +1005,7 @@ pub fn invalid_request_body(clauses: &[String]) -> crate::scaffolded::BadRequest
 /// text, so only its leading characters are echoed.
 pub fn enum_membership_clause(value: &str, permitted: &[String]) -> String {
     let shown: String = value.chars().take(MAX_ECHOED_ENUM_VALUE).collect();
-    let values: Vec<String> = permitted.iter().map(|value| format!("\"{value}\"")).collect();
-    format!(
-        "instance value (\"{shown}\") not found in enum (possible values: [{}])",
-        values.join(",")
-    )
+    ::service_common::validation_message::enum_value_not_found(&shown, permitted)
 }
 
 /// The front end's refusal for the enum-membership violations among `violations`, or
@@ -1081,20 +1157,19 @@ fn member_schema(
         .find(|candidate| candidate.member_name() == Some(member))
 }
 
-/// Whether `value` satisfies the modelled constraints of the member `member` of
-/// `schema`.
+/// The violations the model's own constraints record for the member `member` of `schema`
+/// holding `value`.
 ///
-/// The judgement is the MODEL's: the member's constraint traits are read off the
-/// generated schema and evaluated by the very walk that refuses a request before a
-/// handler runs, so this service never carries a second copy of a modelled pattern.
-/// An operation that takes its authorization decision BEFORE the request is judged
-/// (see [`crate::ops::types::ListAttachedLinksRequest`]) asks this to find out whether
-/// the identifier it was handed is one the model admits at all.
-pub fn member_admits(
+/// The judgement is the MODEL's, by the very walk that refuses a request before a
+/// handler runs, so this service never carries a second copy of a modelled pattern. An
+/// operation that takes its authorization decision BEFORE the request is judged (see
+/// [`crate::ops::types::ListAttachedLinksRequest`]) asks this what that walk would have
+/// reported for the identifier it was handed.
+pub fn member_violations(
     schema: &'static ::aws_smithy_schema::Schema,
     member: &str,
     value: &str,
-) -> bool {
+) -> Vec<::aws_smithy_schema_server::constraints::Violation> {
     /// One member of `schema`, written so the constraint walk judges that member and
     /// nothing else.
     struct OneMember<'a> {
@@ -1113,10 +1188,56 @@ pub fn member_admits(
 
     let Some(member) = member_schema(schema, member) else {
         // A member this schema does not declare carries no constraints to satisfy.
-        return true;
+        return Vec::new();
     };
     ::aws_smithy_schema_server::constraints::validate(&OneMember { member, value }, schema)
-        .is_empty()
+}
+
+/// Whether `value` satisfies the modelled constraints of the member `member` of
+/// `schema`.
+pub fn member_admits(
+    schema: &'static ::aws_smithy_schema::Schema,
+    member: &str,
+    value: &str,
+) -> bool {
+    member_violations(schema, member, value).is_empty()
+}
+
+/// The body validator's refusal for the member `member` of `schema` holding `value`, or
+/// `None` when the value satisfies every rule that member's schema declares.
+///
+/// The scalar sibling of [`list_member_rejection`], down to where its words come from:
+/// the violations are the MODEL's own and the findings are the ones the layer in front of
+/// this service states for them, so an operation that has to judge one of its members
+/// ITSELF answers exactly what that layer answers for the same value elsewhere.
+///
+/// `None` as well for a value longer than a finding will quote — the same ceiling that
+/// layer holds a restored echo to
+/// ([`::service_common::validation::MAX_RESTORED_ECHO`]) — so a request can never be
+/// amplified into an arbitrarily long refusal, and for a violation that layer states no
+/// finding about.
+pub fn member_rejection(
+    schema: &'static ::aws_smithy_schema::Schema,
+    member: &str,
+    value: &str,
+) -> Option<crate::scaffolded::BadRequestException> {
+    if value.len() > ::service_common::validation::MAX_RESTORED_ECHO {
+        return None;
+    }
+    let violations = member_violations(schema, member, value);
+    if violations.is_empty() {
+        return None;
+    }
+    let findings: Option<Vec<String>> = violations
+        .iter()
+        .map(|violation| {
+            ::service_common::validation_message::schema_finding(
+                violation,
+                &::service_common::validation::SubmittedEcho::Rendered(value.to_string()),
+            )
+        })
+        .collect();
+    Some(invalid_request_body(&findings?))
 }
 
 /// Why `policy` is not a sink policy document this service will attach, or `None`

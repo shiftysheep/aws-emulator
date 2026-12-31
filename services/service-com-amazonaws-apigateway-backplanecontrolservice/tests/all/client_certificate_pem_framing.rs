@@ -5,11 +5,12 @@
 //! RULE: `ClientCertificate$pemEncodedCertificate` is "the PEM-encoded public key of the
 //! client certificate" (`smithy_query(query="shape",shape="ClientCertificate")`) — a property
 //! of the API rather than of the host this emulator runs on — and API Gateway writes that
-//! armour with CRLF: every line of the block, the two encapsulation boundaries and each base64
-//! line between them, is terminated by `\r\n`, so the text opens with
-//! `-----BEGIN CERTIFICATE-----\r\n`. A client that loads the member into a trust store, pins
-//! it by digest, or splits it line by line reads exactly those bytes, so the framing is part
-//! of the value and not an incidental rendering.
+//! armour with CRLF SEPARATORS: every line of the block, the two encapsulation boundaries and
+//! each base64 line between them, is separated by `\r\n`, so the text opens with
+//! `-----BEGIN CERTIFICATE-----\r\n` and ends at `-----END CERTIFICATE-----` with nothing after
+//! it. A client that loads the member into a trust store, pins it by digest, or splits it line
+//! by line reads exactly those bytes, so the framing is part of the value and not an incidental
+//! rendering.
 //!
 //! The rows differ along what the rule generalises over: which operation reports the member —
 //! the generate that mints it, the single read, the account's collection and the patch that
@@ -28,30 +29,32 @@ use crate::rest_api_lifecycle::{page_items, string_member, Gateway};
 const PEM_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
 const PEM_END: &str = "-----END CERTIFICATE-----";
 
-/// The line ending every line of the published armour is terminated by.
+/// The line ending every line of the published armour is separated by.
 const PEM_LINE_ENDING: &str = "\r\n";
 
 /// Assert `pem` is framed the way the rule states: one block, opened and closed by the
-/// boundaries, every line terminated by CRLF and no bare LF anywhere between them.
+/// boundaries, every line separated by CRLF, no bare LF anywhere between them and no separator
+/// past the end boundary.
 fn assert_crlf_framed(case: &str, pem: &str) {
     assert!(
         pem.starts_with(&format!("{PEM_BEGIN}{PEM_LINE_ENDING}")),
         "case {case:?}: expected the armour to open with {PEM_BEGIN:?} and a CRLF, got {pem:?}"
     );
     assert!(
-        pem.ends_with(&format!("{PEM_END}{PEM_LINE_ENDING}")),
-        "case {case:?}: expected the armour to close with {PEM_END:?} and a CRLF, got {pem:?}"
+        pem.ends_with(PEM_END),
+        "case {case:?}: expected the armour to end at {PEM_END:?} with no separator after it, \
+         got {pem:?}"
     );
     assert_eq!(
         (pem.matches(PEM_BEGIN).count(), pem.matches(PEM_END).count()),
         (1, 1),
         "case {case:?}: expected a single certificate block, got {pem:?}"
     );
-    // Every LF is the second half of a CRLF: no line of the block is terminated by a bare one.
+    // Every LF is the second half of a CRLF: no line of the block is separated by a bare one.
     assert_eq!(
         pem.matches('\n').count(),
         pem.matches(PEM_LINE_ENDING).count(),
-        "case {case:?}: expected every line terminated by a CRLF, got {pem:?}"
+        "case {case:?}: expected every line separated by a CRLF, got {pem:?}"
     );
     // And the lines the framing cuts the block into are the boundaries and base64 lines of at
     // most the 64 characters RFC 7468 section 2 allows, so the ending really separates lines.

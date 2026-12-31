@@ -6,12 +6,15 @@
 //! RULE: the proposal is computed from the STORED table definitions. For every column of
 //! the source table's data — its storage-descriptor columns, then its partition keys — it
 //! reports one entry per target table, naming that column as the source field (the
-//! catalog's table name, the column's name, the type it declares) and the target table's
-//! LIKE-NAMED column as the target field, so the target's own spelling and declared type
-//! are what the entry carries; a target that declares no such column takes the source
-//! field through unchanged, and a request naming no target table at all proposes the
-//! source onto itself and names no target table. Nothing is written: two identical calls,
-//! and a read of either table after them, answer what the catalog held before.
+//! catalog's table name, the column's name, and the GLUE FIELD TYPE its declaration is) and
+//! the target table's LIKE-NAMED column as the target field, so the target's own spelling and
+//! declared type are what the entry carries; a target that declares no such column takes the
+//! source field through unchanged, and a request naming no target table at all proposes the
+//! source onto itself and names no target table. A type is reported in Glue's own field-type
+//! vocabulary and not in the Hive syntax the catalog declares a column in, so a `bigint`
+//! column is proposed as `long` and a `varchar(64)` one as `string`. Nothing is written: two
+//! identical calls, and a read of either table after them, answer what the catalog held
+//! before.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -22,9 +25,11 @@
 //! case or no such column, how many target tables the request names (none, one, two —
 //! a request naming none states its destination as a `Location`, since a request stating
 //! neither is refused, which [`crate::mapping_destination`] pins), whether a column declares
-//! a type at all, and whether the request also carries a `Location`. A last table walks the
-//! two size bounds this operation enforces for itself — the model bounds neither the `Sinks`
-//! list nor a table's column count — at each ceiling and one past it.
+//! a type at all, which type it declares (one row walks the whole declaration vocabulary,
+//! including a parameterised one, a complex one, a name that is already a field type's and
+//! one no projection knows), and whether the request also carries a `Location`. A last table
+//! walks the two size bounds this operation enforces for itself — the model bounds neither
+//! the `Sinks` list nor a table's column count — at each ceiling and one past it.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::ops::get_mapping::{
@@ -123,7 +128,7 @@ fn rows() -> Vec<Row> {
                     Some("int"),
                     Some("orders_warehouse"),
                     "id",
-                    Some("bigint"),
+                    Some("long"),
                 ),
                 (
                     "orders",
@@ -131,7 +136,7 @@ fn rows() -> Vec<Row> {
                     Some("string"),
                     Some("orders_warehouse"),
                     "name",
-                    Some("varchar(64)"),
+                    Some("string"),
                 ),
             ],
         },
@@ -170,7 +175,7 @@ fn rows() -> Vec<Row> {
                 Some("int"),
                 Some("orders_upper"),
                 "ID",
-                Some("bigint"),
+                Some("long"),
             )],
         },
         Row {
@@ -219,7 +224,7 @@ fn rows() -> Vec<Row> {
                     Some("int"),
                     Some("events_copy"),
                     "hour",
-                    Some("smallint"),
+                    Some("short"),
                 ),
             ],
         },
@@ -238,7 +243,7 @@ fn rows() -> Vec<Row> {
                     Some("int"),
                     Some("orders_first"),
                     "id",
-                    Some("bigint"),
+                    Some("long"),
                 ),
                 (
                     "orders",
@@ -247,6 +252,74 @@ fn rows() -> Vec<Row> {
                     Some("orders_second"),
                     "id",
                     Some("int"),
+                ),
+            ],
+        },
+        Row {
+            case: "every declared type is proposed as the Glue field type it is",
+            // One row of the whole declaration vocabulary: the Hive names a catalog table
+            // declares its columns in, each proposed as the ETL library's own field type
+            // (`awsglue.gluetypes`). The destination is a location, so each field is proposed
+            // onto itself and both sides carry that same field type.
+            source: flat(
+                "typed",
+                &[
+                    ("c_tinyint", Some("tinyint")),
+                    ("c_smallint", Some("smallint")),
+                    ("c_integer", Some("integer")),
+                    ("c_bigint", Some("bigint")),
+                    ("c_float", Some("float")),
+                    ("c_double", Some("double")),
+                    ("c_decimal", Some("decimal(10,2)")),
+                    ("c_char", Some("char(3)")),
+                    ("c_varchar", Some("varchar(64)")),
+                    ("c_boolean", Some("boolean")),
+                    ("c_binary", Some("binary")),
+                    ("c_timestamp", Some("timestamp")),
+                    ("c_array", Some("array<string>")),
+                    ("c_map", Some("map<string,int>")),
+                    ("c_struct", Some("struct<a:int>")),
+                    // Already a field type's own name, and a name no Hive type spells: the
+                    // first is that field type, the second is reported as declared.
+                    ("c_long", Some("long")),
+                    ("c_unknown", Some("interval_day_time")),
+                ],
+            ),
+            sinks: vec![],
+            location: Some(json!({
+                "S3": [{ "Name": "path", "Value": "s3://bucket/typed/" }]
+            })),
+            expected: &[
+                ("typed", "c_tinyint", Some("byte"), None, "c_tinyint", Some("byte")),
+                ("typed", "c_smallint", Some("short"), None, "c_smallint", Some("short")),
+                ("typed", "c_integer", Some("int"), None, "c_integer", Some("int")),
+                ("typed", "c_bigint", Some("long"), None, "c_bigint", Some("long")),
+                ("typed", "c_float", Some("float"), None, "c_float", Some("float")),
+                ("typed", "c_double", Some("double"), None, "c_double", Some("double")),
+                ("typed", "c_decimal", Some("decimal"), None, "c_decimal", Some("decimal")),
+                ("typed", "c_char", Some("string"), None, "c_char", Some("string")),
+                ("typed", "c_varchar", Some("string"), None, "c_varchar", Some("string")),
+                ("typed", "c_boolean", Some("boolean"), None, "c_boolean", Some("boolean")),
+                ("typed", "c_binary", Some("binary"), None, "c_binary", Some("binary")),
+                (
+                    "typed",
+                    "c_timestamp",
+                    Some("timestamp"),
+                    None,
+                    "c_timestamp",
+                    Some("timestamp"),
+                ),
+                ("typed", "c_array", Some("array"), None, "c_array", Some("array")),
+                ("typed", "c_map", Some("map"), None, "c_map", Some("map")),
+                ("typed", "c_struct", Some("struct"), None, "c_struct", Some("struct")),
+                ("typed", "c_long", Some("long"), None, "c_long", Some("long")),
+                (
+                    "typed",
+                    "c_unknown",
+                    Some("interval_day_time"),
+                    None,
+                    "c_unknown",
+                    Some("interval_day_time"),
                 ),
             ],
         },

@@ -1665,7 +1665,7 @@ async fn one_streams_log_is_bounded_and_a_cursor_survives_the_drop() {
          earliest held {:?}",
         after.first()
     );
-    let newest = (ceiling + 5).to_string();
+    let newest = media::state::fragment_number_text(&arn, (ceiling + 5) as u64);
     assert_eq!(
         after.last().map(String::as_str),
         Some(newest.as_str()),

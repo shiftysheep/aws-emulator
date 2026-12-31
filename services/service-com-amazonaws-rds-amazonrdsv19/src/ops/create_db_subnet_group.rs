@@ -280,6 +280,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // subnets said rather than something computed afresh. Its VPC is the one those
             // same records name as the subnets' owner.
             vpc_id: zones.vpc_of(input.subnet_ids.iter().map(String::as_str)),
+            // And which of them are DUAL-STACK subnets, read off the same records: that is what
+            // decides the network types the group supports
+            // ([`crate::state::DbSubnetGroupRecord::supported_network_types`]).
+            ipv6_subnet_ids: zones.dual_stack_among(&input.subnet_ids),
             subnet_ids: input.subnet_ids,
             subnet_zones: zones.into_zones_by_subnet(),
             tags: input.tags.unwrap_or_default(),

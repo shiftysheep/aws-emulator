@@ -438,25 +438,25 @@ async fn a_modify_that_names_no_catalog_member_is_refused() {
             case: "a modify naming the empty string",
             params: vec![p("DefaultVisibility", "")],
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
         Refusal {
             case: "a modify naming a word the catalog does not hold",
             params: vec![p("DefaultVisibility", "invisible")],
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
         Refusal {
             case: "a modify naming the snapshot setting's block-all-sharing",
             params: vec![p("DefaultVisibility", "block-all-sharing")],
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
         Refusal {
             case: "a modify naming a catalog member in the wrong case",
             params: vec![p("DefaultVisibility", "Hidden")],
             status: 400,
-            code: "ValidationError",
+            code: "InvalidParameterValue",
         },
     ];
 

@@ -23,11 +23,58 @@ use service_com_amazonaws_wafv2_awswaf_20190729::state::{
 
 use crate::web_acl_lifecycle::{create_web_acl, sqli_statement, visibility, Waf};
 
-/// A `ManagedRuleGroupStatement` for `(vendor, name)`.
+/// A `ManagedRuleGroupStatement` for `(vendor, name)`, carrying the configuration that
+/// group cannot be run without where it declares one ([`required_group_configs`]).
 pub(crate) fn managed_statement(vendor: &str, name: &str) -> Value {
-    json!({
+    let mut statement = json!({
         "ManagedRuleGroupStatement": { "VendorName": vendor, "Name": name }
-    })
+    });
+    if let Some(configs) = required_group_configs(vendor, name) {
+        statement["ManagedRuleGroupStatement"]["ManagedRuleGroupConfigs"] = configs;
+    }
+    statement
+}
+
+/// The `ManagedRuleGroupConfigs` list a statement running `(vendor, name)` has to carry,
+/// or `None` for a group that runs without one.
+///
+/// "Many managed rule groups don't require this. The rule groups used for intelligent
+/// threat mitigation require additional configuration"
+/// (`smithy_query(query="shape",shape="ManagedRuleGroupStatement")`, member
+/// `ManagedRuleGroupConfigs`), and each configuration object states the criteria its
+/// group inspects by through its own `@required` members — the account-creation pages and
+/// the payload locations for the account creation fraud prevention group, and the
+/// client-side action for the anti-DDoS one. A statement that runs one of them without
+/// its entry is refused, so every table that drives a catalogued group through a save or
+/// a pricing builds its statement through here.
+pub(crate) fn required_group_configs(vendor: &str, name: &str) -> Option<Value> {
+    if vendor != "AWS" {
+        return None;
+    }
+    match name {
+        "AWSManagedRulesACFPRuleSet" => Some(json!([{
+            "AWSManagedRulesACFPRuleSet": {
+                "CreationPath": "/web/newaccount",
+                "RegistrationPagePath": "/web/registration",
+                "RequestInspection": {
+                    "PayloadType": "JSON",
+                    "UsernameField": { "Identifier": "/user/email" },
+                    "PasswordField": { "Identifier": "/user/password" },
+                },
+                // The member's modelled default, written out so a stored statement reads
+                // back byte for byte against this fixture.
+                "EnableRegexInPath": false,
+            }
+        }])),
+        "AWSManagedRulesAntiDDoSRuleSet" => Some(json!([{
+            "AWSManagedRulesAntiDDoSRuleSet": {
+                "ClientSideActionConfig": {
+                    "Challenge": { "UsageOfAction": "DISABLED" }
+                }
+            }
+        }])),
+        _ => None,
+    }
 }
 
 /// A rule that RUNS a rule group: such a rule carries `OverrideAction` rather than
@@ -70,6 +117,8 @@ async fn every_catalogued_managed_rule_group_can_be_run_from_a_web_acl_rule() {
             expired_versions: _,
             rules: _,
             token_labels: _,
+            published_labels: _,
+            matched_published_labels: _,
             publishes_rule_named_labels: _,
         } = *group;
         let case = format!("{vendor_name}/{group_name}");

@@ -256,10 +256,24 @@ const UNKNOWN_INSTANCE: &str = "00000000-0000-4000-8000-000000000000";
 /// The canonical account id this emulator serves (`engine::emulator_account_id`).
 const ACCOUNT: &str = "000000000000";
 
-/// The sentence the gateway refuses a call addressed to an instance this account does not
-/// hold with — fixed except for the `instanceId` the request's URI carried and the account
-/// the request was served for.
-fn expected_authorization_failure(instance_id: &str) -> String {
+/// The URI prefix the DATA LAKE API of this gateway serves its routes under, as the model's
+/// own `@http` patterns spell it.
+const DATA_LAKE_URI_PREFIX: &str = "/api/datalake/";
+
+/// The sentence the DATA LAKE API refuses a call addressed to an instance this account does
+/// not hold with: the whole sentence is fixed, and it names neither the instance nor the
+/// account.
+const DATA_LAKE_DENIAL_SENTENCE: &str = "Access denied, instance not belong to account";
+
+/// The sentence the API serving `path` refuses a call addressed to an instance this account
+/// does not hold with: the data lake states its own fixed sentence
+/// ([`DATA_LAKE_DENIAL_SENTENCE`]), and every other API of this gateway one that is fixed
+/// except for the `instanceId` the request's URI carried and the account the request was
+/// served for.
+fn expected_authorization_failure(path: &str, instance_id: &str) -> String {
+    if path.starts_with(DATA_LAKE_URI_PREFIX) {
+        return DATA_LAKE_DENIAL_SENTENCE.to_string();
+    }
     format!(
         "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does not \
          belong to the account {ACCOUNT}"
@@ -632,13 +646,8 @@ async fn an_unknown_instance_is_authorized_before_the_flow_name_is_judged() {
     ];
 
     for (case, flow_name) in rows {
-        let (status, error_type, body) = emulator
-            .send_detailed(
-                "GET",
-                &flow_execution_path(UNKNOWN_INSTANCE, &flow_name, VALID_EXECUTION_ID),
-                None,
-            )
-            .await;
+        let path = flow_execution_path(UNKNOWN_INSTANCE, &flow_name, VALID_EXECUTION_ID);
+        let (status, error_type, body) = emulator.send_detailed("GET", &path, None).await;
         assert_eq!(
             (status, error_code(&body).as_str()),
             (403, "AccessDeniedException"),
@@ -653,7 +662,7 @@ async fn an_unknown_instance_is_authorized_before_the_flow_name_is_judged() {
         let message = error_message(&body);
         assert_eq!(
             message,
-            expected_authorization_failure(UNKNOWN_INSTANCE),
+            expected_authorization_failure(&path, UNKNOWN_INSTANCE),
             "case {case:?}: expected the gateway's authorization sentence, got {message:?}"
         );
         assert!(
@@ -988,16 +997,17 @@ fn instance_scoped_routes(instance_id: &str) -> Vec<(&'static str, &'static str,
 }
 
 /// RULE: an instance-scoped call whose `instanceId` names no instance of the calling account
-/// is refused `AccessDeniedException` (HTTP 403) carrying the one sentence this service
-/// states for that refusal — the same status, the same error shape and the same sentence on
-/// every such route, reads and writes alike, because the decision belongs to the gateway's
-/// authorization step rather than to any one operation.
+/// is refused `AccessDeniedException` (HTTP 403) carrying the sentence the API serving the
+/// route states for that refusal — the same status, the same error shape and the same
+/// sentence on every route of one API, reads and writes alike, because the decision belongs
+/// to the gateway's authorization step rather than to any one operation.
 ///
 /// The rows span EVERY instance-scoped route of this service
 /// ([`instance_scoped_routes`]) — four HTTP methods, bodied and bodiless requests, single
-/// reads, listings, creates, updates, deletes and a data-plane send — crossed with two
-/// well-formed `instanceId`s that name no instance, which is the sentence's one variable
-/// part.
+/// reads, listings, creates, updates, deletes and a data-plane send, over both APIs that
+/// word the denial — crossed with two
+/// well-formed `instanceId`s that name no instance, which is the data-integration sentence's
+/// one variable part.
 #[tokio::test]
 async fn every_instance_scoped_route_refuses_an_unknown_instance_with_the_gateway_sentence() {
     let emulator = Emulator::new();
@@ -1005,7 +1015,8 @@ async fn every_instance_scoped_route_refuses_an_unknown_instance_with_the_gatewa
     for unknown in [UNKNOWN_INSTANCE, OTHER_UNKNOWN_INSTANCE] {
         for (route, method, path, request) in instance_scoped_routes(unknown) {
             let case = format!("{route} addressed at {unknown}");
-            let (status, error_type, body) = emulator.send_detailed(method, &path, request).await;
+            let (status, error_type, body) =
+                emulator.send_detailed(method, &path, request).await;
             assert_eq!(
                 (status, error_code(&body).as_str()),
                 (403, "AccessDeniedException"),
@@ -1020,8 +1031,9 @@ async fn every_instance_scoped_route_refuses_an_unknown_instance_with_the_gatewa
             let message = error_message(&body);
             assert_eq!(
                 message,
-                expected_authorization_failure(unknown),
-                "case {case:?}: expected the gateway's authorization sentence, got {message:?}"
+                expected_authorization_failure(&path, unknown),
+                "case {case:?}: expected the serving API's authorization sentence, got \
+                 {message:?}"
             );
         }
     }
@@ -1037,10 +1049,10 @@ async fn every_instance_scoped_route_refuses_an_unknown_instance_with_the_gatewa
 async fn every_instance_scoped_route_authorizes_an_instance_this_account_holds() {
     let emulator = Emulator::new();
     let instance_id = emulator.given_instance().await;
-    let refusal = expected_authorization_failure(&instance_id);
 
     for (route, method, path, request) in instance_scoped_routes(&instance_id) {
         let case = format!("{route} addressed at a live instance");
+        let refusal = expected_authorization_failure(&path, &instance_id);
         let (status, _, body) = emulator.send_detailed(method, &path, request).await;
         assert_ne!(
             status, 403,
@@ -1579,28 +1591,27 @@ fn resource_name_forms() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// RULE: a resource NAME addresses a resource INSIDE an instance, so an instance-scoped
-/// call is authorized against that instance before its name label is judged — a well-formed
+/// RULE: on the DATA-INTEGRATION API a resource NAME addresses a resource INSIDE an
+/// instance, so a call of that API
+/// is authorized against the addressed instance before its name label is judged — a
+/// well-formed
 /// `instanceId` naming no instance of this account is `AccessDeniedException` (HTTP 403)
-/// with the gateway's one sentence, whatever the name says and whether or not the name's own
+/// with that API's sentence, whatever the name says and whether or not the name's own
 /// shape admits it.
 ///
-/// The rows span EVERY route of this service that carries a resource-name label
-/// ([`flow_name_routes`], [`namespace_name_routes`]: two resources, four HTTP methods,
-/// reads, a listing, creates, updates and deletes, over two URI prefixes and two label
+/// The rows span EVERY route of that API that carries a resource-name label
+/// ([`flow_name_routes`]: four HTTP methods, reads, a listing, creates, updates and deletes,
+/// over two URI prefixes and two label
 /// spellings) crossed with every form such a name takes ([`resource_name_forms`]) and with
 /// two `instanceId`s that name no instance — so neither the route, nor the name, nor the
 /// instance decides the answer.
 #[tokio::test]
-async fn every_name_bearing_route_authorizes_the_instance_before_it_judges_the_name() {
+async fn every_flow_route_authorizes_the_instance_before_it_judges_the_name() {
     let emulator = Emulator::new();
 
     for unknown in [UNKNOWN_INSTANCE, OTHER_UNKNOWN_INSTANCE] {
         for (form, name) in resource_name_forms() {
-            let routes = flow_name_routes(unknown, &name)
-                .into_iter()
-                .chain(namespace_name_routes(unknown, &name));
-            for (operation, method, path, request, member) in routes {
+            for (operation, method, path, request, member) in flow_name_routes(unknown, &name) {
                 let case = format!("{operation} at {unknown} with {form}");
                 let (status, error_type, body) =
                     emulator.send_detailed(method, &path, request).await;
@@ -1618,7 +1629,7 @@ async fn every_name_bearing_route_authorizes_the_instance_before_it_judges_the_n
                 let message = error_message(&body);
                 assert_eq!(
                     message,
-                    expected_authorization_failure(unknown),
+                    expected_authorization_failure(&path, unknown),
                     "case {case:?}: expected the gateway's authorization sentence, got \
                      {message:?}"
                 );
@@ -1629,6 +1640,78 @@ async fn every_name_bearing_route_authorizes_the_instance_before_it_judges_the_n
                         && !message.contains("failed to satisfy constraint"),
                     "case {case:?}: the refusal must not be about the name label, got \
                      {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE, the DATA LAKE's own order: that API holds every modelled constraint of the request
+/// FIRST, its name labels included, and authorizes the addressed instance after — so a name
+/// label outside the shape it targets is `ValidationException` (HTTP 400) naming that member
+/// even for an `instanceId` naming no instance of this account, while a name the shape
+/// admits reaches the authorization step and is answered the data lake's own denial.
+///
+/// The rows span every data-lake route carrying a name label ([`namespace_name_routes`]:
+/// four HTTP methods, a read, a create, an update and a delete) crossed with every form such
+/// a name takes ([`resource_name_forms`], names the `DataLakeNamespaceName` shape admits and
+/// names it refuses for each constraint class) and with two `instanceId`s naming no instance.
+#[tokio::test]
+async fn every_data_lake_name_route_judges_the_name_before_it_authorizes_the_instance() {
+    let emulator = Emulator::new();
+
+    for unknown in [UNKNOWN_INSTANCE, OTHER_UNKNOWN_INSTANCE] {
+        for (form, name) in resource_name_forms() {
+            // What the shape the label targets admits: `DataLakeNamespaceName`'s published
+            // `@length` and `@pattern`, as the suite already states them.
+            let admitted = name.len() <= NAMESPACE_NAME_MAX_LENGTH
+                && !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            for (operation, method, path, request, member) in namespace_name_routes(unknown, &name)
+            {
+                let case = format!("{operation} at {unknown} with {form}");
+                let (status, error_type, body) =
+                    emulator.send_detailed(method, &path, request).await;
+                if admitted {
+                    assert_eq!(
+                        (status, error_code(&body).as_str()),
+                        (403, "AccessDeniedException"),
+                        "case {case:?}: a name the shape admits reaches the authorization \
+                         step, got {status} with {body}"
+                    );
+                    assert_eq!(
+                        error_message(&body),
+                        DATA_LAKE_DENIAL_SENTENCE,
+                        "case {case:?}: expected the data lake's denial sentence, got {body}"
+                    );
+                    continue;
+                }
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (400, "ValidationException"),
+                    "case {case:?}: a name outside its shape is refused about that member, \
+                     got {status} with {body}"
+                );
+                // The header a restJson1 client resolves the error SHAPE from must name it too.
+                assert!(
+                    error_type.contains("ValidationException"),
+                    "case {case:?}: expected an x-amzn-errortype naming ValidationException, \
+                     got {error_type:?}"
+                );
+                let message = error_message(&body);
+                assert!(
+                    message.contains(&format!("'{member}'"))
+                        && message.contains("failed to satisfy constraint"),
+                    "case {case:?}: expected a clause naming the {member:?} label, got \
+                     {message:?}"
+                );
+                // The refusal is about the request's own value, so it says nothing about the
+                // instance it addressed.
+                assert!(
+                    !message.contains(unknown) && !message.contains(DATA_LAKE_DENIAL_SENTENCE),
+                    "case {case:?}: the clause must not carry the denial, got {message:?}"
                 );
             }
         }
@@ -2591,20 +2674,31 @@ fn dataset_label_forms() -> Vec<(&'static str, String, String)> {
     ]
 }
 
-/// RULE: a resource NAME addresses a resource INSIDE an instance, so an instance-scoped call
-/// is authorized against that instance before its name labels are judged — the same rule the
-/// flow and namespace routes answer, applied to the routes that carry TWO such labels: a
-/// well-formed `instanceId` naming no instance of this account is `AccessDeniedException`
-/// (HTTP 403) with the gateway's one sentence, whatever either label says.
+/// RULE, the DATA LAKE's order on the routes that carry TWO name labels: every modelled
+/// constraint of the request is held FIRST — each label to the shape IT targets — and the
+/// addressed instance is authorized after, so a label outside its shape is
+/// `ValidationException` (HTTP 400) naming that member even for a well-formed `instanceId`
+/// naming no instance of this account, while a pair both shapes admit reaches the
+/// authorization step and is answered the data lake's own denial.
 ///
 /// The rows span every data-lake dataset route ([`dataset_namespace_label_routes`]: four
 /// HTTP methods, a read, a listing, a create, an update and a delete) crossed with every
 /// form the two labels take together ([`dataset_label_forms`]) and with two `instanceId`s
-/// that name no instance — so neither the route, nor either label, nor the instance decides
-/// the answer.
+/// that name no instance — so neither the route nor the instance decides the answer, only
+/// what the labels hold.
 #[tokio::test]
 async fn every_dataset_route_authorizes_the_instance_before_it_judges_its_labels() {
     let emulator = Emulator::new();
+
+    // What the shapes the two labels target admit: their published `@length` and `@pattern`,
+    // as this suite already states them.
+    let admits = |value: &str, max: usize| {
+        !value.is_empty()
+            && value.len() <= max
+            && value
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
 
     for unknown in [UNKNOWN_INSTANCE, OTHER_UNKNOWN_INSTANCE] {
         for (form, namespace, name) in dataset_label_forms() {
@@ -2618,33 +2712,51 @@ async fn every_dataset_route_authorizes_the_instance_before_it_judges_its_labels
                 )]);
             for (operation, method, path, request) in routes {
                 let case = format!("{operation} at {unknown} with {form}");
+                // The listing carries no dataset label, so only `namespace` is in question
+                // for it.
+                let judged_labels = operation != "ListDataLakeDatasets";
+                let admitted = admits(&namespace, NAMESPACE_NAME_MAX_LENGTH)
+                    && (!judged_labels || admits(&name, DATASET_NAME_MAX_LENGTH));
                 let (status, error_type, body) =
                     emulator.send_detailed(method, &path, request).await;
+                if admitted {
+                    assert_eq!(
+                        (status, error_code(&body).as_str()),
+                        (403, "AccessDeniedException"),
+                        "case {case:?}: labels both shapes admit reach the authorization \
+                         step, got {status} with {body}"
+                    );
+                    assert_eq!(
+                        error_message(&body),
+                        DATA_LAKE_DENIAL_SENTENCE,
+                        "case {case:?}: expected the data lake's denial sentence, got {body}"
+                    );
+                    continue;
+                }
                 assert_eq!(
                     (status, error_code(&body).as_str()),
-                    (403, "AccessDeniedException"),
-                    "case {case:?}: expected 403 AccessDeniedException, got {status} with {body}"
+                    (400, "ValidationException"),
+                    "case {case:?}: a label outside its shape is refused about that member, \
+                     got {status} with {body}"
                 );
                 // The header a restJson1 client resolves the error SHAPE from must name it too.
                 assert!(
-                    error_type.contains("AccessDeniedException"),
-                    "case {case:?}: expected an x-amzn-errortype naming AccessDeniedException, \
+                    error_type.contains("ValidationException"),
+                    "case {case:?}: expected an x-amzn-errortype naming ValidationException, \
                      got {error_type:?}"
                 );
                 let message = error_message(&body);
-                assert_eq!(
-                    message,
-                    expected_authorization_failure(unknown),
-                    "case {case:?}: expected the gateway's authorization sentence, got \
+                assert!(
+                    (message.contains("'namespace'") || message.contains("'name'"))
+                        && message.contains("failed to satisfy constraint"),
+                    "case {case:?}: expected a clause naming the label at fault, got \
                      {message:?}"
                 );
-                // And it does not send the caller to correct a label instead: neither label
-                // nor a constraint clause is mentioned at all.
+                // The refusal is about the request's own values, so it says nothing about
+                // the instance it addressed.
                 assert!(
-                    !message.contains("'namespace'")
-                        && !message.contains("'name'")
-                        && !message.contains("failed to satisfy constraint"),
-                    "case {case:?}: the refusal must not be about a label, got {message:?}"
+                    !message.contains(unknown) && !message.contains(DATA_LAKE_DENIAL_SENTENCE),
+                    "case {case:?}: the clause must not carry the denial, got {message:?}"
                 );
             }
         }
@@ -3143,20 +3255,15 @@ async fn a_label_judged_after_authorization_is_counted_with_whatever_else_the_re
     // And the control for the step the held-back labels exist for: an instanceId of the form
     // the service mints that names no instance of this account is still the authorization
     // failure, with no clause about the label at all.
-    let (status, body) = emulator
-        .send(
-            "GET",
-            &flow_execution_path(UNKNOWN_INSTANCE, "orders_flow", VALID_EXECUTION_ID),
-            None,
-        )
-        .await;
+    let path = flow_execution_path(UNKNOWN_INSTANCE, "orders_flow", VALID_EXECUTION_ID);
+    let (status, body) = emulator.send("GET", &path, None).await;
     let message = error_message(&body);
     assert_eq!(
         (status, error_code(&body).as_str(), message.as_str()),
         (
             403,
             "AccessDeniedException",
-            expected_authorization_failure(UNKNOWN_INSTANCE).as_str()
+            expected_authorization_failure(&path, UNKNOWN_INSTANCE).as_str()
         ),
         "case \"an unknown instance beside a flow name outside its expression\": expected the \
          gateway's authorization sentence, got {status} with {body}"

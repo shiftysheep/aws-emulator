@@ -937,9 +937,14 @@ async fn every_step_of_the_container_cicd_chain_settles_on_a_terminal_state() {
             .filter_map(|event| event["message"].as_str().map(str::to_string))
             .collect();
         assert!(
-            messages
-                .iter()
-                .any(|message| message == "Phase complete: BUILD State: SUCCEEDED"),
+            messages.iter().any(|message| {
+                // The runner's own lines are framed `[Container] <date> <time> <text>` and
+                // delivered as the lines they are, so the line is read off the event.
+                message
+                    .strip_suffix('\n')
+                    .unwrap_or(message)
+                    .ends_with("Phase complete: BUILD State: SUCCEEDED")
+            }),
             "case {case:?}: the build's log carries how its BUILD phase ended, got {messages:?}"
         );
 

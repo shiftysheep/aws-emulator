@@ -49,6 +49,12 @@
 //! untouched, which still owns the whole deserialize -> validate -> handle -> serialize
 //! sequence.
 //!
+//! The one requirement that walk DECLARES and cannot APPLY is collected here beside its own
+//! violations ([`super::applied_patterns`]: the class WAF's validator holds a free-text
+//! member to, which the open expression the model publishes for it merely generalises), so a
+//! request breaking both is ONE counted refusal with a clause for each, stated in the order
+//! this service states them.
+//!
 //! # Where it sits in the order
 //!
 //! Behind the preconditions WAF takes AHEAD of the request boundary — the namespace a
@@ -64,6 +70,7 @@
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::ProtocolError;
+use ::service_common::unapplied_patterns::stated_together;
 use ::service_common::validation::{refusing_violations_with_mapped_echoes, SubmittedEcho};
 use ::service_common::validation_message::{
     quoting_the_submitted_collection, quoting_the_whole_submitted_value,
@@ -93,10 +100,18 @@ pub(super) fn stated_refusal<Inner: Operation>(
     // the echo recorded for that member.
     let (refusing, submitted) =
         refusing_violations_with_mapped_echoes::<Inner>(svc.definition().protocol(), req);
+    // The requirement that walk DECLARES and does not apply: a free-text member's open
+    // expression, which WAF's own validator measures against the whole value
+    // ([`super::applied_patterns`]). It is collected here so that one request breaking both
+    // is ONE counted refusal with a clause for each, worded through the same reporter.
+    let outside = super::applied_patterns::violations_outside_the_class_applied::<Inner>(
+        svc.definition().protocol(),
+        req,
+    );
     // Everything from here on is one body for the whole service rather than one per
     // operation: what is per operation is the READ above and the input shape the element
     // sets are looked up in, and this binary links every operation of every service.
-    stated(svc, req, refusing, &submitted, Inner::INPUT_SCHEMA)
+    stated(svc, req, refusing, outside, &submitted, Inner::INPUT_SCHEMA)
 }
 
 /// [`stated_refusal`]'s body, over what one read of the request found: the refusal WAF
@@ -105,22 +120,32 @@ fn stated(
     svc: &dyn Service,
     req: &RtRequest,
     refusing: Vec<(Violation, SubmittedEcho)>,
+    outside: Vec<(Violation, SubmittedEcho)>,
     submitted: &HashMap<String, String>,
     input_schema: &'static Schema,
 ) -> Option<RtResponse> {
-    if refusing.is_empty() {
+    if refusing.is_empty() && outside.is_empty() {
         return None;
     }
-    let violations: Vec<Violation> = refusing
-        .into_iter()
-        .map(|(violation, echo)| {
-            // Two restorations over the one echo, and they touch different clauses: the
-            // COLLECTION one replaces the walk's size summary, and the VALUE one replaces
-            // the walk's elision of a value with the bytes the request carried.
-            let quoted = quoting_the_submitted_collection(violation, echo.clone());
-            quoting_the_whole_submitted_value(quoted, &echo)
-        })
-        .collect();
+    let quoted = |pairs: Vec<(Violation, SubmittedEcho)>| -> Vec<Violation> {
+        pairs
+            .into_iter()
+            .map(|(violation, echo)| {
+                // Two restorations over the one echo, and they touch different clauses: the
+                // COLLECTION one replaces the walk's size summary, and the VALUE one replaces
+                // the walk's elision of a value with the bytes the request carried.
+                let quoted = quoting_the_submitted_collection(violation, echo.clone());
+                quoting_the_whole_submitted_value(quoted, &echo)
+            })
+            .collect()
+    };
+    // The members in the order the operation's input declares them, so a clause the boundary
+    // walk could not see is stated where its member sits rather than after everything that
+    // walk did see, and a member's expression clause before its bounds — which is the order
+    // this service states two clauses about one value in
+    // (`crate::state::constraint_clauses`).
+    let violations: Vec<Violation> =
+        stated_together(input_schema, quoted(refusing), quoted(outside));
     let message = crate::state::constraint_envelope_quoting_collections(
         &violations,
         |collection| submitted.get(collection).cloned(),

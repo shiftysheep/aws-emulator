@@ -181,12 +181,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(input_arn_refused(refusal));
         }
         if let Some(user_arn) = input.app_instance_user_arn.as_deref() {
-            // The identity this listing is SCOPED to is not an input the request acts on:
-            // this read discloses nothing about an identity it cannot report for, so a value
-            // that names none is refused the way an identity whose channels are not the
-            // caller's to read is ([`crate::state::scoped_identity_refusal`]).
-            if let Some(message) = crate::state::scoped_identity_refusal(user_arn) {
-                return Err(forbidden(message));
+            // The identity this listing is SCOPED to is an ARN-typed input member like any
+            // other: a value it cannot be read from is a defect in the request rather than
+            // an access decision about an identity it never named
+            // ([`crate::state::scoped_identity_refusal`]).
+            if let Some(refusal) = crate::state::scoped_identity_refusal(user_arn) {
+                return Err(input_arn_refused(refusal));
             }
         }
 

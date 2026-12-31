@@ -90,7 +90,7 @@ pub fn redacted_diagnostic(document: &str, error: &serde_json::Error) -> String 
     format!(
         "{}\n at {}",
         framed(document, error, fault::REDACTED_SOURCE),
-        stopped_at_clause(document, error, fault::REDACTED_SOURCE)
+        located_clause(document, error, fault::REDACTED_SOURCE)
     )
 }
 
@@ -105,7 +105,7 @@ pub fn quoted_diagnostic(document: &str, error: &serde_json::Error) -> String {
     format!(
         "{}\n at {}",
         framed(document, error, &source),
-        stopped_at_clause(document, error, &source)
+        located_clause(document, error, &source)
     )
 }
 
@@ -128,13 +128,13 @@ pub fn definition_diagnostic(document: &str, error: &serde_json::Error) -> Strin
 /// diagnostic reports its `location` in: the document the parse was reading, and the
 /// position in it the parse ended at.
 pub fn definition_source_location(document: &str, error: &serde_json::Error) -> String {
-    stopped_at_clause(document, error, &quoted_source(document))
+    located_clause(document, error, &quoted_source(document))
 }
 
 /// The sentence both refusals state, with every location clause in it rendering the
 /// source it was reading as `source`.
 fn framed(document: &str, error: &serde_json::Error, source: &str) -> String {
-    let reading = match fault::unrecognized_token(document, error) {
+    let reading = match named_token(document, error) {
         Some((word, _, _)) => format!(
             "Unrecognized token '{}': was expecting ({})",
             super::asl::echoed(word),
@@ -148,6 +148,40 @@ fn framed(document: &str, error: &serde_json::Error, source: &str) -> String {
             fault::location_clause(source, line, column)
         ),
         None => reading,
+    }
+}
+
+/// The unquoted word this service's refusals NAME, with the position it begins at: the one
+/// the parse stopped ON where a value belongs, and the one a document RAN OUT inside.
+///
+/// RECORDED: this service reports both as the token they are — a document that stops
+/// part-way through a literal is text the parser could not recognise and the input simply
+/// stopped inside it — which is the one reading of the two this service takes
+/// ([`::service_common::json_parse_fault::unrecognized_token`],
+/// [`::service_common::json_parse_fault::truncated_token`], which each read the word and its
+/// position off the same parse; a service whose refusals report the second as the end of the
+/// input takes only the first).
+fn named_token<'a>(
+    document: &'a str,
+    error: &serde_json::Error,
+) -> Option<(&'a str, usize, usize)> {
+    fault::unrecognized_token(document, error)
+        .or_else(|| fault::truncated_token(document, error))
+}
+
+/// The clause for the position the diagnostic is ABOUT, reading `source`: a diagnostic
+/// that names a TOKEN is located where that token begins, and every other one where the
+/// parse stopped.
+///
+/// The position a reader needs is the position of what the sentence names: a diagnostic
+/// naming the unrecognised word points at that word, while one naming the character the
+/// parse stopped on — or the end of the input — points at where it stopped. It is the
+/// reading every service that quotes this parser's diagnostic locates a named token by
+/// ([`named_token`] reads the word and its position off the same parse).
+fn located_clause(document: &str, error: &serde_json::Error, source: &str) -> String {
+    match named_token(document, error) {
+        Some((_, line, column)) => fault::location_clause(source, line, column),
+        None => stopped_at_clause(document, error, source),
     }
 }
 

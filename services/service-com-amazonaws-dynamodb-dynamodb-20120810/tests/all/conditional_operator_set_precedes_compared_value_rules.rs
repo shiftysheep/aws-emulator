@@ -11,7 +11,8 @@
 //! clause states the set the FORM that clause takes publishes: the member path and the rejected
 //! value over the values the enum declares, or the requirement ALONE over the set that form
 //! publishes, in which the combining value is spelled the way the legacy condition's own prose
-//! writes it. Neither set widens what the member ACCEPTS, and the refused call stores nothing.
+//! writes it. WHICH form is a fact of the carrier, recorded per operation. Neither set widens
+//! what the member ACCEPTS, and the refused call stores nothing.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -161,12 +162,12 @@ const CARRIERS: [Carrier; 5] = [
 /// The WHOLE message `operation` states for a combining member carrying `value`: the clause its
 /// own form publishes, inside the envelope that operation counts such a clause in.
 ///
-/// Every single-item write and the KEYED read name the member path and the rejected
-/// value; the table WALK states the requirement alone. The three
+/// The KEYED read, the keyed UPDATE and the keyed DELETE name the member path and the rejected
+/// value; the table WALK and the single-item PUT state the requirement alone. The three
 /// single-item writes count the clause; the two paged reads state it bare.
 fn operator_refusal(operation: &str, value: &str) -> String {
     let clause = match operation {
-        "Scan" => format!(
+        "Scan" | "PutItem" => format!(
             "Failed to satisfy constraint: Member must satisfy enum value set: \
              {REQUIREMENT_ALONE_SET}"
         ),

@@ -187,7 +187,15 @@ async fn a_write_lands_on_the_attributes_of_every_load_balancer_family() {
             vec![("Protocol", "TCP"), ("Port", "1234"), ("VpcId", "vpc-1")],
             vec![
                 ("proxy_protocol_v2.enabled", "true"),
-                // "The range is 0-360000 seconds."
+                // The unhealthy-target grace period and the termination of those
+                // connections are one decision, so the write that asks for the period
+                // turns the termination off beside it ("The range is 0-360000 seconds.");
+                // the pairings the service refuses are tabled in
+                // `all/control_plane_request_legality.rs`.
+                (
+                    "target_health_state.unhealthy.connection_termination.enabled",
+                    "false",
+                ),
                 ("target_health_state.unhealthy.draining_interval_seconds", "360000"),
             ],
         ),

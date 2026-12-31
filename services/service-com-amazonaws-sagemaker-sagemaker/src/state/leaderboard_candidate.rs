@@ -89,6 +89,16 @@ pub fn leaderboard_candidates_quota_exceeded(held: usize) -> String {
 /// single request may carry (`LeaderboardEvaluationResultList`'s modelled maximum).
 pub const LEADERBOARD_EVALUATION_RESULT_QUOTA: usize = 1_000;
 
+/// How many `ClientToken`s one candidate remembers as spent, newest last, past which the
+/// oldest are dropped.
+///
+/// A caller may add results to one candidate as often as it likes and each such call may
+/// present a token of its own, so the history is capped — the same way the model-package
+/// record caps the tokens of the updates applied to it
+/// ([`MODEL_PACKAGE_UPDATE_TOKEN_HISTORY`]) — and a token older than the cap is simply one
+/// the idempotency window no longer covers.
+pub const LEADERBOARD_CANDIDATE_CLIENT_TOKEN_HISTORY: usize = 64;
+
 /// Why an `AddCandidate` that would take one candidate past
 /// [`LEADERBOARD_EVALUATION_RESULT_QUOTA`] is refused, on the same limit template.
 pub fn leaderboard_evaluation_results_quota_exceeded(candidate_id: &str, held: usize) -> String {
@@ -162,9 +172,10 @@ pub struct LeaderboardCandidate {
     pub display_name: Option<String>,
     pub labels: ::std::collections::HashMap<String, String>,
     pub evaluation_results: Vec<LeaderboardEvaluationResult>,
-    /// The `@idempotencyToken` the creating call presented, if any, kept so a retry of that
-    /// call answers the id it derived instead of adding its results a second time.
-    pub client_token: Option<String>,
+    /// The `@idempotencyToken`s of the calls already applied to this candidate, newest last,
+    /// kept so a retry of any one of them answers the id it derived instead of adding its
+    /// results a second time. Capped at [`LEADERBOARD_CANDIDATE_CLIENT_TOKEN_HISTORY`].
+    pub client_tokens: Vec<String>,
     pub creation_time: SystemTime,
     pub last_modified_time: SystemTime,
 }
@@ -177,6 +188,32 @@ pub struct LeaderboardCandidate {
 /// candidate's most recent evaluation run", so the two readers of one record differ in
 /// exactly this projection and it is stated once here.
 impl LeaderboardCandidate {
+    /// Whether `token` has already been applied to this candidate, i.e. the call presenting
+    /// it is a retry of one this record has seen.
+    pub fn client_token_is_spent(&self, token: &str) -> bool {
+        self.client_tokens.iter().any(|seen| seen == token)
+    }
+
+    /// Remember `token` as applied to this candidate, dropping the oldest entries once the
+    /// history is at [`LEADERBOARD_CANDIDATE_CLIENT_TOKEN_HISTORY`] so the record stays
+    /// bounded. A call that presented no token leaves the history as it was.
+    pub fn remember_client_token(&mut self, token: Option<String>) {
+        let Some(token) = token else {
+            return;
+        };
+        if self.client_token_is_spent(&token) {
+            return;
+        }
+        self.client_tokens.push(token);
+        let excess = self
+            .client_tokens
+            .len()
+            .saturating_sub(LEADERBOARD_CANDIDATE_CLIENT_TOKEN_HISTORY);
+        if excess > 0 {
+            self.client_tokens.drain(..excess);
+        }
+    }
+
     /// The most recent result of each criterion this candidate holds, ordered by criterion.
     ///
     /// The most recent run of a criterion is the result with the greatest `RecordedAt` — the
@@ -269,8 +306,11 @@ impl ComAmazonawsSagemakerSagemakerState {
         })
     }
 
-    /// The candidate a retry of `AddCandidate` presenting `client_token` already added to
-    /// `leaderboard_arn`, or `None` when the token is new there.
+    /// The candidate a call of `AddCandidate` presenting `client_token` has already been
+    /// applied to on `leaderboard_arn`, or `None` when the token is new there.
+    ///
+    /// A token is spent by the call that presented it whether that call CREATED the candidate
+    /// or added results to one already there, so both kinds of retry resolve here.
     pub fn leaderboard_candidate_by_client_token(
         &self,
         leaderboard_arn: &str,
@@ -280,7 +320,7 @@ impl ComAmazonawsSagemakerSagemakerState {
             .iter()
             .filter(|(key, _)| key.leaderboard_arn == leaderboard_arn)
             .map(|(_, candidate)| candidate)
-            .find(|candidate| candidate.client_token.as_deref() == Some(client_token))
+            .find(|candidate| candidate.client_token_is_spent(client_token))
     }
 
     /// Release the candidate `candidate_id` names on `leaderboard_arn`, answering the record

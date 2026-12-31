@@ -754,6 +754,10 @@ pub mod authorization;
 /// check names that certificate by.
 pub mod signing_certificates;
 
+/// Which Certificate Manager certificate a signing profile is using, as the
+/// service that HOLDS that certificate has to see it.
+pub mod certificate_consumers;
+
 /// Per-service state for com-amazonaws-signer-wallabyservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsSignerWallabyserviceState {

@@ -460,6 +460,14 @@ mod replacing_update;
 /// at a time, and the state one such replacement is carried through in.
 pub mod rolling_update;
 
+/// The `UpdatePolicy` that hands a Lambda alias's traffic shift to a CodeDeploy DEPLOYMENT,
+/// and the AppSpec that deployment is declared with.
+pub mod codedeploy_alias_update;
+
+/// The `UpdatePolicy` of an Auto Scaling group as far as the UPDATE of the group is concerned:
+/// the instance REFRESH that update starts, and the bound its batched replacement is held to.
+pub mod group_update_policy;
+
 /// The REPLACEMENT an update cannot carry out: one that targets a resource whose physical
 /// name the template states itself, which CloudFormation refuses rather than attempts.
 pub mod custom_named_replacement;
@@ -2300,6 +2308,19 @@ pub struct PendingDeployment {
     /// [`StoredStack::begin_transition`] is what opens the replacement each one the operation
     /// really has to carry out ([`StoredStack::opening_rolling_updates`]).
     pub rolling_updates: Vec<rolling_update::DeclaredRollingUpdate>,
+    /// The Lambda ALIASES of the template being deployed whose declaration hands their traffic
+    /// shift to CodeDeploy ([`codedeploy_alias_update::declared`]), with what each one's policy
+    /// states. Computed where the template is READ, outside the store lock, beside the rolling
+    /// updates above; which of them an update really creates a deployment for is the walk's to
+    /// say, from the version the declaration now names
+    /// ([`provisioning::codedeploy_alias_deployment`]).
+    pub alias_updates: Vec<codedeploy_alias_update::DeclaredAliasUpdate>,
+    /// The Auto Scaling GROUPS of the template being deployed whose `UpdatePolicy` states what
+    /// the update of the group itself does about its instances
+    /// ([`group_update_policy::declared`]). Computed where the template is READ, outside the
+    /// store lock, beside the two above; which of them an update really starts a refresh for is
+    /// the walk's to say ([`provisioning::instance_refresh`]).
+    pub group_updates: Vec<group_update_policy::DeclaredGroupUpdate>,
 
     /// The logical ids this operation has ACTED ON: every resource it planned a transition
     /// for ([`StoredStack::schedule_resource_events`]).
@@ -2359,6 +2380,10 @@ pub struct StackConfiguration {
     pub rollback_configuration: Option<StoredRollbackConfiguration>,
     pub deployment_config: Option<StoredDeploymentConfig>,
     pub resource_types: Vec<String>,
+    /// What this revision's `UpdatePolicy` states for each of its Auto Scaling groups
+    /// ([`StoredStack::group_update_policies`]): part of the configuration, because the
+    /// put-back of a group deploys the policy the revision being put back declared.
+    pub group_update_policies: Vec<group_update_policy::DeclaredGroupUpdate>,
 }
 
 /// What a ROLLBACK a client ASKED for ([`StoredStack::begin_requested_rollback`]) has to do
@@ -2622,6 +2647,12 @@ pub struct ComAmazonawsCloudformationCloudformationState {
     /// stack, so it is neither settled nor reclaimed with one; it is bounded at
     /// [`hook_results::MAX_HOOK_RESULTS`], oldest reclaimed first.
     pub hook_results: Vec<hook_results::StoredHookResult>,
+    /// Every Hook this account holds that NO STACK created, in activation order (see
+    /// [`provisioning::hooks::activations`]): the ones a resource operation on a Hook resource
+    /// type activated. Such a Hook belongs to no stack, so it is neither settled on the stack
+    /// clock nor reclaimed with one; it is bounded at
+    /// [`provisioning::hooks::activations::MAX_ACTIVATED_HOOKS`], oldest reclaimed first.
+    pub hook_activations: Vec<provisioning::hooks::activations::StoredActivatedHook>,
     /// Every generated template, in creation order, so `DescribeGeneratedTemplate` reads
     /// back exactly what `CreateGeneratedTemplate` wrote (see [`generated_template`]). A
     /// generated template is a record of its own rather than a stack's, so it is neither

@@ -88,6 +88,17 @@ mod error_type_form;
 #[path = "client_refusal_is_modelled/withheld_request_values.rs"]
 mod withheld_request_values;
 
+/// What `CreateDomain` refuses about the CUSTOMER MANAGED KEY it is handed, and how it words a
+/// refusal of its own request body — the rules beside this suite's, which is about which SHAPE
+/// the handler raises.
+///
+/// A suite of its own rather than more rows here, because it mounts AWS KMS beside this service
+/// to answer what a key's state and kind really are; and declared HERE, as this suite's own
+/// child module, for the reason the siblings above are: `tests/all.rs` is this crate's
+/// declaration list and the merge gate refuses a fix that edits it.
+#[path = "client_refusal_is_modelled/create_domain_customer_managed_key.rs"]
+mod create_domain_customer_managed_key;
+
 /// The Region every request of this suite is signed for.
 const REGION: &str = "us-west-2";
 

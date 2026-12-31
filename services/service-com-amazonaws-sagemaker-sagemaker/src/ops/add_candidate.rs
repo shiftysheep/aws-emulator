@@ -197,7 +197,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An idempotency token identifies one CALL, so a token already spent answers the id
         // that call derived and adds its results no second time — checked FIRST, because a
-        // retry of an add is not a second add. A token spent on a candidate of another
+        // retry of an add is not a second add, whether that call created the candidate or
+        // added results to one already there. A token spent on a candidate of another
         // configuration asks for something else, and gets the operation's modelled
         // `ConflictException`.
         if let Some(spent) = input
@@ -266,6 +267,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     candidate.labels = labels;
                 }
                 candidate.last_modified_time = now;
+                // This call is now one a retry presenting its token replays instead of
+                // adding these results again.
+                candidate.remember_client_token(input.client_token);
             }
             None => {
                 // The store is bounded, so a caller varying `CandidateConfig` cannot grow one
@@ -295,7 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // rather than deciding again what an absent member meant.
                         labels: input.labels.unwrap_or_default(),
                         evaluation_results: ingested,
-                        client_token: input.client_token,
+                        client_tokens: input.client_token.into_iter().collect(),
                         creation_time: now,
                         last_modified_time: now,
                     },

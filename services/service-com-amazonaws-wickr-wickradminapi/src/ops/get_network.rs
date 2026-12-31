@@ -317,11 +317,9 @@ mod tests {
             free_trial_expiration: None,
             migration_state: crate::state::MIGRATION_STATE_COMPLETED,
             encryption_key_arn: None,
-            tags: crate::state::service_set_network_tags(&::engine::emulator_arn(
-                "wickr",
-                "us-east-1",
-                &format!("network/{network_id}"),
-            )),
+            // Every entry of a network's tag set is one a caller put there, so a
+            // network nobody has tagged holds none.
+            tags: ::std::collections::BTreeMap::new(),
         }
     }
 

@@ -2,7 +2,7 @@
 
 //! Which class this service answers a REFUSED create or delete with, and what it says.
 //!
-//! Four rules, each asserted over a table that spans what it generalises over rather
+//! Eight rules, each asserted over a table that spans what it generalises over rather
 //! than the one request that exposed it:
 //!
 //! * a cluster name is a LABEL, not an identity — nothing resolves a cluster by name, so
@@ -53,6 +53,13 @@ use super::common::{
     router_with_engine, REGION,
 };
 use super::recovery_control_lifecycle::ACCOUNT;
+
+/// The count that opens the list above is one of this crate's module-header censuses, and
+/// the rule those censuses keep is held in its own module: it is about every header of the
+/// crate rather than about a refused create or delete. The `#[path]` is what points the
+/// declaration at it, because this file is itself reached through one.
+#[path = "rejection_error_classes/module_header_census.rs"]
+mod module_header_census;
 
 /// The ARN prefix this service mints under:
 /// `arn:aws:route53-recovery-control::<account>:...`.

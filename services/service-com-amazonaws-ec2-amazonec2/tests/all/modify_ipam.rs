@@ -568,7 +568,7 @@ async fn poll_until_state(
 /// IPAM's `Malformed` code, an id this account holds no IPAM for its `NotFound` code, a Region
 /// name that is not one `InvalidParameterValue`, an operating Region with no name
 /// `MissingParameter`, one Region both added and removed `InvalidParameterCombination`, a value
-/// outside a modelled enum the boundary validator's own `ValidationError`, and a `DryRun` that
+/// outside a modelled enum EC2's own `InvalidParameterValue`, and a `DryRun` that
 /// would have succeeded `DryRunOperation`.
 #[tokio::test]
 async fn modify_ipam_refuses_a_request_it_cannot_satisfy_and_changes_nothing() {
@@ -673,17 +673,17 @@ async fn modify_ipam_refuses_a_request_it_cannot_satisfy_and_changes_nothing() {
         (
             "a tier the IpamTier enum does not define",
             vec![param("IpamId", &ipam_id), param("Tier", "premium")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a tier in the wrong case",
             vec![param("IpamId", &ipam_id), param("Tier", "Free")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a metered account the enum does not define",
             vec![param("IpamId", &ipam_id), param("MeteredAccount", "payer")],
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "a dry run that would have succeeded",

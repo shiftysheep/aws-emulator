@@ -230,11 +230,45 @@ pub struct RunOutcome {
     pub verdict_reason_code: String,
     /// `ExperimentRunDetails$verdictReason`.
     pub verdict_reason: String,
-    /// `ExperimentRunDetails$checks`, one per gate of the rule, in the rule's own order.
+    /// `ExperimentRunDetails$checks`, one per gate the run was checked against, in order.
     pub checks: Vec<VerdictCheck>,
 }
 
+/// `ExperimentRunDetails$verdictReason` for a run every gate of which held, the readable
+/// explanation of the `PASSED` reason code.
+pub const VERDICT_REASON_TEXT_PASSED: &str = "all checks passed";
+
+/// `ExperimentRunDetails$checks` for a run that has NOT ended — "The result of checking each of
+/// the rule's gates" as they read over the cases the run holds so far — or `None` for a run with
+/// no rule to check.
+///
+/// `checks` is a reading of the rule's gates, which a run with a rule has whether or not it has
+/// ended: the member carries no "once the run has ended" of its own, unlike
+/// `ExperimentRunDetails$verdict`, so a producer polling an open run sees what each gate reads
+/// against the cases reported into it. No check of such a reading is `decisive` — "Whether this
+/// check decided a FAILED verdict" — because a run still open has decided no verdict.
+pub fn run_checks(
+    run: &StoredExperimentRun,
+    control: Option<&StoredExperimentRun>,
+) -> Option<Vec<VerdictCheck>> {
+    let outcome = run_verdict(run, control)?;
+    Some(
+        outcome
+            .checks
+            .into_iter()
+            .map(|check| VerdictCheck {
+                decisive: false,
+                ..check
+            })
+            .collect(),
+    )
+}
+
 /// The verdict `run`'s rule reaches, or `None` for a run with no rule to reach one.
+///
+/// One check is reported for each gate the run is CHECKED against — the gates the rule declares
+/// and the bound the service applies to a rule that bounds the unscored share in no other way
+/// ([`super::checked_gates`]) — in that order, each carrying its own gate's metric and bound.
 ///
 /// What the run and its control measured is read ONCE here and handed to every gate: the
 /// summary, the metrics and the pairing of the two runs' cases are the same numbers whichever
@@ -245,6 +279,7 @@ pub fn run_verdict(
     control: Option<&StoredExperimentRun>,
 ) -> Option<RunOutcome> {
     let rule = run.detail.rule.clone()?;
+    let gates = super::checked_gates(&rule);
     let summary = case_summary(run);
     let metrics = evaluator_metrics(run);
     let paired = control.map(|control| paired_cases(run, control));
@@ -252,8 +287,7 @@ pub fn run_verdict(
         summary: case_summary(control),
         metrics: evaluator_metrics(control),
     });
-    let mut checks: Vec<VerdictCheck> = rule
-        .gates
+    let mut checks: Vec<VerdictCheck> = gates
         .iter()
         .map(|gate| {
             check_gate(
@@ -273,13 +307,13 @@ pub fn run_verdict(
     // The DECISIVE check — the first gate that did not hold — is the one the verdict's reason
     // code and its readable explanation are taken from; a run every gate of which held has none.
     let failed = decisive
-        .and_then(|index| checks.get(index).zip(rule.gates.get(index)))
+        .and_then(|index| checks.get(index).zip(gates.get(index)))
         .map(|(check, gate)| (reason_code(gate, check), reason_text(gate, check)));
     Some(match failed {
         None => RunOutcome {
             verdict: VERDICT_PASSED.to_string(),
             verdict_reason_code: VERDICT_REASON_PASSED.to_string(),
-            verdict_reason: "every gate of the rule held".to_string(),
+            verdict_reason: VERDICT_REASON_TEXT_PASSED.to_string(),
             checks,
         },
         Some((verdict_reason_code, verdict_reason)) => RunOutcome {

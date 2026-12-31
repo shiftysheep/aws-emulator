@@ -25,6 +25,7 @@
 //! [`confirmation`], the yes/no answer a turn gives an intent's confirmation
 //! question, and [`nlu`], the interpretation and dialog of one turn.
 
+pub mod audio_log;
 pub mod bot_definition;
 pub mod bot_model;
 pub mod built_in_slot_types;

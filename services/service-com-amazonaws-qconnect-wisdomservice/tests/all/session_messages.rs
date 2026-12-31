@@ -132,6 +132,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 #[derive(Debug)]
 struct Reply {
     status: u16,
+    /// The error shape, as `restJson1` conveys it: the `x-amzn-errortype` header. The BODY of
+    /// a failure carries the error shape's own modelled members and no discriminator of its
+    /// own (see `src/service.rs`'s protocol), so the header is where a client reads it.
+    error_type: String,
     body: Value,
 }
 
@@ -156,7 +160,7 @@ impl Reply {
     fn refusal(&self) -> (u16, String, String) {
         (
             self.status,
-            self.string("/__type"),
+            self.error_type.clone(),
             self.string("/message"),
         )
     }
@@ -217,13 +221,23 @@ impl Emulator {
     async fn dispatch(&self, request: http::Request<Bytes>) -> Reply {
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
         let bytes = response.into_body();
         let body = if bytes.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
-        Reply { status, body }
+        Reply {
+            status,
+            error_type,
+            body,
+        }
     }
 
     /// One assistant, as its create persisted it.
@@ -1291,14 +1305,14 @@ async fn a_submit_is_refused_for_what_the_session_cannot_answer_out_of() {
     ] {
         let listed = emulator.list_messages(assistant, session, &[]).await;
         assert_eq!(
-            (listed.status, listed.string("/__type")),
+            (listed.status, listed.error_type.clone()),
             (404, NOT_FOUND.to_string()),
             "case {case:?}: expected ListMessages to answer HTTP 404 {NOT_FOUND:?}, got {}",
             listed.body
         );
         let answer = emulator.next_message(assistant, session, "0a0b").await;
         assert_eq!(
-            (answer.status, answer.string("/__type")),
+            (answer.status, answer.error_type.clone()),
             (404, NOT_FOUND.to_string()),
             "case {case:?}: expected GetNextMessage to answer HTTP 404 {NOT_FOUND:?}, got {}",
             answer.body
@@ -1455,7 +1469,7 @@ async fn a_replayed_client_token_answers_with_the_turn_it_recorded() {
             )
             .await;
         assert_eq!(
-            (conflicting.status, conflicting.string("/__type")),
+            (conflicting.status, conflicting.error_type.clone()),
             (409, CONFLICT.to_string()),
             "case {case:?}: expected HTTP 409 {CONFLICT:?} for a different message under the \
              same token, got {}",

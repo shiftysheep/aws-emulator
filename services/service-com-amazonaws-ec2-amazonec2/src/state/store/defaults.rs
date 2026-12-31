@@ -254,6 +254,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             volume_modifications: BTreeMap::new(),
             secondary_networks: BTreeMap::new(),
             secondary_network_client_tokens: HashMap::new(),
+            secondary_network_delete_client_tokens: HashMap::new(),
             // A fresh account has brought no address range of its own.
             byoip_cidrs: BTreeMap::new(),
             public_ipv4_pools: BTreeMap::new(),
@@ -290,6 +291,9 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             transit_gateway_delete_at: BTreeMap::new(),
             transit_gateway_route_tables: BTreeMap::new(),
             transit_gateway_route_table_available_at: BTreeMap::new(),
+            // A fresh account has deleted no transit gateway route table either, so the clock
+            // owes none of them its move to the terminal `deleted`.
+            transit_gateway_route_table_delete_at: BTreeMap::new(),
             transit_gateway_default_route_table: BTreeMap::new(),
             transit_gateway_propagations: BTreeMap::new(),
             transit_gateway_associations: BTreeMap::new(),

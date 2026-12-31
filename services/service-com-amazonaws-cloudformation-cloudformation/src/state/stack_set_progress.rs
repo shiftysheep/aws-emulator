@@ -9,7 +9,10 @@
 //! the stack instances deployment stage" — beside the totals it resolved: `TotalAccountsCount`
 //! and `TotalStackInstancesCount` are populated "after it resolves the target accounts" and
 //! "after it resolves the target stack instances. Until then, this field is not present", so
-//! an operation that has resolved no target reports neither total and no stage detail at all.
+//! an operation that has resolved no target stack instance reports no stack-instance total.
+//! The stages are reported for an operation whose stages are KNOWN: one that deploys no stack
+//! instance knows both of them from the moment it starts, since neither applies to it, while
+//! one that does deploy them reports the deployment stage over the targets it resolved.
 //!
 //! Everything reported here is COUNTED off the operation's own results — one per account and
 //! Region the operation acted on ([`StoredStackSet::operation_results`]) — so this detail,
@@ -227,12 +230,29 @@ fn stages(action: &str, progress: &Progress) -> Stages {
     }
 }
 
-/// How many distinct accounts the operation's results cover: `TotalAccountsCount`, "the total
-/// number of accounts targeted by this StackSet operation".
-fn targeted_accounts(results: &[StoredOperationResult]) -> usize {
+/// How many distinct accounts the operation TARGETED: `TotalAccountsCount`, "the total number
+/// of accounts targeted by this StackSet operation".
+///
+/// An operation that DEPLOYS stack instances targets the accounts of the instances it acted on
+/// ([`StoredStackSet::operation_results`] is one result per account and Region pair it acted
+/// on). An operation that deploys none — a drift detection — still targets accounts: the ones
+/// whose stack instances it COVERED ([`StoredStackSetOperation::instance_drifts`] is one entry
+/// per instance it read), which are not read off the instances themselves because a later
+/// deployment of them is what those carry. So the count is taken over both, and a target named
+/// by each is the one account it is.
+fn targeted_accounts(
+    operation: &StoredStackSetOperation,
+    results: &[StoredOperationResult],
+) -> usize {
     results
         .iter()
         .map(|result| result.account.as_str())
+        .chain(
+            operation
+                .instance_drifts
+                .iter()
+                .map(|covered| covered.account.as_str()),
+        )
         .collect::<::std::collections::BTreeSet<&str>>()
         .len()
 }
@@ -246,10 +266,15 @@ fn targeted_accounts(results: &[StoredOperationResult]) -> usize {
 /// own documentation withholds it for ("CloudFormation populates this value after it resolves
 /// the target accounts. Until then, this field is not present").
 ///
-/// The stages and the stack-instance total are reported once the operation resolved a target
-/// stack INSTANCE, which is what their own documentation conditions them on; the
-/// failed-instance count is the one the operation's conclusion recorded, so an operation that
-/// concluded reports it whether or not it had targets.
+/// The stack-instance total is reported once the operation resolved a target stack INSTANCE,
+/// which is what its own documentation conditions it on; the failed-instance count is the one
+/// the operation's conclusion recorded, so an operation that concluded reports it whether or
+/// not it had targets.
+///
+/// The STAGES are reported for an operation whose stages are known: one that deploys no stack
+/// instance at all knows both of them from the moment it starts — neither applies to it — while
+/// one that does deploy them reports the deployment stage over the targets it resolved, so it
+/// carries the stages once it has resolved one.
 pub fn status_details(
     stack_set: &StoredStackSet,
     operation: &StoredStackSetOperation,
@@ -258,8 +283,9 @@ pub fn status_details(
     let resolved = !results.is_empty();
     let progress = Progress::of(&results, !operation_status::is_in_flight(&operation.status));
     StackSetOperationStatusDetails {
-        stages: resolved.then(|| stages(&operation.action, &progress)),
-        total_accounts_count: Progress::counted(targeted_accounts(&results)),
+        stages: (resolved || !deploys_stack_instances(&operation.action))
+            .then(|| stages(&operation.action, &progress)),
+        total_accounts_count: Progress::counted(targeted_accounts(operation, &results)),
         total_stack_instances_count: resolved
             .then(|| Progress::counted(progress.total))
             .flatten(),

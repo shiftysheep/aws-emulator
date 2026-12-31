@@ -100,8 +100,13 @@ pub(crate) const PUBLISHED_PER_OPERATION_RATES_PER_SECOND: &[f64] =
 ///
 /// `pub(crate)` so the suite that asserts the per-operation class over the served listing
 /// (`default_quota_published_codes.rs`) reads the one list rather than keeping a copy.
-pub(crate) const SHARED_KEY_SPEC_RATE_CODES: &[&str] =
-    &["L-AE57B391", "L-FCE4492D", "L-2AC98190", "L-DC14942D"];
+pub(crate) const SHARED_KEY_SPEC_RATE_CODES: &[&str] = &[
+    "L-AE57B391",
+    "L-FCE4492D",
+    "L-7851D255",
+    "L-2AC98190",
+    "L-DC14942D",
+];
 
 /// The quotas this catalog publishes for [`KMS`], each under the `QuotaCode` AWS
 /// publishes it as.
@@ -331,6 +336,42 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
         description: "Maximum ScheduleKeyDeletion requests per second. When you reach this \
                       quota, KMS rejects requests for this operation for the remainder of the \
                       interval.",
+    },
+    // The CUSTOM KEY STORE connection rate, the ALIAS LISTING rate and the data-key-pair rate
+    // of the ECC_NIST_EDWARDS25519 key spec, published under the codes the recorded listing
+    // states for them: two more rows of the per-operation class and a third of the shared
+    // data-key-pair class, whose series joins the spec to the two operations the quota is
+    // shared by.
+    PublishedRow {
+        quota_code: "L-705B9E79",
+        quota_name: "ConnectCustomKeyStore request rate",
+        value: 5.0,
+        adjustable: true,
+        throttled_api: Some("ConnectCustomKeyStore"),
+        description: "Maximum ConnectCustomKeyStore requests per second. When you reach this \
+                      quota, KMS rejects requests for this operation for the remainder of the \
+                      interval.",
+    },
+    PublishedRow {
+        quota_code: "L-BF3F8F1D",
+        quota_name: "ListAliases request rate",
+        value: 500.0,
+        adjustable: true,
+        throttled_api: Some("ListAliases"),
+        description: "Maximum ListAliases requests per second. When you reach this quota, KMS \
+                      rejects requests for this operation for the remainder of the interval.",
+    },
+    PublishedRow {
+        quota_code: "L-7851D255",
+        quota_name: "GenerateDataKeyPair (ECC_NIST_EDWARDS25519) request rate",
+        value: 100.0,
+        adjustable: true,
+        throttled_api: Some("GenerateDataKeyPair-ECC_NIST_EDWARDS25519"),
+        description: "Maximum requests per second to generate ECC_NIST_EDWARDS25519 data key \
+                      pairs. This shared quota applies to GenerateDataKeyPair and \
+                      GenerateDataKeyPairWithoutPlaintext requests for ECC_NIST_EDWARDS25519 \
+                      data key pairs. When you reach this quota, KMS rejects this type of \
+                      request for the remainder of the interval.",
     },
 ];
 

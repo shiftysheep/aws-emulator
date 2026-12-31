@@ -5,12 +5,11 @@
 //!
 //! `DeleteCommandExecution$targetArn` is "The Amazon Resource Number (ARN) of the target
 //! device for which you want to delete command executions", and the removal is authorized
-//! against the device it would delete from: a value that IS an ARN but names no device the
-//! CALLER's account holds — another account's ARN, another service's, another IoT resource
-//! type's, and an ARN of this account's own form naming a device neither the thing REGISTRY
-//! holds nor any stored execution is addressed to — names a device this caller may not address
-//! at all, and AWS refuses such a request on the ARN BEFORE it reports anything about the
-//! request's members. The
+//! against the device it would delete from: a value that IS an ARN but names a device OUTSIDE
+//! the caller's account — another account's ARN, another service's, another IoT resource
+//! type's, and a `thing/` ARN carrying no device name — names a device this caller may not
+//! address at all, and AWS refuses such a request on the ARN BEFORE it reports anything about
+//! the request's members. The
 //! refusal is the authorization one, HTTP 403 with the access-denied shape
 //! ([`crate::scaffolded::ACCESS_DENIED_ERROR_TYPE`]) and [`NOT_IN_ACCOUNT_MESSAGE`] under the
 //! capitalised `Message` that layer writes — not one of the errors this operation models
@@ -19,14 +18,15 @@
 //! layer in FRONT of the service that answers it, exactly as the IAM decision is
 //! ([`super::authorization`]).
 //!
-//! A `targetArn` naming a device the account DOES hold something of passes straight through:
-//! the device is the caller's to address, so what is stored under it is the operation's own
-//! question — an execution that is there is removed, and an `executionId` the device holds
-//! nothing under leaves the removal nothing to do, which this operation models no not-found
-//! error for. An execution is addressed by its `targetArn` alone, so the record a start left
-//! keeps its device addressable whether or not the registry ever held it
-//! ([`crate::state::command_execution_device`] is that one reading). A value that is no ARN at
-//! all passes through too: it carries no
+//! Which devices the caller may address is decided by the ARN ALONE
+//! ([`crate::state::command_execution_target`] is that one reading), never by what the
+//! account happens to HOLD under the name it carries: a `targetArn` naming a device of this
+//! account passes straight through whether or not the thing registry ever held it and whether
+//! or not any execution is stored for it, because the device is the caller's to address. What
+//! is stored under it is then the operation's own question — an execution that is there is
+//! removed, and a device or an `executionId` nothing is stored under leaves the removal
+//! nothing to do, which this operation models no not-found error for. A value that is no ARN
+//! at all passes through too: it carries no
 //! account to judge, so it is the malformed MEMBER the operation answers with its modelled
 //! `ValidationException`.
 //!
@@ -62,21 +62,17 @@ const ACCESS_DENIED_STATUS: u16 = 403;
 /// ([`crate::scaffolded::ACCESS_DENIED_SCHEMA`], where the same spelling is declared).
 const MESSAGE_MEMBER: &str = "Message";
 
-/// The refusal this request is answered with when its `targetArn` names no device the
-/// caller's account holds, or `None` for every request this decision does not refuse — one
+/// The refusal this request is answered with when its `targetArn` names a device outside the
+/// caller's account, or `None` for every request this decision does not refuse — one
 /// naming another operation, one carrying no `targetArn` at all, one whose value is no ARN
-/// (the malformed member the operation itself answers) and one naming a device this account
-/// holds something of.
-pub fn refusal<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
-    engine: &Eng,
-    operation: &str,
-    req: &WireRequest,
-) -> Option<WireResponse> {
+/// (the malformed member the operation itself answers) and one naming a device of this
+/// account, whether or not anything is stored under it.
+pub fn refusal(operation: &str, req: &WireRequest) -> Option<WireResponse> {
     if operation != DELETE_OPERATION {
         return None;
     }
     let target_arn = super::request_query::value(req.uri(), TARGET_ARN_MEMBER)?;
-    match crate::state::command_execution_device(engine, &target_arn) {
+    match crate::state::command_execution_target(&target_arn) {
         Err(crate::state::CommandExecutionTargetRefusal::NotInAccount) => Some(refusal_response()),
         Ok(_) | Err(crate::state::CommandExecutionTargetRefusal::Malformed) => None,
     }
@@ -118,40 +114,29 @@ mod tests {
         req
     }
 
-    /// RULE: the removal is refused 403 for a `targetArn` that is an ARN naming no device the
-    /// account holds, and for nothing else — an ARN naming a device the registry holds, or one
-    /// a stored execution is addressed to, passes through, and a value that is no ARN is the
-    /// operation's own malformed member.
+    /// RULE: the removal is refused 403 for a `targetArn` that is an ARN naming a device
+    /// OUTSIDE this account, and for nothing else — an ARN naming a device of this account
+    /// passes through whether or not anything is stored under it, and a value that is no ARN
+    /// is the operation's own malformed member.
     ///
     /// The rows differ along the FIELD that puts the ARN outside this account's devices: the
-    /// account, the partition, the service, the IoT resource type and the device name, what
-    /// the account holds of the device the ARN names (a registered thing, a device only an
-    /// execution addresses, neither), plus the values that are no ARN at all and the request
-    /// that carries no target.
+    /// account, the partition, the service, the IoT resource type and the device name, plus
+    /// an own-account ARN naming a device nothing was ever created for, the values that are
+    /// no ARN at all and the request that carries no target.
     #[test]
     fn only_an_arn_naming_no_device_of_this_account_is_refused() {
         let account = ::engine::emulator_account_id();
-        let engine = ::engine::InMemoryEngine::new();
-        crate::state::service_state(&engine)
-            .expect("the registry")
-            .lock()
-            .register_thing(
-                "us-east-1",
-                "laser-1".to_string(),
-                crate::state::ThingConfiguration::default(),
-            )
-            .expect("the device is registered");
         // (case, the value the query carries, whether the gate refuses it)
         let rows: Vec<(&str, Option<String>, bool)> = vec![
             (
-                "a thing ARN of this account the registry holds",
+                "a thing ARN of this account the registry does not hold",
                 Some(format!("arn:aws:iot:us-east-1:{account}:thing/laser-1")),
                 false,
             ),
             (
                 "a thing ARN of this account naming a device it holds nothing of",
                 Some(format!("arn:aws:iot:us-east-1:{account}:thing/never-created")),
-                true,
+                false,
             ),
             (
                 "a thing ARN of another account",
@@ -189,14 +174,14 @@ mod tests {
 
         for (case, value, expected) in rows {
             let req = delete_request(value.as_deref());
-            let refused = refusal(&engine, DELETE_OPERATION, &req).is_some();
+            let refused = refusal(DELETE_OPERATION, &req).is_some();
             assert_eq!(
                 refused, expected,
                 "case {case:?}: expected refused={expected} for {value:?}, got {refused}"
             );
             // Every other operation passes through, whatever its query carries.
             assert!(
-                refusal(&engine, "GetCommandExecution", &req).is_none(),
+                refusal("GetCommandExecution", &req).is_none(),
                 "case {case:?}: expected no refusal for another operation, got one"
             );
         }

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartDomainVerification
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartDomainVerification`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Starts the verification of one custom domain name: it stores a domain verification of
+//! the account and answers the TXT record challenge its owner has to publish.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartDomainVerification::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -130,6 +125,43 @@ impl From<StartDomainVerificationErrorModeled> for StartDomainVerificationError 
     }
 }
 
+/// The response for a stored verification — every member read back out of state, never
+/// echoed from the request.
+fn output_of(verification: &crate::state::DomainVerification) -> StartDomainVerificationOutput {
+    StartDomainVerificationOutput {
+        id: verification.id.clone(),
+        arn: verification.arn.clone(),
+        domain_name: verification.domain_name.clone(),
+        status: verification.status().to_string(),
+        txt_method_config: Some(verification.txt_method_config()),
+    }
+}
+
+/// The `domainName` member, as a refusal of its value names it.
+const DOMAIN_NAME_MEMBER: &str = "domainName";
+
+/// How this operation refuses a `domainName` that is no domain name at all.
+///
+/// `DomainName` carries a `@length` and no `@pattern`
+/// (`smithy_query(query="shape",shape="DomainName")`), so a value of the right length that is
+/// not a name is refused by the SERVICE rather than by the request boundary: the verification
+/// asks its owner to publish a TXT record under this name, and a value no zone can hold that
+/// record under names nothing to verify. The sentence is this service's own (no recording
+/// covers it) and it quotes the value the request carried, held to what a clause of this
+/// service quotes ([`crate::state::quoted_value`]).
+fn not_a_domain_name(domain_name: &str) -> StartDomainVerificationError {
+    StartDomainVerificationErrorModeled::ValidationException(crate::state::service_rule_exception(
+        &crate::state::ServiceRuleViolation {
+            member: DOMAIN_NAME_MEMBER.to_string(),
+            message: format!(
+                "Provided domain name {} is not a valid domain name.",
+                crate::state::quoted_value(domain_name)
+            ),
+        },
+    ))
+    .into()
+}
+
 /// The `StartDomainVerification` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -166,18 +198,134 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartDomainVerification` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartDomainVerificationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartDomainVerification"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                StartDomainVerificationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the vpc-lattice state store is unavailable".to_string(),
+                        retry_after_seconds: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let region = crate::state::region_of(ctx.parts());
+
+        // The domain has to BE a domain name: the challenge is a record published under it,
+        // and a value no zone can hold that record under names nothing to verify. Read
+        // through the tree's one reading of a name a zone is published under
+        // (`service_common::email_address::is_preferred_domain_name`), over the name as names
+        // are COMPARED — so the root dot a caller may spell the name with is not itself a
+        // defect.
+        if !::service_common::email_address::is_preferred_domain_name(
+            &crate::state::folded_domain_name(&input.domain_name),
+        ) {
+            return Err(not_a_domain_name(&input.domain_name));
+        }
+        // A map's cardinality is one modelled constraint the boundary does not refuse for
+        // this service's `tags` member.
+        if let Err(exception) = crate::state::check_tag_count(input.tags.as_ref()) {
+            return Err(StartDomainVerificationErrorModeled::ValidationException(exception).into());
+        }
+
+        let mut store = state.lock();
+
+        // `clientToken` is an @idempotencyToken: a retry carrying the token of a completed
+        // start answers with that same verification, challenge included — so a retried call
+        // never asks the owner to publish a second record.
+        let token = input
+            .client_token
+            .as_deref()
+            .map(|token| crate::state::token_key(Self::NAME, token));
+        if let Some(existing) = token
+            .as_ref()
+            .and_then(|key| store.idempotency_tokens.get(key))
+            .and_then(|id| store.domain_verifications.get(id))
+        {
+            if crate::state::folded_domain_name(&existing.domain_name)
+                != crate::state::folded_domain_name(&input.domain_name)
+            {
+                // No recording covers a clientToken replayed with different parameters, so
+                // this message keeps its own wording; the identifier of the conflicting
+                // resource is in it and the resourceType token comes from the shared path.
+                return Err(StartDomainVerificationErrorModeled::ConflictException(
+                    crate::state::conflict(
+                        crate::state::ResourceKind::DomainVerification,
+                        &existing.id,
+                        format!(
+                            "DomainVerification {} was already created with this clientToken \
+                             and a different domainName.",
+                            existing.id
+                        ),
+                    ),
+                )
+                .into());
+            }
+            return Ok(output_of(existing));
+        }
+
+        // One verification per domain name of the account: the account either holds a
+        // verification of this domain or it does not, so a second start for a domain already
+        // being verified is refused over the record that holds it rather than issuing a
+        // second challenge for one domain. Domain names are compared folded, so two
+        // spellings of one domain are one domain.
+        if let Some(existing) = store.domain_verification_of(&input.domain_name) {
+            return Err(StartDomainVerificationErrorModeled::ConflictException(
+                crate::state::conflict(
+                    crate::state::ResourceKind::DomainVerification,
+                    &existing.id,
+                    crate::state::duplicate_name_in_account_message(&input.domain_name),
+                ),
+            )
+            .into());
+        }
+
+        // The emulator's own ceiling on stored verifications, answered with the modelled 402
+        // so a caller looping on starts cannot grow this process without bound.
+        if store.domain_verifications.len() >= crate::state::MAX_DOMAIN_VERIFICATIONS {
+            return Err(
+                StartDomainVerificationErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "this account already holds the maximum of {} domain verifications",
+                            crate::state::MAX_DOMAIN_VERIFICATIONS
+                        ),
+                        resource_id: None,
+                        resource_type: crate::state::ResourceKind::DomainVerification
+                            .wire_type()
+                            .to_string(),
+                        service_code: crate::state::ARN_SERVICE.to_string(),
+                        quota_code: crate::state::DOMAIN_VERIFICATION_QUOTA_CODE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let now = std::time::SystemTime::now();
+        let id = crate::state::mint_id(crate::state::PREFIX_DOMAIN_VERIFICATION);
+        let sequence = store.next_sequence();
+        let record = crate::state::DomainVerification {
+            arn: crate::state::arn_for(
+                &region,
+                crate::state::KIND_DOMAIN_VERIFICATION,
+                &id,
+            ),
+            id: id.clone(),
+            domain_name: input.domain_name.clone(),
+            txt_record_name: crate::state::txt_record_name(&input.domain_name),
+            txt_record_value: crate::state::mint_challenge_value(),
+            tags: input.tags.clone().unwrap_or_default(),
+            created_at: now,
+            // The challenge has not been read: this service makes no query for the record
+            // its owner publishes, so the verification reports `PENDING` (see
+            // `crate::state::domain_verifications`).
+            verified_at: None,
+            sequence,
+        };
+        if let Some(key) = token {
+            store.idempotency_tokens.record(key, id.clone());
+        }
+        Ok(output_of(store.insert_domain_verification(record)))
     }
 }

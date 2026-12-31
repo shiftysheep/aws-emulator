@@ -1293,7 +1293,7 @@ async fn an_export_that_cannot_be_written_is_refused_or_reported_failed() {
             "/items",
             &json!({
                 "datasetArn": dataset,
-                "items": [{"itemId": "put-item-1"}],
+                "items": [{"itemId": "put-item-1", "properties": "{\"genre\": \"drama\"}"}],
             }),
             case,
         )

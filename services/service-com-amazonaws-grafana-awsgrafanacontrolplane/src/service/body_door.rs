@@ -105,36 +105,67 @@ fn body_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
 }
 
 /// The modelled `ValidationException` this service states for a value the request carried
-/// OUTSIDE its body whose value is outside the `@pattern` the model declares for it: `The
-/// <member> should satisfy the pattern <pattern>.`, or `None` for a refusal this service
-/// leaves to the layers behind the door.
+/// OUTSIDE its body, or `None` for a refusal this service leaves to the layers behind the
+/// door.
 ///
-/// Only a `@pattern` violation is stated here: that is the constraint this service has been
-/// recorded answering in its own form. Every other bound on such a value — a `@length`, a
-/// `@range`, an enumerated value set, an absent member — keeps the framework's clause, which
-/// names the member and the requirement it broke, under the modelled `ValidationException`
-/// the service raises for it.
+/// Two classes are stated here, each because this service has been recorded answering it in
+/// its own words rather than in the framework's:
 ///
-/// Recorded behaviour: Amazon Managed Grafana states a pattern violation from the member's
-/// OWN constraint — it names the member and the pattern the model carries and does NOT echo
-/// the rejected value, where the framework's multi-service default quotes the value back.
-/// The member is named by its own path, so an element of a query list
-/// (`tagKeys.1.member`) is stated as the walk spells it, which is where AWS reports it.
+/// * a value outside the `@pattern` the model declares for the member: `The <member> should
+///   satisfy the pattern <pattern>.` — named by the member's own constraint, with the
+///   rejected value NOT echoed back, where the framework's multi-service default quotes it.
+///   The member is named by its own path, so an element of a query list (`tagKeys.1.member`)
+///   is stated as the walk spells it, which is where AWS reports it;
+/// * a `licenseType` outside `LicenseType`'s value set: the service speaks about the
+///   LICENCE (`crate::state::license_type_invalid`) rather than listing the enum's members,
+///   which is the generic member-constraint sentence of a different error class. Only that
+///   member is stated this way, because it is the only one whose refusal the service has
+///   been recorded wording about the thing the value names.
 ///
-/// The shape itself is [`crate::state::value_outside_pattern`], the service's one statement
-/// of this refusal, so a pattern this door decides and a pattern a handler decides are
-/// answered alike: the same sentence, the same `reason` the model marks `@required`, and the
-/// same field list naming the member at fault.
+/// Every other bound on such a value — a `@length`, a `@range`, an enumerated value set on
+/// any other member, an absent member — keeps the framework's clause, which names the member
+/// and the requirement it broke, under the modelled `ValidationException` the service raises
+/// for it.
+///
+/// Each shape is the service's own one statement of that refusal
+/// ([`crate::state::value_outside_pattern`], [`crate::state::license_type_invalid`]), so a
+/// refusal this door decides and one a handler decides are answered alike: the same
+/// sentence, the same `reason` the model marks `@required`, and the same field list naming
+/// the member at fault.
 fn pattern_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<ValidationException> {
     refused
         .iter()
-        .find_map(|(violation, _)| match &violation.kind {
+        .find_map(|(violation, submitted)| match &violation.kind {
             ViolationKind::Pattern(pattern) => Some(crate::state::value_outside_pattern(
                 &violation.path,
                 pattern,
             )),
+            ViolationKind::EnumValue(_)
+                if violation.path == crate::state::LICENSE_TYPE_MEMBER =>
+            {
+                Some(crate::state::license_type_invalid(
+                    &violation.path,
+                    refused_value(violation, submitted),
+                ))
+            }
             _ => None,
         })
+}
+
+/// The value the request carried for a refused member, as the walk hands it over.
+///
+/// The violation's own `value` is the member's value; the echo the door renders is read only
+/// where the walk carried none, and an empty string stands for a member whose value this
+/// walk did not keep — which is what a sentence naming the requested value has to say when
+/// the request named nothing readable.
+fn refused_value<'a>(violation: &'a Violation, submitted: &'a SubmittedEcho) -> &'a str {
+    if let Some(value) = violation.value.as_deref() {
+        return value;
+    }
+    match submitted {
+        SubmittedEcho::Rendered(value) => value.as_str(),
+        _ => "",
+    }
 }
 
 /// How this service ANSWERS a refusal of a value the request carried outside its body: the
@@ -163,17 +194,47 @@ fn uri_refusal(
         .ok()
 }
 
-/// Serve `operation` behind this service's front door, under its own modelled name — the
-/// routing key the protocol resolves and the generated table is keyed by, read off the
-/// operation rather than spelled again here.
-fn serve<O: Operation + ErasedOperation + 'static>(
+/// Serve `operation` behind this service's identity gate and then its front door, under its
+/// own modelled name — the routing key the protocol resolves and the generated table is
+/// keyed by, read off the operation rather than spelled again here.
+///
+/// The gate stands in FRONT of the door because AWS decides authorization at the IAM layer,
+/// ahead of the service reading the request at all (see [`crate::service::identity_gate`]):
+/// an unauthorized caller reads IAM's sentence rather than a complaint about the body it
+/// sent.
+fn serve<O: Operation + ErasedOperation + 'static, Eng: Send + Sync + 'static>(
     table: &mut OperationRoutingTable,
+    engine: &Arc<Eng>,
     operation: O,
 ) {
+    let door = FrontDoor::worded(operation, body_refusal).answering_uri(uri_refusal);
     table.add_operation(
         O::NAME,
-        Box::new(FrontDoor::worded(operation, body_refusal).answering_uri(uri_refusal))
-            as Box<dyn ErasedOperation>,
+        Box::new(crate::service::identity_gate::IdentityGate::new(
+            O::NAME,
+            Arc::clone(engine),
+            door,
+        )) as Box<dyn ErasedOperation>,
+    );
+}
+
+/// Serve `operation` the same way, with the page size taken off the request line it reads:
+/// the one listing of this service that answers the whole set it serves whatever
+/// `maxResults` names (see [`crate::service::ignored_page_size`]).
+fn serve_unpaged<O: Operation + ErasedOperation + 'static, Eng: Send + Sync + 'static>(
+    table: &mut OperationRoutingTable,
+    engine: &Arc<Eng>,
+    operation: O,
+) {
+    let door = FrontDoor::worded(operation, body_refusal).answering_uri(uri_refusal);
+    let unpaged = crate::service::ignored_page_size::IgnoredPageSize::new(door);
+    table.add_operation(
+        O::NAME,
+        Box::new(crate::service::identity_gate::IdentityGate::new(
+            O::NAME,
+            Arc::clone(engine),
+            unpaged,
+        )) as Box<dyn ErasedOperation>,
     );
 }
 
@@ -192,120 +253,145 @@ pub(super) fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationR
     let mut table = OperationRoutingTable::new();
     serve(
         &mut table,
+        engine,
         crate::ops::associate_license::AssociateLicense::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::create_workspace::CreateWorkspace::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::create_workspace_api_key::CreateWorkspaceApiKey::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::create_workspace_service_account::CreateWorkspaceServiceAccount::new(
             Arc::clone(engine),
         ),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::create_workspace_service_account_token::CreateWorkspaceServiceAccountToken::new(
             Arc::clone(engine),
         ),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::delete_workspace::DeleteWorkspace::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::delete_workspace_api_key::DeleteWorkspaceApiKey::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::delete_workspace_service_account::DeleteWorkspaceServiceAccount::new(
             Arc::clone(engine),
         ),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::delete_workspace_service_account_token::DeleteWorkspaceServiceAccountToken::new(
             Arc::clone(engine),
         ),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::describe_workspace::DescribeWorkspace::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::describe_workspace_authentication::DescribeWorkspaceAuthentication::new(
             Arc::clone(engine),
         ),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::describe_workspace_configuration::DescribeWorkspaceConfiguration::new(
             Arc::clone(engine),
         ),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::disassociate_license::DisassociateLicense::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::list_permissions::ListPermissions::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::list_tags_for_resource::ListTagsForResource::new(Arc::clone(engine)),
     );
-    serve(
+    serve_unpaged(
         &mut table,
+        engine,
         crate::ops::list_versions::ListVersions::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::list_workspace_service_account_tokens::ListWorkspaceServiceAccountTokens::new(
             Arc::clone(engine),
         ),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::list_workspace_service_accounts::ListWorkspaceServiceAccounts::new(Arc::clone(
             engine,
         )),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::list_workspaces::ListWorkspaces::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::tag_resource::TagResource::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::untag_resource::UntagResource::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::update_permissions::UpdatePermissions::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::update_workspace::UpdateWorkspace::new(Arc::clone(engine)),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::update_workspace_authentication::UpdateWorkspaceAuthentication::new(
             Arc::clone(engine),
         ),
     );
     serve(
         &mut table,
+        engine,
         crate::ops::update_workspace_configuration::UpdateWorkspaceConfiguration::new(Arc::clone(
             engine,
         )),
@@ -405,14 +491,20 @@ mod tests {
     /// One violation of `kind` at `path`, as the walk hands it over with the value the
     /// caller sent.
     fn violation(path: &str, kind: ViolationKind) -> (Violation, SubmittedEcho) {
+        violation_of(path, kind, "submitted")
+    }
+
+    /// One violation of `kind` at `path` whose refused value was `value`, for a refusal
+    /// whose sentence names the value the request carried.
+    fn violation_of(path: &str, kind: ViolationKind, value: &str) -> (Violation, SubmittedEcho) {
         (
             Violation {
                 path: path.to_string(),
                 kind,
-                value: Some("submitted".to_string()),
+                value: Some(value.to_string()),
                 sensitive: false,
             },
-            SubmittedEcho::Rendered("submitted".to_string()),
+            SubmittedEcho::Rendered(value.to_string()),
         )
     }
 
@@ -518,12 +610,15 @@ mod tests {
     const FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
 
     /// RULE: a value the request carried outside its body keeps the modelled
-    /// `ValidationException` — this service's own answer for a `@pattern`, stating the
-    /// member's own constraint under the `reason` the model marks `@required` and a field
-    /// list naming the member at fault, and the framework's clause for every other class.
+    /// `ValidationException` — this service's own answer for a `@pattern` and for a
+    /// `licenseType` outside its value set, each stated under the `reason` the model marks
+    /// `@required` with a field list naming the member at fault, and the framework's clause
+    /// for every other class.
     ///
     /// The rows span the URI bindings this service uses (a path label, a query parameter, a
-    /// header, an element of a query list) and the classes such a value can break.
+    /// header, an element of a query list), the classes such a value can break, and — for
+    /// the licence sentence, whose only variable part is the value — several values the
+    /// request's own path segment can carry.
     #[test]
     fn a_value_outside_the_body_is_refused_in_the_modelled_shape() {
         // (case, the violations one request broke, the message and the field list this
@@ -539,6 +634,19 @@ mod tests {
                 )],
             ))
         };
+        // The sentence this service states about a licence type it does not offer: fixed
+        // text followed by the value the request's own path segment carried.
+        let licence = |requested: &str| {
+            let sentence = format!("License type requested is invalid. Requested license type: {requested}");
+            Some((
+                sentence.clone(),
+                vec![("licenseType".to_string(), sentence)],
+            ))
+        };
+        // `LicenseType`'s own value set, which a refused value is outside of. Source:
+        // `smithy_query(query="shape",shape="LicenseType")` -> ENTERPRISE,
+        // ENTERPRISE_FREE_TRIAL.
+        let admitted = vec!["ENTERPRISE".to_string(), "ENTERPRISE_FREE_TRIAL".to_string()];
         let rows: Vec<UriRow> = vec![
             (
                 "a workspace id label outside its pattern",
@@ -596,11 +704,44 @@ mod tests {
                 None,
             ),
             (
-                "an enumerated label outside its value set",
-                vec![violation(
+                "a licence type outside LicenseType's value set",
+                vec![violation_of(
                     "licenseType",
-                    ViolationKind::EnumValue(vec!["ENTERPRISE".to_string()]),
+                    ViolationKind::EnumValue(admitted.clone()),
+                    "STANDARD",
                 )],
+                licence("STANDARD"),
+            ),
+            (
+                "another licence type outside that set",
+                vec![violation_of(
+                    "licenseType",
+                    ViolationKind::EnumValue(admitted.clone()),
+                    "enterprise",
+                )],
+                licence("enterprise"),
+            ),
+            (
+                "a licence type whose prefix is an admitted value",
+                vec![violation_of(
+                    "licenseType",
+                    ViolationKind::EnumValue(admitted.clone()),
+                    "ENTERPRISE_TRIAL",
+                )],
+                licence("ENTERPRISE_TRIAL"),
+            ),
+            (
+                "an enumerated member OTHER than the licence type",
+                vec![violation_of(
+                    "permissionType",
+                    ViolationKind::EnumValue(vec!["CUSTOMER_MANAGED".to_string()]),
+                    "OPERATOR_MANAGED",
+                )],
+                None,
+            ),
+            (
+                "a licence type past a length bound rather than outside the set",
+                vec![violation("licenseType", ViolationKind::MaxLength(36))],
                 None,
             ),
             ("no violation of this half at all", vec![], None),

@@ -11,7 +11,9 @@
 //! the existing IAM instance profile first". The profile is reported as the account's IAM
 //! records hold it, by ARN and by IAM's own id for it. An association id this account holds
 //! no association for is refused, as is a profile reference naming neither an ARN nor a
-//! name.
+//! name, as is a swap over an association that is not the instance's ACTIVE one — an
+//! association whose instance has been stopped, is stopping or is on its way out earns
+//! `IncorrectState`.
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -165,6 +167,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // association that id names, and an id this account holds no association for is
         // REFUSED the one way every operation of this crate that resolves an association id
         // refuses it, rather than being read as a request to associate.
+        // "Replaces an IAM instance profile for the specified RUNNING instance"
+        // (`ReplaceIamInstanceProfileAssociation`): what the swap changes is the role the
+        // instance's own credentials are served for while it runs, so there has to BE a running
+        // association to swap. An association whose instance has been stopped, is stopping or
+        // is on its way out is not the instance's active association, and is refused in the
+        // words EC2 answers that with ([`crate::state::inactive_iam_instance_profile_association`])
+        // rather than swapped. An instance still COMING UP holds an active association: the
+        // clock owes it `running` and the profile it is coming up with is the one in force.
+        // Asked BEFORE the swap, so a refused replacement leaves the association exactly as it
+        // stands. The instance is read out of the association itself, so a request whose id
+        // names none falls through to the refusal below rather than being answered about an
+        // instance.
+        let associated_instance = store
+            .iam_instance_profile_associations
+            .get(&input.association_id)
+            .and_then(|association| association.instance_id.clone());
+        if let Some(instance_id) = associated_instance {
+            let state = store
+                .instances
+                .get(&instance_id)
+                .map(|instance| instance.state);
+            if state.is_none_or(|state| {
+                !matches!(
+                    state,
+                    crate::state::InstanceStateName::Running
+                        | crate::state::InstanceStateName::Pending
+                )
+            }) {
+                return Err(crate::state::inactive_iam_instance_profile_association(
+                    &input.association_id,
+                ));
+            }
+        }
         match store
             .replace_iam_instance_profile_association(&input.association_id, iam_instance_profile)
         {

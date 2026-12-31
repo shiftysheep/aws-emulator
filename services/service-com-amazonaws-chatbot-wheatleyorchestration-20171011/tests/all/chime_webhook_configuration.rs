@@ -4,12 +4,13 @@
 //! lifecycle, driven over the wire (restJson1) through the same `MultiServiceRouter` the
 //! production router serves with.
 //!
-//! The rule every assertion here is about: creating a chat configuration mints a
-//! region-qualified `ChatConfigurationArn` from the requested `ConfigurationName`,
+//! The rule every assertion here is about: creating a chat configuration mints an
+//! account-scoped `ChatConfigurationArn` (an EMPTY region segment) from the requested
+//! `ConfigurationName`,
 //! persists every member the request carried (and the documented default for each
 //! optional member it omitted), reports the configuration as `ENABLED`, and answers from
 //! that stored record — so a later read answers exactly the same configuration, while a
-//! second create for a `ConfigurationName` the region already holds is refused with the
+//! second create for a `ConfigurationName` the account already holds is refused with the
 //! modelled 409 and leaves the stored one untouched.
 //!
 //! The rule is exercised over a TABLE spanning what it generalises over — which optional
@@ -22,10 +23,11 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The region the test signs for, so the minted ARNs carry it.
+/// The region the test signs for. A chat configuration is account-scoped, so this is the
+/// region a request is ADDRESSED to and never part of the ARN it mints.
 const REGION: &str = "us-east-1";
 
-/// Another region, so the regional scoping of a listing can be checked.
+/// Another region, so the account-wide reach of a create and of a listing can be checked.
 const OTHER_REGION: &str = "us-west-2";
 
 /// The canonical emulator account id (`emulator_server::EMULATOR_ACCOUNT_ID`), spelled
@@ -104,14 +106,19 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// A region-QUALIFIED chat-configuration ARN: a well-formed `ChatConfigurationArn` (the
+/// member's region segment is `[A-Za-z0-9_/.-]{0,63}`) that this service never mints,
+/// because a chat configuration is account-scoped.
 fn arn_in_region(region: &str, configuration_name: &str) -> String {
     format!(
         "arn:aws:chatbot:{region}:{ACCOUNT}:chat-configuration/chime-webhook/{configuration_name}"
     )
 }
 
+/// The ARN a create mints for `configuration_name`: AWS Chatbot is partition-scoped, so
+/// the region segment is EMPTY.
 fn expected_arn(configuration_name: &str) -> String {
-    arn_in_region(REGION, configuration_name)
+    format!("arn:aws:chatbot::{ACCOUNT}:chat-configuration/chime-webhook/{configuration_name}")
 }
 
 /// A `WebhookUrl` satisfying the published pattern
@@ -427,25 +434,32 @@ async fn a_duplicate_configuration_name_is_a_conflict_and_leaves_the_stored_one_
         "a refused duplicate must leave exactly the first configuration stored, got {described}"
     );
 
-    // The same name in ANOTHER region is a different configuration, so it is created.
+    // The SAME name signed for ANOTHER region is the SAME configuration — a chat
+    // configuration is account-scoped — so that create is refused too.
     let (status, body) = call_in_region(&router, OTHER_REGION, CREATE_PATH, &second).await;
     assert_eq!(
-        status, 200,
-        "the same name in another region is a different configuration, got {status} with {body}"
+        status, 409,
+        "the same name in another region is the same configuration, got {status} with {body}"
     );
     assert_eq!(
-        body["WebhookConfiguration"]["ChatConfigurationArn"],
-        json!(arn_in_region(OTHER_REGION, "duplicated")),
-        "a configuration's ARN carries the region it was created in, got {body}"
+        error_code(&body),
+        "ConflictException",
+        "the same name in another region is a ConflictException, got {body}"
+    );
+    let described = describe_ok(&router, &json!({})).await;
+    assert_eq!(
+        configurations(&described).len(),
+        1,
+        "a refused duplicate must leave exactly the first configuration stored, got {described}"
     );
 }
 
 #[tokio::test]
-async fn a_listing_answers_only_its_own_regions_configurations() {
+async fn a_listing_answers_the_accounts_configurations_whatever_region_it_is_signed_for() {
     let router = router();
 
-    // One configuration per region, each named for its region so the answers cannot be
-    // confused.
+    // One configuration created from each region, each named for the region it was
+    // created from so the answers cannot be confused.
     for region in [REGION, OTHER_REGION] {
         let (status, body) =
             call_in_region(&router, region, CREATE_PATH, &minimal_create(region)).await;
@@ -455,8 +469,8 @@ async fn a_listing_answers_only_its_own_regions_configurations() {
         );
         assert_eq!(
             body["WebhookConfiguration"]["ChatConfigurationArn"],
-            json!(arn_in_region(region, region)),
-            "region {region}: the minted ARN must carry the request's region, got {body}"
+            json!(expected_arn(region)),
+            "region {region}: the minted ARN must carry an empty region segment, got {body}"
         );
     }
 
@@ -467,15 +481,14 @@ async fn a_listing_answers_only_its_own_regions_configurations() {
             "region {region}: expected 200, got {status} with {body}"
         );
         let listed = configurations(&body);
+        let names: Vec<&str> = listed
+            .iter()
+            .map(|configuration| configuration["ConfigurationName"].as_str().unwrap_or_default())
+            .collect();
         assert_eq!(
-            listed.len(),
-            1,
-            "region {region}: a listing answers only its own region's configurations, got {body}"
-        );
-        assert_eq!(
-            listed[0]["ConfigurationName"],
-            json!(region),
-            "region {region}: the wrong region's configuration is listed, got {body}"
+            names,
+            vec![REGION, OTHER_REGION],
+            "region {region}: a listing answers the whole account's configurations, got {body}"
         );
     }
 }
@@ -486,14 +499,17 @@ async fn describe_by_an_unknown_arn_answers_an_empty_list() {
     create_ok(&router, &minimal_create("present")).await;
 
     // An ARN is a FILTER, not a lookup: one the store does not hold matches nothing,
-    // whether no configuration has that name or the ARN belongs to another region or to
-    // another kind of chat configuration.
+    // whether no configuration has that name or the ARN carries a region segment this
+    // service never mints or names another kind of chat configuration.
     let cases = [
         ("a name the store does not hold", expected_arn("absent")),
-        ("another region's ARN", arn_in_region(OTHER_REGION, "present")),
+        (
+            "a region-qualified ARN for a name the account holds",
+            arn_in_region(REGION, "present"),
+        ),
         (
             "a Slack channel configuration's ARN",
-            format!("arn:aws:chatbot:{REGION}:{ACCOUNT}:chat-configuration/slack-channel/present"),
+            format!("arn:aws:chatbot::{ACCOUNT}:chat-configuration/slack-channel/present"),
         ),
     ];
 
@@ -594,7 +610,7 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
     create_ok(&router, &minimal_create("paged-1")).await;
     create_ok(&router, &minimal_create("paged-2")).await;
 
-    // A cursor is one of this region's Chime webhook configuration ARNs; every row
+    // A cursor is one of this account's Chime webhook configuration ARNs; every row
     // below is a string that is not one, however well formed it looks.
     let cases: Vec<(&str, String)> = vec![
         ("not base64 at all", "not-a-token".to_string()),
@@ -603,13 +619,13 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
             aws_smithy_types::base64::encode("AAAA"),
         ),
         (
-            "base64 of an ARN from another region's scan",
+            "base64 of a region-qualified ARN this service never mints",
             aws_smithy_types::base64::encode(arn_in_region(OTHER_REGION, "paged-1")),
         ),
         (
             "base64 of a Slack channel configuration's ARN",
             aws_smithy_types::base64::encode(format!(
-                "arn:aws:chatbot:{REGION}:{ACCOUNT}:chat-configuration/slack-channel/paged-1"
+                "arn:aws:chatbot::{ACCOUNT}:chat-configuration/slack-channel/paged-1"
             )),
         ),
         (

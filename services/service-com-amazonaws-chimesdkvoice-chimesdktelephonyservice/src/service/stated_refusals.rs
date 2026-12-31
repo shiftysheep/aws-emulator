@@ -130,10 +130,32 @@ impl ErasedOperation for StatedRefusals {
 
 /// How this service refuses `req` against `O`'s own constraints — or `None` when `req` breaks
 /// none of them, which leaves it to the operation behind the layer.
+///
+/// Only the COLLECTING half names the operation; the deciding and the stating are
+/// [`stated_over`], one compiled body for every operation of this service, for the reason
+/// [`StatedRefusals`] is one type rather than one per operation.
 fn stated_refusal<O: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
+    stated_over(
+        svc,
+        req,
+        refusing_violations_with_mapped_echoes::<O>(svc.definition().protocol(), req),
+        O::INPUT_SCHEMA,
+    )
+}
+
+/// [`stated_refusal`] over violations already collected against the input schema `schema`:
+/// the half of it that names no operation.
+fn stated_over(
+    svc: &dyn Service,
+    req: &RtRequest,
+    collected: (
+        Vec<(Violation, ::service_common::validation::SubmittedEcho)>,
+        ::std::collections::HashMap<String, String>,
+    ),
+    schema: &'static ::aws_smithy_schema::Schema,
+) -> Option<RtResponse> {
     let definition = svc.definition();
-    let (refusing, submitted_lists) =
-        refusing_violations_with_mapped_echoes::<O>(definition.protocol(), req);
+    let (refusing, submitted_lists) = collected;
     if refusing.is_empty() {
         return None;
     }
@@ -150,7 +172,7 @@ fn stated_refusal<O: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<Rt
         &Refusal::Invalid(violations.clone()),
         crate::service::published_pattern,
         |member| submitted_lists.get(member).cloned(),
-        |member| stated_element_set::<O>(member),
+        |member| stated_element_set(schema, member),
     );
     Some(definition.refusal_response(ProtocolError::Invalid(violations), chosen, req))
 }
@@ -160,14 +182,18 @@ fn stated_refusal<O: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<Rt
 /// words it and an enumerated set listed the way the layer in front lists one, nested inside
 /// the wrapper that owns the sentence.
 ///
-/// The set itself is read off `O`'s own input schema by the shared reader
+/// The set itself is read off `schema` — the refusing operation's own input schema — by the
+/// shared reader
 /// ([`element_constraint_set`]) rather than off the violations, which carry only the
 /// constraints that FAILED; the wrapper and every requirement sentence are the shared home's,
 /// so the only thing stated here is the ORDER an enumerated set is listed in. `None` for a
 /// member that declares no element constraint set, which keeps the framework's own per-element
 /// clause.
-fn stated_element_set<O: Operation>(member: &str) -> Option<String> {
-    let declared = element_constraint_set(&[O::INPUT_SCHEMA], member)?;
+fn stated_element_set(
+    schema: &'static ::aws_smithy_schema::Schema,
+    member: &str,
+) -> Option<String> {
+    let declared = element_constraint_set(&[schema], member)?;
     let requirements: Vec<String> = declared
         .into_iter()
         .map(|kind| requirement(as_this_service_lists_it(kind)))

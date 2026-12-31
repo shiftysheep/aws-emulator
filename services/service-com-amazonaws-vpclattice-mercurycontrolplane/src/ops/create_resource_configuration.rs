@@ -302,11 +302,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The modelled `TagMap` ceiling and the `name` `@pattern`, neither of which the
         // request boundary refuses here.
-        if let Err(violation) = crate::state::check_tag_count(input.tags.as_ref()) {
-            return Err(CreateResourceConfigurationErrorModeled::ValidationException(
-                crate::state::validation_exception(&[violation]),
-            )
-            .into());
+        if let Err(exception) = crate::state::check_tag_count(input.tags.as_ref()) {
+            return Err(
+                CreateResourceConfigurationErrorModeled::ValidationException(exception).into(),
+            );
         }
         if let Err(violation) = crate::state::check_resource_name(
             crate::state::ResourceKind::ResourceConfiguration,

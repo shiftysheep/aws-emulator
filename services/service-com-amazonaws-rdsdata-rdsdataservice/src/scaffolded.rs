@@ -177,6 +177,73 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The `message` member of the synthetic request-too-large error shape.
+static CONTENT_LENGTH_EXCEEDED_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#ContentLengthExceeded$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic request-too-large error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the two above: the shape is
+/// in no service's model, because the bound it reports belongs to the HTTP front end
+/// rather than to any operation's error list.
+pub static CONTENT_LENGTH_EXCEEDED_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#ContentLengthExceeded",
+        "smithy.framework",
+        "ContentLengthExceeded",
+    ),
+    ShapeType::Structure,
+    &[&CONTENT_LENGTH_EXCEEDED_MESSAGE],
+);
+
+/// The status a request larger than the service reads is refused with, and — because the
+/// refusal comes from the HTTP front end and names no modelled error shape — the error code
+/// a client reads for it as well.
+const CONTENT_LENGTH_EXCEEDED_STATUS: u16 = 413;
+
+/// That status as the wire error code, which is what a client branches on for a refusal no
+/// error shape is modelled for.
+const CONTENT_LENGTH_EXCEEDED_CODE: &str = "413";
+
+/// The payload of a request the service refused to read at all: the bound it exceeded.
+#[derive(Debug, Clone)]
+pub struct ContentLengthExceeded {
+    pub message: String,
+}
+
+impl ContentLengthExceeded {
+    /// A refusal carrying `message`, which states the bound the request exceeded.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ContentLengthExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{CONTENT_LENGTH_EXCEEDED_CODE}: {}", self.message)
+    }
+}
+
+impl std::error::Error for ContentLengthExceeded {}
+
+impl SerializableStruct for ContentLengthExceeded {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&CONTENT_LENGTH_EXCEEDED_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -196,6 +263,10 @@ pub enum Scaffolded<E> {
     /// `MalformedQueryString` rather than `ValidationException`, so a client
     /// matching on the error code there sees two codes for one logical failure.
     ValidationException(ValidationException),
+    /// The request was larger than the service reads, so nothing it asked for was
+    /// performed. Renders as HTTP 413 with that status as the error code: the bound
+    /// belongs to the HTTP front end, which names no modelled error shape for it.
+    ContentLengthExceeded(ContentLengthExceeded),
 }
 
 impl<E> Scaffolded<E> {
@@ -221,6 +292,15 @@ impl<E> Scaffolded<E> {
     pub fn validation(message: impl Into<String>) -> Self {
         Self::ValidationException(ValidationException::new(message))
     }
+
+    /// Refuse the request for its SIZE, with HTTP 413 and that status as the error code.
+    ///
+    /// For a service whose front end bounds the request it will read at all: the refusal
+    /// is about the request's length rather than about anything the operation models, so
+    /// no modelled shape can carry it and the status itself is the code.
+    pub fn content_length_exceeded(message: impl Into<String>) -> Self {
+        Self::ContentLengthExceeded(ContentLengthExceeded::new(message))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -229,6 +309,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::NotImplemented(e) => write!(f, "{e}"),
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
+            Self::ContentLengthExceeded(e) => write!(f, "{e}"),
         }
     }
 }
@@ -241,6 +322,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
+            Self::ContentLengthExceeded(e) => e.source(),
         }
     }
 }
@@ -255,6 +337,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
+            Self::ContentLengthExceeded(e) => e,
         }
     }
 
@@ -263,6 +346,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
+            Self::ContentLengthExceeded(_) => &CONTENT_LENGTH_EXCEEDED_SCHEMA,
         }
     }
 
@@ -275,6 +359,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
+            Self::ContentLengthExceeded(_) => CONTENT_LENGTH_EXCEEDED_CODE,
         }
     }
 
@@ -287,6 +372,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
+            Self::ContentLengthExceeded(_) => CONTENT_LENGTH_EXCEEDED_STATUS,
         }
     }
 
@@ -299,6 +385,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
+            Self::ContentLengthExceeded(_) => None,
         }
     }
 }

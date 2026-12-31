@@ -264,8 +264,9 @@ fn the_catalogue_publishes_the_appstream_application_types() {
 /// An APP BLOCK and an APPLICATION are addressed by the ARN that service builds around their
 /// name — "Ref returns the ARN" — so neither has a composite identity, and each publishes that
 /// ARN beside the instant it was created. The other five declare no identifier of their own, so
-/// what identifies one is what its declaration states, and only the entitlement publishes
-/// anything to read: the two instants of its clock.
+/// what identifies one is what its declaration states: of those, the entitlement publishes the
+/// two instants of its clock and the user the ARN Amazon AppStream 2.0 built for the pool
+/// identity, which that service's own read of the user answers.
 #[test]
 fn each_type_is_identified_by_what_its_declaration_states() {
     // The rows differ along how many values identify the resource, and along the type's
@@ -279,7 +280,7 @@ fn each_type_is_identified_by_what_its_declaration_states() {
             &["StackName", "Name"],
             &["CreatedTime", "LastModifiedTime"],
         ),
-        (USER, &["UserName", "AuthenticationType"], &[]),
+        (USER, &["UserName", "AuthenticationType"], &["Arn"]),
         (
             APPLICATION_ENTITLEMENT_ASSOCIATION,
             &["StackName", "EntitlementName", "ApplicationIdentifier"],

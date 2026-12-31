@@ -316,6 +316,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // `EnableRouting`: "Default: false" — routing is something the request asks for.
         let enable_routing = input.enable_routing.unwrap_or(false);
+        // The admin user belongs to the ROUTING endpoint — it is the user "the routing endpoint
+        // uses to connect to the member DB clusters" — so credentials on a group this create
+        // enables no routing for name a login for an endpoint the group has none of. Refused
+        // BEFORE anything is resolved or written, so the identifier holds no group afterwards.
+        if !enable_routing
+            && (input.admin_username.is_some() || input.admin_user_password.is_some())
+        {
+            return Err(CreateDBClusterGroupError::invalid_parameter_value(
+                crate::state::ADMIN_USER_NEEDS_ROUTING_ON_CREATE_MESSAGE.to_string(),
+            ));
+        }
         // `RoutingEndpointConfiguration`: "Specify this parameter only when EnableRouting is
         // true", so a configuration for a routing endpoint this create makes none of names
         // nothing.
@@ -444,6 +455,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resource_id: crate::state::mint_db_cluster_group_resource_id(mint),
             status: crate::state::DB_CLUSTER_GROUP_STATUS_CREATING.to_string(),
             engine: input.engine.clone(),
+            // The release the group RUNS: the LATEST release its engine publishes
+            // ([`crate::ops::describe_db_engine_versions::newest_published_version`]) — `Engine`
+            // is the only engine member this create takes, and Amazon RDS creates the group on
+            // the current release of it. It is the floor a DB cluster has to reach to join a
+            // group that holds no member yet, and `ModifyDBClusterGroup` moves it.
+            engine_version: crate::ops::describe_db_engine_versions::newest_published_version(
+                &input.engine,
+            )
+            .map(str::to_string),
             // `PreferredMaintenanceWindow` is stored in the form this front door reports it in:
             // the day abbreviations as the member publishes its valid days
             // ([`crate::state::published_maintenance_window`]); a request that names neither
@@ -490,7 +510,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `ModifyDBClusterGroup` stages an engine-version upgrade.
             pending_engine_version: None,
         };
-        let db_cluster_group = record.to_wire();
+        let db_cluster_group = store.db_cluster_group_to_wire(&record);
         store.db_cluster_groups.insert(key, record);
 
         Ok(CreateDBClusterGroupOutput {

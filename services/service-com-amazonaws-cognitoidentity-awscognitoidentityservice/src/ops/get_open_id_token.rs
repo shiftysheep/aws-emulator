@@ -229,10 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
             ),
         ]);
-        // The issuer the minted token ANNOUNCES is read from THIS request, so the mint itself
-        // is handed it: a holder of the token dereferences that claim, so it names the address
-        // of this emulator the request reached ([`crate::state::minting_issuer`]).
-        let issuer = crate::state::minting_issuer(ctx.parts(), ctx.endpoint().as_str());
+        // The issuer the minted token ANNOUNCES is the one this service is documented under,
+        // whatever address this request reached: the mint is handed it
+        // ([`crate::state::minting_issuer`]), and the two documents a holder dereferences it
+        // for are served by this emulator under that host as well as under its own addresses.
+        let issuer = crate::state::minting_issuer();
         let outcome = self.mint(input, &issuer).await;
         crate::state::data_events::hold_data_event(
             &*self.engine,
@@ -542,11 +543,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // set of principal tags. A pool that maps none carries none rather than an empty map.
         let mapped_tags = store.requested_session_tags(&identity_pool_id, &logins);
         // A token is either SIGNED or not issued: a claim set nothing could sign is a server
-        // failure of this service, not a token. The issuer it ANNOUNCES is the authority a
-        // holder of the token DEREFERENCES to find the key that signed it, so it is an address
-        // this emulator answers on — the endpoint this mint was reached at
-        // ([`crate::state::minting_issuer`]) — rather than the service's documented provider
-        // name, which is what every consumer MATCHES the token by and is no address at all.
+        // failure of this service, not a token. The issuer it ANNOUNCES is the one this service
+        // is documented under ([`crate::state::minting_issuer`]), whose host is the provider
+        // name every consumer MATCHES the token by, and whose two documents this emulator serves
+        // so a holder can dereference the claim for the key that signed it.
         let Some(token) = crate::state::open_id_token(
             issuer,
             &identity_pool_id,

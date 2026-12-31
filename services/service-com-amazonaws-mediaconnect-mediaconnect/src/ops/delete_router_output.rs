@@ -191,10 +191,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // deletion has finished a not-found rather than a second delete.
         store.settle_due_transitions(now);
 
-        let Some(router_output) = store.router_outputs.get_mut(&input.arn) else {
+        let Some(router_output) = store.router_outputs.get(&input.arn) else {
             return Err(DeleteRouterOutputErrorModeled::NotFoundException(
                 NotFoundException {
                     message: crate::state::not_found_message(&input.arn),
+                },
+            )
+            .into());
+        };
+
+        // A router output that is still CONNECTED to the resource it delivers into is feeding
+        // that resource, and the connection is broken by an UPDATE of this output rather than
+        // by deleting it ("to disconnect it, call the update operation and omit both fields
+        // while keeping this configuration object"), so the delete is refused while the
+        // connection stands and nothing about the output changes. The sentence is worded once,
+        // in `crate::state::router_output_delete_connection_rejection`, so it reads the same
+        // whichever kind of destination the output is connected to.
+        if let Some(rejection) =
+            crate::state::router_output_delete_connection_rejection(&router_output.configuration)
+        {
+            return Err(DeleteRouterOutputErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: crate::state::validation_failed_message(&rejection),
+                },
+            )
+            .into());
+        }
+
+        let Some(router_output) = store.router_outputs.get_mut(&input.arn) else {
+            return Err(DeleteRouterOutputErrorModeled::InternalServerErrorException(
+                InternalServerErrorException {
+                    message: "the router output could not be read back while it was deleted"
+                        .to_string(),
                 },
             )
             .into());

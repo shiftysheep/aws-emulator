@@ -244,6 +244,10 @@ fn addresses_an_object() -> Vec<(String, String)> {
 /// refused on that reference once the store is reached.
 const UNHELD_REFERENCE: &str = "nothingisheldunderthisid0001";
 
+/// The target query string the rows of this suite name their devices with: a create carries
+/// a target list or a query string, so a row varying along the `S3Url` still names one.
+const TARGET_QUERY_STRING: &str = "attributes.brand:acme";
+
 /// RULE 1, the refusal half: a create whose `S3Url` addresses no Amazon S3 object is refused
 /// HTTP 400 `ValidationException` with AWS's sentence, persists nothing, and states that
 /// refusal even when the same request's references are ones this region holds nothing
@@ -259,7 +263,11 @@ async fn a_create_whose_s3_url_addresses_no_object_is_refused_before_any_referen
         let requests = [
             (
                 format!("{case} (the required members alone)"),
-                json!({"S3Url": url, "OtaType": "ONE_TIME"}),
+                json!({
+                    "S3Url": url,
+                    "OtaType": "ONE_TIME",
+                    "OtaTargetQueryString": TARGET_QUERY_STRING,
+                }),
             ),
             (
                 format!("{case} (beside references nothing holds)"),
@@ -314,7 +322,11 @@ async fn a_create_is_admitted_for_every_spelling_that_addresses_an_object() {
             &router,
             "POST",
             COLLECTION,
-            Some(json!({"S3Url": url, "OtaType": "ONE_TIME"})),
+            Some(json!({
+                "S3Url": url,
+                "OtaType": "ONE_TIME",
+                "OtaTargetQueryString": TARGET_QUERY_STRING,
+            })),
         )
         .await;
         assert_eq!(
@@ -359,7 +371,11 @@ async fn the_read_of_an_absent_task_states_the_services_own_sentence() {
         "us-west-2",
         "POST",
         COLLECTION,
-        Some(json!({"S3Url": "s3://fleet-updates/firmware-1.0.bin", "OtaType": "ONE_TIME"})),
+        Some(json!({
+            "S3Url": "s3://fleet-updates/firmware-1.0.bin",
+            "OtaType": "ONE_TIME",
+            "OtaTargetQueryString": TARGET_QUERY_STRING,
+        })),
     )
     .await;
     assert_eq!(

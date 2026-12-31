@@ -18,22 +18,11 @@
 //! The wire harness (`Answer`, `emulator`, `call`, `encode_label`) is the shared one
 //! in `tests/all/wire.rs`.
 
-use std::time::Duration;
-
-use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    NODEGROUP_ACTIVATION_DELAY, UPDATE_COMPLETION_DELAY,
-};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::REGION;
 use crate::nodegroup_lifecycle::{create_cluster, create_nodegroup_in, minimal_request};
 use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
-
-/// A little longer than the span the clock owes a transition, so a read after it is
-/// certainly past the due instant.
-fn past(delay: Duration) -> Duration {
-    delay + Duration::from_millis(250)
-}
 
 async fn create_fargate_profile(
     router: &MultiServiceRouter,
@@ -369,7 +358,7 @@ async fn a_delete_of_a_resource_the_pair_does_not_name_is_not_found() {
 /// completes, the delete goes through.
 #[tokio::test]
 async fn a_node_group_taking_an_update_is_in_use() {
-    let router = emulator();
+    let (router, engine) = crate::wire::emulator_with_engine();
     create_cluster(&router, "delete-in-use").await;
     let created =
         create_nodegroup_in(&router, REGION, "delete-in-use", &minimal_request("ng")).await;
@@ -377,7 +366,10 @@ async fn a_node_group_taking_an_update_is_in_use() {
         created.status, 200,
         "setup: expected 200 from CreateNodegroup, got {created:?}"
     );
-    tokio::time::sleep(past(NODEGROUP_ACTIVATION_DELAY)).await;
+    // The node group's own activation is DRIVEN rather than waited for: the clock is
+    // moved past the instant that move was owed at, so the next call finds it made
+    // ([`crate::wire::hold_every_owed_move`]).
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
 
     let started = call(
         &router,
@@ -394,6 +386,9 @@ async fn a_node_group_taking_an_update_is_in_use() {
         started.status, 200,
         "setup: expected 200 from UpdateNodegroupConfig, got {started:?}"
     );
+    // The update is HELD in flight, so the node group the delete below meets is the one
+    // still taking it ([`crate::wire::hold_every_owed_move`]).
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::not_yet_due());
 
     let refused = delete_nodegroup(&router, "delete-in-use", "ng").await;
     assert_eq!(
@@ -406,7 +401,7 @@ async fn a_node_group_taking_an_update_is_in_use() {
         "case while an update runs: expected ResourceInUseException, got {code:?}"
     );
 
-    tokio::time::sleep(past(UPDATE_COMPLETION_DELAY)).await;
+    crate::wire::hold_every_owed_move(&engine, REGION, crate::wire::already_due());
     let deleted = delete_nodegroup(&router, "delete-in-use", "ng").await;
     assert_eq!(
         deleted.status, 200,

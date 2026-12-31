@@ -431,8 +431,10 @@ async fn describe_filters_by_name_prefix_and_query_language() {
     );
 
     // Prefixes spanning the class: a shared folder prefix matching several rows, a whole
-    // name matching one, and a prefix matching none.
-    for prefix in ["errors/", "latency/", "latency/sql", "errors/unscoped", "nothing"] {
+    // name matching one, and a prefix matching none. A prefix is read as a folder PATH, so
+    // none of these may end with the separator — see
+    // `tests/all/query_definition_name_prefix.rs`.
+    for prefix in ["errors", "latency", "latency/sql", "errors/unscoped", "nothing"] {
         let expected: Vec<&Row> = rows
             .iter()
             .filter(|row| row.name.starts_with(prefix))
@@ -470,7 +472,7 @@ async fn describe_filters_by_name_prefix_and_query_language() {
     // Both filters together narrow to their intersection.
     let found = describe(
         &logs,
-        &json!({"queryDefinitionNamePrefix": "errors/", "queryLanguage": DEFAULT_QUERY_LANGUAGE}),
+        &json!({"queryDefinitionNamePrefix": "errors", "queryLanguage": DEFAULT_QUERY_LANGUAGE}),
     )
     .await;
     let mut found_names: Vec<String> = found.iter().filter_map(|f| member(f, "name")).collect();

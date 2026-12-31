@@ -177,9 +177,6 @@ struct ClusterCase {
     /// ElastiCache names it by a patch release, and the release behind the
     /// version LINE where it names it by the line (`state::patch_release`).
     engine_release: &'static str,
-    /// The port the cluster's endpoints carry: the one the request asked for,
-    /// where this emulator serves the cache no data plane of its own.
-    port: &'static str,
     num_cache_nodes: usize,
     parameter_group: &'static str,
 }
@@ -198,7 +195,6 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
             stored_id: "demo-cluster",
             engine: "redis",
             engine_release: "7.1.0",
-            port: "6379",
             num_cache_nodes: 1,
             parameter_group: "default.redis7",
         },
@@ -210,7 +206,6 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
             stored_id: "mixed-case-id",
             engine: "redis",
             engine_release: "6.2.6",
-            port: "6379",
             num_cache_nodes: 1,
             // Redis OSS 6 is the one published family whose version line is
             // `<major>.x` rather than `<major>`
@@ -227,7 +222,6 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
             stored_id: "memcached-three",
             engine: "memcached",
             engine_release: "1.6.22",
-            port: "11211",
             num_cache_nodes: 3,
             parameter_group: "default.memcached1.6",
         },
@@ -242,7 +236,6 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
             stored_id: "memcached-max",
             engine: "memcached",
             engine_release: "1.6.22",
-            port: "11222",
             num_cache_nodes: 40,
             parameter_group: "default.memcached1.6",
         },
@@ -252,7 +245,6 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
             stored_id: "valkey-cluster",
             engine: "valkey",
             engine_release: "9.1.0",
-            port: "7000",
             num_cache_nodes: 1,
             parameter_group: "default.valkey9",
         },
@@ -320,30 +312,18 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
         }
         // WHERE the cluster is reached, and from WHEN. A cluster whose nodes are
         // still being provisioned publishes no endpoint — there is nothing
-        // listening for a client to be pointed at yet. Once they are, a Valkey /
-        // Redis OSS cluster is served by this emulator's own RESP socket, so its
-        // endpoint is the address that socket answers on and the port is the one
-        // the core assigned it; a Memcached cluster is served by nothing here, so
-        // it keeps the name ElastiCache's own zone would carry and the port the
-        // request asked for.
-        let serves_resp = case.engine != "memcached";
-        if serves_resp {
-            assert_own_endpoint(
-                case.stored_id,
-                "the configuration endpoint",
-                described
-                    .text("ConfigurationEndpoint/Address")
-                    .unwrap_or_default(),
-                described.text("ConfigurationEndpoint/Port"),
-            );
-        } else {
-            assert_eq!(
-                described.text("ConfigurationEndpoint/Port"),
-                Some(case.port),
-                "case {case:?}: ConfigurationEndpoint/Port must report the stored value, got {:?}",
-                described.text("ConfigurationEndpoint/Port")
-            );
-        }
+        // listening for a client to be pointed at yet. Once they are, the cluster
+        // is served by a socket this emulator opened for it, so its endpoint is
+        // the address that socket answers on and the port the core assigned it,
+        // whichever wire its clients speak.
+        assert_own_endpoint(
+            case.stored_id,
+            "the configuration endpoint",
+            described
+                .text("ConfigurationEndpoint/Address")
+                .unwrap_or_default(),
+            described.text("ConfigurationEndpoint/Port"),
+        );
         // The create answered before any node was provisioned, so it carried no
         // endpoint at all.
         assert!(
@@ -392,29 +372,14 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
             "case {case:?}: the ARN must name the cluster, got {:?}",
             described.text("CacheCluster/ARN")
         );
-        if serves_resp {
-            assert!(
-                described
-                    .text("ConfigurationEndpoint/Address")
-                    .is_some_and(is_own_host),
-                "case {case:?}: the configuration endpoint of a cache this emulator serves must \
-                 be an address it answers on, got {:?}",
-                described.text("ConfigurationEndpoint/Address")
-            );
-        } else {
-            // A cache this emulator serves no wire for publishes an address of its own in
-            // the loopback block, derived from the `.cfg` name ElastiCache gives its
-            // configuration endpoint: a name in ElastiCache's zone, and a name of this
-            // service's composed onto a zone of this emulator's, are both names nothing on
-            // this machine resolves. (That the address is the ENDPOINT's own, and not one
-            // address wearing every endpoint's name, is `delete_protection.rs`'s row.)
-            let published = described.text("ConfigurationEndpoint/Address");
-            assert!(
-                published.is_some_and(is_own_host),
-                "case {case:?}: the configuration endpoint must be an address this emulator \
-                 answers at, got {published:?}"
-            );
-        }
+        assert!(
+            described
+                .text("ConfigurationEndpoint/Address")
+                .is_some_and(is_own_host),
+            "case {case:?}: the configuration endpoint of a cache this emulator serves must \
+             be an address it answers on, got {:?}",
+            described.text("ConfigurationEndpoint/Address")
+        );
 
         // `ShowCacheNodeInfo=true`, so the node list is reported, one node per
         // stored node with the 4-digit ids the model documents.
@@ -430,15 +395,31 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
             Some(&"0001"),
             "case {case:?}: node ids are 4-digit and start at 0001, got {node_ids:?}"
         );
+        // Every node publishes the pair the socket serving it ANSWERS at: the host the core
+        // bound and the port it assigned. A cluster whose clients speak RESP is one node on
+        // one socket, so its node and its configuration endpoint carry that one pair; the
+        // nodes of a Memcached cluster replicate nothing, so each is served by a socket of
+        // its own and carries that socket's own port.
+        let node_addresses = described.all("CacheNodes/CacheNode/Endpoint/Address");
         let node_ports = described.all("CacheNodes/CacheNode/Endpoint/Port");
         let cluster_port = described
             .text("ConfigurationEndpoint/Port")
             .unwrap_or_default();
-        assert!(
-            node_ports.iter().all(|port| *port == cluster_port),
-            "case {case:?}: every node listens on the cluster's port {cluster_port}, got \
-             {node_ports:?}"
-        );
+        for (node, (address, port)) in node_ids.iter().zip(node_addresses.iter().zip(&node_ports)) {
+            assert_own_endpoint(
+                case.stored_id,
+                &format!("the endpoint of node {node}"),
+                address,
+                Some(port),
+            );
+        }
+        if case.engine != "memcached" {
+            assert!(
+                node_ports.iter().all(|port| *port == cluster_port),
+                "case {case:?}: every node of a cluster served by one socket listens on that \
+                 socket's port {cluster_port}, got {node_ports:?}"
+            );
+        }
     }
 }
 

@@ -260,13 +260,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // And the write itself is the one every route of this service that writes tags makes
         // ([`crate::state::write_tags`]): past the tag count every Chime `TagList` is bounded
-        // by, nothing is written and the modelled resource-limit refusal says so — coded and
+        // by, nothing is written and the family's one refusal for it says so — coded and
         // worded in the one place all of those routes report it from. All this handler adds
         // is the variant of its OWN error enum.
         match crate::state::write_tags(&mut tags, &input.resource_arn, pairs) {
             Ok(()) => Ok(TagResourceOutput),
-            Err(refusal) => Err(TagResourceErrorModeled::ResourceLimitExceededException(
-                ResourceLimitExceededException {
+            Err(refusal) => Err(TagResourceErrorModeled::BadRequestException(
+                BadRequestException {
                     code: Some(refusal.code),
                     message: Some(refusal.message),
                 },

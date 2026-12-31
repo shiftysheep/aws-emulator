@@ -519,7 +519,7 @@ async fn the_blue_green_paths_name_the_deployment_identifier_they_resolved() {
         ),
         (
             "an ARN carrying an identifier that names nothing",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:blue-green-deployment:bgd-00000000deadbeef"),
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:deployment:bgd-00000000deadbeef"),
             "bgd-00000000deadbeef".to_string(),
         ),
         (

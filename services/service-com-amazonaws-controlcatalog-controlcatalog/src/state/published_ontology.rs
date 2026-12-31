@@ -58,22 +58,28 @@
 //! ASSIGNED by Amazon Web Services and is derivable from nothing in the request, yet it
 //! is part of the entry's published identity: the library is account-independent, so one
 //! ARN names the domain or objective for every caller, in every partition and on every
-//! run. So wherever the library's own identifier for an entry is known, the entry this
-//! table publishes for that subject is served UNDER it, recorded in
-//! [`PUBLISHED_CATALOG_IDENTIFIERS`] against that entry's slug — rather than beside a
-//! second entry of this table's own for the same subject, which would serve the subject
-//! twice and leave one of the two under an identifier a client cannot resolve. For an
-//! objective or a common control that table does not name, this emulator derives one
-//! deterministically from the entry's `slug` (see `super::catalog_id`): stable across
-//! processes and runs, in the character class the modeled `ObjectiveArn` /
-//! `CommonControlArn` patterns allow. The slug is internal — it never appears on the wire
-//! — and is the hash input precisely so that editing an entry's wording does not change
-//! the ARN a client already holds.
+//! run. So an entry is SERVED only under the library's own identifier for it, recorded in
+//! [`PUBLISHED_CATALOG_IDENTIFIERS`] against that entry's slug. A subject this table
+//! covers whose published identifier is NOT recorded there is not a published entry: it
+//! stays in the table as the cross-walk a control's row names
+//! ([`super::published_controls::ControlSeed`]'s `implements`, and the framework items
+//! keyed to it), and neither it nor the entries under it are reported by the catalog's
+//! listings (see `super::published_ontology_arn`). Serving such a subject under an
+//! identifier derived here would hand a client an ARN the library never issued — one that
+//! resolves to nothing on the service the client joins its own records against, that no
+//! `ObjectiveFilter` or `CommonControlFilter` of the real catalog accepts, and that takes
+//! the place of the entry the library really publishes for the subject. The slug is
+//! internal — it never appears on the wire — and it is what the recorded identifiers and
+//! the controls' cross-walk are keyed to, so editing an entry's wording changes neither.
 //!
-//! A published entry this table cannot name at all is not served: the library publishes
-//! more objectives than this crate can identify, and `Name` and `Description` are both
-//! required members of the summary each listing returns, so an objective whose published
-//! ARN is known while its name and paragraph are not has nothing to be served with.
+//! A published entry this table cannot name at all is not served either: the library
+//! publishes more objectives than this crate can identify, and `Name` and `Description`
+//! are both required members of the summary each listing returns, so an objective whose
+//! published ARN is known while its name and paragraph are not has nothing to be served
+//! with. The two gaps are the same gap seen from either side — the entries this crate can
+//! name AND word are the catalog it can serve — and a domain whose objectives are all in
+//! one of them answers a listing narrowed to it with no objectives rather than with
+//! objectives of this project's own.
 //!
 //! Where the library's own wording for a recorded entry IS known, that wording is what
 //! the entry carries, byte for byte: the entry a client reads under a published ARN is a
@@ -1893,13 +1899,11 @@ pub(super) const LIBRARY_PUBLICATION_TIME: i64 = 1_710_288_000;
 /// identifier of this emulator's own making resolves nowhere for a client holding the
 /// published one.
 ///
-/// An objective or a common control this table does not name is served under an
-/// identifier derived from its slug (see `super::catalog_id`), which is all an entry whose
-/// published identifier is not recorded here can be served under; an entry whose published
-/// identifier IS recorded here is served under it rather than beside it. Every DOMAIN is
-/// recorded here ([`every_domain_has_a_published_identifier`]): a recorded `ListDomains`
-/// page is the whole published domain set, so a domain is published only if this table
-/// names it.
+/// An objective or a common control this table does not name is not served at all; an
+/// entry whose published identifier IS recorded here is served under it rather than beside
+/// it. Every DOMAIN is recorded here ([`every_domain_has_a_published_identifier`]): a
+/// recorded `ListDomains` page is the whole published domain set, so a domain is published
+/// only if this table names it.
 const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     (DOMAIN, "asset-management", "d4msesd9vvmzmmuvlv06m92uq"),
     (

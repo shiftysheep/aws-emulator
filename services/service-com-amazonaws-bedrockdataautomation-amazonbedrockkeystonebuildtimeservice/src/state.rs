@@ -1381,8 +1381,10 @@ impl<R: ListedResource> ListedResource for &R {
 }
 
 /// What a listing of this service answers for a `nextToken` it did not issue. One
-/// sentence for every listing, since it reports one condition.
-pub const UNISSUED_NEXT_TOKEN_MESSAGE: &str = "nextToken is not a token this service issued";
+/// sentence for every listing, since it reports one condition — the RECORDED sentence for
+/// this class, entirely fixed text that names the member and takes nothing from the
+/// request.
+pub const UNISSUED_NEXT_TOKEN_MESSAGE: &str = "Request has invalid NextToken.";
 
 /// The input member a `nextToken` refusal names in its `fieldList`.
 pub const NEXT_TOKEN_FIELD: &str = "nextToken";

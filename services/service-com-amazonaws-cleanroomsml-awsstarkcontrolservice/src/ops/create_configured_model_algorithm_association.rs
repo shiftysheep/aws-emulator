@@ -16,6 +16,11 @@
 //! `ResourceNotFoundException`, as is a `configuredModelAlgorithmArn` this endpoint
 //! serves no algorithm for.
 //!
+//! The privacy configuration the request carries is judged before either of those, and
+//! before anything is written: a container-log policy pairing a log type with a reading
+//! this service applies to the other log type is a fault in the request itself, refused
+//! with the modelled `ValidationException` ([`crate::state::container_logs_policy`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -189,6 +194,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+
+        // The request's own privacy policies are judged before anything is resolved or
+        // written: a container-log policy that pairs a log type with a reading this service
+        // applies to the other one is a fault in the REQUEST, so it is answered the modelled
+        // `ValidationException` and no association is persisted
+        // ([`crate::state::container_logs_policy`]).
+        if let Some(refusal) = crate::state::container_logs_policy::unadmitted_combination(
+            input.privacy_configuration.as_ref(),
+        ) {
+            return Err(
+                CreateConfiguredModelAlgorithmAssociationErrorModeled::ValidationException(refusal)
+                    .into(),
+            );
+        }
 
         // The association is created under a membership and is visible to every member
         // of the collaboration that membership belongs to, so the collaboration is read

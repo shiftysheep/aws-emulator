@@ -442,7 +442,7 @@ fn a_registration_is_refused_where_the_owning_service_holds_no_such_resource() {
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 router.set_request_authentication(false);
@@ -499,7 +499,7 @@ fn a_registration_whose_resource_the_owning_service_holds_is_accepted_and_reads_
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
-            runtime.block_on(async {
+            crate::sized_thread::driving(&runtime, async {
                 let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
                 let mut router = build_router(engine);
                 router.set_request_authentication(false);

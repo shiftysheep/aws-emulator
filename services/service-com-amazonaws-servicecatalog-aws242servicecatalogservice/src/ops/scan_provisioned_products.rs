@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ScanProvisionedProducts
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ScanProvisionedProducts`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ScanProvisionedProducts::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +139,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ScanProvisionedProducts` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ScanProvisionedProductsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        // WHO is asking: the access level this listing is made at narrows the result to what
+        // the calling principal provisioned, so the caller is resolved against the account's
+        // identity records BEFORE this service's own store is locked — no two stores are held
+        // at once.
+        let caller = crate::state::request_caller_principal(&*self.engine, ctx);
+
+        // The status a provisioned product is reported under is derived from the record of
+        // the last operation performed on it, and an EXECUTION of a self-service action is
+        // complete when the automation Systems Manager runs for it is: what that service has
+        // done with every execution still in flight is materialised before these statuses are
+        // read, exactly as the SEARCH over the same set does it
+        // (`crate::state::settle_service_action_executions`).
+        crate::state::settle_service_action_executions(ctx, &state).await;
+
+        // "The access level to use to obtain results", and of its `Value` the model says "the
+        // only supported value is `self`": a `Value` the model does not support is refused,
+        // and the `Key` is what narrows the result — the account's whole set, or what the
+        // calling principal's role or the calling credential itself provisioned
+        // (`crate::state::within_access_level`), the one reading of that filter this service
+        // has.
+        if let Some(value) = input
+            .access_level_filter
+            .as_ref()
+            .and_then(|filter| filter.value.as_deref())
+            .filter(|value| !value.is_empty())
+        {
+            if value != crate::state::ACCESS_LEVEL_FILTER_SELF {
+                return Err(invalid_parameters(
+                    crate::state::invalid_access_level_value_message(value),
+                ));
+            }
+        }
+        let access_level = input
+            .access_level_filter
+            .as_ref()
+            .and_then(|filter| filter.key.clone())
+            .filter(|key| !key.is_empty());
+
+        // A page token is this service's own opaque cursor: the position in the result the
+        // next page resumes at. Anything that is not one of ours is a bad parameter, exactly
+        // as it is for every other paginated read of this service.
+        let resume_at = match input.page_token.as_deref().filter(|token| !token.is_empty()) {
+            Some(token) => match crate::state::decode_page_cursor(token)
+                .and_then(|cursor| cursor.parse::<usize>().ok())
+            {
+                Some(offset) => offset,
+                None => {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::page_token_not_issued_message(token),
+                    ))
+                }
+            },
+            None => 0,
+        };
+
+        // `PageSize` is modelled `0..20` with a default of 0, and 0 asks for no
+        // caller-imposed bound: the whole remaining result is returned, which the account's
+        // provisioned-product quota already bounds.
+        let page_size = if input.page_size > 0 {
+            input.page_size as usize
+        } else {
+            crate::state::MAX_PROVISIONED_PRODUCTS
+        };
+
+        // "Lists the provisioned products that are available (not terminated)": the stored
+        // set, read in the store's own order (ascending provisioned-product id), which is
+        // stable across calls — what makes the cursor above resume exactly where the previous
+        // page stopped. A provisioned product whose termination the clock has settled is not
+        // part of it: it no longer exists.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ScanProvisionedProducts"))
+        // A pure read: nothing is written, page tokens included — a token is derived from the
+        // position it resumes at, so handing one back records nothing.
+        let listed: Vec<ProvisionedProductDetail> = {
+            let state = state.lock();
+            let now = std::time::SystemTime::now();
+            state
+                .live_provisioned_products(now)
+                .filter(|provisioned| {
+                    crate::state::within_access_level(
+                        access_level.as_deref(),
+                        &caller,
+                        provisioned.provisioning_user.as_ref(),
+                    )
+                })
+                .map(|provisioned| state.provisioned_product_detail(provisioned, now))
+                .collect()
+        };
+
+        let total = listed.len();
+        let provisioned_products: Vec<ProvisionedProductDetail> =
+            listed.into_iter().skip(resume_at).take(page_size).collect();
+        // More remain: hand back a cursor that resumes after this page. "If there are no
+        // additional results, this value is null."
+        let next_page_token = (resume_at + provisioned_products.len() < total).then(|| {
+            crate::state::encode_page_cursor(&(resume_at + provisioned_products.len()).to_string())
+        });
+
+        Ok(ScanProvisionedProductsOutput {
+            provisioned_products: Some(provisioned_products),
+            next_page_token,
+        })
     }
+}
+
+/// This operation's refusal of a parameter it cannot act on: an `AccessLevelFilter$Value` the
+/// model does not support. A `PageToken` this service never issued is refused as the
+/// validation failure every paginated read of this service words it as
+/// ([`crate::state::page_token_not_issued_message`]).
+fn invalid_parameters(message: String) -> ScanProvisionedProductsError {
+    ScanProvisionedProductsErrorModeled::InvalidParametersException(InvalidParametersException {
+        message: Some(message),
+    })
+    .into()
 }

@@ -94,9 +94,11 @@ pub enum ListTagsForResourceErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::list_tags_for_resource::ListTagsForResourceError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type ListTagsForResourceError = crate::scaffolded::Scaffolded<ListTagsForResourceErrorModeled>;
+/// (`crate::ops::list_tags_for_resource::ListTagsForResourceError`). This is a TAG-PLANE
+/// endpoint, so the channel is the shared [`crate::state::TaggingError`]: the scaffold
+/// wrapper (this operation's modelled errors, and the refusals that wrapper words) plus the
+/// tag plane's own not-found refusal, which this model declares on no shape.
+pub type ListTagsForResourceError = crate::state::TaggingError<ListTagsForResourceErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -104,7 +106,7 @@ pub type ListTagsForResourceError = crate::scaffolded::Scaffolded<ListTagsForRes
 /// this operation is implemented.
 impl From<ListTagsForResourceErrorModeled> for ListTagsForResourceError {
     fn from(modeled: ListTagsForResourceErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -164,12 +166,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "Currently, the only resource that can be tagged is a workspace", so an ARN
-        // naming anything else names nothing this service holds tags for.
+        // naming anything else names nothing this service holds tags for — refused in the
+        // tag plane's own bad-request class, as its two siblings refuse it.
         let Some(id) = crate::state::workspace_id_in_arn(&input.resource_arn) else {
-            return Err(ListTagsForResourceErrorModeled::ValidationException(
-                crate::state::not_a_workspace_arn(&input.resource_arn),
-            )
-            .into());
+            return Err(if crate::state::reads_as_an_arn(&input.resource_arn) {
+                ListTagsForResourceError::invalid_resource_arn()
+            } else {
+                ListTagsForResourceError::malformed_resource_arn()
+            });
         };
 
         // A read, but whether the workspace EXISTS is decided by the clock: one whose
@@ -181,10 +185,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(workspace) => Ok(ListTagsForResourceOutput {
                 tags: Some(workspace.tag_map()),
             }),
-            None => Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
-                crate::state::workspace_not_found(id),
-            )
-            .into()),
+            // The tag plane's own not-found class, for the reason `TagResource` states.
+            None => Err(ListTagsForResourceError::not_found()),
         }
     }
 }

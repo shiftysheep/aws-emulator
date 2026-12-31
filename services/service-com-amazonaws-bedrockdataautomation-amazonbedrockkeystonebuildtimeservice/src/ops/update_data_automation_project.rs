@@ -163,9 +163,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Only ARN minting needs the request's region, and this operation mints
-        // nothing: it keys on the ARN the caller supplies.
-        let _ = ctx;
+        // The `projectArn` this update addresses has to be one this endpoint admits, and so
+        // does each `dataAutomationLibraryConfiguration.libraries[].libraryArn` it would
+        // persist a reference to: both target ARNs of this service's own resources, so both
+        // take the same admission check, decided on the INPUT before anything is looked up or
+        // written — an ARN naming another Region addresses nothing this endpoint can serve,
+        // and is never answered as a resource that happens to be missing. The rule and the
+        // sentences are single-homed in `crate::state::library_arn`.
+        if let Some(refusal) =
+            crate::state::library_arn::project_region_refusal(ctx, &input.project_arn)
+        {
+            return Err(
+                UpdateDataAutomationProjectErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+        if let Some(refusal) = crate::state::project_references::library_reference_region_refusal(
+            ctx,
+            input.data_automation_library_configuration.as_ref(),
+        ) {
+            return Err(
+                UpdateDataAutomationProjectErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateDataAutomationProjectError::Modeled(
                 UpdateDataAutomationProjectErrorModeled::InternalServerException(

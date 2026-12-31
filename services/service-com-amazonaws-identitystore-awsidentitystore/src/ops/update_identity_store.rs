@@ -175,6 +175,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.identity_store_id,
             ctx,
         );
+        // The entries of `ApiRestrictSourceVpcs` are VPC ARNs, an expression narrower than
+        // the trait the model snapshot carries, so the check is this service's and it runs
+        // BEFORE the store is resolved: a bad request is a bad request whether or not the
+        // store it names exists, and nothing of the configuration is stored
+        // (`crate::state::vpc_arns_message`).
+        if let Some(entries) = input
+            .network_configuration
+            .as_ref()
+            .and_then(|requested| requested.api_restrict_source_vpcs.as_ref())
+        {
+            if let Some(message) = crate::state::vpc_arns_message(
+                entries,
+                "networkConfiguration.apiRestrictSourceVpcs",
+            ) {
+                return Err(UpdateIdentityStoreErrorModeled::ValidationException(
+                    crate::state::validation(message),
+                )
+                .into());
+            }
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateIdentityStoreErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

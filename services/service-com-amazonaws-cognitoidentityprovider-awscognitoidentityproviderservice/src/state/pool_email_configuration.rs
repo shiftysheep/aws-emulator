@@ -3,11 +3,15 @@
 //! What a user pool's `EmailConfiguration` may say: the Amazon SES Regions the
 //! identity it sends FROM may live in, and what the BUILT-IN sending account takes.
 //!
-//! Two readings of that one structure, both answered from the request alone and both
+//! Three readings of that one structure, all answered from the request alone and all
 //! answered BEFORE the identity behind it is resolved anywhere
 //! ([`ses_sender_gate`], which asks Amazon SES about an identity this module has
 //! already admitted):
 //!
+//! * the `From` member, which is "either the sender's email address or the sender's
+//!   name with their email address" (that member in this service's model) — so a value
+//!   that names no address at all is no sender, whichever account would send as it
+//!   ([`from_address_refusal`]);
 //! * the Region field of `EmailConfigurationType.SourceArn` — "the Region value of the
 //!   `SourceArn` parameter must indicate a supported Amazon Web Services Region of your
 //!   user pool. Typically, the Region in the `SourceArn` and the user pool Region are
@@ -27,8 +31,8 @@
 //!   address nothing would apply.
 //!
 //! The sending account a configuration NAMES NONE is the built-in one
-//! ([`DEFAULT_EMAIL_SENDING_ACCOUNT`]), so both readings are taken against the account
-//! the pool would actually send under rather than against the member's presence.
+//! ([`DEFAULT_EMAIL_SENDING_ACCOUNT`]), so the last two readings are taken against the
+//! account the pool would actually send under rather than against the member's presence.
 //!
 //! The same questions decide one more write: email message MFA is DELIVERED through
 //! the pool's email sender, so a pool sending through the built-in account cannot carry
@@ -137,6 +141,60 @@ pub fn sends_with_built_in_email_account(configuration: &EmailConfigurationType)
         .as_deref()
         .unwrap_or(DEFAULT_EMAIL_SENDING_ACCOUNT)
         == DEFAULT_EMAIL_SENDING_ACCOUNT
+}
+
+/// The sentence a configuration whose `From` member does not name an email
+/// address is refused with.
+///
+/// Fixed text: it names the member and reports that the address is invalid, and
+/// quotes neither the value nor the pool.
+pub const INVALID_FROM_ADDRESS_MESSAGE: &str = "Provided From email address is invalid";
+
+/// Whether `from` is a value the `From` member may carry: "either the sender's
+/// email address or the sender's name with their email address. For example,
+/// `testuser@example.com` or `Test User <testuser@example.com>`"
+/// (`EmailConfigurationType.From` in this service's model).
+///
+/// So the two forms are the bare address and a display name in front of the
+/// address in angle brackets. The address is read out of the second form by the
+/// shared reading of an angle-addr ([`::service_common::ses_identities::addr_spec`],
+/// which hands a value carrying no angle-addr back unchanged) and held to the one
+/// form this workspace reads a caller-supplied address against
+/// ([`::service_common::email_address::is_email_address`]) — the same reading this
+/// service applies to a user's own `email` attribute, so one service does not read
+/// two different address forms.
+///
+/// What is read HERE is the one requirement the shared form does not carry: the
+/// whole value is what a sent message carries as its `From` header field, so it is
+/// held to the length such a field may have — "each line of characters MUST be no
+/// more than 998 characters" (RFC 5322 §2.1.1) — and a value past it is no sender
+/// any message could be sent as, however much of the member's own `@length` is
+/// left.
+fn names_a_sender(from: &str) -> bool {
+    /// The longest a `From` header field's value may be (RFC 5322 §2.1.1).
+    const LONGEST_HEADER_LINE: usize = 998;
+
+    let sender = from.trim();
+    sender.chars().count() <= LONGEST_HEADER_LINE
+        && ::service_common::email_address::is_email_address(
+            ::service_common::ses_identities::addr_spec(sender),
+        )
+}
+
+/// The refusal a pool's `EmailConfiguration` owes the `From` address it names, or
+/// `None` where it names one a message could be sent from — a write naming no
+/// `From` at all included.
+///
+/// Asked of the VALUE, whichever sending account the configuration names, and
+/// asked AHEAD of the account's own rules ([`default_sender_refusal`]): what is
+/// wrong with an address that is no address is the value itself, so a caller
+/// learns that before it is told which account may carry the member at all.
+#[must_use]
+pub fn from_address_refusal(
+    configuration: Option<&EmailConfigurationType>,
+) -> Option<&'static str> {
+    let from = configuration?.from.as_deref()?;
+    (!names_a_sender(from)).then_some(INVALID_FROM_ADDRESS_MESSAGE)
 }
 
 /// The refusal a pool's `EmailConfiguration` owes the built-in sending account, or
@@ -426,6 +484,145 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// RULE: the `From` member names an email address, on its own or behind a
+    /// display name in angle brackets, and a value that names none is refused as
+    /// the invalid address it is — whichever sending account carries it. The form
+    /// of the address itself is the workspace's one reading of a caller-supplied
+    /// address ([`::service_common::email_address`], whose own suite spans it);
+    /// what is asserted here is which values of THIS member reach it and the
+    /// length a `From` header field may have.
+    ///
+    /// The rows differ along the FORM of the value (a bare address, a display
+    /// name with an address, an address in brackets with no display name), what is
+    /// wrong with it (no separator at all, an empty local part, an empty domain, a
+    /// single-label domain, two separators, whitespace inside it, an unclosed
+    /// bracket), its SIZE (the longest value the member's `@length 0..131072`
+    /// admits, and the longest a header field carries) and whether the member is
+    /// carried at all.
+    #[test]
+    fn the_from_member_names_an_email_address() {
+        // `EmailConfigurationType.From` is `@length 0..131072`
+        // (`smithy_query(query="shape",shape="EmailConfigurationType")`), so a
+        // value of exactly that many characters is inside the member's bound and
+        // is judged as the address it is or is not.
+        const LONGEST_FROM: usize = 131_072;
+        let rows: Vec<(&str, Option<String>, bool)> = vec![
+            ("no From member at all", None, true),
+            (
+                "a bare address",
+                Some("testuser@example.com".to_string()),
+                true,
+            ),
+            (
+                "a display name with an address",
+                Some("Test User <testuser@example.com>".to_string()),
+                true,
+            ),
+            (
+                "an address in brackets with no display name",
+                Some("<testuser@example.com>".to_string()),
+                true,
+            ),
+            (
+                "the longest value the member admits, which is no address",
+                Some("x".repeat(LONGEST_FROM)),
+                false,
+            ),
+            (
+                // A value inside the member's own bound, shaped like an address
+                // but far past the length a header field carries.
+                "the longest value the member admits, shaped like an address",
+                Some(format!(
+                    "{}@example.com",
+                    "a".repeat(LONGEST_FROM - "@example.com".len())
+                )),
+                false,
+            ),
+            (
+                // The same, with a well-formed address behind a display name no
+                // header field could carry.
+                "an address behind a display name past the length a header carries",
+                Some(format!(
+                    "{} <testuser@example.com>",
+                    "a".repeat(LONGEST_FROM - "a <testuser@example.com>".len())
+                )),
+                false,
+            ),
+            (
+                "an address behind a display name of a size a header carries",
+                Some("Pool Of Example <testuser@example.com>".to_string()),
+                true,
+            ),
+            ("an empty value", Some(String::new()), false),
+            (
+                "text with no separator at all",
+                Some("not an address".to_string()),
+                false,
+            ),
+            (
+                "an empty local part",
+                Some("@example.com".to_string()),
+                false,
+            ),
+            ("an empty domain", Some("testuser@".to_string()), false),
+            (
+                // The shared form reads a domain NAME of at least two labels, so
+                // a single-label domain names no mailbox for this member either.
+                "a single-label domain",
+                Some("testuser@localhost".to_string()),
+                false,
+            ),
+            (
+                "two separators",
+                Some("test@user@example.com".to_string()),
+                false,
+            ),
+            (
+                "whitespace inside the address",
+                Some("test user@example.com".to_string()),
+                false,
+            ),
+            (
+                "a display name with no address behind it",
+                Some("Test User <not an address>".to_string()),
+                false,
+            ),
+            (
+                "an unclosed bracket",
+                Some("Test User <testuser@example.com".to_string()),
+                false,
+            ),
+        ];
+        for (case, from, admitted) in rows {
+            // The value is judged the same under either sending account, so the
+            // refusal is about the address rather than about the account.
+            for account in [DEFAULT_EMAIL_SENDING_ACCOUNT, "DEVELOPER"] {
+                let configuration = EmailConfigurationType {
+                    email_sending_account: Some(account.to_string()),
+                    from: from.clone(),
+                    ..EmailConfigurationType::default()
+                };
+                let actual = from_address_refusal(Some(&configuration));
+                assert_eq!(
+                    actual.is_none(),
+                    admitted,
+                    "case {case:?} under {account}: expected admitted = {admitted}, got {actual:?}"
+                );
+                if let Some(message) = actual {
+                    assert_eq!(
+                        message, INVALID_FROM_ADDRESS_MESSAGE,
+                        "case {case:?}: every such refusal carries the one sentence"
+                    );
+                }
+            }
+        }
+        let none = from_address_refusal(None);
+        assert!(
+            none.is_none(),
+            "case \"no configuration at all\": expected None, got {none:?}"
+        );
     }
 
     /// RULE: the caller's own Amazon SES sends a pool's mail FROM a verified identity of

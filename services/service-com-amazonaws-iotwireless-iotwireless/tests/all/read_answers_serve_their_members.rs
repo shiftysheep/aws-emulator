@@ -12,8 +12,10 @@
 //!   has no value for is SERVED with no value rather than dropped, so a read with nothing to
 //!   report is never an empty body, and a read addressed to one resource names that resource
 //!   back;
-//! * a paginated read reports the token of the page it served, EMPTY when no further page
-//!   follows, and reports none at all when it served no entry;
+//! * the downlink-queue read reports the token of the page it served, EMPTY when no further
+//!   page follows, and reports none at all when it served no entry — its own recorded wire,
+//!   where the device listing instead leaves the paginated output token out on a terminal
+//!   page (`tests/all/wireless_device_listing_page_token.rs`);
 //! * an entry of a served downlink queue carries the priority the message waits at;
 //! * a wireless device that belongs to a multicast group reports that membership — the
 //!   group address a setup session would assign it and the status of the membership — and a
@@ -139,19 +141,15 @@ fn served_page(case: &str, body: &Value, member: &str) -> (Vec<Value>, Option<St
     let object = body
         .as_object()
         .unwrap_or_else(|| panic!("case {case:?}: expected a JSON object, got {body}"));
-    assert!(
-        object.contains_key("NextToken"),
-        "case {case:?}: expected the token member served, got {body}"
-    );
-    let entries = match &object[member] {
-        Value::Null => Vec::new(),
-        Value::Array(entries) => entries.clone(),
-        other => panic!("case {case:?}: expected a list or no value, got {other}"),
+    let entries = match object.get(member) {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(entries)) => entries.clone(),
+        Some(other) => panic!("case {case:?}: expected a list or no value, got {other}"),
     };
-    let token = match &object["NextToken"] {
-        Value::Null => None,
-        Value::String(token) => Some(token.clone()),
-        other => panic!("case {case:?}: expected a token or no value, got {other}"),
+    let token = match object.get("NextToken") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(token)) => Some(token.clone()),
+        Some(other) => panic!("case {case:?}: expected a token or no value, got {other}"),
     };
     (entries, token)
 }
@@ -210,9 +208,7 @@ async fn a_served_queue_reports_each_entrys_priority_and_the_pages_token() {
             }
             served += entries.len();
             pages += 1;
-            let next = next.unwrap_or_else(|| {
-                panic!("case {case:?}: a served page must report a token, got {body}")
-            });
+            let next = served_queue_token(case, &body, next);
             if next.is_empty() {
                 break;
             }
@@ -357,6 +353,17 @@ async fn a_log_level_read_serves_its_member_with_no_override_in_force() {
     }
 }
 
+/// The token member the downlink-queue read serves on every page it answers, whose empty
+/// value is that read's own way of saying nothing follows.
+fn served_queue_token(case: &str, body: &Value, token: Option<String>) -> String {
+    assert!(
+        body.as_object()
+            .is_some_and(|object| object.contains_key("NextToken")),
+        "case {case:?}: expected the token member served, got {body}"
+    );
+    token.unwrap_or_else(|| panic!("case {case:?}: a served page must report a token, got {body}"))
+}
+
 /// RULE: a device that belongs to a multicast group reports that membership in the device
 /// listing — the group address a setup session would assign it and the status of the
 /// membership — and a device in no group reports neither. The rows differ along which group
@@ -466,12 +473,12 @@ async fn a_member_device_reports_its_multicast_membership_in_the_listing() {
             let (page, next) = served_page(&case, &body, "WirelessDeviceList");
             entries.extend(page);
             pages += 1;
-            let next = next.unwrap_or_else(|| {
-                panic!("case {case:?}: a served page must report a token, got {body}")
-            });
-            if next.is_empty() {
+            // The device listing serves the paginated output token only while a further page
+            // exists, so the traversal ends on the page that carries no token member
+            // (`tests/all/wireless_device_listing_page_token.rs` pins that rule on its own).
+            let Some(next) = next.filter(|next| !next.is_empty()) else {
                 break;
-            }
+            };
             token = Some(next);
             assert!(
                 pages < 16,

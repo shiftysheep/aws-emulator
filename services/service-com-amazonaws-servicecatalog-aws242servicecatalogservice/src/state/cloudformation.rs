@@ -79,6 +79,35 @@ pub fn template_source(info: &BTreeMap<String, String>) -> TemplateSource {
     }
 }
 
+/// The `Info` map a read of a version REPORTS its template source as, which is not the
+/// map the create was given: Service Catalog holds the template behind the version and
+/// reports where it reads it from under [`TEMPLATE_URL_INFO`], whatever key the create
+/// named that source with.
+///
+/// Recorded behavior: a version created with `LoadTemplateFromURL` is answered with an
+/// `Info` carrying `TemplateUrl` — the model constrains neither key, `ProvisioningArtifactInfo`
+/// being an open string map (`smithy_query query="shape"
+/// shape="ProvisioningArtifactInfo"`). Every other entry is reported as the version holds
+/// it: `ImportFromPhysicalId` names a resource rather than a document, so nothing renames
+/// it.
+pub fn reported_artifact_info(
+    info: &BTreeMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    info.iter()
+        .map(|(key, value)| {
+            let reported = match key.as_str() {
+                LOAD_TEMPLATE_FROM_URL => TEMPLATE_URL_INFO,
+                held => held,
+            };
+            (reported.to_string(), value.clone())
+        })
+        .collect()
+}
+
+/// The `Info` key Service Catalog reports the template of a URL-sourced version under;
+/// see [`reported_artifact_info`].
+pub const TEMPLATE_URL_INFO: &str = "TemplateUrl";
+
 /// The CloudFormation stack a provisioned product's launch stands up, as AWS names it:
 /// `SC-<account id>-<provisioned product id>`. One provisioned product is one stack, so
 /// the plan of a change to it is a change set on that stack.

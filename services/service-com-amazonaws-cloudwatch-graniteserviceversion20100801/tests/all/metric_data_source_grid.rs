@@ -49,7 +49,7 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
 /// What a result says when the connector returned points that are no datapoints of the series
 /// the query asked for, written as AWS words it rather than as the crate's own constant.
 const DROPPED_NOTE: &str = "One or more data points were dropped from the time series returned \
-     by the Lambda function as not aligned with request range and period";
+     by the Lambda function as outside valid request range";
 
 /// The `Code` that note carries: the data-source FUNCTION is what the result is attributed to.
 const DROPPED_CODE: &str = "Lambda";

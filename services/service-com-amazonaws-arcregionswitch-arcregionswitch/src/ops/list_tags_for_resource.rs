@@ -4,9 +4,10 @@
 //!
 //! A pure read: reports the tags persisted against the plan the ARN names, exactly as
 //! `CreatePlan`, `TagResource` and `UntagResource` left them. An ARN no plan is stored
-//! under answers the modelled `ResourceNotFoundException` (HTTP 404), the same refusal
-//! `GetPlan` gives — tags are a property of a resource, so there are none to report for
-//! a resource that does not exist.
+//! under answers the modelled `ResourceNotFoundException` at
+//! [`crate::state::PLAN_READ_NOT_FOUND_STATUS`], the same refusal `GetPlan` gives — tags
+//! are a property of a resource, so there are none to report for a resource that does not
+//! exist.
 //!
 //! ## Reaching this service's state
 //!
@@ -46,7 +47,8 @@
 //! * `InternalServerException` (HTTP 500) — The request processing has failed because of an
 //!   unknown error, exception, or failure. HTTP Status Code: 500
 //! * `ResourceNotFoundException` (HTTP 404) — The specified resource was not found. HTTP
-//!   Status Code: 404
+//!   Status Code: 404. This read of a plan answers it at
+//!   [`crate::state::PLAN_READ_NOT_FOUND_STATUS`] instead — see the error channel below.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -71,7 +73,13 @@ pub enum ListTagsForResourceErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::list_tags_for_resource::ListTagsForResourceError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type ListTagsForResourceError = crate::scaffolded::Scaffolded<ListTagsForResourceErrorModeled>;
+///
+/// The wrapper is [`crate::service::refusal_status::RefusalAtStatus`], the channel the
+/// reads of a plan share: this operation answers one refusal — an `arn` it resolves no
+/// plan from — at a status of this service's own, and everything else at the status the
+/// model gives its shape.
+pub type ListTagsForResourceError =
+    crate::service::refusal_status::RefusalAtStatus<ListTagsForResourceErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -79,7 +87,7 @@ pub type ListTagsForResourceError = crate::scaffolded::Scaffolded<ListTagsForRes
 /// this operation is implemented.
 impl From<ListTagsForResourceErrorModeled> for ListTagsForResourceError {
     fn from(modeled: ListTagsForResourceErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -136,12 +144,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::settle_due(&state, ctx.callback(), now).await;
         let store = state.lock();
         let Some(record) = store.plans.get(&input.arn) else {
-            return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::plan_not_found_message(&input.arn),
-                },
-            )
-            .into());
+            // The modelled shape, `__type` and sentence, at the status this service
+            // answers a plan read's unresolvable ARN with.
+            return Err(ListTagsForResourceError::plan_not_found(
+                ListTagsForResourceErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::plan_not_found_message(&input.arn),
+                    },
+                ),
+            ));
         };
         // Projected from the STORED record, never from the request: a plan carrying no
         // tags reports an empty map rather than an absent member, so a caller reading the

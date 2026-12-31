@@ -243,15 +243,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             receipt_handle: handle,
                         });
                     }
-                    // The sentences the record surface states an unusable handle in, one place
-                    // for the whole surface
-                    // ([`crate::state::record_entry_failure_message`]): the one sentence a value
-                    // this queue never issued a handle under earns, however it is written, and
-                    // a handle whose
+                    // The sentences the visibility updates and the restore state an unusable
+                    // handle in, one place for the three
+                    // ([`crate::state::record_entry_failure_message`]): the sentence the FORM of
+                    // the value the entry carried earns for a handle this queue holds no record
+                    // under, and the other for a handle whose
                     // record is not a dead-letter record at all — which this call leaves exactly
                     // as it was. The entry reports the handle it carried beside the sentence.
                     failure => {
-                        let message = crate::state::record_entry_failure_message(failure);
+                        let message = crate::state::record_entry_failure_message(failure, &handle);
                         failed.push(RestoreDeadLetterQueueRecordsErrorEntry {
                             receipt_handle: handle,
                             error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT

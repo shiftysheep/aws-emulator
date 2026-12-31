@@ -684,7 +684,9 @@ const WHOAMI: &str = r#"{"action":"whoami"}"#;
 /// generous, because what it waits for is the host clock reading a later instant than the one
 /// already stored, and a loaded machine schedules each push late. The wait is for that
 /// CONDITION — the reported instant having moved — and nothing asserts on elapsed time.
-const ADVANCE_DEADLINE: Duration = Duration::from_secs(120);
+///
+/// `pub(crate)` for the reason [`reported`] is.
+pub(crate) const ADVANCE_DEADLINE: Duration = Duration::from_secs(120);
 
 /// Open a connection on the api's socket whose opening handshake names `user_agent` — or names
 /// none at all — and answer the socket and the `ConnectionId` the handshake minted.
@@ -731,18 +733,22 @@ async fn open_connection_naming(
 
 /// What one `GetConnection` report states about a live connection.
 #[derive(Debug)]
-struct Reported {
+pub(crate) struct Reported {
     /// `connectedAt`, as the (seconds, nanoseconds) pair its rendering decodes to, so two
     /// reports are comparable whatever subsecond digits each carried.
-    connected_at: (i64, u32),
+    pub(crate) connected_at: (i64, u32),
     /// `lastActiveAt`, read the same way.
-    last_active_at: (i64, u32),
+    pub(crate) last_active_at: (i64, u32),
     /// The `identity` object as it arrived, or `Value::Null` for a report carrying none.
-    identity: Value,
+    pub(crate) identity: Value,
 }
 
 /// Read one connection's report off the api's OWN socket, as a backend's client reads it.
-async fn reported(case: &str, authority: &str, connection_id: &str) -> Reported {
+///
+/// `pub(crate)` because the suite that reads what CLIENT traffic does to those instants
+/// ([`crate::websocket_connection_activity_and_close`]) reads a report the same way, rather
+/// than keeping a second decoder of the same two members.
+pub(crate) async fn reported(case: &str, authority: &str, connection_id: &str) -> Reported {
     let answer = connections_call(case, authority, "GET", &addressed(connection_id), b"").await;
     assert_eq!(
         answer.status, 200,

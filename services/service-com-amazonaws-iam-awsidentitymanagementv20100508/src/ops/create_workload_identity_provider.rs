@@ -505,9 +505,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The response reports the stored record, so a caller sees exactly what a later
         // `GetWorkloadIdentityProvider` reports — including the signing material IAM created
         // with the provider, which a provider with no trust domain holds none of and reports
-        // no member for
+        // no member for, and whose publishing addresses are rooted at the address THIS request
+        // reached the emulator at
         // (`crate::state::WorkloadIdentityProviderRecord::reported_outbound_signers`).
-        let outbound_signers = record.reported_outbound_signers(ctx.endpoint().as_str());
+        let outbound_signers = record.reported_outbound_signers(ctx);
         Ok(CreateWorkloadIdentityProviderOutput {
             arn,
             resource_scope: record.resource_scope,

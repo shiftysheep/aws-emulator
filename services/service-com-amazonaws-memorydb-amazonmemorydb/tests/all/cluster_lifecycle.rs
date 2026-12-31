@@ -85,6 +85,13 @@ mod engine_release_command_surface;
 #[path = "cluster_lifecycle/maintenance_window.rs"]
 mod maintenance_window;
 
+/// The VALUES a cluster write is judged by before it resolves anything the request names — the
+/// addressing, the notification target, the windows, the retention and the parameter group's
+/// family. A child module of this suite for the same reason [`snapshots`] is: it drives this
+/// suite's harness rather than standing up a second one.
+#[path = "cluster_lifecycle/create_cluster_input_rules.rs"]
+mod create_cluster_input_rules;
+
 /// `FailoverShard`: moving one shard's primary role to a replica. A child module of this suite
 /// for the same reason [`snapshots`] is: it drives this suite's harness rather than standing up
 /// a second one.

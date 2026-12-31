@@ -3,12 +3,13 @@
 //! The Classic load balancer DATA plane: how a request a client addresses to the value a
 //! load balancer published is recognised, and which registered instance it is sent to.
 //!
-//! A load balancer publishes the name a client sends traffic to —
+//! A load balancer publishes the address a client sends traffic to —
 //! `CreateAccessPointOutput$DNSName`, "the DNS name of the load balancer", reported again on
-//! every `LoadBalancerDescription` — and that name belongs to THAT load balancer
+//! every `LoadBalancerDescription` — and that value, with the NAME kept beside it, belongs to
+//! THAT load balancer
 //! ([`crate::state::LoadBalancerEndpoint`]). A client reaches it two ways, and this module is
-//! what answers either: a request carrying the published name as its host on an endpoint of this
-//! emulator, which is served here because that name names no service and the front door could
+//! what answers either: a request carrying a published value as its host on an endpoint of this
+//! emulator, which is served here because such a host names no service and the front door could
 //! resolve none from it — it would be answered `404 UnknownService` for the one address this
 //! service told the caller to use — and the socket opened for that load balancer, which hands
 //! every request it accepts to this module ([`super::listener_socket`]). Both go through

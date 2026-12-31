@@ -1423,8 +1423,9 @@ impl Clause {
 ///
 /// `operation` is the operation whose input the request was read against, which is what
 /// decides whether a clause quotes the value the member held for the operations this service
-/// is recorded stating by position alone ([`VALUE_FREE_OPERATIONS`]). `None` for a refusal
-/// reached with the violations alone, which keeps the shape and binding rules.
+/// is recorded stating by position alone ([`VALUE_FREE_OPERATIONS`]), and the order one
+/// member's `@length` and `@pattern` clauses are stated in ([`super::clause_order`]). `None`
+/// for a refusal reached with the violations alone, which keeps the shape and binding rules.
 ///
 /// `lists` carries the value each COLLECTION member of the request held, keyed by the
 /// member path the walk reports that collection at
@@ -1458,7 +1459,7 @@ pub(crate) fn envelope(
     // The clauses in the order THIS SERVICE states them, which is not the order the walk
     // collected them in ([`super::clause_order`]). Taken first, so every pass below — the
     // clause order, the render cap, the clause each violation folds into — reads one order.
-    let violations = super::clause_order::as_this_service_states_them(reported);
+    let violations = super::clause_order::as_this_service_states_them(reported, operation);
     // Every member path as the MODEL traverses it ([`absent_member`]): a path a refusal states
     // names every member on the way to the offending one, the union variant the traversal
     // crossed included, which the read of an absent member under a variant does not name. A

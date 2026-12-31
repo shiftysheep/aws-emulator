@@ -216,6 +216,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx);
+
+        // The key the bus is encrypted under RIGHT NOW, read and released before the
+        // authorities over it are asked about: a key change leaves one key and takes
+        // another on, and each is judged against its own key
+        // (`crate::state::event_bus_key_access`).
+        let key_in_force = {
+            let mut state = store.lock();
+            state.settle_lifecycles(now);
+            state
+                .bus(&input.event_bus_arn)
+                .and_then(crate::state::EventBus::encryption_key_identifier)
+        };
+        let requested_key = input
+            .encryption_configuration
+            .as_ref()
+            .map(|configuration| {
+                crate::state::requested_key_identifier(Some(configuration)).unwrap_or_default()
+            });
+        // Only a request that MOVES the bus to another key puts a key to a use of
+        // its own: one that repeats the key already in force changes nothing, and
+        // one that carries no configuration at all leaves the key alone.
+        let moves_the_key = requested_key
+            .as_ref()
+            .is_some_and(|requested| Some(requested) != key_in_force.as_ref());
+        if moves_the_key {
+            // What such a change performs: the data key is OPENED under the key
+            // going out of force and SEALED under the one coming in, so the caller
+            // has to hold each of those operations on the key it is performed on.
+            let mut uses = Vec::new();
+            if let Some(identifier) = key_in_force.as_deref() {
+                uses.push(crate::state::event_bus_key_access::KeyUse {
+                    identifier,
+                    operation: crate::state::event_bus_key_access::DECRYPT_OPERATION,
+                });
+            }
+            if let Some(identifier) = requested_key
+                .as_deref()
+                .filter(|identifier| !identifier.is_empty())
+            {
+                uses.push(crate::state::event_bus_key_access::KeyUse {
+                    identifier,
+                    operation: crate::state::event_bus_key_access::ENCRYPT_OPERATION,
+                });
+            }
+            if crate::state::event_bus_key_access::withheld_from_caller(
+                &*self.engine,
+                ctx,
+                &region,
+                &input.event_bus_arn,
+                &uses,
+            ) {
+                return Err(UpdateEventBusErrorModeled::AccessDeniedException(
+                    crate::state::event_bus_key_access::kms_access_denied(),
+                )
+                .into());
+            }
+        }
 
         let mut state = store.lock();
         state.settle_lifecycles(now);
@@ -261,8 +319,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             bus.description = crate::state::stored_description(input.description.as_deref());
             modified = true;
         }
-        if let Some(encryption_configuration) = input.encryption_configuration.clone() {
-            bus.encryption_configuration = Some(encryption_configuration);
+        if input.encryption_configuration.is_some() {
+            // A configuration naming no key asks for the Amazon Web Services owned
+            // key, which is a bus with NO customer managed key — so an empty
+            // structure takes the bus off the key it was on rather than storing an
+            // empty configuration on it
+            // (`crate::state::stored_encryption_configuration`).
+            bus.encryption_configuration = crate::state::stored_encryption_configuration(
+                input.encryption_configuration.as_ref(),
+            );
             modified = true;
         }
         if let Some(storage_configuration) = input.storage_configuration.as_ref() {
@@ -280,7 +345,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             bus.last_modified_time = now;
         }
 
-        Ok(updated_response(bus, now))
+        let response = updated_response(bus, now);
+        // The guard is released before the key is reached: the data key the bus
+        // seals its events with is rewrapped in the KEY service's own store, which
+        // is taken with no store of this service locked
+        // (`crate::state::event_bus_key_access`).
+        drop(state);
+        if moves_the_key {
+            match requested_key.as_deref().filter(|key| !key.is_empty()) {
+                // The key coming in now holds the bus's data key: the held copy is
+                // opened under the key going out of force and sealed under this one,
+                // and a bus that held none has one minted under it.
+                Some(identifier) => crate::state::event_bus_key_access::put_key_in_force(
+                    &*self.engine,
+                    &store,
+                    &region,
+                    &input.event_bus_arn,
+                    identifier,
+                ),
+                // Back on the Amazon Web Services owned key, which is a bus holding
+                // no data key of the account's own.
+                None => crate::state::event_bus_key_access::take_key_out_of_force(
+                    &store,
+                    &input.event_bus_arn,
+                ),
+            }
+        }
+
+        Ok(response)
     }
 }
 
@@ -297,7 +389,7 @@ fn updated_response(
         // The bus's description, empty when it holds none, as every read of this
         // bus reports it.
         description: Some(bus.reported_description()),
-        encryption_configuration: bus.encryption_configuration.clone(),
+        encryption_configuration: bus.reported_encryption_configuration(),
         storage_configuration: Some(bus.storage_configuration_output(now)),
         state: Some(bus.state.wire_value().to_string()),
         state_reason: bus.state_reason.clone(),

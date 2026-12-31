@@ -9,10 +9,15 @@
 //! it. What they share, and what lives here, is the resolution step: an `Arn` names one
 //! resource of one kind, and only a record this account and Region actually holds is
 //! taggable.
+//!
+//! Resolution is in two steps, and the two are different claims about the request: a
+//! string that is no ADDRESS of this service ([`parse_resource_arn`]) names nothing it
+//! could hold, so it is refused as request validation, while an address this endpoint
+//! holds no record for is reported as the resource that is not there.
 
 use std::collections::BTreeMap;
 
-use crate::ops::types::ResourceNotFoundException;
+use crate::scaffolded::Scaffolded;
 
 use super::{
     ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState, ARN_NAMESPACE,
@@ -83,39 +88,69 @@ impl TaggableResourceKind {
     }
 }
 
-/// The kind of resource an ARN names and the id after its `/`, or `None` when the string
-/// is not an ARN of this service naming one of its resource kinds.
-///
-/// The modelled `Arn` pattern is checked before a handler runs, so a well-formed request
-/// always parses here; the `Option` is what keeps the resolution total rather than
-/// panicking on a string the boundary could not have constrained (an ARN reached from
-/// stored state, say).
-pub fn parse_resource_arn(arn: &str) -> Option<(TaggableResourceKind, &str)> {
-    // `arn:<partition>:timestream-influxdb:<region>:<account>:<type>/<id>`, the six
-    // colon-separated segments of the modelled pattern.
-    let mut segments = arn.splitn(6, ':');
-    (segments.next()? == "arn").then_some(())?;
-    let _partition = segments.next()?;
-    (segments.next()? == ARN_NAMESPACE).then_some(())?;
-    let _region = segments.next()?;
-    let _account = segments.next()?;
-    let (segment, id) = segments.next()?.split_once('/')?;
-    Some((TaggableResourceKind::from_arn_segment(segment)?, id))
+/// The AWS partitions an ARN's partition segment can name, as the ARN format reference
+/// publishes them (`arn:<partition>:…` — the standard Regions plus the China, GovCloud and
+/// the isolated partitions). The modelled `Arn` pattern allows `aws[a-z\-]*` there, which
+/// is every one of these and much besides, so the SET is what says whether a partition is
+/// one AWS has.
+const AWS_PARTITIONS: &[&str] = &[
+    "aws",
+    "aws-cn",
+    "aws-us-gov",
+    "aws-iso",
+    "aws-iso-b",
+    "aws-iso-e",
+    "aws-iso-f",
+];
+
+/// How many digits an AWS account id has.
+const ACCOUNT_ID_DIGITS: usize = 12;
+
+/// How many hyphen-separated tokens the shortest AWS Region code has: a geography, an area
+/// and an ordinal (`us-east-1`).
+const REGION_CODE_TOKENS: usize = 3;
+
+/// Whether `region` is spelled as an AWS Region code: hyphen-separated tokens of lowercase
+/// letters and digits, the last of them the Region's ordinal in digits — `us-east-1`,
+/// `ap-southeast-4`, `us-gov-west-1`, `eu-isoe-west-1`. The modelled `Arn` pattern allows
+/// `[a-z0-9\-]+` there, which is any run of those characters, so this is what says whether
+/// the run names a Region at all.
+fn names_a_region(region: &str) -> bool {
+    let tokens: Vec<&str> = region.split('-').collect();
+    if tokens.len() < REGION_CODE_TOKENS {
+        return false;
+    }
+    let Some((ordinal, named)) = tokens.split_last() else {
+        return false;
+    };
+    !ordinal.is_empty()
+        && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+        && named.iter().all(|token| {
+            !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
 }
 
-/// The refusal a tagging call on an ARN that names no resource this account holds gets.
+/// The kind of resource an ARN names and the id after its `/`, or `None` when the string
+/// is no ADDRESS of this service: each of the six colon-separated segments of
+/// `arn:<partition>:timestream-influxdb:<region>:<account>:<type>/<id>` must be of the kind
+/// that segment holds — an AWS partition, this service's own namespace, a Region code, an
+/// account id, and one of the four resource types — because a string that is not of that
+/// form names nothing this service could ever have minted.
 ///
-/// `resourceId` is the ARN the request named — the only identifier a tagging call
-/// carries — and `resourceType` is the kind that ARN addresses, both `@required` members
-/// of the shape.
-pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: "Resource cannot be found.".to_string(),
-        resource_id: resource_arn.to_string(),
-        resource_type: parse_resource_arn(resource_arn)
-            .map(|(kind, _)| kind.resource_type().to_string())
-            .unwrap_or_default(),
-    }
+/// WHICH account and WHICH Region are not asked here: an ARN of another account or of a
+/// Region this endpoint does not serve is a well-formed address that this endpoint holds
+/// no resource for, which is a lookup miss and not a malformed value.
+pub fn parse_resource_arn(arn: &str) -> Option<(TaggableResourceKind, &str)> {
+    let mut segments = arn.splitn(6, ':');
+    (segments.next()? == "arn").then_some(())?;
+    AWS_PARTITIONS.contains(&segments.next()?).then_some(())?;
+    (segments.next()? == ARN_NAMESPACE).then_some(())?;
+    names_a_region(segments.next()?).then_some(())?;
+    let account = segments.next()?;
+    (account.len() == ACCOUNT_ID_DIGITS && account.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(())?;
+    let (segment, id) = segments.next()?.split_once('/')?;
+    Some((TaggableResourceKind::from_arn_segment(segment)?, id))
 }
 
 /// The refusal a merge that would take a resource past [`MAX_TAGS_PER_RESOURCE`] tags
@@ -133,6 +168,45 @@ pub fn tag_quota_exceeded_message(resource_arn: &str, requested: usize) -> Strin
 }
 
 impl ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState {
+    /// The tag set an ARN-ADDRESSED operation's `resourceArn` resolves to, or the refusal
+    /// that ARN earns — the ONE place the two halves of that resolution are joined, so the
+    /// three operations that address a resource by ARN cannot answer either half
+    /// differently.
+    ///
+    /// A string that is no address of this service at all is refused as request validation
+    /// ([`Scaffolded::invalid_resource_arn`]) BEFORE any record is read, because there is
+    /// no resource it could name. An address this endpoint holds no record for is the
+    /// ARN-addressed not-found ([`Scaffolded::arn_resource_not_found`]), which reports the
+    /// ARN asked about.
+    ///
+    /// Generic over the operation's own modelled error enum because neither refusal is one
+    /// of them: both travel through the error channel's own variants, so a handler lifts
+    /// one with `?` alone.
+    pub fn tagged_resource<E>(
+        &self,
+        resource_arn: &str,
+    ) -> Result<&BTreeMap<String, String>, Scaffolded<E>> {
+        let (kind, _) = parse_resource_arn(resource_arn)
+            .ok_or_else(Scaffolded::invalid_resource_arn)?;
+        self.resource_tags(resource_arn).ok_or_else(|| {
+            Scaffolded::arn_resource_not_found(resource_arn, kind.resource_type())
+        })
+    }
+
+    /// Mutable form of [`Self::tagged_resource`]: the tag set an ARN-addressed request that
+    /// CHANGES it resolves to, and the same two refusals — a resource that is gone is gone
+    /// for a writer too.
+    pub fn tagged_resource_mut<E>(
+        &mut self,
+        resource_arn: &str,
+    ) -> Result<&mut BTreeMap<String, String>, Scaffolded<E>> {
+        let (kind, _) = parse_resource_arn(resource_arn)
+            .ok_or_else(Scaffolded::invalid_resource_arn)?;
+        self.resource_tags_mut(resource_arn).ok_or_else(|| {
+            Scaffolded::arn_resource_not_found(resource_arn, kind.resource_type())
+        })
+    }
+
     /// The stored tag set of the resource `resource_arn` names, or `None` when this
     /// account and Region holds no such resource.
     ///

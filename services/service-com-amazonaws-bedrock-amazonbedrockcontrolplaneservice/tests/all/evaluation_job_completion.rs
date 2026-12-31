@@ -17,9 +17,9 @@
 //!    owed, with no `failureMessages` and with every other member the job was created with
 //!    unchanged. The move is owed by the CLOCK and not by the read, so reading twice answers
 //!    alike.
-//! 2. **A stop replaces the completion the clock owed**: a job a caller stopped walks
-//!    `Stopping` -> `Stopped` and never reports `Completed`, however much of its run had
-//!    already elapsed when the stop arrived.
+//! 2. **A stop replaces the completion the clock owed**: a job a caller stopped settles in
+//!    `Stopped` within the call that accepts the stop and never reports `Completed`, however
+//!    much of its run had already elapsed when the stop arrived.
 //! 3. **A completed job is TERMINAL**: `BatchDeleteEvaluationJob` accepts it ("An evaluation
 //!    job can only be deleted if it has following status FAILED, COMPLETED, and STOPPED") and
 //!    a stop of it is refused with 400 `ValidationException`, since "Stops an evaluation job
@@ -48,19 +48,17 @@ use crate::support::{
 
 /// `EvaluationJobStatus` is `[InProgress, Completed, Failed, Stopping, Stopped, Deleting]`
 /// (`smithy_query(query="shape",shape="EvaluationJobStatus")`): the status an accepted job
-/// carries while it runs, the terminal one its run ends in, the two a stop walks it through,
+/// carries while it runs, the terminal one its run ends in, the one a stop settles it in,
 /// and the one a batch delete moves it to.
 const IN_PROGRESS: &str = "InProgress";
 const COMPLETED: &str = "Completed";
-const STOPPING: &str = "Stopping";
 const STOPPED: &str = "Stopped";
 const DELETING: &str = "Deleting";
 
-/// The emulator's spans for running an evaluation and for winding one down. Both are held
-/// as a due INSTANT on the stored record rather than waited on, which is what lets these
-/// rows age a job instead of sleeping through its run.
+/// The emulator's span for running an evaluation. It is held as a due INSTANT on the stored
+/// record rather than waited on, which is what lets these rows age a job instead of sleeping
+/// through its run.
 const COMPLETE_AFTER: Duration = bedrock::state::EVALUATION_JOB_COMPLETE_AFTER;
-const STOPPED_AFTER: Duration = bedrock::state::EVALUATION_JOB_STOPPED_AFTER;
 
 /// A `RoleArn` the model admits (pattern `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`) and
 /// an `EvaluationOutputDataConfig$s3Uri` its own pattern admits.
@@ -422,15 +420,14 @@ async fn a_stopped_evaluation_job_reaches_stopped_and_never_completed() {
         let stopping = get_in_region(&emu, region, &arn).await;
         assert_eq!(
             stopping.get("status"),
-            json!(STOPPING),
-            "case {case:?}: a stop moves a running job to {STOPPING}, got {:?}",
+            json!(STOPPED),
+            "case {case:?}: a stop settles a running job in {STOPPED}, got {:?}",
             stopping.get("status")
         );
 
-        // Past the end of the run the stop pre-empted, AND past the wind-down span: the job
-        // the caller stopped reports the terminal status the STOP leads to, never the one
-        // the completed run would have.
-        age(&emu, &arn, COMPLETE_AFTER + STOPPED_AFTER);
+        // Past the end of the run the stop pre-empted: the job the caller stopped reports the
+        // terminal status the STOP leads to, never the one the completed run would have.
+        age(&emu, &arn, COMPLETE_AFTER);
         let settled = get_in_region(&emu, region, &arn).await;
         assert_eq!(
             settled.get("status"),

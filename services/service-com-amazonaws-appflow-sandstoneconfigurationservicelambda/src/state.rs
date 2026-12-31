@@ -782,20 +782,17 @@ impl Flow {
     /// read materialises.
     ///
     /// The outcome is attached AFTER the work, because the work does not run under this
-    /// store's guard (see [`perform_run`]) — so a caller reading in between sees the run
-    /// still in progress, which it is. `None` is a run whose work this emulator could not
-    /// perform at all; such a run ends in the service's modelled failure state.
+    /// store's guard, and not under the request that started the run either (see
+    /// [`perform_run`]) — so a caller reading in between sees the run still in progress,
+    /// which it is. `None` is a run whose work this emulator could not perform at all; such a
+    /// run ends in the service's modelled failure state.
     ///
-    /// How long the run stays in progress from here is [`EXECUTION_SETTLES_AFTER`] plus the
-    /// time the START that recorded it spent being served — the transfer itself plus the span
-    /// that call spent admitting the run ([`FLOW_START_ADMISSION_SPAN`]). AppFlow reports a
-    /// run as `InProgress` for as long as its transfer is being made, and a transfer of a
-    /// large record set takes a while; this emulator makes the transfer inside the call that
-    /// started the run, so a client that goes on to make another call of its own would
-    /// otherwise find a run of a large source already finished while a run of a small one was
-    /// still going. Counting the work's own duration into the window makes the sequence a
-    /// client observes — the run in progress, then its terminal status — the same whatever the
-    /// source held.
+    /// How long the run stays in progress from here is [`EXECUTION_SETTLES_AFTER`] counted
+    /// from the later of the work finishing and the START that recorded the run being
+    /// answered ([`FLOW_START_ADMISSION_SPAN`] after it began): the transition is one the
+    /// clock owes, so the span is never zero for the caller — a client that reads the run
+    /// straight after `StartFlow` answers still sees it in progress, and the state errors of a
+    /// run in progress, whether the transfer took longer than that call or finished inside it.
     ///
     /// A run whose cancellation has already started keeps the instant that cancellation
     /// set, so finishing the work cannot postpone it.
@@ -814,10 +811,9 @@ impl Flow {
         };
         execution.outcome = outcome;
         if execution.execution_status == ExecutionStatus::InProgress {
-            let transferring = now
-                .duration_since(execution.started_at)
-                .unwrap_or_default();
-            execution.settles_at = Some(now + EXECUTION_SETTLES_AFTER + transferring);
+            let answered = execution.started_at + FLOW_START_ADMISSION_SPAN;
+            let settled_from = now.max(answered);
+            execution.settles_at = Some(settled_from + EXECUTION_SETTLES_AFTER);
         }
     }
     /// The run a repeated `StartFlow` token already recorded, if any.

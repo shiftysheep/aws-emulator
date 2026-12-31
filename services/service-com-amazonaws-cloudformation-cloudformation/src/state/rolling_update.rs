@@ -214,6 +214,7 @@ impl RollingUpdatePolicy {
             min_successful_instances_percent: whole_number(
                 policy.get("MinSuccessfulInstancesPercent"),
             )
+            .and_then(|share| u64::try_from(share).ok())
             .unwrap_or(DEFAULT_MIN_SUCCESSFUL_INSTANCES_PERCENT)
             .clamp(1, 100),
             pause_time: pause_time(policy.get("PauseTime"), wait_on_resource_signals),
@@ -238,12 +239,58 @@ impl RollingUpdatePolicy {
 /// A whole number a template value states, spelled as a number or as a string — both forms
 /// deploy, exactly as they do for every other numeric member of a declaration
 /// ([`super::wait_conditions`]).
-fn whole_number(declared: Option<&::serde_json::Value>) -> Option<u64> {
+///
+/// Read as a SIGNED number, because not every member it reads is a count: a member that states
+/// a SHARE of the group is refused for being below zero ([`percentage_refusal`]), which a
+/// reading that dropped the sign could not tell from a member stating nothing at all. Each
+/// caller narrows it to what its own member takes.
+fn whole_number(declared: Option<&::serde_json::Value>) -> Option<i64> {
     match declared? {
-        ::serde_json::Value::Number(number) => number.as_u64(),
+        ::serde_json::Value::Number(number) => number.as_i64(),
         ::serde_json::Value::String(text) => text.trim().parse().ok(),
         _ => None,
     }
+}
+
+/// The member of this policy that states the share of the group which stays in service while
+/// the update works through it, as against the COUNT `MinInstancesInService` states.
+const MIN_ACTIVE_INSTANCES_PERCENT: &str = "MinActiveInstancesPercent";
+
+/// The range a percentage of the group can be in: a share of the group runs from none of it to
+/// all of it.
+const MIN_ACTIVE_INSTANCES_PERCENT_RANGE: ::std::ops::RangeInclusive<i64> = 0..=100;
+
+/// What a group whose declared `MinActiveInstancesPercent` is outside that range fails with:
+/// the member and the range it is held to, with nothing of the declaration interpolated into
+/// it — the value is the caller's and the rule is the same sentence whatever it stated.
+#[must_use]
+pub fn min_active_instances_percent_out_of_range() -> String {
+    format!(
+        "{MIN_ACTIVE_INSTANCES_PERCENT} must be an integer in the range [{}, {}]",
+        MIN_ACTIVE_INSTANCES_PERCENT_RANGE.start(),
+        MIN_ACTIVE_INSTANCES_PERCENT_RANGE.end(),
+    )
+}
+
+/// Why CloudFormation refuses the batched replacement the `UpdatePolicy` document `policies`
+/// states, or `None` for one it accepts — a document carrying no such policy included.
+///
+/// A percentage the policy states as a whole number OUTSIDE the range a share of a group runs
+/// in is refused: the update it governs could not be carried out under it, so the group's
+/// update fails before the owning service is asked for anything
+/// ([`super::group_update_policy`] is where that answer is read). A member it states some other
+/// way states no percentage at all — which is the same reading the batching above makes of its
+/// own members ([`whole_number`] or nothing) — so such a declaration is not refused here
+/// either: the two cannot disagree about what the policy states.
+#[must_use]
+pub fn percentage_refusal(policies: &::serde_json::Value) -> Option<String> {
+    let stated = whole_number(
+        policies
+            .get(AUTOSCALING_ROLLING_UPDATE)?
+            .get(MIN_ACTIVE_INSTANCES_PERCENT),
+    )?;
+    (!MIN_ACTIVE_INSTANCES_PERCENT_RANGE.contains(&stated))
+        .then(min_active_instances_percent_out_of_range)
 }
 
 /// `PauseTime` as the declaration states it — "in the ISO8601 duration format" — bounded by

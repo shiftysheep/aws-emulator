@@ -17,18 +17,18 @@
 //!   whole;
 //! * a `@pattern` requirement about a value reached OUTSIDE every collection of the input —
 //!   a member of the input itself, or one reached through the structures and unions it nests
-//!   — quotes the expression the way AWS publishes one for the member's shape
-//!   ([`quoted_pattern`]: without the pair of anchors the model writes around a whole-value
-//!   expression, except for the expressions this service publishes as the model declares
-//!   them). The CHECK still runs the model's pattern as written; only the rendering drops the
-//!   pair. A `@pattern` requirement about a value reached INSIDE one of the input's
-//!   COLLECTIONS keeps the framework's own clause instead — the value it carried and the
-//!   expression as the model writes it — which is the clause this service answers one with
-//!   (`tests/all/nested_member_clause_wording.rs`,
+//!   — quotes the expression the way AWS publishes one for the MEMBER
+//!   ([`quoted_pattern_at`]: without the pair of anchors the model writes around a whole-value
+//!   expression, except for the expressions this service publishes as the model declares them
+//!   and the members it publishes a class of their own for). The CHECK still runs the model's
+//!   pattern as written; only the rendering drops the pair. A `@pattern` requirement about a
+//!   value reached INSIDE one of the input's COLLECTIONS keeps the framework's own clause
+//!   instead — the value it carried and the expression as the model writes it — which is the
+//!   clause this service answers one with (`tests/all/nested_member_clause_wording.rs`,
 //!   `tests/all/server_certificate_untag_input_bounds.rs`). A value outside an enumerated
-//!   SET is split the same way, for the same reason: the value is dropped outside a
-//!   collection and kept for a value reached inside one
-//!   (`tests/all/nested_enum_clause_wording.rs`);
+//!   SET is NOT split that way: its clause states the member and the admissible set alone
+//!   wherever the value sat (`tests/all/nested_enum_clause_wording.rs`,
+//!   `tests/all/enum_refusal_wording.rs`);
 //! * an enumerated set is stated in the order IAM publishes for that enum
 //!   ([`PUBLISHED_ENUM_ORDERS`]) rather than the model's declaration order, wherever the
 //!   value sat.
@@ -88,6 +88,20 @@ const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
     // `Active, Inactive, Expired`). Every member of this service targeting that enum is
     // stated this way, since the order belongs to the enum rather than to one member.
     &["Expired", "Active", "Inactive"],
+    // The mode a SAML provider's assertion encryption is held to
+    // (`iam#assertionEncryptionModeType`, declared by the model as `Required, Allowed`).
+    &["Allowed", "Required"],
+    // The kind of entity a managed-policy attachment listing is narrowed to (`iam#EntityType`,
+    // declared by the model as `User, Role, Group, LocalManagedPolicy, AWSManagedPolicy`),
+    // reached through `ListEntitiesForPolicy$EntityFilter` and through the `Filter` of an
+    // authorization-details read.
+    &[
+        "LocalManagedPolicy",
+        "User",
+        "AWSManagedPolicy",
+        "Role",
+        "Group",
+    ],
     // The type of a context key a simulation is given (`iam#ContextKeyTypeEnum`, declared by
     // the model as `string, stringList, numeric, numericList, boolean, booleanList, ip,
     // ipList, binary, binaryList, date, dateList`), reached through the `ContextEntries` of
@@ -277,14 +291,80 @@ pub(super) fn names_a_value_outside_a_collection(path: &str) -> bool {
 /// any position of an input.
 ///
 /// SOURCE, for adding an expression: AWS's own refusal of a value outside it, quoting the
-/// expression with the pair the model writes around it. ONE shape of this model is published
+/// expression with the pair the model writes around it. TWO shapes of this model are published
 /// that way — `workloadIdentityCertificateAuthorityIdType`, the certificate authority an
 /// outbound signer names (`smithy_query(query="shape",
-/// shape="workloadIdentityCertificateAuthorityIdType")`, `^[a-zA-Z0-9_-]+$`). Every other
-/// expression of this model is published without that pair, which is the rendering the shared
-/// reading drops: `accountIdType`'s `^\d{12}$` is recorded quoted as `\d{12}` on the sibling
-/// member of that very structure, and `accessKeyIdType`'s `^[\w]+$` as `[\w]+`.
-const PUBLISHED_AS_DECLARED: &[&str] = &[r"^[a-zA-Z0-9_-]+$"];
+/// shape="workloadIdentityCertificateAuthorityIdType")`, `^[a-zA-Z0-9_-]+$`), and `ownerIdType`
+/// below. Every other expression of this model is published without that pair, which is the
+/// rendering the shared reading drops: `accountIdType`'s `^\d{12}$` is recorded quoted as
+/// `\d{12}` on the sibling member of that very structure, and `accessKeyIdType`'s `^[\w]+$` as
+/// `[\w]+`.
+const PUBLISHED_AS_DECLARED: &[&str] = &[
+    r"^[a-zA-Z0-9_-]+$",
+    // `ownerIdType`, the handle a delegation-request listing is narrowed by
+    // (`smithy_query(query="shape", shape="ownerIdType")`): AWS's own refusal of a value
+    // outside it quotes `^[a-zA-Z0-9:/+=,.@_-]+$`, the pair included.
+    r"^[a-zA-Z0-9:/+=,.@_-]+$",
+];
+
+/// The character class the model declares for the PRINTABLE TEXT several shapes of this model
+/// are written in — a certificate body, a certificate chain, a private key, a password and a
+/// policy document all declare it (`smithy_query(query="shape",
+/// shape="certificateBodyType,certificateChainType,privateKeyType,passwordType,policyDocumentType")`).
+///
+/// THE one spelling of that text in this crate: the layer that applies a CLASS to a value
+/// declaring it ([`super::published_document_class`]) and the one that states the set of a LIST
+/// of them ([`super::element_clauses`]) read it from here, so the three readings cannot drift
+/// apart.
+pub(super) const DECLARED_PRINTABLE_TEXT_CLASS: &str = r"^[\u0009\u000A\u000D\u0020-\u00FF]+$";
+
+/// The class AWS publishes for the private key a SAML provider decrypts assertions with: the
+/// printable ASCII range and everything from the first C1 character upwards, so only the delete
+/// character sits outside it — where the model writes one collapsed range
+/// ([`DECLARED_PRINTABLE_TEXT_CLASS`]).
+const PUBLISHED_SAML_PRIVATE_KEY_CLASS: &str = r"[\u0009\u000A\u000D\u0020-\u007E\u0080-\u00FF]+";
+
+/// The class AWS publishes for a POLICY DOCUMENT: the printable ASCII range and the printable
+/// half of the Latin-1 Supplement, with the control band between them left out — where the
+/// model writes one collapsed range ([`DECLARED_PRINTABLE_TEXT_CLASS`]). It is the class a
+/// recorded refusal quotes for a document supplied as a member of the input ITSELF and inside
+/// the set stated at a LIST of them ([`super::element_clauses`]).
+pub(super) const PUBLISHED_POLICY_DOCUMENT_CLASS: &str =
+    r"[\u0009\u000A\u000D\u0020-\u007E\u00A1-\u00FF]+";
+
+/// The `@pattern` expressions this service publishes per MEMBER: `(the member a clause names,
+/// the expression its shape declares, the expression AWS quotes for it)`.
+///
+/// WHY per member and not per shape: this model declares ONE expression
+/// ([`DECLARED_PRINTABLE_TEXT_CLASS`]) on the shapes of several classes — a certificate body, a
+/// password, a policy document, a private key — and AWS publishes a DIFFERENT class for some of
+/// them, so neither the expression's own text nor [`PUBLISHED_AS_DECLARED`]'s keying by it can
+/// tell them apart. The member a clause names is the one thing that can, and it is already the
+/// key the service's other per-member readings of a refusal use
+/// ([`crate::state::clause_quotes_the_submitted_value`]).
+///
+/// SOURCE, for adding a member: AWS's own refusal of a value outside that member's pattern,
+/// quoting an expression that is neither the model's text nor the shared reading of it. A
+/// member nobody has such a recording for is absent and is quoted by [`quoted_pattern`] — which
+/// is what `oldPassword` and `newPassword`, declaring the very same expression, are recorded
+/// with (`tests/all/published_character_class_sentences.rs`).
+///
+/// The member is named by the path a refusal names it by (lowerCamel, as
+/// `aws_smithy_schema_server::constraints::path::member` builds it), so ONE entry answers for
+/// every operation carrying that member — the SAML provider create and its update both, and
+/// either simulation for the resource-based policy.
+const PUBLISHED_PER_MEMBER: &[(&str, &str, &str)] = &[
+    (
+        "addPrivateKey",
+        DECLARED_PRINTABLE_TEXT_CLASS,
+        PUBLISHED_SAML_PRIVATE_KEY_CLASS,
+    ),
+    (
+        "resourcePolicy",
+        DECLARED_PRINTABLE_TEXT_CLASS,
+        PUBLISHED_POLICY_DOCUMENT_CLASS,
+    ),
+];
 
 /// How a clause of this service quotes a `@pattern` back: the expression this service
 /// publishes for the member's shape ([`PUBLISHED_AS_DECLARED`], read through the tree's one
@@ -299,6 +379,22 @@ pub(super) fn quoted_pattern(pattern: &str) -> String {
         pattern,
         PUBLISHED_AS_DECLARED,
     )
+}
+
+/// [`quoted_pattern`] for the member the clause names, which is how a member AWS publishes a
+/// class of its own for ([`PUBLISHED_PER_MEMBER`]) is quoted. Every other member is
+/// [`quoted_pattern`]'s, so the shape-wide reading stays the default.
+///
+/// The LAST path segment names the member, the way every other reading of a clause's path in
+/// this crate takes it ([`crate::state::clause_quotes_the_submitted_value`]).
+fn quoted_pattern_at(path: &str, pattern: &str) -> String {
+    let member = path.split('.').next_back();
+    PUBLISHED_PER_MEMBER
+        .iter()
+        .find_map(|(named, declared, published)| {
+            (member == Some(named) && *declared == pattern).then_some((*published).to_owned())
+        })
+        .unwrap_or_else(|| quoted_pattern(pattern))
 }
 
 /// The clause for a value outside its member's `@pattern`: the member and the expression,
@@ -316,38 +412,63 @@ pub(super) fn quoted_pattern(pattern: &str) -> String {
 /// `tests/all/clause_value_half_by_position.rs` is the table for a member reached through a
 /// structure or a union). A map's KEYS are not reached by the walk at all, so the clause a key
 /// gets is the operation's own ([`crate::state::account_property_key_refusal`]).
-fn pattern_clause(violation: &Violation, pattern: &str) -> Option<String> {
+fn pattern_clause(violation: &Violation, pattern: &str, quotes_the_value: bool) -> Option<String> {
     if !names_a_value_outside_a_collection(&violation.path) {
         return None;
     }
-    let stated = without_the_value(violation)?;
-    // The value half is already gone, so the only occurrence left is the requirement's own
-    // quoting of the expression.
-    Some(stated.replace(pattern, &quoted_pattern(pattern)))
+    let stated = if quotes_the_value {
+        violation.message()
+    } else {
+        without_the_value(violation)?
+    };
+    with_published_expression(&stated, pattern, &quoted_pattern_at(&violation.path, pattern))
+}
+
+/// `stated` with the expression its requirement quotes replaced by `published`.
+///
+/// The LAST occurrence is the requirement's, since the requirement closes the clause: a clause
+/// that also QUOTES the value the request carried could carry the expression's own text inside
+/// that value, and what is restated is the requirement.
+fn with_published_expression(stated: &str, pattern: &str, published: &str) -> Option<String> {
+    let at = stated.rfind(pattern)?;
+    let mut restated = String::with_capacity(stated.len());
+    restated.push_str(&stated[..at]);
+    restated.push_str(published);
+    restated.push_str(&stated[at + pattern.len()..]);
+    Some(restated)
 }
 
 /// The clause for a value outside an enumerated set: the member and the set in the order IAM
-/// publishes it, with nothing of the value for a value reached OUTSIDE every collection of the
-/// input and the value as the framework states it for one reached inside a collection.
+/// publishes it, and nothing of the value.
 ///
-/// The split is the one the `@pattern` class is restated under ([`pattern_clause`]): the two
-/// classes whose requirement states the admissible FORM of a value are restated for a value
-/// reached outside every collection of the input, and a value reached through one of its
-/// collections keeps the framework's clause, the value it carried included. The published
-/// ORDER of the set is a property of the enum, so it is stated either way.
-fn enum_clause(violation: &Violation, allowed: &[String]) -> Option<String> {
-    let stated = if names_a_value_outside_a_collection(&violation.path) {
-        without_the_value(violation)?
-    } else {
+/// Unlike the `@pattern` class ([`pattern_clause`]), this one is NOT split by where the value
+/// sat: a refusal of a value outside an enumerated set states the member and the admissible
+/// set alone wherever the value was reached — at a member of the input itself
+/// (`tests/all/enum_refusal_wording.rs`) and at one reached inside one of the input's
+/// collections (`tests/all/nested_enum_clause_wording.rs`) — which is what the recorded
+/// refusals of both positions show. The published ORDER of the set is a property of the enum,
+/// so it is stated either way.
+fn enum_clause(
+    violation: &Violation,
+    allowed: &[String],
+    quotes_the_value: bool,
+) -> Option<String> {
+    let stated = if quotes_the_value {
         violation.message()
+    } else {
+        without_the_value(violation)?
     };
     let Some(published) = published_enum_order(allowed) else {
         return Some(stated);
     };
-    Some(stated.replace(
-        &format!("[{}]", allowed.join(", ")),
-        &format!("[{}]", published.join(", ")),
-    ))
+    Some(
+        with_published_expression(
+            &stated,
+            &format!("[{}]", allowed.join(", ")),
+            &format!("[{}]", published.join(", ")),
+        )
+        .unwrap_or(stated),
+    )
 }
 
 /// How IAM states the clause for `violation`.
@@ -358,32 +479,36 @@ fn enum_clause(violation: &Violation, allowed: &[String]) -> Option<String> {
 /// rules below, which state a clause about the element itself.
 ///
 /// A member whose clause QUOTES the value the request supplied
-/// ([`crate::state::clause_quotes_the_submitted_value`]) keeps the framework's clause whole —
-/// value half included — since that is the clause AWS states for it; a member that supplied no
-/// value at all is not one of those, whatever its name, because there is nothing to quote.
-/// Every other class is restated by the rule the module docs state for it; a class none of
-/// them covers — a repeated element of a `@uniqueItems` collection — keeps the framework's own
-/// clause, and so does any clause the restating could not read the value half out of, so a
-/// renderer that worded that half differently loses the restatement rather than the clause.
+/// ([`crate::state::clause_quotes_the_submitted_value`]) keeps the framework's VALUE half —
+/// since that is the clause AWS states for it — while the REQUIREMENT half is restated by the
+/// same per-class rules every other member's is, because what an expression or a set is
+/// published as belongs to the member and not to which half of the clause carries the value. A
+/// member that supplied no value at all is not one of those, whatever its name, because there
+/// is nothing to quote.
+///
+/// A class none of the rules covers — a repeated element of a `@uniqueItems` collection — keeps
+/// the framework's own clause, and so does any clause the restating could not read the value
+/// half out of, so a renderer that worded that half differently loses the restatement rather
+/// than the clause.
 pub(super) fn stated_clause(violation: &Violation) -> String {
     if let Some(grouped) = super::element_clauses::stated_clause(violation) {
         return grouped;
     }
-    if !matches!(violation.kind, ViolationKind::MissingRequiredMember)
-        && crate::state::clause_quotes_the_submitted_value(&violation.path)
-    {
-        return violation.message();
-    }
+    let quotes_the_value = !matches!(violation.kind, ViolationKind::MissingRequiredMember)
+        && crate::state::clause_quotes_the_submitted_value(&violation.path);
     let stated = match &violation.kind {
         ViolationKind::MissingRequiredMember => absent_member_clause(violation),
-        ViolationKind::Pattern(pattern) => pattern_clause(violation, pattern),
-        ViolationKind::EnumValue(allowed) => enum_clause(violation, allowed),
+        ViolationKind::Pattern(pattern) => pattern_clause(violation, pattern, quotes_the_value),
+        ViolationKind::EnumValue(allowed) => enum_clause(violation, allowed, quotes_the_value),
         // A value outside a BOUND its member declares: a number outside its `@range`, or a
-        // string or a collection outside its `@length`.
+        // string or a collection outside its `@length`. Nothing is restated in that
+        // requirement, so a quoting member's clause is the framework's own.
         ViolationKind::MinValue(_)
         | ViolationKind::MaxValue(_)
         | ViolationKind::MinLength(_)
-        | ViolationKind::MaxLength(_) => without_the_value(violation),
+        | ViolationKind::MaxLength(_) => {
+            (!quotes_the_value).then(|| without_the_value(violation)).flatten()
+        }
         _ => None,
     };
     stated.unwrap_or_else(|| violation.message())

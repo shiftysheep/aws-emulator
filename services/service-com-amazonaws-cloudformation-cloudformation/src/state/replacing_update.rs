@@ -330,6 +330,21 @@ pub(super) fn changes_the_launch_configuration(
     launch_configuration_changed(resource, existing, &changed_records(resources, in_force))
 }
 
+/// Whether the declaration being deployed states one of the group's own LAUNCH CONFIGURATION
+/// properties ([`LAUNCH_CONFIGURATION_PROPERTIES`]) differently from the one in force.
+///
+/// The one place that question is answered for a pair of DECLARATIONS, so every policy of the
+/// group reads the same change the same way: the `AutoScalingReplacingUpdate` that replaces the
+/// GROUP and the `AutoScalingRollingUpdate` that replaces its instances both reach it through
+/// [`changes_the_launch_configuration`], and the `AutoScalingInstanceRefresh` that hands the
+/// replacement to the owning service asks it of the two documents the deployment walk holds
+/// ([`crate::state::provisioner::compute_fleet::instance_refresh::planned`]).
+pub(super) fn launch_configuration_properties_changed(in_force: &Value, declared: &Value) -> bool {
+    LAUNCH_CONFIGURATION_PROPERTIES
+        .iter()
+        .any(|property| in_force.get(*property) != declared.get(*property))
+}
+
 /// Whether a resource of this type is created under a NAME at all: its type publishes a
 /// property a declaration states one in ([`template::name_property_candidates`]).
 ///
@@ -400,10 +415,7 @@ fn launch_configuration_changed(
     existing: &StoredResource,
     changed: &[&StoredResource],
 ) -> bool {
-    if LAUNCH_CONFIGURATION_PROPERTIES
-        .iter()
-        .any(|property| resource.properties.get(*property) != existing.properties.get(*property))
-    {
+    if launch_configuration_properties_changed(&existing.properties, &resource.properties) {
         return true;
     }
     let launches_from = changed

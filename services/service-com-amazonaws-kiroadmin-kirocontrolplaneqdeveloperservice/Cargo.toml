@@ -21,6 +21,12 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `clock`: the ONE clock this emulator's owed status transitions are decided
+# against, so a test crosses a span instead of waiting for it. `page_tokens`: the
+# ONE authenticated continuation-token codec, so a token this store did not mint
+# names no page. `minted_base36`/`stable_hex_id`: the ONE stable mixing behind a
+# minted id and behind an idempotency digest.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

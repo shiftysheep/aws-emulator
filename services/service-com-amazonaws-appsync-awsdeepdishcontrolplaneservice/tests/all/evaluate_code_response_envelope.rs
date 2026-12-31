@@ -273,9 +273,9 @@ async fn a_log_line_names_the_call_that_wrote_it() {
     );
 }
 
-/// One diagnostic an answer states: the whole user-presentable error, and the line, the
-/// column and the length its location carries.
-type Stated<'a> = (&'a str, i64, i64, i64);
+/// One diagnostic an answer states: the whole user-presentable error, its line, its column,
+/// the length its location REPORTS and the stretch of code the message states it over.
+type Stated<'a> = (&'a str, i64, i64, i64, i64);
 
 /// Rule 3: code the COMPILER could not read is served as its own diagnostics, each stated the
 /// way the compiler a definition is compiled with states one.
@@ -284,12 +284,13 @@ async fn code_that_does_not_compile_is_served_as_the_compiler_states_it() {
     let router = router();
 
     // (case, the code, every diagnostic the compiler states for it, in order: the whole
-    // diagnostic, its line, its column and its length)
+    // diagnostic, its line, its column, the length it reports and the stretch it covers — a
+    // compile diagnostic reports the text it could not read, so the two are one)
     let rows: &[(&str, &str, &[Stated<'_>])] = &[
         (
             "a function body that never closes",
             "export function request(ctx) {\n  return {};\n",
-            &[("code.js(3,1): error TS1005: '}' expected.\n", 3, 1, 0)],
+            &[("code.js(3,1): error TS1005: '}' expected.\n", 3, 1, 0, 0)],
         ),
         (
             "an unterminated string literal, which the compiler states twice",
@@ -300,14 +301,15 @@ async fn code_that_does_not_compile_is_served_as_the_compiler_states_it() {
                     1,
                     50,
                     18,
+                    18,
                 ),
-                ("code.js(1,68): error TS1005: ',' expected.\n", 1, 68, 0),
+                ("code.js(1,68): error TS1005: ',' expected.\n", 1, 68, 0, 0),
             ],
         ),
         (
             "a parenthesis that never closes",
             "export function request(ctx) {\n  return ((((\n",
-            &[("code.js(3,1): error TS1109: Expression expected.\n", 3, 1, 0)],
+            &[("code.js(3,1): error TS1109: Expression expected.\n", 3, 1, 0, 0)],
         ),
     ];
 
@@ -318,7 +320,8 @@ async fn code_that_does_not_compile_is_served_as_the_compiler_states_it() {
 }
 
 /// Rule 3: code that compiles but breaks a rule of the APPSYNC_JS rule set is served as that
-/// rule's diagnostic, over the position AND the length of the construct the rule is about.
+/// rule's diagnostic, at the position the construct the rule is about begins — with no length
+/// reported for the finding, while the message states the stretch it covers.
 #[tokio::test]
 async fn code_that_breaks_a_rule_is_served_as_that_rule_states_it() {
     let router = router();
@@ -376,24 +379,30 @@ async fn code_that_breaks_a_rule_is_served_as_that_rule_states_it() {
 
     for (case, code, construct, rule, sentence) in rows {
         let answer = evaluate_module(&router, code, "{}").await;
-        // The diagnostic's position and length are the construct's own, read out of the
-        // submitted code rather than written out here.
+        // The diagnostic's position is the construct's own and the stretch its sentence states
+        // is the construct's length, both read out of the submitted code rather than written
+        // out here; the finding itself reports no length ([`UNKNOWN_SPAN`]).
         let (line, column) = position_of(code, construct);
         let (line, column) = (line as i64, column as i64);
-        let span = construct.encode_utf16().count() as i64;
+        let stretch = construct.encode_utf16().count() as i64;
         let value = format!("code.js({line},{column}): error {rule}: {sentence}");
         served_as_diagnostics(
             &answer,
             case,
             "LINT_ERROR",
-            &[(value.as_str(), line, column, span)],
+            &[(value.as_str(), line, column, UNKNOWN_SPAN, stretch)],
         );
     }
 }
 
+/// The `span` a finding of the rule set reports: `CodeErrorLocation$span` is "The span/length
+/// of the error. Defaults to -1 if unknown", and AppSync reports no length for such a finding.
+const UNKNOWN_SPAN: i64 = -1;
+
 /// Hold `answer` to rule 3: HTTP 200, no member of a run at all, one `CodeError` per
-/// diagnostic, and a `message` stating each one with its class and the stretch of code it is
-/// about — its first position and the position just past its last character.
+/// diagnostic carrying the span that class of finding reports, and a `message` stating each
+/// one with its class and the stretch of code it is about — its first position and the
+/// position just past its last character.
 fn served_as_diagnostics(answer: &Answer, case: &str, error_type: &str, stated: &[Stated<'_>]) {
     assert_eq!(
         answer.status, 200,
@@ -407,7 +416,7 @@ fn served_as_diagnostics(answer: &Answer, case: &str, error_type: &str, stated: 
     }
     let errors: Vec<Value> = stated
         .iter()
-        .map(|(value, line, column, span)| {
+        .map(|(value, line, column, span, _)| {
             json!({
                 "errorType": error_type,
                 "value": value,
@@ -422,11 +431,11 @@ fn served_as_diagnostics(answer: &Answer, case: &str, error_type: &str, stated: 
     );
     let message = stated
         .iter()
-        .map(|(value, line, column, span)| {
+        .map(|(value, line, column, _, stretch)| {
             format!(
                 "Error: {value} [code: {error_type}] [start: line: {line}, col: {column}] \
                  [end: line: {line}, col: {}]",
-                column + span
+                column + stretch
             )
         })
         .collect::<Vec<String>>()
@@ -461,12 +470,12 @@ async fn code_breaking_several_rules_is_served_one_diagnostic_for_each() {
             {
                 "errorType": "LINT_ERROR",
                 "value": "code.js(2,3): error @aws-appsync/no-for: For statements are not supported.",
-                "location": {"line": 2, "column": 3, "span": 30},
+                "location": {"line": 2, "column": 3, "span": UNKNOWN_SPAN},
             },
             {
                 "errorType": "LINT_ERROR",
                 "value": "code.js(2,26): error @aws-appsync/no-disallowed-unary-operators: The operator ++ is not supported",
-                "location": {"line": 2, "column": 26, "span": 3},
+                "location": {"line": 2, "column": 26, "span": UNKNOWN_SPAN},
             },
         ]),
         "case a for loop using ++: expected one diagnostic per broken rule, got {answer:?}"

@@ -160,10 +160,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Name` and `RunId` are both `@required` with `length 1..255`, so an absent or
         // over-long one is refused at the boundary: reaching here, the only questions are
         // whether this account holds that run and whether it has an execution left to stop.
-        let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
         {
             let mut store = state.lock();
+            // ONE instant, read WHERE THE STORE IS HELD: the states the clock already owed
+            // this workflow's runs and the stop this call submits are of the same moment.
+            // Taking the guard waits for every other call of this service, so an instant read
+            // before the acquisition describes a store this call has not reached yet — a run
+            // the clock had already finished meanwhile would be seen as still running and take
+            // a stop.
+            let now = ::std::time::SystemTime::now();
             // Everything the clock already owed this workflow and its runs is materialised
             // before they are consulted — a batch of events its EVENT trigger was holding,
             // then the statuses the runs and the job runs their actions began were owed — so a

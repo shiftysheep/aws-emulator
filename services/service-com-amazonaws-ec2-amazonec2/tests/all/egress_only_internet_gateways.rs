@@ -1257,11 +1257,8 @@ async fn a_tag_specification_for_another_resource_type_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            format!(
-                "'{other}' is not a valid resource type for tagging on \
-                 CreateEgressOnlyInternetGateway"
-            ),
-            "case {other:?}: expected the wording naming the type and the action, got body {body}"
+            format!("'{other}' is not a valid taggable resource type for this operation."),
+            "case {other:?}: expected the wording naming the type, got body {body}"
         );
         assert!(
             all_ids(&router, other).await.is_empty(),

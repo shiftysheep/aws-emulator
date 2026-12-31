@@ -66,6 +66,30 @@ pub const LAYER_STATE_FILTER_NONE: &str = "None";
 /// with the refusals that go with them.
 pub const LAYER_LIFECYCLE_SPAN: Duration = Duration::from_secs(3);
 
+/// The sentence `CreateLayer` refuses a name that already holds a layer resource with.
+///
+/// `ResourceConflictException` covers "the resource already exists", and the sentence states
+/// exactly that about the layer: fixed text around the layer's own ARN, which is the one
+/// variable part — the request named the layer, and the ARN says which layer of which Region
+/// and account it resolved to.
+#[must_use]
+pub fn layer_already_exists_message(arn: &str) -> String {
+    format!("Layer {arn} already exists")
+}
+
+/// The sentence every read or change of a layer RESOURCE this account does not hold is
+/// refused with: a layer that was deleted, and a name that only ever had versions published
+/// under it ("If the layer name has versions but no layer resource, `GetLayer` returns
+/// `ResourceNotFoundException`").
+///
+/// It NAMES the layer rather than stating the service's generic absent-resource sentence, so
+/// a caller can tell which layer was missing: fixed text plus the ARN built from the name the
+/// request asked about ([`layer_arn`]), which is the only variable part.
+#[must_use]
+pub fn layer_not_found_message(arn: &str) -> String {
+    format!("Layer not found: {arn}")
+}
+
 /// One LAYER RESOURCE: what `CreateLayer` created, as every read of the layer reports it.
 ///
 /// A layer NAME that only has versions published under it carries none of this
@@ -177,12 +201,14 @@ impl LayerResourceRecord {
     /// What the member states is what the member's own documentation says it states: "If you
     /// don't specify a description, Lambda keeps the current one. To remove the description,
     /// specify an empty string" — so an absent member leaves the description where it is, and
-    /// the empty string takes it off the layer rather than storing an empty one.
+    /// a stated one becomes the layer's description, the empty string included: `Description`
+    /// is `@length 0..256`, so the empty string is a value of the member, and the layer that
+    /// carries it reports it as the empty string rather than reporting no description at all.
+    /// A layer nobody has ever described holds none, which is the one case a read leaves the
+    /// member out for.
     pub fn begin_update(&mut self, now: SystemTime, description: Option<String>) {
-        match description {
-            None => {}
-            Some(stated) if stated.is_empty() => self.description = None,
-            Some(stated) => self.description = Some(stated),
+        if let Some(stated) = description {
+            self.description = Some(stated);
         }
         self.last_update_status = Some(LAST_UPDATE_STATUS_IN_PROGRESS.to_string());
         self.last_update_due = Some(now + LAYER_LIFECYCLE_SPAN);

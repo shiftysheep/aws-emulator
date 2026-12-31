@@ -19,11 +19,13 @@
 //! from the service's own constants, so this suite pins the wording instead of
 //! agreeing with whatever the code says.
 
+use std::time::Duration;
+
 use serde_json::json;
 
 use crate::kafka_harness::{
-    assert_effective_topic_configs, pct, poll_until_active, sleep_past_activation,
-    sleep_past_broker_reboot, ClusterRequest, Emulator, Reply,
+    assert_effective_topic_configs, hold_until, pct, poll_until_active, sleep_past_activation,
+    sleep_past_broker_reboot, ClusterRequest, Emulator, Owed, Reply, HELD_WINDOW,
 };
 
 /// How Amazon MSK refuses a call that changes a cluster which is not `ACTIVE`: fixed
@@ -169,7 +171,11 @@ async fn the_storage_and_rebalancing_guards_then_the_replicator_sequence_settle(
         })
         .await;
 
-    // Still CREATING: both changes are refused, and neither moves the version.
+    // Still CREATING: both changes are refused, and neither moves the version. The
+    // activation each create left owed is HELD, so every call below is made inside
+    // that phase however fast the host runs.
+    hold_until(&emulator, Owed::ClusterActivation(&source), HELD_WINDOW);
+    hold_until(&emulator, Owed::ClusterActivation(&target), HELD_WINDOW);
     let (state, version) = cluster_state(&emulator, &source, case).await;
     assert_eq!(
         state, "CREATING",
@@ -185,8 +191,9 @@ async fn the_storage_and_rebalancing_guards_then_the_replicator_sequence_settle(
         "case {case:?}: a refused update must leave the cluster's version alone"
     );
 
-    // One activation span, and the FIRST read of each cluster reports ACTIVE.
-    sleep_past_activation();
+    // The activation falls due, and the FIRST read of each cluster reports ACTIVE.
+    hold_until(&emulator, Owed::ClusterActivation(&source), Duration::ZERO);
+    hold_until(&emulator, Owed::ClusterActivation(&target), Duration::ZERO);
     for cluster in [&source, &target] {
         let (state, _) = cluster_state(&emulator, cluster, case).await;
         assert_eq!(
@@ -209,12 +216,14 @@ async fn the_storage_and_rebalancing_guards_then_the_replicator_sequence_settle(
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: UpdateStorage reported no clusterOperationArn"))
         .to_string();
+    hold_until(&emulator, Owed::ClusterUpdate(&source), HELD_WINDOW);
     assert_eq!(
         operation_state(&emulator, &operation, case).await,
         "UPDATE_IN_PROGRESS",
         "case {case:?}: the caller's first read of the operation its update answered must \
          report UPDATE_IN_PROGRESS"
     );
+    hold_until(&emulator, Owed::ClusterUpdate(&source), Duration::ZERO);
     poll_until_active(&emulator, &source, case).await;
     assert_eq!(
         operation_state(&emulator, &operation, case).await,

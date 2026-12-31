@@ -44,6 +44,11 @@ pub mod vcf_credential_secrets;
 /// Whether the account holds the Amazon Web Services Premium Support subscription
 /// `CreateEnvironment` requires of it.
 pub mod premium_support;
+/// The lifecycle of one child record of an environment — a connector or a host — with each
+/// of its steps stated once over every record kind that carries it.
+mod child_record;
+pub use child_record::*;
+
 /// The service catalogue Amazon EVS publishes: the VCF versions it provides, the ESXi
 /// builds it offers and the EC2 instance types it offers them on, as `GetVersions`
 /// reports them and the create paths judge a request against them.
@@ -943,74 +948,48 @@ impl StoredConnector {
         }
     }
 
-    /// Apply the owed state change if `now` has reached its due instant.
-    ///
-    /// The change was owed at that instant whether or not anybody called, so a
-    /// reporting operation may materialise it. The stamp it writes is the stored due
-    /// instant and never the reading instant, so two reads report one `modifiedAt`.
+    /// Apply the owed state change if `now` has reached its due instant — this
+    /// connector's name for the step every child record of an environment applies,
+    /// stated once ([`materialise_due_child_transition`]).
     pub fn materialise_due_transition(&mut self, now: Instant) {
-        let Some(pending) = self.pending.clone().filter(|pending| now >= pending.due_at) else {
-            return;
-        };
-        self.state = pending.state.to_string();
-        self.modified_at_ms = pending.due_at_ms;
-        self.pending = None;
+        materialise_due_child_transition(self, now);
     }
 
     /// Whether this record is still a connector a request can USE: one whose teardown
-    /// has not started.
+    /// has not started — this connector's name for the one line every child record of an
+    /// environment is read against, stated once ([`child_record_is_live`]), which for a
+    /// connector reads its `ConnectorState`.
     ///
     /// A `DELETING` connector's connection to the appliance is being torn down and a
     /// `DELETED` one is gone, so neither is a connector further work can be tracked
-    /// through ("The resource might not be specified correctly, or it may have a
-    /// `state` of `DELETED`", `ResourceNotFoundException` doc). The other states are
-    /// live — the connection is being established (`CREATING`), reconfigured
-    /// (`UPDATING`), up (`ACTIVE`) or concluded without one (`CREATE_FAILED`,
-    /// `UPDATE_FAILED`).
+    /// through; the other states are live — the connection is being established
+    /// (`CREATING`), reconfigured (`UPDATING`), up (`ACTIVE`) or concluded without one
+    /// (`CREATE_FAILED`, `UPDATE_FAILED`).
     ///
     /// The one predicate behind [`live_connector`] and [`live_connector_mut`], so a
     /// reader and a writer resolve exactly the same records.
     pub fn is_live(&self) -> bool {
-        self.state != CONNECTOR_DELETING && self.state != CONNECTOR_DELETED
+        child_record_is_live(self)
     }
 
-    /// Start this connector's teardown: the record moves to `DELETING`, is dated at the
-    /// instant the change was applied, and owes `pending` — the terminal state the clock
+    /// Start this connector's teardown — this connector's name for the ONE state change
+    /// that starts the teardown of a child record of an environment, stated once
+    /// ([`start_child_teardown`]): the record moves to [`CONNECTOR_DELETING`], is dated at
+    /// the instant the change was applied, and owes `pending`, the terminal state the clock
     /// still has to bring it to.
     ///
-    /// ONE state change made of three inseparable steps, so it is stated once, on the
-    /// record that carries all three fields, rather than per call site: a delete addressed
-    /// to this connector ([`crate::ops::delete_environment_connector`]) and the deletion of
-    /// the environment that holds it ([`StoredEnvironment::start_dependent_deletions`])
-    /// start the SAME teardown, and differ only in the owed change they hand in — the
-    /// connector's own transition for the first, the environment's shared one for the
-    /// second, which settles the environment and its connectors together.
-    ///
-    /// The stamp goes through the guard every change a handler APPLIES to a record of its
-    /// own goes through ([`applied_change_at_ms`]): this is that change, so the stamp it
-    /// leaves STATES it, even when the connector's own transition came due inside the
-    /// millisecond the change was applied in or left its stamp a millisecond ahead of the
-    /// wall clock.
-    ///
-    /// A record whose teardown has already started is left exactly as it stands and
-    /// `None` is returned: the line is the one predicate every reader and writer of a
-    /// connector resolves records by ([`Self::is_live`]), asked here so no caller can
-    /// start a teardown a second time. Otherwise the instant the owed change becomes due
-    /// is returned, which is what the caller registers the transition with
-    /// ([`ComAmazonawsEvsAmazonelasticvmwareserviceState::note_transition_due`]).
+    /// All a call site decides is the owed change it hands in — the connector's own
+    /// transition for a delete addressed to this connector
+    /// ([`crate::ops::delete_environment_connector`]), the environment's shared one for the
+    /// deletion of the environment that holds it
+    /// ([`StoredEnvironment::start_dependent_deletions`]), which settles the environment
+    /// and its connectors together — and the instant the change was applied.
     pub fn start_teardown(
         &mut self,
         pending: PendingConnectorState,
         applied_at_ms: i64,
     ) -> Option<Instant> {
-        if !self.is_live() {
-            return None;
-        }
-        let due_at = pending.due_at;
-        self.state = CONNECTOR_DELETING.to_string();
-        self.modified_at_ms = applied_change_at_ms(self.modified_at_ms, applied_at_ms);
-        self.pending = Some(pending);
-        Some(due_at)
+        start_child_teardown(self, pending, applied_at_ms)
     }
 
     /// The `CheckResult` this connector's own stored record decides for every check of
@@ -1454,62 +1433,45 @@ impl StoredHost {
             .chain(self.secondary_ips.iter().map(String::as_str))
     }
 
-    /// Apply the owed state change if `now` has reached its due instant — the host
-    /// counterpart of [`StoredConnector::materialise_due_transition`], and owed on the
-    /// same terms.
+    /// Apply the owed state change if `now` has reached its due instant — this host's name
+    /// for the step every child record of an environment applies, stated once
+    /// ([`materialise_due_child_transition`]).
     pub fn materialise_due_transition(&mut self, now: Instant) {
-        let Some(pending) = self.pending.clone().filter(|pending| now >= pending.due_at) else {
-            return;
-        };
-        self.state = pending.status.to_string();
-        self.modified_at_ms = pending.due_at_ms;
-        self.pending = None;
+        materialise_due_child_transition(self, now);
     }
 
     /// Whether this record is still a host whose removal from the environment has NOT
-    /// started — the host counterpart of [`StoredConnector::is_live`], and the same line.
+    /// started — this host's name for the one line every child record of an environment is
+    /// read against, stated once ([`child_record_is_live`]), which for a host reads its
+    /// `HostState`.
     ///
     /// A `DELETING` host is being removed from the environment and a `DELETED` one is
-    /// gone, so neither is a host a removal can be started for a second time ("The
-    /// resource might not be specified correctly, or it may have a `state` of `DELETED`",
-    /// `ResourceNotFoundException` doc). The other `HostState` values are live — the ESX
-    /// host is being built (`CREATING`), reconfigured (`UPDATING`), joined to the
-    /// environment (`CREATED`) or concluded without joining it (`CREATE_FAILED`,
-    /// `UPDATE_FAILED`).
+    /// gone, so neither is a host a removal can be started for a second time; the other
+    /// `HostState` values are live — the ESX host is being built (`CREATING`),
+    /// reconfigured (`UPDATING`), joined to the environment (`CREATED`) or concluded
+    /// without joining it (`CREATE_FAILED`, `UPDATE_FAILED`).
     ///
-    /// Stated once, on the record, so the delete that starts the removal and every other
-    /// reading of a host's lifecycle share ONE definition of the line: a `HostState` moved
-    /// to either side of it moves for all of them. The narrower line — which records this
-    /// service is FINISHED with, and so no longer OCCUPY their environment — is
-    /// [`FinishedRecord::is_finished`], `DELETED` alone.
+    /// The narrower line — which records this service is FINISHED with, and so no longer
+    /// OCCUPY their environment — is [`FinishedRecord::is_finished`], `DELETED` alone.
     pub fn is_live(&self) -> bool {
-        self.state != HOST_DELETING && self.state != HOST_DELETED
+        child_record_is_live(self)
     }
 
-    /// Start this host's removal from its environment — the host counterpart of
-    /// [`StoredConnector::start_teardown`], and the same one state change: the record
-    /// moves to `DELETING`, is dated through [`applied_change_at_ms`] at the instant the
-    /// change was applied, and owes `pending`, the terminal state the clock still has to
-    /// bring it to.
+    /// Start this host's removal from its environment — this host's name for the ONE state
+    /// change that starts the teardown of a child record of an environment, stated once
+    /// ([`start_child_teardown`]): the record moves to [`HOST_DELETING`], is dated through
+    /// [`applied_change_at_ms`] at the instant the change was applied, and owes `pending`,
+    /// the terminal state the clock still has to bring it to.
     ///
-    /// Stated once on the record, for the same reason the connector's is: the three steps
-    /// are one change to one record, so no call site can leave one of them out. A record
-    /// whose removal has already started is left exactly as it stands and `None` is
-    /// returned ([`Self::is_live`] is that line); otherwise the instant the owed change
+    /// A record whose removal has already started is left exactly as it stands and `None`
+    /// is returned ([`Self::is_live`] is that line); otherwise the instant the owed change
     /// becomes due is returned.
     pub fn start_teardown(
         &mut self,
         pending: PendingStatus,
         applied_at_ms: i64,
     ) -> Option<Instant> {
-        if !self.is_live() {
-            return None;
-        }
-        let due_at = pending.due_at;
-        self.state = HOST_DELETING.to_string();
-        self.modified_at_ms = applied_change_at_ms(self.modified_at_ms, applied_at_ms);
-        self.pending = Some(pending);
-        Some(due_at)
+        start_child_teardown(self, pending, applied_at_ms)
     }
 
     /// This host as the modelled `Host` shape.

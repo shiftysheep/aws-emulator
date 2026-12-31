@@ -31,8 +31,8 @@
 //! RULE: that resolution is not the FIRST thing a register decides. The `AppInstanceUser` the
 //! register's URI path names is this service's own resource, and it is resolved before any
 //! other member of the request, so an ARN this service holds no live user for earns the one
-//! unknown-ARN refusal every user-keyed operation of the service gives for that ARN
-//! (400 `BadRequestException`, `Code` `NotFound`) whatever the `ResourceArn` carries.
+//! refusal every user-keyed operation of the service gives for that ARN
+//! (403 `ForbiddenException`, `Code` `Forbidden`) whatever the `ResourceArn` carries.
 //!
 //! The rows differ along what the rule generalises over: whether the application the ARN
 //! addresses was never created, was created, or was created and then DELETED through
@@ -626,32 +626,24 @@ async fn a_resource_arn_that_addresses_no_application_keeps_its_declared_inactiv
     }
 }
 
-/// The sentence this service refuses a request with that names an `AppInstanceUser` ARN it
-/// holds no live user for, as the modelled `BadRequestException` carrying the `NotFound`
-/// code reports it — the same sentence every user-keyed operation of the service gives for
-/// such an ARN.
-fn absent_user_message(user_arn: &str) -> String {
-    format!("AppInstanceUser {user_arn} does not exist")
-}
-
 /// RULE: a register resolves the `AppInstanceUser` its URI path names against this service's
 /// own store BEFORE it resolves any other member of the request, so an ARN this service
-/// holds no live user for earns the one unknown-ARN refusal every user-keyed operation gives
-/// for that ARN — 400 `BadRequestException`, `Code` `NotFound`, "AppInstanceUser <arn> does
-/// not exist" — whatever the `ResourceArn` carries, the ids Pinpoint answers it holds no
-/// application under included, and nothing is registered for any of them.
+/// holds no live user for earns the one refusal every user-keyed operation gives for that
+/// ARN — 403 `ForbiddenException`, `Code` `Forbidden`, the service's one forbidden sentence,
+/// which says nothing about whether a user is there — whatever the `ResourceArn` carries, the
+/// ids Pinpoint answers it holds no application under included, and nothing is registered for
+/// any of them.
 ///
 /// The rows differ along both members the rule relates: the form of the absent user ARN (a
 /// live ARN with a suffix, an unknown user under a live `AppInstance`, a user under an
 /// `AppInstance` that never existed, a user deleted on its own, an ARN in another partition)
 /// and what the `ResourceArn` addresses (an application Pinpoint holds, one of the minted
 /// form it never created, one it created and deleted, an id outside that form, the `apps`
-/// space with no id, another vendor's resource). The second half of the unknown-ARN rule is
-/// driven over the same `ResourceArn` rows: a user ARN whose own `AppInstance` was DELETED is
-/// refused the modelled 403 carrying the service's one forbidden sentence, whatever the
-/// `ResourceArn` names. The controls keep the OTHER two answers pinned under a LIVE user: an
-/// application Pinpoint does not hold is still the modelled 403 with the unauthorized-action
-/// sentence, and one it holds is still served.
+/// space with no id, another vendor's resource). The same answer is driven over the same
+/// `ResourceArn` rows for a user ARN whose own `AppInstance` was DELETED, which is the other
+/// way an ARN of a user's space resolves to nothing. The controls keep the OTHER two answers
+/// pinned under a LIVE user: an application Pinpoint does not hold is still the modelled 403
+/// with the unauthorized-action sentence, and one it holds is still served.
 #[tokio::test]
 async fn a_register_resolves_its_app_instance_user_before_its_pinpoint_application() {
     let router = router();
@@ -758,7 +750,7 @@ async fn a_register_resolves_its_app_instance_user_before_its_pinpoint_applicati
     ];
 
     for (user_row, (user_label, user_arn)) in absent_users.iter().enumerate() {
-        let expected = (400u16, "NotFound", absent_user_message(user_arn));
+        let expected = (403u16, "Forbidden", FORBIDDEN_REQUEST_MESSAGE.to_string());
         for (arn_row, (arn_label, resource_arn)) in resource_arns.iter().enumerate() {
             let case = format!("{user_label} / {arn_label}");
             // `ClientRequestToken` is `^[-_a-zA-Z0-9]*$`, so the row indexes name the token.
@@ -771,25 +763,24 @@ async fn a_register_resolves_its_app_instance_user_before_its_pinpoint_applicati
                     answer.message().to_string()
                 ),
                 (expected.0, expected.1, expected.2.clone()),
-                "case {case:?}: expected the unknown-ARN refusal, got {} {:?}",
+                "case {case:?}: expected the permanent refusal, got {} {:?}",
                 answer.status,
                 answer.body
             );
             assert_eq!(
                 answer.error_code(),
-                "BadRequestException",
-                "case {case:?}: expected the modelled 400 shape, got {} {:?}",
+                "ForbiddenException",
+                "case {case:?}: expected the modelled 403 shape, got {} {:?}",
                 answer.status,
                 answer.body
             );
         }
     }
 
-    // The OTHER half of the unknown-ARN rule: a user ARN whose own `AppInstance` was
-    // DELETED is refused the modelled 403 carrying the service's one forbidden sentence —
-    // not the absent-user sentence, and not the Pinpoint refusal's sentence — and that too
-    // is decided by the user before the `ResourceArn` is resolved, so every `ResourceArn`
-    // form answers alike.
+    // The OTHER way an ARN of a user's space resolves to nothing: a user ARN whose own
+    // `AppInstance` was DELETED earns that same permanent refusal — not the Pinpoint
+    // refusal's sentence — and that too is decided by the user before the `ResourceArn` is
+    // resolved, so every `ResourceArn` form answers alike.
     let cascaded_instance = app_instance(&router, "order-cascaded").await;
     let cascaded_user = user_under(&router, &cascaded_instance, "order-cascaded-user").await;
     let removed = call(
@@ -822,7 +813,7 @@ async fn a_register_resolves_its_app_instance_user_before_its_pinpoint_applicati
                 "Forbidden",
                 FORBIDDEN_REQUEST_MESSAGE
             ),
-            "case {case:?}: expected the forbidden half of the unknown-ARN rule, got {} {:?}",
+            "case {case:?}: expected the permanent refusal, got {} {:?}",
             answer.status,
             answer.body
         );

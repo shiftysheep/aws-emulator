@@ -718,12 +718,11 @@ fn json_text(value: &str) -> String {
 /// under `Principal`, the action and the bus ARN as the `Resource`, in that
 /// member order. `Principal` is "the 12-digit Amazon Web Services account ID
 /// that you are permitting to put events to your default event bus. Specify "*"
-/// to permit any account", and the statement states that value VERBATIM
-/// ([`rendered_principal`]): a NAMED account as the bare id the request carried,
-/// under `AWS`, and the WILDCARD as the bare
+/// to permit any account", and the statement states that account in the policy
+/// language's CANONICAL form for a whole account ([`rendered_principal`]): a
+/// NAMED account as its root ARN under `AWS`, and the WILDCARD as the bare
 /// string `"*"` ([`WILDCARD_PRINCIPAL`]) the policy language writes "every
-/// principal" as. A named account is an Amazon Web Services principal and is
-/// rendered under `AWS`. `condition` is
+/// principal" as. `condition` is
 /// `Condition`'s `Type`, `Key` and `Value`, which "must contain Type, Key, and
 /// Value fields" and render as the IAM condition block
 /// `{<Type>: {<Key>: <Value>}}`.
@@ -769,26 +768,28 @@ pub const WILDCARD_PRINCIPAL: &str = "*";
 /// The policy language writes "every principal" as the bare string `"*"` and a
 /// NAMED principal as an object keyed by the kind of principal it is, so an
 /// account is an Amazon Web Services principal under `AWS` while the wildcard is
-/// the string itself. The VALUE under `AWS` is the one the request supplied, byte
-/// for byte — "the 12-digit Amazon Web Services account ID that you are
-/// permitting" (`PutPermission$Principal`, whose `@pattern ^(\d{12}|\*)$` admits
-/// nothing else) — because the grant a client installed is the grant it has to find
-/// when it reads the policy back: a statement rendered around some other spelling of
-/// that account reads as a grant to a principal the client never named, so an
-/// idempotent re-grant, a drift check or a policy diff sees a change on every poll.
-/// Either spelling authorizes the same caller all the same
-/// (`service_common::iam_authorization::account_principals` answers an account's
-/// bare id beside its root ARN for one caller), so echoing the id costs no
-/// authorization fidelity.
+/// the string itself. A whole ACCOUNT has one canonical spelling in that language —
+/// the account's root ARN, `arn:aws:iam::<account id>:root` — and a document that
+/// names an account by its bare 12-digit id is stored in that canonical form, which
+/// is the form every reader of the document then sees. `PutPermission$Principal`
+/// carries the bare id (its `@pattern ^(\d{12}|\*)$` admits nothing else), so a
+/// statement ASSEMBLED from a grant renders it through
+/// [`::service_common::iam_policy_principals::account_root_principal`] — the one
+/// place that spelling is composed — while the wildcard, which names every principal
+/// there is rather than one account, stays the bare string.
 ///
-/// It is a FIXED POINT — the rendering is the identity on the value it states — which
-/// is what lets a client read the document back and install it again as a whole
-/// `Policy` unchanged.
+/// Either spelling authorizes the same caller
+/// (`service_common::iam_authorization::account_principals` answers an account's
+/// bare id beside its root ARN for one caller), so the canonical form costs no
+/// authorization fidelity.
 fn rendered_principal(principal: &str) -> String {
     if principal == WILDCARD_PRINCIPAL {
         return json_text(principal);
     }
-    format!("{{\"AWS\":{}}}", json_text(principal))
+    ::service_common::iam_policy_principals::account_root_principal(principal).map_or_else(
+        || format!("{{\"AWS\":{}}}", json_text(principal)),
+        |canonical| format!("{{\"AWS\":{}}}", json_text(&canonical)),
+    )
 }
 
 /// The policy a caller supplied as one whole document, or why it is not a
@@ -4153,25 +4154,37 @@ pub use home_region::{home_region_violation, is_aws_region};
 /// If you submit a request in which none of the entries have each of these
 /// properties, EventBridge fails the entire request"
 /// (`PutEventsRequestEntry$Detail`). None of the three is modelled `@required`,
-/// so nothing refuses an entry without them before a handler runs. They are
-/// checked in the order the entry documents them, so a refusal names the first
-/// property the entry does not provide.
+/// so nothing refuses an entry without them before a handler runs. Exactly ONE
+/// failure is reported per entry, naming the first member the entry does not
+/// provide in the fixed precedence `Source`, `DetailType`, `Detail` — the order
+/// the request's own members declare them in
+/// (`smithy_query(query="shape", shape="PutEventsRequestEntry")` lists
+/// `Time Source Resources DetailType Detail …`) — and that absence outranks
+/// every verdict about the CONTENT of a member the entry did provide.
 ///
-/// `Detail` counts as provided when the entry CARRIES it, which is what the
-/// documentation asks of a request ("do not include each of those properties");
-/// whether its text is a JSON object is a separate check, with its own
-/// per-entry error code. `Source` and `DetailType` identify the event, so text
-/// that is only whitespace names nothing and is treated as absent.
+/// A member is PROVIDED when the entry carries text for it, which is what the
+/// documentation asks of a request ("do not include each of those properties"):
+/// each of the three targets a plain `String` shape carrying neither a
+/// `@length` nor a `@pattern` constraint
+/// (`smithy_query(query="shape", shape="PutEventsRequestEntry")`), so the only
+/// text that provides nothing is the EMPTY string — the one value that is
+/// indistinguishable from carrying no text at all. Text made of whitespace is
+/// text: it is carried verbatim and routed as written, and a pattern naming
+/// that very spelling matches it.
+///
+/// Whether `Detail`'s text is a JSON object is a separate check with its own
+/// per-entry error code, which is reached only once `Detail` is provided — so
+/// the empty string is this absence and never a malformed document.
 pub fn missing_entry_member(
     source: Option<&str>,
     detail_type: Option<&str>,
     detail: Option<&str>,
 ) -> Option<&'static str> {
-    let names_something = |text: Option<&str>| text.is_some_and(|text| !text.trim().is_empty());
+    let provided = |text: Option<&str>| text.is_some_and(|text| !text.is_empty());
     [
-        ("Detail", detail.is_some()),
-        ("DetailType", names_something(detail_type)),
-        ("Source", names_something(source)),
+        ("Source", provided(source)),
+        ("DetailType", provided(detail_type)),
+        ("Detail", provided(detail)),
     ]
     .into_iter()
     .find_map(|(member, provided)| (!provided).then_some(member))
@@ -4235,225 +4248,6 @@ pub fn entry_limit_violation(detail_type: Option<&str>) -> Option<String> {
              {MAX_DETAIL_TYPE_CHARS} characters."
         )
     })
-}
-
-/// How deeply one published event entry's `Detail` may nest JSON containers.
-///
-/// "PutEvents will only process nested JSON up to 1000 levels deep" (this
-/// service's `PutEvents` documentation): the published bound is on the DOCUMENT
-/// the entry carries, not on the parser that happens to read it, so it is
-/// stated here and checked by [`validate_detail`] — the `serde_json` parse-depth
-/// default is an order of magnitude below it and refusing at that default would
-/// reject documents AWS publishes.
-pub const MAX_DETAIL_DEPTH: usize = 1000;
-
-/// Why one entry's `Detail` cannot be published.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DetailRefusal {
-    /// Not a JSON object: `Detail` is "a valid JSON object"
-    /// (`PutEventsRequestEntry$Detail`), and a pattern reaches into it, so
-    /// anything else names no event document.
-    NotAnObject,
-    /// Nests deeper than [`MAX_DETAIL_DEPTH`] containers; carries the depth
-    /// that was measured, so the refusal states what it found.
-    TooDeep(usize),
-}
-
-impl DetailRefusal {
-    /// What a refused entry's `ErrorMessage` states. The condition is a
-    /// property of the document the entry carried, so the wording names the
-    /// bound it passed rather than echoing the document back.
-    pub fn message(&self) -> String {
-        match self {
-            Self::NotAnObject => "Detail is malformed.".to_string(),
-            Self::TooDeep(depth) => format!(
-                "Detail nests JSON {depth} levels deep, which exceeds the maximum nesting depth \
-                 of {MAX_DETAIL_DEPTH} levels."
-            ),
-        }
-    }
-}
-
-/// How many levels of JSON containers `text` nests at its deepest point.
-///
-/// Measured by walking the bytes, not by recursing, so it answers for a
-/// document far deeper than anything that may be parsed — which is what lets
-/// [`MAX_DETAIL_DEPTH`] be enforced BEFORE a parser descends into it. Only the
-/// container delimiters matter, and a delimiter inside a JSON string is text
-/// rather than structure, so strings (and their escapes) are skipped. A closing
-/// delimiter with nothing open is ignored: such text is not JSON at all and the
-/// read reports that.
-pub fn json_nesting_depth(text: &str) -> usize {
-    let mut open = 0usize;
-    let mut deepest = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for byte in text.bytes() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'{' | b'[' => {
-                open += 1;
-                deepest = deepest.max(open);
-            }
-            b'}' | b']' => open = open.saturating_sub(1),
-            _ => {}
-        }
-    }
-    deepest
-}
-
-/// Whether one entry's `Detail` is a publishable event document.
-///
-/// Both of its checks are made WITHOUT descending into the document: the depth
-/// comes from [`json_nesting_depth`]'s byte walk, and the form comes from
-/// reading the text as one JSON object whose member values are left as raw text,
-/// which `serde_json` does with an explicit stack rather than by recursion. So
-/// an entry is judged on whatever stack it arrives on, however deeply it nests,
-/// and a document past the published [`MAX_DETAIL_DEPTH`] is refused here
-/// without ever being read — only building the parse tree ([`parse_detail`])
-/// costs depth, and nothing reaches that until this has passed.
-///
-/// The depth charge comes FIRST, so text that is both unbalanced and deep in
-/// delimiters is reported as past the bound rather than as malformed — the
-/// delimiter walk is what decides whether the text may be read at all, and both
-/// answers are the same per-entry refusal to a caller.
-pub fn validate_detail(detail: &str) -> Result<(), DetailRefusal> {
-    let depth = json_nesting_depth(detail);
-    if depth > MAX_DETAIL_DEPTH {
-        return Err(DetailRefusal::TooDeep(depth));
-    }
-    let mut reader = ::serde_json::Deserializer::from_str(detail);
-    // The document's own depth bound is the one checked above, so the parser's
-    // default must not refuse first.
-    reader.disable_recursion_limit();
-    // Read as a stream of documents, which is how the parser is asked for ONE
-    // value and then for the end of the input: text carrying a second document,
-    // or trailing bytes that are not whitespace, is not one JSON document. The
-    // member values stay raw, so nothing below the top level is descended into.
-    type RawMembers = ::std::collections::BTreeMap<String, Box<::serde_json::value::RawValue>>;
-    let mut documents = reader.into_iter::<RawMembers>();
-    if !matches!(documents.next(), Some(Ok(_))) {
-        return Err(DetailRefusal::NotAnObject);
-    }
-    if documents.next().is_some() {
-        return Err(DetailRefusal::NotAnObject);
-    }
-    Ok(())
-}
-
-/// How deeply a JSON document may nest before its parse tree is built on a
-/// stack of this module's own sizing.
-///
-/// Building a [`::serde_json::Value`] DESCENDS one frame per container level, and
-/// a frame of that parse costs on the order of two kilobytes, so a document near
-/// [`MAX_DETAIL_DEPTH`] needs more stack than a thread serving a request is
-/// guaranteed to have. Up to this depth — where every realistic document sits —
-/// the tree is built in place; past it the build moves to a thread whose stack is
-/// sized for the published bound ([`DEEP_PARSE_STACK_BYTES`]). So how deeply a
-/// document nests decides HOW the tree is built and never whether the process
-/// survives building it.
-const IN_PLACE_PARSE_DEPTH: usize = 64;
-
-/// The stack a deep parse ([`parse_json_document`]) is given: a generous charge
-/// per level of [`MAX_DETAIL_DEPTH`], so the deepest document this service
-/// publishes is read with room to spare.
-const DEEP_PARSE_STACK_BYTES: usize = 8 * 1024 * MAX_DETAIL_DEPTH;
-
-/// The name the deep parse's thread carries, so a stack trace taken during one
-/// says which work it belongs to.
-const DEEP_PARSE_THREAD_NAME: &str = "eventbridge-json-parse";
-
-/// `text` read as EXACTLY one JSON document, with the parser's own depth default
-/// lifted — whatever stack this runs on is the stack the parse descends into, so
-/// every caller comes through [`parse_json_document`], which provides one.
-///
-/// `None` for text that is not one JSON document: a second document, or trailing
-/// bytes that are not whitespace, is not one.
-fn read_one_json_document(text: &str) -> Option<::serde_json::Value> {
-    let mut reader = ::serde_json::Deserializer::from_str(text);
-    reader.disable_recursion_limit();
-    let mut documents = reader.into_iter::<::serde_json::Value>();
-    let Some(Ok(value)) = documents.next() else {
-        return None;
-    };
-    documents.next().is_none().then_some(value)
-}
-
-/// One JSON document of `depth` levels ([`json_nesting_depth`]) as a parse tree,
-/// read on a stack sized for that depth.
-///
-/// The ONE place this service builds a tree out of text a caller supplied. A
-/// document no deeper than [`IN_PLACE_PARSE_DEPTH`] is read in place; a deeper
-/// one is read on a scoped thread whose stack is sized for the published bound,
-/// which is joined before this returns, so nothing is left running behind the
-/// request. A scoped thread rather than a blocking-pool task: the SIZED stack is
-/// the whole point, and a pool task takes the runtime's size, which no caller
-/// here can set. A parse that panics, or a thread this process cannot start,
-/// answers `None` — the same answer unreadable text gets.
-fn parse_json_document(text: &str, depth: usize) -> Option<::serde_json::Value> {
-    if depth <= IN_PLACE_PARSE_DEPTH {
-        return read_one_json_document(text);
-    }
-    ::std::thread::scope(|scope| {
-        ::std::thread::Builder::new()
-            .name(DEEP_PARSE_THREAD_NAME.to_string())
-            .stack_size(DEEP_PARSE_STACK_BYTES)
-            .spawn_scoped(scope, || read_one_json_document(text))
-            .ok()?
-            .join()
-            .ok()?
-    })
-}
-
-/// One entry's `Detail` as the parse tree a rule's `EventPattern` is matched
-/// against, or `None` when it is not a publishable document at all.
-///
-/// Building the tree is the one read of a `Detail` that DESCENDS into it, one
-/// frame per level, so it is as deep as the document nests. The published
-/// [`MAX_DETAIL_DEPTH`] is therefore charged HERE too, with the same byte walk
-/// [`validate_detail`] uses and before the parser is handed anything: the bound
-/// on the recursion is a property of this function rather than of the order its
-/// callers happen to check things in, so no caller can reach the parser with a
-/// document past it. The stack that depth needs is PROVIDED rather than assumed
-/// ([`parse_json_document`]), so a document at the bound is read on a stack sized
-/// for it instead of on whatever the request arrived on.
-pub fn parse_detail(detail: &str) -> Option<::serde_json::Value> {
-    let depth = json_nesting_depth(detail);
-    if depth > MAX_DETAIL_DEPTH {
-        return None;
-    }
-    let value = parse_json_document(detail, depth)?;
-    value.is_object().then_some(value)
-}
-
-/// The text a target was DELIVERED, as the parse tree a delivery reads it from.
-///
-/// A Kinesis data stream target's `PartitionKeyPath` selects a value out of the
-/// event the target is handed, so the delivery has to read that text back as a
-/// document. Any JSON document is one — the handover may carry the target's own
-/// `Input` rather than the event envelope — so the form is not narrowed here;
-/// `None` for text that is not a single JSON document, or that nests past the
-/// published bound, allowing for the level the envelope wraps a `Detail` in.
-///
-/// The depth is charged with the same byte walk [`parse_detail`] uses and before
-/// the parser is handed anything, and the stack that depth needs is provided
-/// ([`parse_json_document`]) — for the reasons [`parse_detail`] states.
-pub fn parse_delivered_event(text: &str) -> Option<::serde_json::Value> {
-    let depth = json_nesting_depth(text);
-    if depth > MAX_DETAIL_DEPTH + ENVELOPE_LEVELS {
-        return None;
-    }
-    parse_json_document(text, depth)
 }
 
 /// One clause of a `ValidationException` message: the value that was rejected,
@@ -4965,5 +4759,11 @@ pub mod managed_rule_owner;
 /// kept a second time here.
 mod other_service_stores;
 mod rule_metrics;
+/// What one published event entry's `Detail` is held to: the published nesting
+/// bound, the numbers a document of this API carries, and the one read that
+/// builds a parse tree out of a caller's text — the checks every publisher of
+/// this service makes of a `Detail`, stated once.
+mod detail_document;
+pub use detail_document::*;
 pub use rule_metrics::*;
 pub use other_service_stores::*;

@@ -316,8 +316,17 @@ fn assert_reports_provider(
     );
     if case.domain.is_some() {
         // The publishing endpoints lead back to THIS emulator, under the provider's own id, so
-        // a caller can resolve the key set and the trust bundle where it is told to.
-        let served = endpoint.trim_end_matches('/');
+        // a caller can resolve the key set and the trust bundle where it is told to. The rows
+        // here all drive a request that states one of AWS's own endpoint hosts, which says
+        // nothing about where this emulator was reached, so the base is the address this
+        // process is served at — with an address LITERAL of the loopback interface spelled by
+        // the name RFC 6761 reserves for it, the spelling the client that follows the address
+        // can dial. WHICH address a request is answered with, and that each is answered at, is
+        // `tests/all/workload_identity_provider_published_address.rs`'s.
+        let served = match endpoint.trim_end_matches('/') {
+            "https://127.0.0.1:41983" => "https://localhost:41983",
+            other => other,
+        };
         let issuer = element(body, "OidcIssuerUri");
         assert_eq!(
             issuer,

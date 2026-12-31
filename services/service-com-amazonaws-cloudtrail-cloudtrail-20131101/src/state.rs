@@ -2720,10 +2720,11 @@ pub enum TrailWriteTarget {
 pub enum TrailForMutation<'a> {
     /// The trail, homed in the caller's own Region.
     Found(&'a mut TrailRecord),
-    /// The trail the identifier names is homed in another Region — pinned by that
-    /// trail's own ARN, or found under a bare name the caller's own Region homes no
-    /// trail for. Carries that Region, which the refusal states as the Region the call
-    /// has to be made again in (see [`invalid_home_region_message`]).
+    /// The trail the identifier resolves from here is homed in another Region — the
+    /// shadow copy a MULTI-Region trail has in every Region, reached by that trail's own
+    /// ARN or by a bare name the caller's own Region homes no trail for. Carries that
+    /// Region, which the refusal states as the Region the call has to be made again in
+    /// (see [`invalid_home_region_message`]).
     HomedInAnotherRegion { home_region: String },
     /// No trail of this name that a call made here can address. Carries the name the
     /// identifier resolved to and the Region it addressed, which the not-found refusal
@@ -2826,25 +2827,29 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
     /// A trail belongs to the Region it was created in: an operation that changes one
     /// "must be called from the Region in which the trail was created; otherwise, an
     /// InvalidHomeRegionException exception is thrown" (the model doc of the trail
-    /// writes). So whenever the identifier RESOLVES to a trail of this account and that
-    /// trail is homed elsewhere, the write is refused with the Region it has to be made
-    /// in ([`invalid_home_region_message`]) — the trail exists and the caller is told
-    /// where to drive it, whether it is a trail of one Region or one applying to all of
-    /// them, since the Region a trail was created in is the only thing this refusal
-    /// turns on.
+    /// writes). So whenever the identifier resolves, FROM HERE, to a trail this Region
+    /// does not home, the write is refused with the Region it has to be made in
+    /// ([`invalid_home_region_message`]) — the trail is part of this Region's CloudTrail
+    /// and the caller is told where to drive it instead.
     ///
-    /// What divides this refusal from the not-found one is therefore whether the
-    /// identifier resolves to a trail at all, and a trail ARN resolves to the trail it
-    /// names wherever the call is made, because it pins that trail's own Region: it names
-    /// the trail stored in THAT Region, and nothing when that Region holds none. A bare
-    /// name carries no Region, so it names a trail of the calling Region, and — from a
-    /// Region homing no trail of that name — the shadow copy a MULTI-Region trail has in
-    /// every Region ([`TrailRecord::addressable_from`]), which is the only way a bare name
-    /// reaches beyond its own Region; nothing else there is a trail the caller named, so
-    /// it is refused as a trail that does not exist, exactly as the reads refuse it.
+    /// What divides this refusal from the not-found one is therefore whether the call
+    /// made HERE resolves a trail at all, which is the reading the reads resolve an
+    /// identifier by ([`TrailRecord::addressable_from`]): a Region's CloudTrail holds the
+    /// trails created there plus the shadow copy of every MULTI-Region trail, and nothing
+    /// else. So a single-Region trail is no part of another Region's CloudTrail, and an
+    /// identifier naming it from there — its own ARN included, which pins that trail's
+    /// Region — resolves nothing and is refused as a trail that does not exist, exactly as
+    /// a read made there refuses it. A trail the called Region DOES resolve but does not
+    /// home — a multi-Region trail's shadow copy, reached by that trail's own ARN or by a
+    /// bare name the called Region homes no trail of — is the one the caller is told to
+    /// drive in its home Region instead.
     pub fn write_target(&self, key: &TrailKey, request_region: &str) -> TrailWriteTarget {
         let (name, addressed) = key;
-        if let Some(record) = self.trails.get(key) {
+        if let Some(record) = self
+            .trails
+            .get(key)
+            .filter(|record| record.addressable_from(request_region))
+        {
             return if record.home_region == request_region {
                 TrailWriteTarget::Here
             } else {

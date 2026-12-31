@@ -331,6 +331,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and has to be in a state it can be cloned from.
         let mint = store.next_mint();
         let deployment_identifier = crate::state::mint_blue_green_deployment_identifier(mint);
+        // The service tag Amazon RDS itself puts on the database it provisions in the green
+        // environment, naming the deployment that provisioned it
+        // ([`crate::state::BLUE_GREEN_DEPLOYMENT_ID_TAG_KEY`]). It is written below onto
+        // whichever kind of database the branches clone.
+        let service_tags = [crate::state::blue_green_deployment_id_tag(
+            &deployment_identifier,
+        )];
         // The green database's own identity, which its ENGINE ENDPOINT is opened for once
         // the lock is released below. Assigned by whichever branch below clones the source.
         let green_engine: GreenDatabase;
@@ -391,7 +398,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // replicates from nothing: those are properties of the blue cluster alone.
             green.global_cluster_identifier = None;
             green.replication_source_arn = None;
-            green.tags = tags.clone();
+            // The green database is created carrying a SNAPSHOT of the blue database's tags,
+            // which the clone above already copied, plus the service tag naming the deployment
+            // that provisioned it. `Tags` on this request is "tags to assign to the blue/green
+            // deployment", so the caller's list goes on the deployment record alone and never
+            // replaces the tag set the environment was cloned from. The two databases keep
+            // independent tag sets from here on: a later tag write against one of them is a
+            // write about that database alone.
+            crate::state::merge_tags(&mut green.tags, &service_tags);
             // The target settings the request asked for are what the GREEN environment is
             // built with — that is what a blue/green deployment is for.
             if let Some(version) = resolve_target_version(&green.engine, &input.target_engine_version)?
@@ -481,7 +495,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             green.pending_status = Some(provisioning);
             green.ready_at = ready_at;
             green.instance_create_time = crate::state::now_as_wire_timestamp();
-            green.tags = tags.clone();
+            // The green database's tags, as in the cluster branch above: the snapshot of the
+            // blue database's set the clone copied, plus the service tag naming this
+            // deployment, while the deployment's own `Tags` stay on the deployment record.
+            crate::state::merge_tags(&mut green.tags, &service_tags);
             // The green database starts its own log, with the reason it exists as its
             // first line.
             green.engine_log = crate::state::InstanceLog::default();

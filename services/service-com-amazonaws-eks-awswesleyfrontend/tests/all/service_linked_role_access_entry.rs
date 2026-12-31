@@ -2,16 +2,18 @@
 
 //! End-to-end cover for WHICH principals a cluster's access-entry slice holds.
 //!
-//! RULE: the access entries of a cluster are exactly the ones the account's own
-//! calls filed — the bootstrap grant for the creating principal when
+//! RULE: a cluster's access entries are the ones the account's own calls filed —
+//! the bootstrap grant for the creating principal when
 //! `accessConfig.bootstrapClusterCreatorAdminPermissions` holds, plus whatever
-//! `CreateAccessEntry` wrote afterwards — and nothing else; in particular the
-//! service-linked role Amazon EKS assumes in the account
-//! (`arn:<partition>:iam::<account>:role/aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS`)
-//! holds no access entry, so no reader of the slice reports one for it:
+//! `CreateAccessEntry` wrote afterwards — and, on a cluster that relies ONLY on
+//! access entries, the entry Amazon EKS files for the service-linked role it
+//! reaches the cluster as
+//! (`arn:<partition>:iam::<account>:role/aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS`).
+//! A cluster that still authenticates through its `aws-auth` ConfigMap grants the
+//! service that access there instead, so its slice holds no entry for the role:
 //! `ListAccessEntries` does not enumerate it and `DescribeAccessEntry` answers
-//! `ResourceNotFoundException` for it. A client reconciling a cluster's access
-//! entries against a desired set therefore sees the same principals it sees on AWS.
+//! `ResourceNotFoundException` for it. Either way a client reconciling a cluster's
+//! access entries against a desired set sees the same principals it sees on AWS.
 //!
 //! The rows span what the rule generalises over: each `authenticationMode` that
 //! serves the API (`smithy_query(query="shape",shape="AuthenticationMode")`), the
@@ -26,8 +28,8 @@
 //! `certificate_authority_rotation`: nothing is duplicated here.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    eks_service_linked_role_arn, ACCESS_ENTRY_AUTHENTICATION_MODES, EKS_SERVICE_LINKED_ROLE_NAME,
-    EKS_SERVICE_PRINCIPAL,
+    eks_service_linked_role_arn, ACCESS_ENTRY_AUTHENTICATION_MODES, ACCESS_ENTRY_TYPE_STANDARD,
+    API_ONLY_AUTHENTICATION_MODE, EKS_SERVICE_LINKED_ROLE_NAME, EKS_SERVICE_PRINCIPAL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -150,9 +152,10 @@ async fn the_service_linked_role_arn_has_the_published_form() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a cluster's access entries are exactly what the account's own calls
-// filed — whatever mode, Region, bootstrap flag or caller-created entries it
-// carries — and the service-linked role Amazon EKS assumes holds none of them.
+// RULE: a cluster's access entries are what the account's own calls filed, plus —
+// on a cluster that relies ONLY on access entries — the entry Amazon EKS files
+// for its own service-linked role; a cluster that still authenticates through its
+// `aws-auth` ConfigMap holds no entry for that role.
 // ---------------------------------------------------------------------------
 
 /// One row: the access configuration the cluster is created with, the Region it is
@@ -168,7 +171,7 @@ struct Row {
 }
 
 #[tokio::test]
-async fn a_cluster_lists_only_the_entries_the_account_filed() {
+async fn a_cluster_lists_the_entries_the_account_filed_and_the_service_s_own() {
     let router = emulator();
     let service_linked_role = eks_service_linked_role_arn();
 
@@ -196,7 +199,7 @@ async fn a_cluster_lists_only_the_entries_the_account_filed() {
             bootstraps_the_creator: false,
         },
         Row {
-            case: "the bootstrap entry left on, so the creator's grant is the whole listing",
+            case: "API only with the bootstrap entry left on, so the creator's grant is beside it",
             cluster: "slr-with-bootstrap",
             region: REGION,
             access_config: serde_json::json!({ "authenticationMode": "API" }),
@@ -214,11 +217,25 @@ async fn a_cluster_lists_only_the_entries_the_account_filed() {
             bootstraps_the_creator: true,
         },
         Row {
-            case: "entries the caller created",
+            case: "entries the caller created beside the ConfigMap mode",
             cluster: "slr-with-created-entries",
             region: REGION,
             access_config: serde_json::json!({
                 "authenticationMode": "API_AND_CONFIG_MAP",
+                "bootstrapClusterCreatorAdminPermissions": false,
+            }),
+            created: vec![
+                format!("arn:aws:iam::{ACCOUNT}:role/zeta"),
+                format!("arn:aws:iam::{ACCOUNT}:user/analyst"),
+            ],
+            bootstraps_the_creator: false,
+        },
+        Row {
+            case: "entries the caller created on an API-only cluster",
+            cluster: "slr-api-only-with-created-entries",
+            region: REGION,
+            access_config: serde_json::json!({
+                "authenticationMode": "API",
                 "bootstrapClusterCreatorAdminPermissions": false,
             }),
             created: vec![
@@ -264,6 +281,10 @@ async fn a_cluster_lists_only_the_entries_the_account_filed() {
             ACCESS_ENTRY_AUTHENTICATION_MODES.contains(&mode.as_str()),
             "case {case:?}: the fixture must serve the access-entry API, got {mode:?}"
         );
+        // Which half of the rule this row is: a cluster that relies only on access
+        // entries keeps no `aws-auth` ConfigMap, so the service's own grant is an
+        // access entry of it.
+        let holds_service_entry = mode == API_ONLY_AUTHENTICATION_MODE;
         for principal in created {
             let answer = create_entry_in(&router, region, cluster, principal).await;
             assert_eq!(
@@ -280,33 +301,61 @@ async fn a_cluster_lists_only_the_entries_the_account_filed() {
         );
         let principals = listed_principals(&listed);
 
-        // The bootstrap grant when the flag leaves one, and the entries this row
-        // created — and nothing else.
+        // The bootstrap grant when the flag leaves one, the entries this row
+        // created, the service's own on a cluster that relies only on access
+        // entries — and nothing else.
         let mut expected: Vec<String> = created.clone();
         if *bootstraps_the_creator {
             expected.push(caller_arn());
         }
+        if holds_service_entry {
+            expected.push(service_linked_role.clone());
+        }
         assert_eq!(
             principals,
             as_listed(&expected),
-            "case {case:?}: the listing must report exactly the entries the account's own \
-             calls made, got {principals:?}"
-        );
-        assert!(
-            !principals.contains(&service_linked_role),
-            "case {case:?}: no access entry is filed for the service-linked role, got \
+            "case {case:?}: the listing must report exactly the entries the cluster holds, got \
              {principals:?}"
         );
-
-        // The reader of one entry agrees with the listing: there is no entry for the
-        // service-linked role to read.
-        let described = describe_entry_in(&router, region, cluster, &service_linked_role).await;
         assert_eq!(
-            (described.status, error_code(&described).as_str()),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}: DescribeAccessEntry on the service-linked role must report no \
-             such entry, got {described:?}"
+            principals.contains(&service_linked_role),
+            holds_service_entry,
+            "case {case:?}: an entry for the service-linked role belongs to a cluster relying \
+             only on access entries, got {principals:?}"
         );
+
+        // The reader of one entry agrees with the listing: what the listing reports
+        // is readable, and what it does not report is not.
+        let described = describe_entry_in(&router, region, cluster, &service_linked_role).await;
+        if holds_service_entry {
+            assert_eq!(
+                described.status, 200,
+                "case {case:?}: DescribeAccessEntry must read back the service-linked role's \
+                 entry, got {described:?}"
+            );
+            let entry = &described.body["accessEntry"];
+            assert_eq!(
+                (
+                    entry["principalArn"].as_str(),
+                    entry["type"].as_str(),
+                    entry["clusterName"].as_str()
+                ),
+                (
+                    Some(service_linked_role.as_str()),
+                    Some(ACCESS_ENTRY_TYPE_STANDARD),
+                    Some(*cluster)
+                ),
+                "case {case:?}: the entry must name its principal, type and cluster, got \
+                 {described:?}"
+            );
+        } else {
+            assert_eq!(
+                (described.status, error_code(&described).as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {case:?}: DescribeAccessEntry on the service-linked role must report no \
+                 such entry, got {described:?}"
+            );
+        }
 
         // Listing is a READ: the next caller sees the same set.
         let again = list_entries_in(&router, region, cluster).await;
@@ -320,14 +369,82 @@ async fn a_cluster_lists_only_the_entries_the_account_filed() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the same holds for a cluster `UpdateClusterConfig` MOVES onto an
-// access-entry-serving mode: once it serves the API it reports exactly the grants
-// the account made; a cluster that serves no access-entry API answers no
-// access-entry call at all.
+// RULE: the service-linked role's entry sorts where the listing's principal-ARN
+// order puts it — ahead of a principal under `role/<name>`, because the reserved
+// service-linked-role path starts the resource name.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_cluster_moved_onto_the_api_mode_lists_only_the_creator_grant() {
+async fn the_service_linked_role_entry_is_listed_in_principal_order() {
+    let router = emulator();
+    let service_linked_role = eks_service_linked_role_arn();
+    let cluster = "slr-ordering";
+    let created = format!("arn:aws:iam::{ACCOUNT}:role/standard-probe");
+
+    let answer = create_cluster_in(
+        &router,
+        REGION,
+        cluster,
+        serde_json::json!({
+            "authenticationMode": "API",
+            "bootstrapClusterCreatorAdminPermissions": false,
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "setup CreateCluster expected 200, got {answer:?}"
+    );
+    let entry = create_entry_in(&router, REGION, cluster, &created).await;
+    assert_eq!(
+        entry.status, 200,
+        "setup CreateAccessEntry expected 200, got {entry:?}"
+    );
+
+    let listed = list_entries_in(&router, REGION, cluster).await;
+    assert_eq!(
+        listed_principals(&listed),
+        vec![service_linked_role.clone(), created.clone()],
+        "the service-linked role's entry sorts ahead of a principal under role/<name>, got \
+         {listed:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// RULE: the same holds for a cluster `UpdateClusterConfig` MOVES along the
+// authentication-mode ladder: it holds the service's own entry from the moment it
+// relies only on access entries, and not before; a cluster that serves no
+// access-entry API answers no access-entry call at all.
+// ---------------------------------------------------------------------------
+
+/// Ask `UpdateClusterConfig` for `mode` and wait for the cluster to report it: when
+/// the clock completes an update is the service's own span, so the move is polled
+/// for as a CONDITION.
+async fn move_cluster_onto(router: &MultiServiceRouter, cluster: &str, mode: &str) {
+    crate::cluster_lifecycle::describe_when_active(router, cluster).await;
+    let update = call(
+        router,
+        REGION,
+        "POST",
+        &format!("/clusters/{cluster}/update-config"),
+        &serde_json::json!({ "accessConfig": { "authenticationMode": mode } }).to_string(),
+    )
+    .await;
+    assert_eq!(
+        update.status, 200,
+        "UpdateClusterConfig to {mode:?} expected 200, got {update:?}"
+    );
+    poll_until(
+        "the mode change",
+        "the cluster reporting the new authentication mode",
+        || crate::cluster_lifecycle::describe(router, cluster),
+        |answer| answer.cluster()["accessConfig"]["authenticationMode"].as_str() == Some(mode),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_cluster_moved_along_the_mode_ladder_files_the_entry_when_it_relies_on_entries() {
     let router = emulator();
     let service_linked_role = eks_service_linked_role_arn();
     let cluster = "slr-mode-change";
@@ -354,36 +471,9 @@ async fn a_cluster_moved_onto_the_api_mode_lists_only_the_creator_grant() {
          got {refused:?}"
     );
 
-    // An `UpdateClusterConfig` only starts from an `ACTIVE` cluster, and the mode it
-    // asks for is written when the clock completes that update.
-    crate::cluster_lifecycle::describe_when_active(&router, cluster).await;
-    let update = call(
-        &router,
-        REGION,
-        "POST",
-        &format!("/clusters/{cluster}/update-config"),
-        &serde_json::json!({ "accessConfig": { "authenticationMode": "API_AND_CONFIG_MAP" } })
-            .to_string(),
-    )
-    .await;
-    assert_eq!(
-        update.status, 200,
-        "UpdateClusterConfig expected 200, got {update:?}"
-    );
-
-    // Once the cluster serves the access-entry API, what it reports is the creator's
-    // own grant alone — polled for the CONDITION, because when the clock completes
-    // the update is the service's own span.
-    poll_until(
-        "the mode change",
-        "the cluster reporting the new authentication mode",
-        || crate::cluster_lifecycle::describe(&router, cluster),
-        |answer| {
-            answer.cluster()["accessConfig"]["authenticationMode"].as_str()
-                == Some("API_AND_CONFIG_MAP")
-        },
-    )
-    .await;
+    // Onto the mode that serves the API while KEEPING the ConfigMap: the service's
+    // grant still lives there, so the listing is the creator's own grant alone.
+    move_cluster_onto(&router, cluster, "API_AND_CONFIG_MAP").await;
     let listed = list_entries_in(&router, REGION, cluster).await;
     assert_eq!(
         listed.status, 200,
@@ -392,13 +482,31 @@ async fn a_cluster_moved_onto_the_api_mode_lists_only_the_creator_grant() {
     assert_eq!(
         listed_principals(&listed),
         as_listed(&[caller_arn()]),
-        "a cluster moved onto the API mode must report exactly the grants the account made, \
-         got {listed:?}"
+        "a cluster that still keeps the ConfigMap must report exactly the grants the account \
+         made, got {listed:?}"
     );
     let described = describe_entry_in(&router, REGION, cluster, &service_linked_role).await;
     assert_eq!(
         (described.status, error_code(&described).as_str()),
         (404, "ResourceNotFoundException"),
-        "no access entry is filed for the service-linked role, got {described:?}"
+        "no access entry is filed for the service-linked role while the ConfigMap is kept, \
+         got {described:?}"
+    );
+
+    // And onto the mode that drops the ConfigMap: from there the service's own
+    // grant is an access entry of the cluster, beside the creator's.
+    move_cluster_onto(&router, cluster, "API").await;
+    let listed = list_entries_in(&router, REGION, cluster).await;
+    assert_eq!(
+        listed_principals(&listed),
+        as_listed(&[caller_arn(), service_linked_role.clone()]),
+        "a cluster relying only on access entries holds the service-linked role's entry, got \
+         {listed:?}"
+    );
+    let described = describe_entry_in(&router, REGION, cluster, &service_linked_role).await;
+    assert_eq!(
+        described.status, 200,
+        "the service-linked role's entry must read back once the cluster relies only on \
+         access entries, got {described:?}"
     );
 }

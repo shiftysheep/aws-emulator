@@ -2844,7 +2844,7 @@ pub(crate) fn record_licensed_instances(
                     insights::state::DISCOVERY_TYPE_RESOURCE_GROUP_BASED.to_string(),
                 ),
                 remarks: instance.remarks.clone(),
-                tags: Vec::new(),
+                tags: BTreeMap::new(),
                 components: BTreeMap::new(),
                 // Onboarded: the span the create owes has already passed, so the application
                 // is as configured as its components are.

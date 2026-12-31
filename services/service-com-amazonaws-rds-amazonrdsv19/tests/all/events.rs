@@ -209,7 +209,7 @@ const EXPECTED: &[ExpectedEvent] = &[
         source_type: "db-cluster",
         resource_type: "cluster",
         category: "creation",
-        message: "DB cluster created",
+        message: "DB cluster created as a new cluster",
     },
     ExpectedEvent {
         case: "the DB cluster was deleted",
@@ -510,7 +510,7 @@ async fn a_read_narrows_the_log_by_source_window_and_category() {
         NarrowingCase {
             case: "another source type",
             params: &[("SourceType", "db-cluster")],
-            messages: &["DB cluster created", "DB cluster deleted"],
+            messages: &["DB cluster created as a new cluster", "DB cluster deleted"],
         },
         NarrowingCase {
             case: "a source type nothing was recorded for",
@@ -578,7 +578,7 @@ async fn a_read_narrows_the_log_by_source_window_and_category() {
                 "Creating manual snapshot",
                 "DB instance deleted",
                 "Manual snapshot created",
-                "DB cluster created",
+                "DB cluster created as a new cluster",
                 "DB cluster deleted",
             ],
         },
@@ -598,7 +598,7 @@ async fn a_read_narrows_the_log_by_source_window_and_category() {
         NarrowingCase {
             case: "a duration longer than the default hour",
             params: &[("Duration", "1440"), ("SourceType", "db-cluster")],
-            messages: &["DB cluster created", "DB cluster deleted"],
+            messages: &["DB cluster created as a new cluster", "DB cluster deleted"],
         },
     ];
 

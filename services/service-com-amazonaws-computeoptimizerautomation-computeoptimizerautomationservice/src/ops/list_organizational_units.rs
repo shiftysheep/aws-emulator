@@ -6,7 +6,14 @@
 //! (OU) under it, each with the effective organization rule mode of that node,
 //! where the mode came from, and whether an organization enrollment
 //! configuration applies to it — which is what "enables Automation for
-//! member accounts" beneath it. `@readonly`: it stores nothing.
+//! member accounts" beneath it. `@readonly`: nothing it reports is taken from
+//! the request and no configuration is stored here, and the only write the call
+//! makes is the one this service's store already owed — the stored organization
+//! enrollment configurations brought up to date with the organization and the
+//! opt-ins as they stand ([`crate::state::ObservedOrganization::observe`]). That
+//! write was owed from the instant an account became affected, whoever called
+//! next, and it is idempotent, so one listing leaves the next caller exactly the
+//! nodes it read itself.
 //!
 //! The root and the OUs come from the ORGANIZATIONS control plane, which owns
 //! the organization hierarchy (`crate::state::OrganizationHierarchy`), so this
@@ -259,10 +266,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page stopped after rather than a count off the front, and the resumed
         // page is the nodes that sort after it
         // (`crate::state::OrganizationHierarchy::node_order_key` is that order
-        // read off a node): `crate::state::resume_keyed_page`. It answers nothing
-        // for a cursor naming a position this sequence does not reach, which is
-        // a token this listing never minted and so the same refusal as one that
-        // does not decode at all.
+        // read off a node): `crate::state::resume_keyed_page`. A cursor that
+        // names a node is served that suffix whatever became of the node it
+        // names — once the node is gone, the suffix is the nodes sorting after
+        // its key, down to an empty page and no `nextToken` at the end of the
+        // walk. What the walk answers nothing for is a cursor that names NO node
+        // and so resumes by a count off the front — one this listing never
+        // mints, every token it mints carrying the key of the node its page
+        // stopped at — whose position this sequence ends before: a token this
+        // listing never issued, and so the same refusal as one that does not
+        // decode at all.
         let served: Option<(Vec<OrganizationalUnitInfo>, Option<String>)> =
             crate::state::resume_keyed_page(
                 nodes,
@@ -294,9 +307,12 @@ fn invalid_parameter(message: String) -> ListOrganizationalUnitsError {
 }
 
 /// The refusal for a `nextToken` this operation did not issue: one that decodes
-/// to no cursor at all, or one naming a position the sequence this listing pages
-/// does not reach. The model's `NextToken` pattern cannot express "a token of
-/// mine", so the check is in the handler rather than at the boundary.
+/// to no cursor at all, or one that names no node — so it resumes by a count off
+/// the front rather than after one — and names a position the sequence this
+/// listing pages ends before. A cursor naming a node is served the nodes sorting
+/// after it instead, even once that node is gone. The model's `NextToken`
+/// pattern cannot express "a token of mine", so the check is in the handler
+/// rather than at the boundary.
 fn unissued_token() -> ListOrganizationalUnitsError {
     invalid_parameter(crate::state::constraint_report(
         "nextToken",

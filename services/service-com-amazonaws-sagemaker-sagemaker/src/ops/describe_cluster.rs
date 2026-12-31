@@ -181,12 +181,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(cluster) = key.and_then(|key| store.clusters.get_mut(&key)) else {
             // WHICH form arrived decides what the sentence can carry: a NAME is resolved in the
             // control plane's own directory, which states the identifier the request carried,
-            // while an ARN carries only the minted cluster id and is answered the fixed
-            // sentence THIS operation words the fact with — the class that answers for it in
-            // front of the condition, the same sentence the node-volume attachment states and
-            // not the bare condition the node inventory and the node batches state. Both arms
-            // go through the one per-operation wording (`store.cluster_not_found`).
-            let message = store.cluster_not_found(Self::NAME, &input.cluster_name);
+            // while an ARN carries only the minted cluster id and is answered the one fixed
+            // condition every cluster lookup states, with no raising class in front of it.
+            // Both arms go through the crate's one wording (`store.cluster_not_found`).
+            let message = store.cluster_not_found(&input.cluster_name);
             return Err(DescribeClusterErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(message),
             })

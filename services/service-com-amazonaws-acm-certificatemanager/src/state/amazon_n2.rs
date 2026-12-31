@@ -145,6 +145,20 @@ pub fn unissuable_root_hierarchy_message(root_hierarchy_type: &str) -> String {
     format!("Root hierarchy type {root_hierarchy_type} is not supported for certificate issuance.")
 }
 
+/// The sentence that refuses an Amazon N2 certificate request whose `KeyAlgorithm` is
+/// outside the algorithms that hierarchy is issued under ([`N2_KEY_ALGORITHMS`]).
+///
+/// ACM states the PAIRING the request asked for — the algorithm it named and the root
+/// hierarchy it named it for — rather than the set it had to be drawn from, so a caller
+/// reads back which of its own two values the refusal is about. Both come from the
+/// request; nothing else in the sentence does.
+pub fn n2_key_algorithm_message(key_algorithm: &str, root_hierarchy_type: &str) -> String {
+    format!(
+        "Key algorithm {key_algorithm} is not supported for root hierarchy type \
+         {root_hierarchy_type}."
+    )
+}
+
 /// The sentence that refuses a certificate request whose Amazon N2 parameters are
 /// outside the rules those parameters are documented under, or `None` when the request
 /// satisfies every one of them.
@@ -211,10 +225,7 @@ pub fn amazon_n2_request_refusal(
         ));
     }
     if !N2_KEY_ALGORITHMS.contains(&key_algorithm) {
-        return Some(format!(
-            "An Amazon N2 certificate request must specify a KeyAlgorithm of {}.",
-            N2_KEY_ALGORITHMS.join(", ")
-        ));
+        return Some(n2_key_algorithm_message(key_algorithm, root_hierarchy_type));
     }
     None
 }
